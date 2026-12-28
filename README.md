@@ -110,5 +110,4 @@ extensions.
 
 ## License
 
-Proprietary — see [`LICENSE`](LICENSE). Copyright © 2026 Mohamed Tarek. All
-rights reserved.
+MIT — see [`LICENSE`](LICENSE). Copyright © 2026 Mohamed Tarek.
