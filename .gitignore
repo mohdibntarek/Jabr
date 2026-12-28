@@ -1,0 +1,5 @@
+Manifest.toml
+*.cov
+coverage/
+benchmark-results/
+__pycache__/
