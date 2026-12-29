@@ -652,6 +652,14 @@ pub fn Blas3(comptime Real: type) type {
             max_threads: usize,
             pool: *pool.Pool,
 
+            /// `io` drives the worker pool's synchronization. The pool's workers
+            /// are plain OS threads, so `io` must be safe to call from any OS
+            /// thread — a `std.Io.Threaded`-style implementation such as
+            /// `std.process.Init.io` or `std.testing.io` (not a fiber/evented
+            /// backend). Worker threads are spawned lazily on the first
+            /// multi-threaded call and joined by `deinit`. A workspace serves
+            /// one kernel call at a time; concurrent use is not detected in
+            /// general (only overlapping multi-threaded pool runs assert).
             pub fn init(allocator: std.mem.Allocator, io: std.Io, max_threads: usize) Error!Workspace {
                 const mt = @max(max_threads, 1);
                 const panels = @min(mt, pool.max_workers);
@@ -677,6 +685,9 @@ pub fn Blas3(comptime Real: type) type {
                 };
             }
 
+            /// Worker threads available to kernel calls (caller included), after
+            /// spawning up to `want` of them. Can be lower than requested if the
+            /// OS refuses to create threads; kernels then run on fewer workers.
             pub fn ensureWorkers(self: *Workspace, want: usize) usize {
                 return self.pool.ensure(@min(want, self.max_threads));
             }
@@ -690,6 +701,10 @@ pub fn Blas3(comptime Real: type) type {
             }
         };
 
+        /// Like Julia's `_resolve_threads`, zero threads or more threads than
+        /// the workspace was sized for is an error. The accepted count is then
+        /// capped at `pool.max_workers` (16) — Julia instead caps at
+        /// `Threads.nthreads()`.
         inline fn resolveThreads(ws: *const Workspace, threads: usize) Error!usize {
             if (threads < 1 or threads > ws.max_threads) return error.InvalidThreadCount;
             return @min(threads, pool.max_workers);
@@ -1270,13 +1285,19 @@ pub fn Blas3(comptime Real: type) type {
 
         fn launchGemm(ws: *Workspace, requested: usize, work: usize, ncols: usize, ctx: *const GemmCtx) void {
             const t = effectiveThreads(ws, requested, work, ncols);
-            if (t > 1) {
-                ws.pool.run(.{ .ctx = @ptrCast(ctx), .runFn = gemmJobRun }, t);
-                return;
+            const strips = (ncols + nr - 1) / nr;
+            // Too few column strips for the requested threads (tall-skinny
+            // C): split rows instead when that uses more workers.
+            if (strips < @min(requested, ws.max_threads)) {
+                if (rowSplit(ws, requested, work, ctx)) |job| {
+                    if (job.nworkers > @min(t, strips)) {
+                        ws.pool.run(.{ .ctx = @ptrCast(&job), .runFn = gemmRowJobRun }, job.nworkers);
+                        return;
+                    }
+                }
             }
-            // Too few column strips (tall-skinny C): split rows instead.
-            if (rowSplit(ws, requested, work, ctx)) |job| {
-                ws.pool.run(.{ .ctx = @ptrCast(&job), .runFn = gemmRowJobRun }, job.nworkers);
+            if (t > 1) {
+                ws.pool.run(.{ .ctx = @ptrCast(ctx), .runFn = gemmJobRun }, @min(t, strips));
                 return;
             }
             gemmStrip(ctx, 0, 1);

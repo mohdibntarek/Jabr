@@ -50,7 +50,7 @@ Both implementations use Goto/BLIS-style five-loop blocking:
    drivers with split real/imaginary packed panels and vectorized complex
    microkernels (`(a·b).re = aᵣbᵣ − aᵢbᵢ`, `(a·b).im = aᵣbᵢ + aᵢbᵣ`), so
    conjugation/transposition happens during packing with no extra copies.
-5. Threading partitions output columns (GEMM/SYMM/SYRK/SYMM families) or
+5. Threading partitions output columns (GEMM/SYMM/HEMM/SYRK/SYR2K/HERK/HER2K) or
    independent solution columns/rows (TRMM/TRSM) into disjoint strips; every
    output element is produced by one worker with the same k-ascending order as
    the serial path, and full tiles, edge tiles and scalar tails all use the

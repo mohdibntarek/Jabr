@@ -7,6 +7,11 @@ const _EXT_SENTINEL = 7
 
 _ext_rm(M::AbstractMatrix) = vec(permutedims(M))
 _ext_mat(v, r, c) = permutedims(reshape(v, c, r))
+# One reusable 4-thread workspace per element type (packed workspaces hold
+# tens of MB of packing buffers; don't allocate one per check).
+const _EXT_WS = Dict{DataType,Any}()
+_ext_ws(::Type{T}) where {T} = get!(() -> JB.Workspace(T, 4), _EXT_WS, T)::JB.Workspace{T}
+
 function _ext_unpack(v, rows::Int, cols::Int, ld::Int)
     M = Matrix{eltype(v)}(undef, rows, cols)
     for i in 0:(rows - 1), j in 0:(cols - 1)
@@ -127,7 +132,7 @@ _ext_pad_ok(x, rows, cols, ld) =
     all(x[i * ld + j + 1] == _EXT_SENTINEL for i in 0:(rows - 1) for j in cols:(ld - 1))
 
 function _ext_check_gemm(T, ta::Char, tb::Char, m, n, k, alpha, beta, nt, strided)
-    ws = JB.Workspace(T, 4)
+    ws = _ext_ws(T)
     lda = (ta == 'N' ? k : m) + 2
     ldb = (tb == 'N' ? n : k) + 2
     ldc = n + 2
@@ -172,7 +177,7 @@ function _ext_check_gemm(T, ta::Char, tb::Char, m, n, k, alpha, beta, nt, stride
 end
 
 function _ext_check_rank2(T, kind::Symbol, uplo::Char, tr::Char, n, k, alpha, beta, nt, strided)
-    ws = JB.Workspace(T, 4)
+    ws = _ext_ws(T)
     cols = tr == 'N' ? k : n
     lda = cols + 1
     ldc = n + 2
@@ -257,7 +262,7 @@ function _ext_check_rank2(T, kind::Symbol, uplo::Char, tr::Char, n, k, alpha, be
 end
 
 function _ext_check_symm(T, herm::Bool, side::Char, uplo::Char, m, n, alpha, beta, nt, strided)
-    ws = JB.Workspace(T, 4)
+    ws = _ext_ws(T)
     adim = side == 'L' ? m : n
     A = _ext_padded(T, adim, adim, adim + 1, 31)
     # Fill the unused triangle with junk so it must never be read.
@@ -303,7 +308,7 @@ end
 
 function _ext_check_tri(T, trmm::Bool, side::Char, uplo::Char, tr::Char,
                         unit::Bool, m, n, alpha, nt, strided)
-    ws = JB.Workspace(T, 4)
+    ws = _ext_ws(T)
     adim = side == 'L' ? m : n
     lda = adim + 1
     A = _ext_padded(T, adim, adim, lda, 41)
@@ -363,7 +368,7 @@ end
     ]
     for (T, strided) in variants
         transes = T <: Complex ? ('N', 'T', 'C') : ('N', 'T')
-        ws = JB.Workspace(T, 4)
+        ws = _ext_ws(T)
         for nt in (1, 4)
             # GEMM all orientations, alpha/beta edge + general.
             for ta in transes, tb in transes
@@ -466,8 +471,8 @@ end
         A = [T(i == j ? 4 : sin(i + 2j) / ad) for i in 1:ad for j in 1:ad]
         X1 = [T(cos(0.3i)) for i in 1:m*n]; X4 = copy(X1)
         f = trmm ? JB.trmm! : JB.trsm!
-        f(JB.Workspace(T, 4), A, ad, X1, n, m, n; side=side, uplo=uplo, threads=1)
-        f(JB.Workspace(T, 4), A, ad, X4, n, m, n; side=side, uplo=uplo, threads=4)
+        f(_ext_ws(T), A, ad, X1, n, m, n; side=side, uplo=uplo, threads=1)
+        f(_ext_ws(T), A, ad, X4, n, m, n; side=side, uplo=uplo, threads=4)
         @test X1 == X4
     end
 

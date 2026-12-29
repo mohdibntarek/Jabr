@@ -175,6 +175,17 @@ struct Workspace{T}
     end
 end
 
+"""
+    Workspace(T, max_threads=1)
+
+Reusable packing buffers for kernels on element type `T`, sized for calls with
+up to `max_threads` threads. For `Float32`/`Float64`/`ComplexF32`/`ComplexF64`
+this allocates one packed-A block per thread (`_mc(T) * _kc(T)` elements,
+about 2.4 MB for `Float64`) plus a shared packed-B buffer of about
+`_kc(T) * (_nc(T) + 2 * max_threads * _nr(T))` elements (about 19 MB for
+`Float64`), so create it once and reuse it. Generic element types allocate
+nothing. A workspace serves one kernel call at a time.
+"""
 function Workspace(::Type{T}, max_threads::Integer=1) where {T}
     mt = max(1, Int(max_threads))
     if _use_packed(T)
@@ -2517,6 +2528,8 @@ function _tri_threaded!(
     MCv = _mc(T); NCv = _nc(T); NRv = _nr(T); KCPT = _kcp(T)
     # Too few RHS columns to split well on the left: solve serially but run
     # the trailing GEMM updates threaded (they split rows when narrow).
+    # Not worth spawning tasks for small solves (cf. Zig's MIN_PANEL).
+    widemul(m, n) * (side_left ? m : n) < 2 * _ROW_SPLIT_MIN_WORK && (nt = 1)
     unt = side_left && nt > 1 && n < 8 * nt ? nt : 1
     if nt <= 1 || unt > 1
         if trmm
