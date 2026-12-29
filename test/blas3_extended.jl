@@ -446,6 +446,16 @@ end
         @test _ext_check_tri(T, false, 'L', 'U', 'N', false, n, 64, 1.0, 4, false)
         @test _ext_check_tri(T, true, 'L', 'L', 'N', false, n, 64, 1.0, 4, false)
     end
+
+    # Threaded right-side TRSM/TRMM row-split path. Each task owns only an
+    # NB_TRSM-wide packed-B slot while its GEMM updates span many more
+    # columns; this used to overflow into neighbouring tasks' slots.
+    for T in (Float64, ComplexF64)
+        n = 9 * JB.NB_TRSM + 5
+        for trmm in (true, false), uplo in ('L', 'U'), tr in ('N', T <: Complex ? 'C' : 'T')
+            @test _ext_check_tri(T, trmm, 'R', uplo, tr, false, 64, n, 1.0, 4, false)
+        end
+    end
 end
 
 @testset "Extended kernel argument validation" begin
@@ -456,6 +466,10 @@ end
     @test_throws ArgumentError JB.syrk!(ws, v, 2, v, 2, 2, 2; uplo='X')
     @test_throws ArgumentError JB.syrk!(ws, v, 2, v, 2, 2, 2; trans='C')
     @test_throws ArgumentError JB.syr2k!(ws, v, 2, v, 2, v, 2, 2, 2; trans='C')
+    vc = zeros(ComplexF64, 16)
+    wsc = JB.Workspace(ComplexF64, 2)
+    @test_throws ArgumentError JB.herk!(wsc, vc, 2, vc, 2, 2, 2; trans='T')
+    @test_throws ArgumentError JB.her2k!(wsc, vc, 2, vc, 2, vc, 2, 2, 2; trans='T')
     @test_throws ArgumentError JB.symm!(ws, v, 2, v, 2, v, 2, 2, 2; side='X')
     @test_throws ArgumentError JB.hemm!(ws, v, 2, v, 2, v, 2, 2, 2; uplo='X')
     @test_throws ArgumentError JB.trmm!(ws, v, 2, v, 2, 2, 2; side='X')

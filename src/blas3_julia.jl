@@ -79,8 +79,12 @@ const MIN_PANEL = 1 << 20
 
 @inline _kcp(::Type{T}) where {T} =
     _align_up(_kc(T), _kunroll(T))
+# Packed-B columns: a GEMM's NC panel plus per-worker NR padding, or one
+# NB_TRSM-wide slot per right-side triangular worker, whichever is larger.
 @inline _b_need(::Type{T}, mt::Int) where {T} =
-    Base.checked_mul(_kcp(T), _nc(T) + 2 * mt * _nr(T))
+    Base.checked_mul(_kcp(T), max(_nc(T) + 2 * mt * _nr(T),
+                                  Base.checked_mul(mt, _tri_segcols(T))))
+@inline _tri_segcols(::Type{T}) where {T} = _align_up(NB_TRSM, _nr(T))
 
 @inline _real_type(::Type{T}) where {T} = real(T)
 
@@ -1183,13 +1187,22 @@ function _gemm_update!(
     ::Type{T}, C::Ptr{T}, ldc::Int, A::Ptr{T}, lda::Int,
     atr::Bool, acj::Bool, B::Ptr{T}, ldb::Int, btr::Bool, bcj::Bool,
     m::Int, n::Int, k::Int, alpha::T,
-    ap::Ptr{T}, bp::Ptr{T}, nt::Int,
+    ap::Ptr{T}, bp::Ptr{T}, nt::Int, bcols::Int=_nc(T),
 ) where {T}
-    ctx = _GemmCtx{T}(
-        C, ldc, A, lda, atr, acj, false, false, B, ldb, btr, bcj, false, false,
-        m, n, k, alpha, 0, false, ap, bp,
-    )
-    _gemm_packed_core!(ctx, nt)
+    # `bp` only holds `bcols` packed columns (a per-task slot when the caller
+    # is a threaded triangular worker), so update in column chunks that fit.
+    step = min(_nc(T), bcols)
+    j = 0
+    while j < n
+        nj = min(step, n - j)
+        Bj = btr ? _padd(B, j * ldb) : _padd(B, j)
+        ctx = _GemmCtx{T}(
+            _padd(C, j), ldc, A, lda, atr, acj, false, false, Bj, ldb, btr, bcj,
+            false, false, m, nj, k, alpha, 0, false, ap, bp,
+        )
+        _gemm_packed_core!(ctx, nt)
+        j += nj
+    end
     return nothing
 end
 
@@ -1970,7 +1983,7 @@ end
 function _trsm_right_blocked!(
     ::Type{T}, A::Ptr{T}, lda::Int, X::Ptr{T}, ldx::Int,
     m::Int, n::Int, tr::Bool, cj::Bool, unit::Bool, upper::Bool,
-    ap::Ptr{T}, bp::Ptr{T},
+    ap::Ptr{T}, bp::Ptr{T}, bcols::Int=_nc(T),
 ) where {T}
     nb = NB_TRSM
     if !upper
@@ -1984,7 +1997,7 @@ function _trsm_right_blocked!(
                 ptr, ptr_tr, ptr_cj = _tri_block_right(T, A, lda, j0, 0, tr, cj)
                 _gemm_update!(T, X, ldx, _padd(X, j0), ldx, false, false,
                               ptr, lda, ptr_tr, ptr_cj,
-                              m, j0, jb, -one(T), ap, bp, 1)
+                              m, j0, jb, -one(T), ap, bp, 1, bcols)
             end
             jb_end = j0
         end
@@ -1998,7 +2011,7 @@ function _trsm_right_blocked!(
                 ptr, ptr_tr, ptr_cj = _tri_block_right(T, A, lda, j0, j0 + jb, tr, cj)
                 _gemm_update!(T, _padd(X, j0 + jb), ldx, _padd(X, j0), ldx, false, false,
                               ptr, lda, ptr_tr, ptr_cj,
-                              m, n - j0 - jb, jb, -one(T), ap, bp, 1)
+                              m, n - j0 - jb, jb, -one(T), ap, bp, 1, bcols)
             end
             j0 += jb
         end
@@ -2009,29 +2022,29 @@ end
 function _trsm_right_rec!(
     ::Type{T}, A::Ptr{T}, lda::Int, X::Ptr{T}, ldx::Int,
     m::Int, n::Int, tr::Bool, cj::Bool, unit::Bool, upper::Bool,
-    ap::Ptr{T}, bp::Ptr{T},
+    ap::Ptr{T}, bp::Ptr{T}, bcols::Int=_nc(T),
 ) where {T}
     if n <= TRSM_REC_MIN
         return _trsm_right_blocked!(T, A, lda, X, ldx, m, n, tr, cj, unit,
-                                    upper, ap, bp)
+                                    upper, ap, bp, bcols)
     end
     h = _blk_split(n)
     if !upper
         _trsm_right_rec!(T, _padd(A, h * lda + h), lda, _padd(X, h), ldx,
-                         m, n - h, tr, cj, unit, upper, ap, bp)
+                         m, n - h, tr, cj, unit, upper, ap, bp, bcols)
         ptr, ptr_tr, ptr_cj = _tri_block_right(T, A, lda, h, 0, tr, cj)
         _gemm_update!(T, X, ldx, _padd(X, h), ldx, false, false,
                       ptr, lda, ptr_tr, ptr_cj,
-                      m, h, n - h, -one(T), ap, bp, 1)
-        _trsm_right_rec!(T, A, lda, X, ldx, m, h, tr, cj, unit, upper, ap, bp)
+                      m, h, n - h, -one(T), ap, bp, 1, bcols)
+        _trsm_right_rec!(T, A, lda, X, ldx, m, h, tr, cj, unit, upper, ap, bp, bcols)
     else
-        _trsm_right_rec!(T, A, lda, X, ldx, m, h, tr, cj, unit, upper, ap, bp)
+        _trsm_right_rec!(T, A, lda, X, ldx, m, h, tr, cj, unit, upper, ap, bp, bcols)
         ptr, ptr_tr, ptr_cj = _tri_block_right(T, A, lda, 0, h, tr, cj)
         _gemm_update!(T, _padd(X, h), ldx, X, ldx, false, false,
                       ptr, lda, ptr_tr, ptr_cj,
-                      m, n - h, h, -one(T), ap, bp, 1)
+                      m, n - h, h, -one(T), ap, bp, 1, bcols)
         _trsm_right_rec!(T, _padd(A, h * lda + h), lda, _padd(X, h), ldx,
-                         m, n - h, tr, cj, unit, upper, ap, bp)
+                         m, n - h, tr, cj, unit, upper, ap, bp, bcols)
     end
     return nothing
 end
@@ -2261,7 +2274,10 @@ function herk!(
     upper = uplo == 'U' || uplo == 'u'
     (uplo == 'L' || uplo == 'l' || upper) ||
         throw(ArgumentError("uplo must be 'L' or 'U'"))
-    # Standard HERK accepts N/C; for real scalars T is identical to C.
+    # Standard HERK accepts N/C; for real scalars T is identical to C. A plain
+    # transpose is rejected for complex scalars rather than treated as C.
+    (T <: Complex && trc == 1) &&
+        throw(ArgumentError("HERK trans must be 'N' or 'C' for complex scalars"))
     _check_syrk_trans(C, lci, A, lai, ni, ki, trc == 0 ? 0 : 1)
     ar = convert(real(T), alpha)
     br = convert(real(T), beta)
@@ -2311,6 +2327,8 @@ function her2k!(
     upper = uplo == 'U' || uplo == 'u'
     (uplo == 'L' || uplo == 'l' || upper) ||
         throw(ArgumentError("uplo must be 'L' or 'U'"))
+    (T <: Complex && trc == 1) &&
+        throw(ArgumentError("HER2K trans must be 'N' or 'C' for complex scalars"))
     _check_syr2k_trans(C, lci, A, lai, B, lbi, ni, ki, trc == 0 ? 0 : 1)
     a = T(alpha)
     br = convert(real(T), beta)
@@ -2486,28 +2504,28 @@ end
 function _trmm_right_rec!(
     ::Type{T}, A::Ptr{T}, lda::Int, B::Ptr{T}, ldb::Int,
     m::Int, n::Int, tr::Bool, cj::Bool, unit::Bool, upper::Bool,
-    ap::Ptr{T}, bp::Ptr{T},
+    ap::Ptr{T}, bp::Ptr{T}, bcols::Int=_nc(T),
 ) where {T}
     if n <= TRSM_LEAF
         return _trmm_right_diag_block!(T, A, lda, B, ldb, m, 0, n, tr, cj, unit, upper)
     end
     h = _blk_split(n)
     if !upper
-        _trmm_right_rec!(T, A, lda, B, ldb, m, h, tr, cj, unit, upper, ap, bp)
+        _trmm_right_rec!(T, A, lda, B, ldb, m, h, tr, cj, unit, upper, ap, bp, bcols)
         ptr, ptr_tr, ptr_cj = _tri_block_right(T, A, lda, h, 0, tr, cj)
         _gemm_update!(T, B, ldb, _padd(B, h), ldb, false, false,
                       ptr, lda, ptr_tr, ptr_cj,
-                      m, h, n - h, one(T), ap, bp, 1)
+                      m, h, n - h, one(T), ap, bp, 1, bcols)
         _trmm_right_rec!(T, _padd(A, h * lda + h), lda, _padd(B, h), ldb,
-                         m, n - h, tr, cj, unit, upper, ap, bp)
+                         m, n - h, tr, cj, unit, upper, ap, bp, bcols)
     else
         _trmm_right_rec!(T, _padd(A, h * lda + h), lda, _padd(B, h), ldb,
-                         m, n - h, tr, cj, unit, upper, ap, bp)
+                         m, n - h, tr, cj, unit, upper, ap, bp, bcols)
         ptr, ptr_tr, ptr_cj = _tri_block_right(T, A, lda, 0, h, tr, cj)
         _gemm_update!(T, _padd(B, h), ldb, B, ldb, false, false,
                       ptr, lda, ptr_tr, ptr_cj,
-                      m, n - h, h, one(T), ap, bp, 1)
-        _trmm_right_rec!(T, A, lda, B, ldb, m, h, tr, cj, unit, upper, ap, bp)
+                      m, n - h, h, one(T), ap, bp, 1, bcols)
+        _trmm_right_rec!(T, A, lda, B, ldb, m, h, tr, cj, unit, upper, ap, bp, bcols)
     end
     return nothing
 end
@@ -2576,8 +2594,9 @@ function _tri_threaded!(
             base += chunk
         end
     else
-        # Split rows of X; right updates only pack small column blocks.
-        segcols = _align_up(NB_TRSM, NRv)
+        # Split rows of X. Each task owns a `segcols`-wide packed-B slot, and
+        # its GEMM updates are chunked to that width (see `_gemm_update!`).
+        segcols = _tri_segcols(T)
         nworkers = min(nt, max(1, m))
         sw = cld(m, nworkers)
         @sync for t in 0:(nworkers - 1)
@@ -2591,13 +2610,13 @@ function _tri_threaded!(
                         _trmm_right_rec!(
                             T, pointer(A), Int(lda),
                             _padd(pointer(X), r0 * Int(ldx)), Int(ldx),
-                            r, n, tr, cj, unit, upper, apw, bpw,
+                            r, n, tr, cj, unit, upper, apw, bpw, segcols,
                         )
                     else
                         _trsm_right_rec!(
                             T, pointer(A), Int(lda),
                             _padd(pointer(X), r0 * Int(ldx)), Int(ldx),
-                            r, n, tr, cj, unit, upper, apw, bpw,
+                            r, n, tr, cj, unit, upper, apw, bpw, segcols,
                         )
                     end
                 end

@@ -1265,6 +1265,10 @@ pub fn Blas3(comptime Real: type) type {
             }
         }
 
+        /// Packed-B scratch for one triangular worker: `cols` is the column
+        /// capacity (a multiple of NR) of a `KCP * cols` region at `ptr`.
+        const BPack = struct { ptr: [*]Real, cols: usize };
+
         fn gemmUpdate(
             c: [*]Real,
             ldc: usize,
@@ -1279,30 +1283,38 @@ pub fn Blas3(comptime Real: type) type {
             k: usize,
             alpha: Real,
             ap: [*]Real,
-            bp: [*]Real,
+            bp: BPack,
         ) void {
             if (m == 0 or n == 0 or k == 0) return;
-            const ctx = GemmCtx{
-                .c = c,
-                .ldc = ldc,
-                .a = a,
-                .lda = lda,
-                .a_trans = a_trans,
-                .a_sym = .none,
-                .b = b,
-                .ldb = ldb,
-                .b_trans = b_trans,
-                .b_sym = .none,
-                .uplo_upper = false,
-                .m = m,
-                .n = n,
-                .k = k,
-                .alpha = alpha,
-                .mode = .full,
-                .ap_base = ap,
-                .bp_base = bp,
-            };
-            gemmStrip(&ctx, 0, 1);
+            // The packed-B region only holds `bp.cols` columns (a per-worker
+            // slot when threaded), so update in column chunks that fit it.
+            const step = @min(NC, bp.cols);
+            std.debug.assert(step >= NR and step % NR == 0);
+            var j: usize = 0;
+            while (j < n) : (j += step) {
+                const nj = @min(step, n - j);
+                const ctx = GemmCtx{
+                    .c = c + j,
+                    .ldc = ldc,
+                    .a = a,
+                    .lda = lda,
+                    .a_trans = a_trans,
+                    .a_sym = .none,
+                    .b = if (b_trans == .no) b + j else b + j * ldb,
+                    .ldb = ldb,
+                    .b_trans = b_trans,
+                    .b_sym = .none,
+                    .uplo_upper = false,
+                    .m = m,
+                    .n = nj,
+                    .k = k,
+                    .alpha = alpha,
+                    .mode = .full,
+                    .ap_base = ap,
+                    .bp_base = bp.ptr,
+                };
+                gemmStrip(&ctx, 0, 1);
+            }
         }
 
         // ------------------------------------------------------------------
@@ -1376,8 +1388,7 @@ pub fn Blas3(comptime Real: type) type {
             beta: Real,
             threads: usize,
         ) Error!void {
-            return gemmRaw(
-            ws, .no, .no, c, ldc, a, lda, b, ldb, m, n, k, alpha, beta, threads);
+            return gemmRaw(ws, .no, .no, c, ldc, a, lda, b, ldb, m, n, k, alpha, beta, threads);
         }
 
         pub fn gemmNt(
@@ -1395,8 +1406,7 @@ pub fn Blas3(comptime Real: type) type {
             beta: Real,
             threads: usize,
         ) Error!void {
-            return gemmRaw(
-            ws, .no, .transpose, c, ldc, a, lda, b, ldb, m, n, k, alpha, beta, threads);
+            return gemmRaw(ws, .no, .transpose, c, ldc, a, lda, b, ldb, m, n, k, alpha, beta, threads);
         }
 
         pub fn gemmTn(
@@ -1414,8 +1424,7 @@ pub fn Blas3(comptime Real: type) type {
             beta: Real,
             threads: usize,
         ) Error!void {
-            return gemmRaw(
-            ws, .transpose, .no, c, ldc, a, lda, b, ldb, m, n, k, alpha, beta, threads);
+            return gemmRaw(ws, .transpose, .no, c, ldc, a, lda, b, ldb, m, n, k, alpha, beta, threads);
         }
 
         pub fn gemmTt(
@@ -1433,8 +1442,7 @@ pub fn Blas3(comptime Real: type) type {
             beta: Real,
             threads: usize,
         ) Error!void {
-            return gemmRaw(
-            ws, .transpose, .transpose, c, ldc, a, lda, b, ldb, m, n, k, alpha, beta, threads);
+            return gemmRaw(ws, .transpose, .transpose, c, ldc, a, lda, b, ldb, m, n, k, alpha, beta, threads);
         }
 
         // ------------------------------------------------------------------
@@ -1503,8 +1511,7 @@ pub fn Blas3(comptime Real: type) type {
             beta: Real,
             threads: usize,
         ) Error!void {
-            return syrkRaw(
-            ws, .lower, .no, c, ldc, a, lda, n, k, alpha, beta, threads);
+            return syrkRaw(ws, .lower, .no, c, ldc, a, lda, n, k, alpha, beta, threads);
         }
 
         pub fn syrkUpper(
@@ -1519,8 +1526,7 @@ pub fn Blas3(comptime Real: type) type {
             beta: Real,
             threads: usize,
         ) Error!void {
-            return syrkRaw(
-            ws, .upper, .no, c, ldc, a, lda, n, k, alpha, beta, threads);
+            return syrkRaw(ws, .upper, .no, c, ldc, a, lda, n, k, alpha, beta, threads);
         }
 
         pub fn syr2kRaw(
@@ -1611,6 +1617,9 @@ pub fn Blas3(comptime Real: type) type {
             beta: real_scalar,
             threads: usize,
         ) Error!void {
+            // Complex HERK/HER2K only take A or A^H; reject a plain transpose
+            // (standard BLAS rejects 'T' here) rather than silently using A^H.
+            if (is_cplx and trans == .transpose) return error.InvalidArgument;
             const trC = trans != .no;
             const a_cols = if (trC) n else k;
             if (ldc < @max(n, 1) or lda < @max(a_cols, 1)) return error.DimensionMismatch;
@@ -1668,6 +1677,9 @@ pub fn Blas3(comptime Real: type) type {
             beta: real_scalar,
             threads: usize,
         ) Error!void {
+            // Complex HERK/HER2K only take A or A^H; reject a plain transpose
+            // (standard BLAS rejects 'T' here) rather than silently using A^H.
+            if (is_cplx and trans == .transpose) return error.InvalidArgument;
             const trC = trans != .no;
             const cols = if (trC) n else k;
             if (ldc < @max(n, 1) or lda < @max(cols, 1) or ldb < @max(cols, 1))
@@ -2046,7 +2058,7 @@ pub fn Blas3(comptime Real: type) type {
             n: usize,
             upper: bool,
             ap: [*]Real,
-            bp: [*]Real,
+            bp: BPack,
         ) void {
             const nblocks = (m + NB_TRSM - 1) / NB_TRSM;
             if (!upper) {
@@ -2123,7 +2135,7 @@ pub fn Blas3(comptime Real: type) type {
             n: usize,
             upper: bool,
             ap: [*]Real,
-            bp: [*]Real,
+            bp: BPack,
         ) void {
             const nblocks = (n + NB_TRSM - 1) / NB_TRSM;
             if (!upper) {
@@ -2305,7 +2317,7 @@ pub fn Blas3(comptime Real: type) type {
             nrhs: usize,
             upper: bool,
             ap: [*]Real,
-            bp: [*]Real,
+            bp: BPack,
         ) void {
             if (!upper) {
                 var j0: usize = 0;
@@ -2375,7 +2387,7 @@ pub fn Blas3(comptime Real: type) type {
             nrhs: usize,
             upper: bool,
             ap: [*]Real,
-            bp: [*]Real,
+            bp: BPack,
         ) void {
             if (m <= TRSM_REC_MIN) {
                 trsmLeftBlocked(trans, diag, a, lda, x, ldx, m, nrhs, upper, ap, bp);
@@ -2460,7 +2472,7 @@ pub fn Blas3(comptime Real: type) type {
             n: usize,
             upper: bool,
             ap: [*]Real,
-            bp: [*]Real,
+            bp: BPack,
         ) void {
             if (!upper) {
                 var jb_end: usize = n;
@@ -2529,7 +2541,7 @@ pub fn Blas3(comptime Real: type) type {
             n: usize,
             upper: bool,
             ap: [*]Real,
-            bp: [*]Real,
+            bp: BPack,
         ) void {
             if (n <= TRSM_REC_MIN) {
                 trsmRightBlocked(trans, diag, a, lda, x, ldx, m, n, upper, ap, bp);
@@ -2614,7 +2626,7 @@ pub fn Blas3(comptime Real: type) type {
             n: usize,
             upper: bool,
             ap: [*]Real,
-            bp: [*]Real,
+            bp: BPack,
         ) void {
             if (m <= TRSM_LEAF) {
                 trmmLeftDiag(trans, diag, a, lda, b, ldb, 0, m, n, upper);
@@ -2645,7 +2657,7 @@ pub fn Blas3(comptime Real: type) type {
             n: usize,
             upper: bool,
             ap: [*]Real,
-            bp: [*]Real,
+            bp: BPack,
         ) void {
             if (n <= TRSM_LEAF) {
                 trmmRightDiag(trans, diag, a, lda, b, ldb, m, 0, n, upper);
@@ -2696,7 +2708,7 @@ pub fn Blas3(comptime Real: type) type {
                 const c1 = @min(g.n, c0 + sw);
                 const r = c1 - c0;
                 const ap = g.ws.a.ptr + worker * MC * KCP;
-                const bp = g.ws.b.ptr + worker * KCP * bstride;
+                const bp = BPack{ .ptr = g.ws.b.ptr + worker * KCP * bstride, .cols = bstride };
                 switch (g.trans) {
                     .no => switch (g.diag) {
                         .non_unit => if (g.trmm)
@@ -2735,7 +2747,7 @@ pub fn Blas3(comptime Real: type) type {
                 if (r0 >= g.m) return;
                 const r = @min(sw, g.m - r0);
                 const ap = g.ws.a.ptr + worker * MC * KCP;
-                const bp = g.ws.b.ptr + worker * KCP * g.segcols;
+                const bp = BPack{ .ptr = g.ws.b.ptr + worker * KCP * g.segcols, .cols = g.segcols };
                 switch (g.trans) {
                     .no => switch (g.diag) {
                         .non_unit => if (g.trmm)
@@ -2789,67 +2801,68 @@ pub fn Blas3(comptime Real: type) type {
             const side_left = side == .left;
             const work = mulCap(mulCap(m, n, MIN_PANEL), if (side_left) m else n, MIN_PANEL) / 2;
             const t = effectiveThreads(ws, req, work, if (side_left) n else m);
+            const serial_bp = BPack{ .ptr = ws.b.ptr, .cols = NC };
             if (t <= 1) {
                 switch (trans) {
                     .no => switch (diag) {
                         .non_unit => if (is_trmm)
                             if (side_left)
-                                trmmLeftRec(.no, .non_unit, a, lda, x, ldx, m, n, upper, ws.a.ptr, ws.b.ptr)
+                                trmmLeftRec(.no, .non_unit, a, lda, x, ldx, m, n, upper, ws.a.ptr, serial_bp)
                             else
-                                trmmRightRec(.no, .non_unit, a, lda, x, ldx, m, n, upper, ws.a.ptr, ws.b.ptr)
+                                trmmRightRec(.no, .non_unit, a, lda, x, ldx, m, n, upper, ws.a.ptr, serial_bp)
                         else if (side_left)
-                            trsmLeftRec(.no, .non_unit, a, lda, x, ldx, m, n, upper, ws.a.ptr, ws.b.ptr)
+                            trsmLeftRec(.no, .non_unit, a, lda, x, ldx, m, n, upper, ws.a.ptr, serial_bp)
                         else
-                            trsmRightRec(.no, .non_unit, a, lda, x, ldx, m, n, upper, ws.a.ptr, ws.b.ptr),
+                            trsmRightRec(.no, .non_unit, a, lda, x, ldx, m, n, upper, ws.a.ptr, serial_bp),
                         .unit => if (is_trmm)
                             if (side_left)
-                                trmmLeftRec(.no, .unit, a, lda, x, ldx, m, n, upper, ws.a.ptr, ws.b.ptr)
+                                trmmLeftRec(.no, .unit, a, lda, x, ldx, m, n, upper, ws.a.ptr, serial_bp)
                             else
-                                trmmRightRec(.no, .unit, a, lda, x, ldx, m, n, upper, ws.a.ptr, ws.b.ptr)
+                                trmmRightRec(.no, .unit, a, lda, x, ldx, m, n, upper, ws.a.ptr, serial_bp)
                         else if (side_left)
-                            trsmLeftRec(.no, .unit, a, lda, x, ldx, m, n, upper, ws.a.ptr, ws.b.ptr)
+                            trsmLeftRec(.no, .unit, a, lda, x, ldx, m, n, upper, ws.a.ptr, serial_bp)
                         else
-                            trsmRightRec(.no, .unit, a, lda, x, ldx, m, n, upper, ws.a.ptr, ws.b.ptr),
+                            trsmRightRec(.no, .unit, a, lda, x, ldx, m, n, upper, ws.a.ptr, serial_bp),
                     },
                     .transpose => switch (diag) {
                         .non_unit => if (is_trmm)
                             if (side_left)
-                                trmmLeftRec(.transpose, .non_unit, a, lda, x, ldx, m, n, upper, ws.a.ptr, ws.b.ptr)
+                                trmmLeftRec(.transpose, .non_unit, a, lda, x, ldx, m, n, upper, ws.a.ptr, serial_bp)
                             else
-                                trmmRightRec(.transpose, .non_unit, a, lda, x, ldx, m, n, upper, ws.a.ptr, ws.b.ptr)
+                                trmmRightRec(.transpose, .non_unit, a, lda, x, ldx, m, n, upper, ws.a.ptr, serial_bp)
                         else if (side_left)
-                            trsmLeftRec(.transpose, .non_unit, a, lda, x, ldx, m, n, upper, ws.a.ptr, ws.b.ptr)
+                            trsmLeftRec(.transpose, .non_unit, a, lda, x, ldx, m, n, upper, ws.a.ptr, serial_bp)
                         else
-                            trsmRightRec(.transpose, .non_unit, a, lda, x, ldx, m, n, upper, ws.a.ptr, ws.b.ptr),
+                            trsmRightRec(.transpose, .non_unit, a, lda, x, ldx, m, n, upper, ws.a.ptr, serial_bp),
                         .unit => if (is_trmm)
                             if (side_left)
-                                trmmLeftRec(.transpose, .unit, a, lda, x, ldx, m, n, upper, ws.a.ptr, ws.b.ptr)
+                                trmmLeftRec(.transpose, .unit, a, lda, x, ldx, m, n, upper, ws.a.ptr, serial_bp)
                             else
-                                trmmRightRec(.transpose, .unit, a, lda, x, ldx, m, n, upper, ws.a.ptr, ws.b.ptr)
+                                trmmRightRec(.transpose, .unit, a, lda, x, ldx, m, n, upper, ws.a.ptr, serial_bp)
                         else if (side_left)
-                            trsmLeftRec(.transpose, .unit, a, lda, x, ldx, m, n, upper, ws.a.ptr, ws.b.ptr)
+                            trsmLeftRec(.transpose, .unit, a, lda, x, ldx, m, n, upper, ws.a.ptr, serial_bp)
                         else
-                            trsmRightRec(.transpose, .unit, a, lda, x, ldx, m, n, upper, ws.a.ptr, ws.b.ptr),
+                            trsmRightRec(.transpose, .unit, a, lda, x, ldx, m, n, upper, ws.a.ptr, serial_bp),
                     },
                     .conjugate => switch (diag) {
                         .non_unit => if (is_trmm)
                             if (side_left)
-                                trmmLeftRec(.conjugate, .non_unit, a, lda, x, ldx, m, n, upper, ws.a.ptr, ws.b.ptr)
+                                trmmLeftRec(.conjugate, .non_unit, a, lda, x, ldx, m, n, upper, ws.a.ptr, serial_bp)
                             else
-                                trmmRightRec(.conjugate, .non_unit, a, lda, x, ldx, m, n, upper, ws.a.ptr, ws.b.ptr)
+                                trmmRightRec(.conjugate, .non_unit, a, lda, x, ldx, m, n, upper, ws.a.ptr, serial_bp)
                         else if (side_left)
-                            trsmLeftRec(.conjugate, .non_unit, a, lda, x, ldx, m, n, upper, ws.a.ptr, ws.b.ptr)
+                            trsmLeftRec(.conjugate, .non_unit, a, lda, x, ldx, m, n, upper, ws.a.ptr, serial_bp)
                         else
-                            trsmRightRec(.conjugate, .non_unit, a, lda, x, ldx, m, n, upper, ws.a.ptr, ws.b.ptr),
+                            trsmRightRec(.conjugate, .non_unit, a, lda, x, ldx, m, n, upper, ws.a.ptr, serial_bp),
                         .unit => if (is_trmm)
                             if (side_left)
-                                trmmLeftRec(.conjugate, .unit, a, lda, x, ldx, m, n, upper, ws.a.ptr, ws.b.ptr)
+                                trmmLeftRec(.conjugate, .unit, a, lda, x, ldx, m, n, upper, ws.a.ptr, serial_bp)
                             else
-                                trmmRightRec(.conjugate, .unit, a, lda, x, ldx, m, n, upper, ws.a.ptr, ws.b.ptr)
+                                trmmRightRec(.conjugate, .unit, a, lda, x, ldx, m, n, upper, ws.a.ptr, serial_bp)
                         else if (side_left)
-                            trsmLeftRec(.conjugate, .unit, a, lda, x, ldx, m, n, upper, ws.a.ptr, ws.b.ptr)
+                            trsmLeftRec(.conjugate, .unit, a, lda, x, ldx, m, n, upper, ws.a.ptr, serial_bp)
                         else
-                            trsmRightRec(.conjugate, .unit, a, lda, x, ldx, m, n, upper, ws.a.ptr, ws.b.ptr),
+                            trsmRightRec(.conjugate, .unit, a, lda, x, ldx, m, n, upper, ws.a.ptr, serial_bp),
                     },
                 }
                 return;
@@ -2970,8 +2983,7 @@ pub fn Blas3(comptime Real: type) type {
             alpha: Real,
             threads: usize,
         ) Error!void {
-            return trsmRaw(
-            ws, .left, .lower, .no, .non_unit, l, ldl, x, ldx, n, nrhs, alpha, threads);
+            return trsmRaw(ws, .left, .lower, .no, .non_unit, l, ldl, x, ldx, n, nrhs, alpha, threads);
         }
 
         pub fn trsmUpper(
@@ -2985,8 +2997,7 @@ pub fn Blas3(comptime Real: type) type {
             alpha: Real,
             threads: usize,
         ) Error!void {
-            return trsmRaw(
-            ws, .left, .upper, .no, .non_unit, u, ldu, x, ldx, n, nrhs, alpha, threads);
+            return trsmRaw(ws, .left, .upper, .no, .non_unit, u, ldu, x, ldx, n, nrhs, alpha, threads);
         }
     };
 }
@@ -3936,12 +3947,14 @@ const xblas = struct {
     }
 
     fn triAll(comptime T: type, comptime is_trmm: bool, comptime transes: []const Trans) !void {
+        try triCheck(T, is_trmm, transes, &.{ .left, .right }, 5, 4);
+    }
+
+    fn triCheck(comptime T: type, comptime is_trmm: bool, comptime transes: []const Trans, sides: []const Side, m: usize, n: usize) !void {
         const B = Blas3(T);
         var ws = try B.Workspace.init(std.testing.allocator, std.testing.io, 4);
         defer ws.deinit();
-        const m: usize = 5;
-        const n: usize = 4;
-        for ([_]Side{ .left, .right }) |side| {
+        for (sides) |side| {
             for ([_]Uplo{ .lower, .upper }) |uplo| {
                 for (transes) |tr| {
                     for ([_]Diag{ .non_unit, .unit }) |diag| {
@@ -3954,6 +3967,14 @@ const xblas = struct {
                         defer std.testing.allocator.free(x);
                         fill(T, a, 11);
                         fill(T, x0, 12);
+                        if (ad > 16) {
+                            // Keep large triangular systems well conditioned.
+                            const inv: f64 = 1.0 / @as(f64, @floatFromInt(ad));
+                            for (a) |*v| {
+                                const z = cval(T, v.*);
+                                v.* = scalar(T, z.re * inv, z.im * inv);
+                            }
+                        }
                         for (0..ad) |i| a[i * ad + i] = scalar(T, 3, 1);
                         @memcpy(x, x0);
                         const alpha = scalar(T, 1.1, 0.2);
@@ -4056,6 +4077,16 @@ test "blas3 extended GEMM complex orientations" {
     try xblas.gemmAll(ComplexF32, &.{ .no, .transpose, .conjugate });
 }
 
+test "complex HERK/HER2K reject a plain transpose" {
+    const B = Blas3(ComplexF64);
+    var ws = try B.Workspace.init(std.testing.allocator, std.testing.io, 1);
+    defer ws.deinit();
+    var a: [4]ComplexF64 = @splat(.{ .re = 1, .im = 0 });
+    var c: [4]ComplexF64 = @splat(.{ .re = 0, .im = 0 });
+    try std.testing.expectError(error.InvalidArgument, B.herkRaw(&ws, .lower, .transpose, &c, 2, &a, 2, 2, 2, 1, 0, 1));
+    try std.testing.expectError(error.InvalidArgument, B.her2kRaw(&ws, .lower, .transpose, &c, 2, &a, 2, &a, 2, 2, 2, .{ .re = 1, .im = 0 }, 0, 1));
+}
+
 test "blas3 extended rank-k variants" {
     for ([_]bool{ false, true }) |up| {
         for ([_]Trans{ .no, .transpose }) |tr| {
@@ -4111,4 +4142,17 @@ test "blas3 extended generic f16 kernels" {
 test "blas3 extended blocked/threaded TRSM/TRMM" {
     try xblas.blocked(f64);
     try xblas.blocked(ComplexF64);
+}
+
+test "blas3 threaded right-side TRMM/TRSM wider than a worker's B slot" {
+    // Each right-side worker owns only a NB_TRSM-wide packed-B slot, while the
+    // recursive updates span far more columns; this used to overflow into the
+    // neighbouring worker's slot (and past the end of ws.b).
+    inline for (.{ f64, ComplexF64 }) |T| {
+        const B = Blas3(T);
+        const n = 4 * B.NB_TRSM + 5;
+        const trs: []const Trans = if (T == ComplexF64) &.{ .no, .conjugate } else &.{ .no, .transpose };
+        try xblas.triCheck(T, true, trs, &.{.right}, 64, n);
+        try xblas.triCheck(T, false, trs, &.{.right}, 64, n);
+    }
 }
