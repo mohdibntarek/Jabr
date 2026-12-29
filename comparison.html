@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Comparison with other libraries — Jabr docs</title>
+<title>Library comparison — Jabr docs</title>
 <style>:root { color-scheme: light dark; --bg:#ffffff; --fg:#1f2328; --muted:#59636e;
   --accent:#0969da; --border:#d0d7de; --code:#f6f8fa; --side:#f6f8fa;
   --hl-comment:#59636e; --hl-string:#0a3069; --hl-keyword:#cf222e;
@@ -29,6 +29,20 @@ nav.sidebar a:hover { background:var(--border); }
 nav.sidebar a.active { background:var(--accent); color:#fff; font-weight:600; }
 nav.sidebar a.source { margin-top:1rem; border-top:1px solid var(--border);
   border-radius:0; padding-top:.75rem; color:var(--muted); }
+.lang-switch { display:flex; gap:.25rem; padding:.2rem; margin:0 0 .65rem;
+  background:var(--bg); border:1px solid var(--border); border-radius:8px; }
+nav.sidebar .lang-switch a { flex:1; text-align:center; margin:0; padding:.3rem .4rem;
+  font-size:.86rem; font-weight:600; border-radius:6px; color:var(--muted); }
+nav.sidebar .lang-switch a:hover { background:var(--border); color:var(--fg); }
+nav.sidebar .lang-switch a.active { background:var(--accent); color:#fff; }
+.nav-group { margin-top:.75rem; padding-top:.65rem; border-top:1px solid var(--border); }
+.nav-label { font-size:.72rem; font-weight:700; letter-spacing:.04em;
+  text-transform:uppercase; color:var(--muted); padding:0 .55rem .2rem; }
+.nav-sub { font-size:.75rem; font-weight:600; color:var(--muted); padding:.45rem .55rem .1rem; }
+.pager { display:flex; justify-content:space-between; gap:1rem; margin-top:2.5rem;
+  padding-top:1rem; border-top:1px solid var(--border); font-weight:600; }
+.pager a { text-decoration:none; }
+.pager .next { margin-left:auto; text-align:right; }
 main { padding:2rem 2.5rem 4rem; max-width:1050px; }
 h1,h2,h3 { line-height:1.25; margin-top:1.6em; }
 h1 { margin-top:0; border-bottom:1px solid var(--border); padding-bottom:.35rem; }
@@ -68,21 +82,31 @@ blockquote { margin:1rem 0; padding:.4rem 1rem; border-left:4px solid var(--bord
 <nav class="sidebar">
 <h1>Jabr</h1>
 <p>Matrix algebra in Julia and Zig</p>
+<div class="lang-switch" role="group" aria-label="Language">
+  <a href="julia/index.html">Julia</a>
+  <a href="zig/index.html">Zig</a>
+</div>
 <a href="index.html">Overview</a>
-<a href="api.html">Ergonomic API</a>
+<div class="nav-group"><div class="nav-label">Language guides</div>
+<a href="julia/index.html">Julia guide →</a>
+<a href="zig/index.html">Zig guide →</a>
+</div>
+<div class="nav-group"><div class="nav-label">Project reference</div>
+<a href="capi.html">C ABI</a>
 <a href="architecture.html">Architecture</a>
-<a href="blas3.html">BLAS-3 kernels</a>
+<a href="kernel-design.html">Kernel design</a>
 <a href="benchmarking.html">Benchmarking</a>
 <a href="comparison.html" class="active">Library comparison</a>
+</div>
 <a class="source" href="https://github.com/mohdibntarek/Jabr">Source on GitHub ↗</a>
 </nav>
 <main>
-<div class="markdown"><h1>Comparison with other libraries</h1>
+<div class="markdown"><h1 id="comparison-with-other-libraries">Comparison with other libraries</h1>
 <p>This page compares Jabr&#39;s BLAS-3 kernels, in both Julia &#40;<code>Jabr.JuliaBlas3</code>&#41; and Zig &#40;<code>jabr.Blas3</code>&#41;, with permissively licensed matmul and BLAS-3 libraries. Every library is measured under the same protocol on the same machine.</p>
 <p>These libraries are <strong>benchmark references only</strong>. None of them is a dependency of Jabr. They live in a separate, pinned environment &#40;<code>benchmark/compare/</code>&#41;, and the comparison is run by hand, never in CI. Performance work on Jabr itself is tracked in <a href="https://github.com/mohdibntarek/Jabr/issues/3">issue #3</a>; this comparison is <a href="https://github.com/mohdibntarek/Jabr/issues/5">issue #5</a>.</p>
-<h2>Libraries</h2>
+<h2 id="libraries">Libraries</h2>
 <table><tr><th align="right">Library</th><th align="right">License</th><th align="right">Version</th><th align="right">How it is called</th></tr><tr><td align="right">Jabr &#40;Julia&#41;</td><td align="right">MIT</td><td align="right">this repository</td><td align="right"><code>gemm_nn&#33;</code>, <code>gemm_nt&#33;</code>, <code>syrk_lower&#33;</code>, <code>trsm_lower&#33;</code>, <code>trsm_upper&#33;</code> &#40;row-major&#41;</td></tr><tr><td align="right">Jabr &#40;Zig&#41;</td><td align="right">MIT</td><td align="right">this repository</td><td align="right"><code>native/bench/bench_cases.zig</code> &#40;row-major&#41;</td></tr><tr><td align="right">OpenBLAS</td><td align="right">BSD-3-Clause</td><td align="right">0.3.29 &#40;Julia&#39;s bundled build&#41;</td><td align="right"><code>LinearAlgebra.BLAS</code> &#40;column-major&#41;</td></tr><tr><td align="right">BLIS</td><td align="right">BSD-3-Clause</td><td align="right">2.0.0 &#40;<code>blis_jll</code>&#41;</td><td align="right">BLAS interface <code>dgemm_64_</code> etc. &#40;column-major&#41;</td></tr><tr><td align="right">BLASFEO</td><td align="right">BSD-2-Clause</td><td align="right">0.1.4 &#40;<code>blasfeo_jll</code>, high-performance, panel-major&#41;</td><td align="right">native <code>blasfeo_&#91;ds&#93;gemm_nn/nt</code>, <code>syrk_ln</code>, <code>trsm_rltn/rutn</code></td></tr><tr><td align="right">Octavian.jl</td><td align="right">MIT</td><td align="right">0.3.29</td><td align="right"><code>matmul&#33;</code> / <code>matmul_serial&#33;</code></td></tr><tr><td align="right">Tullio.jl &#43; LoopVectorization.jl</td><td align="right">MIT</td><td align="right">0.3.10 &#43; 0.12.178</td><td align="right"><code>@tullio</code> with and without <code>threads&#61;false</code></td></tr><tr><td align="right">StaticArrays.jl</td><td align="right">MIT</td><td align="right">1.9.27</td><td align="right"><code>SMatrix</code> products &#40;sizes ≤ 32&#41;</td></tr><tr><td align="right">oneDNN</td><td align="right">Apache-2.0</td><td align="right">3.5.3 &#40;<code>oneDNN_jll</code>&#41;</td><td align="right"><code>dnnl_sgemm</code> &#40;row-major, Float32&#41;</td></tr><tr><td align="right">XNNPACK</td><td align="right">BSD-3-Clause</td><td align="right">2021-06-22 &#40;<code>XNNPACK_jll</code>&#41;</td><td align="right">fully-connected operator &#40;row-major, Float32&#41;</td></tr><tr><td align="right">faer</td><td align="right">MIT</td><td align="right">0.22.6 &#40;Rust, rayon&#41;</td><td align="right"><code>matmul</code>, triangular <code>matmul</code> &#40;SYRK&#41;, <code>solve_*_triangular_in_place</code></td></tr><tr><td align="right">libxsmm</td><td align="right">BSD-3-Clause</td><td align="right">1.17 &#40;<code>617beb4</code>, built from source&#41;</td><td align="right">JIT kernels from <code>libxsmm_&#91;ds&#93;mmdispatch</code> &#40;column-major&#41;</td></tr></table>
-<h2>Method</h2>
+<h2 id="method">Method</h2>
 <p><code>benchmark/compare/compare.jl</code> drives everything. The in-process adapters live in that file; Jabr&#39;s Zig kernels and faer run through small case-driven programs &#40;<code>native/bench/bench_cases.zig</code>, <code>benchmark/compare/faer_bench</code>&#41; that follow the same protocol:</p>
 <ol>
 <li><p><strong>Warm-up.</strong> One call on fresh inputs.</p>
@@ -99,7 +123,7 @@ blockquote { margin:1rem 0; padding:.4rem 1rem; border-left:4px solid var(--bord
 <p>Problem shapes and FLOP counts match <code>benchmark/bench_blas3.jl</code>:</p>
 <table><tr><th align="right">Kernel</th><th align="right">Shape</th><th align="right">FLOPs</th></tr><tr><td align="right">GEMM</td><td align="right"><code>m³</code></td><td align="right"><code>2·m·n·k</code></td></tr><tr><td align="right">SYRK</td><td align="right"><code>n×k</code></td><td align="right"><code>n²·k</code></td></tr><tr><td align="right">TRSM</td><td align="right"><code>n×nrhs</code></td><td align="right"><code>n²·nrhs</code></td></tr></table>
 <p>All runs use α &#61; 1 and β &#61; 0. Each library uses its native layout &#40;row-major, column-major or panel-major&#41;, so the work done is the same.</p>
-<h3>Fairness notes</h3>
+<h3 id="fairness-notes">Fairness notes</h3>
 <ul>
 <li><p><strong>Setup outside the timer.</strong> BLASFEO operands are packed to panel-major once, before timing, which is how BLASFEO is meant to be used. XNNPACK packs its weights &#40;the B matrix&#41; when the operator is created. libxsmm JIT-compiles a kernel per shape, once. All other libraries pack inside every call, as Jabr does.</p>
 </li>
@@ -116,7 +140,7 @@ blockquote { margin:1rem 0; padding:.4rem 1rem; border-left:4px solid var(--bord
 <li><p><strong>Noise.</strong> On a 4-core laptop with frequency scaling, 4-thread rows can vary a lot between runs. Compare several runs before drawing conclusions.</p>
 </li>
 </ul>
-<h2>Running</h2>
+<h2 id="running">Running</h2>
 <pre><code class="language-sh">julia <span class="hl-flag">--project</span>=benchmark/compare <span class="hl-flag">-e</span> <span class="hl-string">'using Pkg; Pkg.instantiate()'</span>
 <span class="hl-comment"># optional: libxsmm 1.17 built from source (GCC 15+ needs -std=gnu17)</span>
 <span class="hl-comment">#   make STATIC=0 BLAS=0 ECFLAGS=-std=gnu17 &amp;&amp; export JABR_LIBXSMM=$PWD/lib/libxsmm.so</span>
@@ -125,6 +149,7 @@ JABR_ZIG=zig julia <span class="hl-flag">-t4</span> <span class="hl-flag">--proj
 julia <span class="hl-flag">-t4</span> <span class="hl-flag">--project</span>=benchmark/compare benchmark/compare/compare.jl <span class="hl-flag">--suite</span>=small <span class="hl-flag">--threads</span>=1</code></pre>
 <p><code>--suite&#61;full</code> adds 2048-sized cases. <code>--libs&#61;</code>, <code>--types&#61;</code> and <code>--threads&#61;</code> restrict a run. Zig 0.17&#43; and Cargo are needed for the Zig and faer runners; if either is missing, that library is skipped with a warning.</p>
 </div>
+
 
 </main>
 </div>

@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Repository architecture — Jabr docs</title>
+<title>Architecture — Jabr docs</title>
 <style>:root { color-scheme: light dark; --bg:#ffffff; --fg:#1f2328; --muted:#59636e;
   --accent:#0969da; --border:#d0d7de; --code:#f6f8fa; --side:#f6f8fa;
   --hl-comment:#59636e; --hl-string:#0a3069; --hl-keyword:#cf222e;
@@ -29,6 +29,20 @@ nav.sidebar a:hover { background:var(--border); }
 nav.sidebar a.active { background:var(--accent); color:#fff; font-weight:600; }
 nav.sidebar a.source { margin-top:1rem; border-top:1px solid var(--border);
   border-radius:0; padding-top:.75rem; color:var(--muted); }
+.lang-switch { display:flex; gap:.25rem; padding:.2rem; margin:0 0 .65rem;
+  background:var(--bg); border:1px solid var(--border); border-radius:8px; }
+nav.sidebar .lang-switch a { flex:1; text-align:center; margin:0; padding:.3rem .4rem;
+  font-size:.86rem; font-weight:600; border-radius:6px; color:var(--muted); }
+nav.sidebar .lang-switch a:hover { background:var(--border); color:var(--fg); }
+nav.sidebar .lang-switch a.active { background:var(--accent); color:#fff; }
+.nav-group { margin-top:.75rem; padding-top:.65rem; border-top:1px solid var(--border); }
+.nav-label { font-size:.72rem; font-weight:700; letter-spacing:.04em;
+  text-transform:uppercase; color:var(--muted); padding:0 .55rem .2rem; }
+.nav-sub { font-size:.75rem; font-weight:600; color:var(--muted); padding:.45rem .55rem .1rem; }
+.pager { display:flex; justify-content:space-between; gap:1rem; margin-top:2.5rem;
+  padding-top:1rem; border-top:1px solid var(--border); font-weight:600; }
+.pager a { text-decoration:none; }
+.pager .next { margin-left:auto; text-align:right; }
 main { padding:2rem 2.5rem 4rem; max-width:1050px; }
 h1,h2,h3 { line-height:1.25; margin-top:1.6em; }
 h1 { margin-top:0; border-bottom:1px solid var(--border); padding-bottom:.35rem; }
@@ -68,18 +82,28 @@ blockquote { margin:1rem 0; padding:.4rem 1rem; border-left:4px solid var(--bord
 <nav class="sidebar">
 <h1>Jabr</h1>
 <p>Matrix algebra in Julia and Zig</p>
+<div class="lang-switch" role="group" aria-label="Language">
+  <a href="julia/index.html">Julia</a>
+  <a href="zig/index.html">Zig</a>
+</div>
 <a href="index.html">Overview</a>
-<a href="api.html">Ergonomic API</a>
+<div class="nav-group"><div class="nav-label">Language guides</div>
+<a href="julia/index.html">Julia guide →</a>
+<a href="zig/index.html">Zig guide →</a>
+</div>
+<div class="nav-group"><div class="nav-label">Project reference</div>
+<a href="capi.html">C ABI</a>
 <a href="architecture.html" class="active">Architecture</a>
-<a href="blas3.html">BLAS-3 kernels</a>
+<a href="kernel-design.html">Kernel design</a>
 <a href="benchmarking.html">Benchmarking</a>
 <a href="comparison.html">Library comparison</a>
+</div>
 <a class="source" href="https://github.com/mohdibntarek/Jabr">Source on GitHub ↗</a>
 </nav>
 <main>
-<div class="markdown"><h1>Repository architecture</h1>
-<p>Jabr is a dependency-free matrix algebra library with <strong>independent native implementations</strong> of a small BLAS-3 kernel set in Julia and Zig. The two implementations share conventions &#40;row-major flat buffers, explicit leading dimensions, <code>threads</code>/workspace semantics&#41; and are independent native implementations.</p>
-<h2>High-level component map</h2>
+<div class="markdown"><h1 id="repository-architecture">Repository architecture</h1>
+<p>Jabr is a dependency-free matrix algebra library with <strong>independent native implementations</strong> of BLAS levels 1, 2 and 3 in Julia and Zig. The two implementations share conventions &#40;row-major flat buffers at the bottom, a strided flag-level layer above them, and <code>threads</code>/workspace semantics&#41;, and both are reachable from Julia. Layout matrices of the <code>Jabr.Julia</code> family call the Julia kernels, and the <code>Jabr.Zig</code> family calls the Zig library through its C ABI. Both families share one storage representation.</p>
+<h2 id="high-level-component-map">High-level component map</h2>
 <pre><code class="language-text">                      ┌──────────────────────────────────────────┐
                       │                 Jabr repo                 │
                       └──────────────────────────────────────────┘
@@ -88,11 +112,15 @@ blockquote { margin:1rem 0; padding:.4rem 1rem; border-left:4px solid var(--bord
         │        Julia package          │    │         Native Zig library         │
         │        src/Jabr.jl            │    │        native/src/jabr.zig         │
         │                               │    │                                    │
-        │  Jabr.JuliaBlas3              │    │  jabr.Blas3(T)                     │
-        │   ├─ Workspace{T}             │    │   ├─ Workspace                     │
-        │   ├─ SIMD kernels (f32/f64)   │    │   ├─ SIMD microkernel (f32/f64)    │
-        │   ├─ generic scalar fallback  │    │   ├─ generic scalar microkernel    │
-        │   └─ threaded task execution  │    │   └─ persistent worker pool        │
+        │  Julia/Zig layout matrices,   │    │  matrix.zig types + linalg.zig     │
+        │  views, packed, linalg.jl,    │    │  sugar (mul, ldiv, mulVec, ...)    │
+        │  Jabr.BLAS, BLAS-3 sugar      │    │                                    │
+        │   │                    │      │    │  jabr.Blas3(T) / Blas12(T)         │
+        │   ▼                    ▼      │    │   ├─ strided flag-level layer      │
+        │  JuliaBlas3,       Jabr.Zig ──┼─C ABI─► capi.zig (libjabr, jabr.h)    │
+        │  JuliaBlas12                  │    │   ├─ SIMD + generic microkernels   │
+        │   ├─ SIMD + generic paths     │    │   └─ persistent worker pool        │
+        │   └─ threaded task execution  │    │                                    │
         └───────────────┬───────────────┘    └──────────────┬─────────────────────┘
                         │                                  │
                         ▼                                  ▼
@@ -103,9 +131,9 @@ blockquote { margin:1rem 0; padding:.4rem 1rem; border-left:4px solid var(--bord
                                        ▼
                          docs/ + scripts/build_docs.jl
                          CI (.github/workflows/ci.yml, docs.yml, docs-preview-cleanup.yml)</code></pre>
-<h2>Directory and file responsibilities</h2>
-<table><tr><th align="right">Path</th><th align="right">Role</th></tr><tr><td align="right"><code>Project.toml</code></td><td align="right">Julia package <code>Jabr</code>; standard-library <code>LinearAlgebra</code> dependency, <code>Test</code> only as test extra</td></tr><tr><td align="right"><code>src/Jabr.jl</code></td><td align="right">Module root; includes <code>blas3_julia.jl</code> and <code>api.jl</code></td></tr><tr><td align="right"><code>src/blas3_julia.jl</code></td><td align="right"><code>Jabr.JuliaBlas3</code>: low-level full BLAS-3 kernels &#40;GEMM/SYRK/SYR2K/HERK/HER2K/SYMM/HEMM/TRMM/TRSM&#41;, real&#43;complex SIMD and generic scalar paths, threading</td></tr><tr><td align="right"><code>src/api.jl</code></td><td align="right"><code>Jabr</code> ergonomic matrix API: <code>gemm&#33;</code>/<code>syrk&#33;</code>/<code>trsm&#33;</code> and friends, column-major descriptor mapping, <code>RowMajorMatrix</code>/<code>ColMajorMatrix</code>, per-task workspace cache, <code>LinearAlgebra</code> integration</td></tr><tr><td align="right"><code>native/build.zig</code></td><td align="right">Zig build: <code>zig build test</code>, <code>zig build bench</code> &#40;native benchmark CLI&#41;, <code>zig build example</code> &#40;runs the usage example&#41;</td></tr><tr><td align="right"><code>native/src/jabr.zig</code></td><td align="right">Zig library root <code>jabr</code>: <code>MatrixView</code>/<code>ConstMatrixView</code>, comptime-generic <code>Blas3&#40;Real&#41;</code> kernels, sugar &#43; low-level BLAS-3 APIs, real/complex SIMD, tests</td></tr><tr><td align="right"><code>native/src/blas3_config.zig</code></td><td align="right">Comptime CPU architecture/cache model and blocking/tile selection</td></tr><tr><td align="right"><code>native/src/complex.zig</code></td><td align="right">Dependency-free complex scalar type implementing <code>ScalarOps</code></td></tr><tr><td align="right"><code>native/src/scalar_ops.zig</code></td><td align="right">Comptime scalar-ops protocol &#40;<code>ScalarOps&#40;T&#41;</code>&#41; for generic types</td></tr><tr><td align="right"><code>native/src/pool.zig</code></td><td align="right">Persistent worker pool for threaded Zig macro-kernel jobs</td></tr><tr><td align="right"><code>native/bench/bench_blas3.zig</code></td><td align="right">Native Zig benchmark CLI emitting TSV metrics</td></tr><tr><td align="right"><code>native/bench/bench_cases.zig</code></td><td align="right">Case-driven Zig runner for the library comparison &#40;<code>benchmark/compare/</code>&#41;</td></tr><tr><td align="right"><code>benchmark/compare/</code></td><td align="right">Comparison with other permissively licensed libraries: <code>compare.jl</code>, the faer runner, a pinned environment and raw results; run manually, never in CI</td></tr><tr><td align="right"><code>native/examples/usage.zig</code></td><td align="right">Zig usage example shown in the docs; run in CI</td></tr><tr><td align="right"><code>examples/usage.jl</code></td><td align="right">Julia usage example shown in the docs; run in CI</td></tr><tr><td align="right"><code>benchmark/bench_blas3.jl</code></td><td align="right">Paired/alternating Julia &#43; OpenBLAS reference &#43; native Zig CLI, merges 1/4/8-thread tables and dispersion stats</td></tr><tr><td align="right"><code>test/runtests.jl</code></td><td align="right">Julia tests: f32/f64, complex, generic types, threaded equivalence, errors; includes <code>test/coverage_matrix.jl</code>, <code>test/api.jl</code> and <code>test/blas3_extended.jl</code></td></tr><tr><td align="right"><code>docs/</code></td><td align="right">Markdown documentation &#40;ergonomic API, architecture, kernels, benchmarks&#41;</td></tr><tr><td align="right"><code>scripts/check_docs.jl</code></td><td align="right">Dependency-free docs validation &#40;files, fences, links&#41;</td></tr><tr><td align="right"><code>scripts/build_docs.jl</code></td><td align="right">Dependency-free static HTML renderer using Julia stdlib <code>Markdown</code></td></tr><tr><td align="right"><code>scripts/highlight.jl</code></td><td align="right">Build-time syntax highlighting of Julia/Zig/shell/TOML code blocks &#40;no client-side JavaScript&#41;</td></tr><tr><td align="right"><code>.github/workflows/ci.yml</code></td><td align="right">Zig tests &#40;plus a compile-only check of the benchmark CLI&#41; and Julia tests; benchmarks are not run in CI</td></tr><tr><td align="right"><code>.github/workflows/docs.yml</code></td><td align="right">Builds the HTML docs on every push/PR and publishes them to the <code>gh-pages</code> branch: <code>main</code> at the site root, same-repository PRs under <code>preview/PR&lt;n&gt;/</code> &#40;linked from a PR comment&#41;</td></tr><tr><td align="right"><code>.github/workflows/docs-preview-cleanup.yml</code></td><td align="right">Removes a PR&#39;s docs preview from <code>gh-pages</code> when the PR closes &#40;or all closed PRs&#39; previews when run manually&#41;</td></tr></table>
-<h2>Julia architecture &#40;<code>src/</code>&#41;</h2>
+<h2 id="directory-and-file-responsibilities">Directory and file responsibilities</h2>
+<table><tr><th align="right">Path</th><th align="right">Role</th></tr><tr><td align="right"><code>Project.toml</code></td><td align="right">Julia package <code>Jabr</code>; no runtime dependencies, <code>LinearAlgebra</code> weak dependency &#40;extension&#41;, <code>LinearAlgebra</code>/<code>Random</code>/<code>Test</code> test extras</td></tr><tr><td align="right"><code>src/Jabr.jl</code></td><td align="right">Module root; includes the files below in dependency order</td></tr><tr><td align="right"><code>src/blas3_julia.jl</code></td><td align="right"><code>Jabr.JuliaBlas3</code>: low-level full BLAS-3 kernels &#40;GEMM/SYRK/SYR2K/HERK/HER2K/SYMM/HEMM/TRMM/TRSM&#41; and the strided flag-level cores &#40;<code>_gemm_core&#33;</code>, <code>_rankk_core&#33;</code>, <code>_symm_core&#33;</code>, <code>_tri_core&#33;</code>&#41;, real&#43;complex SIMD and generic scalar paths, threading</td></tr><tr><td align="right"><code>src/blas12_julia.jl</code></td><td align="right"><code>Jabr.JuliaBlas12</code>: BLAS-1/2 kernels on dense, band and packed storage</td></tr><tr><td align="right"><code>src/layout.jl</code></td><td align="right"><code>AbstractLayoutMatrix</code>, <code>RowMajor</code>/<code>ColMajor</code>, indexing, zero-copy <code>transpose</code>/<code>view</code>/<code>unbox</code>, and the flag-level operation interface &#40;<code>_lgemm&#33;</code>, <code>_lrankk&#33;</code>, <code>_lsymm&#33;</code>, <code>_ltri&#33;</code>, <code>_lgemmt&#33;</code>&#41; that each workspace type implements</td></tr><tr><td align="right"><code>src/julia_matrix.jl</code></td><td align="right"><code>Jabr.Julia.LayoutMatrix</code> and the Julia-kernel implementation of the flag-level operations</td></tr><tr><td align="right"><code>src/zig.jl</code>, <code>src/zig_blas12.jl</code></td><td align="right"><code>Jabr.Zig.LayoutMatrix</code>, <code>Float80</code>/<code>Float128</code>, <code>libjabr</code> loading, <code>Zig.Workspace</code>, and <code>ccall</code> wrappers for every C ABI routine</td></tr><tr><td align="right"><code>src/views.jl</code></td><td align="right"><code>ConjView</code>, <code>TriangularView</code>, <code>SymmetricView</code>, <code>HermitianView</code> and their constructors</td></tr><tr><td align="right"><code>src/packed.jl</code>, <code>src/packed_ops.jl</code></td><td align="right">Packed symmetric/Hermitian/triangular types &#40;both families&#41;, indexing, products, solves, rank updates</td></tr><tr><td align="right"><code>src/api.jl</code></td><td align="right">BLAS-3 sugar &#40;<code>gemm&#33;</code>/<code>syrk&#33;</code>/<code>trsm&#33;</code>/<code>gemmt&#33;</code> and friends&#41;, column-major descriptor mapping, <code>rowmajor</code>/<code>colmajor</code>/<code>unbox</code>, per-task workspace cache, exports</td></tr><tr><td align="right"><code>src/linalg.jl</code></td><td align="right"><code>*</code>, <code>\</code>, <code>/</code>, <code>Jabr.mul&#33;</code>/<code>lmul&#33;</code>/<code>rmul&#33;</code>/<code>ldiv&#33;</code>/<code>rdiv&#33;</code>: operand-structure dispatch onto GEMM/SYMM/TRMM/TRSM/GEMV/... with LinearAlgebra semantics</td></tr><tr><td align="right"><code>src/blas.jl</code></td><td align="right"><code>Jabr.BLAS</code>: <code>LinearAlgebra.BLAS</code>-compatible levels 1–3 with backend selection</td></tr><tr><td align="right"><code>ext/JabrLinearAlgebraExt.jl</code></td><td align="right">Routes <code>LinearAlgebra.mul&#33;</code> &amp; co. and LinearAlgebra&#39;s wrappers &#40;in any nesting&#41; to Jabr</td></tr><tr><td align="right"><code>native/build.zig</code></td><td align="right">Zig build: <code>zig build lib</code> &#40;<code>libjabr</code> &#43; <code>jabr.h</code>&#41;, <code>test</code>, <code>bench</code> &#40;native benchmark CLI&#41;, <code>example</code>, <code>c-example</code></td></tr><tr><td align="right"><code>native/src/jabr.zig</code></td><td align="right">Zig library root <code>jabr</code>: comptime-generic <code>Blas3&#40;Real&#41;</code> kernels, strided layer &#40;<code>gemmStrided</code>, <code>gemmtStrided</code>, ...&#41;, <code>MatrixView</code>-based BLAS-3 sugar, low-level APIs, real/complex SIMD</td></tr><tr><td align="right"><code>native/src/blas12.zig</code></td><td align="right"><code>Blas12&#40;T&#41;</code>: BLAS-1/2 kernels and structured × dense routines on dense/band/packed <code>Storage</code></td></tr><tr><td align="right"><code>native/src/matrix.zig</code></td><td align="right">Native <code>Matrix</code>/<code>Vector</code>/view/packed types</td></tr><tr><td align="right"><code>native/src/linalg.zig</code></td><td align="right">LinearAlgebra-style sugar &#40;<code>mul</code>, <code>lmul</code>, <code>ldiv</code>, <code>mulVec</code>, <code>rankUpdate</code>, BLAS-named level-1/2 functions&#41;, re-exported through <code>Blas3&#40;T&#41;</code></td></tr><tr><td align="right"><code>native/src/capi.zig</code>, <code>native/include/jabr.h</code></td><td align="right">C ABI &#40;version 2&#41; for every scalar type and its header</td></tr><tr><td align="right"><code>native/src/*_test.zig</code></td><td align="right">Zig unit tests &#40;layouts, BLAS-1/2, packed, every operand pairing&#41;</td></tr><tr><td align="right"><code>native/src/blas3_config.zig</code></td><td align="right">Comptime CPU architecture/cache model and blocking/tile selection</td></tr><tr><td align="right"><code>native/src/complex.zig</code></td><td align="right">Dependency-free complex scalar type implementing <code>ScalarOps</code></td></tr><tr><td align="right"><code>native/src/scalar_ops.zig</code></td><td align="right">Comptime scalar-ops protocol &#40;<code>ScalarOps&#40;T&#41;</code>&#41; for generic types</td></tr><tr><td align="right"><code>native/src/pool.zig</code></td><td align="right">Persistent worker pool for threaded Zig macro-kernel jobs</td></tr><tr><td align="right"><code>native/bench/bench_blas3.zig</code></td><td align="right">Native Zig benchmark CLI emitting TSV metrics</td></tr><tr><td align="right"><code>native/bench/bench_cases.zig</code></td><td align="right">Case-driven Zig runner for the library comparison &#40;<code>benchmark/compare/</code>&#41;</td></tr><tr><td align="right"><code>benchmark/compare/</code></td><td align="right">Comparison with other permissively licensed libraries: <code>compare.jl</code>, the faer runner, a pinned environment and raw results; run manually, never in CI</td></tr><tr><td align="right"><code>native/examples/usage.zig</code></td><td align="right">Zig usage example shown in the docs; run in CI</td></tr><tr><td align="right"><code>native/examples/usage.c</code></td><td align="right">C usage example against <code>libjabr</code>; run in CI</td></tr><tr><td align="right"><code>examples/usage.jl</code></td><td align="right">Julia usage example shown in the docs; run in CI</td></tr><tr><td align="right"><code>benchmark/bench_blas3.jl</code></td><td align="right">Paired/alternating Julia &#43; OpenBLAS reference &#43; native Zig CLI, merges 1/4/8-thread tables and dispersion stats</td></tr><tr><td align="right"><code>test/runtests.jl</code></td><td align="right">Julia test runner: reference helpers, then <code>test/core.jl</code> &#40;kernels, generic types, threaded equivalence, errors&#41;, <code>test/coverage_matrix.jl</code>, <code>test/api.jl</code>, <code>test/blas3_extended.jl</code>, <code>test/layout.jl</code> and <code>test/linalg/*.jl</code>. <code>JABR_TEST_GROUP</code> &#40;<code>core</code>, <code>blas</code>, <code>triangular-real</code>, <code>triangular-complex</code>, <code>structured-real</code>, <code>structured-complex</code>&#41; runs one part, as the CI jobs do; unset, everything runs</td></tr><tr><td align="right"><code>test/linalg/</code></td><td align="right">Ports of LinearAlgebra&#39;s BLAS-level tests &#40;<code>blas.jl</code>, <code>matmul.jl</code>, <code>triangular.jl</code>, <code>symmetric.jl</code>&#41; and all structured operand pairings, on both backends</td></tr><tr><td align="right"><code>docs/</code></td><td align="right">Markdown documentation: overview, separate <code>julia/</code> and <code>zig/</code> guides, and shared references &#40;<code>capi</code>, architecture, kernel design, benchmarking, comparison&#41;</td></tr><tr><td align="right"><code>scripts/check_docs.jl</code></td><td align="right">Dependency-free docs validation &#40;files, fences, links&#41;</td></tr><tr><td align="right"><code>scripts/build_docs.jl</code></td><td align="right">Dependency-free static HTML renderer using Julia stdlib <code>Markdown</code></td></tr><tr><td align="right"><code>scripts/highlight.jl</code></td><td align="right">Build-time syntax highlighting of Julia/Zig/shell/TOML code blocks &#40;no client-side JavaScript&#41;</td></tr><tr><td align="right"><code>.github/workflows/ci.yml</code></td><td align="right">Parallel jobs, each well under 15 minutes: Zig tests per configuration &#40;x86-64, aarch64, single-threaded, baseline x86-64&#41;, one cross-compile job per target &#40;the wasm one also builds the static <code>libjabr</code>&#41;, the Zig and C examples with a compile-only check of the benchmark CLI, the Julia tests in six groups against one shared <code>libjabr</code> build, and the core Julia group on Linux and macOS aarch64 with a natively built <code>libjabr</code>; benchmarks are not run in CI</td></tr><tr><td align="right"><code>.github/workflows/docs.yml</code></td><td align="right">Builds the HTML docs on every push/PR and publishes them to the <code>gh-pages</code> branch: <code>main</code> at the site root, same-repository PRs under <code>preview/PR&lt;n&gt;/</code> &#40;linked from a PR comment&#41;</td></tr><tr><td align="right"><code>.github/workflows/docs-preview-cleanup.yml</code></td><td align="right">Removes a PR&#39;s docs preview from <code>gh-pages</code> when the PR closes &#40;or all closed PRs&#39; previews when run manually&#41;</td></tr></table>
+<h2 id="julia-architecture-40src41">Julia architecture &#40;<code>src/</code>&#41;</h2>
 <p><code>Jabr.JuliaBlas3</code> exposes one immutable workspace type &#40;its buffers are reused scratch space&#41; and the full BLAS-3 mutating kernel surface:</p>
 <ul>
 <li><p><code>Workspace&#40;T, max_threads&#41;</code>:</p>
@@ -132,8 +160,17 @@ blockquote { margin:1rem 0; padding:.4rem 1rem; border-left:4px solid var(--bord
 </li>
 </ul>
 <p>TRSM calls the internal blocked GEMM driver for its trailing updates, so its parallel update path reuses the same threaded workspace. Workspaces are reusable but not safe for concurrent callers.</p>
-<p><code>src/api.jl</code> adds the matrix-shaped sugar layer without changing the low-level kernels. It converts <code>AbstractMatrix</code> operands into row-major buffers plus <code>N</code>/<code>T</code>/<code>C</code> descriptor flags; plain column-major <code>Matrix</code> and unit-stride <code>SubArray</code> views use <code>stride&#40;X, 2&#41;</code> as the leading dimension and swap operands/triangles via the column-major mapping, while <code>Transpose</code>/real <code>Adjoint</code> and the <code>RowMajorMatrix</code>/<code>ColMajorMatrix</code> wrappers participate zero-copy. Unsupported layouts fall back to generic loops or, for exotic orientations, an internal copy. <code>RowMajorMatrix</code>/<code>ColMajorMatrix</code> wrap flat vectors as <code>AbstractMatrix</code> values &#40;<code>rowmajor</code>, <code>colmajor</code>, <code>unbox</code> provide zero-copy conversions&#41;, and <code>LinearAlgebra.mul&#33;</code>/<code>lmul&#33;</code>/<code>rmul&#33;</code> plus triangular <code>ldiv&#33;</code>/<code>rdiv&#33;</code> methods for the wrapper types route back to <code>gemm&#33;</code>/<code>trsm&#33;</code>. When <code>ws &#61;&#61;&#61; nothing</code>, <code>api.jl</code> looks up a task-local <code>Workspace&#123;T&#125;</code> keyed by <code>&#40;:jabr_workspace, T&#41;</code> in <code>task_local_storage&#40;&#41;</code>, growing <code>max_threads</code> monotonically to the requested thread count; each task owns its buffers, so <code>Threads.@spawn</code> is safe. Dimensions are checked from <code>size</code> with <code>DimensionMismatch</code> naming the operands.</p>
-<h2>Zig architecture &#40;<code>native/</code>&#41;</h2>
+<p>Above the kernels, the Julia API has three layers:</p>
+<ol>
+<li><p><strong>Layout matrices</strong> &#40;<code>layout.jl</code>, <code>julia_matrix.jl</code>, <code>zig.jl</code>&#41;. <code>AbstractLayoutMatrix&#123;T,L&#125;</code> stores <code>mem::Memory&#123;T&#125;</code>, <code>offset</code>, <code>rows</code>, <code>cols</code> and <code>ld</code>. Each family defines the flag-level operations <code>_lgemm&#33;</code>, <code>_lrankk&#33;</code>, <code>_lsymm&#33;</code>, <code>_ltri&#33;</code> and <code>_lgemmt&#33;</code> for its workspace type. The Julia family calls the <code>JuliaBlas3</code> strided cores; the Zig family fills <code>jabr_matrix</code> descriptors and <code>ccall</code>s <code>libjabr</code>. Because the layout is a type parameter, every mix of row- and column-major operands resolves to one call at compile time.</p>
+</li>
+<li><p><strong>Normalization</strong> &#40;<code>api.jl</code>, <code>linalg.jl</code>&#41;. <code>_operand</code> turns any accepted operand into a layout matrix plus transpose/conjugate flags without copying. Accepted operands are <code>Matrix</code>, strided views, <code>Transpose</code>/ <code>Adjoint</code>, <code>ConjView</code> and layout matrices; the operations then run on the result. <code>_output</code> does the same for destinations. <code>_kind</code> classifies operands &#40;<code>:dense</code>, <code>:tri</code>, <code>:sym</code>, <code>:ptri</code>, <code>:psym</code>&#41; so <code>mul&#33;</code> and the solves pick GEMM, SYMM/HEMM, TRMM/TRSM or the packed routines. The LinearAlgebra extension adds <code>_kind</code>/<code>_tri_expr</code>/<code>_sym_parts</code>/<code>_pk_parts</code> methods for LinearAlgebra&#39;s wrappers, which is how nested wrappers map onto the same calls.</p>
+</li>
+<li><p><strong>Front ends</strong>: the BLAS-3 sugar &#40;<code>gemm&#33;</code>, ...&#41;, <code>*</code>/<code>\</code>/<code>/</code> and <code>Jabr.mul&#33;</code> &amp; co., and <code>Jabr.BLAS</code>. When <code>ws &#61;&#61;&#61; nothing</code>, a task-local workspace keyed by backend and element type is used, and its <code>max_threads</code> grows monotonically to the requested thread count. Each task owns its buffers, so <code>Threads.@spawn</code> is safe. A <code>Jabr.Zig</code> output selects the Zig backend; <code>Jabr.BLAS</code> also honors <code>with_backend&#40;:zig&#41;</code>.</p>
+</li>
+</ol>
+<p>Plain column-major <code>Matrix</code> and unit-stride <code>SubArray</code> views use <code>stride&#40;X, 2&#41;</code> as the leading dimension, so they participate zero-copy as well. Other <code>AbstractMatrix</code> types fall back to generic loops or, for orientations no flag can express, an internal copy.</p>
+<h2 id="zig-architecture-40native41">Zig architecture &#40;<code>native/</code>&#41;</h2>
 <p><code>native/src/jabr.zig</code> is the root Zig module <code>jabr</code> and defines <code>pub fn Blas3&#40;comptime Real: type&#41; type</code>:</p>
 <ul>
 <li><p><code>Workspace.init&#40;allocator, io, max_threads&#41;</code> allocates per-thread packed-A panels, a packed-B buffer partitioned into per-worker slots &#40;as in Julia: NC-wide GEMM strips, or one NB<em>TRSM-wide slot per right-side TRMM/TRSM worker&#41;, and the workspace&#39;s worker pool. <code>io</code> &#40;a concurrency-capable <code>std.Io</code>, e.g. <code>std.process.Init.io</code>&#41; drives the pool&#39;s synchronization; <code>deinit</code> joins the pool&#39;s threads. <code>Workspace.initDefault&#40;allocator, io&#41;</code> sizes the workspace to <code>std.Thread.getCpuCount&#40;&#41;</code> capped at &#96;jabr.max</em>workers&#96;.</p>
@@ -152,14 +189,16 @@ blockquote { margin:1rem 0; padding:.4rem 1rem; border-left:4px solid var(--bord
 </li>
 <li><p>Threaded macro-kernel jobs use <code>ws.pool.run&#40;job, nt&#41;</code> from <code>pool.zig</code> &#40;persistent condition-variable workers spawned lazily up to the largest thread count requested, never more than <code>max_workers - 1</code>; the calling thread is worker 0; <code>threads&#61;1</code> stays serial and never spawns workers&#41;.</p>
 </li>
-<li><p><code>native/build.zig</code> builds the Zig unit tests and the <code>bench_blas3</code> CLI; the CLI runs the native kernels and emits TSV rows for the Julia benchmark orchestrator.</p>
+<li><p>Above the kernels, <code>gemmStrided</code>/<code>gemmtStrided</code>/<code>rankkStrided</code>/ <code>symmStrided</code>/<code>triStrided</code> take <code>MatRef</code>/<code>MatMut</code> descriptors in either layout with per-operand transpose/conjugate flags. <code>blas12.zig</code> adds levels 1 and 2 on dense, band and packed <code>Storage</code>. <code>matrix.zig</code> defines the native types, and <code>linalg.zig</code> the sugar that dispatches on operand kinds at comptime. <code>capi.zig</code> exports all of it per scalar type as <code>libjabr</code> &#40;<code>jabr.h</code>&#41;.</p>
+</li>
+<li><p><code>native/build.zig</code> builds <code>libjabr</code> &#40;<code>zig build lib</code>&#41;, the Zig unit tests, the examples and the <code>bench_blas3</code> CLI; the CLI runs the native kernels and emits TSV rows for the Julia benchmark orchestrator.</p>
 </li>
 </ul>
-<h2>Shared data and execution conventions</h2>
+<h2 id="shared-data-and-execution-conventions">Shared data and execution conventions</h2>
 <ul>
 <li><p><strong>Storage:</strong> row-major flat buffers with leading dimensions in elements. Matrix <code>A</code> is <code>m×k</code> with row stride <code>lda &gt;&#61; k</code>; padding columns are never read or written.</p>
 </li>
-<li><p><strong>Kernels:</strong> GEMM with all <code>N</code>/<code>T</code>/<code>C</code> orientations; SYRK/SYR2K/HERK/HER2K with lower/upper and transpose/conjugate variants; SYMM/HEMM left/right; TRMM/TRSM with all side/uplo/trans/diag combinations. See <a href="blas3.html">BLAS-3 kernels</a> for exact contracts.</p>
+<li><p><strong>Kernels:</strong> GEMM with all <code>N</code>/<code>T</code>/<code>C</code> orientations; SYRK/SYR2K/HERK/HER2K with lower/upper and transpose/conjugate variants; SYMM/HEMM left/right; TRMM/TRSM with all side/uplo/trans/diag combinations. See the <a href="julia/low-level.html">Julia low-level kernels</a> and <a href="zig/low-level.html">Zig low-level kernels</a> for exact contracts.</p>
 </li>
 <li><p><strong>Cache blocking:</strong> Goto/BLIS-style <code>MR</code>/<code>NR</code>/<code>KC</code>/<code>MC</code>/<code>NC</code> chosen per scalar type. Zig derives them at comptime from the target&#39;s vector width, register count and cache sizes &#40;<code>native/src/blas3_config.zig</code>&#41;; Julia uses fixed per-type tables &#40;<code>_mr</code>/<code>_nr</code>/<code>_kc</code>/<code>_mc</code>/<code>_nc</code> in <code>src/blas3_julia.jl</code>; e.g. f64 <code>KC&#61;256, MC&#61;480, NC&#61;4080</code>&#41;. <code>α</code> is folded into packed A and <code>β</code> is applied to <code>C</code> once before accumulation.</p>
 </li>
@@ -168,27 +207,30 @@ blockquote { margin:1rem 0; padding:.4rem 1rem; border-left:4px solid var(--bord
 <li><p><strong>Ownership:</strong> Julia workspaces own plain <code>Vector</code> buffers; Zig workspaces own allocator-backed slices and require <code>deinit</code>. Each implementation consumes caller-provided row-major buffers directly.</p>
 </li>
 </ul>
-<h2>Testing, benchmarking, documentation, and CI flow</h2>
+<h2 id="testing-benchmarking-documentation-and-ci-flow">Testing, benchmarking, documentation, and CI flow</h2>
 <pre><code class="language-text">test/runtests.jl -&gt; Pkg.test() -&gt; Julia sugar + kernels + wrappers + generic types + threads
-  (+ test/coverage_matrix.jl, test/api.jl, test/blas3_extended.jl)
-native/src/jabr.zig ─► zig build test ─► f32/f64 + f16 + custom Dual + threads
+  (+ coverage_matrix.jl, api.jl, blas3_extended.jl, layout.jl,
+     linalg/{blas,matmul,triangular,symmetric,structured}.jl on both backends)
+native/src/*.zig ─► zig build test ─► f16/f32/f64/f80/f128 + complex + custom Dual + threads
+native/examples/usage.c ─► zig build c-example ─► C ABI smoke test
 native/bench/bench_blas3.zig ─► zig build bench ─► TSV
 benchmark/bench_blas3.jl -&gt; Julia + OpenBLAS + Zig TSV + sugar overhead -&gt; Markdown tables
 benchmark/bench_external.jl -&gt; optional Julia/Zig/OpenBLAS/MKL/BLIS CBLAS comparison
 docs/*.md ─► check_docs.jl (links/fences) ─► build_docs.jl ─► docs/site/*.html
-.github/workflows/ci.yml ─► Zig tests (+ bench compile check) + Julia tests
+.github/workflows/ci.yml ─► Zig tests ∥ cross-compiles ∥ examples ∥ libjabr ─► Julia test groups
 .github/workflows/docs.yml ─► build docs/site ─► gh-pages: / (main), preview/PR&lt;n&gt;/ (PRs)</code></pre>
-<p>OpenBLAS is used only as a benchmark reference through Julia&#39;s standard library <code>LinearAlgebra</code>; neither library implementation calls host BLAS/LAPACK. <code>Project.toml</code> declares only Julia&#39;s standard-library <code>LinearAlgebra</code>; no external runtime packages are used.</p>
-<h2>Current scope and limits</h2>
+<p>OpenBLAS is used only as a benchmark reference through Julia&#39;s standard library <code>LinearAlgebra</code>; neither library implementation calls host BLAS/LAPACK. <code>Project.toml</code> has no runtime dependencies; <code>LinearAlgebra</code> is a weak dependency that loads the integration extension.</p>
+<h2 id="current-scope-and-limits">Current scope and limits</h2>
 <ul>
-<li><p>SIMD is implemented for <code>Float32</code>/<code>Float64</code>; other scalar types use the generic scalar path.</p>
+<li><p>SIMD is implemented for <code>Float32</code>/<code>Float64</code> and their complex types; other scalar types use the generic scalar path. Levels 1 and 2 are plain loops &#40;memory bound&#41; and run single-threaded.</p>
 </li>
 <li><p>Workspaces are reusable but not safe for concurrent callers. The Julia sugar API&#39;s default workspace is task-local; Zig callers pass a workspace explicitly.</p>
 </li>
-<li><p>The sugar API exposes BLAS-3 operations only; LAPACK/factorizations are out of scope. See <a href="api.html">Ergonomic matrix API</a>.</p>
+<li><p>The APIs cover BLAS levels 1–3; LAPACK/factorizations &#40;and therefore <code>\</code> with a general matrix&#41; are out of scope. See <a href="julia/operations.html">Julia operations</a> and <a href="zig/operations.html">Zig operations</a>.</p>
 </li>
 </ul>
 </div>
+
 
 </main>
 </div>
