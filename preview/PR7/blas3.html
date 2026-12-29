@@ -1,0 +1,112 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>BLAS-3 kernels — Jabr docs</title>
+<style>:root { color-scheme: light dark; --bg:#ffffff; --fg:#1f2328; --muted:#59636e;
+  --accent:#0969da; --border:#d0d7de; --code:#f6f8fa; --side:#f6f8fa; }
+@media (prefers-color-scheme: dark) { :root { --bg:#0d1117; --fg:#e6edf3;
+  --muted:#8b949e; --accent:#58a6ff; --border:#30363d; --code:#161b22;
+  --side:#010409; } }
+* { box-sizing: border-box; }
+body { margin:0; font: 16px/1.6 -apple-system,BlinkMacSystemFont,"Segoe UI",
+  Helvetica,Arial,sans-serif; background:var(--bg); color:var(--fg); }
+.layout { display:grid; grid-template-columns: 250px minmax(0, 1fr); min-height:100vh; }
+nav.sidebar { background:var(--side); border-right:1px solid var(--border);
+  padding:1.25rem 1rem; position:sticky; top:0; align-self:start; height:100vh; overflow:auto; }
+nav.sidebar h1 { font-size:1.15rem; margin:0 0 .25rem; }
+nav.sidebar p { color:var(--muted); font-size:.82rem; margin:0 0 1rem; }
+nav.sidebar a { display:block; padding:.32rem .55rem; margin:.12rem 0;
+  border-radius:6px; color:var(--fg); text-decoration:none; font-size:.94rem; }
+nav.sidebar a:hover { background:var(--border); }
+nav.sidebar a.active { background:var(--accent); color:#fff; font-weight:600; }
+main { padding:2rem 2.5rem 4rem; max-width:1050px; }
+h1,h2,h3 { line-height:1.25; margin-top:1.6em; }
+h1 { margin-top:0; border-bottom:1px solid var(--border); padding-bottom:.35rem; }
+h2 { border-bottom:1px solid var(--border); padding-bottom:.25rem; }
+a { color:var(--accent); }
+code { background:var(--code); padding:.12em .35em; border-radius:4px;
+  font: .9em ui-monospace,SFMono-Regular,Consolas,"Liberation Mono",monospace; }
+pre { background:var(--code); border:1px solid var(--border); border-radius:8px;
+  padding:1rem; overflow:auto; }
+pre code { background:transparent; padding:0; }
+table { border-collapse:collapse; width:100%; margin:1rem 0; font-size:.9rem; }
+th,td { border:1px solid var(--border); padding:.35rem .55rem; text-align:left; }
+th { background:var(--code); }
+blockquote { margin:1rem 0; padding:.4rem 1rem; border-left:4px solid var(--border); color:var(--muted); }
+
+.thread-controls { display:flex; gap:1rem; align-items:center; margin:1rem 0 1.25rem; flex-wrap:wrap; }
+.thread-controls label { display:flex; gap:.45rem; align-items:center; font-weight:600; font-size:.92rem; }
+.thread-controls select { font: inherit; padding:.35rem .55rem; border-radius:6px; border:1px solid var(--border);
+  background:var(--bg); color:var(--fg); }
+@media (max-width: 760px) {
+  .layout { grid-template-columns: 1fr; }
+  nav.sidebar { position:static; height:auto; border-right:0; border-bottom:1px solid var(--border); }
+  main { padding:1.25rem; }
+}
+</style>
+</head>
+<body>
+<div class="layout">
+<nav class="sidebar">
+<h1>Jabr</h1>
+<p>Matrix algebra in Julia and Zig</p>
+<a href="index.html">Overview</a>
+<a href="architecture.html">Architecture</a>
+<a href="blas3.html" class="active">BLAS-3 kernels</a>
+<a href="benchmarking.html">Benchmarking</a>
+</nav>
+<main>
+<div class="markdown"><h1>BLAS-3 kernels</h1>
+<p>Both implementations provide the same five operations on row-major flat buffers with explicit leading dimensions &#40;<code>ld</code> in elements&#41;:</p>
+<table><tr><th align="right">Operation</th><th align="right">Contract</th></tr><tr><td align="right"><code>gemm_nn&#33;</code></td><td align="right"><code>C &#61; α·A·B &#43; β·C</code>, <code>A</code> is <code>m×k</code>, <code>B</code> is <code>k×n</code>, <code>C</code> is <code>m×n</code></td></tr><tr><td align="right"><code>gemm_nt&#33;</code></td><td align="right"><code>C &#61; α·A·Bᵀ &#43; β·C</code>, <code>A</code> is <code>m×k</code>, <code>B</code> is <code>n×k</code></td></tr><tr><td align="right"><code>syrk_lower&#33;</code></td><td align="right">lower triangle of <code>C &#61; α·A·Aᵀ &#43; β·C</code>, <code>A</code> is <code>n×k</code></td></tr><tr><td align="right"><code>trsm_lower&#33;</code></td><td align="right">solve <code>L·X &#61; α·B</code> for lower-triangular <code>L</code></td></tr><tr><td align="right"><code>trsm_upper&#33;</code></td><td align="right">solve <code>U·X &#61; α·B</code> for upper-triangular <code>U</code></td></tr></table>
+<p>Leading dimensions must satisfy <code>ld &gt;&#61; columns</code> &#40;and <code>ldb &gt;&#61; k</code> for the transposed operand in <code>gemm_nt&#33;</code>&#41;. Padding columns are never read or written.</p>
+<h2>Algorithm structure</h2>
+<h3>SIMD path &#40;<code>Float32</code>/<code>Float64</code>&#41;</h3>
+<p>Both implementations use Goto/BLIS-style five-loop blocking:</p>
+<ol>
+<li><p>Cache blocks <code>NC &#61; 512</code>, <code>KC &#61; 256</code>, <code>MC &#61; 96</code> &#40;<code>SB &#61; 96</code> for SYRK&#41;.</p>
+</li>
+<li><p>Packed A micro-panels &#40;<code>MR &#61; 6 × KCP</code>, <code>KUNROLL &#61; 4</code>&#41; and packed B micro-panels &#40;<code>KCP × NR</code>, <code>NR &#61; 2·VW</code>, with <code>VW &#61; 4</code> f64 / <code>8</code> f32&#41;.</p>
+</li>
+<li><p><code>6 × &#40;2·VW&#41;</code> register microkernel &#40;<code>12</code> vector accumulators&#41;: Julia uses <code>NTuple&#123;VW,T&#125;</code> accumulators that LLVM vectorizes; Zig uses <code>@Vector&#40;VW,Real&#41;</code> and <code>@mulAdd</code>.</p>
+</li>
+<li><p><code>α</code> is folded into packed A; <code>β</code> is applied on the first k-block and later k-blocks accumulate. <code>syrk_lower&#33;</code> writes only the lower triangle.</p>
+</li>
+</ol>
+<p><code>trsm_lower&#33;</code>/<code>trsm_upper&#33;</code> use 64-row blocked substitution plus <code>gemm_nn&#33;</code> trailing updates.</p>
+<h3>Generic scalar path</h3>
+<p>Jabr&#39;s Julia implementation supports scalar types closed under <code>&#43;</code>, <code>-</code>, <code>*</code>, <code>/</code> &#40;floating-point, complex, <code>BigFloat</code>, dual numbers…&#41; via scalar fallback loops; integer and <code>Bool</code> element types are not supported. It is tested with <code>BigFloat</code>, <code>Float16</code>, and <code>ComplexF64</code>. Note <code>syrk_lower&#33;</code> computes <code>A·Aᵀ</code> &#40;not the Hermitian <code>A·Aᴴ</code>&#41; for complex inputs. Zig&#39;s <code>jabr.Blas3&#40;T&#41;</code> supports any custom scalar at comptime via <code>ScalarOps&#40;T&#41;</code>; the generic microkernel is <code>4×4</code> scalar accumulators using the same packed/blocked driver. Custom Zig types must be commutative &#40;the kernels reorder products freely; quaternion-like types are not supported&#41; and implement static methods:</p>
+<pre><code class="language-zig">const MyScalar &#61; struct &#123;
+    pub fn zero&#40;&#41; MyScalar &#123; ... &#125;
+    pub fn one&#40;&#41; MyScalar &#123; ... &#125;
+    pub fn add&#40;a: MyScalar, b: MyScalar&#41; MyScalar &#123; ... &#125;
+    pub fn sub&#40;a: MyScalar, b: MyScalar&#41; MyScalar &#123; ... &#125;
+    pub fn mul&#40;a: MyScalar, b: MyScalar&#41; MyScalar &#123; ... &#125;
+    pub fn div&#40;a: MyScalar, b: MyScalar&#41; MyScalar &#123; ... &#125;
+    pub fn mulAdd&#40;a: MyScalar, b: MyScalar, c: MyScalar&#41; MyScalar &#123; ... &#125;
+    pub fn neg&#40;a: MyScalar&#41; MyScalar &#123; ... &#125;
+    pub fn isZero&#40;a: MyScalar&#41; bool &#123; ... &#125;
+    pub fn isOne&#40;a: MyScalar&#41; bool &#123; ... &#125;
+&#125;;
+
+const B &#61; jabr.Blas3&#40;MyScalar&#41;;
+var ws &#61; try B.Workspace.init&#40;allocator, io, 4&#41;; // io: concurrency-capable std.Io; 4 &#61; max_threads
+try B.gemmNn&#40;&amp;ws, c, ldc, a, lda, b, ldb, m, n, k, MyScalar.one&#40;&#41;, MyScalar.zero&#40;&#41;, 4&#41;;</code></pre>
+<p>Built-in Zig floats <code>f16</code>, <code>f80</code>, <code>f128</code>, <code>c_longdouble</code> work with the same <code>jabr.Blas3&#40;T&#41;</code> entry point without implementing a protocol. The Zig tests include <code>f16</code> and a custom <code>Dual</code> type through GEMM, SYRK, and TRSM, plus compile-time instantiation for wider built-in floats.</p>
+<h2>Current limits</h2>
+<ul>
+<li><p>Zig <code>f32</code>/<code>f64</code> use <code>@Vector&#40;4,f64&#41;</code> / <code>@Vector&#40;8,f32&#41;</code> SIMD microkernels; generic scalar types use the scalar microkernel.</p>
+</li>
+<li><p>Julia <code>Float32</code>/<code>Float64</code> use the SIMD path when every buffer has unit stride &#40;a <code>Vector</code>, or a unit-stride view of an <code>Array</code>&#41;; strided views, other <code>AbstractVector</code>s, and other element types use the much slower generic scalar fallback.</p>
+</li>
+<li><p>TRSM does not skip zero off-diagonal coefficients, so <code>0·Inf</code>/<code>0·NaN</code> propagate as IEEE arithmetic dictates on every path. Paths differ in summation order, so results agree up to rounding &#40;near overflow, one path may stay finite where another gives <code>Inf</code>&#41;.</p>
+</li>
+</ul>
+</div>
+
+</main>
+</div>
+</body>
+</html>
