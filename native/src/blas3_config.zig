@@ -147,6 +147,11 @@ pub fn pickBlocks(comptime R: type, comptime a: Arch, comptime cache_in: CacheIn
         const lanes = a.lanesOf(R);
         const regs = a.registerCount();
 
+        // Keep both the packed A micro-panel and packed B micro-panel hot in L1
+        // while using at least 256 elements of K per panel block.  Smaller KC
+        // also leaves enough L3 capacity for a wide NC panel (>= 2048 columns
+        // on AVX2 hosts) so large GEMMs use a single N block and balanced
+        // thread strips.
         const wide_f64 = (elem >= 8 and lanes == 8);
         const nrv: usize = if (wide_f64) 4 else if (elem >= 8) 3 else 2;
         var mr: usize = if (wide_f64) 6 else (regs - 4) / nrv;
@@ -156,14 +161,12 @@ pub fn pickBlocks(comptime R: type, comptime a: Arch, comptime cache_in: CacheIn
         }
         const nr = nrv * lanes;
 
-        var kc: usize = 256 * lanes;
-        const kc_l1 = c.l1d / (mr * elem);
-        if (kc > kc_l1) kc = kc_l1;
-        kc = alignDown(@as(usize, 256), kc);
+        const l1_budget = (c.l1d / 2) / ((mr + nr) * elem);
+        var kc = alignDown(@as(usize, 256), @max(@as(usize, 256), l1_budget));
+        kc = @min(kc, 512);
         kc = @max(@as(usize, 256), kc);
-        if (wide_f64) kc = @min(kc, 512);
 
-        const l2_budget = if (elem >= 8) (c.l2 / 4) * 3 else c.l2;
+        const l2_budget = (c.l2 / 4) * 3;
         var mc = alignDown(mr, l2_budget / (kc * elem));
         mc = @max(mr, mc);
 

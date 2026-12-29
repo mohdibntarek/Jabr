@@ -28,6 +28,7 @@ const FastFloat = Union{RealFloat,ComplexFloat}
 # the packed B panel (KC*NC) targets L3. A Float64 workspace therefore holds
 # roughly 20 MB of packing buffers; reuse it.
 const NB_TRSM = 64
+const NB_TRSM_R = 16
 const TRSM_LEAF = 64
 const TRSM_REC_MIN = 1536
 # Below this many multiply-adds, threaded calls run serially.
@@ -43,8 +44,8 @@ const _MIN_THREAD_WORK = 1 << 17
 
 @inline _mr(::Type{Float64}) = 4
 @inline _mr(::Type{Float32}) = 6
-@inline _mr(::Type{Complex{Float64}}) = 2
-@inline _mr(::Type{Complex{Float32}}) = 2
+@inline _mr(::Type{Complex{Float64}}) = 3
+@inline _mr(::Type{Complex{Float32}}) = 3
 
 @inline _vw(::Type{Float64}) = 4
 @inline _vw(::Type{Float32}) = 8
@@ -54,26 +55,26 @@ const _MIN_THREAD_WORK = 1 << 17
 @inline _nrv(::Type{Float32}) = 2
 @inline _nr(::Type{Float64}) = 12
 @inline _nr(::Type{Float32}) = 16
-@inline _nr(::Type{Complex{Float64}}) = 8
-@inline _nr(::Type{Complex{Float32}}) = 16
+@inline _nr(::Type{Complex{Float64}}) = 4
+@inline _nr(::Type{Complex{Float32}}) = 8
 
 @inline _kunroll(::Type{Float64}) = 8
 @inline _kunroll(::Type{Float32}) = 4
 @inline _kunroll(::Type{Complex{Float64}}) = 4
 @inline _kunroll(::Type{Complex{Float32}}) = 4
 
-@inline _kc(::Type{Float64}) = 1024
-@inline _kc(::Type{Float32}) = 2048
-@inline _kc(::Type{Complex{Float64}}) = 512
-@inline _kc(::Type{Complex{Float32}}) = 1024
-@inline _mc(::Type{Float64}) = 288
-@inline _mc(::Type{Float32}) = 384
-@inline _mc(::Type{Complex{Float64}}) = 144
-@inline _mc(::Type{Complex{Float32}}) = 192
-@inline _nc(::Type{Float64}) = 2304
-@inline _nc(::Type{Float32}) = 2304
-@inline _nc(::Type{Complex{Float64}}) = 1152
-@inline _nc(::Type{Complex{Float32}}) = 1152
+@inline _kc(::Type{Float64}) = 256
+@inline _kc(::Type{Float32}) = 256
+@inline _kc(::Type{Complex{Float64}}) = 256
+@inline _kc(::Type{Complex{Float32}}) = 256
+@inline _mc(::Type{Float64}) = 480
+@inline _mc(::Type{Float32}) = 960
+@inline _mc(::Type{Complex{Float64}}) = 240
+@inline _mc(::Type{Complex{Float32}}) = 639
+@inline _nc(::Type{Float64}) = 4080
+@inline _nc(::Type{Float32}) = 4080
+@inline _nc(::Type{Complex{Float64}}) = 2040
+@inline _nc(::Type{Complex{Float32}}) = 4080
 
 # Packing writes whole MR-row / NR-column groups, so the cache blocks must
 # be multiples of the register tile (Zig checks the same at comptime).
@@ -382,68 +383,109 @@ end
     trans::Bool, conjf::Bool,
 ) where {T}
     MRv = _mr(T)
+    VW = _use_simd(T) ? _vw(T) : 1
+    aone = alpha == one(T)
+    if _use_simd(T) && trans
+        r = 0
+        while r + VW <= mc
+            kk = 0
+            while kk + VW <= kc
+                src = _padd(a, (pc + kk) * lda + ic + r)
+                dst = _padd(ap, r * kcp + kk)
+                if T === Float64
+                    _transpose4x4_f64!(src, lda * 8, dst, kcp * 8)
+                else
+                    _transpose8x8_f32!(src, lda * 4, dst, kcp * 4)
+                end
+                kk += VW
+            end
+            for i in 0:(VW - 1)
+                dstrow = _padd(ap, (r + i) * kcp)
+                for k2 in kk:(kc - 1)
+                    unsafe_store!(dstrow, unsafe_load(_padd(a, (pc + k2) * lda + ic + r + i)), k2 + 1)
+                end
+            end
+            if !aone
+                for i in 0:(VW - 1)
+                    dstrow = _padd(ap, (r + i) * kcp)
+                    k2 = 0
+                    while k2 + VW <= kc
+                        _vstore!(Val(VW), _padd(dstrow, k2),
+                                 _vscale(alpha, _vload(Val(VW), _padd(dstrow, k2))))
+                        k2 += VW
+                    end
+                    while k2 < kc
+                        unsafe_store!(dstrow, alpha * unsafe_load(dstrow, k2 + 1), k2 + 1)
+                        k2 += 1
+                    end
+                end
+            end
+            r += VW
+        end
+        while r < mc
+            dstrow = _padd(ap, r * kcp)
+            for k2 in 0:(kc - 1)
+                v = unsafe_load(_padd(a, (pc + k2) * lda + ic + r))
+                unsafe_store!(dstrow, aone ? v : alpha * v, k2 + 1)
+            end
+            r += 1
+        end
+        for rr in 0:(mc - 1)
+            dstrow = _padd(ap, rr * kcp)
+            for k2 in kc:(kcp - 1)
+                unsafe_store!(dstrow, zero(T), k2 + 1)
+            end
+        end
+        return nothing
+    end
     ir = 0
     while ir < mc
         rows = min(MRv, mc - ir)
-        base = (ir ÷ MRv) * MRv * kcp
+        base = (div(ir, MRv)) * MRv * kcp
         for i in 0:(MRv - 1)
             dst = _padd(ap, base + i * kcp)
             if i < rows
-                if !trans
+                if !trans && !conjf
                     src = _padd(a, (ic + ir + i) * lda + pc)
-                    if !conjf
-                        if alpha == one(T)
-                            for kk in 0:(kc - 1)
-                                unsafe_store!(dst, unsafe_load(src, kk + 1), kk + 1)
+                    kk = 0
+                    if _use_simd(T)
+                        if aone
+                            while kk + VW <= kc
+                                _vstore!(Val(VW), _padd(dst, kk), _vload(Val(VW), _padd(src, kk)))
+                                kk += VW
                             end
                         else
-                            for kk in 0:(kc - 1)
-                                unsafe_store!(dst, alpha * unsafe_load(src, kk + 1), kk + 1)
+                            while kk + VW <= kc
+                                _vstore!(Val(VW), _padd(dst, kk),
+                                         _vscale(alpha, _vload(Val(VW), _padd(src, kk))))
+                                kk += VW
                             end
                         end
-                    else
-                        if alpha == one(T)
-                            for kk in 0:(kc - 1)
-                                unsafe_store!(dst, _cj(unsafe_load(src, kk + 1)), kk + 1)
-                            end
-                        else
-                            for kk in 0:(kc - 1)
-                                unsafe_store!(dst, alpha * _cj(unsafe_load(src, kk + 1)), kk + 1)
-                            end
-                        end
+                    end
+                    while kk < kc
+                        v = unsafe_load(src, kk + 1)
+                        unsafe_store!(dst, aone ? v : alpha * v, kk + 1)
+                        kk += 1
+                    end
+                elseif !trans
+                    src = _padd(a, (ic + ir + i) * lda + pc)
+                    for kk in 0:(kc - 1)
+                        v = _cj(unsafe_load(src, kk + 1))
+                        unsafe_store!(dst, aone ? v : alpha * v, kk + 1)
+                    end
+                elseif !conjf
+                    for kk in 0:(kc - 1)
+                        v = unsafe_load(_padd(a, (pc + kk) * lda + ic + ir + i))
+                        unsafe_store!(dst, aone ? v : alpha * v, kk + 1)
                     end
                 else
-                    # stored is transposed: logical (row, k) = stored (k, row)
-                    if !conjf
-                        if alpha == one(T)
-                            for kk in 0:(kc - 1)
-                                v = unsafe_load(_padd(a, (pc + kk) * lda + ic + ir + i))
-                                unsafe_store!(dst, v, kk + 1)
-                            end
-                        else
-                            for kk in 0:(kc - 1)
-                                v = unsafe_load(_padd(a, (pc + kk) * lda + ic + ir + i))
-                                unsafe_store!(dst, alpha * v, kk + 1)
-                            end
-                        end
-                    else
-                        if alpha == one(T)
-                            for kk in 0:(kc - 1)
-                                v = _cj(unsafe_load(_padd(a, (pc + kk) * lda + ic + ir + i)))
-                                unsafe_store!(dst, v, kk + 1)
-                            end
-                        else
-                            for kk in 0:(kc - 1)
-                                v = _cj(unsafe_load(_padd(a, (pc + kk) * lda + ic + ir + i)))
-                                unsafe_store!(dst, alpha * v, kk + 1)
-                            end
-                        end
+                    for kk in 0:(kc - 1)
+                        v = _cj(unsafe_load(_padd(a, (pc + kk) * lda + ic + ir + i)))
+                        unsafe_store!(dst, aone ? v : alpha * v, kk + 1)
                     end
                 end
-                if kc < kcp
-                    for kk in kc:(kcp - 1)
-                        unsafe_store!(dst, zero(T), kk + 1)
-                    end
+                for kk in kc:(kcp - 1)
+                    unsafe_store!(dst, zero(T), kk + 1)
                 end
             end
         end
@@ -468,35 +510,233 @@ end
     end
 end
 
+@inline function _pack_a_sym_f32!(
+    ap::Ptr{Float32}, a::Ptr{Float32}, lda::Int,
+    ic::Int, mc::Int, pc::Int, kc::Int, kcp::Int, upper::Bool,
+)
+    VW = 8
+    ir = 0
+    while ir + VW <= mc
+        base = ir * kcp
+        if !upper
+            kfull = min(kc, max(0, (ic + ir + VW - 1) - pc + 1))
+            for i in 0:(VW - 1)
+                gi = ic + ir + i
+                dst = _padd(ap, base + i * kcp)
+                ks1 = min(kc, max(0, gi - pc + 1))
+                k = 0
+                src = _padd(a, gi * lda + pc)
+                while k + VW <= ks1
+                    _vstore!(Val(VW), _padd(dst, k), _vload(Val(VW), _padd(src, k)))
+                    k += VW
+                end
+                while k < ks1
+                    unsafe_store!(dst, unsafe_load(src, k + 1), k + 1)
+                    k += 1
+                end
+                for kk in ks1:(kfull - 1)
+                    unsafe_store!(dst, unsafe_load(_padd(a, (pc + kk) * lda + gi)), kk + 1)
+                end
+            end
+            kk = kfull
+            while kk + VW <= kc
+                _transpose8x8_f32!(
+                    _padd(a, (pc + kk) * lda + ic + ir), lda * 4,
+                    _padd(ap, base + kk), kcp * 4,
+                )
+                kk += VW
+            end
+            for k2 in kk:(kc - 1)
+                for i in 0:(VW - 1)
+                    v = unsafe_load(_padd(a, (pc + k2) * lda + ic + ir + i))
+                    unsafe_store!(_padd(ap, base + i * kcp), v, k2 + 1)
+                end
+            end
+        else
+            pe = min(kc, max(0, (ic + ir) - pc))
+            kvec_end = pe - (pe % VW)
+            for i in 0:(VW - 1)
+                gi = ic + ir + i
+                dst = _padd(ap, base + i * kcp)
+                ks0 = min(kc, max(0, gi - pc))
+                for kk in kvec_end:(ks0 - 1)
+                    unsafe_store!(dst, unsafe_load(_padd(a, (pc + kk) * lda + gi)), kk + 1)
+                end
+                k = ks0
+                src = _padd(a, gi * lda + pc + ks0)
+                while k + VW <= kc
+                    _vstore!(Val(VW), _padd(dst, k), _vload(Val(VW), _padd(src, k - ks0)))
+                    k += VW
+                end
+                while k < kc
+                    unsafe_store!(dst, unsafe_load(src, k - ks0 + 1), k + 1)
+                    k += 1
+                end
+            end
+            kk = 0
+            while kk + VW <= kvec_end
+                _transpose8x8_f32!(
+                    _padd(a, (pc + kk) * lda + ic + ir), lda * 4,
+                    _padd(ap, base + kk), kcp * 4,
+                )
+                kk += VW
+            end
+        end
+        for i in 0:(VW - 1)
+            dst = _padd(ap, base + i * kcp)
+            for kk in kc:(kcp - 1)
+                unsafe_store!(dst, zero(Float32), kk + 1)
+            end
+        end
+        ir += VW
+    end
+    while ir < mc
+        gi = ic + ir
+        dst = _padd(ap, ir * kcp)
+        if !upper
+            ks0 = 0
+            ks1 = min(kc, max(0, gi - pc + 1))
+            k = 0
+            src = _padd(a, gi * lda + pc)
+            while k + VW <= ks1
+                _vstore!(Val(VW), _padd(dst, k), _vload(Val(VW), _padd(src, k)))
+                k += VW
+            end
+            while k < ks1
+                unsafe_store!(dst, unsafe_load(src, k + 1), k + 1)
+                k += 1
+            end
+            for kk in ks1:(kc - 1)
+                unsafe_store!(dst, unsafe_load(_padd(a, (pc + kk) * lda + gi)), kk + 1)
+            end
+        else
+            ks0 = min(kc, max(0, gi - pc))
+            for kk in 0:(ks0 - 1)
+                unsafe_store!(dst, unsafe_load(_padd(a, (pc + kk) * lda + gi)), kk + 1)
+            end
+            k = ks0
+            src = _padd(a, gi * lda + pc + ks0)
+            while k + VW <= kc
+                _vstore!(Val(VW), _padd(dst, k), _vload(Val(VW), _padd(src, k - ks0)))
+                k += VW
+            end
+            while k < kc
+                unsafe_store!(dst, unsafe_load(src, k - ks0 + 1), k + 1)
+                k += 1
+            end
+        end
+        for kk in kc:(kcp - 1)
+            unsafe_store!(dst, zero(Float32), kk + 1)
+        end
+        ir += 1
+    end
+    return nothing
+end
+
 @inline function _pack_a_sym!(
     ::Type{T}, ap::Ptr{T}, a::Ptr{T}, lda::Int,
     ic::Int, mc::Int, pc::Int, kc::Int, alpha::T, kcp::Int,
     upper::Bool, herm::Bool,
 ) where {T}
     MRv = _mr(T)
+    VW = _use_simd(T) ? _vw(T) : 1
+    aone = alpha == one(T)
+    if T === Float32 && aone && _use_simd(T)
+        _pack_a_sym_f32!(ap, a, lda, ic, mc, pc, kc, kcp, upper)
+        return nothing
+    end
+    vec_reflect = T === Float64 && aone
     ir = 0
     while ir < mc
         rows = min(MRv, mc - ir)
-        base = (ir ÷ MRv) * MRv * kcp
-        for i in 0:(MRv - 1)
+        base = (div(ir, MRv)) * MRv * kcp
+        full = vec_reflect && rows == MRv
+        if full
+            if !upper
+                kfull = min(kc, max(0, (ic + ir + MRv - 1) - pc + 1))
+                kvec_end = kfull + ((kc - kfull) ÷ 4) * 4
+            else
+                pe = min(kc, max(0, (ic + ir) - pc))
+                kvec_end = pe - (pe % 4)
+            end
+        else
+            kfull = 0
+            kvec_end = 0
+        end
+        for i in 0:(rows - 1)
+            gi = ic + ir + i
             dst = _padd(ap, base + i * kcp)
-            if i < rows
-                gi = ic + ir + i
-                if alpha == one(T)
-                    for kk in 0:(kc - 1)
-                        v = _sym_read(T, a, lda, gi, pc + kk, upper, herm)
-                        unsafe_store!(dst, v, kk + 1)
-                    end
-                else
-                    for kk in 0:(kc - 1)
-                        v = _sym_read(T, a, lda, gi, pc + kk, upper, herm)
-                        unsafe_store!(dst, alpha * v, kk + 1)
+            if !upper
+                ks0 = 0
+                ks1 = min(kc, max(0, gi - pc + 1))
+                kr0 = ks1
+                kr1 = full ? kfull : kc
+                if kr0 > kr1
+                    kr1 = kr0
+                end
+            else
+                ks0 = min(kc, max(0, gi - pc))
+                ks1 = kc
+                kr0 = full ? kvec_end : 0
+                kr1 = ks0
+                if kr0 > kr1
+                    kr0 = kr1
+                end
+            end
+            k = ks0
+            if ks1 > ks0
+                src = _padd(a, gi * lda + pc + ks0)
+                if _use_simd(T)
+                    if aone
+                        while k + VW <= ks1
+                            _vstore!(Val(VW), _padd(dst, k),
+                                     _vload(Val(VW), _padd(src, k - ks0)))
+                            k += VW
+                        end
+                    else
+                        while k + VW <= ks1
+                            _vstore!(Val(VW), _padd(dst, k),
+                                     _vscale(alpha, _vload(Val(VW), _padd(src, k - ks0))))
+                            k += VW
+                        end
                     end
                 end
-                if kc < kcp
-                    for kk in kc:(kcp - 1)
-                        unsafe_store!(dst, zero(T), kk + 1)
+                while k < ks1
+                    v = unsafe_load(src, k - ks0 + 1)
+                    unsafe_store!(dst, aone ? v : alpha * v, k + 1)
+                    k += 1
+                end
+            end
+            for kk in kr0:(kr1 - 1)
+                v = unsafe_load(_padd(a, (pc + kk) * lda + gi))
+                unsafe_store!(dst, aone ? v : alpha * v, kk + 1)
+            end
+            for kk in kc:(kcp - 1)
+                unsafe_store!(dst, zero(T), kk + 1)
+            end
+        end
+        if full
+            if !upper
+                kk = kfull
+                while kk + 4 <= kc
+                    src = _padd(a, (pc + kk) * lda + ic + ir)
+                    _transpose4x4_f64!(src, lda * sizeof(T),
+                                       _padd(ap, base + kk), kcp * sizeof(T))
+                    kk += 4
+                end
+                for k2 in kk:(kc - 1)
+                    for i in 0:(MRv - 1)
+                        v = unsafe_load(_padd(a, (pc + k2) * lda + ic + ir + i))
+                        unsafe_store!(_padd(ap, base + i * kcp), v, k2 + 1)
                     end
+                end
+            else
+                kk = 0
+                while kk + 4 <= kvec_end
+                    src = _padd(a, (pc + kk) * lda + ic + ir)
+                    _transpose4x4_f64!(src, lda * sizeof(T),
+                                       _padd(ap, base + kk), kcp * sizeof(T))
+                    kk += 4
                 end
             end
         end
@@ -511,10 +751,75 @@ end
     trans::Bool, conjf::Bool,
 ) where {T}
     NRv = _nr(T)
+    VW = _use_simd(T) ? _vw(T) : 1
+    if _use_simd(T) && trans
+        jr = 0
+        while jr < nj
+            base = (div(jr, NRv)) * kcp * NRv
+            nvalid = min(NRv, nj - jr)
+            if nvalid == NRv
+                c0 = 0
+                while c0 + VW <= NRv
+                    kk = 0
+                    while kk + VW <= kc
+                        src = _padd(b, (jc + jr + c0) * ldb + pc + kk)
+                        dst = _padd(bp, base + kk * NRv + c0)
+                        if T === Float64
+                            _transpose4x4_f64!(src, ldb * 8, dst, NRv * 8)
+                        else
+                            _transpose8x8_f32!(src, ldb * 4, dst, NRv * 4)
+                        end
+                        kk += VW
+                    end
+                    for c in 0:(VW - 1)
+                        for k2 in kk:(kc - 1)
+                            unsafe_store!(bp, unsafe_load(_padd(b, (jc + jr + c0 + c) * ldb + pc + k2)),
+                                          base + k2 * NRv + c0 + c + 1)
+                        end
+                    end
+                    c0 += VW
+                end
+            else
+                for kk in 0:(kc - 1)
+                    dst = _padd(bp, base + kk * NRv)
+                    for c in 0:(NRv - 1)
+                        if jr + c < nj
+                            unsafe_store!(dst, unsafe_load(_padd(b, (jc + jr + c) * ldb + pc + kk)), c + 1)
+                        else
+                            unsafe_store!(dst, zero(T), c + 1)
+                        end
+                    end
+                end
+            end
+            for kk in kc:(kcp - 1)
+                dst = _padd(bp, base + kk * NRv)
+                for c in 0:(NRv - 1)
+                    unsafe_store!(dst, zero(T), c + 1)
+                end
+            end
+            jr += NRv
+        end
+        return nothing
+    end
     jr = 0
     while jr < nj
-        base = (jr ÷ NRv) * kcp * NRv
-        if !trans
+        base = (div(jr, NRv)) * kcp * NRv
+        nvalid = min(NRv, nj - jr)
+        if _use_simd(T) && !trans && !conjf && nvalid == NRv
+            for kk in 0:(kc - 1)
+                dst = _padd(bp, base + kk * NRv)
+                src = _padd(b, (pc + kk) * ldb + jc + jr)
+                q = 0
+                while q + VW <= NRv
+                    _vstore!(Val(VW), _padd(dst, q), _vload(Val(VW), _padd(src, q)))
+                    q += VW
+                end
+                while q < NRv
+                    unsafe_store!(dst, unsafe_load(src, q + 1), q + 1)
+                    q += 1
+                end
+            end
+        elseif !trans
             for kk in 0:(kc - 1)
                 dst = _padd(bp, base + kk * NRv)
                 src = _padd(b, (pc + kk) * ldb + jc + jr)
@@ -546,12 +851,10 @@ end
                 end
             end
         end
-        if kc < kcp
-            for kk in kc:(kcp - 1)
-                dst = _padd(bp, base + kk * NRv)
-                for c in 0:(NRv - 1)
-                    unsafe_store!(dst, zero(T), c + 1)
-                end
+        for kk in kc:(kcp - 1)
+            dst = _padd(bp, base + kk * NRv)
+            for c in 0:(NRv - 1)
+                unsafe_store!(dst, zero(T), c + 1)
             end
         end
         jr += NRv
@@ -565,17 +868,66 @@ end
     upper::Bool, herm::Bool,
 ) where {T}
     NRv = _nr(T)
+    VW = _vw(T)
     jr = 0
     while jr < nj
         base = (jr ÷ NRv) * kcp * NRv
-        for kk in 0:(kc - 1)
-            dst = _padd(bp, base + kk * NRv)
-            for c in 0:(NRv - 1)
-                if jr + c < nj
-                    v = _sym_read(T, a, lda, pc + kk, jc + jr + c, upper, herm)
-                    unsafe_store!(dst, v, c + 1)
+        if jr + NRv <= nj
+            for kk in 0:(kc - 1)
+                gk = pc + kk
+                dst = _padd(bp, base + kk * NRv)
+                if !upper
+                    ce = min(NRv, max(0, gk - (jc + jr) + 1))
+                    c = 0
+                    src = _padd(a, gk * lda + jc + jr)
+                    while c + VW <= ce
+                        _vstore!(Val(VW), _padd(dst, c), _vload(Val(VW), _padd(src, c)))
+                        c += VW
+                    end
+                    while c < ce
+                        unsafe_store!(dst, unsafe_load(src, c + 1), c + 1)
+                        c += 1
+                    end
+                    while c < NRv
+                        v = unsafe_load(_padd(a, (jc + jr + c) * lda + gk))
+                        if herm
+                            v = _cj(v)
+                        end
+                        unsafe_store!(dst, v, c + 1)
+                        c += 1
+                    end
                 else
-                    unsafe_store!(dst, zero(T), c + 1)
+                    cs = min(NRv, max(0, gk - (jc + jr)))
+                    c = 0
+                    while c < cs
+                        v = unsafe_load(_padd(a, (jc + jr + c) * lda + gk))
+                        if herm
+                            v = _cj(v)
+                        end
+                        unsafe_store!(dst, v, c + 1)
+                        c += 1
+                    end
+                    src = _padd(a, gk * lda + jc + jr + cs)
+                    while c + VW <= NRv
+                        _vstore!(Val(VW), _padd(dst, c), _vload(Val(VW), _padd(src, c - cs)))
+                        c += VW
+                    end
+                    while c < NRv
+                        unsafe_store!(dst, unsafe_load(src, c - cs + 1), c + 1)
+                        c += 1
+                    end
+                end
+            end
+        else
+            for kk in 0:(kc - 1)
+                dst = _padd(bp, base + kk * NRv)
+                for c in 0:(NRv - 1)
+                    if jr + c < nj
+                        v = _sym_read(T, a, lda, pc + kk, jc + jr + c, upper, herm)
+                        unsafe_store!(dst, v, c + 1)
+                    else
+                        unsafe_store!(dst, zero(T), c + 1)
+                    end
                 end
             end
         end
@@ -711,6 +1063,329 @@ end
     return nothing
 end
 
+@inline function _ukernel_f64_partial!(
+    ap::Ptr{Float64}, bp::Ptr{Float64}, c::Ptr{Float64}, ldc::Int, kcp::Int,
+    rows::Int, cols::Int, row_base::Int, col_base::Int, mode::Int,
+)
+    VW = 4
+    NR = 12
+    if cols <= 8
+        z = _vzero(Val(VW), Float64)
+        ku = _kunroll(Float64)
+        if cols <= 4
+            c0 = z; c1 = z; c2 = z; c3 = z
+            k = 0
+            while k + ku <= kcp
+                for _ in 0:(ku - 1)
+                    b0 = _vload(Val(VW), _padd(bp, k * NR))
+                    a0 = unsafe_load(_padd(ap, 0 * kcp + k))
+                    a1 = unsafe_load(_padd(ap, 1 * kcp + k))
+                    a2 = unsafe_load(_padd(ap, 2 * kcp + k))
+                    a3 = unsafe_load(_padd(ap, 3 * kcp + k))
+                    c0 = _vmuladd(a0, b0, c0)
+                    c1 = _vmuladd(a1, b0, c1)
+                    c2 = _vmuladd(a2, b0, c2)
+                    c3 = _vmuladd(a3, b0, c3)
+                    k += 1
+                end
+            end
+            while k < kcp
+                b0 = _vload(Val(VW), _padd(bp, k * NR))
+                a0 = unsafe_load(_padd(ap, 0 * kcp + k))
+                a1 = unsafe_load(_padd(ap, 1 * kcp + k))
+                a2 = unsafe_load(_padd(ap, 2 * kcp + k))
+                a3 = unsafe_load(_padd(ap, 3 * kcp + k))
+                c0 = _vmuladd(a0, b0, c0)
+                c1 = _vmuladd(a1, b0, c1)
+                c2 = _vmuladd(a2, b0, c2)
+                c3 = _vmuladd(a3, b0, c3)
+                k += 1
+            end
+            rows_data = (c0, c1, c2, c3)
+            for i in 0:(rows - 1)
+                rv = rows_data[i + 1]
+                crow = _padd(c, i * ldc)
+                if mode == 0 && cols == 4
+                    _vstore!(Val(VW), crow, _vadd(_vload(Val(VW), crow), rv))
+                else
+                    gi = row_base + i
+                    for j in 0:(cols - 1)
+                        gj = col_base + j
+                        keep = mode == 0 ||
+                            (mode == 1 && gi >= gj) || (mode == 2 && gi <= gj)
+                        keep || continue
+                        unsafe_store!(crow, unsafe_load(crow, j + 1) + rv[j + 1], j + 1)
+                    end
+                end
+            end
+            return nothing
+        end
+        c00 = z; c01 = z
+        c10 = z; c11 = z
+        c20 = z; c21 = z
+        c30 = z; c31 = z
+        k = 0
+        while k + ku <= kcp
+            for _ in 0:(ku - 1)
+                b0 = _vload(Val(VW), _padd(bp, k * NR))
+                b1 = _vload(Val(VW), _padd(bp, k * NR + VW))
+                a0 = unsafe_load(_padd(ap, 0 * kcp + k))
+                a1 = unsafe_load(_padd(ap, 1 * kcp + k))
+                a2 = unsafe_load(_padd(ap, 2 * kcp + k))
+                a3 = unsafe_load(_padd(ap, 3 * kcp + k))
+                c00 = _vmuladd(a0, b0, c00); c01 = _vmuladd(a0, b1, c01)
+                c10 = _vmuladd(a1, b0, c10); c11 = _vmuladd(a1, b1, c11)
+                c20 = _vmuladd(a2, b0, c20); c21 = _vmuladd(a2, b1, c21)
+                c30 = _vmuladd(a3, b0, c30); c31 = _vmuladd(a3, b1, c31)
+                k += 1
+            end
+        end
+        while k < kcp
+            b0 = _vload(Val(VW), _padd(bp, k * NR))
+            b1 = _vload(Val(VW), _padd(bp, k * NR + VW))
+            a0 = unsafe_load(_padd(ap, 0 * kcp + k))
+            a1 = unsafe_load(_padd(ap, 1 * kcp + k))
+            a2 = unsafe_load(_padd(ap, 2 * kcp + k))
+            a3 = unsafe_load(_padd(ap, 3 * kcp + k))
+            c00 = _vmuladd(a0, b0, c00); c01 = _vmuladd(a0, b1, c01)
+            c10 = _vmuladd(a1, b0, c10); c11 = _vmuladd(a1, b1, c11)
+            c20 = _vmuladd(a2, b0, c20); c21 = _vmuladd(a2, b1, c21)
+            c30 = _vmuladd(a3, b0, c30); c31 = _vmuladd(a3, b1, c31)
+            k += 1
+        end
+        rows_data = ((c00, c01), (c10, c11), (c20, c21), (c30, c31))
+        for i in 0:(rows - 1)
+            rv0, rv1 = rows_data[i + 1]
+            crow = _padd(c, i * ldc)
+            if mode == 0 && cols == 8
+                _vstore!(Val(VW), _padd(crow, 0),
+                         _vadd(_vload(Val(VW), _padd(crow, 0)), rv0))
+                _vstore!(Val(VW), _padd(crow, VW),
+                         _vadd(_vload(Val(VW), _padd(crow, VW)), rv1))
+            else
+                gi = row_base + i
+                for j in 0:(cols - 1)
+                    gj = col_base + j
+                    keep = mode == 0 ||
+                        (mode == 1 && gi >= gj) || (mode == 2 && gi <= gj)
+                    keep || continue
+                    val = j < VW ? rv0[j + 1] : rv1[j - VW + 1]
+                    unsafe_store!(crow, unsafe_load(crow, j + 1) + val, j + 1)
+                end
+            end
+        end
+        return nothing
+    end
+    z = _vzero(Val(VW), Float64)
+    c00 = z; c01 = z; c02 = z
+    c10 = z; c11 = z; c12 = z
+    c20 = z; c21 = z; c22 = z
+    c30 = z; c31 = z; c32 = z
+    k = 0
+    ku = _kunroll(Float64)
+    while k + ku <= kcp
+        for _ in 0:(ku - 1)
+            b0 = _vload(Val(VW), _padd(bp, k * NR))
+            b1 = _vload(Val(VW), _padd(bp, k * NR + VW))
+            b2 = _vload(Val(VW), _padd(bp, k * NR + 2 * VW))
+            a0 = unsafe_load(_padd(ap, 0 * kcp + k))
+            a1 = unsafe_load(_padd(ap, 1 * kcp + k))
+            a2 = unsafe_load(_padd(ap, 2 * kcp + k))
+            a3 = unsafe_load(_padd(ap, 3 * kcp + k))
+            c00 = _vmuladd(a0, b0, c00); c01 = _vmuladd(a0, b1, c01); c02 = _vmuladd(a0, b2, c02)
+            c10 = _vmuladd(a1, b0, c10); c11 = _vmuladd(a1, b1, c11); c12 = _vmuladd(a1, b2, c12)
+            c20 = _vmuladd(a2, b0, c20); c21 = _vmuladd(a2, b1, c21); c22 = _vmuladd(a2, b2, c22)
+            c30 = _vmuladd(a3, b0, c30); c31 = _vmuladd(a3, b1, c31); c32 = _vmuladd(a3, b2, c32)
+            k += 1
+        end
+    end
+    while k < kcp
+        b0 = _vload(Val(VW), _padd(bp, k * NR))
+        b1 = _vload(Val(VW), _padd(bp, k * NR + VW))
+        b2 = _vload(Val(VW), _padd(bp, k * NR + 2 * VW))
+        a0 = unsafe_load(_padd(ap, 0 * kcp + k))
+        a1 = unsafe_load(_padd(ap, 1 * kcp + k))
+        a2 = unsafe_load(_padd(ap, 2 * kcp + k))
+        a3 = unsafe_load(_padd(ap, 3 * kcp + k))
+        c00 = _vmuladd(a0, b0, c00); c01 = _vmuladd(a0, b1, c01); c02 = _vmuladd(a0, b2, c02)
+        c10 = _vmuladd(a1, b0, c10); c11 = _vmuladd(a1, b1, c11); c12 = _vmuladd(a1, b2, c12)
+        c20 = _vmuladd(a2, b0, c20); c21 = _vmuladd(a2, b1, c21); c22 = _vmuladd(a2, b2, c22)
+        c30 = _vmuladd(a3, b0, c30); c31 = _vmuladd(a3, b1, c31); c32 = _vmuladd(a3, b2, c32)
+        k += 1
+    end
+    if rows >= 4
+        rows_data = ((c00, c01, c02), (c10, c11, c12), (c20, c21, c22), (c30, c31, c32))
+    else
+        rows_data = ((c00, c01, c02), (c10, c11, c12), (c20, c21, c22), (c30, c31, c32))
+    end
+    for i in 0:(rows - 1)
+        row = rows_data[i + 1]
+        gi = row_base + i
+        crow = _padd(c, i * ldc)
+        for q in 0:(3 - 1)
+            vec = row[q + 1]
+            jbase = q * 4
+            for lane in 0:(4 - 1)
+                j = jbase + lane
+                j < cols || continue
+                gj = col_base + j
+                keep = mode == 0 || (mode == 1 && gi >= gj) || (mode == 2 && gi <= gj)
+                keep || continue
+                unsafe_store!(crow, unsafe_load(crow, j + 1) + vec[lane + 1], j + 1)
+            end
+        end
+    end
+    return nothing
+end
+
+@inline function _ukernel_f32_partial!(
+    ap::Ptr{Float32}, bp::Ptr{Float32}, c::Ptr{Float32}, ldc::Int, kcp::Int,
+    rows::Int, cols::Int, row_base::Int, col_base::Int, mode::Int,
+)
+    VW = 8
+    NR = 16
+    if cols <= 8
+        z = _vzero(Val(VW), Float32)
+        c0 = z; c1 = z; c2 = z; c3 = z; c4 = z; c5 = z
+        ku = _kunroll(Float32)
+        k = 0
+        while k + ku <= kcp
+            for _ in 0:(ku - 1)
+                b0 = _vload(Val(VW), _padd(bp, k * NR))
+                a0 = unsafe_load(_padd(ap, 0 * kcp + k))
+                a1 = unsafe_load(_padd(ap, 1 * kcp + k))
+                a2 = unsafe_load(_padd(ap, 2 * kcp + k))
+                a3 = unsafe_load(_padd(ap, 3 * kcp + k))
+                a4 = unsafe_load(_padd(ap, 4 * kcp + k))
+                a5 = unsafe_load(_padd(ap, 5 * kcp + k))
+                c0 = _vmuladd(a0, b0, c0)
+                c1 = _vmuladd(a1, b0, c1)
+                c2 = _vmuladd(a2, b0, c2)
+                c3 = _vmuladd(a3, b0, c3)
+                c4 = _vmuladd(a4, b0, c4)
+                c5 = _vmuladd(a5, b0, c5)
+                k += 1
+            end
+        end
+        while k < kcp
+            b0 = _vload(Val(VW), _padd(bp, k * NR))
+            a0 = unsafe_load(_padd(ap, 0 * kcp + k))
+            a1 = unsafe_load(_padd(ap, 1 * kcp + k))
+            a2 = unsafe_load(_padd(ap, 2 * kcp + k))
+            a3 = unsafe_load(_padd(ap, 3 * kcp + k))
+            a4 = unsafe_load(_padd(ap, 4 * kcp + k))
+            a5 = unsafe_load(_padd(ap, 5 * kcp + k))
+            c0 = _vmuladd(a0, b0, c0)
+            c1 = _vmuladd(a1, b0, c1)
+            c2 = _vmuladd(a2, b0, c2)
+            c3 = _vmuladd(a3, b0, c3)
+            c4 = _vmuladd(a4, b0, c4)
+            c5 = _vmuladd(a5, b0, c5)
+            k += 1
+        end
+        rows_data = (c0, c1, c2, c3, c4, c5)
+        for i in 0:(rows - 1)
+            rv = rows_data[i + 1]
+            crow = _padd(c, i * ldc)
+            if mode == 0 && cols == 8
+                _vstore!(Val(VW), crow, _vadd(_vload(Val(VW), crow), rv))
+            else
+                gi = row_base + i
+                for j in 0:(cols - 1)
+                    gj = col_base + j
+                    keep = mode == 0 ||
+                        (mode == 1 && gi >= gj) || (mode == 2 && gi <= gj)
+                    keep || continue
+                    unsafe_store!(crow, unsafe_load(crow, j + 1) + rv[j + 1], j + 1)
+                end
+            end
+        end
+        return nothing
+    end
+    z = _vzero(Val(VW), Float32)
+    c00 = z; c01 = z
+    c10 = z; c11 = z
+    c20 = z; c21 = z
+    c30 = z; c31 = z
+    c40 = z; c41 = z
+    c50 = z; c51 = z
+    k = 0
+    ku = _kunroll(Float32)
+    while k + ku <= kcp
+        for _ in 0:(ku - 1)
+            b0 = _vload(Val(VW), _padd(bp, k * NR))
+            b1 = _vload(Val(VW), _padd(bp, k * NR + VW))
+            a0 = unsafe_load(_padd(ap, 0 * kcp + k))
+            a1 = unsafe_load(_padd(ap, 1 * kcp + k))
+            a2 = unsafe_load(_padd(ap, 2 * kcp + k))
+            a3 = unsafe_load(_padd(ap, 3 * kcp + k))
+            a4 = unsafe_load(_padd(ap, 4 * kcp + k))
+            a5 = unsafe_load(_padd(ap, 5 * kcp + k))
+            c00 = _vmuladd(a0, b0, c00); c01 = _vmuladd(a0, b1, c01)
+            c10 = _vmuladd(a1, b0, c10); c11 = _vmuladd(a1, b1, c11)
+            c20 = _vmuladd(a2, b0, c20); c21 = _vmuladd(a2, b1, c21)
+            c30 = _vmuladd(a3, b0, c30); c31 = _vmuladd(a3, b1, c31)
+            c40 = _vmuladd(a4, b0, c40); c41 = _vmuladd(a4, b1, c41)
+            c50 = _vmuladd(a5, b0, c50); c51 = _vmuladd(a5, b1, c51)
+            k += 1
+        end
+    end
+    while k < kcp
+        b0 = _vload(Val(VW), _padd(bp, k * NR))
+        b1 = _vload(Val(VW), _padd(bp, k * NR + VW))
+        a0 = unsafe_load(_padd(ap, 0 * kcp + k))
+        a1 = unsafe_load(_padd(ap, 1 * kcp + k))
+        a2 = unsafe_load(_padd(ap, 2 * kcp + k))
+        a3 = unsafe_load(_padd(ap, 3 * kcp + k))
+        a4 = unsafe_load(_padd(ap, 4 * kcp + k))
+        a5 = unsafe_load(_padd(ap, 5 * kcp + k))
+        c00 = _vmuladd(a0, b0, c00); c01 = _vmuladd(a0, b1, c01)
+        c10 = _vmuladd(a1, b0, c10); c11 = _vmuladd(a1, b1, c11)
+        c20 = _vmuladd(a2, b0, c20); c21 = _vmuladd(a2, b1, c21)
+        c30 = _vmuladd(a3, b0, c30); c31 = _vmuladd(a3, b1, c31)
+        c40 = _vmuladd(a4, b0, c40); c41 = _vmuladd(a4, b1, c41)
+        c50 = _vmuladd(a5, b0, c50); c51 = _vmuladd(a5, b1, c51)
+        k += 1
+    end
+    if rows >= 6
+        rows_data = ((c00, c01), (c10, c11), (c20, c21), (c30, c31), (c40, c41), (c50, c51))
+    else
+        rows_data = ((c00, c01), (c10, c11), (c20, c21), (c30, c31), (c40, c41), (c50, c51))
+    end
+    for i in 0:(rows - 1)
+        row = rows_data[i + 1]
+        gi = row_base + i
+        crow = _padd(c, i * ldc)
+        for q in 0:(2 - 1)
+            vec = row[q + 1]
+            jbase = q * 8
+            for lane in 0:(8 - 1)
+                j = jbase + lane
+                j < cols || continue
+                gj = col_base + j
+                keep = mode == 0 || (mode == 1 && gi >= gj) || (mode == 2 && gi <= gj)
+                keep || continue
+                unsafe_store!(crow, unsafe_load(crow, j + 1) + vec[lane + 1], j + 1)
+            end
+        end
+    end
+    return nothing
+end
+
+@inline function _ukernel_partial_simd!(
+    ::Type{T}, ap::Ptr{T}, bp::Ptr{T}, c::Ptr{T}, ldc::Int, kcp::Int,
+    rows::Int, cols::Int, row_base::Int, col_base::Int, mode::Int,
+) where {T}
+    if T === Float64
+        _ukernel_f64_partial!(ap, bp, c, ldc, kcp, rows, cols, row_base, col_base, mode)
+    elseif T === Float32
+        _ukernel_f32_partial!(ap, bp, c, ldc, kcp, rows, cols, row_base, col_base, mode)
+    else
+        _ukernel_packed_generic!(T, ap, bp, c, ldc, kcp, rows, cols, row_base, col_base, mode)
+    end
+    return nothing
+end
+
 @inline function _ukernel_full!(
     ::Type{T}, ap::Ptr{T}, bp::Ptr{T}, c::Ptr{T}, ldc::Int, kcp::Int,
 ) where {T}
@@ -794,96 +1469,919 @@ end
     return nothing
 end
 
-@inline function _ukernel_cplx_full!(
-    ::Type{T}, apR::Ptr{R}, bpR::Ptr{R}, c::Ptr{T}, ldc::Int, kcp::Int,
-) where {T,R}
-    VW = _rvw(T)
-    NR = 2 * VW
-    MR = 2
-    z = _vzero(Val(VW), R)
-    cr00 = z; ci00 = z; cr01 = z; ci01 = z
-    cr10 = z; ci10 = z; cr11 = z; ci11 = z
+# ---------------------------------------------------------------------------
+# Complex SIMD primitives (LLVM vector FMAs and interleaved splits)
+# ---------------------------------------------------------------------------
+
+@inline function _v4load(p::Ptr{Float64})
+    Base.llvmcall(("""
+        define [4 x double] @entry(ptr %p) alwaysinline {
+        top:
+            %v = load <4 x double>, ptr %p, align 1
+            %a = alloca [4 x double], align 32
+            store <4 x double> %v, ptr %a, align 32
+            %out = load [4 x double], ptr %a, align 32
+            ret [4 x double] %out
+        }
+    """, "entry"), NTuple{4,Float64}, Tuple{Ptr{Float64}}, p)
+end
+
+@inline function _v4store!(p::Ptr{Float64}, v::NTuple{4,Float64})
+    Base.llvmcall(("""
+        define void @entry(ptr %p, [4 x double] %v) alwaysinline {
+        top:
+            %a = alloca [4 x double], align 32
+            store [4 x double] %v, ptr %a, align 32
+            %vv = load <4 x double>, ptr %a, align 32
+            store <4 x double> %vv, ptr %p, align 1
+            ret void
+        }
+    """, "entry"), Cvoid, Tuple{Ptr{Float64}, NTuple{4,Float64}}, p, v)
+end
+
+@inline function _v4fmadd(a::NTuple{4,Float64}, b::NTuple{4,Float64}, c::NTuple{4,Float64})
+    Base.llvmcall(("""
+        define [4 x double] @entry([4 x double] %a, [4 x double] %b, [4 x double] %c) alwaysinline {
+        top:
+            %at = alloca [4 x double], align 32
+            store [4 x double] %a, ptr %at, align 32
+            %av = load <4 x double>, ptr %at, align 32
+            %bt = alloca [4 x double], align 32
+            store [4 x double] %b, ptr %bt, align 32
+            %bv = load <4 x double>, ptr %bt, align 32
+            %ct = alloca [4 x double], align 32
+            store [4 x double] %c, ptr %ct, align 32
+            %cv = load <4 x double>, ptr %ct, align 32
+            %r = call <4 x double> @llvm.fmuladd.v4f64(<4 x double> %av, <4 x double> %bv, <4 x double> %cv)
+            store <4 x double> %r, ptr %at, align 32
+            %out = load [4 x double], ptr %at, align 32
+            ret [4 x double] %out
+        }
+    """, "entry"), NTuple{4,Float64}, Tuple{NTuple{4,Float64}, NTuple{4,Float64}, NTuple{4,Float64}}, a, b, c)
+end
+
+@inline function _v4splat(x::Float64)
+    Base.llvmcall(("""
+        define [4 x double] @entry(double %x) alwaysinline {
+        top:
+            %v0 = insertelement <4 x double> poison, double %x, i32 0
+            %r = shufflevector <4 x double> %v0, <4 x double> poison, <4 x i32> zeroinitializer
+            %a = alloca [4 x double], align 32
+            store <4 x double> %r, ptr %a, align 32
+            %out = load [4 x double], ptr %a, align 32
+            ret [4 x double] %out
+        }
+    """, "entry"), NTuple{4,Float64}, Tuple{Float64}, x)
+end
+
+@inline function _v8load(p::Ptr{Float32})
+    Base.llvmcall(("""
+        define [8 x float] @entry(ptr %p) alwaysinline {
+        top:
+            %v = load <8 x float>, ptr %p, align 1
+            %a = alloca [8 x float], align 32
+            store <8 x float> %v, ptr %a, align 32
+            %out = load [8 x float], ptr %a, align 32
+            ret [8 x float] %out
+        }
+    """, "entry"), NTuple{8,Float32}, Tuple{Ptr{Float32}}, p)
+end
+
+@inline function _v8store!(p::Ptr{Float32}, v::NTuple{8,Float32})
+    Base.llvmcall(("""
+        define void @entry(ptr %p, [8 x float] %v) alwaysinline {
+        top:
+            %a = alloca [8 x float], align 32
+            store [8 x float] %v, ptr %a, align 32
+            %vv = load <8 x float>, ptr %a, align 32
+            store <8 x float> %vv, ptr %p, align 1
+            ret void
+        }
+    """, "entry"), Cvoid, Tuple{Ptr{Float32}, NTuple{8,Float32}}, p, v)
+end
+
+@inline function _v8fmadd(a::NTuple{8,Float32}, b::NTuple{8,Float32}, c::NTuple{8,Float32})
+    Base.llvmcall(("""
+        define [8 x float] @entry([8 x float] %a, [8 x float] %b, [8 x float] %c) alwaysinline {
+        top:
+            %at = alloca [8 x float], align 32
+            store [8 x float] %a, ptr %at, align 32
+            %av = load <8 x float>, ptr %at, align 32
+            %bt = alloca [8 x float], align 32
+            store [8 x float] %b, ptr %bt, align 32
+            %bv = load <8 x float>, ptr %bt, align 32
+            %ct = alloca [8 x float], align 32
+            store [8 x float] %c, ptr %ct, align 32
+            %cv = load <8 x float>, ptr %ct, align 32
+            %r = call <8 x float> @llvm.fmuladd.v8f32(<8 x float> %av, <8 x float> %bv, <8 x float> %cv)
+            store <8 x float> %r, ptr %at, align 32
+            %out = load [8 x float], ptr %at, align 32
+            ret [8 x float] %out
+        }
+    """, "entry"), NTuple{8,Float32}, Tuple{NTuple{8,Float32}, NTuple{8,Float32}, NTuple{8,Float32}}, a, b, c)
+end
+
+@inline function _v8splat(x::Float32)
+    Base.llvmcall(("""
+        define [8 x float] @entry(float %x) alwaysinline {
+        top:
+            %v0 = insertelement <8 x float> poison, float %x, i32 0
+            %r = shufflevector <8 x float> %v0, <8 x float> poison, <8 x i32> zeroinitializer
+            %a = alloca [8 x float], align 32
+            store <8 x float> %r, ptr %a, align 32
+            %out = load [8 x float], ptr %a, align 32
+            ret [8 x float] %out
+        }
+    """, "entry"), NTuple{8,Float32}, Tuple{Float32}, x)
+end
+
+@inline function _v4mul(v::NTuple{4,Float64}, w::NTuple{4,Float64})
+    Base.llvmcall(("""
+        define [4 x double] @entry([4 x double] %a, [4 x double] %b) alwaysinline {
+        top:
+            %at = alloca [4 x double], align 32
+            store [4 x double] %a, ptr %at, align 32
+            %av = load <4 x double>, ptr %at, align 32
+            %bt = alloca [4 x double], align 32
+            store [4 x double] %b, ptr %bt, align 32
+            %bv = load <4 x double>, ptr %bt, align 32
+            %r = fmul <4 x double> %av, %bv
+            store <4 x double> %r, ptr %at, align 32
+            %out = load [4 x double], ptr %at, align 32
+            ret [4 x double] %out
+        }
+    """, "entry"), NTuple{4,Float64}, Tuple{NTuple{4,Float64}, NTuple{4,Float64}}, v, w)
+end
+
+@inline function _v4sub(v::NTuple{4,Float64}, w::NTuple{4,Float64})
+    Base.llvmcall(("""
+        define [4 x double] @entry([4 x double] %a, [4 x double] %b) alwaysinline {
+        top:
+            %at = alloca [4 x double], align 32
+            store [4 x double] %a, ptr %at, align 32
+            %av = load <4 x double>, ptr %at, align 32
+            %bt = alloca [4 x double], align 32
+            store [4 x double] %b, ptr %bt, align 32
+            %bv = load <4 x double>, ptr %bt, align 32
+            %r = fsub <4 x double> %av, %bv
+            store <4 x double> %r, ptr %at, align 32
+            %out = load [4 x double], ptr %at, align 32
+            ret [4 x double] %out
+        }
+    """, "entry"), NTuple{4,Float64}, Tuple{NTuple{4,Float64}, NTuple{4,Float64}}, v, w)
+end
+
+@inline function _v4div(v::NTuple{4,Float64}, x::Float64)
+    Base.llvmcall(("""
+        define [4 x double] @entry([4 x double] %a, double %s) alwaysinline {
+        top:
+            %at = alloca [4 x double], align 32
+            store [4 x double] %a, ptr %at, align 32
+            %av = load <4 x double>, ptr %at, align 32
+            %v0 = insertelement <4 x double> poison, double %s, i32 0
+            %sv = shufflevector <4 x double> %v0, <4 x double> poison, <4 x i32> zeroinitializer
+            %r = fdiv <4 x double> %av, %sv
+            store <4 x double> %r, ptr %at, align 32
+            %out = load [4 x double], ptr %at, align 32
+            ret [4 x double] %out
+        }
+    """, "entry"), NTuple{4,Float64}, Tuple{NTuple{4,Float64}, Float64}, v, x)
+end
+
+@inline function _v8mul(v::NTuple{8,Float32}, w::NTuple{8,Float32})
+    Base.llvmcall(("""
+        define [8 x float] @entry([8 x float] %a, [8 x float] %b) alwaysinline {
+        top:
+            %at = alloca [8 x float], align 32
+            store [8 x float] %a, ptr %at, align 32
+            %av = load <8 x float>, ptr %at, align 32
+            %bt = alloca [8 x float], align 32
+            store [8 x float] %b, ptr %bt, align 32
+            %bv = load <8 x float>, ptr %bt, align 32
+            %r = fmul <8 x float> %av, %bv
+            store <8 x float> %r, ptr %at, align 32
+            %out = load [8 x float], ptr %at, align 32
+            ret [8 x float] %out
+        }
+    """, "entry"), NTuple{8,Float32}, Tuple{NTuple{8,Float32}, NTuple{8,Float32}}, v, w)
+end
+
+@inline function _v8sub(v::NTuple{8,Float32}, w::NTuple{8,Float32})
+    Base.llvmcall(("""
+        define [8 x float] @entry([8 x float] %a, [8 x float] %b) alwaysinline {
+        top:
+            %at = alloca [8 x float], align 32
+            store [8 x float] %a, ptr %at, align 32
+            %av = load <8 x float>, ptr %at, align 32
+            %bt = alloca [8 x float], align 32
+            store [8 x float] %b, ptr %bt, align 32
+            %bv = load <8 x float>, ptr %bt, align 32
+            %r = fsub <8 x float> %av, %bv
+            store <8 x float> %r, ptr %at, align 32
+            %out = load [8 x float], ptr %at, align 32
+            ret [8 x float] %out
+        }
+    """, "entry"), NTuple{8,Float32}, Tuple{NTuple{8,Float32}, NTuple{8,Float32}}, v, w)
+end
+
+@inline function _v8div(v::NTuple{8,Float32}, x::Float32)
+    Base.llvmcall(("""
+        define [8 x float] @entry([8 x float] %a, float %s) alwaysinline {
+        top:
+            %at = alloca [8 x float], align 32
+            store [8 x float] %a, ptr %at, align 32
+            %av = load <8 x float>, ptr %at, align 32
+            %v0 = insertelement <8 x float> poison, float %s, i32 0
+            %sv = shufflevector <8 x float> %v0, <8 x float> poison, <8 x i32> zeroinitializer
+            %r = fdiv <8 x float> %av, %sv
+            store <8 x float> %r, ptr %at, align 32
+            %out = load [8 x float], ptr %at, align 32
+            ret [8 x float] %out
+        }
+    """, "entry"), NTuple{8,Float32}, Tuple{NTuple{8,Float32}, Float32}, v, x)
+end
+
+@inline function _v4add(v::NTuple{4,Float64}, w::NTuple{4,Float64})
+    Base.llvmcall(("""
+        define [4 x double] @entry([4 x double] %a, [4 x double] %b) alwaysinline {
+        top:
+            %at = alloca [4 x double], align 32
+            store [4 x double] %a, ptr %at, align 32
+            %av = load <4 x double>, ptr %at, align 32
+            %bt = alloca [4 x double], align 32
+            store [4 x double] %b, ptr %bt, align 32
+            %bv = load <4 x double>, ptr %bt, align 32
+            %r = fadd <4 x double> %av, %bv
+            store <4 x double> %r, ptr %at, align 32
+            %out = load [4 x double], ptr %at, align 32
+            ret [4 x double] %out
+        }
+    """, "entry"), NTuple{4,Float64}, Tuple{NTuple{4,Float64}, NTuple{4,Float64}}, v, w)
+end
+
+@inline function _v8add(v::NTuple{8,Float32}, w::NTuple{8,Float32})
+    Base.llvmcall(("""
+        define [8 x float] @entry([8 x float] %a, [8 x float] %b) alwaysinline {
+        top:
+            %at = alloca [8 x float], align 32
+            store [8 x float] %a, ptr %at, align 32
+            %av = load <8 x float>, ptr %at, align 32
+            %bt = alloca [8 x float], align 32
+            store [8 x float] %b, ptr %bt, align 32
+            %bv = load <8 x float>, ptr %bt, align 32
+            %r = fadd <8 x float> %av, %bv
+            store <8 x float> %r, ptr %at, align 32
+            %out = load [8 x float], ptr %at, align 32
+            ret [8 x float] %out
+        }
+    """, "entry"), NTuple{8,Float32}, Tuple{NTuple{8,Float32}, NTuple{8,Float32}}, v, w)
+end
+
+@inline function _transpose8x8_f32!(src::Ptr{Float32}, lds::Int, dst::Ptr{Float32}, ldd::Int)
+    Base.llvmcall(("""
+define void @entry(ptr %src, i64 %lds, ptr %dst, i64 %ldd) alwaysinline {
+top:
+  %sp1 = getelementptr i8, ptr %src, i64 %lds
+  %sp2 = getelementptr i8, ptr %sp1, i64 %lds
+  %sp3 = getelementptr i8, ptr %sp2, i64 %lds
+  %sp4 = getelementptr i8, ptr %sp3, i64 %lds
+  %sp5 = getelementptr i8, ptr %sp4, i64 %lds
+  %sp6 = getelementptr i8, ptr %sp5, i64 %lds
+  %sp7 = getelementptr i8, ptr %sp6, i64 %lds
+  %v0 = load <8 x float>, ptr %src, align 1
+  %v1 = load <8 x float>, ptr %sp1, align 1
+  %v2 = load <8 x float>, ptr %sp2, align 1
+  %v3 = load <8 x float>, ptr %sp3, align 1
+  %v4 = load <8 x float>, ptr %sp4, align 1
+  %v5 = load <8 x float>, ptr %sp5, align 1
+  %v6 = load <8 x float>, ptr %sp6, align 1
+  %v7 = load <8 x float>, ptr %sp7, align 1
+  %t0 = shufflevector <8 x float> %v0, <8 x float> %v1, <8 x i32> <i32 0, i32 8, i32 1, i32 9, i32 4, i32 12, i32 5, i32 13>
+  %t1 = shufflevector <8 x float> %v0, <8 x float> %v1, <8 x i32> <i32 2, i32 10, i32 3, i32 11, i32 6, i32 14, i32 7, i32 15>
+  %t2 = shufflevector <8 x float> %v2, <8 x float> %v3, <8 x i32> <i32 0, i32 8, i32 1, i32 9, i32 4, i32 12, i32 5, i32 13>
+  %t3 = shufflevector <8 x float> %v2, <8 x float> %v3, <8 x i32> <i32 2, i32 10, i32 3, i32 11, i32 6, i32 14, i32 7, i32 15>
+  %t4 = shufflevector <8 x float> %v4, <8 x float> %v5, <8 x i32> <i32 0, i32 8, i32 1, i32 9, i32 4, i32 12, i32 5, i32 13>
+  %t5 = shufflevector <8 x float> %v4, <8 x float> %v5, <8 x i32> <i32 2, i32 10, i32 3, i32 11, i32 6, i32 14, i32 7, i32 15>
+  %t6 = shufflevector <8 x float> %v6, <8 x float> %v7, <8 x i32> <i32 0, i32 8, i32 1, i32 9, i32 4, i32 12, i32 5, i32 13>
+  %t7 = shufflevector <8 x float> %v6, <8 x float> %v7, <8 x i32> <i32 2, i32 10, i32 3, i32 11, i32 6, i32 14, i32 7, i32 15>
+  %s0 = shufflevector <8 x float> %t0, <8 x float> %t2, <8 x i32> <i32 0, i32 1, i32 8, i32 9, i32 4, i32 5, i32 12, i32 13>
+  %s1 = shufflevector <8 x float> %t0, <8 x float> %t2, <8 x i32> <i32 2, i32 3, i32 10, i32 11, i32 6, i32 7, i32 14, i32 15>
+  %s2 = shufflevector <8 x float> %t1, <8 x float> %t3, <8 x i32> <i32 0, i32 1, i32 8, i32 9, i32 4, i32 5, i32 12, i32 13>
+  %s3 = shufflevector <8 x float> %t1, <8 x float> %t3, <8 x i32> <i32 2, i32 3, i32 10, i32 11, i32 6, i32 7, i32 14, i32 15>
+  %s4 = shufflevector <8 x float> %t4, <8 x float> %t6, <8 x i32> <i32 0, i32 1, i32 8, i32 9, i32 4, i32 5, i32 12, i32 13>
+  %s5 = shufflevector <8 x float> %t4, <8 x float> %t6, <8 x i32> <i32 2, i32 3, i32 10, i32 11, i32 6, i32 7, i32 14, i32 15>
+  %s6 = shufflevector <8 x float> %t5, <8 x float> %t7, <8 x i32> <i32 0, i32 1, i32 8, i32 9, i32 4, i32 5, i32 12, i32 13>
+  %s7 = shufflevector <8 x float> %t5, <8 x float> %t7, <8 x i32> <i32 2, i32 3, i32 10, i32 11, i32 6, i32 7, i32 14, i32 15>
+  %o0 = shufflevector <8 x float> %s0, <8 x float> %s4, <8 x i32> <i32 0, i32 1, i32 2, i32 3, i32 8, i32 9, i32 10, i32 11>
+  %o1 = shufflevector <8 x float> %s1, <8 x float> %s5, <8 x i32> <i32 0, i32 1, i32 2, i32 3, i32 8, i32 9, i32 10, i32 11>
+  %o2 = shufflevector <8 x float> %s2, <8 x float> %s6, <8 x i32> <i32 0, i32 1, i32 2, i32 3, i32 8, i32 9, i32 10, i32 11>
+  %o3 = shufflevector <8 x float> %s3, <8 x float> %s7, <8 x i32> <i32 0, i32 1, i32 2, i32 3, i32 8, i32 9, i32 10, i32 11>
+  %o4 = shufflevector <8 x float> %s0, <8 x float> %s4, <8 x i32> <i32 4, i32 5, i32 6, i32 7, i32 12, i32 13, i32 14, i32 15>
+  %o5 = shufflevector <8 x float> %s1, <8 x float> %s5, <8 x i32> <i32 4, i32 5, i32 6, i32 7, i32 12, i32 13, i32 14, i32 15>
+  %o6 = shufflevector <8 x float> %s2, <8 x float> %s6, <8 x i32> <i32 4, i32 5, i32 6, i32 7, i32 12, i32 13, i32 14, i32 15>
+  %o7 = shufflevector <8 x float> %s3, <8 x float> %s7, <8 x i32> <i32 4, i32 5, i32 6, i32 7, i32 12, i32 13, i32 14, i32 15>
+  store <8 x float> %o0, ptr %dst, align 1
+  %dp1 = getelementptr i8, ptr %dst, i64 %ldd
+  store <8 x float> %o1, ptr %dp1, align 1
+  %dp2 = getelementptr i8, ptr %dp1, i64 %ldd
+  store <8 x float> %o2, ptr %dp2, align 1
+  %dp3 = getelementptr i8, ptr %dp2, i64 %ldd
+  store <8 x float> %o3, ptr %dp3, align 1
+  %dp4 = getelementptr i8, ptr %dp3, i64 %ldd
+  store <8 x float> %o4, ptr %dp4, align 1
+  %dp5 = getelementptr i8, ptr %dp4, i64 %ldd
+  store <8 x float> %o5, ptr %dp5, align 1
+  %dp6 = getelementptr i8, ptr %dp5, i64 %ldd
+  store <8 x float> %o6, ptr %dp6, align 1
+  %dp7 = getelementptr i8, ptr %dp6, i64 %ldd
+  store <8 x float> %o7, ptr %dp7, align 1
+  ret void
+}
+    """, "entry"), Cvoid, Tuple{Ptr{Float32}, Int, Ptr{Float32}, Int}, src, lds, dst, ldd)
+end
+
+@inline function _transpose4x4_f64!(src::Ptr{Float64}, lds::Int, dst::Ptr{Float64}, ldd::Int)
+    Base.llvmcall(("""
+define void @entry(ptr %src, i64 %lds, ptr %dst, i64 %ldd) alwaysinline {
+top:
+  %sp1 = getelementptr i8, ptr %src, i64 %lds
+  %sp2 = getelementptr i8, ptr %sp1, i64 %lds
+  %sp3 = getelementptr i8, ptr %sp2, i64 %lds
+  %v0 = load <4 x double>, ptr %src, align 1
+  %v1 = load <4 x double>, ptr %sp1, align 1
+  %v2 = load <4 x double>, ptr %sp2, align 1
+  %v3 = load <4 x double>, ptr %sp3, align 1
+  %t0 = shufflevector <4 x double> %v0, <4 x double> %v1, <4 x i32> <i32 0, i32 4, i32 2, i32 6>
+  %t1 = shufflevector <4 x double> %v0, <4 x double> %v1, <4 x i32> <i32 1, i32 5, i32 3, i32 7>
+  %t2 = shufflevector <4 x double> %v2, <4 x double> %v3, <4 x i32> <i32 0, i32 4, i32 2, i32 6>
+  %t3 = shufflevector <4 x double> %v2, <4 x double> %v3, <4 x i32> <i32 1, i32 5, i32 3, i32 7>
+  %o0 = shufflevector <4 x double> %t0, <4 x double> %t2, <4 x i32> <i32 0, i32 1, i32 4, i32 5>
+  %o2 = shufflevector <4 x double> %t0, <4 x double> %t2, <4 x i32> <i32 2, i32 3, i32 6, i32 7>
+  %o1 = shufflevector <4 x double> %t1, <4 x double> %t3, <4 x i32> <i32 0, i32 1, i32 4, i32 5>
+  %o3 = shufflevector <4 x double> %t1, <4 x double> %t3, <4 x i32> <i32 2, i32 3, i32 6, i32 7>
+  %dp1 = getelementptr i8, ptr %dst, i64 %ldd
+  %dp2 = getelementptr i8, ptr %dp1, i64 %ldd
+  %dp3 = getelementptr i8, ptr %dp2, i64 %ldd
+  store <4 x double> %o0, ptr %dst, align 1
+  store <4 x double> %o1, ptr %dp1, align 1
+  store <4 x double> %o2, ptr %dp2, align 1
+  store <4 x double> %o3, ptr %dp3, align 1
+  ret void
+}
+    """, "entry"), Cvoid, Tuple{Ptr{Float64}, Int, Ptr{Float64}, Int}, src, lds, dst, ldd)
+end
+
+@inline function _cplx_transA4_f64!(src::Ptr{ComplexF64}, lds::Int, dst::Ptr{Float64}, ldd::Int, sign::Float64)
+    Base.llvmcall(("""
+define void @entry(ptr %src, i64 %lds, ptr %dst, i64 %ldd, double %sign) alwaysinline {
+top:
+  %v0 = load <4 x double>, ptr %src, align 1
+  %sp1 = getelementptr i8, ptr %src, i64 %lds
+  %v1 = load <4 x double>, ptr %sp1, align 1
+  %sp2 = getelementptr i8, ptr %sp1, i64 %lds
+  %v2 = load <4 x double>, ptr %sp2, align 1
+  %sp3 = getelementptr i8, ptr %sp2, i64 %lds
+  %v3 = load <4 x double>, ptr %sp3, align 1
+  %t0 = shufflevector <4 x double> %v0, <4 x double> %v1, <4 x i32> <i32 0, i32 4, i32 2, i32 6>
+  %t1 = shufflevector <4 x double> %v0, <4 x double> %v1, <4 x i32> <i32 1, i32 5, i32 3, i32 7>
+  %t2 = shufflevector <4 x double> %v2, <4 x double> %v3, <4 x i32> <i32 0, i32 4, i32 2, i32 6>
+  %t3 = shufflevector <4 x double> %v2, <4 x double> %v3, <4 x i32> <i32 1, i32 5, i32 3, i32 7>
+  %o0 = shufflevector <4 x double> %t0, <4 x double> %t2, <4 x i32> <i32 0, i32 1, i32 4, i32 5>
+  %o2 = shufflevector <4 x double> %t0, <4 x double> %t2, <4 x i32> <i32 2, i32 3, i32 6, i32 7>
+  %o1 = shufflevector <4 x double> %t1, <4 x double> %t3, <4 x i32> <i32 0, i32 1, i32 4, i32 5>
+  %o3 = shufflevector <4 x double> %t1, <4 x double> %t3, <4 x i32> <i32 2, i32 3, i32 6, i32 7>
+  %sv0 = insertelement <4 x double> poison, double %sign, i32 0
+  %sv = shufflevector <4 x double> %sv0, <4 x double> poison, <4 x i32> zeroinitializer
+  %i0 = fmul <4 x double> %o1, %sv
+  %i1 = fmul <4 x double> %o3, %sv
+  %dp1 = getelementptr i8, ptr %dst, i64 %ldd
+  %dp2 = getelementptr i8, ptr %dp1, i64 %ldd
+  %dp3 = getelementptr i8, ptr %dp2, i64 %ldd
+  store <4 x double> %o0, ptr %dst, align 1
+  store <4 x double> %o2, ptr %dp1, align 1
+  store <4 x double> %i0, ptr %dp2, align 1
+  store <4 x double> %i1, ptr %dp3, align 1
+  ret void
+}
+    """, "entry"), Cvoid, Tuple{Ptr{ComplexF64}, Int, Ptr{Float64}, Int, Float64}, src, lds, dst, ldd, sign)
+end
+
+@inline function _cplx_transA4_f32!(src::Ptr{ComplexF32}, lds::Int, dst::Ptr{Float32}, ldd::Int, sign::Float32)
+    Base.llvmcall(("""
+define void @entry(ptr %src, i64 %lds, ptr %dst, i64 %ldd, float %sign) alwaysinline {
+top:
+  %v0 = load <4 x float>, ptr %src, align 1
+  %sp1 = getelementptr i8, ptr %src, i64 %lds
+  %v1 = load <4 x float>, ptr %sp1, align 1
+  %sp2 = getelementptr i8, ptr %sp1, i64 %lds
+  %v2 = load <4 x float>, ptr %sp2, align 1
+  %sp3 = getelementptr i8, ptr %sp2, i64 %lds
+  %v3 = load <4 x float>, ptr %sp3, align 1
+  %t0 = shufflevector <4 x float> %v0, <4 x float> %v1, <4 x i32> <i32 0, i32 4, i32 2, i32 6>
+  %t1 = shufflevector <4 x float> %v0, <4 x float> %v1, <4 x i32> <i32 1, i32 5, i32 3, i32 7>
+  %t2 = shufflevector <4 x float> %v2, <4 x float> %v3, <4 x i32> <i32 0, i32 4, i32 2, i32 6>
+  %t3 = shufflevector <4 x float> %v2, <4 x float> %v3, <4 x i32> <i32 1, i32 5, i32 3, i32 7>
+  %o0 = shufflevector <4 x float> %t0, <4 x float> %t2, <4 x i32> <i32 0, i32 1, i32 4, i32 5>
+  %o2 = shufflevector <4 x float> %t0, <4 x float> %t2, <4 x i32> <i32 2, i32 3, i32 6, i32 7>
+  %o1 = shufflevector <4 x float> %t1, <4 x float> %t3, <4 x i32> <i32 0, i32 1, i32 4, i32 5>
+  %o3 = shufflevector <4 x float> %t1, <4 x float> %t3, <4 x i32> <i32 2, i32 3, i32 6, i32 7>
+  %sv0 = insertelement <4 x float> poison, float %sign, i32 0
+  %sv = shufflevector <4 x float> %sv0, <4 x float> poison, <4 x i32> zeroinitializer
+  %i0 = fmul <4 x float> %o1, %sv
+  %i1 = fmul <4 x float> %o3, %sv
+  %dp1 = getelementptr i8, ptr %dst, i64 %ldd
+  %dp2 = getelementptr i8, ptr %dp1, i64 %ldd
+  %dp3 = getelementptr i8, ptr %dp2, i64 %ldd
+  store <4 x float> %o0, ptr %dst, align 1
+  store <4 x float> %o2, ptr %dp1, align 1
+  store <4 x float> %i0, ptr %dp2, align 1
+  store <4 x float> %i1, ptr %dp3, align 1
+  ret void
+}
+    """, "entry"), Cvoid, Tuple{Ptr{ComplexF32}, Int, Ptr{Float32}, Int, Float32}, src, lds, dst, ldd, sign)
+end
+
+@inline function _cplx_transA3_f64!(src::Ptr{ComplexF64}, lds::Int, dst::Ptr{Float64}, ldd::Int, sign::Float64)
+    Base.llvmcall(("""
+define void @entry(ptr %src, i64 %lds, ptr %dst, i64 %ldd, double %sign) alwaysinline {
+top:
+  %sp1 = getelementptr i8, ptr %src, i64 %lds
+  %sp2 = getelementptr i8, ptr %sp1, i64 %lds
+  %sp3 = getelementptr i8, ptr %sp2, i64 %lds
+  %m0 = load <4 x double>, ptr %src, align 1
+  %m1 = load <4 x double>, ptr %sp1, align 1
+  %m2 = load <4 x double>, ptr %sp2, align 1
+  %m3 = load <4 x double>, ptr %sp3, align 1
+  %t0p = getelementptr i8, ptr %src, i64 32
+  %t1p = getelementptr i8, ptr %sp1, i64 32
+  %t2p = getelementptr i8, ptr %sp2, i64 32
+  %t3p = getelementptr i8, ptr %sp3, i64 32
+  %c0 = load <2 x double>, ptr %t0p, align 1
+  %c1 = load <2 x double>, ptr %t1p, align 1
+  %c2 = load <2 x double>, ptr %t2p, align 1
+  %c3 = load <2 x double>, ptr %t3p, align 1
+  %a01 = shufflevector <4 x double> %m0, <4 x double> %m1, <4 x i32> <i32 0, i32 4, i32 2, i32 6>
+  %a23 = shufflevector <4 x double> %m2, <4 x double> %m3, <4 x i32> <i32 0, i32 4, i32 2, i32 6>
+  %re0 = shufflevector <4 x double> %a01, <4 x double> %a23, <4 x i32> <i32 0, i32 1, i32 4, i32 5>
+  %re1 = shufflevector <4 x double> %a01, <4 x double> %a23, <4 x i32> <i32 2, i32 3, i32 6, i32 7>
+  %b01 = shufflevector <4 x double> %m0, <4 x double> %m1, <4 x i32> <i32 1, i32 5, i32 3, i32 7>
+  %b23 = shufflevector <4 x double> %m2, <4 x double> %m3, <4 x i32> <i32 1, i32 5, i32 3, i32 7>
+  %im0 = shufflevector <4 x double> %b01, <4 x double> %b23, <4 x i32> <i32 0, i32 1, i32 4, i32 5>
+  %im1 = shufflevector <4 x double> %b01, <4 x double> %b23, <4 x i32> <i32 2, i32 3, i32 6, i32 7>
+  %c01 = shufflevector <2 x double> %c0, <2 x double> %c1, <4 x i32> <i32 0, i32 2, i32 1, i32 3>
+  %c23 = shufflevector <2 x double> %c2, <2 x double> %c3, <4 x i32> <i32 0, i32 2, i32 1, i32 3>
+  %re2 = shufflevector <4 x double> %c01, <4 x double> %c23, <4 x i32> <i32 0, i32 1, i32 4, i32 5>
+  %im2 = shufflevector <4 x double> %c01, <4 x double> %c23, <4 x i32> <i32 2, i32 3, i32 6, i32 7>
+  %sv0 = insertelement <4 x double> poison, double %sign, i32 0
+  %sv = shufflevector <4 x double> %sv0, <4 x double> poison, <4 x i32> zeroinitializer
+  %si0 = fmul <4 x double> %im0, %sv
+  %si1 = fmul <4 x double> %im1, %sv
+  %si2 = fmul <4 x double> %im2, %sv
+  %dp1 = getelementptr i8, ptr %dst, i64 %ldd
+  %dp2 = getelementptr i8, ptr %dp1, i64 %ldd
+  %dp3 = getelementptr i8, ptr %dp2, i64 %ldd
+  %dp4 = getelementptr i8, ptr %dp3, i64 %ldd
+  %dp5 = getelementptr i8, ptr %dp4, i64 %ldd
+  store <4 x double> %re0, ptr %dst, align 1
+  store <4 x double> %re1, ptr %dp1, align 1
+  store <4 x double> %re2, ptr %dp2, align 1
+  store <4 x double> %si0, ptr %dp3, align 1
+  store <4 x double> %si1, ptr %dp4, align 1
+  store <4 x double> %si2, ptr %dp5, align 1
+  ret void
+}
+    """, "entry"), Cvoid, Tuple{Ptr{ComplexF64}, Int, Ptr{Float64}, Int, Float64}, src, lds, dst, ldd, sign)
+end
+
+@inline function _cplx_transA3_f32!(src::Ptr{ComplexF32}, lds::Int, dst::Ptr{Float32}, ldd::Int, sign::Float32)
+    Base.llvmcall(("""
+define void @entry(ptr %src, i64 %lds, ptr %dst, i64 %ldd, float %sign) alwaysinline {
+top:
+  %sp1 = getelementptr i8, ptr %src, i64 %lds
+  %sp2 = getelementptr i8, ptr %sp1, i64 %lds
+  %sp3 = getelementptr i8, ptr %sp2, i64 %lds
+  %m0 = load <4 x float>, ptr %src, align 1
+  %m1 = load <4 x float>, ptr %sp1, align 1
+  %m2 = load <4 x float>, ptr %sp2, align 1
+  %m3 = load <4 x float>, ptr %sp3, align 1
+  %t0p = getelementptr i8, ptr %src, i64 16
+  %t1p = getelementptr i8, ptr %sp1, i64 16
+  %t2p = getelementptr i8, ptr %sp2, i64 16
+  %t3p = getelementptr i8, ptr %sp3, i64 16
+  %c0 = load <2 x float>, ptr %t0p, align 1
+  %c1 = load <2 x float>, ptr %t1p, align 1
+  %c2 = load <2 x float>, ptr %t2p, align 1
+  %c3 = load <2 x float>, ptr %t3p, align 1
+  %a01 = shufflevector <4 x float> %m0, <4 x float> %m1, <4 x i32> <i32 0, i32 4, i32 2, i32 6>
+  %a23 = shufflevector <4 x float> %m2, <4 x float> %m3, <4 x i32> <i32 0, i32 4, i32 2, i32 6>
+  %re0 = shufflevector <4 x float> %a01, <4 x float> %a23, <4 x i32> <i32 0, i32 1, i32 4, i32 5>
+  %re1 = shufflevector <4 x float> %a01, <4 x float> %a23, <4 x i32> <i32 2, i32 3, i32 6, i32 7>
+  %b01 = shufflevector <4 x float> %m0, <4 x float> %m1, <4 x i32> <i32 1, i32 5, i32 3, i32 7>
+  %b23 = shufflevector <4 x float> %m2, <4 x float> %m3, <4 x i32> <i32 1, i32 5, i32 3, i32 7>
+  %im0 = shufflevector <4 x float> %b01, <4 x float> %b23, <4 x i32> <i32 0, i32 1, i32 4, i32 5>
+  %im1 = shufflevector <4 x float> %b01, <4 x float> %b23, <4 x i32> <i32 2, i32 3, i32 6, i32 7>
+  %c01 = shufflevector <2 x float> %c0, <2 x float> %c1, <4 x i32> <i32 0, i32 2, i32 1, i32 3>
+  %c23 = shufflevector <2 x float> %c2, <2 x float> %c3, <4 x i32> <i32 0, i32 2, i32 1, i32 3>
+  %re2 = shufflevector <4 x float> %c01, <4 x float> %c23, <4 x i32> <i32 0, i32 1, i32 4, i32 5>
+  %im2 = shufflevector <4 x float> %c01, <4 x float> %c23, <4 x i32> <i32 2, i32 3, i32 6, i32 7>
+  %sv0 = insertelement <4 x float> poison, float %sign, i32 0
+  %sv = shufflevector <4 x float> %sv0, <4 x float> poison, <4 x i32> zeroinitializer
+  %si0 = fmul <4 x float> %im0, %sv
+  %si1 = fmul <4 x float> %im1, %sv
+  %si2 = fmul <4 x float> %im2, %sv
+  %dp1 = getelementptr i8, ptr %dst, i64 %ldd
+  %dp2 = getelementptr i8, ptr %dp1, i64 %ldd
+  %dp3 = getelementptr i8, ptr %dp2, i64 %ldd
+  %dp4 = getelementptr i8, ptr %dp3, i64 %ldd
+  %dp5 = getelementptr i8, ptr %dp4, i64 %ldd
+  store <4 x float> %re0, ptr %dst, align 1
+  store <4 x float> %re1, ptr %dp1, align 1
+  store <4 x float> %re2, ptr %dp2, align 1
+  store <4 x float> %si0, ptr %dp3, align 1
+  store <4 x float> %si1, ptr %dp4, align 1
+  store <4 x float> %si2, ptr %dp5, align 1
+  ret void
+}
+    """, "entry"), Cvoid, Tuple{Ptr{ComplexF32}, Int, Ptr{Float32}, Int, Float32}, src, lds, dst, ldd, sign)
+end
+
+@inline _cplx_transA3!(::Type{ComplexF64}, src, lds, dst, ldd, sign) =
+    _cplx_transA3_f64!(src, lds, dst, ldd, sign)
+@inline _cplx_transA3!(::Type{ComplexF32}, src, lds, dst, ldd, sign) =
+    _cplx_transA3_f32!(src, lds, dst, ldd, sign)
+
+@inline function _cplx_transB4_f64!(src::Ptr{ComplexF64}, lds::Int, dstR::Ptr{Float64}, dstI::Ptr{Float64}, ldd::Int, sign::Float64)
+    Base.llvmcall(("""
+define void @entry(ptr %src, i64 %lds, ptr %dstR, ptr %dstI, i64 %ldd, double %sign) alwaysinline {
+top:
+  %a0 = load <4 x double>, ptr %src, align 1
+  %bp0 = getelementptr i8, ptr %src, i64 32
+  %b0 = load <4 x double>, ptr %bp0, align 1
+  %re0 = shufflevector <4 x double> %a0, <4 x double> %b0, <4 x i32> <i32 0, i32 2, i32 4, i32 6>
+  %im0 = shufflevector <4 x double> %a0, <4 x double> %b0, <4 x i32> <i32 1, i32 3, i32 5, i32 7>
+  %sp1 = getelementptr i8, ptr %src, i64 %lds
+  %a1 = load <4 x double>, ptr %sp1, align 1
+  %bp1 = getelementptr i8, ptr %sp1, i64 32
+  %b1 = load <4 x double>, ptr %bp1, align 1
+  %re1 = shufflevector <4 x double> %a1, <4 x double> %b1, <4 x i32> <i32 0, i32 2, i32 4, i32 6>
+  %im1 = shufflevector <4 x double> %a1, <4 x double> %b1, <4 x i32> <i32 1, i32 3, i32 5, i32 7>
+  %sp2 = getelementptr i8, ptr %sp1, i64 %lds
+  %a2 = load <4 x double>, ptr %sp2, align 1
+  %bp2 = getelementptr i8, ptr %sp2, i64 32
+  %b2 = load <4 x double>, ptr %bp2, align 1
+  %re2 = shufflevector <4 x double> %a2, <4 x double> %b2, <4 x i32> <i32 0, i32 2, i32 4, i32 6>
+  %im2 = shufflevector <4 x double> %a2, <4 x double> %b2, <4 x i32> <i32 1, i32 3, i32 5, i32 7>
+  %sp3 = getelementptr i8, ptr %sp2, i64 %lds
+  %a3 = load <4 x double>, ptr %sp3, align 1
+  %bp3 = getelementptr i8, ptr %sp3, i64 32
+  %b3 = load <4 x double>, ptr %bp3, align 1
+  %re3 = shufflevector <4 x double> %a3, <4 x double> %b3, <4 x i32> <i32 0, i32 2, i32 4, i32 6>
+  %im3 = shufflevector <4 x double> %a3, <4 x double> %b3, <4 x i32> <i32 1, i32 3, i32 5, i32 7>
+  %rt0 = shufflevector <4 x double> %re0, <4 x double> %re1, <4 x i32> <i32 0, i32 4, i32 2, i32 6>
+  %rt1 = shufflevector <4 x double> %re0, <4 x double> %re1, <4 x i32> <i32 1, i32 5, i32 3, i32 7>
+  %rt2 = shufflevector <4 x double> %re2, <4 x double> %re3, <4 x i32> <i32 0, i32 4, i32 2, i32 6>
+  %rt3 = shufflevector <4 x double> %re2, <4 x double> %re3, <4 x i32> <i32 1, i32 5, i32 3, i32 7>
+  %ro0 = shufflevector <4 x double> %rt0, <4 x double> %rt2, <4 x i32> <i32 0, i32 1, i32 4, i32 5>
+  %ro2 = shufflevector <4 x double> %rt0, <4 x double> %rt2, <4 x i32> <i32 2, i32 3, i32 6, i32 7>
+  %ro1 = shufflevector <4 x double> %rt1, <4 x double> %rt3, <4 x i32> <i32 0, i32 1, i32 4, i32 5>
+  %ro3 = shufflevector <4 x double> %rt1, <4 x double> %rt3, <4 x i32> <i32 2, i32 3, i32 6, i32 7>
+  %it0 = shufflevector <4 x double> %im0, <4 x double> %im1, <4 x i32> <i32 0, i32 4, i32 2, i32 6>
+  %it1 = shufflevector <4 x double> %im0, <4 x double> %im1, <4 x i32> <i32 1, i32 5, i32 3, i32 7>
+  %it2 = shufflevector <4 x double> %im2, <4 x double> %im3, <4 x i32> <i32 0, i32 4, i32 2, i32 6>
+  %it3 = shufflevector <4 x double> %im2, <4 x double> %im3, <4 x i32> <i32 1, i32 5, i32 3, i32 7>
+  %io0 = shufflevector <4 x double> %it0, <4 x double> %it2, <4 x i32> <i32 0, i32 1, i32 4, i32 5>
+  %io2 = shufflevector <4 x double> %it0, <4 x double> %it2, <4 x i32> <i32 2, i32 3, i32 6, i32 7>
+  %io1 = shufflevector <4 x double> %it1, <4 x double> %it3, <4 x i32> <i32 0, i32 1, i32 4, i32 5>
+  %io3 = shufflevector <4 x double> %it1, <4 x double> %it3, <4 x i32> <i32 2, i32 3, i32 6, i32 7>
+  %sv0 = insertelement <4 x double> poison, double %sign, i32 0
+  %sv = shufflevector <4 x double> %sv0, <4 x double> poison, <4 x i32> zeroinitializer
+  %is0 = fmul <4 x double> %io0, %sv
+  %is1 = fmul <4 x double> %io1, %sv
+  %is2 = fmul <4 x double> %io2, %sv
+  %is3 = fmul <4 x double> %io3, %sv
+  %dr1 = getelementptr i8, ptr %dstR, i64 %ldd
+  %di1 = getelementptr i8, ptr %dstI, i64 %ldd
+  %dr2 = getelementptr i8, ptr %dr1, i64 %ldd
+  %di2 = getelementptr i8, ptr %di1, i64 %ldd
+  %dr3 = getelementptr i8, ptr %dr2, i64 %ldd
+  %di3 = getelementptr i8, ptr %di2, i64 %ldd
+  store <4 x double> %ro0, ptr %dstR, align 1
+  store <4 x double> %ro1, ptr %dr1, align 1
+  store <4 x double> %ro2, ptr %dr2, align 1
+  store <4 x double> %ro3, ptr %dr3, align 1
+  store <4 x double> %is0, ptr %dstI, align 1
+  store <4 x double> %is1, ptr %di1, align 1
+  store <4 x double> %is2, ptr %di2, align 1
+  store <4 x double> %is3, ptr %di3, align 1
+  ret void
+}
+    """, "entry"), Cvoid, Tuple{Ptr{ComplexF64}, Int, Ptr{Float64}, Ptr{Float64}, Int, Float64}, src, lds, dstR, dstI, ldd, sign)
+end
+
+@inline function _cplx_transB4_f32!(src::Ptr{ComplexF32}, lds::Int, dstR::Ptr{Float32}, dstI::Ptr{Float32}, ldd::Int, sign::Float32)
+    Base.llvmcall(("""
+define void @entry(ptr %src, i64 %lds, ptr %dstR, ptr %dstI, i64 %ldd, float %sign) alwaysinline {
+top:
+  %a0 = load <8 x float>, ptr %src, align 1
+  %re0 = shufflevector <8 x float> %a0, <8 x float> poison, <4 x i32> <i32 0, i32 2, i32 4, i32 6>
+  %im0 = shufflevector <8 x float> %a0, <8 x float> poison, <4 x i32> <i32 1, i32 3, i32 5, i32 7>
+  %sp1 = getelementptr i8, ptr %src, i64 %lds
+  %a1 = load <8 x float>, ptr %sp1, align 1
+  %re1 = shufflevector <8 x float> %a1, <8 x float> poison, <4 x i32> <i32 0, i32 2, i32 4, i32 6>
+  %im1 = shufflevector <8 x float> %a1, <8 x float> poison, <4 x i32> <i32 1, i32 3, i32 5, i32 7>
+  %sp2 = getelementptr i8, ptr %sp1, i64 %lds
+  %a2 = load <8 x float>, ptr %sp2, align 1
+  %re2 = shufflevector <8 x float> %a2, <8 x float> poison, <4 x i32> <i32 0, i32 2, i32 4, i32 6>
+  %im2 = shufflevector <8 x float> %a2, <8 x float> poison, <4 x i32> <i32 1, i32 3, i32 5, i32 7>
+  %sp3 = getelementptr i8, ptr %sp2, i64 %lds
+  %a3 = load <8 x float>, ptr %sp3, align 1
+  %re3 = shufflevector <8 x float> %a3, <8 x float> poison, <4 x i32> <i32 0, i32 2, i32 4, i32 6>
+  %im3 = shufflevector <8 x float> %a3, <8 x float> poison, <4 x i32> <i32 1, i32 3, i32 5, i32 7>
+  %rt0 = shufflevector <4 x float> %re0, <4 x float> %re1, <4 x i32> <i32 0, i32 4, i32 2, i32 6>
+  %rt1 = shufflevector <4 x float> %re0, <4 x float> %re1, <4 x i32> <i32 1, i32 5, i32 3, i32 7>
+  %rt2 = shufflevector <4 x float> %re2, <4 x float> %re3, <4 x i32> <i32 0, i32 4, i32 2, i32 6>
+  %rt3 = shufflevector <4 x float> %re2, <4 x float> %re3, <4 x i32> <i32 1, i32 5, i32 3, i32 7>
+  %ro0 = shufflevector <4 x float> %rt0, <4 x float> %rt2, <4 x i32> <i32 0, i32 1, i32 4, i32 5>
+  %ro2 = shufflevector <4 x float> %rt0, <4 x float> %rt2, <4 x i32> <i32 2, i32 3, i32 6, i32 7>
+  %ro1 = shufflevector <4 x float> %rt1, <4 x float> %rt3, <4 x i32> <i32 0, i32 1, i32 4, i32 5>
+  %ro3 = shufflevector <4 x float> %rt1, <4 x float> %rt3, <4 x i32> <i32 2, i32 3, i32 6, i32 7>
+  %it0 = shufflevector <4 x float> %im0, <4 x float> %im1, <4 x i32> <i32 0, i32 4, i32 2, i32 6>
+  %it1 = shufflevector <4 x float> %im0, <4 x float> %im1, <4 x i32> <i32 1, i32 5, i32 3, i32 7>
+  %it2 = shufflevector <4 x float> %im2, <4 x float> %im3, <4 x i32> <i32 0, i32 4, i32 2, i32 6>
+  %it3 = shufflevector <4 x float> %im2, <4 x float> %im3, <4 x i32> <i32 1, i32 5, i32 3, i32 7>
+  %io0 = shufflevector <4 x float> %it0, <4 x float> %it2, <4 x i32> <i32 0, i32 1, i32 4, i32 5>
+  %io2 = shufflevector <4 x float> %it0, <4 x float> %it2, <4 x i32> <i32 2, i32 3, i32 6, i32 7>
+  %io1 = shufflevector <4 x float> %it1, <4 x float> %it3, <4 x i32> <i32 0, i32 1, i32 4, i32 5>
+  %io3 = shufflevector <4 x float> %it1, <4 x float> %it3, <4 x i32> <i32 2, i32 3, i32 6, i32 7>
+  %sv0 = insertelement <4 x float> poison, float %sign, i32 0
+  %sv = shufflevector <4 x float> %sv0, <4 x float> poison, <4 x i32> zeroinitializer
+  %is0 = fmul <4 x float> %io0, %sv
+  %is1 = fmul <4 x float> %io1, %sv
+  %is2 = fmul <4 x float> %io2, %sv
+  %is3 = fmul <4 x float> %io3, %sv
+  %dr1 = getelementptr i8, ptr %dstR, i64 %ldd
+  %di1 = getelementptr i8, ptr %dstI, i64 %ldd
+  %dr2 = getelementptr i8, ptr %dr1, i64 %ldd
+  %di2 = getelementptr i8, ptr %di1, i64 %ldd
+  %dr3 = getelementptr i8, ptr %dr2, i64 %ldd
+  %di3 = getelementptr i8, ptr %di2, i64 %ldd
+  store <4 x float> %ro0, ptr %dstR, align 1
+  store <4 x float> %ro1, ptr %dr1, align 1
+  store <4 x float> %ro2, ptr %dr2, align 1
+  store <4 x float> %ro3, ptr %dr3, align 1
+  store <4 x float> %is0, ptr %dstI, align 1
+  store <4 x float> %is1, ptr %di1, align 1
+  store <4 x float> %is2, ptr %di2, align 1
+  store <4 x float> %is3, ptr %di3, align 1
+  ret void
+}
+    """, "entry"), Cvoid, Tuple{Ptr{ComplexF32}, Int, Ptr{Float32}, Ptr{Float32}, Int, Float32}, src, lds, dstR, dstI, ldd, sign)
+end
+
+@inline function _cplx_transA4!(::Type{ComplexF64}, src, lds, dst, ldd, sign)
+    _cplx_transA4_f64!(src, lds, dst, ldd, sign)
+end
+@inline function _cplx_transA4!(::Type{ComplexF32}, src, lds, dst, ldd, sign)
+    _cplx_transA4_f32!(src, lds, dst, ldd, sign)
+end
+@inline function _cplx_transB4!(::Type{ComplexF64}, src, lds, dstR, dstI, ldd, sign)
+    _cplx_transB4_f64!(src, lds, dstR, dstI, ldd, sign)
+end
+@inline function _cplx_transB4!(::Type{ComplexF32}, src, lds, dstR, dstI, ldd, sign)
+    _cplx_transB4_f32!(src, lds, dstR, dstI, ldd, sign)
+end
+
+@inline function _split_cplx4!(pr::Ptr{Float64}, pi::Ptr{Float64}, src::Ptr{ComplexF64})
+    Base.llvmcall(("""
+        define void @entry(ptr %pr, ptr %pi, ptr %src) alwaysinline {
+        top:
+            %v0 = load <4 x double>, ptr %src, align 1
+            %p1 = getelementptr i8, ptr %src, i64 32
+            %v1 = load <4 x double>, ptr %p1, align 1
+            %re = shufflevector <4 x double> %v0, <4 x double> %v1, <4 x i32> <i32 0, i32 2, i32 4, i32 6>
+            %im = shufflevector <4 x double> %v0, <4 x double> %v1, <4 x i32> <i32 1, i32 3, i32 5, i32 7>
+            store <4 x double> %re, ptr %pr, align 1
+            store <4 x double> %im, ptr %pi, align 1
+            ret void
+        }
+    """, "entry"), Cvoid, Tuple{Ptr{Float64}, Ptr{Float64}, Ptr{ComplexF64}}, pr, pi, src)
+end
+
+@inline function _split_cplx8!(pr::Ptr{Float32}, pi::Ptr{Float32}, src::Ptr{ComplexF32})
+    Base.llvmcall(("""
+        define void @entry(ptr %pr, ptr %pi, ptr %src) alwaysinline {
+        top:
+            %v0 = load <8 x float>, ptr %src, align 1
+            %p1 = getelementptr i8, ptr %src, i64 32
+            %v1 = load <8 x float>, ptr %p1, align 1
+            %re = shufflevector <8 x float> %v0, <8 x float> %v1, <8 x i32> <i32 0, i32 2, i32 4, i32 6, i32 8, i32 10, i32 12, i32 14>
+            %im = shufflevector <8 x float> %v0, <8 x float> %v1, <8 x i32> <i32 1, i32 3, i32 5, i32 7, i32 9, i32 11, i32 13, i32 15>
+            store <8 x float> %re, ptr %pr, align 1
+            store <8 x float> %im, ptr %pi, align 1
+            ret void
+        }
+    """, "entry"), Cvoid, Tuple{Ptr{Float32}, Ptr{Float32}, Ptr{ComplexF32}}, pr, pi, src)
+end
+
+@inline _split_cplx!(::Type{ComplexF64}, pr, pi, src) = _split_cplx4!(pr, pi, src)
+@inline _split_cplx!(::Type{ComplexF32}, pr, pi, src) = _split_cplx8!(pr, pi, src)
+
+@inline function _cplx_accum_c64(apR::Ptr{Float64}, bpR::Ptr{Float64}, kcp::Int)
+    NR = 4
+    MR = 3
+    api = _padd(apR, MR * kcp)
+    bpi = _padd(bpR, kcp * NR)
+    r1 = _padd(apR, kcp); r2 = _padd(apR, 2 * kcp)
+    i1 = _padd(api, kcp); i2 = _padd(api, 2 * kcp)
+    z = _v4splat(0.0)
+    pr0 = z; pi0 = z; qr0 = z; qi0 = z
+    pr1 = z; pi1 = z; qr1 = z; qi1 = z
+    pr2 = z; pi2 = z; qr2 = z; qi2 = z
     k = 0
-    ku = _kunroll(T)
-    while k + ku <= kcp
-        for _ in 0:(ku - 1)
-            br0 = _vload(Val(VW), _padd(bpR, k * NR))
-            br1 = _vload(Val(VW), _padd(bpR, k * NR + VW))
-            bi0 = _vload(Val(VW), _padd(bpR, kcp * NR + k * NR))
-            bi1 = _vload(Val(VW), _padd(bpR, kcp * NR + k * NR + VW))
-            ar0 = unsafe_load(_padd(apR, k))
-            ai0 = unsafe_load(_padd(apR, MR * kcp + k))
-            ar1 = unsafe_load(_padd(apR, kcp + k))
-            ai1 = unsafe_load(_padd(apR, MR * kcp + kcp + k))
-            cr00 = _vmuladd(-ai0, bi0, _vmuladd(ar0, br0, cr00))
-            ci00 = _vmuladd(ai0, br0, _vmuladd(ar0, bi0, ci00))
-            cr01 = _vmuladd(-ai0, bi1, _vmuladd(ar0, br1, cr01))
-            ci01 = _vmuladd(ai0, br1, _vmuladd(ar0, bi1, ci01))
-            cr10 = _vmuladd(-ai1, bi0, _vmuladd(ar1, br0, cr10))
-            ci10 = _vmuladd(ai1, br0, _vmuladd(ar1, bi0, ci10))
-            cr11 = _vmuladd(-ai1, bi1, _vmuladd(ar1, br1, cr11))
-            ci11 = _vmuladd(ai1, br1, _vmuladd(ar1, bi1, ci11))
-            k += 1
+    while k + 4 <= kcp
+        Base.Cartesian.@nexprs 4 u -> begin
+            kk = k + u - 1
+            br = _v4load(_padd(bpR, kk * NR))
+            bi = _v4load(_padd(bpi, kk * NR))
+            ar = _v4splat(unsafe_load(apR, kk + 1))
+            ai_s = unsafe_load(api, kk + 1)
+            ai = _v4splat(ai_s); nai = _v4splat(-ai_s)
+            pr0 = _v4fmadd(ar, br, pr0); pi0 = _v4fmadd(ar, bi, pi0)
+            qr0 = _v4fmadd(nai, bi, qr0); qi0 = _v4fmadd(ai, br, qi0)
+            ar = _v4splat(unsafe_load(r1, kk + 1))
+            ai_s = unsafe_load(i1, kk + 1)
+            ai = _v4splat(ai_s); nai = _v4splat(-ai_s)
+            pr1 = _v4fmadd(ar, br, pr1); pi1 = _v4fmadd(ar, bi, pi1)
+            qr1 = _v4fmadd(nai, bi, qr1); qi1 = _v4fmadd(ai, br, qi1)
+            ar = _v4splat(unsafe_load(r2, kk + 1))
+            ai_s = unsafe_load(i2, kk + 1)
+            ai = _v4splat(ai_s); nai = _v4splat(-ai_s)
+            pr2 = _v4fmadd(ar, br, pr2); pi2 = _v4fmadd(ar, bi, pi2)
+            qr2 = _v4fmadd(nai, bi, qr2); qi2 = _v4fmadd(ai, br, qi2)
         end
+        k += 4
     end
     while k < kcp
-        br0 = _vload(Val(VW), _padd(bpR, k * NR))
-        br1 = _vload(Val(VW), _padd(bpR, k * NR + VW))
-        bi0 = _vload(Val(VW), _padd(bpR, kcp * NR + k * NR))
-        bi1 = _vload(Val(VW), _padd(bpR, kcp * NR + k * NR + VW))
-        ar0 = unsafe_load(_padd(apR, k))
-        ai0 = unsafe_load(_padd(apR, MR * kcp + k))
-        ar1 = unsafe_load(_padd(apR, kcp + k))
-        ai1 = unsafe_load(_padd(apR, MR * kcp + kcp + k))
-        cr00 = _vmuladd(-ai0, bi0, _vmuladd(ar0, br0, cr00))
-        ci00 = _vmuladd(ai0, br0, _vmuladd(ar0, bi0, ci00))
-        cr01 = _vmuladd(-ai0, bi1, _vmuladd(ar0, br1, cr01))
-        ci01 = _vmuladd(ai0, br1, _vmuladd(ar0, bi1, ci01))
-        cr10 = _vmuladd(-ai1, bi0, _vmuladd(ar1, br0, cr10))
-        ci10 = _vmuladd(ai1, br0, _vmuladd(ar1, bi0, ci10))
-        cr11 = _vmuladd(-ai1, bi1, _vmuladd(ar1, br1, cr11))
-        ci11 = _vmuladd(ai1, br1, _vmuladd(ar1, bi1, ci11))
+        br = _v4load(_padd(bpR, k * NR))
+        bi = _v4load(_padd(bpi, k * NR))
+        ar = _v4splat(unsafe_load(apR, k + 1))
+        ai_s = unsafe_load(api, k + 1)
+        ai = _v4splat(ai_s); nai = _v4splat(-ai_s)
+        pr0 = _v4fmadd(ar, br, pr0); pi0 = _v4fmadd(ar, bi, pi0)
+        qr0 = _v4fmadd(nai, bi, qr0); qi0 = _v4fmadd(ai, br, qi0)
+        ar = _v4splat(unsafe_load(r1, k + 1))
+        ai_s = unsafe_load(i1, k + 1)
+        ai = _v4splat(ai_s); nai = _v4splat(-ai_s)
+        pr1 = _v4fmadd(ar, br, pr1); pi1 = _v4fmadd(ar, bi, pi1)
+        qr1 = _v4fmadd(nai, bi, qr1); qi1 = _v4fmadd(ai, br, qi1)
+        ar = _v4splat(unsafe_load(r2, k + 1))
+        ai_s = unsafe_load(i2, k + 1)
+        ai = _v4splat(ai_s); nai = _v4splat(-ai_s)
+        pr2 = _v4fmadd(ar, br, pr2); pi2 = _v4fmadd(ar, bi, pi2)
+        qr2 = _v4fmadd(nai, bi, qr2); qi2 = _v4fmadd(ai, br, qi2)
         k += 1
     end
-    row0 = c
-    row1 = _padd(c, ldc)
-    _store_cplx_row!(T, row0, cr00, ci00, 0)
-    _store_cplx_row!(T, row0, cr01, ci01, VW)
-    _store_cplx_row!(T, row1, cr10, ci10, 0)
-    _store_cplx_row!(T, row1, cr11, ci11, VW)
+    return (_v4add(pr0, qr0), _v4add(pi0, qi0),
+            _v4add(pr1, qr1), _v4add(pi1, qi1),
+            _v4add(pr2, qr2), _v4add(pi2, qi2))
+end
+
+@inline function _cplx_accum_c32(apR::Ptr{Float32}, bpR::Ptr{Float32}, kcp::Int)
+    NR = 8
+    MR = 3
+    api = _padd(apR, MR * kcp)
+    bpi = _padd(bpR, kcp * NR)
+    r1 = _padd(apR, kcp); r2 = _padd(apR, 2 * kcp)
+    i1 = _padd(api, kcp); i2 = _padd(api, 2 * kcp)
+    z = _v8splat(0.0f0)
+    pr0 = z; pi0 = z; qr0 = z; qi0 = z
+    pr1 = z; pi1 = z; qr1 = z; qi1 = z
+    pr2 = z; pi2 = z; qr2 = z; qi2 = z
+    k = 0
+    while k + 4 <= kcp
+        Base.Cartesian.@nexprs 4 u -> begin
+            kk = k + u - 1
+            br = _v8load(_padd(bpR, kk * NR))
+            bi = _v8load(_padd(bpi, kk * NR))
+            ar = _v8splat(unsafe_load(apR, kk + 1))
+            ai_s = unsafe_load(api, kk + 1)
+            ai = _v8splat(ai_s); nai = _v8splat(-ai_s)
+            pr0 = _v8fmadd(ar, br, pr0); pi0 = _v8fmadd(ar, bi, pi0)
+            qr0 = _v8fmadd(nai, bi, qr0); qi0 = _v8fmadd(ai, br, qi0)
+            ar = _v8splat(unsafe_load(r1, kk + 1))
+            ai_s = unsafe_load(i1, kk + 1)
+            ai = _v8splat(ai_s); nai = _v8splat(-ai_s)
+            pr1 = _v8fmadd(ar, br, pr1); pi1 = _v8fmadd(ar, bi, pi1)
+            qr1 = _v8fmadd(nai, bi, qr1); qi1 = _v8fmadd(ai, br, qi1)
+            ar = _v8splat(unsafe_load(r2, kk + 1))
+            ai_s = unsafe_load(i2, kk + 1)
+            ai = _v8splat(ai_s); nai = _v8splat(-ai_s)
+            pr2 = _v8fmadd(ar, br, pr2); pi2 = _v8fmadd(ar, bi, pi2)
+            qr2 = _v8fmadd(nai, bi, qr2); qi2 = _v8fmadd(ai, br, qi2)
+        end
+        k += 4
+    end
+    while k < kcp
+        br = _v8load(_padd(bpR, k * NR))
+        bi = _v8load(_padd(bpi, k * NR))
+        ar = _v8splat(unsafe_load(apR, k + 1))
+        ai_s = unsafe_load(api, k + 1)
+        ai = _v8splat(ai_s); nai = _v8splat(-ai_s)
+        pr0 = _v8fmadd(ar, br, pr0); pi0 = _v8fmadd(ar, bi, pi0)
+        qr0 = _v8fmadd(nai, bi, qr0); qi0 = _v8fmadd(ai, br, qi0)
+        ar = _v8splat(unsafe_load(r1, k + 1))
+        ai_s = unsafe_load(i1, k + 1)
+        ai = _v8splat(ai_s); nai = _v8splat(-ai_s)
+        pr1 = _v8fmadd(ar, br, pr1); pi1 = _v8fmadd(ar, bi, pi1)
+        qr1 = _v8fmadd(nai, bi, qr1); qi1 = _v8fmadd(ai, br, qi1)
+        ar = _v8splat(unsafe_load(r2, k + 1))
+        ai_s = unsafe_load(i2, k + 1)
+        ai = _v8splat(ai_s); nai = _v8splat(-ai_s)
+        pr2 = _v8fmadd(ar, br, pr2); pi2 = _v8fmadd(ar, bi, pi2)
+        qr2 = _v8fmadd(nai, bi, qr2); qi2 = _v8fmadd(ai, br, qi2)
+        k += 1
+    end
+    return (_v8add(pr0, qr0), _v8add(pi0, qi0),
+            _v8add(pr1, qr1), _v8add(pi1, qi1),
+            _v8add(pr2, qr2), _v8add(pi2, qi2))
+end
+
+@inline function _ukernel_cplx_full!(
+    ::Type{ComplexF64}, apR::Ptr{Float64}, bpR::Ptr{Float64}, c::Ptr{ComplexF64}, ldc::Int, kcp::Int,
+)
+    cr0, ci0, cr1, ci1, cr2, ci2 = _cplx_accum_c64(apR, bpR, kcp)
+    _store_cplx_row!(ComplexF64, c, cr0, ci0, 0)
+    _store_cplx_row!(ComplexF64, _padd(c, ldc), cr1, ci1, 0)
+    _store_cplx_row!(ComplexF64, _padd(c, 2 * ldc), cr2, ci2, 0)
     return nothing
 end
 
-@inline function _ukernel_cplx_partial!(
-    ::Type{T}, apR::Ptr{R}, bpR::Ptr{R}, c::Ptr{T}, ldc::Int, kcp::Int,
+@inline function _ukernel_cplx_full!(
+    ::Type{ComplexF32}, apR::Ptr{Float32}, bpR::Ptr{Float32}, c::Ptr{ComplexF32}, ldc::Int, kcp::Int,
+)
+    cr0, ci0, cr1, ci1, cr2, ci2 = _cplx_accum_c32(apR, bpR, kcp)
+    _store_cplx_row!(ComplexF32, c, cr0, ci0, 0)
+    _store_cplx_row!(ComplexF32, _padd(c, ldc), cr1, ci1, 0)
+    _store_cplx_row!(ComplexF32, _padd(c, 2 * ldc), cr2, ci2, 0)
+    return nothing
+end
+
+@inline function _store_cplx_group_masked!(
+    ::Type{T}, crow::Ptr{T}, re::NTuple{VW,R}, im::NTuple{VW,R},
+    off::Int, cols::Int, gi::Int, col_base::Int, mode::Int,
+) where {T,R,VW}
+    for lane in 0:(VW - 1)
+        j = off + lane
+        j < cols || continue
+        gj = col_base + j
+        if (mode == 1 && gi < gj) || (mode == 2 && gi > gj)
+            continue
+        end
+        p = _padd(crow, j)
+        old = unsafe_load(p)
+        unsafe_store!(p, T(real(old) + re[lane + 1], imag(old) + im[lane + 1]))
+    end
+    return nothing
+end
+
+@inline function _ukernel_cplx_partial_f64!(
+    ::Type{ComplexF64}, apR::Ptr{Float64}, bpR::Ptr{Float64}, c::Ptr{ComplexF64}, ldc::Int, kcp::Int,
     rows::Int, cols::Int, row_base::Int, col_base::Int, mode::Int,
-) where {T,R}
-    NRv = _nr(T)
-    MRv = _mr(T)
+)
+    acc = _cplx_accum_c64(apR, bpR, kcp)
     for i in 0:(rows - 1)
         gi = row_base + i
         crow = _padd(c, i * ldc)
-        arow_r = _padd(apR, i * kcp)
-        arow_i = _padd(apR, MRv * kcp + i * kcp)
-        for j in 0:(cols - 1)
-            gj = col_base + j
-            if (mode == 1 && gi < gj) || (mode == 2 && gi > gj)
-                continue
-            end
-            sr = zero(R); si = zero(R)
-            for k in 0:(kcp - 1)
-                ar = unsafe_load(_padd(arow_r, k))
-                ai = unsafe_load(_padd(arow_i, k))
-                br = unsafe_load(_padd(bpR, k * NRv + j))
-                bi = unsafe_load(_padd(bpR, kcp * NRv + k * NRv + j))
-                # Same operation order as the vector microkernel so edge
-                # tiles round identically (results independent of strips).
-                sr = _fmac(-ai, bi, _fmac(ar, br, sr))
-                si = _fmac(ai, br, _fmac(ar, bi, si))
-            end
-            old = unsafe_load(crow, j + 1)
-            unsafe_store!(crow, T(real(old) + sr, imag(old) + si), j + 1)
-        end
+        re = i == 0 ? acc[1] : (i == 1 ? acc[3] : acc[5])
+        im = i == 0 ? acc[2] : (i == 1 ? acc[4] : acc[6])
+        _store_cplx_group_masked!(ComplexF64, crow, re, im, 0, cols, gi, col_base, mode)
+    end
+    return nothing
+end
+
+@inline function _ukernel_cplx_partial_f32!(
+    ::Type{ComplexF32}, apR::Ptr{Float32}, bpR::Ptr{Float32}, c::Ptr{ComplexF32}, ldc::Int, kcp::Int,
+    rows::Int, cols::Int, row_base::Int, col_base::Int, mode::Int,
+)
+    acc = _cplx_accum_c32(apR, bpR, kcp)
+    for i in 0:(rows - 1)
+        gi = row_base + i
+        crow = _padd(c, i * ldc)
+        re = i == 0 ? acc[1] : (i == 1 ? acc[3] : acc[5])
+        im = i == 0 ? acc[2] : (i == 1 ? acc[4] : acc[6])
+        _store_cplx_group_masked!(ComplexF32, crow, re, im, 0, cols, gi, col_base, mode)
+    end
+    return nothing
+end
+
+@inline function _ukernel_cplx_partial_simd!(
+    ::Type{T}, apR::Ptr{R}, bpR::Ptr{R}, c::Ptr{T}, ldc::Int, kcp::Int,
+    rows::Int, cols::Int, row_base::Int, col_base::Int, mode::Int,
+) where {T,R}
+    if T === ComplexF64
+        _ukernel_cplx_partial_f64!(T, apR, bpR, c, ldc, kcp, rows, cols, row_base, col_base, mode)
+    else
+        _ukernel_cplx_partial_f32!(T, apR, bpR, c, ldc, kcp, rows, cols, row_base, col_base, mode)
     end
     return nothing
 end
@@ -893,36 +2391,302 @@ end
     pc::Int, kc::Int, alpha::T, kcp::Int, asym::Bool, aherm::Bool,
     atr::Bool, acj::Bool, upper::Bool,
 ) where {T,R}
+    _pack_a_cplx_flags!(T, apR, a, lda, ic, mc, pc, kc, alpha, kcp,
+                        Val(asym), Val(aherm), Val(atr), Val(acj), Val(upper))
+    return nothing
+end
+
+@inline function _pack_a_cplx_flags!(
+    ::Type{T}, apR::Ptr{R}, a::Ptr{T}, lda::Int, ic::Int, mc::Int,
+    pc::Int, kc::Int, alpha::T, kcp::Int,
+    ::Val{ASYM}, ::Val{AHERM}, ::Val{ATR}, ::Val{ACJ}, ::Val{UPPER},
+) where {T,R,ASYM,AHERM,ATR,ACJ,UPPER}
     MRv = _mr(T)
+    VW = _rvw(T)
+    base_i = MRv * kcp
+    if ASYM
+        arscale = alpha != one(T)
+        sign = AHERM ? -one(R) : one(R)
+        ir = 0
+        while ir < mc
+            rows = min(MRv, mc - ir)
+            panel = _padd(apR, ((div(ir, MRv)) * MRv * kcp) * 2)
+            full_panel = rows == MRv
+            if full_panel
+                if !UPPER
+                    kfull = min(kc, max(0, (ic + ir + MRv - 1) - pc + 1))
+                    nvec = div(kc - kfull, 4)
+                    kvec_end = kfull + 4 * nvec
+                else
+                    pe = min(kc, max(0, (ic + ir) - pc))
+                    kvec_end = pe - (pe % 4)
+                end
+            else
+                kfull = 0
+                kvec_end = 0
+            end
+            for i in 0:(rows - 1)
+                gi = ic + ir + i
+                rrow = _padd(panel, i * kcp)
+                irow = _padd(panel, base_i + i * kcp)
+                if !UPPER
+                    ks0 = 0
+                    ks1 = min(kc, max(0, gi - pc + 1))
+                    kr0 = ks1
+                    kr1 = full_panel ? kfull : kc
+                    if kr0 > kr1
+                        kr1 = kr0
+                    end
+                else
+                    ks0 = min(kc, max(0, gi - pc))
+                    ks1 = kc
+                    kr0 = full_panel ? kvec_end : 0
+                    kr1 = ks0
+                    if kr0 > kr1
+                        kr0 = kr1
+                    end
+                end
+                k = ks0
+                if ks1 > ks0
+                    src = _padd(a, gi * lda + pc + ks0)
+                    while k + VW <= ks1
+                        _split_cplx!(T, _padd(rrow, k), _padd(irow, k), _padd(src, k - ks0))
+                        k += VW
+                    end
+                    while k < ks1
+                        v = unsafe_load(src, k - ks0 + 1)
+                        unsafe_store!(rrow, real(v), k + 1)
+                        unsafe_store!(irow, imag(v), k + 1)
+                        k += 1
+                    end
+                end
+                for kk in kr0:(kr1 - 1)
+                    v = unsafe_load(_padd(a, (pc + kk) * lda + gi))
+                    if AHERM
+                        v = _cj(v)
+                    end
+                    unsafe_store!(rrow, real(v), kk + 1)
+                    unsafe_store!(irow, imag(v), kk + 1)
+                end
+                if AHERM && gi >= pc && gi < pc + kc
+                    unsafe_store!(irow, zero(R), gi - pc + 1)
+                end
+            end
+            if full_panel
+                if !UPPER
+                    kk = kfull
+                    while kk + 4 <= kc
+                        src = _padd(a, (pc + kk) * lda + ic + ir)
+                        _cplx_transA3!(T, src, lda * sizeof(T), _padd(panel, kk), kcp * sizeof(R), sign)
+                        kk += 4
+                    end
+                    for k2 in kk:(kc - 1)
+                        for i in 0:(MRv - 1)
+                            gi = ic + ir + i
+                            v = unsafe_load(_padd(a, (pc + k2) * lda + gi))
+                            if AHERM
+                                v = _cj(v)
+                            end
+                            unsafe_store!(_padd(panel, i * kcp), real(v), k2 + 1)
+                            unsafe_store!(_padd(panel, base_i + i * kcp), imag(v), k2 + 1)
+                        end
+                    end
+                else
+                    kk = 0
+                    while kk + 4 <= kvec_end
+                        src = _padd(a, (pc + kk) * lda + ic + ir)
+                        _cplx_transA3!(T, src, lda * sizeof(T), _padd(panel, kk), kcp * sizeof(R), sign)
+                        kk += 4
+                    end
+                end
+            end
+            if arscale
+                ar = real(alpha); ai = imag(alpha)
+                for i in 0:(rows - 1)
+                    rrow = _padd(panel, i * kcp)
+                    irow = _padd(panel, base_i + i * kcp)
+                    k2 = 0
+                    while k2 + 4 <= kc
+                        re_v = _vload(Val(4), _padd(rrow, k2))
+                        im_v = _vload(Val(4), _padd(irow, k2))
+                        nre = _vsub(_vscale(ar, re_v), _vscale(ai, im_v))
+                        nim = _vadd(_vscale(ai, re_v), _vscale(ar, im_v))
+                        _vstore!(Val(4), _padd(rrow, k2), nre)
+                        _vstore!(Val(4), _padd(irow, k2), nim)
+                        k2 += 4
+                    end
+                    while k2 < kc
+                        re = unsafe_load(rrow, k2 + 1); im = unsafe_load(irow, k2 + 1)
+                        unsafe_store!(rrow, ar * re - ai * im, k2 + 1)
+                        unsafe_store!(irow, ai * re + ar * im, k2 + 1)
+                        k2 += 1
+                    end
+                end
+            end
+            for i in 0:(rows - 1)
+                rrow = _padd(panel, i * kcp)
+                irow = _padd(panel, base_i + i * kcp)
+                for kp in kc:(kcp - 1)
+                    unsafe_store!(rrow, zero(R), kp + 1)
+                    unsafe_store!(irow, zero(R), kp + 1)
+                end
+            end
+            for i in rows:(MRv - 1)
+                rrow = _padd(panel, i * kcp)
+                irow = _padd(panel, base_i + i * kcp)
+                for kp in 0:(kcp - 1)
+                    unsafe_store!(rrow, zero(R), kp + 1)
+                    unsafe_store!(irow, zero(R), kp + 1)
+                end
+            end
+            ir += MRv
+        end
+        return nothing
+    end
+    if !ASYM && ATR
+        sign = ACJ ? -one(R) : one(R)
+        arscale = alpha != one(T)
+        ir = 0
+        while ir < mc
+            rows = min(MRv, mc - ir)
+            panel = _padd(apR, ((div(ir, MRv)) * MRv * kcp) * 2)
+            if rows == MRv
+                kk = 0
+                while kk + 4 <= kc
+                    src = _padd(a, (pc + kk) * lda + ic + ir)
+                    _cplx_transA3!(T, src, lda * sizeof(T), _padd(panel, kk), kcp * sizeof(R), sign)
+                    kk += 4
+                end
+                for i in 0:(MRv - 1)
+                    rrow = _padd(panel, i * kcp)
+                    irow = _padd(panel, base_i + i * kcp)
+                    for k in kk:(kc - 1)
+                        raw = unsafe_load(_padd(a, (pc + k) * lda + ic + ir + i))
+                        v = ACJ ? _cj(raw) : raw
+                        unsafe_store!(rrow, real(v), k + 1)
+                        unsafe_store!(irow, imag(v), k + 1)
+                    end
+                end
+                if arscale
+                    ar = real(alpha); ai = imag(alpha)
+                    for i in 0:(MRv - 1)
+                        rrow = _padd(panel, i * kcp)
+                        irow = _padd(panel, base_i + i * kcp)
+                        k2 = 0
+                        while k2 + 4 <= kc
+                            re_v = _vload(Val(4), _padd(rrow, k2))
+                            im_v = _vload(Val(4), _padd(irow, k2))
+                            nre = _vsub(_vscale(ar, re_v), _vscale(ai, im_v))
+                            nim = _vadd(_vscale(ai, re_v), _vscale(ar, im_v))
+                            _vstore!(Val(4), _padd(rrow, k2), nre)
+                            _vstore!(Val(4), _padd(irow, k2), nim)
+                            k2 += 4
+                        end
+                        while k2 < kc
+                            re = unsafe_load(rrow, k2 + 1); im = unsafe_load(irow, k2 + 1)
+                            unsafe_store!(rrow, ar * re - ai * im, k2 + 1)
+                            unsafe_store!(irow, ai * re + ar * im, k2 + 1)
+                            k2 += 1
+                        end
+                    end
+                end
+            else
+                for i in 0:(rows - 1)
+                    rrow = _padd(panel, i * kcp)
+                    irow = _padd(panel, base_i + i * kcp)
+                    for k in 0:(kc - 1)
+                        raw = unsafe_load(_padd(a, (pc + k) * lda + ic + ir + i))
+                        v = ACJ ? _cj(raw) : raw
+                        if arscale
+                            v = alpha * v
+                        end
+                        unsafe_store!(rrow, real(v), k + 1)
+                        unsafe_store!(irow, imag(v), k + 1)
+                    end
+                end
+            end
+            for i in 0:(MRv - 1)
+                rrow = _padd(panel, i * kcp)
+                irow = _padd(panel, base_i + i * kcp)
+                for kp in kc:(kcp - 1)
+                    unsafe_store!(rrow, zero(R), kp + 1)
+                    unsafe_store!(irow, zero(R), kp + 1)
+                end
+            end
+            ir += MRv
+        end
+        return nothing
+    end
     ir = 0
     while ir < mc
         rows = min(MRv, mc - ir)
-        panel = _padd(apR, ((ir ÷ MRv) * MRv * kcp) * 2)
-        for i in 0:(rows - 1)
-            rrow = _padd(panel, i * kcp)
-            irow = _padd(panel, MRv * kcp + i * kcp)
-            gi = ic + ir + i
-            for k in 0:(kc - 1)
-                gk = pc + k
-                v = if asym
-                    _sym_read(T, a, lda, gi, gk, upper, aherm)
-                else
-                    raw = if !atr
-                        unsafe_load(_padd(a, gi * lda + gk))
-                    else
-                        unsafe_load(_padd(a, gk * lda + gi))
+        panel = _padd(apR, ((div(ir, MRv)) * MRv * kcp) * 2)
+        if !ASYM && !ACJ && alpha == one(T)
+            if !ATR
+                for i in 0:(rows - 1)
+                    gi = ic + ir + i
+                    rrow = _padd(panel, i * kcp)
+                    irow = _padd(panel, base_i + i * kcp)
+                    src = _padd(a, gi * lda + pc)
+                    k = 0
+                    while k + VW <= kc
+                        _split_cplx!(T, _padd(rrow, k), _padd(irow, k), _padd(src, k))
+                        k += VW
                     end
-                    acj ? _cj(raw) : raw
+                    while k < kc
+                        v = unsafe_load(_padd(src, k))
+                        unsafe_store!(rrow, real(v), k + 1)
+                        unsafe_store!(irow, imag(v), k + 1)
+                        k += 1
+                    end
+                    for kk in kc:(kcp - 1)
+                        unsafe_store!(rrow, zero(R), kk + 1)
+                        unsafe_store!(irow, zero(R), kk + 1)
+                    end
                 end
-                if alpha != one(T)
-                    v = alpha * v
+            else
+                for i in 0:(rows - 1)
+                    gi = ic + ir + i
+                    rrow = _padd(panel, i * kcp)
+                    irow = _padd(panel, base_i + i * kcp)
+                    for k in 0:(kc - 1)
+                        v = unsafe_load(_padd(a, (pc + k) * lda + gi))
+                        unsafe_store!(rrow, real(v), k + 1)
+                        unsafe_store!(irow, imag(v), k + 1)
+                    end
+                    for kk in kc:(kcp - 1)
+                        unsafe_store!(rrow, zero(R), kk + 1)
+                        unsafe_store!(irow, zero(R), kk + 1)
+                    end
                 end
-                unsafe_store!(rrow, real(v), k + 1)
-                unsafe_store!(irow, imag(v), k + 1)
             end
-            for k in kc:(kcp - 1)
-                unsafe_store!(rrow, zero(R), k + 1)
-                unsafe_store!(irow, zero(R), k + 1)
+        else
+            for i in 0:(rows - 1)
+                gi = ic + ir + i
+                rrow = _padd(panel, i * kcp)
+                irow = _padd(panel, base_i + i * kcp)
+                for k in 0:(kc - 1)
+                    gk = pc + k
+                    v = if ASYM
+                        _sym_read(T, a, lda, gi, gk, UPPER, AHERM)
+                    else
+                        raw = if !ATR
+                            unsafe_load(_padd(a, gi * lda + gk))
+                        else
+                            unsafe_load(_padd(a, gk * lda + gi))
+                        end
+                        ACJ ? _cj(raw) : raw
+                    end
+                    if alpha != one(T)
+                        v = alpha * v
+                    end
+                    unsafe_store!(rrow, real(v), k + 1)
+                    unsafe_store!(irow, imag(v), k + 1)
+                end
+                for kk in kc:(kcp - 1)
+                    unsafe_store!(rrow, zero(R), kk + 1)
+                    unsafe_store!(irow, zero(R), kk + 1)
+                end
             end
         end
         ir += MRv
@@ -935,41 +2699,201 @@ end
     jc::Int, nj::Int, kcp::Int, bsym::Bool, bherm::Bool,
     btr::Bool, bcj::Bool, upper::Bool,
 ) where {T,R}
+    _pack_b_cplx_flags!(T, bpR, b, ldb, pc, kc, jc, nj, kcp,
+                        Val(bsym), Val(bherm), Val(btr), Val(bcj), Val(upper))
+    return nothing
+end
+
+@inline function _pack_b_cplx_flags!(
+    ::Type{T}, bpR::Ptr{R}, b::Ptr{T}, ldb::Int, pc::Int, kc::Int,
+    jc::Int, nj::Int, kcp::Int,
+    ::Val{BSYM}, ::Val{BHERM}, ::Val{BTR}, ::Val{BCJ}, ::Val{UPPER},
+) where {T,R,BSYM,BHERM,BTR,BCJ,UPPER}
     NRv = _nr(T)
-    jr = 0
-    while jr < nj
-        panel = _padd(bpR, ((jr ÷ NRv) * NRv * kcp) * 2)
-        for k in 0:(kc - 1)
-            rrow = _padd(panel, k * NRv)
-            irow = _padd(panel, kcp * NRv + k * NRv)
-            for c in 0:(NRv - 1)
-                if jr + c < nj
+    VW = _rvw(T)
+    if BSYM
+        jr = 0
+        while jr < nj
+            panel = _padd(bpR, ((div(jr, NRv)) * NRv * kcp) * 2)
+            if jr + NRv <= nj
+                for k in 0:(kc - 1)
                     gk = pc + k
-                    gj = jc + jr + c
-                    v = if bsym
-                        _sym_read(T, b, ldb, gk, gj, upper, bherm)
+                    rrow = _padd(panel, k * NRv)
+                    irow = _padd(panel, kcp * NRv + k * NRv)
+                    if !UPPER
+                        ce = min(NRv, max(0, gk - (jc + jr) + 1))
+                        cs = 0
+                        refl0 = ce; refl1 = NRv
                     else
-                        raw = if !btr
-                            unsafe_load(_padd(b, gk * ldb + gj))
-                        else
-                            unsafe_load(_padd(b, gj * ldb + gk))
-                        end
-                        bcj ? _cj(raw) : raw
+                        cs = min(NRv, max(0, gk - (jc + jr)))
+                        ce = NRv
+                        refl0 = 0; refl1 = cs
                     end
-                    unsafe_store!(rrow, real(v), c + 1)
-                    unsafe_store!(irow, imag(v), c + 1)
-                else
+                    ccol = cs
+                    if ce > cs
+                        src = _padd(b, gk * ldb + jc + jr + cs)
+                        while ccol + VW <= ce
+                            _split_cplx!(T, _padd(rrow, ccol), _padd(irow, ccol),
+                                         _padd(src, ccol - cs))
+                            ccol += VW
+                        end
+                        while ccol < ce
+                            v = unsafe_load(src, ccol - cs + 1)
+                            unsafe_store!(rrow, real(v), ccol + 1)
+                            unsafe_store!(irow, imag(v), ccol + 1)
+                            ccol += 1
+                        end
+                    end
+                    for c in refl0:(refl1 - 1)
+                        v = unsafe_load(_padd(b, (jc + jr + c) * ldb + gk))
+                        if BHERM
+                            v = _cj(v)
+                        end
+                        unsafe_store!(rrow, real(v), c + 1)
+                        unsafe_store!(irow, imag(v), c + 1)
+                    end
+                    if BHERM && gk >= jc + jr && gk < jc + jr + NRv
+                        unsafe_store!(irow, zero(R), gk - (jc + jr) + 1)
+                    end
+                end
+            else
+                for k in 0:(kc - 1)
+                    rrow = _padd(panel, k * NRv)
+                    irow = _padd(panel, kcp * NRv + k * NRv)
+                    for c in 0:(NRv - 1)
+                        if jr + c < nj
+                            v = _sym_read(T, b, ldb, pc + k, jc + jr + c, UPPER, BHERM)
+                            unsafe_store!(rrow, real(v), c + 1)
+                            unsafe_store!(irow, imag(v), c + 1)
+                        else
+                            unsafe_store!(rrow, zero(R), c + 1)
+                            unsafe_store!(irow, zero(R), c + 1)
+                        end
+                    end
+                end
+            end
+            for kk in kc:(kcp - 1)
+                rrow = _padd(panel, kk * NRv)
+                irow = _padd(panel, kcp * NRv + kk * NRv)
+                for c in 0:(NRv - 1)
                     unsafe_store!(rrow, zero(R), c + 1)
                     unsafe_store!(irow, zero(R), c + 1)
                 end
             end
+            jr += NRv
         end
-        for k in kc:(kcp - 1)
-            rrow = _padd(panel, k * NRv)
-            irow = _padd(panel, kcp * NRv + k * NRv)
-            for c in 0:(NRv - 1)
-                unsafe_store!(rrow, zero(R), c + 1)
-                unsafe_store!(irow, zero(R), c + 1)
+        return nothing
+    end
+    if !BSYM && BTR
+        sign = BCJ ? -one(R) : one(R)
+        jr = 0
+        while jr < nj
+            panel = _padd(bpR, ((div(jr, NRv)) * NRv * kcp) * 2)
+            if jr + NRv <= nj
+                c0 = 0
+                while c0 < NRv
+                    kk = 0
+                    while kk + 4 <= kc
+                        src = _padd(b, (jc + jr + c0) * ldb + pc + kk)
+                        dstR = _padd(panel, kk * NRv + c0)
+                        dstI = _padd(panel, kcp * NRv + kk * NRv + c0)
+                        _cplx_transB4!(T, src, ldb * sizeof(T), dstR, dstI, NRv * sizeof(R), sign)
+                        kk += 4
+                    end
+                    for c in 0:3
+                        for k in kk:(kc - 1)
+                            raw = unsafe_load(_padd(b, (jc + jr + c0 + c) * ldb + pc + k))
+                            v = BCJ ? _cj(raw) : raw
+                            unsafe_store!(panel, real(v), k * NRv + c0 + c + 1)
+                            unsafe_store!(panel, imag(v), kcp * NRv + k * NRv + c0 + c + 1)
+                        end
+                    end
+                    c0 += 4
+                end
+            else
+                for k in 0:(kc - 1)
+                    rrow = _padd(panel, k * NRv)
+                    irow = _padd(panel, kcp * NRv + k * NRv)
+                    for c in 0:(NRv - 1)
+                        if jr + c < nj
+                            raw = unsafe_load(_padd(b, (jc + jr + c) * ldb + pc + k))
+                            v = BCJ ? _cj(raw) : raw
+                            unsafe_store!(rrow, real(v), c + 1)
+                            unsafe_store!(irow, imag(v), c + 1)
+                        else
+                            unsafe_store!(rrow, zero(R), c + 1)
+                            unsafe_store!(irow, zero(R), c + 1)
+                        end
+                    end
+                end
+            end
+            for kk in kc:(kcp - 1)
+                rrow = _padd(panel, kk * NRv)
+                irow = _padd(panel, kcp * NRv + kk * NRv)
+                for c in 0:(NRv - 1)
+                    unsafe_store!(rrow, zero(R), c + 1)
+                    unsafe_store!(irow, zero(R), c + 1)
+                end
+            end
+            jr += NRv
+        end
+        return nothing
+    end
+    jr = 0
+    while jr < nj
+        panel = _padd(bpR, ((div(jr, NRv)) * NRv * kcp) * 2)
+        if !BSYM && !BTR && !BCJ && jr + NRv <= nj
+            for k in 0:(kc - 1)
+                src = _padd(b, (pc + k) * ldb + jc + jr)
+                rrow = _padd(panel, k * NRv)
+                irow = _padd(panel, kcp * NRv + k * NRv)
+                q = 0
+                while q + VW <= NRv
+                    _split_cplx!(T, _padd(rrow, q), _padd(irow, q), _padd(src, q))
+                    q += VW
+                end
+            end
+            for kk in kc:(kcp - 1)
+                rrow = _padd(panel, kk * NRv)
+                irow = _padd(panel, kcp * NRv + kk * NRv)
+                for c in 0:(NRv - 1)
+                    unsafe_store!(rrow, zero(R), c + 1)
+                    unsafe_store!(irow, zero(R), c + 1)
+                end
+            end
+        else
+            for k in 0:(kc - 1)
+                rrow = _padd(panel, k * NRv)
+                irow = _padd(panel, kcp * NRv + k * NRv)
+                for c in 0:(NRv - 1)
+                    if jr + c < nj
+                        gk = pc + k
+                        gj = jc + jr + c
+                        v = if BSYM
+                            _sym_read(T, b, ldb, gk, gj, UPPER, BHERM)
+                        else
+                            raw = if !BTR
+                                unsafe_load(_padd(b, gk * ldb + gj))
+                            else
+                                unsafe_load(_padd(b, gj * ldb + gk))
+                            end
+                            BCJ ? _cj(raw) : raw
+                        end
+                        unsafe_store!(rrow, real(v), c + 1)
+                        unsafe_store!(irow, imag(v), c + 1)
+                    else
+                        unsafe_store!(rrow, zero(R), c + 1)
+                        unsafe_store!(irow, zero(R), c + 1)
+                    end
+                end
+            end
+            for kk in kc:(kcp - 1)
+                rrow = _padd(panel, kk * NRv)
+                irow = _padd(panel, kcp * NRv + kk * NRv)
+                for c in 0:(NRv - 1)
+                    unsafe_store!(rrow, zero(R), c + 1)
+                    unsafe_store!(irow, zero(R), c + 1)
+                end
             end
         end
         jr += NRv
@@ -977,99 +2901,157 @@ end
     return nothing
 end
 
+function _gemm_strip_range_cplx!(
+    ::Type{T}, ctx::_GemmCtx{T}, worker::Int, nworkers::Int,
+    jc::Int, c0::Int, c1::Int, bstride::Int,
+) where {T}
+    # Balanced triangular strips can exceed the worker's fixed packed-B
+    # slot: process them in slot-wide sub-strips.
+    if c1 - c0 > bstride
+        s0 = c0
+        while s0 < c1
+            s1 = min(c1, s0 + bstride)
+            _gemm_strip_range_cplx!(T, ctx, worker, nworkers, jc, s0, s1, bstride)
+            s0 = s1
+        end
+        return nothing
+    end
+    R = _real_type(T)
+    MCv = _mc(T); MRv = _mr(T); NRv = _nr(T)
+    KCv = _kc(T); KCPT = _kcp(T); ku = _kunroll(T)
+    wnj = c1 - c0
+    bprC = _padd(ctx.bp, worker * KCPT * bstride)
+    bprR = _as_realptr(R, bprC)
+    aprC = _padd(ctx.ap, worker * MCv * KCPT)
+    aprR = _as_realptr(R, aprC)
+    pc = 0
+    while pc < ctx.k
+        kc = min(KCv, ctx.k - pc)
+        kcp = _align_up(kc, ku)
+        _pack_b_cplx!(T, bprR, ctx.b, ctx.ldb, pc, kc, jc + c0, wnj, kcp,
+                      ctx.bsym, ctx.bherm, ctx.btr, ctx.bcj, ctx.upper)
+        ic = if ctx.mode == 0
+            0
+        elseif ctx.mode == 1
+            ((jc + c0) ÷ MRv) * MRv
+        else
+            0
+        end
+        row_limit = ctx.mode == 2 ? min(ctx.m, _align_up(jc + c1, MRv)) : ctx.m
+        while ic < row_limit
+            mc = min(MCv, row_limit - ic)
+            _pack_a_cplx!(T, aprR, ctx.a, ctx.lda, ic, mc, pc, kc,
+                          ctx.alpha, kcp, ctx.asym, ctx.aherm,
+                          ctx.atr, ctx.acj, ctx.upper)
+            jr = 0
+            while jr < wnj
+                cols = min(NRv, wnj - jr)
+                gj = jc + c0 + jr
+                bpanel = _padd(bprR, jr * kcp * 2)
+                ir = 0
+                while ir < mc
+                    rows = min(MRv, mc - ir)
+                    gi = ic + ir
+                    apanel = _padd(aprR, ir * kcp * 2)
+                    cptr = _padd(ctx.c, gi * ctx.ldc + gj)
+                    if ctx.mode == 0
+                        if rows == MRv && cols == NRv
+                            _ukernel_cplx_full!(T, apanel, bpanel, cptr, ctx.ldc, kcp)
+                        else
+                            _ukernel_cplx_partial_simd!(T, apanel, bpanel, cptr, ctx.ldc,
+                                kcp, rows, cols, gi, gj, 0)
+                        end
+                    elseif ctx.mode == 1
+                        if gi + rows > gj
+                            full = gi >= gj + cols - 1
+                            if full && rows == MRv && cols == NRv
+                                _ukernel_cplx_full!(T, apanel, bpanel, cptr, ctx.ldc, kcp)
+                            elseif full
+                                _ukernel_cplx_partial_simd!(T, apanel, bpanel, cptr, ctx.ldc,
+                                    kcp, rows, cols, gi, gj, 0)
+                            else
+                                _ukernel_cplx_partial_simd!(T, apanel, bpanel, cptr, ctx.ldc,
+                                    kcp, rows, cols, gi, gj, 1)
+                            end
+                        end
+                    else
+                        if gi < gj + cols
+                            full = gi + rows - 1 <= gj
+                            if full && rows == MRv && cols == NRv
+                                _ukernel_cplx_full!(T, apanel, bpanel, cptr, ctx.ldc, kcp)
+                            elseif full
+                                _ukernel_cplx_partial_simd!(T, apanel, bpanel, cptr, ctx.ldc,
+                                    kcp, rows, cols, gi, gj, 0)
+                            else
+                                _ukernel_cplx_partial_simd!(T, apanel, bpanel, cptr, ctx.ldc,
+                                    kcp, rows, cols, gi, gj, 2)
+                            end
+                        end
+                    end
+                    ir += MRv
+                end
+                jr += NRv
+            end
+            ic += MCv
+        end
+        pc += KCv
+    end
+    return nothing
+end
+
+@inline function _tri_tile_weight(mode::Int, m::Int, jc::Int, nj::Int, NRv::Int, k::Int)
+    cstart = k * NRv
+    cend = min(nj, cstart + NRv)
+    width = cend - cstart
+    if mode == 2
+        return width * min(m, jc + cend)
+    else
+        return width * max(1, m - (jc + cstart))
+    end
+end
+
+function _tri_worker_cols(
+    mode::Int, m::Int, jc::Int, nj::Int, NRv::Int, nworkers::Int, worker::Int,
+)
+    Tt = cld(nj, NRv)
+    Wtot = 0
+    for k in 0:(Tt - 1)
+        Wtot += _tri_tile_weight(mode, m, jc, nj, NRv, k)
+    end
+    target0 = Int(div(widemul(Wtot, worker), nworkers))
+    target1 = Int(div(widemul(Wtot, worker + 1), nworkers))
+    k0 = 0
+    acc = 0
+    while k0 < Tt && acc < target0
+        acc += _tri_tile_weight(mode, m, jc, nj, NRv, k0)
+        k0 += 1
+    end
+    k1 = k0
+    while k1 < Tt && acc < target1
+        acc += _tri_tile_weight(mode, m, jc, nj, NRv, k1)
+        k1 += 1
+    end
+    return min(nj, k0 * NRv), min(nj, k1 * NRv)
+end
+
 function _gemm_strip_worker_cplx!(
     ::Type{T}, ctx::_GemmCtx{T}, worker::Int, nworkers::Int,
 ) where {T}
-    R = _real_type(T)
-    MCv = _mc(T); NCv = _nc(T); MRv = _mr(T); NRv = _nr(T)
-    KCv = _kc(T); KCPT = _kcp(T); ku = _kunroll(T)
-    aprC = _padd(ctx.ap, worker * MCv * KCPT)
-    aprR = _as_realptr(R, aprC)
+    NCv = _nc(T); NRv = _nr(T)
     bstride = _align_up(cld(NCv, nworkers), NRv)
     jc = 0
     while jc < ctx.n
         nj = min(NCv, ctx.n - jc)
-        sc0, sc1 = _strip_range(ctx, jc, nj, worker, nworkers, NRv)
-        # Balanced triangular strips can exceed the fixed slot: process them
-        # in slot-wide sub-strips.
-        for c0 in sc0:bstride:(sc1 - 1)
-            c1 = min(sc1, c0 + bstride)
-            wnj = c1 - c0
-            bprC = _padd(ctx.bp, worker * KCPT * bstride)
-            bprR = _as_realptr(R, bprC)
-            pc = 0
-            while pc < ctx.k
-                kc = min(KCv, ctx.k - pc)
-                kcp = _align_up(kc, ku)
-                _pack_b_cplx!(T, bprR, ctx.b, ctx.ldb, pc, kc, jc + c0, wnj, kcp,
-                              ctx.bsym, ctx.bherm, ctx.btr, ctx.bcj, ctx.upper)
-                ic = if ctx.mode == 0
-                    0
-                elseif ctx.mode == 1
-                    ((jc + c0) ÷ MCv) * MCv
-                else
-                    0
-                end
-                while ic < ctx.m
-                    if ctx.mode == 2 && ic >= jc + c1
-                        break
-                    end
-                    mc = min(MCv, ctx.m - ic)
-                    _pack_a_cplx!(T, aprR, ctx.a, ctx.lda, ic, mc, pc, kc,
-                                  ctx.alpha, kcp, ctx.asym, ctx.aherm,
-                                  ctx.atr, ctx.acj, ctx.upper)
-                    ir = 0
-                    while ir < mc
-                        rows = min(MRv, mc - ir)
-                        gi = ic + ir
-                        apanel = _padd(aprR, ir * kcp * 2)
-                        jr = 0
-                        while jr < wnj
-                            cols = min(NRv, wnj - jr)
-                            gj = jc + c0 + jr
-                            bpanel = _padd(bprR, jr * kcp * 2)
-                            cptr = _padd(ctx.c, gi * ctx.ldc + gj)
-                            if ctx.mode == 0
-                                if rows == MRv && cols == NRv
-                                    _ukernel_cplx_full!(T, apanel, bpanel, cptr, ctx.ldc, kcp)
-                                else
-                                    _ukernel_cplx_partial!(T, apanel, bpanel, cptr, ctx.ldc,
-                                        kcp, rows, cols, gi, gj, 0)
-                                end
-                            elseif ctx.mode == 1
-                                if gi + rows > gj
-                                    full = gi >= gj + cols - 1
-                                    if full && rows == MRv && cols == NRv
-                                        _ukernel_cplx_full!(T, apanel, bpanel, cptr, ctx.ldc, kcp)
-                                    elseif full
-                                        _ukernel_cplx_partial!(T, apanel, bpanel, cptr, ctx.ldc,
-                                            kcp, rows, cols, gi, gj, 0)
-                                    else
-                                        _ukernel_cplx_partial!(T, apanel, bpanel, cptr, ctx.ldc,
-                                            kcp, rows, cols, gi, gj, 1)
-                                    end
-                                end
-                            else
-                                if gi < gj + cols
-                                    full = gi + rows - 1 <= gj
-                                    if full && rows == MRv && cols == NRv
-                                        _ukernel_cplx_full!(T, apanel, bpanel, cptr, ctx.ldc, kcp)
-                                    elseif full
-                                        _ukernel_cplx_partial!(T, apanel, bpanel, cptr, ctx.ldc,
-                                            kcp, rows, cols, gi, gj, 0)
-                                    else
-                                        _ukernel_cplx_partial!(T, apanel, bpanel, cptr, ctx.ldc,
-                                            kcp, rows, cols, gi, gj, 2)
-                                    end
-                                end
-                            end
-                            jr += NRv
-                        end
-                        ir += MRv
-                    end
-                    ic += MCv
-                end
-                pc += KCv
+        if ctx.mode == 0 || nworkers <= 1
+            c0 = div(nj * worker, nworkers)
+            c1 = div(nj * (worker + 1), nworkers)
+            if c0 < c1
+                _gemm_strip_range_cplx!(T, ctx, worker, nworkers, jc, c0, c1, bstride)
+            end
+        else
+            c0, c1 = _tri_worker_cols(ctx.mode, ctx.m, jc, nj, NRv, nworkers, worker)
+            if c0 < c1
+                _gemm_strip_range_cplx!(T, ctx, worker, nworkers, jc, c0, c1, bstride)
             end
         end
         jc += NCv
@@ -1077,44 +3059,129 @@ function _gemm_strip_worker_cplx!(
     return nothing
 end
 
-# Columns [c0, c1) of the NC panel at `jc` owned by `worker`. Full GEMM uses
-# equal NR-aligned strips. Triangular stores (SYRK/HERK/..., mode 1 lower /
-# 2 upper) do uneven work per column (m - j or j + 1 rows), so their
-# NR-aligned strips are sized for equal work instead. Packed-B slots stay per
-# worker (worker * KCPT * bstride): workers move through the NC panels
-# unsynchronized, so slots must not depend on the panel.
-function _strip_range(ctx::_GemmCtx, jc::Int, nj::Int, worker::Int, nworkers::Int, NRv::Int)
-    if ctx.mode == 0 || nworkers == 1
-        sw = _align_up(cld(nj, nworkers), NRv)
-        c0 = min(nj, worker * sw)
-        return c0, min(nj, c0 + sw)
-    end
-    return _tri_bound(ctx, jc, nj, worker, nworkers, NRv),
-           _tri_bound(ctx, jc, nj, worker + 1, nworkers, NRv)
-end
-
-@inline _col_work(ctx::_GemmCtx, col::Int) =
-    Int128(ctx.mode == 1 ? max(ctx.m - col, 0) : min(col + 1, ctx.m))
-
-# Smallest NR-aligned column c (or nj) whose panel prefix holds at least
-# t/nworkers of the panel's triangular work.
-function _tri_bound(ctx::_GemmCtx, jc::Int, nj::Int, t::Int, nworkers::Int, NRv::Int)
-    t == 0 && return 0
-    t >= nworkers && return nj
-    total = zero(Int128)
-    for j in 0:(nj - 1)
-        total += _col_work(ctx, jc + j)
-    end
-    acc = zero(Int128)
-    c = 0
-    while c < nj
-        acc * nworkers >= total * t && return c
-        for j in c:(min(c + NRv, nj) - 1)
-            acc += _col_work(ctx, jc + j)
+function _gemm_strip_range!(
+    ::Type{T}, ctx::_GemmCtx{T}, worker::Int, nworkers::Int,
+    jc::Int, c0::Int, c1::Int, bstride::Int,
+) where {T}
+    # Balanced triangular strips can exceed the worker's fixed packed-B
+    # slot: process them in slot-wide sub-strips.
+    if c1 - c0 > bstride
+        s0 = c0
+        while s0 < c1
+            s1 = min(c1, s0 + bstride)
+            _gemm_strip_range!(T, ctx, worker, nworkers, jc, s0, s1, bstride)
+            s0 = s1
         end
-        c += NRv
+        return nothing
     end
-    return nj
+    MCv = _mc(T)
+    MRv = _mr(T)
+    NRv = _nr(T)
+    KCv = _kc(T)
+    KCPT = _kcp(T)
+    ku = _kunroll(T)
+    wnj = c1 - c0
+    bpw = _padd(ctx.bp, worker * KCPT * bstride)
+    apr = _padd(ctx.ap, worker * MCv * KCPT)
+    pc = 0
+    while pc < ctx.k
+        kc = min(KCv, ctx.k - pc)
+        kcp = _align_up(kc, ku)
+        if ctx.bsym
+            _pack_b_sym!(T, bpw, ctx.b, ctx.ldb, pc, kc, jc + c0, wnj, kcp,
+                         ctx.upper, ctx.bherm)
+        else
+            _pack_b_general!(T, bpw, ctx.b, ctx.ldb, pc, kc, jc + c0, wnj, kcp,
+                             ctx.btr, ctx.bcj)
+        end
+        if ctx.mode == 0
+            ic = 0
+        elseif ctx.mode == 1
+            ic = ((jc + c0) ÷ MRv) * MRv
+        else
+            ic = 0
+        end
+        row_limit = ctx.mode == 2 ? min(ctx.m, _align_up(jc + c1, MRv)) : ctx.m
+        while ic < row_limit
+            mc = min(MCv, row_limit - ic)
+            if ctx.asym
+                _pack_a_sym!(T, apr, ctx.a, ctx.lda, ic, mc, pc, kc,
+                             ctx.alpha, kcp, ctx.upper, ctx.aherm)
+            else
+                _pack_a_general!(T, apr, ctx.a, ctx.lda, ic, mc, pc, kc,
+                                 ctx.alpha, kcp, ctx.atr, ctx.acj)
+            end
+            jr = 0
+            while jr < wnj
+                cols = min(NRv, wnj - jr)
+                gj = jc + c0 + jr
+                bpptr = _padd(bpw, jr * kcp)
+                ir = 0
+                while ir < mc
+                    rows = min(MRv, mc - ir)
+                    gi = ic + ir
+                    apptr = _padd(apr, ir * kcp)
+                    cptr = _padd(ctx.c, gi * ctx.ldc + gj)
+                    if ctx.mode == 0
+                        if rows == MRv && cols == NRv && _use_simd(T)
+                            _ukernel_full!(T, apptr, bpptr, cptr, ctx.ldc, kcp)
+                        elseif _use_simd(T)
+                            _ukernel_partial_simd!(T, apptr, bpptr, cptr,
+                                ctx.ldc, kcp, rows, cols, gi, gj, 0)
+                        else
+                            _ukernel_packed_generic!(T, apptr, bpptr, cptr,
+                                ctx.ldc, kcp, rows, cols, gi, gj, 0)
+                        end
+                    elseif ctx.mode == 1
+                        if gi + rows <= gj
+                            # tile strictly above the lower triangle
+                        elseif gi >= gj + cols - 1
+                            if rows == MRv && cols == NRv && _use_simd(T)
+                                _ukernel_full!(T, apptr, bpptr, cptr, ctx.ldc, kcp)
+                            elseif _use_simd(T)
+                                _ukernel_partial_simd!(T, apptr, bpptr, cptr,
+                                    ctx.ldc, kcp, rows, cols, gi, gj, 0)
+                            else
+                                _ukernel_packed_generic!(T, apptr, bpptr, cptr,
+                                    ctx.ldc, kcp, rows, cols, gi, gj, 0)
+                            end
+                        elseif _use_simd(T)
+                            _ukernel_partial_simd!(T, apptr, bpptr, cptr,
+                                ctx.ldc, kcp, rows, cols, gi, gj, 1)
+                        else
+                            _ukernel_packed_generic!(T, apptr, bpptr, cptr,
+                                ctx.ldc, kcp, rows, cols, gi, gj, 1)
+                        end
+                    else
+                        if gi >= gj + cols
+                            # tile strictly below the upper triangle
+                        elseif gi + rows - 1 <= gj
+                            if rows == MRv && cols == NRv && _use_simd(T)
+                                _ukernel_full!(T, apptr, bpptr, cptr, ctx.ldc, kcp)
+                            elseif _use_simd(T)
+                                _ukernel_partial_simd!(T, apptr, bpptr, cptr,
+                                    ctx.ldc, kcp, rows, cols, gi, gj, 0)
+                            else
+                                _ukernel_packed_generic!(T, apptr, bpptr, cptr,
+                                    ctx.ldc, kcp, rows, cols, gi, gj, 0)
+                            end
+                        elseif _use_simd(T)
+                            _ukernel_partial_simd!(T, apptr, bpptr, cptr,
+                                ctx.ldc, kcp, rows, cols, gi, gj, 2)
+                        else
+                            _ukernel_packed_generic!(T, apptr, bpptr, cptr,
+                                ctx.ldc, kcp, rows, cols, gi, gj, 2)
+                        end
+                    end
+                    ir += MRv
+                end
+                jr += NRv
+            end
+            ic += MCv
+        end
+        pc += KCv
+    end
+    return nothing
 end
 
 function _gemm_strip_worker!(::Type{T}, ctx::_GemmCtx{T}, worker::Int, nworkers::Int) where {T}
@@ -1122,116 +3189,337 @@ function _gemm_strip_worker!(::Type{T}, ctx::_GemmCtx{T}, worker::Int, nworkers:
         _gemm_strip_worker_cplx!(T, ctx, worker, nworkers)
         return nothing
     end
-    MCv = _mc(T)
     NCv = _nc(T)
-    MRv = _mr(T)
     NRv = _nr(T)
-    KCv = _kc(T)
-    KCPT = _kcp(T)
-    ku = _kunroll(T)
     bstride = _align_up(cld(NCv, nworkers), NRv)
     jc = 0
     while jc < ctx.n
         nj = min(NCv, ctx.n - jc)
-        sc0, sc1 = _strip_range(ctx, jc, nj, worker, nworkers, NRv)
-        # Balanced triangular strips can exceed the fixed slot: process them
-        # in slot-wide sub-strips.
-        for c0 in sc0:bstride:(sc1 - 1)
-            c1 = min(sc1, c0 + bstride)
-            wnj = c1 - c0
-            bpw = _padd(ctx.bp, worker * KCPT * bstride)
-            apr = _padd(ctx.ap, worker * MCv * KCPT)
-            pc = 0
-            while pc < ctx.k
-                kc = min(KCv, ctx.k - pc)
-                kcp = _align_up(kc, ku)
-                if ctx.bsym
-                    _pack_b_sym!(T, bpw, ctx.b, ctx.ldb, pc, kc, jc + c0, wnj, kcp,
-                                 ctx.upper, ctx.bherm)
-                else
-                    _pack_b_general!(T, bpw, ctx.b, ctx.ldb, pc, kc, jc + c0, wnj, kcp,
-                                     ctx.btr, ctx.bcj)
-                end
-                if ctx.mode == 0
-                    ic = 0
-                elseif ctx.mode == 1
-                    ic = ((jc + c0) ÷ MCv) * MCv
-                else
-                    ic = 0
-                end
-                while ic < ctx.m
-                    if ctx.mode == 2 && ic >= jc + c1
-                        break
-                    end
-                    mc = min(MCv, ctx.m - ic)
-                    if ctx.asym
-                        _pack_a_sym!(T, apr, ctx.a, ctx.lda, ic, mc, pc, kc,
-                                     ctx.alpha, kcp, ctx.upper, ctx.aherm)
-                    else
-                        _pack_a_general!(T, apr, ctx.a, ctx.lda, ic, mc, pc, kc,
-                                         ctx.alpha, kcp, ctx.atr, ctx.acj)
-                    end
-                    ir = 0
-                    while ir < mc
-                        rows = min(MRv, mc - ir)
-                        gi = ic + ir
-                        apptr = _padd(apr, ir * kcp)
-                        jr = 0
-                        while jr < wnj
-                            cols = min(NRv, wnj - jr)
-                            gj = jc + c0 + jr
-                            bpptr = _padd(bpw, jr * kcp)
-                            cptr = _padd(ctx.c, gi * ctx.ldc + gj)
-                            if ctx.mode == 0
-                                if rows == MRv && cols == NRv && _use_simd(T)
-                                    _ukernel_full!(T, apptr, bpptr, cptr, ctx.ldc, kcp)
-                                else
-                                    _ukernel_packed_generic!(T, apptr, bpptr, cptr,
-                                        ctx.ldc, kcp, rows, cols, gi, gj, 0)
-                                end
-                            elseif ctx.mode == 1
-                                if gi + rows <= gj
-                                    # tile strictly above the lower triangle
-                                else
-                                    full = gi >= gj + cols - 1
-                                    if full && rows == MRv && cols == NRv && _use_simd(T)
-                                        _ukernel_full!(T, apptr, bpptr, cptr, ctx.ldc, kcp)
-                                    elseif full
-                                        _ukernel_packed_generic!(T, apptr, bpptr, cptr,
-                                            ctx.ldc, kcp, rows, cols, gi, gj, 0)
-                                    else
-                                        _ukernel_packed_generic!(T, apptr, bpptr, cptr,
-                                            ctx.ldc, kcp, rows, cols, gi, gj, 1)
-                                    end
-                                end
-                            else
-                                if gi >= gj + cols
-                                    # tile strictly below the upper triangle
-                                else
-                                    full = gi + rows - 1 <= gj
-                                    if full && rows == MRv && cols == NRv && _use_simd(T)
-                                        _ukernel_full!(T, apptr, bpptr, cptr, ctx.ldc, kcp)
-                                    elseif full
-                                        _ukernel_packed_generic!(T, apptr, bpptr, cptr,
-                                            ctx.ldc, kcp, rows, cols, gi, gj, 0)
-                                    else
-                                        _ukernel_packed_generic!(T, apptr, bpptr, cptr,
-                                            ctx.ldc, kcp, rows, cols, gi, gj, 2)
-                                    end
-                                end
-                            end
-                            jr += NRv
-                        end
-                        ir += MRv
-                    end
-                    ic += MCv
-                end
-                pc += KCv
+        if ctx.mode == 0 || nworkers <= 1
+            c0 = div(nj * worker, nworkers)
+            c1 = div(nj * (worker + 1), nworkers)
+            if c0 < c1
+                _gemm_strip_range!(T, ctx, worker, nworkers, jc, c0, c1, bstride)
+            end
+        else
+            c0, c1 = _tri_worker_cols(ctx.mode, ctx.m, jc, nj, NRv, nworkers, worker)
+            if c0 < c1
+                _gemm_strip_range!(T, ctx, worker, nworkers, jc, c0, c1, bstride)
             end
         end
         jc += NCv
     end
     return nothing
+end
+
+function _gemm_coop_range_cplx!(
+    ::Type{T}, ctx::_GemmCtx{T}, worker::Int, nworkers::Int,
+    jc::Int, c0::Int, c1::Int, bstride::Int, pc::Int, kc::Int, kcp::Int,
+) where {T}
+    # Balanced triangular strips can exceed the worker's fixed packed-B
+    # slot: process them in slot-wide sub-strips.
+    if c1 - c0 > bstride
+        s0 = c0
+        while s0 < c1
+            s1 = min(c1, s0 + bstride)
+            _gemm_coop_range_cplx!(T, ctx, worker, nworkers, jc, s0, s1, bstride, pc, kc, kcp)
+            s0 = s1
+        end
+        return nothing
+    end
+    R = _real_type(T)
+    MRv = _mr(T); NRv = _nr(T); KCPT = _kcp(T); MCv = _mc(T)
+    wnj = c1 - c0
+    bprC = _padd(ctx.bp, worker * KCPT * bstride)
+    bprR = _as_realptr(R, bprC)
+    apRbase = _as_realptr(R, ctx.ap)
+    _pack_b_cplx!(T, bprR, ctx.b, ctx.ldb, pc, kc, jc + c0, wnj, kcp,
+                  ctx.bsym, ctx.bherm, ctx.btr, ctx.bcj, ctx.upper)
+    if ctx.mode == 0
+        gstart = 0; glimit = ctx.m
+    elseif ctx.mode == 1
+        gstart = div(jc + c0, MRv) * MRv; glimit = ctx.m
+    else
+        gstart = 0; glimit = min(ctx.m, _align_up(jc + c1, MRv))
+    end
+    gstart >= glimit && return nothing
+    gb = gstart
+    while gb < glimit
+        ge = min(gb + MCv, glimit)
+        jr = 0
+        while jr < wnj
+            cols = min(NRv, wnj - jr)
+            gj = jc + c0 + jr
+            bpanel = _padd(bprR, jr * kcp * 2)
+            g = gb
+            while g < ge
+                rows = min(MRv, ctx.m - g)
+                apanel = _padd(apRbase, g * kcp * 2)
+                cptr = _padd(ctx.c, g * ctx.ldc + gj)
+                if ctx.mode == 0
+                    if rows == MRv && cols == NRv
+                        _ukernel_cplx_full!(T, apanel, bpanel, cptr, ctx.ldc, kcp)
+                    else
+                        _ukernel_cplx_partial_simd!(T, apanel, bpanel, cptr, ctx.ldc,
+                            kcp, rows, cols, g, gj, 0)
+                    end
+                elseif ctx.mode == 1
+                    if g + rows > gj
+                        full = g >= gj + cols - 1
+                        if full && rows == MRv && cols == NRv
+                            _ukernel_cplx_full!(T, apanel, bpanel, cptr, ctx.ldc, kcp)
+                        elseif full
+                            _ukernel_cplx_partial_simd!(T, apanel, bpanel, cptr, ctx.ldc,
+                                kcp, rows, cols, g, gj, 0)
+                        else
+                            _ukernel_cplx_partial_simd!(T, apanel, bpanel, cptr, ctx.ldc,
+                                kcp, rows, cols, g, gj, 1)
+                        end
+                    end
+                else
+                    if g < gj + cols
+                        full = g + rows - 1 <= gj
+                        if full && rows == MRv && cols == NRv
+                            _ukernel_cplx_full!(T, apanel, bpanel, cptr, ctx.ldc, kcp)
+                        elseif full
+                            _ukernel_cplx_partial_simd!(T, apanel, bpanel, cptr, ctx.ldc,
+                                kcp, rows, cols, g, gj, 0)
+                        else
+                            _ukernel_cplx_partial_simd!(T, apanel, bpanel, cptr, ctx.ldc,
+                                kcp, rows, cols, g, gj, 2)
+                        end
+                    end
+                end
+                g += MRv
+            end
+            jr += NRv
+        end
+        gb += MCv
+    end
+    return nothing
+end
+
+function _gemm_coop_range!(
+    ::Type{T}, ctx::_GemmCtx{T}, worker::Int, nworkers::Int,
+    jc::Int, c0::Int, c1::Int, bstride::Int, pc::Int, kc::Int, kcp::Int,
+) where {T}
+    # Balanced triangular strips can exceed the worker's fixed packed-B
+    # slot: process them in slot-wide sub-strips.
+    if c1 - c0 > bstride
+        s0 = c0
+        while s0 < c1
+            s1 = min(c1, s0 + bstride)
+            _gemm_coop_range!(T, ctx, worker, nworkers, jc, s0, s1, bstride, pc, kc, kcp)
+            s0 = s1
+        end
+        return nothing
+    end
+    MRv = _mr(T); NRv = _nr(T); KCPT = _kcp(T); MCv = _mc(T)
+    wnj = c1 - c0
+    bpw = _padd(ctx.bp, worker * KCPT * bstride)
+    if ctx.bsym
+        _pack_b_sym!(T, bpw, ctx.b, ctx.ldb, pc, kc, jc + c0, wnj, kcp,
+                     ctx.upper, ctx.bherm)
+    else
+        _pack_b_general!(T, bpw, ctx.b, ctx.ldb, pc, kc, jc + c0, wnj, kcp,
+                         ctx.btr, ctx.bcj)
+    end
+    if ctx.mode == 0
+        gstart = 0; glimit = ctx.m
+    elseif ctx.mode == 1
+        gstart = div(jc + c0, MRv) * MRv; glimit = ctx.m
+    else
+        gstart = 0; glimit = min(ctx.m, _align_up(jc + c1, MRv))
+    end
+    gstart >= glimit && return nothing
+    gb = gstart
+    while gb < glimit
+        ge = min(gb + MCv, glimit)
+        jr = 0
+        while jr < wnj
+            cols = min(NRv, wnj - jr)
+            gj = jc + c0 + jr
+            bpptr = _padd(bpw, jr * kcp)
+            g = gb
+            while g < ge
+                rows = min(MRv, ctx.m - g)
+                apptr = _padd(ctx.ap, g * kcp)
+                cptr = _padd(ctx.c, g * ctx.ldc + gj)
+                if ctx.mode == 0
+                    if rows == MRv && cols == NRv && _use_simd(T)
+                        _ukernel_full!(T, apptr, bpptr, cptr, ctx.ldc, kcp)
+                    elseif _use_simd(T)
+                        _ukernel_partial_simd!(T, apptr, bpptr, cptr,
+                            ctx.ldc, kcp, rows, cols, g, gj, 0)
+                    else
+                        _ukernel_packed_generic!(T, apptr, bpptr, cptr,
+                            ctx.ldc, kcp, rows, cols, g, gj, 0)
+                    end
+                elseif ctx.mode == 1
+                    if g + rows <= gj
+                    elseif g >= gj + cols - 1
+                        if rows == MRv && cols == NRv && _use_simd(T)
+                            _ukernel_full!(T, apptr, bpptr, cptr, ctx.ldc, kcp)
+                        elseif _use_simd(T)
+                            _ukernel_partial_simd!(T, apptr, bpptr, cptr,
+                                ctx.ldc, kcp, rows, cols, g, gj, 0)
+                        else
+                            _ukernel_packed_generic!(T, apptr, bpptr, cptr,
+                                ctx.ldc, kcp, rows, cols, g, gj, 0)
+                        end
+                    elseif _use_simd(T)
+                        _ukernel_partial_simd!(T, apptr, bpptr, cptr,
+                            ctx.ldc, kcp, rows, cols, g, gj, 1)
+                    else
+                        _ukernel_packed_generic!(T, apptr, bpptr, cptr,
+                            ctx.ldc, kcp, rows, cols, g, gj, 1)
+                    end
+                else
+                    if g >= gj + cols
+                    elseif g + rows - 1 <= gj
+                        if rows == MRv && cols == NRv && _use_simd(T)
+                            _ukernel_full!(T, apptr, bpptr, cptr, ctx.ldc, kcp)
+                        elseif _use_simd(T)
+                            _ukernel_partial_simd!(T, apptr, bpptr, cptr,
+                                ctx.ldc, kcp, rows, cols, g, gj, 0)
+                        else
+                            _ukernel_packed_generic!(T, apptr, bpptr, cptr,
+                                ctx.ldc, kcp, rows, cols, g, gj, 0)
+                        end
+                    elseif _use_simd(T)
+                        _ukernel_partial_simd!(T, apptr, bpptr, cptr,
+                            ctx.ldc, kcp, rows, cols, g, gj, 2)
+                    else
+                        _ukernel_packed_generic!(T, apptr, bpptr, cptr,
+                            ctx.ldc, kcp, rows, cols, g, gj, 2)
+                    end
+                end
+                g += MRv
+            end
+            jr += NRv
+        end
+        gb += MCv
+    end
+    return nothing
+end
+
+function _gemm_packed_core_coop!(ctx::_GemmCtx{T}, nw::Int) where {T}
+    cplx = _is_complex_fast(T)
+    NCv = _nc(T); NRv = _nr(T); MRv = _mr(T); KCv = _kc(T); ku = _kunroll(T)
+    panels = cld(ctx.m, MRv)
+    bstride = _align_up(cld(NCv, nw), NRv)
+    jc = 0
+    while jc < ctx.n
+        nj = min(NCv, ctx.n - jc)
+        pc = 0
+        while pc < ctx.k
+            kc = min(KCv, ctx.k - pc)
+            kcp = _align_up(kc, ku)
+            @sync for t in 0:(nw - 1)
+                Threads.@spawn begin
+                    q = div(panels, nw); r = rem(panels, nw)
+                    startp = t * q + min(t, r)
+                    np = q + (t < r ? 1 : 0)
+                    if np > 0
+                        row0 = startp * MRv
+                        row1 = min(ctx.m, (startp + np) * MRv)
+                        mca = row1 - row0
+                        if mca > 0
+                            if cplx
+                                apR = _as_realptr(_real_type(T), _padd(ctx.ap, startp * MRv * kcp))
+                                _pack_a_cplx!(T, apR, ctx.a, ctx.lda, row0, mca, pc, kc,
+                                              ctx.alpha, kcp, ctx.asym, ctx.aherm,
+                                              ctx.atr, ctx.acj, ctx.upper)
+                            else
+                                app = _padd(ctx.ap, startp * MRv * kcp)
+                                if ctx.asym
+                                    _pack_a_sym!(T, app, ctx.a, ctx.lda, row0, mca, pc, kc,
+                                                 ctx.alpha, kcp, ctx.upper, ctx.aherm)
+                                else
+                                    _pack_a_general!(T, app, ctx.a, ctx.lda, row0, mca, pc, kc,
+                                                     ctx.alpha, kcp, ctx.atr, ctx.acj)
+                                end
+                            end
+                        end
+                    end
+                end
+            end
+            @sync for t in 0:(nw - 1)
+                Threads.@spawn begin
+                    if ctx.mode == 0
+                        c0 = div(nj * t, nw)
+                        c1 = div(nj * (t + 1), nw)
+                        if c0 < c1
+                            if cplx
+                                _gemm_coop_range_cplx!(T, ctx, t, nw, jc, c0, c1, bstride, pc, kc, kcp)
+                            else
+                                _gemm_coop_range!(T, ctx, t, nw, jc, c0, c1, bstride, pc, kc, kcp)
+                            end
+                        end
+                    else
+                        Tt = cld(nj, NRv)
+                        npairs = cld(Tt, 2)
+                        if npairs % nw == 0
+                            q = div(npairs, nw)
+                            pstart = t * q
+                            lend = pstart + q
+                            c0 = pstart * NRv
+                            c1 = min(nj, lend * NRv)
+                            if c0 < c1
+                                if cplx
+                                    _gemm_coop_range_cplx!(T, ctx, t, nw, jc, c0, c1, bstride, pc, kc, kcp)
+                                else
+                                    _gemm_coop_range!(T, ctx, t, nw, jc, c0, c1, bstride, pc, kc, kcp)
+                                end
+                            end
+                            mstart = max(Tt > lend ? Tt - lend : 0, lend)
+                            c0m = mstart * NRv
+                            c1m = min(nj, (Tt - pstart) * NRv)
+                            if c0m < c1m
+                                if cplx
+                                    _gemm_coop_range_cplx!(T, ctx, t, nw, jc, c0m, c1m, bstride, pc, kc, kcp)
+                                else
+                                    _gemm_coop_range!(T, ctx, t, nw, jc, c0m, c1m, bstride, pc, kc, kcp)
+                                end
+                            end
+                        else
+                            c0, c1 = _tri_worker_cols(ctx.mode, ctx.m, jc, nj, NRv, nw, t)
+                            if c0 < c1
+                                if cplx
+                                    _gemm_coop_range_cplx!(T, ctx, t, nw, jc, c0, c1, bstride, pc, kc, kcp)
+                                else
+                                    _gemm_coop_range!(T, ctx, t, nw, jc, c0, c1, bstride, pc, kc, kcp)
+                                end
+                            end
+                        end
+                    end
+                end
+            end
+            pc += KCv
+        end
+        jc += NCv
+    end
+    return nothing
+end
+
+@inline function _thread_wake_work(::Type{T}) where {T}
+    # Approximate work (measured GFLOP-equivalents) needed to amortize a
+    # multi-thread wakeup for this element type.
+    rate = T === Float64 ? 70e9 :
+           T === Float32 ? 140e9 :
+           T === ComplexF64 ? 15e9 :
+           T === ComplexF32 ? 30e9 : 1e9
+    return 1e-5 * rate
+end
+
+@inline function _choose_workers(nt::Int, split_dim::Int, per_worker_wake::Float64, work::Float64, max_tiles::Int)
+    nw = min(nt, max(1, max_tiles))
+    while nw > 1
+        threshold = per_worker_wake * (nw / (nw - 1))
+        work < threshold || break
+        nw -= 1
+    end
+    return min(nw, max(1, split_dim))
 end
 
 function _gemm_packed_core!(ctx::_GemmCtx{T}, nt::Int) where {T}
@@ -1245,15 +3533,63 @@ function _gemm_packed_core!(ctx::_GemmCtx{T}, nt::Int) where {T}
         _gemm_strip_worker!(T, ctx, 0, 1)
         return nothing
     end
-    nw = min(nt, max(1, cld(n, _nr(T))))
-    if nw < nt && _gemm_row_split!(ctx, nt)
+    work = 2.0 * ctx.m * n * ctx.k
+    if ctx.mode != 0
+        work *= 0.5
+    end
+    nw = _choose_workers(nt, n, _thread_wake_work(T), work,
+                         min(max(1, cld(n, _nr(T))), nt))
+    # Tall-skinny: too few column strips for `nt` workers, so split rows.
+    if cld(n, _nr(T)) < nt && _gemm_row_split!(ctx, nt)
         return nothing
     end
     if nw <= 1
         _gemm_strip_worker!(T, ctx, 0, 1)
     else
-        @sync for t in 0:(nw - 1)
-            Threads.@spawn _gemm_strip_worker!(T, ctx, t, nw)
+        mround = _align_up(ctx.m, _mr(T))
+        if (_use_simd(T) || _is_complex_fast(T)) && ctx.m > 0 &&
+           mround <= nt * _mc(T)
+            _gemm_packed_core_coop!(ctx, nw)
+        else
+            @sync for t in 0:(nw - 1)
+                Threads.@spawn _gemm_strip_worker!(T, ctx, t, nw)
+            end
+        end
+    end
+    return nothing
+end
+
+function _gemm_packed_core2!(ctx1::_GemmCtx{T}, ctx2::_GemmCtx{T}, nt::Int) where {T}
+    n = ctx1.n
+    if nt <= 1 || n <= 0
+        _gemm_strip_worker!(T, ctx1, 0, 1)
+        _gemm_strip_worker!(T, ctx2, 0, 1)
+        return nothing
+    end
+    work = 2.0 * ctx1.m * n * ctx1.k
+    if ctx1.mode != 0
+        work *= 0.5
+    end
+    work *= 2.0
+    nw = _choose_workers(nt, n, _thread_wake_work(T), work,
+                         min(max(1, cld(n, _nr(T))), nt))
+    if nw <= 1
+        _gemm_strip_worker!(T, ctx1, 0, 1)
+        _gemm_strip_worker!(T, ctx2, 0, 1)
+        return nothing
+    end
+    if (_use_simd(T) || _is_complex_fast(T)) && ctx1.m > 0 &&
+       ctx1.m == ctx2.m && ctx1.n == ctx2.n && ctx1.k == ctx2.k &&
+       ctx1.mode == ctx2.mode && ctx1.m * ctx1.k >= 131072 &&
+       _align_up(ctx1.m, _mr(T)) <= nt * _mc(T)
+        _gemm_packed_core_coop!(ctx1, nw)
+        _gemm_packed_core_coop!(ctx2, nw)
+        return nothing
+    end
+    @sync for t in 0:(nw - 1)
+        Threads.@spawn begin
+            _gemm_strip_worker!(T, ctx1, t, nw)
+            _gemm_strip_worker!(T, ctx2, t, nw)
         end
     end
     return nothing
@@ -1734,12 +4070,12 @@ end
         while j + VW <= n
             dv = _vload(Val(VW), _padd(dst, j))
             sv = _vload(Val(VW), _padd(src, j))
-            _vstore!(Val(VW), _padd(dst, j), _vsub(dv, _vscale(a, sv)))
+            _vstore!(Val(VW), _padd(dst, j), _vmuladd(-a, sv, dv))
             j += VW
         end
         while j < n
             dv = unsafe_load(dst, j + 1)
-            unsafe_store!(dst, dv - a * unsafe_load(src, j + 1), j + 1)
+            unsafe_store!(dst, muladd(-a, unsafe_load(src, j + 1), dv), j + 1)
             j += 1
         end
     else
@@ -1793,7 +4129,1823 @@ end
     return nothing
 end
 
+@inline function _trmm_left_diag_f64_chunk!(
+    A::Ptr{Float64}, lda::Int, B::Ptr{Float64}, ldb::Int,
+    r0::Int, jb::Int, c0::Int, tr::Bool, cj::Bool, unit::Bool, upper::Bool,
+)
+    if !upper
+        i = jb - 1
+        while i >= 0
+            r = r0 + i
+            brow = _padd(B, r * ldb + c0)
+            a0 = _vload(Val(4), _padd(brow, 0))
+            a1 = _vload(Val(4), _padd(brow, 4))
+            a2 = _vload(Val(4), _padd(brow, 8))
+            a3 = _vload(Val(4), _padd(brow, 12))
+            a4 = _vload(Val(4), _padd(brow, 16))
+            a5 = _vload(Val(4), _padd(brow, 20))
+            a6 = _vload(Val(4), _padd(brow, 24))
+            a7 = _vload(Val(4), _padd(brow, 28))
+            if !unit
+                d = _tri_elem_ptr(Float64, A, lda, r, r, tr, cj, false)
+                a0 = _vscale(d, a0)
+                a1 = _vscale(d, a1)
+                a2 = _vscale(d, a2)
+                a3 = _vscale(d, a3)
+                a4 = _vscale(d, a4)
+                a5 = _vscale(d, a5)
+                a6 = _vscale(d, a6)
+                a7 = _vscale(d, a7)
+            end
+            q = 0
+            while q < i
+                coeff = _tri_elem_ptr(Float64, A, lda, r, r0 + q, tr, cj, unit)
+                rowq = _padd(B, (r0 + q) * ldb + c0)
+                a0 = _vmuladd(coeff, _vload(Val(4), _padd(rowq, 0)), a0)
+                a1 = _vmuladd(coeff, _vload(Val(4), _padd(rowq, 4)), a1)
+                a2 = _vmuladd(coeff, _vload(Val(4), _padd(rowq, 8)), a2)
+                a3 = _vmuladd(coeff, _vload(Val(4), _padd(rowq, 12)), a3)
+                a4 = _vmuladd(coeff, _vload(Val(4), _padd(rowq, 16)), a4)
+                a5 = _vmuladd(coeff, _vload(Val(4), _padd(rowq, 20)), a5)
+                a6 = _vmuladd(coeff, _vload(Val(4), _padd(rowq, 24)), a6)
+                a7 = _vmuladd(coeff, _vload(Val(4), _padd(rowq, 28)), a7)
+                q += 1
+            end
+            _vstore!(Val(4), _padd(brow, 0), a0)
+            _vstore!(Val(4), _padd(brow, 4), a1)
+            _vstore!(Val(4), _padd(brow, 8), a2)
+            _vstore!(Val(4), _padd(brow, 12), a3)
+            _vstore!(Val(4), _padd(brow, 16), a4)
+            _vstore!(Val(4), _padd(brow, 20), a5)
+            _vstore!(Val(4), _padd(brow, 24), a6)
+            _vstore!(Val(4), _padd(brow, 28), a7)
+            i -= 1
+        end
+    else
+        i = 0
+        while i < jb
+            r = r0 + i
+            brow = _padd(B, r * ldb + c0)
+            a0 = _vload(Val(4), _padd(brow, 0))
+            a1 = _vload(Val(4), _padd(brow, 4))
+            a2 = _vload(Val(4), _padd(brow, 8))
+            a3 = _vload(Val(4), _padd(brow, 12))
+            a4 = _vload(Val(4), _padd(brow, 16))
+            a5 = _vload(Val(4), _padd(brow, 20))
+            a6 = _vload(Val(4), _padd(brow, 24))
+            a7 = _vload(Val(4), _padd(brow, 28))
+            if !unit
+                d = _tri_elem_ptr(Float64, A, lda, r, r, tr, cj, false)
+                a0 = _vscale(d, a0)
+                a1 = _vscale(d, a1)
+                a2 = _vscale(d, a2)
+                a3 = _vscale(d, a3)
+                a4 = _vscale(d, a4)
+                a5 = _vscale(d, a5)
+                a6 = _vscale(d, a6)
+                a7 = _vscale(d, a7)
+            end
+            q = i + 1
+            while q < jb
+                coeff = _tri_elem_ptr(Float64, A, lda, r, r0 + q, tr, cj, unit)
+                rowq = _padd(B, (r0 + q) * ldb + c0)
+                a0 = _vmuladd(coeff, _vload(Val(4), _padd(rowq, 0)), a0)
+                a1 = _vmuladd(coeff, _vload(Val(4), _padd(rowq, 4)), a1)
+                a2 = _vmuladd(coeff, _vload(Val(4), _padd(rowq, 8)), a2)
+                a3 = _vmuladd(coeff, _vload(Val(4), _padd(rowq, 12)), a3)
+                a4 = _vmuladd(coeff, _vload(Val(4), _padd(rowq, 16)), a4)
+                a5 = _vmuladd(coeff, _vload(Val(4), _padd(rowq, 20)), a5)
+                a6 = _vmuladd(coeff, _vload(Val(4), _padd(rowq, 24)), a6)
+                a7 = _vmuladd(coeff, _vload(Val(4), _padd(rowq, 28)), a7)
+                q += 1
+            end
+            _vstore!(Val(4), _padd(brow, 0), a0)
+            _vstore!(Val(4), _padd(brow, 4), a1)
+            _vstore!(Val(4), _padd(brow, 8), a2)
+            _vstore!(Val(4), _padd(brow, 12), a3)
+            _vstore!(Val(4), _padd(brow, 16), a4)
+            _vstore!(Val(4), _padd(brow, 20), a5)
+            _vstore!(Val(4), _padd(brow, 24), a6)
+            _vstore!(Val(4), _padd(brow, 28), a7)
+            i += 1
+        end
+    end
+    return nothing
+end
+
+@inline function _trmm_left_diag_f32_chunk!(
+    A::Ptr{Float32}, lda::Int, B::Ptr{Float32}, ldb::Int,
+    r0::Int, jb::Int, c0::Int, tr::Bool, cj::Bool, unit::Bool, upper::Bool,
+)
+    if !upper
+        i = jb - 1
+        while i >= 0
+            r = r0 + i
+            brow = _padd(B, r * ldb + c0)
+            a0 = _vload(Val(8), _padd(brow, 0))
+            a1 = _vload(Val(8), _padd(brow, 8))
+            a2 = _vload(Val(8), _padd(brow, 16))
+            a3 = _vload(Val(8), _padd(brow, 24))
+            a4 = _vload(Val(8), _padd(brow, 32))
+            a5 = _vload(Val(8), _padd(brow, 40))
+            a6 = _vload(Val(8), _padd(brow, 48))
+            a7 = _vload(Val(8), _padd(brow, 56))
+            if !unit
+                d = _tri_elem_ptr(Float32, A, lda, r, r, tr, cj, false)
+                a0 = _vscale(d, a0)
+                a1 = _vscale(d, a1)
+                a2 = _vscale(d, a2)
+                a3 = _vscale(d, a3)
+                a4 = _vscale(d, a4)
+                a5 = _vscale(d, a5)
+                a6 = _vscale(d, a6)
+                a7 = _vscale(d, a7)
+            end
+            q = 0
+            while q < i
+                coeff = _tri_elem_ptr(Float32, A, lda, r, r0 + q, tr, cj, unit)
+                rowq = _padd(B, (r0 + q) * ldb + c0)
+                a0 = _vmuladd(coeff, _vload(Val(8), _padd(rowq, 0)), a0)
+                a1 = _vmuladd(coeff, _vload(Val(8), _padd(rowq, 8)), a1)
+                a2 = _vmuladd(coeff, _vload(Val(8), _padd(rowq, 16)), a2)
+                a3 = _vmuladd(coeff, _vload(Val(8), _padd(rowq, 24)), a3)
+                a4 = _vmuladd(coeff, _vload(Val(8), _padd(rowq, 32)), a4)
+                a5 = _vmuladd(coeff, _vload(Val(8), _padd(rowq, 40)), a5)
+                a6 = _vmuladd(coeff, _vload(Val(8), _padd(rowq, 48)), a6)
+                a7 = _vmuladd(coeff, _vload(Val(8), _padd(rowq, 56)), a7)
+                q += 1
+            end
+            _vstore!(Val(8), _padd(brow, 0), a0)
+            _vstore!(Val(8), _padd(brow, 8), a1)
+            _vstore!(Val(8), _padd(brow, 16), a2)
+            _vstore!(Val(8), _padd(brow, 24), a3)
+            _vstore!(Val(8), _padd(brow, 32), a4)
+            _vstore!(Val(8), _padd(brow, 40), a5)
+            _vstore!(Val(8), _padd(brow, 48), a6)
+            _vstore!(Val(8), _padd(brow, 56), a7)
+            i -= 1
+        end
+    else
+        i = 0
+        while i < jb
+            r = r0 + i
+            brow = _padd(B, r * ldb + c0)
+            a0 = _vload(Val(8), _padd(brow, 0))
+            a1 = _vload(Val(8), _padd(brow, 8))
+            a2 = _vload(Val(8), _padd(brow, 16))
+            a3 = _vload(Val(8), _padd(brow, 24))
+            a4 = _vload(Val(8), _padd(brow, 32))
+            a5 = _vload(Val(8), _padd(brow, 40))
+            a6 = _vload(Val(8), _padd(brow, 48))
+            a7 = _vload(Val(8), _padd(brow, 56))
+            if !unit
+                d = _tri_elem_ptr(Float32, A, lda, r, r, tr, cj, false)
+                a0 = _vscale(d, a0)
+                a1 = _vscale(d, a1)
+                a2 = _vscale(d, a2)
+                a3 = _vscale(d, a3)
+                a4 = _vscale(d, a4)
+                a5 = _vscale(d, a5)
+                a6 = _vscale(d, a6)
+                a7 = _vscale(d, a7)
+            end
+            q = i + 1
+            while q < jb
+                coeff = _tri_elem_ptr(Float32, A, lda, r, r0 + q, tr, cj, unit)
+                rowq = _padd(B, (r0 + q) * ldb + c0)
+                a0 = _vmuladd(coeff, _vload(Val(8), _padd(rowq, 0)), a0)
+                a1 = _vmuladd(coeff, _vload(Val(8), _padd(rowq, 8)), a1)
+                a2 = _vmuladd(coeff, _vload(Val(8), _padd(rowq, 16)), a2)
+                a3 = _vmuladd(coeff, _vload(Val(8), _padd(rowq, 24)), a3)
+                a4 = _vmuladd(coeff, _vload(Val(8), _padd(rowq, 32)), a4)
+                a5 = _vmuladd(coeff, _vload(Val(8), _padd(rowq, 40)), a5)
+                a6 = _vmuladd(coeff, _vload(Val(8), _padd(rowq, 48)), a6)
+                a7 = _vmuladd(coeff, _vload(Val(8), _padd(rowq, 56)), a7)
+                q += 1
+            end
+            _vstore!(Val(8), _padd(brow, 0), a0)
+            _vstore!(Val(8), _padd(brow, 8), a1)
+            _vstore!(Val(8), _padd(brow, 16), a2)
+            _vstore!(Val(8), _padd(brow, 24), a3)
+            _vstore!(Val(8), _padd(brow, 32), a4)
+            _vstore!(Val(8), _padd(brow, 40), a5)
+            _vstore!(Val(8), _padd(brow, 48), a6)
+            _vstore!(Val(8), _padd(brow, 56), a7)
+            i += 1
+        end
+    end
+    return nothing
+end
+
+@inline function _trmm_left_diag_cplx_f64_chunk!(
+    ::Type{ComplexF64}, A::Ptr{ComplexF64}, lda::Int, B::Ptr{ComplexF64}, ldb::Int,
+    r0::Int, jb::Int, c0::Int, tr::Bool, cj::Bool, unit::Bool, upper::Bool,
+    scratch::Ptr{ComplexF64},
+)
+    R = _real_type(ComplexF64)
+    CB = 16
+    VW = 4
+    srp = _as_realptr(R, scratch)
+    sip = _padd(srp, jb * CB)
+    i = 0
+    while i < jb
+        i2 = i
+                    src = _padd(B, (r0 + i) * ldb + c0)
+            sre = _padd(srp, i * 16)
+            sim = _padd(sip, i * 16)
+            for u in 0:(CB ÷ VW - 1)
+                _split_cplx4!(_padd(sre, u * 4), _padd(sim, u * 4), _padd(src, u * 4))
+            end
+        i += 1
+    end
+    if !upper
+        i = jb - 1
+        while i >= 0
+            r = r0 + i
+                ar0 = _v4load(_padd(srp, i * 16 + 0))
+                ar1 = _v4load(_padd(srp, i * 16 + 4))
+                ar2 = _v4load(_padd(srp, i * 16 + 8))
+                ar3 = _v4load(_padd(srp, i * 16 + 12))
+                ai0 = _v4load(_padd(sip, i * 16 + 0))
+                ai1 = _v4load(_padd(sip, i * 16 + 4))
+                ai2 = _v4load(_padd(sip, i * 16 + 8))
+                ai3 = _v4load(_padd(sip, i * 16 + 12))
+            if !unit
+                d = _tri_elem_ptr(ComplexF64, A, lda, r, r, tr, cj, false)
+                dr = real(d); di = imag(d)
+                drv = _v4splat(dr); div = _v4splat(di)
+                nre0 = _v4sub(_v4mul(drv, ar0), _v4mul(div, ai0))
+                nim0 = _v4add(_v4mul(div, ar0), _v4mul(drv, ai0))
+                nre1 = _v4sub(_v4mul(drv, ar1), _v4mul(div, ai1))
+                nim1 = _v4add(_v4mul(div, ar1), _v4mul(drv, ai1))
+                nre2 = _v4sub(_v4mul(drv, ar2), _v4mul(div, ai2))
+                nim2 = _v4add(_v4mul(div, ar2), _v4mul(drv, ai2))
+                nre3 = _v4sub(_v4mul(drv, ar3), _v4mul(div, ai3))
+                nim3 = _v4add(_v4mul(div, ar3), _v4mul(drv, ai3))
+                ar0 = nre0; ai0 = nim0
+                ar1 = nre1; ai1 = nim1
+                ar2 = nre2; ai2 = nim2
+                ar3 = nre3; ai3 = nim3
+            end
+            q = 0
+            while q < i
+                coeff = _tri_elem_ptr(ComplexF64, A, lda, r, r0 + q, tr, cj, unit)
+                cr = real(coeff); ci = imag(coeff)
+                crv = _v4splat(cr); civ = _v4splat(ci)
+                ncrv = _v4splat(-cr); nciv = _v4splat(-ci)
+                xr0 = _v4load(_padd(srp, q * 16 + 0))
+                xi0 = _v4load(_padd(sip, q * 16 + 0))
+                xr1 = _v4load(_padd(srp, q * 16 + 4))
+                xi1 = _v4load(_padd(sip, q * 16 + 4))
+                xr2 = _v4load(_padd(srp, q * 16 + 8))
+                xi2 = _v4load(_padd(sip, q * 16 + 8))
+                xr3 = _v4load(_padd(srp, q * 16 + 12))
+                xi3 = _v4load(_padd(sip, q * 16 + 12))
+                ar0 = _v4fmadd(crv, xr0, ar0)
+                ar0 = _v4fmadd(nciv, xi0, ar0)
+                ai0 = _v4fmadd(crv, xi0, ai0)
+                ai0 = _v4fmadd(civ, xr0, ai0)
+                ar1 = _v4fmadd(crv, xr1, ar1)
+                ar1 = _v4fmadd(nciv, xi1, ar1)
+                ai1 = _v4fmadd(crv, xi1, ai1)
+                ai1 = _v4fmadd(civ, xr1, ai1)
+                ar2 = _v4fmadd(crv, xr2, ar2)
+                ar2 = _v4fmadd(nciv, xi2, ar2)
+                ai2 = _v4fmadd(crv, xi2, ai2)
+                ai2 = _v4fmadd(civ, xr2, ai2)
+                ar3 = _v4fmadd(crv, xr3, ar3)
+                ar3 = _v4fmadd(nciv, xi3, ar3)
+                ai3 = _v4fmadd(crv, xi3, ai3)
+                ai3 = _v4fmadd(civ, xr3, ai3)
+                q += 1
+            end
+                _v4store!(_padd(srp, i * 16 + 0), ar0)
+                _v4store!(_padd(srp, i * 16 + 4), ar1)
+                _v4store!(_padd(srp, i * 16 + 8), ar2)
+                _v4store!(_padd(srp, i * 16 + 12), ar3)
+                _v4store!(_padd(sip, i * 16 + 0), ai0)
+                _v4store!(_padd(sip, i * 16 + 4), ai1)
+                _v4store!(_padd(sip, i * 16 + 8), ai2)
+                _v4store!(_padd(sip, i * 16 + 12), ai3)
+            i -= 1
+        end
+    else
+        i = 0
+        while i < jb
+            r = r0 + i
+                ar0 = _v4load(_padd(srp, i * 16 + 0))
+                ar1 = _v4load(_padd(srp, i * 16 + 4))
+                ar2 = _v4load(_padd(srp, i * 16 + 8))
+                ar3 = _v4load(_padd(srp, i * 16 + 12))
+                ai0 = _v4load(_padd(sip, i * 16 + 0))
+                ai1 = _v4load(_padd(sip, i * 16 + 4))
+                ai2 = _v4load(_padd(sip, i * 16 + 8))
+                ai3 = _v4load(_padd(sip, i * 16 + 12))
+            if !unit
+                d = _tri_elem_ptr(ComplexF64, A, lda, r, r, tr, cj, false)
+                dr = real(d); di = imag(d)
+                drv = _v4splat(dr); div = _v4splat(di)
+                nre0 = _v4sub(_v4mul(drv, ar0), _v4mul(div, ai0))
+                nim0 = _v4add(_v4mul(div, ar0), _v4mul(drv, ai0))
+                nre1 = _v4sub(_v4mul(drv, ar1), _v4mul(div, ai1))
+                nim1 = _v4add(_v4mul(div, ar1), _v4mul(drv, ai1))
+                nre2 = _v4sub(_v4mul(drv, ar2), _v4mul(div, ai2))
+                nim2 = _v4add(_v4mul(div, ar2), _v4mul(drv, ai2))
+                nre3 = _v4sub(_v4mul(drv, ar3), _v4mul(div, ai3))
+                nim3 = _v4add(_v4mul(div, ar3), _v4mul(drv, ai3))
+                ar0 = nre0; ai0 = nim0
+                ar1 = nre1; ai1 = nim1
+                ar2 = nre2; ai2 = nim2
+                ar3 = nre3; ai3 = nim3
+            end
+            q = i + 1
+            while q < jb
+                coeff = _tri_elem_ptr(ComplexF64, A, lda, r, r0 + q, tr, cj, unit)
+                cr = real(coeff); ci = imag(coeff)
+                crv = _v4splat(cr); civ = _v4splat(ci)
+                ncrv = _v4splat(-cr); nciv = _v4splat(-ci)
+                xr0 = _v4load(_padd(srp, q * 16 + 0))
+                xi0 = _v4load(_padd(sip, q * 16 + 0))
+                xr1 = _v4load(_padd(srp, q * 16 + 4))
+                xi1 = _v4load(_padd(sip, q * 16 + 4))
+                xr2 = _v4load(_padd(srp, q * 16 + 8))
+                xi2 = _v4load(_padd(sip, q * 16 + 8))
+                xr3 = _v4load(_padd(srp, q * 16 + 12))
+                xi3 = _v4load(_padd(sip, q * 16 + 12))
+                ar0 = _v4fmadd(crv, xr0, ar0)
+                ar0 = _v4fmadd(nciv, xi0, ar0)
+                ai0 = _v4fmadd(crv, xi0, ai0)
+                ai0 = _v4fmadd(civ, xr0, ai0)
+                ar1 = _v4fmadd(crv, xr1, ar1)
+                ar1 = _v4fmadd(nciv, xi1, ar1)
+                ai1 = _v4fmadd(crv, xi1, ai1)
+                ai1 = _v4fmadd(civ, xr1, ai1)
+                ar2 = _v4fmadd(crv, xr2, ar2)
+                ar2 = _v4fmadd(nciv, xi2, ar2)
+                ai2 = _v4fmadd(crv, xi2, ai2)
+                ai2 = _v4fmadd(civ, xr2, ai2)
+                ar3 = _v4fmadd(crv, xr3, ar3)
+                ar3 = _v4fmadd(nciv, xi3, ar3)
+                ai3 = _v4fmadd(crv, xi3, ai3)
+                ai3 = _v4fmadd(civ, xr3, ai3)
+                q += 1
+            end
+                _v4store!(_padd(srp, i * 16 + 0), ar0)
+                _v4store!(_padd(srp, i * 16 + 4), ar1)
+                _v4store!(_padd(srp, i * 16 + 8), ar2)
+                _v4store!(_padd(srp, i * 16 + 12), ar3)
+                _v4store!(_padd(sip, i * 16 + 0), ai0)
+                _v4store!(_padd(sip, i * 16 + 4), ai1)
+                _v4store!(_padd(sip, i * 16 + 8), ai2)
+                _v4store!(_padd(sip, i * 16 + 12), ai3)
+            i += 1
+        end
+    end
+    i = 0
+    while i < jb
+        i2 = i
+                    dst = _padd(B, (r0 + i) * ldb + c0)
+            for l in 0:(16 - 1)
+                re = unsafe_load(srp, i * 16 + l + 1)
+                im = unsafe_load(sip, i * 16 + l + 1)
+                unsafe_store!(dst, ComplexF64(re, im), l + 1)
+            end
+        i += 1
+    end
+    return nothing
+end
+
+@inline function _trmm_left_diag_cplx_f32_chunk!(
+    ::Type{ComplexF32}, A::Ptr{ComplexF32}, lda::Int, B::Ptr{ComplexF32}, ldb::Int,
+    r0::Int, jb::Int, c0::Int, tr::Bool, cj::Bool, unit::Bool, upper::Bool,
+    scratch::Ptr{ComplexF32},
+)
+    R = _real_type(ComplexF32)
+    CB = 32
+    VW = 8
+    srp = _as_realptr(R, scratch)
+    sip = _padd(srp, jb * CB)
+    i = 0
+    while i < jb
+        i2 = i
+                    src = _padd(B, (r0 + i) * ldb + c0)
+            sre = _padd(srp, i * 32)
+            sim = _padd(sip, i * 32)
+            for u in 0:(CB ÷ VW - 1)
+                _split_cplx8!(_padd(sre, u * 8), _padd(sim, u * 8), _padd(src, u * 8))
+            end
+        i += 1
+    end
+    if !upper
+        i = jb - 1
+        while i >= 0
+            r = r0 + i
+                ar0 = _v8load(_padd(srp, i * 32 + 0))
+                ar1 = _v8load(_padd(srp, i * 32 + 8))
+                ar2 = _v8load(_padd(srp, i * 32 + 16))
+                ar3 = _v8load(_padd(srp, i * 32 + 24))
+                ai0 = _v8load(_padd(sip, i * 32 + 0))
+                ai1 = _v8load(_padd(sip, i * 32 + 8))
+                ai2 = _v8load(_padd(sip, i * 32 + 16))
+                ai3 = _v8load(_padd(sip, i * 32 + 24))
+            if !unit
+                d = _tri_elem_ptr(ComplexF32, A, lda, r, r, tr, cj, false)
+                dr = real(d); di = imag(d)
+                drv = _v8splat(dr); div = _v8splat(di)
+                nre0 = _v8sub(_v8mul(drv, ar0), _v8mul(div, ai0))
+                nim0 = _v8add(_v8mul(div, ar0), _v8mul(drv, ai0))
+                nre1 = _v8sub(_v8mul(drv, ar1), _v8mul(div, ai1))
+                nim1 = _v8add(_v8mul(div, ar1), _v8mul(drv, ai1))
+                nre2 = _v8sub(_v8mul(drv, ar2), _v8mul(div, ai2))
+                nim2 = _v8add(_v8mul(div, ar2), _v8mul(drv, ai2))
+                nre3 = _v8sub(_v8mul(drv, ar3), _v8mul(div, ai3))
+                nim3 = _v8add(_v8mul(div, ar3), _v8mul(drv, ai3))
+                ar0 = nre0; ai0 = nim0
+                ar1 = nre1; ai1 = nim1
+                ar2 = nre2; ai2 = nim2
+                ar3 = nre3; ai3 = nim3
+            end
+            q = 0
+            while q < i
+                coeff = _tri_elem_ptr(ComplexF32, A, lda, r, r0 + q, tr, cj, unit)
+                cr = real(coeff); ci = imag(coeff)
+                crv = _v8splat(cr); civ = _v8splat(ci)
+                ncrv = _v8splat(-cr); nciv = _v8splat(-ci)
+                xr0 = _v8load(_padd(srp, q * 32 + 0))
+                xi0 = _v8load(_padd(sip, q * 32 + 0))
+                xr1 = _v8load(_padd(srp, q * 32 + 8))
+                xi1 = _v8load(_padd(sip, q * 32 + 8))
+                xr2 = _v8load(_padd(srp, q * 32 + 16))
+                xi2 = _v8load(_padd(sip, q * 32 + 16))
+                xr3 = _v8load(_padd(srp, q * 32 + 24))
+                xi3 = _v8load(_padd(sip, q * 32 + 24))
+                ar0 = _v8fmadd(crv, xr0, ar0)
+                ar0 = _v8fmadd(nciv, xi0, ar0)
+                ai0 = _v8fmadd(crv, xi0, ai0)
+                ai0 = _v8fmadd(civ, xr0, ai0)
+                ar1 = _v8fmadd(crv, xr1, ar1)
+                ar1 = _v8fmadd(nciv, xi1, ar1)
+                ai1 = _v8fmadd(crv, xi1, ai1)
+                ai1 = _v8fmadd(civ, xr1, ai1)
+                ar2 = _v8fmadd(crv, xr2, ar2)
+                ar2 = _v8fmadd(nciv, xi2, ar2)
+                ai2 = _v8fmadd(crv, xi2, ai2)
+                ai2 = _v8fmadd(civ, xr2, ai2)
+                ar3 = _v8fmadd(crv, xr3, ar3)
+                ar3 = _v8fmadd(nciv, xi3, ar3)
+                ai3 = _v8fmadd(crv, xi3, ai3)
+                ai3 = _v8fmadd(civ, xr3, ai3)
+                q += 1
+            end
+                _v8store!(_padd(srp, i * 32 + 0), ar0)
+                _v8store!(_padd(srp, i * 32 + 8), ar1)
+                _v8store!(_padd(srp, i * 32 + 16), ar2)
+                _v8store!(_padd(srp, i * 32 + 24), ar3)
+                _v8store!(_padd(sip, i * 32 + 0), ai0)
+                _v8store!(_padd(sip, i * 32 + 8), ai1)
+                _v8store!(_padd(sip, i * 32 + 16), ai2)
+                _v8store!(_padd(sip, i * 32 + 24), ai3)
+            i -= 1
+        end
+    else
+        i = 0
+        while i < jb
+            r = r0 + i
+                ar0 = _v8load(_padd(srp, i * 32 + 0))
+                ar1 = _v8load(_padd(srp, i * 32 + 8))
+                ar2 = _v8load(_padd(srp, i * 32 + 16))
+                ar3 = _v8load(_padd(srp, i * 32 + 24))
+                ai0 = _v8load(_padd(sip, i * 32 + 0))
+                ai1 = _v8load(_padd(sip, i * 32 + 8))
+                ai2 = _v8load(_padd(sip, i * 32 + 16))
+                ai3 = _v8load(_padd(sip, i * 32 + 24))
+            if !unit
+                d = _tri_elem_ptr(ComplexF32, A, lda, r, r, tr, cj, false)
+                dr = real(d); di = imag(d)
+                drv = _v8splat(dr); div = _v8splat(di)
+                nre0 = _v8sub(_v8mul(drv, ar0), _v8mul(div, ai0))
+                nim0 = _v8add(_v8mul(div, ar0), _v8mul(drv, ai0))
+                nre1 = _v8sub(_v8mul(drv, ar1), _v8mul(div, ai1))
+                nim1 = _v8add(_v8mul(div, ar1), _v8mul(drv, ai1))
+                nre2 = _v8sub(_v8mul(drv, ar2), _v8mul(div, ai2))
+                nim2 = _v8add(_v8mul(div, ar2), _v8mul(drv, ai2))
+                nre3 = _v8sub(_v8mul(drv, ar3), _v8mul(div, ai3))
+                nim3 = _v8add(_v8mul(div, ar3), _v8mul(drv, ai3))
+                ar0 = nre0; ai0 = nim0
+                ar1 = nre1; ai1 = nim1
+                ar2 = nre2; ai2 = nim2
+                ar3 = nre3; ai3 = nim3
+            end
+            q = i + 1
+            while q < jb
+                coeff = _tri_elem_ptr(ComplexF32, A, lda, r, r0 + q, tr, cj, unit)
+                cr = real(coeff); ci = imag(coeff)
+                crv = _v8splat(cr); civ = _v8splat(ci)
+                ncrv = _v8splat(-cr); nciv = _v8splat(-ci)
+                xr0 = _v8load(_padd(srp, q * 32 + 0))
+                xi0 = _v8load(_padd(sip, q * 32 + 0))
+                xr1 = _v8load(_padd(srp, q * 32 + 8))
+                xi1 = _v8load(_padd(sip, q * 32 + 8))
+                xr2 = _v8load(_padd(srp, q * 32 + 16))
+                xi2 = _v8load(_padd(sip, q * 32 + 16))
+                xr3 = _v8load(_padd(srp, q * 32 + 24))
+                xi3 = _v8load(_padd(sip, q * 32 + 24))
+                ar0 = _v8fmadd(crv, xr0, ar0)
+                ar0 = _v8fmadd(nciv, xi0, ar0)
+                ai0 = _v8fmadd(crv, xi0, ai0)
+                ai0 = _v8fmadd(civ, xr0, ai0)
+                ar1 = _v8fmadd(crv, xr1, ar1)
+                ar1 = _v8fmadd(nciv, xi1, ar1)
+                ai1 = _v8fmadd(crv, xi1, ai1)
+                ai1 = _v8fmadd(civ, xr1, ai1)
+                ar2 = _v8fmadd(crv, xr2, ar2)
+                ar2 = _v8fmadd(nciv, xi2, ar2)
+                ai2 = _v8fmadd(crv, xi2, ai2)
+                ai2 = _v8fmadd(civ, xr2, ai2)
+                ar3 = _v8fmadd(crv, xr3, ar3)
+                ar3 = _v8fmadd(nciv, xi3, ar3)
+                ai3 = _v8fmadd(crv, xi3, ai3)
+                ai3 = _v8fmadd(civ, xr3, ai3)
+                q += 1
+            end
+                _v8store!(_padd(srp, i * 32 + 0), ar0)
+                _v8store!(_padd(srp, i * 32 + 8), ar1)
+                _v8store!(_padd(srp, i * 32 + 16), ar2)
+                _v8store!(_padd(srp, i * 32 + 24), ar3)
+                _v8store!(_padd(sip, i * 32 + 0), ai0)
+                _v8store!(_padd(sip, i * 32 + 8), ai1)
+                _v8store!(_padd(sip, i * 32 + 16), ai2)
+                _v8store!(_padd(sip, i * 32 + 24), ai3)
+            i += 1
+        end
+    end
+    i = 0
+    while i < jb
+        i2 = i
+                    dst = _padd(B, (r0 + i) * ldb + c0)
+            for l in 0:(32 - 1)
+                re = unsafe_load(srp, i * 32 + l + 1)
+                im = unsafe_load(sip, i * 32 + l + 1)
+                unsafe_store!(dst, ComplexF32(re, im), l + 1)
+            end
+        i += 1
+    end
+    return nothing
+end
+
+@inline function _trmm_left_diag_f64_small!(
+    A::Ptr{Float64}, lda::Int, B::Ptr{Float64}, ldb::Int,
+    r0::Int, jb::Int, c0::Int, tr::Bool, cj::Bool, unit::Bool, upper::Bool,
+)
+    if !upper
+        i = jb - 1
+        while i >= 0
+            r = r0 + i
+            brow = _padd(B, r * ldb + c0)
+            a0 = _vload(Val(4), _padd(brow, 0))
+            a1 = _vload(Val(4), _padd(brow, 4))
+            if !unit
+                d = _tri_elem_ptr(Float64, A, lda, r, r, tr, cj, false)
+            a0 = _vscale(d, a0)
+            a1 = _vscale(d, a1)
+            end
+            q = 0
+            while q < i
+                coeff = _tri_elem_ptr(Float64, A, lda, r, r0 + q, tr, cj, unit)
+                rowq = _padd(B, (r0 + q) * ldb + c0)
+                a0 = _vmuladd(coeff, _vload(Val(4), _padd(rowq, 0)), a0)
+                a1 = _vmuladd(coeff, _vload(Val(4), _padd(rowq, 4)), a1)
+                q += 1
+            end
+            _vstore!(Val(4), _padd(brow, 0), a0)
+            _vstore!(Val(4), _padd(brow, 4), a1)
+            i -= 1
+        end
+    else
+        i = 0
+        while i < jb
+            r = r0 + i
+            brow = _padd(B, r * ldb + c0)
+            a0 = _vload(Val(4), _padd(brow, 0))
+            a1 = _vload(Val(4), _padd(brow, 4))
+            if !unit
+                d = _tri_elem_ptr(Float64, A, lda, r, r, tr, cj, false)
+            a0 = _vscale(d, a0)
+            a1 = _vscale(d, a1)
+            end
+            q = i + 1
+            while q < jb
+                coeff = _tri_elem_ptr(Float64, A, lda, r, r0 + q, tr, cj, unit)
+                rowq = _padd(B, (r0 + q) * ldb + c0)
+                a0 = _vmuladd(coeff, _vload(Val(4), _padd(rowq, 0)), a0)
+                a1 = _vmuladd(coeff, _vload(Val(4), _padd(rowq, 4)), a1)
+                q += 1
+            end
+            _vstore!(Val(4), _padd(brow, 0), a0)
+            _vstore!(Val(4), _padd(brow, 4), a1)
+            i += 1
+        end
+    end
+    return nothing
+end
+
+@inline function _trmm_left_diag_f32_small!(
+    A::Ptr{Float32}, lda::Int, B::Ptr{Float32}, ldb::Int,
+    r0::Int, jb::Int, c0::Int, tr::Bool, cj::Bool, unit::Bool, upper::Bool,
+)
+    if !upper
+        i = jb - 1
+        while i >= 0
+            r = r0 + i
+            brow = _padd(B, r * ldb + c0)
+            a0 = _vload(Val(8), _padd(brow, 0))
+            if !unit
+                d = _tri_elem_ptr(Float32, A, lda, r, r, tr, cj, false)
+            a0 = _vscale(d, a0)
+            end
+            q = 0
+            while q < i
+                coeff = _tri_elem_ptr(Float32, A, lda, r, r0 + q, tr, cj, unit)
+                rowq = _padd(B, (r0 + q) * ldb + c0)
+                a0 = _vmuladd(coeff, _vload(Val(8), _padd(rowq, 0)), a0)
+                q += 1
+            end
+            _vstore!(Val(8), _padd(brow, 0), a0)
+            i -= 1
+        end
+    else
+        i = 0
+        while i < jb
+            r = r0 + i
+            brow = _padd(B, r * ldb + c0)
+            a0 = _vload(Val(8), _padd(brow, 0))
+            if !unit
+                d = _tri_elem_ptr(Float32, A, lda, r, r, tr, cj, false)
+            a0 = _vscale(d, a0)
+            end
+            q = i + 1
+            while q < jb
+                coeff = _tri_elem_ptr(Float32, A, lda, r, r0 + q, tr, cj, unit)
+                rowq = _padd(B, (r0 + q) * ldb + c0)
+                a0 = _vmuladd(coeff, _vload(Val(8), _padd(rowq, 0)), a0)
+                q += 1
+            end
+            _vstore!(Val(8), _padd(brow, 0), a0)
+            i += 1
+        end
+    end
+    return nothing
+end
+
+@inline function _trmm_left_diag_cplx_f64_small!(
+    ::Type{ComplexF64}, A::Ptr{ComplexF64}, lda::Int, B::Ptr{ComplexF64}, ldb::Int,
+    r0::Int, jb::Int, c0::Int, tr::Bool, cj::Bool, unit::Bool, upper::Bool,
+    scratch::Ptr{ComplexF64},
+)
+    R = _real_type(ComplexF64)
+    CB = 8
+    VW = 4
+    srp = _as_realptr(R, scratch)
+    sip = _padd(srp, jb * CB)
+    i = 0
+    while i < jb
+        i2 = i
+                    src = _padd(B, (r0 + i) * ldb + c0)
+            sre = _padd(srp, i * 8)
+            sim = _padd(sip, i * 8)
+            for u in 0:(2 - 1)
+                _split_cplx4!(_padd(sre, u * 4), _padd(sim, u * 4), _padd(src, u * 4))
+            end
+        i += 1
+    end
+    if !upper
+        i = jb - 1
+        while i >= 0
+            r = r0 + i
+            ar0 = _v4load(_padd(srp, i * 8 + 0))
+            ar1 = _v4load(_padd(srp, i * 8 + 4))
+            ai0 = _v4load(_padd(sip, i * 8 + 0))
+            ai1 = _v4load(_padd(sip, i * 8 + 4))
+            if !unit
+            d = _tri_elem_ptr(ComplexF64, A, lda, r, r, tr, cj, false)
+            dr = real(d); di = imag(d)
+            drv = _v4splat(dr); div = _v4splat(di)
+            nre0 = _v4sub(_v4mul(drv, ar0), _v4mul(div, ai0))
+            nim0 = _v4add(_v4mul(div, ar0), _v4mul(drv, ai0))
+            nre1 = _v4sub(_v4mul(drv, ar1), _v4mul(div, ai1))
+            nim1 = _v4add(_v4mul(div, ar1), _v4mul(drv, ai1))
+            ar0 = nre0; ai0 = nim0
+            ar1 = nre1; ai1 = nim1
+            end
+            q = 0
+            while q < i
+                coeff = _tri_elem_ptr(ComplexF64, A, lda, r, r0 + q, tr, cj, unit)
+                cr = real(coeff); ci = imag(coeff)
+                crv = _v4splat(cr); civ = _v4splat(ci); nciv = _v4splat(-ci)
+                xr0 = _v4load(_padd(srp, q * 8 + 0))
+                xi0 = _v4load(_padd(sip, q * 8 + 0))
+                xr1 = _v4load(_padd(srp, q * 8 + 4))
+                xi1 = _v4load(_padd(sip, q * 8 + 4))
+                ar0 = _v4fmadd(crv, xr0, ar0)
+                ar0 = _v4fmadd(nciv, xi0, ar0)
+                ai0 = _v4fmadd(crv, xi0, ai0)
+                ai0 = _v4fmadd(civ, xr0, ai0)
+                ar1 = _v4fmadd(crv, xr1, ar1)
+                ar1 = _v4fmadd(nciv, xi1, ar1)
+                ai1 = _v4fmadd(crv, xi1, ai1)
+                ai1 = _v4fmadd(civ, xr1, ai1)
+                q += 1
+            end
+            _v4store!(_padd(srp, i * 8 + 0), ar0)
+            _v4store!(_padd(srp, i * 8 + 4), ar1)
+            _v4store!(_padd(sip, i * 8 + 0), ai0)
+            _v4store!(_padd(sip, i * 8 + 4), ai1)
+            i -= 1
+        end
+    else
+        i = 0
+        while i < jb
+            r = r0 + i
+            ar0 = _v4load(_padd(srp, i * 8 + 0))
+            ar1 = _v4load(_padd(srp, i * 8 + 4))
+            ai0 = _v4load(_padd(sip, i * 8 + 0))
+            ai1 = _v4load(_padd(sip, i * 8 + 4))
+            if !unit
+            d = _tri_elem_ptr(ComplexF64, A, lda, r, r, tr, cj, false)
+            dr = real(d); di = imag(d)
+            drv = _v4splat(dr); div = _v4splat(di)
+            nre0 = _v4sub(_v4mul(drv, ar0), _v4mul(div, ai0))
+            nim0 = _v4add(_v4mul(div, ar0), _v4mul(drv, ai0))
+            nre1 = _v4sub(_v4mul(drv, ar1), _v4mul(div, ai1))
+            nim1 = _v4add(_v4mul(div, ar1), _v4mul(drv, ai1))
+            ar0 = nre0; ai0 = nim0
+            ar1 = nre1; ai1 = nim1
+            end
+            q = i + 1
+            while q < jb
+                coeff = _tri_elem_ptr(ComplexF64, A, lda, r, r0 + q, tr, cj, unit)
+                cr = real(coeff); ci = imag(coeff)
+                crv = _v4splat(cr); civ = _v4splat(ci); nciv = _v4splat(-ci)
+                xr0 = _v4load(_padd(srp, q * 8 + 0))
+                xi0 = _v4load(_padd(sip, q * 8 + 0))
+                xr1 = _v4load(_padd(srp, q * 8 + 4))
+                xi1 = _v4load(_padd(sip, q * 8 + 4))
+                ar0 = _v4fmadd(crv, xr0, ar0)
+                ar0 = _v4fmadd(nciv, xi0, ar0)
+                ai0 = _v4fmadd(crv, xi0, ai0)
+                ai0 = _v4fmadd(civ, xr0, ai0)
+                ar1 = _v4fmadd(crv, xr1, ar1)
+                ar1 = _v4fmadd(nciv, xi1, ar1)
+                ai1 = _v4fmadd(crv, xi1, ai1)
+                ai1 = _v4fmadd(civ, xr1, ai1)
+                q += 1
+            end
+            _v4store!(_padd(srp, i * 8 + 0), ar0)
+            _v4store!(_padd(srp, i * 8 + 4), ar1)
+            _v4store!(_padd(sip, i * 8 + 0), ai0)
+            _v4store!(_padd(sip, i * 8 + 4), ai1)
+            i += 1
+        end
+    end
+    i = 0
+    while i < jb
+        i2 = i
+                    dst = _padd(B, (r0 + i) * ldb + c0)
+            for l in 0:(8 - 1)
+                re = unsafe_load(srp, i * 8 + l + 1)
+                im = unsafe_load(sip, i * 8 + l + 1)
+                unsafe_store!(dst, ComplexF64(re, im), l + 1)
+            end
+        i += 1
+    end
+    return nothing
+end
+
+@inline function _trmm_left_diag_cplx_f32_small!(
+    ::Type{ComplexF32}, A::Ptr{ComplexF32}, lda::Int, B::Ptr{ComplexF32}, ldb::Int,
+    r0::Int, jb::Int, c0::Int, tr::Bool, cj::Bool, unit::Bool, upper::Bool,
+    scratch::Ptr{ComplexF32},
+)
+    R = _real_type(ComplexF32)
+    CB = 8
+    VW = 8
+    srp = _as_realptr(R, scratch)
+    sip = _padd(srp, jb * CB)
+    i = 0
+    while i < jb
+        i2 = i
+                    src = _padd(B, (r0 + i) * ldb + c0)
+            sre = _padd(srp, i * 8)
+            sim = _padd(sip, i * 8)
+            for u in 0:(1 - 1)
+                _split_cplx8!(_padd(sre, u * 8), _padd(sim, u * 8), _padd(src, u * 8))
+            end
+        i += 1
+    end
+    if !upper
+        i = jb - 1
+        while i >= 0
+            r = r0 + i
+            ar0 = _v8load(_padd(srp, i * 8 + 0))
+            ai0 = _v8load(_padd(sip, i * 8 + 0))
+            if !unit
+            d = _tri_elem_ptr(ComplexF32, A, lda, r, r, tr, cj, false)
+            dr = real(d); di = imag(d)
+            drv = _v8splat(dr); div = _v8splat(di)
+            nre0 = _v8sub(_v8mul(drv, ar0), _v8mul(div, ai0))
+            nim0 = _v8add(_v8mul(div, ar0), _v8mul(drv, ai0))
+            ar0 = nre0; ai0 = nim0
+            end
+            q = 0
+            while q < i
+                coeff = _tri_elem_ptr(ComplexF32, A, lda, r, r0 + q, tr, cj, unit)
+                cr = real(coeff); ci = imag(coeff)
+                crv = _v8splat(cr); civ = _v8splat(ci); nciv = _v8splat(-ci)
+                xr0 = _v8load(_padd(srp, q * 8 + 0))
+                xi0 = _v8load(_padd(sip, q * 8 + 0))
+                ar0 = _v8fmadd(crv, xr0, ar0)
+                ar0 = _v8fmadd(nciv, xi0, ar0)
+                ai0 = _v8fmadd(crv, xi0, ai0)
+                ai0 = _v8fmadd(civ, xr0, ai0)
+                q += 1
+            end
+            _v8store!(_padd(srp, i * 8 + 0), ar0)
+            _v8store!(_padd(sip, i * 8 + 0), ai0)
+            i -= 1
+        end
+    else
+        i = 0
+        while i < jb
+            r = r0 + i
+            ar0 = _v8load(_padd(srp, i * 8 + 0))
+            ai0 = _v8load(_padd(sip, i * 8 + 0))
+            if !unit
+            d = _tri_elem_ptr(ComplexF32, A, lda, r, r, tr, cj, false)
+            dr = real(d); di = imag(d)
+            drv = _v8splat(dr); div = _v8splat(di)
+            nre0 = _v8sub(_v8mul(drv, ar0), _v8mul(div, ai0))
+            nim0 = _v8add(_v8mul(div, ar0), _v8mul(drv, ai0))
+            ar0 = nre0; ai0 = nim0
+            end
+            q = i + 1
+            while q < jb
+                coeff = _tri_elem_ptr(ComplexF32, A, lda, r, r0 + q, tr, cj, unit)
+                cr = real(coeff); ci = imag(coeff)
+                crv = _v8splat(cr); civ = _v8splat(ci); nciv = _v8splat(-ci)
+                xr0 = _v8load(_padd(srp, q * 8 + 0))
+                xi0 = _v8load(_padd(sip, q * 8 + 0))
+                ar0 = _v8fmadd(crv, xr0, ar0)
+                ar0 = _v8fmadd(nciv, xi0, ar0)
+                ai0 = _v8fmadd(crv, xi0, ai0)
+                ai0 = _v8fmadd(civ, xr0, ai0)
+                q += 1
+            end
+            _v8store!(_padd(srp, i * 8 + 0), ar0)
+            _v8store!(_padd(sip, i * 8 + 0), ai0)
+            i += 1
+        end
+    end
+    i = 0
+    while i < jb
+        i2 = i
+                    dst = _padd(B, (r0 + i) * ldb + c0)
+            for l in 0:(8 - 1)
+                re = unsafe_load(srp, i * 8 + l + 1)
+                im = unsafe_load(sip, i * 8 + l + 1)
+                unsafe_store!(dst, ComplexF32(re, im), l + 1)
+            end
+        i += 1
+    end
+    return nothing
+end
+
+@inline function _trsm_left_diag_f64_small!(
+    A::Ptr{Float64}, lda::Int, B::Ptr{Float64}, ldb::Int,
+    r0::Int, jb::Int, c0::Int, tr::Bool, cj::Bool, unit::Bool, upper::Bool,
+)
+    if !upper
+        i = 0
+        while i < jb
+            r = r0 + i
+            brow = _padd(B, r * ldb + c0)
+            a0 = _vload(Val(4), _padd(brow, 0))
+            a1 = _vload(Val(4), _padd(brow, 4))
+            j = 0
+            while j < i
+                coeff = _tri_elem_ptr(Float64, A, lda, r, r0 + j, tr, cj, unit)
+                rowj = _padd(B, (r0 + j) * ldb + c0)
+                a0 = _vmuladd(-coeff, _vload(Val(4), _padd(rowj, 0)), a0)
+                a1 = _vmuladd(-coeff, _vload(Val(4), _padd(rowj, 4)), a1)
+                j += 1
+            end
+            if !unit
+                d = _tri_elem_ptr(Float64, A, lda, r, r, tr, cj, false)
+            a0 = _v4div(a0, d)
+            a1 = _v4div(a1, d)
+            end
+            _vstore!(Val(4), _padd(brow, 0), a0)
+            _vstore!(Val(4), _padd(brow, 4), a1)
+            i += 1
+        end
+    else
+        i = jb - 1
+        while i >= 0
+            r = r0 + i
+            brow = _padd(B, r * ldb + c0)
+            a0 = _vload(Val(4), _padd(brow, 0))
+            a1 = _vload(Val(4), _padd(brow, 4))
+            j = i + 1
+            while j < jb
+                coeff = _tri_elem_ptr(Float64, A, lda, r, r0 + j, tr, cj, unit)
+                rowj = _padd(B, (r0 + j) * ldb + c0)
+                a0 = _vmuladd(-coeff, _vload(Val(4), _padd(rowj, 0)), a0)
+                a1 = _vmuladd(-coeff, _vload(Val(4), _padd(rowj, 4)), a1)
+                j += 1
+            end
+            if !unit
+                d = _tri_elem_ptr(Float64, A, lda, r, r, tr, cj, false)
+            a0 = _v4div(a0, d)
+            a1 = _v4div(a1, d)
+            end
+            _vstore!(Val(4), _padd(brow, 0), a0)
+            _vstore!(Val(4), _padd(brow, 4), a1)
+            i -= 1
+        end
+    end
+    return nothing
+end
+
+@inline function _trsm_left_diag_f32_small!(
+    A::Ptr{Float32}, lda::Int, B::Ptr{Float32}, ldb::Int,
+    r0::Int, jb::Int, c0::Int, tr::Bool, cj::Bool, unit::Bool, upper::Bool,
+)
+    if !upper
+        i = 0
+        while i < jb
+            r = r0 + i
+            brow = _padd(B, r * ldb + c0)
+            a0 = _vload(Val(8), _padd(brow, 0))
+            j = 0
+            while j < i
+                coeff = _tri_elem_ptr(Float32, A, lda, r, r0 + j, tr, cj, unit)
+                rowj = _padd(B, (r0 + j) * ldb + c0)
+                a0 = _vmuladd(-coeff, _vload(Val(8), _padd(rowj, 0)), a0)
+                j += 1
+            end
+            if !unit
+                d = _tri_elem_ptr(Float32, A, lda, r, r, tr, cj, false)
+            a0 = _v8div(a0, d)
+            end
+            _vstore!(Val(8), _padd(brow, 0), a0)
+            i += 1
+        end
+    else
+        i = jb - 1
+        while i >= 0
+            r = r0 + i
+            brow = _padd(B, r * ldb + c0)
+            a0 = _vload(Val(8), _padd(brow, 0))
+            j = i + 1
+            while j < jb
+                coeff = _tri_elem_ptr(Float32, A, lda, r, r0 + j, tr, cj, unit)
+                rowj = _padd(B, (r0 + j) * ldb + c0)
+                a0 = _vmuladd(-coeff, _vload(Val(8), _padd(rowj, 0)), a0)
+                j += 1
+            end
+            if !unit
+                d = _tri_elem_ptr(Float32, A, lda, r, r, tr, cj, false)
+            a0 = _v8div(a0, d)
+            end
+            _vstore!(Val(8), _padd(brow, 0), a0)
+            i -= 1
+        end
+    end
+    return nothing
+end
+
+@inline function _trsm_left_diag_cplx_f64_small!(
+    ::Type{ComplexF64}, A::Ptr{ComplexF64}, lda::Int, B::Ptr{ComplexF64}, ldb::Int,
+    r0::Int, jb::Int, c0::Int, tr::Bool, cj::Bool, unit::Bool, upper::Bool,
+    scratch::Ptr{ComplexF64},
+)
+    R = _real_type(ComplexF64)
+    CB = 8
+    VW = 4
+    srp = _as_realptr(R, scratch)
+    sip = _padd(srp, jb * CB)
+    i = 0
+    while i < jb
+        i2 = i
+                    src = _padd(B, (r0 + i) * ldb + c0)
+            sre = _padd(srp, i * 8)
+            sim = _padd(sip, i * 8)
+            for u in 0:(2 - 1)
+                _split_cplx4!(_padd(sre, u * 4), _padd(sim, u * 4), _padd(src, u * 4))
+            end
+        i += 1
+    end
+    if !upper
+        i = 0
+        while i < jb
+            r = r0 + i
+            ar0 = _v4load(_padd(srp, i * 8 + 0))
+            ar1 = _v4load(_padd(srp, i * 8 + 4))
+            ai0 = _v4load(_padd(sip, i * 8 + 0))
+            ai1 = _v4load(_padd(sip, i * 8 + 4))
+            j = 0
+            while j < i
+                coeff = _tri_elem_ptr(ComplexF64, A, lda, r, r0 + j, tr, cj, unit)
+                cr = real(coeff); ci = imag(coeff)
+                ncrv = _v4splat(-cr); civ = _v4splat(ci); nciv = _v4splat(-ci)
+                xr0 = _v4load(_padd(srp, j * 8 + 0))
+                xi0 = _v4load(_padd(sip, j * 8 + 0))
+                xr1 = _v4load(_padd(srp, j * 8 + 4))
+                xi1 = _v4load(_padd(sip, j * 8 + 4))
+                ar0 = _v4fmadd(ncrv, xr0, ar0)
+                ar0 = _v4fmadd(civ, xi0, ar0)
+                ai0 = _v4fmadd(ncrv, xi0, ai0)
+                ai0 = _v4fmadd(nciv, xr0, ai0)
+                ar1 = _v4fmadd(ncrv, xr1, ar1)
+                ar1 = _v4fmadd(civ, xi1, ar1)
+                ai1 = _v4fmadd(ncrv, xi1, ai1)
+                ai1 = _v4fmadd(nciv, xr1, ai1)
+                j += 1
+            end
+            if !unit
+            d = _tri_elem_ptr(ComplexF64, A, lda, r, r, tr, cj, false)
+            dr = real(d); di = imag(d)
+            invden = inv(dr * dr + di * di)
+            pr = dr * invden; pi = di * invden
+            prv = _v4splat(pr); piv = _v4splat(pi)
+            nre0 = _v4add(_v4mul(prv, ar0), _v4mul(piv, ai0))
+            nim0 = _v4sub(_v4mul(prv, ai0), _v4mul(piv, ar0))
+            nre1 = _v4add(_v4mul(prv, ar1), _v4mul(piv, ai1))
+            nim1 = _v4sub(_v4mul(prv, ai1), _v4mul(piv, ar1))
+            ar0 = nre0; ai0 = nim0
+            ar1 = nre1; ai1 = nim1
+            end
+            _v4store!(_padd(srp, i * 8 + 0), ar0)
+            _v4store!(_padd(srp, i * 8 + 4), ar1)
+            _v4store!(_padd(sip, i * 8 + 0), ai0)
+            _v4store!(_padd(sip, i * 8 + 4), ai1)
+            i += 1
+        end
+    else
+        i = jb - 1
+        while i >= 0
+            r = r0 + i
+            ar0 = _v4load(_padd(srp, i * 8 + 0))
+            ar1 = _v4load(_padd(srp, i * 8 + 4))
+            ai0 = _v4load(_padd(sip, i * 8 + 0))
+            ai1 = _v4load(_padd(sip, i * 8 + 4))
+            j = i + 1
+            while j < jb
+                coeff = _tri_elem_ptr(ComplexF64, A, lda, r, r0 + j, tr, cj, unit)
+                cr = real(coeff); ci = imag(coeff)
+                ncrv = _v4splat(-cr); civ = _v4splat(ci); nciv = _v4splat(-ci)
+                xr0 = _v4load(_padd(srp, j * 8 + 0))
+                xi0 = _v4load(_padd(sip, j * 8 + 0))
+                xr1 = _v4load(_padd(srp, j * 8 + 4))
+                xi1 = _v4load(_padd(sip, j * 8 + 4))
+                ar0 = _v4fmadd(ncrv, xr0, ar0)
+                ar0 = _v4fmadd(civ, xi0, ar0)
+                ai0 = _v4fmadd(ncrv, xi0, ai0)
+                ai0 = _v4fmadd(nciv, xr0, ai0)
+                ar1 = _v4fmadd(ncrv, xr1, ar1)
+                ar1 = _v4fmadd(civ, xi1, ar1)
+                ai1 = _v4fmadd(ncrv, xi1, ai1)
+                ai1 = _v4fmadd(nciv, xr1, ai1)
+                j += 1
+            end
+            if !unit
+            d = _tri_elem_ptr(ComplexF64, A, lda, r, r, tr, cj, false)
+            dr = real(d); di = imag(d)
+            invden = inv(dr * dr + di * di)
+            pr = dr * invden; pi = di * invden
+            prv = _v4splat(pr); piv = _v4splat(pi)
+            nre0 = _v4add(_v4mul(prv, ar0), _v4mul(piv, ai0))
+            nim0 = _v4sub(_v4mul(prv, ai0), _v4mul(piv, ar0))
+            nre1 = _v4add(_v4mul(prv, ar1), _v4mul(piv, ai1))
+            nim1 = _v4sub(_v4mul(prv, ai1), _v4mul(piv, ar1))
+            ar0 = nre0; ai0 = nim0
+            ar1 = nre1; ai1 = nim1
+            end
+            _v4store!(_padd(srp, i * 8 + 0), ar0)
+            _v4store!(_padd(srp, i * 8 + 4), ar1)
+            _v4store!(_padd(sip, i * 8 + 0), ai0)
+            _v4store!(_padd(sip, i * 8 + 4), ai1)
+            i -= 1
+        end
+    end
+    i = 0
+    while i < jb
+        i2 = i
+                    dst = _padd(B, (r0 + i) * ldb + c0)
+            for l in 0:(8 - 1)
+                re = unsafe_load(srp, i * 8 + l + 1)
+                im = unsafe_load(sip, i * 8 + l + 1)
+                unsafe_store!(dst, ComplexF64(re, im), l + 1)
+            end
+        i += 1
+    end
+    return nothing
+end
+
+@inline function _trsm_left_diag_cplx_f32_small!(
+    ::Type{ComplexF32}, A::Ptr{ComplexF32}, lda::Int, B::Ptr{ComplexF32}, ldb::Int,
+    r0::Int, jb::Int, c0::Int, tr::Bool, cj::Bool, unit::Bool, upper::Bool,
+    scratch::Ptr{ComplexF32},
+)
+    R = _real_type(ComplexF32)
+    CB = 8
+    VW = 8
+    srp = _as_realptr(R, scratch)
+    sip = _padd(srp, jb * CB)
+    i = 0
+    while i < jb
+        i2 = i
+                    src = _padd(B, (r0 + i) * ldb + c0)
+            sre = _padd(srp, i * 8)
+            sim = _padd(sip, i * 8)
+            for u in 0:(1 - 1)
+                _split_cplx8!(_padd(sre, u * 8), _padd(sim, u * 8), _padd(src, u * 8))
+            end
+        i += 1
+    end
+    if !upper
+        i = 0
+        while i < jb
+            r = r0 + i
+            ar0 = _v8load(_padd(srp, i * 8 + 0))
+            ai0 = _v8load(_padd(sip, i * 8 + 0))
+            j = 0
+            while j < i
+                coeff = _tri_elem_ptr(ComplexF32, A, lda, r, r0 + j, tr, cj, unit)
+                cr = real(coeff); ci = imag(coeff)
+                ncrv = _v8splat(-cr); civ = _v8splat(ci); nciv = _v8splat(-ci)
+                xr0 = _v8load(_padd(srp, j * 8 + 0))
+                xi0 = _v8load(_padd(sip, j * 8 + 0))
+                ar0 = _v8fmadd(ncrv, xr0, ar0)
+                ar0 = _v8fmadd(civ, xi0, ar0)
+                ai0 = _v8fmadd(ncrv, xi0, ai0)
+                ai0 = _v8fmadd(nciv, xr0, ai0)
+                j += 1
+            end
+            if !unit
+            d = _tri_elem_ptr(ComplexF32, A, lda, r, r, tr, cj, false)
+            dr = real(d); di = imag(d)
+            invden = inv(dr * dr + di * di)
+            pr = dr * invden; pi = di * invden
+            prv = _v8splat(pr); piv = _v8splat(pi)
+            nre0 = _v8add(_v8mul(prv, ar0), _v8mul(piv, ai0))
+            nim0 = _v8sub(_v8mul(prv, ai0), _v8mul(piv, ar0))
+            ar0 = nre0; ai0 = nim0
+            end
+            _v8store!(_padd(srp, i * 8 + 0), ar0)
+            _v8store!(_padd(sip, i * 8 + 0), ai0)
+            i += 1
+        end
+    else
+        i = jb - 1
+        while i >= 0
+            r = r0 + i
+            ar0 = _v8load(_padd(srp, i * 8 + 0))
+            ai0 = _v8load(_padd(sip, i * 8 + 0))
+            j = i + 1
+            while j < jb
+                coeff = _tri_elem_ptr(ComplexF32, A, lda, r, r0 + j, tr, cj, unit)
+                cr = real(coeff); ci = imag(coeff)
+                ncrv = _v8splat(-cr); civ = _v8splat(ci); nciv = _v8splat(-ci)
+                xr0 = _v8load(_padd(srp, j * 8 + 0))
+                xi0 = _v8load(_padd(sip, j * 8 + 0))
+                ar0 = _v8fmadd(ncrv, xr0, ar0)
+                ar0 = _v8fmadd(civ, xi0, ar0)
+                ai0 = _v8fmadd(ncrv, xi0, ai0)
+                ai0 = _v8fmadd(nciv, xr0, ai0)
+                j += 1
+            end
+            if !unit
+            d = _tri_elem_ptr(ComplexF32, A, lda, r, r, tr, cj, false)
+            dr = real(d); di = imag(d)
+            invden = inv(dr * dr + di * di)
+            pr = dr * invden; pi = di * invden
+            prv = _v8splat(pr); piv = _v8splat(pi)
+            nre0 = _v8add(_v8mul(prv, ar0), _v8mul(piv, ai0))
+            nim0 = _v8sub(_v8mul(prv, ai0), _v8mul(piv, ar0))
+            ar0 = nre0; ai0 = nim0
+            end
+            _v8store!(_padd(srp, i * 8 + 0), ar0)
+            _v8store!(_padd(sip, i * 8 + 0), ai0)
+            i -= 1
+        end
+    end
+    i = 0
+    while i < jb
+        i2 = i
+                    dst = _padd(B, (r0 + i) * ldb + c0)
+            for l in 0:(8 - 1)
+                re = unsafe_load(srp, i * 8 + l + 1)
+                im = unsafe_load(sip, i * 8 + l + 1)
+                unsafe_store!(dst, ComplexF32(re, im), l + 1)
+            end
+        i += 1
+    end
+    return nothing
+end
+
+@inline function _trmm_left_diag_f64_mid!(
+    A::Ptr{Float64}, lda::Int, B::Ptr{Float64}, ldb::Int,
+    r0::Int, jb::Int, c0::Int, tr::Bool, cj::Bool, unit::Bool, upper::Bool,
+)
+    if !upper
+        i = jb - 1
+        while i >= 0
+            r = r0 + i
+            brow = _padd(B, r * ldb + c0)
+            a0 = _vload(Val(4), _padd(brow, 0))
+            a1 = _vload(Val(4), _padd(brow, 4))
+            a2 = _vload(Val(4), _padd(brow, 8))
+            a3 = _vload(Val(4), _padd(brow, 12))
+            if !unit
+                d = _tri_elem_ptr(Float64, A, lda, r, r, tr, cj, false)
+            a0 = _vscale(d, a0)
+            a1 = _vscale(d, a1)
+            a2 = _vscale(d, a2)
+            a3 = _vscale(d, a3)
+            end
+            q = 0
+            while q < i
+                coeff = _tri_elem_ptr(Float64, A, lda, r, r0 + q, tr, cj, unit)
+                rowq = _padd(B, (r0 + q) * ldb + c0)
+                a0 = _vmuladd(coeff, _vload(Val(4), _padd(rowq, 0)), a0)
+                a1 = _vmuladd(coeff, _vload(Val(4), _padd(rowq, 4)), a1)
+                a2 = _vmuladd(coeff, _vload(Val(4), _padd(rowq, 8)), a2)
+                a3 = _vmuladd(coeff, _vload(Val(4), _padd(rowq, 12)), a3)
+                q += 1
+            end
+            _vstore!(Val(4), _padd(brow, 0), a0)
+            _vstore!(Val(4), _padd(brow, 4), a1)
+            _vstore!(Val(4), _padd(brow, 8), a2)
+            _vstore!(Val(4), _padd(brow, 12), a3)
+            i -= 1
+        end
+    else
+        i = 0
+        while i < jb
+            r = r0 + i
+            brow = _padd(B, r * ldb + c0)
+            a0 = _vload(Val(4), _padd(brow, 0))
+            a1 = _vload(Val(4), _padd(brow, 4))
+            a2 = _vload(Val(4), _padd(brow, 8))
+            a3 = _vload(Val(4), _padd(brow, 12))
+            if !unit
+                d = _tri_elem_ptr(Float64, A, lda, r, r, tr, cj, false)
+            a0 = _vscale(d, a0)
+            a1 = _vscale(d, a1)
+            a2 = _vscale(d, a2)
+            a3 = _vscale(d, a3)
+            end
+            q = i + 1
+            while q < jb
+                coeff = _tri_elem_ptr(Float64, A, lda, r, r0 + q, tr, cj, unit)
+                rowq = _padd(B, (r0 + q) * ldb + c0)
+                a0 = _vmuladd(coeff, _vload(Val(4), _padd(rowq, 0)), a0)
+                a1 = _vmuladd(coeff, _vload(Val(4), _padd(rowq, 4)), a1)
+                a2 = _vmuladd(coeff, _vload(Val(4), _padd(rowq, 8)), a2)
+                a3 = _vmuladd(coeff, _vload(Val(4), _padd(rowq, 12)), a3)
+                q += 1
+            end
+            _vstore!(Val(4), _padd(brow, 0), a0)
+            _vstore!(Val(4), _padd(brow, 4), a1)
+            _vstore!(Val(4), _padd(brow, 8), a2)
+            _vstore!(Val(4), _padd(brow, 12), a3)
+            i += 1
+        end
+    end
+    return nothing
+end
+
+@inline function _trmm_left_diag_f32_mid!(
+    A::Ptr{Float32}, lda::Int, B::Ptr{Float32}, ldb::Int,
+    r0::Int, jb::Int, c0::Int, tr::Bool, cj::Bool, unit::Bool, upper::Bool,
+)
+    if !upper
+        i = jb - 1
+        while i >= 0
+            r = r0 + i
+            brow = _padd(B, r * ldb + c0)
+            a0 = _vload(Val(8), _padd(brow, 0))
+            a1 = _vload(Val(8), _padd(brow, 8))
+            if !unit
+                d = _tri_elem_ptr(Float32, A, lda, r, r, tr, cj, false)
+            a0 = _vscale(d, a0)
+            a1 = _vscale(d, a1)
+            end
+            q = 0
+            while q < i
+                coeff = _tri_elem_ptr(Float32, A, lda, r, r0 + q, tr, cj, unit)
+                rowq = _padd(B, (r0 + q) * ldb + c0)
+                a0 = _vmuladd(coeff, _vload(Val(8), _padd(rowq, 0)), a0)
+                a1 = _vmuladd(coeff, _vload(Val(8), _padd(rowq, 8)), a1)
+                q += 1
+            end
+            _vstore!(Val(8), _padd(brow, 0), a0)
+            _vstore!(Val(8), _padd(brow, 8), a1)
+            i -= 1
+        end
+    else
+        i = 0
+        while i < jb
+            r = r0 + i
+            brow = _padd(B, r * ldb + c0)
+            a0 = _vload(Val(8), _padd(brow, 0))
+            a1 = _vload(Val(8), _padd(brow, 8))
+            if !unit
+                d = _tri_elem_ptr(Float32, A, lda, r, r, tr, cj, false)
+            a0 = _vscale(d, a0)
+            a1 = _vscale(d, a1)
+            end
+            q = i + 1
+            while q < jb
+                coeff = _tri_elem_ptr(Float32, A, lda, r, r0 + q, tr, cj, unit)
+                rowq = _padd(B, (r0 + q) * ldb + c0)
+                a0 = _vmuladd(coeff, _vload(Val(8), _padd(rowq, 0)), a0)
+                a1 = _vmuladd(coeff, _vload(Val(8), _padd(rowq, 8)), a1)
+                q += 1
+            end
+            _vstore!(Val(8), _padd(brow, 0), a0)
+            _vstore!(Val(8), _padd(brow, 8), a1)
+            i += 1
+        end
+    end
+    return nothing
+end
+
+@inline function _trmm_left_diag_cplx_f32_mid!(
+    ::Type{ComplexF32}, A::Ptr{ComplexF32}, lda::Int, B::Ptr{ComplexF32}, ldb::Int,
+    r0::Int, jb::Int, c0::Int, tr::Bool, cj::Bool, unit::Bool, upper::Bool,
+    scratch::Ptr{ComplexF32},
+)
+    R = _real_type(ComplexF32)
+    CB = 16
+    VW = 8
+    srp = _as_realptr(R, scratch)
+    sip = _padd(srp, jb * CB)
+    i = 0
+    while i < jb
+        i2 = i
+                    src = _padd(B, (r0 + i) * ldb + c0)
+            sre = _padd(srp, i * 16)
+            sim = _padd(sip, i * 16)
+            for u in 0:(2 - 1)
+                _split_cplx8!(_padd(sre, u * 8), _padd(sim, u * 8), _padd(src, u * 8))
+            end
+        i += 1
+    end
+    if !upper
+        i = jb - 1
+        while i >= 0
+            r = r0 + i
+            ar0 = _v8load(_padd(srp, i * 16 + 0))
+            ar1 = _v8load(_padd(srp, i * 16 + 8))
+            ai0 = _v8load(_padd(sip, i * 16 + 0))
+            ai1 = _v8load(_padd(sip, i * 16 + 8))
+            if !unit
+            d = _tri_elem_ptr(ComplexF32, A, lda, r, r, tr, cj, false)
+            dr = real(d); di = imag(d)
+            drv = _v8splat(dr); div = _v8splat(di)
+            nre0 = _v8sub(_v8mul(drv, ar0), _v8mul(div, ai0))
+            nim0 = _v8add(_v8mul(div, ar0), _v8mul(drv, ai0))
+            nre1 = _v8sub(_v8mul(drv, ar1), _v8mul(div, ai1))
+            nim1 = _v8add(_v8mul(div, ar1), _v8mul(drv, ai1))
+            ar0 = nre0; ai0 = nim0
+            ar1 = nre1; ai1 = nim1
+            end
+            q = 0
+            while q < i
+                coeff = _tri_elem_ptr(ComplexF32, A, lda, r, r0 + q, tr, cj, unit)
+                cr = real(coeff); ci = imag(coeff)
+                crv = _v8splat(cr); civ = _v8splat(ci); nciv = _v8splat(-ci)
+                xr0 = _v8load(_padd(srp, q * 16 + 0))
+                xi0 = _v8load(_padd(sip, q * 16 + 0))
+                xr1 = _v8load(_padd(srp, q * 16 + 8))
+                xi1 = _v8load(_padd(sip, q * 16 + 8))
+                ar0 = _v8fmadd(crv, xr0, ar0)
+                ar0 = _v8fmadd(nciv, xi0, ar0)
+                ai0 = _v8fmadd(crv, xi0, ai0)
+                ai0 = _v8fmadd(civ, xr0, ai0)
+                ar1 = _v8fmadd(crv, xr1, ar1)
+                ar1 = _v8fmadd(nciv, xi1, ar1)
+                ai1 = _v8fmadd(crv, xi1, ai1)
+                ai1 = _v8fmadd(civ, xr1, ai1)
+                q += 1
+            end
+            _v8store!(_padd(srp, i * 16 + 0), ar0)
+            _v8store!(_padd(srp, i * 16 + 8), ar1)
+            _v8store!(_padd(sip, i * 16 + 0), ai0)
+            _v8store!(_padd(sip, i * 16 + 8), ai1)
+            i -= 1
+        end
+    else
+        i = 0
+        while i < jb
+            r = r0 + i
+            ar0 = _v8load(_padd(srp, i * 16 + 0))
+            ar1 = _v8load(_padd(srp, i * 16 + 8))
+            ai0 = _v8load(_padd(sip, i * 16 + 0))
+            ai1 = _v8load(_padd(sip, i * 16 + 8))
+            if !unit
+            d = _tri_elem_ptr(ComplexF32, A, lda, r, r, tr, cj, false)
+            dr = real(d); di = imag(d)
+            drv = _v8splat(dr); div = _v8splat(di)
+            nre0 = _v8sub(_v8mul(drv, ar0), _v8mul(div, ai0))
+            nim0 = _v8add(_v8mul(div, ar0), _v8mul(drv, ai0))
+            nre1 = _v8sub(_v8mul(drv, ar1), _v8mul(div, ai1))
+            nim1 = _v8add(_v8mul(div, ar1), _v8mul(drv, ai1))
+            ar0 = nre0; ai0 = nim0
+            ar1 = nre1; ai1 = nim1
+            end
+            q = i + 1
+            while q < jb
+                coeff = _tri_elem_ptr(ComplexF32, A, lda, r, r0 + q, tr, cj, unit)
+                cr = real(coeff); ci = imag(coeff)
+                crv = _v8splat(cr); civ = _v8splat(ci); nciv = _v8splat(-ci)
+                xr0 = _v8load(_padd(srp, q * 16 + 0))
+                xi0 = _v8load(_padd(sip, q * 16 + 0))
+                xr1 = _v8load(_padd(srp, q * 16 + 8))
+                xi1 = _v8load(_padd(sip, q * 16 + 8))
+                ar0 = _v8fmadd(crv, xr0, ar0)
+                ar0 = _v8fmadd(nciv, xi0, ar0)
+                ai0 = _v8fmadd(crv, xi0, ai0)
+                ai0 = _v8fmadd(civ, xr0, ai0)
+                ar1 = _v8fmadd(crv, xr1, ar1)
+                ar1 = _v8fmadd(nciv, xi1, ar1)
+                ai1 = _v8fmadd(crv, xi1, ai1)
+                ai1 = _v8fmadd(civ, xr1, ai1)
+                q += 1
+            end
+            _v8store!(_padd(srp, i * 16 + 0), ar0)
+            _v8store!(_padd(srp, i * 16 + 8), ar1)
+            _v8store!(_padd(sip, i * 16 + 0), ai0)
+            _v8store!(_padd(sip, i * 16 + 8), ai1)
+            i += 1
+        end
+    end
+    i = 0
+    while i < jb
+        i2 = i
+                    dst = _padd(B, (r0 + i) * ldb + c0)
+            for l in 0:(16 - 1)
+                re = unsafe_load(srp, i * 16 + l + 1)
+                im = unsafe_load(sip, i * 16 + l + 1)
+                unsafe_store!(dst, ComplexF32(re, im), l + 1)
+            end
+        i += 1
+    end
+    return nothing
+end
+
+@inline function _trsm_left_diag_f64_mid!(
+    A::Ptr{Float64}, lda::Int, B::Ptr{Float64}, ldb::Int,
+    r0::Int, jb::Int, c0::Int, tr::Bool, cj::Bool, unit::Bool, upper::Bool,
+)
+    if !upper
+        i = 0
+        while i < jb
+            r = r0 + i
+            brow = _padd(B, r * ldb + c0)
+            a0 = _vload(Val(4), _padd(brow, 0))
+            a1 = _vload(Val(4), _padd(brow, 4))
+            a2 = _vload(Val(4), _padd(brow, 8))
+            a3 = _vload(Val(4), _padd(brow, 12))
+            j = 0
+            while j < i
+                coeff = _tri_elem_ptr(Float64, A, lda, r, r0 + j, tr, cj, unit)
+                rowj = _padd(B, (r0 + j) * ldb + c0)
+                a0 = _vmuladd(-coeff, _vload(Val(4), _padd(rowj, 0)), a0)
+                a1 = _vmuladd(-coeff, _vload(Val(4), _padd(rowj, 4)), a1)
+                a2 = _vmuladd(-coeff, _vload(Val(4), _padd(rowj, 8)), a2)
+                a3 = _vmuladd(-coeff, _vload(Val(4), _padd(rowj, 12)), a3)
+                j += 1
+            end
+            if !unit
+                d = _tri_elem_ptr(Float64, A, lda, r, r, tr, cj, false)
+            a0 = _v4div(a0, d)
+            a1 = _v4div(a1, d)
+            a2 = _v4div(a2, d)
+            a3 = _v4div(a3, d)
+            end
+            _vstore!(Val(4), _padd(brow, 0), a0)
+            _vstore!(Val(4), _padd(brow, 4), a1)
+            _vstore!(Val(4), _padd(brow, 8), a2)
+            _vstore!(Val(4), _padd(brow, 12), a3)
+            i += 1
+        end
+    else
+        i = jb - 1
+        while i >= 0
+            r = r0 + i
+            brow = _padd(B, r * ldb + c0)
+            a0 = _vload(Val(4), _padd(brow, 0))
+            a1 = _vload(Val(4), _padd(brow, 4))
+            a2 = _vload(Val(4), _padd(brow, 8))
+            a3 = _vload(Val(4), _padd(brow, 12))
+            j = i + 1
+            while j < jb
+                coeff = _tri_elem_ptr(Float64, A, lda, r, r0 + j, tr, cj, unit)
+                rowj = _padd(B, (r0 + j) * ldb + c0)
+                a0 = _vmuladd(-coeff, _vload(Val(4), _padd(rowj, 0)), a0)
+                a1 = _vmuladd(-coeff, _vload(Val(4), _padd(rowj, 4)), a1)
+                a2 = _vmuladd(-coeff, _vload(Val(4), _padd(rowj, 8)), a2)
+                a3 = _vmuladd(-coeff, _vload(Val(4), _padd(rowj, 12)), a3)
+                j += 1
+            end
+            if !unit
+                d = _tri_elem_ptr(Float64, A, lda, r, r, tr, cj, false)
+            a0 = _v4div(a0, d)
+            a1 = _v4div(a1, d)
+            a2 = _v4div(a2, d)
+            a3 = _v4div(a3, d)
+            end
+            _vstore!(Val(4), _padd(brow, 0), a0)
+            _vstore!(Val(4), _padd(brow, 4), a1)
+            _vstore!(Val(4), _padd(brow, 8), a2)
+            _vstore!(Val(4), _padd(brow, 12), a3)
+            i -= 1
+        end
+    end
+    return nothing
+end
+
+@inline function _trsm_left_diag_f32_mid!(
+    A::Ptr{Float32}, lda::Int, B::Ptr{Float32}, ldb::Int,
+    r0::Int, jb::Int, c0::Int, tr::Bool, cj::Bool, unit::Bool, upper::Bool,
+)
+    if !upper
+        i = 0
+        while i < jb
+            r = r0 + i
+            brow = _padd(B, r * ldb + c0)
+            a0 = _vload(Val(8), _padd(brow, 0))
+            a1 = _vload(Val(8), _padd(brow, 8))
+            j = 0
+            while j < i
+                coeff = _tri_elem_ptr(Float32, A, lda, r, r0 + j, tr, cj, unit)
+                rowj = _padd(B, (r0 + j) * ldb + c0)
+                a0 = _vmuladd(-coeff, _vload(Val(8), _padd(rowj, 0)), a0)
+                a1 = _vmuladd(-coeff, _vload(Val(8), _padd(rowj, 8)), a1)
+                j += 1
+            end
+            if !unit
+                d = _tri_elem_ptr(Float32, A, lda, r, r, tr, cj, false)
+            a0 = _v8div(a0, d)
+            a1 = _v8div(a1, d)
+            end
+            _vstore!(Val(8), _padd(brow, 0), a0)
+            _vstore!(Val(8), _padd(brow, 8), a1)
+            i += 1
+        end
+    else
+        i = jb - 1
+        while i >= 0
+            r = r0 + i
+            brow = _padd(B, r * ldb + c0)
+            a0 = _vload(Val(8), _padd(brow, 0))
+            a1 = _vload(Val(8), _padd(brow, 8))
+            j = i + 1
+            while j < jb
+                coeff = _tri_elem_ptr(Float32, A, lda, r, r0 + j, tr, cj, unit)
+                rowj = _padd(B, (r0 + j) * ldb + c0)
+                a0 = _vmuladd(-coeff, _vload(Val(8), _padd(rowj, 0)), a0)
+                a1 = _vmuladd(-coeff, _vload(Val(8), _padd(rowj, 8)), a1)
+                j += 1
+            end
+            if !unit
+                d = _tri_elem_ptr(Float32, A, lda, r, r, tr, cj, false)
+            a0 = _v8div(a0, d)
+            a1 = _v8div(a1, d)
+            end
+            _vstore!(Val(8), _padd(brow, 0), a0)
+            _vstore!(Val(8), _padd(brow, 8), a1)
+            i -= 1
+        end
+    end
+    return nothing
+end
+
+@inline function _trsm_left_diag_cplx_f32_mid!(
+    ::Type{ComplexF32}, A::Ptr{ComplexF32}, lda::Int, B::Ptr{ComplexF32}, ldb::Int,
+    r0::Int, jb::Int, c0::Int, tr::Bool, cj::Bool, unit::Bool, upper::Bool,
+    scratch::Ptr{ComplexF32},
+)
+    R = _real_type(ComplexF32)
+    CB = 16
+    VW = 8
+    srp = _as_realptr(R, scratch)
+    sip = _padd(srp, jb * CB)
+    i = 0
+    while i < jb
+        i2 = i
+                    src = _padd(B, (r0 + i) * ldb + c0)
+            sre = _padd(srp, i * 16)
+            sim = _padd(sip, i * 16)
+            for u in 0:(2 - 1)
+                _split_cplx8!(_padd(sre, u * 8), _padd(sim, u * 8), _padd(src, u * 8))
+            end
+        i += 1
+    end
+    if !upper
+        i = 0
+        while i < jb
+            r = r0 + i
+            ar0 = _v8load(_padd(srp, i * 16 + 0))
+            ar1 = _v8load(_padd(srp, i * 16 + 8))
+            ai0 = _v8load(_padd(sip, i * 16 + 0))
+            ai1 = _v8load(_padd(sip, i * 16 + 8))
+            j = 0
+            while j < i
+                coeff = _tri_elem_ptr(ComplexF32, A, lda, r, r0 + j, tr, cj, unit)
+                cr = real(coeff); ci = imag(coeff)
+                ncrv = _v8splat(-cr); civ = _v8splat(ci); nciv = _v8splat(-ci)
+                xr0 = _v8load(_padd(srp, j * 16 + 0))
+                xi0 = _v8load(_padd(sip, j * 16 + 0))
+                xr1 = _v8load(_padd(srp, j * 16 + 8))
+                xi1 = _v8load(_padd(sip, j * 16 + 8))
+                ar0 = _v8fmadd(ncrv, xr0, ar0)
+                ar0 = _v8fmadd(civ, xi0, ar0)
+                ai0 = _v8fmadd(ncrv, xi0, ai0)
+                ai0 = _v8fmadd(nciv, xr0, ai0)
+                ar1 = _v8fmadd(ncrv, xr1, ar1)
+                ar1 = _v8fmadd(civ, xi1, ar1)
+                ai1 = _v8fmadd(ncrv, xi1, ai1)
+                ai1 = _v8fmadd(nciv, xr1, ai1)
+                j += 1
+            end
+            if !unit
+            d = _tri_elem_ptr(ComplexF32, A, lda, r, r, tr, cj, false)
+            dr = real(d); di = imag(d)
+            invden = inv(dr * dr + di * di)
+            pr = dr * invden; pi = di * invden
+            prv = _v8splat(pr); piv = _v8splat(pi)
+            nre0 = _v8add(_v8mul(prv, ar0), _v8mul(piv, ai0))
+            nim0 = _v8sub(_v8mul(prv, ai0), _v8mul(piv, ar0))
+            nre1 = _v8add(_v8mul(prv, ar1), _v8mul(piv, ai1))
+            nim1 = _v8sub(_v8mul(prv, ai1), _v8mul(piv, ar1))
+            ar0 = nre0; ai0 = nim0
+            ar1 = nre1; ai1 = nim1
+            end
+            _v8store!(_padd(srp, i * 16 + 0), ar0)
+            _v8store!(_padd(srp, i * 16 + 8), ar1)
+            _v8store!(_padd(sip, i * 16 + 0), ai0)
+            _v8store!(_padd(sip, i * 16 + 8), ai1)
+            i += 1
+        end
+    else
+        i = jb - 1
+        while i >= 0
+            r = r0 + i
+            ar0 = _v8load(_padd(srp, i * 16 + 0))
+            ar1 = _v8load(_padd(srp, i * 16 + 8))
+            ai0 = _v8load(_padd(sip, i * 16 + 0))
+            ai1 = _v8load(_padd(sip, i * 16 + 8))
+            j = i + 1
+            while j < jb
+                coeff = _tri_elem_ptr(ComplexF32, A, lda, r, r0 + j, tr, cj, unit)
+                cr = real(coeff); ci = imag(coeff)
+                ncrv = _v8splat(-cr); civ = _v8splat(ci); nciv = _v8splat(-ci)
+                xr0 = _v8load(_padd(srp, j * 16 + 0))
+                xi0 = _v8load(_padd(sip, j * 16 + 0))
+                xr1 = _v8load(_padd(srp, j * 16 + 8))
+                xi1 = _v8load(_padd(sip, j * 16 + 8))
+                ar0 = _v8fmadd(ncrv, xr0, ar0)
+                ar0 = _v8fmadd(civ, xi0, ar0)
+                ai0 = _v8fmadd(ncrv, xi0, ai0)
+                ai0 = _v8fmadd(nciv, xr0, ai0)
+                ar1 = _v8fmadd(ncrv, xr1, ar1)
+                ar1 = _v8fmadd(civ, xi1, ar1)
+                ai1 = _v8fmadd(ncrv, xi1, ai1)
+                ai1 = _v8fmadd(nciv, xr1, ai1)
+                j += 1
+            end
+            if !unit
+            d = _tri_elem_ptr(ComplexF32, A, lda, r, r, tr, cj, false)
+            dr = real(d); di = imag(d)
+            invden = inv(dr * dr + di * di)
+            pr = dr * invden; pi = di * invden
+            prv = _v8splat(pr); piv = _v8splat(pi)
+            nre0 = _v8add(_v8mul(prv, ar0), _v8mul(piv, ai0))
+            nim0 = _v8sub(_v8mul(prv, ai0), _v8mul(piv, ar0))
+            nre1 = _v8add(_v8mul(prv, ar1), _v8mul(piv, ai1))
+            nim1 = _v8sub(_v8mul(prv, ai1), _v8mul(piv, ar1))
+            ar0 = nre0; ai0 = nim0
+            ar1 = nre1; ai1 = nim1
+            end
+            _v8store!(_padd(srp, i * 16 + 0), ar0)
+            _v8store!(_padd(srp, i * 16 + 8), ar1)
+            _v8store!(_padd(sip, i * 16 + 0), ai0)
+            _v8store!(_padd(sip, i * 16 + 8), ai1)
+            i -= 1
+        end
+    end
+    i = 0
+    while i < jb
+        i2 = i
+                    dst = _padd(B, (r0 + i) * ldb + c0)
+            for l in 0:(16 - 1)
+                re = unsafe_load(srp, i * 16 + l + 1)
+                im = unsafe_load(sip, i * 16 + l + 1)
+                unsafe_store!(dst, ComplexF32(re, im), l + 1)
+            end
+        i += 1
+    end
+    return nothing
+end
+
 function _trmm_left_diag_block!(
+    ::Type{T}, A::Ptr{T}, lda::Int, B::Ptr{T}, ldb::Int,
+    r0::Int, jb::Int, n::Int, tr::Bool, cj::Bool, unit::Bool, upper::Bool,
+    scratch::Ptr{T},
+) where {T}
+    if T === Float64
+        c0 = 0
+        while c0 + 32 <= n
+            _trmm_left_diag_f64_chunk!(A, lda, B, ldb, r0, jb, c0, tr, cj, unit, upper)
+            c0 += 32
+        end
+        while c0 + 16 <= n
+            _trmm_left_diag_f64_mid!(A, lda, B, ldb, r0, jb, c0, tr, cj, unit, upper)
+            c0 += 16
+        end
+        while c0 + 8 <= n
+            _trmm_left_diag_f64_small!(A, lda, B, ldb, r0, jb, c0, tr, cj, unit, upper)
+            c0 += 8
+        end
+        if c0 < n
+            _trmm_left_diag_scalar!(T, A, lda, _padd(B, c0), ldb, r0, jb, n - c0,
+                                    tr, cj, unit, upper)
+        end
+    elseif T === Float32
+        c0 = 0
+        while c0 + 64 <= n
+            _trmm_left_diag_f32_chunk!(A, lda, B, ldb, r0, jb, c0, tr, cj, unit, upper)
+            c0 += 64
+        end
+        while c0 + 16 <= n
+            _trmm_left_diag_f32_mid!(A, lda, B, ldb, r0, jb, c0, tr, cj, unit, upper)
+            c0 += 16
+        end
+        while c0 + 8 <= n
+            _trmm_left_diag_f32_small!(A, lda, B, ldb, r0, jb, c0, tr, cj, unit, upper)
+            c0 += 8
+        end
+        if c0 < n
+            _trmm_left_diag_scalar!(T, A, lda, _padd(B, c0), ldb, r0, jb, n - c0,
+                                    tr, cj, unit, upper)
+        end
+    elseif T === ComplexF64
+        c0 = 0
+        while c0 + 16 <= n
+            _trmm_left_diag_cplx_f64_chunk!(T, A, lda, B, ldb, r0, jb, c0,
+                                            tr, cj, unit, upper, scratch)
+            c0 += 16
+        end
+        while c0 + 8 <= n
+            _trmm_left_diag_cplx_f64_small!(T, A, lda, B, ldb, r0, jb, c0,
+                                            tr, cj, unit, upper, scratch)
+            c0 += 8
+        end
+        if c0 < n
+            _trmm_left_diag_scalar!(T, A, lda, _padd(B, c0), ldb, r0, jb, n - c0,
+                                    tr, cj, unit, upper)
+        end
+    elseif T === ComplexF32
+        c0 = 0
+        while c0 + 32 <= n
+            _trmm_left_diag_cplx_f32_chunk!(T, A, lda, B, ldb, r0, jb, c0,
+                                            tr, cj, unit, upper, scratch)
+            c0 += 32
+        end
+        while c0 + 16 <= n
+            _trmm_left_diag_cplx_f32_mid!(T, A, lda, B, ldb, r0, jb, c0,
+                                          tr, cj, unit, upper, scratch)
+            c0 += 16
+        end
+        while c0 + 8 <= n
+            _trmm_left_diag_cplx_f32_small!(T, A, lda, B, ldb, r0, jb, c0,
+                                            tr, cj, unit, upper, scratch)
+            c0 += 8
+        end
+        if c0 < n
+            _trmm_left_diag_scalar!(T, A, lda, _padd(B, c0), ldb, r0, jb, n - c0,
+                                    tr, cj, unit, upper)
+        end
+    else
+        _trmm_left_diag_scalar!(T, A, lda, B, ldb, r0, jb, n, tr, cj, unit, upper)
+    end
+    return nothing
+end
+
+function _trmm_left_diag_scalar!(
     ::Type{T}, A::Ptr{T}, lda::Int, B::Ptr{T}, ldb::Int,
     r0::Int, jb::Int, n::Int, tr::Bool, cj::Bool, unit::Bool, upper::Bool,
 ) where {T}
@@ -1870,7 +6022,655 @@ end
     return h == 0 ? h0 : h
 end
 
+@inline function _trsm_left_diag_f64_chunk!(
+    A::Ptr{Float64}, lda::Int, B::Ptr{Float64}, ldb::Int,
+    r0::Int, jb::Int, c0::Int, tr::Bool, cj::Bool, unit::Bool, upper::Bool,
+)
+    if !upper
+        i = 0
+        while i < jb
+            r = r0 + i
+            brow = _padd(B, r * ldb + c0)
+            a0 = _vload(Val(4), _padd(brow, 0))
+            a1 = _vload(Val(4), _padd(brow, 4))
+            a2 = _vload(Val(4), _padd(brow, 8))
+            a3 = _vload(Val(4), _padd(brow, 12))
+            a4 = _vload(Val(4), _padd(brow, 16))
+            a5 = _vload(Val(4), _padd(brow, 20))
+            a6 = _vload(Val(4), _padd(brow, 24))
+            a7 = _vload(Val(4), _padd(brow, 28))
+            j = 0
+            while j < i
+                coeff = _tri_elem_ptr(Float64, A, lda, r, r0 + j, tr, cj, unit)
+                rowj = _padd(B, (r0 + j) * ldb + c0)
+                a0 = _vmuladd(-coeff, _vload(Val(4), _padd(rowj, 0)), a0)
+                a1 = _vmuladd(-coeff, _vload(Val(4), _padd(rowj, 4)), a1)
+                a2 = _vmuladd(-coeff, _vload(Val(4), _padd(rowj, 8)), a2)
+                a3 = _vmuladd(-coeff, _vload(Val(4), _padd(rowj, 12)), a3)
+                a4 = _vmuladd(-coeff, _vload(Val(4), _padd(rowj, 16)), a4)
+                a5 = _vmuladd(-coeff, _vload(Val(4), _padd(rowj, 20)), a5)
+                a6 = _vmuladd(-coeff, _vload(Val(4), _padd(rowj, 24)), a6)
+                a7 = _vmuladd(-coeff, _vload(Val(4), _padd(rowj, 28)), a7)
+                j += 1
+            end
+            if !unit
+                d = _tri_elem_ptr(Float64, A, lda, r, r, tr, cj, false)
+                a0 = _v4div(a0, d)
+                a1 = _v4div(a1, d)
+                a2 = _v4div(a2, d)
+                a3 = _v4div(a3, d)
+                a4 = _v4div(a4, d)
+                a5 = _v4div(a5, d)
+                a6 = _v4div(a6, d)
+                a7 = _v4div(a7, d)
+            end
+            _vstore!(Val(4), _padd(brow, 0), a0)
+            _vstore!(Val(4), _padd(brow, 4), a1)
+            _vstore!(Val(4), _padd(brow, 8), a2)
+            _vstore!(Val(4), _padd(brow, 12), a3)
+            _vstore!(Val(4), _padd(brow, 16), a4)
+            _vstore!(Val(4), _padd(brow, 20), a5)
+            _vstore!(Val(4), _padd(brow, 24), a6)
+            _vstore!(Val(4), _padd(brow, 28), a7)
+            i += 1
+        end
+    else
+        i = jb - 1
+        while i >= 0
+            r = r0 + i
+            brow = _padd(B, r * ldb + c0)
+            a0 = _vload(Val(4), _padd(brow, 0))
+            a1 = _vload(Val(4), _padd(brow, 4))
+            a2 = _vload(Val(4), _padd(brow, 8))
+            a3 = _vload(Val(4), _padd(brow, 12))
+            a4 = _vload(Val(4), _padd(brow, 16))
+            a5 = _vload(Val(4), _padd(brow, 20))
+            a6 = _vload(Val(4), _padd(brow, 24))
+            a7 = _vload(Val(4), _padd(brow, 28))
+            j = i + 1
+            while j < jb
+                coeff = _tri_elem_ptr(Float64, A, lda, r, r0 + j, tr, cj, unit)
+                rowj = _padd(B, (r0 + j) * ldb + c0)
+                a0 = _vmuladd(-coeff, _vload(Val(4), _padd(rowj, 0)), a0)
+                a1 = _vmuladd(-coeff, _vload(Val(4), _padd(rowj, 4)), a1)
+                a2 = _vmuladd(-coeff, _vload(Val(4), _padd(rowj, 8)), a2)
+                a3 = _vmuladd(-coeff, _vload(Val(4), _padd(rowj, 12)), a3)
+                a4 = _vmuladd(-coeff, _vload(Val(4), _padd(rowj, 16)), a4)
+                a5 = _vmuladd(-coeff, _vload(Val(4), _padd(rowj, 20)), a5)
+                a6 = _vmuladd(-coeff, _vload(Val(4), _padd(rowj, 24)), a6)
+                a7 = _vmuladd(-coeff, _vload(Val(4), _padd(rowj, 28)), a7)
+                j += 1
+            end
+            if !unit
+                d = _tri_elem_ptr(Float64, A, lda, r, r, tr, cj, false)
+                a0 = _v4div(a0, d)
+                a1 = _v4div(a1, d)
+                a2 = _v4div(a2, d)
+                a3 = _v4div(a3, d)
+                a4 = _v4div(a4, d)
+                a5 = _v4div(a5, d)
+                a6 = _v4div(a6, d)
+                a7 = _v4div(a7, d)
+            end
+            _vstore!(Val(4), _padd(brow, 0), a0)
+            _vstore!(Val(4), _padd(brow, 4), a1)
+            _vstore!(Val(4), _padd(brow, 8), a2)
+            _vstore!(Val(4), _padd(brow, 12), a3)
+            _vstore!(Val(4), _padd(brow, 16), a4)
+            _vstore!(Val(4), _padd(brow, 20), a5)
+            _vstore!(Val(4), _padd(brow, 24), a6)
+            _vstore!(Val(4), _padd(brow, 28), a7)
+            i -= 1
+        end
+    end
+    return nothing
+end
+
+@inline function _trsm_left_diag_f32_chunk!(
+    A::Ptr{Float32}, lda::Int, B::Ptr{Float32}, ldb::Int,
+    r0::Int, jb::Int, c0::Int, tr::Bool, cj::Bool, unit::Bool, upper::Bool,
+)
+    if !upper
+        i = 0
+        while i < jb
+            r = r0 + i
+            brow = _padd(B, r * ldb + c0)
+            a0 = _vload(Val(8), _padd(brow, 0))
+            a1 = _vload(Val(8), _padd(brow, 8))
+            a2 = _vload(Val(8), _padd(brow, 16))
+            a3 = _vload(Val(8), _padd(brow, 24))
+            a4 = _vload(Val(8), _padd(brow, 32))
+            a5 = _vload(Val(8), _padd(brow, 40))
+            a6 = _vload(Val(8), _padd(brow, 48))
+            a7 = _vload(Val(8), _padd(brow, 56))
+            j = 0
+            while j < i
+                coeff = _tri_elem_ptr(Float32, A, lda, r, r0 + j, tr, cj, unit)
+                rowj = _padd(B, (r0 + j) * ldb + c0)
+                a0 = _vmuladd(-coeff, _vload(Val(8), _padd(rowj, 0)), a0)
+                a1 = _vmuladd(-coeff, _vload(Val(8), _padd(rowj, 8)), a1)
+                a2 = _vmuladd(-coeff, _vload(Val(8), _padd(rowj, 16)), a2)
+                a3 = _vmuladd(-coeff, _vload(Val(8), _padd(rowj, 24)), a3)
+                a4 = _vmuladd(-coeff, _vload(Val(8), _padd(rowj, 32)), a4)
+                a5 = _vmuladd(-coeff, _vload(Val(8), _padd(rowj, 40)), a5)
+                a6 = _vmuladd(-coeff, _vload(Val(8), _padd(rowj, 48)), a6)
+                a7 = _vmuladd(-coeff, _vload(Val(8), _padd(rowj, 56)), a7)
+                j += 1
+            end
+            if !unit
+                d = _tri_elem_ptr(Float32, A, lda, r, r, tr, cj, false)
+                a0 = _v8div(a0, d)
+                a1 = _v8div(a1, d)
+                a2 = _v8div(a2, d)
+                a3 = _v8div(a3, d)
+                a4 = _v8div(a4, d)
+                a5 = _v8div(a5, d)
+                a6 = _v8div(a6, d)
+                a7 = _v8div(a7, d)
+            end
+            _vstore!(Val(8), _padd(brow, 0), a0)
+            _vstore!(Val(8), _padd(brow, 8), a1)
+            _vstore!(Val(8), _padd(brow, 16), a2)
+            _vstore!(Val(8), _padd(brow, 24), a3)
+            _vstore!(Val(8), _padd(brow, 32), a4)
+            _vstore!(Val(8), _padd(brow, 40), a5)
+            _vstore!(Val(8), _padd(brow, 48), a6)
+            _vstore!(Val(8), _padd(brow, 56), a7)
+            i += 1
+        end
+    else
+        i = jb - 1
+        while i >= 0
+            r = r0 + i
+            brow = _padd(B, r * ldb + c0)
+            a0 = _vload(Val(8), _padd(brow, 0))
+            a1 = _vload(Val(8), _padd(brow, 8))
+            a2 = _vload(Val(8), _padd(brow, 16))
+            a3 = _vload(Val(8), _padd(brow, 24))
+            a4 = _vload(Val(8), _padd(brow, 32))
+            a5 = _vload(Val(8), _padd(brow, 40))
+            a6 = _vload(Val(8), _padd(brow, 48))
+            a7 = _vload(Val(8), _padd(brow, 56))
+            j = i + 1
+            while j < jb
+                coeff = _tri_elem_ptr(Float32, A, lda, r, r0 + j, tr, cj, unit)
+                rowj = _padd(B, (r0 + j) * ldb + c0)
+                a0 = _vmuladd(-coeff, _vload(Val(8), _padd(rowj, 0)), a0)
+                a1 = _vmuladd(-coeff, _vload(Val(8), _padd(rowj, 8)), a1)
+                a2 = _vmuladd(-coeff, _vload(Val(8), _padd(rowj, 16)), a2)
+                a3 = _vmuladd(-coeff, _vload(Val(8), _padd(rowj, 24)), a3)
+                a4 = _vmuladd(-coeff, _vload(Val(8), _padd(rowj, 32)), a4)
+                a5 = _vmuladd(-coeff, _vload(Val(8), _padd(rowj, 40)), a5)
+                a6 = _vmuladd(-coeff, _vload(Val(8), _padd(rowj, 48)), a6)
+                a7 = _vmuladd(-coeff, _vload(Val(8), _padd(rowj, 56)), a7)
+                j += 1
+            end
+            if !unit
+                d = _tri_elem_ptr(Float32, A, lda, r, r, tr, cj, false)
+                a0 = _v8div(a0, d)
+                a1 = _v8div(a1, d)
+                a2 = _v8div(a2, d)
+                a3 = _v8div(a3, d)
+                a4 = _v8div(a4, d)
+                a5 = _v8div(a5, d)
+                a6 = _v8div(a6, d)
+                a7 = _v8div(a7, d)
+            end
+            _vstore!(Val(8), _padd(brow, 0), a0)
+            _vstore!(Val(8), _padd(brow, 8), a1)
+            _vstore!(Val(8), _padd(brow, 16), a2)
+            _vstore!(Val(8), _padd(brow, 24), a3)
+            _vstore!(Val(8), _padd(brow, 32), a4)
+            _vstore!(Val(8), _padd(brow, 40), a5)
+            _vstore!(Val(8), _padd(brow, 48), a6)
+            _vstore!(Val(8), _padd(brow, 56), a7)
+            i -= 1
+        end
+    end
+    return nothing
+end
+
+@inline function _trsm_left_diag_cplx_f64_chunk!(
+    ::Type{ComplexF64}, A::Ptr{ComplexF64}, lda::Int, B::Ptr{ComplexF64}, ldb::Int,
+    r0::Int, jb::Int, c0::Int, tr::Bool, cj::Bool, unit::Bool, upper::Bool,
+    scratch::Ptr{ComplexF64},
+)
+    R = _real_type(ComplexF64)
+    CB = 16
+    VW = 4
+    srp = _as_realptr(R, scratch)
+    sip = _padd(srp, jb * CB)
+    i = 0
+    while i < jb
+                    src = _padd(B, (r0 + i) * ldb + c0)
+            sre = _padd(srp, i * 16)
+            sim = _padd(sip, i * 16)
+            for u in 0:(CB ÷ VW - 1)
+                _split_cplx4!(_padd(sre, u * 4), _padd(sim, u * 4), _padd(src, u * 4))
+            end
+        i += 1
+    end
+    if !upper
+        i = 0
+        while i < jb
+            r = r0 + i
+                ar0 = _v4load(_padd(srp, i * 16 + 0))
+                ar1 = _v4load(_padd(srp, i * 16 + 4))
+                ar2 = _v4load(_padd(srp, i * 16 + 8))
+                ar3 = _v4load(_padd(srp, i * 16 + 12))
+                ai0 = _v4load(_padd(sip, i * 16 + 0))
+                ai1 = _v4load(_padd(sip, i * 16 + 4))
+                ai2 = _v4load(_padd(sip, i * 16 + 8))
+                ai3 = _v4load(_padd(sip, i * 16 + 12))
+            j = 0
+            while j < i
+                coeff = _tri_elem_ptr(ComplexF64, A, lda, r, r0 + j, tr, cj, unit)
+                cr = real(coeff); ci = imag(coeff)
+                ncrv = _v4splat(-cr); civ = _v4splat(ci); nciv = _v4splat(-ci)
+                xr0 = _v4load(_padd(srp, j * 16 + 0))
+                xi0 = _v4load(_padd(sip, j * 16 + 0))
+                xr1 = _v4load(_padd(srp, j * 16 + 4))
+                xi1 = _v4load(_padd(sip, j * 16 + 4))
+                xr2 = _v4load(_padd(srp, j * 16 + 8))
+                xi2 = _v4load(_padd(sip, j * 16 + 8))
+                xr3 = _v4load(_padd(srp, j * 16 + 12))
+                xi3 = _v4load(_padd(sip, j * 16 + 12))
+                ar0 = _v4fmadd(ncrv, xr0, ar0)
+                ar0 = _v4fmadd(civ, xi0, ar0)
+                ai0 = _v4fmadd(ncrv, xi0, ai0)
+                ai0 = _v4fmadd(nciv, xr0, ai0)
+                ar1 = _v4fmadd(ncrv, xr1, ar1)
+                ar1 = _v4fmadd(civ, xi1, ar1)
+                ai1 = _v4fmadd(ncrv, xi1, ai1)
+                ai1 = _v4fmadd(nciv, xr1, ai1)
+                ar2 = _v4fmadd(ncrv, xr2, ar2)
+                ar2 = _v4fmadd(civ, xi2, ar2)
+                ai2 = _v4fmadd(ncrv, xi2, ai2)
+                ai2 = _v4fmadd(nciv, xr2, ai2)
+                ar3 = _v4fmadd(ncrv, xr3, ar3)
+                ar3 = _v4fmadd(civ, xi3, ar3)
+                ai3 = _v4fmadd(ncrv, xi3, ai3)
+                ai3 = _v4fmadd(nciv, xr3, ai3)
+                j += 1
+            end
+            if !unit
+                d = _tri_elem_ptr(ComplexF64, A, lda, r, r, tr, cj, false)
+                dr = real(d); di = imag(d)
+                invden = inv(dr * dr + di * di)
+                pr = dr * invden; pi = di * invden
+                prv = _v4splat(pr); piv = _v4splat(pi)
+                nre0 = _v4add(_v4mul(prv, ar0), _v4mul(piv, ai0))
+                nim0 = _v4sub(_v4mul(prv, ai0), _v4mul(piv, ar0))
+                nre1 = _v4add(_v4mul(prv, ar1), _v4mul(piv, ai1))
+                nim1 = _v4sub(_v4mul(prv, ai1), _v4mul(piv, ar1))
+                nre2 = _v4add(_v4mul(prv, ar2), _v4mul(piv, ai2))
+                nim2 = _v4sub(_v4mul(prv, ai2), _v4mul(piv, ar2))
+                nre3 = _v4add(_v4mul(prv, ar3), _v4mul(piv, ai3))
+                nim3 = _v4sub(_v4mul(prv, ai3), _v4mul(piv, ar3))
+                ar0 = nre0; ai0 = nim0
+                ar1 = nre1; ai1 = nim1
+                ar2 = nre2; ai2 = nim2
+                ar3 = nre3; ai3 = nim3
+            end
+                _v4store!(_padd(srp, i * 16 + 0), ar0)
+                _v4store!(_padd(srp, i * 16 + 4), ar1)
+                _v4store!(_padd(srp, i * 16 + 8), ar2)
+                _v4store!(_padd(srp, i * 16 + 12), ar3)
+                _v4store!(_padd(sip, i * 16 + 0), ai0)
+                _v4store!(_padd(sip, i * 16 + 4), ai1)
+                _v4store!(_padd(sip, i * 16 + 8), ai2)
+                _v4store!(_padd(sip, i * 16 + 12), ai3)
+            i += 1
+        end
+    else
+        i = jb - 1
+        while i >= 0
+            r = r0 + i
+                ar0 = _v4load(_padd(srp, i * 16 + 0))
+                ar1 = _v4load(_padd(srp, i * 16 + 4))
+                ar2 = _v4load(_padd(srp, i * 16 + 8))
+                ar3 = _v4load(_padd(srp, i * 16 + 12))
+                ai0 = _v4load(_padd(sip, i * 16 + 0))
+                ai1 = _v4load(_padd(sip, i * 16 + 4))
+                ai2 = _v4load(_padd(sip, i * 16 + 8))
+                ai3 = _v4load(_padd(sip, i * 16 + 12))
+            j = i + 1
+            while j < jb
+                coeff = _tri_elem_ptr(ComplexF64, A, lda, r, r0 + j, tr, cj, unit)
+                cr = real(coeff); ci = imag(coeff)
+                ncrv = _v4splat(-cr); civ = _v4splat(ci); nciv = _v4splat(-ci)
+                xr0 = _v4load(_padd(srp, j * 16 + 0))
+                xi0 = _v4load(_padd(sip, j * 16 + 0))
+                xr1 = _v4load(_padd(srp, j * 16 + 4))
+                xi1 = _v4load(_padd(sip, j * 16 + 4))
+                xr2 = _v4load(_padd(srp, j * 16 + 8))
+                xi2 = _v4load(_padd(sip, j * 16 + 8))
+                xr3 = _v4load(_padd(srp, j * 16 + 12))
+                xi3 = _v4load(_padd(sip, j * 16 + 12))
+                ar0 = _v4fmadd(ncrv, xr0, ar0)
+                ar0 = _v4fmadd(civ, xi0, ar0)
+                ai0 = _v4fmadd(ncrv, xi0, ai0)
+                ai0 = _v4fmadd(nciv, xr0, ai0)
+                ar1 = _v4fmadd(ncrv, xr1, ar1)
+                ar1 = _v4fmadd(civ, xi1, ar1)
+                ai1 = _v4fmadd(ncrv, xi1, ai1)
+                ai1 = _v4fmadd(nciv, xr1, ai1)
+                ar2 = _v4fmadd(ncrv, xr2, ar2)
+                ar2 = _v4fmadd(civ, xi2, ar2)
+                ai2 = _v4fmadd(ncrv, xi2, ai2)
+                ai2 = _v4fmadd(nciv, xr2, ai2)
+                ar3 = _v4fmadd(ncrv, xr3, ar3)
+                ar3 = _v4fmadd(civ, xi3, ar3)
+                ai3 = _v4fmadd(ncrv, xi3, ai3)
+                ai3 = _v4fmadd(nciv, xr3, ai3)
+                j += 1
+            end
+            if !unit
+                d = _tri_elem_ptr(ComplexF64, A, lda, r, r, tr, cj, false)
+                dr = real(d); di = imag(d)
+                invden = inv(dr * dr + di * di)
+                pr = dr * invden; pi = di * invden
+                prv = _v4splat(pr); piv = _v4splat(pi)
+                nre0 = _v4add(_v4mul(prv, ar0), _v4mul(piv, ai0))
+                nim0 = _v4sub(_v4mul(prv, ai0), _v4mul(piv, ar0))
+                nre1 = _v4add(_v4mul(prv, ar1), _v4mul(piv, ai1))
+                nim1 = _v4sub(_v4mul(prv, ai1), _v4mul(piv, ar1))
+                nre2 = _v4add(_v4mul(prv, ar2), _v4mul(piv, ai2))
+                nim2 = _v4sub(_v4mul(prv, ai2), _v4mul(piv, ar2))
+                nre3 = _v4add(_v4mul(prv, ar3), _v4mul(piv, ai3))
+                nim3 = _v4sub(_v4mul(prv, ai3), _v4mul(piv, ar3))
+                ar0 = nre0; ai0 = nim0
+                ar1 = nre1; ai1 = nim1
+                ar2 = nre2; ai2 = nim2
+                ar3 = nre3; ai3 = nim3
+            end
+                _v4store!(_padd(srp, i * 16 + 0), ar0)
+                _v4store!(_padd(srp, i * 16 + 4), ar1)
+                _v4store!(_padd(srp, i * 16 + 8), ar2)
+                _v4store!(_padd(srp, i * 16 + 12), ar3)
+                _v4store!(_padd(sip, i * 16 + 0), ai0)
+                _v4store!(_padd(sip, i * 16 + 4), ai1)
+                _v4store!(_padd(sip, i * 16 + 8), ai2)
+                _v4store!(_padd(sip, i * 16 + 12), ai3)
+            i -= 1
+        end
+    end
+    i = 0
+    while i < jb
+                    dst = _padd(B, (r0 + i) * ldb + c0)
+            for l in 0:(16 - 1)
+                re = unsafe_load(srp, i * 16 + l + 1)
+                im = unsafe_load(sip, i * 16 + l + 1)
+                unsafe_store!(dst, ComplexF64(re, im), l + 1)
+            end
+        i += 1
+    end
+    return nothing
+end
+
+@inline function _trsm_left_diag_cplx_f32_chunk!(
+    ::Type{ComplexF32}, A::Ptr{ComplexF32}, lda::Int, B::Ptr{ComplexF32}, ldb::Int,
+    r0::Int, jb::Int, c0::Int, tr::Bool, cj::Bool, unit::Bool, upper::Bool,
+    scratch::Ptr{ComplexF32},
+)
+    R = _real_type(ComplexF32)
+    CB = 32
+    VW = 8
+    srp = _as_realptr(R, scratch)
+    sip = _padd(srp, jb * CB)
+    i = 0
+    while i < jb
+                    src = _padd(B, (r0 + i) * ldb + c0)
+            sre = _padd(srp, i * 32)
+            sim = _padd(sip, i * 32)
+            for u in 0:(CB ÷ VW - 1)
+                _split_cplx8!(_padd(sre, u * 8), _padd(sim, u * 8), _padd(src, u * 8))
+            end
+        i += 1
+    end
+    if !upper
+        i = 0
+        while i < jb
+            r = r0 + i
+                ar0 = _v8load(_padd(srp, i * 32 + 0))
+                ar1 = _v8load(_padd(srp, i * 32 + 8))
+                ar2 = _v8load(_padd(srp, i * 32 + 16))
+                ar3 = _v8load(_padd(srp, i * 32 + 24))
+                ai0 = _v8load(_padd(sip, i * 32 + 0))
+                ai1 = _v8load(_padd(sip, i * 32 + 8))
+                ai2 = _v8load(_padd(sip, i * 32 + 16))
+                ai3 = _v8load(_padd(sip, i * 32 + 24))
+            j = 0
+            while j < i
+                coeff = _tri_elem_ptr(ComplexF32, A, lda, r, r0 + j, tr, cj, unit)
+                cr = real(coeff); ci = imag(coeff)
+                ncrv = _v8splat(-cr); civ = _v8splat(ci); nciv = _v8splat(-ci)
+                xr0 = _v8load(_padd(srp, j * 32 + 0))
+                xi0 = _v8load(_padd(sip, j * 32 + 0))
+                xr1 = _v8load(_padd(srp, j * 32 + 8))
+                xi1 = _v8load(_padd(sip, j * 32 + 8))
+                xr2 = _v8load(_padd(srp, j * 32 + 16))
+                xi2 = _v8load(_padd(sip, j * 32 + 16))
+                xr3 = _v8load(_padd(srp, j * 32 + 24))
+                xi3 = _v8load(_padd(sip, j * 32 + 24))
+                ar0 = _v8fmadd(ncrv, xr0, ar0)
+                ar0 = _v8fmadd(civ, xi0, ar0)
+                ai0 = _v8fmadd(ncrv, xi0, ai0)
+                ai0 = _v8fmadd(nciv, xr0, ai0)
+                ar1 = _v8fmadd(ncrv, xr1, ar1)
+                ar1 = _v8fmadd(civ, xi1, ar1)
+                ai1 = _v8fmadd(ncrv, xi1, ai1)
+                ai1 = _v8fmadd(nciv, xr1, ai1)
+                ar2 = _v8fmadd(ncrv, xr2, ar2)
+                ar2 = _v8fmadd(civ, xi2, ar2)
+                ai2 = _v8fmadd(ncrv, xi2, ai2)
+                ai2 = _v8fmadd(nciv, xr2, ai2)
+                ar3 = _v8fmadd(ncrv, xr3, ar3)
+                ar3 = _v8fmadd(civ, xi3, ar3)
+                ai3 = _v8fmadd(ncrv, xi3, ai3)
+                ai3 = _v8fmadd(nciv, xr3, ai3)
+                j += 1
+            end
+            if !unit
+                d = _tri_elem_ptr(ComplexF32, A, lda, r, r, tr, cj, false)
+                dr = real(d); di = imag(d)
+                invden = inv(dr * dr + di * di)
+                pr = dr * invden; pi = di * invden
+                prv = _v8splat(pr); piv = _v8splat(pi)
+                nre0 = _v8add(_v8mul(prv, ar0), _v8mul(piv, ai0))
+                nim0 = _v8sub(_v8mul(prv, ai0), _v8mul(piv, ar0))
+                nre1 = _v8add(_v8mul(prv, ar1), _v8mul(piv, ai1))
+                nim1 = _v8sub(_v8mul(prv, ai1), _v8mul(piv, ar1))
+                nre2 = _v8add(_v8mul(prv, ar2), _v8mul(piv, ai2))
+                nim2 = _v8sub(_v8mul(prv, ai2), _v8mul(piv, ar2))
+                nre3 = _v8add(_v8mul(prv, ar3), _v8mul(piv, ai3))
+                nim3 = _v8sub(_v8mul(prv, ai3), _v8mul(piv, ar3))
+                ar0 = nre0; ai0 = nim0
+                ar1 = nre1; ai1 = nim1
+                ar2 = nre2; ai2 = nim2
+                ar3 = nre3; ai3 = nim3
+            end
+                _v8store!(_padd(srp, i * 32 + 0), ar0)
+                _v8store!(_padd(srp, i * 32 + 8), ar1)
+                _v8store!(_padd(srp, i * 32 + 16), ar2)
+                _v8store!(_padd(srp, i * 32 + 24), ar3)
+                _v8store!(_padd(sip, i * 32 + 0), ai0)
+                _v8store!(_padd(sip, i * 32 + 8), ai1)
+                _v8store!(_padd(sip, i * 32 + 16), ai2)
+                _v8store!(_padd(sip, i * 32 + 24), ai3)
+            i += 1
+        end
+    else
+        i = jb - 1
+        while i >= 0
+            r = r0 + i
+                ar0 = _v8load(_padd(srp, i * 32 + 0))
+                ar1 = _v8load(_padd(srp, i * 32 + 8))
+                ar2 = _v8load(_padd(srp, i * 32 + 16))
+                ar3 = _v8load(_padd(srp, i * 32 + 24))
+                ai0 = _v8load(_padd(sip, i * 32 + 0))
+                ai1 = _v8load(_padd(sip, i * 32 + 8))
+                ai2 = _v8load(_padd(sip, i * 32 + 16))
+                ai3 = _v8load(_padd(sip, i * 32 + 24))
+            j = i + 1
+            while j < jb
+                coeff = _tri_elem_ptr(ComplexF32, A, lda, r, r0 + j, tr, cj, unit)
+                cr = real(coeff); ci = imag(coeff)
+                ncrv = _v8splat(-cr); civ = _v8splat(ci); nciv = _v8splat(-ci)
+                xr0 = _v8load(_padd(srp, j * 32 + 0))
+                xi0 = _v8load(_padd(sip, j * 32 + 0))
+                xr1 = _v8load(_padd(srp, j * 32 + 8))
+                xi1 = _v8load(_padd(sip, j * 32 + 8))
+                xr2 = _v8load(_padd(srp, j * 32 + 16))
+                xi2 = _v8load(_padd(sip, j * 32 + 16))
+                xr3 = _v8load(_padd(srp, j * 32 + 24))
+                xi3 = _v8load(_padd(sip, j * 32 + 24))
+                ar0 = _v8fmadd(ncrv, xr0, ar0)
+                ar0 = _v8fmadd(civ, xi0, ar0)
+                ai0 = _v8fmadd(ncrv, xi0, ai0)
+                ai0 = _v8fmadd(nciv, xr0, ai0)
+                ar1 = _v8fmadd(ncrv, xr1, ar1)
+                ar1 = _v8fmadd(civ, xi1, ar1)
+                ai1 = _v8fmadd(ncrv, xi1, ai1)
+                ai1 = _v8fmadd(nciv, xr1, ai1)
+                ar2 = _v8fmadd(ncrv, xr2, ar2)
+                ar2 = _v8fmadd(civ, xi2, ar2)
+                ai2 = _v8fmadd(ncrv, xi2, ai2)
+                ai2 = _v8fmadd(nciv, xr2, ai2)
+                ar3 = _v8fmadd(ncrv, xr3, ar3)
+                ar3 = _v8fmadd(civ, xi3, ar3)
+                ai3 = _v8fmadd(ncrv, xi3, ai3)
+                ai3 = _v8fmadd(nciv, xr3, ai3)
+                j += 1
+            end
+            if !unit
+                d = _tri_elem_ptr(ComplexF32, A, lda, r, r, tr, cj, false)
+                dr = real(d); di = imag(d)
+                invden = inv(dr * dr + di * di)
+                pr = dr * invden; pi = di * invden
+                prv = _v8splat(pr); piv = _v8splat(pi)
+                nre0 = _v8add(_v8mul(prv, ar0), _v8mul(piv, ai0))
+                nim0 = _v8sub(_v8mul(prv, ai0), _v8mul(piv, ar0))
+                nre1 = _v8add(_v8mul(prv, ar1), _v8mul(piv, ai1))
+                nim1 = _v8sub(_v8mul(prv, ai1), _v8mul(piv, ar1))
+                nre2 = _v8add(_v8mul(prv, ar2), _v8mul(piv, ai2))
+                nim2 = _v8sub(_v8mul(prv, ai2), _v8mul(piv, ar2))
+                nre3 = _v8add(_v8mul(prv, ar3), _v8mul(piv, ai3))
+                nim3 = _v8sub(_v8mul(prv, ai3), _v8mul(piv, ar3))
+                ar0 = nre0; ai0 = nim0
+                ar1 = nre1; ai1 = nim1
+                ar2 = nre2; ai2 = nim2
+                ar3 = nre3; ai3 = nim3
+            end
+                _v8store!(_padd(srp, i * 32 + 0), ar0)
+                _v8store!(_padd(srp, i * 32 + 8), ar1)
+                _v8store!(_padd(srp, i * 32 + 16), ar2)
+                _v8store!(_padd(srp, i * 32 + 24), ar3)
+                _v8store!(_padd(sip, i * 32 + 0), ai0)
+                _v8store!(_padd(sip, i * 32 + 8), ai1)
+                _v8store!(_padd(sip, i * 32 + 16), ai2)
+                _v8store!(_padd(sip, i * 32 + 24), ai3)
+            i -= 1
+        end
+    end
+    i = 0
+    while i < jb
+                    dst = _padd(B, (r0 + i) * ldb + c0)
+            for l in 0:(32 - 1)
+                re = unsafe_load(srp, i * 32 + l + 1)
+                im = unsafe_load(sip, i * 32 + l + 1)
+                unsafe_store!(dst, ComplexF32(re, im), l + 1)
+            end
+        i += 1
+    end
+    return nothing
+end
+
 function _trsm_left_diag_block!(
+    ::Type{T}, A::Ptr{T}, lda::Int, X::Ptr{T}, ldx::Int,
+    r0::Int, jb::Int, nrhs::Int, tr::Bool, cj::Bool, unit::Bool, upper::Bool,
+    scratch::Ptr{T},
+) where {T}
+    if T === Float64
+        c0 = 0
+        while c0 + 32 <= nrhs
+            _trsm_left_diag_f64_chunk!(A, lda, X, ldx, r0, jb, c0, tr, cj, unit, upper)
+            c0 += 32
+        end
+        while c0 + 16 <= nrhs
+            _trsm_left_diag_f64_mid!(A, lda, X, ldx, r0, jb, c0, tr, cj, unit, upper)
+            c0 += 16
+        end
+        while c0 + 8 <= nrhs
+            _trsm_left_diag_f64_small!(A, lda, X, ldx, r0, jb, c0, tr, cj, unit, upper)
+            c0 += 8
+        end
+        if c0 < nrhs
+            _trsm_left_diag_scalar!(T, A, lda, _padd(X, c0), ldx, r0, jb, nrhs - c0,
+                                    tr, cj, unit, upper)
+        end
+    elseif T === Float32
+        c0 = 0
+        while c0 + 64 <= nrhs
+            _trsm_left_diag_f32_chunk!(A, lda, X, ldx, r0, jb, c0, tr, cj, unit, upper)
+            c0 += 64
+        end
+        while c0 + 16 <= nrhs
+            _trsm_left_diag_f32_mid!(A, lda, X, ldx, r0, jb, c0, tr, cj, unit, upper)
+            c0 += 16
+        end
+        while c0 + 8 <= nrhs
+            _trsm_left_diag_f32_small!(A, lda, X, ldx, r0, jb, c0, tr, cj, unit, upper)
+            c0 += 8
+        end
+        if c0 < nrhs
+            _trsm_left_diag_scalar!(T, A, lda, _padd(X, c0), ldx, r0, jb, nrhs - c0,
+                                    tr, cj, unit, upper)
+        end
+    elseif T === ComplexF64
+        c0 = 0
+        while c0 + 16 <= nrhs
+            _trsm_left_diag_cplx_f64_chunk!(T, A, lda, X, ldx, r0, jb, c0,
+                                            tr, cj, unit, upper, scratch)
+            c0 += 16
+        end
+        while c0 + 8 <= nrhs
+            _trsm_left_diag_cplx_f64_small!(T, A, lda, X, ldx, r0, jb, c0,
+                                            tr, cj, unit, upper, scratch)
+            c0 += 8
+        end
+        if c0 < nrhs
+            _trsm_left_diag_scalar!(T, A, lda, _padd(X, c0), ldx, r0, jb, nrhs - c0,
+                                    tr, cj, unit, upper)
+        end
+    elseif T === ComplexF32
+        c0 = 0
+        while c0 + 32 <= nrhs
+            _trsm_left_diag_cplx_f32_chunk!(T, A, lda, X, ldx, r0, jb, c0,
+                                            tr, cj, unit, upper, scratch)
+            c0 += 32
+        end
+        while c0 + 16 <= nrhs
+            _trsm_left_diag_cplx_f32_mid!(T, A, lda, X, ldx, r0, jb, c0,
+                                          tr, cj, unit, upper, scratch)
+            c0 += 16
+        end
+        while c0 + 8 <= nrhs
+            _trsm_left_diag_cplx_f32_small!(T, A, lda, X, ldx, r0, jb, c0,
+                                            tr, cj, unit, upper, scratch)
+            c0 += 8
+        end
+        if c0 < nrhs
+            _trsm_left_diag_scalar!(T, A, lda, _padd(X, c0), ldx, r0, jb, nrhs - c0,
+                                    tr, cj, unit, upper)
+        end
+    else
+        _trsm_left_diag_scalar!(T, A, lda, X, ldx, r0, jb, nrhs, tr, cj, unit, upper)
+    end
+    return nothing
+end
+
+function _trsm_left_diag_scalar!(
     ::Type{T}, A::Ptr{T}, lda::Int, X::Ptr{T}, ldx::Int,
     r0::Int, jb::Int, nrhs::Int, tr::Bool, cj::Bool, unit::Bool, upper::Bool,
 ) where {T}
@@ -1905,7 +6705,4491 @@ function _trsm_left_diag_block!(
     return nothing
 end
 
+function _trsm_right_diag_real!(
+    ::Type{Float64}, A::Ptr{Float64}, lda::Int, X::Ptr{Float64}, ldx::Int,
+    m::Int, c0::Int, jb::Int, tr::Bool, cj::Bool, unit::Bool, upper::Bool,
+    scratch::Ptr{Float64},
+)
+    VW = 4
+    xbuf = scratch
+    cbuf = _padd(scratch, jb * VW)
+    # Copy the logical triangular diagonal block once into column-major
+    # scratch so the inner solves use contiguous, branch-free coefficient loads.
+    if !upper
+        for cc in 0:(jb - 1)
+            colbase = _padd(cbuf, cc * jb)
+            if !unit
+                raw = unsafe_load(_padd(A, (c0 + cc) * lda + c0 + cc))
+                unsafe_store!(colbase, cj ? _cj(raw) : raw, cc + 1)
+            end
+            for q in (cc + 1):(jb - 1)
+                raw = if !tr
+                    unsafe_load(_padd(A, (c0 + q) * lda + c0 + cc))
+                else
+                    unsafe_load(_padd(A, (c0 + cc) * lda + c0 + q))
+                end
+                unsafe_store!(colbase, cj ? _cj(raw) : raw, q + 1)
+            end
+        end
+    else
+        for cc in 0:(jb - 1)
+            colbase = _padd(cbuf, cc * jb)
+            for q in 0:(cc - 1)
+                raw = if !tr
+                    unsafe_load(_padd(A, (c0 + q) * lda + c0 + cc))
+                else
+                    unsafe_load(_padd(A, (c0 + cc) * lda + c0 + q))
+                end
+                unsafe_store!(colbase, cj ? _cj(raw) : raw, q + 1)
+            end
+            if !unit
+                raw = unsafe_load(_padd(A, (c0 + cc) * lda + c0 + cc))
+                unsafe_store!(colbase, cj ? _cj(raw) : raw, cc + 1)
+            end
+        end
+    end
+    vzero = _v4splat(zero(Float64))
+    r = 0
+    while r + VW <= m
+        for l in 0:(VW - 1)
+            rowptr = _padd(X, (r + l) * ldx + c0)
+            for c in 0:(jb - 1)
+                unsafe_store!(xbuf, unsafe_load(rowptr, c + 1), c * VW + l + 1)
+            end
+        end
+        if !upper
+            cc = jb - 1
+            while cc >= 0
+                s0 = _v4load(_padd(xbuf, cc * VW))
+                s1 = vzero; s2 = vzero; s3 = vzero
+                colbase = _padd(cbuf, cc * jb)
+                q = cc + 1
+                qend = jb
+                while q + 4 <= qend
+                    s0 = _v4fmadd(_v4splat(-unsafe_load(colbase, q + 1)), _v4load(_padd(xbuf, q * VW)), s0)
+                    s1 = _v4fmadd(_v4splat(-unsafe_load(colbase, q + 2)), _v4load(_padd(xbuf, (q + 1) * VW)), s1)
+                    s2 = _v4fmadd(_v4splat(-unsafe_load(colbase, q + 3)), _v4load(_padd(xbuf, (q + 2) * VW)), s2)
+                    s3 = _v4fmadd(_v4splat(-unsafe_load(colbase, q + 4)), _v4load(_padd(xbuf, (q + 3) * VW)), s3)
+                    q += 4
+                end
+                while q < qend
+                    s0 = _v4fmadd(_v4splat(-unsafe_load(colbase, q + 1)), _v4load(_padd(xbuf, q * VW)), s0)
+                    q += 1
+                end
+                s = _v4add(_v4add(s0, s1), _v4add(s2, s3))
+                if !unit
+                    d = unsafe_load(colbase, cc + 1)
+                    s = _v4div(s, d)
+                end
+                _v4store!(_padd(xbuf, cc * VW), s)
+                cc -= 1
+            end
+        else
+            for cc in 0:(jb - 1)
+                s0 = _v4load(_padd(xbuf, cc * VW))
+                s1 = vzero; s2 = vzero; s3 = vzero
+                colbase = _padd(cbuf, cc * jb)
+                q = 0
+                qend = cc
+                while q + 4 <= qend
+                    s0 = _v4fmadd(_v4splat(-unsafe_load(colbase, q + 1)), _v4load(_padd(xbuf, q * VW)), s0)
+                    s1 = _v4fmadd(_v4splat(-unsafe_load(colbase, q + 2)), _v4load(_padd(xbuf, (q + 1) * VW)), s1)
+                    s2 = _v4fmadd(_v4splat(-unsafe_load(colbase, q + 3)), _v4load(_padd(xbuf, (q + 2) * VW)), s2)
+                    s3 = _v4fmadd(_v4splat(-unsafe_load(colbase, q + 4)), _v4load(_padd(xbuf, (q + 3) * VW)), s3)
+                    q += 4
+                end
+                while q < qend
+                    s0 = _v4fmadd(_v4splat(-unsafe_load(colbase, q + 1)), _v4load(_padd(xbuf, q * VW)), s0)
+                    q += 1
+                end
+                s = _v4add(_v4add(s0, s1), _v4add(s2, s3))
+                if !unit
+                    d = unsafe_load(colbase, cc + 1)
+                    s = _v4div(s, d)
+                end
+                _v4store!(_padd(xbuf, cc * VW), s)
+            end
+        end
+        for l in 0:(VW - 1)
+            rowout = _padd(X, (r + l) * ldx + c0)
+            for c in 0:(jb - 1)
+                unsafe_store!(rowout, unsafe_load(xbuf, c * VW + l + 1), c + 1)
+            end
+        end
+        r += VW
+    end
+    while r < m
+        xrow = _padd(X, r * ldx + c0)
+        if !upper
+            cc = jb - 1
+            while cc >= 0
+                s = unsafe_load(xrow, cc + 1)
+                q = cc + 1
+                while q < jb
+                    coeff = _tri_elem_ptr(Float64, A, lda, c0 + q, c0 + cc, tr, cj, unit)
+                    s = muladd(-coeff, unsafe_load(xrow, q + 1), s)
+                    q += 1
+                end
+                if !unit
+                    d = _tri_elem_ptr(Float64, A, lda, c0 + cc, c0 + cc, tr, cj, false)
+                    s = s / d
+                end
+                unsafe_store!(xrow, s, cc + 1)
+                cc -= 1
+            end
+        else
+            for cc in 0:(jb - 1)
+                s = unsafe_load(xrow, cc + 1)
+                for q in 0:(cc - 1)
+                    coeff = _tri_elem_ptr(Float64, A, lda, c0 + q, c0 + cc, tr, cj, unit)
+                    s = muladd(-coeff, unsafe_load(xrow, q + 1), s)
+                end
+                if !unit
+                    d = _tri_elem_ptr(Float64, A, lda, c0 + cc, c0 + cc, tr, cj, false)
+                    s = s / d
+                end
+                unsafe_store!(xrow, s, cc + 1)
+            end
+        end
+        r += 1
+    end
+    return nothing
+end
+
+function _trsm_right_diag_real!(
+    ::Type{Float32}, A::Ptr{Float32}, lda::Int, X::Ptr{Float32}, ldx::Int,
+    m::Int, c0::Int, jb::Int, tr::Bool, cj::Bool, unit::Bool, upper::Bool,
+    scratch::Ptr{Float32},
+)
+    VW = 8
+    xbuf = scratch
+    cbuf = _padd(scratch, jb * VW)
+    # Copy the logical triangular diagonal block once into column-major
+    # scratch so the inner solves use contiguous, branch-free coefficient loads.
+    if !upper
+        for cc in 0:(jb - 1)
+            colbase = _padd(cbuf, cc * jb)
+            if !unit
+                raw = unsafe_load(_padd(A, (c0 + cc) * lda + c0 + cc))
+                unsafe_store!(colbase, cj ? _cj(raw) : raw, cc + 1)
+            end
+            for q in (cc + 1):(jb - 1)
+                raw = if !tr
+                    unsafe_load(_padd(A, (c0 + q) * lda + c0 + cc))
+                else
+                    unsafe_load(_padd(A, (c0 + cc) * lda + c0 + q))
+                end
+                unsafe_store!(colbase, cj ? _cj(raw) : raw, q + 1)
+            end
+        end
+    else
+        for cc in 0:(jb - 1)
+            colbase = _padd(cbuf, cc * jb)
+            for q in 0:(cc - 1)
+                raw = if !tr
+                    unsafe_load(_padd(A, (c0 + q) * lda + c0 + cc))
+                else
+                    unsafe_load(_padd(A, (c0 + cc) * lda + c0 + q))
+                end
+                unsafe_store!(colbase, cj ? _cj(raw) : raw, q + 1)
+            end
+            if !unit
+                raw = unsafe_load(_padd(A, (c0 + cc) * lda + c0 + cc))
+                unsafe_store!(colbase, cj ? _cj(raw) : raw, cc + 1)
+            end
+        end
+    end
+    vzero = _v8splat(zero(Float32))
+    r = 0
+    while r + VW <= m
+        for l in 0:(VW - 1)
+            rowptr = _padd(X, (r + l) * ldx + c0)
+            for c in 0:(jb - 1)
+                unsafe_store!(xbuf, unsafe_load(rowptr, c + 1), c * VW + l + 1)
+            end
+        end
+        if !upper
+            cc = jb - 1
+            while cc >= 0
+                s0 = _v8load(_padd(xbuf, cc * VW))
+                s1 = vzero; s2 = vzero; s3 = vzero
+                colbase = _padd(cbuf, cc * jb)
+                q = cc + 1
+                qend = jb
+                while q + 4 <= qend
+                    s0 = _v8fmadd(_v8splat(-unsafe_load(colbase, q + 1)), _v8load(_padd(xbuf, q * VW)), s0)
+                    s1 = _v8fmadd(_v8splat(-unsafe_load(colbase, q + 2)), _v8load(_padd(xbuf, (q + 1) * VW)), s1)
+                    s2 = _v8fmadd(_v8splat(-unsafe_load(colbase, q + 3)), _v8load(_padd(xbuf, (q + 2) * VW)), s2)
+                    s3 = _v8fmadd(_v8splat(-unsafe_load(colbase, q + 4)), _v8load(_padd(xbuf, (q + 3) * VW)), s3)
+                    q += 4
+                end
+                while q < qend
+                    s0 = _v8fmadd(_v8splat(-unsafe_load(colbase, q + 1)), _v8load(_padd(xbuf, q * VW)), s0)
+                    q += 1
+                end
+                s = _v8add(_v8add(s0, s1), _v8add(s2, s3))
+                if !unit
+                    d = unsafe_load(colbase, cc + 1)
+                    s = _v8div(s, d)
+                end
+                _v8store!(_padd(xbuf, cc * VW), s)
+                cc -= 1
+            end
+        else
+            for cc in 0:(jb - 1)
+                s0 = _v8load(_padd(xbuf, cc * VW))
+                s1 = vzero; s2 = vzero; s3 = vzero
+                colbase = _padd(cbuf, cc * jb)
+                q = 0
+                qend = cc
+                while q + 4 <= qend
+                    s0 = _v8fmadd(_v8splat(-unsafe_load(colbase, q + 1)), _v8load(_padd(xbuf, q * VW)), s0)
+                    s1 = _v8fmadd(_v8splat(-unsafe_load(colbase, q + 2)), _v8load(_padd(xbuf, (q + 1) * VW)), s1)
+                    s2 = _v8fmadd(_v8splat(-unsafe_load(colbase, q + 3)), _v8load(_padd(xbuf, (q + 2) * VW)), s2)
+                    s3 = _v8fmadd(_v8splat(-unsafe_load(colbase, q + 4)), _v8load(_padd(xbuf, (q + 3) * VW)), s3)
+                    q += 4
+                end
+                while q < qend
+                    s0 = _v8fmadd(_v8splat(-unsafe_load(colbase, q + 1)), _v8load(_padd(xbuf, q * VW)), s0)
+                    q += 1
+                end
+                s = _v8add(_v8add(s0, s1), _v8add(s2, s3))
+                if !unit
+                    d = unsafe_load(colbase, cc + 1)
+                    s = _v8div(s, d)
+                end
+                _v8store!(_padd(xbuf, cc * VW), s)
+            end
+        end
+        for l in 0:(VW - 1)
+            rowout = _padd(X, (r + l) * ldx + c0)
+            for c in 0:(jb - 1)
+                unsafe_store!(rowout, unsafe_load(xbuf, c * VW + l + 1), c + 1)
+            end
+        end
+        r += VW
+    end
+    while r < m
+        xrow = _padd(X, r * ldx + c0)
+        if !upper
+            cc = jb - 1
+            while cc >= 0
+                s = unsafe_load(xrow, cc + 1)
+                q = cc + 1
+                while q < jb
+                    coeff = _tri_elem_ptr(Float32, A, lda, c0 + q, c0 + cc, tr, cj, unit)
+                    s = muladd(-coeff, unsafe_load(xrow, q + 1), s)
+                    q += 1
+                end
+                if !unit
+                    d = _tri_elem_ptr(Float32, A, lda, c0 + cc, c0 + cc, tr, cj, false)
+                    s = s / d
+                end
+                unsafe_store!(xrow, s, cc + 1)
+                cc -= 1
+            end
+        else
+            for cc in 0:(jb - 1)
+                s = unsafe_load(xrow, cc + 1)
+                for q in 0:(cc - 1)
+                    coeff = _tri_elem_ptr(Float32, A, lda, c0 + q, c0 + cc, tr, cj, unit)
+                    s = muladd(-coeff, unsafe_load(xrow, q + 1), s)
+                end
+                if !unit
+                    d = _tri_elem_ptr(Float32, A, lda, c0 + cc, c0 + cc, tr, cj, false)
+                    s = s / d
+                end
+                unsafe_store!(xrow, s, cc + 1)
+            end
+        end
+        r += 1
+    end
+    return nothing
+end
+
+function _trsm_right_diag_cplx!(
+    ::Type{ComplexF64}, A::Ptr{ComplexF64}, lda::Int, X::Ptr{ComplexF64}, ldx::Int,
+    m::Int, c0::Int, jb::Int, tr::Bool, cj::Bool, unit::Bool, upper::Bool,
+    scratch::Ptr{ComplexF64},
+)
+    R = _real_type(ComplexF64)
+    VW = 4
+    srp = _as_realptr(R, scratch)
+    sip = _padd(srp, jb * VW)
+    cbR = _padd(srp, 2 * jb * VW)
+    cbI = _padd(cbR, jb * jb)
+    if !upper
+        for cc in 0:(jb - 1)
+            colbase = cc * jb
+            if !unit
+                raw = unsafe_load(_padd(A, (c0 + cc) * lda + c0 + cc))
+                v = cj ? _cj(raw) : raw
+                unsafe_store!(cbR, real(v), colbase + cc + 1)
+                unsafe_store!(cbI, imag(v), colbase + cc + 1)
+            end
+            for q in (cc + 1):(jb - 1)
+                raw = if !tr
+                    unsafe_load(_padd(A, (c0 + q) * lda + c0 + cc))
+                else
+                    unsafe_load(_padd(A, (c0 + cc) * lda + c0 + q))
+                end
+                v = cj ? _cj(raw) : raw
+                unsafe_store!(cbR, real(v), colbase + q + 1)
+                unsafe_store!(cbI, imag(v), colbase + q + 1)
+            end
+        end
+    else
+        for cc in 0:(jb - 1)
+            colbase = cc * jb
+            for q in 0:(cc - 1)
+                raw = if !tr
+                    unsafe_load(_padd(A, (c0 + q) * lda + c0 + cc))
+                else
+                    unsafe_load(_padd(A, (c0 + cc) * lda + c0 + q))
+                end
+                v = cj ? _cj(raw) : raw
+                unsafe_store!(cbR, real(v), colbase + q + 1)
+                unsafe_store!(cbI, imag(v), colbase + q + 1)
+            end
+            if !unit
+                raw = unsafe_load(_padd(A, (c0 + cc) * lda + c0 + cc))
+                v = cj ? _cj(raw) : raw
+                unsafe_store!(cbR, real(v), colbase + cc + 1)
+                unsafe_store!(cbI, imag(v), colbase + cc + 1)
+            end
+        end
+    end
+    vzero = _v4splat(zero(R))
+    r = 0
+    while r + VW <= m
+        for l in 0:(VW - 1)
+            rowptr = _padd(X, (r + l) * ldx + c0)
+            for c in 0:(jb - 1)
+                v = unsafe_load(rowptr, c + 1)
+                unsafe_store!(srp, real(v), c * VW + l + 1)
+                unsafe_store!(sip, imag(v), c * VW + l + 1)
+            end
+        end
+        if !upper
+            cc = jb - 1
+            while cc >= 0
+                sR0 = _v4load(_padd(srp, cc * VW)); sI0 = _v4load(_padd(sip, cc * VW))
+                sR1 = vzero; sI1 = vzero; sR2 = vzero; sI2 = vzero; sR3 = vzero; sI3 = vzero
+                colbase = cc * jb
+                q = cc + 1
+                qend = jb
+                while q + 4 <= qend
+                    idx0 = colbase + q + 1
+                    idx1 = idx0 + 1; idx2 = idx0 + 2; idx3 = idx0 + 3
+                    cr0 = unsafe_load(cbR, idx0); ci0 = unsafe_load(cbI, idx0)
+                    cr1 = unsafe_load(cbR, idx1); ci1 = unsafe_load(cbI, idx1)
+                    cr2 = unsafe_load(cbR, idx2); ci2 = unsafe_load(cbI, idx2)
+                    cr3 = unsafe_load(cbR, idx3); ci3 = unsafe_load(cbI, idx3)
+                    qr0 = _v4load(_padd(srp, q * VW)); qi0 = _v4load(_padd(sip, q * VW))
+                    qr1 = _v4load(_padd(srp, (q + 1) * VW)); qi1 = _v4load(_padd(sip, (q + 1) * VW))
+                    qr2 = _v4load(_padd(srp, (q + 2) * VW)); qi2 = _v4load(_padd(sip, (q + 2) * VW))
+                    qr3 = _v4load(_padd(srp, (q + 3) * VW)); qi3 = _v4load(_padd(sip, (q + 3) * VW))
+                    sR0 = _v4fmadd(_v4splat(-cr0), qr0, sR0); sI0 = _v4fmadd(_v4splat(-cr0), qi0, sI0)
+                    sR1 = _v4fmadd(_v4splat(-cr1), qr1, sR1); sI1 = _v4fmadd(_v4splat(-cr1), qi1, sI1)
+                    sR2 = _v4fmadd(_v4splat(-cr2), qr2, sR2); sI2 = _v4fmadd(_v4splat(-cr2), qi2, sI2)
+                    sR3 = _v4fmadd(_v4splat(-cr3), qr3, sR3); sI3 = _v4fmadd(_v4splat(-cr3), qi3, sI3)
+                    sR0 = _v4fmadd(_v4splat(ci0), qi0, sR0); sI0 = _v4fmadd(_v4splat(-ci0), qr0, sI0)
+                    sR1 = _v4fmadd(_v4splat(ci1), qi1, sR1); sI1 = _v4fmadd(_v4splat(-ci1), qr1, sI1)
+                    sR2 = _v4fmadd(_v4splat(ci2), qi2, sR2); sI2 = _v4fmadd(_v4splat(-ci2), qr2, sI2)
+                    sR3 = _v4fmadd(_v4splat(ci3), qi3, sR3); sI3 = _v4fmadd(_v4splat(-ci3), qr3, sI3)
+                    q += 4
+                end
+                while q < qend
+                    idx0 = colbase + q + 1
+                    cr0 = unsafe_load(cbR, idx0); ci0 = unsafe_load(cbI, idx0)
+                    qr0 = _v4load(_padd(srp, q * VW)); qi0 = _v4load(_padd(sip, q * VW))
+                    sR0 = _v4fmadd(_v4splat(-cr0), qr0, sR0); sI0 = _v4fmadd(_v4splat(-cr0), qi0, sI0)
+                    sR0 = _v4fmadd(_v4splat(ci0), qi0, sR0); sI0 = _v4fmadd(_v4splat(-ci0), qr0, sI0)
+                    q += 1
+                end
+                sR = _v4add(_v4add(sR0, sR1), _v4add(sR2, sR3))
+                sI = _v4add(_v4add(sI0, sI1), _v4add(sI2, sI3))
+                if !unit
+                    dr = unsafe_load(cbR, colbase + cc + 1)
+                    di = unsafe_load(cbI, colbase + cc + 1)
+                    invden = inv(dr * dr + di * di)
+                    pr = dr * invden; pi = di * invden
+                    nR = _v4fmadd(_v4splat(pr), sR, _v4mul(_v4splat(pi), sI))
+                    nI = _v4sub(_v4mul(_v4splat(pr), sI), _v4mul(_v4splat(pi), sR))
+                    sR = nR; sI = nI
+                end
+                _v4store!(_padd(srp, cc * VW), sR)
+                _v4store!(_padd(sip, cc * VW), sI)
+                cc -= 1
+            end
+        else
+            for cc in 0:(jb - 1)
+                sR0 = _v4load(_padd(srp, cc * VW)); sI0 = _v4load(_padd(sip, cc * VW))
+                sR1 = vzero; sI1 = vzero; sR2 = vzero; sI2 = vzero; sR3 = vzero; sI3 = vzero
+                colbase = cc * jb
+                q = 0
+                qend = cc
+                while q + 4 <= qend
+                    idx0 = colbase + q + 1
+                    idx1 = idx0 + 1; idx2 = idx0 + 2; idx3 = idx0 + 3
+                    cr0 = unsafe_load(cbR, idx0); ci0 = unsafe_load(cbI, idx0)
+                    cr1 = unsafe_load(cbR, idx1); ci1 = unsafe_load(cbI, idx1)
+                    cr2 = unsafe_load(cbR, idx2); ci2 = unsafe_load(cbI, idx2)
+                    cr3 = unsafe_load(cbR, idx3); ci3 = unsafe_load(cbI, idx3)
+                    qr0 = _v4load(_padd(srp, q * VW)); qi0 = _v4load(_padd(sip, q * VW))
+                    qr1 = _v4load(_padd(srp, (q + 1) * VW)); qi1 = _v4load(_padd(sip, (q + 1) * VW))
+                    qr2 = _v4load(_padd(srp, (q + 2) * VW)); qi2 = _v4load(_padd(sip, (q + 2) * VW))
+                    qr3 = _v4load(_padd(srp, (q + 3) * VW)); qi3 = _v4load(_padd(sip, (q + 3) * VW))
+                    sR0 = _v4fmadd(_v4splat(-cr0), qr0, sR0); sI0 = _v4fmadd(_v4splat(-cr0), qi0, sI0)
+                    sR1 = _v4fmadd(_v4splat(-cr1), qr1, sR1); sI1 = _v4fmadd(_v4splat(-cr1), qi1, sI1)
+                    sR2 = _v4fmadd(_v4splat(-cr2), qr2, sR2); sI2 = _v4fmadd(_v4splat(-cr2), qi2, sI2)
+                    sR3 = _v4fmadd(_v4splat(-cr3), qr3, sR3); sI3 = _v4fmadd(_v4splat(-cr3), qi3, sI3)
+                    sR0 = _v4fmadd(_v4splat(ci0), qi0, sR0); sI0 = _v4fmadd(_v4splat(-ci0), qr0, sI0)
+                    sR1 = _v4fmadd(_v4splat(ci1), qi1, sR1); sI1 = _v4fmadd(_v4splat(-ci1), qr1, sI1)
+                    sR2 = _v4fmadd(_v4splat(ci2), qi2, sR2); sI2 = _v4fmadd(_v4splat(-ci2), qr2, sI2)
+                    sR3 = _v4fmadd(_v4splat(ci3), qi3, sR3); sI3 = _v4fmadd(_v4splat(-ci3), qr3, sI3)
+                    q += 4
+                end
+                while q < qend
+                    idx0 = colbase + q + 1
+                    cr0 = unsafe_load(cbR, idx0); ci0 = unsafe_load(cbI, idx0)
+                    qr0 = _v4load(_padd(srp, q * VW)); qi0 = _v4load(_padd(sip, q * VW))
+                    sR0 = _v4fmadd(_v4splat(-cr0), qr0, sR0); sI0 = _v4fmadd(_v4splat(-cr0), qi0, sI0)
+                    sR0 = _v4fmadd(_v4splat(ci0), qi0, sR0); sI0 = _v4fmadd(_v4splat(-ci0), qr0, sI0)
+                    q += 1
+                end
+                sR = _v4add(_v4add(sR0, sR1), _v4add(sR2, sR3))
+                sI = _v4add(_v4add(sI0, sI1), _v4add(sI2, sI3))
+                if !unit
+                    dr = unsafe_load(cbR, colbase + cc + 1)
+                    di = unsafe_load(cbI, colbase + cc + 1)
+                    invden = inv(dr * dr + di * di)
+                    pr = dr * invden; pi = di * invden
+                    nR = _v4fmadd(_v4splat(pr), sR, _v4mul(_v4splat(pi), sI))
+                    nI = _v4sub(_v4mul(_v4splat(pr), sI), _v4mul(_v4splat(pi), sR))
+                    sR = nR; sI = nI
+                end
+                _v4store!(_padd(srp, cc * VW), sR)
+                _v4store!(_padd(sip, cc * VW), sI)
+            end
+        end
+        for l in 0:(VW - 1)
+            rowout = _padd(X, (r + l) * ldx + c0)
+            for c in 0:(jb - 1)
+                re = unsafe_load(srp, c * VW + l + 1)
+                im = unsafe_load(sip, c * VW + l + 1)
+                unsafe_store!(rowout, ComplexF64(re, im), c + 1)
+            end
+        end
+        r += VW
+    end
+    while r < m
+        xrow = _padd(X, r * ldx + c0)
+        if !upper
+            cc = jb - 1
+            while cc >= 0
+                s = unsafe_load(xrow, cc + 1)
+                q = cc + 1
+                while q < jb
+                    coeff = _tri_elem_ptr(ComplexF64, A, lda, c0 + q, c0 + cc, tr, cj, unit)
+                    s -= coeff * unsafe_load(xrow, q + 1)
+                    q += 1
+                end
+                if !unit
+                    d = _tri_elem_ptr(ComplexF64, A, lda, c0 + cc, c0 + cc, tr, cj, false)
+                    s /= d
+                end
+                unsafe_store!(xrow, s, cc + 1)
+                cc -= 1
+            end
+        else
+            for cc in 0:(jb - 1)
+                s = unsafe_load(xrow, cc + 1)
+                for q in 0:(cc - 1)
+                    coeff = _tri_elem_ptr(ComplexF64, A, lda, c0 + q, c0 + cc, tr, cj, unit)
+                    s -= coeff * unsafe_load(xrow, q + 1)
+                end
+                if !unit
+                    d = _tri_elem_ptr(ComplexF64, A, lda, c0 + cc, c0 + cc, tr, cj, false)
+                    s /= d
+                end
+                unsafe_store!(xrow, s, cc + 1)
+            end
+        end
+        r += 1
+    end
+    return nothing
+end
+
+function _trsm_right_diag_cplx!(
+    ::Type{ComplexF32}, A::Ptr{ComplexF32}, lda::Int, X::Ptr{ComplexF32}, ldx::Int,
+    m::Int, c0::Int, jb::Int, tr::Bool, cj::Bool, unit::Bool, upper::Bool,
+    scratch::Ptr{ComplexF32},
+)
+    R = _real_type(ComplexF32)
+    VW = 8
+    srp = _as_realptr(R, scratch)
+    sip = _padd(srp, jb * VW)
+    cbR = _padd(srp, 2 * jb * VW)
+    cbI = _padd(cbR, jb * jb)
+    if !upper
+        for cc in 0:(jb - 1)
+            colbase = cc * jb
+            if !unit
+                raw = unsafe_load(_padd(A, (c0 + cc) * lda + c0 + cc))
+                v = cj ? _cj(raw) : raw
+                unsafe_store!(cbR, real(v), colbase + cc + 1)
+                unsafe_store!(cbI, imag(v), colbase + cc + 1)
+            end
+            for q in (cc + 1):(jb - 1)
+                raw = if !tr
+                    unsafe_load(_padd(A, (c0 + q) * lda + c0 + cc))
+                else
+                    unsafe_load(_padd(A, (c0 + cc) * lda + c0 + q))
+                end
+                v = cj ? _cj(raw) : raw
+                unsafe_store!(cbR, real(v), colbase + q + 1)
+                unsafe_store!(cbI, imag(v), colbase + q + 1)
+            end
+        end
+    else
+        for cc in 0:(jb - 1)
+            colbase = cc * jb
+            for q in 0:(cc - 1)
+                raw = if !tr
+                    unsafe_load(_padd(A, (c0 + q) * lda + c0 + cc))
+                else
+                    unsafe_load(_padd(A, (c0 + cc) * lda + c0 + q))
+                end
+                v = cj ? _cj(raw) : raw
+                unsafe_store!(cbR, real(v), colbase + q + 1)
+                unsafe_store!(cbI, imag(v), colbase + q + 1)
+            end
+            if !unit
+                raw = unsafe_load(_padd(A, (c0 + cc) * lda + c0 + cc))
+                v = cj ? _cj(raw) : raw
+                unsafe_store!(cbR, real(v), colbase + cc + 1)
+                unsafe_store!(cbI, imag(v), colbase + cc + 1)
+            end
+        end
+    end
+    vzero = _v8splat(zero(R))
+    r = 0
+    while r + VW <= m
+        for l in 0:(VW - 1)
+            rowptr = _padd(X, (r + l) * ldx + c0)
+            for c in 0:(jb - 1)
+                v = unsafe_load(rowptr, c + 1)
+                unsafe_store!(srp, real(v), c * VW + l + 1)
+                unsafe_store!(sip, imag(v), c * VW + l + 1)
+            end
+        end
+        if !upper
+            cc = jb - 1
+            while cc >= 0
+                sR0 = _v8load(_padd(srp, cc * VW)); sI0 = _v8load(_padd(sip, cc * VW))
+                sR1 = vzero; sI1 = vzero; sR2 = vzero; sI2 = vzero; sR3 = vzero; sI3 = vzero
+                colbase = cc * jb
+                q = cc + 1
+                qend = jb
+                while q + 4 <= qend
+                    idx0 = colbase + q + 1
+                    idx1 = idx0 + 1; idx2 = idx0 + 2; idx3 = idx0 + 3
+                    cr0 = unsafe_load(cbR, idx0); ci0 = unsafe_load(cbI, idx0)
+                    cr1 = unsafe_load(cbR, idx1); ci1 = unsafe_load(cbI, idx1)
+                    cr2 = unsafe_load(cbR, idx2); ci2 = unsafe_load(cbI, idx2)
+                    cr3 = unsafe_load(cbR, idx3); ci3 = unsafe_load(cbI, idx3)
+                    qr0 = _v8load(_padd(srp, q * VW)); qi0 = _v8load(_padd(sip, q * VW))
+                    qr1 = _v8load(_padd(srp, (q + 1) * VW)); qi1 = _v8load(_padd(sip, (q + 1) * VW))
+                    qr2 = _v8load(_padd(srp, (q + 2) * VW)); qi2 = _v8load(_padd(sip, (q + 2) * VW))
+                    qr3 = _v8load(_padd(srp, (q + 3) * VW)); qi3 = _v8load(_padd(sip, (q + 3) * VW))
+                    sR0 = _v8fmadd(_v8splat(-cr0), qr0, sR0); sI0 = _v8fmadd(_v8splat(-cr0), qi0, sI0)
+                    sR1 = _v8fmadd(_v8splat(-cr1), qr1, sR1); sI1 = _v8fmadd(_v8splat(-cr1), qi1, sI1)
+                    sR2 = _v8fmadd(_v8splat(-cr2), qr2, sR2); sI2 = _v8fmadd(_v8splat(-cr2), qi2, sI2)
+                    sR3 = _v8fmadd(_v8splat(-cr3), qr3, sR3); sI3 = _v8fmadd(_v8splat(-cr3), qi3, sI3)
+                    sR0 = _v8fmadd(_v8splat(ci0), qi0, sR0); sI0 = _v8fmadd(_v8splat(-ci0), qr0, sI0)
+                    sR1 = _v8fmadd(_v8splat(ci1), qi1, sR1); sI1 = _v8fmadd(_v8splat(-ci1), qr1, sI1)
+                    sR2 = _v8fmadd(_v8splat(ci2), qi2, sR2); sI2 = _v8fmadd(_v8splat(-ci2), qr2, sI2)
+                    sR3 = _v8fmadd(_v8splat(ci3), qi3, sR3); sI3 = _v8fmadd(_v8splat(-ci3), qr3, sI3)
+                    q += 4
+                end
+                while q < qend
+                    idx0 = colbase + q + 1
+                    cr0 = unsafe_load(cbR, idx0); ci0 = unsafe_load(cbI, idx0)
+                    qr0 = _v8load(_padd(srp, q * VW)); qi0 = _v8load(_padd(sip, q * VW))
+                    sR0 = _v8fmadd(_v8splat(-cr0), qr0, sR0); sI0 = _v8fmadd(_v8splat(-cr0), qi0, sI0)
+                    sR0 = _v8fmadd(_v8splat(ci0), qi0, sR0); sI0 = _v8fmadd(_v8splat(-ci0), qr0, sI0)
+                    q += 1
+                end
+                sR = _v8add(_v8add(sR0, sR1), _v8add(sR2, sR3))
+                sI = _v8add(_v8add(sI0, sI1), _v8add(sI2, sI3))
+                if !unit
+                    dr = unsafe_load(cbR, colbase + cc + 1)
+                    di = unsafe_load(cbI, colbase + cc + 1)
+                    invden = inv(dr * dr + di * di)
+                    pr = dr * invden; pi = di * invden
+                    nR = _v8fmadd(_v8splat(pr), sR, _v8mul(_v8splat(pi), sI))
+                    nI = _v8sub(_v8mul(_v8splat(pr), sI), _v8mul(_v8splat(pi), sR))
+                    sR = nR; sI = nI
+                end
+                _v8store!(_padd(srp, cc * VW), sR)
+                _v8store!(_padd(sip, cc * VW), sI)
+                cc -= 1
+            end
+        else
+            for cc in 0:(jb - 1)
+                sR0 = _v8load(_padd(srp, cc * VW)); sI0 = _v8load(_padd(sip, cc * VW))
+                sR1 = vzero; sI1 = vzero; sR2 = vzero; sI2 = vzero; sR3 = vzero; sI3 = vzero
+                colbase = cc * jb
+                q = 0
+                qend = cc
+                while q + 4 <= qend
+                    idx0 = colbase + q + 1
+                    idx1 = idx0 + 1; idx2 = idx0 + 2; idx3 = idx0 + 3
+                    cr0 = unsafe_load(cbR, idx0); ci0 = unsafe_load(cbI, idx0)
+                    cr1 = unsafe_load(cbR, idx1); ci1 = unsafe_load(cbI, idx1)
+                    cr2 = unsafe_load(cbR, idx2); ci2 = unsafe_load(cbI, idx2)
+                    cr3 = unsafe_load(cbR, idx3); ci3 = unsafe_load(cbI, idx3)
+                    qr0 = _v8load(_padd(srp, q * VW)); qi0 = _v8load(_padd(sip, q * VW))
+                    qr1 = _v8load(_padd(srp, (q + 1) * VW)); qi1 = _v8load(_padd(sip, (q + 1) * VW))
+                    qr2 = _v8load(_padd(srp, (q + 2) * VW)); qi2 = _v8load(_padd(sip, (q + 2) * VW))
+                    qr3 = _v8load(_padd(srp, (q + 3) * VW)); qi3 = _v8load(_padd(sip, (q + 3) * VW))
+                    sR0 = _v8fmadd(_v8splat(-cr0), qr0, sR0); sI0 = _v8fmadd(_v8splat(-cr0), qi0, sI0)
+                    sR1 = _v8fmadd(_v8splat(-cr1), qr1, sR1); sI1 = _v8fmadd(_v8splat(-cr1), qi1, sI1)
+                    sR2 = _v8fmadd(_v8splat(-cr2), qr2, sR2); sI2 = _v8fmadd(_v8splat(-cr2), qi2, sI2)
+                    sR3 = _v8fmadd(_v8splat(-cr3), qr3, sR3); sI3 = _v8fmadd(_v8splat(-cr3), qi3, sI3)
+                    sR0 = _v8fmadd(_v8splat(ci0), qi0, sR0); sI0 = _v8fmadd(_v8splat(-ci0), qr0, sI0)
+                    sR1 = _v8fmadd(_v8splat(ci1), qi1, sR1); sI1 = _v8fmadd(_v8splat(-ci1), qr1, sI1)
+                    sR2 = _v8fmadd(_v8splat(ci2), qi2, sR2); sI2 = _v8fmadd(_v8splat(-ci2), qr2, sI2)
+                    sR3 = _v8fmadd(_v8splat(ci3), qi3, sR3); sI3 = _v8fmadd(_v8splat(-ci3), qr3, sI3)
+                    q += 4
+                end
+                while q < qend
+                    idx0 = colbase + q + 1
+                    cr0 = unsafe_load(cbR, idx0); ci0 = unsafe_load(cbI, idx0)
+                    qr0 = _v8load(_padd(srp, q * VW)); qi0 = _v8load(_padd(sip, q * VW))
+                    sR0 = _v8fmadd(_v8splat(-cr0), qr0, sR0); sI0 = _v8fmadd(_v8splat(-cr0), qi0, sI0)
+                    sR0 = _v8fmadd(_v8splat(ci0), qi0, sR0); sI0 = _v8fmadd(_v8splat(-ci0), qr0, sI0)
+                    q += 1
+                end
+                sR = _v8add(_v8add(sR0, sR1), _v8add(sR2, sR3))
+                sI = _v8add(_v8add(sI0, sI1), _v8add(sI2, sI3))
+                if !unit
+                    dr = unsafe_load(cbR, colbase + cc + 1)
+                    di = unsafe_load(cbI, colbase + cc + 1)
+                    invden = inv(dr * dr + di * di)
+                    pr = dr * invden; pi = di * invden
+                    nR = _v8fmadd(_v8splat(pr), sR, _v8mul(_v8splat(pi), sI))
+                    nI = _v8sub(_v8mul(_v8splat(pr), sI), _v8mul(_v8splat(pi), sR))
+                    sR = nR; sI = nI
+                end
+                _v8store!(_padd(srp, cc * VW), sR)
+                _v8store!(_padd(sip, cc * VW), sI)
+            end
+        end
+        for l in 0:(VW - 1)
+            rowout = _padd(X, (r + l) * ldx + c0)
+            for c in 0:(jb - 1)
+                re = unsafe_load(srp, c * VW + l + 1)
+                im = unsafe_load(sip, c * VW + l + 1)
+                unsafe_store!(rowout, ComplexF32(re, im), c + 1)
+            end
+        end
+        r += VW
+    end
+    while r < m
+        xrow = _padd(X, r * ldx + c0)
+        if !upper
+            cc = jb - 1
+            while cc >= 0
+                s = unsafe_load(xrow, cc + 1)
+                q = cc + 1
+                while q < jb
+                    coeff = _tri_elem_ptr(ComplexF32, A, lda, c0 + q, c0 + cc, tr, cj, unit)
+                    s -= coeff * unsafe_load(xrow, q + 1)
+                    q += 1
+                end
+                if !unit
+                    d = _tri_elem_ptr(ComplexF32, A, lda, c0 + cc, c0 + cc, tr, cj, false)
+                    s /= d
+                end
+                unsafe_store!(xrow, s, cc + 1)
+                cc -= 1
+            end
+        else
+            for cc in 0:(jb - 1)
+                s = unsafe_load(xrow, cc + 1)
+                for q in 0:(cc - 1)
+                    coeff = _tri_elem_ptr(ComplexF32, A, lda, c0 + q, c0 + cc, tr, cj, unit)
+                    s -= coeff * unsafe_load(xrow, q + 1)
+                end
+                if !unit
+                    d = _tri_elem_ptr(ComplexF32, A, lda, c0 + cc, c0 + cc, tr, cj, false)
+                    s /= d
+                end
+                unsafe_store!(xrow, s, cc + 1)
+            end
+        end
+        r += 1
+    end
+    return nothing
+end
+
+function _trsm_right_fixed16_f64!(
+    A::Ptr{Float64}, lda::Int, X::Ptr{Float64}, ldx::Int,
+    m::Int, c0::Int, tr::Bool, cj::Bool, unit::Bool, upper::Bool,
+    scratch::Ptr{Float64},
+)
+    xbuf = scratch
+    cbuf = _padd(scratch, 128)
+    invdiag = _padd(scratch, 384)
+    for cc in 0:15
+        if !upper
+            for q in (cc + 1):15
+                unsafe_store!(cbuf, _tri_elem_ptr(Float64, A, lda, c0 + q, c0 + cc, tr, cj, false), cc * 16 + q + 1)
+            end
+        else
+            for q in 0:(cc - 1)
+                unsafe_store!(cbuf, _tri_elem_ptr(Float64, A, lda, c0 + q, c0 + cc, tr, cj, false), cc * 16 + q + 1)
+            end
+        end
+        id = if unit
+            one(Float64)
+        else
+            d = _tri_elem_ptr(Float64, A, lda, c0 + cc, c0 + cc, tr, cj, false)
+            one(Float64) / d
+        end
+        unsafe_store!(invdiag, id, cc + 1)
+    end
+    z = _v4splat(zero(Float64))
+    r = 0
+    while r + 8 <= m
+            _transpose4x4_f64!(_padd(X, r * ldx + c0 + 0), ldx * 8, _padd(xbuf, 0), 4 * 8)
+            _transpose4x4_f64!(_padd(X, (r + 4) * ldx + c0 + 0), ldx * 8, _padd(xbuf, 64), 4 * 8)
+            _transpose4x4_f64!(_padd(X, r * ldx + c0 + 4), ldx * 8, _padd(xbuf, 16), 4 * 8)
+            _transpose4x4_f64!(_padd(X, (r + 4) * ldx + c0 + 4), ldx * 8, _padd(xbuf, 80), 4 * 8)
+            _transpose4x4_f64!(_padd(X, r * ldx + c0 + 8), ldx * 8, _padd(xbuf, 32), 4 * 8)
+            _transpose4x4_f64!(_padd(X, (r + 4) * ldx + c0 + 8), ldx * 8, _padd(xbuf, 96), 4 * 8)
+            _transpose4x4_f64!(_padd(X, r * ldx + c0 + 12), ldx * 8, _padd(xbuf, 48), 4 * 8)
+            _transpose4x4_f64!(_padd(X, (r + 4) * ldx + c0 + 12), ldx * 8, _padd(xbuf, 112), 4 * 8)
+        if !upper
+            s0 = _v4load(_padd(xbuf, 60))
+            t0 = _v4load(_padd(xbuf, 124))
+            s1 = z; s2 = z; s3 = z; t1 = z; t2 = z; t3 = z
+            s0 = _v4add(_v4add(s0, s1), _v4add(s2, s3)); t0 = _v4add(_v4add(t0, t1), _v4add(t2, t3))
+            iv = _v4splat(unsafe_load(invdiag, 16)); s0 = _v4mul(s0, iv); t0 = _v4mul(t0, iv)
+            _v4store!(_padd(xbuf, 60), s0); _v4store!(_padd(xbuf, 124), t0)
+            s0 = _v4load(_padd(xbuf, 56))
+            t0 = _v4load(_padd(xbuf, 120))
+            s1 = z; s2 = z; s3 = z; t1 = z; t2 = z; t3 = z
+            cv = _v4splat(-unsafe_load(cbuf, 240)); s0 = _v4fmadd(cv, _v4load(_padd(xbuf, 60)), s0); t0 = _v4fmadd(cv, _v4load(_padd(xbuf, 124)), t0)
+            s0 = _v4add(_v4add(s0, s1), _v4add(s2, s3)); t0 = _v4add(_v4add(t0, t1), _v4add(t2, t3))
+            iv = _v4splat(unsafe_load(invdiag, 15)); s0 = _v4mul(s0, iv); t0 = _v4mul(t0, iv)
+            _v4store!(_padd(xbuf, 56), s0); _v4store!(_padd(xbuf, 120), t0)
+            s0 = _v4load(_padd(xbuf, 52))
+            t0 = _v4load(_padd(xbuf, 116))
+            s1 = z; s2 = z; s3 = z; t1 = z; t2 = z; t3 = z
+            cv = _v4splat(-unsafe_load(cbuf, 223)); s0 = _v4fmadd(cv, _v4load(_padd(xbuf, 56)), s0); t0 = _v4fmadd(cv, _v4load(_padd(xbuf, 120)), t0)
+            cv = _v4splat(-unsafe_load(cbuf, 224)); s1 = _v4fmadd(cv, _v4load(_padd(xbuf, 60)), s1); t1 = _v4fmadd(cv, _v4load(_padd(xbuf, 124)), t1)
+            s0 = _v4add(_v4add(s0, s1), _v4add(s2, s3)); t0 = _v4add(_v4add(t0, t1), _v4add(t2, t3))
+            iv = _v4splat(unsafe_load(invdiag, 14)); s0 = _v4mul(s0, iv); t0 = _v4mul(t0, iv)
+            _v4store!(_padd(xbuf, 52), s0); _v4store!(_padd(xbuf, 116), t0)
+            s0 = _v4load(_padd(xbuf, 48))
+            t0 = _v4load(_padd(xbuf, 112))
+            s1 = z; s2 = z; s3 = z; t1 = z; t2 = z; t3 = z
+            cv = _v4splat(-unsafe_load(cbuf, 206)); s0 = _v4fmadd(cv, _v4load(_padd(xbuf, 52)), s0); t0 = _v4fmadd(cv, _v4load(_padd(xbuf, 116)), t0)
+            cv = _v4splat(-unsafe_load(cbuf, 207)); s1 = _v4fmadd(cv, _v4load(_padd(xbuf, 56)), s1); t1 = _v4fmadd(cv, _v4load(_padd(xbuf, 120)), t1)
+            cv = _v4splat(-unsafe_load(cbuf, 208)); s2 = _v4fmadd(cv, _v4load(_padd(xbuf, 60)), s2); t2 = _v4fmadd(cv, _v4load(_padd(xbuf, 124)), t2)
+            s0 = _v4add(_v4add(s0, s1), _v4add(s2, s3)); t0 = _v4add(_v4add(t0, t1), _v4add(t2, t3))
+            iv = _v4splat(unsafe_load(invdiag, 13)); s0 = _v4mul(s0, iv); t0 = _v4mul(t0, iv)
+            _v4store!(_padd(xbuf, 48), s0); _v4store!(_padd(xbuf, 112), t0)
+            s0 = _v4load(_padd(xbuf, 44))
+            t0 = _v4load(_padd(xbuf, 108))
+            s1 = z; s2 = z; s3 = z; t1 = z; t2 = z; t3 = z
+            cv = _v4splat(-unsafe_load(cbuf, 189)); s0 = _v4fmadd(cv, _v4load(_padd(xbuf, 48)), s0); t0 = _v4fmadd(cv, _v4load(_padd(xbuf, 112)), t0)
+            cv = _v4splat(-unsafe_load(cbuf, 190)); s1 = _v4fmadd(cv, _v4load(_padd(xbuf, 52)), s1); t1 = _v4fmadd(cv, _v4load(_padd(xbuf, 116)), t1)
+            cv = _v4splat(-unsafe_load(cbuf, 191)); s2 = _v4fmadd(cv, _v4load(_padd(xbuf, 56)), s2); t2 = _v4fmadd(cv, _v4load(_padd(xbuf, 120)), t2)
+            cv = _v4splat(-unsafe_load(cbuf, 192)); s3 = _v4fmadd(cv, _v4load(_padd(xbuf, 60)), s3); t3 = _v4fmadd(cv, _v4load(_padd(xbuf, 124)), t3)
+            s0 = _v4add(_v4add(s0, s1), _v4add(s2, s3)); t0 = _v4add(_v4add(t0, t1), _v4add(t2, t3))
+            iv = _v4splat(unsafe_load(invdiag, 12)); s0 = _v4mul(s0, iv); t0 = _v4mul(t0, iv)
+            _v4store!(_padd(xbuf, 44), s0); _v4store!(_padd(xbuf, 108), t0)
+            s0 = _v4load(_padd(xbuf, 40))
+            t0 = _v4load(_padd(xbuf, 104))
+            s1 = z; s2 = z; s3 = z; t1 = z; t2 = z; t3 = z
+            cv = _v4splat(-unsafe_load(cbuf, 172)); s0 = _v4fmadd(cv, _v4load(_padd(xbuf, 44)), s0); t0 = _v4fmadd(cv, _v4load(_padd(xbuf, 108)), t0)
+            cv = _v4splat(-unsafe_load(cbuf, 173)); s1 = _v4fmadd(cv, _v4load(_padd(xbuf, 48)), s1); t1 = _v4fmadd(cv, _v4load(_padd(xbuf, 112)), t1)
+            cv = _v4splat(-unsafe_load(cbuf, 174)); s2 = _v4fmadd(cv, _v4load(_padd(xbuf, 52)), s2); t2 = _v4fmadd(cv, _v4load(_padd(xbuf, 116)), t2)
+            cv = _v4splat(-unsafe_load(cbuf, 175)); s3 = _v4fmadd(cv, _v4load(_padd(xbuf, 56)), s3); t3 = _v4fmadd(cv, _v4load(_padd(xbuf, 120)), t3)
+            cv = _v4splat(-unsafe_load(cbuf, 176)); s0 = _v4fmadd(cv, _v4load(_padd(xbuf, 60)), s0); t0 = _v4fmadd(cv, _v4load(_padd(xbuf, 124)), t0)
+            s0 = _v4add(_v4add(s0, s1), _v4add(s2, s3)); t0 = _v4add(_v4add(t0, t1), _v4add(t2, t3))
+            iv = _v4splat(unsafe_load(invdiag, 11)); s0 = _v4mul(s0, iv); t0 = _v4mul(t0, iv)
+            _v4store!(_padd(xbuf, 40), s0); _v4store!(_padd(xbuf, 104), t0)
+            s0 = _v4load(_padd(xbuf, 36))
+            t0 = _v4load(_padd(xbuf, 100))
+            s1 = z; s2 = z; s3 = z; t1 = z; t2 = z; t3 = z
+            cv = _v4splat(-unsafe_load(cbuf, 155)); s0 = _v4fmadd(cv, _v4load(_padd(xbuf, 40)), s0); t0 = _v4fmadd(cv, _v4load(_padd(xbuf, 104)), t0)
+            cv = _v4splat(-unsafe_load(cbuf, 156)); s1 = _v4fmadd(cv, _v4load(_padd(xbuf, 44)), s1); t1 = _v4fmadd(cv, _v4load(_padd(xbuf, 108)), t1)
+            cv = _v4splat(-unsafe_load(cbuf, 157)); s2 = _v4fmadd(cv, _v4load(_padd(xbuf, 48)), s2); t2 = _v4fmadd(cv, _v4load(_padd(xbuf, 112)), t2)
+            cv = _v4splat(-unsafe_load(cbuf, 158)); s3 = _v4fmadd(cv, _v4load(_padd(xbuf, 52)), s3); t3 = _v4fmadd(cv, _v4load(_padd(xbuf, 116)), t3)
+            cv = _v4splat(-unsafe_load(cbuf, 159)); s0 = _v4fmadd(cv, _v4load(_padd(xbuf, 56)), s0); t0 = _v4fmadd(cv, _v4load(_padd(xbuf, 120)), t0)
+            cv = _v4splat(-unsafe_load(cbuf, 160)); s1 = _v4fmadd(cv, _v4load(_padd(xbuf, 60)), s1); t1 = _v4fmadd(cv, _v4load(_padd(xbuf, 124)), t1)
+            s0 = _v4add(_v4add(s0, s1), _v4add(s2, s3)); t0 = _v4add(_v4add(t0, t1), _v4add(t2, t3))
+            iv = _v4splat(unsafe_load(invdiag, 10)); s0 = _v4mul(s0, iv); t0 = _v4mul(t0, iv)
+            _v4store!(_padd(xbuf, 36), s0); _v4store!(_padd(xbuf, 100), t0)
+            s0 = _v4load(_padd(xbuf, 32))
+            t0 = _v4load(_padd(xbuf, 96))
+            s1 = z; s2 = z; s3 = z; t1 = z; t2 = z; t3 = z
+            cv = _v4splat(-unsafe_load(cbuf, 138)); s0 = _v4fmadd(cv, _v4load(_padd(xbuf, 36)), s0); t0 = _v4fmadd(cv, _v4load(_padd(xbuf, 100)), t0)
+            cv = _v4splat(-unsafe_load(cbuf, 139)); s1 = _v4fmadd(cv, _v4load(_padd(xbuf, 40)), s1); t1 = _v4fmadd(cv, _v4load(_padd(xbuf, 104)), t1)
+            cv = _v4splat(-unsafe_load(cbuf, 140)); s2 = _v4fmadd(cv, _v4load(_padd(xbuf, 44)), s2); t2 = _v4fmadd(cv, _v4load(_padd(xbuf, 108)), t2)
+            cv = _v4splat(-unsafe_load(cbuf, 141)); s3 = _v4fmadd(cv, _v4load(_padd(xbuf, 48)), s3); t3 = _v4fmadd(cv, _v4load(_padd(xbuf, 112)), t3)
+            cv = _v4splat(-unsafe_load(cbuf, 142)); s0 = _v4fmadd(cv, _v4load(_padd(xbuf, 52)), s0); t0 = _v4fmadd(cv, _v4load(_padd(xbuf, 116)), t0)
+            cv = _v4splat(-unsafe_load(cbuf, 143)); s1 = _v4fmadd(cv, _v4load(_padd(xbuf, 56)), s1); t1 = _v4fmadd(cv, _v4load(_padd(xbuf, 120)), t1)
+            cv = _v4splat(-unsafe_load(cbuf, 144)); s2 = _v4fmadd(cv, _v4load(_padd(xbuf, 60)), s2); t2 = _v4fmadd(cv, _v4load(_padd(xbuf, 124)), t2)
+            s0 = _v4add(_v4add(s0, s1), _v4add(s2, s3)); t0 = _v4add(_v4add(t0, t1), _v4add(t2, t3))
+            iv = _v4splat(unsafe_load(invdiag, 9)); s0 = _v4mul(s0, iv); t0 = _v4mul(t0, iv)
+            _v4store!(_padd(xbuf, 32), s0); _v4store!(_padd(xbuf, 96), t0)
+            s0 = _v4load(_padd(xbuf, 28))
+            t0 = _v4load(_padd(xbuf, 92))
+            s1 = z; s2 = z; s3 = z; t1 = z; t2 = z; t3 = z
+            cv = _v4splat(-unsafe_load(cbuf, 121)); s0 = _v4fmadd(cv, _v4load(_padd(xbuf, 32)), s0); t0 = _v4fmadd(cv, _v4load(_padd(xbuf, 96)), t0)
+            cv = _v4splat(-unsafe_load(cbuf, 122)); s1 = _v4fmadd(cv, _v4load(_padd(xbuf, 36)), s1); t1 = _v4fmadd(cv, _v4load(_padd(xbuf, 100)), t1)
+            cv = _v4splat(-unsafe_load(cbuf, 123)); s2 = _v4fmadd(cv, _v4load(_padd(xbuf, 40)), s2); t2 = _v4fmadd(cv, _v4load(_padd(xbuf, 104)), t2)
+            cv = _v4splat(-unsafe_load(cbuf, 124)); s3 = _v4fmadd(cv, _v4load(_padd(xbuf, 44)), s3); t3 = _v4fmadd(cv, _v4load(_padd(xbuf, 108)), t3)
+            cv = _v4splat(-unsafe_load(cbuf, 125)); s0 = _v4fmadd(cv, _v4load(_padd(xbuf, 48)), s0); t0 = _v4fmadd(cv, _v4load(_padd(xbuf, 112)), t0)
+            cv = _v4splat(-unsafe_load(cbuf, 126)); s1 = _v4fmadd(cv, _v4load(_padd(xbuf, 52)), s1); t1 = _v4fmadd(cv, _v4load(_padd(xbuf, 116)), t1)
+            cv = _v4splat(-unsafe_load(cbuf, 127)); s2 = _v4fmadd(cv, _v4load(_padd(xbuf, 56)), s2); t2 = _v4fmadd(cv, _v4load(_padd(xbuf, 120)), t2)
+            cv = _v4splat(-unsafe_load(cbuf, 128)); s3 = _v4fmadd(cv, _v4load(_padd(xbuf, 60)), s3); t3 = _v4fmadd(cv, _v4load(_padd(xbuf, 124)), t3)
+            s0 = _v4add(_v4add(s0, s1), _v4add(s2, s3)); t0 = _v4add(_v4add(t0, t1), _v4add(t2, t3))
+            iv = _v4splat(unsafe_load(invdiag, 8)); s0 = _v4mul(s0, iv); t0 = _v4mul(t0, iv)
+            _v4store!(_padd(xbuf, 28), s0); _v4store!(_padd(xbuf, 92), t0)
+            s0 = _v4load(_padd(xbuf, 24))
+            t0 = _v4load(_padd(xbuf, 88))
+            s1 = z; s2 = z; s3 = z; t1 = z; t2 = z; t3 = z
+            cv = _v4splat(-unsafe_load(cbuf, 104)); s0 = _v4fmadd(cv, _v4load(_padd(xbuf, 28)), s0); t0 = _v4fmadd(cv, _v4load(_padd(xbuf, 92)), t0)
+            cv = _v4splat(-unsafe_load(cbuf, 105)); s1 = _v4fmadd(cv, _v4load(_padd(xbuf, 32)), s1); t1 = _v4fmadd(cv, _v4load(_padd(xbuf, 96)), t1)
+            cv = _v4splat(-unsafe_load(cbuf, 106)); s2 = _v4fmadd(cv, _v4load(_padd(xbuf, 36)), s2); t2 = _v4fmadd(cv, _v4load(_padd(xbuf, 100)), t2)
+            cv = _v4splat(-unsafe_load(cbuf, 107)); s3 = _v4fmadd(cv, _v4load(_padd(xbuf, 40)), s3); t3 = _v4fmadd(cv, _v4load(_padd(xbuf, 104)), t3)
+            cv = _v4splat(-unsafe_load(cbuf, 108)); s0 = _v4fmadd(cv, _v4load(_padd(xbuf, 44)), s0); t0 = _v4fmadd(cv, _v4load(_padd(xbuf, 108)), t0)
+            cv = _v4splat(-unsafe_load(cbuf, 109)); s1 = _v4fmadd(cv, _v4load(_padd(xbuf, 48)), s1); t1 = _v4fmadd(cv, _v4load(_padd(xbuf, 112)), t1)
+            cv = _v4splat(-unsafe_load(cbuf, 110)); s2 = _v4fmadd(cv, _v4load(_padd(xbuf, 52)), s2); t2 = _v4fmadd(cv, _v4load(_padd(xbuf, 116)), t2)
+            cv = _v4splat(-unsafe_load(cbuf, 111)); s3 = _v4fmadd(cv, _v4load(_padd(xbuf, 56)), s3); t3 = _v4fmadd(cv, _v4load(_padd(xbuf, 120)), t3)
+            cv = _v4splat(-unsafe_load(cbuf, 112)); s0 = _v4fmadd(cv, _v4load(_padd(xbuf, 60)), s0); t0 = _v4fmadd(cv, _v4load(_padd(xbuf, 124)), t0)
+            s0 = _v4add(_v4add(s0, s1), _v4add(s2, s3)); t0 = _v4add(_v4add(t0, t1), _v4add(t2, t3))
+            iv = _v4splat(unsafe_load(invdiag, 7)); s0 = _v4mul(s0, iv); t0 = _v4mul(t0, iv)
+            _v4store!(_padd(xbuf, 24), s0); _v4store!(_padd(xbuf, 88), t0)
+            s0 = _v4load(_padd(xbuf, 20))
+            t0 = _v4load(_padd(xbuf, 84))
+            s1 = z; s2 = z; s3 = z; t1 = z; t2 = z; t3 = z
+            cv = _v4splat(-unsafe_load(cbuf, 87)); s0 = _v4fmadd(cv, _v4load(_padd(xbuf, 24)), s0); t0 = _v4fmadd(cv, _v4load(_padd(xbuf, 88)), t0)
+            cv = _v4splat(-unsafe_load(cbuf, 88)); s1 = _v4fmadd(cv, _v4load(_padd(xbuf, 28)), s1); t1 = _v4fmadd(cv, _v4load(_padd(xbuf, 92)), t1)
+            cv = _v4splat(-unsafe_load(cbuf, 89)); s2 = _v4fmadd(cv, _v4load(_padd(xbuf, 32)), s2); t2 = _v4fmadd(cv, _v4load(_padd(xbuf, 96)), t2)
+            cv = _v4splat(-unsafe_load(cbuf, 90)); s3 = _v4fmadd(cv, _v4load(_padd(xbuf, 36)), s3); t3 = _v4fmadd(cv, _v4load(_padd(xbuf, 100)), t3)
+            cv = _v4splat(-unsafe_load(cbuf, 91)); s0 = _v4fmadd(cv, _v4load(_padd(xbuf, 40)), s0); t0 = _v4fmadd(cv, _v4load(_padd(xbuf, 104)), t0)
+            cv = _v4splat(-unsafe_load(cbuf, 92)); s1 = _v4fmadd(cv, _v4load(_padd(xbuf, 44)), s1); t1 = _v4fmadd(cv, _v4load(_padd(xbuf, 108)), t1)
+            cv = _v4splat(-unsafe_load(cbuf, 93)); s2 = _v4fmadd(cv, _v4load(_padd(xbuf, 48)), s2); t2 = _v4fmadd(cv, _v4load(_padd(xbuf, 112)), t2)
+            cv = _v4splat(-unsafe_load(cbuf, 94)); s3 = _v4fmadd(cv, _v4load(_padd(xbuf, 52)), s3); t3 = _v4fmadd(cv, _v4load(_padd(xbuf, 116)), t3)
+            cv = _v4splat(-unsafe_load(cbuf, 95)); s0 = _v4fmadd(cv, _v4load(_padd(xbuf, 56)), s0); t0 = _v4fmadd(cv, _v4load(_padd(xbuf, 120)), t0)
+            cv = _v4splat(-unsafe_load(cbuf, 96)); s1 = _v4fmadd(cv, _v4load(_padd(xbuf, 60)), s1); t1 = _v4fmadd(cv, _v4load(_padd(xbuf, 124)), t1)
+            s0 = _v4add(_v4add(s0, s1), _v4add(s2, s3)); t0 = _v4add(_v4add(t0, t1), _v4add(t2, t3))
+            iv = _v4splat(unsafe_load(invdiag, 6)); s0 = _v4mul(s0, iv); t0 = _v4mul(t0, iv)
+            _v4store!(_padd(xbuf, 20), s0); _v4store!(_padd(xbuf, 84), t0)
+            s0 = _v4load(_padd(xbuf, 16))
+            t0 = _v4load(_padd(xbuf, 80))
+            s1 = z; s2 = z; s3 = z; t1 = z; t2 = z; t3 = z
+            cv = _v4splat(-unsafe_load(cbuf, 70)); s0 = _v4fmadd(cv, _v4load(_padd(xbuf, 20)), s0); t0 = _v4fmadd(cv, _v4load(_padd(xbuf, 84)), t0)
+            cv = _v4splat(-unsafe_load(cbuf, 71)); s1 = _v4fmadd(cv, _v4load(_padd(xbuf, 24)), s1); t1 = _v4fmadd(cv, _v4load(_padd(xbuf, 88)), t1)
+            cv = _v4splat(-unsafe_load(cbuf, 72)); s2 = _v4fmadd(cv, _v4load(_padd(xbuf, 28)), s2); t2 = _v4fmadd(cv, _v4load(_padd(xbuf, 92)), t2)
+            cv = _v4splat(-unsafe_load(cbuf, 73)); s3 = _v4fmadd(cv, _v4load(_padd(xbuf, 32)), s3); t3 = _v4fmadd(cv, _v4load(_padd(xbuf, 96)), t3)
+            cv = _v4splat(-unsafe_load(cbuf, 74)); s0 = _v4fmadd(cv, _v4load(_padd(xbuf, 36)), s0); t0 = _v4fmadd(cv, _v4load(_padd(xbuf, 100)), t0)
+            cv = _v4splat(-unsafe_load(cbuf, 75)); s1 = _v4fmadd(cv, _v4load(_padd(xbuf, 40)), s1); t1 = _v4fmadd(cv, _v4load(_padd(xbuf, 104)), t1)
+            cv = _v4splat(-unsafe_load(cbuf, 76)); s2 = _v4fmadd(cv, _v4load(_padd(xbuf, 44)), s2); t2 = _v4fmadd(cv, _v4load(_padd(xbuf, 108)), t2)
+            cv = _v4splat(-unsafe_load(cbuf, 77)); s3 = _v4fmadd(cv, _v4load(_padd(xbuf, 48)), s3); t3 = _v4fmadd(cv, _v4load(_padd(xbuf, 112)), t3)
+            cv = _v4splat(-unsafe_load(cbuf, 78)); s0 = _v4fmadd(cv, _v4load(_padd(xbuf, 52)), s0); t0 = _v4fmadd(cv, _v4load(_padd(xbuf, 116)), t0)
+            cv = _v4splat(-unsafe_load(cbuf, 79)); s1 = _v4fmadd(cv, _v4load(_padd(xbuf, 56)), s1); t1 = _v4fmadd(cv, _v4load(_padd(xbuf, 120)), t1)
+            cv = _v4splat(-unsafe_load(cbuf, 80)); s2 = _v4fmadd(cv, _v4load(_padd(xbuf, 60)), s2); t2 = _v4fmadd(cv, _v4load(_padd(xbuf, 124)), t2)
+            s0 = _v4add(_v4add(s0, s1), _v4add(s2, s3)); t0 = _v4add(_v4add(t0, t1), _v4add(t2, t3))
+            iv = _v4splat(unsafe_load(invdiag, 5)); s0 = _v4mul(s0, iv); t0 = _v4mul(t0, iv)
+            _v4store!(_padd(xbuf, 16), s0); _v4store!(_padd(xbuf, 80), t0)
+            s0 = _v4load(_padd(xbuf, 12))
+            t0 = _v4load(_padd(xbuf, 76))
+            s1 = z; s2 = z; s3 = z; t1 = z; t2 = z; t3 = z
+            cv = _v4splat(-unsafe_load(cbuf, 53)); s0 = _v4fmadd(cv, _v4load(_padd(xbuf, 16)), s0); t0 = _v4fmadd(cv, _v4load(_padd(xbuf, 80)), t0)
+            cv = _v4splat(-unsafe_load(cbuf, 54)); s1 = _v4fmadd(cv, _v4load(_padd(xbuf, 20)), s1); t1 = _v4fmadd(cv, _v4load(_padd(xbuf, 84)), t1)
+            cv = _v4splat(-unsafe_load(cbuf, 55)); s2 = _v4fmadd(cv, _v4load(_padd(xbuf, 24)), s2); t2 = _v4fmadd(cv, _v4load(_padd(xbuf, 88)), t2)
+            cv = _v4splat(-unsafe_load(cbuf, 56)); s3 = _v4fmadd(cv, _v4load(_padd(xbuf, 28)), s3); t3 = _v4fmadd(cv, _v4load(_padd(xbuf, 92)), t3)
+            cv = _v4splat(-unsafe_load(cbuf, 57)); s0 = _v4fmadd(cv, _v4load(_padd(xbuf, 32)), s0); t0 = _v4fmadd(cv, _v4load(_padd(xbuf, 96)), t0)
+            cv = _v4splat(-unsafe_load(cbuf, 58)); s1 = _v4fmadd(cv, _v4load(_padd(xbuf, 36)), s1); t1 = _v4fmadd(cv, _v4load(_padd(xbuf, 100)), t1)
+            cv = _v4splat(-unsafe_load(cbuf, 59)); s2 = _v4fmadd(cv, _v4load(_padd(xbuf, 40)), s2); t2 = _v4fmadd(cv, _v4load(_padd(xbuf, 104)), t2)
+            cv = _v4splat(-unsafe_load(cbuf, 60)); s3 = _v4fmadd(cv, _v4load(_padd(xbuf, 44)), s3); t3 = _v4fmadd(cv, _v4load(_padd(xbuf, 108)), t3)
+            cv = _v4splat(-unsafe_load(cbuf, 61)); s0 = _v4fmadd(cv, _v4load(_padd(xbuf, 48)), s0); t0 = _v4fmadd(cv, _v4load(_padd(xbuf, 112)), t0)
+            cv = _v4splat(-unsafe_load(cbuf, 62)); s1 = _v4fmadd(cv, _v4load(_padd(xbuf, 52)), s1); t1 = _v4fmadd(cv, _v4load(_padd(xbuf, 116)), t1)
+            cv = _v4splat(-unsafe_load(cbuf, 63)); s2 = _v4fmadd(cv, _v4load(_padd(xbuf, 56)), s2); t2 = _v4fmadd(cv, _v4load(_padd(xbuf, 120)), t2)
+            cv = _v4splat(-unsafe_load(cbuf, 64)); s3 = _v4fmadd(cv, _v4load(_padd(xbuf, 60)), s3); t3 = _v4fmadd(cv, _v4load(_padd(xbuf, 124)), t3)
+            s0 = _v4add(_v4add(s0, s1), _v4add(s2, s3)); t0 = _v4add(_v4add(t0, t1), _v4add(t2, t3))
+            iv = _v4splat(unsafe_load(invdiag, 4)); s0 = _v4mul(s0, iv); t0 = _v4mul(t0, iv)
+            _v4store!(_padd(xbuf, 12), s0); _v4store!(_padd(xbuf, 76), t0)
+            s0 = _v4load(_padd(xbuf, 8))
+            t0 = _v4load(_padd(xbuf, 72))
+            s1 = z; s2 = z; s3 = z; t1 = z; t2 = z; t3 = z
+            cv = _v4splat(-unsafe_load(cbuf, 36)); s0 = _v4fmadd(cv, _v4load(_padd(xbuf, 12)), s0); t0 = _v4fmadd(cv, _v4load(_padd(xbuf, 76)), t0)
+            cv = _v4splat(-unsafe_load(cbuf, 37)); s1 = _v4fmadd(cv, _v4load(_padd(xbuf, 16)), s1); t1 = _v4fmadd(cv, _v4load(_padd(xbuf, 80)), t1)
+            cv = _v4splat(-unsafe_load(cbuf, 38)); s2 = _v4fmadd(cv, _v4load(_padd(xbuf, 20)), s2); t2 = _v4fmadd(cv, _v4load(_padd(xbuf, 84)), t2)
+            cv = _v4splat(-unsafe_load(cbuf, 39)); s3 = _v4fmadd(cv, _v4load(_padd(xbuf, 24)), s3); t3 = _v4fmadd(cv, _v4load(_padd(xbuf, 88)), t3)
+            cv = _v4splat(-unsafe_load(cbuf, 40)); s0 = _v4fmadd(cv, _v4load(_padd(xbuf, 28)), s0); t0 = _v4fmadd(cv, _v4load(_padd(xbuf, 92)), t0)
+            cv = _v4splat(-unsafe_load(cbuf, 41)); s1 = _v4fmadd(cv, _v4load(_padd(xbuf, 32)), s1); t1 = _v4fmadd(cv, _v4load(_padd(xbuf, 96)), t1)
+            cv = _v4splat(-unsafe_load(cbuf, 42)); s2 = _v4fmadd(cv, _v4load(_padd(xbuf, 36)), s2); t2 = _v4fmadd(cv, _v4load(_padd(xbuf, 100)), t2)
+            cv = _v4splat(-unsafe_load(cbuf, 43)); s3 = _v4fmadd(cv, _v4load(_padd(xbuf, 40)), s3); t3 = _v4fmadd(cv, _v4load(_padd(xbuf, 104)), t3)
+            cv = _v4splat(-unsafe_load(cbuf, 44)); s0 = _v4fmadd(cv, _v4load(_padd(xbuf, 44)), s0); t0 = _v4fmadd(cv, _v4load(_padd(xbuf, 108)), t0)
+            cv = _v4splat(-unsafe_load(cbuf, 45)); s1 = _v4fmadd(cv, _v4load(_padd(xbuf, 48)), s1); t1 = _v4fmadd(cv, _v4load(_padd(xbuf, 112)), t1)
+            cv = _v4splat(-unsafe_load(cbuf, 46)); s2 = _v4fmadd(cv, _v4load(_padd(xbuf, 52)), s2); t2 = _v4fmadd(cv, _v4load(_padd(xbuf, 116)), t2)
+            cv = _v4splat(-unsafe_load(cbuf, 47)); s3 = _v4fmadd(cv, _v4load(_padd(xbuf, 56)), s3); t3 = _v4fmadd(cv, _v4load(_padd(xbuf, 120)), t3)
+            cv = _v4splat(-unsafe_load(cbuf, 48)); s0 = _v4fmadd(cv, _v4load(_padd(xbuf, 60)), s0); t0 = _v4fmadd(cv, _v4load(_padd(xbuf, 124)), t0)
+            s0 = _v4add(_v4add(s0, s1), _v4add(s2, s3)); t0 = _v4add(_v4add(t0, t1), _v4add(t2, t3))
+            iv = _v4splat(unsafe_load(invdiag, 3)); s0 = _v4mul(s0, iv); t0 = _v4mul(t0, iv)
+            _v4store!(_padd(xbuf, 8), s0); _v4store!(_padd(xbuf, 72), t0)
+            s0 = _v4load(_padd(xbuf, 4))
+            t0 = _v4load(_padd(xbuf, 68))
+            s1 = z; s2 = z; s3 = z; t1 = z; t2 = z; t3 = z
+            cv = _v4splat(-unsafe_load(cbuf, 19)); s0 = _v4fmadd(cv, _v4load(_padd(xbuf, 8)), s0); t0 = _v4fmadd(cv, _v4load(_padd(xbuf, 72)), t0)
+            cv = _v4splat(-unsafe_load(cbuf, 20)); s1 = _v4fmadd(cv, _v4load(_padd(xbuf, 12)), s1); t1 = _v4fmadd(cv, _v4load(_padd(xbuf, 76)), t1)
+            cv = _v4splat(-unsafe_load(cbuf, 21)); s2 = _v4fmadd(cv, _v4load(_padd(xbuf, 16)), s2); t2 = _v4fmadd(cv, _v4load(_padd(xbuf, 80)), t2)
+            cv = _v4splat(-unsafe_load(cbuf, 22)); s3 = _v4fmadd(cv, _v4load(_padd(xbuf, 20)), s3); t3 = _v4fmadd(cv, _v4load(_padd(xbuf, 84)), t3)
+            cv = _v4splat(-unsafe_load(cbuf, 23)); s0 = _v4fmadd(cv, _v4load(_padd(xbuf, 24)), s0); t0 = _v4fmadd(cv, _v4load(_padd(xbuf, 88)), t0)
+            cv = _v4splat(-unsafe_load(cbuf, 24)); s1 = _v4fmadd(cv, _v4load(_padd(xbuf, 28)), s1); t1 = _v4fmadd(cv, _v4load(_padd(xbuf, 92)), t1)
+            cv = _v4splat(-unsafe_load(cbuf, 25)); s2 = _v4fmadd(cv, _v4load(_padd(xbuf, 32)), s2); t2 = _v4fmadd(cv, _v4load(_padd(xbuf, 96)), t2)
+            cv = _v4splat(-unsafe_load(cbuf, 26)); s3 = _v4fmadd(cv, _v4load(_padd(xbuf, 36)), s3); t3 = _v4fmadd(cv, _v4load(_padd(xbuf, 100)), t3)
+            cv = _v4splat(-unsafe_load(cbuf, 27)); s0 = _v4fmadd(cv, _v4load(_padd(xbuf, 40)), s0); t0 = _v4fmadd(cv, _v4load(_padd(xbuf, 104)), t0)
+            cv = _v4splat(-unsafe_load(cbuf, 28)); s1 = _v4fmadd(cv, _v4load(_padd(xbuf, 44)), s1); t1 = _v4fmadd(cv, _v4load(_padd(xbuf, 108)), t1)
+            cv = _v4splat(-unsafe_load(cbuf, 29)); s2 = _v4fmadd(cv, _v4load(_padd(xbuf, 48)), s2); t2 = _v4fmadd(cv, _v4load(_padd(xbuf, 112)), t2)
+            cv = _v4splat(-unsafe_load(cbuf, 30)); s3 = _v4fmadd(cv, _v4load(_padd(xbuf, 52)), s3); t3 = _v4fmadd(cv, _v4load(_padd(xbuf, 116)), t3)
+            cv = _v4splat(-unsafe_load(cbuf, 31)); s0 = _v4fmadd(cv, _v4load(_padd(xbuf, 56)), s0); t0 = _v4fmadd(cv, _v4load(_padd(xbuf, 120)), t0)
+            cv = _v4splat(-unsafe_load(cbuf, 32)); s1 = _v4fmadd(cv, _v4load(_padd(xbuf, 60)), s1); t1 = _v4fmadd(cv, _v4load(_padd(xbuf, 124)), t1)
+            s0 = _v4add(_v4add(s0, s1), _v4add(s2, s3)); t0 = _v4add(_v4add(t0, t1), _v4add(t2, t3))
+            iv = _v4splat(unsafe_load(invdiag, 2)); s0 = _v4mul(s0, iv); t0 = _v4mul(t0, iv)
+            _v4store!(_padd(xbuf, 4), s0); _v4store!(_padd(xbuf, 68), t0)
+            s0 = _v4load(_padd(xbuf, 0))
+            t0 = _v4load(_padd(xbuf, 64))
+            s1 = z; s2 = z; s3 = z; t1 = z; t2 = z; t3 = z
+            cv = _v4splat(-unsafe_load(cbuf, 2)); s0 = _v4fmadd(cv, _v4load(_padd(xbuf, 4)), s0); t0 = _v4fmadd(cv, _v4load(_padd(xbuf, 68)), t0)
+            cv = _v4splat(-unsafe_load(cbuf, 3)); s1 = _v4fmadd(cv, _v4load(_padd(xbuf, 8)), s1); t1 = _v4fmadd(cv, _v4load(_padd(xbuf, 72)), t1)
+            cv = _v4splat(-unsafe_load(cbuf, 4)); s2 = _v4fmadd(cv, _v4load(_padd(xbuf, 12)), s2); t2 = _v4fmadd(cv, _v4load(_padd(xbuf, 76)), t2)
+            cv = _v4splat(-unsafe_load(cbuf, 5)); s3 = _v4fmadd(cv, _v4load(_padd(xbuf, 16)), s3); t3 = _v4fmadd(cv, _v4load(_padd(xbuf, 80)), t3)
+            cv = _v4splat(-unsafe_load(cbuf, 6)); s0 = _v4fmadd(cv, _v4load(_padd(xbuf, 20)), s0); t0 = _v4fmadd(cv, _v4load(_padd(xbuf, 84)), t0)
+            cv = _v4splat(-unsafe_load(cbuf, 7)); s1 = _v4fmadd(cv, _v4load(_padd(xbuf, 24)), s1); t1 = _v4fmadd(cv, _v4load(_padd(xbuf, 88)), t1)
+            cv = _v4splat(-unsafe_load(cbuf, 8)); s2 = _v4fmadd(cv, _v4load(_padd(xbuf, 28)), s2); t2 = _v4fmadd(cv, _v4load(_padd(xbuf, 92)), t2)
+            cv = _v4splat(-unsafe_load(cbuf, 9)); s3 = _v4fmadd(cv, _v4load(_padd(xbuf, 32)), s3); t3 = _v4fmadd(cv, _v4load(_padd(xbuf, 96)), t3)
+            cv = _v4splat(-unsafe_load(cbuf, 10)); s0 = _v4fmadd(cv, _v4load(_padd(xbuf, 36)), s0); t0 = _v4fmadd(cv, _v4load(_padd(xbuf, 100)), t0)
+            cv = _v4splat(-unsafe_load(cbuf, 11)); s1 = _v4fmadd(cv, _v4load(_padd(xbuf, 40)), s1); t1 = _v4fmadd(cv, _v4load(_padd(xbuf, 104)), t1)
+            cv = _v4splat(-unsafe_load(cbuf, 12)); s2 = _v4fmadd(cv, _v4load(_padd(xbuf, 44)), s2); t2 = _v4fmadd(cv, _v4load(_padd(xbuf, 108)), t2)
+            cv = _v4splat(-unsafe_load(cbuf, 13)); s3 = _v4fmadd(cv, _v4load(_padd(xbuf, 48)), s3); t3 = _v4fmadd(cv, _v4load(_padd(xbuf, 112)), t3)
+            cv = _v4splat(-unsafe_load(cbuf, 14)); s0 = _v4fmadd(cv, _v4load(_padd(xbuf, 52)), s0); t0 = _v4fmadd(cv, _v4load(_padd(xbuf, 116)), t0)
+            cv = _v4splat(-unsafe_load(cbuf, 15)); s1 = _v4fmadd(cv, _v4load(_padd(xbuf, 56)), s1); t1 = _v4fmadd(cv, _v4load(_padd(xbuf, 120)), t1)
+            cv = _v4splat(-unsafe_load(cbuf, 16)); s2 = _v4fmadd(cv, _v4load(_padd(xbuf, 60)), s2); t2 = _v4fmadd(cv, _v4load(_padd(xbuf, 124)), t2)
+            s0 = _v4add(_v4add(s0, s1), _v4add(s2, s3)); t0 = _v4add(_v4add(t0, t1), _v4add(t2, t3))
+            iv = _v4splat(unsafe_load(invdiag, 1)); s0 = _v4mul(s0, iv); t0 = _v4mul(t0, iv)
+            _v4store!(_padd(xbuf, 0), s0); _v4store!(_padd(xbuf, 64), t0)
+        else
+            s0 = _v4load(_padd(xbuf, 0))
+            t0 = _v4load(_padd(xbuf, 64))
+            s1 = z; s2 = z; s3 = z; t1 = z; t2 = z; t3 = z
+            s0 = _v4add(_v4add(s0, s1), _v4add(s2, s3)); t0 = _v4add(_v4add(t0, t1), _v4add(t2, t3))
+            iv = _v4splat(unsafe_load(invdiag, 1)); s0 = _v4mul(s0, iv); t0 = _v4mul(t0, iv)
+            _v4store!(_padd(xbuf, 0), s0); _v4store!(_padd(xbuf, 64), t0)
+            s0 = _v4load(_padd(xbuf, 4))
+            t0 = _v4load(_padd(xbuf, 68))
+            s1 = z; s2 = z; s3 = z; t1 = z; t2 = z; t3 = z
+            cv = _v4splat(-unsafe_load(cbuf, 17)); s0 = _v4fmadd(cv, _v4load(_padd(xbuf, 0)), s0); t0 = _v4fmadd(cv, _v4load(_padd(xbuf, 64)), t0)
+            s0 = _v4add(_v4add(s0, s1), _v4add(s2, s3)); t0 = _v4add(_v4add(t0, t1), _v4add(t2, t3))
+            iv = _v4splat(unsafe_load(invdiag, 2)); s0 = _v4mul(s0, iv); t0 = _v4mul(t0, iv)
+            _v4store!(_padd(xbuf, 4), s0); _v4store!(_padd(xbuf, 68), t0)
+            s0 = _v4load(_padd(xbuf, 8))
+            t0 = _v4load(_padd(xbuf, 72))
+            s1 = z; s2 = z; s3 = z; t1 = z; t2 = z; t3 = z
+            cv = _v4splat(-unsafe_load(cbuf, 33)); s0 = _v4fmadd(cv, _v4load(_padd(xbuf, 0)), s0); t0 = _v4fmadd(cv, _v4load(_padd(xbuf, 64)), t0)
+            cv = _v4splat(-unsafe_load(cbuf, 34)); s1 = _v4fmadd(cv, _v4load(_padd(xbuf, 4)), s1); t1 = _v4fmadd(cv, _v4load(_padd(xbuf, 68)), t1)
+            s0 = _v4add(_v4add(s0, s1), _v4add(s2, s3)); t0 = _v4add(_v4add(t0, t1), _v4add(t2, t3))
+            iv = _v4splat(unsafe_load(invdiag, 3)); s0 = _v4mul(s0, iv); t0 = _v4mul(t0, iv)
+            _v4store!(_padd(xbuf, 8), s0); _v4store!(_padd(xbuf, 72), t0)
+            s0 = _v4load(_padd(xbuf, 12))
+            t0 = _v4load(_padd(xbuf, 76))
+            s1 = z; s2 = z; s3 = z; t1 = z; t2 = z; t3 = z
+            cv = _v4splat(-unsafe_load(cbuf, 49)); s0 = _v4fmadd(cv, _v4load(_padd(xbuf, 0)), s0); t0 = _v4fmadd(cv, _v4load(_padd(xbuf, 64)), t0)
+            cv = _v4splat(-unsafe_load(cbuf, 50)); s1 = _v4fmadd(cv, _v4load(_padd(xbuf, 4)), s1); t1 = _v4fmadd(cv, _v4load(_padd(xbuf, 68)), t1)
+            cv = _v4splat(-unsafe_load(cbuf, 51)); s2 = _v4fmadd(cv, _v4load(_padd(xbuf, 8)), s2); t2 = _v4fmadd(cv, _v4load(_padd(xbuf, 72)), t2)
+            s0 = _v4add(_v4add(s0, s1), _v4add(s2, s3)); t0 = _v4add(_v4add(t0, t1), _v4add(t2, t3))
+            iv = _v4splat(unsafe_load(invdiag, 4)); s0 = _v4mul(s0, iv); t0 = _v4mul(t0, iv)
+            _v4store!(_padd(xbuf, 12), s0); _v4store!(_padd(xbuf, 76), t0)
+            s0 = _v4load(_padd(xbuf, 16))
+            t0 = _v4load(_padd(xbuf, 80))
+            s1 = z; s2 = z; s3 = z; t1 = z; t2 = z; t3 = z
+            cv = _v4splat(-unsafe_load(cbuf, 65)); s0 = _v4fmadd(cv, _v4load(_padd(xbuf, 0)), s0); t0 = _v4fmadd(cv, _v4load(_padd(xbuf, 64)), t0)
+            cv = _v4splat(-unsafe_load(cbuf, 66)); s1 = _v4fmadd(cv, _v4load(_padd(xbuf, 4)), s1); t1 = _v4fmadd(cv, _v4load(_padd(xbuf, 68)), t1)
+            cv = _v4splat(-unsafe_load(cbuf, 67)); s2 = _v4fmadd(cv, _v4load(_padd(xbuf, 8)), s2); t2 = _v4fmadd(cv, _v4load(_padd(xbuf, 72)), t2)
+            cv = _v4splat(-unsafe_load(cbuf, 68)); s3 = _v4fmadd(cv, _v4load(_padd(xbuf, 12)), s3); t3 = _v4fmadd(cv, _v4load(_padd(xbuf, 76)), t3)
+            s0 = _v4add(_v4add(s0, s1), _v4add(s2, s3)); t0 = _v4add(_v4add(t0, t1), _v4add(t2, t3))
+            iv = _v4splat(unsafe_load(invdiag, 5)); s0 = _v4mul(s0, iv); t0 = _v4mul(t0, iv)
+            _v4store!(_padd(xbuf, 16), s0); _v4store!(_padd(xbuf, 80), t0)
+            s0 = _v4load(_padd(xbuf, 20))
+            t0 = _v4load(_padd(xbuf, 84))
+            s1 = z; s2 = z; s3 = z; t1 = z; t2 = z; t3 = z
+            cv = _v4splat(-unsafe_load(cbuf, 81)); s0 = _v4fmadd(cv, _v4load(_padd(xbuf, 0)), s0); t0 = _v4fmadd(cv, _v4load(_padd(xbuf, 64)), t0)
+            cv = _v4splat(-unsafe_load(cbuf, 82)); s1 = _v4fmadd(cv, _v4load(_padd(xbuf, 4)), s1); t1 = _v4fmadd(cv, _v4load(_padd(xbuf, 68)), t1)
+            cv = _v4splat(-unsafe_load(cbuf, 83)); s2 = _v4fmadd(cv, _v4load(_padd(xbuf, 8)), s2); t2 = _v4fmadd(cv, _v4load(_padd(xbuf, 72)), t2)
+            cv = _v4splat(-unsafe_load(cbuf, 84)); s3 = _v4fmadd(cv, _v4load(_padd(xbuf, 12)), s3); t3 = _v4fmadd(cv, _v4load(_padd(xbuf, 76)), t3)
+            cv = _v4splat(-unsafe_load(cbuf, 85)); s0 = _v4fmadd(cv, _v4load(_padd(xbuf, 16)), s0); t0 = _v4fmadd(cv, _v4load(_padd(xbuf, 80)), t0)
+            s0 = _v4add(_v4add(s0, s1), _v4add(s2, s3)); t0 = _v4add(_v4add(t0, t1), _v4add(t2, t3))
+            iv = _v4splat(unsafe_load(invdiag, 6)); s0 = _v4mul(s0, iv); t0 = _v4mul(t0, iv)
+            _v4store!(_padd(xbuf, 20), s0); _v4store!(_padd(xbuf, 84), t0)
+            s0 = _v4load(_padd(xbuf, 24))
+            t0 = _v4load(_padd(xbuf, 88))
+            s1 = z; s2 = z; s3 = z; t1 = z; t2 = z; t3 = z
+            cv = _v4splat(-unsafe_load(cbuf, 97)); s0 = _v4fmadd(cv, _v4load(_padd(xbuf, 0)), s0); t0 = _v4fmadd(cv, _v4load(_padd(xbuf, 64)), t0)
+            cv = _v4splat(-unsafe_load(cbuf, 98)); s1 = _v4fmadd(cv, _v4load(_padd(xbuf, 4)), s1); t1 = _v4fmadd(cv, _v4load(_padd(xbuf, 68)), t1)
+            cv = _v4splat(-unsafe_load(cbuf, 99)); s2 = _v4fmadd(cv, _v4load(_padd(xbuf, 8)), s2); t2 = _v4fmadd(cv, _v4load(_padd(xbuf, 72)), t2)
+            cv = _v4splat(-unsafe_load(cbuf, 100)); s3 = _v4fmadd(cv, _v4load(_padd(xbuf, 12)), s3); t3 = _v4fmadd(cv, _v4load(_padd(xbuf, 76)), t3)
+            cv = _v4splat(-unsafe_load(cbuf, 101)); s0 = _v4fmadd(cv, _v4load(_padd(xbuf, 16)), s0); t0 = _v4fmadd(cv, _v4load(_padd(xbuf, 80)), t0)
+            cv = _v4splat(-unsafe_load(cbuf, 102)); s1 = _v4fmadd(cv, _v4load(_padd(xbuf, 20)), s1); t1 = _v4fmadd(cv, _v4load(_padd(xbuf, 84)), t1)
+            s0 = _v4add(_v4add(s0, s1), _v4add(s2, s3)); t0 = _v4add(_v4add(t0, t1), _v4add(t2, t3))
+            iv = _v4splat(unsafe_load(invdiag, 7)); s0 = _v4mul(s0, iv); t0 = _v4mul(t0, iv)
+            _v4store!(_padd(xbuf, 24), s0); _v4store!(_padd(xbuf, 88), t0)
+            s0 = _v4load(_padd(xbuf, 28))
+            t0 = _v4load(_padd(xbuf, 92))
+            s1 = z; s2 = z; s3 = z; t1 = z; t2 = z; t3 = z
+            cv = _v4splat(-unsafe_load(cbuf, 113)); s0 = _v4fmadd(cv, _v4load(_padd(xbuf, 0)), s0); t0 = _v4fmadd(cv, _v4load(_padd(xbuf, 64)), t0)
+            cv = _v4splat(-unsafe_load(cbuf, 114)); s1 = _v4fmadd(cv, _v4load(_padd(xbuf, 4)), s1); t1 = _v4fmadd(cv, _v4load(_padd(xbuf, 68)), t1)
+            cv = _v4splat(-unsafe_load(cbuf, 115)); s2 = _v4fmadd(cv, _v4load(_padd(xbuf, 8)), s2); t2 = _v4fmadd(cv, _v4load(_padd(xbuf, 72)), t2)
+            cv = _v4splat(-unsafe_load(cbuf, 116)); s3 = _v4fmadd(cv, _v4load(_padd(xbuf, 12)), s3); t3 = _v4fmadd(cv, _v4load(_padd(xbuf, 76)), t3)
+            cv = _v4splat(-unsafe_load(cbuf, 117)); s0 = _v4fmadd(cv, _v4load(_padd(xbuf, 16)), s0); t0 = _v4fmadd(cv, _v4load(_padd(xbuf, 80)), t0)
+            cv = _v4splat(-unsafe_load(cbuf, 118)); s1 = _v4fmadd(cv, _v4load(_padd(xbuf, 20)), s1); t1 = _v4fmadd(cv, _v4load(_padd(xbuf, 84)), t1)
+            cv = _v4splat(-unsafe_load(cbuf, 119)); s2 = _v4fmadd(cv, _v4load(_padd(xbuf, 24)), s2); t2 = _v4fmadd(cv, _v4load(_padd(xbuf, 88)), t2)
+            s0 = _v4add(_v4add(s0, s1), _v4add(s2, s3)); t0 = _v4add(_v4add(t0, t1), _v4add(t2, t3))
+            iv = _v4splat(unsafe_load(invdiag, 8)); s0 = _v4mul(s0, iv); t0 = _v4mul(t0, iv)
+            _v4store!(_padd(xbuf, 28), s0); _v4store!(_padd(xbuf, 92), t0)
+            s0 = _v4load(_padd(xbuf, 32))
+            t0 = _v4load(_padd(xbuf, 96))
+            s1 = z; s2 = z; s3 = z; t1 = z; t2 = z; t3 = z
+            cv = _v4splat(-unsafe_load(cbuf, 129)); s0 = _v4fmadd(cv, _v4load(_padd(xbuf, 0)), s0); t0 = _v4fmadd(cv, _v4load(_padd(xbuf, 64)), t0)
+            cv = _v4splat(-unsafe_load(cbuf, 130)); s1 = _v4fmadd(cv, _v4load(_padd(xbuf, 4)), s1); t1 = _v4fmadd(cv, _v4load(_padd(xbuf, 68)), t1)
+            cv = _v4splat(-unsafe_load(cbuf, 131)); s2 = _v4fmadd(cv, _v4load(_padd(xbuf, 8)), s2); t2 = _v4fmadd(cv, _v4load(_padd(xbuf, 72)), t2)
+            cv = _v4splat(-unsafe_load(cbuf, 132)); s3 = _v4fmadd(cv, _v4load(_padd(xbuf, 12)), s3); t3 = _v4fmadd(cv, _v4load(_padd(xbuf, 76)), t3)
+            cv = _v4splat(-unsafe_load(cbuf, 133)); s0 = _v4fmadd(cv, _v4load(_padd(xbuf, 16)), s0); t0 = _v4fmadd(cv, _v4load(_padd(xbuf, 80)), t0)
+            cv = _v4splat(-unsafe_load(cbuf, 134)); s1 = _v4fmadd(cv, _v4load(_padd(xbuf, 20)), s1); t1 = _v4fmadd(cv, _v4load(_padd(xbuf, 84)), t1)
+            cv = _v4splat(-unsafe_load(cbuf, 135)); s2 = _v4fmadd(cv, _v4load(_padd(xbuf, 24)), s2); t2 = _v4fmadd(cv, _v4load(_padd(xbuf, 88)), t2)
+            cv = _v4splat(-unsafe_load(cbuf, 136)); s3 = _v4fmadd(cv, _v4load(_padd(xbuf, 28)), s3); t3 = _v4fmadd(cv, _v4load(_padd(xbuf, 92)), t3)
+            s0 = _v4add(_v4add(s0, s1), _v4add(s2, s3)); t0 = _v4add(_v4add(t0, t1), _v4add(t2, t3))
+            iv = _v4splat(unsafe_load(invdiag, 9)); s0 = _v4mul(s0, iv); t0 = _v4mul(t0, iv)
+            _v4store!(_padd(xbuf, 32), s0); _v4store!(_padd(xbuf, 96), t0)
+            s0 = _v4load(_padd(xbuf, 36))
+            t0 = _v4load(_padd(xbuf, 100))
+            s1 = z; s2 = z; s3 = z; t1 = z; t2 = z; t3 = z
+            cv = _v4splat(-unsafe_load(cbuf, 145)); s0 = _v4fmadd(cv, _v4load(_padd(xbuf, 0)), s0); t0 = _v4fmadd(cv, _v4load(_padd(xbuf, 64)), t0)
+            cv = _v4splat(-unsafe_load(cbuf, 146)); s1 = _v4fmadd(cv, _v4load(_padd(xbuf, 4)), s1); t1 = _v4fmadd(cv, _v4load(_padd(xbuf, 68)), t1)
+            cv = _v4splat(-unsafe_load(cbuf, 147)); s2 = _v4fmadd(cv, _v4load(_padd(xbuf, 8)), s2); t2 = _v4fmadd(cv, _v4load(_padd(xbuf, 72)), t2)
+            cv = _v4splat(-unsafe_load(cbuf, 148)); s3 = _v4fmadd(cv, _v4load(_padd(xbuf, 12)), s3); t3 = _v4fmadd(cv, _v4load(_padd(xbuf, 76)), t3)
+            cv = _v4splat(-unsafe_load(cbuf, 149)); s0 = _v4fmadd(cv, _v4load(_padd(xbuf, 16)), s0); t0 = _v4fmadd(cv, _v4load(_padd(xbuf, 80)), t0)
+            cv = _v4splat(-unsafe_load(cbuf, 150)); s1 = _v4fmadd(cv, _v4load(_padd(xbuf, 20)), s1); t1 = _v4fmadd(cv, _v4load(_padd(xbuf, 84)), t1)
+            cv = _v4splat(-unsafe_load(cbuf, 151)); s2 = _v4fmadd(cv, _v4load(_padd(xbuf, 24)), s2); t2 = _v4fmadd(cv, _v4load(_padd(xbuf, 88)), t2)
+            cv = _v4splat(-unsafe_load(cbuf, 152)); s3 = _v4fmadd(cv, _v4load(_padd(xbuf, 28)), s3); t3 = _v4fmadd(cv, _v4load(_padd(xbuf, 92)), t3)
+            cv = _v4splat(-unsafe_load(cbuf, 153)); s0 = _v4fmadd(cv, _v4load(_padd(xbuf, 32)), s0); t0 = _v4fmadd(cv, _v4load(_padd(xbuf, 96)), t0)
+            s0 = _v4add(_v4add(s0, s1), _v4add(s2, s3)); t0 = _v4add(_v4add(t0, t1), _v4add(t2, t3))
+            iv = _v4splat(unsafe_load(invdiag, 10)); s0 = _v4mul(s0, iv); t0 = _v4mul(t0, iv)
+            _v4store!(_padd(xbuf, 36), s0); _v4store!(_padd(xbuf, 100), t0)
+            s0 = _v4load(_padd(xbuf, 40))
+            t0 = _v4load(_padd(xbuf, 104))
+            s1 = z; s2 = z; s3 = z; t1 = z; t2 = z; t3 = z
+            cv = _v4splat(-unsafe_load(cbuf, 161)); s0 = _v4fmadd(cv, _v4load(_padd(xbuf, 0)), s0); t0 = _v4fmadd(cv, _v4load(_padd(xbuf, 64)), t0)
+            cv = _v4splat(-unsafe_load(cbuf, 162)); s1 = _v4fmadd(cv, _v4load(_padd(xbuf, 4)), s1); t1 = _v4fmadd(cv, _v4load(_padd(xbuf, 68)), t1)
+            cv = _v4splat(-unsafe_load(cbuf, 163)); s2 = _v4fmadd(cv, _v4load(_padd(xbuf, 8)), s2); t2 = _v4fmadd(cv, _v4load(_padd(xbuf, 72)), t2)
+            cv = _v4splat(-unsafe_load(cbuf, 164)); s3 = _v4fmadd(cv, _v4load(_padd(xbuf, 12)), s3); t3 = _v4fmadd(cv, _v4load(_padd(xbuf, 76)), t3)
+            cv = _v4splat(-unsafe_load(cbuf, 165)); s0 = _v4fmadd(cv, _v4load(_padd(xbuf, 16)), s0); t0 = _v4fmadd(cv, _v4load(_padd(xbuf, 80)), t0)
+            cv = _v4splat(-unsafe_load(cbuf, 166)); s1 = _v4fmadd(cv, _v4load(_padd(xbuf, 20)), s1); t1 = _v4fmadd(cv, _v4load(_padd(xbuf, 84)), t1)
+            cv = _v4splat(-unsafe_load(cbuf, 167)); s2 = _v4fmadd(cv, _v4load(_padd(xbuf, 24)), s2); t2 = _v4fmadd(cv, _v4load(_padd(xbuf, 88)), t2)
+            cv = _v4splat(-unsafe_load(cbuf, 168)); s3 = _v4fmadd(cv, _v4load(_padd(xbuf, 28)), s3); t3 = _v4fmadd(cv, _v4load(_padd(xbuf, 92)), t3)
+            cv = _v4splat(-unsafe_load(cbuf, 169)); s0 = _v4fmadd(cv, _v4load(_padd(xbuf, 32)), s0); t0 = _v4fmadd(cv, _v4load(_padd(xbuf, 96)), t0)
+            cv = _v4splat(-unsafe_load(cbuf, 170)); s1 = _v4fmadd(cv, _v4load(_padd(xbuf, 36)), s1); t1 = _v4fmadd(cv, _v4load(_padd(xbuf, 100)), t1)
+            s0 = _v4add(_v4add(s0, s1), _v4add(s2, s3)); t0 = _v4add(_v4add(t0, t1), _v4add(t2, t3))
+            iv = _v4splat(unsafe_load(invdiag, 11)); s0 = _v4mul(s0, iv); t0 = _v4mul(t0, iv)
+            _v4store!(_padd(xbuf, 40), s0); _v4store!(_padd(xbuf, 104), t0)
+            s0 = _v4load(_padd(xbuf, 44))
+            t0 = _v4load(_padd(xbuf, 108))
+            s1 = z; s2 = z; s3 = z; t1 = z; t2 = z; t3 = z
+            cv = _v4splat(-unsafe_load(cbuf, 177)); s0 = _v4fmadd(cv, _v4load(_padd(xbuf, 0)), s0); t0 = _v4fmadd(cv, _v4load(_padd(xbuf, 64)), t0)
+            cv = _v4splat(-unsafe_load(cbuf, 178)); s1 = _v4fmadd(cv, _v4load(_padd(xbuf, 4)), s1); t1 = _v4fmadd(cv, _v4load(_padd(xbuf, 68)), t1)
+            cv = _v4splat(-unsafe_load(cbuf, 179)); s2 = _v4fmadd(cv, _v4load(_padd(xbuf, 8)), s2); t2 = _v4fmadd(cv, _v4load(_padd(xbuf, 72)), t2)
+            cv = _v4splat(-unsafe_load(cbuf, 180)); s3 = _v4fmadd(cv, _v4load(_padd(xbuf, 12)), s3); t3 = _v4fmadd(cv, _v4load(_padd(xbuf, 76)), t3)
+            cv = _v4splat(-unsafe_load(cbuf, 181)); s0 = _v4fmadd(cv, _v4load(_padd(xbuf, 16)), s0); t0 = _v4fmadd(cv, _v4load(_padd(xbuf, 80)), t0)
+            cv = _v4splat(-unsafe_load(cbuf, 182)); s1 = _v4fmadd(cv, _v4load(_padd(xbuf, 20)), s1); t1 = _v4fmadd(cv, _v4load(_padd(xbuf, 84)), t1)
+            cv = _v4splat(-unsafe_load(cbuf, 183)); s2 = _v4fmadd(cv, _v4load(_padd(xbuf, 24)), s2); t2 = _v4fmadd(cv, _v4load(_padd(xbuf, 88)), t2)
+            cv = _v4splat(-unsafe_load(cbuf, 184)); s3 = _v4fmadd(cv, _v4load(_padd(xbuf, 28)), s3); t3 = _v4fmadd(cv, _v4load(_padd(xbuf, 92)), t3)
+            cv = _v4splat(-unsafe_load(cbuf, 185)); s0 = _v4fmadd(cv, _v4load(_padd(xbuf, 32)), s0); t0 = _v4fmadd(cv, _v4load(_padd(xbuf, 96)), t0)
+            cv = _v4splat(-unsafe_load(cbuf, 186)); s1 = _v4fmadd(cv, _v4load(_padd(xbuf, 36)), s1); t1 = _v4fmadd(cv, _v4load(_padd(xbuf, 100)), t1)
+            cv = _v4splat(-unsafe_load(cbuf, 187)); s2 = _v4fmadd(cv, _v4load(_padd(xbuf, 40)), s2); t2 = _v4fmadd(cv, _v4load(_padd(xbuf, 104)), t2)
+            s0 = _v4add(_v4add(s0, s1), _v4add(s2, s3)); t0 = _v4add(_v4add(t0, t1), _v4add(t2, t3))
+            iv = _v4splat(unsafe_load(invdiag, 12)); s0 = _v4mul(s0, iv); t0 = _v4mul(t0, iv)
+            _v4store!(_padd(xbuf, 44), s0); _v4store!(_padd(xbuf, 108), t0)
+            s0 = _v4load(_padd(xbuf, 48))
+            t0 = _v4load(_padd(xbuf, 112))
+            s1 = z; s2 = z; s3 = z; t1 = z; t2 = z; t3 = z
+            cv = _v4splat(-unsafe_load(cbuf, 193)); s0 = _v4fmadd(cv, _v4load(_padd(xbuf, 0)), s0); t0 = _v4fmadd(cv, _v4load(_padd(xbuf, 64)), t0)
+            cv = _v4splat(-unsafe_load(cbuf, 194)); s1 = _v4fmadd(cv, _v4load(_padd(xbuf, 4)), s1); t1 = _v4fmadd(cv, _v4load(_padd(xbuf, 68)), t1)
+            cv = _v4splat(-unsafe_load(cbuf, 195)); s2 = _v4fmadd(cv, _v4load(_padd(xbuf, 8)), s2); t2 = _v4fmadd(cv, _v4load(_padd(xbuf, 72)), t2)
+            cv = _v4splat(-unsafe_load(cbuf, 196)); s3 = _v4fmadd(cv, _v4load(_padd(xbuf, 12)), s3); t3 = _v4fmadd(cv, _v4load(_padd(xbuf, 76)), t3)
+            cv = _v4splat(-unsafe_load(cbuf, 197)); s0 = _v4fmadd(cv, _v4load(_padd(xbuf, 16)), s0); t0 = _v4fmadd(cv, _v4load(_padd(xbuf, 80)), t0)
+            cv = _v4splat(-unsafe_load(cbuf, 198)); s1 = _v4fmadd(cv, _v4load(_padd(xbuf, 20)), s1); t1 = _v4fmadd(cv, _v4load(_padd(xbuf, 84)), t1)
+            cv = _v4splat(-unsafe_load(cbuf, 199)); s2 = _v4fmadd(cv, _v4load(_padd(xbuf, 24)), s2); t2 = _v4fmadd(cv, _v4load(_padd(xbuf, 88)), t2)
+            cv = _v4splat(-unsafe_load(cbuf, 200)); s3 = _v4fmadd(cv, _v4load(_padd(xbuf, 28)), s3); t3 = _v4fmadd(cv, _v4load(_padd(xbuf, 92)), t3)
+            cv = _v4splat(-unsafe_load(cbuf, 201)); s0 = _v4fmadd(cv, _v4load(_padd(xbuf, 32)), s0); t0 = _v4fmadd(cv, _v4load(_padd(xbuf, 96)), t0)
+            cv = _v4splat(-unsafe_load(cbuf, 202)); s1 = _v4fmadd(cv, _v4load(_padd(xbuf, 36)), s1); t1 = _v4fmadd(cv, _v4load(_padd(xbuf, 100)), t1)
+            cv = _v4splat(-unsafe_load(cbuf, 203)); s2 = _v4fmadd(cv, _v4load(_padd(xbuf, 40)), s2); t2 = _v4fmadd(cv, _v4load(_padd(xbuf, 104)), t2)
+            cv = _v4splat(-unsafe_load(cbuf, 204)); s3 = _v4fmadd(cv, _v4load(_padd(xbuf, 44)), s3); t3 = _v4fmadd(cv, _v4load(_padd(xbuf, 108)), t3)
+            s0 = _v4add(_v4add(s0, s1), _v4add(s2, s3)); t0 = _v4add(_v4add(t0, t1), _v4add(t2, t3))
+            iv = _v4splat(unsafe_load(invdiag, 13)); s0 = _v4mul(s0, iv); t0 = _v4mul(t0, iv)
+            _v4store!(_padd(xbuf, 48), s0); _v4store!(_padd(xbuf, 112), t0)
+            s0 = _v4load(_padd(xbuf, 52))
+            t0 = _v4load(_padd(xbuf, 116))
+            s1 = z; s2 = z; s3 = z; t1 = z; t2 = z; t3 = z
+            cv = _v4splat(-unsafe_load(cbuf, 209)); s0 = _v4fmadd(cv, _v4load(_padd(xbuf, 0)), s0); t0 = _v4fmadd(cv, _v4load(_padd(xbuf, 64)), t0)
+            cv = _v4splat(-unsafe_load(cbuf, 210)); s1 = _v4fmadd(cv, _v4load(_padd(xbuf, 4)), s1); t1 = _v4fmadd(cv, _v4load(_padd(xbuf, 68)), t1)
+            cv = _v4splat(-unsafe_load(cbuf, 211)); s2 = _v4fmadd(cv, _v4load(_padd(xbuf, 8)), s2); t2 = _v4fmadd(cv, _v4load(_padd(xbuf, 72)), t2)
+            cv = _v4splat(-unsafe_load(cbuf, 212)); s3 = _v4fmadd(cv, _v4load(_padd(xbuf, 12)), s3); t3 = _v4fmadd(cv, _v4load(_padd(xbuf, 76)), t3)
+            cv = _v4splat(-unsafe_load(cbuf, 213)); s0 = _v4fmadd(cv, _v4load(_padd(xbuf, 16)), s0); t0 = _v4fmadd(cv, _v4load(_padd(xbuf, 80)), t0)
+            cv = _v4splat(-unsafe_load(cbuf, 214)); s1 = _v4fmadd(cv, _v4load(_padd(xbuf, 20)), s1); t1 = _v4fmadd(cv, _v4load(_padd(xbuf, 84)), t1)
+            cv = _v4splat(-unsafe_load(cbuf, 215)); s2 = _v4fmadd(cv, _v4load(_padd(xbuf, 24)), s2); t2 = _v4fmadd(cv, _v4load(_padd(xbuf, 88)), t2)
+            cv = _v4splat(-unsafe_load(cbuf, 216)); s3 = _v4fmadd(cv, _v4load(_padd(xbuf, 28)), s3); t3 = _v4fmadd(cv, _v4load(_padd(xbuf, 92)), t3)
+            cv = _v4splat(-unsafe_load(cbuf, 217)); s0 = _v4fmadd(cv, _v4load(_padd(xbuf, 32)), s0); t0 = _v4fmadd(cv, _v4load(_padd(xbuf, 96)), t0)
+            cv = _v4splat(-unsafe_load(cbuf, 218)); s1 = _v4fmadd(cv, _v4load(_padd(xbuf, 36)), s1); t1 = _v4fmadd(cv, _v4load(_padd(xbuf, 100)), t1)
+            cv = _v4splat(-unsafe_load(cbuf, 219)); s2 = _v4fmadd(cv, _v4load(_padd(xbuf, 40)), s2); t2 = _v4fmadd(cv, _v4load(_padd(xbuf, 104)), t2)
+            cv = _v4splat(-unsafe_load(cbuf, 220)); s3 = _v4fmadd(cv, _v4load(_padd(xbuf, 44)), s3); t3 = _v4fmadd(cv, _v4load(_padd(xbuf, 108)), t3)
+            cv = _v4splat(-unsafe_load(cbuf, 221)); s0 = _v4fmadd(cv, _v4load(_padd(xbuf, 48)), s0); t0 = _v4fmadd(cv, _v4load(_padd(xbuf, 112)), t0)
+            s0 = _v4add(_v4add(s0, s1), _v4add(s2, s3)); t0 = _v4add(_v4add(t0, t1), _v4add(t2, t3))
+            iv = _v4splat(unsafe_load(invdiag, 14)); s0 = _v4mul(s0, iv); t0 = _v4mul(t0, iv)
+            _v4store!(_padd(xbuf, 52), s0); _v4store!(_padd(xbuf, 116), t0)
+            s0 = _v4load(_padd(xbuf, 56))
+            t0 = _v4load(_padd(xbuf, 120))
+            s1 = z; s2 = z; s3 = z; t1 = z; t2 = z; t3 = z
+            cv = _v4splat(-unsafe_load(cbuf, 225)); s0 = _v4fmadd(cv, _v4load(_padd(xbuf, 0)), s0); t0 = _v4fmadd(cv, _v4load(_padd(xbuf, 64)), t0)
+            cv = _v4splat(-unsafe_load(cbuf, 226)); s1 = _v4fmadd(cv, _v4load(_padd(xbuf, 4)), s1); t1 = _v4fmadd(cv, _v4load(_padd(xbuf, 68)), t1)
+            cv = _v4splat(-unsafe_load(cbuf, 227)); s2 = _v4fmadd(cv, _v4load(_padd(xbuf, 8)), s2); t2 = _v4fmadd(cv, _v4load(_padd(xbuf, 72)), t2)
+            cv = _v4splat(-unsafe_load(cbuf, 228)); s3 = _v4fmadd(cv, _v4load(_padd(xbuf, 12)), s3); t3 = _v4fmadd(cv, _v4load(_padd(xbuf, 76)), t3)
+            cv = _v4splat(-unsafe_load(cbuf, 229)); s0 = _v4fmadd(cv, _v4load(_padd(xbuf, 16)), s0); t0 = _v4fmadd(cv, _v4load(_padd(xbuf, 80)), t0)
+            cv = _v4splat(-unsafe_load(cbuf, 230)); s1 = _v4fmadd(cv, _v4load(_padd(xbuf, 20)), s1); t1 = _v4fmadd(cv, _v4load(_padd(xbuf, 84)), t1)
+            cv = _v4splat(-unsafe_load(cbuf, 231)); s2 = _v4fmadd(cv, _v4load(_padd(xbuf, 24)), s2); t2 = _v4fmadd(cv, _v4load(_padd(xbuf, 88)), t2)
+            cv = _v4splat(-unsafe_load(cbuf, 232)); s3 = _v4fmadd(cv, _v4load(_padd(xbuf, 28)), s3); t3 = _v4fmadd(cv, _v4load(_padd(xbuf, 92)), t3)
+            cv = _v4splat(-unsafe_load(cbuf, 233)); s0 = _v4fmadd(cv, _v4load(_padd(xbuf, 32)), s0); t0 = _v4fmadd(cv, _v4load(_padd(xbuf, 96)), t0)
+            cv = _v4splat(-unsafe_load(cbuf, 234)); s1 = _v4fmadd(cv, _v4load(_padd(xbuf, 36)), s1); t1 = _v4fmadd(cv, _v4load(_padd(xbuf, 100)), t1)
+            cv = _v4splat(-unsafe_load(cbuf, 235)); s2 = _v4fmadd(cv, _v4load(_padd(xbuf, 40)), s2); t2 = _v4fmadd(cv, _v4load(_padd(xbuf, 104)), t2)
+            cv = _v4splat(-unsafe_load(cbuf, 236)); s3 = _v4fmadd(cv, _v4load(_padd(xbuf, 44)), s3); t3 = _v4fmadd(cv, _v4load(_padd(xbuf, 108)), t3)
+            cv = _v4splat(-unsafe_load(cbuf, 237)); s0 = _v4fmadd(cv, _v4load(_padd(xbuf, 48)), s0); t0 = _v4fmadd(cv, _v4load(_padd(xbuf, 112)), t0)
+            cv = _v4splat(-unsafe_load(cbuf, 238)); s1 = _v4fmadd(cv, _v4load(_padd(xbuf, 52)), s1); t1 = _v4fmadd(cv, _v4load(_padd(xbuf, 116)), t1)
+            s0 = _v4add(_v4add(s0, s1), _v4add(s2, s3)); t0 = _v4add(_v4add(t0, t1), _v4add(t2, t3))
+            iv = _v4splat(unsafe_load(invdiag, 15)); s0 = _v4mul(s0, iv); t0 = _v4mul(t0, iv)
+            _v4store!(_padd(xbuf, 56), s0); _v4store!(_padd(xbuf, 120), t0)
+            s0 = _v4load(_padd(xbuf, 60))
+            t0 = _v4load(_padd(xbuf, 124))
+            s1 = z; s2 = z; s3 = z; t1 = z; t2 = z; t3 = z
+            cv = _v4splat(-unsafe_load(cbuf, 241)); s0 = _v4fmadd(cv, _v4load(_padd(xbuf, 0)), s0); t0 = _v4fmadd(cv, _v4load(_padd(xbuf, 64)), t0)
+            cv = _v4splat(-unsafe_load(cbuf, 242)); s1 = _v4fmadd(cv, _v4load(_padd(xbuf, 4)), s1); t1 = _v4fmadd(cv, _v4load(_padd(xbuf, 68)), t1)
+            cv = _v4splat(-unsafe_load(cbuf, 243)); s2 = _v4fmadd(cv, _v4load(_padd(xbuf, 8)), s2); t2 = _v4fmadd(cv, _v4load(_padd(xbuf, 72)), t2)
+            cv = _v4splat(-unsafe_load(cbuf, 244)); s3 = _v4fmadd(cv, _v4load(_padd(xbuf, 12)), s3); t3 = _v4fmadd(cv, _v4load(_padd(xbuf, 76)), t3)
+            cv = _v4splat(-unsafe_load(cbuf, 245)); s0 = _v4fmadd(cv, _v4load(_padd(xbuf, 16)), s0); t0 = _v4fmadd(cv, _v4load(_padd(xbuf, 80)), t0)
+            cv = _v4splat(-unsafe_load(cbuf, 246)); s1 = _v4fmadd(cv, _v4load(_padd(xbuf, 20)), s1); t1 = _v4fmadd(cv, _v4load(_padd(xbuf, 84)), t1)
+            cv = _v4splat(-unsafe_load(cbuf, 247)); s2 = _v4fmadd(cv, _v4load(_padd(xbuf, 24)), s2); t2 = _v4fmadd(cv, _v4load(_padd(xbuf, 88)), t2)
+            cv = _v4splat(-unsafe_load(cbuf, 248)); s3 = _v4fmadd(cv, _v4load(_padd(xbuf, 28)), s3); t3 = _v4fmadd(cv, _v4load(_padd(xbuf, 92)), t3)
+            cv = _v4splat(-unsafe_load(cbuf, 249)); s0 = _v4fmadd(cv, _v4load(_padd(xbuf, 32)), s0); t0 = _v4fmadd(cv, _v4load(_padd(xbuf, 96)), t0)
+            cv = _v4splat(-unsafe_load(cbuf, 250)); s1 = _v4fmadd(cv, _v4load(_padd(xbuf, 36)), s1); t1 = _v4fmadd(cv, _v4load(_padd(xbuf, 100)), t1)
+            cv = _v4splat(-unsafe_load(cbuf, 251)); s2 = _v4fmadd(cv, _v4load(_padd(xbuf, 40)), s2); t2 = _v4fmadd(cv, _v4load(_padd(xbuf, 104)), t2)
+            cv = _v4splat(-unsafe_load(cbuf, 252)); s3 = _v4fmadd(cv, _v4load(_padd(xbuf, 44)), s3); t3 = _v4fmadd(cv, _v4load(_padd(xbuf, 108)), t3)
+            cv = _v4splat(-unsafe_load(cbuf, 253)); s0 = _v4fmadd(cv, _v4load(_padd(xbuf, 48)), s0); t0 = _v4fmadd(cv, _v4load(_padd(xbuf, 112)), t0)
+            cv = _v4splat(-unsafe_load(cbuf, 254)); s1 = _v4fmadd(cv, _v4load(_padd(xbuf, 52)), s1); t1 = _v4fmadd(cv, _v4load(_padd(xbuf, 116)), t1)
+            cv = _v4splat(-unsafe_load(cbuf, 255)); s2 = _v4fmadd(cv, _v4load(_padd(xbuf, 56)), s2); t2 = _v4fmadd(cv, _v4load(_padd(xbuf, 120)), t2)
+            s0 = _v4add(_v4add(s0, s1), _v4add(s2, s3)); t0 = _v4add(_v4add(t0, t1), _v4add(t2, t3))
+            iv = _v4splat(unsafe_load(invdiag, 16)); s0 = _v4mul(s0, iv); t0 = _v4mul(t0, iv)
+            _v4store!(_padd(xbuf, 60), s0); _v4store!(_padd(xbuf, 124), t0)
+        end
+            _transpose4x4_f64!(_padd(xbuf, 0), 4 * 8, _padd(X, r * ldx + c0 + 0), ldx * 8)
+            _transpose4x4_f64!(_padd(xbuf, 64), 4 * 8, _padd(X, (r + 4) * ldx + c0 + 0), ldx * 8)
+            _transpose4x4_f64!(_padd(xbuf, 16), 4 * 8, _padd(X, r * ldx + c0 + 4), ldx * 8)
+            _transpose4x4_f64!(_padd(xbuf, 80), 4 * 8, _padd(X, (r + 4) * ldx + c0 + 4), ldx * 8)
+            _transpose4x4_f64!(_padd(xbuf, 32), 4 * 8, _padd(X, r * ldx + c0 + 8), ldx * 8)
+            _transpose4x4_f64!(_padd(xbuf, 96), 4 * 8, _padd(X, (r + 4) * ldx + c0 + 8), ldx * 8)
+            _transpose4x4_f64!(_padd(xbuf, 48), 4 * 8, _padd(X, r * ldx + c0 + 12), ldx * 8)
+            _transpose4x4_f64!(_padd(xbuf, 112), 4 * 8, _padd(X, (r + 4) * ldx + c0 + 12), ldx * 8)
+        r += 8
+    end
+    while r < m
+        xrow = _padd(X, r * ldx + c0)
+        if !upper
+            cc = 15
+            while cc >= 0
+                s = unsafe_load(xrow, cc + 1)
+                q = cc + 1
+                while q < 16
+                    s -= unsafe_load(cbuf, cc * 16 + q + 1) * unsafe_load(xrow, q + 1)
+                    q += 1
+                end
+                s *= unsafe_load(invdiag, cc + 1)
+                unsafe_store!(xrow, s, cc + 1)
+                cc -= 1
+            end
+        else
+            for cc in 0:15
+                s = unsafe_load(xrow, cc + 1)
+                for q in 0:(cc - 1)
+                    s -= unsafe_load(cbuf, cc * 16 + q + 1) * unsafe_load(xrow, q + 1)
+                end
+                s *= unsafe_load(invdiag, cc + 1)
+                unsafe_store!(xrow, s, cc + 1)
+            end
+        end
+        r += 1
+    end
+    return nothing
+end
+
+function _trsm_right_fixed16_f32!(
+    A::Ptr{Float32}, lda::Int, X::Ptr{Float32}, ldx::Int,
+    m::Int, c0::Int, tr::Bool, cj::Bool, unit::Bool, upper::Bool,
+    scratch::Ptr{Float32},
+)
+    xbuf = scratch
+    cbuf = _padd(scratch, 256)
+    invdiag = _padd(scratch, 512)
+    for cc in 0:15
+        if !upper
+            for q in (cc + 1):15
+                unsafe_store!(cbuf, _tri_elem_ptr(Float32, A, lda, c0 + q, c0 + cc, tr, cj, false), cc * 16 + q + 1)
+            end
+        else
+            for q in 0:(cc - 1)
+                unsafe_store!(cbuf, _tri_elem_ptr(Float32, A, lda, c0 + q, c0 + cc, tr, cj, false), cc * 16 + q + 1)
+            end
+        end
+        id = if unit
+            one(Float32)
+        else
+            d = _tri_elem_ptr(Float32, A, lda, c0 + cc, c0 + cc, tr, cj, false)
+            one(Float32) / d
+        end
+        unsafe_store!(invdiag, id, cc + 1)
+    end
+    z = _v8splat(zero(Float32))
+    r = 0
+    while r + 16 <= m
+            _transpose8x8_f32!(_padd(X, r * ldx + c0 + 0), ldx * 4, _padd(xbuf, 0), 8 * 4)
+            _transpose8x8_f32!(_padd(X, (r + 8) * ldx + c0 + 0), ldx * 4, _padd(xbuf, 128), 8 * 4)
+            _transpose8x8_f32!(_padd(X, r * ldx + c0 + 8), ldx * 4, _padd(xbuf, 64), 8 * 4)
+            _transpose8x8_f32!(_padd(X, (r + 8) * ldx + c0 + 8), ldx * 4, _padd(xbuf, 192), 8 * 4)
+        if !upper
+            s0 = _v8load(_padd(xbuf, 120))
+            t0 = _v8load(_padd(xbuf, 248))
+            s1 = z; s2 = z; s3 = z; t1 = z; t2 = z; t3 = z
+            s0 = _v8add(_v8add(s0, s1), _v8add(s2, s3)); t0 = _v8add(_v8add(t0, t1), _v8add(t2, t3))
+            iv = _v8splat(unsafe_load(invdiag, 16)); s0 = _v8mul(s0, iv); t0 = _v8mul(t0, iv)
+            _v8store!(_padd(xbuf, 120), s0); _v8store!(_padd(xbuf, 248), t0)
+            s0 = _v8load(_padd(xbuf, 112))
+            t0 = _v8load(_padd(xbuf, 240))
+            s1 = z; s2 = z; s3 = z; t1 = z; t2 = z; t3 = z
+            cv = _v8splat(-unsafe_load(cbuf, 240)); s0 = _v8fmadd(cv, _v8load(_padd(xbuf, 120)), s0); t0 = _v8fmadd(cv, _v8load(_padd(xbuf, 248)), t0)
+            s0 = _v8add(_v8add(s0, s1), _v8add(s2, s3)); t0 = _v8add(_v8add(t0, t1), _v8add(t2, t3))
+            iv = _v8splat(unsafe_load(invdiag, 15)); s0 = _v8mul(s0, iv); t0 = _v8mul(t0, iv)
+            _v8store!(_padd(xbuf, 112), s0); _v8store!(_padd(xbuf, 240), t0)
+            s0 = _v8load(_padd(xbuf, 104))
+            t0 = _v8load(_padd(xbuf, 232))
+            s1 = z; s2 = z; s3 = z; t1 = z; t2 = z; t3 = z
+            cv = _v8splat(-unsafe_load(cbuf, 223)); s0 = _v8fmadd(cv, _v8load(_padd(xbuf, 112)), s0); t0 = _v8fmadd(cv, _v8load(_padd(xbuf, 240)), t0)
+            cv = _v8splat(-unsafe_load(cbuf, 224)); s1 = _v8fmadd(cv, _v8load(_padd(xbuf, 120)), s1); t1 = _v8fmadd(cv, _v8load(_padd(xbuf, 248)), t1)
+            s0 = _v8add(_v8add(s0, s1), _v8add(s2, s3)); t0 = _v8add(_v8add(t0, t1), _v8add(t2, t3))
+            iv = _v8splat(unsafe_load(invdiag, 14)); s0 = _v8mul(s0, iv); t0 = _v8mul(t0, iv)
+            _v8store!(_padd(xbuf, 104), s0); _v8store!(_padd(xbuf, 232), t0)
+            s0 = _v8load(_padd(xbuf, 96))
+            t0 = _v8load(_padd(xbuf, 224))
+            s1 = z; s2 = z; s3 = z; t1 = z; t2 = z; t3 = z
+            cv = _v8splat(-unsafe_load(cbuf, 206)); s0 = _v8fmadd(cv, _v8load(_padd(xbuf, 104)), s0); t0 = _v8fmadd(cv, _v8load(_padd(xbuf, 232)), t0)
+            cv = _v8splat(-unsafe_load(cbuf, 207)); s1 = _v8fmadd(cv, _v8load(_padd(xbuf, 112)), s1); t1 = _v8fmadd(cv, _v8load(_padd(xbuf, 240)), t1)
+            cv = _v8splat(-unsafe_load(cbuf, 208)); s2 = _v8fmadd(cv, _v8load(_padd(xbuf, 120)), s2); t2 = _v8fmadd(cv, _v8load(_padd(xbuf, 248)), t2)
+            s0 = _v8add(_v8add(s0, s1), _v8add(s2, s3)); t0 = _v8add(_v8add(t0, t1), _v8add(t2, t3))
+            iv = _v8splat(unsafe_load(invdiag, 13)); s0 = _v8mul(s0, iv); t0 = _v8mul(t0, iv)
+            _v8store!(_padd(xbuf, 96), s0); _v8store!(_padd(xbuf, 224), t0)
+            s0 = _v8load(_padd(xbuf, 88))
+            t0 = _v8load(_padd(xbuf, 216))
+            s1 = z; s2 = z; s3 = z; t1 = z; t2 = z; t3 = z
+            cv = _v8splat(-unsafe_load(cbuf, 189)); s0 = _v8fmadd(cv, _v8load(_padd(xbuf, 96)), s0); t0 = _v8fmadd(cv, _v8load(_padd(xbuf, 224)), t0)
+            cv = _v8splat(-unsafe_load(cbuf, 190)); s1 = _v8fmadd(cv, _v8load(_padd(xbuf, 104)), s1); t1 = _v8fmadd(cv, _v8load(_padd(xbuf, 232)), t1)
+            cv = _v8splat(-unsafe_load(cbuf, 191)); s2 = _v8fmadd(cv, _v8load(_padd(xbuf, 112)), s2); t2 = _v8fmadd(cv, _v8load(_padd(xbuf, 240)), t2)
+            cv = _v8splat(-unsafe_load(cbuf, 192)); s3 = _v8fmadd(cv, _v8load(_padd(xbuf, 120)), s3); t3 = _v8fmadd(cv, _v8load(_padd(xbuf, 248)), t3)
+            s0 = _v8add(_v8add(s0, s1), _v8add(s2, s3)); t0 = _v8add(_v8add(t0, t1), _v8add(t2, t3))
+            iv = _v8splat(unsafe_load(invdiag, 12)); s0 = _v8mul(s0, iv); t0 = _v8mul(t0, iv)
+            _v8store!(_padd(xbuf, 88), s0); _v8store!(_padd(xbuf, 216), t0)
+            s0 = _v8load(_padd(xbuf, 80))
+            t0 = _v8load(_padd(xbuf, 208))
+            s1 = z; s2 = z; s3 = z; t1 = z; t2 = z; t3 = z
+            cv = _v8splat(-unsafe_load(cbuf, 172)); s0 = _v8fmadd(cv, _v8load(_padd(xbuf, 88)), s0); t0 = _v8fmadd(cv, _v8load(_padd(xbuf, 216)), t0)
+            cv = _v8splat(-unsafe_load(cbuf, 173)); s1 = _v8fmadd(cv, _v8load(_padd(xbuf, 96)), s1); t1 = _v8fmadd(cv, _v8load(_padd(xbuf, 224)), t1)
+            cv = _v8splat(-unsafe_load(cbuf, 174)); s2 = _v8fmadd(cv, _v8load(_padd(xbuf, 104)), s2); t2 = _v8fmadd(cv, _v8load(_padd(xbuf, 232)), t2)
+            cv = _v8splat(-unsafe_load(cbuf, 175)); s3 = _v8fmadd(cv, _v8load(_padd(xbuf, 112)), s3); t3 = _v8fmadd(cv, _v8load(_padd(xbuf, 240)), t3)
+            cv = _v8splat(-unsafe_load(cbuf, 176)); s0 = _v8fmadd(cv, _v8load(_padd(xbuf, 120)), s0); t0 = _v8fmadd(cv, _v8load(_padd(xbuf, 248)), t0)
+            s0 = _v8add(_v8add(s0, s1), _v8add(s2, s3)); t0 = _v8add(_v8add(t0, t1), _v8add(t2, t3))
+            iv = _v8splat(unsafe_load(invdiag, 11)); s0 = _v8mul(s0, iv); t0 = _v8mul(t0, iv)
+            _v8store!(_padd(xbuf, 80), s0); _v8store!(_padd(xbuf, 208), t0)
+            s0 = _v8load(_padd(xbuf, 72))
+            t0 = _v8load(_padd(xbuf, 200))
+            s1 = z; s2 = z; s3 = z; t1 = z; t2 = z; t3 = z
+            cv = _v8splat(-unsafe_load(cbuf, 155)); s0 = _v8fmadd(cv, _v8load(_padd(xbuf, 80)), s0); t0 = _v8fmadd(cv, _v8load(_padd(xbuf, 208)), t0)
+            cv = _v8splat(-unsafe_load(cbuf, 156)); s1 = _v8fmadd(cv, _v8load(_padd(xbuf, 88)), s1); t1 = _v8fmadd(cv, _v8load(_padd(xbuf, 216)), t1)
+            cv = _v8splat(-unsafe_load(cbuf, 157)); s2 = _v8fmadd(cv, _v8load(_padd(xbuf, 96)), s2); t2 = _v8fmadd(cv, _v8load(_padd(xbuf, 224)), t2)
+            cv = _v8splat(-unsafe_load(cbuf, 158)); s3 = _v8fmadd(cv, _v8load(_padd(xbuf, 104)), s3); t3 = _v8fmadd(cv, _v8load(_padd(xbuf, 232)), t3)
+            cv = _v8splat(-unsafe_load(cbuf, 159)); s0 = _v8fmadd(cv, _v8load(_padd(xbuf, 112)), s0); t0 = _v8fmadd(cv, _v8load(_padd(xbuf, 240)), t0)
+            cv = _v8splat(-unsafe_load(cbuf, 160)); s1 = _v8fmadd(cv, _v8load(_padd(xbuf, 120)), s1); t1 = _v8fmadd(cv, _v8load(_padd(xbuf, 248)), t1)
+            s0 = _v8add(_v8add(s0, s1), _v8add(s2, s3)); t0 = _v8add(_v8add(t0, t1), _v8add(t2, t3))
+            iv = _v8splat(unsafe_load(invdiag, 10)); s0 = _v8mul(s0, iv); t0 = _v8mul(t0, iv)
+            _v8store!(_padd(xbuf, 72), s0); _v8store!(_padd(xbuf, 200), t0)
+            s0 = _v8load(_padd(xbuf, 64))
+            t0 = _v8load(_padd(xbuf, 192))
+            s1 = z; s2 = z; s3 = z; t1 = z; t2 = z; t3 = z
+            cv = _v8splat(-unsafe_load(cbuf, 138)); s0 = _v8fmadd(cv, _v8load(_padd(xbuf, 72)), s0); t0 = _v8fmadd(cv, _v8load(_padd(xbuf, 200)), t0)
+            cv = _v8splat(-unsafe_load(cbuf, 139)); s1 = _v8fmadd(cv, _v8load(_padd(xbuf, 80)), s1); t1 = _v8fmadd(cv, _v8load(_padd(xbuf, 208)), t1)
+            cv = _v8splat(-unsafe_load(cbuf, 140)); s2 = _v8fmadd(cv, _v8load(_padd(xbuf, 88)), s2); t2 = _v8fmadd(cv, _v8load(_padd(xbuf, 216)), t2)
+            cv = _v8splat(-unsafe_load(cbuf, 141)); s3 = _v8fmadd(cv, _v8load(_padd(xbuf, 96)), s3); t3 = _v8fmadd(cv, _v8load(_padd(xbuf, 224)), t3)
+            cv = _v8splat(-unsafe_load(cbuf, 142)); s0 = _v8fmadd(cv, _v8load(_padd(xbuf, 104)), s0); t0 = _v8fmadd(cv, _v8load(_padd(xbuf, 232)), t0)
+            cv = _v8splat(-unsafe_load(cbuf, 143)); s1 = _v8fmadd(cv, _v8load(_padd(xbuf, 112)), s1); t1 = _v8fmadd(cv, _v8load(_padd(xbuf, 240)), t1)
+            cv = _v8splat(-unsafe_load(cbuf, 144)); s2 = _v8fmadd(cv, _v8load(_padd(xbuf, 120)), s2); t2 = _v8fmadd(cv, _v8load(_padd(xbuf, 248)), t2)
+            s0 = _v8add(_v8add(s0, s1), _v8add(s2, s3)); t0 = _v8add(_v8add(t0, t1), _v8add(t2, t3))
+            iv = _v8splat(unsafe_load(invdiag, 9)); s0 = _v8mul(s0, iv); t0 = _v8mul(t0, iv)
+            _v8store!(_padd(xbuf, 64), s0); _v8store!(_padd(xbuf, 192), t0)
+            s0 = _v8load(_padd(xbuf, 56))
+            t0 = _v8load(_padd(xbuf, 184))
+            s1 = z; s2 = z; s3 = z; t1 = z; t2 = z; t3 = z
+            cv = _v8splat(-unsafe_load(cbuf, 121)); s0 = _v8fmadd(cv, _v8load(_padd(xbuf, 64)), s0); t0 = _v8fmadd(cv, _v8load(_padd(xbuf, 192)), t0)
+            cv = _v8splat(-unsafe_load(cbuf, 122)); s1 = _v8fmadd(cv, _v8load(_padd(xbuf, 72)), s1); t1 = _v8fmadd(cv, _v8load(_padd(xbuf, 200)), t1)
+            cv = _v8splat(-unsafe_load(cbuf, 123)); s2 = _v8fmadd(cv, _v8load(_padd(xbuf, 80)), s2); t2 = _v8fmadd(cv, _v8load(_padd(xbuf, 208)), t2)
+            cv = _v8splat(-unsafe_load(cbuf, 124)); s3 = _v8fmadd(cv, _v8load(_padd(xbuf, 88)), s3); t3 = _v8fmadd(cv, _v8load(_padd(xbuf, 216)), t3)
+            cv = _v8splat(-unsafe_load(cbuf, 125)); s0 = _v8fmadd(cv, _v8load(_padd(xbuf, 96)), s0); t0 = _v8fmadd(cv, _v8load(_padd(xbuf, 224)), t0)
+            cv = _v8splat(-unsafe_load(cbuf, 126)); s1 = _v8fmadd(cv, _v8load(_padd(xbuf, 104)), s1); t1 = _v8fmadd(cv, _v8load(_padd(xbuf, 232)), t1)
+            cv = _v8splat(-unsafe_load(cbuf, 127)); s2 = _v8fmadd(cv, _v8load(_padd(xbuf, 112)), s2); t2 = _v8fmadd(cv, _v8load(_padd(xbuf, 240)), t2)
+            cv = _v8splat(-unsafe_load(cbuf, 128)); s3 = _v8fmadd(cv, _v8load(_padd(xbuf, 120)), s3); t3 = _v8fmadd(cv, _v8load(_padd(xbuf, 248)), t3)
+            s0 = _v8add(_v8add(s0, s1), _v8add(s2, s3)); t0 = _v8add(_v8add(t0, t1), _v8add(t2, t3))
+            iv = _v8splat(unsafe_load(invdiag, 8)); s0 = _v8mul(s0, iv); t0 = _v8mul(t0, iv)
+            _v8store!(_padd(xbuf, 56), s0); _v8store!(_padd(xbuf, 184), t0)
+            s0 = _v8load(_padd(xbuf, 48))
+            t0 = _v8load(_padd(xbuf, 176))
+            s1 = z; s2 = z; s3 = z; t1 = z; t2 = z; t3 = z
+            cv = _v8splat(-unsafe_load(cbuf, 104)); s0 = _v8fmadd(cv, _v8load(_padd(xbuf, 56)), s0); t0 = _v8fmadd(cv, _v8load(_padd(xbuf, 184)), t0)
+            cv = _v8splat(-unsafe_load(cbuf, 105)); s1 = _v8fmadd(cv, _v8load(_padd(xbuf, 64)), s1); t1 = _v8fmadd(cv, _v8load(_padd(xbuf, 192)), t1)
+            cv = _v8splat(-unsafe_load(cbuf, 106)); s2 = _v8fmadd(cv, _v8load(_padd(xbuf, 72)), s2); t2 = _v8fmadd(cv, _v8load(_padd(xbuf, 200)), t2)
+            cv = _v8splat(-unsafe_load(cbuf, 107)); s3 = _v8fmadd(cv, _v8load(_padd(xbuf, 80)), s3); t3 = _v8fmadd(cv, _v8load(_padd(xbuf, 208)), t3)
+            cv = _v8splat(-unsafe_load(cbuf, 108)); s0 = _v8fmadd(cv, _v8load(_padd(xbuf, 88)), s0); t0 = _v8fmadd(cv, _v8load(_padd(xbuf, 216)), t0)
+            cv = _v8splat(-unsafe_load(cbuf, 109)); s1 = _v8fmadd(cv, _v8load(_padd(xbuf, 96)), s1); t1 = _v8fmadd(cv, _v8load(_padd(xbuf, 224)), t1)
+            cv = _v8splat(-unsafe_load(cbuf, 110)); s2 = _v8fmadd(cv, _v8load(_padd(xbuf, 104)), s2); t2 = _v8fmadd(cv, _v8load(_padd(xbuf, 232)), t2)
+            cv = _v8splat(-unsafe_load(cbuf, 111)); s3 = _v8fmadd(cv, _v8load(_padd(xbuf, 112)), s3); t3 = _v8fmadd(cv, _v8load(_padd(xbuf, 240)), t3)
+            cv = _v8splat(-unsafe_load(cbuf, 112)); s0 = _v8fmadd(cv, _v8load(_padd(xbuf, 120)), s0); t0 = _v8fmadd(cv, _v8load(_padd(xbuf, 248)), t0)
+            s0 = _v8add(_v8add(s0, s1), _v8add(s2, s3)); t0 = _v8add(_v8add(t0, t1), _v8add(t2, t3))
+            iv = _v8splat(unsafe_load(invdiag, 7)); s0 = _v8mul(s0, iv); t0 = _v8mul(t0, iv)
+            _v8store!(_padd(xbuf, 48), s0); _v8store!(_padd(xbuf, 176), t0)
+            s0 = _v8load(_padd(xbuf, 40))
+            t0 = _v8load(_padd(xbuf, 168))
+            s1 = z; s2 = z; s3 = z; t1 = z; t2 = z; t3 = z
+            cv = _v8splat(-unsafe_load(cbuf, 87)); s0 = _v8fmadd(cv, _v8load(_padd(xbuf, 48)), s0); t0 = _v8fmadd(cv, _v8load(_padd(xbuf, 176)), t0)
+            cv = _v8splat(-unsafe_load(cbuf, 88)); s1 = _v8fmadd(cv, _v8load(_padd(xbuf, 56)), s1); t1 = _v8fmadd(cv, _v8load(_padd(xbuf, 184)), t1)
+            cv = _v8splat(-unsafe_load(cbuf, 89)); s2 = _v8fmadd(cv, _v8load(_padd(xbuf, 64)), s2); t2 = _v8fmadd(cv, _v8load(_padd(xbuf, 192)), t2)
+            cv = _v8splat(-unsafe_load(cbuf, 90)); s3 = _v8fmadd(cv, _v8load(_padd(xbuf, 72)), s3); t3 = _v8fmadd(cv, _v8load(_padd(xbuf, 200)), t3)
+            cv = _v8splat(-unsafe_load(cbuf, 91)); s0 = _v8fmadd(cv, _v8load(_padd(xbuf, 80)), s0); t0 = _v8fmadd(cv, _v8load(_padd(xbuf, 208)), t0)
+            cv = _v8splat(-unsafe_load(cbuf, 92)); s1 = _v8fmadd(cv, _v8load(_padd(xbuf, 88)), s1); t1 = _v8fmadd(cv, _v8load(_padd(xbuf, 216)), t1)
+            cv = _v8splat(-unsafe_load(cbuf, 93)); s2 = _v8fmadd(cv, _v8load(_padd(xbuf, 96)), s2); t2 = _v8fmadd(cv, _v8load(_padd(xbuf, 224)), t2)
+            cv = _v8splat(-unsafe_load(cbuf, 94)); s3 = _v8fmadd(cv, _v8load(_padd(xbuf, 104)), s3); t3 = _v8fmadd(cv, _v8load(_padd(xbuf, 232)), t3)
+            cv = _v8splat(-unsafe_load(cbuf, 95)); s0 = _v8fmadd(cv, _v8load(_padd(xbuf, 112)), s0); t0 = _v8fmadd(cv, _v8load(_padd(xbuf, 240)), t0)
+            cv = _v8splat(-unsafe_load(cbuf, 96)); s1 = _v8fmadd(cv, _v8load(_padd(xbuf, 120)), s1); t1 = _v8fmadd(cv, _v8load(_padd(xbuf, 248)), t1)
+            s0 = _v8add(_v8add(s0, s1), _v8add(s2, s3)); t0 = _v8add(_v8add(t0, t1), _v8add(t2, t3))
+            iv = _v8splat(unsafe_load(invdiag, 6)); s0 = _v8mul(s0, iv); t0 = _v8mul(t0, iv)
+            _v8store!(_padd(xbuf, 40), s0); _v8store!(_padd(xbuf, 168), t0)
+            s0 = _v8load(_padd(xbuf, 32))
+            t0 = _v8load(_padd(xbuf, 160))
+            s1 = z; s2 = z; s3 = z; t1 = z; t2 = z; t3 = z
+            cv = _v8splat(-unsafe_load(cbuf, 70)); s0 = _v8fmadd(cv, _v8load(_padd(xbuf, 40)), s0); t0 = _v8fmadd(cv, _v8load(_padd(xbuf, 168)), t0)
+            cv = _v8splat(-unsafe_load(cbuf, 71)); s1 = _v8fmadd(cv, _v8load(_padd(xbuf, 48)), s1); t1 = _v8fmadd(cv, _v8load(_padd(xbuf, 176)), t1)
+            cv = _v8splat(-unsafe_load(cbuf, 72)); s2 = _v8fmadd(cv, _v8load(_padd(xbuf, 56)), s2); t2 = _v8fmadd(cv, _v8load(_padd(xbuf, 184)), t2)
+            cv = _v8splat(-unsafe_load(cbuf, 73)); s3 = _v8fmadd(cv, _v8load(_padd(xbuf, 64)), s3); t3 = _v8fmadd(cv, _v8load(_padd(xbuf, 192)), t3)
+            cv = _v8splat(-unsafe_load(cbuf, 74)); s0 = _v8fmadd(cv, _v8load(_padd(xbuf, 72)), s0); t0 = _v8fmadd(cv, _v8load(_padd(xbuf, 200)), t0)
+            cv = _v8splat(-unsafe_load(cbuf, 75)); s1 = _v8fmadd(cv, _v8load(_padd(xbuf, 80)), s1); t1 = _v8fmadd(cv, _v8load(_padd(xbuf, 208)), t1)
+            cv = _v8splat(-unsafe_load(cbuf, 76)); s2 = _v8fmadd(cv, _v8load(_padd(xbuf, 88)), s2); t2 = _v8fmadd(cv, _v8load(_padd(xbuf, 216)), t2)
+            cv = _v8splat(-unsafe_load(cbuf, 77)); s3 = _v8fmadd(cv, _v8load(_padd(xbuf, 96)), s3); t3 = _v8fmadd(cv, _v8load(_padd(xbuf, 224)), t3)
+            cv = _v8splat(-unsafe_load(cbuf, 78)); s0 = _v8fmadd(cv, _v8load(_padd(xbuf, 104)), s0); t0 = _v8fmadd(cv, _v8load(_padd(xbuf, 232)), t0)
+            cv = _v8splat(-unsafe_load(cbuf, 79)); s1 = _v8fmadd(cv, _v8load(_padd(xbuf, 112)), s1); t1 = _v8fmadd(cv, _v8load(_padd(xbuf, 240)), t1)
+            cv = _v8splat(-unsafe_load(cbuf, 80)); s2 = _v8fmadd(cv, _v8load(_padd(xbuf, 120)), s2); t2 = _v8fmadd(cv, _v8load(_padd(xbuf, 248)), t2)
+            s0 = _v8add(_v8add(s0, s1), _v8add(s2, s3)); t0 = _v8add(_v8add(t0, t1), _v8add(t2, t3))
+            iv = _v8splat(unsafe_load(invdiag, 5)); s0 = _v8mul(s0, iv); t0 = _v8mul(t0, iv)
+            _v8store!(_padd(xbuf, 32), s0); _v8store!(_padd(xbuf, 160), t0)
+            s0 = _v8load(_padd(xbuf, 24))
+            t0 = _v8load(_padd(xbuf, 152))
+            s1 = z; s2 = z; s3 = z; t1 = z; t2 = z; t3 = z
+            cv = _v8splat(-unsafe_load(cbuf, 53)); s0 = _v8fmadd(cv, _v8load(_padd(xbuf, 32)), s0); t0 = _v8fmadd(cv, _v8load(_padd(xbuf, 160)), t0)
+            cv = _v8splat(-unsafe_load(cbuf, 54)); s1 = _v8fmadd(cv, _v8load(_padd(xbuf, 40)), s1); t1 = _v8fmadd(cv, _v8load(_padd(xbuf, 168)), t1)
+            cv = _v8splat(-unsafe_load(cbuf, 55)); s2 = _v8fmadd(cv, _v8load(_padd(xbuf, 48)), s2); t2 = _v8fmadd(cv, _v8load(_padd(xbuf, 176)), t2)
+            cv = _v8splat(-unsafe_load(cbuf, 56)); s3 = _v8fmadd(cv, _v8load(_padd(xbuf, 56)), s3); t3 = _v8fmadd(cv, _v8load(_padd(xbuf, 184)), t3)
+            cv = _v8splat(-unsafe_load(cbuf, 57)); s0 = _v8fmadd(cv, _v8load(_padd(xbuf, 64)), s0); t0 = _v8fmadd(cv, _v8load(_padd(xbuf, 192)), t0)
+            cv = _v8splat(-unsafe_load(cbuf, 58)); s1 = _v8fmadd(cv, _v8load(_padd(xbuf, 72)), s1); t1 = _v8fmadd(cv, _v8load(_padd(xbuf, 200)), t1)
+            cv = _v8splat(-unsafe_load(cbuf, 59)); s2 = _v8fmadd(cv, _v8load(_padd(xbuf, 80)), s2); t2 = _v8fmadd(cv, _v8load(_padd(xbuf, 208)), t2)
+            cv = _v8splat(-unsafe_load(cbuf, 60)); s3 = _v8fmadd(cv, _v8load(_padd(xbuf, 88)), s3); t3 = _v8fmadd(cv, _v8load(_padd(xbuf, 216)), t3)
+            cv = _v8splat(-unsafe_load(cbuf, 61)); s0 = _v8fmadd(cv, _v8load(_padd(xbuf, 96)), s0); t0 = _v8fmadd(cv, _v8load(_padd(xbuf, 224)), t0)
+            cv = _v8splat(-unsafe_load(cbuf, 62)); s1 = _v8fmadd(cv, _v8load(_padd(xbuf, 104)), s1); t1 = _v8fmadd(cv, _v8load(_padd(xbuf, 232)), t1)
+            cv = _v8splat(-unsafe_load(cbuf, 63)); s2 = _v8fmadd(cv, _v8load(_padd(xbuf, 112)), s2); t2 = _v8fmadd(cv, _v8load(_padd(xbuf, 240)), t2)
+            cv = _v8splat(-unsafe_load(cbuf, 64)); s3 = _v8fmadd(cv, _v8load(_padd(xbuf, 120)), s3); t3 = _v8fmadd(cv, _v8load(_padd(xbuf, 248)), t3)
+            s0 = _v8add(_v8add(s0, s1), _v8add(s2, s3)); t0 = _v8add(_v8add(t0, t1), _v8add(t2, t3))
+            iv = _v8splat(unsafe_load(invdiag, 4)); s0 = _v8mul(s0, iv); t0 = _v8mul(t0, iv)
+            _v8store!(_padd(xbuf, 24), s0); _v8store!(_padd(xbuf, 152), t0)
+            s0 = _v8load(_padd(xbuf, 16))
+            t0 = _v8load(_padd(xbuf, 144))
+            s1 = z; s2 = z; s3 = z; t1 = z; t2 = z; t3 = z
+            cv = _v8splat(-unsafe_load(cbuf, 36)); s0 = _v8fmadd(cv, _v8load(_padd(xbuf, 24)), s0); t0 = _v8fmadd(cv, _v8load(_padd(xbuf, 152)), t0)
+            cv = _v8splat(-unsafe_load(cbuf, 37)); s1 = _v8fmadd(cv, _v8load(_padd(xbuf, 32)), s1); t1 = _v8fmadd(cv, _v8load(_padd(xbuf, 160)), t1)
+            cv = _v8splat(-unsafe_load(cbuf, 38)); s2 = _v8fmadd(cv, _v8load(_padd(xbuf, 40)), s2); t2 = _v8fmadd(cv, _v8load(_padd(xbuf, 168)), t2)
+            cv = _v8splat(-unsafe_load(cbuf, 39)); s3 = _v8fmadd(cv, _v8load(_padd(xbuf, 48)), s3); t3 = _v8fmadd(cv, _v8load(_padd(xbuf, 176)), t3)
+            cv = _v8splat(-unsafe_load(cbuf, 40)); s0 = _v8fmadd(cv, _v8load(_padd(xbuf, 56)), s0); t0 = _v8fmadd(cv, _v8load(_padd(xbuf, 184)), t0)
+            cv = _v8splat(-unsafe_load(cbuf, 41)); s1 = _v8fmadd(cv, _v8load(_padd(xbuf, 64)), s1); t1 = _v8fmadd(cv, _v8load(_padd(xbuf, 192)), t1)
+            cv = _v8splat(-unsafe_load(cbuf, 42)); s2 = _v8fmadd(cv, _v8load(_padd(xbuf, 72)), s2); t2 = _v8fmadd(cv, _v8load(_padd(xbuf, 200)), t2)
+            cv = _v8splat(-unsafe_load(cbuf, 43)); s3 = _v8fmadd(cv, _v8load(_padd(xbuf, 80)), s3); t3 = _v8fmadd(cv, _v8load(_padd(xbuf, 208)), t3)
+            cv = _v8splat(-unsafe_load(cbuf, 44)); s0 = _v8fmadd(cv, _v8load(_padd(xbuf, 88)), s0); t0 = _v8fmadd(cv, _v8load(_padd(xbuf, 216)), t0)
+            cv = _v8splat(-unsafe_load(cbuf, 45)); s1 = _v8fmadd(cv, _v8load(_padd(xbuf, 96)), s1); t1 = _v8fmadd(cv, _v8load(_padd(xbuf, 224)), t1)
+            cv = _v8splat(-unsafe_load(cbuf, 46)); s2 = _v8fmadd(cv, _v8load(_padd(xbuf, 104)), s2); t2 = _v8fmadd(cv, _v8load(_padd(xbuf, 232)), t2)
+            cv = _v8splat(-unsafe_load(cbuf, 47)); s3 = _v8fmadd(cv, _v8load(_padd(xbuf, 112)), s3); t3 = _v8fmadd(cv, _v8load(_padd(xbuf, 240)), t3)
+            cv = _v8splat(-unsafe_load(cbuf, 48)); s0 = _v8fmadd(cv, _v8load(_padd(xbuf, 120)), s0); t0 = _v8fmadd(cv, _v8load(_padd(xbuf, 248)), t0)
+            s0 = _v8add(_v8add(s0, s1), _v8add(s2, s3)); t0 = _v8add(_v8add(t0, t1), _v8add(t2, t3))
+            iv = _v8splat(unsafe_load(invdiag, 3)); s0 = _v8mul(s0, iv); t0 = _v8mul(t0, iv)
+            _v8store!(_padd(xbuf, 16), s0); _v8store!(_padd(xbuf, 144), t0)
+            s0 = _v8load(_padd(xbuf, 8))
+            t0 = _v8load(_padd(xbuf, 136))
+            s1 = z; s2 = z; s3 = z; t1 = z; t2 = z; t3 = z
+            cv = _v8splat(-unsafe_load(cbuf, 19)); s0 = _v8fmadd(cv, _v8load(_padd(xbuf, 16)), s0); t0 = _v8fmadd(cv, _v8load(_padd(xbuf, 144)), t0)
+            cv = _v8splat(-unsafe_load(cbuf, 20)); s1 = _v8fmadd(cv, _v8load(_padd(xbuf, 24)), s1); t1 = _v8fmadd(cv, _v8load(_padd(xbuf, 152)), t1)
+            cv = _v8splat(-unsafe_load(cbuf, 21)); s2 = _v8fmadd(cv, _v8load(_padd(xbuf, 32)), s2); t2 = _v8fmadd(cv, _v8load(_padd(xbuf, 160)), t2)
+            cv = _v8splat(-unsafe_load(cbuf, 22)); s3 = _v8fmadd(cv, _v8load(_padd(xbuf, 40)), s3); t3 = _v8fmadd(cv, _v8load(_padd(xbuf, 168)), t3)
+            cv = _v8splat(-unsafe_load(cbuf, 23)); s0 = _v8fmadd(cv, _v8load(_padd(xbuf, 48)), s0); t0 = _v8fmadd(cv, _v8load(_padd(xbuf, 176)), t0)
+            cv = _v8splat(-unsafe_load(cbuf, 24)); s1 = _v8fmadd(cv, _v8load(_padd(xbuf, 56)), s1); t1 = _v8fmadd(cv, _v8load(_padd(xbuf, 184)), t1)
+            cv = _v8splat(-unsafe_load(cbuf, 25)); s2 = _v8fmadd(cv, _v8load(_padd(xbuf, 64)), s2); t2 = _v8fmadd(cv, _v8load(_padd(xbuf, 192)), t2)
+            cv = _v8splat(-unsafe_load(cbuf, 26)); s3 = _v8fmadd(cv, _v8load(_padd(xbuf, 72)), s3); t3 = _v8fmadd(cv, _v8load(_padd(xbuf, 200)), t3)
+            cv = _v8splat(-unsafe_load(cbuf, 27)); s0 = _v8fmadd(cv, _v8load(_padd(xbuf, 80)), s0); t0 = _v8fmadd(cv, _v8load(_padd(xbuf, 208)), t0)
+            cv = _v8splat(-unsafe_load(cbuf, 28)); s1 = _v8fmadd(cv, _v8load(_padd(xbuf, 88)), s1); t1 = _v8fmadd(cv, _v8load(_padd(xbuf, 216)), t1)
+            cv = _v8splat(-unsafe_load(cbuf, 29)); s2 = _v8fmadd(cv, _v8load(_padd(xbuf, 96)), s2); t2 = _v8fmadd(cv, _v8load(_padd(xbuf, 224)), t2)
+            cv = _v8splat(-unsafe_load(cbuf, 30)); s3 = _v8fmadd(cv, _v8load(_padd(xbuf, 104)), s3); t3 = _v8fmadd(cv, _v8load(_padd(xbuf, 232)), t3)
+            cv = _v8splat(-unsafe_load(cbuf, 31)); s0 = _v8fmadd(cv, _v8load(_padd(xbuf, 112)), s0); t0 = _v8fmadd(cv, _v8load(_padd(xbuf, 240)), t0)
+            cv = _v8splat(-unsafe_load(cbuf, 32)); s1 = _v8fmadd(cv, _v8load(_padd(xbuf, 120)), s1); t1 = _v8fmadd(cv, _v8load(_padd(xbuf, 248)), t1)
+            s0 = _v8add(_v8add(s0, s1), _v8add(s2, s3)); t0 = _v8add(_v8add(t0, t1), _v8add(t2, t3))
+            iv = _v8splat(unsafe_load(invdiag, 2)); s0 = _v8mul(s0, iv); t0 = _v8mul(t0, iv)
+            _v8store!(_padd(xbuf, 8), s0); _v8store!(_padd(xbuf, 136), t0)
+            s0 = _v8load(_padd(xbuf, 0))
+            t0 = _v8load(_padd(xbuf, 128))
+            s1 = z; s2 = z; s3 = z; t1 = z; t2 = z; t3 = z
+            cv = _v8splat(-unsafe_load(cbuf, 2)); s0 = _v8fmadd(cv, _v8load(_padd(xbuf, 8)), s0); t0 = _v8fmadd(cv, _v8load(_padd(xbuf, 136)), t0)
+            cv = _v8splat(-unsafe_load(cbuf, 3)); s1 = _v8fmadd(cv, _v8load(_padd(xbuf, 16)), s1); t1 = _v8fmadd(cv, _v8load(_padd(xbuf, 144)), t1)
+            cv = _v8splat(-unsafe_load(cbuf, 4)); s2 = _v8fmadd(cv, _v8load(_padd(xbuf, 24)), s2); t2 = _v8fmadd(cv, _v8load(_padd(xbuf, 152)), t2)
+            cv = _v8splat(-unsafe_load(cbuf, 5)); s3 = _v8fmadd(cv, _v8load(_padd(xbuf, 32)), s3); t3 = _v8fmadd(cv, _v8load(_padd(xbuf, 160)), t3)
+            cv = _v8splat(-unsafe_load(cbuf, 6)); s0 = _v8fmadd(cv, _v8load(_padd(xbuf, 40)), s0); t0 = _v8fmadd(cv, _v8load(_padd(xbuf, 168)), t0)
+            cv = _v8splat(-unsafe_load(cbuf, 7)); s1 = _v8fmadd(cv, _v8load(_padd(xbuf, 48)), s1); t1 = _v8fmadd(cv, _v8load(_padd(xbuf, 176)), t1)
+            cv = _v8splat(-unsafe_load(cbuf, 8)); s2 = _v8fmadd(cv, _v8load(_padd(xbuf, 56)), s2); t2 = _v8fmadd(cv, _v8load(_padd(xbuf, 184)), t2)
+            cv = _v8splat(-unsafe_load(cbuf, 9)); s3 = _v8fmadd(cv, _v8load(_padd(xbuf, 64)), s3); t3 = _v8fmadd(cv, _v8load(_padd(xbuf, 192)), t3)
+            cv = _v8splat(-unsafe_load(cbuf, 10)); s0 = _v8fmadd(cv, _v8load(_padd(xbuf, 72)), s0); t0 = _v8fmadd(cv, _v8load(_padd(xbuf, 200)), t0)
+            cv = _v8splat(-unsafe_load(cbuf, 11)); s1 = _v8fmadd(cv, _v8load(_padd(xbuf, 80)), s1); t1 = _v8fmadd(cv, _v8load(_padd(xbuf, 208)), t1)
+            cv = _v8splat(-unsafe_load(cbuf, 12)); s2 = _v8fmadd(cv, _v8load(_padd(xbuf, 88)), s2); t2 = _v8fmadd(cv, _v8load(_padd(xbuf, 216)), t2)
+            cv = _v8splat(-unsafe_load(cbuf, 13)); s3 = _v8fmadd(cv, _v8load(_padd(xbuf, 96)), s3); t3 = _v8fmadd(cv, _v8load(_padd(xbuf, 224)), t3)
+            cv = _v8splat(-unsafe_load(cbuf, 14)); s0 = _v8fmadd(cv, _v8load(_padd(xbuf, 104)), s0); t0 = _v8fmadd(cv, _v8load(_padd(xbuf, 232)), t0)
+            cv = _v8splat(-unsafe_load(cbuf, 15)); s1 = _v8fmadd(cv, _v8load(_padd(xbuf, 112)), s1); t1 = _v8fmadd(cv, _v8load(_padd(xbuf, 240)), t1)
+            cv = _v8splat(-unsafe_load(cbuf, 16)); s2 = _v8fmadd(cv, _v8load(_padd(xbuf, 120)), s2); t2 = _v8fmadd(cv, _v8load(_padd(xbuf, 248)), t2)
+            s0 = _v8add(_v8add(s0, s1), _v8add(s2, s3)); t0 = _v8add(_v8add(t0, t1), _v8add(t2, t3))
+            iv = _v8splat(unsafe_load(invdiag, 1)); s0 = _v8mul(s0, iv); t0 = _v8mul(t0, iv)
+            _v8store!(_padd(xbuf, 0), s0); _v8store!(_padd(xbuf, 128), t0)
+        else
+            s0 = _v8load(_padd(xbuf, 0))
+            t0 = _v8load(_padd(xbuf, 128))
+            s1 = z; s2 = z; s3 = z; t1 = z; t2 = z; t3 = z
+            s0 = _v8add(_v8add(s0, s1), _v8add(s2, s3)); t0 = _v8add(_v8add(t0, t1), _v8add(t2, t3))
+            iv = _v8splat(unsafe_load(invdiag, 1)); s0 = _v8mul(s0, iv); t0 = _v8mul(t0, iv)
+            _v8store!(_padd(xbuf, 0), s0); _v8store!(_padd(xbuf, 128), t0)
+            s0 = _v8load(_padd(xbuf, 8))
+            t0 = _v8load(_padd(xbuf, 136))
+            s1 = z; s2 = z; s3 = z; t1 = z; t2 = z; t3 = z
+            cv = _v8splat(-unsafe_load(cbuf, 17)); s0 = _v8fmadd(cv, _v8load(_padd(xbuf, 0)), s0); t0 = _v8fmadd(cv, _v8load(_padd(xbuf, 128)), t0)
+            s0 = _v8add(_v8add(s0, s1), _v8add(s2, s3)); t0 = _v8add(_v8add(t0, t1), _v8add(t2, t3))
+            iv = _v8splat(unsafe_load(invdiag, 2)); s0 = _v8mul(s0, iv); t0 = _v8mul(t0, iv)
+            _v8store!(_padd(xbuf, 8), s0); _v8store!(_padd(xbuf, 136), t0)
+            s0 = _v8load(_padd(xbuf, 16))
+            t0 = _v8load(_padd(xbuf, 144))
+            s1 = z; s2 = z; s3 = z; t1 = z; t2 = z; t3 = z
+            cv = _v8splat(-unsafe_load(cbuf, 33)); s0 = _v8fmadd(cv, _v8load(_padd(xbuf, 0)), s0); t0 = _v8fmadd(cv, _v8load(_padd(xbuf, 128)), t0)
+            cv = _v8splat(-unsafe_load(cbuf, 34)); s1 = _v8fmadd(cv, _v8load(_padd(xbuf, 8)), s1); t1 = _v8fmadd(cv, _v8load(_padd(xbuf, 136)), t1)
+            s0 = _v8add(_v8add(s0, s1), _v8add(s2, s3)); t0 = _v8add(_v8add(t0, t1), _v8add(t2, t3))
+            iv = _v8splat(unsafe_load(invdiag, 3)); s0 = _v8mul(s0, iv); t0 = _v8mul(t0, iv)
+            _v8store!(_padd(xbuf, 16), s0); _v8store!(_padd(xbuf, 144), t0)
+            s0 = _v8load(_padd(xbuf, 24))
+            t0 = _v8load(_padd(xbuf, 152))
+            s1 = z; s2 = z; s3 = z; t1 = z; t2 = z; t3 = z
+            cv = _v8splat(-unsafe_load(cbuf, 49)); s0 = _v8fmadd(cv, _v8load(_padd(xbuf, 0)), s0); t0 = _v8fmadd(cv, _v8load(_padd(xbuf, 128)), t0)
+            cv = _v8splat(-unsafe_load(cbuf, 50)); s1 = _v8fmadd(cv, _v8load(_padd(xbuf, 8)), s1); t1 = _v8fmadd(cv, _v8load(_padd(xbuf, 136)), t1)
+            cv = _v8splat(-unsafe_load(cbuf, 51)); s2 = _v8fmadd(cv, _v8load(_padd(xbuf, 16)), s2); t2 = _v8fmadd(cv, _v8load(_padd(xbuf, 144)), t2)
+            s0 = _v8add(_v8add(s0, s1), _v8add(s2, s3)); t0 = _v8add(_v8add(t0, t1), _v8add(t2, t3))
+            iv = _v8splat(unsafe_load(invdiag, 4)); s0 = _v8mul(s0, iv); t0 = _v8mul(t0, iv)
+            _v8store!(_padd(xbuf, 24), s0); _v8store!(_padd(xbuf, 152), t0)
+            s0 = _v8load(_padd(xbuf, 32))
+            t0 = _v8load(_padd(xbuf, 160))
+            s1 = z; s2 = z; s3 = z; t1 = z; t2 = z; t3 = z
+            cv = _v8splat(-unsafe_load(cbuf, 65)); s0 = _v8fmadd(cv, _v8load(_padd(xbuf, 0)), s0); t0 = _v8fmadd(cv, _v8load(_padd(xbuf, 128)), t0)
+            cv = _v8splat(-unsafe_load(cbuf, 66)); s1 = _v8fmadd(cv, _v8load(_padd(xbuf, 8)), s1); t1 = _v8fmadd(cv, _v8load(_padd(xbuf, 136)), t1)
+            cv = _v8splat(-unsafe_load(cbuf, 67)); s2 = _v8fmadd(cv, _v8load(_padd(xbuf, 16)), s2); t2 = _v8fmadd(cv, _v8load(_padd(xbuf, 144)), t2)
+            cv = _v8splat(-unsafe_load(cbuf, 68)); s3 = _v8fmadd(cv, _v8load(_padd(xbuf, 24)), s3); t3 = _v8fmadd(cv, _v8load(_padd(xbuf, 152)), t3)
+            s0 = _v8add(_v8add(s0, s1), _v8add(s2, s3)); t0 = _v8add(_v8add(t0, t1), _v8add(t2, t3))
+            iv = _v8splat(unsafe_load(invdiag, 5)); s0 = _v8mul(s0, iv); t0 = _v8mul(t0, iv)
+            _v8store!(_padd(xbuf, 32), s0); _v8store!(_padd(xbuf, 160), t0)
+            s0 = _v8load(_padd(xbuf, 40))
+            t0 = _v8load(_padd(xbuf, 168))
+            s1 = z; s2 = z; s3 = z; t1 = z; t2 = z; t3 = z
+            cv = _v8splat(-unsafe_load(cbuf, 81)); s0 = _v8fmadd(cv, _v8load(_padd(xbuf, 0)), s0); t0 = _v8fmadd(cv, _v8load(_padd(xbuf, 128)), t0)
+            cv = _v8splat(-unsafe_load(cbuf, 82)); s1 = _v8fmadd(cv, _v8load(_padd(xbuf, 8)), s1); t1 = _v8fmadd(cv, _v8load(_padd(xbuf, 136)), t1)
+            cv = _v8splat(-unsafe_load(cbuf, 83)); s2 = _v8fmadd(cv, _v8load(_padd(xbuf, 16)), s2); t2 = _v8fmadd(cv, _v8load(_padd(xbuf, 144)), t2)
+            cv = _v8splat(-unsafe_load(cbuf, 84)); s3 = _v8fmadd(cv, _v8load(_padd(xbuf, 24)), s3); t3 = _v8fmadd(cv, _v8load(_padd(xbuf, 152)), t3)
+            cv = _v8splat(-unsafe_load(cbuf, 85)); s0 = _v8fmadd(cv, _v8load(_padd(xbuf, 32)), s0); t0 = _v8fmadd(cv, _v8load(_padd(xbuf, 160)), t0)
+            s0 = _v8add(_v8add(s0, s1), _v8add(s2, s3)); t0 = _v8add(_v8add(t0, t1), _v8add(t2, t3))
+            iv = _v8splat(unsafe_load(invdiag, 6)); s0 = _v8mul(s0, iv); t0 = _v8mul(t0, iv)
+            _v8store!(_padd(xbuf, 40), s0); _v8store!(_padd(xbuf, 168), t0)
+            s0 = _v8load(_padd(xbuf, 48))
+            t0 = _v8load(_padd(xbuf, 176))
+            s1 = z; s2 = z; s3 = z; t1 = z; t2 = z; t3 = z
+            cv = _v8splat(-unsafe_load(cbuf, 97)); s0 = _v8fmadd(cv, _v8load(_padd(xbuf, 0)), s0); t0 = _v8fmadd(cv, _v8load(_padd(xbuf, 128)), t0)
+            cv = _v8splat(-unsafe_load(cbuf, 98)); s1 = _v8fmadd(cv, _v8load(_padd(xbuf, 8)), s1); t1 = _v8fmadd(cv, _v8load(_padd(xbuf, 136)), t1)
+            cv = _v8splat(-unsafe_load(cbuf, 99)); s2 = _v8fmadd(cv, _v8load(_padd(xbuf, 16)), s2); t2 = _v8fmadd(cv, _v8load(_padd(xbuf, 144)), t2)
+            cv = _v8splat(-unsafe_load(cbuf, 100)); s3 = _v8fmadd(cv, _v8load(_padd(xbuf, 24)), s3); t3 = _v8fmadd(cv, _v8load(_padd(xbuf, 152)), t3)
+            cv = _v8splat(-unsafe_load(cbuf, 101)); s0 = _v8fmadd(cv, _v8load(_padd(xbuf, 32)), s0); t0 = _v8fmadd(cv, _v8load(_padd(xbuf, 160)), t0)
+            cv = _v8splat(-unsafe_load(cbuf, 102)); s1 = _v8fmadd(cv, _v8load(_padd(xbuf, 40)), s1); t1 = _v8fmadd(cv, _v8load(_padd(xbuf, 168)), t1)
+            s0 = _v8add(_v8add(s0, s1), _v8add(s2, s3)); t0 = _v8add(_v8add(t0, t1), _v8add(t2, t3))
+            iv = _v8splat(unsafe_load(invdiag, 7)); s0 = _v8mul(s0, iv); t0 = _v8mul(t0, iv)
+            _v8store!(_padd(xbuf, 48), s0); _v8store!(_padd(xbuf, 176), t0)
+            s0 = _v8load(_padd(xbuf, 56))
+            t0 = _v8load(_padd(xbuf, 184))
+            s1 = z; s2 = z; s3 = z; t1 = z; t2 = z; t3 = z
+            cv = _v8splat(-unsafe_load(cbuf, 113)); s0 = _v8fmadd(cv, _v8load(_padd(xbuf, 0)), s0); t0 = _v8fmadd(cv, _v8load(_padd(xbuf, 128)), t0)
+            cv = _v8splat(-unsafe_load(cbuf, 114)); s1 = _v8fmadd(cv, _v8load(_padd(xbuf, 8)), s1); t1 = _v8fmadd(cv, _v8load(_padd(xbuf, 136)), t1)
+            cv = _v8splat(-unsafe_load(cbuf, 115)); s2 = _v8fmadd(cv, _v8load(_padd(xbuf, 16)), s2); t2 = _v8fmadd(cv, _v8load(_padd(xbuf, 144)), t2)
+            cv = _v8splat(-unsafe_load(cbuf, 116)); s3 = _v8fmadd(cv, _v8load(_padd(xbuf, 24)), s3); t3 = _v8fmadd(cv, _v8load(_padd(xbuf, 152)), t3)
+            cv = _v8splat(-unsafe_load(cbuf, 117)); s0 = _v8fmadd(cv, _v8load(_padd(xbuf, 32)), s0); t0 = _v8fmadd(cv, _v8load(_padd(xbuf, 160)), t0)
+            cv = _v8splat(-unsafe_load(cbuf, 118)); s1 = _v8fmadd(cv, _v8load(_padd(xbuf, 40)), s1); t1 = _v8fmadd(cv, _v8load(_padd(xbuf, 168)), t1)
+            cv = _v8splat(-unsafe_load(cbuf, 119)); s2 = _v8fmadd(cv, _v8load(_padd(xbuf, 48)), s2); t2 = _v8fmadd(cv, _v8load(_padd(xbuf, 176)), t2)
+            s0 = _v8add(_v8add(s0, s1), _v8add(s2, s3)); t0 = _v8add(_v8add(t0, t1), _v8add(t2, t3))
+            iv = _v8splat(unsafe_load(invdiag, 8)); s0 = _v8mul(s0, iv); t0 = _v8mul(t0, iv)
+            _v8store!(_padd(xbuf, 56), s0); _v8store!(_padd(xbuf, 184), t0)
+            s0 = _v8load(_padd(xbuf, 64))
+            t0 = _v8load(_padd(xbuf, 192))
+            s1 = z; s2 = z; s3 = z; t1 = z; t2 = z; t3 = z
+            cv = _v8splat(-unsafe_load(cbuf, 129)); s0 = _v8fmadd(cv, _v8load(_padd(xbuf, 0)), s0); t0 = _v8fmadd(cv, _v8load(_padd(xbuf, 128)), t0)
+            cv = _v8splat(-unsafe_load(cbuf, 130)); s1 = _v8fmadd(cv, _v8load(_padd(xbuf, 8)), s1); t1 = _v8fmadd(cv, _v8load(_padd(xbuf, 136)), t1)
+            cv = _v8splat(-unsafe_load(cbuf, 131)); s2 = _v8fmadd(cv, _v8load(_padd(xbuf, 16)), s2); t2 = _v8fmadd(cv, _v8load(_padd(xbuf, 144)), t2)
+            cv = _v8splat(-unsafe_load(cbuf, 132)); s3 = _v8fmadd(cv, _v8load(_padd(xbuf, 24)), s3); t3 = _v8fmadd(cv, _v8load(_padd(xbuf, 152)), t3)
+            cv = _v8splat(-unsafe_load(cbuf, 133)); s0 = _v8fmadd(cv, _v8load(_padd(xbuf, 32)), s0); t0 = _v8fmadd(cv, _v8load(_padd(xbuf, 160)), t0)
+            cv = _v8splat(-unsafe_load(cbuf, 134)); s1 = _v8fmadd(cv, _v8load(_padd(xbuf, 40)), s1); t1 = _v8fmadd(cv, _v8load(_padd(xbuf, 168)), t1)
+            cv = _v8splat(-unsafe_load(cbuf, 135)); s2 = _v8fmadd(cv, _v8load(_padd(xbuf, 48)), s2); t2 = _v8fmadd(cv, _v8load(_padd(xbuf, 176)), t2)
+            cv = _v8splat(-unsafe_load(cbuf, 136)); s3 = _v8fmadd(cv, _v8load(_padd(xbuf, 56)), s3); t3 = _v8fmadd(cv, _v8load(_padd(xbuf, 184)), t3)
+            s0 = _v8add(_v8add(s0, s1), _v8add(s2, s3)); t0 = _v8add(_v8add(t0, t1), _v8add(t2, t3))
+            iv = _v8splat(unsafe_load(invdiag, 9)); s0 = _v8mul(s0, iv); t0 = _v8mul(t0, iv)
+            _v8store!(_padd(xbuf, 64), s0); _v8store!(_padd(xbuf, 192), t0)
+            s0 = _v8load(_padd(xbuf, 72))
+            t0 = _v8load(_padd(xbuf, 200))
+            s1 = z; s2 = z; s3 = z; t1 = z; t2 = z; t3 = z
+            cv = _v8splat(-unsafe_load(cbuf, 145)); s0 = _v8fmadd(cv, _v8load(_padd(xbuf, 0)), s0); t0 = _v8fmadd(cv, _v8load(_padd(xbuf, 128)), t0)
+            cv = _v8splat(-unsafe_load(cbuf, 146)); s1 = _v8fmadd(cv, _v8load(_padd(xbuf, 8)), s1); t1 = _v8fmadd(cv, _v8load(_padd(xbuf, 136)), t1)
+            cv = _v8splat(-unsafe_load(cbuf, 147)); s2 = _v8fmadd(cv, _v8load(_padd(xbuf, 16)), s2); t2 = _v8fmadd(cv, _v8load(_padd(xbuf, 144)), t2)
+            cv = _v8splat(-unsafe_load(cbuf, 148)); s3 = _v8fmadd(cv, _v8load(_padd(xbuf, 24)), s3); t3 = _v8fmadd(cv, _v8load(_padd(xbuf, 152)), t3)
+            cv = _v8splat(-unsafe_load(cbuf, 149)); s0 = _v8fmadd(cv, _v8load(_padd(xbuf, 32)), s0); t0 = _v8fmadd(cv, _v8load(_padd(xbuf, 160)), t0)
+            cv = _v8splat(-unsafe_load(cbuf, 150)); s1 = _v8fmadd(cv, _v8load(_padd(xbuf, 40)), s1); t1 = _v8fmadd(cv, _v8load(_padd(xbuf, 168)), t1)
+            cv = _v8splat(-unsafe_load(cbuf, 151)); s2 = _v8fmadd(cv, _v8load(_padd(xbuf, 48)), s2); t2 = _v8fmadd(cv, _v8load(_padd(xbuf, 176)), t2)
+            cv = _v8splat(-unsafe_load(cbuf, 152)); s3 = _v8fmadd(cv, _v8load(_padd(xbuf, 56)), s3); t3 = _v8fmadd(cv, _v8load(_padd(xbuf, 184)), t3)
+            cv = _v8splat(-unsafe_load(cbuf, 153)); s0 = _v8fmadd(cv, _v8load(_padd(xbuf, 64)), s0); t0 = _v8fmadd(cv, _v8load(_padd(xbuf, 192)), t0)
+            s0 = _v8add(_v8add(s0, s1), _v8add(s2, s3)); t0 = _v8add(_v8add(t0, t1), _v8add(t2, t3))
+            iv = _v8splat(unsafe_load(invdiag, 10)); s0 = _v8mul(s0, iv); t0 = _v8mul(t0, iv)
+            _v8store!(_padd(xbuf, 72), s0); _v8store!(_padd(xbuf, 200), t0)
+            s0 = _v8load(_padd(xbuf, 80))
+            t0 = _v8load(_padd(xbuf, 208))
+            s1 = z; s2 = z; s3 = z; t1 = z; t2 = z; t3 = z
+            cv = _v8splat(-unsafe_load(cbuf, 161)); s0 = _v8fmadd(cv, _v8load(_padd(xbuf, 0)), s0); t0 = _v8fmadd(cv, _v8load(_padd(xbuf, 128)), t0)
+            cv = _v8splat(-unsafe_load(cbuf, 162)); s1 = _v8fmadd(cv, _v8load(_padd(xbuf, 8)), s1); t1 = _v8fmadd(cv, _v8load(_padd(xbuf, 136)), t1)
+            cv = _v8splat(-unsafe_load(cbuf, 163)); s2 = _v8fmadd(cv, _v8load(_padd(xbuf, 16)), s2); t2 = _v8fmadd(cv, _v8load(_padd(xbuf, 144)), t2)
+            cv = _v8splat(-unsafe_load(cbuf, 164)); s3 = _v8fmadd(cv, _v8load(_padd(xbuf, 24)), s3); t3 = _v8fmadd(cv, _v8load(_padd(xbuf, 152)), t3)
+            cv = _v8splat(-unsafe_load(cbuf, 165)); s0 = _v8fmadd(cv, _v8load(_padd(xbuf, 32)), s0); t0 = _v8fmadd(cv, _v8load(_padd(xbuf, 160)), t0)
+            cv = _v8splat(-unsafe_load(cbuf, 166)); s1 = _v8fmadd(cv, _v8load(_padd(xbuf, 40)), s1); t1 = _v8fmadd(cv, _v8load(_padd(xbuf, 168)), t1)
+            cv = _v8splat(-unsafe_load(cbuf, 167)); s2 = _v8fmadd(cv, _v8load(_padd(xbuf, 48)), s2); t2 = _v8fmadd(cv, _v8load(_padd(xbuf, 176)), t2)
+            cv = _v8splat(-unsafe_load(cbuf, 168)); s3 = _v8fmadd(cv, _v8load(_padd(xbuf, 56)), s3); t3 = _v8fmadd(cv, _v8load(_padd(xbuf, 184)), t3)
+            cv = _v8splat(-unsafe_load(cbuf, 169)); s0 = _v8fmadd(cv, _v8load(_padd(xbuf, 64)), s0); t0 = _v8fmadd(cv, _v8load(_padd(xbuf, 192)), t0)
+            cv = _v8splat(-unsafe_load(cbuf, 170)); s1 = _v8fmadd(cv, _v8load(_padd(xbuf, 72)), s1); t1 = _v8fmadd(cv, _v8load(_padd(xbuf, 200)), t1)
+            s0 = _v8add(_v8add(s0, s1), _v8add(s2, s3)); t0 = _v8add(_v8add(t0, t1), _v8add(t2, t3))
+            iv = _v8splat(unsafe_load(invdiag, 11)); s0 = _v8mul(s0, iv); t0 = _v8mul(t0, iv)
+            _v8store!(_padd(xbuf, 80), s0); _v8store!(_padd(xbuf, 208), t0)
+            s0 = _v8load(_padd(xbuf, 88))
+            t0 = _v8load(_padd(xbuf, 216))
+            s1 = z; s2 = z; s3 = z; t1 = z; t2 = z; t3 = z
+            cv = _v8splat(-unsafe_load(cbuf, 177)); s0 = _v8fmadd(cv, _v8load(_padd(xbuf, 0)), s0); t0 = _v8fmadd(cv, _v8load(_padd(xbuf, 128)), t0)
+            cv = _v8splat(-unsafe_load(cbuf, 178)); s1 = _v8fmadd(cv, _v8load(_padd(xbuf, 8)), s1); t1 = _v8fmadd(cv, _v8load(_padd(xbuf, 136)), t1)
+            cv = _v8splat(-unsafe_load(cbuf, 179)); s2 = _v8fmadd(cv, _v8load(_padd(xbuf, 16)), s2); t2 = _v8fmadd(cv, _v8load(_padd(xbuf, 144)), t2)
+            cv = _v8splat(-unsafe_load(cbuf, 180)); s3 = _v8fmadd(cv, _v8load(_padd(xbuf, 24)), s3); t3 = _v8fmadd(cv, _v8load(_padd(xbuf, 152)), t3)
+            cv = _v8splat(-unsafe_load(cbuf, 181)); s0 = _v8fmadd(cv, _v8load(_padd(xbuf, 32)), s0); t0 = _v8fmadd(cv, _v8load(_padd(xbuf, 160)), t0)
+            cv = _v8splat(-unsafe_load(cbuf, 182)); s1 = _v8fmadd(cv, _v8load(_padd(xbuf, 40)), s1); t1 = _v8fmadd(cv, _v8load(_padd(xbuf, 168)), t1)
+            cv = _v8splat(-unsafe_load(cbuf, 183)); s2 = _v8fmadd(cv, _v8load(_padd(xbuf, 48)), s2); t2 = _v8fmadd(cv, _v8load(_padd(xbuf, 176)), t2)
+            cv = _v8splat(-unsafe_load(cbuf, 184)); s3 = _v8fmadd(cv, _v8load(_padd(xbuf, 56)), s3); t3 = _v8fmadd(cv, _v8load(_padd(xbuf, 184)), t3)
+            cv = _v8splat(-unsafe_load(cbuf, 185)); s0 = _v8fmadd(cv, _v8load(_padd(xbuf, 64)), s0); t0 = _v8fmadd(cv, _v8load(_padd(xbuf, 192)), t0)
+            cv = _v8splat(-unsafe_load(cbuf, 186)); s1 = _v8fmadd(cv, _v8load(_padd(xbuf, 72)), s1); t1 = _v8fmadd(cv, _v8load(_padd(xbuf, 200)), t1)
+            cv = _v8splat(-unsafe_load(cbuf, 187)); s2 = _v8fmadd(cv, _v8load(_padd(xbuf, 80)), s2); t2 = _v8fmadd(cv, _v8load(_padd(xbuf, 208)), t2)
+            s0 = _v8add(_v8add(s0, s1), _v8add(s2, s3)); t0 = _v8add(_v8add(t0, t1), _v8add(t2, t3))
+            iv = _v8splat(unsafe_load(invdiag, 12)); s0 = _v8mul(s0, iv); t0 = _v8mul(t0, iv)
+            _v8store!(_padd(xbuf, 88), s0); _v8store!(_padd(xbuf, 216), t0)
+            s0 = _v8load(_padd(xbuf, 96))
+            t0 = _v8load(_padd(xbuf, 224))
+            s1 = z; s2 = z; s3 = z; t1 = z; t2 = z; t3 = z
+            cv = _v8splat(-unsafe_load(cbuf, 193)); s0 = _v8fmadd(cv, _v8load(_padd(xbuf, 0)), s0); t0 = _v8fmadd(cv, _v8load(_padd(xbuf, 128)), t0)
+            cv = _v8splat(-unsafe_load(cbuf, 194)); s1 = _v8fmadd(cv, _v8load(_padd(xbuf, 8)), s1); t1 = _v8fmadd(cv, _v8load(_padd(xbuf, 136)), t1)
+            cv = _v8splat(-unsafe_load(cbuf, 195)); s2 = _v8fmadd(cv, _v8load(_padd(xbuf, 16)), s2); t2 = _v8fmadd(cv, _v8load(_padd(xbuf, 144)), t2)
+            cv = _v8splat(-unsafe_load(cbuf, 196)); s3 = _v8fmadd(cv, _v8load(_padd(xbuf, 24)), s3); t3 = _v8fmadd(cv, _v8load(_padd(xbuf, 152)), t3)
+            cv = _v8splat(-unsafe_load(cbuf, 197)); s0 = _v8fmadd(cv, _v8load(_padd(xbuf, 32)), s0); t0 = _v8fmadd(cv, _v8load(_padd(xbuf, 160)), t0)
+            cv = _v8splat(-unsafe_load(cbuf, 198)); s1 = _v8fmadd(cv, _v8load(_padd(xbuf, 40)), s1); t1 = _v8fmadd(cv, _v8load(_padd(xbuf, 168)), t1)
+            cv = _v8splat(-unsafe_load(cbuf, 199)); s2 = _v8fmadd(cv, _v8load(_padd(xbuf, 48)), s2); t2 = _v8fmadd(cv, _v8load(_padd(xbuf, 176)), t2)
+            cv = _v8splat(-unsafe_load(cbuf, 200)); s3 = _v8fmadd(cv, _v8load(_padd(xbuf, 56)), s3); t3 = _v8fmadd(cv, _v8load(_padd(xbuf, 184)), t3)
+            cv = _v8splat(-unsafe_load(cbuf, 201)); s0 = _v8fmadd(cv, _v8load(_padd(xbuf, 64)), s0); t0 = _v8fmadd(cv, _v8load(_padd(xbuf, 192)), t0)
+            cv = _v8splat(-unsafe_load(cbuf, 202)); s1 = _v8fmadd(cv, _v8load(_padd(xbuf, 72)), s1); t1 = _v8fmadd(cv, _v8load(_padd(xbuf, 200)), t1)
+            cv = _v8splat(-unsafe_load(cbuf, 203)); s2 = _v8fmadd(cv, _v8load(_padd(xbuf, 80)), s2); t2 = _v8fmadd(cv, _v8load(_padd(xbuf, 208)), t2)
+            cv = _v8splat(-unsafe_load(cbuf, 204)); s3 = _v8fmadd(cv, _v8load(_padd(xbuf, 88)), s3); t3 = _v8fmadd(cv, _v8load(_padd(xbuf, 216)), t3)
+            s0 = _v8add(_v8add(s0, s1), _v8add(s2, s3)); t0 = _v8add(_v8add(t0, t1), _v8add(t2, t3))
+            iv = _v8splat(unsafe_load(invdiag, 13)); s0 = _v8mul(s0, iv); t0 = _v8mul(t0, iv)
+            _v8store!(_padd(xbuf, 96), s0); _v8store!(_padd(xbuf, 224), t0)
+            s0 = _v8load(_padd(xbuf, 104))
+            t0 = _v8load(_padd(xbuf, 232))
+            s1 = z; s2 = z; s3 = z; t1 = z; t2 = z; t3 = z
+            cv = _v8splat(-unsafe_load(cbuf, 209)); s0 = _v8fmadd(cv, _v8load(_padd(xbuf, 0)), s0); t0 = _v8fmadd(cv, _v8load(_padd(xbuf, 128)), t0)
+            cv = _v8splat(-unsafe_load(cbuf, 210)); s1 = _v8fmadd(cv, _v8load(_padd(xbuf, 8)), s1); t1 = _v8fmadd(cv, _v8load(_padd(xbuf, 136)), t1)
+            cv = _v8splat(-unsafe_load(cbuf, 211)); s2 = _v8fmadd(cv, _v8load(_padd(xbuf, 16)), s2); t2 = _v8fmadd(cv, _v8load(_padd(xbuf, 144)), t2)
+            cv = _v8splat(-unsafe_load(cbuf, 212)); s3 = _v8fmadd(cv, _v8load(_padd(xbuf, 24)), s3); t3 = _v8fmadd(cv, _v8load(_padd(xbuf, 152)), t3)
+            cv = _v8splat(-unsafe_load(cbuf, 213)); s0 = _v8fmadd(cv, _v8load(_padd(xbuf, 32)), s0); t0 = _v8fmadd(cv, _v8load(_padd(xbuf, 160)), t0)
+            cv = _v8splat(-unsafe_load(cbuf, 214)); s1 = _v8fmadd(cv, _v8load(_padd(xbuf, 40)), s1); t1 = _v8fmadd(cv, _v8load(_padd(xbuf, 168)), t1)
+            cv = _v8splat(-unsafe_load(cbuf, 215)); s2 = _v8fmadd(cv, _v8load(_padd(xbuf, 48)), s2); t2 = _v8fmadd(cv, _v8load(_padd(xbuf, 176)), t2)
+            cv = _v8splat(-unsafe_load(cbuf, 216)); s3 = _v8fmadd(cv, _v8load(_padd(xbuf, 56)), s3); t3 = _v8fmadd(cv, _v8load(_padd(xbuf, 184)), t3)
+            cv = _v8splat(-unsafe_load(cbuf, 217)); s0 = _v8fmadd(cv, _v8load(_padd(xbuf, 64)), s0); t0 = _v8fmadd(cv, _v8load(_padd(xbuf, 192)), t0)
+            cv = _v8splat(-unsafe_load(cbuf, 218)); s1 = _v8fmadd(cv, _v8load(_padd(xbuf, 72)), s1); t1 = _v8fmadd(cv, _v8load(_padd(xbuf, 200)), t1)
+            cv = _v8splat(-unsafe_load(cbuf, 219)); s2 = _v8fmadd(cv, _v8load(_padd(xbuf, 80)), s2); t2 = _v8fmadd(cv, _v8load(_padd(xbuf, 208)), t2)
+            cv = _v8splat(-unsafe_load(cbuf, 220)); s3 = _v8fmadd(cv, _v8load(_padd(xbuf, 88)), s3); t3 = _v8fmadd(cv, _v8load(_padd(xbuf, 216)), t3)
+            cv = _v8splat(-unsafe_load(cbuf, 221)); s0 = _v8fmadd(cv, _v8load(_padd(xbuf, 96)), s0); t0 = _v8fmadd(cv, _v8load(_padd(xbuf, 224)), t0)
+            s0 = _v8add(_v8add(s0, s1), _v8add(s2, s3)); t0 = _v8add(_v8add(t0, t1), _v8add(t2, t3))
+            iv = _v8splat(unsafe_load(invdiag, 14)); s0 = _v8mul(s0, iv); t0 = _v8mul(t0, iv)
+            _v8store!(_padd(xbuf, 104), s0); _v8store!(_padd(xbuf, 232), t0)
+            s0 = _v8load(_padd(xbuf, 112))
+            t0 = _v8load(_padd(xbuf, 240))
+            s1 = z; s2 = z; s3 = z; t1 = z; t2 = z; t3 = z
+            cv = _v8splat(-unsafe_load(cbuf, 225)); s0 = _v8fmadd(cv, _v8load(_padd(xbuf, 0)), s0); t0 = _v8fmadd(cv, _v8load(_padd(xbuf, 128)), t0)
+            cv = _v8splat(-unsafe_load(cbuf, 226)); s1 = _v8fmadd(cv, _v8load(_padd(xbuf, 8)), s1); t1 = _v8fmadd(cv, _v8load(_padd(xbuf, 136)), t1)
+            cv = _v8splat(-unsafe_load(cbuf, 227)); s2 = _v8fmadd(cv, _v8load(_padd(xbuf, 16)), s2); t2 = _v8fmadd(cv, _v8load(_padd(xbuf, 144)), t2)
+            cv = _v8splat(-unsafe_load(cbuf, 228)); s3 = _v8fmadd(cv, _v8load(_padd(xbuf, 24)), s3); t3 = _v8fmadd(cv, _v8load(_padd(xbuf, 152)), t3)
+            cv = _v8splat(-unsafe_load(cbuf, 229)); s0 = _v8fmadd(cv, _v8load(_padd(xbuf, 32)), s0); t0 = _v8fmadd(cv, _v8load(_padd(xbuf, 160)), t0)
+            cv = _v8splat(-unsafe_load(cbuf, 230)); s1 = _v8fmadd(cv, _v8load(_padd(xbuf, 40)), s1); t1 = _v8fmadd(cv, _v8load(_padd(xbuf, 168)), t1)
+            cv = _v8splat(-unsafe_load(cbuf, 231)); s2 = _v8fmadd(cv, _v8load(_padd(xbuf, 48)), s2); t2 = _v8fmadd(cv, _v8load(_padd(xbuf, 176)), t2)
+            cv = _v8splat(-unsafe_load(cbuf, 232)); s3 = _v8fmadd(cv, _v8load(_padd(xbuf, 56)), s3); t3 = _v8fmadd(cv, _v8load(_padd(xbuf, 184)), t3)
+            cv = _v8splat(-unsafe_load(cbuf, 233)); s0 = _v8fmadd(cv, _v8load(_padd(xbuf, 64)), s0); t0 = _v8fmadd(cv, _v8load(_padd(xbuf, 192)), t0)
+            cv = _v8splat(-unsafe_load(cbuf, 234)); s1 = _v8fmadd(cv, _v8load(_padd(xbuf, 72)), s1); t1 = _v8fmadd(cv, _v8load(_padd(xbuf, 200)), t1)
+            cv = _v8splat(-unsafe_load(cbuf, 235)); s2 = _v8fmadd(cv, _v8load(_padd(xbuf, 80)), s2); t2 = _v8fmadd(cv, _v8load(_padd(xbuf, 208)), t2)
+            cv = _v8splat(-unsafe_load(cbuf, 236)); s3 = _v8fmadd(cv, _v8load(_padd(xbuf, 88)), s3); t3 = _v8fmadd(cv, _v8load(_padd(xbuf, 216)), t3)
+            cv = _v8splat(-unsafe_load(cbuf, 237)); s0 = _v8fmadd(cv, _v8load(_padd(xbuf, 96)), s0); t0 = _v8fmadd(cv, _v8load(_padd(xbuf, 224)), t0)
+            cv = _v8splat(-unsafe_load(cbuf, 238)); s1 = _v8fmadd(cv, _v8load(_padd(xbuf, 104)), s1); t1 = _v8fmadd(cv, _v8load(_padd(xbuf, 232)), t1)
+            s0 = _v8add(_v8add(s0, s1), _v8add(s2, s3)); t0 = _v8add(_v8add(t0, t1), _v8add(t2, t3))
+            iv = _v8splat(unsafe_load(invdiag, 15)); s0 = _v8mul(s0, iv); t0 = _v8mul(t0, iv)
+            _v8store!(_padd(xbuf, 112), s0); _v8store!(_padd(xbuf, 240), t0)
+            s0 = _v8load(_padd(xbuf, 120))
+            t0 = _v8load(_padd(xbuf, 248))
+            s1 = z; s2 = z; s3 = z; t1 = z; t2 = z; t3 = z
+            cv = _v8splat(-unsafe_load(cbuf, 241)); s0 = _v8fmadd(cv, _v8load(_padd(xbuf, 0)), s0); t0 = _v8fmadd(cv, _v8load(_padd(xbuf, 128)), t0)
+            cv = _v8splat(-unsafe_load(cbuf, 242)); s1 = _v8fmadd(cv, _v8load(_padd(xbuf, 8)), s1); t1 = _v8fmadd(cv, _v8load(_padd(xbuf, 136)), t1)
+            cv = _v8splat(-unsafe_load(cbuf, 243)); s2 = _v8fmadd(cv, _v8load(_padd(xbuf, 16)), s2); t2 = _v8fmadd(cv, _v8load(_padd(xbuf, 144)), t2)
+            cv = _v8splat(-unsafe_load(cbuf, 244)); s3 = _v8fmadd(cv, _v8load(_padd(xbuf, 24)), s3); t3 = _v8fmadd(cv, _v8load(_padd(xbuf, 152)), t3)
+            cv = _v8splat(-unsafe_load(cbuf, 245)); s0 = _v8fmadd(cv, _v8load(_padd(xbuf, 32)), s0); t0 = _v8fmadd(cv, _v8load(_padd(xbuf, 160)), t0)
+            cv = _v8splat(-unsafe_load(cbuf, 246)); s1 = _v8fmadd(cv, _v8load(_padd(xbuf, 40)), s1); t1 = _v8fmadd(cv, _v8load(_padd(xbuf, 168)), t1)
+            cv = _v8splat(-unsafe_load(cbuf, 247)); s2 = _v8fmadd(cv, _v8load(_padd(xbuf, 48)), s2); t2 = _v8fmadd(cv, _v8load(_padd(xbuf, 176)), t2)
+            cv = _v8splat(-unsafe_load(cbuf, 248)); s3 = _v8fmadd(cv, _v8load(_padd(xbuf, 56)), s3); t3 = _v8fmadd(cv, _v8load(_padd(xbuf, 184)), t3)
+            cv = _v8splat(-unsafe_load(cbuf, 249)); s0 = _v8fmadd(cv, _v8load(_padd(xbuf, 64)), s0); t0 = _v8fmadd(cv, _v8load(_padd(xbuf, 192)), t0)
+            cv = _v8splat(-unsafe_load(cbuf, 250)); s1 = _v8fmadd(cv, _v8load(_padd(xbuf, 72)), s1); t1 = _v8fmadd(cv, _v8load(_padd(xbuf, 200)), t1)
+            cv = _v8splat(-unsafe_load(cbuf, 251)); s2 = _v8fmadd(cv, _v8load(_padd(xbuf, 80)), s2); t2 = _v8fmadd(cv, _v8load(_padd(xbuf, 208)), t2)
+            cv = _v8splat(-unsafe_load(cbuf, 252)); s3 = _v8fmadd(cv, _v8load(_padd(xbuf, 88)), s3); t3 = _v8fmadd(cv, _v8load(_padd(xbuf, 216)), t3)
+            cv = _v8splat(-unsafe_load(cbuf, 253)); s0 = _v8fmadd(cv, _v8load(_padd(xbuf, 96)), s0); t0 = _v8fmadd(cv, _v8load(_padd(xbuf, 224)), t0)
+            cv = _v8splat(-unsafe_load(cbuf, 254)); s1 = _v8fmadd(cv, _v8load(_padd(xbuf, 104)), s1); t1 = _v8fmadd(cv, _v8load(_padd(xbuf, 232)), t1)
+            cv = _v8splat(-unsafe_load(cbuf, 255)); s2 = _v8fmadd(cv, _v8load(_padd(xbuf, 112)), s2); t2 = _v8fmadd(cv, _v8load(_padd(xbuf, 240)), t2)
+            s0 = _v8add(_v8add(s0, s1), _v8add(s2, s3)); t0 = _v8add(_v8add(t0, t1), _v8add(t2, t3))
+            iv = _v8splat(unsafe_load(invdiag, 16)); s0 = _v8mul(s0, iv); t0 = _v8mul(t0, iv)
+            _v8store!(_padd(xbuf, 120), s0); _v8store!(_padd(xbuf, 248), t0)
+        end
+            _transpose8x8_f32!(_padd(xbuf, 0), 8 * 4, _padd(X, r * ldx + c0 + 0), ldx * 4)
+            _transpose8x8_f32!(_padd(xbuf, 128), 8 * 4, _padd(X, (r + 8) * ldx + c0 + 0), ldx * 4)
+            _transpose8x8_f32!(_padd(xbuf, 64), 8 * 4, _padd(X, r * ldx + c0 + 8), ldx * 4)
+            _transpose8x8_f32!(_padd(xbuf, 192), 8 * 4, _padd(X, (r + 8) * ldx + c0 + 8), ldx * 4)
+        r += 16
+    end
+    while r < m
+        xrow = _padd(X, r * ldx + c0)
+        if !upper
+            cc = 15
+            while cc >= 0
+                s = unsafe_load(xrow, cc + 1)
+                q = cc + 1
+                while q < 16
+                    s -= unsafe_load(cbuf, cc * 16 + q + 1) * unsafe_load(xrow, q + 1)
+                    q += 1
+                end
+                s *= unsafe_load(invdiag, cc + 1)
+                unsafe_store!(xrow, s, cc + 1)
+                cc -= 1
+            end
+        else
+            for cc in 0:15
+                s = unsafe_load(xrow, cc + 1)
+                for q in 0:(cc - 1)
+                    s -= unsafe_load(cbuf, cc * 16 + q + 1) * unsafe_load(xrow, q + 1)
+                end
+                s *= unsafe_load(invdiag, cc + 1)
+                unsafe_store!(xrow, s, cc + 1)
+            end
+        end
+        r += 1
+    end
+    return nothing
+end
+
+function _trsm_right_fixed16_cplx_f64!(
+    ::Type{ComplexF64}, A::Ptr{ComplexF64}, lda::Int, X::Ptr{ComplexF64}, ldx::Int,
+    m::Int, c0::Int, tr::Bool, cj::Bool, unit::Bool, upper::Bool,
+    scratch::Ptr{ComplexF64},
+)
+    R = _real_type(ComplexF64)
+    sr = _as_realptr(R, scratch)
+    cbR = _padd(sr, 256)
+    cbI = _padd(sr, 512)
+    invR = _padd(sr, 768)
+    invI = _padd(sr, 784)
+    for cc in 0:15
+        if !upper
+            for q in (cc + 1):15
+                v = _tri_elem_ptr(ComplexF64, A, lda, c0 + q, c0 + cc, tr, cj, false)
+                unsafe_store!(cbR, real(v), cc * 16 + q + 1); unsafe_store!(cbI, imag(v), cc * 16 + q + 1)
+            end
+        else
+            for q in 0:(cc - 1)
+                v = _tri_elem_ptr(ComplexF64, A, lda, c0 + q, c0 + cc, tr, cj, false)
+                unsafe_store!(cbR, real(v), cc * 16 + q + 1); unsafe_store!(cbI, imag(v), cc * 16 + q + 1)
+            end
+        end
+        if unit
+            unsafe_store!(invR, one(R), cc + 1); unsafe_store!(invI, zero(R), cc + 1)
+        else
+            d = _tri_elem_ptr(ComplexF64, A, lda, c0 + cc, c0 + cc, tr, cj, false)
+            dr = real(d); di = imag(d); den = dr * dr + di * di
+            unsafe_store!(invR, dr / den, cc + 1); unsafe_store!(invI, di / den, cc + 1)
+        end
+    end
+    r = 0
+    while r + 8 <= m
+            rowptr = _padd(X, (r + 0) * ldx + c0)
+            for c in 0:15
+                v = unsafe_load(rowptr, c + 1); unsafe_store!(sr, real(v), 0 + c * 4 + 0 + 1); unsafe_store!(sr, imag(v), 64 + c * 4 + 0 + 1)
+            end
+            rowptr = _padd(X, (r + 1) * ldx + c0)
+            for c in 0:15
+                v = unsafe_load(rowptr, c + 1); unsafe_store!(sr, real(v), 0 + c * 4 + 1 + 1); unsafe_store!(sr, imag(v), 64 + c * 4 + 1 + 1)
+            end
+            rowptr = _padd(X, (r + 2) * ldx + c0)
+            for c in 0:15
+                v = unsafe_load(rowptr, c + 1); unsafe_store!(sr, real(v), 0 + c * 4 + 2 + 1); unsafe_store!(sr, imag(v), 64 + c * 4 + 2 + 1)
+            end
+            rowptr = _padd(X, (r + 3) * ldx + c0)
+            for c in 0:15
+                v = unsafe_load(rowptr, c + 1); unsafe_store!(sr, real(v), 0 + c * 4 + 3 + 1); unsafe_store!(sr, imag(v), 64 + c * 4 + 3 + 1)
+            end
+            rowptr = _padd(X, (r + 4) * ldx + c0)
+            for c in 0:15
+                v = unsafe_load(rowptr, c + 1); unsafe_store!(sr, real(v), 128 + c * 4 + 0 + 1); unsafe_store!(sr, imag(v), 192 + c * 4 + 0 + 1)
+            end
+            rowptr = _padd(X, (r + 5) * ldx + c0)
+            for c in 0:15
+                v = unsafe_load(rowptr, c + 1); unsafe_store!(sr, real(v), 128 + c * 4 + 1 + 1); unsafe_store!(sr, imag(v), 192 + c * 4 + 1 + 1)
+            end
+            rowptr = _padd(X, (r + 6) * ldx + c0)
+            for c in 0:15
+                v = unsafe_load(rowptr, c + 1); unsafe_store!(sr, real(v), 128 + c * 4 + 2 + 1); unsafe_store!(sr, imag(v), 192 + c * 4 + 2 + 1)
+            end
+            rowptr = _padd(X, (r + 7) * ldx + c0)
+            for c in 0:15
+                v = unsafe_load(rowptr, c + 1); unsafe_store!(sr, real(v), 128 + c * 4 + 3 + 1); unsafe_store!(sr, imag(v), 192 + c * 4 + 3 + 1)
+            end
+        if !upper
+            sRA = _v4load(_padd(sr, 60)); sIA = _v4load(_padd(sr, 124))
+            sRB = _v4load(_padd(sr, 188)); sIB = _v4load(_padd(sr, 252))
+            pr = _v4splat(unsafe_load(invR, 16)); pi = _v4splat(unsafe_load(invI, 16))
+            nRA = _v4add(_v4mul(pr, sRA), _v4mul(pi, sIA)); nIA = _v4sub(_v4mul(pr, sIA), _v4mul(pi, sRA))
+            nRB = _v4add(_v4mul(pr, sRB), _v4mul(pi, sIB)); nIB = _v4sub(_v4mul(pr, sIB), _v4mul(pi, sRB))
+            _v4store!(_padd(sr, 60), nRA); _v4store!(_padd(sr, 124), nIA)
+            _v4store!(_padd(sr, 188), nRB); _v4store!(_padd(sr, 252), nIB)
+            sRA = _v4load(_padd(sr, 56)); sIA = _v4load(_padd(sr, 120))
+            sRB = _v4load(_padd(sr, 184)); sIB = _v4load(_padd(sr, 248))
+            ncv = _v4splat(-unsafe_load(cbR, 240)); cv = _v4splat(unsafe_load(cbI, 240)); nicv = _v4splat(-unsafe_load(cbI, 240))
+            xRA = _v4load(_padd(sr, 60)); xIA = _v4load(_padd(sr, 124)); xRB = _v4load(_padd(sr, 188)); xIB = _v4load(_padd(sr, 252))
+            sRA = _v4fmadd(ncv, xRA, sRA); sRB = _v4fmadd(ncv, xRB, sRB); sIA = _v4fmadd(ncv, xIA, sIA); sIB = _v4fmadd(ncv, xIB, sIB)
+            sRA = _v4fmadd(cv, xIA, sRA); sRB = _v4fmadd(cv, xIB, sRB); sIA = _v4fmadd(nicv, xRA, sIA); sIB = _v4fmadd(nicv, xRB, sIB)
+            pr = _v4splat(unsafe_load(invR, 15)); pi = _v4splat(unsafe_load(invI, 15))
+            nRA = _v4add(_v4mul(pr, sRA), _v4mul(pi, sIA)); nIA = _v4sub(_v4mul(pr, sIA), _v4mul(pi, sRA))
+            nRB = _v4add(_v4mul(pr, sRB), _v4mul(pi, sIB)); nIB = _v4sub(_v4mul(pr, sIB), _v4mul(pi, sRB))
+            _v4store!(_padd(sr, 56), nRA); _v4store!(_padd(sr, 120), nIA)
+            _v4store!(_padd(sr, 184), nRB); _v4store!(_padd(sr, 248), nIB)
+            sRA = _v4load(_padd(sr, 52)); sIA = _v4load(_padd(sr, 116))
+            sRB = _v4load(_padd(sr, 180)); sIB = _v4load(_padd(sr, 244))
+            ncv = _v4splat(-unsafe_load(cbR, 223)); cv = _v4splat(unsafe_load(cbI, 223)); nicv = _v4splat(-unsafe_load(cbI, 223))
+            xRA = _v4load(_padd(sr, 56)); xIA = _v4load(_padd(sr, 120)); xRB = _v4load(_padd(sr, 184)); xIB = _v4load(_padd(sr, 248))
+            sRA = _v4fmadd(ncv, xRA, sRA); sRB = _v4fmadd(ncv, xRB, sRB); sIA = _v4fmadd(ncv, xIA, sIA); sIB = _v4fmadd(ncv, xIB, sIB)
+            sRA = _v4fmadd(cv, xIA, sRA); sRB = _v4fmadd(cv, xIB, sRB); sIA = _v4fmadd(nicv, xRA, sIA); sIB = _v4fmadd(nicv, xRB, sIB)
+            ncv = _v4splat(-unsafe_load(cbR, 224)); cv = _v4splat(unsafe_load(cbI, 224)); nicv = _v4splat(-unsafe_load(cbI, 224))
+            xRA = _v4load(_padd(sr, 60)); xIA = _v4load(_padd(sr, 124)); xRB = _v4load(_padd(sr, 188)); xIB = _v4load(_padd(sr, 252))
+            sRA = _v4fmadd(ncv, xRA, sRA); sRB = _v4fmadd(ncv, xRB, sRB); sIA = _v4fmadd(ncv, xIA, sIA); sIB = _v4fmadd(ncv, xIB, sIB)
+            sRA = _v4fmadd(cv, xIA, sRA); sRB = _v4fmadd(cv, xIB, sRB); sIA = _v4fmadd(nicv, xRA, sIA); sIB = _v4fmadd(nicv, xRB, sIB)
+            pr = _v4splat(unsafe_load(invR, 14)); pi = _v4splat(unsafe_load(invI, 14))
+            nRA = _v4add(_v4mul(pr, sRA), _v4mul(pi, sIA)); nIA = _v4sub(_v4mul(pr, sIA), _v4mul(pi, sRA))
+            nRB = _v4add(_v4mul(pr, sRB), _v4mul(pi, sIB)); nIB = _v4sub(_v4mul(pr, sIB), _v4mul(pi, sRB))
+            _v4store!(_padd(sr, 52), nRA); _v4store!(_padd(sr, 116), nIA)
+            _v4store!(_padd(sr, 180), nRB); _v4store!(_padd(sr, 244), nIB)
+            sRA = _v4load(_padd(sr, 48)); sIA = _v4load(_padd(sr, 112))
+            sRB = _v4load(_padd(sr, 176)); sIB = _v4load(_padd(sr, 240))
+            ncv = _v4splat(-unsafe_load(cbR, 206)); cv = _v4splat(unsafe_load(cbI, 206)); nicv = _v4splat(-unsafe_load(cbI, 206))
+            xRA = _v4load(_padd(sr, 52)); xIA = _v4load(_padd(sr, 116)); xRB = _v4load(_padd(sr, 180)); xIB = _v4load(_padd(sr, 244))
+            sRA = _v4fmadd(ncv, xRA, sRA); sRB = _v4fmadd(ncv, xRB, sRB); sIA = _v4fmadd(ncv, xIA, sIA); sIB = _v4fmadd(ncv, xIB, sIB)
+            sRA = _v4fmadd(cv, xIA, sRA); sRB = _v4fmadd(cv, xIB, sRB); sIA = _v4fmadd(nicv, xRA, sIA); sIB = _v4fmadd(nicv, xRB, sIB)
+            ncv = _v4splat(-unsafe_load(cbR, 207)); cv = _v4splat(unsafe_load(cbI, 207)); nicv = _v4splat(-unsafe_load(cbI, 207))
+            xRA = _v4load(_padd(sr, 56)); xIA = _v4load(_padd(sr, 120)); xRB = _v4load(_padd(sr, 184)); xIB = _v4load(_padd(sr, 248))
+            sRA = _v4fmadd(ncv, xRA, sRA); sRB = _v4fmadd(ncv, xRB, sRB); sIA = _v4fmadd(ncv, xIA, sIA); sIB = _v4fmadd(ncv, xIB, sIB)
+            sRA = _v4fmadd(cv, xIA, sRA); sRB = _v4fmadd(cv, xIB, sRB); sIA = _v4fmadd(nicv, xRA, sIA); sIB = _v4fmadd(nicv, xRB, sIB)
+            ncv = _v4splat(-unsafe_load(cbR, 208)); cv = _v4splat(unsafe_load(cbI, 208)); nicv = _v4splat(-unsafe_load(cbI, 208))
+            xRA = _v4load(_padd(sr, 60)); xIA = _v4load(_padd(sr, 124)); xRB = _v4load(_padd(sr, 188)); xIB = _v4load(_padd(sr, 252))
+            sRA = _v4fmadd(ncv, xRA, sRA); sRB = _v4fmadd(ncv, xRB, sRB); sIA = _v4fmadd(ncv, xIA, sIA); sIB = _v4fmadd(ncv, xIB, sIB)
+            sRA = _v4fmadd(cv, xIA, sRA); sRB = _v4fmadd(cv, xIB, sRB); sIA = _v4fmadd(nicv, xRA, sIA); sIB = _v4fmadd(nicv, xRB, sIB)
+            pr = _v4splat(unsafe_load(invR, 13)); pi = _v4splat(unsafe_load(invI, 13))
+            nRA = _v4add(_v4mul(pr, sRA), _v4mul(pi, sIA)); nIA = _v4sub(_v4mul(pr, sIA), _v4mul(pi, sRA))
+            nRB = _v4add(_v4mul(pr, sRB), _v4mul(pi, sIB)); nIB = _v4sub(_v4mul(pr, sIB), _v4mul(pi, sRB))
+            _v4store!(_padd(sr, 48), nRA); _v4store!(_padd(sr, 112), nIA)
+            _v4store!(_padd(sr, 176), nRB); _v4store!(_padd(sr, 240), nIB)
+            sRA = _v4load(_padd(sr, 44)); sIA = _v4load(_padd(sr, 108))
+            sRB = _v4load(_padd(sr, 172)); sIB = _v4load(_padd(sr, 236))
+            ncv = _v4splat(-unsafe_load(cbR, 189)); cv = _v4splat(unsafe_load(cbI, 189)); nicv = _v4splat(-unsafe_load(cbI, 189))
+            xRA = _v4load(_padd(sr, 48)); xIA = _v4load(_padd(sr, 112)); xRB = _v4load(_padd(sr, 176)); xIB = _v4load(_padd(sr, 240))
+            sRA = _v4fmadd(ncv, xRA, sRA); sRB = _v4fmadd(ncv, xRB, sRB); sIA = _v4fmadd(ncv, xIA, sIA); sIB = _v4fmadd(ncv, xIB, sIB)
+            sRA = _v4fmadd(cv, xIA, sRA); sRB = _v4fmadd(cv, xIB, sRB); sIA = _v4fmadd(nicv, xRA, sIA); sIB = _v4fmadd(nicv, xRB, sIB)
+            ncv = _v4splat(-unsafe_load(cbR, 190)); cv = _v4splat(unsafe_load(cbI, 190)); nicv = _v4splat(-unsafe_load(cbI, 190))
+            xRA = _v4load(_padd(sr, 52)); xIA = _v4load(_padd(sr, 116)); xRB = _v4load(_padd(sr, 180)); xIB = _v4load(_padd(sr, 244))
+            sRA = _v4fmadd(ncv, xRA, sRA); sRB = _v4fmadd(ncv, xRB, sRB); sIA = _v4fmadd(ncv, xIA, sIA); sIB = _v4fmadd(ncv, xIB, sIB)
+            sRA = _v4fmadd(cv, xIA, sRA); sRB = _v4fmadd(cv, xIB, sRB); sIA = _v4fmadd(nicv, xRA, sIA); sIB = _v4fmadd(nicv, xRB, sIB)
+            ncv = _v4splat(-unsafe_load(cbR, 191)); cv = _v4splat(unsafe_load(cbI, 191)); nicv = _v4splat(-unsafe_load(cbI, 191))
+            xRA = _v4load(_padd(sr, 56)); xIA = _v4load(_padd(sr, 120)); xRB = _v4load(_padd(sr, 184)); xIB = _v4load(_padd(sr, 248))
+            sRA = _v4fmadd(ncv, xRA, sRA); sRB = _v4fmadd(ncv, xRB, sRB); sIA = _v4fmadd(ncv, xIA, sIA); sIB = _v4fmadd(ncv, xIB, sIB)
+            sRA = _v4fmadd(cv, xIA, sRA); sRB = _v4fmadd(cv, xIB, sRB); sIA = _v4fmadd(nicv, xRA, sIA); sIB = _v4fmadd(nicv, xRB, sIB)
+            ncv = _v4splat(-unsafe_load(cbR, 192)); cv = _v4splat(unsafe_load(cbI, 192)); nicv = _v4splat(-unsafe_load(cbI, 192))
+            xRA = _v4load(_padd(sr, 60)); xIA = _v4load(_padd(sr, 124)); xRB = _v4load(_padd(sr, 188)); xIB = _v4load(_padd(sr, 252))
+            sRA = _v4fmadd(ncv, xRA, sRA); sRB = _v4fmadd(ncv, xRB, sRB); sIA = _v4fmadd(ncv, xIA, sIA); sIB = _v4fmadd(ncv, xIB, sIB)
+            sRA = _v4fmadd(cv, xIA, sRA); sRB = _v4fmadd(cv, xIB, sRB); sIA = _v4fmadd(nicv, xRA, sIA); sIB = _v4fmadd(nicv, xRB, sIB)
+            pr = _v4splat(unsafe_load(invR, 12)); pi = _v4splat(unsafe_load(invI, 12))
+            nRA = _v4add(_v4mul(pr, sRA), _v4mul(pi, sIA)); nIA = _v4sub(_v4mul(pr, sIA), _v4mul(pi, sRA))
+            nRB = _v4add(_v4mul(pr, sRB), _v4mul(pi, sIB)); nIB = _v4sub(_v4mul(pr, sIB), _v4mul(pi, sRB))
+            _v4store!(_padd(sr, 44), nRA); _v4store!(_padd(sr, 108), nIA)
+            _v4store!(_padd(sr, 172), nRB); _v4store!(_padd(sr, 236), nIB)
+            sRA = _v4load(_padd(sr, 40)); sIA = _v4load(_padd(sr, 104))
+            sRB = _v4load(_padd(sr, 168)); sIB = _v4load(_padd(sr, 232))
+            ncv = _v4splat(-unsafe_load(cbR, 172)); cv = _v4splat(unsafe_load(cbI, 172)); nicv = _v4splat(-unsafe_load(cbI, 172))
+            xRA = _v4load(_padd(sr, 44)); xIA = _v4load(_padd(sr, 108)); xRB = _v4load(_padd(sr, 172)); xIB = _v4load(_padd(sr, 236))
+            sRA = _v4fmadd(ncv, xRA, sRA); sRB = _v4fmadd(ncv, xRB, sRB); sIA = _v4fmadd(ncv, xIA, sIA); sIB = _v4fmadd(ncv, xIB, sIB)
+            sRA = _v4fmadd(cv, xIA, sRA); sRB = _v4fmadd(cv, xIB, sRB); sIA = _v4fmadd(nicv, xRA, sIA); sIB = _v4fmadd(nicv, xRB, sIB)
+            ncv = _v4splat(-unsafe_load(cbR, 173)); cv = _v4splat(unsafe_load(cbI, 173)); nicv = _v4splat(-unsafe_load(cbI, 173))
+            xRA = _v4load(_padd(sr, 48)); xIA = _v4load(_padd(sr, 112)); xRB = _v4load(_padd(sr, 176)); xIB = _v4load(_padd(sr, 240))
+            sRA = _v4fmadd(ncv, xRA, sRA); sRB = _v4fmadd(ncv, xRB, sRB); sIA = _v4fmadd(ncv, xIA, sIA); sIB = _v4fmadd(ncv, xIB, sIB)
+            sRA = _v4fmadd(cv, xIA, sRA); sRB = _v4fmadd(cv, xIB, sRB); sIA = _v4fmadd(nicv, xRA, sIA); sIB = _v4fmadd(nicv, xRB, sIB)
+            ncv = _v4splat(-unsafe_load(cbR, 174)); cv = _v4splat(unsafe_load(cbI, 174)); nicv = _v4splat(-unsafe_load(cbI, 174))
+            xRA = _v4load(_padd(sr, 52)); xIA = _v4load(_padd(sr, 116)); xRB = _v4load(_padd(sr, 180)); xIB = _v4load(_padd(sr, 244))
+            sRA = _v4fmadd(ncv, xRA, sRA); sRB = _v4fmadd(ncv, xRB, sRB); sIA = _v4fmadd(ncv, xIA, sIA); sIB = _v4fmadd(ncv, xIB, sIB)
+            sRA = _v4fmadd(cv, xIA, sRA); sRB = _v4fmadd(cv, xIB, sRB); sIA = _v4fmadd(nicv, xRA, sIA); sIB = _v4fmadd(nicv, xRB, sIB)
+            ncv = _v4splat(-unsafe_load(cbR, 175)); cv = _v4splat(unsafe_load(cbI, 175)); nicv = _v4splat(-unsafe_load(cbI, 175))
+            xRA = _v4load(_padd(sr, 56)); xIA = _v4load(_padd(sr, 120)); xRB = _v4load(_padd(sr, 184)); xIB = _v4load(_padd(sr, 248))
+            sRA = _v4fmadd(ncv, xRA, sRA); sRB = _v4fmadd(ncv, xRB, sRB); sIA = _v4fmadd(ncv, xIA, sIA); sIB = _v4fmadd(ncv, xIB, sIB)
+            sRA = _v4fmadd(cv, xIA, sRA); sRB = _v4fmadd(cv, xIB, sRB); sIA = _v4fmadd(nicv, xRA, sIA); sIB = _v4fmadd(nicv, xRB, sIB)
+            ncv = _v4splat(-unsafe_load(cbR, 176)); cv = _v4splat(unsafe_load(cbI, 176)); nicv = _v4splat(-unsafe_load(cbI, 176))
+            xRA = _v4load(_padd(sr, 60)); xIA = _v4load(_padd(sr, 124)); xRB = _v4load(_padd(sr, 188)); xIB = _v4load(_padd(sr, 252))
+            sRA = _v4fmadd(ncv, xRA, sRA); sRB = _v4fmadd(ncv, xRB, sRB); sIA = _v4fmadd(ncv, xIA, sIA); sIB = _v4fmadd(ncv, xIB, sIB)
+            sRA = _v4fmadd(cv, xIA, sRA); sRB = _v4fmadd(cv, xIB, sRB); sIA = _v4fmadd(nicv, xRA, sIA); sIB = _v4fmadd(nicv, xRB, sIB)
+            pr = _v4splat(unsafe_load(invR, 11)); pi = _v4splat(unsafe_load(invI, 11))
+            nRA = _v4add(_v4mul(pr, sRA), _v4mul(pi, sIA)); nIA = _v4sub(_v4mul(pr, sIA), _v4mul(pi, sRA))
+            nRB = _v4add(_v4mul(pr, sRB), _v4mul(pi, sIB)); nIB = _v4sub(_v4mul(pr, sIB), _v4mul(pi, sRB))
+            _v4store!(_padd(sr, 40), nRA); _v4store!(_padd(sr, 104), nIA)
+            _v4store!(_padd(sr, 168), nRB); _v4store!(_padd(sr, 232), nIB)
+            sRA = _v4load(_padd(sr, 36)); sIA = _v4load(_padd(sr, 100))
+            sRB = _v4load(_padd(sr, 164)); sIB = _v4load(_padd(sr, 228))
+            ncv = _v4splat(-unsafe_load(cbR, 155)); cv = _v4splat(unsafe_load(cbI, 155)); nicv = _v4splat(-unsafe_load(cbI, 155))
+            xRA = _v4load(_padd(sr, 40)); xIA = _v4load(_padd(sr, 104)); xRB = _v4load(_padd(sr, 168)); xIB = _v4load(_padd(sr, 232))
+            sRA = _v4fmadd(ncv, xRA, sRA); sRB = _v4fmadd(ncv, xRB, sRB); sIA = _v4fmadd(ncv, xIA, sIA); sIB = _v4fmadd(ncv, xIB, sIB)
+            sRA = _v4fmadd(cv, xIA, sRA); sRB = _v4fmadd(cv, xIB, sRB); sIA = _v4fmadd(nicv, xRA, sIA); sIB = _v4fmadd(nicv, xRB, sIB)
+            ncv = _v4splat(-unsafe_load(cbR, 156)); cv = _v4splat(unsafe_load(cbI, 156)); nicv = _v4splat(-unsafe_load(cbI, 156))
+            xRA = _v4load(_padd(sr, 44)); xIA = _v4load(_padd(sr, 108)); xRB = _v4load(_padd(sr, 172)); xIB = _v4load(_padd(sr, 236))
+            sRA = _v4fmadd(ncv, xRA, sRA); sRB = _v4fmadd(ncv, xRB, sRB); sIA = _v4fmadd(ncv, xIA, sIA); sIB = _v4fmadd(ncv, xIB, sIB)
+            sRA = _v4fmadd(cv, xIA, sRA); sRB = _v4fmadd(cv, xIB, sRB); sIA = _v4fmadd(nicv, xRA, sIA); sIB = _v4fmadd(nicv, xRB, sIB)
+            ncv = _v4splat(-unsafe_load(cbR, 157)); cv = _v4splat(unsafe_load(cbI, 157)); nicv = _v4splat(-unsafe_load(cbI, 157))
+            xRA = _v4load(_padd(sr, 48)); xIA = _v4load(_padd(sr, 112)); xRB = _v4load(_padd(sr, 176)); xIB = _v4load(_padd(sr, 240))
+            sRA = _v4fmadd(ncv, xRA, sRA); sRB = _v4fmadd(ncv, xRB, sRB); sIA = _v4fmadd(ncv, xIA, sIA); sIB = _v4fmadd(ncv, xIB, sIB)
+            sRA = _v4fmadd(cv, xIA, sRA); sRB = _v4fmadd(cv, xIB, sRB); sIA = _v4fmadd(nicv, xRA, sIA); sIB = _v4fmadd(nicv, xRB, sIB)
+            ncv = _v4splat(-unsafe_load(cbR, 158)); cv = _v4splat(unsafe_load(cbI, 158)); nicv = _v4splat(-unsafe_load(cbI, 158))
+            xRA = _v4load(_padd(sr, 52)); xIA = _v4load(_padd(sr, 116)); xRB = _v4load(_padd(sr, 180)); xIB = _v4load(_padd(sr, 244))
+            sRA = _v4fmadd(ncv, xRA, sRA); sRB = _v4fmadd(ncv, xRB, sRB); sIA = _v4fmadd(ncv, xIA, sIA); sIB = _v4fmadd(ncv, xIB, sIB)
+            sRA = _v4fmadd(cv, xIA, sRA); sRB = _v4fmadd(cv, xIB, sRB); sIA = _v4fmadd(nicv, xRA, sIA); sIB = _v4fmadd(nicv, xRB, sIB)
+            ncv = _v4splat(-unsafe_load(cbR, 159)); cv = _v4splat(unsafe_load(cbI, 159)); nicv = _v4splat(-unsafe_load(cbI, 159))
+            xRA = _v4load(_padd(sr, 56)); xIA = _v4load(_padd(sr, 120)); xRB = _v4load(_padd(sr, 184)); xIB = _v4load(_padd(sr, 248))
+            sRA = _v4fmadd(ncv, xRA, sRA); sRB = _v4fmadd(ncv, xRB, sRB); sIA = _v4fmadd(ncv, xIA, sIA); sIB = _v4fmadd(ncv, xIB, sIB)
+            sRA = _v4fmadd(cv, xIA, sRA); sRB = _v4fmadd(cv, xIB, sRB); sIA = _v4fmadd(nicv, xRA, sIA); sIB = _v4fmadd(nicv, xRB, sIB)
+            ncv = _v4splat(-unsafe_load(cbR, 160)); cv = _v4splat(unsafe_load(cbI, 160)); nicv = _v4splat(-unsafe_load(cbI, 160))
+            xRA = _v4load(_padd(sr, 60)); xIA = _v4load(_padd(sr, 124)); xRB = _v4load(_padd(sr, 188)); xIB = _v4load(_padd(sr, 252))
+            sRA = _v4fmadd(ncv, xRA, sRA); sRB = _v4fmadd(ncv, xRB, sRB); sIA = _v4fmadd(ncv, xIA, sIA); sIB = _v4fmadd(ncv, xIB, sIB)
+            sRA = _v4fmadd(cv, xIA, sRA); sRB = _v4fmadd(cv, xIB, sRB); sIA = _v4fmadd(nicv, xRA, sIA); sIB = _v4fmadd(nicv, xRB, sIB)
+            pr = _v4splat(unsafe_load(invR, 10)); pi = _v4splat(unsafe_load(invI, 10))
+            nRA = _v4add(_v4mul(pr, sRA), _v4mul(pi, sIA)); nIA = _v4sub(_v4mul(pr, sIA), _v4mul(pi, sRA))
+            nRB = _v4add(_v4mul(pr, sRB), _v4mul(pi, sIB)); nIB = _v4sub(_v4mul(pr, sIB), _v4mul(pi, sRB))
+            _v4store!(_padd(sr, 36), nRA); _v4store!(_padd(sr, 100), nIA)
+            _v4store!(_padd(sr, 164), nRB); _v4store!(_padd(sr, 228), nIB)
+            sRA = _v4load(_padd(sr, 32)); sIA = _v4load(_padd(sr, 96))
+            sRB = _v4load(_padd(sr, 160)); sIB = _v4load(_padd(sr, 224))
+            ncv = _v4splat(-unsafe_load(cbR, 138)); cv = _v4splat(unsafe_load(cbI, 138)); nicv = _v4splat(-unsafe_load(cbI, 138))
+            xRA = _v4load(_padd(sr, 36)); xIA = _v4load(_padd(sr, 100)); xRB = _v4load(_padd(sr, 164)); xIB = _v4load(_padd(sr, 228))
+            sRA = _v4fmadd(ncv, xRA, sRA); sRB = _v4fmadd(ncv, xRB, sRB); sIA = _v4fmadd(ncv, xIA, sIA); sIB = _v4fmadd(ncv, xIB, sIB)
+            sRA = _v4fmadd(cv, xIA, sRA); sRB = _v4fmadd(cv, xIB, sRB); sIA = _v4fmadd(nicv, xRA, sIA); sIB = _v4fmadd(nicv, xRB, sIB)
+            ncv = _v4splat(-unsafe_load(cbR, 139)); cv = _v4splat(unsafe_load(cbI, 139)); nicv = _v4splat(-unsafe_load(cbI, 139))
+            xRA = _v4load(_padd(sr, 40)); xIA = _v4load(_padd(sr, 104)); xRB = _v4load(_padd(sr, 168)); xIB = _v4load(_padd(sr, 232))
+            sRA = _v4fmadd(ncv, xRA, sRA); sRB = _v4fmadd(ncv, xRB, sRB); sIA = _v4fmadd(ncv, xIA, sIA); sIB = _v4fmadd(ncv, xIB, sIB)
+            sRA = _v4fmadd(cv, xIA, sRA); sRB = _v4fmadd(cv, xIB, sRB); sIA = _v4fmadd(nicv, xRA, sIA); sIB = _v4fmadd(nicv, xRB, sIB)
+            ncv = _v4splat(-unsafe_load(cbR, 140)); cv = _v4splat(unsafe_load(cbI, 140)); nicv = _v4splat(-unsafe_load(cbI, 140))
+            xRA = _v4load(_padd(sr, 44)); xIA = _v4load(_padd(sr, 108)); xRB = _v4load(_padd(sr, 172)); xIB = _v4load(_padd(sr, 236))
+            sRA = _v4fmadd(ncv, xRA, sRA); sRB = _v4fmadd(ncv, xRB, sRB); sIA = _v4fmadd(ncv, xIA, sIA); sIB = _v4fmadd(ncv, xIB, sIB)
+            sRA = _v4fmadd(cv, xIA, sRA); sRB = _v4fmadd(cv, xIB, sRB); sIA = _v4fmadd(nicv, xRA, sIA); sIB = _v4fmadd(nicv, xRB, sIB)
+            ncv = _v4splat(-unsafe_load(cbR, 141)); cv = _v4splat(unsafe_load(cbI, 141)); nicv = _v4splat(-unsafe_load(cbI, 141))
+            xRA = _v4load(_padd(sr, 48)); xIA = _v4load(_padd(sr, 112)); xRB = _v4load(_padd(sr, 176)); xIB = _v4load(_padd(sr, 240))
+            sRA = _v4fmadd(ncv, xRA, sRA); sRB = _v4fmadd(ncv, xRB, sRB); sIA = _v4fmadd(ncv, xIA, sIA); sIB = _v4fmadd(ncv, xIB, sIB)
+            sRA = _v4fmadd(cv, xIA, sRA); sRB = _v4fmadd(cv, xIB, sRB); sIA = _v4fmadd(nicv, xRA, sIA); sIB = _v4fmadd(nicv, xRB, sIB)
+            ncv = _v4splat(-unsafe_load(cbR, 142)); cv = _v4splat(unsafe_load(cbI, 142)); nicv = _v4splat(-unsafe_load(cbI, 142))
+            xRA = _v4load(_padd(sr, 52)); xIA = _v4load(_padd(sr, 116)); xRB = _v4load(_padd(sr, 180)); xIB = _v4load(_padd(sr, 244))
+            sRA = _v4fmadd(ncv, xRA, sRA); sRB = _v4fmadd(ncv, xRB, sRB); sIA = _v4fmadd(ncv, xIA, sIA); sIB = _v4fmadd(ncv, xIB, sIB)
+            sRA = _v4fmadd(cv, xIA, sRA); sRB = _v4fmadd(cv, xIB, sRB); sIA = _v4fmadd(nicv, xRA, sIA); sIB = _v4fmadd(nicv, xRB, sIB)
+            ncv = _v4splat(-unsafe_load(cbR, 143)); cv = _v4splat(unsafe_load(cbI, 143)); nicv = _v4splat(-unsafe_load(cbI, 143))
+            xRA = _v4load(_padd(sr, 56)); xIA = _v4load(_padd(sr, 120)); xRB = _v4load(_padd(sr, 184)); xIB = _v4load(_padd(sr, 248))
+            sRA = _v4fmadd(ncv, xRA, sRA); sRB = _v4fmadd(ncv, xRB, sRB); sIA = _v4fmadd(ncv, xIA, sIA); sIB = _v4fmadd(ncv, xIB, sIB)
+            sRA = _v4fmadd(cv, xIA, sRA); sRB = _v4fmadd(cv, xIB, sRB); sIA = _v4fmadd(nicv, xRA, sIA); sIB = _v4fmadd(nicv, xRB, sIB)
+            ncv = _v4splat(-unsafe_load(cbR, 144)); cv = _v4splat(unsafe_load(cbI, 144)); nicv = _v4splat(-unsafe_load(cbI, 144))
+            xRA = _v4load(_padd(sr, 60)); xIA = _v4load(_padd(sr, 124)); xRB = _v4load(_padd(sr, 188)); xIB = _v4load(_padd(sr, 252))
+            sRA = _v4fmadd(ncv, xRA, sRA); sRB = _v4fmadd(ncv, xRB, sRB); sIA = _v4fmadd(ncv, xIA, sIA); sIB = _v4fmadd(ncv, xIB, sIB)
+            sRA = _v4fmadd(cv, xIA, sRA); sRB = _v4fmadd(cv, xIB, sRB); sIA = _v4fmadd(nicv, xRA, sIA); sIB = _v4fmadd(nicv, xRB, sIB)
+            pr = _v4splat(unsafe_load(invR, 9)); pi = _v4splat(unsafe_load(invI, 9))
+            nRA = _v4add(_v4mul(pr, sRA), _v4mul(pi, sIA)); nIA = _v4sub(_v4mul(pr, sIA), _v4mul(pi, sRA))
+            nRB = _v4add(_v4mul(pr, sRB), _v4mul(pi, sIB)); nIB = _v4sub(_v4mul(pr, sIB), _v4mul(pi, sRB))
+            _v4store!(_padd(sr, 32), nRA); _v4store!(_padd(sr, 96), nIA)
+            _v4store!(_padd(sr, 160), nRB); _v4store!(_padd(sr, 224), nIB)
+            sRA = _v4load(_padd(sr, 28)); sIA = _v4load(_padd(sr, 92))
+            sRB = _v4load(_padd(sr, 156)); sIB = _v4load(_padd(sr, 220))
+            ncv = _v4splat(-unsafe_load(cbR, 121)); cv = _v4splat(unsafe_load(cbI, 121)); nicv = _v4splat(-unsafe_load(cbI, 121))
+            xRA = _v4load(_padd(sr, 32)); xIA = _v4load(_padd(sr, 96)); xRB = _v4load(_padd(sr, 160)); xIB = _v4load(_padd(sr, 224))
+            sRA = _v4fmadd(ncv, xRA, sRA); sRB = _v4fmadd(ncv, xRB, sRB); sIA = _v4fmadd(ncv, xIA, sIA); sIB = _v4fmadd(ncv, xIB, sIB)
+            sRA = _v4fmadd(cv, xIA, sRA); sRB = _v4fmadd(cv, xIB, sRB); sIA = _v4fmadd(nicv, xRA, sIA); sIB = _v4fmadd(nicv, xRB, sIB)
+            ncv = _v4splat(-unsafe_load(cbR, 122)); cv = _v4splat(unsafe_load(cbI, 122)); nicv = _v4splat(-unsafe_load(cbI, 122))
+            xRA = _v4load(_padd(sr, 36)); xIA = _v4load(_padd(sr, 100)); xRB = _v4load(_padd(sr, 164)); xIB = _v4load(_padd(sr, 228))
+            sRA = _v4fmadd(ncv, xRA, sRA); sRB = _v4fmadd(ncv, xRB, sRB); sIA = _v4fmadd(ncv, xIA, sIA); sIB = _v4fmadd(ncv, xIB, sIB)
+            sRA = _v4fmadd(cv, xIA, sRA); sRB = _v4fmadd(cv, xIB, sRB); sIA = _v4fmadd(nicv, xRA, sIA); sIB = _v4fmadd(nicv, xRB, sIB)
+            ncv = _v4splat(-unsafe_load(cbR, 123)); cv = _v4splat(unsafe_load(cbI, 123)); nicv = _v4splat(-unsafe_load(cbI, 123))
+            xRA = _v4load(_padd(sr, 40)); xIA = _v4load(_padd(sr, 104)); xRB = _v4load(_padd(sr, 168)); xIB = _v4load(_padd(sr, 232))
+            sRA = _v4fmadd(ncv, xRA, sRA); sRB = _v4fmadd(ncv, xRB, sRB); sIA = _v4fmadd(ncv, xIA, sIA); sIB = _v4fmadd(ncv, xIB, sIB)
+            sRA = _v4fmadd(cv, xIA, sRA); sRB = _v4fmadd(cv, xIB, sRB); sIA = _v4fmadd(nicv, xRA, sIA); sIB = _v4fmadd(nicv, xRB, sIB)
+            ncv = _v4splat(-unsafe_load(cbR, 124)); cv = _v4splat(unsafe_load(cbI, 124)); nicv = _v4splat(-unsafe_load(cbI, 124))
+            xRA = _v4load(_padd(sr, 44)); xIA = _v4load(_padd(sr, 108)); xRB = _v4load(_padd(sr, 172)); xIB = _v4load(_padd(sr, 236))
+            sRA = _v4fmadd(ncv, xRA, sRA); sRB = _v4fmadd(ncv, xRB, sRB); sIA = _v4fmadd(ncv, xIA, sIA); sIB = _v4fmadd(ncv, xIB, sIB)
+            sRA = _v4fmadd(cv, xIA, sRA); sRB = _v4fmadd(cv, xIB, sRB); sIA = _v4fmadd(nicv, xRA, sIA); sIB = _v4fmadd(nicv, xRB, sIB)
+            ncv = _v4splat(-unsafe_load(cbR, 125)); cv = _v4splat(unsafe_load(cbI, 125)); nicv = _v4splat(-unsafe_load(cbI, 125))
+            xRA = _v4load(_padd(sr, 48)); xIA = _v4load(_padd(sr, 112)); xRB = _v4load(_padd(sr, 176)); xIB = _v4load(_padd(sr, 240))
+            sRA = _v4fmadd(ncv, xRA, sRA); sRB = _v4fmadd(ncv, xRB, sRB); sIA = _v4fmadd(ncv, xIA, sIA); sIB = _v4fmadd(ncv, xIB, sIB)
+            sRA = _v4fmadd(cv, xIA, sRA); sRB = _v4fmadd(cv, xIB, sRB); sIA = _v4fmadd(nicv, xRA, sIA); sIB = _v4fmadd(nicv, xRB, sIB)
+            ncv = _v4splat(-unsafe_load(cbR, 126)); cv = _v4splat(unsafe_load(cbI, 126)); nicv = _v4splat(-unsafe_load(cbI, 126))
+            xRA = _v4load(_padd(sr, 52)); xIA = _v4load(_padd(sr, 116)); xRB = _v4load(_padd(sr, 180)); xIB = _v4load(_padd(sr, 244))
+            sRA = _v4fmadd(ncv, xRA, sRA); sRB = _v4fmadd(ncv, xRB, sRB); sIA = _v4fmadd(ncv, xIA, sIA); sIB = _v4fmadd(ncv, xIB, sIB)
+            sRA = _v4fmadd(cv, xIA, sRA); sRB = _v4fmadd(cv, xIB, sRB); sIA = _v4fmadd(nicv, xRA, sIA); sIB = _v4fmadd(nicv, xRB, sIB)
+            ncv = _v4splat(-unsafe_load(cbR, 127)); cv = _v4splat(unsafe_load(cbI, 127)); nicv = _v4splat(-unsafe_load(cbI, 127))
+            xRA = _v4load(_padd(sr, 56)); xIA = _v4load(_padd(sr, 120)); xRB = _v4load(_padd(sr, 184)); xIB = _v4load(_padd(sr, 248))
+            sRA = _v4fmadd(ncv, xRA, sRA); sRB = _v4fmadd(ncv, xRB, sRB); sIA = _v4fmadd(ncv, xIA, sIA); sIB = _v4fmadd(ncv, xIB, sIB)
+            sRA = _v4fmadd(cv, xIA, sRA); sRB = _v4fmadd(cv, xIB, sRB); sIA = _v4fmadd(nicv, xRA, sIA); sIB = _v4fmadd(nicv, xRB, sIB)
+            ncv = _v4splat(-unsafe_load(cbR, 128)); cv = _v4splat(unsafe_load(cbI, 128)); nicv = _v4splat(-unsafe_load(cbI, 128))
+            xRA = _v4load(_padd(sr, 60)); xIA = _v4load(_padd(sr, 124)); xRB = _v4load(_padd(sr, 188)); xIB = _v4load(_padd(sr, 252))
+            sRA = _v4fmadd(ncv, xRA, sRA); sRB = _v4fmadd(ncv, xRB, sRB); sIA = _v4fmadd(ncv, xIA, sIA); sIB = _v4fmadd(ncv, xIB, sIB)
+            sRA = _v4fmadd(cv, xIA, sRA); sRB = _v4fmadd(cv, xIB, sRB); sIA = _v4fmadd(nicv, xRA, sIA); sIB = _v4fmadd(nicv, xRB, sIB)
+            pr = _v4splat(unsafe_load(invR, 8)); pi = _v4splat(unsafe_load(invI, 8))
+            nRA = _v4add(_v4mul(pr, sRA), _v4mul(pi, sIA)); nIA = _v4sub(_v4mul(pr, sIA), _v4mul(pi, sRA))
+            nRB = _v4add(_v4mul(pr, sRB), _v4mul(pi, sIB)); nIB = _v4sub(_v4mul(pr, sIB), _v4mul(pi, sRB))
+            _v4store!(_padd(sr, 28), nRA); _v4store!(_padd(sr, 92), nIA)
+            _v4store!(_padd(sr, 156), nRB); _v4store!(_padd(sr, 220), nIB)
+            sRA = _v4load(_padd(sr, 24)); sIA = _v4load(_padd(sr, 88))
+            sRB = _v4load(_padd(sr, 152)); sIB = _v4load(_padd(sr, 216))
+            ncv = _v4splat(-unsafe_load(cbR, 104)); cv = _v4splat(unsafe_load(cbI, 104)); nicv = _v4splat(-unsafe_load(cbI, 104))
+            xRA = _v4load(_padd(sr, 28)); xIA = _v4load(_padd(sr, 92)); xRB = _v4load(_padd(sr, 156)); xIB = _v4load(_padd(sr, 220))
+            sRA = _v4fmadd(ncv, xRA, sRA); sRB = _v4fmadd(ncv, xRB, sRB); sIA = _v4fmadd(ncv, xIA, sIA); sIB = _v4fmadd(ncv, xIB, sIB)
+            sRA = _v4fmadd(cv, xIA, sRA); sRB = _v4fmadd(cv, xIB, sRB); sIA = _v4fmadd(nicv, xRA, sIA); sIB = _v4fmadd(nicv, xRB, sIB)
+            ncv = _v4splat(-unsafe_load(cbR, 105)); cv = _v4splat(unsafe_load(cbI, 105)); nicv = _v4splat(-unsafe_load(cbI, 105))
+            xRA = _v4load(_padd(sr, 32)); xIA = _v4load(_padd(sr, 96)); xRB = _v4load(_padd(sr, 160)); xIB = _v4load(_padd(sr, 224))
+            sRA = _v4fmadd(ncv, xRA, sRA); sRB = _v4fmadd(ncv, xRB, sRB); sIA = _v4fmadd(ncv, xIA, sIA); sIB = _v4fmadd(ncv, xIB, sIB)
+            sRA = _v4fmadd(cv, xIA, sRA); sRB = _v4fmadd(cv, xIB, sRB); sIA = _v4fmadd(nicv, xRA, sIA); sIB = _v4fmadd(nicv, xRB, sIB)
+            ncv = _v4splat(-unsafe_load(cbR, 106)); cv = _v4splat(unsafe_load(cbI, 106)); nicv = _v4splat(-unsafe_load(cbI, 106))
+            xRA = _v4load(_padd(sr, 36)); xIA = _v4load(_padd(sr, 100)); xRB = _v4load(_padd(sr, 164)); xIB = _v4load(_padd(sr, 228))
+            sRA = _v4fmadd(ncv, xRA, sRA); sRB = _v4fmadd(ncv, xRB, sRB); sIA = _v4fmadd(ncv, xIA, sIA); sIB = _v4fmadd(ncv, xIB, sIB)
+            sRA = _v4fmadd(cv, xIA, sRA); sRB = _v4fmadd(cv, xIB, sRB); sIA = _v4fmadd(nicv, xRA, sIA); sIB = _v4fmadd(nicv, xRB, sIB)
+            ncv = _v4splat(-unsafe_load(cbR, 107)); cv = _v4splat(unsafe_load(cbI, 107)); nicv = _v4splat(-unsafe_load(cbI, 107))
+            xRA = _v4load(_padd(sr, 40)); xIA = _v4load(_padd(sr, 104)); xRB = _v4load(_padd(sr, 168)); xIB = _v4load(_padd(sr, 232))
+            sRA = _v4fmadd(ncv, xRA, sRA); sRB = _v4fmadd(ncv, xRB, sRB); sIA = _v4fmadd(ncv, xIA, sIA); sIB = _v4fmadd(ncv, xIB, sIB)
+            sRA = _v4fmadd(cv, xIA, sRA); sRB = _v4fmadd(cv, xIB, sRB); sIA = _v4fmadd(nicv, xRA, sIA); sIB = _v4fmadd(nicv, xRB, sIB)
+            ncv = _v4splat(-unsafe_load(cbR, 108)); cv = _v4splat(unsafe_load(cbI, 108)); nicv = _v4splat(-unsafe_load(cbI, 108))
+            xRA = _v4load(_padd(sr, 44)); xIA = _v4load(_padd(sr, 108)); xRB = _v4load(_padd(sr, 172)); xIB = _v4load(_padd(sr, 236))
+            sRA = _v4fmadd(ncv, xRA, sRA); sRB = _v4fmadd(ncv, xRB, sRB); sIA = _v4fmadd(ncv, xIA, sIA); sIB = _v4fmadd(ncv, xIB, sIB)
+            sRA = _v4fmadd(cv, xIA, sRA); sRB = _v4fmadd(cv, xIB, sRB); sIA = _v4fmadd(nicv, xRA, sIA); sIB = _v4fmadd(nicv, xRB, sIB)
+            ncv = _v4splat(-unsafe_load(cbR, 109)); cv = _v4splat(unsafe_load(cbI, 109)); nicv = _v4splat(-unsafe_load(cbI, 109))
+            xRA = _v4load(_padd(sr, 48)); xIA = _v4load(_padd(sr, 112)); xRB = _v4load(_padd(sr, 176)); xIB = _v4load(_padd(sr, 240))
+            sRA = _v4fmadd(ncv, xRA, sRA); sRB = _v4fmadd(ncv, xRB, sRB); sIA = _v4fmadd(ncv, xIA, sIA); sIB = _v4fmadd(ncv, xIB, sIB)
+            sRA = _v4fmadd(cv, xIA, sRA); sRB = _v4fmadd(cv, xIB, sRB); sIA = _v4fmadd(nicv, xRA, sIA); sIB = _v4fmadd(nicv, xRB, sIB)
+            ncv = _v4splat(-unsafe_load(cbR, 110)); cv = _v4splat(unsafe_load(cbI, 110)); nicv = _v4splat(-unsafe_load(cbI, 110))
+            xRA = _v4load(_padd(sr, 52)); xIA = _v4load(_padd(sr, 116)); xRB = _v4load(_padd(sr, 180)); xIB = _v4load(_padd(sr, 244))
+            sRA = _v4fmadd(ncv, xRA, sRA); sRB = _v4fmadd(ncv, xRB, sRB); sIA = _v4fmadd(ncv, xIA, sIA); sIB = _v4fmadd(ncv, xIB, sIB)
+            sRA = _v4fmadd(cv, xIA, sRA); sRB = _v4fmadd(cv, xIB, sRB); sIA = _v4fmadd(nicv, xRA, sIA); sIB = _v4fmadd(nicv, xRB, sIB)
+            ncv = _v4splat(-unsafe_load(cbR, 111)); cv = _v4splat(unsafe_load(cbI, 111)); nicv = _v4splat(-unsafe_load(cbI, 111))
+            xRA = _v4load(_padd(sr, 56)); xIA = _v4load(_padd(sr, 120)); xRB = _v4load(_padd(sr, 184)); xIB = _v4load(_padd(sr, 248))
+            sRA = _v4fmadd(ncv, xRA, sRA); sRB = _v4fmadd(ncv, xRB, sRB); sIA = _v4fmadd(ncv, xIA, sIA); sIB = _v4fmadd(ncv, xIB, sIB)
+            sRA = _v4fmadd(cv, xIA, sRA); sRB = _v4fmadd(cv, xIB, sRB); sIA = _v4fmadd(nicv, xRA, sIA); sIB = _v4fmadd(nicv, xRB, sIB)
+            ncv = _v4splat(-unsafe_load(cbR, 112)); cv = _v4splat(unsafe_load(cbI, 112)); nicv = _v4splat(-unsafe_load(cbI, 112))
+            xRA = _v4load(_padd(sr, 60)); xIA = _v4load(_padd(sr, 124)); xRB = _v4load(_padd(sr, 188)); xIB = _v4load(_padd(sr, 252))
+            sRA = _v4fmadd(ncv, xRA, sRA); sRB = _v4fmadd(ncv, xRB, sRB); sIA = _v4fmadd(ncv, xIA, sIA); sIB = _v4fmadd(ncv, xIB, sIB)
+            sRA = _v4fmadd(cv, xIA, sRA); sRB = _v4fmadd(cv, xIB, sRB); sIA = _v4fmadd(nicv, xRA, sIA); sIB = _v4fmadd(nicv, xRB, sIB)
+            pr = _v4splat(unsafe_load(invR, 7)); pi = _v4splat(unsafe_load(invI, 7))
+            nRA = _v4add(_v4mul(pr, sRA), _v4mul(pi, sIA)); nIA = _v4sub(_v4mul(pr, sIA), _v4mul(pi, sRA))
+            nRB = _v4add(_v4mul(pr, sRB), _v4mul(pi, sIB)); nIB = _v4sub(_v4mul(pr, sIB), _v4mul(pi, sRB))
+            _v4store!(_padd(sr, 24), nRA); _v4store!(_padd(sr, 88), nIA)
+            _v4store!(_padd(sr, 152), nRB); _v4store!(_padd(sr, 216), nIB)
+            sRA = _v4load(_padd(sr, 20)); sIA = _v4load(_padd(sr, 84))
+            sRB = _v4load(_padd(sr, 148)); sIB = _v4load(_padd(sr, 212))
+            ncv = _v4splat(-unsafe_load(cbR, 87)); cv = _v4splat(unsafe_load(cbI, 87)); nicv = _v4splat(-unsafe_load(cbI, 87))
+            xRA = _v4load(_padd(sr, 24)); xIA = _v4load(_padd(sr, 88)); xRB = _v4load(_padd(sr, 152)); xIB = _v4load(_padd(sr, 216))
+            sRA = _v4fmadd(ncv, xRA, sRA); sRB = _v4fmadd(ncv, xRB, sRB); sIA = _v4fmadd(ncv, xIA, sIA); sIB = _v4fmadd(ncv, xIB, sIB)
+            sRA = _v4fmadd(cv, xIA, sRA); sRB = _v4fmadd(cv, xIB, sRB); sIA = _v4fmadd(nicv, xRA, sIA); sIB = _v4fmadd(nicv, xRB, sIB)
+            ncv = _v4splat(-unsafe_load(cbR, 88)); cv = _v4splat(unsafe_load(cbI, 88)); nicv = _v4splat(-unsafe_load(cbI, 88))
+            xRA = _v4load(_padd(sr, 28)); xIA = _v4load(_padd(sr, 92)); xRB = _v4load(_padd(sr, 156)); xIB = _v4load(_padd(sr, 220))
+            sRA = _v4fmadd(ncv, xRA, sRA); sRB = _v4fmadd(ncv, xRB, sRB); sIA = _v4fmadd(ncv, xIA, sIA); sIB = _v4fmadd(ncv, xIB, sIB)
+            sRA = _v4fmadd(cv, xIA, sRA); sRB = _v4fmadd(cv, xIB, sRB); sIA = _v4fmadd(nicv, xRA, sIA); sIB = _v4fmadd(nicv, xRB, sIB)
+            ncv = _v4splat(-unsafe_load(cbR, 89)); cv = _v4splat(unsafe_load(cbI, 89)); nicv = _v4splat(-unsafe_load(cbI, 89))
+            xRA = _v4load(_padd(sr, 32)); xIA = _v4load(_padd(sr, 96)); xRB = _v4load(_padd(sr, 160)); xIB = _v4load(_padd(sr, 224))
+            sRA = _v4fmadd(ncv, xRA, sRA); sRB = _v4fmadd(ncv, xRB, sRB); sIA = _v4fmadd(ncv, xIA, sIA); sIB = _v4fmadd(ncv, xIB, sIB)
+            sRA = _v4fmadd(cv, xIA, sRA); sRB = _v4fmadd(cv, xIB, sRB); sIA = _v4fmadd(nicv, xRA, sIA); sIB = _v4fmadd(nicv, xRB, sIB)
+            ncv = _v4splat(-unsafe_load(cbR, 90)); cv = _v4splat(unsafe_load(cbI, 90)); nicv = _v4splat(-unsafe_load(cbI, 90))
+            xRA = _v4load(_padd(sr, 36)); xIA = _v4load(_padd(sr, 100)); xRB = _v4load(_padd(sr, 164)); xIB = _v4load(_padd(sr, 228))
+            sRA = _v4fmadd(ncv, xRA, sRA); sRB = _v4fmadd(ncv, xRB, sRB); sIA = _v4fmadd(ncv, xIA, sIA); sIB = _v4fmadd(ncv, xIB, sIB)
+            sRA = _v4fmadd(cv, xIA, sRA); sRB = _v4fmadd(cv, xIB, sRB); sIA = _v4fmadd(nicv, xRA, sIA); sIB = _v4fmadd(nicv, xRB, sIB)
+            ncv = _v4splat(-unsafe_load(cbR, 91)); cv = _v4splat(unsafe_load(cbI, 91)); nicv = _v4splat(-unsafe_load(cbI, 91))
+            xRA = _v4load(_padd(sr, 40)); xIA = _v4load(_padd(sr, 104)); xRB = _v4load(_padd(sr, 168)); xIB = _v4load(_padd(sr, 232))
+            sRA = _v4fmadd(ncv, xRA, sRA); sRB = _v4fmadd(ncv, xRB, sRB); sIA = _v4fmadd(ncv, xIA, sIA); sIB = _v4fmadd(ncv, xIB, sIB)
+            sRA = _v4fmadd(cv, xIA, sRA); sRB = _v4fmadd(cv, xIB, sRB); sIA = _v4fmadd(nicv, xRA, sIA); sIB = _v4fmadd(nicv, xRB, sIB)
+            ncv = _v4splat(-unsafe_load(cbR, 92)); cv = _v4splat(unsafe_load(cbI, 92)); nicv = _v4splat(-unsafe_load(cbI, 92))
+            xRA = _v4load(_padd(sr, 44)); xIA = _v4load(_padd(sr, 108)); xRB = _v4load(_padd(sr, 172)); xIB = _v4load(_padd(sr, 236))
+            sRA = _v4fmadd(ncv, xRA, sRA); sRB = _v4fmadd(ncv, xRB, sRB); sIA = _v4fmadd(ncv, xIA, sIA); sIB = _v4fmadd(ncv, xIB, sIB)
+            sRA = _v4fmadd(cv, xIA, sRA); sRB = _v4fmadd(cv, xIB, sRB); sIA = _v4fmadd(nicv, xRA, sIA); sIB = _v4fmadd(nicv, xRB, sIB)
+            ncv = _v4splat(-unsafe_load(cbR, 93)); cv = _v4splat(unsafe_load(cbI, 93)); nicv = _v4splat(-unsafe_load(cbI, 93))
+            xRA = _v4load(_padd(sr, 48)); xIA = _v4load(_padd(sr, 112)); xRB = _v4load(_padd(sr, 176)); xIB = _v4load(_padd(sr, 240))
+            sRA = _v4fmadd(ncv, xRA, sRA); sRB = _v4fmadd(ncv, xRB, sRB); sIA = _v4fmadd(ncv, xIA, sIA); sIB = _v4fmadd(ncv, xIB, sIB)
+            sRA = _v4fmadd(cv, xIA, sRA); sRB = _v4fmadd(cv, xIB, sRB); sIA = _v4fmadd(nicv, xRA, sIA); sIB = _v4fmadd(nicv, xRB, sIB)
+            ncv = _v4splat(-unsafe_load(cbR, 94)); cv = _v4splat(unsafe_load(cbI, 94)); nicv = _v4splat(-unsafe_load(cbI, 94))
+            xRA = _v4load(_padd(sr, 52)); xIA = _v4load(_padd(sr, 116)); xRB = _v4load(_padd(sr, 180)); xIB = _v4load(_padd(sr, 244))
+            sRA = _v4fmadd(ncv, xRA, sRA); sRB = _v4fmadd(ncv, xRB, sRB); sIA = _v4fmadd(ncv, xIA, sIA); sIB = _v4fmadd(ncv, xIB, sIB)
+            sRA = _v4fmadd(cv, xIA, sRA); sRB = _v4fmadd(cv, xIB, sRB); sIA = _v4fmadd(nicv, xRA, sIA); sIB = _v4fmadd(nicv, xRB, sIB)
+            ncv = _v4splat(-unsafe_load(cbR, 95)); cv = _v4splat(unsafe_load(cbI, 95)); nicv = _v4splat(-unsafe_load(cbI, 95))
+            xRA = _v4load(_padd(sr, 56)); xIA = _v4load(_padd(sr, 120)); xRB = _v4load(_padd(sr, 184)); xIB = _v4load(_padd(sr, 248))
+            sRA = _v4fmadd(ncv, xRA, sRA); sRB = _v4fmadd(ncv, xRB, sRB); sIA = _v4fmadd(ncv, xIA, sIA); sIB = _v4fmadd(ncv, xIB, sIB)
+            sRA = _v4fmadd(cv, xIA, sRA); sRB = _v4fmadd(cv, xIB, sRB); sIA = _v4fmadd(nicv, xRA, sIA); sIB = _v4fmadd(nicv, xRB, sIB)
+            ncv = _v4splat(-unsafe_load(cbR, 96)); cv = _v4splat(unsafe_load(cbI, 96)); nicv = _v4splat(-unsafe_load(cbI, 96))
+            xRA = _v4load(_padd(sr, 60)); xIA = _v4load(_padd(sr, 124)); xRB = _v4load(_padd(sr, 188)); xIB = _v4load(_padd(sr, 252))
+            sRA = _v4fmadd(ncv, xRA, sRA); sRB = _v4fmadd(ncv, xRB, sRB); sIA = _v4fmadd(ncv, xIA, sIA); sIB = _v4fmadd(ncv, xIB, sIB)
+            sRA = _v4fmadd(cv, xIA, sRA); sRB = _v4fmadd(cv, xIB, sRB); sIA = _v4fmadd(nicv, xRA, sIA); sIB = _v4fmadd(nicv, xRB, sIB)
+            pr = _v4splat(unsafe_load(invR, 6)); pi = _v4splat(unsafe_load(invI, 6))
+            nRA = _v4add(_v4mul(pr, sRA), _v4mul(pi, sIA)); nIA = _v4sub(_v4mul(pr, sIA), _v4mul(pi, sRA))
+            nRB = _v4add(_v4mul(pr, sRB), _v4mul(pi, sIB)); nIB = _v4sub(_v4mul(pr, sIB), _v4mul(pi, sRB))
+            _v4store!(_padd(sr, 20), nRA); _v4store!(_padd(sr, 84), nIA)
+            _v4store!(_padd(sr, 148), nRB); _v4store!(_padd(sr, 212), nIB)
+            sRA = _v4load(_padd(sr, 16)); sIA = _v4load(_padd(sr, 80))
+            sRB = _v4load(_padd(sr, 144)); sIB = _v4load(_padd(sr, 208))
+            ncv = _v4splat(-unsafe_load(cbR, 70)); cv = _v4splat(unsafe_load(cbI, 70)); nicv = _v4splat(-unsafe_load(cbI, 70))
+            xRA = _v4load(_padd(sr, 20)); xIA = _v4load(_padd(sr, 84)); xRB = _v4load(_padd(sr, 148)); xIB = _v4load(_padd(sr, 212))
+            sRA = _v4fmadd(ncv, xRA, sRA); sRB = _v4fmadd(ncv, xRB, sRB); sIA = _v4fmadd(ncv, xIA, sIA); sIB = _v4fmadd(ncv, xIB, sIB)
+            sRA = _v4fmadd(cv, xIA, sRA); sRB = _v4fmadd(cv, xIB, sRB); sIA = _v4fmadd(nicv, xRA, sIA); sIB = _v4fmadd(nicv, xRB, sIB)
+            ncv = _v4splat(-unsafe_load(cbR, 71)); cv = _v4splat(unsafe_load(cbI, 71)); nicv = _v4splat(-unsafe_load(cbI, 71))
+            xRA = _v4load(_padd(sr, 24)); xIA = _v4load(_padd(sr, 88)); xRB = _v4load(_padd(sr, 152)); xIB = _v4load(_padd(sr, 216))
+            sRA = _v4fmadd(ncv, xRA, sRA); sRB = _v4fmadd(ncv, xRB, sRB); sIA = _v4fmadd(ncv, xIA, sIA); sIB = _v4fmadd(ncv, xIB, sIB)
+            sRA = _v4fmadd(cv, xIA, sRA); sRB = _v4fmadd(cv, xIB, sRB); sIA = _v4fmadd(nicv, xRA, sIA); sIB = _v4fmadd(nicv, xRB, sIB)
+            ncv = _v4splat(-unsafe_load(cbR, 72)); cv = _v4splat(unsafe_load(cbI, 72)); nicv = _v4splat(-unsafe_load(cbI, 72))
+            xRA = _v4load(_padd(sr, 28)); xIA = _v4load(_padd(sr, 92)); xRB = _v4load(_padd(sr, 156)); xIB = _v4load(_padd(sr, 220))
+            sRA = _v4fmadd(ncv, xRA, sRA); sRB = _v4fmadd(ncv, xRB, sRB); sIA = _v4fmadd(ncv, xIA, sIA); sIB = _v4fmadd(ncv, xIB, sIB)
+            sRA = _v4fmadd(cv, xIA, sRA); sRB = _v4fmadd(cv, xIB, sRB); sIA = _v4fmadd(nicv, xRA, sIA); sIB = _v4fmadd(nicv, xRB, sIB)
+            ncv = _v4splat(-unsafe_load(cbR, 73)); cv = _v4splat(unsafe_load(cbI, 73)); nicv = _v4splat(-unsafe_load(cbI, 73))
+            xRA = _v4load(_padd(sr, 32)); xIA = _v4load(_padd(sr, 96)); xRB = _v4load(_padd(sr, 160)); xIB = _v4load(_padd(sr, 224))
+            sRA = _v4fmadd(ncv, xRA, sRA); sRB = _v4fmadd(ncv, xRB, sRB); sIA = _v4fmadd(ncv, xIA, sIA); sIB = _v4fmadd(ncv, xIB, sIB)
+            sRA = _v4fmadd(cv, xIA, sRA); sRB = _v4fmadd(cv, xIB, sRB); sIA = _v4fmadd(nicv, xRA, sIA); sIB = _v4fmadd(nicv, xRB, sIB)
+            ncv = _v4splat(-unsafe_load(cbR, 74)); cv = _v4splat(unsafe_load(cbI, 74)); nicv = _v4splat(-unsafe_load(cbI, 74))
+            xRA = _v4load(_padd(sr, 36)); xIA = _v4load(_padd(sr, 100)); xRB = _v4load(_padd(sr, 164)); xIB = _v4load(_padd(sr, 228))
+            sRA = _v4fmadd(ncv, xRA, sRA); sRB = _v4fmadd(ncv, xRB, sRB); sIA = _v4fmadd(ncv, xIA, sIA); sIB = _v4fmadd(ncv, xIB, sIB)
+            sRA = _v4fmadd(cv, xIA, sRA); sRB = _v4fmadd(cv, xIB, sRB); sIA = _v4fmadd(nicv, xRA, sIA); sIB = _v4fmadd(nicv, xRB, sIB)
+            ncv = _v4splat(-unsafe_load(cbR, 75)); cv = _v4splat(unsafe_load(cbI, 75)); nicv = _v4splat(-unsafe_load(cbI, 75))
+            xRA = _v4load(_padd(sr, 40)); xIA = _v4load(_padd(sr, 104)); xRB = _v4load(_padd(sr, 168)); xIB = _v4load(_padd(sr, 232))
+            sRA = _v4fmadd(ncv, xRA, sRA); sRB = _v4fmadd(ncv, xRB, sRB); sIA = _v4fmadd(ncv, xIA, sIA); sIB = _v4fmadd(ncv, xIB, sIB)
+            sRA = _v4fmadd(cv, xIA, sRA); sRB = _v4fmadd(cv, xIB, sRB); sIA = _v4fmadd(nicv, xRA, sIA); sIB = _v4fmadd(nicv, xRB, sIB)
+            ncv = _v4splat(-unsafe_load(cbR, 76)); cv = _v4splat(unsafe_load(cbI, 76)); nicv = _v4splat(-unsafe_load(cbI, 76))
+            xRA = _v4load(_padd(sr, 44)); xIA = _v4load(_padd(sr, 108)); xRB = _v4load(_padd(sr, 172)); xIB = _v4load(_padd(sr, 236))
+            sRA = _v4fmadd(ncv, xRA, sRA); sRB = _v4fmadd(ncv, xRB, sRB); sIA = _v4fmadd(ncv, xIA, sIA); sIB = _v4fmadd(ncv, xIB, sIB)
+            sRA = _v4fmadd(cv, xIA, sRA); sRB = _v4fmadd(cv, xIB, sRB); sIA = _v4fmadd(nicv, xRA, sIA); sIB = _v4fmadd(nicv, xRB, sIB)
+            ncv = _v4splat(-unsafe_load(cbR, 77)); cv = _v4splat(unsafe_load(cbI, 77)); nicv = _v4splat(-unsafe_load(cbI, 77))
+            xRA = _v4load(_padd(sr, 48)); xIA = _v4load(_padd(sr, 112)); xRB = _v4load(_padd(sr, 176)); xIB = _v4load(_padd(sr, 240))
+            sRA = _v4fmadd(ncv, xRA, sRA); sRB = _v4fmadd(ncv, xRB, sRB); sIA = _v4fmadd(ncv, xIA, sIA); sIB = _v4fmadd(ncv, xIB, sIB)
+            sRA = _v4fmadd(cv, xIA, sRA); sRB = _v4fmadd(cv, xIB, sRB); sIA = _v4fmadd(nicv, xRA, sIA); sIB = _v4fmadd(nicv, xRB, sIB)
+            ncv = _v4splat(-unsafe_load(cbR, 78)); cv = _v4splat(unsafe_load(cbI, 78)); nicv = _v4splat(-unsafe_load(cbI, 78))
+            xRA = _v4load(_padd(sr, 52)); xIA = _v4load(_padd(sr, 116)); xRB = _v4load(_padd(sr, 180)); xIB = _v4load(_padd(sr, 244))
+            sRA = _v4fmadd(ncv, xRA, sRA); sRB = _v4fmadd(ncv, xRB, sRB); sIA = _v4fmadd(ncv, xIA, sIA); sIB = _v4fmadd(ncv, xIB, sIB)
+            sRA = _v4fmadd(cv, xIA, sRA); sRB = _v4fmadd(cv, xIB, sRB); sIA = _v4fmadd(nicv, xRA, sIA); sIB = _v4fmadd(nicv, xRB, sIB)
+            ncv = _v4splat(-unsafe_load(cbR, 79)); cv = _v4splat(unsafe_load(cbI, 79)); nicv = _v4splat(-unsafe_load(cbI, 79))
+            xRA = _v4load(_padd(sr, 56)); xIA = _v4load(_padd(sr, 120)); xRB = _v4load(_padd(sr, 184)); xIB = _v4load(_padd(sr, 248))
+            sRA = _v4fmadd(ncv, xRA, sRA); sRB = _v4fmadd(ncv, xRB, sRB); sIA = _v4fmadd(ncv, xIA, sIA); sIB = _v4fmadd(ncv, xIB, sIB)
+            sRA = _v4fmadd(cv, xIA, sRA); sRB = _v4fmadd(cv, xIB, sRB); sIA = _v4fmadd(nicv, xRA, sIA); sIB = _v4fmadd(nicv, xRB, sIB)
+            ncv = _v4splat(-unsafe_load(cbR, 80)); cv = _v4splat(unsafe_load(cbI, 80)); nicv = _v4splat(-unsafe_load(cbI, 80))
+            xRA = _v4load(_padd(sr, 60)); xIA = _v4load(_padd(sr, 124)); xRB = _v4load(_padd(sr, 188)); xIB = _v4load(_padd(sr, 252))
+            sRA = _v4fmadd(ncv, xRA, sRA); sRB = _v4fmadd(ncv, xRB, sRB); sIA = _v4fmadd(ncv, xIA, sIA); sIB = _v4fmadd(ncv, xIB, sIB)
+            sRA = _v4fmadd(cv, xIA, sRA); sRB = _v4fmadd(cv, xIB, sRB); sIA = _v4fmadd(nicv, xRA, sIA); sIB = _v4fmadd(nicv, xRB, sIB)
+            pr = _v4splat(unsafe_load(invR, 5)); pi = _v4splat(unsafe_load(invI, 5))
+            nRA = _v4add(_v4mul(pr, sRA), _v4mul(pi, sIA)); nIA = _v4sub(_v4mul(pr, sIA), _v4mul(pi, sRA))
+            nRB = _v4add(_v4mul(pr, sRB), _v4mul(pi, sIB)); nIB = _v4sub(_v4mul(pr, sIB), _v4mul(pi, sRB))
+            _v4store!(_padd(sr, 16), nRA); _v4store!(_padd(sr, 80), nIA)
+            _v4store!(_padd(sr, 144), nRB); _v4store!(_padd(sr, 208), nIB)
+            sRA = _v4load(_padd(sr, 12)); sIA = _v4load(_padd(sr, 76))
+            sRB = _v4load(_padd(sr, 140)); sIB = _v4load(_padd(sr, 204))
+            ncv = _v4splat(-unsafe_load(cbR, 53)); cv = _v4splat(unsafe_load(cbI, 53)); nicv = _v4splat(-unsafe_load(cbI, 53))
+            xRA = _v4load(_padd(sr, 16)); xIA = _v4load(_padd(sr, 80)); xRB = _v4load(_padd(sr, 144)); xIB = _v4load(_padd(sr, 208))
+            sRA = _v4fmadd(ncv, xRA, sRA); sRB = _v4fmadd(ncv, xRB, sRB); sIA = _v4fmadd(ncv, xIA, sIA); sIB = _v4fmadd(ncv, xIB, sIB)
+            sRA = _v4fmadd(cv, xIA, sRA); sRB = _v4fmadd(cv, xIB, sRB); sIA = _v4fmadd(nicv, xRA, sIA); sIB = _v4fmadd(nicv, xRB, sIB)
+            ncv = _v4splat(-unsafe_load(cbR, 54)); cv = _v4splat(unsafe_load(cbI, 54)); nicv = _v4splat(-unsafe_load(cbI, 54))
+            xRA = _v4load(_padd(sr, 20)); xIA = _v4load(_padd(sr, 84)); xRB = _v4load(_padd(sr, 148)); xIB = _v4load(_padd(sr, 212))
+            sRA = _v4fmadd(ncv, xRA, sRA); sRB = _v4fmadd(ncv, xRB, sRB); sIA = _v4fmadd(ncv, xIA, sIA); sIB = _v4fmadd(ncv, xIB, sIB)
+            sRA = _v4fmadd(cv, xIA, sRA); sRB = _v4fmadd(cv, xIB, sRB); sIA = _v4fmadd(nicv, xRA, sIA); sIB = _v4fmadd(nicv, xRB, sIB)
+            ncv = _v4splat(-unsafe_load(cbR, 55)); cv = _v4splat(unsafe_load(cbI, 55)); nicv = _v4splat(-unsafe_load(cbI, 55))
+            xRA = _v4load(_padd(sr, 24)); xIA = _v4load(_padd(sr, 88)); xRB = _v4load(_padd(sr, 152)); xIB = _v4load(_padd(sr, 216))
+            sRA = _v4fmadd(ncv, xRA, sRA); sRB = _v4fmadd(ncv, xRB, sRB); sIA = _v4fmadd(ncv, xIA, sIA); sIB = _v4fmadd(ncv, xIB, sIB)
+            sRA = _v4fmadd(cv, xIA, sRA); sRB = _v4fmadd(cv, xIB, sRB); sIA = _v4fmadd(nicv, xRA, sIA); sIB = _v4fmadd(nicv, xRB, sIB)
+            ncv = _v4splat(-unsafe_load(cbR, 56)); cv = _v4splat(unsafe_load(cbI, 56)); nicv = _v4splat(-unsafe_load(cbI, 56))
+            xRA = _v4load(_padd(sr, 28)); xIA = _v4load(_padd(sr, 92)); xRB = _v4load(_padd(sr, 156)); xIB = _v4load(_padd(sr, 220))
+            sRA = _v4fmadd(ncv, xRA, sRA); sRB = _v4fmadd(ncv, xRB, sRB); sIA = _v4fmadd(ncv, xIA, sIA); sIB = _v4fmadd(ncv, xIB, sIB)
+            sRA = _v4fmadd(cv, xIA, sRA); sRB = _v4fmadd(cv, xIB, sRB); sIA = _v4fmadd(nicv, xRA, sIA); sIB = _v4fmadd(nicv, xRB, sIB)
+            ncv = _v4splat(-unsafe_load(cbR, 57)); cv = _v4splat(unsafe_load(cbI, 57)); nicv = _v4splat(-unsafe_load(cbI, 57))
+            xRA = _v4load(_padd(sr, 32)); xIA = _v4load(_padd(sr, 96)); xRB = _v4load(_padd(sr, 160)); xIB = _v4load(_padd(sr, 224))
+            sRA = _v4fmadd(ncv, xRA, sRA); sRB = _v4fmadd(ncv, xRB, sRB); sIA = _v4fmadd(ncv, xIA, sIA); sIB = _v4fmadd(ncv, xIB, sIB)
+            sRA = _v4fmadd(cv, xIA, sRA); sRB = _v4fmadd(cv, xIB, sRB); sIA = _v4fmadd(nicv, xRA, sIA); sIB = _v4fmadd(nicv, xRB, sIB)
+            ncv = _v4splat(-unsafe_load(cbR, 58)); cv = _v4splat(unsafe_load(cbI, 58)); nicv = _v4splat(-unsafe_load(cbI, 58))
+            xRA = _v4load(_padd(sr, 36)); xIA = _v4load(_padd(sr, 100)); xRB = _v4load(_padd(sr, 164)); xIB = _v4load(_padd(sr, 228))
+            sRA = _v4fmadd(ncv, xRA, sRA); sRB = _v4fmadd(ncv, xRB, sRB); sIA = _v4fmadd(ncv, xIA, sIA); sIB = _v4fmadd(ncv, xIB, sIB)
+            sRA = _v4fmadd(cv, xIA, sRA); sRB = _v4fmadd(cv, xIB, sRB); sIA = _v4fmadd(nicv, xRA, sIA); sIB = _v4fmadd(nicv, xRB, sIB)
+            ncv = _v4splat(-unsafe_load(cbR, 59)); cv = _v4splat(unsafe_load(cbI, 59)); nicv = _v4splat(-unsafe_load(cbI, 59))
+            xRA = _v4load(_padd(sr, 40)); xIA = _v4load(_padd(sr, 104)); xRB = _v4load(_padd(sr, 168)); xIB = _v4load(_padd(sr, 232))
+            sRA = _v4fmadd(ncv, xRA, sRA); sRB = _v4fmadd(ncv, xRB, sRB); sIA = _v4fmadd(ncv, xIA, sIA); sIB = _v4fmadd(ncv, xIB, sIB)
+            sRA = _v4fmadd(cv, xIA, sRA); sRB = _v4fmadd(cv, xIB, sRB); sIA = _v4fmadd(nicv, xRA, sIA); sIB = _v4fmadd(nicv, xRB, sIB)
+            ncv = _v4splat(-unsafe_load(cbR, 60)); cv = _v4splat(unsafe_load(cbI, 60)); nicv = _v4splat(-unsafe_load(cbI, 60))
+            xRA = _v4load(_padd(sr, 44)); xIA = _v4load(_padd(sr, 108)); xRB = _v4load(_padd(sr, 172)); xIB = _v4load(_padd(sr, 236))
+            sRA = _v4fmadd(ncv, xRA, sRA); sRB = _v4fmadd(ncv, xRB, sRB); sIA = _v4fmadd(ncv, xIA, sIA); sIB = _v4fmadd(ncv, xIB, sIB)
+            sRA = _v4fmadd(cv, xIA, sRA); sRB = _v4fmadd(cv, xIB, sRB); sIA = _v4fmadd(nicv, xRA, sIA); sIB = _v4fmadd(nicv, xRB, sIB)
+            ncv = _v4splat(-unsafe_load(cbR, 61)); cv = _v4splat(unsafe_load(cbI, 61)); nicv = _v4splat(-unsafe_load(cbI, 61))
+            xRA = _v4load(_padd(sr, 48)); xIA = _v4load(_padd(sr, 112)); xRB = _v4load(_padd(sr, 176)); xIB = _v4load(_padd(sr, 240))
+            sRA = _v4fmadd(ncv, xRA, sRA); sRB = _v4fmadd(ncv, xRB, sRB); sIA = _v4fmadd(ncv, xIA, sIA); sIB = _v4fmadd(ncv, xIB, sIB)
+            sRA = _v4fmadd(cv, xIA, sRA); sRB = _v4fmadd(cv, xIB, sRB); sIA = _v4fmadd(nicv, xRA, sIA); sIB = _v4fmadd(nicv, xRB, sIB)
+            ncv = _v4splat(-unsafe_load(cbR, 62)); cv = _v4splat(unsafe_load(cbI, 62)); nicv = _v4splat(-unsafe_load(cbI, 62))
+            xRA = _v4load(_padd(sr, 52)); xIA = _v4load(_padd(sr, 116)); xRB = _v4load(_padd(sr, 180)); xIB = _v4load(_padd(sr, 244))
+            sRA = _v4fmadd(ncv, xRA, sRA); sRB = _v4fmadd(ncv, xRB, sRB); sIA = _v4fmadd(ncv, xIA, sIA); sIB = _v4fmadd(ncv, xIB, sIB)
+            sRA = _v4fmadd(cv, xIA, sRA); sRB = _v4fmadd(cv, xIB, sRB); sIA = _v4fmadd(nicv, xRA, sIA); sIB = _v4fmadd(nicv, xRB, sIB)
+            ncv = _v4splat(-unsafe_load(cbR, 63)); cv = _v4splat(unsafe_load(cbI, 63)); nicv = _v4splat(-unsafe_load(cbI, 63))
+            xRA = _v4load(_padd(sr, 56)); xIA = _v4load(_padd(sr, 120)); xRB = _v4load(_padd(sr, 184)); xIB = _v4load(_padd(sr, 248))
+            sRA = _v4fmadd(ncv, xRA, sRA); sRB = _v4fmadd(ncv, xRB, sRB); sIA = _v4fmadd(ncv, xIA, sIA); sIB = _v4fmadd(ncv, xIB, sIB)
+            sRA = _v4fmadd(cv, xIA, sRA); sRB = _v4fmadd(cv, xIB, sRB); sIA = _v4fmadd(nicv, xRA, sIA); sIB = _v4fmadd(nicv, xRB, sIB)
+            ncv = _v4splat(-unsafe_load(cbR, 64)); cv = _v4splat(unsafe_load(cbI, 64)); nicv = _v4splat(-unsafe_load(cbI, 64))
+            xRA = _v4load(_padd(sr, 60)); xIA = _v4load(_padd(sr, 124)); xRB = _v4load(_padd(sr, 188)); xIB = _v4load(_padd(sr, 252))
+            sRA = _v4fmadd(ncv, xRA, sRA); sRB = _v4fmadd(ncv, xRB, sRB); sIA = _v4fmadd(ncv, xIA, sIA); sIB = _v4fmadd(ncv, xIB, sIB)
+            sRA = _v4fmadd(cv, xIA, sRA); sRB = _v4fmadd(cv, xIB, sRB); sIA = _v4fmadd(nicv, xRA, sIA); sIB = _v4fmadd(nicv, xRB, sIB)
+            pr = _v4splat(unsafe_load(invR, 4)); pi = _v4splat(unsafe_load(invI, 4))
+            nRA = _v4add(_v4mul(pr, sRA), _v4mul(pi, sIA)); nIA = _v4sub(_v4mul(pr, sIA), _v4mul(pi, sRA))
+            nRB = _v4add(_v4mul(pr, sRB), _v4mul(pi, sIB)); nIB = _v4sub(_v4mul(pr, sIB), _v4mul(pi, sRB))
+            _v4store!(_padd(sr, 12), nRA); _v4store!(_padd(sr, 76), nIA)
+            _v4store!(_padd(sr, 140), nRB); _v4store!(_padd(sr, 204), nIB)
+            sRA = _v4load(_padd(sr, 8)); sIA = _v4load(_padd(sr, 72))
+            sRB = _v4load(_padd(sr, 136)); sIB = _v4load(_padd(sr, 200))
+            ncv = _v4splat(-unsafe_load(cbR, 36)); cv = _v4splat(unsafe_load(cbI, 36)); nicv = _v4splat(-unsafe_load(cbI, 36))
+            xRA = _v4load(_padd(sr, 12)); xIA = _v4load(_padd(sr, 76)); xRB = _v4load(_padd(sr, 140)); xIB = _v4load(_padd(sr, 204))
+            sRA = _v4fmadd(ncv, xRA, sRA); sRB = _v4fmadd(ncv, xRB, sRB); sIA = _v4fmadd(ncv, xIA, sIA); sIB = _v4fmadd(ncv, xIB, sIB)
+            sRA = _v4fmadd(cv, xIA, sRA); sRB = _v4fmadd(cv, xIB, sRB); sIA = _v4fmadd(nicv, xRA, sIA); sIB = _v4fmadd(nicv, xRB, sIB)
+            ncv = _v4splat(-unsafe_load(cbR, 37)); cv = _v4splat(unsafe_load(cbI, 37)); nicv = _v4splat(-unsafe_load(cbI, 37))
+            xRA = _v4load(_padd(sr, 16)); xIA = _v4load(_padd(sr, 80)); xRB = _v4load(_padd(sr, 144)); xIB = _v4load(_padd(sr, 208))
+            sRA = _v4fmadd(ncv, xRA, sRA); sRB = _v4fmadd(ncv, xRB, sRB); sIA = _v4fmadd(ncv, xIA, sIA); sIB = _v4fmadd(ncv, xIB, sIB)
+            sRA = _v4fmadd(cv, xIA, sRA); sRB = _v4fmadd(cv, xIB, sRB); sIA = _v4fmadd(nicv, xRA, sIA); sIB = _v4fmadd(nicv, xRB, sIB)
+            ncv = _v4splat(-unsafe_load(cbR, 38)); cv = _v4splat(unsafe_load(cbI, 38)); nicv = _v4splat(-unsafe_load(cbI, 38))
+            xRA = _v4load(_padd(sr, 20)); xIA = _v4load(_padd(sr, 84)); xRB = _v4load(_padd(sr, 148)); xIB = _v4load(_padd(sr, 212))
+            sRA = _v4fmadd(ncv, xRA, sRA); sRB = _v4fmadd(ncv, xRB, sRB); sIA = _v4fmadd(ncv, xIA, sIA); sIB = _v4fmadd(ncv, xIB, sIB)
+            sRA = _v4fmadd(cv, xIA, sRA); sRB = _v4fmadd(cv, xIB, sRB); sIA = _v4fmadd(nicv, xRA, sIA); sIB = _v4fmadd(nicv, xRB, sIB)
+            ncv = _v4splat(-unsafe_load(cbR, 39)); cv = _v4splat(unsafe_load(cbI, 39)); nicv = _v4splat(-unsafe_load(cbI, 39))
+            xRA = _v4load(_padd(sr, 24)); xIA = _v4load(_padd(sr, 88)); xRB = _v4load(_padd(sr, 152)); xIB = _v4load(_padd(sr, 216))
+            sRA = _v4fmadd(ncv, xRA, sRA); sRB = _v4fmadd(ncv, xRB, sRB); sIA = _v4fmadd(ncv, xIA, sIA); sIB = _v4fmadd(ncv, xIB, sIB)
+            sRA = _v4fmadd(cv, xIA, sRA); sRB = _v4fmadd(cv, xIB, sRB); sIA = _v4fmadd(nicv, xRA, sIA); sIB = _v4fmadd(nicv, xRB, sIB)
+            ncv = _v4splat(-unsafe_load(cbR, 40)); cv = _v4splat(unsafe_load(cbI, 40)); nicv = _v4splat(-unsafe_load(cbI, 40))
+            xRA = _v4load(_padd(sr, 28)); xIA = _v4load(_padd(sr, 92)); xRB = _v4load(_padd(sr, 156)); xIB = _v4load(_padd(sr, 220))
+            sRA = _v4fmadd(ncv, xRA, sRA); sRB = _v4fmadd(ncv, xRB, sRB); sIA = _v4fmadd(ncv, xIA, sIA); sIB = _v4fmadd(ncv, xIB, sIB)
+            sRA = _v4fmadd(cv, xIA, sRA); sRB = _v4fmadd(cv, xIB, sRB); sIA = _v4fmadd(nicv, xRA, sIA); sIB = _v4fmadd(nicv, xRB, sIB)
+            ncv = _v4splat(-unsafe_load(cbR, 41)); cv = _v4splat(unsafe_load(cbI, 41)); nicv = _v4splat(-unsafe_load(cbI, 41))
+            xRA = _v4load(_padd(sr, 32)); xIA = _v4load(_padd(sr, 96)); xRB = _v4load(_padd(sr, 160)); xIB = _v4load(_padd(sr, 224))
+            sRA = _v4fmadd(ncv, xRA, sRA); sRB = _v4fmadd(ncv, xRB, sRB); sIA = _v4fmadd(ncv, xIA, sIA); sIB = _v4fmadd(ncv, xIB, sIB)
+            sRA = _v4fmadd(cv, xIA, sRA); sRB = _v4fmadd(cv, xIB, sRB); sIA = _v4fmadd(nicv, xRA, sIA); sIB = _v4fmadd(nicv, xRB, sIB)
+            ncv = _v4splat(-unsafe_load(cbR, 42)); cv = _v4splat(unsafe_load(cbI, 42)); nicv = _v4splat(-unsafe_load(cbI, 42))
+            xRA = _v4load(_padd(sr, 36)); xIA = _v4load(_padd(sr, 100)); xRB = _v4load(_padd(sr, 164)); xIB = _v4load(_padd(sr, 228))
+            sRA = _v4fmadd(ncv, xRA, sRA); sRB = _v4fmadd(ncv, xRB, sRB); sIA = _v4fmadd(ncv, xIA, sIA); sIB = _v4fmadd(ncv, xIB, sIB)
+            sRA = _v4fmadd(cv, xIA, sRA); sRB = _v4fmadd(cv, xIB, sRB); sIA = _v4fmadd(nicv, xRA, sIA); sIB = _v4fmadd(nicv, xRB, sIB)
+            ncv = _v4splat(-unsafe_load(cbR, 43)); cv = _v4splat(unsafe_load(cbI, 43)); nicv = _v4splat(-unsafe_load(cbI, 43))
+            xRA = _v4load(_padd(sr, 40)); xIA = _v4load(_padd(sr, 104)); xRB = _v4load(_padd(sr, 168)); xIB = _v4load(_padd(sr, 232))
+            sRA = _v4fmadd(ncv, xRA, sRA); sRB = _v4fmadd(ncv, xRB, sRB); sIA = _v4fmadd(ncv, xIA, sIA); sIB = _v4fmadd(ncv, xIB, sIB)
+            sRA = _v4fmadd(cv, xIA, sRA); sRB = _v4fmadd(cv, xIB, sRB); sIA = _v4fmadd(nicv, xRA, sIA); sIB = _v4fmadd(nicv, xRB, sIB)
+            ncv = _v4splat(-unsafe_load(cbR, 44)); cv = _v4splat(unsafe_load(cbI, 44)); nicv = _v4splat(-unsafe_load(cbI, 44))
+            xRA = _v4load(_padd(sr, 44)); xIA = _v4load(_padd(sr, 108)); xRB = _v4load(_padd(sr, 172)); xIB = _v4load(_padd(sr, 236))
+            sRA = _v4fmadd(ncv, xRA, sRA); sRB = _v4fmadd(ncv, xRB, sRB); sIA = _v4fmadd(ncv, xIA, sIA); sIB = _v4fmadd(ncv, xIB, sIB)
+            sRA = _v4fmadd(cv, xIA, sRA); sRB = _v4fmadd(cv, xIB, sRB); sIA = _v4fmadd(nicv, xRA, sIA); sIB = _v4fmadd(nicv, xRB, sIB)
+            ncv = _v4splat(-unsafe_load(cbR, 45)); cv = _v4splat(unsafe_load(cbI, 45)); nicv = _v4splat(-unsafe_load(cbI, 45))
+            xRA = _v4load(_padd(sr, 48)); xIA = _v4load(_padd(sr, 112)); xRB = _v4load(_padd(sr, 176)); xIB = _v4load(_padd(sr, 240))
+            sRA = _v4fmadd(ncv, xRA, sRA); sRB = _v4fmadd(ncv, xRB, sRB); sIA = _v4fmadd(ncv, xIA, sIA); sIB = _v4fmadd(ncv, xIB, sIB)
+            sRA = _v4fmadd(cv, xIA, sRA); sRB = _v4fmadd(cv, xIB, sRB); sIA = _v4fmadd(nicv, xRA, sIA); sIB = _v4fmadd(nicv, xRB, sIB)
+            ncv = _v4splat(-unsafe_load(cbR, 46)); cv = _v4splat(unsafe_load(cbI, 46)); nicv = _v4splat(-unsafe_load(cbI, 46))
+            xRA = _v4load(_padd(sr, 52)); xIA = _v4load(_padd(sr, 116)); xRB = _v4load(_padd(sr, 180)); xIB = _v4load(_padd(sr, 244))
+            sRA = _v4fmadd(ncv, xRA, sRA); sRB = _v4fmadd(ncv, xRB, sRB); sIA = _v4fmadd(ncv, xIA, sIA); sIB = _v4fmadd(ncv, xIB, sIB)
+            sRA = _v4fmadd(cv, xIA, sRA); sRB = _v4fmadd(cv, xIB, sRB); sIA = _v4fmadd(nicv, xRA, sIA); sIB = _v4fmadd(nicv, xRB, sIB)
+            ncv = _v4splat(-unsafe_load(cbR, 47)); cv = _v4splat(unsafe_load(cbI, 47)); nicv = _v4splat(-unsafe_load(cbI, 47))
+            xRA = _v4load(_padd(sr, 56)); xIA = _v4load(_padd(sr, 120)); xRB = _v4load(_padd(sr, 184)); xIB = _v4load(_padd(sr, 248))
+            sRA = _v4fmadd(ncv, xRA, sRA); sRB = _v4fmadd(ncv, xRB, sRB); sIA = _v4fmadd(ncv, xIA, sIA); sIB = _v4fmadd(ncv, xIB, sIB)
+            sRA = _v4fmadd(cv, xIA, sRA); sRB = _v4fmadd(cv, xIB, sRB); sIA = _v4fmadd(nicv, xRA, sIA); sIB = _v4fmadd(nicv, xRB, sIB)
+            ncv = _v4splat(-unsafe_load(cbR, 48)); cv = _v4splat(unsafe_load(cbI, 48)); nicv = _v4splat(-unsafe_load(cbI, 48))
+            xRA = _v4load(_padd(sr, 60)); xIA = _v4load(_padd(sr, 124)); xRB = _v4load(_padd(sr, 188)); xIB = _v4load(_padd(sr, 252))
+            sRA = _v4fmadd(ncv, xRA, sRA); sRB = _v4fmadd(ncv, xRB, sRB); sIA = _v4fmadd(ncv, xIA, sIA); sIB = _v4fmadd(ncv, xIB, sIB)
+            sRA = _v4fmadd(cv, xIA, sRA); sRB = _v4fmadd(cv, xIB, sRB); sIA = _v4fmadd(nicv, xRA, sIA); sIB = _v4fmadd(nicv, xRB, sIB)
+            pr = _v4splat(unsafe_load(invR, 3)); pi = _v4splat(unsafe_load(invI, 3))
+            nRA = _v4add(_v4mul(pr, sRA), _v4mul(pi, sIA)); nIA = _v4sub(_v4mul(pr, sIA), _v4mul(pi, sRA))
+            nRB = _v4add(_v4mul(pr, sRB), _v4mul(pi, sIB)); nIB = _v4sub(_v4mul(pr, sIB), _v4mul(pi, sRB))
+            _v4store!(_padd(sr, 8), nRA); _v4store!(_padd(sr, 72), nIA)
+            _v4store!(_padd(sr, 136), nRB); _v4store!(_padd(sr, 200), nIB)
+            sRA = _v4load(_padd(sr, 4)); sIA = _v4load(_padd(sr, 68))
+            sRB = _v4load(_padd(sr, 132)); sIB = _v4load(_padd(sr, 196))
+            ncv = _v4splat(-unsafe_load(cbR, 19)); cv = _v4splat(unsafe_load(cbI, 19)); nicv = _v4splat(-unsafe_load(cbI, 19))
+            xRA = _v4load(_padd(sr, 8)); xIA = _v4load(_padd(sr, 72)); xRB = _v4load(_padd(sr, 136)); xIB = _v4load(_padd(sr, 200))
+            sRA = _v4fmadd(ncv, xRA, sRA); sRB = _v4fmadd(ncv, xRB, sRB); sIA = _v4fmadd(ncv, xIA, sIA); sIB = _v4fmadd(ncv, xIB, sIB)
+            sRA = _v4fmadd(cv, xIA, sRA); sRB = _v4fmadd(cv, xIB, sRB); sIA = _v4fmadd(nicv, xRA, sIA); sIB = _v4fmadd(nicv, xRB, sIB)
+            ncv = _v4splat(-unsafe_load(cbR, 20)); cv = _v4splat(unsafe_load(cbI, 20)); nicv = _v4splat(-unsafe_load(cbI, 20))
+            xRA = _v4load(_padd(sr, 12)); xIA = _v4load(_padd(sr, 76)); xRB = _v4load(_padd(sr, 140)); xIB = _v4load(_padd(sr, 204))
+            sRA = _v4fmadd(ncv, xRA, sRA); sRB = _v4fmadd(ncv, xRB, sRB); sIA = _v4fmadd(ncv, xIA, sIA); sIB = _v4fmadd(ncv, xIB, sIB)
+            sRA = _v4fmadd(cv, xIA, sRA); sRB = _v4fmadd(cv, xIB, sRB); sIA = _v4fmadd(nicv, xRA, sIA); sIB = _v4fmadd(nicv, xRB, sIB)
+            ncv = _v4splat(-unsafe_load(cbR, 21)); cv = _v4splat(unsafe_load(cbI, 21)); nicv = _v4splat(-unsafe_load(cbI, 21))
+            xRA = _v4load(_padd(sr, 16)); xIA = _v4load(_padd(sr, 80)); xRB = _v4load(_padd(sr, 144)); xIB = _v4load(_padd(sr, 208))
+            sRA = _v4fmadd(ncv, xRA, sRA); sRB = _v4fmadd(ncv, xRB, sRB); sIA = _v4fmadd(ncv, xIA, sIA); sIB = _v4fmadd(ncv, xIB, sIB)
+            sRA = _v4fmadd(cv, xIA, sRA); sRB = _v4fmadd(cv, xIB, sRB); sIA = _v4fmadd(nicv, xRA, sIA); sIB = _v4fmadd(nicv, xRB, sIB)
+            ncv = _v4splat(-unsafe_load(cbR, 22)); cv = _v4splat(unsafe_load(cbI, 22)); nicv = _v4splat(-unsafe_load(cbI, 22))
+            xRA = _v4load(_padd(sr, 20)); xIA = _v4load(_padd(sr, 84)); xRB = _v4load(_padd(sr, 148)); xIB = _v4load(_padd(sr, 212))
+            sRA = _v4fmadd(ncv, xRA, sRA); sRB = _v4fmadd(ncv, xRB, sRB); sIA = _v4fmadd(ncv, xIA, sIA); sIB = _v4fmadd(ncv, xIB, sIB)
+            sRA = _v4fmadd(cv, xIA, sRA); sRB = _v4fmadd(cv, xIB, sRB); sIA = _v4fmadd(nicv, xRA, sIA); sIB = _v4fmadd(nicv, xRB, sIB)
+            ncv = _v4splat(-unsafe_load(cbR, 23)); cv = _v4splat(unsafe_load(cbI, 23)); nicv = _v4splat(-unsafe_load(cbI, 23))
+            xRA = _v4load(_padd(sr, 24)); xIA = _v4load(_padd(sr, 88)); xRB = _v4load(_padd(sr, 152)); xIB = _v4load(_padd(sr, 216))
+            sRA = _v4fmadd(ncv, xRA, sRA); sRB = _v4fmadd(ncv, xRB, sRB); sIA = _v4fmadd(ncv, xIA, sIA); sIB = _v4fmadd(ncv, xIB, sIB)
+            sRA = _v4fmadd(cv, xIA, sRA); sRB = _v4fmadd(cv, xIB, sRB); sIA = _v4fmadd(nicv, xRA, sIA); sIB = _v4fmadd(nicv, xRB, sIB)
+            ncv = _v4splat(-unsafe_load(cbR, 24)); cv = _v4splat(unsafe_load(cbI, 24)); nicv = _v4splat(-unsafe_load(cbI, 24))
+            xRA = _v4load(_padd(sr, 28)); xIA = _v4load(_padd(sr, 92)); xRB = _v4load(_padd(sr, 156)); xIB = _v4load(_padd(sr, 220))
+            sRA = _v4fmadd(ncv, xRA, sRA); sRB = _v4fmadd(ncv, xRB, sRB); sIA = _v4fmadd(ncv, xIA, sIA); sIB = _v4fmadd(ncv, xIB, sIB)
+            sRA = _v4fmadd(cv, xIA, sRA); sRB = _v4fmadd(cv, xIB, sRB); sIA = _v4fmadd(nicv, xRA, sIA); sIB = _v4fmadd(nicv, xRB, sIB)
+            ncv = _v4splat(-unsafe_load(cbR, 25)); cv = _v4splat(unsafe_load(cbI, 25)); nicv = _v4splat(-unsafe_load(cbI, 25))
+            xRA = _v4load(_padd(sr, 32)); xIA = _v4load(_padd(sr, 96)); xRB = _v4load(_padd(sr, 160)); xIB = _v4load(_padd(sr, 224))
+            sRA = _v4fmadd(ncv, xRA, sRA); sRB = _v4fmadd(ncv, xRB, sRB); sIA = _v4fmadd(ncv, xIA, sIA); sIB = _v4fmadd(ncv, xIB, sIB)
+            sRA = _v4fmadd(cv, xIA, sRA); sRB = _v4fmadd(cv, xIB, sRB); sIA = _v4fmadd(nicv, xRA, sIA); sIB = _v4fmadd(nicv, xRB, sIB)
+            ncv = _v4splat(-unsafe_load(cbR, 26)); cv = _v4splat(unsafe_load(cbI, 26)); nicv = _v4splat(-unsafe_load(cbI, 26))
+            xRA = _v4load(_padd(sr, 36)); xIA = _v4load(_padd(sr, 100)); xRB = _v4load(_padd(sr, 164)); xIB = _v4load(_padd(sr, 228))
+            sRA = _v4fmadd(ncv, xRA, sRA); sRB = _v4fmadd(ncv, xRB, sRB); sIA = _v4fmadd(ncv, xIA, sIA); sIB = _v4fmadd(ncv, xIB, sIB)
+            sRA = _v4fmadd(cv, xIA, sRA); sRB = _v4fmadd(cv, xIB, sRB); sIA = _v4fmadd(nicv, xRA, sIA); sIB = _v4fmadd(nicv, xRB, sIB)
+            ncv = _v4splat(-unsafe_load(cbR, 27)); cv = _v4splat(unsafe_load(cbI, 27)); nicv = _v4splat(-unsafe_load(cbI, 27))
+            xRA = _v4load(_padd(sr, 40)); xIA = _v4load(_padd(sr, 104)); xRB = _v4load(_padd(sr, 168)); xIB = _v4load(_padd(sr, 232))
+            sRA = _v4fmadd(ncv, xRA, sRA); sRB = _v4fmadd(ncv, xRB, sRB); sIA = _v4fmadd(ncv, xIA, sIA); sIB = _v4fmadd(ncv, xIB, sIB)
+            sRA = _v4fmadd(cv, xIA, sRA); sRB = _v4fmadd(cv, xIB, sRB); sIA = _v4fmadd(nicv, xRA, sIA); sIB = _v4fmadd(nicv, xRB, sIB)
+            ncv = _v4splat(-unsafe_load(cbR, 28)); cv = _v4splat(unsafe_load(cbI, 28)); nicv = _v4splat(-unsafe_load(cbI, 28))
+            xRA = _v4load(_padd(sr, 44)); xIA = _v4load(_padd(sr, 108)); xRB = _v4load(_padd(sr, 172)); xIB = _v4load(_padd(sr, 236))
+            sRA = _v4fmadd(ncv, xRA, sRA); sRB = _v4fmadd(ncv, xRB, sRB); sIA = _v4fmadd(ncv, xIA, sIA); sIB = _v4fmadd(ncv, xIB, sIB)
+            sRA = _v4fmadd(cv, xIA, sRA); sRB = _v4fmadd(cv, xIB, sRB); sIA = _v4fmadd(nicv, xRA, sIA); sIB = _v4fmadd(nicv, xRB, sIB)
+            ncv = _v4splat(-unsafe_load(cbR, 29)); cv = _v4splat(unsafe_load(cbI, 29)); nicv = _v4splat(-unsafe_load(cbI, 29))
+            xRA = _v4load(_padd(sr, 48)); xIA = _v4load(_padd(sr, 112)); xRB = _v4load(_padd(sr, 176)); xIB = _v4load(_padd(sr, 240))
+            sRA = _v4fmadd(ncv, xRA, sRA); sRB = _v4fmadd(ncv, xRB, sRB); sIA = _v4fmadd(ncv, xIA, sIA); sIB = _v4fmadd(ncv, xIB, sIB)
+            sRA = _v4fmadd(cv, xIA, sRA); sRB = _v4fmadd(cv, xIB, sRB); sIA = _v4fmadd(nicv, xRA, sIA); sIB = _v4fmadd(nicv, xRB, sIB)
+            ncv = _v4splat(-unsafe_load(cbR, 30)); cv = _v4splat(unsafe_load(cbI, 30)); nicv = _v4splat(-unsafe_load(cbI, 30))
+            xRA = _v4load(_padd(sr, 52)); xIA = _v4load(_padd(sr, 116)); xRB = _v4load(_padd(sr, 180)); xIB = _v4load(_padd(sr, 244))
+            sRA = _v4fmadd(ncv, xRA, sRA); sRB = _v4fmadd(ncv, xRB, sRB); sIA = _v4fmadd(ncv, xIA, sIA); sIB = _v4fmadd(ncv, xIB, sIB)
+            sRA = _v4fmadd(cv, xIA, sRA); sRB = _v4fmadd(cv, xIB, sRB); sIA = _v4fmadd(nicv, xRA, sIA); sIB = _v4fmadd(nicv, xRB, sIB)
+            ncv = _v4splat(-unsafe_load(cbR, 31)); cv = _v4splat(unsafe_load(cbI, 31)); nicv = _v4splat(-unsafe_load(cbI, 31))
+            xRA = _v4load(_padd(sr, 56)); xIA = _v4load(_padd(sr, 120)); xRB = _v4load(_padd(sr, 184)); xIB = _v4load(_padd(sr, 248))
+            sRA = _v4fmadd(ncv, xRA, sRA); sRB = _v4fmadd(ncv, xRB, sRB); sIA = _v4fmadd(ncv, xIA, sIA); sIB = _v4fmadd(ncv, xIB, sIB)
+            sRA = _v4fmadd(cv, xIA, sRA); sRB = _v4fmadd(cv, xIB, sRB); sIA = _v4fmadd(nicv, xRA, sIA); sIB = _v4fmadd(nicv, xRB, sIB)
+            ncv = _v4splat(-unsafe_load(cbR, 32)); cv = _v4splat(unsafe_load(cbI, 32)); nicv = _v4splat(-unsafe_load(cbI, 32))
+            xRA = _v4load(_padd(sr, 60)); xIA = _v4load(_padd(sr, 124)); xRB = _v4load(_padd(sr, 188)); xIB = _v4load(_padd(sr, 252))
+            sRA = _v4fmadd(ncv, xRA, sRA); sRB = _v4fmadd(ncv, xRB, sRB); sIA = _v4fmadd(ncv, xIA, sIA); sIB = _v4fmadd(ncv, xIB, sIB)
+            sRA = _v4fmadd(cv, xIA, sRA); sRB = _v4fmadd(cv, xIB, sRB); sIA = _v4fmadd(nicv, xRA, sIA); sIB = _v4fmadd(nicv, xRB, sIB)
+            pr = _v4splat(unsafe_load(invR, 2)); pi = _v4splat(unsafe_load(invI, 2))
+            nRA = _v4add(_v4mul(pr, sRA), _v4mul(pi, sIA)); nIA = _v4sub(_v4mul(pr, sIA), _v4mul(pi, sRA))
+            nRB = _v4add(_v4mul(pr, sRB), _v4mul(pi, sIB)); nIB = _v4sub(_v4mul(pr, sIB), _v4mul(pi, sRB))
+            _v4store!(_padd(sr, 4), nRA); _v4store!(_padd(sr, 68), nIA)
+            _v4store!(_padd(sr, 132), nRB); _v4store!(_padd(sr, 196), nIB)
+            sRA = _v4load(_padd(sr, 0)); sIA = _v4load(_padd(sr, 64))
+            sRB = _v4load(_padd(sr, 128)); sIB = _v4load(_padd(sr, 192))
+            ncv = _v4splat(-unsafe_load(cbR, 2)); cv = _v4splat(unsafe_load(cbI, 2)); nicv = _v4splat(-unsafe_load(cbI, 2))
+            xRA = _v4load(_padd(sr, 4)); xIA = _v4load(_padd(sr, 68)); xRB = _v4load(_padd(sr, 132)); xIB = _v4load(_padd(sr, 196))
+            sRA = _v4fmadd(ncv, xRA, sRA); sRB = _v4fmadd(ncv, xRB, sRB); sIA = _v4fmadd(ncv, xIA, sIA); sIB = _v4fmadd(ncv, xIB, sIB)
+            sRA = _v4fmadd(cv, xIA, sRA); sRB = _v4fmadd(cv, xIB, sRB); sIA = _v4fmadd(nicv, xRA, sIA); sIB = _v4fmadd(nicv, xRB, sIB)
+            ncv = _v4splat(-unsafe_load(cbR, 3)); cv = _v4splat(unsafe_load(cbI, 3)); nicv = _v4splat(-unsafe_load(cbI, 3))
+            xRA = _v4load(_padd(sr, 8)); xIA = _v4load(_padd(sr, 72)); xRB = _v4load(_padd(sr, 136)); xIB = _v4load(_padd(sr, 200))
+            sRA = _v4fmadd(ncv, xRA, sRA); sRB = _v4fmadd(ncv, xRB, sRB); sIA = _v4fmadd(ncv, xIA, sIA); sIB = _v4fmadd(ncv, xIB, sIB)
+            sRA = _v4fmadd(cv, xIA, sRA); sRB = _v4fmadd(cv, xIB, sRB); sIA = _v4fmadd(nicv, xRA, sIA); sIB = _v4fmadd(nicv, xRB, sIB)
+            ncv = _v4splat(-unsafe_load(cbR, 4)); cv = _v4splat(unsafe_load(cbI, 4)); nicv = _v4splat(-unsafe_load(cbI, 4))
+            xRA = _v4load(_padd(sr, 12)); xIA = _v4load(_padd(sr, 76)); xRB = _v4load(_padd(sr, 140)); xIB = _v4load(_padd(sr, 204))
+            sRA = _v4fmadd(ncv, xRA, sRA); sRB = _v4fmadd(ncv, xRB, sRB); sIA = _v4fmadd(ncv, xIA, sIA); sIB = _v4fmadd(ncv, xIB, sIB)
+            sRA = _v4fmadd(cv, xIA, sRA); sRB = _v4fmadd(cv, xIB, sRB); sIA = _v4fmadd(nicv, xRA, sIA); sIB = _v4fmadd(nicv, xRB, sIB)
+            ncv = _v4splat(-unsafe_load(cbR, 5)); cv = _v4splat(unsafe_load(cbI, 5)); nicv = _v4splat(-unsafe_load(cbI, 5))
+            xRA = _v4load(_padd(sr, 16)); xIA = _v4load(_padd(sr, 80)); xRB = _v4load(_padd(sr, 144)); xIB = _v4load(_padd(sr, 208))
+            sRA = _v4fmadd(ncv, xRA, sRA); sRB = _v4fmadd(ncv, xRB, sRB); sIA = _v4fmadd(ncv, xIA, sIA); sIB = _v4fmadd(ncv, xIB, sIB)
+            sRA = _v4fmadd(cv, xIA, sRA); sRB = _v4fmadd(cv, xIB, sRB); sIA = _v4fmadd(nicv, xRA, sIA); sIB = _v4fmadd(nicv, xRB, sIB)
+            ncv = _v4splat(-unsafe_load(cbR, 6)); cv = _v4splat(unsafe_load(cbI, 6)); nicv = _v4splat(-unsafe_load(cbI, 6))
+            xRA = _v4load(_padd(sr, 20)); xIA = _v4load(_padd(sr, 84)); xRB = _v4load(_padd(sr, 148)); xIB = _v4load(_padd(sr, 212))
+            sRA = _v4fmadd(ncv, xRA, sRA); sRB = _v4fmadd(ncv, xRB, sRB); sIA = _v4fmadd(ncv, xIA, sIA); sIB = _v4fmadd(ncv, xIB, sIB)
+            sRA = _v4fmadd(cv, xIA, sRA); sRB = _v4fmadd(cv, xIB, sRB); sIA = _v4fmadd(nicv, xRA, sIA); sIB = _v4fmadd(nicv, xRB, sIB)
+            ncv = _v4splat(-unsafe_load(cbR, 7)); cv = _v4splat(unsafe_load(cbI, 7)); nicv = _v4splat(-unsafe_load(cbI, 7))
+            xRA = _v4load(_padd(sr, 24)); xIA = _v4load(_padd(sr, 88)); xRB = _v4load(_padd(sr, 152)); xIB = _v4load(_padd(sr, 216))
+            sRA = _v4fmadd(ncv, xRA, sRA); sRB = _v4fmadd(ncv, xRB, sRB); sIA = _v4fmadd(ncv, xIA, sIA); sIB = _v4fmadd(ncv, xIB, sIB)
+            sRA = _v4fmadd(cv, xIA, sRA); sRB = _v4fmadd(cv, xIB, sRB); sIA = _v4fmadd(nicv, xRA, sIA); sIB = _v4fmadd(nicv, xRB, sIB)
+            ncv = _v4splat(-unsafe_load(cbR, 8)); cv = _v4splat(unsafe_load(cbI, 8)); nicv = _v4splat(-unsafe_load(cbI, 8))
+            xRA = _v4load(_padd(sr, 28)); xIA = _v4load(_padd(sr, 92)); xRB = _v4load(_padd(sr, 156)); xIB = _v4load(_padd(sr, 220))
+            sRA = _v4fmadd(ncv, xRA, sRA); sRB = _v4fmadd(ncv, xRB, sRB); sIA = _v4fmadd(ncv, xIA, sIA); sIB = _v4fmadd(ncv, xIB, sIB)
+            sRA = _v4fmadd(cv, xIA, sRA); sRB = _v4fmadd(cv, xIB, sRB); sIA = _v4fmadd(nicv, xRA, sIA); sIB = _v4fmadd(nicv, xRB, sIB)
+            ncv = _v4splat(-unsafe_load(cbR, 9)); cv = _v4splat(unsafe_load(cbI, 9)); nicv = _v4splat(-unsafe_load(cbI, 9))
+            xRA = _v4load(_padd(sr, 32)); xIA = _v4load(_padd(sr, 96)); xRB = _v4load(_padd(sr, 160)); xIB = _v4load(_padd(sr, 224))
+            sRA = _v4fmadd(ncv, xRA, sRA); sRB = _v4fmadd(ncv, xRB, sRB); sIA = _v4fmadd(ncv, xIA, sIA); sIB = _v4fmadd(ncv, xIB, sIB)
+            sRA = _v4fmadd(cv, xIA, sRA); sRB = _v4fmadd(cv, xIB, sRB); sIA = _v4fmadd(nicv, xRA, sIA); sIB = _v4fmadd(nicv, xRB, sIB)
+            ncv = _v4splat(-unsafe_load(cbR, 10)); cv = _v4splat(unsafe_load(cbI, 10)); nicv = _v4splat(-unsafe_load(cbI, 10))
+            xRA = _v4load(_padd(sr, 36)); xIA = _v4load(_padd(sr, 100)); xRB = _v4load(_padd(sr, 164)); xIB = _v4load(_padd(sr, 228))
+            sRA = _v4fmadd(ncv, xRA, sRA); sRB = _v4fmadd(ncv, xRB, sRB); sIA = _v4fmadd(ncv, xIA, sIA); sIB = _v4fmadd(ncv, xIB, sIB)
+            sRA = _v4fmadd(cv, xIA, sRA); sRB = _v4fmadd(cv, xIB, sRB); sIA = _v4fmadd(nicv, xRA, sIA); sIB = _v4fmadd(nicv, xRB, sIB)
+            ncv = _v4splat(-unsafe_load(cbR, 11)); cv = _v4splat(unsafe_load(cbI, 11)); nicv = _v4splat(-unsafe_load(cbI, 11))
+            xRA = _v4load(_padd(sr, 40)); xIA = _v4load(_padd(sr, 104)); xRB = _v4load(_padd(sr, 168)); xIB = _v4load(_padd(sr, 232))
+            sRA = _v4fmadd(ncv, xRA, sRA); sRB = _v4fmadd(ncv, xRB, sRB); sIA = _v4fmadd(ncv, xIA, sIA); sIB = _v4fmadd(ncv, xIB, sIB)
+            sRA = _v4fmadd(cv, xIA, sRA); sRB = _v4fmadd(cv, xIB, sRB); sIA = _v4fmadd(nicv, xRA, sIA); sIB = _v4fmadd(nicv, xRB, sIB)
+            ncv = _v4splat(-unsafe_load(cbR, 12)); cv = _v4splat(unsafe_load(cbI, 12)); nicv = _v4splat(-unsafe_load(cbI, 12))
+            xRA = _v4load(_padd(sr, 44)); xIA = _v4load(_padd(sr, 108)); xRB = _v4load(_padd(sr, 172)); xIB = _v4load(_padd(sr, 236))
+            sRA = _v4fmadd(ncv, xRA, sRA); sRB = _v4fmadd(ncv, xRB, sRB); sIA = _v4fmadd(ncv, xIA, sIA); sIB = _v4fmadd(ncv, xIB, sIB)
+            sRA = _v4fmadd(cv, xIA, sRA); sRB = _v4fmadd(cv, xIB, sRB); sIA = _v4fmadd(nicv, xRA, sIA); sIB = _v4fmadd(nicv, xRB, sIB)
+            ncv = _v4splat(-unsafe_load(cbR, 13)); cv = _v4splat(unsafe_load(cbI, 13)); nicv = _v4splat(-unsafe_load(cbI, 13))
+            xRA = _v4load(_padd(sr, 48)); xIA = _v4load(_padd(sr, 112)); xRB = _v4load(_padd(sr, 176)); xIB = _v4load(_padd(sr, 240))
+            sRA = _v4fmadd(ncv, xRA, sRA); sRB = _v4fmadd(ncv, xRB, sRB); sIA = _v4fmadd(ncv, xIA, sIA); sIB = _v4fmadd(ncv, xIB, sIB)
+            sRA = _v4fmadd(cv, xIA, sRA); sRB = _v4fmadd(cv, xIB, sRB); sIA = _v4fmadd(nicv, xRA, sIA); sIB = _v4fmadd(nicv, xRB, sIB)
+            ncv = _v4splat(-unsafe_load(cbR, 14)); cv = _v4splat(unsafe_load(cbI, 14)); nicv = _v4splat(-unsafe_load(cbI, 14))
+            xRA = _v4load(_padd(sr, 52)); xIA = _v4load(_padd(sr, 116)); xRB = _v4load(_padd(sr, 180)); xIB = _v4load(_padd(sr, 244))
+            sRA = _v4fmadd(ncv, xRA, sRA); sRB = _v4fmadd(ncv, xRB, sRB); sIA = _v4fmadd(ncv, xIA, sIA); sIB = _v4fmadd(ncv, xIB, sIB)
+            sRA = _v4fmadd(cv, xIA, sRA); sRB = _v4fmadd(cv, xIB, sRB); sIA = _v4fmadd(nicv, xRA, sIA); sIB = _v4fmadd(nicv, xRB, sIB)
+            ncv = _v4splat(-unsafe_load(cbR, 15)); cv = _v4splat(unsafe_load(cbI, 15)); nicv = _v4splat(-unsafe_load(cbI, 15))
+            xRA = _v4load(_padd(sr, 56)); xIA = _v4load(_padd(sr, 120)); xRB = _v4load(_padd(sr, 184)); xIB = _v4load(_padd(sr, 248))
+            sRA = _v4fmadd(ncv, xRA, sRA); sRB = _v4fmadd(ncv, xRB, sRB); sIA = _v4fmadd(ncv, xIA, sIA); sIB = _v4fmadd(ncv, xIB, sIB)
+            sRA = _v4fmadd(cv, xIA, sRA); sRB = _v4fmadd(cv, xIB, sRB); sIA = _v4fmadd(nicv, xRA, sIA); sIB = _v4fmadd(nicv, xRB, sIB)
+            ncv = _v4splat(-unsafe_load(cbR, 16)); cv = _v4splat(unsafe_load(cbI, 16)); nicv = _v4splat(-unsafe_load(cbI, 16))
+            xRA = _v4load(_padd(sr, 60)); xIA = _v4load(_padd(sr, 124)); xRB = _v4load(_padd(sr, 188)); xIB = _v4load(_padd(sr, 252))
+            sRA = _v4fmadd(ncv, xRA, sRA); sRB = _v4fmadd(ncv, xRB, sRB); sIA = _v4fmadd(ncv, xIA, sIA); sIB = _v4fmadd(ncv, xIB, sIB)
+            sRA = _v4fmadd(cv, xIA, sRA); sRB = _v4fmadd(cv, xIB, sRB); sIA = _v4fmadd(nicv, xRA, sIA); sIB = _v4fmadd(nicv, xRB, sIB)
+            pr = _v4splat(unsafe_load(invR, 1)); pi = _v4splat(unsafe_load(invI, 1))
+            nRA = _v4add(_v4mul(pr, sRA), _v4mul(pi, sIA)); nIA = _v4sub(_v4mul(pr, sIA), _v4mul(pi, sRA))
+            nRB = _v4add(_v4mul(pr, sRB), _v4mul(pi, sIB)); nIB = _v4sub(_v4mul(pr, sIB), _v4mul(pi, sRB))
+            _v4store!(_padd(sr, 0), nRA); _v4store!(_padd(sr, 64), nIA)
+            _v4store!(_padd(sr, 128), nRB); _v4store!(_padd(sr, 192), nIB)
+        else
+            sRA = _v4load(_padd(sr, 0)); sIA = _v4load(_padd(sr, 64))
+            sRB = _v4load(_padd(sr, 128)); sIB = _v4load(_padd(sr, 192))
+            pr = _v4splat(unsafe_load(invR, 1)); pi = _v4splat(unsafe_load(invI, 1))
+            nRA = _v4add(_v4mul(pr, sRA), _v4mul(pi, sIA)); nIA = _v4sub(_v4mul(pr, sIA), _v4mul(pi, sRA))
+            nRB = _v4add(_v4mul(pr, sRB), _v4mul(pi, sIB)); nIB = _v4sub(_v4mul(pr, sIB), _v4mul(pi, sRB))
+            _v4store!(_padd(sr, 0), nRA); _v4store!(_padd(sr, 64), nIA)
+            _v4store!(_padd(sr, 128), nRB); _v4store!(_padd(sr, 192), nIB)
+            sRA = _v4load(_padd(sr, 4)); sIA = _v4load(_padd(sr, 68))
+            sRB = _v4load(_padd(sr, 132)); sIB = _v4load(_padd(sr, 196))
+            ncv = _v4splat(-unsafe_load(cbR, 17)); cv = _v4splat(unsafe_load(cbI, 17)); nicv = _v4splat(-unsafe_load(cbI, 17))
+            xRA = _v4load(_padd(sr, 0)); xIA = _v4load(_padd(sr, 64)); xRB = _v4load(_padd(sr, 128)); xIB = _v4load(_padd(sr, 192))
+            sRA = _v4fmadd(ncv, xRA, sRA); sRB = _v4fmadd(ncv, xRB, sRB); sIA = _v4fmadd(ncv, xIA, sIA); sIB = _v4fmadd(ncv, xIB, sIB)
+            sRA = _v4fmadd(cv, xIA, sRA); sRB = _v4fmadd(cv, xIB, sRB); sIA = _v4fmadd(nicv, xRA, sIA); sIB = _v4fmadd(nicv, xRB, sIB)
+            pr = _v4splat(unsafe_load(invR, 2)); pi = _v4splat(unsafe_load(invI, 2))
+            nRA = _v4add(_v4mul(pr, sRA), _v4mul(pi, sIA)); nIA = _v4sub(_v4mul(pr, sIA), _v4mul(pi, sRA))
+            nRB = _v4add(_v4mul(pr, sRB), _v4mul(pi, sIB)); nIB = _v4sub(_v4mul(pr, sIB), _v4mul(pi, sRB))
+            _v4store!(_padd(sr, 4), nRA); _v4store!(_padd(sr, 68), nIA)
+            _v4store!(_padd(sr, 132), nRB); _v4store!(_padd(sr, 196), nIB)
+            sRA = _v4load(_padd(sr, 8)); sIA = _v4load(_padd(sr, 72))
+            sRB = _v4load(_padd(sr, 136)); sIB = _v4load(_padd(sr, 200))
+            ncv = _v4splat(-unsafe_load(cbR, 33)); cv = _v4splat(unsafe_load(cbI, 33)); nicv = _v4splat(-unsafe_load(cbI, 33))
+            xRA = _v4load(_padd(sr, 0)); xIA = _v4load(_padd(sr, 64)); xRB = _v4load(_padd(sr, 128)); xIB = _v4load(_padd(sr, 192))
+            sRA = _v4fmadd(ncv, xRA, sRA); sRB = _v4fmadd(ncv, xRB, sRB); sIA = _v4fmadd(ncv, xIA, sIA); sIB = _v4fmadd(ncv, xIB, sIB)
+            sRA = _v4fmadd(cv, xIA, sRA); sRB = _v4fmadd(cv, xIB, sRB); sIA = _v4fmadd(nicv, xRA, sIA); sIB = _v4fmadd(nicv, xRB, sIB)
+            ncv = _v4splat(-unsafe_load(cbR, 34)); cv = _v4splat(unsafe_load(cbI, 34)); nicv = _v4splat(-unsafe_load(cbI, 34))
+            xRA = _v4load(_padd(sr, 4)); xIA = _v4load(_padd(sr, 68)); xRB = _v4load(_padd(sr, 132)); xIB = _v4load(_padd(sr, 196))
+            sRA = _v4fmadd(ncv, xRA, sRA); sRB = _v4fmadd(ncv, xRB, sRB); sIA = _v4fmadd(ncv, xIA, sIA); sIB = _v4fmadd(ncv, xIB, sIB)
+            sRA = _v4fmadd(cv, xIA, sRA); sRB = _v4fmadd(cv, xIB, sRB); sIA = _v4fmadd(nicv, xRA, sIA); sIB = _v4fmadd(nicv, xRB, sIB)
+            pr = _v4splat(unsafe_load(invR, 3)); pi = _v4splat(unsafe_load(invI, 3))
+            nRA = _v4add(_v4mul(pr, sRA), _v4mul(pi, sIA)); nIA = _v4sub(_v4mul(pr, sIA), _v4mul(pi, sRA))
+            nRB = _v4add(_v4mul(pr, sRB), _v4mul(pi, sIB)); nIB = _v4sub(_v4mul(pr, sIB), _v4mul(pi, sRB))
+            _v4store!(_padd(sr, 8), nRA); _v4store!(_padd(sr, 72), nIA)
+            _v4store!(_padd(sr, 136), nRB); _v4store!(_padd(sr, 200), nIB)
+            sRA = _v4load(_padd(sr, 12)); sIA = _v4load(_padd(sr, 76))
+            sRB = _v4load(_padd(sr, 140)); sIB = _v4load(_padd(sr, 204))
+            ncv = _v4splat(-unsafe_load(cbR, 49)); cv = _v4splat(unsafe_load(cbI, 49)); nicv = _v4splat(-unsafe_load(cbI, 49))
+            xRA = _v4load(_padd(sr, 0)); xIA = _v4load(_padd(sr, 64)); xRB = _v4load(_padd(sr, 128)); xIB = _v4load(_padd(sr, 192))
+            sRA = _v4fmadd(ncv, xRA, sRA); sRB = _v4fmadd(ncv, xRB, sRB); sIA = _v4fmadd(ncv, xIA, sIA); sIB = _v4fmadd(ncv, xIB, sIB)
+            sRA = _v4fmadd(cv, xIA, sRA); sRB = _v4fmadd(cv, xIB, sRB); sIA = _v4fmadd(nicv, xRA, sIA); sIB = _v4fmadd(nicv, xRB, sIB)
+            ncv = _v4splat(-unsafe_load(cbR, 50)); cv = _v4splat(unsafe_load(cbI, 50)); nicv = _v4splat(-unsafe_load(cbI, 50))
+            xRA = _v4load(_padd(sr, 4)); xIA = _v4load(_padd(sr, 68)); xRB = _v4load(_padd(sr, 132)); xIB = _v4load(_padd(sr, 196))
+            sRA = _v4fmadd(ncv, xRA, sRA); sRB = _v4fmadd(ncv, xRB, sRB); sIA = _v4fmadd(ncv, xIA, sIA); sIB = _v4fmadd(ncv, xIB, sIB)
+            sRA = _v4fmadd(cv, xIA, sRA); sRB = _v4fmadd(cv, xIB, sRB); sIA = _v4fmadd(nicv, xRA, sIA); sIB = _v4fmadd(nicv, xRB, sIB)
+            ncv = _v4splat(-unsafe_load(cbR, 51)); cv = _v4splat(unsafe_load(cbI, 51)); nicv = _v4splat(-unsafe_load(cbI, 51))
+            xRA = _v4load(_padd(sr, 8)); xIA = _v4load(_padd(sr, 72)); xRB = _v4load(_padd(sr, 136)); xIB = _v4load(_padd(sr, 200))
+            sRA = _v4fmadd(ncv, xRA, sRA); sRB = _v4fmadd(ncv, xRB, sRB); sIA = _v4fmadd(ncv, xIA, sIA); sIB = _v4fmadd(ncv, xIB, sIB)
+            sRA = _v4fmadd(cv, xIA, sRA); sRB = _v4fmadd(cv, xIB, sRB); sIA = _v4fmadd(nicv, xRA, sIA); sIB = _v4fmadd(nicv, xRB, sIB)
+            pr = _v4splat(unsafe_load(invR, 4)); pi = _v4splat(unsafe_load(invI, 4))
+            nRA = _v4add(_v4mul(pr, sRA), _v4mul(pi, sIA)); nIA = _v4sub(_v4mul(pr, sIA), _v4mul(pi, sRA))
+            nRB = _v4add(_v4mul(pr, sRB), _v4mul(pi, sIB)); nIB = _v4sub(_v4mul(pr, sIB), _v4mul(pi, sRB))
+            _v4store!(_padd(sr, 12), nRA); _v4store!(_padd(sr, 76), nIA)
+            _v4store!(_padd(sr, 140), nRB); _v4store!(_padd(sr, 204), nIB)
+            sRA = _v4load(_padd(sr, 16)); sIA = _v4load(_padd(sr, 80))
+            sRB = _v4load(_padd(sr, 144)); sIB = _v4load(_padd(sr, 208))
+            ncv = _v4splat(-unsafe_load(cbR, 65)); cv = _v4splat(unsafe_load(cbI, 65)); nicv = _v4splat(-unsafe_load(cbI, 65))
+            xRA = _v4load(_padd(sr, 0)); xIA = _v4load(_padd(sr, 64)); xRB = _v4load(_padd(sr, 128)); xIB = _v4load(_padd(sr, 192))
+            sRA = _v4fmadd(ncv, xRA, sRA); sRB = _v4fmadd(ncv, xRB, sRB); sIA = _v4fmadd(ncv, xIA, sIA); sIB = _v4fmadd(ncv, xIB, sIB)
+            sRA = _v4fmadd(cv, xIA, sRA); sRB = _v4fmadd(cv, xIB, sRB); sIA = _v4fmadd(nicv, xRA, sIA); sIB = _v4fmadd(nicv, xRB, sIB)
+            ncv = _v4splat(-unsafe_load(cbR, 66)); cv = _v4splat(unsafe_load(cbI, 66)); nicv = _v4splat(-unsafe_load(cbI, 66))
+            xRA = _v4load(_padd(sr, 4)); xIA = _v4load(_padd(sr, 68)); xRB = _v4load(_padd(sr, 132)); xIB = _v4load(_padd(sr, 196))
+            sRA = _v4fmadd(ncv, xRA, sRA); sRB = _v4fmadd(ncv, xRB, sRB); sIA = _v4fmadd(ncv, xIA, sIA); sIB = _v4fmadd(ncv, xIB, sIB)
+            sRA = _v4fmadd(cv, xIA, sRA); sRB = _v4fmadd(cv, xIB, sRB); sIA = _v4fmadd(nicv, xRA, sIA); sIB = _v4fmadd(nicv, xRB, sIB)
+            ncv = _v4splat(-unsafe_load(cbR, 67)); cv = _v4splat(unsafe_load(cbI, 67)); nicv = _v4splat(-unsafe_load(cbI, 67))
+            xRA = _v4load(_padd(sr, 8)); xIA = _v4load(_padd(sr, 72)); xRB = _v4load(_padd(sr, 136)); xIB = _v4load(_padd(sr, 200))
+            sRA = _v4fmadd(ncv, xRA, sRA); sRB = _v4fmadd(ncv, xRB, sRB); sIA = _v4fmadd(ncv, xIA, sIA); sIB = _v4fmadd(ncv, xIB, sIB)
+            sRA = _v4fmadd(cv, xIA, sRA); sRB = _v4fmadd(cv, xIB, sRB); sIA = _v4fmadd(nicv, xRA, sIA); sIB = _v4fmadd(nicv, xRB, sIB)
+            ncv = _v4splat(-unsafe_load(cbR, 68)); cv = _v4splat(unsafe_load(cbI, 68)); nicv = _v4splat(-unsafe_load(cbI, 68))
+            xRA = _v4load(_padd(sr, 12)); xIA = _v4load(_padd(sr, 76)); xRB = _v4load(_padd(sr, 140)); xIB = _v4load(_padd(sr, 204))
+            sRA = _v4fmadd(ncv, xRA, sRA); sRB = _v4fmadd(ncv, xRB, sRB); sIA = _v4fmadd(ncv, xIA, sIA); sIB = _v4fmadd(ncv, xIB, sIB)
+            sRA = _v4fmadd(cv, xIA, sRA); sRB = _v4fmadd(cv, xIB, sRB); sIA = _v4fmadd(nicv, xRA, sIA); sIB = _v4fmadd(nicv, xRB, sIB)
+            pr = _v4splat(unsafe_load(invR, 5)); pi = _v4splat(unsafe_load(invI, 5))
+            nRA = _v4add(_v4mul(pr, sRA), _v4mul(pi, sIA)); nIA = _v4sub(_v4mul(pr, sIA), _v4mul(pi, sRA))
+            nRB = _v4add(_v4mul(pr, sRB), _v4mul(pi, sIB)); nIB = _v4sub(_v4mul(pr, sIB), _v4mul(pi, sRB))
+            _v4store!(_padd(sr, 16), nRA); _v4store!(_padd(sr, 80), nIA)
+            _v4store!(_padd(sr, 144), nRB); _v4store!(_padd(sr, 208), nIB)
+            sRA = _v4load(_padd(sr, 20)); sIA = _v4load(_padd(sr, 84))
+            sRB = _v4load(_padd(sr, 148)); sIB = _v4load(_padd(sr, 212))
+            ncv = _v4splat(-unsafe_load(cbR, 81)); cv = _v4splat(unsafe_load(cbI, 81)); nicv = _v4splat(-unsafe_load(cbI, 81))
+            xRA = _v4load(_padd(sr, 0)); xIA = _v4load(_padd(sr, 64)); xRB = _v4load(_padd(sr, 128)); xIB = _v4load(_padd(sr, 192))
+            sRA = _v4fmadd(ncv, xRA, sRA); sRB = _v4fmadd(ncv, xRB, sRB); sIA = _v4fmadd(ncv, xIA, sIA); sIB = _v4fmadd(ncv, xIB, sIB)
+            sRA = _v4fmadd(cv, xIA, sRA); sRB = _v4fmadd(cv, xIB, sRB); sIA = _v4fmadd(nicv, xRA, sIA); sIB = _v4fmadd(nicv, xRB, sIB)
+            ncv = _v4splat(-unsafe_load(cbR, 82)); cv = _v4splat(unsafe_load(cbI, 82)); nicv = _v4splat(-unsafe_load(cbI, 82))
+            xRA = _v4load(_padd(sr, 4)); xIA = _v4load(_padd(sr, 68)); xRB = _v4load(_padd(sr, 132)); xIB = _v4load(_padd(sr, 196))
+            sRA = _v4fmadd(ncv, xRA, sRA); sRB = _v4fmadd(ncv, xRB, sRB); sIA = _v4fmadd(ncv, xIA, sIA); sIB = _v4fmadd(ncv, xIB, sIB)
+            sRA = _v4fmadd(cv, xIA, sRA); sRB = _v4fmadd(cv, xIB, sRB); sIA = _v4fmadd(nicv, xRA, sIA); sIB = _v4fmadd(nicv, xRB, sIB)
+            ncv = _v4splat(-unsafe_load(cbR, 83)); cv = _v4splat(unsafe_load(cbI, 83)); nicv = _v4splat(-unsafe_load(cbI, 83))
+            xRA = _v4load(_padd(sr, 8)); xIA = _v4load(_padd(sr, 72)); xRB = _v4load(_padd(sr, 136)); xIB = _v4load(_padd(sr, 200))
+            sRA = _v4fmadd(ncv, xRA, sRA); sRB = _v4fmadd(ncv, xRB, sRB); sIA = _v4fmadd(ncv, xIA, sIA); sIB = _v4fmadd(ncv, xIB, sIB)
+            sRA = _v4fmadd(cv, xIA, sRA); sRB = _v4fmadd(cv, xIB, sRB); sIA = _v4fmadd(nicv, xRA, sIA); sIB = _v4fmadd(nicv, xRB, sIB)
+            ncv = _v4splat(-unsafe_load(cbR, 84)); cv = _v4splat(unsafe_load(cbI, 84)); nicv = _v4splat(-unsafe_load(cbI, 84))
+            xRA = _v4load(_padd(sr, 12)); xIA = _v4load(_padd(sr, 76)); xRB = _v4load(_padd(sr, 140)); xIB = _v4load(_padd(sr, 204))
+            sRA = _v4fmadd(ncv, xRA, sRA); sRB = _v4fmadd(ncv, xRB, sRB); sIA = _v4fmadd(ncv, xIA, sIA); sIB = _v4fmadd(ncv, xIB, sIB)
+            sRA = _v4fmadd(cv, xIA, sRA); sRB = _v4fmadd(cv, xIB, sRB); sIA = _v4fmadd(nicv, xRA, sIA); sIB = _v4fmadd(nicv, xRB, sIB)
+            ncv = _v4splat(-unsafe_load(cbR, 85)); cv = _v4splat(unsafe_load(cbI, 85)); nicv = _v4splat(-unsafe_load(cbI, 85))
+            xRA = _v4load(_padd(sr, 16)); xIA = _v4load(_padd(sr, 80)); xRB = _v4load(_padd(sr, 144)); xIB = _v4load(_padd(sr, 208))
+            sRA = _v4fmadd(ncv, xRA, sRA); sRB = _v4fmadd(ncv, xRB, sRB); sIA = _v4fmadd(ncv, xIA, sIA); sIB = _v4fmadd(ncv, xIB, sIB)
+            sRA = _v4fmadd(cv, xIA, sRA); sRB = _v4fmadd(cv, xIB, sRB); sIA = _v4fmadd(nicv, xRA, sIA); sIB = _v4fmadd(nicv, xRB, sIB)
+            pr = _v4splat(unsafe_load(invR, 6)); pi = _v4splat(unsafe_load(invI, 6))
+            nRA = _v4add(_v4mul(pr, sRA), _v4mul(pi, sIA)); nIA = _v4sub(_v4mul(pr, sIA), _v4mul(pi, sRA))
+            nRB = _v4add(_v4mul(pr, sRB), _v4mul(pi, sIB)); nIB = _v4sub(_v4mul(pr, sIB), _v4mul(pi, sRB))
+            _v4store!(_padd(sr, 20), nRA); _v4store!(_padd(sr, 84), nIA)
+            _v4store!(_padd(sr, 148), nRB); _v4store!(_padd(sr, 212), nIB)
+            sRA = _v4load(_padd(sr, 24)); sIA = _v4load(_padd(sr, 88))
+            sRB = _v4load(_padd(sr, 152)); sIB = _v4load(_padd(sr, 216))
+            ncv = _v4splat(-unsafe_load(cbR, 97)); cv = _v4splat(unsafe_load(cbI, 97)); nicv = _v4splat(-unsafe_load(cbI, 97))
+            xRA = _v4load(_padd(sr, 0)); xIA = _v4load(_padd(sr, 64)); xRB = _v4load(_padd(sr, 128)); xIB = _v4load(_padd(sr, 192))
+            sRA = _v4fmadd(ncv, xRA, sRA); sRB = _v4fmadd(ncv, xRB, sRB); sIA = _v4fmadd(ncv, xIA, sIA); sIB = _v4fmadd(ncv, xIB, sIB)
+            sRA = _v4fmadd(cv, xIA, sRA); sRB = _v4fmadd(cv, xIB, sRB); sIA = _v4fmadd(nicv, xRA, sIA); sIB = _v4fmadd(nicv, xRB, sIB)
+            ncv = _v4splat(-unsafe_load(cbR, 98)); cv = _v4splat(unsafe_load(cbI, 98)); nicv = _v4splat(-unsafe_load(cbI, 98))
+            xRA = _v4load(_padd(sr, 4)); xIA = _v4load(_padd(sr, 68)); xRB = _v4load(_padd(sr, 132)); xIB = _v4load(_padd(sr, 196))
+            sRA = _v4fmadd(ncv, xRA, sRA); sRB = _v4fmadd(ncv, xRB, sRB); sIA = _v4fmadd(ncv, xIA, sIA); sIB = _v4fmadd(ncv, xIB, sIB)
+            sRA = _v4fmadd(cv, xIA, sRA); sRB = _v4fmadd(cv, xIB, sRB); sIA = _v4fmadd(nicv, xRA, sIA); sIB = _v4fmadd(nicv, xRB, sIB)
+            ncv = _v4splat(-unsafe_load(cbR, 99)); cv = _v4splat(unsafe_load(cbI, 99)); nicv = _v4splat(-unsafe_load(cbI, 99))
+            xRA = _v4load(_padd(sr, 8)); xIA = _v4load(_padd(sr, 72)); xRB = _v4load(_padd(sr, 136)); xIB = _v4load(_padd(sr, 200))
+            sRA = _v4fmadd(ncv, xRA, sRA); sRB = _v4fmadd(ncv, xRB, sRB); sIA = _v4fmadd(ncv, xIA, sIA); sIB = _v4fmadd(ncv, xIB, sIB)
+            sRA = _v4fmadd(cv, xIA, sRA); sRB = _v4fmadd(cv, xIB, sRB); sIA = _v4fmadd(nicv, xRA, sIA); sIB = _v4fmadd(nicv, xRB, sIB)
+            ncv = _v4splat(-unsafe_load(cbR, 100)); cv = _v4splat(unsafe_load(cbI, 100)); nicv = _v4splat(-unsafe_load(cbI, 100))
+            xRA = _v4load(_padd(sr, 12)); xIA = _v4load(_padd(sr, 76)); xRB = _v4load(_padd(sr, 140)); xIB = _v4load(_padd(sr, 204))
+            sRA = _v4fmadd(ncv, xRA, sRA); sRB = _v4fmadd(ncv, xRB, sRB); sIA = _v4fmadd(ncv, xIA, sIA); sIB = _v4fmadd(ncv, xIB, sIB)
+            sRA = _v4fmadd(cv, xIA, sRA); sRB = _v4fmadd(cv, xIB, sRB); sIA = _v4fmadd(nicv, xRA, sIA); sIB = _v4fmadd(nicv, xRB, sIB)
+            ncv = _v4splat(-unsafe_load(cbR, 101)); cv = _v4splat(unsafe_load(cbI, 101)); nicv = _v4splat(-unsafe_load(cbI, 101))
+            xRA = _v4load(_padd(sr, 16)); xIA = _v4load(_padd(sr, 80)); xRB = _v4load(_padd(sr, 144)); xIB = _v4load(_padd(sr, 208))
+            sRA = _v4fmadd(ncv, xRA, sRA); sRB = _v4fmadd(ncv, xRB, sRB); sIA = _v4fmadd(ncv, xIA, sIA); sIB = _v4fmadd(ncv, xIB, sIB)
+            sRA = _v4fmadd(cv, xIA, sRA); sRB = _v4fmadd(cv, xIB, sRB); sIA = _v4fmadd(nicv, xRA, sIA); sIB = _v4fmadd(nicv, xRB, sIB)
+            ncv = _v4splat(-unsafe_load(cbR, 102)); cv = _v4splat(unsafe_load(cbI, 102)); nicv = _v4splat(-unsafe_load(cbI, 102))
+            xRA = _v4load(_padd(sr, 20)); xIA = _v4load(_padd(sr, 84)); xRB = _v4load(_padd(sr, 148)); xIB = _v4load(_padd(sr, 212))
+            sRA = _v4fmadd(ncv, xRA, sRA); sRB = _v4fmadd(ncv, xRB, sRB); sIA = _v4fmadd(ncv, xIA, sIA); sIB = _v4fmadd(ncv, xIB, sIB)
+            sRA = _v4fmadd(cv, xIA, sRA); sRB = _v4fmadd(cv, xIB, sRB); sIA = _v4fmadd(nicv, xRA, sIA); sIB = _v4fmadd(nicv, xRB, sIB)
+            pr = _v4splat(unsafe_load(invR, 7)); pi = _v4splat(unsafe_load(invI, 7))
+            nRA = _v4add(_v4mul(pr, sRA), _v4mul(pi, sIA)); nIA = _v4sub(_v4mul(pr, sIA), _v4mul(pi, sRA))
+            nRB = _v4add(_v4mul(pr, sRB), _v4mul(pi, sIB)); nIB = _v4sub(_v4mul(pr, sIB), _v4mul(pi, sRB))
+            _v4store!(_padd(sr, 24), nRA); _v4store!(_padd(sr, 88), nIA)
+            _v4store!(_padd(sr, 152), nRB); _v4store!(_padd(sr, 216), nIB)
+            sRA = _v4load(_padd(sr, 28)); sIA = _v4load(_padd(sr, 92))
+            sRB = _v4load(_padd(sr, 156)); sIB = _v4load(_padd(sr, 220))
+            ncv = _v4splat(-unsafe_load(cbR, 113)); cv = _v4splat(unsafe_load(cbI, 113)); nicv = _v4splat(-unsafe_load(cbI, 113))
+            xRA = _v4load(_padd(sr, 0)); xIA = _v4load(_padd(sr, 64)); xRB = _v4load(_padd(sr, 128)); xIB = _v4load(_padd(sr, 192))
+            sRA = _v4fmadd(ncv, xRA, sRA); sRB = _v4fmadd(ncv, xRB, sRB); sIA = _v4fmadd(ncv, xIA, sIA); sIB = _v4fmadd(ncv, xIB, sIB)
+            sRA = _v4fmadd(cv, xIA, sRA); sRB = _v4fmadd(cv, xIB, sRB); sIA = _v4fmadd(nicv, xRA, sIA); sIB = _v4fmadd(nicv, xRB, sIB)
+            ncv = _v4splat(-unsafe_load(cbR, 114)); cv = _v4splat(unsafe_load(cbI, 114)); nicv = _v4splat(-unsafe_load(cbI, 114))
+            xRA = _v4load(_padd(sr, 4)); xIA = _v4load(_padd(sr, 68)); xRB = _v4load(_padd(sr, 132)); xIB = _v4load(_padd(sr, 196))
+            sRA = _v4fmadd(ncv, xRA, sRA); sRB = _v4fmadd(ncv, xRB, sRB); sIA = _v4fmadd(ncv, xIA, sIA); sIB = _v4fmadd(ncv, xIB, sIB)
+            sRA = _v4fmadd(cv, xIA, sRA); sRB = _v4fmadd(cv, xIB, sRB); sIA = _v4fmadd(nicv, xRA, sIA); sIB = _v4fmadd(nicv, xRB, sIB)
+            ncv = _v4splat(-unsafe_load(cbR, 115)); cv = _v4splat(unsafe_load(cbI, 115)); nicv = _v4splat(-unsafe_load(cbI, 115))
+            xRA = _v4load(_padd(sr, 8)); xIA = _v4load(_padd(sr, 72)); xRB = _v4load(_padd(sr, 136)); xIB = _v4load(_padd(sr, 200))
+            sRA = _v4fmadd(ncv, xRA, sRA); sRB = _v4fmadd(ncv, xRB, sRB); sIA = _v4fmadd(ncv, xIA, sIA); sIB = _v4fmadd(ncv, xIB, sIB)
+            sRA = _v4fmadd(cv, xIA, sRA); sRB = _v4fmadd(cv, xIB, sRB); sIA = _v4fmadd(nicv, xRA, sIA); sIB = _v4fmadd(nicv, xRB, sIB)
+            ncv = _v4splat(-unsafe_load(cbR, 116)); cv = _v4splat(unsafe_load(cbI, 116)); nicv = _v4splat(-unsafe_load(cbI, 116))
+            xRA = _v4load(_padd(sr, 12)); xIA = _v4load(_padd(sr, 76)); xRB = _v4load(_padd(sr, 140)); xIB = _v4load(_padd(sr, 204))
+            sRA = _v4fmadd(ncv, xRA, sRA); sRB = _v4fmadd(ncv, xRB, sRB); sIA = _v4fmadd(ncv, xIA, sIA); sIB = _v4fmadd(ncv, xIB, sIB)
+            sRA = _v4fmadd(cv, xIA, sRA); sRB = _v4fmadd(cv, xIB, sRB); sIA = _v4fmadd(nicv, xRA, sIA); sIB = _v4fmadd(nicv, xRB, sIB)
+            ncv = _v4splat(-unsafe_load(cbR, 117)); cv = _v4splat(unsafe_load(cbI, 117)); nicv = _v4splat(-unsafe_load(cbI, 117))
+            xRA = _v4load(_padd(sr, 16)); xIA = _v4load(_padd(sr, 80)); xRB = _v4load(_padd(sr, 144)); xIB = _v4load(_padd(sr, 208))
+            sRA = _v4fmadd(ncv, xRA, sRA); sRB = _v4fmadd(ncv, xRB, sRB); sIA = _v4fmadd(ncv, xIA, sIA); sIB = _v4fmadd(ncv, xIB, sIB)
+            sRA = _v4fmadd(cv, xIA, sRA); sRB = _v4fmadd(cv, xIB, sRB); sIA = _v4fmadd(nicv, xRA, sIA); sIB = _v4fmadd(nicv, xRB, sIB)
+            ncv = _v4splat(-unsafe_load(cbR, 118)); cv = _v4splat(unsafe_load(cbI, 118)); nicv = _v4splat(-unsafe_load(cbI, 118))
+            xRA = _v4load(_padd(sr, 20)); xIA = _v4load(_padd(sr, 84)); xRB = _v4load(_padd(sr, 148)); xIB = _v4load(_padd(sr, 212))
+            sRA = _v4fmadd(ncv, xRA, sRA); sRB = _v4fmadd(ncv, xRB, sRB); sIA = _v4fmadd(ncv, xIA, sIA); sIB = _v4fmadd(ncv, xIB, sIB)
+            sRA = _v4fmadd(cv, xIA, sRA); sRB = _v4fmadd(cv, xIB, sRB); sIA = _v4fmadd(nicv, xRA, sIA); sIB = _v4fmadd(nicv, xRB, sIB)
+            ncv = _v4splat(-unsafe_load(cbR, 119)); cv = _v4splat(unsafe_load(cbI, 119)); nicv = _v4splat(-unsafe_load(cbI, 119))
+            xRA = _v4load(_padd(sr, 24)); xIA = _v4load(_padd(sr, 88)); xRB = _v4load(_padd(sr, 152)); xIB = _v4load(_padd(sr, 216))
+            sRA = _v4fmadd(ncv, xRA, sRA); sRB = _v4fmadd(ncv, xRB, sRB); sIA = _v4fmadd(ncv, xIA, sIA); sIB = _v4fmadd(ncv, xIB, sIB)
+            sRA = _v4fmadd(cv, xIA, sRA); sRB = _v4fmadd(cv, xIB, sRB); sIA = _v4fmadd(nicv, xRA, sIA); sIB = _v4fmadd(nicv, xRB, sIB)
+            pr = _v4splat(unsafe_load(invR, 8)); pi = _v4splat(unsafe_load(invI, 8))
+            nRA = _v4add(_v4mul(pr, sRA), _v4mul(pi, sIA)); nIA = _v4sub(_v4mul(pr, sIA), _v4mul(pi, sRA))
+            nRB = _v4add(_v4mul(pr, sRB), _v4mul(pi, sIB)); nIB = _v4sub(_v4mul(pr, sIB), _v4mul(pi, sRB))
+            _v4store!(_padd(sr, 28), nRA); _v4store!(_padd(sr, 92), nIA)
+            _v4store!(_padd(sr, 156), nRB); _v4store!(_padd(sr, 220), nIB)
+            sRA = _v4load(_padd(sr, 32)); sIA = _v4load(_padd(sr, 96))
+            sRB = _v4load(_padd(sr, 160)); sIB = _v4load(_padd(sr, 224))
+            ncv = _v4splat(-unsafe_load(cbR, 129)); cv = _v4splat(unsafe_load(cbI, 129)); nicv = _v4splat(-unsafe_load(cbI, 129))
+            xRA = _v4load(_padd(sr, 0)); xIA = _v4load(_padd(sr, 64)); xRB = _v4load(_padd(sr, 128)); xIB = _v4load(_padd(sr, 192))
+            sRA = _v4fmadd(ncv, xRA, sRA); sRB = _v4fmadd(ncv, xRB, sRB); sIA = _v4fmadd(ncv, xIA, sIA); sIB = _v4fmadd(ncv, xIB, sIB)
+            sRA = _v4fmadd(cv, xIA, sRA); sRB = _v4fmadd(cv, xIB, sRB); sIA = _v4fmadd(nicv, xRA, sIA); sIB = _v4fmadd(nicv, xRB, sIB)
+            ncv = _v4splat(-unsafe_load(cbR, 130)); cv = _v4splat(unsafe_load(cbI, 130)); nicv = _v4splat(-unsafe_load(cbI, 130))
+            xRA = _v4load(_padd(sr, 4)); xIA = _v4load(_padd(sr, 68)); xRB = _v4load(_padd(sr, 132)); xIB = _v4load(_padd(sr, 196))
+            sRA = _v4fmadd(ncv, xRA, sRA); sRB = _v4fmadd(ncv, xRB, sRB); sIA = _v4fmadd(ncv, xIA, sIA); sIB = _v4fmadd(ncv, xIB, sIB)
+            sRA = _v4fmadd(cv, xIA, sRA); sRB = _v4fmadd(cv, xIB, sRB); sIA = _v4fmadd(nicv, xRA, sIA); sIB = _v4fmadd(nicv, xRB, sIB)
+            ncv = _v4splat(-unsafe_load(cbR, 131)); cv = _v4splat(unsafe_load(cbI, 131)); nicv = _v4splat(-unsafe_load(cbI, 131))
+            xRA = _v4load(_padd(sr, 8)); xIA = _v4load(_padd(sr, 72)); xRB = _v4load(_padd(sr, 136)); xIB = _v4load(_padd(sr, 200))
+            sRA = _v4fmadd(ncv, xRA, sRA); sRB = _v4fmadd(ncv, xRB, sRB); sIA = _v4fmadd(ncv, xIA, sIA); sIB = _v4fmadd(ncv, xIB, sIB)
+            sRA = _v4fmadd(cv, xIA, sRA); sRB = _v4fmadd(cv, xIB, sRB); sIA = _v4fmadd(nicv, xRA, sIA); sIB = _v4fmadd(nicv, xRB, sIB)
+            ncv = _v4splat(-unsafe_load(cbR, 132)); cv = _v4splat(unsafe_load(cbI, 132)); nicv = _v4splat(-unsafe_load(cbI, 132))
+            xRA = _v4load(_padd(sr, 12)); xIA = _v4load(_padd(sr, 76)); xRB = _v4load(_padd(sr, 140)); xIB = _v4load(_padd(sr, 204))
+            sRA = _v4fmadd(ncv, xRA, sRA); sRB = _v4fmadd(ncv, xRB, sRB); sIA = _v4fmadd(ncv, xIA, sIA); sIB = _v4fmadd(ncv, xIB, sIB)
+            sRA = _v4fmadd(cv, xIA, sRA); sRB = _v4fmadd(cv, xIB, sRB); sIA = _v4fmadd(nicv, xRA, sIA); sIB = _v4fmadd(nicv, xRB, sIB)
+            ncv = _v4splat(-unsafe_load(cbR, 133)); cv = _v4splat(unsafe_load(cbI, 133)); nicv = _v4splat(-unsafe_load(cbI, 133))
+            xRA = _v4load(_padd(sr, 16)); xIA = _v4load(_padd(sr, 80)); xRB = _v4load(_padd(sr, 144)); xIB = _v4load(_padd(sr, 208))
+            sRA = _v4fmadd(ncv, xRA, sRA); sRB = _v4fmadd(ncv, xRB, sRB); sIA = _v4fmadd(ncv, xIA, sIA); sIB = _v4fmadd(ncv, xIB, sIB)
+            sRA = _v4fmadd(cv, xIA, sRA); sRB = _v4fmadd(cv, xIB, sRB); sIA = _v4fmadd(nicv, xRA, sIA); sIB = _v4fmadd(nicv, xRB, sIB)
+            ncv = _v4splat(-unsafe_load(cbR, 134)); cv = _v4splat(unsafe_load(cbI, 134)); nicv = _v4splat(-unsafe_load(cbI, 134))
+            xRA = _v4load(_padd(sr, 20)); xIA = _v4load(_padd(sr, 84)); xRB = _v4load(_padd(sr, 148)); xIB = _v4load(_padd(sr, 212))
+            sRA = _v4fmadd(ncv, xRA, sRA); sRB = _v4fmadd(ncv, xRB, sRB); sIA = _v4fmadd(ncv, xIA, sIA); sIB = _v4fmadd(ncv, xIB, sIB)
+            sRA = _v4fmadd(cv, xIA, sRA); sRB = _v4fmadd(cv, xIB, sRB); sIA = _v4fmadd(nicv, xRA, sIA); sIB = _v4fmadd(nicv, xRB, sIB)
+            ncv = _v4splat(-unsafe_load(cbR, 135)); cv = _v4splat(unsafe_load(cbI, 135)); nicv = _v4splat(-unsafe_load(cbI, 135))
+            xRA = _v4load(_padd(sr, 24)); xIA = _v4load(_padd(sr, 88)); xRB = _v4load(_padd(sr, 152)); xIB = _v4load(_padd(sr, 216))
+            sRA = _v4fmadd(ncv, xRA, sRA); sRB = _v4fmadd(ncv, xRB, sRB); sIA = _v4fmadd(ncv, xIA, sIA); sIB = _v4fmadd(ncv, xIB, sIB)
+            sRA = _v4fmadd(cv, xIA, sRA); sRB = _v4fmadd(cv, xIB, sRB); sIA = _v4fmadd(nicv, xRA, sIA); sIB = _v4fmadd(nicv, xRB, sIB)
+            ncv = _v4splat(-unsafe_load(cbR, 136)); cv = _v4splat(unsafe_load(cbI, 136)); nicv = _v4splat(-unsafe_load(cbI, 136))
+            xRA = _v4load(_padd(sr, 28)); xIA = _v4load(_padd(sr, 92)); xRB = _v4load(_padd(sr, 156)); xIB = _v4load(_padd(sr, 220))
+            sRA = _v4fmadd(ncv, xRA, sRA); sRB = _v4fmadd(ncv, xRB, sRB); sIA = _v4fmadd(ncv, xIA, sIA); sIB = _v4fmadd(ncv, xIB, sIB)
+            sRA = _v4fmadd(cv, xIA, sRA); sRB = _v4fmadd(cv, xIB, sRB); sIA = _v4fmadd(nicv, xRA, sIA); sIB = _v4fmadd(nicv, xRB, sIB)
+            pr = _v4splat(unsafe_load(invR, 9)); pi = _v4splat(unsafe_load(invI, 9))
+            nRA = _v4add(_v4mul(pr, sRA), _v4mul(pi, sIA)); nIA = _v4sub(_v4mul(pr, sIA), _v4mul(pi, sRA))
+            nRB = _v4add(_v4mul(pr, sRB), _v4mul(pi, sIB)); nIB = _v4sub(_v4mul(pr, sIB), _v4mul(pi, sRB))
+            _v4store!(_padd(sr, 32), nRA); _v4store!(_padd(sr, 96), nIA)
+            _v4store!(_padd(sr, 160), nRB); _v4store!(_padd(sr, 224), nIB)
+            sRA = _v4load(_padd(sr, 36)); sIA = _v4load(_padd(sr, 100))
+            sRB = _v4load(_padd(sr, 164)); sIB = _v4load(_padd(sr, 228))
+            ncv = _v4splat(-unsafe_load(cbR, 145)); cv = _v4splat(unsafe_load(cbI, 145)); nicv = _v4splat(-unsafe_load(cbI, 145))
+            xRA = _v4load(_padd(sr, 0)); xIA = _v4load(_padd(sr, 64)); xRB = _v4load(_padd(sr, 128)); xIB = _v4load(_padd(sr, 192))
+            sRA = _v4fmadd(ncv, xRA, sRA); sRB = _v4fmadd(ncv, xRB, sRB); sIA = _v4fmadd(ncv, xIA, sIA); sIB = _v4fmadd(ncv, xIB, sIB)
+            sRA = _v4fmadd(cv, xIA, sRA); sRB = _v4fmadd(cv, xIB, sRB); sIA = _v4fmadd(nicv, xRA, sIA); sIB = _v4fmadd(nicv, xRB, sIB)
+            ncv = _v4splat(-unsafe_load(cbR, 146)); cv = _v4splat(unsafe_load(cbI, 146)); nicv = _v4splat(-unsafe_load(cbI, 146))
+            xRA = _v4load(_padd(sr, 4)); xIA = _v4load(_padd(sr, 68)); xRB = _v4load(_padd(sr, 132)); xIB = _v4load(_padd(sr, 196))
+            sRA = _v4fmadd(ncv, xRA, sRA); sRB = _v4fmadd(ncv, xRB, sRB); sIA = _v4fmadd(ncv, xIA, sIA); sIB = _v4fmadd(ncv, xIB, sIB)
+            sRA = _v4fmadd(cv, xIA, sRA); sRB = _v4fmadd(cv, xIB, sRB); sIA = _v4fmadd(nicv, xRA, sIA); sIB = _v4fmadd(nicv, xRB, sIB)
+            ncv = _v4splat(-unsafe_load(cbR, 147)); cv = _v4splat(unsafe_load(cbI, 147)); nicv = _v4splat(-unsafe_load(cbI, 147))
+            xRA = _v4load(_padd(sr, 8)); xIA = _v4load(_padd(sr, 72)); xRB = _v4load(_padd(sr, 136)); xIB = _v4load(_padd(sr, 200))
+            sRA = _v4fmadd(ncv, xRA, sRA); sRB = _v4fmadd(ncv, xRB, sRB); sIA = _v4fmadd(ncv, xIA, sIA); sIB = _v4fmadd(ncv, xIB, sIB)
+            sRA = _v4fmadd(cv, xIA, sRA); sRB = _v4fmadd(cv, xIB, sRB); sIA = _v4fmadd(nicv, xRA, sIA); sIB = _v4fmadd(nicv, xRB, sIB)
+            ncv = _v4splat(-unsafe_load(cbR, 148)); cv = _v4splat(unsafe_load(cbI, 148)); nicv = _v4splat(-unsafe_load(cbI, 148))
+            xRA = _v4load(_padd(sr, 12)); xIA = _v4load(_padd(sr, 76)); xRB = _v4load(_padd(sr, 140)); xIB = _v4load(_padd(sr, 204))
+            sRA = _v4fmadd(ncv, xRA, sRA); sRB = _v4fmadd(ncv, xRB, sRB); sIA = _v4fmadd(ncv, xIA, sIA); sIB = _v4fmadd(ncv, xIB, sIB)
+            sRA = _v4fmadd(cv, xIA, sRA); sRB = _v4fmadd(cv, xIB, sRB); sIA = _v4fmadd(nicv, xRA, sIA); sIB = _v4fmadd(nicv, xRB, sIB)
+            ncv = _v4splat(-unsafe_load(cbR, 149)); cv = _v4splat(unsafe_load(cbI, 149)); nicv = _v4splat(-unsafe_load(cbI, 149))
+            xRA = _v4load(_padd(sr, 16)); xIA = _v4load(_padd(sr, 80)); xRB = _v4load(_padd(sr, 144)); xIB = _v4load(_padd(sr, 208))
+            sRA = _v4fmadd(ncv, xRA, sRA); sRB = _v4fmadd(ncv, xRB, sRB); sIA = _v4fmadd(ncv, xIA, sIA); sIB = _v4fmadd(ncv, xIB, sIB)
+            sRA = _v4fmadd(cv, xIA, sRA); sRB = _v4fmadd(cv, xIB, sRB); sIA = _v4fmadd(nicv, xRA, sIA); sIB = _v4fmadd(nicv, xRB, sIB)
+            ncv = _v4splat(-unsafe_load(cbR, 150)); cv = _v4splat(unsafe_load(cbI, 150)); nicv = _v4splat(-unsafe_load(cbI, 150))
+            xRA = _v4load(_padd(sr, 20)); xIA = _v4load(_padd(sr, 84)); xRB = _v4load(_padd(sr, 148)); xIB = _v4load(_padd(sr, 212))
+            sRA = _v4fmadd(ncv, xRA, sRA); sRB = _v4fmadd(ncv, xRB, sRB); sIA = _v4fmadd(ncv, xIA, sIA); sIB = _v4fmadd(ncv, xIB, sIB)
+            sRA = _v4fmadd(cv, xIA, sRA); sRB = _v4fmadd(cv, xIB, sRB); sIA = _v4fmadd(nicv, xRA, sIA); sIB = _v4fmadd(nicv, xRB, sIB)
+            ncv = _v4splat(-unsafe_load(cbR, 151)); cv = _v4splat(unsafe_load(cbI, 151)); nicv = _v4splat(-unsafe_load(cbI, 151))
+            xRA = _v4load(_padd(sr, 24)); xIA = _v4load(_padd(sr, 88)); xRB = _v4load(_padd(sr, 152)); xIB = _v4load(_padd(sr, 216))
+            sRA = _v4fmadd(ncv, xRA, sRA); sRB = _v4fmadd(ncv, xRB, sRB); sIA = _v4fmadd(ncv, xIA, sIA); sIB = _v4fmadd(ncv, xIB, sIB)
+            sRA = _v4fmadd(cv, xIA, sRA); sRB = _v4fmadd(cv, xIB, sRB); sIA = _v4fmadd(nicv, xRA, sIA); sIB = _v4fmadd(nicv, xRB, sIB)
+            ncv = _v4splat(-unsafe_load(cbR, 152)); cv = _v4splat(unsafe_load(cbI, 152)); nicv = _v4splat(-unsafe_load(cbI, 152))
+            xRA = _v4load(_padd(sr, 28)); xIA = _v4load(_padd(sr, 92)); xRB = _v4load(_padd(sr, 156)); xIB = _v4load(_padd(sr, 220))
+            sRA = _v4fmadd(ncv, xRA, sRA); sRB = _v4fmadd(ncv, xRB, sRB); sIA = _v4fmadd(ncv, xIA, sIA); sIB = _v4fmadd(ncv, xIB, sIB)
+            sRA = _v4fmadd(cv, xIA, sRA); sRB = _v4fmadd(cv, xIB, sRB); sIA = _v4fmadd(nicv, xRA, sIA); sIB = _v4fmadd(nicv, xRB, sIB)
+            ncv = _v4splat(-unsafe_load(cbR, 153)); cv = _v4splat(unsafe_load(cbI, 153)); nicv = _v4splat(-unsafe_load(cbI, 153))
+            xRA = _v4load(_padd(sr, 32)); xIA = _v4load(_padd(sr, 96)); xRB = _v4load(_padd(sr, 160)); xIB = _v4load(_padd(sr, 224))
+            sRA = _v4fmadd(ncv, xRA, sRA); sRB = _v4fmadd(ncv, xRB, sRB); sIA = _v4fmadd(ncv, xIA, sIA); sIB = _v4fmadd(ncv, xIB, sIB)
+            sRA = _v4fmadd(cv, xIA, sRA); sRB = _v4fmadd(cv, xIB, sRB); sIA = _v4fmadd(nicv, xRA, sIA); sIB = _v4fmadd(nicv, xRB, sIB)
+            pr = _v4splat(unsafe_load(invR, 10)); pi = _v4splat(unsafe_load(invI, 10))
+            nRA = _v4add(_v4mul(pr, sRA), _v4mul(pi, sIA)); nIA = _v4sub(_v4mul(pr, sIA), _v4mul(pi, sRA))
+            nRB = _v4add(_v4mul(pr, sRB), _v4mul(pi, sIB)); nIB = _v4sub(_v4mul(pr, sIB), _v4mul(pi, sRB))
+            _v4store!(_padd(sr, 36), nRA); _v4store!(_padd(sr, 100), nIA)
+            _v4store!(_padd(sr, 164), nRB); _v4store!(_padd(sr, 228), nIB)
+            sRA = _v4load(_padd(sr, 40)); sIA = _v4load(_padd(sr, 104))
+            sRB = _v4load(_padd(sr, 168)); sIB = _v4load(_padd(sr, 232))
+            ncv = _v4splat(-unsafe_load(cbR, 161)); cv = _v4splat(unsafe_load(cbI, 161)); nicv = _v4splat(-unsafe_load(cbI, 161))
+            xRA = _v4load(_padd(sr, 0)); xIA = _v4load(_padd(sr, 64)); xRB = _v4load(_padd(sr, 128)); xIB = _v4load(_padd(sr, 192))
+            sRA = _v4fmadd(ncv, xRA, sRA); sRB = _v4fmadd(ncv, xRB, sRB); sIA = _v4fmadd(ncv, xIA, sIA); sIB = _v4fmadd(ncv, xIB, sIB)
+            sRA = _v4fmadd(cv, xIA, sRA); sRB = _v4fmadd(cv, xIB, sRB); sIA = _v4fmadd(nicv, xRA, sIA); sIB = _v4fmadd(nicv, xRB, sIB)
+            ncv = _v4splat(-unsafe_load(cbR, 162)); cv = _v4splat(unsafe_load(cbI, 162)); nicv = _v4splat(-unsafe_load(cbI, 162))
+            xRA = _v4load(_padd(sr, 4)); xIA = _v4load(_padd(sr, 68)); xRB = _v4load(_padd(sr, 132)); xIB = _v4load(_padd(sr, 196))
+            sRA = _v4fmadd(ncv, xRA, sRA); sRB = _v4fmadd(ncv, xRB, sRB); sIA = _v4fmadd(ncv, xIA, sIA); sIB = _v4fmadd(ncv, xIB, sIB)
+            sRA = _v4fmadd(cv, xIA, sRA); sRB = _v4fmadd(cv, xIB, sRB); sIA = _v4fmadd(nicv, xRA, sIA); sIB = _v4fmadd(nicv, xRB, sIB)
+            ncv = _v4splat(-unsafe_load(cbR, 163)); cv = _v4splat(unsafe_load(cbI, 163)); nicv = _v4splat(-unsafe_load(cbI, 163))
+            xRA = _v4load(_padd(sr, 8)); xIA = _v4load(_padd(sr, 72)); xRB = _v4load(_padd(sr, 136)); xIB = _v4load(_padd(sr, 200))
+            sRA = _v4fmadd(ncv, xRA, sRA); sRB = _v4fmadd(ncv, xRB, sRB); sIA = _v4fmadd(ncv, xIA, sIA); sIB = _v4fmadd(ncv, xIB, sIB)
+            sRA = _v4fmadd(cv, xIA, sRA); sRB = _v4fmadd(cv, xIB, sRB); sIA = _v4fmadd(nicv, xRA, sIA); sIB = _v4fmadd(nicv, xRB, sIB)
+            ncv = _v4splat(-unsafe_load(cbR, 164)); cv = _v4splat(unsafe_load(cbI, 164)); nicv = _v4splat(-unsafe_load(cbI, 164))
+            xRA = _v4load(_padd(sr, 12)); xIA = _v4load(_padd(sr, 76)); xRB = _v4load(_padd(sr, 140)); xIB = _v4load(_padd(sr, 204))
+            sRA = _v4fmadd(ncv, xRA, sRA); sRB = _v4fmadd(ncv, xRB, sRB); sIA = _v4fmadd(ncv, xIA, sIA); sIB = _v4fmadd(ncv, xIB, sIB)
+            sRA = _v4fmadd(cv, xIA, sRA); sRB = _v4fmadd(cv, xIB, sRB); sIA = _v4fmadd(nicv, xRA, sIA); sIB = _v4fmadd(nicv, xRB, sIB)
+            ncv = _v4splat(-unsafe_load(cbR, 165)); cv = _v4splat(unsafe_load(cbI, 165)); nicv = _v4splat(-unsafe_load(cbI, 165))
+            xRA = _v4load(_padd(sr, 16)); xIA = _v4load(_padd(sr, 80)); xRB = _v4load(_padd(sr, 144)); xIB = _v4load(_padd(sr, 208))
+            sRA = _v4fmadd(ncv, xRA, sRA); sRB = _v4fmadd(ncv, xRB, sRB); sIA = _v4fmadd(ncv, xIA, sIA); sIB = _v4fmadd(ncv, xIB, sIB)
+            sRA = _v4fmadd(cv, xIA, sRA); sRB = _v4fmadd(cv, xIB, sRB); sIA = _v4fmadd(nicv, xRA, sIA); sIB = _v4fmadd(nicv, xRB, sIB)
+            ncv = _v4splat(-unsafe_load(cbR, 166)); cv = _v4splat(unsafe_load(cbI, 166)); nicv = _v4splat(-unsafe_load(cbI, 166))
+            xRA = _v4load(_padd(sr, 20)); xIA = _v4load(_padd(sr, 84)); xRB = _v4load(_padd(sr, 148)); xIB = _v4load(_padd(sr, 212))
+            sRA = _v4fmadd(ncv, xRA, sRA); sRB = _v4fmadd(ncv, xRB, sRB); sIA = _v4fmadd(ncv, xIA, sIA); sIB = _v4fmadd(ncv, xIB, sIB)
+            sRA = _v4fmadd(cv, xIA, sRA); sRB = _v4fmadd(cv, xIB, sRB); sIA = _v4fmadd(nicv, xRA, sIA); sIB = _v4fmadd(nicv, xRB, sIB)
+            ncv = _v4splat(-unsafe_load(cbR, 167)); cv = _v4splat(unsafe_load(cbI, 167)); nicv = _v4splat(-unsafe_load(cbI, 167))
+            xRA = _v4load(_padd(sr, 24)); xIA = _v4load(_padd(sr, 88)); xRB = _v4load(_padd(sr, 152)); xIB = _v4load(_padd(sr, 216))
+            sRA = _v4fmadd(ncv, xRA, sRA); sRB = _v4fmadd(ncv, xRB, sRB); sIA = _v4fmadd(ncv, xIA, sIA); sIB = _v4fmadd(ncv, xIB, sIB)
+            sRA = _v4fmadd(cv, xIA, sRA); sRB = _v4fmadd(cv, xIB, sRB); sIA = _v4fmadd(nicv, xRA, sIA); sIB = _v4fmadd(nicv, xRB, sIB)
+            ncv = _v4splat(-unsafe_load(cbR, 168)); cv = _v4splat(unsafe_load(cbI, 168)); nicv = _v4splat(-unsafe_load(cbI, 168))
+            xRA = _v4load(_padd(sr, 28)); xIA = _v4load(_padd(sr, 92)); xRB = _v4load(_padd(sr, 156)); xIB = _v4load(_padd(sr, 220))
+            sRA = _v4fmadd(ncv, xRA, sRA); sRB = _v4fmadd(ncv, xRB, sRB); sIA = _v4fmadd(ncv, xIA, sIA); sIB = _v4fmadd(ncv, xIB, sIB)
+            sRA = _v4fmadd(cv, xIA, sRA); sRB = _v4fmadd(cv, xIB, sRB); sIA = _v4fmadd(nicv, xRA, sIA); sIB = _v4fmadd(nicv, xRB, sIB)
+            ncv = _v4splat(-unsafe_load(cbR, 169)); cv = _v4splat(unsafe_load(cbI, 169)); nicv = _v4splat(-unsafe_load(cbI, 169))
+            xRA = _v4load(_padd(sr, 32)); xIA = _v4load(_padd(sr, 96)); xRB = _v4load(_padd(sr, 160)); xIB = _v4load(_padd(sr, 224))
+            sRA = _v4fmadd(ncv, xRA, sRA); sRB = _v4fmadd(ncv, xRB, sRB); sIA = _v4fmadd(ncv, xIA, sIA); sIB = _v4fmadd(ncv, xIB, sIB)
+            sRA = _v4fmadd(cv, xIA, sRA); sRB = _v4fmadd(cv, xIB, sRB); sIA = _v4fmadd(nicv, xRA, sIA); sIB = _v4fmadd(nicv, xRB, sIB)
+            ncv = _v4splat(-unsafe_load(cbR, 170)); cv = _v4splat(unsafe_load(cbI, 170)); nicv = _v4splat(-unsafe_load(cbI, 170))
+            xRA = _v4load(_padd(sr, 36)); xIA = _v4load(_padd(sr, 100)); xRB = _v4load(_padd(sr, 164)); xIB = _v4load(_padd(sr, 228))
+            sRA = _v4fmadd(ncv, xRA, sRA); sRB = _v4fmadd(ncv, xRB, sRB); sIA = _v4fmadd(ncv, xIA, sIA); sIB = _v4fmadd(ncv, xIB, sIB)
+            sRA = _v4fmadd(cv, xIA, sRA); sRB = _v4fmadd(cv, xIB, sRB); sIA = _v4fmadd(nicv, xRA, sIA); sIB = _v4fmadd(nicv, xRB, sIB)
+            pr = _v4splat(unsafe_load(invR, 11)); pi = _v4splat(unsafe_load(invI, 11))
+            nRA = _v4add(_v4mul(pr, sRA), _v4mul(pi, sIA)); nIA = _v4sub(_v4mul(pr, sIA), _v4mul(pi, sRA))
+            nRB = _v4add(_v4mul(pr, sRB), _v4mul(pi, sIB)); nIB = _v4sub(_v4mul(pr, sIB), _v4mul(pi, sRB))
+            _v4store!(_padd(sr, 40), nRA); _v4store!(_padd(sr, 104), nIA)
+            _v4store!(_padd(sr, 168), nRB); _v4store!(_padd(sr, 232), nIB)
+            sRA = _v4load(_padd(sr, 44)); sIA = _v4load(_padd(sr, 108))
+            sRB = _v4load(_padd(sr, 172)); sIB = _v4load(_padd(sr, 236))
+            ncv = _v4splat(-unsafe_load(cbR, 177)); cv = _v4splat(unsafe_load(cbI, 177)); nicv = _v4splat(-unsafe_load(cbI, 177))
+            xRA = _v4load(_padd(sr, 0)); xIA = _v4load(_padd(sr, 64)); xRB = _v4load(_padd(sr, 128)); xIB = _v4load(_padd(sr, 192))
+            sRA = _v4fmadd(ncv, xRA, sRA); sRB = _v4fmadd(ncv, xRB, sRB); sIA = _v4fmadd(ncv, xIA, sIA); sIB = _v4fmadd(ncv, xIB, sIB)
+            sRA = _v4fmadd(cv, xIA, sRA); sRB = _v4fmadd(cv, xIB, sRB); sIA = _v4fmadd(nicv, xRA, sIA); sIB = _v4fmadd(nicv, xRB, sIB)
+            ncv = _v4splat(-unsafe_load(cbR, 178)); cv = _v4splat(unsafe_load(cbI, 178)); nicv = _v4splat(-unsafe_load(cbI, 178))
+            xRA = _v4load(_padd(sr, 4)); xIA = _v4load(_padd(sr, 68)); xRB = _v4load(_padd(sr, 132)); xIB = _v4load(_padd(sr, 196))
+            sRA = _v4fmadd(ncv, xRA, sRA); sRB = _v4fmadd(ncv, xRB, sRB); sIA = _v4fmadd(ncv, xIA, sIA); sIB = _v4fmadd(ncv, xIB, sIB)
+            sRA = _v4fmadd(cv, xIA, sRA); sRB = _v4fmadd(cv, xIB, sRB); sIA = _v4fmadd(nicv, xRA, sIA); sIB = _v4fmadd(nicv, xRB, sIB)
+            ncv = _v4splat(-unsafe_load(cbR, 179)); cv = _v4splat(unsafe_load(cbI, 179)); nicv = _v4splat(-unsafe_load(cbI, 179))
+            xRA = _v4load(_padd(sr, 8)); xIA = _v4load(_padd(sr, 72)); xRB = _v4load(_padd(sr, 136)); xIB = _v4load(_padd(sr, 200))
+            sRA = _v4fmadd(ncv, xRA, sRA); sRB = _v4fmadd(ncv, xRB, sRB); sIA = _v4fmadd(ncv, xIA, sIA); sIB = _v4fmadd(ncv, xIB, sIB)
+            sRA = _v4fmadd(cv, xIA, sRA); sRB = _v4fmadd(cv, xIB, sRB); sIA = _v4fmadd(nicv, xRA, sIA); sIB = _v4fmadd(nicv, xRB, sIB)
+            ncv = _v4splat(-unsafe_load(cbR, 180)); cv = _v4splat(unsafe_load(cbI, 180)); nicv = _v4splat(-unsafe_load(cbI, 180))
+            xRA = _v4load(_padd(sr, 12)); xIA = _v4load(_padd(sr, 76)); xRB = _v4load(_padd(sr, 140)); xIB = _v4load(_padd(sr, 204))
+            sRA = _v4fmadd(ncv, xRA, sRA); sRB = _v4fmadd(ncv, xRB, sRB); sIA = _v4fmadd(ncv, xIA, sIA); sIB = _v4fmadd(ncv, xIB, sIB)
+            sRA = _v4fmadd(cv, xIA, sRA); sRB = _v4fmadd(cv, xIB, sRB); sIA = _v4fmadd(nicv, xRA, sIA); sIB = _v4fmadd(nicv, xRB, sIB)
+            ncv = _v4splat(-unsafe_load(cbR, 181)); cv = _v4splat(unsafe_load(cbI, 181)); nicv = _v4splat(-unsafe_load(cbI, 181))
+            xRA = _v4load(_padd(sr, 16)); xIA = _v4load(_padd(sr, 80)); xRB = _v4load(_padd(sr, 144)); xIB = _v4load(_padd(sr, 208))
+            sRA = _v4fmadd(ncv, xRA, sRA); sRB = _v4fmadd(ncv, xRB, sRB); sIA = _v4fmadd(ncv, xIA, sIA); sIB = _v4fmadd(ncv, xIB, sIB)
+            sRA = _v4fmadd(cv, xIA, sRA); sRB = _v4fmadd(cv, xIB, sRB); sIA = _v4fmadd(nicv, xRA, sIA); sIB = _v4fmadd(nicv, xRB, sIB)
+            ncv = _v4splat(-unsafe_load(cbR, 182)); cv = _v4splat(unsafe_load(cbI, 182)); nicv = _v4splat(-unsafe_load(cbI, 182))
+            xRA = _v4load(_padd(sr, 20)); xIA = _v4load(_padd(sr, 84)); xRB = _v4load(_padd(sr, 148)); xIB = _v4load(_padd(sr, 212))
+            sRA = _v4fmadd(ncv, xRA, sRA); sRB = _v4fmadd(ncv, xRB, sRB); sIA = _v4fmadd(ncv, xIA, sIA); sIB = _v4fmadd(ncv, xIB, sIB)
+            sRA = _v4fmadd(cv, xIA, sRA); sRB = _v4fmadd(cv, xIB, sRB); sIA = _v4fmadd(nicv, xRA, sIA); sIB = _v4fmadd(nicv, xRB, sIB)
+            ncv = _v4splat(-unsafe_load(cbR, 183)); cv = _v4splat(unsafe_load(cbI, 183)); nicv = _v4splat(-unsafe_load(cbI, 183))
+            xRA = _v4load(_padd(sr, 24)); xIA = _v4load(_padd(sr, 88)); xRB = _v4load(_padd(sr, 152)); xIB = _v4load(_padd(sr, 216))
+            sRA = _v4fmadd(ncv, xRA, sRA); sRB = _v4fmadd(ncv, xRB, sRB); sIA = _v4fmadd(ncv, xIA, sIA); sIB = _v4fmadd(ncv, xIB, sIB)
+            sRA = _v4fmadd(cv, xIA, sRA); sRB = _v4fmadd(cv, xIB, sRB); sIA = _v4fmadd(nicv, xRA, sIA); sIB = _v4fmadd(nicv, xRB, sIB)
+            ncv = _v4splat(-unsafe_load(cbR, 184)); cv = _v4splat(unsafe_load(cbI, 184)); nicv = _v4splat(-unsafe_load(cbI, 184))
+            xRA = _v4load(_padd(sr, 28)); xIA = _v4load(_padd(sr, 92)); xRB = _v4load(_padd(sr, 156)); xIB = _v4load(_padd(sr, 220))
+            sRA = _v4fmadd(ncv, xRA, sRA); sRB = _v4fmadd(ncv, xRB, sRB); sIA = _v4fmadd(ncv, xIA, sIA); sIB = _v4fmadd(ncv, xIB, sIB)
+            sRA = _v4fmadd(cv, xIA, sRA); sRB = _v4fmadd(cv, xIB, sRB); sIA = _v4fmadd(nicv, xRA, sIA); sIB = _v4fmadd(nicv, xRB, sIB)
+            ncv = _v4splat(-unsafe_load(cbR, 185)); cv = _v4splat(unsafe_load(cbI, 185)); nicv = _v4splat(-unsafe_load(cbI, 185))
+            xRA = _v4load(_padd(sr, 32)); xIA = _v4load(_padd(sr, 96)); xRB = _v4load(_padd(sr, 160)); xIB = _v4load(_padd(sr, 224))
+            sRA = _v4fmadd(ncv, xRA, sRA); sRB = _v4fmadd(ncv, xRB, sRB); sIA = _v4fmadd(ncv, xIA, sIA); sIB = _v4fmadd(ncv, xIB, sIB)
+            sRA = _v4fmadd(cv, xIA, sRA); sRB = _v4fmadd(cv, xIB, sRB); sIA = _v4fmadd(nicv, xRA, sIA); sIB = _v4fmadd(nicv, xRB, sIB)
+            ncv = _v4splat(-unsafe_load(cbR, 186)); cv = _v4splat(unsafe_load(cbI, 186)); nicv = _v4splat(-unsafe_load(cbI, 186))
+            xRA = _v4load(_padd(sr, 36)); xIA = _v4load(_padd(sr, 100)); xRB = _v4load(_padd(sr, 164)); xIB = _v4load(_padd(sr, 228))
+            sRA = _v4fmadd(ncv, xRA, sRA); sRB = _v4fmadd(ncv, xRB, sRB); sIA = _v4fmadd(ncv, xIA, sIA); sIB = _v4fmadd(ncv, xIB, sIB)
+            sRA = _v4fmadd(cv, xIA, sRA); sRB = _v4fmadd(cv, xIB, sRB); sIA = _v4fmadd(nicv, xRA, sIA); sIB = _v4fmadd(nicv, xRB, sIB)
+            ncv = _v4splat(-unsafe_load(cbR, 187)); cv = _v4splat(unsafe_load(cbI, 187)); nicv = _v4splat(-unsafe_load(cbI, 187))
+            xRA = _v4load(_padd(sr, 40)); xIA = _v4load(_padd(sr, 104)); xRB = _v4load(_padd(sr, 168)); xIB = _v4load(_padd(sr, 232))
+            sRA = _v4fmadd(ncv, xRA, sRA); sRB = _v4fmadd(ncv, xRB, sRB); sIA = _v4fmadd(ncv, xIA, sIA); sIB = _v4fmadd(ncv, xIB, sIB)
+            sRA = _v4fmadd(cv, xIA, sRA); sRB = _v4fmadd(cv, xIB, sRB); sIA = _v4fmadd(nicv, xRA, sIA); sIB = _v4fmadd(nicv, xRB, sIB)
+            pr = _v4splat(unsafe_load(invR, 12)); pi = _v4splat(unsafe_load(invI, 12))
+            nRA = _v4add(_v4mul(pr, sRA), _v4mul(pi, sIA)); nIA = _v4sub(_v4mul(pr, sIA), _v4mul(pi, sRA))
+            nRB = _v4add(_v4mul(pr, sRB), _v4mul(pi, sIB)); nIB = _v4sub(_v4mul(pr, sIB), _v4mul(pi, sRB))
+            _v4store!(_padd(sr, 44), nRA); _v4store!(_padd(sr, 108), nIA)
+            _v4store!(_padd(sr, 172), nRB); _v4store!(_padd(sr, 236), nIB)
+            sRA = _v4load(_padd(sr, 48)); sIA = _v4load(_padd(sr, 112))
+            sRB = _v4load(_padd(sr, 176)); sIB = _v4load(_padd(sr, 240))
+            ncv = _v4splat(-unsafe_load(cbR, 193)); cv = _v4splat(unsafe_load(cbI, 193)); nicv = _v4splat(-unsafe_load(cbI, 193))
+            xRA = _v4load(_padd(sr, 0)); xIA = _v4load(_padd(sr, 64)); xRB = _v4load(_padd(sr, 128)); xIB = _v4load(_padd(sr, 192))
+            sRA = _v4fmadd(ncv, xRA, sRA); sRB = _v4fmadd(ncv, xRB, sRB); sIA = _v4fmadd(ncv, xIA, sIA); sIB = _v4fmadd(ncv, xIB, sIB)
+            sRA = _v4fmadd(cv, xIA, sRA); sRB = _v4fmadd(cv, xIB, sRB); sIA = _v4fmadd(nicv, xRA, sIA); sIB = _v4fmadd(nicv, xRB, sIB)
+            ncv = _v4splat(-unsafe_load(cbR, 194)); cv = _v4splat(unsafe_load(cbI, 194)); nicv = _v4splat(-unsafe_load(cbI, 194))
+            xRA = _v4load(_padd(sr, 4)); xIA = _v4load(_padd(sr, 68)); xRB = _v4load(_padd(sr, 132)); xIB = _v4load(_padd(sr, 196))
+            sRA = _v4fmadd(ncv, xRA, sRA); sRB = _v4fmadd(ncv, xRB, sRB); sIA = _v4fmadd(ncv, xIA, sIA); sIB = _v4fmadd(ncv, xIB, sIB)
+            sRA = _v4fmadd(cv, xIA, sRA); sRB = _v4fmadd(cv, xIB, sRB); sIA = _v4fmadd(nicv, xRA, sIA); sIB = _v4fmadd(nicv, xRB, sIB)
+            ncv = _v4splat(-unsafe_load(cbR, 195)); cv = _v4splat(unsafe_load(cbI, 195)); nicv = _v4splat(-unsafe_load(cbI, 195))
+            xRA = _v4load(_padd(sr, 8)); xIA = _v4load(_padd(sr, 72)); xRB = _v4load(_padd(sr, 136)); xIB = _v4load(_padd(sr, 200))
+            sRA = _v4fmadd(ncv, xRA, sRA); sRB = _v4fmadd(ncv, xRB, sRB); sIA = _v4fmadd(ncv, xIA, sIA); sIB = _v4fmadd(ncv, xIB, sIB)
+            sRA = _v4fmadd(cv, xIA, sRA); sRB = _v4fmadd(cv, xIB, sRB); sIA = _v4fmadd(nicv, xRA, sIA); sIB = _v4fmadd(nicv, xRB, sIB)
+            ncv = _v4splat(-unsafe_load(cbR, 196)); cv = _v4splat(unsafe_load(cbI, 196)); nicv = _v4splat(-unsafe_load(cbI, 196))
+            xRA = _v4load(_padd(sr, 12)); xIA = _v4load(_padd(sr, 76)); xRB = _v4load(_padd(sr, 140)); xIB = _v4load(_padd(sr, 204))
+            sRA = _v4fmadd(ncv, xRA, sRA); sRB = _v4fmadd(ncv, xRB, sRB); sIA = _v4fmadd(ncv, xIA, sIA); sIB = _v4fmadd(ncv, xIB, sIB)
+            sRA = _v4fmadd(cv, xIA, sRA); sRB = _v4fmadd(cv, xIB, sRB); sIA = _v4fmadd(nicv, xRA, sIA); sIB = _v4fmadd(nicv, xRB, sIB)
+            ncv = _v4splat(-unsafe_load(cbR, 197)); cv = _v4splat(unsafe_load(cbI, 197)); nicv = _v4splat(-unsafe_load(cbI, 197))
+            xRA = _v4load(_padd(sr, 16)); xIA = _v4load(_padd(sr, 80)); xRB = _v4load(_padd(sr, 144)); xIB = _v4load(_padd(sr, 208))
+            sRA = _v4fmadd(ncv, xRA, sRA); sRB = _v4fmadd(ncv, xRB, sRB); sIA = _v4fmadd(ncv, xIA, sIA); sIB = _v4fmadd(ncv, xIB, sIB)
+            sRA = _v4fmadd(cv, xIA, sRA); sRB = _v4fmadd(cv, xIB, sRB); sIA = _v4fmadd(nicv, xRA, sIA); sIB = _v4fmadd(nicv, xRB, sIB)
+            ncv = _v4splat(-unsafe_load(cbR, 198)); cv = _v4splat(unsafe_load(cbI, 198)); nicv = _v4splat(-unsafe_load(cbI, 198))
+            xRA = _v4load(_padd(sr, 20)); xIA = _v4load(_padd(sr, 84)); xRB = _v4load(_padd(sr, 148)); xIB = _v4load(_padd(sr, 212))
+            sRA = _v4fmadd(ncv, xRA, sRA); sRB = _v4fmadd(ncv, xRB, sRB); sIA = _v4fmadd(ncv, xIA, sIA); sIB = _v4fmadd(ncv, xIB, sIB)
+            sRA = _v4fmadd(cv, xIA, sRA); sRB = _v4fmadd(cv, xIB, sRB); sIA = _v4fmadd(nicv, xRA, sIA); sIB = _v4fmadd(nicv, xRB, sIB)
+            ncv = _v4splat(-unsafe_load(cbR, 199)); cv = _v4splat(unsafe_load(cbI, 199)); nicv = _v4splat(-unsafe_load(cbI, 199))
+            xRA = _v4load(_padd(sr, 24)); xIA = _v4load(_padd(sr, 88)); xRB = _v4load(_padd(sr, 152)); xIB = _v4load(_padd(sr, 216))
+            sRA = _v4fmadd(ncv, xRA, sRA); sRB = _v4fmadd(ncv, xRB, sRB); sIA = _v4fmadd(ncv, xIA, sIA); sIB = _v4fmadd(ncv, xIB, sIB)
+            sRA = _v4fmadd(cv, xIA, sRA); sRB = _v4fmadd(cv, xIB, sRB); sIA = _v4fmadd(nicv, xRA, sIA); sIB = _v4fmadd(nicv, xRB, sIB)
+            ncv = _v4splat(-unsafe_load(cbR, 200)); cv = _v4splat(unsafe_load(cbI, 200)); nicv = _v4splat(-unsafe_load(cbI, 200))
+            xRA = _v4load(_padd(sr, 28)); xIA = _v4load(_padd(sr, 92)); xRB = _v4load(_padd(sr, 156)); xIB = _v4load(_padd(sr, 220))
+            sRA = _v4fmadd(ncv, xRA, sRA); sRB = _v4fmadd(ncv, xRB, sRB); sIA = _v4fmadd(ncv, xIA, sIA); sIB = _v4fmadd(ncv, xIB, sIB)
+            sRA = _v4fmadd(cv, xIA, sRA); sRB = _v4fmadd(cv, xIB, sRB); sIA = _v4fmadd(nicv, xRA, sIA); sIB = _v4fmadd(nicv, xRB, sIB)
+            ncv = _v4splat(-unsafe_load(cbR, 201)); cv = _v4splat(unsafe_load(cbI, 201)); nicv = _v4splat(-unsafe_load(cbI, 201))
+            xRA = _v4load(_padd(sr, 32)); xIA = _v4load(_padd(sr, 96)); xRB = _v4load(_padd(sr, 160)); xIB = _v4load(_padd(sr, 224))
+            sRA = _v4fmadd(ncv, xRA, sRA); sRB = _v4fmadd(ncv, xRB, sRB); sIA = _v4fmadd(ncv, xIA, sIA); sIB = _v4fmadd(ncv, xIB, sIB)
+            sRA = _v4fmadd(cv, xIA, sRA); sRB = _v4fmadd(cv, xIB, sRB); sIA = _v4fmadd(nicv, xRA, sIA); sIB = _v4fmadd(nicv, xRB, sIB)
+            ncv = _v4splat(-unsafe_load(cbR, 202)); cv = _v4splat(unsafe_load(cbI, 202)); nicv = _v4splat(-unsafe_load(cbI, 202))
+            xRA = _v4load(_padd(sr, 36)); xIA = _v4load(_padd(sr, 100)); xRB = _v4load(_padd(sr, 164)); xIB = _v4load(_padd(sr, 228))
+            sRA = _v4fmadd(ncv, xRA, sRA); sRB = _v4fmadd(ncv, xRB, sRB); sIA = _v4fmadd(ncv, xIA, sIA); sIB = _v4fmadd(ncv, xIB, sIB)
+            sRA = _v4fmadd(cv, xIA, sRA); sRB = _v4fmadd(cv, xIB, sRB); sIA = _v4fmadd(nicv, xRA, sIA); sIB = _v4fmadd(nicv, xRB, sIB)
+            ncv = _v4splat(-unsafe_load(cbR, 203)); cv = _v4splat(unsafe_load(cbI, 203)); nicv = _v4splat(-unsafe_load(cbI, 203))
+            xRA = _v4load(_padd(sr, 40)); xIA = _v4load(_padd(sr, 104)); xRB = _v4load(_padd(sr, 168)); xIB = _v4load(_padd(sr, 232))
+            sRA = _v4fmadd(ncv, xRA, sRA); sRB = _v4fmadd(ncv, xRB, sRB); sIA = _v4fmadd(ncv, xIA, sIA); sIB = _v4fmadd(ncv, xIB, sIB)
+            sRA = _v4fmadd(cv, xIA, sRA); sRB = _v4fmadd(cv, xIB, sRB); sIA = _v4fmadd(nicv, xRA, sIA); sIB = _v4fmadd(nicv, xRB, sIB)
+            ncv = _v4splat(-unsafe_load(cbR, 204)); cv = _v4splat(unsafe_load(cbI, 204)); nicv = _v4splat(-unsafe_load(cbI, 204))
+            xRA = _v4load(_padd(sr, 44)); xIA = _v4load(_padd(sr, 108)); xRB = _v4load(_padd(sr, 172)); xIB = _v4load(_padd(sr, 236))
+            sRA = _v4fmadd(ncv, xRA, sRA); sRB = _v4fmadd(ncv, xRB, sRB); sIA = _v4fmadd(ncv, xIA, sIA); sIB = _v4fmadd(ncv, xIB, sIB)
+            sRA = _v4fmadd(cv, xIA, sRA); sRB = _v4fmadd(cv, xIB, sRB); sIA = _v4fmadd(nicv, xRA, sIA); sIB = _v4fmadd(nicv, xRB, sIB)
+            pr = _v4splat(unsafe_load(invR, 13)); pi = _v4splat(unsafe_load(invI, 13))
+            nRA = _v4add(_v4mul(pr, sRA), _v4mul(pi, sIA)); nIA = _v4sub(_v4mul(pr, sIA), _v4mul(pi, sRA))
+            nRB = _v4add(_v4mul(pr, sRB), _v4mul(pi, sIB)); nIB = _v4sub(_v4mul(pr, sIB), _v4mul(pi, sRB))
+            _v4store!(_padd(sr, 48), nRA); _v4store!(_padd(sr, 112), nIA)
+            _v4store!(_padd(sr, 176), nRB); _v4store!(_padd(sr, 240), nIB)
+            sRA = _v4load(_padd(sr, 52)); sIA = _v4load(_padd(sr, 116))
+            sRB = _v4load(_padd(sr, 180)); sIB = _v4load(_padd(sr, 244))
+            ncv = _v4splat(-unsafe_load(cbR, 209)); cv = _v4splat(unsafe_load(cbI, 209)); nicv = _v4splat(-unsafe_load(cbI, 209))
+            xRA = _v4load(_padd(sr, 0)); xIA = _v4load(_padd(sr, 64)); xRB = _v4load(_padd(sr, 128)); xIB = _v4load(_padd(sr, 192))
+            sRA = _v4fmadd(ncv, xRA, sRA); sRB = _v4fmadd(ncv, xRB, sRB); sIA = _v4fmadd(ncv, xIA, sIA); sIB = _v4fmadd(ncv, xIB, sIB)
+            sRA = _v4fmadd(cv, xIA, sRA); sRB = _v4fmadd(cv, xIB, sRB); sIA = _v4fmadd(nicv, xRA, sIA); sIB = _v4fmadd(nicv, xRB, sIB)
+            ncv = _v4splat(-unsafe_load(cbR, 210)); cv = _v4splat(unsafe_load(cbI, 210)); nicv = _v4splat(-unsafe_load(cbI, 210))
+            xRA = _v4load(_padd(sr, 4)); xIA = _v4load(_padd(sr, 68)); xRB = _v4load(_padd(sr, 132)); xIB = _v4load(_padd(sr, 196))
+            sRA = _v4fmadd(ncv, xRA, sRA); sRB = _v4fmadd(ncv, xRB, sRB); sIA = _v4fmadd(ncv, xIA, sIA); sIB = _v4fmadd(ncv, xIB, sIB)
+            sRA = _v4fmadd(cv, xIA, sRA); sRB = _v4fmadd(cv, xIB, sRB); sIA = _v4fmadd(nicv, xRA, sIA); sIB = _v4fmadd(nicv, xRB, sIB)
+            ncv = _v4splat(-unsafe_load(cbR, 211)); cv = _v4splat(unsafe_load(cbI, 211)); nicv = _v4splat(-unsafe_load(cbI, 211))
+            xRA = _v4load(_padd(sr, 8)); xIA = _v4load(_padd(sr, 72)); xRB = _v4load(_padd(sr, 136)); xIB = _v4load(_padd(sr, 200))
+            sRA = _v4fmadd(ncv, xRA, sRA); sRB = _v4fmadd(ncv, xRB, sRB); sIA = _v4fmadd(ncv, xIA, sIA); sIB = _v4fmadd(ncv, xIB, sIB)
+            sRA = _v4fmadd(cv, xIA, sRA); sRB = _v4fmadd(cv, xIB, sRB); sIA = _v4fmadd(nicv, xRA, sIA); sIB = _v4fmadd(nicv, xRB, sIB)
+            ncv = _v4splat(-unsafe_load(cbR, 212)); cv = _v4splat(unsafe_load(cbI, 212)); nicv = _v4splat(-unsafe_load(cbI, 212))
+            xRA = _v4load(_padd(sr, 12)); xIA = _v4load(_padd(sr, 76)); xRB = _v4load(_padd(sr, 140)); xIB = _v4load(_padd(sr, 204))
+            sRA = _v4fmadd(ncv, xRA, sRA); sRB = _v4fmadd(ncv, xRB, sRB); sIA = _v4fmadd(ncv, xIA, sIA); sIB = _v4fmadd(ncv, xIB, sIB)
+            sRA = _v4fmadd(cv, xIA, sRA); sRB = _v4fmadd(cv, xIB, sRB); sIA = _v4fmadd(nicv, xRA, sIA); sIB = _v4fmadd(nicv, xRB, sIB)
+            ncv = _v4splat(-unsafe_load(cbR, 213)); cv = _v4splat(unsafe_load(cbI, 213)); nicv = _v4splat(-unsafe_load(cbI, 213))
+            xRA = _v4load(_padd(sr, 16)); xIA = _v4load(_padd(sr, 80)); xRB = _v4load(_padd(sr, 144)); xIB = _v4load(_padd(sr, 208))
+            sRA = _v4fmadd(ncv, xRA, sRA); sRB = _v4fmadd(ncv, xRB, sRB); sIA = _v4fmadd(ncv, xIA, sIA); sIB = _v4fmadd(ncv, xIB, sIB)
+            sRA = _v4fmadd(cv, xIA, sRA); sRB = _v4fmadd(cv, xIB, sRB); sIA = _v4fmadd(nicv, xRA, sIA); sIB = _v4fmadd(nicv, xRB, sIB)
+            ncv = _v4splat(-unsafe_load(cbR, 214)); cv = _v4splat(unsafe_load(cbI, 214)); nicv = _v4splat(-unsafe_load(cbI, 214))
+            xRA = _v4load(_padd(sr, 20)); xIA = _v4load(_padd(sr, 84)); xRB = _v4load(_padd(sr, 148)); xIB = _v4load(_padd(sr, 212))
+            sRA = _v4fmadd(ncv, xRA, sRA); sRB = _v4fmadd(ncv, xRB, sRB); sIA = _v4fmadd(ncv, xIA, sIA); sIB = _v4fmadd(ncv, xIB, sIB)
+            sRA = _v4fmadd(cv, xIA, sRA); sRB = _v4fmadd(cv, xIB, sRB); sIA = _v4fmadd(nicv, xRA, sIA); sIB = _v4fmadd(nicv, xRB, sIB)
+            ncv = _v4splat(-unsafe_load(cbR, 215)); cv = _v4splat(unsafe_load(cbI, 215)); nicv = _v4splat(-unsafe_load(cbI, 215))
+            xRA = _v4load(_padd(sr, 24)); xIA = _v4load(_padd(sr, 88)); xRB = _v4load(_padd(sr, 152)); xIB = _v4load(_padd(sr, 216))
+            sRA = _v4fmadd(ncv, xRA, sRA); sRB = _v4fmadd(ncv, xRB, sRB); sIA = _v4fmadd(ncv, xIA, sIA); sIB = _v4fmadd(ncv, xIB, sIB)
+            sRA = _v4fmadd(cv, xIA, sRA); sRB = _v4fmadd(cv, xIB, sRB); sIA = _v4fmadd(nicv, xRA, sIA); sIB = _v4fmadd(nicv, xRB, sIB)
+            ncv = _v4splat(-unsafe_load(cbR, 216)); cv = _v4splat(unsafe_load(cbI, 216)); nicv = _v4splat(-unsafe_load(cbI, 216))
+            xRA = _v4load(_padd(sr, 28)); xIA = _v4load(_padd(sr, 92)); xRB = _v4load(_padd(sr, 156)); xIB = _v4load(_padd(sr, 220))
+            sRA = _v4fmadd(ncv, xRA, sRA); sRB = _v4fmadd(ncv, xRB, sRB); sIA = _v4fmadd(ncv, xIA, sIA); sIB = _v4fmadd(ncv, xIB, sIB)
+            sRA = _v4fmadd(cv, xIA, sRA); sRB = _v4fmadd(cv, xIB, sRB); sIA = _v4fmadd(nicv, xRA, sIA); sIB = _v4fmadd(nicv, xRB, sIB)
+            ncv = _v4splat(-unsafe_load(cbR, 217)); cv = _v4splat(unsafe_load(cbI, 217)); nicv = _v4splat(-unsafe_load(cbI, 217))
+            xRA = _v4load(_padd(sr, 32)); xIA = _v4load(_padd(sr, 96)); xRB = _v4load(_padd(sr, 160)); xIB = _v4load(_padd(sr, 224))
+            sRA = _v4fmadd(ncv, xRA, sRA); sRB = _v4fmadd(ncv, xRB, sRB); sIA = _v4fmadd(ncv, xIA, sIA); sIB = _v4fmadd(ncv, xIB, sIB)
+            sRA = _v4fmadd(cv, xIA, sRA); sRB = _v4fmadd(cv, xIB, sRB); sIA = _v4fmadd(nicv, xRA, sIA); sIB = _v4fmadd(nicv, xRB, sIB)
+            ncv = _v4splat(-unsafe_load(cbR, 218)); cv = _v4splat(unsafe_load(cbI, 218)); nicv = _v4splat(-unsafe_load(cbI, 218))
+            xRA = _v4load(_padd(sr, 36)); xIA = _v4load(_padd(sr, 100)); xRB = _v4load(_padd(sr, 164)); xIB = _v4load(_padd(sr, 228))
+            sRA = _v4fmadd(ncv, xRA, sRA); sRB = _v4fmadd(ncv, xRB, sRB); sIA = _v4fmadd(ncv, xIA, sIA); sIB = _v4fmadd(ncv, xIB, sIB)
+            sRA = _v4fmadd(cv, xIA, sRA); sRB = _v4fmadd(cv, xIB, sRB); sIA = _v4fmadd(nicv, xRA, sIA); sIB = _v4fmadd(nicv, xRB, sIB)
+            ncv = _v4splat(-unsafe_load(cbR, 219)); cv = _v4splat(unsafe_load(cbI, 219)); nicv = _v4splat(-unsafe_load(cbI, 219))
+            xRA = _v4load(_padd(sr, 40)); xIA = _v4load(_padd(sr, 104)); xRB = _v4load(_padd(sr, 168)); xIB = _v4load(_padd(sr, 232))
+            sRA = _v4fmadd(ncv, xRA, sRA); sRB = _v4fmadd(ncv, xRB, sRB); sIA = _v4fmadd(ncv, xIA, sIA); sIB = _v4fmadd(ncv, xIB, sIB)
+            sRA = _v4fmadd(cv, xIA, sRA); sRB = _v4fmadd(cv, xIB, sRB); sIA = _v4fmadd(nicv, xRA, sIA); sIB = _v4fmadd(nicv, xRB, sIB)
+            ncv = _v4splat(-unsafe_load(cbR, 220)); cv = _v4splat(unsafe_load(cbI, 220)); nicv = _v4splat(-unsafe_load(cbI, 220))
+            xRA = _v4load(_padd(sr, 44)); xIA = _v4load(_padd(sr, 108)); xRB = _v4load(_padd(sr, 172)); xIB = _v4load(_padd(sr, 236))
+            sRA = _v4fmadd(ncv, xRA, sRA); sRB = _v4fmadd(ncv, xRB, sRB); sIA = _v4fmadd(ncv, xIA, sIA); sIB = _v4fmadd(ncv, xIB, sIB)
+            sRA = _v4fmadd(cv, xIA, sRA); sRB = _v4fmadd(cv, xIB, sRB); sIA = _v4fmadd(nicv, xRA, sIA); sIB = _v4fmadd(nicv, xRB, sIB)
+            ncv = _v4splat(-unsafe_load(cbR, 221)); cv = _v4splat(unsafe_load(cbI, 221)); nicv = _v4splat(-unsafe_load(cbI, 221))
+            xRA = _v4load(_padd(sr, 48)); xIA = _v4load(_padd(sr, 112)); xRB = _v4load(_padd(sr, 176)); xIB = _v4load(_padd(sr, 240))
+            sRA = _v4fmadd(ncv, xRA, sRA); sRB = _v4fmadd(ncv, xRB, sRB); sIA = _v4fmadd(ncv, xIA, sIA); sIB = _v4fmadd(ncv, xIB, sIB)
+            sRA = _v4fmadd(cv, xIA, sRA); sRB = _v4fmadd(cv, xIB, sRB); sIA = _v4fmadd(nicv, xRA, sIA); sIB = _v4fmadd(nicv, xRB, sIB)
+            pr = _v4splat(unsafe_load(invR, 14)); pi = _v4splat(unsafe_load(invI, 14))
+            nRA = _v4add(_v4mul(pr, sRA), _v4mul(pi, sIA)); nIA = _v4sub(_v4mul(pr, sIA), _v4mul(pi, sRA))
+            nRB = _v4add(_v4mul(pr, sRB), _v4mul(pi, sIB)); nIB = _v4sub(_v4mul(pr, sIB), _v4mul(pi, sRB))
+            _v4store!(_padd(sr, 52), nRA); _v4store!(_padd(sr, 116), nIA)
+            _v4store!(_padd(sr, 180), nRB); _v4store!(_padd(sr, 244), nIB)
+            sRA = _v4load(_padd(sr, 56)); sIA = _v4load(_padd(sr, 120))
+            sRB = _v4load(_padd(sr, 184)); sIB = _v4load(_padd(sr, 248))
+            ncv = _v4splat(-unsafe_load(cbR, 225)); cv = _v4splat(unsafe_load(cbI, 225)); nicv = _v4splat(-unsafe_load(cbI, 225))
+            xRA = _v4load(_padd(sr, 0)); xIA = _v4load(_padd(sr, 64)); xRB = _v4load(_padd(sr, 128)); xIB = _v4load(_padd(sr, 192))
+            sRA = _v4fmadd(ncv, xRA, sRA); sRB = _v4fmadd(ncv, xRB, sRB); sIA = _v4fmadd(ncv, xIA, sIA); sIB = _v4fmadd(ncv, xIB, sIB)
+            sRA = _v4fmadd(cv, xIA, sRA); sRB = _v4fmadd(cv, xIB, sRB); sIA = _v4fmadd(nicv, xRA, sIA); sIB = _v4fmadd(nicv, xRB, sIB)
+            ncv = _v4splat(-unsafe_load(cbR, 226)); cv = _v4splat(unsafe_load(cbI, 226)); nicv = _v4splat(-unsafe_load(cbI, 226))
+            xRA = _v4load(_padd(sr, 4)); xIA = _v4load(_padd(sr, 68)); xRB = _v4load(_padd(sr, 132)); xIB = _v4load(_padd(sr, 196))
+            sRA = _v4fmadd(ncv, xRA, sRA); sRB = _v4fmadd(ncv, xRB, sRB); sIA = _v4fmadd(ncv, xIA, sIA); sIB = _v4fmadd(ncv, xIB, sIB)
+            sRA = _v4fmadd(cv, xIA, sRA); sRB = _v4fmadd(cv, xIB, sRB); sIA = _v4fmadd(nicv, xRA, sIA); sIB = _v4fmadd(nicv, xRB, sIB)
+            ncv = _v4splat(-unsafe_load(cbR, 227)); cv = _v4splat(unsafe_load(cbI, 227)); nicv = _v4splat(-unsafe_load(cbI, 227))
+            xRA = _v4load(_padd(sr, 8)); xIA = _v4load(_padd(sr, 72)); xRB = _v4load(_padd(sr, 136)); xIB = _v4load(_padd(sr, 200))
+            sRA = _v4fmadd(ncv, xRA, sRA); sRB = _v4fmadd(ncv, xRB, sRB); sIA = _v4fmadd(ncv, xIA, sIA); sIB = _v4fmadd(ncv, xIB, sIB)
+            sRA = _v4fmadd(cv, xIA, sRA); sRB = _v4fmadd(cv, xIB, sRB); sIA = _v4fmadd(nicv, xRA, sIA); sIB = _v4fmadd(nicv, xRB, sIB)
+            ncv = _v4splat(-unsafe_load(cbR, 228)); cv = _v4splat(unsafe_load(cbI, 228)); nicv = _v4splat(-unsafe_load(cbI, 228))
+            xRA = _v4load(_padd(sr, 12)); xIA = _v4load(_padd(sr, 76)); xRB = _v4load(_padd(sr, 140)); xIB = _v4load(_padd(sr, 204))
+            sRA = _v4fmadd(ncv, xRA, sRA); sRB = _v4fmadd(ncv, xRB, sRB); sIA = _v4fmadd(ncv, xIA, sIA); sIB = _v4fmadd(ncv, xIB, sIB)
+            sRA = _v4fmadd(cv, xIA, sRA); sRB = _v4fmadd(cv, xIB, sRB); sIA = _v4fmadd(nicv, xRA, sIA); sIB = _v4fmadd(nicv, xRB, sIB)
+            ncv = _v4splat(-unsafe_load(cbR, 229)); cv = _v4splat(unsafe_load(cbI, 229)); nicv = _v4splat(-unsafe_load(cbI, 229))
+            xRA = _v4load(_padd(sr, 16)); xIA = _v4load(_padd(sr, 80)); xRB = _v4load(_padd(sr, 144)); xIB = _v4load(_padd(sr, 208))
+            sRA = _v4fmadd(ncv, xRA, sRA); sRB = _v4fmadd(ncv, xRB, sRB); sIA = _v4fmadd(ncv, xIA, sIA); sIB = _v4fmadd(ncv, xIB, sIB)
+            sRA = _v4fmadd(cv, xIA, sRA); sRB = _v4fmadd(cv, xIB, sRB); sIA = _v4fmadd(nicv, xRA, sIA); sIB = _v4fmadd(nicv, xRB, sIB)
+            ncv = _v4splat(-unsafe_load(cbR, 230)); cv = _v4splat(unsafe_load(cbI, 230)); nicv = _v4splat(-unsafe_load(cbI, 230))
+            xRA = _v4load(_padd(sr, 20)); xIA = _v4load(_padd(sr, 84)); xRB = _v4load(_padd(sr, 148)); xIB = _v4load(_padd(sr, 212))
+            sRA = _v4fmadd(ncv, xRA, sRA); sRB = _v4fmadd(ncv, xRB, sRB); sIA = _v4fmadd(ncv, xIA, sIA); sIB = _v4fmadd(ncv, xIB, sIB)
+            sRA = _v4fmadd(cv, xIA, sRA); sRB = _v4fmadd(cv, xIB, sRB); sIA = _v4fmadd(nicv, xRA, sIA); sIB = _v4fmadd(nicv, xRB, sIB)
+            ncv = _v4splat(-unsafe_load(cbR, 231)); cv = _v4splat(unsafe_load(cbI, 231)); nicv = _v4splat(-unsafe_load(cbI, 231))
+            xRA = _v4load(_padd(sr, 24)); xIA = _v4load(_padd(sr, 88)); xRB = _v4load(_padd(sr, 152)); xIB = _v4load(_padd(sr, 216))
+            sRA = _v4fmadd(ncv, xRA, sRA); sRB = _v4fmadd(ncv, xRB, sRB); sIA = _v4fmadd(ncv, xIA, sIA); sIB = _v4fmadd(ncv, xIB, sIB)
+            sRA = _v4fmadd(cv, xIA, sRA); sRB = _v4fmadd(cv, xIB, sRB); sIA = _v4fmadd(nicv, xRA, sIA); sIB = _v4fmadd(nicv, xRB, sIB)
+            ncv = _v4splat(-unsafe_load(cbR, 232)); cv = _v4splat(unsafe_load(cbI, 232)); nicv = _v4splat(-unsafe_load(cbI, 232))
+            xRA = _v4load(_padd(sr, 28)); xIA = _v4load(_padd(sr, 92)); xRB = _v4load(_padd(sr, 156)); xIB = _v4load(_padd(sr, 220))
+            sRA = _v4fmadd(ncv, xRA, sRA); sRB = _v4fmadd(ncv, xRB, sRB); sIA = _v4fmadd(ncv, xIA, sIA); sIB = _v4fmadd(ncv, xIB, sIB)
+            sRA = _v4fmadd(cv, xIA, sRA); sRB = _v4fmadd(cv, xIB, sRB); sIA = _v4fmadd(nicv, xRA, sIA); sIB = _v4fmadd(nicv, xRB, sIB)
+            ncv = _v4splat(-unsafe_load(cbR, 233)); cv = _v4splat(unsafe_load(cbI, 233)); nicv = _v4splat(-unsafe_load(cbI, 233))
+            xRA = _v4load(_padd(sr, 32)); xIA = _v4load(_padd(sr, 96)); xRB = _v4load(_padd(sr, 160)); xIB = _v4load(_padd(sr, 224))
+            sRA = _v4fmadd(ncv, xRA, sRA); sRB = _v4fmadd(ncv, xRB, sRB); sIA = _v4fmadd(ncv, xIA, sIA); sIB = _v4fmadd(ncv, xIB, sIB)
+            sRA = _v4fmadd(cv, xIA, sRA); sRB = _v4fmadd(cv, xIB, sRB); sIA = _v4fmadd(nicv, xRA, sIA); sIB = _v4fmadd(nicv, xRB, sIB)
+            ncv = _v4splat(-unsafe_load(cbR, 234)); cv = _v4splat(unsafe_load(cbI, 234)); nicv = _v4splat(-unsafe_load(cbI, 234))
+            xRA = _v4load(_padd(sr, 36)); xIA = _v4load(_padd(sr, 100)); xRB = _v4load(_padd(sr, 164)); xIB = _v4load(_padd(sr, 228))
+            sRA = _v4fmadd(ncv, xRA, sRA); sRB = _v4fmadd(ncv, xRB, sRB); sIA = _v4fmadd(ncv, xIA, sIA); sIB = _v4fmadd(ncv, xIB, sIB)
+            sRA = _v4fmadd(cv, xIA, sRA); sRB = _v4fmadd(cv, xIB, sRB); sIA = _v4fmadd(nicv, xRA, sIA); sIB = _v4fmadd(nicv, xRB, sIB)
+            ncv = _v4splat(-unsafe_load(cbR, 235)); cv = _v4splat(unsafe_load(cbI, 235)); nicv = _v4splat(-unsafe_load(cbI, 235))
+            xRA = _v4load(_padd(sr, 40)); xIA = _v4load(_padd(sr, 104)); xRB = _v4load(_padd(sr, 168)); xIB = _v4load(_padd(sr, 232))
+            sRA = _v4fmadd(ncv, xRA, sRA); sRB = _v4fmadd(ncv, xRB, sRB); sIA = _v4fmadd(ncv, xIA, sIA); sIB = _v4fmadd(ncv, xIB, sIB)
+            sRA = _v4fmadd(cv, xIA, sRA); sRB = _v4fmadd(cv, xIB, sRB); sIA = _v4fmadd(nicv, xRA, sIA); sIB = _v4fmadd(nicv, xRB, sIB)
+            ncv = _v4splat(-unsafe_load(cbR, 236)); cv = _v4splat(unsafe_load(cbI, 236)); nicv = _v4splat(-unsafe_load(cbI, 236))
+            xRA = _v4load(_padd(sr, 44)); xIA = _v4load(_padd(sr, 108)); xRB = _v4load(_padd(sr, 172)); xIB = _v4load(_padd(sr, 236))
+            sRA = _v4fmadd(ncv, xRA, sRA); sRB = _v4fmadd(ncv, xRB, sRB); sIA = _v4fmadd(ncv, xIA, sIA); sIB = _v4fmadd(ncv, xIB, sIB)
+            sRA = _v4fmadd(cv, xIA, sRA); sRB = _v4fmadd(cv, xIB, sRB); sIA = _v4fmadd(nicv, xRA, sIA); sIB = _v4fmadd(nicv, xRB, sIB)
+            ncv = _v4splat(-unsafe_load(cbR, 237)); cv = _v4splat(unsafe_load(cbI, 237)); nicv = _v4splat(-unsafe_load(cbI, 237))
+            xRA = _v4load(_padd(sr, 48)); xIA = _v4load(_padd(sr, 112)); xRB = _v4load(_padd(sr, 176)); xIB = _v4load(_padd(sr, 240))
+            sRA = _v4fmadd(ncv, xRA, sRA); sRB = _v4fmadd(ncv, xRB, sRB); sIA = _v4fmadd(ncv, xIA, sIA); sIB = _v4fmadd(ncv, xIB, sIB)
+            sRA = _v4fmadd(cv, xIA, sRA); sRB = _v4fmadd(cv, xIB, sRB); sIA = _v4fmadd(nicv, xRA, sIA); sIB = _v4fmadd(nicv, xRB, sIB)
+            ncv = _v4splat(-unsafe_load(cbR, 238)); cv = _v4splat(unsafe_load(cbI, 238)); nicv = _v4splat(-unsafe_load(cbI, 238))
+            xRA = _v4load(_padd(sr, 52)); xIA = _v4load(_padd(sr, 116)); xRB = _v4load(_padd(sr, 180)); xIB = _v4load(_padd(sr, 244))
+            sRA = _v4fmadd(ncv, xRA, sRA); sRB = _v4fmadd(ncv, xRB, sRB); sIA = _v4fmadd(ncv, xIA, sIA); sIB = _v4fmadd(ncv, xIB, sIB)
+            sRA = _v4fmadd(cv, xIA, sRA); sRB = _v4fmadd(cv, xIB, sRB); sIA = _v4fmadd(nicv, xRA, sIA); sIB = _v4fmadd(nicv, xRB, sIB)
+            pr = _v4splat(unsafe_load(invR, 15)); pi = _v4splat(unsafe_load(invI, 15))
+            nRA = _v4add(_v4mul(pr, sRA), _v4mul(pi, sIA)); nIA = _v4sub(_v4mul(pr, sIA), _v4mul(pi, sRA))
+            nRB = _v4add(_v4mul(pr, sRB), _v4mul(pi, sIB)); nIB = _v4sub(_v4mul(pr, sIB), _v4mul(pi, sRB))
+            _v4store!(_padd(sr, 56), nRA); _v4store!(_padd(sr, 120), nIA)
+            _v4store!(_padd(sr, 184), nRB); _v4store!(_padd(sr, 248), nIB)
+            sRA = _v4load(_padd(sr, 60)); sIA = _v4load(_padd(sr, 124))
+            sRB = _v4load(_padd(sr, 188)); sIB = _v4load(_padd(sr, 252))
+            ncv = _v4splat(-unsafe_load(cbR, 241)); cv = _v4splat(unsafe_load(cbI, 241)); nicv = _v4splat(-unsafe_load(cbI, 241))
+            xRA = _v4load(_padd(sr, 0)); xIA = _v4load(_padd(sr, 64)); xRB = _v4load(_padd(sr, 128)); xIB = _v4load(_padd(sr, 192))
+            sRA = _v4fmadd(ncv, xRA, sRA); sRB = _v4fmadd(ncv, xRB, sRB); sIA = _v4fmadd(ncv, xIA, sIA); sIB = _v4fmadd(ncv, xIB, sIB)
+            sRA = _v4fmadd(cv, xIA, sRA); sRB = _v4fmadd(cv, xIB, sRB); sIA = _v4fmadd(nicv, xRA, sIA); sIB = _v4fmadd(nicv, xRB, sIB)
+            ncv = _v4splat(-unsafe_load(cbR, 242)); cv = _v4splat(unsafe_load(cbI, 242)); nicv = _v4splat(-unsafe_load(cbI, 242))
+            xRA = _v4load(_padd(sr, 4)); xIA = _v4load(_padd(sr, 68)); xRB = _v4load(_padd(sr, 132)); xIB = _v4load(_padd(sr, 196))
+            sRA = _v4fmadd(ncv, xRA, sRA); sRB = _v4fmadd(ncv, xRB, sRB); sIA = _v4fmadd(ncv, xIA, sIA); sIB = _v4fmadd(ncv, xIB, sIB)
+            sRA = _v4fmadd(cv, xIA, sRA); sRB = _v4fmadd(cv, xIB, sRB); sIA = _v4fmadd(nicv, xRA, sIA); sIB = _v4fmadd(nicv, xRB, sIB)
+            ncv = _v4splat(-unsafe_load(cbR, 243)); cv = _v4splat(unsafe_load(cbI, 243)); nicv = _v4splat(-unsafe_load(cbI, 243))
+            xRA = _v4load(_padd(sr, 8)); xIA = _v4load(_padd(sr, 72)); xRB = _v4load(_padd(sr, 136)); xIB = _v4load(_padd(sr, 200))
+            sRA = _v4fmadd(ncv, xRA, sRA); sRB = _v4fmadd(ncv, xRB, sRB); sIA = _v4fmadd(ncv, xIA, sIA); sIB = _v4fmadd(ncv, xIB, sIB)
+            sRA = _v4fmadd(cv, xIA, sRA); sRB = _v4fmadd(cv, xIB, sRB); sIA = _v4fmadd(nicv, xRA, sIA); sIB = _v4fmadd(nicv, xRB, sIB)
+            ncv = _v4splat(-unsafe_load(cbR, 244)); cv = _v4splat(unsafe_load(cbI, 244)); nicv = _v4splat(-unsafe_load(cbI, 244))
+            xRA = _v4load(_padd(sr, 12)); xIA = _v4load(_padd(sr, 76)); xRB = _v4load(_padd(sr, 140)); xIB = _v4load(_padd(sr, 204))
+            sRA = _v4fmadd(ncv, xRA, sRA); sRB = _v4fmadd(ncv, xRB, sRB); sIA = _v4fmadd(ncv, xIA, sIA); sIB = _v4fmadd(ncv, xIB, sIB)
+            sRA = _v4fmadd(cv, xIA, sRA); sRB = _v4fmadd(cv, xIB, sRB); sIA = _v4fmadd(nicv, xRA, sIA); sIB = _v4fmadd(nicv, xRB, sIB)
+            ncv = _v4splat(-unsafe_load(cbR, 245)); cv = _v4splat(unsafe_load(cbI, 245)); nicv = _v4splat(-unsafe_load(cbI, 245))
+            xRA = _v4load(_padd(sr, 16)); xIA = _v4load(_padd(sr, 80)); xRB = _v4load(_padd(sr, 144)); xIB = _v4load(_padd(sr, 208))
+            sRA = _v4fmadd(ncv, xRA, sRA); sRB = _v4fmadd(ncv, xRB, sRB); sIA = _v4fmadd(ncv, xIA, sIA); sIB = _v4fmadd(ncv, xIB, sIB)
+            sRA = _v4fmadd(cv, xIA, sRA); sRB = _v4fmadd(cv, xIB, sRB); sIA = _v4fmadd(nicv, xRA, sIA); sIB = _v4fmadd(nicv, xRB, sIB)
+            ncv = _v4splat(-unsafe_load(cbR, 246)); cv = _v4splat(unsafe_load(cbI, 246)); nicv = _v4splat(-unsafe_load(cbI, 246))
+            xRA = _v4load(_padd(sr, 20)); xIA = _v4load(_padd(sr, 84)); xRB = _v4load(_padd(sr, 148)); xIB = _v4load(_padd(sr, 212))
+            sRA = _v4fmadd(ncv, xRA, sRA); sRB = _v4fmadd(ncv, xRB, sRB); sIA = _v4fmadd(ncv, xIA, sIA); sIB = _v4fmadd(ncv, xIB, sIB)
+            sRA = _v4fmadd(cv, xIA, sRA); sRB = _v4fmadd(cv, xIB, sRB); sIA = _v4fmadd(nicv, xRA, sIA); sIB = _v4fmadd(nicv, xRB, sIB)
+            ncv = _v4splat(-unsafe_load(cbR, 247)); cv = _v4splat(unsafe_load(cbI, 247)); nicv = _v4splat(-unsafe_load(cbI, 247))
+            xRA = _v4load(_padd(sr, 24)); xIA = _v4load(_padd(sr, 88)); xRB = _v4load(_padd(sr, 152)); xIB = _v4load(_padd(sr, 216))
+            sRA = _v4fmadd(ncv, xRA, sRA); sRB = _v4fmadd(ncv, xRB, sRB); sIA = _v4fmadd(ncv, xIA, sIA); sIB = _v4fmadd(ncv, xIB, sIB)
+            sRA = _v4fmadd(cv, xIA, sRA); sRB = _v4fmadd(cv, xIB, sRB); sIA = _v4fmadd(nicv, xRA, sIA); sIB = _v4fmadd(nicv, xRB, sIB)
+            ncv = _v4splat(-unsafe_load(cbR, 248)); cv = _v4splat(unsafe_load(cbI, 248)); nicv = _v4splat(-unsafe_load(cbI, 248))
+            xRA = _v4load(_padd(sr, 28)); xIA = _v4load(_padd(sr, 92)); xRB = _v4load(_padd(sr, 156)); xIB = _v4load(_padd(sr, 220))
+            sRA = _v4fmadd(ncv, xRA, sRA); sRB = _v4fmadd(ncv, xRB, sRB); sIA = _v4fmadd(ncv, xIA, sIA); sIB = _v4fmadd(ncv, xIB, sIB)
+            sRA = _v4fmadd(cv, xIA, sRA); sRB = _v4fmadd(cv, xIB, sRB); sIA = _v4fmadd(nicv, xRA, sIA); sIB = _v4fmadd(nicv, xRB, sIB)
+            ncv = _v4splat(-unsafe_load(cbR, 249)); cv = _v4splat(unsafe_load(cbI, 249)); nicv = _v4splat(-unsafe_load(cbI, 249))
+            xRA = _v4load(_padd(sr, 32)); xIA = _v4load(_padd(sr, 96)); xRB = _v4load(_padd(sr, 160)); xIB = _v4load(_padd(sr, 224))
+            sRA = _v4fmadd(ncv, xRA, sRA); sRB = _v4fmadd(ncv, xRB, sRB); sIA = _v4fmadd(ncv, xIA, sIA); sIB = _v4fmadd(ncv, xIB, sIB)
+            sRA = _v4fmadd(cv, xIA, sRA); sRB = _v4fmadd(cv, xIB, sRB); sIA = _v4fmadd(nicv, xRA, sIA); sIB = _v4fmadd(nicv, xRB, sIB)
+            ncv = _v4splat(-unsafe_load(cbR, 250)); cv = _v4splat(unsafe_load(cbI, 250)); nicv = _v4splat(-unsafe_load(cbI, 250))
+            xRA = _v4load(_padd(sr, 36)); xIA = _v4load(_padd(sr, 100)); xRB = _v4load(_padd(sr, 164)); xIB = _v4load(_padd(sr, 228))
+            sRA = _v4fmadd(ncv, xRA, sRA); sRB = _v4fmadd(ncv, xRB, sRB); sIA = _v4fmadd(ncv, xIA, sIA); sIB = _v4fmadd(ncv, xIB, sIB)
+            sRA = _v4fmadd(cv, xIA, sRA); sRB = _v4fmadd(cv, xIB, sRB); sIA = _v4fmadd(nicv, xRA, sIA); sIB = _v4fmadd(nicv, xRB, sIB)
+            ncv = _v4splat(-unsafe_load(cbR, 251)); cv = _v4splat(unsafe_load(cbI, 251)); nicv = _v4splat(-unsafe_load(cbI, 251))
+            xRA = _v4load(_padd(sr, 40)); xIA = _v4load(_padd(sr, 104)); xRB = _v4load(_padd(sr, 168)); xIB = _v4load(_padd(sr, 232))
+            sRA = _v4fmadd(ncv, xRA, sRA); sRB = _v4fmadd(ncv, xRB, sRB); sIA = _v4fmadd(ncv, xIA, sIA); sIB = _v4fmadd(ncv, xIB, sIB)
+            sRA = _v4fmadd(cv, xIA, sRA); sRB = _v4fmadd(cv, xIB, sRB); sIA = _v4fmadd(nicv, xRA, sIA); sIB = _v4fmadd(nicv, xRB, sIB)
+            ncv = _v4splat(-unsafe_load(cbR, 252)); cv = _v4splat(unsafe_load(cbI, 252)); nicv = _v4splat(-unsafe_load(cbI, 252))
+            xRA = _v4load(_padd(sr, 44)); xIA = _v4load(_padd(sr, 108)); xRB = _v4load(_padd(sr, 172)); xIB = _v4load(_padd(sr, 236))
+            sRA = _v4fmadd(ncv, xRA, sRA); sRB = _v4fmadd(ncv, xRB, sRB); sIA = _v4fmadd(ncv, xIA, sIA); sIB = _v4fmadd(ncv, xIB, sIB)
+            sRA = _v4fmadd(cv, xIA, sRA); sRB = _v4fmadd(cv, xIB, sRB); sIA = _v4fmadd(nicv, xRA, sIA); sIB = _v4fmadd(nicv, xRB, sIB)
+            ncv = _v4splat(-unsafe_load(cbR, 253)); cv = _v4splat(unsafe_load(cbI, 253)); nicv = _v4splat(-unsafe_load(cbI, 253))
+            xRA = _v4load(_padd(sr, 48)); xIA = _v4load(_padd(sr, 112)); xRB = _v4load(_padd(sr, 176)); xIB = _v4load(_padd(sr, 240))
+            sRA = _v4fmadd(ncv, xRA, sRA); sRB = _v4fmadd(ncv, xRB, sRB); sIA = _v4fmadd(ncv, xIA, sIA); sIB = _v4fmadd(ncv, xIB, sIB)
+            sRA = _v4fmadd(cv, xIA, sRA); sRB = _v4fmadd(cv, xIB, sRB); sIA = _v4fmadd(nicv, xRA, sIA); sIB = _v4fmadd(nicv, xRB, sIB)
+            ncv = _v4splat(-unsafe_load(cbR, 254)); cv = _v4splat(unsafe_load(cbI, 254)); nicv = _v4splat(-unsafe_load(cbI, 254))
+            xRA = _v4load(_padd(sr, 52)); xIA = _v4load(_padd(sr, 116)); xRB = _v4load(_padd(sr, 180)); xIB = _v4load(_padd(sr, 244))
+            sRA = _v4fmadd(ncv, xRA, sRA); sRB = _v4fmadd(ncv, xRB, sRB); sIA = _v4fmadd(ncv, xIA, sIA); sIB = _v4fmadd(ncv, xIB, sIB)
+            sRA = _v4fmadd(cv, xIA, sRA); sRB = _v4fmadd(cv, xIB, sRB); sIA = _v4fmadd(nicv, xRA, sIA); sIB = _v4fmadd(nicv, xRB, sIB)
+            ncv = _v4splat(-unsafe_load(cbR, 255)); cv = _v4splat(unsafe_load(cbI, 255)); nicv = _v4splat(-unsafe_load(cbI, 255))
+            xRA = _v4load(_padd(sr, 56)); xIA = _v4load(_padd(sr, 120)); xRB = _v4load(_padd(sr, 184)); xIB = _v4load(_padd(sr, 248))
+            sRA = _v4fmadd(ncv, xRA, sRA); sRB = _v4fmadd(ncv, xRB, sRB); sIA = _v4fmadd(ncv, xIA, sIA); sIB = _v4fmadd(ncv, xIB, sIB)
+            sRA = _v4fmadd(cv, xIA, sRA); sRB = _v4fmadd(cv, xIB, sRB); sIA = _v4fmadd(nicv, xRA, sIA); sIB = _v4fmadd(nicv, xRB, sIB)
+            pr = _v4splat(unsafe_load(invR, 16)); pi = _v4splat(unsafe_load(invI, 16))
+            nRA = _v4add(_v4mul(pr, sRA), _v4mul(pi, sIA)); nIA = _v4sub(_v4mul(pr, sIA), _v4mul(pi, sRA))
+            nRB = _v4add(_v4mul(pr, sRB), _v4mul(pi, sIB)); nIB = _v4sub(_v4mul(pr, sIB), _v4mul(pi, sRB))
+            _v4store!(_padd(sr, 60), nRA); _v4store!(_padd(sr, 124), nIA)
+            _v4store!(_padd(sr, 188), nRB); _v4store!(_padd(sr, 252), nIB)
+        end
+            rowout = _padd(X, (r + 0) * ldx + c0)
+            for c in 0:15
+                re = unsafe_load(sr, 0 + c * 4 + 0 + 1); im = unsafe_load(sr, 64 + c * 4 + 0 + 1); unsafe_store!(rowout, ComplexF64(re, im), c + 1)
+            end
+            rowout = _padd(X, (r + 1) * ldx + c0)
+            for c in 0:15
+                re = unsafe_load(sr, 0 + c * 4 + 1 + 1); im = unsafe_load(sr, 64 + c * 4 + 1 + 1); unsafe_store!(rowout, ComplexF64(re, im), c + 1)
+            end
+            rowout = _padd(X, (r + 2) * ldx + c0)
+            for c in 0:15
+                re = unsafe_load(sr, 0 + c * 4 + 2 + 1); im = unsafe_load(sr, 64 + c * 4 + 2 + 1); unsafe_store!(rowout, ComplexF64(re, im), c + 1)
+            end
+            rowout = _padd(X, (r + 3) * ldx + c0)
+            for c in 0:15
+                re = unsafe_load(sr, 0 + c * 4 + 3 + 1); im = unsafe_load(sr, 64 + c * 4 + 3 + 1); unsafe_store!(rowout, ComplexF64(re, im), c + 1)
+            end
+            rowout = _padd(X, (r + 4) * ldx + c0)
+            for c in 0:15
+                re = unsafe_load(sr, 128 + c * 4 + 0 + 1); im = unsafe_load(sr, 192 + c * 4 + 0 + 1); unsafe_store!(rowout, ComplexF64(re, im), c + 1)
+            end
+            rowout = _padd(X, (r + 5) * ldx + c0)
+            for c in 0:15
+                re = unsafe_load(sr, 128 + c * 4 + 1 + 1); im = unsafe_load(sr, 192 + c * 4 + 1 + 1); unsafe_store!(rowout, ComplexF64(re, im), c + 1)
+            end
+            rowout = _padd(X, (r + 6) * ldx + c0)
+            for c in 0:15
+                re = unsafe_load(sr, 128 + c * 4 + 2 + 1); im = unsafe_load(sr, 192 + c * 4 + 2 + 1); unsafe_store!(rowout, ComplexF64(re, im), c + 1)
+            end
+            rowout = _padd(X, (r + 7) * ldx + c0)
+            for c in 0:15
+                re = unsafe_load(sr, 128 + c * 4 + 3 + 1); im = unsafe_load(sr, 192 + c * 4 + 3 + 1); unsafe_store!(rowout, ComplexF64(re, im), c + 1)
+            end
+        r += 8
+    end
+    while r < m
+        xrow = _padd(X, r * ldx + c0)
+        if !upper
+            cc = 15
+            while cc >= 0
+                s = unsafe_load(xrow, cc + 1)
+                q = cc + 1
+                while q < 16
+                    cr = unsafe_load(cbR, cc * 16 + q + 1); ci = unsafe_load(cbI, cc * 16 + q + 1)
+                    s -= ComplexF64(cr, ci) * unsafe_load(xrow, q + 1)
+                    q += 1
+                end
+                pr = unsafe_load(invR, cc + 1); pi = unsafe_load(invI, cc + 1)
+                s = ComplexF64(pr * real(s) + pi * imag(s), pr * imag(s) - pi * real(s))
+                unsafe_store!(xrow, s, cc + 1)
+                cc -= 1
+            end
+        else
+            for cc in 0:15
+                s = unsafe_load(xrow, cc + 1)
+                for q in 0:(cc - 1)
+                    cr = unsafe_load(cbR, cc * 16 + q + 1); ci = unsafe_load(cbI, cc * 16 + q + 1)
+                    s -= ComplexF64(cr, ci) * unsafe_load(xrow, q + 1)
+                end
+                pr = unsafe_load(invR, cc + 1); pi = unsafe_load(invI, cc + 1)
+                s = ComplexF64(pr * real(s) + pi * imag(s), pr * imag(s) - pi * real(s))
+                unsafe_store!(xrow, s, cc + 1)
+            end
+        end
+        r += 1
+    end
+    return nothing
+end
+
+function _trsm_right_fixed16_cplx_f32!(
+    ::Type{ComplexF32}, A::Ptr{ComplexF32}, lda::Int, X::Ptr{ComplexF32}, ldx::Int,
+    m::Int, c0::Int, tr::Bool, cj::Bool, unit::Bool, upper::Bool,
+    scratch::Ptr{ComplexF32},
+)
+    R = _real_type(ComplexF32)
+    sr = _as_realptr(R, scratch)
+    cbR = _padd(sr, 512)
+    cbI = _padd(sr, 768)
+    invR = _padd(sr, 1024)
+    invI = _padd(sr, 1040)
+    for cc in 0:15
+        if !upper
+            for q in (cc + 1):15
+                v = _tri_elem_ptr(ComplexF32, A, lda, c0 + q, c0 + cc, tr, cj, false)
+                unsafe_store!(cbR, real(v), cc * 16 + q + 1); unsafe_store!(cbI, imag(v), cc * 16 + q + 1)
+            end
+        else
+            for q in 0:(cc - 1)
+                v = _tri_elem_ptr(ComplexF32, A, lda, c0 + q, c0 + cc, tr, cj, false)
+                unsafe_store!(cbR, real(v), cc * 16 + q + 1); unsafe_store!(cbI, imag(v), cc * 16 + q + 1)
+            end
+        end
+        if unit
+            unsafe_store!(invR, one(R), cc + 1); unsafe_store!(invI, zero(R), cc + 1)
+        else
+            d = _tri_elem_ptr(ComplexF32, A, lda, c0 + cc, c0 + cc, tr, cj, false)
+            dr = real(d); di = imag(d); den = dr * dr + di * di
+            unsafe_store!(invR, dr / den, cc + 1); unsafe_store!(invI, di / den, cc + 1)
+        end
+    end
+    r = 0
+    while r + 16 <= m
+            rowptr = _padd(X, (r + 0) * ldx + c0)
+            for c in 0:15
+                v = unsafe_load(rowptr, c + 1); unsafe_store!(sr, real(v), 0 + c * 8 + 0 + 1); unsafe_store!(sr, imag(v), 128 + c * 8 + 0 + 1)
+            end
+            rowptr = _padd(X, (r + 1) * ldx + c0)
+            for c in 0:15
+                v = unsafe_load(rowptr, c + 1); unsafe_store!(sr, real(v), 0 + c * 8 + 1 + 1); unsafe_store!(sr, imag(v), 128 + c * 8 + 1 + 1)
+            end
+            rowptr = _padd(X, (r + 2) * ldx + c0)
+            for c in 0:15
+                v = unsafe_load(rowptr, c + 1); unsafe_store!(sr, real(v), 0 + c * 8 + 2 + 1); unsafe_store!(sr, imag(v), 128 + c * 8 + 2 + 1)
+            end
+            rowptr = _padd(X, (r + 3) * ldx + c0)
+            for c in 0:15
+                v = unsafe_load(rowptr, c + 1); unsafe_store!(sr, real(v), 0 + c * 8 + 3 + 1); unsafe_store!(sr, imag(v), 128 + c * 8 + 3 + 1)
+            end
+            rowptr = _padd(X, (r + 4) * ldx + c0)
+            for c in 0:15
+                v = unsafe_load(rowptr, c + 1); unsafe_store!(sr, real(v), 0 + c * 8 + 4 + 1); unsafe_store!(sr, imag(v), 128 + c * 8 + 4 + 1)
+            end
+            rowptr = _padd(X, (r + 5) * ldx + c0)
+            for c in 0:15
+                v = unsafe_load(rowptr, c + 1); unsafe_store!(sr, real(v), 0 + c * 8 + 5 + 1); unsafe_store!(sr, imag(v), 128 + c * 8 + 5 + 1)
+            end
+            rowptr = _padd(X, (r + 6) * ldx + c0)
+            for c in 0:15
+                v = unsafe_load(rowptr, c + 1); unsafe_store!(sr, real(v), 0 + c * 8 + 6 + 1); unsafe_store!(sr, imag(v), 128 + c * 8 + 6 + 1)
+            end
+            rowptr = _padd(X, (r + 7) * ldx + c0)
+            for c in 0:15
+                v = unsafe_load(rowptr, c + 1); unsafe_store!(sr, real(v), 0 + c * 8 + 7 + 1); unsafe_store!(sr, imag(v), 128 + c * 8 + 7 + 1)
+            end
+            rowptr = _padd(X, (r + 8) * ldx + c0)
+            for c in 0:15
+                v = unsafe_load(rowptr, c + 1); unsafe_store!(sr, real(v), 256 + c * 8 + 0 + 1); unsafe_store!(sr, imag(v), 384 + c * 8 + 0 + 1)
+            end
+            rowptr = _padd(X, (r + 9) * ldx + c0)
+            for c in 0:15
+                v = unsafe_load(rowptr, c + 1); unsafe_store!(sr, real(v), 256 + c * 8 + 1 + 1); unsafe_store!(sr, imag(v), 384 + c * 8 + 1 + 1)
+            end
+            rowptr = _padd(X, (r + 10) * ldx + c0)
+            for c in 0:15
+                v = unsafe_load(rowptr, c + 1); unsafe_store!(sr, real(v), 256 + c * 8 + 2 + 1); unsafe_store!(sr, imag(v), 384 + c * 8 + 2 + 1)
+            end
+            rowptr = _padd(X, (r + 11) * ldx + c0)
+            for c in 0:15
+                v = unsafe_load(rowptr, c + 1); unsafe_store!(sr, real(v), 256 + c * 8 + 3 + 1); unsafe_store!(sr, imag(v), 384 + c * 8 + 3 + 1)
+            end
+            rowptr = _padd(X, (r + 12) * ldx + c0)
+            for c in 0:15
+                v = unsafe_load(rowptr, c + 1); unsafe_store!(sr, real(v), 256 + c * 8 + 4 + 1); unsafe_store!(sr, imag(v), 384 + c * 8 + 4 + 1)
+            end
+            rowptr = _padd(X, (r + 13) * ldx + c0)
+            for c in 0:15
+                v = unsafe_load(rowptr, c + 1); unsafe_store!(sr, real(v), 256 + c * 8 + 5 + 1); unsafe_store!(sr, imag(v), 384 + c * 8 + 5 + 1)
+            end
+            rowptr = _padd(X, (r + 14) * ldx + c0)
+            for c in 0:15
+                v = unsafe_load(rowptr, c + 1); unsafe_store!(sr, real(v), 256 + c * 8 + 6 + 1); unsafe_store!(sr, imag(v), 384 + c * 8 + 6 + 1)
+            end
+            rowptr = _padd(X, (r + 15) * ldx + c0)
+            for c in 0:15
+                v = unsafe_load(rowptr, c + 1); unsafe_store!(sr, real(v), 256 + c * 8 + 7 + 1); unsafe_store!(sr, imag(v), 384 + c * 8 + 7 + 1)
+            end
+        if !upper
+            sRA = _v8load(_padd(sr, 120)); sIA = _v8load(_padd(sr, 248))
+            sRB = _v8load(_padd(sr, 376)); sIB = _v8load(_padd(sr, 504))
+            pr = _v8splat(unsafe_load(invR, 16)); pi = _v8splat(unsafe_load(invI, 16))
+            nRA = _v8add(_v8mul(pr, sRA), _v8mul(pi, sIA)); nIA = _v8sub(_v8mul(pr, sIA), _v8mul(pi, sRA))
+            nRB = _v8add(_v8mul(pr, sRB), _v8mul(pi, sIB)); nIB = _v8sub(_v8mul(pr, sIB), _v8mul(pi, sRB))
+            _v8store!(_padd(sr, 120), nRA); _v8store!(_padd(sr, 248), nIA)
+            _v8store!(_padd(sr, 376), nRB); _v8store!(_padd(sr, 504), nIB)
+            sRA = _v8load(_padd(sr, 112)); sIA = _v8load(_padd(sr, 240))
+            sRB = _v8load(_padd(sr, 368)); sIB = _v8load(_padd(sr, 496))
+            ncv = _v8splat(-unsafe_load(cbR, 240)); cv = _v8splat(unsafe_load(cbI, 240)); nicv = _v8splat(-unsafe_load(cbI, 240))
+            xRA = _v8load(_padd(sr, 120)); xIA = _v8load(_padd(sr, 248)); xRB = _v8load(_padd(sr, 376)); xIB = _v8load(_padd(sr, 504))
+            sRA = _v8fmadd(ncv, xRA, sRA); sRB = _v8fmadd(ncv, xRB, sRB); sIA = _v8fmadd(ncv, xIA, sIA); sIB = _v8fmadd(ncv, xIB, sIB)
+            sRA = _v8fmadd(cv, xIA, sRA); sRB = _v8fmadd(cv, xIB, sRB); sIA = _v8fmadd(nicv, xRA, sIA); sIB = _v8fmadd(nicv, xRB, sIB)
+            pr = _v8splat(unsafe_load(invR, 15)); pi = _v8splat(unsafe_load(invI, 15))
+            nRA = _v8add(_v8mul(pr, sRA), _v8mul(pi, sIA)); nIA = _v8sub(_v8mul(pr, sIA), _v8mul(pi, sRA))
+            nRB = _v8add(_v8mul(pr, sRB), _v8mul(pi, sIB)); nIB = _v8sub(_v8mul(pr, sIB), _v8mul(pi, sRB))
+            _v8store!(_padd(sr, 112), nRA); _v8store!(_padd(sr, 240), nIA)
+            _v8store!(_padd(sr, 368), nRB); _v8store!(_padd(sr, 496), nIB)
+            sRA = _v8load(_padd(sr, 104)); sIA = _v8load(_padd(sr, 232))
+            sRB = _v8load(_padd(sr, 360)); sIB = _v8load(_padd(sr, 488))
+            ncv = _v8splat(-unsafe_load(cbR, 223)); cv = _v8splat(unsafe_load(cbI, 223)); nicv = _v8splat(-unsafe_load(cbI, 223))
+            xRA = _v8load(_padd(sr, 112)); xIA = _v8load(_padd(sr, 240)); xRB = _v8load(_padd(sr, 368)); xIB = _v8load(_padd(sr, 496))
+            sRA = _v8fmadd(ncv, xRA, sRA); sRB = _v8fmadd(ncv, xRB, sRB); sIA = _v8fmadd(ncv, xIA, sIA); sIB = _v8fmadd(ncv, xIB, sIB)
+            sRA = _v8fmadd(cv, xIA, sRA); sRB = _v8fmadd(cv, xIB, sRB); sIA = _v8fmadd(nicv, xRA, sIA); sIB = _v8fmadd(nicv, xRB, sIB)
+            ncv = _v8splat(-unsafe_load(cbR, 224)); cv = _v8splat(unsafe_load(cbI, 224)); nicv = _v8splat(-unsafe_load(cbI, 224))
+            xRA = _v8load(_padd(sr, 120)); xIA = _v8load(_padd(sr, 248)); xRB = _v8load(_padd(sr, 376)); xIB = _v8load(_padd(sr, 504))
+            sRA = _v8fmadd(ncv, xRA, sRA); sRB = _v8fmadd(ncv, xRB, sRB); sIA = _v8fmadd(ncv, xIA, sIA); sIB = _v8fmadd(ncv, xIB, sIB)
+            sRA = _v8fmadd(cv, xIA, sRA); sRB = _v8fmadd(cv, xIB, sRB); sIA = _v8fmadd(nicv, xRA, sIA); sIB = _v8fmadd(nicv, xRB, sIB)
+            pr = _v8splat(unsafe_load(invR, 14)); pi = _v8splat(unsafe_load(invI, 14))
+            nRA = _v8add(_v8mul(pr, sRA), _v8mul(pi, sIA)); nIA = _v8sub(_v8mul(pr, sIA), _v8mul(pi, sRA))
+            nRB = _v8add(_v8mul(pr, sRB), _v8mul(pi, sIB)); nIB = _v8sub(_v8mul(pr, sIB), _v8mul(pi, sRB))
+            _v8store!(_padd(sr, 104), nRA); _v8store!(_padd(sr, 232), nIA)
+            _v8store!(_padd(sr, 360), nRB); _v8store!(_padd(sr, 488), nIB)
+            sRA = _v8load(_padd(sr, 96)); sIA = _v8load(_padd(sr, 224))
+            sRB = _v8load(_padd(sr, 352)); sIB = _v8load(_padd(sr, 480))
+            ncv = _v8splat(-unsafe_load(cbR, 206)); cv = _v8splat(unsafe_load(cbI, 206)); nicv = _v8splat(-unsafe_load(cbI, 206))
+            xRA = _v8load(_padd(sr, 104)); xIA = _v8load(_padd(sr, 232)); xRB = _v8load(_padd(sr, 360)); xIB = _v8load(_padd(sr, 488))
+            sRA = _v8fmadd(ncv, xRA, sRA); sRB = _v8fmadd(ncv, xRB, sRB); sIA = _v8fmadd(ncv, xIA, sIA); sIB = _v8fmadd(ncv, xIB, sIB)
+            sRA = _v8fmadd(cv, xIA, sRA); sRB = _v8fmadd(cv, xIB, sRB); sIA = _v8fmadd(nicv, xRA, sIA); sIB = _v8fmadd(nicv, xRB, sIB)
+            ncv = _v8splat(-unsafe_load(cbR, 207)); cv = _v8splat(unsafe_load(cbI, 207)); nicv = _v8splat(-unsafe_load(cbI, 207))
+            xRA = _v8load(_padd(sr, 112)); xIA = _v8load(_padd(sr, 240)); xRB = _v8load(_padd(sr, 368)); xIB = _v8load(_padd(sr, 496))
+            sRA = _v8fmadd(ncv, xRA, sRA); sRB = _v8fmadd(ncv, xRB, sRB); sIA = _v8fmadd(ncv, xIA, sIA); sIB = _v8fmadd(ncv, xIB, sIB)
+            sRA = _v8fmadd(cv, xIA, sRA); sRB = _v8fmadd(cv, xIB, sRB); sIA = _v8fmadd(nicv, xRA, sIA); sIB = _v8fmadd(nicv, xRB, sIB)
+            ncv = _v8splat(-unsafe_load(cbR, 208)); cv = _v8splat(unsafe_load(cbI, 208)); nicv = _v8splat(-unsafe_load(cbI, 208))
+            xRA = _v8load(_padd(sr, 120)); xIA = _v8load(_padd(sr, 248)); xRB = _v8load(_padd(sr, 376)); xIB = _v8load(_padd(sr, 504))
+            sRA = _v8fmadd(ncv, xRA, sRA); sRB = _v8fmadd(ncv, xRB, sRB); sIA = _v8fmadd(ncv, xIA, sIA); sIB = _v8fmadd(ncv, xIB, sIB)
+            sRA = _v8fmadd(cv, xIA, sRA); sRB = _v8fmadd(cv, xIB, sRB); sIA = _v8fmadd(nicv, xRA, sIA); sIB = _v8fmadd(nicv, xRB, sIB)
+            pr = _v8splat(unsafe_load(invR, 13)); pi = _v8splat(unsafe_load(invI, 13))
+            nRA = _v8add(_v8mul(pr, sRA), _v8mul(pi, sIA)); nIA = _v8sub(_v8mul(pr, sIA), _v8mul(pi, sRA))
+            nRB = _v8add(_v8mul(pr, sRB), _v8mul(pi, sIB)); nIB = _v8sub(_v8mul(pr, sIB), _v8mul(pi, sRB))
+            _v8store!(_padd(sr, 96), nRA); _v8store!(_padd(sr, 224), nIA)
+            _v8store!(_padd(sr, 352), nRB); _v8store!(_padd(sr, 480), nIB)
+            sRA = _v8load(_padd(sr, 88)); sIA = _v8load(_padd(sr, 216))
+            sRB = _v8load(_padd(sr, 344)); sIB = _v8load(_padd(sr, 472))
+            ncv = _v8splat(-unsafe_load(cbR, 189)); cv = _v8splat(unsafe_load(cbI, 189)); nicv = _v8splat(-unsafe_load(cbI, 189))
+            xRA = _v8load(_padd(sr, 96)); xIA = _v8load(_padd(sr, 224)); xRB = _v8load(_padd(sr, 352)); xIB = _v8load(_padd(sr, 480))
+            sRA = _v8fmadd(ncv, xRA, sRA); sRB = _v8fmadd(ncv, xRB, sRB); sIA = _v8fmadd(ncv, xIA, sIA); sIB = _v8fmadd(ncv, xIB, sIB)
+            sRA = _v8fmadd(cv, xIA, sRA); sRB = _v8fmadd(cv, xIB, sRB); sIA = _v8fmadd(nicv, xRA, sIA); sIB = _v8fmadd(nicv, xRB, sIB)
+            ncv = _v8splat(-unsafe_load(cbR, 190)); cv = _v8splat(unsafe_load(cbI, 190)); nicv = _v8splat(-unsafe_load(cbI, 190))
+            xRA = _v8load(_padd(sr, 104)); xIA = _v8load(_padd(sr, 232)); xRB = _v8load(_padd(sr, 360)); xIB = _v8load(_padd(sr, 488))
+            sRA = _v8fmadd(ncv, xRA, sRA); sRB = _v8fmadd(ncv, xRB, sRB); sIA = _v8fmadd(ncv, xIA, sIA); sIB = _v8fmadd(ncv, xIB, sIB)
+            sRA = _v8fmadd(cv, xIA, sRA); sRB = _v8fmadd(cv, xIB, sRB); sIA = _v8fmadd(nicv, xRA, sIA); sIB = _v8fmadd(nicv, xRB, sIB)
+            ncv = _v8splat(-unsafe_load(cbR, 191)); cv = _v8splat(unsafe_load(cbI, 191)); nicv = _v8splat(-unsafe_load(cbI, 191))
+            xRA = _v8load(_padd(sr, 112)); xIA = _v8load(_padd(sr, 240)); xRB = _v8load(_padd(sr, 368)); xIB = _v8load(_padd(sr, 496))
+            sRA = _v8fmadd(ncv, xRA, sRA); sRB = _v8fmadd(ncv, xRB, sRB); sIA = _v8fmadd(ncv, xIA, sIA); sIB = _v8fmadd(ncv, xIB, sIB)
+            sRA = _v8fmadd(cv, xIA, sRA); sRB = _v8fmadd(cv, xIB, sRB); sIA = _v8fmadd(nicv, xRA, sIA); sIB = _v8fmadd(nicv, xRB, sIB)
+            ncv = _v8splat(-unsafe_load(cbR, 192)); cv = _v8splat(unsafe_load(cbI, 192)); nicv = _v8splat(-unsafe_load(cbI, 192))
+            xRA = _v8load(_padd(sr, 120)); xIA = _v8load(_padd(sr, 248)); xRB = _v8load(_padd(sr, 376)); xIB = _v8load(_padd(sr, 504))
+            sRA = _v8fmadd(ncv, xRA, sRA); sRB = _v8fmadd(ncv, xRB, sRB); sIA = _v8fmadd(ncv, xIA, sIA); sIB = _v8fmadd(ncv, xIB, sIB)
+            sRA = _v8fmadd(cv, xIA, sRA); sRB = _v8fmadd(cv, xIB, sRB); sIA = _v8fmadd(nicv, xRA, sIA); sIB = _v8fmadd(nicv, xRB, sIB)
+            pr = _v8splat(unsafe_load(invR, 12)); pi = _v8splat(unsafe_load(invI, 12))
+            nRA = _v8add(_v8mul(pr, sRA), _v8mul(pi, sIA)); nIA = _v8sub(_v8mul(pr, sIA), _v8mul(pi, sRA))
+            nRB = _v8add(_v8mul(pr, sRB), _v8mul(pi, sIB)); nIB = _v8sub(_v8mul(pr, sIB), _v8mul(pi, sRB))
+            _v8store!(_padd(sr, 88), nRA); _v8store!(_padd(sr, 216), nIA)
+            _v8store!(_padd(sr, 344), nRB); _v8store!(_padd(sr, 472), nIB)
+            sRA = _v8load(_padd(sr, 80)); sIA = _v8load(_padd(sr, 208))
+            sRB = _v8load(_padd(sr, 336)); sIB = _v8load(_padd(sr, 464))
+            ncv = _v8splat(-unsafe_load(cbR, 172)); cv = _v8splat(unsafe_load(cbI, 172)); nicv = _v8splat(-unsafe_load(cbI, 172))
+            xRA = _v8load(_padd(sr, 88)); xIA = _v8load(_padd(sr, 216)); xRB = _v8load(_padd(sr, 344)); xIB = _v8load(_padd(sr, 472))
+            sRA = _v8fmadd(ncv, xRA, sRA); sRB = _v8fmadd(ncv, xRB, sRB); sIA = _v8fmadd(ncv, xIA, sIA); sIB = _v8fmadd(ncv, xIB, sIB)
+            sRA = _v8fmadd(cv, xIA, sRA); sRB = _v8fmadd(cv, xIB, sRB); sIA = _v8fmadd(nicv, xRA, sIA); sIB = _v8fmadd(nicv, xRB, sIB)
+            ncv = _v8splat(-unsafe_load(cbR, 173)); cv = _v8splat(unsafe_load(cbI, 173)); nicv = _v8splat(-unsafe_load(cbI, 173))
+            xRA = _v8load(_padd(sr, 96)); xIA = _v8load(_padd(sr, 224)); xRB = _v8load(_padd(sr, 352)); xIB = _v8load(_padd(sr, 480))
+            sRA = _v8fmadd(ncv, xRA, sRA); sRB = _v8fmadd(ncv, xRB, sRB); sIA = _v8fmadd(ncv, xIA, sIA); sIB = _v8fmadd(ncv, xIB, sIB)
+            sRA = _v8fmadd(cv, xIA, sRA); sRB = _v8fmadd(cv, xIB, sRB); sIA = _v8fmadd(nicv, xRA, sIA); sIB = _v8fmadd(nicv, xRB, sIB)
+            ncv = _v8splat(-unsafe_load(cbR, 174)); cv = _v8splat(unsafe_load(cbI, 174)); nicv = _v8splat(-unsafe_load(cbI, 174))
+            xRA = _v8load(_padd(sr, 104)); xIA = _v8load(_padd(sr, 232)); xRB = _v8load(_padd(sr, 360)); xIB = _v8load(_padd(sr, 488))
+            sRA = _v8fmadd(ncv, xRA, sRA); sRB = _v8fmadd(ncv, xRB, sRB); sIA = _v8fmadd(ncv, xIA, sIA); sIB = _v8fmadd(ncv, xIB, sIB)
+            sRA = _v8fmadd(cv, xIA, sRA); sRB = _v8fmadd(cv, xIB, sRB); sIA = _v8fmadd(nicv, xRA, sIA); sIB = _v8fmadd(nicv, xRB, sIB)
+            ncv = _v8splat(-unsafe_load(cbR, 175)); cv = _v8splat(unsafe_load(cbI, 175)); nicv = _v8splat(-unsafe_load(cbI, 175))
+            xRA = _v8load(_padd(sr, 112)); xIA = _v8load(_padd(sr, 240)); xRB = _v8load(_padd(sr, 368)); xIB = _v8load(_padd(sr, 496))
+            sRA = _v8fmadd(ncv, xRA, sRA); sRB = _v8fmadd(ncv, xRB, sRB); sIA = _v8fmadd(ncv, xIA, sIA); sIB = _v8fmadd(ncv, xIB, sIB)
+            sRA = _v8fmadd(cv, xIA, sRA); sRB = _v8fmadd(cv, xIB, sRB); sIA = _v8fmadd(nicv, xRA, sIA); sIB = _v8fmadd(nicv, xRB, sIB)
+            ncv = _v8splat(-unsafe_load(cbR, 176)); cv = _v8splat(unsafe_load(cbI, 176)); nicv = _v8splat(-unsafe_load(cbI, 176))
+            xRA = _v8load(_padd(sr, 120)); xIA = _v8load(_padd(sr, 248)); xRB = _v8load(_padd(sr, 376)); xIB = _v8load(_padd(sr, 504))
+            sRA = _v8fmadd(ncv, xRA, sRA); sRB = _v8fmadd(ncv, xRB, sRB); sIA = _v8fmadd(ncv, xIA, sIA); sIB = _v8fmadd(ncv, xIB, sIB)
+            sRA = _v8fmadd(cv, xIA, sRA); sRB = _v8fmadd(cv, xIB, sRB); sIA = _v8fmadd(nicv, xRA, sIA); sIB = _v8fmadd(nicv, xRB, sIB)
+            pr = _v8splat(unsafe_load(invR, 11)); pi = _v8splat(unsafe_load(invI, 11))
+            nRA = _v8add(_v8mul(pr, sRA), _v8mul(pi, sIA)); nIA = _v8sub(_v8mul(pr, sIA), _v8mul(pi, sRA))
+            nRB = _v8add(_v8mul(pr, sRB), _v8mul(pi, sIB)); nIB = _v8sub(_v8mul(pr, sIB), _v8mul(pi, sRB))
+            _v8store!(_padd(sr, 80), nRA); _v8store!(_padd(sr, 208), nIA)
+            _v8store!(_padd(sr, 336), nRB); _v8store!(_padd(sr, 464), nIB)
+            sRA = _v8load(_padd(sr, 72)); sIA = _v8load(_padd(sr, 200))
+            sRB = _v8load(_padd(sr, 328)); sIB = _v8load(_padd(sr, 456))
+            ncv = _v8splat(-unsafe_load(cbR, 155)); cv = _v8splat(unsafe_load(cbI, 155)); nicv = _v8splat(-unsafe_load(cbI, 155))
+            xRA = _v8load(_padd(sr, 80)); xIA = _v8load(_padd(sr, 208)); xRB = _v8load(_padd(sr, 336)); xIB = _v8load(_padd(sr, 464))
+            sRA = _v8fmadd(ncv, xRA, sRA); sRB = _v8fmadd(ncv, xRB, sRB); sIA = _v8fmadd(ncv, xIA, sIA); sIB = _v8fmadd(ncv, xIB, sIB)
+            sRA = _v8fmadd(cv, xIA, sRA); sRB = _v8fmadd(cv, xIB, sRB); sIA = _v8fmadd(nicv, xRA, sIA); sIB = _v8fmadd(nicv, xRB, sIB)
+            ncv = _v8splat(-unsafe_load(cbR, 156)); cv = _v8splat(unsafe_load(cbI, 156)); nicv = _v8splat(-unsafe_load(cbI, 156))
+            xRA = _v8load(_padd(sr, 88)); xIA = _v8load(_padd(sr, 216)); xRB = _v8load(_padd(sr, 344)); xIB = _v8load(_padd(sr, 472))
+            sRA = _v8fmadd(ncv, xRA, sRA); sRB = _v8fmadd(ncv, xRB, sRB); sIA = _v8fmadd(ncv, xIA, sIA); sIB = _v8fmadd(ncv, xIB, sIB)
+            sRA = _v8fmadd(cv, xIA, sRA); sRB = _v8fmadd(cv, xIB, sRB); sIA = _v8fmadd(nicv, xRA, sIA); sIB = _v8fmadd(nicv, xRB, sIB)
+            ncv = _v8splat(-unsafe_load(cbR, 157)); cv = _v8splat(unsafe_load(cbI, 157)); nicv = _v8splat(-unsafe_load(cbI, 157))
+            xRA = _v8load(_padd(sr, 96)); xIA = _v8load(_padd(sr, 224)); xRB = _v8load(_padd(sr, 352)); xIB = _v8load(_padd(sr, 480))
+            sRA = _v8fmadd(ncv, xRA, sRA); sRB = _v8fmadd(ncv, xRB, sRB); sIA = _v8fmadd(ncv, xIA, sIA); sIB = _v8fmadd(ncv, xIB, sIB)
+            sRA = _v8fmadd(cv, xIA, sRA); sRB = _v8fmadd(cv, xIB, sRB); sIA = _v8fmadd(nicv, xRA, sIA); sIB = _v8fmadd(nicv, xRB, sIB)
+            ncv = _v8splat(-unsafe_load(cbR, 158)); cv = _v8splat(unsafe_load(cbI, 158)); nicv = _v8splat(-unsafe_load(cbI, 158))
+            xRA = _v8load(_padd(sr, 104)); xIA = _v8load(_padd(sr, 232)); xRB = _v8load(_padd(sr, 360)); xIB = _v8load(_padd(sr, 488))
+            sRA = _v8fmadd(ncv, xRA, sRA); sRB = _v8fmadd(ncv, xRB, sRB); sIA = _v8fmadd(ncv, xIA, sIA); sIB = _v8fmadd(ncv, xIB, sIB)
+            sRA = _v8fmadd(cv, xIA, sRA); sRB = _v8fmadd(cv, xIB, sRB); sIA = _v8fmadd(nicv, xRA, sIA); sIB = _v8fmadd(nicv, xRB, sIB)
+            ncv = _v8splat(-unsafe_load(cbR, 159)); cv = _v8splat(unsafe_load(cbI, 159)); nicv = _v8splat(-unsafe_load(cbI, 159))
+            xRA = _v8load(_padd(sr, 112)); xIA = _v8load(_padd(sr, 240)); xRB = _v8load(_padd(sr, 368)); xIB = _v8load(_padd(sr, 496))
+            sRA = _v8fmadd(ncv, xRA, sRA); sRB = _v8fmadd(ncv, xRB, sRB); sIA = _v8fmadd(ncv, xIA, sIA); sIB = _v8fmadd(ncv, xIB, sIB)
+            sRA = _v8fmadd(cv, xIA, sRA); sRB = _v8fmadd(cv, xIB, sRB); sIA = _v8fmadd(nicv, xRA, sIA); sIB = _v8fmadd(nicv, xRB, sIB)
+            ncv = _v8splat(-unsafe_load(cbR, 160)); cv = _v8splat(unsafe_load(cbI, 160)); nicv = _v8splat(-unsafe_load(cbI, 160))
+            xRA = _v8load(_padd(sr, 120)); xIA = _v8load(_padd(sr, 248)); xRB = _v8load(_padd(sr, 376)); xIB = _v8load(_padd(sr, 504))
+            sRA = _v8fmadd(ncv, xRA, sRA); sRB = _v8fmadd(ncv, xRB, sRB); sIA = _v8fmadd(ncv, xIA, sIA); sIB = _v8fmadd(ncv, xIB, sIB)
+            sRA = _v8fmadd(cv, xIA, sRA); sRB = _v8fmadd(cv, xIB, sRB); sIA = _v8fmadd(nicv, xRA, sIA); sIB = _v8fmadd(nicv, xRB, sIB)
+            pr = _v8splat(unsafe_load(invR, 10)); pi = _v8splat(unsafe_load(invI, 10))
+            nRA = _v8add(_v8mul(pr, sRA), _v8mul(pi, sIA)); nIA = _v8sub(_v8mul(pr, sIA), _v8mul(pi, sRA))
+            nRB = _v8add(_v8mul(pr, sRB), _v8mul(pi, sIB)); nIB = _v8sub(_v8mul(pr, sIB), _v8mul(pi, sRB))
+            _v8store!(_padd(sr, 72), nRA); _v8store!(_padd(sr, 200), nIA)
+            _v8store!(_padd(sr, 328), nRB); _v8store!(_padd(sr, 456), nIB)
+            sRA = _v8load(_padd(sr, 64)); sIA = _v8load(_padd(sr, 192))
+            sRB = _v8load(_padd(sr, 320)); sIB = _v8load(_padd(sr, 448))
+            ncv = _v8splat(-unsafe_load(cbR, 138)); cv = _v8splat(unsafe_load(cbI, 138)); nicv = _v8splat(-unsafe_load(cbI, 138))
+            xRA = _v8load(_padd(sr, 72)); xIA = _v8load(_padd(sr, 200)); xRB = _v8load(_padd(sr, 328)); xIB = _v8load(_padd(sr, 456))
+            sRA = _v8fmadd(ncv, xRA, sRA); sRB = _v8fmadd(ncv, xRB, sRB); sIA = _v8fmadd(ncv, xIA, sIA); sIB = _v8fmadd(ncv, xIB, sIB)
+            sRA = _v8fmadd(cv, xIA, sRA); sRB = _v8fmadd(cv, xIB, sRB); sIA = _v8fmadd(nicv, xRA, sIA); sIB = _v8fmadd(nicv, xRB, sIB)
+            ncv = _v8splat(-unsafe_load(cbR, 139)); cv = _v8splat(unsafe_load(cbI, 139)); nicv = _v8splat(-unsafe_load(cbI, 139))
+            xRA = _v8load(_padd(sr, 80)); xIA = _v8load(_padd(sr, 208)); xRB = _v8load(_padd(sr, 336)); xIB = _v8load(_padd(sr, 464))
+            sRA = _v8fmadd(ncv, xRA, sRA); sRB = _v8fmadd(ncv, xRB, sRB); sIA = _v8fmadd(ncv, xIA, sIA); sIB = _v8fmadd(ncv, xIB, sIB)
+            sRA = _v8fmadd(cv, xIA, sRA); sRB = _v8fmadd(cv, xIB, sRB); sIA = _v8fmadd(nicv, xRA, sIA); sIB = _v8fmadd(nicv, xRB, sIB)
+            ncv = _v8splat(-unsafe_load(cbR, 140)); cv = _v8splat(unsafe_load(cbI, 140)); nicv = _v8splat(-unsafe_load(cbI, 140))
+            xRA = _v8load(_padd(sr, 88)); xIA = _v8load(_padd(sr, 216)); xRB = _v8load(_padd(sr, 344)); xIB = _v8load(_padd(sr, 472))
+            sRA = _v8fmadd(ncv, xRA, sRA); sRB = _v8fmadd(ncv, xRB, sRB); sIA = _v8fmadd(ncv, xIA, sIA); sIB = _v8fmadd(ncv, xIB, sIB)
+            sRA = _v8fmadd(cv, xIA, sRA); sRB = _v8fmadd(cv, xIB, sRB); sIA = _v8fmadd(nicv, xRA, sIA); sIB = _v8fmadd(nicv, xRB, sIB)
+            ncv = _v8splat(-unsafe_load(cbR, 141)); cv = _v8splat(unsafe_load(cbI, 141)); nicv = _v8splat(-unsafe_load(cbI, 141))
+            xRA = _v8load(_padd(sr, 96)); xIA = _v8load(_padd(sr, 224)); xRB = _v8load(_padd(sr, 352)); xIB = _v8load(_padd(sr, 480))
+            sRA = _v8fmadd(ncv, xRA, sRA); sRB = _v8fmadd(ncv, xRB, sRB); sIA = _v8fmadd(ncv, xIA, sIA); sIB = _v8fmadd(ncv, xIB, sIB)
+            sRA = _v8fmadd(cv, xIA, sRA); sRB = _v8fmadd(cv, xIB, sRB); sIA = _v8fmadd(nicv, xRA, sIA); sIB = _v8fmadd(nicv, xRB, sIB)
+            ncv = _v8splat(-unsafe_load(cbR, 142)); cv = _v8splat(unsafe_load(cbI, 142)); nicv = _v8splat(-unsafe_load(cbI, 142))
+            xRA = _v8load(_padd(sr, 104)); xIA = _v8load(_padd(sr, 232)); xRB = _v8load(_padd(sr, 360)); xIB = _v8load(_padd(sr, 488))
+            sRA = _v8fmadd(ncv, xRA, sRA); sRB = _v8fmadd(ncv, xRB, sRB); sIA = _v8fmadd(ncv, xIA, sIA); sIB = _v8fmadd(ncv, xIB, sIB)
+            sRA = _v8fmadd(cv, xIA, sRA); sRB = _v8fmadd(cv, xIB, sRB); sIA = _v8fmadd(nicv, xRA, sIA); sIB = _v8fmadd(nicv, xRB, sIB)
+            ncv = _v8splat(-unsafe_load(cbR, 143)); cv = _v8splat(unsafe_load(cbI, 143)); nicv = _v8splat(-unsafe_load(cbI, 143))
+            xRA = _v8load(_padd(sr, 112)); xIA = _v8load(_padd(sr, 240)); xRB = _v8load(_padd(sr, 368)); xIB = _v8load(_padd(sr, 496))
+            sRA = _v8fmadd(ncv, xRA, sRA); sRB = _v8fmadd(ncv, xRB, sRB); sIA = _v8fmadd(ncv, xIA, sIA); sIB = _v8fmadd(ncv, xIB, sIB)
+            sRA = _v8fmadd(cv, xIA, sRA); sRB = _v8fmadd(cv, xIB, sRB); sIA = _v8fmadd(nicv, xRA, sIA); sIB = _v8fmadd(nicv, xRB, sIB)
+            ncv = _v8splat(-unsafe_load(cbR, 144)); cv = _v8splat(unsafe_load(cbI, 144)); nicv = _v8splat(-unsafe_load(cbI, 144))
+            xRA = _v8load(_padd(sr, 120)); xIA = _v8load(_padd(sr, 248)); xRB = _v8load(_padd(sr, 376)); xIB = _v8load(_padd(sr, 504))
+            sRA = _v8fmadd(ncv, xRA, sRA); sRB = _v8fmadd(ncv, xRB, sRB); sIA = _v8fmadd(ncv, xIA, sIA); sIB = _v8fmadd(ncv, xIB, sIB)
+            sRA = _v8fmadd(cv, xIA, sRA); sRB = _v8fmadd(cv, xIB, sRB); sIA = _v8fmadd(nicv, xRA, sIA); sIB = _v8fmadd(nicv, xRB, sIB)
+            pr = _v8splat(unsafe_load(invR, 9)); pi = _v8splat(unsafe_load(invI, 9))
+            nRA = _v8add(_v8mul(pr, sRA), _v8mul(pi, sIA)); nIA = _v8sub(_v8mul(pr, sIA), _v8mul(pi, sRA))
+            nRB = _v8add(_v8mul(pr, sRB), _v8mul(pi, sIB)); nIB = _v8sub(_v8mul(pr, sIB), _v8mul(pi, sRB))
+            _v8store!(_padd(sr, 64), nRA); _v8store!(_padd(sr, 192), nIA)
+            _v8store!(_padd(sr, 320), nRB); _v8store!(_padd(sr, 448), nIB)
+            sRA = _v8load(_padd(sr, 56)); sIA = _v8load(_padd(sr, 184))
+            sRB = _v8load(_padd(sr, 312)); sIB = _v8load(_padd(sr, 440))
+            ncv = _v8splat(-unsafe_load(cbR, 121)); cv = _v8splat(unsafe_load(cbI, 121)); nicv = _v8splat(-unsafe_load(cbI, 121))
+            xRA = _v8load(_padd(sr, 64)); xIA = _v8load(_padd(sr, 192)); xRB = _v8load(_padd(sr, 320)); xIB = _v8load(_padd(sr, 448))
+            sRA = _v8fmadd(ncv, xRA, sRA); sRB = _v8fmadd(ncv, xRB, sRB); sIA = _v8fmadd(ncv, xIA, sIA); sIB = _v8fmadd(ncv, xIB, sIB)
+            sRA = _v8fmadd(cv, xIA, sRA); sRB = _v8fmadd(cv, xIB, sRB); sIA = _v8fmadd(nicv, xRA, sIA); sIB = _v8fmadd(nicv, xRB, sIB)
+            ncv = _v8splat(-unsafe_load(cbR, 122)); cv = _v8splat(unsafe_load(cbI, 122)); nicv = _v8splat(-unsafe_load(cbI, 122))
+            xRA = _v8load(_padd(sr, 72)); xIA = _v8load(_padd(sr, 200)); xRB = _v8load(_padd(sr, 328)); xIB = _v8load(_padd(sr, 456))
+            sRA = _v8fmadd(ncv, xRA, sRA); sRB = _v8fmadd(ncv, xRB, sRB); sIA = _v8fmadd(ncv, xIA, sIA); sIB = _v8fmadd(ncv, xIB, sIB)
+            sRA = _v8fmadd(cv, xIA, sRA); sRB = _v8fmadd(cv, xIB, sRB); sIA = _v8fmadd(nicv, xRA, sIA); sIB = _v8fmadd(nicv, xRB, sIB)
+            ncv = _v8splat(-unsafe_load(cbR, 123)); cv = _v8splat(unsafe_load(cbI, 123)); nicv = _v8splat(-unsafe_load(cbI, 123))
+            xRA = _v8load(_padd(sr, 80)); xIA = _v8load(_padd(sr, 208)); xRB = _v8load(_padd(sr, 336)); xIB = _v8load(_padd(sr, 464))
+            sRA = _v8fmadd(ncv, xRA, sRA); sRB = _v8fmadd(ncv, xRB, sRB); sIA = _v8fmadd(ncv, xIA, sIA); sIB = _v8fmadd(ncv, xIB, sIB)
+            sRA = _v8fmadd(cv, xIA, sRA); sRB = _v8fmadd(cv, xIB, sRB); sIA = _v8fmadd(nicv, xRA, sIA); sIB = _v8fmadd(nicv, xRB, sIB)
+            ncv = _v8splat(-unsafe_load(cbR, 124)); cv = _v8splat(unsafe_load(cbI, 124)); nicv = _v8splat(-unsafe_load(cbI, 124))
+            xRA = _v8load(_padd(sr, 88)); xIA = _v8load(_padd(sr, 216)); xRB = _v8load(_padd(sr, 344)); xIB = _v8load(_padd(sr, 472))
+            sRA = _v8fmadd(ncv, xRA, sRA); sRB = _v8fmadd(ncv, xRB, sRB); sIA = _v8fmadd(ncv, xIA, sIA); sIB = _v8fmadd(ncv, xIB, sIB)
+            sRA = _v8fmadd(cv, xIA, sRA); sRB = _v8fmadd(cv, xIB, sRB); sIA = _v8fmadd(nicv, xRA, sIA); sIB = _v8fmadd(nicv, xRB, sIB)
+            ncv = _v8splat(-unsafe_load(cbR, 125)); cv = _v8splat(unsafe_load(cbI, 125)); nicv = _v8splat(-unsafe_load(cbI, 125))
+            xRA = _v8load(_padd(sr, 96)); xIA = _v8load(_padd(sr, 224)); xRB = _v8load(_padd(sr, 352)); xIB = _v8load(_padd(sr, 480))
+            sRA = _v8fmadd(ncv, xRA, sRA); sRB = _v8fmadd(ncv, xRB, sRB); sIA = _v8fmadd(ncv, xIA, sIA); sIB = _v8fmadd(ncv, xIB, sIB)
+            sRA = _v8fmadd(cv, xIA, sRA); sRB = _v8fmadd(cv, xIB, sRB); sIA = _v8fmadd(nicv, xRA, sIA); sIB = _v8fmadd(nicv, xRB, sIB)
+            ncv = _v8splat(-unsafe_load(cbR, 126)); cv = _v8splat(unsafe_load(cbI, 126)); nicv = _v8splat(-unsafe_load(cbI, 126))
+            xRA = _v8load(_padd(sr, 104)); xIA = _v8load(_padd(sr, 232)); xRB = _v8load(_padd(sr, 360)); xIB = _v8load(_padd(sr, 488))
+            sRA = _v8fmadd(ncv, xRA, sRA); sRB = _v8fmadd(ncv, xRB, sRB); sIA = _v8fmadd(ncv, xIA, sIA); sIB = _v8fmadd(ncv, xIB, sIB)
+            sRA = _v8fmadd(cv, xIA, sRA); sRB = _v8fmadd(cv, xIB, sRB); sIA = _v8fmadd(nicv, xRA, sIA); sIB = _v8fmadd(nicv, xRB, sIB)
+            ncv = _v8splat(-unsafe_load(cbR, 127)); cv = _v8splat(unsafe_load(cbI, 127)); nicv = _v8splat(-unsafe_load(cbI, 127))
+            xRA = _v8load(_padd(sr, 112)); xIA = _v8load(_padd(sr, 240)); xRB = _v8load(_padd(sr, 368)); xIB = _v8load(_padd(sr, 496))
+            sRA = _v8fmadd(ncv, xRA, sRA); sRB = _v8fmadd(ncv, xRB, sRB); sIA = _v8fmadd(ncv, xIA, sIA); sIB = _v8fmadd(ncv, xIB, sIB)
+            sRA = _v8fmadd(cv, xIA, sRA); sRB = _v8fmadd(cv, xIB, sRB); sIA = _v8fmadd(nicv, xRA, sIA); sIB = _v8fmadd(nicv, xRB, sIB)
+            ncv = _v8splat(-unsafe_load(cbR, 128)); cv = _v8splat(unsafe_load(cbI, 128)); nicv = _v8splat(-unsafe_load(cbI, 128))
+            xRA = _v8load(_padd(sr, 120)); xIA = _v8load(_padd(sr, 248)); xRB = _v8load(_padd(sr, 376)); xIB = _v8load(_padd(sr, 504))
+            sRA = _v8fmadd(ncv, xRA, sRA); sRB = _v8fmadd(ncv, xRB, sRB); sIA = _v8fmadd(ncv, xIA, sIA); sIB = _v8fmadd(ncv, xIB, sIB)
+            sRA = _v8fmadd(cv, xIA, sRA); sRB = _v8fmadd(cv, xIB, sRB); sIA = _v8fmadd(nicv, xRA, sIA); sIB = _v8fmadd(nicv, xRB, sIB)
+            pr = _v8splat(unsafe_load(invR, 8)); pi = _v8splat(unsafe_load(invI, 8))
+            nRA = _v8add(_v8mul(pr, sRA), _v8mul(pi, sIA)); nIA = _v8sub(_v8mul(pr, sIA), _v8mul(pi, sRA))
+            nRB = _v8add(_v8mul(pr, sRB), _v8mul(pi, sIB)); nIB = _v8sub(_v8mul(pr, sIB), _v8mul(pi, sRB))
+            _v8store!(_padd(sr, 56), nRA); _v8store!(_padd(sr, 184), nIA)
+            _v8store!(_padd(sr, 312), nRB); _v8store!(_padd(sr, 440), nIB)
+            sRA = _v8load(_padd(sr, 48)); sIA = _v8load(_padd(sr, 176))
+            sRB = _v8load(_padd(sr, 304)); sIB = _v8load(_padd(sr, 432))
+            ncv = _v8splat(-unsafe_load(cbR, 104)); cv = _v8splat(unsafe_load(cbI, 104)); nicv = _v8splat(-unsafe_load(cbI, 104))
+            xRA = _v8load(_padd(sr, 56)); xIA = _v8load(_padd(sr, 184)); xRB = _v8load(_padd(sr, 312)); xIB = _v8load(_padd(sr, 440))
+            sRA = _v8fmadd(ncv, xRA, sRA); sRB = _v8fmadd(ncv, xRB, sRB); sIA = _v8fmadd(ncv, xIA, sIA); sIB = _v8fmadd(ncv, xIB, sIB)
+            sRA = _v8fmadd(cv, xIA, sRA); sRB = _v8fmadd(cv, xIB, sRB); sIA = _v8fmadd(nicv, xRA, sIA); sIB = _v8fmadd(nicv, xRB, sIB)
+            ncv = _v8splat(-unsafe_load(cbR, 105)); cv = _v8splat(unsafe_load(cbI, 105)); nicv = _v8splat(-unsafe_load(cbI, 105))
+            xRA = _v8load(_padd(sr, 64)); xIA = _v8load(_padd(sr, 192)); xRB = _v8load(_padd(sr, 320)); xIB = _v8load(_padd(sr, 448))
+            sRA = _v8fmadd(ncv, xRA, sRA); sRB = _v8fmadd(ncv, xRB, sRB); sIA = _v8fmadd(ncv, xIA, sIA); sIB = _v8fmadd(ncv, xIB, sIB)
+            sRA = _v8fmadd(cv, xIA, sRA); sRB = _v8fmadd(cv, xIB, sRB); sIA = _v8fmadd(nicv, xRA, sIA); sIB = _v8fmadd(nicv, xRB, sIB)
+            ncv = _v8splat(-unsafe_load(cbR, 106)); cv = _v8splat(unsafe_load(cbI, 106)); nicv = _v8splat(-unsafe_load(cbI, 106))
+            xRA = _v8load(_padd(sr, 72)); xIA = _v8load(_padd(sr, 200)); xRB = _v8load(_padd(sr, 328)); xIB = _v8load(_padd(sr, 456))
+            sRA = _v8fmadd(ncv, xRA, sRA); sRB = _v8fmadd(ncv, xRB, sRB); sIA = _v8fmadd(ncv, xIA, sIA); sIB = _v8fmadd(ncv, xIB, sIB)
+            sRA = _v8fmadd(cv, xIA, sRA); sRB = _v8fmadd(cv, xIB, sRB); sIA = _v8fmadd(nicv, xRA, sIA); sIB = _v8fmadd(nicv, xRB, sIB)
+            ncv = _v8splat(-unsafe_load(cbR, 107)); cv = _v8splat(unsafe_load(cbI, 107)); nicv = _v8splat(-unsafe_load(cbI, 107))
+            xRA = _v8load(_padd(sr, 80)); xIA = _v8load(_padd(sr, 208)); xRB = _v8load(_padd(sr, 336)); xIB = _v8load(_padd(sr, 464))
+            sRA = _v8fmadd(ncv, xRA, sRA); sRB = _v8fmadd(ncv, xRB, sRB); sIA = _v8fmadd(ncv, xIA, sIA); sIB = _v8fmadd(ncv, xIB, sIB)
+            sRA = _v8fmadd(cv, xIA, sRA); sRB = _v8fmadd(cv, xIB, sRB); sIA = _v8fmadd(nicv, xRA, sIA); sIB = _v8fmadd(nicv, xRB, sIB)
+            ncv = _v8splat(-unsafe_load(cbR, 108)); cv = _v8splat(unsafe_load(cbI, 108)); nicv = _v8splat(-unsafe_load(cbI, 108))
+            xRA = _v8load(_padd(sr, 88)); xIA = _v8load(_padd(sr, 216)); xRB = _v8load(_padd(sr, 344)); xIB = _v8load(_padd(sr, 472))
+            sRA = _v8fmadd(ncv, xRA, sRA); sRB = _v8fmadd(ncv, xRB, sRB); sIA = _v8fmadd(ncv, xIA, sIA); sIB = _v8fmadd(ncv, xIB, sIB)
+            sRA = _v8fmadd(cv, xIA, sRA); sRB = _v8fmadd(cv, xIB, sRB); sIA = _v8fmadd(nicv, xRA, sIA); sIB = _v8fmadd(nicv, xRB, sIB)
+            ncv = _v8splat(-unsafe_load(cbR, 109)); cv = _v8splat(unsafe_load(cbI, 109)); nicv = _v8splat(-unsafe_load(cbI, 109))
+            xRA = _v8load(_padd(sr, 96)); xIA = _v8load(_padd(sr, 224)); xRB = _v8load(_padd(sr, 352)); xIB = _v8load(_padd(sr, 480))
+            sRA = _v8fmadd(ncv, xRA, sRA); sRB = _v8fmadd(ncv, xRB, sRB); sIA = _v8fmadd(ncv, xIA, sIA); sIB = _v8fmadd(ncv, xIB, sIB)
+            sRA = _v8fmadd(cv, xIA, sRA); sRB = _v8fmadd(cv, xIB, sRB); sIA = _v8fmadd(nicv, xRA, sIA); sIB = _v8fmadd(nicv, xRB, sIB)
+            ncv = _v8splat(-unsafe_load(cbR, 110)); cv = _v8splat(unsafe_load(cbI, 110)); nicv = _v8splat(-unsafe_load(cbI, 110))
+            xRA = _v8load(_padd(sr, 104)); xIA = _v8load(_padd(sr, 232)); xRB = _v8load(_padd(sr, 360)); xIB = _v8load(_padd(sr, 488))
+            sRA = _v8fmadd(ncv, xRA, sRA); sRB = _v8fmadd(ncv, xRB, sRB); sIA = _v8fmadd(ncv, xIA, sIA); sIB = _v8fmadd(ncv, xIB, sIB)
+            sRA = _v8fmadd(cv, xIA, sRA); sRB = _v8fmadd(cv, xIB, sRB); sIA = _v8fmadd(nicv, xRA, sIA); sIB = _v8fmadd(nicv, xRB, sIB)
+            ncv = _v8splat(-unsafe_load(cbR, 111)); cv = _v8splat(unsafe_load(cbI, 111)); nicv = _v8splat(-unsafe_load(cbI, 111))
+            xRA = _v8load(_padd(sr, 112)); xIA = _v8load(_padd(sr, 240)); xRB = _v8load(_padd(sr, 368)); xIB = _v8load(_padd(sr, 496))
+            sRA = _v8fmadd(ncv, xRA, sRA); sRB = _v8fmadd(ncv, xRB, sRB); sIA = _v8fmadd(ncv, xIA, sIA); sIB = _v8fmadd(ncv, xIB, sIB)
+            sRA = _v8fmadd(cv, xIA, sRA); sRB = _v8fmadd(cv, xIB, sRB); sIA = _v8fmadd(nicv, xRA, sIA); sIB = _v8fmadd(nicv, xRB, sIB)
+            ncv = _v8splat(-unsafe_load(cbR, 112)); cv = _v8splat(unsafe_load(cbI, 112)); nicv = _v8splat(-unsafe_load(cbI, 112))
+            xRA = _v8load(_padd(sr, 120)); xIA = _v8load(_padd(sr, 248)); xRB = _v8load(_padd(sr, 376)); xIB = _v8load(_padd(sr, 504))
+            sRA = _v8fmadd(ncv, xRA, sRA); sRB = _v8fmadd(ncv, xRB, sRB); sIA = _v8fmadd(ncv, xIA, sIA); sIB = _v8fmadd(ncv, xIB, sIB)
+            sRA = _v8fmadd(cv, xIA, sRA); sRB = _v8fmadd(cv, xIB, sRB); sIA = _v8fmadd(nicv, xRA, sIA); sIB = _v8fmadd(nicv, xRB, sIB)
+            pr = _v8splat(unsafe_load(invR, 7)); pi = _v8splat(unsafe_load(invI, 7))
+            nRA = _v8add(_v8mul(pr, sRA), _v8mul(pi, sIA)); nIA = _v8sub(_v8mul(pr, sIA), _v8mul(pi, sRA))
+            nRB = _v8add(_v8mul(pr, sRB), _v8mul(pi, sIB)); nIB = _v8sub(_v8mul(pr, sIB), _v8mul(pi, sRB))
+            _v8store!(_padd(sr, 48), nRA); _v8store!(_padd(sr, 176), nIA)
+            _v8store!(_padd(sr, 304), nRB); _v8store!(_padd(sr, 432), nIB)
+            sRA = _v8load(_padd(sr, 40)); sIA = _v8load(_padd(sr, 168))
+            sRB = _v8load(_padd(sr, 296)); sIB = _v8load(_padd(sr, 424))
+            ncv = _v8splat(-unsafe_load(cbR, 87)); cv = _v8splat(unsafe_load(cbI, 87)); nicv = _v8splat(-unsafe_load(cbI, 87))
+            xRA = _v8load(_padd(sr, 48)); xIA = _v8load(_padd(sr, 176)); xRB = _v8load(_padd(sr, 304)); xIB = _v8load(_padd(sr, 432))
+            sRA = _v8fmadd(ncv, xRA, sRA); sRB = _v8fmadd(ncv, xRB, sRB); sIA = _v8fmadd(ncv, xIA, sIA); sIB = _v8fmadd(ncv, xIB, sIB)
+            sRA = _v8fmadd(cv, xIA, sRA); sRB = _v8fmadd(cv, xIB, sRB); sIA = _v8fmadd(nicv, xRA, sIA); sIB = _v8fmadd(nicv, xRB, sIB)
+            ncv = _v8splat(-unsafe_load(cbR, 88)); cv = _v8splat(unsafe_load(cbI, 88)); nicv = _v8splat(-unsafe_load(cbI, 88))
+            xRA = _v8load(_padd(sr, 56)); xIA = _v8load(_padd(sr, 184)); xRB = _v8load(_padd(sr, 312)); xIB = _v8load(_padd(sr, 440))
+            sRA = _v8fmadd(ncv, xRA, sRA); sRB = _v8fmadd(ncv, xRB, sRB); sIA = _v8fmadd(ncv, xIA, sIA); sIB = _v8fmadd(ncv, xIB, sIB)
+            sRA = _v8fmadd(cv, xIA, sRA); sRB = _v8fmadd(cv, xIB, sRB); sIA = _v8fmadd(nicv, xRA, sIA); sIB = _v8fmadd(nicv, xRB, sIB)
+            ncv = _v8splat(-unsafe_load(cbR, 89)); cv = _v8splat(unsafe_load(cbI, 89)); nicv = _v8splat(-unsafe_load(cbI, 89))
+            xRA = _v8load(_padd(sr, 64)); xIA = _v8load(_padd(sr, 192)); xRB = _v8load(_padd(sr, 320)); xIB = _v8load(_padd(sr, 448))
+            sRA = _v8fmadd(ncv, xRA, sRA); sRB = _v8fmadd(ncv, xRB, sRB); sIA = _v8fmadd(ncv, xIA, sIA); sIB = _v8fmadd(ncv, xIB, sIB)
+            sRA = _v8fmadd(cv, xIA, sRA); sRB = _v8fmadd(cv, xIB, sRB); sIA = _v8fmadd(nicv, xRA, sIA); sIB = _v8fmadd(nicv, xRB, sIB)
+            ncv = _v8splat(-unsafe_load(cbR, 90)); cv = _v8splat(unsafe_load(cbI, 90)); nicv = _v8splat(-unsafe_load(cbI, 90))
+            xRA = _v8load(_padd(sr, 72)); xIA = _v8load(_padd(sr, 200)); xRB = _v8load(_padd(sr, 328)); xIB = _v8load(_padd(sr, 456))
+            sRA = _v8fmadd(ncv, xRA, sRA); sRB = _v8fmadd(ncv, xRB, sRB); sIA = _v8fmadd(ncv, xIA, sIA); sIB = _v8fmadd(ncv, xIB, sIB)
+            sRA = _v8fmadd(cv, xIA, sRA); sRB = _v8fmadd(cv, xIB, sRB); sIA = _v8fmadd(nicv, xRA, sIA); sIB = _v8fmadd(nicv, xRB, sIB)
+            ncv = _v8splat(-unsafe_load(cbR, 91)); cv = _v8splat(unsafe_load(cbI, 91)); nicv = _v8splat(-unsafe_load(cbI, 91))
+            xRA = _v8load(_padd(sr, 80)); xIA = _v8load(_padd(sr, 208)); xRB = _v8load(_padd(sr, 336)); xIB = _v8load(_padd(sr, 464))
+            sRA = _v8fmadd(ncv, xRA, sRA); sRB = _v8fmadd(ncv, xRB, sRB); sIA = _v8fmadd(ncv, xIA, sIA); sIB = _v8fmadd(ncv, xIB, sIB)
+            sRA = _v8fmadd(cv, xIA, sRA); sRB = _v8fmadd(cv, xIB, sRB); sIA = _v8fmadd(nicv, xRA, sIA); sIB = _v8fmadd(nicv, xRB, sIB)
+            ncv = _v8splat(-unsafe_load(cbR, 92)); cv = _v8splat(unsafe_load(cbI, 92)); nicv = _v8splat(-unsafe_load(cbI, 92))
+            xRA = _v8load(_padd(sr, 88)); xIA = _v8load(_padd(sr, 216)); xRB = _v8load(_padd(sr, 344)); xIB = _v8load(_padd(sr, 472))
+            sRA = _v8fmadd(ncv, xRA, sRA); sRB = _v8fmadd(ncv, xRB, sRB); sIA = _v8fmadd(ncv, xIA, sIA); sIB = _v8fmadd(ncv, xIB, sIB)
+            sRA = _v8fmadd(cv, xIA, sRA); sRB = _v8fmadd(cv, xIB, sRB); sIA = _v8fmadd(nicv, xRA, sIA); sIB = _v8fmadd(nicv, xRB, sIB)
+            ncv = _v8splat(-unsafe_load(cbR, 93)); cv = _v8splat(unsafe_load(cbI, 93)); nicv = _v8splat(-unsafe_load(cbI, 93))
+            xRA = _v8load(_padd(sr, 96)); xIA = _v8load(_padd(sr, 224)); xRB = _v8load(_padd(sr, 352)); xIB = _v8load(_padd(sr, 480))
+            sRA = _v8fmadd(ncv, xRA, sRA); sRB = _v8fmadd(ncv, xRB, sRB); sIA = _v8fmadd(ncv, xIA, sIA); sIB = _v8fmadd(ncv, xIB, sIB)
+            sRA = _v8fmadd(cv, xIA, sRA); sRB = _v8fmadd(cv, xIB, sRB); sIA = _v8fmadd(nicv, xRA, sIA); sIB = _v8fmadd(nicv, xRB, sIB)
+            ncv = _v8splat(-unsafe_load(cbR, 94)); cv = _v8splat(unsafe_load(cbI, 94)); nicv = _v8splat(-unsafe_load(cbI, 94))
+            xRA = _v8load(_padd(sr, 104)); xIA = _v8load(_padd(sr, 232)); xRB = _v8load(_padd(sr, 360)); xIB = _v8load(_padd(sr, 488))
+            sRA = _v8fmadd(ncv, xRA, sRA); sRB = _v8fmadd(ncv, xRB, sRB); sIA = _v8fmadd(ncv, xIA, sIA); sIB = _v8fmadd(ncv, xIB, sIB)
+            sRA = _v8fmadd(cv, xIA, sRA); sRB = _v8fmadd(cv, xIB, sRB); sIA = _v8fmadd(nicv, xRA, sIA); sIB = _v8fmadd(nicv, xRB, sIB)
+            ncv = _v8splat(-unsafe_load(cbR, 95)); cv = _v8splat(unsafe_load(cbI, 95)); nicv = _v8splat(-unsafe_load(cbI, 95))
+            xRA = _v8load(_padd(sr, 112)); xIA = _v8load(_padd(sr, 240)); xRB = _v8load(_padd(sr, 368)); xIB = _v8load(_padd(sr, 496))
+            sRA = _v8fmadd(ncv, xRA, sRA); sRB = _v8fmadd(ncv, xRB, sRB); sIA = _v8fmadd(ncv, xIA, sIA); sIB = _v8fmadd(ncv, xIB, sIB)
+            sRA = _v8fmadd(cv, xIA, sRA); sRB = _v8fmadd(cv, xIB, sRB); sIA = _v8fmadd(nicv, xRA, sIA); sIB = _v8fmadd(nicv, xRB, sIB)
+            ncv = _v8splat(-unsafe_load(cbR, 96)); cv = _v8splat(unsafe_load(cbI, 96)); nicv = _v8splat(-unsafe_load(cbI, 96))
+            xRA = _v8load(_padd(sr, 120)); xIA = _v8load(_padd(sr, 248)); xRB = _v8load(_padd(sr, 376)); xIB = _v8load(_padd(sr, 504))
+            sRA = _v8fmadd(ncv, xRA, sRA); sRB = _v8fmadd(ncv, xRB, sRB); sIA = _v8fmadd(ncv, xIA, sIA); sIB = _v8fmadd(ncv, xIB, sIB)
+            sRA = _v8fmadd(cv, xIA, sRA); sRB = _v8fmadd(cv, xIB, sRB); sIA = _v8fmadd(nicv, xRA, sIA); sIB = _v8fmadd(nicv, xRB, sIB)
+            pr = _v8splat(unsafe_load(invR, 6)); pi = _v8splat(unsafe_load(invI, 6))
+            nRA = _v8add(_v8mul(pr, sRA), _v8mul(pi, sIA)); nIA = _v8sub(_v8mul(pr, sIA), _v8mul(pi, sRA))
+            nRB = _v8add(_v8mul(pr, sRB), _v8mul(pi, sIB)); nIB = _v8sub(_v8mul(pr, sIB), _v8mul(pi, sRB))
+            _v8store!(_padd(sr, 40), nRA); _v8store!(_padd(sr, 168), nIA)
+            _v8store!(_padd(sr, 296), nRB); _v8store!(_padd(sr, 424), nIB)
+            sRA = _v8load(_padd(sr, 32)); sIA = _v8load(_padd(sr, 160))
+            sRB = _v8load(_padd(sr, 288)); sIB = _v8load(_padd(sr, 416))
+            ncv = _v8splat(-unsafe_load(cbR, 70)); cv = _v8splat(unsafe_load(cbI, 70)); nicv = _v8splat(-unsafe_load(cbI, 70))
+            xRA = _v8load(_padd(sr, 40)); xIA = _v8load(_padd(sr, 168)); xRB = _v8load(_padd(sr, 296)); xIB = _v8load(_padd(sr, 424))
+            sRA = _v8fmadd(ncv, xRA, sRA); sRB = _v8fmadd(ncv, xRB, sRB); sIA = _v8fmadd(ncv, xIA, sIA); sIB = _v8fmadd(ncv, xIB, sIB)
+            sRA = _v8fmadd(cv, xIA, sRA); sRB = _v8fmadd(cv, xIB, sRB); sIA = _v8fmadd(nicv, xRA, sIA); sIB = _v8fmadd(nicv, xRB, sIB)
+            ncv = _v8splat(-unsafe_load(cbR, 71)); cv = _v8splat(unsafe_load(cbI, 71)); nicv = _v8splat(-unsafe_load(cbI, 71))
+            xRA = _v8load(_padd(sr, 48)); xIA = _v8load(_padd(sr, 176)); xRB = _v8load(_padd(sr, 304)); xIB = _v8load(_padd(sr, 432))
+            sRA = _v8fmadd(ncv, xRA, sRA); sRB = _v8fmadd(ncv, xRB, sRB); sIA = _v8fmadd(ncv, xIA, sIA); sIB = _v8fmadd(ncv, xIB, sIB)
+            sRA = _v8fmadd(cv, xIA, sRA); sRB = _v8fmadd(cv, xIB, sRB); sIA = _v8fmadd(nicv, xRA, sIA); sIB = _v8fmadd(nicv, xRB, sIB)
+            ncv = _v8splat(-unsafe_load(cbR, 72)); cv = _v8splat(unsafe_load(cbI, 72)); nicv = _v8splat(-unsafe_load(cbI, 72))
+            xRA = _v8load(_padd(sr, 56)); xIA = _v8load(_padd(sr, 184)); xRB = _v8load(_padd(sr, 312)); xIB = _v8load(_padd(sr, 440))
+            sRA = _v8fmadd(ncv, xRA, sRA); sRB = _v8fmadd(ncv, xRB, sRB); sIA = _v8fmadd(ncv, xIA, sIA); sIB = _v8fmadd(ncv, xIB, sIB)
+            sRA = _v8fmadd(cv, xIA, sRA); sRB = _v8fmadd(cv, xIB, sRB); sIA = _v8fmadd(nicv, xRA, sIA); sIB = _v8fmadd(nicv, xRB, sIB)
+            ncv = _v8splat(-unsafe_load(cbR, 73)); cv = _v8splat(unsafe_load(cbI, 73)); nicv = _v8splat(-unsafe_load(cbI, 73))
+            xRA = _v8load(_padd(sr, 64)); xIA = _v8load(_padd(sr, 192)); xRB = _v8load(_padd(sr, 320)); xIB = _v8load(_padd(sr, 448))
+            sRA = _v8fmadd(ncv, xRA, sRA); sRB = _v8fmadd(ncv, xRB, sRB); sIA = _v8fmadd(ncv, xIA, sIA); sIB = _v8fmadd(ncv, xIB, sIB)
+            sRA = _v8fmadd(cv, xIA, sRA); sRB = _v8fmadd(cv, xIB, sRB); sIA = _v8fmadd(nicv, xRA, sIA); sIB = _v8fmadd(nicv, xRB, sIB)
+            ncv = _v8splat(-unsafe_load(cbR, 74)); cv = _v8splat(unsafe_load(cbI, 74)); nicv = _v8splat(-unsafe_load(cbI, 74))
+            xRA = _v8load(_padd(sr, 72)); xIA = _v8load(_padd(sr, 200)); xRB = _v8load(_padd(sr, 328)); xIB = _v8load(_padd(sr, 456))
+            sRA = _v8fmadd(ncv, xRA, sRA); sRB = _v8fmadd(ncv, xRB, sRB); sIA = _v8fmadd(ncv, xIA, sIA); sIB = _v8fmadd(ncv, xIB, sIB)
+            sRA = _v8fmadd(cv, xIA, sRA); sRB = _v8fmadd(cv, xIB, sRB); sIA = _v8fmadd(nicv, xRA, sIA); sIB = _v8fmadd(nicv, xRB, sIB)
+            ncv = _v8splat(-unsafe_load(cbR, 75)); cv = _v8splat(unsafe_load(cbI, 75)); nicv = _v8splat(-unsafe_load(cbI, 75))
+            xRA = _v8load(_padd(sr, 80)); xIA = _v8load(_padd(sr, 208)); xRB = _v8load(_padd(sr, 336)); xIB = _v8load(_padd(sr, 464))
+            sRA = _v8fmadd(ncv, xRA, sRA); sRB = _v8fmadd(ncv, xRB, sRB); sIA = _v8fmadd(ncv, xIA, sIA); sIB = _v8fmadd(ncv, xIB, sIB)
+            sRA = _v8fmadd(cv, xIA, sRA); sRB = _v8fmadd(cv, xIB, sRB); sIA = _v8fmadd(nicv, xRA, sIA); sIB = _v8fmadd(nicv, xRB, sIB)
+            ncv = _v8splat(-unsafe_load(cbR, 76)); cv = _v8splat(unsafe_load(cbI, 76)); nicv = _v8splat(-unsafe_load(cbI, 76))
+            xRA = _v8load(_padd(sr, 88)); xIA = _v8load(_padd(sr, 216)); xRB = _v8load(_padd(sr, 344)); xIB = _v8load(_padd(sr, 472))
+            sRA = _v8fmadd(ncv, xRA, sRA); sRB = _v8fmadd(ncv, xRB, sRB); sIA = _v8fmadd(ncv, xIA, sIA); sIB = _v8fmadd(ncv, xIB, sIB)
+            sRA = _v8fmadd(cv, xIA, sRA); sRB = _v8fmadd(cv, xIB, sRB); sIA = _v8fmadd(nicv, xRA, sIA); sIB = _v8fmadd(nicv, xRB, sIB)
+            ncv = _v8splat(-unsafe_load(cbR, 77)); cv = _v8splat(unsafe_load(cbI, 77)); nicv = _v8splat(-unsafe_load(cbI, 77))
+            xRA = _v8load(_padd(sr, 96)); xIA = _v8load(_padd(sr, 224)); xRB = _v8load(_padd(sr, 352)); xIB = _v8load(_padd(sr, 480))
+            sRA = _v8fmadd(ncv, xRA, sRA); sRB = _v8fmadd(ncv, xRB, sRB); sIA = _v8fmadd(ncv, xIA, sIA); sIB = _v8fmadd(ncv, xIB, sIB)
+            sRA = _v8fmadd(cv, xIA, sRA); sRB = _v8fmadd(cv, xIB, sRB); sIA = _v8fmadd(nicv, xRA, sIA); sIB = _v8fmadd(nicv, xRB, sIB)
+            ncv = _v8splat(-unsafe_load(cbR, 78)); cv = _v8splat(unsafe_load(cbI, 78)); nicv = _v8splat(-unsafe_load(cbI, 78))
+            xRA = _v8load(_padd(sr, 104)); xIA = _v8load(_padd(sr, 232)); xRB = _v8load(_padd(sr, 360)); xIB = _v8load(_padd(sr, 488))
+            sRA = _v8fmadd(ncv, xRA, sRA); sRB = _v8fmadd(ncv, xRB, sRB); sIA = _v8fmadd(ncv, xIA, sIA); sIB = _v8fmadd(ncv, xIB, sIB)
+            sRA = _v8fmadd(cv, xIA, sRA); sRB = _v8fmadd(cv, xIB, sRB); sIA = _v8fmadd(nicv, xRA, sIA); sIB = _v8fmadd(nicv, xRB, sIB)
+            ncv = _v8splat(-unsafe_load(cbR, 79)); cv = _v8splat(unsafe_load(cbI, 79)); nicv = _v8splat(-unsafe_load(cbI, 79))
+            xRA = _v8load(_padd(sr, 112)); xIA = _v8load(_padd(sr, 240)); xRB = _v8load(_padd(sr, 368)); xIB = _v8load(_padd(sr, 496))
+            sRA = _v8fmadd(ncv, xRA, sRA); sRB = _v8fmadd(ncv, xRB, sRB); sIA = _v8fmadd(ncv, xIA, sIA); sIB = _v8fmadd(ncv, xIB, sIB)
+            sRA = _v8fmadd(cv, xIA, sRA); sRB = _v8fmadd(cv, xIB, sRB); sIA = _v8fmadd(nicv, xRA, sIA); sIB = _v8fmadd(nicv, xRB, sIB)
+            ncv = _v8splat(-unsafe_load(cbR, 80)); cv = _v8splat(unsafe_load(cbI, 80)); nicv = _v8splat(-unsafe_load(cbI, 80))
+            xRA = _v8load(_padd(sr, 120)); xIA = _v8load(_padd(sr, 248)); xRB = _v8load(_padd(sr, 376)); xIB = _v8load(_padd(sr, 504))
+            sRA = _v8fmadd(ncv, xRA, sRA); sRB = _v8fmadd(ncv, xRB, sRB); sIA = _v8fmadd(ncv, xIA, sIA); sIB = _v8fmadd(ncv, xIB, sIB)
+            sRA = _v8fmadd(cv, xIA, sRA); sRB = _v8fmadd(cv, xIB, sRB); sIA = _v8fmadd(nicv, xRA, sIA); sIB = _v8fmadd(nicv, xRB, sIB)
+            pr = _v8splat(unsafe_load(invR, 5)); pi = _v8splat(unsafe_load(invI, 5))
+            nRA = _v8add(_v8mul(pr, sRA), _v8mul(pi, sIA)); nIA = _v8sub(_v8mul(pr, sIA), _v8mul(pi, sRA))
+            nRB = _v8add(_v8mul(pr, sRB), _v8mul(pi, sIB)); nIB = _v8sub(_v8mul(pr, sIB), _v8mul(pi, sRB))
+            _v8store!(_padd(sr, 32), nRA); _v8store!(_padd(sr, 160), nIA)
+            _v8store!(_padd(sr, 288), nRB); _v8store!(_padd(sr, 416), nIB)
+            sRA = _v8load(_padd(sr, 24)); sIA = _v8load(_padd(sr, 152))
+            sRB = _v8load(_padd(sr, 280)); sIB = _v8load(_padd(sr, 408))
+            ncv = _v8splat(-unsafe_load(cbR, 53)); cv = _v8splat(unsafe_load(cbI, 53)); nicv = _v8splat(-unsafe_load(cbI, 53))
+            xRA = _v8load(_padd(sr, 32)); xIA = _v8load(_padd(sr, 160)); xRB = _v8load(_padd(sr, 288)); xIB = _v8load(_padd(sr, 416))
+            sRA = _v8fmadd(ncv, xRA, sRA); sRB = _v8fmadd(ncv, xRB, sRB); sIA = _v8fmadd(ncv, xIA, sIA); sIB = _v8fmadd(ncv, xIB, sIB)
+            sRA = _v8fmadd(cv, xIA, sRA); sRB = _v8fmadd(cv, xIB, sRB); sIA = _v8fmadd(nicv, xRA, sIA); sIB = _v8fmadd(nicv, xRB, sIB)
+            ncv = _v8splat(-unsafe_load(cbR, 54)); cv = _v8splat(unsafe_load(cbI, 54)); nicv = _v8splat(-unsafe_load(cbI, 54))
+            xRA = _v8load(_padd(sr, 40)); xIA = _v8load(_padd(sr, 168)); xRB = _v8load(_padd(sr, 296)); xIB = _v8load(_padd(sr, 424))
+            sRA = _v8fmadd(ncv, xRA, sRA); sRB = _v8fmadd(ncv, xRB, sRB); sIA = _v8fmadd(ncv, xIA, sIA); sIB = _v8fmadd(ncv, xIB, sIB)
+            sRA = _v8fmadd(cv, xIA, sRA); sRB = _v8fmadd(cv, xIB, sRB); sIA = _v8fmadd(nicv, xRA, sIA); sIB = _v8fmadd(nicv, xRB, sIB)
+            ncv = _v8splat(-unsafe_load(cbR, 55)); cv = _v8splat(unsafe_load(cbI, 55)); nicv = _v8splat(-unsafe_load(cbI, 55))
+            xRA = _v8load(_padd(sr, 48)); xIA = _v8load(_padd(sr, 176)); xRB = _v8load(_padd(sr, 304)); xIB = _v8load(_padd(sr, 432))
+            sRA = _v8fmadd(ncv, xRA, sRA); sRB = _v8fmadd(ncv, xRB, sRB); sIA = _v8fmadd(ncv, xIA, sIA); sIB = _v8fmadd(ncv, xIB, sIB)
+            sRA = _v8fmadd(cv, xIA, sRA); sRB = _v8fmadd(cv, xIB, sRB); sIA = _v8fmadd(nicv, xRA, sIA); sIB = _v8fmadd(nicv, xRB, sIB)
+            ncv = _v8splat(-unsafe_load(cbR, 56)); cv = _v8splat(unsafe_load(cbI, 56)); nicv = _v8splat(-unsafe_load(cbI, 56))
+            xRA = _v8load(_padd(sr, 56)); xIA = _v8load(_padd(sr, 184)); xRB = _v8load(_padd(sr, 312)); xIB = _v8load(_padd(sr, 440))
+            sRA = _v8fmadd(ncv, xRA, sRA); sRB = _v8fmadd(ncv, xRB, sRB); sIA = _v8fmadd(ncv, xIA, sIA); sIB = _v8fmadd(ncv, xIB, sIB)
+            sRA = _v8fmadd(cv, xIA, sRA); sRB = _v8fmadd(cv, xIB, sRB); sIA = _v8fmadd(nicv, xRA, sIA); sIB = _v8fmadd(nicv, xRB, sIB)
+            ncv = _v8splat(-unsafe_load(cbR, 57)); cv = _v8splat(unsafe_load(cbI, 57)); nicv = _v8splat(-unsafe_load(cbI, 57))
+            xRA = _v8load(_padd(sr, 64)); xIA = _v8load(_padd(sr, 192)); xRB = _v8load(_padd(sr, 320)); xIB = _v8load(_padd(sr, 448))
+            sRA = _v8fmadd(ncv, xRA, sRA); sRB = _v8fmadd(ncv, xRB, sRB); sIA = _v8fmadd(ncv, xIA, sIA); sIB = _v8fmadd(ncv, xIB, sIB)
+            sRA = _v8fmadd(cv, xIA, sRA); sRB = _v8fmadd(cv, xIB, sRB); sIA = _v8fmadd(nicv, xRA, sIA); sIB = _v8fmadd(nicv, xRB, sIB)
+            ncv = _v8splat(-unsafe_load(cbR, 58)); cv = _v8splat(unsafe_load(cbI, 58)); nicv = _v8splat(-unsafe_load(cbI, 58))
+            xRA = _v8load(_padd(sr, 72)); xIA = _v8load(_padd(sr, 200)); xRB = _v8load(_padd(sr, 328)); xIB = _v8load(_padd(sr, 456))
+            sRA = _v8fmadd(ncv, xRA, sRA); sRB = _v8fmadd(ncv, xRB, sRB); sIA = _v8fmadd(ncv, xIA, sIA); sIB = _v8fmadd(ncv, xIB, sIB)
+            sRA = _v8fmadd(cv, xIA, sRA); sRB = _v8fmadd(cv, xIB, sRB); sIA = _v8fmadd(nicv, xRA, sIA); sIB = _v8fmadd(nicv, xRB, sIB)
+            ncv = _v8splat(-unsafe_load(cbR, 59)); cv = _v8splat(unsafe_load(cbI, 59)); nicv = _v8splat(-unsafe_load(cbI, 59))
+            xRA = _v8load(_padd(sr, 80)); xIA = _v8load(_padd(sr, 208)); xRB = _v8load(_padd(sr, 336)); xIB = _v8load(_padd(sr, 464))
+            sRA = _v8fmadd(ncv, xRA, sRA); sRB = _v8fmadd(ncv, xRB, sRB); sIA = _v8fmadd(ncv, xIA, sIA); sIB = _v8fmadd(ncv, xIB, sIB)
+            sRA = _v8fmadd(cv, xIA, sRA); sRB = _v8fmadd(cv, xIB, sRB); sIA = _v8fmadd(nicv, xRA, sIA); sIB = _v8fmadd(nicv, xRB, sIB)
+            ncv = _v8splat(-unsafe_load(cbR, 60)); cv = _v8splat(unsafe_load(cbI, 60)); nicv = _v8splat(-unsafe_load(cbI, 60))
+            xRA = _v8load(_padd(sr, 88)); xIA = _v8load(_padd(sr, 216)); xRB = _v8load(_padd(sr, 344)); xIB = _v8load(_padd(sr, 472))
+            sRA = _v8fmadd(ncv, xRA, sRA); sRB = _v8fmadd(ncv, xRB, sRB); sIA = _v8fmadd(ncv, xIA, sIA); sIB = _v8fmadd(ncv, xIB, sIB)
+            sRA = _v8fmadd(cv, xIA, sRA); sRB = _v8fmadd(cv, xIB, sRB); sIA = _v8fmadd(nicv, xRA, sIA); sIB = _v8fmadd(nicv, xRB, sIB)
+            ncv = _v8splat(-unsafe_load(cbR, 61)); cv = _v8splat(unsafe_load(cbI, 61)); nicv = _v8splat(-unsafe_load(cbI, 61))
+            xRA = _v8load(_padd(sr, 96)); xIA = _v8load(_padd(sr, 224)); xRB = _v8load(_padd(sr, 352)); xIB = _v8load(_padd(sr, 480))
+            sRA = _v8fmadd(ncv, xRA, sRA); sRB = _v8fmadd(ncv, xRB, sRB); sIA = _v8fmadd(ncv, xIA, sIA); sIB = _v8fmadd(ncv, xIB, sIB)
+            sRA = _v8fmadd(cv, xIA, sRA); sRB = _v8fmadd(cv, xIB, sRB); sIA = _v8fmadd(nicv, xRA, sIA); sIB = _v8fmadd(nicv, xRB, sIB)
+            ncv = _v8splat(-unsafe_load(cbR, 62)); cv = _v8splat(unsafe_load(cbI, 62)); nicv = _v8splat(-unsafe_load(cbI, 62))
+            xRA = _v8load(_padd(sr, 104)); xIA = _v8load(_padd(sr, 232)); xRB = _v8load(_padd(sr, 360)); xIB = _v8load(_padd(sr, 488))
+            sRA = _v8fmadd(ncv, xRA, sRA); sRB = _v8fmadd(ncv, xRB, sRB); sIA = _v8fmadd(ncv, xIA, sIA); sIB = _v8fmadd(ncv, xIB, sIB)
+            sRA = _v8fmadd(cv, xIA, sRA); sRB = _v8fmadd(cv, xIB, sRB); sIA = _v8fmadd(nicv, xRA, sIA); sIB = _v8fmadd(nicv, xRB, sIB)
+            ncv = _v8splat(-unsafe_load(cbR, 63)); cv = _v8splat(unsafe_load(cbI, 63)); nicv = _v8splat(-unsafe_load(cbI, 63))
+            xRA = _v8load(_padd(sr, 112)); xIA = _v8load(_padd(sr, 240)); xRB = _v8load(_padd(sr, 368)); xIB = _v8load(_padd(sr, 496))
+            sRA = _v8fmadd(ncv, xRA, sRA); sRB = _v8fmadd(ncv, xRB, sRB); sIA = _v8fmadd(ncv, xIA, sIA); sIB = _v8fmadd(ncv, xIB, sIB)
+            sRA = _v8fmadd(cv, xIA, sRA); sRB = _v8fmadd(cv, xIB, sRB); sIA = _v8fmadd(nicv, xRA, sIA); sIB = _v8fmadd(nicv, xRB, sIB)
+            ncv = _v8splat(-unsafe_load(cbR, 64)); cv = _v8splat(unsafe_load(cbI, 64)); nicv = _v8splat(-unsafe_load(cbI, 64))
+            xRA = _v8load(_padd(sr, 120)); xIA = _v8load(_padd(sr, 248)); xRB = _v8load(_padd(sr, 376)); xIB = _v8load(_padd(sr, 504))
+            sRA = _v8fmadd(ncv, xRA, sRA); sRB = _v8fmadd(ncv, xRB, sRB); sIA = _v8fmadd(ncv, xIA, sIA); sIB = _v8fmadd(ncv, xIB, sIB)
+            sRA = _v8fmadd(cv, xIA, sRA); sRB = _v8fmadd(cv, xIB, sRB); sIA = _v8fmadd(nicv, xRA, sIA); sIB = _v8fmadd(nicv, xRB, sIB)
+            pr = _v8splat(unsafe_load(invR, 4)); pi = _v8splat(unsafe_load(invI, 4))
+            nRA = _v8add(_v8mul(pr, sRA), _v8mul(pi, sIA)); nIA = _v8sub(_v8mul(pr, sIA), _v8mul(pi, sRA))
+            nRB = _v8add(_v8mul(pr, sRB), _v8mul(pi, sIB)); nIB = _v8sub(_v8mul(pr, sIB), _v8mul(pi, sRB))
+            _v8store!(_padd(sr, 24), nRA); _v8store!(_padd(sr, 152), nIA)
+            _v8store!(_padd(sr, 280), nRB); _v8store!(_padd(sr, 408), nIB)
+            sRA = _v8load(_padd(sr, 16)); sIA = _v8load(_padd(sr, 144))
+            sRB = _v8load(_padd(sr, 272)); sIB = _v8load(_padd(sr, 400))
+            ncv = _v8splat(-unsafe_load(cbR, 36)); cv = _v8splat(unsafe_load(cbI, 36)); nicv = _v8splat(-unsafe_load(cbI, 36))
+            xRA = _v8load(_padd(sr, 24)); xIA = _v8load(_padd(sr, 152)); xRB = _v8load(_padd(sr, 280)); xIB = _v8load(_padd(sr, 408))
+            sRA = _v8fmadd(ncv, xRA, sRA); sRB = _v8fmadd(ncv, xRB, sRB); sIA = _v8fmadd(ncv, xIA, sIA); sIB = _v8fmadd(ncv, xIB, sIB)
+            sRA = _v8fmadd(cv, xIA, sRA); sRB = _v8fmadd(cv, xIB, sRB); sIA = _v8fmadd(nicv, xRA, sIA); sIB = _v8fmadd(nicv, xRB, sIB)
+            ncv = _v8splat(-unsafe_load(cbR, 37)); cv = _v8splat(unsafe_load(cbI, 37)); nicv = _v8splat(-unsafe_load(cbI, 37))
+            xRA = _v8load(_padd(sr, 32)); xIA = _v8load(_padd(sr, 160)); xRB = _v8load(_padd(sr, 288)); xIB = _v8load(_padd(sr, 416))
+            sRA = _v8fmadd(ncv, xRA, sRA); sRB = _v8fmadd(ncv, xRB, sRB); sIA = _v8fmadd(ncv, xIA, sIA); sIB = _v8fmadd(ncv, xIB, sIB)
+            sRA = _v8fmadd(cv, xIA, sRA); sRB = _v8fmadd(cv, xIB, sRB); sIA = _v8fmadd(nicv, xRA, sIA); sIB = _v8fmadd(nicv, xRB, sIB)
+            ncv = _v8splat(-unsafe_load(cbR, 38)); cv = _v8splat(unsafe_load(cbI, 38)); nicv = _v8splat(-unsafe_load(cbI, 38))
+            xRA = _v8load(_padd(sr, 40)); xIA = _v8load(_padd(sr, 168)); xRB = _v8load(_padd(sr, 296)); xIB = _v8load(_padd(sr, 424))
+            sRA = _v8fmadd(ncv, xRA, sRA); sRB = _v8fmadd(ncv, xRB, sRB); sIA = _v8fmadd(ncv, xIA, sIA); sIB = _v8fmadd(ncv, xIB, sIB)
+            sRA = _v8fmadd(cv, xIA, sRA); sRB = _v8fmadd(cv, xIB, sRB); sIA = _v8fmadd(nicv, xRA, sIA); sIB = _v8fmadd(nicv, xRB, sIB)
+            ncv = _v8splat(-unsafe_load(cbR, 39)); cv = _v8splat(unsafe_load(cbI, 39)); nicv = _v8splat(-unsafe_load(cbI, 39))
+            xRA = _v8load(_padd(sr, 48)); xIA = _v8load(_padd(sr, 176)); xRB = _v8load(_padd(sr, 304)); xIB = _v8load(_padd(sr, 432))
+            sRA = _v8fmadd(ncv, xRA, sRA); sRB = _v8fmadd(ncv, xRB, sRB); sIA = _v8fmadd(ncv, xIA, sIA); sIB = _v8fmadd(ncv, xIB, sIB)
+            sRA = _v8fmadd(cv, xIA, sRA); sRB = _v8fmadd(cv, xIB, sRB); sIA = _v8fmadd(nicv, xRA, sIA); sIB = _v8fmadd(nicv, xRB, sIB)
+            ncv = _v8splat(-unsafe_load(cbR, 40)); cv = _v8splat(unsafe_load(cbI, 40)); nicv = _v8splat(-unsafe_load(cbI, 40))
+            xRA = _v8load(_padd(sr, 56)); xIA = _v8load(_padd(sr, 184)); xRB = _v8load(_padd(sr, 312)); xIB = _v8load(_padd(sr, 440))
+            sRA = _v8fmadd(ncv, xRA, sRA); sRB = _v8fmadd(ncv, xRB, sRB); sIA = _v8fmadd(ncv, xIA, sIA); sIB = _v8fmadd(ncv, xIB, sIB)
+            sRA = _v8fmadd(cv, xIA, sRA); sRB = _v8fmadd(cv, xIB, sRB); sIA = _v8fmadd(nicv, xRA, sIA); sIB = _v8fmadd(nicv, xRB, sIB)
+            ncv = _v8splat(-unsafe_load(cbR, 41)); cv = _v8splat(unsafe_load(cbI, 41)); nicv = _v8splat(-unsafe_load(cbI, 41))
+            xRA = _v8load(_padd(sr, 64)); xIA = _v8load(_padd(sr, 192)); xRB = _v8load(_padd(sr, 320)); xIB = _v8load(_padd(sr, 448))
+            sRA = _v8fmadd(ncv, xRA, sRA); sRB = _v8fmadd(ncv, xRB, sRB); sIA = _v8fmadd(ncv, xIA, sIA); sIB = _v8fmadd(ncv, xIB, sIB)
+            sRA = _v8fmadd(cv, xIA, sRA); sRB = _v8fmadd(cv, xIB, sRB); sIA = _v8fmadd(nicv, xRA, sIA); sIB = _v8fmadd(nicv, xRB, sIB)
+            ncv = _v8splat(-unsafe_load(cbR, 42)); cv = _v8splat(unsafe_load(cbI, 42)); nicv = _v8splat(-unsafe_load(cbI, 42))
+            xRA = _v8load(_padd(sr, 72)); xIA = _v8load(_padd(sr, 200)); xRB = _v8load(_padd(sr, 328)); xIB = _v8load(_padd(sr, 456))
+            sRA = _v8fmadd(ncv, xRA, sRA); sRB = _v8fmadd(ncv, xRB, sRB); sIA = _v8fmadd(ncv, xIA, sIA); sIB = _v8fmadd(ncv, xIB, sIB)
+            sRA = _v8fmadd(cv, xIA, sRA); sRB = _v8fmadd(cv, xIB, sRB); sIA = _v8fmadd(nicv, xRA, sIA); sIB = _v8fmadd(nicv, xRB, sIB)
+            ncv = _v8splat(-unsafe_load(cbR, 43)); cv = _v8splat(unsafe_load(cbI, 43)); nicv = _v8splat(-unsafe_load(cbI, 43))
+            xRA = _v8load(_padd(sr, 80)); xIA = _v8load(_padd(sr, 208)); xRB = _v8load(_padd(sr, 336)); xIB = _v8load(_padd(sr, 464))
+            sRA = _v8fmadd(ncv, xRA, sRA); sRB = _v8fmadd(ncv, xRB, sRB); sIA = _v8fmadd(ncv, xIA, sIA); sIB = _v8fmadd(ncv, xIB, sIB)
+            sRA = _v8fmadd(cv, xIA, sRA); sRB = _v8fmadd(cv, xIB, sRB); sIA = _v8fmadd(nicv, xRA, sIA); sIB = _v8fmadd(nicv, xRB, sIB)
+            ncv = _v8splat(-unsafe_load(cbR, 44)); cv = _v8splat(unsafe_load(cbI, 44)); nicv = _v8splat(-unsafe_load(cbI, 44))
+            xRA = _v8load(_padd(sr, 88)); xIA = _v8load(_padd(sr, 216)); xRB = _v8load(_padd(sr, 344)); xIB = _v8load(_padd(sr, 472))
+            sRA = _v8fmadd(ncv, xRA, sRA); sRB = _v8fmadd(ncv, xRB, sRB); sIA = _v8fmadd(ncv, xIA, sIA); sIB = _v8fmadd(ncv, xIB, sIB)
+            sRA = _v8fmadd(cv, xIA, sRA); sRB = _v8fmadd(cv, xIB, sRB); sIA = _v8fmadd(nicv, xRA, sIA); sIB = _v8fmadd(nicv, xRB, sIB)
+            ncv = _v8splat(-unsafe_load(cbR, 45)); cv = _v8splat(unsafe_load(cbI, 45)); nicv = _v8splat(-unsafe_load(cbI, 45))
+            xRA = _v8load(_padd(sr, 96)); xIA = _v8load(_padd(sr, 224)); xRB = _v8load(_padd(sr, 352)); xIB = _v8load(_padd(sr, 480))
+            sRA = _v8fmadd(ncv, xRA, sRA); sRB = _v8fmadd(ncv, xRB, sRB); sIA = _v8fmadd(ncv, xIA, sIA); sIB = _v8fmadd(ncv, xIB, sIB)
+            sRA = _v8fmadd(cv, xIA, sRA); sRB = _v8fmadd(cv, xIB, sRB); sIA = _v8fmadd(nicv, xRA, sIA); sIB = _v8fmadd(nicv, xRB, sIB)
+            ncv = _v8splat(-unsafe_load(cbR, 46)); cv = _v8splat(unsafe_load(cbI, 46)); nicv = _v8splat(-unsafe_load(cbI, 46))
+            xRA = _v8load(_padd(sr, 104)); xIA = _v8load(_padd(sr, 232)); xRB = _v8load(_padd(sr, 360)); xIB = _v8load(_padd(sr, 488))
+            sRA = _v8fmadd(ncv, xRA, sRA); sRB = _v8fmadd(ncv, xRB, sRB); sIA = _v8fmadd(ncv, xIA, sIA); sIB = _v8fmadd(ncv, xIB, sIB)
+            sRA = _v8fmadd(cv, xIA, sRA); sRB = _v8fmadd(cv, xIB, sRB); sIA = _v8fmadd(nicv, xRA, sIA); sIB = _v8fmadd(nicv, xRB, sIB)
+            ncv = _v8splat(-unsafe_load(cbR, 47)); cv = _v8splat(unsafe_load(cbI, 47)); nicv = _v8splat(-unsafe_load(cbI, 47))
+            xRA = _v8load(_padd(sr, 112)); xIA = _v8load(_padd(sr, 240)); xRB = _v8load(_padd(sr, 368)); xIB = _v8load(_padd(sr, 496))
+            sRA = _v8fmadd(ncv, xRA, sRA); sRB = _v8fmadd(ncv, xRB, sRB); sIA = _v8fmadd(ncv, xIA, sIA); sIB = _v8fmadd(ncv, xIB, sIB)
+            sRA = _v8fmadd(cv, xIA, sRA); sRB = _v8fmadd(cv, xIB, sRB); sIA = _v8fmadd(nicv, xRA, sIA); sIB = _v8fmadd(nicv, xRB, sIB)
+            ncv = _v8splat(-unsafe_load(cbR, 48)); cv = _v8splat(unsafe_load(cbI, 48)); nicv = _v8splat(-unsafe_load(cbI, 48))
+            xRA = _v8load(_padd(sr, 120)); xIA = _v8load(_padd(sr, 248)); xRB = _v8load(_padd(sr, 376)); xIB = _v8load(_padd(sr, 504))
+            sRA = _v8fmadd(ncv, xRA, sRA); sRB = _v8fmadd(ncv, xRB, sRB); sIA = _v8fmadd(ncv, xIA, sIA); sIB = _v8fmadd(ncv, xIB, sIB)
+            sRA = _v8fmadd(cv, xIA, sRA); sRB = _v8fmadd(cv, xIB, sRB); sIA = _v8fmadd(nicv, xRA, sIA); sIB = _v8fmadd(nicv, xRB, sIB)
+            pr = _v8splat(unsafe_load(invR, 3)); pi = _v8splat(unsafe_load(invI, 3))
+            nRA = _v8add(_v8mul(pr, sRA), _v8mul(pi, sIA)); nIA = _v8sub(_v8mul(pr, sIA), _v8mul(pi, sRA))
+            nRB = _v8add(_v8mul(pr, sRB), _v8mul(pi, sIB)); nIB = _v8sub(_v8mul(pr, sIB), _v8mul(pi, sRB))
+            _v8store!(_padd(sr, 16), nRA); _v8store!(_padd(sr, 144), nIA)
+            _v8store!(_padd(sr, 272), nRB); _v8store!(_padd(sr, 400), nIB)
+            sRA = _v8load(_padd(sr, 8)); sIA = _v8load(_padd(sr, 136))
+            sRB = _v8load(_padd(sr, 264)); sIB = _v8load(_padd(sr, 392))
+            ncv = _v8splat(-unsafe_load(cbR, 19)); cv = _v8splat(unsafe_load(cbI, 19)); nicv = _v8splat(-unsafe_load(cbI, 19))
+            xRA = _v8load(_padd(sr, 16)); xIA = _v8load(_padd(sr, 144)); xRB = _v8load(_padd(sr, 272)); xIB = _v8load(_padd(sr, 400))
+            sRA = _v8fmadd(ncv, xRA, sRA); sRB = _v8fmadd(ncv, xRB, sRB); sIA = _v8fmadd(ncv, xIA, sIA); sIB = _v8fmadd(ncv, xIB, sIB)
+            sRA = _v8fmadd(cv, xIA, sRA); sRB = _v8fmadd(cv, xIB, sRB); sIA = _v8fmadd(nicv, xRA, sIA); sIB = _v8fmadd(nicv, xRB, sIB)
+            ncv = _v8splat(-unsafe_load(cbR, 20)); cv = _v8splat(unsafe_load(cbI, 20)); nicv = _v8splat(-unsafe_load(cbI, 20))
+            xRA = _v8load(_padd(sr, 24)); xIA = _v8load(_padd(sr, 152)); xRB = _v8load(_padd(sr, 280)); xIB = _v8load(_padd(sr, 408))
+            sRA = _v8fmadd(ncv, xRA, sRA); sRB = _v8fmadd(ncv, xRB, sRB); sIA = _v8fmadd(ncv, xIA, sIA); sIB = _v8fmadd(ncv, xIB, sIB)
+            sRA = _v8fmadd(cv, xIA, sRA); sRB = _v8fmadd(cv, xIB, sRB); sIA = _v8fmadd(nicv, xRA, sIA); sIB = _v8fmadd(nicv, xRB, sIB)
+            ncv = _v8splat(-unsafe_load(cbR, 21)); cv = _v8splat(unsafe_load(cbI, 21)); nicv = _v8splat(-unsafe_load(cbI, 21))
+            xRA = _v8load(_padd(sr, 32)); xIA = _v8load(_padd(sr, 160)); xRB = _v8load(_padd(sr, 288)); xIB = _v8load(_padd(sr, 416))
+            sRA = _v8fmadd(ncv, xRA, sRA); sRB = _v8fmadd(ncv, xRB, sRB); sIA = _v8fmadd(ncv, xIA, sIA); sIB = _v8fmadd(ncv, xIB, sIB)
+            sRA = _v8fmadd(cv, xIA, sRA); sRB = _v8fmadd(cv, xIB, sRB); sIA = _v8fmadd(nicv, xRA, sIA); sIB = _v8fmadd(nicv, xRB, sIB)
+            ncv = _v8splat(-unsafe_load(cbR, 22)); cv = _v8splat(unsafe_load(cbI, 22)); nicv = _v8splat(-unsafe_load(cbI, 22))
+            xRA = _v8load(_padd(sr, 40)); xIA = _v8load(_padd(sr, 168)); xRB = _v8load(_padd(sr, 296)); xIB = _v8load(_padd(sr, 424))
+            sRA = _v8fmadd(ncv, xRA, sRA); sRB = _v8fmadd(ncv, xRB, sRB); sIA = _v8fmadd(ncv, xIA, sIA); sIB = _v8fmadd(ncv, xIB, sIB)
+            sRA = _v8fmadd(cv, xIA, sRA); sRB = _v8fmadd(cv, xIB, sRB); sIA = _v8fmadd(nicv, xRA, sIA); sIB = _v8fmadd(nicv, xRB, sIB)
+            ncv = _v8splat(-unsafe_load(cbR, 23)); cv = _v8splat(unsafe_load(cbI, 23)); nicv = _v8splat(-unsafe_load(cbI, 23))
+            xRA = _v8load(_padd(sr, 48)); xIA = _v8load(_padd(sr, 176)); xRB = _v8load(_padd(sr, 304)); xIB = _v8load(_padd(sr, 432))
+            sRA = _v8fmadd(ncv, xRA, sRA); sRB = _v8fmadd(ncv, xRB, sRB); sIA = _v8fmadd(ncv, xIA, sIA); sIB = _v8fmadd(ncv, xIB, sIB)
+            sRA = _v8fmadd(cv, xIA, sRA); sRB = _v8fmadd(cv, xIB, sRB); sIA = _v8fmadd(nicv, xRA, sIA); sIB = _v8fmadd(nicv, xRB, sIB)
+            ncv = _v8splat(-unsafe_load(cbR, 24)); cv = _v8splat(unsafe_load(cbI, 24)); nicv = _v8splat(-unsafe_load(cbI, 24))
+            xRA = _v8load(_padd(sr, 56)); xIA = _v8load(_padd(sr, 184)); xRB = _v8load(_padd(sr, 312)); xIB = _v8load(_padd(sr, 440))
+            sRA = _v8fmadd(ncv, xRA, sRA); sRB = _v8fmadd(ncv, xRB, sRB); sIA = _v8fmadd(ncv, xIA, sIA); sIB = _v8fmadd(ncv, xIB, sIB)
+            sRA = _v8fmadd(cv, xIA, sRA); sRB = _v8fmadd(cv, xIB, sRB); sIA = _v8fmadd(nicv, xRA, sIA); sIB = _v8fmadd(nicv, xRB, sIB)
+            ncv = _v8splat(-unsafe_load(cbR, 25)); cv = _v8splat(unsafe_load(cbI, 25)); nicv = _v8splat(-unsafe_load(cbI, 25))
+            xRA = _v8load(_padd(sr, 64)); xIA = _v8load(_padd(sr, 192)); xRB = _v8load(_padd(sr, 320)); xIB = _v8load(_padd(sr, 448))
+            sRA = _v8fmadd(ncv, xRA, sRA); sRB = _v8fmadd(ncv, xRB, sRB); sIA = _v8fmadd(ncv, xIA, sIA); sIB = _v8fmadd(ncv, xIB, sIB)
+            sRA = _v8fmadd(cv, xIA, sRA); sRB = _v8fmadd(cv, xIB, sRB); sIA = _v8fmadd(nicv, xRA, sIA); sIB = _v8fmadd(nicv, xRB, sIB)
+            ncv = _v8splat(-unsafe_load(cbR, 26)); cv = _v8splat(unsafe_load(cbI, 26)); nicv = _v8splat(-unsafe_load(cbI, 26))
+            xRA = _v8load(_padd(sr, 72)); xIA = _v8load(_padd(sr, 200)); xRB = _v8load(_padd(sr, 328)); xIB = _v8load(_padd(sr, 456))
+            sRA = _v8fmadd(ncv, xRA, sRA); sRB = _v8fmadd(ncv, xRB, sRB); sIA = _v8fmadd(ncv, xIA, sIA); sIB = _v8fmadd(ncv, xIB, sIB)
+            sRA = _v8fmadd(cv, xIA, sRA); sRB = _v8fmadd(cv, xIB, sRB); sIA = _v8fmadd(nicv, xRA, sIA); sIB = _v8fmadd(nicv, xRB, sIB)
+            ncv = _v8splat(-unsafe_load(cbR, 27)); cv = _v8splat(unsafe_load(cbI, 27)); nicv = _v8splat(-unsafe_load(cbI, 27))
+            xRA = _v8load(_padd(sr, 80)); xIA = _v8load(_padd(sr, 208)); xRB = _v8load(_padd(sr, 336)); xIB = _v8load(_padd(sr, 464))
+            sRA = _v8fmadd(ncv, xRA, sRA); sRB = _v8fmadd(ncv, xRB, sRB); sIA = _v8fmadd(ncv, xIA, sIA); sIB = _v8fmadd(ncv, xIB, sIB)
+            sRA = _v8fmadd(cv, xIA, sRA); sRB = _v8fmadd(cv, xIB, sRB); sIA = _v8fmadd(nicv, xRA, sIA); sIB = _v8fmadd(nicv, xRB, sIB)
+            ncv = _v8splat(-unsafe_load(cbR, 28)); cv = _v8splat(unsafe_load(cbI, 28)); nicv = _v8splat(-unsafe_load(cbI, 28))
+            xRA = _v8load(_padd(sr, 88)); xIA = _v8load(_padd(sr, 216)); xRB = _v8load(_padd(sr, 344)); xIB = _v8load(_padd(sr, 472))
+            sRA = _v8fmadd(ncv, xRA, sRA); sRB = _v8fmadd(ncv, xRB, sRB); sIA = _v8fmadd(ncv, xIA, sIA); sIB = _v8fmadd(ncv, xIB, sIB)
+            sRA = _v8fmadd(cv, xIA, sRA); sRB = _v8fmadd(cv, xIB, sRB); sIA = _v8fmadd(nicv, xRA, sIA); sIB = _v8fmadd(nicv, xRB, sIB)
+            ncv = _v8splat(-unsafe_load(cbR, 29)); cv = _v8splat(unsafe_load(cbI, 29)); nicv = _v8splat(-unsafe_load(cbI, 29))
+            xRA = _v8load(_padd(sr, 96)); xIA = _v8load(_padd(sr, 224)); xRB = _v8load(_padd(sr, 352)); xIB = _v8load(_padd(sr, 480))
+            sRA = _v8fmadd(ncv, xRA, sRA); sRB = _v8fmadd(ncv, xRB, sRB); sIA = _v8fmadd(ncv, xIA, sIA); sIB = _v8fmadd(ncv, xIB, sIB)
+            sRA = _v8fmadd(cv, xIA, sRA); sRB = _v8fmadd(cv, xIB, sRB); sIA = _v8fmadd(nicv, xRA, sIA); sIB = _v8fmadd(nicv, xRB, sIB)
+            ncv = _v8splat(-unsafe_load(cbR, 30)); cv = _v8splat(unsafe_load(cbI, 30)); nicv = _v8splat(-unsafe_load(cbI, 30))
+            xRA = _v8load(_padd(sr, 104)); xIA = _v8load(_padd(sr, 232)); xRB = _v8load(_padd(sr, 360)); xIB = _v8load(_padd(sr, 488))
+            sRA = _v8fmadd(ncv, xRA, sRA); sRB = _v8fmadd(ncv, xRB, sRB); sIA = _v8fmadd(ncv, xIA, sIA); sIB = _v8fmadd(ncv, xIB, sIB)
+            sRA = _v8fmadd(cv, xIA, sRA); sRB = _v8fmadd(cv, xIB, sRB); sIA = _v8fmadd(nicv, xRA, sIA); sIB = _v8fmadd(nicv, xRB, sIB)
+            ncv = _v8splat(-unsafe_load(cbR, 31)); cv = _v8splat(unsafe_load(cbI, 31)); nicv = _v8splat(-unsafe_load(cbI, 31))
+            xRA = _v8load(_padd(sr, 112)); xIA = _v8load(_padd(sr, 240)); xRB = _v8load(_padd(sr, 368)); xIB = _v8load(_padd(sr, 496))
+            sRA = _v8fmadd(ncv, xRA, sRA); sRB = _v8fmadd(ncv, xRB, sRB); sIA = _v8fmadd(ncv, xIA, sIA); sIB = _v8fmadd(ncv, xIB, sIB)
+            sRA = _v8fmadd(cv, xIA, sRA); sRB = _v8fmadd(cv, xIB, sRB); sIA = _v8fmadd(nicv, xRA, sIA); sIB = _v8fmadd(nicv, xRB, sIB)
+            ncv = _v8splat(-unsafe_load(cbR, 32)); cv = _v8splat(unsafe_load(cbI, 32)); nicv = _v8splat(-unsafe_load(cbI, 32))
+            xRA = _v8load(_padd(sr, 120)); xIA = _v8load(_padd(sr, 248)); xRB = _v8load(_padd(sr, 376)); xIB = _v8load(_padd(sr, 504))
+            sRA = _v8fmadd(ncv, xRA, sRA); sRB = _v8fmadd(ncv, xRB, sRB); sIA = _v8fmadd(ncv, xIA, sIA); sIB = _v8fmadd(ncv, xIB, sIB)
+            sRA = _v8fmadd(cv, xIA, sRA); sRB = _v8fmadd(cv, xIB, sRB); sIA = _v8fmadd(nicv, xRA, sIA); sIB = _v8fmadd(nicv, xRB, sIB)
+            pr = _v8splat(unsafe_load(invR, 2)); pi = _v8splat(unsafe_load(invI, 2))
+            nRA = _v8add(_v8mul(pr, sRA), _v8mul(pi, sIA)); nIA = _v8sub(_v8mul(pr, sIA), _v8mul(pi, sRA))
+            nRB = _v8add(_v8mul(pr, sRB), _v8mul(pi, sIB)); nIB = _v8sub(_v8mul(pr, sIB), _v8mul(pi, sRB))
+            _v8store!(_padd(sr, 8), nRA); _v8store!(_padd(sr, 136), nIA)
+            _v8store!(_padd(sr, 264), nRB); _v8store!(_padd(sr, 392), nIB)
+            sRA = _v8load(_padd(sr, 0)); sIA = _v8load(_padd(sr, 128))
+            sRB = _v8load(_padd(sr, 256)); sIB = _v8load(_padd(sr, 384))
+            ncv = _v8splat(-unsafe_load(cbR, 2)); cv = _v8splat(unsafe_load(cbI, 2)); nicv = _v8splat(-unsafe_load(cbI, 2))
+            xRA = _v8load(_padd(sr, 8)); xIA = _v8load(_padd(sr, 136)); xRB = _v8load(_padd(sr, 264)); xIB = _v8load(_padd(sr, 392))
+            sRA = _v8fmadd(ncv, xRA, sRA); sRB = _v8fmadd(ncv, xRB, sRB); sIA = _v8fmadd(ncv, xIA, sIA); sIB = _v8fmadd(ncv, xIB, sIB)
+            sRA = _v8fmadd(cv, xIA, sRA); sRB = _v8fmadd(cv, xIB, sRB); sIA = _v8fmadd(nicv, xRA, sIA); sIB = _v8fmadd(nicv, xRB, sIB)
+            ncv = _v8splat(-unsafe_load(cbR, 3)); cv = _v8splat(unsafe_load(cbI, 3)); nicv = _v8splat(-unsafe_load(cbI, 3))
+            xRA = _v8load(_padd(sr, 16)); xIA = _v8load(_padd(sr, 144)); xRB = _v8load(_padd(sr, 272)); xIB = _v8load(_padd(sr, 400))
+            sRA = _v8fmadd(ncv, xRA, sRA); sRB = _v8fmadd(ncv, xRB, sRB); sIA = _v8fmadd(ncv, xIA, sIA); sIB = _v8fmadd(ncv, xIB, sIB)
+            sRA = _v8fmadd(cv, xIA, sRA); sRB = _v8fmadd(cv, xIB, sRB); sIA = _v8fmadd(nicv, xRA, sIA); sIB = _v8fmadd(nicv, xRB, sIB)
+            ncv = _v8splat(-unsafe_load(cbR, 4)); cv = _v8splat(unsafe_load(cbI, 4)); nicv = _v8splat(-unsafe_load(cbI, 4))
+            xRA = _v8load(_padd(sr, 24)); xIA = _v8load(_padd(sr, 152)); xRB = _v8load(_padd(sr, 280)); xIB = _v8load(_padd(sr, 408))
+            sRA = _v8fmadd(ncv, xRA, sRA); sRB = _v8fmadd(ncv, xRB, sRB); sIA = _v8fmadd(ncv, xIA, sIA); sIB = _v8fmadd(ncv, xIB, sIB)
+            sRA = _v8fmadd(cv, xIA, sRA); sRB = _v8fmadd(cv, xIB, sRB); sIA = _v8fmadd(nicv, xRA, sIA); sIB = _v8fmadd(nicv, xRB, sIB)
+            ncv = _v8splat(-unsafe_load(cbR, 5)); cv = _v8splat(unsafe_load(cbI, 5)); nicv = _v8splat(-unsafe_load(cbI, 5))
+            xRA = _v8load(_padd(sr, 32)); xIA = _v8load(_padd(sr, 160)); xRB = _v8load(_padd(sr, 288)); xIB = _v8load(_padd(sr, 416))
+            sRA = _v8fmadd(ncv, xRA, sRA); sRB = _v8fmadd(ncv, xRB, sRB); sIA = _v8fmadd(ncv, xIA, sIA); sIB = _v8fmadd(ncv, xIB, sIB)
+            sRA = _v8fmadd(cv, xIA, sRA); sRB = _v8fmadd(cv, xIB, sRB); sIA = _v8fmadd(nicv, xRA, sIA); sIB = _v8fmadd(nicv, xRB, sIB)
+            ncv = _v8splat(-unsafe_load(cbR, 6)); cv = _v8splat(unsafe_load(cbI, 6)); nicv = _v8splat(-unsafe_load(cbI, 6))
+            xRA = _v8load(_padd(sr, 40)); xIA = _v8load(_padd(sr, 168)); xRB = _v8load(_padd(sr, 296)); xIB = _v8load(_padd(sr, 424))
+            sRA = _v8fmadd(ncv, xRA, sRA); sRB = _v8fmadd(ncv, xRB, sRB); sIA = _v8fmadd(ncv, xIA, sIA); sIB = _v8fmadd(ncv, xIB, sIB)
+            sRA = _v8fmadd(cv, xIA, sRA); sRB = _v8fmadd(cv, xIB, sRB); sIA = _v8fmadd(nicv, xRA, sIA); sIB = _v8fmadd(nicv, xRB, sIB)
+            ncv = _v8splat(-unsafe_load(cbR, 7)); cv = _v8splat(unsafe_load(cbI, 7)); nicv = _v8splat(-unsafe_load(cbI, 7))
+            xRA = _v8load(_padd(sr, 48)); xIA = _v8load(_padd(sr, 176)); xRB = _v8load(_padd(sr, 304)); xIB = _v8load(_padd(sr, 432))
+            sRA = _v8fmadd(ncv, xRA, sRA); sRB = _v8fmadd(ncv, xRB, sRB); sIA = _v8fmadd(ncv, xIA, sIA); sIB = _v8fmadd(ncv, xIB, sIB)
+            sRA = _v8fmadd(cv, xIA, sRA); sRB = _v8fmadd(cv, xIB, sRB); sIA = _v8fmadd(nicv, xRA, sIA); sIB = _v8fmadd(nicv, xRB, sIB)
+            ncv = _v8splat(-unsafe_load(cbR, 8)); cv = _v8splat(unsafe_load(cbI, 8)); nicv = _v8splat(-unsafe_load(cbI, 8))
+            xRA = _v8load(_padd(sr, 56)); xIA = _v8load(_padd(sr, 184)); xRB = _v8load(_padd(sr, 312)); xIB = _v8load(_padd(sr, 440))
+            sRA = _v8fmadd(ncv, xRA, sRA); sRB = _v8fmadd(ncv, xRB, sRB); sIA = _v8fmadd(ncv, xIA, sIA); sIB = _v8fmadd(ncv, xIB, sIB)
+            sRA = _v8fmadd(cv, xIA, sRA); sRB = _v8fmadd(cv, xIB, sRB); sIA = _v8fmadd(nicv, xRA, sIA); sIB = _v8fmadd(nicv, xRB, sIB)
+            ncv = _v8splat(-unsafe_load(cbR, 9)); cv = _v8splat(unsafe_load(cbI, 9)); nicv = _v8splat(-unsafe_load(cbI, 9))
+            xRA = _v8load(_padd(sr, 64)); xIA = _v8load(_padd(sr, 192)); xRB = _v8load(_padd(sr, 320)); xIB = _v8load(_padd(sr, 448))
+            sRA = _v8fmadd(ncv, xRA, sRA); sRB = _v8fmadd(ncv, xRB, sRB); sIA = _v8fmadd(ncv, xIA, sIA); sIB = _v8fmadd(ncv, xIB, sIB)
+            sRA = _v8fmadd(cv, xIA, sRA); sRB = _v8fmadd(cv, xIB, sRB); sIA = _v8fmadd(nicv, xRA, sIA); sIB = _v8fmadd(nicv, xRB, sIB)
+            ncv = _v8splat(-unsafe_load(cbR, 10)); cv = _v8splat(unsafe_load(cbI, 10)); nicv = _v8splat(-unsafe_load(cbI, 10))
+            xRA = _v8load(_padd(sr, 72)); xIA = _v8load(_padd(sr, 200)); xRB = _v8load(_padd(sr, 328)); xIB = _v8load(_padd(sr, 456))
+            sRA = _v8fmadd(ncv, xRA, sRA); sRB = _v8fmadd(ncv, xRB, sRB); sIA = _v8fmadd(ncv, xIA, sIA); sIB = _v8fmadd(ncv, xIB, sIB)
+            sRA = _v8fmadd(cv, xIA, sRA); sRB = _v8fmadd(cv, xIB, sRB); sIA = _v8fmadd(nicv, xRA, sIA); sIB = _v8fmadd(nicv, xRB, sIB)
+            ncv = _v8splat(-unsafe_load(cbR, 11)); cv = _v8splat(unsafe_load(cbI, 11)); nicv = _v8splat(-unsafe_load(cbI, 11))
+            xRA = _v8load(_padd(sr, 80)); xIA = _v8load(_padd(sr, 208)); xRB = _v8load(_padd(sr, 336)); xIB = _v8load(_padd(sr, 464))
+            sRA = _v8fmadd(ncv, xRA, sRA); sRB = _v8fmadd(ncv, xRB, sRB); sIA = _v8fmadd(ncv, xIA, sIA); sIB = _v8fmadd(ncv, xIB, sIB)
+            sRA = _v8fmadd(cv, xIA, sRA); sRB = _v8fmadd(cv, xIB, sRB); sIA = _v8fmadd(nicv, xRA, sIA); sIB = _v8fmadd(nicv, xRB, sIB)
+            ncv = _v8splat(-unsafe_load(cbR, 12)); cv = _v8splat(unsafe_load(cbI, 12)); nicv = _v8splat(-unsafe_load(cbI, 12))
+            xRA = _v8load(_padd(sr, 88)); xIA = _v8load(_padd(sr, 216)); xRB = _v8load(_padd(sr, 344)); xIB = _v8load(_padd(sr, 472))
+            sRA = _v8fmadd(ncv, xRA, sRA); sRB = _v8fmadd(ncv, xRB, sRB); sIA = _v8fmadd(ncv, xIA, sIA); sIB = _v8fmadd(ncv, xIB, sIB)
+            sRA = _v8fmadd(cv, xIA, sRA); sRB = _v8fmadd(cv, xIB, sRB); sIA = _v8fmadd(nicv, xRA, sIA); sIB = _v8fmadd(nicv, xRB, sIB)
+            ncv = _v8splat(-unsafe_load(cbR, 13)); cv = _v8splat(unsafe_load(cbI, 13)); nicv = _v8splat(-unsafe_load(cbI, 13))
+            xRA = _v8load(_padd(sr, 96)); xIA = _v8load(_padd(sr, 224)); xRB = _v8load(_padd(sr, 352)); xIB = _v8load(_padd(sr, 480))
+            sRA = _v8fmadd(ncv, xRA, sRA); sRB = _v8fmadd(ncv, xRB, sRB); sIA = _v8fmadd(ncv, xIA, sIA); sIB = _v8fmadd(ncv, xIB, sIB)
+            sRA = _v8fmadd(cv, xIA, sRA); sRB = _v8fmadd(cv, xIB, sRB); sIA = _v8fmadd(nicv, xRA, sIA); sIB = _v8fmadd(nicv, xRB, sIB)
+            ncv = _v8splat(-unsafe_load(cbR, 14)); cv = _v8splat(unsafe_load(cbI, 14)); nicv = _v8splat(-unsafe_load(cbI, 14))
+            xRA = _v8load(_padd(sr, 104)); xIA = _v8load(_padd(sr, 232)); xRB = _v8load(_padd(sr, 360)); xIB = _v8load(_padd(sr, 488))
+            sRA = _v8fmadd(ncv, xRA, sRA); sRB = _v8fmadd(ncv, xRB, sRB); sIA = _v8fmadd(ncv, xIA, sIA); sIB = _v8fmadd(ncv, xIB, sIB)
+            sRA = _v8fmadd(cv, xIA, sRA); sRB = _v8fmadd(cv, xIB, sRB); sIA = _v8fmadd(nicv, xRA, sIA); sIB = _v8fmadd(nicv, xRB, sIB)
+            ncv = _v8splat(-unsafe_load(cbR, 15)); cv = _v8splat(unsafe_load(cbI, 15)); nicv = _v8splat(-unsafe_load(cbI, 15))
+            xRA = _v8load(_padd(sr, 112)); xIA = _v8load(_padd(sr, 240)); xRB = _v8load(_padd(sr, 368)); xIB = _v8load(_padd(sr, 496))
+            sRA = _v8fmadd(ncv, xRA, sRA); sRB = _v8fmadd(ncv, xRB, sRB); sIA = _v8fmadd(ncv, xIA, sIA); sIB = _v8fmadd(ncv, xIB, sIB)
+            sRA = _v8fmadd(cv, xIA, sRA); sRB = _v8fmadd(cv, xIB, sRB); sIA = _v8fmadd(nicv, xRA, sIA); sIB = _v8fmadd(nicv, xRB, sIB)
+            ncv = _v8splat(-unsafe_load(cbR, 16)); cv = _v8splat(unsafe_load(cbI, 16)); nicv = _v8splat(-unsafe_load(cbI, 16))
+            xRA = _v8load(_padd(sr, 120)); xIA = _v8load(_padd(sr, 248)); xRB = _v8load(_padd(sr, 376)); xIB = _v8load(_padd(sr, 504))
+            sRA = _v8fmadd(ncv, xRA, sRA); sRB = _v8fmadd(ncv, xRB, sRB); sIA = _v8fmadd(ncv, xIA, sIA); sIB = _v8fmadd(ncv, xIB, sIB)
+            sRA = _v8fmadd(cv, xIA, sRA); sRB = _v8fmadd(cv, xIB, sRB); sIA = _v8fmadd(nicv, xRA, sIA); sIB = _v8fmadd(nicv, xRB, sIB)
+            pr = _v8splat(unsafe_load(invR, 1)); pi = _v8splat(unsafe_load(invI, 1))
+            nRA = _v8add(_v8mul(pr, sRA), _v8mul(pi, sIA)); nIA = _v8sub(_v8mul(pr, sIA), _v8mul(pi, sRA))
+            nRB = _v8add(_v8mul(pr, sRB), _v8mul(pi, sIB)); nIB = _v8sub(_v8mul(pr, sIB), _v8mul(pi, sRB))
+            _v8store!(_padd(sr, 0), nRA); _v8store!(_padd(sr, 128), nIA)
+            _v8store!(_padd(sr, 256), nRB); _v8store!(_padd(sr, 384), nIB)
+        else
+            sRA = _v8load(_padd(sr, 0)); sIA = _v8load(_padd(sr, 128))
+            sRB = _v8load(_padd(sr, 256)); sIB = _v8load(_padd(sr, 384))
+            pr = _v8splat(unsafe_load(invR, 1)); pi = _v8splat(unsafe_load(invI, 1))
+            nRA = _v8add(_v8mul(pr, sRA), _v8mul(pi, sIA)); nIA = _v8sub(_v8mul(pr, sIA), _v8mul(pi, sRA))
+            nRB = _v8add(_v8mul(pr, sRB), _v8mul(pi, sIB)); nIB = _v8sub(_v8mul(pr, sIB), _v8mul(pi, sRB))
+            _v8store!(_padd(sr, 0), nRA); _v8store!(_padd(sr, 128), nIA)
+            _v8store!(_padd(sr, 256), nRB); _v8store!(_padd(sr, 384), nIB)
+            sRA = _v8load(_padd(sr, 8)); sIA = _v8load(_padd(sr, 136))
+            sRB = _v8load(_padd(sr, 264)); sIB = _v8load(_padd(sr, 392))
+            ncv = _v8splat(-unsafe_load(cbR, 17)); cv = _v8splat(unsafe_load(cbI, 17)); nicv = _v8splat(-unsafe_load(cbI, 17))
+            xRA = _v8load(_padd(sr, 0)); xIA = _v8load(_padd(sr, 128)); xRB = _v8load(_padd(sr, 256)); xIB = _v8load(_padd(sr, 384))
+            sRA = _v8fmadd(ncv, xRA, sRA); sRB = _v8fmadd(ncv, xRB, sRB); sIA = _v8fmadd(ncv, xIA, sIA); sIB = _v8fmadd(ncv, xIB, sIB)
+            sRA = _v8fmadd(cv, xIA, sRA); sRB = _v8fmadd(cv, xIB, sRB); sIA = _v8fmadd(nicv, xRA, sIA); sIB = _v8fmadd(nicv, xRB, sIB)
+            pr = _v8splat(unsafe_load(invR, 2)); pi = _v8splat(unsafe_load(invI, 2))
+            nRA = _v8add(_v8mul(pr, sRA), _v8mul(pi, sIA)); nIA = _v8sub(_v8mul(pr, sIA), _v8mul(pi, sRA))
+            nRB = _v8add(_v8mul(pr, sRB), _v8mul(pi, sIB)); nIB = _v8sub(_v8mul(pr, sIB), _v8mul(pi, sRB))
+            _v8store!(_padd(sr, 8), nRA); _v8store!(_padd(sr, 136), nIA)
+            _v8store!(_padd(sr, 264), nRB); _v8store!(_padd(sr, 392), nIB)
+            sRA = _v8load(_padd(sr, 16)); sIA = _v8load(_padd(sr, 144))
+            sRB = _v8load(_padd(sr, 272)); sIB = _v8load(_padd(sr, 400))
+            ncv = _v8splat(-unsafe_load(cbR, 33)); cv = _v8splat(unsafe_load(cbI, 33)); nicv = _v8splat(-unsafe_load(cbI, 33))
+            xRA = _v8load(_padd(sr, 0)); xIA = _v8load(_padd(sr, 128)); xRB = _v8load(_padd(sr, 256)); xIB = _v8load(_padd(sr, 384))
+            sRA = _v8fmadd(ncv, xRA, sRA); sRB = _v8fmadd(ncv, xRB, sRB); sIA = _v8fmadd(ncv, xIA, sIA); sIB = _v8fmadd(ncv, xIB, sIB)
+            sRA = _v8fmadd(cv, xIA, sRA); sRB = _v8fmadd(cv, xIB, sRB); sIA = _v8fmadd(nicv, xRA, sIA); sIB = _v8fmadd(nicv, xRB, sIB)
+            ncv = _v8splat(-unsafe_load(cbR, 34)); cv = _v8splat(unsafe_load(cbI, 34)); nicv = _v8splat(-unsafe_load(cbI, 34))
+            xRA = _v8load(_padd(sr, 8)); xIA = _v8load(_padd(sr, 136)); xRB = _v8load(_padd(sr, 264)); xIB = _v8load(_padd(sr, 392))
+            sRA = _v8fmadd(ncv, xRA, sRA); sRB = _v8fmadd(ncv, xRB, sRB); sIA = _v8fmadd(ncv, xIA, sIA); sIB = _v8fmadd(ncv, xIB, sIB)
+            sRA = _v8fmadd(cv, xIA, sRA); sRB = _v8fmadd(cv, xIB, sRB); sIA = _v8fmadd(nicv, xRA, sIA); sIB = _v8fmadd(nicv, xRB, sIB)
+            pr = _v8splat(unsafe_load(invR, 3)); pi = _v8splat(unsafe_load(invI, 3))
+            nRA = _v8add(_v8mul(pr, sRA), _v8mul(pi, sIA)); nIA = _v8sub(_v8mul(pr, sIA), _v8mul(pi, sRA))
+            nRB = _v8add(_v8mul(pr, sRB), _v8mul(pi, sIB)); nIB = _v8sub(_v8mul(pr, sIB), _v8mul(pi, sRB))
+            _v8store!(_padd(sr, 16), nRA); _v8store!(_padd(sr, 144), nIA)
+            _v8store!(_padd(sr, 272), nRB); _v8store!(_padd(sr, 400), nIB)
+            sRA = _v8load(_padd(sr, 24)); sIA = _v8load(_padd(sr, 152))
+            sRB = _v8load(_padd(sr, 280)); sIB = _v8load(_padd(sr, 408))
+            ncv = _v8splat(-unsafe_load(cbR, 49)); cv = _v8splat(unsafe_load(cbI, 49)); nicv = _v8splat(-unsafe_load(cbI, 49))
+            xRA = _v8load(_padd(sr, 0)); xIA = _v8load(_padd(sr, 128)); xRB = _v8load(_padd(sr, 256)); xIB = _v8load(_padd(sr, 384))
+            sRA = _v8fmadd(ncv, xRA, sRA); sRB = _v8fmadd(ncv, xRB, sRB); sIA = _v8fmadd(ncv, xIA, sIA); sIB = _v8fmadd(ncv, xIB, sIB)
+            sRA = _v8fmadd(cv, xIA, sRA); sRB = _v8fmadd(cv, xIB, sRB); sIA = _v8fmadd(nicv, xRA, sIA); sIB = _v8fmadd(nicv, xRB, sIB)
+            ncv = _v8splat(-unsafe_load(cbR, 50)); cv = _v8splat(unsafe_load(cbI, 50)); nicv = _v8splat(-unsafe_load(cbI, 50))
+            xRA = _v8load(_padd(sr, 8)); xIA = _v8load(_padd(sr, 136)); xRB = _v8load(_padd(sr, 264)); xIB = _v8load(_padd(sr, 392))
+            sRA = _v8fmadd(ncv, xRA, sRA); sRB = _v8fmadd(ncv, xRB, sRB); sIA = _v8fmadd(ncv, xIA, sIA); sIB = _v8fmadd(ncv, xIB, sIB)
+            sRA = _v8fmadd(cv, xIA, sRA); sRB = _v8fmadd(cv, xIB, sRB); sIA = _v8fmadd(nicv, xRA, sIA); sIB = _v8fmadd(nicv, xRB, sIB)
+            ncv = _v8splat(-unsafe_load(cbR, 51)); cv = _v8splat(unsafe_load(cbI, 51)); nicv = _v8splat(-unsafe_load(cbI, 51))
+            xRA = _v8load(_padd(sr, 16)); xIA = _v8load(_padd(sr, 144)); xRB = _v8load(_padd(sr, 272)); xIB = _v8load(_padd(sr, 400))
+            sRA = _v8fmadd(ncv, xRA, sRA); sRB = _v8fmadd(ncv, xRB, sRB); sIA = _v8fmadd(ncv, xIA, sIA); sIB = _v8fmadd(ncv, xIB, sIB)
+            sRA = _v8fmadd(cv, xIA, sRA); sRB = _v8fmadd(cv, xIB, sRB); sIA = _v8fmadd(nicv, xRA, sIA); sIB = _v8fmadd(nicv, xRB, sIB)
+            pr = _v8splat(unsafe_load(invR, 4)); pi = _v8splat(unsafe_load(invI, 4))
+            nRA = _v8add(_v8mul(pr, sRA), _v8mul(pi, sIA)); nIA = _v8sub(_v8mul(pr, sIA), _v8mul(pi, sRA))
+            nRB = _v8add(_v8mul(pr, sRB), _v8mul(pi, sIB)); nIB = _v8sub(_v8mul(pr, sIB), _v8mul(pi, sRB))
+            _v8store!(_padd(sr, 24), nRA); _v8store!(_padd(sr, 152), nIA)
+            _v8store!(_padd(sr, 280), nRB); _v8store!(_padd(sr, 408), nIB)
+            sRA = _v8load(_padd(sr, 32)); sIA = _v8load(_padd(sr, 160))
+            sRB = _v8load(_padd(sr, 288)); sIB = _v8load(_padd(sr, 416))
+            ncv = _v8splat(-unsafe_load(cbR, 65)); cv = _v8splat(unsafe_load(cbI, 65)); nicv = _v8splat(-unsafe_load(cbI, 65))
+            xRA = _v8load(_padd(sr, 0)); xIA = _v8load(_padd(sr, 128)); xRB = _v8load(_padd(sr, 256)); xIB = _v8load(_padd(sr, 384))
+            sRA = _v8fmadd(ncv, xRA, sRA); sRB = _v8fmadd(ncv, xRB, sRB); sIA = _v8fmadd(ncv, xIA, sIA); sIB = _v8fmadd(ncv, xIB, sIB)
+            sRA = _v8fmadd(cv, xIA, sRA); sRB = _v8fmadd(cv, xIB, sRB); sIA = _v8fmadd(nicv, xRA, sIA); sIB = _v8fmadd(nicv, xRB, sIB)
+            ncv = _v8splat(-unsafe_load(cbR, 66)); cv = _v8splat(unsafe_load(cbI, 66)); nicv = _v8splat(-unsafe_load(cbI, 66))
+            xRA = _v8load(_padd(sr, 8)); xIA = _v8load(_padd(sr, 136)); xRB = _v8load(_padd(sr, 264)); xIB = _v8load(_padd(sr, 392))
+            sRA = _v8fmadd(ncv, xRA, sRA); sRB = _v8fmadd(ncv, xRB, sRB); sIA = _v8fmadd(ncv, xIA, sIA); sIB = _v8fmadd(ncv, xIB, sIB)
+            sRA = _v8fmadd(cv, xIA, sRA); sRB = _v8fmadd(cv, xIB, sRB); sIA = _v8fmadd(nicv, xRA, sIA); sIB = _v8fmadd(nicv, xRB, sIB)
+            ncv = _v8splat(-unsafe_load(cbR, 67)); cv = _v8splat(unsafe_load(cbI, 67)); nicv = _v8splat(-unsafe_load(cbI, 67))
+            xRA = _v8load(_padd(sr, 16)); xIA = _v8load(_padd(sr, 144)); xRB = _v8load(_padd(sr, 272)); xIB = _v8load(_padd(sr, 400))
+            sRA = _v8fmadd(ncv, xRA, sRA); sRB = _v8fmadd(ncv, xRB, sRB); sIA = _v8fmadd(ncv, xIA, sIA); sIB = _v8fmadd(ncv, xIB, sIB)
+            sRA = _v8fmadd(cv, xIA, sRA); sRB = _v8fmadd(cv, xIB, sRB); sIA = _v8fmadd(nicv, xRA, sIA); sIB = _v8fmadd(nicv, xRB, sIB)
+            ncv = _v8splat(-unsafe_load(cbR, 68)); cv = _v8splat(unsafe_load(cbI, 68)); nicv = _v8splat(-unsafe_load(cbI, 68))
+            xRA = _v8load(_padd(sr, 24)); xIA = _v8load(_padd(sr, 152)); xRB = _v8load(_padd(sr, 280)); xIB = _v8load(_padd(sr, 408))
+            sRA = _v8fmadd(ncv, xRA, sRA); sRB = _v8fmadd(ncv, xRB, sRB); sIA = _v8fmadd(ncv, xIA, sIA); sIB = _v8fmadd(ncv, xIB, sIB)
+            sRA = _v8fmadd(cv, xIA, sRA); sRB = _v8fmadd(cv, xIB, sRB); sIA = _v8fmadd(nicv, xRA, sIA); sIB = _v8fmadd(nicv, xRB, sIB)
+            pr = _v8splat(unsafe_load(invR, 5)); pi = _v8splat(unsafe_load(invI, 5))
+            nRA = _v8add(_v8mul(pr, sRA), _v8mul(pi, sIA)); nIA = _v8sub(_v8mul(pr, sIA), _v8mul(pi, sRA))
+            nRB = _v8add(_v8mul(pr, sRB), _v8mul(pi, sIB)); nIB = _v8sub(_v8mul(pr, sIB), _v8mul(pi, sRB))
+            _v8store!(_padd(sr, 32), nRA); _v8store!(_padd(sr, 160), nIA)
+            _v8store!(_padd(sr, 288), nRB); _v8store!(_padd(sr, 416), nIB)
+            sRA = _v8load(_padd(sr, 40)); sIA = _v8load(_padd(sr, 168))
+            sRB = _v8load(_padd(sr, 296)); sIB = _v8load(_padd(sr, 424))
+            ncv = _v8splat(-unsafe_load(cbR, 81)); cv = _v8splat(unsafe_load(cbI, 81)); nicv = _v8splat(-unsafe_load(cbI, 81))
+            xRA = _v8load(_padd(sr, 0)); xIA = _v8load(_padd(sr, 128)); xRB = _v8load(_padd(sr, 256)); xIB = _v8load(_padd(sr, 384))
+            sRA = _v8fmadd(ncv, xRA, sRA); sRB = _v8fmadd(ncv, xRB, sRB); sIA = _v8fmadd(ncv, xIA, sIA); sIB = _v8fmadd(ncv, xIB, sIB)
+            sRA = _v8fmadd(cv, xIA, sRA); sRB = _v8fmadd(cv, xIB, sRB); sIA = _v8fmadd(nicv, xRA, sIA); sIB = _v8fmadd(nicv, xRB, sIB)
+            ncv = _v8splat(-unsafe_load(cbR, 82)); cv = _v8splat(unsafe_load(cbI, 82)); nicv = _v8splat(-unsafe_load(cbI, 82))
+            xRA = _v8load(_padd(sr, 8)); xIA = _v8load(_padd(sr, 136)); xRB = _v8load(_padd(sr, 264)); xIB = _v8load(_padd(sr, 392))
+            sRA = _v8fmadd(ncv, xRA, sRA); sRB = _v8fmadd(ncv, xRB, sRB); sIA = _v8fmadd(ncv, xIA, sIA); sIB = _v8fmadd(ncv, xIB, sIB)
+            sRA = _v8fmadd(cv, xIA, sRA); sRB = _v8fmadd(cv, xIB, sRB); sIA = _v8fmadd(nicv, xRA, sIA); sIB = _v8fmadd(nicv, xRB, sIB)
+            ncv = _v8splat(-unsafe_load(cbR, 83)); cv = _v8splat(unsafe_load(cbI, 83)); nicv = _v8splat(-unsafe_load(cbI, 83))
+            xRA = _v8load(_padd(sr, 16)); xIA = _v8load(_padd(sr, 144)); xRB = _v8load(_padd(sr, 272)); xIB = _v8load(_padd(sr, 400))
+            sRA = _v8fmadd(ncv, xRA, sRA); sRB = _v8fmadd(ncv, xRB, sRB); sIA = _v8fmadd(ncv, xIA, sIA); sIB = _v8fmadd(ncv, xIB, sIB)
+            sRA = _v8fmadd(cv, xIA, sRA); sRB = _v8fmadd(cv, xIB, sRB); sIA = _v8fmadd(nicv, xRA, sIA); sIB = _v8fmadd(nicv, xRB, sIB)
+            ncv = _v8splat(-unsafe_load(cbR, 84)); cv = _v8splat(unsafe_load(cbI, 84)); nicv = _v8splat(-unsafe_load(cbI, 84))
+            xRA = _v8load(_padd(sr, 24)); xIA = _v8load(_padd(sr, 152)); xRB = _v8load(_padd(sr, 280)); xIB = _v8load(_padd(sr, 408))
+            sRA = _v8fmadd(ncv, xRA, sRA); sRB = _v8fmadd(ncv, xRB, sRB); sIA = _v8fmadd(ncv, xIA, sIA); sIB = _v8fmadd(ncv, xIB, sIB)
+            sRA = _v8fmadd(cv, xIA, sRA); sRB = _v8fmadd(cv, xIB, sRB); sIA = _v8fmadd(nicv, xRA, sIA); sIB = _v8fmadd(nicv, xRB, sIB)
+            ncv = _v8splat(-unsafe_load(cbR, 85)); cv = _v8splat(unsafe_load(cbI, 85)); nicv = _v8splat(-unsafe_load(cbI, 85))
+            xRA = _v8load(_padd(sr, 32)); xIA = _v8load(_padd(sr, 160)); xRB = _v8load(_padd(sr, 288)); xIB = _v8load(_padd(sr, 416))
+            sRA = _v8fmadd(ncv, xRA, sRA); sRB = _v8fmadd(ncv, xRB, sRB); sIA = _v8fmadd(ncv, xIA, sIA); sIB = _v8fmadd(ncv, xIB, sIB)
+            sRA = _v8fmadd(cv, xIA, sRA); sRB = _v8fmadd(cv, xIB, sRB); sIA = _v8fmadd(nicv, xRA, sIA); sIB = _v8fmadd(nicv, xRB, sIB)
+            pr = _v8splat(unsafe_load(invR, 6)); pi = _v8splat(unsafe_load(invI, 6))
+            nRA = _v8add(_v8mul(pr, sRA), _v8mul(pi, sIA)); nIA = _v8sub(_v8mul(pr, sIA), _v8mul(pi, sRA))
+            nRB = _v8add(_v8mul(pr, sRB), _v8mul(pi, sIB)); nIB = _v8sub(_v8mul(pr, sIB), _v8mul(pi, sRB))
+            _v8store!(_padd(sr, 40), nRA); _v8store!(_padd(sr, 168), nIA)
+            _v8store!(_padd(sr, 296), nRB); _v8store!(_padd(sr, 424), nIB)
+            sRA = _v8load(_padd(sr, 48)); sIA = _v8load(_padd(sr, 176))
+            sRB = _v8load(_padd(sr, 304)); sIB = _v8load(_padd(sr, 432))
+            ncv = _v8splat(-unsafe_load(cbR, 97)); cv = _v8splat(unsafe_load(cbI, 97)); nicv = _v8splat(-unsafe_load(cbI, 97))
+            xRA = _v8load(_padd(sr, 0)); xIA = _v8load(_padd(sr, 128)); xRB = _v8load(_padd(sr, 256)); xIB = _v8load(_padd(sr, 384))
+            sRA = _v8fmadd(ncv, xRA, sRA); sRB = _v8fmadd(ncv, xRB, sRB); sIA = _v8fmadd(ncv, xIA, sIA); sIB = _v8fmadd(ncv, xIB, sIB)
+            sRA = _v8fmadd(cv, xIA, sRA); sRB = _v8fmadd(cv, xIB, sRB); sIA = _v8fmadd(nicv, xRA, sIA); sIB = _v8fmadd(nicv, xRB, sIB)
+            ncv = _v8splat(-unsafe_load(cbR, 98)); cv = _v8splat(unsafe_load(cbI, 98)); nicv = _v8splat(-unsafe_load(cbI, 98))
+            xRA = _v8load(_padd(sr, 8)); xIA = _v8load(_padd(sr, 136)); xRB = _v8load(_padd(sr, 264)); xIB = _v8load(_padd(sr, 392))
+            sRA = _v8fmadd(ncv, xRA, sRA); sRB = _v8fmadd(ncv, xRB, sRB); sIA = _v8fmadd(ncv, xIA, sIA); sIB = _v8fmadd(ncv, xIB, sIB)
+            sRA = _v8fmadd(cv, xIA, sRA); sRB = _v8fmadd(cv, xIB, sRB); sIA = _v8fmadd(nicv, xRA, sIA); sIB = _v8fmadd(nicv, xRB, sIB)
+            ncv = _v8splat(-unsafe_load(cbR, 99)); cv = _v8splat(unsafe_load(cbI, 99)); nicv = _v8splat(-unsafe_load(cbI, 99))
+            xRA = _v8load(_padd(sr, 16)); xIA = _v8load(_padd(sr, 144)); xRB = _v8load(_padd(sr, 272)); xIB = _v8load(_padd(sr, 400))
+            sRA = _v8fmadd(ncv, xRA, sRA); sRB = _v8fmadd(ncv, xRB, sRB); sIA = _v8fmadd(ncv, xIA, sIA); sIB = _v8fmadd(ncv, xIB, sIB)
+            sRA = _v8fmadd(cv, xIA, sRA); sRB = _v8fmadd(cv, xIB, sRB); sIA = _v8fmadd(nicv, xRA, sIA); sIB = _v8fmadd(nicv, xRB, sIB)
+            ncv = _v8splat(-unsafe_load(cbR, 100)); cv = _v8splat(unsafe_load(cbI, 100)); nicv = _v8splat(-unsafe_load(cbI, 100))
+            xRA = _v8load(_padd(sr, 24)); xIA = _v8load(_padd(sr, 152)); xRB = _v8load(_padd(sr, 280)); xIB = _v8load(_padd(sr, 408))
+            sRA = _v8fmadd(ncv, xRA, sRA); sRB = _v8fmadd(ncv, xRB, sRB); sIA = _v8fmadd(ncv, xIA, sIA); sIB = _v8fmadd(ncv, xIB, sIB)
+            sRA = _v8fmadd(cv, xIA, sRA); sRB = _v8fmadd(cv, xIB, sRB); sIA = _v8fmadd(nicv, xRA, sIA); sIB = _v8fmadd(nicv, xRB, sIB)
+            ncv = _v8splat(-unsafe_load(cbR, 101)); cv = _v8splat(unsafe_load(cbI, 101)); nicv = _v8splat(-unsafe_load(cbI, 101))
+            xRA = _v8load(_padd(sr, 32)); xIA = _v8load(_padd(sr, 160)); xRB = _v8load(_padd(sr, 288)); xIB = _v8load(_padd(sr, 416))
+            sRA = _v8fmadd(ncv, xRA, sRA); sRB = _v8fmadd(ncv, xRB, sRB); sIA = _v8fmadd(ncv, xIA, sIA); sIB = _v8fmadd(ncv, xIB, sIB)
+            sRA = _v8fmadd(cv, xIA, sRA); sRB = _v8fmadd(cv, xIB, sRB); sIA = _v8fmadd(nicv, xRA, sIA); sIB = _v8fmadd(nicv, xRB, sIB)
+            ncv = _v8splat(-unsafe_load(cbR, 102)); cv = _v8splat(unsafe_load(cbI, 102)); nicv = _v8splat(-unsafe_load(cbI, 102))
+            xRA = _v8load(_padd(sr, 40)); xIA = _v8load(_padd(sr, 168)); xRB = _v8load(_padd(sr, 296)); xIB = _v8load(_padd(sr, 424))
+            sRA = _v8fmadd(ncv, xRA, sRA); sRB = _v8fmadd(ncv, xRB, sRB); sIA = _v8fmadd(ncv, xIA, sIA); sIB = _v8fmadd(ncv, xIB, sIB)
+            sRA = _v8fmadd(cv, xIA, sRA); sRB = _v8fmadd(cv, xIB, sRB); sIA = _v8fmadd(nicv, xRA, sIA); sIB = _v8fmadd(nicv, xRB, sIB)
+            pr = _v8splat(unsafe_load(invR, 7)); pi = _v8splat(unsafe_load(invI, 7))
+            nRA = _v8add(_v8mul(pr, sRA), _v8mul(pi, sIA)); nIA = _v8sub(_v8mul(pr, sIA), _v8mul(pi, sRA))
+            nRB = _v8add(_v8mul(pr, sRB), _v8mul(pi, sIB)); nIB = _v8sub(_v8mul(pr, sIB), _v8mul(pi, sRB))
+            _v8store!(_padd(sr, 48), nRA); _v8store!(_padd(sr, 176), nIA)
+            _v8store!(_padd(sr, 304), nRB); _v8store!(_padd(sr, 432), nIB)
+            sRA = _v8load(_padd(sr, 56)); sIA = _v8load(_padd(sr, 184))
+            sRB = _v8load(_padd(sr, 312)); sIB = _v8load(_padd(sr, 440))
+            ncv = _v8splat(-unsafe_load(cbR, 113)); cv = _v8splat(unsafe_load(cbI, 113)); nicv = _v8splat(-unsafe_load(cbI, 113))
+            xRA = _v8load(_padd(sr, 0)); xIA = _v8load(_padd(sr, 128)); xRB = _v8load(_padd(sr, 256)); xIB = _v8load(_padd(sr, 384))
+            sRA = _v8fmadd(ncv, xRA, sRA); sRB = _v8fmadd(ncv, xRB, sRB); sIA = _v8fmadd(ncv, xIA, sIA); sIB = _v8fmadd(ncv, xIB, sIB)
+            sRA = _v8fmadd(cv, xIA, sRA); sRB = _v8fmadd(cv, xIB, sRB); sIA = _v8fmadd(nicv, xRA, sIA); sIB = _v8fmadd(nicv, xRB, sIB)
+            ncv = _v8splat(-unsafe_load(cbR, 114)); cv = _v8splat(unsafe_load(cbI, 114)); nicv = _v8splat(-unsafe_load(cbI, 114))
+            xRA = _v8load(_padd(sr, 8)); xIA = _v8load(_padd(sr, 136)); xRB = _v8load(_padd(sr, 264)); xIB = _v8load(_padd(sr, 392))
+            sRA = _v8fmadd(ncv, xRA, sRA); sRB = _v8fmadd(ncv, xRB, sRB); sIA = _v8fmadd(ncv, xIA, sIA); sIB = _v8fmadd(ncv, xIB, sIB)
+            sRA = _v8fmadd(cv, xIA, sRA); sRB = _v8fmadd(cv, xIB, sRB); sIA = _v8fmadd(nicv, xRA, sIA); sIB = _v8fmadd(nicv, xRB, sIB)
+            ncv = _v8splat(-unsafe_load(cbR, 115)); cv = _v8splat(unsafe_load(cbI, 115)); nicv = _v8splat(-unsafe_load(cbI, 115))
+            xRA = _v8load(_padd(sr, 16)); xIA = _v8load(_padd(sr, 144)); xRB = _v8load(_padd(sr, 272)); xIB = _v8load(_padd(sr, 400))
+            sRA = _v8fmadd(ncv, xRA, sRA); sRB = _v8fmadd(ncv, xRB, sRB); sIA = _v8fmadd(ncv, xIA, sIA); sIB = _v8fmadd(ncv, xIB, sIB)
+            sRA = _v8fmadd(cv, xIA, sRA); sRB = _v8fmadd(cv, xIB, sRB); sIA = _v8fmadd(nicv, xRA, sIA); sIB = _v8fmadd(nicv, xRB, sIB)
+            ncv = _v8splat(-unsafe_load(cbR, 116)); cv = _v8splat(unsafe_load(cbI, 116)); nicv = _v8splat(-unsafe_load(cbI, 116))
+            xRA = _v8load(_padd(sr, 24)); xIA = _v8load(_padd(sr, 152)); xRB = _v8load(_padd(sr, 280)); xIB = _v8load(_padd(sr, 408))
+            sRA = _v8fmadd(ncv, xRA, sRA); sRB = _v8fmadd(ncv, xRB, sRB); sIA = _v8fmadd(ncv, xIA, sIA); sIB = _v8fmadd(ncv, xIB, sIB)
+            sRA = _v8fmadd(cv, xIA, sRA); sRB = _v8fmadd(cv, xIB, sRB); sIA = _v8fmadd(nicv, xRA, sIA); sIB = _v8fmadd(nicv, xRB, sIB)
+            ncv = _v8splat(-unsafe_load(cbR, 117)); cv = _v8splat(unsafe_load(cbI, 117)); nicv = _v8splat(-unsafe_load(cbI, 117))
+            xRA = _v8load(_padd(sr, 32)); xIA = _v8load(_padd(sr, 160)); xRB = _v8load(_padd(sr, 288)); xIB = _v8load(_padd(sr, 416))
+            sRA = _v8fmadd(ncv, xRA, sRA); sRB = _v8fmadd(ncv, xRB, sRB); sIA = _v8fmadd(ncv, xIA, sIA); sIB = _v8fmadd(ncv, xIB, sIB)
+            sRA = _v8fmadd(cv, xIA, sRA); sRB = _v8fmadd(cv, xIB, sRB); sIA = _v8fmadd(nicv, xRA, sIA); sIB = _v8fmadd(nicv, xRB, sIB)
+            ncv = _v8splat(-unsafe_load(cbR, 118)); cv = _v8splat(unsafe_load(cbI, 118)); nicv = _v8splat(-unsafe_load(cbI, 118))
+            xRA = _v8load(_padd(sr, 40)); xIA = _v8load(_padd(sr, 168)); xRB = _v8load(_padd(sr, 296)); xIB = _v8load(_padd(sr, 424))
+            sRA = _v8fmadd(ncv, xRA, sRA); sRB = _v8fmadd(ncv, xRB, sRB); sIA = _v8fmadd(ncv, xIA, sIA); sIB = _v8fmadd(ncv, xIB, sIB)
+            sRA = _v8fmadd(cv, xIA, sRA); sRB = _v8fmadd(cv, xIB, sRB); sIA = _v8fmadd(nicv, xRA, sIA); sIB = _v8fmadd(nicv, xRB, sIB)
+            ncv = _v8splat(-unsafe_load(cbR, 119)); cv = _v8splat(unsafe_load(cbI, 119)); nicv = _v8splat(-unsafe_load(cbI, 119))
+            xRA = _v8load(_padd(sr, 48)); xIA = _v8load(_padd(sr, 176)); xRB = _v8load(_padd(sr, 304)); xIB = _v8load(_padd(sr, 432))
+            sRA = _v8fmadd(ncv, xRA, sRA); sRB = _v8fmadd(ncv, xRB, sRB); sIA = _v8fmadd(ncv, xIA, sIA); sIB = _v8fmadd(ncv, xIB, sIB)
+            sRA = _v8fmadd(cv, xIA, sRA); sRB = _v8fmadd(cv, xIB, sRB); sIA = _v8fmadd(nicv, xRA, sIA); sIB = _v8fmadd(nicv, xRB, sIB)
+            pr = _v8splat(unsafe_load(invR, 8)); pi = _v8splat(unsafe_load(invI, 8))
+            nRA = _v8add(_v8mul(pr, sRA), _v8mul(pi, sIA)); nIA = _v8sub(_v8mul(pr, sIA), _v8mul(pi, sRA))
+            nRB = _v8add(_v8mul(pr, sRB), _v8mul(pi, sIB)); nIB = _v8sub(_v8mul(pr, sIB), _v8mul(pi, sRB))
+            _v8store!(_padd(sr, 56), nRA); _v8store!(_padd(sr, 184), nIA)
+            _v8store!(_padd(sr, 312), nRB); _v8store!(_padd(sr, 440), nIB)
+            sRA = _v8load(_padd(sr, 64)); sIA = _v8load(_padd(sr, 192))
+            sRB = _v8load(_padd(sr, 320)); sIB = _v8load(_padd(sr, 448))
+            ncv = _v8splat(-unsafe_load(cbR, 129)); cv = _v8splat(unsafe_load(cbI, 129)); nicv = _v8splat(-unsafe_load(cbI, 129))
+            xRA = _v8load(_padd(sr, 0)); xIA = _v8load(_padd(sr, 128)); xRB = _v8load(_padd(sr, 256)); xIB = _v8load(_padd(sr, 384))
+            sRA = _v8fmadd(ncv, xRA, sRA); sRB = _v8fmadd(ncv, xRB, sRB); sIA = _v8fmadd(ncv, xIA, sIA); sIB = _v8fmadd(ncv, xIB, sIB)
+            sRA = _v8fmadd(cv, xIA, sRA); sRB = _v8fmadd(cv, xIB, sRB); sIA = _v8fmadd(nicv, xRA, sIA); sIB = _v8fmadd(nicv, xRB, sIB)
+            ncv = _v8splat(-unsafe_load(cbR, 130)); cv = _v8splat(unsafe_load(cbI, 130)); nicv = _v8splat(-unsafe_load(cbI, 130))
+            xRA = _v8load(_padd(sr, 8)); xIA = _v8load(_padd(sr, 136)); xRB = _v8load(_padd(sr, 264)); xIB = _v8load(_padd(sr, 392))
+            sRA = _v8fmadd(ncv, xRA, sRA); sRB = _v8fmadd(ncv, xRB, sRB); sIA = _v8fmadd(ncv, xIA, sIA); sIB = _v8fmadd(ncv, xIB, sIB)
+            sRA = _v8fmadd(cv, xIA, sRA); sRB = _v8fmadd(cv, xIB, sRB); sIA = _v8fmadd(nicv, xRA, sIA); sIB = _v8fmadd(nicv, xRB, sIB)
+            ncv = _v8splat(-unsafe_load(cbR, 131)); cv = _v8splat(unsafe_load(cbI, 131)); nicv = _v8splat(-unsafe_load(cbI, 131))
+            xRA = _v8load(_padd(sr, 16)); xIA = _v8load(_padd(sr, 144)); xRB = _v8load(_padd(sr, 272)); xIB = _v8load(_padd(sr, 400))
+            sRA = _v8fmadd(ncv, xRA, sRA); sRB = _v8fmadd(ncv, xRB, sRB); sIA = _v8fmadd(ncv, xIA, sIA); sIB = _v8fmadd(ncv, xIB, sIB)
+            sRA = _v8fmadd(cv, xIA, sRA); sRB = _v8fmadd(cv, xIB, sRB); sIA = _v8fmadd(nicv, xRA, sIA); sIB = _v8fmadd(nicv, xRB, sIB)
+            ncv = _v8splat(-unsafe_load(cbR, 132)); cv = _v8splat(unsafe_load(cbI, 132)); nicv = _v8splat(-unsafe_load(cbI, 132))
+            xRA = _v8load(_padd(sr, 24)); xIA = _v8load(_padd(sr, 152)); xRB = _v8load(_padd(sr, 280)); xIB = _v8load(_padd(sr, 408))
+            sRA = _v8fmadd(ncv, xRA, sRA); sRB = _v8fmadd(ncv, xRB, sRB); sIA = _v8fmadd(ncv, xIA, sIA); sIB = _v8fmadd(ncv, xIB, sIB)
+            sRA = _v8fmadd(cv, xIA, sRA); sRB = _v8fmadd(cv, xIB, sRB); sIA = _v8fmadd(nicv, xRA, sIA); sIB = _v8fmadd(nicv, xRB, sIB)
+            ncv = _v8splat(-unsafe_load(cbR, 133)); cv = _v8splat(unsafe_load(cbI, 133)); nicv = _v8splat(-unsafe_load(cbI, 133))
+            xRA = _v8load(_padd(sr, 32)); xIA = _v8load(_padd(sr, 160)); xRB = _v8load(_padd(sr, 288)); xIB = _v8load(_padd(sr, 416))
+            sRA = _v8fmadd(ncv, xRA, sRA); sRB = _v8fmadd(ncv, xRB, sRB); sIA = _v8fmadd(ncv, xIA, sIA); sIB = _v8fmadd(ncv, xIB, sIB)
+            sRA = _v8fmadd(cv, xIA, sRA); sRB = _v8fmadd(cv, xIB, sRB); sIA = _v8fmadd(nicv, xRA, sIA); sIB = _v8fmadd(nicv, xRB, sIB)
+            ncv = _v8splat(-unsafe_load(cbR, 134)); cv = _v8splat(unsafe_load(cbI, 134)); nicv = _v8splat(-unsafe_load(cbI, 134))
+            xRA = _v8load(_padd(sr, 40)); xIA = _v8load(_padd(sr, 168)); xRB = _v8load(_padd(sr, 296)); xIB = _v8load(_padd(sr, 424))
+            sRA = _v8fmadd(ncv, xRA, sRA); sRB = _v8fmadd(ncv, xRB, sRB); sIA = _v8fmadd(ncv, xIA, sIA); sIB = _v8fmadd(ncv, xIB, sIB)
+            sRA = _v8fmadd(cv, xIA, sRA); sRB = _v8fmadd(cv, xIB, sRB); sIA = _v8fmadd(nicv, xRA, sIA); sIB = _v8fmadd(nicv, xRB, sIB)
+            ncv = _v8splat(-unsafe_load(cbR, 135)); cv = _v8splat(unsafe_load(cbI, 135)); nicv = _v8splat(-unsafe_load(cbI, 135))
+            xRA = _v8load(_padd(sr, 48)); xIA = _v8load(_padd(sr, 176)); xRB = _v8load(_padd(sr, 304)); xIB = _v8load(_padd(sr, 432))
+            sRA = _v8fmadd(ncv, xRA, sRA); sRB = _v8fmadd(ncv, xRB, sRB); sIA = _v8fmadd(ncv, xIA, sIA); sIB = _v8fmadd(ncv, xIB, sIB)
+            sRA = _v8fmadd(cv, xIA, sRA); sRB = _v8fmadd(cv, xIB, sRB); sIA = _v8fmadd(nicv, xRA, sIA); sIB = _v8fmadd(nicv, xRB, sIB)
+            ncv = _v8splat(-unsafe_load(cbR, 136)); cv = _v8splat(unsafe_load(cbI, 136)); nicv = _v8splat(-unsafe_load(cbI, 136))
+            xRA = _v8load(_padd(sr, 56)); xIA = _v8load(_padd(sr, 184)); xRB = _v8load(_padd(sr, 312)); xIB = _v8load(_padd(sr, 440))
+            sRA = _v8fmadd(ncv, xRA, sRA); sRB = _v8fmadd(ncv, xRB, sRB); sIA = _v8fmadd(ncv, xIA, sIA); sIB = _v8fmadd(ncv, xIB, sIB)
+            sRA = _v8fmadd(cv, xIA, sRA); sRB = _v8fmadd(cv, xIB, sRB); sIA = _v8fmadd(nicv, xRA, sIA); sIB = _v8fmadd(nicv, xRB, sIB)
+            pr = _v8splat(unsafe_load(invR, 9)); pi = _v8splat(unsafe_load(invI, 9))
+            nRA = _v8add(_v8mul(pr, sRA), _v8mul(pi, sIA)); nIA = _v8sub(_v8mul(pr, sIA), _v8mul(pi, sRA))
+            nRB = _v8add(_v8mul(pr, sRB), _v8mul(pi, sIB)); nIB = _v8sub(_v8mul(pr, sIB), _v8mul(pi, sRB))
+            _v8store!(_padd(sr, 64), nRA); _v8store!(_padd(sr, 192), nIA)
+            _v8store!(_padd(sr, 320), nRB); _v8store!(_padd(sr, 448), nIB)
+            sRA = _v8load(_padd(sr, 72)); sIA = _v8load(_padd(sr, 200))
+            sRB = _v8load(_padd(sr, 328)); sIB = _v8load(_padd(sr, 456))
+            ncv = _v8splat(-unsafe_load(cbR, 145)); cv = _v8splat(unsafe_load(cbI, 145)); nicv = _v8splat(-unsafe_load(cbI, 145))
+            xRA = _v8load(_padd(sr, 0)); xIA = _v8load(_padd(sr, 128)); xRB = _v8load(_padd(sr, 256)); xIB = _v8load(_padd(sr, 384))
+            sRA = _v8fmadd(ncv, xRA, sRA); sRB = _v8fmadd(ncv, xRB, sRB); sIA = _v8fmadd(ncv, xIA, sIA); sIB = _v8fmadd(ncv, xIB, sIB)
+            sRA = _v8fmadd(cv, xIA, sRA); sRB = _v8fmadd(cv, xIB, sRB); sIA = _v8fmadd(nicv, xRA, sIA); sIB = _v8fmadd(nicv, xRB, sIB)
+            ncv = _v8splat(-unsafe_load(cbR, 146)); cv = _v8splat(unsafe_load(cbI, 146)); nicv = _v8splat(-unsafe_load(cbI, 146))
+            xRA = _v8load(_padd(sr, 8)); xIA = _v8load(_padd(sr, 136)); xRB = _v8load(_padd(sr, 264)); xIB = _v8load(_padd(sr, 392))
+            sRA = _v8fmadd(ncv, xRA, sRA); sRB = _v8fmadd(ncv, xRB, sRB); sIA = _v8fmadd(ncv, xIA, sIA); sIB = _v8fmadd(ncv, xIB, sIB)
+            sRA = _v8fmadd(cv, xIA, sRA); sRB = _v8fmadd(cv, xIB, sRB); sIA = _v8fmadd(nicv, xRA, sIA); sIB = _v8fmadd(nicv, xRB, sIB)
+            ncv = _v8splat(-unsafe_load(cbR, 147)); cv = _v8splat(unsafe_load(cbI, 147)); nicv = _v8splat(-unsafe_load(cbI, 147))
+            xRA = _v8load(_padd(sr, 16)); xIA = _v8load(_padd(sr, 144)); xRB = _v8load(_padd(sr, 272)); xIB = _v8load(_padd(sr, 400))
+            sRA = _v8fmadd(ncv, xRA, sRA); sRB = _v8fmadd(ncv, xRB, sRB); sIA = _v8fmadd(ncv, xIA, sIA); sIB = _v8fmadd(ncv, xIB, sIB)
+            sRA = _v8fmadd(cv, xIA, sRA); sRB = _v8fmadd(cv, xIB, sRB); sIA = _v8fmadd(nicv, xRA, sIA); sIB = _v8fmadd(nicv, xRB, sIB)
+            ncv = _v8splat(-unsafe_load(cbR, 148)); cv = _v8splat(unsafe_load(cbI, 148)); nicv = _v8splat(-unsafe_load(cbI, 148))
+            xRA = _v8load(_padd(sr, 24)); xIA = _v8load(_padd(sr, 152)); xRB = _v8load(_padd(sr, 280)); xIB = _v8load(_padd(sr, 408))
+            sRA = _v8fmadd(ncv, xRA, sRA); sRB = _v8fmadd(ncv, xRB, sRB); sIA = _v8fmadd(ncv, xIA, sIA); sIB = _v8fmadd(ncv, xIB, sIB)
+            sRA = _v8fmadd(cv, xIA, sRA); sRB = _v8fmadd(cv, xIB, sRB); sIA = _v8fmadd(nicv, xRA, sIA); sIB = _v8fmadd(nicv, xRB, sIB)
+            ncv = _v8splat(-unsafe_load(cbR, 149)); cv = _v8splat(unsafe_load(cbI, 149)); nicv = _v8splat(-unsafe_load(cbI, 149))
+            xRA = _v8load(_padd(sr, 32)); xIA = _v8load(_padd(sr, 160)); xRB = _v8load(_padd(sr, 288)); xIB = _v8load(_padd(sr, 416))
+            sRA = _v8fmadd(ncv, xRA, sRA); sRB = _v8fmadd(ncv, xRB, sRB); sIA = _v8fmadd(ncv, xIA, sIA); sIB = _v8fmadd(ncv, xIB, sIB)
+            sRA = _v8fmadd(cv, xIA, sRA); sRB = _v8fmadd(cv, xIB, sRB); sIA = _v8fmadd(nicv, xRA, sIA); sIB = _v8fmadd(nicv, xRB, sIB)
+            ncv = _v8splat(-unsafe_load(cbR, 150)); cv = _v8splat(unsafe_load(cbI, 150)); nicv = _v8splat(-unsafe_load(cbI, 150))
+            xRA = _v8load(_padd(sr, 40)); xIA = _v8load(_padd(sr, 168)); xRB = _v8load(_padd(sr, 296)); xIB = _v8load(_padd(sr, 424))
+            sRA = _v8fmadd(ncv, xRA, sRA); sRB = _v8fmadd(ncv, xRB, sRB); sIA = _v8fmadd(ncv, xIA, sIA); sIB = _v8fmadd(ncv, xIB, sIB)
+            sRA = _v8fmadd(cv, xIA, sRA); sRB = _v8fmadd(cv, xIB, sRB); sIA = _v8fmadd(nicv, xRA, sIA); sIB = _v8fmadd(nicv, xRB, sIB)
+            ncv = _v8splat(-unsafe_load(cbR, 151)); cv = _v8splat(unsafe_load(cbI, 151)); nicv = _v8splat(-unsafe_load(cbI, 151))
+            xRA = _v8load(_padd(sr, 48)); xIA = _v8load(_padd(sr, 176)); xRB = _v8load(_padd(sr, 304)); xIB = _v8load(_padd(sr, 432))
+            sRA = _v8fmadd(ncv, xRA, sRA); sRB = _v8fmadd(ncv, xRB, sRB); sIA = _v8fmadd(ncv, xIA, sIA); sIB = _v8fmadd(ncv, xIB, sIB)
+            sRA = _v8fmadd(cv, xIA, sRA); sRB = _v8fmadd(cv, xIB, sRB); sIA = _v8fmadd(nicv, xRA, sIA); sIB = _v8fmadd(nicv, xRB, sIB)
+            ncv = _v8splat(-unsafe_load(cbR, 152)); cv = _v8splat(unsafe_load(cbI, 152)); nicv = _v8splat(-unsafe_load(cbI, 152))
+            xRA = _v8load(_padd(sr, 56)); xIA = _v8load(_padd(sr, 184)); xRB = _v8load(_padd(sr, 312)); xIB = _v8load(_padd(sr, 440))
+            sRA = _v8fmadd(ncv, xRA, sRA); sRB = _v8fmadd(ncv, xRB, sRB); sIA = _v8fmadd(ncv, xIA, sIA); sIB = _v8fmadd(ncv, xIB, sIB)
+            sRA = _v8fmadd(cv, xIA, sRA); sRB = _v8fmadd(cv, xIB, sRB); sIA = _v8fmadd(nicv, xRA, sIA); sIB = _v8fmadd(nicv, xRB, sIB)
+            ncv = _v8splat(-unsafe_load(cbR, 153)); cv = _v8splat(unsafe_load(cbI, 153)); nicv = _v8splat(-unsafe_load(cbI, 153))
+            xRA = _v8load(_padd(sr, 64)); xIA = _v8load(_padd(sr, 192)); xRB = _v8load(_padd(sr, 320)); xIB = _v8load(_padd(sr, 448))
+            sRA = _v8fmadd(ncv, xRA, sRA); sRB = _v8fmadd(ncv, xRB, sRB); sIA = _v8fmadd(ncv, xIA, sIA); sIB = _v8fmadd(ncv, xIB, sIB)
+            sRA = _v8fmadd(cv, xIA, sRA); sRB = _v8fmadd(cv, xIB, sRB); sIA = _v8fmadd(nicv, xRA, sIA); sIB = _v8fmadd(nicv, xRB, sIB)
+            pr = _v8splat(unsafe_load(invR, 10)); pi = _v8splat(unsafe_load(invI, 10))
+            nRA = _v8add(_v8mul(pr, sRA), _v8mul(pi, sIA)); nIA = _v8sub(_v8mul(pr, sIA), _v8mul(pi, sRA))
+            nRB = _v8add(_v8mul(pr, sRB), _v8mul(pi, sIB)); nIB = _v8sub(_v8mul(pr, sIB), _v8mul(pi, sRB))
+            _v8store!(_padd(sr, 72), nRA); _v8store!(_padd(sr, 200), nIA)
+            _v8store!(_padd(sr, 328), nRB); _v8store!(_padd(sr, 456), nIB)
+            sRA = _v8load(_padd(sr, 80)); sIA = _v8load(_padd(sr, 208))
+            sRB = _v8load(_padd(sr, 336)); sIB = _v8load(_padd(sr, 464))
+            ncv = _v8splat(-unsafe_load(cbR, 161)); cv = _v8splat(unsafe_load(cbI, 161)); nicv = _v8splat(-unsafe_load(cbI, 161))
+            xRA = _v8load(_padd(sr, 0)); xIA = _v8load(_padd(sr, 128)); xRB = _v8load(_padd(sr, 256)); xIB = _v8load(_padd(sr, 384))
+            sRA = _v8fmadd(ncv, xRA, sRA); sRB = _v8fmadd(ncv, xRB, sRB); sIA = _v8fmadd(ncv, xIA, sIA); sIB = _v8fmadd(ncv, xIB, sIB)
+            sRA = _v8fmadd(cv, xIA, sRA); sRB = _v8fmadd(cv, xIB, sRB); sIA = _v8fmadd(nicv, xRA, sIA); sIB = _v8fmadd(nicv, xRB, sIB)
+            ncv = _v8splat(-unsafe_load(cbR, 162)); cv = _v8splat(unsafe_load(cbI, 162)); nicv = _v8splat(-unsafe_load(cbI, 162))
+            xRA = _v8load(_padd(sr, 8)); xIA = _v8load(_padd(sr, 136)); xRB = _v8load(_padd(sr, 264)); xIB = _v8load(_padd(sr, 392))
+            sRA = _v8fmadd(ncv, xRA, sRA); sRB = _v8fmadd(ncv, xRB, sRB); sIA = _v8fmadd(ncv, xIA, sIA); sIB = _v8fmadd(ncv, xIB, sIB)
+            sRA = _v8fmadd(cv, xIA, sRA); sRB = _v8fmadd(cv, xIB, sRB); sIA = _v8fmadd(nicv, xRA, sIA); sIB = _v8fmadd(nicv, xRB, sIB)
+            ncv = _v8splat(-unsafe_load(cbR, 163)); cv = _v8splat(unsafe_load(cbI, 163)); nicv = _v8splat(-unsafe_load(cbI, 163))
+            xRA = _v8load(_padd(sr, 16)); xIA = _v8load(_padd(sr, 144)); xRB = _v8load(_padd(sr, 272)); xIB = _v8load(_padd(sr, 400))
+            sRA = _v8fmadd(ncv, xRA, sRA); sRB = _v8fmadd(ncv, xRB, sRB); sIA = _v8fmadd(ncv, xIA, sIA); sIB = _v8fmadd(ncv, xIB, sIB)
+            sRA = _v8fmadd(cv, xIA, sRA); sRB = _v8fmadd(cv, xIB, sRB); sIA = _v8fmadd(nicv, xRA, sIA); sIB = _v8fmadd(nicv, xRB, sIB)
+            ncv = _v8splat(-unsafe_load(cbR, 164)); cv = _v8splat(unsafe_load(cbI, 164)); nicv = _v8splat(-unsafe_load(cbI, 164))
+            xRA = _v8load(_padd(sr, 24)); xIA = _v8load(_padd(sr, 152)); xRB = _v8load(_padd(sr, 280)); xIB = _v8load(_padd(sr, 408))
+            sRA = _v8fmadd(ncv, xRA, sRA); sRB = _v8fmadd(ncv, xRB, sRB); sIA = _v8fmadd(ncv, xIA, sIA); sIB = _v8fmadd(ncv, xIB, sIB)
+            sRA = _v8fmadd(cv, xIA, sRA); sRB = _v8fmadd(cv, xIB, sRB); sIA = _v8fmadd(nicv, xRA, sIA); sIB = _v8fmadd(nicv, xRB, sIB)
+            ncv = _v8splat(-unsafe_load(cbR, 165)); cv = _v8splat(unsafe_load(cbI, 165)); nicv = _v8splat(-unsafe_load(cbI, 165))
+            xRA = _v8load(_padd(sr, 32)); xIA = _v8load(_padd(sr, 160)); xRB = _v8load(_padd(sr, 288)); xIB = _v8load(_padd(sr, 416))
+            sRA = _v8fmadd(ncv, xRA, sRA); sRB = _v8fmadd(ncv, xRB, sRB); sIA = _v8fmadd(ncv, xIA, sIA); sIB = _v8fmadd(ncv, xIB, sIB)
+            sRA = _v8fmadd(cv, xIA, sRA); sRB = _v8fmadd(cv, xIB, sRB); sIA = _v8fmadd(nicv, xRA, sIA); sIB = _v8fmadd(nicv, xRB, sIB)
+            ncv = _v8splat(-unsafe_load(cbR, 166)); cv = _v8splat(unsafe_load(cbI, 166)); nicv = _v8splat(-unsafe_load(cbI, 166))
+            xRA = _v8load(_padd(sr, 40)); xIA = _v8load(_padd(sr, 168)); xRB = _v8load(_padd(sr, 296)); xIB = _v8load(_padd(sr, 424))
+            sRA = _v8fmadd(ncv, xRA, sRA); sRB = _v8fmadd(ncv, xRB, sRB); sIA = _v8fmadd(ncv, xIA, sIA); sIB = _v8fmadd(ncv, xIB, sIB)
+            sRA = _v8fmadd(cv, xIA, sRA); sRB = _v8fmadd(cv, xIB, sRB); sIA = _v8fmadd(nicv, xRA, sIA); sIB = _v8fmadd(nicv, xRB, sIB)
+            ncv = _v8splat(-unsafe_load(cbR, 167)); cv = _v8splat(unsafe_load(cbI, 167)); nicv = _v8splat(-unsafe_load(cbI, 167))
+            xRA = _v8load(_padd(sr, 48)); xIA = _v8load(_padd(sr, 176)); xRB = _v8load(_padd(sr, 304)); xIB = _v8load(_padd(sr, 432))
+            sRA = _v8fmadd(ncv, xRA, sRA); sRB = _v8fmadd(ncv, xRB, sRB); sIA = _v8fmadd(ncv, xIA, sIA); sIB = _v8fmadd(ncv, xIB, sIB)
+            sRA = _v8fmadd(cv, xIA, sRA); sRB = _v8fmadd(cv, xIB, sRB); sIA = _v8fmadd(nicv, xRA, sIA); sIB = _v8fmadd(nicv, xRB, sIB)
+            ncv = _v8splat(-unsafe_load(cbR, 168)); cv = _v8splat(unsafe_load(cbI, 168)); nicv = _v8splat(-unsafe_load(cbI, 168))
+            xRA = _v8load(_padd(sr, 56)); xIA = _v8load(_padd(sr, 184)); xRB = _v8load(_padd(sr, 312)); xIB = _v8load(_padd(sr, 440))
+            sRA = _v8fmadd(ncv, xRA, sRA); sRB = _v8fmadd(ncv, xRB, sRB); sIA = _v8fmadd(ncv, xIA, sIA); sIB = _v8fmadd(ncv, xIB, sIB)
+            sRA = _v8fmadd(cv, xIA, sRA); sRB = _v8fmadd(cv, xIB, sRB); sIA = _v8fmadd(nicv, xRA, sIA); sIB = _v8fmadd(nicv, xRB, sIB)
+            ncv = _v8splat(-unsafe_load(cbR, 169)); cv = _v8splat(unsafe_load(cbI, 169)); nicv = _v8splat(-unsafe_load(cbI, 169))
+            xRA = _v8load(_padd(sr, 64)); xIA = _v8load(_padd(sr, 192)); xRB = _v8load(_padd(sr, 320)); xIB = _v8load(_padd(sr, 448))
+            sRA = _v8fmadd(ncv, xRA, sRA); sRB = _v8fmadd(ncv, xRB, sRB); sIA = _v8fmadd(ncv, xIA, sIA); sIB = _v8fmadd(ncv, xIB, sIB)
+            sRA = _v8fmadd(cv, xIA, sRA); sRB = _v8fmadd(cv, xIB, sRB); sIA = _v8fmadd(nicv, xRA, sIA); sIB = _v8fmadd(nicv, xRB, sIB)
+            ncv = _v8splat(-unsafe_load(cbR, 170)); cv = _v8splat(unsafe_load(cbI, 170)); nicv = _v8splat(-unsafe_load(cbI, 170))
+            xRA = _v8load(_padd(sr, 72)); xIA = _v8load(_padd(sr, 200)); xRB = _v8load(_padd(sr, 328)); xIB = _v8load(_padd(sr, 456))
+            sRA = _v8fmadd(ncv, xRA, sRA); sRB = _v8fmadd(ncv, xRB, sRB); sIA = _v8fmadd(ncv, xIA, sIA); sIB = _v8fmadd(ncv, xIB, sIB)
+            sRA = _v8fmadd(cv, xIA, sRA); sRB = _v8fmadd(cv, xIB, sRB); sIA = _v8fmadd(nicv, xRA, sIA); sIB = _v8fmadd(nicv, xRB, sIB)
+            pr = _v8splat(unsafe_load(invR, 11)); pi = _v8splat(unsafe_load(invI, 11))
+            nRA = _v8add(_v8mul(pr, sRA), _v8mul(pi, sIA)); nIA = _v8sub(_v8mul(pr, sIA), _v8mul(pi, sRA))
+            nRB = _v8add(_v8mul(pr, sRB), _v8mul(pi, sIB)); nIB = _v8sub(_v8mul(pr, sIB), _v8mul(pi, sRB))
+            _v8store!(_padd(sr, 80), nRA); _v8store!(_padd(sr, 208), nIA)
+            _v8store!(_padd(sr, 336), nRB); _v8store!(_padd(sr, 464), nIB)
+            sRA = _v8load(_padd(sr, 88)); sIA = _v8load(_padd(sr, 216))
+            sRB = _v8load(_padd(sr, 344)); sIB = _v8load(_padd(sr, 472))
+            ncv = _v8splat(-unsafe_load(cbR, 177)); cv = _v8splat(unsafe_load(cbI, 177)); nicv = _v8splat(-unsafe_load(cbI, 177))
+            xRA = _v8load(_padd(sr, 0)); xIA = _v8load(_padd(sr, 128)); xRB = _v8load(_padd(sr, 256)); xIB = _v8load(_padd(sr, 384))
+            sRA = _v8fmadd(ncv, xRA, sRA); sRB = _v8fmadd(ncv, xRB, sRB); sIA = _v8fmadd(ncv, xIA, sIA); sIB = _v8fmadd(ncv, xIB, sIB)
+            sRA = _v8fmadd(cv, xIA, sRA); sRB = _v8fmadd(cv, xIB, sRB); sIA = _v8fmadd(nicv, xRA, sIA); sIB = _v8fmadd(nicv, xRB, sIB)
+            ncv = _v8splat(-unsafe_load(cbR, 178)); cv = _v8splat(unsafe_load(cbI, 178)); nicv = _v8splat(-unsafe_load(cbI, 178))
+            xRA = _v8load(_padd(sr, 8)); xIA = _v8load(_padd(sr, 136)); xRB = _v8load(_padd(sr, 264)); xIB = _v8load(_padd(sr, 392))
+            sRA = _v8fmadd(ncv, xRA, sRA); sRB = _v8fmadd(ncv, xRB, sRB); sIA = _v8fmadd(ncv, xIA, sIA); sIB = _v8fmadd(ncv, xIB, sIB)
+            sRA = _v8fmadd(cv, xIA, sRA); sRB = _v8fmadd(cv, xIB, sRB); sIA = _v8fmadd(nicv, xRA, sIA); sIB = _v8fmadd(nicv, xRB, sIB)
+            ncv = _v8splat(-unsafe_load(cbR, 179)); cv = _v8splat(unsafe_load(cbI, 179)); nicv = _v8splat(-unsafe_load(cbI, 179))
+            xRA = _v8load(_padd(sr, 16)); xIA = _v8load(_padd(sr, 144)); xRB = _v8load(_padd(sr, 272)); xIB = _v8load(_padd(sr, 400))
+            sRA = _v8fmadd(ncv, xRA, sRA); sRB = _v8fmadd(ncv, xRB, sRB); sIA = _v8fmadd(ncv, xIA, sIA); sIB = _v8fmadd(ncv, xIB, sIB)
+            sRA = _v8fmadd(cv, xIA, sRA); sRB = _v8fmadd(cv, xIB, sRB); sIA = _v8fmadd(nicv, xRA, sIA); sIB = _v8fmadd(nicv, xRB, sIB)
+            ncv = _v8splat(-unsafe_load(cbR, 180)); cv = _v8splat(unsafe_load(cbI, 180)); nicv = _v8splat(-unsafe_load(cbI, 180))
+            xRA = _v8load(_padd(sr, 24)); xIA = _v8load(_padd(sr, 152)); xRB = _v8load(_padd(sr, 280)); xIB = _v8load(_padd(sr, 408))
+            sRA = _v8fmadd(ncv, xRA, sRA); sRB = _v8fmadd(ncv, xRB, sRB); sIA = _v8fmadd(ncv, xIA, sIA); sIB = _v8fmadd(ncv, xIB, sIB)
+            sRA = _v8fmadd(cv, xIA, sRA); sRB = _v8fmadd(cv, xIB, sRB); sIA = _v8fmadd(nicv, xRA, sIA); sIB = _v8fmadd(nicv, xRB, sIB)
+            ncv = _v8splat(-unsafe_load(cbR, 181)); cv = _v8splat(unsafe_load(cbI, 181)); nicv = _v8splat(-unsafe_load(cbI, 181))
+            xRA = _v8load(_padd(sr, 32)); xIA = _v8load(_padd(sr, 160)); xRB = _v8load(_padd(sr, 288)); xIB = _v8load(_padd(sr, 416))
+            sRA = _v8fmadd(ncv, xRA, sRA); sRB = _v8fmadd(ncv, xRB, sRB); sIA = _v8fmadd(ncv, xIA, sIA); sIB = _v8fmadd(ncv, xIB, sIB)
+            sRA = _v8fmadd(cv, xIA, sRA); sRB = _v8fmadd(cv, xIB, sRB); sIA = _v8fmadd(nicv, xRA, sIA); sIB = _v8fmadd(nicv, xRB, sIB)
+            ncv = _v8splat(-unsafe_load(cbR, 182)); cv = _v8splat(unsafe_load(cbI, 182)); nicv = _v8splat(-unsafe_load(cbI, 182))
+            xRA = _v8load(_padd(sr, 40)); xIA = _v8load(_padd(sr, 168)); xRB = _v8load(_padd(sr, 296)); xIB = _v8load(_padd(sr, 424))
+            sRA = _v8fmadd(ncv, xRA, sRA); sRB = _v8fmadd(ncv, xRB, sRB); sIA = _v8fmadd(ncv, xIA, sIA); sIB = _v8fmadd(ncv, xIB, sIB)
+            sRA = _v8fmadd(cv, xIA, sRA); sRB = _v8fmadd(cv, xIB, sRB); sIA = _v8fmadd(nicv, xRA, sIA); sIB = _v8fmadd(nicv, xRB, sIB)
+            ncv = _v8splat(-unsafe_load(cbR, 183)); cv = _v8splat(unsafe_load(cbI, 183)); nicv = _v8splat(-unsafe_load(cbI, 183))
+            xRA = _v8load(_padd(sr, 48)); xIA = _v8load(_padd(sr, 176)); xRB = _v8load(_padd(sr, 304)); xIB = _v8load(_padd(sr, 432))
+            sRA = _v8fmadd(ncv, xRA, sRA); sRB = _v8fmadd(ncv, xRB, sRB); sIA = _v8fmadd(ncv, xIA, sIA); sIB = _v8fmadd(ncv, xIB, sIB)
+            sRA = _v8fmadd(cv, xIA, sRA); sRB = _v8fmadd(cv, xIB, sRB); sIA = _v8fmadd(nicv, xRA, sIA); sIB = _v8fmadd(nicv, xRB, sIB)
+            ncv = _v8splat(-unsafe_load(cbR, 184)); cv = _v8splat(unsafe_load(cbI, 184)); nicv = _v8splat(-unsafe_load(cbI, 184))
+            xRA = _v8load(_padd(sr, 56)); xIA = _v8load(_padd(sr, 184)); xRB = _v8load(_padd(sr, 312)); xIB = _v8load(_padd(sr, 440))
+            sRA = _v8fmadd(ncv, xRA, sRA); sRB = _v8fmadd(ncv, xRB, sRB); sIA = _v8fmadd(ncv, xIA, sIA); sIB = _v8fmadd(ncv, xIB, sIB)
+            sRA = _v8fmadd(cv, xIA, sRA); sRB = _v8fmadd(cv, xIB, sRB); sIA = _v8fmadd(nicv, xRA, sIA); sIB = _v8fmadd(nicv, xRB, sIB)
+            ncv = _v8splat(-unsafe_load(cbR, 185)); cv = _v8splat(unsafe_load(cbI, 185)); nicv = _v8splat(-unsafe_load(cbI, 185))
+            xRA = _v8load(_padd(sr, 64)); xIA = _v8load(_padd(sr, 192)); xRB = _v8load(_padd(sr, 320)); xIB = _v8load(_padd(sr, 448))
+            sRA = _v8fmadd(ncv, xRA, sRA); sRB = _v8fmadd(ncv, xRB, sRB); sIA = _v8fmadd(ncv, xIA, sIA); sIB = _v8fmadd(ncv, xIB, sIB)
+            sRA = _v8fmadd(cv, xIA, sRA); sRB = _v8fmadd(cv, xIB, sRB); sIA = _v8fmadd(nicv, xRA, sIA); sIB = _v8fmadd(nicv, xRB, sIB)
+            ncv = _v8splat(-unsafe_load(cbR, 186)); cv = _v8splat(unsafe_load(cbI, 186)); nicv = _v8splat(-unsafe_load(cbI, 186))
+            xRA = _v8load(_padd(sr, 72)); xIA = _v8load(_padd(sr, 200)); xRB = _v8load(_padd(sr, 328)); xIB = _v8load(_padd(sr, 456))
+            sRA = _v8fmadd(ncv, xRA, sRA); sRB = _v8fmadd(ncv, xRB, sRB); sIA = _v8fmadd(ncv, xIA, sIA); sIB = _v8fmadd(ncv, xIB, sIB)
+            sRA = _v8fmadd(cv, xIA, sRA); sRB = _v8fmadd(cv, xIB, sRB); sIA = _v8fmadd(nicv, xRA, sIA); sIB = _v8fmadd(nicv, xRB, sIB)
+            ncv = _v8splat(-unsafe_load(cbR, 187)); cv = _v8splat(unsafe_load(cbI, 187)); nicv = _v8splat(-unsafe_load(cbI, 187))
+            xRA = _v8load(_padd(sr, 80)); xIA = _v8load(_padd(sr, 208)); xRB = _v8load(_padd(sr, 336)); xIB = _v8load(_padd(sr, 464))
+            sRA = _v8fmadd(ncv, xRA, sRA); sRB = _v8fmadd(ncv, xRB, sRB); sIA = _v8fmadd(ncv, xIA, sIA); sIB = _v8fmadd(ncv, xIB, sIB)
+            sRA = _v8fmadd(cv, xIA, sRA); sRB = _v8fmadd(cv, xIB, sRB); sIA = _v8fmadd(nicv, xRA, sIA); sIB = _v8fmadd(nicv, xRB, sIB)
+            pr = _v8splat(unsafe_load(invR, 12)); pi = _v8splat(unsafe_load(invI, 12))
+            nRA = _v8add(_v8mul(pr, sRA), _v8mul(pi, sIA)); nIA = _v8sub(_v8mul(pr, sIA), _v8mul(pi, sRA))
+            nRB = _v8add(_v8mul(pr, sRB), _v8mul(pi, sIB)); nIB = _v8sub(_v8mul(pr, sIB), _v8mul(pi, sRB))
+            _v8store!(_padd(sr, 88), nRA); _v8store!(_padd(sr, 216), nIA)
+            _v8store!(_padd(sr, 344), nRB); _v8store!(_padd(sr, 472), nIB)
+            sRA = _v8load(_padd(sr, 96)); sIA = _v8load(_padd(sr, 224))
+            sRB = _v8load(_padd(sr, 352)); sIB = _v8load(_padd(sr, 480))
+            ncv = _v8splat(-unsafe_load(cbR, 193)); cv = _v8splat(unsafe_load(cbI, 193)); nicv = _v8splat(-unsafe_load(cbI, 193))
+            xRA = _v8load(_padd(sr, 0)); xIA = _v8load(_padd(sr, 128)); xRB = _v8load(_padd(sr, 256)); xIB = _v8load(_padd(sr, 384))
+            sRA = _v8fmadd(ncv, xRA, sRA); sRB = _v8fmadd(ncv, xRB, sRB); sIA = _v8fmadd(ncv, xIA, sIA); sIB = _v8fmadd(ncv, xIB, sIB)
+            sRA = _v8fmadd(cv, xIA, sRA); sRB = _v8fmadd(cv, xIB, sRB); sIA = _v8fmadd(nicv, xRA, sIA); sIB = _v8fmadd(nicv, xRB, sIB)
+            ncv = _v8splat(-unsafe_load(cbR, 194)); cv = _v8splat(unsafe_load(cbI, 194)); nicv = _v8splat(-unsafe_load(cbI, 194))
+            xRA = _v8load(_padd(sr, 8)); xIA = _v8load(_padd(sr, 136)); xRB = _v8load(_padd(sr, 264)); xIB = _v8load(_padd(sr, 392))
+            sRA = _v8fmadd(ncv, xRA, sRA); sRB = _v8fmadd(ncv, xRB, sRB); sIA = _v8fmadd(ncv, xIA, sIA); sIB = _v8fmadd(ncv, xIB, sIB)
+            sRA = _v8fmadd(cv, xIA, sRA); sRB = _v8fmadd(cv, xIB, sRB); sIA = _v8fmadd(nicv, xRA, sIA); sIB = _v8fmadd(nicv, xRB, sIB)
+            ncv = _v8splat(-unsafe_load(cbR, 195)); cv = _v8splat(unsafe_load(cbI, 195)); nicv = _v8splat(-unsafe_load(cbI, 195))
+            xRA = _v8load(_padd(sr, 16)); xIA = _v8load(_padd(sr, 144)); xRB = _v8load(_padd(sr, 272)); xIB = _v8load(_padd(sr, 400))
+            sRA = _v8fmadd(ncv, xRA, sRA); sRB = _v8fmadd(ncv, xRB, sRB); sIA = _v8fmadd(ncv, xIA, sIA); sIB = _v8fmadd(ncv, xIB, sIB)
+            sRA = _v8fmadd(cv, xIA, sRA); sRB = _v8fmadd(cv, xIB, sRB); sIA = _v8fmadd(nicv, xRA, sIA); sIB = _v8fmadd(nicv, xRB, sIB)
+            ncv = _v8splat(-unsafe_load(cbR, 196)); cv = _v8splat(unsafe_load(cbI, 196)); nicv = _v8splat(-unsafe_load(cbI, 196))
+            xRA = _v8load(_padd(sr, 24)); xIA = _v8load(_padd(sr, 152)); xRB = _v8load(_padd(sr, 280)); xIB = _v8load(_padd(sr, 408))
+            sRA = _v8fmadd(ncv, xRA, sRA); sRB = _v8fmadd(ncv, xRB, sRB); sIA = _v8fmadd(ncv, xIA, sIA); sIB = _v8fmadd(ncv, xIB, sIB)
+            sRA = _v8fmadd(cv, xIA, sRA); sRB = _v8fmadd(cv, xIB, sRB); sIA = _v8fmadd(nicv, xRA, sIA); sIB = _v8fmadd(nicv, xRB, sIB)
+            ncv = _v8splat(-unsafe_load(cbR, 197)); cv = _v8splat(unsafe_load(cbI, 197)); nicv = _v8splat(-unsafe_load(cbI, 197))
+            xRA = _v8load(_padd(sr, 32)); xIA = _v8load(_padd(sr, 160)); xRB = _v8load(_padd(sr, 288)); xIB = _v8load(_padd(sr, 416))
+            sRA = _v8fmadd(ncv, xRA, sRA); sRB = _v8fmadd(ncv, xRB, sRB); sIA = _v8fmadd(ncv, xIA, sIA); sIB = _v8fmadd(ncv, xIB, sIB)
+            sRA = _v8fmadd(cv, xIA, sRA); sRB = _v8fmadd(cv, xIB, sRB); sIA = _v8fmadd(nicv, xRA, sIA); sIB = _v8fmadd(nicv, xRB, sIB)
+            ncv = _v8splat(-unsafe_load(cbR, 198)); cv = _v8splat(unsafe_load(cbI, 198)); nicv = _v8splat(-unsafe_load(cbI, 198))
+            xRA = _v8load(_padd(sr, 40)); xIA = _v8load(_padd(sr, 168)); xRB = _v8load(_padd(sr, 296)); xIB = _v8load(_padd(sr, 424))
+            sRA = _v8fmadd(ncv, xRA, sRA); sRB = _v8fmadd(ncv, xRB, sRB); sIA = _v8fmadd(ncv, xIA, sIA); sIB = _v8fmadd(ncv, xIB, sIB)
+            sRA = _v8fmadd(cv, xIA, sRA); sRB = _v8fmadd(cv, xIB, sRB); sIA = _v8fmadd(nicv, xRA, sIA); sIB = _v8fmadd(nicv, xRB, sIB)
+            ncv = _v8splat(-unsafe_load(cbR, 199)); cv = _v8splat(unsafe_load(cbI, 199)); nicv = _v8splat(-unsafe_load(cbI, 199))
+            xRA = _v8load(_padd(sr, 48)); xIA = _v8load(_padd(sr, 176)); xRB = _v8load(_padd(sr, 304)); xIB = _v8load(_padd(sr, 432))
+            sRA = _v8fmadd(ncv, xRA, sRA); sRB = _v8fmadd(ncv, xRB, sRB); sIA = _v8fmadd(ncv, xIA, sIA); sIB = _v8fmadd(ncv, xIB, sIB)
+            sRA = _v8fmadd(cv, xIA, sRA); sRB = _v8fmadd(cv, xIB, sRB); sIA = _v8fmadd(nicv, xRA, sIA); sIB = _v8fmadd(nicv, xRB, sIB)
+            ncv = _v8splat(-unsafe_load(cbR, 200)); cv = _v8splat(unsafe_load(cbI, 200)); nicv = _v8splat(-unsafe_load(cbI, 200))
+            xRA = _v8load(_padd(sr, 56)); xIA = _v8load(_padd(sr, 184)); xRB = _v8load(_padd(sr, 312)); xIB = _v8load(_padd(sr, 440))
+            sRA = _v8fmadd(ncv, xRA, sRA); sRB = _v8fmadd(ncv, xRB, sRB); sIA = _v8fmadd(ncv, xIA, sIA); sIB = _v8fmadd(ncv, xIB, sIB)
+            sRA = _v8fmadd(cv, xIA, sRA); sRB = _v8fmadd(cv, xIB, sRB); sIA = _v8fmadd(nicv, xRA, sIA); sIB = _v8fmadd(nicv, xRB, sIB)
+            ncv = _v8splat(-unsafe_load(cbR, 201)); cv = _v8splat(unsafe_load(cbI, 201)); nicv = _v8splat(-unsafe_load(cbI, 201))
+            xRA = _v8load(_padd(sr, 64)); xIA = _v8load(_padd(sr, 192)); xRB = _v8load(_padd(sr, 320)); xIB = _v8load(_padd(sr, 448))
+            sRA = _v8fmadd(ncv, xRA, sRA); sRB = _v8fmadd(ncv, xRB, sRB); sIA = _v8fmadd(ncv, xIA, sIA); sIB = _v8fmadd(ncv, xIB, sIB)
+            sRA = _v8fmadd(cv, xIA, sRA); sRB = _v8fmadd(cv, xIB, sRB); sIA = _v8fmadd(nicv, xRA, sIA); sIB = _v8fmadd(nicv, xRB, sIB)
+            ncv = _v8splat(-unsafe_load(cbR, 202)); cv = _v8splat(unsafe_load(cbI, 202)); nicv = _v8splat(-unsafe_load(cbI, 202))
+            xRA = _v8load(_padd(sr, 72)); xIA = _v8load(_padd(sr, 200)); xRB = _v8load(_padd(sr, 328)); xIB = _v8load(_padd(sr, 456))
+            sRA = _v8fmadd(ncv, xRA, sRA); sRB = _v8fmadd(ncv, xRB, sRB); sIA = _v8fmadd(ncv, xIA, sIA); sIB = _v8fmadd(ncv, xIB, sIB)
+            sRA = _v8fmadd(cv, xIA, sRA); sRB = _v8fmadd(cv, xIB, sRB); sIA = _v8fmadd(nicv, xRA, sIA); sIB = _v8fmadd(nicv, xRB, sIB)
+            ncv = _v8splat(-unsafe_load(cbR, 203)); cv = _v8splat(unsafe_load(cbI, 203)); nicv = _v8splat(-unsafe_load(cbI, 203))
+            xRA = _v8load(_padd(sr, 80)); xIA = _v8load(_padd(sr, 208)); xRB = _v8load(_padd(sr, 336)); xIB = _v8load(_padd(sr, 464))
+            sRA = _v8fmadd(ncv, xRA, sRA); sRB = _v8fmadd(ncv, xRB, sRB); sIA = _v8fmadd(ncv, xIA, sIA); sIB = _v8fmadd(ncv, xIB, sIB)
+            sRA = _v8fmadd(cv, xIA, sRA); sRB = _v8fmadd(cv, xIB, sRB); sIA = _v8fmadd(nicv, xRA, sIA); sIB = _v8fmadd(nicv, xRB, sIB)
+            ncv = _v8splat(-unsafe_load(cbR, 204)); cv = _v8splat(unsafe_load(cbI, 204)); nicv = _v8splat(-unsafe_load(cbI, 204))
+            xRA = _v8load(_padd(sr, 88)); xIA = _v8load(_padd(sr, 216)); xRB = _v8load(_padd(sr, 344)); xIB = _v8load(_padd(sr, 472))
+            sRA = _v8fmadd(ncv, xRA, sRA); sRB = _v8fmadd(ncv, xRB, sRB); sIA = _v8fmadd(ncv, xIA, sIA); sIB = _v8fmadd(ncv, xIB, sIB)
+            sRA = _v8fmadd(cv, xIA, sRA); sRB = _v8fmadd(cv, xIB, sRB); sIA = _v8fmadd(nicv, xRA, sIA); sIB = _v8fmadd(nicv, xRB, sIB)
+            pr = _v8splat(unsafe_load(invR, 13)); pi = _v8splat(unsafe_load(invI, 13))
+            nRA = _v8add(_v8mul(pr, sRA), _v8mul(pi, sIA)); nIA = _v8sub(_v8mul(pr, sIA), _v8mul(pi, sRA))
+            nRB = _v8add(_v8mul(pr, sRB), _v8mul(pi, sIB)); nIB = _v8sub(_v8mul(pr, sIB), _v8mul(pi, sRB))
+            _v8store!(_padd(sr, 96), nRA); _v8store!(_padd(sr, 224), nIA)
+            _v8store!(_padd(sr, 352), nRB); _v8store!(_padd(sr, 480), nIB)
+            sRA = _v8load(_padd(sr, 104)); sIA = _v8load(_padd(sr, 232))
+            sRB = _v8load(_padd(sr, 360)); sIB = _v8load(_padd(sr, 488))
+            ncv = _v8splat(-unsafe_load(cbR, 209)); cv = _v8splat(unsafe_load(cbI, 209)); nicv = _v8splat(-unsafe_load(cbI, 209))
+            xRA = _v8load(_padd(sr, 0)); xIA = _v8load(_padd(sr, 128)); xRB = _v8load(_padd(sr, 256)); xIB = _v8load(_padd(sr, 384))
+            sRA = _v8fmadd(ncv, xRA, sRA); sRB = _v8fmadd(ncv, xRB, sRB); sIA = _v8fmadd(ncv, xIA, sIA); sIB = _v8fmadd(ncv, xIB, sIB)
+            sRA = _v8fmadd(cv, xIA, sRA); sRB = _v8fmadd(cv, xIB, sRB); sIA = _v8fmadd(nicv, xRA, sIA); sIB = _v8fmadd(nicv, xRB, sIB)
+            ncv = _v8splat(-unsafe_load(cbR, 210)); cv = _v8splat(unsafe_load(cbI, 210)); nicv = _v8splat(-unsafe_load(cbI, 210))
+            xRA = _v8load(_padd(sr, 8)); xIA = _v8load(_padd(sr, 136)); xRB = _v8load(_padd(sr, 264)); xIB = _v8load(_padd(sr, 392))
+            sRA = _v8fmadd(ncv, xRA, sRA); sRB = _v8fmadd(ncv, xRB, sRB); sIA = _v8fmadd(ncv, xIA, sIA); sIB = _v8fmadd(ncv, xIB, sIB)
+            sRA = _v8fmadd(cv, xIA, sRA); sRB = _v8fmadd(cv, xIB, sRB); sIA = _v8fmadd(nicv, xRA, sIA); sIB = _v8fmadd(nicv, xRB, sIB)
+            ncv = _v8splat(-unsafe_load(cbR, 211)); cv = _v8splat(unsafe_load(cbI, 211)); nicv = _v8splat(-unsafe_load(cbI, 211))
+            xRA = _v8load(_padd(sr, 16)); xIA = _v8load(_padd(sr, 144)); xRB = _v8load(_padd(sr, 272)); xIB = _v8load(_padd(sr, 400))
+            sRA = _v8fmadd(ncv, xRA, sRA); sRB = _v8fmadd(ncv, xRB, sRB); sIA = _v8fmadd(ncv, xIA, sIA); sIB = _v8fmadd(ncv, xIB, sIB)
+            sRA = _v8fmadd(cv, xIA, sRA); sRB = _v8fmadd(cv, xIB, sRB); sIA = _v8fmadd(nicv, xRA, sIA); sIB = _v8fmadd(nicv, xRB, sIB)
+            ncv = _v8splat(-unsafe_load(cbR, 212)); cv = _v8splat(unsafe_load(cbI, 212)); nicv = _v8splat(-unsafe_load(cbI, 212))
+            xRA = _v8load(_padd(sr, 24)); xIA = _v8load(_padd(sr, 152)); xRB = _v8load(_padd(sr, 280)); xIB = _v8load(_padd(sr, 408))
+            sRA = _v8fmadd(ncv, xRA, sRA); sRB = _v8fmadd(ncv, xRB, sRB); sIA = _v8fmadd(ncv, xIA, sIA); sIB = _v8fmadd(ncv, xIB, sIB)
+            sRA = _v8fmadd(cv, xIA, sRA); sRB = _v8fmadd(cv, xIB, sRB); sIA = _v8fmadd(nicv, xRA, sIA); sIB = _v8fmadd(nicv, xRB, sIB)
+            ncv = _v8splat(-unsafe_load(cbR, 213)); cv = _v8splat(unsafe_load(cbI, 213)); nicv = _v8splat(-unsafe_load(cbI, 213))
+            xRA = _v8load(_padd(sr, 32)); xIA = _v8load(_padd(sr, 160)); xRB = _v8load(_padd(sr, 288)); xIB = _v8load(_padd(sr, 416))
+            sRA = _v8fmadd(ncv, xRA, sRA); sRB = _v8fmadd(ncv, xRB, sRB); sIA = _v8fmadd(ncv, xIA, sIA); sIB = _v8fmadd(ncv, xIB, sIB)
+            sRA = _v8fmadd(cv, xIA, sRA); sRB = _v8fmadd(cv, xIB, sRB); sIA = _v8fmadd(nicv, xRA, sIA); sIB = _v8fmadd(nicv, xRB, sIB)
+            ncv = _v8splat(-unsafe_load(cbR, 214)); cv = _v8splat(unsafe_load(cbI, 214)); nicv = _v8splat(-unsafe_load(cbI, 214))
+            xRA = _v8load(_padd(sr, 40)); xIA = _v8load(_padd(sr, 168)); xRB = _v8load(_padd(sr, 296)); xIB = _v8load(_padd(sr, 424))
+            sRA = _v8fmadd(ncv, xRA, sRA); sRB = _v8fmadd(ncv, xRB, sRB); sIA = _v8fmadd(ncv, xIA, sIA); sIB = _v8fmadd(ncv, xIB, sIB)
+            sRA = _v8fmadd(cv, xIA, sRA); sRB = _v8fmadd(cv, xIB, sRB); sIA = _v8fmadd(nicv, xRA, sIA); sIB = _v8fmadd(nicv, xRB, sIB)
+            ncv = _v8splat(-unsafe_load(cbR, 215)); cv = _v8splat(unsafe_load(cbI, 215)); nicv = _v8splat(-unsafe_load(cbI, 215))
+            xRA = _v8load(_padd(sr, 48)); xIA = _v8load(_padd(sr, 176)); xRB = _v8load(_padd(sr, 304)); xIB = _v8load(_padd(sr, 432))
+            sRA = _v8fmadd(ncv, xRA, sRA); sRB = _v8fmadd(ncv, xRB, sRB); sIA = _v8fmadd(ncv, xIA, sIA); sIB = _v8fmadd(ncv, xIB, sIB)
+            sRA = _v8fmadd(cv, xIA, sRA); sRB = _v8fmadd(cv, xIB, sRB); sIA = _v8fmadd(nicv, xRA, sIA); sIB = _v8fmadd(nicv, xRB, sIB)
+            ncv = _v8splat(-unsafe_load(cbR, 216)); cv = _v8splat(unsafe_load(cbI, 216)); nicv = _v8splat(-unsafe_load(cbI, 216))
+            xRA = _v8load(_padd(sr, 56)); xIA = _v8load(_padd(sr, 184)); xRB = _v8load(_padd(sr, 312)); xIB = _v8load(_padd(sr, 440))
+            sRA = _v8fmadd(ncv, xRA, sRA); sRB = _v8fmadd(ncv, xRB, sRB); sIA = _v8fmadd(ncv, xIA, sIA); sIB = _v8fmadd(ncv, xIB, sIB)
+            sRA = _v8fmadd(cv, xIA, sRA); sRB = _v8fmadd(cv, xIB, sRB); sIA = _v8fmadd(nicv, xRA, sIA); sIB = _v8fmadd(nicv, xRB, sIB)
+            ncv = _v8splat(-unsafe_load(cbR, 217)); cv = _v8splat(unsafe_load(cbI, 217)); nicv = _v8splat(-unsafe_load(cbI, 217))
+            xRA = _v8load(_padd(sr, 64)); xIA = _v8load(_padd(sr, 192)); xRB = _v8load(_padd(sr, 320)); xIB = _v8load(_padd(sr, 448))
+            sRA = _v8fmadd(ncv, xRA, sRA); sRB = _v8fmadd(ncv, xRB, sRB); sIA = _v8fmadd(ncv, xIA, sIA); sIB = _v8fmadd(ncv, xIB, sIB)
+            sRA = _v8fmadd(cv, xIA, sRA); sRB = _v8fmadd(cv, xIB, sRB); sIA = _v8fmadd(nicv, xRA, sIA); sIB = _v8fmadd(nicv, xRB, sIB)
+            ncv = _v8splat(-unsafe_load(cbR, 218)); cv = _v8splat(unsafe_load(cbI, 218)); nicv = _v8splat(-unsafe_load(cbI, 218))
+            xRA = _v8load(_padd(sr, 72)); xIA = _v8load(_padd(sr, 200)); xRB = _v8load(_padd(sr, 328)); xIB = _v8load(_padd(sr, 456))
+            sRA = _v8fmadd(ncv, xRA, sRA); sRB = _v8fmadd(ncv, xRB, sRB); sIA = _v8fmadd(ncv, xIA, sIA); sIB = _v8fmadd(ncv, xIB, sIB)
+            sRA = _v8fmadd(cv, xIA, sRA); sRB = _v8fmadd(cv, xIB, sRB); sIA = _v8fmadd(nicv, xRA, sIA); sIB = _v8fmadd(nicv, xRB, sIB)
+            ncv = _v8splat(-unsafe_load(cbR, 219)); cv = _v8splat(unsafe_load(cbI, 219)); nicv = _v8splat(-unsafe_load(cbI, 219))
+            xRA = _v8load(_padd(sr, 80)); xIA = _v8load(_padd(sr, 208)); xRB = _v8load(_padd(sr, 336)); xIB = _v8load(_padd(sr, 464))
+            sRA = _v8fmadd(ncv, xRA, sRA); sRB = _v8fmadd(ncv, xRB, sRB); sIA = _v8fmadd(ncv, xIA, sIA); sIB = _v8fmadd(ncv, xIB, sIB)
+            sRA = _v8fmadd(cv, xIA, sRA); sRB = _v8fmadd(cv, xIB, sRB); sIA = _v8fmadd(nicv, xRA, sIA); sIB = _v8fmadd(nicv, xRB, sIB)
+            ncv = _v8splat(-unsafe_load(cbR, 220)); cv = _v8splat(unsafe_load(cbI, 220)); nicv = _v8splat(-unsafe_load(cbI, 220))
+            xRA = _v8load(_padd(sr, 88)); xIA = _v8load(_padd(sr, 216)); xRB = _v8load(_padd(sr, 344)); xIB = _v8load(_padd(sr, 472))
+            sRA = _v8fmadd(ncv, xRA, sRA); sRB = _v8fmadd(ncv, xRB, sRB); sIA = _v8fmadd(ncv, xIA, sIA); sIB = _v8fmadd(ncv, xIB, sIB)
+            sRA = _v8fmadd(cv, xIA, sRA); sRB = _v8fmadd(cv, xIB, sRB); sIA = _v8fmadd(nicv, xRA, sIA); sIB = _v8fmadd(nicv, xRB, sIB)
+            ncv = _v8splat(-unsafe_load(cbR, 221)); cv = _v8splat(unsafe_load(cbI, 221)); nicv = _v8splat(-unsafe_load(cbI, 221))
+            xRA = _v8load(_padd(sr, 96)); xIA = _v8load(_padd(sr, 224)); xRB = _v8load(_padd(sr, 352)); xIB = _v8load(_padd(sr, 480))
+            sRA = _v8fmadd(ncv, xRA, sRA); sRB = _v8fmadd(ncv, xRB, sRB); sIA = _v8fmadd(ncv, xIA, sIA); sIB = _v8fmadd(ncv, xIB, sIB)
+            sRA = _v8fmadd(cv, xIA, sRA); sRB = _v8fmadd(cv, xIB, sRB); sIA = _v8fmadd(nicv, xRA, sIA); sIB = _v8fmadd(nicv, xRB, sIB)
+            pr = _v8splat(unsafe_load(invR, 14)); pi = _v8splat(unsafe_load(invI, 14))
+            nRA = _v8add(_v8mul(pr, sRA), _v8mul(pi, sIA)); nIA = _v8sub(_v8mul(pr, sIA), _v8mul(pi, sRA))
+            nRB = _v8add(_v8mul(pr, sRB), _v8mul(pi, sIB)); nIB = _v8sub(_v8mul(pr, sIB), _v8mul(pi, sRB))
+            _v8store!(_padd(sr, 104), nRA); _v8store!(_padd(sr, 232), nIA)
+            _v8store!(_padd(sr, 360), nRB); _v8store!(_padd(sr, 488), nIB)
+            sRA = _v8load(_padd(sr, 112)); sIA = _v8load(_padd(sr, 240))
+            sRB = _v8load(_padd(sr, 368)); sIB = _v8load(_padd(sr, 496))
+            ncv = _v8splat(-unsafe_load(cbR, 225)); cv = _v8splat(unsafe_load(cbI, 225)); nicv = _v8splat(-unsafe_load(cbI, 225))
+            xRA = _v8load(_padd(sr, 0)); xIA = _v8load(_padd(sr, 128)); xRB = _v8load(_padd(sr, 256)); xIB = _v8load(_padd(sr, 384))
+            sRA = _v8fmadd(ncv, xRA, sRA); sRB = _v8fmadd(ncv, xRB, sRB); sIA = _v8fmadd(ncv, xIA, sIA); sIB = _v8fmadd(ncv, xIB, sIB)
+            sRA = _v8fmadd(cv, xIA, sRA); sRB = _v8fmadd(cv, xIB, sRB); sIA = _v8fmadd(nicv, xRA, sIA); sIB = _v8fmadd(nicv, xRB, sIB)
+            ncv = _v8splat(-unsafe_load(cbR, 226)); cv = _v8splat(unsafe_load(cbI, 226)); nicv = _v8splat(-unsafe_load(cbI, 226))
+            xRA = _v8load(_padd(sr, 8)); xIA = _v8load(_padd(sr, 136)); xRB = _v8load(_padd(sr, 264)); xIB = _v8load(_padd(sr, 392))
+            sRA = _v8fmadd(ncv, xRA, sRA); sRB = _v8fmadd(ncv, xRB, sRB); sIA = _v8fmadd(ncv, xIA, sIA); sIB = _v8fmadd(ncv, xIB, sIB)
+            sRA = _v8fmadd(cv, xIA, sRA); sRB = _v8fmadd(cv, xIB, sRB); sIA = _v8fmadd(nicv, xRA, sIA); sIB = _v8fmadd(nicv, xRB, sIB)
+            ncv = _v8splat(-unsafe_load(cbR, 227)); cv = _v8splat(unsafe_load(cbI, 227)); nicv = _v8splat(-unsafe_load(cbI, 227))
+            xRA = _v8load(_padd(sr, 16)); xIA = _v8load(_padd(sr, 144)); xRB = _v8load(_padd(sr, 272)); xIB = _v8load(_padd(sr, 400))
+            sRA = _v8fmadd(ncv, xRA, sRA); sRB = _v8fmadd(ncv, xRB, sRB); sIA = _v8fmadd(ncv, xIA, sIA); sIB = _v8fmadd(ncv, xIB, sIB)
+            sRA = _v8fmadd(cv, xIA, sRA); sRB = _v8fmadd(cv, xIB, sRB); sIA = _v8fmadd(nicv, xRA, sIA); sIB = _v8fmadd(nicv, xRB, sIB)
+            ncv = _v8splat(-unsafe_load(cbR, 228)); cv = _v8splat(unsafe_load(cbI, 228)); nicv = _v8splat(-unsafe_load(cbI, 228))
+            xRA = _v8load(_padd(sr, 24)); xIA = _v8load(_padd(sr, 152)); xRB = _v8load(_padd(sr, 280)); xIB = _v8load(_padd(sr, 408))
+            sRA = _v8fmadd(ncv, xRA, sRA); sRB = _v8fmadd(ncv, xRB, sRB); sIA = _v8fmadd(ncv, xIA, sIA); sIB = _v8fmadd(ncv, xIB, sIB)
+            sRA = _v8fmadd(cv, xIA, sRA); sRB = _v8fmadd(cv, xIB, sRB); sIA = _v8fmadd(nicv, xRA, sIA); sIB = _v8fmadd(nicv, xRB, sIB)
+            ncv = _v8splat(-unsafe_load(cbR, 229)); cv = _v8splat(unsafe_load(cbI, 229)); nicv = _v8splat(-unsafe_load(cbI, 229))
+            xRA = _v8load(_padd(sr, 32)); xIA = _v8load(_padd(sr, 160)); xRB = _v8load(_padd(sr, 288)); xIB = _v8load(_padd(sr, 416))
+            sRA = _v8fmadd(ncv, xRA, sRA); sRB = _v8fmadd(ncv, xRB, sRB); sIA = _v8fmadd(ncv, xIA, sIA); sIB = _v8fmadd(ncv, xIB, sIB)
+            sRA = _v8fmadd(cv, xIA, sRA); sRB = _v8fmadd(cv, xIB, sRB); sIA = _v8fmadd(nicv, xRA, sIA); sIB = _v8fmadd(nicv, xRB, sIB)
+            ncv = _v8splat(-unsafe_load(cbR, 230)); cv = _v8splat(unsafe_load(cbI, 230)); nicv = _v8splat(-unsafe_load(cbI, 230))
+            xRA = _v8load(_padd(sr, 40)); xIA = _v8load(_padd(sr, 168)); xRB = _v8load(_padd(sr, 296)); xIB = _v8load(_padd(sr, 424))
+            sRA = _v8fmadd(ncv, xRA, sRA); sRB = _v8fmadd(ncv, xRB, sRB); sIA = _v8fmadd(ncv, xIA, sIA); sIB = _v8fmadd(ncv, xIB, sIB)
+            sRA = _v8fmadd(cv, xIA, sRA); sRB = _v8fmadd(cv, xIB, sRB); sIA = _v8fmadd(nicv, xRA, sIA); sIB = _v8fmadd(nicv, xRB, sIB)
+            ncv = _v8splat(-unsafe_load(cbR, 231)); cv = _v8splat(unsafe_load(cbI, 231)); nicv = _v8splat(-unsafe_load(cbI, 231))
+            xRA = _v8load(_padd(sr, 48)); xIA = _v8load(_padd(sr, 176)); xRB = _v8load(_padd(sr, 304)); xIB = _v8load(_padd(sr, 432))
+            sRA = _v8fmadd(ncv, xRA, sRA); sRB = _v8fmadd(ncv, xRB, sRB); sIA = _v8fmadd(ncv, xIA, sIA); sIB = _v8fmadd(ncv, xIB, sIB)
+            sRA = _v8fmadd(cv, xIA, sRA); sRB = _v8fmadd(cv, xIB, sRB); sIA = _v8fmadd(nicv, xRA, sIA); sIB = _v8fmadd(nicv, xRB, sIB)
+            ncv = _v8splat(-unsafe_load(cbR, 232)); cv = _v8splat(unsafe_load(cbI, 232)); nicv = _v8splat(-unsafe_load(cbI, 232))
+            xRA = _v8load(_padd(sr, 56)); xIA = _v8load(_padd(sr, 184)); xRB = _v8load(_padd(sr, 312)); xIB = _v8load(_padd(sr, 440))
+            sRA = _v8fmadd(ncv, xRA, sRA); sRB = _v8fmadd(ncv, xRB, sRB); sIA = _v8fmadd(ncv, xIA, sIA); sIB = _v8fmadd(ncv, xIB, sIB)
+            sRA = _v8fmadd(cv, xIA, sRA); sRB = _v8fmadd(cv, xIB, sRB); sIA = _v8fmadd(nicv, xRA, sIA); sIB = _v8fmadd(nicv, xRB, sIB)
+            ncv = _v8splat(-unsafe_load(cbR, 233)); cv = _v8splat(unsafe_load(cbI, 233)); nicv = _v8splat(-unsafe_load(cbI, 233))
+            xRA = _v8load(_padd(sr, 64)); xIA = _v8load(_padd(sr, 192)); xRB = _v8load(_padd(sr, 320)); xIB = _v8load(_padd(sr, 448))
+            sRA = _v8fmadd(ncv, xRA, sRA); sRB = _v8fmadd(ncv, xRB, sRB); sIA = _v8fmadd(ncv, xIA, sIA); sIB = _v8fmadd(ncv, xIB, sIB)
+            sRA = _v8fmadd(cv, xIA, sRA); sRB = _v8fmadd(cv, xIB, sRB); sIA = _v8fmadd(nicv, xRA, sIA); sIB = _v8fmadd(nicv, xRB, sIB)
+            ncv = _v8splat(-unsafe_load(cbR, 234)); cv = _v8splat(unsafe_load(cbI, 234)); nicv = _v8splat(-unsafe_load(cbI, 234))
+            xRA = _v8load(_padd(sr, 72)); xIA = _v8load(_padd(sr, 200)); xRB = _v8load(_padd(sr, 328)); xIB = _v8load(_padd(sr, 456))
+            sRA = _v8fmadd(ncv, xRA, sRA); sRB = _v8fmadd(ncv, xRB, sRB); sIA = _v8fmadd(ncv, xIA, sIA); sIB = _v8fmadd(ncv, xIB, sIB)
+            sRA = _v8fmadd(cv, xIA, sRA); sRB = _v8fmadd(cv, xIB, sRB); sIA = _v8fmadd(nicv, xRA, sIA); sIB = _v8fmadd(nicv, xRB, sIB)
+            ncv = _v8splat(-unsafe_load(cbR, 235)); cv = _v8splat(unsafe_load(cbI, 235)); nicv = _v8splat(-unsafe_load(cbI, 235))
+            xRA = _v8load(_padd(sr, 80)); xIA = _v8load(_padd(sr, 208)); xRB = _v8load(_padd(sr, 336)); xIB = _v8load(_padd(sr, 464))
+            sRA = _v8fmadd(ncv, xRA, sRA); sRB = _v8fmadd(ncv, xRB, sRB); sIA = _v8fmadd(ncv, xIA, sIA); sIB = _v8fmadd(ncv, xIB, sIB)
+            sRA = _v8fmadd(cv, xIA, sRA); sRB = _v8fmadd(cv, xIB, sRB); sIA = _v8fmadd(nicv, xRA, sIA); sIB = _v8fmadd(nicv, xRB, sIB)
+            ncv = _v8splat(-unsafe_load(cbR, 236)); cv = _v8splat(unsafe_load(cbI, 236)); nicv = _v8splat(-unsafe_load(cbI, 236))
+            xRA = _v8load(_padd(sr, 88)); xIA = _v8load(_padd(sr, 216)); xRB = _v8load(_padd(sr, 344)); xIB = _v8load(_padd(sr, 472))
+            sRA = _v8fmadd(ncv, xRA, sRA); sRB = _v8fmadd(ncv, xRB, sRB); sIA = _v8fmadd(ncv, xIA, sIA); sIB = _v8fmadd(ncv, xIB, sIB)
+            sRA = _v8fmadd(cv, xIA, sRA); sRB = _v8fmadd(cv, xIB, sRB); sIA = _v8fmadd(nicv, xRA, sIA); sIB = _v8fmadd(nicv, xRB, sIB)
+            ncv = _v8splat(-unsafe_load(cbR, 237)); cv = _v8splat(unsafe_load(cbI, 237)); nicv = _v8splat(-unsafe_load(cbI, 237))
+            xRA = _v8load(_padd(sr, 96)); xIA = _v8load(_padd(sr, 224)); xRB = _v8load(_padd(sr, 352)); xIB = _v8load(_padd(sr, 480))
+            sRA = _v8fmadd(ncv, xRA, sRA); sRB = _v8fmadd(ncv, xRB, sRB); sIA = _v8fmadd(ncv, xIA, sIA); sIB = _v8fmadd(ncv, xIB, sIB)
+            sRA = _v8fmadd(cv, xIA, sRA); sRB = _v8fmadd(cv, xIB, sRB); sIA = _v8fmadd(nicv, xRA, sIA); sIB = _v8fmadd(nicv, xRB, sIB)
+            ncv = _v8splat(-unsafe_load(cbR, 238)); cv = _v8splat(unsafe_load(cbI, 238)); nicv = _v8splat(-unsafe_load(cbI, 238))
+            xRA = _v8load(_padd(sr, 104)); xIA = _v8load(_padd(sr, 232)); xRB = _v8load(_padd(sr, 360)); xIB = _v8load(_padd(sr, 488))
+            sRA = _v8fmadd(ncv, xRA, sRA); sRB = _v8fmadd(ncv, xRB, sRB); sIA = _v8fmadd(ncv, xIA, sIA); sIB = _v8fmadd(ncv, xIB, sIB)
+            sRA = _v8fmadd(cv, xIA, sRA); sRB = _v8fmadd(cv, xIB, sRB); sIA = _v8fmadd(nicv, xRA, sIA); sIB = _v8fmadd(nicv, xRB, sIB)
+            pr = _v8splat(unsafe_load(invR, 15)); pi = _v8splat(unsafe_load(invI, 15))
+            nRA = _v8add(_v8mul(pr, sRA), _v8mul(pi, sIA)); nIA = _v8sub(_v8mul(pr, sIA), _v8mul(pi, sRA))
+            nRB = _v8add(_v8mul(pr, sRB), _v8mul(pi, sIB)); nIB = _v8sub(_v8mul(pr, sIB), _v8mul(pi, sRB))
+            _v8store!(_padd(sr, 112), nRA); _v8store!(_padd(sr, 240), nIA)
+            _v8store!(_padd(sr, 368), nRB); _v8store!(_padd(sr, 496), nIB)
+            sRA = _v8load(_padd(sr, 120)); sIA = _v8load(_padd(sr, 248))
+            sRB = _v8load(_padd(sr, 376)); sIB = _v8load(_padd(sr, 504))
+            ncv = _v8splat(-unsafe_load(cbR, 241)); cv = _v8splat(unsafe_load(cbI, 241)); nicv = _v8splat(-unsafe_load(cbI, 241))
+            xRA = _v8load(_padd(sr, 0)); xIA = _v8load(_padd(sr, 128)); xRB = _v8load(_padd(sr, 256)); xIB = _v8load(_padd(sr, 384))
+            sRA = _v8fmadd(ncv, xRA, sRA); sRB = _v8fmadd(ncv, xRB, sRB); sIA = _v8fmadd(ncv, xIA, sIA); sIB = _v8fmadd(ncv, xIB, sIB)
+            sRA = _v8fmadd(cv, xIA, sRA); sRB = _v8fmadd(cv, xIB, sRB); sIA = _v8fmadd(nicv, xRA, sIA); sIB = _v8fmadd(nicv, xRB, sIB)
+            ncv = _v8splat(-unsafe_load(cbR, 242)); cv = _v8splat(unsafe_load(cbI, 242)); nicv = _v8splat(-unsafe_load(cbI, 242))
+            xRA = _v8load(_padd(sr, 8)); xIA = _v8load(_padd(sr, 136)); xRB = _v8load(_padd(sr, 264)); xIB = _v8load(_padd(sr, 392))
+            sRA = _v8fmadd(ncv, xRA, sRA); sRB = _v8fmadd(ncv, xRB, sRB); sIA = _v8fmadd(ncv, xIA, sIA); sIB = _v8fmadd(ncv, xIB, sIB)
+            sRA = _v8fmadd(cv, xIA, sRA); sRB = _v8fmadd(cv, xIB, sRB); sIA = _v8fmadd(nicv, xRA, sIA); sIB = _v8fmadd(nicv, xRB, sIB)
+            ncv = _v8splat(-unsafe_load(cbR, 243)); cv = _v8splat(unsafe_load(cbI, 243)); nicv = _v8splat(-unsafe_load(cbI, 243))
+            xRA = _v8load(_padd(sr, 16)); xIA = _v8load(_padd(sr, 144)); xRB = _v8load(_padd(sr, 272)); xIB = _v8load(_padd(sr, 400))
+            sRA = _v8fmadd(ncv, xRA, sRA); sRB = _v8fmadd(ncv, xRB, sRB); sIA = _v8fmadd(ncv, xIA, sIA); sIB = _v8fmadd(ncv, xIB, sIB)
+            sRA = _v8fmadd(cv, xIA, sRA); sRB = _v8fmadd(cv, xIB, sRB); sIA = _v8fmadd(nicv, xRA, sIA); sIB = _v8fmadd(nicv, xRB, sIB)
+            ncv = _v8splat(-unsafe_load(cbR, 244)); cv = _v8splat(unsafe_load(cbI, 244)); nicv = _v8splat(-unsafe_load(cbI, 244))
+            xRA = _v8load(_padd(sr, 24)); xIA = _v8load(_padd(sr, 152)); xRB = _v8load(_padd(sr, 280)); xIB = _v8load(_padd(sr, 408))
+            sRA = _v8fmadd(ncv, xRA, sRA); sRB = _v8fmadd(ncv, xRB, sRB); sIA = _v8fmadd(ncv, xIA, sIA); sIB = _v8fmadd(ncv, xIB, sIB)
+            sRA = _v8fmadd(cv, xIA, sRA); sRB = _v8fmadd(cv, xIB, sRB); sIA = _v8fmadd(nicv, xRA, sIA); sIB = _v8fmadd(nicv, xRB, sIB)
+            ncv = _v8splat(-unsafe_load(cbR, 245)); cv = _v8splat(unsafe_load(cbI, 245)); nicv = _v8splat(-unsafe_load(cbI, 245))
+            xRA = _v8load(_padd(sr, 32)); xIA = _v8load(_padd(sr, 160)); xRB = _v8load(_padd(sr, 288)); xIB = _v8load(_padd(sr, 416))
+            sRA = _v8fmadd(ncv, xRA, sRA); sRB = _v8fmadd(ncv, xRB, sRB); sIA = _v8fmadd(ncv, xIA, sIA); sIB = _v8fmadd(ncv, xIB, sIB)
+            sRA = _v8fmadd(cv, xIA, sRA); sRB = _v8fmadd(cv, xIB, sRB); sIA = _v8fmadd(nicv, xRA, sIA); sIB = _v8fmadd(nicv, xRB, sIB)
+            ncv = _v8splat(-unsafe_load(cbR, 246)); cv = _v8splat(unsafe_load(cbI, 246)); nicv = _v8splat(-unsafe_load(cbI, 246))
+            xRA = _v8load(_padd(sr, 40)); xIA = _v8load(_padd(sr, 168)); xRB = _v8load(_padd(sr, 296)); xIB = _v8load(_padd(sr, 424))
+            sRA = _v8fmadd(ncv, xRA, sRA); sRB = _v8fmadd(ncv, xRB, sRB); sIA = _v8fmadd(ncv, xIA, sIA); sIB = _v8fmadd(ncv, xIB, sIB)
+            sRA = _v8fmadd(cv, xIA, sRA); sRB = _v8fmadd(cv, xIB, sRB); sIA = _v8fmadd(nicv, xRA, sIA); sIB = _v8fmadd(nicv, xRB, sIB)
+            ncv = _v8splat(-unsafe_load(cbR, 247)); cv = _v8splat(unsafe_load(cbI, 247)); nicv = _v8splat(-unsafe_load(cbI, 247))
+            xRA = _v8load(_padd(sr, 48)); xIA = _v8load(_padd(sr, 176)); xRB = _v8load(_padd(sr, 304)); xIB = _v8load(_padd(sr, 432))
+            sRA = _v8fmadd(ncv, xRA, sRA); sRB = _v8fmadd(ncv, xRB, sRB); sIA = _v8fmadd(ncv, xIA, sIA); sIB = _v8fmadd(ncv, xIB, sIB)
+            sRA = _v8fmadd(cv, xIA, sRA); sRB = _v8fmadd(cv, xIB, sRB); sIA = _v8fmadd(nicv, xRA, sIA); sIB = _v8fmadd(nicv, xRB, sIB)
+            ncv = _v8splat(-unsafe_load(cbR, 248)); cv = _v8splat(unsafe_load(cbI, 248)); nicv = _v8splat(-unsafe_load(cbI, 248))
+            xRA = _v8load(_padd(sr, 56)); xIA = _v8load(_padd(sr, 184)); xRB = _v8load(_padd(sr, 312)); xIB = _v8load(_padd(sr, 440))
+            sRA = _v8fmadd(ncv, xRA, sRA); sRB = _v8fmadd(ncv, xRB, sRB); sIA = _v8fmadd(ncv, xIA, sIA); sIB = _v8fmadd(ncv, xIB, sIB)
+            sRA = _v8fmadd(cv, xIA, sRA); sRB = _v8fmadd(cv, xIB, sRB); sIA = _v8fmadd(nicv, xRA, sIA); sIB = _v8fmadd(nicv, xRB, sIB)
+            ncv = _v8splat(-unsafe_load(cbR, 249)); cv = _v8splat(unsafe_load(cbI, 249)); nicv = _v8splat(-unsafe_load(cbI, 249))
+            xRA = _v8load(_padd(sr, 64)); xIA = _v8load(_padd(sr, 192)); xRB = _v8load(_padd(sr, 320)); xIB = _v8load(_padd(sr, 448))
+            sRA = _v8fmadd(ncv, xRA, sRA); sRB = _v8fmadd(ncv, xRB, sRB); sIA = _v8fmadd(ncv, xIA, sIA); sIB = _v8fmadd(ncv, xIB, sIB)
+            sRA = _v8fmadd(cv, xIA, sRA); sRB = _v8fmadd(cv, xIB, sRB); sIA = _v8fmadd(nicv, xRA, sIA); sIB = _v8fmadd(nicv, xRB, sIB)
+            ncv = _v8splat(-unsafe_load(cbR, 250)); cv = _v8splat(unsafe_load(cbI, 250)); nicv = _v8splat(-unsafe_load(cbI, 250))
+            xRA = _v8load(_padd(sr, 72)); xIA = _v8load(_padd(sr, 200)); xRB = _v8load(_padd(sr, 328)); xIB = _v8load(_padd(sr, 456))
+            sRA = _v8fmadd(ncv, xRA, sRA); sRB = _v8fmadd(ncv, xRB, sRB); sIA = _v8fmadd(ncv, xIA, sIA); sIB = _v8fmadd(ncv, xIB, sIB)
+            sRA = _v8fmadd(cv, xIA, sRA); sRB = _v8fmadd(cv, xIB, sRB); sIA = _v8fmadd(nicv, xRA, sIA); sIB = _v8fmadd(nicv, xRB, sIB)
+            ncv = _v8splat(-unsafe_load(cbR, 251)); cv = _v8splat(unsafe_load(cbI, 251)); nicv = _v8splat(-unsafe_load(cbI, 251))
+            xRA = _v8load(_padd(sr, 80)); xIA = _v8load(_padd(sr, 208)); xRB = _v8load(_padd(sr, 336)); xIB = _v8load(_padd(sr, 464))
+            sRA = _v8fmadd(ncv, xRA, sRA); sRB = _v8fmadd(ncv, xRB, sRB); sIA = _v8fmadd(ncv, xIA, sIA); sIB = _v8fmadd(ncv, xIB, sIB)
+            sRA = _v8fmadd(cv, xIA, sRA); sRB = _v8fmadd(cv, xIB, sRB); sIA = _v8fmadd(nicv, xRA, sIA); sIB = _v8fmadd(nicv, xRB, sIB)
+            ncv = _v8splat(-unsafe_load(cbR, 252)); cv = _v8splat(unsafe_load(cbI, 252)); nicv = _v8splat(-unsafe_load(cbI, 252))
+            xRA = _v8load(_padd(sr, 88)); xIA = _v8load(_padd(sr, 216)); xRB = _v8load(_padd(sr, 344)); xIB = _v8load(_padd(sr, 472))
+            sRA = _v8fmadd(ncv, xRA, sRA); sRB = _v8fmadd(ncv, xRB, sRB); sIA = _v8fmadd(ncv, xIA, sIA); sIB = _v8fmadd(ncv, xIB, sIB)
+            sRA = _v8fmadd(cv, xIA, sRA); sRB = _v8fmadd(cv, xIB, sRB); sIA = _v8fmadd(nicv, xRA, sIA); sIB = _v8fmadd(nicv, xRB, sIB)
+            ncv = _v8splat(-unsafe_load(cbR, 253)); cv = _v8splat(unsafe_load(cbI, 253)); nicv = _v8splat(-unsafe_load(cbI, 253))
+            xRA = _v8load(_padd(sr, 96)); xIA = _v8load(_padd(sr, 224)); xRB = _v8load(_padd(sr, 352)); xIB = _v8load(_padd(sr, 480))
+            sRA = _v8fmadd(ncv, xRA, sRA); sRB = _v8fmadd(ncv, xRB, sRB); sIA = _v8fmadd(ncv, xIA, sIA); sIB = _v8fmadd(ncv, xIB, sIB)
+            sRA = _v8fmadd(cv, xIA, sRA); sRB = _v8fmadd(cv, xIB, sRB); sIA = _v8fmadd(nicv, xRA, sIA); sIB = _v8fmadd(nicv, xRB, sIB)
+            ncv = _v8splat(-unsafe_load(cbR, 254)); cv = _v8splat(unsafe_load(cbI, 254)); nicv = _v8splat(-unsafe_load(cbI, 254))
+            xRA = _v8load(_padd(sr, 104)); xIA = _v8load(_padd(sr, 232)); xRB = _v8load(_padd(sr, 360)); xIB = _v8load(_padd(sr, 488))
+            sRA = _v8fmadd(ncv, xRA, sRA); sRB = _v8fmadd(ncv, xRB, sRB); sIA = _v8fmadd(ncv, xIA, sIA); sIB = _v8fmadd(ncv, xIB, sIB)
+            sRA = _v8fmadd(cv, xIA, sRA); sRB = _v8fmadd(cv, xIB, sRB); sIA = _v8fmadd(nicv, xRA, sIA); sIB = _v8fmadd(nicv, xRB, sIB)
+            ncv = _v8splat(-unsafe_load(cbR, 255)); cv = _v8splat(unsafe_load(cbI, 255)); nicv = _v8splat(-unsafe_load(cbI, 255))
+            xRA = _v8load(_padd(sr, 112)); xIA = _v8load(_padd(sr, 240)); xRB = _v8load(_padd(sr, 368)); xIB = _v8load(_padd(sr, 496))
+            sRA = _v8fmadd(ncv, xRA, sRA); sRB = _v8fmadd(ncv, xRB, sRB); sIA = _v8fmadd(ncv, xIA, sIA); sIB = _v8fmadd(ncv, xIB, sIB)
+            sRA = _v8fmadd(cv, xIA, sRA); sRB = _v8fmadd(cv, xIB, sRB); sIA = _v8fmadd(nicv, xRA, sIA); sIB = _v8fmadd(nicv, xRB, sIB)
+            pr = _v8splat(unsafe_load(invR, 16)); pi = _v8splat(unsafe_load(invI, 16))
+            nRA = _v8add(_v8mul(pr, sRA), _v8mul(pi, sIA)); nIA = _v8sub(_v8mul(pr, sIA), _v8mul(pi, sRA))
+            nRB = _v8add(_v8mul(pr, sRB), _v8mul(pi, sIB)); nIB = _v8sub(_v8mul(pr, sIB), _v8mul(pi, sRB))
+            _v8store!(_padd(sr, 120), nRA); _v8store!(_padd(sr, 248), nIA)
+            _v8store!(_padd(sr, 376), nRB); _v8store!(_padd(sr, 504), nIB)
+        end
+            rowout = _padd(X, (r + 0) * ldx + c0)
+            for c in 0:15
+                re = unsafe_load(sr, 0 + c * 8 + 0 + 1); im = unsafe_load(sr, 128 + c * 8 + 0 + 1); unsafe_store!(rowout, ComplexF32(re, im), c + 1)
+            end
+            rowout = _padd(X, (r + 1) * ldx + c0)
+            for c in 0:15
+                re = unsafe_load(sr, 0 + c * 8 + 1 + 1); im = unsafe_load(sr, 128 + c * 8 + 1 + 1); unsafe_store!(rowout, ComplexF32(re, im), c + 1)
+            end
+            rowout = _padd(X, (r + 2) * ldx + c0)
+            for c in 0:15
+                re = unsafe_load(sr, 0 + c * 8 + 2 + 1); im = unsafe_load(sr, 128 + c * 8 + 2 + 1); unsafe_store!(rowout, ComplexF32(re, im), c + 1)
+            end
+            rowout = _padd(X, (r + 3) * ldx + c0)
+            for c in 0:15
+                re = unsafe_load(sr, 0 + c * 8 + 3 + 1); im = unsafe_load(sr, 128 + c * 8 + 3 + 1); unsafe_store!(rowout, ComplexF32(re, im), c + 1)
+            end
+            rowout = _padd(X, (r + 4) * ldx + c0)
+            for c in 0:15
+                re = unsafe_load(sr, 0 + c * 8 + 4 + 1); im = unsafe_load(sr, 128 + c * 8 + 4 + 1); unsafe_store!(rowout, ComplexF32(re, im), c + 1)
+            end
+            rowout = _padd(X, (r + 5) * ldx + c0)
+            for c in 0:15
+                re = unsafe_load(sr, 0 + c * 8 + 5 + 1); im = unsafe_load(sr, 128 + c * 8 + 5 + 1); unsafe_store!(rowout, ComplexF32(re, im), c + 1)
+            end
+            rowout = _padd(X, (r + 6) * ldx + c0)
+            for c in 0:15
+                re = unsafe_load(sr, 0 + c * 8 + 6 + 1); im = unsafe_load(sr, 128 + c * 8 + 6 + 1); unsafe_store!(rowout, ComplexF32(re, im), c + 1)
+            end
+            rowout = _padd(X, (r + 7) * ldx + c0)
+            for c in 0:15
+                re = unsafe_load(sr, 0 + c * 8 + 7 + 1); im = unsafe_load(sr, 128 + c * 8 + 7 + 1); unsafe_store!(rowout, ComplexF32(re, im), c + 1)
+            end
+            rowout = _padd(X, (r + 8) * ldx + c0)
+            for c in 0:15
+                re = unsafe_load(sr, 256 + c * 8 + 0 + 1); im = unsafe_load(sr, 384 + c * 8 + 0 + 1); unsafe_store!(rowout, ComplexF32(re, im), c + 1)
+            end
+            rowout = _padd(X, (r + 9) * ldx + c0)
+            for c in 0:15
+                re = unsafe_load(sr, 256 + c * 8 + 1 + 1); im = unsafe_load(sr, 384 + c * 8 + 1 + 1); unsafe_store!(rowout, ComplexF32(re, im), c + 1)
+            end
+            rowout = _padd(X, (r + 10) * ldx + c0)
+            for c in 0:15
+                re = unsafe_load(sr, 256 + c * 8 + 2 + 1); im = unsafe_load(sr, 384 + c * 8 + 2 + 1); unsafe_store!(rowout, ComplexF32(re, im), c + 1)
+            end
+            rowout = _padd(X, (r + 11) * ldx + c0)
+            for c in 0:15
+                re = unsafe_load(sr, 256 + c * 8 + 3 + 1); im = unsafe_load(sr, 384 + c * 8 + 3 + 1); unsafe_store!(rowout, ComplexF32(re, im), c + 1)
+            end
+            rowout = _padd(X, (r + 12) * ldx + c0)
+            for c in 0:15
+                re = unsafe_load(sr, 256 + c * 8 + 4 + 1); im = unsafe_load(sr, 384 + c * 8 + 4 + 1); unsafe_store!(rowout, ComplexF32(re, im), c + 1)
+            end
+            rowout = _padd(X, (r + 13) * ldx + c0)
+            for c in 0:15
+                re = unsafe_load(sr, 256 + c * 8 + 5 + 1); im = unsafe_load(sr, 384 + c * 8 + 5 + 1); unsafe_store!(rowout, ComplexF32(re, im), c + 1)
+            end
+            rowout = _padd(X, (r + 14) * ldx + c0)
+            for c in 0:15
+                re = unsafe_load(sr, 256 + c * 8 + 6 + 1); im = unsafe_load(sr, 384 + c * 8 + 6 + 1); unsafe_store!(rowout, ComplexF32(re, im), c + 1)
+            end
+            rowout = _padd(X, (r + 15) * ldx + c0)
+            for c in 0:15
+                re = unsafe_load(sr, 256 + c * 8 + 7 + 1); im = unsafe_load(sr, 384 + c * 8 + 7 + 1); unsafe_store!(rowout, ComplexF32(re, im), c + 1)
+            end
+        r += 16
+    end
+    while r < m
+        xrow = _padd(X, r * ldx + c0)
+        if !upper
+            cc = 15
+            while cc >= 0
+                s = unsafe_load(xrow, cc + 1)
+                q = cc + 1
+                while q < 16
+                    cr = unsafe_load(cbR, cc * 16 + q + 1); ci = unsafe_load(cbI, cc * 16 + q + 1)
+                    s -= ComplexF32(cr, ci) * unsafe_load(xrow, q + 1)
+                    q += 1
+                end
+                pr = unsafe_load(invR, cc + 1); pi = unsafe_load(invI, cc + 1)
+                s = ComplexF32(pr * real(s) + pi * imag(s), pr * imag(s) - pi * real(s))
+                unsafe_store!(xrow, s, cc + 1)
+                cc -= 1
+            end
+        else
+            for cc in 0:15
+                s = unsafe_load(xrow, cc + 1)
+                for q in 0:(cc - 1)
+                    cr = unsafe_load(cbR, cc * 16 + q + 1); ci = unsafe_load(cbI, cc * 16 + q + 1)
+                    s -= ComplexF32(cr, ci) * unsafe_load(xrow, q + 1)
+                end
+                pr = unsafe_load(invR, cc + 1); pi = unsafe_load(invI, cc + 1)
+                s = ComplexF32(pr * real(s) + pi * imag(s), pr * imag(s) - pi * real(s))
+                unsafe_store!(xrow, s, cc + 1)
+            end
+        end
+        r += 1
+    end
+    return nothing
+end
+
 function _trsm_right_diag_block!(
+    ::Type{T}, A::Ptr{T}, lda::Int, X::Ptr{T}, ldx::Int,
+    m::Int, c0::Int, jb::Int, tr::Bool, cj::Bool, unit::Bool, upper::Bool,
+    scratch::Ptr{T},
+) where {T}
+    if jb == 16
+        if T === Float64
+            _trsm_right_fixed16_f64!(A, lda, X, ldx, m, c0, tr, cj, unit, upper, scratch)
+            return nothing
+        elseif T === Float32
+            _trsm_right_fixed16_f32!(A, lda, X, ldx, m, c0, tr, cj, unit, upper, scratch)
+            return nothing
+        elseif T === ComplexF64
+            _trsm_right_fixed16_cplx_f64!(T, A, lda, X, ldx, m, c0, tr, cj, unit, upper, scratch)
+            return nothing
+        elseif T === ComplexF32
+            _trsm_right_fixed16_cplx_f32!(T, A, lda, X, ldx, m, c0, tr, cj, unit, upper, scratch)
+            return nothing
+        end
+    end
+    if T === Float64
+        _trsm_right_diag_real!(T, A, lda, X, ldx, m, c0, jb, tr, cj, unit, upper, scratch)
+    elseif T === Float32
+        _trsm_right_diag_real!(T, A, lda, X, ldx, m, c0, jb, tr, cj, unit, upper, scratch)
+    elseif T === ComplexF64
+        _trsm_right_diag_cplx!(T, A, lda, X, ldx, m, c0, jb, tr, cj, unit, upper, scratch)
+    elseif T === ComplexF32
+        _trsm_right_diag_cplx!(T, A, lda, X, ldx, m, c0, jb, tr, cj, unit, upper, scratch)
+    else
+        _trsm_right_diag_scalar!(T, A, lda, X, ldx, m, c0, jb, tr, cj, unit, upper)
+    end
+    return nothing
+end
+
+function _trsm_right_diag_scalar!(
     ::Type{T}, A::Ptr{T}, lda::Int, X::Ptr{T}, ldx::Int,
     m::Int, c0::Int, jb::Int, tr::Bool, cj::Bool, unit::Bool, upper::Bool,
 ) where {T}
@@ -1955,7 +11239,7 @@ function _trsm_left_blocked!(
         while j0 < m
             jb = min(nb, m - j0)
             _trsm_left_diag_block!(T, A, lda, X, ldx, j0, jb, nrhs,
-                                   tr, cj, unit, upper)
+                                   tr, cj, unit, upper, bp)
             k0 = j0 + jb
             if k0 < m
                 ptr, ptr_tr, ptr_cj = _tri_block_left(T, A, lda, k0, j0, tr, cj)
@@ -1971,7 +11255,7 @@ function _trsm_left_blocked!(
             j0 = max(0, j2 - nb)
             jb = j2 - j0
             _trsm_left_diag_block!(T, A, lda, X, ldx, j0, jb, nrhs,
-                                   tr, cj, unit, upper)
+                                   tr, cj, unit, upper, bp)
             if j0 > 0
                 ptr, ptr_tr, ptr_cj = _tri_block_left(T, A, lda, 0, j0, tr, cj)
                 _gemm_update!(T, X, ldx, ptr, lda, ptr_tr, ptr_cj,
@@ -2018,14 +11302,14 @@ function _trsm_right_blocked!(
     m::Int, n::Int, tr::Bool, cj::Bool, unit::Bool, upper::Bool,
     ap::Ptr{T}, bp::Ptr{T}, bcols::Int=_nc(T), unt::Int=1,
 ) where {T}
-    nb = NB_TRSM
+    nb = NB_TRSM_R
     if !upper
         jb_end = n
         while jb_end > 0
             j0 = max(0, jb_end - nb)
             jb = jb_end - j0
             _trsm_right_diag_block!(T, A, lda, X, ldx, m, j0, jb,
-                                    tr, cj, unit, upper)
+                                    tr, cj, unit, upper, bp)
             if j0 > 0
                 ptr, ptr_tr, ptr_cj = _tri_block_right(T, A, lda, j0, 0, tr, cj)
                 _gemm_update!(T, X, ldx, _padd(X, j0), ldx, false, false,
@@ -2039,7 +11323,7 @@ function _trsm_right_blocked!(
         while j0 < n
             jb = min(nb, n - j0)
             _trsm_right_diag_block!(T, A, lda, X, ldx, m, j0, jb,
-                                    tr, cj, unit, upper)
+                                    tr, cj, unit, upper, bp)
             if j0 + jb < n
                 ptr, ptr_tr, ptr_cj = _tri_block_right(T, A, lda, j0, j0 + jb, tr, cj)
                 _gemm_update!(T, _padd(X, j0 + jb), ldx, _padd(X, j0), ldx, false, false,
@@ -2284,13 +11568,12 @@ function syr2k!(
             pointer(B), lbi, !trT, false, false, false,
             ni, ni, ki, a, mode, upper, pointer(ws.a), pointer(ws.b),
         )
-        _gemm_packed_core!(ctx1, nt)
         ctx2 = _GemmCtx{T}(
             cptr, lci, pointer(B), lbi, trT, false, false, false,
             pointer(A), lai, !trT, false, false, false,
             ni, ni, ki, a, mode, upper, pointer(ws.a), pointer(ws.b),
         )
-        _gemm_packed_core!(ctx2, nt)
+        _gemm_packed_core2!(ctx1, ctx2, nt)
     end
     return C
 end
@@ -2403,13 +11686,12 @@ function her2k!(
             pointer(B), lbi, !trC, !trC, false, false,
             ni, ni, ki, a, mode, upper, pointer(ws.a), pointer(ws.b),
         )
-        _gemm_packed_core!(ctx1, nt)
         ctx2 = _GemmCtx{T}(
             cptr, lci, pointer(B), lbi, trC, trC, false, false,
             pointer(A), lai, !trC, !trC, false, false,
             ni, ni, ki, _cj(a), mode, upper, pointer(ws.a), pointer(ws.b),
         )
-        _gemm_packed_core!(ctx2, nt)
+        _gemm_packed_core2!(ctx1, ctx2, nt)
         _project_hermitian_diag!(T, cptr, lci, ni)
     end
     return C
@@ -2518,7 +11800,7 @@ function _trmm_left_rec!(
     ap::Ptr{T}, bp::Ptr{T}, bcols::Int=_nc(T), unt::Int=1,
 ) where {T}
     if m <= TRSM_LEAF
-        return _trmm_left_diag_block!(T, A, lda, B, ldb, 0, m, n, tr, cj, unit, upper)
+        return _trmm_left_diag_block!(T, A, lda, B, ldb, 0, m, n, tr, cj, unit, upper, bp)
     end
     h = _blk_split(m)
     if !upper
@@ -2570,6 +11852,47 @@ function _trmm_right_rec!(
     return nothing
 end
 
+@inline function _copy_tri_panel!(
+    ::Type{T}, dst::Ptr{T}, ldd::Int, src::Ptr{T}, lds::Int, rows::Int, cols::Int,
+) where {T}
+    if _is_real_simd(T) || _is_complex_fast(T)
+        R = _real_type(T)
+        VW = _is_complex_fast(T) ? _rvw(T) : _vw(T)
+        RS = _is_complex_fast(T) ? 2 : 1
+        tot = cols * RS
+        dp = _as_realptr(R, dst)
+        sp = _as_realptr(R, src)
+        r = 0
+        while r < rows
+            drow = _padd(dp, r * ldd * RS)
+            srow = _padd(sp, r * lds * RS)
+            c = 0
+            while c + VW <= tot
+                _vstore!(Val(VW), _padd(drow, c), _vload(Val(VW), _padd(srow, c)))
+                c += VW
+            end
+            while c < tot
+                unsafe_store!(drow, unsafe_load(srow, c + 1), c + 1)
+                c += 1
+            end
+            r += 1
+        end
+    else
+        r = 0
+        while r < rows
+            drow = _padd(dst, r * ldd)
+            srow = _padd(src, r * lds)
+            c = 0
+            while c < cols
+                unsafe_store!(drow, unsafe_load(srow, c + 1), c + 1)
+                c += 1
+            end
+            r += 1
+        end
+    end
+    return nothing
+end
+
 function _tri_threaded!(
     ::Type{T}, ws::Workspace{T}, A::AbstractVector{T}, lda::Integer,
     X::AbstractVector{T}, ldx::Integer, m::Int, n::Int, side_left::Bool,
@@ -2579,13 +11902,16 @@ function _tri_threaded!(
     apbase = pointer(ws.a)
     bpbase = pointer(ws.b)
     MCv = _mc(T); NCv = _nc(T); NRv = _nr(T); KCPT = _kcp(T)
-    # Too few RHS columns to split well on the left: solve serially but run
-    # the trailing GEMM updates threaded (they split rows when narrow).
     # Not worth spawning tasks for small solves (cf. Zig's MIN_PANEL).
     widemul(m, n) * (side_left ? m : n) < 2 * _MIN_THREAD_WORK && (nt = 1)
     # Too few RHS columns (left) or rows (right) to split well: solve serially
     # but run the trailing GEMM updates threaded.
     unt = nt > 1 && (side_left ? n < 8 * nt : m < nt) ? nt : 1
+    if nt > 1 && unt == 1
+        work = side_left ? Float64(m) * m * n : Float64(m) * n * n
+        split_dim = side_left ? n : m
+        nt = _choose_workers(nt, split_dim, _thread_wake_work(T), work, nt)
+    end
     if nt <= 1 || unt > 1
         if trmm
             if side_left
@@ -2608,12 +11934,27 @@ function _tri_threaded!(
     end
     if side_left
         # Split columns of X; chunks bounded by NC so per-worker B panels fit.
+        # Narrow per-worker column panels are copied into compact private
+        # workspace panels before solving: concurrent row-crossing updates to
+        # disjoint columns of the shared X array contend on memory and slow
+        # the small triangular kernels down measurably.
         base = 0
         while base < n
             chunk = min(NCv, n - base)
             nworkers = min(nt, max(1, cld(chunk, 8)))
             sw = cld(chunk, nworkers)
             bstride = _align_up(sw, NRv)
+            b_used = nworkers * KCPT * bstride
+            priv_ok = false
+            priv_base = bpbase
+            if _use_packed(T) && nworkers > 1 && m > 0 && sw <= 64
+                tail = length(ws.b) - b_used
+                need = widemul(m, sw) * nworkers
+                if tail > 0 && need <= tail
+                    priv_ok = true
+                    priv_base = _padd(bpbase, b_used)
+                end
+            end
             @sync for t in 0:(nworkers - 1)
                 c0 = t * sw
                 if c0 < chunk
@@ -2622,7 +11963,23 @@ function _tri_threaded!(
                     apw = _padd(apbase, t * MCv * KCPT)
                     bpw = _padd(bpbase, t * KCPT * bstride)
                     Threads.@spawn begin
-                        if trmm
+                        if priv_ok
+                            pbuf = _padd(priv_base, t * m * sw)
+                            xsrc = _padd(pointer(X), base + c0)
+                            _copy_tri_panel!(T, pbuf, sw, xsrc, Int(ldx), m, r)
+                            if trmm
+                                _trmm_left_rec!(
+                                    T, pointer(A), Int(lda), pbuf, sw,
+                                    m, r, tr, cj, unit, upper, apw, bpw, bstride, 1,
+                                )
+                            else
+                                _trsm_left_rec!(
+                                    T, pointer(A), Int(lda), pbuf, sw,
+                                    m, r, tr, cj, unit, upper, apw, bpw, bstride, 1,
+                                )
+                            end
+                            _copy_tri_panel!(T, xsrc, Int(ldx), pbuf, sw, m, r)
+                        elseif trmm
                             _trmm_left_rec!(
                                 T, pointer(A), Int(lda),
                                 _padd(pointer(X), base + c0), Int(ldx),
@@ -2644,12 +12001,16 @@ function _tri_threaded!(
         # Split rows of X. Each task owns a `segcols`-wide packed-B slot, and
         # its GEMM updates are chunked to that width (see `_gemm_update!`).
         segcols = _tri_segcols(T)
-        nworkers = min(nt, max(1, m))
-        sw = cld(m, nworkers)
+        Tb = cld(m, NB_TRSM_R)
+        nworkers = min(nt, max(1, Tb))
+        qb = div(Tb, nworkers)
+        rb = rem(Tb, nworkers)
         @sync for t in 0:(nworkers - 1)
-            r0 = t * sw
-            if r0 < m
-                r = min(sw, m - r0)
+            b0 = t * qb + min(t, rb)
+            nb = qb + (t < rb ? 1 : 0)
+            r0 = b0 * NB_TRSM_R
+            if nb > 0 && r0 < m
+                r = min(nb * NB_TRSM_R, m - r0)
                 apw = _padd(apbase, t * MCv * KCPT)
                 bpw = _padd(bpbase, t * KCPT * segcols)
                 Threads.@spawn begin

@@ -1,7 +1,10 @@
 //! Native Zig BLAS-3 benchmark (dependency-free).
 //!
-//! Emits TSV rows to stdout consumed by `benchmark/bench_blas3.jl`:
-//!   op  type  threads  m  n  k  reps  ms  gflops
+//! Emits TSV rows to stdout consumed by `benchmark/bench_blas3.jl`.
+//! Default mode emits one summary row per kernel:
+//!   op type threads m n k reps min_ms median_ms cv_pct gflops
+//! With `--raw`, emits one line per timed repetition for pooled round statistics:
+//!   S op type threads m n k ms
 
 const std = @import("std");
 const builtin = @import("builtin");
@@ -19,10 +22,60 @@ fn elapsedMs(t0: std.Io.Clock.Timestamp, t1: std.Io.Clock.Timestamp) f64 {
     return @as(f64, @floatFromInt(t0.durationTo(t1).raw.nanoseconds)) * 1e-6;
 }
 
+const Stats = struct { min: f64, med: f64, cv: f64 };
+
+fn summarize(input: []const f64) Stats {
+    var buf: [64]f64 = undefined;
+    const n = @min(input.len, buf.len);
+    for (0..n) |i| buf[i] = input[i];
+    var i: usize = 1;
+    while (i < n) : (i += 1) {
+        const v = buf[i];
+        var j: usize = i;
+        while (j > 0 and buf[j - 1] > v) : (j -= 1) buf[j] = buf[j - 1];
+        buf[j] = v;
+    }
+    if (n == 0) return .{ .min = 0, .med = 0, .cv = 0 };
+    const min_v = buf[0];
+    const med_v = if (n % 2 == 1) buf[n / 2] else (buf[n / 2 - 1] + buf[n / 2]) / 2.0;
+    var mean: f64 = 0;
+    for (0..n) |k| mean += buf[k];
+    mean /= @floatFromInt(n);
+    var var_sum: f64 = 0;
+    for (0..n) |k| {
+        const d = buf[k] - mean;
+        var_sum += d * d;
+    }
+    const sd = if (n > 1) @sqrt(var_sum / @as(f64, @floatFromInt(n - 1))) else 0;
+    const cv = if (mean > 0) sd / mean * 100.0 else 0;
+    return .{ .min = min_v, .med = med_v, .cv = cv };
+}
+
 fn emit(comptime fmt: []const u8, args: anytype) !void {
     var buf: [512]u8 = undefined;
     const s = try std.fmt.bufPrint(&buf, fmt, args);
     try std.Io.File.stdout().writeStreamingAll(g_io, s);
+}
+
+var raw_mode: bool = false;
+
+fn emitSummary(comptime fmt: []const u8, args: anytype) !void {
+    if (raw_mode) return;
+    try emit(fmt, args);
+}
+
+fn emitRaw(op: []const u8, tag: []const u8, t: usize, m: usize, n: usize, k: usize, samples: []const f64) !void {
+    if (!raw_mode) return;
+    for (samples) |v| {
+        try emit("S\t{s}\t{s}\t{d}\t{d}\t{d}\t{d}\t{d:.6}\n", .{ op, tag, t, m, n, k, v });
+    }
+}
+
+fn emitRawSugar(op: []const u8, tag: []const u8, t: usize, m: usize, n: usize, k: usize, samples: []const f64) !void {
+    if (!raw_mode) return;
+    for (samples) |v| {
+        try emit("S\tsugar_{s}\t{s}\t{d}\t{d}\t{d}\t{d}\t{d:.6}\n", .{ op, tag, t, m, n, k, v });
+    }
 }
 
 fn zeroVal(comptime T: type) T {
@@ -70,8 +123,8 @@ fn fillUpper(comptime T: type, a: []T, n: usize, seed_in: u64) void {
 }
 
 fn repsFor(work: f64) usize {
-    if (work >= 2e9) return 3;
-    if (work >= 2e8) return 7;
+    if (work >= 2e9) return 5;
+    if (work >= 2e8) return 9;
     return 15;
 }
 
@@ -115,30 +168,42 @@ fn benchGemmSizes(
         const work = flopFactor(T) * 2.0 * @as(f64, @floatFromInt(n)) * @as(f64, @floatFromInt(n)) * @as(f64, @floatFromInt(n));
         const reps = repsFor(work);
         for (threads) |t| {
-            var best: f64 = std.math.inf(f64);
+            var samples: [64]f64 = undefined;
+            var nsamp: usize = 0;
             for (0..reps + 1) |r| {
                 const t0 = now();
                 try B.gemmNn(ws, c.ptr, n, a.ptr, n, b.ptr, n, n, n, n, oneVal(T), zeroVal(T), t);
                 const dt = elapsedMs(t0, now());
-                if (r > 0) best = @min(best, dt);
+                if (r > 0) {
+                    samples[nsamp] = dt;
+                    nsamp += 1;
+                }
             }
-            try emit("gemm_nn\t{s}\t{d}\t{d}\t{d}\t{d}\t{d}\t{d:.4}\t{d:.2}\n", .{
-                tag, t, n, n, n, reps, best, work / (best * 1e6),
+            const st = summarize(samples[0..nsamp]);
+            try emitRaw("gemm_nn", tag, t, n, n, n, samples[0..nsamp]);
+            try emitSummary("gemm_nn\t{s}\t{d}\t{d}\t{d}\t{d}\t{d}\t{d:.4}\t{d:.4}\t{d:.2}\t{d:.2}\n", .{
+                tag, t, n, n, n, reps, st.min, st.med, st.cv, work / (st.min * 1e6),
             });
         }
         const c_view = try jabr.MatrixView(T).init(c, n, n);
         const a_view = try jabr.ConstMatrixView(T).init(a, n, n);
         const b_view = try jabr.ConstMatrixView(T).init(b, n, n);
         for (threads) |t| {
-            var best: f64 = std.math.inf(f64);
+            var samples: [64]f64 = undefined;
+            var nsamp: usize = 0;
             for (0..reps + 1) |r| {
                 const t0 = now();
                 try B.gemm(ws, c_view, a_view, b_view, .{ .threads = t });
                 const dt = elapsedMs(t0, now());
-                if (r > 0) best = @min(best, dt);
+                if (r > 0) {
+                    samples[nsamp] = dt;
+                    nsamp += 1;
+                }
             }
-            try emit("sugar_gemm_nn\t{s}\t{d}\t{d}\t{d}\t{d}\t{d}\t{d:.4}\t{d:.2}\n", .{
-                tag, t, n, n, n, reps, best, work / (best * 1e6),
+            const st = summarize(samples[0..nsamp]);
+            try emitRaw("sugar_gemm_nn", tag, t, n, n, n, samples[0..nsamp]);
+            try emitSummary("sugar_gemm_nn\t{s}\t{d}\t{d}\t{d}\t{d}\t{d}\t{d:.4}\t{d:.4}\t{d:.2}\t{d:.2}\n", .{
+                tag, t, n, n, n, reps, st.min, st.med, st.cv, work / (st.min * 1e6),
             });
         }
     }
@@ -164,16 +229,22 @@ fn benchGemmSizes(
     for (variants) |v| {
         if (!isComplex(T) and v.tb == .conjugate) continue;
         for (threads) |t| {
-            var best: f64 = std.math.inf(f64);
+            var samples: [64]f64 = undefined;
+            var nsamp: usize = 0;
             for (0..reps_v + 1) |r| {
                 @memset(c, zeroVal(T));
                 const t0 = now();
                 try B.gemmRaw(ws, v.ta, v.tb, c.ptr, nv, a.ptr, nv, b.ptr, nv, nv, nv, nv, oneVal(T), zeroVal(T), t);
                 const dt = elapsedMs(t0, now());
-                if (r > 0) best = @min(best, dt);
+                if (r > 0) {
+                    samples[nsamp] = dt;
+                    nsamp += 1;
+                }
             }
-            try emit("{s}\t{s}\t{d}\t{d}\t{d}\t{d}\t{d}\t{d:.4}\t{d:.2}\n", .{
-                v.op, tag, t, nv, nv, nv, reps_v, best, work_v / (best * 1e6),
+            const st = summarize(samples[0..nsamp]);
+            try emitRaw(v.op, tag, t, nv, nv, nv, samples[0..nsamp]);
+            try emitSummary("{s}\t{s}\t{d}\t{d}\t{d}\t{d}\t{d}\t{d:.4}\t{d:.4}\t{d:.2}\t{d:.2}\n", .{
+                v.op, tag, t, nv, nv, nv, reps_v, st.min, st.med, st.cv, work_v / (st.min * 1e6),
             });
         }
         if (v.ta == .no and v.tb == .transpose) {
@@ -181,16 +252,22 @@ fn benchGemmSizes(
             const avv = try jabr.ConstMatrixView(T).init(a, nv, nv);
             const bvv = try jabr.ConstMatrixView(T).init(b, nv, nv);
             for (threads) |t| {
-                var best: f64 = std.math.inf(f64);
+                var samples: [64]f64 = undefined;
+                var nsamp: usize = 0;
                 for (0..reps_v + 1) |r| {
                     @memset(c, zeroVal(T));
                     const t0 = now();
                     try B.gemm(ws, cvv, avv, bvv, .{ .trans_b = true, .threads = t });
                     const dt = elapsedMs(t0, now());
-                    if (r > 0) best = @min(best, dt);
+                    if (r > 0) {
+                        samples[nsamp] = dt;
+                        nsamp += 1;
+                    }
                 }
-                try emit("sugar_gemm_nt\t{s}\t{d}\t{d}\t{d}\t{d}\t{d}\t{d:.4}\t{d:.2}\n", .{
-                    tag, t, nv, nv, nv, reps_v, best, work_v / (best * 1e6),
+                const st = summarize(samples[0..nsamp]);
+                try emitRaw("sugar_gemm_nt", tag, t, nv, nv, nv, samples[0..nsamp]);
+                try emitSummary("sugar_gemm_nt\t{s}\t{d}\t{d}\t{d}\t{d}\t{d}\t{d:.4}\t{d:.4}\t{d:.2}\t{d:.2}\n", .{
+                    tag, t, nv, nv, nv, reps_v, st.min, st.med, st.cv, work_v / (st.min * 1e6),
                 });
             }
         }
@@ -227,22 +304,29 @@ fn benchRankK(
             defer alloc.free(A);
             fill(T, A, 3);
             for (threads) |t| {
-                var best: f64 = std.math.inf(f64);
+                var samples: [64]f64 = undefined;
+                var nsamp: usize = 0;
                 for (0..reps + 1) |r| {
                     @memset(C, zeroVal(T));
                     const t0 = now();
                     try B.syrkRaw(ws, op.uplo, op.tr, C.ptr, n, A.ptr, cols, n, k, oneVal(T), zeroVal(T), t);
                     const dt = elapsedMs(t0, now());
-                    if (r > 0) best = @min(best, dt);
+                    if (r > 0) {
+                        samples[nsamp] = dt;
+                        nsamp += 1;
+                    }
                 }
-                try emit("{s}\t{s}\t{d}\t{d}\t{d}\t{d}\t{d}\t{d:.4}\t{d:.2}\n", .{
-                    op.op, tag, t, n, n, k, reps, best, work / (best * 1e6),
+                const st = summarize(samples[0..nsamp]);
+                try emitRaw(op.op, tag, t, n, n, k, samples[0..nsamp]);
+                try emitSummary("{s}\t{s}\t{d}\t{d}\t{d}\t{d}\t{d}\t{d:.4}\t{d:.4}\t{d:.2}\t{d:.2}\n", .{
+                    op.op, tag, t, n, n, k, reps, st.min, st.med, st.cv, work / (st.min * 1e6),
                 });
             }
             const cv_s = try jabr.MatrixView(T).init(C, n, n);
             const av_s = try jabr.ConstMatrixView(T).init(A, rows, cols);
             for (threads) |t| {
-                var best: f64 = std.math.inf(f64);
+                var samples: [64]f64 = undefined;
+                var nsamp: usize = 0;
                 for (0..reps + 1) |r| {
                     @memset(C, zeroVal(T));
                     const t0 = now();
@@ -252,10 +336,15 @@ fn benchRankK(
                         .threads = t,
                     });
                     const dt = elapsedMs(t0, now());
-                    if (r > 0) best = @min(best, dt);
+                    if (r > 0) {
+                        samples[nsamp] = dt;
+                        nsamp += 1;
+                    }
                 }
-                try emit("sugar_{s}\t{s}\t{d}\t{d}\t{d}\t{d}\t{d}\t{d:.4}\t{d:.2}\n", .{
-                    op.op, tag, t, n, n, k, reps, best, work / (best * 1e6),
+                const st = summarize(samples[0..nsamp]);
+                try emitRawSugar(op.op, tag, t, n, n, k, samples[0..nsamp]);
+                try emitSummary("sugar_{s}\t{s}\t{d}\t{d}\t{d}\t{d}\t{d}\t{d:.4}\t{d:.4}\t{d:.2}\t{d:.2}\n", .{
+                    op.op, tag, t, n, n, k, reps, st.min, st.med, st.cv, work / (st.min * 1e6),
                 });
             }
         }
@@ -269,16 +358,22 @@ fn benchRankK(
         for ([_]jabr.Uplo{ .lower, .upper }) |uplo| {
             const name = if (uplo == .lower) "syr2k_lower" else "syr2k_upper";
             for (threads) |t| {
-                var best: f64 = std.math.inf(f64);
+                var samples: [64]f64 = undefined;
+                var nsamp: usize = 0;
                 for (0..reps + 1) |r| {
                     @memset(C, zeroVal(T));
                     const t0 = now();
                     try B.syr2kRaw(ws, uplo, .no, C.ptr, n, A.ptr, k, Bm.ptr, k, n, k, oneVal(T), zeroVal(T), t);
                     const dt = elapsedMs(t0, now());
-                    if (r > 0) best = @min(best, dt);
+                    if (r > 0) {
+                        samples[nsamp] = dt;
+                        nsamp += 1;
+                    }
                 }
-                try emit("{s}\t{s}\t{d}\t{d}\t{d}\t{d}\t{d}\t{d:.4}\t{d:.2}\n", .{
-                    name, tag, t, n, n, k, reps, best, 2 * work / (best * 1e6),
+                const st = summarize(samples[0..nsamp]);
+                try emitRaw(name, tag, t, n, n, k, samples[0..nsamp]);
+                try emitSummary("{s}\t{s}\t{d}\t{d}\t{d}\t{d}\t{d}\t{d:.4}\t{d:.4}\t{d:.2}\t{d:.2}\n", .{
+                    name, tag, t, n, n, k, reps, st.min, st.med, st.cv, 2 * work / (st.min * 1e6),
                 });
             }
         }
@@ -298,16 +393,22 @@ fn benchRankK(
                 defer alloc.free(Ah);
                 fill(T, Ah, 6);
                 for (threads) |t| {
-                    var best: f64 = std.math.inf(f64);
+                    var samples: [64]f64 = undefined;
+                    var nsamp: usize = 0;
                     for (0..reps + 1) |r| {
                         @memset(C, zeroVal(T));
                         const t0 = now();
                         try B.herkRaw(ws, op.uplo, op.tr, C.ptr, n, Ah.ptr, cols, n, k, ar, br, t);
                         const dt = elapsedMs(t0, now());
-                        if (r > 0) best = @min(best, dt);
+                        if (r > 0) {
+                            samples[nsamp] = dt;
+                            nsamp += 1;
+                        }
                     }
-                    try emit("{s}\t{s}\t{d}\t{d}\t{d}\t{d}\t{d}\t{d:.4}\t{d:.2}\n", .{
-                        op.op, tag, t, n, n, k, reps, best, work / (best * 1e6),
+                    const st = summarize(samples[0..nsamp]);
+                    try emitRaw(op.op, tag, t, n, n, k, samples[0..nsamp]);
+                    try emitSummary("{s}\t{s}\t{d}\t{d}\t{d}\t{d}\t{d}\t{d:.4}\t{d:.4}\t{d:.2}\t{d:.2}\n", .{
+                        op.op, tag, t, n, n, k, reps, st.min, st.med, st.cv, work / (st.min * 1e6),
                     });
                 }
             }
@@ -320,16 +421,22 @@ fn benchRankK(
             for ([_]jabr.Uplo{ .lower, .upper }) |uplo| {
                 const name = if (uplo == .lower) "her2k_lower" else "her2k_upper";
                 for (threads) |t| {
-                    var best: f64 = std.math.inf(f64);
+                    var samples: [64]f64 = undefined;
+                    var nsamp: usize = 0;
                     for (0..reps + 1) |r| {
                         @memset(C, zeroVal(T));
                         const t0 = now();
                         try B.her2kRaw(ws, uplo, .no, C.ptr, n, Ah.ptr, k, Bh.ptr, k, n, k, oneVal(T), br, t);
                         const dt = elapsedMs(t0, now());
-                        if (r > 0) best = @min(best, dt);
+                        if (r > 0) {
+                            samples[nsamp] = dt;
+                            nsamp += 1;
+                        }
                     }
-                    try emit("{s}\t{s}\t{d}\t{d}\t{d}\t{d}\t{d}\t{d:.4}\t{d:.2}\n", .{
-                        name, tag, t, n, n, k, reps, best, 2 * work / (best * 1e6),
+                    const st = summarize(samples[0..nsamp]);
+                    try emitRaw(name, tag, t, n, n, k, samples[0..nsamp]);
+                    try emitSummary("{s}\t{s}\t{d}\t{d}\t{d}\t{d}\t{d}\t{d:.4}\t{d:.4}\t{d:.2}\t{d:.2}\n", .{
+                        name, tag, t, n, n, k, reps, st.min, st.med, st.cv, 2 * work / (st.min * 1e6),
                     });
                 }
             }
@@ -365,7 +472,8 @@ fn benchSymm(
         if (!isComplex(T) and op.herm) continue;
         if (op.uplo == .lower) fillLower(T, A, ns, 9) else fillUpper(T, A, ns, 9);
         for (threads) |t| {
-            var best: f64 = std.math.inf(f64);
+            var samples: [64]f64 = undefined;
+            var nsamp: usize = 0;
             for (0..reps + 1) |r| {
                 @memset(C, zeroVal(T));
                 const t0 = now();
@@ -375,10 +483,15 @@ fn benchSymm(
                     try B.symmRaw(ws, op.side, op.uplo, C.ptr, ns, A.ptr, ns, Bm.ptr, ns, ns, ns, oneVal(T), zeroVal(T), t);
                 }
                 const dt = elapsedMs(t0, now());
-                if (r > 0) best = @min(best, dt);
+                if (r > 0) {
+                    samples[nsamp] = dt;
+                    nsamp += 1;
+                }
             }
-            try emit("{s}\t{s}\t{d}\t{d}\t{d}\t{d}\t{d}\t{d:.4}\t{d:.2}\n", .{
-                op.op, tag, t, ns, ns, ns, reps, best, work / (best * 1e6),
+            const st = summarize(samples[0..nsamp]);
+            try emitRaw(op.op, tag, t, ns, ns, ns, samples[0..nsamp]);
+            try emitSummary("{s}\t{s}\t{d}\t{d}\t{d}\t{d}\t{d}\t{d:.4}\t{d:.4}\t{d:.2}\t{d:.2}\n", .{
+                op.op, tag, t, ns, ns, ns, reps, st.min, st.med, st.cv, work / (st.min * 1e6),
             });
         }
     }
@@ -419,7 +532,8 @@ fn benchTri(
     for (left_ops) |op| {
         if (op.uplo == .lower) fillLower(T, A, nt, 11) else fillUpper(T, A, nt, 11);
         for (threads) |t| {
-            var best: f64 = std.math.inf(f64);
+            var samples: [64]f64 = undefined;
+            var nsamp: usize = 0;
             for (0..left_reps + 1) |r| {
                 @memcpy(X, X0);
                 const t0 = now();
@@ -429,17 +543,23 @@ fn benchTri(
                     try B.trsmRaw(ws, .left, op.uplo, op.tr, op.diag, A.ptr, nt, X.ptr, nrhs, nt, nrhs, oneVal(T), t);
                 }
                 const dt = elapsedMs(t0, now());
-                if (r > 0) best = @min(best, dt);
+                if (r > 0) {
+                    samples[nsamp] = dt;
+                    nsamp += 1;
+                }
             }
-            try emit("{s}\t{s}\t{d}\t{d}\t{d}\t{d}\t{d}\t{d:.4}\t{d:.2}\n", .{
-                op.op, tag, t, nt, nt, nrhs, left_reps, best, left_work / (best * 1e6),
+            const st = summarize(samples[0..nsamp]);
+            try emitRaw(op.op, tag, t, nt, nt, nrhs, samples[0..nsamp]);
+            try emitSummary("{s}\t{s}\t{d}\t{d}\t{d}\t{d}\t{d}\t{d:.4}\t{d:.4}\t{d:.2}\t{d:.2}\n", .{
+                op.op, tag, t, nt, nt, nrhs, left_reps, st.min, st.med, st.cv, left_work / (st.min * 1e6),
             });
         }
         if (!op.is_trmm) {
             const av_s = try jabr.ConstMatrixView(T).init(A, nt, nt);
             const xv_s = try jabr.MatrixView(T).init(X, nt, nrhs);
             for (threads) |t| {
-                var best: f64 = std.math.inf(f64);
+                var samples: [64]f64 = undefined;
+                var nsamp: usize = 0;
                 for (0..left_reps + 1) |r| {
                     @memcpy(X, X0);
                     const t0 = now();
@@ -451,10 +571,15 @@ fn benchTri(
                         .threads = t,
                     });
                     const dt = elapsedMs(t0, now());
-                    if (r > 0) best = @min(best, dt);
+                    if (r > 0) {
+                        samples[nsamp] = dt;
+                        nsamp += 1;
+                    }
                 }
-                try emit("sugar_{s}\t{s}\t{d}\t{d}\t{d}\t{d}\t{d}\t{d:.4}\t{d:.2}\n", .{
-                    op.op, tag, t, nt, nt, nrhs, left_reps, best, left_work / (best * 1e6),
+                const st = summarize(samples[0..nsamp]);
+                try emitRawSugar(op.op, tag, t, nt, nt, nrhs, samples[0..nsamp]);
+                try emitSummary("sugar_{s}\t{s}\t{d}\t{d}\t{d}\t{d}\t{d}\t{d:.4}\t{d:.4}\t{d:.2}\t{d:.2}\n", .{
+                    op.op, tag, t, nt, nt, nrhs, left_reps, st.min, st.med, st.cv, left_work / (st.min * 1e6),
                 });
             }
         }
@@ -468,22 +593,29 @@ fn benchTri(
         const name = if (uplo == .lower) "trsm_right_lower" else "trsm_right_upper";
         if (uplo == .lower) fillLower(T, Ar, nrhs, 13) else fillUpper(T, Ar, nrhs, 13);
         for (threads) |t| {
-            var best: f64 = std.math.inf(f64);
+            var samples: [64]f64 = undefined;
+            var nsamp: usize = 0;
             for (0..right_reps + 1) |r| {
                 @memcpy(X, X0);
                 const t0 = now();
                 try B.trsmRaw(ws, .right, uplo, .no, .non_unit, Ar.ptr, nrhs, X.ptr, nrhs, nt, nrhs, oneVal(T), t);
                 const dt = elapsedMs(t0, now());
-                if (r > 0) best = @min(best, dt);
+                if (r > 0) {
+                    samples[nsamp] = dt;
+                    nsamp += 1;
+                }
             }
-            try emit("{s}\t{s}\t{d}\t{d}\t{d}\t{d}\t{d}\t{d:.4}\t{d:.2}\n", .{
-                name, tag, t, nt, nrhs, nrhs, right_reps, best, right_work / (best * 1e6),
+            const st = summarize(samples[0..nsamp]);
+            try emitRaw(name, tag, t, nt, nrhs, nrhs, samples[0..nsamp]);
+            try emitSummary("{s}\t{s}\t{d}\t{d}\t{d}\t{d}\t{d}\t{d:.4}\t{d:.4}\t{d:.2}\t{d:.2}\n", .{
+                name, tag, t, nt, nrhs, nrhs, right_reps, st.min, st.med, st.cv, right_work / (st.min * 1e6),
             });
         }
         const ar_s = try jabr.ConstMatrixView(T).init(Ar, nrhs, nrhs);
         const xr_s = try jabr.MatrixView(T).init(X, nt, nrhs);
         for (threads) |t| {
-            var best: f64 = std.math.inf(f64);
+            var samples: [64]f64 = undefined;
+            var nsamp: usize = 0;
             for (0..right_reps + 1) |r| {
                 @memcpy(X, X0);
                 const t0 = now();
@@ -493,10 +625,15 @@ fn benchTri(
                     .threads = t,
                 });
                 const dt = elapsedMs(t0, now());
-                if (r > 0) best = @min(best, dt);
+                if (r > 0) {
+                    samples[nsamp] = dt;
+                    nsamp += 1;
+                }
             }
-            try emit("sugar_{s}\t{s}\t{d}\t{d}\t{d}\t{d}\t{d}\t{d:.4}\t{d:.2}\n", .{
-                name, tag, t, nt, nrhs, nrhs, right_reps, best, right_work / (best * 1e6),
+            const st = summarize(samples[0..nsamp]);
+            try emitRawSugar(name, tag, t, nt, nrhs, nrhs, samples[0..nsamp]);
+            try emitSummary("sugar_{s}\t{s}\t{d}\t{d}\t{d}\t{d}\t{d}\t{d:.4}\t{d:.4}\t{d:.2}\t{d:.2}\n", .{
+                name, tag, t, nt, nrhs, nrhs, right_reps, st.min, st.med, st.cv, right_work / (st.min * 1e6),
             });
         }
     }
@@ -527,6 +664,7 @@ fn benchType(
 pub fn main(init: std.process.Init) !void {
     g_io = init.io;
     var full = false;
+    raw_mode = false;
     var types_arg: []const u8 = "f64,f32,c64,c32";
     var threads_arg: []const u8 = "1,4";
     var args = try init.minimal.args.iterateAllocator(init.gpa);
@@ -535,6 +673,8 @@ pub fn main(init: std.process.Init) !void {
     while (args.next()) |a| {
         if (std.mem.eql(u8, a, "--full")) {
             full = true;
+        } else if (std.mem.eql(u8, a, "--raw")) {
+            raw_mode = true;
         } else if (std.mem.startsWith(u8, a, "--types=")) {
             types_arg = a["--types=".len..];
         } else if (std.mem.startsWith(u8, a, "--threads=")) {
@@ -576,7 +716,9 @@ pub fn main(init: std.process.Init) !void {
             return error.InvalidArgument;
         }
     }
-    try emit("op\ttype\tthreads\tm\tn\tk\treps\tms\tgflops\n", .{});
+    if (!raw_mode) {
+        try emit("op\ttype\tthreads\tm\tn\tk\treps\tmin_ms\tmedian_ms\tcv_pct\tgflops\n", .{});
+    }
     var it = std.mem.splitScalar(u8, types_arg, ',');
     while (it.next()) |ts| {
         if (std.mem.eql(u8, ts, "f64")) {
