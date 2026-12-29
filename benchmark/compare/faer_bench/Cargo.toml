@@ -1,0 +1,13 @@
+[package]
+name = "faer_bench"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+faer = { version = "0.22", default-features = false, features = ["std", "rayon"] }
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1

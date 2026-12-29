@@ -6,3 +6,6 @@ native/zig-out/
 benchmark-results/
 __pycache__/
 docs/site/
+# The comparison harness pins its benchmark-only dependencies.
+!benchmark/compare/Manifest.toml
+benchmark/compare/faer_bench/target/
