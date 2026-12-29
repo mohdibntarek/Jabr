@@ -255,7 +255,8 @@ try DB.gemmNn(&ws, c, ldc, a, lda, b, ldb, m, n, k, Dual.one(), Dual.zero(), 4);
 
 Built-in Zig floats (`f16`, `f32`, `f64`, `f80`, `f128`, `c_longdouble`) use
 the same `jabr.Blas3(T)` entry point; `f32`/`f64` select the SIMD microkernel,
-all others select the scalar generic microkernel. See
+`jabr.ComplexF32`/`ComplexF64` select split real/imaginary SIMD microkernels,
+and all others select the scalar generic microkernel. See
 [`docs/blas3.md`](docs/blas3.md) for the protocol and details.
 
 ## Benchmarks

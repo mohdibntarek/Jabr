@@ -100,7 +100,8 @@ scratch space) and the full BLAS-3 mutating kernel surface:
     product (TRMM/TRSM scale `B`/`X` by `α` up front),
     accumulates with `_fmac` (fused when the CPU has FMA, else unfused; never
     `muladd`, whose per-call-site choice would make rounding depend on the
-    thread split), and TRSM divides by the diagonal (no
+    thread split; the TRSM diagonal-block substitution uses an unfused
+    multiply and subtract everywhere), and TRSM divides by the diagonal (no
     reciprocal). Summation order still differs between paths, so results agree
     up to rounding; in edge cases near overflow, one path may round to a
     finite value where another gives `Inf`.

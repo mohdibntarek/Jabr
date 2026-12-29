@@ -61,6 +61,9 @@ pub const CacheInfo = struct {
 
 pub const safe_caches = CacheInfo{ .l1d = 32 << 10, .l2 = 1 << 20, .l3 = 8 << 20, .line = 64 };
 
+/// Per-family cache sizes. L3 values are the family's larger parts on
+/// purpose: the packed-B panel is streamed, and measured GEMM throughput on
+/// a smaller-L3 part (i5-1135G7, 8 MB) was 2-7% better with the larger NC.
 fn fallbackCaches() CacheInfo {
     const name = builtin.cpu.model.name;
     const eq = std.mem.eql;
