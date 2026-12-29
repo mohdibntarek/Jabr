@@ -39,28 +39,41 @@ Both implementations use Goto/BLIS-style five-loop blocking:
 1. Cache blocks are derived at comptime in Zig from the target architecture and
    cache hierarchy (`native/src/blas3_config.zig`; `KC/MC/NC` tuned per type,
    with AVX2/AVX-512 register tiles) and mirrored in Julia's typed blocking
-   helpers (`KC = 1024/2048`, `MC = 288/384`, `NC = 2304` for f64/f32).
+   helpers (`KC = 256`; e.g. f64 `MC = 480, NC = 4080`, f32
+   `MC = 960, NC = 4080`, complex `MC = 240/639`).
 2. Packed A micro-panels (`MR × KCP`, `KUNROLL` padded) and packed B
    micro-panels (`KCP × NR`, `NR = NRV × VW`, with `VW = 4` f64 / `8` f32);
    register tile shapes are selected by a load/register model (e.g. f64
-   `4×12` and f32 `6×16` on AVX2).
+   `4×12`, f32 `6×16`, complex `3×4`/`3×8` in Julia and `1×12`/`1×24` in
+   Zig). Zig's SIMD microkernel prefetches the next packed A and B lines.
 3. Fast full-tile microkernels add directly into pre-scaled `C`; partial edge
-   tiles and masked triangle tiles use a bounds-aware store path. `α` is folded
-   into packed A (or the left operand); `β` scaling is applied once on the
-   output (or selected triangle) before accumulation.
+   tiles and masked triangle tiles use a bounds-aware store path that only
+   accumulates the active vector groups for narrow column tails (for example
+   f64 4/8-column tails and complex partial panels), avoiding full-width work
+   on edge tiles. `α` is folded into packed A (or the left operand); `β`
+   scaling is applied once on the output (or selected triangle) before
+   accumulation.
 4. Complex `ComplexF32`/`ComplexF64` operands use the same packed/blocked
    drivers with split real/imaginary packed panels and vectorized complex
    microkernels (`(a·b).re = aᵣbᵣ − aᵢbᵢ`, `(a·b).im = aᵣbᵢ + aᵢbᵣ`), so
    conjugation/transposition happens during packing with no extra copies.
-5. Threading partitions output columns (GEMM/SYMM/SYRK/SYMM families) or
-   independent solution columns/rows (TRMM/TRSM) into disjoint strips; every
-   output element is produced by one worker with the same k-ascending order as
-   the serial path, so results are bitwise identical across thread counts.
+   Complex transposed packing and triangular diagonal split/merge use SIMD
+   shuffle kernels.
+5. Threading partitions output columns (GEMM/SYMM/SYRK families) or triangular
+   column/row work (TRMM/TRSM) into disjoint strips; every output element is
+   produced by one worker with the same k-ascending order as the serial path,
+   so results are bitwise identical across thread counts. Full-output GEMM
+   cooperatively packs shared A panels across workers and splits columns into
+   equal strips; triangular modes split contiguous column ranges by estimated
+   triangular work (using mirrored tile pairs when tile counts divide evenly).
+   Left-side TRMM/TRSM copy narrow solution-column panels into private compact
+   workspace buffers when space permits, avoiding shared-row cache contention.
 6. TRSM uses blocked/recursive triangular solves with packed GEMM trailing
    updates; above `TRSM_REC_MIN` the solve splits recursively (deep-k GEMMs)
    and TRMM recursively splits its triangular multiply. TRSM divides by the
    diagonal (never a reciprocal), preserving subnormal behavior; TRSM/TRMM
-   diagonal block kernels vectorize across right-hand-side columns.
+   diagonal block kernels vectorize across right-hand-side columns, including
+   vectorized transposed-A access in the update path.
 
 ### Generic scalar path
 

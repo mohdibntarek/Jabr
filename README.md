@@ -26,9 +26,12 @@ BLAS-3 implementations in Julia and Zig:
 - **Independent tests:** `Pkg.test()` tests the Julia implementation;
   `zig build test` tests the Zig implementation (including `f16` and a custom
   dual-number type).
-- **Benchmarks:** `benchmark/bench_blas3.jl` compares Julia and Zig at **1 and
-  4 threads** against **OpenBLAS** (reference through Julia's standard
-  library, not a package dependency).
+- **Benchmarks:** `benchmark/bench_blas3.jl` compares Julia and Zig at **1, 4,
+  and 8 threads** against **OpenBLAS** (reference through Julia's standard
+  library, not a package dependency) using isolated pinned worker processes
+  and paired, alternating-order rounds with min/median/variance reporting;
+  `benchmark/bench_external.jl` optionally adds **MKL** and **BLIS** via CBLAS
+  using the same methodology and no extra package dependencies.
 - **Docs and CI:** dependency-free Markdown docs + checker, published to
   [GitHub Pages](https://mohdibntarek.github.io/Jabr/) by a docs workflow
   (with a per-PR docs preview), and a CI workflow for Zig and Julia tests.
@@ -70,7 +73,8 @@ native/
   bench/bench_blas3.zig native Zig benchmark CLI (TSV output)
   examples/usage.zig    Zig usage example (`zig build example`)
 examples/usage.jl       Julia usage example
-benchmark/bench_blas3.jl Julia + Zig + OpenBLAS orchestration and table
+benchmark/bench_blas3.jl isolated paired/alternating Julia + Zig + OpenBLAS benchmark harness
+benchmark/bench_external.jl optional MKL/BLIS CBLAS external comparison
 docs/
   api.md                ergonomic API, column-major mapping, workspaces, wrappers
 scripts/check_docs.jl   docs validation (files, fences, links)
@@ -100,9 +104,11 @@ cd ..
 # Julia usage example
 JULIA_NUM_THREADS=4 julia --startup-file=no --project=. examples/usage.jl
 
-# Combined Julia + Zig + OpenBLAS benchmark (1 and 4 threads)
-JULIA_NUM_THREADS=4 julia --startup-file=no --project=. benchmark/bench_blas3.jl
-JULIA_NUM_THREADS=4 julia --startup-file=no --project=. benchmark/bench_blas3.jl --full
+# Combined Julia + Zig + OpenBLAS benchmark (default 1, 4, and 8 threads)
+julia --startup-file=no --project=. benchmark/bench_blas3.jl --pin
+julia --startup-file=no --project=. benchmark/bench_blas3.jl --full --pin
+# Optional MKL/BLIS comparison (set JABR_MKL_LIB / JABR_BLIS_LIB)
+julia --startup-file=no --project=. benchmark/bench_external.jl --pin --threads=4,8
 
 # Docs checks and local HTML render
 julia --startup-file=no scripts/check_docs.jl
@@ -317,8 +323,10 @@ The interactive benchmark tables (filter by kernel, thread count, number type,
 and language, including Julia, Zig, and OpenBLAS) live in
 [`docs/benchmarking.md`](docs/benchmarking.md). Reproduce them with
 [`benchmark/bench_blas3.jl`](benchmark/bench_blas3.jl) (the quick run or
-`--full`), which drives both the pure-Julia kernels and the native Zig
-benchmark binary.
+`--full`), which drives the pure-Julia kernels, the native Zig benchmark
+binary, and OpenBLAS in isolated pinned worker processes over paired,
+alternating-order rounds and reports minimum times plus min/median/CV%
+dispersion.
 
 ## Documentation
 
@@ -326,7 +334,7 @@ benchmark binary.
 - [`docs/api.md`](docs/api.md) — ergonomic matrix API, zero-copy wrappers, column-major mapping, workspaces, Zig `MatrixView`
 - [`docs/architecture.md`](docs/architecture.md) — layout, module structure, threading and scalar protocol
 - [`docs/blas3.md`](docs/blas3.md) — kernel contracts, SIMD + generic scalar design, limits
-- [`docs/benchmarking.md`](docs/benchmarking.md) — full 1/4-thread Julia/Zig/OpenBLAS results and methodology
+- [`docs/benchmarking.md`](docs/benchmarking.md) — full 1/4/8-thread Julia/Zig/OpenBLAS results and methodology
 
 The rendered docs are published at **https://mohdibntarek.github.io/Jabr/** (built and deployed by
 `.github/workflows/docs.yml` on every push to `main`). Each pull request from
