@@ -10090,7 +10090,11 @@ pub fn Blas3(comptime Real: type) type {
                         }
                         const prr = invR[c];
                         const prs = invI[c];
-                        s = .{ .re = prr * s.re + prs * s.im, .im = prr * s.im - prs * s.re };
+                        // Read both parts first: assigning a struct literal to `s` writes
+                        // `s.re` before `.im` is evaluated.
+                        const sre = s.re;
+                        const sim = s.im;
+                        s = .{ .re = prr * sre + prs * sim, .im = prr * sim - prs * sre };
                         xrow[c] = s;
                     }
                 } else {
@@ -10104,7 +10108,11 @@ pub fn Blas3(comptime Real: type) type {
                         }
                         const prr = invR[cc];
                         const prs = invI[cc];
-                        s = .{ .re = prr * s.re + prs * s.im, .im = prr * s.im - prs * s.re };
+                        // Read both parts first: assigning a struct literal to `s` writes
+                        // `s.re` before `.im` is evaluated.
+                        const sre = s.re;
+                        const sim = s.im;
+                        s = .{ .re = prr * sre + prs * sim, .im = prr * sim - prs * sre };
                         xrow[cc] = s;
                     }
                 }
