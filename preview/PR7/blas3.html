@@ -5,10 +5,16 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>BLAS-3 kernels — Jabr docs</title>
 <style>:root { color-scheme: light dark; --bg:#ffffff; --fg:#1f2328; --muted:#59636e;
-  --accent:#0969da; --border:#d0d7de; --code:#f6f8fa; --side:#f6f8fa; }
+  --accent:#0969da; --border:#d0d7de; --code:#f6f8fa; --side:#f6f8fa;
+  --hl-comment:#59636e; --hl-string:#0a3069; --hl-keyword:#cf222e;
+  --hl-type:#953800; --hl-fn:#8250df; --hl-number:#0550ae;
+  --hl-macro:#116329; --hl-variable:#0550ae; }
 @media (prefers-color-scheme: dark) { :root { --bg:#0d1117; --fg:#e6edf3;
   --muted:#8b949e; --accent:#58a6ff; --border:#30363d; --code:#161b22;
-  --side:#010409; } }
+  --side:#010409;
+  --hl-comment:#8b949e; --hl-string:#a5d6ff; --hl-keyword:#ff7b72;
+  --hl-type:#ffa657; --hl-fn:#d2a8ff; --hl-number:#79c0ff;
+  --hl-macro:#7ee787; --hl-variable:#79c0ff; } }
 * { box-sizing: border-box; }
 body { margin:0; font: 16px/1.6 -apple-system,BlinkMacSystemFont,"Segoe UI",
   Helvetica,Arial,sans-serif; background:var(--bg); color:var(--fg); }
@@ -45,6 +51,14 @@ blockquote { margin:1rem 0; padding:.4rem 1rem; border-left:4px solid var(--bord
   nav.sidebar { position:static; height:auto; border-right:0; border-bottom:1px solid var(--border); }
   main { padding:1.25rem; }
 }
+.hl-comment { color:var(--hl-comment); font-style:italic; }
+.hl-string { color:var(--hl-string); }
+.hl-keyword { color:var(--hl-keyword); font-weight:600; }
+.hl-type { color:var(--hl-type); }
+.hl-fn { color:var(--hl-fn); }
+.hl-number { color:var(--hl-number); }
+.hl-macro, .hl-builtin { color:var(--hl-macro); }
+.hl-variable, .hl-flag { color:var(--hl-variable); }
 </style>
 </head>
 <body>
@@ -78,22 +92,22 @@ blockquote { margin:1rem 0; padding:.4rem 1rem; border-left:4px solid var(--bord
 <p><code>trsm_lower&#33;</code>/<code>trsm_upper&#33;</code> use 64-row blocked substitution plus <code>gemm_nn&#33;</code> trailing updates.</p>
 <h3>Generic scalar path</h3>
 <p>Jabr&#39;s Julia implementation supports scalar types closed under <code>&#43;</code>, <code>-</code>, <code>*</code>, <code>/</code> &#40;floating-point, complex, <code>BigFloat</code>, dual numbers…&#41; via scalar fallback loops; integer and <code>Bool</code> element types are not supported. It is tested with <code>BigFloat</code>, <code>Float16</code>, and <code>ComplexF64</code>. Note <code>syrk_lower&#33;</code> computes <code>A·Aᵀ</code> &#40;not the Hermitian <code>A·Aᴴ</code>&#41; for complex inputs. Zig&#39;s <code>jabr.Blas3&#40;T&#41;</code> supports any custom scalar at comptime via <code>ScalarOps&#40;T&#41;</code>; the generic microkernel is <code>4×4</code> scalar accumulators using the same packed/blocked driver. Custom Zig types must be commutative &#40;the kernels reorder products freely; quaternion-like types are not supported&#41; and implement static methods:</p>
-<pre><code class="language-zig">const MyScalar &#61; struct &#123;
-    pub fn zero&#40;&#41; MyScalar &#123; ... &#125;
-    pub fn one&#40;&#41; MyScalar &#123; ... &#125;
-    pub fn add&#40;a: MyScalar, b: MyScalar&#41; MyScalar &#123; ... &#125;
-    pub fn sub&#40;a: MyScalar, b: MyScalar&#41; MyScalar &#123; ... &#125;
-    pub fn mul&#40;a: MyScalar, b: MyScalar&#41; MyScalar &#123; ... &#125;
-    pub fn div&#40;a: MyScalar, b: MyScalar&#41; MyScalar &#123; ... &#125;
-    pub fn mulAdd&#40;a: MyScalar, b: MyScalar, c: MyScalar&#41; MyScalar &#123; ... &#125;
-    pub fn neg&#40;a: MyScalar&#41; MyScalar &#123; ... &#125;
-    pub fn isZero&#40;a: MyScalar&#41; bool &#123; ... &#125;
-    pub fn isOne&#40;a: MyScalar&#41; bool &#123; ... &#125;
-&#125;;
+<pre><code class="language-zig"><span class="hl-keyword">const</span> <span class="hl-type">MyScalar</span> = <span class="hl-keyword">struct</span> {
+    <span class="hl-keyword">pub</span> <span class="hl-keyword">fn</span> <span class="hl-fn">zero</span>() <span class="hl-type">MyScalar</span> { ... }
+    <span class="hl-keyword">pub</span> <span class="hl-keyword">fn</span> <span class="hl-fn">one</span>() <span class="hl-type">MyScalar</span> { ... }
+    <span class="hl-keyword">pub</span> <span class="hl-keyword">fn</span> <span class="hl-fn">add</span>(a: <span class="hl-type">MyScalar</span>, b: <span class="hl-type">MyScalar</span>) <span class="hl-type">MyScalar</span> { ... }
+    <span class="hl-keyword">pub</span> <span class="hl-keyword">fn</span> <span class="hl-fn">sub</span>(a: <span class="hl-type">MyScalar</span>, b: <span class="hl-type">MyScalar</span>) <span class="hl-type">MyScalar</span> { ... }
+    <span class="hl-keyword">pub</span> <span class="hl-keyword">fn</span> <span class="hl-fn">mul</span>(a: <span class="hl-type">MyScalar</span>, b: <span class="hl-type">MyScalar</span>) <span class="hl-type">MyScalar</span> { ... }
+    <span class="hl-keyword">pub</span> <span class="hl-keyword">fn</span> <span class="hl-fn">div</span>(a: <span class="hl-type">MyScalar</span>, b: <span class="hl-type">MyScalar</span>) <span class="hl-type">MyScalar</span> { ... }
+    <span class="hl-keyword">pub</span> <span class="hl-keyword">fn</span> <span class="hl-fn">mulAdd</span>(a: <span class="hl-type">MyScalar</span>, b: <span class="hl-type">MyScalar</span>, c: <span class="hl-type">MyScalar</span>) <span class="hl-type">MyScalar</span> { ... }
+    <span class="hl-keyword">pub</span> <span class="hl-keyword">fn</span> <span class="hl-fn">neg</span>(a: <span class="hl-type">MyScalar</span>) <span class="hl-type">MyScalar</span> { ... }
+    <span class="hl-keyword">pub</span> <span class="hl-keyword">fn</span> <span class="hl-fn">isZero</span>(a: <span class="hl-type">MyScalar</span>) <span class="hl-type">bool</span> { ... }
+    <span class="hl-keyword">pub</span> <span class="hl-keyword">fn</span> <span class="hl-fn">isOne</span>(a: <span class="hl-type">MyScalar</span>) <span class="hl-type">bool</span> { ... }
+};
 
-const B &#61; jabr.Blas3&#40;MyScalar&#41;;
-var ws &#61; try B.Workspace.init&#40;allocator, io, 4&#41;; // io: concurrency-capable std.Io; 4 &#61; max_threads
-try B.gemmNn&#40;&amp;ws, c, ldc, a, lda, b, ldb, m, n, k, MyScalar.one&#40;&#41;, MyScalar.zero&#40;&#41;, 4&#41;;</code></pre>
+<span class="hl-keyword">const</span> B = jabr.<span class="hl-type">Blas3</span>(<span class="hl-type">MyScalar</span>);
+<span class="hl-keyword">var</span> ws = <span class="hl-keyword">try</span> B.<span class="hl-type">Workspace</span>.<span class="hl-fn">init</span>(allocator, io, <span class="hl-number">4</span>); <span class="hl-comment">// io: concurrency-capable std.Io; 4 = max_threads</span>
+<span class="hl-keyword">try</span> B.<span class="hl-fn">gemmNn</span>(&amp;ws, c, ldc, a, lda, b, ldb, m, n, k, <span class="hl-type">MyScalar</span>.<span class="hl-fn">one</span>(), <span class="hl-type">MyScalar</span>.<span class="hl-fn">zero</span>(), <span class="hl-number">4</span>);</code></pre>
 <p>Built-in Zig floats <code>f16</code>, <code>f80</code>, <code>f128</code>, <code>c_longdouble</code> work with the same <code>jabr.Blas3&#40;T&#41;</code> entry point without implementing a protocol. The Zig tests include <code>f16</code> and a custom <code>Dual</code> type through GEMM, SYRK, and TRSM, plus compile-time instantiation for wider built-in floats.</p>
 <h2>Current limits</h2>
 <ul>
