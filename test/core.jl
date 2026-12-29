@@ -269,6 +269,28 @@ end
     end
 end
 
+@testset "Packed-B direct-A GEMM is bitwise identical across thread counts" begin
+    # Above the direct-kernel work limit, the real GEMM path packs B and reads
+    # A directly. Its rounding must not depend on the worker partition or
+    # workspace sizing, including when n spans more than one packed N block.
+    for (T, m, n, k) in ((Float64, 512, 503, 67), (Float32, 512, 505, 523),
+                         (Float64, 128, 2101, 128), (Float32, 128, 2063, 512))
+        for (transa, transb) in (('N', 'N'), ('N', 'T'))
+            lda = transa == 'N' ? k : m
+            ldb = transb == 'N' ? n : k
+            A = rand_vec(T, transa == 'N' ? m * lda : k * lda, 280)
+            B = rand_vec(T, transb == 'N' ? k * ldb : n * ldb, 281)
+            Cs = map((1, 2, 3, 4)) do nt
+                C = rand_vec(T, m * n, 282)
+                JB.gemm!(JB.Workspace(T, nt), C, n, A, lda, B, ldb, m, n, k,
+                         T(1.3), T(-0.4); transa=transa, transb=transb, threads=nt)
+                C
+            end
+            @test all(==(Cs[1]), Cs)
+        end
+    end
+end
+
 @testset "Parallel worker dispatch" begin
     nmax = max(2, min(Threads.nthreads(), 8))
     # Every share index runs exactly once, for varying worker counts.

@@ -175,17 +175,19 @@ function jabr_julia(::Type{T}, c::Case, P, t) where {T}
     ws = Workspace(T, t)
     m, n, k = c.m, c.n, c.k
     if c.op in (:gemm_nn, :gemm_nt)
-        a, b = rowmajor(P.A), rowmajor(P.B); C = zeros(T, m * n)
-        call = c.op == :gemm_nn ? (() -> gemm_nn!(ws, C, n, a, k, b, n, m, n, k; threads = t)) :
-                                  (() -> gemm_nt!(ws, C, n, a, k, b, k, m, n, k; threads = t))
-        return Runner(call, noop, (i, j) -> C[(i - 1) * n + j])
+        # Keep branch-local names distinct: reassigning `a` or `C` in another
+        # branch would box the captured variables and penalize every call.
+        a_g, b_g = rowmajor(P.A), rowmajor(P.B); C_g = zeros(T, m * n)
+        call_g = c.op == :gemm_nn ? (() -> gemm_nn!(ws, C_g, n, a_g, k, b_g, n, m, n, k; threads = t)) :
+                                    (() -> gemm_nt!(ws, C_g, n, a_g, k, b_g, k, m, n, k; threads = t))
+        return Runner(call_g, noop, (i, j) -> C_g[(i - 1) * n + j])
     elseif c.op == :syrk_lower
-        a = rowmajor(P.A); C = zeros(T, n * n)
-        return Runner(() -> syrk_lower!(ws, C, n, a, k, n, k; threads = t), noop, (i, j) -> C[(i - 1) * n + j])
+        a_s = rowmajor(P.A); C_s = zeros(T, n * n)
+        return Runner(() -> syrk_lower!(ws, C_s, n, a_s, k, n, k; threads = t), noop, (i, j) -> C_s[(i - 1) * n + j])
     else
-        L = rowmajor(P.T); x0 = rowmajor(P.X0); X = copy(x0)
-        f = c.op == :trsm_lower ? trsm_lower! : trsm_upper!
-        return Runner(() -> f(ws, L, m, X, n, m, n; threads = t), () -> copyto!(X, x0), (i, j) -> X[(i - 1) * n + j])
+        L_t = rowmajor(P.T); x0_t = rowmajor(P.X0); X_t = copy(x0_t)
+        f_t = c.op == :trsm_lower ? trsm_lower! : trsm_upper!
+        return Runner(() -> f_t(ws, L_t, m, X_t, n, m, n; threads = t), () -> copyto!(X_t, x0_t), (i, j) -> X_t[(i - 1) * n + j])
     end
 end
 
