@@ -53,7 +53,7 @@ implementations.
 | `benchmark/compare/` | Comparison with other permissively licensed libraries: `compare.jl`, the faer runner, a pinned environment and raw results; run manually, never in CI |
 | `native/examples/usage.zig` | Zig usage example shown in the docs; run in CI |
 | `examples/usage.jl` | Julia usage example shown in the docs; run in CI |
-| `benchmark/bench_blas3.jl` | Runs Julia + OpenBLAS reference + native Zig CLI, merges 1/4-thread tables |
+| `benchmark/bench_blas3.jl` | Paired/alternating Julia + OpenBLAS reference + native Zig CLI, merges 1/4/8-thread tables and dispersion stats |
 | `test/runtests.jl` | Julia tests: f32/f64, complex, generic types, threaded equivalence, errors; includes `test/coverage_matrix.jl`, `test/api.jl` and `test/blas3_extended.jl` |
 | `docs/` | Markdown documentation (ergonomic API, architecture, kernels, benchmarks) |
 | `scripts/check_docs.jl` | Dependency-free docs validation (files, fences, links) |
@@ -191,8 +191,16 @@ owns its buffers, so `Threads.@spawn` is safe. Dimensions are checked from
   scalar type. Zig derives them at comptime from the target's vector width,
   register count and cache sizes (`native/src/blas3_config.zig`); Julia uses
   fixed per-type tables (`_mr`/`_nr`/`_kc`/`_mc`/`_nc` in
-  `src/blas3_julia.jl`). `α` is folded into packed A and `β` is applied to
-  `C` once before accumulation.
+  `src/blas3_julia.jl`; e.g. f64 `KC=256, MC=480, NC=4080`). `α` is folded
+  into packed A and `β` is applied to `C` once before accumulation.
+- **Scheduling and packing:** full-output GEMMs split columns into equal
+  strips and cooperatively pack shared A panels in parallel (tall-skinny
+  GEMMs split rows instead); triangular rank-k/triangular-MM modes split
+  columns by estimated triangular work, in slot-wide sub-strips.
+  Left-side TRSM/TRMM use compact private column-panel buffers when workspace
+  space permits and solve diagonal blocks with vectorized column kernels;
+  complex diagonal solves split/merge re/im vectors with shuffles. Zig's SIMD
+  microkernel prefetches the next packed A/B lines.
 - **Ownership:** Julia workspaces own plain `Vector` buffers; Zig workspaces
   own allocator-backed slices and require `deinit`. Each implementation
   consumes caller-provided row-major buffers directly.
@@ -205,6 +213,7 @@ test/runtests.jl -> Pkg.test() -> Julia sugar + kernels + wrappers + generic typ
 native/src/jabr.zig ─► zig build test ─► f32/f64 + f16 + custom Dual + threads
 native/bench/bench_blas3.zig ─► zig build bench ─► TSV
 benchmark/bench_blas3.jl -> Julia + OpenBLAS + Zig TSV + sugar overhead -> Markdown tables
+benchmark/bench_external.jl -> optional Julia/Zig/OpenBLAS/MKL/BLIS CBLAS comparison
 docs/*.md ─► check_docs.jl (links/fences) ─► build_docs.jl ─► docs/site/*.html
 .github/workflows/ci.yml ─► Zig tests (+ bench compile check) + Julia tests
 .github/workflows/docs.yml ─► build docs/site ─► gh-pages: / (main), preview/PR<n>/ (PRs)

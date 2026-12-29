@@ -7,19 +7,46 @@ comparison:
 
 ```sh
 cd native && zig build bench -Doptimize=ReleaseFast && cd ..
-JULIA_NUM_THREADS=4 julia --startup-file=no --project=. benchmark/bench_blas3.jl
-JULIA_NUM_THREADS=4 julia --startup-file=no --project=. benchmark/bench_blas3.jl --full
+julia --startup-file=no --project=. benchmark/bench_blas3.jl --pin
+julia --startup-file=no --project=. benchmark/bench_blas3.jl --full --pin
 ```
 
-The script:
+For an optional comparison against Intel MKL and BLIS, point `JABR_MKL_LIB`
+and `JABR_BLIS_LIB` at the shared libraries (or let the script find an
+`mkl_rt` artifact under `~/.julia/artifacts`, and set `JABR_BLIS_DIR` or
+`JABR_BLIS_LIB` for BLIS), then run:
 
-1. auto-relaunches with `JULIA_NUM_THREADS=4` if needed;
-2. runs the native Zig benchmark binary (`native/zig-out/bin/bench_blas3`, or
-   `JABR_ZIG_BENCH=<path>`) and parses its TSV output;
-3. runs the pure-Julia kernels (`Jabr.JuliaBlas3`) and OpenBLAS
-   (`LinearAlgebra.BLAS`, standard library only) at **1 and 4 threads**;
-4. records the minimum of 3/7/15 repetitions depending on operation size and
-   reports milliseconds, GFLOP/s, and time ratios to OpenBLAS;
+```sh
+julia --startup-file=no --project=. benchmark/bench_external.jl --pin --threads=4,8 --rounds=2
+```
+
+The main benchmark script:
+
+1. parses `--threads=1,4,8` (default **1, 4, and 8 threads**), `--rounds=N`
+   (default 2 paired rounds), and `--pin` (or `JABR_BENCH_PIN=1`) to pin to
+   performance cores by selecting **one logical CPU per physical P-core**:
+   Windows uses `GetLogicalProcessorInformationEx` to detect the highest
+   efficiency class (e.g. mask `0x5555` on the 8-P-core/8-E-core i9-12900K),
+   and Linux reads `thread_siblings_list` and max frequency; the fallback is
+   logical CPUs 0–15. Worker processes inherit the parent's affinity;
+2. runs every candidate in its **own worker process for each thread count** —
+   the pure-Julia kernels (`Jabr.JuliaBlas3`, launched with
+   `JULIA_NUM_THREADS=th` and `JULIA_THREAD_SLEEP_THRESHOLD=1000`), the native
+   Zig benchmark binary (`native/zig-out/bin/bench_blas3`, or
+   `JABR_ZIG_BENCH=<path>` with `--raw --threads=th`), and OpenBLAS
+   (`LinearAlgebra.BLAS`, standard library only, in a single-threaded Julia
+   worker with `BLAS.set_num_threads(th)`) — so one library's spinning thread
+   pool cannot steal cores from another candidate;
+3. pairs the candidates in each round and **alternates their execution order**
+   across rounds (Julia, Zig, OpenBLAS, then OpenBLAS, Zig, Julia), and
+   alternates ascending/descending thread-count order across rounds;
+4. warms up each row and records 5/9/15 per-repetition samples depending on
+   operation size, resetting TRSM/TRMM inputs before each timed repetition;
+   the worker collects garbage and disables GC during timed repetitions so
+   collector pauses do not contaminate individual samples. The parent pools
+   samples across paired rounds and reports the **minimum** milliseconds,
+   GFLOP/s, and time ratios to OpenBLAS, plus a `Timing dispersion` table with
+   min / median / CV% for representative kernels;
 5. benchmarks low-level equivalent calls against the sugar API (GEMM NN/NT,
    SYRK lower/upper normal/transposed, and TRSM left/right, transposed/unit)
    and prints a `Sugar API overhead` table with the ratio for Julia and Zig.
@@ -28,510 +55,971 @@ The benchmark covers the real and complex kernel families: GEMM NN/NT/TN/TT
 (and NC for complex), SYRK lower/upper and transposed, SYR2K lower/upper,
 complex HERK/HER2K, SYMM/HEMM left/right, TRMM left, and TRSM left/right with
 transposed and unit-diagonal variants. Both native implementations run
-single-threaded or with up to 4 threads via their workspace/threads arguments;
+single-threaded or with up to 8 threads via their workspace/threads arguments;
 small problems or short trailing updates may use fewer workers than requested.
 OpenBLAS is used only as a benchmark reference through Julia's standard
 library; it is not a package dependency of Jabr.
 
+The optional `benchmark/bench_external.jl` uses the same isolated-worker,
+topology-aware pinning, paired/alternating-round, GC-isolated methodology and
+loads MKL/BLIS CBLAS symbols directly through `Libdl` (no extra Julia package
+dependencies). It benchmarks a representative subset (GEMM NN/NT/TN/TT and NC,
+SYRK lower/upper, SYR2K/HER2K lower/upper, HERK, SYMM/HEMM left lower, TRMM
+left lower, TRSM left lower/transposed/unit and right upper for all four
+scalar types) and prints per-kernel tables plus a geometric-mean time-ratio
+summary against OpenBLAS, MKL, and BLIS.
+
 The HTML documentation embeds this page with interactive selectors for
 **kernel**, **threads**, **number type** (Float64/Float32/ComplexF64/ComplexF32),
 and **language** (Julia/Zig/OpenBLAS/All). The main per-thread tables below are
-the full recorded output rendered into those selectors; the sugar-overhead
-table at the end is static.
+the full recorded output rendered into those selectors; the sugar-overhead,
+timing-dispersion, and external-backend tables are static. Run the harness on an
+idle machine; despite isolated workers, GC isolation, and alternating paired
+rounds, background Windows processes, CPU frequency, and thermal drift still
+affect absolute timings, so compare rows within one recorded snapshot and check
+the dispersion table for variance.
 
 ## Recorded full snapshot
 
-Environment: Intel Core i5-1135G7 (4 cores), Linux, Julia 1.12.6, Zig 0.17.0,
-OpenBLAS from Julia's standard library.
+Environment: Intel Core i9-12900K (8 P-cores pinned, one logical CPU per
+physical P-core), Windows, Julia 1.12.6, Zig 0.17.0. Run with
+`--threads=1,4,8 --rounds=2 --pin`; each cell is the minimum milliseconds over
+the samples pooled across both alternating-order paired rounds.
 
-On this 4-core laptop, 4-thread timings for sub-millisecond 512³ runs are
-bimodal (about 0.7 ms vs 1.5 ms for the same build, depending on frequency and
-scheduling), so compare those rows across several runs.
+The GF/s columns in this snapshot were recorded before the harness counted a
+complex multiply-add as 4 real flops and SYR2K/HER2K as two rank-k products,
+so complex rows understate GF/s by 4x and SYR2K/HER2K rows by a further 2x.
+Milliseconds and time ratios are unaffected.
 
 ### 1 thread Float64
 
 | Kernel | Size | Julia ms | Zig ms | OpenBLAS ms | Julia GF/s | Zig GF/s | OpenBLAS GF/s | Julia/OpenBLAS | Zig/OpenBLAS |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| gemm_nn | 128³ | 0.157 | 0.073 | 0.075 | 26.8 | 57.1 | 55.6 | 2.07x | 0.97x |
-| gemm_nn | 256³ | 0.793 | 0.588 | 0.580 | 42.3 | 57.1 | 57.9 | 1.37x | 1.01x |
-| gemm_nn | 512³ | 7.945 | 4.819 | 4.891 | 33.8 | 55.7 | 54.9 | 1.62x | 0.99x |
-| gemm_nn | 1024³ | 104.025 | 38.936 | 37.882 | 20.6 | 55.1 | 56.7 | 2.75x | 1.03x |
-| gemm_nn | 2048³ | 1006.624 | 308.999 | 303.015 | 17.1 | 55.6 | 56.7 | 3.32x | 1.02x |
-| gemm_nt | 512³ | 7.847 | 5.160 | 4.723 | 34.2 | 52.0 | 56.8 | 1.66x | 1.09x |
-| gemm_tn | 512³ | 8.453 | 5.710 | 4.858 | 31.8 | 47.0 | 55.3 | 1.74x | 1.18x |
-| gemm_tt | 512³ | 8.363 | 5.678 | 5.074 | 32.1 | 47.3 | 52.9 | 1.65x | 1.12x |
-| symm_left_lower | 512³ | 8.432 | 5.032 | 4.786 | 31.8 | 53.4 | 56.1 | 1.76x | 1.05x |
-| symm_right_upper | 512³ | 8.074 | 4.958 | 4.891 | 33.2 | 54.1 | 54.9 | 1.65x | 1.01x |
-| syr2k_lower | 256×128 | 0.571 | 0.398 | 0.324 | 29.4 | 42.2 | 51.8 | 1.76x | 1.23x |
-| syr2k_lower | 512×256 | 3.792 | 2.846 | 2.460 | 35.4 | 47.2 | 54.6 | 1.54x | 1.16x |
-| syr2k_upper | 256×128 | 0.726 | 0.399 | 0.315 | 23.1 | 42.0 | 53.3 | 2.31x | 1.27x |
-| syr2k_upper | 512×256 | 5.359 | 2.882 | 2.455 | 25.0 | 46.6 | 54.7 | 2.18x | 1.17x |
-| syrk_lower | 256×128 | 0.287 | 0.191 | 0.181 | 29.2 | 44.0 | 46.3 | 1.58x | 1.05x |
-| syrk_lower | 512×256 | 1.928 | 1.405 | 1.305 | 34.8 | 47.8 | 51.4 | 1.48x | 1.08x |
-| syrk_lower_t | 256×128 | 0.328 | 0.217 | 0.175 | 25.6 | 38.6 | 47.9 | 1.87x | 1.24x |
-| syrk_lower_t | 512×256 | 2.071 | 1.511 | 1.277 | 32.4 | 44.4 | 52.5 | 1.62x | 1.18x |
-| syrk_upper | 256×128 | 0.359 | 0.199 | 0.172 | 23.3 | 42.2 | 48.7 | 2.09x | 1.15x |
-| syrk_upper | 512×256 | 2.673 | 1.431 | 1.301 | 25.1 | 46.9 | 51.6 | 2.05x | 1.10x |
-| syrk_upper_t | 256×128 | 0.403 | 0.217 | 0.174 | 20.8 | 38.7 | 48.1 | 2.31x | 1.24x |
-| syrk_upper_t | 512×256 | 2.852 | 1.505 | 1.296 | 23.5 | 44.6 | 51.8 | 2.20x | 1.16x |
-| trmm_left_lower | 512×64 | 0.763 | 0.357 | 0.340 | 22.0 | 47.0 | 49.3 | 2.24x | 1.05x |
-| trmm_left_upper | 512×64 | 0.788 | 0.357 | 0.345 | 21.3 | 46.9 | 48.6 | 2.28x | 1.04x |
-| trsm_lower | 512×64 | 0.707 | 0.440 | 0.637 | 23.7 | 38.1 | 26.3 | 1.11x | 0.69x |
-| trsm_lower_t | 512×64 | 0.884 | 0.497 | 0.663 | 19.0 | 33.8 | 25.3 | 1.33x | 0.75x |
-| trsm_lower_unit | 512×64 | 0.698 | 0.467 | 0.631 | 24.0 | 36.0 | 26.6 | 1.11x | 0.74x |
-| trsm_right_lower | 512×64 | 1.158 | 1.141 | 0.101 | 1.8 | 1.8 | 20.7 | 11.42x | 11.25x |
-| trsm_right_upper | 512×64 | 0.621 | 0.617 | 0.098 | 3.4 | 3.4 | 21.3 | 6.32x | 6.28x |
-| trsm_upper | 512×64 | 0.720 | 0.439 | 0.621 | 23.3 | 38.2 | 27.0 | 1.16x | 0.71x |
+| gemm_nn | 128³ | 0.059 | 0.060 | 0.062 | 70.6 | 69.4 | 67.5 | 0.96x | 0.97x |
+| gemm_nn | 256³ | 0.479 | 0.480 | 0.467 | 70.1 | 69.9 | 71.9 | 1.03x | 1.03x |
+| gemm_nn | 512³ | 3.706 | 3.641 | 3.640 | 72.4 | 73.7 | 73.7 | 1.02x | 1.00x |
+| gemm_nt | 512³ | 3.793 | 3.665 | 3.685 | 70.8 | 73.2 | 72.8 | 1.03x | 0.99x |
+| gemm_tn | 512³ | 3.838 | 3.679 | 3.653 | 69.9 | 73.0 | 73.5 | 1.05x | 1.01x |
+| gemm_tt | 512³ | 3.842 | 3.673 | 3.672 | 69.9 | 73.1 | 73.1 | 1.05x | 1.00x |
+| symm_left_lower | 512³ | 3.779 | 3.702 | 3.660 | 71.0 | 72.5 | 73.3 | 1.03x | 1.01x |
+| symm_right_upper | 512³ | 3.786 | 3.684 | 3.651 | 70.9 | 72.9 | 73.5 | 1.04x | 1.01x |
+| syr2k_lower | 256×128 | 0.262 | 0.265 | 0.294 | 32.1 | 31.6 | 28.6 | 0.89x | 0.90x |
+| syr2k_lower | 512×256 | 2.010 | 1.950 | 2.216 | 33.4 | 34.4 | 30.3 | 0.91x | 0.88x |
+| syr2k_upper | 256×128 | 0.271 | 0.272 | 0.293 | 31.0 | 30.8 | 28.7 | 0.93x | 0.93x |
+| syr2k_upper | 512×256 | 2.009 | 1.933 | 2.207 | 33.4 | 34.7 | 30.4 | 0.91x | 0.88x |
+| syrk_lower | 256×128 | 0.132 | 0.132 | 0.155 | 63.7 | 63.5 | 54.2 | 0.85x | 0.85x |
+| syrk_lower | 512×256 | 1.013 | 0.985 | 1.112 | 66.2 | 68.1 | 60.4 | 0.91x | 0.89x |
+| syrk_lower_t | 256×128 | 0.131 | 0.131 | 0.142 | 63.9 | 63.8 | 59.0 | 0.92x | 0.92x |
+| syrk_lower_t | 512×256 | 1.028 | 0.986 | 1.117 | 65.3 | 68.1 | 60.1 | 0.92x | 0.88x |
+| syrk_upper | 256×128 | 0.134 | 0.136 | 0.153 | 62.6 | 61.6 | 54.9 | 0.88x | 0.89x |
+| syrk_upper | 512×256 | 1.013 | 0.979 | 1.130 | 66.3 | 68.5 | 59.4 | 0.90x | 0.87x |
+| syrk_upper_t | 256×128 | 0.135 | 0.136 | 0.142 | 62.4 | 61.8 | 59.1 | 0.95x | 0.96x |
+| syrk_upper_t | 512×256 | 1.033 | 1.009 | 1.092 | 65.0 | 66.5 | 61.5 | 0.95x | 0.92x |
+| trmm_left_lower | 512×64 | 0.271 | 0.262 | 0.282 | 62.0 | 64.2 | 59.5 | 0.96x | 0.93x |
+| trmm_left_upper | 512×64 | 0.276 | 0.263 | 0.279 | 60.7 | 63.7 | 60.0 | 0.99x | 0.94x |
+| trsm_lower | 512×64 | 0.273 | 0.280 | 0.312 | 61.5 | 59.9 | 53.8 | 0.88x | 0.90x |
+| trsm_lower_t | 512×64 | 0.296 | 0.289 | 0.313 | 56.7 | 58.1 | 53.7 | 0.95x | 0.92x |
+| trsm_lower_unit | 512×64 | 0.264 | 0.273 | 0.311 | 63.6 | 61.4 | 54.0 | 0.85x | 0.88x |
+| trsm_right_lower | 512×64 | 0.046 | 0.046 | 0.104 | 46.0 | 46.0 | 20.2 | 0.44x | 0.44x |
+| trsm_right_upper | 512×64 | 0.043 | 0.045 | 0.047 | 49.0 | 46.9 | 44.6 | 0.91x | 0.95x |
+| trsm_upper | 512×64 | 0.269 | 0.280 | 0.313 | 62.3 | 59.8 | 53.6 | 0.86x | 0.90x |
 
 ### 1 thread Float32
 
 | Kernel | Size | Julia ms | Zig ms | OpenBLAS ms | Julia GF/s | Zig GF/s | OpenBLAS GF/s | Julia/OpenBLAS | Zig/OpenBLAS |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| gemm_nn | 128³ | 0.057 | 0.040 | 0.040 | 73.8 | 104.5 | 105.9 | 1.44x | 1.01x |
-| gemm_nn | 256³ | 0.488 | 0.305 | 0.291 | 68.7 | 110.0 | 115.1 | 1.68x | 1.05x |
-| gemm_nn | 512³ | 2.732 | 2.374 | 2.284 | 98.3 | 113.1 | 117.5 | 1.20x | 1.04x |
-| gemm_nn | 1024³ | 24.877 | 22.247 | 18.715 | 86.3 | 96.5 | 114.7 | 1.33x | 1.19x |
-| gemm_nn | 2048³ | 397.651 | 152.131 | 146.854 | 43.2 | 112.9 | 117.0 | 2.71x | 1.04x |
-| gemm_nt | 512³ | 2.907 | 2.432 | 2.316 | 92.4 | 110.4 | 115.9 | 1.25x | 1.05x |
-| gemm_tn | 512³ | 2.950 | 2.533 | 2.286 | 91.0 | 106.0 | 117.4 | 1.29x | 1.11x |
-| gemm_tt | 512³ | 3.072 | 2.610 | 2.292 | 87.4 | 102.8 | 117.1 | 1.34x | 1.14x |
-| symm_left_lower | 512³ | 2.911 | 2.508 | 2.295 | 92.2 | 107.0 | 117.0 | 1.27x | 1.09x |
-| symm_right_upper | 512³ | 2.904 | 2.567 | 2.312 | 92.4 | 104.6 | 116.1 | 1.26x | 1.11x |
-| syr2k_lower | 256×128 | 0.736 | 0.230 | 0.169 | 22.8 | 73.0 | 99.4 | 4.36x | 1.36x |
-| syr2k_lower | 512×256 | 3.873 | 1.464 | 1.237 | 34.7 | 91.7 | 108.5 | 3.13x | 1.18x |
-| syr2k_upper | 256×128 | 0.595 | 0.237 | 0.168 | 28.2 | 70.8 | 99.8 | 3.54x | 1.41x |
-| syr2k_upper | 512×256 | 3.473 | 1.450 | 1.232 | 38.6 | 92.6 | 109.0 | 2.82x | 1.18x |
-| syrk_lower | 256×128 | 0.369 | 0.116 | 0.095 | 22.7 | 72.4 | 88.0 | 3.87x | 1.22x |
-| syrk_lower | 512×256 | 1.942 | 0.732 | 0.654 | 34.6 | 91.6 | 102.6 | 2.97x | 1.12x |
-| syrk_lower_t | 256×128 | 0.371 | 0.136 | 0.092 | 22.6 | 61.8 | 91.4 | 4.04x | 1.48x |
-| syrk_lower_t | 512×256 | 1.958 | 0.784 | 0.631 | 34.3 | 85.5 | 106.4 | 3.10x | 1.24x |
-| syrk_upper | 256×128 | 0.299 | 0.120 | 0.094 | 28.1 | 70.1 | 88.9 | 3.16x | 1.27x |
-| syrk_upper | 512×256 | 1.739 | 0.722 | 0.653 | 38.6 | 93.0 | 102.7 | 2.66x | 1.10x |
-| syrk_upper_t | 256×128 | 0.301 | 0.134 | 0.091 | 27.9 | 62.8 | 91.8 | 3.29x | 1.46x |
-| syrk_upper_t | 512×256 | 1.769 | 0.774 | 0.632 | 37.9 | 86.7 | 106.1 | 2.80x | 1.22x |
-| trmm_left_lower | 512×64 | 0.327 | 0.185 | 0.183 | 51.3 | 90.5 | 91.5 | 1.78x | 1.01x |
-| trmm_left_upper | 512×64 | 0.331 | 0.185 | 0.183 | 50.7 | 90.7 | 91.8 | 1.81x | 1.01x |
-| trsm_lower | 512×64 | 0.268 | 0.232 | 0.325 | 62.7 | 72.2 | 51.6 | 0.82x | 0.72x |
-| trsm_lower_t | 512×64 | 0.365 | 0.289 | 0.296 | 46.0 | 58.1 | 56.6 | 1.23x | 0.97x |
-| trsm_lower_unit | 512×64 | 0.271 | 0.258 | 0.327 | 61.9 | 65.0 | 51.3 | 0.83x | 0.79x |
-| trsm_right_lower | 512×64 | 1.153 | 1.127 | 0.078 | 1.8 | 1.9 | 27.0 | 14.85x | 14.50x |
-| trsm_right_upper | 512×64 | 0.609 | 0.609 | 0.078 | 3.4 | 3.4 | 26.9 | 7.81x | 7.81x |
-| trsm_upper | 512×64 | 0.268 | 0.231 | 0.303 | 62.5 | 72.6 | 55.3 | 0.88x | 0.76x |
+| gemm_nn | 128³ | 0.031 | 0.030 | 0.033 | 134.0 | 137.5 | 125.6 | 0.94x | 0.91x |
+| gemm_nn | 256³ | 0.232 | 0.229 | 0.236 | 144.8 | 146.7 | 141.9 | 0.98x | 0.97x |
+| gemm_nn | 512³ | 1.872 | 1.829 | 1.823 | 143.4 | 146.8 | 147.2 | 1.03x | 1.00x |
+| gemm_nt | 512³ | 1.870 | 1.792 | 1.870 | 143.6 | 149.8 | 143.5 | 1.00x | 0.96x |
+| gemm_tn | 512³ | 1.887 | 1.808 | 1.806 | 142.2 | 148.5 | 148.6 | 1.04x | 1.00x |
+| gemm_tt | 512³ | 1.873 | 1.799 | 1.873 | 143.3 | 149.2 | 143.4 | 1.00x | 0.96x |
+| symm_left_lower | 512³ | 1.877 | 1.864 | 1.809 | 143.0 | 144.0 | 148.4 | 1.04x | 1.03x |
+| symm_right_upper | 512³ | 1.917 | 1.854 | 1.835 | 140.1 | 144.8 | 146.3 | 1.04x | 1.01x |
+| syr2k_lower | 256×128 | 0.136 | 0.140 | 0.156 | 61.7 | 60.0 | 53.7 | 0.87x | 0.89x |
+| syr2k_lower | 512×256 | 1.022 | 1.004 | 1.071 | 65.7 | 66.8 | 62.7 | 0.95x | 0.94x |
+| syr2k_upper | 256×128 | 0.132 | 0.138 | 0.156 | 63.6 | 60.9 | 53.8 | 0.85x | 0.88x |
+| syr2k_upper | 512×256 | 1.005 | 0.980 | 1.167 | 66.8 | 68.5 | 57.5 | 0.86x | 0.84x |
+| syrk_lower | 256×128 | 0.069 | 0.070 | 0.081 | 122.3 | 119.0 | 104.2 | 0.85x | 0.88x |
+| syrk_lower | 512×256 | 0.503 | 0.504 | 0.540 | 133.5 | 133.1 | 124.3 | 0.93x | 0.93x |
+| syrk_lower_t | 256×128 | 0.070 | 0.073 | 0.081 | 119.2 | 114.4 | 103.6 | 0.87x | 0.90x |
+| syrk_lower_t | 512×256 | 0.518 | 0.521 | 0.527 | 129.5 | 128.9 | 127.4 | 0.98x | 0.99x |
+| syrk_upper | 256×128 | 0.067 | 0.070 | 0.084 | 124.8 | 119.8 | 100.0 | 0.80x | 0.83x |
+| syrk_upper | 512×256 | 0.504 | 0.503 | 0.587 | 133.2 | 133.4 | 114.2 | 0.86x | 0.86x |
+| syrk_upper_t | 256×128 | 0.067 | 0.073 | 0.080 | 125.8 | 115.4 | 104.7 | 0.83x | 0.91x |
+| syrk_upper_t | 512×256 | 0.509 | 0.513 | 0.576 | 131.7 | 130.9 | 116.6 | 0.89x | 0.89x |
+| trmm_left_lower | 512×64 | 0.128 | 0.126 | 0.157 | 130.9 | 133.0 | 107.1 | 0.82x | 0.81x |
+| trmm_left_upper | 512×64 | 0.126 | 0.125 | 0.154 | 132.9 | 134.3 | 108.9 | 0.82x | 0.81x |
+| trsm_lower | 512×64 | 0.139 | 0.137 | 0.155 | 120.4 | 122.1 | 108.1 | 0.90x | 0.89x |
+| trsm_lower_t | 512×64 | 0.151 | 0.135 | 0.155 | 111.3 | 124.6 | 108.0 | 0.97x | 0.87x |
+| trsm_lower_unit | 512×64 | 0.140 | 0.136 | 0.155 | 119.8 | 123.8 | 107.9 | 0.90x | 0.87x |
+| trsm_right_lower | 512×64 | 0.024 | 0.025 | 0.028 | 88.1 | 82.2 | 73.8 | 0.84x | 0.90x |
+| trsm_right_upper | 512×64 | 0.021 | 0.025 | 0.027 | 97.5 | 83.6 | 77.4 | 0.79x | 0.93x |
+| trsm_upper | 512×64 | 0.142 | 0.138 | 0.155 | 118.2 | 121.7 | 108.3 | 0.92x | 0.89x |
 
 ### 1 thread ComplexF64
 
 | Kernel | Size | Julia ms | Zig ms | OpenBLAS ms | Julia GF/s | Zig GF/s | OpenBLAS GF/s | Julia/OpenBLAS | Zig/OpenBLAS |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| gemm_nc | 512³ | 88.983 | 20.431 | 20.705 | 12.1 | 52.6 | 51.9 | 4.30x | 0.99x |
-| gemm_nn | 128³ | 1.336 | 0.349 | 0.289 | 12.6 | 48.1 | 58.0 | 4.62x | 1.20x |
-| gemm_nn | 256³ | 10.636 | 2.424 | 2.397 | 12.6 | 55.4 | 56.0 | 4.44x | 1.01x |
-| gemm_nn | 512³ | 90.007 | 20.139 | 20.414 | 11.9 | 53.3 | 52.6 | 4.41x | 0.99x |
-| gemm_nn | 1024³ | 797.678 | 161.536 | 160.135 | 10.8 | 53.2 | 53.6 | 4.98x | 1.01x |
-| gemm_nt | 512³ | 88.969 | 20.289 | 20.692 | 12.1 | 52.9 | 51.9 | 4.30x | 0.98x |
-| gemm_tn | 512³ | 89.933 | 20.583 | 20.582 | 11.9 | 52.2 | 52.2 | 4.37x | 1.00x |
-| gemm_tt | 512³ | 89.865 | 20.400 | 20.552 | 11.9 | 52.6 | 52.2 | 4.37x | 0.99x |
-| hemm_left_lower | 512³ | 91.998 | 20.742 | 20.668 | 11.7 | 51.8 | 52.0 | 4.45x | 1.00x |
-| hemm_right_upper | 512³ | 89.279 | 20.648 | 20.540 | 12.0 | 52.0 | 52.3 | 4.35x | 1.01x |
-| her2k_lower | 256×128 | 5.731 | 2.322 | 1.187 | 11.7 | 28.9 | 56.5 | 4.83x | 1.96x |
-| her2k_lower | 512×256 | 45.679 | 14.362 | 10.704 | 11.8 | 37.4 | 50.2 | 4.27x | 1.34x |
-| her2k_upper | 256×128 | 5.725 | 2.317 | 1.248 | 11.7 | 29.0 | 53.8 | 4.59x | 1.86x |
-| her2k_upper | 512×256 | 45.574 | 14.365 | 10.839 | 11.8 | 37.4 | 49.5 | 4.20x | 1.33x |
-| herk_lower | 256×128 | 2.875 | 1.164 | 0.606 | 11.7 | 28.8 | 55.3 | 4.74x | 1.92x |
-| herk_lower | 512×256 | 22.504 | 7.146 | 5.323 | 11.9 | 37.6 | 50.4 | 4.23x | 1.34x |
-| herk_lower_c | 256×128 | 2.879 | 1.144 | 0.614 | 11.7 | 29.3 | 54.7 | 4.69x | 1.86x |
-| herk_lower_c | 512×256 | 22.885 | 7.153 | 5.250 | 11.7 | 37.5 | 51.1 | 4.36x | 1.36x |
-| herk_upper | 256×128 | 2.867 | 1.164 | 0.617 | 11.7 | 28.8 | 54.4 | 4.64x | 1.89x |
-| herk_upper | 512×256 | 22.685 | 7.174 | 5.293 | 11.8 | 37.4 | 50.7 | 4.29x | 1.36x |
-| symm_left_lower | 512³ | 91.611 | 20.660 | 20.593 | 11.7 | 52.0 | 52.1 | 4.45x | 1.00x |
-| symm_right_upper | 512³ | 88.701 | 20.637 | 20.537 | 12.1 | 52.0 | 52.3 | 4.32x | 1.00x |
-| syr2k_lower | 256×128 | 5.725 | 2.337 | 1.196 | 11.7 | 28.7 | 56.1 | 4.79x | 1.95x |
-| syr2k_lower | 512×256 | 45.654 | 14.305 | 10.747 | 11.8 | 37.5 | 50.0 | 4.25x | 1.33x |
-| syr2k_upper | 256×128 | 5.730 | 2.336 | 1.269 | 11.7 | 28.7 | 52.9 | 4.52x | 1.84x |
-| syr2k_upper | 512×256 | 45.511 | 14.403 | 10.854 | 11.8 | 37.3 | 49.5 | 4.19x | 1.33x |
-| syrk_lower | 256×128 | 2.869 | 1.159 | 0.606 | 11.7 | 28.9 | 55.4 | 4.74x | 1.91x |
-| syrk_lower | 512×256 | 22.497 | 7.167 | 5.209 | 11.9 | 37.5 | 51.5 | 4.32x | 1.38x |
-| syrk_lower_t | 256×128 | 2.874 | 1.144 | 0.620 | 11.7 | 29.3 | 54.1 | 4.63x | 1.84x |
-| syrk_lower_t | 512×256 | 22.659 | 7.144 | 5.253 | 11.8 | 37.6 | 51.1 | 4.31x | 1.36x |
-| syrk_upper | 256×128 | 2.878 | 1.155 | 0.615 | 11.7 | 29.1 | 54.5 | 4.68x | 1.88x |
-| syrk_upper | 512×256 | 22.643 | 7.114 | 5.241 | 11.9 | 37.7 | 51.2 | 4.32x | 1.36x |
-| syrk_upper_t | 256×128 | 2.874 | 1.142 | 0.621 | 11.7 | 29.4 | 54.0 | 4.63x | 1.84x |
-| syrk_upper_t | 512×256 | 22.859 | 7.131 | 5.252 | 11.7 | 37.6 | 51.1 | 4.35x | 1.36x |
-| trmm_left_lower | 512×64 | 5.436 | 1.929 | 1.289 | 12.3 | 34.8 | 52.1 | 4.22x | 1.50x |
-| trmm_left_upper | 512×64 | 5.427 | 1.913 | 1.296 | 12.4 | 35.1 | 51.8 | 4.19x | 1.48x |
-| trsm_lower | 512×64 | 5.837 | 2.393 | 1.354 | 11.5 | 28.1 | 49.6 | 4.31x | 1.77x |
-| trsm_lower_t | 512×64 | 5.882 | 2.448 | 1.370 | 11.4 | 27.4 | 49.0 | 4.29x | 1.79x |
-| trsm_lower_unit | 512×64 | 5.632 | 2.437 | 1.356 | 11.9 | 27.5 | 49.5 | 4.15x | 1.80x |
-| trsm_right_lower | 512×64 | 1.770 | 1.271 | 0.285 | 4.7 | 6.6 | 29.5 | 6.22x | 4.47x |
-| trsm_right_upper | 512×64 | 1.482 | 0.807 | 0.271 | 5.7 | 10.4 | 31.0 | 5.47x | 2.98x |
-| trsm_upper | 512×64 | 5.830 | 2.368 | 1.381 | 11.5 | 28.3 | 48.6 | 4.22x | 1.71x |
+| gemm_nc | 512³ | 14.471 | 14.290 | 14.359 | 18.6 | 18.8 | 18.7 | 1.01x | 1.00x |
+| gemm_nn | 128³ | 0.232 | 0.234 | 0.235 | 18.1 | 17.9 | 17.8 | 0.99x | 0.99x |
+| gemm_nn | 256³ | 1.855 | 1.853 | 1.825 | 18.1 | 18.1 | 18.4 | 1.02x | 1.02x |
+| gemm_nn | 512³ | 14.478 | 14.420 | 14.145 | 18.5 | 18.6 | 19.0 | 1.02x | 1.02x |
+| gemm_nt | 512³ | 14.521 | 14.306 | 14.335 | 18.5 | 18.8 | 18.7 | 1.01x | 1.00x |
+| gemm_tn | 512³ | 15.070 | 14.614 | 14.061 | 17.8 | 18.4 | 19.1 | 1.07x | 1.04x |
+| gemm_tt | 512³ | 14.809 | 14.481 | 14.256 | 18.1 | 18.5 | 18.8 | 1.04x | 1.02x |
+| hemm_left_lower | 512³ | 14.803 | 14.468 | 14.249 | 18.1 | 18.6 | 18.8 | 1.04x | 1.02x |
+| hemm_right_upper | 512³ | 14.757 | 14.417 | 14.156 | 18.2 | 18.6 | 19.0 | 1.04x | 1.02x |
+| her2k_lower | 256×128 | 1.007 | 0.983 | 1.026 | 8.3 | 8.5 | 8.2 | 0.98x | 0.96x |
+| her2k_lower | 512×256 | 7.349 | 7.377 | 7.612 | 9.1 | 9.1 | 8.8 | 0.97x | 0.97x |
+| her2k_upper | 256×128 | 1.011 | 1.002 | 1.104 | 8.3 | 8.4 | 7.6 | 0.92x | 0.91x |
+| her2k_upper | 512×256 | 7.614 | 7.475 | 8.139 | 8.8 | 9.0 | 8.2 | 0.94x | 0.92x |
+| herk_lower | 256×128 | 0.499 | 0.500 | 0.531 | 16.8 | 16.8 | 15.8 | 0.94x | 0.94x |
+| herk_lower | 512×256 | 3.664 | 3.686 | 3.844 | 18.3 | 18.2 | 17.5 | 0.95x | 0.96x |
+| herk_lower_c | 256×128 | 0.502 | 0.491 | 0.520 | 16.7 | 17.1 | 16.1 | 0.97x | 0.94x |
+| herk_lower_c | 512×256 | 3.764 | 3.728 | 3.863 | 17.8 | 18.0 | 17.4 | 0.97x | 0.97x |
+| herk_upper | 256×128 | 0.509 | 0.501 | 0.560 | 16.5 | 16.7 | 15.0 | 0.91x | 0.90x |
+| herk_upper | 512×256 | 3.757 | 3.715 | 4.091 | 17.9 | 18.1 | 16.4 | 0.92x | 0.91x |
+| symm_left_lower | 512³ | 14.852 | 14.406 | 14.244 | 18.1 | 18.6 | 18.8 | 1.04x | 1.01x |
+| symm_right_upper | 512³ | 14.805 | 14.264 | 14.224 | 18.1 | 18.8 | 18.9 | 1.04x | 1.00x |
+| syr2k_lower | 256×128 | 0.994 | 0.986 | 1.021 | 8.4 | 8.5 | 8.2 | 0.97x | 0.97x |
+| syr2k_lower | 512×256 | 7.431 | 7.337 | 7.598 | 9.0 | 9.1 | 8.8 | 0.98x | 0.97x |
+| syr2k_upper | 256×128 | 1.016 | 1.015 | 1.088 | 8.3 | 8.3 | 7.7 | 0.93x | 0.93x |
+| syr2k_upper | 512×256 | 7.434 | 7.390 | 8.177 | 9.0 | 9.1 | 8.2 | 0.91x | 0.90x |
+| syrk_lower | 256×128 | 0.509 | 0.499 | 0.532 | 16.5 | 16.8 | 15.8 | 0.96x | 0.94x |
+| syrk_lower | 512×256 | 3.667 | 3.679 | 3.865 | 18.3 | 18.2 | 17.4 | 0.95x | 0.95x |
+| syrk_lower_t | 256×128 | 0.494 | 0.491 | 0.512 | 17.0 | 17.1 | 16.4 | 0.96x | 0.96x |
+| syrk_lower_t | 512×256 | 3.794 | 3.708 | 3.871 | 17.7 | 18.1 | 17.3 | 0.98x | 0.96x |
+| syrk_upper | 256×128 | 0.501 | 0.502 | 0.561 | 16.7 | 16.7 | 14.9 | 0.89x | 0.89x |
+| syrk_upper | 512×256 | 3.760 | 3.719 | 4.168 | 17.8 | 18.0 | 16.1 | 0.90x | 0.89x |
+| syrk_upper_t | 256×128 | 0.499 | 0.502 | 0.555 | 16.8 | 16.7 | 15.1 | 0.90x | 0.90x |
+| syrk_upper_t | 512×256 | 3.814 | 3.730 | 4.133 | 17.6 | 18.0 | 16.2 | 0.92x | 0.90x |
+| trmm_left_lower | 512×64 | 1.020 | 1.015 | 1.049 | 16.4 | 16.5 | 16.0 | 0.97x | 0.97x |
+| trmm_left_upper | 512×64 | 1.002 | 1.010 | 1.026 | 16.7 | 16.6 | 16.3 | 0.98x | 0.98x |
+| trsm_lower | 512×64 | 0.999 | 1.000 | 1.137 | 16.8 | 16.8 | 14.8 | 0.88x | 0.88x |
+| trsm_lower_t | 512×64 | 1.020 | 1.026 | 1.157 | 16.5 | 16.3 | 14.5 | 0.88x | 0.89x |
+| trsm_lower_unit | 512×64 | 0.987 | 1.014 | 1.135 | 17.0 | 16.5 | 14.8 | 0.87x | 0.89x |
+| trsm_right_lower | 512×64 | 0.192 | 0.179 | 0.225 | 10.9 | 11.7 | 9.3 | 0.85x | 0.80x |
+| trsm_right_upper | 512×64 | 0.167 | 0.156 | 0.217 | 12.5 | 13.5 | 9.7 | 0.77x | 0.72x |
+| trsm_upper | 512×64 | 0.983 | 1.000 | 1.159 | 17.1 | 16.8 | 14.5 | 0.85x | 0.86x |
 
 ### 1 thread ComplexF32
 
 | Kernel | Size | Julia ms | Zig ms | OpenBLAS ms | Julia GF/s | Zig GF/s | OpenBLAS GF/s | Julia/OpenBLAS | Zig/OpenBLAS |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| gemm_nc | 512³ | 72.874 | 9.758 | 10.345 | 14.7 | 110.0 | 103.8 | 7.04x | 0.94x |
-| gemm_nn | 128³ | 1.147 | 0.197 | 0.151 | 14.6 | 85.2 | 111.2 | 7.60x | 1.31x |
-| gemm_nn | 256³ | 9.104 | 1.288 | 1.169 | 14.7 | 104.2 | 114.8 | 7.79x | 1.10x |
-| gemm_nn | 512³ | 73.455 | 10.438 | 10.183 | 14.6 | 102.9 | 105.4 | 7.21x | 1.02x |
-| gemm_nn | 1024³ | 598.707 | 81.007 | 80.777 | 14.3 | 106.0 | 106.3 | 7.41x | 1.00x |
-| gemm_nt | 512³ | 72.988 | 9.738 | 10.112 | 14.7 | 110.3 | 106.2 | 7.22x | 0.96x |
-| gemm_tn | 512³ | 73.574 | 9.669 | 10.245 | 14.6 | 111.0 | 104.8 | 7.18x | 0.94x |
-| gemm_tt | 512³ | 73.473 | 9.629 | 10.184 | 14.6 | 111.5 | 105.4 | 7.21x | 0.95x |
-| hemm_left_lower | 512³ | 73.533 | 9.811 | 9.864 | 14.6 | 109.4 | 108.9 | 7.45x | 0.99x |
-| hemm_right_upper | 512³ | 72.432 | 9.950 | 10.054 | 14.8 | 107.9 | 106.8 | 7.20x | 0.99x |
-| her2k_lower | 256×128 | 5.324 | 2.671 | 0.605 | 12.6 | 25.1 | 111.0 | 8.81x | 4.42x |
-| her2k_lower | 512×256 | 39.868 | 13.389 | 4.959 | 13.5 | 40.1 | 108.3 | 8.04x | 2.70x |
-| her2k_upper | 256×128 | 5.331 | 2.672 | 0.602 | 12.6 | 25.1 | 111.5 | 8.86x | 4.44x |
-| her2k_upper | 512×256 | 39.856 | 13.379 | 4.926 | 13.5 | 40.1 | 109.0 | 8.09x | 2.72x |
-| herk_lower | 256×128 | 2.663 | 1.336 | 0.312 | 12.6 | 25.1 | 107.6 | 8.54x | 4.28x |
-| herk_lower | 512×256 | 19.900 | 6.694 | 2.423 | 13.5 | 40.1 | 110.8 | 8.21x | 2.76x |
-| herk_lower_c | 256×128 | 2.774 | 1.322 | 0.299 | 12.1 | 25.4 | 112.3 | 9.28x | 4.42x |
-| herk_lower_c | 512×256 | 20.290 | 6.673 | 2.401 | 13.2 | 40.2 | 111.8 | 8.45x | 2.78x |
-| herk_upper | 256×128 | 2.666 | 1.338 | 0.309 | 12.6 | 25.1 | 108.5 | 8.62x | 4.32x |
-| herk_upper | 512×256 | 19.864 | 6.682 | 2.450 | 13.5 | 40.2 | 109.6 | 8.11x | 2.73x |
-| symm_left_lower | 512³ | 73.229 | 9.865 | 9.915 | 14.7 | 108.8 | 108.3 | 7.39x | 0.99x |
-| symm_right_upper | 512³ | 73.099 | 9.987 | 10.022 | 14.7 | 107.5 | 107.1 | 7.29x | 1.00x |
-| syr2k_lower | 256×128 | 5.326 | 2.668 | 0.611 | 12.6 | 25.1 | 109.8 | 8.72x | 4.37x |
-| syr2k_lower | 512×256 | 39.888 | 13.372 | 5.001 | 13.5 | 40.1 | 107.3 | 7.98x | 2.67x |
-| syr2k_upper | 256×128 | 5.333 | 2.670 | 0.603 | 12.6 | 25.1 | 111.4 | 8.85x | 4.43x |
-| syr2k_upper | 512×256 | 39.838 | 13.371 | 4.952 | 13.5 | 40.1 | 108.4 | 8.04x | 2.70x |
-| syrk_lower | 256×128 | 2.664 | 1.337 | 0.312 | 12.6 | 25.1 | 107.4 | 8.53x | 4.28x |
-| syrk_lower | 512×256 | 19.899 | 6.702 | 2.441 | 13.5 | 40.0 | 110.0 | 8.15x | 2.75x |
-| syrk_lower_t | 256×128 | 2.720 | 1.323 | 0.302 | 12.3 | 25.4 | 111.1 | 9.01x | 4.38x |
-| syrk_lower_t | 512×256 | 20.091 | 6.683 | 2.395 | 13.4 | 40.2 | 112.1 | 8.39x | 2.79x |
-| syrk_upper | 256×128 | 2.667 | 1.365 | 0.310 | 12.6 | 24.6 | 108.4 | 8.61x | 4.41x |
-| syrk_upper | 512×256 | 19.867 | 6.695 | 2.456 | 13.5 | 40.1 | 109.3 | 8.09x | 2.73x |
-| syrk_upper_t | 256×128 | 2.723 | 1.323 | 0.299 | 12.3 | 25.4 | 112.2 | 9.11x | 4.42x |
-| syrk_upper_t | 512×256 | 20.056 | 6.671 | 2.403 | 13.4 | 40.2 | 111.7 | 8.35x | 2.78x |
-| trmm_left_lower | 512×64 | 4.454 | 1.311 | 0.680 | 15.1 | 51.2 | 98.7 | 6.55x | 1.93x |
-| trmm_left_upper | 512×64 | 4.461 | 1.364 | 0.682 | 15.0 | 49.2 | 98.4 | 6.54x | 2.00x |
-| trsm_lower | 512×64 | 4.719 | 1.914 | 0.806 | 14.2 | 35.1 | 83.3 | 5.86x | 2.38x |
-| trsm_lower_t | 512×64 | 5.328 | 1.864 | 0.787 | 12.6 | 36.0 | 85.2 | 6.77x | 2.37x |
-| trsm_lower_unit | 512×64 | 4.711 | 1.891 | 0.825 | 14.2 | 35.5 | 81.4 | 5.71x | 2.29x |
-| trsm_right_lower | 512×64 | 3.273 | 1.250 | 0.157 | 2.6 | 6.7 | 53.5 | 20.85x | 7.96x |
-| trsm_right_upper | 512×64 | 2.682 | 0.840 | 0.156 | 3.1 | 10.0 | 53.7 | 17.16x | 5.37x |
-| trsm_upper | 512×64 | 4.759 | 1.876 | 0.818 | 14.1 | 35.8 | 82.0 | 5.82x | 2.29x |
+| gemm_nc | 512³ | 7.438 | 7.083 | 7.246 | 36.1 | 37.9 | 37.0 | 1.03x | 0.98x |
+| gemm_nn | 128³ | 0.116 | 0.122 | 0.123 | 36.3 | 34.3 | 34.2 | 0.94x | 1.00x |
+| gemm_nn | 256³ | 0.900 | 0.901 | 0.901 | 37.3 | 37.2 | 37.2 | 1.00x | 1.00x |
+| gemm_nn | 512³ | 7.145 | 7.210 | 7.140 | 37.6 | 37.2 | 37.6 | 1.00x | 1.01x |
+| gemm_nt | 512³ | 7.089 | 7.098 | 7.222 | 37.9 | 37.8 | 37.2 | 0.98x | 0.98x |
+| gemm_tn | 512³ | 7.446 | 7.173 | 7.090 | 36.1 | 37.4 | 37.9 | 1.05x | 1.01x |
+| gemm_tt | 512³ | 7.257 | 7.200 | 7.138 | 37.0 | 37.3 | 37.6 | 1.02x | 1.01x |
+| hemm_left_lower | 512³ | 7.445 | 7.182 | 7.112 | 36.1 | 37.4 | 37.7 | 1.05x | 1.01x |
+| hemm_right_upper | 512³ | 7.366 | 7.284 | 7.171 | 36.4 | 36.9 | 37.4 | 1.03x | 1.02x |
+| her2k_lower | 256×128 | 0.507 | 0.508 | 0.506 | 16.6 | 16.5 | 16.6 | 1.00x | 1.00x |
+| her2k_lower | 512×256 | 3.799 | 3.752 | 3.808 | 17.7 | 17.9 | 17.6 | 1.00x | 0.99x |
+| her2k_upper | 256×128 | 0.508 | 0.532 | 0.515 | 16.5 | 15.8 | 16.3 | 0.99x | 1.03x |
+| her2k_upper | 512×256 | 3.735 | 3.850 | 3.882 | 18.0 | 17.4 | 17.3 | 0.96x | 0.99x |
+| herk_lower | 256×128 | 0.250 | 0.257 | 0.272 | 33.5 | 32.7 | 30.9 | 0.92x | 0.94x |
+| herk_lower | 512×256 | 1.867 | 1.896 | 1.971 | 35.9 | 35.4 | 34.1 | 0.95x | 0.96x |
+| herk_lower_c | 256×128 | 0.254 | 0.258 | 0.250 | 33.1 | 32.5 | 33.5 | 1.01x | 1.03x |
+| herk_lower_c | 512×256 | 1.888 | 1.897 | 1.887 | 35.6 | 35.4 | 35.6 | 1.00x | 1.01x |
+| herk_upper | 256×128 | 0.249 | 0.266 | 0.264 | 33.7 | 31.5 | 31.8 | 0.94x | 1.01x |
+| herk_upper | 512×256 | 1.872 | 1.933 | 1.953 | 35.9 | 34.7 | 34.4 | 0.96x | 0.99x |
+| symm_left_lower | 512³ | 7.161 | 7.241 | 7.112 | 37.5 | 37.1 | 37.7 | 1.01x | 1.02x |
+| symm_right_upper | 512³ | 7.250 | 7.278 | 7.097 | 37.0 | 36.9 | 37.8 | 1.02x | 1.03x |
+| syr2k_lower | 256×128 | 0.497 | 0.512 | 0.514 | 16.9 | 16.4 | 16.3 | 0.97x | 1.00x |
+| syr2k_lower | 512×256 | 3.741 | 3.745 | 3.803 | 17.9 | 17.9 | 17.6 | 0.98x | 0.98x |
+| syr2k_upper | 256×128 | 0.502 | 0.531 | 0.516 | 16.7 | 15.8 | 16.2 | 0.97x | 1.03x |
+| syr2k_upper | 512×256 | 3.744 | 3.876 | 3.935 | 17.9 | 17.3 | 17.1 | 0.95x | 0.98x |
+| syrk_lower | 256×128 | 0.255 | 0.256 | 0.272 | 32.9 | 32.7 | 30.8 | 0.94x | 0.94x |
+| syrk_lower | 512×256 | 1.901 | 1.882 | 1.934 | 35.3 | 35.7 | 34.7 | 0.98x | 0.97x |
+| syrk_lower_t | 256×128 | 0.258 | 0.257 | 0.256 | 32.5 | 32.6 | 32.8 | 1.01x | 1.01x |
+| syrk_lower_t | 512×256 | 1.889 | 1.914 | 1.857 | 35.5 | 35.1 | 36.1 | 1.02x | 1.03x |
+| syrk_upper | 256×128 | 0.250 | 0.266 | 0.265 | 33.5 | 31.5 | 31.7 | 0.95x | 1.01x |
+| syrk_upper | 512×256 | 1.882 | 1.933 | 1.992 | 35.7 | 34.7 | 33.7 | 0.94x | 0.97x |
+| syrk_upper_t | 256×128 | 0.259 | 0.266 | 0.245 | 32.4 | 31.6 | 34.2 | 1.06x | 1.08x |
+| syrk_upper_t | 512×256 | 1.932 | 1.985 | 1.896 | 34.7 | 33.8 | 35.4 | 1.02x | 1.05x |
+| trmm_left_lower | 512×64 | 0.509 | 0.524 | 0.546 | 32.9 | 32.0 | 30.7 | 0.93x | 0.96x |
+| trmm_left_upper | 512×64 | 0.505 | 0.518 | 0.545 | 33.2 | 32.4 | 30.8 | 0.93x | 0.95x |
+| trsm_lower | 512×64 | 0.500 | 0.522 | 0.659 | 33.5 | 32.1 | 25.5 | 0.76x | 0.79x |
+| trsm_lower_t | 512×64 | 0.524 | 0.515 | 0.645 | 32.0 | 32.6 | 26.0 | 0.81x | 0.80x |
+| trsm_lower_unit | 512×64 | 0.501 | 0.510 | 0.649 | 33.5 | 32.9 | 25.9 | 0.77x | 0.79x |
+| trsm_right_lower | 512×64 | 0.118 | 0.111 | 0.126 | 17.8 | 18.9 | 16.6 | 0.93x | 0.88x |
+| trsm_right_upper | 512×64 | 0.100 | 0.099 | 0.126 | 21.0 | 21.2 | 16.7 | 0.79x | 0.79x |
+| trsm_upper | 512×64 | 0.509 | 0.521 | 0.673 | 32.9 | 32.2 | 24.9 | 0.76x | 0.77x |
 
 ### 4 thread Float64
 
 | Kernel | Size | Julia ms | Zig ms | OpenBLAS ms | Julia GF/s | Zig GF/s | OpenBLAS GF/s | Julia/OpenBLAS | Zig/OpenBLAS |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| gemm_nn | 128³ | 0.115 | 0.052 | 0.034 | 36.6 | 80.2 | 123.9 | 3.39x | 1.55x |
-| gemm_nn | 256³ | 0.375 | 0.342 | 0.178 | 89.4 | 98.0 | 188.8 | 2.11x | 1.93x |
-| gemm_nn | 512³ | 3.362 | 2.818 | 1.296 | 79.8 | 95.3 | 207.2 | 2.59x | 2.17x |
-| gemm_nn | 1024³ | 20.257 | 11.601 | 10.211 | 106.0 | 185.1 | 210.3 | 1.98x | 1.14x |
-| gemm_nn | 2048³ | 300.278 | 97.043 | 84.508 | 57.2 | 177.0 | 203.3 | 3.55x | 1.15x |
-| gemm_nt | 512³ | 3.970 | 1.554 | 1.342 | 67.6 | 172.8 | 200.0 | 2.96x | 1.16x |
-| gemm_tn | 512³ | 3.855 | 1.953 | 1.319 | 69.6 | 137.4 | 203.6 | 2.92x | 1.48x |
-| gemm_tt | 512³ | 3.821 | 1.877 | 1.321 | 70.3 | 143.0 | 203.2 | 2.89x | 1.42x |
-| symm_left_lower | 512³ | 3.777 | 2.776 | 1.325 | 71.1 | 96.7 | 202.6 | 2.85x | 2.10x |
-| symm_right_upper | 512³ | 3.506 | 1.548 | 1.302 | 76.6 | 173.4 | 206.2 | 2.69x | 1.19x |
-| syr2k_lower | 256×128 | 0.296 | 0.178 | 0.156 | 56.7 | 94.1 | 107.5 | 1.89x | 1.14x |
-| syr2k_lower | 512×256 | 1.928 | 1.610 | 0.930 | 69.6 | 83.3 | 144.3 | 2.07x | 1.73x |
-| syr2k_upper | 256×128 | 0.412 | 0.153 | 0.141 | 40.7 | 109.5 | 119.1 | 2.93x | 1.09x |
-| syr2k_upper | 512×256 | 3.017 | 1.519 | 0.839 | 44.5 | 88.3 | 160.0 | 3.60x | 1.81x |
-| syrk_lower | 256×128 | 0.147 | 0.089 | 0.089 | 57.2 | 94.6 | 94.4 | 1.65x | 1.00x |
-| syrk_lower | 512×256 | 0.801 | 0.532 | 0.767 | 83.8 | 126.1 | 87.5 | 1.04x | 0.69x |
-| syrk_lower_t | 256×128 | 0.190 | 0.116 | 0.088 | 44.3 | 72.4 | 94.8 | 2.14x | 1.31x |
-| syrk_lower_t | 512×256 | 1.202 | 0.654 | 0.751 | 55.8 | 102.6 | 89.3 | 1.60x | 0.87x |
-| syrk_upper | 256×128 | 0.217 | 0.076 | 0.092 | 38.6 | 110.5 | 91.3 | 2.36x | 0.83x |
-| syrk_upper | 512×256 | 1.633 | 0.524 | 0.588 | 41.1 | 128.1 | 114.1 | 2.78x | 0.89x |
-| syrk_upper_t | 256×128 | 0.256 | 0.098 | 0.088 | 32.8 | 85.6 | 95.0 | 2.90x | 1.11x |
-| syrk_upper_t | 512×256 | 1.874 | 0.902 | 0.554 | 35.8 | 74.4 | 121.2 | 3.38x | 1.63x |
-| trmm_left_lower | 512×64 | 0.675 | 0.266 | 0.141 | 24.9 | 63.0 | 118.8 | 4.78x | 1.89x |
-| trmm_left_upper | 512×64 | 0.713 | 0.268 | 0.147 | 23.5 | 62.5 | 114.2 | 4.85x | 1.83x |
-| trsm_lower | 512×64 | 0.587 | 0.453 | 0.221 | 28.6 | 37.0 | 76.1 | 2.66x | 2.06x |
-| trsm_lower_t | 512×64 | 0.799 | 0.510 | 0.214 | 21.0 | 32.9 | 78.4 | 3.73x | 2.38x |
-| trsm_lower_unit | 512×64 | 0.583 | 0.348 | 0.222 | 28.8 | 48.1 | 75.6 | 2.62x | 1.57x |
-| trsm_right_lower | 512×64 | 0.442 | 0.322 | 0.039 | 4.7 | 6.5 | 53.4 | 11.26x | 8.20x |
-| trsm_right_upper | 512×64 | 0.307 | 0.191 | 0.038 | 6.8 | 11.0 | 55.5 | 8.12x | 5.04x |
-| trsm_upper | 512×64 | 0.591 | 0.451 | 0.216 | 28.4 | 37.2 | 77.5 | 2.73x | 2.08x |
+| gemm_nn | 128³ | 0.042 | 0.041 | 0.053 | 100.1 | 103.3 | 79.4 | 0.79x | 0.77x |
+| gemm_nn | 256³ | 0.165 | 0.164 | 0.170 | 203.2 | 204.4 | 197.4 | 0.97x | 0.97x |
+| gemm_nn | 512³ | 1.139 | 1.040 | 1.087 | 235.6 | 258.0 | 247.0 | 1.05x | 0.96x |
+| gemm_nt | 512³ | 1.122 | 1.049 | 1.097 | 239.2 | 255.8 | 244.7 | 1.02x | 0.96x |
+| gemm_tn | 512³ | 1.109 | 1.115 | 1.054 | 242.1 | 240.8 | 254.7 | 1.05x | 1.06x |
+| gemm_tt | 512³ | 1.151 | 1.133 | 1.045 | 233.2 | 237.0 | 256.8 | 1.10x | 1.08x |
+| symm_left_lower | 512³ | 1.118 | 1.050 | 1.054 | 240.1 | 255.6 | 254.7 | 1.06x | 1.00x |
+| symm_right_upper | 512³ | 1.182 | 1.045 | 1.041 | 227.1 | 256.9 | 257.8 | 1.14x | 1.00x |
+| syr2k_lower | 256×128 | 0.103 | 0.096 | 0.117 | 81.4 | 87.0 | 71.9 | 0.88x | 0.83x |
+| syr2k_lower | 512×256 | 0.584 | 0.579 | 0.711 | 114.9 | 115.9 | 94.5 | 0.82x | 0.82x |
+| syr2k_upper | 256×128 | 0.100 | 0.100 | 0.102 | 83.8 | 84.2 | 82.6 | 0.99x | 0.98x |
+| syr2k_upper | 512×256 | 0.629 | 0.615 | 0.636 | 106.7 | 109.2 | 105.5 | 0.99x | 0.97x |
+| syrk_lower | 256×128 | 0.067 | 0.065 | 0.090 | 126.0 | 129.5 | 93.0 | 0.74x | 0.72x |
+| syrk_lower | 512×256 | 0.305 | 0.316 | 0.413 | 220.0 | 212.5 | 162.3 | 0.74x | 0.76x |
+| syrk_lower_t | 256×128 | 0.068 | 0.065 | 0.079 | 122.6 | 129.5 | 106.7 | 0.87x | 0.82x |
+| syrk_lower_t | 512×256 | 0.314 | 0.301 | 0.397 | 213.5 | 222.6 | 169.2 | 0.79x | 0.76x |
+| syrk_upper | 256×128 | 0.068 | 0.064 | 0.094 | 122.8 | 130.3 | 89.3 | 0.73x | 0.69x |
+| syrk_upper | 512×256 | 0.333 | 0.325 | 0.420 | 201.5 | 206.6 | 159.7 | 0.79x | 0.77x |
+| syrk_upper_t | 256×128 | 0.068 | 0.067 | 0.091 | 122.6 | 125.0 | 92.1 | 0.75x | 0.74x |
+| syrk_upper_t | 512×256 | 0.337 | 0.328 | 0.411 | 199.4 | 204.4 | 163.2 | 0.82x | 0.80x |
+| trmm_left_lower | 512×64 | 0.129 | 0.124 | 0.127 | 129.9 | 135.7 | 131.9 | 1.02x | 0.97x |
+| trmm_left_upper | 512×64 | 0.134 | 0.121 | 0.125 | 125.2 | 138.7 | 134.2 | 1.07x | 0.97x |
+| trsm_lower | 512×64 | 0.126 | 0.128 | 0.132 | 133.6 | 131.3 | 127.5 | 0.95x | 0.97x |
+| trsm_lower_t | 512×64 | 0.137 | 0.135 | 0.124 | 122.4 | 124.6 | 135.6 | 1.11x | 1.09x |
+| trsm_lower_unit | 512×64 | 0.128 | 0.128 | 0.145 | 131.5 | 130.9 | 115.9 | 0.88x | 0.89x |
+| trsm_right_lower | 512×64 | 0.033 | 0.021 | 0.058 | 63.6 | 98.5 | 36.0 | 0.57x | 0.37x |
+| trsm_right_upper | 512×64 | 0.035 | 0.024 | 0.033 | 60.6 | 86.3 | 64.1 | 1.06x | 0.74x |
+| trsm_upper | 512×64 | 0.134 | 0.129 | 0.136 | 125.6 | 129.9 | 123.5 | 0.98x | 0.95x |
 
 ### 4 thread Float32
 
 | Kernel | Size | Julia ms | Zig ms | OpenBLAS ms | Julia GF/s | Zig GF/s | OpenBLAS GF/s | Julia/OpenBLAS | Zig/OpenBLAS |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| gemm_nn | 128³ | 0.038 | 0.018 | 0.024 | 109.7 | 226.3 | 172.2 | 1.57x | 0.76x |
-| gemm_nn | 256³ | 0.247 | 0.094 | 0.160 | 135.7 | 358.5 | 209.1 | 1.54x | 0.58x |
-| gemm_nn | 512³ | 1.096 | 0.725 | 0.629 | 244.9 | 370.4 | 426.8 | 1.74x | 1.15x |
-| gemm_nn | 1024³ | 7.752 | 6.805 | 5.022 | 277.0 | 315.6 | 427.6 | 1.54x | 1.36x |
-| gemm_nn | 2048³ | 108.249 | 42.276 | 42.768 | 158.7 | 406.4 | 401.7 | 2.53x | 0.99x |
-| gemm_nt | 512³ | 1.149 | 0.748 | 0.643 | 233.7 | 358.7 | 417.4 | 1.79x | 1.16x |
-| gemm_tn | 512³ | 1.368 | 0.911 | 0.631 | 196.2 | 294.6 | 425.7 | 2.17x | 1.44x |
-| gemm_tt | 512³ | 1.402 | 0.947 | 0.646 | 191.4 | 283.4 | 415.8 | 2.17x | 1.47x |
-| symm_left_lower | 512³ | 1.366 | 1.589 | 0.637 | 196.5 | 169.0 | 421.6 | 2.15x | 2.50x |
-| symm_right_upper | 512³ | 1.179 | 1.483 | 0.645 | 227.8 | 181.0 | 416.3 | 1.83x | 2.30x |
-| syr2k_lower | 256×128 | 0.345 | 0.095 | 0.095 | 48.7 | 176.6 | 177.3 | 3.64x | 1.00x |
-| syr2k_lower | 512×256 | 2.066 | 0.542 | 0.711 | 65.0 | 247.8 | 188.8 | 2.91x | 0.76x |
-| syr2k_upper | 256×128 | 0.423 | 0.094 | 0.082 | 39.7 | 178.9 | 203.4 | 5.13x | 1.14x |
-| syr2k_upper | 512×256 | 1.972 | 0.496 | 0.447 | 68.1 | 270.5 | 300.4 | 4.41x | 1.11x |
-| syrk_lower | 256×128 | 0.174 | 0.049 | 0.046 | 48.1 | 172.3 | 182.5 | 3.79x | 1.06x |
-| syrk_lower | 512×256 | 0.875 | 0.257 | 0.291 | 76.7 | 260.9 | 230.5 | 3.01x | 0.88x |
-| syrk_lower_t | 256×128 | 0.195 | 0.071 | 0.044 | 43.1 | 118.1 | 192.2 | 4.46x | 1.63x |
-| syrk_lower_t | 512×256 | 1.128 | 0.344 | 0.328 | 59.5 | 194.9 | 204.7 | 3.44x | 1.05x |
-| syrk_upper | 256×128 | 0.213 | 0.048 | 0.046 | 39.4 | 173.5 | 182.4 | 4.63x | 1.05x |
-| syrk_upper | 512×256 | 0.999 | 0.255 | 0.334 | 67.2 | 263.5 | 200.9 | 2.99x | 0.76x |
-| syrk_upper_t | 256×128 | 0.231 | 0.068 | 0.043 | 36.3 | 124.4 | 196.4 | 5.41x | 1.58x |
-| syrk_upper_t | 512×256 | 1.049 | 0.314 | 0.322 | 64.0 | 213.8 | 208.4 | 3.26x | 0.97x |
-| trmm_left_lower | 512×64 | 0.192 | 0.292 | 0.085 | 87.3 | 57.4 | 197.5 | 2.26x | 3.44x |
-| trmm_left_upper | 512×64 | 0.193 | 0.190 | 0.086 | 86.8 | 88.3 | 196.2 | 2.26x | 2.22x |
-| trsm_lower | 512×64 | 0.176 | 0.226 | 0.128 | 95.4 | 74.2 | 131.4 | 1.38x | 1.77x |
-| trsm_lower_t | 512×64 | 0.291 | 0.289 | 0.118 | 57.6 | 58.0 | 142.7 | 2.48x | 2.46x |
-| trsm_lower_unit | 512×64 | 0.200 | 0.228 | 0.205 | 83.7 | 73.5 | 81.7 | 0.98x | 1.11x |
-| trsm_right_lower | 512×64 | 0.548 | 1.127 | 0.038 | 3.8 | 1.9 | 55.8 | 14.58x | 29.97x |
-| trsm_right_upper | 512×64 | 0.261 | 0.609 | 0.038 | 8.0 | 3.5 | 55.8 | 6.94x | 16.20x |
-| trsm_upper | 512×64 | 0.174 | 0.239 | 0.124 | 96.7 | 70.3 | 135.5 | 1.40x | 1.93x |
+| gemm_nn | 128³ | 0.024 | 0.030 | 0.043 | 173.3 | 141.2 | 98.0 | 0.57x | 0.69x |
+| gemm_nn | 256³ | 0.087 | 0.087 | 0.102 | 383.5 | 386.1 | 329.9 | 0.86x | 0.85x |
+| gemm_nn | 512³ | 0.566 | 0.525 | 0.578 | 473.9 | 510.9 | 464.7 | 0.98x | 0.91x |
+| gemm_nt | 512³ | 0.558 | 0.525 | 0.543 | 481.3 | 511.3 | 494.4 | 1.03x | 0.97x |
+| gemm_tn | 512³ | 0.567 | 0.523 | 0.534 | 473.3 | 513.5 | 502.7 | 1.06x | 0.98x |
+| gemm_tt | 512³ | 0.580 | 0.521 | 0.540 | 463.2 | 514.9 | 497.4 | 1.07x | 0.97x |
+| symm_left_lower | 512³ | 0.567 | 0.541 | 0.536 | 473.8 | 496.1 | 500.6 | 1.06x | 1.01x |
+| symm_right_upper | 512³ | 0.569 | 0.541 | 0.592 | 471.9 | 496.1 | 453.7 | 0.96x | 0.91x |
+| syr2k_lower | 256×128 | 0.063 | 0.054 | 0.067 | 133.6 | 155.9 | 125.0 | 0.94x | 0.80x |
+| syr2k_lower | 512×256 | 0.312 | 0.314 | 0.344 | 215.0 | 213.9 | 195.1 | 0.91x | 0.91x |
+| syr2k_upper | 256×128 | 0.059 | 0.056 | 0.066 | 142.7 | 150.1 | 127.7 | 0.89x | 0.85x |
+| syr2k_upper | 512×256 | 0.311 | 0.296 | 0.348 | 215.6 | 226.6 | 192.7 | 0.89x | 0.85x |
+| syrk_lower | 256×128 | 0.044 | 0.043 | 0.053 | 192.0 | 193.3 | 157.1 | 0.82x | 0.81x |
+| syrk_lower | 512×256 | 0.167 | 0.158 | 0.246 | 402.6 | 426.1 | 272.2 | 0.68x | 0.64x |
+| syrk_lower_t | 256×128 | 0.048 | 0.045 | 0.054 | 176.6 | 186.8 | 155.9 | 0.88x | 0.83x |
+| syrk_lower_t | 512×256 | 0.175 | 0.157 | 0.242 | 383.9 | 426.9 | 276.9 | 0.72x | 0.65x |
+| syrk_upper | 256×128 | 0.041 | 0.042 | 0.070 | 206.6 | 201.6 | 120.5 | 0.58x | 0.60x |
+| syrk_upper | 512×256 | 0.164 | 0.157 | 0.260 | 409.5 | 428.0 | 258.1 | 0.63x | 0.60x |
+| syrk_upper_t | 256×128 | 0.042 | 0.042 | 0.065 | 200.7 | 197.8 | 128.3 | 0.64x | 0.65x |
+| syrk_upper_t | 512×256 | 0.170 | 0.154 | 0.259 | 393.8 | 434.4 | 259.5 | 0.66x | 0.60x |
+| trmm_left_lower | 512×64 | 0.068 | 0.062 | 0.099 | 248.6 | 268.4 | 169.5 | 0.68x | 0.63x |
+| trmm_left_upper | 512×64 | 0.079 | 0.063 | 0.100 | 213.7 | 266.7 | 167.6 | 0.78x | 0.63x |
+| trsm_lower | 512×64 | 0.093 | 0.076 | 0.134 | 180.4 | 219.3 | 125.4 | 0.70x | 0.57x |
+| trsm_lower_t | 512×64 | 0.095 | 0.081 | 0.093 | 177.2 | 206.9 | 179.8 | 1.02x | 0.87x |
+| trsm_lower_unit | 512×64 | 0.085 | 0.076 | 0.098 | 198.5 | 221.9 | 171.0 | 0.86x | 0.77x |
+| trsm_right_lower | 512×64 | 0.021 | 0.019 | 0.024 | 97.5 | 112.1 | 87.0 | 0.89x | 0.78x |
+| trsm_right_upper | 512×64 | 0.018 | 0.019 | 0.023 | 119.8 | 110.4 | 92.0 | 0.77x | 0.83x |
+| trsm_upper | 512×64 | 0.093 | 0.083 | 0.096 | 179.8 | 202.6 | 174.8 | 0.97x | 0.86x |
 
 ### 4 thread ComplexF64
 
 | Kernel | Size | Julia ms | Zig ms | OpenBLAS ms | Julia GF/s | Zig GF/s | OpenBLAS GF/s | Julia/OpenBLAS | Zig/OpenBLAS |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| gemm_nc | 512³ | 25.546 | 5.811 | 5.961 | 42.0 | 184.8 | 180.1 | 4.29x | 0.97x |
-| gemm_nn | 128³ | 0.686 | 0.128 | 0.159 | 24.5 | 130.7 | 105.8 | 4.33x | 0.81x |
-| gemm_nn | 256³ | 4.941 | 0.782 | 0.618 | 27.2 | 171.7 | 217.3 | 8.00x | 1.27x |
-| gemm_nn | 512³ | 24.975 | 5.766 | 5.572 | 43.0 | 186.2 | 192.7 | 4.48x | 1.03x |
-| gemm_nn | 1024³ | 205.678 | 44.951 | 46.313 | 41.8 | 191.1 | 185.5 | 4.44x | 0.97x |
-| gemm_nt | 512³ | 25.366 | 5.770 | 5.796 | 42.3 | 186.1 | 185.2 | 4.38x | 1.00x |
-| gemm_tn | 512³ | 24.829 | 5.790 | 5.856 | 43.2 | 185.4 | 183.4 | 4.24x | 0.99x |
-| gemm_tt | 512³ | 25.521 | 5.902 | 5.881 | 42.1 | 181.9 | 182.6 | 4.34x | 1.00x |
-| hemm_left_lower | 512³ | 27.989 | 5.794 | 6.137 | 38.4 | 185.3 | 175.0 | 4.56x | 0.94x |
-| hemm_right_upper | 512³ | 26.666 | 5.874 | 5.882 | 40.3 | 182.8 | 182.5 | 4.53x | 1.00x |
-| her2k_lower | 256×128 | 3.045 | 0.824 | 0.417 | 22.0 | 81.4 | 161.0 | 7.31x | 1.98x |
-| her2k_lower | 512×256 | 13.707 | 4.962 | 2.994 | 39.2 | 108.2 | 179.3 | 4.58x | 1.66x |
-| her2k_upper | 256×128 | 2.872 | 1.135 | 0.364 | 23.4 | 59.1 | 184.4 | 7.89x | 3.12x |
-| her2k_upper | 512×256 | 17.436 | 5.330 | 3.124 | 30.8 | 100.7 | 171.9 | 5.58x | 1.71x |
-| herk_lower | 256×128 | 1.438 | 0.415 | 0.256 | 23.3 | 80.8 | 131.0 | 5.61x | 1.62x |
-| herk_lower | 512×256 | 11.155 | 2.550 | 1.770 | 24.1 | 105.2 | 151.6 | 6.30x | 1.44x |
-| herk_lower_c | 256×128 | 1.544 | 0.405 | 0.251 | 21.7 | 82.8 | 133.8 | 6.15x | 1.62x |
-| herk_lower_c | 512×256 | 11.292 | 2.562 | 1.737 | 23.8 | 104.8 | 154.6 | 6.50x | 1.48x |
-| herk_upper | 256×128 | 1.423 | 0.501 | 0.245 | 23.6 | 67.0 | 136.9 | 5.81x | 2.04x |
-| herk_upper | 512×256 | 10.488 | 2.671 | 1.644 | 25.6 | 100.5 | 163.2 | 6.38x | 1.62x |
-| symm_left_lower | 512³ | 28.270 | 6.034 | 5.950 | 38.0 | 177.9 | 180.5 | 4.75x | 1.01x |
-| symm_right_upper | 512³ | 25.804 | 5.925 | 5.835 | 41.6 | 181.2 | 184.0 | 4.42x | 1.02x |
-| syr2k_lower | 256×128 | 3.031 | 1.051 | 0.635 | 22.1 | 63.9 | 105.6 | 4.77x | 1.65x |
-| syr2k_lower | 512×256 | 13.977 | 5.008 | 2.759 | 38.4 | 107.2 | 194.6 | 5.07x | 1.81x |
-| syr2k_upper | 256×128 | 2.971 | 1.014 | 0.373 | 22.6 | 66.2 | 179.7 | 7.96x | 2.72x |
-| syr2k_upper | 512×256 | 13.679 | 5.300 | 5.792 | 39.2 | 101.3 | 92.7 | 2.36x | 0.92x |
-| syrk_lower | 256×128 | 1.520 | 0.414 | 0.259 | 22.1 | 81.1 | 129.6 | 5.87x | 1.60x |
-| syrk_lower | 512×256 | 10.445 | 3.204 | 2.571 | 25.7 | 83.8 | 104.4 | 4.06x | 1.25x |
-| syrk_lower_t | 256×128 | 1.622 | 0.509 | 0.349 | 20.7 | 65.9 | 96.2 | 4.65x | 1.46x |
-| syrk_lower_t | 512×256 | 11.093 | 2.511 | 1.699 | 24.2 | 106.9 | 158.0 | 6.53x | 1.48x |
-| syrk_upper | 256×128 | 1.428 | 0.503 | 0.313 | 23.5 | 66.6 | 107.2 | 4.56x | 1.61x |
-| syrk_upper | 512×256 | 10.741 | 2.732 | 1.642 | 25.0 | 98.3 | 163.5 | 6.54x | 1.66x |
-| syrk_upper_t | 256×128 | 1.453 | 0.570 | 0.345 | 23.1 | 58.9 | 97.4 | 4.22x | 1.65x |
-| syrk_upper_t | 512×256 | 10.948 | 2.615 | 2.402 | 24.5 | 102.7 | 111.8 | 4.56x | 1.09x |
-| trmm_left_lower | 512×64 | 2.673 | 0.788 | 0.473 | 25.1 | 85.1 | 141.8 | 5.65x | 1.67x |
-| trmm_left_upper | 512×64 | 2.702 | 0.774 | 0.440 | 24.8 | 86.8 | 152.4 | 6.14x | 1.76x |
-| trsm_lower | 512×64 | 2.982 | 0.874 | 0.863 | 22.5 | 76.8 | 77.7 | 3.45x | 1.01x |
-| trsm_lower_t | 512×64 | 3.063 | 1.064 | 0.497 | 21.9 | 63.1 | 135.0 | 6.16x | 2.14x |
-| trsm_lower_unit | 512×64 | 2.891 | 1.569 | 0.491 | 23.2 | 42.8 | 136.7 | 5.89x | 3.20x |
-| trsm_right_lower | 512×64 | 0.727 | 0.432 | 0.096 | 11.5 | 19.4 | 87.6 | 7.59x | 4.51x |
-| trsm_right_upper | 512×64 | 0.687 | 0.231 | 0.091 | 12.2 | 36.3 | 92.1 | 7.54x | 2.53x |
-| trsm_upper | 512×64 | 3.156 | 1.477 | 0.529 | 21.3 | 45.5 | 126.8 | 5.96x | 2.79x |
+| gemm_nc | 512³ | 4.097 | 4.101 | 3.825 | 65.5 | 65.5 | 70.2 | 1.07x | 1.07x |
+| gemm_nn | 128³ | 0.095 | 0.092 | 0.107 | 44.2 | 45.5 | 39.3 | 0.89x | 0.86x |
+| gemm_nn | 256³ | 0.559 | 0.546 | 0.523 | 60.0 | 61.5 | 64.2 | 1.07x | 1.04x |
+| gemm_nn | 512³ | 3.969 | 4.012 | 3.864 | 67.6 | 66.9 | 69.5 | 1.03x | 1.04x |
+| gemm_nt | 512³ | 4.046 | 4.038 | 3.842 | 66.4 | 66.5 | 69.9 | 1.05x | 1.05x |
+| gemm_tn | 512³ | 4.085 | 3.961 | 3.890 | 65.7 | 67.8 | 69.0 | 1.05x | 1.02x |
+| gemm_tt | 512³ | 4.168 | 4.138 | 3.880 | 64.4 | 64.9 | 69.2 | 1.07x | 1.07x |
+| hemm_left_lower | 512³ | 4.100 | 3.970 | 3.873 | 65.5 | 67.6 | 69.3 | 1.06x | 1.02x |
+| hemm_right_upper | 512³ | 4.123 | 3.869 | 3.853 | 65.1 | 69.4 | 69.7 | 1.07x | 1.00x |
+| her2k_lower | 256×128 | 0.326 | 0.310 | 0.322 | 25.7 | 27.0 | 26.1 | 1.01x | 0.96x |
+| her2k_lower | 512×256 | 2.102 | 2.091 | 2.127 | 31.9 | 32.1 | 31.5 | 0.99x | 0.98x |
+| her2k_upper | 256×128 | 0.321 | 0.318 | 0.338 | 26.1 | 26.4 | 24.8 | 0.95x | 0.94x |
+| her2k_upper | 512×256 | 2.192 | 2.184 | 2.263 | 30.6 | 30.7 | 29.7 | 0.97x | 0.96x |
+| herk_lower | 256×128 | 0.176 | 0.171 | 0.241 | 47.8 | 49.1 | 34.8 | 0.73x | 0.71x |
+| herk_lower | 512×256 | 1.092 | 1.106 | 1.141 | 61.5 | 60.7 | 58.8 | 0.96x | 0.97x |
+| herk_lower_c | 256×128 | 0.183 | 0.174 | 0.231 | 45.7 | 48.3 | 36.3 | 0.79x | 0.75x |
+| herk_lower_c | 512×256 | 1.078 | 1.089 | 1.134 | 62.3 | 61.6 | 59.2 | 0.95x | 0.96x |
+| herk_upper | 256×128 | 0.185 | 0.175 | 0.247 | 45.3 | 48.0 | 34.0 | 0.75x | 0.71x |
+| herk_upper | 512×256 | 1.064 | 1.128 | 1.263 | 63.1 | 59.5 | 53.1 | 0.84x | 0.89x |
+| symm_left_lower | 512³ | 4.169 | 3.988 | 3.864 | 64.4 | 67.3 | 69.5 | 1.08x | 1.03x |
+| symm_right_upper | 512³ | 4.075 | 4.049 | 3.848 | 65.9 | 66.3 | 69.8 | 1.06x | 1.05x |
+| syr2k_lower | 256×128 | 0.315 | 0.309 | 0.325 | 26.7 | 27.2 | 25.8 | 0.97x | 0.95x |
+| syr2k_lower | 512×256 | 2.066 | 2.086 | 2.121 | 32.5 | 32.2 | 31.6 | 0.97x | 0.98x |
+| syr2k_upper | 256×128 | 0.316 | 0.318 | 0.333 | 26.5 | 26.4 | 25.2 | 0.95x | 0.95x |
+| syr2k_upper | 512×256 | 2.143 | 2.145 | 2.287 | 31.3 | 31.3 | 29.3 | 0.94x | 0.94x |
+| syrk_lower | 256×128 | 0.173 | 0.171 | 0.238 | 48.5 | 49.1 | 35.2 | 0.73x | 0.72x |
+| syrk_lower | 512×256 | 1.054 | 1.089 | 1.139 | 63.7 | 61.6 | 58.9 | 0.93x | 0.96x |
+| syrk_lower_t | 256×128 | 0.175 | 0.174 | 0.240 | 47.9 | 48.3 | 34.9 | 0.73x | 0.72x |
+| syrk_lower_t | 512×256 | 1.082 | 1.040 | 1.147 | 62.0 | 64.5 | 58.5 | 0.94x | 0.91x |
+| syrk_upper | 256×128 | 0.182 | 0.173 | 0.245 | 46.0 | 48.4 | 34.3 | 0.75x | 0.71x |
+| syrk_upper | 512×256 | 1.038 | 1.135 | 1.232 | 64.6 | 59.1 | 54.5 | 0.84x | 0.92x |
+| syrk_upper_t | 256×128 | 0.181 | 0.174 | 0.239 | 46.4 | 48.1 | 35.1 | 0.76x | 0.73x |
+| syrk_upper_t | 512×256 | 1.095 | 1.173 | 1.240 | 61.3 | 57.2 | 54.1 | 0.88x | 0.95x |
+| trmm_left_lower | 512×64 | 0.387 | 0.374 | 0.379 | 43.3 | 44.9 | 44.2 | 1.02x | 0.99x |
+| trmm_left_upper | 512×64 | 0.356 | 0.372 | 0.401 | 47.1 | 45.1 | 41.8 | 0.89x | 0.93x |
+| trsm_lower | 512×64 | 0.345 | 0.379 | 0.410 | 48.7 | 44.2 | 40.9 | 0.84x | 0.93x |
+| trsm_lower_t | 512×64 | 0.375 | 0.374 | 0.439 | 44.7 | 44.8 | 38.2 | 0.85x | 0.85x |
+| trsm_lower_unit | 512×64 | 0.342 | 0.362 | 0.424 | 49.0 | 46.3 | 39.6 | 0.81x | 0.85x |
+| trsm_right_lower | 512×64 | 0.071 | 0.060 | 0.085 | 29.5 | 34.7 | 24.7 | 0.84x | 0.71x |
+| trsm_right_upper | 512×64 | 0.064 | 0.053 | 0.077 | 32.9 | 39.7 | 27.3 | 0.83x | 0.69x |
+| trsm_upper | 512×64 | 0.350 | 0.361 | 0.429 | 48.0 | 46.5 | 39.1 | 0.82x | 0.84x |
 
 ### 4 thread ComplexF32
 
 | Kernel | Size | Julia ms | Zig ms | OpenBLAS ms | Julia GF/s | Zig GF/s | OpenBLAS GF/s | Julia/OpenBLAS | Zig/OpenBLAS |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| gemm_nc | 512³ | 20.217 | 3.115 | 4.099 | 53.1 | 344.7 | 262.0 | 4.93x | 0.76x |
-| gemm_nn | 128³ | 0.359 | 0.084 | 0.083 | 46.8 | 200.9 | 202.1 | 4.32x | 1.01x |
-| gemm_nn | 256³ | 3.319 | 0.471 | 0.606 | 40.4 | 284.9 | 221.4 | 5.47x | 0.78x |
-| gemm_nn | 512³ | 20.123 | 3.187 | 4.740 | 53.4 | 336.9 | 226.5 | 4.25x | 0.67x |
-| gemm_nn | 1024³ | 163.620 | 24.566 | 22.664 | 52.5 | 349.7 | 379.0 | 7.22x | 1.08x |
-| gemm_nt | 512³ | 20.119 | 3.050 | 2.678 | 53.4 | 352.0 | 401.0 | 7.51x | 1.14x |
-| gemm_tn | 512³ | 20.525 | 3.035 | 2.527 | 52.3 | 353.7 | 424.9 | 8.12x | 1.20x |
-| gemm_tt | 512³ | 20.543 | 3.069 | 2.616 | 52.3 | 349.8 | 410.4 | 7.85x | 1.17x |
-| hemm_left_lower | 512³ | 20.970 | 3.229 | 4.879 | 51.2 | 332.6 | 220.1 | 4.30x | 0.66x |
-| hemm_right_upper | 512³ | 20.541 | 3.080 | 2.591 | 52.3 | 348.6 | 414.4 | 7.93x | 1.19x |
-| her2k_lower | 256×128 | 2.296 | 1.018 | 0.443 | 29.2 | 65.9 | 151.3 | 5.18x | 2.30x |
-| her2k_lower | 512×256 | 15.096 | 5.221 | 2.639 | 35.6 | 102.8 | 203.5 | 5.72x | 1.98x |
-| her2k_upper | 256×128 | 2.175 | 1.295 | 0.343 | 30.9 | 51.8 | 195.5 | 6.33x | 3.77x |
-| her2k_upper | 512×256 | 14.828 | 5.989 | 2.388 | 36.2 | 89.7 | 224.8 | 6.21x | 2.51x |
-| herk_lower | 256×128 | 1.123 | 0.512 | 0.182 | 29.9 | 65.5 | 184.7 | 6.18x | 2.82x |
-| herk_lower | 512×256 | 7.554 | 3.097 | 1.301 | 35.5 | 86.7 | 206.3 | 5.81x | 2.38x |
-| herk_lower_c | 256×128 | 1.291 | 0.503 | 0.167 | 26.0 | 66.7 | 200.6 | 7.72x | 3.01x |
-| herk_lower_c | 512×256 | 8.281 | 2.964 | 1.249 | 32.4 | 90.6 | 214.9 | 6.63x | 2.37x |
-| herk_upper | 256×128 | 1.052 | 0.650 | 0.156 | 31.9 | 51.6 | 215.6 | 6.76x | 4.18x |
-| herk_upper | 512×256 | 7.344 | 3.045 | 1.186 | 36.6 | 88.2 | 226.3 | 6.19x | 2.57x |
-| symm_left_lower | 512³ | 20.950 | 3.506 | 2.638 | 51.3 | 306.3 | 407.0 | 7.94x | 1.33x |
-| symm_right_upper | 512³ | 20.804 | 3.102 | 2.636 | 51.6 | 346.1 | 407.4 | 7.89x | 1.18x |
-| syr2k_lower | 256×128 | 2.325 | 1.017 | 0.337 | 28.9 | 66.0 | 199.3 | 6.90x | 3.02x |
-| syr2k_lower | 512×256 | 12.103 | 5.299 | 1.471 | 44.4 | 101.3 | 364.9 | 8.23x | 3.60x |
-| syr2k_upper | 256×128 | 2.142 | 1.294 | 0.343 | 31.3 | 51.8 | 195.7 | 6.24x | 3.77x |
-| syr2k_upper | 512×256 | 13.828 | 6.059 | 2.290 | 38.8 | 88.6 | 234.4 | 6.04x | 2.65x |
-| syrk_lower | 256×128 | 1.054 | 0.511 | 0.139 | 31.8 | 65.7 | 241.4 | 7.58x | 3.67x |
-| syrk_lower | 512×256 | 6.370 | 2.598 | 1.308 | 42.1 | 103.3 | 205.2 | 4.87x | 1.99x |
-| syrk_lower_t | 256×128 | 1.043 | 0.502 | 0.140 | 32.2 | 66.8 | 239.7 | 7.45x | 3.59x |
-| syrk_lower_t | 512×256 | 8.017 | 2.960 | 1.278 | 33.5 | 90.7 | 210.1 | 6.27x | 2.32x |
-| syrk_upper | 256×128 | 0.956 | 0.648 | 0.139 | 35.1 | 51.8 | 241.0 | 6.87x | 4.65x |
-| syrk_upper | 512×256 | 7.456 | 3.040 | 1.198 | 36.0 | 88.3 | 224.1 | 6.22x | 2.54x |
-| syrk_upper_t | 256×128 | 1.198 | 0.637 | 0.182 | 28.0 | 52.6 | 183.9 | 6.57x | 3.49x |
-| syrk_upper_t | 512×256 | 7.815 | 3.015 | 1.128 | 34.3 | 89.0 | 238.0 | 6.93x | 2.67x |
-| trmm_left_lower | 512×64 | 1.727 | 4.043 | 0.448 | 38.9 | 16.6 | 149.7 | 3.85x | 9.02x |
-| trmm_left_upper | 512×64 | 1.555 | 4.063 | 0.276 | 43.2 | 16.5 | 242.9 | 5.63x | 14.70x |
-| trsm_lower | 512×64 | 1.710 | 3.630 | 0.292 | 39.3 | 18.5 | 229.6 | 5.85x | 12.42x |
-| trsm_lower_t | 512×64 | 2.896 | 3.721 | 0.276 | 23.2 | 18.0 | 243.3 | 10.50x | 13.49x |
-| trsm_lower_unit | 512×64 | 1.670 | 3.581 | 0.324 | 40.2 | 18.7 | 207.1 | 5.15x | 11.05x |
-| trsm_right_lower | 512×64 | 1.234 | 1.250 | 0.086 | 6.8 | 6.7 | 97.1 | 14.29x | 14.48x |
-| trsm_right_upper | 512×64 | 1.171 | 0.839 | 0.083 | 7.2 | 10.0 | 100.6 | 14.04x | 10.06x |
-| trsm_upper | 512×64 | 1.762 | 3.625 | 0.589 | 38.1 | 18.5 | 113.9 | 2.99x | 6.15x |
+| gemm_nc | 512³ | 2.130 | 2.145 | 2.082 | 126.0 | 125.2 | 128.9 | 1.02x | 1.03x |
+| gemm_nn | 128³ | 0.057 | 0.064 | 0.069 | 74.0 | 65.8 | 60.4 | 0.82x | 0.92x |
+| gemm_nn | 256³ | 0.290 | 0.289 | 0.274 | 115.8 | 116.0 | 122.3 | 1.06x | 1.05x |
+| gemm_nn | 512³ | 2.052 | 2.102 | 1.958 | 130.8 | 127.7 | 137.1 | 1.05x | 1.07x |
+| gemm_nt | 512³ | 2.060 | 2.120 | 1.916 | 130.3 | 126.6 | 140.1 | 1.08x | 1.11x |
+| gemm_tn | 512³ | 2.072 | 2.077 | 1.932 | 129.5 | 129.3 | 138.9 | 1.07x | 1.07x |
+| gemm_tt | 512³ | 2.029 | 2.094 | 1.994 | 132.3 | 128.2 | 134.7 | 1.02x | 1.05x |
+| hemm_left_lower | 512³ | 2.135 | 2.113 | 1.880 | 125.7 | 127.1 | 142.8 | 1.14x | 1.12x |
+| hemm_right_upper | 512³ | 2.048 | 2.126 | 1.969 | 131.0 | 126.3 | 136.4 | 1.04x | 1.08x |
+| her2k_lower | 256×128 | 0.173 | 0.183 | 0.199 | 48.5 | 45.8 | 42.2 | 0.87x | 0.92x |
+| her2k_lower | 512×256 | 1.046 | 1.154 | 1.149 | 64.2 | 58.1 | 58.4 | 0.91x | 1.00x |
+| her2k_upper | 256×128 | 0.171 | 0.192 | 0.172 | 48.9 | 43.8 | 48.7 | 0.99x | 1.11x |
+| her2k_upper | 512×256 | 1.097 | 1.199 | 1.106 | 61.2 | 56.0 | 60.7 | 0.99x | 1.08x |
+| herk_lower | 256×128 | 0.105 | 0.105 | 0.125 | 79.5 | 79.9 | 66.9 | 0.84x | 0.84x |
+| herk_lower | 512×256 | 0.556 | 0.593 | 0.821 | 120.8 | 113.1 | 81.7 | 0.68x | 0.72x |
+| herk_lower_c | 256×128 | 0.103 | 0.105 | 0.127 | 81.1 | 80.1 | 66.3 | 0.82x | 0.83x |
+| herk_lower_c | 512×256 | 0.560 | 0.593 | 0.782 | 119.8 | 113.1 | 85.8 | 0.72x | 0.76x |
+| herk_upper | 256×128 | 0.104 | 0.111 | 0.141 | 80.8 | 75.8 | 59.6 | 0.74x | 0.79x |
+| herk_upper | 512×256 | 0.549 | 0.622 | 0.804 | 122.2 | 107.9 | 83.5 | 0.68x | 0.77x |
+| symm_left_lower | 512³ | 2.101 | 2.183 | 1.896 | 127.7 | 123.0 | 141.6 | 1.11x | 1.15x |
+| symm_right_upper | 512³ | 2.054 | 2.128 | 1.976 | 130.7 | 126.1 | 135.9 | 1.04x | 1.08x |
+| syr2k_lower | 256×128 | 0.181 | 0.182 | 0.204 | 46.3 | 46.1 | 41.1 | 0.89x | 0.89x |
+| syr2k_lower | 512×256 | 1.089 | 1.155 | 1.140 | 61.6 | 58.1 | 58.9 | 0.96x | 1.01x |
+| syr2k_upper | 256×128 | 0.173 | 0.191 | 0.164 | 48.5 | 43.8 | 51.0 | 1.05x | 1.16x |
+| syr2k_upper | 512×256 | 1.084 | 1.195 | 1.121 | 61.9 | 56.1 | 59.9 | 0.97x | 1.07x |
+| syrk_lower | 256×128 | 0.103 | 0.102 | 0.126 | 81.4 | 81.9 | 66.6 | 0.82x | 0.81x |
+| syrk_lower | 512×256 | 0.547 | 0.588 | 0.815 | 122.7 | 114.1 | 82.3 | 0.67x | 0.72x |
+| syrk_lower_t | 256×128 | 0.113 | 0.102 | 0.121 | 74.2 | 82.2 | 69.2 | 0.93x | 0.84x |
+| syrk_lower_t | 512×256 | 0.555 | 0.590 | 0.788 | 120.9 | 113.8 | 85.2 | 0.70x | 0.75x |
+| syrk_upper | 256×128 | 0.106 | 0.110 | 0.146 | 79.1 | 76.5 | 57.6 | 0.73x | 0.75x |
+| syrk_upper | 512×256 | 0.552 | 0.620 | 0.792 | 121.6 | 108.3 | 84.8 | 0.70x | 0.78x |
+| syrk_upper_t | 256×128 | 0.105 | 0.110 | 0.131 | 79.8 | 76.3 | 63.9 | 0.80x | 0.84x |
+| syrk_upper_t | 512×256 | 0.565 | 0.615 | 0.767 | 118.9 | 109.2 | 87.5 | 0.74x | 0.80x |
+| trmm_left_lower | 512×64 | 0.217 | 0.218 | 0.221 | 77.2 | 76.9 | 75.8 | 0.98x | 0.99x |
+| trmm_left_upper | 512×64 | 0.213 | 0.215 | 0.276 | 78.6 | 78.0 | 60.8 | 0.77x | 0.78x |
+| trsm_lower | 512×64 | 0.217 | 0.219 | 0.244 | 77.3 | 76.5 | 68.6 | 0.89x | 0.90x |
+| trsm_lower_t | 512×64 | 0.249 | 0.223 | 0.223 | 67.5 | 75.3 | 75.2 | 1.11x | 1.00x |
+| trsm_lower_unit | 512×64 | 0.216 | 0.219 | 0.239 | 77.6 | 76.6 | 70.2 | 0.90x | 0.92x |
+| trsm_right_lower | 512×64 | 0.048 | 0.042 | 0.054 | 44.1 | 50.3 | 38.7 | 0.88x | 0.77x |
+| trsm_right_upper | 512×64 | 0.044 | 0.038 | 0.064 | 47.2 | 54.5 | 32.9 | 0.70x | 0.60x |
+| trsm_upper | 512×64 | 0.218 | 0.222 | 0.368 | 77.0 | 75.7 | 45.6 | 0.59x | 0.60x |
 
-## Sugar API overhead snapshot
+### 8 thread Float64
 
-Measured with the default benchmark sizes on the same machine as the full
-snapshot above (Intel Core i5-1135G7, Linux, Julia 1.12.6, Zig 0.17.0). Every
-row compares the sugar API with the equivalent low-level call for the same
-kernel geometry; the ratio is sugar time over low-level time. At 1 thread all
-ratios are 0.91x–1.07x (median 1.00x for both languages), so the sugar layer
-adds no measurable overhead. Some 4-thread rows are far from 1.00x in either
-direction (0.60x–1.87x): those sub-millisecond runs are bimodal on this laptop,
-and repeated runs show the low-level and sugar calls hitting the same two
-timing levels. `benchmark/bench_blas3.jl` recomputes this table on every run
-(full mode also includes the larger GEMM sizes).
+| Kernel | Size | Julia ms | Zig ms | OpenBLAS ms | Julia GF/s | Zig GF/s | OpenBLAS GF/s | Julia/OpenBLAS | Zig/OpenBLAS |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| gemm_nn | 128³ | 0.051 | 0.065 | 0.079 | 81.4 | 64.8 | 52.9 | 0.65x | 0.82x |
+| gemm_nn | 256³ | 0.130 | 0.143 | 0.196 | 258.9 | 234.0 | 170.9 | 0.66x | 0.73x |
+| gemm_nn | 512³ | 0.649 | 0.667 | 0.838 | 413.4 | 402.7 | 320.2 | 0.77x | 0.80x |
+| gemm_nt | 512³ | 0.697 | 0.673 | 0.669 | 385.1 | 399.0 | 401.3 | 1.04x | 1.01x |
+| gemm_tn | 512³ | 0.654 | 0.672 | 0.648 | 410.6 | 399.2 | 414.1 | 1.01x | 1.04x |
+| gemm_tt | 512³ | 0.677 | 0.667 | 0.745 | 396.4 | 402.3 | 360.3 | 0.91x | 0.90x |
+| symm_left_lower | 512³ | 0.676 | 0.676 | 0.873 | 397.3 | 397.0 | 307.6 | 0.77x | 0.77x |
+| symm_right_upper | 512³ | 0.647 | 0.697 | 0.814 | 415.0 | 385.0 | 329.7 | 0.79x | 0.86x |
+| syr2k_lower | 256×128 | 0.087 | 0.078 | 0.149 | 96.4 | 107.5 | 56.5 | 0.59x | 0.52x |
+| syr2k_lower | 512×256 | 0.394 | 0.384 | 0.483 | 170.4 | 174.7 | 139.0 | 0.82x | 0.80x |
+| syr2k_upper | 256×128 | 0.085 | 0.081 | 0.128 | 99.0 | 103.4 | 65.6 | 0.66x | 0.63x |
+| syr2k_upper | 512×256 | 0.413 | 0.383 | 0.728 | 162.4 | 175.4 | 92.1 | 0.57x | 0.53x |
+| syrk_lower | 256×128 | 0.067 | 0.079 | 0.102 | 124.6 | 106.9 | 82.3 | 0.66x | 0.77x |
+| syrk_lower | 512×256 | 0.210 | 0.223 | 0.303 | 319.9 | 301.2 | 221.6 | 0.69x | 0.74x |
+| syrk_lower_t | 256×128 | 0.062 | 0.078 | 0.083 | 134.6 | 107.0 | 100.8 | 0.75x | 0.94x |
+| syrk_lower_t | 512×256 | 0.206 | 0.228 | 0.258 | 325.9 | 294.6 | 259.8 | 0.80x | 0.88x |
+| syrk_upper | 256×128 | 0.061 | 0.079 | 0.095 | 136.4 | 105.9 | 88.3 | 0.65x | 0.83x |
+| syrk_upper | 512×256 | 0.221 | 0.226 | 0.299 | 303.7 | 296.8 | 224.5 | 0.74x | 0.76x |
+| syrk_upper_t | 256×128 | 0.064 | 0.076 | 0.095 | 131.5 | 110.4 | 88.6 | 0.67x | 0.80x |
+| syrk_upper_t | 512×256 | 0.220 | 0.230 | 0.261 | 305.6 | 291.3 | 256.7 | 0.84x | 0.88x |
+| trmm_left_lower | 512×64 | 0.157 | 0.104 | 0.179 | 106.8 | 161.2 | 93.5 | 0.88x | 0.58x |
+| trmm_left_upper | 512×64 | 0.104 | 0.095 | 0.170 | 161.5 | 175.9 | 98.5 | 0.61x | 0.56x |
+| trsm_lower | 512×64 | 0.112 | 0.112 | 0.177 | 149.9 | 150.3 | 94.6 | 0.63x | 0.63x |
+| trsm_lower_t | 512×64 | 0.118 | 0.115 | 0.159 | 142.5 | 146.4 | 105.7 | 0.74x | 0.72x |
+| trsm_lower_unit | 512×64 | 0.110 | 0.108 | 0.174 | 152.4 | 155.8 | 96.5 | 0.63x | 0.62x |
+| trsm_right_lower | 512×64 | 0.025 | 0.030 | 0.055 | 85.3 | 69.9 | 38.1 | 0.45x | 0.54x |
+| trsm_right_upper | 512×64 | 0.024 | 0.033 | 0.043 | 87.4 | 63.7 | 48.9 | 0.56x | 0.77x |
+| trsm_upper | 512×64 | 0.116 | 0.118 | 0.174 | 145.1 | 141.8 | 96.4 | 0.66x | 0.68x |
+
+### 8 thread Float32
+
+| Kernel | Size | Julia ms | Zig ms | OpenBLAS ms | Julia GF/s | Zig GF/s | OpenBLAS GF/s | Julia/OpenBLAS | Zig/OpenBLAS |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| gemm_nn | 128³ | 0.021 | 0.054 | 0.068 | 197.8 | 78.3 | 62.0 | 0.31x | 0.79x |
+| gemm_nn | 256³ | 0.102 | 0.096 | 0.125 | 328.3 | 348.4 | 268.9 | 0.82x | 0.77x |
+| gemm_nn | 512³ | 0.395 | 0.378 | 0.478 | 680.1 | 709.6 | 561.9 | 0.83x | 0.79x |
+| gemm_nt | 512³ | 0.349 | 0.366 | 0.506 | 768.5 | 734.0 | 530.2 | 0.69x | 0.72x |
+| gemm_tn | 512³ | 0.352 | 0.372 | 0.500 | 761.5 | 721.6 | 537.3 | 0.71x | 0.74x |
+| gemm_tt | 512³ | 0.348 | 0.378 | 0.512 | 771.6 | 710.3 | 524.7 | 0.68x | 0.74x |
+| symm_left_lower | 512³ | 0.374 | 0.390 | 0.491 | 718.5 | 688.1 | 546.7 | 0.76x | 0.79x |
+| symm_right_upper | 512³ | 0.394 | 0.384 | 0.484 | 681.7 | 699.1 | 554.7 | 0.81x | 0.79x |
+| syr2k_lower | 256×128 | 0.061 | 0.049 | 0.089 | 137.7 | 170.8 | 93.9 | 0.68x | 0.55x |
+| syr2k_lower | 512×256 | 0.221 | 0.217 | 0.411 | 303.9 | 308.5 | 163.4 | 0.54x | 0.53x |
+| syr2k_upper | 256×128 | 0.056 | 0.048 | 0.086 | 150.6 | 174.8 | 97.8 | 0.65x | 0.56x |
+| syr2k_upper | 512×256 | 0.218 | 0.189 | 0.422 | 308.1 | 354.7 | 158.8 | 0.52x | 0.45x |
+| syrk_lower | 256×128 | 0.042 | 0.062 | 0.071 | 200.7 | 134.2 | 117.8 | 0.59x | 0.88x |
+| syrk_lower | 512×256 | 0.115 | 0.134 | 0.179 | 585.6 | 500.1 | 374.5 | 0.64x | 0.75x |
+| syrk_lower_t | 256×128 | 0.045 | 0.065 | 0.075 | 187.7 | 128.7 | 111.3 | 0.59x | 0.86x |
+| syrk_lower_t | 512×256 | 0.117 | 0.128 | 0.205 | 574.1 | 523.5 | 327.7 | 0.57x | 0.63x |
+| syrk_upper | 256×128 | 0.046 | 0.065 | 0.080 | 180.4 | 129.3 | 104.6 | 0.58x | 0.81x |
+| syrk_upper | 512×256 | 0.120 | 0.132 | 0.193 | 557.8 | 506.9 | 347.2 | 0.62x | 0.68x |
+| syrk_upper_t | 256×128 | 0.043 | 0.060 | 0.073 | 194.2 | 139.1 | 114.1 | 0.59x | 0.82x |
+| syrk_upper_t | 512×256 | 0.118 | 0.133 | 0.195 | 566.8 | 503.1 | 345.0 | 0.61x | 0.69x |
+| trmm_left_lower | 512×64 | 0.077 | 0.074 | 0.163 | 216.5 | 226.1 | 103.1 | 0.48x | 0.46x |
+| trmm_left_upper | 512×64 | 0.078 | 0.080 | 0.148 | 215.6 | 210.2 | 113.6 | 0.53x | 0.54x |
+| trsm_lower | 512×64 | 0.086 | 0.090 | 0.157 | 194.6 | 187.0 | 106.7 | 0.55x | 0.57x |
+| trsm_lower_t | 512×64 | 0.104 | 0.101 | 0.155 | 160.5 | 166.3 | 108.5 | 0.68x | 0.65x |
+| trsm_lower_unit | 512×64 | 0.089 | 0.092 | 0.154 | 188.3 | 181.8 | 108.9 | 0.58x | 0.60x |
+| trsm_right_lower | 512×64 | 0.017 | 0.029 | 0.029 | 123.4 | 71.8 | 72.6 | 0.59x | 1.01x |
+| trsm_right_upper | 512×64 | 0.016 | 0.031 | 0.034 | 132.7 | 68.3 | 62.0 | 0.47x | 0.91x |
+| trsm_upper | 512×64 | 0.098 | 0.106 | 0.154 | 171.9 | 158.7 | 109.1 | 0.63x | 0.69x |
+
+### 8 thread ComplexF64
+
+| Kernel | Size | Julia ms | Zig ms | OpenBLAS ms | Julia GF/s | Zig GF/s | OpenBLAS GF/s | Julia/OpenBLAS | Zig/OpenBLAS |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| gemm_nc | 512³ | 2.241 | 2.236 | 2.144 | 119.8 | 120.0 | 125.2 | 1.05x | 1.04x |
+| gemm_nn | 128³ | 0.096 | 0.100 | 0.107 | 43.7 | 42.2 | 39.1 | 0.89x | 0.93x |
+| gemm_nn | 256³ | 0.321 | 0.337 | 0.392 | 104.4 | 99.7 | 85.6 | 0.82x | 0.86x |
+| gemm_nn | 512³ | 2.247 | 2.179 | 2.153 | 119.5 | 123.2 | 124.7 | 1.04x | 1.01x |
+| gemm_nt | 512³ | 2.170 | 2.130 | 2.113 | 123.7 | 126.0 | 127.1 | 1.03x | 1.01x |
+| gemm_tn | 512³ | 2.222 | 2.155 | 2.050 | 120.8 | 124.6 | 130.9 | 1.08x | 1.05x |
+| gemm_tt | 512³ | 2.208 | 2.167 | 2.203 | 121.6 | 123.9 | 121.9 | 1.00x | 0.98x |
+| hemm_left_lower | 512³ | 2.237 | 2.191 | 2.127 | 120.0 | 122.5 | 126.2 | 1.05x | 1.03x |
+| hemm_right_upper | 512³ | 2.311 | 2.152 | 2.287 | 116.1 | 124.8 | 117.4 | 1.01x | 0.94x |
+| her2k_lower | 256×128 | 0.225 | 0.218 | 0.372 | 37.2 | 38.5 | 22.5 | 0.61x | 0.59x |
+| her2k_lower | 512×256 | 1.121 | 1.317 | 1.318 | 59.9 | 50.9 | 50.9 | 0.85x | 1.00x |
+| her2k_upper | 256×128 | 0.215 | 0.204 | 0.388 | 39.0 | 41.1 | 21.6 | 0.55x | 0.53x |
+| her2k_upper | 512×256 | 1.122 | 1.315 | 1.403 | 59.8 | 51.0 | 47.8 | 0.80x | 0.94x |
+| herk_lower | 256×128 | 0.119 | 0.133 | 0.190 | 70.7 | 63.2 | 44.2 | 0.63x | 0.70x |
+| herk_lower | 512×256 | 0.585 | 0.703 | 0.783 | 114.7 | 95.5 | 85.8 | 0.75x | 0.90x |
+| herk_lower_c | 256×128 | 0.124 | 0.136 | 0.182 | 67.4 | 61.7 | 46.2 | 0.68x | 0.75x |
+| herk_lower_c | 512×256 | 0.602 | 0.711 | 0.793 | 111.5 | 94.4 | 84.7 | 0.76x | 0.90x |
+| herk_upper | 256×128 | 0.141 | 0.140 | 0.181 | 59.4 | 60.0 | 46.4 | 0.78x | 0.77x |
+| herk_upper | 512×256 | 0.582 | 0.726 | 0.924 | 115.4 | 92.4 | 72.6 | 0.63x | 0.79x |
+| symm_left_lower | 512³ | 2.151 | 2.169 | 2.166 | 124.8 | 123.8 | 123.9 | 0.99x | 1.00x |
+| symm_right_upper | 512³ | 2.220 | 2.158 | 2.145 | 120.9 | 124.4 | 125.2 | 1.03x | 1.01x |
+| syr2k_lower | 256×128 | 0.214 | 0.217 | 0.375 | 39.3 | 38.7 | 22.4 | 0.57x | 0.58x |
+| syr2k_lower | 512×256 | 1.123 | 1.298 | 1.266 | 59.8 | 51.7 | 53.0 | 0.89x | 1.02x |
+| syr2k_upper | 256×128 | 0.215 | 0.204 | 0.378 | 39.1 | 41.2 | 22.2 | 0.57x | 0.54x |
+| syr2k_upper | 512×256 | 1.117 | 1.323 | 1.447 | 60.1 | 50.7 | 46.4 | 0.77x | 0.91x |
+| syrk_lower | 256×128 | 0.127 | 0.141 | 0.152 | 66.3 | 59.5 | 55.2 | 0.83x | 0.93x |
+| syrk_lower | 512×256 | 0.579 | 0.690 | 0.806 | 115.9 | 97.3 | 83.3 | 0.72x | 0.86x |
+| syrk_lower_t | 256×128 | 0.121 | 0.133 | 0.185 | 69.4 | 63.1 | 45.4 | 0.65x | 0.72x |
+| syrk_lower_t | 512×256 | 0.604 | 0.694 | 0.775 | 111.2 | 96.7 | 86.6 | 0.78x | 0.90x |
+| syrk_upper | 256×128 | 0.122 | 0.129 | 0.195 | 68.8 | 64.8 | 43.0 | 0.62x | 0.66x |
+| syrk_upper | 512×256 | 0.580 | 0.737 | 0.883 | 115.7 | 91.0 | 76.0 | 0.66x | 0.83x |
+| syrk_upper_t | 256×128 | 0.121 | 0.130 | 0.188 | 69.3 | 64.8 | 44.7 | 0.65x | 0.69x |
+| syrk_upper_t | 512×256 | 0.600 | 0.743 | 0.901 | 111.8 | 90.3 | 74.4 | 0.67x | 0.82x |
+| trmm_left_lower | 512×64 | 0.275 | 0.263 | 0.482 | 61.0 | 63.9 | 34.8 | 0.57x | 0.54x |
+| trmm_left_upper | 512×64 | 0.269 | 0.259 | 0.519 | 62.5 | 64.9 | 32.3 | 0.52x | 0.50x |
+| trsm_lower | 512×64 | 0.236 | 0.259 | 0.521 | 71.0 | 64.8 | 32.2 | 0.45x | 0.50x |
+| trsm_lower_t | 512×64 | 0.288 | 0.273 | 0.512 | 58.2 | 61.5 | 32.7 | 0.56x | 0.53x |
+| trsm_lower_unit | 512×64 | 0.234 | 0.258 | 0.511 | 71.6 | 65.1 | 32.8 | 0.46x | 0.50x |
+| trsm_right_lower | 512×64 | 0.055 | 0.053 | 0.089 | 38.3 | 39.6 | 23.7 | 0.62x | 0.60x |
+| trsm_right_upper | 512×64 | 0.054 | 0.046 | 0.089 | 39.1 | 45.9 | 23.6 | 0.60x | 0.51x |
+| trsm_upper | 512×64 | 0.263 | 0.258 | 0.488 | 63.8 | 65.1 | 34.3 | 0.54x | 0.53x |
+
+### 8 thread ComplexF32
+
+| Kernel | Size | Julia ms | Zig ms | OpenBLAS ms | Julia GF/s | Zig GF/s | OpenBLAS GF/s | Julia/OpenBLAS | Zig/OpenBLAS |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| gemm_nc | 512³ | 1.134 | 1.155 | 1.324 | 236.7 | 232.5 | 202.7 | 0.86x | 0.87x |
+| gemm_nn | 128³ | 0.059 | 0.073 | 0.117 | 70.6 | 57.8 | 35.8 | 0.51x | 0.62x |
+| gemm_nn | 256³ | 0.177 | 0.213 | 0.274 | 189.5 | 157.8 | 122.3 | 0.65x | 0.78x |
+| gemm_nn | 512³ | 1.218 | 1.151 | 1.327 | 220.4 | 233.2 | 202.3 | 0.92x | 0.87x |
+| gemm_nt | 512³ | 1.157 | 1.137 | 1.156 | 232.0 | 236.2 | 232.3 | 1.00x | 0.98x |
+| gemm_tn | 512³ | 1.129 | 1.163 | 1.432 | 237.7 | 230.8 | 187.5 | 0.79x | 0.81x |
+| gemm_tt | 512³ | 1.146 | 1.157 | 1.259 | 234.3 | 232.1 | 213.2 | 0.91x | 0.92x |
+| hemm_left_lower | 512³ | 1.170 | 1.161 | 1.304 | 229.4 | 231.2 | 205.8 | 0.90x | 0.89x |
+| hemm_right_upper | 512³ | 1.133 | 1.156 | 1.511 | 237.0 | 232.2 | 177.7 | 0.75x | 0.77x |
+| her2k_lower | 256×128 | 0.122 | 0.114 | 0.239 | 68.9 | 73.8 | 35.0 | 0.51x | 0.47x |
+| her2k_lower | 512×256 | 0.611 | 0.767 | 0.782 | 109.9 | 87.4 | 85.8 | 0.78x | 0.98x |
+| her2k_upper | 256×128 | 0.127 | 0.123 | 0.216 | 66.3 | 68.1 | 38.8 | 0.59x | 0.57x |
+| her2k_upper | 512×256 | 0.618 | 0.692 | 1.009 | 108.5 | 96.9 | 66.5 | 0.61x | 0.69x |
+| herk_lower | 256×128 | 0.085 | 0.098 | 0.128 | 98.7 | 85.5 | 65.4 | 0.66x | 0.77x |
+| herk_lower | 512×256 | 0.325 | 0.399 | 0.480 | 206.2 | 168.2 | 139.8 | 0.68x | 0.83x |
+| herk_lower_c | 256×128 | 0.082 | 0.100 | 0.128 | 102.4 | 83.6 | 65.4 | 0.64x | 0.78x |
+| herk_lower_c | 512×256 | 0.330 | 0.393 | 0.463 | 203.4 | 171.0 | 144.8 | 0.71x | 0.85x |
+| herk_upper | 256×128 | 0.080 | 0.099 | 0.128 | 104.5 | 84.4 | 65.5 | 0.63x | 0.78x |
+| herk_upper | 512×256 | 0.329 | 0.371 | 0.638 | 204.0 | 180.8 | 105.2 | 0.52x | 0.58x |
+| symm_left_lower | 512³ | 1.207 | 1.159 | 1.231 | 222.4 | 231.6 | 218.1 | 0.98x | 0.94x |
+| symm_right_upper | 512³ | 1.153 | 1.162 | 1.292 | 232.8 | 231.1 | 207.8 | 0.89x | 0.90x |
+| syr2k_lower | 256×128 | 0.126 | 0.112 | 0.242 | 66.7 | 74.7 | 34.6 | 0.52x | 0.46x |
+| syr2k_lower | 512×256 | 0.626 | 0.763 | 0.885 | 107.2 | 87.9 | 75.8 | 0.71x | 0.86x |
+| syr2k_upper | 256×128 | 0.117 | 0.122 | 0.216 | 71.4 | 68.6 | 38.8 | 0.54x | 0.57x |
+| syr2k_upper | 512×256 | 0.613 | 0.699 | 1.112 | 109.5 | 96.1 | 60.3 | 0.55x | 0.63x |
+| syrk_lower | 256×128 | 0.080 | 0.095 | 0.117 | 104.7 | 88.3 | 71.9 | 0.69x | 0.81x |
+| syrk_lower | 512×256 | 0.339 | 0.391 | 0.518 | 198.2 | 171.6 | 129.4 | 0.65x | 0.75x |
+| syrk_lower_t | 256×128 | 0.084 | 0.095 | 0.111 | 100.1 | 88.6 | 75.5 | 0.75x | 0.85x |
+| syrk_lower_t | 512×256 | 0.328 | 0.398 | 0.450 | 204.9 | 168.8 | 149.1 | 0.73x | 0.88x |
+| syrk_upper | 256×128 | 0.085 | 0.100 | 0.126 | 98.2 | 84.3 | 66.6 | 0.68x | 0.79x |
+| syrk_upper | 512×256 | 0.319 | 0.370 | 0.559 | 210.5 | 181.5 | 120.1 | 0.57x | 0.66x |
+| syrk_upper_t | 256×128 | 0.082 | 0.097 | 0.135 | 102.8 | 86.2 | 62.0 | 0.60x | 0.72x |
+| syrk_upper_t | 512×256 | 0.318 | 0.371 | 0.583 | 210.9 | 180.8 | 115.1 | 0.55x | 0.64x |
+| trmm_left_lower | 512×64 | 0.164 | 0.190 | 0.262 | 102.6 | 88.3 | 64.0 | 0.62x | 0.72x |
+| trmm_left_upper | 512×64 | 0.162 | 0.185 | 0.282 | 103.6 | 90.6 | 59.4 | 0.57x | 0.66x |
+| trsm_lower | 512×64 | 0.159 | 0.195 | 0.330 | 105.3 | 86.2 | 50.8 | 0.48x | 0.59x |
+| trsm_lower_t | 512×64 | 0.183 | 0.207 | 0.268 | 91.7 | 80.9 | 62.7 | 0.68x | 0.78x |
+| trsm_lower_unit | 512×64 | 0.150 | 0.193 | 0.311 | 111.8 | 86.9 | 53.9 | 0.48x | 0.62x |
+| trsm_right_lower | 512×64 | 0.048 | 0.041 | 0.065 | 44.0 | 51.5 | 32.5 | 0.74x | 0.63x |
+| trsm_right_upper | 512×64 | 0.051 | 0.042 | 0.066 | 41.2 | 50.1 | 31.9 | 0.77x | 0.64x |
+| trsm_upper | 512×64 | 0.156 | 0.202 | 0.321 | 107.7 | 83.1 | 52.2 | 0.49x | 0.63x |
+
+### Sugar API overhead
+
+Low-level equivalent vs sugar API at the benchmarked sizes (ratio is sugar/low-level; values near 1.00x mean no measurable overhead).
 
 | Kernel | Size | Type | Threads | Julia low ms | Julia sugar ms | Julia ratio | Zig low ms | Zig sugar ms | Zig ratio |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| gemm_nn | 128³ | Float64 | 1 | 0.168 | 0.169 | 1.00x | 0.073 | 0.078 | 1.06x |
-| gemm_nn | 256³ | Float64 | 1 | 0.858 | 0.858 | 1.00x | 0.587 | 0.589 | 1.00x |
-| gemm_nn | 512³ | Float64 | 1 | 8.556 | 8.575 | 1.00x | 5.406 | 5.578 | 1.03x |
-| gemm_nt | 512³ | Float64 | 1 | 9.541 | 9.660 | 1.01x | 5.389 | 5.495 | 1.02x |
-| syrk_lower | 256×128 | Float64 | 1 | 0.404 | 0.409 | 1.01x | 0.190 | 0.189 | 1.00x |
-| syrk_lower | 512×256 | Float64 | 1 | 2.913 | 2.900 | 1.00x | 1.440 | 1.350 | 0.94x |
-| syrk_lower_t | 256×128 | Float64 | 1 | 0.361 | 0.362 | 1.00x | 0.213 | 0.214 | 1.00x |
-| syrk_lower_t | 512×256 | Float64 | 1 | 2.724 | 2.763 | 1.01x | 1.471 | 1.467 | 1.00x |
-| syrk_upper | 256×128 | Float64 | 1 | 0.329 | 0.330 | 1.00x | 0.199 | 0.190 | 0.95x |
-| syrk_upper | 512×256 | Float64 | 1 | 2.193 | 2.126 | 0.97x | 1.395 | 1.424 | 1.02x |
-| syrk_upper_t | 256×128 | Float64 | 1 | 0.286 | 0.287 | 1.00x | 0.203 | 0.214 | 1.06x |
-| syrk_upper_t | 512×256 | Float64 | 1 | 2.018 | 2.029 | 1.01x | 1.442 | 1.515 | 1.05x |
-| trsm_lower | 512×64 | Float64 | 1 | 1.054 | 1.058 | 1.00x | 0.441 | 0.453 | 1.03x |
-| trsm_lower_t | 512×64 | Float64 | 1 | 1.556 | 1.558 | 1.00x | 0.522 | 0.535 | 1.02x |
-| trsm_lower_unit | 512×64 | Float64 | 1 | 1.018 | 1.028 | 1.01x | 0.506 | 0.512 | 1.01x |
-| trsm_right_lower | 512×64 | Float64 | 1 | 0.214 | 0.214 | 1.00x | 1.214 | 1.156 | 0.95x |
-| trsm_right_upper | 512×64 | Float64 | 1 | 0.220 | 0.221 | 1.01x | 0.618 | 0.617 | 1.00x |
-| trsm_upper | 512×64 | Float64 | 1 | 1.605 | 1.633 | 1.02x | 0.463 | 0.475 | 1.03x |
-| gemm_nn | 128³ | Float32 | 1 | 0.063 | 0.064 | 1.01x | 0.040 | 0.040 | 1.00x |
-| gemm_nn | 256³ | Float32 | 1 | 0.537 | 0.537 | 1.00x | 0.303 | 0.303 | 1.00x |
-| gemm_nn | 512³ | Float32 | 1 | 3.090 | 3.065 | 0.99x | 2.497 | 2.640 | 1.06x |
-| gemm_nt | 512³ | Float32 | 1 | 3.223 | 3.184 | 0.99x | 2.569 | 2.724 | 1.06x |
-| syrk_lower | 256×128 | Float32 | 1 | 0.301 | 0.307 | 1.02x | 0.126 | 0.126 | 1.00x |
-| syrk_lower | 512×256 | Float32 | 1 | 1.753 | 1.777 | 1.01x | 0.739 | 0.742 | 1.00x |
-| syrk_lower_t | 256×128 | Float32 | 1 | 0.298 | 0.300 | 1.00x | 0.130 | 0.129 | 1.00x |
-| syrk_lower_t | 512×256 | Float32 | 1 | 1.741 | 1.748 | 1.00x | 0.786 | 0.787 | 1.00x |
-| syrk_upper | 256×128 | Float32 | 1 | 0.371 | 0.378 | 1.02x | 0.120 | 0.120 | 1.00x |
-| syrk_upper | 512×256 | Float32 | 1 | 1.974 | 1.992 | 1.01x | 0.723 | 0.722 | 1.00x |
-| syrk_upper_t | 256×128 | Float32 | 1 | 0.369 | 0.369 | 1.00x | 0.129 | 0.134 | 1.04x |
-| syrk_upper_t | 512×256 | Float32 | 1 | 1.965 | 1.962 | 1.00x | 0.775 | 0.791 | 1.02x |
-| trsm_lower | 512×64 | Float32 | 1 | 1.048 | 1.049 | 1.00x | 0.233 | 0.232 | 1.00x |
-| trsm_lower_t | 512×64 | Float32 | 1 | 1.639 | 1.642 | 1.00x | 0.289 | 0.289 | 1.00x |
-| trsm_lower_unit | 512×64 | Float32 | 1 | 1.017 | 1.021 | 1.00x | 0.270 | 0.257 | 0.95x |
-| trsm_right_lower | 512×64 | Float32 | 1 | 0.106 | 0.107 | 1.01x | 1.127 | 1.126 | 1.00x |
-| trsm_right_upper | 512×64 | Float32 | 1 | 0.106 | 0.107 | 1.01x | 0.608 | 0.608 | 1.00x |
-| trsm_upper | 512×64 | Float32 | 1 | 1.594 | 1.587 | 1.00x | 0.231 | 0.232 | 1.00x |
-| gemm_nn | 128³ | ComplexF64 | 1 | 1.439 | 1.455 | 1.01x | 0.345 | 0.348 | 1.01x |
-| gemm_nn | 256³ | ComplexF64 | 1 | 11.499 | 11.593 | 1.01x | 2.523 | 2.699 | 1.07x |
-| gemm_nn | 512³ | ComplexF64 | 1 | 94.493 | 94.884 | 1.00x | 21.418 | 21.470 | 1.00x |
-| gemm_nt | 512³ | ComplexF64 | 1 | 96.888 | 96.429 | 1.00x | 21.404 | 21.431 | 1.00x |
-| syrk_lower | 256×128 | ComplexF64 | 1 | 3.100 | 3.101 | 1.00x | 1.220 | 1.188 | 0.97x |
-| syrk_lower | 512×256 | ComplexF64 | 1 | 24.568 | 24.651 | 1.00x | 7.695 | 7.833 | 1.02x |
-| syrk_lower_t | 256×128 | ComplexF64 | 1 | 3.086 | 3.109 | 1.01x | 1.145 | 1.171 | 1.02x |
-| syrk_lower_t | 512×256 | ComplexF64 | 1 | 24.215 | 24.151 | 1.00x | 7.910 | 7.217 | 0.91x |
-| syrk_upper | 256×128 | ComplexF64 | 1 | 3.093 | 3.097 | 1.00x | 1.161 | 1.167 | 1.01x |
-| syrk_upper | 512×256 | ComplexF64 | 1 | 24.279 | 24.450 | 1.01x | 7.823 | 7.855 | 1.00x |
-| syrk_upper_t | 256×128 | ComplexF64 | 1 | 3.100 | 3.098 | 1.00x | 1.201 | 1.173 | 0.98x |
-| syrk_upper_t | 512×256 | ComplexF64 | 1 | 24.031 | 24.006 | 1.00x | 7.320 | 7.595 | 1.04x |
-| trsm_lower | 512×64 | ComplexF64 | 1 | 6.789 | 6.643 | 0.98x | 2.394 | 2.493 | 1.04x |
-| trsm_lower_t | 512×64 | ComplexF64 | 1 | 7.135 | 7.102 | 1.00x | 2.667 | 2.666 | 1.00x |
-| trsm_lower_unit | 512×64 | ComplexF64 | 1 | 6.317 | 6.315 | 1.00x | 2.545 | 2.591 | 1.02x |
-| trsm_right_lower | 512×64 | ComplexF64 | 1 | 0.732 | 0.750 | 1.03x | 1.345 | 1.347 | 1.00x |
-| trsm_right_upper | 512×64 | ComplexF64 | 1 | 0.778 | 0.780 | 1.00x | 0.836 | 0.805 | 0.96x |
-| trsm_upper | 512×64 | ComplexF64 | 1 | 6.973 | 7.077 | 1.01x | 2.600 | 2.582 | 0.99x |
-| gemm_nn | 128³ | ComplexF32 | 1 | 1.207 | 1.209 | 1.00x | 0.197 | 0.197 | 1.00x |
-| gemm_nn | 256³ | ComplexF32 | 1 | 9.119 | 9.153 | 1.00x | 1.282 | 1.286 | 1.00x |
-| gemm_nn | 512³ | ComplexF32 | 1 | 74.358 | 73.683 | 0.99x | 10.675 | 10.783 | 1.01x |
-| gemm_nt | 512³ | ComplexF32 | 1 | 74.941 | 74.769 | 1.00x | 10.727 | 10.785 | 1.01x |
-| syrk_lower | 256×128 | ComplexF32 | 1 | 2.721 | 2.721 | 1.00x | 1.339 | 1.339 | 1.00x |
-| syrk_lower | 512×256 | ComplexF32 | 1 | 20.218 | 20.257 | 1.00x | 6.699 | 6.691 | 1.00x |
-| syrk_lower_t | 256×128 | ComplexF32 | 1 | 2.662 | 2.667 | 1.00x | 1.323 | 1.321 | 1.00x |
-| syrk_lower_t | 512×256 | ComplexF32 | 1 | 20.054 | 20.109 | 1.00x | 6.692 | 6.688 | 1.00x |
-| syrk_upper | 256×128 | ComplexF32 | 1 | 2.720 | 2.718 | 1.00x | 1.340 | 1.341 | 1.00x |
-| syrk_upper | 512×256 | ComplexF32 | 1 | 20.238 | 20.262 | 1.00x | 6.689 | 6.711 | 1.00x |
-| syrk_upper_t | 256×128 | ComplexF32 | 1 | 2.664 | 2.664 | 1.00x | 1.326 | 1.323 | 1.00x |
-| syrk_upper_t | 512×256 | ComplexF32 | 1 | 20.079 | 20.154 | 1.00x | 6.714 | 6.654 | 0.99x |
-| trsm_lower | 512×64 | ComplexF32 | 1 | 7.023 | 7.032 | 1.00x | 1.921 | 1.932 | 1.01x |
-| trsm_lower_t | 512×64 | ComplexF32 | 1 | 7.496 | 7.515 | 1.00x | 1.843 | 1.878 | 1.02x |
-| trsm_lower_unit | 512×64 | ComplexF32 | 1 | 6.978 | 6.996 | 1.00x | 1.918 | 1.920 | 1.00x |
-| trsm_right_lower | 512×64 | ComplexF32 | 1 | 0.620 | 0.621 | 1.00x | 1.250 | 1.250 | 1.00x |
-| trsm_right_upper | 512×64 | ComplexF32 | 1 | 0.632 | 0.634 | 1.00x | 0.841 | 0.841 | 1.00x |
-| trsm_upper | 512×64 | ComplexF32 | 1 | 7.469 | 7.484 | 1.00x | 1.786 | 1.772 | 0.99x |
-| gemm_nn | 128³ | Float64 | 4 | 0.112 | 0.113 | 1.01x | 0.035 | 0.053 | 1.50x |
-| gemm_nn | 256³ | Float64 | 4 | 0.373 | 0.381 | 1.02x | 0.220 | 0.345 | 1.57x |
-| gemm_nn | 512³ | Float64 | 4 | 3.519 | 3.456 | 0.98x | 2.917 | 2.937 | 1.01x |
-| gemm_nt | 512³ | Float64 | 4 | 4.564 | 4.618 | 1.01x | 1.561 | 2.587 | 1.66x |
-| syrk_lower | 256×128 | Float64 | 4 | 0.287 | 0.294 | 1.03x | 0.086 | 0.086 | 1.00x |
-| syrk_lower | 512×256 | Float64 | 4 | 2.021 | 2.051 | 1.01x | 0.493 | 0.495 | 1.00x |
-| syrk_lower_t | 256×128 | Float64 | 4 | 0.230 | 0.245 | 1.06x | 0.107 | 0.113 | 1.05x |
-| syrk_lower_t | 512×256 | Float64 | 4 | 1.631 | 1.594 | 0.98x | 0.621 | 0.588 | 0.95x |
-| syrk_upper | 256×128 | Float64 | 4 | 0.322 | 0.307 | 0.95x | 0.077 | 0.076 | 0.99x |
-| syrk_upper | 512×256 | Float64 | 4 | 1.202 | 1.159 | 0.96x | 0.487 | 0.473 | 0.97x |
-| syrk_upper_t | 256×128 | Float64 | 4 | 0.188 | 0.195 | 1.04x | 0.143 | 0.121 | 0.85x |
-| syrk_upper_t | 512×256 | Float64 | 4 | 0.919 | 0.905 | 0.98x | 0.930 | 0.559 | 0.60x |
-| trsm_lower | 512×64 | Float64 | 4 | 0.729 | 0.703 | 0.96x | 0.360 | 0.318 | 0.88x |
-| trsm_lower_t | 512×64 | Float64 | 4 | 0.797 | 0.801 | 1.01x | 0.361 | 0.365 | 1.01x |
-| trsm_lower_unit | 512×64 | Float64 | 4 | 0.659 | 0.665 | 1.01x | 0.324 | 0.331 | 1.02x |
-| trsm_right_lower | 512×64 | Float64 | 4 | 0.128 | 0.131 | 1.02x | 0.320 | 0.320 | 1.00x |
-| trsm_right_upper | 512×64 | Float64 | 4 | 0.117 | 0.121 | 1.03x | 0.176 | 0.176 | 1.00x |
-| trsm_upper | 512×64 | Float64 | 4 | 1.002 | 0.988 | 0.99x | 0.323 | 0.445 | 1.38x |
-| gemm_nn | 128³ | Float32 | 4 | 0.037 | 0.037 | 1.01x | 0.028 | 0.029 | 1.03x |
-| gemm_nn | 256³ | Float32 | 4 | 0.252 | 0.257 | 1.02x | 0.172 | 0.173 | 1.00x |
-| gemm_nn | 512³ | Float32 | 4 | 1.572 | 1.583 | 1.01x | 1.376 | 1.380 | 1.00x |
-| gemm_nt | 512³ | Float32 | 4 | 1.207 | 1.194 | 0.99x | 1.359 | 1.365 | 1.00x |
-| syrk_lower | 256×128 | Float32 | 4 | 0.229 | 0.222 | 0.97x | 0.082 | 0.070 | 0.86x |
-| syrk_lower | 512×256 | Float32 | 4 | 1.035 | 1.059 | 1.02x | 0.399 | 0.366 | 0.92x |
-| syrk_lower_t | 256×128 | Float32 | 4 | 0.190 | 0.254 | 1.34x | 0.083 | 0.077 | 0.93x |
-| syrk_lower_t | 512×256 | Float32 | 4 | 0.971 | 0.965 | 0.99x | 0.502 | 0.485 | 0.97x |
-| syrk_upper | 256×128 | Float32 | 4 | 0.225 | 0.223 | 0.99x | 0.079 | 0.075 | 0.95x |
-| syrk_upper | 512×256 | Float32 | 4 | 1.128 | 1.110 | 0.98x | 0.327 | 0.329 | 1.01x |
-| syrk_upper_t | 256×128 | Float32 | 4 | 0.206 | 0.205 | 0.99x | 0.071 | 0.069 | 0.96x |
-| syrk_upper_t | 512×256 | Float32 | 4 | 1.002 | 1.006 | 1.00x | 0.406 | 0.353 | 0.87x |
-| trsm_lower | 512×64 | Float32 | 4 | 0.821 | 0.822 | 1.00x | 0.337 | 0.332 | 0.98x |
-| trsm_lower_t | 512×64 | Float32 | 4 | 1.077 | 1.082 | 1.00x | 0.383 | 0.382 | 1.00x |
-| trsm_lower_unit | 512×64 | Float32 | 4 | 0.596 | 0.597 | 1.00x | 0.354 | 0.359 | 1.01x |
-| trsm_right_lower | 512×64 | Float32 | 4 | 0.049 | 0.049 | 1.02x | 1.126 | 1.126 | 1.00x |
-| trsm_right_upper | 512×64 | Float32 | 4 | 0.045 | 0.050 | 1.11x | 0.608 | 0.608 | 1.00x |
-| trsm_upper | 512×64 | Float32 | 4 | 1.065 | 1.065 | 1.00x | 0.342 | 0.341 | 1.00x |
-| gemm_nn | 128³ | ComplexF64 | 4 | 0.694 | 0.689 | 0.99x | 0.134 | 0.129 | 0.96x |
-| gemm_nn | 256³ | ComplexF64 | 4 | 3.100 | 3.107 | 1.00x | 0.800 | 0.805 | 1.01x |
-| gemm_nn | 512³ | ComplexF64 | 4 | 26.825 | 27.115 | 1.01x | 6.073 | 6.182 | 1.02x |
-| gemm_nt | 512³ | ComplexF64 | 4 | 37.036 | 37.395 | 1.01x | 6.025 | 6.069 | 1.01x |
-| syrk_lower | 256×128 | ComplexF64 | 4 | 1.376 | 1.390 | 1.01x | 0.411 | 0.529 | 1.29x |
-| syrk_lower | 512×256 | ComplexF64 | 4 | 9.526 | 9.561 | 1.00x | 3.379 | 3.370 | 1.00x |
-| syrk_lower_t | 256×128 | ComplexF64 | 4 | 1.312 | 1.321 | 1.01x | 0.585 | 0.598 | 1.02x |
-| syrk_lower_t | 512×256 | ComplexF64 | 4 | 8.974 | 8.810 | 0.98x | 2.675 | 2.433 | 0.91x |
-| syrk_upper | 256×128 | ComplexF64 | 4 | 1.430 | 1.436 | 1.00x | 0.512 | 0.505 | 0.99x |
-| syrk_upper | 512×256 | ComplexF64 | 4 | 9.171 | 9.056 | 0.99x | 3.999 | 3.986 | 1.00x |
-| syrk_upper_t | 256×128 | ComplexF64 | 4 | 1.365 | 1.368 | 1.00x | 0.617 | 0.615 | 1.00x |
-| syrk_upper_t | 512×256 | ComplexF64 | 4 | 9.267 | 9.448 | 1.02x | 2.747 | 3.153 | 1.15x |
-| trsm_lower | 512×64 | ComplexF64 | 4 | 2.611 | 2.662 | 1.02x | 0.892 | 0.882 | 0.99x |
-| trsm_lower_t | 512×64 | ComplexF64 | 4 | 2.745 | 2.752 | 1.00x | 1.744 | 1.105 | 0.63x |
-| trsm_lower_unit | 512×64 | ComplexF64 | 4 | 2.467 | 2.481 | 1.01x | 0.895 | 0.880 | 0.98x |
-| trsm_right_lower | 512×64 | ComplexF64 | 4 | 0.334 | 0.340 | 1.02x | 0.403 | 0.356 | 0.88x |
-| trsm_right_upper | 512×64 | ComplexF64 | 4 | 0.326 | 0.328 | 1.01x | 0.230 | 0.231 | 1.00x |
-| trsm_upper | 512×64 | ComplexF64 | 4 | 2.698 | 2.711 | 1.00x | 0.896 | 0.892 | 1.00x |
-| gemm_nn | 128³ | ComplexF32 | 4 | 0.431 | 0.431 | 1.00x | 0.083 | 0.155 | 1.87x |
-| gemm_nn | 256³ | ComplexF32 | 4 | 3.359 | 3.374 | 1.00x | 0.886 | 0.534 | 0.60x |
-| gemm_nn | 512³ | ComplexF32 | 4 | 20.241 | 20.409 | 1.01x | 3.151 | 3.142 | 1.00x |
-| gemm_nt | 512³ | ComplexF32 | 4 | 20.573 | 20.725 | 1.01x | 3.131 | 3.154 | 1.01x |
-| syrk_lower | 256×128 | ComplexF32 | 4 | 1.246 | 1.254 | 1.01x | 0.511 | 0.511 | 1.00x |
-| syrk_lower | 512×256 | ComplexF32 | 4 | 7.631 | 7.564 | 0.99x | 2.640 | 2.633 | 1.00x |
-| syrk_lower_t | 256×128 | ComplexF32 | 4 | 1.106 | 1.113 | 1.01x | 0.502 | 0.500 | 1.00x |
-| syrk_lower_t | 512×256 | ComplexF32 | 4 | 7.527 | 7.532 | 1.00x | 2.632 | 2.671 | 1.01x |
-| syrk_upper | 256×128 | ComplexF32 | 4 | 1.262 | 1.265 | 1.00x | 0.649 | 0.649 | 1.00x |
-| syrk_upper | 512×256 | ComplexF32 | 4 | 8.003 | 7.993 | 1.00x | 3.005 | 3.018 | 1.00x |
-| syrk_upper_t | 256×128 | ComplexF32 | 4 | 1.151 | 1.158 | 1.01x | 0.648 | 0.640 | 0.99x |
-| syrk_upper_t | 512×256 | ComplexF32 | 4 | 7.677 | 7.715 | 1.01x | 3.041 | 3.042 | 1.00x |
-| trsm_lower | 512×64 | ComplexF32 | 4 | 2.486 | 2.496 | 1.00x | 3.654 | 3.639 | 1.00x |
-| trsm_lower_t | 512×64 | ComplexF32 | 4 | 2.686 | 2.691 | 1.00x | 3.742 | 3.726 | 1.00x |
-| trsm_lower_unit | 512×64 | ComplexF32 | 4 | 2.484 | 2.496 | 1.00x | 3.579 | 3.582 | 1.00x |
-| trsm_right_lower | 512×64 | ComplexF32 | 4 | 0.274 | 0.275 | 1.00x | 1.250 | 1.250 | 1.00x |
-| trsm_right_upper | 512×64 | ComplexF32 | 4 | 0.277 | 0.272 | 0.98x | 0.841 | 0.840 | 1.00x |
-| trsm_upper | 512×64 | ComplexF32 | 4 | 2.726 | 2.728 | 1.00x | 3.629 | 3.637 | 1.00x |
+| gemm_nn | 128³ | Float64 | 1 | 0.061 | 0.061 | 0.99x | 0.060 | 0.060 | 1.00x |
+| gemm_nn | 256³ | Float64 | 1 | 0.476 | 0.485 | 1.02x | 0.480 | 0.477 | 0.99x |
+| gemm_nn | 512³ | Float64 | 1 | 3.644 | 3.725 | 1.02x | 3.641 | 3.602 | 0.99x |
+| gemm_nt | 512³ | Float64 | 1 | 3.742 | 3.719 | 0.99x | 3.665 | 3.655 | 1.00x |
+| syrk_lower | 256×128 | Float64 | 1 | 0.135 | 0.132 | 0.98x | 0.132 | 0.132 | 1.00x |
+| syrk_lower | 512×256 | Float64 | 1 | 1.028 | 1.030 | 1.00x | 0.985 | 0.980 | 0.99x |
+| syrk_lower_t | 256×128 | Float64 | 1 | 0.135 | 0.132 | 0.98x | 0.131 | 0.131 | 1.00x |
+| syrk_lower_t | 512×256 | Float64 | 1 | 1.017 | 1.005 | 0.99x | 0.986 | 0.983 | 1.00x |
+| syrk_upper | 256×128 | Float64 | 1 | 0.129 | 0.129 | 1.00x | 0.136 | 0.137 | 1.00x |
+| syrk_upper | 512×256 | Float64 | 1 | 1.025 | 1.029 | 1.00x | 0.979 | 0.976 | 1.00x |
+| syrk_upper_t | 256×128 | Float64 | 1 | 0.131 | 0.129 | 0.98x | 0.136 | 0.136 | 1.00x |
+| syrk_upper_t | 512×256 | Float64 | 1 | 1.013 | 0.996 | 0.98x | 1.009 | 1.014 | 1.01x |
+| trsm_lower | 512×64 | Float64 | 1 | 0.273 | 0.277 | 1.01x | 0.280 | 0.280 | 1.00x |
+| trsm_lower_t | 512×64 | Float64 | 1 | 0.334 | 0.340 | 1.02x | 0.289 | 0.289 | 1.00x |
+| trsm_lower_unit | 512×64 | Float64 | 1 | 0.279 | 0.280 | 1.00x | 0.273 | 0.274 | 1.00x |
+| trsm_right_lower | 512×64 | Float64 | 1 | 0.056 | 0.056 | 1.00x | 0.046 | 0.046 | 1.00x |
+| trsm_right_upper | 512×64 | Float64 | 1 | 0.057 | 0.057 | 1.01x | 0.045 | 0.045 | 1.00x |
+| trsm_upper | 512×64 | Float64 | 1 | 0.285 | 0.290 | 1.02x | 0.280 | 0.281 | 1.00x |
+| gemm_nn | 128³ | Float32 | 1 | 0.031 | 0.030 | 0.99x | 0.030 | 0.031 | 1.01x |
+| gemm_nn | 256³ | Float32 | 1 | 0.228 | 0.230 | 1.01x | 0.229 | 0.229 | 1.00x |
+| gemm_nn | 512³ | Float32 | 1 | 1.873 | 1.839 | 0.98x | 1.829 | 1.831 | 1.00x |
+| gemm_nt | 512³ | Float32 | 1 | 1.853 | 1.857 | 1.00x | 1.792 | 1.784 | 1.00x |
+| syrk_lower | 256×128 | Float32 | 1 | 0.069 | 0.068 | 0.99x | 0.070 | 0.071 | 1.01x |
+| syrk_lower | 512×256 | Float32 | 1 | 0.502 | 0.503 | 1.00x | 0.504 | 0.504 | 1.00x |
+| syrk_lower_t | 256×128 | Float32 | 1 | 0.067 | 0.067 | 0.99x | 0.073 | 0.073 | 1.00x |
+| syrk_lower_t | 512×256 | Float32 | 1 | 0.493 | 0.496 | 1.01x | 0.521 | 0.520 | 1.00x |
+| syrk_upper | 256×128 | Float32 | 1 | 0.069 | 0.069 | 1.00x | 0.070 | 0.070 | 1.00x |
+| syrk_upper | 512×256 | Float32 | 1 | 0.506 | 0.518 | 1.02x | 0.503 | 0.503 | 1.00x |
+| syrk_upper_t | 256×128 | Float32 | 1 | 0.068 | 0.068 | 0.99x | 0.073 | 0.073 | 1.00x |
+| syrk_upper_t | 512×256 | Float32 | 1 | 0.502 | 0.503 | 1.00x | 0.513 | 0.513 | 1.00x |
+| trsm_lower | 512×64 | Float32 | 1 | 0.139 | 0.144 | 1.04x | 0.137 | 0.137 | 1.00x |
+| trsm_lower_t | 512×64 | Float32 | 1 | 0.157 | 0.160 | 1.02x | 0.135 | 0.135 | 1.00x |
+| trsm_lower_unit | 512×64 | Float32 | 1 | 0.156 | 0.160 | 1.03x | 0.136 | 0.135 | 1.00x |
+| trsm_right_lower | 512×64 | Float32 | 1 | 0.027 | 0.030 | 1.10x | 0.025 | 0.025 | 1.00x |
+| trsm_right_upper | 512×64 | Float32 | 1 | 0.026 | 0.026 | 1.00x | 0.025 | 0.025 | 1.00x |
+| trsm_upper | 512×64 | Float32 | 1 | 0.142 | 0.143 | 1.01x | 0.138 | 0.137 | 1.00x |
+| gemm_nn | 128³ | ComplexF64 | 1 | 0.238 | 0.243 | 1.02x | 0.234 | 0.233 | 1.00x |
+| gemm_nn | 256³ | ComplexF64 | 1 | 1.822 | 1.788 | 0.98x | 1.853 | 1.845 | 1.00x |
+| gemm_nn | 512³ | ComplexF64 | 1 | 14.652 | 14.518 | 0.99x | 14.420 | 14.374 | 1.00x |
+| gemm_nt | 512³ | ComplexF64 | 1 | 14.886 | 14.677 | 0.99x | 14.306 | 14.274 | 1.00x |
+| syrk_lower | 256×128 | ComplexF64 | 1 | 0.515 | 0.513 | 1.00x | 0.499 | 0.489 | 0.98x |
+| syrk_lower | 512×256 | ComplexF64 | 1 | 3.760 | 3.781 | 1.01x | 3.679 | 3.678 | 1.00x |
+| syrk_lower_t | 256×128 | ComplexF64 | 1 | 0.493 | 0.510 | 1.03x | 0.491 | 0.490 | 1.00x |
+| syrk_lower_t | 512×256 | ComplexF64 | 1 | 3.767 | 3.710 | 0.98x | 3.708 | 3.700 | 1.00x |
+| syrk_upper | 256×128 | ComplexF64 | 1 | 0.503 | 0.501 | 1.00x | 0.502 | 0.502 | 1.00x |
+| syrk_upper | 512×256 | ComplexF64 | 1 | 3.745 | 3.711 | 0.99x | 3.719 | 3.711 | 1.00x |
+| syrk_upper_t | 256×128 | ComplexF64 | 1 | 0.510 | 0.500 | 0.98x | 0.502 | 0.501 | 1.00x |
+| syrk_upper_t | 512×256 | ComplexF64 | 1 | 3.778 | 3.592 | 0.95x | 3.730 | 3.734 | 1.00x |
+| trsm_lower | 512×64 | ComplexF64 | 1 | 1.065 | 1.047 | 0.98x | 1.000 | 0.998 | 1.00x |
+| trsm_lower_t | 512×64 | ComplexF64 | 1 | 1.100 | 1.087 | 0.99x | 1.026 | 1.027 | 1.00x |
+| trsm_lower_unit | 512×64 | ComplexF64 | 1 | 1.049 | 1.041 | 0.99x | 1.014 | 1.013 | 1.00x |
+| trsm_right_lower | 512×64 | ComplexF64 | 1 | 0.157 | 0.155 | 0.98x | 0.179 | 0.179 | 1.00x |
+| trsm_right_upper | 512×64 | ComplexF64 | 1 | 0.144 | 0.145 | 1.01x | 0.156 | 0.155 | 1.00x |
+| trsm_upper | 512×64 | ComplexF64 | 1 | 1.069 | 1.092 | 1.02x | 1.000 | 1.002 | 1.00x |
+| gemm_nn | 128³ | ComplexF32 | 1 | 0.115 | 0.119 | 1.04x | 0.122 | 0.122 | 1.00x |
+| gemm_nn | 256³ | ComplexF32 | 1 | 0.884 | 0.901 | 1.02x | 0.901 | 0.900 | 1.00x |
+| gemm_nn | 512³ | ComplexF32 | 1 | 6.989 | 7.019 | 1.00x | 7.210 | 7.083 | 0.98x |
+| gemm_nt | 512³ | ComplexF32 | 1 | 7.055 | 7.147 | 1.01x | 7.098 | 7.080 | 1.00x |
+| syrk_lower | 256×128 | ComplexF32 | 1 | 0.259 | 0.259 | 1.00x | 0.256 | 0.257 | 1.00x |
+| syrk_lower | 512×256 | ComplexF32 | 1 | 1.895 | 1.930 | 1.02x | 1.882 | 1.877 | 1.00x |
+| syrk_lower_t | 256×128 | ComplexF32 | 1 | 0.255 | 0.255 | 1.00x | 0.257 | 0.257 | 1.00x |
+| syrk_lower_t | 512×256 | ComplexF32 | 1 | 1.873 | 1.856 | 0.99x | 1.914 | 1.928 | 1.01x |
+| syrk_upper | 256×128 | ComplexF32 | 1 | 0.252 | 0.259 | 1.03x | 0.266 | 0.266 | 1.00x |
+| syrk_upper | 512×256 | ComplexF32 | 1 | 1.892 | 1.927 | 1.02x | 1.933 | 1.934 | 1.00x |
+| syrk_upper_t | 256×128 | ComplexF32 | 1 | 0.254 | 0.255 | 1.01x | 0.266 | 0.266 | 1.00x |
+| syrk_upper_t | 512×256 | ComplexF32 | 1 | 1.891 | 1.872 | 0.99x | 1.985 | 1.947 | 0.98x |
+| trsm_lower | 512×64 | ComplexF32 | 1 | 0.563 | 0.563 | 1.00x | 0.522 | 0.511 | 0.98x |
+| trsm_lower_t | 512×64 | ComplexF32 | 1 | 0.587 | 0.602 | 1.03x | 0.515 | 0.515 | 1.00x |
+| trsm_lower_unit | 512×64 | ComplexF32 | 1 | 0.593 | 0.584 | 0.98x | 0.510 | 0.511 | 1.00x |
+| trsm_right_lower | 512×64 | ComplexF32 | 1 | 0.074 | 0.076 | 1.03x | 0.111 | 0.111 | 1.00x |
+| trsm_right_upper | 512×64 | ComplexF32 | 1 | 0.072 | 0.072 | 0.99x | 0.099 | 0.099 | 1.00x |
+| trsm_upper | 512×64 | ComplexF32 | 1 | 0.585 | 0.575 | 0.98x | 0.521 | 0.522 | 1.00x |
+| gemm_nn | 128³ | Float64 | 4 | 0.036 | 0.042 | 1.15x | 0.041 | 0.041 | 1.00x |
+| gemm_nn | 256³ | Float64 | 4 | 0.164 | 0.164 | 1.00x | 0.164 | 0.162 | 0.98x |
+| gemm_nn | 512³ | Float64 | 4 | 1.070 | 1.102 | 1.03x | 1.040 | 1.040 | 1.00x |
+| gemm_nt | 512³ | Float64 | 4 | 1.112 | 1.105 | 0.99x | 1.049 | 1.078 | 1.03x |
+| syrk_lower | 256×128 | Float64 | 4 | 0.066 | 0.066 | 1.00x | 0.065 | 0.065 | 1.00x |
+| syrk_lower | 512×256 | Float64 | 4 | 0.334 | 0.342 | 1.02x | 0.316 | 0.296 | 0.94x |
+| syrk_lower_t | 256×128 | Float64 | 4 | 0.063 | 0.063 | 1.00x | 0.065 | 0.066 | 1.02x |
+| syrk_lower_t | 512×256 | Float64 | 4 | 0.334 | 0.332 | 0.99x | 0.301 | 0.297 | 0.98x |
+| syrk_upper | 256×128 | Float64 | 4 | 0.063 | 0.065 | 1.03x | 0.064 | 0.066 | 1.02x |
+| syrk_upper | 512×256 | Float64 | 4 | 0.308 | 0.311 | 1.01x | 0.325 | 0.324 | 1.00x |
+| syrk_upper_t | 256×128 | Float64 | 4 | 0.061 | 0.065 | 1.08x | 0.067 | 0.064 | 0.96x |
+| syrk_upper_t | 512×256 | Float64 | 4 | 0.305 | 0.306 | 1.00x | 0.328 | 0.327 | 1.00x |
+| trsm_lower | 512×64 | Float64 | 4 | 0.109 | 0.110 | 1.01x | 0.128 | 0.128 | 1.00x |
+| trsm_lower_t | 512×64 | Float64 | 4 | 0.127 | 0.128 | 1.01x | 0.135 | 0.137 | 1.01x |
+| trsm_lower_unit | 512×64 | Float64 | 4 | 0.102 | 0.104 | 1.02x | 0.128 | 0.130 | 1.02x |
+| trsm_right_lower | 512×64 | Float64 | 4 | 0.031 | 0.031 | 0.99x | 0.021 | 0.024 | 1.15x |
+| trsm_right_upper | 512×64 | Float64 | 4 | 0.031 | 0.032 | 1.03x | 0.024 | 0.024 | 0.99x |
+| trsm_upper | 512×64 | Float64 | 4 | 0.109 | 0.110 | 1.01x | 0.129 | 0.130 | 1.00x |
+| gemm_nn | 128³ | Float32 | 4 | 0.022 | 0.028 | 1.27x | 0.030 | 0.029 | 0.97x |
+| gemm_nn | 256³ | Float32 | 4 | 0.089 | 0.090 | 1.01x | 0.087 | 0.086 | 0.99x |
+| gemm_nn | 512³ | Float32 | 4 | 0.561 | 0.569 | 1.01x | 0.525 | 0.523 | 1.00x |
+| gemm_nt | 512³ | Float32 | 4 | 0.568 | 0.570 | 1.00x | 0.525 | 0.513 | 0.98x |
+| syrk_lower | 256×128 | Float32 | 4 | 0.046 | 0.044 | 0.95x | 0.043 | 0.044 | 1.01x |
+| syrk_lower | 512×256 | Float32 | 4 | 0.167 | 0.169 | 1.02x | 0.158 | 0.159 | 1.01x |
+| syrk_lower_t | 256×128 | Float32 | 4 | 0.040 | 0.045 | 1.12x | 0.045 | 0.043 | 0.96x |
+| syrk_lower_t | 512×256 | Float32 | 4 | 0.165 | 0.168 | 1.02x | 0.157 | 0.157 | 1.00x |
+| syrk_upper | 256×128 | Float32 | 4 | 0.041 | 0.046 | 1.10x | 0.042 | 0.043 | 1.03x |
+| syrk_upper | 512×256 | Float32 | 4 | 0.168 | 0.171 | 1.02x | 0.157 | 0.155 | 0.99x |
+| syrk_upper_t | 256×128 | Float32 | 4 | 0.042 | 0.042 | 1.01x | 0.042 | 0.042 | 0.99x |
+| syrk_upper_t | 512×256 | Float32 | 4 | 0.165 | 0.166 | 1.01x | 0.154 | 0.156 | 1.01x |
+| trsm_lower | 512×64 | Float32 | 4 | 0.065 | 0.064 | 0.99x | 0.076 | 0.076 | 0.99x |
+| trsm_lower_t | 512×64 | Float32 | 4 | 0.081 | 0.078 | 0.97x | 0.081 | 0.081 | 1.00x |
+| trsm_lower_unit | 512×64 | Float32 | 4 | 0.066 | 0.067 | 1.02x | 0.076 | 0.075 | 1.00x |
+| trsm_right_lower | 512×64 | Float32 | 4 | 0.020 | 0.020 | 1.03x | 0.019 | 0.019 | 0.99x |
+| trsm_right_upper | 512×64 | Float32 | 4 | 0.014 | 0.015 | 1.12x | 0.019 | 0.019 | 0.99x |
+| trsm_upper | 512×64 | Float32 | 4 | 0.068 | 0.069 | 1.02x | 0.083 | 0.083 | 1.00x |
+| gemm_nn | 128³ | ComplexF64 | 4 | 0.094 | 0.097 | 1.03x | 0.092 | 0.089 | 0.96x |
+| gemm_nn | 256³ | ComplexF64 | 4 | 0.562 | 0.543 | 0.97x | 0.546 | 0.542 | 0.99x |
+| gemm_nn | 512³ | ComplexF64 | 4 | 3.987 | 4.077 | 1.02x | 4.012 | 4.031 | 1.00x |
+| gemm_nt | 512³ | ComplexF64 | 4 | 4.087 | 4.159 | 1.02x | 4.038 | 4.056 | 1.00x |
+| syrk_lower | 256×128 | ComplexF64 | 4 | 0.173 | 0.179 | 1.04x | 0.171 | 0.171 | 1.00x |
+| syrk_lower | 512×256 | ComplexF64 | 4 | 1.074 | 1.071 | 1.00x | 1.089 | 1.046 | 0.96x |
+| syrk_lower_t | 256×128 | ComplexF64 | 4 | 0.170 | 0.174 | 1.02x | 0.174 | 0.173 | 0.99x |
+| syrk_lower_t | 512×256 | ComplexF64 | 4 | 1.056 | 1.055 | 1.00x | 1.040 | 1.080 | 1.04x |
+| syrk_upper | 256×128 | ComplexF64 | 4 | 0.179 | 0.178 | 0.99x | 0.173 | 0.171 | 0.99x |
+| syrk_upper | 512×256 | ComplexF64 | 4 | 1.067 | 1.087 | 1.02x | 1.135 | 1.133 | 1.00x |
+| syrk_upper_t | 256×128 | ComplexF64 | 4 | 0.173 | 0.175 | 1.01x | 0.174 | 0.175 | 1.01x |
+| syrk_upper_t | 512×256 | ComplexF64 | 4 | 1.064 | 1.071 | 1.01x | 1.173 | 1.150 | 0.98x |
+| trsm_lower | 512×64 | ComplexF64 | 4 | 0.409 | 0.408 | 1.00x | 0.379 | 0.358 | 0.94x |
+| trsm_lower_t | 512×64 | ComplexF64 | 4 | 0.390 | 0.394 | 1.01x | 0.374 | 0.374 | 1.00x |
+| trsm_lower_unit | 512×64 | ComplexF64 | 4 | 0.408 | 0.411 | 1.01x | 0.362 | 0.357 | 0.99x |
+| trsm_right_lower | 512×64 | ComplexF64 | 4 | 0.057 | 0.058 | 1.02x | 0.060 | 0.059 | 0.98x |
+| trsm_right_upper | 512×64 | ComplexF64 | 4 | 0.054 | 0.056 | 1.04x | 0.053 | 0.053 | 1.00x |
+| trsm_upper | 512×64 | ComplexF64 | 4 | 0.413 | 0.392 | 0.95x | 0.361 | 0.361 | 1.00x |
+| gemm_nn | 128³ | ComplexF32 | 4 | 0.057 | 0.057 | 0.99x | 0.064 | 0.062 | 0.97x |
+| gemm_nn | 256³ | ComplexF32 | 4 | 0.282 | 0.280 | 0.99x | 0.289 | 0.290 | 1.00x |
+| gemm_nn | 512³ | ComplexF32 | 4 | 2.072 | 2.026 | 0.98x | 2.102 | 2.076 | 0.99x |
+| gemm_nt | 512³ | ComplexF32 | 4 | 2.015 | 2.003 | 0.99x | 2.120 | 2.110 | 0.99x |
+| syrk_lower | 256×128 | ComplexF32 | 4 | 0.100 | 0.102 | 1.02x | 0.102 | 0.103 | 1.01x |
+| syrk_lower | 512×256 | ComplexF32 | 4 | 0.556 | 0.558 | 1.01x | 0.588 | 0.590 | 1.00x |
+| syrk_lower_t | 256×128 | ComplexF32 | 4 | 0.099 | 0.098 | 0.99x | 0.102 | 0.102 | 1.00x |
+| syrk_lower_t | 512×256 | ComplexF32 | 4 | 0.547 | 0.545 | 1.00x | 0.590 | 0.586 | 0.99x |
+| syrk_upper | 256×128 | ComplexF32 | 4 | 0.101 | 0.102 | 1.01x | 0.110 | 0.109 | 1.00x |
+| syrk_upper | 512×256 | ComplexF32 | 4 | 0.554 | 0.557 | 1.01x | 0.620 | 0.605 | 0.98x |
+| syrk_upper_t | 256×128 | ComplexF32 | 4 | 0.097 | 0.100 | 1.04x | 0.110 | 0.111 | 1.01x |
+| syrk_upper_t | 512×256 | ComplexF32 | 4 | 0.538 | 0.549 | 1.02x | 0.615 | 0.611 | 0.99x |
+| trsm_lower | 512×64 | ComplexF32 | 4 | 0.243 | 0.246 | 1.01x | 0.219 | 0.218 | 0.99x |
+| trsm_lower_t | 512×64 | ComplexF32 | 4 | 0.242 | 0.253 | 1.04x | 0.223 | 0.226 | 1.01x |
+| trsm_lower_unit | 512×64 | ComplexF32 | 4 | 0.232 | 0.243 | 1.05x | 0.219 | 0.219 | 1.00x |
+| trsm_right_lower | 512×64 | ComplexF32 | 4 | 0.034 | 0.036 | 1.05x | 0.042 | 0.042 | 1.00x |
+| trsm_right_upper | 512×64 | ComplexF32 | 4 | 0.034 | 0.034 | 1.02x | 0.038 | 0.039 | 1.02x |
+| trsm_upper | 512×64 | ComplexF32 | 4 | 0.244 | 0.252 | 1.03x | 0.222 | 0.224 | 1.01x |
+| gemm_nn | 128³ | Float64 | 8 | 0.043 | 0.044 | 1.03x | 0.065 | 0.067 | 1.04x |
+| gemm_nn | 256³ | Float64 | 8 | 0.116 | 0.118 | 1.02x | 0.143 | 0.141 | 0.99x |
+| gemm_nn | 512³ | Float64 | 8 | 0.634 | 0.638 | 1.01x | 0.667 | 0.661 | 0.99x |
+| gemm_nt | 512³ | Float64 | 8 | 0.656 | 0.651 | 0.99x | 0.673 | 0.661 | 0.98x |
+| syrk_lower | 256×128 | Float64 | 8 | 0.065 | 0.069 | 1.07x | 0.079 | 0.072 | 0.92x |
+| syrk_lower | 512×256 | Float64 | 8 | 0.221 | 0.219 | 0.99x | 0.223 | 0.218 | 0.98x |
+| syrk_lower_t | 256×128 | Float64 | 8 | 0.059 | 0.062 | 1.05x | 0.078 | 0.072 | 0.92x |
+| syrk_lower_t | 512×256 | Float64 | 8 | 0.221 | 0.223 | 1.01x | 0.228 | 0.226 | 0.99x |
+| syrk_upper | 256×128 | Float64 | 8 | 0.065 | 0.061 | 0.95x | 0.079 | 0.078 | 0.98x |
+| syrk_upper | 512×256 | Float64 | 8 | 0.215 | 0.219 | 1.02x | 0.226 | 0.223 | 0.99x |
+| syrk_upper_t | 256×128 | Float64 | 8 | 0.058 | 0.066 | 1.13x | 0.076 | 0.079 | 1.04x |
+| syrk_upper_t | 512×256 | Float64 | 8 | 0.209 | 0.209 | 1.00x | 0.230 | 0.232 | 1.01x |
+| trsm_lower | 512×64 | Float64 | 8 | 0.115 | 0.106 | 0.92x | 0.112 | 0.110 | 0.98x |
+| trsm_lower_t | 512×64 | Float64 | 8 | 0.130 | 0.133 | 1.02x | 0.115 | 0.118 | 1.03x |
+| trsm_lower_unit | 512×64 | Float64 | 8 | 0.104 | 0.108 | 1.04x | 0.108 | 0.109 | 1.01x |
+| trsm_right_lower | 512×64 | Float64 | 8 | 0.029 | 0.027 | 0.96x | 0.030 | 0.032 | 1.06x |
+| trsm_right_upper | 512×64 | Float64 | 8 | 0.026 | 0.029 | 1.10x | 0.033 | 0.033 | 1.01x |
+| trsm_upper | 512×64 | Float64 | 8 | 0.107 | 0.110 | 1.02x | 0.118 | 0.117 | 0.99x |
+| gemm_nn | 128³ | Float32 | 8 | 0.021 | 0.024 | 1.15x | 0.054 | 0.052 | 0.96x |
+| gemm_nn | 256³ | Float32 | 8 | 0.072 | 0.073 | 1.02x | 0.096 | 0.095 | 0.99x |
+| gemm_nn | 512³ | Float32 | 8 | 0.341 | 0.340 | 1.00x | 0.378 | 0.391 | 1.03x |
+| gemm_nt | 512³ | Float32 | 8 | 0.345 | 0.351 | 1.02x | 0.366 | 0.368 | 1.01x |
+| syrk_lower | 256×128 | Float32 | 8 | 0.050 | 0.052 | 1.05x | 0.062 | 0.059 | 0.95x |
+| syrk_lower | 512×256 | Float32 | 8 | 0.116 | 0.117 | 1.01x | 0.134 | 0.119 | 0.89x |
+| syrk_lower_t | 256×128 | Float32 | 8 | 0.041 | 0.036 | 0.90x | 0.065 | 0.063 | 0.97x |
+| syrk_lower_t | 512×256 | Float32 | 8 | 0.115 | 0.117 | 1.01x | 0.128 | 0.130 | 1.01x |
+| syrk_upper | 256×128 | Float32 | 8 | 0.041 | 0.047 | 1.17x | 0.065 | 0.062 | 0.96x |
+| syrk_upper | 512×256 | Float32 | 8 | 0.116 | 0.117 | 1.01x | 0.132 | 0.133 | 1.00x |
+| syrk_upper_t | 256×128 | Float32 | 8 | 0.043 | 0.045 | 1.06x | 0.060 | 0.065 | 1.08x |
+| syrk_upper_t | 512×256 | Float32 | 8 | 0.115 | 0.116 | 1.01x | 0.133 | 0.133 | 1.00x |
+| trsm_lower | 512×64 | Float32 | 8 | 0.070 | 0.067 | 0.95x | 0.090 | 0.093 | 1.04x |
+| trsm_lower_t | 512×64 | Float32 | 8 | 0.082 | 0.086 | 1.06x | 0.101 | 0.099 | 0.98x |
+| trsm_lower_unit | 512×64 | Float32 | 8 | 0.070 | 0.072 | 1.03x | 0.092 | 0.097 | 1.05x |
+| trsm_right_lower | 512×64 | Float32 | 8 | 0.015 | 0.019 | 1.27x | 0.029 | 0.027 | 0.91x |
+| trsm_right_upper | 512×64 | Float32 | 8 | 0.013 | 0.017 | 1.28x | 0.031 | 0.026 | 0.86x |
+| trsm_upper | 512×64 | Float32 | 8 | 0.067 | 0.071 | 1.06x | 0.106 | 0.106 | 1.01x |
+| gemm_nn | 128³ | ComplexF64 | 8 | 0.078 | 0.080 | 1.03x | 0.100 | 0.095 | 0.96x |
+| gemm_nn | 256³ | ComplexF64 | 8 | 0.317 | 0.322 | 1.01x | 0.337 | 0.326 | 0.97x |
+| gemm_nn | 512³ | ComplexF64 | 8 | 2.114 | 2.089 | 0.99x | 2.179 | 2.216 | 1.02x |
+| gemm_nt | 512³ | ComplexF64 | 8 | 2.124 | 2.199 | 1.04x | 2.130 | 2.235 | 1.05x |
+| syrk_lower | 256×128 | ComplexF64 | 8 | 0.119 | 0.120 | 1.01x | 0.141 | 0.127 | 0.90x |
+| syrk_lower | 512×256 | ComplexF64 | 8 | 0.597 | 0.600 | 1.00x | 0.690 | 0.670 | 0.97x |
+| syrk_lower_t | 256×128 | ComplexF64 | 8 | 0.118 | 0.119 | 1.01x | 0.133 | 0.130 | 0.98x |
+| syrk_lower_t | 512×256 | ComplexF64 | 8 | 0.580 | 0.581 | 1.00x | 0.694 | 0.690 | 0.99x |
+| syrk_upper | 256×128 | ComplexF64 | 8 | 0.121 | 0.120 | 1.00x | 0.129 | 0.134 | 1.03x |
+| syrk_upper | 512×256 | ComplexF64 | 8 | 0.602 | 0.605 | 1.00x | 0.737 | 0.727 | 0.99x |
+| syrk_upper_t | 256×128 | ComplexF64 | 8 | 0.116 | 0.117 | 1.02x | 0.130 | 0.133 | 1.03x |
+| syrk_upper_t | 512×256 | ComplexF64 | 8 | 0.579 | 0.583 | 1.01x | 0.743 | 0.742 | 1.00x |
+| trsm_lower | 512×64 | ComplexF64 | 8 | 0.416 | 0.416 | 1.00x | 0.259 | 0.260 | 1.01x |
+| trsm_lower_t | 512×64 | ComplexF64 | 8 | 0.405 | 0.401 | 0.99x | 0.273 | 0.270 | 0.99x |
+| trsm_lower_unit | 512×64 | ComplexF64 | 8 | 0.391 | 0.416 | 1.06x | 0.258 | 0.256 | 1.00x |
+| trsm_right_lower | 512×64 | ComplexF64 | 8 | 0.057 | 0.057 | 1.01x | 0.053 | 0.049 | 0.92x |
+| trsm_right_upper | 512×64 | ComplexF64 | 8 | 0.057 | 0.058 | 1.00x | 0.046 | 0.047 | 1.03x |
+| trsm_upper | 512×64 | ComplexF64 | 8 | 0.420 | 0.427 | 1.02x | 0.258 | 0.259 | 1.01x |
+| gemm_nn | 128³ | ComplexF32 | 8 | 0.052 | 0.057 | 1.09x | 0.073 | 0.078 | 1.07x |
+| gemm_nn | 256³ | ComplexF32 | 8 | 0.177 | 0.174 | 0.98x | 0.213 | 0.217 | 1.02x |
+| gemm_nn | 512³ | ComplexF32 | 8 | 1.111 | 1.094 | 0.98x | 1.151 | 1.150 | 1.00x |
+| gemm_nt | 512³ | ComplexF32 | 8 | 1.087 | 1.109 | 1.02x | 1.137 | 1.156 | 1.02x |
+| syrk_lower | 256×128 | ComplexF32 | 8 | 0.081 | 0.080 | 0.98x | 0.095 | 0.089 | 0.94x |
+| syrk_lower | 512×256 | ComplexF32 | 8 | 0.317 | 0.317 | 1.00x | 0.391 | 0.395 | 1.01x |
+| syrk_lower_t | 256×128 | ComplexF32 | 8 | 0.075 | 0.076 | 1.02x | 0.095 | 0.096 | 1.01x |
+| syrk_lower_t | 512×256 | ComplexF32 | 8 | 0.313 | 0.311 | 0.99x | 0.398 | 0.395 | 0.99x |
+| syrk_upper | 256×128 | ComplexF32 | 8 | 0.080 | 0.078 | 0.98x | 0.100 | 0.099 | 1.00x |
+| syrk_upper | 512×256 | ComplexF32 | 8 | 0.318 | 0.316 | 0.99x | 0.370 | 0.367 | 0.99x |
+| syrk_upper_t | 256×128 | ComplexF32 | 8 | 0.075 | 0.076 | 1.01x | 0.097 | 0.101 | 1.03x |
+| syrk_upper_t | 512×256 | ComplexF32 | 8 | 0.324 | 0.323 | 1.00x | 0.371 | 0.372 | 1.00x |
+| trsm_lower | 512×64 | ComplexF32 | 8 | 0.245 | 0.244 | 1.00x | 0.195 | 0.197 | 1.01x |
+| trsm_lower_t | 512×64 | ComplexF32 | 8 | 0.246 | 0.249 | 1.01x | 0.207 | 0.208 | 1.00x |
+| trsm_lower_unit | 512×64 | ComplexF32 | 8 | 0.245 | 0.245 | 1.00x | 0.193 | 0.195 | 1.01x |
+| trsm_right_lower | 512×64 | ComplexF32 | 8 | 0.035 | 0.035 | 1.02x | 0.041 | 0.039 | 0.96x |
+| trsm_right_upper | 512×64 | ComplexF32 | 8 | 0.033 | 0.034 | 1.05x | 0.042 | 0.038 | 0.91x |
+| trsm_upper | 512×64 | ComplexF32 | 8 | 0.248 | 0.249 | 1.00x | 0.202 | 0.205 | 1.01x |
+
+### Timing dispersion
+
+Representative kernels: samples pooled across alternating-order paired rounds; each entry is `min / median / CV%` (CV is standard deviation / mean of the per-repetition samples).
+
+| Threads | Type | Kernel | Size | Julia min / med / CV% | Zig min / med / CV% | OpenBLAS min / med / CV% |
+| --- | --- | --- | --- | --- | --- | --- |
+| 1 | f64 | gemm_nn | 512x512 | 3.7060 / 3.8062 / 8.1% | 3.6409 / 3.7404 / 3.6% | 3.6405 / 3.7608 / 3.1% |
+| 1 | f64 | syrk_lower | 512x256 | 1.0132 / 1.0221 / 10.3% | 0.9854 / 0.9928 / 10.3% | 1.1118 / 1.1568 / 5.9% |
+| 1 | f64 | trsm_lower | 512x64 | 0.2730 / 0.2827 / 15.0% | 0.2803 / 0.2852 / 9.3% | 0.3118 / 0.3180 / 14.4% |
+| 1 | f64 | trsm_right_upper | 512x64 | 0.0428 / 0.0498 / 19.3% | 0.0447 / 0.0450 / 4.1% | 0.0470 / 0.0473 / 15.6% |
+| 1 | f32 | gemm_nn | 512x512 | 1.8718 / 1.8828 / 7.0% | 1.8291 / 1.8562 / 3.4% | 1.8235 / 1.8454 / 4.2% |
+| 1 | f32 | syrk_lower | 512x256 | 0.5027 / 0.5150 / 11.1% | 0.5042 / 0.5097 / 12.1% | 0.5400 / 0.5612 / 7.1% |
+| 1 | f32 | trsm_lower | 512x64 | 0.1394 / 0.1432 / 16.3% | 0.1374 / 0.1386 / 0.9% | 0.1552 / 0.1630 / 16.7% |
+| 1 | f32 | trsm_right_upper | 512x64 | 0.0215 / 0.0219 / 21.4% | 0.0251 / 0.0256 / 1.6% | 0.0271 / 0.0278 / 17.2% |
+| 1 | c64 | gemm_nn | 512x512 | 14.4777 / 15.2146 / 5.3% | 14.4197 / 14.6386 / 1.0% | 14.1448 / 14.4911 / 1.8% |
+| 1 | c64 | syrk_lower | 512x256 | 3.6670 / 3.8030 / 7.7% | 3.6792 / 3.7403 / 2.3% | 3.8649 / 4.0187 / 4.3% |
+| 1 | c64 | trsm_lower | 512x64 | 0.9989 / 1.0185 / 5.7% | 1.0000 / 1.0185 / 1.4% | 1.1374 / 1.1440 / 3.7% |
+| 1 | c64 | trsm_right_upper | 512x64 | 0.1674 / 0.1686 / 8.9% | 0.1559 / 0.1592 / 2.4% | 0.2172 / 0.2460 / 28.6% |
+| 1 | c32 | gemm_nn | 512x512 | 7.1447 / 7.3659 / 5.9% | 7.2096 / 7.3400 / 2.7% | 7.1398 / 7.2633 / 2.8% |
+| 1 | c32 | syrk_lower | 512x256 | 1.9006 / 1.9187 / 6.5% | 1.8817 / 1.9309 / 4.3% | 1.9343 / 1.9871 / 4.3% |
+| 1 | c32 | trsm_lower | 512x64 | 0.5002 / 0.5081 / 8.0% | 0.5221 / 0.5343 / 10.9% | 0.6592 / 0.6663 / 10.9% |
+| 1 | c32 | trsm_right_upper | 512x64 | 0.0998 / 0.1023 / 15.5% | 0.0988 / 0.1021 / 5.4% | 0.1257 / 0.1264 / 18.9% |
+| 4 | f64 | gemm_nn | 512x512 | 1.1392 / 1.2228 / 19.4% | 1.0404 / 1.0945 / 10.9% | 1.0866 / 1.2093 / 20.3% |
+| 4 | f64 | syrk_lower | 512x256 | 0.3051 / 0.3258 / 42.0% | 0.3158 / 0.3435 / 9.8% | 0.4135 / 0.5392 / 21.9% |
+| 4 | f64 | trsm_lower | 512x64 | 0.1256 / 0.1658 / 49.4% | 0.1278 / 0.1346 / 16.5% | 0.1316 / 0.2254 / 49.4% |
+| 4 | f64 | trsm_right_upper | 512x64 | 0.0346 / 0.0522 / 53.6% | 0.0243 / 0.0253 / 2.8% | 0.0327 / 0.0473 / 80.9% |
+| 4 | f32 | gemm_nn | 512x512 | 0.5664 / 0.6818 / 30.9% | 0.5254 / 0.5398 / 7.4% | 0.5776 / 0.6531 / 17.0% |
+| 4 | f32 | syrk_lower | 512x256 | 0.1667 / 0.1928 / 28.3% | 0.1575 / 0.1631 / 11.7% | 0.2465 / 0.2580 / 20.7% |
+| 4 | f32 | trsm_lower | 512x64 | 0.0930 / 0.1216 / 41.9% | 0.0765 / 0.0826 / 28.0% | 0.1338 / 0.1780 / 31.9% |
+| 4 | f32 | trsm_right_upper | 512x64 | 0.0175 / 0.0246 / 81.9% | 0.0190 / 0.0200 / 27.8% | 0.0228 / 0.0398 / 77.5% |
+| 4 | c64 | gemm_nn | 512x512 | 3.9690 / 4.2206 / 9.6% | 4.0118 / 4.2133 / 4.0% | 3.8635 / 4.1580 / 4.5% |
+| 4 | c64 | syrk_lower | 512x256 | 1.0537 / 1.1318 / 18.0% | 1.0888 / 1.1421 / 5.3% | 1.1389 / 1.2088 / 19.2% |
+| 4 | c64 | trsm_lower | 512x64 | 0.3447 / 0.3799 / 23.3% | 0.3793 / 0.3930 / 6.3% | 0.4100 / 0.5052 / 23.0% |
+| 4 | c64 | trsm_right_upper | 512x64 | 0.0638 / 0.0873 / 51.6% | 0.0528 / 0.0588 / 30.1% | 0.0768 / 0.1456 / 38.0% |
+| 4 | c32 | gemm_nn | 512x512 | 2.0524 / 2.2014 / 9.8% | 2.1023 / 2.1669 / 8.8% | 1.9575 / 2.1381 / 14.0% |
+| 4 | c32 | syrk_lower | 512x256 | 0.5471 / 0.5939 / 14.8% | 0.5880 / 0.6237 / 5.0% | 0.8150 / 0.8416 / 7.7% |
+| 4 | c32 | trsm_lower | 512x64 | 0.2170 / 0.2440 / 30.3% | 0.2192 / 0.2400 / 16.5% | 0.2444 / 0.3239 / 29.1% |
+| 4 | c32 | trsm_right_upper | 512x64 | 0.0444 / 0.0515 / 41.3% | 0.0385 / 0.0412 / 19.9% | 0.0637 / 0.0955 / 41.1% |
+| 8 | f64 | gemm_nn | 512x512 | 0.6493 / 0.9330 / 25.0% | 0.6666 / 0.9386 / 24.1% | 0.8383 / 1.0010 / 11.0% |
+| 8 | f64 | syrk_lower | 512x256 | 0.2098 / 0.2648 / 33.9% | 0.2228 / 0.2469 / 13.5% | 0.3029 / 0.3806 / 35.7% |
+| 8 | f64 | trsm_lower | 512x64 | 0.1119 / 0.1805 / 32.8% | 0.1116 / 0.1241 / 11.7% | 0.1773 / 0.1927 / 49.2% |
+| 8 | f64 | trsm_right_upper | 512x64 | 0.0240 / 0.0308 / 100.6% | 0.0329 / 0.0404 / 11.1% | 0.0429 / 0.0802 / 52.5% |
+| 8 | f32 | gemm_nn | 512x512 | 0.3947 / 0.5460 / 28.6% | 0.3783 / 0.4008 / 16.2% | 0.4777 / 0.5994 / 28.5% |
+| 8 | f32 | syrk_lower | 512x256 | 0.1146 / 0.1771 / 42.6% | 0.1342 / 0.1452 / 12.7% | 0.1792 / 0.2354 / 32.4% |
+| 8 | f32 | trsm_lower | 512x64 | 0.0862 / 0.1741 / 29.4% | 0.0897 / 0.1009 / 5.2% | 0.1573 / 0.2077 / 35.8% |
+| 8 | f32 | trsm_right_upper | 512x64 | 0.0158 / 0.0224 / 108.0% | 0.0307 / 0.0370 / 15.9% | 0.0338 / 0.0561 / 68.8% |
+| 8 | c64 | gemm_nn | 512x512 | 2.2469 / 2.5815 / 16.2% | 2.1792 / 2.5084 / 17.0% | 2.1532 / 2.6640 / 21.3% |
+| 8 | c64 | syrk_lower | 512x256 | 0.5790 / 0.7768 / 26.6% | 0.6897 / 0.7569 / 16.2% | 0.8059 / 0.9252 / 12.8% |
+| 8 | c64 | trsm_lower | 512x64 | 0.2362 / 0.3388 / 22.1% | 0.2589 / 0.2651 / 20.9% | 0.5212 / 0.5990 / 13.8% |
+| 8 | c64 | trsm_right_upper | 512x64 | 0.0536 / 0.0840 / 50.5% | 0.0457 / 0.0542 / 4.3% | 0.0888 / 0.1351 / 45.7% |
+| 8 | c32 | gemm_nn | 512x512 | 1.2178 / 1.3311 / 21.4% | 1.1509 / 1.2109 / 12.4% | 1.3267 / 1.8917 / 15.2% |
+| 8 | c32 | syrk_lower | 512x256 | 0.3386 / 0.4034 / 27.5% | 0.3910 / 0.4014 / 7.7% | 0.5185 / 0.6493 / 17.2% |
+| 8 | c32 | trsm_lower | 512x64 | 0.1594 / 0.2587 / 22.1% | 0.1947 / 0.2054 / 17.1% | 0.3300 / 0.3807 / 35.9% |
+| 8 | c32 | trsm_right_upper | 512x64 | 0.0509 / 0.0680 / 45.0% | 0.0419 / 0.0460 / 32.0% | 0.0657 / 0.1202 / 44.4% |
+
+## External BLAS backend comparison
+
+Environment: same Windows host and pinning as above; Intel oneAPI Math Kernel Library 2024.0 (`mkl_rt.2.dll` from a local MKL artifact) and BLIS 2.1 (conda-forge win-64 OpenMP build with `libomp.dll`), benchmarked through `benchmark/bench_external.jl --threads=4,8 --rounds=2 --pin`. Times are minimum milliseconds pooled across both paired rounds; the summary reports geometric-mean time ratios over all 60 common rows per thread count (below 1.00x is faster than that reference). MKL and BLIS are optional benchmark references only and are not package dependencies.
+
+Times are minimum milliseconds over pooled paired rounds; the summary below reports geometric-mean time ratios (below 1.00x is faster than the reference library).
+
+### External comparison: 4 threads Float64
+
+| Kernel | Size | Julia ms | Zig ms | OpenBLAS ms | MKL ms | BLIS ms |
+| --- | --- | --- | --- | --- | --- | --- |
+| gemm_nn | 512³ | 1.1480 | 1.0190 | 1.0862 | 0.9942 | 0.9910 |
+| gemm_nt | 512³ | 1.1005 | 1.0339 | 1.0410 | 0.9563 | 0.9816 |
+| gemm_tn | 512³ | 1.1551 | 1.0924 | 1.0946 | 0.9618 | 1.0033 |
+| gemm_tt | 512³ | 1.1579 | 1.0478 | 1.0994 | 0.9394 | 0.9889 |
+| symm_left_lower | 512³ | 1.1320 | 1.0728 | 1.0389 | 0.9666 | 0.9721 |
+| syr2k_lower | 512×256 | 0.5983 | 0.5801 | 0.6712 | 0.5274 | 0.5669 |
+| syr2k_upper | 512×256 | 0.6490 | 0.6122 | 0.6462 | 0.5577 | 0.5546 |
+| syrk_lower | 512×256 | 0.3129 | 0.2935 | 0.4126 | 0.2624 | 0.2941 |
+| syrk_upper | 512×256 | 0.3331 | 0.3274 | 0.4077 | 0.2788 | 0.2822 |
+| trmm_left_lower | 512×64 | 0.1250 | 0.1234 | 0.1283 | 0.1333 | 0.0946 |
+| trsm_lower | 512×64 | 0.1268 | 0.1288 | 0.1288 | 0.1325 | 0.1233 |
+| trsm_lower_t | 512×64 | 0.1386 | 0.1364 | 0.1267 | 0.1412 | 0.1165 |
+| trsm_right_upper | 512×64 | 0.0295 | 0.0244 | 0.0342 | 0.0244 | 0.0289 |
+
+### External comparison: 4 threads Float32
+
+| Kernel | Size | Julia ms | Zig ms | OpenBLAS ms | MKL ms | BLIS ms |
+| --- | --- | --- | --- | --- | --- | --- |
+| gemm_nn | 512³ | 0.5800 | 0.5188 | 0.5299 | 0.4695 | 0.4901 |
+| gemm_nt | 512³ | 0.5526 | 0.5214 | 0.5939 | 0.4801 | 0.5038 |
+| gemm_tn | 512³ | 0.6159 | 0.5160 | 0.5907 | 0.4699 | 0.4954 |
+| gemm_tt | 512³ | 0.5730 | 0.5183 | 0.6469 | 0.5282 | 0.4978 |
+| symm_left_lower | 512³ | 0.5907 | 0.5332 | 0.5482 | 0.4950 | 0.5034 |
+| syr2k_lower | 512×256 | 0.3149 | 0.3161 | 0.3430 | 0.2744 | 0.3339 |
+| syr2k_upper | 512×256 | 0.3124 | 0.2971 | 0.3724 | 0.3278 | 0.3328 |
+| syrk_lower | 512×256 | 0.1683 | 0.1581 | 0.2512 | 0.1900 | 0.1728 |
+| syrk_upper | 512×256 | 0.1768 | 0.1529 | 0.2644 | 0.1649 | 0.1624 |
+| trmm_left_lower | 512×64 | 0.0667 | 0.0629 | 0.0987 | 0.1082 | 0.0600 |
+| trsm_lower | 512×64 | 0.0855 | 0.0771 | 0.0951 | 0.1052 | 0.0788 |
+| trsm_lower_t | 512×64 | 0.0921 | 0.0808 | 0.0961 | 0.1155 | 0.0697 |
+| trsm_right_upper | 512×64 | 0.0170 | 0.0184 | 0.0261 | 0.0233 | 0.0230 |
+
+### External comparison: 4 threads ComplexF64
+
+| Kernel | Size | Julia ms | Zig ms | OpenBLAS ms | MKL ms | BLIS ms |
+| --- | --- | --- | --- | --- | --- | --- |
+| gemm_nc | 512³ | 4.2188 | 3.9280 | 3.8285 | 3.7091 | 3.8412 |
+| gemm_nn | 512³ | 4.0720 | 3.9165 | 3.9365 | 3.7483 | 3.9165 |
+| gemm_nt | 512³ | 4.1168 | 4.0728 | 3.9357 | 3.6725 | 3.7952 |
+| gemm_tn | 512³ | 4.1780 | 4.0994 | 3.9216 | 3.8266 | 3.8295 |
+| gemm_tt | 512³ | 4.1021 | 4.0042 | 3.9392 | 3.8331 | 3.8026 |
+| hemm_left_lower | 512³ | 4.0961 | 4.0127 | 3.8424 | 3.7477 | 3.9288 |
+| her2k_upper | 512×256 | 2.0859 | 2.1845 | 2.2190 | 1.9004 | 2.0313 |
+| herk_lower | 512×256 | 1.0621 | 1.0551 | 1.1599 | 0.9513 | 0.9643 |
+| symm_left_lower | 512³ | 4.0108 | 4.1121 | 3.8651 | 3.7663 | 3.8201 |
+| syr2k_lower | 512×256 | 2.0488 | 2.0974 | 2.0935 | 1.9040 | 1.9603 |
+| syr2k_upper | 512×256 | 2.0751 | 2.1845 | 2.2906 | 1.9264 | 1.9961 |
+| syrk_lower | 512×256 | 1.0788 | 1.0466 | 1.1280 | 0.9368 | 0.9562 |
+| syrk_upper | 512×256 | 1.0625 | 1.1351 | 1.2379 | 0.9435 | 0.9829 |
+| trmm_left_lower | 512×64 | 0.3685 | 0.3817 | 0.3792 | 0.3761 | 0.2823 |
+| trsm_lower | 512×64 | 0.3541 | 0.3598 | 0.3931 | 0.3788 | 0.3536 |
+| trsm_lower_t | 512×64 | 0.3719 | 0.3766 | 0.4337 | 0.4235 | 0.4115 |
+| trsm_right_upper | 512×64 | 0.0652 | 0.0554 | 0.0794 | 0.0525 | 0.1057 |
+
+### External comparison: 4 threads ComplexF32
+
+| Kernel | Size | Julia ms | Zig ms | OpenBLAS ms | MKL ms | BLIS ms |
+| --- | --- | --- | --- | --- | --- | --- |
+| gemm_nc | 512³ | 2.1122 | 2.0294 | 1.9963 | 1.8698 | 1.8981 |
+| gemm_nn | 512³ | 2.0324 | 2.1275 | 1.9772 | 1.8746 | 1.9240 |
+| gemm_nt | 512³ | 2.0864 | 2.0549 | 2.0257 | 1.8998 | 1.8683 |
+| gemm_tn | 512³ | 2.0545 | 2.1147 | 1.9592 | 1.8652 | 1.8714 |
+| gemm_tt | 512³ | 2.0637 | 2.1268 | 2.0050 | 1.8657 | 1.9017 |
+| hemm_left_lower | 512³ | 2.1049 | 2.0497 | 1.9613 | 1.9014 | 1.9293 |
+| her2k_upper | 512×256 | 1.1298 | 1.1974 | 1.1667 | 1.0281 | 1.0681 |
+| herk_lower | 512×256 | 0.5599 | 0.5898 | 0.8092 | 0.4787 | 0.5382 |
+| symm_left_lower | 512³ | 2.0740 | 2.1156 | 1.9376 | 1.8436 | 1.9205 |
+| syr2k_lower | 512×256 | 1.0867 | 1.1538 | 1.1831 | 0.9617 | 1.0553 |
+| syr2k_upper | 512×256 | 1.0962 | 1.1946 | 1.1206 | 1.0611 | 1.0460 |
+| syrk_lower | 512×256 | 0.5507 | 0.5902 | 0.8109 | 0.4789 | 0.5075 |
+| syrk_upper | 512×256 | 0.5478 | 0.6127 | 0.8869 | 0.5050 | 0.5191 |
+| trmm_left_lower | 512×64 | 0.2149 | 0.2178 | 0.2255 | 0.4622 | 0.1555 |
+| trsm_lower | 512×64 | 0.2166 | 0.2185 | 0.2585 | 0.2248 | 0.2253 |
+| trsm_lower_t | 512×64 | 0.2532 | 0.2219 | 0.2206 | 0.2537 | 0.2228 |
+| trsm_right_upper | 512×64 | 0.0457 | 0.0385 | 0.0549 | 0.0418 | 0.0734 |
+
+### External comparison: 8 threads Float64
+
+| Kernel | Size | Julia ms | Zig ms | OpenBLAS ms | MKL ms | BLIS ms |
+| --- | --- | --- | --- | --- | --- | --- |
+| gemm_nn | 512³ | 0.6397 | 0.6685 | 0.8297 | 0.5947 | 0.5488 |
+| gemm_nt | 512³ | 0.6631 | 0.6706 | 0.7972 | 0.7184 | 0.6388 |
+| gemm_tn | 512³ | 0.6710 | 0.6694 | 0.7017 | 0.6188 | 0.5523 |
+| gemm_tt | 512³ | 0.6695 | 0.6775 | 0.8412 | 0.6106 | 0.5476 |
+| symm_left_lower | 512³ | 0.6814 | 0.6646 | 0.7669 | 0.7347 | 0.5434 |
+| syr2k_lower | 512×256 | 0.4014 | 0.3813 | 0.4829 | 0.5090 | 0.4368 |
+| syr2k_upper | 512×256 | 0.4157 | 0.3864 | 0.7334 | 0.3140 | 0.3664 |
+| syrk_lower | 512×256 | 0.2110 | 0.2252 | 0.3973 | 0.1756 | 0.1932 |
+| syrk_upper | 512×256 | 0.2272 | 0.2289 | 0.3668 | 0.1654 | 0.1773 |
+| trmm_left_lower | 512×64 | 0.1018 | 0.0978 | 0.1657 | 0.1081 | 0.0814 |
+| trsm_lower | 512×64 | 0.1090 | 0.1140 | 0.1802 | 0.1034 | 0.2384 |
+| trsm_lower_t | 512×64 | 0.1162 | 0.1142 | 0.1599 | 0.1116 | 0.1090 |
+| trsm_right_upper | 512×64 | 0.0251 | 0.0337 | 0.0420 | 0.0296 | 0.0422 |
+
+### External comparison: 8 threads Float32
+
+| Kernel | Size | Julia ms | Zig ms | OpenBLAS ms | MKL ms | BLIS ms |
+| --- | --- | --- | --- | --- | --- | --- |
+| gemm_nn | 512³ | 0.4134 | 0.3735 | 0.4792 | 0.4966 | 0.4034 |
+| gemm_nt | 512³ | 0.3943 | 0.3698 | 0.4959 | 0.3606 | 0.2869 |
+| gemm_tn | 512³ | 0.3631 | 0.3674 | 0.5577 | 0.3505 | 0.2914 |
+| gemm_tt | 512³ | 0.3478 | 0.3703 | 0.5794 | 0.5135 | 0.2902 |
+| symm_left_lower | 512³ | 0.3733 | 0.3853 | 0.4596 | 0.5464 | 0.2978 |
+| syr2k_lower | 512×256 | 0.2378 | 0.2179 | 0.3299 | 0.1952 | 0.2317 |
+| syr2k_upper | 512×256 | 0.2316 | 0.1922 | 0.4250 | 0.1760 | 0.2477 |
+| syrk_lower | 512×256 | 0.1236 | 0.1248 | 0.1930 | 0.0974 | 0.1185 |
+| syrk_upper | 512×256 | 0.1239 | 0.1246 | 0.2203 | 0.1533 | 0.1284 |
+| trmm_left_lower | 512×64 | 0.0784 | 0.0736 | 0.1611 | 0.1115 | 0.1463 |
+| trsm_lower | 512×64 | 0.0896 | 0.0880 | 0.1530 | 0.1088 | 0.0897 |
+| trsm_lower_t | 512×64 | 0.1029 | 0.0990 | 0.1493 | 0.1191 | 0.0717 |
+| trsm_right_upper | 512×64 | 0.0151 | 0.0272 | 0.0301 | 0.0256 | 0.0509 |
+
+### External comparison: 8 threads ComplexF64
+
+| Kernel | Size | Julia ms | Zig ms | OpenBLAS ms | MKL ms | BLIS ms |
+| --- | --- | --- | --- | --- | --- | --- |
+| gemm_nc | 512³ | 2.2355 | 2.1609 | 2.2430 | 1.9752 | 2.0042 |
+| gemm_nn | 512³ | 2.1955 | 2.1757 | 2.2386 | 2.0980 | 2.0307 |
+| gemm_nt | 512³ | 2.2139 | 2.1570 | 2.3147 | 1.9547 | 1.9757 |
+| gemm_tn | 512³ | 2.2413 | 2.2524 | 2.2447 | 2.0828 | 2.0726 |
+| gemm_tt | 512³ | 2.2802 | 2.1642 | 2.2536 | 1.9893 | 2.1062 |
+| hemm_left_lower | 512³ | 2.3486 | 2.2025 | 2.2979 | 2.1201 | 2.1037 |
+| her2k_upper | 512×256 | 1.1364 | 1.3223 | 1.5449 | 1.0103 | 1.1780 |
+| herk_lower | 512×256 | 0.5841 | 0.6946 | 0.8413 | 0.6052 | 0.5484 |
+| symm_left_lower | 512³ | 2.2445 | 2.1728 | 2.1556 | 2.1033 | 2.1050 |
+| syr2k_lower | 512×256 | 1.1301 | 1.3015 | 1.4113 | 1.0230 | 1.0894 |
+| syr2k_upper | 512×256 | 1.1197 | 1.3120 | 1.3395 | 1.0078 | 1.0850 |
+| syrk_lower | 512×256 | 0.6103 | 0.6832 | 0.7759 | 0.5992 | 0.5448 |
+| syrk_upper | 512×256 | 0.5909 | 0.7304 | 0.8956 | 0.5800 | 0.5444 |
+| trmm_left_lower | 512×64 | 0.2640 | 0.2619 | 0.4837 | 0.3001 | 0.2911 |
+| trsm_lower | 512×64 | 0.2530 | 0.2603 | 0.3068 | 0.2949 | 0.3043 |
+| trsm_lower_t | 512×64 | 0.3670 | 0.2729 | 0.5021 | 0.3432 | 0.2339 |
+| trsm_right_upper | 512×64 | 0.0482 | 0.0502 | 0.0864 | 0.0509 | 0.0763 |
+
+### External comparison: 8 threads ComplexF32
+
+| Kernel | Size | Julia ms | Zig ms | OpenBLAS ms | MKL ms | BLIS ms |
+| --- | --- | --- | --- | --- | --- | --- |
+| gemm_nc | 512³ | 1.1392 | 1.1480 | 1.2960 | 1.0199 | 1.0047 |
+| gemm_nn | 512³ | 1.1609 | 1.1479 | 1.2651 | 1.0170 | 1.0062 |
+| gemm_nt | 512³ | 1.1695 | 1.1526 | 1.1993 | 1.0297 | 0.9808 |
+| gemm_tn | 512³ | 1.1338 | 1.1573 | 1.3493 | 1.0324 | 1.0058 |
+| gemm_tt | 512³ | 1.1499 | 1.1606 | 1.3300 | 1.0284 | 1.0002 |
+| hemm_left_lower | 512³ | 1.1302 | 1.1588 | 1.3661 | 1.1325 | 0.9999 |
+| her2k_upper | 512×256 | 0.6142 | 0.6951 | 0.9733 | 0.6952 | 0.6382 |
+| herk_lower | 512×256 | 0.3340 | 0.3942 | 0.5586 | 0.2810 | 0.3090 |
+| symm_left_lower | 512³ | 1.1576 | 1.1591 | 1.2411 | 1.2924 | 0.9899 |
+| syr2k_lower | 512×256 | 0.6282 | 0.7644 | 0.7983 | 0.5407 | 0.6193 |
+| syr2k_upper | 512×256 | 0.6108 | 0.6937 | 0.9728 | 0.5322 | 0.6172 |
+| syrk_lower | 512×256 | 0.3405 | 0.3945 | 0.4747 | 0.2693 | 0.3098 |
+| syrk_upper | 512×256 | 0.3337 | 0.3664 | 0.6068 | 0.2687 | 0.3092 |
+| trmm_left_lower | 512×64 | 0.1654 | 0.1891 | 0.2910 | 0.4628 | 0.1146 |
+| trsm_lower | 512×64 | 0.1550 | 0.1947 | 0.3458 | 0.1611 | 0.3168 |
+| trsm_lower_t | 512×64 | 0.2458 | 0.2039 | 0.2812 | 0.1861 | 0.1497 |
+| trsm_right_upper | 512×64 | 0.0469 | 0.0389 | 0.0611 | 0.0481 | 0.1638 |
+
+### External comparison summary (geometric mean time ratio over all rows)
+
+| Threads | Candidate | vs OpenBLAS | vs MKL | vs BLIS | Rows |
+| --- | --- | --- | --- | --- | --- |
+| 4 | julia | 0.93x | 1.05x | 1.07x | 60 |
+| 4 | zig | 0.91x | 1.02x | 1.04x | 60 |
+| 4 | openblas | 1.00x | 1.13x | 1.15x | 60 |
+| 4 | mkl | 0.88x | 1.00x | 1.01x | 60 |
+| 4 | blis | 0.87x | 0.99x | 1.00x | 60 |
+| 8 | julia | 0.73x | 1.00x | 1.01x | 60 |
+| 8 | zig | 0.75x | 1.03x | 1.04x | 60 |
+| 8 | openblas | 1.00x | 1.37x | 1.38x | 60 |
+| 8 | mkl | 0.73x | 1.00x | 1.00x | 60 |
+| 8 | blis | 0.73x | 1.00x | 1.00x | 60 |
