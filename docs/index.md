@@ -15,6 +15,48 @@ threads, and dependency-free docs/CI. Source code: https://github.com/mohdibntar
 - [Benchmarking](benchmarking.md) — methodology and the full 1/4-thread
   Julia/Zig/OpenBLAS results table.
 
+## Installation
+
+Clone the repository once; both the Julia and Zig instructions below use this
+same clone:
+
+```sh
+git clone https://github.com/mohdibntarek/Jabr.git
+```
+
+**Julia 1.12+.** Add the clone to your Julia environment by path:
+
+```julia
+using Pkg
+Pkg.develop(path="/path/to/Jabr")
+using Jabr.JuliaBlas3
+```
+
+Or run directly against the repository's project:
+
+```sh
+cd Jabr
+julia --startup-file=no --project=. -e 'using Pkg; Pkg.instantiate(); using Jabr.JuliaBlas3'
+```
+
+> The repository uses Git's SHA-256 object format, so clone it with the `git`
+> CLI (version 2.29 or later, the first with SHA-256 support) rather than
+> `Pkg.add(url=...)`, whose libgit2 backend does not support SHA-256
+> repositories.
+
+**Zig 0.17+.** The Zig implementation is a source module rather than a
+packaged dependency. From the directory where you ran `git clone`, build from
+`native/`:
+
+```sh
+cd Jabr/native
+zig build test
+zig build example
+```
+
+To use the Zig library from another project, add `native/src/jabr.zig` as a
+module named `jabr` in your `build.zig` (see `native/build.zig` for an example).
+
 ## Usage
 
 Both implementations take **row-major flat buffers** with explicit leading

@@ -36,6 +36,12 @@ restore it to balance; through the book's Latin translations the word became
 **No runtime dependencies:** `Project.toml` has an empty `[deps]`; Zig uses
 only `std`; the benchmark and docs checker use Julia `Base`/`Test`/stdlib only.
 
+## Installation
+
+Requires Julia 1.12+ and/or Zig 0.17+, plus git 2.29+ to clone (the repository
+uses Git's SHA-256 object format). See [Installation](docs/index.md#installation)
+in the docs for step-by-step instructions.
+
 ## Layout
 
 ```text
@@ -62,7 +68,7 @@ test/coverage_matrix.jl every kernel × type × threads 1/4 × edge shapes
 
 ## Build, test, benchmark
 
-Requirements: Julia 1.12+ and Zig 0.17+.
+From a clone of the repository, with Julia 1.12+ and Zig 0.17+ installed:
 
 ```sh
 # Julia tests (run with 4 threads to exercise parallel paths)
