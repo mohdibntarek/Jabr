@@ -2156,7 +2156,9 @@ function syrk!(
     ni, ki = Int(n), Int(k)
     lci, lai = Int(ldc), Int(lda)
     trc = _trans_code(trans)
-    trc == 2 && throw(ArgumentError("SYRK trans must be 'N' or 'T'"))
+    # Real scalars: 'C' is a synonym for 'T' (as in reference BLAS).
+    trc == 2 && !(T <: Complex) && (trc = 1)
+    trc == 2 && throw(ArgumentError("SYRK trans must be 'N' or 'T' for complex scalars"))
     upper = uplo == 'U' || uplo == 'u'
     (uplo == 'L' || uplo == 'l' || upper) ||
         throw(ArgumentError("uplo must be 'L' or 'U'"))
@@ -2218,7 +2220,9 @@ function syr2k!(
     ni, ki = Int(n), Int(k)
     lci, lai, lbi = Int(ldc), Int(lda), Int(ldb)
     trc = _trans_code(trans)
-    trc == 2 && throw(ArgumentError("SYR2K trans must be 'N' or 'T'"))
+    # Real scalars: 'C' is a synonym for 'T' (as in reference BLAS).
+    trc == 2 && !(T <: Complex) && (trc = 1)
+    trc == 2 && throw(ArgumentError("SYR2K trans must be 'N' or 'T' for complex scalars"))
     upper = uplo == 'U' || uplo == 'u'
     (uplo == 'L' || uplo == 'l' || upper) ||
         throw(ArgumentError("uplo must be 'L' or 'U'"))
@@ -2284,6 +2288,8 @@ function herk!(
     a = T(ar); b = T(br)
     nt = _resolve_threads(ws, threads)
     ni == 0 && return C
+    # Reference BLAS leaves C untouched (diagonal included) in this case.
+    (ki == 0 || iszero(a)) && isone(b) && return C
     trC = trc != 0
     if !_use_packed(T, C, A)
         if ki == 0 || iszero(a)
@@ -2335,6 +2341,8 @@ function her2k!(
     b = T(br)
     nt = _resolve_threads(ws, threads)
     ni == 0 && return C
+    # Reference BLAS leaves C untouched (diagonal included) in this case.
+    (ki == 0 || iszero(a)) && isone(b) && return C
     trC = trc != 0
     if !_use_packed(T, C, A, B)
         if ki == 0 || iszero(a)

@@ -75,6 +75,11 @@ fn repsFor(work: f64) usize {
     return 15;
 }
 
+/// Real flops per multiply-add relative to a real one (complex costs 4x).
+fn flopFactor(comptime T: type) f64 {
+    return if (isComplex(T)) 4.0 else 1.0;
+}
+
 fn isComplex(comptime T: type) bool {
     return T == jabr.ComplexF64 or T == jabr.ComplexF32;
 }
@@ -107,7 +112,7 @@ fn benchGemmSizes(
         fill(T, a, 1);
         fill(T, b, 2);
         @memset(c, zeroVal(T));
-        const work = 2.0 * @as(f64, @floatFromInt(n)) * @as(f64, @floatFromInt(n)) * @as(f64, @floatFromInt(n));
+        const work = flopFactor(T) * 2.0 * @as(f64, @floatFromInt(n)) * @as(f64, @floatFromInt(n)) * @as(f64, @floatFromInt(n));
         const reps = repsFor(work);
         for (threads) |t| {
             var best: f64 = std.math.inf(f64);
@@ -132,7 +137,7 @@ fn benchGemmSizes(
     defer alloc.free(c);
     fill(T, a, 1);
     fill(T, b, 2);
-    const work_v = 2.0 * @as(f64, @floatFromInt(nv)) * @as(f64, @floatFromInt(nv)) * @as(f64, @floatFromInt(nv));
+    const work_v = flopFactor(T) * 2.0 * @as(f64, @floatFromInt(nv)) * @as(f64, @floatFromInt(nv)) * @as(f64, @floatFromInt(nv));
     const reps_v = repsFor(work_v);
     const GemmVariant = struct { op: []const u8, ta: jabr.Trans, tb: jabr.Trans };
     const variants = [_]GemmVariant{
@@ -170,7 +175,7 @@ fn benchRankK(
     for (cases) |cse| {
         const n = cse[0];
         const k = cse[1];
-        const work = @as(f64, @floatFromInt(n)) * @as(f64, @floatFromInt(n)) * @as(f64, @floatFromInt(k));
+        const work = flopFactor(T) * @as(f64, @floatFromInt(n)) * @as(f64, @floatFromInt(n)) * @as(f64, @floatFromInt(k));
         const reps = repsFor(work);
         const C = try alloc.alloc(T, n * n);
         defer alloc.free(C);
@@ -221,7 +226,7 @@ fn benchRankK(
                     if (r > 0) best = @min(best, dt);
                 }
                 try emit("{s}\t{s}\t{d}\t{d}\t{d}\t{d}\t{d}\t{d:.4}\t{d:.2}\n", .{
-                    name, tag, t, n, n, k, reps, best, work / (best * 1e6),
+                    name, tag, t, n, n, k, reps, best, 2 * work / (best * 1e6),
                 });
             }
         }
@@ -272,7 +277,7 @@ fn benchRankK(
                         if (r > 0) best = @min(best, dt);
                     }
                     try emit("{s}\t{s}\t{d}\t{d}\t{d}\t{d}\t{d}\t{d:.4}\t{d:.2}\n", .{
-                        name, tag, t, n, n, k, reps, best, work / (best * 1e6),
+                        name, tag, t, n, n, k, reps, best, 2 * work / (best * 1e6),
                     });
                 }
             }
@@ -288,7 +293,7 @@ fn benchSymm(
     threads: []const usize,
 ) !void {
     const ns: usize = 512;
-    const work = 2.0 * @as(f64, @floatFromInt(ns)) * @as(f64, @floatFromInt(ns)) * @as(f64, @floatFromInt(ns));
+    const work = flopFactor(T) * 2.0 * @as(f64, @floatFromInt(ns)) * @as(f64, @floatFromInt(ns)) * @as(f64, @floatFromInt(ns));
     const reps = repsFor(work);
     const A = try alloc.alloc(T, ns * ns);
     defer alloc.free(A);
@@ -343,7 +348,7 @@ fn benchTri(
     const X = try alloc.alloc(T, nt * nrhs);
     defer alloc.free(X);
     fill(T, X0, 12);
-    const left_work = @as(f64, @floatFromInt(nt)) * @as(f64, @floatFromInt(nt)) * @as(f64, @floatFromInt(nrhs));
+    const left_work = flopFactor(T) * @as(f64, @floatFromInt(nt)) * @as(f64, @floatFromInt(nt)) * @as(f64, @floatFromInt(nrhs));
     const left_reps = repsFor(left_work);
     const left_ops = [_]struct {
         op: []const u8,
@@ -382,7 +387,7 @@ fn benchTri(
     // Right-sided TRSM (A is nrhs x nrhs, X is nt x nrhs).
     const Ar = try alloc.alloc(T, nrhs * nrhs);
     defer alloc.free(Ar);
-    const right_work = @as(f64, @floatFromInt(nt)) * @as(f64, @floatFromInt(nrhs)) * @as(f64, @floatFromInt(nrhs));
+    const right_work = flopFactor(T) * @as(f64, @floatFromInt(nt)) * @as(f64, @floatFromInt(nrhs)) * @as(f64, @floatFromInt(nrhs));
     const right_reps = repsFor(right_work);
     for ([_]jabr.Uplo{ .lower, .upper }) |uplo| {
         const name = if (uplo == .lower) "trsm_right_lower" else "trsm_right_upper";

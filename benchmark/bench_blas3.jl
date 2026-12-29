@@ -168,6 +168,8 @@ function run_julia_and_openblas(full::Bool)
             jws = JB.Workspace(T, 4)
             oneT = one(T)
             zeroT = zero(T)
+            # Real flops per multiply-add: a complex one costs 4x a real one.
+            flopf = T <: Complex ? 4.0 : 1.0
             for th in THREADS
                 BLAS.set_num_threads(th)
 
@@ -176,7 +178,7 @@ function run_julia_and_openblas(full::Bool)
                     A = rand_vec(T, n * n, 1)
                     B = rand_vec(T, n * n, 2)
                     C = zeros(T, n * n)
-                    work = 2.0 * n^3
+                    work = flopf * 2.0 * n^3
                     reps = reps_for(work)
                     t_j = min_time(
                         () -> JB.gemm!(jws, C, n, A, n, B, n, n, n, n, oneT, zeroT;
@@ -202,7 +204,7 @@ function run_julia_and_openblas(full::Bool)
                     A = rand_vec(T, nv * nv, 1)
                     B = rand_vec(T, nv * nv, 2)
                     C = zeros(T, nv * nv)
-                    work = 2.0 * nv^3
+                    work = flopf * 2.0 * nv^3
                     reps = reps_for(work)
                     t_j = min_time(
                         () -> JB.gemm!(jws, C, nv, A, nv, B, nv, nv, nv, nv, oneT, zeroT;
@@ -220,7 +222,7 @@ function run_julia_and_openblas(full::Bool)
 
                 # Rank-k updates: SYRK / SYR2K and (complex) HERK / HER2K.
                 for (n, k) in ((256, 128), (512, 256))
-                    work = Float64(n^2 * k)
+                    work = flopf * Float64(n^2 * k)
                     reps = reps_for(work)
                     for (op, uplo, tr) in (("syrk_lower", 'L', 'N'), ("syrk_upper", 'U', 'N'),
                                            ("syrk_lower_t", 'L', 'T'), ("syrk_upper_t", 'U', 'T'))
@@ -249,13 +251,13 @@ function run_julia_and_openblas(full::Bool)
                                             uplo=uplo, trans='N', threads=th);
                             reps=reps,
                         )
-                        jres[(op, tp, th, n, n, k)] = (t_j, work / t_j / 1e6)
+                        jres[(op, tp, th, n, n, k)] = (t_j, 2work / t_j / 1e6)
                         Ao = to_col(A, n, k); Bo = to_col(B, n, k); Co = zeros(T, n, n)
                         t_o = min_time(
                             () -> BLAS.syr2k!(uplo, 'N', oneT, Ao, Bo, zeroT, Co);
                             reps=reps,
                         )
-                        ores[(op, tp, th, n, n, k)] = (t_o, work / t_o / 1e6)
+                        ores[(op, tp, th, n, n, k)] = (t_o, 2work / t_o / 1e6)
                     end
                     if T <: Complex
                         real_one = one(real(T)); real_zero = zero(real(T))
@@ -287,13 +289,13 @@ function run_julia_and_openblas(full::Bool)
                                                 uplo=uplo, trans='N', threads=th);
                                 reps=reps,
                             )
-                            jres[(op, tp, th, n, n, k)] = (t_j, work / t_j / 1e6)
+                            jres[(op, tp, th, n, n, k)] = (t_j, 2work / t_j / 1e6)
                             Ao = to_col(A, n, k); Bo = to_col(B, n, k); Co = zeros(T, n, n)
                             t_o = min_time(
                                 () -> BLAS.her2k!(uplo, 'N', oneT, Ao, Bo, real_zero, Co);
                                 reps=reps,
                             )
-                            ores[(op, tp, th, n, n, k)] = (t_o, work / t_o / 1e6)
+                            ores[(op, tp, th, n, n, k)] = (t_o, 2work / t_o / 1e6)
                         end
                     end
                 end
@@ -312,7 +314,7 @@ function run_julia_and_openblas(full::Bool)
                         fill_upper!(rand_vec(T, ns * ns, 9), ns, 9)
                     B = rand_vec(T, ns * ns, 10)
                     C = zeros(T, ns * ns)
-                    work = 2.0 * ns^3
+                    work = flopf * 2.0 * ns^3
                     reps = reps_for(work)
                     f_j = herm ? JB.hemm! : JB.symm!
                     t_j = min_time(
@@ -346,7 +348,7 @@ function run_julia_and_openblas(full::Bool)
                         fill_upper!(rand_vec(T, nt * nt, 11), nt, 11)
                     X0 = rand_vec(T, nt * nrhs, 12)
                     X = copy(X0)
-                    work = Float64(nt * nt * nrhs)
+                    work = flopf * Float64(nt * nt * nrhs)
                     reps = reps_for(work)
                     if trmm
                         t_j = min_time_reset(
@@ -379,7 +381,7 @@ function run_julia_and_openblas(full::Bool)
                         fill_upper!(rand_vec(T, nrhs * nrhs, 13), nrhs, 13)
                     X0 = rand_vec(T, nt * nrhs, 14)
                     X = copy(X0)
-                    work = Float64(nt * nrhs * nrhs)
+                    work = flopf * Float64(nt * nrhs * nrhs)
                     reps = reps_for(work)
                     t_j = min_time_reset(
                         () -> copyto!(X, X0),

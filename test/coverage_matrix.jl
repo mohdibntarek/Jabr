@@ -20,8 +20,8 @@ widetype(::Type{BigFloat}) = BigFloat
 widetype(::Type{T}) where {T} = Float64
 
 covtol(::Type{Float64}) = 1e-11
-covtol(::Type{Float32}) = 2e-4
-covtol(::Type{ComplexF32}) = 2e-4
+covtol(::Type{Float32}) = 1e-5
+covtol(::Type{ComplexF32}) = 1e-5
 covtol(::Type{Float16}) = 3e-2
 covtol(::Type{BigFloat}) = 1e-60
 covtol(::Type{ComplexF64}) = 1e-11
@@ -76,7 +76,8 @@ function big_shapes(::Type{T}) where {T}
     mc, nc, kc = JB._mc(T), JB._nc(T), JB._kc(T)
     big_gemm = ((mc + 7, 13, 9), (13, nc + 9, 9), (13, 17, kc + 5), (128, 256, 128))
     big_syrk = ((mc + 7, 13), (nc + 9, 1), (13, kc + 3), (256, 63))
-    big_trsm = ((NB + 5, 13), (3 * NB + 7, 9), (3 * NB + 7, 64))
+    # (NB + 5, nc + 5): left-side threaded TRSM/TRMM with nrhs > NC (multi-chunk).
+    big_trsm = ((NB + 5, 13), (3 * NB + 7, 9), (3 * NB + 7, 64), (NB + 5, nc + 5))
     return big_gemm, big_syrk, big_trsm
 end
 const AB_SMALL = ((1.0, 0.0), (1.0, 1.0), (-0.5, 0.5), (0.0, 0.0), (0.0, 1.0), (0.0, 0.5))

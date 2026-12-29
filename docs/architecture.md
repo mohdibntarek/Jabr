@@ -69,8 +69,10 @@ scratch space) and the full BLAS-3 mutating kernel surface:
 
 - `Workspace(T, max_threads)`:
   - for `T ∈ {Float32,Float64,ComplexF32,ComplexF64}` allocates per-thread
-    packed-A panels and a shared/partitioned packed-B panel sized for
-    concurrent column strips and triangular solves;
+    packed-A panels and a packed-B buffer partitioned into per-worker
+    slots: GEMM column strips share one NC-wide panel (plus NR padding per
+    worker), and each right-side TRMM/TRSM worker gets an NB_TRSM-wide slot
+    (its trailing updates are chunked to that width);
   - for generic scalar `T` allocates only metadata (generic path does not pack).
 - Public kernels: `gemm!` (+ `gemm_nn!`/`gemm_nt!`/`gemm_tn!`/`gemm_tt!`),
   `syrk!` (+ `syrk_lower!`/`syrk_upper!`), `syr2k!`, `herk!`, `her2k!`,
@@ -106,12 +108,15 @@ reusable but not safe for concurrent callers.
 `pub fn Blas3(comptime Real: type) type`:
 
 - `Workspace.init(allocator, io, max_threads)` allocates per-thread packed-A
-  panels, one shared packed-B panel, and the workspace's worker pool. `io` (a
+  panels, a packed-B buffer partitioned into per-worker slots (as in Julia:
+  NC-wide GEMM strips, or one NB_TRSM-wide slot per right-side TRMM/TRSM
+  worker), and the workspace's worker pool. `io` (a
   concurrency-capable `std.Io`, e.g. `std.process.Init.io`) drives the pool's
   synchronization; `deinit` joins the pool's threads.
-- Public methods mirror Julia with BLAS-compatible enums: `gemm`, `gemmNn`,
-  `gemmNt`, `gemmTn`, `gemmTt`, `syrk`, `syrkLower`, `syrkUpper`, `syr2k`,
-  `herk`, `her2k`, `symm`, `hemm`, `trmm`, `trsm`, `trsmLower`, `trsmUpper`.
+- Public methods mirror Julia with BLAS-compatible enums: `gemmRaw`, `gemmNn`,
+  `gemmNt`, `gemmTn`, `gemmTt`, `syrkRaw`, `syrkLower`, `syrkUpper`,
+  `syr2kRaw`, `herkRaw`, `her2kRaw`, `symmRaw`, `hemmRaw`, `trmmRaw`,
+  `trsmRaw`, `trsmLower`, `trsmUpper`.
   Like Julia, a thread count outside `1..max_threads` is rejected
   (`error.InvalidThreadCount`). The accepted count is then capped at
   `pool.max_workers` (16), whereas Julia caps at `Threads.nthreads()`.

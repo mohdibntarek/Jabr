@@ -11,7 +11,7 @@ explicit dimensions (`m`, `n`, `k`):
 | SYR2K | `syr2k!` / `syr2kRaw` | triangle of `C = α·op(A)·op(B)ᵀ + α·op(B)·op(A)ᵀ + β·C` |
 | HERK | `herk!` / `herkRaw` | Hermitian triangle of `C = α·op(A)·op(A)ᴴ + β·C`, real `α,β`, `op(A)∈{A, Aᴴ}` |
 | HER2K | `her2k!` / `her2kRaw` | Hermitian triangle of `C = α·op(A)·op(B)ᴴ + conj(α)·op(B)·op(A)ᴴ + β·C`, real `β` |
-| SYMM / HEMM | `symm!`, `hemm!` / `symmRaw`, `hemm` | `C = α·A·B + β·C` (`side='L'`) or `α·B·A + β·C` (`side='R'`), symmetric/Hermitian `A` |
+| SYMM / HEMM | `symm!`, `hemm!` / `symmRaw`, `hemmRaw` | `C = α·A·B + β·C` (`side='L'`) or `α·B·A + β·C` (`side='R'`), symmetric/Hermitian `A` |
 | TRMM | `trmm!` / `trmmRaw` | `B = α·op(A)·B` or `α·B·op(A)`, all `side/uplo/trans/diag` |
 | TRSM | `trsm!`, `trsm_lower!`, `trsm_upper!` / `trsmRaw`, `trsmLower`, `trsmUpper` | solve `op(A)·X = α·B` or `X·op(A) = α·B`, all `side/uplo/trans/diag` |
 
@@ -19,7 +19,11 @@ Options use BLAS-compatible characters in Julia (`'N'/'T'/'C'`, `'L'/'U'`,
 `'L'/'R'`, `'N'/'U'`) and enums in Zig (`Trans.no/.transpose/.conjugate`,
 `Uplo.lower/.upper`, `Side.left/.right`, `Diag.non_unit/.unit`). For complex
 scalars, `'C'`/`.conjugate` conjugates the stored operand in addition to
-transposing it. Hermitian outputs force diagonal entries real. Leading
+transposing it; for real scalars it is a synonym for `'T'`/`.transpose`
+(SYRK/SYR2K included, as in reference BLAS). Complex SYRK/SYR2K reject `'C'`,
+and complex HERK/HER2K reject `'T'`. Hermitian outputs force diagonal entries
+real, except that HERK/HER2K with `α = 0` or `k = 0` and `β = 1` return
+without touching `C`, as reference BLAS does. Leading
 dimensions must satisfy `ld >= max(columns, 1)` for the stored orientation
 (e.g. `lda >= m` for a transposed operand); padding columns are never read or
 written.

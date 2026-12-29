@@ -458,16 +458,41 @@ end
     end
 end
 
+@testset "Rank-k BLAS-compatibility corner cases" begin
+    # Real SYRK/SYR2K: 'C' is a synonym for 'T'.
+    ws = JB.Workspace(Float64, 1)
+    a = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0]   # 3x2, used transposed (n=2, k=3)
+    b = [-1.0, 0.5, 2.0, 1.0, 0.0, 3.0]
+    c1 = zeros(4); c2 = zeros(4)
+    JB.syrk!(ws, c1, 2, a, 2, 2, 3; trans='T')
+    JB.syrk!(ws, c2, 2, a, 2, 2, 3; trans='C')
+    @test c1 == c2
+    JB.syr2k!(ws, c1, 2, a, 2, b, 2, 2, 3; uplo='U', trans='T')
+    JB.syr2k!(ws, c2, 2, a, 2, b, 2, 2, 3; uplo='U', trans='C')
+    @test c1 == c2
+    # HERK/HER2K with alpha=0 or k=0 and beta=1 leave C (diagonal too) untouched.
+    wsc = JB.Workspace(ComplexF64, 1)
+    ac = fill(1.0 + 1.0im, 4)
+    c0 = [1.0 + 0.5im, 2.0 + 3.0im, 4.0 + 5.0im, 6.0 - 0.25im]
+    for (k, alpha) in ((0, 1.0), (2, 0.0))
+        c = copy(c0)
+        JB.herk!(wsc, c, 2, ac, 2, 2, k, alpha, 1.0)
+        @test c == c0
+        JB.her2k!(wsc, c, 2, ac, 2, ac, 2, 2, k, complex(alpha), 1.0; uplo='U')
+        @test c == c0
+    end
+end
+
 @testset "Extended kernel argument validation" begin
     ws = JB.Workspace(Float64, 2)
     v = zeros(16)
     # Invalid option characters.
     @test_throws ArgumentError JB.gemm!(ws, v, 2, v, 2, v, 2, 2, 2, 2; transa='X')
     @test_throws ArgumentError JB.syrk!(ws, v, 2, v, 2, 2, 2; uplo='X')
-    @test_throws ArgumentError JB.syrk!(ws, v, 2, v, 2, 2, 2; trans='C')
-    @test_throws ArgumentError JB.syr2k!(ws, v, 2, v, 2, v, 2, 2, 2; trans='C')
     vc = zeros(ComplexF64, 16)
     wsc = JB.Workspace(ComplexF64, 2)
+    @test_throws ArgumentError JB.syrk!(wsc, vc, 2, vc, 2, 2, 2; trans='C')
+    @test_throws ArgumentError JB.syr2k!(wsc, vc, 2, vc, 2, vc, 2, 2, 2; trans='C')
     @test_throws ArgumentError JB.herk!(wsc, vc, 2, vc, 2, 2, 2; trans='T')
     @test_throws ArgumentError JB.her2k!(wsc, vc, 2, vc, 2, vc, 2, 2, 2; trans='T')
     @test_throws ArgumentError JB.symm!(ws, v, 2, v, 2, v, 2, 2, 2; side='X')

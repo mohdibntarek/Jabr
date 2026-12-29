@@ -60,6 +60,8 @@ pub fn Blas3(comptime Real: type) type {
     const BaseReal = if (Real == ComplexF64) f64 else if (Real == ComplexF32) f32 else Real;
     const ops = ScalarOps(Real);
     const real_scalar = scalar_ops.RealType(Real);
+    // Complex-like: the bundled complex types or any user type with `Base`.
+    const cplx_like = real_scalar != Real;
 
     const base_cfg = if (use_simd or is_cplx)
         config.pickBlocks(BaseReal, config.arch, config.caches())
@@ -1452,7 +1454,7 @@ pub fn Blas3(comptime Real: type) type {
         pub fn syrkRaw(
             ws: *Workspace,
             uplo: Uplo,
-            trans: Trans,
+            trans_in: Trans,
             c: [*]Real,
             ldc: usize,
             a: [*]const Real,
@@ -1463,6 +1465,8 @@ pub fn Blas3(comptime Real: type) type {
             beta: Real,
             threads: usize,
         ) Error!void {
+            // Real scalars: 'C' is a synonym for 'T' (as in reference BLAS).
+            const trans: Trans = if (trans_in == .conjugate and !cplx_like) .transpose else trans_in;
             if (trans == .conjugate) return error.InvalidArgument;
             const a_cols = if (trans == .no) k else n;
             if (ldc < @max(n, 1) or lda < @max(a_cols, 1)) return error.DimensionMismatch;
@@ -1532,7 +1536,7 @@ pub fn Blas3(comptime Real: type) type {
         pub fn syr2kRaw(
             ws: *Workspace,
             uplo: Uplo,
-            trans: Trans,
+            trans_in: Trans,
             c: [*]Real,
             ldc: usize,
             a: [*]const Real,
@@ -1545,6 +1549,8 @@ pub fn Blas3(comptime Real: type) type {
             beta: Real,
             threads: usize,
         ) Error!void {
+            // Real scalars: 'C' is a synonym for 'T' (as in reference BLAS).
+            const trans: Trans = if (trans_in == .conjugate and !cplx_like) .transpose else trans_in;
             if (trans == .conjugate) return error.InvalidArgument;
             const cols = if (trans == .no) k else n;
             if (ldc < @max(n, 1) or lda < @max(cols, 1) or ldb < @max(cols, 1))
@@ -1619,7 +1625,7 @@ pub fn Blas3(comptime Real: type) type {
         ) Error!void {
             // Complex HERK/HER2K only take A or A^H; reject a plain transpose
             // (standard BLAS rejects 'T' here) rather than silently using A^H.
-            if (is_cplx and trans == .transpose) return error.InvalidArgument;
+            if (cplx_like and trans == .transpose) return error.InvalidArgument;
             const trC = trans != .no;
             const a_cols = if (trC) n else k;
             if (ldc < @max(n, 1) or lda < @max(a_cols, 1)) return error.DimensionMismatch;
@@ -1628,6 +1634,8 @@ pub fn Blas3(comptime Real: type) type {
             const upper = uplo == .upper;
             const alpha_t = ops.fromReal(alpha);
             const beta_t = ops.fromReal(beta);
+            // Reference BLAS leaves C untouched (diagonal included) here.
+            if ((k == 0 or ops.isZero(alpha_t)) and ops.isOne(beta_t)) return;
             if (k == 0 or ops.isZero(alpha_t)) {
                 scaleTri(c, ldc, n, beta_t, upper);
                 projectHermitianDiag(c, ldc, n);
@@ -1679,7 +1687,7 @@ pub fn Blas3(comptime Real: type) type {
         ) Error!void {
             // Complex HERK/HER2K only take A or A^H; reject a plain transpose
             // (standard BLAS rejects 'T' here) rather than silently using A^H.
-            if (is_cplx and trans == .transpose) return error.InvalidArgument;
+            if (cplx_like and trans == .transpose) return error.InvalidArgument;
             const trC = trans != .no;
             const cols = if (trC) n else k;
             if (ldc < @max(n, 1) or lda < @max(cols, 1) or ldb < @max(cols, 1))
@@ -1688,6 +1696,8 @@ pub fn Blas3(comptime Real: type) type {
             if (n == 0) return;
             const upper = uplo == .upper;
             const beta_t = ops.fromReal(beta);
+            // Reference BLAS leaves C untouched (diagonal included) here.
+            if ((k == 0 or ops.isZero(alpha)) and ops.isOne(beta_t)) return;
             if (k == 0 or ops.isZero(alpha)) {
                 scaleTri(c, ldc, n, beta_t, upper);
                 projectHermitianDiag(c, ldc, n);
@@ -4078,13 +4088,57 @@ test "blas3 extended GEMM complex orientations" {
 }
 
 test "complex HERK/HER2K reject a plain transpose" {
+    // Bundled SIMD complex types and a generic complex-like type alike.
+    inline for (.{ ComplexF64, complex_mod.Complex(f16) }) |C| {
+        const B = Blas3(C);
+        var ws = try B.Workspace.init(std.testing.allocator, std.testing.io, 1);
+        defer ws.deinit();
+        var a: [4]C = @splat(C.one());
+        var c: [4]C = @splat(C.zero());
+        try std.testing.expectError(error.InvalidArgument, B.herkRaw(&ws, .lower, .transpose, &c, 2, &a, 2, 2, 2, 1, 0, 1));
+        try std.testing.expectError(error.InvalidArgument, B.her2kRaw(&ws, .lower, .transpose, &c, 2, &a, 2, &a, 2, 2, 2, C.one(), 0, 1));
+    }
+}
+
+test "HERK/HER2K with alpha=0 or k=0 and beta=1 leave C untouched" {
     const B = Blas3(ComplexF64);
     var ws = try B.Workspace.init(std.testing.allocator, std.testing.io, 1);
     defer ws.deinit();
-    var a: [4]ComplexF64 = @splat(.{ .re = 1, .im = 0 });
-    var c: [4]ComplexF64 = @splat(.{ .re = 0, .im = 0 });
-    try std.testing.expectError(error.InvalidArgument, B.herkRaw(&ws, .lower, .transpose, &c, 2, &a, 2, 2, 2, 1, 0, 1));
-    try std.testing.expectError(error.InvalidArgument, B.her2kRaw(&ws, .lower, .transpose, &c, 2, &a, 2, &a, 2, 2, 2, .{ .re = 1, .im = 0 }, 0, 1));
+    var a: [4]ComplexF64 = @splat(.{ .re = 1, .im = 1 });
+    const c0 = [4]ComplexF64{ .{ .re = 1, .im = 0.5 }, .{ .re = 2, .im = 3 }, .{ .re = 4, .im = 5 }, .{ .re = 6, .im = -0.25 } };
+    var c = c0;
+    try B.herkRaw(&ws, .lower, .no, &c, 2, &a, 2, 2, 0, 1, 1, 1);
+    try std.testing.expectEqualSlices(ComplexF64, &c0, &c);
+    try B.herkRaw(&ws, .upper, .no, &c, 2, &a, 2, 2, 2, 0, 1, 1);
+    try std.testing.expectEqualSlices(ComplexF64, &c0, &c);
+    try B.her2kRaw(&ws, .lower, .no, &c, 2, &a, 2, &a, 2, 2, 0, .{ .re = 1, .im = 0 }, 1, 1);
+    try std.testing.expectEqualSlices(ComplexF64, &c0, &c);
+    try B.her2kRaw(&ws, .upper, .no, &c, 2, &a, 2, &a, 2, 2, 2, .{ .re = 0, .im = 0 }, 1, 1);
+    try std.testing.expectEqualSlices(ComplexF64, &c0, &c);
+}
+
+test "real SYRK/SYR2K accept .conjugate as .transpose" {
+    const B = Blas3(f64);
+    var ws = try B.Workspace.init(std.testing.allocator, std.testing.io, 1);
+    defer ws.deinit();
+    const a = [6]f64{ 1, 2, 3, 4, 5, 6 }; // 3x2 (k=3, n=2), transposed op
+    const b = [6]f64{ -1, 0.5, 2, 1, 0, 3 };
+    var c1: [4]f64 = @splat(0);
+    var c2: [4]f64 = @splat(0);
+    try B.syrkRaw(&ws, .lower, .transpose, &c1, 2, &a, 2, 2, 3, 1, 0, 1);
+    try B.syrkRaw(&ws, .lower, .conjugate, &c2, 2, &a, 2, 2, 3, 1, 0, 1);
+    try std.testing.expectEqualSlices(f64, &c1, &c2);
+    try B.syr2kRaw(&ws, .upper, .transpose, &c1, 2, &a, 2, &b, 2, 2, 3, 1, 0, 1);
+    try B.syr2kRaw(&ws, .upper, .conjugate, &c2, 2, &a, 2, &b, 2, 2, 3, 1, 0, 1);
+    try std.testing.expectEqualSlices(f64, &c1, &c2);
+    const Bc = Blas3(ComplexF64);
+    var wsc = try Bc.Workspace.init(std.testing.allocator, std.testing.io, 1);
+    defer wsc.deinit();
+    var ac: [4]ComplexF64 = @splat(.{ .re = 1, .im = 0 });
+    var cc: [4]ComplexF64 = @splat(.{ .re = 0, .im = 0 });
+    const one = ComplexF64{ .re = 1, .im = 0 };
+    const zero = ComplexF64{ .re = 0, .im = 0 };
+    try std.testing.expectError(error.InvalidArgument, Bc.syrkRaw(&wsc, .lower, .conjugate, &cc, 2, &ac, 2, 2, 2, one, zero, 1));
 }
 
 test "blas3 extended rank-k variants" {
