@@ -48,17 +48,27 @@ for f in (
     "test/api.jl", "test/blas3_extended.jl", "scripts/build_docs.jl",
     "scripts/highlight.jl", "examples/usage.jl", "native/examples/usage.zig",
     "native/examples/usage.c", "native/include/jabr.h", "test/layout.jl",
-    "docs/julia.md", "docs/blas.md", "docs/zig.md", "docs/capi.md", "docs/blas12.md",
+    "docs/index.md", "docs/julia/index.md", "docs/julia/matrices.md",
+    "docs/julia/operations.md", "docs/julia/sugar.md", "docs/julia/blas.md",
+    "docs/julia/low-level.md", "docs/julia/examples.md",
+    "docs/zig/index.md", "docs/zig/matrices.md", "docs/zig/operations.md",
+    "docs/zig/sugar.md", "docs/zig/low-level.md", "docs/zig/examples.md",
+    "docs/capi.md", "docs/architecture.md", "docs/kernel-design.md",
+    "docs/benchmarking.md", "docs/comparison.md",
 )
     check_file(f)
 end
 
 docs = String[]
-for dir in (ROOT, joinpath(ROOT, "docs"))
-    for name in readdir(dir)
+for (root, _, files) in walkdir(joinpath(ROOT, "docs"))
+    for name in files
         endswith(name, ".md") || continue
-        push!(docs, relpath(joinpath(dir, name), ROOT))
+        push!(docs, relpath(joinpath(root, name), ROOT))
     end
+end
+for name in readdir(ROOT)
+    endswith(name, ".md") || continue
+    push!(docs, name)
 end
 for path in sort(docs)
     check_markdown(path)
@@ -67,8 +77,8 @@ end
 for (doc, example, lang) in (
     ("README.md", "examples/usage.jl", "julia"),
     ("README.md", "native/examples/usage.zig", "zig"),
-    ("docs/index.md", "examples/usage.jl", "julia"),
-    ("docs/index.md", "native/examples/usage.zig", "zig"),
+    ("docs/julia/examples.md", "examples/usage.jl", "julia"),
+    ("docs/zig/examples.md", "native/examples/usage.zig", "zig"),
 )
     code = rstrip(read(joinpath(ROOT, example), String), '\n')
     block = "```$(lang)\n$(code)\n```"

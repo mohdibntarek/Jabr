@@ -77,7 +77,7 @@ through its C ABI. Both families share one storage representation.
 | `benchmark/bench_blas3.jl` | Paired/alternating Julia + OpenBLAS reference + native Zig CLI, merges 1/4/8-thread tables and dispersion stats |
 | `test/runtests.jl` | Julia tests: f32/f64, complex, generic types, threaded equivalence, errors; includes `test/coverage_matrix.jl`, `test/api.jl`, `test/blas3_extended.jl`, `test/layout.jl` and `test/linalg/*.jl` |
 | `test/linalg/` | Ports of LinearAlgebra's BLAS-level tests (`blas.jl`, `matmul.jl`, `triangular.jl`, `symmetric.jl`) and all structured operand pairings, on both backends |
-| `docs/` | Markdown documentation (high-level APIs first, then architecture, kernels, benchmarks) |
+| `docs/` | Markdown documentation: overview, separate `julia/` and `zig/` guides, and shared references (`capi`, architecture, kernel design, benchmarking, comparison) |
 | `scripts/check_docs.jl` | Dependency-free docs validation (files, fences, links) |
 | `scripts/build_docs.jl` | Dependency-free static HTML renderer using Julia stdlib `Markdown` |
 | `scripts/highlight.jl` | Build-time syntax highlighting of Julia/Zig/shell/TOML code blocks (no client-side JavaScript) |
@@ -229,8 +229,9 @@ orientations no flag can express, an internal copy.
   read or written.
 - **Kernels:** GEMM with all `N`/`T`/`C` orientations; SYRK/SYR2K/HERK/HER2K
   with lower/upper and transpose/conjugate variants; SYMM/HEMM left/right;
-  TRMM/TRSM with all side/uplo/trans/diag combinations. See
-  [BLAS-3 kernels](blas3.md) for exact contracts.
+  TRMM/TRSM with all side/uplo/trans/diag combinations. See the
+  [Julia low-level kernels](julia/low-level.md) and
+  [Zig low-level kernels](zig/low-level.md) for exact contracts.
 - **Cache blocking:** Goto/BLIS-style `MR`/`NR`/`KC`/`MC`/`NC` chosen per
   scalar type. Zig derives them at comptime from the target's vector width,
   register count and cache sizes (`native/src/blas3_config.zig`); Julia uses
@@ -279,4 +280,5 @@ dependency that loads the integration extension.
   sugar API's default workspace is task-local; Zig callers pass a workspace
   explicitly.
 - The APIs cover BLAS levels 1–3; LAPACK/factorizations (and therefore `\`
-  with a general matrix) are out of scope. See [Julia matrix API](julia.md).
+  with a general matrix) are out of scope. See
+  [Julia operations](julia/operations.md) and [Zig operations](zig/operations.md).
