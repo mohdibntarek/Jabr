@@ -1,0 +1,15 @@
+name = "Jabr"
+uuid = "f021cb1d-1b3b-4216-93ba-bc8e7d56f58a"
+version = "0.1.0"
+authors = ["Mohamed Tarek <mohdibntarek@gmail.com>"]
+
+[deps]
+
+[compat]
+julia = "1.12"
+
+[extras]
+Test = "8dfed614-e22c-5e08-85e1-65c5234f0b40"
+
+[targets]
+test = ["Test"]

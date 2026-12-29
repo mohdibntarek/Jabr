@@ -1,0 +1,8 @@
+Manifest.toml
+*.cov
+coverage/
+native/.zig-cache/
+native/zig-out/
+benchmark-results/
+__pycache__/
+docs/site/

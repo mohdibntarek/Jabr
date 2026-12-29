@@ -1,0 +1,67 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  JULIA_VERSION: '1.12.6'
+  ZIG_VERSION: '0.17.0'
+
+jobs:
+  zig:
+    name: Zig tests + bench build
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Set up Zig
+        uses: mlugg/setup-zig@v2
+        with:
+          version: ${{ env.ZIG_VERSION }}
+      - name: Check Zig formatting
+        run: zig fmt --check native/build.zig native/src/*.zig native/bench/*.zig
+      - name: Run Zig unit tests
+        run: cd native && zig build test
+      - name: Build native benchmark
+        run: cd native && zig build bench -Doptimize=ReleaseFast
+
+  julia:
+    name: Julia tests + docs + benchmark
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Set up Zig
+        uses: mlugg/setup-zig@v2
+        with:
+          version: ${{ env.ZIG_VERSION }}
+      - name: Set up Julia
+        uses: julia-actions/setup-julia@v2
+        with:
+          version: ${{ env.JULIA_VERSION }}
+      - name: Instantiate
+        run: julia --startup-file=no --project=. -e 'using Pkg; Pkg.instantiate()'
+      - name: Run Julia tests
+        env:
+          JULIA_NUM_THREADS: '4'
+          JABR_REQUIRE_THREADS: '1'
+        run: julia --startup-file=no --project=. -e 'using Pkg; Pkg.test()'
+      - name: Check docs
+        run: julia --startup-file=no scripts/check_docs.jl
+      - name: Build docs
+        run: julia --startup-file=no scripts/build_docs.jl
+      - name: Build Zig benchmark
+        run: cd native && zig build bench -Doptimize=ReleaseFast
+      - name: Benchmark smoke test
+        env:
+          JULIA_NUM_THREADS: '4'
+        run: julia --startup-file=no --project=. benchmark/bench_blas3.jl

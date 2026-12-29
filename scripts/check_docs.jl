@@ -1,0 +1,60 @@
+#!/usr/bin/env julia
+# Dependency-free documentation consistency check.
+# Verifies required files exist, Markdown code fences are balanced, and
+# relative Markdown links resolve to existing paths.
+
+const ROOT = normpath(joinpath(@__DIR__, ".."))
+
+function fail(msg)
+    println(stderr, "docs check: FAIL — ", msg)
+    exit(1)
+end
+
+function check_file(path)
+    isfile(joinpath(ROOT, path)) || fail("missing required file: $path")
+end
+
+function check_markdown(path)
+    full = joinpath(ROOT, path)
+    isfile(full) || fail("missing markdown file: $path")
+    text = read(full, String)
+    lines = split(text, '\n')
+    # Balanced fenced code blocks.
+    fences = count(l -> startswith(strip(l), "```"), lines)
+    iseven(fences) || fail("unbalanced code fence in $path")
+    # Relative links exist.
+    for m in eachmatch(r"\[[^\]]*\]\(([^)]+)\)", text)
+        raw = m.captures[1]
+        startswith(raw, "http://") && continue
+        startswith(raw, "https://") && continue
+        startswith(raw, "mailto:") && continue
+        startswith(raw, "#") && continue
+        target = split(raw, '#')[1]
+        isempty(target) && continue
+        resolved = isabspath(target) ? target : normpath(joinpath(dirname(full), target))
+        isfile(resolved) || fail("broken link in $path: $raw")
+    end
+    return nothing
+end
+
+for f in (
+    "Project.toml", "LICENSE", "README.md",
+    "src/Jabr.jl", "src/blas3_julia.jl",
+    "native/build.zig", "native/src/jabr.zig", "native/src/pool.zig",
+    "native/src/scalar_ops.zig", "native/bench/bench_blas3.zig",
+    "benchmark/bench_blas3.jl", "test/runtests.jl", "test/coverage_matrix.jl", "scripts/build_docs.jl",
+)
+    check_file(f)
+end
+
+docs = String[]
+for dir in (ROOT, joinpath(ROOT, "docs"))
+    for name in readdir(dir)
+        endswith(name, ".md") || continue
+        push!(docs, relpath(joinpath(dir, name), ROOT))
+    end
+end
+for path in sort(docs)
+    check_markdown(path)
+end
+println("docs check: PASS ($(length(docs)) Markdown files)")
