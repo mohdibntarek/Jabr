@@ -36,6 +36,45 @@ restore it to balance; through the book's Latin translations the word became
 **No runtime dependencies:** `Project.toml` has an empty `[deps]`; Zig uses
 only `std`; the benchmark and docs checker use Julia `Base`/`Test`/stdlib only.
 
+## Installation
+
+**Julia 1.12+.** Clone the repository and add it to your Julia environment by
+path:
+
+```sh
+git clone https://github.com/mohdibntarek/Jabr.git
+```
+
+```julia
+using Pkg
+Pkg.develop(path="/path/to/Jabr")
+using Jabr.JuliaBlas3
+```
+
+Or run directly against the repository's project:
+
+```sh
+cd Jabr
+julia --startup-file=no --project=. -e 'using Pkg; Pkg.instantiate(); using Jabr.JuliaBlas3'
+```
+
+> The repository uses Git's SHA-256 object format, so clone it with the `git`
+> CLI rather than `Pkg.add(url=...)`, whose libgit2 backend does not support
+> SHA-256 repositories.
+
+**Zig 0.17+.** The Zig implementation is a source module rather than a
+packaged dependency. Clone the repository and build from `native/`:
+
+```sh
+git clone https://github.com/mohdibntarek/Jabr.git
+cd Jabr/native
+zig build test
+zig build example
+```
+
+To use the Zig library from another project, add `native/src/jabr.zig` as a
+module named `jabr` in your `build.zig` (see `native/build.zig` for an example).
+
 ## Layout
 
 ```text
@@ -62,7 +101,7 @@ test/coverage_matrix.jl every kernel × type × threads 1/4 × edge shapes
 
 ## Build, test, benchmark
 
-Requirements: Julia 1.12+ and Zig 0.17+.
+From a clone of the repository, with Julia 1.12+ and Zig 0.17+ installed:
 
 ```sh
 # Julia tests (run with 4 threads to exercise parallel paths)
