@@ -10,7 +10,8 @@ implementation, see [Julia low-level kernels](julia/low-level.md) and
 
 ### Real SIMD path (`Float32`/`Float64`)
 
-Both implementations use Goto/BLIS-style five-loop blocking:
+Both implementations use Goto/BLIS-style five-loop blocking for general
+matrices:
 
 1. Cache blocks are derived at comptime in Zig from the target architecture and
    cache hierarchy (`native/src/blas3_config.zig`; `KC/MC/NC` tuned per type,
@@ -28,7 +29,10 @@ Both implementations use Goto/BLIS-style five-loop blocking:
    f64 4/8-column tails and complex partial panels), avoiding full-width work
    on edge tiles. `α` is folded into packed A (or the left operand); `β`
    scaling is applied once on the output (or selected triangle) before
-   accumulation.
+   accumulation in the packed path. Small/medium real GEMMs skip packing
+   altogether with unpacked register tiles (`4×12` f64, `6×16` f32 on AVX2)
+   that apply `α` per A row and `β` directly in the store, using beta=0
+   stores that do not read C.
 4. Complex `ComplexF32`/`ComplexF64` operands use the same packed/blocked
    drivers with split real/imaginary packed panels and vectorized complex
    microkernels (`(a·b).re = aᵣbᵣ − aᵢbᵢ`, `(a·b).im = aᵣbᵢ + aᵢbᵣ`), so
@@ -48,7 +52,11 @@ Both implementations use Goto/BLIS-style five-loop blocking:
    widest SIMD block of the diagonal-block kernels, so each column (left) or
    row (right) takes the same kernel path as in a serial solve. Left-side
    TRMM/TRSM copy narrow solution-column panels into private compact workspace
-   buffers when space permits, avoiding shared-row cache contention.
+   buffers when space permits, avoiding shared-row cache contention. Julia
+   dispatches short parallel regions through a persistent pool of pinned
+   tasks (spin briefly, then park on per-worker conditions), with a spawned
+   task fallback for non-main callers or concurrent calls; Zig uses its
+   spin-then-park OS worker pool and the caller as worker 0.
 6. TRSM uses blocked/recursive triangular solves with packed GEMM trailing
    updates; above `TRSM_REC_MIN` the solve splits recursively (deep-k GEMMs)
    and TRMM recursively splits its triangular multiply. TRSM divides by the
