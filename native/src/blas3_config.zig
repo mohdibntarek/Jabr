@@ -72,13 +72,19 @@ fn fallbackCaches() CacheInfo {
     if (eq(u8, name, "alderlake")) return .{ .l1d = 48 << 10, .l2 = 1280 << 10, .l3 = 30 << 20, .line = 64 };
     if (eq(u8, name, "tigerlake")) return .{ .l1d = 48 << 10, .l2 = 1280 << 10, .l3 = 24 << 20, .line = 64 };
     if (eq(u8, name, "icelake_client")) return .{ .l1d = 48 << 10, .l2 = 512 << 10, .l3 = 8 << 20, .line = 64 };
-    if (eq(u8, name, "skylake") or eq(u8, name, "skylake_avx512") or
-        eq(u8, name, "cascadelake") or eq(u8, name, "coffeelake") or
-        eq(u8, name, "kabylake") or eq(u8, name, "cometlake"))
+    if (eq(u8, name, "rocketlake")) return .{ .l1d = 48 << 10, .l2 = 512 << 10, .l3 = 16 << 20, .line = 64 };
+    // Client Skylake family (incl. Kaby/Coffee/Comet Lake, which LLVM/Zig
+    // report as "skylake"): 256 KB L2.
+    if (eq(u8, name, "skylake"))
         return .{ .l1d = 32 << 10, .l2 = 256 << 10, .l3 = 16 << 20, .line = 64 };
-    if (eq(u8, name, "sapphirerapids") or eq(u8, name, "graniterapids") or
-        eq(u8, name, "graniterapids_d"))
+    // Server Skylake-SP / Cascade Lake / Cooper Lake: 1 MB L2 per core.
+    if (eq(u8, name, "skylake_avx512") or eq(u8, name, "cascadelake") or eq(u8, name, "cooperlake"))
+        return .{ .l1d = 32 << 10, .l2 = 1 << 20, .l3 = 32 << 20, .line = 64 };
+    if (eq(u8, name, "icelake_server")) return .{ .l1d = 48 << 10, .l2 = 1280 << 10, .l3 = 48 << 20, .line = 64 };
+    if (eq(u8, name, "sapphirerapids") or eq(u8, name, "emeraldrapids") or
+        eq(u8, name, "graniterapids") or eq(u8, name, "graniterapids_d"))
         return .{ .l1d = 48 << 10, .l2 = 2 << 20, .l3 = 105 << 20, .line = 64 };
+    if (eq(u8, name, "znver5")) return .{ .l1d = 48 << 10, .l2 = 1 << 20, .l3 = 32 << 20, .line = 64 };
     if (eq(u8, name, "znver4")) return .{ .l1d = 32 << 10, .l2 = 1 << 20, .l3 = 32 << 20, .line = 64 };
     if (eq(u8, name, "znver3")) return .{ .l1d = 32 << 10, .l2 = 512 << 10, .l3 = 32 << 20, .line = 64 };
     if (eq(u8, name, "znver2") or eq(u8, name, "znver1"))

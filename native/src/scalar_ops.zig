@@ -16,7 +16,12 @@
 const std = @import("std");
 
 pub fn RealType(comptime T: type) type {
-    if (@typeInfo(T) == .float) return T;
+    switch (@typeInfo(T)) {
+        .float => return T,
+        .@"struct", .@"union", .@"enum", .@"opaque" => {},
+        else => @compileError("Blas3 scalar " ++ @typeName(T) ++
+            " must be a float or a container type implementing the scalar-ops protocol"),
+    }
     if (@hasDecl(T, "Base")) return T.Base;
     return T;
 }

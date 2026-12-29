@@ -79,11 +79,9 @@ scratch space) and the full BLAS-3 mutating kernel surface:
   `symm!`, `hemm!`, `trmm!`, `trsm!` (+ `trsm_lower!`/`trsm_upper!`).
 - All kernels validate dimensions/leading dimensions, convert `α`/`β` to `T`,
   require `1 ≤ threads ≤ workspace.max_threads` (else `ArgumentError`),
-  resolve `nt = min(threads, Threads.nthreads())` (no general minimum-work
-  cutoff, unlike Zig's `MIN_PANEL`: the caller chooses when to thread; only
-  the tall-skinny GEMM row split is skipped below `2^17` multiply-adds and
-  threaded TRMM/TRSM run serially below `2^18`), and
-  dispatch:
+  resolve `nt = min(threads, Threads.nthreads())`, run serially when the
+  call is tiny (GEMM-family below `2^17` multiply-adds, TRMM/TRSM below
+  `2^18`, similar to Zig's `MIN_PANEL`), and dispatch:
   1. **SIMD path** (`Float32`/`Float64`/`ComplexF32`/`ComplexF64` with every
      buffer a `Vector` or a unit-stride view of an `Array`): pack panels, run
      the LLVM-vectorized `NTuple` microkernel (split real/imaginary panels for
@@ -93,11 +91,13 @@ scratch space) and the full BLAS-3 mutating kernel surface:
      other `AbstractVector`s): direct scalar loops over row-major buffers with
      row-interleaved task parallelism for GEMM/rank-k/SYMM when `C` is a
      `StridedArray` (serial otherwise, e.g. `BitVector`).
-     Tested with `BigFloat`, `Float16`, and `ComplexF64`. Element types must
+     Tested with `BigFloat`, `Float16`, and strided views. Element types must
      be closed under `+`, `-`, `*`, `/` (floating-point, complex, `BigFloat`,
      dual numbers…); `Bool`/integer element types are not supported.
   - Every path applies `α` to `A`'s elements before the dot product,
-    accumulates with `muladd`, and TRSM divides by the diagonal (no
+    accumulates with `_fmac` (fused when the CPU has FMA, else unfused; never
+    `muladd`, whose per-call-site choice would make rounding depend on the
+    thread split), and TRSM divides by the diagonal (no
     reciprocal). Summation order still differs between paths, so results agree
     up to rounding; in edge cases near overflow, one path may round to a
     finite value where another gives `Inf`.

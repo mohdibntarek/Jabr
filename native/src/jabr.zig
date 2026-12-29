@@ -3,10 +3,12 @@
 //! `Blas3(Real)` is comptime-generic over the scalar type:
 //!   * `f32`/`f64` use packed Goto/BLIS-style blocking with `@Vector`
 //!     microkernels shaped by `blas3_config.zig`.
+//!   * The bundled `ComplexF32`/`ComplexF64` use the same packed drivers with
+//!     split real/imaginary `@Vector` microkernels.
 //!   * Every other scalar uses a comptime-specialized scalar microkernel via
 //!     `scalar_ops.ScalarOps(Real)`, including built-in floats (`f16`, `f80`,
-//!     `f128`, `c_longdouble`), the bundled `Complex(Float)` type and custom
-//!     types implementing the scalar-ops protocol.
+//!     `f128`, `c_longdouble`), other `Complex(Float)` instantiations and
+//!     custom types implementing the scalar-ops protocol.
 //!
 //! All operands are row-major flat buffers with explicit leading dimensions
 //! (`ld` in elements).  The public surface covers the real/complex BLAS-3
@@ -280,7 +282,8 @@ pub fn Blas3(comptime Real: type) type {
             while (k < kcp) : (k += 1) {
                 var av: [mr]Real = undefined;
                 var bv: [nr]Real = undefined;
-                inline for (0..mr) |i| av[i] = ap[i * kcp + k];
+                // Rows >= `rows` of a partial panel are never packed: skip them.
+                inline for (0..mr) |i| av[i] = if (i < rows) ap[i * kcp + k] else ops.zero();
                 inline for (0..nr) |j| bv[j] = bp[k * nr + j];
                 inline for (0..mr) |i| {
                     if (i < rows) {

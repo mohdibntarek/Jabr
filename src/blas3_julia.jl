@@ -30,6 +30,8 @@ const FastFloat = Union{RealFloat,ComplexFloat}
 const NB_TRSM = 64
 const TRSM_LEAF = 64
 const TRSM_REC_MIN = 1536
+# Below this many multiply-adds, threaded calls run serially.
+const _MIN_THREAD_WORK = 1 << 17
 
 @inline _align_up(x::Int, a::Int) = cld(x, a) * a
 
@@ -1192,6 +1194,10 @@ end
 
 function _gemm_packed_core!(ctx::_GemmCtx{T}, nt::Int) where {T}
     n = ctx.n
+    # Not worth spawning tasks for small products (cf. Zig's MIN_PANEL).
+    if nt > 1 && widemul(ctx.m, n) * ctx.k < _MIN_THREAD_WORK
+        nt = 1
+    end
     if nt <= 1 || n <= 0
         _gemm_strip_worker!(T, ctx, 0, 1)
         return nothing
@@ -1210,8 +1216,6 @@ function _gemm_packed_core!(ctx::_GemmCtx{T}, nt::Int) where {T}
     return nothing
 end
 
-const _ROW_SPLIT_MIN_WORK = 1 << 17
-
 # Tall-skinny plain GEMM: too few column strips for `nt` workers, so split
 # rows instead. Each task packs its own copy of the (narrow) B panel into a
 # private slot. Triangular stores and symmetric A reads use absolute row
@@ -1220,7 +1224,7 @@ const _ROW_SPLIT_MIN_WORK = 1 << 17
 function _gemm_row_split!(ctx::_GemmCtx{T}, nt::Int) where {T}
     (ctx.mode == 0 && !ctx.asym) || return false
     # Not worth spawning tasks for small products (cf. Zig's MIN_PANEL).
-    widemul(ctx.m, ctx.n) * ctx.k >= _ROW_SPLIT_MIN_WORK || return false
+    widemul(ctx.m, ctx.n) * ctx.k >= _MIN_THREAD_WORK || return false
     MRv, NRv = _mr(T), _nr(T)
     want = min(nt, ctx.m ÷ MRv)
     want >= 2 || return false
@@ -2532,8 +2536,10 @@ function _tri_threaded!(
     # Too few RHS columns to split well on the left: solve serially but run
     # the trailing GEMM updates threaded (they split rows when narrow).
     # Not worth spawning tasks for small solves (cf. Zig's MIN_PANEL).
-    widemul(m, n) * (side_left ? m : n) < 2 * _ROW_SPLIT_MIN_WORK && (nt = 1)
-    unt = side_left && nt > 1 && n < 8 * nt ? nt : 1
+    widemul(m, n) * (side_left ? m : n) < 2 * _MIN_THREAD_WORK && (nt = 1)
+    # Too few RHS columns (left) or rows (right) to split well: solve serially
+    # but run the trailing GEMM updates threaded.
+    unt = nt > 1 && (side_left ? n < 8 * nt : m < nt) ? nt : 1
     if nt <= 1 || unt > 1
         if trmm
             if side_left
@@ -2541,7 +2547,7 @@ function _tri_threaded!(
                                 m, n, tr, cj, unit, upper, apbase, bpbase, NCv, unt)
             else
                 _trmm_right_rec!(T, pointer(A), Int(lda), pointer(X), Int(ldx),
-                                 m, n, tr, cj, unit, upper, apbase, bpbase)
+                                 m, n, tr, cj, unit, upper, apbase, bpbase, NCv, unt)
             end
         else
             if side_left
@@ -2549,7 +2555,7 @@ function _tri_threaded!(
                                 m, n, tr, cj, unit, upper, apbase, bpbase, NCv, unt)
             else
                 _trsm_right_rec!(T, pointer(A), Int(lda), pointer(X), Int(ldx),
-                                 m, n, tr, cj, unit, upper, apbase, bpbase)
+                                 m, n, tr, cj, unit, upper, apbase, bpbase, NCv, unt)
             end
         end
         return nothing

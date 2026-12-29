@@ -464,7 +464,9 @@ end
     end
 
     # Results are bitwise identical across thread counts (strip boundaries
-    # must not change rounding, including complex edge tiles).
+    # must not change rounding, including complex edge tiles). Needs >= 4
+    # threads to actually exercise the threaded paths.
+    Threads.nthreads() >= 4 || @warn "determinism checks need JULIA_NUM_THREADS >= 4; threaded paths not exercised"
     for T in (Float64, Float32, ComplexF64, ComplexF32), trmm in (true, false),
             side in ('L', 'R'), uplo in ('L', 'U'), (m, n) in ((200, 100), (100, 200), (600, 8), (700, 90))
         ad = side == 'L' ? m : n

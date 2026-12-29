@@ -53,7 +53,7 @@ native/
   build.zig             Zig build (`test`, `bench`, `example`)
   src/jabr.zig          pure-Zig comptime-generic BLAS-3 kernels
   src/blas3_config.zig  comptime CPU geometry/blocking model
-  src/complex.zig       dependency-free complex scalar for generic BLAS-3
+  src/complex.zig       dependency-free complex scalar (ComplexF32/F64 SIMD path)
   src/scalar_ops.zig    scalar-ops protocol for generic Zig types
   src/pool.zig          persistent worker pool for threaded kernels
   bench/bench_blas3.zig native Zig benchmark CLI (TSV output)

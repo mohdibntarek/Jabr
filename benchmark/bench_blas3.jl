@@ -310,7 +310,7 @@ function run_julia_and_openblas(full::Bool)
                                 ("hemm_right_upper", true, 'R', 'U'))
                 end
                 for (op, herm, side, uplo) in symm_ops
-                    A = side == 'L' ? fill_lower!(rand_vec(T, ns * ns, 9), ns, 9) :
+                    A = uplo == 'L' ? fill_lower!(rand_vec(T, ns * ns, 9), ns, 9) :
                         fill_upper!(rand_vec(T, ns * ns, 9), ns, 9)
                     B = rand_vec(T, ns * ns, 10)
                     C = zeros(T, ns * ns)
