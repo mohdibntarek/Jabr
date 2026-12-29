@@ -1,0 +1,355 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Overview — Jabr docs</title>
+<style>:root { color-scheme: light dark; --bg:#ffffff; --fg:#1f2328; --muted:#59636e;
+  --accent:#0969da; --border:#d0d7de; --code:#f6f8fa; --side:#f6f8fa;
+  --hl-comment:#59636e; --hl-string:#0a3069; --hl-keyword:#cf222e;
+  --hl-type:#953800; --hl-fn:#8250df; --hl-number:#0550ae;
+  --hl-macro:#116329; --hl-variable:#0550ae; }
+@media (prefers-color-scheme: dark) { :root { --bg:#0d1117; --fg:#e6edf3;
+  --muted:#8b949e; --accent:#58a6ff; --border:#30363d; --code:#161b22;
+  --side:#010409;
+  --hl-comment:#8b949e; --hl-string:#a5d6ff; --hl-keyword:#ff7b72;
+  --hl-type:#ffa657; --hl-fn:#d2a8ff; --hl-number:#79c0ff;
+  --hl-macro:#7ee787; --hl-variable:#79c0ff; } }
+* { box-sizing: border-box; }
+body { margin:0; font: 16px/1.6 -apple-system,BlinkMacSystemFont,"Segoe UI",
+  Helvetica,Arial,sans-serif; background:var(--bg); color:var(--fg); }
+.layout { display:grid; grid-template-columns: 250px minmax(0, 1fr); min-height:100vh; }
+nav.sidebar { background:var(--side); border-right:1px solid var(--border);
+  padding:1.25rem 1rem; position:sticky; top:0; align-self:start; height:100vh; overflow:auto; }
+nav.sidebar h1 { font-size:1.15rem; margin:0 0 .25rem; }
+nav.sidebar p { color:var(--muted); font-size:.82rem; margin:0 0 1rem; }
+nav.sidebar a { display:block; padding:.32rem .55rem; margin:.12rem 0;
+  border-radius:6px; color:var(--fg); text-decoration:none; font-size:.94rem; }
+nav.sidebar a:hover { background:var(--border); }
+nav.sidebar a.active { background:var(--accent); color:#fff; font-weight:600; }
+nav.sidebar a.source { margin-top:1rem; border-top:1px solid var(--border);
+  border-radius:0; padding-top:.75rem; color:var(--muted); }
+main { padding:2rem 2.5rem 4rem; max-width:1050px; }
+h1,h2,h3 { line-height:1.25; margin-top:1.6em; }
+h1 { margin-top:0; border-bottom:1px solid var(--border); padding-bottom:.35rem; }
+h2 { border-bottom:1px solid var(--border); padding-bottom:.25rem; }
+a { color:var(--accent); }
+code { background:var(--code); padding:.12em .35em; border-radius:4px;
+  font: .9em ui-monospace,SFMono-Regular,Consolas,"Liberation Mono",monospace; }
+pre { background:var(--code); border:1px solid var(--border); border-radius:8px;
+  padding:1rem; overflow:auto; }
+pre code { background:transparent; padding:0; }
+table { border-collapse:collapse; width:100%; margin:1rem 0; font-size:.9rem; }
+th,td { border:1px solid var(--border); padding:.35rem .55rem; text-align:left; }
+th { background:var(--code); }
+blockquote { margin:1rem 0; padding:.4rem 1rem; border-left:4px solid var(--border); color:var(--muted); }
+
+.thread-controls { display:flex; gap:1rem; align-items:center; margin:1rem 0 1.25rem; flex-wrap:wrap; }
+.thread-controls label { display:flex; gap:.45rem; align-items:center; font-weight:600; font-size:.92rem; }
+.thread-controls select { font: inherit; padding:.35rem .55rem; border-radius:6px; border:1px solid var(--border);
+  background:var(--bg); color:var(--fg); }
+@media (max-width: 760px) {
+  .layout { grid-template-columns: 1fr; }
+  nav.sidebar { position:static; height:auto; border-right:0; border-bottom:1px solid var(--border); }
+  main { padding:1.25rem; }
+}
+.hl-comment { color:var(--hl-comment); font-style:italic; }
+.hl-string { color:var(--hl-string); }
+.hl-keyword { color:var(--hl-keyword); font-weight:600; }
+.hl-type { color:var(--hl-type); }
+.hl-fn { color:var(--hl-fn); }
+.hl-number { color:var(--hl-number); }
+.hl-macro, .hl-builtin { color:var(--hl-macro); }
+.hl-variable, .hl-flag { color:var(--hl-variable); }
+</style>
+</head>
+<body>
+<div class="layout">
+<nav class="sidebar">
+<h1>Jabr</h1>
+<p>Matrix algebra in Julia and Zig</p>
+<a href="index.html" class="active">Overview</a>
+<a href="julia.html">Julia matrix API</a>
+<a href="blas.html">Jabr.BLAS</a>
+<a href="zig.html">Zig matrix API</a>
+<a href="capi.html">C ABI</a>
+<a href="api.html">BLAS-3 sugar</a>
+<a href="architecture.html">Architecture</a>
+<a href="blas12.html">BLAS-1/2 kernels</a>
+<a href="blas3.html">BLAS-3 kernels</a>
+<a href="benchmarking.html">Benchmarking</a>
+<a href="comparison.html">Library comparison</a>
+<a class="source" href="https://github.com/mohdibntarek/Jabr">Source on GitHub ↗</a>
+</nav>
+<main>
+<div class="markdown"><h1 id="jabr-documentation">Jabr documentation</h1>
+<blockquote>
+<p><strong>This repository is fully vibe coded.</strong> All implementations were written from scratch using only permissively licensed sources and academic literature; no copyleft or non-permissively licensed software was consulted or copied.</p>
+</blockquote>
+<p>Jabr is a dependency-free matrix algebra library in Julia and Zig with its own BLAS levels 1, 2 and 3, implemented independently in both languages, real and complex. It provides:</p>
+<ul>
+<li><p><strong>Matrix types</strong> in Julia: row- and column-major layout matrices in two families that share storage. <code>Jabr.Julia.*</code> runs the pure-Julia kernels and <code>Jabr.Zig.*</code> the Zig kernels, and converting between them is zero-copy. The Zig family supports every Zig float type, including <code>Float80</code>/<code>Float128</code> mirrors of Zig&#39;s <code>f80</code>/<code>f128</code>.</p>
+</li>
+<li><p><strong>Structured matrices</strong>: triangular, symmetric and Hermitian views, packed storage for all three, and LinearAlgebra&#39;s wrappers in any nesting.</p>
+</li>
+<li><p><strong>A LinearAlgebra-style API</strong> &#40;<code>*</code>, <code>\</code>, <code>/</code>, <code>mul&#33;</code>, <code>lmul&#33;</code>, <code>ldiv&#33;</code>, ...&#41; that issues one kernel call per operation, plus <code>Jabr.BLAS</code>, a drop-in for <code>LinearAlgebra.BLAS</code>. LinearAlgebra is an optional extension, not a dependency.</p>
+</li>
+<li><p><strong>Native Zig types</strong> with the same API, written in idiomatic Zig &#40;explicit allocators, error unions, options structs&#41;, and a <strong>C ABI</strong> &#40;<code>jabr.h</code>&#41; for other languages.</p>
+</li>
+<li><p>Tests, including ports of LinearAlgebra&#39;s BLAS-level test suites on both backends; paired/pinned benchmarks against OpenBLAS and each other at 1, 4 and 8 threads with min/median/variance reporting &#40;plus an optional MKL/BLIS CBLAS comparison&#41;; and docs.</p>
+</li>
+</ul>
+<p>Source code: <a href="https://github.com/mohdibntarek/Jabr">github.com/mohdibntarek/Jabr</a></p>
+<h2 id="guides">Guides</h2>
+<p>High-level APIs:</p>
+<ul>
+<li><p><a href="julia.html">Julia matrix API</a>: matrix types and families, element types, zero-copy conversions, views, packed matrices, operations and LinearAlgebra integration.</p>
+</li>
+<li><p><a href="blas.html"><code>Jabr.BLAS</code></a>: BLAS levels 1–3 with <code>LinearAlgebra.BLAS</code> signatures, and backend selection.</p>
+</li>
+<li><p><a href="zig.html">Zig matrix API</a>: native matrix, vector and packed types and their operations.</p>
+</li>
+<li><p><a href="capi.html">C ABI</a>: <code>libjabr</code> and <code>jabr.h</code> for C and other languages.</p>
+</li>
+<li><p><a href="api.html">BLAS-3 sugar</a>: <code>gemm&#33;</code>/<code>syrk&#33;</code>/<code>trsm&#33;</code>-style calls with keyword options, column-major mapping and default workspaces.</p>
+</li>
+</ul>
+<p>Internals and low-level kernels:</p>
+<ul>
+<li><p><a href="architecture.html">Architecture</a>: repository layout, Julia/Zig modules, workspaces, threading and the generic scalar protocol.</p>
+</li>
+<li><p><a href="blas12.html">BLAS-1/2 kernels</a>: vector and matrix-vector kernels, and dense, band and packed storage.</p>
+</li>
+<li><p><a href="blas3.html">BLAS-3 kernels</a>: operation contracts, the strided flag-level layer, SIMD and generic paths, and threading.</p>
+</li>
+<li><p><a href="benchmarking.html">Benchmarking</a>: paired/alternating methodology and interactive 1/4/8-thread Julia/Zig/OpenBLAS tables filterable by kernel, type and language.</p>
+</li>
+<li><p><a href="comparison.html">Library comparison</a>: Jabr compared with OpenBLAS, BLIS, BLASFEO, Octavian, Tullio, StaticArrays, oneDNN, XNNPACK, faer and libxsmm.</p>
+</li>
+</ul>
+<h2 id="installation">Installation</h2>
+<p>Clone the repository once; both the Julia and Zig instructions below use this same clone:</p>
+<pre><code class="language-sh">git clone https://github.com/mohdibntarek/Jabr.git</code></pre>
+<p><strong>Julia 1.12&#43;.</strong> Add the clone to your Julia environment by path:</p>
+<pre><code class="language-julia"><span class="hl-keyword">using</span> <span class="hl-type">Pkg</span>
+<span class="hl-type">Pkg</span>.<span class="hl-fn">develop</span>(path=<span class="hl-string">&quot;/path/to/Jabr&quot;</span>)
+<span class="hl-keyword">using</span> <span class="hl-type">Jabr</span>                 <span class="hl-comment"># high-level API (low-level: Jabr.JuliaBlas3, Jabr.JuliaBlas12)</span></code></pre>
+<p>Or run directly against the repository&#39;s project:</p>
+<pre><code class="language-sh">cd Jabr
+julia <span class="hl-flag">--startup-file</span>=no <span class="hl-flag">--project</span>=. <span class="hl-flag">-e</span> <span class="hl-string">'using Pkg; Pkg.instantiate(); using Jabr'</span></code></pre>
+<blockquote>
+<p>The repository uses Git&#39;s SHA-256 object format, so clone it with the <code>git</code> CLI &#40;version 2.29 or later, the first with SHA-256 support&#41; rather than <code>Pkg.add&#40;url&#61;...&#41;</code>, whose libgit2 backend does not support SHA-256 repositories.</p>
+</blockquote>
+<p><strong>Zig 0.17&#43;.</strong> The Zig implementation is a source module rather than a packaged dependency. From the directory where you ran <code>git clone</code>, build from <code>native/</code>:</p>
+<pre><code class="language-sh">cd Jabr/native
+zig build test
+zig build example</code></pre>
+<p>To use the Zig library from another project, add <code>native/src/jabr.zig</code> as a module named <code>jabr</code> in your <code>build.zig</code> &#40;see <code>native/build.zig</code> for an example&#41;.</p>
+<h2 id="usage">Usage</h2>
+<p>The examples below cover the high-level APIs: matrix types of both families, structured and packed operands, <code>Jabr.BLAS</code>, and the Zig-backed types &#40;run when <code>libjabr</code> is built with <code>zig build lib</code>&#41;. The Zig example shows the <code>MatrixView</code> BLAS-3 sugar and the native matrix, vector and packed types. See the <a href="julia.html">Julia matrix API</a> and the <a href="zig.html">Zig matrix API</a> for the details.</p>
+<h3 id="julia">Julia</h3>
+<p>From <code>examples/usage.jl</code> &#40;run with <code>julia --project&#61;. -t4 examples/usage.jl</code>&#41;:</p>
+<pre><code class="language-julia"><span class="hl-comment"># Jabr usage example (Julia). From the repository root:</span>
+<span class="hl-comment">#   julia --project=. -t4 examples/usage.jl</span>
+<span class="hl-comment"># The Zig-backed sections run when libjabr is built (`zig build lib` in</span>
+<span class="hl-comment"># native/). No LinearAlgebra needed: Jabr defines its own `mul!`, `ldiv!`,</span>
+<span class="hl-comment"># ... and the `Jabr.BLAS` module.</span>
+<span class="hl-keyword">using</span> <span class="hl-type">Jabr</span>
+
+<span class="hl-comment"># ---------------------------------------------------------------------------</span>
+<span class="hl-comment"># Matrix types. Julia.* run the pure-Julia kernels, Zig.* the Zig kernels;</span>
+<span class="hl-comment"># both store their elements in a Julia `Memory`, so converting between the</span>
+<span class="hl-comment"># families (and to/from the matching layout of `Matrix`) is zero-copy.</span>
+<span class="hl-comment"># ---------------------------------------------------------------------------</span>
+A = <span class="hl-type">ColMajorMatrix</span>([<span class="hl-number">1.0</span> <span class="hl-number">2.0</span> <span class="hl-number">3.0</span>; <span class="hl-number">4.0</span> <span class="hl-number">5.0</span> <span class="hl-number">6.0</span>])        <span class="hl-comment"># Jabr.Julia.ColMajorMatrix, 2×3</span>
+B = <span class="hl-type">RowMajorMatrix</span>([<span class="hl-number">1.0</span> <span class="hl-number">0.0</span>; <span class="hl-number">0.0</span> <span class="hl-number">1.0</span>; <span class="hl-number">1.0</span> <span class="hl-number">1.0</span>])       <span class="hl-comment"># Jabr.Julia.RowMajorMatrix, 3×2</span>
+
+C = A * B                     <span class="hl-comment"># GEMM on the Julia kernels; mixed layouts are fine</span>
+<span class="hl-macro">@assert</span> C == [<span class="hl-number">4.0</span> <span class="hl-number">5.0</span>; <span class="hl-number">10.0</span> <span class="hl-number">11.0</span>]
+<span class="hl-fn">println</span>(<span class="hl-string">&quot;A * B = &quot;</span>, <span class="hl-type">Matrix</span>(C))
+
+<span class="hl-comment"># mul!(C, A, B, α, β): C = α A B + β C in place, with the usual LinearAlgebra</span>
+<span class="hl-comment"># semantics (strong zero for β = 0, aliasing checks, DimensionMismatch).</span>
+<span class="hl-type">Jabr</span>.<span class="hl-fn">mul!</span>(C, A, B, <span class="hl-number">2.0</span>, <span class="hl-number">1.0</span>)
+<span class="hl-macro">@assert</span> C == <span class="hl-number">3</span> .* [<span class="hl-number">4.0</span> <span class="hl-number">5.0</span>; <span class="hl-number">10.0</span> <span class="hl-number">11.0</span>]
+
+<span class="hl-comment"># transpose/adjoint/conjview are zero-copy operands.</span>
+G = A * <span class="hl-fn">transpose</span>(A)
+<span class="hl-macro">@assert</span> G == [<span class="hl-number">14.0</span> <span class="hl-number">32.0</span>; <span class="hl-number">32.0</span> <span class="hl-number">77.0</span>]
+
+<span class="hl-comment"># Generic element types run on the Julia kernels (here exact rationals).</span>
+Q = <span class="hl-type">ColMajorMatrix</span>(<span class="hl-type">Rational</span>{<span class="hl-type">Int</span>}[<span class="hl-number">1</span> <span class="hl-number">2</span>; <span class="hl-number">3</span> <span class="hl-number">4</span>])
+<span class="hl-macro">@assert</span> Q * Q == <span class="hl-type">Rational</span>{<span class="hl-type">Int</span>}[<span class="hl-number">7</span> <span class="hl-number">10</span>; <span class="hl-number">15</span> <span class="hl-number">22</span>]
+
+<span class="hl-comment"># ---------------------------------------------------------------------------</span>
+<span class="hl-comment"># Structured operands: views over dense matrices, and packed storage.</span>
+<span class="hl-comment"># ---------------------------------------------------------------------------</span>
+L = <span class="hl-type">ColMajorMatrix</span>([<span class="hl-number">2.0</span> <span class="hl-number">0.0</span> <span class="hl-number">0.0</span>; <span class="hl-number">1.0</span> <span class="hl-number">1.0</span> <span class="hl-number">0.0</span>; <span class="hl-number">0.0</span> <span class="hl-number">3.0</span> <span class="hl-number">4.0</span>])
+X = <span class="hl-fn">lower</span>(L) \ B              <span class="hl-comment"># triangular solve (TRSM); the upper part of L is never read</span>
+<span class="hl-macro">@assert</span> <span class="hl-type">Matrix</span>(L * X) ≈ <span class="hl-type">Matrix</span>(B)
+S = <span class="hl-fn">symmetric</span>(<span class="hl-type">ColMajorMatrix</span>([<span class="hl-number">2.0</span> <span class="hl-number">1.0</span>; <span class="hl-number">99.0</span> <span class="hl-number">3.0</span>]), :U)    <span class="hl-comment"># only the upper triangle is read</span>
+<span class="hl-macro">@assert</span> <span class="hl-type">Matrix</span>(S * <span class="hl-type">ColMajorMatrix</span>([<span class="hl-number">1.0</span> <span class="hl-number">0.0</span>; <span class="hl-number">0.0</span> <span class="hl-number">1.0</span>])) == [<span class="hl-number">2.0</span> <span class="hl-number">1.0</span>; <span class="hl-number">1.0</span> <span class="hl-number">3.0</span>]
+
+<span class="hl-comment"># Packed matrices store one triangle (n(n+1)/2 elements).</span>
+P = <span class="hl-type">PackedSymmetric</span>([<span class="hl-number">4.0</span> <span class="hl-number">1.0</span>; <span class="hl-number">1.0</span> <span class="hl-number">3.0</span>]; uplo=:L)
+<span class="hl-macro">@assert</span> <span class="hl-fn">length</span>(<span class="hl-fn">storage</span>(P)) == <span class="hl-fn">packedlength</span>(<span class="hl-number">2</span>) == <span class="hl-number">3</span>
+<span class="hl-macro">@assert</span> P * [<span class="hl-number">1.0</span>, <span class="hl-number">1.0</span>] == [<span class="hl-number">5.0</span>, <span class="hl-number">4.0</span>]
+<span class="hl-fn">rankupdate!</span>(P, [<span class="hl-number">1.0</span>, <span class="hl-number">2.0</span>], <span class="hl-number">1.0</span>)                           <span class="hl-comment"># P += x xᵀ (SPR)</span>
+<span class="hl-macro">@assert</span> <span class="hl-type">Matrix</span>(P) == [<span class="hl-number">5.0</span> <span class="hl-number">3.0</span>; <span class="hl-number">3.0</span> <span class="hl-number">7.0</span>]
+T = <span class="hl-type">PackedTriangular</span>([<span class="hl-number">1.0</span> <span class="hl-number">2.0</span>; <span class="hl-number">0.0</span> <span class="hl-number">3.0</span>]; uplo=:U)
+<span class="hl-macro">@assert</span> T \ [<span class="hl-number">3.0</span>, <span class="hl-number">3.0</span>] == [<span class="hl-number">1.0</span>, <span class="hl-number">1.0</span>]
+
+<span class="hl-comment"># ---------------------------------------------------------------------------</span>
+<span class="hl-comment"># Jabr.BLAS mirrors LinearAlgebra.BLAS (levels 1, 2 and 3) on Jabr's kernels.</span>
+<span class="hl-comment"># ---------------------------------------------------------------------------</span>
+x = [<span class="hl-number">1.0</span>, <span class="hl-number">2.0</span>, <span class="hl-number">3.0</span>]; y = [<span class="hl-number">1.0</span>, <span class="hl-number">1.0</span>, <span class="hl-number">1.0</span>]
+<span class="hl-macro">@assert</span> <span class="hl-type">Jabr</span>.BLAS.<span class="hl-fn">dot</span>(x, y) == <span class="hl-number">6.0</span>
+<span class="hl-type">Jabr</span>.BLAS.<span class="hl-fn">axpy!</span>(<span class="hl-number">2.0</span>, x, y)                                <span class="hl-comment"># y = 2x + y</span>
+<span class="hl-macro">@assert</span> y == [<span class="hl-number">3.0</span>, <span class="hl-number">5.0</span>, <span class="hl-number">7.0</span>]
+<span class="hl-macro">@assert</span> <span class="hl-type">Jabr</span>.BLAS.<span class="hl-fn">nrm2</span>([<span class="hl-number">3.0</span>, <span class="hl-number">4.0</span>]) == <span class="hl-number">5.0</span>
+z = <span class="hl-type">Jabr</span>.BLAS.<span class="hl-fn">gemv</span>(<span class="hl-string">'N'</span>, <span class="hl-number">1.0</span>, <span class="hl-type">Matrix</span>(A), [<span class="hl-number">1.0</span>, <span class="hl-number">1.0</span>, <span class="hl-number">1.0</span>])
+<span class="hl-macro">@assert</span> z == [<span class="hl-number">6.0</span>, <span class="hl-number">15.0</span>]
+
+<span class="hl-comment"># The BLAS-3 sugar takes any operands, with keyword options.</span>
+<span class="hl-type">Cs</span> = <span class="hl-fn">fill</span>(<span class="hl-type">NaN</span>, <span class="hl-number">2</span>, <span class="hl-number">2</span>)
+<span class="hl-fn">syrk!</span>(<span class="hl-type">Cs</span>, <span class="hl-type">Matrix</span>(A); uplo=:L)                             <span class="hl-comment"># only the lower triangle is written</span>
+<span class="hl-macro">@assert</span> <span class="hl-type">Cs</span>[<span class="hl-number">1</span>, <span class="hl-number">1</span>] == <span class="hl-number">14</span> &amp;&amp; <span class="hl-type">Cs</span>[<span class="hl-number">2</span>, <span class="hl-number">1</span>] == <span class="hl-number">32</span> &amp;&amp; <span class="hl-type">Cs</span>[<span class="hl-number">2</span>, <span class="hl-number">2</span>] == <span class="hl-number">77</span> &amp;&amp; <span class="hl-fn">isnan</span>(<span class="hl-type">Cs</span>[<span class="hl-number">1</span>, <span class="hl-number">2</span>])
+
+<span class="hl-comment"># Flat buffers and Julia matrices are wrapped without copies.</span>
+rowdata = [<span class="hl-number">1.0</span>, <span class="hl-number">2.0</span>, <span class="hl-number">3.0</span>, <span class="hl-number">4.0</span>, <span class="hl-number">5.0</span>, <span class="hl-number">6.0</span>]
+rm = <span class="hl-fn">rowmajor</span>(rowdata, <span class="hl-number">2</span>, <span class="hl-number">3</span>)
+<span class="hl-macro">@assert</span> rm[<span class="hl-number">2</span>, <span class="hl-number">1</span>] == <span class="hl-number">4.0</span> &amp;&amp; <span class="hl-fn">pointer</span>(rm) == <span class="hl-fn">pointer</span>(rowdata)
+M = [<span class="hl-number">1.0</span> <span class="hl-number">2.0</span>; <span class="hl-number">3.0</span> <span class="hl-number">4.0</span>]
+<span class="hl-macro">@assert</span> <span class="hl-fn">pointer</span>(<span class="hl-fn">unbox</span>(<span class="hl-fn">colmajor</span>(M))) == <span class="hl-fn">pointer</span>(M)
+
+<span class="hl-comment"># ---------------------------------------------------------------------------</span>
+<span class="hl-comment"># Zig kernels: same API, Zig.* types (and every Zig float type, including</span>
+<span class="hl-comment"># Float80/Float128 and their complex counterparts).</span>
+<span class="hl-comment"># ---------------------------------------------------------------------------</span>
+<span class="hl-keyword">if</span> <span class="hl-type">Jabr</span>.<span class="hl-type">Zig</span>.<span class="hl-fn">isavailable</span>()
+    <span class="hl-type">Az</span> = <span class="hl-type">ZigColMajorMatrix</span>(A)                 <span class="hl-comment"># zero-copy: shares A's memory</span>
+    <span class="hl-macro">@assert</span> <span class="hl-fn">storage</span>(<span class="hl-type">Az</span>) === <span class="hl-fn">storage</span>(A)
+    <span class="hl-macro">@assert</span> <span class="hl-type">Az</span> * B == A * B                   <span class="hl-comment"># runs on the Zig kernels</span>
+    <span class="hl-type">Jabr</span>.BLAS.<span class="hl-fn">with_backend</span>(:zig) <span class="hl-keyword">do</span>           <span class="hl-comment"># Jabr.BLAS on the Zig backend</span>
+        <span class="hl-macro">@assert</span> <span class="hl-type">Jabr</span>.BLAS.<span class="hl-fn">dot</span>(x, x) == <span class="hl-number">14.0</span>
+    <span class="hl-keyword">end</span>
+    F = <span class="hl-type">ZigRowMajorMatrix</span>(<span class="hl-type">Float80</span>.([<span class="hl-number">1.0</span> <span class="hl-number">2.0</span>; <span class="hl-number">3.0</span> <span class="hl-number">4.0</span>]))
+    <span class="hl-macro">@assert</span> <span class="hl-type">Float64</span>.(<span class="hl-type">Matrix</span>(F * F)) == [<span class="hl-number">7.0</span> <span class="hl-number">10.0</span>; <span class="hl-number">15.0</span> <span class="hl-number">22.0</span>]
+    <span class="hl-type">Pz</span> = <span class="hl-type">ZigPackedHermitian</span>(<span class="hl-type">ComplexF64</span>[<span class="hl-number">2</span> <span class="hl-number">1</span>+im; <span class="hl-number">1</span>-im <span class="hl-number">3</span>]; uplo=:U)
+    <span class="hl-macro">@assert</span> <span class="hl-type">Pz</span> * <span class="hl-type">ComplexF64</span>[<span class="hl-number">1</span>, <span class="hl-number">0</span>] == <span class="hl-type">ComplexF64</span>[<span class="hl-number">2</span>, <span class="hl-number">1</span> - im]
+    <span class="hl-fn">println</span>(<span class="hl-string">&quot;Zig examples passed.&quot;</span>)
+<span class="hl-keyword">end</span>
+
+<span class="hl-fn">println</span>(<span class="hl-string">&quot;All Julia examples passed.&quot;</span>)</code></pre>
+<h3 id="zig">Zig</h3>
+<p>From <code>native/examples/usage.zig</code> &#40;run with <code>zig build example</code> in <code>native/</code>&#41;:</p>
+<pre><code class="language-zig"><span class="hl-comment">//! Jabr usage example (Zig). From `native/`:</span>
+<span class="hl-comment">//!   zig build example</span>
+
+<span class="hl-keyword">const</span> std = <span class="hl-builtin">@import</span>(<span class="hl-string">&quot;std&quot;</span>);
+<span class="hl-keyword">const</span> jabr = <span class="hl-builtin">@import</span>(<span class="hl-string">&quot;jabr&quot;</span>);
+
+<span class="hl-keyword">pub</span> <span class="hl-keyword">fn</span> <span class="hl-fn">main</span>(init: std.process.<span class="hl-type">Init</span>) !<span class="hl-type">void</span> {
+    <span class="hl-comment">// `Blas3(T)` instantiates the kernels for a scalar type; `f64blas`,</span>
+    <span class="hl-comment">// `f32blas`, `c64blas` and `c32blas` are predefined.</span>
+    <span class="hl-keyword">const</span> B3 = jabr.f64blas;
+
+    <span class="hl-comment">// A workspace holds packing buffers and a worker pool driven by `io`.</span>
+    <span class="hl-comment">// `initDefault` sizes it to the CPU count, capped at `jabr.max_workers`.</span>
+    <span class="hl-keyword">var</span> ws = <span class="hl-keyword">try</span> B3.<span class="hl-type">Workspace</span>.<span class="hl-fn">initDefault</span>(init.gpa, init.io);
+    <span class="hl-keyword">defer</span> ws.<span class="hl-fn">deinit</span>();
+    <span class="hl-keyword">const</span> threads = <span class="hl-builtin">@min</span>(<span class="hl-builtin">@as</span>(<span class="hl-type">usize</span>, <span class="hl-number">4</span>), ws.max_threads);
+
+    <span class="hl-comment">// Matrix views wrap row-major slices and track rows, columns and leading</span>
+    <span class="hl-comment">// dimension; `init` sets `ld = cols`.</span>
+    <span class="hl-keyword">const</span> a = [_]<span class="hl-type">f64</span>{ <span class="hl-number">1</span>, <span class="hl-number">2</span>, <span class="hl-number">3</span>, <span class="hl-number">4</span>, <span class="hl-number">5</span>, <span class="hl-number">6</span> }; <span class="hl-comment">// 2×3</span>
+    <span class="hl-keyword">const</span> b = [_]<span class="hl-type">f64</span>{ <span class="hl-number">1</span>, <span class="hl-number">0</span>, <span class="hl-number">0</span>, <span class="hl-number">1</span>, <span class="hl-number">1</span>, <span class="hl-number">1</span> }; <span class="hl-comment">// 3×2</span>
+    <span class="hl-keyword">var</span> c: [<span class="hl-number">4</span>]<span class="hl-type">f64</span> = <span class="hl-builtin">@splat</span>(<span class="hl-number">0</span>); <span class="hl-comment">// 2×2</span>
+    <span class="hl-keyword">const</span> a_view = <span class="hl-keyword">try</span> jabr.<span class="hl-type">ConstMatrixView</span>(<span class="hl-type">f64</span>).<span class="hl-fn">init</span>(&amp;a, <span class="hl-number">2</span>, <span class="hl-number">3</span>);
+    <span class="hl-keyword">const</span> b_view = <span class="hl-keyword">try</span> jabr.<span class="hl-type">ConstMatrixView</span>(<span class="hl-type">f64</span>).<span class="hl-fn">init</span>(&amp;b, <span class="hl-number">3</span>, <span class="hl-number">2</span>);
+    <span class="hl-keyword">const</span> c_view = <span class="hl-keyword">try</span> jabr.<span class="hl-type">MatrixView</span>(<span class="hl-type">f64</span>).<span class="hl-fn">init</span>(&amp;c, <span class="hl-number">2</span>, <span class="hl-number">2</span>);
+
+    <span class="hl-comment">// GEMM sugar: C = alpha * op(A) * op(B) + beta * C. Options have defaults,</span>
+    <span class="hl-comment">// so `.{}` is the plain single-threaded NN case.</span>
+    <span class="hl-keyword">try</span> B3.<span class="hl-fn">gemm</span>(&amp;ws, c_view, a_view, b_view, .{ .threads = threads });
+    <span class="hl-keyword">try</span> std.testing.<span class="hl-fn">expectEqualSlices</span>(<span class="hl-type">f64</span>, &amp;.{ <span class="hl-number">4</span>, <span class="hl-number">5</span>, <span class="hl-number">10</span>, <span class="hl-number">11</span> }, &amp;c);
+    std.debug.<span class="hl-fn">print</span>(<span class="hl-string">&quot;A * B = {any}\n&quot;</span>, .{c});
+
+    <span class="hl-comment">// GEMM with B transposed: `.trans_b = true` computes A * A^T.</span>
+    <span class="hl-keyword">try</span> B3.<span class="hl-fn">gemm</span>(&amp;ws, c_view, a_view, a_view, .{ .trans_b = <span class="hl-keyword">true</span> });
+    <span class="hl-keyword">try</span> std.testing.<span class="hl-fn">expectEqualSlices</span>(<span class="hl-type">f64</span>, &amp;.{ <span class="hl-number">14</span>, <span class="hl-number">32</span>, <span class="hl-number">32</span>, <span class="hl-number">77</span> }, &amp;c);
+
+    <span class="hl-comment">// SYRK: lower triangle of C = A * A^T (the strict upper triangle is untouched).</span>
+    <span class="hl-keyword">var</span> s = [_]<span class="hl-type">f64</span>{ <span class="hl-number">0</span>, -<span class="hl-number">1</span>, <span class="hl-number">0</span>, <span class="hl-number">0</span> };
+    <span class="hl-keyword">const</span> s_view = <span class="hl-keyword">try</span> jabr.<span class="hl-type">MatrixView</span>(<span class="hl-type">f64</span>).<span class="hl-fn">init</span>(&amp;s, <span class="hl-number">2</span>, <span class="hl-number">2</span>);
+    <span class="hl-keyword">try</span> B3.<span class="hl-fn">syrk</span>(&amp;ws, s_view, a_view, .{ .uplo = .lower });
+    <span class="hl-keyword">try</span> std.testing.<span class="hl-fn">expectEqualSlices</span>(<span class="hl-type">f64</span>, &amp;.{ <span class="hl-number">14</span>, -<span class="hl-number">1</span>, <span class="hl-number">32</span>, <span class="hl-number">77</span> }, &amp;s);
+
+    <span class="hl-comment">// TRSM: solve L * X = alpha * B in place (B is overwritten with X).</span>
+    <span class="hl-keyword">const</span> l = [_]<span class="hl-type">f64</span>{ <span class="hl-number">2</span>, <span class="hl-number">0</span>, <span class="hl-number">0</span>, <span class="hl-number">1</span>, <span class="hl-number">1</span>, <span class="hl-number">0</span>, <span class="hl-number">0</span>, <span class="hl-number">3</span>, <span class="hl-number">4</span> }; <span class="hl-comment">// 3×3 lower triangular</span>
+    <span class="hl-keyword">var</span> x = b;
+    <span class="hl-keyword">const</span> l_view = <span class="hl-keyword">try</span> jabr.<span class="hl-type">ConstMatrixView</span>(<span class="hl-type">f64</span>).<span class="hl-fn">init</span>(&amp;l, <span class="hl-number">3</span>, <span class="hl-number">3</span>);
+    <span class="hl-keyword">const</span> x_view = <span class="hl-keyword">try</span> jabr.<span class="hl-type">MatrixView</span>(<span class="hl-type">f64</span>).<span class="hl-fn">init</span>(&amp;x, <span class="hl-number">3</span>, <span class="hl-number">2</span>);
+    <span class="hl-keyword">try</span> B3.<span class="hl-fn">trsm</span>(&amp;ws, l_view, x_view, .{ .uplo = .lower });
+    <span class="hl-keyword">try</span> std.testing.<span class="hl-fn">expectEqualSlices</span>(<span class="hl-type">f64</span>, &amp;.{ <span class="hl-number">0.5</span>, <span class="hl-number">0</span>, -<span class="hl-number">0.5</span>, <span class="hl-number">1</span>, <span class="hl-number">0.625</span>, -<span class="hl-number">0.5</span> }, &amp;x);
+
+    <span class="hl-comment">// Subviews are zero-copy and keep the parent's leading dimension.</span>
+    <span class="hl-keyword">const</span> top_left = <span class="hl-keyword">try</span> c_view.<span class="hl-fn">sub</span>(<span class="hl-number">0</span>, <span class="hl-number">0</span>, <span class="hl-number">1</span>, <span class="hl-number">1</span>);
+    <span class="hl-keyword">try</span> std.testing.<span class="hl-fn">expectEqual</span>(<span class="hl-builtin">@as</span>(<span class="hl-type">f64</span>, <span class="hl-number">14</span>), <span class="hl-keyword">try</span> top_left.<span class="hl-fn">at</span>(<span class="hl-number">0</span>, <span class="hl-number">0</span>));
+
+    <span class="hl-comment">// Invalid arguments are reported as errors, not undefined behavior.</span>
+    <span class="hl-keyword">try</span> std.testing.<span class="hl-fn">expectError</span>(<span class="hl-keyword">error</span>.<span class="hl-type">DimensionMismatch</span>, B3.<span class="hl-fn">gemm</span>(&amp;ws, c_view, a_view, a_view, .{ .trans_b = <span class="hl-keyword">false</span> }));
+
+    <span class="hl-comment">// ---------------------------------------------------------------------</span>
+    <span class="hl-comment">// Matrix types with LinearAlgebra-style sugar. `RowMajorMatrix(T)` and</span>
+    <span class="hl-comment">// `ColMajorMatrix(T)` wrap (or allocate) buffers; `transpose`, `adjoint`,</span>
+    <span class="hl-comment">// `lower`, `symmetric`, ... are zero-copy views that `mul`/`ldiv` accept.</span>
+    <span class="hl-comment">// ---------------------------------------------------------------------</span>
+    <span class="hl-keyword">const</span> al = init.gpa;
+    <span class="hl-keyword">const</span> P = <span class="hl-keyword">try</span> jabr.<span class="hl-type">ColMajorMatrix</span>(<span class="hl-type">f64</span>).<span class="hl-fn">init</span>(<span class="hl-builtin">@constCast</span>(&amp;[_]<span class="hl-type">f64</span>{ <span class="hl-number">2</span>, <span class="hl-number">1</span>, <span class="hl-number">0</span>, <span class="hl-number">1</span>, <span class="hl-number">3</span>, <span class="hl-number">0</span>, <span class="hl-number">0</span>, <span class="hl-number">1</span>, <span class="hl-number">4</span> }), <span class="hl-number">3</span>, <span class="hl-number">3</span>);
+    <span class="hl-keyword">const</span> Q = <span class="hl-keyword">try</span> jabr.<span class="hl-type">RowMajorMatrix</span>(<span class="hl-type">f64</span>).<span class="hl-fn">zeros</span>(al, <span class="hl-number">3</span>, <span class="hl-number">3</span>);
+    <span class="hl-keyword">defer</span> Q.<span class="hl-fn">free</span>(al);
+    <span class="hl-comment">// Q = P * Pᵀ with mixed layouts.</span>
+    <span class="hl-keyword">try</span> B3.<span class="hl-fn">mul</span>(&amp;ws, Q, P.<span class="hl-fn">asConst</span>(), P.<span class="hl-fn">asConst</span>().<span class="hl-fn">transpose</span>(), .{});
+    <span class="hl-keyword">try</span> std.testing.<span class="hl-fn">expectEqual</span>(<span class="hl-builtin">@as</span>(<span class="hl-type">f64</span>, <span class="hl-number">5</span>), Q.<span class="hl-fn">get</span>(<span class="hl-number">0</span>, <span class="hl-number">0</span>));
+    <span class="hl-comment">// Q = 2 * lower(P) * Q + Q (TRMM-based, needs an allocator for beta != 0).</span>
+    <span class="hl-keyword">try</span> B3.<span class="hl-fn">mul</span>(&amp;ws, Q, P.<span class="hl-fn">asConst</span>().<span class="hl-fn">lower</span>(), Q.<span class="hl-fn">asConst</span>(), .{ .alpha = <span class="hl-number">2</span>, .beta = <span class="hl-number">1</span>, .allocator = al });
+    <span class="hl-comment">// Solve lower(P) * X = Q in place.</span>
+    <span class="hl-keyword">try</span> B3.<span class="hl-fn">ldiv</span>(&amp;ws, P.<span class="hl-fn">asConst</span>().<span class="hl-fn">lower</span>(), Q, .{});
+
+    <span class="hl-comment">// Vectors: strided views with BLAS level-1/2 sugar.</span>
+    <span class="hl-keyword">const</span> v = <span class="hl-keyword">try</span> jabr.<span class="hl-type">Vector</span>(<span class="hl-type">f64</span>).<span class="hl-fn">zeros</span>(al, <span class="hl-number">3</span>);
+    <span class="hl-keyword">defer</span> v.<span class="hl-fn">free</span>(al);
+    <span class="hl-keyword">const</span> ones = jabr.<span class="hl-type">ConstVector</span>(<span class="hl-type">f64</span>).<span class="hl-fn">init</span>(&amp;[_]<span class="hl-type">f64</span>{ <span class="hl-number">1</span>, <span class="hl-number">1</span>, <span class="hl-number">1</span> });
+    <span class="hl-keyword">try</span> B3.<span class="hl-fn">mulVec</span>(v, P.<span class="hl-fn">asConst</span>().<span class="hl-fn">symmetric</span>(.lower), ones, .{}); <span class="hl-comment">// v = S * 1 (SYMV)</span>
+    <span class="hl-keyword">try</span> std.testing.<span class="hl-fn">expectEqualSlices</span>(<span class="hl-type">f64</span>, &amp;.{ <span class="hl-number">3</span>, <span class="hl-number">4</span>, <span class="hl-number">4</span> }, v.data);
+    <span class="hl-keyword">try</span> std.testing.<span class="hl-fn">expectEqual</span>(<span class="hl-builtin">@as</span>(<span class="hl-type">f64</span>, <span class="hl-number">11</span>), <span class="hl-keyword">try</span> B3.<span class="hl-fn">dot</span>(v.<span class="hl-fn">asConst</span>(), ones));
+    <span class="hl-keyword">try</span> B3.<span class="hl-fn">axpy</span>(-<span class="hl-number">1</span>, ones, v); <span class="hl-comment">// v -= 1</span>
+    <span class="hl-keyword">try</span> std.testing.<span class="hl-fn">expectEqual</span>(<span class="hl-builtin">@as</span>(<span class="hl-type">f64</span>, <span class="hl-number">2</span> + <span class="hl-number">3</span> + <span class="hl-number">3</span>), <span class="hl-keyword">try</span> B3.<span class="hl-fn">asum</span>(v.<span class="hl-fn">asConst</span>()));
+
+    <span class="hl-comment">// Packed storage: one triangle, n(n+1)/2 elements.</span>
+    <span class="hl-keyword">var</span> sp = <span class="hl-keyword">try</span> jabr.<span class="hl-type">PackedSymmetric</span>(<span class="hl-type">f64</span>, .col_major).<span class="hl-fn">zeros</span>(al, <span class="hl-number">3</span>, .upper);
+    <span class="hl-keyword">defer</span> sp.<span class="hl-fn">free</span>(al);
+    <span class="hl-keyword">try</span> sp.<span class="hl-fn">packFrom</span>(P.<span class="hl-fn">asConst</span>().<span class="hl-fn">symmetric</span>(.lower)); <span class="hl-comment">// copy the lower triangle of P</span>
+    <span class="hl-keyword">try</span> B3.<span class="hl-fn">rankUpdate</span>(sp, ones, .{ .alpha = <span class="hl-number">1</span> }); <span class="hl-comment">// sp += 1 1ᵀ (SPR)</span>
+    <span class="hl-keyword">try</span> B3.<span class="hl-fn">mulVec</span>(v, sp.<span class="hl-fn">asConst</span>(), ones, .{}); <span class="hl-comment">// SPMV</span>
+    <span class="hl-keyword">try</span> std.testing.<span class="hl-fn">expectEqualSlices</span>(<span class="hl-type">f64</span>, &amp;.{ <span class="hl-number">6</span>, <span class="hl-number">7</span>, <span class="hl-number">7</span> }, v.data);
+
+    <span class="hl-comment">// The low-level row-major kernels (gemmRaw, syrkRaw, trsmRaw, ...) remain</span>
+    <span class="hl-comment">// available for manual layouts; see the BLAS-3 kernels docs.</span>
+
+    std.debug.<span class="hl-fn">print</span>(<span class="hl-string">&quot;All Zig examples passed.\n&quot;</span>, .{});
+}</code></pre>
+<h2 id="quick-start">Quick start</h2>
+<pre><code class="language-sh">cd native &amp;&amp; zig build lib &amp;&amp; zig build test &amp;&amp; zig build example &amp;&amp; zig build c-example &amp;&amp; zig build bench <span class="hl-flag">-Doptimize</span>=ReleaseFast &amp;&amp; cd ..
+JULIA_NUM_THREADS=4 julia <span class="hl-flag">--startup-file</span>=no <span class="hl-flag">--project</span>=. <span class="hl-flag">-e</span> <span class="hl-string">'using Pkg; Pkg.test()'</span>
+JULIA_NUM_THREADS=4 julia <span class="hl-flag">--startup-file</span>=no <span class="hl-flag">--project</span>=. examples/usage.jl
+JULIA_NUM_THREADS=4 julia <span class="hl-flag">--startup-file</span>=no <span class="hl-flag">--project</span>=. benchmark/bench_blas3.jl
+julia <span class="hl-flag">--startup-file</span>=no scripts/check_docs.jl</code></pre>
+<p>Jabr has no runtime dependencies: <code>LinearAlgebra</code> is an optional extension &#40;weak dependency&#41;, and Zig uses only <code>std</code>. The <code>Jabr.Zig</code> types need <code>libjabr</code>, built with <code>zig build lib</code> in <code>native/</code> &#40;Zig 0.17&#41;.</p>
+</div>
+
+</main>
+</div>
+</body>
+</html>

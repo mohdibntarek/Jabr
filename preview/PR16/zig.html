@@ -1,0 +1,155 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Zig matrix API — Jabr docs</title>
+<style>:root { color-scheme: light dark; --bg:#ffffff; --fg:#1f2328; --muted:#59636e;
+  --accent:#0969da; --border:#d0d7de; --code:#f6f8fa; --side:#f6f8fa;
+  --hl-comment:#59636e; --hl-string:#0a3069; --hl-keyword:#cf222e;
+  --hl-type:#953800; --hl-fn:#8250df; --hl-number:#0550ae;
+  --hl-macro:#116329; --hl-variable:#0550ae; }
+@media (prefers-color-scheme: dark) { :root { --bg:#0d1117; --fg:#e6edf3;
+  --muted:#8b949e; --accent:#58a6ff; --border:#30363d; --code:#161b22;
+  --side:#010409;
+  --hl-comment:#8b949e; --hl-string:#a5d6ff; --hl-keyword:#ff7b72;
+  --hl-type:#ffa657; --hl-fn:#d2a8ff; --hl-number:#79c0ff;
+  --hl-macro:#7ee787; --hl-variable:#79c0ff; } }
+* { box-sizing: border-box; }
+body { margin:0; font: 16px/1.6 -apple-system,BlinkMacSystemFont,"Segoe UI",
+  Helvetica,Arial,sans-serif; background:var(--bg); color:var(--fg); }
+.layout { display:grid; grid-template-columns: 250px minmax(0, 1fr); min-height:100vh; }
+nav.sidebar { background:var(--side); border-right:1px solid var(--border);
+  padding:1.25rem 1rem; position:sticky; top:0; align-self:start; height:100vh; overflow:auto; }
+nav.sidebar h1 { font-size:1.15rem; margin:0 0 .25rem; }
+nav.sidebar p { color:var(--muted); font-size:.82rem; margin:0 0 1rem; }
+nav.sidebar a { display:block; padding:.32rem .55rem; margin:.12rem 0;
+  border-radius:6px; color:var(--fg); text-decoration:none; font-size:.94rem; }
+nav.sidebar a:hover { background:var(--border); }
+nav.sidebar a.active { background:var(--accent); color:#fff; font-weight:600; }
+nav.sidebar a.source { margin-top:1rem; border-top:1px solid var(--border);
+  border-radius:0; padding-top:.75rem; color:var(--muted); }
+main { padding:2rem 2.5rem 4rem; max-width:1050px; }
+h1,h2,h3 { line-height:1.25; margin-top:1.6em; }
+h1 { margin-top:0; border-bottom:1px solid var(--border); padding-bottom:.35rem; }
+h2 { border-bottom:1px solid var(--border); padding-bottom:.25rem; }
+a { color:var(--accent); }
+code { background:var(--code); padding:.12em .35em; border-radius:4px;
+  font: .9em ui-monospace,SFMono-Regular,Consolas,"Liberation Mono",monospace; }
+pre { background:var(--code); border:1px solid var(--border); border-radius:8px;
+  padding:1rem; overflow:auto; }
+pre code { background:transparent; padding:0; }
+table { border-collapse:collapse; width:100%; margin:1rem 0; font-size:.9rem; }
+th,td { border:1px solid var(--border); padding:.35rem .55rem; text-align:left; }
+th { background:var(--code); }
+blockquote { margin:1rem 0; padding:.4rem 1rem; border-left:4px solid var(--border); color:var(--muted); }
+
+.thread-controls { display:flex; gap:1rem; align-items:center; margin:1rem 0 1.25rem; flex-wrap:wrap; }
+.thread-controls label { display:flex; gap:.45rem; align-items:center; font-weight:600; font-size:.92rem; }
+.thread-controls select { font: inherit; padding:.35rem .55rem; border-radius:6px; border:1px solid var(--border);
+  background:var(--bg); color:var(--fg); }
+@media (max-width: 760px) {
+  .layout { grid-template-columns: 1fr; }
+  nav.sidebar { position:static; height:auto; border-right:0; border-bottom:1px solid var(--border); }
+  main { padding:1.25rem; }
+}
+.hl-comment { color:var(--hl-comment); font-style:italic; }
+.hl-string { color:var(--hl-string); }
+.hl-keyword { color:var(--hl-keyword); font-weight:600; }
+.hl-type { color:var(--hl-type); }
+.hl-fn { color:var(--hl-fn); }
+.hl-number { color:var(--hl-number); }
+.hl-macro, .hl-builtin { color:var(--hl-macro); }
+.hl-variable, .hl-flag { color:var(--hl-variable); }
+</style>
+</head>
+<body>
+<div class="layout">
+<nav class="sidebar">
+<h1>Jabr</h1>
+<p>Matrix algebra in Julia and Zig</p>
+<a href="index.html">Overview</a>
+<a href="julia.html">Julia matrix API</a>
+<a href="blas.html">Jabr.BLAS</a>
+<a href="zig.html" class="active">Zig matrix API</a>
+<a href="capi.html">C ABI</a>
+<a href="api.html">BLAS-3 sugar</a>
+<a href="architecture.html">Architecture</a>
+<a href="blas12.html">BLAS-1/2 kernels</a>
+<a href="blas3.html">BLAS-3 kernels</a>
+<a href="benchmarking.html">Benchmarking</a>
+<a href="comparison.html">Library comparison</a>
+<a class="source" href="https://github.com/mohdibntarek/Jabr">Source on GitHub ↗</a>
+</nav>
+<main>
+<div class="markdown"><h1 id="zig-matrix-api">Zig matrix API</h1>
+<p>The Zig module &#40;<code>native/src/jabr.zig</code>, imported as <code>jabr</code>&#41; has its own matrix types and a LinearAlgebra-style API, so Zig programs get the same high-level interface as Julia users without Julia. It follows Zig conventions:</p>
+<ul>
+<li><p><strong>No hidden allocation.</strong> Types wrap caller-owned slices. <code>alloc</code>, <code>zeros</code> and <code>dupe</code> take an <code>std.mem.Allocator</code>, and <code>free</code> releases the memory. Operations that need a temporary take an allocator in their options and return <code>error.AllocatorRequired</code> when none was supplied.</p>
+</li>
+<li><p><strong>Errors, not panics.</strong> Invalid sizes, strides and arguments return <code>jabr.Error</code> &#40;<code>DimensionMismatch</code>, <code>InvalidArgument</code>, <code>InvalidThreadCount</code>, <code>OutOfMemory</code>, <code>AllocatorRequired</code>&#41;.</p>
+</li>
+<li><p><strong>Options structs</strong> with defaults, so <code>.&#123;&#125;</code> is the common case.</p>
+</li>
+<li><p><strong>Comptime dispatch.</strong> Operand kinds &#40;dense, view, packed&#41; and layouts are resolved at compile time; unsupported combinations are compile errors.</p>
+</li>
+</ul>
+<p><a href="api.html#zig">BLAS-3 sugar</a> documents the older <code>MatrixView</code>-based <code>gemm</code>/<code>syrk</code> calls. <a href="capi.html">C ABI</a> covers using the library from other languages.</p>
+<h2 id="scalar-types">Scalar types</h2>
+<p><code>jabr.Blas3&#40;T&#41;</code> instantiates the kernels and sugar for one scalar type: <code>f16</code>, <code>f32</code>, <code>f64</code>, <code>f80</code>, <code>f128</code>, or <code>jabr.Complex&#40;F&#41;</code> of one of these. The predefined instances are <code>jabr.f32blas</code>, <code>jabr.f64blas</code>, <code>jabr.c32blas</code> and <code>jabr.c64blas</code>. <code>f32</code>/<code>f64</code> and their complex types use SIMD micro-kernels, and the rest use the generic path. Custom scalar types that implement the scalar protocol also work &#40;see <a href="architecture.html">Architecture</a>&#41;.</p>
+<pre><code class="language-zig"><span class="hl-keyword">const</span> jabr = <span class="hl-builtin">@import</span>(<span class="hl-string">&quot;jabr&quot;</span>);
+<span class="hl-keyword">const</span> L = jabr.f64blas; <span class="hl-comment">// = jabr.Blas3(f64)</span>
+<span class="hl-keyword">var</span> ws = <span class="hl-keyword">try</span> L.<span class="hl-type">Workspace</span>.<span class="hl-fn">initDefault</span>(gpa, io);
+<span class="hl-keyword">defer</span> ws.<span class="hl-fn">deinit</span>();</code></pre>
+<p>The level-3 operations take a <code>*Workspace</code>, which holds packing buffers and a worker pool and serves one call at a time. Levels 1 and 2 need none.</p>
+<h2 id="matrices">Matrices</h2>
+<table><tr><th align="right">Type</th><th align="right">Description</th></tr><tr><td align="right"><code>jabr.Matrix&#40;T, layout&#41;</code> / <code>jabr.ConstMatrix&#40;T, layout&#41;</code></td><td align="right">dense strided matrix over <code>&#91;&#93;T</code> / <code>&#91;&#93;const T</code></td></tr><tr><td align="right"><code>jabr.RowMajorMatrix&#40;T&#41;</code>, <code>jabr.ColMajorMatrix&#40;T&#41;</code></td><td align="right"><code>Matrix&#40;T, .row_major&#41;</code>, <code>Matrix&#40;T, .col_major&#41;</code></td></tr><tr><td align="right"><code>jabr.ConstRowMajorMatrix&#40;T&#41;</code>, <code>jabr.ConstColMajorMatrix&#40;T&#41;</code></td><td align="right">read-only variants</td></tr></table>
+<p>Fields: <code>data</code>, <code>rows</code>, <code>cols</code> and <code>ld</code> &#40;the row stride for row-major, the column stride for column-major&#41;.</p>
+<pre><code class="language-zig"><span class="hl-keyword">const</span> M = jabr.<span class="hl-type">ColMajorMatrix</span>(<span class="hl-type">f64</span>);
+<span class="hl-keyword">const</span> a = <span class="hl-keyword">try</span> M.<span class="hl-fn">init</span>(&amp;buf, <span class="hl-number">3</span>, <span class="hl-number">4</span>);                 <span class="hl-comment">// ld = rows</span>
+<span class="hl-keyword">const</span> b = <span class="hl-keyword">try</span> M.<span class="hl-fn">initWithLd</span>(&amp;buf2, <span class="hl-number">3</span>, <span class="hl-number">4</span>, <span class="hl-number">8</span>);       <span class="hl-comment">// padded</span>
+<span class="hl-keyword">const</span> c = <span class="hl-keyword">try</span> M.<span class="hl-fn">zeros</span>(gpa, <span class="hl-number">3</span>, <span class="hl-number">3</span>);                 <span class="hl-comment">// owned: c.free(gpa)</span>
+<span class="hl-keyword">const</span> d = <span class="hl-keyword">try</span> a.<span class="hl-fn">dupe</span>(gpa);                        <span class="hl-comment">// deep copy</span>
+<span class="hl-keyword">const</span> s = <span class="hl-keyword">try</span> a.<span class="hl-fn">sub</span>(<span class="hl-number">1</span>, <span class="hl-number">1</span>, <span class="hl-number">2</span>, <span class="hl-number">2</span>);                  <span class="hl-comment">// zero-copy block, keeps ld</span>
+<span class="hl-keyword">const</span> r = <span class="hl-keyword">try</span> a.<span class="hl-fn">row</span>(<span class="hl-number">0</span>);                           <span class="hl-comment">// strided Vector view</span>
+a.<span class="hl-fn">set</span>(<span class="hl-number">0</span>, <span class="hl-number">0</span>, <span class="hl-number">1.5</span>);
+<span class="hl-keyword">const</span> x = a.<span class="hl-fn">get</span>(<span class="hl-number">0</span>, <span class="hl-number">0</span>);                            <span class="hl-comment">// unchecked (debug-asserted)</span>
+<span class="hl-keyword">const</span> y = <span class="hl-keyword">try</span> a.<span class="hl-fn">at</span>(<span class="hl-number">0</span>, <span class="hl-number">0</span>);                         <span class="hl-comment">// checked</span>
+<span class="hl-keyword">try</span> c.<span class="hl-fn">copyFrom</span>(a.<span class="hl-fn">transpose</span>().<span class="hl-fn">sub</span>(<span class="hl-number">0</span>, <span class="hl-number">0</span>, <span class="hl-number">3</span>, <span class="hl-number">3</span>));    <span class="hl-comment">// copy any matrix value</span></code></pre>
+<p><code>transpose&#40;&#41;</code> returns the same storage in the opposite layout, so it is zero-copy. <code>asConst&#40;&#41;</code> drops mutability. <code>fill&#40;v&#41;</code> sets every element.</p>
+<h2 id="views">Views</h2>
+<p>Views are zero-copy values that every operation accepts. Each one has <code>get&#40;i, j&#41;</code>:</p>
+<table><tr><th align="right">Call</th><th align="right">View</th></tr><tr><td align="right"><code>a.conj&#40;&#41;</code>, <code>a.adjoint&#40;&#41;</code></td><td align="right"><code>Conj&#40;T, layout&#41;</code> &#40;elementwise conjugate; adjoint &#61; conjugate transpose&#41;</td></tr><tr><td align="right"><code>a.lower&#40;&#41;</code>, <code>a.upper&#40;&#41;</code>, <code>a.unitLower&#40;&#41;</code>, <code>a.unitUpper&#40;&#41;</code></td><td align="right"><code>Triangular&#40;T, layout&#41;</code></td></tr><tr><td align="right"><code>a.symmetric&#40;.upper&#41;</code>, <code>a.hermitian&#40;.lower&#41;</code></td><td align="right"><code>Symmetric&#40;T, layout&#41;</code> &#40;one stored triangle&#41;</td></tr></table>
+<p>Views compose: <code>transpose&#40;&#41;</code>, <code>conj&#40;&#41;</code> and <code>adjoint&#40;&#41;</code> of a view return a view, so expressions such as <code>a.lower&#40;&#41;.adjoint&#40;&#41;</code> and <code>a.hermitian&#40;.upper&#41;.conj&#40;&#41;</code> map onto kernel flags without copying.</p>
+<h2 id="vectors">Vectors</h2>
+<p><code>jabr.Vector&#40;T&#41;</code> / <code>jabr.ConstVector&#40;T&#41;</code> have <code>data</code>, <code>len</code> and <code>inc</code>, a signed stride with BLAS semantics: a negative <code>inc</code> walks backwards from the end. Create them with <code>init&#40;slice&#41;</code>, <code>initStrided&#40;slice, len, inc&#41;</code>, <code>alloc</code>/<code>zeros&#40;gpa, len&#41;</code>, <code>matrix.row&#40;i&#41;</code> or <code>matrix.col&#40;j&#41;</code>. They support <code>get</code>, <code>set</code>, <code>fill</code>, <code>reverse&#40;&#41;</code> &#40;zero-copy&#41; and <code>asConst&#40;&#41;</code>. A zero <code>inc</code> is rejected with <code>error.InvalidArgument</code>.</p>
+<h2 id="packed-matrices">Packed matrices</h2>
+<p><code>jabr.PackedSymmetric&#40;T, layout&#41;</code>, <code>jabr.PackedHermitian&#40;T, layout&#41;</code> and <code>jabr.PackedTriangular&#40;T, layout&#41;</code>, plus their <code>Const…</code> variants, store one triangle of an <code>n × n</code> matrix in <code>jabr.packedLen&#40;n&#41; &#61; n&#40;n&#43;1&#41;/2</code> elements. <code>.col_major</code> packs column by column &#40;BLAS order&#41; and <code>.row_major</code> row by row.</p>
+<pre><code class="language-zig"><span class="hl-keyword">const</span> P = jabr.<span class="hl-type">PackedHermitian</span>(jabr.<span class="hl-type">ComplexF64</span>, .col_major);
+<span class="hl-keyword">var</span> h = <span class="hl-keyword">try</span> P.<span class="hl-fn">zeros</span>(gpa, n, .upper);       <span class="hl-comment">// or P.init(slice, n, .upper)</span>
+<span class="hl-keyword">defer</span> h.<span class="hl-fn">free</span>(gpa);
+<span class="hl-keyword">try</span> h.<span class="hl-fn">packFrom</span>(a.<span class="hl-fn">hermitian</span>(.upper));       <span class="hl-comment">// from any matrix value with get()</span>
+<span class="hl-keyword">const</span> t = <span class="hl-keyword">try</span> jabr.<span class="hl-type">PackedTriangular</span>(<span class="hl-type">f64</span>, .row_major).<span class="hl-fn">initDiag</span>(&amp;buf, n, .lower, .unit);
+<span class="hl-keyword">const</span> v = h.<span class="hl-fn">get</span>(<span class="hl-number">2</span>, <span class="hl-number">0</span>);                     <span class="hl-comment">// mirrored/conjugated as appropriate</span></code></pre>
+<p><code>transpose&#40;&#41;</code> is zero-copy &#40;it flips layout and triangle&#41;, <code>conj&#40;&#41;</code> and <code>adjoint&#40;&#41;</code> mark the value conjugated, and <code>set</code> writes the stored triangle.</p>
+<h2 id="operations">Operations</h2>
+<p>All operations live in <code>jabr.Blas3&#40;T&#41;</code>. Matrix arguments are <code>anytype</code>: dense matrices, views or packed matrices in any layout. Outputs must be mutable dense matrices or vectors.</p>
+<table><tr><th align="right">Function</th><th align="right">Meaning</th><th align="right">Options</th></tr><tr><td align="right"><code>mul&#40;&amp;ws, c, a, b, .&#123;&#125;&#41;</code></td><td align="right"><code>C &#61; α A B &#43; β C</code></td><td align="right"><code>alpha</code>, <code>beta</code>, <code>threads</code>, <code>allocator</code></td></tr><tr><td align="right"><code>lmul&#40;&amp;ws, a, b, .&#123;&#125;&#41;</code> / <code>rmul&#40;&amp;ws, b, a, .&#123;&#125;&#41;</code></td><td align="right"><code>B &#61; A B</code> / <code>B &#61; B A</code> in place</td><td align="right"><code>threads</code>, <code>allocator</code></td></tr><tr><td align="right"><code>ldiv&#40;&amp;ws, a, b, .&#123;&#125;&#41;</code> / <code>rdiv&#40;&amp;ws, b, a, .&#123;&#125;&#41;</code></td><td align="right"><code>B &#61; A⁻¹ &#40;α B&#41;</code> / <code>B &#61; &#40;α B&#41; A⁻¹</code>, <code>A</code> triangular</td><td align="right"><code>alpha</code>, <code>threads</code></td></tr><tr><td align="right"><code>gemmt&#40;&amp;ws, c, a, b, .&#123;&#125;&#41;</code></td><td align="right">one triangle of <code>α op&#40;A&#41; op&#40;B&#41; &#43; β C</code></td><td align="right"><code>uplo</code>, <code>alpha</code>, <code>beta</code>, <code>trans_a</code>, <code>trans_b</code>, <code>threads</code></td></tr><tr><td align="right"><code>mulVec&#40;y, a, x, .&#123;&#125;&#41;</code></td><td align="right"><code>y &#61; α A x &#43; β y</code></td><td align="right"><code>alpha</code>, <code>beta</code>, <code>allocator</code></td></tr><tr><td align="right"><code>lmulVec&#40;t, x&#41;</code> / <code>ldivVec&#40;t, x&#41;</code></td><td align="right"><code>x &#61; T x</code> / <code>x &#61; T⁻¹ x</code>, <code>T</code> triangular</td><td align="right"></td></tr><tr><td align="right"><code>rankUpdate&#40;p, x, .&#123;&#125;&#41;</code></td><td align="right"><code>P &#43;&#61; α x xᵀ</code> &#40;Hermitian: <code>re&#40;α&#41; x xᴴ</code>&#41;, <code>P</code> mutable packed symmetric/Hermitian</td><td align="right"><code>alpha</code></td></tr><tr><td align="right"><code>rankUpdate2&#40;p, x, y, .&#123;&#125;&#41;</code></td><td align="right"><code>P &#43;&#61; α x yᵀ &#43; α y xᵀ</code> &#40;Hermitian: <code>α x yᴴ &#43; conj&#40;α&#41; y xᴴ</code>&#41;, packed</td><td align="right"><code>alpha</code></td></tr></table>
+<p>For dense matrices, the rank updates are <code>syr</code>/<code>her</code>/<code>syr2</code>/<code>her2</code> below.</p>
+<p><code>mul</code> chooses the kernel from the operand kinds, as in Julia: GEMM for dense operands, SYMM/HEMM for symmetric/Hermitian views and packed matrices, TRMM for triangular ones, on either side. When both factors are structured, one is materialized; that and a triangular factor with <code>beta &#33;&#61; 0</code> need an <code>allocator</code>. <code>ldiv</code>/<code>rdiv</code> with a non-triangular <code>a</code> is a compile error. Every pair of the twelve operand kinds is tested &#40;<code>blas12_test.zig</code>&#41;.</p>
+<pre><code class="language-zig"><span class="hl-keyword">try</span> L.<span class="hl-fn">mul</span>(&amp;ws, c, a.<span class="hl-fn">asConst</span>(), b.<span class="hl-fn">transpose</span>(), .{ .alpha = <span class="hl-number">2</span>, .threads = <span class="hl-number">4</span> });
+<span class="hl-keyword">try</span> L.<span class="hl-fn">mul</span>(&amp;ws, c, h.<span class="hl-fn">asConst</span>(), b, .{});                   <span class="hl-comment">// packed Hermitian × dense</span>
+<span class="hl-keyword">try</span> L.<span class="hl-fn">ldiv</span>(&amp;ws, a.<span class="hl-fn">asConst</span>().<span class="hl-fn">unitLower</span>(), c, .{});         <span class="hl-comment">// TRSM</span>
+<span class="hl-keyword">try</span> L.<span class="hl-fn">mulVec</span>(y, a.<span class="hl-fn">asConst</span>().<span class="hl-fn">symmetric</span>(.lower), x, .{});   <span class="hl-comment">// SYMV</span></code></pre>
+<h3 id="blas-named-functions">BLAS-named functions</h3>
+<p>The same struct exposes the BLAS operations by name, with options structs. Matrix arguments accept views where the operation allows:</p>
+<table><tr><th align="right">Level</th><th align="right">Functions</th></tr><tr><td align="right">1</td><td align="right"><code>dot</code> &#40;conjugating&#41;, <code>dotu</code>, <code>nrm2</code>, <code>asum</code>, <code>iamax</code> &#40;0-based <code>?usize</code>&#41;, <code>axpy</code>, <code>axpby</code>, <code>scal</code>, <code>copy</code>, <code>swap</code>, <code>rot</code></td></tr><tr><td align="right">2</td><td align="right"><code>gemv</code> &#40;<code>GemvOptions</code>: <code>alpha</code>, <code>beta</code>, <code>trans</code>&#41;, <code>symv</code>/<code>hemv</code> &#40;<code>SymvOptions</code>: <code>uplo</code>, <code>alpha</code>, <code>beta</code>&#41;, <code>trmv</code>/<code>trsv</code> &#40;<code>TrmvOptions</code>: <code>uplo</code>, <code>trans</code>, <code>diag</code>&#41;, <code>ger</code>/<code>geru</code>/<code>gerc</code>, <code>syr</code>/<code>her</code>/<code>syr2</code>/<code>her2</code> &#40;<code>SyrOptions</code>: <code>uplo</code>, <code>alpha</code>&#41;</td></tr><tr><td align="right">3</td><td align="right"><code>gemm</code>, <code>syrk</code>, <code>syr2k</code>, <code>herk</code>, <code>her2k</code>, <code>symm</code>, <code>hemm</code>, <code>trmm</code>, <code>trsm</code>, <code>gemmt</code> &#40;see <a href="api.html#zig">BLAS-3 sugar</a>&#41;</td></tr></table>
+<p>The raw level-1/2 kernels, including band storage and <code>rotg</code>/<code>rotm</code>/<code>rotmg</code>, are in <code>jabr.Blas12&#40;T&#41;</code>, re-exported through <code>Blas3&#40;T&#41;</code>; see <a href="blas12.html">BLAS-1/2 kernels</a>.</p>
+<h2 id="example">Example</h2>
+<p><code>native/examples/usage.zig</code> &#40;run with <code>zig build example</code>&#41; walks through the API; it is reproduced on the <a href="index.html#zig">overview page</a>.</p>
+</div>
+
+</main>
+</div>
+</body>
+</html>
