@@ -77,14 +77,14 @@ blockquote { margin:1rem 0; padding:.4rem 1rem; border-left:4px solid var(--bord
 <blockquote>
 <p><strong>This repository is fully vibe coded.</strong> All implementations were written from scratch using only permissively licensed sources and academic literature; no copyleft or non-permissively licensed software was consulted or copied.</p>
 </blockquote>
-<p>Jabr is a dependency-free matrix algebra library in Julia and Zig. It contains independent native BLAS-3 implementations in both languages &#40;GEMM, SYRK, TRSM&#41;, their tests, benchmarks against OpenBLAS and each other at 1 and 4 threads, and dependency-free docs/CI. Source code: https://github.com/mohdibntarek/Jabr</p>
+<p>Jabr is a dependency-free matrix algebra library in Julia and Zig. It contains independent native BLAS-3 implementations in both languages &#40;GEMM, SYRK/SYR2K/HERK/HER2K, SYMM/HEMM, TRMM and TRSM, real and complex&#41;, their tests, benchmarks against OpenBLAS and each other at 1 and 4 threads, and dependency-free docs/CI. Source code: https://github.com/mohdibntarek/Jabr</p>
 <h2>Guides</h2>
 <ul>
 <li><p><a href="architecture.html">Architecture</a> — repository layout, Julia/Zig modules, workspaces, threading, and the generic scalar protocol.</p>
 </li>
 <li><p><a href="blas3.html">BLAS-3 kernels</a> — operation contracts, row-major layout, SIMD and generic scalar paths, threading, and current limits.</p>
 </li>
-<li><p><a href="benchmarking.html">Benchmarking</a> — methodology and the full 1/4-thread Julia/Zig/OpenBLAS results table.</p>
+<li><p><a href="benchmarking.html">Benchmarking</a> — methodology and interactive 1/4-thread Julia/Zig/OpenBLAS tables filterable by kernel, type, and language.</p>
 </li>
 <li><p><a href="comparison.html">Library comparison</a> — Jabr against OpenBLAS, BLIS, BLASFEO, Octavian, Tullio, StaticArrays, oneDNN, XNNPACK, faer and libxsmm.</p>
 </li>
