@@ -1,0 +1,175 @@
+name: Docs
+
+# Builds the static HTML docs on every push/PR and publishes them to the
+# gh-pages branch, which GitHub Pages serves:
+#   - pushes to main      -> https://<owner>.github.io/<repo>/
+#   - same-repository PRs -> https://<owner>.github.io/<repo>/preview/PR<n>/
+#     (a sticky PR comment links the preview; docs-preview-cleanup.yml
+#     removes it when the PR closes).
+# PRs from forks only build the docs; their read-only token cannot deploy.
+
+# Like ci.yml: PRs into main and pushes to main only, so a PR branch builds once.
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# Superseded PR builds are cancelled; builds on main always finish.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  JULIA_VERSION: '1.12.6'
+  PAGES_URL: https://${{ github.repository_owner }}.github.io/${{ github.event.repository.name }}
+
+jobs:
+  build:
+    name: Build docs
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      # actions/checkout initializes a SHA-1 repository and cannot fetch from
+      # this SHA-256 repository, so check out the commit manually.
+      - name: Check out (SHA-256 repository)
+        run: |
+          git init -q --object-format=sha256 .
+          git remote add origin "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY"
+          git fetch -q --no-tags --depth=1 origin "$GITHUB_SHA"
+          git checkout -q --detach FETCH_HEAD
+          git log -1 --format='%H %s'
+      - name: Set up Julia
+        uses: julia-actions/setup-julia@v2
+        with:
+          version: ${{ env.JULIA_VERSION }}
+      - name: Check docs
+        run: julia --startup-file=no scripts/check_docs.jl
+      - name: Build docs
+        run: julia --startup-file=no scripts/build_docs.jl
+      - name: Upload site
+        uses: actions/upload-artifact@v4
+        with:
+          name: docs-site
+          path: docs/site
+          retention-days: 7
+
+  deploy:
+    name: Deploy docs
+    needs: build
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    # One writer to gh-pages at a time (shared with the preview and cleanup
+    # jobs); never cancel a deploy halfway through.
+    concurrency:
+      group: gh-pages-deploy
+      cancel-in-progress: false
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: docs-site
+          path: site
+      - name: Publish to gh-pages root (keeping PR previews)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          git clone -q --depth=1 --branch gh-pages \
+            "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" pages
+          find pages -mindepth 1 -maxdepth 1 ! -name .git ! -name preview -exec rm -rf {} +
+          cp -r site/. pages/
+          touch pages/.nojekyll
+          cd pages
+          git add -A
+          if git diff --cached --quiet; then
+            echo "Site unchanged."
+            exit 0
+          fi
+          git -c user.name="github-actions[bot]" \
+              -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
+              commit -q -m "Deploy docs from ${GITHUB_SHA}"
+          git push -q origin HEAD:gh-pages
+          echo "Deployed to ${PAGES_URL}/"
+
+  preview:
+    name: Deploy PR preview
+    needs: build
+    if: >-
+      github.event_name == 'pull_request' &&
+      github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      pull-requests: write
+    concurrency:
+      group: gh-pages-deploy
+      cancel-in-progress: false
+    env:
+      PR_NUMBER: ${{ github.event.pull_request.number }}
+      HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: docs-site
+          path: site
+      # A PR closed while this run was building has already had its preview
+      # removed by docs-preview-cleanup.yml; deploying now would leave a stale
+      # copy. The check runs inside the gh-pages-deploy lock, so it cannot race
+      # the cleanup job.
+      - name: Check the PR is still open
+        id: pr
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          state=$(gh api "repos/${GITHUB_REPOSITORY}/pulls/${PR_NUMBER}" --jq .state)
+          echo "state=$state" >> "$GITHUB_OUTPUT"
+          [ "$state" = open ] || echo "PR is $state: preview not deployed."
+      - name: Publish to gh-pages preview/PR<n>
+        if: steps.pr.outputs.state == 'open'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          git clone -q --depth=1 --branch gh-pages \
+            "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" pages
+          dest="pages/preview/PR${PR_NUMBER}"
+          rm -rf "$dest"
+          mkdir -p "$dest"
+          cp -r site/. "$dest/"
+          cd pages
+          git add -A
+          if git diff --cached --quiet; then
+            echo "Preview unchanged."
+            exit 0
+          fi
+          git -c user.name="github-actions[bot]" \
+              -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
+              commit -q -m "Deploy preview for PR #${PR_NUMBER} (${HEAD_SHA})"
+          git push -q origin HEAD:gh-pages
+      - name: Post or update the preview comment
+        if: steps.pr.outputs.state == 'open'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          marker='<!-- docs-preview -->'
+          url="${PAGES_URL}/preview/PR${PR_NUMBER}/"
+          body=$(printf '%s\n📖 **Docs preview:** %s\n\nBuilt from %s. GitHub Pages may take a minute to update. The preview is removed when this PR closes.\n' \
+            "$marker" "$url" "$HEAD_SHA")
+          id=$(gh api --paginate "repos/${GITHUB_REPOSITORY}/issues/${PR_NUMBER}/comments" \
+            --jq ".[] | select(.user.login == \"github-actions[bot]\" and (.body | startswith(\"${marker}\"))) | .id" | head -n1)
+          if [ -n "$id" ]; then
+            gh api -X PATCH "repos/${GITHUB_REPOSITORY}/issues/comments/${id}" -f body="$body" >/dev/null
+            echo "Updated preview comment ${id}: ${url}"
+          else
+            gh api -X POST "repos/${GITHUB_REPOSITORY}/issues/${PR_NUMBER}/comments" -f body="$body" >/dev/null
+            echo "Posted preview comment: ${url}"
+          fi

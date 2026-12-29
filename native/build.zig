@@ -59,4 +59,18 @@ pub fn build(b: *std.Build) void {
     const bench_install = b.addInstallArtifact(bench_exe, .{});
     bench_step.dependOn(&bench_install.step);
     b.getInstallStep().dependOn(&bench_install.step);
+
+    // Usage example shown in the docs (docs/index.md, README.md).
+    const example_mod = b.createModule(.{
+        .root_source_file = b.path("examples/usage.zig"),
+        .target = target,
+        .optimize = test_optimize,
+    });
+    example_mod.addImport("jabr", jabr_mod);
+    const example_exe = b.addExecutable(.{
+        .name = "usage",
+        .root_module = example_mod,
+    });
+    const example_step = b.step("example", "Build and run the usage example");
+    example_step.dependOn(&b.addRunArtifact(example_exe).step);
 }

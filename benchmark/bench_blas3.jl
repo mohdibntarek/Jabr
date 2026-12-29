@@ -283,7 +283,7 @@ end
 
 function emit_row(key, sz, jres, zres, ores)
     jms, jgf = jres[key]
-    # A missing Zig row is always an error, so the CI smoke test catches a
+    # A missing Zig row is always an error, so a run catches a
     # broken bench (JABR_ZIG_BENCH must point at a compatible binary).
     haskey(zres, key) || error("Zig benchmark produced no row for $key")
     zms, zgf = zres[key]
