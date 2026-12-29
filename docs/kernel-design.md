@@ -1,63 +1,10 @@
-# BLAS-3 kernels
+# Kernel design
 
-This page documents the low-level BLAS-3 kernels. The high-level APIs come
-first in the docs: [Julia matrix API](julia.md), [`Jabr.BLAS`](blas.md),
-[Zig matrix API](zig.md), [C ABI](capi.md) and [BLAS-3 sugar](api.md). They
-all end up in the two kernel layers described here, the row-major flat-buffer
-kernels and the strided flag-level layer above them.
-
-Both implementations cover the real and complex low-level BLAS-3 kernel
-surface on row-major flat buffers with explicit leading dimensions (`ld` in
-elements) and explicit dimensions (`m`, `n`, `k`):
-
-| Family | Entry points (Julia / Zig) | Contract |
-|---|---|---|
-| GEMM | `gemm!` / `gemmRaw`, `gemm_nn!` / `gemmNn`, `gemm_nt!` / `gemmNt`, `gemm_tn!` / `gemmTn`, `gemm_tt!` / `gemmTt` | `C = α·op(A)·op(B) + β·C`, with `op(A)` in `{A, Aᵀ, Aᴴ}` |
-| SYRK | `syrk!`, `syrk_lower!`, `syrk_upper!` / `syrkRaw`, `syrkLower`, `syrkUpper` | lower/upper triangle of `C = α·op(A)·op(A)ᵀ + β·C` with `op(A)∈{A, Aᵀ}` |
-| SYR2K | `syr2k!` / `syr2kRaw` | triangle of `C = α·op(A)·op(B)ᵀ + α·op(B)·op(A)ᵀ + β·C` |
-| HERK | `herk!` / `herkRaw` | Hermitian triangle of `C = α·op(A)·op(A)ᴴ + β·C`, real `α,β`, `op(A)∈{A, Aᴴ}` |
-| HER2K | `her2k!` / `her2kRaw` | Hermitian triangle of `C = α·op(A)·op(B)ᴴ + conj(α)·op(B)·op(A)ᴴ + β·C`, real `β` |
-| SYMM / HEMM | `symm!`, `hemm!` / `symmRaw`, `hemmRaw` | `C = α·A·B + β·C` (`side='L'`) or `α·B·A + β·C` (`side='R'`), symmetric/Hermitian `A` |
-| TRMM | `trmm!` / `trmmRaw` | `B = α·op(A)·B` or `α·B·op(A)`, all `side/uplo/trans/diag` |
-| TRSM | `trsm!`, `trsm_lower!`, `trsm_upper!` / `trsmRaw`, `trsmLower`, `trsmUpper` | solve `op(A)·X = α·B` or `X·op(A) = α·B`, all `side/uplo/trans/diag` |
-
-Options use BLAS-compatible characters in Julia (`'N'/'T'/'C'`, `'L'/'U'`,
-`'L'/'R'`, `'N'/'U'`) and enums in Zig (`Trans.no/.transpose/.conjugate`,
-`Uplo.lower/.upper`, `Side.left/.right`, `Diag.non_unit/.unit`). For complex
-scalars, `'C'`/`.conjugate` conjugates the stored operand in addition to
-transposing it; for real scalars it is a synonym for `'T'`/`.transpose`
-(SYRK/SYR2K included, as in reference BLAS). Complex SYRK/SYR2K reject `'C'`,
-and complex HERK/HER2K reject `'T'`. Hermitian outputs force diagonal entries
-real, except that HERK/HER2K with `α = 0` or `k = 0` and `β = 1` return
-without touching `C`, as reference BLAS does. Leading
-dimensions must satisfy `ld >= max(columns, 1)` for the stored orientation
-(e.g. `lda >= m` for a transposed operand); padding columns are never read or
-written.
-
-## Strided flag-level layer
-
-Layout matrices, views, the Zig matrix types and the C ABI call a layer that
-takes strided matrix descriptors in either layout, plus independent transpose
-and conjugate flags per operand. A column-major operand is the row-major
-storage of its transpose, and a column-major output is computed as the
-transposed product, so every mix of layouts maps onto one call of the
-row-major cores with no copies.
-
-| Zig (`Blas3(T)`) | Julia (`JuliaBlas3`) | Operation |
-|---|---|---|
-| `gemmStrided(ws, c, a, atr, acj, b, btr, bcj, alpha, beta, threads)` | `_gemm_core!` | `C = α op(A) op(B) + β C` |
-| `gemmtStrided(ws, c, upper, a, atr, acj, b, btr, bcj, alpha, beta, threads)` | `_rankk_core!` (one term) | one triangle of `α op(A) op(B) + β C` (GEMMT) |
-| `rankkStrided(...)` | `_rankk_core!` | SYRK/SYR2K/HERK/HER2K on one triangle |
-| `symmStrided(...)` | `_symm_core!` | SYMM/HEMM on either side, optionally conjugated |
-| `triStrided(...)` | `_tri_core!` | TRMM/TRSM on either side, any transpose/conjugate/unit combination |
-
-Zig describes operands with `MatRef`/`MatMut` (`ptr`, `rows`, `cols`, `ld`,
-`layout`). Julia passes layout matrices, and the `_lgemm!`, `_lrankk!`,
-`_lsymm!`, `_ltri!` and `_lgemmt!` methods of each workspace type pick the
-Julia or Zig implementation.
-
-GEMMT reuses the rank-k machinery: only the blocks that intersect the
-requested triangle are computed, so it costs about half a GEMM.
+This page describes the algorithms shared by the Julia and Zig BLAS-3
+implementations: Goto/BLIS-style blocking, real and complex SIMD paths,
+generic scalar paths, and threading. For the public low-level API of each
+implementation, see [Julia low-level kernels](julia/low-level.md) and
+[Zig low-level kernels](zig/low-level.md).
 
 ## Algorithm structure
 
@@ -167,26 +114,3 @@ The built-in `jabr.Complex(Float)` type implements them all.
   tens of MB of packing buffers; create one and reuse it. Buffers passed to
   the inner `Workspace{T}(a, b, max_threads)` constructor must meet the new
   sizes.
-
-## Current limits
-
-- LAPACK/factorization routines (Cholesky, LU, QR, …) are intentionally outside
-  this BLAS-3 kernel layer.
-- Zig `f32`/`f64` and complex types use `@Vector` microkernels; generic scalar
-  types use the scalar microkernel.
-- Julia `Float32`/`Float64`/`ComplexF32`/`ComplexF64` use packed SIMD when every
-  buffer has unit stride (a `Vector`, or a unit-stride view of an `Array`);
-  strided views, other `AbstractVector`s, and other element types use the
-  generic scalar fallback.
-- TRSM does not skip zero off-diagonal coefficients, so `0·Inf`/`0·NaN`
-  propagate as IEEE arithmetic dictates on every path. Paths differ in
-  summation order, so results agree up to rounding.
-- GEMMT (an extension in OpenBLAS and MKL) is implemented. Batched GEMM
-  (`?gemm_batch`) is not.
-- The sugar layer accepts dense column-major `Matrix`/unit-stride `SubArray`
-  views, `Transpose` wrappers, real `Adjoint` wrappers, and the layout
-  matrices of both families. Other `AbstractMatrix` types use generic
-  scalar loops; exotic orientations that cannot be encoded by an `N`/`T`/`C`
-  flag (such as a complex `Adjoint` of a column-major matrix in a rank-k
-  update) are materialized internally. Supported column-major layouts never
-  copy. See [BLAS-3 sugar](api.md).

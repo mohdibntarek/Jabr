@@ -15,20 +15,20 @@ independent implementations of BLAS levels 1, 2 and 3 in both languages:
   `ZigColMajorMatrix`) run the Zig kernels. Both families store a Julia
   `Memory`, so converting between them is zero-copy. The Zig family supports
   every Zig float type, including the `Float80`/`Float128` mirrors of `f80`/
-  `f128`. See the [Julia matrix API](docs/julia.md).
+  `f128`. See the [Julia matrices and views](docs/julia/matrices.md).
 - **Structured operands:** triangular/symmetric/Hermitian views, packed
   `PackedSymmetric`/`PackedHermitian`/`PackedTriangular` of both families,
   and LinearAlgebra's wrappers in any nesting.
 - **LinearAlgebra-style API:** `*`, `\`, `/`, `Jabr.mul!`, `lmul!`, `rmul!`,
   `ldiv!`, `rdiv!`, `gemmt!` and `rankupdate!` issue one kernel call each.
-  [`Jabr.BLAS`](docs/blas.md) mirrors `LinearAlgebra.BLAS` (levels 1–3) on
+  [`Jabr.BLAS`](docs/julia/blas.md) mirrors `LinearAlgebra.BLAS` (levels 1–3) on
   either backend. LinearAlgebra itself is an optional extension.
 - **BLAS-3 sugar:** `gemm!`, `syrk!`, `trsm!`, `herk!`, `symm!`, `hemm!`,
   `trmm!` and friends on any `AbstractMatrix`, with a per-task default
-  workspace. See [BLAS-3 sugar](docs/api.md).
+  workspace. See [Explicit BLAS calls](docs/julia/sugar.md).
 - **Zig API:** native matrix, vector and packed types with the same
   operations, in idiomatic Zig (explicit allocators, error unions, options
-  structs). See the [Zig matrix API](docs/zig.md).
+  structs). See the [Zig quick start](docs/zig/index.md).
 - **C ABI:** `libjabr` and [`jabr.h`](native/include/jabr.h) expose
   everything to C and other languages. See [C ABI](docs/capi.md).
 - **Julia kernels:** `Jabr.JuliaBlas3` — pure-Julia packed/blocked kernels with
@@ -69,8 +69,9 @@ extension. Zig uses only `std`, and the benchmark and docs checker use Julia
 ## Installation
 
 Requires Julia 1.12+ and/or Zig 0.17+, plus git 2.29+ to clone (the repository
-uses Git's SHA-256 object format). See [Installation](docs/index.md#installation)
-in the docs for step-by-step instructions.
+uses Git's SHA-256 object format). See the
+[Julia quick start](docs/julia/index.md) and
+[Zig quick start](docs/zig/index.md) for step-by-step instructions.
 
 ## Layout
 
@@ -111,7 +112,7 @@ examples/usage.jl       Julia usage example
 benchmark/bench_blas3.jl isolated paired/alternating Julia + Zig + OpenBLAS benchmark harness
 benchmark/bench_external.jl optional MKL/BLIS CBLAS external comparison
 benchmark/compare/      comparison with other libraries (own environment; run manually)
-docs/                   documentation (high-level APIs first, then kernels)
+docs/                   documentation (overview, julia/ and zig/ guides, shared references)
 scripts/check_docs.jl   docs validation (files, fences, links, embedded examples)
 scripts/build_docs.jl   static HTML docs renderer
 scripts/highlight.jl    build-time syntax highlighting for the docs
@@ -161,18 +162,26 @@ julia --startup-file=no scripts/build_docs.jl   # -> docs/site/index.html
 
 ### High-level API
 
-- [Julia matrix API](docs/julia.md): matrix types, element types, views,
-  packed matrices, operations and LinearAlgebra integration.
-- [`Jabr.BLAS`](docs/blas.md): `LinearAlgebra.BLAS`-compatible levels 1–3.
-- [Zig matrix API](docs/zig.md): native types and operations.
+- [Julia quick start](docs/julia/index.md): installation and first program.
+- [Julia matrices and views](docs/julia/matrices.md): matrix types, element
+  types, views, packed matrices.
+- [Julia operations and LinearAlgebra](docs/julia/operations.md): `*`, `\`,
+  `/`, in-place operations, and LinearAlgebra integration.
+- [`Jabr.BLAS`](docs/julia/blas.md): `LinearAlgebra.BLAS`-compatible levels 1–3.
+- [Zig quick start](docs/zig/index.md): build, test, and first program.
+- [Zig matrices, vectors and views](docs/zig/matrices.md): native types.
+- [Zig operations](docs/zig/operations.md): `mul`, `ldiv`, and BLAS-named
+  functions.
 - [C ABI](docs/capi.md): `libjabr`/`jabr.h`.
-- [BLAS-3 sugar](docs/api.md): `gemm!`/`syrk!`/`trsm!` on any
+- [Explicit BLAS calls](docs/julia/sugar.md) (Julia) and
+  [Zig explicit BLAS calls](docs/zig/sugar.md): `gemm!`/`syrk!`/`trsm!` on any
   `AbstractMatrix`, and Zig `MatrixView` options.
 
 ### Low-level kernels
 
-The level-1/2 kernels (`Jabr.JuliaBlas12`, Zig `Blas12(T)`) are documented in
-[BLAS-1/2 kernels](docs/blas12.md). For level 3, both implementations also
+The level-1/2 kernels and flat-buffer APIs are documented in the
+[Julia low-level kernels](docs/julia/low-level.md) and
+[Zig low-level kernels](docs/zig/low-level.md) pages. Both implementations also
 expose the original **row-major flat buffers** API
 with explicit leading dimensions in elements (`ld >= columns`) covering the
 full BLAS-3 surface (LAPACK/factorizations are intentionally out of scope):
@@ -432,7 +441,7 @@ Built-in Zig floats (`f16`, `f32`, `f64`, `f80`, `f128`, `c_longdouble`) use
 the same `jabr.Blas3(T)` entry point; `f32`/`f64` select the SIMD microkernel,
 `jabr.ComplexF32`/`ComplexF64` select split real/imaginary SIMD microkernels,
 and all others select the scalar generic microkernel. See
-[`docs/blas3.md`](docs/blas3.md) for the protocol and details.
+[`docs/zig/low-level.md`](docs/zig/low-level.md) for the protocol and details.
 
 ## Benchmarks
 
@@ -443,10 +452,12 @@ Benchmark results and methodology are in the docs:
 
 ## Documentation
 
-- [`docs/index.md`](docs/index.md) — overview and quick start
-- [`docs/api.md`](docs/api.md) — ergonomic matrix API, zero-copy wrappers, column-major mapping, workspaces, Zig `MatrixView`
+- [`docs/index.md`](docs/index.md) — choose a language guide and browse project references
+- **Julia guide:** [quick start](docs/julia/index.md), [matrices and views](docs/julia/matrices.md), [operations](docs/julia/operations.md), [explicit BLAS calls](docs/julia/sugar.md), [`Jabr.BLAS`](docs/julia/blas.md), [low-level kernels](docs/julia/low-level.md), [full example](docs/julia/examples.md)
+- **Zig guide:** [quick start](docs/zig/index.md), [matrices, vectors and views](docs/zig/matrices.md), [operations](docs/zig/operations.md), [explicit BLAS calls](docs/zig/sugar.md), [low-level kernels](docs/zig/low-level.md), [full example](docs/zig/examples.md)
+- [`docs/capi.md`](docs/capi.md) — C ABI
 - [`docs/architecture.md`](docs/architecture.md) — layout, module structure, threading and scalar protocol
-- [`docs/blas3.md`](docs/blas3.md) — kernel contracts, SIMD + generic scalar design, limits
+- [`docs/kernel-design.md`](docs/kernel-design.md) — kernel algorithms, SIMD + generic scalar design, limits
 - [`docs/benchmarking.md`](docs/benchmarking.md) — full 1/4/8-thread Julia/Zig/OpenBLAS results and methodology
 - [`docs/comparison.md`](docs/comparison.md) — comparison with other permissively licensed BLAS-3/matmul libraries
 

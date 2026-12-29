@@ -1,15 +1,8 @@
-# Julia matrix API
+# Matrices and views
 
-This page covers Jabr's high-level Julia API: the matrix types, structured
-views and packed matrices, and the LinearAlgebra-style operations on them.
-[`Jabr.BLAS`](blas.md) mirrors `LinearAlgebra.BLAS` function by function.
-[BLAS-3 sugar](api.md) documents the `gemm!`/`syrk!`/`trsm!`-style calls. The
-[low-level kernels](blas12.md) are documented last.
-
-Jabr depends on no packages, not even `LinearAlgebra`. Its operations are its
-own functions (`Jabr.mul!`, `Jabr.ldiv!`, ...). When `LinearAlgebra` is
-loaded, a package extension routes LinearAlgebra's functions and wrapper
-types to them as well (see [LinearAlgebra integration](#linearalgebra-integration)).
+This page covers Jabr's Julia-facing matrix types, structured views, packed
+matrices, and element types. For operations on them, see
+[Operations and LinearAlgebra](operations.md).
 
 ## Matrix types
 
@@ -60,7 +53,7 @@ S = similar(A, ComplexF64, (4, 4))          # same family and layout
   or a contiguous view of one. Bad sizes or leading dimensions throw
   `DimensionMismatch`.
 - `rowmajor(...)`, `colmajor(...)` and `unbox(A)` are the zero-copy helpers of
-  the [BLAS-3 sugar](api.md#zero-copy-matrix-wrappers). `unbox` returns the
+  the [BLAS-3 sugar](sugar.md#zero-copy-matrix-wrappers). `unbox` returns the
   `Matrix` (or its `transpose`) over the same memory when `A` is unpadded.
 - `storage(A)` returns the stored elements as a view of the `Memory`, and
   `layout(A)` returns `RowMajor()` or `ColMajor()`.
@@ -166,89 +159,3 @@ Z = ZigPackedSymmetric(P)                           # same memory, Zig kernels
   touch only the stored triangle (SPR/SPR2, HPR/HPR2).
 
 Every operation in the next section accepts packed matrices on either side.
-
-## Operations
-
-`*`, `\` and `/` are extended for Jabr's types. The in-place functions are
-`Jabr`'s own, follow LinearAlgebra's signatures, and are not exported (so they
-never clash with LinearAlgebra's):
-
-| Call | Meaning |
-|---|---|
-| `A * B`, `A * x` | product; the result has the family and layout of the first Jabr factor |
-| `Jabr.mul!(C, A, B, α=true, β=false)` | `C = α A B + β C` |
-| `Jabr.lmul!(A, B)`, `Jabr.rmul!(B, A)` | `B = A B`, `B = B A` in place |
-| `A \ B`, `Jabr.ldiv!(A, B)`, `Jabr.ldiv!(Y, A, B)` | triangular solve `A X = B` |
-| `B / A`, `Jabr.rdiv!(B, A)` | triangular solve `X A = B` |
-| `gemmt!(C, A, B, α=true, β=false; uplo=:U)` | one triangle of `α A B + β C` (GEMMT) |
-| `rankupdate!(P, x[, y], α)` | packed rank-1/2 update |
-
-Each call inspects the structure of its operands and issues one kernel call:
-
-| Operands | Kernel |
-|---|---|
-| dense × dense | GEMM |
-| symmetric/Hermitian (view, wrapper or packed) × dense, either side | SYMM/HEMM, or SPMV per column for packed |
-| triangular (view, wrapper or packed) × dense, either side | TRMM (TPMV per column for packed) |
-| triangular `\` dense, dense `/` triangular | TRSM (TPSV per column for packed) |
-| structured × structured | one factor is materialized, then the rules above |
-| matrix × vector | GEMV, SYMV/HEMV, TRMV, SPMV/TPMV |
-
-`transpose`, `adjoint` and `conjview` are absorbed into the kernel flags with no
-copies, including nested combinations such as the adjoint of a conjugated
-Hermitian view. Mixed layouts and mixed families are fine.
-
-The semantics follow LinearAlgebra:
-
-- **Strong zero**: with `β == 0`, `C` is overwritten, so `NaN`s in `C` do not
-  propagate. With `α == 0`, `C` is only scaled by `β`.
-- **Aliasing**: `mul!` throws `ArgumentError` when `C` shares memory with `A`
-  or `B`.
-- **Dimensions**: mismatches throw `DimensionMismatch` with LinearAlgebra's
-  messages.
-- **Element types**: mixed element types are promoted. A real triangular
-  factor can divide a complex right-hand side, for example. In-place
-  operations keep the destination's type.
-- **Solves**: `\`, `/`, `ldiv!` and `rdiv!` need a triangular factor. General
-  matrices throw `ArgumentError`, because factorizations (LU, Cholesky, ...)
-  are out of Jabr's BLAS-level scope.
-
-The worker count is `Jabr.BLAS.get_num_threads()`, which defaults to 1; change
-it with `Jabr.BLAS.set_num_threads(n)`. The backend follows the output: a `Jabr.Zig` output runs the Zig kernels with
-a cached Zig workspace. Any other output (a Julia-family matrix, `Matrix`, a
-view) runs the Julia kernels. Products and solves with a packed matrix run on
-the packed matrix's family instead. The workspace is cached per task and element
-type (see [BLAS-3 sugar](api.md#default-workspace-and-growth-policy)). `*`,
-`\` and `/` run on the family of their result, which is the family of the
-first Jabr factor.
-
-## LinearAlgebra integration
-
-When `LinearAlgebra` is loaded, the `JabrLinearAlgebraExt` extension adds two
-things:
-
-- `LinearAlgebra.mul!`, `lmul!`, `rmul!`, `ldiv!` and `rdiv!` call the Jabr
-  versions for Jabr operands. These are layout matrices, views and packed
-  matrices, plus LinearAlgebra wrappers around layout matrices. The extension
-  does not take over plain `Matrix` arithmetic, which would be type piracy.
-- LinearAlgebra's wrappers are understood as operands, nested in any order:
-  `Transpose`, `Adjoint`, `LowerTriangular`, `UpperTriangular`,
-  `UnitLowerTriangular`, `UnitUpperTriangular`, `Symmetric` and `Hermitian`.
-  For example, `Symmetric(adjoint(A), :L)`, `transpose(LowerTriangular(A))`,
-  `LowerTriangular(Symmetric(A))` (the lower triangle of the symmetric
-  matrix), `Hermitian(transpose(A))` and `Adjoint(PackedHermitian(...))` all
-  map onto the same kernel calls as Jabr's own views.
-
-```julia
-using Jabr, LinearAlgebra
-A = ZigColMajorMatrix(rand(100, 100)); B = ZigRowMajorMatrix(rand(100, 100))
-C = similar(A)
-mul!(C, Symmetric(A, :L), B)            # Zig SYMM
-X = UpperTriangular(A)' \ B             # Zig TRSM
-mul!(C, transpose(LowerTriangular(A)), B, 2.0, 1.0)
-```
-
-The test suite ports the BLAS-level parts of LinearAlgebra's own tests
-(`blas.jl`, `matmul.jl`, `testtriag.jl`/`triangular.jl` and `symmetric.jl`) and
-runs them for both families and layouts. Each deliberate difference is marked
-`# Jabr:`.
