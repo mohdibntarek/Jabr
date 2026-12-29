@@ -49,6 +49,8 @@ nav.sidebar a { display:block; padding:.32rem .55rem; margin:.12rem 0;
   border-radius:6px; color:var(--fg); text-decoration:none; font-size:.94rem; }
 nav.sidebar a:hover { background:var(--border); }
 nav.sidebar a.active { background:var(--accent); color:#fff; font-weight:600; }
+nav.sidebar a.source { margin-top:1rem; border-top:1px solid var(--border);
+  border-radius:0; padding-top:.75rem; color:var(--muted); }
 main { padding:2rem 2.5rem 4rem; max-width:1050px; }
 h1,h2,h3 { line-height:1.25; margin-top:1.6em; }
 h1 { margin-top:0; border-bottom:1px solid var(--border); padding-bottom:.35rem; }
@@ -191,6 +193,8 @@ function page_title(html::String, fallback::String)
     return strip(t)
 end
 
+const SOURCE_URL = "https://github.com/mohdibntarek/Jabr"
+
 function render_page(slug, title, source, current)
     md = Markdown.parse(read(source, String))
     body = sprint(io -> show(io, MIME("text/html"), md))
@@ -216,6 +220,7 @@ function render_page(slug, title, source, current)
 <h1>Jabr</h1>
 <p>Matrix algebra in Julia and Zig</p>
 $(nav)
+<a class="source" href="$(SOURCE_URL)">Source on GitHub ↗</a>
 </nav>
 <main>
 $(body)
