@@ -23,17 +23,17 @@ const FastFloat = Union{RealFloat,ComplexFloat}
 # ---------------------------------------------------------------------------
 
 # Public defaults (Float64 tuning); the kernels pick the per-type geometry
-# below.  The reduced block parameters keep the packed panels cache-resident.
+# below. These are fixed tables (unlike Zig, they are not derived from the
+# host's cache sizes) tuned for large-L2/L3 x86 parts: the packed A block
+# (MC*KC) targets L2 and the packed B panel (KC*NC) targets L3. A Float64
+# workspace therefore holds roughly 20 MB of packing buffers; reuse it.
 const MR = 4
 const KC = 1024
 const MC = 288
 const NC = 2304
-const SB = 96
 const NB_TRSM = 64
 const TRSM_LEAF = 64
 const TRSM_REC_MIN = 1536
-const KUNROLL = 4
-const MIN_PANEL = 1 << 20
 
 @inline _align_up(x::Int, a::Int) = cld(x, a) * a
 
@@ -215,7 +215,7 @@ end
     throw(ArgumentError("invalid transpose option '$c' (expected 'N', 'T', or 'C')"))
 end
 
-@inline function _check_gemm_trans(C, ldc, A, lda, B, ldb, m, n, k, ta::Int, tb::Int; require_symmetric_ld::Bool=true)
+@inline function _check_gemm_trans(C, ldc, A, lda, B, ldb, m, n, k, ta::Int, tb::Int)
     Base.require_one_based_indexing(C, A, B)
     (m >= 0 && n >= 0 && k >= 0) || throw(ArgumentError("negative GEMM dimension"))
     ldc >= max(n, 1) || throw(DimensionMismatch("ldc must be >= n"))
@@ -1168,6 +1168,9 @@ function _gemm_packed_core!(ctx::_GemmCtx{T}, nt::Int) where {T}
         return nothing
     end
     nw = min(nt, max(1, cld(n, _nr(T))))
+    if nw < nt && _gemm_row_split!(ctx, nt)
+        return nothing
+    end
     if nw <= 1
         _gemm_strip_worker!(T, ctx, 0, 1)
     else
@@ -1176,6 +1179,38 @@ function _gemm_packed_core!(ctx::_GemmCtx{T}, nt::Int) where {T}
         end
     end
     return nothing
+end
+
+# Tall-skinny plain GEMM: too few column strips for `nt` workers, so split
+# rows instead. Each task packs its own copy of the (narrow) B panel into a
+# private slot. Triangular stores and symmetric A reads use absolute row
+# indices, so only `mode == 0` without a symmetric A qualifies. Returns false
+# (doing nothing) when the split does not apply.
+function _gemm_row_split!(ctx::_GemmCtx{T}, nt::Int) where {T}
+    (ctx.mode == 0 && !ctx.asym) || return false
+    MRv, NRv = _mr(T), _nr(T)
+    want = min(nt, ctx.m ÷ MRv)
+    want >= 2 || return false
+    rows = _align_up(cld(ctx.m, want), MRv)
+    nw = cld(ctx.m, rows)
+    slot = _align_up(min(ctx.n, _nc(T)), NRv)
+    # The packed-B buffer holds at least NC + 2*nt*NR columns (see _b_need).
+    (nw >= 2 && nw * slot <= _nc(T) + 2 * nt * NRv) || return false
+    KCPT = _kcp(T); MCv = _mc(T)
+    @sync for t in 0:(nw - 1)
+        r0 = t * rows
+        mt = min(rows, ctx.m - r0)
+        sub = _GemmCtx{T}(
+            _padd(ctx.c, r0 * ctx.ldc), ctx.ldc,
+            ctx.atr ? _padd(ctx.a, r0) : _padd(ctx.a, r0 * ctx.lda), ctx.lda,
+            ctx.atr, ctx.acj, ctx.asym, ctx.aherm,
+            ctx.b, ctx.ldb, ctx.btr, ctx.bcj, ctx.bsym, ctx.bherm,
+            mt, ctx.n, ctx.k, ctx.alpha, ctx.mode, ctx.upper,
+            _padd(ctx.ap, t * MCv * KCPT), _padd(ctx.bp, t * KCPT * slot),
+        )
+        Threads.@spawn _gemm_strip_worker!(T, sub, 0, 1)
+    end
+    return true
 end
 
 @inline function _trans_flags(tr::Int)
@@ -1748,88 +1783,6 @@ function _trmm_right_diag_block!(
     return nothing
 end
 
-function _trmm_left_serial!(
-    ::Type{T}, A::Ptr{T}, lda::Int, B::Ptr{T}, ldb::Int,
-    m::Int, n::Int, tr::Bool, cj::Bool, unit::Bool, upper::Bool,
-    ap::Ptr{T}, bp::Ptr{T},
-) where {T}
-    nb = NB_TRSM
-    nblocks = cld(m, nb)
-    if !upper
-        ib = nblocks - 1
-        while ib >= 0
-            r0 = ib * nb
-            jb = min(nb, m - r0)
-            _trmm_left_diag_block!(T, A, lda, B, ldb, r0, jb, n, tr, cj, unit, upper)
-            for jb2 in 0:(ib - 1)
-                c0 = jb2 * nb
-                kb = min(nb, m - c0)
-                ptr, ptr_tr, ptr_cj = _tri_block_left(T, A, lda, r0, c0, tr, cj)
-                _gemm_update!(T, _padd(B, r0 * ldb), ldb, ptr, lda, ptr_tr, ptr_cj,
-                              _padd(B, c0 * ldb), ldb, false, false,
-                              jb, n, kb, one(T), ap, bp, 1)
-            end
-            ib -= 1
-        end
-    else
-        for ib in 0:(nblocks - 1)
-            r0 = ib * nb
-            jb = min(nb, m - r0)
-            _trmm_left_diag_block!(T, A, lda, B, ldb, r0, jb, n, tr, cj, unit, upper)
-            for jb2 in (ib + 1):(nblocks - 1)
-                c0 = jb2 * nb
-                kb = min(nb, m - c0)
-                ptr, ptr_tr, ptr_cj = _tri_block_left(T, A, lda, r0, c0, tr, cj)
-                _gemm_update!(T, _padd(B, r0 * ldb), ldb, ptr, lda, ptr_tr, ptr_cj,
-                              _padd(B, c0 * ldb), ldb, false, false,
-                              jb, n, kb, one(T), ap, bp, 1)
-            end
-        end
-    end
-    return nothing
-end
-
-function _trmm_right_serial!(
-    ::Type{T}, A::Ptr{T}, lda::Int, B::Ptr{T}, ldb::Int,
-    m::Int, n::Int, tr::Bool, cj::Bool, unit::Bool, upper::Bool,
-    ap::Ptr{T}, bp::Ptr{T},
-) where {T}
-    nb = NB_TRSM
-    nblocks = cld(n, nb)
-    if !upper
-        for ib in 0:(nblocks - 1)
-            c0 = ib * nb
-            jb = min(nb, n - c0)
-            _trmm_right_diag_block!(T, A, lda, B, ldb, m, c0, jb, tr, cj, unit, upper)
-            for qb in (ib + 1):(nblocks - 1)
-                q0 = qb * nb
-                qb_len = min(nb, n - q0)
-                ptr, ptr_tr, ptr_cj = _tri_block_right(T, A, lda, q0, c0, tr, cj)
-                _gemm_update!(T, _padd(B, c0), ldb, _padd(B, q0), ldb, false, false,
-                              ptr, lda, ptr_tr, ptr_cj,
-                              m, jb, qb_len, one(T), ap, bp, 1)
-            end
-        end
-    else
-        ib = nblocks - 1
-        while ib >= 0
-            c0 = ib * nb
-            jb = min(nb, n - c0)
-            _trmm_right_diag_block!(T, A, lda, B, ldb, m, c0, jb, tr, cj, unit, upper)
-            for qb in 0:(ib - 1)
-                q0 = qb * nb
-                qb_len = min(nb, n - q0)
-                ptr, ptr_tr, ptr_cj = _tri_block_right(T, A, lda, q0, c0, tr, cj)
-                _gemm_update!(T, _padd(B, c0), ldb, _padd(B, q0), ldb, false, false,
-                              ptr, lda, ptr_tr, ptr_cj,
-                              m, jb, qb_len, one(T), ap, bp, 1)
-            end
-            ib -= 1
-        end
-    end
-    return nothing
-end
-
 @inline function _blk_split(n::Int)
     h0 = n ÷ 2
     (h0 <= NB_TRSM) && return h0
@@ -1914,7 +1867,7 @@ end
 function _trsm_left_blocked!(
     ::Type{T}, A::Ptr{T}, lda::Int, X::Ptr{T}, ldx::Int,
     m::Int, nrhs::Int, tr::Bool, cj::Bool, unit::Bool, upper::Bool,
-    ap::Ptr{T}, bp::Ptr{T},
+    ap::Ptr{T}, bp::Ptr{T}, bcols::Int=_nc(T), unt::Int=1,
 ) where {T}
     nb = NB_TRSM
     if !upper
@@ -1928,7 +1881,7 @@ function _trsm_left_blocked!(
                 ptr, ptr_tr, ptr_cj = _tri_block_left(T, A, lda, k0, j0, tr, cj)
                 _gemm_update!(T, _padd(X, k0 * ldx), ldx, ptr, lda, ptr_tr, ptr_cj,
                               _padd(X, j0 * ldx), ldx, false, false,
-                              m - k0, nrhs, jb, -one(T), ap, bp, 1)
+                              m - k0, nrhs, jb, -one(T), ap, bp, unt, bcols)
             end
             j0 += jb
         end
@@ -1943,7 +1896,7 @@ function _trsm_left_blocked!(
                 ptr, ptr_tr, ptr_cj = _tri_block_left(T, A, lda, 0, j0, tr, cj)
                 _gemm_update!(T, X, ldx, ptr, lda, ptr_tr, ptr_cj,
                               _padd(X, j0 * ldx), ldx, false, false,
-                              j0, nrhs, jb, -one(T), ap, bp, 1)
+                              j0, nrhs, jb, -one(T), ap, bp, unt, bcols)
             end
             j2 = j0
         end
@@ -1954,28 +1907,28 @@ end
 function _trsm_left_rec!(
     ::Type{T}, A::Ptr{T}, lda::Int, X::Ptr{T}, ldx::Int,
     m::Int, nrhs::Int, tr::Bool, cj::Bool, unit::Bool, upper::Bool,
-    ap::Ptr{T}, bp::Ptr{T},
+    ap::Ptr{T}, bp::Ptr{T}, bcols::Int=_nc(T), unt::Int=1,
 ) where {T}
     if m <= TRSM_REC_MIN
         return _trsm_left_blocked!(T, A, lda, X, ldx, m, nrhs, tr, cj, unit,
-                                   upper, ap, bp)
+                                   upper, ap, bp, bcols, unt)
     end
     h = _blk_split(m)
     if !upper
-        _trsm_left_rec!(T, A, lda, X, ldx, h, nrhs, tr, cj, unit, upper, ap, bp)
+        _trsm_left_rec!(T, A, lda, X, ldx, h, nrhs, tr, cj, unit, upper, ap, bp, bcols, unt)
         ptr, ptr_tr, ptr_cj = _tri_block_left(T, A, lda, h, 0, tr, cj)
         _gemm_update!(T, _padd(X, h * ldx), ldx, ptr, lda, ptr_tr, ptr_cj,
-                      X, ldx, false, false, m - h, nrhs, h, -one(T), ap, bp, 1)
+                      X, ldx, false, false, m - h, nrhs, h, -one(T), ap, bp, unt, bcols)
         _trsm_left_rec!(T, _padd(A, h * lda + h), lda, _padd(X, h * ldx), ldx,
-                        m - h, nrhs, tr, cj, unit, upper, ap, bp)
+                        m - h, nrhs, tr, cj, unit, upper, ap, bp, bcols, unt)
     else
         _trsm_left_rec!(T, _padd(A, h * lda + h), lda, _padd(X, h * ldx), ldx,
-                        m - h, nrhs, tr, cj, unit, upper, ap, bp)
+                        m - h, nrhs, tr, cj, unit, upper, ap, bp, bcols, unt)
         ptr, ptr_tr, ptr_cj = _tri_block_left(T, A, lda, 0, h, tr, cj)
         _gemm_update!(T, X, ldx, ptr, lda, ptr_tr, ptr_cj,
                       _padd(X, h * ldx), ldx, false, false,
-                      h, nrhs, m - h, -one(T), ap, bp, 1)
-        _trsm_left_rec!(T, A, lda, X, ldx, h, nrhs, tr, cj, unit, upper, ap, bp)
+                      h, nrhs, m - h, -one(T), ap, bp, unt, bcols)
+        _trsm_left_rec!(T, A, lda, X, ldx, h, nrhs, tr, cj, unit, upper, ap, bp, bcols, unt)
     end
     return nothing
 end
@@ -1983,7 +1936,7 @@ end
 function _trsm_right_blocked!(
     ::Type{T}, A::Ptr{T}, lda::Int, X::Ptr{T}, ldx::Int,
     m::Int, n::Int, tr::Bool, cj::Bool, unit::Bool, upper::Bool,
-    ap::Ptr{T}, bp::Ptr{T}, bcols::Int=_nc(T),
+    ap::Ptr{T}, bp::Ptr{T}, bcols::Int=_nc(T), unt::Int=1,
 ) where {T}
     nb = NB_TRSM
     if !upper
@@ -1997,7 +1950,7 @@ function _trsm_right_blocked!(
                 ptr, ptr_tr, ptr_cj = _tri_block_right(T, A, lda, j0, 0, tr, cj)
                 _gemm_update!(T, X, ldx, _padd(X, j0), ldx, false, false,
                               ptr, lda, ptr_tr, ptr_cj,
-                              m, j0, jb, -one(T), ap, bp, 1, bcols)
+                              m, j0, jb, -one(T), ap, bp, unt, bcols)
             end
             jb_end = j0
         end
@@ -2011,7 +1964,7 @@ function _trsm_right_blocked!(
                 ptr, ptr_tr, ptr_cj = _tri_block_right(T, A, lda, j0, j0 + jb, tr, cj)
                 _gemm_update!(T, _padd(X, j0 + jb), ldx, _padd(X, j0), ldx, false, false,
                               ptr, lda, ptr_tr, ptr_cj,
-                              m, n - j0 - jb, jb, -one(T), ap, bp, 1, bcols)
+                              m, n - j0 - jb, jb, -one(T), ap, bp, unt, bcols)
             end
             j0 += jb
         end
@@ -2022,29 +1975,29 @@ end
 function _trsm_right_rec!(
     ::Type{T}, A::Ptr{T}, lda::Int, X::Ptr{T}, ldx::Int,
     m::Int, n::Int, tr::Bool, cj::Bool, unit::Bool, upper::Bool,
-    ap::Ptr{T}, bp::Ptr{T}, bcols::Int=_nc(T),
+    ap::Ptr{T}, bp::Ptr{T}, bcols::Int=_nc(T), unt::Int=1,
 ) where {T}
     if n <= TRSM_REC_MIN
         return _trsm_right_blocked!(T, A, lda, X, ldx, m, n, tr, cj, unit,
-                                    upper, ap, bp, bcols)
+                                    upper, ap, bp, bcols, unt)
     end
     h = _blk_split(n)
     if !upper
         _trsm_right_rec!(T, _padd(A, h * lda + h), lda, _padd(X, h), ldx,
-                         m, n - h, tr, cj, unit, upper, ap, bp, bcols)
+                         m, n - h, tr, cj, unit, upper, ap, bp, bcols, unt)
         ptr, ptr_tr, ptr_cj = _tri_block_right(T, A, lda, h, 0, tr, cj)
         _gemm_update!(T, X, ldx, _padd(X, h), ldx, false, false,
                       ptr, lda, ptr_tr, ptr_cj,
-                      m, h, n - h, -one(T), ap, bp, 1, bcols)
-        _trsm_right_rec!(T, A, lda, X, ldx, m, h, tr, cj, unit, upper, ap, bp, bcols)
+                      m, h, n - h, -one(T), ap, bp, unt, bcols)
+        _trsm_right_rec!(T, A, lda, X, ldx, m, h, tr, cj, unit, upper, ap, bp, bcols, unt)
     else
-        _trsm_right_rec!(T, A, lda, X, ldx, m, h, tr, cj, unit, upper, ap, bp, bcols)
+        _trsm_right_rec!(T, A, lda, X, ldx, m, h, tr, cj, unit, upper, ap, bp, bcols, unt)
         ptr, ptr_tr, ptr_cj = _tri_block_right(T, A, lda, 0, h, tr, cj)
         _gemm_update!(T, _padd(X, h), ldx, X, ldx, false, false,
                       ptr, lda, ptr_tr, ptr_cj,
-                      m, n - h, h, -one(T), ap, bp, 1, bcols)
+                      m, n - h, h, -one(T), ap, bp, unt, bcols)
         _trsm_right_rec!(T, _padd(A, h * lda + h), lda, _padd(X, h), ldx,
-                         m, n - h, tr, cj, unit, upper, ap, bp, bcols)
+                         m, n - h, tr, cj, unit, upper, ap, bp, bcols, unt)
     end
     return nothing
 end
@@ -2129,10 +2082,6 @@ end
 # ---------------------------------------------------------------------------
 # Symmetric / Hermitian rank-k updates
 # ---------------------------------------------------------------------------
-
-@inline function _rankk_geometry(::Type{T}, n::Int, k::Int, upper::Bool) where {T}
-    return upper ? 2 : 1
-end
 
 function _scale_tri_generic!(::Type{T}, C::AbstractVector{T}, ldc::Int, n::Int,
                               beta::T, upper::Bool) where {T}
@@ -2483,7 +2432,7 @@ end
 function _trmm_left_rec!(
     ::Type{T}, A::Ptr{T}, lda::Int, B::Ptr{T}, ldb::Int,
     m::Int, n::Int, tr::Bool, cj::Bool, unit::Bool, upper::Bool,
-    ap::Ptr{T}, bp::Ptr{T},
+    ap::Ptr{T}, bp::Ptr{T}, bcols::Int=_nc(T), unt::Int=1,
 ) where {T}
     if m <= TRSM_LEAF
         return _trmm_left_diag_block!(T, A, lda, B, ldb, 0, m, n, tr, cj, unit, upper)
@@ -2491,20 +2440,20 @@ function _trmm_left_rec!(
     h = _blk_split(m)
     if !upper
         _trmm_left_rec!(T, _padd(A, h * lda + h), lda, _padd(B, h * ldb), ldb,
-                        m - h, n, tr, cj, unit, upper, ap, bp)
+                        m - h, n, tr, cj, unit, upper, ap, bp, bcols, unt)
         ptr, ptr_tr, ptr_cj = _tri_block_left(T, A, lda, h, 0, tr, cj)
         _gemm_update!(T, _padd(B, h * ldb), ldb, ptr, lda, ptr_tr, ptr_cj,
                       B, ldb, false, false,
-                      m - h, n, h, one(T), ap, bp, 1)
-        _trmm_left_rec!(T, A, lda, B, ldb, h, n, tr, cj, unit, upper, ap, bp)
+                      m - h, n, h, one(T), ap, bp, unt, bcols)
+        _trmm_left_rec!(T, A, lda, B, ldb, h, n, tr, cj, unit, upper, ap, bp, bcols, unt)
     else
-        _trmm_left_rec!(T, A, lda, B, ldb, h, n, tr, cj, unit, upper, ap, bp)
+        _trmm_left_rec!(T, A, lda, B, ldb, h, n, tr, cj, unit, upper, ap, bp, bcols, unt)
         ptr, ptr_tr, ptr_cj = _tri_block_left(T, A, lda, 0, h, tr, cj)
         _gemm_update!(T, B, ldb, ptr, lda, ptr_tr, ptr_cj,
                       _padd(B, h * ldb), ldb, false, false,
-                      h, n, m - h, one(T), ap, bp, 1)
+                      h, n, m - h, one(T), ap, bp, unt, bcols)
         _trmm_left_rec!(T, _padd(A, h * lda + h), lda, _padd(B, h * ldb), ldb,
-                        m - h, n, tr, cj, unit, upper, ap, bp)
+                        m - h, n, tr, cj, unit, upper, ap, bp, bcols, unt)
     end
     return nothing
 end
@@ -2512,28 +2461,28 @@ end
 function _trmm_right_rec!(
     ::Type{T}, A::Ptr{T}, lda::Int, B::Ptr{T}, ldb::Int,
     m::Int, n::Int, tr::Bool, cj::Bool, unit::Bool, upper::Bool,
-    ap::Ptr{T}, bp::Ptr{T}, bcols::Int=_nc(T),
+    ap::Ptr{T}, bp::Ptr{T}, bcols::Int=_nc(T), unt::Int=1,
 ) where {T}
     if n <= TRSM_LEAF
         return _trmm_right_diag_block!(T, A, lda, B, ldb, m, 0, n, tr, cj, unit, upper)
     end
     h = _blk_split(n)
     if !upper
-        _trmm_right_rec!(T, A, lda, B, ldb, m, h, tr, cj, unit, upper, ap, bp, bcols)
+        _trmm_right_rec!(T, A, lda, B, ldb, m, h, tr, cj, unit, upper, ap, bp, bcols, unt)
         ptr, ptr_tr, ptr_cj = _tri_block_right(T, A, lda, h, 0, tr, cj)
         _gemm_update!(T, B, ldb, _padd(B, h), ldb, false, false,
                       ptr, lda, ptr_tr, ptr_cj,
-                      m, h, n - h, one(T), ap, bp, 1, bcols)
+                      m, h, n - h, one(T), ap, bp, unt, bcols)
         _trmm_right_rec!(T, _padd(A, h * lda + h), lda, _padd(B, h), ldb,
-                         m, n - h, tr, cj, unit, upper, ap, bp, bcols)
+                         m, n - h, tr, cj, unit, upper, ap, bp, bcols, unt)
     else
         _trmm_right_rec!(T, _padd(A, h * lda + h), lda, _padd(B, h), ldb,
-                         m, n - h, tr, cj, unit, upper, ap, bp, bcols)
+                         m, n - h, tr, cj, unit, upper, ap, bp, bcols, unt)
         ptr, ptr_tr, ptr_cj = _tri_block_right(T, A, lda, 0, h, tr, cj)
         _gemm_update!(T, _padd(B, h), ldb, B, ldb, false, false,
                       ptr, lda, ptr_tr, ptr_cj,
-                      m, n - h, h, one(T), ap, bp, 1, bcols)
-        _trmm_right_rec!(T, A, lda, B, ldb, m, h, tr, cj, unit, upper, ap, bp, bcols)
+                      m, n - h, h, one(T), ap, bp, unt, bcols)
+        _trmm_right_rec!(T, A, lda, B, ldb, m, h, tr, cj, unit, upper, ap, bp, bcols, unt)
     end
     return nothing
 end
@@ -2547,11 +2496,14 @@ function _tri_threaded!(
     apbase = pointer(ws.a)
     bpbase = pointer(ws.b)
     MCv = _mc(T); NCv = _nc(T); NRv = _nr(T); KCPT = _kcp(T)
-    if nt <= 1
+    # Too few RHS columns to split well on the left: solve serially but run
+    # the trailing GEMM updates threaded (they split rows when narrow).
+    unt = side_left && nt > 1 && n < 8 * nt ? nt : 1
+    if nt <= 1 || unt > 1
         if trmm
             if side_left
                 _trmm_left_rec!(T, pointer(A), Int(lda), pointer(X), Int(ldx),
-                                m, n, tr, cj, unit, upper, apbase, bpbase)
+                                m, n, tr, cj, unit, upper, apbase, bpbase, NCv, unt)
             else
                 _trmm_right_rec!(T, pointer(A), Int(lda), pointer(X), Int(ldx),
                                  m, n, tr, cj, unit, upper, apbase, bpbase)
@@ -2559,7 +2511,7 @@ function _tri_threaded!(
         else
             if side_left
                 _trsm_left_rec!(T, pointer(A), Int(lda), pointer(X), Int(ldx),
-                                m, n, tr, cj, unit, upper, apbase, bpbase)
+                                m, n, tr, cj, unit, upper, apbase, bpbase, NCv, unt)
             else
                 _trsm_right_rec!(T, pointer(A), Int(lda), pointer(X), Int(ldx),
                                  m, n, tr, cj, unit, upper, apbase, bpbase)
@@ -2748,7 +2700,7 @@ function trsm_upper!(
                  side='L', uplo='U', transa='N', diag='N', threads=threads)
 end
 
-# Correct generic TRMM helper (the earlier stub is replaced below).
+# Generic (non-packed) TRMM helper.
 function _trmm_generic_direct!(
     ::Type{T}, A::AbstractVector{T}, lda::Int, B::AbstractVector{T}, ldb::Int,
     m::Int, n::Int, alpha::T, side_left::Bool, upper::Bool,

@@ -80,7 +80,11 @@ pub fn Blas3(comptime Real: type) type {
             .min_panel = 1 << 18,
         };
 
-    const cplx_mr: usize = if (base_cfg.lanes >= 8) 4 else 2;
+    // Complex microkernel registers: 2*mr*cnrv accumulators (re/im), 2*cnrv B
+    // vectors and 3 broadcasts, with cnrv = cplx_nr / lanes = 2. Use mr = 4
+    // only when that fits the register file (e.g. not f32 on AVX2).
+    const cplx_regs = config.Arch.registerCount(config.arch);
+    const cplx_mr: usize = if (base_cfg.lanes >= 8 and 2 * 4 * 2 + 2 * 2 + 3 <= cplx_regs) 4 else 2;
     const cplx_nr: usize = 2 * base_cfg.lanes;
     const cplx_mc: usize = @max(cplx_mr, ((base_cfg.mc / 2) / cplx_mr) * cplx_mr);
     const cplx_nc: usize = @max(cplx_nr, ((base_cfg.nc / 2) / cplx_nr) * cplx_nr);
@@ -123,7 +127,6 @@ pub fn Blas3(comptime Real: type) type {
         pub const MC: usize = cfg.mc;
         pub const KC: usize = cfg.kc;
         pub const NC: usize = cfg.nc;
-        pub const SB: usize = 96;
         pub const NB_TRSM: usize = cfg.nb_trsm;
         pub const TRSM_LEAF: usize = cfg.trsm_leaf;
         pub const TRSM_REC_MIN: usize = cfg.trsm_rec_min;
@@ -135,6 +138,11 @@ pub fn Blas3(comptime Real: type) type {
                 if (nr % vw != 0) @compileError("nr must be a multiple of the vector width");
                 if (mr * nrv + nrv + 1 > config.Arch.registerCount(config.arch))
                     @compileError("SIMD microkernel does not fit the register file");
+            }
+            if (is_cplx) {
+                const cnrv_c = nr / vw;
+                if (2 * mr * cnrv_c + 2 * cnrv_c + 3 > config.Arch.registerCount(config.arch))
+                    @compileError("complex SIMD microkernel does not fit the register file");
             }
             if (MC % MR != 0) @compileError("MC must be a multiple of MR");
             if (NC % NR != 0) @compileError("NC must be a multiple of NR");
@@ -1260,16 +1268,66 @@ pub fn Blas3(comptime Real: type) type {
 
         fn launchGemm(ws: *Workspace, requested: usize, work: usize, ncols: usize, ctx: *const GemmCtx) void {
             const t = effectiveThreads(ws, requested, work, ncols);
-            if (t <= 1) {
-                gemmStrip(ctx, 0, 1);
-            } else {
+            if (t > 1) {
                 ws.pool.run(.{ .ctx = @ptrCast(ctx), .runFn = gemmJobRun }, t);
+                return;
             }
+            // Too few column strips (tall-skinny C): split rows instead.
+            if (rowSplit(ws, requested, work, ctx)) |job| {
+                ws.pool.run(.{ .ctx = @ptrCast(&job), .runFn = gemmRowJobRun }, job.nworkers);
+                return;
+            }
+            gemmStrip(ctx, 0, 1);
+        }
+
+        const RowJob = struct {
+            g: *const GemmCtx,
+            rows: usize, // rows per worker (multiple of MR)
+            slot: usize, // packed-B columns per worker (multiple of NR)
+            nworkers: usize,
+        };
+
+        /// Row partition for a plain GEMM whose output is too narrow to split
+        /// by columns. Each worker packs its own copy of the (narrow) B panel.
+        fn rowSplit(ws: *const Workspace, requested: usize, work: usize, g: *const GemmCtx) ?RowJob {
+            if (requested <= 1 or work < MIN_PANEL) return null;
+            // Triangular stores and symmetric A reads use absolute row indices.
+            if (g.mode != .full or g.a_sym != .none) return null;
+            const want = @min(requested, ws.max_threads, g.m / MR);
+            if (want < 2) return null;
+            const rows = alignUp((g.m + want - 1) / want, MR);
+            const nworkers = (g.m + rows - 1) / rows;
+            const slot = alignUp(@min(g.n, NC), NR);
+            // Per-worker B slots must fit the shared packed-B buffer.
+            if (nworkers < 2 or nworkers * slot > ws.b.len / KCP) return null;
+            return .{ .g = g, .rows = rows, .slot = slot, .nworkers = nworkers };
+        }
+
+        fn gemmRowJobRun(ctx: *const anyopaque, worker: usize, nworkers: usize) void {
+            _ = nworkers;
+            const job: *const RowJob = @ptrCast(@alignCast(ctx));
+            const g = job.g;
+            const r0 = worker * job.rows;
+            if (r0 >= g.m) return;
+            var sub = g.*;
+            sub.c = g.c + r0 * g.ldc;
+            sub.a = if (g.a_trans == .no) g.a + r0 * g.lda else g.a + r0;
+            sub.m = @min(job.rows, g.m - r0);
+            sub.ap_base = g.ap_base + worker * MC * KCP;
+            sub.bp_base = g.bp_base + worker * KCP * job.slot;
+            gemmStrip(&sub, 0, 1);
         }
 
         /// Packed-B scratch for one triangular worker: `cols` is the column
         /// capacity (a multiple of NR) of a `KCP * cols` region at `ptr`.
-        const BPack = struct { ptr: [*]Real, cols: usize };
+        /// With `threads > 1` (only for the whole-workspace buffer) the
+        /// updates run threaded on `ws`.
+        const BPack = struct {
+            ptr: [*]Real,
+            cols: usize,
+            ws: ?*Workspace = null,
+            threads: usize = 1,
+        };
 
         fn gemmUpdate(
             c: [*]Real,
@@ -1288,6 +1346,32 @@ pub fn Blas3(comptime Real: type) type {
             bp: BPack,
         ) void {
             if (m == 0 or n == 0 or k == 0) return;
+            if (bp.threads > 1) {
+                const ws = bp.ws.?;
+                std.debug.assert(bp.ptr == ws.b.ptr and ap == ws.a.ptr);
+                const full = GemmCtx{
+                    .c = c,
+                    .ldc = ldc,
+                    .a = a,
+                    .lda = lda,
+                    .a_trans = a_trans,
+                    .a_sym = .none,
+                    .b = b,
+                    .ldb = ldb,
+                    .b_trans = b_trans,
+                    .b_sym = .none,
+                    .uplo_upper = false,
+                    .m = m,
+                    .n = n,
+                    .k = k,
+                    .alpha = alpha,
+                    .mode = .full,
+                    .ap_base = ws.a.ptr,
+                    .bp_base = ws.b.ptr,
+                };
+                launchGemm(ws, bp.threads, mulCap(mulCap(m, n, MIN_PANEL), k, MIN_PANEL), n, &full);
+                return;
+            }
             // The packed-B region only holds `bp.cols` columns (a per-worker
             // slot when threaded), so update in column chunks that fit it.
             const step = @min(NC, bp.cols);
@@ -2057,160 +2141,6 @@ pub fn Blas3(comptime Real: type) type {
             }
         }
 
-        fn trmmLeftSerial(
-            comptime trans: Trans,
-            comptime diag: Diag,
-            a: [*]const Real,
-            lda: usize,
-            b: [*]Real,
-            ldb: usize,
-            m: usize,
-            n: usize,
-            upper: bool,
-            ap: [*]Real,
-            bp: BPack,
-        ) void {
-            const nblocks = (m + NB_TRSM - 1) / NB_TRSM;
-            if (!upper) {
-                var ibb: usize = nblocks;
-                while (ibb > 0) {
-                    ibb -= 1;
-                    const ib = ibb;
-                    const r0 = ib * NB_TRSM;
-                    const jb = @min(NB_TRSM, m - r0);
-                    trmmLeftDiag(trans, diag, a, lda, b, ldb, r0, jb, n, upper);
-                    var jb2: usize = 0;
-                    while (jb2 < ib) : (jb2 += 1) {
-                        const c0 = jb2 * NB_TRSM;
-                        const kb = @min(NB_TRSM, m - c0);
-                        const blk = triBlock(trans, a, lda, r0, c0);
-                        gemmUpdate(
-                            b + r0 * ldb,
-                            ldb,
-                            blk.ptr,
-                            lda,
-                            blk.trans,
-                            b + c0 * ldb,
-                            ldb,
-                            .no,
-                            jb,
-                            n,
-                            kb,
-                            ops.one(),
-                            ap,
-                            bp,
-                        );
-                    }
-                }
-            } else {
-                var ib: usize = 0;
-                while (ib < nblocks) : (ib += 1) {
-                    const r0 = ib * NB_TRSM;
-                    const jb = @min(NB_TRSM, m - r0);
-                    trmmLeftDiag(trans, diag, a, lda, b, ldb, r0, jb, n, upper);
-                    var jb2: usize = ib + 1;
-                    while (jb2 < nblocks) : (jb2 += 1) {
-                        const c0 = jb2 * NB_TRSM;
-                        const kb = @min(NB_TRSM, m - c0);
-                        const blk = triBlock(trans, a, lda, r0, c0);
-                        gemmUpdate(
-                            b + r0 * ldb,
-                            ldb,
-                            blk.ptr,
-                            lda,
-                            blk.trans,
-                            b + c0 * ldb,
-                            ldb,
-                            .no,
-                            jb,
-                            n,
-                            kb,
-                            ops.one(),
-                            ap,
-                            bp,
-                        );
-                    }
-                }
-            }
-        }
-
-        fn trmmRightSerial(
-            comptime trans: Trans,
-            comptime diag: Diag,
-            a: [*]const Real,
-            lda: usize,
-            b: [*]Real,
-            ldb: usize,
-            m: usize,
-            n: usize,
-            upper: bool,
-            ap: [*]Real,
-            bp: BPack,
-        ) void {
-            const nblocks = (n + NB_TRSM - 1) / NB_TRSM;
-            if (!upper) {
-                var ib: usize = 0;
-                while (ib < nblocks) : (ib += 1) {
-                    const c0 = ib * NB_TRSM;
-                    const jb = @min(NB_TRSM, n - c0);
-                    trmmRightDiag(trans, diag, a, lda, b, ldb, m, c0, jb, upper);
-                    var qb: usize = ib + 1;
-                    while (qb < nblocks) : (qb += 1) {
-                        const q0 = qb * NB_TRSM;
-                        const qlen = @min(NB_TRSM, n - q0);
-                        const blk = triBlock(trans, a, lda, q0, c0);
-                        gemmUpdate(
-                            b + c0,
-                            ldb,
-                            b + q0,
-                            ldb,
-                            .no,
-                            blk.ptr,
-                            lda,
-                            blk.trans,
-                            m,
-                            jb,
-                            qlen,
-                            ops.one(),
-                            ap,
-                            bp,
-                        );
-                    }
-                }
-            } else {
-                var ibb: usize = nblocks;
-                while (ibb > 0) {
-                    ibb -= 1;
-                    const ib = ibb;
-                    const c0 = ib * NB_TRSM;
-                    const jb = @min(NB_TRSM, n - c0);
-                    trmmRightDiag(trans, diag, a, lda, b, ldb, m, c0, jb, upper);
-                    var qb: usize = 0;
-                    while (qb < ib) : (qb += 1) {
-                        const q0 = qb * NB_TRSM;
-                        const qlen = @min(NB_TRSM, n - q0);
-                        const blk = triBlock(trans, a, lda, q0, c0);
-                        gemmUpdate(
-                            b + c0,
-                            ldb,
-                            b + q0,
-                            ldb,
-                            .no,
-                            blk.ptr,
-                            lda,
-                            blk.trans,
-                            m,
-                            jb,
-                            qlen,
-                            ops.one(),
-                            ap,
-                            bp,
-                        );
-                    }
-                }
-            }
-        }
-
         fn trsmLeftDiag(
             comptime trans: Trans,
             comptime diag: Diag,
@@ -2696,7 +2626,6 @@ pub fn Blas3(comptime Real: type) type {
             m: usize,
             n: usize,
             upper: bool,
-            sw: usize,
             segcols: usize,
             side_left: bool,
             trmm: bool,
@@ -2810,8 +2739,18 @@ pub fn Blas3(comptime Real: type) type {
         ) void {
             const side_left = side == .left;
             const work = mulCap(mulCap(m, n, MIN_PANEL), if (side_left) m else n, MIN_PANEL) / 2;
-            const t = effectiveThreads(ws, req, work, if (side_left) n else m);
-            const serial_bp = BPack{ .ptr = ws.b.ptr, .cols = NC };
+            var t = effectiveThreads(ws, req, work, if (side_left) n else m);
+            var serial_bp = BPack{ .ptr = ws.b.ptr, .cols = NC };
+            // Too few RHS columns (left) or rows (right) to split well: solve
+            // serially but run the trailing GEMM updates threaded.
+            if (t <= 1 or (side_left and n < 8 * t)) {
+                const tu = effectiveThreads(ws, req, work, @max(m, n));
+                if (tu > 1) {
+                    serial_bp.ws = ws;
+                    serial_bp.threads = tu;
+                }
+                t = 1;
+            }
             if (t <= 1) {
                 switch (trans) {
                     .no => switch (diag) {
@@ -2892,7 +2831,6 @@ pub fn Blas3(comptime Real: type) type {
                         .m = m,
                         .n = chunk,
                         .upper = upper,
-                        .sw = 0,
                         .segcols = 0,
                         .side_left = true,
                         .trmm = is_trmm,
@@ -2913,7 +2851,6 @@ pub fn Blas3(comptime Real: type) type {
                     .m = m,
                     .n = n,
                     .upper = upper,
-                    .sw = 0,
                     .segcols = segcols,
                     .side_left = false,
                     .trmm = is_trmm,
@@ -3129,6 +3066,49 @@ test "blas3 generic f16 GEMM" {
     // A*B for A = B = [1..9] (3x3); small integers are exact in f16.
     const want = [9]f16{ 30, 36, 42, 66, 81, 96, 102, 126, 150 };
     for (want, c) |w, got| try std.testing.expectEqual(w, got);
+}
+
+test "blas3 tall-skinny threaded GEMM (row split) matches serial" {
+    const allocator = std.testing.allocator;
+    inline for (.{ f64, ComplexF64 }) |T| {
+        const B = Blas3(T);
+        var ws1 = try B.Workspace.init(allocator, std.testing.io, 1);
+        defer ws1.deinit();
+        var ws4 = try B.Workspace.init(allocator, std.testing.io, 4);
+        defer ws4.deinit();
+        const m: usize = 1003;
+        const n: usize = 7;
+        const k: usize = 300;
+        const a = try allocator.alloc(T, m * k);
+        defer allocator.free(a);
+        const b = try allocator.alloc(T, k * n);
+        defer allocator.free(b);
+        const c1 = try allocator.alloc(T, m * n);
+        defer allocator.free(c1);
+        const c4 = try allocator.alloc(T, m * n);
+        defer allocator.free(c4);
+        xblas.fill(T, a, 31);
+        xblas.fill(T, b, 32);
+        for ([_]Trans{ .no, .transpose }) |ta| {
+            const lda: usize = if (ta == .no) k else m;
+            @memset(c1, xblas.scalar(T, 0, 0));
+            @memset(c4, xblas.scalar(T, 0, 0));
+            try B.gemmRaw(&ws1, ta, .no, c1.ptr, n, a.ptr, lda, b.ptr, n, m, n, k, xblas.scalar(T, 1, 0), xblas.scalar(T, 0, 0), 1);
+            try B.gemmRaw(&ws4, ta, .no, c4.ptr, n, a.ptr, lda, b.ptr, n, m, n, k, xblas.scalar(T, 1, 0), xblas.scalar(T, 0, 0), 4);
+            // Row workers keep the serial MR tiling and k order: bitwise equal.
+            try std.testing.expectEqualSlices(T, c1, c4);
+        }
+    }
+}
+
+test "blas3 threaded TRMM/TRSM with few RHS (threaded updates)" {
+    inline for (.{ f64, ComplexF64 }) |T| {
+        const trs: []const Trans = if (T == ComplexF64) &.{ .no, .conjugate } else &.{ .no, .transpose };
+        try xblas.triCheck(T, true, trs, &.{.left}, 600, 8);
+        try xblas.triCheck(T, false, trs, &.{.left}, 600, 8);
+        try xblas.triCheck(T, true, trs, &.{.right}, 8, 600);
+        try xblas.triCheck(T, false, trs, &.{.right}, 8, 600);
+    }
 }
 
 test "blas3 threaded GEMM matches serial" {
@@ -3356,7 +3336,7 @@ test "blas3 leading dimensions must be at least 1 (matches Julia)" {
 //
 // Every public kernel is run across scalar types (f64/f32 SIMD path, f16 and
 // the custom Dual type on the generic path), threads = 1 and 4, shapes that hit
-// empty dims, microkernel edge tiles and multiple MC/NC/KC/SB/NB_TRSM blocks,
+// empty dims, microkernel edge tiles and multiple MC/NC/KC/NB_TRSM blocks,
 // alpha/beta in {0, 1, other} (including the k = 0 / alpha = 0 scaling paths),
 // and padded leading dimensions whose padding must never be written. Results
 // are compared with reference loops evaluated in a wider type (f64, or Dual
@@ -3687,6 +3667,22 @@ test "workspace init edge cases" {
         var failing = std.testing.FailingAllocator.init(std.testing.allocator, .{ .fail_index = fail_index });
         try std.testing.expectError(error.OutOfMemory, f64blas.Workspace.init(failing.allocator(), std.testing.io, 2));
         try std.testing.expectEqual(failing.allocations, failing.deallocations);
+    }
+}
+
+test "complex TRSM with tiny or huge diagonals stays finite" {
+    const B = Blas3(ComplexF64);
+    var ws = try B.Workspace.init(std.testing.allocator, std.testing.io, 1);
+    defer ws.deinit();
+    for ([_]f64{ 1e-170, 1e200 }) |d| {
+        var l = [_]ComplexF64{.{ .re = d, .im = d }};
+        var x = [_]ComplexF64{.{ .re = d, .im = d }};
+        try B.trsmRaw(&ws, .left, .lower, .no, .non_unit, &l, 1, &x, 1, 1, 1, .{ .re = 1, .im = 0 }, 1);
+        try std.testing.expectApproxEqRel(@as(f64, 1), x[0].re, 1e-14);
+        try std.testing.expectApproxEqAbs(@as(f64, 0), x[0].im, 1e-14);
+        x = .{.{ .re = d, .im = d }};
+        try B.trsmRaw(&ws, .right, .upper, .no, .non_unit, &l, 1, &x, 1, 1, 1, .{ .re = 1, .im = 0 }, 1);
+        try std.testing.expectApproxEqRel(@as(f64, 1), x[0].re, 1e-14);
     }
 }
 

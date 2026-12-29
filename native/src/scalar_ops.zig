@@ -81,9 +81,15 @@ pub fn ScalarOps(comptime T: type) type {
             }
         }
         const RT = RealType(T);
-        if (RT != T and !@hasDecl(T, "fromReal")) {
-            @compileError("complex Blas3 scalar " ++ @typeName(T) ++
-                " must define static method fromReal");
+        if (RT != T) {
+            // Without these, conjugation and Hermitian projection would
+            // silently fall back to the identity and give wrong results.
+            for ([_][]const u8{ "fromReal", "conj" }) |name| {
+                if (!@hasDecl(T, name)) {
+                    @compileError("complex Blas3 scalar " ++ @typeName(T) ++
+                        " must define static method " ++ name);
+                }
+            }
         }
     }
 

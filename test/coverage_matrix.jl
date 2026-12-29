@@ -1,18 +1,18 @@
 # Systematic coverage matrix for the Julia BLAS-3 kernels.
 #
 # Every public kernel is exercised across:
-#   - element types: Float64/Float32 (SIMD path), Float16/BigFloat/ComplexF64
-#     (generic path), and strided Float64/Float32 views (generic path);
+#   - element types: Float64/Float32/ComplexF64/ComplexF32 (packed SIMD path),
+#     Float16/BigFloat (generic path), and strided views (generic path);
 #   - threads = 1 and 4 (workspace sized for 4);
 #   - shapes hitting empty dims, microkernel edge tiles, and multiple
-#     MC/NC/KC/SB/NB_TRSM blocks;
+#     MC/NC/KC/NB_TRSM blocks;
 #   - alpha/beta ∈ {0, 1, other} including the k = 0 / alpha = 0 scaling paths;
 #   - padded leading dimensions, checking that padding is never written.
 #
 # Results are compared with straightforward reference loops evaluated in a
 # wider type.
 
-const MC, NC, KC, SB, NB = JB.MC, JB.NC, JB.KC, JB.SB, JB.NB_TRSM
+const NB = JB.NB_TRSM
 const SENTINEL = 7
 
 widetype(::Type{T}) where {T<:Complex} = ComplexF64

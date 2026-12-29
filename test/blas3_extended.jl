@@ -447,6 +447,17 @@ end
         @test _ext_check_tri(T, true, 'L', 'L', 'N', false, n, 64, 1.0, 4, false)
     end
 
+    # Tall-skinny threaded GEMM (row split) and left TRSM/TRMM with few RHS
+    # (serial solve, threaded trailing updates).
+    for T in (Float64, ComplexF64)
+        for ta in ('N', 'T')
+            @test _ext_check_gemm(T, ta, 'N', 1003, 7, 300, 1.0, 0.0, 4, false)
+        end
+        for trmm in (true, false), uplo in ('L', 'U')
+            @test _ext_check_tri(T, trmm, 'L', uplo, 'N', false, 600, 8, 1.0, 4, false)
+        end
+    end
+
     # Threaded right-side TRSM/TRMM row-split path. Each task owns only an
     # NB_TRSM-wide packed-B slot while its GEMM updates span many more
     # columns; this used to overflow into neighbouring tasks' slots.

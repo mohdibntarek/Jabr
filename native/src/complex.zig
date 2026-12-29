@@ -39,12 +39,26 @@ pub fn Complex(comptime Real: type) type {
                 .im = a.re * b.im + a.im * b.re,
             };
         }
+        /// Smith's scaled division: avoids the spurious overflow/underflow of
+        /// forming |b|^2 directly (e.g. TRSM with tiny or huge diagonals).
         pub inline fn div(a: Self, b: Self) Self {
-            const den = b.re * b.re + b.im * b.im;
-            return .{
-                .re = (a.re * b.re + a.im * b.im) / den,
-                .im = (a.im * b.re - a.re * b.im) / den,
-            };
+            if (@abs(b.re) >= @abs(b.im)) {
+                if (b.im == 0) return .{ .re = a.re / b.re, .im = a.im / b.re };
+                const r = b.im / b.re;
+                const den = b.re + b.im * r;
+                return .{
+                    .re = (a.re + a.im * r) / den,
+                    .im = (a.im - a.re * r) / den,
+                };
+            } else {
+                if (b.re == 0) return .{ .re = a.im / b.im, .im = -a.re / b.im };
+                const r = b.re / b.im;
+                const den = b.re * r + b.im;
+                return .{
+                    .re = (a.re * r + a.im) / den,
+                    .im = (a.im * r - a.re) / den,
+                };
+            }
         }
         pub inline fn mulAdd(a: Self, b: Self, c: Self) Self {
             return .{
@@ -75,6 +89,22 @@ pub fn Complex(comptime Real: type) type {
 
 pub const ComplexF32 = Complex(f32);
 pub const ComplexF64 = Complex(f64);
+
+test "complex division is scaled (no spurious overflow/underflow)" {
+    const C = Complex(f64);
+    const cases = [_][3]C{
+        .{ .{ .re = 1e-170, .im = 0 }, .{ .re = 1e-170, .im = 0 }, .{ .re = 1, .im = 0 } },
+        .{ .{ .re = 1, .im = 0 }, .{ .re = 1e200, .im = 0 }, .{ .re = 1e-200, .im = 0 } },
+        .{ .{ .re = 1e-170, .im = 1e-170 }, .{ .re = 1e-170, .im = 1e-170 }, .{ .re = 1, .im = 0 } },
+        .{ .{ .re = 1e200, .im = 0 }, .{ .re = 0, .im = 1e200 }, .{ .re = 0, .im = -1 } },
+        .{ .{ .re = 3, .im = 4 }, .{ .re = 1, .im = 2 }, .{ .re = 2.2, .im = -0.4 } },
+    };
+    for (cases) |c| {
+        const q = c[0].div(c[1]);
+        try std.testing.expectApproxEqRel(c[2].re, q.re, 1e-14);
+        try std.testing.expectApproxEqAbs(c[2].im, q.im, 1e-14 * @max(1, @abs(c[2].im)));
+    }
+}
 
 test "complex scalar ops" {
     const z = ComplexF64{ .re = 3, .im = 4 };

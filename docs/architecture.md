@@ -79,7 +79,9 @@ scratch space) and the full BLAS-3 mutating kernel surface:
   `symm!`, `hemm!`, `trmm!`, `trsm!` (+ `trsm_lower!`/`trsm_upper!`).
 - All kernels validate dimensions/leading dimensions, convert `α`/`β` to `T`,
   require `1 ≤ threads ≤ workspace.max_threads` (else `ArgumentError`),
-  resolve `nt = min(threads, Threads.nthreads())`, and dispatch:
+  resolve `nt = min(threads, Threads.nthreads())` (with no minimum-work
+  cutoff, unlike Zig's `MIN_PANEL`: the caller chooses when to thread), and
+  dispatch:
   1. **SIMD path** (`Float32`/`Float64`/`ComplexF32`/`ComplexF64` with every
      buffer a `Vector` or a unit-stride view of an `Array`): pack panels, run
      the LLVM-vectorized `NTuple` microkernel (split real/imaginary panels for
@@ -151,9 +153,12 @@ reusable but not safe for concurrent callers.
   with lower/upper and transpose/conjugate variants; SYMM/HEMM left/right;
   TRMM/TRSM with all side/uplo/trans/diag combinations. See
   [BLAS-3 kernels](blas3.md) for exact contracts.
-- **Cache blocking:** Goto/BLIS-style `NC=512`, `KC=256`, `MC=96`, `SB=96`,
-  `MR=6`, `NR=2·VW`, `KUNROLL=4`; `α` is folded into packed A and `β` is
-  applied on the first k-block.
+- **Cache blocking:** Goto/BLIS-style `MR`/`NR`/`KC`/`MC`/`NC` chosen per
+  scalar type. Zig derives them at comptime from the target's vector width,
+  register count and cache sizes (`native/src/blas3_config.zig`); Julia uses
+  fixed per-type tables (`_mr`/`_nr`/`_kc`/`_mc`/`_nc` in
+  `src/blas3_julia.jl`). `α` is folded into packed A and `β` is applied to
+  `C` once before accumulation.
 - **Ownership:** Julia workspaces own plain `Vector` buffers; Zig workspaces
   own allocator-backed slices and require `deinit`. Each implementation
   consumes caller-provided row-major buffers directly.

@@ -361,7 +361,7 @@ end
     end
 end
 
-@testset "Complex scalars use the generic path" begin
+@testset "Complex scalars use the packed path" begin
     T = ComplexF64
     ws = JB.Workspace(T, 1)
     m, n, k = 4, 3, 5
