@@ -17,11 +17,7 @@ BLAS-3 implementations in Julia and Zig:
 - **Independent tests:** `Pkg.test()` tests the Julia implementation;
   `zig build test` tests the Zig implementation (including `f16` and a custom
   dual-number type).
-- **Benchmarks:** `benchmark/bench_blas3.jl` compares Julia and Zig at **1 and
-  4 threads** against **OpenBLAS** (reference through Julia's standard
-  library, not a package dependency). `benchmark/compare/` compares both
-  against more permissively licensed libraries; see the
-  [library comparison](docs/comparison.md).
+- **Benchmarks:** see the [docs](#benchmarks).
 - **Docs and CI:** dependency-free Markdown docs + checker, published to
   [GitHub Pages](https://mohdibntarek.github.io/Jabr/) by a docs workflow
   (with a per-PR docs preview), and a CI workflow for Zig and Julia tests.
@@ -251,19 +247,12 @@ the same `jabr.Blas3(T)` entry point; `f32`/`f64` select the SIMD microkernel,
 all others select the scalar generic microkernel. See
 [`docs/blas3.md`](docs/blas3.md) for the protocol and details.
 
-## Benchmark snapshot
+## Benchmarks
 
-On an 8-thread Intel Core i5-1135G7 (Julia 1.12.6, Zig 0.17.0), full-run
-snapshot at 2048³ (1 vs 4 threads; see [`docs/benchmarking.md`](docs/benchmarking.md)
-for the complete tables). The last two columns are **time ratios** to OpenBLAS:
-values above 1 mean slower than OpenBLAS.
+Benchmark results and methodology are in the docs:
 
-| Kernel | Type | Threads | Size | Julia GF/s | Zig GF/s | OpenBLAS GF/s | Julia/OpenBLAS time | Zig/OpenBLAS time |
-|---|---|---:|---|---:|---:|---:|---:|---:|
-| gemm_nn | Float64 | 1 | 2048³ | 51.3 | 52.1 | 58.1 | 1.13x | 1.12x |
-| gemm_nn | Float64 | 4 | 2048³ | 142.3 | 165.1 | 196.7 | 1.38x | 1.19x |
-| gemm_nn | Float32 | 1 | 2048³ | 99.0 | 108.1 | 111.3 | 1.12x | 1.03x |
-| gemm_nn | Float32 | 4 | 2048³ | 301.7 | 325.8 | 397.8 | 1.32x | 1.22x |
+- [Benchmarking](https://mohdibntarek.github.io/Jabr/benchmarking.html): Jabr (Julia and Zig) against OpenBLAS at 1 and 4 threads.
+- [Library comparison](https://mohdibntarek.github.io/Jabr/comparison.html): Jabr against other permissively licensed BLAS-3/matmul libraries.
 
 ## Documentation
 
