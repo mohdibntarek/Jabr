@@ -6,10 +6,17 @@
 
 > **This repository is fully vibe coded.** All implementations were written from scratch using only permissively licensed sources and academic literature; no copyleft or non-permissively licensed software was consulted or copied.
 
-**Jabr** is a dependency-free matrix algebra library in Julia and Zig. It provides the package/build/docs/CI infrastructure and independent native
+**Jabr** is a matrix algebra library in Julia and Zig. It provides the package/build/docs/CI infrastructure, ergonomic matrix APIs, and independent native
 BLAS-3 implementations in Julia and Zig:
 
-- **Julia package:** `Jabr.JuliaBlas3` — pure-Julia packed/blocked kernels with
+- **Ergonomic API:** `using Jabr` exports `gemm!`, `syrk!`, `trsm!`, `herk!`,
+  `symm!`, `hemm!`, `trmm!`, and friends on `AbstractMatrix`, with zero-copy
+  `RowMajorMatrix`/`ColMajorMatrix` wrappers, a per-task default workspace, and
+  `LinearAlgebra` integration for the wrapper types. In Zig, `jabr.MatrixView`
+  and `jabr.ConstMatrixView` feed slice-based `B3.gemm`/`syrk`/`trsm`/`trmm`
+  entry points with default options structs. See the
+  [Ergonomic matrix API](docs/api.md).
+- **Julia kernels:** `Jabr.JuliaBlas3` — pure-Julia packed/blocked kernels with
   `Float32`/`Float64` SIMD fast paths, packed SIMD `ComplexF32`/`ComplexF64`
   kernels, and a generic scalar fallback.
 - **Zig library:** `jabr` (`native/src/jabr.zig`) — comptime-generic `Blas3(T)`:
@@ -33,8 +40,9 @@ Balancing*). *Al-jabr* named his method of moving terms across an equation to
 restore it to balance; through the book's Latin translations the word became
 **algebra**.
 
-**No runtime dependencies:** `Project.toml` has an empty `[deps]`; Zig uses
-only `std`; the benchmark and docs checker use Julia `Base`/`Test`/stdlib only.
+**No external dependencies:** `Project.toml` declares only Julia's
+standard-library `LinearAlgebra`; Zig uses only `std`; the benchmark and docs
+checker use Julia `Base`/`Test`/stdlib only.
 
 ## Installation
 
@@ -48,7 +56,8 @@ in the docs for step-by-step instructions.
 Project.toml
 src/
   Jabr.jl               module entry point
-  blas3_julia.jl        pure-Julia BLAS-3 kernels (SIMD + generic scalar)
+  blas3_julia.jl        pure-Julia low-level BLAS-3 kernels (SIMD + generic scalar)
+  api.jl                ergonomic matrix API, zero-copy wrappers, default workspace
 native/
   build.zig             Zig build (`test`, `bench`, `example`)
   src/jabr.zig          pure-Zig comptime-generic BLAS-3 kernels
@@ -63,11 +72,13 @@ examples/usage.jl       Julia usage example
 benchmark/bench_blas3.jl Julia + Zig + OpenBLAS orchestration and table
 benchmark/compare/      comparison with other libraries (own environment; run manually)
 docs/
+  api.md                ergonomic API, column-major mapping, workspaces, wrappers
 scripts/check_docs.jl   docs validation (files, fences, links)
 scripts/build_docs.jl   static HTML docs renderer
 scripts/highlight.jl    build-time syntax highlighting for the docs
-test/runtests.jl        Julia tests (includes coverage_matrix.jl)
-test/coverage_matrix.jl every kernel × type × threads 1/4 × edge shapes
+test/runtests.jl        Julia tests (includes coverage_matrix.jl, api.jl, blas3_extended.jl)
+test/coverage_matrix.jl every kernel x type x threads 1/4 x edge shapes
+test/api.jl             sugar API, MatrixView/RowMajorMatrix wrappers, LinearAlgebra integration
 test/blas3_extended.jl  full BLAS-3 variant coverage (complex/conjugated, etc.)
 ```
 
@@ -100,9 +111,23 @@ julia --startup-file=no scripts/build_docs.jl   # -> docs/site/index.html
 
 ## API
 
-Both implementations operate on **row-major flat buffers** with explicit
-leading dimensions in elements (`ld >= columns`) and cover the full BLAS-3
-surface (LAPACK/factorizations are intentionally out of scope):
+### Ergonomic matrix API
+
+`using Jabr` gives you functions on ordinary Julia matrices: `gemm!`, `syrk!`,
+`syr2k!`, `herk!`, `her2k!`, `symm!`, `hemm!`, `trmm!`, `trsm!`, and
+non-mutating wrappers. Column-major matrices are mapped to the row-major
+kernels with zero copies; see [Ergonomic matrix API](docs/api.md) for the
+layout mapping, supported views/wrappers, validation errors, default workspace
+growth policy, and Zig `MatrixView` options. The Zig sugar API is
+`B3.gemm(&ws, c, a, b, .{})`, `B3.syrk(&ws, c, a, .{})`,
+`B3.trsm(&ws, t, x, .{})`, and `B3.trmm(&ws, t, x, .{})` on
+`jabr.MatrixView(T)`/`ConstMatrixView(T)` views of row-major slices.
+
+### Low-level BLAS-3 API
+
+Both implementations also expose the original **row-major flat buffers** API
+with explicit leading dimensions in elements (`ld >= columns`) covering the
+full BLAS-3 surface (LAPACK/factorizations are intentionally out of scope):
 
 - GEMM: `gemm!` / `gemmNn`-style entry points with `N`/`T`/`C` orientations
   (real and complex), plus `gemm_nn!`, `gemm_nt!`, `gemm_tn!`, `gemm_tt!`
@@ -123,48 +148,54 @@ surface (LAPACK/factorizations are intentionally out of scope):
 ```julia
 # Jabr usage example (Julia). From the repository root:
 #   julia --project=. -t4 examples/usage.jl
-using Jabr.JuliaBlas3
-
-# Matrices are row-major flat vectors with a leading dimension `ld`:
-# element (i, j) (1-based) of a matrix lives at index (i - 1) * ld + j.
-rowmajor(M::Matrix) = vec(permutedims(M))
-matrix(v, rows, cols) = permutedims(reshape(v, cols, rows))
+using Jabr
+using LinearAlgebra
 
 A = [1.0 2.0 3.0; 4.0 5.0 6.0]       # 2×3
 B = [1.0 0.0; 0.0 1.0; 1.0 1.0]      # 3×2
-a, b = rowmajor(A), rowmajor(B)
-c = zeros(2 * 2)
+C = zeros(2, 2)
 
-# A workspace holds the packing buffers. Size it for the most threads any
-# call will use; calls may use fewer.
-ws = Workspace(Float64, 4)
+# GEMM sugar: C = alpha * A * B + beta * C. Ordinary column-major Julia
+# matrices are mapped onto the row-major kernels with no copies. The default
+# workspace is cached per task and element type.
+gemm!(C, A, B, 1.0, 0.0; threads=4)
+@assert C == A * B
+println("A * B = ", C)
 
-# GEMM: C = alpha * A * B + beta * C.
-gemm_nn!(ws, c, 2, a, 3, b, 2, 2, 2, 3, 1.0, 0.0; threads=4)
-@assert matrix(c, 2, 2) == A * B
-println("A * B = ", matrix(c, 2, 2))
+# Transposed and adjoint wrappers are zero-copy operands too.
+gemm!(C, A, transpose(A))            # C = A * A^T
+@assert C == A * transpose(A)
 
-# GEMM with B transposed: C = A * Aᵀ.
-gemm_nt!(ws, c, 2, a, 3, a, 3, 2, 2, 3)
-@assert matrix(c, 2, 2) == A * A'
+# SYRK updates only the requested triangle (the strict upper triangle stays
+# untouched, here NaN).
+S = fill(NaN, 2, 2)
+syrk!(S, A; uplo=:L)
+@assert S[1, 1] == 14 && S[2, 1] == 32 && S[2, 2] == 77 && isnan(S[1, 2])
 
-# SYRK: lower triangle of C = A * Aᵀ (the strict upper triangle is untouched).
-s = fill(NaN, 2 * 2)
-syrk_lower!(ws, s, 2, a, 3, 2, 3)
-@assert s[1] == 14 && s[3] == 32 && s[4] == 77 && isnan(s[2])
-
-# TRSM: solve L * X = alpha * B in place (B is overwritten with X).
+# TRSM solves L * X = alpha * B in place (B is overwritten with X).
 L = [2.0 0.0 0.0; 1.0 1.0 0.0; 0.0 3.0 4.0]
-x = copy(b)
-trsm_lower!(ws, rowmajor(L), 3, x, 2, 3, 2)
-@assert L * matrix(x, 3, 2) ≈ B
+X = copy(B)
+trsm!(L, X; side=:L, uplo=:L)
+@assert L * X ≈ B
 
-# Any scalar type works through the generic path, here exact rationals.
-wsq = Workspace(Rational{Int})
-cq = zeros(Rational{Int}, 2 * 2)
-gemm_nn!(wsq, cq, 2, Rational{Int}.(a), 3, Rational{Int}.(b), 2, 2, 2, 3, 1 // 3, 0 // 1)
-@assert matrix(cq, 2, 2) == Rational{Int}.(A * B) .// 3
-println("A * B / 3 = ", matrix(cq, 2, 2))
+# RowMajorMatrix/ColMajorMatrix wrap flat buffers without copying; use
+# `unbox` to get a Julia matrix sharing the same storage back.
+rowdata = vec(permutedims(A))
+rm = rowmajor(rowdata, size(A)...)
+@assert pointer(rm) == pointer(rowdata) && Matrix(rm) == A
+cm = colmajor(A)
+@assert pointer(unbox(cm)) == pointer(A)
+
+# Generic scalar types work through the same sugar API (here exact rationals).
+R = Rational{Int}.(A)
+R2 = Rational{Int}.(B)
+Cq = zeros(Rational{Int}, 2, 2)
+gemm!(Cq, R, R2, 1 // 3, 0 // 1)
+@assert Cq == (1 // 3) .* (R * R2)
+println("A * B / 3 = ", Cq)
+
+# The low-level row-major kernels remain available under Jabr.JuliaBlas3; see
+# the BLAS-3 kernels docs.
 
 println("All Julia examples passed.")
 ```
@@ -182,43 +213,58 @@ const std = @import("std");
 const jabr = @import("jabr");
 
 pub fn main(init: std.process.Init) !void {
-    // `Blas3(T)` instantiates the kernels for a scalar type; `f64blas` and
-    // `f32blas` are predefined.
+    // `Blas3(T)` instantiates the kernels for a scalar type; `f64blas`,
+    // `f32blas`, `c64blas` and `c32blas` are predefined.
     const B3 = jabr.f64blas;
 
-    // A workspace holds the packing buffers and a worker pool driven by `io`.
-    // Size it for the most threads any call will use; calls may use fewer.
-    var ws = try B3.Workspace.init(init.gpa, init.io, 4);
+    // A workspace holds packing buffers and a worker pool driven by `io`.
+    // `initDefault` sizes it to the CPU count, capped at `jabr.max_workers`.
+    var ws = try B3.Workspace.initDefault(init.gpa, init.io);
     defer ws.deinit();
+    const threads = @min(@as(usize, 4), ws.max_threads);
 
-    // Matrices are row-major with a leading dimension `ld`: element (i, j)
-    // (0-based) lives at index i * ld + j.
+    // Matrix views wrap row-major slices and track rows, columns and leading
+    // dimension; `init` sets `ld = cols`.
     const a = [_]f64{ 1, 2, 3, 4, 5, 6 }; // 2×3
     const b = [_]f64{ 1, 0, 0, 1, 1, 1 }; // 3×2
     var c: [4]f64 = @splat(0); // 2×2
+    const a_view = try jabr.ConstMatrixView(f64).init(&a, 2, 3);
+    const b_view = try jabr.ConstMatrixView(f64).init(&b, 3, 2);
+    const c_view = try jabr.MatrixView(f64).init(&c, 2, 2);
 
-    // GEMM: C = alpha * A * B + beta * C, on up to 4 threads.
-    try B3.gemmNn(&ws, &c, 2, &a, 3, &b, 2, 2, 2, 3, 1.0, 0.0, 4);
+    // GEMM sugar: C = alpha * op(A) * op(B) + beta * C. Options have defaults,
+    // so `.{}` is the plain single-threaded NN case.
+    try B3.gemm(&ws, c_view, a_view, b_view, .{ .threads = threads });
     try std.testing.expectEqualSlices(f64, &.{ 4, 5, 10, 11 }, &c);
     std.debug.print("A * B = {any}\n", .{c});
 
-    // GEMM with B transposed: C = A * Aᵀ.
-    try B3.gemmNt(&ws, &c, 2, &a, 3, &a, 3, 2, 2, 3, 1.0, 0.0, 1);
+    // GEMM with B transposed: `.trans_b = true` computes A * A^T.
+    try B3.gemm(&ws, c_view, a_view, a_view, .{ .trans_b = true });
     try std.testing.expectEqualSlices(f64, &.{ 14, 32, 32, 77 }, &c);
 
-    // SYRK: lower triangle of C = A * Aᵀ (the strict upper triangle is untouched).
+    // SYRK: lower triangle of C = A * A^T (the strict upper triangle is untouched).
     var s = [_]f64{ 0, -1, 0, 0 };
-    try B3.syrkLower(&ws, &s, 2, &a, 3, 2, 3, 1.0, 0.0, 1);
+    const s_view = try jabr.MatrixView(f64).init(&s, 2, 2);
+    try B3.syrk(&ws, s_view, a_view, .{ .uplo = .lower });
     try std.testing.expectEqualSlices(f64, &.{ 14, -1, 32, 77 }, &s);
 
     // TRSM: solve L * X = alpha * B in place (B is overwritten with X).
     const l = [_]f64{ 2, 0, 0, 1, 1, 0, 0, 3, 4 }; // 3×3 lower triangular
     var x = b;
-    try B3.trsmLower(&ws, &l, 3, &x, 2, 3, 2, 1.0, 1);
+    const l_view = try jabr.ConstMatrixView(f64).init(&l, 3, 3);
+    const x_view = try jabr.MatrixView(f64).init(&x, 3, 2);
+    try B3.trsm(&ws, l_view, x_view, .{ .uplo = .lower });
     try std.testing.expectEqualSlices(f64, &.{ 0.5, 0, -0.5, 1, 0.625, -0.5 }, &x);
 
+    // Subviews are zero-copy and keep the parent's leading dimension.
+    const top_left = try c_view.sub(0, 0, 1, 1);
+    try std.testing.expectEqual(@as(f64, 14), try top_left.at(0, 0));
+
     // Invalid arguments are reported as errors, not undefined behavior.
-    try std.testing.expectError(error.DimensionMismatch, B3.gemmNn(&ws, &c, 1, &a, 3, &b, 2, 2, 2, 3, 1.0, 0.0, 1));
+    try std.testing.expectError(error.DimensionMismatch, B3.gemm(&ws, c_view, a_view, a_view, .{ .trans_b = false }));
+
+    // The low-level row-major kernels (gemmRaw, syrkRaw, trsmRaw, ...) remain
+    // available for manual layouts; see the BLAS-3 kernels docs.
 
     std.debug.print("All Zig examples passed.\n", .{});
 }
@@ -249,8 +295,14 @@ const Dual = struct {
 };
 
 const DB = jabr.Blas3(Dual);
-var ws = try DB.Workspace.init(allocator, io, 4); // init(allocator, io, max_threads)
-try DB.gemmNn(&ws, c, ldc, a, lda, b, ldb, m, n, k, Dual.one(), Dual.zero(), 4);
+var ws = try DB.Workspace.initDefault(allocator, io);
+defer ws.deinit();
+
+// a: []const Dual (m×k), b: []const Dual (k×n), c: []Dual (m×n), row-major.
+const a_view = try jabr.ConstMatrixView(Dual).init(a, m, k);
+const b_view = try jabr.ConstMatrixView(Dual).init(b, k, n);
+const c_view = try jabr.MatrixView(Dual).init(c, m, n);
+try DB.gemm(&ws, c_view, a_view, b_view, .{ .threads = 4 }); // C = A·B
 ```
 
 Built-in Zig floats (`f16`, `f32`, `f64`, `f80`, `f128`, `c_longdouble`) use
@@ -269,6 +321,7 @@ Benchmark results and methodology are in the docs:
 ## Documentation
 
 - [`docs/index.md`](docs/index.md) — overview and quick start
+- [`docs/api.md`](docs/api.md) — ergonomic matrix API, zero-copy wrappers, column-major mapping, workspaces, Zig `MatrixView`
 - [`docs/architecture.md`](docs/architecture.md) — layout, module structure, threading and scalar protocol
 - [`docs/blas3.md`](docs/blas3.md) — kernel contracts, SIMD + generic scalar design, limits
 - [`docs/benchmarking.md`](docs/benchmarking.md) — full 1/4-thread Julia/Zig/OpenBLAS results and methodology

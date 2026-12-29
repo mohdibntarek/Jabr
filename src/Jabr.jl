@@ -12,5 +12,6 @@
 module Jabr
 
 include("blas3_julia.jl")
+include("api.jl")
 
 end # module Jabr

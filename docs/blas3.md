@@ -1,8 +1,14 @@
 # BLAS-3 kernels
 
-Both implementations cover the real and complex BLAS-3 kernel surface on
-row-major flat buffers with explicit leading dimensions (`ld` in elements) and
-explicit dimensions (`m`, `n`, `k`):
+The matrix-shaped sugar API is documented in [Ergonomic matrix API](api.md)
+(Julia `Jabr.gemm!`, `syrk!`, `herk!`, `symm!`, `hemm!`, `trmm!`, `trsm!` on
+`AbstractMatrix`; Zig `B3.gemm`, `syrk`, `trsm`, `trmm` on `MatrixView`). This
+page documents the low-level row-major kernels that the sugar layer calls and
+that remain available directly.
+
+Both implementations cover the real and complex low-level BLAS-3 kernel
+surface on row-major flat buffers with explicit leading dimensions (`ld` in
+elements) and explicit dimensions (`m`, `n`, `k`):
 
 | Family | Entry points (Julia / Zig) | Contract |
 |---|---|---|
@@ -138,3 +144,10 @@ The built-in `jabr.Complex(Float)` type implements them all.
   summation order, so results agree up to rounding.
 - OpenBLAS batched GEMM (`?gemm_batch`) and `?gemmt` are OpenBLAS extensions
   and are not implemented; all standard BLAS-3 routines above are covered.
+- The sugar layer accepts dense column-major `Matrix`/unit-stride `SubArray`
+  views, `Transpose` wrappers, real `Adjoint` wrappers, and
+  `RowMajorMatrix`/`ColMajorMatrix`. Other `AbstractMatrix` types use generic
+  scalar loops; exotic orientations that cannot be encoded by an `N`/`T`/`C`
+  flag (such as a complex `Adjoint` of a column-major matrix in a rank-k
+  update) are materialized internally. Supported column-major layouts never
+  copy. See [Ergonomic matrix API](api.md).

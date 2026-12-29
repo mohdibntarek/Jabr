@@ -40,12 +40,12 @@ end
 
 for f in (
     "Project.toml", "LICENSE", "README.md",
-    "src/Jabr.jl", "src/blas3_julia.jl",
+    "src/Jabr.jl", "src/blas3_julia.jl", "src/api.jl",
     "native/build.zig", "native/src/jabr.zig", "native/src/blas3_config.zig",
     "native/src/complex.zig", "native/src/pool.zig",
     "native/src/scalar_ops.zig", "native/bench/bench_blas3.zig",
     "benchmark/bench_blas3.jl", "test/runtests.jl", "test/coverage_matrix.jl",
-    "test/blas3_extended.jl", "scripts/build_docs.jl",
+    "test/api.jl", "test/blas3_extended.jl", "scripts/build_docs.jl",
     "scripts/highlight.jl", "examples/usage.jl", "native/examples/usage.zig",
 )
     check_file(f)
