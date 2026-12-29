@@ -1,7 +1,8 @@
 #!/usr/bin/env julia
 # Dependency-free documentation consistency check.
 # Verifies required files exist, Markdown code fences are balanced, and
-# relative Markdown links resolve to existing paths.
+# relative Markdown links resolve to existing paths, and the usage examples
+# shown in the docs match the runnable example files.
 
 const ROOT = normpath(joinpath(@__DIR__, ".."))
 
@@ -43,6 +44,7 @@ for f in (
     "native/build.zig", "native/src/jabr.zig", "native/src/pool.zig",
     "native/src/scalar_ops.zig", "native/bench/bench_blas3.zig",
     "benchmark/bench_blas3.jl", "test/runtests.jl", "test/coverage_matrix.jl", "scripts/build_docs.jl",
+    "scripts/highlight.jl", "examples/usage.jl", "native/examples/usage.zig",
 )
     check_file(f)
 end
@@ -56,5 +58,17 @@ for dir in (ROOT, joinpath(ROOT, "docs"))
 end
 for path in sort(docs)
     check_markdown(path)
+end
+# The usage examples are embedded verbatim (as fenced blocks) in these docs.
+for (doc, example, lang) in (
+    ("README.md", "examples/usage.jl", "julia"),
+    ("README.md", "native/examples/usage.zig", "zig"),
+    ("docs/index.md", "examples/usage.jl", "julia"),
+    ("docs/index.md", "native/examples/usage.zig", "zig"),
+)
+    code = rstrip(read(joinpath(ROOT, example), String), '\n')
+    block = "```$(lang)\n$(code)\n```"
+    occursin(block, read(joinpath(ROOT, doc), String)) ||
+        fail("$doc does not contain an up-to-date copy of $example")
 end
 println("docs check: PASS ($(length(docs)) Markdown files)")

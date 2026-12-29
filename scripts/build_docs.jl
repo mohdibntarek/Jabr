@@ -1,6 +1,7 @@
 #!/usr/bin/env julia
 # Dependency-free static HTML renderer for the Jabr Markdown docs.
-# Uses only Julia stdlib `Markdown`.
+# Uses only Julia stdlib `Markdown`; code blocks are highlighted at build time by
+# scripts/highlight.jl (no client-side JavaScript).
 #
 # Usage:
 #   julia --startup-file=no scripts/build_docs.jl
@@ -8,6 +9,8 @@
 #   docs/site/index.html, architecture.html, blas3.html, benchmarking.html
 
 using Markdown
+
+include(joinpath(@__DIR__, "highlight.jl"))
 
 const ROOT = normpath(joinpath(@__DIR__, ".."))
 const OUT = joinpath(ROOT, "docs", "site")
@@ -21,10 +24,16 @@ const PAGES = [
 
 const CSS = """
 :root { color-scheme: light dark; --bg:#ffffff; --fg:#1f2328; --muted:#59636e;
-  --accent:#0969da; --border:#d0d7de; --code:#f6f8fa; --side:#f6f8fa; }
+  --accent:#0969da; --border:#d0d7de; --code:#f6f8fa; --side:#f6f8fa;
+  --hl-comment:#59636e; --hl-string:#0a3069; --hl-keyword:#cf222e;
+  --hl-type:#953800; --hl-fn:#8250df; --hl-number:#0550ae;
+  --hl-macro:#116329; --hl-variable:#0550ae; }
 @media (prefers-color-scheme: dark) { :root { --bg:#0d1117; --fg:#e6edf3;
   --muted:#8b949e; --accent:#58a6ff; --border:#30363d; --code:#161b22;
-  --side:#010409; } }
+  --side:#010409;
+  --hl-comment:#8b949e; --hl-string:#a5d6ff; --hl-keyword:#ff7b72;
+  --hl-type:#ffa657; --hl-fn:#d2a8ff; --hl-number:#79c0ff;
+  --hl-macro:#7ee787; --hl-variable:#79c0ff; } }
 * { box-sizing: border-box; }
 body { margin:0; font: 16px/1.6 -apple-system,BlinkMacSystemFont,"Segoe UI",
   Helvetica,Arial,sans-serif; background:var(--bg); color:var(--fg); }
@@ -167,7 +176,7 @@ end
 function render_page(slug, title, source, current)
     md = Markdown.parse(read(source, String))
     body = sprint(io -> show(io, MIME("text/html"), md))
-    body = rewrite_links(body)
+    body = highlight_code_blocks(rewrite_links(body))
     ptitle = page_title(body, title)
     nav = join([begin
         cls = name == current ? " class=\"active\"" : ""
@@ -181,7 +190,7 @@ function render_page(slug, title, source, current)
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>$(ptitle) — Jabr docs</title>
-<style>$(CSS)</style>
+<style>$(CSS)$(HIGHLIGHT_CSS)</style>
 </head>
 <body>
 <div class="layout">
