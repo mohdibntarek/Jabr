@@ -4,7 +4,7 @@
 
 Jabr is a dependency-free matrix algebra library in Julia and Zig. It contains independent native BLAS-3 implementations in both languages (GEMM,
 SYRK, TRSM), their tests, benchmarks against OpenBLAS and each other at 1 and 4
-threads, and dependency-free docs/CI.
+threads, and dependency-free docs/CI. Source code: https://github.com/mohdibntarek/Jabr
 
 ## Guides
 

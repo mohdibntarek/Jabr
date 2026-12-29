@@ -31,7 +31,7 @@ implementations.
                         └──────────────┬───────────────────┘
                                        ▼
                          docs/ + scripts/build_docs.jl
-                         CI (.github/workflows/ci.yml)
+                         CI (.github/workflows/ci.yml, docs.yml)
 ```
 
 ## Directory and file responsibilities
@@ -52,6 +52,7 @@ implementations.
 | `scripts/check_docs.jl` | Dependency-free docs validation (files, fences, links) |
 | `scripts/build_docs.jl` | Dependency-free static HTML renderer using Julia stdlib `Markdown` |
 | `.github/workflows/ci.yml` | Zig tests/bench build + Julia tests/docs/benchmark smoke |
+| `.github/workflows/docs.yml` | Builds the HTML docs on every push/PR; deploys them to GitHub Pages from `main` |
 
 ## Julia architecture (`src/`)
 
@@ -146,6 +147,7 @@ native/bench/bench_blas3.zig ─► zig build bench ─► TSV
 benchmark/bench_blas3.jl ─► Julia + OpenBLAS + Zig TSV ─► Markdown table
 docs/*.md ─► check_docs.jl (links/fences) ─► build_docs.jl ─► docs/site/*.html
 .github/workflows/ci.yml ─► Zig job + Julia job (tests/docs/benchmark smoke)
+.github/workflows/docs.yml ─► build docs/site ─► GitHub Pages (main only)
 ```
 
 OpenBLAS is used only as a benchmark reference through Julia's standard
