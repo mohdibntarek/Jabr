@@ -81,7 +81,7 @@ blockquote { margin:1rem 0; padding:.4rem 1rem; border-left:4px solid var(--bord
 <blockquote>
 <p><strong>This repository is fully vibe coded.</strong> All implementations were written from scratch using only permissively licensed sources and academic literature; no copyleft or non-permissively licensed software was consulted or copied.</p>
 </blockquote>
-<p>Jabr is a matrix algebra library in Julia and Zig. It contains ergonomic matrix APIs &#40;zero-copy matrix views, column-major Julia mapping, default workspaces&#41; and independent native BLAS-3 implementations in both languages &#40;GEMM, SYRK/SYR2K/HERK/HER2K, SYMM/HEMM, TRMM and TRSM, real and complex&#41;, their tests, benchmarks against OpenBLAS and each other at 1 and 4 threads, and static docs/CI. Source code: <a href="https://github.com/mohdibntarek/Jabr">github.com/mohdibntarek/Jabr</a></p>
+<p>Jabr is a matrix algebra library in Julia and Zig. It contains ergonomic matrix APIs &#40;zero-copy matrix views, column-major Julia mapping, default workspaces&#41; and independent native BLAS-3 implementations in both languages &#40;GEMM, SYRK/SYR2K/HERK/HER2K, SYMM/HEMM, TRMM and TRSM, real and complex&#41;, their tests, paired/pinned benchmarks against OpenBLAS and each other at 1, 4, and 8 threads with min/median/variance reporting &#40;plus an optional MKL/BLIS CBLAS comparison&#41;, and static docs/CI. Source code: <a href="https://github.com/mohdibntarek/Jabr">github.com/mohdibntarek/Jabr</a></p>
 <h2>Guides</h2>
 <ul>
 <li><p><a href="api.html">Ergonomic matrix API</a> — <code>gemm&#33;</code>/<code>syrk&#33;</code>/<code>trsm&#33;</code> sugar, <code>RowMajorMatrix</code>/<code>ColMajorMatrix</code> zero-copy wrappers, column-major mapping, default workspace caching, and Zig <code>MatrixView</code> options.</p>
@@ -90,7 +90,7 @@ blockquote { margin:1rem 0; padding:.4rem 1rem; border-left:4px solid var(--bord
 </li>
 <li><p><a href="blas3.html">BLAS-3 kernels</a> — operation contracts, row-major layout, SIMD and generic scalar paths, threading, and current limits.</p>
 </li>
-<li><p><a href="benchmarking.html">Benchmarking</a> — methodology and interactive 1/4-thread Julia/Zig/OpenBLAS tables filterable by kernel, type, and language.</p>
+<li><p><a href="benchmarking.html">Benchmarking</a> — paired/alternating methodology and interactive 1/4/8-thread Julia/Zig/OpenBLAS tables filterable by kernel, type, and language.</p>
 </li>
 <li><p><a href="comparison.html">Library comparison</a> — Jabr against OpenBLAS, BLIS, BLASFEO, Octavian, Tullio, StaticArrays, oneDNN, XNNPACK, faer and libxsmm.</p>
 </li>
