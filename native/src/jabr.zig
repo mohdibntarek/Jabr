@@ -835,20 +835,21 @@ pub fn Blas3(comptime Real: type) type {
                 alpha: Real,
                 beta: Real,
                 alpha_one: bool,
+                /// Transposed-B scratch (`btr`): worker columns c0..c0+nc
+                /// use the disjoint region `tmp[c0*k ..][0 .. nc*k]`, so the
+                /// total is `n*k` for every thread count.
                 tmp: [*]Real,
-                slot: usize,
             };
 
             fn runRange(
                 comptime atr: bool,
                 comptime alpha_one: bool,
                 ctx: *const Ctx,
-                worker: usize,
                 c0: usize,
                 nc: usize,
             ) void {
                 if (ctx.btr) {
-                    const bp = ctx.tmp + worker * ctx.slot;
+                    const bp = ctx.tmp + c0 * ctx.k;
                     transposeB(bp, ctx.b + c0 * ctx.ldb, ctx.ldb, nc, ctx.k);
                     kernel(atr, alpha_one, ctx.c + c0, ctx.ldc, ctx.a, ctx.lda, bp, nc, ctx.m, nc, ctx.k, ctx.alpha, ctx.beta);
                 } else {
@@ -868,18 +869,23 @@ pub fn Blas3(comptime Real: type) type {
                 const nc = c1 - c0;
                 if (ctx.alpha_one) {
                     if (ctx.atr) {
-                        runRange(true, true, ctx, worker, c0, nc);
+                        runRange(true, true, ctx, c0, nc);
                     } else {
-                        runRange(false, true, ctx, worker, c0, nc);
+                        runRange(false, true, ctx, c0, nc);
                     }
                 } else {
                     if (ctx.atr) {
-                        runRange(true, false, ctx, worker, c0, nc);
+                        runRange(true, false, ctx, c0, nc);
                     } else {
-                        runRange(false, false, ctx, worker, c0, nc);
+                        runRange(false, false, ctx, c0, nc);
                     }
                 }
             }
+
+            /// Transposed-B staging capacity: the B buffer of a single-thread
+            /// workspace (every workspace is at least this large), so the
+            /// path taken never depends on the workspace's thread count.
+            const btr_len: usize = KCP * @max(NC + 2 * NR, alignUp(NB_TRSM, NR));
 
             fn run(
                 ws: *Workspace,
@@ -901,6 +907,44 @@ pub fn Blas3(comptime Real: type) type {
                 const work = mulCap(mulCap(m, n, sat), k, sat);
                 const limit: usize = if (Real == f32) 1 << 27 else 1 << 24;
                 if (work > limit) return false;
+                if (btr and k > btr_len) return false;
+                std.debug.assert(ws.b.len >= btr_len);
+                // A transposed B is staged in column blocks that fit
+                // `btr_len`; every column's arithmetic is independent of the
+                // block and strip it lands in.
+                var bw: usize = n;
+                if (btr and mulCap(n, k, sat) > btr_len) {
+                    bw = btr_len / k;
+                    if (bw >= 2 * vw) bw -= bw % (2 * vw);
+                }
+                var j0: usize = 0;
+                while (j0 < n) {
+                    const w = @min(bw, n - j0);
+                    const bj = if (btr) b + j0 * ldb else b + j0;
+                    runBlock(ws, c + j0, ldc, a, lda, atr, bj, ldb, btr, m, w, k, alpha, beta, req);
+                    j0 += w;
+                }
+                return true;
+            }
+
+            fn runBlock(
+                ws: *Workspace,
+                c: [*]Real,
+                ldc: usize,
+                a: [*]const Real,
+                lda: usize,
+                atr: bool,
+                b: [*]const Real,
+                ldb: usize,
+                btr: bool,
+                m: usize,
+                n: usize,
+                k: usize,
+                alpha: Real,
+                beta: Real,
+                req: usize,
+            ) void {
+                const work = mulCap(mulCap(m, n, sat), k, sat);
                 const cpt = 2 * vw;
                 const tiles = (n + cpt - 1) / cpt;
                 var nw: usize = 1;
@@ -908,13 +952,8 @@ pub fn Blas3(comptime Real: type) type {
                     nw = @min(req, tiles);
                     if (btr) nw = @max(@as(usize, 1), ws.ensureWorkers(nw));
                 }
-                const max_cols = if (nw > 1) @min(n, ((tiles + nw - 1) / nw) * cpt) else n;
-                var slot: usize = 0;
-                if (btr) {
-                    slot = std.math.mul(usize, k, max_cols) catch return false;
-                    const need = std.math.mul(usize, nw, slot) catch return false;
-                    if (need > ws.b.len) return false;
-                }
+                // Disjoint per-worker regions: `n*k <= btr_len` in total.
+                std.debug.assert(!btr or n * k <= btr_len);
                 const ctx = Ctx{
                     .c = c,
                     .ldc = ldc,
@@ -931,14 +970,12 @@ pub fn Blas3(comptime Real: type) type {
                     .beta = beta,
                     .alpha_one = alpha == 1,
                     .tmp = ws.b.ptr,
-                    .slot = slot,
                 };
                 if (nw <= 1) {
                     jobRun(@ptrCast(&ctx), 0, 1);
                 } else {
                     ws.pool.run(.{ .ctx = @ptrCast(&ctx), .runFn = jobRun }, nw);
                 }
-                return true;
             }
         } else struct {};
 
@@ -12568,10 +12605,11 @@ test "blas3 tall-skinny threaded GEMM (row split) matches serial" {
         defer ws1.deinit();
         var ws4 = try B.Workspace.init(allocator, std.testing.io, 4);
         defer ws4.deinit();
-        // m*n*k > 2^23 (the largest MIN_PANEL) so the split runs on any host.
+        // m*n*k > 2^24, above both the largest MIN_PANEL (2^23) and the
+        // f64 Direct-kernel limit, so the packed row split runs on any host.
         const m: usize = 4099;
         const n: usize = 7;
-        const k: usize = 300;
+        const k: usize = 640;
         const a = try allocator.alloc(T, m * k);
         defer allocator.free(a);
         const b = try allocator.alloc(T, k * n);
@@ -12592,6 +12630,44 @@ test "blas3 tall-skinny threaded GEMM (row split) matches serial" {
             try std.testing.expect(B.rowSplit(&ws4, 4, m * n * k, &probe) != null);
             // Row workers keep the serial MR tiling and k order: bitwise equal.
             try std.testing.expectEqualSlices(T, c1, c4);
+        }
+    }
+}
+
+test "blas3 small GEMM with transposed B is bitwise identical across thread counts" {
+    // Regression: the Direct kernel's transposed-B staging must not fall back
+    // to the packed path (different rounding) based on the thread count or
+    // the workspace's buffer size, including when n*k exceeds the smallest
+    // workspace (column-blocked staging).
+    const allocator = std.testing.allocator;
+    inline for (.{ f64, f32 }) |T| {
+        const B = Blas3(T);
+        var ws1 = try B.Workspace.init(allocator, std.testing.io, 1);
+        defer ws1.deinit();
+        var ws = try B.Workspace.init(allocator, std.testing.io, 4);
+        defer ws.deinit();
+        const shapes = [_][3]usize{ .{ 15, 1856, 600 }, .{ 15, 1776, 600 }, .{ 33, 517, 257 }, .{ 2, 3000, 1500 } };
+        for (shapes) |sh| {
+            const m = sh[0];
+            const n = sh[1];
+            const k = sh[2];
+            const a = try allocator.alloc(T, m * k);
+            defer allocator.free(a);
+            const b = try allocator.alloc(T, n * k);
+            defer allocator.free(b);
+            const c1 = try allocator.alloc(T, m * n);
+            defer allocator.free(c1);
+            const cn = try allocator.alloc(T, m * n);
+            defer allocator.free(cn);
+            xblas.fill(T, a, 41);
+            xblas.fill(T, b, 42);
+            @memset(c1, 0);
+            try B.gemmRaw(&ws1, .no, .transpose, c1.ptr, n, a.ptr, k, b.ptr, k, m, n, k, 1, 0, 1);
+            for ([_]usize{ 1, 2, 3, 4 }) |nt| {
+                @memset(cn, 0);
+                try B.gemmRaw(&ws, .no, .transpose, cn.ptr, n, a.ptr, k, b.ptr, k, m, n, k, 1, 0, nt);
+                try std.testing.expectEqualSlices(T, c1, cn);
+            }
         }
     }
 }

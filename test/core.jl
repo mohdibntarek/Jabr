@@ -246,6 +246,27 @@ end
     end
 end
 
+@testset "Direct GEMM with transposed B is independent of the workspace" begin
+    # Workspaces with more threads have larger B buffers; the direct path
+    # must not switch to the packed kernel (different rounding) based on it,
+    # including when n*k exceeds the smallest buffer (column-blocked staging).
+    for T in (Float64, Float32), (m, n, k) in ((15, 1856, 600), (33, 517, 257), (2, 3000, 1500))
+        A = rand_vec(T, m * k, 270)
+        B = rand_vec(T, n * k, 271)
+        Cs = map((1, 2, 3, 4)) do nt
+            C = fill(T(NaN), m * n)
+            JB.gemm!(JB.Workspace(T, nt), C, n, A, k, B, k, m, n, k, one(T), zero(T);
+                     transa='N', transb='T', threads=nt)
+            C
+        end
+        @test all(==(Cs[1]), Cs)
+        Cref = zeros(T, m * n)
+        ref_gemm!(Cref, n, A, k, [B[j * k + p + 1] for p in 0:(k - 1) for j in 0:(n - 1)],
+                  n, m, n, k, one(T), zero(T))
+        @test isapprox(Cs[1], Cref; rtol=sqrt(eps(T)))
+    end
+end
+
 @testset "Parallel worker dispatch" begin
     nmax = max(2, min(Threads.nthreads(), 8))
     # Every share index runs exactly once, for varying worker counts.

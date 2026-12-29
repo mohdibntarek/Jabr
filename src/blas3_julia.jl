@@ -12492,12 +12492,9 @@ function _direct_gemm_threaded!(
     work = 2.0 * m * n * k
     nw = _choose_workers(nt, n, _thread_wake_work(T), work, tiles)
     nw >= 2 || return false
-    max_cols = min(n, cld(tiles, nw) * NR2)
-    if btr
-        need = widemul(widemul(nw, k), max_cols)
-        need <= tmp_len || return false
-    end
-    slot = btr ? widemul(k, max_cols) : 0
+    # Transposed-B scratch: worker columns c0:c1 use the disjoint region
+    # `tmp[c0*k .. c1*k)`, so the total is `n*k` for every worker count.
+    btr && (widemul(n, k) <= tmp_len || return false)
     _run_parallel_workers(nw, t -> begin
         t0 = div(tiles * t, nw)
         t1 = div(tiles * (t + 1), nw)
@@ -12507,7 +12504,7 @@ function _direct_gemm_threaded!(
             nc = c1 - c0
             cp = _padd(c, c0)
             if btr
-                bp = _padd(tmp, t * slot)
+                bp = _padd(tmp, c0 * k)
                 _transpose_small_b!(T, bp, _padd(b, c0 * ldb), ldb, nc, k)
                 _direct_gemm_bn!(T, cp, ldc, a, lda, bp, nc, m, nc, k,
                                  alpha, beta, Val(atr))
@@ -12524,6 +12521,9 @@ end
 # tiles stay cache-resident through 512^3; Float64 ones only through 256^3.
 @inline _direct_work_limit(::Type{Float64}) = 1 << 24
 @inline _direct_work_limit(::Type{Float32}) = 1 << 27
+# Transposed-B staging capacity of the direct path: the B buffer of a
+# single-thread workspace (every workspace is at least this large).
+@inline _direct_btr_len(::Type{T}) where {T} = _b_need(T, 1)
 
 # Flag-based GEMM core shared by the flat-buffer and layout-matrix entry
 # points: C = alpha * op(A) * op(B) + beta * C with row-major storage and
@@ -12549,16 +12549,32 @@ function _gemm_core!(
         end
         if _is_real_simd(T)
             work = widemul(mi, ni) * ki
-            if work <= _direct_work_limit(T) &&
-               (!btr || widemul(ni, ki) <= length(ws.b))
-                if nt > 1 && _direct_gemm_threaded!(
-                       T, cptr, lci, pointer(A), lai, pointer(B), lbi,
-                       mi, ni, ki, a, b, atr, btr, pointer(ws.b),
-                       length(ws.b), nt)
-                    return C
+            tlen = _direct_btr_len(T)
+            if work <= _direct_work_limit(T) && (!btr || ki <= tlen)
+                # A transposed B is staged in column blocks sized from the
+                # smallest possible workspace, so the path taken and every
+                # column's arithmetic are independent of the workspace's
+                # thread count (results stay bitwise identical).
+                bw = ni
+                if btr && widemul(ni, ki) > tlen
+                    bw = tlen ÷ ki
+                    nr2 = 2 * _vw(T)
+                    bw >= nr2 && (bw -= bw % nr2)
                 end
-                _direct_gemm!(T, cptr, lci, pointer(A), lai, pointer(B), lbi,
-                              mi, ni, ki, a, b, atr, btr, pointer(ws.b))
+                j0 = 0
+                while j0 < ni
+                    w = min(bw, ni - j0)
+                    cj = _padd(cptr, j0)
+                    bj = _padd(pointer(B), btr ? j0 * lbi : j0)
+                    if !(nt > 1 && _direct_gemm_threaded!(
+                           T, cj, lci, pointer(A), lai, bj, lbi,
+                           mi, w, ki, a, b, atr, btr, pointer(ws.b),
+                           tlen, nt))
+                        _direct_gemm!(T, cj, lci, pointer(A), lai, bj, lbi,
+                                      mi, w, ki, a, b, atr, btr, pointer(ws.b))
+                    end
+                    j0 += w
+                end
                 return C
             end
         end
