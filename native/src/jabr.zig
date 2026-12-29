@@ -124,6 +124,39 @@ pub inline fn fma(comptime T: type, a: T, b: T, c: T) T {
     return if (has_fma) @mulAdd(T, a, b, c) else a * b + c;
 }
 
+/// Shuffle mask taking the even (`odd = false`) or odd lanes of `a` followed
+/// by those of `b`: de-interleaves `n` complex values stored as re/im pairs.
+fn deinterleaveMask(comptime n: usize, comptime odd: bool) @Vector(n, i32) {
+    var m: [n]i32 = undefined;
+    const o: usize = @intFromBool(odd);
+    for (0..n) |i| m[i] = if (i < n / 2) @intCast(2 * i + o) else ~@as(i32, @intCast(2 * (i - n / 2) + o));
+    return m;
+}
+
+/// Shuffle mask interleaving lanes of `a` (re) and `b` (im) as re/im pairs,
+/// starting at lane 0 (`hi = false`) or lane n/2 (`hi = true`).
+fn interleaveMask(comptime n: usize, comptime hi: bool) @Vector(n, i32) {
+    var m: [n]i32 = undefined;
+    const off: usize = if (hi) n / 2 else 0;
+    for (0..n) |i| m[i] = if (i % 2 == 0) @intCast(off + i / 2) else ~@as(i32, @intCast(off + i / 2));
+    return m;
+}
+
+/// `n x n` transpose of `src` (row stride `lds`) into `dst` (row stride
+/// `ldd`): the shuffle kernels for 4-lane f64 / 8-lane f32, a scalar loop for
+/// every other element type and vector width.
+inline fn transposeSq(comptime T: type, comptime n: usize, src: [*]const T, lds: usize, dst: [*]T, ldd: usize) void {
+    if (comptime T == f64 and n == 4) {
+        transpose4x4F64(src, lds, dst, ldd);
+    } else if (comptime T == f32 and n == 8) {
+        transpose8x8F32(src, lds, dst, ldd);
+    } else {
+        inline for (0..n) |i| {
+            inline for (0..n) |j| dst[j * ldd + i] = src[i * lds + j];
+        }
+    }
+}
+
 inline fn transpose8x8F32(src: [*]const f32, lds: usize, dst: [*]f32, ldd: usize) void {
     const V = @Vector(8, f32);
     const v0 = @as(*align(1) const V, @ptrCast(src + 0 * lds)).*;
@@ -601,7 +634,7 @@ pub fn Blas3(comptime Real: type) type {
             const alpha_one = ops.isOne(alpha);
             var ir: usize = 0;
             while (ir < mc) : (ir += mr) {
-                const rows = @min(mr, mc - ir);
+                const rows: usize = @min(mr, mc - ir);
                 const base = (ir / mr) * mr * kcp;
                 if (!tr) {
                     var k: usize = 0;
@@ -766,7 +799,7 @@ pub fn Blas3(comptime Real: type) type {
             const alpha_one = ops.isOne(alpha);
             var ir: usize = 0;
             while (ir < mc) : (ir += mr) {
-                const rows = @min(mr, mc - ir);
+                const rows: usize = @min(mr, mc - ir);
                 const base = (ir / mr) * mr * kcp;
                 var k: usize = 0;
                 while (k < kc) : (k += 1) {
@@ -834,9 +867,9 @@ pub fn Blas3(comptime Real: type) type {
                                 const src = b + (jc + jr + c0) * ldb + pc + kk;
                                 const dst = bp + base + kk * nr + c0;
                                 if (comptime vw == 4) {
-                                    transpose4x4F64(@ptrCast(src), ldb, @ptrCast(dst), nr);
+                                    transposeSq(Real, vw, @ptrCast(src), ldb, @ptrCast(dst), nr);
                                 } else {
-                                    transpose8x8F32(@ptrCast(src), ldb, @ptrCast(dst), nr);
+                                    transposeSq(Real, vw, @ptrCast(src), ldb, @ptrCast(dst), nr);
                                 }
                             }
                             var c: usize = 0;
@@ -1204,34 +1237,49 @@ pub fn Blas3(comptime Real: type) type {
             inline fn vstore(p: [*]R, v: CV) void {
                 @as(*align(1) CV, @ptrCast(p)).* = v;
             }
+            // Shuffle masks for any vector width (index ~j selects lane j of
+            // the second operand). For vw = 4 / 8 these are the usual
+            // AVX2 unpack/permute patterns.
+            const Mask = @Vector(vw, i32);
+            const split_re_mask: Mask = blk: {
+                var m: [vw]i32 = undefined;
+                for (0..vw) |i| m[i] = if (i < vw / 2) @intCast(2 * i) else ~@as(i32, @intCast(2 * (i - vw / 2)));
+                break :blk m;
+            };
+            const split_im_mask: Mask = blk: {
+                var m: [vw]i32 = undefined;
+                for (0..vw) |i| m[i] = if (i < vw / 2) @intCast(2 * i + 1) else ~@as(i32, @intCast(2 * (i - vw / 2) + 1));
+                break :blk m;
+            };
+            const pair_re_mask: Mask = blk: {
+                var m: [vw]i32 = undefined;
+                for (0..vw) |i| m[i] = if (i % 2 == 0) @intCast(i) else ~@as(i32, @intCast(i - 1));
+                break :blk m;
+            };
+            const pair_im_mask: Mask = blk: {
+                var m: [vw]i32 = undefined;
+                for (0..vw) |i| m[i] = if (i % 2 == 0) @intCast(i + 1) else ~@as(i32, @intCast(i));
+                break :blk m;
+            };
+            /// Even lanes of v0 then even lanes of v1 (real parts of the
+            /// interleaved complex numbers in v0, v1).
             inline fn splitRe(v0: CV, v1: CV) CV {
-                return if (vw == 4)
-                    @shuffle(R, v0, v1, @Vector(4, i32){ 0, 2, -1, -3 })
-                else
-                    @shuffle(R, v0, v1, @Vector(8, i32){ 0, 2, 4, 6, -1, -3, -5, -7 });
+                return @shuffle(R, v0, v1, split_re_mask);
             }
+            /// Odd lanes of v0 then odd lanes of v1 (imaginary parts).
             inline fn splitIm(v0: CV, v1: CV) CV {
-                return if (vw == 4)
-                    @shuffle(R, v0, v1, @Vector(4, i32){ 1, 3, -2, -4 })
-                else
-                    @shuffle(R, v0, v1, @Vector(8, i32){ 1, 3, 5, 7, -2, -4, -6, -8 });
+                return @shuffle(R, v0, v1, split_im_mask);
             }
             inline fn pairRe(v0: CV, v1: CV) CV {
-                return if (vw == 4)
-                    @shuffle(R, v0, v1, @Vector(4, i32){ 0, -1, 2, -3 })
-                else
-                    @shuffle(R, v0, v1, @Vector(8, i32){ 0, -1, 2, -3, 4, -5, 6, -7 });
+                return @shuffle(R, v0, v1, pair_re_mask);
             }
             inline fn pairIm(v0: CV, v1: CV) CV {
-                return if (vw == 4)
-                    @shuffle(R, v0, v1, @Vector(4, i32){ 1, -2, 3, -4 })
-                else
-                    @shuffle(R, v0, v1, @Vector(8, i32){ 1, -2, 3, -4, 5, -6, 7, -8 });
+                return @shuffle(R, v0, v1, pair_im_mask);
             }
 
             inline fn transposeCV(x: [vw]CV) [vw]CV {
                 var o: [vw]CV = undefined;
-                if (vw == 4) {
+                if (comptime vw == 4) {
                     const t0 = @shuffle(R, x[0], x[1], @Vector(4, i32){ 0, -1, 2, -3 });
                     const t1 = @shuffle(R, x[0], x[1], @Vector(4, i32){ 1, -2, 3, -4 });
                     const t2 = @shuffle(R, x[2], x[3], @Vector(4, i32){ 0, -1, 2, -3 });
@@ -1240,7 +1288,7 @@ pub fn Blas3(comptime Real: type) type {
                     o[1] = @shuffle(R, t1, t3, @Vector(4, i32){ 0, 1, -1, -2 });
                     o[2] = @shuffle(R, t0, t2, @Vector(4, i32){ 2, 3, -3, -4 });
                     o[3] = @shuffle(R, t1, t3, @Vector(4, i32){ 2, 3, -3, -4 });
-                } else {
+                } else if (comptime vw == 8) {
                     const t0 = @shuffle(R, x[0], x[1], @Vector(8, i32){ 0, -1, 1, -2, 4, -5, 5, -6 });
                     const t1 = @shuffle(R, x[0], x[1], @Vector(8, i32){ 2, -3, 3, -4, 6, -7, 7, -8 });
                     const t2 = @shuffle(R, x[2], x[3], @Vector(8, i32){ 0, -1, 1, -2, 4, -5, 5, -6 });
@@ -1265,6 +1313,10 @@ pub fn Blas3(comptime Real: type) type {
                     o[5] = @shuffle(R, s1, s5, @Vector(8, i32){ 4, 5, 6, 7, -5, -6, -7, -8 });
                     o[6] = @shuffle(R, s2, s6, @Vector(8, i32){ 4, 5, 6, 7, -5, -6, -7, -8 });
                     o[7] = @shuffle(R, s3, s7, @Vector(8, i32){ 4, 5, 6, 7, -5, -6, -7, -8 });
+                } else {
+                    inline for (0..vw) |r| {
+                        inline for (0..vw) |c| o[c][r] = x[r][c];
+                    }
                 }
                 return o;
             }
@@ -1379,7 +1431,7 @@ pub fn Blas3(comptime Real: type) type {
                 }
                 var ir: usize = 0;
                 while (ir < mc) : (ir += cmr) {
-                    const rows = @min(cmr, mc - ir);
+                    const rows: usize = @min(cmr, mc - ir);
                     const panel_off = (ir / cmr) * cmr * kcp;
                     const base_r: [*]R = @ptrCast(@alignCast(ap + panel_off));
                     const base_i = base_r + cmr * kcp;
@@ -1658,7 +1710,7 @@ pub fn Blas3(comptime Real: type) type {
                     }
                 }
                 while (ir < mc) : (ir += cmr) {
-                    const rows = @min(cmr, mc - ir);
+                    const rows: usize = @min(cmr, mc - ir);
                     const panel_off = (ir / cmr) * cmr * kcp;
                     const base_r: [*]R = @ptrCast(@alignCast(ap + panel_off));
                     const base_i = base_r + cmr * kcp;
@@ -2169,7 +2221,7 @@ pub fn Blas3(comptime Real: type) type {
                 const aprc = g.ap_base + worker * MC * KCP;
                 var pc: usize = 0;
                 while (pc < g.k) : (pc += KC) {
-                    const kc = @min(KC, g.k - pc);
+                    const kc: usize = @min(KC, g.k - pc);
                     const kcp = alignUp(kc, KUNROLL);
                     packB(g, bprc, pc, kc, jc + c0, wnj, kcp);
                     var ic: usize = if (g.mode == .full)
@@ -2183,17 +2235,17 @@ pub fn Blas3(comptime Real: type) type {
                     else
                         g.m;
                     while (ic < row_limit) {
-                        const mc = @min(MC, row_limit - ic);
+                        const mc: usize = @min(MC, row_limit - ic);
                         packA(g, aprc, ic, mc, pc, kc, kcp);
                         var jr: usize = 0;
                         while (jr < wnj) : (jr += NR) {
-                            const cols = @min(NR, wnj - jr);
+                            const cols: usize = @min(NR, wnj - jr);
                             const gj = jc + c0 + jr;
                             const bpanel_off = (jr / cnr) * cnr * kcp;
                             const bpanel: [*]const R = @ptrCast(@alignCast(bprc + bpanel_off));
                             var ir: usize = 0;
                             while (ir < mc) : (ir += MR) {
-                                const rows = @min(MR, mc - ir);
+                                const rows: usize = @min(MR, mc - ir);
                                 const gi = ic + ir;
                                 const apanel_off = (ir / cmr) * cmr * kcp;
                                 const apanel: [*]const R = @ptrCast(@alignCast(aprc + apanel_off));
@@ -2270,12 +2322,12 @@ pub fn Blas3(comptime Real: type) type {
                     const ge = @min(gb + MC, glimit);
                     var jr: usize = 0;
                     while (jr < wnj) : (jr += NR) {
-                        const cols = @min(NR, wnj - jr);
+                        const cols: usize = @min(NR, wnj - jr);
                         const gj = c0 + jr;
                         const bpanel: [*]const R = @ptrCast(@alignCast(bprc + jr * kcp));
                         var gi = gb;
                         while (gi < ge) : (gi += MR) {
-                            const rows = @min(MR, g.m - gi);
+                            const rows: usize = @min(MR, g.m - gi);
                             const apanel: [*]const R = @ptrCast(@alignCast(g.ap_base + gi * kcp));
                             const cptr = g.c + gi * g.ldc + gj;
                             if (g.mode == .full) {
@@ -2342,7 +2394,7 @@ pub fn Blas3(comptime Real: type) type {
                 const bstride = alignUp((NC + nworkers - 1) / nworkers, NR);
                 var jc: usize = 0;
                 while (jc < g.n) : (jc += NC) {
-                    const nj = @min(NC, g.n - jc);
+                    const nj: usize = @min(NC, g.n - jc);
                     if (g.mode == .full or nworkers <= 1) {
                         const c0 = (nj * worker) / nworkers;
                         const c1 = (nj * (worker + 1)) / nworkers;
@@ -2406,7 +2458,7 @@ pub fn Blas3(comptime Real: type) type {
             const apr = g.ap_base + worker * MC * KCP;
             var pc: usize = 0;
             while (pc < g.k) : (pc += KC) {
-                const kc = @min(KC, g.k - pc);
+                const kc: usize = @min(KC, g.k - pc);
                 const kcp = alignUp(kc, KUNROLL);
                 packBForCtx(g, bpr, pc, kc, jc + c0, wnj, kcp);
 
@@ -2421,7 +2473,7 @@ pub fn Blas3(comptime Real: type) type {
                 else
                     g.m;
                 while (ic < row_limit) {
-                    const mc = @min(MC, row_limit - ic);
+                    const mc: usize = @min(MC, row_limit - ic);
                     packAForCtx(g, apr, ic, mc, pc, kc, kcp);
 
                     if (g.mode == .full) {
@@ -2464,12 +2516,12 @@ pub fn Blas3(comptime Real: type) type {
                         } else {
                             var ir: usize = 0;
                             while (ir < mc) : (ir += mr) {
-                                const rows = @min(mr, mc - ir);
+                                const rows: usize = @min(mr, mc - ir);
                                 const gi = ic + ir;
                                 const apptr = apr + ir * kcp;
                                 var jr: usize = 0;
                                 while (jr < wnj) : (jr += nr) {
-                                    const cols = @min(nr, wnj - jr);
+                                    const cols: usize = @min(nr, wnj - jr);
                                     const gj = jc + c0 + jr;
                                     const bpptr = bpr + jr * kcp;
                                     const cptr = g.c + gi * g.ldc + gj;
@@ -2480,12 +2532,12 @@ pub fn Blas3(comptime Real: type) type {
                     } else {
                         var ir: usize = 0;
                         while (ir < mc) : (ir += mr) {
-                            const rows = @min(mr, mc - ir);
+                            const rows: usize = @min(mr, mc - ir);
                             const gi = ic + ir;
                             const apptr = apr + ir * kcp;
                             var jr: usize = 0;
                             while (jr < wnj) : (jr += nr) {
-                                const cols = @min(nr, wnj - jr);
+                                const cols: usize = @min(nr, wnj - jr);
                                 const gj = jc + c0 + jr;
                                 const bpptr = bpr + jr * kcp;
                                 const cptr = g.c + gi * g.ldc + gj;
@@ -2548,7 +2600,7 @@ pub fn Blas3(comptime Real: type) type {
             const bstride = alignUp((NC + nworkers - 1) / nworkers, nr);
             var jc: usize = 0;
             while (jc < g.n) : (jc += NC) {
-                const nj = @min(NC, g.n - jc);
+                const nj: usize = @min(NC, g.n - jc);
                 if (g.mode == .full or nworkers <= 1) {
                     const c0 = (nj * worker) / nworkers;
                     const c1 = (nj * (worker + 1)) / nworkers;
@@ -2598,12 +2650,12 @@ pub fn Blas3(comptime Real: type) type {
                 const ge = @min(gb + MC, glimit);
                 var jr: usize = 0;
                 while (jr < wnj) : (jr += NR) {
-                    const cols = @min(NR, wnj - jr);
+                    const cols: usize = @min(NR, wnj - jr);
                     const gj = c0 + jr;
                     const bpptr = bpr + jr * kcp;
                     var gi = gb;
                     while (gi < ge) : (gi += MR) {
-                        const rows = @min(MR, g.m - gi);
+                        const rows: usize = @min(MR, g.m - gi);
                         const apptr = g.ap_base + gi * kcp;
                         const cptr = g.c + gi * g.ldc + gj;
                         if (g.mode == .full) {
@@ -2774,7 +2826,7 @@ pub fn Blas3(comptime Real: type) type {
                     const bstride = alignUp((NC + t - 1) / t, NR);
                     var pc: usize = 0;
                     while (pc < ctx.k) : (pc += KC) {
-                        const kc = @min(KC, ctx.k - pc);
+                        const kc: usize = @min(KC, ctx.k - pc);
                         const kcp = alignUp(kc, KUNROLL);
                         const pjob = PackAJob{
                             .g = ctx,
@@ -2897,7 +2949,7 @@ pub fn Blas3(comptime Real: type) type {
             }
             // The packed-B region only holds `bp.cols` columns (a per-worker
             // slot when threaded), so update in column chunks that fit it.
-            const step = @min(NC, bp.cols);
+            const step: usize = @min(NC, bp.cols);
             std.debug.assert(step >= NR and step % NR == 0);
             var j: usize = 0;
             while (j < n) : (j += step) {
@@ -4089,35 +4141,33 @@ pub fn Blas3(comptime Real: type) type {
         ) void {
             if (comptime use_simd) {
                 const cb = 8 * vw;
-                const mid_nv = if (vw == 4) 4 else 2;
-                const small_nv = if (vw == 4) 2 else 1;
                 var c0: usize = 0;
                 while (c0 + cb <= n) : (c0 += cb) {
                     trmmLeftDiagRealChunk(trans, diag, a, lda, b, ldb, r0, jb, c0, upper);
                 }
-                while (c0 + 16 <= n) : (c0 += 16) {
-                    trmmLeftDiagRealSmall(trans, diag, a, lda, b, ldb, r0, jb, c0, upper, mid_nv);
-                }
-                while (c0 + 8 <= n) : (c0 += 8) {
-                    trmmLeftDiagRealSmall(trans, diag, a, lda, b, ldb, r0, jb, c0, upper, small_nv);
+                // Narrower 16- and 8-column strips, when whole vectors fit.
+                inline for (.{ 16, 8 }) |w| {
+                    if (comptime w >= vw and w < cb) {
+                        while (c0 + w <= n) : (c0 += w) {
+                            trmmLeftDiagRealSmall(trans, diag, a, lda, b, ldb, r0, jb, c0, upper, w / vw);
+                        }
+                    }
                 }
                 if (c0 < n) {
                     trmmLeftDiagScalar(trans, diag, a, lda, b + c0, ldb, r0, jb, n - c0, upper);
                 }
             } else if (comptime is_cplx) {
                 const cb = 4 * vw;
-                const small_nv = if (vw == 4) 2 else 1;
                 var c0: usize = 0;
                 while (c0 + cb <= n) : (c0 += cb) {
                     trmmLeftDiagCplxChunk(trans, diag, a, lda, b, ldb, r0, jb, c0, upper, scratch);
                 }
-                if (comptime vw == 8) {
-                    while (c0 + 16 <= n) : (c0 += 16) {
-                        trmmLeftDiagCplxSmall(trans, diag, a, lda, b, ldb, r0, jb, c0, upper, scratch, 2);
+                inline for (.{ 16, 8 }) |w| {
+                    if (comptime w >= vw and w < cb) {
+                        while (c0 + w <= n) : (c0 += w) {
+                            trmmLeftDiagCplxSmall(trans, diag, a, lda, b, ldb, r0, jb, c0, upper, scratch, w / vw);
+                        }
                     }
-                }
-                while (c0 + 8 <= n) : (c0 += 8) {
-                    trmmLeftDiagCplxSmall(trans, diag, a, lda, b, ldb, r0, jb, c0, upper, scratch, small_nv);
                 }
                 if (c0 < n) {
                     trmmLeftDiagScalar(trans, diag, a, lda, b + c0, ldb, r0, jb, n - c0, upper);
@@ -4428,36 +4478,34 @@ pub fn Blas3(comptime Real: type) type {
             scratch: [*]Real,
         ) void {
             if (comptime use_simd) {
-                const mid_nv = if (vw == 4) 4 else 2;
-                const small_nv = if (vw == 4) 2 else 1;
                 const cb = 8 * vw;
                 var c0: usize = 0;
                 while (c0 + cb <= nrhs) : (c0 += cb) {
                     trsmLeftDiagRealChunk(trans, diag, a, lda, x, ldx, r0, jb, c0, upper, 8);
                 }
-                while (c0 + 16 <= nrhs) : (c0 += 16) {
-                    trsmLeftDiagRealChunk(trans, diag, a, lda, x, ldx, r0, jb, c0, upper, mid_nv);
-                }
-                while (c0 + 8 <= nrhs) : (c0 += 8) {
-                    trsmLeftDiagRealChunk(trans, diag, a, lda, x, ldx, r0, jb, c0, upper, small_nv);
+                // Narrower 16- and 8-column strips, when whole vectors fit.
+                inline for (.{ 16, 8 }) |w| {
+                    if (comptime w >= vw and w < cb) {
+                        while (c0 + w <= nrhs) : (c0 += w) {
+                            trsmLeftDiagRealChunk(trans, diag, a, lda, x, ldx, r0, jb, c0, upper, w / vw);
+                        }
+                    }
                 }
                 if (c0 < nrhs) {
                     trsmLeftDiagScalar(trans, diag, a, lda, x + c0, ldx, r0, jb, nrhs - c0, upper);
                 }
             } else if (comptime is_cplx) {
-                const small_nv = if (vw == 4) 2 else 1;
                 const cb = 4 * vw;
                 var c0: usize = 0;
                 while (c0 + cb <= nrhs) : (c0 += cb) {
                     trsmLeftDiagCplxChunk(trans, diag, a, lda, x, ldx, r0, jb, c0, upper, scratch, 4);
                 }
-                if (comptime vw == 8) {
-                    while (c0 + 16 <= nrhs) : (c0 += 16) {
-                        trsmLeftDiagCplxChunk(trans, diag, a, lda, x, ldx, r0, jb, c0, upper, scratch, 2);
+                inline for (.{ 16, 8 }) |w| {
+                    if (comptime w >= vw and w < cb) {
+                        while (c0 + w <= nrhs) : (c0 += w) {
+                            trsmLeftDiagCplxChunk(trans, diag, a, lda, x, ldx, r0, jb, c0, upper, scratch, w / vw);
+                        }
                     }
-                }
-                while (c0 + 8 <= nrhs) : (c0 += 8) {
-                    trsmLeftDiagCplxChunk(trans, diag, a, lda, x, ldx, r0, jb, c0, upper, scratch, small_nv);
                 }
                 if (c0 < nrhs) {
                     trsmLeftDiagScalar(trans, diag, a, lda, x + c0, ldx, r0, jb, nrhs - c0, upper);
@@ -4560,11 +4608,11 @@ pub fn Blas3(comptime Real: type) type {
                 while (chunk < chunks) : (chunk += 1) {
                     const off = chunk * VW;
                     if (comptime vw == 4) {
-                        transpose4x4F64(@ptrCast(x + r * ldx + c0 + off), ldx, @ptrCast(xbuf + off * VW), VW);
-                        transpose4x4F64(@ptrCast(x + (r + VW) * ldx + c0 + off), ldx, @ptrCast(xbuf + BUFB + off * VW), VW);
+                        transposeSq(Real, vw, @ptrCast(x + r * ldx + c0 + off), ldx, @ptrCast(xbuf + off * VW), VW);
+                        transposeSq(Real, vw, @ptrCast(x + (r + VW) * ldx + c0 + off), ldx, @ptrCast(xbuf + BUFB + off * VW), VW);
                     } else {
-                        transpose8x8F32(@ptrCast(x + r * ldx + c0 + off), ldx, @ptrCast(xbuf + off * VW), VW);
-                        transpose8x8F32(@ptrCast(x + (r + VW) * ldx + c0 + off), ldx, @ptrCast(xbuf + BUFB + off * VW), VW);
+                        transposeSq(Real, vw, @ptrCast(x + r * ldx + c0 + off), ldx, @ptrCast(xbuf + off * VW), VW);
+                        transposeSq(Real, vw, @ptrCast(x + (r + VW) * ldx + c0 + off), ldx, @ptrCast(xbuf + BUFB + off * VW), VW);
                     }
                 }
                 var cv: Vec = undefined;
@@ -5840,11 +5888,11 @@ pub fn Blas3(comptime Real: type) type {
                 while (chunk < chunks) : (chunk += 1) {
                     const off = chunk * VW;
                     if (comptime vw == 4) {
-                        transpose4x4F64(@ptrCast(xbuf + off * VW), VW, @ptrCast(x + r * ldx + c0 + off), ldx);
-                        transpose4x4F64(@ptrCast(xbuf + BUFB + off * VW), VW, @ptrCast(x + (r + VW) * ldx + c0 + off), ldx);
+                        transposeSq(Real, vw, @ptrCast(xbuf + off * VW), VW, @ptrCast(x + r * ldx + c0 + off), ldx);
+                        transposeSq(Real, vw, @ptrCast(xbuf + BUFB + off * VW), VW, @ptrCast(x + (r + VW) * ldx + c0 + off), ldx);
                     } else {
-                        transpose8x8F32(@ptrCast(xbuf + off * VW), VW, @ptrCast(x + r * ldx + c0 + off), ldx);
-                        transpose8x8F32(@ptrCast(xbuf + BUFB + off * VW), VW, @ptrCast(x + (r + VW) * ldx + c0 + off), ldx);
+                        transposeSq(Real, vw, @ptrCast(xbuf + off * VW), VW, @ptrCast(x + r * ldx + c0 + off), ldx);
+                        transposeSq(Real, vw, @ptrCast(xbuf + BUFB + off * VW), VW, @ptrCast(x + (r + VW) * ldx + c0 + off), ldx);
                     }
                 }
             }
@@ -10570,7 +10618,7 @@ pub fn Blas3(comptime Real: type) type {
             if (!upper) {
                 var j0: usize = 0;
                 while (j0 < m) {
-                    const jb = @min(NB_TRSM, m - j0);
+                    const jb: usize = @min(NB_TRSM, m - j0);
                     trsmLeftDiag(trans, diag, a, lda, x, ldx, j0, jb, nrhs, upper, bp.ptr);
                     const k0 = j0 + jb;
                     if (k0 < m) {
@@ -10752,7 +10800,7 @@ pub fn Blas3(comptime Real: type) type {
             } else {
                 var j0: usize = 0;
                 while (j0 < n) {
-                    const jb = @min(NB_TRSM_R, n - j0);
+                    const jb: usize = @min(NB_TRSM_R, n - j0);
                     trsmRightDiag(trans, diag, a, lda, x, ldx, m, j0, jb, upper, bp.ptr);
                     if (j0 + jb < n) {
                         const blk = triBlock(trans, a, lda, j0, j0 + jb);
@@ -10955,14 +11003,8 @@ pub fn Blas3(comptime Real: type) type {
                 while (l + VW <= count) : (l += VW) {
                     const v0 = @as(*align(1) const Vec, @ptrCast(sraw + 2 * l)).*;
                     const v1 = @as(*align(1) const Vec, @ptrCast(sraw + 2 * l + VW)).*;
-                    const re = if (comptime VW == 4)
-                        @shuffle(BaseReal, v0, v1, @Vector(4, i32){ 0, 2, -1, -3 })
-                    else
-                        @shuffle(BaseReal, v0, v1, @Vector(8, i32){ 0, 2, 4, 6, -1, -3, -5, -7 });
-                    const im = if (comptime VW == 4)
-                        @shuffle(BaseReal, v0, v1, @Vector(4, i32){ 1, 3, -2, -4 })
-                    else
-                        @shuffle(BaseReal, v0, v1, @Vector(8, i32){ 1, 3, 5, 7, -2, -4, -6, -8 });
+                    const re = @shuffle(BaseReal, v0, v1, deinterleaveMask(VW, false));
+                    const im = @shuffle(BaseReal, v0, v1, deinterleaveMask(VW, true));
                     @as(*align(1) Vec, @ptrCast(pr + l)).* = re;
                     @as(*align(1) Vec, @ptrCast(pi + l)).* = im;
                 }
@@ -10988,14 +11030,8 @@ pub fn Blas3(comptime Real: type) type {
                 while (l + VW <= count) : (l += VW) {
                     const re = @as(*align(1) const Vec, @ptrCast(pr + l)).*;
                     const im = @as(*align(1) const Vec, @ptrCast(pi + l)).*;
-                    const v0 = if (comptime VW == 4)
-                        @shuffle(BaseReal, re, im, @Vector(4, i32){ 0, -1, 1, -2 })
-                    else
-                        @shuffle(BaseReal, re, im, @Vector(8, i32){ 0, -1, 1, -2, 2, -3, 3, -4 });
-                    const v1 = if (comptime VW == 4)
-                        @shuffle(BaseReal, re, im, @Vector(4, i32){ 2, -3, 3, -4 })
-                    else
-                        @shuffle(BaseReal, re, im, @Vector(8, i32){ 4, -5, 5, -6, 6, -7, 7, -8 });
+                    const v0 = @shuffle(BaseReal, re, im, interleaveMask(VW, false));
+                    const v1 = @shuffle(BaseReal, re, im, interleaveMask(VW, true));
                     @as(*align(1) Vec, @ptrCast(draw + 2 * l)).* = v0;
                     @as(*align(1) Vec, @ptrCast(draw + 2 * l + VW)).* = v1;
                 }
@@ -11236,7 +11272,7 @@ pub fn Blas3(comptime Real: type) type {
                 // Split RHS columns in NC-sized chunks so per-worker B panels fit.
                 var base: usize = 0;
                 while (base < n) : (base += NC) {
-                    const chunk = @min(NC, n - base);
+                    const chunk: usize = @min(NC, n - base);
                     const nworkers = @min(t, @max(@as(usize, 1), (chunk + 7) / 8));
                     const job = TriJob{
                         .ws = ws,
@@ -11747,6 +11783,18 @@ test "blas3 threaded TRMM/TRSM with few RHS (threaded updates)" {
         try xblas.triCheck(T, false, trs, &.{.left}, 600, 8);
         try xblas.triCheck(T, true, trs, &.{.right}, 8, 600);
         try xblas.triCheck(T, false, trs, &.{.right}, 8, 600);
+    }
+}
+
+test "blas3 complex right TRSM with few rows (diagonal-block row tails)" {
+    // Rows outside the SIMD row blocks of the right-side diagonal solves take
+    // a scalar tail; m < 2 * vector width exercises only that tail.
+    inline for (.{ ComplexF64, ComplexF32 }) |T| {
+        const trs: []const Trans = &.{ .no, .transpose, .conjugate };
+        for ([_]usize{ 1, 3 }) |m| for ([_]usize{ 16, 17, 40 }) |n| {
+            try xblas.triCheck(T, false, trs, &.{.right}, m, n);
+            try xblas.triCheck(T, true, trs, &.{.right}, m, n);
+        };
     }
 }
 

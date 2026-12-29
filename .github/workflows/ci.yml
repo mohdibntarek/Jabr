@@ -109,10 +109,16 @@ jobs:
           echo "Selected: zig=$zig julia=$julia"
 
   zig:
-    name: Zig tests
+    name: Zig tests (${{ matrix.os }})
     needs: changes
     if: needs.changes.outputs.zig == 'true'
-    runs-on: ubuntu-latest
+    # x86-64 and native aarch64 (NEON): the SIMD kernels are shaped by the
+    # target's vector width, so run them on both.
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     steps:
       # actions/checkout initializes a SHA-1 repository and cannot fetch from
@@ -136,6 +142,22 @@ jobs:
       # every kernel must still cover all of its work with fewer workers.
       - name: Run Zig unit tests (single-threaded)
         run: cd native && zig test -fsingle-threaded -OReleaseSafe src/jabr.zig
+      # Baseline x86-64 (SSE2: 2-lane f64, 4-lane f32) differs from the
+      # runner's native vector width.
+      - name: Run Zig unit tests (baseline x86-64)
+        if: runner.arch == 'X64'
+        run: cd native && zig build test -Dcpu=x86_64
+      # Compile-only checks for the remaining vector widths and targets.
+      - name: Cross-compile Zig unit tests
+        if: runner.arch == 'X64'
+        run: |
+          cd native
+          for t in "x86_64-linux x86_64_v4" "aarch64-linux generic" "aarch64-macos apple_m1" \
+                   "riscv64-linux baseline_rv64+v" "wasm32-wasi generic+simd128"; do
+            set -- $t
+            echo "== $1 ($2)"
+            zig test -OReleaseSafe -target "$1" -mcpu "$2" src/jabr.zig --test-no-exec -femit-bin=/tmp/jabr-test
+          done
       - name: Run usage example
         run: cd native && zig build example
       # Compile-only check that the benchmark CLI still builds; benchmarks
