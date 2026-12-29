@@ -1,0 +1,171 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Explicit BLAS calls — Jabr docs</title>
+<style>:root { color-scheme: light dark; --bg:#ffffff; --fg:#1f2328; --muted:#59636e;
+  --accent:#0969da; --border:#d0d7de; --code:#f6f8fa; --side:#f6f8fa;
+  --hl-comment:#59636e; --hl-string:#0a3069; --hl-keyword:#cf222e;
+  --hl-type:#953800; --hl-fn:#8250df; --hl-number:#0550ae;
+  --hl-macro:#116329; --hl-variable:#0550ae; }
+@media (prefers-color-scheme: dark) { :root { --bg:#0d1117; --fg:#e6edf3;
+  --muted:#8b949e; --accent:#58a6ff; --border:#30363d; --code:#161b22;
+  --side:#010409;
+  --hl-comment:#8b949e; --hl-string:#a5d6ff; --hl-keyword:#ff7b72;
+  --hl-type:#ffa657; --hl-fn:#d2a8ff; --hl-number:#79c0ff;
+  --hl-macro:#7ee787; --hl-variable:#79c0ff; } }
+* { box-sizing: border-box; }
+body { margin:0; font: 16px/1.6 -apple-system,BlinkMacSystemFont,"Segoe UI",
+  Helvetica,Arial,sans-serif; background:var(--bg); color:var(--fg); }
+.layout { display:grid; grid-template-columns: 250px minmax(0, 1fr); min-height:100vh; }
+nav.sidebar { background:var(--side); border-right:1px solid var(--border);
+  padding:1.25rem 1rem; position:sticky; top:0; align-self:start; height:100vh; overflow:auto; }
+nav.sidebar h1 { font-size:1.15rem; margin:0 0 .25rem; }
+nav.sidebar p { color:var(--muted); font-size:.82rem; margin:0 0 1rem; }
+nav.sidebar a { display:block; padding:.32rem .55rem; margin:.12rem 0;
+  border-radius:6px; color:var(--fg); text-decoration:none; font-size:.94rem; }
+nav.sidebar a:hover { background:var(--border); }
+nav.sidebar a.active { background:var(--accent); color:#fff; font-weight:600; }
+nav.sidebar a.source { margin-top:1rem; border-top:1px solid var(--border);
+  border-radius:0; padding-top:.75rem; color:var(--muted); }
+.lang-switch { display:flex; gap:.25rem; padding:.2rem; margin:0 0 .65rem;
+  background:var(--bg); border:1px solid var(--border); border-radius:8px; }
+nav.sidebar .lang-switch a { flex:1; text-align:center; margin:0; padding:.3rem .4rem;
+  font-size:.86rem; font-weight:600; border-radius:6px; color:var(--muted); }
+nav.sidebar .lang-switch a:hover { background:var(--border); color:var(--fg); }
+nav.sidebar .lang-switch a.active { background:var(--accent); color:#fff; }
+.nav-group { margin-top:.75rem; padding-top:.65rem; border-top:1px solid var(--border); }
+.nav-label { font-size:.72rem; font-weight:700; letter-spacing:.04em;
+  text-transform:uppercase; color:var(--muted); padding:0 .55rem .2rem; }
+.nav-sub { font-size:.75rem; font-weight:600; color:var(--muted); padding:.45rem .55rem .1rem; }
+.pager { display:flex; justify-content:space-between; gap:1rem; margin-top:2.5rem;
+  padding-top:1rem; border-top:1px solid var(--border); font-weight:600; }
+.pager a { text-decoration:none; }
+.pager .next { margin-left:auto; text-align:right; }
+main { padding:2rem 2.5rem 4rem; max-width:1050px; }
+h1,h2,h3 { line-height:1.25; margin-top:1.6em; }
+h1 { margin-top:0; border-bottom:1px solid var(--border); padding-bottom:.35rem; }
+h2 { border-bottom:1px solid var(--border); padding-bottom:.25rem; }
+a { color:var(--accent); }
+code { background:var(--code); padding:.12em .35em; border-radius:4px;
+  font: .9em ui-monospace,SFMono-Regular,Consolas,"Liberation Mono",monospace; }
+pre { background:var(--code); border:1px solid var(--border); border-radius:8px;
+  padding:1rem; overflow:auto; }
+pre code { background:transparent; padding:0; }
+table { border-collapse:collapse; width:100%; margin:1rem 0; font-size:.9rem; }
+th,td { border:1px solid var(--border); padding:.35rem .55rem; text-align:left; }
+th { background:var(--code); }
+blockquote { margin:1rem 0; padding:.4rem 1rem; border-left:4px solid var(--border); color:var(--muted); }
+
+.thread-controls { display:flex; gap:1rem; align-items:center; margin:1rem 0 1.25rem; flex-wrap:wrap; }
+.thread-controls label { display:flex; gap:.45rem; align-items:center; font-weight:600; font-size:.92rem; }
+.thread-controls select { font: inherit; padding:.35rem .55rem; border-radius:6px; border:1px solid var(--border);
+  background:var(--bg); color:var(--fg); }
+@media (max-width: 760px) {
+  .layout { grid-template-columns: 1fr; }
+  nav.sidebar { position:static; height:auto; border-right:0; border-bottom:1px solid var(--border); }
+  main { padding:1.25rem; }
+}
+.hl-comment { color:var(--hl-comment); font-style:italic; }
+.hl-string { color:var(--hl-string); }
+.hl-keyword { color:var(--hl-keyword); font-weight:600; }
+.hl-type { color:var(--hl-type); }
+.hl-fn { color:var(--hl-fn); }
+.hl-number { color:var(--hl-number); }
+.hl-macro, .hl-builtin { color:var(--hl-macro); }
+.hl-variable, .hl-flag { color:var(--hl-variable); }
+</style>
+</head>
+<body>
+<div class="layout">
+<nav class="sidebar">
+<h1>Jabr</h1>
+<p>Matrix algebra in Julia and Zig</p>
+<div class="lang-switch" role="group" aria-label="Language">
+  <a href="../julia/sugar.html">Julia</a>
+  <a href="index.html" class="active">Zig</a>
+</div>
+<a href="../index.html">Overview</a>
+<div class="nav-group"><div class="nav-label">Zig guide</div>
+<a href="index.html">Quick start</a>
+<div class="nav-sub">Core API</div>
+<a href="matrices.html">Matrices, vectors and views</a>
+<a href="operations.html">Operations</a>
+<div class="nav-sub">Reference</div>
+<a href="sugar.html" class="active">Explicit BLAS calls</a>
+<a href="low-level.html">Low-level kernels</a>
+<div class="nav-sub">Example</div>
+<a href="examples.html">Full example</a>
+</div>
+<div class="nav-group"><div class="nav-label">Project reference</div>
+<a href="../capi.html">C ABI</a>
+<a href="../architecture.html">Architecture</a>
+<a href="../kernel-design.html">Kernel design</a>
+<a href="../benchmarking.html">Benchmarking</a>
+<a href="../comparison.html">Library comparison</a>
+</div>
+<a class="source" href="https://github.com/mohdibntarek/Jabr">Source on GitHub ↗</a>
+</nav>
+<main>
+<div class="markdown"><h1 id="explicit-blas-calls">Explicit BLAS calls</h1>
+<p>This page covers the <code>MatrixView</code>-based BLAS-3 sugar in Zig: direct calls to <code>gemm</code>, <code>syrk</code>, <code>trsm</code>, and <code>trmm</code> with default-valued options structs. The higher-level <code>Matrix</code>/view API is described in <a href="matrices.html">Matrices, vectors and views</a> and <a href="operations.html">Operations</a>; the raw flat-buffer kernels are in <a href="low-level.html">Low-level kernels</a>.</p>
+<p>The sugar adds negligible overhead for <code>MatrixView</code> slices. LAPACK and dense factorizations are out of scope.</p>
+<p><code>jabr.MatrixView&#40;T&#41;</code> and <code>jabr.ConstMatrixView&#40;T&#41;</code> wrap row-major slices with <code>data: &#91;&#93;T</code> &#40;or <code>&#91;&#93;const T</code>&#41;, <code>rows</code>, <code>cols</code>, and <code>ld</code>. Construction checks dimensions and buffer length and returns <code>error.DimensionMismatch</code>:</p>
+<pre><code class="language-zig"><span class="hl-keyword">const</span> V = jabr.<span class="hl-type">MatrixView</span>(<span class="hl-type">f64</span>);
+<span class="hl-keyword">const</span> a_view = <span class="hl-keyword">try</span> V.<span class="hl-fn">init</span>(&amp;a, <span class="hl-number">2</span>, <span class="hl-number">3</span>);            <span class="hl-comment">// ld = cols</span>
+<span class="hl-keyword">const</span> b_view = <span class="hl-keyword">try</span> V.<span class="hl-fn">initWithLd</span>(&amp;b, <span class="hl-number">3</span>, <span class="hl-number">2</span>, <span class="hl-number">4</span>);   <span class="hl-comment">// padded leading dimension</span>
+<span class="hl-keyword">const</span> block = <span class="hl-keyword">try</span> a_view.<span class="hl-fn">sub</span>(<span class="hl-number">1</span>, <span class="hl-number">0</span>, <span class="hl-number">1</span>, <span class="hl-number">3</span>);       <span class="hl-comment">// zero-copy submatrix</span>
+<span class="hl-keyword">const</span> ro = a_view.<span class="hl-fn">asConst</span>();                    <span class="hl-comment">// ConstMatrixView</span>
+<span class="hl-keyword">const</span> x = <span class="hl-keyword">try</span> block.<span class="hl-fn">at</span>(<span class="hl-number">0</span>, <span class="hl-number">1</span>);                   <span class="hl-comment">// checked element access</span></code></pre>
+<p><code>sub&#40;r0, c0, rows, cols&#41;</code> keeps the parent&#39;s <code>ld</code> and returns a view over the corresponding slice. Out-of-bounds submatrices and too-short buffers return <code>error.DimensionMismatch</code>.</p>
+<h2 id="sugar-entry-points-and-options">Sugar entry points and options</h2>
+<p>Inside <code>Blas3&#40;T&#41;</code> the sugar methods accept both mutable and const views for input operands and require a mutable <code>MatrixView&#40;T&#41;</code> for the output/solution. Every options struct has defaults, so <code>.&#123;&#125;</code> is the simplest call:</p>
+<pre><code class="language-zig"><span class="hl-keyword">try</span> B3.<span class="hl-fn">gemm</span>(&amp;ws, c, a, b, .{}); <span class="hl-comment">// alpha=1, beta=0, N/N, threads=1</span>
+<span class="hl-keyword">try</span> B3.<span class="hl-fn">gemm</span>(&amp;ws, c, a, b, .{ .alpha = <span class="hl-number">2</span>, .beta = -<span class="hl-number">1</span>, .trans_b = <span class="hl-keyword">true</span>, .threads = <span class="hl-number">4</span> });
+<span class="hl-keyword">try</span> B3.<span class="hl-fn">syrk</span>(&amp;ws, s, a, .{ .uplo = .lower, .trans = <span class="hl-keyword">false</span> });
+<span class="hl-keyword">try</span> B3.<span class="hl-fn">trsm</span>(&amp;ws, l, x, .{ .uplo = .lower, .transa = .no, .diag = .non_unit, .alpha = <span class="hl-number">1</span> });
+<span class="hl-keyword">try</span> B3.<span class="hl-fn">trmm</span>(&amp;ws, l, x, .{ .side = .left, .uplo = .upper });</code></pre>
+<p>Options structs &#40;nested under <code>Blas3&#40;T&#41;</code>&#41;:</p>
+<ul>
+<li><p><code>GemmOptions</code>: <code>alpha: T &#61; 1</code>, <code>beta: T &#61; 0</code>, <code>trans_a: bool &#61; false</code>, <code>trans_b: bool &#61; false</code>, <code>threads: usize &#61; 1</code>.</p>
+</li>
+<li><p><code>SyrkOptions</code>: <code>uplo: Uplo &#61; .lower</code>, <code>trans: bool &#61; false</code>, <code>alpha: T &#61; 1</code>, <code>beta: T &#61; 0</code>, <code>threads: usize &#61; 1</code>.</p>
+</li>
+<li><p><code>TrsmOptions</code> &#40;and alias <code>TrmmOptions</code>&#41;: <code>side: Side &#61; .left</code>, <code>uplo: Uplo &#61; .lower</code>, <code>transa: Trans &#61; .no</code>, <code>diag: Diag &#61; .non_unit</code>, <code>alpha: T &#61; 1</code>, <code>threads: usize &#61; 1</code>.</p>
+</li>
+</ul>
+<p><code>trans_a</code>/<code>trans_b</code>/<code>trans</code> select the non-conjugated transpose flag; use <code>transa: Trans</code> in <code>TrsmOptions</code> for <code>.no</code>, <code>.transpose</code>, or <code>.conjugate</code>. Dimension and view validation runs before the kernel and returns <code>error.DimensionMismatch</code>; invalid thread counts return <code>error.InvalidThreadCount</code>.</p>
+<p><code>Workspace.initDefault&#40;allocator, io&#41;</code> sizes a workspace to <code>std.Thread.getCpuCount&#40;&#41;</code> capped at <code>jabr.max_workers</code>. The explicit <code>Workspace.init&#40;allocator, io, max_threads&#41;</code> remains available when you want a specific cap. The low-level row-major entry points &#40;<code>gemmRaw</code>, <code>syrkRaw</code>, <code>trsmRaw</code>, <code>gemmNn</code>, <code>syrkLower</code>, <code>trsmLower</code>, and the rest&#41; keep their original names and signatures.</p>
+<h2 id="example">Example</h2>
+<pre><code class="language-zig"><span class="hl-keyword">const</span> B3 = jabr.f64blas;
+<span class="hl-keyword">var</span> ws = <span class="hl-keyword">try</span> B3.<span class="hl-type">Workspace</span>.<span class="hl-fn">initDefault</span>(init.gpa, init.io);
+<span class="hl-keyword">defer</span> ws.<span class="hl-fn">deinit</span>();
+
+<span class="hl-keyword">var</span> c: [<span class="hl-number">4</span>]<span class="hl-type">f64</span> = <span class="hl-builtin">@splat</span>(<span class="hl-number">0</span>);
+<span class="hl-keyword">const</span> a_data = [_]<span class="hl-type">f64</span>{ <span class="hl-number">1</span>, <span class="hl-number">2</span>, <span class="hl-number">3</span>, <span class="hl-number">4</span>, <span class="hl-number">5</span>, <span class="hl-number">6</span> };
+<span class="hl-keyword">const</span> b_data = [_]<span class="hl-type">f64</span>{ <span class="hl-number">1</span>, <span class="hl-number">0</span>, <span class="hl-number">0</span>, <span class="hl-number">1</span>, <span class="hl-number">1</span>, <span class="hl-number">1</span> };
+<span class="hl-keyword">const</span> a = <span class="hl-keyword">try</span> jabr.<span class="hl-type">ConstMatrixView</span>(<span class="hl-type">f64</span>).<span class="hl-fn">init</span>(&amp;a_data, <span class="hl-number">2</span>, <span class="hl-number">3</span>);
+<span class="hl-keyword">const</span> b = <span class="hl-keyword">try</span> jabr.<span class="hl-type">ConstMatrixView</span>(<span class="hl-type">f64</span>).<span class="hl-fn">init</span>(&amp;b_data, <span class="hl-number">3</span>, <span class="hl-number">2</span>);
+<span class="hl-keyword">const</span> c_view = <span class="hl-keyword">try</span> jabr.<span class="hl-type">MatrixView</span>(<span class="hl-type">f64</span>).<span class="hl-fn">init</span>(&amp;c, <span class="hl-number">2</span>, <span class="hl-number">2</span>);
+<span class="hl-keyword">try</span> B3.<span class="hl-fn">gemm</span>(&amp;ws, c_view, a, b, .{ .threads = <span class="hl-builtin">@min</span>(<span class="hl-number">4</span>, ws.max_threads) });
+
+<span class="hl-keyword">var</span> s = [_]<span class="hl-type">f64</span>{ <span class="hl-number">0</span>, -<span class="hl-number">1</span>, <span class="hl-number">0</span>, <span class="hl-number">0</span> };
+<span class="hl-keyword">const</span> s_view = <span class="hl-keyword">try</span> jabr.<span class="hl-type">MatrixView</span>(<span class="hl-type">f64</span>).<span class="hl-fn">init</span>(&amp;s, <span class="hl-number">2</span>, <span class="hl-number">2</span>);
+<span class="hl-keyword">try</span> B3.<span class="hl-fn">syrk</span>(&amp;ws, s_view, a, .{ .uplo = .lower });
+
+<span class="hl-keyword">var</span> x = [_]<span class="hl-type">f64</span>{ <span class="hl-number">1</span>, <span class="hl-number">0</span>, <span class="hl-number">0</span>, <span class="hl-number">1</span>, <span class="hl-number">1</span>, <span class="hl-number">1</span> };
+<span class="hl-keyword">const</span> l = [_]<span class="hl-type">f64</span>{ <span class="hl-number">2</span>, <span class="hl-number">0</span>, <span class="hl-number">0</span>, <span class="hl-number">1</span>, <span class="hl-number">1</span>, <span class="hl-number">0</span>, <span class="hl-number">0</span>, <span class="hl-number">3</span>, <span class="hl-number">4</span> };
+<span class="hl-keyword">const</span> l_view = <span class="hl-keyword">try</span> jabr.<span class="hl-type">ConstMatrixView</span>(<span class="hl-type">f64</span>).<span class="hl-fn">init</span>(&amp;l, <span class="hl-number">3</span>, <span class="hl-number">3</span>);
+<span class="hl-keyword">const</span> x_view = <span class="hl-keyword">try</span> jabr.<span class="hl-type">MatrixView</span>(<span class="hl-type">f64</span>).<span class="hl-fn">init</span>(&amp;x, <span class="hl-number">3</span>, <span class="hl-number">2</span>);
+<span class="hl-keyword">try</span> B3.<span class="hl-fn">trsm</span>(&amp;ws, l_view, x_view, .{ .uplo = .lower });</code></pre>
+</div>
+<nav class="pager" aria-label="Guide pages">
+<a class="prev" href="operations.html">← Operations</a>
+<a class="next" href="low-level.html">Low-level kernels →</a>
+</nav>
+
+</main>
+</div>
+</body>
+</html>

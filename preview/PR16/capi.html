@@ -29,6 +29,20 @@ nav.sidebar a:hover { background:var(--border); }
 nav.sidebar a.active { background:var(--accent); color:#fff; font-weight:600; }
 nav.sidebar a.source { margin-top:1rem; border-top:1px solid var(--border);
   border-radius:0; padding-top:.75rem; color:var(--muted); }
+.lang-switch { display:flex; gap:.25rem; padding:.2rem; margin:0 0 .65rem;
+  background:var(--bg); border:1px solid var(--border); border-radius:8px; }
+nav.sidebar .lang-switch a { flex:1; text-align:center; margin:0; padding:.3rem .4rem;
+  font-size:.86rem; font-weight:600; border-radius:6px; color:var(--muted); }
+nav.sidebar .lang-switch a:hover { background:var(--border); color:var(--fg); }
+nav.sidebar .lang-switch a.active { background:var(--accent); color:#fff; }
+.nav-group { margin-top:.75rem; padding-top:.65rem; border-top:1px solid var(--border); }
+.nav-label { font-size:.72rem; font-weight:700; letter-spacing:.04em;
+  text-transform:uppercase; color:var(--muted); padding:0 .55rem .2rem; }
+.nav-sub { font-size:.75rem; font-weight:600; color:var(--muted); padding:.45rem .55rem .1rem; }
+.pager { display:flex; justify-content:space-between; gap:1rem; margin-top:2.5rem;
+  padding-top:1rem; border-top:1px solid var(--border); font-weight:600; }
+.pager a { text-decoration:none; }
+.pager .next { margin-left:auto; text-align:right; }
 main { padding:2rem 2.5rem 4rem; max-width:1050px; }
 h1,h2,h3 { line-height:1.25; margin-top:1.6em; }
 h1 { margin-top:0; border-bottom:1px solid var(--border); padding-bottom:.35rem; }
@@ -68,17 +82,22 @@ blockquote { margin:1rem 0; padding:.4rem 1rem; border-left:4px solid var(--bord
 <nav class="sidebar">
 <h1>Jabr</h1>
 <p>Matrix algebra in Julia and Zig</p>
+<div class="lang-switch" role="group" aria-label="Language">
+  <a href="julia/index.html">Julia</a>
+  <a href="zig/index.html">Zig</a>
+</div>
 <a href="index.html">Overview</a>
-<a href="julia.html">Julia matrix API</a>
-<a href="blas.html">Jabr.BLAS</a>
-<a href="zig.html">Zig matrix API</a>
+<div class="nav-group"><div class="nav-label">Language guides</div>
+<a href="julia/index.html">Julia guide →</a>
+<a href="zig/index.html">Zig guide →</a>
+</div>
+<div class="nav-group"><div class="nav-label">Project reference</div>
 <a href="capi.html" class="active">C ABI</a>
-<a href="api.html">BLAS-3 sugar</a>
 <a href="architecture.html">Architecture</a>
-<a href="blas12.html">BLAS-1/2 kernels</a>
-<a href="blas3.html">BLAS-3 kernels</a>
+<a href="kernel-design.html">Kernel design</a>
 <a href="benchmarking.html">Benchmarking</a>
 <a href="comparison.html">Library comparison</a>
+</div>
 <a class="source" href="https://github.com/mohdibntarek/Jabr">Source on GitHub ↗</a>
 </nav>
 <main>
@@ -137,6 +156,7 @@ jabr_f64_gemm(ws, &amp;C, &amp;A, JABR_OP_N, &amp;B, JABR_OP_N, &amp;one, &amp;z
 jabr_f64_workspace_destroy(ws);</code></pre>
 <p><code>native/examples/usage.c</code> is a complete program. It compiles with <code>-Wall -Wextra -Werror</code> against the header, and <code>zig build c-example</code> runs it in CI.</p>
 </div>
+
 
 </main>
 </div>

@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>BLAS-3 kernels — Jabr docs</title>
+<title>Kernel design — Jabr docs</title>
 <style>:root { color-scheme: light dark; --bg:#ffffff; --fg:#1f2328; --muted:#59636e;
   --accent:#0969da; --border:#d0d7de; --code:#f6f8fa; --side:#f6f8fa;
   --hl-comment:#59636e; --hl-string:#0a3069; --hl-keyword:#cf222e;
@@ -29,6 +29,20 @@ nav.sidebar a:hover { background:var(--border); }
 nav.sidebar a.active { background:var(--accent); color:#fff; font-weight:600; }
 nav.sidebar a.source { margin-top:1rem; border-top:1px solid var(--border);
   border-radius:0; padding-top:.75rem; color:var(--muted); }
+.lang-switch { display:flex; gap:.25rem; padding:.2rem; margin:0 0 .65rem;
+  background:var(--bg); border:1px solid var(--border); border-radius:8px; }
+nav.sidebar .lang-switch a { flex:1; text-align:center; margin:0; padding:.3rem .4rem;
+  font-size:.86rem; font-weight:600; border-radius:6px; color:var(--muted); }
+nav.sidebar .lang-switch a:hover { background:var(--border); color:var(--fg); }
+nav.sidebar .lang-switch a.active { background:var(--accent); color:#fff; }
+.nav-group { margin-top:.75rem; padding-top:.65rem; border-top:1px solid var(--border); }
+.nav-label { font-size:.72rem; font-weight:700; letter-spacing:.04em;
+  text-transform:uppercase; color:var(--muted); padding:0 .55rem .2rem; }
+.nav-sub { font-size:.75rem; font-weight:600; color:var(--muted); padding:.45rem .55rem .1rem; }
+.pager { display:flex; justify-content:space-between; gap:1rem; margin-top:2.5rem;
+  padding-top:1rem; border-top:1px solid var(--border); font-weight:600; }
+.pager a { text-decoration:none; }
+.pager .next { margin-left:auto; text-align:right; }
 main { padding:2rem 2.5rem 4rem; max-width:1050px; }
 h1,h2,h3 { line-height:1.25; margin-top:1.6em; }
 h1 { margin-top:0; border-bottom:1px solid var(--border); padding-bottom:.35rem; }
@@ -68,30 +82,27 @@ blockquote { margin:1rem 0; padding:.4rem 1rem; border-left:4px solid var(--bord
 <nav class="sidebar">
 <h1>Jabr</h1>
 <p>Matrix algebra in Julia and Zig</p>
+<div class="lang-switch" role="group" aria-label="Language">
+  <a href="julia/index.html">Julia</a>
+  <a href="zig/index.html">Zig</a>
+</div>
 <a href="index.html">Overview</a>
-<a href="julia.html">Julia matrix API</a>
-<a href="blas.html">Jabr.BLAS</a>
-<a href="zig.html">Zig matrix API</a>
+<div class="nav-group"><div class="nav-label">Language guides</div>
+<a href="julia/index.html">Julia guide →</a>
+<a href="zig/index.html">Zig guide →</a>
+</div>
+<div class="nav-group"><div class="nav-label">Project reference</div>
 <a href="capi.html">C ABI</a>
-<a href="api.html">BLAS-3 sugar</a>
 <a href="architecture.html">Architecture</a>
-<a href="blas12.html">BLAS-1/2 kernels</a>
-<a href="blas3.html" class="active">BLAS-3 kernels</a>
+<a href="kernel-design.html" class="active">Kernel design</a>
 <a href="benchmarking.html">Benchmarking</a>
 <a href="comparison.html">Library comparison</a>
+</div>
 <a class="source" href="https://github.com/mohdibntarek/Jabr">Source on GitHub ↗</a>
 </nav>
 <main>
-<div class="markdown"><h1 id="blas-3-kernels">BLAS-3 kernels</h1>
-<p>This page documents the low-level BLAS-3 kernels. The high-level APIs come first in the docs: <a href="julia.html">Julia matrix API</a>, <a href="blas.html"><code>Jabr.BLAS</code></a>, <a href="zig.html">Zig matrix API</a>, <a href="capi.html">C ABI</a> and <a href="api.html">BLAS-3 sugar</a>. They all end up in the two kernel layers described here, the row-major flat-buffer kernels and the strided flag-level layer above them.</p>
-<p>Both implementations cover the real and complex low-level BLAS-3 kernel surface on row-major flat buffers with explicit leading dimensions &#40;<code>ld</code> in elements&#41; and explicit dimensions &#40;<code>m</code>, <code>n</code>, <code>k</code>&#41;:</p>
-<table><tr><th align="right">Family</th><th align="right">Entry points &#40;Julia / Zig&#41;</th><th align="right">Contract</th></tr><tr><td align="right">GEMM</td><td align="right"><code>gemm&#33;</code> / <code>gemmRaw</code>, <code>gemm_nn&#33;</code> / <code>gemmNn</code>, <code>gemm_nt&#33;</code> / <code>gemmNt</code>, <code>gemm_tn&#33;</code> / <code>gemmTn</code>, <code>gemm_tt&#33;</code> / <code>gemmTt</code></td><td align="right"><code>C &#61; α·op&#40;A&#41;·op&#40;B&#41; &#43; β·C</code>, with <code>op&#40;A&#41;</code> in <code>&#123;A, Aᵀ, Aᴴ&#125;</code></td></tr><tr><td align="right">SYRK</td><td align="right"><code>syrk&#33;</code>, <code>syrk_lower&#33;</code>, <code>syrk_upper&#33;</code> / <code>syrkRaw</code>, <code>syrkLower</code>, <code>syrkUpper</code></td><td align="right">lower/upper triangle of <code>C &#61; α·op&#40;A&#41;·op&#40;A&#41;ᵀ &#43; β·C</code> with <code>op&#40;A&#41;∈&#123;A, Aᵀ&#125;</code></td></tr><tr><td align="right">SYR2K</td><td align="right"><code>syr2k&#33;</code> / <code>syr2kRaw</code></td><td align="right">triangle of <code>C &#61; α·op&#40;A&#41;·op&#40;B&#41;ᵀ &#43; α·op&#40;B&#41;·op&#40;A&#41;ᵀ &#43; β·C</code></td></tr><tr><td align="right">HERK</td><td align="right"><code>herk&#33;</code> / <code>herkRaw</code></td><td align="right">Hermitian triangle of <code>C &#61; α·op&#40;A&#41;·op&#40;A&#41;ᴴ &#43; β·C</code>, real <code>α,β</code>, <code>op&#40;A&#41;∈&#123;A, Aᴴ&#125;</code></td></tr><tr><td align="right">HER2K</td><td align="right"><code>her2k&#33;</code> / <code>her2kRaw</code></td><td align="right">Hermitian triangle of <code>C &#61; α·op&#40;A&#41;·op&#40;B&#41;ᴴ &#43; conj&#40;α&#41;·op&#40;B&#41;·op&#40;A&#41;ᴴ &#43; β·C</code>, real <code>β</code></td></tr><tr><td align="right">SYMM / HEMM</td><td align="right"><code>symm&#33;</code>, <code>hemm&#33;</code> / <code>symmRaw</code>, <code>hemmRaw</code></td><td align="right"><code>C &#61; α·A·B &#43; β·C</code> &#40;<code>side&#61;&#39;L&#39;</code>&#41; or <code>α·B·A &#43; β·C</code> &#40;<code>side&#61;&#39;R&#39;</code>&#41;, symmetric/Hermitian <code>A</code></td></tr><tr><td align="right">TRMM</td><td align="right"><code>trmm&#33;</code> / <code>trmmRaw</code></td><td align="right"><code>B &#61; α·op&#40;A&#41;·B</code> or <code>α·B·op&#40;A&#41;</code>, all <code>side/uplo/trans/diag</code></td></tr><tr><td align="right">TRSM</td><td align="right"><code>trsm&#33;</code>, <code>trsm_lower&#33;</code>, <code>trsm_upper&#33;</code> / <code>trsmRaw</code>, <code>trsmLower</code>, <code>trsmUpper</code></td><td align="right">solve <code>op&#40;A&#41;·X &#61; α·B</code> or <code>X·op&#40;A&#41; &#61; α·B</code>, all <code>side/uplo/trans/diag</code></td></tr></table>
-<p>Options use BLAS-compatible characters in Julia &#40;<code>&#39;N&#39;/&#39;T&#39;/&#39;C&#39;</code>, <code>&#39;L&#39;/&#39;U&#39;</code>, <code>&#39;L&#39;/&#39;R&#39;</code>, <code>&#39;N&#39;/&#39;U&#39;</code>&#41; and enums in Zig &#40;<code>Trans.no/.transpose/.conjugate</code>, <code>Uplo.lower/.upper</code>, <code>Side.left/.right</code>, <code>Diag.non_unit/.unit</code>&#41;. For complex scalars, <code>&#39;C&#39;</code>/<code>.conjugate</code> conjugates the stored operand in addition to transposing it; for real scalars it is a synonym for <code>&#39;T&#39;</code>/<code>.transpose</code> &#40;SYRK/SYR2K included, as in reference BLAS&#41;. Complex SYRK/SYR2K reject <code>&#39;C&#39;</code>, and complex HERK/HER2K reject <code>&#39;T&#39;</code>. Hermitian outputs force diagonal entries real, except that HERK/HER2K with <code>α &#61; 0</code> or <code>k &#61; 0</code> and <code>β &#61; 1</code> return without touching <code>C</code>, as reference BLAS does. Leading dimensions must satisfy <code>ld &gt;&#61; max&#40;columns, 1&#41;</code> for the stored orientation &#40;e.g. <code>lda &gt;&#61; m</code> for a transposed operand&#41;; padding columns are never read or written.</p>
-<h2 id="strided-flag-level-layer">Strided flag-level layer</h2>
-<p>Layout matrices, views, the Zig matrix types and the C ABI call a layer that takes strided matrix descriptors in either layout, plus independent transpose and conjugate flags per operand. A column-major operand is the row-major storage of its transpose, and a column-major output is computed as the transposed product, so every mix of layouts maps onto one call of the row-major cores with no copies.</p>
-<table><tr><th align="right">Zig &#40;<code>Blas3&#40;T&#41;</code>&#41;</th><th align="right">Julia &#40;<code>JuliaBlas3</code>&#41;</th><th align="right">Operation</th></tr><tr><td align="right"><code>gemmStrided&#40;ws, c, a, atr, acj, b, btr, bcj, alpha, beta, threads&#41;</code></td><td align="right"><code>_gemm_core&#33;</code></td><td align="right"><code>C &#61; α op&#40;A&#41; op&#40;B&#41; &#43; β C</code></td></tr><tr><td align="right"><code>gemmtStrided&#40;ws, c, upper, a, atr, acj, b, btr, bcj, alpha, beta, threads&#41;</code></td><td align="right"><code>_rankk_core&#33;</code> &#40;one term&#41;</td><td align="right">one triangle of <code>α op&#40;A&#41; op&#40;B&#41; &#43; β C</code> &#40;GEMMT&#41;</td></tr><tr><td align="right"><code>rankkStrided&#40;...&#41;</code></td><td align="right"><code>_rankk_core&#33;</code></td><td align="right">SYRK/SYR2K/HERK/HER2K on one triangle</td></tr><tr><td align="right"><code>symmStrided&#40;...&#41;</code></td><td align="right"><code>_symm_core&#33;</code></td><td align="right">SYMM/HEMM on either side, optionally conjugated</td></tr><tr><td align="right"><code>triStrided&#40;...&#41;</code></td><td align="right"><code>_tri_core&#33;</code></td><td align="right">TRMM/TRSM on either side, any transpose/conjugate/unit combination</td></tr></table>
-<p>Zig describes operands with <code>MatRef</code>/<code>MatMut</code> &#40;<code>ptr</code>, <code>rows</code>, <code>cols</code>, <code>ld</code>, <code>layout</code>&#41;. Julia passes layout matrices, and the <code>_lgemm&#33;</code>, <code>_lrankk&#33;</code>, <code>_lsymm&#33;</code>, <code>_ltri&#33;</code> and <code>_lgemmt&#33;</code> methods of each workspace type pick the Julia or Zig implementation.</p>
-<p>GEMMT reuses the rank-k machinery: only the blocks that intersect the requested triangle are computed, so it costs about half a GEMM.</p>
+<div class="markdown"><h1 id="kernel-design">Kernel design</h1>
+<p>This page describes the algorithms shared by the Julia and Zig BLAS-3 implementations: Goto/BLIS-style blocking, real and complex SIMD paths, generic scalar paths, and threading. For the public low-level API of each implementation, see <a href="julia/low-level.html">Julia low-level kernels</a> and <a href="zig/low-level.html">Zig low-level kernels</a>.</p>
 <h2 id="algorithm-structure">Algorithm structure</h2>
 <h3 id="real-simd-path-40float32float6441">Real SIMD path &#40;<code>Float32</code>/<code>Float64</code>&#41;</h3>
 <p>Both implementations use Goto/BLIS-style five-loop blocking:</p>
@@ -137,22 +148,8 @@ blockquote { margin:1rem 0; padding:.4rem 1rem; border-left:4px solid var(--bord
 <li><p>Julia packed workspaces &#40;now including <code>ComplexF32</code>/<code>ComplexF64</code>&#41; hold tens of MB of packing buffers; create one and reuse it. Buffers passed to the inner <code>Workspace&#123;T&#125;&#40;a, b, max_threads&#41;</code> constructor must meet the new sizes.</p>
 </li>
 </ul>
-<h2 id="current-limits">Current limits</h2>
-<ul>
-<li><p>LAPACK/factorization routines &#40;Cholesky, LU, QR, …&#41; are intentionally outside this BLAS-3 kernel layer.</p>
-</li>
-<li><p>Zig <code>f32</code>/<code>f64</code> and complex types use <code>@Vector</code> microkernels; generic scalar types use the scalar microkernel.</p>
-</li>
-<li><p>Julia <code>Float32</code>/<code>Float64</code>/<code>ComplexF32</code>/<code>ComplexF64</code> use packed SIMD when every buffer has unit stride &#40;a <code>Vector</code>, or a unit-stride view of an <code>Array</code>&#41;; strided views, other <code>AbstractVector</code>s, and other element types use the generic scalar fallback.</p>
-</li>
-<li><p>TRSM does not skip zero off-diagonal coefficients, so <code>0·Inf</code>/<code>0·NaN</code> propagate as IEEE arithmetic dictates on every path. Paths differ in summation order, so results agree up to rounding.</p>
-</li>
-<li><p>GEMMT &#40;an extension in OpenBLAS and MKL&#41; is implemented. Batched GEMM &#40;<code>?gemm_batch</code>&#41; is not.</p>
-</li>
-<li><p>The sugar layer accepts dense column-major <code>Matrix</code>/unit-stride <code>SubArray</code> views, <code>Transpose</code> wrappers, real <code>Adjoint</code> wrappers, and the layout matrices of both families. Other <code>AbstractMatrix</code> types use generic scalar loops; exotic orientations that cannot be encoded by an <code>N</code>/<code>T</code>/<code>C</code> flag &#40;such as a complex <code>Adjoint</code> of a column-major matrix in a rank-k update&#41; are materialized internally. Supported column-major layouts never copy. See <a href="api.html">BLAS-3 sugar</a>.</p>
-</li>
-</ul>
 </div>
+
 
 </main>
 </div>
