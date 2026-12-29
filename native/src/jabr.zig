@@ -23,92 +23,138 @@ const scalar_ops = @import("scalar_ops.zig");
 const ScalarOps = scalar_ops.ScalarOps;
 const complex_mod = @import("complex.zig");
 
+/// Complex number type over a float (`re`, `im`), see `complex.zig`.
 pub const Complex = complex_mod.Complex;
+/// `Complex(f32)` (SIMD path).
 pub const ComplexF32 = complex_mod.ComplexF32;
+/// `Complex(f64)` (SIMD path).
 pub const ComplexF64 = complex_mod.ComplexF64;
 
+/// Side of a structured factor (SYMM/TRMM/TRSM).
 pub const Side = enum { left, right };
+/// Stored triangle.
 pub const Uplo = enum { lower, upper };
+/// Operand transform: none, transpose, or conjugate transpose.
 pub const Trans = enum { no, transpose, conjugate };
+/// Triangular diagonal: stored, or implicitly one.
 pub const Diag = enum { non_unit, unit };
 
+/// Storage order of a matrix: element `(i, j)` lives at `data[i * ld + j]`
+/// (`.row_major`) or `data[j * ld + i]` (`.col_major`, Julia/Fortran order).
+pub const Layout = enum {
+    row_major,
+    col_major,
+
+    /// The other layout.
+    pub fn flip(self: Layout) Layout {
+        return if (self == .row_major) .col_major else .row_major;
+    }
+};
+
+/// Internal operand orientation: `Trans` plus conjugation without
+/// transposition, which column-major operands and adjoint views need.
+const Op = enum {
+    no,
+    transpose,
+    conjugate,
+    conj_only,
+
+    fn of(t: Trans) Op {
+        return switch (t) {
+            .no => .no,
+            .transpose => .transpose,
+            .conjugate => .conjugate,
+        };
+    }
+
+    fn fromFlags(tr: bool, cj: bool) Op {
+        if (tr) return if (cj) .conjugate else .transpose;
+        return if (cj) .conj_only else .no;
+    }
+
+    inline fn isTrans(self: Op) bool {
+        return self == .transpose or self == .conjugate;
+    }
+
+    inline fn isConj(self: Op) bool {
+        return self == .conjugate or self == .conj_only;
+    }
+
+    inline fn toggled(self: Op) Op {
+        return fromFlags(!self.isTrans(), self.isConj());
+    }
+};
+
+/// Errors returned by every jabr routine.
 pub const Error = error{
     OutOfMemory,
     DimensionMismatch,
     InvalidThreadCount,
     InvalidArgument,
+    /// The operation needs a temporary but no allocator was supplied.
+    AllocatorRequired,
 };
 
 /// Required element span of a row-major `rows x cols` view with row stride `ld`.
-fn matrixViewRequiredLen(rows: usize, ld: usize, cols: usize) Error!usize {
-    if (rows == 0 or cols == 0) return 0;
-    if (ld < cols) return error.DimensionMismatch;
-    const row_span = std.math.mul(usize, rows - 1, ld) catch return error.DimensionMismatch;
-    return std.math.add(usize, row_span, cols) catch return error.DimensionMismatch;
-}
+pub const matrix = @import("matrix.zig");
+/// LinearAlgebra-style sugar (re-exported through `Blas3(T)`).
+pub const linalg = @import("linalg.zig");
+/// Correctly rounded decimal parsing for `f80` (`std.fmt.parseFloat(f80, ...)`
+/// is not), see `f80.zig`.
+pub const f80_parse = @import("f80.zig");
 
-fn MatrixViewImpl(comptime T: type, comptime is_const: bool) type {
-    const Data = if (is_const) []const T else []T;
-    return struct {
-        data: Data,
-        rows: usize,
-        cols: usize,
-        ld: usize,
+/// See `Matrix` in matrix.zig.
+pub const Matrix = matrix.Matrix;
+/// See `ConstMatrix` in matrix.zig.
+pub const ConstMatrix = matrix.ConstMatrix;
+/// See `RowMajorMatrix` in matrix.zig.
+pub const RowMajorMatrix = matrix.RowMajorMatrix;
+/// See `ColMajorMatrix` in matrix.zig.
+pub const ColMajorMatrix = matrix.ColMajorMatrix;
+/// See `ConstRowMajorMatrix` in matrix.zig.
+pub const ConstRowMajorMatrix = matrix.ConstRowMajorMatrix;
+/// See `ConstColMajorMatrix` in matrix.zig.
+pub const ConstColMajorMatrix = matrix.ConstColMajorMatrix;
+/// See `Conj` in matrix.zig.
+pub const Conj = matrix.Conj;
+/// See `Triangular` in matrix.zig.
+pub const Triangular = matrix.Triangular;
+/// See `Symmetric` in matrix.zig.
+pub const Symmetric = matrix.Symmetric;
+/// See `Vector` in matrix.zig.
+pub const Vector = matrix.Vector;
+/// See `PackedSymmetric` in matrix.zig.
+pub const PackedSymmetric = matrix.PackedSymmetric;
+/// See `PackedHermitian` in matrix.zig.
+pub const PackedHermitian = matrix.PackedHermitian;
+/// See `PackedTriangular` in matrix.zig.
+pub const PackedTriangular = matrix.PackedTriangular;
+/// See `ConstPackedSymmetric` in matrix.zig.
+pub const ConstPackedSymmetric = matrix.ConstPackedSymmetric;
+/// See `ConstPackedHermitian` in matrix.zig.
+pub const ConstPackedHermitian = matrix.ConstPackedHermitian;
+/// See `ConstPackedTriangular` in matrix.zig.
+pub const ConstPackedTriangular = matrix.ConstPackedTriangular;
+/// See `PackedKind` in matrix.zig.
+pub const PackedKind = matrix.PackedKind;
+/// See `packedLen` in matrix.zig.
+pub const packedLen = matrix.packedLen;
+/// See `ConstVector` in matrix.zig.
+pub const ConstVector = matrix.ConstVector;
 
-        const Self = @This();
+/// BLAS levels 1 and 2 (`blas12.zig`), including banded and packed storage.
+pub const blas12 = @import("blas12.zig");
+/// See `Blas12` in blas12.zig.
+pub const Blas12 = blas12.Blas12;
 
-        /// Create a dense row-major view (`ld = cols`).
-        pub fn init(data: Data, rows: usize, cols: usize) Error!Self {
-            return initWithLd(data, rows, cols, cols);
-        }
-
-        /// Create a row-major view with an explicit leading dimension.
-        pub fn initWithLd(data: Data, rows: usize, cols: usize, ld: usize) Error!Self {
-            if (ld < cols) return error.DimensionMismatch;
-            const need = try matrixViewRequiredLen(rows, ld, cols);
-            if (data.len < need) return error.DimensionMismatch;
-            return .{ .data = data, .rows = rows, .cols = cols, .ld = ld };
-        }
-
-        /// Zero-copy submatrix starting at 0-based `(r0, c0)`.
-        pub fn sub(self: Self, r0: usize, c0: usize, rows: usize, cols: usize) Error!Self {
-            if (r0 > self.rows or rows > self.rows - r0) return error.DimensionMismatch;
-            if (c0 > self.cols or cols > self.cols - c0) return error.DimensionMismatch;
-            if (self.ld < cols) return error.DimensionMismatch;
-            const need = try matrixViewRequiredLen(rows, self.ld, cols);
-            if (need == 0) {
-                return .{ .data = self.data[0..0], .rows = rows, .cols = cols, .ld = self.ld };
-            }
-            const row_off = std.math.mul(usize, r0, self.ld) catch return error.DimensionMismatch;
-            const off = std.math.add(usize, row_off, c0) catch return error.DimensionMismatch;
-            if (off > self.data.len or need > self.data.len - off) return error.DimensionMismatch;
-            return .{ .data = self.data[off .. off + need], .rows = rows, .cols = cols, .ld = self.ld };
-        }
-
-        pub fn at(self: Self, i: usize, j: usize) Error!T {
-            if (i >= self.rows or j >= self.cols) return error.DimensionMismatch;
-            return self.data[i * self.ld + j];
-        }
-
-        pub fn asConst(self: Self) ConstMatrixView(T) {
-            return ConstMatrixView(T){
-                .data = self.data,
-                .rows = self.rows,
-                .cols = self.cols,
-                .ld = self.ld,
-            };
-        }
-    };
-}
-
-/// Mutable row-major matrix view over a slice (`data[i * ld + j]`).
+/// Mutable row-major matrix view (alias of `RowMajorMatrix`).
 pub fn MatrixView(comptime T: type) type {
-    return MatrixViewImpl(T, false);
+    return matrix.RowMajorMatrix(T);
 }
 
-/// Read-only companion of `MatrixView`.
+/// Read-only companion of `MatrixView` (alias of `ConstRowMajorMatrix`).
 pub fn ConstMatrixView(comptime T: type) type {
-    return MatrixViewImpl(T, true);
+    return matrix.ConstRowMajorMatrix(T);
 }
 
 /// Whether the target has hardware fused multiply-add.
@@ -225,6 +271,8 @@ inline fn alignUp(x: usize, a: usize) usize {
     return ((x + a - 1) / a) * a;
 }
 
+/// Kernels and sugar for one scalar type: `f16`, `f32`, `f64`, `f80`, `f128`,
+/// `Complex` of one of these, or a custom type implementing `ScalarOps`.
 pub fn Blas3(comptime Real: type) type {
     const use_simd = (Real == f32 or Real == f64);
     const is_cplx = (Real == ComplexF64 or Real == ComplexF32);
@@ -282,8 +330,11 @@ pub fn Blas3(comptime Real: type) type {
     return struct {
         const Self = @This();
 
+        /// Scalar type.
         pub const scalar: type = Real;
+        /// Real type of the scalar.
         pub const RealScalar: type = real_scalar;
+        /// Whether the real SIMD micro-kernels are used.
         pub const simd: bool = use_simd;
 
         const vw: usize = if (use_simd or is_cplx) cfg.lanes else 1;
@@ -298,16 +349,26 @@ pub fn Blas3(comptime Real: type) type {
         const nr: usize = cfg.nr;
         const nrv: usize = if (use_simd) nr / vw else nr;
         const V = if (use_simd) @Vector(vw, Real) else void;
+        /// Micro-kernel rows (target-dependent).
         pub const MR: usize = mr;
+        /// Micro-kernel columns (target-dependent).
         pub const NR: usize = nr;
+        /// Inner-loop unroll factor.
         pub const KUNROLL: usize = cfg.kunroll;
+        /// Row block of packed A (L2-sized).
         pub const MC: usize = cfg.mc;
+        /// Depth block (L1-sized).
         pub const KC: usize = cfg.kc;
+        /// Column block of packed B (L3-sized).
         pub const NC: usize = cfg.nc;
+        /// TRSM/TRMM diagonal block size.
         pub const NB_TRSM: usize = cfg.nb_trsm;
         const NB_TRSM_R: usize = 16;
+        /// TRSM recursion leaf size.
         pub const TRSM_LEAF: usize = cfg.trsm_leaf;
+        /// Smallest TRSM problem that recurses.
         pub const TRSM_REC_MIN: usize = cfg.trsm_rec_min;
+        /// Smallest problem worth threading.
         pub const MIN_PANEL: usize = cfg.min_panel;
         const KCP: usize = alignUp(KC, KUNROLL);
 
@@ -793,6 +854,7 @@ pub fn Blas3(comptime Real: type) type {
         fn packASym(
             comptime upper: bool,
             comptime herm: bool,
+            cj: bool,
             a: [*]const Real,
             lda: usize,
             ic: usize,
@@ -814,6 +876,7 @@ pub fn Blas3(comptime Real: type) type {
                     var i: usize = 0;
                     while (i < rows) : (i += 1) {
                         var v = symElem(upper, herm, a, lda, ic + ir + i, pc + k);
+                        if (cj) v = ops.conj(v);
                         if (!alpha_one) v = ops.mul(alpha, v);
                         dst[i] = v;
                     }
@@ -953,6 +1016,7 @@ pub fn Blas3(comptime Real: type) type {
         fn packBSym(
             comptime upper: bool,
             comptime herm: bool,
+            cj: bool,
             a: [*]const Real,
             lda: usize,
             pc: usize,
@@ -971,7 +1035,8 @@ pub fn Blas3(comptime Real: type) type {
                     var c: usize = 0;
                     while (c < nr) : (c += 1) {
                         if (jr + c < nj) {
-                            dst[c] = symElem(upper, herm, a, lda, pc + k, jc + jr + c);
+                            const v = symElem(upper, herm, a, lda, pc + k, jc + jr + c);
+                            dst[c] = if (cj) ops.conj(v) else v;
                         } else {
                             dst[c] = ops.zero();
                         }
@@ -998,6 +1063,7 @@ pub fn Blas3(comptime Real: type) type {
             if (g.a_sym == .none) {
                 switch (g.a_trans) {
                     .no => packAGen(false, false, g.a, g.lda, ic, mc, pc, kc, g.alpha, ap, kcp),
+                    .conj_only => packAGen(false, true, g.a, g.lda, ic, mc, pc, kc, g.alpha, ap, kcp),
                     .transpose => packAGen(true, false, g.a, g.lda, ic, mc, pc, kc, g.alpha, ap, kcp),
                     .conjugate => packAGen(true, true, g.a, g.lda, ic, mc, pc, kc, g.alpha, ap, kcp),
                 }
@@ -1005,15 +1071,15 @@ pub fn Blas3(comptime Real: type) type {
                 const herm = g.a_sym == .hermitian;
                 if (g.uplo_upper) {
                     if (herm) {
-                        packASym(true, true, g.a, g.lda, ic, mc, pc, kc, g.alpha, ap, kcp);
+                        packASym(true, true, g.a_symcj, g.a, g.lda, ic, mc, pc, kc, g.alpha, ap, kcp);
                     } else {
-                        packASym(true, false, g.a, g.lda, ic, mc, pc, kc, g.alpha, ap, kcp);
+                        packASym(true, false, g.a_symcj, g.a, g.lda, ic, mc, pc, kc, g.alpha, ap, kcp);
                     }
                 } else {
                     if (herm) {
-                        packASym(false, true, g.a, g.lda, ic, mc, pc, kc, g.alpha, ap, kcp);
+                        packASym(false, true, g.a_symcj, g.a, g.lda, ic, mc, pc, kc, g.alpha, ap, kcp);
                     } else {
-                        packASym(false, false, g.a, g.lda, ic, mc, pc, kc, g.alpha, ap, kcp);
+                        packASym(false, false, g.a_symcj, g.a, g.lda, ic, mc, pc, kc, g.alpha, ap, kcp);
                     }
                 }
             }
@@ -1031,6 +1097,7 @@ pub fn Blas3(comptime Real: type) type {
             if (g.b_sym == .none) {
                 switch (g.b_trans) {
                     .no => packBGen(false, false, g.b, g.ldb, pc, kc, jc, nj, bp, kcp),
+                    .conj_only => packBGen(false, true, g.b, g.ldb, pc, kc, jc, nj, bp, kcp),
                     .transpose => packBGen(true, false, g.b, g.ldb, pc, kc, jc, nj, bp, kcp),
                     .conjugate => packBGen(true, true, g.b, g.ldb, pc, kc, jc, nj, bp, kcp),
                 }
@@ -1038,15 +1105,15 @@ pub fn Blas3(comptime Real: type) type {
                 const herm = g.b_sym == .hermitian;
                 if (g.uplo_upper) {
                     if (herm) {
-                        packBSym(true, true, g.b, g.ldb, pc, kc, jc, nj, bp, kcp);
+                        packBSym(true, true, g.b_symcj, g.b, g.ldb, pc, kc, jc, nj, bp, kcp);
                     } else {
-                        packBSym(true, false, g.b, g.ldb, pc, kc, jc, nj, bp, kcp);
+                        packBSym(true, false, g.b_symcj, g.b, g.ldb, pc, kc, jc, nj, bp, kcp);
                     }
                 } else {
                     if (herm) {
-                        packBSym(false, true, g.b, g.ldb, pc, kc, jc, nj, bp, kcp);
+                        packBSym(false, true, g.b_symcj, g.b, g.ldb, pc, kc, jc, nj, bp, kcp);
                     } else {
-                        packBSym(false, false, g.b, g.ldb, pc, kc, jc, nj, bp, kcp);
+                        packBSym(false, false, g.b_symcj, g.b, g.ldb, pc, kc, jc, nj, bp, kcp);
                     }
                 }
             }
@@ -1056,6 +1123,9 @@ pub fn Blas3(comptime Real: type) type {
         // Workspace
         // ------------------------------------------------------------------
 
+        /// Packing buffers and the worker pool for one call at a time. Create with
+        /// `init(allocator, io, max_threads)` or `initDefault(allocator, io)`; release
+        /// with `deinit`.
         pub const Workspace = struct {
             allocator: std.mem.Allocator,
             a: []Real,
@@ -1111,6 +1181,7 @@ pub fn Blas3(comptime Real: type) type {
                 return self.pool.ensure(@min(want, self.max_threads));
             }
 
+            /// Free the buffers and join the worker threads.
             pub fn deinit(self: *Workspace) void {
                 self.pool.deinit();
                 self.allocator.destroy(self.pool);
@@ -1209,12 +1280,14 @@ pub fn Blas3(comptime Real: type) type {
             ldc: usize,
             a: [*]const Real,
             lda: usize,
-            a_trans: Trans,
+            a_trans: Op,
             a_sym: SymKind,
+            a_symcj: bool = false,
             b: [*]const Real,
             ldb: usize,
-            b_trans: Trans,
+            b_trans: Op,
             b_sym: SymKind,
+            b_symcj: bool = false,
             uplo_upper: bool,
             m: usize,
             n: usize,
@@ -1571,6 +1644,7 @@ pub fn Blas3(comptime Real: type) type {
             fn cpackASym(
                 comptime upper: bool,
                 comptime herm: bool,
+                comptime cj: bool,
                 comptime scaled: bool,
                 a: [*]const Real,
                 lda: usize,
@@ -1682,6 +1756,12 @@ pub fn Blas3(comptime Real: type) type {
                                 }
                             }
                         }
+                        if (comptime cj) {
+                            inline for (0..vw) |ii| {
+                                const base_i: [*]R = @as([*]R, @ptrCast(@alignCast(ap + (ir + ii) * kcp))) + kcp;
+                                for (0..kc) |k| base_i[k] = -base_i[k];
+                            }
+                        }
                         if (comptime scaled) {
                             const ar: CV = @splat(alpha.re);
                             const ai: CV = @splat(alpha.im);
@@ -1727,6 +1807,7 @@ pub fn Blas3(comptime Real: type) type {
                         while (i < cmr) : (i += 1) {
                             if (i < rows) {
                                 var v = symVal(a, lda, ic + ir + i, pc + k, upper, herm);
+                                if (comptime cj) v = ops.conj(v);
                                 if (comptime scaled) v = ops.mul(alpha, v);
                                 base_r[k * cmr + i] = v.re;
                                 base_i[k * cmr + i] = v.im;
@@ -1771,24 +1852,21 @@ pub fn Blas3(comptime Real: type) type {
                 if (g.a_sym == .none) {
                     switch (g.a_trans) {
                         .no => packAGenDispatch(false, false, g.a, g.lda, ic, mc, pc, kc, g.alpha, apc, kcp),
+                        .conj_only => packAGenDispatch(false, true, g.a, g.lda, ic, mc, pc, kc, g.alpha, apc, kcp),
                         .transpose => packAGenDispatch(true, false, g.a, g.lda, ic, mc, pc, kc, g.alpha, apc, kcp),
                         .conjugate => packAGenDispatch(true, true, g.a, g.lda, ic, mc, pc, kc, g.alpha, apc, kcp),
                     }
                 } else {
                     const herm = g.a_sym == .hermitian;
-                    const one_alpha = ops.isOne(g.alpha);
-                    if (g.uplo_upper) {
-                        if (herm) {
-                            if (one_alpha) cpackASym(true, true, false, g.a, g.lda, ic, mc, pc, kc, g.alpha, apc, kcp) else cpackASym(true, true, true, g.a, g.lda, ic, mc, pc, kc, g.alpha, apc, kcp);
-                        } else {
-                            if (one_alpha) cpackASym(true, false, false, g.a, g.lda, ic, mc, pc, kc, g.alpha, apc, kcp) else cpackASym(true, false, true, g.a, g.lda, ic, mc, pc, kc, g.alpha, apc, kcp);
-                        }
-                    } else {
-                        if (herm) {
-                            if (one_alpha) cpackASym(false, true, false, g.a, g.lda, ic, mc, pc, kc, g.alpha, apc, kcp) else cpackASym(false, true, true, g.a, g.lda, ic, mc, pc, kc, g.alpha, apc, kcp);
-                        } else {
-                            if (one_alpha) cpackASym(false, false, false, g.a, g.lda, ic, mc, pc, kc, g.alpha, apc, kcp) else cpackASym(false, false, true, g.a, g.lda, ic, mc, pc, kc, g.alpha, apc, kcp);
-                        }
+                    const scaled = !ops.isOne(g.alpha);
+                    switch (g.uplo_upper) {
+                        inline else => |up| switch (herm) {
+                            inline else => |hm| switch (g.a_symcj) {
+                                inline else => |cj| switch (scaled) {
+                                    inline else => |sc| cpackASym(up, hm, cj, sc, g.a, g.lda, ic, mc, pc, kc, g.alpha, apc, kcp),
+                                },
+                            },
+                        },
                     }
                 }
             }
@@ -1992,6 +2070,7 @@ pub fn Blas3(comptime Real: type) type {
                 if (g.b_sym == .none) {
                     switch (g.b_trans) {
                         .no => cpackBGen(false, false, g.b, g.ldb, pc, kc, jc, nj, bpc, kcp),
+                        .conj_only => cpackBGen(false, true, g.b, g.ldb, pc, kc, jc, nj, bpc, kcp),
                         .transpose => cpackBGen(true, false, g.b, g.ldb, pc, kc, jc, nj, bpc, kcp),
                         .conjugate => cpackBGen(true, true, g.b, g.ldb, pc, kc, jc, nj, bpc, kcp),
                     }
@@ -2001,6 +2080,15 @@ pub fn Blas3(comptime Real: type) type {
                         if (herm) cpackBSym(true, true, g.b, g.ldb, pc, kc, jc, nj, bpc, kcp) else cpackBSym(true, false, g.b, g.ldb, pc, kc, jc, nj, bpc, kcp);
                     } else {
                         if (herm) cpackBSym(false, true, g.b, g.ldb, pc, kc, jc, nj, bpc, kcp) else cpackBSym(false, false, g.b, g.ldb, pc, kc, jc, nj, bpc, kcp);
+                    }
+                    // Conjugated symmetric operand: negate the packed imaginary
+                    // panels (each panel is cnr*kcp real parts, then imaginary).
+                    if (g.b_symcj) {
+                        var jr: usize = 0;
+                        while (jr < nj) : (jr += cnr) {
+                            const base_i = @as([*]R, @ptrCast(@alignCast(bpc + (jr / cnr) * cnr * kcp))) + kcp * cnr;
+                            for (0..kcp * cnr) |q| base_i[q] = -base_i[q];
+                        }
                     }
                 }
             }
@@ -2892,7 +2980,7 @@ pub fn Blas3(comptime Real: type) type {
                 if (r0 >= g.m) break;
                 var sub = g.*;
                 sub.c = g.c + r0 * g.ldc;
-                sub.a = if (g.a_trans == .no) g.a + r0 * g.lda else g.a + r0;
+                sub.a = if (!g.a_trans.isTrans()) g.a + r0 * g.lda else g.a + r0;
                 sub.m = @min(job.rows, g.m - r0);
                 sub.ap_base = g.ap_base + worker * MC * KCP;
                 sub.bp_base = g.bp_base + worker * KCP * job.slot;
@@ -2916,10 +3004,10 @@ pub fn Blas3(comptime Real: type) type {
             ldc: usize,
             a: [*]const Real,
             lda: usize,
-            a_trans: Trans,
+            a_trans: Op,
             b: [*]const Real,
             ldb: usize,
-            b_trans: Trans,
+            b_trans: Op,
             m: usize,
             n: usize,
             k: usize,
@@ -2968,7 +3056,7 @@ pub fn Blas3(comptime Real: type) type {
                     .lda = lda,
                     .a_trans = a_trans,
                     .a_sym = .none,
-                    .b = if (b_trans == .no) b + j else b + j * ldb,
+                    .b = if (!b_trans.isTrans()) b + j else b + j * ldb,
                     .ldb = ldb,
                     .b_trans = b_trans,
                     .b_sym = .none,
@@ -2989,6 +3077,7 @@ pub fn Blas3(comptime Real: type) type {
         // GEMM
         // ------------------------------------------------------------------
 
+        /// Row-major GEMM on flat buffers: `C = alpha * op(A) * op(B) + beta * C`.
         pub fn gemmRaw(
             ws: *Workspace,
             transa: Trans,
@@ -3023,11 +3112,11 @@ pub fn Blas3(comptime Real: type) type {
                 .ldc = ldc,
                 .a = a,
                 .lda = lda,
-                .a_trans = transa,
+                .a_trans = Op.of(transa),
                 .a_sym = .none,
                 .b = b,
                 .ldb = ldb,
-                .b_trans = transb,
+                .b_trans = Op.of(transb),
                 .b_sym = .none,
                 .uplo_upper = false,
                 .m = m,
@@ -3041,6 +3130,7 @@ pub fn Blas3(comptime Real: type) type {
             launchGemm(ws, req, work, n, &ctx);
         }
 
+        /// `gemmRaw` with `op(A) = A`, `op(B) = B`.
         pub fn gemmNn(
             ws: *Workspace,
             c: [*]Real,
@@ -3059,6 +3149,7 @@ pub fn Blas3(comptime Real: type) type {
             return gemmRaw(ws, .no, .no, c, ldc, a, lda, b, ldb, m, n, k, alpha, beta, threads);
         }
 
+        /// `gemmRaw` with `op(B) = Bᵀ`.
         pub fn gemmNt(
             ws: *Workspace,
             c: [*]Real,
@@ -3077,6 +3168,7 @@ pub fn Blas3(comptime Real: type) type {
             return gemmRaw(ws, .no, .transpose, c, ldc, a, lda, b, ldb, m, n, k, alpha, beta, threads);
         }
 
+        /// `gemmRaw` with `op(A) = Aᵀ`.
         pub fn gemmTn(
             ws: *Workspace,
             c: [*]Real,
@@ -3095,6 +3187,7 @@ pub fn Blas3(comptime Real: type) type {
             return gemmRaw(ws, .transpose, .no, c, ldc, a, lda, b, ldb, m, n, k, alpha, beta, threads);
         }
 
+        /// `gemmRaw` with both operands transposed.
         pub fn gemmTt(
             ws: *Workspace,
             c: [*]Real,
@@ -3117,6 +3210,7 @@ pub fn Blas3(comptime Real: type) type {
         // SYRK / SYR2K / HERK / HER2K
         // ------------------------------------------------------------------
 
+        /// Row-major SYRK on one triangle: `C = alpha * op(A) * op(A)ᵀ + beta * C`.
         pub fn syrkRaw(
             ws: *Workspace,
             uplo: Uplo,
@@ -3144,14 +3238,14 @@ pub fn Blas3(comptime Real: type) type {
                 return;
             }
             scaleTri(c, ldc, n, beta, upper);
-            const b_trans: Trans = if (trans == .no) .transpose else .no;
+            const b_trans: Op = if (trans == .no) .transpose else .no;
             const work = mulCap(mulCap(n, n, sat), k, sat) / 2;
             const ctx = GemmCtx{
                 .c = c,
                 .ldc = ldc,
                 .a = a,
                 .lda = lda,
-                .a_trans = trans,
+                .a_trans = Op.of(trans),
                 .a_sym = .none,
                 .b = a,
                 .ldb = lda,
@@ -3169,6 +3263,7 @@ pub fn Blas3(comptime Real: type) type {
             launchGemm(ws, req, work, n, &ctx);
         }
 
+        /// `syrkRaw` on the lower triangle, `op(A) = A`.
         pub fn syrkLower(
             ws: *Workspace,
             c: [*]Real,
@@ -3184,6 +3279,7 @@ pub fn Blas3(comptime Real: type) type {
             return syrkRaw(ws, .lower, .no, c, ldc, a, lda, n, k, alpha, beta, threads);
         }
 
+        /// `syrkRaw` on the upper triangle, `op(A) = A`.
         pub fn syrkUpper(
             ws: *Workspace,
             c: [*]Real,
@@ -3199,6 +3295,7 @@ pub fn Blas3(comptime Real: type) type {
             return syrkRaw(ws, .upper, .no, c, ldc, a, lda, n, k, alpha, beta, threads);
         }
 
+        /// Row-major SYR2K: `C = alpha*op(A)*op(B)ᵀ + alpha*op(B)*op(A)ᵀ + beta*C`.
         pub fn syr2kRaw(
             ws: *Workspace,
             uplo: Uplo,
@@ -3229,14 +3326,14 @@ pub fn Blas3(comptime Real: type) type {
                 return;
             }
             scaleTri(c, ldc, n, beta, upper);
-            const r_trans: Trans = if (trans == .no) .transpose else .no;
+            const r_trans: Op = if (trans == .no) .transpose else .no;
             const work = mulCap(mulCap(n, n, sat), k, sat) / 2; // one triangle per pass
             const ctx1 = GemmCtx{
                 .c = c,
                 .ldc = ldc,
                 .a = a,
                 .lda = lda,
-                .a_trans = trans,
+                .a_trans = Op.of(trans),
                 .a_sym = .none,
                 .b = b,
                 .ldb = ldb,
@@ -3256,7 +3353,7 @@ pub fn Blas3(comptime Real: type) type {
                 .ldc = ldc,
                 .a = b,
                 .lda = ldb,
-                .a_trans = trans,
+                .a_trans = Op.of(trans),
                 .a_sym = .none,
                 .b = a,
                 .ldb = lda,
@@ -3282,6 +3379,7 @@ pub fn Blas3(comptime Real: type) type {
             }
         }
 
+        /// Row-major HERK: `C = alpha*op(A)*op(A)ᴴ + beta*C` (real `alpha`, `beta`).
         pub fn herkRaw(
             ws: *Workspace,
             uplo: Uplo,
@@ -3315,8 +3413,8 @@ pub fn Blas3(comptime Real: type) type {
                 return;
             }
             scaleTri(c, ldc, n, beta_t, upper);
-            const l_trans: Trans = if (trC) .conjugate else .no;
-            const r_trans: Trans = if (trC) .no else .conjugate;
+            const l_trans: Op = if (trC) .conjugate else .no;
+            const r_trans: Op = if (trC) .no else .conjugate;
             const work = mulCap(mulCap(n, n, sat), k, sat) / 2;
             const ctx = GemmCtx{
                 .c = c,
@@ -3342,6 +3440,7 @@ pub fn Blas3(comptime Real: type) type {
             projectHermitianDiag(c, ldc, n);
         }
 
+        /// Row-major HER2K: `C = alpha*op(A)*op(B)ᴴ + conj(alpha)*op(B)*op(A)ᴴ + beta*C`.
         pub fn her2kRaw(
             ws: *Workspace,
             uplo: Uplo,
@@ -3377,8 +3476,8 @@ pub fn Blas3(comptime Real: type) type {
                 return;
             }
             scaleTri(c, ldc, n, beta_t, upper);
-            const l_trans: Trans = if (trC) .conjugate else .no;
-            const r_trans: Trans = if (trC) .no else .conjugate;
+            const l_trans: Op = if (trC) .conjugate else .no;
+            const r_trans: Op = if (trC) .no else .conjugate;
             const work = mulCap(mulCap(n, n, sat), k, sat) / 2; // one triangle per pass
             const ctx1 = GemmCtx{
                 .c = c,
@@ -3508,6 +3607,7 @@ pub fn Blas3(comptime Real: type) type {
             launchGemm(ws, req, work, n, &ctx);
         }
 
+        /// Row-major SYMM: `C = alpha*S*B + beta*C` or `alpha*B*S + beta*C`.
         pub fn symmRaw(
             ws: *Workspace,
             side: Side,
@@ -3527,6 +3627,7 @@ pub fn Blas3(comptime Real: type) type {
             return symmImpl(false, ws, side, uplo, c, ldc, a, lda, b, ldb, m, n, alpha, beta, threads);
         }
 
+        /// Row-major HEMM (Hermitian `symmRaw`).
         pub fn hemmRaw(
             ws: *Workspace,
             side: Side,
@@ -3552,7 +3653,7 @@ pub fn Blas3(comptime Real: type) type {
 
         const OpBlock = struct {
             ptr: [*]const Real,
-            trans: Trans,
+            trans: Op,
         };
 
         inline fn triBlock(
@@ -11143,35 +11244,11 @@ pub fn Blas3(comptime Real: type) type {
                 const ap = g.ws.a.ptr + worker * MC * KCP;
                 const bp = BPack{ .ptr = g.ws.b.ptr + worker * KCP * g.segcols, .cols = g.segcols };
                 switch (g.trans) {
-                    .no => switch (g.diag) {
-                        .non_unit => if (g.trmm)
-                            trmmRightRec(.no, .non_unit, g.a, g.lda, g.x + r0 * g.ldx, g.ldx, r, g.n, g.upper, ap, bp)
+                    inline else => |tc| switch (g.diag) {
+                        inline else => |dc| if (g.trmm)
+                            trmmRightRec(tc, dc, g.a, g.lda, g.x + r0 * g.ldx, g.ldx, r, g.n, g.upper, ap, bp)
                         else
-                            trsmRightRec(.no, .non_unit, g.a, g.lda, g.x + r0 * g.ldx, g.ldx, r, g.n, g.upper, ap, bp),
-                        .unit => if (g.trmm)
-                            trmmRightRec(.no, .unit, g.a, g.lda, g.x + r0 * g.ldx, g.ldx, r, g.n, g.upper, ap, bp)
-                        else
-                            trsmRightRec(.no, .unit, g.a, g.lda, g.x + r0 * g.ldx, g.ldx, r, g.n, g.upper, ap, bp),
-                    },
-                    .transpose => switch (g.diag) {
-                        .non_unit => if (g.trmm)
-                            trmmRightRec(.transpose, .non_unit, g.a, g.lda, g.x + r0 * g.ldx, g.ldx, r, g.n, g.upper, ap, bp)
-                        else
-                            trsmRightRec(.transpose, .non_unit, g.a, g.lda, g.x + r0 * g.ldx, g.ldx, r, g.n, g.upper, ap, bp),
-                        .unit => if (g.trmm)
-                            trmmRightRec(.transpose, .unit, g.a, g.lda, g.x + r0 * g.ldx, g.ldx, r, g.n, g.upper, ap, bp)
-                        else
-                            trsmRightRec(.transpose, .unit, g.a, g.lda, g.x + r0 * g.ldx, g.ldx, r, g.n, g.upper, ap, bp),
-                    },
-                    .conjugate => switch (g.diag) {
-                        .non_unit => if (g.trmm)
-                            trmmRightRec(.conjugate, .non_unit, g.a, g.lda, g.x + r0 * g.ldx, g.ldx, r, g.n, g.upper, ap, bp)
-                        else
-                            trsmRightRec(.conjugate, .non_unit, g.a, g.lda, g.x + r0 * g.ldx, g.ldx, r, g.n, g.upper, ap, bp),
-                        .unit => if (g.trmm)
-                            trmmRightRec(.conjugate, .unit, g.a, g.lda, g.x + r0 * g.ldx, g.ldx, r, g.n, g.upper, ap, bp)
-                        else
-                            trsmRightRec(.conjugate, .unit, g.a, g.lda, g.x + r0 * g.ldx, g.ldx, r, g.n, g.upper, ap, bp),
+                            trsmRightRec(tc, dc, g.a, g.lda, g.x + r0 * g.ldx, g.ldx, r, g.n, g.upper, ap, bp),
                     },
                 }
             }
@@ -11212,65 +11289,16 @@ pub fn Blas3(comptime Real: type) type {
             }
             if (t <= 1) {
                 switch (trans) {
-                    .no => switch (diag) {
-                        .non_unit => if (is_trmm)
+                    inline else => |tc| switch (diag) {
+                        inline else => |dc| if (is_trmm)
                             if (side_left)
-                                trmmLeftRec(.no, .non_unit, a, lda, x, ldx, m, n, upper, ws.a.ptr, serial_bp)
+                                trmmLeftRec(tc, dc, a, lda, x, ldx, m, n, upper, ws.a.ptr, serial_bp)
                             else
-                                trmmRightRec(.no, .non_unit, a, lda, x, ldx, m, n, upper, ws.a.ptr, serial_bp)
+                                trmmRightRec(tc, dc, a, lda, x, ldx, m, n, upper, ws.a.ptr, serial_bp)
                         else if (side_left)
-                            trsmLeftRec(.no, .non_unit, a, lda, x, ldx, m, n, upper, ws.a.ptr, serial_bp)
+                            trsmLeftRec(tc, dc, a, lda, x, ldx, m, n, upper, ws.a.ptr, serial_bp)
                         else
-                            trsmRightRec(.no, .non_unit, a, lda, x, ldx, m, n, upper, ws.a.ptr, serial_bp),
-                        .unit => if (is_trmm)
-                            if (side_left)
-                                trmmLeftRec(.no, .unit, a, lda, x, ldx, m, n, upper, ws.a.ptr, serial_bp)
-                            else
-                                trmmRightRec(.no, .unit, a, lda, x, ldx, m, n, upper, ws.a.ptr, serial_bp)
-                        else if (side_left)
-                            trsmLeftRec(.no, .unit, a, lda, x, ldx, m, n, upper, ws.a.ptr, serial_bp)
-                        else
-                            trsmRightRec(.no, .unit, a, lda, x, ldx, m, n, upper, ws.a.ptr, serial_bp),
-                    },
-                    .transpose => switch (diag) {
-                        .non_unit => if (is_trmm)
-                            if (side_left)
-                                trmmLeftRec(.transpose, .non_unit, a, lda, x, ldx, m, n, upper, ws.a.ptr, serial_bp)
-                            else
-                                trmmRightRec(.transpose, .non_unit, a, lda, x, ldx, m, n, upper, ws.a.ptr, serial_bp)
-                        else if (side_left)
-                            trsmLeftRec(.transpose, .non_unit, a, lda, x, ldx, m, n, upper, ws.a.ptr, serial_bp)
-                        else
-                            trsmRightRec(.transpose, .non_unit, a, lda, x, ldx, m, n, upper, ws.a.ptr, serial_bp),
-                        .unit => if (is_trmm)
-                            if (side_left)
-                                trmmLeftRec(.transpose, .unit, a, lda, x, ldx, m, n, upper, ws.a.ptr, serial_bp)
-                            else
-                                trmmRightRec(.transpose, .unit, a, lda, x, ldx, m, n, upper, ws.a.ptr, serial_bp)
-                        else if (side_left)
-                            trsmLeftRec(.transpose, .unit, a, lda, x, ldx, m, n, upper, ws.a.ptr, serial_bp)
-                        else
-                            trsmRightRec(.transpose, .unit, a, lda, x, ldx, m, n, upper, ws.a.ptr, serial_bp),
-                    },
-                    .conjugate => switch (diag) {
-                        .non_unit => if (is_trmm)
-                            if (side_left)
-                                trmmLeftRec(.conjugate, .non_unit, a, lda, x, ldx, m, n, upper, ws.a.ptr, serial_bp)
-                            else
-                                trmmRightRec(.conjugate, .non_unit, a, lda, x, ldx, m, n, upper, ws.a.ptr, serial_bp)
-                        else if (side_left)
-                            trsmLeftRec(.conjugate, .non_unit, a, lda, x, ldx, m, n, upper, ws.a.ptr, serial_bp)
-                        else
-                            trsmRightRec(.conjugate, .non_unit, a, lda, x, ldx, m, n, upper, ws.a.ptr, serial_bp),
-                        .unit => if (is_trmm)
-                            if (side_left)
-                                trmmLeftRec(.conjugate, .unit, a, lda, x, ldx, m, n, upper, ws.a.ptr, serial_bp)
-                            else
-                                trmmRightRec(.conjugate, .unit, a, lda, x, ldx, m, n, upper, ws.a.ptr, serial_bp)
-                        else if (side_left)
-                            trsmLeftRec(.conjugate, .unit, a, lda, x, ldx, m, n, upper, ws.a.ptr, serial_bp)
-                        else
-                            trsmRightRec(.conjugate, .unit, a, lda, x, ldx, m, n, upper, ws.a.ptr, serial_bp),
+                            trsmRightRec(tc, dc, a, lda, x, ldx, m, n, upper, ws.a.ptr, serial_bp),
                     },
                 }
                 return;
@@ -11322,6 +11350,7 @@ pub fn Blas3(comptime Real: type) type {
             }
         }
 
+        /// Row-major TRMM: `B = alpha*op(A)*B` or `alpha*B*op(A)` in place.
         pub fn trmmRaw(
             ws: *Workspace,
             side: Side,
@@ -11351,6 +11380,7 @@ pub fn Blas3(comptime Real: type) type {
             runTri(true, ws, a, lda, b, ldb, m, n, side, upper, transa, diag, req);
         }
 
+        /// Row-major TRSM: solve `op(A)*X = alpha*B` or `X*op(A) = alpha*B` in place.
         pub fn trsmRaw(
             ws: *Workspace,
             side: Side,
@@ -11380,6 +11410,7 @@ pub fn Blas3(comptime Real: type) type {
             runTri(false, ws, a, lda, x, ldx, m, n, side, upper, transa, diag, req);
         }
 
+        /// `trsmRaw` with a lower-triangular `A`, left side, no transpose.
         pub fn trsmLower(
             ws: *Workspace,
             l: [*]const Real,
@@ -11394,6 +11425,7 @@ pub fn Blas3(comptime Real: type) type {
             return trsmRaw(ws, .left, .lower, .no, .non_unit, l, ldl, x, ldx, n, nrhs, alpha, threads);
         }
 
+        /// `trsmRaw` with an upper-triangular `A`, left side, no transpose.
         pub fn trsmUpper(
             ws: *Workspace,
             u: [*]const Real,
@@ -11409,233 +11441,666 @@ pub fn Blas3(comptime Real: type) type {
         }
 
         // ------------------------------------------------------------------
-        // Ergonomic (sugar) API
+        // Flag-level cores (row-major storage, independent transpose and
+        // conjugate flags per operand). Arguments must already be validated;
+        // `req` is a resolved thread count.
         // ------------------------------------------------------------------
 
-        const default_alpha: Real = ops.one();
-        const default_beta: Real = ops.zero();
-
-        pub const GemmOptions = struct {
-            alpha: Real = default_alpha,
-            beta: Real = default_beta,
-            trans_a: bool = false,
-            trans_b: bool = false,
-            threads: usize = 1,
-        };
-
-        pub const SyrkOptions = struct {
-            uplo: Uplo = .lower,
-            trans: bool = false,
-            alpha: Real = default_alpha,
-            beta: Real = default_beta,
-            threads: usize = 1,
-        };
-
-        pub const TrsmOptions = struct {
-            side: Side = .left,
-            uplo: Uplo = .lower,
-            transa: Trans = .no,
-            diag: Diag = .non_unit,
-            alpha: Real = default_alpha,
-            threads: usize = 1,
-        };
-
-        pub const TrmmOptions = TrsmOptions;
-
-        fn requireMutableView(comptime ViewType: type, comptime name: []const u8) void {
-            if (ViewType != MatrixView(Real)) {
-                @compileError(name ++ " must be a mutable jabr.MatrixView(" ++
-                    @typeName(Real) ++ "), got " ++ @typeName(ViewType));
-            }
-        }
-
-        fn requireAnyView(comptime ViewType: type, comptime name: []const u8) void {
-            if (ViewType != MatrixView(Real) and ViewType != ConstMatrixView(Real)) {
-                @compileError(name ++ " must be a jabr.MatrixView(" ++
-                    @typeName(Real) ++ ") or ConstMatrixView, got " ++ @typeName(ViewType));
-            }
-        }
-
-        fn validateView(v: anytype) Error!void {
-            if (v.ld < v.cols) return error.DimensionMismatch;
-            const need = try matrixViewRequiredLen(v.rows, v.ld, v.cols);
-            if (v.data.len < need) return error.DimensionMismatch;
-        }
-
-        /// C = alpha * op(A) * op(B) + beta * C on matrix views.
-        pub fn gemm(
+        fn gemmCore(
             ws: *Workspace,
-            c: anytype,
-            a: anytype,
-            b: anytype,
-            options: GemmOptions,
-        ) Error!void {
-            comptime requireMutableView(@TypeOf(c), "gemm c");
-            comptime requireAnyView(@TypeOf(a), "gemm a");
-            comptime requireAnyView(@TypeOf(b), "gemm b");
-            try validateView(c);
-            try validateView(a);
-            try validateView(b);
+            c: [*]Real,
+            ldc: usize,
+            a: [*]const Real,
+            lda: usize,
+            ao: Op,
+            b: [*]const Real,
+            ldb: usize,
+            bo: Op,
+            m: usize,
+            n: usize,
+            k: usize,
+            alpha: Real,
+            beta: Real,
+            req: usize,
+        ) void {
+            if (m == 0 or n == 0) return;
+            scaleFull(c, ldc, m, n, beta);
+            if (k == 0 or ops.isZero(alpha)) return;
+            const ctx = GemmCtx{
+                .c = c,
+                .ldc = ldc,
+                .a = a,
+                .lda = lda,
+                .a_trans = ao,
+                .a_sym = .none,
+                .b = b,
+                .ldb = ldb,
+                .b_trans = bo,
+                .b_sym = .none,
+                .uplo_upper = false,
+                .m = m,
+                .n = n,
+                .k = k,
+                .alpha = alpha,
+                .mode = .full,
+                .ap_base = ws.a.ptr,
+                .bp_base = ws.b.ptr,
+            };
+            launchGemm(ws, req, mulCap(mulCap(m, n, sat), k, sat), n, &ctx);
+        }
 
+        /// One rank-k term `alpha * X * Yᵀ` with X, Y logical n×k operands.
+        const RankTerm = struct {
+            x: [*]const Real,
+            ldx: usize,
+            xo: Op,
+            y: [*]const Real,
+            ldy: usize,
+            yo: Op,
+            alpha: Real,
+        };
+
+        // C = beta*C + t1 (+ t2) on the `upper`/lower triangle; `herm`
+        // projects the diagonal onto the reals.
+        fn rankkCore(
+            ws: *Workspace,
+            c: [*]Real,
+            ldc: usize,
+            n: usize,
+            k: usize,
+            beta: Real,
+            upper: bool,
+            herm: bool,
+            req: usize,
+            t1: RankTerm,
+            t2: ?RankTerm,
+        ) void {
+            if (n == 0) return;
+            scaleTri(c, ldc, n, beta, upper);
+            if (!(k == 0 or ops.isZero(t1.alpha))) {
+                const work = mulCap(mulCap(n, n, sat), k, sat) / 2;
+                inline for (0..2) |i| {
+                    const t: ?RankTerm = if (i == 0) t1 else t2;
+                    if (t) |tt| {
+                        // Packed operands: A = X (n×k), B = Yᵀ (k×n).
+                        const ctx = GemmCtx{
+                            .c = c,
+                            .ldc = ldc,
+                            .a = tt.x,
+                            .lda = tt.ldx,
+                            .a_trans = tt.xo,
+                            .a_sym = .none,
+                            .b = tt.y,
+                            .ldb = tt.ldy,
+                            .b_trans = tt.yo.toggled(),
+                            .b_sym = .none,
+                            .uplo_upper = upper,
+                            .m = n,
+                            .n = n,
+                            .k = k,
+                            .alpha = tt.alpha,
+                            .mode = if (upper) .upper else .lower,
+                            .ap_base = ws.a.ptr,
+                            .bp_base = ws.b.ptr,
+                        };
+                        launchGemm(ws, req, work, n, &ctx);
+                    }
+                }
+            }
+            if (herm) projectHermitianDiag(c, ldc, n);
+        }
+
+        // C = alpha*S*op(B) + beta*C (left) or alpha*op(B)*S + beta*C (right),
+        // S symmetric/Hermitian from the stored `upper`/lower triangle of `a`,
+        // conjugated after the read when `acj`.
+        fn symmCore(
+            ws: *Workspace,
+            c: [*]Real,
+            ldc: usize,
+            a: [*]const Real,
+            lda: usize,
+            acj: bool,
+            b: [*]const Real,
+            ldb: usize,
+            bo: Op,
+            m: usize,
+            n: usize,
+            alpha: Real,
+            beta: Real,
+            side_left: bool,
+            upper: bool,
+            herm: bool,
+            req: usize,
+        ) void {
+            if (m == 0 or n == 0) return;
+            scaleFull(c, ldc, m, n, beta);
+            const kk = if (side_left) m else n;
+            if (kk == 0 or ops.isZero(alpha)) return;
+            const sym: SymKind = if (herm) .hermitian else .symmetric;
+            const ctx = if (side_left) GemmCtx{
+                .c = c,
+                .ldc = ldc,
+                .a = a,
+                .lda = lda,
+                .a_trans = .no,
+                .a_sym = sym,
+                .a_symcj = acj,
+                .b = b,
+                .ldb = ldb,
+                .b_trans = bo,
+                .b_sym = .none,
+                .uplo_upper = upper,
+                .m = m,
+                .n = n,
+                .k = kk,
+                .alpha = alpha,
+                .mode = .full,
+                .ap_base = ws.a.ptr,
+                .bp_base = ws.b.ptr,
+            } else GemmCtx{
+                .c = c,
+                .ldc = ldc,
+                .a = b,
+                .lda = ldb,
+                .a_trans = bo,
+                .a_sym = .none,
+                .b = a,
+                .ldb = lda,
+                .b_trans = .no,
+                .b_sym = sym,
+                .b_symcj = acj,
+                .uplo_upper = upper,
+                .m = m,
+                .n = n,
+                .k = kk,
+                .alpha = alpha,
+                .mode = .full,
+                .ap_base = ws.a.ptr,
+                .bp_base = ws.b.ptr,
+            };
+            launchGemm(ws, req, mulCap(mulCap(m, n, sat), kk, sat), n, &ctx);
+        }
+
+        // X = alpha*op(A)*X (left) / alpha*X*op(A) (right), or the in-place
+        // solve; `upper_stored` is A's stored triangle.
+        fn triCore(
+            ws: *Workspace,
+            a: [*]const Real,
+            lda: usize,
+            x: [*]Real,
+            ldx: usize,
+            m: usize,
+            n: usize,
+            alpha: Real,
+            side_left: bool,
+            upper_stored: bool,
+            tr: bool,
+            cj: bool,
+            unit: bool,
+            req: usize,
+            is_trmm: bool,
+        ) void {
+            if (m == 0 or n == 0) return;
+            if (ops.isZero(alpha)) {
+                scaleFull(x, ldx, m, n, ops.zero());
+                return;
+            }
+            if (!ops.isOne(alpha)) scaleFull(x, ldx, m, n, alpha);
+            const upper = if (tr) !upper_stored else upper_stored;
+            const side: Side = if (side_left) .left else .right;
+            const diag: Diag = if (unit) .unit else .non_unit;
+            // conj(A) X = conj(A conj(X)) and conj(A)⁻¹ X = conj(A⁻¹ conj(X)):
+            // conjugation without transposition runs the plain kernels on
+            // conj(X), so they only need the BLAS `Trans` cases.
+            const conj_x = cj and !tr and comptime (@typeInfo(Real) != .float);
+            const trans: Trans = if (!tr) .no else if (cj) .conjugate else .transpose;
+            if (conj_x) conjFull(x, ldx, m, n);
+            if (is_trmm) {
+                runTri(true, ws, a, lda, x, ldx, m, n, side, upper, trans, diag, req);
+            } else {
+                runTri(false, ws, a, lda, x, ldx, m, n, side, upper, trans, diag, req);
+            }
+            if (conj_x) conjFull(x, ldx, m, n);
+        }
+
+        fn conjFull(x: [*]Real, ldx: usize, m: usize, n: usize) void {
+            var i: usize = 0;
+            while (i < m) : (i += 1) {
+                const row = x + i * ldx;
+                for (0..n) |j| row[j] = ops.conj(row[j]);
+            }
+        }
+
+        // ------------------------------------------------------------------
+        // Strided (layout-aware) layer
+        //
+        // `MatRef`/`MatMut` describe a logical rows×cols matrix in row- or
+        // column-major storage. A column-major operand is the row-major
+        // storage of its transpose and a column-major output is computed as
+        // the transposed product, so every layout mix maps onto one call of
+        // the flag-level cores above with no copies. These functions back
+        // the native matrix types, the LinearAlgebra-style sugar and the C
+        // ABI (`capi.zig`).
+        // ------------------------------------------------------------------
+
+        /// Read-only strided matrix descriptor.
+        pub const MatRef = struct {
+            ptr: [*]const Real,
+            rows: usize,
+            cols: usize,
+            ld: usize,
+            layout: Layout,
+        };
+
+        /// Mutable strided matrix descriptor.
+        pub const MatMut = struct {
+            ptr: [*]Real,
+            rows: usize,
+            cols: usize,
+            ld: usize,
+            layout: Layout,
+
+            /// Read-only descriptor of the same matrix.
+            pub fn asRef(self: MatMut) MatRef {
+                return .{ .ptr = self.ptr, .rows = self.rows, .cols = self.cols, .ld = self.ld, .layout = self.layout };
+            }
+        };
+
+        fn checkLd(rows: usize, cols: usize, ld: usize, layout: Layout) Error!void {
+            const inner = if (layout == .row_major) cols else rows;
+            if (ld < inner) return error.DimensionMismatch;
+        }
+
+        inline fn isCol(layout: Layout) bool {
+            return layout == .col_major;
+        }
+
+        /// Storage op of the logical operand op(X) (flags `tr`, `cj`).
+        inline fn sop(layout: Layout, tr: bool, cj: bool) Op {
+            return Op.fromFlags(tr != isCol(layout), cj);
+        }
+
+        inline fn opRows(x: MatRef, tr: bool) usize {
+            return if (tr) x.cols else x.rows;
+        }
+        inline fn opCols(x: MatRef, tr: bool) usize {
+            return if (tr) x.rows else x.cols;
+        }
+
+        /// `C = alpha * op(A) * op(B) + beta * C`, where op applies the
+        /// transpose (`*tr`) and conjugate (`*cj`) flags independently.
+        pub fn gemmStrided(
+            ws: *Workspace,
+            c: MatMut,
+            a: MatRef,
+            atr: bool,
+            acj: bool,
+            b: MatRef,
+            btr: bool,
+            bcj: bool,
+            alpha: Real,
+            beta: Real,
+            threads: usize,
+        ) Error!void {
+            try checkLd(c.rows, c.cols, c.ld, c.layout);
+            try checkLd(a.rows, a.cols, a.ld, a.layout);
+            try checkLd(b.rows, b.cols, b.ld, b.layout);
             const m = c.rows;
             const n = c.cols;
-            const a_rows = if (options.trans_a) a.cols else a.rows;
-            const a_cols = if (options.trans_a) a.rows else a.cols;
-            const b_rows = if (options.trans_b) b.cols else b.rows;
-            const b_cols = if (options.trans_b) b.rows else b.cols;
-            if (a_rows != m or b_rows != a_cols or b_cols != n) return error.DimensionMismatch;
-            const k = a_cols;
-            const req = try resolveThreads(ws, options.threads);
-            if (m == 0 or n == 0) return;
-            if (k == 0 or ops.isZero(options.alpha)) {
-                scaleFull(c.data.ptr, c.ld, m, n, options.beta);
-                return;
+            const k = opCols(a, atr);
+            if (opRows(a, atr) != m or opRows(b, btr) != k or opCols(b, btr) != n)
+                return error.DimensionMismatch;
+            const req = try resolveThreads(ws, threads);
+            if (isCol(c.layout)) {
+                gemmCore(ws, c.ptr, c.ld, b.ptr, b.ld, sop(b.layout, !btr, bcj), a.ptr, a.ld, sop(a.layout, !atr, acj), n, m, k, alpha, beta, req);
+            } else {
+                gemmCore(ws, c.ptr, c.ld, a.ptr, a.ld, sop(a.layout, atr, acj), b.ptr, b.ld, sop(b.layout, btr, bcj), m, n, k, alpha, beta, req);
             }
-            const ta: Trans = if (options.trans_a) .transpose else .no;
-            const tb: Trans = if (options.trans_b) .transpose else .no;
-            try gemmRaw(
-                ws,
-                ta,
-                tb,
-                c.data.ptr,
-                c.ld,
-                a.data.ptr,
-                a.ld,
-                b.data.ptr,
-                b.ld,
-                m,
-                n,
-                k,
-                options.alpha,
-                options.beta,
-                req,
-            );
         }
 
-        /// C = alpha * op(A) * op(A)^T + beta * C on the selected triangle.
-        pub fn syrk(
+        /// Rank-k update of triangle `upper` of the square `C`:
+        ///   symmetric (`herm = false`): `alpha*L*Lᵀ` or `alpha*L*Rᵀ + alpha*R*Lᵀ`;
+        ///   Hermitian (`herm = true`):  `alpha*L*Lᴴ` or `alpha*L*Rᴴ + conj(alpha)*R*Lᴴ`,
+        /// plus `beta*C`, with `L = op(A)` and `R = op(B)` (n×k). For
+        /// Hermitian updates `alpha` (one product) and `beta` must be real;
+        /// `(k == 0 or alpha == 0) and beta == 1` leaves C untouched.
+        pub fn rankkStrided(
             ws: *Workspace,
-            c: anytype,
-            a: anytype,
-            options: SyrkOptions,
+            c: MatMut,
+            upper: bool,
+            herm: bool,
+            a: MatRef,
+            ltr: bool,
+            lcj: bool,
+            b: ?MatRef,
+            rtr: bool,
+            rcj: bool,
+            alpha: Real,
+            beta: Real,
+            threads: usize,
         ) Error!void {
-            comptime requireMutableView(@TypeOf(c), "syrk c");
-            comptime requireAnyView(@TypeOf(a), "syrk a");
-            try validateView(c);
-            try validateView(a);
+            try checkLd(c.rows, c.cols, c.ld, c.layout);
+            try checkLd(a.rows, a.cols, a.ld, a.layout);
             if (c.rows != c.cols) return error.DimensionMismatch;
             const n = c.rows;
-            const a_rows = if (options.trans) a.cols else a.rows;
-            const a_cols = if (options.trans) a.rows else a.cols;
-            if (a_rows != n) return error.DimensionMismatch;
-            const k = a_cols;
-            const req = try resolveThreads(ws, options.threads);
+            if (opRows(a, ltr) != n) return error.DimensionMismatch;
+            const k = opCols(a, ltr);
+            if (b) |bb| {
+                try checkLd(bb.rows, bb.cols, bb.ld, bb.layout);
+                if (opRows(bb, rtr) != n or opCols(bb, rtr) != k) return error.DimensionMismatch;
+            }
+            const req = try resolveThreads(ws, threads);
             if (n == 0) return;
-            if (k == 0 or ops.isZero(options.alpha)) {
-                scaleTri(c.data.ptr, c.ld, n, options.beta, options.uplo == .upper);
-                return;
+            if (herm and (k == 0 or ops.isZero(alpha)) and ops.isOne(beta)) return;
+            const ccol = isCol(c.layout);
+            // A column-major C is stored as Cᵀ: C itself (symmetric) or
+            // conj(C) (Hermitian), with the stored triangle swapped.
+            const f = herm and ccol;
+            const up = upper != ccol;
+            if (b) |bb| {
+                const a1 = if (f) ops.conj(alpha) else alpha;
+                const a2 = if (herm) (if (f) alpha else ops.conj(alpha)) else alpha;
+                rankkCore(ws, c.ptr, c.ld, n, k, beta, up, herm, req, .{
+                    .x = a.ptr,
+                    .ldx = a.ld,
+                    .xo = sop(a.layout, ltr, lcj != f),
+                    .y = bb.ptr,
+                    .ldy = bb.ld,
+                    .yo = sop(bb.layout, rtr, if (herm) !(rcj != f) else rcj),
+                    .alpha = a1,
+                }, .{
+                    .x = bb.ptr,
+                    .ldx = bb.ld,
+                    .xo = sop(bb.layout, rtr, rcj != f),
+                    .y = a.ptr,
+                    .ldy = a.ld,
+                    .yo = sop(a.layout, ltr, if (herm) !(lcj != f) else lcj),
+                    .alpha = a2,
+                });
+            } else {
+                rankkCore(ws, c.ptr, c.ld, n, k, beta, up, herm, req, .{
+                    .x = a.ptr,
+                    .ldx = a.ld,
+                    .xo = sop(a.layout, ltr, lcj != f),
+                    .y = a.ptr,
+                    .ldy = a.ld,
+                    .yo = sop(a.layout, ltr, if (herm) !(lcj != f) else lcj),
+                    .alpha = alpha,
+                }, null);
             }
-            const tr: Trans = if (options.trans) .transpose else .no;
-            try syrkRaw(
-                ws,
-                options.uplo,
-                tr,
-                c.data.ptr,
-                c.ld,
-                a.data.ptr,
-                a.ld,
-                n,
-                k,
-                options.alpha,
-                options.beta,
-                req,
-            );
         }
 
-        /// Solve op(T) * X = alpha * X in place on the selected side/triangle.
-        pub fn trsm(
+        /// GEMMT: triangle `upper` of `C = alpha*op(A)*op(B) + beta*C` (square
+        /// C, the other triangle is not touched). Reuses the rank-k core with
+        /// one term `X*Yᵀ`, X = op(A), Y = op(B)ᵀ (or the transposed equation
+        /// for a column-major C).
+        pub fn gemmtStrided(
             ws: *Workspace,
-            t: anytype,
-            x: anytype,
-            options: TrsmOptions,
+            c: MatMut,
+            upper: bool,
+            a: MatRef,
+            atr: bool,
+            acj: bool,
+            b: MatRef,
+            btr: bool,
+            bcj: bool,
+            alpha: Real,
+            beta: Real,
+            threads: usize,
         ) Error!void {
-            comptime requireAnyView(@TypeOf(t), "trsm t");
-            comptime requireMutableView(@TypeOf(x), "trsm x");
-            try validateView(t);
-            try validateView(x);
-            const m = x.rows;
-            const n = x.cols;
-            const ad = if (options.side == .left) m else n;
-            if (t.rows != ad or t.cols != ad) return error.DimensionMismatch;
-            const req = try resolveThreads(ws, options.threads);
-            if (m == 0 or n == 0) return;
-            if (ops.isZero(options.alpha)) {
-                scaleFull(x.data.ptr, x.ld, m, n, ops.zero());
-                return;
+            try checkLd(c.rows, c.cols, c.ld, c.layout);
+            try checkLd(a.rows, a.cols, a.ld, a.layout);
+            try checkLd(b.rows, b.cols, b.ld, b.layout);
+            if (c.rows != c.cols) return error.DimensionMismatch;
+            const n = c.rows;
+            const k = opCols(a, atr);
+            if (opRows(a, atr) != n or opRows(b, btr) != k or opCols(b, btr) != n)
+                return error.DimensionMismatch;
+            const req = try resolveThreads(ws, threads);
+            if (n == 0) return;
+            const ccol = isCol(c.layout);
+            const up = upper != ccol;
+            if (ccol) {
+                // Stored Cᵀ = alpha*op(B)ᵀ*op(A)ᵀ: X = op(B)ᵀ, Y = op(A).
+                rankkCore(ws, c.ptr, c.ld, n, k, beta, up, false, req, .{
+                    .x = b.ptr,
+                    .ldx = b.ld,
+                    .xo = sop(b.layout, !btr, bcj),
+                    .y = a.ptr,
+                    .ldy = a.ld,
+                    .yo = sop(a.layout, atr, acj),
+                    .alpha = alpha,
+                }, null);
+            } else {
+                rankkCore(ws, c.ptr, c.ld, n, k, beta, up, false, req, .{
+                    .x = a.ptr,
+                    .ldx = a.ld,
+                    .xo = sop(a.layout, atr, acj),
+                    .y = b.ptr,
+                    .ldy = b.ld,
+                    .yo = sop(b.layout, !btr, bcj),
+                    .alpha = alpha,
+                }, null);
             }
-            try trsmRaw(
-                ws,
-                options.side,
-                options.uplo,
-                options.transa,
-                options.diag,
-                t.data.ptr,
-                t.ld,
-                x.data.ptr,
-                x.ld,
-                m,
-                n,
-                options.alpha,
-                req,
-            );
         }
 
-        /// X = alpha * op(T) * X in place on the selected side/triangle.
-        pub fn trmm(
+        /// `C = alpha*S*op(B) + beta*C` (`side_left`) or `alpha*op(B)*S + beta*C`
+        /// where S is symmetric/Hermitian (`herm`) from the logical triangle
+        /// `upper` of `a`, conjugated when `acj`.
+        pub fn symmStrided(
             ws: *Workspace,
-            t: anytype,
-            x: anytype,
-            options: TrmmOptions,
+            c: MatMut,
+            a: MatRef,
+            upper: bool,
+            herm: bool,
+            acj: bool,
+            b: MatRef,
+            btr: bool,
+            bcj: bool,
+            alpha: Real,
+            beta: Real,
+            side_left: bool,
+            threads: usize,
         ) Error!void {
-            comptime requireAnyView(@TypeOf(t), "trmm t");
-            comptime requireMutableView(@TypeOf(x), "trmm x");
-            try validateView(t);
-            try validateView(x);
+            try checkLd(c.rows, c.cols, c.ld, c.layout);
+            try checkLd(a.rows, a.cols, a.ld, a.layout);
+            try checkLd(b.rows, b.cols, b.ld, b.layout);
+            const m = c.rows;
+            const n = c.cols;
+            if (opRows(b, btr) != m or opCols(b, btr) != n) return error.DimensionMismatch;
+            const ad = if (side_left) m else n;
+            if (a.rows != ad or a.cols != ad) return error.DimensionMismatch;
+            const req = try resolveThreads(ws, threads);
+            const acol = isCol(a.layout);
+            const ccol = isCol(c.layout);
+            // Column-major A is stored as Aᵀ (triangle swaps; a Hermitian A
+            // reads as conj(A)); a column-major C transposes the equation
+            // (side swaps; again conj(A) when Hermitian).
+            const ups = upper != acol;
+            const cjs = acj != (herm and (acol != ccol));
+            if (ccol) {
+                symmCore(ws, c.ptr, c.ld, a.ptr, a.ld, cjs, b.ptr, b.ld, sop(b.layout, !btr, bcj), n, m, alpha, beta, !side_left, ups, herm, req);
+            } else {
+                symmCore(ws, c.ptr, c.ld, a.ptr, a.ld, cjs, b.ptr, b.ld, sop(b.layout, btr, bcj), m, n, alpha, beta, side_left, ups, herm, req);
+            }
+        }
+
+        /// TRMM (`is_trmm`): `X = alpha*op(A)*X` (left) or `alpha*X*op(A)`;
+        /// TRSM: solve `op(A)*Y = alpha*X` or `Y*op(A) = alpha*X` in place.
+        /// A is triangular from its logical triangle `upper`, `unit` treats
+        /// its diagonal as ones, and op applies `tr`/`cj` independently.
+        pub fn triStrided(
+            ws: *Workspace,
+            a: MatRef,
+            upper: bool,
+            tr: bool,
+            cj: bool,
+            unit: bool,
+            x: MatMut,
+            alpha: Real,
+            side_left: bool,
+            is_trmm: bool,
+            threads: usize,
+        ) Error!void {
+            try checkLd(a.rows, a.cols, a.ld, a.layout);
+            try checkLd(x.rows, x.cols, x.ld, x.layout);
             const m = x.rows;
             const n = x.cols;
-            const ad = if (options.side == .left) m else n;
-            if (t.rows != ad or t.cols != ad) return error.DimensionMismatch;
-            const req = try resolveThreads(ws, options.threads);
-            if (m == 0 or n == 0) return;
-            if (ops.isZero(options.alpha)) {
-                scaleFull(x.data.ptr, x.ld, m, n, ops.zero());
-                return;
+            const ad = if (side_left) m else n;
+            if (a.rows != ad or a.cols != ad) return error.DimensionMismatch;
+            const req = try resolveThreads(ws, threads);
+            const acol = isCol(a.layout);
+            const xcol = isCol(x.layout);
+            const ups = upper != acol;
+            const trs = (tr != acol) != xcol;
+            if (xcol) {
+                triCore(ws, a.ptr, a.ld, x.ptr, x.ld, n, m, alpha, !side_left, ups, trs, cj, unit, req, is_trmm);
+            } else {
+                triCore(ws, a.ptr, a.ld, x.ptr, x.ld, m, n, alpha, side_left, ups, trs, cj, unit, req, is_trmm);
             }
-            try trmmRaw(
-                ws,
-                options.side,
-                options.uplo,
-                options.transa,
-                options.diag,
-                t.data.ptr,
-                t.ld,
-                x.data.ptr,
-                x.ld,
-                m,
-                n,
-                options.alpha,
-                req,
-            );
         }
+
+        // ------------------------------------------------------------------
+        // Ergonomic API on native matrix types (see `linalg.zig`)
+        // ------------------------------------------------------------------
+
+        const sugar = linalg.Sugar(Real);
+        /// See `MulOptions` in linalg.zig (`Sugar`).
+        pub const MulOptions = sugar.MulOptions;
+        /// See `InPlaceOptions` in linalg.zig (`Sugar`).
+        pub const InPlaceOptions = sugar.InPlaceOptions;
+        /// See `SolveOptions` in linalg.zig (`Sugar`).
+        pub const SolveOptions = sugar.SolveOptions;
+        /// See `GemmOptions` in linalg.zig (`Sugar`).
+        pub const GemmOptions = sugar.GemmOptions;
+        /// See `SyrkOptions` in linalg.zig (`Sugar`).
+        pub const SyrkOptions = sugar.SyrkOptions;
+        /// See `HerkOptions` in linalg.zig (`Sugar`).
+        pub const HerkOptions = sugar.HerkOptions;
+        /// See `Her2kOptions` in linalg.zig (`Sugar`).
+        pub const Her2kOptions = sugar.Her2kOptions;
+        /// See `SymmOptions` in linalg.zig (`Sugar`).
+        pub const SymmOptions = sugar.SymmOptions;
+        /// See `TrsmOptions` in linalg.zig (`Sugar`).
+        pub const TrsmOptions = sugar.TrsmOptions;
+        /// See `TrmmOptions` in linalg.zig (`Sugar`).
+        pub const TrmmOptions = sugar.TrmmOptions;
+        /// See `mul` in linalg.zig (`Sugar`).
+        pub const mul = sugar.mul;
+        /// See `lmul` in linalg.zig (`Sugar`).
+        pub const lmul = sugar.lmul;
+        /// See `rmul` in linalg.zig (`Sugar`).
+        pub const rmul = sugar.rmul;
+        /// See `ldiv` in linalg.zig (`Sugar`).
+        pub const ldiv = sugar.ldiv;
+        /// See `rdiv` in linalg.zig (`Sugar`).
+        pub const rdiv = sugar.rdiv;
+        /// See `gemm` in linalg.zig (`Sugar`).
+        pub const gemm = sugar.gemm;
+        /// See `syrk` in linalg.zig (`Sugar`).
+        pub const syrk = sugar.syrk;
+        /// See `syr2k` in linalg.zig (`Sugar`).
+        pub const syr2k = sugar.syr2k;
+        /// See `herk` in linalg.zig (`Sugar`).
+        pub const herk = sugar.herk;
+        /// See `her2k` in linalg.zig (`Sugar`).
+        pub const her2k = sugar.her2k;
+        /// See `symm` in linalg.zig (`Sugar`).
+        pub const symm = sugar.symm;
+        /// See `hemm` in linalg.zig (`Sugar`).
+        pub const hemm = sugar.hemm;
+        /// See `trsm` in linalg.zig (`Sugar`).
+        pub const trsm = sugar.trsm;
+        /// See `trmm` in linalg.zig (`Sugar`).
+        pub const trmm = sugar.trmm;
+
+        // Level-1/2 sugar on native vectors and matrices (`linalg.VecSugar`).
+        const vsugar = linalg.VecSugar(Real);
+        /// See `MulVecOptions` in linalg.zig (`VecSugar`).
+        pub const MulVecOptions = vsugar.MulVecOptions;
+        /// See `GemvOptions` in linalg.zig (`VecSugar`).
+        pub const GemvOptions = vsugar.GemvOptions;
+        /// See `SymvOptions` in linalg.zig (`VecSugar`).
+        pub const SymvOptions = vsugar.SymvOptions;
+        /// See `TrmvOptions` in linalg.zig (`VecSugar`).
+        pub const TrmvOptions = vsugar.TrmvOptions;
+        /// See `SyrOptions` in linalg.zig (`VecSugar`).
+        pub const SyrOptions = vsugar.SyrOptions;
+        /// See `GemmtOptions` in linalg.zig (`VecSugar`).
+        pub const GemmtOptions = vsugar.GemmtOptions;
+        /// See `dot` in linalg.zig (`VecSugar`).
+        pub const dot = vsugar.dot;
+        /// See `dotu` in linalg.zig (`VecSugar`).
+        pub const dotu = vsugar.dotu;
+        /// See `nrm2` in linalg.zig (`VecSugar`).
+        pub const nrm2 = vsugar.nrm2;
+        /// See `asum` in linalg.zig (`VecSugar`).
+        pub const asum = vsugar.asum;
+        /// See `iamax` in linalg.zig (`VecSugar`).
+        pub const iamax = vsugar.iamax;
+        /// See `axpy` in linalg.zig (`VecSugar`).
+        pub const axpy = vsugar.axpy;
+        /// See `axpby` in linalg.zig (`VecSugar`).
+        pub const axpby = vsugar.axpby;
+        /// See `scal` in linalg.zig (`VecSugar`).
+        pub const scal = vsugar.scal;
+        /// See `copy` in linalg.zig (`VecSugar`).
+        pub const copy = vsugar.copy;
+        /// See `swap` in linalg.zig (`VecSugar`).
+        pub const swap = vsugar.swap;
+        /// See `rot` in linalg.zig (`VecSugar`).
+        pub const rot = vsugar.rot;
+        /// See `mulVec` in linalg.zig (`VecSugar`).
+        pub const mulVec = vsugar.mulVec;
+        /// See `lmulVec` in linalg.zig (`VecSugar`).
+        pub const lmulVec = vsugar.lmulVec;
+        /// See `ldivVec` in linalg.zig (`VecSugar`).
+        pub const ldivVec = vsugar.ldivVec;
+        /// See `gemv` in linalg.zig (`VecSugar`).
+        pub const gemv = vsugar.gemv;
+        /// See `symv` in linalg.zig (`VecSugar`).
+        pub const symv = vsugar.symv;
+        /// See `hemv` in linalg.zig (`VecSugar`).
+        pub const hemv = vsugar.hemv;
+        /// See `trmv` in linalg.zig (`VecSugar`).
+        pub const trmv = vsugar.trmv;
+        /// See `trsv` in linalg.zig (`VecSugar`).
+        pub const trsv = vsugar.trsv;
+        /// See `ger` in linalg.zig (`VecSugar`).
+        pub const ger = vsugar.ger;
+        /// See `geru` in linalg.zig (`VecSugar`).
+        pub const geru = vsugar.geru;
+        /// See `gerc` in linalg.zig (`VecSugar`).
+        pub const gerc = vsugar.gerc;
+        /// See `syr` in linalg.zig (`VecSugar`).
+        pub const syr = vsugar.syr;
+        /// See `her` in linalg.zig (`VecSugar`).
+        pub const her = vsugar.her;
+        /// See `syr2` in linalg.zig (`VecSugar`).
+        pub const syr2 = vsugar.syr2;
+        /// See `her2` in linalg.zig (`VecSugar`).
+        pub const her2 = vsugar.her2;
+        /// See `gemmt` in linalg.zig (`VecSugar`).
+        pub const gemmt = vsugar.gemmt;
+        /// See `RankUpdateOptions` in linalg.zig (`VecSugar`).
+        pub const RankUpdateOptions = vsugar.RankUpdateOptions;
+        /// See `rankUpdate` in linalg.zig (`VecSugar`).
+        pub const rankUpdate = vsugar.rankUpdate;
+        /// See `rankUpdate2` in linalg.zig (`VecSugar`).
+        pub const rankUpdate2 = vsugar.rankUpdate2;
     };
 }
 
 /// Upper bound on worker threads used by any kernel call.
 pub const max_workers = pool.max_workers;
 
+/// `Blas3(f64)`.
 pub const f64blas = Blas3(f64);
+/// `Blas3(f32)`.
 pub const f32blas = Blas3(f32);
+/// `Blas3(ComplexF64)`.
 pub const c64blas = Blas3(ComplexF64);
+/// `Blas3(ComplexF32)`.
 pub const c32blas = Blas3(ComplexF32);
 
 test "blas3 f64 gemm" {
@@ -11777,7 +12242,7 @@ test "blas3 tall-skinny threaded GEMM (row split) matches serial" {
             @memset(c4, xblas.scalar(T, 0, 0));
             try B.gemmRaw(&ws1, ta, .no, c1.ptr, n, a.ptr, lda, b.ptr, n, m, n, k, xblas.scalar(T, 1, 0), xblas.scalar(T, 0, 0), 1);
             try B.gemmRaw(&ws4, ta, .no, c4.ptr, n, a.ptr, lda, b.ptr, n, m, n, k, xblas.scalar(T, 1, 0), xblas.scalar(T, 0, 0), 4);
-            const probe = B.GemmCtx{ .c = c4.ptr, .ldc = n, .a = a.ptr, .lda = lda, .a_trans = ta, .a_sym = .none, .b = b.ptr, .ldb = n, .b_trans = .no, .b_sym = .none, .uplo_upper = false, .m = m, .n = n, .k = k, .alpha = xblas.scalar(T, 1, 0), .mode = .full, .ap_base = ws4.a.ptr, .bp_base = ws4.b.ptr };
+            const probe = B.GemmCtx{ .c = c4.ptr, .ldc = n, .a = a.ptr, .lda = lda, .a_trans = Op.of(ta), .a_sym = .none, .b = b.ptr, .ldb = n, .b_trans = .no, .b_sym = .none, .uplo_upper = false, .m = m, .n = n, .k = k, .alpha = xblas.scalar(T, 1, 0), .mode = .full, .ap_base = ws4.a.ptr, .bp_base = ws4.b.ptr };
             try std.testing.expect(B.rowSplit(&ws4, 4, m * n * k, &probe) != null);
             // Row workers keep the serial MR tiling and k order: bitwise equal.
             try std.testing.expectEqualSlices(T, c1, c4);
@@ -11904,6 +12369,12 @@ test {
     _ = config;
     _ = scalar_ops;
     _ = complex_mod;
+    _ = matrix;
+    _ = linalg;
+    _ = blas12;
+    _ = f80_parse;
+    _ = @import("layout_test.zig");
+    _ = @import("blas12_test.zig");
 }
 
 test "blas3 wider built-in floats run every kernel" {

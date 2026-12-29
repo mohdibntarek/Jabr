@@ -6,8 +6,8 @@
 # Usage:
 #   julia --startup-file=no scripts/build_docs.jl
 # Output:
-#   docs/site/index.html, api.html, architecture.html, blas3.html,
-#   benchmarking.html, comparison.html
+#   docs/site/index.html, julia/*.html, zig/*.html, capi.html,
+#   architecture.html, kernel-design.html, benchmarking.html, comparison.html
 
 using Markdown
 
@@ -17,13 +17,62 @@ const ROOT = normpath(joinpath(@__DIR__, ".."))
 const OUT = joinpath(ROOT, "docs", "site")
 
 const PAGES = [
-    ("index", "Overview", joinpath(ROOT, "docs", "index.md")),
-    ("api", "Ergonomic API", joinpath(ROOT, "docs", "api.md")),
-    ("architecture", "Architecture", joinpath(ROOT, "docs", "architecture.md")),
-    ("blas3", "BLAS-3 kernels", joinpath(ROOT, "docs", "blas3.md")),
-    ("benchmarking", "Benchmarking", joinpath(ROOT, "docs", "benchmarking.md")),
-    ("comparison", "Library comparison", joinpath(ROOT, "docs", "comparison.md")),
+    (slug="index", label="Overview", source="docs/index.md", lang=:shared, section=:home),
+    (slug="julia/index", label="Quick start", source="docs/julia/index.md", lang=:julia, section=:start),
+    (slug="julia/matrices", label="Matrices and views", source="docs/julia/matrices.md", lang=:julia, section=:core),
+    (slug="julia/operations", label="Operations", source="docs/julia/operations.md", lang=:julia, section=:core),
+    (slug="julia/sugar", label="Explicit BLAS calls", source="docs/julia/sugar.md", lang=:julia, section=:reference),
+    (slug="julia/blas", label="Jabr.BLAS", source="docs/julia/blas.md", lang=:julia, section=:reference),
+    (slug="julia/low-level", label="Low-level kernels", source="docs/julia/low-level.md", lang=:julia, section=:reference),
+    (slug="julia/examples", label="Full example", source="docs/julia/examples.md", lang=:julia, section=:example),
+    (slug="zig/index", label="Quick start", source="docs/zig/index.md", lang=:zig, section=:start),
+    (slug="zig/matrices", label="Matrices, vectors and views", source="docs/zig/matrices.md", lang=:zig, section=:core),
+    (slug="zig/operations", label="Operations", source="docs/zig/operations.md", lang=:zig, section=:core),
+    (slug="zig/sugar", label="Explicit BLAS calls", source="docs/zig/sugar.md", lang=:zig, section=:reference),
+    (slug="zig/low-level", label="Low-level kernels", source="docs/zig/low-level.md", lang=:zig, section=:reference),
+    (slug="zig/examples", label="Full example", source="docs/zig/examples.md", lang=:zig, section=:example),
+    (slug="capi", label="C ABI", source="docs/capi.md", lang=:shared, section=:reference),
+    (slug="architecture", label="Architecture", source="docs/architecture.md", lang=:shared, section=:reference),
+    (slug="kernel-design", label="Kernel design", source="docs/kernel-design.md", lang=:shared, section=:reference),
+    (slug="benchmarking", label="Benchmarking", source="docs/benchmarking.md", lang=:shared, section=:reference),
+    (slug="comparison", label="Library comparison", source="docs/comparison.md", lang=:shared, section=:reference),
 ]
+
+const SOURCE_TO_SLUG = Dict(
+    normpath(joinpath(ROOT, page.source)) => page.slug for page in PAGES
+)
+
+const SECTION_LABELS = Dict(
+    :start => "Start here",
+    :core => "Core API",
+    :reference => "Reference",
+    :example => "Example",
+)
+
+# When switching language, land on the closest equivalent guide page.
+const COUNTERPARTS = Dict(
+    "julia/index" => "zig/index",
+    "julia/matrices" => "zig/matrices",
+    "julia/operations" => "zig/operations",
+    "julia/sugar" => "zig/sugar",
+    "julia/blas" => "zig/operations",
+    "julia/low-level" => "zig/low-level",
+    "julia/examples" => "zig/examples",
+    "zig/index" => "julia/index",
+    "zig/matrices" => "julia/matrices",
+    "zig/operations" => "julia/operations",
+    "zig/sugar" => "julia/sugar",
+    "zig/low-level" => "julia/low-level",
+    "zig/examples" => "julia/examples",
+)
+
+function switch_target(page, lang::Symbol)
+    if page.lang === :shared
+        return lang === :julia ? "julia/index" : "zig/index"
+    end
+    fallback = lang === :julia ? "julia/index" : "zig/index"
+    return get(COUNTERPARTS, page.slug, fallback)
+end
 
 const CSS = """
 :root { color-scheme: light dark; --bg:#ffffff; --fg:#1f2328; --muted:#59636e;
@@ -51,6 +100,20 @@ nav.sidebar a:hover { background:var(--border); }
 nav.sidebar a.active { background:var(--accent); color:#fff; font-weight:600; }
 nav.sidebar a.source { margin-top:1rem; border-top:1px solid var(--border);
   border-radius:0; padding-top:.75rem; color:var(--muted); }
+.lang-switch { display:flex; gap:.25rem; padding:.2rem; margin:0 0 .65rem;
+  background:var(--bg); border:1px solid var(--border); border-radius:8px; }
+nav.sidebar .lang-switch a { flex:1; text-align:center; margin:0; padding:.3rem .4rem;
+  font-size:.86rem; font-weight:600; border-radius:6px; color:var(--muted); }
+nav.sidebar .lang-switch a:hover { background:var(--border); color:var(--fg); }
+nav.sidebar .lang-switch a.active { background:var(--accent); color:#fff; }
+.nav-group { margin-top:.75rem; padding-top:.65rem; border-top:1px solid var(--border); }
+.nav-label { font-size:.72rem; font-weight:700; letter-spacing:.04em;
+  text-transform:uppercase; color:var(--muted); padding:0 .55rem .2rem; }
+.nav-sub { font-size:.75rem; font-weight:600; color:var(--muted); padding:.45rem .55rem .1rem; }
+.pager { display:flex; justify-content:space-between; gap:1rem; margin-top:2.5rem;
+  padding-top:1rem; border-top:1px solid var(--border); font-weight:600; }
+.pager a { text-decoration:none; }
+.pager .next { margin-left:auto; text-align:right; }
 main { padding:2rem 2.5rem 4rem; max-width:1050px; }
 h1,h2,h3 { line-height:1.25; margin-top:1.6em; }
 h1 { margin-top:0; border-bottom:1px solid var(--border); padding-bottom:.35rem; }
@@ -180,9 +243,53 @@ const BENCH_JS = raw"""
 </script>
 """
 
-function rewrite_links(html::String)
-    # Convert relative Markdown links to rendered flat .html pages.
-    return replace(html, r"href=\"([^\"]*?/)?([^/\"#]+)\.md(#[^\"]*)?\"" => s"href=\"\2.html\3\"")
+function rel_href(from_slug::String, to_slug::String)
+    from_dir = isempty(dirname(from_slug)) ? "/" : "/" * dirname(from_slug)
+    target = "/" * to_slug
+    return relpath(target, from_dir) * ".html"
+end
+
+function rewrite_links(html::String, page)
+    # Resolve relative Markdown links against the source Markdown tree, then
+    # rewrite them to the corresponding output HTML path (preserving `#fragment`).
+    return replace(html, r"href=\"([^\"]+)\"" => function (m)
+        mm = match(r"href=\"([^\"]+)\"", m)
+        mm === nothing && return m
+        href = mm.captures[1]
+        (startswith(href, "http://") || startswith(href, "https://") ||
+         startswith(href, "mailto:") || startswith(href, "#") ||
+         startswith(href, "/")) && return m
+        parts = split(href, "#"; limit=2)
+        path = String(parts[1])
+        frag = length(parts) == 2 ? String(parts[2]) : ""
+        endswith(path, ".md") || return m
+        source_file = normpath(joinpath(ROOT, page.source))
+        target = normpath(joinpath(dirname(source_file), path))
+        slug = get(SOURCE_TO_SLUG, target, nothing)
+        slug === nothing && return m
+        new_href = rel_href(page.slug, slug) * (isempty(frag) ? "" : "#" * frag)
+        return "href=\"" * new_href * "\""
+    end)
+end
+
+# GitHub-style heading ids, so `page.md#some-heading` links work on the site
+# as they do on GitHub: lowercase text, punctuation dropped, spaces to
+# hyphens, and `-1`, `-2`, ... suffixes for repeated headings.
+function add_heading_ids(html::String)
+    seen = Dict{String,Int}()
+    return replace(html, r"<h([1-6])>(.*?)</h\1>"s => function (m)
+        mm = match(r"<h([1-6])>(.*?)</h\1>"s, m)
+        level, inner = mm.captures
+        text = replace(inner, r"<[^>]+>" => "")
+        text = replace(text, "&amp;" => "&", "&lt;" => "<", "&gt;" => ">", "&#39;" => "'", "&quot;" => "\"")
+        slug = lowercase(text)
+        slug = replace(slug, r"[^\p{L}\p{N}\s_-]" => "")
+        slug = replace(strip(slug), r"\s" => "-")
+        n = get(seen, slug, 0)
+        seen[slug] = n + 1
+        id = n == 0 ? slug : "$(slug)-$(n)"
+        return "<h$(level) id=\"$(id)\">$(inner)</h$(level)>"
+    end)
 end
 
 function page_title(html::String, fallback::String)
@@ -195,16 +302,84 @@ end
 
 const SOURCE_URL = "https://github.com/mohdibntarek/Jabr"
 
-function render_page(slug, title, source, current)
+function nav_link(current, target_slug::String, label::String)
+    cls = current.slug == target_slug ? " class=\"active\"" : ""
+    return "<a href=\"$(rel_href(current.slug, target_slug))\"$(cls)>$(label)</a>"
+end
+
+function render_nav(page)
+    parts = String[]
+    jcls = page.lang === :julia ? " class=\"active\"" : ""
+    zcls = page.lang === :zig ? " class=\"active\"" : ""
+    jtarget = page.lang === :julia ? "julia/index" : switch_target(page, :julia)
+    ztarget = page.lang === :zig ? "zig/index" : switch_target(page, :zig)
+    push!(parts, "<div class=\"lang-switch\" role=\"group\" aria-label=\"Language\">")
+    push!(parts, "  <a href=\"$(rel_href(page.slug, jtarget))\"$(jcls)>Julia</a>")
+    push!(parts, "  <a href=\"$(rel_href(page.slug, ztarget))\"$(zcls)>Zig</a>")
+    push!(parts, "</div>")
+    push!(parts, nav_link(page, "index", "Overview"))
+    if page.lang === :shared
+        push!(parts, "<div class=\"nav-group\"><div class=\"nav-label\">Language guides</div>")
+        push!(parts, nav_link(page, "julia/index", "Julia guide →"))
+        push!(parts, nav_link(page, "zig/index", "Zig guide →"))
+        push!(parts, "</div>")
+    else
+        guide_name = page.lang === :julia ? "Julia guide" : "Zig guide"
+        push!(parts, "<div class=\"nav-group\"><div class=\"nav-label\">$(guide_name)</div>")
+        current_section = nothing
+        for p in PAGES
+            p.lang === page.lang || continue
+            if p.section != current_section
+                current_section = p.section
+                if p.section !== :start
+                    push!(parts, "<div class=\"nav-sub\">$(SECTION_LABELS[p.section])</div>")
+                end
+            end
+            push!(parts, nav_link(page, p.slug, p.label))
+        end
+        push!(parts, "</div>")
+    end
+    push!(parts, "<div class=\"nav-group\"><div class=\"nav-label\">Project reference</div>")
+    for p in PAGES
+        (p.lang === :shared && p.slug != "index") || continue
+        push!(parts, nav_link(page, p.slug, p.label))
+    end
+    push!(parts, "</div>")
+    return join(parts, "\n")
+end
+
+function render_pager(page)
+    page.lang === :shared && return ""
+    guide = [p for p in PAGES if p.lang === page.lang]
+    idx = findfirst(p -> p.slug == page.slug, guide)
+    idx === nothing && return ""
+    prev = idx > 1 ? guide[idx - 1] : nothing
+    nxt = idx < length(guide) ? guide[idx + 1] : nothing
+    (prev === nothing && nxt === nothing) && return ""
+    parts = String["<nav class=\"pager\" aria-label=\"Guide pages\">"]
+    if prev === nothing
+        push!(parts, "<span></span>")
+    else
+        push!(parts, "<a class=\"prev\" href=\"$(rel_href(page.slug, prev.slug))\">← $(prev.label)</a>")
+    end
+    if nxt === nothing
+        push!(parts, "<span></span>")
+    else
+        push!(parts, "<a class=\"next\" href=\"$(rel_href(page.slug, nxt.slug))\">$(nxt.label) →</a>")
+    end
+    push!(parts, "</nav>")
+    return join(parts, "\n")
+end
+
+function render_page(page)
+    source = joinpath(ROOT, page.source)
     md = Markdown.parse(read(source, String))
     body = sprint(io -> show(io, MIME("text/html"), md))
-    body = highlight_code_blocks(rewrite_links(body))
-    ptitle = page_title(body, title)
-    nav = join([begin
-        cls = name == current ? " class=\"active\"" : ""
-        "<a href=\"$(name).html\"$(cls)>$(label)</a>"
-    end for (name, label, _) in PAGES], "\n")
-    extra = slug == "benchmarking" ? BENCH_JS : ""
+    body = add_heading_ids(highlight_code_blocks(rewrite_links(body, page)))
+    ptitle = page_title(body, page.label)
+    nav = render_nav(page)
+    pager = render_pager(page)
+    extra = page.slug == "benchmarking" ? BENCH_JS : ""
     return """
 <!doctype html>
 <html lang="en">
@@ -224,6 +399,7 @@ $(nav)
 </nav>
 <main>
 $(body)
+$(pager)
 $(extra)
 </main>
 </div>
@@ -233,11 +409,15 @@ $(extra)
 end
 
 function main()
+    rm(OUT; recursive=true, force=true)
     mkpath(OUT)
-    for (slug, label, source) in PAGES
+    for page in PAGES
+        source = joinpath(ROOT, page.source)
         isfile(source) || error("missing docs source: $source")
-        html = render_page(slug, label, source, slug)
-        write(joinpath(OUT, "$(slug).html"), html)
+        html = render_page(page)
+        outpath = joinpath(OUT, page.slug * ".html")
+        mkpath(dirname(outpath))
+        write(outpath, html)
     end
     println("Rendered $(length(PAGES)) pages to $OUT")
     println("Open: file://$(joinpath(OUT, "index.html"))")

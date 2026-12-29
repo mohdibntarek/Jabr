@@ -75,6 +75,51 @@ pub fn build(b: *std.Build) void {
     bench_step.dependOn(&cases_install.step);
     b.getInstallStep().dependOn(&cases_install.step);
 
+    // C-ABI library (`libjabr.so`/`.dylib`/`.dll` plus a static archive) and
+    // its header, used by the Julia `Jabr.Zig` backend and any other language.
+    const lib_step = b.step("lib", "Build the C-ABI shared and static libraries (zig-out/lib, zig-out/include)");
+    inline for (.{ std.builtin.LinkMode.dynamic, std.builtin.LinkMode.static }) |linkage| {
+        // wasm has no stable shared-library format: static library only.
+        const skip = linkage == .dynamic and target.result.cpu.arch.isWasm();
+        if (!skip) {
+            const capi_mod = b.createModule(.{
+                .root_source_file = b.path("src/capi.zig"),
+                .target = target,
+                .optimize = optimize,
+                .pic = true,
+                // Hosts (Julia, C, Python, ...) run on libc, so worker threads must be
+                // pthreads; Zig's raw clone-based threads hang inside a glibc process.
+                .link_libc = true,
+            });
+            const lib = b.addLibrary(.{
+                .name = "jabr",
+                .linkage = linkage,
+                .root_module = capi_mod,
+            });
+            const install = b.addInstallArtifact(lib, .{});
+            lib_step.dependOn(&install.step);
+        }
+    }
+    const header = b.addInstallHeaderFile(b.path("include/jabr.h"), "jabr.h");
+    lib_step.dependOn(&header.step);
+
+    // C example that links the shared library (also a smoke test of jabr.h).
+    const c_example_step = b.step("c-example", "Build and run the C usage example against libjabr");
+    const c_mod = b.createModule(.{ .target = target, .optimize = optimize, .link_libc = true });
+    c_mod.addCSourceFile(.{ .file = b.path("examples/usage.c"), .flags = &.{ "-std=c11", "-Wall", "-Wextra", "-Werror" } });
+    c_mod.addIncludePath(b.path("include"));
+    const c_lib_mod = b.createModule(.{
+        .root_source_file = b.path("src/capi.zig"),
+        .target = target,
+        .optimize = optimize,
+        .pic = true,
+        .link_libc = true,
+    });
+    const c_lib = b.addLibrary(.{ .name = "jabr", .linkage = .static, .root_module = c_lib_mod });
+    c_mod.linkLibrary(c_lib);
+    const c_exe = b.addExecutable(.{ .name = "usage_c", .root_module = c_mod });
+    c_example_step.dependOn(&b.addRunArtifact(c_exe).step);
+
     // Usage example shown in the docs (docs/index.md, README.md).
     const example_mod = b.createModule(.{
         .root_source_file = b.path("examples/usage.zig"),

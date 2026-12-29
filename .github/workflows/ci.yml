@@ -95,7 +95,9 @@ jobs:
                 benchmark/*)
                   ;; # benchmark harnesses: run manually, never in CI
                 native/*)
-                  zig=true ;;
+                  # The Julia tests also exercise libjabr (Jabr.Zig).
+                  zig=true
+                  julia=true ;;
                 src/*|test/*|examples/*|Project.toml|Manifest.toml)
                   julia=true ;;
                 *)
@@ -108,18 +110,104 @@ jobs:
           echo "julia=$julia" >> "$GITHUB_OUTPUT"
           echo "Selected: zig=$zig julia=$julia"
 
-  zig:
-    name: Zig tests (${{ matrix.os }})
+  # Zig unit tests. Compiling the test binary dominates (5-7 min), so each
+  # configuration is its own job. x86-64 and native aarch64 (NEON) both run:
+  # the SIMD kernels are shaped by the target's vector width.
+  zig-test:
+    name: Zig tests (${{ matrix.name }})
     needs: changes
     if: needs.changes.outputs.zig == 'true'
-    # x86-64 and native aarch64 (NEON): the SIMD kernels are shaped by the
-    # target's vector width, so run them on both.
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: x86-64
+            os: ubuntu-latest
+            cmd: zig build test
+          - name: aarch64
+            os: ubuntu-24.04-arm
+            cmd: zig build test
+          # Single-threaded build: the worker pool starts no extra threads,
+          # so every kernel must still cover all of its work with fewer workers.
+          - name: x86-64 single-threaded
+            os: ubuntu-latest
+            cmd: zig test -fsingle-threaded -OReleaseSafe src/jabr.zig
+          - name: aarch64 single-threaded
+            os: ubuntu-24.04-arm
+            cmd: zig test -fsingle-threaded -OReleaseSafe src/jabr.zig
+          # Baseline x86-64 (SSE2: 2-lane f64, 4-lane f32) differs from the
+          # runner's native vector width.
+          - name: baseline x86-64
+            os: ubuntu-latest
+            cmd: zig build test -Dcpu=x86_64
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      # actions/checkout initializes a SHA-1 repository and cannot fetch from
+      # this SHA-256 repository, so check out the commit manually.
+      - name: Check out (SHA-256 repository)
+        run: |
+          git init -q --object-format=sha256 .
+          git remote add origin "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY"
+          git fetch -q --no-tags --depth=1 origin "$GITHUB_SHA"
+          git checkout -q --detach FETCH_HEAD
+          git log -1 --format='%H %s'
+      - name: Set up Zig
+        uses: mlugg/setup-zig@v2
+        with:
+          version: ${{ env.ZIG_VERSION }}
+      - name: Run Zig unit tests
+        run: cd native && ${{ matrix.cmd }}
+
+  # Compile-only checks for the remaining vector widths and targets, one job
+  # per target. The wasm job also builds the static C-ABI library.
+  zig-cross:
+    name: Zig cross-compile (${{ matrix.target }})
+    needs: changes
+    if: needs.changes.outputs.zig == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { target: x86_64-linux, cpu: x86_64_v4 }
+          - { target: aarch64-linux, cpu: generic }
+          - { target: aarch64-macos, cpu: apple_m1 }
+          - { target: riscv64-linux, cpu: baseline_rv64+v }
+          - { target: wasm32-wasi, cpu: generic+simd128 }
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      # actions/checkout initializes a SHA-1 repository and cannot fetch from
+      # this SHA-256 repository, so check out the commit manually.
+      - name: Check out (SHA-256 repository)
+        run: |
+          git init -q --object-format=sha256 .
+          git remote add origin "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY"
+          git fetch -q --no-tags --depth=1 origin "$GITHUB_SHA"
+          git checkout -q --detach FETCH_HEAD
+          git log -1 --format='%H %s'
+      - name: Set up Zig
+        uses: mlugg/setup-zig@v2
+        with:
+          version: ${{ env.ZIG_VERSION }}
+      - name: Cross-compile Zig unit tests
+        run: cd native && zig test -OReleaseSafe -target "${{ matrix.target }}" -mcpu "${{ matrix.cpu }}" src/jabr.zig --test-no-exec -femit-bin=/tmp/jabr-test
+      - name: Build libjabr (wasm, static)
+        if: matrix.target == 'wasm32-wasi'
+        run: cd native && zig build lib -Dtarget=wasm32-wasi
+
+  # Formatting, the Zig and C examples, and a compile-only check of the
+  # benchmark CLI (benchmarks themselves are run manually, never in CI).
+  zig-examples:
+    name: Zig examples (${{ matrix.os }})
+    needs: changes
+    if: needs.changes.outputs.zig == 'true'
     strategy:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, ubuntu-24.04-arm]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
+    timeout-minutes: 15
     steps:
       # actions/checkout initializes a SHA-1 repository and cannot fetch from
       # this SHA-256 repository, so check out the commit manually.
@@ -136,41 +224,59 @@ jobs:
           version: ${{ env.ZIG_VERSION }}
       - name: Check Zig formatting
         run: zig fmt --check native/build.zig native/src/*.zig native/bench/*.zig native/examples/*.zig
-      - name: Run Zig unit tests
-        run: cd native && zig build test
-      # Single-threaded build: the worker pool starts no extra threads, so
-      # every kernel must still cover all of its work with fewer workers.
-      - name: Run Zig unit tests (single-threaded)
-        run: cd native && zig test -fsingle-threaded -OReleaseSafe src/jabr.zig
-      # Baseline x86-64 (SSE2: 2-lane f64, 4-lane f32) differs from the
-      # runner's native vector width.
-      - name: Run Zig unit tests (baseline x86-64)
-        if: runner.arch == 'X64'
-        run: cd native && zig build test -Dcpu=x86_64
-      # Compile-only checks for the remaining vector widths and targets.
-      - name: Cross-compile Zig unit tests
-        if: runner.arch == 'X64'
-        run: |
-          cd native
-          for t in "x86_64-linux x86_64_v4" "aarch64-linux generic" "aarch64-macos apple_m1" \
-                   "riscv64-linux baseline_rv64+v" "wasm32-wasi generic+simd128"; do
-            set -- $t
-            echo "== $1 ($2)"
-            zig test -OReleaseSafe -target "$1" -mcpu "$2" src/jabr.zig --test-no-exec -femit-bin=/tmp/jabr-test
-          done
       - name: Run usage example
         run: cd native && zig build example
-      # Compile-only check that the benchmark CLI still builds; benchmarks
-      # themselves are run manually, never in CI.
+      # Builds libjabr and runs the C example against jabr.h.
+      - name: Run C ABI example
+        run: cd native && zig build c-example
       - name: Check benchmark CLI compiles
         run: cd native && zig build bench -Doptimize=ReleaseFast
 
-  julia:
-    name: Julia tests
+  # libjabr backs the Jabr.Zig types; built once and shared with the Julia
+  # test jobs.
+  libjabr:
+    name: Build libjabr
     needs: changes
     if: needs.changes.outputs.julia == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 15
+    steps:
+      # actions/checkout initializes a SHA-1 repository and cannot fetch from
+      # this SHA-256 repository, so check out the commit manually.
+      - name: Check out (SHA-256 repository)
+        run: |
+          git init -q --object-format=sha256 .
+          git remote add origin "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY"
+          git fetch -q --no-tags --depth=1 origin "$GITHUB_SHA"
+          git checkout -q --detach FETCH_HEAD
+          git log -1 --format='%H %s'
+      - name: Set up Zig
+        uses: mlugg/setup-zig@v2
+        with:
+          version: ${{ env.ZIG_VERSION }}
+      # The artifact runs on other runners, which may lack this runner's
+      # CPU features (e.g. AVX-512), so target x86-64-v3 (AVX2 + FMA), which
+      # every GitHub x86-64 runner supports, instead of the native CPU.
+      - name: Build libjabr
+        run: cd native && zig build lib -Dcpu=x86_64_v3
+      - name: Upload libjabr
+        uses: actions/upload-artifact@v4
+        with:
+          name: libjabr
+          path: native/zig-out
+          retention-days: 1
+
+  # The Julia suite in parallel groups (test/runtests.jl, JABR_TEST_GROUP).
+  julia:
+    name: Julia tests (${{ matrix.group }})
+    needs: [changes, libjabr]
+    if: needs.changes.outputs.julia == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        group: [core, blas, triangular-real, triangular-complex, structured-real, structured-complex]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       # actions/checkout initializes a SHA-1 repository and cannot fetch from
       # this SHA-256 repository, so check out the commit manually.
@@ -185,14 +291,67 @@ jobs:
         uses: julia-actions/setup-julia@v2
         with:
           version: ${{ env.JULIA_VERSION }}
+      - name: Download libjabr
+        uses: actions/download-artifact@v4
+        with:
+          name: libjabr
+          path: native/zig-out
       - name: Instantiate
         run: julia --startup-file=no --project=. -e 'using Pkg; Pkg.instantiate()'
       - name: Run Julia tests
         env:
           JULIA_NUM_THREADS: '4'
           JABR_REQUIRE_THREADS: '1'
+          JABR_REQUIRE_ZIG: '1'
+          JABR_TEST_GROUP: ${{ matrix.group }}
         run: julia --startup-file=no --project=. -e 'using Pkg; Pkg.test()'
       - name: Run usage example
+        if: matrix.group == 'core'
         env:
           JULIA_NUM_THREADS: '4'
         run: julia --startup-file=no --project=. examples/usage.jl
+
+  # The Julia API on non-x86 platforms: libjabr built natively, core group
+  # (kernels, layout matrices, Float80/Float128, Zig on every scalar type).
+  # Exercises the non-x86 f80 layout and loading libjabr as .so/.dylib.
+  julia-platforms:
+    name: Julia tests (core, ${{ matrix.name }})
+    needs: changes
+    if: needs.changes.outputs.julia == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: linux-aarch64, os: ubuntu-24.04-arm }
+          - { name: macos-aarch64, os: macos-latest }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      # actions/checkout initializes a SHA-1 repository and cannot fetch from
+      # this SHA-256 repository, so check out the commit manually.
+      - name: Check out (SHA-256 repository)
+        run: |
+          git init -q --object-format=sha256 .
+          git remote add origin "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY"
+          git fetch -q --no-tags --depth=1 origin "$GITHUB_SHA"
+          git checkout -q --detach FETCH_HEAD
+          git log -1 --format='%H %s'
+      - name: Set up Zig
+        uses: mlugg/setup-zig@v2
+        with:
+          version: ${{ env.ZIG_VERSION }}
+      - name: Set up Julia
+        uses: julia-actions/setup-julia@v2
+        with:
+          version: ${{ env.JULIA_VERSION }}
+      - name: Build libjabr
+        run: cd native && zig build lib
+      - name: Instantiate
+        run: julia --startup-file=no --project=. -e 'using Pkg; Pkg.instantiate()'
+      - name: Run Julia tests
+        env:
+          JULIA_NUM_THREADS: '4'
+          JABR_REQUIRE_THREADS: '1'
+          JABR_REQUIRE_ZIG: '1'
+          JABR_TEST_GROUP: core
+        run: julia --startup-file=no --project=. -e 'using Pkg; Pkg.test()'

@@ -1,0 +1,327 @@
+# BLAS-level LinearAlgebra-style operations on Jabr's kernels, without
+# depending on LinearAlgebra.
+#
+# `Jabr.mul!`, `Jabr.lmul!`, `Jabr.rmul!`, `Jabr.ldiv!` and `Jabr.rdiv!` follow
+# the LinearAlgebra signatures but are Jabr's own functions (not exported, so
+# they never clash with LinearAlgebra's); `*`, `\` and `/` are extended for
+# Jabr's matrix and view types. Each call inspects the operand structure and
+# issues one kernel call:
+#
+#   dense × dense                          → GEMM
+#   symmetric/Hermitian view × dense       → SYMM/HEMM (either side)
+#   triangular view × dense                → TRMM (either side)
+#   triangular view \ dense, dense / tri   → TRSM
+#
+# Transposes, `conjview` and complex adjoints are absorbed into the operands
+# (no copies). Factorization-based solves are out of scope: `ldiv!`/`\` with a
+# non-triangular matrix throws. With LinearAlgebra loaded, the package
+# extension makes `LinearAlgebra.mul!` & co. and its wrappers (`Transpose`,
+# `Adjoint`, `LowerTriangular`, `Symmetric`, `Hermitian`, ...) use these.
+
+# Operand structure: :dense, :tri (triangular) or :sym (symmetric/Hermitian).
+_kind(::Any) = :dense
+_kind(::TriangularView) = :tri
+_kind(::_SymLike) = :sym
+_kind(A::ConjView) = _kind(parent(A))
+
+# `(parent, upper, herm, cj)` of a symmetric/Hermitian operand: the matrix is
+# `S` (herm = false) or `H` read from triangle `upper` of `parent`, conjugated
+# when `cj`.
+_sym_parts(A::SymmetricView) = (parent(A), A.upper, false, false)
+_sym_parts(A::HermitianView) = (parent(A), A.upper, true, false)
+function _sym_parts(A::ConjView)
+    P, up, herm, cj = _sym_parts(parent(A))
+    return (P, up, herm, !cj)
+end
+
+@inline _asmat(x::AbstractVector) = reshape(x, length(x), 1)
+@inline _asmat(A::AbstractMatrix) = A
+
+# Symmetric operand as the raw argument of the `symm!`/`hemm!` sugar.
+function _sym_call!(C, S, D, α, β, side::Symbol)
+    P, up, herm, cj = _sym_parts(S)
+    Pc = cj ? conjview(P) : P
+    if herm
+        hemm!(C, Pc, D, α, β; side=side, uplo=up ? :U : :L)
+    else
+        symm!(C, Pc, D, α, β; side=side, uplo=up ? :U : :L)
+    end
+    return C
+end
+
+# C = α*T*D + β*C (left) or α*D*T + β*C (right) for triangular T.
+function _tri_mul!(C, Tm, D, α, β, side::Symbol)
+    size(D) == size(C) ||
+        throw(DimensionMismatch("mul!: C is $(size(C)), the dense factor is $(size(D))"))
+    if iszero(β)
+        copyto!(C, D)
+        trmm!(Tm, C, α; side=side)
+    else
+        tmp = copyto!(similar(C), D)
+        trmm!(Tm, tmp, α; side=side)
+        C .= β .* C .+ tmp
+    end
+    return C
+end
+
+"""
+    Jabr.mul!(C, A, B, α=true, β=false) -> C
+
+`C = α * A * B + β * C` on the Jabr kernels (LinearAlgebra's 5-argument
+`mul!` contract). `A`/`B` may be dense matrices (any layout matrix, `Matrix`,
+strided views), their `transpose`/`adjoint`/`conjview`, or the structured
+views `lower`/`upper`/`unitlower`/`unitupper` (TRMM) and `symmetric`/
+`hermitian` (SYMM/HEMM), and the packed [`PackedSymmetric`](@ref),
+[`PackedHermitian`](@ref) and [`PackedTriangular`](@ref) matrices (SPMV/
+HPMV/TPMV per column). Vectors are treated as one-column matrices. When
+both factors are structured, `B` is materialized first. `C` must not alias
+`A` or `B`.
+"""
+function mul!(C::AbstractVecOrMat, A::AbstractVecOrMat, B::AbstractVecOrMat,
+              α::Number, β::Number)
+    _check_mul_dims(C, A, B)
+    (Base.mightalias(C, A) || Base.mightalias(C, B)) &&
+        throw(ArgumentError("output matrix must not be aliased with input matrix"))
+    T = eltype(C)
+    # Dense matrix times vector: GEMV directly, without reshaping the vectors.
+    if C isa AbstractVector && B isa AbstractVector && A isa AbstractMatrix &&
+       _kind(A) === :dense && !iszero(α)
+        Av = eltype(A) === T ? A : _with_eltype(T, A)
+        Bv = eltype(B) === T ? B : copyto!(Vector{T}(undef, length(B)), B)
+        args = (C, Av, size(Av, 1), size(Av, 2), Bv, T(α), T(β), false, false, -1, -1)
+        BLAS._has_zig(Av) ? BLAS._l2_zig_or_julia(Val(:gemv), args...) :
+                            BLAS._l2_julia(Val(:gemv), args...)
+        return C
+    end
+    Cm, Am, Bm = _asmat(C), _asmat(A), _asmat(B)
+    # Strong zero: with α == 0 the factors are not read (NaNs do not leak).
+    if iszero(α)
+        _scale_full_generic!(Cm, β)
+        return C
+    end
+    # Mixed element types (e.g. complex C, real A): promote the factors.
+    eltype(Am) === T || (Am = _with_eltype(T, Am))
+    eltype(Bm) === T || (Bm = _with_eltype(T, Bm))
+    ka, kb = _kind(Am), _kind(Bm)
+    if ka === :dense && kb === :dense
+        gemm!(Cm, Am, Bm, α, β)
+    elseif ka === :sym && kb === :dense
+        _sym_call!(Cm, Am, Bm, α, β, :L)
+    elseif ka === :dense && kb === :sym
+        _sym_call!(Cm, Bm, Am, α, β, :R)
+    elseif ka === :tri && kb === :dense
+        _tri_mul!(Cm, Am, Bm, α, β, :L)
+    elseif ka === :dense && kb === :tri
+        _tri_mul!(Cm, Bm, Am, α, β, :R)
+    elseif ka === :psym && kb === :dense
+        _pk_symm!(Cm, Am, Bm, α, β, true)
+    elseif ka === :dense && kb === :psym
+        _pk_symm!(Cm, Bm, Am, α, β, false)
+    elseif ka === :ptri && kb === :dense
+        _pk_trimul!(Cm, Am, Bm, α, β, true)
+    elseif ka === :dense && kb === :ptri
+        _pk_trimul!(Cm, Bm, Am, α, β, false)
+    else
+        # Both factors structured: materialize the right one.
+        mul!(Cm, Am, _materialize(Bm), α, β)
+    end
+    return C
+end
+mul!(C::AbstractVecOrMat, A::AbstractVecOrMat, B::AbstractVecOrMat) = mul!(C, A, B, true, false)
+
+# LinearAlgebra's error messages for incompatible shapes.
+function _check_mul_dims(A, B)
+    ka = size(A, 2); kb = size(B, 1)
+    ka == kb || throw(DimensionMismatch(
+        "incompatible dimensions for matrix multiplication: tried to multiply a matrix of size $(size(A)) with a matrix of size $(size(B)). The second dimension of the first matrix: $ka, does not match the first dimension of the second matrix: $kb."))
+    return nothing
+end
+function _check_mul_dims(C, A, B)
+    _check_mul_dims(A, B)
+    want = B isa AbstractVector ? (size(A, 1),) : (size(A, 1), size(B, 2))
+    sc = C isa AbstractVector ? (length(C),) : size(C)
+    (sc == want || (C isa AbstractMatrix && B isa AbstractVector && size(C) == (want[1], 1))) ||
+        throw(DimensionMismatch(
+            "incompatible destination size: the destination $(C isa AbstractVector ? "vector" : "matrix") of size $(size(C)) is incompatible with the product of a matrix of size $(size(A)) and a $(B isa AbstractVector ? "vector" : "matrix") of size $(size(B)). The destination must be of size $want."))
+    return nothing
+end
+
+_materialize(A::AbstractMatrix{T}) where {T} = copyto!(Matrix{T}(undef, size(A)), A)
+
+# A triangular operand (any `_kind` :tri/:ptri, including transposes and
+# adjoints) with element type `T`: unchanged when it already has it,
+# otherwise a dense copy of its value (in `A`'s family, so the same backend
+# runs) wrapped in `upper`/`lower`, with an explicit diagonal so
+# unit-diagonal operands stay exact.
+function _tri_eltype(::Type{T}, A::AbstractMatrix) where {T}
+    eltype(A) === T && return A
+    src = _family_src(A)
+    M = copyto!(src === nothing ? Matrix{T}(undef, size(A)) : similar(src, T, size(A)), A)
+    n = size(M, 1)
+    up = all(iszero(M[i, j]) for j in 1:n for i in j+1:n)
+    return up ? upper(M) : lower(M)
+end
+_tri_eltype_for(B, A) = _kind(A) in (:tri, :ptri) ? _tri_eltype(eltype(B), A) : A
+
+"""
+    Jabr.lmul!(A, B) -> B
+
+`B = A * B` in place. A triangular `A` (`lower(L)`, `upper(U)`, ... or their
+transposes/adjoints) uses TRMM without allocating; any other `A` copies `B`
+once and calls [`Jabr.mul!`](@ref).
+"""
+function lmul!(A::AbstractMatrix, B::AbstractVecOrMat)
+    Bm = _asmat(B)
+    A = _tri_eltype_for(B, A)
+    if _kind(A) === :ptri
+        _pk_trmm!(Bm, A, true, true, false)
+    elseif _kind(A) === :tri
+        trmm!(A, Bm; side=:L)
+    else
+        tmp = copy(Bm)
+        mul!(Bm, A, tmp, true, false)
+    end
+    return B
+end
+
+"""
+    Jabr.rmul!(A, B) -> A
+
+`A = A * B` in place (TRMM for a triangular `B`, otherwise one copy of `A`
+and [`Jabr.mul!`](@ref)).
+"""
+function rmul!(A::AbstractMatrix, B::AbstractMatrix)
+    B = _tri_eltype_for(A, B)
+    if _kind(B) === :ptri
+        _pk_trmm!(A, B, true, false, false)
+    elseif _kind(B) === :tri
+        trmm!(B, A; side=:R)
+    else
+        tmp = copy(A)
+        mul!(A, tmp, B, true, false)
+    end
+    return A
+end
+
+@noinline _need_tri(f) = throw(ArgumentError(
+    "Jabr.$f supports triangular factors (lower/upper/unitlower/unitupper views, PackedTriangular, or LinearAlgebra triangular wrappers) via TRSM/TPSV; factorize general matrices first"))
+
+"""
+    Jabr.ldiv!(A, B) -> B
+    Jabr.ldiv!(Y, A, B) -> Y
+
+Solve `A * X = B` in place (TRSM) for a triangular `A`; the 3-argument form
+writes the solution to `Y`. Non-triangular `A` throws `ArgumentError`.
+"""
+function ldiv!(A::AbstractMatrix, B::AbstractVecOrMat)
+    A = _tri_eltype_for(B, A)
+    k = _kind(A)
+    if k === :ptri
+        _pk_trmm!(_asmat(B), A, true, true, true)
+    else
+        k === :tri || _need_tri("ldiv!")
+        trsm!(A, _asmat(B); side=:L)
+    end
+    return B
+end
+ldiv!(Y::AbstractVecOrMat, A::AbstractMatrix, B::AbstractVecOrMat) = ldiv!(A, copyto!(Y, B))
+
+"""
+    Jabr.rdiv!(A, B) -> A
+
+Solve `X * B = A` in place (TRSM) for a triangular `B`.
+"""
+function rdiv!(A::AbstractMatrix, B::AbstractMatrix)
+    B = _tri_eltype_for(A, B)
+    k = _kind(B)
+    if k === :ptri
+        _pk_trmm!(A, B, true, false, true)
+    else
+        k === :tri || _need_tri("rdiv!")
+        trsm!(B, A; side=:R)
+    end
+    return A
+end
+
+# ---------------------------------------------------------------------------
+# Operators
+# ---------------------------------------------------------------------------
+
+const _JabrMat = Union{AbstractLayoutMatrix,ConjView,TriangularView,SymmetricView,HermitianView,
+                      AbstractPackedMatrix}
+
+# The layout matrix whose family (and layout) a result inherits, if any.
+_family_src(A::AbstractLayoutMatrix) = A
+_family_src(A::Union{ConjView,TriangularView,SymmetricView,HermitianView}) = _family_src(parent(A))
+_family_src(P::AbstractPackedMatrix) = _pk_proto(P)
+_family_src(::Any) = nothing
+
+function _result(A, B, ::Type{T}, m::Int, n::Int) where {T}
+    src = _family_src(A)
+    src === nothing && (src = _family_src(B))
+    return src === nothing ? Matrix{T}(undef, m, n) : similar(src, T, (m, n))
+end
+
+@inline _with_eltype(::Type{T}, A::AbstractMatrix) where {T} =
+    eltype(A) === T ? A : copyto!(Matrix{T}(undef, size(A)), A)
+
+function _mul_alloc(A::AbstractMatrix, B::AbstractMatrix)
+    _check_mul_dims(A, B)
+    T = promote_type(eltype(A), eltype(B))
+    C = _result(A, B, T, size(A, 1), size(B, 2))
+    return mul!(C, _with_eltype(T, A), _with_eltype(T, B), true, false)
+end
+
+"""
+    A * B
+
+Product on the Jabr kernels when either factor is a Jabr layout matrix or
+view (GEMM, SYMM/HEMM or TRMM as appropriate). The result is a new layout
+matrix of the first Jabr factor's family and layout (a `Matrix` when only
+views of plain arrays are involved).
+"""
+Base.:*(A::_JabrMat, B::_JabrMat) = _mul_alloc(A, B)
+Base.:*(A::_JabrMat, B::AbstractMatrix) = _mul_alloc(A, B)
+Base.:*(A::AbstractMatrix, B::_JabrMat) = _mul_alloc(A, B)
+function Base.:*(A::_JabrMat, x::AbstractVector)
+    _check_mul_dims(A, x)
+    T = promote_type(eltype(A), eltype(x))
+    y = Vector{T}(undef, size(A, 1))
+    mul!(y, A, x, true, false)
+    return y
+end
+
+"""
+    A \\ B
+
+Triangular solve (TRSM) for a triangular Jabr view `A`; the result has `B`'s
+shape (a `Vector` for a vector `B`). Other `A` throw `ArgumentError`.
+"""
+Base.:\(A::_JabrMat, B::AbstractVecOrMat) = _tri_solve(A, B)
+
+function _tri_solve(A::AbstractMatrix, B::AbstractVecOrMat)
+    _kind(A) in (:tri, :ptri) || _need_tri("\\")
+    size(A, 1) == size(B, 1) ||
+        throw(DimensionMismatch("A has size $(size(A)), B has size $(size(B))"))
+    T = promote_type(eltype(A), eltype(B))
+    X = B isa AbstractVector ? Vector{T}(undef, length(B)) : _result(A, B, T, size(B, 1), size(B, 2))
+    copyto!(X, B)
+    return ldiv!(_tri_eltype(T, A), X)
+end
+
+"""
+    B / A
+
+`B * inv(A)` by a right triangular solve (TRSM) for a triangular Jabr view `A`.
+"""
+Base.:/(B::AbstractMatrix, A::_JabrMat) = _tri_rsolve(B, A)
+
+function _tri_rsolve(B::AbstractMatrix, A::AbstractMatrix)
+    _kind(A) in (:tri, :ptri) || _need_tri("/")
+    size(B, 2) == size(A, 1) ||
+        throw(DimensionMismatch("B has size $(size(B)), A has size $(size(A))"))
+    T = promote_type(eltype(A), eltype(B))
+    X = _result(B, A, T, size(B, 1), size(B, 2))
+    copyto!(X, B)
+    return rdiv!(X, _tri_eltype(T, A))
+end
