@@ -3409,11 +3409,15 @@ function _gemm_packed_core_coop!(ctx::_GemmCtx{T}, nw::Int) where {T}
     NCv = _nc(T); NRv = _nr(T); MRv = _mr(T); KCv = _kc(T); ku = _kunroll(T)
     panels = cld(ctx.m, MRv)
     bstride = _align_up(cld(NCv, nw), NRv)
-    jc = 0
-    while jc < ctx.n
+    # `jc`/`pc` are bound fresh in each iteration (not reassigned) so the
+    # worker closures capture plain values instead of `Core.Box`es.
+    jc_next = 0
+    while jc_next < ctx.n
+        jc = jc_next
         nj = min(NCv, ctx.n - jc)
-        pc = 0
-        while pc < ctx.k
+        pc_next = 0
+        while pc_next < ctx.k
+            pc = pc_next
             kc = min(KCv, ctx.k - pc)
             kcp = _align_up(kc, ku)
             _run_parallel_workers(nw, t -> begin
@@ -3492,9 +3496,9 @@ function _gemm_packed_core_coop!(ctx::_GemmCtx{T}, nw::Int) where {T}
                     end
                 end
             end)
-            pc += KCv
+            pc_next += KCv
         end
-        jc += NCv
+        jc_next += NCv
     end
     return nothing
 end
@@ -3569,7 +3573,7 @@ const _WS_MAX_SPIN = UInt32(1) << 18
 
 const _WORKER_STATES = UInt64[]
 const _WORKER_TASKS = Task[]
-const _WORKER_CONDS = Vector{Any}()
+const _WORKER_CONDS = Threads.Condition[]
 const _WORKER_JOB = Ref{Any}(nothing)
 const _WORKER_ERR = Ref{Any}(nothing)
 const _WORKER_BUSY = Threads.Atomic{Bool}(false)
@@ -3679,6 +3683,11 @@ end
 function _pool_try_run(nw::Int, f::F) where {F}
     @static if VERSION < v"1.13-"
         Threads.threadid() == 1 || return false
+        # Deliberately conservative: only with exactly one interactive thread
+        # (tid 0, the caller's) do the workers on tids 1..nt-1 leave the
+        # interactive thread free and the caller off the default pool. With
+        # no interactive thread the pinned spinning workers would occupy every
+        # default thread and measured no faster than the spawned fallback.
         Threads.nthreads(:interactive) == 1 || return false
         Threads.atomic_cas!(_WORKER_BUSY, false, true) === false || return false
         try
@@ -3782,7 +3791,9 @@ function _run_parallel_workers(nw::Int, f::F) where {F}
         try
             wait(tasks[t])
         catch err
-            task_err === nothing && (task_err = err)
+            # Match the pool path, which rethrows the share's own exception.
+            e = err isa TaskFailedException ? err.task.exception : err
+            task_err === nothing && (task_err = e)
         end
     end
     main_err === nothing || throw(main_err)
@@ -3814,11 +3825,15 @@ function _gemm_packed_core_serpack!(ctx::_GemmCtx{T}, nw::Int) where {T}
     cplx = _is_complex_fast(T)
     NCv = _nc(T); MRv = _mr(T); KCv = _kc(T); ku = _kunroll(T)
     bstride = _align_up(cld(NCv, nw), _nr(T))
-    jc = 0
-    while jc < ctx.n
+    # `jc`/`pc` are bound fresh in each iteration (not reassigned) so the
+    # worker closures capture plain values instead of `Core.Box`es.
+    jc_next = 0
+    while jc_next < ctx.n
+        jc = jc_next
         nj = min(NCv, ctx.n - jc)
-        pc = 0
-        while pc < ctx.k
+        pc_next = 0
+        while pc_next < ctx.k
+            pc = pc_next
             kc = min(KCv, ctx.k - pc)
             kcp = _align_up(kc, ku)
             if cplx
@@ -3843,9 +3858,9 @@ function _gemm_packed_core_serpack!(ctx::_GemmCtx{T}, nw::Int) where {T}
                 end
             end
             end)
-            pc += KCv
+            pc_next += KCv
         end
-        jc += NCv
+        jc_next += NCv
     end
     return nothing
 end
@@ -12488,8 +12503,33 @@ function _direct_gemm_threaded!(
     VW = _vw(T)
     NR2 = 2 * VW
     tiles = cld(n, NR2)
-    tiles >= 2 || return false
     work = 2.0 * m * n * k
+    rtiles = cld(m, 16)
+    if tiles < nt && rtiles > tiles
+        # Narrow n: split rows instead. Every element's arithmetic is
+        # independent of the row block it lands in, so results match a
+        # serial run bitwise.
+        nw = _choose_workers(nt, m, _thread_wake_work(T), work, rtiles)
+        nw >= 2 || return false
+        btr && (widemul(n, k) <= tmp_len || return false)
+        if btr
+            _transpose_small_b!(T, tmp, b, ldb, n, k)
+        end
+        bb = btr ? tmp : b
+        lb = btr ? n : ldb
+        rt = cld(m, 4)
+        _run_parallel_workers(nw, t -> begin
+            r0 = div(rt * t, nw) * 4
+            r1 = min(m, div(rt * (t + 1), nw) * 4)
+            if r0 < r1
+                ap = atr ? _padd(a, r0) : _padd(a, r0 * lda)
+                _direct_gemm_bn!(T, _padd(c, r0 * ldc), ldc, ap, lda, bb, lb,
+                                 r1 - r0, n, k, alpha, beta, Val(atr))
+            end
+        end)
+        return true
+    end
+    tiles >= 2 || return false
     nw = _choose_workers(nt, n, _thread_wake_work(T), work, tiles)
     nw >= 2 || return false
     # Transposed-B scratch: worker columns c0:c1 use the disjoint region
@@ -13114,6 +13154,9 @@ function _tri_threaded!(
                     priv_base = _padd(bpbase, b_used)
                 end
             end
+            # Rebind reassigned locals so the closure captures plain values
+            # rather than `Core.Box`es.
+            let base = base, priv_ok = priv_ok, priv_base = priv_base
             _run_parallel_workers(nworkers, t -> begin
                 c0 = t * sw
                 if c0 < chunk
@@ -13152,6 +13195,7 @@ function _tri_threaded!(
                     end
                 end
             end)
+            end
             base += chunk
         end
     else

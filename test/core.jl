@@ -250,7 +250,9 @@ end
     # Workspaces with more threads have larger B buffers; the direct path
     # must not switch to the packed kernel (different rounding) based on it,
     # including when n*k exceeds the smallest buffer (column-blocked staging).
-    for T in (Float64, Float32), (m, n, k) in ((15, 1856, 600), (33, 517, 257), (2, 3000, 1500))
+    # Tall narrow shapes take the direct kernel's row split.
+    for T in (Float64, Float32), (m, n, k) in ((15, 1856, 600), (33, 517, 257), (2, 3000, 1500),
+                                               (4099, 5, 600), (30001, 1, 300))
         A = rand_vec(T, m * k, 270)
         B = rand_vec(T, n * k, 271)
         Cs = map((1, 2, 3, 4)) do nt
@@ -298,11 +300,12 @@ end
         return err, finished[]
     end
     for bad in (0, 1)
+        # Both paths rethrow the share's own exception (not a wrapper).
         err, finished = failing_run(nmax, bad)
-        @test err !== nothing
+        @test err isa ErrorException
         @test finished == nmax - 1
         err, finished = fetch(Threads.@spawn failing_run(nmax, bad))
-        @test err !== nothing
+        @test err isa ErrorException
         @test finished == nmax - 1
     end
 end
