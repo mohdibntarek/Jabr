@@ -448,7 +448,6 @@ and all others select the scalar generic microkernel. See
 Benchmark results and methodology are in the docs:
 
 - [Benchmarking](https://mohdibntarek.github.io/Jabr/benchmarking.html): Jabr (Julia and Zig) against OpenBLAS at 1, 4 and 8 threads, plus an optional MKL/BLIS comparison.
-- [Library comparison](https://mohdibntarek.github.io/Jabr/comparison.html): Jabr against other permissively licensed BLAS-3/matmul libraries.
 
 ## Documentation
 
@@ -459,7 +458,6 @@ Benchmark results and methodology are in the docs:
 - [`docs/architecture.md`](docs/architecture.md) — layout, module structure, threading and scalar protocol
 - [`docs/kernel-design.md`](docs/kernel-design.md) — kernel algorithms, SIMD + generic scalar design, limits
 - [`docs/benchmarking.md`](docs/benchmarking.md) — full 1/4/8-thread Julia/Zig/OpenBLAS results and methodology
-- [`docs/comparison.md`](docs/comparison.md) — comparison with other permissively licensed BLAS-3/matmul libraries
 
 The rendered docs are published at **https://mohdibntarek.github.io/Jabr/** (built and deployed by
 `.github/workflows/docs.yml` on every push to `main`). Each pull request from
