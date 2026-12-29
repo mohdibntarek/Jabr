@@ -1,0 +1,159 @@
+# Repository architecture
+
+Jabr is a dependency-free matrix algebra library with **independent native
+implementations** of a small BLAS-3 kernel set in Julia and Zig. The two
+implementations share conventions (row-major flat buffers, explicit leading
+dimensions, `threads`/workspace semantics) and are independent native
+implementations.
+
+## High-level component map
+
+```text
+                      ┌──────────────────────────────────────────┐
+                      │                 Jabr repo                 │
+                      └──────────────────────────────────────────┘
+                         │                                  │
+        ┌────────────────▼──────────────┐    ┌──────────────▼────────────────────┐
+        │        Julia package          │    │         Native Zig library         │
+        │        src/Jabr.jl            │    │        native/src/jabr.zig         │
+        │                               │    │                                    │
+        │  Jabr.JuliaBlas3              │    │  jabr.Blas3(T)                     │
+        │   ├─ Workspace{T}             │    │   ├─ Workspace                     │
+        │   ├─ SIMD kernels (f32/f64)   │    │   ├─ SIMD microkernel (f32/f64)    │
+        │   ├─ generic scalar fallback  │    │   ├─ generic scalar microkernel    │
+        │   └─ threaded task execution  │    │   └─ persistent worker pool        │
+        └───────────────┬───────────────┘    └──────────────┬─────────────────────┘
+                        │                                  │
+                        ▼                                  ▼
+             test/runtests.jl                   native/bench/bench_blas3.zig
+             benchmark/bench_blas3.jl           native/build.zig (`test`, `bench`)
+                        │                                  │
+                        └──────────────┬───────────────────┘
+                                       ▼
+                         docs/ + scripts/build_docs.jl
+                         CI (.github/workflows/ci.yml)
+```
+
+## Directory and file responsibilities
+
+| Path | Role |
+|---|---|
+| `Project.toml` | Julia package `Jabr`; empty `[deps]`, `Test` only as test extra |
+| `src/Jabr.jl` | Module root; includes `blas3_julia.jl` |
+| `src/blas3_julia.jl` | `Jabr.JuliaBlas3`: row-major GEMM/SYRK/TRSM kernels, workspaces, SIMD + generic scalar paths, threading |
+| `native/build.zig` | Zig build: `zig build test`, `zig build bench` (native benchmark CLI) |
+| `native/src/jabr.zig` | Zig library root `jabr`: comptime-generic `Blas3(Real)` kernels, tests |
+| `native/src/scalar_ops.zig` | Comptime scalar-ops protocol (`ScalarOps(T)`) for generic types |
+| `native/src/pool.zig` | Persistent worker pool for threaded Zig macro-kernel jobs |
+| `native/bench/bench_blas3.zig` | Native Zig benchmark CLI emitting TSV metrics |
+| `benchmark/bench_blas3.jl` | Runs Julia + OpenBLAS reference + native Zig CLI, merges 1/4-thread tables |
+| `test/runtests.jl` | Julia tests: f32/f64, generic types, threaded equivalence, errors; includes `test/coverage_matrix.jl` |
+| `docs/` | Markdown documentation (architecture, kernels, benchmarks) |
+| `scripts/check_docs.jl` | Dependency-free docs validation (files, fences, links) |
+| `scripts/build_docs.jl` | Dependency-free static HTML renderer using Julia stdlib `Markdown` |
+| `.github/workflows/ci.yml` | Zig tests/bench build + Julia tests/docs/benchmark smoke |
+
+## Julia architecture (`src/`)
+
+`Jabr.JuliaBlas3` exposes one immutable workspace type (its buffers are reused scratch space) and five mutating kernel
+entry points:
+
+- `Workspace(T, max_threads)`:
+  - for `T ∈ {Float32,Float64}` allocates `max_threads` packed-A panels and one
+    shared packed-B panel;
+  - for generic scalar `T` allocates only metadata (generic path does not pack).
+- Public kernels: `gemm_nn!`, `gemm_nt!`, `syrk_lower!`, `trsm_lower!`,
+  `trsm_upper!`.
+- All kernels validate dimensions/leading dimensions, convert `α`/`β` to `T`,
+  require `1 ≤ threads ≤ workspace.max_threads` (else `ArgumentError`),
+  resolve `nt = min(threads, Threads.nthreads())`, and dispatch:
+  1. **SIMD path** (`Float32`/`Float64` with every buffer a `Vector` or a
+     unit-stride view of an `Array`): pack panels, run the LLVM-vectorized
+     `NTuple` microkernel; macro-tiles are split over MC-row blocks and
+     executed with `Threads.@spawn` tasks (never more tasks than blocks).
+  2. **Generic scalar path** (all other element types, and Float32/Float64
+     strided views or other `AbstractVector`s): direct scalar loops over
+     row-major buffers with row-interleaved task parallelism for GEMM/SYRK
+     when `C` is a `StridedArray` (serial otherwise, e.g. `BitVector`).
+     Tested with `BigFloat`, `Float16`, and `ComplexF64`. Element types must
+     be closed under `+`, `-`, `*`, `/` (floating-point, complex, `BigFloat`,
+     dual numbers…); `Bool`/integer element types are not supported.
+  - Every path applies `α` to `A`'s elements before the dot product,
+    accumulates with `muladd`, and TRSM divides by the diagonal (no
+    reciprocal). Summation order still differs between paths, so results agree
+    up to rounding; in edge cases near overflow, one path may round to a
+    finite value where another gives `Inf`.
+
+TRSM calls the internal blocked GEMM driver for its trailing updates, so its
+parallel update path reuses the same threaded workspace. Workspaces are
+reusable but not safe for concurrent callers.
+
+## Zig architecture (`native/`)
+
+`native/src/jabr.zig` is the root Zig module `jabr` and defines
+`pub fn Blas3(comptime Real: type) type`:
+
+- `Workspace.init(allocator, io, max_threads)` allocates per-thread packed-A
+  panels, one shared packed-B panel, and the workspace's worker pool. `io` (a
+  concurrency-capable `std.Io`, e.g. `std.process.Init.io`) drives the pool's
+  synchronization; `deinit` joins the pool's threads.
+- Public methods mirror Julia: `gemmNn`, `gemmNt`, `syrkLower`, `trsmLower`,
+  `trsmUpper`. Like Julia, a thread count outside `1..max_threads` is rejected
+  (`error.InvalidThreadCount`). The accepted count is then capped at
+  `pool.max_workers` (16), whereas Julia caps at `Threads.nthreads()`.
+- TRSM with `alpha = 0` zero-fills `X` (matching the Julia SIMD and generic
+  paths) rather than multiplying through, so stale `NaN`/`Inf` are cleared.
+- `comptime use_simd = (Real == f32 or Real == f64)` selects:
+  - `Simd.kernel` using `@Vector(4,f64)` / `@Vector(8,f32)` register tiles and
+    `@mulAdd`;
+  - `ukernelScalar` using the `ScalarOps(Real)` protocol for all other types.
+- `scalar_ops.zig` provides built-in float operations automatically and checks
+  custom types at comptime for `zero`, `one`, `add`, `sub`, `mul`, `div`,
+  `mulAdd`, `neg`, `isZero`, `isOne`. Generic types are monomorphized; there is
+  no runtime type dispatch.
+- Threaded macro-kernel jobs use `ws.pool.run(job, nt)` from `pool.zig`
+  (persistent condition-variable workers spawned lazily up to the largest
+  thread count requested, never more than `max_workers - 1`; the calling
+  thread is worker 0; `threads=1` stays serial and never spawns workers).
+- `native/build.zig` builds the Zig unit tests and the `bench_blas3` CLI; the
+  CLI runs the native kernels and emits TSV rows for the Julia benchmark
+  orchestrator.
+
+## Shared data and execution conventions
+
+- **Storage:** row-major flat buffers with leading dimensions in elements.
+  Matrix `A` is `m×k` with row stride `lda >= k`; padding columns are never
+  read or written.
+- **Kernels:**
+  - `gemm_nn!`: `C(m×n) = α·A(m×k)·B(k×n) + β·C`
+  - `gemm_nt!`: `C(m×n) = α·A(m×k)·B(n×k)ᵀ + β·C`
+  - `syrk_lower!`: lower triangle of `C(n×n) = α·A(n×k)·Aᵀ + β·C`
+  - `trsm_lower!` / `trsm_upper!`: solve `L·X = α·B` / `U·X = α·B`
+- **Cache blocking:** Goto/BLIS-style `NC=512`, `KC=256`, `MC=96`, `SB=96`,
+  `MR=6`, `NR=2·VW`, `KUNROLL=4`; `α` is folded into packed A and `β` is
+  applied on the first k-block.
+- **Ownership:** Julia workspaces own plain `Vector` buffers; Zig workspaces
+  own allocator-backed slices and require `deinit`. Each implementation
+  consumes caller-provided row-major buffers directly.
+
+## Testing, benchmarking, documentation, and CI flow
+
+```text
+test/runtests.jl ──► Pkg.test() ──► Julia kernels + generic types + threads
+  (+ test/coverage_matrix.jl: every kernel × type × threads 1/4 × edge shapes)
+native/src/jabr.zig ─► zig build test ─► f32/f64 + f16 + custom Dual + threads
+native/bench/bench_blas3.zig ─► zig build bench ─► TSV
+benchmark/bench_blas3.jl ─► Julia + OpenBLAS + Zig TSV ─► Markdown table
+docs/*.md ─► check_docs.jl (links/fences) ─► build_docs.jl ─► docs/site/*.html
+.github/workflows/ci.yml ─► Zig job + Julia job (tests/docs/benchmark smoke)
+```
+
+OpenBLAS is used only as a benchmark reference through Julia's standard
+library `LinearAlgebra`; neither library implementation calls host BLAS/LAPACK.
+No runtime package dependencies are declared in `Project.toml`.
+
+## Current scope and limits
+
+- SIMD is implemented for `Float32`/`Float64`; other scalar types use the
+  generic scalar path.
+- Workspaces are reusable but not safe for concurrent callers.
