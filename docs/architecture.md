@@ -51,7 +51,7 @@ implementations.
 | `docs/` | Markdown documentation (architecture, kernels, benchmarks) |
 | `scripts/check_docs.jl` | Dependency-free docs validation (files, fences, links) |
 | `scripts/build_docs.jl` | Dependency-free static HTML renderer using Julia stdlib `Markdown` |
-| `.github/workflows/ci.yml` | Zig tests/bench build + Julia tests/docs/benchmark smoke |
+| `.github/workflows/ci.yml` | Zig tests + compile-only bench build, Julia tests (benchmarks are not run in CI) |
 | `.github/workflows/docs.yml` | Builds the HTML docs on every push/PR; deploys them to GitHub Pages from `main` |
 
 ## Julia architecture (`src/`)
@@ -146,7 +146,7 @@ native/src/jabr.zig ─► zig build test ─► f32/f64 + f16 + custom Dual + t
 native/bench/bench_blas3.zig ─► zig build bench ─► TSV
 benchmark/bench_blas3.jl ─► Julia + OpenBLAS + Zig TSV ─► Markdown table
 docs/*.md ─► check_docs.jl (links/fences) ─► build_docs.jl ─► docs/site/*.html
-.github/workflows/ci.yml ─► Zig job + Julia job (tests/docs/benchmark smoke)
+.github/workflows/ci.yml ─► Zig job (tests, bench build) + Julia job (tests)
 .github/workflows/docs.yml ─► build docs/site ─► GitHub Pages (main only)
 ```
 

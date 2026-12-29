@@ -22,7 +22,8 @@ BLAS-3 implementations in Julia and Zig:
   library, not a package dependency).
 - **Docs and CI:** dependency-free Markdown docs + checker, published to
   [GitHub Pages](https://mohdibntarek.github.io/Jabr/) by a docs workflow, and
-  a CI workflow for Zig tests/bench build and Julia tests/docs/benchmark smoke.
+  a CI workflow for Zig tests (plus a compile-only benchmark build) and Julia
+  tests. Benchmarks are run manually, not in CI.
 
 **About the name.** *Jabr* comes from *al-jabr* (الجبر, "restoration" or
 "reunion of broken parts"), from the title of Muḥammad ibn Mūsā
