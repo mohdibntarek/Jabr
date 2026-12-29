@@ -5,10 +5,16 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Repository architecture — Jabr docs</title>
 <style>:root { color-scheme: light dark; --bg:#ffffff; --fg:#1f2328; --muted:#59636e;
-  --accent:#0969da; --border:#d0d7de; --code:#f6f8fa; --side:#f6f8fa; }
+  --accent:#0969da; --border:#d0d7de; --code:#f6f8fa; --side:#f6f8fa;
+  --hl-comment:#59636e; --hl-string:#0a3069; --hl-keyword:#cf222e;
+  --hl-type:#953800; --hl-fn:#8250df; --hl-number:#0550ae;
+  --hl-macro:#116329; --hl-variable:#0550ae; }
 @media (prefers-color-scheme: dark) { :root { --bg:#0d1117; --fg:#e6edf3;
   --muted:#8b949e; --accent:#58a6ff; --border:#30363d; --code:#161b22;
-  --side:#010409; } }
+  --side:#010409;
+  --hl-comment:#8b949e; --hl-string:#a5d6ff; --hl-keyword:#ff7b72;
+  --hl-type:#ffa657; --hl-fn:#d2a8ff; --hl-number:#79c0ff;
+  --hl-macro:#7ee787; --hl-variable:#79c0ff; } }
 * { box-sizing: border-box; }
 body { margin:0; font: 16px/1.6 -apple-system,BlinkMacSystemFont,"Segoe UI",
   Helvetica,Arial,sans-serif; background:var(--bg); color:var(--fg); }
@@ -45,6 +51,14 @@ blockquote { margin:1rem 0; padding:.4rem 1rem; border-left:4px solid var(--bord
   nav.sidebar { position:static; height:auto; border-right:0; border-bottom:1px solid var(--border); }
   main { padding:1.25rem; }
 }
+.hl-comment { color:var(--hl-comment); font-style:italic; }
+.hl-string { color:var(--hl-string); }
+.hl-keyword { color:var(--hl-keyword); font-weight:600; }
+.hl-type { color:var(--hl-type); }
+.hl-fn { color:var(--hl-fn); }
+.hl-number { color:var(--hl-number); }
+.hl-macro, .hl-builtin { color:var(--hl-macro); }
+.hl-variable, .hl-flag { color:var(--hl-variable); }
 </style>
 </head>
 <body>
@@ -69,23 +83,23 @@ blockquote { margin:1rem 0; padding:.4rem 1rem; border-left:4px solid var(--bord
         │        Julia package          │    │         Native Zig library         │
         │        src/Jabr.jl            │    │        native/src/jabr.zig         │
         │                               │    │                                    │
-        │  Jabr.JuliaBlas3              │    │  jabr.Blas3&#40;T&#41;                     │
-        │   ├─ Workspace&#123;T&#125;             │    │   ├─ Workspace                     │
-        │   ├─ SIMD kernels &#40;f32/f64&#41;   │    │   ├─ SIMD microkernel &#40;f32/f64&#41;    │
+        │  Jabr.JuliaBlas3              │    │  jabr.Blas3(T)                     │
+        │   ├─ Workspace{T}             │    │   ├─ Workspace                     │
+        │   ├─ SIMD kernels (f32/f64)   │    │   ├─ SIMD microkernel (f32/f64)    │
         │   ├─ generic scalar fallback  │    │   ├─ generic scalar microkernel    │
         │   └─ threaded task execution  │    │   └─ persistent worker pool        │
         └───────────────┬───────────────┘    └──────────────┬─────────────────────┘
                         │                                  │
                         ▼                                  ▼
              test/runtests.jl                   native/bench/bench_blas3.zig
-             benchmark/bench_blas3.jl           native/build.zig &#40;&#96;test&#96;, &#96;bench&#96;&#41;
+             benchmark/bench_blas3.jl           native/build.zig (`test`, `bench`)
                         │                                  │
                         └──────────────┬───────────────────┘
                                        ▼
-                         docs/ &#43; scripts/build_docs.jl
-                         CI &#40;.github/workflows/ci.yml, docs.yml&#41;</code></pre>
+                         docs/ + scripts/build_docs.jl
+                         CI (.github/workflows/ci.yml, docs.yml, docs-preview-cleanup.yml)</code></pre>
 <h2>Directory and file responsibilities</h2>
-<table><tr><th align="right">Path</th><th align="right">Role</th></tr><tr><td align="right"><code>Project.toml</code></td><td align="right">Julia package <code>Jabr</code>; empty <code>&#91;deps&#93;</code>, <code>Test</code> only as test extra</td></tr><tr><td align="right"><code>src/Jabr.jl</code></td><td align="right">Module root; includes <code>blas3_julia.jl</code></td></tr><tr><td align="right"><code>src/blas3_julia.jl</code></td><td align="right"><code>Jabr.JuliaBlas3</code>: row-major GEMM/SYRK/TRSM kernels, workspaces, SIMD &#43; generic scalar paths, threading</td></tr><tr><td align="right"><code>native/build.zig</code></td><td align="right">Zig build: <code>zig build test</code>, <code>zig build bench</code> &#40;native benchmark CLI&#41;</td></tr><tr><td align="right"><code>native/src/jabr.zig</code></td><td align="right">Zig library root <code>jabr</code>: comptime-generic <code>Blas3&#40;Real&#41;</code> kernels, tests</td></tr><tr><td align="right"><code>native/src/scalar_ops.zig</code></td><td align="right">Comptime scalar-ops protocol &#40;<code>ScalarOps&#40;T&#41;</code>&#41; for generic types</td></tr><tr><td align="right"><code>native/src/pool.zig</code></td><td align="right">Persistent worker pool for threaded Zig macro-kernel jobs</td></tr><tr><td align="right"><code>native/bench/bench_blas3.zig</code></td><td align="right">Native Zig benchmark CLI emitting TSV metrics</td></tr><tr><td align="right"><code>benchmark/bench_blas3.jl</code></td><td align="right">Runs Julia &#43; OpenBLAS reference &#43; native Zig CLI, merges 1/4-thread tables</td></tr><tr><td align="right"><code>test/runtests.jl</code></td><td align="right">Julia tests: f32/f64, generic types, threaded equivalence, errors; includes <code>test/coverage_matrix.jl</code></td></tr><tr><td align="right"><code>docs/</code></td><td align="right">Markdown documentation &#40;architecture, kernels, benchmarks&#41;</td></tr><tr><td align="right"><code>scripts/check_docs.jl</code></td><td align="right">Dependency-free docs validation &#40;files, fences, links&#41;</td></tr><tr><td align="right"><code>scripts/build_docs.jl</code></td><td align="right">Dependency-free static HTML renderer using Julia stdlib <code>Markdown</code></td></tr><tr><td align="right"><code>.github/workflows/ci.yml</code></td><td align="right">Zig tests &#43; compile-only bench build, Julia tests &#40;benchmarks are not run in CI&#41;</td></tr><tr><td align="right"><code>.github/workflows/docs.yml</code></td><td align="right">Builds the HTML docs on every push/PR; deploys them to GitHub Pages from <code>main</code></td></tr></table>
+<table><tr><th align="right">Path</th><th align="right">Role</th></tr><tr><td align="right"><code>Project.toml</code></td><td align="right">Julia package <code>Jabr</code>; empty <code>&#91;deps&#93;</code>, <code>Test</code> only as test extra</td></tr><tr><td align="right"><code>src/Jabr.jl</code></td><td align="right">Module root; includes <code>blas3_julia.jl</code></td></tr><tr><td align="right"><code>src/blas3_julia.jl</code></td><td align="right"><code>Jabr.JuliaBlas3</code>: row-major GEMM/SYRK/TRSM kernels, workspaces, SIMD &#43; generic scalar paths, threading</td></tr><tr><td align="right"><code>native/build.zig</code></td><td align="right">Zig build: <code>zig build test</code>, <code>zig build bench</code> &#40;native benchmark CLI&#41;, <code>zig build example</code> &#40;runs the usage example&#41;</td></tr><tr><td align="right"><code>native/src/jabr.zig</code></td><td align="right">Zig library root <code>jabr</code>: comptime-generic <code>Blas3&#40;Real&#41;</code> kernels, tests</td></tr><tr><td align="right"><code>native/src/scalar_ops.zig</code></td><td align="right">Comptime scalar-ops protocol &#40;<code>ScalarOps&#40;T&#41;</code>&#41; for generic types</td></tr><tr><td align="right"><code>native/src/pool.zig</code></td><td align="right">Persistent worker pool for threaded Zig macro-kernel jobs</td></tr><tr><td align="right"><code>native/bench/bench_blas3.zig</code></td><td align="right">Native Zig benchmark CLI emitting TSV metrics</td></tr><tr><td align="right"><code>native/examples/usage.zig</code></td><td align="right">Zig usage example shown in the docs; run in CI</td></tr><tr><td align="right"><code>examples/usage.jl</code></td><td align="right">Julia usage example shown in the docs; run in CI</td></tr><tr><td align="right"><code>benchmark/bench_blas3.jl</code></td><td align="right">Runs Julia &#43; OpenBLAS reference &#43; native Zig CLI, merges 1/4-thread tables</td></tr><tr><td align="right"><code>test/runtests.jl</code></td><td align="right">Julia tests: f32/f64, generic types, threaded equivalence, errors; includes <code>test/coverage_matrix.jl</code></td></tr><tr><td align="right"><code>docs/</code></td><td align="right">Markdown documentation &#40;architecture, kernels, benchmarks&#41;</td></tr><tr><td align="right"><code>scripts/check_docs.jl</code></td><td align="right">Dependency-free docs validation &#40;files, fences, links&#41;</td></tr><tr><td align="right"><code>scripts/build_docs.jl</code></td><td align="right">Dependency-free static HTML renderer using Julia stdlib <code>Markdown</code></td></tr><tr><td align="right"><code>scripts/highlight.jl</code></td><td align="right">Build-time syntax highlighting of Julia/Zig/shell/TOML code blocks &#40;no client-side JavaScript&#41;</td></tr><tr><td align="right"><code>.github/workflows/ci.yml</code></td><td align="right">Zig tests &#40;plus a compile-only check of the benchmark CLI&#41; and Julia tests; benchmarks are not run in CI</td></tr><tr><td align="right"><code>.github/workflows/docs.yml</code></td><td align="right">Builds the HTML docs on every push/PR and publishes them to the <code>gh-pages</code> branch: <code>main</code> at the site root, same-repository PRs under <code>preview/PR&lt;n&gt;/</code> &#40;linked from a PR comment&#41;</td></tr><tr><td align="right"><code>.github/workflows/docs-preview-cleanup.yml</code></td><td align="right">Removes a PR&#39;s docs preview from <code>gh-pages</code> when the PR closes &#40;or all closed PRs&#39; previews when run manually&#41;</td></tr></table>
 <h2>Julia architecture &#40;<code>src/</code>&#41;</h2>
 <p><code>Jabr.JuliaBlas3</code> exposes one immutable workspace type &#40;its buffers are reused scratch space&#41; and five mutating kernel entry points:</p>
 <ul>
@@ -159,14 +173,14 @@ blockquote { margin:1rem 0; padding:.4rem 1rem; border-left:4px solid var(--bord
 </li>
 </ul>
 <h2>Testing, benchmarking, documentation, and CI flow</h2>
-<pre><code class="language-text">test/runtests.jl ──► Pkg.test&#40;&#41; ──► Julia kernels &#43; generic types &#43; threads
-  &#40;&#43; test/coverage_matrix.jl: every kernel × type × threads 1/4 × edge shapes&#41;
-native/src/jabr.zig ─► zig build test ─► f32/f64 &#43; f16 &#43; custom Dual &#43; threads
+<pre><code class="language-text">test/runtests.jl ──► Pkg.test() ──► Julia kernels + generic types + threads
+  (+ test/coverage_matrix.jl: every kernel × type × threads 1/4 × edge shapes)
+native/src/jabr.zig ─► zig build test ─► f32/f64 + f16 + custom Dual + threads
 native/bench/bench_blas3.zig ─► zig build bench ─► TSV
-benchmark/bench_blas3.jl ─► Julia &#43; OpenBLAS &#43; Zig TSV ─► Markdown table
-docs/*.md ─► check_docs.jl &#40;links/fences&#41; ─► build_docs.jl ─► docs/site/*.html
-.github/workflows/ci.yml ─► Zig job &#40;tests, bench build&#41; &#43; Julia job &#40;tests&#41;
-.github/workflows/docs.yml ─► build docs/site ─► GitHub Pages &#40;main only&#41;</code></pre>
+benchmark/bench_blas3.jl ─► Julia + OpenBLAS + Zig TSV ─► Markdown table
+docs/*.md ─► check_docs.jl (links/fences) ─► build_docs.jl ─► docs/site/*.html
+.github/workflows/ci.yml ─► Zig tests (+ bench compile check) + Julia tests
+.github/workflows/docs.yml ─► build docs/site ─► gh-pages: / (main), preview/PR&lt;n&gt;/ (PRs)</code></pre>
 <p>OpenBLAS is used only as a benchmark reference through Julia&#39;s standard library <code>LinearAlgebra</code>; neither library implementation calls host BLAS/LAPACK. No runtime package dependencies are declared in <code>Project.toml</code>.</p>
 <h2>Current scope and limits</h2>
 <ul>
