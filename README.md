@@ -119,8 +119,9 @@ non-mutating wrappers. Column-major matrices are mapped to the row-major
 kernels with zero copies; see [Ergonomic matrix API](docs/api.md) for the
 layout mapping, supported views/wrappers, validation errors, default workspace
 growth policy, and Zig `MatrixView` options. The Zig sugar API is
-`B3.gemm(&ws, c, a, b, .{})`, `B3.syrk(&ws, c, a, .{})`, and
-`B3.trsm(&ws, t, x, .{})` on `jabr.MatrixView(T)` slices.
+`B3.gemm(&ws, c, a, b, .{})`, `B3.syrk(&ws, c, a, .{})`,
+`B3.trsm(&ws, t, x, .{})`, and `B3.trmm(&ws, t, x, .{})` on
+`jabr.MatrixView(T)`/`ConstMatrixView(T)` views of row-major slices.
 
 ### Low-level BLAS-3 API
 
@@ -150,8 +151,8 @@ full BLAS-3 surface (LAPACK/factorizations are intentionally out of scope):
 using Jabr
 using LinearAlgebra
 
-A = [1.0 2.0 3.0; 4.0 5.0 6.0]       # 2A-3
-B = [1.0 0.0; 0.0 1.0; 1.0 1.0]      # 3A-2
+A = [1.0 2.0 3.0; 4.0 5.0 6.0]       # 2×3
+B = [1.0 0.0; 0.0 1.0; 1.0 1.0]      # 3×2
 C = zeros(2, 2)
 
 # GEMM sugar: C = alpha * A * B + beta * C. Ordinary column-major Julia
@@ -193,14 +194,8 @@ gemm!(Cq, R, R2, 1 // 3, 0 // 1)
 @assert Cq == (1 // 3) .* (R * R2)
 println("A * B / 3 = ", Cq)
 
-# The low-level row-major API remains available under Jabr.JuliaBlas3.
-rowmajor_flat(M::Matrix) = vec(permutedims(M))
-matrix(v, rows, cols) = permutedims(reshape(v, cols, rows))
-a, b = rowmajor_flat(A), rowmajor_flat(B)
-c = zeros(2 * 2)
-ws = Jabr.JuliaBlas3.Workspace(Float64, 4)
-Jabr.JuliaBlas3.gemm_nn!(ws, c, 2, a, 3, b, 2, 2, 2, 3, 1.0, 0.0; threads=4)
-@assert matrix(c, 2, 2) == A * B
+# The low-level row-major kernels remain available under Jabr.JuliaBlas3; see
+# the BLAS-3 kernels docs.
 
 println("All Julia examples passed.")
 ```
@@ -230,9 +225,9 @@ pub fn main(init: std.process.Init) !void {
 
     // Matrix views wrap row-major slices and track rows, columns and leading
     // dimension; `init` sets `ld = cols`.
-    const a = [_]f64{ 1, 2, 3, 4, 5, 6 }; // 2A-3
-    const b = [_]f64{ 1, 0, 0, 1, 1, 1 }; // 3A-2
-    var c: [4]f64 = @splat(0); // 2A-2
+    const a = [_]f64{ 1, 2, 3, 4, 5, 6 }; // 2×3
+    const b = [_]f64{ 1, 0, 0, 1, 1, 1 }; // 3×2
+    var c: [4]f64 = @splat(0); // 2×2
     const a_view = try jabr.ConstMatrixView(f64).init(&a, 2, 3);
     const b_view = try jabr.ConstMatrixView(f64).init(&b, 3, 2);
     const c_view = try jabr.MatrixView(f64).init(&c, 2, 2);
@@ -253,25 +248,23 @@ pub fn main(init: std.process.Init) !void {
     try B3.syrk(&ws, s_view, a_view, .{ .uplo = .lower });
     try std.testing.expectEqualSlices(f64, &.{ 14, -1, 32, 77 }, &s);
 
-    // TRSM: solve L * X = alpha * X in place (X is overwritten with X).
-    const l = [_]f64{ 2, 0, 0, 1, 1, 0, 0, 3, 4 }; // 3A-3 lower triangular
+    // TRSM: solve L * X = alpha * B in place (B is overwritten with X).
+    const l = [_]f64{ 2, 0, 0, 1, 1, 0, 0, 3, 4 }; // 3×3 lower triangular
     var x = b;
     const l_view = try jabr.ConstMatrixView(f64).init(&l, 3, 3);
     const x_view = try jabr.MatrixView(f64).init(&x, 3, 2);
-    try B3.trsm(&ws, l_view.asConst(), x_view, .{ .uplo = .lower });
+    try B3.trsm(&ws, l_view, x_view, .{ .uplo = .lower });
     try std.testing.expectEqualSlices(f64, &.{ 0.5, 0, -0.5, 1, 0.625, -0.5 }, &x);
 
     // Subviews are zero-copy and keep the parent's leading dimension.
     const top_left = try c_view.sub(0, 0, 1, 1);
     try std.testing.expectEqual(@as(f64, 14), try top_left.at(0, 0));
 
-    // The low-level row-major kernels remain available for manual layouts.
-    try B3.gemmNn(&ws, &c, 2, &a, 3, &b, 2, 2, 2, 3, 1.0, 0.0, 1);
-    try std.testing.expectEqualSlices(f64, &.{ 4, 5, 10, 11 }, &c);
-
     // Invalid arguments are reported as errors, not undefined behavior.
     try std.testing.expectError(error.DimensionMismatch, B3.gemm(&ws, c_view, a_view, a_view, .{ .trans_b = false }));
-    try std.testing.expectError(error.DimensionMismatch, B3.gemmNn(&ws, &c, 1, &a, 3, &b, 2, 2, 2, 3, 1.0, 0.0, 1));
+
+    // The low-level row-major kernels (gemmRaw, syrkRaw, trsmRaw, ...) remain
+    // available for manual layouts; see the BLAS-3 kernels docs.
 
     std.debug.print("All Zig examples passed.\n", .{});
 }
@@ -302,8 +295,14 @@ const Dual = struct {
 };
 
 const DB = jabr.Blas3(Dual);
-var ws = try DB.Workspace.init(allocator, io, 4); // init(allocator, io, max_threads)
-try DB.gemmNn(&ws, c, ldc, a, lda, b, ldb, m, n, k, Dual.one(), Dual.zero(), 4);
+var ws = try DB.Workspace.initDefault(allocator, io);
+defer ws.deinit();
+
+// a: []const Dual (m×k), b: []const Dual (k×n), c: []Dual (m×n), row-major.
+const a_view = try jabr.ConstMatrixView(Dual).init(a, m, k);
+const b_view = try jabr.ConstMatrixView(Dual).init(b, k, n);
+const c_view = try jabr.MatrixView(Dual).init(c, m, n);
+try DB.gemm(&ws, c_view, a_view, b_view, .{ .threads = 4 }); // C = A·B
 ```
 
 Built-in Zig floats (`f16`, `f32`, `f64`, `f80`, `f128`, `c_longdouble`) use

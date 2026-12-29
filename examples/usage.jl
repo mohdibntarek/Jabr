@@ -3,8 +3,8 @@
 using Jabr
 using LinearAlgebra
 
-A = [1.0 2.0 3.0; 4.0 5.0 6.0]       # 2A-3
-B = [1.0 0.0; 0.0 1.0; 1.0 1.0]      # 3A-2
+A = [1.0 2.0 3.0; 4.0 5.0 6.0]       # 2×3
+B = [1.0 0.0; 0.0 1.0; 1.0 1.0]      # 3×2
 C = zeros(2, 2)
 
 # GEMM sugar: C = alpha * A * B + beta * C. Ordinary column-major Julia
@@ -46,13 +46,7 @@ gemm!(Cq, R, R2, 1 // 3, 0 // 1)
 @assert Cq == (1 // 3) .* (R * R2)
 println("A * B / 3 = ", Cq)
 
-# The low-level row-major API remains available under Jabr.JuliaBlas3.
-rowmajor_flat(M::Matrix) = vec(permutedims(M))
-matrix(v, rows, cols) = permutedims(reshape(v, cols, rows))
-a, b = rowmajor_flat(A), rowmajor_flat(B)
-c = zeros(2 * 2)
-ws = Jabr.JuliaBlas3.Workspace(Float64, 4)
-Jabr.JuliaBlas3.gemm_nn!(ws, c, 2, a, 3, b, 2, 2, 2, 3, 1.0, 0.0; threads=4)
-@assert matrix(c, 2, 2) == A * B
+# The low-level row-major kernels remain available under Jabr.JuliaBlas3; see
+# the BLAS-3 kernels docs.
 
 println("All Julia examples passed.")
