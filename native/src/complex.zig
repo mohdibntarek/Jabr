@@ -6,20 +6,74 @@
 
 const std = @import("std");
 
+const builtin = @import("builtin");
+
+/// Whether `Real` can be a field of an `extern` (C-layout) struct. `f80` is
+/// a C type (`long double`) only on x86.
+fn cLayoutOk(comptime Real: type) bool {
+    return Real != f80 or builtin.cpu.arch.isX86();
+}
+
 pub fn Complex(comptime Real: type) type {
     comptime {
         if (@typeInfo(Real) != .float)
             @compileError("Complex(Real) expects a floating-point Real type");
     }
     // `extern` fixes the {re, im} memory layout so buffers are shared with
-    // C and with Julia's `Complex{T}` through the C ABI.
-    return extern struct {
+    // C and with Julia's `Complex{T}` through the C ABI. Where `f80` is not a
+    // C type, Zig rejects it in extern structs; the plain struct used there
+    // is checked below to have the same {re, im} layout, so the C ABI passes
+    // it by pointer unchanged.
+    const T = if (comptime cLayoutOk(Real)) extern struct {
         re: Real,
         im: Real,
-
-        const Self = @This();
+        const M = Methods(@This(), Real);
         pub const Base = Real;
+        pub const zero = M.zero;
+        pub const one = M.one;
+        pub const fromReal = M.fromReal;
+        pub const add = M.add;
+        pub const sub = M.sub;
+        pub const mul = M.mul;
+        pub const div = M.div;
+        pub const mulAdd = M.mulAdd;
+        pub const neg = M.neg;
+        pub const isZero = M.isZero;
+        pub const isOne = M.isOne;
+        pub const conj = M.conj;
+        pub const realPart = M.realPart;
+        pub const imagPart = M.imagPart;
+    } else struct {
+        re: Real,
+        im: Real,
+        const M = Methods(@This(), Real);
+        pub const Base = Real;
+        pub const zero = M.zero;
+        pub const one = M.one;
+        pub const fromReal = M.fromReal;
+        pub const add = M.add;
+        pub const sub = M.sub;
+        pub const mul = M.mul;
+        pub const div = M.div;
+        pub const mulAdd = M.mulAdd;
+        pub const neg = M.neg;
+        pub const isZero = M.isZero;
+        pub const isOne = M.isOne;
+        pub const conj = M.conj;
+        pub const realPart = M.realPart;
+        pub const imagPart = M.imagPart;
+    };
+    comptime {
+        if (@offsetOf(T, "re") != 0 or @offsetOf(T, "im") != @sizeOf(Real) or
+            @sizeOf(T) != 2 * @sizeOf(Real))
+            @compileError("Complex(Real) must be laid out as {re, im}");
+    }
+    return T;
+}
 
+/// Arithmetic shared by both layouts of `Complex(Real)`.
+fn Methods(comptime Self: type, comptime Real: type) type {
+    return struct {
         pub inline fn zero() Self {
             return .{ .re = 0, .im = 0 };
         }
@@ -118,4 +172,23 @@ test "complex scalar ops" {
     try std.testing.expectApproxEqAbs(z.re, q.re, 1e-12);
     try std.testing.expectApproxEqAbs(z.im, q.im, 1e-12);
     try std.testing.expectEqual(@as(f64, 0), ComplexF64.realPart(z).im);
+}
+
+test "f80 and Complex(f80): {re, im} layout and identical bits on every target" {
+    const C = Complex(f80);
+    try std.testing.expectEqual(@as(usize, 0), @offsetOf(C, "re"));
+    try std.testing.expectEqual(@sizeOf(f80), @offsetOf(C, "im"));
+    // Correctly rounded x87-format results, whether computed by x87 hardware
+    // or Zig's software f80: Julia's Float80 relies on these being equal.
+    var one: f80 = 1;
+    var three: f80 = 3;
+    _ = .{ &one, &three };
+    const third = one / three;
+    try std.testing.expectEqual(@as(u80, 0x3FFD_AAAA_AAAA_AAAA_AAAB), @as(u80, @bitCast(third)));
+    try std.testing.expectEqual(@as(u80, 0x3FFF_B504_F333_F9DE_6484), @as(u80, @bitCast(@sqrt(one + one))));
+    const z = C{ .re = one, .im = three };
+    const q = C.div(z, C{ .re = three, .im = one });
+    const p = C.mul(q, C{ .re = three, .im = one });
+    try std.testing.expectApproxEqRel(one, p.re, 1e-18);
+    try std.testing.expectApproxEqRel(three, p.im, 1e-18);
 }
