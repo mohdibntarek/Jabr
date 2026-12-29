@@ -12625,7 +12625,7 @@ test "blas3 TRMM/TRSM results are bitwise identical across thread counts" {
         var ws = try B.Workspace.init(allocator, std.testing.io, 4);
         defer ws.deinit();
         // Odd sizes and, for the left side, more columns than one NC chunk.
-        const shapes = [_][2]usize{ .{ 200, 100 }, .{ 100, 200 }, .{ 600, 8 }, .{ 700, 90 }, .{ 37, 300 }, .{ 300, 37 }, .{ 24, 4133 } };
+        const shapes = [_][2]usize{ .{ 200, 100 }, .{ 100, 200 }, .{ 600, 8 }, .{ 700, 90 }, .{ 37, 300 }, .{ 300, 37 }, .{ 24, 4133 }, .{ 300, 24 }, .{ 300, 40 } };
         for (shapes) |sh| for ([_]Side{ .left, .right }) |side| for ([_]Uplo{ .lower, .upper }) |uplo| for ([_]bool{ true, false }) |is_trmm| {
             const m = sh[0];
             const n = sh[1];
@@ -12636,6 +12636,8 @@ test "blas3 TRMM/TRSM results are bitwise identical across thread counts" {
             defer allocator.free(x1);
             const x4 = try allocator.alloc(T, m * n);
             defer allocator.free(x4);
+            const x0 = try allocator.alloc(T, m * n);
+            defer allocator.free(x0);
             xblas.fill(T, a, 51);
             for (0..ad) |i| for (0..ad) |j| {
                 if (i == j) a[i * ad + j] = xblas.scalar(T, 4, 0.5) else {
@@ -12643,17 +12645,25 @@ test "blas3 TRMM/TRSM results are bitwise identical across thread counts" {
                     a[i * ad + j] = xblas.scalar(T, z.re / @as(f64, @floatFromInt(ad)), z.im / @as(f64, @floatFromInt(ad)));
                 }
             };
-            xblas.fill(T, x1, 52);
-            @memcpy(x4, x1);
+            xblas.fill(T, x0, 52);
+            @memcpy(x1, x0);
             const one = xblas.scalar(T, 1, 0);
             if (is_trmm) {
                 try B.trmmRaw(&ws, side, uplo, .no, .non_unit, a.ptr, ad, x1.ptr, n, m, n, one, 1);
-                try B.trmmRaw(&ws, side, uplo, .no, .non_unit, a.ptr, ad, x4.ptr, n, m, n, one, 4);
             } else {
                 try B.trsmRaw(&ws, side, uplo, .no, .non_unit, a.ptr, ad, x1.ptr, n, m, n, one, 1);
-                try B.trsmRaw(&ws, side, uplo, .no, .non_unit, a.ptr, ad, x4.ptr, n, m, n, one, 4);
             }
-            try std.testing.expectEqualSlices(T, x1, x4);
+            // Odd thread counts give strip widths that are not multiples of
+            // the widest diagonal-block chunk (e.g. 24 columns over 3).
+            for ([_]usize{ 2, 3, 4 }) |nt| {
+                @memcpy(x4, x0);
+                if (is_trmm) {
+                    try B.trmmRaw(&ws, side, uplo, .no, .non_unit, a.ptr, ad, x4.ptr, n, m, n, one, nt);
+                } else {
+                    try B.trsmRaw(&ws, side, uplo, .no, .non_unit, a.ptr, ad, x4.ptr, n, m, n, one, nt);
+                }
+                try std.testing.expectEqualSlices(T, x1, x4);
+            }
         };
     }
 }

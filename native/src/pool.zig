@@ -29,6 +29,16 @@ const Io = std.Io;
 
 pub const max_workers = 16;
 
+/// Low bits of the published ticket that hold the job's worker count.
+const worker_bits = 8;
+comptime {
+    std.debug.assert(max_workers < (1 << worker_bits));
+}
+
+inline fn ticket(generation: usize, nworkers: usize) usize {
+    return (generation << worker_bits) | nworkers;
+}
+
 /// Number of `spinLoopHint` iterations a worker spins for the next job before
 /// parking. Kept short enough that an idle pool consumes almost no CPU, but
 /// long enough to cover back-to-back kernel calls.
@@ -47,9 +57,12 @@ pub const Pool = struct {
     mutex: Io.Mutex = .init,
     job_cond: Io.Condition = .init,
     job: ?Job = null,
-    /// Worker count for the current job (caller included).
-    nworkers: usize = 1,
     generation: usize = 0,
+    /// Published job ticket: `generation << worker_bits | nworkers`. Packing
+    /// the worker count into the same atomic word as the generation gives
+    /// workers a consistent snapshot: a worker that sat out run N and wakes
+    /// late can never pair run N's generation with run N+1's worker count
+    /// (which would run job N+1 twice and over-count `completed`).
     gen_atomic: std.atomic.Value(usize) = .init(0),
     completed: std.atomic.Value(usize) = .init(0),
     parked: std.atomic.Value(usize) = .init(0),
@@ -70,7 +83,7 @@ pub const Pool = struct {
             self.mutex.lockUncancelable(self.io);
             self.shutdown.store(true, .seq_cst);
             self.generation +%= 1;
-            self.gen_atomic.store(self.generation, .seq_cst);
+            self.gen_atomic.store(ticket(self.generation, 0), .seq_cst);
             self.job_cond.broadcast(self.io);
             self.mutex.unlock(self.io);
             for (self.threads[0 .. self.nthreads - 1]) |t| t.join();
@@ -84,7 +97,7 @@ pub const Pool = struct {
         if (builtin.single_threaded or self.spawn_failed) return;
         while (self.nthreads < @min(want, max_workers)) {
             const idx = self.nthreads;
-            self.threads[idx - 1] = std.Thread.spawn(.{}, workerMain, .{ self, idx, self.generation }) catch {
+            self.threads[idx - 1] = std.Thread.spawn(.{}, workerMain, .{ self, idx, self.gen_atomic.load(.monotonic) }) catch {
                 self.spawn_failed = true;
                 return;
             };
@@ -101,9 +114,9 @@ pub const Pool = struct {
         return @min(@max(want, 1), self.nthreads);
     }
 
-    fn workerMain(self: *Pool, index: usize, start_generation: usize) void {
+    fn workerMain(self: *Pool, index: usize, start_ticket: usize) void {
         const io = self.io;
-        var seen = start_generation;
+        var seen = start_ticket;
         var may_spin = false;
         while (true) {
             var spins: usize = 0;
@@ -112,9 +125,13 @@ pub const Pool = struct {
                 if (self.shutdown.load(.acquire)) return;
                 if (gen != seen) {
                     seen = gen;
-                    if (index < self.nworkers) {
+                    // Only participants read `job`; the caller waits for all
+                    // of them before it publishes another job, so `job` is
+                    // stable here. Non-participants touch nothing else.
+                    const nw = gen & ((1 << worker_bits) - 1);
+                    if (index < nw) {
                         const job = self.job.?;
-                        job.runFn(job.ctx, index, self.nworkers);
+                        job.runFn(job.ctx, index, nw);
                         _ = self.completed.fetchAdd(1, .release);
                         may_spin = true;
                     } else {
@@ -162,10 +179,9 @@ pub const Pool = struct {
         }
         self.busy = true;
         self.job = job;
-        self.nworkers = n;
         self.completed.store(0, .seq_cst);
         self.generation +%= 1;
-        self.gen_atomic.store(self.generation, .release);
+        self.gen_atomic.store(ticket(self.generation, n), .release);
         if (self.parked.load(.seq_cst) != 0) self.job_cond.broadcast(io);
         self.mutex.unlock(io);
 

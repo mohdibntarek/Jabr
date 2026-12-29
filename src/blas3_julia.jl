@@ -3509,6 +3509,13 @@ end
 # safepoints), then park on per-worker condition variables; a caller that
 # happens to run off thread 1 or finds the pool busy falls back to spawned
 # tasks.
+#
+# Worker states: the caller publishes a share by setting TASK; whoever runs it
+# first claims it with a TASK -> RUN compare-and-swap (the worker, or the
+# caller once its own share is done), and the runner stores SPIN when it
+# finishes. Because the caller steals every share a worker has not claimed
+# yet, it never waits on a thread that is busy with unrelated work, only on
+# shares that are already running.
 
 @inline function _pool_load_u32(p::Ptr{UInt32})
     Base.llvmcall(("""
@@ -3556,6 +3563,7 @@ end
 const _WS_TASK = UInt32(0)
 const _WS_WAIT = UInt32(1)
 const _WS_SPIN = UInt32(2)
+const _WS_RUN = UInt32(3)
 const _WS_STRIDE = 128
 const _WS_MAX_SPIN = UInt32(1) << 18
 
@@ -3577,7 +3585,7 @@ function _pool_worker_loop(k::Int)
     wait_counter = _WS_MAX_SPIN
     GC.@preserve _WORKER_STATES begin
         while true
-            if _pool_load_u32(p) == _WS_TASK
+            if _pool_load_u32(p) == _WS_TASK && _pool_cas_u32!(p, _WS_TASK, _WS_RUN)
                 job = _WORKER_JOB[]
                 try
                     Base.invokelatest(job, k)
@@ -3594,7 +3602,7 @@ function _pool_worker_loop(k::Int)
             wait_counter += UInt32(1)
             if wait_counter > _WS_MAX_SPIN
                 wait_counter = UInt32(0)
-                if _pool_cas_u32!(p, _WS_SPIN, _WS_WAIT) != 0
+                if _pool_cas_u32!(p, _WS_SPIN, _WS_WAIT)
                     c = _WORKER_CONDS[k]
                     lock(c)
                     if _pool_load_u32(p) == _WS_WAIT
@@ -3616,6 +3624,9 @@ end
     return nothing
 end
 
+# Builds the pool once, sized for the default thread count at first use. The
+# state buffer is never resized afterwards (workers hold raw pointers into
+# it); jobs wider than the pool use the spawned-task fallback.
 function _pool_init!()
     nt = Threads.nthreads()
     nt >= 2 || return false
@@ -3638,54 +3649,48 @@ function _pool_init!()
     return true
 end
 
+# Waits until no share in 1:(nw - 1) is published or running. Called with
+# SIGINT deferred so an interrupt can never release the pool while a worker
+# still runs a share of the current job.
+function _pool_wait_idle(nw::Int)
+    spins = 0
+    while true
+        done = true
+        for k in 1:(nw - 1)
+            st = _pool_load_u32(_pool_ptr(k))
+            if st == _WS_TASK || st == _WS_RUN
+                done = false
+                break
+            end
+        end
+        done && return nothing
+        ccall(:jl_cpu_pause, Cvoid, ())
+        spins += 1
+        if spins & 1023 == 0
+            Base.GC.safepoint()
+            # Kernel shares never block, but a share that does (e.g. waits
+            # on a timer serviced by this thread's event loop) must not
+            # deadlock against this spin.
+            spins >= (1 << 16) && (yield(); spins = 0)
+        end
+    end
+end
+
 function _pool_try_run(nw::Int, f::F) where {F}
     @static if VERSION < v"1.13-"
         Threads.threadid() == 1 || return false
         Threads.nthreads(:interactive) == 1 || return false
-        nt = Threads.nthreads()
-        (nw <= nt) || return false
         Threads.atomic_cas!(_WORKER_BUSY, false, true) === false || return false
         try
-            if !_WORKER_READY[] || _WORKER_NT[] != nt
-                _pool_init!()
+            if !_WORKER_READY[]
+                _pool_init!() || return false
             end
-            _WORKER_ERR[] = nothing
-            _WORKER_JOB[] = f
-            for k in 1:(nw - 1)
-                prev = _pool_xchg_u32!(_pool_ptr(k), _WS_TASK)
-                if prev == _WS_WAIT
-                    _pool_wake!(k)
+            nw <= _WORKER_NT[] || return false
+            GC.@preserve _WORKER_STATES begin
+                return Base.disable_sigint() do
+                    _pool_dispatch!(nw, f)
                 end
             end
-            main_err = nothing
-            try
-                f(0)
-            catch err
-                main_err = err
-            end
-            spins = 0
-            while true
-                done = true
-                for k in 1:(nw - 1)
-                    if _pool_load_u32(_pool_ptr(k)) == _WS_TASK
-                        done = false
-                        break
-                    end
-                end
-                done && break
-                ccall(:jl_cpu_pause, Cvoid, ())
-                spins += 1
-                if spins >= 1024
-                    Base.GC.safepoint()
-                    spins = 0
-                end
-            end
-            err = _WORKER_ERR[]
-            _WORKER_ERR[] = nothing
-            _WORKER_JOB[] = nothing
-            err === nothing || throw(err)
-            main_err === nothing || throw(main_err)
-            return true
         finally
             _WORKER_BUSY[] = false
         end
@@ -3694,10 +3699,54 @@ function _pool_try_run(nw::Int, f::F) where {F}
     end
 end
 
+function _pool_dispatch!(nw::Int, f::F) where {F}
+    # Defensive: never publish over a share that is still in flight.
+    _pool_wait_idle(nw)
+    _WORKER_ERR[] = nothing
+    _WORKER_JOB[] = f
+    for k in 1:(nw - 1)
+        prev = _pool_xchg_u32!(_pool_ptr(k), _WS_TASK)
+        if prev == _WS_WAIT
+            _pool_wake!(k)
+        end
+    end
+    main_err = nothing
+    try
+        f(0)
+    catch err
+        main_err = err
+    end
+    # Run every share no worker has claimed yet (e.g. its thread is busy
+    # with unrelated work) on the caller instead of waiting for it.
+    for k in 1:(nw - 1)
+        pk = _pool_ptr(k)
+        if _pool_load_u32(pk) == _WS_TASK && _pool_cas_u32!(pk, _WS_TASK, _WS_RUN)
+            try
+                f(k)
+            catch err
+                main_err === nothing && (main_err = err)
+            finally
+                _pool_store_u32!(pk, _WS_SPIN)
+            end
+        end
+    end
+    _pool_wait_idle(nw)
+    err = _WORKER_ERR[]
+    _WORKER_ERR[] = nothing
+    _WORKER_JOB[] = nothing
+    main_err === nothing || throw(main_err)
+    err === nothing || throw(err)
+    return true
+end
+
+# Short spin (in `jl_cpu_pause` iterations) for spawned fallback tasks before
+# blocking in `wait`.
+const _FALLBACK_SPIN = 1 << 14
+
 # Run `f(0)` on the caller and `f(1), ..., f(nw-1)` on workers. Uses the
-# persistent pool when available; otherwise spawns tasks and spin-waits on an
-# atomic completion counter (with periodic safepoints and occasional yields)
-# instead of parking through the scheduler.
+# persistent pool when available; otherwise spawns tasks, spins briefly on an
+# atomic completion counter and then blocks on the tasks. Always waits for
+# every share before returning or rethrowing.
 function _run_parallel_workers(nw::Int, f::F) where {F}
     if nw <= 1
         f(0)
@@ -3717,25 +3766,27 @@ function _run_parallel_workers(nw::Int, f::F) where {F}
             end
         end
     end
-    f(0)
+    main_err = nothing
+    try
+        f(0)
+    catch err
+        main_err = err
+    end
     spins = 0
-    yields = 0
-    while done[] < nw - 1
+    while done[] < nw - 1 && spins < _FALLBACK_SPIN
+        ccall(:jl_cpu_pause, Cvoid, ())
         spins += 1
-        if spins >= 1024
-            Base.GC.safepoint()
-            spins = 0
-            yields += 1
-            if yields >= 64
-                # Worker tasks queued on this thread run after yielding.
-                yield()
-                yields = 0
-            end
+    end
+    task_err = nothing
+    for t in 1:(nw - 1)
+        try
+            wait(tasks[t])
+        catch err
+            task_err === nothing && (task_err = err)
         end
     end
-    for t in 1:(nw - 1)
-        wait(tasks[t])
-    end
+    main_err === nothing || throw(main_err)
+    task_err === nothing || throw(task_err)
     return nothing
 end
 

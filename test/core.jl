@@ -222,6 +222,68 @@ end
     JB.gemm_nn!(ws1, C1, n, A, k, B, n, m, n, k, T(1), T(0); threads=1)
     JB.gemm_nn!(ws4, C4, n, A, k, B, n, m, n, k, T(1), T(0); threads=4)
     @test C1 == C4
+
+    # Left TRSM/TRMM strips must not depend on the thread count, including
+    # complex types whose strip width (e.g. 24 columns over 3 threads) is not
+    # a multiple of the widest diagonal-block kernel.
+    for T in (Float64, ComplexF64, ComplexF32), trmm in (false, true), uplo in ('L', 'U')
+        m2 = 150
+        A = rand_vec(T, m2 * m2, 260)
+        for i in 0:(m2 - 1)
+            A[i * m2 + i + 1] += T(4)
+        end
+        for nrhs in (24, 40, 70)
+            X0 = rand_vec(T, m2 * nrhs, 261)
+            Xs = map((1, 2, 3, 4)) do nt
+                X = copy(X0)
+                f = trmm ? JB.trmm! : JB.trsm!
+                f(JB.Workspace(T, nt), A, m2, X, nrhs, m2, nrhs, one(T);
+                  side='L', uplo=uplo, threads=nt)
+                X
+            end
+            @test all(==(Xs[1]), Xs)
+        end
+    end
+end
+
+@testset "Parallel worker dispatch" begin
+    nmax = max(2, min(Threads.nthreads(), 8))
+    # Every share index runs exactly once, for varying worker counts.
+    ok = true
+    for rep in 1:2000
+        nw = 2 + rep % (nmax - 1)
+        hits = zeros(Int, nw)
+        JB._run_parallel_workers(nw, t -> (hits[t + 1] += 1))
+        ok &= all(==(1), hits)
+    end
+    @test ok
+    # Errors propagate only after every other share has finished, both on
+    # the pooled path (main thread) and the spawned-task fallback.
+    function failing_run(nw, bad)
+        finished = Threads.Atomic{Int}(0)
+        err = try
+            JB._run_parallel_workers(nw, t -> begin
+                t == bad && error("share $t failed")
+                s = 0.0
+                for i in 1:2_000_000
+                    s += sqrt(i)
+                end
+                s > 0 && Threads.atomic_add!(finished, 1)
+            end)
+            nothing
+        catch e
+            e
+        end
+        return err, finished[]
+    end
+    for bad in (0, 1)
+        err, finished = failing_run(nmax, bad)
+        @test err !== nothing
+        @test finished == nmax - 1
+        err, finished = fetch(Threads.@spawn failing_run(nmax, bad))
+        @test err !== nothing
+        @test finished == nmax - 1
+    end
 end
 
 @testset "TRSM alpha = 0 zero-fills X for every scalar type" begin
