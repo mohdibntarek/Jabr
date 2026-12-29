@@ -468,7 +468,8 @@ end
     # threads to actually exercise the threaded paths.
     Threads.nthreads() >= 4 || @warn "determinism checks need JULIA_NUM_THREADS >= 4; threaded paths not exercised"
     for T in (Float64, Float32, ComplexF64, ComplexF32), trmm in (true, false),
-            side in ('L', 'R'), uplo in ('L', 'U'), (m, n) in ((200, 100), (100, 200), (600, 8), (700, 90))
+            side in ('L', 'R'), uplo in ('L', 'U'),
+            (m, n) in ((200, 100), (100, 200), (600, 8), (700, 90), (37, 300), (300, 37), (24, 4133))
         ad = side == 'L' ? m : n
         A = [T(i == j ? 4 : sin(i + 2j) / ad) for i in 1:ad for j in 1:ad]
         X1 = [T(cos(0.3i)) for i in 1:m*n]; X4 = copy(X1)
