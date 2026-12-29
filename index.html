@@ -27,6 +27,8 @@ nav.sidebar a { display:block; padding:.32rem .55rem; margin:.12rem 0;
   border-radius:6px; color:var(--fg); text-decoration:none; font-size:.94rem; }
 nav.sidebar a:hover { background:var(--border); }
 nav.sidebar a.active { background:var(--accent); color:#fff; font-weight:600; }
+nav.sidebar a.source { margin-top:1rem; border-top:1px solid var(--border);
+  border-radius:0; padding-top:.75rem; color:var(--muted); }
 main { padding:2rem 2.5rem 4rem; max-width:1050px; }
 h1,h2,h3 { line-height:1.25; margin-top:1.6em; }
 h1 { margin-top:0; border-bottom:1px solid var(--border); padding-bottom:.35rem; }
@@ -72,13 +74,14 @@ blockquote { margin:1rem 0; padding:.4rem 1rem; border-left:4px solid var(--bord
 <a href="blas3.html">BLAS-3 kernels</a>
 <a href="benchmarking.html">Benchmarking</a>
 <a href="comparison.html">Library comparison</a>
+<a class="source" href="https://github.com/mohdibntarek/Jabr">Source on GitHub ↗</a>
 </nav>
 <main>
 <div class="markdown"><h1>Jabr documentation</h1>
 <blockquote>
 <p><strong>This repository is fully vibe coded.</strong> All implementations were written from scratch using only permissively licensed sources and academic literature; no copyleft or non-permissively licensed software was consulted or copied.</p>
 </blockquote>
-<p>Jabr is a matrix algebra library in Julia and Zig. It contains ergonomic matrix APIs &#40;zero-copy matrix views, column-major Julia mapping, default workspaces&#41; and independent native BLAS-3 implementations in both languages &#40;GEMM, SYRK/SYR2K/HERK/HER2K, SYMM/HEMM, TRMM and TRSM, real and complex&#41;, their tests, benchmarks against OpenBLAS and each other at 1 and 4 threads, and static docs/CI. Source code: https://github.com/mohdibntarek/Jabr</p>
+<p>Jabr is a matrix algebra library in Julia and Zig. It contains ergonomic matrix APIs &#40;zero-copy matrix views, column-major Julia mapping, default workspaces&#41; and independent native BLAS-3 implementations in both languages &#40;GEMM, SYRK/SYR2K/HERK/HER2K, SYMM/HEMM, TRMM and TRSM, real and complex&#41;, their tests, benchmarks against OpenBLAS and each other at 1 and 4 threads, and static docs/CI. Source code: <a href="https://github.com/mohdibntarek/Jabr">github.com/mohdibntarek/Jabr</a></p>
 <h2>Guides</h2>
 <ul>
 <li><p><a href="api.html">Ergonomic matrix API</a> — <code>gemm&#33;</code>/<code>syrk&#33;</code>/<code>trsm&#33;</code> sugar, <code>RowMajorMatrix</code>/<code>ColMajorMatrix</code> zero-copy wrappers, column-major mapping, default workspace caching, and Zig <code>MatrixView</code> options.</p>
