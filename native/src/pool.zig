@@ -29,8 +29,10 @@ const Io = std.Io;
 
 pub const max_workers = 16;
 
-/// Low bits of the published ticket that hold the job's worker count.
-const worker_bits = 8;
+/// Low bits of the published ticket that hold the job's worker count (kept
+/// minimal so 32-bit targets keep 27 generation bits; a worker would have to
+/// sleep through 2^27 consecutive runs to see a repeated ticket).
+const worker_bits = std.math.log2_int_ceil(usize, max_workers + 1);
 comptime {
     std.debug.assert(max_workers < (1 << worker_bits));
 }
