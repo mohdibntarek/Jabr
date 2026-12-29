@@ -72,9 +72,11 @@ Both implementations use Goto/BLIS-style five-loop blocking:
    counts. Full-output GEMM cooperatively packs shared A panels across workers
    and splits columns into equal strips; triangular modes split contiguous
    column ranges by estimated triangular work (using mirrored tile pairs when
-   tile counts divide evenly). Left-side TRMM/TRSM copy narrow solution-column
-   panels into private compact workspace buffers when space permits, avoiding
-   shared-row cache contention.
+   tile counts divide evenly). TRMM/TRSM strips start on multiples of the
+   widest SIMD block of the diagonal-block kernels, so each column (left) or
+   row (right) takes the same kernel path as in a serial solve. Left-side
+   TRMM/TRSM copy narrow solution-column panels into private compact workspace
+   buffers when space permits, avoiding shared-row cache contention.
 6. TRSM uses blocked/recursive triangular solves with packed GEMM trailing
    updates; above `TRSM_REC_MIN` the solve splits recursively (deep-k GEMMs)
    and TRMM recursively splits its triangular multiply. TRSM divides by the

@@ -11893,6 +11893,13 @@ end
     return nothing
 end
 
+# Column alignment of left-side TRSM/TRMM thread strips: the widest
+# diagonal-block chunk whose rounding differs from the narrower kernels and
+# the scalar tail. The real kernels round identically at every width.
+@inline _tri_left_align(::Type{ComplexF64}) = 16
+@inline _tri_left_align(::Type{ComplexF32}) = 32
+@inline _tri_left_align(::Type) = 1
+
 function _tri_threaded!(
     ::Type{T}, ws::Workspace{T}, A::AbstractVector{T}, lda::Integer,
     X::AbstractVector{T}, ldx::Integer, m::Int, n::Int, side_left::Bool,
@@ -11938,11 +11945,19 @@ function _tri_threaded!(
         # workspace panels before solving: concurrent row-crossing updates to
         # disjoint columns of the shared X array contend on memory and slow
         # the small triangular kernels down measurably.
+        #
+        # Strips (and NC chunks) start on multiples of `_tri_left_align(T)`
+        # columns, so every column goes through the same diagonal-block kernel
+        # (vector chunk, narrower vector or scalar tail) as in a serial solve
+        # and results do not depend on the thread count.
+        la = _tri_left_align(T)
+        ncl = max(la, (NCv ÷ la) * la)
         base = 0
         while base < n
-            chunk = min(NCv, n - base)
+            chunk = min(ncl, n - base)
             nworkers = min(nt, max(1, cld(chunk, 8)))
-            sw = cld(chunk, nworkers)
+            sw = _align_up(cld(chunk, nworkers), la)
+            nworkers = cld(chunk, sw)
             bstride = _align_up(sw, NRv)
             b_used = nworkers * KCPT * bstride
             priv_ok = false

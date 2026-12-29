@@ -287,6 +287,13 @@ pub fn Blas3(comptime Real: type) type {
         pub const simd: bool = use_simd;
 
         const vw: usize = if (use_simd or is_cplx) cfg.lanes else 1;
+        /// Thread strips of TRSM/TRMM start on multiples of these (columns on
+        /// the left, rows on the right): the widest SIMD block of the
+        /// diagonal-block kernels. Every row/column then takes the same kernel
+        /// path (vector block, narrower vector or scalar tail) as in a serial
+        /// solve, so results do not depend on the thread count.
+        const tri_left_align: usize = if (use_simd) 8 * vw else if (is_cplx) 4 * vw else 1;
+        const tri_right_align: usize = if (use_simd or is_cplx) 2 * vw else 1;
         const mr: usize = cfg.mr;
         const nr: usize = cfg.nr;
         const nrv: usize = if (use_simd) nr / vw else nr;
@@ -11064,7 +11071,7 @@ pub fn Blas3(comptime Real: type) type {
 
         fn runTriWorker(g: *const TriJob, worker: usize, nworkers: usize) void {
             if (g.side_left) {
-                const sw = (g.n + nworkers - 1) / nworkers;
+                const sw = alignUp((g.n + nworkers - 1) / nworkers, tri_left_align);
                 const bstride = alignUp(sw, NR);
                 const c0 = worker * sw;
                 if (c0 >= g.n) return;
@@ -11129,7 +11136,7 @@ pub fn Blas3(comptime Real: type) type {
                     copyTriPanel(g.x + c0, g.ldx, work_ptr, sw, g.m, r);
                 }
             } else {
-                const sw = (g.m + nworkers - 1) / nworkers;
+                const sw = alignUp((g.m + nworkers - 1) / nworkers, tri_right_align);
                 const r0 = worker * sw;
                 if (r0 >= g.m) return;
                 const r = @min(sw, g.m - r0);
@@ -11271,8 +11278,10 @@ pub fn Blas3(comptime Real: type) type {
             if (side_left) {
                 // Split RHS columns in NC-sized chunks so per-worker B panels fit.
                 var base: usize = 0;
-                while (base < n) : (base += NC) {
-                    const chunk: usize = @min(NC, n - base);
+                // NC chunks are multiples of `tri_left_align` too.
+                const ncl: usize = @max(tri_left_align, (NC / tri_left_align) * tri_left_align);
+                while (base < n) : (base += ncl) {
+                    const chunk: usize = @min(ncl, n - base);
                     const nworkers = @min(t, @max(@as(usize, 1), (chunk + 7) / 8));
                     const job = TriJob{
                         .ws = ws,
@@ -11804,7 +11813,8 @@ test "blas3 TRMM/TRSM results are bitwise identical across thread counts" {
         const B = Blas3(T);
         var ws = try B.Workspace.init(allocator, std.testing.io, 4);
         defer ws.deinit();
-        const shapes = [_][2]usize{ .{ 200, 100 }, .{ 100, 200 }, .{ 600, 8 }, .{ 700, 90 } };
+        // Odd sizes and, for the left side, more columns than one NC chunk.
+        const shapes = [_][2]usize{ .{ 200, 100 }, .{ 100, 200 }, .{ 600, 8 }, .{ 700, 90 }, .{ 37, 300 }, .{ 300, 37 }, .{ 24, 4133 } };
         for (shapes) |sh| for ([_]Side{ .left, .right }) |side| for ([_]Uplo{ .lower, .upper }) |uplo| for ([_]bool{ true, false }) |is_trmm| {
             const m = sh[0];
             const n = sh[1];
