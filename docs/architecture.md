@@ -81,7 +81,7 @@ through its C ABI. Both families share one storage representation.
 | `scripts/check_docs.jl` | Dependency-free docs validation (files, fences, links) |
 | `scripts/build_docs.jl` | Dependency-free static HTML renderer using Julia stdlib `Markdown` |
 | `scripts/highlight.jl` | Build-time syntax highlighting of Julia/Zig/shell/TOML code blocks (no client-side JavaScript) |
-| `.github/workflows/ci.yml` | Parallel jobs, each well under 15 minutes: Zig tests per configuration (x86-64, aarch64, single-threaded, baseline x86-64), one cross-compile job per target (the wasm one also builds the static `libjabr`), the Zig and C examples with a compile-only check of the benchmark CLI, and the Julia tests in six groups against one shared `libjabr` build; benchmarks are not run in CI |
+| `.github/workflows/ci.yml` | Parallel jobs, each well under 15 minutes: Zig tests per configuration (x86-64, aarch64, single-threaded, baseline x86-64), one cross-compile job per target (the wasm one also builds the static `libjabr`), the Zig and C examples with a compile-only check of the benchmark CLI, the Julia tests in six groups against one shared `libjabr` build, and the core Julia group on Linux and macOS aarch64 with a natively built `libjabr`; benchmarks are not run in CI |
 | `.github/workflows/docs.yml` | Builds the HTML docs on every push/PR and publishes them to the `gh-pages` branch: `main` at the site root, same-repository PRs under `preview/PR<n>/` (linked from a PR comment) |
 | `.github/workflows/docs-preview-cleanup.yml` | Removes a PR's docs preview from `gh-pages` when the PR closes (or all closed PRs' previews when run manually) |
 

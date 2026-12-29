@@ -307,3 +307,48 @@ jobs:
         env:
           JULIA_NUM_THREADS: '4'
         run: julia --startup-file=no --project=. examples/usage.jl
+
+  # The Julia API on non-x86 platforms: libjabr built natively, core group
+  # (kernels, layout matrices, Float80/Float128, Zig on every scalar type).
+  # Exercises the non-x86 f80 layout and loading libjabr as .so/.dylib.
+  julia-platforms:
+    name: Julia tests (core, ${{ matrix.name }})
+    needs: changes
+    if: needs.changes.outputs.julia == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: linux-aarch64, os: ubuntu-24.04-arm }
+          - { name: macos-aarch64, os: macos-latest }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      # actions/checkout initializes a SHA-1 repository and cannot fetch from
+      # this SHA-256 repository, so check out the commit manually.
+      - name: Check out (SHA-256 repository)
+        run: |
+          git init -q --object-format=sha256 .
+          git remote add origin "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY"
+          git fetch -q --no-tags --depth=1 origin "$GITHUB_SHA"
+          git checkout -q --detach FETCH_HEAD
+          git log -1 --format='%H %s'
+      - name: Set up Zig
+        uses: mlugg/setup-zig@v2
+        with:
+          version: ${{ env.ZIG_VERSION }}
+      - name: Set up Julia
+        uses: julia-actions/setup-julia@v2
+        with:
+          version: ${{ env.JULIA_VERSION }}
+      - name: Build libjabr
+        run: cd native && zig build lib
+      - name: Instantiate
+        run: julia --startup-file=no --project=. -e 'using Pkg; Pkg.instantiate()'
+      - name: Run Julia tests
+        env:
+          JULIA_NUM_THREADS: '4'
+          JABR_REQUIRE_THREADS: '1'
+          JABR_REQUIRE_ZIG: '1'
+          JABR_TEST_GROUP: core
+        run: julia --startup-file=no --project=. -e 'using Pkg; Pkg.test()'
