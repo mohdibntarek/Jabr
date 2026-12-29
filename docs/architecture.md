@@ -27,7 +27,7 @@ through its C ABI. Both families share one storage representation.
         │  JuliaBlas3,       Jabr.Zig ──┼─C ABI─► capi.zig (libjabr, jabr.h)    │
         │  JuliaBlas12                  │    │   ├─ SIMD + generic microkernels   │
         │   ├─ SIMD + generic paths     │    │   └─ persistent worker pool        │
-        │   └─ threaded task execution  │    │                                    │
+        │   └─ persistent worker pool   │    │                                    │
         └───────────────┬───────────────┘    └──────────────┬─────────────────────┘
                         │                                  │
                         ▼                                  ▼
@@ -107,11 +107,14 @@ scratch space) and the full BLAS-3 mutating kernel surface:
   multiply-adds, TRMM/TRSM below `2^18`, similar to Zig's `MIN_PANEL`; the
   generic path threads whenever asked):
   1. **SIMD path** (`Float32`/`Float64`/`ComplexF32`/`ComplexF64` with every
-     buffer a `Vector` or a unit-stride view of an `Array`): pack panels, run
-     the LLVM-vectorized `NTuple` microkernel (split real/imaginary panels for
-     complex); output columns are split into disjoint strips executed with
-     `Threads.@spawn` tasks (at most one per output panel, or per MR-row block
-     when a tall-skinny GEMM splits rows).
+     buffer a `Vector` or a unit-stride view of an `Array`): small/medium real
+     GEMMs use unpacked register tiles that read A and B directly and apply
+     `β` while storing (packing is skipped); larger GEMMs and complex kernels
+     pack panels and run the LLVM-vectorized `NTuple` microkernel (split
+     real/imaginary panels for complex). Output columns are split into
+     disjoint strips, or rows for tall-skinny GEMMs, executed by a low-latency
+     persistent worker pool with a spawned-task fallback when the caller is
+     not on the main thread or the pool is busy.
   2. **Generic scalar path** (all other element types, and strided views or
      other `AbstractVector`s): direct scalar loops over row-major buffers with
      row-interleaved task parallelism for GEMM/rank-k/SYMM when `C` is a
@@ -208,9 +211,9 @@ orientations no flag can express, an internal copy.
 - `blas3_config.zig` detects the target architecture/caches at comptime and
   derives microkernel shapes and packed-panel blocks (`MC/KC/NC/KUNROLL`).
 - Threaded macro-kernel jobs use `ws.pool.run(job, nt)` from `pool.zig`
-  (persistent condition-variable workers spawned lazily up to the largest
-  thread count requested, never more than `max_workers - 1`; the calling
-  thread is worker 0; `threads=1` stays serial and never spawns workers).
+  (persistent spin-then-park workers spawned lazily up to the largest thread
+  count requested, never more than `max_workers - 1`; the calling thread is
+  worker 0; `threads=1` stays serial and never spawns workers).
 - Above the kernels, `gemmStrided`/`gemmtStrided`/`rankkStrided`/
   `symmStrided`/`triStrided` take `MatRef`/`MatMut` descriptors in either
   layout with per-operand transpose/conjugate flags. `blas12.zig` adds levels
@@ -238,14 +241,17 @@ orientations no flag can express, an internal copy.
   fixed per-type tables (`_mr`/`_nr`/`_kc`/`_mc`/`_nc` in
   `src/blas3_julia.jl`; e.g. f64 `KC=256, MC=480, NC=4080`). `α` is folded
   into packed A and `β` is applied to `C` once before accumulation.
-- **Scheduling and packing:** full-output GEMMs split columns into equal
-  strips and cooperatively pack shared A panels in parallel (tall-skinny
+- **Scheduling and packing:** small/medium real GEMMs in both backends use
+  unpacked vector tiles with direct `β` stores (up to `2^24` multiply-adds
+  for f64 and `2^27` for f32). Larger full-output GEMMs split columns into
+  equal strips and cooperatively pack shared A panels in parallel (tall-skinny
   GEMMs split rows instead); triangular rank-k/triangular-MM modes split
   columns by estimated triangular work, in slot-wide sub-strips.
   Left-side TRSM/TRMM use compact private column-panel buffers when workspace
   space permits and solve diagonal blocks with vectorized column kernels;
   complex diagonal solves split/merge re/im vectors with shuffles. Zig's SIMD
-  microkernel prefetches the next packed A/B lines.
+  microkernel prefetches the next packed A/B lines. Both worker pools spin
+  briefly for low-latency dispatch, then park so idle callers do not burn CPU.
 - **Ownership:** Julia workspaces own plain `Vector` buffers; Zig workspaces
   own allocator-backed slices and require `deinit`. Each implementation
   consumes caller-provided row-major buffers directly.

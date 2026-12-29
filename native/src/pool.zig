@@ -7,10 +7,16 @@
 //! 1..n-1 run the same job callback with deterministic worker indices, and
 //! spawned workers beyond `n` sit the job out.
 //!
-//! Synchronization goes through the caller-supplied `std.Io`. Workers are
-//! plain OS threads, so the `Io` must be safe to call from any OS thread (a
-//! `std.Io.Threaded`-style implementation such as `std.process.Init.io`; not a
-//! fiber/evented backend). In `single_threaded` builds no threads are spawned.
+//! Short jobs are latency bound, so workers spin briefly on an atomic job
+//! generation before parking on the caller-supplied `std.Io` condition.
+//! `run` never blocks on a condition: the caller executes worker 0 and spins
+//! on an atomic completion counter for the other workers. This keeps the
+//! dispatch cost to a few atomic operations while idle workers still sleep.
+//!
+//! Workers are plain OS threads, so the `Io` must be safe to call from any OS
+//! thread (a `std.Io.Threaded`-style implementation such as
+//! `std.process.Init.io`; not a fiber/evented backend). In `single_threaded`
+//! builds no threads are spawned.
 //!
 //! `run` is not re-entrant: one call at a time per pool, never from inside a
 //! job callback. Debug/ReleaseSafe builds assert against overlapping
@@ -22,6 +28,11 @@ const builtin = @import("builtin");
 const Io = std.Io;
 
 pub const max_workers = 16;
+
+/// Number of `spinLoopHint` iterations a worker spins for the next job before
+/// parking. Kept short enough that an idle pool consumes almost no CPU, but
+/// long enough to cover back-to-back kernel calls.
+const spin_limit: usize = 2048;
 
 pub const Job = struct {
     ctx: *const anyopaque,
@@ -35,13 +46,14 @@ pub const Pool = struct {
     threads: [max_workers - 1]std.Thread = undefined,
     mutex: Io.Mutex = .init,
     job_cond: Io.Condition = .init,
-    done_cond: Io.Condition = .init,
     job: ?Job = null,
     /// Worker count for the current job (caller included).
     nworkers: usize = 1,
-    generation: u64 = 0,
-    completed: usize = 0,
-    shutdown: bool = false,
+    generation: usize = 0,
+    gen_atomic: std.atomic.Value(usize) = .init(0),
+    completed: std.atomic.Value(usize) = .init(0),
+    parked: std.atomic.Value(usize) = .init(0),
+    shutdown: std.atomic.Value(bool) = .init(false),
     /// Set while a multi-worker job is in flight (debug check: overlapping
     /// multi-threaded runs). Single-worker calls bypass the pool entirely.
     busy: bool = false,
@@ -56,7 +68,9 @@ pub const Pool = struct {
     pub fn deinit(self: *Pool) void {
         if (!builtin.single_threaded and self.nthreads > 1) {
             self.mutex.lockUncancelable(self.io);
-            self.shutdown = true;
+            self.shutdown.store(true, .seq_cst);
+            self.generation +%= 1;
+            self.gen_atomic.store(self.generation, .seq_cst);
             self.job_cond.broadcast(self.io);
             self.mutex.unlock(self.io);
             for (self.threads[0 .. self.nthreads - 1]) |t| t.join();
@@ -87,27 +101,43 @@ pub const Pool = struct {
         return @min(@max(want, 1), self.nthreads);
     }
 
-    fn workerMain(self: *Pool, index: usize, start_generation: u64) void {
+    fn workerMain(self: *Pool, index: usize, start_generation: usize) void {
         const io = self.io;
-        self.mutex.lockUncancelable(io);
         var seen = start_generation;
+        var may_spin = false;
         while (true) {
-            while (!self.shutdown and self.generation == seen) {
-                self.job_cond.waitUncancelable(io, &self.mutex);
+            var spins: usize = 0;
+            while (true) {
+                const gen = self.gen_atomic.load(.acquire);
+                if (self.shutdown.load(.acquire)) return;
+                if (gen != seen) {
+                    seen = gen;
+                    if (index < self.nworkers) {
+                        const job = self.job.?;
+                        job.runFn(job.ctx, index, self.nworkers);
+                        _ = self.completed.fetchAdd(1, .release);
+                        may_spin = true;
+                    } else {
+                        may_spin = false;
+                    }
+                    break;
+                }
+                if (!may_spin or spins >= spin_limit) {
+                    self.mutex.lockUncancelable(io);
+                    const gen2 = self.gen_atomic.load(.acquire);
+                    if (gen2 == seen and !self.shutdown.load(.acquire)) {
+                        _ = self.parked.fetchAdd(1, .seq_cst);
+                        self.job_cond.waitUncancelable(io, &self.mutex);
+                        _ = self.parked.fetchSub(1, .monotonic);
+                    }
+                    self.mutex.unlock(io);
+                    spins = 0;
+                    may_spin = false;
+                } else {
+                    spins += 1;
+                    std.atomic.spinLoopHint();
+                }
             }
-            if (self.shutdown) {
-                self.mutex.unlock(io);
-                return;
-            }
-            seen = self.generation;
-            const n = self.nworkers;
-            if (index >= n) continue; // not needed for this job
-            const job = self.job.?;
-            self.mutex.unlock(io);
-            job.runFn(job.ctx, index, n);
-            self.mutex.lockUncancelable(io);
-            self.completed += 1;
-            if (self.completed == n - 1) self.done_cond.signal(io);
         }
     }
 
@@ -133,15 +163,19 @@ pub const Pool = struct {
         self.busy = true;
         self.job = job;
         self.nworkers = n;
-        self.completed = 0;
+        self.completed.store(0, .seq_cst);
         self.generation +%= 1;
-        self.job_cond.broadcast(io);
+        self.gen_atomic.store(self.generation, .release);
+        if (self.parked.load(.seq_cst) != 0) self.job_cond.broadcast(io);
         self.mutex.unlock(io);
+
         job.runFn(job.ctx, 0, n);
-        self.mutex.lockUncancelable(io);
-        while (self.completed < n - 1) {
-            self.done_cond.waitUncancelable(io, &self.mutex);
+
+        while (self.completed.load(.acquire) < n - 1) {
+            std.atomic.spinLoopHint();
         }
+
+        self.mutex.lockUncancelable(io);
         self.job = null;
         self.busy = false;
         self.mutex.unlock(io);

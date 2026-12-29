@@ -2,7 +2,7 @@
 
 julia_version = "1.12.6"
 manifest_format = "2.0"
-project_hash = "d5d3df927dfffaebfcf1e30680ae5f3919a6f7f1"
+project_hash = "7bc64358e5234e9725bd367e4514292f33f30962"
 
 [[deps.Adapt]]
 deps = ["LinearAlgebra"]
@@ -176,6 +176,10 @@ version = "1.8.0"
 path = "../.."
 uuid = "f021cb1d-1b3b-4216-93ba-bc8e7d56f58a"
 version = "0.1.0"
+weakdeps = ["LinearAlgebra"]
+
+    [deps.Jabr.extensions]
+    JabrLinearAlgebraExt = "LinearAlgebra"
 
 [[deps.JuliaSyntaxHighlighting]]
 deps = ["StyledStrings"]

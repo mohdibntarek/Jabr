@@ -343,7 +343,7 @@ pub fn Blas3(comptime Real: type) type {
         /// diagonal-block kernels. Every row/column then takes the same kernel
         /// path (vector block, narrower vector or scalar tail) as in a serial
         /// solve, so results do not depend on the thread count.
-        const tri_left_align: usize = if (use_simd) 8 * vw else if (is_cplx) 4 * vw else 1;
+        const tri_left_align: usize = if (is_cplx) @max(@as(usize, 8), vw) else 1;
         const tri_right_align: usize = if (use_simd or is_cplx) 2 * vw else 1;
         const mr: usize = cfg.mr;
         const nr: usize = cfg.nr;
@@ -602,6 +602,343 @@ pub fn Blas3(comptime Real: type) type {
                 } else {
                     kernelPartialN(nrv, kc, ap, bp, c, ldc, mr_eff, nr_eff, mode, gi0, gj0);
                 }
+            }
+        } else struct {};
+
+        /// Unpacked small/medium GEMM tiles for real SIMD scalars: no packing
+        /// buffers, and beta is applied directly while storing. Threaded calls
+        /// split output column tiles across the workspace pool.
+        const Direct = if (use_simd) struct {
+            const VW = @Vector(vw, Real);
+
+            fn directRows(comptime NV: usize) usize {
+                const regs = config.Arch.registerCount(config.arch);
+                const r = (regs - NV - 1) / NV;
+                return @max(@as(usize, 2), @min(r, @as(usize, 16)));
+            }
+
+            fn rowBlock(
+                comptime RB: usize,
+                comptime NV: usize,
+                comptime atr: bool,
+                comptime alpha_one: bool,
+                c: [*]Real,
+                ldc: usize,
+                a: [*]const Real,
+                lda: usize,
+                b: [*]const Real,
+                ldb: usize,
+                row0: usize,
+                j0: usize,
+                k: usize,
+                alpha: Real,
+                beta: Real,
+            ) void {
+                var acc: [RB][NV]VW = undefined;
+                inline for (0..RB) |r| {
+                    inline for (0..NV) |q| acc[r][q] = @splat(@as(Real, 0));
+                }
+                var kk: usize = 0;
+                while (kk < k) : (kk += 1) {
+                    var bv: [NV]VW = undefined;
+                    inline for (0..NV) |q| {
+                        bv[q] = @as(*align(1) const VW, @ptrCast(b + kk * ldb + j0 + q * vw)).*;
+                    }
+                    inline for (0..RB) |r| {
+                        var av = if (atr) a[kk * lda + row0 + r] else a[(row0 + r) * lda + kk];
+                        if (!alpha_one) av *= alpha;
+                        const avv: VW = @splat(av);
+                        inline for (0..NV) |q| {
+                            acc[r][q] = fma(VW, avv, bv[q], acc[r][q]);
+                        }
+                    }
+                }
+                const zero_beta = beta == 0;
+                const one_beta = beta == 1;
+                inline for (0..RB) |r| {
+                    inline for (0..NV) |q| {
+                        const dst = c + (row0 + r) * ldc + j0 + q * vw;
+                        if (zero_beta) {
+                            @as(*align(1) VW, @ptrCast(dst)).* = acc[r][q];
+                        } else if (one_beta) {
+                            @as(*align(1) VW, @ptrCast(dst)).* =
+                                @as(*align(1) const VW, @ptrCast(dst)).* + acc[r][q];
+                        } else {
+                            const bvbeta: VW = @splat(beta);
+                            @as(*align(1) VW, @ptrCast(dst)).* =
+                                @as(*align(1) const VW, @ptrCast(dst)).* * bvbeta + acc[r][q];
+                        }
+                    }
+                }
+            }
+
+            fn colBlock(
+                comptime NV: usize,
+                comptime atr: bool,
+                comptime alpha_one: bool,
+                c: [*]Real,
+                ldc: usize,
+                a: [*]const Real,
+                lda: usize,
+                b: [*]const Real,
+                ldb: usize,
+                m: usize,
+                j0: usize,
+                k: usize,
+                alpha: Real,
+                beta: Real,
+            ) void {
+                const MRD = comptime directRows(NV);
+                var row0: usize = 0;
+                while (row0 + MRD <= m) : (row0 += MRD) {
+                    rowBlock(MRD, NV, atr, alpha_one, c, ldc, a, lda, b, ldb, row0, j0, k, alpha, beta);
+                }
+                if (comptime MRD > 8) {
+                    while (row0 + 8 <= m) : (row0 += 8) {
+                        rowBlock(8, NV, atr, alpha_one, c, ldc, a, lda, b, ldb, row0, j0, k, alpha, beta);
+                    }
+                }
+                if (comptime MRD > 4) {
+                    while (row0 + 4 <= m) : (row0 += 4) {
+                        rowBlock(4, NV, atr, alpha_one, c, ldc, a, lda, b, ldb, row0, j0, k, alpha, beta);
+                    }
+                }
+                if (comptime MRD > 2) {
+                    while (row0 + 2 <= m) : (row0 += 2) {
+                        rowBlock(2, NV, atr, alpha_one, c, ldc, a, lda, b, ldb, row0, j0, k, alpha, beta);
+                    }
+                }
+                while (row0 < m) : (row0 += 1) {
+                    rowBlock(1, NV, atr, alpha_one, c, ldc, a, lda, b, ldb, row0, j0, k, alpha, beta);
+                }
+            }
+
+            fn scalarCols(
+                comptime atr: bool,
+                comptime alpha_one: bool,
+                c: [*]Real,
+                ldc: usize,
+                a: [*]const Real,
+                lda: usize,
+                b: [*]const Real,
+                ldb: usize,
+                m: usize,
+                j0: usize,
+                nc: usize,
+                k: usize,
+                alpha: Real,
+                beta: Real,
+            ) void {
+                var j: usize = 0;
+                while (j < nc) : (j += 1) {
+                    var i: usize = 0;
+                    while (i < m) : (i += 1) {
+                        var s: Real = 0;
+                        var kk: usize = 0;
+                        while (kk < k) : (kk += 1) {
+                            var av = if (atr) a[kk * lda + i] else a[i * lda + kk];
+                            if (!alpha_one) av *= alpha;
+                            s = fma(Real, av, b[kk * ldb + j0 + j], s);
+                        }
+                        const dst = c + i * ldc + j0 + j;
+                        if (beta == 0) {
+                            dst[0] = s;
+                        } else if (beta == 1) {
+                            dst[0] += s;
+                        } else {
+                            dst[0] = dst[0] * beta + s;
+                        }
+                    }
+                }
+            }
+
+            fn kernel(
+                comptime atr: bool,
+                comptime alpha_one: bool,
+                c: [*]Real,
+                ldc: usize,
+                a: [*]const Real,
+                lda: usize,
+                b: [*]const Real,
+                ldb: usize,
+                m: usize,
+                n: usize,
+                k: usize,
+                alpha: Real,
+                beta: Real,
+            ) void {
+                var j0: usize = 0;
+                while (j0 < n) {
+                    const rem = n - j0;
+                    if (rem >= nr and (nrv != 3 or rem != 4 * vw)) {
+                        colBlock(nrv, atr, alpha_one, c, ldc, a, lda, b, ldb, m, j0, k, alpha, beta);
+                        j0 += nr;
+                    } else if (rem >= 2 * vw) {
+                        colBlock(2, atr, alpha_one, c, ldc, a, lda, b, ldb, m, j0, k, alpha, beta);
+                        j0 += 2 * vw;
+                    } else if (rem >= vw) {
+                        colBlock(1, atr, alpha_one, c, ldc, a, lda, b, ldb, m, j0, k, alpha, beta);
+                        j0 += vw;
+                    } else {
+                        scalarCols(atr, alpha_one, c, ldc, a, lda, b, ldb, m, j0, rem, k, alpha, beta);
+                        j0 = n;
+                    }
+                }
+            }
+
+            fn transposeB(dst: [*]Real, src: [*]const Real, lds: usize, n: usize, k: usize) void {
+                if (comptime Real == f64) {
+                    var p0: usize = 0;
+                    while (p0 + 4 <= k) : (p0 += 4) {
+                        var j0: usize = 0;
+                        while (j0 + 4 <= n) : (j0 += 4) {
+                            transpose4x4F64(src + j0 * lds + p0, lds, dst + p0 * n + j0, n);
+                        }
+                        while (j0 < n) : (j0 += 1) {
+                            inline for (0..4) |p| dst[(p0 + p) * n + j0] = src[j0 * lds + p0 + p];
+                        }
+                    }
+                    while (p0 < k) : (p0 += 1) {
+                        var j: usize = 0;
+                        while (j < n) : (j += 1) dst[p0 * n + j] = src[j * lds + p0];
+                    }
+                } else {
+                    var p0: usize = 0;
+                    while (p0 + 8 <= k) : (p0 += 8) {
+                        var j0: usize = 0;
+                        while (j0 + 8 <= n) : (j0 += 8) {
+                            transpose8x8F32(src + j0 * lds + p0, lds, dst + p0 * n + j0, n);
+                        }
+                        while (j0 < n) : (j0 += 1) {
+                            inline for (0..8) |p| dst[(p0 + p) * n + j0] = src[j0 * lds + p0 + p];
+                        }
+                    }
+                    while (p0 < k) : (p0 += 1) {
+                        var j: usize = 0;
+                        while (j < n) : (j += 1) dst[p0 * n + j] = src[j * lds + p0];
+                    }
+                }
+            }
+
+            const Ctx = struct {
+                c: [*]Real,
+                ldc: usize,
+                a: [*]const Real,
+                lda: usize,
+                atr: bool,
+                b: [*]const Real,
+                ldb: usize,
+                btr: bool,
+                m: usize,
+                n: usize,
+                k: usize,
+                alpha: Real,
+                beta: Real,
+                alpha_one: bool,
+                tmp: [*]Real,
+                slot: usize,
+            };
+
+            fn runRange(
+                comptime atr: bool,
+                comptime alpha_one: bool,
+                ctx: *const Ctx,
+                worker: usize,
+                c0: usize,
+                nc: usize,
+            ) void {
+                if (ctx.btr) {
+                    const bp = ctx.tmp + worker * ctx.slot;
+                    transposeB(bp, ctx.b + c0 * ctx.ldb, ctx.ldb, nc, ctx.k);
+                    kernel(atr, alpha_one, ctx.c + c0, ctx.ldc, ctx.a, ctx.lda, bp, nc, ctx.m, nc, ctx.k, ctx.alpha, ctx.beta);
+                } else {
+                    kernel(atr, alpha_one, ctx.c + c0, ctx.ldc, ctx.a, ctx.lda, ctx.b + c0, ctx.ldb, ctx.m, nc, ctx.k, ctx.alpha, ctx.beta);
+                }
+            }
+
+            fn jobRun(ctx_raw: *const anyopaque, worker: usize, nworkers: usize) void {
+                const ctx: *const Ctx = @ptrCast(@alignCast(ctx_raw));
+                const cpt = 2 * vw;
+                const tiles = (ctx.n + cpt - 1) / cpt;
+                const t0 = (tiles * worker) / nworkers;
+                const t1 = (tiles * (worker + 1)) / nworkers;
+                const c0 = t0 * cpt;
+                const c1 = @min(ctx.n, t1 * cpt);
+                if (c0 >= c1) return;
+                const nc = c1 - c0;
+                if (ctx.alpha_one) {
+                    if (ctx.atr) {
+                        runRange(true, true, ctx, worker, c0, nc);
+                    } else {
+                        runRange(false, true, ctx, worker, c0, nc);
+                    }
+                } else {
+                    if (ctx.atr) {
+                        runRange(true, false, ctx, worker, c0, nc);
+                    } else {
+                        runRange(false, false, ctx, worker, c0, nc);
+                    }
+                }
+            }
+
+            fn run(
+                ws: *Workspace,
+                c: [*]Real,
+                ldc: usize,
+                a: [*]const Real,
+                lda: usize,
+                atr: bool,
+                b: [*]const Real,
+                ldb: usize,
+                btr: bool,
+                m: usize,
+                n: usize,
+                k: usize,
+                alpha: Real,
+                beta: Real,
+                req: usize,
+            ) bool {
+                const work = mulCap(mulCap(m, n, sat), k, sat);
+                const limit: usize = if (Real == f32) 1 << 27 else 1 << 24;
+                if (work > limit) return false;
+                const cpt = 2 * vw;
+                const tiles = (n + cpt - 1) / cpt;
+                var nw: usize = 1;
+                if (req > 1 and work >= MIN_PANEL and tiles >= 2) {
+                    nw = @min(req, tiles);
+                    if (btr) nw = @max(@as(usize, 1), ws.ensureWorkers(nw));
+                }
+                const max_cols = if (nw > 1) @min(n, ((tiles + nw - 1) / nw) * cpt) else n;
+                var slot: usize = 0;
+                if (btr) {
+                    slot = std.math.mul(usize, k, max_cols) catch return false;
+                    const need = std.math.mul(usize, nw, slot) catch return false;
+                    if (need > ws.b.len) return false;
+                }
+                const ctx = Ctx{
+                    .c = c,
+                    .ldc = ldc,
+                    .a = a,
+                    .lda = lda,
+                    .atr = atr,
+                    .b = b,
+                    .ldb = ldb,
+                    .btr = btr,
+                    .m = m,
+                    .n = n,
+                    .k = k,
+                    .alpha = alpha,
+                    .beta = beta,
+                    .alpha_one = alpha == 1,
+                    .tmp = ws.b.ptr,
+                    .slot = slot,
+                };
+                if (nw <= 1) {
+                    jobRun(@ptrCast(&ctx), 0, 1);
+                } else {
+                    ws.pool.run(.{ .ctx = @ptrCast(&ctx), .runFn = jobRun }, nw);
+                }
+                return true;
             }
         } else struct {};
 
@@ -3105,6 +3442,9 @@ pub fn Blas3(comptime Real: type) type {
                 scaleFull(c, ldc, m, n, beta);
                 return;
             }
+            if (comptime use_simd) {
+                if (Direct.run(ws, c, ldc, a, lda, Op.of(transa).isTrans(), b, ldb, Op.of(transb).isTrans(), m, n, k, alpha, beta, req)) return;
+            }
             scaleFull(c, ldc, m, n, beta);
             const work = mulCap(mulCap(m, n, sat), k, sat);
             const ctx = GemmCtx{
@@ -3704,12 +4044,12 @@ pub fn Blas3(comptime Real: type) type {
 
         inline fn rowScaleSub(dst: [*]Real, src: [*]const Real, a: Real, n: usize) void {
             if (comptime use_simd) {
-                const av: V = @splat(a);
+                const av: V = @splat(-a);
                 var j: usize = 0;
                 while (j + vw <= n) : (j += vw) {
-                    Simd.vstore(dst + j, Simd.vload(dst + j) - Simd.vload(src + j) * av);
+                    Simd.vstore(dst + j, fma(V, av, Simd.vload(src + j), Simd.vload(dst + j)));
                 }
-                while (j < n) : (j += 1) dst[j] = ops.sub(dst[j], ops.mul(a, src[j]));
+                while (j < n) : (j += 1) dst[j] = fma(Real, -a, src[j], dst[j]);
             } else {
                 var j: usize = 0;
                 while (j < n) : (j += 1) dst[j] = ops.sub(dst[j], ops.mul(a, src[j]));
@@ -11184,7 +11524,7 @@ pub fn Blas3(comptime Real: type) type {
                 var priv_base: [*]Real = g.ws.b.ptr;
                 var priv_per: usize = 0;
                 if (comptime (use_simd or is_cplx)) {
-                    if (nworkers > 4 and sw <= 64 and g.m > 0 and b_used <= g.ws.b.len) {
+                    if (nworkers > 1 and sw <= 64 and g.m > 0 and b_used <= g.ws.b.len) {
                         const tail = g.ws.b.len - b_used;
                         const per = std.math.mul(usize, g.m, sw) catch 0;
                         const total = std.math.mul(usize, per, nworkers) catch 0;
@@ -11464,8 +11804,14 @@ pub fn Blas3(comptime Real: type) type {
             req: usize,
         ) void {
             if (m == 0 or n == 0) return;
+            if (k == 0 or ops.isZero(alpha)) {
+                scaleFull(c, ldc, m, n, beta);
+                return;
+            }
+            if (comptime use_simd) {
+                if (Direct.run(ws, c, ldc, a, lda, ao.isTrans(), b, ldb, bo.isTrans(), m, n, k, alpha, beta, req)) return;
+            }
             scaleFull(c, ldc, m, n, beta);
-            if (k == 0 or ops.isZero(alpha)) return;
             const ctx = GemmCtx{
                 .c = c,
                 .ldc = ldc,
