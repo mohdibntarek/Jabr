@@ -79,14 +79,16 @@ scratch space) and the full BLAS-3 mutating kernel surface:
   `symm!`, `hemm!`, `trmm!`, `trsm!` (+ `trsm_lower!`/`trsm_upper!`).
 - All kernels validate dimensions/leading dimensions, convert `α`/`β` to `T`,
   require `1 ≤ threads ≤ workspace.max_threads` (else `ArgumentError`),
-  resolve `nt = min(threads, Threads.nthreads())`, run serially when the
-  call is tiny (GEMM-family below `2^17` multiply-adds, TRMM/TRSM below
-  `2^18`, similar to Zig's `MIN_PANEL`), and dispatch:
+  resolve `nt = min(threads, Threads.nthreads())`, and dispatch (the packed
+  path runs serially when the call is tiny: GEMM-family below `2^17`
+  multiply-adds, TRMM/TRSM below `2^18`, similar to Zig's `MIN_PANEL`; the
+  generic path threads whenever asked):
   1. **SIMD path** (`Float32`/`Float64`/`ComplexF32`/`ComplexF64` with every
      buffer a `Vector` or a unit-stride view of an `Array`): pack panels, run
      the LLVM-vectorized `NTuple` microkernel (split real/imaginary panels for
      complex); output columns are split into disjoint strips executed with
-     `Threads.@spawn` tasks (never more tasks than output panels).
+     `Threads.@spawn` tasks (at most one per output panel, or per MR-row block
+     when a tall-skinny GEMM splits rows).
   2. **Generic scalar path** (all other element types, and strided views or
      other `AbstractVector`s): direct scalar loops over row-major buffers with
      row-interleaved task parallelism for GEMM/rank-k/SYMM when `C` is a

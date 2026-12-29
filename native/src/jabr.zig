@@ -3282,8 +3282,12 @@ test "blas3 threaded GEMM matches serial" {
     for (c1, c4) |x, y| try std.testing.expectEqual(x, y);
 }
 
+// Pull in the tests of every imported module explicitly.
 test {
     _ = pool;
+    _ = config;
+    _ = scalar_ops;
+    _ = complex_mod;
 }
 
 test "blas3 wider built-in floats run every kernel" {
