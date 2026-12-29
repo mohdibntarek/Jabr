@@ -81,7 +81,8 @@ scratch space) and the full BLAS-3 mutating kernel surface:
   require `1 ≤ threads ≤ workspace.max_threads` (else `ArgumentError`),
   resolve `nt = min(threads, Threads.nthreads())` (no general minimum-work
   cutoff, unlike Zig's `MIN_PANEL`: the caller chooses when to thread; only
-  the tall-skinny GEMM row split is skipped below `2^17` multiply-adds), and
+  the tall-skinny GEMM row split is skipped below `2^17` multiply-adds and
+  threaded TRMM/TRSM run serially below `2^18`), and
   dispatch:
   1. **SIMD path** (`Float32`/`Float64`/`ComplexF32`/`ComplexF64` with every
      buffer a `Vector` or a unit-stride view of an `Array`): pack panels, run

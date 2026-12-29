@@ -22,15 +22,11 @@ const FastFloat = Union{RealFloat,ComplexFloat}
 # Blocking and microkernel parameters
 # ---------------------------------------------------------------------------
 
-# Public defaults (Float64 tuning); the kernels pick the per-type geometry
-# below. These are fixed tables (unlike Zig, they are not derived from the
-# host's cache sizes) tuned for large-L2/L3 x86 parts: the packed A block
-# (MC*KC) targets L2 and the packed B panel (KC*NC) targets L3. A Float64
-# workspace therefore holds roughly 20 MB of packing buffers; reuse it.
-const MR = 4
-const KC = 1024
-const MC = 288
-const NC = 2304
+# Blocking is per element type (`_mr/_nr/_kc/_mc/_nc(T)` below). These are
+# fixed tables (unlike Zig, they are not derived from the host's cache sizes)
+# tuned for large-L2/L3 x86 parts: the packed A block (MC*KC) targets L2 and
+# the packed B panel (KC*NC) targets L3. A Float64 workspace therefore holds
+# roughly 20 MB of packing buffers; reuse it.
 const NB_TRSM = 64
 const TRSM_LEAF = 64
 const TRSM_REC_MIN = 1536
@@ -76,6 +72,13 @@ const TRSM_REC_MIN = 1536
 @inline _nc(::Type{Float32}) = 2304
 @inline _nc(::Type{Complex{Float64}}) = 1152
 @inline _nc(::Type{Complex{Float32}}) = 1152
+
+# Packing writes whole MR-row / NR-column groups, so the cache blocks must
+# be multiples of the register tile (Zig checks the same at comptime).
+for T in (Float32, Float64, ComplexF32, ComplexF64)
+    _mc(T) % _mr(T) == 0 || error("blocking: _mc($T) must be a multiple of _mr($T)")
+    _nc(T) % _nr(T) == 0 || error("blocking: _nc($T) must be a multiple of _nr($T)")
+end
 
 @inline _kcp(::Type{T}) where {T} =
     _align_up(_kc(T), _kunroll(T))
@@ -2571,13 +2574,13 @@ function _tri_threaded!(
                             _trmm_left_rec!(
                                 T, pointer(A), Int(lda),
                                 _padd(pointer(X), base + c0), Int(ldx),
-                                m, r, tr, cj, unit, upper, apw, bpw,
+                                m, r, tr, cj, unit, upper, apw, bpw, bstride, 1,
                             )
                         else
                             _trsm_left_rec!(
                                 T, pointer(A), Int(lda),
                                 _padd(pointer(X), base + c0), Int(ldx),
-                                m, r, tr, cj, unit, upper, apw, bpw,
+                                m, r, tr, cj, unit, upper, apw, bpw, bstride, 1,
                             )
                         end
                     end
