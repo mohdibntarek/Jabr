@@ -1,0 +1,16 @@
+[deps]
+CompilerSupportLibraries_jll = "e66e0078-7015-5450-92f7-15fbd957f2ae"
+Jabr = "f021cb1d-1b3b-4216-93ba-bc8e7d56f58a"
+Libdl = "8f399da3-3557-5675-b5ff-fb832c97cbdb"
+LoopVectorization = "bdcacae8-1622-11e9-2a5c-532679323890"
+Octavian = "6fd5a793-0b7e-452c-907f-f8bfe9c57db4"
+PThreadPool_jll = "a74eb8f4-56fd-5a14-80e9-60c06ef4dc0e"
+StaticArrays = "90137ffa-7385-5640-81b9-e52037218182"
+Tullio = "bc48ee85-29a4-5162-ae0b-a64e1601d4bc"
+XNNPACK_jll = "55708af3-2096-517b-81a3-3917441130f6"
+blasfeo_jll = "6b574d4a-bb57-5a4b-b7e6-1c794c903646"
+blis_jll = "6136c539-28a5-5bf0-87cc-b183200dce32"
+oneDNN_jll = "3523a63d-8698-5b6f-b2c2-68eaa6bde0f0"
+
+[sources]
+Jabr = {path = "../.."}

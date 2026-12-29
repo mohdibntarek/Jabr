@@ -60,6 +60,21 @@ pub fn build(b: *std.Build) void {
     bench_step.dependOn(&bench_install.step);
     b.getInstallStep().dependOn(&bench_install.step);
 
+    // Case-driven runner used by benchmark/compare/compare.jl.
+    const cases_mod = b.createModule(.{
+        .root_source_file = b.path("bench/bench_cases.zig"),
+        .target = target,
+        .optimize = optimize,
+    });
+    cases_mod.addImport("jabr", jabr_mod);
+    const cases_exe = b.addExecutable(.{
+        .name = "bench_cases",
+        .root_module = cases_mod,
+    });
+    const cases_install = b.addInstallArtifact(cases_exe, .{});
+    bench_step.dependOn(&cases_install.step);
+    b.getInstallStep().dependOn(&cases_install.step);
+
     // Usage example shown in the docs (docs/index.md, README.md).
     const example_mod = b.createModule(.{
         .root_source_file = b.path("examples/usage.zig"),
