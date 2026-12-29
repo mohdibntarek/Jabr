@@ -7,8 +7,19 @@
 //! Scalars must form a commutative field-like type: the kernels freely reorder
 //! products (e.g. TRSM divides on the right), so non-commutative types such as
 //! quaternions or matrix-valued scalars are not supported.
+//!
+//! Complex-like scalars additionally define `pub const Base = RealType;`,
+//! `fromReal(r: Base) T`, `conj(a: T) T`, and `realPart(a: T) T`.  Real-like
+//! custom scalars can omit the conjugation helpers; their conjugation and
+//! real-part projections are then the identity.
 
 const std = @import("std");
+
+pub fn RealType(comptime T: type) type {
+    if (@typeInfo(T) == .float) return T;
+    if (@hasDecl(T, "Base")) return T.Base;
+    return T;
+}
 
 pub fn ScalarOps(comptime T: type) type {
     if (@typeInfo(T) == .float) {
@@ -43,6 +54,15 @@ pub fn ScalarOps(comptime T: type) type {
             pub inline fn isOne(a: T) bool {
                 return a == 1;
             }
+            pub inline fn conj(a: T) T {
+                return a;
+            }
+            pub inline fn realPart(a: T) T {
+                return a;
+            }
+            pub inline fn fromReal(r: T) T {
+                return r;
+            }
         };
     }
 
@@ -59,6 +79,11 @@ pub fn ScalarOps(comptime T: type) type {
                 @compileError("generic Blas3 scalar " ++ @typeName(T) ++
                     " must define static method " ++ name);
             }
+        }
+        const RT = RealType(T);
+        if (RT != T and !@hasDecl(T, "fromReal")) {
+            @compileError("complex Blas3 scalar " ++ @typeName(T) ++
+                " must define static method fromReal");
         }
     }
 
@@ -92,6 +117,21 @@ pub fn ScalarOps(comptime T: type) type {
         }
         pub inline fn isOne(a: T) bool {
             return T.isOne(a);
+        }
+        pub inline fn conj(a: T) T {
+            if (comptime @hasDecl(T, "conj")) return T.conj(a);
+            return a;
+        }
+        pub inline fn realPart(a: T) T {
+            if (comptime @hasDecl(T, "realPart")) return T.realPart(a);
+            if (comptime @hasDecl(T, "conj")) {
+                return T.div(T.add(a, T.conj(a)), T.add(T.one(), T.one()));
+            }
+            return a;
+        }
+        pub inline fn fromReal(r: RealType(T)) T {
+            if (comptime RealType(T) == T) return r;
+            return T.fromReal(r);
         }
     };
 }

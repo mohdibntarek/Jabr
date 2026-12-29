@@ -6,7 +6,7 @@
 #
 # Usage:
 #   julia --project=. benchmark/bench_blas3.jl            # quick sizes
-#   julia --project=. benchmark/bench_blas3.jl --full     # 1024/2048 sizes
+#   julia --project=. benchmark/bench_blas3.jl --full     # large GEMM sizes
 
 using Jabr
 using LinearAlgebra
@@ -29,11 +29,9 @@ end
 ensure_threads()
 full = "--full" in ARGS
 THREADS = (1, 4)
-# The '4 thread' rows must really run on 4 Julia threads (JABR_BENCH_CHILD may
-# be inherited from the environment and skip the relaunch).
 Threads.nthreads() >= maximum(THREADS) ||
     error("benchmark needs $(maximum(THREADS)) Julia threads, have $(Threads.nthreads()); run with julia -t$(maximum(THREADS))")
-types = (Float64, Float32)
+const TYPES = (Float64, Float32, ComplexF64, ComplexF32)
 
 # ---------------------------------------------------------------------------
 # Deterministic inputs
@@ -41,34 +39,30 @@ types = (Float64, Float32)
 
 function fill_data!(x::Vector{T}, seed::Int) where {T}
     for i in eachindex(x)
-        x[i] = T(sin(1.7 * i + 3.1 * seed) + 0.25 * cos(0.9 * i - 0.7 * seed))
+        re = sin(1.7 * i + 3.1 * seed) + 0.25 * cos(0.9 * i - 0.7 * seed)
+        im = 0.5 * sin(1.1 * i + 0.4 * seed)
+        x[i] = T <: Complex ? T(re, im) : T(re)
     end
     return x
 end
 
 rand_vec(::Type{T}, len, seed) where {T} = fill_data!(Vector{T}(undef, len), seed)
 
-function fill_lower!(a::Vector{T}, n::Int, seed::Int) where {T}
+function fill_structured!(::Type{T}, a::Vector{T}, n::Int, lower::Bool, seed::Int) where {T}
     fill_data!(a, seed)
     for i in 0:(n - 1)
-        a[i * n + i + 1] += T(4 * n)
-        for j in (i + 1):(n - 1)
-            a[i * n + j + 1] = zero(T)
+        a[i * n + i + 1] = T <: Complex ? T(4 * n, 0.3) : T(4 * n)
+        for j in 0:(n - 1)
+            if (lower && i < j) || (!lower && i > j)
+                a[i * n + j + 1] = zero(T)
+            end
         end
     end
     return a
 end
 
-function fill_upper!(a::Vector{T}, n::Int, seed::Int) where {T}
-    fill_data!(a, seed)
-    for i in 0:(n - 1)
-        a[i * n + i + 1] += T(4 * n)
-        for j in 0:(i - 1)
-            a[i * n + j + 1] = zero(T)
-        end
-    end
-    return a
-end
+fill_lower!(a::Vector{T}, n::Int, seed::Int) where {T} = fill_structured!(T, a, n, true, seed)
+fill_upper!(a::Vector{T}, n::Int, seed::Int) where {T} = fill_structured!(T, a, n, false, seed)
 
 # Logical row-major matrix -> column-major Matrix for OpenBLAS.
 function to_col(V::Vector{T}, m::Int, n::Int) where {T}
@@ -113,6 +107,8 @@ end
 
 type_tag(::Type{Float64}) = "f64"
 type_tag(::Type{Float32}) = "f32"
+type_tag(::Type{ComplexF64}) = "c64"
+type_tag(::Type{ComplexF32}) = "c32"
 
 # ---------------------------------------------------------------------------
 # Zig benchmark TSV
@@ -122,11 +118,13 @@ function run_zig_bench(full::Bool)
     zbin = get(ENV, "JABR_ZIG_BENCH", "")
     if isempty(zbin)
         zbin = joinpath(PKG_DIR, "native", "zig-out", "bin", "bench_blas3")
+        if !isfile(zbin) && Sys.iswindows() && isfile(zbin * ".exe")
+            zbin = zbin * ".exe"
+        end
     end
     isfile(zbin) || error(
         "native Zig benchmark not found ($zbin); run `zig build bench` in native/ or set JABR_ZIG_BENCH",
     )
-    # Request exactly the thread counts this harness tabulates.
     thr = "--threads=" * join(THREADS, ',')
     cmd = full ? `$zbin --full $thr` : `$zbin $thr`
     out = read(cmd, String)
@@ -153,84 +151,251 @@ end
 # Julia native + OpenBLAS timing
 # ---------------------------------------------------------------------------
 
+function gemm_sizes_for(::Type{T}, full::Bool) where {T}
+    if full
+        return T <: Complex ? (128, 256, 512, 1024) : (128, 256, 512, 1024, 2048)
+    end
+    return (128, 256, 512)
+end
+
 function run_julia_and_openblas(full::Bool)
     jres = Dict{Tuple{String,String,Int,Int,Int,Int},Tuple{Float64,Float64}}()
     ores = Dict{Tuple{String,String,Int,Int,Int,Int},Tuple{Float64,Float64}}()
     old_threads = BLAS.get_num_threads()
     try
-        for T in types
+        for T in TYPES
             tp = type_tag(T)
             jws = JB.Workspace(T, 4)
+            oneT = one(T)
+            zeroT = zero(T)
             for th in THREADS
                 BLAS.set_num_threads(th)
 
-                gemm_sizes = full ? (128, 256, 512, 1024, 2048) : (128, 256, 512)
-                for n in gemm_sizes
+                # GEMM NN at all sizes, plus transposed/conjugate orientations.
+                for n in gemm_sizes_for(T, full)
                     A = rand_vec(T, n * n, 1)
                     B = rand_vec(T, n * n, 2)
                     C = zeros(T, n * n)
                     work = 2.0 * n^3
                     reps = reps_for(work)
                     t_j = min_time(
-                        () -> JB.gemm_nn!(jws, C, n, A, n, B, n, n, n, n, T(1), T(0); threads=th);
+                        () -> JB.gemm!(jws, C, n, A, n, B, n, n, n, n, oneT, zeroT;
+                                       transa='N', transb='N', threads=th);
                         reps=reps,
                     )
                     jres[("gemm_nn", tp, th, n, n, n)] = (t_j, work / t_j / 1e6)
-
                     Ao = to_col(A, n, n); Bo = to_col(B, n, n); Co = zeros(T, n, n)
                     t_o = min_time(
-                        () -> BLAS.gemm!('N', 'N', T(1), Ao, Bo, T(0), Co);
+                        () -> BLAS.gemm!('N', 'N', oneT, Ao, Bo, zeroT, Co);
                         reps=reps,
                     )
                     ores[("gemm_nn", tp, th, n, n, n)] = (t_o, work / t_o / 1e6)
                 end
 
-                for (n, k) in ((256, 128), (512, 256))
-                    A = rand_vec(T, n * k, 3)
-                    C = zeros(T, n * n)
-                    work = Float64(n^2 * k)
+                nv = 512
+                gemm_variants = (("gemm_nt", 'N', 'T'), ("gemm_tn", 'T', 'N'),
+                                 ("gemm_tt", 'T', 'T'))
+                if T <: Complex
+                    gemm_variants = (gemm_variants..., ("gemm_nc", 'N', 'C'))
+                end
+                for (op, ta, tb) in gemm_variants
+                    A = rand_vec(T, nv * nv, 1)
+                    B = rand_vec(T, nv * nv, 2)
+                    C = zeros(T, nv * nv)
+                    work = 2.0 * nv^3
                     reps = reps_for(work)
                     t_j = min_time(
-                        () -> JB.syrk_lower!(jws, C, n, A, k, n, k, T(1), T(0); threads=th);
+                        () -> JB.gemm!(jws, C, nv, A, nv, B, nv, nv, nv, nv, oneT, zeroT;
+                                       transa=ta, transb=tb, threads=th);
                         reps=reps,
                     )
-                    jres[("syrk_lower", tp, th, n, n, k)] = (t_j, work / t_j / 1e6)
-
-                    Ao = to_col(A, n, k); Co = zeros(T, n, n)
+                    jres[(op, tp, th, nv, nv, nv)] = (t_j, work / t_j / 1e6)
+                    Ao = to_col(A, nv, nv); Bo = to_col(B, nv, nv); Co = zeros(T, nv, nv)
                     t_o = min_time(
-                        () -> BLAS.syrk!('L', 'N', T(1), Ao, T(0), Co);
+                        () -> BLAS.gemm!(ta, tb, oneT, Ao, Bo, zeroT, Co);
                         reps=reps,
                     )
-                    ores[("syrk_lower", tp, th, n, n, k)] = (t_o, work / t_o / 1e6)
+                    ores[(op, tp, th, nv, nv, nv)] = (t_o, work / t_o / 1e6)
                 end
 
-                for op in ("trsm_lower", "trsm_upper")
-                    n = 512
-                    nrhs = 64
-                    L = op == "trsm_lower" ? fill_lower!(rand_vec(T, n * n, 4), n, 4) :
-                        fill_upper!(rand_vec(T, n * n, 4), n, 4)
-                    X0 = rand_vec(T, n * nrhs, 5)
-                    X = copy(X0)
-                    work = Float64(n^2 * nrhs)
+                # Rank-k updates: SYRK / SYR2K and (complex) HERK / HER2K.
+                for (n, k) in ((256, 128), (512, 256))
+                    work = Float64(n^2 * k)
                     reps = reps_for(work)
-                    f_j = if op == "trsm_lower"
-                        () -> JB.trsm_lower!(jws, L, n, X, nrhs, n, nrhs, T(1); threads=th)
-                    else
-                        () -> JB.trsm_upper!(jws, L, n, X, nrhs, n, nrhs, T(1); threads=th)
+                    for (op, uplo, tr) in (("syrk_lower", 'L', 'N'), ("syrk_upper", 'U', 'N'),
+                                           ("syrk_lower_t", 'L', 'T'), ("syrk_upper_t", 'U', 'T'))
+                        rows, cols = tr == 'N' ? (n, k) : (k, n)
+                        A = rand_vec(T, rows * cols, 3)
+                        C = zeros(T, n * n)
+                        t_j = min_time(
+                            () -> JB.syrk!(jws, C, n, A, cols, n, k, oneT, zeroT;
+                                           uplo=uplo, trans=tr, threads=th);
+                            reps=reps,
+                        )
+                        jres[(op, tp, th, n, n, k)] = (t_j, work / t_j / 1e6)
+                        Ao = to_col(A, rows, cols); Co = zeros(T, n, n)
+                        t_o = min_time(
+                            () -> BLAS.syrk!(uplo, tr, oneT, Ao, zeroT, Co);
+                            reps=reps,
+                        )
+                        ores[(op, tp, th, n, n, k)] = (t_o, work / t_o / 1e6)
                     end
-                    t_j = min_time_reset(() -> copyto!(X, X0), f_j; reps=reps)
-                    jres[(op, tp, th, n, n, nrhs)] = (t_j, work / t_j / 1e6)
+                    for (op, uplo) in (("syr2k_lower", 'L'), ("syr2k_upper", 'U'))
+                        A = rand_vec(T, n * k, 4)
+                        B = rand_vec(T, n * k, 5)
+                        C = zeros(T, n * n)
+                        t_j = min_time(
+                            () -> JB.syr2k!(jws, C, n, A, k, B, k, n, k, oneT, zeroT;
+                                            uplo=uplo, trans='N', threads=th);
+                            reps=reps,
+                        )
+                        jres[(op, tp, th, n, n, k)] = (t_j, work / t_j / 1e6)
+                        Ao = to_col(A, n, k); Bo = to_col(B, n, k); Co = zeros(T, n, n)
+                        t_o = min_time(
+                            () -> BLAS.syr2k!(uplo, 'N', oneT, Ao, Bo, zeroT, Co);
+                            reps=reps,
+                        )
+                        ores[(op, tp, th, n, n, k)] = (t_o, work / t_o / 1e6)
+                    end
+                    if T <: Complex
+                        real_one = one(real(T)); real_zero = zero(real(T))
+                        for (op, uplo, tr) in (("herk_lower", 'L', 'N'),
+                                               ("herk_upper", 'U', 'N'),
+                                               ("herk_lower_c", 'L', 'C'))
+                            rows, cols = tr == 'N' ? (n, k) : (k, n)
+                            A = rand_vec(T, rows * cols, 6)
+                            C = zeros(T, n * n)
+                            t_j = min_time(
+                                () -> JB.herk!(jws, C, n, A, cols, n, k, real_one, real_zero;
+                                               uplo=uplo, trans=tr, threads=th);
+                                reps=reps,
+                            )
+                            jres[(op, tp, th, n, n, k)] = (t_j, work / t_j / 1e6)
+                            Ao = to_col(A, rows, cols); Co = zeros(T, n, n)
+                            t_o = min_time(
+                                () -> BLAS.herk!(uplo, tr, real_one, Ao, real_zero, Co);
+                                reps=reps,
+                            )
+                            ores[(op, tp, th, n, n, k)] = (t_o, work / t_o / 1e6)
+                        end
+                        for (op, uplo) in (("her2k_lower", 'L'), ("her2k_upper", 'U'))
+                            A = rand_vec(T, n * k, 7)
+                            B = rand_vec(T, n * k, 8)
+                            C = zeros(T, n * n)
+                            t_j = min_time(
+                                () -> JB.her2k!(jws, C, n, A, k, B, k, n, k, oneT, real_zero;
+                                                uplo=uplo, trans='N', threads=th);
+                                reps=reps,
+                            )
+                            jres[(op, tp, th, n, n, k)] = (t_j, work / t_j / 1e6)
+                            Ao = to_col(A, n, k); Bo = to_col(B, n, k); Co = zeros(T, n, n)
+                            t_o = min_time(
+                                () -> BLAS.her2k!(uplo, 'N', oneT, Ao, Bo, real_zero, Co);
+                                reps=reps,
+                            )
+                            ores[(op, tp, th, n, n, k)] = (t_o, work / t_o / 1e6)
+                        end
+                    end
+                end
 
-                    Lo = to_col(L, n, n); Xo0 = to_col(X0, n, nrhs); Xo = copy(Xo0)
-                    f_o = if op == "trsm_lower"
-                        () -> BLAS.trsm!('L', 'L', 'N', 'N', T(1), Lo, Xo)
+                # SYMM / HEMM at 512.
+                ns = 512
+                symm_ops = (("symm_left_lower", false, 'L', 'L'),
+                            ("symm_right_upper", false, 'R', 'U'))
+                if T <: Complex
+                    symm_ops = (symm_ops...,
+                                ("hemm_left_lower", true, 'L', 'L'),
+                                ("hemm_right_upper", true, 'R', 'U'))
+                end
+                for (op, herm, side, uplo) in symm_ops
+                    A = side == 'L' ? fill_lower!(rand_vec(T, ns * ns, 9), ns, 9) :
+                        fill_upper!(rand_vec(T, ns * ns, 9), ns, 9)
+                    B = rand_vec(T, ns * ns, 10)
+                    C = zeros(T, ns * ns)
+                    work = 2.0 * ns^3
+                    reps = reps_for(work)
+                    f_j = herm ? JB.hemm! : JB.symm!
+                    t_j = min_time(
+                        () -> f_j(jws, C, ns, A, ns, B, ns, ns, ns, oneT, zeroT;
+                                  side=side, uplo=uplo, threads=th);
+                        reps=reps,
+                    )
+                    jres[(op, tp, th, ns, ns, ns)] = (t_j, work / t_j / 1e6)
+                    Ao = to_col(A, ns, ns); Bo = to_col(B, ns, ns); Co = zeros(T, ns, ns)
+                    f_o = herm ? BLAS.hemm! : BLAS.symm!
+                    t_o = min_time(
+                        () -> f_o(side, uplo, oneT, Ao, Bo, zeroT, Co);
+                        reps=reps,
+                    )
+                    ores[(op, tp, th, ns, ns, ns)] = (t_o, work / t_o / 1e6)
+                end
+
+                # TRMM / TRSM at 512 x 64.
+                nt = 512
+                nrhs = 64
+                # Left-sided triangular ops.
+                for (op, uplo, tr, unit, trmm) in (
+                    ("trmm_left_lower", 'L', 'N', 'N', true),
+                    ("trmm_left_upper", 'U', 'N', 'N', true),
+                    ("trsm_lower", 'L', 'N', 'N', false),
+                    ("trsm_upper", 'U', 'N', 'N', false),
+                    ("trsm_lower_t", 'L', 'T', 'N', false),
+                    ("trsm_lower_unit", 'L', 'N', 'U', false),
+                )
+                    A = uplo == 'L' ? fill_lower!(rand_vec(T, nt * nt, 11), nt, 11) :
+                        fill_upper!(rand_vec(T, nt * nt, 11), nt, 11)
+                    X0 = rand_vec(T, nt * nrhs, 12)
+                    X = copy(X0)
+                    work = Float64(nt * nt * nrhs)
+                    reps = reps_for(work)
+                    if trmm
+                        t_j = min_time_reset(
+                            () -> copyto!(X, X0),
+                            () -> JB.trmm!(jws, A, nt, X, nrhs, nt, nrhs, oneT;
+                                           side='L', uplo=uplo, transa=tr, diag=unit, threads=th);
+                            reps=reps,
+                        )
                     else
-                        () -> BLAS.trsm!('L', 'U', 'N', 'N', T(1), Lo, Xo)
+                        t_j = min_time_reset(
+                            () -> copyto!(X, X0),
+                            () -> JB.trsm!(jws, A, nt, X, nrhs, nt, nrhs, oneT;
+                                           side='L', uplo=uplo, transa=tr, diag=unit, threads=th);
+                            reps=reps,
+                        )
+                    end
+                    jres[(op, tp, th, nt, nt, nrhs)] = (t_j, work / t_j / 1e6)
+                    Ao = to_col(A, nt, nt); Xo0 = to_col(X0, nt, nrhs); Xo = copy(Xo0)
+                    f_o = if trmm
+                        () -> BLAS.trmm!('L', uplo, tr, unit, oneT, Ao, Xo)
+                    else
+                        () -> BLAS.trsm!('L', uplo, tr, unit, oneT, Ao, Xo)
                     end
                     t_o = min_time_reset(() -> copyto!(Xo, Xo0), f_o; reps=reps)
-                    ores[(op, tp, th, n, n, nrhs)] = (t_o, work / t_o / 1e6)
+                    ores[(op, tp, th, nt, nt, nrhs)] = (t_o, work / t_o / 1e6)
                 end
-
+                # Right-sided TRSM with B = 512 x 64, A = 64 x 64.
+                for (op, uplo) in (("trsm_right_lower", 'L'), ("trsm_right_upper", 'U'))
+                    A = uplo == 'L' ? fill_lower!(rand_vec(T, nrhs * nrhs, 13), nrhs, 13) :
+                        fill_upper!(rand_vec(T, nrhs * nrhs, 13), nrhs, 13)
+                    X0 = rand_vec(T, nt * nrhs, 14)
+                    X = copy(X0)
+                    work = Float64(nt * nrhs * nrhs)
+                    reps = reps_for(work)
+                    t_j = min_time_reset(
+                        () -> copyto!(X, X0),
+                        () -> JB.trsm!(jws, A, nrhs, X, nrhs, nt, nrhs, oneT;
+                                       side='R', uplo=uplo, transa='N', diag='N', threads=th);
+                        reps=reps,
+                    )
+                    jres[(op, tp, th, nt, nrhs, nrhs)] = (t_j, work / t_j / 1e6)
+                    Ao = to_col(A, nrhs, nrhs); Xo0 = to_col(X0, nt, nrhs); Xo = copy(Xo0)
+                    t_o = min_time_reset(
+                        () -> copyto!(Xo, Xo0),
+                        () -> BLAS.trsm!('R', uplo, 'N', 'N', oneT, Ao, Xo);
+                        reps=reps,
+                    )
+                    ores[(op, tp, th, nt, nrhs, nrhs)] = (t_o, work / t_o / 1e6)
+                end
             end
         end
     finally
@@ -244,52 +409,41 @@ end
 # ---------------------------------------------------------------------------
 
 function size_label(op, m, n, k)
-    # TRSM keys carry (n, n, nrhs); show the n×nrhs right-hand side.
-    (op == "trsm_lower" || op == "trsm_upper") && return "$m×$k"
-    op == "syrk_lower" && return "$m×$k"
-    return string(m, "³")
-end
-
-function main()
-    zres = run_zig_bench(full)
-    jres, ores = run_julia_and_openblas(full)
-    # One section per (threads, type), in the `### N thread FloatXX` format that
-    # docs/benchmarking.md and the scripts/build_docs.jl selectors expect.
-    # Ratio columns are time ratios: values above 1 mean slower than OpenBLAS.
-    for th in THREADS, T in types
-        tp = type_tag(T)
-        println("### ", th, " thread ", T, "\n")
-        println("| Kernel | Size | Julia ms | Zig ms | OpenBLAS ms | Julia GF/s | Zig GF/s | OpenBLAS GF/s | Julia/OpenBLAS | Zig/OpenBLAS |")
-        println("| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |")
-        begin
-            gemm_sizes = full ? (128, 256, 512, 1024, 2048) : (128, 256, 512)
-            for n in gemm_sizes
-                key = ("gemm_nn", tp, th, n, n, n)
-                emit_row(key, size_label("gemm_nn", n, n, n), jres, zres, ores)
-            end
-            for (n, k) in ((256, 128), (512, 256))
-                key = ("syrk_lower", tp, th, n, n, k)
-                emit_row(key, size_label("syrk_lower", n, n, k), jres, zres, ores)
-            end
-            for op in ("trsm_lower", "trsm_upper")
-                key = (op, tp, th, 512, 512, 64)
-                emit_row(key, size_label(op, 512, 512, 64), jres, zres, ores)
-            end
-        end
-        println()
+    if startswith(op, "gemm_") || startswith(op, "symm_") || startswith(op, "hemm_")
+        return "$(m)³"
+    elseif startswith(op, "syrk_") || startswith(op, "syr2k_") ||
+           startswith(op, "herk_") || startswith(op, "her2k_")
+        return "$(m)×$(k)"
+    else
+        return "$(m)×$(k)"
     end
-    return nothing
 end
 
 function emit_row(key, sz, jres, zres, ores)
     jms, jgf = jres[key]
-    # A missing Zig row is always an error, so a run catches a
-    # broken bench (JABR_ZIG_BENCH must point at a compatible binary).
     haskey(zres, key) || error("Zig benchmark produced no row for $key")
     zms, zgf = zres[key]
     oms, ogf = ores[key]
     @printf("| %s | %s | %.3f | %.3f | %.3f | %.1f | %.1f | %.1f | %.2fx | %.2fx |\n",
             key[1], sz, jms, zms, oms, jgf, zgf, ogf, jms / oms, zms / oms)
+end
+
+function main()
+    zres = run_zig_bench(full)
+    jres, ores = run_julia_and_openblas(full)
+    for th in THREADS, T in TYPES
+        tp = type_tag(T)
+        println("### ", th, " thread ", T, "\n")
+        println("| Kernel | Size | Julia ms | Zig ms | OpenBLAS ms | Julia GF/s | Zig GF/s | OpenBLAS GF/s | Julia/OpenBLAS | Zig/OpenBLAS |")
+        println("| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |")
+        rowkeys = sort!(collect(Iterators.filter(k -> k[2] == tp && k[3] == th, keys(jres))),
+                        by = k -> (k[1], k[4], k[5], k[6]))
+        for key in rowkeys
+            emit_row(key, size_label(key[1], key[4], key[5], key[6]), jres, zres, ores)
+        end
+        println()
+    end
+    return nothing
 end
 
 main()

@@ -77,7 +77,7 @@ const BENCH_JS = raw"""
 (function() {
   const headings = Array.from(document.querySelectorAll('main h3'));
   const entries = [];
-  const headingRe = /^(\d+)\s+thread\s+(Float64|Float32)$/i;
+  const headingRe = /^(\d+)\s+thread\s+(Float64|Float32|ComplexF64|ComplexF32)$/i;
   let placeholder = null;
   for (const h of headings) {
     const m = h.textContent.trim().match(headingRe);
@@ -101,18 +101,30 @@ const BENCH_JS = raw"""
     h.remove();
   }
   if (!entries.length) return;
+  const unique = (xs) => Array.from(new Set(xs));
+  const kernels = unique(entries.map(e => e.Kernel));
+  const types = unique(entries.map(e => e.type));
+  const threadVals = unique(entries.map(e => e.threads)).sort((a, b) => Number(a) - Number(b));
   const controls = document.createElement('div');
   controls.className = 'thread-controls';
+  const opts = (vals, selected) => vals.map(v =>
+    '<option value="' + v + '"' + (v === selected ? ' selected' : '') + '>' + v + '</option>'
+  ).join('');
   controls.innerHTML =
+    '<label>Kernel <select id="kernel-select">' +
+      opts(['All'].concat(kernels), 'All') +
+    '</select></label>' +
     '<label>Threads <select id="thread-select">' +
-      '<option value="1">1</option><option value="4">4</option><option value="All">All</option>' +
+      opts(threadVals.concat(['All']), threadVals.includes('1') ? '1' : threadVals[0]) +
     '</select></label>' +
     '<label>Number type <select id="type-select">' +
-      '<option value="Float64">Float64</option><option value="Float32">Float32</option>' +
-      '<option value="All">All</option></select></label>' +
+      opts(types.concat(['All']), types.includes('Float64') ? 'Float64' : types[0]) +
+    '</select></label>' +
     '<label>Language <select id="language-select">' +
-      '<option value="Julia">Julia</option><option value="Zig">Zig</option>' +
-      '<option value="OpenBLAS">OpenBLAS</option><option value="All" selected>All</option>' +
+      '<option value="All" selected>All</option>' +
+      '<option value="Julia">Julia</option>' +
+      '<option value="Zig">Zig</option>' +
+      '<option value="OpenBLAS">OpenBLAS</option>' +
     '</select></label>';
   const table = document.createElement('table');
   const thead = document.createElement('thead');
@@ -132,6 +144,7 @@ const BENCH_JS = raw"""
     return ['OpenBLAS ms', 'OpenBLAS GF/s'];
   }
   function render() {
+    const kernel = controls.querySelector('#kernel-select').value;
     const th = controls.querySelector('#thread-select').value;
     const ty = controls.querySelector('#type-select').value;
     const lang = controls.querySelector('#language-select').value;
@@ -145,7 +158,9 @@ const BENCH_JS = raw"""
     cols.push(...metricCols);
     thead.innerHTML = '<tr>' + cols.map(c => '<th>' + c + '</th>').join('') + '</tr>';
     const filtered = entries.filter(e =>
-      (th === 'All' || e.threads === th) && (ty === 'All' || e.type === ty));
+      (kernel === 'All' || e.Kernel === kernel) &&
+      (th === 'All' || e.threads === th) &&
+      (ty === 'All' || e.type === ty));
     tbody.innerHTML = filtered.map(e => {
       const cells = cols.map(c => {
         const value = c === 'Type' ? e.type : c === 'Threads' ? e.threads : e[c];

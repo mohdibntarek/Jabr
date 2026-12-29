@@ -9,7 +9,6 @@ const jabr = @import("jabr");
 
 const alloc = std.heap.page_allocator;
 
-/// The process `Io` from `main`, used for timing, output, and the workspaces.
 var g_io: std.Io = undefined;
 
 fn now() std.Io.Clock.Timestamp {
@@ -26,35 +25,382 @@ fn emit(comptime fmt: []const u8, args: anytype) !void {
     try std.Io.File.stdout().writeStreamingAll(g_io, s);
 }
 
+fn zeroVal(comptime T: type) T {
+    if (T == jabr.ComplexF64) return .{ .re = 0, .im = 0 };
+    if (T == jabr.ComplexF32) return .{ .re = 0, .im = 0 };
+    return 0;
+}
+fn oneVal(comptime T: type) T {
+    if (T == jabr.ComplexF64) return .{ .re = 1, .im = 0 };
+    if (T == jabr.ComplexF32) return .{ .re = 1, .im = 0 };
+    return 1;
+}
+fn scalarVal(comptime T: type, r: f64, im: f64) T {
+    if (T == jabr.ComplexF64) return .{ .re = r, .im = im };
+    if (T == jabr.ComplexF32) return .{ .re = @floatCast(r), .im = @floatCast(im) };
+    return @floatCast(r);
+}
+
 fn fill(comptime T: type, a: []T, seed_in: u64) void {
     var s = seed_in;
-    for (a) |*v| {
+    for (a, 0..) |*v, i| {
         s = s *% 6364136223846793005 +% 1442695040888963407;
         const u = @as(f64, @floatFromInt((s >> 11) & ((@as(u64, 1) << 53) - 1))) / 9007199254740992.0;
-        v.* = @floatCast((u - 0.5) * 0.2);
+        const re = (u - 0.5) * 0.8 + 0.15 * @sin(@as(f64, @floatFromInt(i + 1)));
+        const im = 0.25 * @cos(@as(f64, @floatFromInt(i + seed_in)));
+        v.* = scalarVal(T, re, im);
+    }
+}
+
+fn fillStructured(comptime T: type, a: []T, n: usize, lower: bool, seed_in: u64) void {
+    fill(T, a, seed_in);
+    for (0..n) |i| {
+        a[i * n + i] = scalarVal(T, @floatFromInt(4 * n), 0.3);
+        for (0..n) |j| {
+            if ((lower and i < j) or (!lower and i > j)) a[i * n + j] = zeroVal(T);
+        }
     }
 }
 
 fn fillLower(comptime T: type, a: []T, n: usize, seed_in: u64) void {
-    fill(T, a, seed_in);
-    for (0..n) |i| {
-        a[i * n + i] += @floatCast(@as(f64, @floatFromInt(4 * n)));
-        for ((i + 1)..n) |j| a[i * n + j] = 0;
-    }
+    fillStructured(T, a, n, true, seed_in);
 }
-
 fn fillUpper(comptime T: type, a: []T, n: usize, seed_in: u64) void {
-    fill(T, a, seed_in);
-    for (0..n) |i| {
-        a[i * n + i] += @floatCast(@as(f64, @floatFromInt(4 * n)));
-        for (0..i) |j| a[i * n + j] = 0;
-    }
+    fillStructured(T, a, n, false, seed_in);
 }
 
 fn repsFor(work: f64) usize {
     if (work >= 2e9) return 3;
     if (work >= 2e8) return 7;
     return 15;
+}
+
+fn isComplex(comptime T: type) bool {
+    return T == jabr.ComplexF64 or T == jabr.ComplexF32;
+}
+
+fn gemmSizes(comptime T: type, full: bool) []const usize {
+    if (full) {
+        return if (isComplex(T))
+            &.{ 128, 256, 512, 1024 }
+        else
+            &.{ 128, 256, 512, 1024, 2048 };
+    }
+    return &.{ 128, 256, 512 };
+}
+
+fn benchGemmSizes(
+    comptime T: type,
+    B: type,
+    ws: *B.Workspace,
+    tag: []const u8,
+    threads: []const usize,
+    full: bool,
+) !void {
+    for (gemmSizes(T, full)) |n| {
+        const a = try alloc.alloc(T, n * n);
+        defer alloc.free(a);
+        const b = try alloc.alloc(T, n * n);
+        defer alloc.free(b);
+        const c = try alloc.alloc(T, n * n);
+        defer alloc.free(c);
+        fill(T, a, 1);
+        fill(T, b, 2);
+        @memset(c, zeroVal(T));
+        const work = 2.0 * @as(f64, @floatFromInt(n)) * @as(f64, @floatFromInt(n)) * @as(f64, @floatFromInt(n));
+        const reps = repsFor(work);
+        for (threads) |t| {
+            var best: f64 = std.math.inf(f64);
+            for (0..reps + 1) |r| {
+                const t0 = now();
+                try B.gemmNn(ws, c.ptr, n, a.ptr, n, b.ptr, n, n, n, n, oneVal(T), zeroVal(T), t);
+                const dt = elapsedMs(t0, now());
+                if (r > 0) best = @min(best, dt);
+            }
+            try emit("gemm_nn\t{s}\t{d}\t{d}\t{d}\t{d}\t{d}\t{d:.4}\t{d:.2}\n", .{
+                tag, t, n, n, n, reps, best, work / (best * 1e6),
+            });
+        }
+    }
+
+    const nv: usize = 512;
+    const a = try alloc.alloc(T, nv * nv);
+    defer alloc.free(a);
+    const b = try alloc.alloc(T, nv * nv);
+    defer alloc.free(b);
+    const c = try alloc.alloc(T, nv * nv);
+    defer alloc.free(c);
+    fill(T, a, 1);
+    fill(T, b, 2);
+    const work_v = 2.0 * @as(f64, @floatFromInt(nv)) * @as(f64, @floatFromInt(nv)) * @as(f64, @floatFromInt(nv));
+    const reps_v = repsFor(work_v);
+    const GemmVariant = struct { op: []const u8, ta: jabr.Trans, tb: jabr.Trans };
+    const variants = [_]GemmVariant{
+        .{ .op = "gemm_nt", .ta = .no, .tb = .transpose },
+        .{ .op = "gemm_tn", .ta = .transpose, .tb = .no },
+        .{ .op = "gemm_tt", .ta = .transpose, .tb = .transpose },
+        .{ .op = "gemm_nc", .ta = .no, .tb = .conjugate },
+    };
+    for (variants) |v| {
+        if (!isComplex(T) and v.tb == .conjugate) continue;
+        for (threads) |t| {
+            var best: f64 = std.math.inf(f64);
+            for (0..reps_v + 1) |r| {
+                @memset(c, zeroVal(T));
+                const t0 = now();
+                try B.gemmRaw(ws, v.ta, v.tb, c.ptr, nv, a.ptr, nv, b.ptr, nv, nv, nv, nv, oneVal(T), zeroVal(T), t);
+                const dt = elapsedMs(t0, now());
+                if (r > 0) best = @min(best, dt);
+            }
+            try emit("{s}\t{s}\t{d}\t{d}\t{d}\t{d}\t{d}\t{d:.4}\t{d:.2}\n", .{
+                v.op, tag, t, nv, nv, nv, reps_v, best, work_v / (best * 1e6),
+            });
+        }
+    }
+}
+
+fn benchRankK(
+    comptime T: type,
+    B: type,
+    ws: *B.Workspace,
+    tag: []const u8,
+    threads: []const usize,
+) !void {
+    const cases = [_][2]usize{ .{ 256, 128 }, .{ 512, 256 } };
+    for (cases) |cse| {
+        const n = cse[0];
+        const k = cse[1];
+        const work = @as(f64, @floatFromInt(n)) * @as(f64, @floatFromInt(n)) * @as(f64, @floatFromInt(k));
+        const reps = repsFor(work);
+        const C = try alloc.alloc(T, n * n);
+        defer alloc.free(C);
+
+        // SYRK lower/upper and transposed.
+        const syrk_ops = [_]struct { op: []const u8, uplo: jabr.Uplo, tr: jabr.Trans }{
+            .{ .op = "syrk_lower", .uplo = .lower, .tr = .no },
+            .{ .op = "syrk_upper", .uplo = .upper, .tr = .no },
+            .{ .op = "syrk_lower_t", .uplo = .lower, .tr = .transpose },
+            .{ .op = "syrk_upper_t", .uplo = .upper, .tr = .transpose },
+        };
+        for (syrk_ops) |op| {
+            const rows: usize = if (op.tr == .no) n else k;
+            const cols: usize = if (op.tr == .no) k else n;
+            const A = try alloc.alloc(T, rows * cols);
+            defer alloc.free(A);
+            fill(T, A, 3);
+            for (threads) |t| {
+                var best: f64 = std.math.inf(f64);
+                for (0..reps + 1) |r| {
+                    @memset(C, zeroVal(T));
+                    const t0 = now();
+                    try B.syrkRaw(ws, op.uplo, op.tr, C.ptr, n, A.ptr, cols, n, k, oneVal(T), zeroVal(T), t);
+                    const dt = elapsedMs(t0, now());
+                    if (r > 0) best = @min(best, dt);
+                }
+                try emit("{s}\t{s}\t{d}\t{d}\t{d}\t{d}\t{d}\t{d:.4}\t{d:.2}\n", .{
+                    op.op, tag, t, n, n, k, reps, best, work / (best * 1e6),
+                });
+            }
+        }
+        // SYR2K lower/upper.
+        const A = try alloc.alloc(T, n * k);
+        defer alloc.free(A);
+        const Bm = try alloc.alloc(T, n * k);
+        defer alloc.free(Bm);
+        fill(T, A, 4);
+        fill(T, Bm, 5);
+        for ([_]jabr.Uplo{ .lower, .upper }) |uplo| {
+            const name = if (uplo == .lower) "syr2k_lower" else "syr2k_upper";
+            for (threads) |t| {
+                var best: f64 = std.math.inf(f64);
+                for (0..reps + 1) |r| {
+                    @memset(C, zeroVal(T));
+                    const t0 = now();
+                    try B.syr2kRaw(ws, uplo, .no, C.ptr, n, A.ptr, k, Bm.ptr, k, n, k, oneVal(T), zeroVal(T), t);
+                    const dt = elapsedMs(t0, now());
+                    if (r > 0) best = @min(best, dt);
+                }
+                try emit("{s}\t{s}\t{d}\t{d}\t{d}\t{d}\t{d}\t{d:.4}\t{d:.2}\n", .{
+                    name, tag, t, n, n, k, reps, best, work / (best * 1e6),
+                });
+            }
+        }
+        if (isComplex(T)) {
+            const RealT = if (T == jabr.ComplexF64) f64 else f32;
+            const ar: RealT = 1;
+            const br: RealT = 0;
+            const herk_ops = [_]struct { op: []const u8, uplo: jabr.Uplo, tr: jabr.Trans }{
+                .{ .op = "herk_lower", .uplo = .lower, .tr = .no },
+                .{ .op = "herk_upper", .uplo = .upper, .tr = .no },
+                .{ .op = "herk_lower_c", .uplo = .lower, .tr = .conjugate },
+            };
+            for (herk_ops) |op| {
+                const rows: usize = if (op.tr == .no) n else k;
+                const cols: usize = if (op.tr == .no) k else n;
+                const Ah = try alloc.alloc(T, rows * cols);
+                defer alloc.free(Ah);
+                fill(T, Ah, 6);
+                for (threads) |t| {
+                    var best: f64 = std.math.inf(f64);
+                    for (0..reps + 1) |r| {
+                        @memset(C, zeroVal(T));
+                        const t0 = now();
+                        try B.herkRaw(ws, op.uplo, op.tr, C.ptr, n, Ah.ptr, cols, n, k, ar, br, t);
+                        const dt = elapsedMs(t0, now());
+                        if (r > 0) best = @min(best, dt);
+                    }
+                    try emit("{s}\t{s}\t{d}\t{d}\t{d}\t{d}\t{d}\t{d:.4}\t{d:.2}\n", .{
+                        op.op, tag, t, n, n, k, reps, best, work / (best * 1e6),
+                    });
+                }
+            }
+            const Ah = try alloc.alloc(T, n * k);
+            defer alloc.free(Ah);
+            const Bh = try alloc.alloc(T, n * k);
+            defer alloc.free(Bh);
+            fill(T, Ah, 7);
+            fill(T, Bh, 8);
+            for ([_]jabr.Uplo{ .lower, .upper }) |uplo| {
+                const name = if (uplo == .lower) "her2k_lower" else "her2k_upper";
+                for (threads) |t| {
+                    var best: f64 = std.math.inf(f64);
+                    for (0..reps + 1) |r| {
+                        @memset(C, zeroVal(T));
+                        const t0 = now();
+                        try B.her2kRaw(ws, uplo, .no, C.ptr, n, Ah.ptr, k, Bh.ptr, k, n, k, oneVal(T), br, t);
+                        const dt = elapsedMs(t0, now());
+                        if (r > 0) best = @min(best, dt);
+                    }
+                    try emit("{s}\t{s}\t{d}\t{d}\t{d}\t{d}\t{d}\t{d:.4}\t{d:.2}\n", .{
+                        name, tag, t, n, n, k, reps, best, work / (best * 1e6),
+                    });
+                }
+            }
+        }
+    }
+}
+
+fn benchSymm(
+    comptime T: type,
+    B: type,
+    ws: *B.Workspace,
+    tag: []const u8,
+    threads: []const usize,
+) !void {
+    const ns: usize = 512;
+    const work = 2.0 * @as(f64, @floatFromInt(ns)) * @as(f64, @floatFromInt(ns)) * @as(f64, @floatFromInt(ns));
+    const reps = repsFor(work);
+    const A = try alloc.alloc(T, ns * ns);
+    defer alloc.free(A);
+    const Bm = try alloc.alloc(T, ns * ns);
+    defer alloc.free(Bm);
+    const C = try alloc.alloc(T, ns * ns);
+    defer alloc.free(C);
+    fill(T, Bm, 10);
+    const SymmOp = struct { op: []const u8, herm: bool, side: jabr.Side, uplo: jabr.Uplo };
+    const ops = [_]SymmOp{
+        .{ .op = "symm_left_lower", .herm = false, .side = .left, .uplo = .lower },
+        .{ .op = "symm_right_upper", .herm = false, .side = .right, .uplo = .upper },
+        .{ .op = "hemm_left_lower", .herm = true, .side = .left, .uplo = .lower },
+        .{ .op = "hemm_right_upper", .herm = true, .side = .right, .uplo = .upper },
+    };
+    for (ops) |op| {
+        if (!isComplex(T) and op.herm) continue;
+        if (op.uplo == .lower) fillLower(T, A, ns, 9) else fillUpper(T, A, ns, 9);
+        for (threads) |t| {
+            var best: f64 = std.math.inf(f64);
+            for (0..reps + 1) |r| {
+                @memset(C, zeroVal(T));
+                const t0 = now();
+                if (op.herm) {
+                    try B.hemmRaw(ws, op.side, op.uplo, C.ptr, ns, A.ptr, ns, Bm.ptr, ns, ns, ns, oneVal(T), zeroVal(T), t);
+                } else {
+                    try B.symmRaw(ws, op.side, op.uplo, C.ptr, ns, A.ptr, ns, Bm.ptr, ns, ns, ns, oneVal(T), zeroVal(T), t);
+                }
+                const dt = elapsedMs(t0, now());
+                if (r > 0) best = @min(best, dt);
+            }
+            try emit("{s}\t{s}\t{d}\t{d}\t{d}\t{d}\t{d}\t{d:.4}\t{d:.2}\n", .{
+                op.op, tag, t, ns, ns, ns, reps, best, work / (best * 1e6),
+            });
+        }
+    }
+}
+
+fn benchTri(
+    comptime T: type,
+    B: type,
+    ws: *B.Workspace,
+    tag: []const u8,
+    threads: []const usize,
+) !void {
+    const nt: usize = 512;
+    const nrhs: usize = 64;
+    const A = try alloc.alloc(T, nt * nt);
+    defer alloc.free(A);
+    const X0 = try alloc.alloc(T, nt * nrhs);
+    defer alloc.free(X0);
+    const X = try alloc.alloc(T, nt * nrhs);
+    defer alloc.free(X);
+    fill(T, X0, 12);
+    const left_work = @as(f64, @floatFromInt(nt)) * @as(f64, @floatFromInt(nt)) * @as(f64, @floatFromInt(nrhs));
+    const left_reps = repsFor(left_work);
+    const left_ops = [_]struct {
+        op: []const u8,
+        uplo: jabr.Uplo,
+        tr: jabr.Trans,
+        diag: jabr.Diag,
+        is_trmm: bool,
+    }{
+        .{ .op = "trmm_left_lower", .uplo = .lower, .tr = .no, .diag = .non_unit, .is_trmm = true },
+        .{ .op = "trmm_left_upper", .uplo = .upper, .tr = .no, .diag = .non_unit, .is_trmm = true },
+        .{ .op = "trsm_lower", .uplo = .lower, .tr = .no, .diag = .non_unit, .is_trmm = false },
+        .{ .op = "trsm_upper", .uplo = .upper, .tr = .no, .diag = .non_unit, .is_trmm = false },
+        .{ .op = "trsm_lower_t", .uplo = .lower, .tr = .transpose, .diag = .non_unit, .is_trmm = false },
+        .{ .op = "trsm_lower_unit", .uplo = .lower, .tr = .no, .diag = .unit, .is_trmm = false },
+    };
+    for (left_ops) |op| {
+        if (op.uplo == .lower) fillLower(T, A, nt, 11) else fillUpper(T, A, nt, 11);
+        for (threads) |t| {
+            var best: f64 = std.math.inf(f64);
+            for (0..left_reps + 1) |r| {
+                @memcpy(X, X0);
+                const t0 = now();
+                if (op.is_trmm) {
+                    try B.trmmRaw(ws, .left, op.uplo, op.tr, op.diag, A.ptr, nt, X.ptr, nrhs, nt, nrhs, oneVal(T), t);
+                } else {
+                    try B.trsmRaw(ws, .left, op.uplo, op.tr, op.diag, A.ptr, nt, X.ptr, nrhs, nt, nrhs, oneVal(T), t);
+                }
+                const dt = elapsedMs(t0, now());
+                if (r > 0) best = @min(best, dt);
+            }
+            try emit("{s}\t{s}\t{d}\t{d}\t{d}\t{d}\t{d}\t{d:.4}\t{d:.2}\n", .{
+                op.op, tag, t, nt, nt, nrhs, left_reps, best, left_work / (best * 1e6),
+            });
+        }
+    }
+    // Right-sided TRSM (A is nrhs x nrhs, X is nt x nrhs).
+    const Ar = try alloc.alloc(T, nrhs * nrhs);
+    defer alloc.free(Ar);
+    const right_work = @as(f64, @floatFromInt(nt)) * @as(f64, @floatFromInt(nrhs)) * @as(f64, @floatFromInt(nrhs));
+    const right_reps = repsFor(right_work);
+    for ([_]jabr.Uplo{ .lower, .upper }) |uplo| {
+        const name = if (uplo == .lower) "trsm_right_lower" else "trsm_right_upper";
+        if (uplo == .lower) fillLower(T, Ar, nrhs, 13) else fillUpper(T, Ar, nrhs, 13);
+        for (threads) |t| {
+            var best: f64 = std.math.inf(f64);
+            for (0..right_reps + 1) |r| {
+                @memcpy(X, X0);
+                const t0 = now();
+                try B.trsmRaw(ws, .right, uplo, .no, .non_unit, Ar.ptr, nrhs, X.ptr, nrhs, nt, nrhs, oneVal(T), t);
+                const dt = elapsedMs(t0, now());
+                if (r > 0) best = @min(best, dt);
+            }
+            try emit("{s}\t{s}\t{d}\t{d}\t{d}\t{d}\t{d}\t{d:.4}\t{d:.2}\n", .{
+                name, tag, t, nt, nrhs, nrhs, right_reps, best, right_work / (best * 1e6),
+            });
+        }
+    }
 }
 
 fn benchType(
@@ -69,110 +415,23 @@ fn benchType(
     for (threads) |t| max_t = @max(max_t, t);
     var ws = try B.Workspace.init(alloc, io, max_t);
     defer ws.deinit();
-    // Rows are labelled with the requested thread count, so make sure that
-    // many workers really exist (thread creation can fail under OS limits).
     if (ws.ensureWorkers(max_t) < max_t) {
         std.debug.print("bench_blas3: could only start {d} of {d} worker threads\n", .{ ws.ensureWorkers(max_t), max_t });
         return error.ThreadSpawnFailed;
     }
-
-    const gemm_sizes: []const usize = if (full)
-        &.{ 128, 256, 512, 1024, 2048 }
-    else
-        &.{ 128, 256, 512 };
-    for (gemm_sizes) |n| {
-        const A = try alloc.alloc(T, n * n);
-        defer alloc.free(A);
-        const Bm = try alloc.alloc(T, n * n);
-        defer alloc.free(Bm);
-        const C = try alloc.alloc(T, n * n);
-        defer alloc.free(C);
-        fill(T, A, 1);
-        fill(T, Bm, 2);
-        @memset(C, 0);
-        const work = 2.0 * @as(f64, @floatFromInt(n)) * @as(f64, @floatFromInt(n)) * @as(f64, @floatFromInt(n));
-        const reps = repsFor(work);
-        for (threads) |t| {
-            var best: f64 = std.math.inf(f64);
-            for (0..reps + 1) |r| {
-                const t0 = now();
-                try B.gemmNn(&ws, C.ptr, n, A.ptr, n, Bm.ptr, n, n, n, n, 1, 0, t);
-                const dt = elapsedMs(t0, now());
-                if (r > 0) best = @min(best, dt);
-            }
-            try emit("gemm_nn\t{s}\t{d}\t{d}\t{d}\t{d}\t{d}\t{d:.4}\t{d:.2}\n", .{
-                tag, t, n, n, n, reps, best, work / (best * 1e6),
-            });
-        }
-    }
-
-    // SYRK lower
-    const syrk_cases = [_][2]usize{ .{ 256, 128 }, .{ 512, 256 } };
-    for (syrk_cases) |c| {
-        const n = c[0];
-        const k = c[1];
-        const A = try alloc.alloc(T, n * k);
-        defer alloc.free(A);
-        const C = try alloc.alloc(T, n * n);
-        defer alloc.free(C);
-        fill(T, A, 3);
-        @memset(C, 0);
-        const work = @as(f64, @floatFromInt(n)) * @as(f64, @floatFromInt(n)) * @as(f64, @floatFromInt(k));
-        const reps = repsFor(work);
-        for (threads) |t| {
-            var best: f64 = std.math.inf(f64);
-            for (0..reps + 1) |r| {
-                const t0 = now();
-                try B.syrkLower(&ws, C.ptr, n, A.ptr, k, n, k, 1, 0, t);
-                const dt = elapsedMs(t0, now());
-                if (r > 0) best = @min(best, dt);
-            }
-            try emit("syrk_lower\t{s}\t{d}\t{d}\t{d}\t{d}\t{d}\t{d:.4}\t{d:.2}\n", .{
-                tag, t, n, n, k, reps, best, work / (best * 1e6),
-            });
-        }
-    }
-
-    // TRSM lower/upper
-    for ([_][]const u8{ "trsm_lower", "trsm_upper" }) |op| {
-        const n: usize = 512;
-        const nrhs: usize = 64;
-        const L = try alloc.alloc(T, n * n);
-        defer alloc.free(L);
-        const X0 = try alloc.alloc(T, n * nrhs);
-        defer alloc.free(X0);
-        const X = try alloc.alloc(T, n * nrhs);
-        defer alloc.free(X);
-        if (std.mem.eql(u8, op, "trsm_lower")) fillLower(T, L, n, 4) else fillUpper(T, L, n, 4);
-        fill(T, X0, 5);
-        const work = @as(f64, @floatFromInt(n)) * @as(f64, @floatFromInt(n)) * @as(f64, @floatFromInt(nrhs));
-        const reps = repsFor(work);
-        for (threads) |t| {
-            var best: f64 = std.math.inf(f64);
-            for (0..reps + 1) |r| {
-                @memcpy(X, X0);
-                const t0 = now();
-                if (std.mem.eql(u8, op, "trsm_lower")) {
-                    try B.trsmLower(&ws, L.ptr, n, X.ptr, nrhs, n, nrhs, 1, t);
-                } else {
-                    try B.trsmUpper(&ws, L.ptr, n, X.ptr, nrhs, n, nrhs, 1, t);
-                }
-                const dt = elapsedMs(t0, now());
-                if (r > 0) best = @min(best, dt);
-            }
-            try emit("{s}\t{s}\t{d}\t{d}\t{d}\t{d}\t{d}\t{d:.4}\t{d:.2}\n", .{
-                op, tag, t, n, n, nrhs, reps, best, work / (best * 1e6),
-            });
-        }
-    }
+    try benchGemmSizes(T, B, &ws, tag, threads, full);
+    try benchRankK(T, B, &ws, tag, threads);
+    try benchSymm(T, B, &ws, tag, threads);
+    try benchTri(T, B, &ws, tag, threads);
 }
 
 pub fn main(init: std.process.Init) !void {
     g_io = init.io;
     var full = false;
-    var types_arg: []const u8 = "f64,f32";
+    var types_arg: []const u8 = "f64,f32,c64,c32";
     var threads_arg: []const u8 = "1,4";
-    var args = init.minimal.args.iterate();
+    var args = try init.minimal.args.iterateAllocator(init.gpa);
+    defer args.deinit();
     _ = args.skip();
     while (args.next()) |a| {
         if (std.mem.eql(u8, a, "--full")) {
@@ -198,9 +457,6 @@ pub fn main(init: std.process.Init) !void {
             std.debug.print("bench_blas3: invalid --threads entry '{s}'\n", .{s});
             return error.InvalidArgument;
         };
-        // Rows are labelled with this requested count, so that many workers
-        // must be available. (Kernels never use more workers than they have
-        // row blocks, so small problems may run on fewer — same as Julia.)
         if (builtin.single_threaded and t > 1) {
             std.debug.print("bench_blas3: single-threaded build; use --threads=1\n", .{});
             return error.InvalidArgument;
@@ -212,11 +468,12 @@ pub fn main(init: std.process.Init) !void {
         threads[nt] = t;
         nt += 1;
     }
-    // Validate every type before emitting anything.
     var vit = std.mem.splitScalar(u8, types_arg, ',');
     while (vit.next()) |ts| {
-        if (!std.mem.eql(u8, ts, "f64") and !std.mem.eql(u8, ts, "f32")) {
-            std.debug.print("bench_blas3: unknown --types entry '{s}' (expected f64,f32)\n", .{ts});
+        if (!std.mem.eql(u8, ts, "f64") and !std.mem.eql(u8, ts, "f32") and
+            !std.mem.eql(u8, ts, "c64") and !std.mem.eql(u8, ts, "c32"))
+        {
+            std.debug.print("bench_blas3: unknown --types entry '{s}' (expected f64,f32,c64,c32)\n", .{ts});
             return error.InvalidArgument;
         }
     }
@@ -225,8 +482,12 @@ pub fn main(init: std.process.Init) !void {
     while (it.next()) |ts| {
         if (std.mem.eql(u8, ts, "f64")) {
             try benchType(f64, init.io, "f64", threads[0..nt], full);
-        } else {
+        } else if (std.mem.eql(u8, ts, "f32")) {
             try benchType(f32, init.io, "f32", threads[0..nt], full);
+        } else if (std.mem.eql(u8, ts, "c64")) {
+            try benchType(jabr.ComplexF64, init.io, "c64", threads[0..nt], full);
+        } else {
+            try benchType(jabr.ComplexF32, init.io, "c32", threads[0..nt], full);
         }
     }
 }

@@ -395,3 +395,4 @@ end
 end
 
 include("coverage_matrix.jl")
+include("blas3_extended.jl")
