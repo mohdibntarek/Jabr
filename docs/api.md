@@ -1,13 +1,15 @@
-# Ergonomic matrix API
+# BLAS-3 sugar
 
-The low-level kernels in [BLAS-3 kernels](blas3.md) operate on row-major flat
-buffers with explicit leading dimensions. The sugar layer adds matrix-shaped
-entry points on top of them without replacing or wrapping away the low-level
-API. It adds no copies for supported Julia layouts and negligible overhead for
-Zig `MatrixView` slices.
+The BLAS-3 sugar provides one function per BLAS-3 operation (`gemm!`,
+`syrk!`, `trsm!`, ...) with keyword options. It accepts any `AbstractMatrix`
+in Julia and `MatrixView` slices in Zig. The structure-aware API (`*`,
+`mul!`, `ldiv!`, views and packed matrices) is in the
+[Julia matrix API](julia.md) and the [Zig matrix API](zig.md); it is built on
+these functions. The low-level kernels underneath are in
+[BLAS-3 kernels](blas3.md).
 
-LAPACK and dense factorizations remain out of scope: the sugar layer exposes
-the BLAS-3 operations only.
+The sugar adds no copies for supported Julia layouts and negligible overhead
+for Zig `MatrixView` slices. LAPACK and dense factorizations are out of scope.
 
 ## Julia
 
@@ -17,28 +19,29 @@ available under `Jabr.JuliaBlas3`.
 ### Mutating functions
 
 ```julia
-gemm!(C, A, B; alpha=one(eltype(C)), beta=zero(eltype(C)), threads=1, ws=nothing)
-gemm!(C, A, B, alpha, beta; threads=1, ws=nothing)
-syrk!(C, A; uplo=:L, trans=:N, alpha=one(eltype(C)), beta=zero(eltype(C)), threads=1, ws=nothing)
-syrk!(C, A, alpha, beta; uplo=:L, trans=:N, threads=1, ws=nothing)
-syr2k!(C, A, B; uplo=:L, trans=:N, alpha=one(eltype(C)), beta=zero(eltype(C)), threads=1, ws=nothing)
-herk!(C, A; uplo=:L, trans=:N, alpha=one(real(eltype(C))), beta=zero(real(eltype(C))), threads=1, ws=nothing)
-her2k!(C, A, B; uplo=:L, trans=:N, alpha=one(eltype(C)), beta=zero(real(eltype(C))), threads=1, ws=nothing)
-symm!(C, A, B; side=:L, uplo=:L, alpha=one(eltype(C)), beta=zero(eltype(C)), threads=1, ws=nothing)
-hemm!(C, A, B; side=:L, uplo=:L, alpha=one(eltype(C)), beta=zero(eltype(C)), threads=1, ws=nothing)
-trmm!(A, B; side=:L, uplo=:L, transa=:N, diag=:N, alpha=one(eltype(B)), threads=1, ws=nothing)
-trsm!(A, B; side=:L, uplo=:L, transa=:N, diag=:N, alpha=one(eltype(B)), threads=1, ws=nothing)
+gemm!(C, A, B; alpha=one(eltype(C)), beta=zero(eltype(C)), threads=BLAS.get_num_threads(), ws=nothing)
+gemm!(C, A, B, alpha, beta; threads=BLAS.get_num_threads(), ws=nothing)
+syrk!(C, A; uplo=:L, trans=:N, alpha=one(eltype(C)), beta=zero(eltype(C)), threads=BLAS.get_num_threads(), ws=nothing)
+syrk!(C, A, alpha, beta; uplo=:L, trans=:N, threads=BLAS.get_num_threads(), ws=nothing)
+syr2k!(C, A, B; uplo=:L, trans=:N, alpha=one(eltype(C)), beta=zero(eltype(C)), threads=BLAS.get_num_threads(), ws=nothing)
+herk!(C, A; uplo=:L, trans=:N, alpha=one(real(eltype(C))), beta=zero(real(eltype(C))), threads=BLAS.get_num_threads(), ws=nothing)
+her2k!(C, A, B; uplo=:L, trans=:N, alpha=one(eltype(C)), beta=zero(real(eltype(C))), threads=BLAS.get_num_threads(), ws=nothing)
+symm!(C, A, B; side=:L, uplo=:L, alpha=one(eltype(C)), beta=zero(eltype(C)), threads=BLAS.get_num_threads(), ws=nothing)
+hemm!(C, A, B; side=:L, uplo=:L, alpha=one(eltype(C)), beta=zero(eltype(C)), threads=BLAS.get_num_threads(), ws=nothing)
+trmm!(A, B; side=:L, uplo=:L, transa=:N, diag=:N, alpha=one(eltype(B)), threads=BLAS.get_num_threads(), ws=nothing)
+trsm!(A, B; side=:L, uplo=:L, transa=:N, diag=:N, alpha=one(eltype(B)), threads=BLAS.get_num_threads(), ws=nothing)
+gemmt!(C, A, B, alpha=true, beta=false; uplo=:U, threads=BLAS.get_num_threads(), ws=nothing)
 ```
 
-Each mutating function also accepts `alpha` (and `beta` where applicable) as
+`threads` defaults to `Jabr.BLAS.get_num_threads()`, which is 1 unless changed
+with `Jabr.BLAS.set_num_threads(n)`. Each mutating function also accepts `alpha` (and `beta` where applicable) as
 positional arguments. Options are parsed from symbols, characters, or strings
 (`:L`/`'L'`/`"L"`, `:N`/`'N'`, `:U`, and so on). `transa` and `trans` accept
 `N`/`T`/`C`; `syrk!`/`syr2k!` accept `N`/`T` and `herk!`/`her2k!` accept
 `N`/`C` (with `T` accepted as conjugate transpose for Hermitian variants).
 
-`trsm!` and `trmm!` also accept `LowerTriangular`/`UpperTriangular` wrappers
-(and their `transpose`/`adjoint` wrappers). The wrapper selects the stored
-triangle, and `side`, `transa`, and `diag` compose with it as usual.
+`gemmt!` updates one triangle (`uplo`) of `C = alpha * A * B + beta * C` and
+leaves the other untouched (GEMMT).
 
 ### Non-mutating convenience wrappers
 
@@ -81,50 +84,50 @@ required.
 ### Default workspace and growth policy
 
 When `ws === nothing`, the sugar API uses a workspace cached in
-`task_local_storage()` keyed by `(:jabr_workspace, eltype)`. Each Julia task
-gets its own workspace, so concurrent `Threads.@spawn` tasks never share
-packing buffers. The validated `Workspace{T}` is passed to the low-level
-kernel on every call.
+`task_local_storage()`, keyed by backend and element type:
+`(:jabr_workspace, T)` for the Julia kernels and `(:jabr_zig_workspace, T)`
+for the Zig kernels. A `Jabr.Zig` output selects the Zig backend; any other
+output selects the Julia one. Each Julia task gets its own workspaces, so
+concurrent `Threads.@spawn` tasks never share packing buffers.
 
 The cached workspace grows monotonically: a call with `threads = t` replaces
 the task's cache when its current `max_threads < t`, allocating
 `JuliaBlas3.Workspace(T, t)`. Calls with smaller thread counts reuse the larger
-workspace without shrinking it. Passing an explicit `ws` bypasses the cache;
-it must be a `JuliaBlas3.Workspace{T}` with `ws.max_threads >= threads`.
+workspace without shrinking it. Passing an explicit `ws` bypasses the cache
+and selects the backend by its type. It must be a `JuliaBlas3.Workspace{T}`
+or a `Jabr.Zig.Workspace{T}` (`Jabr.Zig.Workspace{T}(max_threads)`) with
+`ws.max_threads >= threads`.
 
-### Zero-copy matrix wrappers and LinearAlgebra integration
+### Zero-copy matrix wrappers
 
-`RowMajorMatrix` and `ColMajorMatrix` wrap a flat `AbstractVector` with
-`rows`, `cols`, and leading dimension `ld` while implementing `AbstractMatrix`.
-They support indexing, `copy`/`Matrix`/`Array` materialization, `parent`, and
-`pointer` (the first element of the underlying buffer).
+The [layout matrices](julia.md#matrix-types) (`RowMajorMatrix`,
+`ColMajorMatrix` and their Zig counterparts) are first-class operands and
+outputs, and a Zig output runs the Zig kernels. These helpers wrap existing
+storage without copying:
 
 ```julia
 data = vec(permutedims(A))
 rm = rowmajor(data, size(A)...)      # A as a row-major matrix; shares data
-cm = colmajor(A)                     # column-major view of A; shares storage
-unbox(cm)                            # Array view sharing the same memory
-unbox(rm)                            # transpose view sharing the same memory
+cm = colmajor(A)                     # column-major layout matrix sharing A's memory
+unbox(cm)                            # the Matrix over the same memory
+unbox(rm)                            # transpose(Matrix) over the same memory
 ```
 
-`colmajor` accepts column-major strided matrices/views and `transpose` of a
-real `RowMajorMatrix`; `rowmajor` accepts row-major strided matrices/views and
-`transpose`/real `adjoint` of column-major storage. Padded wrappers cannot be
-reshaped zero-copy by `unbox` (it throws `ArgumentError`; use `Matrix(A)` to
-copy). `RowMajorMatrix(A)`/`ColMajorMatrix(A)` construct copies from arbitrary
-`AbstractMatrix` values.
+`colmajor` accepts column-major strided matrices and views, layout matrices,
+and `transpose` of a row-major layout matrix. `rowmajor` accepts row-major
+storage, layout matrices, and `transpose` or real `adjoint` of column-major
+storage. It also wraps a flat vector, with `rowmajor(data, rows, cols; ld)`.
+Both throw `ArgumentError` when a copy would be needed. `unbox` throws for
+padded matrices, which cannot be reshaped zero-copy; use `Matrix(A)` to copy.
 
-For the wrapper types (not for plain `Array` values, to avoid type piracy),
-`LinearAlgebra.mul!`, `lmul!`, `rmul!` route to `gemm!`, and `ldiv!`/`rdiv!`
-with `LowerTriangular`/`UpperTriangular` wrappers containing a `RowMajorMatrix`
-or `ColMajorMatrix` route to `trsm!`. General dense solves still require a
-factorization and are intentionally not provided by this BLAS-3 layer.
+`trsm!`/`trmm!` also accept Jabr's triangular views and LinearAlgebra's
+triangular wrappers. The wrapper selects the stored triangle, and `side`,
+`transa` and `diag` compose with it.
 
 ### Example
 
 ```julia
 using Jabr
-using LinearAlgebra
 
 A = [1.0 2.0 3.0; 4.0 5.0 6.0]
 B = [1.0 0.0; 0.0 1.0; 1.0 1.0]

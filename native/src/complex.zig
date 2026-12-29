@@ -11,7 +11,9 @@ pub fn Complex(comptime Real: type) type {
         if (@typeInfo(Real) != .float)
             @compileError("Complex(Real) expects a floating-point Real type");
     }
-    return struct {
+    // `extern` fixes the {re, im} memory layout so buffers are shared with
+    // C and with Julia's `Complex{T}` through the C ABI.
+    return extern struct {
         re: Real,
         im: Real,
 

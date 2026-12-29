@@ -2404,7 +2404,8 @@ end
     MRv = _mr(T)
     VW = _rvw(T)
     base_i = MRv * kcp
-    if ASYM
+    # A conjugated symmetric operand takes the generic path below.
+    if ASYM && !ACJ
         arscale = alpha != one(T)
         sign = AHERM ? -one(R) : one(R)
         ir = 0
@@ -2667,16 +2668,14 @@ end
                 irow = _padd(panel, base_i + i * kcp)
                 for k in 0:(kc - 1)
                     gk = pc + k
-                    v = if ASYM
+                    raw = if ASYM
                         _sym_read(T, a, lda, gi, gk, UPPER, AHERM)
+                    elseif !ATR
+                        unsafe_load(_padd(a, gi * lda + gk))
                     else
-                        raw = if !ATR
-                            unsafe_load(_padd(a, gi * lda + gk))
-                        else
-                            unsafe_load(_padd(a, gk * lda + gi))
-                        end
-                        ACJ ? _cj(raw) : raw
+                        unsafe_load(_padd(a, gk * lda + gi))
                     end
+                    v = ACJ ? _cj(raw) : raw
                     if alpha != one(T)
                         v = alpha * v
                     end
@@ -2711,7 +2710,7 @@ end
 ) where {T,R,BSYM,BHERM,BTR,BCJ,UPPER}
     NRv = _nr(T)
     VW = _rvw(T)
-    if BSYM
+    if BSYM && !BCJ
         jr = 0
         while jr < nj
             panel = _padd(bpR, ((div(jr, NRv)) * NRv * kcp) * 2)
@@ -2869,16 +2868,14 @@ end
                     if jr + c < nj
                         gk = pc + k
                         gj = jc + jr + c
-                        v = if BSYM
+                        raw = if BSYM
                             _sym_read(T, b, ldb, gk, gj, UPPER, BHERM)
+                        elseif !BTR
+                            unsafe_load(_padd(b, gk * ldb + gj))
                         else
-                            raw = if !BTR
-                                unsafe_load(_padd(b, gk * ldb + gj))
-                            else
-                                unsafe_load(_padd(b, gj * ldb + gk))
-                            end
-                            BCJ ? _cj(raw) : raw
+                            unsafe_load(_padd(b, gj * ldb + gk))
                         end
+                        v = BCJ ? _cj(raw) : raw
                         unsafe_store!(rrow, real(v), c + 1)
                         unsafe_store!(irow, imag(v), c + 1)
                     else
@@ -3738,12 +3735,8 @@ end
         v = A[i * ld + i + 1]
         return cj ? _cj(v) : v
     end
-    if !tr
-        return A[i * ld + j + 1]
-    else
-        v = A[j * ld + i + 1]
-        return cj ? _cj(v) : v
-    end
+    v = tr ? A[j * ld + i + 1] : A[i * ld + j + 1]
+    return cj ? _cj(v) : v
 end
 
 # Generic rank-k single product: product X*Yᵀ where logical X,Y are n×k with
@@ -3858,6 +3851,7 @@ function _symm_generic_rows!(
     ::Type{T}, C::AbstractVector{T}, ldc::Int, A::AbstractVector{T}, lda::Int,
     B::AbstractVector{T}, ldb::Int, m::Int, n::Int, alpha::T, beta::T,
     side_left::Bool, upper::Bool, herm::Bool, worker::Int, nworkers::Int,
+    acj::Bool=false, btr::Bool=false, bcj::Bool=false,
 ) where {T}
     i = worker
     @inbounds while i < m
@@ -3866,12 +3860,14 @@ function _symm_generic_rows!(
             if side_left
                 for q in 0:(m - 1)
                     av = _sym_read_generic(A, lda, i, q, upper, herm)
-                    s = _fmac(alpha * av, B[q * ldb + j + 1], s)
+                    acj && (av = _cj(av))
+                    s = _fmac(alpha * av, _read_logical(B, ldb, btr, bcj, q, j), s)
                 end
             else
                 for q in 0:(n - 1)
                     av = _sym_read_generic(A, lda, q, j, upper, herm)
-                    s = _fmac(alpha * B[i * ldb + q + 1], av, s)
+                    acj && (av = _cj(av))
+                    s = _fmac(alpha * _read_logical(B, ldb, btr, bcj, i, q), av, s)
                 end
             end
             idx = i * ldc + j + 1
@@ -3886,6 +3882,7 @@ function _symm_generic!(
     ::Type{T}, C::AbstractVector{T}, ldc::Int, A::AbstractVector{T}, lda::Int,
     B::AbstractVector{T}, ldb::Int, m::Int, n::Int, alpha::T, beta::T,
     side_left::Bool, upper::Bool, herm::Bool, nt::Int,
+    acj::Bool=false, btr::Bool=false, bcj::Bool=false,
 ) where {T}
     (m == 0 || n == 0) && return nothing
     kk = side_left ? m : n
@@ -3899,12 +3896,12 @@ function _symm_generic!(
     nt = _threadsafe_writes(C) ? min(nt, m) : 1
     if nt <= 1
         _symm_generic_rows!(T, C, ldc, A, lda, B, ldb, m, n, alpha, beta,
-                            side_left, upper, herm, 0, 1)
+                            side_left, upper, herm, 0, 1, acj, btr, bcj)
     else
         @sync for t in 0:(nt - 1)
             Threads.@spawn _symm_generic_rows!(
                 T, C, ldc, A, lda, B, ldb, m, n, alpha, beta,
-                side_left, upper, herm, t, nt,
+                side_left, upper, herm, t, nt, acj, btr, bcj,
             )
         end
     end
@@ -4009,12 +4006,8 @@ end
         v = unsafe_load(_padd(A, i * lda + i))
         return cj ? _cj(v) : v
     end
-    if !tr
-        return unsafe_load(_padd(A, i * lda + j))
-    else
-        v = unsafe_load(_padd(A, j * lda + i))
-        return cj ? _cj(v) : v
-    end
+    v = tr ? unsafe_load(_padd(A, j * lda + i)) : unsafe_load(_padd(A, i * lda + j))
+    return cj ? _cj(v) : v
 end
 
 # Descriptor for a block of op(A) used as the LEFT operand of a GEMM update.
@@ -4022,7 +4015,7 @@ end
     ::Type{T}, A::Ptr{T}, lda::Int, r0::Int, c0::Int, tr::Bool, cj::Bool,
 ) where {T}
     if !tr
-        return (_padd(A, r0 * lda + c0), false, false)
+        return (_padd(A, r0 * lda + c0), false, cj)
     else
         return (_padd(A, c0 * lda + r0), true, cj)
     end
@@ -4033,7 +4026,7 @@ end
     ::Type{T}, A::Ptr{T}, lda::Int, r0::Int, c0::Int, tr::Bool, cj::Bool,
 ) where {T}
     if !tr
-        return (_padd(A, r0 * lda + c0), false, false)
+        return (_padd(A, r0 * lda + c0), false, cj)
     else
         return (_padd(A, c0 * lda + r0), true, cj)
     end
@@ -11382,9 +11375,23 @@ function gemm!(
     _check_gemm_trans(C, lci, A, lai, B, lbi, mi, ni, ki, ta, tb)
     a = T(alpha); b = T(beta)
     nt = _resolve_threads(ws, threads)
-    (mi == 0 || ni == 0) && return C
     atr, acj = _trans_flags(ta)
     btr, bcj = _trans_flags(tb)
+    return _gemm_core!(ws, C, lci, A, lai, atr, acj, B, lbi, btr, bcj,
+                       mi, ni, ki, a, b, nt)
+end
+
+# Flag-based GEMM core shared by the flat-buffer and layout-matrix entry
+# points: C = alpha * op(A) * op(B) + beta * C with row-major storage and
+# independent transpose/conjugate flags per operand (so conjugation without
+# transposition is representable). Arguments are already validated.
+function _gemm_core!(
+    ws::Workspace{T}, C::AbstractVector{T}, lci::Int,
+    A::AbstractVector{T}, lai::Int, atr::Bool, acj::Bool,
+    B::AbstractVector{T}, lbi::Int, btr::Bool, bcj::Bool,
+    mi::Int, ni::Int, ki::Int, a::T, b::T, nt::Int,
+) where {T}
+    (mi == 0 || ni == 0) && return C
     if !_use_packed(T, C, A, B)
         _gemm_generic!(T, C, lci, A, lai, B, lbi, mi, ni, ki, a, b,
                        atr, acj, btr, bcj, nt)
@@ -11478,32 +11485,9 @@ function syrk!(
     _check_syrk_trans(C, lci, A, lai, ni, ki, trc)
     a = T(alpha); b = T(beta)
     nt = _resolve_threads(ws, threads)
-    ni == 0 && return C
     trT = trc == 1
-    if !_use_packed(T, C, A)
-        if ki == 0 || iszero(a)
-            _scale_tri_generic!(T, C, lci, ni, b, upper)
-            return C
-        end
-        _rankk1_generic!(T, C, lci, A, lai, trT, false, A, lai, trT, false,
-                         ni, ki, a, b, upper, nt)
-        return C
-    end
-    GC.@preserve C A ws begin
-        cptr = pointer(C)
-        if ki == 0 || iszero(a)
-            _scale_tri!(T, cptr, lci, ni, b, upper)
-            return C
-        end
-        _scale_tri!(T, cptr, lci, ni, b, upper)
-        ctx = _GemmCtx{T}(
-            cptr, lci, pointer(A), lai, trT, false, false, false,
-            pointer(A), lai, !trT, false, false, false,
-            ni, ni, ki, a, upper ? 2 : 1, upper, pointer(ws.a), pointer(ws.b),
-        )
-        _gemm_packed_core!(ctx, nt)
-    end
-    return C
+    return _rankk_core!(ws, C, lci, ni, ki, b, upper, false, nt,
+                        A, lai, trT, false, A, lai, trT, false, a)
 end
 
 function syrk_lower!(
@@ -11544,38 +11528,9 @@ function syr2k!(
     nt = _resolve_threads(ws, threads)
     ni == 0 && return C
     trT = trc == 1
-    if !_use_packed(T, C, A, B)
-        if ki == 0 || iszero(a)
-            _scale_tri_generic!(T, C, lci, ni, b, upper)
-            return C
-        end
-        _rankk2_generic!(T, C, lci,
-            A, lai, trT, false, B, lbi, trT, false,
-            B, lbi, trT, false, A, lai, trT, false,
-            ni, ki, a, a, b, upper, nt)
-        return C
-    end
-    GC.@preserve C A B ws begin
-        cptr = pointer(C)
-        if ki == 0 || iszero(a)
-            _scale_tri!(T, cptr, lci, ni, b, upper)
-            return C
-        end
-        _scale_tri!(T, cptr, lci, ni, b, upper)
-        mode = upper ? 2 : 1
-        ctx1 = _GemmCtx{T}(
-            cptr, lci, pointer(A), lai, trT, false, false, false,
-            pointer(B), lbi, !trT, false, false, false,
-            ni, ni, ki, a, mode, upper, pointer(ws.a), pointer(ws.b),
-        )
-        ctx2 = _GemmCtx{T}(
-            cptr, lci, pointer(B), lbi, trT, false, false, false,
-            pointer(A), lai, !trT, false, false, false,
-            ni, ni, ki, a, mode, upper, pointer(ws.a), pointer(ws.b),
-        )
-        _gemm_packed_core2!(ctx1, ctx2, nt)
-    end
-    return C
+    return _rankk_core!(ws, C, lci, ni, ki, b, upper, false, nt,
+                        A, lai, trT, false, B, lbi, trT, false, a,
+                        B, lbi, trT, false, A, lai, trT, false, a)
 end
 
 function herk!(
@@ -11605,34 +11560,8 @@ function herk!(
     # Reference BLAS leaves C untouched (diagonal included) in this case.
     (ki == 0 || iszero(a)) && isone(b) && return C
     trC = trc != 0
-    if !_use_packed(T, C, A)
-        if ki == 0 || iszero(a)
-            _scale_tri_generic!(T, C, lci, ni, b, upper)
-            _project_hermitian_diag_generic!(T, C, lci, ni)
-            return C
-        end
-        _rankk1_generic!(T, C, lci, A, lai, trC, trC, A, lai, trC, !trC,
-                         ni, ki, a, b, upper, nt)
-        _project_hermitian_diag_generic!(T, C, lci, ni)
-        return C
-    end
-    GC.@preserve C A ws begin
-        cptr = pointer(C)
-        if ki == 0 || iszero(a)
-            _scale_tri!(T, cptr, lci, ni, b, upper)
-            _project_hermitian_diag!(T, cptr, lci, ni)
-            return C
-        end
-        _scale_tri!(T, cptr, lci, ni, b, upper)
-        ctx = _GemmCtx{T}(
-            cptr, lci, pointer(A), lai, trC, trC, false, false,
-            pointer(A), lai, !trC, !trC, false, false,
-            ni, ni, ki, a, upper ? 2 : 1, upper, pointer(ws.a), pointer(ws.b),
-        )
-        _gemm_packed_core!(ctx, nt)
-        _project_hermitian_diag!(T, cptr, lci, ni)
-    end
-    return C
+    return _rankk_core!(ws, C, lci, ni, ki, b, upper, true, nt,
+                        A, lai, trC, trC, A, lai, trC, !trC, a)
 end
 
 function her2k!(
@@ -11659,40 +11588,65 @@ function her2k!(
     # Reference BLAS leaves C untouched (diagonal included) in this case.
     (ki == 0 || iszero(a)) && isone(b) && return C
     trC = trc != 0
-    if !_use_packed(T, C, A, B)
-        if ki == 0 || iszero(a)
+    return _rankk_core!(ws, C, lci, ni, ki, b, upper, true, nt,
+                        A, lai, trC, trC, B, lbi, trC, !trC, a,
+                        B, lbi, trC, trC, A, lai, trC, !trC, _cj(a))
+end
+
+# Flag-based rank-k core shared by SYRK/SYR2K/HERK/HER2K (flat-buffer and
+# layout-matrix entry points):
+#   C = beta*C + a1 * X1 * Y1ᵀ (+ a2 * X2 * Y2ᵀ)   on the `upper`/lower triangle,
+# where every logical n×k operand is read from row-major storage with its own
+# transpose/conjugate flags. `herm` projects the diagonal onto the reals.
+# Arguments are already validated.
+function _rankk_core!(
+    ws::Workspace{T}, C::AbstractVector{T}, lci::Int, ni::Int, ki::Int, b::T,
+    upper::Bool, herm::Bool, nt::Int,
+    X1::AbstractVector{T}, lx1::Int, x1tr::Bool, x1cj::Bool,
+    Y1::AbstractVector{T}, ly1::Int, y1tr::Bool, y1cj::Bool, a1::T,
+    X2::Union{Nothing,AbstractVector{T}}=nothing, lx2::Int=0, x2tr::Bool=false, x2cj::Bool=false,
+    Y2::Union{Nothing,AbstractVector{T}}=nothing, ly2::Int=0, y2tr::Bool=false, y2cj::Bool=false,
+    a2::T=zero(T),
+) where {T}
+    ni == 0 && return C
+    two = X2 !== nothing
+    if !(two ? _use_packed(T, C, X1, Y1, X2, Y2) : _use_packed(T, C, X1, Y1))
+        if ki == 0 || iszero(a1)
             _scale_tri_generic!(T, C, lci, ni, b, upper)
-            _project_hermitian_diag_generic!(T, C, lci, ni)
-            return C
+        elseif two
+            _rankk2_generic!(T, C, lci, X1, lx1, x1tr, x1cj, Y1, ly1, y1tr, y1cj,
+                             X2, lx2, x2tr, x2cj, Y2, ly2, y2tr, y2cj,
+                             ni, ki, a1, a2, b, upper, nt)
+        else
+            _rankk1_generic!(T, C, lci, X1, lx1, x1tr, x1cj, Y1, ly1, y1tr, y1cj,
+                             ni, ki, a1, b, upper, nt)
         end
-        _rankk2_generic!(T, C, lci,
-            A, lai, trC, trC, B, lbi, trC, !trC,
-            B, lbi, trC, trC, A, lai, trC, !trC,
-            ni, ki, a, _cj(a), b, upper, nt)
-        _project_hermitian_diag_generic!(T, C, lci, ni)
+        herm && _project_hermitian_diag_generic!(T, C, lci, ni)
         return C
     end
-    GC.@preserve C A B ws begin
+    GC.@preserve C X1 Y1 X2 Y2 ws begin
         cptr = pointer(C)
-        if ki == 0 || iszero(a)
-            _scale_tri!(T, cptr, lci, ni, b, upper)
-            _project_hermitian_diag!(T, cptr, lci, ni)
-            return C
-        end
         _scale_tri!(T, cptr, lci, ni, b, upper)
-        mode = upper ? 2 : 1
-        ctx1 = _GemmCtx{T}(
-            cptr, lci, pointer(A), lai, trC, trC, false, false,
-            pointer(B), lbi, !trC, !trC, false, false,
-            ni, ni, ki, a, mode, upper, pointer(ws.a), pointer(ws.b),
-        )
-        ctx2 = _GemmCtx{T}(
-            cptr, lci, pointer(B), lbi, trC, trC, false, false,
-            pointer(A), lai, !trC, !trC, false, false,
-            ni, ni, ki, _cj(a), mode, upper, pointer(ws.a), pointer(ws.b),
-        )
-        _gemm_packed_core2!(ctx1, ctx2, nt)
-        _project_hermitian_diag!(T, cptr, lci, ni)
+        if !(ki == 0 || iszero(a1))
+            mode = upper ? 2 : 1
+            # Packed operands: A = X (n×k), B = Yᵀ (k×n), so B toggles `tr`.
+            ctx1 = _GemmCtx{T}(
+                cptr, lci, pointer(X1), lx1, x1tr, x1cj, false, false,
+                pointer(Y1), ly1, !y1tr, y1cj, false, false,
+                ni, ni, ki, a1, mode, upper, pointer(ws.a), pointer(ws.b),
+            )
+            if two
+                ctx2 = _GemmCtx{T}(
+                    cptr, lci, pointer(X2), lx2, x2tr, x2cj, false, false,
+                    pointer(Y2), ly2, !y2tr, y2cj, false, false,
+                    ni, ni, ki, a2, mode, upper, pointer(ws.a), pointer(ws.b),
+                )
+                _gemm_packed_core2!(ctx1, ctx2, nt)
+            else
+                _gemm_packed_core!(ctx1, nt)
+            end
+        end
+        herm && _project_hermitian_diag!(T, cptr, lci, ni)
     end
     return C
 end
@@ -11738,10 +11692,25 @@ function _symm_impl!(
     _check_symm(C, lci, A, lai, B, lbi, mi, ni; side_left=side_left)
     a = T(alpha); b = T(beta)
     nt = _resolve_threads(ws, threads)
+    return _symm_core!(ws, C, lci, A, lai, false, B, lbi, false, false,
+                       mi, ni, a, b, side_left, upper, herm, nt)
+end
+
+# Flag-based SYMM/HEMM core shared by the flat-buffer and layout-matrix entry
+# points. `A` is the stored symmetric/Hermitian triangle (`upper`), optionally
+# conjugated (`acj`); `B` is read with its own transpose/conjugate flags.
+# Arguments are already validated.
+function _symm_core!(
+    ws::Workspace{T}, C::AbstractVector{T}, lci::Int,
+    A::AbstractVector{T}, lai::Int, acj::Bool,
+    B::AbstractVector{T}, lbi::Int, btr::Bool, bcj::Bool,
+    mi::Int, ni::Int, a::T, b::T, side_left::Bool, upper::Bool, herm::Bool,
+    nt::Int,
+) where {T}
     (mi == 0 || ni == 0) && return C
     if !_use_packed(T, C, A, B)
         _symm_generic!(T, C, lci, A, lai, B, lbi, mi, ni, a, b,
-                       side_left, upper, herm, nt)
+                       side_left, upper, herm, nt, acj, btr, bcj)
         return C
     end
     GC.@preserve C A B ws begin
@@ -11754,14 +11723,14 @@ function _symm_impl!(
         _scale_full!(T, cptr, lci, mi, ni, b)
         if side_left
             ctx = _GemmCtx{T}(
-                cptr, lci, pointer(A), lai, false, false, true, herm,
-                pointer(B), lbi, false, false, false, false,
+                cptr, lci, pointer(A), lai, false, acj, true, herm,
+                pointer(B), lbi, btr, bcj, false, false,
                 mi, ni, kk, a, 0, upper, pointer(ws.a), pointer(ws.b),
             )
         else
             ctx = _GemmCtx{T}(
-                cptr, lci, pointer(B), lbi, false, false, false, false,
-                pointer(A), lai, false, false, true, herm,
+                cptr, lci, pointer(B), lbi, btr, bcj, false, false,
+                pointer(A), lai, false, acj, true, herm,
                 mi, ni, kk, a, 0, upper, pointer(ws.a), pointer(ws.b),
             )
         end
@@ -12049,6 +12018,49 @@ function _tri_threaded!(
     return nothing
 end
 
+# Flag-based TRMM/TRSM core shared by the flat-buffer and layout-matrix entry
+# points: X = alpha * op(A) * X (left) or alpha * X * op(A) (right), solved
+# in place for TRSM. `upper_stored` is the stored triangle of A; `tr`/`cj` are
+# independent, so conjugation without transposition is supported. Arguments
+# are already validated.
+function _tri_core!(
+    ws::Workspace{T}, A::AbstractVector{T}, lai::Int, X::AbstractVector{T},
+    lxi::Int, mi::Int, ni::Int, a::T, side_left::Bool, upper_stored::Bool,
+    tr::Bool, cj::Bool, unit::Bool, nt::Int, is_trmm::Bool,
+) where {T}
+    (mi == 0 || ni == 0) && return X
+    upper = tr ? !upper_stored : upper_stored
+    if !_use_packed(T, A, X)
+        if is_trmm
+            if !iszero(a)
+                _trmm_generic_direct!(T, A, lai, X, lxi, mi, ni, a,
+                                      side_left, upper, tr, cj, unit)
+            else
+                @inbounds for i in 0:(mi - 1), j in 0:(ni - 1)
+                    X[i * lxi + j + 1] = zero(T)
+                end
+            end
+        else
+            _trsm_generic!(T, A, lai, X, lxi, mi, ni, a, side_left, upper,
+                           tr, cj, unit)
+        end
+        return X
+    end
+    GC.@preserve A X ws begin
+        xptr = pointer(X)
+        if iszero(a)
+            _scale_full!(T, xptr, lxi, mi, ni, zero(T))
+            return X
+        end
+        if a != one(T)
+            _scale_full!(T, xptr, lxi, mi, ni, a)
+        end
+        _tri_threaded!(T, ws, A, lai, X, lxi, mi, ni, side_left,
+                       tr, cj, unit, upper, nt, is_trmm)
+    end
+    return X
+end
+
 function trmm!(
     ws::Workspace{T}, A::AbstractVector{T}, lda::Integer,
     B::AbstractVector{T}, ldb::Integer, m::Integer, n::Integer,
@@ -12071,33 +12083,9 @@ function trmm!(
     _check_tri(B, lbi, A, lai, mi, ni; side_left=side_left)
     a = T(alpha)
     nt = _resolve_threads(ws, threads)
-    (mi == 0 || ni == 0) && return B
     tr = trc != 0; cj = trc == 2
-    upper = tr ? !upper_stored : upper_stored
-    if !_use_packed(T, A, B)
-        if !iszero(a)
-            _trmm_generic_direct!(T, A, lai, B, lbi, mi, ni, a,
-                                  side_left, upper, tr, cj, unit)
-        else
-            @inbounds for i in 0:(mi - 1), j in 0:(ni - 1)
-                B[i * lbi + j + 1] = zero(T)
-            end
-        end
-        return B
-    end
-    GC.@preserve A B ws begin
-        bptr = pointer(B)
-        if iszero(a)
-            _scale_full!(T, bptr, lbi, mi, ni, zero(T))
-            return B
-        end
-        if a != one(T)
-            _scale_full!(T, bptr, lbi, mi, ni, a)
-        end
-        _tri_threaded!(T, ws, A, lai, B, lbi, mi, ni, side_left,
-                       tr, cj, unit, upper, nt, true)
-    end
-    return B
+    return _tri_core!(ws, A, lai, B, lbi, mi, ni, a, side_left, upper_stored,
+                      tr, cj, unit, nt, true)
 end
 
 function trsm!(
@@ -12122,27 +12110,9 @@ function trsm!(
     _check_tri(X, lxi, A, lai, mi, ni; side_left=side_left)
     a = T(alpha)
     nt = _resolve_threads(ws, threads)
-    (mi == 0 || ni == 0) && return X
     tr = trc != 0; cj = trc == 2
-    upper = tr ? !upper_stored : upper_stored
-    if !_use_packed(T, A, X)
-        _trsm_generic!(T, A, lai, X, lxi, mi, ni, a, side_left, upper,
-                       tr, cj, unit)
-        return X
-    end
-    GC.@preserve A X ws begin
-        xptr = pointer(X)
-        if iszero(a)
-            _scale_full!(T, xptr, lxi, mi, ni, zero(T))
-            return X
-        end
-        if a != one(T)
-            _scale_full!(T, xptr, lxi, mi, ni, a)
-        end
-        _tri_threaded!(T, ws, A, lai, X, lxi, mi, ni, side_left,
-                       tr, cj, unit, upper, nt, false)
-    end
-    return X
+    return _tri_core!(ws, A, lai, X, lxi, mi, ni, a, side_left, upper_stored,
+                      tr, cj, unit, nt, false)
 end
 
 function trsm_lower!(

@@ -397,3 +397,20 @@ end
 include("coverage_matrix.jl")
 include("blas3_extended.jl")
 include("api.jl")
+# CI builds libjabr and sets JABR_REQUIRE_ZIG=1 so the Zig-backend tests
+# below cannot be skipped silently.
+if get(ENV, "JABR_REQUIRE_ZIG", "") == "1"
+    @testset "libjabr is available" begin
+        @test Jabr.Zig.isavailable()
+    end
+end
+
+include("layout.jl")
+
+# Ports of LinearAlgebra's BLAS-level test suites, run against both Jabr
+# backends (the Zig parts are skipped when libjabr is not built).
+include("linalg/blas.jl")
+include("linalg/matmul.jl")
+include("linalg/triangular.jl")
+include("linalg/symmetric.jl")
+include("linalg/structured.jl")

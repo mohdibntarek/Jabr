@@ -1,0 +1,147 @@
+# C ABI
+
+`libjabr` exports the whole Zig API through a C ABI, so any language with a C
+FFI can call it: C, C++, Julia (this is how `Jabr.Zig` works), Python
+`ctypes`, Rust and others. The header is `native/include/jabr.h`, and the ABI
+version is 2 (`jabr_version()`).
+
+```sh
+cd native
+zig build lib          # zig-out/lib/libjabr.{so,dylib,dll,a} and zig-out/include/jabr.h
+zig build c-example    # builds and runs examples/usage.c against the shared library
+```
+
+The library links the system C library, so its worker threads are ordinary
+pthreads that coexist with the host's runtime. It installs no signal
+handlers.
+
+## Conventions
+
+**Scalar types and prefixes.** Every function exists once per scalar type,
+prefixed `jabr_<t>_`:
+
+| `t` | C type | `t` | C type |
+|---|---|---|---|
+| `f16` | `_Float16` | `c16` | `jabr_c16 {_Float16 re, im}` |
+| `f32` | `float` | `c32` | `jabr_c32 {float re, im}` |
+| `f64` | `double` | `c64` | `jabr_c64 {double re, im}` |
+| `f80` | `jabr_f80` (16 opaque bytes) | `c80` | `jabr_c80` |
+| `f128` | `jabr_f128` (16 opaque bytes) | `c128` | `jabr_c128` |
+
+The complex structs are layout-compatible with C99 `_Complex` and Julia's
+`Complex{T}`. Scalars (`alpha`, `beta`, ...) are passed by pointer. Functions
+whose results are real, such as `nrm2`, `asum`, the cosine of `rot`/`rotg` and
+the parameters of `rotm`/`rotmg`, use the real type `R` of `T`.
+
+**Status codes.** Every routine returns `jabr_status`: `JABR_OK`,
+`JABR_OUT_OF_MEMORY`, `JABR_DIMENSION_MISMATCH`, `JABR_INVALID_THREAD_COUNT`
+or `JABR_INVALID_ARGUMENT`. `jabr_status_string(s)` describes a code. Null
+pointers and invalid flags return `JABR_INVALID_ARGUMENT`; nothing aborts.
+
+**Matrices.** A `jabr_matrix {data, rows, cols, ld, layout}` describes a
+caller-owned buffer in `JABR_ROW_MAJOR` (element `data[i*ld + j]`) or
+`JABR_COL_MAJOR` (element `data[j*ld + i]`) layout. Operands of one call may
+use any mix of layouts, and nothing is copied. Outputs must not overlap
+inputs.
+
+**Vectors.** A `jabr_vector {data, len, inc}` has a signed stride with BLAS
+semantics. `data` points at the lowest-addressed element; for `inc < 0`,
+element `k` lives at `data[(len-1-k)*|inc|]`. `inc` must be nonzero unless
+`len == 0`.
+
+**Operations.** `op_*` arguments take `JABR_OP_N`, `JABR_OP_T`, `JABR_OP_J`
+(conjugate) or `JABR_OP_C` (conjugate transpose). Conjugation is the identity
+for real types.
+
+**Band storage** (`gbmv`, `sbmv`, `tbmv`, `tbsv`). An `m × n` band matrix with
+`kl` sub- and `ku` super-diagonals is a `(kl+ku+1) × n` `jabr_matrix` `ab`
+(either layout) with `A(i, j) = ab(ku + i - j, j)`. The symmetric, Hermitian
+and triangular forms take `k` diagonals of the `upper` triangle or of the
+lower one.
+
+**Packed storage** (`spmv`, `spr`, `spr2`, `tpmv`, `tpsv`, `spmm`, `tpmm`,
+`tpsm`). One triangle of an `n × n` matrix, `n(n+1)/2` contiguous elements,
+packed column by column: `A(i, j) = ap[i + j(j+1)/2]` (upper, `i ≤ j`) or
+`ap[i + (2n-j-1)j/2]` (lower, `i ≥ j`). To use row-by-row packing, pass the
+opposite `upper`, toggle `conj_a` for Hermitian matrices, and toggle the
+transpose bit of `op_a` for triangular matrices.
+
+**Workspaces and threads.** The level-3 routines and `gemmt` take a
+`jabr_workspace *` created per scalar type with
+`jabr_<t>_workspace_create(max_threads, &ws)` and released with
+`jabr_<t>_workspace_destroy`. A workspace serves one call at a time, so use
+one per thread for concurrent calls. `threads` must be in
+`1..max_threads`. Levels 1 and 2 and the packed matrix routines need no
+workspace and run single-threaded.
+
+## Functions
+
+Level 3 (workspace, multi-threaded):
+
+| Function | Operation |
+|---|---|
+| `gemm(ws, c, a, op_a, b, op_b, alpha, beta, threads)` | `C = α op(A) op(B) + β C` |
+| `gemmt(ws, c, upper, a, op_a, b, op_b, alpha, beta, threads)` | one triangle of the same |
+| `rankk(ws, c, upper, herm, a, op_a, b, op_b, alpha, beta, threads)` | SYRK/SYR2K/HERK/HER2K: `b == NULL` selects the rank-k form |
+| `symm(ws, c, a, upper, herm, conj_a, b, op_b, alpha, beta, side_left, threads)` | SYMM/HEMM |
+| `trmm(ws, a, upper, op_a, unit, x, alpha, side_left, threads)`, `trsm(...)` | TRMM / TRSM in place |
+
+Levels 1 and 2:
+
+| Function | Operation |
+|---|---|
+| `dotu(x, y, out)`, `dotc(x, y, out)` | `Σ x y`, `Σ conj(x) y` |
+| `nrm2(x, out)`, `asum(x, out)` | Euclidean norm (overflow-safe), `Σ(\|re\| + \|im\|)` |
+| `iamax(x, out)` | 1-based index of max `\|re\| + \|im\|`, 0 when empty |
+| `axpy(alpha, x, y)`, `axpby(alpha, x, beta, y)`, `scal(alpha, x)` | |
+| `copy(x, y)`, `swap(x, y)` | |
+| `rot(x, y, c, s)`, `rotg(a, b, c, s)` | plane rotation, Givens construction |
+| `rotm(x, y, param)`, `rotmg(d1, d2, x1, y1, param)` | modified Givens (real types only) |
+| `gemv(a, op_a, x, y, alpha, beta)`, `gbmv(ab, m, kl, ku, op_a, ...)` | `y = α op(A) x + β y` |
+| `symv(a, upper, herm, conj_a, x, y, alpha, beta)`, `sbmv(ab, k, ...)`, `spmv(ap, n, ...)` | symmetric/Hermitian `y = α S x + β y` |
+| `trmv(a, upper, op_a, unit, x)`, `trsv(...)`, `tbmv(ab, k, ...)`, `tbsv`, `tpmv(ap, n, ...)`, `tpsv` | triangular product/solve |
+| `ger(a, x, y, alpha, conj_y)` | `A += α x yᵀ` (`yᴴ` when `conj_y`) |
+| `syr(a, upper, herm, x, alpha)`, `spr(ap, n, ...)` | `S += α x xᵀ` (`x xᴴ` when `herm`) |
+| `syr2(a, upper, herm, x, y, alpha)`, `spr2(ap, n, ...)` | symmetric/Hermitian rank-2 update |
+
+Packed matrix-matrix:
+
+| Function | Operation |
+|---|---|
+| `spmm(ap, n, upper, herm, conj_a, b, c, alpha, beta, side_left)` | `C = α S B + β C` or `α B S + β C` |
+| `tpmm(ap, n, upper, op_a, unit, x, alpha, side_left)`, `tpsm(...)` | packed triangular product / solve in place |
+
+`f80`/`f128` helpers let languages without these types reproduce Zig's
+arithmetic exactly. Each takes `t = f80` or `t = f128`:
+
+- conversions: `jabr_<t>_from_f64`, `to_f64`, `from_i64`, `to_i64`
+- arithmetic: `add`, `sub`, `mul`, `div`, `rem`, `fma`, `sqrt`
+- rounding: `trunc`, `floor`, `ceil`, `round`
+- comparison: `cmp`
+- text: `parse`, `format` (shortest round-trip decimal)
+
+`jabr_scalar_size(name)` and `jabr_scalar_align(name)` report the size and
+alignment of a scalar type by name.
+
+## Example
+
+```c
+#include "jabr.h"
+
+double ap[] = {1, 2, 3};                 /* S = [1 2; 2 3], upper, packed */
+double x[] = {1, 1}, y[2];
+jabr_vector X = {x, 2, 1}, Y = {y, 2, 1};
+double one = 1, zero = 0;
+jabr_f64_spmv(ap, 2, 1, 0, 0, &X, &Y, &one, &zero);   /* y = [3, 5] */
+
+jabr_workspace *ws;
+jabr_f64_workspace_create(4, &ws);
+jabr_matrix A = {a, m, k, k, JABR_ROW_MAJOR}, B = {b, k, n, k, JABR_COL_MAJOR};
+jabr_matrix C = {c, m, n, m, JABR_COL_MAJOR};
+jabr_f64_gemm(ws, &C, &A, JABR_OP_N, &B, JABR_OP_N, &one, &zero, 4);
+jabr_f64_workspace_destroy(ws);
+```
+
+`native/examples/usage.c` is a complete program. It compiles with
+`-Wall -Wextra -Werror` against the header, and `zig build c-example` runs it
+in CI.

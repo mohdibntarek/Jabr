@@ -18,8 +18,13 @@ const OUT = joinpath(ROOT, "docs", "site")
 
 const PAGES = [
     ("index", "Overview", joinpath(ROOT, "docs", "index.md")),
-    ("api", "Ergonomic API", joinpath(ROOT, "docs", "api.md")),
+    ("julia", "Julia matrix API", joinpath(ROOT, "docs", "julia.md")),
+    ("blas", "Jabr.BLAS", joinpath(ROOT, "docs", "blas.md")),
+    ("zig", "Zig matrix API", joinpath(ROOT, "docs", "zig.md")),
+    ("capi", "C ABI", joinpath(ROOT, "docs", "capi.md")),
+    ("api", "BLAS-3 sugar", joinpath(ROOT, "docs", "api.md")),
     ("architecture", "Architecture", joinpath(ROOT, "docs", "architecture.md")),
+    ("blas12", "BLAS-1/2 kernels", joinpath(ROOT, "docs", "blas12.md")),
     ("blas3", "BLAS-3 kernels", joinpath(ROOT, "docs", "blas3.md")),
     ("benchmarking", "Benchmarking", joinpath(ROOT, "docs", "benchmarking.md")),
     ("comparison", "Library comparison", joinpath(ROOT, "docs", "comparison.md")),
@@ -185,6 +190,26 @@ function rewrite_links(html::String)
     return replace(html, r"href=\"([^\"]*?/)?([^/\"#]+)\.md(#[^\"]*)?\"" => s"href=\"\2.html\3\"")
 end
 
+# GitHub-style heading ids, so `page.md#some-heading` links work on the site
+# as they do on GitHub: lowercase text, punctuation dropped, spaces to
+# hyphens, and `-1`, `-2`, ... suffixes for repeated headings.
+function add_heading_ids(html::String)
+    seen = Dict{String,Int}()
+    return replace(html, r"<h([1-6])>(.*?)</h\1>"s => function (m)
+        mm = match(r"<h([1-6])>(.*?)</h\1>"s, m)
+        level, inner = mm.captures
+        text = replace(inner, r"<[^>]+>" => "")
+        text = replace(text, "&amp;" => "&", "&lt;" => "<", "&gt;" => ">", "&#39;" => "'", "&quot;" => "\"")
+        slug = lowercase(text)
+        slug = replace(slug, r"[^\p{L}\p{N}\s_-]" => "")
+        slug = replace(strip(slug), r"\s" => "-")
+        n = get(seen, slug, 0)
+        seen[slug] = n + 1
+        id = n == 0 ? slug : "$(slug)-$(n)"
+        return "<h$(level) id=\"$(id)\">$(inner)</h$(level)>"
+    end)
+end
+
 function page_title(html::String, fallback::String)
     m = match(r"<h1>(.*?)</h1>"s, html)
     m === nothing && return fallback
@@ -198,7 +223,7 @@ const SOURCE_URL = "https://github.com/mohdibntarek/Jabr"
 function render_page(slug, title, source, current)
     md = Markdown.parse(read(source, String))
     body = sprint(io -> show(io, MIME("text/html"), md))
-    body = highlight_code_blocks(rewrite_links(body))
+    body = add_heading_ids(highlight_code_blocks(rewrite_links(body)))
     ptitle = page_title(body, title)
     nav = join([begin
         cls = name == current ? " class=\"active\"" : ""

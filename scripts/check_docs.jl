@@ -47,6 +47,8 @@ for f in (
     "benchmark/bench_blas3.jl", "test/runtests.jl", "test/coverage_matrix.jl",
     "test/api.jl", "test/blas3_extended.jl", "scripts/build_docs.jl",
     "scripts/highlight.jl", "examples/usage.jl", "native/examples/usage.zig",
+    "native/examples/usage.c", "native/include/jabr.h", "test/layout.jl",
+    "docs/julia.md", "docs/blas.md", "docs/zig.md", "docs/capi.md", "docs/blas12.md",
 )
     check_file(f)
 end

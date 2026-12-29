@@ -79,8 +79,9 @@ rm(x::AbstractMatrix) = Jabr.RowMajorMatrix(vec(permutedims(x)), size(x)...)
         @test pointer(parent(rmT)) == pointer(A)
         @test Matrix(unbox(rmT)) == transpose(A)
         @test strides(rmT) == (4, 1)
-        @test similar(rmT) isa Matrix{T}
-        @test similar(rmT, Float32) isa Matrix{Float32}
+        @test similar(rmT) isa RowMajorMatrix{T}
+        @test similar(rmT, Float32) isa RowMajorMatrix{Float32}
+        @test similar(rmT, Float32, 3) isa Vector{Float32}
 
         # explicit construction and copies
         rA = rm(A)

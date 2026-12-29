@@ -95,7 +95,9 @@ jobs:
                 benchmark/*)
                   ;; # benchmark harnesses: run manually, never in CI
                 native/*)
-                  zig=true ;;
+                  # The Julia tests also exercise libjabr (Jabr.Zig).
+                  zig=true
+                  julia=true ;;
                 src/*|test/*|examples/*|Project.toml|Manifest.toml)
                   julia=true ;;
                 *)
@@ -160,6 +162,9 @@ jobs:
           done
       - name: Run usage example
         run: cd native && zig build example
+      # Builds libjabr and runs the C example against jabr.h.
+      - name: Run C ABI example
+        run: cd native && zig build c-example
       # Compile-only check that the benchmark CLI still builds; benchmarks
       # themselves are run manually, never in CI.
       - name: Check benchmark CLI compiles
@@ -170,7 +175,7 @@ jobs:
     needs: changes
     if: needs.changes.outputs.julia == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 60
     steps:
       # actions/checkout initializes a SHA-1 repository and cannot fetch from
       # this SHA-256 repository, so check out the commit manually.
@@ -185,12 +190,20 @@ jobs:
         uses: julia-actions/setup-julia@v2
         with:
           version: ${{ env.JULIA_VERSION }}
+      # libjabr backs the Jabr.Zig types; without it those tests are skipped.
+      - name: Set up Zig
+        uses: mlugg/setup-zig@v2
+        with:
+          version: ${{ env.ZIG_VERSION }}
+      - name: Build libjabr
+        run: cd native && zig build lib
       - name: Instantiate
         run: julia --startup-file=no --project=. -e 'using Pkg; Pkg.instantiate()'
       - name: Run Julia tests
         env:
           JULIA_NUM_THREADS: '4'
           JABR_REQUIRE_THREADS: '1'
+          JABR_REQUIRE_ZIG: '1'
         run: julia --startup-file=no --project=. -e 'using Pkg; Pkg.test()'
       - name: Run usage example
         env:
