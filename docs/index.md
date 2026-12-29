@@ -2,7 +2,7 @@
 
 > **This repository is fully vibe coded.** All implementations were written from scratch using only permissively licensed sources and academic literature; no copyleft or non-permissively licensed software was consulted or copied.
 
-Jabr is a matrix algebra library in Julia and Zig. It contains ergonomic matrix APIs (zero-copy matrix views, column-major Julia mapping, default workspaces) and independent native BLAS-3 implementations in both languages (GEMM, SYRK/SYR2K/HERK/HER2K, SYMM/HEMM, TRMM and TRSM, real and complex), their tests, benchmarks against OpenBLAS and each other at 1 and 4 threads, and static docs/CI. Source code: https://github.com/mohdibntarek/Jabr
+Jabr is a matrix algebra library in Julia and Zig. It contains ergonomic matrix APIs (zero-copy matrix views, column-major Julia mapping, default workspaces) and independent native BLAS-3 implementations in both languages (GEMM, SYRK/SYR2K/HERK/HER2K, SYMM/HEMM, TRMM and TRSM, real and complex), their tests, benchmarks against OpenBLAS and each other at 1 and 4 threads, and static docs/CI. Source code: [github.com/mohdibntarek/Jabr](https://github.com/mohdibntarek/Jabr)
 
 ## Guides
 
