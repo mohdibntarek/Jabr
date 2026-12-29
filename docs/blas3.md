@@ -1,48 +1,81 @@
 # BLAS-3 kernels
 
-Both implementations provide the same five operations on row-major flat buffers
-with explicit leading dimensions (`ld` in elements):
+Both implementations cover the real and complex BLAS-3 kernel surface on
+row-major flat buffers with explicit leading dimensions (`ld` in elements) and
+explicit dimensions (`m`, `n`, `k`):
 
-| Operation | Contract |
-|---|---|
-| `gemm_nn!` | `C = α·A·B + β·C`, `A` is `m×k`, `B` is `k×n`, `C` is `m×n` |
-| `gemm_nt!` | `C = α·A·Bᵀ + β·C`, `A` is `m×k`, `B` is `n×k` |
-| `syrk_lower!` | lower triangle of `C = α·A·Aᵀ + β·C`, `A` is `n×k` |
-| `trsm_lower!` | solve `L·X = α·B` for lower-triangular `L` |
-| `trsm_upper!` | solve `U·X = α·B` for upper-triangular `U` |
+| Family | Entry points (Julia / Zig) | Contract |
+|---|---|---|
+| GEMM | `gemm!` / `gemmRaw`, `gemm_nn!` / `gemmNn`, `gemm_nt!` / `gemmNt`, `gemm_tn!` / `gemmTn`, `gemm_tt!` / `gemmTt` | `C = α·op(A)·op(B) + β·C`, with `op(A)` in `{A, Aᵀ, Aᴴ}` |
+| SYRK | `syrk!`, `syrk_lower!`, `syrk_upper!` / `syrkRaw`, `syrkLower`, `syrkUpper` | lower/upper triangle of `C = α·op(A)·op(A)ᵀ + β·C` with `op(A)∈{A, Aᵀ}` |
+| SYR2K | `syr2k!` / `syr2kRaw` | triangle of `C = α·op(A)·op(B)ᵀ + α·op(B)·op(A)ᵀ + β·C` |
+| HERK | `herk!` / `herkRaw` | Hermitian triangle of `C = α·op(A)·op(A)ᴴ + β·C`, real `α,β`, `op(A)∈{A, Aᴴ}` |
+| HER2K | `her2k!` / `her2kRaw` | Hermitian triangle of `C = α·op(A)·op(B)ᴴ + conj(α)·op(B)·op(A)ᴴ + β·C`, real `β` |
+| SYMM / HEMM | `symm!`, `hemm!` / `symmRaw`, `hemm` | `C = α·A·B + β·C` (`side='L'`) or `α·B·A + β·C` (`side='R'`), symmetric/Hermitian `A` |
+| TRMM | `trmm!` / `trmmRaw` | `B = α·op(A)·B` or `α·B·op(A)`, all `side/uplo/trans/diag` |
+| TRSM | `trsm!`, `trsm_lower!`, `trsm_upper!` / `trsmRaw`, `trsmLower`, `trsmUpper` | solve `op(A)·X = α·B` or `X·op(A) = α·B`, all `side/uplo/trans/diag` |
 
-Leading dimensions must satisfy `ld >= columns` (and `ldb >= k` for the
-transposed operand in `gemm_nt!`). Padding columns are never read or written.
+Options use BLAS-compatible characters in Julia (`'N'/'T'/'C'`, `'L'/'U'`,
+`'L'/'R'`, `'N'/'U'`) and enums in Zig (`Trans.no/.transpose/.conjugate`,
+`Uplo.lower/.upper`, `Side.left/.right`, `Diag.non_unit/.unit`). For complex
+scalars, `'C'`/`.conjugate` conjugates the stored operand in addition to
+transposing it. Hermitian outputs force diagonal entries real. Leading
+dimensions must satisfy `ld >= max(columns, 1)` for the stored orientation
+(e.g. `lda >= m` for a transposed operand); padding columns are never read or
+written.
 
 ## Algorithm structure
 
-### SIMD path (`Float32`/`Float64`)
+### Real SIMD path (`Float32`/`Float64`)
 
 Both implementations use Goto/BLIS-style five-loop blocking:
 
-1. Cache blocks `NC = 512`, `KC = 256`, `MC = 96` (`SB = 96` for SYRK).
-2. Packed A micro-panels (`MR = 6 × KCP`, `KUNROLL = 4`) and packed B
-   micro-panels (`KCP × NR`, `NR = 2·VW`, with `VW = 4` f64 / `8` f32).
-3. `6 × (2·VW)` register microkernel (`12` vector accumulators): Julia uses
-   `NTuple{VW,T}` accumulators that LLVM vectorizes; Zig uses `@Vector(VW,Real)`
-   and `@mulAdd`.
-4. `α` is folded into packed A; `β` is applied on the first k-block and later
-   k-blocks accumulate. `syrk_lower!` writes only the lower triangle.
-
-`trsm_lower!`/`trsm_upper!` use 64-row blocked substitution plus `gemm_nn!`
-trailing updates.
+1. Cache blocks are derived at comptime in Zig from the target architecture and
+   cache hierarchy (`native/src/blas3_config.zig`; `KC/MC/NC` tuned per type,
+   with AVX2/AVX-512 register tiles) and mirrored in Julia's typed blocking
+   helpers (`KC = 1024/2048`, `MC = 288/384`, `NC = 2304` for f64/f32).
+2. Packed A micro-panels (`MR × KCP`, `KUNROLL` padded) and packed B
+   micro-panels (`KCP × NR`, `NR = NRV × VW`, with `VW = 4` f64 / `8` f32);
+   register tile shapes are selected by a load/register model (e.g. f64
+   `4×12` and f32 `6×16` on AVX2).
+3. Fast full-tile microkernels add directly into pre-scaled `C`; partial edge
+   tiles and masked triangle tiles use a bounds-aware store path. `α` is folded
+   into packed A (or the left operand); `β` scaling is applied once on the
+   output (or selected triangle) before accumulation.
+4. Complex `ComplexF32`/`ComplexF64` operands use the same packed/blocked
+   drivers with split real/imaginary packed panels and vectorized complex
+   microkernels (`(a·b).re = aᵣbᵣ − aᵢbᵢ`, `(a·b).im = aᵣbᵢ + aᵢbᵣ`), so
+   conjugation/transposition happens during packing with no extra copies.
+5. Threading partitions output columns (GEMM/SYMM/SYRK/SYMM families) or
+   independent solution columns/rows (TRMM/TRSM) into disjoint strips; every
+   output element is produced by one worker with the same k-ascending order as
+   the serial path, so results are bitwise identical across thread counts.
+6. TRSM uses blocked/recursive triangular solves with packed GEMM trailing
+   updates; above `TRSM_REC_MIN` the solve splits recursively (deep-k GEMMs)
+   and TRMM recursively splits its triangular multiply. TRSM divides by the
+   diagonal (never a reciprocal), preserving subnormal behavior; TRSM/TRMM
+   diagonal block kernels vectorize across right-hand-side columns.
 
 ### Generic scalar path
 
-Jabr's Julia implementation supports scalar types closed under `+`, `-`,
-`*`, `/` (floating-point, complex, `BigFloat`, dual numbers…) via scalar
-fallback loops; integer and `Bool` element types are not supported. It is tested with
-`BigFloat`, `Float16`, and `ComplexF64`. Note `syrk_lower!` computes `A·Aᵀ`
-(not the Hermitian `A·Aᴴ`) for complex inputs. Zig's `jabr.Blas3(T)` supports any custom scalar at comptime
-via `ScalarOps(T)`; the generic microkernel is `4×4` scalar accumulators using
-the same packed/blocked driver. Custom Zig types must be commutative (the
-kernels reorder products freely; quaternion-like types are not supported) and
-implement static methods:
+Jabr's Julia implementation supports scalar types closed under `+`, `-`, `*`,
+`/` (floating-point, `Float16`, `Complex`, `BigFloat`, rationals, dual
+numbers, …) via scalar fallback loops; integer and `Bool` element types are not
+supported. `conj` is used for `'C'`/Hermitian operations and `real` projects
+Hermitian diagonals; real-like scalar types normally inherit identity `conj`
+from Base. `syrk!` computes the non-conjugated symmetric `op(A)·op(A)ᵀ` (use
+`herk!` for `A·Aᴴ`). The generic path applies `α` to the left operand before
+the dot product (matching the packed paths) and preserves the same
+triangle/padding and `α=0`/`β=0` semantics. Strided and non-`Vector` storage
+also take this path.
+
+Zig's `jabr.Blas3(T)` is comptime-generic: `f32`/`f64` select SIMD
+microkernels, `ComplexF32`/`ComplexF64` (re-exported as `jabr.Complex(Float)`)
+select complex SIMD microkernels, and every other scalar uses a generic scalar
+microkernel through `scalar_ops.ScalarOps(T)` with the same packed/blocked
+driver and threading. Custom scalar types must be commutative (the kernels
+reorder products freely; quaternion-like types are not supported) and
+implement:
 
 ```zig
 const MyScalar = struct {
@@ -56,27 +89,31 @@ const MyScalar = struct {
     pub fn neg(a: MyScalar) MyScalar { ... }
     pub fn isZero(a: MyScalar) bool { ... }
     pub fn isOne(a: MyScalar) bool { ... }
+    // Optional complex-like support (used by conj / Hermitian variants):
+    // pub const Base = RealPartType;
+    // pub fn fromReal(r: Base) MyScalar { ... }
+    // pub fn conj(a: MyScalar) MyScalar { ... }
+    // pub fn realPart(a: MyScalar) MyScalar { ... }
 };
-
-const B = jabr.Blas3(MyScalar);
-var ws = try B.Workspace.init(allocator, io, 4); // io: concurrency-capable std.Io; 4 = max_threads
-try B.gemmNn(&ws, c, ldc, a, lda, b, ldb, m, n, k, MyScalar.one(), MyScalar.zero(), 4);
 ```
 
-Built-in Zig floats `f16`, `f80`, `f128`, `c_longdouble` work with the same
-`jabr.Blas3(T)` entry point without implementing a protocol. The Zig tests
-include `f16` and a custom `Dual` type through GEMM, SYRK, and TRSM, plus
-compile-time instantiation for wider built-in floats.
+Real-like custom types may omit the four optional complex helpers: `conj` and
+`realPart` then default to the identity. Complex-like types must provide
+`Base`, `fromReal`, and `conj` (and `realPart` for Hermitian diagonal
+projection); the built-in `jabr.Complex(Float)` type implements them all.
 
 ## Current limits
 
-- Zig `f32`/`f64` use `@Vector(4,f64)` / `@Vector(8,f32)` SIMD microkernels;
-  generic scalar types use the scalar microkernel.
-- Julia `Float32`/`Float64` use the SIMD path when every buffer has unit
-  stride (a `Vector`, or a unit-stride view of an `Array`); strided
-  views, other `AbstractVector`s, and other element types use the much slower
+- LAPACK/factorization routines (Cholesky, LU, QR, …) are intentionally outside
+  this BLAS-3 kernel layer.
+- Zig `f32`/`f64` and complex types use `@Vector` microkernels; generic scalar
+  types use the scalar microkernel.
+- Julia `Float32`/`Float64`/`ComplexF32`/`ComplexF64` use packed SIMD when every
+  buffer has unit stride (a `Vector`, or a unit-stride view of an `Array`);
+  strided views, other `AbstractVector`s, and other element types use the
   generic scalar fallback.
 - TRSM does not skip zero off-diagonal coefficients, so `0·Inf`/`0·NaN`
   propagate as IEEE arithmetic dictates on every path. Paths differ in
-  summation order, so results agree up to rounding (near overflow, one path
-  may stay finite where another gives `Inf`).
+  summation order, so results agree up to rounding.
+- OpenBLAS batched GEMM (`?gemm_batch`) and `?gemmt` are OpenBLAS extensions
+  and are not implemented; all standard BLAS-3 routines above are covered.

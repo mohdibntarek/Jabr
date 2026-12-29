@@ -40,9 +40,11 @@ implementations.
 |---|---|
 | `Project.toml` | Julia package `Jabr`; empty `[deps]`, `Test` only as test extra |
 | `src/Jabr.jl` | Module root; includes `blas3_julia.jl` |
-| `src/blas3_julia.jl` | `Jabr.JuliaBlas3`: row-major GEMM/SYRK/TRSM kernels, workspaces, SIMD + generic scalar paths, threading |
+| `src/blas3_julia.jl` | `Jabr.JuliaBlas3`: full BLAS-3 kernels (GEMM/SYRK/SYR2K/HERK/HER2K/SYMM/HEMM/TRMM/TRSM), real+complex SIMD and generic scalar paths, threading |
 | `native/build.zig` | Zig build: `zig build test`, `zig build bench` (native benchmark CLI), `zig build example` (runs the usage example) |
-| `native/src/jabr.zig` | Zig library root `jabr`: comptime-generic `Blas3(Real)` kernels, tests |
+| `native/src/jabr.zig` | Zig library root `jabr`: comptime-generic `Blas3(Real)` kernels, real/complex SIMD, full BLAS-3 API, tests |
+| `native/src/blas3_config.zig` | Comptime CPU architecture/cache model and blocking/tile selection |
+| `native/src/complex.zig` | Dependency-free complex scalar type implementing `ScalarOps` |
 | `native/src/scalar_ops.zig` | Comptime scalar-ops protocol (`ScalarOps(T)`) for generic types |
 | `native/src/pool.zig` | Persistent worker pool for threaded Zig macro-kernel jobs |
 | `native/bench/bench_blas3.zig` | Native Zig benchmark CLI emitting TSV metrics |
@@ -51,7 +53,7 @@ implementations.
 | `native/examples/usage.zig` | Zig usage example shown in the docs; run in CI |
 | `examples/usage.jl` | Julia usage example shown in the docs; run in CI |
 | `benchmark/bench_blas3.jl` | Runs Julia + OpenBLAS reference + native Zig CLI, merges 1/4-thread tables |
-| `test/runtests.jl` | Julia tests: f32/f64, generic types, threaded equivalence, errors; includes `test/coverage_matrix.jl` |
+| `test/runtests.jl` | Julia tests: f32/f64, complex, generic types, threaded equivalence, errors; includes `test/coverage_matrix.jl` and `test/blas3_extended.jl` |
 | `docs/` | Markdown documentation (architecture, kernels, benchmarks) |
 | `scripts/check_docs.jl` | Dependency-free docs validation (files, fences, links) |
 | `scripts/build_docs.jl` | Dependency-free static HTML renderer using Julia stdlib `Markdown` |
@@ -62,26 +64,29 @@ implementations.
 
 ## Julia architecture (`src/`)
 
-`Jabr.JuliaBlas3` exposes one immutable workspace type (its buffers are reused scratch space) and five mutating kernel
-entry points:
+`Jabr.JuliaBlas3` exposes one immutable workspace type (its buffers are reused
+scratch space) and the full BLAS-3 mutating kernel surface:
 
 - `Workspace(T, max_threads)`:
-  - for `T ∈ {Float32,Float64}` allocates `max_threads` packed-A panels and one
-    shared packed-B panel;
+  - for `T ∈ {Float32,Float64,ComplexF32,ComplexF64}` allocates per-thread
+    packed-A panels and a shared/partitioned packed-B panel sized for
+    concurrent column strips and triangular solves;
   - for generic scalar `T` allocates only metadata (generic path does not pack).
-- Public kernels: `gemm_nn!`, `gemm_nt!`, `syrk_lower!`, `trsm_lower!`,
-  `trsm_upper!`.
+- Public kernels: `gemm!` (+ `gemm_nn!`/`gemm_nt!`/`gemm_tn!`/`gemm_tt!`),
+  `syrk!` (+ `syrk_lower!`/`syrk_upper!`), `syr2k!`, `herk!`, `her2k!`,
+  `symm!`, `hemm!`, `trmm!`, `trsm!` (+ `trsm_lower!`/`trsm_upper!`).
 - All kernels validate dimensions/leading dimensions, convert `α`/`β` to `T`,
   require `1 ≤ threads ≤ workspace.max_threads` (else `ArgumentError`),
   resolve `nt = min(threads, Threads.nthreads())`, and dispatch:
-  1. **SIMD path** (`Float32`/`Float64` with every buffer a `Vector` or a
-     unit-stride view of an `Array`): pack panels, run the LLVM-vectorized
-     `NTuple` microkernel; macro-tiles are split over MC-row blocks and
-     executed with `Threads.@spawn` tasks (never more tasks than blocks).
-  2. **Generic scalar path** (all other element types, and Float32/Float64
-     strided views or other `AbstractVector`s): direct scalar loops over
-     row-major buffers with row-interleaved task parallelism for GEMM/SYRK
-     when `C` is a `StridedArray` (serial otherwise, e.g. `BitVector`).
+  1. **SIMD path** (`Float32`/`Float64`/`ComplexF32`/`ComplexF64` with every
+     buffer a `Vector` or a unit-stride view of an `Array`): pack panels, run
+     the LLVM-vectorized `NTuple` microkernel (split real/imaginary panels for
+     complex); output columns are split into disjoint strips executed with
+     `Threads.@spawn` tasks (never more tasks than output panels).
+  2. **Generic scalar path** (all other element types, and strided views or
+     other `AbstractVector`s): direct scalar loops over row-major buffers with
+     row-interleaved task parallelism for GEMM/rank-k/SYMM when `C` is a
+     `StridedArray` (serial otherwise, e.g. `BitVector`).
      Tested with `BigFloat`, `Float16`, and `ComplexF64`. Element types must
      be closed under `+`, `-`, `*`, `/` (floating-point, complex, `BigFloat`,
      dual numbers…); `Bool`/integer element types are not supported.
@@ -104,20 +109,26 @@ reusable but not safe for concurrent callers.
   panels, one shared packed-B panel, and the workspace's worker pool. `io` (a
   concurrency-capable `std.Io`, e.g. `std.process.Init.io`) drives the pool's
   synchronization; `deinit` joins the pool's threads.
-- Public methods mirror Julia: `gemmNn`, `gemmNt`, `syrkLower`, `trsmLower`,
-  `trsmUpper`. Like Julia, a thread count outside `1..max_threads` is rejected
+- Public methods mirror Julia with BLAS-compatible enums: `gemm`, `gemmNn`,
+  `gemmNt`, `gemmTn`, `gemmTt`, `syrk`, `syrkLower`, `syrkUpper`, `syr2k`,
+  `herk`, `her2k`, `symm`, `hemm`, `trmm`, `trsm`, `trsmLower`, `trsmUpper`.
+  Like Julia, a thread count outside `1..max_threads` is rejected
   (`error.InvalidThreadCount`). The accepted count is then capped at
   `pool.max_workers` (16), whereas Julia caps at `Threads.nthreads()`.
 - TRSM with `alpha = 0` zero-fills `X` (matching the Julia SIMD and generic
   paths) rather than multiplying through, so stale `NaN`/`Inf` are cleared.
-- `comptime use_simd = (Real == f32 or Real == f64)` selects:
-  - `Simd.kernel` using `@Vector(4,f64)` / `@Vector(8,f32)` register tiles and
-    `@mulAdd`;
-  - `ukernelScalar` using the `ScalarOps(Real)` protocol for all other types.
+- `comptime use_simd = (Real == f32 or Real == f64)` selects real SIMD
+  microkernels (`@Vector` register tiles + `@mulAdd`); `Real` of
+  `jabr.ComplexF32`/`ComplexF64` selects split real/imaginary vector
+  microkernels with the same packed/blocked drivers; all other scalars use
+  `ukernelScalar` through `ScalarOps(Real)`.
 - `scalar_ops.zig` provides built-in float operations automatically and checks
   custom types at comptime for `zero`, `one`, `add`, `sub`, `mul`, `div`,
-  `mulAdd`, `neg`, `isZero`, `isOne`. Generic types are monomorphized; there is
-  no runtime type dispatch.
+  `mulAdd`, `neg`, `isZero`, `isOne`; optional `Base`/`fromReal`/`conj`/
+  `realPart` add complex-like semantics for `C`/Hermitian operations. Generic
+  types are monomorphized; there is no runtime type dispatch.
+- `blas3_config.zig` detects the target architecture/caches at comptime and
+  derives microkernel shapes and packed-panel blocks (`MC/KC/NC/KUNROLL`).
 - Threaded macro-kernel jobs use `ws.pool.run(job, nt)` from `pool.zig`
   (persistent condition-variable workers spawned lazily up to the largest
   thread count requested, never more than `max_workers - 1`; the calling
@@ -131,11 +142,10 @@ reusable but not safe for concurrent callers.
 - **Storage:** row-major flat buffers with leading dimensions in elements.
   Matrix `A` is `m×k` with row stride `lda >= k`; padding columns are never
   read or written.
-- **Kernels:**
-  - `gemm_nn!`: `C(m×n) = α·A(m×k)·B(k×n) + β·C`
-  - `gemm_nt!`: `C(m×n) = α·A(m×k)·B(n×k)ᵀ + β·C`
-  - `syrk_lower!`: lower triangle of `C(n×n) = α·A(n×k)·Aᵀ + β·C`
-  - `trsm_lower!` / `trsm_upper!`: solve `L·X = α·B` / `U·X = α·B`
+- **Kernels:** GEMM with all `N`/`T`/`C` orientations; SYRK/SYR2K/HERK/HER2K
+  with lower/upper and transpose/conjugate variants; SYMM/HEMM left/right;
+  TRMM/TRSM with all side/uplo/trans/diag combinations. See
+  [BLAS-3 kernels](blas3.md) for exact contracts.
 - **Cache blocking:** Goto/BLIS-style `NC=512`, `KC=256`, `MC=96`, `SB=96`,
   `MR=6`, `NR=2·VW`, `KUNROLL=4`; `α` is folded into packed A and `β` is
   applied on the first k-block.

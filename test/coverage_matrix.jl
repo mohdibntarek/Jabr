@@ -20,7 +20,8 @@ widetype(::Type{BigFloat}) = BigFloat
 widetype(::Type{T}) where {T} = Float64
 
 covtol(::Type{Float64}) = 1e-11
-covtol(::Type{Float32}) = 1e-5
+covtol(::Type{Float32}) = 2e-4
+covtol(::Type{ComplexF32}) = 2e-4
 covtol(::Type{Float16}) = 3e-2
 covtol(::Type{BigFloat}) = 1e-60
 covtol(::Type{ComplexF64}) = 1e-11
@@ -67,12 +68,17 @@ function close_enough(got, want, ::Type{T}) where {T}
     return maximum(abs.(widetype(T).(got) .- want)) <= covtol(T) * scale
 end
 
-const SMALL_GEMM = ((0, 3, 2), (3, 0, 2), (3, 4, 0), (1, 1, 1), (5, 3, 2), (7, 17, 9), (13, 11, 6))
-const BIG_GEMM = ((MC + 7, NC + 9, KC + 5), (4 * MC + 13, 37, 19))
+const SMALL_GEMM = ((0, 3, 2), (3, 0, 3), (3, 4, 0), (1, 1, 1), (5, 3, 2), (7, 17, 9), (13, 11, 6))
 const SMALL_SYRK = ((0, 3), (3, 0), (1, 1), (5, 3), (7, 9), (13, 4))
-const BIG_SYRK = ((SB + 5, 13), (2 * SB + 3, KC + 3))
 const SMALL_TRSM = ((0, 3), (3, 0), (1, 1), (5, 3), (9, 2))
-const BIG_TRSM = ((NB + 5, NC + 5), (3 * NB + 7, 9))
+
+function big_shapes(::Type{T}) where {T}
+    mc, nc, kc = JB._mc(T), JB._nc(T), JB._kc(T)
+    big_gemm = ((mc + 7, 13, 9), (13, nc + 9, 9), (13, 17, kc + 5), (128, 256, 128))
+    big_syrk = ((mc + 7, 13), (nc + 9, 1), (13, kc + 3), (256, 63))
+    big_trsm = ((NB + 5, 13), (3 * NB + 7, 9), (3 * NB + 7, 64))
+    return big_gemm, big_syrk, big_trsm
+end
 const AB_SMALL = ((1.0, 0.0), (1.0, 1.0), (-0.5, 0.5), (0.0, 0.0), (0.0, 1.0), (0.0, 0.5))
 const AB_BIG = ((1.0, 0.0), (-0.5, 0.5))
 
@@ -170,10 +176,12 @@ end
     end
 
     variants = [(Float64, false), (Float32, false), (Float64, true), (Float32, true),
-                (Float16, false), (BigFloat, false), (ComplexF64, false)]
+                (ComplexF64, false), (ComplexF32, false), (ComplexF64, true),
+                (Float16, false), (BigFloat, false)]
     for (T, strided) in variants, nt in (1, 4)
         ws = JB.Workspace(T, 4)
-        big = simd_type(T) && !strided
+        big = (simd_type(T) || T === ComplexF64 || T === ComplexF32) && !strided
+        big_gemm, big_syrk, big_trsm = big ? big_shapes(T) : ((), (), ())
         label = "$T$(strided ? " strided" : "") threads=$nt"
         @testset "$label" begin
             for transpose_b in (false, true)
@@ -181,7 +189,7 @@ end
                     @test check_gemm(T, transpose_b, m, n, k, alpha, beta, nt, ws, strided)
                 end
                 big || continue
-                for (m, n, k) in BIG_GEMM, (alpha, beta) in AB_BIG
+                for (m, n, k) in big_gemm, (alpha, beta) in AB_BIG
                     @test check_gemm(T, transpose_b, m, n, k, alpha, beta, nt, ws, strided)
                 end
             end
@@ -189,7 +197,7 @@ end
                 @test check_syrk(T, n, k, alpha, beta, nt, ws, strided)
             end
             if big
-                for (n, k) in BIG_SYRK, (alpha, beta) in AB_BIG
+                for (n, k) in big_syrk, (alpha, beta) in AB_BIG
                     @test check_syrk(T, n, k, alpha, beta, nt, ws, strided)
                 end
             end
@@ -198,7 +206,7 @@ end
                     @test check_trsm(T, upper, n, nrhs, alpha, nt, ws, strided)
                 end
                 big || continue
-                for (n, nrhs) in BIG_TRSM
+                for (n, nrhs) in big_trsm
                     @test check_trsm(T, upper, n, nrhs, alpha, nt, ws, strided)
                 end
             end

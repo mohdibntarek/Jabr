@@ -10,9 +10,11 @@
 BLAS-3 implementations in Julia and Zig:
 
 - **Julia package:** `Jabr.JuliaBlas3` — pure-Julia packed/blocked kernels with
-  a `Float32`/`Float64` SIMD fast path and a generic scalar fallback.
+  `Float32`/`Float64` SIMD fast paths, packed SIMD `ComplexF32`/`ComplexF64`
+  kernels, and a generic scalar fallback.
 - **Zig library:** `jabr` (`native/src/jabr.zig`) — comptime-generic `Blas3(T)`:
-  `f32`/`f64` use `@Vector` microkernels; other types use a generic scalar
+  `f32`/`f64` use `@Vector` microkernels, `ComplexF32`/`ComplexF64` use split
+  real/imaginary vector microkernels, and other types use a generic scalar
   microkernel through `scalar_ops.ScalarOps(T)`.
 - **Independent tests:** `Pkg.test()` tests the Julia implementation;
   `zig build test` tests the Zig implementation (including `f16` and a custom
@@ -50,6 +52,8 @@ src/
 native/
   build.zig             Zig build (`test`, `bench`, `example`)
   src/jabr.zig          pure-Zig comptime-generic BLAS-3 kernels
+  src/blas3_config.zig  comptime CPU geometry/blocking model
+  src/complex.zig       dependency-free complex scalar for generic BLAS-3
   src/scalar_ops.zig    scalar-ops protocol for generic Zig types
   src/pool.zig          persistent worker pool for threaded kernels
   bench/bench_blas3.zig native Zig benchmark CLI (TSV output)
@@ -64,6 +68,7 @@ scripts/build_docs.jl   static HTML docs renderer
 scripts/highlight.jl    build-time syntax highlighting for the docs
 test/runtests.jl        Julia tests (includes coverage_matrix.jl)
 test/coverage_matrix.jl every kernel × type × threads 1/4 × edge shapes
+test/blas3_extended.jl  full BLAS-3 variant coverage (complex/conjugated, etc.)
 ```
 
 ## Build, test, benchmark
@@ -96,13 +101,19 @@ julia --startup-file=no scripts/build_docs.jl   # -> docs/site/index.html
 ## API
 
 Both implementations operate on **row-major flat buffers** with explicit
-leading dimensions in elements (`ld >= columns`) and provide:
+leading dimensions in elements (`ld >= columns`) and cover the full BLAS-3
+surface (LAPACK/factorizations are intentionally out of scope):
 
-- `gemm_nn!` — `C = α·A·B + β·C`
-- `gemm_nt!` — `C = α·A·Bᵀ + β·C`
-- `syrk_lower!` — lower triangle of `C = α·A·Aᵀ + β·C`
-- `trsm_lower!` / `trsm_upper!` — left triangular solves `L·X = α·B` /
-  `U·X = α·B`
+- GEMM: `gemm!` / `gemmNn`-style entry points with `N`/`T`/`C` orientations
+  (real and complex), plus `gemm_nn!`, `gemm_nt!`, `gemm_tn!`, `gemm_tt!`
+- Symmetric/Hermitian rank-k: `syrk!`, `syr2k!`, `herk!`, `her2k!` with
+  lower/upper and non-transposed/transposed/conjugated variants
+- Symmetric/Hermitian matrix multiply: `symm!`, `hemm!` (left/right, lower/upper)
+- Triangular multiply/solve: `trmm!`, `trsm!` (all side/uplo/trans/diag
+  combinations), plus `trsm_lower!` / `trsm_upper!` compatibility wrappers
+- Generic scalar semantics: Julia uses `conj` and `real` for `C`/Hermitian
+  operations; Zig extends `ScalarOps(T)` with optional `conj`/`realPart`/`Base`/
+  `fromReal`, provided by the bundled `jabr.Complex(Float)` type.
 
 ### Julia
 

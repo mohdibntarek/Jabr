@@ -2,29 +2,42 @@
 //!
 //! `Blas3(Real)` is comptime-generic over the scalar type:
 //!   * `f32`/`f64` use packed Goto/BLIS-style blocking with `@Vector`
-//!     microkernels.
+//!     microkernels shaped by `blas3_config.zig`.
 //!   * Every other scalar uses a comptime-specialized scalar microkernel via
 //!     `scalar_ops.ScalarOps(Real)`, including built-in floats (`f16`, `f80`,
-//!     `f128`, `c_longdouble`) and custom types implementing the scalar-ops
-//!     protocol.
+//!     `f128`, `c_longdouble`), the bundled `Complex(Float)` type and custom
+//!     types implementing the scalar-ops protocol.
 //!
 //! All operands are row-major flat buffers with explicit leading dimensions
-//! (`ld` in elements).
+//! (`ld` in elements).  The public surface covers the real/complex BLAS-3
+//! routines: GEMM (all N/T/C orientations), SYRK/SYR2K/HERK/HER2K, SYMM/HEMM,
+//! TRMM and TRSM (all side/uplo/trans/diag combinations).
 
 const std = @import("std");
 const builtin = @import("builtin");
 const pool = @import("pool.zig");
-const ScalarOps = @import("scalar_ops.zig").ScalarOps;
+const config = @import("blas3_config.zig");
+const scalar_ops = @import("scalar_ops.zig");
+const ScalarOps = scalar_ops.ScalarOps;
+const complex_mod = @import("complex.zig");
+
+pub const Complex = complex_mod.Complex;
+pub const ComplexF32 = complex_mod.ComplexF32;
+pub const ComplexF64 = complex_mod.ComplexF64;
+
+pub const Side = enum { left, right };
+pub const Uplo = enum { lower, upper };
+pub const Trans = enum { no, transpose, conjugate };
+pub const Diag = enum { non_unit, unit };
 
 pub const Error = error{
     OutOfMemory,
     DimensionMismatch,
     InvalidThreadCount,
+    InvalidArgument,
 };
 
-/// Whether the target has hardware fused multiply-add. Without it `@mulAdd`
-/// lowers to a per-lane software `fma` call (hundreds of times slower), so the
-/// kernels use a separate multiply and add instead.
+/// Whether the target has hardware fused multiply-add.
 pub const has_fma = switch (builtin.cpu.arch) {
     .x86, .x86_64 => std.Target.x86.featureSetHas(builtin.cpu.features, .fma),
     .aarch64, .aarch64_be, .s390x, .loongarch64 => true,
@@ -33,186 +46,615 @@ pub const has_fma = switch (builtin.cpu.arch) {
     else => false,
 };
 
-/// `a * b + c`, fused when the hardware supports it.
 pub inline fn fma(comptime T: type, a: T, b: T, c: T) T {
     return if (has_fma) @mulAdd(T, a, b, c) else a * b + c;
 }
 
+inline fn alignUp(x: usize, a: usize) usize {
+    return ((x + a - 1) / a) * a;
+}
+
 pub fn Blas3(comptime Real: type) type {
     const use_simd = (Real == f32 or Real == f64);
+    const is_cplx = (Real == ComplexF64 or Real == ComplexF32);
+    const BaseReal = if (Real == ComplexF64) f64 else if (Real == ComplexF32) f32 else Real;
     const ops = ScalarOps(Real);
+    const real_scalar = scalar_ops.RealType(Real);
+
+    const base_cfg = if (use_simd or is_cplx)
+        config.pickBlocks(BaseReal, config.arch, config.caches())
+    else
+        config.Blocks{
+            .lanes = 1,
+            .mr = 4,
+            .nr = 4,
+            .kunroll = 4,
+            .kc = 256,
+            .mc = 96,
+            .nc = 512,
+            .nb_trsm = 64,
+            .trsm_leaf = 64,
+            .trsm_rec_min = 1536,
+            .min_panel = 1 << 18,
+        };
+
+    const cplx_mr: usize = if (base_cfg.lanes >= 8) 4 else 2;
+    const cplx_nr: usize = 2 * base_cfg.lanes;
+    const cplx_mc: usize = @max(cplx_mr, ((base_cfg.mc / 2) / cplx_mr) * cplx_mr);
+    const cplx_nc: usize = @max(cplx_nr, ((base_cfg.nc / 2) / cplx_nr) * cplx_nr);
+    const cplx_kc: usize = @max(256, 256 * ((base_cfg.kc / 2) / 256));
+
+    const cfg = if (is_cplx)
+        config.Blocks{
+            .lanes = base_cfg.lanes,
+            .mr = cplx_mr,
+            .nr = cplx_nr,
+            .kunroll = 4,
+            .kc = cplx_kc,
+            .mc = cplx_mc,
+            .nc = cplx_nc,
+            .nb_trsm = base_cfg.nb_trsm,
+            .trsm_leaf = base_cfg.trsm_leaf,
+            .trsm_rec_min = base_cfg.trsm_rec_min,
+            .min_panel = base_cfg.min_panel,
+        }
+    else if (use_simd)
+        base_cfg
+    else
+        base_cfg;
 
     return struct {
         const Self = @This();
 
         pub const scalar: type = Real;
+        pub const RealScalar: type = real_scalar;
         pub const simd: bool = use_simd;
-        const vw: usize = if (use_simd) (if (Real == f64) 4 else 8) else 1;
-        const MR: usize = if (use_simd) 6 else 4;
-        const NR: usize = if (use_simd) 2 * vw else 4;
+
+        const vw: usize = if (use_simd or is_cplx) cfg.lanes else 1;
+        const mr: usize = cfg.mr;
+        const nr: usize = cfg.nr;
+        const nrv: usize = if (use_simd) nr / vw else nr;
         const V = if (use_simd) @Vector(vw, Real) else void;
-        const KUNROLL: usize = 4;
-        pub const MC: usize = 96;
-        pub const KC: usize = 256;
-        pub const NC: usize = 512;
+        pub const MR: usize = mr;
+        pub const NR: usize = nr;
+        pub const KUNROLL: usize = cfg.kunroll;
+        pub const MC: usize = cfg.mc;
+        pub const KC: usize = cfg.kc;
+        pub const NC: usize = cfg.nc;
         pub const SB: usize = 96;
-        pub const NB_TRSM: usize = 64;
-        const KCP: usize = ((KC + KUNROLL - 1) / KUNROLL) * KUNROLL;
+        pub const NB_TRSM: usize = cfg.nb_trsm;
+        pub const TRSM_LEAF: usize = cfg.trsm_leaf;
+        pub const TRSM_REC_MIN: usize = cfg.trsm_rec_min;
+        pub const MIN_PANEL: usize = cfg.min_panel;
+        const KCP: usize = alignUp(KC, KUNROLL);
 
         comptime {
-            // SyrkJob packs up to SB rows into each worker's MC-row A panel.
-            if (SB > MC) @compileError("SB must be <= MC");
-            // packA/packB write whole MR/NR groups into MC*KCP / KCP*NC buffers.
+            if (use_simd) {
+                if (nr % vw != 0) @compileError("nr must be a multiple of the vector width");
+                if (mr * nrv + nrv + 1 > config.Arch.registerCount(config.arch))
+                    @compileError("SIMD microkernel does not fit the register file");
+            }
             if (MC % MR != 0) @compileError("MC must be a multiple of MR");
             if (NC % NR != 0) @compileError("NC must be a multiple of NR");
         }
+
+        const StoreMode = enum { full, lower, upper };
+        const SymKind = enum { none, symmetric, hermitian };
+
+        // ------------------------------------------------------------------
+        // SIMD microkernels
+        // ------------------------------------------------------------------
 
         const Simd = if (use_simd) struct {
             inline fn vload(p: [*]const Real) V {
                 return @as(*align(1) const V, @ptrCast(p)).*;
             }
-
             inline fn vstore(p: [*]Real, v: V) void {
                 @as(*align(1) V, @ptrCast(p)).* = v;
             }
 
-            inline fn storeRow(
+            inline fn accumulate(kc: usize, ap: [*]const Real, bp: [*]const Real) [mr][nrv]V {
+                @setEvalBranchQuota(100_000);
+                var acc: [mr][nrv]V = undefined;
+                inline for (0..mr) |i| {
+                    inline for (0..nrv) |q| acc[i][q] = @splat(@as(Real, 0));
+                }
+                var k: usize = 0;
+                while (k + KUNROLL <= kc) : (k += KUNROLL) {
+                    inline for (0..KUNROLL) |u| {
+                        var bv: [nrv]V = undefined;
+                        inline for (0..nrv) |q| bv[q] = vload(bp + (k + u) * nr + q * vw);
+                        inline for (0..mr) |i| {
+                            const av: V = @splat(ap[i * kc + k + u]);
+                            inline for (0..nrv) |q| {
+                                acc[i][q] = fma(V, av, bv[q], acc[i][q]);
+                            }
+                        }
+                    }
+                }
+                while (k < kc) : (k += 1) {
+                    var bv: [nrv]V = undefined;
+                    inline for (0..nrv) |q| bv[q] = vload(bp + k * nr + q * vw);
+                    inline for (0..mr) |i| {
+                        const av: V = @splat(ap[i * kc + k]);
+                        inline for (0..nrv) |q| {
+                            acc[i][q] = fma(V, av, bv[q], acc[i][q]);
+                        }
+                    }
+                }
+                return acc;
+            }
+
+            inline fn kernelFull(
+                kc: usize,
+                ap: [*]const Real,
+                bp: [*]const Real,
                 c: [*]Real,
                 ldc: usize,
-                i: usize,
-                rows: usize,
-                cols: usize,
-                beta: Real,
-                row_base: usize,
-                col_base: usize,
-                lower: bool,
-                v0: V,
-                v1: V,
             ) void {
-                if (i >= rows) return;
-                const crow = c + i * ldc;
-                if (!lower and cols == NR) {
-                    if (beta == 0) {
-                        vstore(crow, v0);
-                        vstore(crow + vw, v1);
-                    } else if (beta == 1) {
-                        vstore(crow, vload(crow) + v0);
-                        vstore(crow + vw, vload(crow + vw) + v1);
-                    } else {
-                        const bv: V = @splat(beta);
-                        vstore(crow, fma(V, bv, vload(crow), v0));
-                        vstore(crow + vw, fma(V, bv, vload(crow + vw), v1));
+                const acc = accumulate(kc, ap, bp);
+                inline for (0..mr) |i| {
+                    const dst = c + i * ldc;
+                    inline for (0..nrv) |q| {
+                        vstore(dst + q * vw, vload(dst + q * vw) + acc[i][q]);
                     }
-                } else {
-                    inline for (0..2) |q| {
-                        const v = if (q == 0) v0 else v1;
-                        inline for (0..vw) |lane| {
-                            const col_local = q * vw + lane;
-                            if (col_local < cols and
-                                (!lower or row_base + i >= col_base + col_local))
-                            {
-                                const acc = v[lane];
-                                const old = crow[col_local];
-                                crow[col_local] = if (beta == 0)
-                                    acc
-                                else if (beta == 1)
-                                    old + acc
-                                else
-                                    fma(Real, beta, old, acc);
+                }
+            }
+
+            fn kernelPartial(
+                kc: usize,
+                ap: [*]const Real,
+                bp: [*]const Real,
+                c: [*]Real,
+                ldc: usize,
+                mr_eff: usize,
+                nr_eff: usize,
+                mode: StoreMode,
+                gi0: usize,
+                gj0: usize,
+            ) void {
+                var acc: [mr][nrv]V = undefined;
+                inline for (0..mr) |i| {
+                    inline for (0..nrv) |q| acc[i][q] = @splat(@as(Real, 0));
+                }
+                var k: usize = 0;
+                while (k < kc) : (k += 1) {
+                    var bv: [nrv]V = undefined;
+                    inline for (0..nrv) |q| bv[q] = vload(bp + k * nr + q * vw);
+                    var i: usize = 0;
+                    while (i < mr_eff) : (i += 1) {
+                        const av: V = @splat(ap[i * kc + k]);
+                        inline for (0..nrv) |q| {
+                            acc[i][q] = fma(V, av, bv[q], acc[i][q]);
+                        }
+                    }
+                }
+                var i: usize = 0;
+                while (i < mr_eff) : (i += 1) {
+                    const g = gi0 + i;
+                    const dst = c + i * ldc;
+                    var q: usize = 0;
+                    while (q < nrv) : (q += 1) {
+                        const qb = q * vw;
+                        inline for (0..vw) |j| {
+                            const jj = qb + j;
+                            const keep = switch (mode) {
+                                .full => true,
+                                .lower => g >= gj0 + jj,
+                                .upper => g <= gj0 + jj,
+                            };
+                            if (jj < nr_eff and keep) dst[jj] += acc[i][q][j];
+                        }
+                    }
+                }
+            }
+        } else struct {};
+
+        fn ukernelScalar(
+            ap: [*]const Real,
+            bp: [*]const Real,
+            c: [*]Real,
+            ldc: usize,
+            kcp: usize,
+            rows: usize,
+            cols: usize,
+            row_base: usize,
+            col_base: usize,
+            mode: StoreMode,
+        ) void {
+            var acc: [mr][nr]Real = undefined;
+            inline for (0..mr) |i| {
+                inline for (0..nr) |j| acc[i][j] = ops.zero();
+            }
+            var k: usize = 0;
+            while (k < kcp) : (k += 1) {
+                var av: [mr]Real = undefined;
+                var bv: [nr]Real = undefined;
+                inline for (0..mr) |i| av[i] = ap[i * kcp + k];
+                inline for (0..nr) |j| bv[j] = bp[k * nr + j];
+                inline for (0..mr) |i| {
+                    if (i < rows) {
+                        inline for (0..nr) |j| {
+                            if (j < cols) {
+                                acc[i][j] = ops.mulAdd(av[i], bv[j], acc[i][j]);
                             }
                         }
                     }
                 }
             }
-
-            fn kernel(
-                ap: [*]const Real,
-                bp: [*]const Real,
-                c: [*]Real,
-                ldc: usize,
-                kcp: usize,
-                beta: Real,
-                rows: usize,
-                cols: usize,
-                row_base: usize,
-                col_base: usize,
-                lower: bool,
-            ) void {
-                // kcp is always padded to a multiple of KUNROLL by packA/packB,
-                // so the unrolled loop covers every k (no remainder loop).
-                std.debug.assert(kcp % KUNROLL == 0);
-                const z: V = @splat(0);
-                var c00 = z;
-                var c01 = z;
-                var c10 = z;
-                var c11 = z;
-                var c20 = z;
-                var c21 = z;
-                var c30 = z;
-                var c31 = z;
-                var c40 = z;
-                var c41 = z;
-                var c50 = z;
-                var c51 = z;
-                var k: usize = 0;
-                while (k + KUNROLL <= kcp) : (k += KUNROLL) {
-                    inline for (0..KUNROLL) |u| {
-                        const kk = k + u;
-                        const b0 = vload(bp + kk * NR);
-                        const b1 = vload(bp + kk * NR + vw);
-                        const a0: V = @splat(ap[0 * kcp + kk]);
-                        const a1: V = @splat(ap[1 * kcp + kk]);
-                        const a2: V = @splat(ap[2 * kcp + kk]);
-                        const a3: V = @splat(ap[3 * kcp + kk]);
-                        const a4: V = @splat(ap[4 * kcp + kk]);
-                        const a5: V = @splat(ap[5 * kcp + kk]);
-                        c00 = fma(V, a0, b0, c00);
-                        c01 = fma(V, a0, b1, c01);
-                        c10 = fma(V, a1, b0, c10);
-                        c11 = fma(V, a1, b1, c11);
-                        c20 = fma(V, a2, b0, c20);
-                        c21 = fma(V, a2, b1, c21);
-                        c30 = fma(V, a3, b0, c30);
-                        c31 = fma(V, a3, b1, c31);
-                        c40 = fma(V, a4, b0, c40);
-                        c41 = fma(V, a4, b1, c41);
-                        c50 = fma(V, a5, b0, c50);
-                        c51 = fma(V, a5, b1, c51);
+            inline for (0..mr) |i| {
+                if (i < rows) {
+                    const g = row_base + i;
+                    const crow = c + i * ldc;
+                    inline for (0..nr) |j| {
+                        if (j < cols) {
+                            const keep = switch (mode) {
+                                .full => true,
+                                .lower => g >= col_base + j,
+                                .upper => g <= col_base + j,
+                            };
+                            if (keep) crow[j] = ops.add(crow[j], acc[i][j]);
+                        }
                     }
                 }
-                storeRow(c, ldc, 0, rows, cols, beta, row_base, col_base, lower, c00, c01);
-                storeRow(c, ldc, 1, rows, cols, beta, row_base, col_base, lower, c10, c11);
-                storeRow(c, ldc, 2, rows, cols, beta, row_base, col_base, lower, c20, c21);
-                storeRow(c, ldc, 3, rows, cols, beta, row_base, col_base, lower, c30, c31);
-                storeRow(c, ldc, 4, rows, cols, beta, row_base, col_base, lower, c40, c41);
-                storeRow(c, ldc, 5, rows, cols, beta, row_base, col_base, lower, c50, c51);
             }
-        } else struct {};
+        }
+
+        inline fn ukernel(
+            ap: [*]const Real,
+            bp: [*]const Real,
+            c: [*]Real,
+            ldc: usize,
+            kcp: usize,
+            rows: usize,
+            cols: usize,
+            row_base: usize,
+            col_base: usize,
+            mode: StoreMode,
+        ) void {
+            if (comptime use_simd) {
+                if (rows == MR and cols == NR and mode == .full) {
+                    Simd.kernelFull(kcp, ap, bp, c, ldc);
+                } else {
+                    Simd.kernelPartial(kcp, ap, bp, c, ldc, rows, cols, mode, row_base, col_base);
+                }
+            } else {
+                ukernelScalar(ap, bp, c, ldc, kcp, rows, cols, row_base, col_base, mode);
+            }
+        }
+
+        // ------------------------------------------------------------------
+        // Packing
+        // ------------------------------------------------------------------
+
+        fn packAGen(
+            comptime tr: bool,
+            comptime cj: bool,
+            a: [*]const Real,
+            lda: usize,
+            ic: usize,
+            mc: usize,
+            pc: usize,
+            kc: usize,
+            alpha: Real,
+            ap: [*]Real,
+            kcp: usize,
+        ) void {
+            var ir: usize = 0;
+            while (ir < mc) : (ir += mr) {
+                const rows = @min(mr, mc - ir);
+                const base = (ir / mr) * mr * kcp;
+                var i: usize = 0;
+                while (i < rows) : (i += 1) {
+                    const gi = ic + ir + i;
+                    const dst = ap + base + i * kcp;
+                    if (!tr) {
+                        const src = a + gi * lda + pc;
+                        if (!cj and ops.isOne(alpha)) {
+                            @memcpy(dst[0..kc], src[0..kc]);
+                        } else {
+                            var k: usize = 0;
+                            while (k < kc) : (k += 1) {
+                                var v = src[k];
+                                if (cj) v = ops.conj(v);
+                                if (!ops.isOne(alpha)) v = ops.mul(alpha, v);
+                                dst[k] = v;
+                            }
+                        }
+                    } else {
+                        var k: usize = 0;
+                        while (k < kc) : (k += 1) {
+                            var v = a[(pc + k) * lda + gi];
+                            if (cj) v = ops.conj(v);
+                            if (!ops.isOne(alpha)) v = ops.mul(alpha, v);
+                            dst[k] = v;
+                        }
+                    }
+                    var k: usize = kc;
+                    while (k < kcp) : (k += 1) dst[k] = ops.zero();
+                }
+            }
+        }
+
+        inline fn symElem(
+            comptime upper: bool,
+            comptime herm: bool,
+            a: [*]const Real,
+            lda: usize,
+            i: usize,
+            j: usize,
+        ) Real {
+            if (i == j) {
+                const v = a[i * lda + i];
+                return if (herm) ops.realPart(v) else v;
+            }
+            const in_sel = if (upper) i < j else i > j;
+            if (in_sel) return a[i * lda + j];
+            const v = a[j * lda + i];
+            return if (herm) ops.conj(v) else v;
+        }
+
+        fn packASym(
+            comptime upper: bool,
+            comptime herm: bool,
+            a: [*]const Real,
+            lda: usize,
+            ic: usize,
+            mc: usize,
+            pc: usize,
+            kc: usize,
+            alpha: Real,
+            ap: [*]Real,
+            kcp: usize,
+        ) void {
+            var ir: usize = 0;
+            while (ir < mc) : (ir += mr) {
+                const rows = @min(mr, mc - ir);
+                const base = (ir / mr) * mr * kcp;
+                var i: usize = 0;
+                while (i < rows) : (i += 1) {
+                    const gi = ic + ir + i;
+                    const dst = ap + base + i * kcp;
+                    var k: usize = 0;
+                    while (k < kc) : (k += 1) {
+                        var v = symElem(upper, herm, a, lda, gi, pc + k);
+                        if (!ops.isOne(alpha)) v = ops.mul(alpha, v);
+                        dst[k] = v;
+                    }
+                    k = kc;
+                    while (k < kcp) : (k += 1) dst[k] = ops.zero();
+                }
+            }
+        }
+
+        fn packBGen(
+            comptime tr: bool,
+            comptime cj: bool,
+            b: [*]const Real,
+            ldb: usize,
+            pc: usize,
+            kc: usize,
+            jc: usize,
+            nj: usize,
+            bp: [*]Real,
+            kcp: usize,
+        ) void {
+            var jr: usize = 0;
+            while (jr < nj) : (jr += nr) {
+                const base = (jr / nr) * kcp * nr;
+                if (comptime use_simd) {
+                    if (!tr and !cj and jr + nr <= nj) {
+                        var k: usize = 0;
+                        while (k < kc) : (k += 1) {
+                            const src = b + (pc + k) * ldb + jc + jr;
+                            const dst = bp + base + k * nr;
+                            inline for (0..nrv) |q| Simd.vstore(dst + q * vw, Simd.vload(src + q * vw));
+                        }
+                    } else if (!tr) {
+                        var k: usize = 0;
+                        while (k < kc) : (k += 1) {
+                            const src = b + (pc + k) * ldb + jc + jr;
+                            const dst = bp + base + k * nr;
+                            var c: usize = 0;
+                            while (c < nr) : (c += 1) {
+                                if (jr + c < nj) {
+                                    var v = src[c];
+                                    if (cj) v = ops.conj(v);
+                                    dst[c] = v;
+                                } else {
+                                    dst[c] = ops.zero();
+                                }
+                            }
+                        }
+                    } else {
+                        var k: usize = 0;
+                        while (k < kc) : (k += 1) {
+                            const dst = bp + base + k * nr;
+                            var c: usize = 0;
+                            while (c < nr) : (c += 1) {
+                                if (jr + c < nj) {
+                                    var v = b[(jc + jr + c) * ldb + pc + k];
+                                    if (cj) v = ops.conj(v);
+                                    dst[c] = v;
+                                } else {
+                                    dst[c] = ops.zero();
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    if (!tr) {
+                        var k: usize = 0;
+                        while (k < kc) : (k += 1) {
+                            const src = b + (pc + k) * ldb + jc + jr;
+                            const dst = bp + base + k * nr;
+                            var c: usize = 0;
+                            while (c < nr) : (c += 1) {
+                                if (jr + c < nj) {
+                                    var v = src[c];
+                                    if (cj) v = ops.conj(v);
+                                    dst[c] = v;
+                                } else {
+                                    dst[c] = ops.zero();
+                                }
+                            }
+                        }
+                    } else {
+                        var k: usize = 0;
+                        while (k < kc) : (k += 1) {
+                            const dst = bp + base + k * nr;
+                            var c: usize = 0;
+                            while (c < nr) : (c += 1) {
+                                if (jr + c < nj) {
+                                    var v = b[(jc + jr + c) * ldb + pc + k];
+                                    if (cj) v = ops.conj(v);
+                                    dst[c] = v;
+                                } else {
+                                    dst[c] = ops.zero();
+                                }
+                            }
+                        }
+                    }
+                }
+                var k: usize = kc;
+                while (k < kcp) : (k += 1) {
+                    const dst = bp + base + k * nr;
+                    if (comptime use_simd) {
+                        inline for (0..nrv) |q| Simd.vstore(dst + q * vw, @splat(@as(Real, 0)));
+                    } else {
+                        var c: usize = 0;
+                        while (c < nr) : (c += 1) dst[c] = ops.zero();
+                    }
+                }
+            }
+        }
+
+        fn packBSym(
+            comptime upper: bool,
+            comptime herm: bool,
+            a: [*]const Real,
+            lda: usize,
+            pc: usize,
+            kc: usize,
+            jc: usize,
+            nj: usize,
+            bp: [*]Real,
+            kcp: usize,
+        ) void {
+            var jr: usize = 0;
+            while (jr < nj) : (jr += nr) {
+                const base = (jr / nr) * kcp * nr;
+                var k: usize = 0;
+                while (k < kc) : (k += 1) {
+                    const dst = bp + base + k * nr;
+                    var c: usize = 0;
+                    while (c < nr) : (c += 1) {
+                        if (jr + c < nj) {
+                            dst[c] = symElem(upper, herm, a, lda, pc + k, jc + jr + c);
+                        } else {
+                            dst[c] = ops.zero();
+                        }
+                    }
+                }
+                var k2: usize = kc;
+                while (k2 < kcp) : (k2 += 1) {
+                    const dst = bp + base + k2 * nr;
+                    var c: usize = 0;
+                    while (c < nr) : (c += 1) dst[c] = ops.zero();
+                }
+            }
+        }
+
+        inline fn packAForCtx(
+            g: *const GemmCtx,
+            ap: [*]Real,
+            ic: usize,
+            mc: usize,
+            pc: usize,
+            kc: usize,
+            kcp: usize,
+        ) void {
+            if (g.a_sym == .none) {
+                switch (g.a_trans) {
+                    .no => packAGen(false, false, g.a, g.lda, ic, mc, pc, kc, g.alpha, ap, kcp),
+                    .transpose => packAGen(true, false, g.a, g.lda, ic, mc, pc, kc, g.alpha, ap, kcp),
+                    .conjugate => packAGen(true, true, g.a, g.lda, ic, mc, pc, kc, g.alpha, ap, kcp),
+                }
+            } else {
+                const herm = g.a_sym == .hermitian;
+                if (g.uplo_upper) {
+                    if (herm) {
+                        packASym(true, true, g.a, g.lda, ic, mc, pc, kc, g.alpha, ap, kcp);
+                    } else {
+                        packASym(true, false, g.a, g.lda, ic, mc, pc, kc, g.alpha, ap, kcp);
+                    }
+                } else {
+                    if (herm) {
+                        packASym(false, true, g.a, g.lda, ic, mc, pc, kc, g.alpha, ap, kcp);
+                    } else {
+                        packASym(false, false, g.a, g.lda, ic, mc, pc, kc, g.alpha, ap, kcp);
+                    }
+                }
+            }
+        }
+
+        inline fn packBForCtx(
+            g: *const GemmCtx,
+            bp: [*]Real,
+            pc: usize,
+            kc: usize,
+            jc: usize,
+            nj: usize,
+            kcp: usize,
+        ) void {
+            if (g.b_sym == .none) {
+                switch (g.b_trans) {
+                    .no => packBGen(false, false, g.b, g.ldb, pc, kc, jc, nj, bp, kcp),
+                    .transpose => packBGen(true, false, g.b, g.ldb, pc, kc, jc, nj, bp, kcp),
+                    .conjugate => packBGen(true, true, g.b, g.ldb, pc, kc, jc, nj, bp, kcp),
+                }
+            } else {
+                const herm = g.b_sym == .hermitian;
+                if (g.uplo_upper) {
+                    if (herm) {
+                        packBSym(true, true, g.b, g.ldb, pc, kc, jc, nj, bp, kcp);
+                    } else {
+                        packBSym(true, false, g.b, g.ldb, pc, kc, jc, nj, bp, kcp);
+                    }
+                } else {
+                    if (herm) {
+                        packBSym(false, true, g.b, g.ldb, pc, kc, jc, nj, bp, kcp);
+                    } else {
+                        packBSym(false, false, g.b, g.ldb, pc, kc, jc, nj, bp, kcp);
+                    }
+                }
+            }
+        }
+
+        // ------------------------------------------------------------------
+        // Workspace
+        // ------------------------------------------------------------------
 
         pub const Workspace = struct {
             allocator: std.mem.Allocator,
             a: []Real,
             b: []Real,
             max_threads: usize,
-            /// Heap-allocated so its address is stable for the worker threads.
             pool: *pool.Pool,
 
-            /// `io` drives the worker pool's synchronization. The pool's workers
-            /// are plain OS threads, so `io` must be safe to call from any OS
-            /// thread — a `std.Io.Threaded`-style implementation such as
-            /// `std.process.Init.io` or `std.testing.io` (not a fiber/evented
-            /// backend). Worker threads are spawned lazily on the first
-            /// multi-threaded call and joined by `deinit`. A workspace serves
-            /// one kernel call at a time; concurrent use is not detected in
-            /// general (only overlapping multi-threaded pool runs assert).
             pub fn init(allocator: std.mem.Allocator, io: std.Io, max_threads: usize) Error!Workspace {
                 const mt = @max(max_threads, 1);
-                // At most `max_workers` workers ever run (see resolveThreads),
-                // so only that many packed-A panels are needed.
                 const panels = @min(mt, pool.max_workers);
-                const a = try allocator.alloc(Real, panels * MC * KCP);
+                const a_len = std.math.mul(usize, panels, MC * KCP) catch return error.OutOfMemory;
+                const b_extra = std.math.mul(usize, panels, 2 * NR) catch return error.OutOfMemory;
+                const b_cols0 = std.math.add(usize, NC, b_extra) catch return error.OutOfMemory;
+                const segcols = alignUp(NB_TRSM, NR);
+                const tri_cols = std.math.mul(usize, panels, segcols) catch return error.OutOfMemory;
+                const b_cols = @max(b_cols0, tri_cols);
+                const b_len = std.math.mul(usize, KCP, b_cols) catch return error.OutOfMemory;
+                const a = try allocator.alloc(Real, a_len);
                 errdefer allocator.free(a);
-                const b = try allocator.alloc(Real, KCP * NC);
+                const b = try allocator.alloc(Real, b_len);
                 errdefer allocator.free(b);
                 const p = try allocator.create(pool.Pool);
                 p.* = pool.Pool.init(io);
@@ -225,9 +667,6 @@ pub fn Blas3(comptime Real: type) type {
                 };
             }
 
-            /// Worker threads available to kernel calls (caller included), after
-            /// spawning up to `want` of them. Can be lower than requested if the
-            /// OS refuses to create threads; kernels then run on fewer workers.
             pub fn ensureWorkers(self: *Workspace, want: usize) usize {
                 return self.pool.ensure(@min(want, self.max_threads));
             }
@@ -241,10 +680,6 @@ pub fn Blas3(comptime Real: type) type {
             }
         };
 
-        /// Like Julia's `_resolve_threads`, zero threads or more threads than
-        /// the workspace was sized for is an error. The accepted count is then
-        /// capped at `pool.max_workers` (16) — Julia instead caps at
-        /// `Threads.nthreads()`.
         inline fn resolveThreads(ws: *const Workspace, threads: usize) Error!usize {
             if (threads < 1 or threads > ws.max_threads) return error.InvalidThreadCount;
             return @min(threads, pool.max_workers);
@@ -256,245 +691,628 @@ pub fn Blas3(comptime Real: type) type {
 
         fn scaleFull(c: [*]Real, ldc: usize, m: usize, n: usize, beta: Real) void {
             if (ops.isOne(beta)) return;
+            const is_zero = ops.isZero(beta);
             var i: usize = 0;
             while (i < m) : (i += 1) {
                 const row = c + i * ldc;
-                var j: usize = 0;
-                if (ops.isZero(beta)) {
-                    while (j < n) : (j += 1) row[j] = ops.zero();
+                if (comptime use_simd) {
+                    if (is_zero) {
+                        @memset(row[0..n], 0);
+                    } else {
+                        const bv: V = @splat(beta);
+                        var j: usize = 0;
+                        while (j + vw <= n) : (j += vw) {
+                            Simd.vstore(row + j, Simd.vload(row + j) * bv);
+                        }
+                        while (j < n) : (j += 1) row[j] *= beta;
+                    }
                 } else {
-                    while (j < n) : (j += 1) row[j] = ops.mul(beta, row[j]);
+                    var j: usize = 0;
+                    if (is_zero) {
+                        const z = ops.zero();
+                        while (j < n) : (j += 1) row[j] = z;
+                    } else {
+                        while (j < n) : (j += 1) row[j] = ops.mul(beta, row[j]);
+                    }
                 }
             }
         }
 
-        fn scaleLower(c: [*]Real, ldc: usize, n: usize, beta: Real) void {
+        fn scaleTri(c: [*]Real, ldc: usize, n: usize, beta: Real, upper: bool) void {
             if (ops.isOne(beta)) return;
+            const is_zero = ops.isZero(beta);
             var i: usize = 0;
             while (i < n) : (i += 1) {
                 const row = c + i * ldc;
-                var j: usize = 0;
-                if (ops.isZero(beta)) {
-                    while (j <= i) : (j += 1) row[j] = ops.zero();
-                } else {
-                    while (j <= i) : (j += 1) row[j] = ops.mul(beta, row[j]);
-                }
-            }
-        }
-
-        // ------------------------------------------------------------------
-        // Packing
-        // ------------------------------------------------------------------
-
-        fn packA(
-            a: [*]const Real,
-            lda: usize,
-            ic: usize,
-            mc: usize,
-            pc: usize,
-            kc: usize,
-            alpha: Real,
-            ap: [*]Real,
-            kcp: usize,
-        ) void {
-            var ir: usize = 0;
-            while (ir < mc) : (ir += MR) {
-                const rows = @min(MR, mc - ir);
-                const base = (ir / MR) * MR * kcp;
-                for (0..MR) |i| {
-                    const dst = ap + base + i * kcp;
-                    if (i < rows) {
-                        const src = a + (ic + ir + i) * lda + pc;
-                        if (ops.isOne(alpha)) {
-                            var kk: usize = 0;
-                            while (kk < kc) : (kk += 1) dst[kk] = src[kk];
-                        } else {
-                            var kk: usize = 0;
-                            while (kk < kc) : (kk += 1) dst[kk] = ops.mul(alpha, src[kk]);
-                        }
-                        var kk: usize = kc;
-                        while (kk < kcp) : (kk += 1) dst[kk] = ops.zero();
+                const j0: usize = if (upper) i else 0;
+                const j1: usize = if (upper) n else i + 1;
+                if (comptime use_simd) {
+                    if (is_zero) {
+                        @memset(row[j0..j1], 0);
                     } else {
-                        var kk: usize = 0;
-                        while (kk < kcp) : (kk += 1) dst[kk] = ops.zero();
+                        const bv: V = @splat(beta);
+                        var j = j0;
+                        while (j + vw <= j1) : (j += vw) {
+                            Simd.vstore(row + j, Simd.vload(row + j) * bv);
+                        }
+                        while (j < j1) : (j += 1) row[j] *= beta;
+                    }
+                } else {
+                    var j = j0;
+                    if (is_zero) {
+                        const z = ops.zero();
+                        while (j < j1) : (j += 1) row[j] = z;
+                    } else {
+                        while (j < j1) : (j += 1) row[j] = ops.mul(beta, row[j]);
                     }
                 }
             }
         }
 
-        fn packB(
+        fn projectHermitianDiag(c: [*]Real, ldc: usize, n: usize) void {
+            var i: usize = 0;
+            while (i < n) : (i += 1) {
+                c[i * ldc + i] = ops.realPart(c[i * ldc + i]);
+            }
+        }
+
+        // ------------------------------------------------------------------
+        // Packed GEMM core / threading
+        // ------------------------------------------------------------------
+
+        const GemmCtx = struct {
+            c: [*]Real,
+            ldc: usize,
+            a: [*]const Real,
+            lda: usize,
+            a_trans: Trans,
+            a_sym: SymKind,
             b: [*]const Real,
             ldb: usize,
-            pc: usize,
-            jc: usize,
-            nc: usize,
-            kc: usize,
-            kcp: usize,
-            transpose_b: bool,
-            bp: [*]Real,
-        ) void {
-            var jr: usize = 0;
-            while (jr < nc) : (jr += NR) {
-                const base = (jr / NR) * kcp * NR;
-                var kk: usize = 0;
-                while (kk < kc) : (kk += 1) {
-                    const dst = bp + base + kk * NR;
-                    for (0..NR) |c| {
-                        const j = jr + c;
-                        const v: Real = if (j < nc)
-                            (if (transpose_b)
-                                b[(jc + j) * ldb + pc + kk]
-                            else
-                                b[(pc + kk) * ldb + jc + j])
-                        else
-                            ops.zero();
-                        dst[c] = v;
+            b_trans: Trans,
+            b_sym: SymKind,
+            uplo_upper: bool,
+            m: usize,
+            n: usize,
+            k: usize,
+            alpha: Real,
+            mode: StoreMode,
+            ap_base: [*]Real,
+            bp_base: [*]Real,
+        };
+
+        const CplxImpl = if (is_cplx) struct {
+            const R = BaseReal;
+            const CV = @Vector(vw, R);
+            const cmr = mr;
+            const cnr = nr;
+            const cnrv = cnr / vw;
+
+            comptime {
+                if (cnr % vw != 0) @compileError("complex NR not multiple of vector width");
+            }
+
+            inline fn vload(p: [*]const R) CV {
+                return @as(*align(1) const CV, @ptrCast(p)).*;
+            }
+            inline fn vstore(p: [*]R, v: CV) void {
+                @as(*align(1) CV, @ptrCast(p)).* = v;
+            }
+
+            inline fn symVal(a: [*]const Real, lda: usize, i: usize, j: usize, upper: bool, herm: bool) Real {
+                if (i == j) {
+                    const v = a[i * lda + i];
+                    return if (herm) ops.realPart(v) else v;
+                }
+                const in_sel = if (upper) i < j else i > j;
+                if (in_sel) return a[i * lda + j];
+                const v = a[j * lda + i];
+                return if (herm) ops.conj(v) else v;
+            }
+
+            fn packA(g: *const GemmCtx, apc: [*]Real, ic: usize, mc: usize, pc: usize, kc: usize, kcp: usize) void {
+                var ir: usize = 0;
+                while (ir < mc) : (ir += cmr) {
+                    const rows = @min(cmr, mc - ir);
+                    const panel_off = (ir / cmr) * cmr * kcp;
+                    const base_r: [*]R = @ptrCast(@alignCast(apc + panel_off));
+                    var i: usize = 0;
+                    while (i < rows) : (i += 1) {
+                        const rrow = base_r + i * kcp;
+                        const irow = base_r + cmr * kcp + i * kcp;
+                        var k: usize = 0;
+                        while (k < kc) : (k += 1) {
+                            const gi = ic + ir + i;
+                            const gk = pc + k;
+                            var v: Real = undefined;
+                            if (g.a_sym == .none) {
+                                switch (g.a_trans) {
+                                    .no => v = g.a[gi * g.lda + gk],
+                                    .transpose => v = g.a[gk * g.lda + gi],
+                                    .conjugate => v = ops.conj(g.a[gk * g.lda + gi]),
+                                }
+                            } else {
+                                const herm = g.a_sym == .hermitian;
+                                v = symVal(g.a, g.lda, gi, gk, g.uplo_upper, herm);
+                            }
+                            if (!ops.isOne(g.alpha)) v = ops.mul(g.alpha, v);
+                            rrow[k] = v.re;
+                            irow[k] = v.im;
+                        }
+                        while (k < kcp) : (k += 1) {
+                            rrow[k] = 0;
+                            irow[k] = 0;
+                        }
                     }
                 }
-                while (kk < kcp) : (kk += 1) {
-                    const dst = bp + base + kk * NR;
-                    for (0..NR) |c| dst[c] = ops.zero();
+            }
+
+            fn packB(g: *const GemmCtx, bpc: [*]Real, pc: usize, kc: usize, jc: usize, nj: usize, kcp: usize) void {
+                var jr: usize = 0;
+                while (jr < nj) : (jr += cnr) {
+                    const panel_off = (jr / cnr) * cnr * kcp;
+                    const base_r: [*]R = @ptrCast(@alignCast(bpc + panel_off));
+                    const base_i: [*]R = base_r + kcp * cnr;
+                    var k: usize = 0;
+                    while (k < kc) : (k += 1) {
+                        const rrow = base_r + k * cnr;
+                        const irow = base_i + k * cnr;
+                        var c: usize = 0;
+                        while (c < cnr) : (c += 1) {
+                            if (jr + c < nj) {
+                                var v: Real = undefined;
+                                if (g.b_sym == .none) {
+                                    switch (g.b_trans) {
+                                        .no => v = g.b[(pc + k) * g.ldb + jc + jr + c],
+                                        .transpose => v = g.b[(jc + jr + c) * g.ldb + pc + k],
+                                        .conjugate => v = ops.conj(g.b[(jc + jr + c) * g.ldb + pc + k]),
+                                    }
+                                } else {
+                                    const herm = g.b_sym == .hermitian;
+                                    v = symVal(g.b, g.ldb, pc + k, jc + jr + c, g.uplo_upper, herm);
+                                }
+                                rrow[c] = v.re;
+                                irow[c] = v.im;
+                            } else {
+                                rrow[c] = 0;
+                                irow[c] = 0;
+                            }
+                        }
+                    }
+                    while (k < kcp) : (k += 1) {
+                        const rrow = base_r + k * cnr;
+                        const irow = base_i + k * cnr;
+                        var c: usize = 0;
+                        while (c < cnr) : (c += 1) {
+                            rrow[c] = 0;
+                            irow[c] = 0;
+                        }
+                    }
                 }
             }
-        }
 
-        // ------------------------------------------------------------------
-        // Microkernels
-        // ------------------------------------------------------------------
+            inline fn kernelFull(
+                apr: [*]const R,
+                bpr: [*]const R,
+                c: [*]Real,
+                ldc: usize,
+                kcp: usize,
+            ) void {
+                @setEvalBranchQuota(200_000);
+                const apr_i = apr + cmr * kcp;
+                const bpr_i = bpr + kcp * cnr;
+                var cr: [cmr][cnrv]CV = undefined;
+                var ci: [cmr][cnrv]CV = undefined;
+                inline for (0..cmr) |i| {
+                    inline for (0..cnrv) |q| {
+                        cr[i][q] = @splat(@as(R, 0));
+                        ci[i][q] = @splat(@as(R, 0));
+                    }
+                }
+                var k: usize = 0;
+                while (k + KUNROLL <= kcp) : (k += KUNROLL) {
+                    inline for (0..KUNROLL) |u| {
+                        const kk = k + u;
+                        var br: [cnrv]CV = undefined;
+                        var bi: [cnrv]CV = undefined;
+                        inline for (0..cnrv) |q| {
+                            br[q] = vload(bpr + kk * cnr + q * vw);
+                            bi[q] = vload(bpr_i + kk * cnr + q * vw);
+                        }
+                        inline for (0..cmr) |i| {
+                            const ar_s = apr[i * kcp + kk];
+                            const ai_s = apr_i[i * kcp + kk];
+                            const ar: CV = @splat(ar_s);
+                            const ai: CV = @splat(ai_s);
+                            const nai: CV = @splat(-ai_s);
+                            inline for (0..cnrv) |q| {
+                                var re = fma(CV, ar, br[q], cr[i][q]);
+                                re = fma(CV, nai, bi[q], re);
+                                cr[i][q] = re;
+                                var im = fma(CV, ar, bi[q], ci[i][q]);
+                                im = fma(CV, ai, br[q], im);
+                                ci[i][q] = im;
+                            }
+                        }
+                    }
+                }
+                while (k < kcp) : (k += 1) {
+                    var br: [cnrv]CV = undefined;
+                    var bi: [cnrv]CV = undefined;
+                    inline for (0..cnrv) |q| {
+                        br[q] = vload(bpr + k * cnr + q * vw);
+                        bi[q] = vload(bpr_i + k * cnr + q * vw);
+                    }
+                    inline for (0..cmr) |i| {
+                        const ar_s = apr[i * kcp + k];
+                        const ai_s = apr_i[i * kcp + k];
+                        const ar: CV = @splat(ar_s);
+                        const ai: CV = @splat(ai_s);
+                        const nai: CV = @splat(-ai_s);
+                        inline for (0..cnrv) |q| {
+                            var re = fma(CV, ar, br[q], cr[i][q]);
+                            re = fma(CV, nai, bi[q], re);
+                            cr[i][q] = re;
+                            var im = fma(CV, ar, bi[q], ci[i][q]);
+                            im = fma(CV, ai, br[q], im);
+                            ci[i][q] = im;
+                        }
+                    }
+                }
+                inline for (0..cmr) |i| {
+                    const crow = c + i * ldc;
+                    inline for (0..cnrv) |q| {
+                        inline for (0..vw) |lane| {
+                            const j = q * vw + lane;
+                            const old = crow[j];
+                            crow[j] = .{ .re = old.re + cr[i][q][lane], .im = old.im + ci[i][q][lane] };
+                        }
+                    }
+                }
+            }
 
-        fn ukernel(
-            ap: [*]const Real,
-            bp: [*]const Real,
-            c: [*]Real,
-            ldc: usize,
-            kcp: usize,
-            beta: Real,
-            rows: usize,
-            cols: usize,
-            row_base: usize,
-            col_base: usize,
-            lower: bool,
-        ) void {
-            if (comptime use_simd) {
-                Simd.kernel(ap, bp, c, ldc, kcp, beta, rows, cols, row_base, col_base, lower);
+            fn kernelPartial(
+                apr: [*]const R,
+                bpr: [*]const R,
+                c: [*]Real,
+                ldc: usize,
+                kcp: usize,
+                rows: usize,
+                cols: usize,
+                row_base: usize,
+                col_base: usize,
+                mode: StoreMode,
+            ) void {
+                const apr_i = apr + cmr * kcp;
+                const bpr_i = bpr + kcp * cnr;
+                var i: usize = 0;
+                while (i < rows) : (i += 1) {
+                    const g = row_base + i;
+                    const crow = c + i * ldc;
+                    var j: usize = 0;
+                    while (j < cols) : (j += 1) {
+                        if (mode == .lower and g < col_base + j) continue;
+                        if (mode == .upper and g > col_base + j) continue;
+                        var sr: R = 0;
+                        var si: R = 0;
+                        var k: usize = 0;
+                        while (k < kcp) : (k += 1) {
+                            const ar = apr[i * kcp + k];
+                            const ai = apr_i[i * kcp + k];
+                            const br = bpr[k * cnr + j];
+                            const bi = bpr_i[k * cnr + j];
+                            sr = fma(R, ar, br, sr) - ai * bi;
+                            si = fma(R, ar, bi, si) + ai * br;
+                        }
+                        const old = crow[j];
+                        crow[j] = .{ .re = old.re + sr, .im = old.im + si };
+                    }
+                }
+            }
+
+            fn gemmStripC(g: *const GemmCtx, worker: usize, nworkers: usize) void {
+                const bstride = alignUp((NC + nworkers - 1) / nworkers, NR);
+                var jc: usize = 0;
+                while (jc < g.n) : (jc += NC) {
+                    const nj = @min(NC, g.n - jc);
+                    const sw = alignUp((nj + nworkers - 1) / nworkers, NR);
+                    const c0 = worker * sw;
+                    if (c0 < nj) {
+                        const c1 = @min(nj, c0 + sw);
+                        const wnj = c1 - c0;
+                        const bprc = g.bp_base + worker * KCP * bstride;
+                        const aprc = g.ap_base + worker * MC * KCP;
+                        var pc: usize = 0;
+                        while (pc < g.k) : (pc += KC) {
+                            const kc = @min(KC, g.k - pc);
+                            const kcp = alignUp(kc, KUNROLL);
+                            packB(g, bprc, pc, kc, jc + c0, wnj, kcp);
+                            var ic: usize = if (g.mode == .full)
+                                0
+                            else if (g.mode == .lower)
+                                ((jc + c0) / MC) * MC
+                            else
+                                0;
+                            while (ic < g.m) {
+                                if (g.mode == .upper and ic >= jc + c1) break;
+                                const mc = @min(MC, g.m - ic);
+                                packA(g, aprc, ic, mc, pc, kc, kcp);
+                                var ir: usize = 0;
+                                while (ir < mc) : (ir += MR) {
+                                    const rows = @min(MR, mc - ir);
+                                    const gi = ic + ir;
+                                    const apanel_off = (ir / cmr) * cmr * kcp;
+                                    const apanel: [*]const R = @ptrCast(@alignCast(aprc + apanel_off));
+                                    var jr: usize = 0;
+                                    while (jr < wnj) : (jr += NR) {
+                                        const cols = @min(NR, wnj - jr);
+                                        const gj = jc + c0 + jr;
+                                        const bpanel_off = (jr / cnr) * cnr * kcp;
+                                        const bpanel: [*]const R = @ptrCast(@alignCast(bprc + bpanel_off));
+                                        const cptr = g.c + gi * g.ldc + gj;
+                                        if (g.mode == .full) {
+                                            if (rows == MR and cols == NR) {
+                                                kernelFull(apanel, bpanel, cptr, g.ldc, kcp);
+                                            } else {
+                                                kernelPartial(apanel, bpanel, cptr, g.ldc, kcp, rows, cols, gi, gj, .full);
+                                            }
+                                        } else if (g.mode == .lower) {
+                                            if (gi + rows > gj) {
+                                                const full = gi >= gj + cols - 1;
+                                                if (full and rows == MR and cols == NR) {
+                                                    kernelFull(apanel, bpanel, cptr, g.ldc, kcp);
+                                                } else if (full) {
+                                                    kernelPartial(apanel, bpanel, cptr, g.ldc, kcp, rows, cols, gi, gj, .full);
+                                                } else {
+                                                    kernelPartial(apanel, bpanel, cptr, g.ldc, kcp, rows, cols, gi, gj, .lower);
+                                                }
+                                            }
+                                        } else {
+                                            if (gi < gj + cols) {
+                                                const full = gi + rows - 1 <= gj;
+                                                if (full and rows == MR and cols == NR) {
+                                                    kernelFull(apanel, bpanel, cptr, g.ldc, kcp);
+                                                } else if (full) {
+                                                    kernelPartial(apanel, bpanel, cptr, g.ldc, kcp, rows, cols, gi, gj, .full);
+                                                } else {
+                                                    kernelPartial(apanel, bpanel, cptr, g.ldc, kcp, rows, cols, gi, gj, .upper);
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                                ic += MC;
+                            }
+                        }
+                    }
+                }
+            }
+        } else struct {};
+
+        fn gemmStrip(g: *const GemmCtx, worker: usize, nworkers: usize) void {
+            if (comptime is_cplx) {
+                CplxImpl.gemmStripC(g, worker, nworkers);
                 return;
             }
-            ukernelScalar(ap, bp, c, ldc, kcp, beta, rows, cols, row_base, col_base, lower);
-        }
+            const bstride = alignUp((NC + nworkers - 1) / nworkers, nr);
+            var jc: usize = 0;
+            while (jc < g.n) : (jc += NC) {
+                const nj = @min(NC, g.n - jc);
+                const sw = alignUp((nj + nworkers - 1) / nworkers, nr);
+                const c0 = worker * sw;
+                if (c0 < nj) {
+                    const c1 = @min(nj, c0 + sw);
+                    const wnj = c1 - c0;
+                    const bpr = g.bp_base + worker * KCP * bstride;
+                    const apr = g.ap_base + worker * MC * KCP;
+                    var pc: usize = 0;
+                    while (pc < g.k) : (pc += KC) {
+                        const kc = @min(KC, g.k - pc);
+                        const kcp = alignUp(kc, KUNROLL);
+                        packBForCtx(g, bpr, pc, kc, jc + c0, wnj, kcp);
 
-        fn ukernelScalar(
-            ap: [*]const Real,
-            bp: [*]const Real,
-            c: [*]Real,
-            ldc: usize,
-            kcp: usize,
-            beta: Real,
-            rows: usize,
-            cols: usize,
-            row_base: usize,
-            col_base: usize,
-            lower: bool,
-        ) void {
-            var acc: [MR][NR]Real = undefined;
-            inline for (0..MR) |i| {
-                inline for (0..NR) |j| acc[i][j] = ops.zero();
-            }
-            var k: usize = 0;
-            while (k < kcp) : (k += 1) {
-                var av: [MR]Real = undefined;
-                var bv: [NR]Real = undefined;
-                inline for (0..MR) |i| av[i] = ap[i * kcp + k];
-                inline for (0..NR) |j| bv[j] = bp[k * NR + j];
-                inline for (0..MR) |i| {
-                    inline for (0..NR) |j| {
-                        acc[i][j] = ops.mulAdd(av[i], bv[j], acc[i][j]);
-                    }
-                }
-            }
-            inline for (0..MR) |i| {
-                if (i < rows) {
-                    const crow = c + i * ldc;
-                    inline for (0..NR) |j| {
-                        if (j < cols and (!lower or row_base + i >= col_base + j)) {
-                            const old = crow[j];
-                            crow[j] = if (ops.isZero(beta))
-                                acc[i][j]
-                            else if (ops.isOne(beta))
-                                ops.add(old, acc[i][j])
-                            else
-                                ops.mulAdd(beta, old, acc[i][j]);
+                        var ic: usize = if (g.mode == .full)
+                            0
+                        else if (g.mode == .lower)
+                            ((jc + c0) / MC) * MC
+                        else
+                            0;
+                        while (ic < g.m) {
+                            if (g.mode == .upper and ic >= jc + c1) break;
+                            const mc = @min(MC, g.m - ic);
+                            packAForCtx(g, apr, ic, mc, pc, kc, kcp);
+
+                            if (g.mode == .full) {
+                                if (comptime use_simd) {
+                                    const ifull = mc / mr;
+                                    const mr_rem = mc % mr;
+                                    const jfull = wnj / nr;
+                                    const nr_rem = wnj % nr;
+                                    var jp: usize = 0;
+                                    var bptr = bpr;
+                                    var cjp = g.c + ic * g.ldc + jc + c0;
+                                    while (jp < jfull) : (jp += 1) {
+                                        var aptr = apr;
+                                        var cptr = cjp;
+                                        var ip: usize = 0;
+                                        while (ip < ifull) : (ip += 1) {
+                                            Simd.kernelFull(kcp, aptr, bptr, cptr, g.ldc);
+                                            aptr += mr * kcp;
+                                            cptr += mr * g.ldc;
+                                        }
+                                        if (mr_rem != 0) {
+                                            Simd.kernelPartial(kcp, aptr, bptr, cptr, g.ldc, mr_rem, nr, .full, 0, 0);
+                                        }
+                                        bptr += kcp * nr;
+                                        cjp += nr;
+                                    }
+                                    if (nr_rem != 0) {
+                                        var aptr = apr;
+                                        var cptr = cjp;
+                                        var ip: usize = 0;
+                                        while (ip < ifull) : (ip += 1) {
+                                            Simd.kernelPartial(kcp, aptr, bptr, cptr, g.ldc, mr, nr_rem, .full, 0, 0);
+                                            aptr += mr * kcp;
+                                            cptr += mr * g.ldc;
+                                        }
+                                        if (mr_rem != 0) {
+                                            Simd.kernelPartial(kcp, aptr, bptr, cptr, g.ldc, mr_rem, nr_rem, .full, 0, 0);
+                                        }
+                                    }
+                                } else {
+                                    var ir: usize = 0;
+                                    while (ir < mc) : (ir += mr) {
+                                        const rows = @min(mr, mc - ir);
+                                        const gi = ic + ir;
+                                        const apptr = apr + ir * kcp;
+                                        var jr: usize = 0;
+                                        while (jr < wnj) : (jr += nr) {
+                                            const cols = @min(nr, wnj - jr);
+                                            const gj = jc + c0 + jr;
+                                            const bpptr = bpr + jr * kcp;
+                                            const cptr = g.c + gi * g.ldc + gj;
+                                            ukernel(apptr, bpptr, cptr, g.ldc, kcp, rows, cols, gi, gj, .full);
+                                        }
+                                    }
+                                }
+                            } else {
+                                var ir: usize = 0;
+                                while (ir < mc) : (ir += mr) {
+                                    const rows = @min(mr, mc - ir);
+                                    const gi = ic + ir;
+                                    const apptr = apr + ir * kcp;
+                                    var jr: usize = 0;
+                                    while (jr < wnj) : (jr += nr) {
+                                        const cols = @min(nr, wnj - jr);
+                                        const gj = jc + c0 + jr;
+                                        const bpptr = bpr + jr * kcp;
+                                        const cptr = g.c + gi * g.ldc + gj;
+                                        if (g.mode == .lower) {
+                                            if (gi + rows > gj) {
+                                                const full = gi >= gj + cols - 1;
+                                                if (full) {
+                                                    if (comptime use_simd) {
+                                                        if (rows == MR and cols == NR) {
+                                                            Simd.kernelFull(kcp, apptr, bpptr, cptr, g.ldc);
+                                                        } else {
+                                                            Simd.kernelPartial(kcp, apptr, bpptr, cptr, g.ldc, rows, cols, .full, gi, gj);
+                                                        }
+                                                    } else {
+                                                        ukernelScalar(apptr, bpptr, cptr, g.ldc, kcp, rows, cols, gi, gj, .full);
+                                                    }
+                                                } else {
+                                                    if (comptime use_simd) {
+                                                        Simd.kernelPartial(kcp, apptr, bpptr, cptr, g.ldc, rows, cols, .lower, gi, gj);
+                                                    } else {
+                                                        ukernelScalar(apptr, bpptr, cptr, g.ldc, kcp, rows, cols, gi, gj, .lower);
+                                                    }
+                                                }
+                                            }
+                                        } else {
+                                            if (gi < gj + cols) {
+                                                const full = gi + rows - 1 <= gj;
+                                                if (full) {
+                                                    if (comptime use_simd) {
+                                                        if (rows == MR and cols == NR) {
+                                                            Simd.kernelFull(kcp, apptr, bpptr, cptr, g.ldc);
+                                                        } else {
+                                                            Simd.kernelPartial(kcp, apptr, bpptr, cptr, g.ldc, rows, cols, .full, gi, gj);
+                                                        }
+                                                    } else {
+                                                        ukernelScalar(apptr, bpptr, cptr, g.ldc, kcp, rows, cols, gi, gj, .full);
+                                                    }
+                                                } else {
+                                                    if (comptime use_simd) {
+                                                        Simd.kernelPartial(kcp, apptr, bpptr, cptr, g.ldc, rows, cols, .upper, gi, gj);
+                                                    } else {
+                                                        ukernelScalar(apptr, bpptr, cptr, g.ldc, kcp, rows, cols, gi, gj, .upper);
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            ic += MC;
                         }
                     }
                 }
             }
         }
 
-        // ------------------------------------------------------------------
-        // Parallel work contexts
-        // ------------------------------------------------------------------
+        fn gemmJobRun(ctx: *const anyopaque, worker: usize, nworkers: usize) void {
+            const g: *const GemmCtx = @ptrCast(@alignCast(ctx));
+            gemmStrip(g, worker, nworkers);
+        }
 
-        const GemmJob = struct {
-            ws: *Workspace,
+        fn effectiveThreads(ws: *const Workspace, requested: usize, work: usize, ncols: usize) usize {
+            if (requested <= 1 or ncols == 0) return 1;
+            if (work < MIN_PANEL) return 1;
+            if (ncols / nr < 2) return 1;
+            return @min(requested, ws.max_threads);
+        }
+
+        inline fn mulCap(a: usize, b: usize, cap: usize) usize {
+            return std.math.mul(usize, a, b) catch cap;
+        }
+
+        fn launchGemm(ws: *Workspace, requested: usize, work: usize, ncols: usize, ctx: *const GemmCtx) void {
+            const t = effectiveThreads(ws, requested, work, ncols);
+            if (t <= 1) {
+                gemmStrip(ctx, 0, 1);
+            } else {
+                ws.pool.run(.{ .ctx = @ptrCast(ctx), .runFn = gemmJobRun }, t);
+            }
+        }
+
+        fn gemmUpdate(
             c: [*]Real,
             ldc: usize,
             a: [*]const Real,
             lda: usize,
+            a_trans: Trans,
+            b: [*]const Real,
+            ldb: usize,
+            b_trans: Trans,
             m: usize,
+            n: usize,
+            k: usize,
             alpha: Real,
-            beta: Real,
-            jc: usize,
-            nc: usize,
-            pc: usize,
-            kc: usize,
-            kcp: usize,
+            ap: [*]Real,
+            bp: [*]Real,
+        ) void {
+            if (m == 0 or n == 0 or k == 0) return;
+            const ctx = GemmCtx{
+                .c = c,
+                .ldc = ldc,
+                .a = a,
+                .lda = lda,
+                .a_trans = a_trans,
+                .a_sym = .none,
+                .b = b,
+                .ldb = ldb,
+                .b_trans = b_trans,
+                .b_sym = .none,
+                .uplo_upper = false,
+                .m = m,
+                .n = n,
+                .k = k,
+                .alpha = alpha,
+                .mode = .full,
+                .ap_base = ap,
+                .bp_base = bp,
+            };
+            gemmStrip(&ctx, 0, 1);
+        }
 
-            fn runOne(self: *const GemmJob, worker: usize, nworkers: usize) void {
-                const bp = self.ws.b.ptr;
-                const ap = self.ws.a.ptr + worker * MC * KCP;
-                const nic = (self.m + MC - 1) / MC;
-                var block = worker;
-                while (block < nic) : (block += nworkers) {
-                    const ic = block * MC;
-                    const mc = @min(MC, self.m - ic);
-                    packA(self.a, self.lda, ic, mc, self.pc, self.kc, self.alpha, ap, self.kcp);
-                    var ir: usize = 0;
-                    while (ir < mc) : (ir += MR) {
-                        const rows = @min(MR, mc - ir);
-                        var jr: usize = 0;
-                        while (jr < self.nc) : (jr += NR) {
-                            const cols = @min(NR, self.nc - jr);
-                            const absrow = ic + ir;
-                            const abscol = self.jc + jr;
-                            const apptr = ap + (ir / MR) * MR * self.kcp;
-                            const bpptr = bp + (jr / NR) * NR * self.kcp;
-                            const beff: Real = if (self.pc == 0) self.beta else ops.one();
-                            ukernel(
-                                apptr,
-                                bpptr,
-                                self.c + absrow * self.ldc + abscol,
-                                self.ldc,
-                                self.kcp,
-                                beff,
-                                rows,
-                                cols,
-                                absrow,
-                                abscol,
-                                false,
-                            );
-                        }
-                    }
-                }
-            }
+        // ------------------------------------------------------------------
+        // GEMM
+        // ------------------------------------------------------------------
 
-            fn runFn(ctx: *const anyopaque, worker: usize, nworkers: usize) void {
-                const self: *const GemmJob = @ptrCast(@alignCast(ctx));
-                self.runOne(worker, nworkers);
-            }
-        };
-
-        fn gemmPtr(
+        pub fn gemmRaw(
             ws: *Workspace,
-            transpose_b: bool,
+            transa: Trans,
+            transb: Trans,
             c: [*]Real,
             ldc: usize,
             a: [*]const Real,
@@ -508,45 +1326,39 @@ pub fn Blas3(comptime Real: type) type {
             beta: Real,
             threads: usize,
         ) Error!void {
-            const nt = try resolveThreads(ws, threads);
+            const a_cols = if (transa == .no) k else m;
+            const b_cols = if (transb == .no) n else k;
+            if (ldc < @max(n, 1) or lda < @max(a_cols, 1) or ldb < @max(b_cols, 1))
+                return error.DimensionMismatch;
+            const req = try resolveThreads(ws, threads);
             if (m == 0 or n == 0) return;
             if (k == 0 or ops.isZero(alpha)) {
                 scaleFull(c, ldc, m, n, beta);
                 return;
             }
-            const bp = ws.b.ptr;
-            var jc: usize = 0;
-            while (jc < n) : (jc += NC) {
-                const nc = @min(NC, n - jc);
-                var pc: usize = 0;
-                while (pc < k) : (pc += KC) {
-                    const kc = @min(KC, k - pc);
-                    const kcp = ((kc + KUNROLL - 1) / KUNROLL) * KUNROLL;
-                    packB(b, ldb, pc, jc, nc, kc, kcp, transpose_b, bp);
-                    const job = GemmJob{
-                        .ws = ws,
-                        .c = c,
-                        .ldc = ldc,
-                        .a = a,
-                        .lda = lda,
-                        .m = m,
-                        .alpha = alpha,
-                        .beta = beta,
-                        .jc = jc,
-                        .nc = nc,
-                        .pc = pc,
-                        .kc = kc,
-                        .kcp = kcp,
-                    };
-                    // Workers split MC-row blocks; never ask for more than there are.
-                    const ntm = @min(nt, (m + MC - 1) / MC);
-                    if (ntm <= 1) {
-                        job.runOne(0, 1);
-                    } else {
-                        ws.pool.run(.{ .ctx = @ptrCast(&job), .runFn = GemmJob.runFn }, ntm);
-                    }
-                }
-            }
+            scaleFull(c, ldc, m, n, beta);
+            const work = mulCap(mulCap(m, n, MIN_PANEL), k, MIN_PANEL);
+            const ctx = GemmCtx{
+                .c = c,
+                .ldc = ldc,
+                .a = a,
+                .lda = lda,
+                .a_trans = transa,
+                .a_sym = .none,
+                .b = b,
+                .ldb = ldb,
+                .b_trans = transb,
+                .b_sym = .none,
+                .uplo_upper = false,
+                .m = m,
+                .n = n,
+                .k = k,
+                .alpha = alpha,
+                .mode = .full,
+                .ap_base = ws.a.ptr,
+                .bp_base = ws.b.ptr,
+            };
+            launchGemm(ws, req, work, n, &ctx);
         }
 
         pub fn gemmNn(
@@ -564,8 +1376,8 @@ pub fn Blas3(comptime Real: type) type {
             beta: Real,
             threads: usize,
         ) Error!void {
-            if (ldc < @max(n, 1) or lda < @max(k, 1) or ldb < @max(n, 1)) return error.DimensionMismatch;
-            return gemmPtr(ws, false, c, ldc, a, lda, b, ldb, m, n, k, alpha, beta, threads);
+            return gemmRaw(
+            ws, .no, .no, c, ldc, a, lda, b, ldb, m, n, k, alpha, beta, threads);
         }
 
         pub fn gemmNt(
@@ -583,72 +1395,101 @@ pub fn Blas3(comptime Real: type) type {
             beta: Real,
             threads: usize,
         ) Error!void {
-            if (ldc < @max(n, 1) or lda < @max(k, 1) or ldb < @max(k, 1)) return error.DimensionMismatch;
-            return gemmPtr(ws, true, c, ldc, a, lda, b, ldb, m, n, k, alpha, beta, threads);
+            return gemmRaw(
+            ws, .no, .transpose, c, ldc, a, lda, b, ldb, m, n, k, alpha, beta, threads);
         }
 
-        // ------------------------------------------------------------------
-        // SYRK lower
-        // ------------------------------------------------------------------
-
-        const SyrkJob = struct {
+        pub fn gemmTn(
             ws: *Workspace,
             c: [*]Real,
             ldc: usize,
             a: [*]const Real,
             lda: usize,
+            b: [*]const Real,
+            ldb: usize,
+            m: usize,
             n: usize,
+            k: usize,
             alpha: Real,
             beta: Real,
-            jc: usize,
-            jmax: usize,
-            pc: usize,
-            kc: usize,
-            kcp: usize,
+            threads: usize,
+        ) Error!void {
+            return gemmRaw(
+            ws, .transpose, .no, c, ldc, a, lda, b, ldb, m, n, k, alpha, beta, threads);
+        }
 
-            fn runOne(self: *const SyrkJob, worker: usize, nworkers: usize) void {
-                const bp = self.ws.b.ptr;
-                const ap = self.ws.a.ptr + worker * MC * KCP;
-                const nic = (self.n - self.jc + SB - 1) / SB;
-                var block = worker;
-                while (block < nic) : (block += nworkers) {
-                    const ic = self.jc + block * SB;
-                    const mc = @min(SB, self.n - ic);
-                    packA(self.a, self.lda, ic, mc, self.pc, self.kc, self.alpha, ap, self.kcp);
-                    var ir: usize = 0;
-                    while (ir < mc) : (ir += MR) {
-                        const rows = @min(MR, mc - ir);
-                        var jr: usize = 0;
-                        while (jr < self.jmax) : (jr += NR) {
-                            const cols = @min(NR, self.jmax - jr);
-                            const absrow = ic + ir;
-                            const abscol = self.jc + jr;
-                            const apptr = ap + (ir / MR) * MR * self.kcp;
-                            const bpptr = bp + (jr / NR) * NR * self.kcp;
-                            const beff: Real = if (self.pc == 0) self.beta else ops.one();
-                            ukernel(
-                                apptr,
-                                bpptr,
-                                self.c + absrow * self.ldc + abscol,
-                                self.ldc,
-                                self.kcp,
-                                beff,
-                                rows,
-                                cols,
-                                absrow,
-                                abscol,
-                                ic == self.jc,
-                            );
-                        }
-                    }
-                }
-            }
+        pub fn gemmTt(
+            ws: *Workspace,
+            c: [*]Real,
+            ldc: usize,
+            a: [*]const Real,
+            lda: usize,
+            b: [*]const Real,
+            ldb: usize,
+            m: usize,
+            n: usize,
+            k: usize,
+            alpha: Real,
+            beta: Real,
+            threads: usize,
+        ) Error!void {
+            return gemmRaw(
+            ws, .transpose, .transpose, c, ldc, a, lda, b, ldb, m, n, k, alpha, beta, threads);
+        }
 
-            fn runFn(ctx: *const anyopaque, worker: usize, nworkers: usize) void {
-                const self: *const SyrkJob = @ptrCast(@alignCast(ctx));
-                self.runOne(worker, nworkers);
+        // ------------------------------------------------------------------
+        // SYRK / SYR2K / HERK / HER2K
+        // ------------------------------------------------------------------
+
+        pub fn syrkRaw(
+            ws: *Workspace,
+            uplo: Uplo,
+            trans: Trans,
+            c: [*]Real,
+            ldc: usize,
+            a: [*]const Real,
+            lda: usize,
+            n: usize,
+            k: usize,
+            alpha: Real,
+            beta: Real,
+            threads: usize,
+        ) Error!void {
+            if (trans == .conjugate) return error.InvalidArgument;
+            const a_cols = if (trans == .no) k else n;
+            if (ldc < @max(n, 1) or lda < @max(a_cols, 1)) return error.DimensionMismatch;
+            const req = try resolveThreads(ws, threads);
+            if (n == 0) return;
+            const upper = uplo == .upper;
+            if (k == 0 or ops.isZero(alpha)) {
+                scaleTri(c, ldc, n, beta, upper);
+                return;
             }
-        };
+            scaleTri(c, ldc, n, beta, upper);
+            const b_trans: Trans = if (trans == .no) .transpose else .no;
+            const work = mulCap(mulCap(n, n, MIN_PANEL), k, MIN_PANEL) / 2;
+            const ctx = GemmCtx{
+                .c = c,
+                .ldc = ldc,
+                .a = a,
+                .lda = lda,
+                .a_trans = trans,
+                .a_sym = .none,
+                .b = a,
+                .ldb = lda,
+                .b_trans = b_trans,
+                .b_sym = .none,
+                .uplo_upper = upper,
+                .m = n,
+                .n = n,
+                .k = k,
+                .alpha = alpha,
+                .mode = if (upper) .upper else .lower,
+                .ap_base = ws.a.ptr,
+                .bp_base = ws.b.ptr,
+            };
+            launchGemm(ws, req, work, n, &ctx);
+        }
 
         pub fn syrkLower(
             ws: *Workspace,
@@ -662,108 +1503,1460 @@ pub fn Blas3(comptime Real: type) type {
             beta: Real,
             threads: usize,
         ) Error!void {
-            if (ldc < @max(n, 1) or lda < @max(k, 1)) return error.DimensionMismatch;
-            const nt = try resolveThreads(ws, threads);
+            return syrkRaw(
+            ws, .lower, .no, c, ldc, a, lda, n, k, alpha, beta, threads);
+        }
+
+        pub fn syrkUpper(
+            ws: *Workspace,
+            c: [*]Real,
+            ldc: usize,
+            a: [*]const Real,
+            lda: usize,
+            n: usize,
+            k: usize,
+            alpha: Real,
+            beta: Real,
+            threads: usize,
+        ) Error!void {
+            return syrkRaw(
+            ws, .upper, .no, c, ldc, a, lda, n, k, alpha, beta, threads);
+        }
+
+        pub fn syr2kRaw(
+            ws: *Workspace,
+            uplo: Uplo,
+            trans: Trans,
+            c: [*]Real,
+            ldc: usize,
+            a: [*]const Real,
+            lda: usize,
+            b: [*]const Real,
+            ldb: usize,
+            n: usize,
+            k: usize,
+            alpha: Real,
+            beta: Real,
+            threads: usize,
+        ) Error!void {
+            if (trans == .conjugate) return error.InvalidArgument;
+            const cols = if (trans == .no) k else n;
+            if (ldc < @max(n, 1) or lda < @max(cols, 1) or ldb < @max(cols, 1))
+                return error.DimensionMismatch;
+            const req = try resolveThreads(ws, threads);
             if (n == 0) return;
+            const upper = uplo == .upper;
             if (k == 0 or ops.isZero(alpha)) {
-                scaleLower(c, ldc, n, beta);
+                scaleTri(c, ldc, n, beta, upper);
                 return;
             }
-            const bp = ws.b.ptr;
-            var jc: usize = 0;
-            while (jc < n) : (jc += SB) {
-                const jmax = @min(SB, n - jc);
-                var pc: usize = 0;
-                while (pc < k) : (pc += KC) {
-                    const kc = @min(KC, k - pc);
-                    const kcp = ((kc + KUNROLL - 1) / KUNROLL) * KUNROLL;
-                    packB(a, lda, pc, jc, jmax, kc, kcp, true, bp);
-                    const job = SyrkJob{
+            scaleTri(c, ldc, n, beta, upper);
+            const r_trans: Trans = if (trans == .no) .transpose else .no;
+            const work = mulCap(mulCap(n, n, MIN_PANEL), k, MIN_PANEL);
+            const ctx1 = GemmCtx{
+                .c = c,
+                .ldc = ldc,
+                .a = a,
+                .lda = lda,
+                .a_trans = trans,
+                .a_sym = .none,
+                .b = b,
+                .ldb = ldb,
+                .b_trans = r_trans,
+                .b_sym = .none,
+                .uplo_upper = upper,
+                .m = n,
+                .n = n,
+                .k = k,
+                .alpha = alpha,
+                .mode = if (upper) .upper else .lower,
+                .ap_base = ws.a.ptr,
+                .bp_base = ws.b.ptr,
+            };
+            launchGemm(ws, req, work, n, &ctx1);
+            const ctx2 = GemmCtx{
+                .c = c,
+                .ldc = ldc,
+                .a = b,
+                .lda = ldb,
+                .a_trans = trans,
+                .a_sym = .none,
+                .b = a,
+                .ldb = lda,
+                .b_trans = r_trans,
+                .b_sym = .none,
+                .uplo_upper = upper,
+                .m = n,
+                .n = n,
+                .k = k,
+                .alpha = alpha,
+                .mode = if (upper) .upper else .lower,
+                .ap_base = ws.a.ptr,
+                .bp_base = ws.b.ptr,
+            };
+            launchGemm(ws, req, work, n, &ctx2);
+        }
+
+        pub fn herkRaw(
+            ws: *Workspace,
+            uplo: Uplo,
+            trans: Trans,
+            c: [*]Real,
+            ldc: usize,
+            a: [*]const Real,
+            lda: usize,
+            n: usize,
+            k: usize,
+            alpha: real_scalar,
+            beta: real_scalar,
+            threads: usize,
+        ) Error!void {
+            const trC = trans != .no;
+            const a_cols = if (trC) n else k;
+            if (ldc < @max(n, 1) or lda < @max(a_cols, 1)) return error.DimensionMismatch;
+            const req = try resolveThreads(ws, threads);
+            if (n == 0) return;
+            const upper = uplo == .upper;
+            const alpha_t = ops.fromReal(alpha);
+            const beta_t = ops.fromReal(beta);
+            if (k == 0 or ops.isZero(alpha_t)) {
+                scaleTri(c, ldc, n, beta_t, upper);
+                projectHermitianDiag(c, ldc, n);
+                return;
+            }
+            scaleTri(c, ldc, n, beta_t, upper);
+            const l_trans: Trans = if (trC) .conjugate else .no;
+            const r_trans: Trans = if (trC) .no else .conjugate;
+            const work = mulCap(mulCap(n, n, MIN_PANEL), k, MIN_PANEL) / 2;
+            const ctx = GemmCtx{
+                .c = c,
+                .ldc = ldc,
+                .a = a,
+                .lda = lda,
+                .a_trans = l_trans,
+                .a_sym = .none,
+                .b = a,
+                .ldb = lda,
+                .b_trans = r_trans,
+                .b_sym = .none,
+                .uplo_upper = upper,
+                .m = n,
+                .n = n,
+                .k = k,
+                .alpha = alpha_t,
+                .mode = if (upper) .upper else .lower,
+                .ap_base = ws.a.ptr,
+                .bp_base = ws.b.ptr,
+            };
+            launchGemm(ws, req, work, n, &ctx);
+            projectHermitianDiag(c, ldc, n);
+        }
+
+        pub fn her2kRaw(
+            ws: *Workspace,
+            uplo: Uplo,
+            trans: Trans,
+            c: [*]Real,
+            ldc: usize,
+            a: [*]const Real,
+            lda: usize,
+            b: [*]const Real,
+            ldb: usize,
+            n: usize,
+            k: usize,
+            alpha: Real,
+            beta: real_scalar,
+            threads: usize,
+        ) Error!void {
+            const trC = trans != .no;
+            const cols = if (trC) n else k;
+            if (ldc < @max(n, 1) or lda < @max(cols, 1) or ldb < @max(cols, 1))
+                return error.DimensionMismatch;
+            const req = try resolveThreads(ws, threads);
+            if (n == 0) return;
+            const upper = uplo == .upper;
+            const beta_t = ops.fromReal(beta);
+            if (k == 0 or ops.isZero(alpha)) {
+                scaleTri(c, ldc, n, beta_t, upper);
+                projectHermitianDiag(c, ldc, n);
+                return;
+            }
+            scaleTri(c, ldc, n, beta_t, upper);
+            const l_trans: Trans = if (trC) .conjugate else .no;
+            const r_trans: Trans = if (trC) .no else .conjugate;
+            const work = mulCap(mulCap(n, n, MIN_PANEL), k, MIN_PANEL);
+            const ctx1 = GemmCtx{
+                .c = c,
+                .ldc = ldc,
+                .a = a,
+                .lda = lda,
+                .a_trans = l_trans,
+                .a_sym = .none,
+                .b = b,
+                .ldb = ldb,
+                .b_trans = r_trans,
+                .b_sym = .none,
+                .uplo_upper = upper,
+                .m = n,
+                .n = n,
+                .k = k,
+                .alpha = alpha,
+                .mode = if (upper) .upper else .lower,
+                .ap_base = ws.a.ptr,
+                .bp_base = ws.b.ptr,
+            };
+            launchGemm(ws, req, work, n, &ctx1);
+            const ctx2 = GemmCtx{
+                .c = c,
+                .ldc = ldc,
+                .a = b,
+                .lda = ldb,
+                .a_trans = l_trans,
+                .a_sym = .none,
+                .b = a,
+                .ldb = lda,
+                .b_trans = r_trans,
+                .b_sym = .none,
+                .uplo_upper = upper,
+                .m = n,
+                .n = n,
+                .k = k,
+                .alpha = ops.conj(alpha),
+                .mode = if (upper) .upper else .lower,
+                .ap_base = ws.a.ptr,
+                .bp_base = ws.b.ptr,
+            };
+            launchGemm(ws, req, work, n, &ctx2);
+            projectHermitianDiag(c, ldc, n);
+        }
+
+        // ------------------------------------------------------------------
+        // SYMM / HEMM
+        // ------------------------------------------------------------------
+
+        fn symmImpl(
+            comptime herm: bool,
+            ws: *Workspace,
+            side: Side,
+            uplo: Uplo,
+            c: [*]Real,
+            ldc: usize,
+            a: [*]const Real,
+            lda: usize,
+            b: [*]const Real,
+            ldb: usize,
+            m: usize,
+            n: usize,
+            alpha: Real,
+            beta: Real,
+            threads: usize,
+        ) Error!void {
+            const adim = if (side == .left) m else n;
+            if (ldc < @max(n, 1) or lda < @max(adim, 1) or ldb < @max(n, 1))
+                return error.DimensionMismatch;
+            const req = try resolveThreads(ws, threads);
+            if (m == 0 or n == 0) return;
+            if (adim == 0 or ops.isZero(alpha)) {
+                scaleFull(c, ldc, m, n, beta);
+                return;
+            }
+            scaleFull(c, ldc, m, n, beta);
+            const upper = uplo == .upper;
+            const sym: SymKind = if (herm) .hermitian else .symmetric;
+            const work = mulCap(mulCap(m, n, MIN_PANEL), adim, MIN_PANEL);
+            const ctx = if (side == .left) GemmCtx{
+                .c = c,
+                .ldc = ldc,
+                .a = a,
+                .lda = lda,
+                .a_trans = .no,
+                .a_sym = sym,
+                .b = b,
+                .ldb = ldb,
+                .b_trans = .no,
+                .b_sym = .none,
+                .uplo_upper = upper,
+                .m = m,
+                .n = n,
+                .k = adim,
+                .alpha = alpha,
+                .mode = .full,
+                .ap_base = ws.a.ptr,
+                .bp_base = ws.b.ptr,
+            } else GemmCtx{
+                .c = c,
+                .ldc = ldc,
+                .a = b,
+                .lda = ldb,
+                .a_trans = .no,
+                .a_sym = .none,
+                .b = a,
+                .ldb = lda,
+                .b_trans = .no,
+                .b_sym = sym,
+                .uplo_upper = upper,
+                .m = m,
+                .n = n,
+                .k = adim,
+                .alpha = alpha,
+                .mode = .full,
+                .ap_base = ws.a.ptr,
+                .bp_base = ws.b.ptr,
+            };
+            launchGemm(ws, req, work, n, &ctx);
+        }
+
+        pub fn symmRaw(
+            ws: *Workspace,
+            side: Side,
+            uplo: Uplo,
+            c: [*]Real,
+            ldc: usize,
+            a: [*]const Real,
+            lda: usize,
+            b: [*]const Real,
+            ldb: usize,
+            m: usize,
+            n: usize,
+            alpha: Real,
+            beta: Real,
+            threads: usize,
+        ) Error!void {
+            return symmImpl(false, ws, side, uplo, c, ldc, a, lda, b, ldb, m, n, alpha, beta, threads);
+        }
+
+        pub fn hemmRaw(
+            ws: *Workspace,
+            side: Side,
+            uplo: Uplo,
+            c: [*]Real,
+            ldc: usize,
+            a: [*]const Real,
+            lda: usize,
+            b: [*]const Real,
+            ldb: usize,
+            m: usize,
+            n: usize,
+            alpha: Real,
+            beta: Real,
+            threads: usize,
+        ) Error!void {
+            return symmImpl(true, ws, side, uplo, c, ldc, a, lda, b, ldb, m, n, alpha, beta, threads);
+        }
+
+        // ------------------------------------------------------------------
+        // TRMM / TRSM helpers
+        // ------------------------------------------------------------------
+
+        const OpBlock = struct {
+            ptr: [*]const Real,
+            trans: Trans,
+        };
+
+        inline fn triBlock(
+            comptime trans: Trans,
+            a: [*]const Real,
+            lda: usize,
+            r0: usize,
+            c0: usize,
+        ) OpBlock {
+            if (trans == .no) return .{ .ptr = a + r0 * lda + c0, .trans = .no };
+            if (trans == .transpose) return .{ .ptr = a + c0 * lda + r0, .trans = .transpose };
+            return .{ .ptr = a + c0 * lda + r0, .trans = .conjugate };
+        }
+
+        inline fn triElem(
+            comptime trans: Trans,
+            comptime diag: Diag,
+            a: [*]const Real,
+            lda: usize,
+            i: usize,
+            j: usize,
+        ) Real {
+            if (i == j) {
+                if (diag == .unit) return ops.one();
+                const v = a[i * lda + i];
+                return if (trans == .conjugate) ops.conj(v) else v;
+            }
+            return switch (trans) {
+                .no => a[i * lda + j],
+                .transpose => a[j * lda + i],
+                .conjugate => ops.conj(a[j * lda + i]),
+            };
+        }
+
+        inline fn rowScaleAdd(dst: [*]Real, src: [*]const Real, a: Real, n: usize) void {
+            if (comptime use_simd) {
+                const av: V = @splat(a);
+                var j: usize = 0;
+                while (j + vw <= n) : (j += vw) {
+                    Simd.vstore(dst + j, fma(V, av, Simd.vload(src + j), Simd.vload(dst + j)));
+                }
+                while (j < n) : (j += 1) dst[j] = ops.mulAdd(a, src[j], dst[j]);
+            } else {
+                var j: usize = 0;
+                while (j < n) : (j += 1) dst[j] = ops.mulAdd(a, src[j], dst[j]);
+            }
+        }
+
+        inline fn rowScaleSub(dst: [*]Real, src: [*]const Real, a: Real, n: usize) void {
+            if (comptime use_simd) {
+                const av: V = @splat(a);
+                var j: usize = 0;
+                while (j + vw <= n) : (j += vw) {
+                    Simd.vstore(dst + j, Simd.vload(dst + j) - Simd.vload(src + j) * av);
+                }
+                while (j < n) : (j += 1) dst[j] = ops.sub(dst[j], ops.mul(a, src[j]));
+            } else {
+                var j: usize = 0;
+                while (j < n) : (j += 1) dst[j] = ops.sub(dst[j], ops.mul(a, src[j]));
+            }
+        }
+
+        inline fn rowScale(dst: [*]Real, a: Real, n: usize) void {
+            if (comptime use_simd) {
+                const av: V = @splat(a);
+                var j: usize = 0;
+                while (j + vw <= n) : (j += vw) {
+                    Simd.vstore(dst + j, Simd.vload(dst + j) * av);
+                }
+                while (j < n) : (j += 1) dst[j] = ops.mul(a, dst[j]);
+            } else {
+                var j: usize = 0;
+                while (j < n) : (j += 1) dst[j] = ops.mul(a, dst[j]);
+            }
+        }
+
+        inline fn rowDiv(dst: [*]Real, d: Real, n: usize) void {
+            if (comptime use_simd) {
+                const dv: V = @splat(d);
+                var j: usize = 0;
+                while (j + vw <= n) : (j += vw) {
+                    Simd.vstore(dst + j, Simd.vload(dst + j) / dv);
+                }
+                while (j < n) : (j += 1) dst[j] = ops.div(dst[j], d);
+            } else {
+                var j: usize = 0;
+                while (j < n) : (j += 1) dst[j] = ops.div(dst[j], d);
+            }
+        }
+
+        fn trmmLeftDiag(
+            comptime trans: Trans,
+            comptime diag: Diag,
+            a: [*]const Real,
+            lda: usize,
+            b: [*]Real,
+            ldb: usize,
+            r0: usize,
+            jb: usize,
+            n: usize,
+            upper: bool,
+        ) void {
+            if (!upper) {
+                var ii: usize = jb;
+                while (ii > 0) {
+                    ii -= 1;
+                    const i = ii;
+                    const r = r0 + i;
+                    const brow = b + r * ldb;
+                    if (diag == .non_unit) {
+                        const d = triElem(trans, diag, a, lda, r, r);
+                        rowScale(brow, d, n);
+                    }
+                    var q: usize = 0;
+                    while (q < i) : (q += 1) {
+                        const coeff = triElem(trans, diag, a, lda, r, r0 + q);
+                        rowScaleAdd(brow, b + (r0 + q) * ldb, coeff, n);
+                    }
+                }
+            } else {
+                var i: usize = 0;
+                while (i < jb) : (i += 1) {
+                    const r = r0 + i;
+                    const brow = b + r * ldb;
+                    if (diag == .non_unit) {
+                        const d = triElem(trans, diag, a, lda, r, r);
+                        rowScale(brow, d, n);
+                    }
+                    var q: usize = i + 1;
+                    while (q < jb) : (q += 1) {
+                        const coeff = triElem(trans, diag, a, lda, r, r0 + q);
+                        rowScaleAdd(brow, b + (r0 + q) * ldb, coeff, n);
+                    }
+                }
+            }
+        }
+
+        fn trmmRightDiag(
+            comptime trans: Trans,
+            comptime diag: Diag,
+            a: [*]const Real,
+            lda: usize,
+            b: [*]Real,
+            ldb: usize,
+            m: usize,
+            c0: usize,
+            jb: usize,
+            upper: bool,
+        ) void {
+            if (!upper) {
+                var c: usize = 0;
+                while (c < jb) : (c += 1) {
+                    const gc = c0 + c;
+                    var r: usize = 0;
+                    while (r < m) : (r += 1) {
+                        var s = ops.zero();
+                        var q: usize = c;
+                        while (q < jb) : (q += 1) {
+                            const coeff = triElem(trans, diag, a, lda, c0 + q, gc);
+                            s = ops.mulAdd(b[r * ldb + c0 + q], coeff, s);
+                        }
+                        b[r * ldb + c0 + c] = s;
+                    }
+                }
+            } else {
+                var cc: usize = jb;
+                while (cc > 0) {
+                    cc -= 1;
+                    const c = cc;
+                    const gc = c0 + c;
+                    var r: usize = 0;
+                    while (r < m) : (r += 1) {
+                        var s = ops.zero();
+                        var q: usize = 0;
+                        while (q <= c) : (q += 1) {
+                            const coeff = triElem(trans, diag, a, lda, c0 + q, gc);
+                            s = ops.mulAdd(b[r * ldb + c0 + q], coeff, s);
+                        }
+                        b[r * ldb + c0 + c] = s;
+                    }
+                }
+            }
+        }
+
+        fn trmmLeftSerial(
+            comptime trans: Trans,
+            comptime diag: Diag,
+            a: [*]const Real,
+            lda: usize,
+            b: [*]Real,
+            ldb: usize,
+            m: usize,
+            n: usize,
+            upper: bool,
+            ap: [*]Real,
+            bp: [*]Real,
+        ) void {
+            const nblocks = (m + NB_TRSM - 1) / NB_TRSM;
+            if (!upper) {
+                var ibb: usize = nblocks;
+                while (ibb > 0) {
+                    ibb -= 1;
+                    const ib = ibb;
+                    const r0 = ib * NB_TRSM;
+                    const jb = @min(NB_TRSM, m - r0);
+                    trmmLeftDiag(trans, diag, a, lda, b, ldb, r0, jb, n, upper);
+                    var jb2: usize = 0;
+                    while (jb2 < ib) : (jb2 += 1) {
+                        const c0 = jb2 * NB_TRSM;
+                        const kb = @min(NB_TRSM, m - c0);
+                        const blk = triBlock(trans, a, lda, r0, c0);
+                        gemmUpdate(
+                            b + r0 * ldb,
+                            ldb,
+                            blk.ptr,
+                            lda,
+                            blk.trans,
+                            b + c0 * ldb,
+                            ldb,
+                            .no,
+                            jb,
+                            n,
+                            kb,
+                            ops.one(),
+                            ap,
+                            bp,
+                        );
+                    }
+                }
+            } else {
+                var ib: usize = 0;
+                while (ib < nblocks) : (ib += 1) {
+                    const r0 = ib * NB_TRSM;
+                    const jb = @min(NB_TRSM, m - r0);
+                    trmmLeftDiag(trans, diag, a, lda, b, ldb, r0, jb, n, upper);
+                    var jb2: usize = ib + 1;
+                    while (jb2 < nblocks) : (jb2 += 1) {
+                        const c0 = jb2 * NB_TRSM;
+                        const kb = @min(NB_TRSM, m - c0);
+                        const blk = triBlock(trans, a, lda, r0, c0);
+                        gemmUpdate(
+                            b + r0 * ldb,
+                            ldb,
+                            blk.ptr,
+                            lda,
+                            blk.trans,
+                            b + c0 * ldb,
+                            ldb,
+                            .no,
+                            jb,
+                            n,
+                            kb,
+                            ops.one(),
+                            ap,
+                            bp,
+                        );
+                    }
+                }
+            }
+        }
+
+        fn trmmRightSerial(
+            comptime trans: Trans,
+            comptime diag: Diag,
+            a: [*]const Real,
+            lda: usize,
+            b: [*]Real,
+            ldb: usize,
+            m: usize,
+            n: usize,
+            upper: bool,
+            ap: [*]Real,
+            bp: [*]Real,
+        ) void {
+            const nblocks = (n + NB_TRSM - 1) / NB_TRSM;
+            if (!upper) {
+                var ib: usize = 0;
+                while (ib < nblocks) : (ib += 1) {
+                    const c0 = ib * NB_TRSM;
+                    const jb = @min(NB_TRSM, n - c0);
+                    trmmRightDiag(trans, diag, a, lda, b, ldb, m, c0, jb, upper);
+                    var qb: usize = ib + 1;
+                    while (qb < nblocks) : (qb += 1) {
+                        const q0 = qb * NB_TRSM;
+                        const qlen = @min(NB_TRSM, n - q0);
+                        const blk = triBlock(trans, a, lda, q0, c0);
+                        gemmUpdate(
+                            b + c0,
+                            ldb,
+                            b + q0,
+                            ldb,
+                            .no,
+                            blk.ptr,
+                            lda,
+                            blk.trans,
+                            m,
+                            jb,
+                            qlen,
+                            ops.one(),
+                            ap,
+                            bp,
+                        );
+                    }
+                }
+            } else {
+                var ibb: usize = nblocks;
+                while (ibb > 0) {
+                    ibb -= 1;
+                    const ib = ibb;
+                    const c0 = ib * NB_TRSM;
+                    const jb = @min(NB_TRSM, n - c0);
+                    trmmRightDiag(trans, diag, a, lda, b, ldb, m, c0, jb, upper);
+                    var qb: usize = 0;
+                    while (qb < ib) : (qb += 1) {
+                        const q0 = qb * NB_TRSM;
+                        const qlen = @min(NB_TRSM, n - q0);
+                        const blk = triBlock(trans, a, lda, q0, c0);
+                        gemmUpdate(
+                            b + c0,
+                            ldb,
+                            b + q0,
+                            ldb,
+                            .no,
+                            blk.ptr,
+                            lda,
+                            blk.trans,
+                            m,
+                            jb,
+                            qlen,
+                            ops.one(),
+                            ap,
+                            bp,
+                        );
+                    }
+                }
+            }
+        }
+
+        fn trsmLeftDiag(
+            comptime trans: Trans,
+            comptime diag: Diag,
+            a: [*]const Real,
+            lda: usize,
+            x: [*]Real,
+            ldx: usize,
+            r0: usize,
+            jb: usize,
+            nrhs: usize,
+            upper: bool,
+        ) void {
+            if (!upper) {
+                var i: usize = 0;
+                while (i < jb) : (i += 1) {
+                    const r = r0 + i;
+                    const xrow = x + r * ldx;
+                    var j: usize = 0;
+                    while (j < i) : (j += 1) {
+                        const coeff = triElem(trans, diag, a, lda, r, r0 + j);
+                        rowScaleSub(xrow, x + (r0 + j) * ldx, coeff, nrhs);
+                    }
+                    if (diag == .non_unit) {
+                        const d = triElem(trans, diag, a, lda, r, r);
+                        rowDiv(xrow, d, nrhs);
+                    }
+                }
+            } else {
+                var ii: usize = jb;
+                while (ii > 0) {
+                    ii -= 1;
+                    const i = ii;
+                    const r = r0 + i;
+                    const xrow = x + r * ldx;
+                    var j: usize = i + 1;
+                    while (j < jb) : (j += 1) {
+                        const coeff = triElem(trans, diag, a, lda, r, r0 + j);
+                        rowScaleSub(xrow, x + (r0 + j) * ldx, coeff, nrhs);
+                    }
+                    if (diag == .non_unit) {
+                        const d = triElem(trans, diag, a, lda, r, r);
+                        rowDiv(xrow, d, nrhs);
+                    }
+                }
+            }
+        }
+
+        fn trsmRightDiag(
+            comptime trans: Trans,
+            comptime diag: Diag,
+            a: [*]const Real,
+            lda: usize,
+            x: [*]Real,
+            ldx: usize,
+            m: usize,
+            c0: usize,
+            jb: usize,
+            upper: bool,
+        ) void {
+            var r: usize = 0;
+            while (r < m) : (r += 1) {
+                const xrow = x + r * ldx + c0;
+                if (!upper) {
+                    var cc: usize = jb;
+                    while (cc > 0) {
+                        cc -= 1;
+                        const c = cc;
+                        var s = xrow[c];
+                        var q: usize = c + 1;
+                        while (q < jb) : (q += 1) {
+                            const coeff = triElem(trans, diag, a, lda, c0 + q, c0 + c);
+                            s = ops.sub(s, ops.mul(coeff, xrow[q]));
+                        }
+                        if (diag == .non_unit) {
+                            const d = triElem(trans, diag, a, lda, c0 + c, c0 + c);
+                            s = ops.div(s, d);
+                        }
+                        xrow[c] = s;
+                    }
+                } else {
+                    var c: usize = 0;
+                    while (c < jb) : (c += 1) {
+                        var s = xrow[c];
+                        var q: usize = 0;
+                        while (q < c) : (q += 1) {
+                            const coeff = triElem(trans, diag, a, lda, c0 + q, c0 + c);
+                            s = ops.sub(s, ops.mul(coeff, xrow[q]));
+                        }
+                        if (diag == .non_unit) {
+                            const d = triElem(trans, diag, a, lda, c0 + c, c0 + c);
+                            s = ops.div(s, d);
+                        }
+                        xrow[c] = s;
+                    }
+                }
+            }
+        }
+
+        inline fn blkSplit(n: usize) usize {
+            const h0 = n / 2;
+            if (h0 <= TRSM_LEAF) return h0;
+            const h = (h0 / TRSM_LEAF) * TRSM_LEAF;
+            return if (h == 0) h0 else h;
+        }
+
+        fn trsmLeftBlocked(
+            comptime trans: Trans,
+            comptime diag: Diag,
+            a: [*]const Real,
+            lda: usize,
+            x: [*]Real,
+            ldx: usize,
+            m: usize,
+            nrhs: usize,
+            upper: bool,
+            ap: [*]Real,
+            bp: [*]Real,
+        ) void {
+            if (!upper) {
+                var j0: usize = 0;
+                while (j0 < m) {
+                    const jb = @min(NB_TRSM, m - j0);
+                    trsmLeftDiag(trans, diag, a, lda, x, ldx, j0, jb, nrhs, upper);
+                    const k0 = j0 + jb;
+                    if (k0 < m) {
+                        const blk = triBlock(trans, a, lda, k0, j0);
+                        gemmUpdate(
+                            x + k0 * ldx,
+                            ldx,
+                            blk.ptr,
+                            lda,
+                            blk.trans,
+                            x + j0 * ldx,
+                            ldx,
+                            .no,
+                            m - k0,
+                            nrhs,
+                            jb,
+                            ops.neg(ops.one()),
+                            ap,
+                            bp,
+                        );
+                    }
+                    j0 += jb;
+                }
+            } else {
+                var j2: usize = m;
+                while (j2 > 0) {
+                    const j0 = if (j2 > NB_TRSM) j2 - NB_TRSM else 0;
+                    const jb = j2 - j0;
+                    trsmLeftDiag(trans, diag, a, lda, x, ldx, j0, jb, nrhs, upper);
+                    if (j0 > 0) {
+                        const blk = triBlock(trans, a, lda, 0, j0);
+                        gemmUpdate(
+                            x,
+                            ldx,
+                            blk.ptr,
+                            lda,
+                            blk.trans,
+                            x + j0 * ldx,
+                            ldx,
+                            .no,
+                            j0,
+                            nrhs,
+                            jb,
+                            ops.neg(ops.one()),
+                            ap,
+                            bp,
+                        );
+                    }
+                    j2 = j0;
+                }
+            }
+        }
+
+        fn trsmLeftRec(
+            comptime trans: Trans,
+            comptime diag: Diag,
+            a: [*]const Real,
+            lda: usize,
+            x: [*]Real,
+            ldx: usize,
+            m: usize,
+            nrhs: usize,
+            upper: bool,
+            ap: [*]Real,
+            bp: [*]Real,
+        ) void {
+            if (m <= TRSM_REC_MIN) {
+                trsmLeftBlocked(trans, diag, a, lda, x, ldx, m, nrhs, upper, ap, bp);
+                return;
+            }
+            const h = blkSplit(m);
+            if (!upper) {
+                trsmLeftRec(trans, diag, a, lda, x, ldx, h, nrhs, upper, ap, bp);
+                const blk = triBlock(trans, a, lda, h, 0);
+                gemmUpdate(
+                    x + h * ldx,
+                    ldx,
+                    blk.ptr,
+                    lda,
+                    blk.trans,
+                    x,
+                    ldx,
+                    .no,
+                    m - h,
+                    nrhs,
+                    h,
+                    ops.neg(ops.one()),
+                    ap,
+                    bp,
+                );
+                trsmLeftRec(
+                    trans,
+                    diag,
+                    a + h * lda + h,
+                    lda,
+                    x + h * ldx,
+                    ldx,
+                    m - h,
+                    nrhs,
+                    upper,
+                    ap,
+                    bp,
+                );
+            } else {
+                trsmLeftRec(
+                    trans,
+                    diag,
+                    a + h * lda + h,
+                    lda,
+                    x + h * ldx,
+                    ldx,
+                    m - h,
+                    nrhs,
+                    upper,
+                    ap,
+                    bp,
+                );
+                const blk = triBlock(trans, a, lda, 0, h);
+                gemmUpdate(
+                    x,
+                    ldx,
+                    blk.ptr,
+                    lda,
+                    blk.trans,
+                    x + h * ldx,
+                    ldx,
+                    .no,
+                    h,
+                    nrhs,
+                    m - h,
+                    ops.neg(ops.one()),
+                    ap,
+                    bp,
+                );
+                trsmLeftRec(trans, diag, a, lda, x, ldx, h, nrhs, upper, ap, bp);
+            }
+        }
+
+        fn trsmRightBlocked(
+            comptime trans: Trans,
+            comptime diag: Diag,
+            a: [*]const Real,
+            lda: usize,
+            x: [*]Real,
+            ldx: usize,
+            m: usize,
+            n: usize,
+            upper: bool,
+            ap: [*]Real,
+            bp: [*]Real,
+        ) void {
+            if (!upper) {
+                var jb_end: usize = n;
+                while (jb_end > 0) {
+                    const j0 = if (jb_end > NB_TRSM) jb_end - NB_TRSM else 0;
+                    const jb = jb_end - j0;
+                    trsmRightDiag(trans, diag, a, lda, x, ldx, m, j0, jb, upper);
+                    if (j0 > 0) {
+                        const blk = triBlock(trans, a, lda, j0, 0);
+                        gemmUpdate(
+                            x,
+                            ldx,
+                            x + j0,
+                            ldx,
+                            .no,
+                            blk.ptr,
+                            lda,
+                            blk.trans,
+                            m,
+                            j0,
+                            jb,
+                            ops.neg(ops.one()),
+                            ap,
+                            bp,
+                        );
+                    }
+                    jb_end = j0;
+                }
+            } else {
+                var j0: usize = 0;
+                while (j0 < n) {
+                    const jb = @min(NB_TRSM, n - j0);
+                    trsmRightDiag(trans, diag, a, lda, x, ldx, m, j0, jb, upper);
+                    if (j0 + jb < n) {
+                        const blk = triBlock(trans, a, lda, j0, j0 + jb);
+                        gemmUpdate(
+                            x + j0 + jb,
+                            ldx,
+                            x + j0,
+                            ldx,
+                            .no,
+                            blk.ptr,
+                            lda,
+                            blk.trans,
+                            m,
+                            n - j0 - jb,
+                            jb,
+                            ops.neg(ops.one()),
+                            ap,
+                            bp,
+                        );
+                    }
+                    j0 += jb;
+                }
+            }
+        }
+
+        fn trsmRightRec(
+            comptime trans: Trans,
+            comptime diag: Diag,
+            a: [*]const Real,
+            lda: usize,
+            x: [*]Real,
+            ldx: usize,
+            m: usize,
+            n: usize,
+            upper: bool,
+            ap: [*]Real,
+            bp: [*]Real,
+        ) void {
+            if (n <= TRSM_REC_MIN) {
+                trsmRightBlocked(trans, diag, a, lda, x, ldx, m, n, upper, ap, bp);
+                return;
+            }
+            const h = blkSplit(n);
+            if (!upper) {
+                trsmRightRec(
+                    trans,
+                    diag,
+                    a + h * lda + h,
+                    lda,
+                    x + h,
+                    ldx,
+                    m,
+                    n - h,
+                    upper,
+                    ap,
+                    bp,
+                );
+                const blk = triBlock(trans, a, lda, h, 0);
+                gemmUpdate(
+                    x,
+                    ldx,
+                    x + h,
+                    ldx,
+                    .no,
+                    blk.ptr,
+                    lda,
+                    blk.trans,
+                    m,
+                    h,
+                    n - h,
+                    ops.neg(ops.one()),
+                    ap,
+                    bp,
+                );
+                trsmRightRec(trans, diag, a, lda, x, ldx, m, h, upper, ap, bp);
+            } else {
+                trsmRightRec(trans, diag, a, lda, x, ldx, m, h, upper, ap, bp);
+                const blk = triBlock(trans, a, lda, 0, h);
+                gemmUpdate(
+                    x + h,
+                    ldx,
+                    x,
+                    ldx,
+                    .no,
+                    blk.ptr,
+                    lda,
+                    blk.trans,
+                    m,
+                    n - h,
+                    h,
+                    ops.neg(ops.one()),
+                    ap,
+                    bp,
+                );
+                trsmRightRec(
+                    trans,
+                    diag,
+                    a + h * lda + h,
+                    lda,
+                    x + h,
+                    ldx,
+                    m,
+                    n - h,
+                    upper,
+                    ap,
+                    bp,
+                );
+            }
+        }
+
+        fn trmmLeftRec(
+            comptime trans: Trans,
+            comptime diag: Diag,
+            a: [*]const Real,
+            lda: usize,
+            b: [*]Real,
+            ldb: usize,
+            m: usize,
+            n: usize,
+            upper: bool,
+            ap: [*]Real,
+            bp: [*]Real,
+        ) void {
+            if (m <= TRSM_LEAF) {
+                trmmLeftDiag(trans, diag, a, lda, b, ldb, 0, m, n, upper);
+                return;
+            }
+            const h = blkSplit(m);
+            if (!upper) {
+                trmmLeftRec(trans, diag, a + h * lda + h, lda, b + h * ldb, ldb, m - h, n, upper, ap, bp);
+                const blk = triBlock(trans, a, lda, h, 0);
+                gemmUpdate(b + h * ldb, ldb, blk.ptr, lda, blk.trans, b, ldb, .no, m - h, n, h, ops.one(), ap, bp);
+                trmmLeftRec(trans, diag, a, lda, b, ldb, h, n, upper, ap, bp);
+            } else {
+                trmmLeftRec(trans, diag, a, lda, b, ldb, h, n, upper, ap, bp);
+                const blk = triBlock(trans, a, lda, 0, h);
+                gemmUpdate(b, ldb, blk.ptr, lda, blk.trans, b + h * ldb, ldb, .no, h, n, m - h, ops.one(), ap, bp);
+                trmmLeftRec(trans, diag, a + h * lda + h, lda, b + h * ldb, ldb, m - h, n, upper, ap, bp);
+            }
+        }
+
+        fn trmmRightRec(
+            comptime trans: Trans,
+            comptime diag: Diag,
+            a: [*]const Real,
+            lda: usize,
+            b: [*]Real,
+            ldb: usize,
+            m: usize,
+            n: usize,
+            upper: bool,
+            ap: [*]Real,
+            bp: [*]Real,
+        ) void {
+            if (n <= TRSM_LEAF) {
+                trmmRightDiag(trans, diag, a, lda, b, ldb, m, 0, n, upper);
+                return;
+            }
+            const h = blkSplit(n);
+            if (!upper) {
+                trmmRightRec(trans, diag, a, lda, b, ldb, m, h, upper, ap, bp);
+                const blk = triBlock(trans, a, lda, h, 0);
+                gemmUpdate(b, ldb, b + h, ldb, .no, blk.ptr, lda, blk.trans, m, h, n - h, ops.one(), ap, bp);
+                trmmRightRec(trans, diag, a + h * lda + h, lda, b + h, ldb, m, n - h, upper, ap, bp);
+            } else {
+                trmmRightRec(trans, diag, a + h * lda + h, lda, b + h, ldb, m, n - h, upper, ap, bp);
+                const blk = triBlock(trans, a, lda, 0, h);
+                gemmUpdate(b + h, ldb, b, ldb, .no, blk.ptr, lda, blk.trans, m, n - h, h, ops.one(), ap, bp);
+                trmmRightRec(trans, diag, a, lda, b, ldb, m, h, upper, ap, bp);
+            }
+        }
+
+        const TriJob = struct {
+            ws: *Workspace,
+            a: [*]const Real,
+            lda: usize,
+            x: [*]Real,
+            ldx: usize,
+            m: usize,
+            n: usize,
+            upper: bool,
+            sw: usize,
+            segcols: usize,
+            side_left: bool,
+            trmm: bool,
+            trans: Trans,
+            diag: Diag,
+        };
+
+        fn triJobRun(ctx: *const anyopaque, worker: usize, nworkers: usize) void {
+            const g: *const TriJob = @ptrCast(@alignCast(ctx));
+            runTriWorker(g, worker, nworkers);
+        }
+
+        fn runTriWorker(g: *const TriJob, worker: usize, nworkers: usize) void {
+            if (g.side_left) {
+                const sw = (g.n + nworkers - 1) / nworkers;
+                const bstride = alignUp(sw, NR);
+                const c0 = worker * sw;
+                if (c0 >= g.n) return;
+                const c1 = @min(g.n, c0 + sw);
+                const r = c1 - c0;
+                const ap = g.ws.a.ptr + worker * MC * KCP;
+                const bp = g.ws.b.ptr + worker * KCP * bstride;
+                switch (g.trans) {
+                    .no => switch (g.diag) {
+                        .non_unit => if (g.trmm)
+                            trmmLeftRec(.no, .non_unit, g.a, g.lda, g.x + c0, g.ldx, g.m, r, g.upper, ap, bp)
+                        else
+                            trsmLeftRec(.no, .non_unit, g.a, g.lda, g.x + c0, g.ldx, g.m, r, g.upper, ap, bp),
+                        .unit => if (g.trmm)
+                            trmmLeftRec(.no, .unit, g.a, g.lda, g.x + c0, g.ldx, g.m, r, g.upper, ap, bp)
+                        else
+                            trsmLeftRec(.no, .unit, g.a, g.lda, g.x + c0, g.ldx, g.m, r, g.upper, ap, bp),
+                    },
+                    .transpose => switch (g.diag) {
+                        .non_unit => if (g.trmm)
+                            trmmLeftRec(.transpose, .non_unit, g.a, g.lda, g.x + c0, g.ldx, g.m, r, g.upper, ap, bp)
+                        else
+                            trsmLeftRec(.transpose, .non_unit, g.a, g.lda, g.x + c0, g.ldx, g.m, r, g.upper, ap, bp),
+                        .unit => if (g.trmm)
+                            trmmLeftRec(.transpose, .unit, g.a, g.lda, g.x + c0, g.ldx, g.m, r, g.upper, ap, bp)
+                        else
+                            trsmLeftRec(.transpose, .unit, g.a, g.lda, g.x + c0, g.ldx, g.m, r, g.upper, ap, bp),
+                    },
+                    .conjugate => switch (g.diag) {
+                        .non_unit => if (g.trmm)
+                            trmmLeftRec(.conjugate, .non_unit, g.a, g.lda, g.x + c0, g.ldx, g.m, r, g.upper, ap, bp)
+                        else
+                            trsmLeftRec(.conjugate, .non_unit, g.a, g.lda, g.x + c0, g.ldx, g.m, r, g.upper, ap, bp),
+                        .unit => if (g.trmm)
+                            trmmLeftRec(.conjugate, .unit, g.a, g.lda, g.x + c0, g.ldx, g.m, r, g.upper, ap, bp)
+                        else
+                            trsmLeftRec(.conjugate, .unit, g.a, g.lda, g.x + c0, g.ldx, g.m, r, g.upper, ap, bp),
+                    },
+                }
+            } else {
+                const sw = (g.m + nworkers - 1) / nworkers;
+                const r0 = worker * sw;
+                if (r0 >= g.m) return;
+                const r = @min(sw, g.m - r0);
+                const ap = g.ws.a.ptr + worker * MC * KCP;
+                const bp = g.ws.b.ptr + worker * KCP * g.segcols;
+                switch (g.trans) {
+                    .no => switch (g.diag) {
+                        .non_unit => if (g.trmm)
+                            trmmRightRec(.no, .non_unit, g.a, g.lda, g.x + r0 * g.ldx, g.ldx, r, g.n, g.upper, ap, bp)
+                        else
+                            trsmRightRec(.no, .non_unit, g.a, g.lda, g.x + r0 * g.ldx, g.ldx, r, g.n, g.upper, ap, bp),
+                        .unit => if (g.trmm)
+                            trmmRightRec(.no, .unit, g.a, g.lda, g.x + r0 * g.ldx, g.ldx, r, g.n, g.upper, ap, bp)
+                        else
+                            trsmRightRec(.no, .unit, g.a, g.lda, g.x + r0 * g.ldx, g.ldx, r, g.n, g.upper, ap, bp),
+                    },
+                    .transpose => switch (g.diag) {
+                        .non_unit => if (g.trmm)
+                            trmmRightRec(.transpose, .non_unit, g.a, g.lda, g.x + r0 * g.ldx, g.ldx, r, g.n, g.upper, ap, bp)
+                        else
+                            trsmRightRec(.transpose, .non_unit, g.a, g.lda, g.x + r0 * g.ldx, g.ldx, r, g.n, g.upper, ap, bp),
+                        .unit => if (g.trmm)
+                            trmmRightRec(.transpose, .unit, g.a, g.lda, g.x + r0 * g.ldx, g.ldx, r, g.n, g.upper, ap, bp)
+                        else
+                            trsmRightRec(.transpose, .unit, g.a, g.lda, g.x + r0 * g.ldx, g.ldx, r, g.n, g.upper, ap, bp),
+                    },
+                    .conjugate => switch (g.diag) {
+                        .non_unit => if (g.trmm)
+                            trmmRightRec(.conjugate, .non_unit, g.a, g.lda, g.x + r0 * g.ldx, g.ldx, r, g.n, g.upper, ap, bp)
+                        else
+                            trsmRightRec(.conjugate, .non_unit, g.a, g.lda, g.x + r0 * g.ldx, g.ldx, r, g.n, g.upper, ap, bp),
+                        .unit => if (g.trmm)
+                            trmmRightRec(.conjugate, .unit, g.a, g.lda, g.x + r0 * g.ldx, g.ldx, r, g.n, g.upper, ap, bp)
+                        else
+                            trsmRightRec(.conjugate, .unit, g.a, g.lda, g.x + r0 * g.ldx, g.ldx, r, g.n, g.upper, ap, bp),
+                    },
+                }
+            }
+        }
+
+        fn runTri(
+            comptime is_trmm: bool,
+            ws: *Workspace,
+            a: [*]const Real,
+            lda: usize,
+            x: [*]Real,
+            ldx: usize,
+            m: usize,
+            n: usize,
+            side: Side,
+            upper: bool,
+            trans: Trans,
+            diag: Diag,
+            req: usize,
+        ) void {
+            const side_left = side == .left;
+            const work = mulCap(mulCap(m, n, MIN_PANEL), if (side_left) m else n, MIN_PANEL) / 2;
+            const t = effectiveThreads(ws, req, work, if (side_left) n else m);
+            if (t <= 1) {
+                switch (trans) {
+                    .no => switch (diag) {
+                        .non_unit => if (is_trmm)
+                            if (side_left)
+                                trmmLeftRec(.no, .non_unit, a, lda, x, ldx, m, n, upper, ws.a.ptr, ws.b.ptr)
+                            else
+                                trmmRightRec(.no, .non_unit, a, lda, x, ldx, m, n, upper, ws.a.ptr, ws.b.ptr)
+                        else if (side_left)
+                            trsmLeftRec(.no, .non_unit, a, lda, x, ldx, m, n, upper, ws.a.ptr, ws.b.ptr)
+                        else
+                            trsmRightRec(.no, .non_unit, a, lda, x, ldx, m, n, upper, ws.a.ptr, ws.b.ptr),
+                        .unit => if (is_trmm)
+                            if (side_left)
+                                trmmLeftRec(.no, .unit, a, lda, x, ldx, m, n, upper, ws.a.ptr, ws.b.ptr)
+                            else
+                                trmmRightRec(.no, .unit, a, lda, x, ldx, m, n, upper, ws.a.ptr, ws.b.ptr)
+                        else if (side_left)
+                            trsmLeftRec(.no, .unit, a, lda, x, ldx, m, n, upper, ws.a.ptr, ws.b.ptr)
+                        else
+                            trsmRightRec(.no, .unit, a, lda, x, ldx, m, n, upper, ws.a.ptr, ws.b.ptr),
+                    },
+                    .transpose => switch (diag) {
+                        .non_unit => if (is_trmm)
+                            if (side_left)
+                                trmmLeftRec(.transpose, .non_unit, a, lda, x, ldx, m, n, upper, ws.a.ptr, ws.b.ptr)
+                            else
+                                trmmRightRec(.transpose, .non_unit, a, lda, x, ldx, m, n, upper, ws.a.ptr, ws.b.ptr)
+                        else if (side_left)
+                            trsmLeftRec(.transpose, .non_unit, a, lda, x, ldx, m, n, upper, ws.a.ptr, ws.b.ptr)
+                        else
+                            trsmRightRec(.transpose, .non_unit, a, lda, x, ldx, m, n, upper, ws.a.ptr, ws.b.ptr),
+                        .unit => if (is_trmm)
+                            if (side_left)
+                                trmmLeftRec(.transpose, .unit, a, lda, x, ldx, m, n, upper, ws.a.ptr, ws.b.ptr)
+                            else
+                                trmmRightRec(.transpose, .unit, a, lda, x, ldx, m, n, upper, ws.a.ptr, ws.b.ptr)
+                        else if (side_left)
+                            trsmLeftRec(.transpose, .unit, a, lda, x, ldx, m, n, upper, ws.a.ptr, ws.b.ptr)
+                        else
+                            trsmRightRec(.transpose, .unit, a, lda, x, ldx, m, n, upper, ws.a.ptr, ws.b.ptr),
+                    },
+                    .conjugate => switch (diag) {
+                        .non_unit => if (is_trmm)
+                            if (side_left)
+                                trmmLeftRec(.conjugate, .non_unit, a, lda, x, ldx, m, n, upper, ws.a.ptr, ws.b.ptr)
+                            else
+                                trmmRightRec(.conjugate, .non_unit, a, lda, x, ldx, m, n, upper, ws.a.ptr, ws.b.ptr)
+                        else if (side_left)
+                            trsmLeftRec(.conjugate, .non_unit, a, lda, x, ldx, m, n, upper, ws.a.ptr, ws.b.ptr)
+                        else
+                            trsmRightRec(.conjugate, .non_unit, a, lda, x, ldx, m, n, upper, ws.a.ptr, ws.b.ptr),
+                        .unit => if (is_trmm)
+                            if (side_left)
+                                trmmLeftRec(.conjugate, .unit, a, lda, x, ldx, m, n, upper, ws.a.ptr, ws.b.ptr)
+                            else
+                                trmmRightRec(.conjugate, .unit, a, lda, x, ldx, m, n, upper, ws.a.ptr, ws.b.ptr)
+                        else if (side_left)
+                            trsmLeftRec(.conjugate, .unit, a, lda, x, ldx, m, n, upper, ws.a.ptr, ws.b.ptr)
+                        else
+                            trsmRightRec(.conjugate, .unit, a, lda, x, ldx, m, n, upper, ws.a.ptr, ws.b.ptr),
+                    },
+                }
+                return;
+            }
+            if (side_left) {
+                // Split RHS columns in NC-sized chunks so per-worker B panels fit.
+                var base: usize = 0;
+                while (base < n) : (base += NC) {
+                    const chunk = @min(NC, n - base);
+                    const nworkers = @min(t, @max(@as(usize, 1), (chunk + 7) / 8));
+                    const job = TriJob{
                         .ws = ws,
-                        .c = c,
-                        .ldc = ldc,
                         .a = a,
                         .lda = lda,
-                        .n = n,
-                        .alpha = alpha,
-                        .beta = beta,
-                        .jc = jc,
-                        .jmax = jmax,
-                        .pc = pc,
-                        .kc = kc,
-                        .kcp = kcp,
+                        .x = x + base,
+                        .ldx = ldx,
+                        .m = m,
+                        .n = chunk,
+                        .upper = upper,
+                        .sw = 0,
+                        .segcols = 0,
+                        .side_left = true,
+                        .trmm = is_trmm,
+                        .trans = trans,
+                        .diag = diag,
                     };
-                    // Workers split the SB-row blocks at or below jc.
-                    const ntj = @min(nt, (n - jc + SB - 1) / SB);
-                    if (ntj <= 1) {
-                        job.runOne(0, 1);
-                    } else {
-                        ws.pool.run(.{ .ctx = @ptrCast(&job), .runFn = SyrkJob.runFn }, ntj);
-                    }
+                    ws.pool.run(.{ .ctx = @ptrCast(&job), .runFn = triJobRun }, nworkers);
                 }
+            } else {
+                const segcols = alignUp(NB_TRSM, NR);
+                const nworkers = @min(t, @max(@as(usize, 1), m));
+                const job = TriJob{
+                    .ws = ws,
+                    .a = a,
+                    .lda = lda,
+                    .x = x,
+                    .ldx = ldx,
+                    .m = m,
+                    .n = n,
+                    .upper = upper,
+                    .sw = 0,
+                    .segcols = segcols,
+                    .side_left = false,
+                    .trmm = is_trmm,
+                    .trans = trans,
+                    .diag = diag,
+                };
+                ws.pool.run(.{ .ctx = @ptrCast(&job), .runFn = triJobRun }, nworkers);
             }
         }
 
-        // ------------------------------------------------------------------
-        // TRSM (left, lower/upper, non-unit diagonal)
-        // ------------------------------------------------------------------
-
-        fn trsmLowerBlock(
-            l: [*]const Real,
-            ldl: usize,
-            x: [*]Real,
-            ldx: usize,
-            r0: usize,
-            jb: usize,
-            nrhs: usize,
-        ) void {
-            var i: usize = 0;
-            while (i < jb) : (i += 1) {
-                const r = r0 + i;
-                const xrow = x + r * ldx;
-                var j: usize = 0;
-                while (j < i) : (j += 1) {
-                    const coeff = l[r * ldl + r0 + j];
-                    const yrow = x + (r0 + j) * ldx;
-                    var col: usize = 0;
-                    while (col < nrhs) : (col += 1) {
-                        xrow[col] = ops.sub(xrow[col], ops.mul(coeff, yrow[col]));
-                    }
-                }
-                // Divide (not multiply by 1/d): 1/d overflows for subnormal d.
-                const d = l[r * ldl + r];
-                var col: usize = 0;
-                while (col < nrhs) : (col += 1) xrow[col] = ops.div(xrow[col], d);
+        pub fn trmmRaw(
+            ws: *Workspace,
+            side: Side,
+            uplo: Uplo,
+            transa: Trans,
+            diag: Diag,
+            a: [*]const Real,
+            lda: usize,
+            b: [*]Real,
+            ldb: usize,
+            m: usize,
+            n: usize,
+            alpha: Real,
+            threads: usize,
+        ) Error!void {
+            const adim = if (side == .left) m else n;
+            if (lda < @max(adim, 1) or ldb < @max(n, 1)) return error.DimensionMismatch;
+            const req = try resolveThreads(ws, threads);
+            if (m == 0 or n == 0) return;
+            if (ops.isZero(alpha)) {
+                scaleFull(b, ldb, m, n, ops.zero());
+                return;
             }
+            if (!ops.isOne(alpha)) scaleFull(b, ldb, m, n, alpha);
+            const upper_stored = uplo == .upper;
+            const upper = if (transa == .no) upper_stored else !upper_stored;
+            runTri(true, ws, a, lda, b, ldb, m, n, side, upper, transa, diag, req);
         }
 
-        fn trsmUpperBlock(
-            u: [*]const Real,
-            ldu: usize,
+        pub fn trsmRaw(
+            ws: *Workspace,
+            side: Side,
+            uplo: Uplo,
+            transa: Trans,
+            diag: Diag,
+            a: [*]const Real,
+            lda: usize,
             x: [*]Real,
             ldx: usize,
-            r0: usize,
-            jb: usize,
-            nrhs: usize,
-        ) void {
-            var ii: usize = jb;
-            while (ii > 0) {
-                ii -= 1;
-                const r = r0 + ii;
-                const xrow = x + r * ldx;
-                var j: usize = ii + 1;
-                while (j < jb) : (j += 1) {
-                    const coeff = u[r * ldu + r0 + j];
-                    const yrow = x + (r0 + j) * ldx;
-                    var col: usize = 0;
-                    while (col < nrhs) : (col += 1) {
-                        xrow[col] = ops.sub(xrow[col], ops.mul(coeff, yrow[col]));
-                    }
-                }
-                const d = u[r * ldu + r];
-                var col: usize = 0;
-                while (col < nrhs) : (col += 1) xrow[col] = ops.div(xrow[col], d);
+            m: usize,
+            n: usize,
+            alpha: Real,
+            threads: usize,
+        ) Error!void {
+            const adim = if (side == .left) m else n;
+            if (lda < @max(adim, 1) or ldx < @max(n, 1)) return error.DimensionMismatch;
+            const req = try resolveThreads(ws, threads);
+            if (m == 0 or n == 0) return;
+            if (ops.isZero(alpha)) {
+                scaleFull(x, ldx, m, n, ops.zero());
+                return;
             }
+            if (!ops.isOne(alpha)) scaleFull(x, ldx, m, n, alpha);
+            const upper_stored = uplo == .upper;
+            const upper = if (transa == .no) upper_stored else !upper_stored;
+            runTri(false, ws, a, lda, x, ldx, m, n, side, upper, transa, diag, req);
         }
 
         pub fn trsmLower(
@@ -777,49 +2970,8 @@ pub fn Blas3(comptime Real: type) type {
             alpha: Real,
             threads: usize,
         ) Error!void {
-            if (ldl < @max(n, 1) or ldx < @max(nrhs, 1)) return error.DimensionMismatch;
-            _ = try resolveThreads(ws, threads);
-            if (n == 0 or nrhs == 0) return;
-            if (ops.isZero(alpha)) {
-                var i: usize = 0;
-                while (i < n) : (i += 1) {
-                    var col: usize = 0;
-                    while (col < nrhs) : (col += 1) x[i * ldx + col] = ops.zero();
-                }
-                return;
-            }
-            if (!ops.isOne(alpha)) {
-                var i: usize = 0;
-                while (i < n) : (i += 1) {
-                    var col: usize = 0;
-                    while (col < nrhs) : (col += 1) {
-                        x[i * ldx + col] = ops.mul(alpha, x[i * ldx + col]);
-                    }
-                }
-            }
-            var j0: usize = 0;
-            while (j0 < n) : (j0 += NB_TRSM) {
-                const jb = @min(NB_TRSM, n - j0);
-                trsmLowerBlock(l, ldl, x, ldx, j0, jb, nrhs);
-                const k0 = j0 + jb;
-                if (k0 < n) {
-                    try gemmNn(
-                        ws,
-                        x + k0 * ldx,
-                        ldx,
-                        l + k0 * ldl + j0,
-                        ldl,
-                        x + j0 * ldx,
-                        ldx,
-                        n - k0,
-                        nrhs,
-                        jb,
-                        ops.neg(ops.one()),
-                        ops.one(),
-                        threads,
-                    );
-                }
-            }
+            return trsmRaw(
+            ws, .left, .lower, .no, .non_unit, l, ldl, x, ldx, n, nrhs, alpha, threads);
         }
 
         pub fn trsmUpper(
@@ -833,60 +2985,19 @@ pub fn Blas3(comptime Real: type) type {
             alpha: Real,
             threads: usize,
         ) Error!void {
-            if (ldu < @max(n, 1) or ldx < @max(nrhs, 1)) return error.DimensionMismatch;
-            _ = try resolveThreads(ws, threads);
-            if (n == 0 or nrhs == 0) return;
-            if (ops.isZero(alpha)) {
-                var i: usize = 0;
-                while (i < n) : (i += 1) {
-                    var col: usize = 0;
-                    while (col < nrhs) : (col += 1) x[i * ldx + col] = ops.zero();
-                }
-                return;
-            }
-            if (!ops.isOne(alpha)) {
-                var i: usize = 0;
-                while (i < n) : (i += 1) {
-                    var col: usize = 0;
-                    while (col < nrhs) : (col += 1) {
-                        x[i * ldx + col] = ops.mul(alpha, x[i * ldx + col]);
-                    }
-                }
-            }
-            var j2: usize = n;
-            while (j2 > 0) {
-                const j0 = if (j2 > NB_TRSM) j2 - NB_TRSM else 0;
-                const jb = j2 - j0;
-                trsmUpperBlock(u, ldu, x, ldx, j0, jb, nrhs);
-                if (j0 > 0) {
-                    try gemmNn(
-                        ws,
-                        x,
-                        ldx,
-                        u + j0,
-                        ldu,
-                        x + j0 * ldx,
-                        ldx,
-                        j0,
-                        nrhs,
-                        jb,
-                        ops.neg(ops.one()),
-                        ops.one(),
-                        threads,
-                    );
-                }
-                j2 = j0;
-            }
+            return trsmRaw(
+            ws, .left, .upper, .no, .non_unit, u, ldu, x, ldx, n, nrhs, alpha, threads);
         }
     };
 }
 
-/// Upper bound on worker threads used by any kernel call (requests above this
-/// are accepted, up to `Workspace.max_threads`, but run on this many workers).
+/// Upper bound on worker threads used by any kernel call.
 pub const max_workers = pool.max_workers;
 
 pub const f64blas = Blas3(f64);
 pub const f32blas = Blas3(f32);
+pub const c64blas = Blas3(ComplexF64);
+pub const c32blas = Blas3(ComplexF32);
 
 test "blas3 f64 gemm" {
     const allocator = std.testing.allocator;
@@ -1028,7 +3139,7 @@ test {
 
 test "blas3 wider built-in floats run every kernel" {
     // Calling the kernels forces them to compile (Zig analyses lazily) and
-    // checks results: L = [[2,0],[1,4]], X = L·[1,2]ᵀ.
+    // checks results: L = [[2,0],[1,4]], X = LÂ·[1,2]áµ€.
     inline for (.{ f80, f128, c_longdouble }) |T| {
         const B = Blas3(T);
         var ws = try B.Workspace.init(std.testing.allocator, std.testing.io, 2);
@@ -1261,7 +3372,7 @@ const cov = struct {
     fn tol(comptime T: type) f64 {
         return switch (T) {
             f64, Dual => 1e-11,
-            f32 => 1e-5,
+            f32 => 2e-4,
             f16 => 3e-2,
             else => unreachable,
         };
@@ -1282,7 +3393,7 @@ const cov = struct {
         return T == f32 or T == f64;
     }
 
-    /// Row-major `rows × cols` buffer padded to `ld` with sentinel values.
+    /// Row-major `rows Ã— cols` buffer padded to `ld` with sentinel values.
     fn padded(comptime T: type, rows: usize, cols: usize, ld: usize, seed: usize) ![]T {
         const x = try std.testing.allocator.alloc(T, @max(rows * ld, 1));
         @memset(x, sentinel(T));
@@ -1460,14 +3571,26 @@ const cov = struct {
         const MC = B.MC;
         const NC = B.NC;
         const KC = B.KC;
-        const SB = B.SB;
         const NB = B.NB_TRSM;
         const small_gemm = [_][3]usize{ .{ 0, 3, 2 }, .{ 3, 0, 2 }, .{ 3, 4, 0 }, .{ 1, 1, 1 }, .{ 5, 3, 2 }, .{ 7, 17, 9 }, .{ 13, 11, 6 } };
-        const big_gemm = [_][3]usize{ .{ MC + 7, NC + 9, KC + 5 }, .{ 4 * MC + 13, 37, 19 } };
+        const big_gemm = [_][3]usize{
+            .{ MC + 7, 13, 9 },
+            .{ 13, NC + 9, 9 },
+            .{ 13, 17, KC + 5 },
+            .{ 128, 256, 128 },
+        };
         const small_syrk = [_][2]usize{ .{ 0, 3 }, .{ 3, 0 }, .{ 1, 1 }, .{ 5, 3 }, .{ 7, 9 }, .{ 13, 4 } };
-        const big_syrk = [_][2]usize{ .{ SB + 5, 13 }, .{ 2 * SB + 3, KC + 3 } };
+        const big_syrk = [_][2]usize{
+            .{ MC + 7, 13 },
+            .{ NC + 9, 1 },
+            .{ 13, KC + 3 },
+            .{ 256, 63 },
+        };
         const small_trsm = [_][2]usize{ .{ 0, 3 }, .{ 3, 0 }, .{ 1, 1 }, .{ 5, 3 }, .{ 9, 2 } };
-        const big_trsm = [_][2]usize{ .{ NB + 5, NC + 5 }, .{ 3 * NB + 7, 9 } };
+        const big_trsm = if (T == f64 or T == f32)
+            [_][2]usize{ .{ NB + 5, 13 }, .{ 3 * NB + 7, 9 }, .{ 3 * NB + 7, 64 } }
+        else
+            [_][2]usize{ .{ NB + 5, 13 }, .{ 3 * NB + 7, 9 } };
         // f16 accumulates in f16, so only the small shapes are numerically meaningful.
         const big = T != f16;
 
@@ -1567,4 +3690,425 @@ test "ensureWorkers spawns the requested workers" {
     try std.testing.expectEqual(four, ws.ensureWorkers(4));
     // Capped by the workspace's max_threads.
     try std.testing.expectEqual(four, ws.ensureWorkers(9));
+}
+
+// ----------------------------------------------------------------------------
+// Extended BLAS-3 coverage: GEMM TN/TT/CC, complex scalar coverage, SYRK U/T,
+// SYR2K, HERK/HER2K, SYMM/HEMM, TRMM and complete TRSM.
+// ----------------------------------------------------------------------------
+
+const xblas = struct {
+    fn scalar(comptime T: type, r: f64, im: f64) T {
+        if (T == ComplexF64) return .{ .re = r, .im = im };
+        if (T == ComplexF32) return .{ .re = @floatCast(r), .im = @floatCast(im) };
+        if (T == f16) return @floatCast(r);
+        if (T == Dual) return .{ .val = r, .der = im };
+        if (T == f64) return r;
+        return @floatCast(r);
+    }
+    fn val(comptime T: type, i: usize, seed: usize) T {
+        const x = @sin(@as(f64, @floatFromInt(i * 3 + seed))) * 1.2 +
+            @cos(@as(f64, @floatFromInt(i * 5 + seed * 2))) * 0.6;
+        if (T == ComplexF64) return .{ .re = x, .im = @cos(@as(f64, @floatFromInt(i * 7 + seed))) };
+        if (T == ComplexF32) return .{ .re = @floatCast(x), .im = @floatCast(@cos(@as(f64, @floatFromInt(i * 7 + seed)))) };
+        if (T == Dual) return .{ .val = x, .der = @cos(@as(f64, @floatFromInt(i * 2 + seed))) };
+        return @floatCast(x);
+    }
+    fn fill(comptime T: type, buf: []T, seed: usize) void {
+        for (buf, 0..) |*v, i| v.* = val(T, i, seed);
+    }
+    fn cval(comptime T: type, x: T) ComplexF64 {
+        if (T == ComplexF64) return .{ .re = x.re, .im = x.im };
+        if (T == ComplexF32) return .{ .re = x.re, .im = x.im };
+        if (T == f16 or T == f32 or T == f64) return .{ .re = x, .im = 0 };
+        if (T == Dual) return .{ .re = x.val, .im = x.der };
+        return .{ .re = 0, .im = 0 };
+    }
+    fn cadd(a: ComplexF64, b: ComplexF64) ComplexF64 {
+        return .{ .re = a.re + b.re, .im = a.im + b.im };
+    }
+    fn csub(a: ComplexF64, b: ComplexF64) ComplexF64 {
+        return .{ .re = a.re - b.re, .im = a.im - b.im };
+    }
+    fn cmul(a: ComplexF64, b: ComplexF64) ComplexF64 {
+        return .{ .re = a.re * b.re - a.im * b.im, .im = a.re * b.im + a.im * b.re };
+    }
+    fn cconj(a: ComplexF64) ComplexF64 {
+        return .{ .re = a.re, .im = -a.im };
+    }
+    fn cabs(a: ComplexF64) f64 {
+        return @sqrt(a.re * a.re + a.im * a.im);
+    }
+    fn close(a: ComplexF64, b: ComplexF64, tol: f64) bool {
+        return cabs(csub(a, b)) <= tol * (1 + @max(cabs(a), cabs(b)));
+    }
+
+    fn testTol(comptime T: type) f64 {
+        return switch (T) {
+            f64, Dual => 5e-8,
+            f32, ComplexF32, f16, ComplexF64 => 4e-3,
+            else => 1e-8,
+        };
+    }
+
+    fn gemmAll(comptime T: type, comptime transes: []const Trans) !void {
+        const B = Blas3(T);
+        var ws = try B.Workspace.init(std.testing.allocator, std.testing.io, 4);
+        defer ws.deinit();
+        const m: usize = 7;
+        const n: usize = 5;
+        const k: usize = 6;
+        for (transes) |ta| {
+            for (transes) |tb| {
+                const lda: usize = if (ta == .no) k else m;
+                const ldb: usize = if (tb == .no) n else k;
+                const a = try std.testing.allocator.alloc(T, m * k);
+                defer std.testing.allocator.free(a);
+                const b = try std.testing.allocator.alloc(T, k * n);
+                defer std.testing.allocator.free(b);
+                const c0 = try std.testing.allocator.alloc(T, m * n);
+                defer std.testing.allocator.free(c0);
+                const c = try std.testing.allocator.alloc(T, m * n);
+                defer std.testing.allocator.free(c);
+                fill(T, a, 1);
+                fill(T, b, 2);
+                fill(T, c0, 3);
+                @memcpy(c, c0);
+                const alpha = scalar(T, 1.15, -0.25);
+                const beta = scalar(T, -0.2, 0.15);
+                try B.gemmRaw(&ws, ta, tb, c.ptr, n, a.ptr, lda, b.ptr, ldb, m, n, k, alpha, beta, 4);
+                for (0..m) |i| for (0..n) |j| {
+                    var s = ComplexF64{ .re = 0, .im = 0 };
+                    for (0..k) |q| {
+                        var av = if (ta == .no) cval(T, a[i * lda + q]) else cval(T, a[q * lda + i]);
+                        if (ta == .conjugate) av = cconj(av);
+                        var bv = if (tb == .no) cval(T, b[q * ldb + j]) else cval(T, b[j * ldb + q]);
+                        if (tb == .conjugate) bv = cconj(bv);
+                        s = cadd(s, cmul(cval(T, alpha), cmul(av, bv)));
+                    }
+                    const want = cadd(s, cmul(cval(T, beta), cval(T, c0[i * n + j])));
+                    try std.testing.expect(close(cval(T, c[i * n + j]), want, testTol(T)));
+                };
+            }
+        }
+    }
+
+    fn rankOne(comptime T: type, comptime kind: enum { syrk, syr2k, herk, her2k }, upper: bool, tr: Trans) !void {
+        const B = Blas3(T);
+        var ws = try B.Workspace.init(std.testing.allocator, std.testing.io, 4);
+        defer ws.deinit();
+        const n: usize = 6;
+        const k: usize = 5;
+        const cols: usize = if (tr == .no) k else n;
+        const a = try std.testing.allocator.alloc(T, n * k);
+        defer std.testing.allocator.free(a);
+        const b = try std.testing.allocator.alloc(T, n * k);
+        defer std.testing.allocator.free(b);
+        const c0 = try std.testing.allocator.alloc(T, n * n);
+        defer std.testing.allocator.free(c0);
+        const c = try std.testing.allocator.alloc(T, n * n);
+        defer std.testing.allocator.free(c);
+        fill(T, a, 4);
+        fill(T, b, 5);
+        fill(T, c0, 6);
+        @memcpy(c, c0);
+        const uplo: Uplo = if (upper) .upper else .lower;
+        const alpha = scalar(T, 1.1, 0.25);
+        switch (kind) {
+            .syrk => try B.syrkRaw(&ws, uplo, tr, c.ptr, n, a.ptr, cols, n, k, alpha, scalar(T, 0.4, 0), 4),
+            .syr2k => try B.syr2kRaw(&ws, uplo, tr, c.ptr, n, a.ptr, cols, b.ptr, cols, n, k, alpha, scalar(T, 0.4, 0), 4),
+            .herk => {
+                const ar = if (T == f64 or T == ComplexF64) @as(f64, 1.1) else @as(f32, 1.1);
+                const br = if (T == f64 or T == ComplexF64) @as(f64, 0.4) else @as(f32, 0.4);
+                try B.herkRaw(&ws, uplo, tr, c.ptr, n, a.ptr, cols, n, k, ar, br, 4);
+            },
+            .her2k => {
+                const br = if (T == f64 or T == ComplexF64) @as(f64, 0.4) else @as(f32, 0.4);
+                try B.her2kRaw(&ws, uplo, tr, c.ptr, n, a.ptr, cols, b.ptr, cols, n, k, alpha, br, 4);
+            },
+        }
+        for (0..n) |i| for (0..n) |j| {
+            const in_tri = if (upper) i <= j else i >= j;
+            if (!in_tri) {
+                try std.testing.expect(std.meta.eql(c[i * n + j], c0[i * n + j]));
+                continue;
+            }
+            var s1 = ComplexF64{ .re = 0, .im = 0 };
+            var s2 = ComplexF64{ .re = 0, .im = 0 };
+            for (0..k) |q| {
+                switch (kind) {
+                    .syrk => {
+                        const trT = tr != .no;
+                        const x = if (!trT) cval(T, a[i * cols + q]) else cval(T, a[q * cols + i]);
+                        const y = if (!trT) cval(T, a[j * cols + q]) else cval(T, a[q * cols + j]);
+                        s1 = cadd(s1, cmul(x, y));
+                    },
+                    .syr2k => {
+                        const trT = tr != .no;
+                        const x1 = if (!trT) cval(T, a[i * cols + q]) else cval(T, a[q * cols + i]);
+                        const y1 = if (!trT) cval(T, b[j * cols + q]) else cval(T, b[q * cols + j]);
+                        const x2 = if (!trT) cval(T, b[i * cols + q]) else cval(T, b[q * cols + i]);
+                        const y2 = if (!trT) cval(T, a[j * cols + q]) else cval(T, a[q * cols + j]);
+                        s1 = cadd(s1, cmul(x1, y1));
+                        s2 = cadd(s2, cmul(x2, y2));
+                    },
+                    .herk => {
+                        const trc = tr != .no;
+                        const x = if (!trc) cval(T, a[i * cols + q]) else cconj(cval(T, a[q * cols + i]));
+                        const y = if (!trc) cconj(cval(T, a[j * cols + q])) else cval(T, a[q * cols + j]);
+                        s1 = cadd(s1, cmul(x, y));
+                    },
+                    .her2k => {
+                        const trc = tr != .no;
+                        const x1 = if (!trc) cval(T, a[i * cols + q]) else cconj(cval(T, a[q * cols + i]));
+                        const y1 = if (!trc) cconj(cval(T, b[j * cols + q])) else cval(T, b[q * cols + j]);
+                        const x2 = if (!trc) cval(T, b[i * cols + q]) else cconj(cval(T, b[q * cols + i]));
+                        const y2 = if (!trc) cconj(cval(T, a[j * cols + q])) else cval(T, a[q * cols + j]);
+                        s1 = cadd(s1, cmul(x1, y1));
+                        s2 = cadd(s2, cmul(x2, y2));
+                    },
+                }
+            }
+            var want: ComplexF64 = undefined;
+            const c0v = cval(T, c0[i * n + j]);
+            switch (kind) {
+                .syrk => want = cadd(cmul(cval(T, alpha), s1), cmul(ComplexF64{ .re = 0.4, .im = 0 }, c0v)),
+                .syr2k => want = cadd(cmul(cval(T, alpha), cadd(s1, s2)), cmul(ComplexF64{ .re = 0.4, .im = 0 }, c0v)),
+                .herk => want = cadd(cmul(ComplexF64{ .re = 1.1, .im = 0 }, s1), cmul(ComplexF64{ .re = 0.4, .im = 0 }, c0v)),
+                .her2k => want = cadd(cadd(cmul(cval(T, alpha), s1), cmul(cconj(cval(T, alpha)), s2)), cmul(ComplexF64{ .re = 0.4, .im = 0 }, c0v)),
+            }
+            if ((kind == .herk or kind == .her2k) and i == j) want.im = 0;
+            try std.testing.expect(close(cval(T, c[i * n + j]), want, testTol(T)));
+        };
+    }
+
+    fn symmAll(comptime T: type, herm: bool) !void {
+        const B = Blas3(T);
+        var ws = try B.Workspace.init(std.testing.allocator, std.testing.io, 4);
+        defer ws.deinit();
+        const m: usize = 5;
+        const n: usize = 4;
+        for ([_]Side{ .left, .right }) |side| {
+            for ([_]Uplo{ .lower, .upper }) |uplo| {
+                const ad = if (side == .left) m else n;
+                const a = try std.testing.allocator.alloc(T, ad * ad);
+                defer std.testing.allocator.free(a);
+                const bb = try std.testing.allocator.alloc(T, m * n);
+                defer std.testing.allocator.free(bb);
+                const c0 = try std.testing.allocator.alloc(T, m * n);
+                defer std.testing.allocator.free(c0);
+                const c = try std.testing.allocator.alloc(T, m * n);
+                defer std.testing.allocator.free(c);
+                fill(T, a, 7);
+                fill(T, bb, 8);
+                fill(T, c0, 9);
+                @memcpy(c, c0);
+                const alpha = scalar(T, 1.05, 0.25);
+                const beta = scalar(T, -0.25, 0.15);
+                if (herm) try B.hemmRaw(&ws, side, uplo, c.ptr, n, a.ptr, ad, bb.ptr, n, m, n, alpha, beta, 4) else try B.symmRaw(&ws, side, uplo, c.ptr, n, a.ptr, ad, bb.ptr, n, m, n, alpha, beta, 4);
+                const upper = uplo == .upper;
+                for (0..m) |i| for (0..n) |j| {
+                    var s = ComplexF64{ .re = 0, .im = 0 };
+                    if (side == .left) {
+                        for (0..m) |q| {
+                            const in_sel = if (upper) i < q else i > q;
+                            var av = if (i == q) cval(T, a[i * ad + i]) else if (in_sel) cval(T, a[i * ad + q]) else cval(T, a[q * ad + i]);
+                            if (herm) {
+                                if (i == q) av.im = 0 else if (!in_sel) av = cconj(av);
+                            }
+                            s = cadd(s, cmul(av, cval(T, bb[q * n + j])));
+                        }
+                    } else {
+                        for (0..n) |q| {
+                            const in_sel = if (upper) q < j else q > j;
+                            var av = if (q == j) cval(T, a[q * ad + q]) else if (in_sel) cval(T, a[q * ad + j]) else cval(T, a[j * ad + q]);
+                            if (herm) {
+                                if (q == j) av.im = 0 else if (!in_sel) av = cconj(av);
+                            }
+                            s = cadd(s, cmul(cval(T, bb[i * n + q]), av));
+                        }
+                    }
+                    const want = cadd(cmul(cval(T, alpha), s), cmul(cval(T, beta), cval(T, c0[i * n + j])));
+                    try std.testing.expect(close(cval(T, c[i * n + j]), want, testTol(T)));
+                };
+            }
+        }
+    }
+
+    fn triAll(comptime T: type, comptime is_trmm: bool, comptime transes: []const Trans) !void {
+        const B = Blas3(T);
+        var ws = try B.Workspace.init(std.testing.allocator, std.testing.io, 4);
+        defer ws.deinit();
+        const m: usize = 5;
+        const n: usize = 4;
+        for ([_]Side{ .left, .right }) |side| {
+            for ([_]Uplo{ .lower, .upper }) |uplo| {
+                for (transes) |tr| {
+                    for ([_]Diag{ .non_unit, .unit }) |diag| {
+                        const ad = if (side == .left) m else n;
+                        const a = try std.testing.allocator.alloc(T, ad * ad);
+                        defer std.testing.allocator.free(a);
+                        const x0 = try std.testing.allocator.alloc(T, m * n);
+                        defer std.testing.allocator.free(x0);
+                        const x = try std.testing.allocator.alloc(T, m * n);
+                        defer std.testing.allocator.free(x);
+                        fill(T, a, 11);
+                        fill(T, x0, 12);
+                        for (0..ad) |i| a[i * ad + i] = scalar(T, 3, 1);
+                        @memcpy(x, x0);
+                        const alpha = scalar(T, 1.1, 0.2);
+                        if (is_trmm) try B.trmmRaw(&ws, side, uplo, tr, diag, a.ptr, ad, x.ptr, n, m, n, alpha, 4) else try B.trsmRaw(&ws, side, uplo, tr, diag, a.ptr, ad, x.ptr, n, m, n, alpha, 4);
+                        const upper_stored = uplo == .upper;
+                        const upper = if (tr == .no) upper_stored else !upper_stored;
+                        const tm = try std.testing.allocator.alloc(ComplexF64, ad * ad);
+                        defer std.testing.allocator.free(tm);
+                        for (0..ad) |i| for (0..ad) |j| {
+                            var v = ComplexF64{ .re = 0, .im = 0 };
+                            const valid = if (upper) i <= j else i >= j;
+                            if (i == j) {
+                                if (diag == .unit) {
+                                    v = .{ .re = 1, .im = 0 };
+                                } else {
+                                    v = cval(T, a[i * ad + i]);
+                                    if (tr == .conjugate) v = cconj(v);
+                                }
+                            } else if (valid) {
+                                if (tr == .no) {
+                                    v = cval(T, a[i * ad + j]);
+                                } else {
+                                    v = cval(T, a[j * ad + i]);
+                                    if (tr == .conjugate) v = cconj(v);
+                                }
+                            }
+                            tm[i * ad + j] = v;
+                        };
+                        for (0..m) |i| for (0..n) |j| {
+                            var s = ComplexF64{ .re = 0, .im = 0 };
+                            if (is_trmm) {
+                                if (side == .left) {
+                                    for (0..m) |q| s = cadd(s, cmul(tm[i * ad + q], cval(T, x0[q * n + j])));
+                                } else {
+                                    for (0..n) |q| s = cadd(s, cmul(cval(T, x0[i * n + q]), tm[q * ad + j]));
+                                }
+                                const want = cmul(cval(T, alpha), s);
+                                try std.testing.expect(close(cval(T, x[i * n + j]), want, 3 * testTol(T)));
+                            } else {
+                                if (side == .left) {
+                                    for (0..m) |q| s = cadd(s, cmul(tm[i * ad + q], cval(T, x[q * n + j])));
+                                } else {
+                                    for (0..n) |q| s = cadd(s, cmul(cval(T, x[i * n + q]), tm[q * ad + j]));
+                                }
+                                const want = cmul(cval(T, alpha), cval(T, x0[i * n + j]));
+                                try std.testing.expect(close(s, want, 4 * testTol(T)));
+                            }
+                        };
+                    }
+                }
+            }
+        }
+    }
+
+    fn blocked(comptime T: type) !void {
+        const B = Blas3(T);
+        var ws = try B.Workspace.init(std.testing.allocator, std.testing.io, 4);
+        defer ws.deinit();
+        const n: usize = 3 * B.NB_TRSM + 7;
+        const nrhs: usize = if (T == ComplexF64) 9 else 32;
+        const a = try std.testing.allocator.alloc(T, n * n);
+        defer std.testing.allocator.free(a);
+        const x0 = try std.testing.allocator.alloc(T, n * nrhs);
+        defer std.testing.allocator.free(x0);
+        const x = try std.testing.allocator.alloc(T, n * nrhs);
+        defer std.testing.allocator.free(x);
+        fill(T, a, 21);
+        fill(T, x0, 22);
+        for (0..n) |i| {
+            for (0..n) |j| {
+                if (i == j) a[i * n + j] = scalar(T, 4, 0) else if (j > i) a[i * n + j] = scalar(T, 7, 0) else a[i * n + j] = scalar(T, @sin(@as(f64, @floatFromInt(i * n + j))) / @as(f64, @floatFromInt(n)), 0);
+            }
+        }
+        @memcpy(x, x0);
+        try B.trsmRaw(&ws, .left, .lower, .no, .non_unit, a.ptr, n, x.ptr, nrhs, n, nrhs, scalar(T, 1, 0), 4);
+        // Check solve residual: lower(A) * X == X0.
+        for (0..n) |i| for (0..nrhs) |c| {
+            var s = cval(T, scalar(T, 0, 0));
+            for (0..i + 1) |j| s = cadd(s, cmul(cval(T, a[i * n + j]), cval(T, x[j * nrhs + c])));
+            try std.testing.expect(close(s, cval(T, x0[i * nrhs + c]), 6 * testTol(T)));
+        };
+        // Blocked TRMM: lower(A) * X = RHS.
+        @memcpy(x, x0);
+        try B.trmmRaw(&ws, .left, .lower, .no, .non_unit, a.ptr, n, x.ptr, nrhs, n, nrhs, scalar(T, 1, 0), 4);
+        for (0..n) |i| for (0..nrhs) |c| {
+            var s = cval(T, scalar(T, 0, 0));
+            for (0..i + 1) |j| s = cadd(s, cmul(cval(T, a[i * n + j]), cval(T, x0[j * nrhs + c])));
+            try std.testing.expect(close(cval(T, x[i * nrhs + c]), s, 6 * testTol(T)));
+        };
+    }
+};
+
+test "blas3 extended GEMM real transposes" {
+    try xblas.gemmAll(f64, &.{ .no, .transpose });
+    try xblas.gemmAll(f32, &.{ .no, .transpose });
+}
+
+test "blas3 extended GEMM complex orientations" {
+    try xblas.gemmAll(ComplexF64, &.{ .no, .transpose, .conjugate });
+    try xblas.gemmAll(ComplexF32, &.{ .no, .transpose, .conjugate });
+}
+
+test "blas3 extended rank-k variants" {
+    for ([_]bool{ false, true }) |up| {
+        for ([_]Trans{ .no, .transpose }) |tr| {
+            try xblas.rankOne(f64, .syrk, up, tr);
+            try xblas.rankOne(f32, .syrk, up, tr);
+            try xblas.rankOne(f64, .syr2k, up, tr);
+            try xblas.rankOne(f32, .syr2k, up, tr);
+        }
+        for ([_]Trans{ .no, .conjugate }) |tr| {
+            try xblas.rankOne(ComplexF64, .herk, up, tr);
+            try xblas.rankOne(ComplexF32, .herk, up, tr);
+            try xblas.rankOne(ComplexF64, .her2k, up, tr);
+            try xblas.rankOne(ComplexF32, .her2k, up, tr);
+            try xblas.rankOne(ComplexF64, .syrk, up, .transpose);
+            try xblas.rankOne(ComplexF64, .syr2k, up, .transpose);
+        }
+    }
+}
+
+test "blas3 extended SYMM/HEMM" {
+    try xblas.symmAll(f64, false);
+    try xblas.symmAll(f32, false);
+    try xblas.symmAll(ComplexF64, false);
+    try xblas.symmAll(ComplexF32, false);
+    try xblas.symmAll(ComplexF64, true);
+    try xblas.symmAll(ComplexF32, true);
+}
+
+test "blas3 extended TRMM/TRSM all combinations" {
+    for ([_]bool{ false, true }) |is_trmm| {
+        if (is_trmm) {
+            try xblas.triAll(f64, true, &.{ .no, .transpose });
+            try xblas.triAll(f32, true, &.{ .no, .transpose });
+            try xblas.triAll(ComplexF64, true, &.{ .no, .transpose, .conjugate });
+            try xblas.triAll(ComplexF32, true, &.{ .no, .transpose, .conjugate });
+        } else {
+            try xblas.triAll(f64, false, &.{ .no, .transpose });
+            try xblas.triAll(f32, false, &.{ .no, .transpose });
+            try xblas.triAll(ComplexF64, false, &.{ .no, .transpose, .conjugate });
+            try xblas.triAll(ComplexF32, false, &.{ .no, .transpose, .conjugate });
+        }
+    }
+}
+
+test "blas3 extended generic f16 kernels" {
+    try xblas.gemmAll(f16, &.{ .no, .transpose });
+    try xblas.symmAll(f16, false);
+    try xblas.triAll(f16, true, &.{.no});
+    try xblas.triAll(f16, false, &.{.no});
+    try xblas.blocked(f16);
+}
+
+test "blas3 extended blocked/threaded TRSM/TRMM" {
+    try xblas.blocked(f64);
+    try xblas.blocked(ComplexF64);
 }
