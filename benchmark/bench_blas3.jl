@@ -105,6 +105,37 @@ function min_time_reset(reset!, f; reps::Int)
     return best
 end
 
+function min_time_pair(f_low, f_sug; reps::Int)
+    f_low(); f_sug()
+    b_low = Inf; b_sug = Inf
+    for r in 1:reps
+        if isodd(r)
+            t0 = time_ns(); f_low(); dt = (time_ns() - t0) / 1e6; b_low = min(b_low, dt)
+            t0 = time_ns(); f_sug(); dt = (time_ns() - t0) / 1e6; b_sug = min(b_sug, dt)
+        else
+            t0 = time_ns(); f_sug(); dt = (time_ns() - t0) / 1e6; b_sug = min(b_sug, dt)
+            t0 = time_ns(); f_low(); dt = (time_ns() - t0) / 1e6; b_low = min(b_low, dt)
+        end
+    end
+    return b_low, b_sug
+end
+
+function min_time_reset_pair(reset!, f_low, f_sug; reps::Int)
+    reset!(); f_low()
+    reset!(); f_sug()
+    b_low = Inf; b_sug = Inf
+    for r in 1:reps
+        if isodd(r)
+            reset!(); t0 = time_ns(); f_low(); dt = (time_ns() - t0) / 1e6; b_low = min(b_low, dt)
+            reset!(); t0 = time_ns(); f_sug(); dt = (time_ns() - t0) / 1e6; b_sug = min(b_sug, dt)
+        else
+            reset!(); t0 = time_ns(); f_sug(); dt = (time_ns() - t0) / 1e6; b_sug = min(b_sug, dt)
+            reset!(); t0 = time_ns(); f_low(); dt = (time_ns() - t0) / 1e6; b_low = min(b_low, dt)
+        end
+    end
+    return b_low, b_sug
+end
+
 type_tag(::Type{Float64}) = "f64"
 type_tag(::Type{Float32}) = "f32"
 type_tag(::Type{ComplexF64}) = "c64"
@@ -405,6 +436,131 @@ function run_julia_and_openblas(full::Bool)
 end
 
 # ---------------------------------------------------------------------------
+# Sugar API overhead (same kernel geometry as the low-level benchmark)
+# ---------------------------------------------------------------------------
+
+function run_julia_sugar_overhead(full::Bool)
+    res = Dict{Tuple{String,String,Int,Int,Int,Int},Tuple{Float64,Float64}}()
+    for T in TYPES
+        tp = type_tag(T)
+        jws = JB.Workspace(T, 4)
+        oneT = one(T)
+        zeroT = zero(T)
+        for th in THREADS
+            # GEMM NN: sugar on column-major matrices maps to C^T = B^T A^T
+            # (same N/N low-level call on the swapped buffers for square shapes).
+            for n in gemm_sizes_for(T, full)
+                av = rand_vec(T, n * n, 1); bv = rand_vec(T, n * n, 2); cv = zeros(T, n * n)
+                Am = reshape(av, n, n); Bm = reshape(bv, n, n); Cm = reshape(cv, n, n)
+                work = 2.0 * n^3; reps = max(reps_for(work), 25)
+                t_low, t_sug = min_time_pair(
+                    () -> JB.gemm!(jws, cv, n, bv, n, av, n, n, n, n, oneT, zeroT;
+                                   transa='N', transb='N', threads=th),
+                    () -> gemm!(Cm, Am, Bm, oneT, zeroT; threads=th);
+                    reps=reps,
+                )
+                res[("gemm_nn", tp, th, n, n, n)] = (t_low, t_sug)
+            end
+            # GEMM NT at 512: C = A * transpose(P).
+            let n = 512
+                av = rand_vec(T, n * n, 1); pv = rand_vec(T, n * n, 2); cv = zeros(T, n * n)
+                Am = reshape(av, n, n); P = reshape(pv, n, n); Cm = reshape(cv, n, n)
+                work = 2.0 * n^3; reps = max(reps_for(work), 25)
+                t_low, t_sug = min_time_pair(
+                    () -> JB.gemm!(jws, cv, n, pv, n, av, n, n, n, n, oneT, zeroT;
+                                   transa='T', transb='N', threads=th),
+                    () -> gemm!(Cm, Am, transpose(P), oneT, zeroT; threads=th);
+                    reps=reps,
+                )
+                res[("gemm_nt", tp, th, n, n, n)] = (t_low, t_sug)
+            end
+            # SYRK lower/upper, normal/transposed.
+            for (n, k) in ((256, 128), (512, 256))
+                work = Float64(n^2 * k); reps = max(reps_for(work), 25)
+                for (op, uplo, tr) in (("syrk_lower", :L, :N), ("syrk_upper", :U, :N),
+                                       ("syrk_lower_t", :L, :T), ("syrk_upper_t", :U, :T))
+                    rows, cols = tr === :N ? (n, k) : (k, n)
+                    av = rand_vec(T, rows * cols, 3); cv = zeros(T, n * n)
+                    Am = reshape(av, rows, cols); Cm = reshape(cv, n, n)
+                    low_uplo = uplo === :L ? 'U' : 'L'
+                    low_tr = tr === :N ? 'T' : 'N'
+                    t_low, t_sug = min_time_pair(
+                        () -> JB.syrk!(jws, cv, n, av, rows, n, k, oneT, zeroT;
+                                       uplo=low_uplo, trans=low_tr, threads=th),
+                        () -> syrk!(Cm, Am, oneT, zeroT; uplo=uplo, trans=tr, threads=th);
+                        reps=reps,
+                    )
+                    res[(op, tp, th, n, n, k)] = (t_low, t_sug)
+                end
+            end
+            # TRSM left/right at 512 x 64.
+            let nt = 512, nrhs = 64
+                for (op, side, uplo, tr, diag) in (
+                    ("trsm_lower", :L, :L, 'N', 'N'),
+                    ("trsm_upper", :L, :U, 'N', 'N'),
+                    ("trsm_lower_t", :L, :L, 'T', 'N'),
+                    ("trsm_lower_unit", :L, :L, 'N', 'U'),
+                    ("trsm_right_lower", :R, :L, 'N', 'N'),
+                    ("trsm_right_upper", :R, :U, 'N', 'N'),
+                )
+                    ad = side === :L ? nt : nrhs
+                    av = uplo === :L ? fill_lower!(rand_vec(T, ad * ad, 11), ad, 11) :
+                        fill_upper!(rand_vec(T, ad * ad, 11), ad, 11)
+                    xv0 = rand_vec(T, nt * nrhs, 12); xv = copy(xv0)
+                    work = Float64(nt * nrhs * (side === :L ? nt : nrhs))
+                    reps = max(reps_for(work), 25)
+                    Am = reshape(av, ad, ad); Xm = reshape(xv, nt, nrhs)
+                    low_side = side === :L ? 'R' : 'L'
+                    low_uplo = uplo === :L ? 'U' : 'L'
+                    t_low, t_sug = min_time_reset_pair(
+                        () -> copyto!(xv, xv0),
+                        () -> JB.trsm!(jws, av, ad, xv, nt, nrhs, nt, oneT;
+                                       side=low_side, uplo=low_uplo, transa=tr,
+                                       diag=diag, threads=th),
+                        () -> trsm!(Am, Xm, oneT; side=side, uplo=uplo, transa=tr,
+                                    diag=diag, threads=th);
+                        reps=reps,
+                    )
+                    key = side === :L ? (op, tp, th, nt, nt, nrhs) :
+                        (op, tp, th, nt, nrhs, nrhs)
+                    res[key] = (t_low, t_sug)
+                end
+            end
+        end
+    end
+    return res
+end
+
+function emit_sugar_overhead(jover, zres)
+    println("### Sugar API overhead\n")
+    println("Low-level equivalent vs sugar API at the benchmarked sizes (ratio is sugar/low-level; values near 1.00x mean no measurable overhead).\n")
+    println("| Kernel | Size | Type | Threads | Julia low ms | Julia sugar ms | Julia ratio | Zig low ms | Zig sugar ms | Zig ratio |")
+    println("| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |")
+    for th in THREADS, T in TYPES
+        tp = type_tag(T)
+        rowkeys = sort([k for k in Base.keys(jover) if k[2] == tp && k[3] == th],
+                       by = k -> (k[1], k[4], k[5], k[6]))
+        for key in rowkeys
+            op, m, n, k = key[1], key[4], key[5], key[6]
+            sz = size_label(op, m, n, k)
+            jl, js = jover[key]
+            zl_key = (op, tp, th, m, n, k)
+            zs_key = ("sugar_" * op, tp, th, m, n, k)
+            if haskey(zres, zl_key) && haskey(zres, zs_key)
+                zl = zres[zl_key][1]; zs = zres[zs_key][1]
+                @printf("| %s | %s | %s | %d | %.3f | %.3f | %.2fx | %.3f | %.3f | %.2fx |\n",
+                        op, sz, T, th, jl, js, js / jl, zl, zs, zs / zl)
+            else
+                @printf("| %s | %s | %s | %d | %.3f | %.3f | %.2fx | - | - | - |\n",
+                        op, sz, T, th, jl, js, js / jl)
+            end
+        end
+    end
+    println()
+    return nothing
+end
+
+# ---------------------------------------------------------------------------
 # Combined table
 # ---------------------------------------------------------------------------
 
@@ -431,6 +587,7 @@ end
 function main()
     zres = run_zig_bench(full)
     jres, ores = run_julia_and_openblas(full)
+    jover = run_julia_sugar_overhead(full)
     for th in THREADS, T in TYPES
         tp = type_tag(T)
         println("### ", th, " thread ", T, "\n")
@@ -443,6 +600,7 @@ function main()
         end
         println()
     end
+    emit_sugar_overhead(jover, zres)
     return nothing
 end
 

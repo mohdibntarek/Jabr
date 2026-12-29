@@ -121,6 +121,21 @@ fn benchGemmSizes(
                 tag, t, n, n, n, reps, best, work / (best * 1e6),
             });
         }
+        const c_view = try jabr.MatrixView(T).init(c, n, n);
+        const a_view = try jabr.ConstMatrixView(T).init(a, n, n);
+        const b_view = try jabr.ConstMatrixView(T).init(b, n, n);
+        for (threads) |t| {
+            var best: f64 = std.math.inf(f64);
+            for (0..reps + 1) |r| {
+                const t0 = now();
+                try B.gemm(ws, c_view, a_view, b_view, .{ .threads = t });
+                const dt = elapsedMs(t0, now());
+                if (r > 0) best = @min(best, dt);
+            }
+            try emit("sugar_gemm_nn\t{s}\t{d}\t{d}\t{d}\t{d}\t{d}\t{d:.4}\t{d:.2}\n", .{
+                tag, t, n, n, n, reps, best, work / (best * 1e6),
+            });
+        }
     }
 
     const nv: usize = 512;
@@ -155,6 +170,24 @@ fn benchGemmSizes(
             try emit("{s}\t{s}\t{d}\t{d}\t{d}\t{d}\t{d}\t{d:.4}\t{d:.2}\n", .{
                 v.op, tag, t, nv, nv, nv, reps_v, best, work_v / (best * 1e6),
             });
+        }
+        if (v.ta == .no and v.tb == .transpose) {
+            const cvv = try jabr.MatrixView(T).init(c, nv, nv);
+            const avv = try jabr.ConstMatrixView(T).init(a, nv, nv);
+            const bvv = try jabr.ConstMatrixView(T).init(b, nv, nv);
+            for (threads) |t| {
+                var best: f64 = std.math.inf(f64);
+                for (0..reps_v + 1) |r| {
+                    @memset(c, zeroVal(T));
+                    const t0 = now();
+                    try B.gemm(ws, cvv, avv, bvv, .{ .trans_b = true, .threads = t });
+                    const dt = elapsedMs(t0, now());
+                    if (r > 0) best = @min(best, dt);
+                }
+                try emit("sugar_gemm_nt\t{s}\t{d}\t{d}\t{d}\t{d}\t{d}\t{d:.4}\t{d:.2}\n", .{
+                    tag, t, nv, nv, nv, reps_v, best, work_v / (best * 1e6),
+                });
+            }
         }
     }
 }
@@ -198,6 +231,25 @@ fn benchRankK(
                     if (r > 0) best = @min(best, dt);
                 }
                 try emit("{s}\t{s}\t{d}\t{d}\t{d}\t{d}\t{d}\t{d:.4}\t{d:.2}\n", .{
+                    op.op, tag, t, n, n, k, reps, best, work / (best * 1e6),
+                });
+            }
+            const cv_s = try jabr.MatrixView(T).init(C, n, n);
+            const av_s = try jabr.ConstMatrixView(T).init(A, rows, cols);
+            for (threads) |t| {
+                var best: f64 = std.math.inf(f64);
+                for (0..reps + 1) |r| {
+                    @memset(C, zeroVal(T));
+                    const t0 = now();
+                    try B.syrk(ws, cv_s, av_s, .{
+                        .uplo = op.uplo,
+                        .trans = op.tr != .no,
+                        .threads = t,
+                    });
+                    const dt = elapsedMs(t0, now());
+                    if (r > 0) best = @min(best, dt);
+                }
+                try emit("sugar_{s}\t{s}\t{d}\t{d}\t{d}\t{d}\t{d}\t{d:.4}\t{d:.2}\n", .{
                     op.op, tag, t, n, n, k, reps, best, work / (best * 1e6),
                 });
             }
@@ -378,6 +430,29 @@ fn benchTri(
                 op.op, tag, t, nt, nt, nrhs, left_reps, best, left_work / (best * 1e6),
             });
         }
+        if (!op.is_trmm) {
+            const av_s = try jabr.ConstMatrixView(T).init(A, nt, nt);
+            const xv_s = try jabr.MatrixView(T).init(X, nt, nrhs);
+            for (threads) |t| {
+                var best: f64 = std.math.inf(f64);
+                for (0..left_reps + 1) |r| {
+                    @memcpy(X, X0);
+                    const t0 = now();
+                    try B.trsm(ws, av_s, xv_s, .{
+                        .side = .left,
+                        .uplo = op.uplo,
+                        .transa = op.tr,
+                        .diag = op.diag,
+                        .threads = t,
+                    });
+                    const dt = elapsedMs(t0, now());
+                    if (r > 0) best = @min(best, dt);
+                }
+                try emit("sugar_{s}\t{s}\t{d}\t{d}\t{d}\t{d}\t{d}\t{d:.4}\t{d:.2}\n", .{
+                    op.op, tag, t, nt, nt, nrhs, left_reps, best, left_work / (best * 1e6),
+                });
+            }
+        }
     }
     // Right-sided TRSM (A is nrhs x nrhs, X is nt x nrhs).
     const Ar = try alloc.alloc(T, nrhs * nrhs);
@@ -397,6 +472,25 @@ fn benchTri(
                 if (r > 0) best = @min(best, dt);
             }
             try emit("{s}\t{s}\t{d}\t{d}\t{d}\t{d}\t{d}\t{d:.4}\t{d:.2}\n", .{
+                name, tag, t, nt, nrhs, nrhs, right_reps, best, right_work / (best * 1e6),
+            });
+        }
+        const ar_s = try jabr.ConstMatrixView(T).init(Ar, nrhs, nrhs);
+        const xr_s = try jabr.MatrixView(T).init(X, nt, nrhs);
+        for (threads) |t| {
+            var best: f64 = std.math.inf(f64);
+            for (0..right_reps + 1) |r| {
+                @memcpy(X, X0);
+                const t0 = now();
+                try B.trsm(ws, ar_s, xr_s, .{
+                    .side = .right,
+                    .uplo = uplo,
+                    .threads = t,
+                });
+                const dt = elapsedMs(t0, now());
+                if (r > 0) best = @min(best, dt);
+            }
+            try emit("sugar_{s}\t{s}\t{d}\t{d}\t{d}\t{d}\t{d}\t{d:.4}\t{d:.2}\n", .{
                 name, tag, t, nt, nrhs, nrhs, right_reps, best, right_work / (best * 1e6),
             });
         }
