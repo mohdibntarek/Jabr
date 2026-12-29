@@ -38,11 +38,12 @@ implementations.
 
 | Path | Role |
 |---|---|
-| `Project.toml` | Julia package `Jabr`; empty `[deps]`, `Test` only as test extra |
-| `src/Jabr.jl` | Module root; includes `blas3_julia.jl` |
-| `src/blas3_julia.jl` | `Jabr.JuliaBlas3`: full BLAS-3 kernels (GEMM/SYRK/SYR2K/HERK/HER2K/SYMM/HEMM/TRMM/TRSM), real+complex SIMD and generic scalar paths, threading |
+| `Project.toml` | Julia package `Jabr`; standard-library `LinearAlgebra` dependency, `Test` only as test extra |
+| `src/Jabr.jl` | Module root; includes `blas3_julia.jl` and `api.jl` |
+| `src/blas3_julia.jl` | `Jabr.JuliaBlas3`: low-level full BLAS-3 kernels (GEMM/SYRK/SYR2K/HERK/HER2K/SYMM/HEMM/TRMM/TRSM), real+complex SIMD and generic scalar paths, threading |
+| `src/api.jl` | `Jabr` ergonomic matrix API: `gemm!`/`syrk!`/`trsm!` and friends, column-major descriptor mapping, `RowMajorMatrix`/`ColMajorMatrix`, per-task workspace cache, `LinearAlgebra` integration |
 | `native/build.zig` | Zig build: `zig build test`, `zig build bench` (native benchmark CLI), `zig build example` (runs the usage example) |
-| `native/src/jabr.zig` | Zig library root `jabr`: comptime-generic `Blas3(Real)` kernels, real/complex SIMD, full BLAS-3 API, tests |
+| `native/src/jabr.zig` | Zig library root `jabr`: `MatrixView`/`ConstMatrixView`, comptime-generic `Blas3(Real)` kernels, sugar + low-level BLAS-3 APIs, real/complex SIMD, tests |
 | `native/src/blas3_config.zig` | Comptime CPU architecture/cache model and blocking/tile selection |
 | `native/src/complex.zig` | Dependency-free complex scalar type implementing `ScalarOps` |
 | `native/src/scalar_ops.zig` | Comptime scalar-ops protocol (`ScalarOps(T)`) for generic types |
@@ -53,8 +54,8 @@ implementations.
 | `native/examples/usage.zig` | Zig usage example shown in the docs; run in CI |
 | `examples/usage.jl` | Julia usage example shown in the docs; run in CI |
 | `benchmark/bench_blas3.jl` | Runs Julia + OpenBLAS reference + native Zig CLI, merges 1/4-thread tables |
-| `test/runtests.jl` | Julia tests: f32/f64, complex, generic types, threaded equivalence, errors; includes `test/coverage_matrix.jl` and `test/blas3_extended.jl` |
-| `docs/` | Markdown documentation (architecture, kernels, benchmarks) |
+| `test/runtests.jl` | Julia tests: f32/f64, complex, generic types, threaded equivalence, errors; includes `test/coverage_matrix.jl`, `test/api.jl` and `test/blas3_extended.jl` |
+| `docs/` | Markdown documentation (ergonomic API, architecture, kernels, benchmarks) |
 | `scripts/check_docs.jl` | Dependency-free docs validation (files, fences, links) |
 | `scripts/build_docs.jl` | Dependency-free static HTML renderer using Julia stdlib `Markdown` |
 | `scripts/highlight.jl` | Build-time syntax highlighting of Julia/Zig/shell/TOML code blocks (no client-side JavaScript) |
@@ -110,6 +111,23 @@ TRSM calls the internal blocked GEMM driver for its trailing updates, so its
 parallel update path reuses the same threaded workspace. Workspaces are
 reusable but not safe for concurrent callers.
 
+`src/api.jl` adds the matrix-shaped sugar layer without changing the
+low-level kernels. It converts `AbstractMatrix` operands into row-major
+buffers plus `N`/`T`/`C` descriptor flags; plain column-major `Matrix` and
+unit-stride `SubArray` views use `stride(X, 2)` as the leading dimension and
+swap operands/triangles via the column-major mapping, while `Transpose`/real
+`Adjoint` and the `RowMajorMatrix`/`ColMajorMatrix` wrappers participate
+zero-copy. Unsupported layouts fall back to generic loops or, for exotic
+orientations, an internal copy. `RowMajorMatrix`/`ColMajorMatrix` wrap flat
+vectors as `AbstractMatrix` values (`rowmajor`, `colmajor`, `unbox` provide
+zero-copy conversions), and `LinearAlgebra.mul!`/`lmul!`/`rmul!` plus
+triangular `ldiv!`/`rdiv!` methods for the wrapper types route back to
+`gemm!`/`trsm!`. When `ws === nothing`, `api.jl` looks up a task-local
+`Workspace{T}` keyed by `(:jabr_workspace, T)` in `task_local_storage()`,
+growing `max_threads` monotonically to the requested thread count; each task
+owns its buffers, so `Threads.@spawn` is safe. Dimensions are checked from
+`size` with `DimensionMismatch` naming the operands.
+
 ## Zig architecture (`native/`)
 
 `native/src/jabr.zig` is the root Zig module `jabr` and defines
@@ -120,16 +138,26 @@ reusable but not safe for concurrent callers.
   NC-wide GEMM strips, or one NB_TRSM-wide slot per right-side TRMM/TRSM
   worker), and the workspace's worker pool. `io` (a
   concurrency-capable `std.Io`, e.g. `std.process.Init.io`) drives the pool's
-  synchronization; `deinit` joins the pool's threads.
-- Public methods mirror Julia with BLAS-compatible enums: `gemmRaw`, `gemmNn`,
-  `gemmNt`, `gemmTn`, `gemmTt`, `syrkRaw`, `syrkLower`, `syrkUpper`,
-  `syr2kRaw`, `herkRaw`, `her2kRaw`, `symmRaw`, `hemmRaw`, `trmmRaw`,
-  `trsmRaw`, `trsmLower`, `trsmUpper`.
+  synchronization; `deinit` joins the pool's threads. `Workspace.initDefault(allocator, io)`
+  sizes the workspace to `std.Thread.getCpuCount()` capped at
+  `jabr.max_workers`.
+- Low-level public methods use BLAS-compatible enums: `gemmRaw`, `gemmNn`,
+  `gemmNt`, `gemmTn`, `gemmTt`, `syrkRaw`, `syrkLower`, `syrkUpper`, `syr2kRaw`,
+  `herkRaw`, `her2kRaw`, `symmRaw`, `hemmRaw`, `trmmRaw`, `trsmRaw`,
+  `trsmLower`, `trsmUpper`. The slice-based sugar API adds `gemm`, `syrk`,
+  `trsm`, and `trmm` taking `MatrixView(T)`/`ConstMatrixView(T)` views and
+  default-valued `GemmOptions`/`SyrkOptions`/`TrsmOptions` structs; view
+  validation and dimension checks return `error.DimensionMismatch`.
   Like Julia, a thread count outside `1..max_threads` is rejected
   (`error.InvalidThreadCount`). The accepted count is then capped at
   `pool.max_workers` (16), whereas Julia caps at `Threads.nthreads()`.
 - TRSM with `alpha = 0` zero-fills `X` (matching the Julia SIMD and generic
   paths) rather than multiplying through, so stale `NaN`/`Inf` are cleared.
+- `jabr.MatrixView(T)`/`ConstMatrixView(T)` wrap row-major slices with
+  `data`, `rows`, `cols`, and `ld`; `init` sets `ld = cols`, `initWithLd`
+  allows padded views, `sub` returns a zero-copy subview, and `at`/`asConst`
+  provide checked access and const conversion. All constructors/subviews
+  validate dimensions and buffer lengths (`error.DimensionMismatch`).
 - `comptime use_simd = (Real == f32 or Real == f64)` selects real SIMD
   microkernels (`@Vector` register tiles + `@mulAdd`); `Real` of
   `jabr.ComplexF32`/`ComplexF64` selects split real/imaginary vector
@@ -172,11 +200,11 @@ reusable but not safe for concurrent callers.
 ## Testing, benchmarking, documentation, and CI flow
 
 ```text
-test/runtests.jl ──► Pkg.test() ──► Julia kernels + generic types + threads
-  (+ test/coverage_matrix.jl: every kernel × type × threads 1/4 × edge shapes)
+test/runtests.jl -> Pkg.test() -> Julia sugar + kernels + wrappers + generic types + threads
+  (+ test/coverage_matrix.jl, test/api.jl, test/blas3_extended.jl)
 native/src/jabr.zig ─► zig build test ─► f32/f64 + f16 + custom Dual + threads
 native/bench/bench_blas3.zig ─► zig build bench ─► TSV
-benchmark/bench_blas3.jl ─► Julia + OpenBLAS + Zig TSV ─► Markdown table
+benchmark/bench_blas3.jl -> Julia + OpenBLAS + Zig TSV + sugar overhead -> Markdown tables
 docs/*.md ─► check_docs.jl (links/fences) ─► build_docs.jl ─► docs/site/*.html
 .github/workflows/ci.yml ─► Zig tests (+ bench compile check) + Julia tests
 .github/workflows/docs.yml ─► build docs/site ─► gh-pages: / (main), preview/PR<n>/ (PRs)
@@ -184,10 +212,15 @@ docs/*.md ─► check_docs.jl (links/fences) ─► build_docs.jl ─► docs/s
 
 OpenBLAS is used only as a benchmark reference through Julia's standard
 library `LinearAlgebra`; neither library implementation calls host BLAS/LAPACK.
-No runtime package dependencies are declared in `Project.toml`.
+`Project.toml` declares only Julia's standard-library `LinearAlgebra`; no
+external runtime packages are used.
 
 ## Current scope and limits
 
 - SIMD is implemented for `Float32`/`Float64`; other scalar types use the
   generic scalar path.
-- Workspaces are reusable but not safe for concurrent callers.
+- Workspaces are reusable but not safe for concurrent callers. The Julia
+  sugar API's default workspace is task-local; Zig callers pass a workspace
+  explicitly.
+- The sugar API exposes BLAS-3 operations only; LAPACK/factorizations are out
+  of scope. See [Ergonomic matrix API](api.md).
