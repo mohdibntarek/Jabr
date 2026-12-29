@@ -41,16 +41,19 @@ implementations.
 | `Project.toml` | Julia package `Jabr`; empty `[deps]`, `Test` only as test extra |
 | `src/Jabr.jl` | Module root; includes `blas3_julia.jl` |
 | `src/blas3_julia.jl` | `Jabr.JuliaBlas3`: row-major GEMM/SYRK/TRSM kernels, workspaces, SIMD + generic scalar paths, threading |
-| `native/build.zig` | Zig build: `zig build test`, `zig build bench` (native benchmark CLI) |
+| `native/build.zig` | Zig build: `zig build test`, `zig build bench` (native benchmark CLI), `zig build example` (runs the usage example) |
 | `native/src/jabr.zig` | Zig library root `jabr`: comptime-generic `Blas3(Real)` kernels, tests |
 | `native/src/scalar_ops.zig` | Comptime scalar-ops protocol (`ScalarOps(T)`) for generic types |
 | `native/src/pool.zig` | Persistent worker pool for threaded Zig macro-kernel jobs |
 | `native/bench/bench_blas3.zig` | Native Zig benchmark CLI emitting TSV metrics |
+| `native/examples/usage.zig` | Zig usage example shown in the docs; run in CI |
+| `examples/usage.jl` | Julia usage example shown in the docs; run in CI |
 | `benchmark/bench_blas3.jl` | Runs Julia + OpenBLAS reference + native Zig CLI, merges 1/4-thread tables |
 | `test/runtests.jl` | Julia tests: f32/f64, generic types, threaded equivalence, errors; includes `test/coverage_matrix.jl` |
 | `docs/` | Markdown documentation (architecture, kernels, benchmarks) |
 | `scripts/check_docs.jl` | Dependency-free docs validation (files, fences, links) |
 | `scripts/build_docs.jl` | Dependency-free static HTML renderer using Julia stdlib `Markdown` |
+| `scripts/highlight.jl` | Build-time syntax highlighting of Julia/Zig/shell/TOML code blocks (no client-side JavaScript) |
 | `.github/workflows/ci.yml` | Zig tests (plus a compile-only check of the benchmark CLI) and Julia tests; benchmarks are not run in CI |
 | `.github/workflows/docs.yml` | Builds the HTML docs on every push/PR and publishes them to the `gh-pages` branch: `main` at the site root, same-repository PRs under `preview/PR<n>/` (linked from a PR comment) |
 | `.github/workflows/docs-preview-cleanup.yml` | Removes a PR's docs preview from `gh-pages` when the PR closes (or all closed PRs' previews when run manually) |

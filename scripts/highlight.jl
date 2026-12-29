@@ -1,0 +1,170 @@
+# Minimal build-time syntax highlighter for the docs (no dependencies, no
+# client-side JavaScript). Included by scripts/build_docs.jl.
+#
+# `highlight_code_blocks(html)` rewrites every
+# `<pre><code class="language-L">…</code></pre>` emitted by the Markdown stdlib
+# for a supported language L (julia, zig, sh/bash/shell, toml) into tokens
+# wrapped in `<span class="hl-…">`. Other blocks are left untouched.
+
+const _JULIA_KEYWORDS = Set(split("""
+    abstract baremodule begin break catch const continue do else elseif end
+    export false finally for function global if import in isa let local macro
+    module mutable outer primitive public quote return struct true try type
+    using where while nothing missing"""))
+
+const _ZIG_KEYWORDS = Set(split("""
+    addrspace align allowzero and anyframe anytype asm break callconv catch
+    comptime const continue defer else enum errdefer error export extern false
+    fn for if inline linksection noalias noinline nosuspend null opaque or
+    orelse packed pub resume return struct suspend switch test threadlocal true
+    try undefined union unreachable usingnamespace var volatile while"""))
+
+const _ZIG_TYPES = Set(split("""
+    anyerror anyopaque bool c_int c_long c_uint c_ulong comptime_float
+    comptime_int f16 f32 f64 f80 f128 i8 i16 i32 i64 i128 isize noreturn type
+    u1 u8 u16 u32 u64 u128 usize void"""))
+
+const _SH_KEYWORDS = Set(split("""
+    case do done elif else esac export fi for function if in then until while"""))
+
+# Each language is an ordered list of (class, regex) rules; at every position
+# the first rule matching there wins. `nothing` as class means "emit as-is".
+const _IDENT = raw"[A-Za-z_][A-Za-z0-9_!]*"
+
+const _RULES = Dict{String,Vector{Tuple{Union{Nothing,String},Regex}}}(
+    "julia" => [
+        ("comment", r"#=[\s\S]*?=#"),
+        ("comment", r"#[^\n]*"),
+        ("string", r"\"\"\"[\s\S]*?\"\"\""),
+        ("string", r"\"(?:\\.|[^\"\\])*\""),
+        ("string", r"'(?:\\.|[^'\\])'"),
+        ("macro", Regex("@" * _IDENT)),
+        ("number", r"\b(?:0x[0-9a-fA-F_]+|\d[\d_]*(?:\.\d+)?(?:[eEf][+-]?\d+)?)\b"),
+        ("ident", Regex(_IDENT)),
+    ],
+    "zig" => [
+        ("comment", r"//[^\n]*"),
+        ("string", r"\\\\[^\n]*"),
+        ("string", r"\"(?:\\.|[^\"\\])*\""),
+        ("string", r"'(?:\\.|[^'\\])+'"),
+        ("builtin", r"@[A-Za-z_][A-Za-z0-9_]*"),
+        ("number", r"\b(?:0x[0-9a-fA-F_]+|\d[\d_]*(?:\.\d+)?(?:[eE][+-]?\d+)?)\b"),
+        ("ident", r"[A-Za-z_][A-Za-z0-9_]*"),
+    ],
+    "sh" => [
+        ("comment", r"(?<![^\s])#[^\n]*"),
+        ("string", r"\"(?:\\.|[^\"\\])*\""),
+        ("string", r"'[^']*'"),
+        ("variable", r"\$(?:\{[^}]*\}|[A-Za-z_][A-Za-z0-9_]*)"),
+        ("flag", r"(?<![^\s])--?[A-Za-z][A-Za-z0-9_-]*"),
+        ("ident", r"[A-Za-z_][A-Za-z0-9_.-]*"),
+    ],
+    "toml" => [
+        ("comment", r"#[^\n]*"),
+        ("string", r"\"(?:\\.|[^\"\\])*\""),
+        ("type", r"^\s*\[[^\]\n]*\]"m),
+        ("keyword", r"\b(?:true|false)\b"),
+        ("number", r"\b\d[\d_.]*\b"),
+        ("fn", r"^\s*[A-Za-z0-9_.-]+(?=\s*=)"m),
+    ],
+)
+for alias in ("bash", "shell", "console")
+    _RULES[alias] = _RULES["sh"]
+end
+
+_escape(s::AbstractString) =
+    replace(s, "&" => "&amp;", "<" => "&lt;", ">" => "&gt;", "\"" => "&quot;")
+
+function _unescape(s::AbstractString)
+    s = replace(s, r"&#(\d+);" => m -> string(Char(parse(Int, m[3:end-1]))))
+    s = replace(s, r"&#x([0-9a-fA-F]+);" => m -> string(Char(parse(Int, m[4:end-1]; base = 16))))
+    return replace(s, "&lt;" => "<", "&gt;" => ">", "&quot;" => "\"", "&apos;" => "'", "&amp;" => "&")
+end
+
+# Type-like names: capitalized and containing a lowercase letter (`Float64`,
+# `Workspace`), so single-letter matrices such as `A` or `B` stay plain.
+_typelike(word) = isuppercase(first(word)) && any(islowercase, word)
+
+# Classifies an identifier token for `lang`, given the source text after it.
+function _ident_class(lang, word, rest)
+    if lang == "julia"
+        word in _JULIA_KEYWORDS && return "keyword"
+        _typelike(word) && return "type"
+        startswith(rest, "(") && return "fn"
+    elseif lang == "zig"
+        word in _ZIG_KEYWORDS && return "keyword"
+        (word in _ZIG_TYPES || _typelike(word)) && return "type"
+        startswith(rest, "(") && return "fn"
+    elseif lang in ("sh", "bash", "shell", "console")
+        word in _SH_KEYWORDS && return "keyword"
+    end
+    return nothing
+end
+
+"""
+    highlight(code, lang) -> String
+
+Returns `code` HTML-escaped, with tokens wrapped in `<span class="hl-…">`.
+Unsupported languages are only escaped.
+"""
+function highlight(code::AbstractString, lang::AbstractString)
+    rules = get(_RULES, lang, nothing)
+    rules === nothing && return _escape(code)
+    out = IOBuffer()
+    plain = IOBuffer() # pending unhighlighted text
+    flush_plain() = (print(out, _escape(String(take!(plain)))); nothing)
+    i = firstindex(code)
+    n = ncodeunits(code)
+    while i <= n
+        matched = false
+        for (cls, re) in rules
+            m = match(re, code, i)
+            (m === nothing || m.offset != i) && continue
+            tok = m.match
+            isempty(tok) && continue
+            if cls == "ident"
+                cls = _ident_class(lang, tok, SubString(code, i + ncodeunits(tok)))
+            end
+            if cls === nothing
+                print(plain, tok)
+            else
+                flush_plain()
+                print(out, "<span class=\"hl-", cls, "\">", _escape(tok), "</span>")
+            end
+            i += ncodeunits(tok)
+            matched = true
+            break
+        end
+        if !matched
+            print(plain, code[i])
+            i = nextind(code, i)
+        end
+    end
+    flush_plain()
+    return String(take!(out))
+end
+
+"""
+    highlight_code_blocks(html) -> String
+
+Highlights every fenced code block in stdlib-Markdown HTML output.
+"""
+function highlight_code_blocks(html::AbstractString)
+    return replace(html, r"<pre><code class=\"language-([A-Za-z0-9_+-]+)\">([\s\S]*?)</code></pre>" => function (m)
+        mm = match(r"<pre><code class=\"language-([A-Za-z0-9_+-]+)\">([\s\S]*?)</code></pre>", m)
+        lang = lowercase(mm[1])
+        body = highlight(_unescape(mm[2]), lang)
+        return "<pre><code class=\"language-$(lang)\">$(body)</code></pre>"
+    end)
+end
+
+const HIGHLIGHT_CSS = """
+.hl-comment { color:var(--hl-comment); font-style:italic; }
+.hl-string { color:var(--hl-string); }
+.hl-keyword { color:var(--hl-keyword); font-weight:600; }
+.hl-type { color:var(--hl-type); }
+.hl-fn { color:var(--hl-fn); }
+.hl-number { color:var(--hl-number); }
+.hl-macro, .hl-builtin { color:var(--hl-macro); }
+.hl-variable, .hl-flag { color:var(--hl-variable); }
+"""

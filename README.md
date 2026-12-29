@@ -44,15 +44,18 @@ src/
   Jabr.jl               module entry point
   blas3_julia.jl        pure-Julia BLAS-3 kernels (SIMD + generic scalar)
 native/
-  build.zig             Zig build (`test`, `bench`)
+  build.zig             Zig build (`test`, `bench`, `example`)
   src/jabr.zig          pure-Zig comptime-generic BLAS-3 kernels
   src/scalar_ops.zig    scalar-ops protocol for generic Zig types
   src/pool.zig          persistent worker pool for threaded kernels
   bench/bench_blas3.zig native Zig benchmark CLI (TSV output)
+  examples/usage.zig    Zig usage example (`zig build example`)
+examples/usage.jl       Julia usage example
 benchmark/bench_blas3.jl Julia + Zig + OpenBLAS orchestration and table
 docs/
 scripts/check_docs.jl   docs validation (files, fences, links)
 scripts/build_docs.jl   static HTML docs renderer
+scripts/highlight.jl    build-time syntax highlighting for the docs
 test/runtests.jl        Julia tests (includes coverage_matrix.jl)
 test/coverage_matrix.jl every kernel × type × threads 1/4 × edge shapes
 ```
@@ -69,7 +72,11 @@ JULIA_NUM_THREADS=4 julia --startup-file=no --project=. -e 'using Pkg; Pkg.test(
 cd native
 zig build test        # ReleaseSafe by default; -Dtest-optimize=Debug (or -Doptimize=) to change
 zig build bench -Doptimize=ReleaseFast
+zig build example     # run the usage example
 cd ..
+
+# Julia usage example
+JULIA_NUM_THREADS=4 julia --startup-file=no --project=. examples/usage.jl
 
 # Combined Julia + Zig + OpenBLAS benchmark (1 and 4 threads)
 JULIA_NUM_THREADS=4 julia --startup-file=no --project=. benchmark/bench_blas3.jl
@@ -91,28 +98,121 @@ leading dimensions in elements (`ld >= columns`) and provide:
 - `trsm_lower!` / `trsm_upper!` — left triangular solves `L·X = α·B` /
   `U·X = α·B`
 
-Julia API:
+### Julia
+
+[`examples/usage.jl`](examples/usage.jl) (run with
+`julia --project=. -t4 examples/usage.jl`):
 
 ```julia
-using Jabr
+# Jabr usage example (Julia). From the repository root:
+#   julia --project=. -t4 examples/usage.jl
+using Jabr.JuliaBlas3
 
-T = Float64
-n = 256
-A = rand(T, n * n)          # logical row-major n×n flat buffer
-B = rand(T, n * n)
-C = zeros(T, n * n)
+# Matrices are row-major flat vectors with a leading dimension `ld`:
+# element (i, j) (1-based) of a matrix lives at index (i - 1) * ld + j.
+rowmajor(M::Matrix) = vec(permutedims(M))
+matrix(v, rows, cols) = permutedims(reshape(v, cols, rows))
 
-ws = Jabr.JuliaBlas3.Workspace(T, 4)  # max_threads = 4
-Jabr.JuliaBlas3.gemm_nn!(ws, C, n, A, n, B, n, n, n, n, T(1), T(0); threads=4)
-Jabr.JuliaBlas3.gemm_nn!(ws, C, n, A, n, B, n, n, n, n, T(1), T(0); threads=1)
+A = [1.0 2.0 3.0; 4.0 5.0 6.0]       # 2×3
+B = [1.0 0.0; 0.0 1.0; 1.0 1.0]      # 3×2
+a, b = rowmajor(A), rowmajor(B)
+c = zeros(2 * 2)
 
-# Generic scalar types (e.g. BigFloat) use the same API:
-wsb = Jabr.JuliaBlas3.Workspace(BigFloat, 1)
-Ab = BigFloat.(A); Bb = BigFloat.(B); Cb = zeros(BigFloat, n * n)
-Jabr.JuliaBlas3.gemm_nn!(wsb, Cb, n, Ab, n, Bb, n, n, n, n, BigFloat(1), BigFloat(0))
+# A workspace holds the packing buffers. Size it for the most threads any
+# call will use; calls may use fewer.
+ws = Workspace(Float64, 4)
+
+# GEMM: C = alpha * A * B + beta * C.
+gemm_nn!(ws, c, 2, a, 3, b, 2, 2, 2, 3, 1.0, 0.0; threads=4)
+@assert matrix(c, 2, 2) == A * B
+println("A * B = ", matrix(c, 2, 2))
+
+# GEMM with B transposed: C = A * Aᵀ.
+gemm_nt!(ws, c, 2, a, 3, a, 3, 2, 2, 3)
+@assert matrix(c, 2, 2) == A * A'
+
+# SYRK: lower triangle of C = A * Aᵀ (the strict upper triangle is untouched).
+s = fill(NaN, 2 * 2)
+syrk_lower!(ws, s, 2, a, 3, 2, 3)
+@assert s[1] == 14 && s[3] == 32 && s[4] == 77 && isnan(s[2])
+
+# TRSM: solve L * X = alpha * B in place (B is overwritten with X).
+L = [2.0 0.0 0.0; 1.0 1.0 0.0; 0.0 3.0 4.0]
+x = copy(b)
+trsm_lower!(ws, rowmajor(L), 3, x, 2, 3, 2)
+@assert L * matrix(x, 3, 2) ≈ B
+
+# Any scalar type works through the generic path, here exact rationals.
+wsq = Workspace(Rational{Int})
+cq = zeros(Rational{Int}, 2 * 2)
+gemm_nn!(wsq, cq, 2, Rational{Int}.(a), 3, Rational{Int}.(b), 2, 2, 2, 3, 1 // 3, 0 // 1)
+@assert matrix(cq, 2, 2) == Rational{Int}.(A * B) .// 3
+println("A * B / 3 = ", matrix(cq, 2, 2))
+
+println("All Julia examples passed.")
 ```
 
-Zig generic scalar usage:
+### Zig
+
+[`native/examples/usage.zig`](native/examples/usage.zig) (run with
+`zig build example` in `native/`):
+
+```zig
+//! Jabr usage example (Zig). From `native/`:
+//!   zig build example
+
+const std = @import("std");
+const jabr = @import("jabr");
+
+pub fn main(init: std.process.Init) !void {
+    // `Blas3(T)` instantiates the kernels for a scalar type; `f64blas` and
+    // `f32blas` are predefined.
+    const B3 = jabr.f64blas;
+
+    // A workspace holds the packing buffers and a worker pool driven by `io`.
+    // Size it for the most threads any call will use; calls may use fewer.
+    var ws = try B3.Workspace.init(init.gpa, init.io, 4);
+    defer ws.deinit();
+
+    // Matrices are row-major with a leading dimension `ld`: element (i, j)
+    // (0-based) lives at index i * ld + j.
+    const a = [_]f64{ 1, 2, 3, 4, 5, 6 }; // 2×3
+    const b = [_]f64{ 1, 0, 0, 1, 1, 1 }; // 3×2
+    var c: [4]f64 = @splat(0); // 2×2
+
+    // GEMM: C = alpha * A * B + beta * C, on up to 4 threads.
+    try B3.gemmNn(&ws, &c, 2, &a, 3, &b, 2, 2, 2, 3, 1.0, 0.0, 4);
+    try std.testing.expectEqualSlices(f64, &.{ 4, 5, 10, 11 }, &c);
+    std.debug.print("A * B = {any}\n", .{c});
+
+    // GEMM with B transposed: C = A * Aᵀ.
+    try B3.gemmNt(&ws, &c, 2, &a, 3, &a, 3, 2, 2, 3, 1.0, 0.0, 1);
+    try std.testing.expectEqualSlices(f64, &.{ 14, 32, 32, 77 }, &c);
+
+    // SYRK: lower triangle of C = A * Aᵀ (the strict upper triangle is untouched).
+    var s = [_]f64{ 0, -1, 0, 0 };
+    try B3.syrkLower(&ws, &s, 2, &a, 3, 2, 3, 1.0, 0.0, 1);
+    try std.testing.expectEqualSlices(f64, &.{ 14, -1, 32, 77 }, &s);
+
+    // TRSM: solve L * X = alpha * B in place (B is overwritten with X).
+    const l = [_]f64{ 2, 0, 0, 1, 1, 0, 0, 3, 4 }; // 3×3 lower triangular
+    var x = b;
+    try B3.trsmLower(&ws, &l, 3, &x, 2, 3, 2, 1.0, 1);
+    try std.testing.expectEqualSlices(f64, &.{ 0.5, 0, -0.5, 1, 0.625, -0.5 }, &x);
+
+    // Invalid arguments are reported as errors, not undefined behavior.
+    try std.testing.expectError(error.DimensionMismatch, B3.gemmNn(&ws, &c, 1, &a, 3, &b, 2, 2, 2, 3, 1.0, 0.0, 1));
+
+    std.debug.print("All Zig examples passed.\n", .{});
+}
+```
+
+Both examples run in CI, and `scripts/check_docs.jl` checks that the copies
+shown here match the files.
+
+### Custom scalar types (Zig)
+
+Any type with the scalar-ops protocol works, for example a dual number:
 
 ```zig
 const jabr = @import("jabr");
