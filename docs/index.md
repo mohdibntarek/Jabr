@@ -14,6 +14,8 @@ threads, and dependency-free docs/CI. Source code: https://github.com/mohdibntar
   generic scalar paths, threading, and current limits.
 - [Benchmarking](benchmarking.md) — methodology and the full 1/4-thread
   Julia/Zig/OpenBLAS results table.
+- [Library comparison](comparison.md) — Jabr against OpenBLAS, BLIS, BLASFEO,
+  Octavian, Tullio, StaticArrays, oneDNN, XNNPACK, faer and libxsmm.
 
 ## Usage
 
