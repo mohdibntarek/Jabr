@@ -1304,18 +1304,22 @@ pub fn Blas3(comptime Real: type) type {
         }
 
         fn gemmRowJobRun(ctx: *const anyopaque, worker: usize, nworkers: usize) void {
-            _ = nworkers;
             const job: *const RowJob = @ptrCast(@alignCast(ctx));
             const g = job.g;
-            const r0 = worker * job.rows;
-            if (r0 >= g.m) return;
-            var sub = g.*;
-            sub.c = g.c + r0 * g.ldc;
-            sub.a = if (g.a_trans == .no) g.a + r0 * g.lda else g.a + r0;
-            sub.m = @min(job.rows, g.m - r0);
-            sub.ap_base = g.ap_base + worker * MC * KCP;
-            sub.bp_base = g.bp_base + worker * KCP * job.slot;
-            gemmStrip(&sub, 0, 1);
+            // The pool may start fewer workers than planned: stride over the
+            // planned row blocks, reusing this worker's own packing slots.
+            var blk = worker;
+            while (blk < job.nworkers) : (blk += nworkers) {
+                const r0 = blk * job.rows;
+                if (r0 >= g.m) break;
+                var sub = g.*;
+                sub.c = g.c + r0 * g.ldc;
+                sub.a = if (g.a_trans == .no) g.a + r0 * g.lda else g.a + r0;
+                sub.m = @min(job.rows, g.m - r0);
+                sub.ap_base = g.ap_base + worker * MC * KCP;
+                sub.bp_base = g.bp_base + worker * KCP * job.slot;
+                gemmStrip(&sub, 0, 1);
+            }
         }
 
         /// Packed-B scratch for one triangular worker: `cols` is the column
@@ -3076,7 +3080,8 @@ test "blas3 tall-skinny threaded GEMM (row split) matches serial" {
         defer ws1.deinit();
         var ws4 = try B.Workspace.init(allocator, std.testing.io, 4);
         defer ws4.deinit();
-        const m: usize = 1003;
+        // m*n*k > 2^23 (the largest MIN_PANEL) so the split runs on any host.
+        const m: usize = 4099;
         const n: usize = 7;
         const k: usize = 300;
         const a = try allocator.alloc(T, m * k);
@@ -3095,6 +3100,8 @@ test "blas3 tall-skinny threaded GEMM (row split) matches serial" {
             @memset(c4, xblas.scalar(T, 0, 0));
             try B.gemmRaw(&ws1, ta, .no, c1.ptr, n, a.ptr, lda, b.ptr, n, m, n, k, xblas.scalar(T, 1, 0), xblas.scalar(T, 0, 0), 1);
             try B.gemmRaw(&ws4, ta, .no, c4.ptr, n, a.ptr, lda, b.ptr, n, m, n, k, xblas.scalar(T, 1, 0), xblas.scalar(T, 0, 0), 4);
+            const probe = B.GemmCtx{ .c = c4.ptr, .ldc = n, .a = a.ptr, .lda = lda, .a_trans = ta, .a_sym = .none, .b = b.ptr, .ldb = n, .b_trans = .no, .b_sym = .none, .uplo_upper = false, .m = m, .n = n, .k = k, .alpha = xblas.scalar(T, 1, 0), .mode = .full, .ap_base = ws4.a.ptr, .bp_base = ws4.b.ptr };
+            try std.testing.expect(B.rowSplit(&ws4, 4, m * n * k, &probe) != null);
             // Row workers keep the serial MR tiling and k order: bitwise equal.
             try std.testing.expectEqualSlices(T, c1, c4);
         }
@@ -3140,7 +3147,7 @@ test {
 
 test "blas3 wider built-in floats run every kernel" {
     // Calling the kernels forces them to compile (Zig analyses lazily) and
-    // checks results: L = [[2,0],[1,4]], X = LÂ·[1,2]áµ€.
+    // checks results: L = [[2,0],[1,4]], X = L·[1,2]ᵀ.
     inline for (.{ f80, f128, c_longdouble }) |T| {
         const B = Blas3(T);
         var ws = try B.Workspace.init(std.testing.allocator, std.testing.io, 2);
@@ -3394,7 +3401,7 @@ const cov = struct {
         return T == f32 or T == f64;
     }
 
-    /// Row-major `rows Ã— cols` buffer padded to `ld` with sentinel values.
+    /// Row-major `rows × cols` buffer padded to `ld` with sentinel values.
     fn padded(comptime T: type, rows: usize, cols: usize, ld: usize, seed: usize) ![]T {
         const x = try std.testing.allocator.alloc(T, @max(rows * ld, 1));
         @memset(x, sentinel(T));
@@ -3589,7 +3596,8 @@ const cov = struct {
         };
         const small_trsm = [_][2]usize{ .{ 0, 3 }, .{ 3, 0 }, .{ 1, 1 }, .{ 5, 3 }, .{ 9, 2 } };
         const big_trsm = if (T == f64 or T == f32)
-            [_][2]usize{ .{ NB + 5, 13 }, .{ 3 * NB + 7, 9 }, .{ 3 * NB + 7, 64 } }
+            // (NB + 5, NC + 5): left-side threaded TRSM with nrhs > NC (multi-chunk).
+            [_][2]usize{ .{ NB + 5, 13 }, .{ 3 * NB + 7, 9 }, .{ 3 * NB + 7, 64 }, .{ NB + 5, NC + 5 } }
         else
             [_][2]usize{ .{ NB + 5, 13 }, .{ 3 * NB + 7, 9 } };
         // f16 accumulates in f16, so only the small shapes are numerically meaningful.
@@ -3763,7 +3771,8 @@ const xblas = struct {
     fn testTol(comptime T: type) f64 {
         return switch (T) {
             f64, Dual => 5e-8,
-            f32, ComplexF32, f16, ComplexF64 => 4e-3,
+            ComplexF64 => 1e-10,
+            f32, ComplexF32, f16 => 4e-3,
             else => 1e-8,
         };
     }

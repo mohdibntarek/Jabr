@@ -1,4 +1,4 @@
-﻿# Extended coverage for the full BLAS-3 surface added in the coverage PR:
+# Extended coverage for the full BLAS-3 surface added in the coverage PR:
 # GEMM (TN/TT and complex N/T/C), SYRK/SYR2K/HERK/HER2K, SYMM/HEMM, TRMM/TRSM
 # (all side/uplo/trans/diag combinations) on SIMD, complex, generic and strided
 # paths, checked against straightforward loop references.
@@ -188,7 +188,7 @@ function _ext_check_rank2(T, kind::Symbol, uplo::Char, tr::Char, n, k, alpha, be
     end
     C0 = copy(C)
     W = T <: Complex ? ComplexF64 : (T === BigFloat ? BigFloat : Float64)
-    # logical nÃ—k operands
+    # logical n×k operands
     Aref = zeros(W, n, k)
     Bref = zeros(W, n, k)
     for i in 0:(n - 1), q in 0:(k - 1)
