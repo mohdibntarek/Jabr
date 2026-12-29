@@ -132,6 +132,10 @@ jobs:
         run: zig fmt --check native/build.zig native/src/*.zig native/bench/*.zig native/examples/*.zig
       - name: Run Zig unit tests
         run: cd native && zig build test
+      # Single-threaded build: the worker pool starts no extra threads, so
+      # every kernel must still cover all of its work with fewer workers.
+      - name: Run Zig unit tests (single-threaded)
+        run: cd native && zig test -fsingle-threaded -OReleaseSafe src/jabr.zig
       - name: Run usage example
         run: cd native && zig build example
       # Compile-only check that the benchmark CLI still builds; benchmarks
