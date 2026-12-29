@@ -243,7 +243,8 @@ pub fn main(init: std.process.Init) !void {
     g_io = init.io;
     var min_ms: f64 = 50;
     var rounds: usize = 5;
-    var args = init.minimal.args.iterate();
+    var args = try init.minimal.args.iterateAllocator(init.gpa);
+    defer args.deinit();
     _ = args.skip();
     var header = false;
     while (args.next()) |a| {

@@ -222,6 +222,92 @@ end
     JB.gemm_nn!(ws1, C1, n, A, k, B, n, m, n, k, T(1), T(0); threads=1)
     JB.gemm_nn!(ws4, C4, n, A, k, B, n, m, n, k, T(1), T(0); threads=4)
     @test C1 == C4
+
+    # Left TRSM/TRMM strips must not depend on the thread count, including
+    # complex types whose strip width (e.g. 24 columns over 3 threads) is not
+    # a multiple of the widest diagonal-block kernel.
+    for T in (Float64, ComplexF64, ComplexF32), trmm in (false, true), uplo in ('L', 'U')
+        m2 = 150
+        A = rand_vec(T, m2 * m2, 260)
+        for i in 0:(m2 - 1)
+            A[i * m2 + i + 1] += T(4)
+        end
+        for nrhs in (24, 40, 70)
+            X0 = rand_vec(T, m2 * nrhs, 261)
+            Xs = map((1, 2, 3, 4)) do nt
+                X = copy(X0)
+                f = trmm ? JB.trmm! : JB.trsm!
+                f(JB.Workspace(T, nt), A, m2, X, nrhs, m2, nrhs, one(T);
+                  side='L', uplo=uplo, threads=nt)
+                X
+            end
+            @test all(==(Xs[1]), Xs)
+        end
+    end
+end
+
+@testset "Direct GEMM with transposed B is independent of the workspace" begin
+    # Workspaces with more threads have larger B buffers; the direct path
+    # must not switch to the packed kernel (different rounding) based on it,
+    # including when n*k exceeds the smallest buffer (column-blocked staging).
+    # Tall narrow shapes take the direct kernel's row split.
+    for T in (Float64, Float32), (m, n, k) in ((15, 1856, 600), (33, 517, 257), (2, 3000, 1500),
+                                               (4099, 5, 600), (30001, 1, 300))
+        A = rand_vec(T, m * k, 270)
+        B = rand_vec(T, n * k, 271)
+        Cs = map((1, 2, 3, 4)) do nt
+            C = fill(T(NaN), m * n)
+            JB.gemm!(JB.Workspace(T, nt), C, n, A, k, B, k, m, n, k, one(T), zero(T);
+                     transa='N', transb='T', threads=nt)
+            C
+        end
+        @test all(==(Cs[1]), Cs)
+        Cref = zeros(T, m * n)
+        ref_gemm!(Cref, n, A, k, [B[j * k + p + 1] for p in 0:(k - 1) for j in 0:(n - 1)],
+                  n, m, n, k, one(T), zero(T))
+        @test isapprox(Cs[1], Cref; rtol=sqrt(eps(T)))
+    end
+end
+
+@testset "Parallel worker dispatch" begin
+    nmax = max(2, min(Threads.nthreads(), 8))
+    # Every share index runs exactly once, for varying worker counts.
+    ok = true
+    for rep in 1:2000
+        nw = 2 + rep % (nmax - 1)
+        hits = zeros(Int, nw)
+        JB._run_parallel_workers(nw, t -> (hits[t + 1] += 1))
+        ok &= all(==(1), hits)
+    end
+    @test ok
+    # Errors propagate only after every other share has finished, both on
+    # the pooled path (main thread) and the spawned-task fallback.
+    function failing_run(nw, bad)
+        finished = Threads.Atomic{Int}(0)
+        err = try
+            JB._run_parallel_workers(nw, t -> begin
+                t == bad && error("share $t failed")
+                s = 0.0
+                for i in 1:2_000_000
+                    s += sqrt(i)
+                end
+                s > 0 && Threads.atomic_add!(finished, 1)
+            end)
+            nothing
+        catch e
+            e
+        end
+        return err, finished[]
+    end
+    for bad in (0, 1)
+        # Both paths rethrow the share's own exception (not a wrapper).
+        err, finished = failing_run(nmax, bad)
+        @test err isa ErrorException
+        @test finished == nmax - 1
+        err, finished = fetch(Threads.@spawn failing_run(nmax, bad))
+        @test err isa ErrorException
+        @test finished == nmax - 1
+    end
 end
 
 @testset "TRSM alpha = 0 zero-fills X for every scalar type" begin

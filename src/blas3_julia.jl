@@ -3409,47 +3409,64 @@ function _gemm_packed_core_coop!(ctx::_GemmCtx{T}, nw::Int) where {T}
     NCv = _nc(T); NRv = _nr(T); MRv = _mr(T); KCv = _kc(T); ku = _kunroll(T)
     panels = cld(ctx.m, MRv)
     bstride = _align_up(cld(NCv, nw), NRv)
-    jc = 0
-    while jc < ctx.n
+    # `jc`/`pc` are bound fresh in each iteration (not reassigned) so the
+    # worker closures capture plain values instead of `Core.Box`es.
+    jc_next = 0
+    while jc_next < ctx.n
+        jc = jc_next
         nj = min(NCv, ctx.n - jc)
-        pc = 0
-        while pc < ctx.k
+        pc_next = 0
+        while pc_next < ctx.k
+            pc = pc_next
             kc = min(KCv, ctx.k - pc)
             kcp = _align_up(kc, ku)
-            @sync for t in 0:(nw - 1)
-                Threads.@spawn begin
-                    q = div(panels, nw); r = rem(panels, nw)
-                    startp = t * q + min(t, r)
-                    np = q + (t < r ? 1 : 0)
-                    if np > 0
-                        row0 = startp * MRv
-                        row1 = min(ctx.m, (startp + np) * MRv)
-                        mca = row1 - row0
-                        if mca > 0
-                            if cplx
-                                apR = _as_realptr(_real_type(T), _padd(ctx.ap, startp * MRv * kcp))
-                                _pack_a_cplx!(T, apR, ctx.a, ctx.lda, row0, mca, pc, kc,
-                                              ctx.alpha, kcp, ctx.asym, ctx.aherm,
-                                              ctx.atr, ctx.acj, ctx.upper)
+            _run_parallel_workers(nw, t -> begin
+                q = div(panels, nw); r = rem(panels, nw)
+                startp = t * q + min(t, r)
+                np = q + (t < r ? 1 : 0)
+                if np > 0
+                    row0 = startp * MRv
+                    row1 = min(ctx.m, (startp + np) * MRv)
+                    mca = row1 - row0
+                    if mca > 0
+                        if cplx
+                            apR = _as_realptr(_real_type(T), _padd(ctx.ap, startp * MRv * kcp))
+                            _pack_a_cplx!(T, apR, ctx.a, ctx.lda, row0, mca, pc, kc,
+                                          ctx.alpha, kcp, ctx.asym, ctx.aherm,
+                                          ctx.atr, ctx.acj, ctx.upper)
+                        else
+                            app = _padd(ctx.ap, startp * MRv * kcp)
+                            if ctx.asym
+                                _pack_a_sym!(T, app, ctx.a, ctx.lda, row0, mca, pc, kc,
+                                             ctx.alpha, kcp, ctx.upper, ctx.aherm)
                             else
-                                app = _padd(ctx.ap, startp * MRv * kcp)
-                                if ctx.asym
-                                    _pack_a_sym!(T, app, ctx.a, ctx.lda, row0, mca, pc, kc,
-                                                 ctx.alpha, kcp, ctx.upper, ctx.aherm)
-                                else
-                                    _pack_a_general!(T, app, ctx.a, ctx.lda, row0, mca, pc, kc,
-                                                     ctx.alpha, kcp, ctx.atr, ctx.acj)
-                                end
+                                _pack_a_general!(T, app, ctx.a, ctx.lda, row0, mca, pc, kc,
+                                                 ctx.alpha, kcp, ctx.atr, ctx.acj)
                             end
                         end
                     end
                 end
-            end
-            @sync for t in 0:(nw - 1)
-                Threads.@spawn begin
-                    if ctx.mode == 0
-                        c0 = div(nj * t, nw)
-                        c1 = div(nj * (t + 1), nw)
+            end)
+            _run_parallel_workers(nw, t -> begin
+                if ctx.mode == 0
+                    c0 = div(nj * t, nw)
+                    c1 = div(nj * (t + 1), nw)
+                    if c0 < c1
+                        if cplx
+                            _gemm_coop_range_cplx!(T, ctx, t, nw, jc, c0, c1, bstride, pc, kc, kcp)
+                        else
+                            _gemm_coop_range!(T, ctx, t, nw, jc, c0, c1, bstride, pc, kc, kcp)
+                        end
+                    end
+                else
+                    Tt = cld(nj, NRv)
+                    npairs = cld(Tt, 2)
+                    if npairs % nw == 0
+                        q = div(npairs, nw)
+                        pstart = t * q
+                        lend = pstart + q
+                        c0 = pstart * NRv
+                        c1 = min(nj, lend * NRv)
                         if c0 < c1
                             if cplx
                                 _gemm_coop_range_cplx!(T, ctx, t, nw, jc, c0, c1, bstride, pc, kc, kcp)
@@ -3457,49 +3474,330 @@ function _gemm_packed_core_coop!(ctx::_GemmCtx{T}, nw::Int) where {T}
                                 _gemm_coop_range!(T, ctx, t, nw, jc, c0, c1, bstride, pc, kc, kcp)
                             end
                         end
+                        mstart = max(Tt > lend ? Tt - lend : 0, lend)
+                        c0m = mstart * NRv
+                        c1m = min(nj, (Tt - pstart) * NRv)
+                        if c0m < c1m
+                            if cplx
+                                _gemm_coop_range_cplx!(T, ctx, t, nw, jc, c0m, c1m, bstride, pc, kc, kcp)
+                            else
+                                _gemm_coop_range!(T, ctx, t, nw, jc, c0m, c1m, bstride, pc, kc, kcp)
+                            end
+                        end
                     else
-                        Tt = cld(nj, NRv)
-                        npairs = cld(Tt, 2)
-                        if npairs % nw == 0
-                            q = div(npairs, nw)
-                            pstart = t * q
-                            lend = pstart + q
-                            c0 = pstart * NRv
-                            c1 = min(nj, lend * NRv)
-                            if c0 < c1
-                                if cplx
-                                    _gemm_coop_range_cplx!(T, ctx, t, nw, jc, c0, c1, bstride, pc, kc, kcp)
-                                else
-                                    _gemm_coop_range!(T, ctx, t, nw, jc, c0, c1, bstride, pc, kc, kcp)
-                                end
-                            end
-                            mstart = max(Tt > lend ? Tt - lend : 0, lend)
-                            c0m = mstart * NRv
-                            c1m = min(nj, (Tt - pstart) * NRv)
-                            if c0m < c1m
-                                if cplx
-                                    _gemm_coop_range_cplx!(T, ctx, t, nw, jc, c0m, c1m, bstride, pc, kc, kcp)
-                                else
-                                    _gemm_coop_range!(T, ctx, t, nw, jc, c0m, c1m, bstride, pc, kc, kcp)
-                                end
-                            end
-                        else
-                            c0, c1 = _tri_worker_cols(ctx.mode, ctx.m, jc, nj, NRv, nw, t)
-                            if c0 < c1
-                                if cplx
-                                    _gemm_coop_range_cplx!(T, ctx, t, nw, jc, c0, c1, bstride, pc, kc, kcp)
-                                else
-                                    _gemm_coop_range!(T, ctx, t, nw, jc, c0, c1, bstride, pc, kc, kcp)
-                                end
+                        c0, c1 = _tri_worker_cols(ctx.mode, ctx.m, jc, nj, NRv, nw, t)
+                        if c0 < c1
+                            if cplx
+                                _gemm_coop_range_cplx!(T, ctx, t, nw, jc, c0, c1, bstride, pc, kc, kcp)
+                            else
+                                _gemm_coop_range!(T, ctx, t, nw, jc, c0, c1, bstride, pc, kc, kcp)
                             end
                         end
                     end
                 end
-            end
-            pc += KCv
+            end)
+            pc_next += KCv
         end
-        jc += NCv
+        jc_next += NCv
     end
+    return nothing
+end
+
+# ---------------------------------------------------------------------------
+# Low-latency worker dispatch
+# ---------------------------------------------------------------------------
+# Spawning `Threads.@spawn` tasks allocates a Task and wakes the scheduler on
+# every call, which dominates small/medium GEMMs. On Julia 1.12, keep one
+# sticky worker task waiting on each non-caller default thread, with a tiny
+# per-worker atomic state machine. Idle workers spin briefly (with GC
+# safepoints), then park on per-worker condition variables; a caller that
+# happens to run off thread 1 or finds the pool busy falls back to spawned
+# tasks.
+#
+# Worker states: the caller publishes a share by setting TASK; whoever runs it
+# first claims it with a TASK -> RUN compare-and-swap (the worker, or the
+# caller once its own share is done), and the runner stores SPIN when it
+# finishes. Because the caller steals every share a worker has not claimed
+# yet, it never waits on a thread that is busy with unrelated work, only on
+# shares that are already running.
+
+@inline function _pool_load_u32(p::Ptr{UInt32})
+    Base.llvmcall(("""
+        define i32 @entry(ptr %p) alwaysinline {
+        top:
+            %v = load atomic i32, ptr %p acquire, align 4
+            ret i32 %v
+        }
+    """, "entry"), UInt32, Tuple{Ptr{UInt32}}, p)
+end
+
+@inline function _pool_store_u32!(p::Ptr{UInt32}, x::UInt32)
+    Base.llvmcall(("""
+        define void @entry(ptr %p, i32 %x) alwaysinline {
+        top:
+            store atomic i32 %x, ptr %p release, align 4
+            ret void
+        }
+    """, "entry"), Cvoid, Tuple{Ptr{UInt32}, UInt32}, p, x)
+    return nothing
+end
+
+@inline function _pool_xchg_u32!(p::Ptr{UInt32}, x::UInt32)
+    Base.llvmcall(("""
+        define i32 @entry(ptr %p, i32 %x) alwaysinline {
+        top:
+            %v = atomicrmw xchg ptr %p, i32 %x acq_rel
+            ret i32 %v
+        }
+    """, "entry"), UInt32, Tuple{Ptr{UInt32}, UInt32}, p, x)
+end
+
+@inline function _pool_cas_u32!(p::Ptr{UInt32}, cmp::UInt32, new::UInt32)
+    Base.llvmcall(("""
+        define i8 @entry(ptr %p, i32 %c, i32 %n) alwaysinline {
+        top:
+            %r = cmpxchg ptr %p, i32 %c, i32 %n acq_rel acquire
+            %ok = extractvalue { i32, i1 } %r, 1
+            %b = zext i1 %ok to i8
+            ret i8 %b
+        }
+    """, "entry"), Bool, Tuple{Ptr{UInt32}, UInt32, UInt32}, p, cmp, new)
+end
+
+const _WS_TASK = UInt32(0)
+const _WS_WAIT = UInt32(1)
+const _WS_SPIN = UInt32(2)
+const _WS_RUN = UInt32(3)
+const _WS_STRIDE = 128
+const _WS_MAX_SPIN = UInt32(1) << 18
+
+const _WORKER_STATES = UInt64[]
+const _WORKER_TASKS = Task[]
+const _WORKER_CONDS = Threads.Condition[]
+const _WORKER_JOB = Ref{Any}(nothing)
+const _WORKER_ERR = Ref{Any}(nothing)
+const _WORKER_BUSY = Threads.Atomic{Bool}(false)
+const _WORKER_READY = Ref(false)
+const _WORKER_NT = Ref(0)
+
+@inline function _pool_ptr(k::Int)
+    return reinterpret(Ptr{UInt32}, pointer(_WORKER_STATES) + k * _WS_STRIDE)
+end
+
+function _pool_worker_loop(k::Int)
+    p = _pool_ptr(k)
+    wait_counter = _WS_MAX_SPIN
+    GC.@preserve _WORKER_STATES begin
+        while true
+            if _pool_load_u32(p) == _WS_TASK && _pool_cas_u32!(p, _WS_TASK, _WS_RUN)
+                job = _WORKER_JOB[]
+                try
+                    Base.invokelatest(job, k)
+                catch err
+                    _WORKER_ERR[] = err
+                finally
+                    _pool_store_u32!(p, _WS_SPIN)
+                end
+                wait_counter = UInt32(0)
+                continue
+            end
+            ccall(:jl_cpu_pause, Cvoid, ())
+            Base.GC.safepoint()
+            wait_counter += UInt32(1)
+            if wait_counter > _WS_MAX_SPIN
+                wait_counter = UInt32(0)
+                if _pool_cas_u32!(p, _WS_SPIN, _WS_WAIT)
+                    c = _WORKER_CONDS[k]
+                    lock(c)
+                    if _pool_load_u32(p) == _WS_WAIT
+                        wait(c)
+                    end
+                    unlock(c)
+                end
+            end
+        end
+    end
+    return nothing
+end
+
+@noinline function _pool_wake!(k::Int)
+    c = _WORKER_CONDS[k]
+    lock(c)
+    notify(c)
+    unlock(c)
+    return nothing
+end
+
+# Builds the pool once, sized for the default thread count at first use. The
+# state buffer is never resized afterwards (workers hold raw pointers into
+# it); jobs wider than the pool use the spawned-task fallback.
+function _pool_init!()
+    nt = Threads.nthreads()
+    nt >= 2 || return false
+    resize!(_WORKER_TASKS, nt - 1)
+    resize!(_WORKER_CONDS, nt - 1)
+    resize!(_WORKER_STATES, nt * (_WS_STRIDE ÷ sizeof(UInt64)))
+    fill!(_WORKER_STATES, 0)
+    for k in 1:(nt - 1)
+        _pool_store_u32!(_pool_ptr(k), _WS_SPIN)
+        _WORKER_CONDS[k] = Threads.Condition()
+        t = Task(() -> _pool_worker_loop(k))
+        t.sticky = true
+        ccall(:jl_set_task_tid, Cint, (Any, Cint), t, Cint(k))
+        _WORKER_TASKS[k] = t
+        @inbounds push!(Base.Workqueues[k + 1], t)
+        ccall(:jl_wakeup_thread, Cvoid, (Int16,), Int16(k))
+    end
+    _WORKER_NT[] = nt
+    _WORKER_READY[] = true
+    return true
+end
+
+# Waits until no share in 1:(nw - 1) is published or running. Called with
+# SIGINT deferred so an interrupt can never release the pool while a worker
+# still runs a share of the current job.
+function _pool_wait_idle(nw::Int)
+    spins = 0
+    while true
+        done = true
+        for k in 1:(nw - 1)
+            st = _pool_load_u32(_pool_ptr(k))
+            if st == _WS_TASK || st == _WS_RUN
+                done = false
+                break
+            end
+        end
+        done && return nothing
+        ccall(:jl_cpu_pause, Cvoid, ())
+        spins += 1
+        if spins & 1023 == 0
+            Base.GC.safepoint()
+            # Kernel shares never block, but a share that does (e.g. waits
+            # on a timer serviced by this thread's event loop) must not
+            # deadlock against this spin.
+            spins >= (1 << 16) && (yield(); spins = 0)
+        end
+    end
+end
+
+function _pool_try_run(nw::Int, f::F) where {F}
+    @static if VERSION < v"1.13-"
+        Threads.threadid() == 1 || return false
+        # Deliberately conservative: only with exactly one interactive thread
+        # (tid 0, the caller's) do the workers on tids 1..nt-1 leave the
+        # interactive thread free and the caller off the default pool. With
+        # no interactive thread the pinned spinning workers would occupy every
+        # default thread and measured no faster than the spawned fallback.
+        Threads.nthreads(:interactive) == 1 || return false
+        Threads.atomic_cas!(_WORKER_BUSY, false, true) === false || return false
+        try
+            if !_WORKER_READY[]
+                _pool_init!() || return false
+            end
+            nw <= _WORKER_NT[] || return false
+            GC.@preserve _WORKER_STATES begin
+                return Base.disable_sigint() do
+                    _pool_dispatch!(nw, f)
+                end
+            end
+        finally
+            _WORKER_BUSY[] = false
+        end
+    else
+        return false
+    end
+end
+
+function _pool_dispatch!(nw::Int, f::F) where {F}
+    # Defensive: never publish over a share that is still in flight.
+    _pool_wait_idle(nw)
+    _WORKER_ERR[] = nothing
+    _WORKER_JOB[] = f
+    for k in 1:(nw - 1)
+        prev = _pool_xchg_u32!(_pool_ptr(k), _WS_TASK)
+        if prev == _WS_WAIT
+            _pool_wake!(k)
+        end
+    end
+    main_err = nothing
+    try
+        f(0)
+    catch err
+        main_err = err
+    end
+    # Run every share no worker has claimed yet (e.g. its thread is busy
+    # with unrelated work) on the caller instead of waiting for it.
+    for k in 1:(nw - 1)
+        pk = _pool_ptr(k)
+        if _pool_load_u32(pk) == _WS_TASK && _pool_cas_u32!(pk, _WS_TASK, _WS_RUN)
+            try
+                f(k)
+            catch err
+                main_err === nothing && (main_err = err)
+            finally
+                _pool_store_u32!(pk, _WS_SPIN)
+            end
+        end
+    end
+    _pool_wait_idle(nw)
+    err = _WORKER_ERR[]
+    _WORKER_ERR[] = nothing
+    _WORKER_JOB[] = nothing
+    main_err === nothing || throw(main_err)
+    err === nothing || throw(err)
+    return true
+end
+
+# Short spin (in `jl_cpu_pause` iterations) for spawned fallback tasks before
+# blocking in `wait`.
+const _FALLBACK_SPIN = 1 << 14
+
+# Run `f(0)` on the caller and `f(1), ..., f(nw-1)` on workers. Uses the
+# persistent pool when available; otherwise spawns tasks, spins briefly on an
+# atomic completion counter and then blocks on the tasks. Always waits for
+# every share before returning or rethrowing.
+function _run_parallel_workers(nw::Int, f::F) where {F}
+    if nw <= 1
+        f(0)
+        return nothing
+    end
+    _pool_try_run(nw, f) && return nothing
+    done = Threads.Atomic{Int}(0)
+    tasks = Vector{Task}(undef, nw - 1)
+    for t in 1:(nw - 1)
+        let tt = t
+            tasks[t] = Threads.@spawn begin
+                try
+                    f(tt)
+                finally
+                    Threads.atomic_add!(done, 1)
+                end
+            end
+        end
+    end
+    main_err = nothing
+    try
+        f(0)
+    catch err
+        main_err = err
+    end
+    spins = 0
+    while done[] < nw - 1 && spins < _FALLBACK_SPIN
+        ccall(:jl_cpu_pause, Cvoid, ())
+        spins += 1
+    end
+    task_err = nothing
+    for t in 1:(nw - 1)
+        try
+            wait(tasks[t])
+        catch err
+            # Match the pool path, which rethrows the share's own exception.
+            e = err isa TaskFailedException ? err.task.exception : err
+            task_err === nothing && (task_err = e)
+        end
+    end
+    main_err === nothing || throw(main_err)
+    task_err === nothing || throw(task_err)
     return nothing
 end
 
@@ -3521,6 +3819,50 @@ end
         nw -= 1
     end
     return min(nw, max(1, split_dim))
+end
+
+function _gemm_packed_core_serpack!(ctx::_GemmCtx{T}, nw::Int) where {T}
+    cplx = _is_complex_fast(T)
+    NCv = _nc(T); MRv = _mr(T); KCv = _kc(T); ku = _kunroll(T)
+    bstride = _align_up(cld(NCv, nw), _nr(T))
+    # `jc`/`pc` are bound fresh in each iteration (not reassigned) so the
+    # worker closures capture plain values instead of `Core.Box`es.
+    jc_next = 0
+    while jc_next < ctx.n
+        jc = jc_next
+        nj = min(NCv, ctx.n - jc)
+        pc_next = 0
+        while pc_next < ctx.k
+            pc = pc_next
+            kc = min(KCv, ctx.k - pc)
+            kcp = _align_up(kc, ku)
+            if cplx
+                _pack_a_cplx!(T, _as_realptr(_real_type(T), ctx.ap), ctx.a, ctx.lda,
+                              0, ctx.m, pc, kc, ctx.alpha, kcp, ctx.asym, ctx.aherm,
+                              ctx.atr, ctx.acj, ctx.upper)
+            elseif ctx.asym
+                _pack_a_sym!(T, ctx.ap, ctx.a, ctx.lda, 0, ctx.m, pc, kc,
+                             ctx.alpha, kcp, ctx.upper, ctx.aherm)
+            else
+                _pack_a_general!(T, ctx.ap, ctx.a, ctx.lda, 0, ctx.m, pc, kc,
+                                 ctx.alpha, kcp, ctx.atr, ctx.acj)
+            end
+            _run_parallel_workers(nw, t -> begin
+            c0 = div(nj * t, nw)
+            c1 = div(nj * (t + 1), nw)
+            if c0 < c1
+                if cplx
+                    _gemm_coop_range_cplx!(T, ctx, t, nw, jc, c0, c1, bstride, pc, kc, kcp)
+                else
+                    _gemm_coop_range!(T, ctx, t, nw, jc, c0, c1, bstride, pc, kc, kcp)
+                end
+            end
+            end)
+            pc_next += KCv
+        end
+        jc_next += NCv
+    end
+    return nothing
 end
 
 function _gemm_packed_core!(ctx::_GemmCtx{T}, nt::Int) where {T}
@@ -3550,11 +3892,13 @@ function _gemm_packed_core!(ctx::_GemmCtx{T}, nt::Int) where {T}
         mround = _align_up(ctx.m, _mr(T))
         if (_use_simd(T) || _is_complex_fast(T)) && ctx.m > 0 &&
            mround <= nt * _mc(T)
-            _gemm_packed_core_coop!(ctx, nw)
-        else
-            @sync for t in 0:(nw - 1)
-                Threads.@spawn _gemm_strip_worker!(T, ctx, t, nw)
+            if work >= 5.0e7 || ctx.mode != 0
+                _gemm_packed_core_coop!(ctx, nw)
+            else
+                _gemm_packed_core_serpack!(ctx, nw)
             end
+        else
+            _run_parallel_workers(nw, t -> _gemm_strip_worker!(T, ctx, t, nw))
         end
     end
     return nothing
@@ -3587,12 +3931,10 @@ function _gemm_packed_core2!(ctx1::_GemmCtx{T}, ctx2::_GemmCtx{T}, nt::Int) wher
         _gemm_packed_core_coop!(ctx2, nw)
         return nothing
     end
-    @sync for t in 0:(nw - 1)
-        Threads.@spawn begin
-            _gemm_strip_worker!(T, ctx1, t, nw)
-            _gemm_strip_worker!(T, ctx2, t, nw)
-        end
-    end
+    _run_parallel_workers(nw, t -> begin
+        _gemm_strip_worker!(T, ctx1, t, nw)
+        _gemm_strip_worker!(T, ctx2, t, nw)
+    end)
     return nothing
 end
 
@@ -3608,13 +3950,16 @@ function _gemm_row_split!(ctx::_GemmCtx{T}, nt::Int) where {T}
     MRv, NRv = _mr(T), _nr(T)
     want = min(nt, ctx.m ÷ MRv)
     want >= 2 || return false
-    rows = _align_up(cld(ctx.m, want), MRv)
+    work = 2.0 * ctx.m * ctx.n * ctx.k
+    nw = _choose_workers(nt, want, _thread_wake_work(T), work, want)
+    nw >= 2 || return false
+    rows = _align_up(cld(ctx.m, nw), MRv)
     nw = cld(ctx.m, rows)
     slot = _align_up(min(ctx.n, _nc(T)), NRv)
     # The packed-B buffer holds at least NC + 2*nt*NR columns (see _b_need).
     (nw >= 2 && nw * slot <= _nc(T) + 2 * nt * NRv) || return false
     KCPT = _kcp(T); MCv = _mc(T)
-    @sync for t in 0:(nw - 1)
+    _run_parallel_workers(nw, t -> begin
         r0 = t * rows
         mt = min(rows, ctx.m - r0)
         sub = _GemmCtx{T}(
@@ -3625,8 +3970,8 @@ function _gemm_row_split!(ctx::_GemmCtx{T}, nt::Int) where {T}
             mt, ctx.n, ctx.k, ctx.alpha, ctx.mode, ctx.upper,
             _padd(ctx.ap, t * MCv * KCPT), _padd(ctx.bp, t * KCPT * slot),
         )
-        Threads.@spawn _gemm_strip_worker!(T, sub, 0, 1)
-    end
+        _gemm_strip_worker!(T, sub, 0, 1)
+    end)
     return true
 end
 
@@ -11385,6 +11730,841 @@ function gemm!(
                        mi, ni, ki, a, b, nt)
 end
 
+# ---------------------------------------------------------------------------
+# Direct (unpacked) small/medium GEMM for real SIMD scalars
+# ---------------------------------------------------------------------------
+# Packing and the pre-scale pass dominate at small sizes, so these read A and
+# B directly with register tiles (4×12 f64, 6×16 f32 on AVX2) and apply beta
+# while storing; transposed B is copied to the workspace in small blocks.
+
+@inline _dgemm_a(::Val{false}, a::Ptr{T}, lda::Int, i::Int, p::Int) where {T} =
+    unsafe_load(_padd(a, i * lda + p))
+@inline _dgemm_a(::Val{true}, a::Ptr{T}, lda::Int, i::Int, p::Int) where {T} =
+    unsafe_load(_padd(a, p * lda + i))
+
+@inline _dgemm_splat(x::Float64) = _v4splat(x)
+@inline _dgemm_splat(x::Float32) = _v8splat(x)
+@inline _dgemm_fmadd(a::NTuple{4,Float64}, b::NTuple{4,Float64}, c::NTuple{4,Float64}) = _v4fmadd(a, b, c)
+@inline _dgemm_fmadd(a::NTuple{8,Float32}, b::NTuple{8,Float32}, c::NTuple{8,Float32}) = _v8fmadd(a, b, c)
+@inline _dgemm_broadcast_fma(x::T, v::NTuple{N,T}, c::NTuple{N,T}) where {N,T} =
+    _dgemm_fmadd(_dgemm_splat(x), v, c)
+
+@inline function _dgemm_store_vec!(::Val{VW}, cp::Ptr{T}, v::NTuple{VW,T}, beta::T) where {VW,T}
+    if iszero(beta)
+        _vstore!(Val(VW), cp, v)
+    elseif isone(beta)
+        _vstore!(Val(VW), cp, _vadd(_vload(Val(VW), cp), v))
+    else
+        _vstore!(Val(VW), cp, _vadd(_vscale(beta, _vload(Val(VW), cp)), v))
+    end
+    return nothing
+end
+
+@inline function _dgemm_store_one!(c::Ptr{T}, idx::Int, s::T, beta::T) where {T}
+    p = _padd(c, idx)
+    old = iszero(beta) ? zero(T) : (isone(beta) ? unsafe_load(p) : beta * unsafe_load(p))
+    unsafe_store!(p, old + s)
+    return nothing
+end
+
+@inline function _direct_gemm_bn!(
+    ::Type{T}, c::Ptr{T}, ldc::Int, a::Ptr{T}, lda::Int,
+    b::Ptr{T}, ldb::Int, m::Int, n::Int, k::Int, alpha::T, beta::T,
+    ::Val{ATR},
+) where {T,ATR}
+    if alpha == one(T)
+        if T === Float64
+            _direct_bn_f64!(c, ldc, a, lda, b, ldb, m, n, k, alpha, beta, Val(ATR), Val(true))
+        else
+            _direct_bn_f32!(c, ldc, a, lda, b, ldb, m, n, k, alpha, beta, Val(ATR), Val(true))
+        end
+    else
+        if T === Float64
+            _direct_bn_f64!(c, ldc, a, lda, b, ldb, m, n, k, alpha, beta, Val(ATR), Val(false))
+        else
+            _direct_bn_f32!(c, ldc, a, lda, b, ldb, m, n, k, alpha, beta, Val(ATR), Val(false))
+        end
+    end
+    return nothing
+end
+
+@noinline function _direct_bn_f64_scalar!(c::Ptr{Float64}, ldc::Int, a::Ptr{Float64}, lda::Int,
+    b::Ptr{Float64}, ldb::Int, m::Int, k::Int, nc::Int, alpha::Float64, beta::Float64,
+    ::Val{ATR}, ::Val{AONE}) where {ATR,AONE}
+    jj = 0
+    while jj < nc
+        i = 0
+        while i < m
+            s = zero(Float64)
+            kk = 0
+            while kk < k
+                av = _dgemm_a(Val(ATR), a, lda, i, kk)
+                if !AONE
+                    av *= alpha
+                end
+                s = _fmac(av, unsafe_load(_padd(b, kk * ldb + jj)), s)
+                kk += 1
+            end
+            _dgemm_store_one!(c, i * ldc + jj, s, beta)
+            i += 1
+        end
+        jj += 1
+    end
+    return nothing
+end
+
+@noinline function _direct_bn_f32_scalar!(c::Ptr{Float32}, ldc::Int, a::Ptr{Float32}, lda::Int,
+    b::Ptr{Float32}, ldb::Int, m::Int, k::Int, nc::Int, alpha::Float32, beta::Float32,
+    ::Val{ATR}, ::Val{AONE}) where {ATR,AONE}
+    jj = 0
+    while jj < nc
+        i = 0
+        while i < m
+            s = zero(Float32)
+            kk = 0
+            while kk < k
+                av = _dgemm_a(Val(ATR), a, lda, i, kk)
+                if !AONE
+                    av *= alpha
+                end
+                s = _fmac(av, unsafe_load(_padd(b, kk * ldb + jj)), s)
+                kk += 1
+            end
+            _dgemm_store_one!(c, i * ldc + jj, s, beta)
+            i += 1
+        end
+        jj += 1
+    end
+    return nothing
+end
+
+@noinline function _direct_bn_f64_v3!(c::Ptr{Float64}, ldc::Int, a::Ptr{Float64}, lda::Int,
+    b::Ptr{Float64}, ldb::Int, m::Int, k::Int, alpha::Float64, beta::Float64,
+    ::Val{ATR}, ::Val{AONE}) where {ATR,AONE}
+    VW = 4
+    i0 = 0
+    while i0 + 4 <= m
+        z = _vzero(Val(VW), Float64)
+        c0_0 = z; c0_1 = z; c0_2 = z;
+        c1_0 = z; c1_1 = z; c1_2 = z;
+        c2_0 = z; c2_1 = z; c2_2 = z;
+        c3_0 = z; c3_1 = z; c3_2 = z;
+        kk = 0
+        while kk < k
+            b0 = _vload(Val(VW), _padd(b, kk * ldb + 0))
+            b1 = _vload(Val(VW), _padd(b, kk * ldb + 4))
+            b2 = _vload(Val(VW), _padd(b, kk * ldb + 8))
+            a0 = _dgemm_a(Val(ATR), a, lda, i0 + 0, kk)
+            a1 = _dgemm_a(Val(ATR), a, lda, i0 + 1, kk)
+            a2 = _dgemm_a(Val(ATR), a, lda, i0 + 2, kk)
+            a3 = _dgemm_a(Val(ATR), a, lda, i0 + 3, kk)
+            if !AONE
+                a0 *= alpha
+                a1 *= alpha
+                a2 *= alpha
+                a3 *= alpha
+            end
+            c0_0 = _dgemm_broadcast_fma(a0, b0, c0_0)
+            c0_1 = _dgemm_broadcast_fma(a0, b1, c0_1)
+            c0_2 = _dgemm_broadcast_fma(a0, b2, c0_2)
+            c1_0 = _dgemm_broadcast_fma(a1, b0, c1_0)
+            c1_1 = _dgemm_broadcast_fma(a1, b1, c1_1)
+            c1_2 = _dgemm_broadcast_fma(a1, b2, c1_2)
+            c2_0 = _dgemm_broadcast_fma(a2, b0, c2_0)
+            c2_1 = _dgemm_broadcast_fma(a2, b1, c2_1)
+            c2_2 = _dgemm_broadcast_fma(a2, b2, c2_2)
+            c3_0 = _dgemm_broadcast_fma(a3, b0, c3_0)
+            c3_1 = _dgemm_broadcast_fma(a3, b1, c3_1)
+            c3_2 = _dgemm_broadcast_fma(a3, b2, c3_2)
+            kk += 1
+        end
+        cp = _padd(c, i0 * ldc)
+        _dgemm_store_vec!(Val(VW), _padd(cp, 0 * ldc + 0), c0_0, beta)
+        _dgemm_store_vec!(Val(VW), _padd(cp, 0 * ldc + 4), c0_1, beta)
+        _dgemm_store_vec!(Val(VW), _padd(cp, 0 * ldc + 8), c0_2, beta)
+        _dgemm_store_vec!(Val(VW), _padd(cp, 1 * ldc + 0), c1_0, beta)
+        _dgemm_store_vec!(Val(VW), _padd(cp, 1 * ldc + 4), c1_1, beta)
+        _dgemm_store_vec!(Val(VW), _padd(cp, 1 * ldc + 8), c1_2, beta)
+        _dgemm_store_vec!(Val(VW), _padd(cp, 2 * ldc + 0), c2_0, beta)
+        _dgemm_store_vec!(Val(VW), _padd(cp, 2 * ldc + 4), c2_1, beta)
+        _dgemm_store_vec!(Val(VW), _padd(cp, 2 * ldc + 8), c2_2, beta)
+        _dgemm_store_vec!(Val(VW), _padd(cp, 3 * ldc + 0), c3_0, beta)
+        _dgemm_store_vec!(Val(VW), _padd(cp, 3 * ldc + 4), c3_1, beta)
+        _dgemm_store_vec!(Val(VW), _padd(cp, 3 * ldc + 8), c3_2, beta)
+        i0 += 4
+    end
+    while i0 < m
+        z = _vzero(Val(VW), Float64)
+        d0_0 = z; d0_1 = z; d0_2 = z;
+        kk = 0
+        while kk < k
+            b0 = _vload(Val(VW), _padd(b, kk * ldb + 0))
+            b1 = _vload(Val(VW), _padd(b, kk * ldb + 4))
+            b2 = _vload(Val(VW), _padd(b, kk * ldb + 8))
+            a0 = _dgemm_a(Val(ATR), a, lda, i0 + 0, kk)
+            if !AONE
+                a0 *= alpha
+            end
+            d0_0 = _dgemm_broadcast_fma(a0, b0, d0_0)
+            d0_1 = _dgemm_broadcast_fma(a0, b1, d0_1)
+            d0_2 = _dgemm_broadcast_fma(a0, b2, d0_2)
+            kk += 1
+        end
+        cp = _padd(c, i0 * ldc)
+        _dgemm_store_vec!(Val(VW), _padd(cp, 0 * ldc + 0), d0_0, beta)
+        _dgemm_store_vec!(Val(VW), _padd(cp, 0 * ldc + 4), d0_1, beta)
+        _dgemm_store_vec!(Val(VW), _padd(cp, 0 * ldc + 8), d0_2, beta)
+        i0 += 1
+    end
+    return nothing
+end
+
+@noinline function _direct_bn_f64_v2!(c::Ptr{Float64}, ldc::Int, a::Ptr{Float64}, lda::Int,
+    b::Ptr{Float64}, ldb::Int, m::Int, k::Int, alpha::Float64, beta::Float64,
+    ::Val{ATR}, ::Val{AONE}) where {ATR,AONE}
+    VW = 4
+    i0 = 0
+    while i0 + 6 <= m
+        z = _vzero(Val(VW), Float64)
+        c0_0 = z; c0_1 = z;
+        c1_0 = z; c1_1 = z;
+        c2_0 = z; c2_1 = z;
+        c3_0 = z; c3_1 = z;
+        c4_0 = z; c4_1 = z;
+        c5_0 = z; c5_1 = z;
+        kk = 0
+        while kk < k
+            b0 = _vload(Val(VW), _padd(b, kk * ldb + 0))
+            b1 = _vload(Val(VW), _padd(b, kk * ldb + 4))
+            a0 = _dgemm_a(Val(ATR), a, lda, i0 + 0, kk)
+            a1 = _dgemm_a(Val(ATR), a, lda, i0 + 1, kk)
+            a2 = _dgemm_a(Val(ATR), a, lda, i0 + 2, kk)
+            a3 = _dgemm_a(Val(ATR), a, lda, i0 + 3, kk)
+            a4 = _dgemm_a(Val(ATR), a, lda, i0 + 4, kk)
+            a5 = _dgemm_a(Val(ATR), a, lda, i0 + 5, kk)
+            if !AONE
+                a0 *= alpha
+                a1 *= alpha
+                a2 *= alpha
+                a3 *= alpha
+                a4 *= alpha
+                a5 *= alpha
+            end
+            c0_0 = _dgemm_broadcast_fma(a0, b0, c0_0)
+            c0_1 = _dgemm_broadcast_fma(a0, b1, c0_1)
+            c1_0 = _dgemm_broadcast_fma(a1, b0, c1_0)
+            c1_1 = _dgemm_broadcast_fma(a1, b1, c1_1)
+            c2_0 = _dgemm_broadcast_fma(a2, b0, c2_0)
+            c2_1 = _dgemm_broadcast_fma(a2, b1, c2_1)
+            c3_0 = _dgemm_broadcast_fma(a3, b0, c3_0)
+            c3_1 = _dgemm_broadcast_fma(a3, b1, c3_1)
+            c4_0 = _dgemm_broadcast_fma(a4, b0, c4_0)
+            c4_1 = _dgemm_broadcast_fma(a4, b1, c4_1)
+            c5_0 = _dgemm_broadcast_fma(a5, b0, c5_0)
+            c5_1 = _dgemm_broadcast_fma(a5, b1, c5_1)
+            kk += 1
+        end
+        cp = _padd(c, i0 * ldc)
+        _dgemm_store_vec!(Val(VW), _padd(cp, 0 * ldc + 0), c0_0, beta)
+        _dgemm_store_vec!(Val(VW), _padd(cp, 0 * ldc + 4), c0_1, beta)
+        _dgemm_store_vec!(Val(VW), _padd(cp, 1 * ldc + 0), c1_0, beta)
+        _dgemm_store_vec!(Val(VW), _padd(cp, 1 * ldc + 4), c1_1, beta)
+        _dgemm_store_vec!(Val(VW), _padd(cp, 2 * ldc + 0), c2_0, beta)
+        _dgemm_store_vec!(Val(VW), _padd(cp, 2 * ldc + 4), c2_1, beta)
+        _dgemm_store_vec!(Val(VW), _padd(cp, 3 * ldc + 0), c3_0, beta)
+        _dgemm_store_vec!(Val(VW), _padd(cp, 3 * ldc + 4), c3_1, beta)
+        _dgemm_store_vec!(Val(VW), _padd(cp, 4 * ldc + 0), c4_0, beta)
+        _dgemm_store_vec!(Val(VW), _padd(cp, 4 * ldc + 4), c4_1, beta)
+        _dgemm_store_vec!(Val(VW), _padd(cp, 5 * ldc + 0), c5_0, beta)
+        _dgemm_store_vec!(Val(VW), _padd(cp, 5 * ldc + 4), c5_1, beta)
+        i0 += 6
+    end
+    while i0 + 4 <= m
+        z = _vzero(Val(VW), Float64)
+        d0_0 = z; d0_1 = z;
+        d1_0 = z; d1_1 = z;
+        d2_0 = z; d2_1 = z;
+        d3_0 = z; d3_1 = z;
+        kk = 0
+        while kk < k
+            b0 = _vload(Val(VW), _padd(b, kk * ldb + 0))
+            b1 = _vload(Val(VW), _padd(b, kk * ldb + 4))
+            a0 = _dgemm_a(Val(ATR), a, lda, i0 + 0, kk)
+            a1 = _dgemm_a(Val(ATR), a, lda, i0 + 1, kk)
+            a2 = _dgemm_a(Val(ATR), a, lda, i0 + 2, kk)
+            a3 = _dgemm_a(Val(ATR), a, lda, i0 + 3, kk)
+            if !AONE
+                a0 *= alpha
+                a1 *= alpha
+                a2 *= alpha
+                a3 *= alpha
+            end
+            d0_0 = _dgemm_broadcast_fma(a0, b0, d0_0)
+            d0_1 = _dgemm_broadcast_fma(a0, b1, d0_1)
+            d1_0 = _dgemm_broadcast_fma(a1, b0, d1_0)
+            d1_1 = _dgemm_broadcast_fma(a1, b1, d1_1)
+            d2_0 = _dgemm_broadcast_fma(a2, b0, d2_0)
+            d2_1 = _dgemm_broadcast_fma(a2, b1, d2_1)
+            d3_0 = _dgemm_broadcast_fma(a3, b0, d3_0)
+            d3_1 = _dgemm_broadcast_fma(a3, b1, d3_1)
+            kk += 1
+        end
+        cp = _padd(c, i0 * ldc)
+        _dgemm_store_vec!(Val(VW), _padd(cp, 0 * ldc + 0), d0_0, beta)
+        _dgemm_store_vec!(Val(VW), _padd(cp, 0 * ldc + 4), d0_1, beta)
+        _dgemm_store_vec!(Val(VW), _padd(cp, 1 * ldc + 0), d1_0, beta)
+        _dgemm_store_vec!(Val(VW), _padd(cp, 1 * ldc + 4), d1_1, beta)
+        _dgemm_store_vec!(Val(VW), _padd(cp, 2 * ldc + 0), d2_0, beta)
+        _dgemm_store_vec!(Val(VW), _padd(cp, 2 * ldc + 4), d2_1, beta)
+        _dgemm_store_vec!(Val(VW), _padd(cp, 3 * ldc + 0), d3_0, beta)
+        _dgemm_store_vec!(Val(VW), _padd(cp, 3 * ldc + 4), d3_1, beta)
+        i0 += 4
+    end
+    while i0 + 2 <= m
+        z = _vzero(Val(VW), Float64)
+        d0_0 = z; d0_1 = z;
+        d1_0 = z; d1_1 = z;
+        kk = 0
+        while kk < k
+            b0 = _vload(Val(VW), _padd(b, kk * ldb + 0))
+            b1 = _vload(Val(VW), _padd(b, kk * ldb + 4))
+            a0 = _dgemm_a(Val(ATR), a, lda, i0 + 0, kk)
+            a1 = _dgemm_a(Val(ATR), a, lda, i0 + 1, kk)
+            if !AONE
+                a0 *= alpha
+                a1 *= alpha
+            end
+            d0_0 = _dgemm_broadcast_fma(a0, b0, d0_0)
+            d0_1 = _dgemm_broadcast_fma(a0, b1, d0_1)
+            d1_0 = _dgemm_broadcast_fma(a1, b0, d1_0)
+            d1_1 = _dgemm_broadcast_fma(a1, b1, d1_1)
+            kk += 1
+        end
+        cp = _padd(c, i0 * ldc)
+        _dgemm_store_vec!(Val(VW), _padd(cp, 0 * ldc + 0), d0_0, beta)
+        _dgemm_store_vec!(Val(VW), _padd(cp, 0 * ldc + 4), d0_1, beta)
+        _dgemm_store_vec!(Val(VW), _padd(cp, 1 * ldc + 0), d1_0, beta)
+        _dgemm_store_vec!(Val(VW), _padd(cp, 1 * ldc + 4), d1_1, beta)
+        i0 += 2
+    end
+    while i0 < m
+        z = _vzero(Val(VW), Float64)
+        d0_0 = z; d0_1 = z;
+        kk = 0
+        while kk < k
+            b0 = _vload(Val(VW), _padd(b, kk * ldb + 0))
+            b1 = _vload(Val(VW), _padd(b, kk * ldb + 4))
+            a0 = _dgemm_a(Val(ATR), a, lda, i0 + 0, kk)
+            if !AONE
+                a0 *= alpha
+            end
+            d0_0 = _dgemm_broadcast_fma(a0, b0, d0_0)
+            d0_1 = _dgemm_broadcast_fma(a0, b1, d0_1)
+            kk += 1
+        end
+        cp = _padd(c, i0 * ldc)
+        _dgemm_store_vec!(Val(VW), _padd(cp, 0 * ldc + 0), d0_0, beta)
+        _dgemm_store_vec!(Val(VW), _padd(cp, 0 * ldc + 4), d0_1, beta)
+        i0 += 1
+    end
+    return nothing
+end
+
+@noinline function _direct_bn_f64_v1!(c::Ptr{Float64}, ldc::Int, a::Ptr{Float64}, lda::Int,
+    b::Ptr{Float64}, ldb::Int, m::Int, k::Int, alpha::Float64, beta::Float64,
+    ::Val{ATR}, ::Val{AONE}) where {ATR,AONE}
+    VW = 4
+    i0 = 0
+    while i0 + 4 <= m
+        z = _vzero(Val(VW), Float64)
+        c0_0 = z;
+        c1_0 = z;
+        c2_0 = z;
+        c3_0 = z;
+        kk = 0
+        while kk < k
+            b0 = _vload(Val(VW), _padd(b, kk * ldb + 0))
+            a0 = _dgemm_a(Val(ATR), a, lda, i0 + 0, kk)
+            a1 = _dgemm_a(Val(ATR), a, lda, i0 + 1, kk)
+            a2 = _dgemm_a(Val(ATR), a, lda, i0 + 2, kk)
+            a3 = _dgemm_a(Val(ATR), a, lda, i0 + 3, kk)
+            if !AONE
+                a0 *= alpha
+                a1 *= alpha
+                a2 *= alpha
+                a3 *= alpha
+            end
+            c0_0 = _dgemm_broadcast_fma(a0, b0, c0_0)
+            c1_0 = _dgemm_broadcast_fma(a1, b0, c1_0)
+            c2_0 = _dgemm_broadcast_fma(a2, b0, c2_0)
+            c3_0 = _dgemm_broadcast_fma(a3, b0, c3_0)
+            kk += 1
+        end
+        cp = _padd(c, i0 * ldc)
+        _dgemm_store_vec!(Val(VW), _padd(cp, 0 * ldc + 0), c0_0, beta)
+        _dgemm_store_vec!(Val(VW), _padd(cp, 1 * ldc + 0), c1_0, beta)
+        _dgemm_store_vec!(Val(VW), _padd(cp, 2 * ldc + 0), c2_0, beta)
+        _dgemm_store_vec!(Val(VW), _padd(cp, 3 * ldc + 0), c3_0, beta)
+        i0 += 4
+    end
+    while i0 < m
+        z = _vzero(Val(VW), Float64)
+        d0_0 = z;
+        kk = 0
+        while kk < k
+            b0 = _vload(Val(VW), _padd(b, kk * ldb + 0))
+            a0 = _dgemm_a(Val(ATR), a, lda, i0 + 0, kk)
+            if !AONE
+                a0 *= alpha
+            end
+            d0_0 = _dgemm_broadcast_fma(a0, b0, d0_0)
+            kk += 1
+        end
+        cp = _padd(c, i0 * ldc)
+        _dgemm_store_vec!(Val(VW), _padd(cp, 0 * ldc + 0), d0_0, beta)
+        i0 += 1
+    end
+    return nothing
+end
+
+@noinline function _direct_bn_f32_v2!(c::Ptr{Float32}, ldc::Int, a::Ptr{Float32}, lda::Int,
+    b::Ptr{Float32}, ldb::Int, m::Int, k::Int, alpha::Float32, beta::Float32,
+    ::Val{ATR}, ::Val{AONE}) where {ATR,AONE}
+    VW = 8
+    i0 = 0
+    while i0 + 6 <= m
+        z = _vzero(Val(VW), Float32)
+        c0_0 = z; c0_1 = z;
+        c1_0 = z; c1_1 = z;
+        c2_0 = z; c2_1 = z;
+        c3_0 = z; c3_1 = z;
+        c4_0 = z; c4_1 = z;
+        c5_0 = z; c5_1 = z;
+        kk = 0
+        while kk < k
+            b0 = _vload(Val(VW), _padd(b, kk * ldb + 0))
+            b1 = _vload(Val(VW), _padd(b, kk * ldb + 8))
+            a0 = _dgemm_a(Val(ATR), a, lda, i0 + 0, kk)
+            a1 = _dgemm_a(Val(ATR), a, lda, i0 + 1, kk)
+            a2 = _dgemm_a(Val(ATR), a, lda, i0 + 2, kk)
+            a3 = _dgemm_a(Val(ATR), a, lda, i0 + 3, kk)
+            a4 = _dgemm_a(Val(ATR), a, lda, i0 + 4, kk)
+            a5 = _dgemm_a(Val(ATR), a, lda, i0 + 5, kk)
+            if !AONE
+                a0 *= alpha
+                a1 *= alpha
+                a2 *= alpha
+                a3 *= alpha
+                a4 *= alpha
+                a5 *= alpha
+            end
+            c0_0 = _dgemm_broadcast_fma(a0, b0, c0_0)
+            c0_1 = _dgemm_broadcast_fma(a0, b1, c0_1)
+            c1_0 = _dgemm_broadcast_fma(a1, b0, c1_0)
+            c1_1 = _dgemm_broadcast_fma(a1, b1, c1_1)
+            c2_0 = _dgemm_broadcast_fma(a2, b0, c2_0)
+            c2_1 = _dgemm_broadcast_fma(a2, b1, c2_1)
+            c3_0 = _dgemm_broadcast_fma(a3, b0, c3_0)
+            c3_1 = _dgemm_broadcast_fma(a3, b1, c3_1)
+            c4_0 = _dgemm_broadcast_fma(a4, b0, c4_0)
+            c4_1 = _dgemm_broadcast_fma(a4, b1, c4_1)
+            c5_0 = _dgemm_broadcast_fma(a5, b0, c5_0)
+            c5_1 = _dgemm_broadcast_fma(a5, b1, c5_1)
+            kk += 1
+        end
+        cp = _padd(c, i0 * ldc)
+        _dgemm_store_vec!(Val(VW), _padd(cp, 0 * ldc + 0), c0_0, beta)
+        _dgemm_store_vec!(Val(VW), _padd(cp, 0 * ldc + 8), c0_1, beta)
+        _dgemm_store_vec!(Val(VW), _padd(cp, 1 * ldc + 0), c1_0, beta)
+        _dgemm_store_vec!(Val(VW), _padd(cp, 1 * ldc + 8), c1_1, beta)
+        _dgemm_store_vec!(Val(VW), _padd(cp, 2 * ldc + 0), c2_0, beta)
+        _dgemm_store_vec!(Val(VW), _padd(cp, 2 * ldc + 8), c2_1, beta)
+        _dgemm_store_vec!(Val(VW), _padd(cp, 3 * ldc + 0), c3_0, beta)
+        _dgemm_store_vec!(Val(VW), _padd(cp, 3 * ldc + 8), c3_1, beta)
+        _dgemm_store_vec!(Val(VW), _padd(cp, 4 * ldc + 0), c4_0, beta)
+        _dgemm_store_vec!(Val(VW), _padd(cp, 4 * ldc + 8), c4_1, beta)
+        _dgemm_store_vec!(Val(VW), _padd(cp, 5 * ldc + 0), c5_0, beta)
+        _dgemm_store_vec!(Val(VW), _padd(cp, 5 * ldc + 8), c5_1, beta)
+        i0 += 6
+    end
+    while i0 + 4 <= m
+        z = _vzero(Val(VW), Float32)
+        d0_0 = z; d0_1 = z;
+        d1_0 = z; d1_1 = z;
+        d2_0 = z; d2_1 = z;
+        d3_0 = z; d3_1 = z;
+        kk = 0
+        while kk < k
+            b0 = _vload(Val(VW), _padd(b, kk * ldb + 0))
+            b1 = _vload(Val(VW), _padd(b, kk * ldb + 8))
+            a0 = _dgemm_a(Val(ATR), a, lda, i0 + 0, kk)
+            a1 = _dgemm_a(Val(ATR), a, lda, i0 + 1, kk)
+            a2 = _dgemm_a(Val(ATR), a, lda, i0 + 2, kk)
+            a3 = _dgemm_a(Val(ATR), a, lda, i0 + 3, kk)
+            if !AONE
+                a0 *= alpha
+                a1 *= alpha
+                a2 *= alpha
+                a3 *= alpha
+            end
+            d0_0 = _dgemm_broadcast_fma(a0, b0, d0_0)
+            d0_1 = _dgemm_broadcast_fma(a0, b1, d0_1)
+            d1_0 = _dgemm_broadcast_fma(a1, b0, d1_0)
+            d1_1 = _dgemm_broadcast_fma(a1, b1, d1_1)
+            d2_0 = _dgemm_broadcast_fma(a2, b0, d2_0)
+            d2_1 = _dgemm_broadcast_fma(a2, b1, d2_1)
+            d3_0 = _dgemm_broadcast_fma(a3, b0, d3_0)
+            d3_1 = _dgemm_broadcast_fma(a3, b1, d3_1)
+            kk += 1
+        end
+        cp = _padd(c, i0 * ldc)
+        _dgemm_store_vec!(Val(VW), _padd(cp, 0 * ldc + 0), d0_0, beta)
+        _dgemm_store_vec!(Val(VW), _padd(cp, 0 * ldc + 8), d0_1, beta)
+        _dgemm_store_vec!(Val(VW), _padd(cp, 1 * ldc + 0), d1_0, beta)
+        _dgemm_store_vec!(Val(VW), _padd(cp, 1 * ldc + 8), d1_1, beta)
+        _dgemm_store_vec!(Val(VW), _padd(cp, 2 * ldc + 0), d2_0, beta)
+        _dgemm_store_vec!(Val(VW), _padd(cp, 2 * ldc + 8), d2_1, beta)
+        _dgemm_store_vec!(Val(VW), _padd(cp, 3 * ldc + 0), d3_0, beta)
+        _dgemm_store_vec!(Val(VW), _padd(cp, 3 * ldc + 8), d3_1, beta)
+        i0 += 4
+    end
+    while i0 + 2 <= m
+        z = _vzero(Val(VW), Float32)
+        d0_0 = z; d0_1 = z;
+        d1_0 = z; d1_1 = z;
+        kk = 0
+        while kk < k
+            b0 = _vload(Val(VW), _padd(b, kk * ldb + 0))
+            b1 = _vload(Val(VW), _padd(b, kk * ldb + 8))
+            a0 = _dgemm_a(Val(ATR), a, lda, i0 + 0, kk)
+            a1 = _dgemm_a(Val(ATR), a, lda, i0 + 1, kk)
+            if !AONE
+                a0 *= alpha
+                a1 *= alpha
+            end
+            d0_0 = _dgemm_broadcast_fma(a0, b0, d0_0)
+            d0_1 = _dgemm_broadcast_fma(a0, b1, d0_1)
+            d1_0 = _dgemm_broadcast_fma(a1, b0, d1_0)
+            d1_1 = _dgemm_broadcast_fma(a1, b1, d1_1)
+            kk += 1
+        end
+        cp = _padd(c, i0 * ldc)
+        _dgemm_store_vec!(Val(VW), _padd(cp, 0 * ldc + 0), d0_0, beta)
+        _dgemm_store_vec!(Val(VW), _padd(cp, 0 * ldc + 8), d0_1, beta)
+        _dgemm_store_vec!(Val(VW), _padd(cp, 1 * ldc + 0), d1_0, beta)
+        _dgemm_store_vec!(Val(VW), _padd(cp, 1 * ldc + 8), d1_1, beta)
+        i0 += 2
+    end
+    while i0 < m
+        z = _vzero(Val(VW), Float32)
+        d0_0 = z; d0_1 = z;
+        kk = 0
+        while kk < k
+            b0 = _vload(Val(VW), _padd(b, kk * ldb + 0))
+            b1 = _vload(Val(VW), _padd(b, kk * ldb + 8))
+            a0 = _dgemm_a(Val(ATR), a, lda, i0 + 0, kk)
+            if !AONE
+                a0 *= alpha
+            end
+            d0_0 = _dgemm_broadcast_fma(a0, b0, d0_0)
+            d0_1 = _dgemm_broadcast_fma(a0, b1, d0_1)
+            kk += 1
+        end
+        cp = _padd(c, i0 * ldc)
+        _dgemm_store_vec!(Val(VW), _padd(cp, 0 * ldc + 0), d0_0, beta)
+        _dgemm_store_vec!(Val(VW), _padd(cp, 0 * ldc + 8), d0_1, beta)
+        i0 += 1
+    end
+    return nothing
+end
+
+@noinline function _direct_bn_f32_v1!(c::Ptr{Float32}, ldc::Int, a::Ptr{Float32}, lda::Int,
+    b::Ptr{Float32}, ldb::Int, m::Int, k::Int, alpha::Float32, beta::Float32,
+    ::Val{ATR}, ::Val{AONE}) where {ATR,AONE}
+    VW = 8
+    i0 = 0
+    while i0 + 8 <= m
+        z = _vzero(Val(VW), Float32)
+        c0_0 = z;
+        c1_0 = z;
+        c2_0 = z;
+        c3_0 = z;
+        c4_0 = z;
+        c5_0 = z;
+        c6_0 = z;
+        c7_0 = z;
+        kk = 0
+        while kk < k
+            b0 = _vload(Val(VW), _padd(b, kk * ldb + 0))
+            a0 = _dgemm_a(Val(ATR), a, lda, i0 + 0, kk)
+            a1 = _dgemm_a(Val(ATR), a, lda, i0 + 1, kk)
+            a2 = _dgemm_a(Val(ATR), a, lda, i0 + 2, kk)
+            a3 = _dgemm_a(Val(ATR), a, lda, i0 + 3, kk)
+            a4 = _dgemm_a(Val(ATR), a, lda, i0 + 4, kk)
+            a5 = _dgemm_a(Val(ATR), a, lda, i0 + 5, kk)
+            a6 = _dgemm_a(Val(ATR), a, lda, i0 + 6, kk)
+            a7 = _dgemm_a(Val(ATR), a, lda, i0 + 7, kk)
+            if !AONE
+                a0 *= alpha
+                a1 *= alpha
+                a2 *= alpha
+                a3 *= alpha
+                a4 *= alpha
+                a5 *= alpha
+                a6 *= alpha
+                a7 *= alpha
+            end
+            c0_0 = _dgemm_broadcast_fma(a0, b0, c0_0)
+            c1_0 = _dgemm_broadcast_fma(a1, b0, c1_0)
+            c2_0 = _dgemm_broadcast_fma(a2, b0, c2_0)
+            c3_0 = _dgemm_broadcast_fma(a3, b0, c3_0)
+            c4_0 = _dgemm_broadcast_fma(a4, b0, c4_0)
+            c5_0 = _dgemm_broadcast_fma(a5, b0, c5_0)
+            c6_0 = _dgemm_broadcast_fma(a6, b0, c6_0)
+            c7_0 = _dgemm_broadcast_fma(a7, b0, c7_0)
+            kk += 1
+        end
+        cp = _padd(c, i0 * ldc)
+        _dgemm_store_vec!(Val(VW), _padd(cp, 0 * ldc + 0), c0_0, beta)
+        _dgemm_store_vec!(Val(VW), _padd(cp, 1 * ldc + 0), c1_0, beta)
+        _dgemm_store_vec!(Val(VW), _padd(cp, 2 * ldc + 0), c2_0, beta)
+        _dgemm_store_vec!(Val(VW), _padd(cp, 3 * ldc + 0), c3_0, beta)
+        _dgemm_store_vec!(Val(VW), _padd(cp, 4 * ldc + 0), c4_0, beta)
+        _dgemm_store_vec!(Val(VW), _padd(cp, 5 * ldc + 0), c5_0, beta)
+        _dgemm_store_vec!(Val(VW), _padd(cp, 6 * ldc + 0), c6_0, beta)
+        _dgemm_store_vec!(Val(VW), _padd(cp, 7 * ldc + 0), c7_0, beta)
+        i0 += 8
+    end
+    while i0 + 4 <= m
+        z = _vzero(Val(VW), Float32)
+        d0_0 = z;
+        d1_0 = z;
+        d2_0 = z;
+        d3_0 = z;
+        kk = 0
+        while kk < k
+            b0 = _vload(Val(VW), _padd(b, kk * ldb + 0))
+            a0 = _dgemm_a(Val(ATR), a, lda, i0 + 0, kk)
+            a1 = _dgemm_a(Val(ATR), a, lda, i0 + 1, kk)
+            a2 = _dgemm_a(Val(ATR), a, lda, i0 + 2, kk)
+            a3 = _dgemm_a(Val(ATR), a, lda, i0 + 3, kk)
+            if !AONE
+                a0 *= alpha
+                a1 *= alpha
+                a2 *= alpha
+                a3 *= alpha
+            end
+            d0_0 = _dgemm_broadcast_fma(a0, b0, d0_0)
+            d1_0 = _dgemm_broadcast_fma(a1, b0, d1_0)
+            d2_0 = _dgemm_broadcast_fma(a2, b0, d2_0)
+            d3_0 = _dgemm_broadcast_fma(a3, b0, d3_0)
+            kk += 1
+        end
+        cp = _padd(c, i0 * ldc)
+        _dgemm_store_vec!(Val(VW), _padd(cp, 0 * ldc + 0), d0_0, beta)
+        _dgemm_store_vec!(Val(VW), _padd(cp, 1 * ldc + 0), d1_0, beta)
+        _dgemm_store_vec!(Val(VW), _padd(cp, 2 * ldc + 0), d2_0, beta)
+        _dgemm_store_vec!(Val(VW), _padd(cp, 3 * ldc + 0), d3_0, beta)
+        i0 += 4
+    end
+    while i0 < m
+        z = _vzero(Val(VW), Float32)
+        d0_0 = z;
+        kk = 0
+        while kk < k
+            b0 = _vload(Val(VW), _padd(b, kk * ldb + 0))
+            a0 = _dgemm_a(Val(ATR), a, lda, i0 + 0, kk)
+            if !AONE
+                a0 *= alpha
+            end
+            d0_0 = _dgemm_broadcast_fma(a0, b0, d0_0)
+            kk += 1
+        end
+        cp = _padd(c, i0 * ldc)
+        _dgemm_store_vec!(Val(VW), _padd(cp, 0 * ldc + 0), d0_0, beta)
+        i0 += 1
+    end
+    return nothing
+end
+
+@noinline function _direct_bn_f64!(c::Ptr{Float64}, ldc::Int, a::Ptr{Float64}, lda::Int,
+    b::Ptr{Float64}, ldb::Int, m::Int, n::Int, k::Int, alpha::Float64, beta::Float64,
+    ::Val{ATR}, ::Val{AONE}) where {ATR,AONE}
+    j0 = 0
+    while j0 < n
+        rem = n - j0
+        cp = _padd(c, j0)
+        bp = _padd(b, j0)
+        if rem >= 12 && rem != 16
+            _direct_bn_f64_v3!(cp, ldc, a, lda, bp, ldb, m, k, alpha, beta, Val(ATR), Val(AONE))
+            j0 += 12
+        elseif rem >= 8
+            _direct_bn_f64_v2!(cp, ldc, a, lda, bp, ldb, m, k, alpha, beta, Val(ATR), Val(AONE))
+            j0 += 8
+        elseif rem >= 4
+            _direct_bn_f64_v1!(cp, ldc, a, lda, bp, ldb, m, k, alpha, beta, Val(ATR), Val(AONE))
+            j0 += 4
+        else
+            _direct_bn_f64_scalar!(cp, ldc, a, lda, bp, ldb, m, k, rem, alpha, beta, Val(ATR), Val(AONE))
+            j0 = n
+        end
+    end
+    return nothing
+end
+
+@noinline function _direct_bn_f32!(c::Ptr{Float32}, ldc::Int, a::Ptr{Float32}, lda::Int,
+    b::Ptr{Float32}, ldb::Int, m::Int, n::Int, k::Int, alpha::Float32, beta::Float32,
+    ::Val{ATR}, ::Val{AONE}) where {ATR,AONE}
+    j0 = 0
+    while j0 < n
+        rem = n - j0
+        cp = _padd(c, j0)
+        bp = _padd(b, j0)
+        if rem >= 16
+            _direct_bn_f32_v2!(cp, ldc, a, lda, bp, ldb, m, k, alpha, beta, Val(ATR), Val(AONE))
+            j0 += 16
+        elseif rem >= 8
+            _direct_bn_f32_v1!(cp, ldc, a, lda, bp, ldb, m, k, alpha, beta, Val(ATR), Val(AONE))
+            j0 += 8
+        else
+            _direct_bn_f32_scalar!(cp, ldc, a, lda, bp, ldb, m, k, rem, alpha, beta, Val(ATR), Val(AONE))
+            j0 = n
+        end
+    end
+    return nothing
+end
+
+@inline function _transpose_small_b!(
+    ::Type{T}, dst::Ptr{T}, b::Ptr{T}, ldb::Int, n::Int, k::Int,
+) where {T}
+    VW = _vw(T)
+    p0 = 0
+    while p0 + VW <= k
+        j0 = 0
+        while j0 + VW <= n
+            if T === Float64
+                _transpose4x4_f64!(_padd(b, j0 * ldb + p0), ldb * 8,
+                                   _padd(dst, p0 * n + j0), n * 8)
+            else
+                _transpose8x8_f32!(_padd(b, j0 * ldb + p0), ldb * 4,
+                                   _padd(dst, p0 * n + j0), n * 4)
+            end
+            j0 += VW
+        end
+        while j0 < n
+            r = 0
+            while r < VW
+                unsafe_store!(_padd(dst, (p0 + r) * n + j0),
+                              unsafe_load(_padd(b, j0 * ldb + p0 + r)))
+                r += 1
+            end
+            j0 += 1
+        end
+        p0 += VW
+    end
+    while p0 < k
+        j = 0
+        while j < n
+            unsafe_store!(_padd(dst, p0 * n + j), unsafe_load(_padd(b, j * ldb + p0)))
+            j += 1
+        end
+        p0 += 1
+    end
+    return nothing
+end
+
+@inline function _direct_gemm!(
+    ::Type{T}, c::Ptr{T}, ldc::Int, a::Ptr{T}, lda::Int,
+    b::Ptr{T}, ldb::Int, m::Int, n::Int, k::Int, alpha::T, beta::T,
+    atr::Bool, btr::Bool, tmp::Ptr{T},
+) where {T}
+    if btr
+        _transpose_small_b!(T, tmp, b, ldb, n, k)
+        if atr
+            _direct_gemm_bn!(T, c, ldc, a, lda, tmp, n, m, n, k, alpha, beta, Val(true))
+        else
+            _direct_gemm_bn!(T, c, ldc, a, lda, tmp, n, m, n, k, alpha, beta, Val(false))
+        end
+    else
+        if atr
+            _direct_gemm_bn!(T, c, ldc, a, lda, b, ldb, m, n, k, alpha, beta, Val(true))
+        else
+            _direct_gemm_bn!(T, c, ldc, a, lda, b, ldb, m, n, k, alpha, beta, Val(false))
+        end
+    end
+    return nothing
+end
+
+function _direct_gemm_threaded!(
+    ::Type{T}, c::Ptr{T}, ldc::Int, a::Ptr{T}, lda::Int,
+    b::Ptr{T}, ldb::Int, m::Int, n::Int, k::Int, alpha::T, beta::T,
+    atr::Bool, btr::Bool, tmp::Ptr{T}, tmp_len::Int, nt::Int,
+) where {T}
+    VW = _vw(T)
+    NR2 = 2 * VW
+    tiles = cld(n, NR2)
+    work = 2.0 * m * n * k
+    rtiles = cld(m, 16)
+    if tiles < nt && rtiles > tiles
+        # Narrow n: split rows instead. Every element's arithmetic is
+        # independent of the row block it lands in, so results match a
+        # serial run bitwise.
+        nw = _choose_workers(nt, m, _thread_wake_work(T), work, rtiles)
+        nw >= 2 || return false
+        btr && (widemul(n, k) <= tmp_len || return false)
+        if btr
+            _transpose_small_b!(T, tmp, b, ldb, n, k)
+        end
+        bb = btr ? tmp : b
+        lb = btr ? n : ldb
+        rt = cld(m, 4)
+        _run_parallel_workers(nw, t -> begin
+            r0 = div(rt * t, nw) * 4
+            r1 = min(m, div(rt * (t + 1), nw) * 4)
+            if r0 < r1
+                ap = atr ? _padd(a, r0) : _padd(a, r0 * lda)
+                _direct_gemm_bn!(T, _padd(c, r0 * ldc), ldc, ap, lda, bb, lb,
+                                 r1 - r0, n, k, alpha, beta, Val(atr))
+            end
+        end)
+        return true
+    end
+    tiles >= 2 || return false
+    nw = _choose_workers(nt, n, _thread_wake_work(T), work, tiles)
+    nw >= 2 || return false
+    # Transposed-B scratch: worker columns c0:c1 use the disjoint region
+    # `tmp[c0*k .. c1*k)`, so the total is `n*k` for every worker count.
+    btr && (widemul(n, k) <= tmp_len || return false)
+    _run_parallel_workers(nw, t -> begin
+        t0 = div(tiles * t, nw)
+        t1 = div(tiles * (t + 1), nw)
+        c0 = t0 * NR2
+        c1 = min(n, t1 * NR2)
+        if c0 < c1
+            nc = c1 - c0
+            cp = _padd(c, c0)
+            if btr
+                bp = _padd(tmp, c0 * k)
+                _transpose_small_b!(T, bp, _padd(b, c0 * ldb), ldb, nc, k)
+                _direct_gemm_bn!(T, cp, ldc, a, lda, bp, nc, m, nc, k,
+                                 alpha, beta, Val(atr))
+            else
+                _direct_gemm_bn!(T, cp, ldc, a, lda, _padd(b, c0), ldb, m, nc, k,
+                                 alpha, beta, Val(atr))
+            end
+        end
+    end)
+    return true
+end
+
+# Work threshold below which unpacked SIMD tiles beat packing. Float32 direct
+# tiles stay cache-resident through 512^3; Float64 ones only through 256^3.
+@inline _direct_work_limit(::Type{Float64}) = 1 << 24
+@inline _direct_work_limit(::Type{Float32}) = 1 << 27
+# Transposed-B staging capacity of the direct path: the B buffer of a
+# single-thread workspace (every workspace is at least this large).
+@inline _direct_btr_len(::Type{T}) where {T} = _b_need(T, 1)
+
 # Flag-based GEMM core shared by the flat-buffer and layout-matrix entry
 # points: C = alpha * op(A) * op(B) + beta * C with row-major storage and
 # independent transpose/conjugate flags per operand (so conjugation without
@@ -11406,6 +12586,37 @@ function _gemm_core!(
         if ki == 0 || iszero(a)
             _scale_full!(T, cptr, lci, mi, ni, b)
             return C
+        end
+        if _is_real_simd(T)
+            work = widemul(mi, ni) * ki
+            tlen = _direct_btr_len(T)
+            if work <= _direct_work_limit(T) && (!btr || ki <= tlen)
+                # A transposed B is staged in column blocks sized from the
+                # smallest possible workspace, so the path taken and every
+                # column's arithmetic are independent of the workspace's
+                # thread count (results stay bitwise identical).
+                bw = ni
+                if btr && widemul(ni, ki) > tlen
+                    bw = tlen ÷ ki
+                    nr2 = 2 * _vw(T)
+                    bw >= nr2 && (bw -= bw % nr2)
+                end
+                j0 = 0
+                while j0 < ni
+                    w = min(bw, ni - j0)
+                    cj = _padd(cptr, j0)
+                    bj = _padd(pointer(B), btr ? j0 * lbi : j0)
+                    if !(nt > 1 && _direct_gemm_threaded!(
+                           T, cj, lci, pointer(A), lai, bj, lbi,
+                           mi, w, ki, a, b, atr, btr, pointer(ws.b),
+                           tlen, nt))
+                        _direct_gemm!(T, cj, lci, pointer(A), lai, bj, lbi,
+                                      mi, w, ki, a, b, atr, btr, pointer(ws.b))
+                    end
+                    j0 += w
+                end
+                return C
+            end
         end
         _scale_full!(T, cptr, lci, mi, ni, b)
         ctx = _GemmCtx{T}(
@@ -11866,11 +13077,11 @@ end
     return nothing
 end
 
-# Column alignment of left-side TRSM/TRMM thread strips: the widest
-# diagonal-block chunk whose rounding differs from the narrower kernels and
-# the scalar tail. The real kernels round identically at every width.
-@inline _tri_left_align(::Type{ComplexF64}) = 16
-@inline _tri_left_align(::Type{ComplexF32}) = 32
+# Column alignment of left-side TRSM/TRMM thread strips: real kernels round
+# identically at every width, while complex strips align to their smallest
+# vector block (8 columns) so worker strips match the serial kernel paths.
+@inline _tri_left_align(::Type{ComplexF64}) = 8
+@inline _tri_left_align(::Type{ComplexF32}) = 8
 @inline _tri_left_align(::Type) = 1
 
 function _tri_threaded!(
@@ -11943,15 +13154,17 @@ function _tri_threaded!(
                     priv_base = _padd(bpbase, b_used)
                 end
             end
-            @sync for t in 0:(nworkers - 1)
+            # Rebind reassigned locals so the closure captures plain values
+            # rather than `Core.Box`es.
+            let base = base, priv_ok = priv_ok, priv_base = priv_base
+            _run_parallel_workers(nworkers, t -> begin
                 c0 = t * sw
                 if c0 < chunk
                     c1 = min(chunk, c0 + sw)
                     r = c1 - c0
                     apw = _padd(apbase, t * MCv * KCPT)
                     bpw = _padd(bpbase, t * KCPT * bstride)
-                    Threads.@spawn begin
-                        if priv_ok
+                    if priv_ok
                             pbuf = _padd(priv_base, t * m * sw)
                             xsrc = _padd(pointer(X), base + c0)
                             _copy_tri_panel!(T, pbuf, sw, xsrc, Int(ldx), m, r)
@@ -11979,9 +13192,9 @@ function _tri_threaded!(
                                 _padd(pointer(X), base + c0), Int(ldx),
                                 m, r, tr, cj, unit, upper, apw, bpw, bstride, 1,
                             )
-                        end
                     end
                 end
+            end)
             end
             base += chunk
         end
@@ -11993,7 +13206,7 @@ function _tri_threaded!(
         nworkers = min(nt, max(1, Tb))
         qb = div(Tb, nworkers)
         rb = rem(Tb, nworkers)
-        @sync for t in 0:(nworkers - 1)
+        _run_parallel_workers(nworkers, t -> begin
             b0 = t * qb + min(t, rb)
             nb = qb + (t < rb ? 1 : 0)
             r0 = b0 * NB_TRSM_R
@@ -12001,23 +13214,21 @@ function _tri_threaded!(
                 r = min(nb * NB_TRSM_R, m - r0)
                 apw = _padd(apbase, t * MCv * KCPT)
                 bpw = _padd(bpbase, t * KCPT * segcols)
-                Threads.@spawn begin
-                    if trmm
-                        _trmm_right_rec!(
-                            T, pointer(A), Int(lda),
-                            _padd(pointer(X), r0 * Int(ldx)), Int(ldx),
-                            r, n, tr, cj, unit, upper, apw, bpw, segcols,
-                        )
-                    else
-                        _trsm_right_rec!(
-                            T, pointer(A), Int(lda),
-                            _padd(pointer(X), r0 * Int(ldx)), Int(ldx),
-                            r, n, tr, cj, unit, upper, apw, bpw, segcols,
-                        )
-                    end
+                if trmm
+                    _trmm_right_rec!(
+                        T, pointer(A), Int(lda),
+                        _padd(pointer(X), r0 * Int(ldx)), Int(ldx),
+                        r, n, tr, cj, unit, upper, apw, bpw, segcols,
+                    )
+                else
+                    _trsm_right_rec!(
+                        T, pointer(A), Int(lda),
+                        _padd(pointer(X), r0 * Int(ldx)), Int(ldx),
+                        r, n, tr, cj, unit, upper, apw, bpw, segcols,
+                    )
                 end
             end
-        end
+        end)
     end
     return nothing
 end

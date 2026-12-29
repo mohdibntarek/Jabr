@@ -322,6 +322,9 @@ end
 
 function blasfeo(::Type{T}, c::Case, P, t) where {T}
     t == 1 || return "single-threaded library"
+    # The blasfeo_jll Windows DLL crashes in its Float32 GEMM_NT kernel (e.g.
+    # 16x16x16); the Float64 kernels work, so keep those and skip f32 here.
+    Sys.iswindows() && T === Float32 && return "blasfeo_jll Windows Float32 kernels crash; skipped"
     m, n, k = c.m, c.n, c.k
     # Operands are packed to panel-major once, outside the timer (BLASFEO's
     # intended usage); results are unpacked only for the accuracy check.
