@@ -99,6 +99,9 @@ pub const Error = error{
 pub const matrix = @import("matrix.zig");
 /// LinearAlgebra-style sugar (re-exported through `Blas3(T)`).
 pub const linalg = @import("linalg.zig");
+/// Correctly rounded decimal parsing for `f80` (`std.fmt.parseFloat(f80, ...)`
+/// is not), see `f80.zig`.
+pub const f80_parse = @import("f80.zig");
 
 /// See `Matrix` in matrix.zig.
 pub const Matrix = matrix.Matrix;
@@ -12369,6 +12372,7 @@ test {
     _ = matrix;
     _ = linalg;
     _ = blas12;
+    _ = f80_parse;
     _ = @import("layout_test.zig");
     _ = @import("blas12_test.zig");
 }

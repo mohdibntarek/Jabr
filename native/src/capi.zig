@@ -477,7 +477,11 @@ fn FloatApi(comptime F: type) type {
         }
         /// Correctly rounded decimal parse; returns 0 on success.
         fn parse(s: [*]const u8, len: usize, out: *F) callconv(.c) c_int {
-            out.* = std.fmt.parseFloat(F, s[0..len]) catch return bad;
+            // std.fmt.parseFloat(f80, ...) is not correctly rounded.
+            out.* = if (F == f80)
+                jabr.f80_parse.parse(allocator, s[0..len]) catch return bad
+            else
+                std.fmt.parseFloat(F, s[0..len]) catch return bad;
             return ok;
         }
         /// Shortest round-trip decimal; returns the length written (or the

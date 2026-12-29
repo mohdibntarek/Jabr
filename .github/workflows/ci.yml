@@ -254,8 +254,11 @@ jobs:
         uses: mlugg/setup-zig@v2
         with:
           version: ${{ env.ZIG_VERSION }}
+      # The artifact runs on other runners, which may lack this runner's
+      # CPU features (e.g. AVX-512), so target x86-64-v3 (AVX2 + FMA), which
+      # every GitHub x86-64 runner supports, instead of the native CPU.
       - name: Build libjabr
-        run: cd native && zig build lib
+        run: cd native && zig build lib -Dcpu=x86_64_v3
       - name: Upload libjabr
         uses: actions/upload-artifact@v4
         with:
