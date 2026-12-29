@@ -458,6 +458,19 @@ end
         end
     end
 
+    # Results are bitwise identical across thread counts (strip boundaries
+    # must not change rounding, including complex edge tiles).
+    for T in (Float64, Float32, ComplexF64, ComplexF32), trmm in (true, false),
+            side in ('L', 'R'), uplo in ('L', 'U'), (m, n) in ((200, 100), (100, 200), (600, 8), (700, 90))
+        ad = side == 'L' ? m : n
+        A = [T(i == j ? 4 : sin(i + 2j) / ad) for i in 1:ad for j in 1:ad]
+        X1 = [T(cos(0.3i)) for i in 1:m*n]; X4 = copy(X1)
+        f = trmm ? JB.trmm! : JB.trsm!
+        f(JB.Workspace(T, 4), A, ad, X1, n, m, n; side=side, uplo=uplo, threads=1)
+        f(JB.Workspace(T, 4), A, ad, X4, n, m, n; side=side, uplo=uplo, threads=4)
+        @test X1 == X4
+    end
+
     # Threaded right-side TRSM/TRMM row-split path. Each task owns only an
     # NB_TRSM-wide packed-B slot while its GEMM updates span many more
     # columns; this used to overflow into neighbouring tasks' slots.

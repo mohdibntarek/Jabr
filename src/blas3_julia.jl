@@ -98,8 +98,21 @@ end
 @inline _vzero(::Val{N}, ::Type{T}) where {N,T} = ntuple(_ -> zero(T), Val(N))
 @inline _vadd(a::NTuple{N,T}, b::NTuple{N,T}) where {N,T} =
     ntuple(i -> a[i] + b[i], Val(N))
+# Multiply-add with a fixed rounding: fused when the CPU has FMA, otherwise
+# unfused. `muladd` lets LLVM decide per call site, so full SIMD tiles, edge
+# tiles and scalar tails could round differently, making results depend on
+# how work is split across threads.
+@inline _fmac(a::T, b::T, c::T) where {T<:Union{Float32,Float64}} =
+    Core.Intrinsics.have_fma(T) ? fma(a, b, c) : a * b + c
+@inline function _fmac(a::Complex{T}, b::Complex{T}, c::Complex{T}) where {T<:Union{Float32,Float64}}
+    ar, ai, br, bi = reim(a)..., reim(b)...
+    return Complex(_fmac(-ai, bi, _fmac(ar, br, real(c))),
+                   _fmac(ai, br, _fmac(ar, bi, imag(c))))
+end
+@inline _fmac(a, b, c) = muladd(a, b, c)
+
 @inline _vmuladd(a::T, v::NTuple{N,T}, c::NTuple{N,T}) where {N,T} =
-    ntuple(i -> muladd(a, v[i], c[i]), Val(N))
+    ntuple(i -> _fmac(a, v[i], c[i]), Val(N))
 @inline _vsub(a::NTuple{N,T}, b::NTuple{N,T}) where {N,T} =
     ntuple(i -> a[i] - b[i], Val(N))
 @inline _vscale(a::T, v::NTuple{N,T}) where {N,T} =
@@ -715,7 +728,7 @@ end
             for k in 0:(kcp - 1)
                 av = unsafe_load(_padd(arow, k))
                 bv = unsafe_load(_padd(bp, k * NRv + j))
-                s = muladd(av, bv, s)
+                s = _fmac(av, bv, s)
             end
             unsafe_store!(crow, unsafe_load(crow, j + 1) + s, j + 1)
         end
@@ -847,8 +860,10 @@ end
                 ai = unsafe_load(_padd(arow_i, k))
                 br = unsafe_load(_padd(bpR, k * NRv + j))
                 bi = unsafe_load(_padd(bpR, kcp * NRv + k * NRv + j))
-                sr = muladd(ar, br, sr) - ai * bi
-                si = muladd(ar, bi, si) + ai * br
+                # Same operation order as the vector microkernel so edge
+                # tiles round identically (results independent of strips).
+                sr = _fmac(-ai, bi, _fmac(ar, br, sr))
+                si = _fmac(ai, br, _fmac(ar, bi, si))
             end
             old = unsafe_load(crow, j + 1)
             unsafe_store!(crow, T(real(old) + sr, imag(old) + si), j + 1)
@@ -1266,10 +1281,10 @@ function _gemm_generic_rows!(
             for q in 0:(k - 1)
                 av = _read_logical(A, lda, atr, acj, i, q)
                 bv = _read_logical(B, ldb, btr, bcj, q, j)
-                s = muladd(alpha * av, bv, s)
+                s = _fmac(alpha * av, bv, s)
             end
             idx = i * ldc + j + 1
-            C[idx] = iszero(beta) ? s : muladd(beta, C[idx], s)
+            C[idx] = iszero(beta) ? s : _fmac(beta, C[idx], s)
         end
         i += nworkers
     end
@@ -1350,10 +1365,10 @@ function _rankk1_generic_rows!(
             for q in 0:(k - 1)
                 xv = _read_logical(A, lda, atr, acj, i, q)
                 yv = _read_logical(B, ldb, ytr, ycj, j, q)
-                s = muladd(alpha * xv, yv, s)
+                s = _fmac(alpha * xv, yv, s)
             end
             idx = i * ldc + j + 1
-            C[idx] = iszero(beta) ? s : muladd(beta, C[idx], s)
+            C[idx] = iszero(beta) ? s : _fmac(beta, C[idx], s)
         end
         i += nworkers
     end
@@ -1401,12 +1416,12 @@ function _rankk2_generic_rows!(
                 y1 = _read_logical(B1, ldb1, b1tr, b1cj, j, q)
                 x2 = _read_logical(A2, lda2, a2tr, a2cj, i, q)
                 y2 = _read_logical(B2, ldb2, b2tr, b2cj, j, q)
-                s1 = muladd(alpha * x1, y1, s1)
-                s2 = muladd(alpha2 * x2, y2, s2)
+                s1 = _fmac(alpha * x1, y1, s1)
+                s2 = _fmac(alpha2 * x2, y2, s2)
             end
             idx = i * ldc + j + 1
             p = s1 + s2
-            C[idx] = iszero(beta_real) ? p : muladd(beta_real, C[idx], p)
+            C[idx] = iszero(beta_real) ? p : _fmac(beta_real, C[idx], p)
         end
         i += nworkers
     end
@@ -1454,16 +1469,16 @@ function _symm_generic_rows!(
             if side_left
                 for q in 0:(m - 1)
                     av = _sym_read_generic(A, lda, i, q, upper, herm)
-                    s = muladd(alpha * av, B[q * ldb + j + 1], s)
+                    s = _fmac(alpha * av, B[q * ldb + j + 1], s)
                 end
             else
                 for q in 0:(n - 1)
                     av = _sym_read_generic(A, lda, q, j, upper, herm)
-                    s = muladd(alpha * B[i * ldb + q + 1], av, s)
+                    s = _fmac(alpha * B[i * ldb + q + 1], av, s)
                 end
             end
             idx = i * ldc + j + 1
-            C[idx] = iszero(beta) ? s : muladd(beta, C[idx], s)
+            C[idx] = iszero(beta) ? s : _fmac(beta, C[idx], s)
         end
         i += nworkers
     end
@@ -1639,13 +1654,13 @@ end
         end
         while j < n
             dv = unsafe_load(dst, j + 1)
-            unsafe_store!(dst, muladd(a, unsafe_load(src, j + 1), dv), j + 1)
+            unsafe_store!(dst, _fmac(a, unsafe_load(src, j + 1), dv), j + 1)
             j += 1
         end
     else
         @inbounds for j in 0:(n - 1)
             dv = unsafe_load(dst, j + 1)
-            unsafe_store!(dst, muladd(a, unsafe_load(src, j + 1), dv), j + 1)
+            unsafe_store!(dst, _fmac(a, unsafe_load(src, j + 1), dv), j + 1)
         end
     end
     return nothing
@@ -1764,7 +1779,7 @@ function _trmm_right_diag_block!(
                 s = zero(T)
                 for q in c:(jb - 1)
                     coeff = _tri_elem_ptr(T, A, lda, c0 + q, gc, tr, cj, unit)
-                    s = muladd(unsafe_load(_padd(B, r * ldb + c0), q + 1), coeff, s)
+                    s = _fmac(unsafe_load(_padd(B, r * ldb + c0), q + 1), coeff, s)
                 end
                 unsafe_store!(_padd(B, r * ldb + c0), s, c + 1)
             end
@@ -1777,7 +1792,7 @@ function _trmm_right_diag_block!(
                 s = zero(T)
                 for q in 0:c
                     coeff = _tri_elem_ptr(T, A, lda, c0 + q, gc, tr, cj, unit)
-                    s = muladd(unsafe_load(_padd(B, r * ldb + c0), q + 1), coeff, s)
+                    s = _fmac(unsafe_load(_padd(B, r * ldb + c0), q + 1), coeff, s)
                 end
                 unsafe_store!(_padd(B, r * ldb + c0), s, c + 1)
             end
@@ -2722,7 +2737,7 @@ function _trmm_generic_direct!(
                     s = zero(T)
                     for q in 0:i
                         t = _tri_elem_generic(A, lda, i, q, tr, cj, unit)
-                        s = muladd(t, B[q * ldb + c + 1], s)
+                        s = _fmac(t, B[q * ldb + c + 1], s)
                     end
                     B[i * ldb + c + 1] = s
                 end
@@ -2733,7 +2748,7 @@ function _trmm_generic_direct!(
                     s = zero(T)
                     for q in i:(m - 1)
                         t = _tri_elem_generic(A, lda, i, q, tr, cj, unit)
-                        s = muladd(t, B[q * ldb + c + 1], s)
+                        s = _fmac(t, B[q * ldb + c + 1], s)
                     end
                     B[i * ldb + c + 1] = s
                 end
@@ -2746,7 +2761,7 @@ function _trmm_generic_direct!(
                     s = zero(T)
                     for q in c:(n - 1)
                         t = _tri_elem_generic(A, lda, q, c, tr, cj, unit)
-                        s = muladd(B[r * ldb + q + 1], t, s)
+                        s = _fmac(B[r * ldb + q + 1], t, s)
                     end
                     B[r * ldb + c + 1] = s
                 end
@@ -2757,7 +2772,7 @@ function _trmm_generic_direct!(
                     s = zero(T)
                     for q in 0:c
                         t = _tri_elem_generic(A, lda, q, c, tr, cj, unit)
-                        s = muladd(B[r * ldb + q + 1], t, s)
+                        s = _fmac(B[r * ldb + q + 1], t, s)
                     end
                     B[r * ldb + c + 1] = s
                 end

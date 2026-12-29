@@ -53,7 +53,9 @@ Both implementations use Goto/BLIS-style five-loop blocking:
 5. Threading partitions output columns (GEMM/SYMM/SYRK/SYMM families) or
    independent solution columns/rows (TRMM/TRSM) into disjoint strips; every
    output element is produced by one worker with the same k-ascending order as
-   the serial path, so results are bitwise identical across thread counts.
+   the serial path, and full tiles, edge tiles and scalar tails all use the
+   same fused multiply-add rounding (FMA when the CPU has it), so results are
+   bitwise identical across thread counts.
 6. TRSM uses blocked/recursive triangular solves with packed GEMM trailing
    updates; above `TRSM_REC_MIN` the solve splits recursively (deep-k GEMMs)
    and TRMM recursively splits its triangular multiply. TRSM divides by the

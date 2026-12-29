@@ -1011,8 +1011,10 @@ pub fn Blas3(comptime Real: type) type {
                             const ai = apr_i[i * kcp + k];
                             const br = bpr[k * cnr + j];
                             const bi = bpr_i[k * cnr + j];
-                            sr = fma(R, ar, br, sr) - ai * bi;
-                            si = fma(R, ar, bi, si) + ai * br;
+                            // Same order as the vector microkernel so edge
+                            // tiles round identically across strip layouts.
+                            sr = fma(R, -ai, bi, fma(R, ar, br, sr));
+                            si = fma(R, ai, br, fma(R, ar, bi, si));
                         }
                         const old = crow[j];
                         crow[j] = .{ .re = old.re + sr, .im = old.im + si };
@@ -1652,7 +1654,7 @@ pub fn Blas3(comptime Real: type) type {
             }
             scaleTri(c, ldc, n, beta, upper);
             const r_trans: Trans = if (trans == .no) .transpose else .no;
-            const work = mulCap(mulCap(n, n, MIN_PANEL), k, MIN_PANEL);
+            const work = mulCap(mulCap(n, n, MIN_PANEL), k, MIN_PANEL) / 2; // one triangle per pass
             const ctx1 = GemmCtx{
                 .c = c,
                 .ldc = ldc,
@@ -1794,7 +1796,7 @@ pub fn Blas3(comptime Real: type) type {
             scaleTri(c, ldc, n, beta_t, upper);
             const l_trans: Trans = if (trC) .conjugate else .no;
             const r_trans: Trans = if (trC) .no else .conjugate;
-            const work = mulCap(mulCap(n, n, MIN_PANEL), k, MIN_PANEL);
+            const work = mulCap(mulCap(n, n, MIN_PANEL), k, MIN_PANEL) / 2; // one triangle per pass
             const ctx1 = GemmCtx{
                 .c = c,
                 .ldc = ldc,
@@ -2002,7 +2004,7 @@ pub fn Blas3(comptime Real: type) type {
                 while (j + vw <= n) : (j += vw) {
                     Simd.vstore(dst + j, fma(V, av, Simd.vload(src + j), Simd.vload(dst + j)));
                 }
-                while (j < n) : (j += 1) dst[j] = ops.mulAdd(a, src[j], dst[j]);
+                while (j < n) : (j += 1) dst[j] = fma(Real, a, src[j], dst[j]);
             } else {
                 var j: usize = 0;
                 while (j < n) : (j += 1) dst[j] = ops.mulAdd(a, src[j], dst[j]);
@@ -3115,6 +3117,45 @@ test "blas3 threaded TRMM/TRSM with few RHS (threaded updates)" {
         try xblas.triCheck(T, false, trs, &.{.left}, 600, 8);
         try xblas.triCheck(T, true, trs, &.{.right}, 8, 600);
         try xblas.triCheck(T, false, trs, &.{.right}, 8, 600);
+    }
+}
+
+test "blas3 TRMM/TRSM results are bitwise identical across thread counts" {
+    const allocator = std.testing.allocator;
+    inline for (.{ f64, f32, ComplexF64, ComplexF32 }) |T| {
+        const B = Blas3(T);
+        var ws = try B.Workspace.init(allocator, std.testing.io, 4);
+        defer ws.deinit();
+        const shapes = [_][2]usize{ .{ 200, 100 }, .{ 100, 200 }, .{ 600, 8 }, .{ 700, 90 } };
+        for (shapes) |sh| for ([_]Side{ .left, .right }) |side| for ([_]Uplo{ .lower, .upper }) |uplo| for ([_]bool{ true, false }) |is_trmm| {
+            const m = sh[0];
+            const n = sh[1];
+            const ad = if (side == .left) m else n;
+            const a = try allocator.alloc(T, ad * ad);
+            defer allocator.free(a);
+            const x1 = try allocator.alloc(T, m * n);
+            defer allocator.free(x1);
+            const x4 = try allocator.alloc(T, m * n);
+            defer allocator.free(x4);
+            xblas.fill(T, a, 51);
+            for (0..ad) |i| for (0..ad) |j| {
+                if (i == j) a[i * ad + j] = xblas.scalar(T, 4, 0.5) else {
+                    const z = xblas.cval(T, a[i * ad + j]);
+                    a[i * ad + j] = xblas.scalar(T, z.re / @as(f64, @floatFromInt(ad)), z.im / @as(f64, @floatFromInt(ad)));
+                }
+            };
+            xblas.fill(T, x1, 52);
+            @memcpy(x4, x1);
+            const one = xblas.scalar(T, 1, 0);
+            if (is_trmm) {
+                try B.trmmRaw(&ws, side, uplo, .no, .non_unit, a.ptr, ad, x1.ptr, n, m, n, one, 1);
+                try B.trmmRaw(&ws, side, uplo, .no, .non_unit, a.ptr, ad, x4.ptr, n, m, n, one, 4);
+            } else {
+                try B.trsmRaw(&ws, side, uplo, .no, .non_unit, a.ptr, ad, x1.ptr, n, m, n, one, 1);
+                try B.trsmRaw(&ws, side, uplo, .no, .non_unit, a.ptr, ad, x4.ptr, n, m, n, one, 4);
+            }
+            try std.testing.expectEqualSlices(T, x1, x4);
+        };
     }
 }
 
