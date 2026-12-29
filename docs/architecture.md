@@ -46,6 +46,8 @@ implementations.
 | `native/src/scalar_ops.zig` | Comptime scalar-ops protocol (`ScalarOps(T)`) for generic types |
 | `native/src/pool.zig` | Persistent worker pool for threaded Zig macro-kernel jobs |
 | `native/bench/bench_blas3.zig` | Native Zig benchmark CLI emitting TSV metrics |
+| `native/bench/bench_cases.zig` | Case-driven Zig runner for the library comparison (`benchmark/compare/`) |
+| `benchmark/compare/` | Comparison with other permissively licensed libraries: `compare.jl`, the faer runner, a pinned environment and raw results; run manually, never in CI |
 | `native/examples/usage.zig` | Zig usage example shown in the docs; run in CI |
 | `examples/usage.jl` | Julia usage example shown in the docs; run in CI |
 | `benchmark/bench_blas3.jl` | Runs Julia + OpenBLAS reference + native Zig CLI, merges 1/4-thread tables |

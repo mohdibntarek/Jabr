@@ -92,6 +92,8 @@ jobs:
               case "$file" in
                 docs/*|*.md|LICENSE|scripts/build_docs.jl|scripts/check_docs.jl|scripts/highlight.jl|.github/workflows/docs*.yml)
                   ;; # docs only: covered by docs.yml
+                benchmark/*)
+                  ;; # benchmark harnesses: run manually, never in CI
                 native/*)
                   zig=true ;;
                 src/*|test/*|examples/*|Project.toml|Manifest.toml)

@@ -19,7 +19,9 @@ BLAS-3 implementations in Julia and Zig:
   dual-number type).
 - **Benchmarks:** `benchmark/bench_blas3.jl` compares Julia and Zig at **1 and
   4 threads** against **OpenBLAS** (reference through Julia's standard
-  library, not a package dependency).
+  library, not a package dependency). `benchmark/compare/` compares both
+  against more permissively licensed libraries; see the
+  [library comparison](docs/comparison.md).
 - **Docs and CI:** dependency-free Markdown docs + checker, published to
   [GitHub Pages](https://mohdibntarek.github.io/Jabr/) by a docs workflow
   (with a per-PR docs preview), and a CI workflow for Zig and Julia tests.
@@ -55,9 +57,11 @@ native/
   src/scalar_ops.zig    scalar-ops protocol for generic Zig types
   src/pool.zig          persistent worker pool for threaded kernels
   bench/bench_blas3.zig native Zig benchmark CLI (TSV output)
+  bench/bench_cases.zig case-driven Zig runner for benchmark/compare
   examples/usage.zig    Zig usage example (`zig build example`)
 examples/usage.jl       Julia usage example
 benchmark/bench_blas3.jl Julia + Zig + OpenBLAS orchestration and table
+benchmark/compare/      comparison with other libraries (own environment; run manually)
 docs/
 scripts/check_docs.jl   docs validation (files, fences, links)
 scripts/build_docs.jl   static HTML docs renderer
@@ -267,6 +271,7 @@ values above 1 mean slower than OpenBLAS.
 - [`docs/architecture.md`](docs/architecture.md) — layout, module structure, threading and scalar protocol
 - [`docs/blas3.md`](docs/blas3.md) — kernel contracts, SIMD + generic scalar design, limits
 - [`docs/benchmarking.md`](docs/benchmarking.md) — full 1/4-thread Julia/Zig/OpenBLAS results and methodology
+- [`docs/comparison.md`](docs/comparison.md) — comparison with other permissively licensed BLAS-3/matmul libraries
 
 The rendered docs are published at **https://mohdibntarek.github.io/Jabr/** (built and deployed by
 `.github/workflows/docs.yml` on every push to `main`). Each pull request from
