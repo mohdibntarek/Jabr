@@ -1,0 +1,60 @@
+name: Docs preview cleanup
+
+# Removes a PR's docs preview (gh-pages:preview/PR<n>) once the PR is closed,
+# so stale previews don't pile up. Run it manually to remove the previews of
+# every PR that is no longer open.
+
+on:
+  pull_request:
+    types: [closed]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+# Same group as the deploy jobs in docs.yml: one writer to gh-pages at a time.
+concurrency:
+  group: gh-pages-deploy
+  cancel-in-progress: false
+
+jobs:
+  cleanup:
+    name: Remove PR previews
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Remove previews
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          set -euo pipefail
+          git clone -q --depth=1 --branch gh-pages \
+            "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" pages
+          cd pages
+          if [ -n "${PR_NUMBER}" ]; then
+            stale="PR${PR_NUMBER}"
+          else
+            open=$(gh pr list --repo "$GITHUB_REPOSITORY" --state open --limit 1000 \
+              --json number --jq '.[] | "PR\(.number)"')
+            stale=$(ls preview 2>/dev/null | grep -vxF -f <(printf '%s\n' $open __none__) || true)
+          fi
+          removed=""
+          for d in $stale; do
+            if [ -d "preview/$d" ]; then
+              git rm -r -q "preview/$d"
+              removed="$removed $d"
+            fi
+          done
+          if [ -z "$removed" ]; then
+            echo "No previews to remove."
+            exit 0
+          fi
+          git -c user.name="github-actions[bot]" \
+              -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
+              commit -q -m "Remove docs previews:${removed}"
+          git push -q origin HEAD:gh-pages
+          echo "Removed:${removed}"

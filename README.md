@@ -21,9 +21,9 @@ BLAS-3 implementations in Julia and Zig:
   4 threads** against **OpenBLAS** (reference through Julia's standard
   library, not a package dependency).
 - **Docs and CI:** dependency-free Markdown docs + checker, published to
-  [GitHub Pages](https://mohdibntarek.github.io/Jabr/) by a docs workflow, and
-  a CI workflow for Zig tests (plus a compile-only benchmark build) and Julia
-  tests. Benchmarks are run manually, not in CI.
+  [GitHub Pages](https://mohdibntarek.github.io/Jabr/) by a docs workflow
+  (with a per-PR docs preview), and a CI workflow for Zig and Julia tests.
+  Benchmarks are run manually, not in CI.
 
 **About the name.** *Jabr* comes from *al-jabr* (الجبر, "restoration" or
 "reunion of broken parts"), from the title of Muḥammad ibn Mūsā
@@ -163,7 +163,10 @@ values above 1 mean slower than OpenBLAS.
 - [`docs/benchmarking.md`](docs/benchmarking.md) — full 1/4-thread Julia/Zig/OpenBLAS results and methodology
 
 The rendered docs are published at **https://mohdibntarek.github.io/Jabr/** (built and deployed by
-`.github/workflows/docs.yml` on every push to `main`). To render them locally,
+`.github/workflows/docs.yml` on every push to `main`). Each pull request from
+this repository also gets a preview at
+`https://mohdibntarek.github.io/Jabr/preview/PR<n>/`, linked from a PR comment
+and removed when the PR closes. To render them locally,
 run `julia --startup-file=no scripts/build_docs.jl` and open
 `docs/site/index.html`.
 

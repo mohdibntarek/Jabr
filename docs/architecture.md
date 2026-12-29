@@ -31,7 +31,7 @@ implementations.
                         └──────────────┬───────────────────┘
                                        ▼
                          docs/ + scripts/build_docs.jl
-                         CI (.github/workflows/ci.yml, docs.yml)
+                         CI (.github/workflows/ci.yml, docs.yml, docs-preview-cleanup.yml)
 ```
 
 ## Directory and file responsibilities
@@ -51,8 +51,9 @@ implementations.
 | `docs/` | Markdown documentation (architecture, kernels, benchmarks) |
 | `scripts/check_docs.jl` | Dependency-free docs validation (files, fences, links) |
 | `scripts/build_docs.jl` | Dependency-free static HTML renderer using Julia stdlib `Markdown` |
-| `.github/workflows/ci.yml` | Zig tests + compile-only bench build, Julia tests (benchmarks are not run in CI) |
-| `.github/workflows/docs.yml` | Builds the HTML docs on every push/PR; deploys them to GitHub Pages from `main` |
+| `.github/workflows/ci.yml` | Zig tests (plus a compile-only check of the benchmark CLI) and Julia tests; benchmarks are not run in CI |
+| `.github/workflows/docs.yml` | Builds the HTML docs on every push/PR and publishes them to the `gh-pages` branch: `main` at the site root, same-repository PRs under `preview/PR<n>/` (linked from a PR comment) |
+| `.github/workflows/docs-preview-cleanup.yml` | Removes a PR's docs preview from `gh-pages` when the PR closes (or all closed PRs' previews when run manually) |
 
 ## Julia architecture (`src/`)
 
@@ -146,8 +147,8 @@ native/src/jabr.zig ─► zig build test ─► f32/f64 + f16 + custom Dual + t
 native/bench/bench_blas3.zig ─► zig build bench ─► TSV
 benchmark/bench_blas3.jl ─► Julia + OpenBLAS + Zig TSV ─► Markdown table
 docs/*.md ─► check_docs.jl (links/fences) ─► build_docs.jl ─► docs/site/*.html
-.github/workflows/ci.yml ─► Zig job (tests, bench build) + Julia job (tests)
-.github/workflows/docs.yml ─► build docs/site ─► GitHub Pages (main only)
+.github/workflows/ci.yml ─► Zig tests (+ bench compile check) + Julia tests
+.github/workflows/docs.yml ─► build docs/site ─► gh-pages: / (main), preview/PR<n>/ (PRs)
 ```
 
 OpenBLAS is used only as a benchmark reference through Julia's standard
