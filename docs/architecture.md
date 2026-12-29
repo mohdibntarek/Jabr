@@ -94,7 +94,8 @@ scratch space) and the full BLAS-3 mutating kernel surface:
      Tested with `BigFloat`, `Float16`, and strided views. Element types must
      be closed under `+`, `-`, `*`, `/` (floating-point, complex, `BigFloat`,
      dual numbers…); `Bool`/integer element types are not supported.
-  - Every path applies `α` to `A`'s elements before the dot product,
+  - Every path applies `α` to the packed left operand before the dot
+    product (TRMM/TRSM scale `B`/`X` by `α` up front),
     accumulates with `_fmac` (fused when the CPU has FMA, else unfused; never
     `muladd`, whose per-call-site choice would make rounding depend on the
     thread split), and TRSM divides by the diagonal (no

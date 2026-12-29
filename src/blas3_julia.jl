@@ -186,9 +186,9 @@ end
 Reusable packing buffers for kernels on element type `T`, sized for calls with
 up to `max_threads` threads. For `Float32`/`Float64`/`ComplexF32`/`ComplexF64`
 this allocates one packed-A block per thread (`_mc(T) * _kc(T)` elements,
-about 2.4 MB for `Float64`) plus a shared packed-B buffer of about
-`_kc(T) * (_nc(T) + 2 * max_threads * _nr(T))` elements (about 19 MB for
-`Float64`), so create it once and reuse it. Generic element types allocate
+about 2.4 MB for `Float64`) plus a shared packed-B buffer of
+`_kcp(T) * max(_nc(T) + 2 * max_threads * _nr(T), max_threads * _tri_segcols(T))`
+elements (about 19 MB for `Float64`), so create it once and reuse it. Generic element types allocate
 nothing. A workspace serves one kernel call at a time.
 """
 function Workspace(::Type{T}, max_threads::Integer=1) where {T}

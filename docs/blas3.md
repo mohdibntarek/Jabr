@@ -105,8 +105,21 @@ const MyScalar = struct {
 
 Real-like custom types may omit the four optional complex helpers: `conj` and
 `realPart` then default to the identity. Complex-like types must provide
-`Base`, `fromReal`, and `conj` (and `realPart` for Hermitian diagonal
-projection); the built-in `jabr.Complex(Float)` type implements them all.
+`Base`, `fromReal`, and `conj` (checked at compile time). `realPart` is
+optional: Hermitian diagonal projection falls back to `(a + conj(a)) / 2`.
+The built-in `jabr.Complex(Float)` type implements them all.
+
+## Compatibility notes
+
+- The `SB` blocking constant was removed (Zig `Blas3(T).SB`, Julia
+  `JuliaBlas3.SB`), as were Julia's module-level `MR`/`KC`/`MC`/`NC`; blocking
+  is per element type (`_mr/_kc/_mc/_nc(T)` in Julia). Zig's `Blas3(T)`
+  `MR`/`NR`/`KC`/`MC`/`NC` are derived from the build target, so their values
+  depend on the CPU.
+- Julia packed workspaces (now including `ComplexF32`/`ComplexF64`) hold
+  tens of MB of packing buffers; create one and reuse it. Buffers passed to
+  the inner `Workspace{T}(a, b, max_threads)` constructor must meet the new
+  sizes.
 
 ## Current limits
 
