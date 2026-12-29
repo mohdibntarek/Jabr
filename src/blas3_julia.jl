@@ -1195,7 +1195,8 @@ end
 function _gemm_packed_core!(ctx::_GemmCtx{T}, nt::Int) where {T}
     n = ctx.n
     # Not worth spawning tasks for small products (cf. Zig's MIN_PANEL).
-    if nt > 1 && widemul(ctx.m, n) * ctx.k < _MIN_THREAD_WORK
+    # Triangular modes (SYRK/HERK/...) compute half of C.
+    if nt > 1 && widemul(ctx.m, n) * ctx.k ÷ (ctx.mode == 0 ? 1 : 2) < _MIN_THREAD_WORK
         nt = 1
     end
     if nt <= 1 || n <= 0
@@ -2269,8 +2270,10 @@ function herk!(
     (T <: Complex && trc == 1) &&
         throw(ArgumentError("HERK trans must be 'N' or 'C' for complex scalars"))
     _check_syrk_trans(C, lci, A, lai, ni, ki, trc == 0 ? 0 : 1)
-    ar = convert(real(T), alpha)
-    br = convert(real(T), beta)
+    (isreal(alpha) && isreal(beta)) ||
+        throw(ArgumentError("HERK alpha and beta must be real"))
+    ar = convert(real(T), real(alpha))
+    br = convert(real(T), real(beta))
     a = T(ar); b = T(br)
     nt = _resolve_threads(ws, threads)
     ni == 0 && return C
@@ -2322,8 +2325,9 @@ function her2k!(
     (T <: Complex && trc == 1) &&
         throw(ArgumentError("HER2K trans must be 'N' or 'C' for complex scalars"))
     _check_syr2k_trans(C, lci, A, lai, B, lbi, ni, ki, trc == 0 ? 0 : 1)
+    isreal(beta) || throw(ArgumentError("HER2K beta must be real"))
     a = T(alpha)
-    br = convert(real(T), beta)
+    br = convert(real(T), real(beta))
     b = T(br)
     nt = _resolve_threads(ws, threads)
     ni == 0 && return C

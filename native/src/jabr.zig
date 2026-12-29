@@ -1282,6 +1282,10 @@ pub fn Blas3(comptime Real: type) type {
             return @min(requested, ws.max_threads);
         }
 
+        /// Saturation value for work estimates (`mulCap(.., sat)`): an
+        /// overflowing product must still compare as "large" after `/ 2`.
+        const sat: usize = std.math.maxInt(usize);
+
         inline fn mulCap(a: usize, b: usize, cap: usize) usize {
             return std.math.mul(usize, a, b) catch cap;
         }
@@ -1399,7 +1403,7 @@ pub fn Blas3(comptime Real: type) type {
                     .ap_base = ws.a.ptr,
                     .bp_base = ws.b.ptr,
                 };
-                launchGemm(ws, bp.threads, mulCap(mulCap(m, n, MIN_PANEL), k, MIN_PANEL), n, &full);
+                launchGemm(ws, bp.threads, mulCap(mulCap(m, n, sat), k, sat), n, &full);
                 return;
             }
             // The packed-B region only holds `bp.cols` columns (a per-worker
@@ -1465,7 +1469,7 @@ pub fn Blas3(comptime Real: type) type {
                 return;
             }
             scaleFull(c, ldc, m, n, beta);
-            const work = mulCap(mulCap(m, n, MIN_PANEL), k, MIN_PANEL);
+            const work = mulCap(mulCap(m, n, sat), k, sat);
             const ctx = GemmCtx{
                 .c = c,
                 .ldc = ldc,
@@ -1593,7 +1597,7 @@ pub fn Blas3(comptime Real: type) type {
             }
             scaleTri(c, ldc, n, beta, upper);
             const b_trans: Trans = if (trans == .no) .transpose else .no;
-            const work = mulCap(mulCap(n, n, MIN_PANEL), k, MIN_PANEL) / 2;
+            const work = mulCap(mulCap(n, n, sat), k, sat) / 2;
             const ctx = GemmCtx{
                 .c = c,
                 .ldc = ldc,
@@ -1678,7 +1682,7 @@ pub fn Blas3(comptime Real: type) type {
             }
             scaleTri(c, ldc, n, beta, upper);
             const r_trans: Trans = if (trans == .no) .transpose else .no;
-            const work = mulCap(mulCap(n, n, MIN_PANEL), k, MIN_PANEL) / 2; // one triangle per pass
+            const work = mulCap(mulCap(n, n, sat), k, sat) / 2; // one triangle per pass
             const ctx1 = GemmCtx{
                 .c = c,
                 .ldc = ldc,
@@ -1758,7 +1762,7 @@ pub fn Blas3(comptime Real: type) type {
             scaleTri(c, ldc, n, beta_t, upper);
             const l_trans: Trans = if (trC) .conjugate else .no;
             const r_trans: Trans = if (trC) .no else .conjugate;
-            const work = mulCap(mulCap(n, n, MIN_PANEL), k, MIN_PANEL) / 2;
+            const work = mulCap(mulCap(n, n, sat), k, sat) / 2;
             const ctx = GemmCtx{
                 .c = c,
                 .ldc = ldc,
@@ -1820,7 +1824,7 @@ pub fn Blas3(comptime Real: type) type {
             scaleTri(c, ldc, n, beta_t, upper);
             const l_trans: Trans = if (trC) .conjugate else .no;
             const r_trans: Trans = if (trC) .no else .conjugate;
-            const work = mulCap(mulCap(n, n, MIN_PANEL), k, MIN_PANEL) / 2; // one triangle per pass
+            const work = mulCap(mulCap(n, n, sat), k, sat) / 2; // one triangle per pass
             const ctx1 = GemmCtx{
                 .c = c,
                 .ldc = ldc,
@@ -1899,7 +1903,7 @@ pub fn Blas3(comptime Real: type) type {
             scaleFull(c, ldc, m, n, beta);
             const upper = uplo == .upper;
             const sym: SymKind = if (herm) .hermitian else .symmetric;
-            const work = mulCap(mulCap(m, n, MIN_PANEL), adim, MIN_PANEL);
+            const work = mulCap(mulCap(m, n, sat), adim, sat);
             const ctx = if (side == .left) GemmCtx{
                 .c = c,
                 .ldc = ldc,
@@ -2768,7 +2772,7 @@ pub fn Blas3(comptime Real: type) type {
             req: usize,
         ) void {
             const side_left = side == .left;
-            const work = mulCap(mulCap(m, n, MIN_PANEL), if (side_left) m else n, MIN_PANEL) / 2;
+            const work = mulCap(mulCap(m, n, sat), if (side_left) m else n, sat) / 2;
             var t = effectiveThreads(ws, req, work, if (side_left) n else m);
             var serial_bp = BPack{ .ptr = ws.b.ptr, .cols = NC };
             // Too few RHS columns (left) or rows (right) to split well: solve

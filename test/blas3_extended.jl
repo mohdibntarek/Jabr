@@ -186,7 +186,7 @@ function _ext_check_rank2(T, kind::Symbol, uplo::Char, tr::Char, n, k, alpha, be
     C = _ext_padded(T, n, n, ldc, 23)
     if iszero(beta)
         for i in 0:(n - 1)
-            for j in 0:(uplo == 'L' ? i : (n - 1))
+            for j in (uplo == 'L' ? (0:i) : (i:(n - 1)))
                 C[i * ldc + j + 1] = T(NaN)
             end
         end
@@ -525,6 +525,8 @@ end
     @test_throws ArgumentError JB.syrk!(wsc, vc, 2, vc, 2, 2, 2; trans='C')
     @test_throws ArgumentError JB.syr2k!(wsc, vc, 2, vc, 2, vc, 2, 2, 2; trans='C')
     @test_throws ArgumentError JB.herk!(wsc, vc, 2, vc, 2, 2, 2; trans='T')
+    @test_throws ArgumentError JB.herk!(wsc, vc, 2, vc, 2, 2, 2, 1.0 + 0.5im, 0.0)
+    @test_throws ArgumentError JB.her2k!(wsc, vc, 2, vc, 2, vc, 2, 2, 2, 1.0, 0.5im)
     @test_throws ArgumentError JB.her2k!(wsc, vc, 2, vc, 2, vc, 2, 2, 2; trans='T')
     @test_throws ArgumentError JB.symm!(ws, v, 2, v, 2, v, 2, 2, 2; side='X')
     @test_throws ArgumentError JB.hemm!(ws, v, 2, v, 2, v, 2, 2, 2; uplo='X')

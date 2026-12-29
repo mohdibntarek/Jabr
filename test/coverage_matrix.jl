@@ -74,7 +74,9 @@ const SMALL_TRSM = ((0, 3), (3, 0), (1, 1), (5, 3), (9, 2))
 
 function big_shapes(::Type{T}) where {T}
     mc, nc, kc = JB._mc(T), JB._nc(T), JB._kc(T)
-    big_gemm = ((mc + 7, 13, 9), (13, nc + 9, 9), (13, 17, kc + 5), (128, 256, 128))
+    # (mc + 7, nc + 9, kc + 5) crosses the MC, NC and KC boundaries in one call.
+    big_gemm = ((mc + 7, 13, 9), (13, nc + 9, 9), (13, 17, kc + 5), (128, 256, 128),
+                (mc + 7, nc + 9, kc + 5))
     big_syrk = ((mc + 7, 13), (nc + 9, 1), (13, kc + 3), (256, 63))
     # (NB + 5, nc + 5): left-side threaded TRSM/TRMM with nrhs > NC (multi-chunk).
     big_trsm = ((NB + 5, 13), (3 * NB + 7, 9), (3 * NB + 7, 64), (NB + 5, nc + 5))
