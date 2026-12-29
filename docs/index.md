@@ -17,12 +17,14 @@ threads, and dependency-free docs/CI. Source code: https://github.com/mohdibntar
 
 ## Installation
 
-**Julia 1.12+.** Clone the repository and add it to your Julia environment by
-path:
+Clone the repository once; both the Julia and Zig instructions below use this
+same clone:
 
 ```sh
 git clone https://github.com/mohdibntarek/Jabr.git
 ```
+
+**Julia 1.12+.** Add the clone to your Julia environment by path:
 
 ```julia
 using Pkg
@@ -38,14 +40,15 @@ julia --startup-file=no --project=. -e 'using Pkg; Pkg.instantiate(); using Jabr
 ```
 
 > The repository uses Git's SHA-256 object format, so clone it with the `git`
-> CLI rather than `Pkg.add(url=...)`, whose libgit2 backend does not support
-> SHA-256 repositories.
+> CLI (version 2.29 or later, the first with SHA-256 support) rather than
+> `Pkg.add(url=...)`, whose libgit2 backend does not support SHA-256
+> repositories.
 
 **Zig 0.17+.** The Zig implementation is a source module rather than a
-packaged dependency. Clone the repository and build from `native/`:
+packaged dependency. From the directory where you ran `git clone`, build from
+`native/`:
 
 ```sh
-git clone https://github.com/mohdibntarek/Jabr.git
 cd Jabr/native
 zig build test
 zig build example

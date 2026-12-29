@@ -38,42 +38,9 @@ only `std`; the benchmark and docs checker use Julia `Base`/`Test`/stdlib only.
 
 ## Installation
 
-**Julia 1.12+.** Clone the repository and add it to your Julia environment by
-path:
-
-```sh
-git clone https://github.com/mohdibntarek/Jabr.git
-```
-
-```julia
-using Pkg
-Pkg.develop(path="/path/to/Jabr")
-using Jabr.JuliaBlas3
-```
-
-Or run directly against the repository's project:
-
-```sh
-cd Jabr
-julia --startup-file=no --project=. -e 'using Pkg; Pkg.instantiate(); using Jabr.JuliaBlas3'
-```
-
-> The repository uses Git's SHA-256 object format, so clone it with the `git`
-> CLI rather than `Pkg.add(url=...)`, whose libgit2 backend does not support
-> SHA-256 repositories.
-
-**Zig 0.17+.** The Zig implementation is a source module rather than a
-packaged dependency. Clone the repository and build from `native/`:
-
-```sh
-git clone https://github.com/mohdibntarek/Jabr.git
-cd Jabr/native
-zig build test
-zig build example
-```
-
-To use the Zig library from another project, add `native/src/jabr.zig` as a
-module named `jabr` in your `build.zig` (see `native/build.zig` for an example).
+Requires Julia 1.12+ and/or Zig 0.17+, plus git 2.29+ to clone (the repository
+uses Git's SHA-256 object format). See [Installation](docs/index.md#installation)
+in the docs for step-by-step instructions.
 
 ## Layout
 
