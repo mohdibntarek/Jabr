@@ -1181,6 +1181,8 @@ function _gemm_packed_core!(ctx::_GemmCtx{T}, nt::Int) where {T}
     return nothing
 end
 
+const _ROW_SPLIT_MIN_WORK = 1 << 17
+
 # Tall-skinny plain GEMM: too few column strips for `nt` workers, so split
 # rows instead. Each task packs its own copy of the (narrow) B panel into a
 # private slot. Triangular stores and symmetric A reads use absolute row
@@ -1188,6 +1190,8 @@ end
 # (doing nothing) when the split does not apply.
 function _gemm_row_split!(ctx::_GemmCtx{T}, nt::Int) where {T}
     (ctx.mode == 0 && !ctx.asym) || return false
+    # Not worth spawning tasks for small products (cf. Zig's MIN_PANEL).
+    widemul(ctx.m, ctx.n) * ctx.k >= _ROW_SPLIT_MIN_WORK || return false
     MRv, NRv = _mr(T), _nr(T)
     want = min(nt, ctx.m ÷ MRv)
     want >= 2 || return false
