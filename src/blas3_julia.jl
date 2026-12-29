@@ -989,10 +989,11 @@ function _gemm_strip_worker_cplx!(
     jc = 0
     while jc < ctx.n
         nj = min(NCv, ctx.n - jc)
-        sw = _align_up(cld(nj, nworkers), NRv)
-        c0 = worker * sw
-        if c0 < nj
-            c1 = min(nj, c0 + sw)
+        sc0, sc1 = _strip_range(ctx, jc, nj, worker, nworkers, NRv)
+        # Balanced triangular strips can exceed the fixed slot: process them
+        # in slot-wide sub-strips.
+        for c0 in sc0:bstride:(sc1 - 1)
+            c1 = min(sc1, c0 + bstride)
             wnj = c1 - c0
             bprC = _padd(ctx.bp, worker * KCPT * bstride)
             bprR = _as_realptr(R, bprC)
@@ -1076,6 +1077,46 @@ function _gemm_strip_worker_cplx!(
     return nothing
 end
 
+# Columns [c0, c1) of the NC panel at `jc` owned by `worker`. Full GEMM uses
+# equal NR-aligned strips. Triangular stores (SYRK/HERK/..., mode 1 lower /
+# 2 upper) do uneven work per column (m - j or j + 1 rows), so their
+# NR-aligned strips are sized for equal work instead. Packed-B slots stay per
+# worker (worker * KCPT * bstride): workers move through the NC panels
+# unsynchronized, so slots must not depend on the panel.
+function _strip_range(ctx::_GemmCtx, jc::Int, nj::Int, worker::Int, nworkers::Int, NRv::Int)
+    if ctx.mode == 0 || nworkers == 1
+        sw = _align_up(cld(nj, nworkers), NRv)
+        c0 = min(nj, worker * sw)
+        return c0, min(nj, c0 + sw)
+    end
+    return _tri_bound(ctx, jc, nj, worker, nworkers, NRv),
+           _tri_bound(ctx, jc, nj, worker + 1, nworkers, NRv)
+end
+
+@inline _col_work(ctx::_GemmCtx, col::Int) =
+    Int128(ctx.mode == 1 ? max(ctx.m - col, 0) : min(col + 1, ctx.m))
+
+# Smallest NR-aligned column c (or nj) whose panel prefix holds at least
+# t/nworkers of the panel's triangular work.
+function _tri_bound(ctx::_GemmCtx, jc::Int, nj::Int, t::Int, nworkers::Int, NRv::Int)
+    t == 0 && return 0
+    t >= nworkers && return nj
+    total = zero(Int128)
+    for j in 0:(nj - 1)
+        total += _col_work(ctx, jc + j)
+    end
+    acc = zero(Int128)
+    c = 0
+    while c < nj
+        acc * nworkers >= total * t && return c
+        for j in c:(min(c + NRv, nj) - 1)
+            acc += _col_work(ctx, jc + j)
+        end
+        c += NRv
+    end
+    return nj
+end
+
 function _gemm_strip_worker!(::Type{T}, ctx::_GemmCtx{T}, worker::Int, nworkers::Int) where {T}
     if _is_complex_fast(T)
         _gemm_strip_worker_cplx!(T, ctx, worker, nworkers)
@@ -1092,10 +1133,11 @@ function _gemm_strip_worker!(::Type{T}, ctx::_GemmCtx{T}, worker::Int, nworkers:
     jc = 0
     while jc < ctx.n
         nj = min(NCv, ctx.n - jc)
-        sw = _align_up(cld(nj, nworkers), NRv)
-        c0 = worker * sw
-        if c0 < nj
-            c1 = min(nj, c0 + sw)
+        sc0, sc1 = _strip_range(ctx, jc, nj, worker, nworkers, NRv)
+        # Balanced triangular strips can exceed the fixed slot: process them
+        # in slot-wide sub-strips.
+        for c0 in sc0:bstride:(sc1 - 1)
+            c1 = min(sc1, c0 + bstride)
             wnj = c1 - c0
             bpw = _padd(ctx.bp, worker * KCPT * bstride)
             apr = _padd(ctx.ap, worker * MCv * KCPT)

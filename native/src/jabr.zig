@@ -1045,10 +1045,13 @@ pub fn Blas3(comptime Real: type) type {
                 var jc: usize = 0;
                 while (jc < g.n) : (jc += NC) {
                     const nj = @min(NC, g.n - jc);
-                    const sw = alignUp((nj + nworkers - 1) / nworkers, NR);
-                    const c0 = worker * sw;
-                    if (c0 < nj) {
-                        const c1 = @min(nj, c0 + sw);
+                    const sr = stripRange(g, jc, nj, worker, nworkers);
+                    // Balanced triangular strips can exceed the fixed slot:
+                    // process them in slot-wide sub-strips.
+                    var s0 = sr.c0;
+                    while (s0 < sr.c1) : (s0 += bstride) {
+                        const c0 = s0;
+                        const c1 = @min(sr.c1, s0 + bstride);
                         const wnj = c1 - c0;
                         const bprc = g.bp_base + worker * KCP * bstride;
                         const aprc = g.ap_base + worker * MC * KCP;
@@ -1119,6 +1122,44 @@ pub fn Blas3(comptime Real: type) type {
             }
         } else struct {};
 
+        const StripRange = struct { c0: usize, c1: usize };
+
+        /// Columns [c0, c1) of the NC panel at `jc` owned by `worker`. Full
+        /// GEMM uses equal NR-aligned strips. Triangular stores (SYRK/HERK/...)
+        /// do uneven work per column (lower: m - j rows, upper: j + 1), so
+        /// their NR-aligned strips are sized for equal work instead. Packed-B
+        /// slots stay per worker (`worker * KCP * bstride`): workers move
+        /// through the NC panels unsynchronized, so slots must not depend on
+        /// the panel.
+        fn stripRange(g: *const GemmCtx, jc: usize, nj: usize, worker: usize, nworkers: usize) StripRange {
+            if (g.mode == .full or nworkers == 1) {
+                const sw = alignUp((nj + nworkers - 1) / nworkers, NR);
+                const c0 = @min(nj, worker * sw);
+                return .{ .c0 = c0, .c1 = @min(nj, c0 + sw) };
+            }
+            return .{ .c0 = triBound(g, jc, nj, worker, nworkers), .c1 = triBound(g, jc, nj, worker + 1, nworkers) };
+        }
+
+        inline fn colWork(g: *const GemmCtx, col: usize) u128 {
+            return if (g.mode == .lower) g.m -| col else @min(col + 1, g.m);
+        }
+
+        /// Smallest NR-aligned column c (or nj) whose prefix of the panel holds
+        /// at least t/nworkers of the panel's triangular work.
+        fn triBound(g: *const GemmCtx, jc: usize, nj: usize, t: usize, nworkers: usize) usize {
+            if (t == 0) return 0;
+            if (t >= nworkers) return nj;
+            var total: u128 = 0;
+            for (0..nj) |j| total += colWork(g, jc + j);
+            var acc: u128 = 0;
+            var c: usize = 0;
+            while (c < nj) : (c += NR) {
+                if (acc * nworkers >= total * t) return c;
+                for (c..@min(c + NR, nj)) |j| acc += colWork(g, jc + j);
+            }
+            return nj;
+        }
+
         fn gemmStrip(g: *const GemmCtx, worker: usize, nworkers: usize) void {
             if (comptime is_cplx) {
                 CplxImpl.gemmStripC(g, worker, nworkers);
@@ -1128,10 +1169,13 @@ pub fn Blas3(comptime Real: type) type {
             var jc: usize = 0;
             while (jc < g.n) : (jc += NC) {
                 const nj = @min(NC, g.n - jc);
-                const sw = alignUp((nj + nworkers - 1) / nworkers, nr);
-                const c0 = worker * sw;
-                if (c0 < nj) {
-                    const c1 = @min(nj, c0 + sw);
+                const sr = stripRange(g, jc, nj, worker, nworkers);
+                // Balanced triangular strips can exceed the fixed slot:
+                // process them in slot-wide sub-strips.
+                var s0 = sr.c0;
+                while (s0 < sr.c1) : (s0 += bstride) {
+                    const c0 = s0;
+                    const c1 = @min(sr.c1, s0 + bstride);
                     const wnj = c1 - c0;
                     const bpr = g.bp_base + worker * KCP * bstride;
                     const apr = g.ap_base + worker * MC * KCP;
@@ -3184,6 +3228,34 @@ test "blas3 TRMM/TRSM results are bitwise identical across thread counts" {
             }
             try std.testing.expectEqualSlices(T, x1, x4);
         };
+    }
+}
+
+test "blas3 threaded SYRK/HERK spanning several NC panels match serial (balanced strips)" {
+    const allocator = std.testing.allocator;
+    inline for (.{ f64, ComplexF64 }) |T| {
+        const B = Blas3(T);
+        var ws = try B.Workspace.init(allocator, std.testing.io, 4);
+        defer ws.deinit();
+        const n: usize = B.NC + 77;
+        const k: usize = 24;
+        const a = try allocator.alloc(T, n * k);
+        defer allocator.free(a);
+        const c1 = try allocator.alloc(T, n * n);
+        defer allocator.free(c1);
+        const c4 = try allocator.alloc(T, n * n);
+        defer allocator.free(c4);
+        xblas.fill(T, a, 61);
+        for ([_]Uplo{ .lower, .upper }) |uplo| {
+            @memset(c1, xblas.scalar(T, 0, 0));
+            try B.syrkRaw(&ws, uplo, .no, c1.ptr, n, a.ptr, k, n, k, xblas.scalar(T, 1, 0), xblas.scalar(T, 0, 0), 1);
+            // Repeat: a packed-B slot race would show up as run-to-run noise.
+            for (0..3) |_| {
+                @memset(c4, xblas.scalar(T, 0, 0));
+                try B.syrkRaw(&ws, uplo, .no, c4.ptr, n, a.ptr, k, n, k, xblas.scalar(T, 1, 0), xblas.scalar(T, 0, 0), 4);
+                try std.testing.expectEqualSlices(T, c1, c4);
+            }
+        }
     }
 }
 

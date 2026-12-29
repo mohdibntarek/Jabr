@@ -478,6 +478,24 @@ end
         @test X1 == X4
     end
 
+    # Threaded SYRK/HERK with balanced triangular strips across several NC
+    # panels: bitwise equal to serial, repeatedly (guards packed-B slot races).
+    for T in (Float64, ComplexF64)
+        n = JB._nc(T) + 77; k = JB._kc(T) + 9
+        A = [T(sin(i)) for i in 1:n*k]
+        for uplo in ('L', 'U')
+            C1 = zeros(T, n * n)
+            T <: Complex ? JB.herk!(_ext_ws(T), C1, n, A, k, n, k; uplo=uplo, threads=1) :
+                           JB.syrk!(_ext_ws(T), C1, n, A, k, n, k; uplo=uplo, threads=1)
+            for _ in 1:3
+                C4 = zeros(T, n * n)
+                T <: Complex ? JB.herk!(_ext_ws(T), C4, n, A, k, n, k; uplo=uplo, threads=4) :
+                               JB.syrk!(_ext_ws(T), C4, n, A, k, n, k; uplo=uplo, threads=4)
+                @test C1 == C4
+            end
+        end
+    end
+
     # Threaded right-side TRSM/TRMM row-split path. Each task owns only an
     # NB_TRSM-wide packed-B slot while its GEMM updates span many more
     # columns; this used to overflow into neighbouring tasks' slots.
