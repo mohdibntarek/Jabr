@@ -39,6 +39,78 @@ pub const Error = error{
     InvalidArgument,
 };
 
+/// Required element span of a row-major `rows x cols` view with row stride `ld`.
+fn matrixViewRequiredLen(rows: usize, ld: usize, cols: usize) Error!usize {
+    if (rows == 0 or cols == 0) return 0;
+    if (ld < cols) return error.DimensionMismatch;
+    const row_span = std.math.mul(usize, rows - 1, ld) catch return error.DimensionMismatch;
+    return std.math.add(usize, row_span, cols) catch return error.DimensionMismatch;
+}
+
+fn MatrixViewImpl(comptime T: type, comptime is_const: bool) type {
+    const Data = if (is_const) []const T else []T;
+    return struct {
+        data: Data,
+        rows: usize,
+        cols: usize,
+        ld: usize,
+
+        const Self = @This();
+
+        /// Create a dense row-major view (`ld = cols`).
+        pub fn init(data: Data, rows: usize, cols: usize) Error!Self {
+            return initWithLd(data, rows, cols, cols);
+        }
+
+        /// Create a row-major view with an explicit leading dimension.
+        pub fn initWithLd(data: Data, rows: usize, cols: usize, ld: usize) Error!Self {
+            if (ld < cols) return error.DimensionMismatch;
+            const need = try matrixViewRequiredLen(rows, ld, cols);
+            if (data.len < need) return error.DimensionMismatch;
+            return .{ .data = data, .rows = rows, .cols = cols, .ld = ld };
+        }
+
+        /// Zero-copy submatrix starting at 0-based `(r0, c0)`.
+        pub fn sub(self: Self, r0: usize, c0: usize, rows: usize, cols: usize) Error!Self {
+            if (r0 > self.rows or rows > self.rows - r0) return error.DimensionMismatch;
+            if (c0 > self.cols or cols > self.cols - c0) return error.DimensionMismatch;
+            if (self.ld < cols) return error.DimensionMismatch;
+            const need = try matrixViewRequiredLen(rows, self.ld, cols);
+            if (need == 0) {
+                return .{ .data = self.data[0..0], .rows = rows, .cols = cols, .ld = self.ld };
+            }
+            const row_off = std.math.mul(usize, r0, self.ld) catch return error.DimensionMismatch;
+            const off = std.math.add(usize, row_off, c0) catch return error.DimensionMismatch;
+            if (off > self.data.len or need > self.data.len - off) return error.DimensionMismatch;
+            return .{ .data = self.data[off .. off + need], .rows = rows, .cols = cols, .ld = self.ld };
+        }
+
+        pub fn at(self: Self, i: usize, j: usize) Error!T {
+            if (i >= self.rows or j >= self.cols) return error.DimensionMismatch;
+            return self.data[i * self.ld + j];
+        }
+
+        pub fn asConst(self: Self) ConstMatrixView(T) {
+            return ConstMatrixView(T){
+                .data = self.data,
+                .rows = self.rows,
+                .cols = self.cols,
+                .ld = self.ld,
+            };
+        }
+    };
+}
+
+/// Mutable row-major matrix view over a slice (`data[i * ld + j]`).
+pub fn MatrixView(comptime T: type) type {
+    return MatrixViewImpl(T, false);
+}
+
+/// Read-only companion of `MatrixView`.
+pub fn ConstMatrixView(comptime T: type) type {
+    return MatrixViewImpl(T, true);
+}
+
 /// Whether the target has hardware fused multiply-add.
 pub const has_fma = switch (builtin.cpu.arch) {
     .x86, .x86_64 => std.Target.x86.featureSetHas(builtin.cpu.features, .fma),
@@ -686,6 +758,14 @@ pub fn Blas3(comptime Real: type) type {
                     .max_threads = mt,
                     .pool = p,
                 };
+            }
+
+            /// Create a workspace sized to `std.Thread.getCpuCount()`, capped at
+            /// `jabr.max_workers`.
+            pub fn initDefault(allocator: std.mem.Allocator, io: std.Io) Error!Workspace {
+                const cpus = std.Thread.getCpuCount() catch 1;
+                const mt = @min(@max(cpus, 1), pool.max_workers);
+                return init(allocator, io, mt);
             }
 
             /// Worker threads available to kernel calls (caller included), after
@@ -3024,6 +3104,226 @@ pub fn Blas3(comptime Real: type) type {
         ) Error!void {
             return trsmRaw(ws, .left, .upper, .no, .non_unit, u, ldu, x, ldx, n, nrhs, alpha, threads);
         }
+
+        // ------------------------------------------------------------------
+        // Ergonomic (sugar) API
+        // ------------------------------------------------------------------
+
+        const default_alpha: Real = ops.one();
+        const default_beta: Real = ops.zero();
+
+        pub const GemmOptions = struct {
+            alpha: Real = default_alpha,
+            beta: Real = default_beta,
+            trans_a: bool = false,
+            trans_b: bool = false,
+            threads: usize = 1,
+        };
+
+        pub const SyrkOptions = struct {
+            uplo: Uplo = .lower,
+            trans: bool = false,
+            alpha: Real = default_alpha,
+            beta: Real = default_beta,
+            threads: usize = 1,
+        };
+
+        pub const TrsmOptions = struct {
+            side: Side = .left,
+            uplo: Uplo = .lower,
+            transa: Trans = .no,
+            diag: Diag = .non_unit,
+            alpha: Real = default_alpha,
+            threads: usize = 1,
+        };
+
+        pub const TrmmOptions = TrsmOptions;
+
+        fn requireMutableView(comptime ViewType: type, comptime name: []const u8) void {
+            if (ViewType != MatrixView(Real)) {
+                @compileError(name ++ " must be a mutable jabr.MatrixView(" ++
+                    @typeName(Real) ++ "), got " ++ @typeName(ViewType));
+            }
+        }
+
+        fn requireAnyView(comptime ViewType: type, comptime name: []const u8) void {
+            if (ViewType != MatrixView(Real) and ViewType != ConstMatrixView(Real)) {
+                @compileError(name ++ " must be a jabr.MatrixView(" ++
+                    @typeName(Real) ++ ") or ConstMatrixView, got " ++ @typeName(ViewType));
+            }
+        }
+
+        fn validateView(v: anytype) Error!void {
+            if (v.ld < v.cols) return error.DimensionMismatch;
+            const need = try matrixViewRequiredLen(v.rows, v.ld, v.cols);
+            if (v.data.len < need) return error.DimensionMismatch;
+        }
+
+        /// C = alpha * op(A) * op(B) + beta * C on matrix views.
+        pub fn gemm(
+            ws: *Workspace,
+            c: anytype,
+            a: anytype,
+            b: anytype,
+            options: GemmOptions,
+        ) Error!void {
+            comptime requireMutableView(@TypeOf(c), "gemm c");
+            comptime requireAnyView(@TypeOf(a), "gemm a");
+            comptime requireAnyView(@TypeOf(b), "gemm b");
+            try validateView(c);
+            try validateView(a);
+            try validateView(b);
+
+            const m = c.rows;
+            const n = c.cols;
+            const a_rows = if (options.trans_a) a.cols else a.rows;
+            const a_cols = if (options.trans_a) a.rows else a.cols;
+            const b_rows = if (options.trans_b) b.cols else b.rows;
+            const b_cols = if (options.trans_b) b.rows else b.cols;
+            if (a_rows != m or b_rows != a_cols or b_cols != n) return error.DimensionMismatch;
+            const k = a_cols;
+            const req = try resolveThreads(ws, options.threads);
+            if (m == 0 or n == 0) return;
+            if (k == 0 or ops.isZero(options.alpha)) {
+                scaleFull(c.data.ptr, c.ld, m, n, options.beta);
+                return;
+            }
+            const ta: Trans = if (options.trans_a) .transpose else .no;
+            const tb: Trans = if (options.trans_b) .transpose else .no;
+            try gemmRaw(
+                ws,
+                ta,
+                tb,
+                c.data.ptr,
+                c.ld,
+                a.data.ptr,
+                a.ld,
+                b.data.ptr,
+                b.ld,
+                m,
+                n,
+                k,
+                options.alpha,
+                options.beta,
+                req,
+            );
+        }
+
+        /// C = alpha * op(A) * op(A)^T + beta * C on the selected triangle.
+        pub fn syrk(
+            ws: *Workspace,
+            c: anytype,
+            a: anytype,
+            options: SyrkOptions,
+        ) Error!void {
+            comptime requireMutableView(@TypeOf(c), "syrk c");
+            comptime requireAnyView(@TypeOf(a), "syrk a");
+            try validateView(c);
+            try validateView(a);
+            if (c.rows != c.cols) return error.DimensionMismatch;
+            const n = c.rows;
+            const a_rows = if (options.trans) a.cols else a.rows;
+            const a_cols = if (options.trans) a.rows else a.cols;
+            if (a_rows != n) return error.DimensionMismatch;
+            const k = a_cols;
+            const req = try resolveThreads(ws, options.threads);
+            if (n == 0) return;
+            if (k == 0 or ops.isZero(options.alpha)) {
+                scaleTri(c.data.ptr, c.ld, n, options.beta, options.uplo == .upper);
+                return;
+            }
+            const tr: Trans = if (options.trans) .transpose else .no;
+            try syrkRaw(
+                ws,
+                options.uplo,
+                tr,
+                c.data.ptr,
+                c.ld,
+                a.data.ptr,
+                a.ld,
+                n,
+                k,
+                options.alpha,
+                options.beta,
+                req,
+            );
+        }
+
+        /// Solve op(T) * X = alpha * X in place on the selected side/triangle.
+        pub fn trsm(
+            ws: *Workspace,
+            t: anytype,
+            x: anytype,
+            options: TrsmOptions,
+        ) Error!void {
+            comptime requireAnyView(@TypeOf(t), "trsm t");
+            comptime requireMutableView(@TypeOf(x), "trsm x");
+            try validateView(t);
+            try validateView(x);
+            const m = x.rows;
+            const n = x.cols;
+            const ad = if (options.side == .left) m else n;
+            if (t.rows != ad or t.cols != ad) return error.DimensionMismatch;
+            const req = try resolveThreads(ws, options.threads);
+            if (m == 0 or n == 0) return;
+            if (ops.isZero(options.alpha)) {
+                scaleFull(x.data.ptr, x.ld, m, n, ops.zero());
+                return;
+            }
+            try trsmRaw(
+                ws,
+                options.side,
+                options.uplo,
+                options.transa,
+                options.diag,
+                t.data.ptr,
+                t.ld,
+                x.data.ptr,
+                x.ld,
+                m,
+                n,
+                options.alpha,
+                req,
+            );
+        }
+
+        /// X = alpha * op(T) * X in place on the selected side/triangle.
+        pub fn trmm(
+            ws: *Workspace,
+            t: anytype,
+            x: anytype,
+            options: TrmmOptions,
+        ) Error!void {
+            comptime requireAnyView(@TypeOf(t), "trmm t");
+            comptime requireMutableView(@TypeOf(x), "trmm x");
+            try validateView(t);
+            try validateView(x);
+            const m = x.rows;
+            const n = x.cols;
+            const ad = if (options.side == .left) m else n;
+            if (t.rows != ad or t.cols != ad) return error.DimensionMismatch;
+            const req = try resolveThreads(ws, options.threads);
+            if (m == 0 or n == 0) return;
+            if (ops.isZero(options.alpha)) {
+                scaleFull(x.data.ptr, x.ld, m, n, ops.zero());
+                return;
+            }
+            try trmmRaw(
+                ws,
+                options.side,
+                options.uplo,
+                options.transa,
+                options.diag,
+                t.data.ptr,
+                t.ld,
+                x.data.ptr,
+                x.ld,
+                m,
+                n,
+                options.alpha,
+                req,
+            );
+        }
     };
 }
 
@@ -4358,5 +4658,590 @@ test "blas3 threaded right-side TRMM/TRSM wider than a worker's B slot" {
         const trs: []const Trans = if (T == ComplexF64) &.{ .no, .conjugate } else &.{ .no, .transpose };
         try xblas.triCheck(T, true, trs, &.{.right}, 64, n);
         try xblas.triCheck(T, false, trs, &.{.right}, 64, n);
+    }
+}
+
+// ----------------------------------------------------------------------------
+// Ergonomic (sugar) API and MatrixView tests
+// ----------------------------------------------------------------------------
+
+test "matrix views: init, subviews, validation" {
+    var buf = [_]f64{ 1, 2, 99, 3, 4, 99, 5, 6, 99 };
+    const V = MatrixView(f64);
+    const v = try V.initWithLd(&buf, 3, 2, 3);
+    try std.testing.expectEqual(@as(usize, 3), v.rows);
+    try std.testing.expectEqual(@as(usize, 2), v.cols);
+    try std.testing.expectEqual(@as(usize, 3), v.ld);
+    try std.testing.expectEqual(@as(f64, 1), try v.at(0, 0));
+    try std.testing.expectEqual(@as(f64, 4), try v.at(1, 1));
+    try std.testing.expectEqual(@as(f64, 6), try v.at(2, 1));
+
+    const s = try v.sub(1, 0, 2, 2);
+    try std.testing.expectEqual(@as(usize, 2), s.rows);
+    try std.testing.expectEqual(@as(usize, 3), s.ld);
+    try std.testing.expectEqual(@as(f64, 3), try s.at(0, 0));
+    try std.testing.expectEqual(@as(f64, 5), try s.at(1, 0));
+    try std.testing.expectEqual(@as(f64, 6), try s.at(1, 1));
+    try std.testing.expectError(error.DimensionMismatch, s.at(2, 0));
+
+    const cv = v.asConst();
+    const CSV = ConstMatrixView(f64);
+    try std.testing.expectEqual(@as(f64, 2), try cv.at(0, 1));
+    const cs = try cv.sub(0, 1, 2, 1);
+    try std.testing.expectEqual(@as(f64, 2), try cs.at(0, 0));
+    try std.testing.expectEqual(@as(f64, 4), try cs.at(1, 0));
+    try std.testing.expectError(error.DimensionMismatch, CSV.init(&buf, 4, 3));
+    try std.testing.expectError(error.DimensionMismatch, CSV.initWithLd(&buf, 2, 2, 1));
+    try std.testing.expectError(error.DimensionMismatch, cv.sub(0, 2, 1, 1));
+
+    try std.testing.expectError(error.DimensionMismatch, V.init(&buf, 4, 3));
+    try std.testing.expectError(error.DimensionMismatch, V.initWithLd(&buf, 2, 2, 1));
+    try std.testing.expectError(error.DimensionMismatch, v.sub(0, 0, 4, 2));
+    try std.testing.expectError(error.DimensionMismatch, v.sub(0, 0, 2, 3));
+    try std.testing.expectError(error.DimensionMismatch, V.initWithLd(&buf, std.math.maxInt(usize), 2, 2));
+
+    const empty = try V.init(&buf, 0, 0);
+    try std.testing.expectEqual(@as(usize, 0), empty.rows);
+    const zero_rows = try V.init(&buf, 0, 3);
+    try std.testing.expectEqual(@as(usize, 3), zero_rows.ld);
+    const zero_cols = try V.init(&buf, 3, 0);
+    try std.testing.expectEqual(@as(usize, 0), zero_cols.ld);
+    const es = try zero_rows.sub(0, 0, 0, 2);
+    try std.testing.expectEqual(@as(usize, 2), es.cols);
+}
+
+fn sugarGemmCheck(
+    comptime T: type,
+    trans_a: bool,
+    trans_b: bool,
+    m: usize,
+    n: usize,
+    k: usize,
+    alpha: f64,
+    beta: f64,
+    nt: usize,
+) !void {
+    const B = Blas3(T);
+    var ws = try B.Workspace.init(std.testing.allocator, std.testing.io, 4);
+    defer ws.deinit();
+    const a_rows = if (trans_a) k else m;
+    const a_cols = if (trans_a) m else k;
+    const b_rows = if (trans_b) n else k;
+    const b_cols = if (trans_b) k else n;
+    const lda = a_cols + 2;
+    const ldb = b_cols + 2;
+    const ldc = n + 2;
+    const a = try std.testing.allocator.alloc(T, @max(a_rows * lda, 1));
+    defer std.testing.allocator.free(a);
+    const b = try std.testing.allocator.alloc(T, @max(b_rows * ldb, 1));
+    defer std.testing.allocator.free(b);
+    const c = try std.testing.allocator.alloc(T, @max(m * ldc, 1));
+    defer std.testing.allocator.free(c);
+    @memset(a, xblas.scalar(T, 777, -777));
+    @memset(b, xblas.scalar(T, 888, -888));
+    @memset(c, xblas.scalar(T, 999, -999));
+    for (0..a_rows) |i| for (0..a_cols) |j| {
+        a[i * lda + j] = xblas.val(T, i * a_cols + j, 1);
+    };
+    for (0..b_rows) |i| for (0..b_cols) |j| {
+        b[i * ldb + j] = xblas.val(T, i * b_cols + j, 2);
+    };
+    for (0..m) |i| for (0..n) |j| {
+        c[i * ldc + j] = xblas.val(T, i * n + j, 3);
+    };
+    const a0 = try std.testing.allocator.dupe(T, a);
+    defer std.testing.allocator.free(a0);
+    const b0 = try std.testing.allocator.dupe(T, b);
+    defer std.testing.allocator.free(b0);
+    const c_view = try MatrixView(T).initWithLd(c, m, n, ldc);
+    const a_view = try MatrixView(T).initWithLd(a, a_rows, a_cols, lda);
+    const b_view = try MatrixView(T).initWithLd(b, b_rows, b_cols, ldb);
+    const opts = B.GemmOptions{
+        .alpha = xblas.scalar(T, alpha, 0),
+        .beta = xblas.scalar(T, beta, 0),
+        .trans_a = trans_a,
+        .trans_b = trans_b,
+        .threads = nt,
+    };
+    if (nt == 1) {
+        try B.gemm(&ws, c_view, a_view.asConst(), b_view.asConst(), opts);
+    } else {
+        try B.gemm(&ws, c_view, a_view, b_view, opts);
+    }
+    const tol = xblas.testTol(T);
+    for (0..m) |i| for (0..n) |j| {
+        var s = ComplexF64{ .re = 0, .im = 0 };
+        for (0..k) |q| {
+            const aval = if (trans_a) a[q * lda + i] else a[i * lda + q];
+            const bval = if (trans_b) b[j * ldb + q] else b[q * ldb + j];
+            s = xblas.cadd(s, xblas.cmul(xblas.cval(T, aval), xblas.cval(T, bval)));
+        }
+        const c0 = xblas.val(T, i * n + j, 3);
+        const want = if (beta == 0)
+            xblas.cmul(ComplexF64{ .re = alpha, .im = 0 }, s)
+        else
+            xblas.cadd(xblas.cmul(ComplexF64{ .re = alpha, .im = 0 }, s), xblas.cmul(ComplexF64{ .re = beta, .im = 0 }, xblas.cval(T, c0)));
+        if (!xblas.close(xblas.cval(T, c[i * ldc + j]), want, tol)) {
+            std.debug.print("sugar gemm mismatch T={s} ta={} tb={} nt={d}\n", .{ @typeName(T), trans_a, trans_b, nt });
+            return error.TestUnexpectedResult;
+        }
+    };
+    try std.testing.expect(std.mem.eql(u8, std.mem.sliceAsBytes(a), std.mem.sliceAsBytes(a0)));
+    try std.testing.expect(std.mem.eql(u8, std.mem.sliceAsBytes(b), std.mem.sliceAsBytes(b0)));
+    // padding in C untouched
+    for (0..m) |i| for (n..ldc) |j| {
+        try std.testing.expect(std.meta.eql(xblas.scalar(T, 999, -999), c[i * ldc + j]));
+    };
+}
+
+test "sugar gemm: all orientations, padded views, complex and threads" {
+    for ([_]bool{ false, true }) |ta| {
+        for ([_]bool{ false, true }) |tb| {
+            for ([_]usize{ 1, 4 }) |nt| {
+                try sugarGemmCheck(f64, ta, tb, 5, 4, 3, 1.15, -0.2, nt);
+                try sugarGemmCheck(f32, ta, tb, 5, 4, 3, 1.15, -0.2, nt);
+                try sugarGemmCheck(ComplexF64, ta, tb, 5, 4, 3, 1.15, -0.2, nt);
+                try sugarGemmCheck(ComplexF32, ta, tb, 5, 4, 3, 1.15, -0.2, nt);
+            }
+        }
+    }
+    // alpha = 0 and k = 0 scale C by beta (and beta = 0 ignores NaNs in C)
+    var ws = try f64blas.Workspace.init(std.testing.allocator, std.testing.io, 1);
+    defer ws.deinit();
+    var c = [_]f64{ 1, 2, 3, 4 };
+    var a0: [0]f64 = .{};
+    var b0: [0]f64 = .{};
+    const cv = try MatrixView(f64).init(&c, 2, 2);
+    const av = try MatrixView(f64).init(&a0, 2, 0);
+    const bv = try MatrixView(f64).init(&b0, 0, 2);
+    try f64blas.gemm(&ws, cv, av, bv, .{ .alpha = 3.0, .beta = 2.0 });
+    try std.testing.expectEqualSlices(f64, &.{ 2, 4, 6, 8 }, &c);
+    c = .{ std.math.nan(f64), 1, std.math.nan(f64), 2 };
+    try f64blas.gemm(&ws, cv, av, bv, .{ .alpha = 3.0, .beta = 2.0 });
+    try std.testing.expect(std.math.isNan(c[0]) and c[1] == 2);
+    try f64blas.gemm(&ws, cv, av, bv, .{ .alpha = 3.0, .beta = 0.0 });
+    try std.testing.expectEqualSlices(f64, &.{ 0, 0, 0, 0 }, &c);
+
+    // validation and error paths
+    var buf = [_]f64{ 1, 2, 3, 4 };
+    const bad_view = MatrixView(f64){ .data = buf[0..3], .rows = 2, .cols = 2, .ld = 2 };
+    const ok = try MatrixView(f64).initWithLd(&buf, 2, 2, 2);
+    try std.testing.expectError(error.InvalidThreadCount, f64blas.gemm(&ws, ok, ok, ok, .{ .threads = 2 }));
+    try std.testing.expectError(error.DimensionMismatch, f64blas.gemm(&ws, bad_view, ok, ok, .{}));
+    try std.testing.expectError(error.DimensionMismatch, f64blas.gemm(&ws, ok, bad_view, ok, .{}));
+    var tr = [_]f64{ 1, 0, 0, 1, 1, 1 };
+    const b32 = try MatrixView(f64).initWithLd(&tr, 3, 2, 2);
+    try std.testing.expectError(error.DimensionMismatch, f64blas.gemm(&ws, ok, ok, b32, .{}));
+    try std.testing.expectError(error.InvalidThreadCount, f64blas.gemm(&ws, ok, ok, ok, .{ .threads = 0 }));
+    try std.testing.expectError(error.InvalidThreadCount, f64blas.gemm(&ws, ok, ok, ok, .{ .threads = 2 }));
+}
+
+fn sugarSyrkCheck(comptime T: type, uplo: Uplo, trans: bool, n: usize, k: usize, alpha: f64, beta: f64, nt: usize) !void {
+    const B = Blas3(T);
+    var ws = try B.Workspace.init(std.testing.allocator, std.testing.io, 4);
+    defer ws.deinit();
+    const a_rows = if (trans) k else n;
+    const a_cols = if (trans) n else k;
+    const lda = a_cols + 2;
+    const ldc = n + 2;
+    const a = try std.testing.allocator.alloc(T, @max(a_rows * lda, 1));
+    defer std.testing.allocator.free(a);
+    const c = try std.testing.allocator.alloc(T, @max(n * ldc, 1));
+    defer std.testing.allocator.free(c);
+    @memset(a, xblas.scalar(T, 666, -666));
+    @memset(c, xblas.scalar(T, 555, -555));
+    for (0..a_rows) |i| for (0..a_cols) |j| {
+        a[i * lda + j] = xblas.val(T, i * a_cols + j, 4);
+    };
+    for (0..n) |i| for (0..n) |j| {
+        c[i * ldc + j] = xblas.val(T, i * n + j, 5);
+    };
+    const a_view = try MatrixView(T).initWithLd(a, a_rows, a_cols, lda);
+    const c_view = try MatrixView(T).initWithLd(c, n, n, ldc);
+    try B.syrk(&ws, c_view, a_view.asConst(), .{
+        .uplo = uplo,
+        .trans = trans,
+        .alpha = xblas.scalar(T, alpha, 0),
+        .beta = xblas.scalar(T, beta, 0),
+        .threads = nt,
+    });
+    const tol = xblas.testTol(T);
+    for (0..n) |i| for (0..n) |j| {
+        const selected = if (uplo == .upper) i <= j else i >= j;
+        if (!selected) {
+            const orig = xblas.val(T, i * n + j, 5);
+            try std.testing.expect(std.meta.eql(orig, c[i * ldc + j]));
+            continue;
+        }
+        var s = ComplexF64{ .re = 0, .im = 0 };
+        for (0..k) |q| {
+            const x = if (trans) a[q * lda + i] else a[i * lda + q];
+            const y = if (trans) a[q * lda + j] else a[j * lda + q];
+            s = xblas.cadd(s, xblas.cmul(xblas.cval(T, x), xblas.cval(T, y)));
+        }
+        const c0 = xblas.val(T, i * n + j, 5);
+        const want = if (beta == 0)
+            xblas.cmul(ComplexF64{ .re = alpha, .im = 0 }, s)
+        else
+            xblas.cadd(xblas.cmul(ComplexF64{ .re = alpha, .im = 0 }, s), xblas.cmul(ComplexF64{ .re = beta, .im = 0 }, xblas.cval(T, c0)));
+        if (!xblas.close(xblas.cval(T, c[i * ldc + j]), want, tol)) {
+            std.debug.print("sugar syrk mismatch T={s} uplo={} trans={} nt={d}\n", .{ @typeName(T), uplo, trans, nt });
+            return error.TestUnexpectedResult;
+        }
+    };
+    for (0..n) |i| for (n..ldc) |j| {
+        try std.testing.expect(std.meta.eql(xblas.scalar(T, 555, -555), c[i * ldc + j]));
+    };
+}
+
+test "sugar syrk: lower/upper, normal/transpose, padded views and threads" {
+    for ([_]Uplo{ .lower, .upper }) |uplo| {
+        for ([_]bool{ false, true }) |trans| {
+            for ([_]usize{ 1, 4 }) |nt| {
+                try sugarSyrkCheck(f64, uplo, trans, 6, 4, 1.1, 0.4, nt);
+                try sugarSyrkCheck(f32, uplo, trans, 6, 4, 1.1, 0.4, nt);
+                try sugarSyrkCheck(ComplexF64, uplo, trans, 6, 4, 1.1, 0.4, nt);
+                try sugarSyrkCheck(ComplexF32, uplo, trans, 6, 4, 1.1, 0.4, nt);
+            }
+        }
+    }
+    var ws = try f64blas.Workspace.init(std.testing.allocator, std.testing.io, 1);
+    defer ws.deinit();
+    var c = [_]f64{ 1, -7, 2, 3 }; // 2x2, upper triangle -7 untouched
+    var a = [_]f64{ 1, 2, 3, 4, 5, 6 }; // 2x3
+    const cv = try MatrixView(f64).init(&c, 2, 2);
+    const av = try MatrixView(f64).init(&a, 2, 3);
+    try f64blas.syrk(&ws, cv, av, .{ .uplo = .lower, .alpha = 2.0, .beta = 0.0 });
+    try std.testing.expectEqualSlices(f64, &.{ 28, -7, 64, 154 }, &c);
+    try std.testing.expectError(error.InvalidThreadCount, f64blas.syrk(&ws, cv, av, .{ .threads = 2 }));
+    var bad = [_]f64{ 1, 2, 3 };
+    const bv = MatrixView(f64){ .data = &bad, .rows = 2, .cols = 2, .ld = 2 };
+    try std.testing.expectError(error.DimensionMismatch, f64blas.syrk(&ws, bv, av, .{}));
+    try std.testing.expectError(error.DimensionMismatch, f64blas.syrk(&ws, cv, bv, .{}));
+    try std.testing.expectError(error.InvalidThreadCount, f64blas.syrk(&ws, cv, av, .{ .threads = 0 }));
+    // k = 0 scales the selected triangle by beta only
+    var c0 = [_]f64{ 1, -7, 2, 3 };
+    const cv0 = try MatrixView(f64).init(&c0, 2, 2);
+    var az: [0]f64 = .{};
+    const azv = try MatrixView(f64).init(&az, 2, 0);
+    try f64blas.syrk(&ws, cv0, azv, .{ .uplo = .lower, .alpha = 2.0, .beta = 3.0 });
+    try std.testing.expectEqualSlices(f64, &.{ 3, -7, 6, 9 }, &c0);
+}
+
+fn sugarTriCheck(
+    comptime T: type,
+    comptime is_trsm: bool,
+    side: Side,
+    uplo: Uplo,
+    transa: Trans,
+    diag: Diag,
+    m: usize,
+    n: usize,
+    alpha: f64,
+    nt: usize,
+) !void {
+    const B = Blas3(T);
+    var ws = try B.Workspace.init(std.testing.allocator, std.testing.io, 4);
+    defer ws.deinit();
+    const ad = if (side == .left) m else n;
+    const lda = ad + 1;
+    const ldx = n + 2;
+    const a = try std.testing.allocator.alloc(T, @max(ad * lda, 1));
+    defer std.testing.allocator.free(a);
+    const x = try std.testing.allocator.alloc(T, @max(m * ldx, 1));
+    defer std.testing.allocator.free(x);
+    @memset(a, xblas.scalar(T, 444, -444));
+    @memset(x, xblas.scalar(T, 333, -333));
+    for (0..ad) |i| for (0..ad) |j| {
+        a[i * lda + j] = xblas.val(T, i * ad + j, 7);
+    };
+    for (0..ad) |i| {
+        a[i * lda + i] = xblas.scalar(T, 4.0 + @as(f64, @floatFromInt(ad)), 0);
+    }
+    for (0..m) |i| for (0..n) |j| {
+        x[i * ldx + j] = xblas.val(T, i * n + j, 8);
+    };
+    const a_view = try MatrixView(T).initWithLd(a, ad, ad, lda);
+    const x_view = try MatrixView(T).initWithLd(x, m, n, ldx);
+    const opts = B.TrsmOptions{
+        .side = side,
+        .uplo = uplo,
+        .transa = transa,
+        .diag = diag,
+        .alpha = xblas.scalar(T, alpha, 0),
+        .threads = nt,
+    };
+    if (is_trsm) {
+        try B.trsm(&ws, a_view.asConst(), x_view, opts);
+    } else {
+        try B.trmm(&ws, a_view.asConst(), x_view, opts);
+    }
+    const tol = xblas.testTol(T);
+    for (0..m) |i| for (0..n) |j| {
+        const x0 = xblas.cval(T, xblas.val(T, i * n + j, 8));
+        const rhs = xblas.cmul(ComplexF64{ .re = alpha, .im = 0 }, x0);
+        var sum = ComplexF64{ .re = 0, .im = 0 };
+        if (side == .left) {
+            for (0..m) |q| {
+                const aval = triRef(T, a, lda, ad, uplo, transa, diag, i, q);
+                const xval = if (is_trsm) xblas.cval(T, x[q * ldx + j]) else xblas.cval(T, xblas.val(T, q * n + j, 8));
+                sum = xblas.cadd(sum, xblas.cmul(aval, xval));
+            }
+        } else {
+            for (0..n) |q| {
+                const aval = triRef(T, a, lda, ad, uplo, transa, diag, q, j);
+                const xval = if (is_trsm) xblas.cval(T, x[i * ldx + q]) else xblas.cval(T, xblas.val(T, i * n + q, 8));
+                sum = xblas.cadd(sum, xblas.cmul(xval, aval));
+            }
+        }
+        if (is_trsm) {
+            // For TRSM: A_op * X = alpha * X0 (or X * A_op = alpha * X0).
+            if (!xblas.close(sum, rhs, tol)) {
+                std.debug.print("sugar trsm residual mismatch T={s} side={} uplo={} tr={} diag={} nt={d}\n", .{ @typeName(T), side, uplo, transa, diag, nt });
+                return error.TestUnexpectedResult;
+            }
+        } else {
+            // For TRMM: X = alpha * A_op * X0 (or alpha * X0 * A_op).
+            const want_trmm = xblas.cmul(ComplexF64{ .re = alpha, .im = 0 }, sum);
+            if (!xblas.close(xblas.cval(T, x[i * ldx + j]), want_trmm, tol)) {
+                std.debug.print("sugar trmm mismatch T={s} side={} uplo={} tr={} diag={} nt={d}\n", .{ @typeName(T), side, uplo, transa, diag, nt });
+                return error.TestUnexpectedResult;
+            }
+        }
+    };
+    for (0..m) |i| for (n..ldx) |j| {
+        try std.testing.expect(std.meta.eql(xblas.scalar(T, 333, -333), x[i * ldx + j]));
+    };
+}
+
+fn triRef(
+    comptime T: type,
+    a: []const T,
+    lda: usize,
+    ad: usize,
+    uplo: Uplo,
+    transa: Trans,
+    diag: Diag,
+    i: usize,
+    j: usize,
+) ComplexF64 {
+    _ = ad;
+    const storedVal = struct {
+        fn get(comptime TT: type, arr: []const TT, ld: usize, up: Uplo, dg: Diag, r: usize, c: usize) ComplexF64 {
+            if (r == c and dg == .unit) return .{ .re = 1, .im = 0 };
+            const in_tri = if (up == .upper) r <= c else r >= c;
+            if (!in_tri) return .{ .re = 0, .im = 0 };
+            return xblas.cval(TT, arr[r * ld + c]);
+        }
+    }.get(T, a, lda, uplo, diag, if (transa == .no) i else j, if (transa == .no) j else i);
+    if (transa == .conjugate) {
+        return xblas.cconj(storedVal);
+    }
+    return storedVal;
+}
+
+test "sugar trsm/trmm: all side/uplo/transpose/diag combinations" {
+    inline for ([_]bool{ false, true }) |is_trsm| {
+        for ([_]Side{ .left, .right }) |side| {
+            for ([_]Uplo{ .lower, .upper }) |uplo| {
+                for ([_]Trans{ .no, .transpose }) |tr| {
+                    for ([_]Diag{ .non_unit, .unit }) |diag| {
+                        for ([_]usize{ 1, 4 }) |nt| {
+                            try sugarTriCheck(f64, is_trsm, side, uplo, tr, diag, 4, 3, 1.2, nt);
+                            try sugarTriCheck(f32, is_trsm, side, uplo, tr, diag, 4, 3, 1.2, nt);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    // complex with conjugate transpose too
+    for ([_]Side{ .left, .right }) |side| {
+        for ([_]Uplo{ .lower, .upper }) |uplo| {
+            for ([_]Trans{ .no, .transpose, .conjugate }) |tr| {
+                for ([_]Diag{ .non_unit, .unit }) |diag| {
+                    try sugarTriCheck(ComplexF64, true, side, uplo, tr, diag, 4, 3, 1.1, 1);
+                    try sugarTriCheck(ComplexF64, false, side, uplo, tr, diag, 4, 3, 1.1, 4);
+                    try sugarTriCheck(ComplexF32, true, side, uplo, tr, diag, 4, 3, 1.1, 1);
+                    try sugarTriCheck(ComplexF32, false, side, uplo, tr, diag, 4, 3, 1.1, 4);
+                }
+            }
+        }
+    }
+
+    var ws = try f64blas.Workspace.init(std.testing.allocator, std.testing.io, 1);
+    defer ws.deinit();
+    var l = [_]f64{ 2, 0, 0, 1, 1, 0, 0, 3, 4 };
+    var x = [_]f64{ 1, 0, 0, 1, 1, 1 };
+    const lv = try MatrixView(f64).init(&l, 3, 3);
+    const xv = try MatrixView(f64).init(&x, 3, 2);
+    try f64blas.trsm(&ws, lv, xv, .{});
+    try std.testing.expectApproxEqAbs(@as(f64, 0.5), x[0], 1e-12);
+    try std.testing.expectApproxEqAbs(@as(f64, 0.625), x[4], 1e-12);
+    // dimension mismatch / bad view / invalid threads / alpha zero
+    var bad = [_]f64{ 1, 2, 3 };
+    const bv = MatrixView(f64){ .data = &bad, .rows = 2, .cols = 2, .ld = 2 };
+    try std.testing.expectError(error.DimensionMismatch, f64blas.trsm(&ws, lv, bv, .{}));
+    try std.testing.expectError(error.DimensionMismatch, f64blas.trsm(&ws, bv, xv, .{}));
+    try std.testing.expectError(error.InvalidThreadCount, f64blas.trsm(&ws, lv, xv, .{ .threads = 0 }));
+    try std.testing.expectError(error.InvalidThreadCount, f64blas.trsm(&ws, lv, xv, .{ .threads = 2 }));
+    x = .{ 1, 2, 3, 4, 5, 6 };
+    try f64blas.trsm(&ws, lv, xv, .{ .alpha = 0 });
+    try std.testing.expectEqualSlices(f64, &.{ 0, 0, 0, 0, 0, 0 }, &x);
+    x = .{ 1, 2, 3, 4, 5, 6 };
+    try f64blas.trmm(&ws, lv, xv, .{ .alpha = 0 });
+    try std.testing.expectEqualSlices(f64, &.{ 0, 0, 0, 0, 0, 0 }, &x);
+}
+
+test "workspace initDefault and default sugar options" {
+    var ws = try f64blas.Workspace.initDefault(std.testing.allocator, std.testing.io);
+    defer ws.deinit();
+    try std.testing.expect(ws.max_threads >= 1 and ws.max_threads <= max_workers);
+
+    // `.{}` defaults work for float, complex, f16 and custom scalar types.
+    inline for (.{ f64, f32, ComplexF64, ComplexF32, f16, Dual }) |T| {
+        const B = Blas3(T);
+        var w = try B.Workspace.init(std.testing.allocator, std.testing.io, 1);
+        defer w.deinit();
+        const s = xblas.scalar(T, 1, 0);
+        const z = xblas.scalar(T, 0, 0);
+        var a = [_]T{ s, xblas.scalar(T, 2, 0), xblas.scalar(T, 3, 0), xblas.scalar(T, 4, 0) };
+        var b = [_]T{ s, z, z, s };
+        var c = [_]T{ z, z, z, z };
+        const av = try MatrixView(T).init(&a, 2, 2);
+        const bv = try MatrixView(T).init(&b, 2, 2);
+        const cv = try MatrixView(T).init(&c, 2, 2);
+        try B.gemm(&w, cv, av, bv, .{});
+        try std.testing.expectApproxEqAbs(@as(f64, 1), xblas.cabs(xblas.cval(T, c[0])), 1e-3);
+        try std.testing.expectApproxEqAbs(@as(f64, 2), xblas.cabs(xblas.cval(T, c[1])), 1e-3);
+        try std.testing.expectApproxEqAbs(@as(f64, 4), xblas.cabs(xblas.cval(T, c[3])), 1e-3);
+
+        // syrk default options (lower triangle of A * A^T)
+        var sc = [_]T{ z, z, z, z };
+        const scv = try MatrixView(T).init(&sc, 2, 2);
+        try B.syrk(&w, scv, av.asConst(), .{});
+        try std.testing.expectApproxEqAbs(@as(f64, 5), xblas.cabs(xblas.cval(T, sc[0])), 1e-3);
+        try std.testing.expectApproxEqAbs(@as(f64, 25), xblas.cabs(xblas.cval(T, sc[3])), 1e-3);
+        // trsm default options (lower solve)
+        var l = [_]T{ s, z, xblas.scalar(T, 1, 0), s };
+        var x = [_]T{ xblas.scalar(T, 2, 0), xblas.scalar(T, 2, 0) };
+        const lv = try MatrixView(T).init(&l, 2, 2);
+        const xv = try MatrixView(T).init(&x, 2, 1);
+        try B.trsm(&w, lv.asConst(), xv, .{});
+        try std.testing.expectApproxEqAbs(@as(f64, 2), xblas.cabs(xblas.cval(T, x[0])), 1e-3);
+        try std.testing.expectApproxEqAbs(@as(f64, 0), xblas.cabs(xblas.cval(T, x[1])), 1e-3);
+    }
+}
+
+test "sugar accepts subviews and preserves parent corners" {
+    var ws = try f64blas.Workspace.init(std.testing.allocator, std.testing.io, 1);
+    defer ws.deinit();
+    var a_buf = [_]f64{ 1, 2, 99, 3, 4, 99, 77, 77, 77 };
+    var b_buf = [_]f64{ 1, 0, 99, 0, 1, 99, 77, 77, 77 };
+    var c_buf = [_]f64{ 5, 6, 99, 7, 8, 99, 77, 77, 77 };
+    const a_full = try MatrixView(f64).initWithLd(&a_buf, 3, 2, 3);
+    const b_full = try MatrixView(f64).initWithLd(&b_buf, 3, 2, 3);
+    const c_full = try MatrixView(f64).initWithLd(&c_buf, 3, 2, 3);
+    const a_sub = try a_full.sub(0, 0, 2, 2);
+    const b_sub = try b_full.sub(0, 0, 2, 2);
+    const c_sub = try c_full.sub(0, 0, 2, 2);
+    try f64blas.gemm(&ws, c_sub, a_sub.asConst(), b_sub.asConst(), .{});
+    // identity in the top-left 2x2 leaves A unchanged in the subview
+    try std.testing.expectEqual(@as(f64, 1), try c_sub.at(0, 0));
+    try std.testing.expectEqual(@as(f64, 2), try c_sub.at(0, 1));
+    try std.testing.expectEqual(@as(f64, 3), try c_sub.at(1, 0));
+    try std.testing.expectEqual(@as(f64, 4), try c_sub.at(1, 1));
+    // padding and rows/cols outside the subview are untouched
+    try std.testing.expectEqual(@as(f64, 99), c_buf[2]);
+    try std.testing.expectEqual(@as(f64, 77), c_buf[6]);
+    try std.testing.expectEqual(@as(f64, 77), c_buf[8]);
+    // zero-size subview is accepted and validates cleanly
+    const empty = try a_full.sub(1, 1, 0, 1);
+    try std.testing.expectEqual(@as(usize, 0), empty.rows);
+    const bad = a_full.sub(2, 1, 2, 1);
+    _ = bad catch {};
+}
+
+fn expectSugarBuffersClose(comptime T: type, a: []const T, b: []const T) !void {
+    try std.testing.expectEqual(@as(usize, a.len), b.len);
+    for (a, b) |x, y| {
+        if (!xblas.close(xblas.cval(T, x), xblas.cval(T, y), xblas.testTol(T))) {
+            return error.TestUnexpectedResult;
+        }
+    }
+}
+
+test "sugar matches low-level raw kernels" {
+    inline for (.{ f64, ComplexF64 }) |T| {
+        const B = Blas3(T);
+        var ws = try B.Workspace.init(std.testing.allocator, std.testing.io, 1);
+        defer ws.deinit();
+        const m: usize = 5;
+        const n: usize = 4;
+        const k: usize = 3;
+        const alpha = xblas.scalar(T, 1.2, -0.3);
+        const beta = xblas.scalar(T, -0.4, 0.2);
+        var a: [m * k]T = undefined;
+        var b: [k * n]T = undefined;
+        var bt: [n * k]T = undefined;
+        var c0: [m * n]T = undefined;
+        for (&a, 0..) |*v, i| v.* = xblas.val(T, i, 21);
+        for (&b, 0..) |*v, i| v.* = xblas.val(T, i, 22);
+        for (&bt, 0..) |*v, i| v.* = xblas.val(T, i, 23);
+        for (&c0, 0..) |*v, i| v.* = xblas.val(T, i, 24);
+        const a_view = try MatrixView(T).initWithLd(&a, m, k, k);
+        const b_view = try MatrixView(T).initWithLd(&b, k, n, n);
+        const bt_view = try MatrixView(T).initWithLd(&bt, n, k, k);
+        // GEMM NN
+        var c_raw = c0;
+        var c_sugar = c0;
+        try B.gemmRaw(&ws, .no, .no, &c_raw, n, &a, k, &b, n, m, n, k, alpha, beta, 1);
+        const c_view = try MatrixView(T).initWithLd(&c_sugar, m, n, n);
+        try B.gemm(&ws, c_view, a_view.asConst(), b_view.asConst(), .{ .alpha = alpha, .beta = beta });
+        try expectSugarBuffersClose(T, &c_raw, &c_sugar);
+        // GEMM NT
+        c_raw = c0;
+        c_sugar = c0;
+        try B.gemmRaw(&ws, .no, .transpose, &c_raw, n, &a, k, &bt, k, m, n, k, alpha, beta, 1);
+        try B.gemm(&ws, c_view, a_view.asConst(), bt_view.asConst(), .{
+            .alpha = alpha,
+            .beta = beta,
+            .trans_b = true,
+        });
+        try expectSugarBuffersClose(T, &c_raw, &c_sugar);
+        // SYRK lower normal
+        var a_s: [n * k]T = undefined;
+        for (&a_s, 0..) |*v, i| v.* = xblas.val(T, i, 28);
+        const a_s_view = try MatrixView(T).initWithLd(&a_s, n, k, k);
+        var s_raw: [n * n]T = undefined;
+        var s_sugar: [n * n]T = undefined;
+        for (&s_raw, 0..) |*v, i| v.* = xblas.val(T, i, 25);
+        s_sugar = s_raw;
+        try B.syrkRaw(&ws, .lower, .no, &s_raw, n, &a_s, k, n, k, alpha, beta, 1);
+        const s_view = try MatrixView(T).initWithLd(&s_sugar, n, n, n);
+        try B.syrk(&ws, s_view, a_s_view.asConst(), .{ .uplo = .lower, .alpha = alpha, .beta = beta });
+        try expectSugarBuffersClose(T, &s_raw, &s_sugar);
+        // TRSM left lower
+        var l: [n * n]T = undefined;
+        for (&l, 0..) |*v, i| v.* = xblas.val(T, i, 26);
+        for (0..n) |i| l[i * n + i] = xblas.scalar(T, 4.0 + @as(f64, @floatFromInt(i)), 0);
+        var x_raw: [n * 2]T = undefined;
+        var x_sugar: [n * 2]T = undefined;
+        for (&x_raw, 0..) |*v, i| v.* = xblas.val(T, i, 27);
+        x_sugar = x_raw;
+        try B.trsmRaw(&ws, .left, .lower, .no, .non_unit, &l, n, &x_raw, 2, n, 2, alpha, 1);
+        const l_view = try MatrixView(T).initWithLd(&l, n, n, n);
+        const x_view = try MatrixView(T).initWithLd(&x_sugar, n, 2, 2);
+        try B.trsm(&ws, l_view.asConst(), x_view, .{ .uplo = .lower, .alpha = alpha });
+        try expectSugarBuffersClose(T, &x_raw, &x_sugar);
+        // TRMM left lower
+        x_raw = undefined;
+        for (&x_raw, 0..) |*v, i| v.* = xblas.val(T, i, 27);
+        var x_sugar2: [n * 2]T = undefined;
+        for (&x_sugar2, 0..) |*v, i| v.* = xblas.val(T, i, 27);
+        try B.trmmRaw(&ws, .left, .lower, .no, .non_unit, &l, n, &x_raw, 2, n, 2, alpha, 1);
+        const x_view2 = try MatrixView(T).initWithLd(&x_sugar2, n, 2, 2);
+        try B.trmm(&ws, l_view.asConst(), x_view2, .{ .uplo = .lower, .alpha = alpha });
+        try expectSugarBuffersClose(T, &x_raw, &x_sugar2);
     }
 }

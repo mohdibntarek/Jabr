@@ -1,46 +1,52 @@
 # Jabr usage example (Julia). From the repository root:
 #   julia --project=. -t4 examples/usage.jl
-using Jabr.JuliaBlas3
-
-# Matrices are row-major flat vectors with a leading dimension `ld`:
-# element (i, j) (1-based) of a matrix lives at index (i - 1) * ld + j.
-rowmajor(M::Matrix) = vec(permutedims(M))
-matrix(v, rows, cols) = permutedims(reshape(v, cols, rows))
+using Jabr
+using LinearAlgebra
 
 A = [1.0 2.0 3.0; 4.0 5.0 6.0]       # 2×3
 B = [1.0 0.0; 0.0 1.0; 1.0 1.0]      # 3×2
-a, b = rowmajor(A), rowmajor(B)
-c = zeros(2 * 2)
+C = zeros(2, 2)
 
-# A workspace holds the packing buffers. Size it for the most threads any
-# call will use; calls may use fewer.
-ws = Workspace(Float64, 4)
+# GEMM sugar: C = alpha * A * B + beta * C. Ordinary column-major Julia
+# matrices are mapped onto the row-major kernels with no copies. The default
+# workspace is cached per task and element type.
+gemm!(C, A, B, 1.0, 0.0; threads=4)
+@assert C == A * B
+println("A * B = ", C)
 
-# GEMM: C = alpha * A * B + beta * C.
-gemm_nn!(ws, c, 2, a, 3, b, 2, 2, 2, 3, 1.0, 0.0; threads=4)
-@assert matrix(c, 2, 2) == A * B
-println("A * B = ", matrix(c, 2, 2))
+# Transposed and adjoint wrappers are zero-copy operands too.
+gemm!(C, A, transpose(A))            # C = A * A^T
+@assert C == A * transpose(A)
 
-# GEMM with B transposed: C = A * Aᵀ.
-gemm_nt!(ws, c, 2, a, 3, a, 3, 2, 2, 3)
-@assert matrix(c, 2, 2) == A * A'
+# SYRK updates only the requested triangle (the strict upper triangle stays
+# untouched, here NaN).
+S = fill(NaN, 2, 2)
+syrk!(S, A; uplo=:L)
+@assert S[1, 1] == 14 && S[2, 1] == 32 && S[2, 2] == 77 && isnan(S[1, 2])
 
-# SYRK: lower triangle of C = A * Aᵀ (the strict upper triangle is untouched).
-s = fill(NaN, 2 * 2)
-syrk_lower!(ws, s, 2, a, 3, 2, 3)
-@assert s[1] == 14 && s[3] == 32 && s[4] == 77 && isnan(s[2])
-
-# TRSM: solve L * X = alpha * B in place (B is overwritten with X).
+# TRSM solves L * X = alpha * B in place (B is overwritten with X).
 L = [2.0 0.0 0.0; 1.0 1.0 0.0; 0.0 3.0 4.0]
-x = copy(b)
-trsm_lower!(ws, rowmajor(L), 3, x, 2, 3, 2)
-@assert L * matrix(x, 3, 2) ≈ B
+X = copy(B)
+trsm!(L, X; side=:L, uplo=:L)
+@assert L * X ≈ B
 
-# Any scalar type works through the generic path, here exact rationals.
-wsq = Workspace(Rational{Int})
-cq = zeros(Rational{Int}, 2 * 2)
-gemm_nn!(wsq, cq, 2, Rational{Int}.(a), 3, Rational{Int}.(b), 2, 2, 2, 3, 1 // 3, 0 // 1)
-@assert matrix(cq, 2, 2) == Rational{Int}.(A * B) .// 3
-println("A * B / 3 = ", matrix(cq, 2, 2))
+# RowMajorMatrix/ColMajorMatrix wrap flat buffers without copying; use
+# `unbox` to get a Julia matrix sharing the same storage back.
+rowdata = vec(permutedims(A))
+rm = rowmajor(rowdata, size(A)...)
+@assert pointer(rm) == pointer(rowdata) && Matrix(rm) == A
+cm = colmajor(A)
+@assert pointer(unbox(cm)) == pointer(A)
+
+# Generic scalar types work through the same sugar API (here exact rationals).
+R = Rational{Int}.(A)
+R2 = Rational{Int}.(B)
+Cq = zeros(Rational{Int}, 2, 2)
+gemm!(Cq, R, R2, 1 // 3, 0 // 1)
+@assert Cq == (1 // 3) .* (R * R2)
+println("A * B / 3 = ", Cq)
+
+# The low-level row-major kernels remain available under Jabr.JuliaBlas3; see
+# the BLAS-3 kernels docs.
 
 println("All Julia examples passed.")

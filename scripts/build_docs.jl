@@ -6,8 +6,8 @@
 # Usage:
 #   julia --startup-file=no scripts/build_docs.jl
 # Output:
-#   docs/site/index.html, architecture.html, blas3.html, benchmarking.html,
-#   comparison.html
+#   docs/site/index.html, api.html, architecture.html, blas3.html,
+#   benchmarking.html, comparison.html
 
 using Markdown
 
@@ -18,6 +18,7 @@ const OUT = joinpath(ROOT, "docs", "site")
 
 const PAGES = [
     ("index", "Overview", joinpath(ROOT, "docs", "index.md")),
+    ("api", "Ergonomic API", joinpath(ROOT, "docs", "api.md")),
     ("architecture", "Architecture", joinpath(ROOT, "docs", "architecture.md")),
     ("blas3", "BLAS-3 kernels", joinpath(ROOT, "docs", "blas3.md")),
     ("benchmarking", "Benchmarking", joinpath(ROOT, "docs", "benchmarking.md")),
