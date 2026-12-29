@@ -77,7 +77,7 @@ through its C ABI. Both families share one storage representation.
 | `benchmark/bench_blas3.jl` | Paired/alternating Julia + OpenBLAS reference + native Zig CLI, merges 1/4/8-thread tables and dispersion stats |
 | `test/runtests.jl` | Julia test runner: reference helpers, then `test/core.jl` (kernels, generic types, threaded equivalence, errors), `test/coverage_matrix.jl`, `test/api.jl`, `test/blas3_extended.jl`, `test/layout.jl` and `test/linalg/*.jl`. `JABR_TEST_GROUP` (`core`, `blas`, `triangular-real`, `triangular-complex`, `structured-real`, `structured-complex`) runs one part, as the CI jobs do; unset, everything runs |
 | `test/linalg/` | Ports of LinearAlgebra's BLAS-level tests (`blas.jl`, `matmul.jl`, `triangular.jl`, `symmetric.jl`) and all structured operand pairings, on both backends |
-| `docs/` | Markdown documentation: overview, separate `julia/` and `zig/` guides, and shared references (`capi`, architecture, kernel design, benchmarking, comparison) |
+| `docs/` | Markdown documentation: overview, separate `julia/` and `zig/` guides, and shared references (`capi`, architecture, kernel design, benchmarking) |
 | `scripts/check_docs.jl` | Dependency-free docs validation (files, fences, links) |
 | `scripts/build_docs.jl` | Dependency-free static HTML renderer using Julia stdlib `Markdown` |
 | `scripts/highlight.jl` | Build-time syntax highlighting of Julia/Zig/shell/TOML code blocks (no client-side JavaScript) |

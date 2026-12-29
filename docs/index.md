@@ -81,5 +81,3 @@ the same library underneath.
   threading, and compatibility notes shared by both implementations.
 - [Benchmarking](benchmarking.md): methodology and interactive 1/4/8-thread
   Julia/Zig/OpenBLAS tables.
-- [Library comparison](comparison.md): Jabr compared with OpenBLAS, BLIS,
-  BLASFEO, Octavian, Tullio, StaticArrays, oneDNN, XNNPACK, faer, and libxsmm.

@@ -7,7 +7,7 @@
 #   julia --startup-file=no scripts/build_docs.jl
 # Output:
 #   docs/site/index.html, julia/*.html, zig/*.html, capi.html,
-#   architecture.html, kernel-design.html, benchmarking.html, comparison.html
+#   architecture.html, kernel-design.html, benchmarking.html
 
 using Markdown
 
@@ -35,7 +35,6 @@ const PAGES = [
     (slug="architecture", label="Architecture", source="docs/architecture.md", lang=:shared, section=:reference),
     (slug="kernel-design", label="Kernel design", source="docs/kernel-design.md", lang=:shared, section=:reference),
     (slug="benchmarking", label="Benchmarking", source="docs/benchmarking.md", lang=:shared, section=:reference),
-    (slug="comparison", label="Library comparison", source="docs/comparison.md", lang=:shared, section=:reference),
 ]
 
 const SOURCE_TO_SLUG = Dict(

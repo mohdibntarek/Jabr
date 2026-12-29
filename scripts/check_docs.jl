@@ -54,7 +54,7 @@ for f in (
     "docs/zig/index.md", "docs/zig/matrices.md", "docs/zig/operations.md",
     "docs/zig/sugar.md", "docs/zig/low-level.md", "docs/zig/examples.md",
     "docs/capi.md", "docs/architecture.md", "docs/kernel-design.md",
-    "docs/benchmarking.md", "docs/comparison.md",
+    "docs/benchmarking.md",
 )
     check_file(f)
 end
