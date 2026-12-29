@@ -1,25 +1,115 @@
 name: CI
 
+# Runs once per change: on pull requests into main and on pushes to main (and
+# tags). Pushes to other branches don't trigger CI, so a PR branch isn't
+# tested twice. The `changes` job skips test suites a change cannot affect
+# (docs-only changes run no tests; docs.yml covers them).
 on:
-  push:
-    branches-ignore: [gh-pages]
   pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+    tags: ['*']
   workflow_dispatch:
 
 permissions:
   contents: read
 
+# Superseded PR runs are cancelled; runs on main and tags always finish.
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   JULIA_VERSION: '1.12.6'
   ZIG_VERSION: '0.17.0'
 
 jobs:
+  # Classify changed paths so docs-only changes skip the tests and a change
+  # confined to one language runs only that language's tests. Tags, manual
+  # runs and anything unclassified run everything.
+  changes:
+    name: Changed paths
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      zig: ${{ steps.classify.outputs.zig }}
+      julia: ${{ steps.classify.outputs.julia }}
+    steps:
+      - name: Classify changed paths
+        id: classify
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT_NAME: ${{ github.event_name }}
+          REF_TYPE: ${{ github.ref_type }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PR_FILE_COUNT: ${{ github.event.pull_request.changed_files }}
+          PUSH_BEFORE: ${{ github.event.before }}
+          PUSH_AFTER: ${{ github.event.after }}
+        run: |
+          set -euo pipefail
+          full=false
+          files=""
+          if [ "$REF_TYPE" = tag ]; then
+            full=true
+          elif [ "$EVENT_NAME" = pull_request ]; then
+            # The PR files API lists at most 3000 files.
+            if [ "${PR_FILE_COUNT:-0}" -ge 3000 ]; then
+              full=true
+            else
+              files=$(gh api --paginate "repos/${GITHUB_REPOSITORY}/pulls/${PR_NUMBER}/files" \
+                --jq '.[] | .filename, (.previous_filename // empty)')
+            fi
+          elif [ "$EVENT_NAME" = push ] && [ -n "$PUSH_BEFORE" ] && \
+               [ -n "$(printf '%s' "$PUSH_BEFORE" | tr -d 0)" ]; then
+            # The compare API lists at most 300 files; treat a full page as
+            # incomplete.
+            if compare=$(gh api "repos/${GITHUB_REPOSITORY}/compare/${PUSH_BEFORE}...${PUSH_AFTER}"); then
+              files=$(printf '%s' "$compare" | jq -r '.files[] | .filename, (.previous_filename // empty)')
+              [ "$(printf '%s' "$compare" | jq '.files | length')" -lt 300 ] || full=true
+            else
+              full=true
+            fi
+          else
+            full=true # manual run, new branch, or unknown event
+          fi
+          [ "$full" = true ] || [ -n "$files" ] || full=true
+
+          zig=false
+          julia=false
+          if [ "$full" = true ]; then
+            zig=true
+            julia=true
+            echo "Running everything (tag, manual run, or no file list)."
+          else
+            echo "Changed files:"
+            printf '%s\n' "$files" | sed 's/^/  /'
+            while IFS= read -r file; do
+              [ -n "$file" ] || continue
+              case "$file" in
+                docs/*|*.md|LICENSE|scripts/build_docs.jl|scripts/check_docs.jl|scripts/highlight.jl|.github/workflows/docs*.yml)
+                  ;; # docs only: covered by docs.yml
+                native/*)
+                  zig=true ;;
+                src/*|test/*|examples/*|Project.toml|Manifest.toml)
+                  julia=true ;;
+                *)
+                  zig=true
+                  julia=true ;;
+              esac
+            done <<< "$files"
+          fi
+          echo "zig=$zig" >> "$GITHUB_OUTPUT"
+          echo "julia=$julia" >> "$GITHUB_OUTPUT"
+          echo "Selected: zig=$zig julia=$julia"
+
   zig:
     name: Zig tests
+    needs: changes
+    if: needs.changes.outputs.zig == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -37,9 +127,11 @@ jobs:
         with:
           version: ${{ env.ZIG_VERSION }}
       - name: Check Zig formatting
-        run: zig fmt --check native/build.zig native/src/*.zig native/bench/*.zig
+        run: zig fmt --check native/build.zig native/src/*.zig native/bench/*.zig native/examples/*.zig
       - name: Run Zig unit tests
         run: cd native && zig build test
+      - name: Run usage example
+        run: cd native && zig build example
       # Compile-only check that the benchmark CLI still builds; benchmarks
       # themselves are run manually, never in CI.
       - name: Check benchmark CLI compiles
@@ -47,6 +139,8 @@ jobs:
 
   julia:
     name: Julia tests
+    needs: changes
+    if: needs.changes.outputs.julia == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -70,3 +164,7 @@ jobs:
           JULIA_NUM_THREADS: '4'
           JABR_REQUIRE_THREADS: '1'
         run: julia --startup-file=no --project=. -e 'using Pkg; Pkg.test()'
+      - name: Run usage example
+        env:
+          JULIA_NUM_THREADS: '4'
+        run: julia --startup-file=no --project=. examples/usage.jl

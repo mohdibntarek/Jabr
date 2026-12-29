@@ -8,18 +8,21 @@ name: Docs
 #     removes it when the PR closes).
 # PRs from forks only build the docs; their read-only token cannot deploy.
 
+# Like ci.yml: PRs into main and pushes to main only, so a PR branch builds once.
 on:
+  pull_request:
+    branches: [main]
   push:
     branches: [main]
-  pull_request:
   workflow_dispatch:
 
 permissions:
   contents: read
 
+# Superseded PR builds are cancelled; builds on main always finish.
 concurrency:
-  group: docs-${{ github.ref }}
-  cancel-in-progress: true
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   JULIA_VERSION: '1.12.6'

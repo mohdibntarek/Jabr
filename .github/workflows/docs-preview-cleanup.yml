@@ -6,6 +6,7 @@ name: Docs preview cleanup
 
 on:
   pull_request:
+    branches: [main]
     types: [closed]
   workflow_dispatch:
 
