@@ -53,7 +53,13 @@ end
 
 istri(X) = Jabr._kind(X) in (:tri, :ptri) && !(X isa Union{Symmetric,Hermitian})
 
-@testset "structured operands: $T" for T in (Float64, ComplexF64)
+const PORT = "structured"
+# runtests.jl splits this port across CI jobs by element type; run directly,
+# it covers every type.
+_eltypes(Ts) = isdefined(Main, :jabr_eltypes) ? Main.jabr_eltypes(PORT, Ts) : Ts
+_misc() = !isdefined(Main, :jabr_group) || Main.jabr_group(PORT * "-real")
+
+@testset "structured operands: $T" for T in _eltypes((Float64, ComplexF64))
     n = 5
     tol = sqrt(eps(real(T))) * 10
     M1 = randn(T, n, n) + 3I
@@ -120,7 +126,7 @@ istri(X) = Jabr._kind(X) in (:tri, :ptri) && !(X isa Union{Symmetric,Hermitian})
     end
 end
 
-@testset "packed types" begin
+_misc() && @testset "packed types" begin
     for fam in (ZIG ? (Jabr.Julia, Jabr.Zig) : (Jabr.Julia,)), L in (ColMajor, RowMajor)
         A = randn(ComplexF64, 4, 4)
         H = fam.PackedHermitian(A; uplo=:L, layout=L)
@@ -163,7 +169,7 @@ end
     @test_throws DimensionMismatch PackedSymmetric(rand(3), 3)
 end
 
-@testset "no method ambiguities with LinearAlgebra" begin
+_misc() && @testset "no method ambiguities with LinearAlgebra" begin
     @test isempty(Test.detect_ambiguities(Jabr, LinearAlgebra; recursive=true))
 end
 

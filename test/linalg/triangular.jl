@@ -44,7 +44,13 @@ function trimat(::Type{T}, n, uplo) where {T}
     return convert(Matrix{T}, uplo === :U ? U : copy(U'))
 end
 
-@testset "triangular port: $elty1" for elty1 in (Float64, ComplexF64, Float32)
+const PORT = "triangular"
+# runtests.jl splits this port across CI jobs by element type; run directly,
+# it covers every type.
+_eltypes(Ts) = isdefined(Main, :jabr_eltypes) ? Main.jabr_eltypes(PORT, Ts) : Ts
+_misc() = !isdefined(Main, :jabr_group) || Main.jabr_group(PORT * "-real")
+
+@testset "triangular port: $elty1" for elty1 in _eltypes((Float64, ComplexF64, Float32))
     n = 9
     rt = elty1 == Float32 ? 1e-3 : 1e-8
     for (k, (t1, uplo1, unit1)) in enumerate(KINDS), (mname, mk) in makers(k)
@@ -160,7 +166,7 @@ end
     end
 end
 
-@testset "rdiv! dimension checks (Float16 fallback)" begin
+_misc() && @testset "rdiv! dimension checks (Float16 fallback)" begin
     n = 5
     A = rand(Float16, n, n)
     B = rand(Float16, n - 1, n - 1)
@@ -169,7 +175,7 @@ end
     end
 end
 
-@testset "adjoint/transpose triangular/vector multiplication" begin
+_misc() && @testset "adjoint/transpose triangular/vector multiplication" begin
     for elty in (Float64, ComplexF64), trity in (UpperTriangular, LowerTriangular), J in DENSE
         A1 = trity(J(rand(elty, 1, 1)))
         b1 = rand(elty, 1)

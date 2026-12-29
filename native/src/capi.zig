@@ -14,6 +14,7 @@
 //! `Jabr.Zig.Float80`/`Float128`) can mirror Zig's arithmetic bit for bit.
 
 const std = @import("std");
+const builtin = @import("builtin");
 const jabr = @import("jabr.zig");
 
 /// Matrix descriptor shared with C (`jabr_matrix`).
@@ -54,7 +55,8 @@ fn code(e: jabr.Error) c_int {
 const ok: c_int = @backingInt(Status.ok);
 const bad: c_int = @backingInt(Status.invalid_argument);
 
-const allocator = std.heap.smp_allocator;
+// `smp_allocator` does not support wasm; wasm builds use the wasm allocator.
+const allocator = if (builtin.cpu.arch.isWasm()) std.heap.wasm_allocator else std.heap.smp_allocator;
 
 // The worker pool only needs thread-safe mutex/condition operations, which
 // the statically initialized instance provides without installing signal

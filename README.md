@@ -115,7 +115,8 @@ docs/                   documentation (high-level APIs first, then kernels)
 scripts/check_docs.jl   docs validation (files, fences, links, embedded examples)
 scripts/build_docs.jl   static HTML docs renderer
 scripts/highlight.jl    build-time syntax highlighting for the docs
-test/runtests.jl        Julia tests (includes the files below)
+test/runtests.jl        Julia tests (includes the files below; JABR_TEST_GROUP runs one part)
+test/core.jl            BLAS-3 kernels, generic scalars, threads, argument checks
 test/coverage_matrix.jl every kernel x type x threads 1/4 x edge shapes
 test/api.jl             BLAS-3 sugar, wrappers, LinearAlgebra integration
 test/blas3_extended.jl  full BLAS-3 variant coverage (complex/conjugated, etc.)

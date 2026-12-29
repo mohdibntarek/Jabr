@@ -79,22 +79,26 @@ pub fn build(b: *std.Build) void {
     // its header, used by the Julia `Jabr.Zig` backend and any other language.
     const lib_step = b.step("lib", "Build the C-ABI shared and static libraries (zig-out/lib, zig-out/include)");
     inline for (.{ std.builtin.LinkMode.dynamic, std.builtin.LinkMode.static }) |linkage| {
-        const capi_mod = b.createModule(.{
-            .root_source_file = b.path("src/capi.zig"),
-            .target = target,
-            .optimize = optimize,
-            .pic = true,
-            // Hosts (Julia, C, Python, ...) run on libc, so worker threads must be
-            // pthreads; Zig's raw clone-based threads hang inside a glibc process.
-            .link_libc = true,
-        });
-        const lib = b.addLibrary(.{
-            .name = "jabr",
-            .linkage = linkage,
-            .root_module = capi_mod,
-        });
-        const install = b.addInstallArtifact(lib, .{});
-        lib_step.dependOn(&install.step);
+        // wasm has no stable shared-library format: static library only.
+        const skip = linkage == .dynamic and target.result.cpu.arch.isWasm();
+        if (!skip) {
+            const capi_mod = b.createModule(.{
+                .root_source_file = b.path("src/capi.zig"),
+                .target = target,
+                .optimize = optimize,
+                .pic = true,
+                // Hosts (Julia, C, Python, ...) run on libc, so worker threads must be
+                // pthreads; Zig's raw clone-based threads hang inside a glibc process.
+                .link_libc = true,
+            });
+            const lib = b.addLibrary(.{
+                .name = "jabr",
+                .linkage = linkage,
+                .root_module = capi_mod,
+            });
+            const install = b.addInstallArtifact(lib, .{});
+            lib_step.dependOn(&install.step);
+        }
     }
     const header = b.addInstallHeaderFile(b.path("include/jabr.h"), "jabr.h");
     lib_step.dependOn(&header.step);

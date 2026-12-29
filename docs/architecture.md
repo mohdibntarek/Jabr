@@ -75,13 +75,13 @@ through its C ABI. Both families share one storage representation.
 | `native/examples/usage.c` | C usage example against `libjabr`; run in CI |
 | `examples/usage.jl` | Julia usage example shown in the docs; run in CI |
 | `benchmark/bench_blas3.jl` | Paired/alternating Julia + OpenBLAS reference + native Zig CLI, merges 1/4/8-thread tables and dispersion stats |
-| `test/runtests.jl` | Julia tests: f32/f64, complex, generic types, threaded equivalence, errors; includes `test/coverage_matrix.jl`, `test/api.jl`, `test/blas3_extended.jl`, `test/layout.jl` and `test/linalg/*.jl` |
+| `test/runtests.jl` | Julia test runner: reference helpers, then `test/core.jl` (kernels, generic types, threaded equivalence, errors), `test/coverage_matrix.jl`, `test/api.jl`, `test/blas3_extended.jl`, `test/layout.jl` and `test/linalg/*.jl`. `JABR_TEST_GROUP` (`core`, `blas`, `triangular-real`, `triangular-complex`, `structured-real`, `structured-complex`) runs one part, as the CI jobs do; unset, everything runs |
 | `test/linalg/` | Ports of LinearAlgebra's BLAS-level tests (`blas.jl`, `matmul.jl`, `triangular.jl`, `symmetric.jl`) and all structured operand pairings, on both backends |
 | `docs/` | Markdown documentation (high-level APIs first, then architecture, kernels, benchmarks) |
 | `scripts/check_docs.jl` | Dependency-free docs validation (files, fences, links) |
 | `scripts/build_docs.jl` | Dependency-free static HTML renderer using Julia stdlib `Markdown` |
 | `scripts/highlight.jl` | Build-time syntax highlighting of Julia/Zig/shell/TOML code blocks (no client-side JavaScript) |
-| `.github/workflows/ci.yml` | Zig tests, the Zig and C examples (plus a compile-only check of the benchmark CLI), and Julia tests with `libjabr` built so the `Jabr.Zig` paths run; benchmarks are not run in CI |
+| `.github/workflows/ci.yml` | Parallel jobs, each well under 15 minutes: Zig tests per configuration (x86-64, aarch64, single-threaded, baseline x86-64), one cross-compile job per target (the wasm one also builds the static `libjabr`), the Zig and C examples with a compile-only check of the benchmark CLI, and the Julia tests in six groups against one shared `libjabr` build; benchmarks are not run in CI |
 | `.github/workflows/docs.yml` | Builds the HTML docs on every push/PR and publishes them to the `gh-pages` branch: `main` at the site root, same-repository PRs under `preview/PR<n>/` (linked from a PR comment) |
 | `.github/workflows/docs-preview-cleanup.yml` | Removes a PR's docs preview from `gh-pages` when the PR closes (or all closed PRs' previews when run manually) |
 
@@ -261,7 +261,7 @@ native/bench/bench_blas3.zig ─► zig build bench ─► TSV
 benchmark/bench_blas3.jl -> Julia + OpenBLAS + Zig TSV + sugar overhead -> Markdown tables
 benchmark/bench_external.jl -> optional Julia/Zig/OpenBLAS/MKL/BLIS CBLAS comparison
 docs/*.md ─► check_docs.jl (links/fences) ─► build_docs.jl ─► docs/site/*.html
-.github/workflows/ci.yml ─► Zig tests (+ bench compile check) + Julia tests
+.github/workflows/ci.yml ─► Zig tests ∥ cross-compiles ∥ examples ∥ libjabr ─► Julia test groups
 .github/workflows/docs.yml ─► build docs/site ─► gh-pages: / (main), preview/PR<n>/ (PRs)
 ```
 

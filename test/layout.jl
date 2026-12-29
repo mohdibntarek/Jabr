@@ -217,4 +217,12 @@ _nalloc(f::F, args...) where {F} = (f(args...); f(args...); @allocated f(args...
     end
 end
 
+@testset "layout matrices take the packed SIMD path" begin
+    for T in (Float32, Float64, ComplexF32, ComplexF64), M in (Julia.ColMajorMatrix, Julia.RowMajorMatrix)
+        X = M(zeros(T, 5, 4))
+        @test Jabr.JuliaBlas3._use_packed(T, Jabr._buf(X))
+        @test Jabr.JuliaBlas3._use_packed(T, Jabr._buf(view(X, 2:4, 1:3)))
+    end
+end
+
 end # module

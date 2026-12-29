@@ -138,6 +138,10 @@ end
 @inline _unit_stride(x::Vector) = true
 @inline _unit_stride(x::SubArray{<:Any,1,<:Array}) =
     x isa StridedVector && stride(x, 1) == 1
+# Layout matrices (`Jabr.Julia.LayoutMatrix`) pass views of their `Memory`.
+@inline _unit_stride(x::Memory) = true
+@inline _unit_stride(x::SubArray{<:Any,1,<:Memory}) =
+    x isa StridedVector && stride(x, 1) == 1
 @inline _unit_stride(x::AbstractVector) = false
 
 @inline _threadsafe_writes(C::AbstractVector) = C isa StridedArray
