@@ -37,7 +37,7 @@ through its C ABI. Both families share one storage representation.
                         └──────────────┬───────────────────┘
                                        ▼
                          docs/ + scripts/build_docs.jl
-                         CI (.github/workflows/ci.yml, format-check.yml, docs.yml, docs-preview-cleanup.yml)
+                         CI (.github/workflows/ci.yml, format-*.yml, docs.yml, docs-preview-cleanup.yml)
 ```
 
 ## Directory and file responsibilities
@@ -95,8 +95,7 @@ through its C ABI. Both families share one storage representation.
 | `scripts/build_docs.jl` | Dependency-free static HTML renderer using Julia stdlib `Markdown` |
 | `scripts/highlight.jl` | Build-time syntax highlighting of Julia/Zig/Go/Rust/C++/Python/TypeScript-JavaScript/shell/TOML code blocks (no client-side JavaScript) |
 | `.github/workflows/ci.yml` | Parallel jobs, each well under 15 minutes: Zig tests per configuration (x86-64, aarch64, single-threaded, baseline x86-64), filtered Zig dense-factorization tests for dense-only changes, one cross-compile job per target (the wasm one also builds the static `libjabr`), the Zig and C examples with a compile-only check of the benchmark CLI, the Python wrapper tests on x86-64 Linux, aarch64 Linux and macOS aarch64, the TypeScript/JavaScript wrapper tests on the same three platforms (including packed-tarball installation and automatic native building), Go/Rust/C++ wrapper tests on Linux x86-64/aarch64 and macOS aarch64 (each builds `libjabr` with Zig and runs its test suite and example), the Julia tests in seven groups (including a separate `factorizations` group) using Jabr's `compile_zig` preferences against one shared `libjabr` build, the core/dense factorization Julia groups on Linux and macOS aarch64 with `libjabr` built natively via preferences, and a default-preference (`f32`/`f64`) job testing missing compiled input types; benchmarks are not run in CI |
-| `.github/workflows/format-check.yml` | Language-agnostic format workflow checking Julia (JuliaFormatter/BlueStyle), Zig (`zig fmt`), Python (`ruff format`) and TypeScript/JavaScript (Prettier) in one workflow |
-| `.github/workflows/format-go.yml`, `format-rust.yml`, `format-cpp.yml` | Wrapper-specific formatter checks: gofmt, rustfmt and clang-format |
+| `.github/workflows/format-*.yml` | Per-language format checks: JuliaFormatter/BlueStyle (`format-julia.yml`), `zig fmt` (`format-zig.yml`), `ruff format` (`format-python.yml`), Prettier (`format-typescript.yml`), `gofmt` (`format-go.yml`), `rustfmt` (`format-rust.yml`) and `clang-format` (`format-cpp.yml`) |
 | `.github/workflows/docs.yml` | Builds the HTML docs on every push/PR and publishes them to the `gh-pages` branch: `main` at the site root, same-repository PRs under `preview/PR<n>/` (linked from a PR comment) |
 | `.github/workflows/docs-preview-cleanup.yml` | Removes a PR's docs preview from `gh-pages` when the PR closes (or all closed PRs' previews when run manually) |
 
