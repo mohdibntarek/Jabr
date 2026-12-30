@@ -1,0 +1,3 @@
+include python/README.md python/LICENSE python/_jabr_build.py
+recursive-include python/jabr *.py py.typed
+recursive-include native/build.zig native/src native/include native/examples

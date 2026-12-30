@@ -2,13 +2,13 @@
 
 **Jabr** is a self-contained matrix algebra library implemented independently
 in Julia and Zig. It provides row- and column-major matrix types, structured
-and packed matrices, a LinearAlgebra-style API, BLAS levels 1–3, dense
-factorizations, and a C ABI (`libjabr`). Neither implementation calls a host
-BLAS or LAPACK library.
+and packed matrices, dense factorizations, BLAS levels 1–3, and a C ABI
+(`libjabr`). Neither implementation calls a host BLAS or LAPACK library.
 
 > **New to Jabr?** Pick the guide for the language you plan to use —
-> [Julia](julia/index.md) or [Zig](zig/index.md). Each starts with installation
-> and a first working program, then introduces one topic at a time.
+> [Julia](julia/index.md), [Zig](zig/index.md) or [Python](python/index.md).
+> Each starts with installation and a first working program, then introduces
+> one topic at a time.
 
 Source code: [github.com/mohdibntarek/Jabr](https://github.com/mohdibntarek/Jabr)
 
@@ -38,6 +38,9 @@ Reference:
 
 ## Zig
 
+The Zig API follows Julia's `LinearAlgebra` conventions, with our own matrix,
+vector and view types.
+
 [**Zig quick start →**](zig/index.md) — build `libjabr`, run the tests and
 example, and create your first matrix product.
 
@@ -58,16 +61,34 @@ Reference:
 - [Low-level kernels](zig/low-level.md): `Blas3(T)`, `Blas12(T)`, the strided
   layer, and the custom scalar protocol.
 
+## Python
+
+The Python bindings use a NumPy-style API on top of the Zig kernels.
+
+[**Python quick start →**](python/index.md) — install `jabr` with pip/uv/...,
+then multiply your first NumPy arrays with the Zig kernels.
+
+Learn the core API:
+
+- [Arrays, interop and workspaces](python/arrays.md): `jabr.array`/`asarray`,
+  NumPy/SciPy/PyTorch/... interoperability, supported dtypes, layouts, and
+  seamless Zig building.
+- [Operations and BLAS](python/operations.md): NumPy-style functions and
+  operators, plus BLAS levels 1–3, band and packed routines.
+- [Dense factorizations](python/factorizations.md): factor objects and
+  NumPy/SciPy-style Cholesky, LDLᵀ, LU, QR and LQ helpers.
+- [Full Python example](python/examples.md): one complete runnable program.
+
 ## C and other languages
 
-The [C ABI](capi.md) exposes `libjabr` through `jabr.h` for C, C++, Rust,
-Python, and any other language with a C FFI. Julia's `Jabr.Zig` family uses
-the same library underneath.
+The [C ABI](capi.md) exposes `libjabr` through `jabr.h` for C, C++, Rust, and
+any other language with a C FFI. Julia's `Jabr.Zig` family and the Python
+package use the same library underneath.
 
 ## Reference
 
 - [Architecture](architecture.md): repository layout, module structure, and
-  how the Julia and Zig pieces fit together.
+  how the Julia, Zig and Python pieces fit together.
 - [Kernel design](kernel-design.md): blocking, SIMD and generic scalar paths,
   threading, and compatibility notes shared by both implementations.
 - [Benchmarking](benchmarking.md): methodology and interactive 1/4/8-thread
