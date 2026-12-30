@@ -635,6 +635,32 @@ ZIG64 &&
         @test det(upper(J)) ≈ det(UpperTriangular(P))
         @test lu(P) \ upper(J) ≈ P \ UpperTriangular(P)
         @test Z^2 isa Jabr.Zig.LayoutMatrix && Matrix(Z^2) ≈ Matrix(Z)^2
+        @test Z^2.0 isa Jabr.Zig.LayoutMatrix && Matrix(Z^2.0) ≈ Matrix(Z)^2
+        @test_throws ArgumentError 2^Z
+        @test_throws ArgumentError ℯ^Z
+        # Transposes of views of Zig matrices, of any index shape.
+        Zr = Jabr.Zig.ColMajorMatrix(reshape(1.0:16, 4, 4))
+        Mr = Matrix(Zr)
+        for idx in (
+            ([2, 1, 3], [4, 1]),
+            (1, [1 2; 3 4]),
+            ([1 2; 3 4], 2),
+            (
+                [
+                    CartesianIndex(1, 1) CartesianIndex(2, 3);
+                    CartesianIndex(4, 2) CartesianIndex(3, 3)
+                ],
+            ),
+            ([1 6; 11 16],),
+        )
+            V = view(Zr, idx...)
+            @test Matrix(transpose(V)) == transpose(Mr[idx...])
+            @test Matrix(adjoint(V)) == adjoint(Mr[idx...])
+        end
+        @test Matrix(transpose(view(Zr, :, :, 1))) == transpose(Mr)
+        # `Symmetric(A)` of a view of other data: LinearAlgebra's `:U`.
+        Jc = Jabr.Julia.ColMajorMatrix([1 2 - 3im; 5 + 7im 4])
+        @test Symmetric(hermitian(Jc, :L)).uplo == 'U'
         # Other data keeps LinearAlgebra's.
         @test cholesky(Matrix(Z)) isa Cholesky
         @test inv(Jabr.Julia.ColMajorMatrix(Matrix(Z))) ≈ inv(Matrix(Z))

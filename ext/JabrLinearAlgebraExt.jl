@@ -216,7 +216,24 @@ const _zigtype = Jabr._zigtype
 
 # The transpose of a view of a Zig matrix is a view of its (flipped) transpose.
 _transpose(A) = transpose(A)
-_transpose(A::_ZigSub) = view(transpose(parent(A)), reverse(parentindices(A))...)
+function _transpose(A::_ZigSub)
+    I = parentindices(A)
+    big = filter(i -> !(i isa Union{Integer,CartesianIndex}), I)
+    # Row and column index vectors: a view of the (flipped) transpose.
+    length(I) == 2 &&
+        length(big) == 2 &&
+        all(i -> i isa AbstractVector, I) &&
+        return view(transpose(parent(A)), reverse(I)...)
+    # One matrix-shaped index (`view(Z, 1, M)`, `view(Z, M)`): permute it.
+    if length(big) == 1 && big[1] isa AbstractMatrix
+        return view(parent(A), map(i -> i isa AbstractMatrix ? permutedims(i) : i, I)...)
+    end
+    return throw(
+        ArgumentError(
+            "Jabr.Zig: no transpose of this view of a Zig matrix ($(typeof(A))); copy it first",
+        ),
+    )
+end
 _adjoint(A) = adjoint(A)
 _adjoint(A::_ZigSub) = Jabr.conjview(_transpose(A))
 
@@ -261,6 +278,7 @@ for (W, V, PV, f, OV, POV) in (
 )
     @eval begin
         function (::Type{$W})(A::_ZigOrView)
+            _zigtype(typeof(A)) || return invoke($W, Tuple{AbstractMatrix}, A)
             u = A isa Union{$V,$PV,$OV,$POV} && !A.upper ? :L : :U
             return $W(A, u)
         end
@@ -563,9 +581,15 @@ function Base.:^(A::_ZigOrView, p::Integer)
     _zigtype(typeof(A)) && return invoke(^, Tuple{AbstractMatrix,Integer}, A, p)
     return invoke(^, Tuple{AbstractMatrix{eltype(A)},typeof(p)}, A, p)
 end
-for P in (Number, Real)  # LinearAlgebra's signatures
-    @eval Base.:^(A::_ZigOrView, p::$P) = _la_numeric(^, :^, A, p)
+Base.:^(A::_ZigOrView, p::Number) = _la_numeric(^, :^, A, p)
+function Base.:^(A::_ZigOrView, p::Real)
+    # An integer-valued power is a product, as in LinearAlgebra.
+    _zigtype(typeof(A)) && isinteger(p) && return A^Integer(p)
+    return _la_numeric(^, :^, A, p)
 end
+# `b^A` is a matrix function too (`ℯ^A` is `exp(A)`).
+Base.:^(b::Number, A::_ZigOrView) = _la_numeric(^, :^, b, A)
+Base.:^(::Irrational{:ℯ}, A::_ZigOrView) = exp(A)
 
 # LinearAlgebra's factorizations (`lu(P) \ Z`, `Z / qr(P)`) on Zig data.
 const _LAFact = Union{
