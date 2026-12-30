@@ -507,6 +507,45 @@ end
         Rq = Matrix(Jabr.qr(wrap(fam, Tq[NaN 1; 0 1]); pivot=piv).R)
         @test any(isnan, Rq)
     end
+    # A complex entry with one NaN component still contributes its other
+    # component to the fast-path reflector scale, so the NaN propagates
+    # through the reflector; for these inputs the generic `Complex{BigFloat}`
+    # path gives the same NaN pattern.
+    for piv in (false, true), z in (complex(NaN, 1), complex(1, NaN))
+        Aq = ComplexF64[z 1; 0 1]
+        Fq = Jabr.qr(wrap(fam, Aq); pivot=piv)
+        @test any(isnan, Matrix(Fq.R))
+        if fam === Julia
+            Fb = Jabr.qr(wrap(fam, Complex{BigFloat}.(Aq)); pivot=piv)
+            @test isnan.(Matrix(Fb.R)) == isnan.(Matrix(Fq.R))
+        end
+    end
+    # As in LAPACK xLARFG, an Inf in a column propagates as NaN through its
+    # reflector (on or below the diagonal, with or without a NaN).
+    for Tq in (Float64, ComplexF64), piv in (false, true)
+        for Ai in (Tq[2 1; Inf 1], Tq[Inf 1; 2 1], reshape(Tq[1, Inf, NaN], 3, 1))
+            @test isnan(Matrix(Jabr.qr(wrap(fam, Ai); pivot=piv).R)[1, 1])
+        end
+        # The pivot norm of an Inf+NaN column is NaN, not Inf: it does not
+        # displace a finite first column...
+        Ap = Tq[1 1; 1 Inf; 1 NaN]
+        piv && @test Jabr.qr(wrap(fam, Ap); pivot=true).p[1] == 1
+        # ...nor keep the pivot when it is already in the first slot.
+        piv && @test Jabr.qr(wrap(fam, Ap[:, [2, 1]]); pivot=true).p[1] == 2
+        # A column of zeros and NaNs is not mistaken for a zero column: it
+        # puts NaN on the diagonal, or (pivoted) yields to the finite column.
+        Fz = Jabr.qr(wrap(fam, Tq[0 1; NaN 1]); pivot=piv)
+        if piv
+            @test Fz.p[1] == 2 && any(isnan, Matrix(Fz.R))
+        else
+            @test isnan(Matrix(Fz.R)[1, 1])
+        end
+    end
+    if fam === Julia
+        # The generic (BigFloat) pivoted path uses the same NaN pivot seed.
+        Ab = BigFloat[1 1; Inf 1; NaN 1]
+        @test Jabr.qr(wrap(fam, Ab); pivot=true).p[1] == 2
+    end
     # Integer matrices (Julia family only; Zig matrices are float-only)
     # solve in floating point (no InexactError).
     if fam === Julia
@@ -588,6 +627,33 @@ end
         @test Jabr.ldlt(PH).herm
         @test Matrix(Jabr.ldlt(PH)) ≈ Hm
     end
+end
+
+# A minimal custom `Real` without `float`/`decompose` (so Base's `isinf`
+# fallback throws) still factorizes through the generic QR path.
+struct MyR <: Real
+    v::Float64
+end
+for op in (:+, :-, :*, :/)
+    @eval Base.$op(a::MyR, b::MyR) = MyR($op(a.v, b.v))
+end
+Base.:-(a::MyR) = MyR(-a.v)
+Base.abs(a::MyR) = MyR(abs(a.v))
+Base.sqrt(a::MyR) = MyR(sqrt(a.v))
+Base.:<(a::MyR, b::MyR) = a.v < b.v
+Base.:<=(a::MyR, b::MyR) = a.v <= b.v
+Base.:(==)(a::MyR, b::MyR) = a.v == b.v
+Base.zero(::Type{MyR}) = MyR(0.0)
+Base.one(::Type{MyR}) = MyR(1.0)
+Base.convert(::Type{MyR}, x::Real) = MyR(Float64(x))
+Base.convert(::Type{MyR}, x::MyR) = x
+MyR(x::MyR) = x
+Base.promote_rule(::Type{MyR}, ::Type{<:Real}) = MyR
+
+@testset "QR on a custom Real without isinf" begin
+    A = MyR.([4.0 1 2; 1 3 0; 2 0 5])
+    @test abs(Matrix(Jabr.qr(Julia.ColMajorMatrix(A)).R)[1, 1].v) ≈ sqrt(21)
+    @test abs(Matrix(Jabr.qr(Julia.ColMajorMatrix(A); pivot=true).R)[1, 1].v) ≈ sqrt(29)
 end
 
 end # module

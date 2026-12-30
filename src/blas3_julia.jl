@@ -249,13 +249,22 @@ struct Workspace{T}
     a::Vector{T}
     b::Vector{T}
     max_threads::Int
+    a_per_thread::Int
+    b_required::Int
 
     function Workspace{T}(a::Vector{T}, b::Vector{T}, max_threads::Integer) where {T}
         mt = Int(max_threads)
         mt >= 1 || throw(ArgumentError("max_threads must be >= 1"))
+        aper = 0
+        bneed = 0
         if _use_packed(T)
+            aper = try
+                Base.checked_mul(_mc(T), _kcp(T))
+            catch
+                throw(OverflowError("workspace size overflow"))
+            end
             aneed = try
-                Base.checked_mul(mt, Base.checked_mul(_mc(T), _kcp(T)))
+                Base.checked_mul(mt, aper)
             catch
                 throw(OverflowError("workspace size overflow"))
             end
@@ -271,7 +280,7 @@ struct Workspace{T}
             _overlap(a, b) &&
                 throw(ArgumentError("workspace A and B buffers must not overlap"))
         end
-        return new{T}(a, b, mt)
+        return new{T}(a, b, mt, aper, bneed)
     end
 end
 
@@ -314,9 +323,7 @@ function _resolve_threads(ws::Workspace{T}, threads::Integer) where {T}
         throw(ArgumentError("workspace max_threads=$(ws.max_threads) < requested $threads"))
     nt = min(Int(threads), ws.max_threads, Threads.nthreads())
     if _use_packed(T)
-        need_a = nt * _mc(T) * _kcp(T)
-        need_b = _b_need(T, ws.max_threads)
-        (length(ws.a) >= need_a && length(ws.b) >= need_b) ||
+        (length(ws.a) >= nt * ws.a_per_thread && length(ws.b) >= ws.b_required) ||
             throw(ArgumentError("workspace buffers were resized below their required size"))
     end
     return nt
