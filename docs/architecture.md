@@ -120,8 +120,10 @@ scratch space) and the full BLAS-3 mutating kernel surface:
      reading A directly in L2-resident row blocks (64/144 rows f64/f32,
      24/48 when `m > 1024`); other
      larger GEMMs pack A and B panels, and complex kernels use split
-     real/imaginary packed panels. Direct transposed-B GEMM stages 16-column
-     panels through 8×8/4×4 transpose kernels. Output columns are split into
+     real/imaginary packed panels. Direct transposed-B GEMM stages
+     `max(NR, 16)`-column panels (Julia on AVX-512: 24 for f64, 32 for f32,
+     the widest direct tiles) through 8×8/4×4 transpose kernels; its
+     threaded row split for narrow outputs stages the whole (narrow) B once. Output columns are split into
      disjoint strips, or rows for tall-skinny GEMMs, executed by a low-latency
      persistent worker pool with a spawned-task fallback when the caller is
      not on the main thread or the pool is busy.
@@ -273,7 +275,8 @@ orientations no flag can express, an internal copy.
   unpacked vector tiles with direct `β` stores (up to `2^24` multiply-adds
   for f64 and `2^27` for f32). Larger full-output GEMMs with an untransposed A
   and at least four column strips use packed-B/direct-A packing (each worker
-  packs its own B column strip); other full-output GEMMs split columns into
+  packs its own B column strip of whole `NR` panels, and splits rows too when
+  there are fewer panels than workers); other full-output GEMMs split columns into
   equal strips and cooperatively pack shared A panels in parallel, and
   tall-skinny GEMMs split rows instead. Triangular rank-k/triangular-MM modes
   split columns by estimated triangular work, in slot-wide sub-strips.

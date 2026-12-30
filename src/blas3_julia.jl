@@ -191,9 +191,9 @@ end
                     x3::AbstractVector) where {T} =
     _use_packed(T) && _unit_stride(x1) && _unit_stride(x2) && _unit_stride(x3)
 @inline _use_packed(::Type{T}, x1::AbstractVector, x2::AbstractVector, x3::AbstractVector,
-                    x4::AbstractVector, x5::AbstractVector, x6::AbstractVector) where {T} =
+                    x4::AbstractVector, x5::AbstractVector) where {T} =
     _use_packed(T) && _unit_stride(x1) && _unit_stride(x2) && _unit_stride(x3) &&
-    _unit_stride(x4) && _unit_stride(x5) && _unit_stride(x6)
+    _unit_stride(x4) && _unit_stride(x5)
 
 @inline function _overlap(a::Vector, b::Vector)
     (isempty(a) || isempty(b)) && return false
@@ -4314,15 +4314,57 @@ function _gemm_packed_core_serpack!(ctx::_GemmCtx{T}, nw::Int) where {T}
     return nothing
 end
 
+# Worker grid for the packed-B/direct-A path over a block of `panels` NR
+# column panels and `rowtiles` MR row tiles: `ncg` column groups of whole
+# panels times `nrg` row groups. Wide blocks use `nw` column groups; narrow
+# (tall-skinny) blocks pick the grid with the fewest tiles per worker whose
+# per-worker B slots (`cld(panels, ncg)` panels each) fit `cap` panels. Each C
+# element's arithmetic does not depend on the grid, so results are identical
+# for every thread count.
+@inline function _bpack_grid(nw::Int, panels::Int, rowtiles::Int, cap::Int)
+    panels >= nw && return nw, 1
+    p = max(panels, 1)
+    # ncg == panels (one panel per column group) always fits: p*nrg <= nw <= cap.
+    best = (p, min(nw ÷ p, max(rowtiles, 1)))
+    bestcost = typemax(Int)
+    for ncg in p:-1:1
+        nrg = min(nw ÷ ncg, max(rowtiles, 1))
+        per = cld(p, ncg)
+        ncg * nrg * per <= cap || continue
+        # Micro-tiles per worker, plus its `per` panels of (duplicated) B
+        # packing, counted as about one tile each.
+        cost = per * cld(rowtiles, nrg) + per
+        if cost < bestcost
+            bestcost = cost
+            best = (ncg, nrg)
+        end
+    end
+    return best
+end
+
 function _bpack_worker!(
     ctx::_GemmCtx{T}, worker::Int, nw::Int, jc::Int, nj::Int,
-    pc::Int, kc::Int, bstride::Int,
+    pc::Int, kc::Int,
 ) where {T}
-    NRv = _nr(T); KB = _kc_bpack(T); MCv = _mc_bpack(T, ctx.m)
     T === Float64 || T === Float32 || return nothing
-    c0 = div(nj * worker, nw)
-    c1 = div(nj * (worker + 1), nw)
-    c0 >= c1 && return nothing
+    NRv = _nr(T); MRv = _mr(T); KB = _kc_bpack(T); MCv = _mc_bpack(T, ctx.m)
+    panels = cld(nj, NRv)
+    # The B buffer holds at least KB * (NC_bpack + nw*NR) elements (_b_need).
+    ncg, nrg = _bpack_grid(nw, panels, cld(ctx.m, MRv), _nc_bpack(T) ÷ NRv + nw)
+    worker < ncg * nrg || return nothing
+    cg = worker % ncg
+    rg = worker ÷ ncg
+    # Whole NR panels per column group: only the last group has a short
+    # panel, and no two groups write the same C columns.
+    c0 = min(nj, div(panels * cg, ncg) * NRv)
+    c1 = min(nj, div(panels * (cg + 1), ncg) * NRv)
+    # AVX-512 kernels work in 8-row blocks: keep row-group edges on them so
+    # only the last group has a partial block.
+    rows = _align_up(cld(ctx.m, nrg), _HAS_AVX512[] ? lcm(MRv, 8) : MRv)
+    r0 = min(ctx.m, rg * rows)
+    r1 = min(ctx.m, r0 + rows)
+    (c0 >= c1 || r0 >= r1) && return nothing
+    bstride = cld(panels, ncg) * NRv
     buf = _padd(ctx.bp, worker * KB * bstride)
     GC.@preserve ctx begin
         jr = 0
@@ -4335,9 +4377,9 @@ function _bpack_worker!(
             jr += w
             pidx += 1
         end
-        gb = 0
-        while gb < ctx.m
-            mc = min(MCv, ctx.m - gb)
+        gb = r0
+        while gb < r1
+            mc = min(MCv, r1 - gb)
             jr = 0
             pidx = 0
             while jr < c1 - c0
@@ -4357,26 +4399,26 @@ function _bpack_worker!(
 end
 
 @inline function _bpack_run!(
-    ctx::_GemmCtx{T}, nw::Int, jc::Int, nj::Int,
-    pc::Int, kc::Int, bstride::Int,
+    ctx::_GemmCtx{T}, nw::Int, jc::Int, nj::Int, pc::Int, kc::Int,
 ) where {T}
     if nw <= 1
-        _bpack_worker!(ctx, 0, 1, jc, nj, pc, kc, bstride)
+        _bpack_worker!(ctx, 0, 1, jc, nj, pc, kc)
     else
-        _run_parallel_workers(nw, t -> _bpack_worker!(ctx, t, nw, jc, nj,
-                                                      pc, kc, bstride))
+        _run_parallel_workers(nw, t -> _bpack_worker!(ctx, t, nw, jc, nj, pc, kc))
     end
     return nothing
 end
 
 function _gemm_bpack_direct_a!(ctx::_GemmCtx{T}, nt::Int) where {T}
+    T === Float64 || T === Float32 || return nothing
     n = ctx.n
     NCv = _nc_bpack(T); NRv = _nr(T); KCv = _kc_bpack(T)
     work = 2.0 * ctx.m * n * ctx.k
-    nw = _choose_workers(nt, n, _thread_wake_work(T), work,
-                         min(max(1, cld(n, NRv)), nt))
-    bcols = min(NCv, n)
-    bstride = _align_up(cld(bcols, nw), NRv)
+    # Fewer column panels than threads (tall-skinny C): the worker grid adds
+    # row groups (see _bpack_grid) instead of idling threads.
+    strips = max(1, cld(n, NRv))
+    cap = strips >= nt ? nt : min(nt, strips * max(1, cld(ctx.m, _mr(T))))
+    nw = _choose_workers(nt, cap, _thread_wake_work(T), work, cap)
     jc = 0
     blocks_left = cld(n, NCv)
     while jc < n
@@ -4386,7 +4428,7 @@ function _gemm_bpack_direct_a!(ctx::_GemmCtx{T}, nt::Int) where {T}
         pc = 0
         while pc < ctx.k
             kc = min(KCv, ctx.k - pc)
-            _bpack_run!(ctx, nw, jc, nj, pc, kc, bstride)
+            _bpack_run!(ctx, nw, jc, nj, pc, kc)
             pc += KCv
         end
         jc += nj
@@ -12286,17 +12328,6 @@ end
 @inline _dgemm_broadcast_fma(x::T, v::NTuple{N,T}, c::NTuple{N,T}) where {N,T} =
     _dgemm_fmadd(_dgemm_splat(x), v, c)
 
-@inline function _dgemm_store_vec!(::Val{VW}, cp::Ptr{T}, v::NTuple{VW,T}, beta::T) where {VW,T}
-    if iszero(beta)
-        _vstore!(Val(VW), cp, v)
-    elseif isone(beta)
-        _vstore!(Val(VW), cp, _vadd(_vload(Val(VW), cp), v))
-    else
-        _vstore!(Val(VW), cp, _vadd(_vscale(beta, _vload(Val(VW), cp)), v))
-    end
-    return nothing
-end
-
 @inline function _dgemm_store_one!(c::Ptr{T}, idx::Int, s::T, beta::T) where {T}
     p = _padd(c, idx)
     old = iszero(beta) ? zero(T) : (isone(beta) ? unsafe_load(p) : beta * unsafe_load(p))
@@ -13101,6 +13132,16 @@ end
         elseif rem >= 8
             _direct_bn_float64_avx512_v1!(cp, ldc, a, lda, bp, ldb, m, k, alpha, beta, Val(ATR), Val(AONE))
             j0 += 8
+        elseif rem >= 4
+            # 4-wide vector tile (the 12-wide packed-B/direct-A panels leave
+            # 4 columns); same k-ordered FMA as the scalar tail, so results
+            # are unchanged.
+            if m <= 8
+                _direct_colblock_small!(Float64, Val(1), Val(ATR), Val(AONE), cp, ldc, a, lda, bp, ldb, m, k, alpha, beta)
+            else
+                _direct_colblock!(Float64, Val(1), Val(ATR), Val(AONE), cp, ldc, a, lda, bp, ldb, m, k, alpha, beta)
+            end
+            j0 += 4
         else
             _direct_bn_f64_scalar!(cp, ldc, a, lda, bp, ldb, m, k, rem, alpha, beta, Val(ATR), Val(AONE))
             j0 = n
@@ -13131,6 +13172,9 @@ end
     return nothing
 end
 
+# Inlined on purpose (with `_direct_bn_f32!`): on AVX2 hosts this measured
+# 3-6% (f64) and 15-20% (f32) faster than @noinline for 4^3..200^3 GEMMs, at
+# the cost of extra compile time on first use.
 @inline function _direct_bn_f64!(c::Ptr{Float64}, ldc::Int, a::Ptr{Float64}, lda::Int,
     b::Ptr{Float64}, ldb::Int, m::Int, n::Int, k::Int, alpha::Float64, beta::Float64,
     ::Val{ATR}, ::Val{AONE}) where {ATR,AONE}
@@ -13194,18 +13238,22 @@ end
     return nothing
 end
 
+# Same (src, source stride in bytes, dst, destination stride in bytes) order
+# as `_transpose8x8_f32!` / `_transpose4x4_f64!`.
 @inline function _transpose8x8_f64!(
-    dst::Ptr{Float64}, dstld::Int, src::Ptr{Float64}, srcl::Int,
+    src::Ptr{Float64}, lds::Int, dst::Ptr{Float64}, ldd::Int,
 )
     t = _transpose4x4_f64!
-    t(src, srcl * 8, dst, dstld * 8)
-    t(_padd(src, 4 * srcl), srcl * 8, _padd(dst, 4), dstld * 8)
-    t(_padd(src, 4), srcl * 8, _padd(dst, 4 * dstld), dstld * 8)
-    t(_padd(src, 4 * srcl + 4), srcl * 8, _padd(dst, 4 * dstld + 4), dstld * 8)
+    sl = lds ÷ 8
+    dl = ldd ÷ 8
+    t(src, lds, dst, ldd)
+    t(_padd(src, 4 * sl), lds, _padd(dst, 4), ldd)
+    t(_padd(src, 4), lds, _padd(dst, 4 * dl), ldd)
+    t(_padd(src, 4 * sl + 4), lds, _padd(dst, 4 * dl + 4), ldd)
     return nothing
 end
 
-@noinline function _transpose_panel_slow!(
+@noinline function _transpose_panel!(
     ::Type{T}, tmp::Ptr{T}, b::Ptr{T}, ldb::Int, w::Int, k::Int,
 ) where {T}
     if T === Float64
@@ -13213,8 +13261,8 @@ end
         while p0 + 8 <= k
             j0 = 0
             while j0 + 8 <= w
-                _transpose8x8_f64!(_padd(tmp, p0 * w + j0), w,
-                                   _padd(b, j0 * ldb + p0), ldb)
+                _transpose8x8_f64!(_padd(b, j0 * ldb + p0), ldb * 8,
+                                   _padd(tmp, p0 * w + j0), w * 8)
                 j0 += 8
             end
             while j0 + 4 <= w
@@ -13301,35 +13349,37 @@ end
     atr::Bool, tmp::Ptr{T},
 ) where {T}
     # Transpose one panel at a time so the transposed B panel stays hot in L1
-    # while all m rows consume it. Full 8-row/8-column blocks are common and
-    # inlined; arbitrary edge shapes use the out-of-line fallback.
-    panel = max(_nr(T), 16)
+    # while all m rows consume it. Panels of whole 8x8 blocks are inlined;
+    # other shapes use the out-of-line `_transpose_panel!` (8x8/4x4 blocks
+    # plus scalar edges), which also stages the whole narrow B for the
+    # threaded row split.
+    # Panels match the widest direct tile (AVX-512: 24 f64 / 32 f32 columns)
+    # so it is not split into narrower tiles; each panel needs only `w*k` of
+    # scratch, within the caller's column range.
+    panel = _HAS_AVX512[] ? (T === Float64 ? 24 : 32) : max(_nr(T), 16)
+    S = sizeof(T)
     jj = 0
     while jj < n
         w = min(panel, n - jj)
         bp = _padd(b, jj * ldb)
-        if (w == 8 || w == 16) && (k & 7) == 0
+        if (w & 7) == 0 && (k & 7) == 0
             p0 = 0
             while p0 < k
-                if T === Float64
-                    _transpose8x8_f64!(_padd(tmp, p0 * w), w,
-                                       _padd(bp, p0), ldb)
-                    if w == 16
-                        _transpose8x8_f64!(_padd(tmp, p0 * w + 8), w,
-                                           _padd(bp, 8 * ldb + p0), ldb)
+                j8 = 0
+                while j8 < w
+                    if T === Float64
+                        _transpose8x8_f64!(_padd(bp, j8 * ldb + p0), ldb * S,
+                                           _padd(tmp, p0 * w + j8), w * S)
+                    else
+                        _transpose8x8_f32!(_padd(bp, j8 * ldb + p0), ldb * S,
+                                           _padd(tmp, p0 * w + j8), w * S)
                     end
-                else
-                    _transpose8x8_f32!(_padd(bp, p0), ldb * 4,
-                                       _padd(tmp, p0 * w), w * 4)
-                    if w == 16
-                        _transpose8x8_f32!(_padd(bp, 8 * ldb + p0), ldb * 4,
-                                           _padd(tmp, p0 * w + 8), w * 4)
-                    end
+                    j8 += 8
                 end
                 p0 += 8
             end
         else
-            _transpose_panel_slow!(T, tmp, bp, ldb, w, k)
+            _transpose_panel!(T, tmp, bp, ldb, w, k)
         end
         if atr
             _direct_gemm_bn!(T, _padd(c, jj), ldc, a, lda, tmp, w,
@@ -13378,7 +13428,7 @@ function _direct_gemm_threaded!(
         nw >= 2 || return false
         btr && (widemul(n, k) <= tmp_len || return false)
         if btr
-            _transpose_panel_slow!(T, tmp, b, ldb, n, k)
+            _transpose_panel!(T, tmp, b, ldb, n, k)
         end
         bb = btr ? tmp : b
         lb = btr ? n : ldb
@@ -13425,9 +13475,11 @@ end
 # tiles stay cache-resident through 512^3; Float64 ones only through 256^3.
 @inline _direct_work_limit(::Type{Float64}) = _HAS_AVX512[] ? (1 << 27) : (1 << 24)
 @inline _direct_work_limit(::Type{Float32}) = _HAS_AVX512[] ? (1 << 28) : (1 << 27)
-# Transposed-B staging capacity of the direct path: the B buffer of a
-# single-thread workspace (every workspace is at least this large).
-@inline _direct_btr_len(::Type{T}) where {T} = _b_need(T, 1)
+# Transposed-B staging capacity of the direct path: the packed-A/packed-B part
+# of a single-thread workspace's B buffer (every workspace is at least this
+# large). It excludes the deeper packed-B/direct-A term of `_b_need` so it
+# matches Zig's `Direct.btr_len`.
+@inline _direct_btr_len(::Type{T}) where {T} = _b_need_packed(T, 1)
 
 # Flag-based GEMM core shared by the flat-buffer and layout-matrix entry
 # points: C = alpha * op(A) * op(B) + beta * C with row-major storage and

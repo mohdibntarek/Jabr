@@ -35,15 +35,16 @@ matrices:
    that apply `α` per A row and `β` directly in the store, using beta=0
    stores that do not read C. Julia generates the direct row-block kernels with
    k unrolled by four and hoisted `β` stores; Zig hoists the `β` branches in its
-   direct row kernel. Transposed-B direct GEMM stages 16-column B panels with
+   direct row kernel. Transposed-B direct GEMM stages `max(NR, 16)`-column B panels (in Julia on
+   AVX-512, 24 for f64 and 32 for f32: the widest direct tiles) with
    vectorized 8×8/4×4 transpose blocks so the staged panel stays hot while all
    rows consume it.
    Larger full real GEMMs with an untransposed A and at least four output
    column strips use a packed-B/direct-A path instead: B is packed into
-   `KC×NR` micro-panels while A is read directly from row-major storage in
-   L2-resident row blocks (64 rows for f64, 144 for f32), with the same direct
-   register kernels. It packs a deeper K block (`2×KC`) and an N block about
-   half of `NC` rounded up to `4×NR`, with the workspace B buffer sized for
+   `2×KC`-deep, `NR`-wide micro-panels while A is read directly from
+   row-major storage in L2-resident row blocks (64 rows for f64, 144 for
+   f32), with the same direct register kernels. The N block is about half of
+   `NC` rounded up to `4×NR`, with the workspace B buffer sized for
    the deeper panel. Very tall outputs (>1024 rows) use 24/48-row blocks to
    bound the A-block cache footprint.
 4. Complex `ComplexF32`/`ComplexF64` operands use the same packed/blocked
@@ -61,7 +62,8 @@ matrices:
    counts. Full-output GEMM splits columns into equal strips; the
    packed-A/packed-B path cooperatively packs shared A panels across workers,
    while the packed-B/direct-A path has each worker pack its own B column
-   strip. Triangular modes split contiguous column ranges by estimated
+   strip of whole `NR` panels; when there are fewer panels than workers
+   (tall-skinny C) the workers also split rows. Triangular modes split contiguous column ranges by estimated
    triangular work (using mirrored tile pairs when tile counts divide evenly).
    TRMM/TRSM strips start on kernel-chunk boundaries so each column (left) or
    row (right) takes the same kernel path as in a serial solve (for complex
@@ -138,6 +140,11 @@ The built-in `jabr.Complex(Float)` type implements them all.
   tens of MB of packing buffers; create one and reuse it. Buffers passed to
   the inner `Workspace{T}(a, b, max_threads)` constructor must meet the new
   sizes.
+  For `Float32`/`Float64` the B buffer must now hold
+  `_b_need(T, max_threads)` elements, which can exceed the earlier
+  `_kcp(T) * max(_nc(T) + 2mt*_nr(T), mt*_tri_segcols(T))` because the
+  packed-B/direct-A path packs a deeper K panel. Size custom buffers with
+  `_b_need` rather than copying the formula.
 
 ## Dense factorizations
 
