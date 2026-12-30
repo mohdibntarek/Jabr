@@ -312,8 +312,9 @@ JABR_DECLARE_ROTM(f128, jabr_f128)
  * `info` receives the 1-based pivot position on JABR_SINGULAR or
  * JABR_NOT_POSITIVE_DEFINITE (0 otherwise).
  *
- * Cholesky: lower factor L of A = L*L^H (upper triangle selected by `upper`;
- * `herm` distinguishes Hermitian from symmetric).
+ * Cholesky: lower factor L of A = L*L^H (upper triangle selected by `upper`).
+ * Complex inputs must be Hermitian (`herm != 0`); complex `herm == 0` returns
+ * JABR_INVALID_ARGUMENT.  `herm` is ignored for real types.
  * jabr_status jabr_<t>_cholesky_factor(jabr_workspace *ws,
  *     const jabr_matrix *a, const jabr_matrix *l, int upper, int herm,
  *     int check, size_t threads, size_t *info);
