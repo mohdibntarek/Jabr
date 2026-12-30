@@ -1,6 +1,6 @@
 // Benchmark summary widget for the docs Benchmarking page.
 // Data: window.JABR_BENCH (benchmark/compare/results/summary.json, inlined by
-// scripts/build_docs.jl). Every value is speed relative to the suite's
+// scripts/build_docs.jl): the latest run of every machine that recorded one. Every value is speed relative to the suite's
 // reference library on the same case (OpenBLAS for BLAS-3, LAPACK for the
 // factorizations; > 1 = faster than the reference).
 (function () {
@@ -28,7 +28,9 @@
     return e;
   };
 
-  const state = { suite: 'blas', threads: null, type: 'all' };
+  const REPO = 'https://github.com/mohdibntarek/Jabr';
+  const state = { machine: D.default, suite: 'blas', threads: null, type: 'all' };
+  const M = () => D.machines.find((m) => m.machine === state.machine) || D.machines[0];
 
   // ---- controls (one row) --------------------------------------------------
   const controls = el('div', { class: 'bw-controls' });
@@ -38,7 +40,8 @@
   const tip = el('div', { class: 'bw-tip', role: 'tooltip' });
   const note = el('p', { class: 'bw-note' });
   const barTitle = el('h4', { class: 'bw-h' });
-  root.append(controls, barTitle, chart, heatTitle, heat, note, tip);
+  const runInfo = el('p', { class: 'bw-run' });
+  root.append(controls, runInfo, barTitle, chart, heatTitle, heat, note, tip);
 
   function group(label, options, key) {
     const g = el('div', { class: 'bw-group', role: 'radiogroup', 'aria-label': label }, el('span', { class: 'bw-label' }, label));
@@ -52,8 +55,23 @@
     return g;
   }
 
+  function machineSelect() {
+    const g = el('div', { class: 'bw-group' }, el('label', { class: 'bw-label', for: 'bw-machine' }, 'Machine'));
+    const sel = el('select', { id: 'bw-machine', onchange: (ev) => { state.machine = ev.target.value; normalize(); render(); } });
+    for (const m of D.machines) {
+      const o = el('option', { value: m.machine }, `${m.label} · ${m.run_date}`);
+      if (m.machine === state.machine) o.selected = true;
+      sel.append(o);
+    }
+    if (D.machines.length < 2) sel.disabled = true;
+    g.append(sel);
+    return g;
+  }
+
   function normalize() {
-    const S = D.suites[state.suite];
+    const suites = M().suites;
+    if (!suites[state.suite]) state.suite = Object.keys(suites)[0];
+    const S = suites[state.suite];
     if (!S.threads.includes(state.threads)) state.threads = S.threads[S.threads.length - 1];
     if (state.type !== 'all' && !S.types.includes(state.type)) state.type = 'all';
   }
@@ -79,16 +97,34 @@
   };
 
   // ---- render ---------------------------------------------------------------
-  const scope = (lib) => (D.suites[state.suite].scope || {})[lib] || '';
+  const scope = (lib) => (M().suites[state.suite].scope || {})[lib] || '';
   const label = (lib) => lib + (scope(lib) ? '†' : '');
 
   function render() {
-    const S = D.suites[state.suite];
+    const m = M();
+    const S = m.suites[state.suite];
+    const SUITES = { blas: 'BLAS-3', fact: 'Factorizations' };
     controls.replaceChildren(
-      group('Suite', [['blas', 'BLAS-3'], ['fact', 'Factorizations']], 'suite'),
+      machineSelect(),
+      group('Suite', Object.keys(m.suites).map((k) => [k, SUITES[k] || k]), 'suite'),
       group('Threads', S.threads.map((t) => [t, String(t)]), 'threads'),
       group('Type', [['all', 'All'], ...S.types.map((t) => [t, t])], 'type'),
     );
+    const commit = el('a', { href: `${REPO}/commit/${m.commit}` }, m.commit.slice(0, 7));
+    const join = (xs) => xs.filter(Boolean).join(' · ');
+    const SIMD = { sse4_2: 'SSE4.2', avx: 'AVX', avx2: 'AVX2', fma: 'FMA', avx512f: 'AVX-512F', avx512vl: 'AVX-512VL',
+      avx512_fp16: 'AVX-512 FP16', amx_tile: 'AMX', neon: 'NEON', sve: 'SVE', sve2: 'SVE2' };
+    const cores = m.physical_cores ? `${m.physical_cores} cores / ${m.hardware_threads} threads` : `${m.hardware_threads} hardware threads`;
+    const caches = join([m.l1d_cache && `L1d ${m.l1d_cache}`, m.l2_cache && `L2 ${m.l2_cache}`, m.l3_cache && `L3 ${m.l3_cache}`]);
+    const line = (label, ...kids) => el('span', { class: 'bw-run-line' }, el('b', {}, label + ' '), ...kids);
+    runInfo.replaceChildren(
+      line('Hardware', join([m.cpu + (m.cpu_target ? ` (${m.cpu_target})` : ''), cores,
+        m.sockets > 1 && `${m.sockets} sockets`, m.max_mhz && `up to ${(m.max_mhz / 1000).toFixed(1)} GHz`, caches,
+        m.simd && m.simd.length && m.simd.map((f) => SIMD[f] || f).join(', '), m.memory_gb && `${m.memory_gb} GiB RAM`])),
+      line('System', join([m.os_version || m.os, m.kernel && `${m.os} ${m.kernel}`, m.arch,
+        `Julia ${m.julia}`, m.zig && `Zig ${m.zig}`, m.rustc && m.rustc.split(' (')[0]])),
+      line('Code', 'commit ', commit, ` of ${m.commit_date.slice(0, 10)}` + (m.dirty ? ' (with local changes)' : '') +
+        ` · run ${m.run_date}` + (m.notes ? ` · ${m.notes}` : '')));
     barTitle.textContent = `Geometric-mean speed relative to ${S.baseline}`;
     const ti = state.type === 'all' ? -1 : S.types.indexOf(state.type);
     const rows = S.rows.filter((r) => r[1] === state.threads && (ti < 0 || r[2] === ti));
@@ -162,7 +198,7 @@
     const partial = ranked.filter((d) => scope(d.lib)).map((d) => `${d.lib}: ${scope(d.lib)}`);
     note.textContent = (partial.length ? `† Partial coverage, averaged over its own cases only: ${partial.join('; ')}. ` : '') + `Speed relative to ${S.baseline === 'LAPACK' ? "LAPACK (LinearAlgebra's default, bundled with OpenBLAS)" : S.baseline} on the same case (higher is better; ${S.unit === 'ms' ? 'from wall time' : 'from GFLOP/s'}). ` +
       `The number after each value is how many cases the library ran; libraries that support only a few kernels or types are averaged over those alone. ` +
-      `${D.machine}, ${D.date}. Hover a bar or cell for details.`;
+      `Hover a bar or cell for details.`;
   }
 
   // Diverging fill on log2(speed), clipped at 4× either way:

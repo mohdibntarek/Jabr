@@ -873,6 +873,12 @@ const BENCH_WIDGET_CSS = """
   border:0; border-radius:3px; font-variant-numeric:tabular-nums; }
 #bench-widget .bw-heat td.bw-na { background:none; color:#55524c; }
 #bench-widget .bw-swatch { display:inline-block; width:0.6rem; height:0.6rem; border-radius:2px; margin-right:0.4rem; }
+#bench-widget select { font:inherit; font-size:0.8rem; padding:0.2rem 0.4rem; border-radius:6px; color:var(--ink);
+  background:var(--paper); border:1px solid var(--rule); max-width:18rem; }
+#bench-widget .bw-run { font-size:0.75rem; color:var(--ink-2); margin:0 0 0.4rem; }
+#bench-widget .bw-run a { color:var(--ink-2); }
+#bench-widget .bw-run-line { display:block; }
+#bench-widget .bw-run-line b { font-weight:600; color:var(--ink); }
 #bench-widget .bw-note { font-size:0.75rem; color:var(--ink-2); margin:0.8rem 0 0.4rem; }
 #bench-widget .bw-tip { display:none; position:absolute; z-index:5; pointer-events:none; max-width:22rem;
   background:#0b0b0d; color:var(--ink); border:1px solid var(--rule); border-radius:6px; padding:0.45rem 0.6rem;

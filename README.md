@@ -32,9 +32,10 @@ languages, so it never calls a host BLAS or LAPACK library.
 </a>
 
 Speed relative to OpenBLAS (BLAS-3) and to LinearAlgebra's default LAPACK
-(factorizations) on one laptop CPU; laptop timings are noisy. Click
-the figure for the interactive per-kernel breakdown, or see
-[Benchmarking](docs/benchmarking.md) for methodology and the full tables.
+(factorizations) for the most recently recorded run; the figure names the
+machine and the Jabr commit. Click it for the interactive per-kernel breakdown
+with every recorded machine, or see [Benchmarking](docs/benchmarking.md) to
+record a run on your own machine.
 
 ## Quick start: Julia
 

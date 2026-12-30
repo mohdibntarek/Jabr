@@ -1,23 +1,28 @@
 #!/usr/bin/env julia
-# Summarize benchmark results for the docs widget and the README figure.
+# Summarize recorded benchmark runs for the docs widget and the README figure.
 #
-# Reads the BLAS-3 comparison (compare.jl --out) and the dense-factorization
-# comparison (bench_dense_factorizations.jl --out) and writes, next to them:
-#   summary.json        speed of every library relative to the reference
-#                       (OpenBLAS for BLAS-3, LAPACK for factorizations), per case
+# Every run lives in results/<machine>/<run date>-<commit>/ with a run.toml
+# (machine, commit, commit date, versions; written by record.jl) next to its
+# blas.tsv (compare.jl --out) and factorizations.tsv
+# (bench_dense_factorizations.jl --out). This script scans them all and writes:
+#   index.json          every run on every machine: metadata and file paths
+#   summary.json        for the latest full run of each machine, the speed of
+#                       every library relative to the reference (OpenBLAS for
+#                       BLAS-3, LAPACK for factorizations), per case
 #                       (consumed by the widget on the docs Benchmarking page)
-#   summary-light.svg,  the README figure: per-library geometric-mean speed
-#   summary-dark.svg    relative to the reference, BLAS-3 and factorizations at 1
-#                       and 4 threads (light and dark GitHub themes)
+#   summary-light.svg,  the README figure for the latest run: per-library
+#   summary-dark.svg    geometric-mean speed relative to the reference,
+#                       BLAS-3 and factorizations at 1 and 4 threads
 #
 # Usage (stdlib only):
-#   julia --startup-file=no benchmark/compare/summarize.jl \
-#       [--blas=results/<date>-default.tsv] [--fact=results/<date>-factorizations.tsv]
-# Without arguments, the newest *-default.tsv and *-factorizations.tsv in
-# results/ are used.
+#   julia --startup-file=no benchmark/compare/summarize.jl
+# The latest run (by run date, then commit date) is the README figure and the
+# widget's default machine. Runs recorded with --quick are listed in
+# index.json but never summarized.
 
 using Printf
 using Dates
+using TOML
 
 const RESULTS = joinpath(@__DIR__, "results")
 # Reference library per suite: speeds are relative to it on the same case.
@@ -27,18 +32,25 @@ const TYPENAMES = Dict(
     "f64" => "Float64", "f32" => "Float32", "c64" => "ComplexF64", "c32" => "ComplexF32"
 )
 
-function arg(name)
-    for a in ARGS
-        startswith(a, "--$(name)=") && return a[(length(name) + 4):end]
+# Every run.toml under results/<machine>/<run>/, oldest first per machine.
+function find_runs()
+    runs = Dict{String,Any}[]
+    for m in sort(readdir(RESULTS)),
+        r in (isdir(joinpath(RESULTS, m)) ? sort(readdir(joinpath(RESULTS, m))) : String[])
+
+        f = joinpath(RESULTS, m, r, "run.toml")
+        isfile(f) || continue
+        meta = TOML.parsefile(f)
+        meta["dir"] = "$(m)/$(r)"
+        get(meta, "machine", m) == m ||
+            error("$(f): machine $(meta["machine"]) does not match its directory $(m)")
+        meta["machine"] = m
+        push!(runs, meta)
     end
-    return nothing
+    return sort(runs; by=r -> (r["machine"], r["run_date"], r["commit_date"]))
 end
 
-function newest(suffix)
-    fs = sort(filter(f -> endswith(f, suffix), readdir(RESULTS)))
-    isempty(fs) && error("no *$(suffix) in $(RESULTS)")
-    return joinpath(RESULTS, last(fs))
-end
+short(commit) = first(commit, 7)
 
 function read_tsv(path)
     lines = filter(!isempty, readlines(path))
@@ -232,7 +244,7 @@ function svg(panels, theme, meta)
     io = IOBuffer()
     nrows(i) = maximum(length(panels[j][3]) for j in (2i - 1, 2i))
     ph(i) = 34 + rowh * nrows(i) + 26
-    top = 70
+    top = 88
     H = top + ph(1) + ph(2) + 60
     font = "system-ui,-apple-system,'Segoe UI',sans-serif"
     print(
@@ -242,7 +254,8 @@ function svg(panels, theme, meta)
 <desc id="d">Geometric-mean speed of each library relative to OpenBLAS for BLAS-3 kernels and to LAPACK for dense factorizations (1× = same speed, right = faster), at 1 and 4 threads. $(xml(meta))</desc>
 <rect width="$W" height="$H" rx="8" fill="$(c.surface)"/>
 <text x="$pad" y="30" font-size="17" font-weight="600" fill="$(c.ink)">Speed relative to the reference (geometric mean over the cases each library runs)</text>
-<text x="$pad" y="50" font-size="12" fill="$(c.ink2)">Reference: OpenBLAS for BLAS-3, LAPACK (LinearAlgebra default) for factorizations. Right of 1× = faster. Log scale. $(xml(meta))</text>
+<text x="$pad" y="50" font-size="12" fill="$(c.ink2)">Reference: OpenBLAS for BLAS-3, LAPACK (LinearAlgebra default) for factorizations. Right of 1× = faster. Log scale.</text>
+<text x="$pad" y="68" font-size="12" fill="$(c.ink2)">$(xml(meta))</text>
 """,
     )
     y = top
@@ -316,37 +329,125 @@ function svg(panels, theme, meta)
     return String(take!(io))
 end
 
+jval(x::Bool) = x ? "true" : "false"
+jval(x::Integer) = string(x)
+jval(x::AbstractFloat) = @sprintf("%.4g", x)
+jval(x::AbstractString) = jstr(x)
+jval(x::AbstractVector) = jarr(jval.(x))
+function jval(x::AbstractDict)
+    return "{" *
+           join([jstr(k) * ":" * jval(x[k]) for k in sort(collect(keys(x)))], ",") *
+           "}"
+end
+
+const META_KEYS = (
+    "machine",
+    "label",
+    "cpu",
+    "cpu_target",
+    "physical_cores",
+    "hardware_threads",
+    "sockets",
+    "max_mhz",
+    "l1d_cache",
+    "l2_cache",
+    "l3_cache",
+    "simd",
+    "memory_gb",
+    "os",
+    "os_version",
+    "kernel",
+    "arch",
+    "word_size",
+    "julia",
+    "zig",
+    "rustc",
+    "commit",
+    "commit_date",
+    "dirty",
+    "run_date",
+    "threads",
+    "quick",
+    "notes",
+)
+meta_json(r) = join([jstr(k) * ":" * jval(r[k]) for k in META_KEYS if haskey(r, k)], ",")
+
 function main()
-    blas_path = @something(arg("blas"), newest("-default.tsv"))
-    fact_path = @something(arg("fact"), newest("-factorizations.tsv"))
-    bp = blas_points(blas_path)
-    fp = fact_points(fact_path)
-    cpu = strip(Sys.cpu_info()[1].model)
-    date = match(r"(\d{4}-\d{2}-\d{2})", basename(blas_path))
-    when = date === nothing ? string(Dates.today()) : date.captures[1]
-    meta = "$(cpu), $(when)."
+    runs = find_runs()
+    isempty(runs) && error("no runs (run.toml) under $(RESULTS)")
+    files(r) = get(r, "files", Dict{String,Any}())
+
+    # index.json: every run, grouped by machine.
+    machines = unique(r["machine"] for r in runs)
+    index =
+        "{\"machines\":{" *
+        join(
+            [
+                jstr(m) *
+                ":[" *
+                join(
+                    [
+                        "{" *
+                        meta_json(r) *
+                        ",\"dir\":" *
+                        jstr(r["dir"]) *
+                        ",\"files\":" *
+                        jval(Dict(k => "$(r["dir"])/$(v)" for (k, v) in files(r))) *
+                        "}" for r in runs if r["machine"] == m
+                    ],
+                    ",",
+                ) *
+                "]" for m in machines
+            ],
+            ",",
+        ) *
+        "}}\n"
+    write(joinpath(RESULTS, "index.json"), index)
+
+    # Latest non-quick run per machine, per suite (a machine may have run
+    # only one suite in its latest run).
+    latest = Dict{String,Any}[]
+    for m in machines
+        full = [r for r in runs if r["machine"] == m && !get(r, "quick", false)]
+        isempty(full) && continue
+        push!(latest, last(full))
+    end
+    isempty(latest) && error("no full (non --quick) runs to summarize")
+    sort!(latest; by=r -> (r["run_date"], r["commit_date"]), rev=true)
+    entries = String[]
+    points = Dict{String,Any}()
+    for r in latest
+        f = files(r)
+        dir = joinpath(RESULTS, r["dir"])
+        bp = haskey(f, "blas") ? blas_points(joinpath(dir, f["blas"])) : Point[]
+        fp = haskey(f, "fact") ? fact_points(joinpath(dir, f["fact"])) : Point[]
+        points[r["machine"]] = (bp, fp)
+        suites = String[]
+        isempty(bp) ||
+            push!(suites, "\"blas\":" * suite_json("blas", "BLAS-3", "GFLOP/s", bp))
+        isempty(fp) || push!(
+            suites, "\"fact\":" * suite_json("fact", "Dense factorizations", "ms", fp)
+        )
+        push!(entries, "{" * meta_json(r) * ",\"suites\":{" * join(suites, ",") * "}}")
+    end
+    readme = first(latest)["machine"]
     json =
         "{" *
         join(
             [
-                "\"date\":" * jstr(when),
-                "\"machine\":" * jstr(cpu),
                 "\"subjects\":" * jarr(jstr.(SUBJECTS)),
-                "\"colors\":{" *
-                join(
-                    [jstr(k) * ":" * jstr(v) for (k, v) in sort(collect(LIBCOLORS))], ","
-                ) *
-                "}",
-                "\"suites\":{\"blas\":" *
-                suite_json("blas", "BLAS-3", "GFLOP/s", bp) *
-                ",\"fact\":" *
-                suite_json("fact", "Dense factorizations", "ms", fp) *
-                "}",
+                "\"colors\":" * jval(LIBCOLORS),
+                "\"default\":" * jstr(readme),
+                "\"machines\":[" * join(entries, ",") * "]",
             ],
             ",",
         ) *
         "}\n"
     write(joinpath(RESULTS, "summary.json"), json)
+
+    r = only(x for x in latest if x["machine"] == readme)
+    bp, fp = points[readme]
+    meta = "$(r["label"]); commit $(short(r["commit"])) of $(first(r["commit_date"], 10))$(get(r, "dirty", false) ? " (+ local changes)" : ""), run $(r["run_date"])."
     panels = [
         ("BLAS-3 vs OpenBLAS, 1 thread", "blas", headline(bp, 1)),
         ("BLAS-3 vs OpenBLAS, 4 threads", "blas", headline(bp, 4)),
@@ -356,13 +457,17 @@ function main()
     for theme in ("light", "dark")
         write(joinpath(RESULTS, "summary-$(theme).svg"), svg(panels, theme, meta))
     end
+    println("latest run (README figure, widget default): ", first(latest)["dir"])
     for (title, _, hs) in panels
         println(title)
         for (lib, s, n) in hs
             @printf("  %-24s %6.2f×  (%d cases)\n", lib, s, n)
         end
     end
-    println("wrote summary.json, summary-light.svg, summary-dark.svg in ", RESULTS)
+    println(
+        "$(length(runs)) run(s) on $(length(machines)) machine(s); wrote index.json, summary.json, summary-light.svg, summary-dark.svg in ",
+        RESULTS,
+    )
     return nothing
 end
 
