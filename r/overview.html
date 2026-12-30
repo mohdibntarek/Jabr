@@ -209,11 +209,14 @@ hr { border:0; border-top:1px solid var(--rule); margin:2.5rem 0; }
 <li class="active"><a href="overview.html" aria-current="page"><span class="n">01</span><span>Overview</span></a><div class="sections"><a href="#r">R</a><a href="#c-and-other-languages">C and other languages</a><a href="#reference">Reference</a><a href="#project-notes">Project notes</a></div></li>
 <li><a href="index.html"><span class="n">02</span><span>Quick start</span></a></li>
 <li class="grp">Core API</li>
-<li><a href="operations.html"><span class="n">03</span><span>Operations and factorizations</span></a></li>
+<li><a href="matrices.html"><span class="n">03</span><span>Matrices and vectors</span></a></li>
+<li><a href="operations.html"><span class="n">04</span><span>Operations and workspaces</span></a></li>
+<li><a href="factorizations.html"><span class="n">05</span><span>Dense factorizations</span></a></li>
 <li class="grp">Reference</li>
-<li><a href="blas.html"><span class="n">04</span><span>BLAS calls</span></a></li>
+<li><a href="blas.html"><span class="n">06</span><span>BLAS calls</span></a></li>
+<li><a href="numpy.html"><span class="n">07</span><span>NumPy-style API</span></a></li>
 <li class="grp">Example</li>
-<li><a href="examples.html"><span class="n">05</span><span>Full example</span></a></li>
+<li><a href="examples.html"><span class="n">08</span><span>Full example</span></a></li>
 <li class="grp">Appendix: project reference</li>
 <li><a href="capi.html"><span class="n">A</span><span>C ABI</span></a></li>
 <li><a href="architecture.html"><span class="n">B</span><span>Architecture</span></a></li>
@@ -223,7 +226,7 @@ hr { border:0; border-top:1px solid var(--rule); margin:2.5rem 0; }
 <article>
 <div class="kicker">R · Chapter 01</div>
 <div class="markdown"><h1 id="jabr-documentation">Jabr documentation</h1>
-<p><strong>Jabr</strong> is a self-contained matrix algebra library implemented independently in Julia and Zig, with Python, R, TypeScript/JavaScript, Go, Rust and C&#43;&#43; bindings. It provides row- and column-major matrix types, structured and packed matrices, linear algebra and NumPy-style APIs, BLAS levels 1–3, dense factorizations, and a C ABI &#40;<code>libjabr</code>&#41;. Neither implementation calls a host BLAS or LAPACK library.</p>
+<p>Jabr covers row- and column-major matrices, structured and packed storage, BLAS levels 1–3, dense factorizations, and Julia <code>LinearAlgebra</code>-style and NumPy-style APIs. Its Julia and Zig kernels are independent of host BLAS and LAPACK libraries, and the <a href="capi.html">C ABI</a> &#40;<code>libjabr</code>&#41; exposes the Zig kernels to other languages.</p>
 <blockquote>
 <p><strong>New to Jabr?</strong> Pick the guide for the language you plan to use — <a href="../julia/index.html">Julia</a>, <a href="../zig/index.html">Zig</a>, <a href="../python/index.html">Python</a>, <a href="index.html">R</a>, <a href="../typescript/index.html">TypeScript/JavaScript</a>, <a href="../go/index.html">Go</a>, <a href="../rust/index.html">Rust</a> or <a href="../cpp/index.html">C&#43;&#43;</a>. Each starts with installation and a first working program, then introduces one topic at a time.</p>
 </blockquote>
@@ -232,9 +235,15 @@ hr { border:0; border-top:1px solid var(--rule); margin:2.5rem 0; }
 <p><a href="index.html"><strong>R quick start →</strong></a> — install with any R package manager, then multiply your first matrices with the Zig kernels.</p>
 <p>Learn the core API:</p>
 <ul>
-<li><p><a href="operations.html">Operations and factorizations</a>: the Julia <code>LinearAlgebra</code>-style functional API, the NumPy-style <code>jabr_numpy</code> API, factor objects, workspaces and threads.</p>
+<li><p><a href="matrices.html">Matrices and vectors</a>: base R double/complex matrices, vectors, column-major storage, coercion and complex promotion.</p>
+</li>
+<li><p><a href="operations.html">Operations and workspaces</a>: the Julia <code>LinearAlgebra</code>-style functional API, solves, norms, threads, workspaces and library information.</p>
+</li>
+<li><p><a href="factorizations.html">Dense factorizations</a>: Cholesky, LDLT, LU, QR and LQ factor objects, solves, reconstruction and determinants.</p>
 </li>
 <li><p><a href="blas.html">BLAS calls</a>: explicit levels 1–3, band and packed routines.</p>
+</li>
+<li><p><a href="numpy.html">NumPy-style API</a>: the <code>jabr_numpy</code> compatibility namespace, top-level aliases and Julia-vs-NumPy differences.</p>
 </li>
 <li><p><a href="examples.html">Full R example</a>: one complete runnable program.</p>
 </li>
@@ -261,7 +270,7 @@ hr { border:0; border-top:1px solid var(--rule); margin:2.5rem 0; }
 <nav class="pager" aria-label="Chapters">
 <a class="next" href="index.html"><small>Next · 02 →</small><span>Quick start</span></a>
 </nav>
-<div class="colophon"><span>Jabr — matrix algebra, implemented independently in Julia and Zig, with Python, R, TypeScript/JavaScript, Go, Rust and C++ bindings.</span><a href="https://github.com/mohdibntarek/Jabr/blob/main/docs/index.md">View this page's source on GitHub ↗</a></div>
+<div class="colophon"><a href="https://github.com/mohdibntarek/Jabr/blob/main/docs/index.md">View this page's source on GitHub ↗</a></div>
 </footer>
 <script>
 (function () {

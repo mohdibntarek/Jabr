@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Rust bindings — Jabr docs</title>
+<title>Quick start — Jabr docs</title>
 <style>/* A technical-book look on a black page: serif prose, a masthead with the
    language tabs and matrix rain, and a numbered contents rail. The page is
    dark for both languages; only the accent colours follow the language. */
@@ -207,7 +207,15 @@ hr { border:0; border-top:1px solid var(--rule); margin:2.5rem 0; }
 <div class="rail-panel">
 <h2>Rust contents</h2><ol>
 <li><a href="overview.html"><span class="n">01</span><span>Overview</span></a></li>
-<li class="active"><a href="index.html" aria-current="page"><span class="n">02</span><span>Rust bindings</span></a><div class="sections"><a href="#requirements-and-installation">Requirements and installation</a><a href="#automatic-zig-build-and-cross-architecture-support">Automatic Zig build and cross-architecture support</a><a href="#quick-start">Quick start</a><a href="#api-overview">API overview</a><a href="#full-example">Full example</a><a href="#license-and-provenance">License and provenance</a></div></li>
+<li class="active"><a href="index.html" aria-current="page"><span class="n">02</span><span>Quick start</span></a><div class="sections"><a href="#requirements">Requirements</a><a href="#install-and-build">Install and build</a><a href="#automatic-zig-build-and-cross-architecture-support">Automatic Zig build and cross-architecture support</a><a href="#quick-start">Quick start</a><a href="#scalar-types-and-availability">Scalar types and availability</a><a href="#next-steps">Next steps</a><a href="#license-and-provenance">License and provenance</a></div></li>
+<li class="grp">Core API</li>
+<li><a href="matrices.html"><span class="n">03</span><span>Matrices, views and vectors</span></a></li>
+<li><a href="operations.html"><span class="n">04</span><span>Operations and BLAS</span></a></li>
+<li><a href="factorizations.html"><span class="n">05</span><span>Dense factorizations</span></a></li>
+<li class="grp">Reference</li>
+<li><a href="numpy.html"><span class="n">06</span><span>NumPy-style API</span></a></li>
+<li class="grp">Example</li>
+<li><a href="examples.html"><span class="n">07</span><span>Full example</span></a></li>
 <li class="grp">Appendix: project reference</li>
 <li><a href="capi.html"><span class="n">A</span><span>C ABI</span></a></li>
 <li><a href="architecture.html"><span class="n">B</span><span>Architecture</span></a></li>
@@ -216,10 +224,10 @@ hr { border:0; border-top:1px solid var(--rule); margin:2.5rem 0; }
 </ol></div></details>
 <article>
 <div class="kicker">Rust · Chapter 02</div>
-<div class="markdown"><h1 id="rust-bindings">Rust bindings</h1>
-<p>The <code>jabr</code> Rust crate wraps <strong>Jabr&#39;s Zig implementation</strong> &#40;<code>libjabr</code>&#41; through its C ABI with a safe, idiomatic API. It supports owned row-major matrices, zero-copy strided views, BLAS levels 1–3, dense Cholesky, LDLT, LU, QR and LQ factorizations, and LinearAlgebra-style methods &#40;<code>mul</code>, <code>solve</code>, <code>solve_vec</code>, <code>inv</code>, <code>det</code>, <code>cholesky</code>, <code>qr</code>, ...&#41;. The API follows Julia&#39;s MIT-licensed <code>LinearAlgebra</code> conventions where they fit Rust&#39;s idioms.</p>
+<div class="markdown"><h1 id="rust-quick-start">Rust quick start</h1>
+<p>The <code>jabr</code> Rust crate wraps <strong>Jabr&#39;s Zig implementation</strong> &#40;<code>libjabr</code>&#41; through its C ABI with a safe, idiomatic API. It provides owned row-major matrices, zero-copy strided views, BLAS levels 1–3, dense Cholesky, LDLT, LU, QR and LQ factorizations, a Julia <code>LinearAlgebra</code>-style workspace API, and a NumPy-style free-function API over the same kernels. The API follows Julia&#39;s MIT-licensed <code>LinearAlgebra</code> conventions where they fit Rust&#39;s idioms.</p>
 <p>The crate lives in <code>rust/</code>.</p>
-<h2 id="requirements-and-installation">Requirements and installation</h2>
+<h2 id="requirements">Requirements</h2>
 <ul>
 <li><p><strong>Rust 1.70&#43;</strong> &#40;edition 2021&#41;</p>
 </li>
@@ -228,25 +236,28 @@ hr { border:0; border-top:1px solid var(--rule); margin:2.5rem 0; }
 <li><p><strong>Git 2.29&#43;</strong> to clone the repository &#40;it uses Git&#39;s SHA-256 object format&#41;</p>
 </li>
 </ul>
+<h2 id="install-and-build">Install and build</h2>
+<p>From a checkout of the repository:</p>
 <pre><code class="language-sh">git clone https://github.com/mohdibntarek/Jabr.git
 cd Jabr/rust
 cargo test               <span class="hl-comment"># builds libjabr via build.rs, then runs the tests</span>
-cargo run <span class="hl-flag">--example</span> usage <span class="hl-comment"># runs the complete example below</span></code></pre>
+cargo run <span class="hl-flag">--example</span> usage <span class="hl-comment"># runs the complete example</span></code></pre>
 <p>Use it from another Cargo project with a path dependency:</p>
 <pre><code class="language-toml"><span class="hl-type">[dependencies]</span>
 <span class="hl-fn">jabr</span> = { path = <span class="hl-string">&quot;../Jabr/rust&quot;</span> }</code></pre>
 <h2 id="automatic-zig-build-and-cross-architecture-support">Automatic Zig build and cross-architecture support</h2>
 <p><code>rust/build.rs</code> locates <code>libjabr</code> before compiling and builds it automatically with Zig, mirroring Jabr&#39;s Julia backend:</p>
 <ol>
-<li><p><code>JABR_LIB</code> &#40;a file or directory&#41; takes precedence.</p>
+<li><p><code>JABR_LIB</code> &#40;a file or a directory containing <code>libjabr</code>&#41; takes precedence.</p>
 </li>
 <li><p>Otherwise <code>build.rs</code> looks in the repository&#39;s <code>native/zig-out/lib</code> and compares the library mtime against <code>native/build.zig</code>, <code>native/include/jabr.h</code> and <code>native/src/**/*.zig</code>. A fresh existing library is reused even if it was built manually without a marker; if <code>JABR_TYPES</code> is set explicitly, the marker must match.</p>
 </li>
-<li><p>If missing or stale it runs <code>zig build lib -Dtypes&#61;&lt;types&gt;</code> in <code>native/</code> using <code>JABR_ZIG</code> &#40;default <code>zig</code>&#41; and <code>JABR_TYPES</code> &#40;default <code>all</code>, matching the Zig C ABI; use <code>JABR_TYPES&#61;f32,f64</code> to restrict it&#41;. <code>JABR_NATIVE_DIR</code> overrides the native directory. For cross-compilation the Rust target triple is mapped to a Zig <code>-Dtarget&#61;</code> value &#40;override with <code>JABR_ZIG_TARGET</code>&#41;.</p>
+<li><p>If missing or stale it runs <code>zig build lib -Dtypes&#61;&lt;types&gt;</code> in <code>native/</code> using <code>JABR_ZIG</code> &#40;default <code>zig</code>&#41; and <code>JABR_TYPES</code> &#40;default <code>all</code>, matching the Zig C ABI&#41;. <code>JABR_NATIVE_DIR</code> overrides the native directory. For cross-compilation the Rust target triple is mapped to a Zig <code>-Dtarget&#61;</code> value &#40;override with <code>JABR_ZIG_TARGET</code>&#41;.</p>
 </li>
 </ol>
-<p>Environment controls parallel the Julia and Python wrappers: <code>JABR_AUTO_BUILD&#61;0</code>/<code>false</code> disables automatic compilation, <code>JABR_REBUILD&#61;1</code>/<code>true</code> forces a rebuild in a source checkout, and <code>JABR_LIB</code> selects an explicit prebuilt library &#40;disabling auto-build&#41;.</p>
-<p>The crate loads the shared library dynamically at runtime &#40;<code>dlopen</code> on Unix, <code>LoadLibrary</code> on Windows&#41;, so it does not bake in a platform library name or assume an architecture. Only <code>dl</code>/<code>kernel32</code> are linked. Supported scalar types are <code>f32</code>, <code>f64</code>, <code>Complex32</code> and <code>Complex64</code>; an uncompiled type returns a clear error at workspace creation.</p>
+<p>Environment controls parallel the Julia and Python wrappers:</p>
+<table><tr><th align="right">Variable</th><th align="right">Meaning</th></tr><tr><td align="right"><code>JABR_TYPES</code></td><td align="right">Comma-separated scalar tags or <code>all</code> &#40;default <code>all</code>&#41;.</td></tr><tr><td align="right"><code>JABR_LIB</code></td><td align="right">Explicit prebuilt shared library file or directory; disables auto-build.</td></tr><tr><td align="right"><code>JABR_AUTO_BUILD</code></td><td align="right"><code>0</code>/<code>false</code> disables automatic compilation.</td></tr><tr><td align="right"><code>JABR_REBUILD</code></td><td align="right"><code>1</code>/<code>true</code> forces a rebuild in a source checkout.</td></tr><tr><td align="right"><code>JABR_ZIG</code></td><td align="right">Zig executable &#40;default <code>zig</code> on <code>PATH</code>&#41;.</td></tr><tr><td align="right"><code>JABR_ZIG_TARGET</code></td><td align="right">Override the Zig target used for cross-compilation.</td></tr><tr><td align="right"><code>JABR_NATIVE_DIR</code></td><td align="right">Override the repository&#39;s <code>native/</code> directory.</td></tr></table>
+<p>Builds record the compiled scalar types in <code>native/zig-out/lib/.jabr-types</code>. The crate loads the shared library dynamically at runtime &#40;<code>dlopen</code> on Unix, <code>LoadLibrary</code> on Windows&#41;, so it does not bake in a platform library name or assume an architecture. Only <code>dl</code>/<code>kernel32</code> are linked. Requesting an uncompiled scalar type returns a clear error when constructing a workspace.</p>
 <h2 id="quick-start">Quick start</h2>
 <pre><code class="language-rust"><span class="hl-keyword">use</span> jabr::{<span class="hl-type">Matrix</span>, <span class="hl-type">Workspace</span>};
 
@@ -254,167 +265,32 @@ cargo run <span class="hl-flag">--example</span> usage <span class="hl-comment">
     <span class="hl-keyword">let</span> ws = <span class="hl-type">Workspace</span>::&lt;f64&gt;::<span class="hl-fn">new_default</span>()?;
     <span class="hl-keyword">let</span> a = <span class="hl-type">Matrix</span>::<span class="hl-fn">from_slice</span>(&amp;[<span class="hl-number">1.0</span>, <span class="hl-number">2.0</span>, <span class="hl-number">3.0</span>, <span class="hl-number">4.0</span>, <span class="hl-number">5.0</span>, <span class="hl-number">6.0</span>], <span class="hl-number">2</span>, <span class="hl-number">3</span>)?;
     <span class="hl-keyword">let</span> b = <span class="hl-type">Matrix</span>::<span class="hl-fn">from_slice</span>(&amp;[<span class="hl-number">1.0</span>, <span class="hl-number">0.0</span>, <span class="hl-number">0.0</span>, <span class="hl-number">1.0</span>, <span class="hl-number">1.0</span>, <span class="hl-number">1.0</span>], <span class="hl-number">3</span>, <span class="hl-number">2</span>)?;
-    <span class="hl-keyword">let</span> c = ws.<span class="hl-fn">mul</span>(&amp;a, &amp;b)?;
+    <span class="hl-keyword">let</span> c = ws.<span class="hl-fn">mul</span>(&amp;a, &amp;b)?;       <span class="hl-comment">// Julia LinearAlgebra-style</span>
+    <span class="hl-keyword">let</span> d = jabr::<span class="hl-fn">matmul</span>(&amp;a, &amp;b)?; <span class="hl-comment">// NumPy-style</span>
     <span class="hl-fn">assert_eq!</span>((c.<span class="hl-fn">at</span>(<span class="hl-number">0</span>, <span class="hl-number">0</span>), c.<span class="hl-fn">at</span>(<span class="hl-number">1</span>, <span class="hl-number">1</span>)), (<span class="hl-number">4.0</span>, <span class="hl-number">11.0</span>));
+    <span class="hl-fn">assert_eq!</span>((d.<span class="hl-fn">at</span>(<span class="hl-number">0</span>, <span class="hl-number">0</span>), d.<span class="hl-fn">at</span>(<span class="hl-number">1</span>, <span class="hl-number">1</span>)), (<span class="hl-number">4.0</span>, <span class="hl-number">11.0</span>));
     <span class="hl-type">Ok</span>(())
 }</code></pre>
-<h2 id="api-overview">API overview</h2>
-<h3 id="library-information">Library information</h3>
-<p><code>jabr::load&#40;&#41;</code>, <code>jabr::library_path&#40;&#41;</code>, <code>jabr::version&#40;&#41;</code> &#40;ABI version <code>3</code>&#41;, <code>jabr::has_type&#40;tag&#41;</code>, <code>jabr::available_tags&#40;&#41;</code>, <code>jabr::scalar_size&#40;tag&#41;</code>, <code>jabr::scalar_align&#40;tag&#41;</code> and <code>jabr::status_string&#40;code&#41;</code> expose the C ABI metadata.</p>
-<h3 id="matrices-views-and-vectors">Matrices, views and vectors</h3>
-<ul>
-<li><p><code>Matrix&lt;T&gt;</code> owns contiguous row-major storage: <code>zeros</code>, <code>from_vec</code>, <code>from_slice</code>, <code>identity</code>, <code>rows</code>, <code>cols</code>, <code>shape</code>, <code>data</code>, <code>get</code>/<code>at</code>/<code>set</code>, <code>transpose</code>, <code>conjugate</code>, <code>adjoint</code>, and indexing with <code>m&#91;&#40;i, j&#41;&#93;</code>.</p>
+<h2 id="scalar-types-and-availability">Scalar types and availability</h2>
+<p><code>Scalar</code> is implemented for <code>f32</code> &#40;<code>f32</code>&#41;, <code>f64</code> &#40;<code>f64</code>&#41;, <code>Complex32</code> &#40;<code>c32</code>&#41; and <code>Complex64</code> &#40;<code>c64</code>&#41;. <code>Complex32</code>/<code>Complex64</code> are C-ABI-compatible structs with public <code>re</code>/<code>im</code> fields, <code>new</code>, <code>conj</code>, <code>norm</code>, arithmetic operators and conversions from the corresponding real type. <code>RealScalar</code> exposes the real companion type &#40;<code>T::Real</code>&#41; used by norms and determinants.</p>
+<p><code>jabr::load&#40;&#41;</code>, <code>jabr::library_path&#40;&#41;</code>, <code>jabr::version&#40;&#41;</code> &#40;ABI version <code>3</code>&#41;, <code>jabr::has_type&#40;tag&#41;</code>, <code>jabr::available_tags&#40;&#41;</code>, <code>jabr::scalar_size&#40;tag&#41;</code>, <code>jabr::scalar_align&#40;tag&#41;</code> and <code>jabr::status_string&#40;code&#41;</code> expose the C ABI metadata:</p>
+<pre><code class="language-rust">jabr::<span class="hl-fn">load</span>()?;
+<span class="hl-fn">println!</span>(<span class="hl-string">&quot;{} {}&quot;</span>, jabr::<span class="hl-fn">library_path</span>()?, jabr::<span class="hl-fn">version</span>()?);
+<span class="hl-fn">println!</span>(<span class="hl-string">&quot;compiled scalar types: {:?}&quot;</span>, jabr::<span class="hl-fn">available_tags</span>()?);
+<span class="hl-fn">assert!</span>(jabr::<span class="hl-fn">has_type</span>(<span class="hl-string">&quot;f64&quot;</span>)?);</code></pre>
+<h2 id="next-steps">Next steps</h2>
+<ol>
+<li><p><a href="matrices.html">Matrices, views and vectors</a>: owned <code>Matrix&lt;T&gt;</code>, zero-copy strided <code>MatrixView</code>/<code>MatrixViewMut</code>, layouts, complex scalars and indexing.</p>
 </li>
-<li><p><code>MatrixView&lt;&#39;a, T&gt;</code> and <code>MatrixViewMut&lt;&#39;a, T&gt;</code> are zero-copy strided views in row- or column-major layout &#40;<code>new</code>, <code>from_row_major</code>, <code>from_col_major</code>&#41;. They implement <code>AsMatrixRef&lt;T&gt;</code>/<code>AsMatrixMut&lt;T&gt;</code>, as do <code>&amp;Matrix&lt;T&gt;</code> and <code>&amp;mut Matrix&lt;T&gt;</code>, so workspace methods accept any of them.</p>
+<li><p><a href="operations.html">Operations and BLAS</a>: workspaces, <code>mul</code>/<code>solve</code>/<code>inv</code>, explicit BLAS levels 1–3, option structs, threads and errors.</p>
 </li>
-<li><p>Vectors are slices &#40;<code>&amp;&#91;T&#93;</code>, <code>&amp;mut &#91;T&#93;</code>&#41; for the high-level methods.</p>
+<li><p><a href="factorizations.html">Dense factorizations</a>: Cholesky, LDLT, LU, QR and LQ factor objects, solves, reconstruction and determinants.</p>
 </li>
-<li><p><code>Complex32</code> and <code>Complex64</code> are C-ABI-compatible complex structs with arithmetic operators and <code>.conj&#40;&#41;</code>; <code>Scalar</code> is implemented for <code>f32</code>, <code>f64</code>, <code>Complex32</code> and <code>Complex64</code>.</p>
+<li><p><a href="numpy.html">NumPy-style API</a>: root-level and <code>jabr::linalg</code> array, product, norm, factorization and triangular-solve functions.</p>
 </li>
-</ul>
-<h3 id="workspace-and-blas">Workspace and BLAS</h3>
-<p><code>Workspace&lt;T&gt;::new&#40;max_threads&#41;</code> and <code>new_default&#40;&#41;</code> create a workspace; dropping it releases libjabr&#39;s buffers and threads. Calls are serialized with a mutex and the workspace is <code>Send &#43; Sync</code>.</p>
-<p>BLAS methods use snake_case matching the C ABI: <code>gemm</code>, <code>gemmt</code>, <code>rankk</code>, <code>rank2k</code>, <code>symm</code>, <code>trmm</code>, <code>trsm</code>, <code>dotu</code>, <code>dotc</code>, <code>nrm2</code>, <code>asum</code>, <code>iamax</code>, <code>axpy</code>, <code>axpby</code>, <code>scal</code>, <code>copy</code>, <code>swap</code>, <code>rot</code>, <code>rotg</code>, <code>rotm</code>, <code>rotmg</code>, <code>gemv</code>, <code>gbmv</code>, <code>symv</code>, <code>sbmv</code>, <code>spmv</code>, <code>trmv</code>, <code>trsv</code>, <code>tbmv</code>, <code>tbsv</code>, <code>tpmv</code>, <code>tpsv</code>, <code>ger</code>, <code>syr</code>, <code>spr</code>, <code>syr2</code>, <code>spr2</code>, <code>spmm</code>, <code>tpmm</code> and <code>tpsm</code>. Options structs &#40;<code>GemmOptions</code>, <code>RankKOptions</code>, <code>SymmOptions</code>, <code>TriMatrixOptions</code>, <code>SymvOptions</code>, <code>TriVecOptions</code>, <code>SymOptions</code>, <code>SpmmOptions</code>, ...&#41; implement <code>Default</code>; the default is upper triangle, left side, non-unit diagonal, symmetric &#40;not Hermitian&#41; and one thread &#40;<code>threads: 0</code> also means one&#41;.</p>
-<h3 id="linearalgebra-style-methods-and-factorizations">LinearAlgebra-style methods and factorizations</h3>
-<p>Workspace helpers: <code>mul</code>, <code>solve</code>, <code>solve_vec</code>, <code>inv</code>, <code>det</code> and <code>norm</code>. Factorization constructors return factor objects borrowing the workspace &#40;<code>&#39;a</code> lifetime&#41;: <code>cholesky</code>/<code>cholesky_with</code>, <code>ldlt</code>/<code>ldlt_with</code>, <code>lu</code>/<code>lu_with</code>, <code>qr</code>/<code>qr_with</code>, <code>lq</code>/<code>lq_with</code>.</p>
-<p>Factors expose <code>success</code>, <code>info</code>, <code>shape</code>, <code>factors</code>, <code>solve</code>, <code>solve_vec</code>, <code>reconstruct</code> and <code>det</code>, plus factor-specific accessors: <code>l</code>/<code>u</code> &#40;Cholesky&#41;, <code>l</code>/<code>d</code>/<code>p</code>/<code>block2</code>/<code>hermitian</code> &#40;LDLT&#41;, <code>l</code>/<code>u</code>/<code>p</code>/<code>ipiv</code> &#40;LU&#41;, <code>q</code>/<code>q_full</code>/<code>r</code>/<code>tau</code>/<code>p</code>/<code>pivoted</code> &#40;QR&#41;, and <code>l</code>/<code>q</code>/<code>qr</code> &#40;LQ&#41;.</p>
-<h3 id="numpy-style-api">NumPy-style API</h3>
-<p>Root-level free functions &#40;also available under <code>jabr::linalg</code>&#41; provide the NumPy-style API and create a default workspace per call:</p>
-<ul>
-<li><p>Array creation: <code>zeros</code>, <code>ones</code>, <code>eye</code>, <code>array</code>.</p>
+<li><p><a href="examples.html">Full Rust example</a>: one complete runnable program.</p>
 </li>
-<li><p>Products and inner products: <code>matmul</code>, <code>matmul_vec</code>, <code>matmul_row_vec</code>, <code>dot</code>, <code>dot_vec</code>, <code>inner</code>, <code>vdot</code>, <code>outer</code>.</p>
-</li>
-<li><p>Norms and reductions: <code>norm</code>, <code>matrix_norm</code> &#40;<code>frobenius_norm</code>&#41;, <code>trace</code>.</p>
-</li>
-<li><p>Linear algebra: <code>solve</code>, <code>solve_vec</code>, <code>inv</code>, <code>det</code>, <code>slogdet</code>, <code>cholesky</code>, <code>qr</code>, <code>qr_pivoted</code>, <code>lu</code>, <code>lq</code>, <code>ldlt</code>, <code>solve_triangular</code> and <code>solve_triangular_mat</code>.</p>
-</li>
-</ul>
-<pre><code class="language-rust"><span class="hl-keyword">let</span> a = jabr::<span class="hl-fn">array</span>(&amp;[<span class="hl-number">4.0</span>, <span class="hl-number">1.0</span>, <span class="hl-number">1.0</span>, <span class="hl-number">3.0</span>], <span class="hl-number">2</span>, <span class="hl-number">2</span>)?;
-<span class="hl-keyword">let</span> x = jabr::<span class="hl-fn">solve_vec</span>(&amp;a, &amp;[<span class="hl-number">1.0</span>, <span class="hl-number">2.0</span>])?;
-<span class="hl-keyword">let</span> det = jabr::<span class="hl-fn">det</span>(&amp;a)?;
-<span class="hl-keyword">let</span> l = jabr::<span class="hl-fn">cholesky</span>(&amp;a)?;
-<span class="hl-keyword">let</span> (q, r) = jabr::<span class="hl-fn">qr</span>(&amp;a)?;
-<span class="hl-keyword">let</span> (p, llu, u) = jabr::<span class="hl-fn">lu</span>(&amp;a)?;</code></pre>
-<p>Errors are returned as <code>Result&lt;_, Error&gt;</code>; <code>Error</code> has <code>op</code>, <code>status</code>, <code>info</code> &#40;1-based pivot for singular/not-positive-definite failures&#41; and <code>is_singular&#40;&#41;</code> / <code>is_not_positive_definite&#40;&#41;</code> helpers.</p>
-<h2 id="full-example">Full example</h2>
-<p>The complete runnable example is <code>rust/examples/usage.rs</code>. From <code>rust/</code>, run <code>cargo run --example usage</code>.</p>
-<pre><code class="language-rust"><span class="hl-comment">//! Jabr Rust usage example. From the repository root:</span>
-<span class="hl-comment">//!</span>
-<span class="hl-comment">//! ```sh</span>
-<span class="hl-comment">//! cd rust &amp;&amp; cargo run --example usage</span>
-<span class="hl-comment">//! ```</span>
-<span class="hl-comment">//!</span>
-<span class="hl-comment">//! The build script builds and locates libjabr automatically.</span>
-
-<span class="hl-keyword">use</span> jabr::{<span class="hl-type">GemmOptions</span>, <span class="hl-type">Matrix</span>, <span class="hl-type">QROptions</span>, <span class="hl-type">TriMatrixOptions</span>, <span class="hl-type">Workspace</span>};
-
-<span class="hl-keyword">fn</span> <span class="hl-fn">main</span>() -&gt; <span class="hl-type">Result</span>&lt;(), jabr::<span class="hl-type">Error</span>&gt; {
-    <span class="hl-keyword">let</span> ws = <span class="hl-type">Workspace</span>::&lt;f64&gt;::<span class="hl-fn">new_default</span>()?;
-    <span class="hl-fn">println!</span>(
-        <span class="hl-string">&quot;libjabr: {} (max threads: {})&quot;</span>,
-        jabr::<span class="hl-fn">library_path</span>()?,
-        ws.<span class="hl-fn">max_threads</span>()
-    );
-
-    <span class="hl-comment">// Owned row-major matrices and zero-copy views.</span>
-    <span class="hl-keyword">let</span> a = <span class="hl-type">Matrix</span>::<span class="hl-fn">from_slice</span>(&amp;[<span class="hl-number">1.0</span>, <span class="hl-number">2.0</span>, <span class="hl-number">3.0</span>, <span class="hl-number">4.0</span>, <span class="hl-number">5.0</span>, <span class="hl-number">6.0</span>], <span class="hl-number">2</span>, <span class="hl-number">3</span>)?;
-    <span class="hl-keyword">let</span> b = <span class="hl-type">Matrix</span>::<span class="hl-fn">from_slice</span>(&amp;[<span class="hl-number">1.0</span>, <span class="hl-number">0.0</span>, <span class="hl-number">0.0</span>, <span class="hl-number">1.0</span>, <span class="hl-number">1.0</span>, <span class="hl-number">1.0</span>], <span class="hl-number">3</span>, <span class="hl-number">2</span>)?;
-    <span class="hl-keyword">let</span> c = ws.<span class="hl-fn">mul</span>(&amp;a, &amp;b)?;
-    <span class="hl-fn">println!</span>(
-        <span class="hl-string">&quot;A * B = [{} {}; {} {}]&quot;</span>,
-        c.<span class="hl-fn">at</span>(<span class="hl-number">0</span>, <span class="hl-number">0</span>),
-        c.<span class="hl-fn">at</span>(<span class="hl-number">0</span>, <span class="hl-number">1</span>),
-        c.<span class="hl-fn">at</span>(<span class="hl-number">1</span>, <span class="hl-number">0</span>),
-        c.<span class="hl-fn">at</span>(<span class="hl-number">1</span>, <span class="hl-number">1</span>)
-    );
-    <span class="hl-fn">assert_eq!</span>((c.<span class="hl-fn">at</span>(<span class="hl-number">0</span>, <span class="hl-number">0</span>), c.<span class="hl-fn">at</span>(<span class="hl-number">1</span>, <span class="hl-number">1</span>)), (<span class="hl-number">4.0</span>, <span class="hl-number">11.0</span>));
-
-    <span class="hl-comment">// Explicit GEMM with alpha/beta and threads; transposed views are copies</span>
-    <span class="hl-comment">// in Matrix::transpose() (the C ABI also accepts Op::T directly).</span>
-    <span class="hl-keyword">let</span> <span class="hl-keyword">mut</span> out = <span class="hl-type">Matrix</span>::<span class="hl-fn">zeros</span>(<span class="hl-number">2</span>, <span class="hl-number">2</span>);
-    ws.<span class="hl-fn">gemm</span>(
-        &amp;<span class="hl-keyword">mut</span> out,
-        &amp;a,
-        &amp;b,
-        <span class="hl-number">2.0</span>,
-        <span class="hl-number">0.0</span>,
-        <span class="hl-type">GemmOptions</span> {
-            threads: <span class="hl-number">2</span>,
-            ..<span class="hl-type">Default</span>::<span class="hl-fn">default</span>()
-        },
-    )?;
-    <span class="hl-fn">assert_eq!</span>(out.<span class="hl-fn">at</span>(<span class="hl-number">0</span>, <span class="hl-number">0</span>), <span class="hl-number">8.0</span>);
-    <span class="hl-keyword">let</span> g = ws.<span class="hl-fn">mul</span>(&amp;a, &amp;a.<span class="hl-fn">transpose</span>())?;
-    <span class="hl-fn">println!</span>(<span class="hl-string">&quot;A * A^T = [{} {}]&quot;</span>, g.<span class="hl-fn">at</span>(<span class="hl-number">0</span>, <span class="hl-number">0</span>), g.<span class="hl-fn">at</span>(<span class="hl-number">0</span>, <span class="hl-number">1</span>));
-
-    <span class="hl-comment">// BLAS level 1 and a triangular solve.</span>
-    <span class="hl-keyword">let</span> x = [<span class="hl-number">1.0</span>, <span class="hl-number">2.0</span>, <span class="hl-number">3.0</span>];
-    <span class="hl-keyword">let</span> <span class="hl-keyword">mut</span> y = [<span class="hl-number">4.0</span>, <span class="hl-number">5.0</span>, <span class="hl-number">6.0</span>];
-    <span class="hl-fn">println!</span>(<span class="hl-string">&quot;dot = {}&quot;</span>, ws.<span class="hl-fn">dotu</span>(&amp;x, &amp;y)?);
-    <span class="hl-fn">println!</span>(<span class="hl-string">&quot;nrm2 = {}&quot;</span>, ws.<span class="hl-fn">nrm2</span>(&amp;x)?);
-    ws.<span class="hl-fn">axpy</span>(<span class="hl-number">2.0</span>, &amp;x, &amp;<span class="hl-keyword">mut</span> y)?;
-    <span class="hl-fn">println!</span>(<span class="hl-string">&quot;axpy = {y:?}&quot;</span>);
-
-    <span class="hl-keyword">let</span> l_data = [<span class="hl-number">2.0</span>, <span class="hl-number">0.0</span>, <span class="hl-number">1.0</span>, <span class="hl-number">4.0</span>];
-    <span class="hl-keyword">let</span> <span class="hl-keyword">mut</span> xmat = <span class="hl-type">Matrix</span>::<span class="hl-fn">from_slice</span>(&amp;[<span class="hl-number">2.0</span>, <span class="hl-number">4.0</span>, <span class="hl-number">5.0</span>, <span class="hl-number">6.0</span>], <span class="hl-number">2</span>, <span class="hl-number">2</span>)?;
-    <span class="hl-keyword">let</span> l = <span class="hl-type">Matrix</span>::<span class="hl-fn">from_slice</span>(&amp;l_data, <span class="hl-number">2</span>, <span class="hl-number">2</span>)?;
-    ws.<span class="hl-fn">trsm</span>(
-        &amp;l,
-        &amp;<span class="hl-keyword">mut</span> xmat,
-        <span class="hl-number">1.0</span>,
-        <span class="hl-type">TriMatrixOptions</span> {
-            lower: <span class="hl-keyword">true</span>,
-            threads: <span class="hl-number">2</span>,
-            ..<span class="hl-type">Default</span>::<span class="hl-fn">default</span>()
-        },
-    )?;
-    <span class="hl-fn">println!</span>(
-        <span class="hl-string">&quot;L^-1 B = [{} {}; {} {}]&quot;</span>,
-        xmat.<span class="hl-fn">at</span>(<span class="hl-number">0</span>, <span class="hl-number">0</span>),
-        xmat.<span class="hl-fn">at</span>(<span class="hl-number">0</span>, <span class="hl-number">1</span>),
-        xmat.<span class="hl-fn">at</span>(<span class="hl-number">1</span>, <span class="hl-number">0</span>),
-        xmat.<span class="hl-fn">at</span>(<span class="hl-number">1</span>, <span class="hl-number">1</span>)
-    );
-
-    <span class="hl-comment">// LinearAlgebra-style dense factorizations.</span>
-    <span class="hl-keyword">let</span> spd = <span class="hl-type">Matrix</span>::<span class="hl-fn">from_slice</span>(&amp;[<span class="hl-number">4.0</span>, <span class="hl-number">1.0</span>, <span class="hl-number">0.0</span>, <span class="hl-number">1.0</span>, <span class="hl-number">4.0</span>, <span class="hl-number">1.0</span>, <span class="hl-number">0.0</span>, <span class="hl-number">1.0</span>, <span class="hl-number">4.0</span>], <span class="hl-number">3</span>, <span class="hl-number">3</span>)?;
-    <span class="hl-keyword">let</span> chol = ws.<span class="hl-fn">cholesky</span>(&amp;spd)?;
-    <span class="hl-fn">println!</span>(
-        <span class="hl-string">&quot;Cholesky det = {}, L[0,0] = {}&quot;</span>,
-        chol.<span class="hl-fn">det</span>()?,
-        chol.<span class="hl-fn">l</span>().<span class="hl-fn">at</span>(<span class="hl-number">0</span>, <span class="hl-number">0</span>)
-    );
-    <span class="hl-keyword">let</span> rhs = [<span class="hl-number">1.0</span>, <span class="hl-number">2.0</span>, <span class="hl-number">3.0</span>];
-    <span class="hl-keyword">let</span> sol = chol.<span class="hl-fn">solve_vec</span>(&amp;rhs)?;
-    <span class="hl-fn">println!</span>(<span class="hl-string">&quot;Cholesky solve = {sol:?}&quot;</span>);
-    <span class="hl-keyword">let</span> rec = chol.<span class="hl-fn">reconstruct</span>()?;
-    <span class="hl-fn">assert!</span>((rec.<span class="hl-fn">at</span>(<span class="hl-number">1</span>, <span class="hl-number">1</span>) - <span class="hl-number">4.0</span>).<span class="hl-fn">abs</span>() &lt; <span class="hl-number">1e-12</span>);
-
-    <span class="hl-keyword">let</span> solved = ws.<span class="hl-fn">solve_vec</span>(&amp;spd, &amp;rhs)?;
-    <span class="hl-fn">println!</span>(<span class="hl-string">&quot;LU solve = {solved:?}&quot;</span>);
-    <span class="hl-keyword">let</span> inv = ws.<span class="hl-fn">inv</span>(&amp;spd)?;
-    <span class="hl-fn">println!</span>(<span class="hl-string">&quot;inv[0,0] = {}&quot;</span>, inv.<span class="hl-fn">at</span>(<span class="hl-number">0</span>, <span class="hl-number">0</span>));
-    <span class="hl-fn">println!</span>(<span class="hl-string">&quot;det = {}&quot;</span>, ws.<span class="hl-fn">det</span>(&amp;spd)?);
-
-    <span class="hl-keyword">let</span> qr = ws.<span class="hl-fn">qr</span>(&amp;a)?;
-    <span class="hl-keyword">let</span> r = qr.<span class="hl-fn">r</span>();
-    <span class="hl-fn">println!</span>(<span class="hl-string">&quot;QR R[0,0] = {}&quot;</span>, r.<span class="hl-fn">at</span>(<span class="hl-number">0</span>, <span class="hl-number">0</span>));
-    <span class="hl-keyword">let</span> piv = ws.<span class="hl-fn">qr_with</span>(
-        &amp;a,
-        <span class="hl-type">QROptions</span> {
-            pivot: <span class="hl-keyword">true</span>,
-            ..<span class="hl-type">Default</span>::<span class="hl-fn">default</span>()
-        },
-    )?;
-    <span class="hl-fn">println!</span>(<span class="hl-string">&quot;QR pivoted permutation = {:?}&quot;</span>, piv.<span class="hl-fn">p</span>());
-    <span class="hl-keyword">let</span> lq = ws.<span class="hl-fn">lq</span>(&amp;a)?;
-    <span class="hl-keyword">let</span> lq_rec = lq.<span class="hl-fn">reconstruct</span>()?;
-    <span class="hl-fn">assert!</span>((lq_rec.<span class="hl-fn">at</span>(<span class="hl-number">0</span>, <span class="hl-number">2</span>) - <span class="hl-number">3.0</span>).<span class="hl-fn">abs</span>() &lt; <span class="hl-number">1e-12</span>);
-
-    <span class="hl-fn">println!</span>(<span class="hl-string">&quot;All Rust examples passed.&quot;</span>);
-    <span class="hl-type">Ok</span>(())
-}</code></pre>
+</ol>
 <h2 id="license-and-provenance">License and provenance</h2>
 <p>The Rust crate is MIT-licensed. Its implementation was written from scratch for Jabr; factor objects and solve semantics follow Jabr&#39;s own MIT-licensed Julia/Zig API and Julia&#39;s MIT-licensed <code>LinearAlgebra</code> conventions. NumPy-style function conventions are used for familiarity and interoperability; NumPy is permissively licensed &#40;BSD-3-Clause, not copyleft&#41; and is an optional compatibility target rather than a dependency, and no source code from it is copied or linked into the crate. No GPL or copyleft library was used as API inspiration or consulted.</p>
 </div>
@@ -424,8 +300,9 @@ cargo run <span class="hl-flag">--example</span> usage <span class="hl-comment">
 <footer class="foot">
 <nav class="pager" aria-label="Chapters">
 <a class="prev" href="overview.html"><small>← Previous · 01</small><span>Overview</span></a>
+<a class="next" href="matrices.html"><small>Next · 03 →</small><span>Matrices, views and vectors</span></a>
 </nav>
-<div class="colophon"><span>Jabr — matrix algebra, implemented independently in Julia and Zig, with Python, R, TypeScript/JavaScript, Go, Rust and C++ bindings.</span><a href="https://github.com/mohdibntarek/Jabr/blob/main/docs/rust/index.md">View this page's source on GitHub ↗</a></div>
+<div class="colophon"><a href="https://github.com/mohdibntarek/Jabr/blob/main/docs/rust/index.md">View this page's source on GitHub ↗</a></div>
 </footer>
 <script>
 (function () {

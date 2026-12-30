@@ -227,7 +227,7 @@ hr { border:0; border-top:1px solid var(--rule); margin:2.5rem 0; }
 <article>
 <div class="kicker">Julia · Chapter 06</div>
 <div class="markdown"><h1 id="explicit-blas-calls">Explicit BLAS calls</h1>
-<p>The BLAS-3 sugar provides one function per BLAS-3 operation &#40;<code>gemm&#33;</code>, <code>syrk&#33;</code>, <code>trsm&#33;</code>, ...&#41; with keyword options. It accepts any <code>AbstractMatrix</code> in Julia. The structure-aware API &#40;<code>*</code>, <code>mul&#33;</code>, <code>ldiv&#33;</code>, views and packed matrices&#41; is described in <a href="matrices.html">Matrices and views</a> and <a href="operations.html">Operations and LinearAlgebra</a>; it is built on these functions. For direct control of flat buffers and leading dimensions, see <a href="low-level.html">Low-level kernels</a>.</p>
+<p>The BLAS-3 sugar provides one function per BLAS-3 operation &#40;<code>gemm&#33;</code>, <code>syrk&#33;</code>, <code>trsm&#33;</code>, ...&#41; with keyword options. It accepts any <code>AbstractMatrix</code> in Julia. The structure-aware API &#40;<code>*</code>, <code>mul&#33;</code>, <code>ldiv&#33;</code>, views and packed matrices&#41; is described in <a href="matrices.html">Matrices and views</a> and <a href="operations.html">Operations and Julia <code>LinearAlgebra</code></a>; it is built on these functions. For direct control of flat buffers and leading dimensions, see <a href="low-level.html">Low-level kernels</a>.</p>
 <p>The sugar adds no copies for supported Julia layouts. LAPACK is never called; dense factorizations live in the dedicated factorization guide.</p>
 <p><code>using Jabr</code> exports the matrix API. The low-level row-major kernels remain available under <code>Jabr.JuliaBlas3</code>.</p>
 <h2 id="mutating-functions">Mutating functions</h2>
@@ -272,7 +272,7 @@ cm = <span class="hl-fn">colmajor</span>(A)                     <span class="hl-
 <span class="hl-fn">unbox</span>(cm)                            <span class="hl-comment"># the Matrix over the same memory</span>
 <span class="hl-fn">unbox</span>(rm)                            <span class="hl-comment"># transpose(Matrix) over the same memory</span></code></pre>
 <p><code>colmajor</code> accepts column-major strided matrices and views, layout matrices, and <code>transpose</code> of a row-major layout matrix. <code>rowmajor</code> accepts row-major storage, layout matrices, and <code>transpose</code> or real <code>adjoint</code> of column-major storage. It also wraps a flat vector, with <code>rowmajor&#40;data, rows, cols; ld&#41;</code>. Both throw <code>ArgumentError</code> when a copy would be needed. <code>unbox</code> throws for padded matrices, which cannot be reshaped zero-copy; use <code>Matrix&#40;A&#41;</code> to copy.</p>
-<p><code>trsm&#33;</code>/<code>trmm&#33;</code> also accept Jabr&#39;s triangular views and LinearAlgebra&#39;s triangular wrappers. The wrapper selects the stored triangle, and <code>side</code>, <code>transa</code> and <code>diag</code> compose with it.</p>
+<p><code>trsm&#33;</code>/<code>trmm&#33;</code> also accept Jabr&#39;s triangular views and Julia <code>LinearAlgebra</code>&#39;s triangular wrappers. The wrapper selects the stored triangle, and <code>side</code>, <code>transa</code> and <code>diag</code> compose with it.</p>
 <h2 id="example">Example</h2>
 <pre><code class="language-julia"><span class="hl-keyword">using</span> <span class="hl-type">Jabr</span>
 
@@ -296,7 +296,7 @@ X = <span class="hl-fn">copy</span>(B); L = [<span class="hl-number">2.0</span> 
 <a class="prev" href="factorizations.html"><small>← Previous · 05</small><span>Dense factorizations</span></a>
 <a class="next" href="blas.html"><small>Next · 07 →</small><span>Jabr.BLAS</span></a>
 </nav>
-<div class="colophon"><span>Jabr — matrix algebra, implemented independently in Julia and Zig, with Python, R, TypeScript/JavaScript, Go, Rust and C++ bindings.</span><a href="https://github.com/mohdibntarek/Jabr/blob/main/docs/julia/sugar.md">View this page's source on GitHub ↗</a></div>
+<div class="colophon"><a href="https://github.com/mohdibntarek/Jabr/blob/main/docs/julia/sugar.md">View this page's source on GitHub ↗</a></div>
 </footer>
 <script>
 (function () {

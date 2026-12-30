@@ -209,11 +209,14 @@ hr { border:0; border-top:1px solid var(--rule); margin:2.5rem 0; }
 <li><a href="overview.html"><span class="n">01</span><span>Overview</span></a></li>
 <li><a href="index.html"><span class="n">02</span><span>Quick start</span></a></li>
 <li class="grp">Core API</li>
-<li><a href="operations.html"><span class="n">03</span><span>Operations and factorizations</span></a></li>
+<li><a href="matrices.html"><span class="n">03</span><span>Matrices and vectors</span></a></li>
+<li><a href="operations.html"><span class="n">04</span><span>Operations and workspaces</span></a></li>
+<li><a href="factorizations.html"><span class="n">05</span><span>Dense factorizations</span></a></li>
 <li class="grp">Reference</li>
-<li class="active"><a href="blas.html" aria-current="page"><span class="n">04</span><span>BLAS calls</span></a><div class="sections"><a href="#level-3">Level 3</a><a href="#level-1-and-2">Level 1 and 2</a><a href="#examples">Examples</a></div></li>
+<li class="active"><a href="blas.html" aria-current="page"><span class="n">06</span><span>BLAS calls</span></a><div class="sections"><a href="#level-3">Level 3</a><a href="#level-1-and-2">Level 1 and 2</a><a href="#examples">Examples</a></div></li>
+<li><a href="numpy.html"><span class="n">07</span><span>NumPy-style API</span></a></li>
 <li class="grp">Example</li>
-<li><a href="examples.html"><span class="n">05</span><span>Full example</span></a></li>
+<li><a href="examples.html"><span class="n">08</span><span>Full example</span></a></li>
 <li class="grp">Appendix: project reference</li>
 <li><a href="capi.html"><span class="n">A</span><span>C ABI</span></a></li>
 <li><a href="architecture.html"><span class="n">B</span><span>Architecture</span></a></li>
@@ -221,7 +224,7 @@ hr { border:0; border-top:1px solid var(--rule); margin:2.5rem 0; }
 <li><a href="benchmarking.html"><span class="n">D</span><span>Benchmarking</span></a></li>
 </ol></div></details>
 <article>
-<div class="kicker">R · Chapter 04</div>
+<div class="kicker">R · Chapter 06</div>
 <div class="markdown"><h1 id="blas-calls">BLAS calls</h1>
 <p>The <code>jabr_*</code> BLAS wrappers expose levels 1–3 of the Zig kernels, including dense, band and packed storage. They are functional in R: outputs are newly allocated R vectors or matrices, and inputs are never modified. Options accept BLAS letters &#40;<code>&quot;N&quot;</code>, <code>&quot;T&quot;</code>, <code>&quot;C&quot;</code>, <code>&quot;J&quot;</code>, <code>&quot;U&quot;</code>, <code>&quot;L&quot;</code>, <code>&quot;R&quot;</code>&#41; or descriptive strings such as <code>&quot;transpose&quot;</code>, <code>&quot;upper&quot;</code> and <code>&quot;left&quot;</code>. Indices and <code>iamax</code> results are 1-based.</p>
 <h2 id="level-3">Level 3</h2>
@@ -255,10 +258,10 @@ Y &lt;- <span class="hl-fn">jabr_trmm</span>(T, X, uplo = <span class="hl-string
 </div>
 <footer class="foot">
 <nav class="pager" aria-label="Chapters">
-<a class="prev" href="operations.html"><small>← Previous · 03</small><span>Operations and factorizations</span></a>
-<a class="next" href="examples.html"><small>Next · 05 →</small><span>Full example</span></a>
+<a class="prev" href="factorizations.html"><small>← Previous · 05</small><span>Dense factorizations</span></a>
+<a class="next" href="numpy.html"><small>Next · 07 →</small><span>NumPy-style API</span></a>
 </nav>
-<div class="colophon"><span>Jabr — matrix algebra, implemented independently in Julia and Zig, with Python, R, TypeScript/JavaScript, Go, Rust and C++ bindings.</span><a href="https://github.com/mohdibntarek/Jabr/blob/main/docs/r/blas.md">View this page's source on GitHub ↗</a></div>
+<div class="colophon"><a href="https://github.com/mohdibntarek/Jabr/blob/main/docs/r/blas.md">View this page's source on GitHub ↗</a></div>
 </footer>
 <script>
 (function () {

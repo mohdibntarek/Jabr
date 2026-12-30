@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>C++ bindings — Jabr docs</title>
+<title>Quick start — Jabr docs</title>
 <style>/* A technical-book look on a black page: serif prose, a masthead with the
    language tabs and matrix rain, and a numbered contents rail. The page is
    dark for both languages; only the accent colours follow the language. */
@@ -207,7 +207,15 @@ hr { border:0; border-top:1px solid var(--rule); margin:2.5rem 0; }
 <div class="rail-panel">
 <h2>C++ contents</h2><ol>
 <li><a href="overview.html"><span class="n">01</span><span>Overview</span></a></li>
-<li class="active"><a href="index.html" aria-current="page"><span class="n">02</span><span>C++ bindings</span></a><div class="sections"><a href="#requirements-and-installation">Requirements and installation</a><a href="#automatic-zig-build-and-cross-architecture-support">Automatic Zig build and cross-architecture support</a><a href="#api-overview">API overview</a><a href="#full-example">Full example</a><a href="#license-and-provenance">License and provenance</a></div></li>
+<li class="active"><a href="index.html" aria-current="page"><span class="n">02</span><span>Quick start</span></a><div class="sections"><a href="#requirements">Requirements</a><a href="#install-and-build">Install and build</a><a href="#automatic-zig-build-and-cross-architecture-support">Automatic Zig build and cross-architecture support</a><a href="#quick-start">Quick start</a><a href="#scalar-types-and-availability">Scalar types and availability</a><a href="#next-steps">Next steps</a><a href="#license-and-provenance">License and provenance</a></div></li>
+<li class="grp">Core API</li>
+<li><a href="matrices.html"><span class="n">03</span><span>Matrices and vectors</span></a></li>
+<li><a href="operations.html"><span class="n">04</span><span>Operations and BLAS</span></a></li>
+<li><a href="factorizations.html"><span class="n">05</span><span>Dense factorizations</span></a></li>
+<li class="grp">Reference</li>
+<li><a href="numpy.html"><span class="n">06</span><span>NumPy-style API</span></a></li>
+<li class="grp">Example</li>
+<li><a href="examples.html"><span class="n">07</span><span>Full example</span></a></li>
 <li class="grp">Appendix: project reference</li>
 <li><a href="capi.html"><span class="n">A</span><span>C ABI</span></a></li>
 <li><a href="architecture.html"><span class="n">B</span><span>Architecture</span></a></li>
@@ -216,10 +224,10 @@ hr { border:0; border-top:1px solid var(--rule); margin:2.5rem 0; }
 </ol></div></details>
 <article>
 <div class="kicker">C++ · Chapter 02</div>
-<div class="markdown"><h1 id="c4343-bindings">C&#43;&#43; bindings</h1>
-<p>The header-only C&#43;&#43;17 wrapper exposes <strong>Jabr&#39;s Zig implementation</strong> &#40;<code>libjabr</code>&#41; with an API inspired by Julia&#39;s MIT-licensed <code>LinearAlgebra</code>, using standard C&#43;&#43; operator overloading: <code>Matrix&lt;T&gt;</code>/<code>Vector&lt;T&gt;</code> &#40;with <code>MatrixF64</code>, <code>MatrixF32</code>, <code>MatrixC64</code>, <code>MatrixC32</code> and matching <code>Vector*</code> aliases&#41;, initializer-list construction &#40;<code>MatrixF64 A &#61; &#123;&#123;1, 2&#125;, &#123;3, 4&#125;&#125;;</code>&#41;, <code>*</code>, <code>transpose&#40;&#41;</code>, <code>adjoint&#40;&#41;</code>, <code>norm&#40;&#41;</code>, <code>solve&#40;&#41;</code>, <code>det&#40;&#41;</code>, <code>inv&#40;&#41;</code>, and the factorization helpers <code>cholesky&#40;&#41;</code>, <code>ldlt&#40;&#41;</code>, <code>lu&#40;&#41;</code>, <code>qr&#40;&#41;</code> and <code>lq&#40;&#41;</code>.</p>
+<div class="markdown"><h1 id="c4343-quick-start">C&#43;&#43; quick start</h1>
+<p>The header-only C&#43;&#43;17 wrapper exposes <strong>Jabr&#39;s Zig implementation</strong> &#40;<code>libjabr</code>&#41; with an API inspired by Julia&#39;s MIT-licensed <code>LinearAlgebra</code>, using standard C&#43;&#43; operator overloading: <code>Matrix&lt;T&gt;</code>/<code>Vector&lt;T&gt;</code> &#40;with <code>MatrixF64</code>, <code>MatrixF32</code>, <code>MatrixC64</code>, <code>MatrixC32</code> and matching <code>Vector*</code> aliases&#41;, initializer-list construction, <code>*</code>, <code>transpose&#40;&#41;</code>, <code>adjoint&#40;&#41;</code>, <code>norm&#40;&#41;</code>, <code>solve&#40;&#41;</code>, <code>det&#40;&#41;</code>, <code>inv&#40;&#41;</code>, and the factorization helpers <code>cholesky&#40;&#41;</code>, <code>ldlt&#40;&#41;</code>, <code>lu&#40;&#41;</code>, <code>qr&#40;&#41;</code> and <code>lq&#40;&#41;</code>. It also provides a NumPy-style free-function layer in namespace <code>jabr</code> and <code>jabr::linalg</code> over the same kernels.</p>
 <p>The header is <code>cpp/include/jabr/jabr.hpp</code>.</p>
-<h2 id="requirements-and-installation">Requirements and installation</h2>
+<h2 id="requirements">Requirements</h2>
 <ul>
 <li><p><strong>C&#43;&#43;17</strong> compiler &#40;GCC, Clang or MSVC&#41;</p>
 </li>
@@ -228,6 +236,7 @@ hr { border:0; border-top:1px solid var(--rule); margin:2.5rem 0; }
 <li><p><strong>Git 2.29&#43;</strong> to clone the repository &#40;it uses Git&#39;s SHA-256 object format&#41;</p>
 </li>
 </ul>
+<h2 id="install-and-build">Install and build</h2>
 <p>The wrapper is header-only. From the repository root:</p>
 <pre><code class="language-sh">g++ <span class="hl-flag">-std</span>=c++17 <span class="hl-flag">-Icpp</span>/include cpp/examples/usage.cpp <span class="hl-flag">-o</span> usage <span class="hl-flag">-ldl</span>
 ./usage</code></pre>
@@ -235,169 +244,59 @@ hr { border:0; border-top:1px solid var(--rule); margin:2.5rem 0; }
 <pre><code class="language-sh">cmake <span class="hl-flag">-S</span> cpp <span class="hl-flag">-B</span> build
 cmake <span class="hl-flag">--build</span> build <span class="hl-flag">-j</span>
 ctest <span class="hl-flag">--test-dir</span> build <span class="hl-flag">--output-on-failure</span></code></pre>
-<p>The CMake target <code>jabr::jabr</code> is an INTERFACE library that carries the include path, C&#43;&#43;17 requirement and <code>dl</code> linkage on Linux/BSD. The tests and example can be disabled with <code>-DJABR_BUILD_TESTS&#61;OFF</code> / <code>-DJABR_BUILD_EXAMPLES&#61;OFF</code>.</p>
+<p>The CMake target <code>jabr::jabr</code> is an INTERFACE library that carries the include path, C&#43;&#43;17 requirement and <code>dl</code> linkage on Linux/BSD. The tests and example can be disabled with <code>-DJABR_BUILD_TESTS&#61;OFF</code> / <code>-DJABR_BUILD_EXAMPLES&#61;OFF</code>. In your own CMake project, link <code>jabr::jabr</code> &#40;or add <code>cpp/include</code> to the include path and link <code>dl</code> on Linux/BSD&#41;.</p>
 <h2 id="automatic-zig-build-and-cross-architecture-support">Automatic Zig build and cross-architecture support</h2>
 <p>The header dynamically loads <code>libjabr</code> &#40;<code>dlopen</code>/<code>RTLD_NOW</code> on POSIX, <code>LoadLibraryA</code> on Windows&#41;, so no architecture-specific library name or link flag is baked in. On first use:</p>
 <ol>
-<li><p><code>JABR_LIB</code> &#40;a shared library or directory&#41; is used if set.</p>
+<li><p><code>JABR_LIB</code> &#40;a shared library or a directory containing one&#41; is used if set.</p>
 </li>
 <li><p>Otherwise the header finds the repository&#39;s <code>native/</code> directory from the header&#39;s compile-time path &#40;or the working directory/<code>JABR_NATIVE_DIR</code>&#41;, checks <code>native/zig-out/lib/libjabr.*</code>, and compares its mtime against <code>native/src/**/*.zig</code>, <code>build.zig</code> and <code>jabr.h</code>. A fresh existing library is reused even if it was built manually without a marker; if <code>JABR_TYPES</code> is set explicitly, the marker must match.</p>
 </li>
-<li><p>If missing or stale it runs <code>zig build lib -Dtypes&#61;&lt;types&gt;</code> in <code>native/</code> with <code>JABR_ZIG</code> &#40;default <code>zig</code>&#41; and <code>JABR_TYPES</code> &#40;default <code>all</code>, matching the Zig C ABI; use <code>JABR_TYPES&#61;f32,f64</code> to restrict it&#41;, then writes the marker. Zig builds for the host OS/CPU, so the same header works on x86-64, aarch64, RISC-V and other Zig targets.</p>
+<li><p>If missing or stale it runs <code>zig build lib -Dtypes&#61;&lt;types&gt;</code> in <code>native/</code> with <code>JABR_ZIG</code> &#40;default <code>zig</code>&#41; and <code>JABR_TYPES</code> &#40;default <code>all</code>, matching the Zig C ABI&#41;, then writes the marker. Zig builds for the host OS/CPU, so the same header works on x86-64, aarch64, RISC-V and other Zig targets.</p>
 </li>
 </ol>
-<p>Environment controls parallel the Julia and Python wrappers: <code>JABR_AUTO_BUILD&#61;0</code>/<code>false</code> disables automatic compilation, <code>JABR_REBUILD&#61;1</code>/<code>true</code> forces a rebuild in a source checkout, and <code>JABR_LIB</code> selects an explicit prebuilt library &#40;disabling auto-build&#41;. If automatic rebuilding fails while an older library exists, the older library is used.</p>
-<p>Supported scalar types in the C&#43;&#43; API are <code>float</code>, <code>double</code>, <code>std::complex&lt;float&gt;</code> and <code>std::complex&lt;double&gt;</code> &#40;mapped to C ABI <code>f32</code>, <code>f64</code>, <code>c32</code>, <code>c64</code>&#41;. The complex types are static-asserted to match the C ABI layout. Requesting a type that was not compiled into <code>libjabr</code> throws <code>Error</code>.</p>
-<h2 id="api-overview">API overview</h2>
-<h3 id="library-information">Library information</h3>
-<p><code>jabr::load&#40;&#41;</code>, <code>jabr::library_path&#40;&#41;</code>, <code>jabr::version&#40;&#41;</code> &#40;ABI <code>3</code>&#41;, <code>jabr::has_type&#40;tag&#41;</code>, <code>jabr::available_tags&#40;&#41;</code>, <code>jabr::scalar_size&#40;tag&#41;</code> and <code>jabr::scalar_align&#40;tag&#41;</code> are free functions in namespace <code>jabr</code>.</p>
-<h3 id="matrices-and-vectors">Matrices and vectors</h3>
-<ul>
-<li><p><code>Matrix&lt;T&gt;</code> is a dynamic dense <strong>row-major</strong> matrix with nested initializer-list construction: <code>MatrixF64 A &#61; &#123;&#123;1, 2&#125;, &#123;3, 4&#125;&#125;;</code>; static factories <code>zeros</code>, <code>ones</code>, <code>constant</code>, <code>identity</code>; <code>rows</code>, <code>cols</code>, <code>size</code>, <code>data</code>, <code>operator&#40;&#41;</code>, <code>resize</code>, <code>fill</code>, <code>fillZero</code>, <code>transpose</code>, <code>adjoint</code>, <code>conjugate</code>, <code>operator&#43;</code>, <code>operator-</code>, <code>operator*</code> &#40;matrix product&#41;, scalar <code>*</code>/<code>/</code>, <code>norm</code>, and <code>dot</code>.</p>
-</li>
-<li><p>Typedefs: <code>MatrixF32</code>, <code>MatrixF64</code>, <code>MatrixC32</code>, <code>MatrixC64</code>.</p>
-</li>
-<li><p><code>Vector&lt;T&gt;</code> is a dynamic column vector with <code>Vector&#40;n&#41;</code>, initializer-list construction &#40;<code>VectorF64 x &#61; &#123;1, 2, 3&#125;;</code>&#41;, <code>operator&#40;&#41;</code>, <code>operator&#91;&#93;</code>, <code>norm</code>, <code>dot</code>, <code>normalize</code>, and arithmetic operators; typedefs <code>VectorF32</code>, <code>VectorF64</code>, <code>VectorC32</code>, <code>VectorC64</code> are provided. <code>Matrix * Vector</code> returns a <code>Vector</code>.</p>
-</li>
-<li><p>Default operators &#40;<code>A * B</code>, <code>A * x</code>, <code>A.norm&#40;&#41;</code>, factorizations&#41; use a per-thread default <code>Workspace&lt;T&gt;</code>. Create an explicit <code>Workspace&lt;T&gt;</code> for BLAS calls or to pass to a factor constructor.</p>
-</li>
-</ul>
-<h3 id="workspace-and-blas">Workspace and BLAS</h3>
-<p><code>Workspace&lt;T&gt;&#40;max_threads&#41;</code> creates a workspace &#40;0 means hardware concurrency, clamped to at least 1&#41;; <code>max_threads&#40;&#41;</code> reports the limit and RAII releases it. Dense BLAS methods: <code>gemm</code>, <code>gemmt</code>, <code>rankk</code>, <code>symm</code>, <code>trmm</code>, <code>trsm</code>, <code>gemv</code>, <code>symv</code>, <code>trmv</code>, <code>trsv</code>, <code>ger</code>, <code>syr</code>, <code>syr2</code>, and level-1 <code>dot</code>, <code>dotc</code>, <code>nrm2</code>, <code>asum</code>, <code>iamax</code>, <code>axpy</code>, <code>axpby</code>, <code>scal</code>, <code>copy</code>, <code>swap</code>, <code>rot</code>, <code>rotg</code>, <code>rotm</code>, <code>rotmg</code>. Options are default-valued positional arguments &#40;<code>alpha</code>, <code>beta</code>, <code>Op::N</code>/<code>T</code>/<code>J</code>/<code>C</code>, triangle/side/unit flags, threads&#41;. For advanced C ABI features &#40;band/packed storage, strided vectors, f16/f80/f128&#41;, use the C API directly via <code>native/include/jabr.h</code>.</p>
-<h3 id="linearalgebra-style-factorizations">LinearAlgebra-style factorizations</h3>
-<ul>
-<li><p><code>cholesky&#40;A&#41;</code> / <code>A.cholesky&#40;&#41;</code> returns <code>CholeskyFactor&lt;T&gt;</code> &#40;also <code>CholeskyFactor&lt;T&gt;&#40;A, ws, lower, check, threads&#41;</code>&#41;: <code>success&#40;&#41;</code>, <code>info&#40;&#41;</code>, <code>L&#40;&#41;</code>, <code>U&#40;&#41;</code>, <code>factors&#40;&#41;</code>, <code>solve&#40;matrix&#41;</code>, <code>solve&#40;vector&#41;</code>, <code>reconstruct&#40;&#41;</code>, <code>det&#40;&#41;</code>.</p>
-</li>
-<li><p><code>ldlt&#40;A&#41;</code> / <code>A.ldlt&#40;&#41;</code> returns <code>LDLTFactor&lt;T&gt;</code> &#40;options passed to the constructor: <code>lower</code>, <code>unpivoted</code>, <code>check</code>, <code>threads</code>&#41;: <code>L&#40;&#41;</code>, <code>D&#40;&#41;</code>, <code>U&#40;&#41;</code>, <code>P&#40;&#41;</code>, <code>block2&#40;&#41;</code>, <code>hermitian&#40;&#41;</code>, <code>solve&#40;...&#41;</code>, <code>reconstruct&#40;&#41;</code>, <code>det&#40;&#41;</code>.</p>
-</li>
-<li><p><code>lu&#40;A&#41;</code> / <code>A.lu&#40;&#41;</code> returns <code>LUFactor&lt;T&gt;</code>: <code>L&#40;&#41;</code>, <code>U&#40;&#41;</code>, <code>P&#40;&#41;</code>, <code>ipiv&#40;&#41;</code>, <code>factors&#40;&#41;</code>, <code>solve&#40;...&#41;</code>, <code>inv&#40;&#41;</code>, <code>reconstruct&#40;&#41;</code>, <code>det&#40;&#41;</code>.</p>
-</li>
-<li><p><code>qr&#40;A&#41;</code> / <code>A.qr&#40;&#41;</code> returns <code>QRFactor&lt;T&gt;</code>; <code>qr&#40;A, true&#41;</code> or <code>A.qr&#40;true&#41;</code> uses column pivoting: <code>Q&#40;&#41;</code>, <code>QFull&#40;&#41;</code>, <code>R&#40;&#41;</code>, <code>P&#40;&#41;</code>, <code>tau&#40;&#41;</code>, <code>factors&#40;&#41;</code>, <code>pivoted&#40;&#41;</code>, <code>solve&#40;...&#41;</code>, <code>reconstruct&#40;&#41;</code>, <code>det&#40;&#41;</code>.</p>
-</li>
-<li><p><code>lq&#40;A&#41;</code> / <code>A.lq&#40;&#41;</code> returns <code>LQFactor&lt;T&gt;</code>: <code>L&#40;&#41;</code>, <code>Q&#40;&#41;</code>, <code>factors&#40;&#41;</code>, <code>qr&#40;&#41;</code>, <code>solve&#40;...&#41;</code>, <code>reconstruct&#40;&#41;</code>, <code>det&#40;&#41;</code>.</p>
-</li>
-<li><p><code>Matrix</code> conveniences: <code>A.solve&#40;b&#41;</code>, <code>A.det&#40;&#41;</code>, <code>A.inv&#40;&#41;</code> use LU with partial pivoting; free functions <code>solve&#40;A, b&#41;</code>, <code>det&#40;A&#41;</code>, <code>inv&#40;A&#41;</code>, <code>cholesky&#40;A&#41;</code>, <code>ldlt&#40;A&#41;</code>, <code>lu&#40;A&#41;</code>, <code>qr&#40;A&#41;</code>, <code>lq&#40;A&#41;</code> are also available. Factor objects borrow the explicit <code>Workspace</code> passed to them &#40;or the per-thread default workspace&#41; and must be used while it is alive.</p>
-</li>
-</ul>
-<h3 id="numpy-style-api">NumPy-style API</h3>
-<p>The header also provides a NumPy-style free-function layer on the same kernels:</p>
-<ul>
-<li><p>Array creation and products in namespace <code>jabr</code>: <code>zeros&lt;T&gt;</code>, <code>ones&lt;T&gt;</code>, <code>eye&lt;T&gt;</code>, <code>array&lt;T&gt;</code>, <code>matmul</code>, <code>dot</code>, <code>vdot</code>, <code>inner</code>, <code>outer</code>, <code>norm</code>, <code>frobenius_norm</code>, <code>trace</code>, <code>slogdet</code>.</p>
-</li>
-<li><p>NumPy <code>numpy.linalg</code>-style array-returning functions in namespace <code>jabr::linalg</code>: <code>cholesky</code>, <code>qr</code>, <code>qr_pivoted</code>, <code>lu</code>, <code>lq</code>, <code>ldlt</code>, <code>solve_triangular</code>, plus <code>solve</code>, <code>inv</code>, <code>det</code>, <code>slogdet</code> and <code>norm</code>. The top-level <code>jabr::cholesky</code>, <code>jabr::lu</code>, <code>jabr::qr</code>, <code>jabr::lq</code> and <code>jabr::ldlt</code> remain the LinearAlgebra-style factor-returning helpers.</p>
-</li>
-</ul>
-<pre><code class="language-cpp"><span class="hl-keyword">auto</span> A = jabr::array&lt;<span class="hl-keyword">double</span>&gt;({<span class="hl-number">4</span>, <span class="hl-number">1</span>, <span class="hl-number">1</span>, <span class="hl-number">3</span>}, <span class="hl-number">2</span>, <span class="hl-number">2</span>);
-<span class="hl-keyword">auto</span> x = jabr::linalg::<span class="hl-fn">solve</span>(A, <span class="hl-type">VectorF64</span>{<span class="hl-number">1</span>, <span class="hl-number">2</span>});
-<span class="hl-keyword">auto</span> d = jabr::linalg::<span class="hl-fn">det</span>(A);
-<span class="hl-keyword">auto</span> L = jabr::linalg::<span class="hl-fn">cholesky</span>(A);
-<span class="hl-keyword">auto</span> [Q, R] = jabr::linalg::<span class="hl-fn">qr</span>(A);
-<span class="hl-keyword">auto</span> [P, <span class="hl-type">Llu</span>, U] = jabr::linalg::<span class="hl-fn">lu</span>(A);</code></pre>
-<p>Errors throw <code>jabr::Error</code> &#40;derived from <code>std::runtime_error</code>&#41; with <code>op&#40;&#41;</code>, <code>status&#40;&#41;</code>, <code>info&#40;&#41;</code> and <code>is_singular&#40;&#41;</code> / <code>is_not_positive_definite&#40;&#41;</code>. <code>Status</code> mirrors <code>jabr_status</code> &#40;<code>Ok</code>, <code>OutOfMemory</code>, <code>DimensionMismatch</code>, <code>InvalidThreadCount</code>, <code>InvalidArgument</code>, <code>Singular</code>, <code>NotPositiveDefinite</code>&#41;.</p>
-<h2 id="full-example">Full example</h2>
-<p>The complete runnable example is <code>cpp/examples/usage.cpp</code> &#40;see the compile command above&#41;.</p>
-<pre><code class="language-cpp"><span class="hl-comment">// Jabr C++ usage example. From the repository root:</span>
-<span class="hl-comment">//</span>
-<span class="hl-comment">//   g++ -std=c++17 -Icpp/include cpp/examples/usage.cpp -o usage -ldl</span>
-<span class="hl-comment">//   ./usage</span>
-<span class="hl-comment">//</span>
-<span class="hl-comment">// The header builds and loads libjabr automatically when it is missing or</span>
-<span class="hl-comment">// stale; set JABR_LIB to use an existing shared library instead.</span>
-<span class="hl-macro">
-#include &lt;jabr/jabr.hpp&gt;</span>
-<span class="hl-macro">
-#include &lt;cmath&gt;</span>
+<p>Environment controls parallel the Julia and Python wrappers:</p>
+<table><tr><th align="right">Variable</th><th align="right">Meaning</th></tr><tr><td align="right"><code>JABR_TYPES</code></td><td align="right">Comma-separated scalar tags or <code>all</code> &#40;default <code>all</code>&#41;.</td></tr><tr><td align="right"><code>JABR_LIB</code></td><td align="right">Explicit prebuilt shared library file or directory; disables auto-build.</td></tr><tr><td align="right"><code>JABR_AUTO_BUILD</code></td><td align="right"><code>0</code>/<code>false</code> disables automatic compilation.</td></tr><tr><td align="right"><code>JABR_REBUILD</code></td><td align="right"><code>1</code>/<code>true</code> forces a rebuild in a source checkout.</td></tr><tr><td align="right"><code>JABR_ZIG</code></td><td align="right">Zig executable &#40;default <code>zig</code> on <code>PATH</code>&#41;.</td></tr><tr><td align="right"><code>JABR_NATIVE_DIR</code></td><td align="right">Override the repository&#39;s <code>native/</code> directory.</td></tr></table>
+<p>Builds record the compiled scalar types in <code>native/zig-out/lib/.jabr-types</code>. If automatic rebuilding fails while an older library exists, the older library is used. Requesting a type that was not compiled into <code>libjabr</code> throws <code>jabr::Error</code>; use <code>jabr::has_type&#40;tag&#41;</code> or <code>jabr::available_tags&#40;&#41;</code> to inspect the loaded library.</p>
+<h2 id="quick-start">Quick start</h2>
+<pre><code class="language-cpp"><span class="hl-macro">#include &lt;jabr/jabr.hpp&gt;</span>
 <span class="hl-macro">#include &lt;iostream&gt;</span>
 
 <span class="hl-keyword">using</span> <span class="hl-keyword">namespace</span> jabr;
 
-<span class="hl-keyword">static</span> <span class="hl-keyword">void</span> <span class="hl-fn">check</span>(<span class="hl-keyword">bool</span> condition, <span class="hl-keyword">const</span> <span class="hl-keyword">char</span>* message) {
-    <span class="hl-keyword">if</span> (!condition) {
-        std::cerr &lt;&lt; <span class="hl-string">&quot;check failed: &quot;</span> &lt;&lt; message &lt;&lt; <span class="hl-string">&quot;\n&quot;</span>;
-        std::<span class="hl-fn">exit</span>(<span class="hl-number">1</span>);
-    }
-}
-
 <span class="hl-keyword">int</span> <span class="hl-fn">main</span>() {
-    <span class="hl-fn">load</span>();
-    std::cout &lt;&lt; <span class="hl-string">&quot;libjabr: &quot;</span> &lt;&lt; <span class="hl-fn">library_path</span>() &lt;&lt; <span class="hl-string">&quot;\n&quot;</span>;
-
-    <span class="hl-type">Workspace</span>&lt;<span class="hl-keyword">double</span>&gt; ws;
-
-    <span class="hl-comment">// Dynamic matrices, initializer lists and products.</span>
     <span class="hl-type">MatrixF64</span> A = {{<span class="hl-number">1</span>, <span class="hl-number">2</span>, <span class="hl-number">3</span>}, {<span class="hl-number">4</span>, <span class="hl-number">5</span>, <span class="hl-number">6</span>}};
     <span class="hl-type">MatrixF64</span> B = {{<span class="hl-number">1</span>, <span class="hl-number">0</span>}, {<span class="hl-number">0</span>, <span class="hl-number">1</span>}, {<span class="hl-number">1</span>, <span class="hl-number">1</span>}};
-    <span class="hl-type">MatrixF64</span> C = A * B;
-    std::cout &lt;&lt; <span class="hl-string">&quot;A * B = [&quot;</span> &lt;&lt; <span class="hl-fn">C</span>(<span class="hl-number">0</span>, <span class="hl-number">0</span>) &lt;&lt; <span class="hl-string">&quot; &quot;</span> &lt;&lt; <span class="hl-fn">C</span>(<span class="hl-number">0</span>, <span class="hl-number">1</span>) &lt;&lt; <span class="hl-string">&quot;; &quot;</span> &lt;&lt; <span class="hl-fn">C</span>(<span class="hl-number">1</span>, <span class="hl-number">0</span>) &lt;&lt; <span class="hl-string">&quot; &quot;</span> &lt;&lt; <span class="hl-fn">C</span>(<span class="hl-number">1</span>, <span class="hl-number">1</span>)
-              &lt;&lt; <span class="hl-string">&quot;]\n&quot;</span>;
-    <span class="hl-fn">check</span>(<span class="hl-fn">C</span>(<span class="hl-number">0</span>, <span class="hl-number">0</span>) == <span class="hl-number">4</span> &amp;&amp; <span class="hl-fn">C</span>(<span class="hl-number">1</span>, <span class="hl-number">1</span>) == <span class="hl-number">11</span>, <span class="hl-string">&quot;A*B&quot;</span>);
+    <span class="hl-type">MatrixF64</span> C = A * B;                <span class="hl-comment">// Julia LinearAlgebra-style operator</span>
+    <span class="hl-type">MatrixF64</span> D = linalg::<span class="hl-fn">matmul</span>(A, B); <span class="hl-comment">// NumPy-style function</span>
+    std::cout &lt;&lt; <span class="hl-fn">C</span>(<span class="hl-number">0</span>, <span class="hl-number">0</span>) &lt;&lt; <span class="hl-string">&quot; &quot;</span> &lt;&lt; <span class="hl-fn">D</span>(<span class="hl-number">1</span>, <span class="hl-number">1</span>) &lt;&lt; <span class="hl-string">&quot;\n&quot;</span>; <span class="hl-comment">// 4 11</span>
 
-    <span class="hl-type">MatrixF64</span> G = A * A.<span class="hl-fn">transpose</span>();
-    <span class="hl-fn">check</span>(<span class="hl-fn">G</span>(<span class="hl-number">0</span>, <span class="hl-number">0</span>) == <span class="hl-number">14</span> &amp;&amp; <span class="hl-fn">G</span>(<span class="hl-number">0</span>, <span class="hl-number">1</span>) == <span class="hl-number">32</span> &amp;&amp; <span class="hl-fn">G</span>(<span class="hl-number">1</span>, <span class="hl-number">1</span>) == <span class="hl-number">77</span>, <span class="hl-string">&quot;A*A^T&quot;</span>);
-    std::cout &lt;&lt; <span class="hl-string">&quot;A * A^T = [&quot;</span> &lt;&lt; <span class="hl-fn">G</span>(<span class="hl-number">0</span>, <span class="hl-number">0</span>) &lt;&lt; <span class="hl-string">&quot; &quot;</span> &lt;&lt; <span class="hl-fn">G</span>(<span class="hl-number">0</span>, <span class="hl-number">1</span>) &lt;&lt; <span class="hl-string">&quot;]\n&quot;</span>;
-
-    <span class="hl-comment">// Vectors, inner products and BLAS calls.</span>
     <span class="hl-type">VectorF64</span> x = {<span class="hl-number">1</span>, <span class="hl-number">2</span>, <span class="hl-number">3</span>};
-    <span class="hl-type">VectorF64</span> y = {<span class="hl-number">4</span>, <span class="hl-number">5</span>, <span class="hl-number">6</span>};
-    <span class="hl-keyword">double</span> d = x.<span class="hl-fn">dot</span>(y);
-    std::cout &lt;&lt; <span class="hl-string">&quot;dot = &quot;</span> &lt;&lt; d &lt;&lt; <span class="hl-string">&quot;, norm = &quot;</span> &lt;&lt; x.<span class="hl-fn">norm</span>() &lt;&lt; <span class="hl-string">&quot;\n&quot;</span>;
-    <span class="hl-fn">check</span>(d == <span class="hl-number">32.0</span>, <span class="hl-string">&quot;dot&quot;</span>);
-
-    <span class="hl-type">VectorF64</span> y2 = y;
-    ws.<span class="hl-fn">axpy</span>(<span class="hl-number">2.0</span>, x, y2);
-    <span class="hl-fn">check</span>(<span class="hl-fn">y2</span>(<span class="hl-number">0</span>) == <span class="hl-number">6.0</span>, <span class="hl-string">&quot;axpy&quot;</span>);
-    <span class="hl-type">VectorF64</span> <span class="hl-type">Atx</span> = A * x;
-    <span class="hl-fn">check</span>(<span class="hl-type">Atx</span>(<span class="hl-number">0</span>) == <span class="hl-number">14.0</span> &amp;&amp; <span class="hl-type">Atx</span>(<span class="hl-number">1</span>) == <span class="hl-number">32.0</span>, <span class="hl-string">&quot;A*x&quot;</span>);
-
-    <span class="hl-comment">// Triangular solve with the raw BLAS surface.</span>
-    <span class="hl-type">MatrixF64</span> L = {{<span class="hl-number">2</span>, <span class="hl-number">0</span>}, {<span class="hl-number">1</span>, <span class="hl-number">4</span>}};
-    <span class="hl-type">MatrixF64</span> X = {{<span class="hl-number">2</span>, <span class="hl-number">4</span>}, {<span class="hl-number">5</span>, <span class="hl-number">6</span>}};
-    ws.<span class="hl-fn">trsm</span>(L, X, <span class="hl-number">1.0</span>, <span class="hl-comment">/*upper=*/</span><span class="hl-keyword">false</span>);
-    <span class="hl-fn">check</span>(std::<span class="hl-fn">abs</span>(<span class="hl-fn">X</span>(<span class="hl-number">0</span>, <span class="hl-number">0</span>) - <span class="hl-number">1.0</span>) &lt; <span class="hl-number">1e-12</span> &amp;&amp; std::<span class="hl-fn">abs</span>(<span class="hl-fn">X</span>(<span class="hl-number">1</span>, <span class="hl-number">1</span>) - <span class="hl-number">1.0</span>) &lt; <span class="hl-number">1e-12</span>, <span class="hl-string">&quot;trsm&quot;</span>);
-    std::cout &lt;&lt; <span class="hl-string">&quot;L^-1 B = [&quot;</span> &lt;&lt; <span class="hl-fn">X</span>(<span class="hl-number">0</span>, <span class="hl-number">0</span>) &lt;&lt; <span class="hl-string">&quot; &quot;</span> &lt;&lt; <span class="hl-fn">X</span>(<span class="hl-number">0</span>, <span class="hl-number">1</span>) &lt;&lt; <span class="hl-string">&quot;; &quot;</span> &lt;&lt; <span class="hl-fn">X</span>(<span class="hl-number">1</span>, <span class="hl-number">0</span>) &lt;&lt; <span class="hl-string">&quot; &quot;</span> &lt;&lt; <span class="hl-fn">X</span>(<span class="hl-number">1</span>, <span class="hl-number">1</span>)
-              &lt;&lt; <span class="hl-string">&quot;]\n&quot;</span>;
-
-    <span class="hl-comment">// LinearAlgebra-style dense factorizations.</span>
-    <span class="hl-type">MatrixF64</span> SPD = {{<span class="hl-number">4</span>, <span class="hl-number">1</span>, <span class="hl-number">0</span>}, {<span class="hl-number">1</span>, <span class="hl-number">4</span>, <span class="hl-number">1</span>}, {<span class="hl-number">0</span>, <span class="hl-number">1</span>, <span class="hl-number">4</span>}};
-    <span class="hl-keyword">auto</span> chol = SPD.<span class="hl-fn">cholesky</span>();
-    <span class="hl-fn">check</span>(chol.<span class="hl-fn">success</span>(), <span class="hl-string">&quot;cholesky success&quot;</span>);
-    <span class="hl-fn">check</span>(std::<span class="hl-fn">abs</span>(chol.<span class="hl-fn">det</span>() - <span class="hl-number">56.0</span>) &lt; <span class="hl-number">1e-10</span>, <span class="hl-string">&quot;cholesky determinant&quot;</span>);
-    <span class="hl-type">VectorF64</span> rhs = {<span class="hl-number">1</span>, <span class="hl-number">2</span>, <span class="hl-number">3</span>};
-    <span class="hl-type">VectorF64</span> sol = chol.<span class="hl-fn">solve</span>(rhs);
-    <span class="hl-fn">check</span>(std::<span class="hl-fn">abs</span>(<span class="hl-fn">sol</span>(<span class="hl-number">0</span>) - <span class="hl-number">0.17857142857142858</span>) &lt; <span class="hl-number">1e-12</span>, <span class="hl-string">&quot;cholesky solve&quot;</span>);
-    <span class="hl-type">MatrixF64</span> rec = chol.<span class="hl-fn">reconstruct</span>();
-    <span class="hl-fn">check</span>(std::<span class="hl-fn">abs</span>(<span class="hl-fn">rec</span>(<span class="hl-number">1</span>, <span class="hl-number">1</span>) - <span class="hl-number">4.0</span>) &lt; <span class="hl-number">1e-12</span>, <span class="hl-string">&quot;cholesky reconstruct&quot;</span>);
-    std::cout &lt;&lt; <span class="hl-string">&quot;Cholesky det = &quot;</span> &lt;&lt; chol.<span class="hl-fn">det</span>() &lt;&lt; <span class="hl-string">&quot;, L(0,0) = &quot;</span> &lt;&lt; chol.<span class="hl-fn">L</span>()(<span class="hl-number">0</span>, <span class="hl-number">0</span>) &lt;&lt; <span class="hl-string">&quot;\n&quot;</span>;
-
-    <span class="hl-type">VectorF64</span> lusol = SPD.<span class="hl-fn">lu</span>().<span class="hl-fn">solve</span>(rhs);
-    <span class="hl-type">MatrixF64</span> inv = SPD.<span class="hl-fn">inv</span>();
-    std::cout &lt;&lt; <span class="hl-string">&quot;LU solve[0] = &quot;</span> &lt;&lt; <span class="hl-fn">lusol</span>(<span class="hl-number">0</span>) &lt;&lt; <span class="hl-string">&quot;, det = &quot;</span> &lt;&lt; SPD.<span class="hl-fn">det</span>()
-              &lt;&lt; <span class="hl-string">&quot;, inv(0,0) = &quot;</span> &lt;&lt; <span class="hl-fn">inv</span>(<span class="hl-number">0</span>, <span class="hl-number">0</span>) &lt;&lt; <span class="hl-string">&quot;\n&quot;</span>;
-    <span class="hl-fn">check</span>(std::<span class="hl-fn">abs</span>(SPD.<span class="hl-fn">det</span>() - <span class="hl-number">56.0</span>) &lt; <span class="hl-number">1e-10</span>, <span class="hl-string">&quot;determinant&quot;</span>);
-
-    <span class="hl-keyword">auto</span> ldlt = SPD.<span class="hl-fn">ldlt</span>();
-    <span class="hl-fn">check</span>(ldlt.<span class="hl-fn">success</span>(), <span class="hl-string">&quot;ldlt&quot;</span>);
-    <span class="hl-fn">check</span>(std::<span class="hl-fn">abs</span>(ldlt.<span class="hl-fn">det</span>() - <span class="hl-number">56.0</span>) &lt; <span class="hl-number">1e-10</span>, <span class="hl-string">&quot;ldlt det&quot;</span>);
-
-    <span class="hl-keyword">auto</span> qr = A.<span class="hl-fn">qr</span>();
-    <span class="hl-type">MatrixF64</span> R = qr.<span class="hl-fn">R</span>();
-    std::cout &lt;&lt; <span class="hl-string">&quot;QR R(0,0) = &quot;</span> &lt;&lt; <span class="hl-fn">R</span>(<span class="hl-number">0</span>, <span class="hl-number">0</span>) &lt;&lt; <span class="hl-string">&quot;\n&quot;</span>;
-    <span class="hl-type">MatrixF64</span> qrec = qr.<span class="hl-fn">reconstruct</span>();
-    <span class="hl-fn">check</span>(std::<span class="hl-fn">abs</span>(<span class="hl-fn">qrec</span>(<span class="hl-number">1</span>, <span class="hl-number">2</span>) - <span class="hl-number">6.0</span>) &lt; <span class="hl-number">1e-10</span>, <span class="hl-string">&quot;qr reconstruct&quot;</span>);
-
-    <span class="hl-keyword">auto</span> cpqr = A.<span class="hl-fn">qr</span>(<span class="hl-keyword">true</span>);
-    <span class="hl-keyword">auto</span> perms = cpqr.<span class="hl-fn">P</span>();
-    std::cout &lt;&lt; <span class="hl-string">&quot;col-piv QR permutation = [&quot;</span> &lt;&lt; perms[<span class="hl-number">0</span>] &lt;&lt; <span class="hl-string">&quot; &quot;</span> &lt;&lt; perms[<span class="hl-number">1</span>] &lt;&lt; <span class="hl-string">&quot; &quot;</span> &lt;&lt; perms[<span class="hl-number">2</span>]
-              &lt;&lt; <span class="hl-string">&quot;]\n&quot;</span>;
-    <span class="hl-type">MatrixF64</span> cprec = cpqr.<span class="hl-fn">reconstruct</span>();
-    <span class="hl-fn">check</span>(std::<span class="hl-fn">abs</span>(<span class="hl-fn">cprec</span>(<span class="hl-number">0</span>, <span class="hl-number">2</span>) - <span class="hl-number">3.0</span>) &lt; <span class="hl-number">1e-10</span>, <span class="hl-string">&quot;col-piv qr reconstruct&quot;</span>);
-    <span class="hl-keyword">auto</span> lq = A.<span class="hl-fn">lq</span>();
-    <span class="hl-type">MatrixF64</span> lqrec = lq.<span class="hl-fn">reconstruct</span>();
-    <span class="hl-fn">check</span>(std::<span class="hl-fn">abs</span>(<span class="hl-fn">lqrec</span>(<span class="hl-number">0</span>, <span class="hl-number">2</span>) - <span class="hl-number">3.0</span>) &lt; <span class="hl-number">1e-10</span>, <span class="hl-string">&quot;lq reconstruct&quot;</span>);
-
-    std::cout &lt;&lt; <span class="hl-string">&quot;All C++ examples passed.\n&quot;</span>;
+    <span class="hl-type">VectorF64</span> <span class="hl-type">Ax</span> = A * x;               <span class="hl-comment">// overloaded matrix-vector product</span>
+    std::cout &lt;&lt; <span class="hl-type">Ax</span>(<span class="hl-number">0</span>) &lt;&lt; <span class="hl-string">&quot; &quot;</span> &lt;&lt; <span class="hl-type">Ax</span>(<span class="hl-number">1</span>) &lt;&lt; <span class="hl-string">&quot;\n&quot;</span>; <span class="hl-comment">// 14 32</span>
     <span class="hl-keyword">return</span> <span class="hl-number">0</span>;
 }</code></pre>
+<h2 id="scalar-types-and-availability">Scalar types and availability</h2>
+<table><tr><th align="right">C&#43;&#43; type</th><th align="right">Alias</th><th align="right">C ABI tag</th><th align="right">Notes</th></tr><tr><td align="right"><code>float</code></td><td align="right"><code>MatrixF32</code>, <code>VectorF32</code></td><td align="right"><code>f32</code></td><td align="right">4-byte real.</td></tr><tr><td align="right"><code>double</code></td><td align="right"><code>MatrixF64</code>, <code>VectorF64</code></td><td align="right"><code>f64</code></td><td align="right">8-byte real.</td></tr><tr><td align="right"><code>std::complex&lt;float&gt;</code></td><td align="right"><code>MatrixC32</code>, <code>VectorC32</code></td><td align="right"><code>c32</code></td><td align="right">Static-asserted layout-compatible with the C ABI.</td></tr><tr><td align="right"><code>std::complex&lt;double&gt;</code></td><td align="right"><code>MatrixC64</code>, <code>VectorC64</code></td><td align="right"><code>c64</code></td><td align="right">Static-asserted layout-compatible with the C ABI.</td></tr></table>
+<p>Kernels and the wrapper are specialized for those four scalar families. Requesting a type that was not compiled into <code>libjabr</code> throws <code>jabr::Error</code>.</p>
+<p><code>jabr::load&#40;&#41;</code>, <code>jabr::library_path&#40;&#41;</code>, <code>jabr::version&#40;&#41;</code> &#40;ABI <code>3</code>&#41;, <code>jabr::has_type&#40;tag&#41;</code>, <code>jabr::available_tags&#40;&#41;</code>, <code>jabr::scalar_size&#40;tag&#41;</code> and <code>jabr::scalar_align&#40;tag&#41;</code> are free functions in namespace <code>jabr</code>:</p>
+<pre><code class="language-cpp"><span class="hl-fn">load</span>();
+std::cout &lt;&lt; <span class="hl-fn">library_path</span>() &lt;&lt; <span class="hl-string">&quot; ABI &quot;</span> &lt;&lt; <span class="hl-fn">version</span>() &lt;&lt; <span class="hl-string">&quot;\n&quot;</span>;
+<span class="hl-keyword">auto</span> tags = <span class="hl-fn">available_tags</span>();
+<span class="hl-keyword">bool</span> has_complex = <span class="hl-fn">has_type</span>(<span class="hl-string">&quot;c64&quot;</span>);</code></pre>
+<h2 id="next-steps">Next steps</h2>
+<ol>
+<li><p><a href="matrices.html">Matrices and vectors</a>: <code>Matrix&lt;T&gt;</code>, <code>Vector&lt;T&gt;</code>, initializer lists, factories, element access, layout and operators.</p>
+</li>
+<li><p><a href="operations.html">Operations and BLAS</a>: workspaces, BLAS levels 1–3, default workspaces, threads and errors.</p>
+</li>
+<li><p><a href="factorizations.html">Dense factorizations</a>: Cholesky, LDLT, LU, QR and LQ factor classes, solves, reconstruction, determinants and inverse.</p>
+</li>
+<li><p><a href="numpy.html">NumPy-style API</a>: <code>jabr::zeros</code>/<code>array</code>/<code>matmul</code>/<code>dot</code>, norms, <code>jabr::linalg</code> array-returning factorizations and triangular solves.</p>
+</li>
+<li><p><a href="examples.html">Full C&#43;&#43; example</a>: one complete runnable program.</p>
+</li>
+</ol>
 <h2 id="license-and-provenance">License and provenance</h2>
 <p>The C&#43;&#43; wrapper is MIT-licensed. Its implementation was written from scratch for Jabr; factor objects and solve semantics follow Jabr&#39;s own MIT-licensed Julia/Zig API and Julia&#39;s MIT-licensed <code>LinearAlgebra</code> conventions. NumPy-style function conventions are used for familiarity and interoperability; NumPy is permissively licensed &#40;BSD-3-Clause, not copyleft&#41; and is an optional compatibility target rather than a dependency, and no source code from it is copied or linked into the wrapper. No GPL or copyleft library was used as API inspiration or consulted.</p>
 </div>
@@ -407,8 +306,9 @@ ctest <span class="hl-flag">--test-dir</span> build <span class="hl-flag">--outp
 <footer class="foot">
 <nav class="pager" aria-label="Chapters">
 <a class="prev" href="overview.html"><small>← Previous · 01</small><span>Overview</span></a>
+<a class="next" href="matrices.html"><small>Next · 03 →</small><span>Matrices and vectors</span></a>
 </nav>
-<div class="colophon"><span>Jabr — matrix algebra, implemented independently in Julia and Zig, with Python, R, TypeScript/JavaScript, Go, Rust and C++ bindings.</span><a href="https://github.com/mohdibntarek/Jabr/blob/main/docs/cpp/index.md">View this page's source on GitHub ↗</a></div>
+<div class="colophon"><a href="https://github.com/mohdibntarek/Jabr/blob/main/docs/cpp/index.md">View this page's source on GitHub ↗</a></div>
 </footer>
 <script>
 (function () {

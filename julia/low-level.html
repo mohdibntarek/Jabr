@@ -234,7 +234,7 @@ hr { border:0; border-top:1px solid var(--rule); margin:2.5rem 0; }
 <li><p><code>Jabr.JuliaBlas3</code> implements the full BLAS-3 surface on row-major flat buffers with explicit leading dimensions, and on layout matrices through the strided flag-level cores.</p>
 </li>
 </ul>
-<p>The higher-level Julia APIs are covered in <a href="matrices.html">Matrices and views</a>, <a href="operations.html">Operations and LinearAlgebra</a>, <a href="sugar.html">Explicit BLAS calls</a>, and the <a href="blas.html"><code>Jabr.BLAS</code></a> reference. For the Zig implementations, see the Zig guide&#39;s <a href="../zig/low-level.html">Low-level kernels</a>. Shared algorithm notes are in <a href="kernel-design.html">Kernel design</a>.</p>
+<p>The higher-level Julia APIs are covered in <a href="matrices.html">Matrices and views</a>, <a href="operations.html">Operations and Julia <code>LinearAlgebra</code></a>, <a href="sugar.html">Explicit BLAS calls</a>, and the <a href="blas.html"><code>Jabr.BLAS</code></a> reference. For the Zig implementations, see the Zig guide&#39;s <a href="../zig/low-level.html">Low-level kernels</a>. Shared algorithm notes are in <a href="kernel-design.html">Kernel design</a>.</p>
 <h2 id="blas-12-kernels">BLAS-1/2 kernels</h2>
 <p><code>Jabr.JuliaBlas12</code> is the pure-Julia BLAS-1/2 implementation. Level-1/2 work is memory bound, so these kernels are plain loops rather than packed microkernels. They stream memory well:</p>
 <ul>
@@ -294,7 +294,7 @@ hr { border:0; border-top:1px solid var(--rule); margin:2.5rem 0; }
 <a class="prev" href="blas.html"><small>← Previous · 07</small><span>Jabr.BLAS</span></a>
 <a class="next" href="examples.html"><small>Next · 09 →</small><span>Full example</span></a>
 </nav>
-<div class="colophon"><span>Jabr — matrix algebra, implemented independently in Julia and Zig, with Python, R, TypeScript/JavaScript, Go, Rust and C++ bindings.</span><a href="https://github.com/mohdibntarek/Jabr/blob/main/docs/julia/low-level.md">View this page's source on GitHub ↗</a></div>
+<div class="colophon"><a href="https://github.com/mohdibntarek/Jabr/blob/main/docs/julia/low-level.md">View this page's source on GitHub ↗</a></div>
 </footer>
 <script>
 (function () {

@@ -207,7 +207,15 @@ hr { border:0; border-top:1px solid var(--rule); margin:2.5rem 0; }
 <div class="rail-panel">
 <h2>Go contents</h2><ol>
 <li><a href="overview.html"><span class="n">01</span><span>Overview</span></a></li>
-<li><a href="index.html"><span class="n">02</span><span>Go bindings</span></a></li>
+<li><a href="index.html"><span class="n">02</span><span>Quick start</span></a></li>
+<li class="grp">Core API</li>
+<li><a href="matrices.html"><span class="n">03</span><span>Matrices and vectors</span></a></li>
+<li><a href="operations.html"><span class="n">04</span><span>Operations and BLAS</span></a></li>
+<li><a href="factorizations.html"><span class="n">05</span><span>Dense factorizations</span></a></li>
+<li class="grp">Reference</li>
+<li><a href="numpy.html"><span class="n">06</span><span>NumPy-style API</span></a></li>
+<li class="grp">Example</li>
+<li><a href="examples.html"><span class="n">07</span><span>Full example</span></a></li>
 <li class="grp">Appendix: project reference</li>
 <li><a href="capi.html"><span class="n">A</span><span>C ABI</span></a></li>
 <li><a href="architecture.html"><span class="n">B</span><span>Architecture</span></a></li>
@@ -218,7 +226,7 @@ hr { border:0; border-top:1px solid var(--rule); margin:2.5rem 0; }
 <div class="kicker">Go · Appendix D</div>
 <div class="markdown"><h1 id="benchmarking">Benchmarking</h1>
 <h2 id="summary">Summary</h2>
-<p>Speed of Jabr and every compared library relative to a reference on the same case: OpenBLAS for the BLAS-3 kernels &#40;<code>gemm</code>, <code>syrk</code>, <code>trsm</code>&#41;, and LAPACK &#40;LinearAlgebra&#39;s default, the one bundled with OpenBLAS&#41; for the dense factorizations &#40;Cholesky, LDLᵀ, LU, QR, pivoted QR, LQ&#41;. Bars to the right of 1× are faster than the reference. Pick the suite, thread count, element type and kernel above the chart &#40;GEMM is selected by default; kernel variants such as GEMM NN/NT or SYRK lower/upper are combined by geometric mean&#41;. Hover a bar or cell for the per-case numbers.</p>
+<p>Speed of Jabr and every compared library relative to a reference on the same case: OpenBLAS for the BLAS-3 kernels &#40;<code>gemm</code>, <code>syrk</code>, <code>trsm</code>&#41;, and LAPACK &#40;Julia <code>LinearAlgebra</code>&#39;s default, the one bundled with OpenBLAS&#41; for the dense factorizations &#40;Cholesky, LDLᵀ, LU, QR, pivoted QR, LQ&#41;. Bars to the right of 1× are faster than the reference. Pick the suite, thread count, element type and kernel above the chart &#40;GEMM is selected by default; kernel variants such as GEMM NN/NT or SYRK lower/upper are combined by geometric mean&#41;. Hover a bar or cell for the per-case numbers.</p>
 <style>#bench-widget { position:relative; margin:1.4rem 0 2rem; padding:1rem 1.1rem 0.6rem; background:var(--paper-2);
   border:1px solid var(--rule); border-radius:8px; font-family:system-ui,-apple-system,'Segoe UI',sans-serif; }
 #bench-widget .bw-controls { display:flex; flex-wrap:wrap; gap:0.6rem 1.2rem; margin-bottom:0.8rem; }
@@ -596,7 +604,7 @@ julia <span class="hl-flag">--startup-file</span>=no <span class="hl-flag">--pro
 <p>The optional <code>benchmark/bench_external.jl</code> uses the same isolated-worker, topology-aware pinning, paired/alternating-round, GC-isolated methodology and loads MKL/BLIS CBLAS symbols directly through <code>Libdl</code> &#40;no extra Julia package dependencies&#41;. It benchmarks a representative subset &#40;GEMM NN/NT/TN/TT and NC, SYRK lower/upper, SYR2K/HER2K lower/upper, HERK, SYMM/HEMM left lower, TRMM left lower, TRSM left lower/transposed/unit and right upper for all four scalar types&#41; and prints per-kernel tables plus a geometric-mean time-ratio summary against OpenBLAS, MKL, and BLIS.</p>
 <p>The HTML documentation embeds this page with interactive selectors for <strong>kernel</strong>, <strong>threads</strong>, <strong>number type</strong> &#40;Float64/Float32/ComplexF64/ComplexF32&#41;, and <strong>language</strong> &#40;Julia/Zig/OpenBLAS/All&#41;. The main per-thread tables below are the full recorded output rendered into those selectors; the sugar-overhead, timing-dispersion, and external-backend tables are static. Run the harness on an idle machine; despite isolated workers, GC isolation, and alternating paired rounds, background Windows processes, CPU frequency, and thermal drift still affect absolute timings, so compare rows within one recorded snapshot and check the dispersion table for variance.</p>
 <h2 id="dense-factorization-benchmark">Dense factorization benchmark</h2>
-<p><code>benchmark/bench_dense_factorizations.jl</code> compares <code>Jabr.Julia</code> and <code>Jabr.Zig</code> dense factorizations against LAPACK &#40;<code>LinearAlgebra</code>&#39;s <code>cholesky</code>, <code>bunchkaufman</code>, <code>lu</code>, <code>qr</code>, <code>qr&#40;A, ColumnNorm&#40;&#41;&#41;</code> and <code>lq</code>&#41; at one and multiple threads. Each candidate runs in its own worker process: the Julia worker uses <code>JULIA_NUM_THREADS&#61;th</code>, the Zig worker sizes its workspace/thread argument to <code>th</code>, and the LAPACK worker uses <code>LinearAlgebra.BLAS.set_num_threads&#40;th&#41;</code>. Candidates run in alternating order over paired rounds &#40;<code>--rounds&#61;N</code>, default</p>
+<p><code>benchmark/bench_dense_factorizations.jl</code> compares <code>Jabr.Julia</code> and <code>Jabr.Zig</code> dense factorizations against LAPACK &#40;Julia <code>LinearAlgebra</code>&#39;s <code>cholesky</code>, <code>bunchkaufman</code>, <code>lu</code>, <code>qr</code>, <code>qr&#40;A, ColumnNorm&#40;&#41;&#41;</code> and <code>lq</code>&#41; at one and multiple threads. Each candidate runs in its own worker process: the Julia worker uses <code>JULIA_NUM_THREADS&#61;th</code>, the Zig worker sizes its workspace/thread argument to <code>th</code>, and the LAPACK worker uses <code>LinearAlgebra.BLAS.set_num_threads&#40;th&#41;</code>. Candidates run in alternating order over paired rounds &#40;<code>--rounds&#61;N</code>, default</p>
 <ol start="2">
 <li><p>so transient host load affects each candidate comparably. Each row warms</p>
 </li>
@@ -764,7 +772,7 @@ julia <span class="hl-flag">--startup-file</span>=no <span class="hl-flag">--pro
 </div>
 <footer class="foot">
 
-<div class="colophon"><span>Jabr — matrix algebra, implemented independently in Julia and Zig, with Python, R, TypeScript/JavaScript, Go, Rust and C++ bindings.</span><a href="https://github.com/mohdibntarek/Jabr/blob/main/docs/benchmarking.md">View this page's source on GitHub ↗</a></div>
+<div class="colophon"><a href="https://github.com/mohdibntarek/Jabr/blob/main/docs/benchmarking.md">View this page's source on GitHub ↗</a></div>
 </footer>
 <script>
 (function () {
