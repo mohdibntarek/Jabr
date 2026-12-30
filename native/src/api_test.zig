@@ -592,3 +592,67 @@ test "ergonomic factorizations: randomized differential check" {
         }
     }
 }
+
+fn oomExercise(al: std.mem.Allocator, ws: *jabr.Blas3(f64).Workspace) !void {
+    var a_buf = [_]f64{ 4, 1, 0, 1, 4, 1, 0, 1, 4 };
+    const A = try jabr.rowMajor(&a_buf, 3, 3);
+    var h_buf = [_]f64{ 1, 2, 3, 2, -1, 4, 3, 4, 0.5 };
+    const H = try jabr.rowMajor(&h_buf, 3, 3);
+    var t_buf = [_]f64{ 1, 2, 3, 4, 5, 6, 7, 9, 10, 11, 12, 13 };
+    const Tm = try jabr.rowMajor(&t_buf, 4, 3);
+    var b = [_]f64{ 1, 2, 3, 4 };
+    var bm = [_]f64{ 1, 2, 3, 4, 5, 6 };
+    const Bm = try jabr.rowMajor(&bm, 3, 2);
+
+    var p = try jabr.PackedSymmetric(f64, .col_major).zeros(al, 3, .lower);
+    defer p.free(al);
+    try p.packFrom(A.symmetric(.lower));
+
+    const Fc = try ws.cholesky(al, p.asConst(), .{});
+    defer Fc.free(al);
+    const Fl = try ws.ldlt(al, H.symmetric(.upper), .{});
+    defer Fl.free(al);
+    const Flu = try ws.lu(al, A.adjoint(), .{});
+    defer Flu.free(al);
+    const Fq = try ws.qr(al, Tm, .{ .pivot = true, .full = true });
+    defer Fq.free(al);
+    const Flq = try ws.lq(al, Tm.transpose(), .{});
+    defer Flq.free(al);
+
+    inline for (.{ Fc, Fl, Flu }) |F| {
+        const x = try F.solve(ws, al, jabr.vector(b[0..3]), .{});
+        defer x.free(al);
+        const X = try F.solve(ws, al, Bm, .{});
+        defer X.free(al);
+        const R = try F.reconstruct(al);
+        defer R.free(al);
+        var y = [_]f64{ 1, 2, 3 };
+        try F.ldiv(ws, jabr.vector(&y), .{ .allocator = al });
+        var s = [_]f64{ 1, 0, 2, 0, 3, 0 };
+        try F.ldiv(ws, try jabr.Vector(f64).initStrided(&s, 3, 2), .{ .allocator = al });
+    }
+    const xq = try Fq.solve(ws, al, jabr.vector(&b), .{});
+    defer xq.free(al);
+    const Q = try Fq.Q(al);
+    defer Q.free(al);
+    const Rq = try Fq.reconstruct(al);
+    defer Rq.free(al);
+    var yq = b;
+    try Fq.ldiv(ws, jabr.vector(&yq), .{ .allocator = al });
+    const xl = try Flq.solve(ws, al, jabr.vector(b[0..3]), .{});
+    defer xl.free(al);
+    const Ql = try Flq.Q(al);
+    defer Ql.free(al);
+    const Rl = try Flq.reconstruct(al);
+    defer Rl.free(al);
+    var sl = [_]f64{ 1, 0, 2, 0, 3, 0, 4, 0 };
+    try Flq.ldiv(ws, try jabr.Vector(f64).initStrided(&sl, 4, 2), .{ .allocator = al });
+}
+
+// Every allocation failure in constructors, solves, Q, reconstruct and
+// staged ldiv must return error.OutOfMemory without leaking.
+test "ergonomic factorizations: allocation failures do not leak" {
+    var ws = try jabr.Blas3(f64).Workspace.init(std.testing.allocator, std.testing.io, 1);
+    defer ws.deinit();
+    try std.testing.checkAllAllocationFailures(std.testing.allocator, oomExercise, .{&ws});
+}
