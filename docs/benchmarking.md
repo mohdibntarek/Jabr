@@ -1,5 +1,50 @@
 # Benchmarking
 
+## Summary
+
+Speed of Jabr and every compared library relative to OpenBLAS on the same
+case, for the BLAS-3 kernels (`gemm`, `syrk`, `trsm`) and the dense
+factorizations (Cholesky, LDLᵀ, LU, QR, pivoted QR, LQ). Bars to the right of
+1× are faster than OpenBLAS. Pick the suite, thread count and element type
+above the chart; hover a bar or cell for the per-case numbers.
+
+[[benchmark-widget]]
+
+The data comes from `benchmark/compare/results/`, where
+[`2026-12-30.md`](https://github.com/mohdibntarek/Jabr/blob/main/benchmark/compare/results/2026-12-30.md) has the full
+per-case tables (GFLOP/s and milliseconds) behind the chart; see
+[Regenerating the summary](#regenerating-the-summary) below. These are laptop
+timings from a single run per configuration, so treat differences under about
+10% as ties.
+
+### Regenerating the summary
+
+The summary compares Jabr (Julia and Zig) with OpenBLAS, MKL, BLIS, BLASFEO,
+Octavian, Tullio, oneDNN, XNNPACK, libxsmm and faer for BLAS-3, and with
+OpenBLAS (LAPACK), MKL, RecursiveFactorization and faer for the dense
+factorizations. Each harness writes a TSV, and `summarize.jl` (stdlib only)
+turns the newest pair into `summary.json` for the chart above and into
+`summary-light.svg` / `summary-dark.svg` for the README:
+
+```sh
+export JABR_ZIG=/path/to/zig-0.17   # Jabr (Zig) runner
+cd native && zig build lib -Doptimize=ReleaseFast -Dtypes=f32,f64,c32,c64 && cd ..
+julia --startup-file=no --project=benchmark/compare -e 'using Pkg; Pkg.instantiate()'
+julia --startup-file=no -t4 --project=benchmark/compare benchmark/compare/compare.jl \
+    --suite=default --threads=1,4 --types=f64,f32 \
+    --out=benchmark/compare/results/$(date +%F)-default.tsv
+julia --startup-file=no --project=. benchmark/bench_dense_factorizations.jl \
+    --candidates=julia,zig,lapack,mkl,recfact,faer --threads=1,4 \
+    --types=Float64,Float32,ComplexF64,ComplexF32 --sizes=64,128,256,512,1024 --reps=3 --rounds=2 \
+    --out=benchmark/compare/results/$(date +%F)-factorizations.tsv
+julia --startup-file=no benchmark/compare/summarize.jl
+```
+
+faer needs a Rust toolchain (the factorization runner is built on first use
+from `benchmark/compare/faer_bench`); libxsmm runs only when `JABR_LIBXSMM`
+points at a `libxsmm.so`. faer has no LQ, and RecursiveFactorization only
+provides LU, so those libraries are averaged over the kernels they have.
+
 ## Running
 
 Build the native Zig benchmark binary, then run the combined Julia/Zig/OpenBLAS

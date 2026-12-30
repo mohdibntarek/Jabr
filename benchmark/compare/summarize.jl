@@ -1,0 +1,365 @@
+#!/usr/bin/env julia
+# Summarize benchmark results for the docs widget and the README figure.
+#
+# Reads the BLAS-3 comparison (compare.jl --out) and the dense-factorization
+# comparison (bench_dense_factorizations.jl --out) and writes, next to them:
+#   summary.json        speed of every library relative to OpenBLAS, per case
+#                       (consumed by the widget on the docs Benchmarking page)
+#   summary-light.svg,  the README figure: per-library geometric-mean speed
+#   summary-dark.svg    relative to OpenBLAS, BLAS-3 and factorizations at 1
+#                       and 4 threads (light and dark GitHub themes)
+#
+# Usage (stdlib only):
+#   julia --startup-file=no benchmark/compare/summarize.jl \
+#       [--blas=results/<date>-default.tsv] [--fact=results/<date>-factorizations.tsv]
+# Without arguments, the newest *-default.tsv and *-factorizations.tsv in
+# results/ are used.
+
+using Printf
+using Dates
+
+const RESULTS = joinpath(@__DIR__, "results")
+const BASELINE = "OpenBLAS"
+const SUBJECTS = ("Jabr (Julia)", "Jabr (Zig)")
+const TYPENAMES = Dict(
+    "f64" => "Float64", "f32" => "Float32", "c64" => "ComplexF64", "c32" => "ComplexF32"
+)
+
+function arg(name)
+    for a in ARGS
+        startswith(a, "--$(name)=") && return a[(length(name) + 4):end]
+    end
+    return nothing
+end
+
+function newest(suffix)
+    fs = sort(filter(f -> endswith(f, suffix), readdir(RESULTS)))
+    isempty(fs) && error("no *$(suffix) in $(RESULTS)")
+    return joinpath(RESULTS, last(fs))
+end
+
+function read_tsv(path)
+    lines = filter(!isempty, readlines(path))
+    header = split(lines[1], '\t')
+    return [Dict(zip(header, split(l, '\t'))) for l in lines[2:end]]
+end
+
+# One comparable case: library, threads, element type, kernel, size label, and
+# speed relative to OpenBLAS on the same case (> 1 = faster than OpenBLAS).
+struct Point
+    lib::String
+    threads::Int
+    type::String
+    op::String
+    size::String
+    speed::Float64
+end
+
+function blas_points(path)
+    rows = read_tsv(path)
+    key(r) = (r["op"], r["type"], r["threads"], r["m"], r["n"], r["k"])
+    base = Dict(key(r) => parse(Float64, r["gflops"]) for r in rows if r["lib"] == BASELINE)
+    pts = Point[]
+    for r in rows
+        r["lib"] == BASELINE && continue
+        b = get(base, key(r), NaN)
+        g = parse(Float64, r["gflops"])
+        (isfinite(b) && b > 0 && g > 0) || continue
+        m, n, k = r["m"], r["n"], r["k"]
+        sz = if m == n == k
+            "$(m)³"
+        else
+            (r["op"] in ("trsm_lower", "trsm_upper") ? "$(m)×$(n)" : "$(m)×$(n)×$(k)")
+        end
+        T = get(TYPENAMES, r["type"], r["type"])
+        push!(pts, Point(r["lib"], parse(Int, r["threads"]), T, r["op"], sz, g / b))
+    end
+    return pts
+end
+
+function fact_points(path)
+    rows = read_tsv(path)
+    key(r) = (r["op"], r["type"], r["threads"], r["n"])
+    base = Dict(key(r) => parse(Float64, r["ms"]) for r in rows if r["lib"] == BASELINE)
+    pts = Point[]
+    for r in rows
+        r["lib"] == BASELINE && continue
+        b = get(base, key(r), NaN)
+        t = parse(Float64, r["ms"])
+        (isfinite(b) && b > 0 && t > 0) || continue
+        push!(
+            pts,
+            Point(r["lib"], parse(Int, r["threads"]), r["type"], r["op"], r["n"], b / t),
+        )
+    end
+    return pts
+end
+
+geomean(xs) = exp(sum(log, xs) / length(xs))
+
+# Per-library geometric mean over every case it shares with OpenBLAS.
+function headline(pts, threads)
+    libs = unique(p.lib for p in pts if p.threads == threads)
+    out = [
+        (
+            lib,
+            geomean([p.speed for p in pts if p.lib == lib && p.threads == threads]),
+            count(p -> p.lib == lib && p.threads == threads, pts),
+        ) for lib in libs
+    ]
+    return sort(out; by=x -> -x[2])
+end
+
+# Libraries that only run part of a suite: marked † in the figure and widget,
+# so a high average over a few favourable cases is not read as a like-for-like
+# ranking.
+const SCOPE = Dict(
+    "blas" => Dict(
+        "Octavian" => "gemm only",
+        "Tullio" => "gemm only",
+        "oneDNN" => "Float32 gemm only",
+        "XNNPACK" => "Float32 gemm only",
+        "StaticArrays" => "small gemm only",
+    ),
+    "fact" =>
+        Dict("RecursiveFactorization" => "LU only, real types only", "faer" => "no LQ"),
+)
+
+# ---------------------------------------------------------------------------
+# JSON (hand-written: stdlib only)
+# ---------------------------------------------------------------------------
+
+jstr(s) = "\"" * replace(string(s), "\\" => "\\\\", "\"" => "\\\"") * "\""
+jarr(xs) = "[" * join(xs, ",") * "]"
+
+function suite_json(suite, title, unit, pts)
+    libs = unique(p.lib for p in pts)
+    types = unique(p.type for p in pts)
+    ops = unique(p.op for p in pts)
+    threads = sort(unique(p.threads for p in pts))
+    li = Dict(l => i - 1 for (i, l) in enumerate(libs))
+    ti = Dict(t => i - 1 for (i, t) in enumerate(types))
+    oi = Dict(o => i - 1 for (i, o) in enumerate(ops))
+    rows = [
+        jarr([
+            li[p.lib],
+            p.threads,
+            ti[p.type],
+            oi[p.op],
+            jstr(p.size),
+            @sprintf("%.4g", p.speed),
+        ]) for p in pts
+    ]
+    return "{" *
+           join(
+               [
+                   "\"title\":" * jstr(title),
+                   "\"unit\":" * jstr(unit),
+                   "\"libs\":" * jarr(jstr.(libs)),
+                   "\"types\":" * jarr(jstr.(types)),
+                   "\"ops\":" * jarr(jstr.(ops)),
+                   "\"threads\":" * jarr(threads),
+                   "\"scope\":{" *
+                   join(
+                       [
+                           jstr(k) * ":" * jstr(v) for
+                           (k, v) in sort(collect(SCOPE[suite])) if k in libs
+                       ],
+                       ",",
+                   ) *
+                   "}",
+                   "\"rows\":" * jarr(rows),
+               ],
+               ",",
+           ) *
+           "}"
+end
+
+# ---------------------------------------------------------------------------
+# SVG (README): four panels of ranked bars on one shared log2 axis
+# ---------------------------------------------------------------------------
+
+# Fixed colour per library (follows the library, never its rank). Jabr uses the
+# Julia and Zig brand colours; the rest are spread for mutual contrast. Bars
+# are always labelled with the library name, so colour is never the only cue.
+const LIBCOLORS = Dict(
+    "Jabr (Julia)" => "#9558B2",  # Julia purple
+    "Jabr (Zig)" => "#F7A41D",    # Zig orange
+    "BLIS" => "#e53935",
+    "MKL" => "#0071c5",
+    "BLASFEO" => "#2ca02c",
+    "faer" => "#17becf",
+    "Octavian" => "#f48fb1",
+    "Tullio" => "#a0e85b",
+    "StaticArrays" => "#a1887f",
+    "oneDNN" => "#6d4c41",
+    "XNNPACK" => "#c7c7c7",
+    "libxsmm" => "#00897b",
+    "RecursiveFactorization" => "#81c784",
+)
+function libcolor(lib, theme)
+    return theme == "light" && lib == "XNNPACK" ? "#9e9e9e" : get(LIBCOLORS, lib, "#8b949e")
+end
+
+const THEMES = Dict(
+    "light" =>
+        (surface="#ffffff", ink="#191919", ink2="#666666", grid="#e7e7e7", axis="#c2c2c2"),
+    "dark" =>
+        (surface="#0d1117", ink="#efefef", ink2="#9c9c9c", grid="#30363d", axis="#474747"),
+)
+
+xml(s) = replace(string(s), "&" => "&amp;", "<" => "&lt;", ">" => "&gt;")
+fmtx(r) = r >= 10 ? @sprintf("%.0f×", r) : @sprintf("%.2f×", r)
+
+function svg(panels, theme, meta)
+    c = THEMES[theme]
+    W = 880
+    pad = 24
+    colw = (W - 3 * pad) ÷ 2
+    labelw = 150
+    valw = 78
+    rowh = 20
+    # Shared log2 domain, symmetric around parity, at least 1/2..2.
+    maxabs = maximum(abs(log2(s)) for (_, _, hs) in panels for (_, s, _) in hs; init=1.0)
+    R = clamp(ceil(Int, maxabs), 1, 4)
+    plotw = colw - labelw - valw
+    xof(r, x0) = x0 + labelw + plotw * (clamp(log2(r), -R, R) + R) / (2R)
+    io = IOBuffer()
+    nrows(i) = maximum(length(panels[j][3]) for j in (2i - 1, 2i))
+    ph(i) = 34 + rowh * nrows(i) + 26
+    top = 70
+    H = top + ph(1) + ph(2) + 60
+    font = "system-ui,-apple-system,'Segoe UI',sans-serif"
+    print(
+        io,
+        """<svg xmlns="http://www.w3.org/2000/svg" width="$W" height="$H" viewBox="0 0 $W $H" font-family="$font" role="img" aria-labelledby="t d">
+<title id="t">Jabr benchmark summary: speed relative to OpenBLAS</title>
+<desc id="d">Geometric-mean speed of each library relative to OpenBLAS (1× = same speed, right = faster), for BLAS-3 kernels and dense factorizations at 1 and 4 threads. $(xml(meta))</desc>
+<rect width="$W" height="$H" rx="8" fill="$(c.surface)"/>
+<text x="$pad" y="30" font-size="17" font-weight="600" fill="$(c.ink)">Speed relative to OpenBLAS (geometric mean over the cases each library runs)</text>
+<text x="$pad" y="50" font-size="12" fill="$(c.ink2)">Right of the 1× line = faster than OpenBLAS. Log scale. $(xml(meta))</text>
+""",
+    )
+    y = top
+    for row in 1:2
+        for col in 1:2
+            title, suite, hs = panels[2(row - 1) + col]
+            x0 = pad + (col - 1) * (colw + pad)
+            print(
+                io,
+                """<text x="$x0" y="$(y + 14)" font-size="13" font-weight="600" fill="$(c.ink)">$(xml(title))</text>\n""",
+            )
+            gy0 = y + 26
+            gy1 = gy0 + rowh * nrows(row)
+            for e in (-R):R
+                gx = xof(2.0^e, x0)
+                stroke = e == 0 ? c.axis : c.grid
+                print(
+                    io,
+                    """<line x1="$gx" y1="$gy0" x2="$gx" y2="$gy1" stroke="$stroke" stroke-width="1"/>\n""",
+                )
+                lbl = e >= 0 ? "$(2^e)×" : "1/$(2^(-e))×"
+                print(
+                    io,
+                    """<text x="$gx" y="$(gy1 + 14)" font-size="10" text-anchor="middle" fill="$(c.ink2)">$lbl</text>\n""",
+                )
+            end
+            for (i, (lib, s, n)) in enumerate(hs)
+                cy = gy0 + rowh * (i - 1)
+                fill = libcolor(lib, theme)
+                weight = lib in SUBJECTS ? "600" : "400"
+                a, b = minmax(xof(1.0, x0), xof(s, x0))
+                w = max(b - a, 1.0)
+                scope = get(SCOPE[suite], lib, "")
+                dagger = isempty(scope) ? "" : "†"
+                note = isempty(scope) ? "" : " ($(scope))"
+                print(
+                    io,
+                    """<g><title>$(xml(lib)): $(fmtx(s)) OpenBLAS speed over $n cases$(xml(note))</title>""",
+                )
+                print(
+                    io,
+                    """<text x="$(x0 + labelw - 8)" y="$(cy + 14)" font-size="12" text-anchor="end" font-weight="$weight" fill="$(c.ink)">$(xml(lib))$dagger</text>""",
+                )
+                print(
+                    io,
+                    """<rect x="$a" y="$(cy + 4)" width="$w" height="$(rowh - 8)" rx="3" fill="$fill"/>""",
+                )
+                print(
+                    io,
+                    """<text x="$(x0 + colw)" y="$(cy + 14)" font-size="11" text-anchor="end" fill="$(c.ink2)">$(fmtx(s)) · $n</text></g>\n""",
+                )
+            end
+        end
+        y += ph(row)
+    end
+    shown = Set(lib for (_, _, hs) in panels for (lib, _, _) in hs)
+    for (i, (suite, name)) in enumerate((("blas", "BLAS-3"), ("fact", "Factorizations")))
+        notes = ["$(lib): $(v)" for (lib, v) in sort(collect(SCOPE[suite])) if lib in shown]
+        isempty(notes) && continue
+        print(
+            io,
+            """<text x="$pad" y="$(H - 68 + 18i)" font-size="11" fill="$(c.ink2)">† $(name), partial coverage (averaged over its own cases): $(xml(join(notes, "; "))).</text>\n""",
+        )
+    end
+    print(
+        io,
+        """<text x="$pad" y="$(H - 14)" font-size="11" fill="$(c.ink2)">Value · number of cases. Per-kernel breakdown: Benchmarking page of the Jabr docs.</text>
+</svg>
+""",
+    )
+    return String(take!(io))
+end
+
+function main()
+    blas_path = @something(arg("blas"), newest("-default.tsv"))
+    fact_path = @something(arg("fact"), newest("-factorizations.tsv"))
+    bp = blas_points(blas_path)
+    fp = fact_points(fact_path)
+    cpu = strip(Sys.cpu_info()[1].model)
+    date = match(r"(\d{4}-\d{2}-\d{2})", basename(blas_path))
+    when = date === nothing ? string(Dates.today()) : date.captures[1]
+    meta = "$(cpu), $(when)."
+    json =
+        "{" *
+        join(
+            [
+                "\"date\":" * jstr(when),
+                "\"machine\":" * jstr(cpu),
+                "\"baseline\":" * jstr(BASELINE),
+                "\"subjects\":" * jarr(jstr.(SUBJECTS)),
+                "\"colors\":{" *
+                join(
+                    [jstr(k) * ":" * jstr(v) for (k, v) in sort(collect(LIBCOLORS))], ","
+                ) *
+                "}",
+                "\"suites\":{\"blas\":" *
+                suite_json("blas", "BLAS-3", "GFLOP/s", bp) *
+                ",\"fact\":" *
+                suite_json("fact", "Dense factorizations", "ms", fp) *
+                "}",
+            ],
+            ",",
+        ) *
+        "}\n"
+    write(joinpath(RESULTS, "summary.json"), json)
+    panels = [
+        ("BLAS-3, 1 thread", "blas", headline(bp, 1)),
+        ("BLAS-3, 4 threads", "blas", headline(bp, 4)),
+        ("Factorizations, 1 thread", "fact", headline(fp, 1)),
+        ("Factorizations, 4 threads", "fact", headline(fp, 4)),
+    ]
+    for theme in ("light", "dark")
+        write(joinpath(RESULTS, "summary-$(theme).svg"), svg(panels, theme, meta))
+    end
+    for (title, _, hs) in panels
+        println(title)
+        for (lib, s, n) in hs
+            @printf("  %-24s %6.2f×  (%d cases)\n", lib, s, n)
+        end
+    end
+    println("wrote summary.json, summary-light.svg, summary-dark.svg in ", RESULTS)
+    return nothing
+end
+
+main()

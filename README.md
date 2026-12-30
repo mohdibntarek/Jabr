@@ -22,6 +22,19 @@ languages, so it never calls a host BLAS or LAPACK library.
 
 📖 **Documentation:** https://mohdibntarek.github.io/Jabr/
 
+## Performance
+
+<a href="https://mohdibntarek.github.io/Jabr/julia/benchmarking.html#summary">
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="benchmark/compare/results/summary-dark.svg">
+  <img alt="Geometric-mean speed of Jabr and other BLAS and linear-algebra libraries relative to OpenBLAS, for BLAS-3 kernels and dense factorizations at 1 and 4 threads" src="benchmark/compare/results/summary-light.svg">
+</picture>
+</a>
+
+Speed relative to OpenBLAS on one laptop CPU; laptop timings are noisy. Click
+the figure for the interactive per-kernel breakdown, or see
+[Benchmarking](docs/benchmarking.md) for methodology and the full tables.
+
 ## Quick start: Julia
 
 Requires **Julia 1.12+** and **git 2.29+**.

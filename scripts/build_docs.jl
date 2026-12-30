@@ -840,6 +840,65 @@ function tailor_overview!(md::Markdown.MD, lang::Symbol)
     return md
 end
 
+const BENCH_SUMMARY = joinpath(ROOT, "benchmark", "compare", "results", "summary.json")
+const BENCH_WIDGET_JS = joinpath(@__DIR__, "bench_widget.js")
+const BENCH_WIDGET_CSS = """
+#bench-widget { position:relative; margin:1.4rem 0 2rem; padding:1rem 1.1rem 0.6rem; background:var(--paper-2);
+  border:1px solid var(--rule); border-radius:8px; font-family:system-ui,-apple-system,'Segoe UI',sans-serif; }
+#bench-widget .bw-controls { display:flex; flex-wrap:wrap; gap:0.6rem 1.2rem; margin-bottom:0.8rem; }
+#bench-widget .bw-group { display:flex; align-items:center; gap:0.25rem; }
+#bench-widget .bw-label { color:var(--ink-2); font-size:0.8rem; margin-right:0.3rem; }
+#bench-widget button { font:inherit; font-size:0.8rem; padding:0.2rem 0.6rem; border-radius:6px; cursor:pointer;
+  color:var(--ink-2); background:transparent; border:1px solid var(--rule); }
+#bench-widget button[aria-checked="true"] { color:var(--paper); background:var(--ink); border-color:var(--ink); }
+#bench-widget .bw-h { margin:0.9rem 0 0.4rem; font-size:0.9rem; color:var(--ink); }
+#bench-widget .bw-row { display:grid; grid-template-columns:11rem 1fr 5.5rem; align-items:center; height:1.55rem; }
+#bench-widget .bw-row:focus { outline:1px solid var(--ink-2); outline-offset:1px; }
+#bench-widget .bw-name { text-align:right; padding-right:0.6rem; font-size:0.82rem; color:var(--ink);
+  white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+#bench-widget .bw-subject .bw-name, #bench-widget th.bw-subject { font-weight:650; }
+#bench-widget .bw-track { position:relative; height:100%; }
+#bench-widget .bw-grid { position:absolute; top:0; bottom:0; width:1px; background:#303030; }
+#bench-widget .bw-grid.bw-one { background:#5a5a5a; }
+#bench-widget .bw-bar { position:absolute; top:22%; height:56%; border-radius:3px; }
+#bench-widget .bw-val { padding-left:0.5rem; font-size:0.78rem; color:var(--ink-2); font-variant-numeric:tabular-nums; }
+#bench-widget .bw-val small { color:#6f6a60; }
+#bench-widget .bw-axis { height:1.2rem; }
+#bench-widget .bw-tick { position:absolute; transform:translateX(-50%); font-size:0.7rem; color:var(--ink-2); }
+#bench-widget .bw-heat-wrap { overflow-x:auto; }
+#bench-widget table.bw-heat { border-collapse:separate; border-spacing:2px; font-size:0.78rem; margin:0; width:auto; }
+#bench-widget .bw-heat th { font-weight:500; color:var(--ink-2); padding:0.15rem 0.4rem; white-space:nowrap; border:0; background:none; }
+#bench-widget .bw-heat tbody th { text-align:right; color:var(--ink); }
+#bench-widget .bw-heat td { min-width:3.6rem; text-align:center; color:#efefef; padding:0.25rem 0.3rem;
+  border:0; border-radius:3px; font-variant-numeric:tabular-nums; }
+#bench-widget .bw-heat td.bw-na { background:none; color:#55524c; }
+#bench-widget .bw-swatch { display:inline-block; width:0.6rem; height:0.6rem; border-radius:2px; margin-right:0.4rem; }
+#bench-widget .bw-note { font-size:0.75rem; color:var(--ink-2); margin:0.8rem 0 0.4rem; }
+#bench-widget .bw-tip { display:none; position:absolute; z-index:5; pointer-events:none; max-width:22rem;
+  background:#0b0b0d; color:var(--ink); border:1px solid var(--rule); border-radius:6px; padding:0.45rem 0.6rem;
+  font-size:0.76rem; line-height:1.45; box-shadow:0 4px 14px rgba(0,0,0,0.5); }
+@media (max-width: 640px) { #bench-widget .bw-row { grid-template-columns:7.5rem 1fr 4.6rem; } }
+"""
+
+# The Markdown renderer escapes brackets.
+const BENCH_PLACEHOLDER = "<p>&#91;&#91;benchmark-widget&#93;&#93;</p>"
+
+# Replace the `[[benchmark-widget]]` placeholder paragraph with the interactive
+# summary (data from benchmark/compare/summarize.jl, inlined).
+function embed_bench_widget(body)
+    occursin(BENCH_PLACEHOLDER, body) || return body
+    isfile(BENCH_SUMMARY) ||
+        error("missing $(BENCH_SUMMARY); run benchmark/compare/summarize.jl")
+    json = replace(strip(read(BENCH_SUMMARY, String)), "</" => "<\\/")
+    widget = """
+<style>$(BENCH_WIDGET_CSS)</style>
+<div id="bench-widget"></div>
+<script>window.JABR_BENCH = $(json);</script>
+<script>$(read(BENCH_WIDGET_JS, String))</script>
+"""
+    return replace(body, BENCH_PLACEHOLDER => widget)
+end
+
 function render_page(page)
     source = joinpath(ROOT, page.source)
     md = Markdown.parse(read(source, String))
@@ -848,6 +907,7 @@ function render_page(page)
     body = add_heading_ids(highlight_code_blocks(rewrite_links(body, page)))
     ptitle = page_title(body, page.label)
     extra = basename(page.slug) == "benchmarking" ? BENCH_JS : ""
+    body = embed_bench_widget(body)
     edit_url = "$(SOURCE_URL)/blob/$(SOURCE_BRANCH)/$(page.source)"
     return """
 <!doctype html>

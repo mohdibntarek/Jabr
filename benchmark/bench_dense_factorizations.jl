@@ -1,5 +1,6 @@
 # Dense factorization benchmark: Jabr.Julia and Jabr.Zig against LAPACK
-# (LinearAlgebra's standard-library reference).
+# (LinearAlgebra's standard-library OpenBLAS) and, optionally, Intel MKL's
+# LAPACK, RecursiveFactorization.jl (LU only) and faer (Rust; no LQ).
 #
 # Benchmarks Cholesky, pivoted LDLT (Bunch-Kaufman), LU, QR, column-pivoted QR
 # and LQ on square matrices at 1 and multiple threads.  Every candidate runs in
@@ -8,8 +9,15 @@
 # and control threads through their own workspaces / BLAS.set_num_threads), so
 # one implementation's spinning worker pool cannot steal cores from another.
 #
+# The extra competitors are benchmark-only dependencies: `mkl` and `recfact`
+# run in the benchmark/compare environment (instantiate it once, see
+# compare/compare.jl), `faer` runs compare/faer_bench's `faer_fact` binary
+# (built on demand with cargo). Select candidates with --candidates=...
+# (default: julia,zig,lapack). --out=file.tsv also writes every row.
+#
 # Usage:
 #   julia --startup-file=no --project=. benchmark/bench_dense_factorizations.jl
+#   julia --startup-file=no --project=. benchmark/bench_dense_factorizations.jl --candidates=julia,zig,lapack,mkl,recfact,faer --out=fact.tsv
 #   julia --startup-file=no --project=. benchmark/bench_dense_factorizations.jl --threads=1,4 --sizes=64,128,256,512 --types=Float64,ComplexF64 --reps=3 --rounds=2
 #   julia --startup-file=no --project=. benchmark/bench_dense_factorizations.jl --full
 
@@ -87,11 +95,12 @@ eye_like(::Type{T}, n::Int) where {T} = T[i == j ? one(T) : zero(T) for i in 1:n
 # ---------------------------------------------------------------------------
 
 function worker_main(candidate::String, threads_list, types, sizes, reps::Int)
-    if candidate == "lapack"
+    lapack_like = candidate in ("lapack", "mkl")
+    if lapack_like
         LinearAlgebra.BLAS.set_num_threads(1)
     end
     for th in threads_list
-        if candidate == "lapack"
+        if lapack_like
             LinearAlgebra.BLAS.set_num_threads(th)
         end
         for T in types
@@ -111,7 +120,17 @@ function worker_main(candidate::String, threads_list, types, sizes, reps::Int)
                 H = H + H' + T(0.5) * eye_like(T, n)
                 A_qr = dense_data(T, n, 3.0)
 
-                if candidate == "lapack"
+                if candidate == "recfact"
+                    # RecursiveFactorization.jl implements LU only, and its
+                    # SIMD (LoopVectorization) kernels cover real types only;
+                    # complex input falls back to generic loops.
+                    thr = Val(th > 1)
+                    ops = if T <: Real
+                        (("lu", () -> RecursiveFactorization.lu(A_gen, Val(true), thr)),)
+                    else
+                        ()
+                    end
+                elseif lapack_like
                     ops = (
                         ("cholesky", () -> cholesky(Hermitian(A_spd))),
                         ("ldlt", () -> bunchkaufman(Hermitian(H))),
@@ -174,6 +193,11 @@ function worker_main(candidate::String, threads_list, types, sizes, reps::Int)
 end
 
 worker = parse_worker()
+if worker == "mkl"
+    @eval using MKL  # forwards LinearAlgebra's BLAS/LAPACK to Intel MKL
+elseif worker == "recfact"
+    @eval using RecursiveFactorization
+end
 if worker !== nothing
     types = parse_type_list()
     sizes = parse_int_list("sizes", (64, 128, 256))
@@ -193,7 +217,23 @@ threads_list = parse_int_list("threads", (1, 4))
 reps = only(parse_int_list("reps", (3,)))
 rounds = only(parse_int_list("rounds", (2,)))
 rounds >= 1 || error("--rounds must be >= 1")
-candidates = ("julia", "zig", "lapack")
+candidates = Tuple(parse_list("candidates", ["julia", "zig", "lapack"]))
+const KNOWN = ("julia", "zig", "lapack", "mkl", "recfact", "faer")
+for c in candidates
+    c in KNOWN || error("unknown candidate '$c' (known: $(join(KNOWN, ", ")))")
+end
+const LABELS = Dict(
+    "julia" => "Jabr (Julia)",
+    "zig" => "Jabr (Zig)",
+    "lapack" => "OpenBLAS",
+    "mkl" => "MKL",
+    "recfact" => "RecursiveFactorization",
+    "faer" => "faer",
+)
+const COMPARE_DIR = joinpath(@__DIR__, "compare")
+out_path = let a = findfirst(x -> startswith(x, "--out="), ARGS)
+    a === nothing ? nothing : ARGS[a][(length("--out=") + 1):end]
+end
 
 struct Row
     threads::Int
@@ -204,12 +244,34 @@ struct Row
     ms::Float64
 end
 
+function faer_binary()
+    dir = joinpath(COMPARE_DIR, "faer_bench")
+    bin = joinpath(dir, "target", "release", "faer_fact")
+    if !isfile(bin)
+        Sys.which("cargo") === nothing && error("faer: cargo not found")
+        run(
+            addenv(
+                setenv(`cargo build --release --bin faer_fact`; dir=dir),
+                "RUSTFLAGS" => "-C target-cpu=native",
+            ),
+        )
+    end
+    return bin
+end
+
 function run_worker(candidate, threads_list, types, sizes, reps)
-    cmd = `$(Base.julia_cmd()) --startup-file=no --project=$PKG_DIR $(@__FILE__) --worker=$candidate --threads=$(join(threads_list, ",")) --types=$(join(string.(types), ",")) --sizes=$(join(sizes, ",")) --reps=$reps`
-    cmd = addenv(
-        cmd,
-        "JULIA_NUM_THREADS" => candidate == "julia" ? string(maximum(threads_list)) : "1",
-    )
+    args = `--threads=$(join(threads_list, ",")) --types=$(join(string.(types), ",")) --sizes=$(join(sizes, ",")) --reps=$reps`
+    cmd = if candidate == "faer"
+        addenv(`$(faer_binary()) $args`, "RAYON_NUM_THREADS" => string(maximum(threads_list)))
+    else
+        # MKL and RecursiveFactorization live in the benchmark-only environment.
+        proj = candidate in ("mkl", "recfact") ? COMPARE_DIR : PKG_DIR
+        jt = candidate in ("julia", "recfact") ? string(maximum(threads_list)) : "1"
+        addenv(
+            `$(Base.julia_cmd()) --startup-file=no --project=$proj $(@__FILE__) --worker=$candidate $args`,
+            "JULIA_NUM_THREADS" => jt,
+        )
+    end
     out = read(cmd, String)
     rows = Row[]
     for line in split(out, '\n')
@@ -241,51 +303,56 @@ for round in 1:rounds
 end
 
 oporder = ["cholesky", "ldlt", "lu", "qr", "qr_pivot", "lq"]
+bykey = Dict{Tuple{Int,String,String,String,Int},Float64}()
+for r in allrows
+    key = (r.threads, r.candidate, r.type, r.op, r.n)
+    bykey[key] = min(get(bykey, key, Inf), r.ms)
+end
+
+if out_path !== nothing
+    open(out_path, "w") do io
+        println(io, "lib\tthreads\ttype\top\tn\tms")
+        for th in threads_list, cand in candidates, T in types, op in oporder, n in sizes
+            t = get(bykey, (th, cand, string(T), op, n), NaN)
+            isfinite(t) &&
+                @printf(io, "%s\t%d\t%s\t%s\t%d\t%.6f\n", LABELS[cand], th, T, op, n, t)
+        end
+    end
+    println("wrote ", out_path)
+end
+
+# Markdown: milliseconds per candidate (best in bold), then each candidate's
+# geometric-mean time ratio to OpenBLAS LAPACK.
+fmt(t) = isfinite(t) ? @sprintf("%.3f", t) : "–"
 for th in threads_list
-    rows = filter(r -> r.threads == th, allrows)
-    bykey = Dict{Tuple{String,String,String,Int},Float64}()
-    for r in rows
-        key = (r.candidate, r.type, r.op, r.n)
-        bykey[key] = min(get(bykey, key, Inf), r.ms)
-    end
-    println("\n### $(th) thread(s)")
-    @printf(
-        "| Type | Kernel | Size | Julia ms | Zig ms | LAPACK ms | Julia/LAPACK | Zig/LAPACK |\n"
-    )
-    println("| --- | --- | --- | ---: | ---: | ---: | ---: | ---: |")
+    println("\n### $(th) thread(s), milliseconds (lower is better)\n")
+    println("| Type | Kernel | Size | ", join((LABELS[c] for c in candidates), " | "), " |")
+    println("| --- | --- | --- |", repeat(" ---: |", length(candidates)))
     for T in types, op in oporder, n in sizes
-        key = string(T)
-        tj = get(bykey, ("julia", key, op, n), NaN)
-        tz = get(bykey, ("zig", key, op, n), NaN)
-        tl = get(bykey, ("lapack", key, op, n), NaN)
-        @printf(
-            "| %s | %s | %d | %.3f | %.3f | %.3f | %.2fx | %.2fx |\n",
-            key,
-            op,
-            n,
-            tj,
-            tz,
-            tl,
-            tj / tl,
-            tz / tl
-        )
+        ts = [get(bykey, (th, c, string(T), op, n), NaN) for c in candidates]
+        all(isnan, ts) && continue
+        best = minimum(t for t in ts if isfinite(t))
+        cells = [t == best ? "**$(fmt(t))**" : fmt(t) for t in ts]
+        println("| $(T) | $(op) | $(n) | ", join(cells, " | "), " |")
     end
-    for cand in ("julia", "zig")
+    "lapack" in candidates || continue
+    println()
+    for cand in candidates
+        cand == "lapack" && continue
         ratios = Float64[]
         for T in types, op in oporder, n in sizes
-            key = string(T)
-            t = get(bykey, (cand, key, op, n), NaN)
-            l = get(bykey, ("lapack", key, op, n), NaN)
+            t = get(bykey, (th, cand, string(T), op, n), NaN)
+            l = get(bykey, (th, "lapack", string(T), op, n), NaN)
             isfinite(t) && isfinite(l) && l > 0 && push!(ratios, t / l)
         end
-        if !isempty(ratios)
-            gm = exp(sum(log, ratios) / length(ratios))
-            @printf(
-                "\n%s geometric-mean time ratio to LAPACK at %d thread(s): %.2fx\n",
-                cand == "julia" ? "Julia" : "Zig",
-                th,
-                gm
-            )
-        end
+        isempty(ratios) && continue
+        gm = exp(sum(log, ratios) / length(ratios))
+        @printf(
+            "%s geometric-mean time ratio to OpenBLAS at %d thread(s): %.2fx (%d cases)\n",
+            LABELS[cand],
+            th,
+            gm,
+            length(ratios)
+        )
     end
 end
