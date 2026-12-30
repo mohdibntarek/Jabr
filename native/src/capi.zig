@@ -15,6 +15,7 @@
 
 const std = @import("std");
 const builtin = @import("builtin");
+const build_options = @import("build_options");
 const jabr = @import("jabr.zig");
 const factorizations = @import("factorizations.zig");
 
@@ -617,7 +618,17 @@ fn FloatApi(comptime F: type) type {
 
 /// ABI version; bumped on incompatible changes.
 fn version() callconv(.c) c_int {
-    return 2;
+    return 3;
+}
+
+/// Nonzero when the scalar type `name` ("f32", "c64", ...) has its kernel API
+/// compiled into this library.
+fn hasType(name: [*:0]const u8) callconv(.c) c_int {
+    const n = std.mem.span(name);
+    inline for (scalar_types, 0..) |e, i| {
+        if (std.mem.eql(u8, n, e.name)) return if (typeSelected(i)) 1 else 0;
+    }
+    return 0;
 }
 
 /// Size in bytes of a scalar of type `name` ("f80", "c128", ...), or 0.
@@ -665,11 +676,39 @@ pub const scalar_types = [_]Entry{
     .{ .T = jabr.Complex(f128), .name = "c128" },
 };
 
+const type_mask: u32 = blk: {
+    const spec = build_options.types;
+    if (spec.len == 0 or std.mem.eql(u8, spec, "all"))
+        break :blk (@as(u32, 1) << @intCast(scalar_types.len)) - 1;
+    var mask: u32 = 0;
+    var it = std.mem.tokenizeAny(u8, spec, ", \t");
+    while (it.next()) |name| {
+        var found = false;
+        for (scalar_types, 0..) |e, i| {
+            if (std.mem.eql(u8, name, e.name)) {
+                mask |= @as(u32, 1) << @intCast(i);
+                found = true;
+            }
+        }
+        if (!found) @compileError("build option -Dtypes contains unknown scalar type '" ++ name ++ "'; valid tags are f16, f32, f64, f80, f128, c16, c32, c64, c80, c128 or all");
+    }
+    if (mask == 0) @compileError("build option -Dtypes must select at least one scalar type");
+    break :blk mask;
+};
+
+fn typeSelected(comptime i: usize) bool {
+    return (type_mask & (@as(u32, 1) << @intCast(i))) != 0;
+}
+
 comptime {
-    for (scalar_types) |e| Api(e.T).exportAll(e.name);
-    FloatApi(f80).exportAll("f80");
-    FloatApi(f128).exportAll("f128");
+    for (scalar_types, 0..) |e, i| {
+        if (typeSelected(i)) Api(e.T).exportAll(e.name);
+    }
+    // Complex f80/f128 arithmetic in Julia and C uses the real scalar helpers.
+    if (typeSelected(3) or typeSelected(8)) FloatApi(f80).exportAll("f80");
+    if (typeSelected(4) or typeSelected(9)) FloatApi(f128).exportAll("f128");
     @export(&version, .{ .name = "jabr_version" });
+    @export(&hasType, .{ .name = "jabr_has_type" });
     @export(&scalarSize, .{ .name = "jabr_scalar_size" });
     @export(&scalarAlign, .{ .name = "jabr_scalar_align" });
     @export(&statusString, .{ .name = "jabr_status_string" });

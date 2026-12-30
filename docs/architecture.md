@@ -1,6 +1,6 @@
 # Repository architecture
 
-Jabr is a dependency-free matrix algebra library with **independent native
+Jabr is a self-contained matrix algebra library with **independent native
 implementations** of BLAS levels 1, 2 and 3 in Julia and Zig. The two
 implementations share conventions (row-major flat buffers at the bottom, a
 strided flag-level layer above them, and `threads`/workspace semantics), and
@@ -44,13 +44,14 @@ through its C ABI. Both families share one storage representation.
 
 | Path | Role |
 |---|---|
-| `Project.toml` | Julia package `Jabr`; no runtime dependencies, `LinearAlgebra` weak dependency (extension), `LinearAlgebra`/`Random`/`Test` test extras |
+| `Project.toml` | Julia package `Jabr`; `Preferences` runtime dependency, `LinearAlgebra` weak dependency (extension), `LinearAlgebra`/`Random`/`Test` test extras |
 | `src/Jabr.jl` | Module root; includes the files below in dependency order |
 | `src/blas3_julia.jl` | `Jabr.JuliaBlas3`: low-level full BLAS-3 kernels (GEMM/SYRK/SYR2K/HERK/HER2K/SYMM/HEMM/TRMM/TRSM) and the strided flag-level cores (`_gemm_core!`, `_rankk_core!`, `_symm_core!`, `_tri_core!`), real+complex SIMD and generic scalar paths, threading |
 | `src/blas12_julia.jl` | `Jabr.JuliaBlas12`: BLAS-1/2 kernels on dense, band and packed storage |
 | `src/layout.jl` | `AbstractLayoutMatrix`, `RowMajor`/`ColMajor`, indexing, zero-copy `transpose`/`view`/`unbox`, and the flag-level operation interface (`_lgemm!`, `_lrankk!`, `_lsymm!`, `_ltri!`, `_lgemmt!`) that each workspace type implements |
 | `src/julia_matrix.jl` | `Jabr.Julia.LayoutMatrix` and the Julia-kernel implementation of the flag-level operations |
-| `src/zig.jl`, `src/zig_blas12.jl` | `Jabr.Zig.LayoutMatrix`, `Float80`/`Float128`, `libjabr` loading, `Zig.Workspace`, and `ccall` wrappers for every C ABI routine |
+| `src/zig_preferences.jl` | `compile_zig`/`zig_types` Preferences.jl settings read at precompile time |
+| `src/zig.jl`, `src/zig_blas12.jl` | `Jabr.Zig.LayoutMatrix`, `Float80`/`Float128`, `libjabr` loading/automatic build, `Zig.Workspace`, and `ccall` wrappers for every C ABI routine |
 | `src/views.jl` | `ConjView`, `TriangularView`, `SymmetricView`, `HermitianView` and their constructors |
 | `src/packed.jl`, `src/packed_ops.jl` | Packed symmetric/Hermitian/triangular types (both families), indexing, products, solves, rank updates |
 | `src/api.jl` | BLAS-3 sugar (`gemm!`/`syrk!`/`trsm!`/`gemmt!` and friends), column-major descriptor mapping, `rowmajor`/`colmajor`/`unbox`, per-task workspace cache, exports |
@@ -59,14 +60,14 @@ through its C ABI. Both families share one storage representation.
 | `src/factorizations.jl` | Dense `CholeskyFactor`, `LDLTFactor`, `LUFactor`, `QRFactor`, `LQFactor`; public constructors/accessors, Julia BLAS-3-backed algorithms for `Jabr.Julia`, C-ABI dispatch for `Jabr.Zig`, solves and determinants |
 | `src/factorization_kernels.jl` | Low-level Julia factorization kernels: SIMD axpy/scale/dot products, Householder/panel kernels, recursive Cholesky/LU/QR panels, Bunch–Kaufman panel and explicit factor extraction |
 | `ext/JabrLinearAlgebraExt.jl` | Routes `LinearAlgebra.mul!` & co. and LinearAlgebra's wrappers (in any nesting) to Jabr |
-| `native/build.zig` | Zig build: `zig build lib` (`libjabr` + `jabr.h`), `test`, `bench` (native benchmark CLI), `example`, `c-example` |
+| `native/build.zig` | Zig build: `zig build lib` (`libjabr` + `jabr.h`, `-Dtypes=` scalar selection), `test`, `bench` (native benchmark CLI), `example`, `c-example` |
 | `native/src/jabr.zig` | Zig library root `jabr`: comptime-generic `Blas3(Real)` kernels, strided layer (`gemmStrided`, `gemmtStrided`, ...), `MatrixView`-based BLAS-3 sugar, low-level APIs, real/complex SIMD |
 | `native/src/blas12.zig` | `Blas12(T)`: BLAS-1/2 kernels and structured × dense routines on dense/band/packed `Storage` |
 | `native/src/matrix.zig` | Native `Matrix`/`Vector`/view/packed types |
 | `native/src/linalg.zig` | LinearAlgebra-style sugar (`mul`, `lmul`, `ldiv`, `mulVec`, `rankUpdate`, BLAS-named level-1/2 functions), re-exported through `Blas3(T)` |
 | `native/src/factorizations.zig` | Native Zig dense Cholesky, LU, QR, LDLᵀ (blocked/Bunch–Kaufman) on strided descriptors with comptime 0/1-based pivots and generic scalar protocol |
 | `native/src/factor_ops.zig` | Factorization scalar helpers (`absVal`, `sqrt`, real comparisons, projection/conjugation) layered on `ScalarOps(T)` |
-| `native/src/capi.zig`, `native/include/jabr.h` | C ABI (version 2) for every scalar type and its header, including dense factorization entry points and status codes |
+| `native/src/capi.zig`, `native/include/jabr.h` | C ABI (version 3) for the selected scalar types and its header, including dense factorization entry points, status codes and `jabr_has_type` |
 | `native/src/*_test.zig` | Zig unit tests (layouts, BLAS-1/2, packed, every operand pairing, factorizations and generic scalar protocol) |
 | `native/src/blas3_config.zig` | Comptime CPU architecture/cache model and blocking/tile selection |
 | `native/src/complex.zig` | Dependency-free complex scalar type implementing `ScalarOps` |
@@ -231,9 +232,9 @@ orientations no flag can express, an internal copy.
   layout with per-operand transpose/conjugate flags. `blas12.zig` adds levels
   1 and 2 on dense, band and packed `Storage`. `matrix.zig` defines the native
   types, and `linalg.zig` the sugar that dispatches on operand kinds at
-  comptime. `capi.zig` exports all of it per scalar type as `libjabr`
-  (`jabr.h`).
-- `native/build.zig` builds `libjabr` (`zig build lib`), the Zig unit tests,
+  comptime. `capi.zig` exports it per selected scalar type as `libjabr`
+  (`jabr.h`; `-Dtypes=f32,f64` by default, or a tag list / `all`).
+- `native/build.zig` builds `libjabr` (`zig build lib -Dtypes=...`), the Zig unit tests,
   the examples and the `bench_blas3` CLI; the CLI runs the native kernels and
   emits TSV rows for the Julia benchmark orchestrator.
 - Dense factorizations (`factorizations.zig`) use the strided BLAS-3 layer for
@@ -307,7 +308,7 @@ docs/*.md ─► check_docs.jl (links/fences) ─► build_docs.jl ─► docs/s
 
 OpenBLAS is used only as a benchmark reference through Julia's standard
 library `LinearAlgebra`; neither library implementation calls host BLAS/LAPACK.
-`Project.toml` has no runtime dependencies; `LinearAlgebra` is a weak
+`Project.toml` depends only on `Preferences`; `LinearAlgebra` is a weak
 dependency that loads the integration extension.
 
 ## Current scope and limits

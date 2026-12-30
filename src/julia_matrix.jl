@@ -42,6 +42,7 @@ struct LayoutMatrix{T,L<:MemoryLayout} <: AbstractLayoutMatrix{T,L}
 end
 
 _supported(::Type) = true
+_check_eltype(::Type) = nothing
 
 Core.eval(@__MODULE__, Jabr._family_defs("Julia"))
 Core.eval(@__MODULE__, Jabr._packed_defs("Julia"))

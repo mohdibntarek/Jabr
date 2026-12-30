@@ -41,6 +41,7 @@ end
 for f in (
     "Project.toml", "LICENSE", "README.md",
     "src/Jabr.jl", "src/blas3_julia.jl", "src/api.jl",
+    "src/zig_preferences.jl", "src/zig.jl", "src/zig_blas12.jl",
     "src/factorization_kernels.jl", "src/factorizations.jl",
     "native/build.zig", "native/src/jabr.zig", "native/src/blas3_config.zig",
     "native/src/complex.zig", "native/src/pool.zig",

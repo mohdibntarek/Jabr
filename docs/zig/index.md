@@ -17,14 +17,17 @@ the common case.
 ```sh
 git clone https://github.com/mohdibntarek/Jabr.git
 cd Jabr/native
-zig build lib          # builds libjabr + zig-out/include/jabr.h
+zig build lib          # builds libjabr (f32 + f64) + zig-out/include/jabr.h
+zig build lib -Dtypes=all   # all scalar types (or a comma-separated tag list)
 zig build test         # unit tests (ReleaseSafe by default)
 zig build example      # runs native/examples/usage.zig
 ```
 
 `zig build lib` creates the shared and static libraries in `zig-out/lib/` and
-the C header in `zig-out/include/jabr.h`. `zig build c-example` builds and
-runs the C ABI example.
+the C header in `zig-out/include/jabr.h`. By default only `f32` and `f64`
+kernels are exported; `-Dtypes=` selects from `f16`, `f32`, `f64`, `f80`,
+`f128`, `c16`, `c32`, `c64`, `c80`, `c128`, or `all`. `zig build c-example`
+builds and runs the C ABI example.
 
 ## 2. Try your first matrix product
 

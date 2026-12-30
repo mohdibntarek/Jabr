@@ -11,7 +11,7 @@ module TestJabrStructured
 using Test, LinearAlgebra, Jabr
 using Jabr: conjview, lower, upper, unitlower, unitupper, symmetric, hermitian
 
-const ZIG = Jabr.Zig.isavailable()
+const ZIG = Jabr.Zig.isavailable(Float64) && Jabr.Zig.isavailable(ComplexF64)
 
 # Dense containers holding the same values as `M`.
 function dense_bases(M::Matrix{T}) where {T}

@@ -3,6 +3,9 @@ uuid = "f021cb1d-1b3b-4216-93ba-bc8e7d56f58a"
 version = "0.1.0"
 authors = ["Mohamed Tarek <mohdibntarek@gmail.com>"]
 
+[deps]
+Preferences = "21216c6a-2e73-6563-6e65-726566657250"
+
 [weakdeps]
 LinearAlgebra = "37e2e46d-f89d-539d-b4ee-838fcccc9c8e"
 
@@ -11,6 +14,7 @@ JabrLinearAlgebraExt = "LinearAlgebra"
 
 [compat]
 LinearAlgebra = "1"
+Preferences = "1"
 julia = "1.12"
 
 [extras]

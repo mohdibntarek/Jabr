@@ -213,7 +213,7 @@ jobs:
         run: cd native && zig test -OReleaseSafe -target "${{ matrix.target }}" -mcpu "${{ matrix.cpu }}" src/jabr.zig --test-no-exec -femit-bin=/tmp/jabr-test
       - name: Build libjabr (wasm, static)
         if: matrix.target == 'wasm32-wasi'
-        run: cd native && zig build lib -Dtarget=wasm32-wasi
+        run: cd native && zig build lib -Dtarget=wasm32-wasi -Dtypes=all
 
   # Formatting, the Zig and C examples, and a compile-only check of the
   # benchmark CLI (benchmarks themselves are run manually, never in CI).
@@ -304,7 +304,7 @@ jobs:
       # CPU features (e.g. AVX-512), so target x86-64-v3 (AVX2 + FMA), which
       # every GitHub x86-64 runner supports, instead of the native CPU.
       - name: Build libjabr
-        run: cd native && zig build lib -Dcpu=x86_64_v3
+        run: cd native && zig build lib -Dcpu=x86_64_v3 -Dtypes=all
       - name: Upload libjabr
         uses: actions/upload-artifact@v4
         with:
@@ -393,7 +393,7 @@ jobs:
         with:
           version: ${{ env.JULIA_VERSION }}
       - name: Build libjabr
-        run: cd native && zig build lib
+        run: cd native && zig build lib -Dtypes=all
       - name: Instantiate
         run: julia --startup-file=no --project=. -e 'using Pkg; Pkg.instantiate()'
       - name: Run Julia core tests

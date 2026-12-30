@@ -35,7 +35,9 @@ Base.strides(A::WrappedArray) = strides(A.A)
 Base.elsize(::Type{WrappedArray{T,N}}) where {T,N} = Base.elsize(Array{T,N})
 
 # help function to build packed storage
-const BACKENDS = Jabr.Zig.isavailable() ? (:julia, :zig) : (:julia,)
+const BACKENDS = (Jabr.Zig.isavailable(Float32) && Jabr.Zig.isavailable(Float64) &&
+                  Jabr.Zig.isavailable(ComplexF32) && Jabr.Zig.isavailable(ComplexF64)) ?
+                 (:julia, :zig) : (:julia,)
 
 @testset "Jabr.BLAS ($backend backend)" for backend in BACKENDS
 JB.with_backend(backend) do
