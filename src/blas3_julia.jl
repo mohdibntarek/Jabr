@@ -3804,13 +3804,20 @@ end
     gi::Int,
     gj::Int,
 ) where {T}
-    if ctx.mode == 2
+    mode = ctx.mode
+    if mode == 2
         _cplx_tile_kernel_upper!(T, ctx, ap, bp, cptr, kcp, rows, cols, gi, gj)
-    else
+    elseif mode == 0 || mode == 1
+        # `_cplx_tile_kernel_fast!` handles full (0) and lower (1) tiles only.
         _cplx_tile_kernel_fast!(T, ctx, ap, bp, cptr, kcp, rows, cols, gi, gj)
+    else
+        _throw_bad_gemm_mode(mode)
     end
     return nothing
 end
+
+@noinline _throw_bad_gemm_mode(mode) =
+    throw(ArgumentError("invalid GEMM triangle mode $mode (expected 0, 1 or 2)"))
 
 @inline function _cplx_pair_kernel!(
     ::Type{T},
