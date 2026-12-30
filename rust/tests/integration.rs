@@ -1,7 +1,6 @@
 use jabr::{
     Complex64, Error, GemmOptions, GemmtOptions, LDLTOptions, Matrix, QROptions, RankKOptions,
-    SpmmOptions, SymOptions, SymmOptions, SymvOptions, TriMatrixOptions, TriVecOptions,
-    Workspace,
+    SpmmOptions, SymOptions, SymmOptions, SymvOptions, TriMatrixOptions, TriVecOptions, Workspace,
 };
 
 fn approx(a: f64, b: f64, tol: f64) -> bool {
@@ -103,7 +102,10 @@ fn level1_and_2_and_3() {
         },
     )
     .unwrap();
-    assert_eq!((c.at(0, 0), c.at(1, 0), c.at(1, 1), c.at(0, 1)), (14.0, 32.0, 77.0, -1.0));
+    assert_eq!(
+        (c.at(0, 0), c.at(1, 0), c.at(1, 1), c.at(0, 1)),
+        (14.0, 32.0, 77.0, -1.0)
+    );
 
     // Packed spmv/spr and triangular solve.
     let mut ap = vec![1.0, 2.0, 3.0];
@@ -128,7 +130,11 @@ fn level1_and_2_and_3() {
     .unwrap();
     let want = [0.5, 0.0, -0.5, 1.0, 0.625, -0.5];
     for (i, w) in want.iter().enumerate() {
-        assert!(approx(x.data()[i], *w, 1e-12), "{i}: {} vs {w}", x.data()[i]);
+        assert!(
+            approx(x.data()[i], *w, 1e-12),
+            "{i}: {} vs {w}",
+            x.data()[i]
+        );
     }
 
     // Symm, Trmm, Gemmt, Ger, Syr2, Smm.
@@ -177,26 +183,13 @@ fn level1_and_2_and_3() {
     .unwrap();
     assert_eq!(sp_vec, vec![3.0, 4.0]);
     let mut px = [1.0, 2.0];
-    ws.trmv(
-        &sym,
-        &mut px,
-        TriVecOptions::default(),
-    )
-    .unwrap();
+    ws.trmv(&sym, &mut px, TriVecOptions::default()).unwrap();
     assert_eq!(px, [4.0, 6.0]);
     // Spmm on packed upper sym [[1,2],[2,3]].
     let ap2 = [1.0, 2.0, 3.0];
     let mut sm = Matrix::zeros(2, 2);
-    ws.spmm(
-        &ap2,
-        2,
-        &b,
-        &mut sm,
-        1.0,
-        0.0,
-        SpmmOptions::default(),
-    )
-    .unwrap();
+    ws.spmm(&ap2, 2, &b, &mut sm, 1.0, 0.0, SpmmOptions::default())
+        .unwrap();
     assert_eq!(sm.at(0, 0), 23.0);
 }
 
@@ -430,7 +423,10 @@ fn float32() {
     let b = Matrix::from_slice(&[5.0f32, 6.0], 2, 1).unwrap();
     let c = ws.mul(&a, &b).unwrap();
     assert_eq!(c.at(0, 0), 17.0);
-    assert_eq!(ws.dotu(&[1.0f32, 2.0, 3.0], &[4.0, 5.0, 6.0]).unwrap(), 32.0);
+    assert_eq!(
+        ws.dotu(&[1.0f32, 2.0, 3.0], &[4.0, 5.0, 6.0]).unwrap(),
+        32.0
+    );
 }
 
 #[test]
@@ -441,14 +437,31 @@ fn numpy_api() {
     assert_eq!(c.data(), a.data());
     let d = jabr::dot(&a, &b).unwrap();
     assert_eq!(d.at(1, 1), 4.0);
-    assert_eq!(jabr::dot_vec(&[1.0, 2.0, 3.0], &[4.0, 5.0, 6.0]).unwrap(), 32.0);
-    assert_eq!(jabr::inner(&[1.0, 2.0, 3.0], &[4.0, 5.0, 6.0]).unwrap(), 32.0);
-    assert_eq!(jabr::vdot(&[1.0, 2.0, 3.0], &[4.0, 5.0, 6.0]).unwrap(), 32.0);
+    assert_eq!(
+        jabr::dot_vec(&[1.0, 2.0, 3.0], &[4.0, 5.0, 6.0]).unwrap(),
+        32.0
+    );
+    assert_eq!(
+        jabr::inner(&[1.0, 2.0, 3.0], &[4.0, 5.0, 6.0]).unwrap(),
+        32.0
+    );
+    assert_eq!(
+        jabr::vdot(&[1.0, 2.0, 3.0], &[4.0, 5.0, 6.0]).unwrap(),
+        32.0
+    );
     let o = jabr::outer(&[1.0, 2.0], &[3.0, 4.0]);
     assert_eq!((o.at(0, 0), o.at(1, 1)), (3.0, 8.0));
     assert_eq!(jabr::norm(&[3.0, 4.0]).unwrap(), 5.0);
-    assert!(approx(jabr::matrix_norm(&a).unwrap(), 30.0f64.sqrt(), 1e-12));
-    assert!(approx(jabr::frobenius_norm(&a).unwrap(), 30.0f64.sqrt(), 1e-12));
+    assert!(approx(
+        jabr::matrix_norm(&a).unwrap(),
+        30.0f64.sqrt(),
+        1e-12
+    ));
+    assert!(approx(
+        jabr::frobenius_norm(&a).unwrap(),
+        30.0f64.sqrt(),
+        1e-12
+    ));
     assert_eq!(jabr::trace(&a).unwrap(), 5.0);
     assert_eq!(jabr::zeros::<f64>(2, 3).shape(), (2, 3));
     assert_eq!(jabr::ones::<f64>(2, 3).at(1, 2), 1.0);

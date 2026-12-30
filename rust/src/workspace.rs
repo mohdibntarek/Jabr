@@ -1,6 +1,7 @@
 use crate::error::{check_status, Error, Status};
 use crate::matrix::{
-    check_packed, read_vec, slice_ptr, slice_ptr_const, write_vec, AsMatrixMut, AsMatrixRef, Matrix, Op,
+    check_packed, read_vec, slice_ptr, slice_ptr_const, write_vec, AsMatrixMut, AsMatrixRef,
+    Matrix, Op,
 };
 use crate::scalar::{Api, RealScalar, Scalar};
 use crate::sys;
@@ -342,13 +343,7 @@ impl<T: Scalar> Workspace<T> {
         check_status("Symm", status, 0)
     }
 
-    pub fn trmm<A, X>(
-        &self,
-        a: A,
-        mut x: X,
-        alpha: T,
-        opts: TriMatrixOptions,
-    ) -> Result<(), Error>
+    pub fn trmm<A, X>(&self, a: A, mut x: X, alpha: T, opts: TriMatrixOptions) -> Result<(), Error>
     where
         A: AsMatrixRef<T>,
         X: AsMatrixMut<T>,
@@ -372,13 +367,7 @@ impl<T: Scalar> Workspace<T> {
         check_status("Trmm", status, 0)
     }
 
-    pub fn trsm<A, X>(
-        &self,
-        a: A,
-        mut x: X,
-        alpha: T,
-        opts: TriMatrixOptions,
-    ) -> Result<(), Error>
+    pub fn trsm<A, X>(&self, a: A, mut x: X, alpha: T, opts: TriMatrixOptions) -> Result<(), Error>
     where
         A: AsMatrixRef<T>,
         X: AsMatrixMut<T>,
@@ -537,12 +526,7 @@ impl<T: Scalar> Workspace<T> {
         Ok((a_out, c, s))
     }
 
-    pub fn rotm(
-        &self,
-        x: &mut [T],
-        y: &mut [T],
-        param: &[T::Real; 5],
-    ) -> Result<(), Error> {
+    pub fn rotm(&self, x: &mut [T], y: &mut [T], param: &[T::Real; 5]) -> Result<(), Error> {
         if T::IS_COMPLEX {
             return Err(Error::new(
                 "Rotm",
@@ -638,9 +622,8 @@ impl<T: Scalar> Workspace<T> {
         let xd = read_vec(x);
         let yd = write_vec(y);
         let _g = self.guard();
-        let status = unsafe {
-            (self.api.gbmv)(&abd, m, kl, ku, opts.op.code(), &xd, &yd, &alpha, &beta)
-        };
+        let status =
+            unsafe { (self.api.gbmv)(&abd, m, kl, ku, opts.op.code(), &xd, &yd, &alpha, &beta) };
         check_status("Gbmv", status, 0)
     }
 
@@ -745,9 +728,8 @@ impl<T: Scalar> Workspace<T> {
         let ad = a.matrix_desc();
         let xd = write_vec(x);
         let _g = self.guard();
-        let status = unsafe {
-            (self.api.trmv)(&ad, b2i(!opts.lower), opts.op.code(), b2i(opts.unit), &xd)
-        };
+        let status =
+            unsafe { (self.api.trmv)(&ad, b2i(!opts.lower), opts.op.code(), b2i(opts.unit), &xd) };
         check_status("Trmv", status, 0)
     }
 
@@ -758,9 +740,8 @@ impl<T: Scalar> Workspace<T> {
         let ad = a.matrix_desc();
         let xd = write_vec(x);
         let _g = self.guard();
-        let status = unsafe {
-            (self.api.trsv)(&ad, b2i(!opts.lower), opts.op.code(), b2i(opts.unit), &xd)
-        };
+        let status =
+            unsafe { (self.api.trsv)(&ad, b2i(!opts.lower), opts.op.code(), b2i(opts.unit), &xd) };
         check_status("Trsv", status, 0)
     }
 
@@ -804,13 +785,7 @@ impl<T: Scalar> Workspace<T> {
         check_status("Tbsv", status, 0)
     }
 
-    pub fn tpmv(
-        &self,
-        ap: &[T],
-        n: usize,
-        x: &mut [T],
-        opts: TriVecOptions,
-    ) -> Result<(), Error> {
+    pub fn tpmv(&self, ap: &[T], n: usize, x: &mut [T], opts: TriVecOptions) -> Result<(), Error> {
         check_packed("Tpmv", ap, n)?;
         let xd = write_vec(x);
         let _g = self.guard();
@@ -827,13 +802,7 @@ impl<T: Scalar> Workspace<T> {
         check_status("Tpmv", status, 0)
     }
 
-    pub fn tpsv(
-        &self,
-        ap: &[T],
-        n: usize,
-        x: &mut [T],
-        opts: TriVecOptions,
-    ) -> Result<(), Error> {
+    pub fn tpsv(&self, ap: &[T], n: usize, x: &mut [T], opts: TriVecOptions) -> Result<(), Error> {
         check_packed("Tpsv", ap, n)?;
         let xd = write_vec(x);
         let _g = self.guard();
@@ -850,14 +819,7 @@ impl<T: Scalar> Workspace<T> {
         check_status("Tpsv", status, 0)
     }
 
-    pub fn ger<A>(
-        &self,
-        mut a: A,
-        x: &[T],
-        y: &[T],
-        alpha: T,
-        conj_y: bool,
-    ) -> Result<(), Error>
+    pub fn ger<A>(&self, mut a: A, x: &[T], y: &[T], alpha: T, conj_y: bool) -> Result<(), Error>
     where
         A: AsMatrixMut<T>,
     {
@@ -921,14 +883,7 @@ impl<T: Scalar> Workspace<T> {
         let yd = read_vec(y);
         let _g = self.guard();
         let status = unsafe {
-            (self.api.syr2)(
-                &ad,
-                b2i(!opts.lower),
-                b2i(opts.hermitian),
-                &xd,
-                &yd,
-                &alpha,
-            )
+            (self.api.syr2)(&ad, b2i(!opts.lower), b2i(opts.hermitian), &xd, &yd, &alpha)
         };
         check_status("Syr2", status, 0)
     }
@@ -1136,6 +1091,4 @@ impl<T: Scalar> Workspace<T> {
     pub fn norm(&self, x: &[T]) -> Result<T::Real, Error> {
         self.nrm2(x)
     }
-
-
 }

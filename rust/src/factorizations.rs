@@ -79,7 +79,6 @@ fn desc_at<T: Scalar>(d: &sys::jabr_matrix, i: usize, j: usize) -> T {
     unsafe { *(d.data as *const T).add(idx) }
 }
 
-
 fn trsm_desc_matrix<T: Scalar>(
     ws: &Workspace<T>,
     a: &sys::jabr_matrix,
@@ -235,7 +234,11 @@ impl<'a, T: Scalar> CholeskyFactor<'a, T> {
         if b.len() != self.n {
             return Err(dim_error(
                 "Cholesky.SolveVec",
-                format!("right-hand side has length {}, expected {}", b.len(), self.n),
+                format!(
+                    "right-hand side has length {}, expected {}",
+                    b.len(),
+                    self.n
+                ),
             ));
         }
         let mut work = Matrix::zeros(self.n, 1);
@@ -461,10 +464,28 @@ impl<'a, T: Scalar> LDLTFactor<'a, T> {
             w = pw;
         }
         let ldesc = self.lraw.as_view().matrix_desc();
-        trsm_desc_matrix(self.ws, &ldesc, &mut w, T::one(), false, Op::N, true, self.threads)?;
+        trsm_desc_matrix(
+            self.ws,
+            &ldesc,
+            &mut w,
+            T::one(),
+            false,
+            Op::N,
+            true,
+            self.threads,
+        )?;
         self.solve_d(&mut w)?;
         let op = if self.herm { Op::C } else { Op::T };
-        trsm_desc_matrix(self.ws, &ldesc, &mut w, T::one(), false, op, true, self.threads)?;
+        trsm_desc_matrix(
+            self.ws,
+            &ldesc,
+            &mut w,
+            T::one(),
+            false,
+            op,
+            true,
+            self.threads,
+        )?;
         if permuted {
             let mut out = Matrix::zeros(n, nrhs);
             for i in 0..n {
@@ -492,7 +513,11 @@ impl<'a, T: Scalar> LDLTFactor<'a, T> {
         if b.len() != self.n {
             return Err(dim_error(
                 "LDLT.SolveVec",
-                format!("right-hand side has length {}, expected {}", b.len(), self.n),
+                format!(
+                    "right-hand side has length {}, expected {}",
+                    b.len(),
+                    self.n
+                ),
             ));
         }
         let mut work = Matrix::zeros(self.n, 1);
@@ -506,7 +531,11 @@ impl<'a, T: Scalar> LDLTFactor<'a, T> {
     pub fn reconstruct(&self) -> Result<Matrix<T>, Error> {
         let l = self.l();
         let ld = self.ws.mul(l.as_view(), self.d.as_view())?;
-        let rhs = if self.herm { l.adjoint() } else { l.transpose() };
+        let rhs = if self.herm {
+            l.adjoint()
+        } else {
+            l.transpose()
+        };
         let a = self.ws.mul(ld.as_view(), rhs.as_view())?;
         let mut out = Matrix::zeros(self.n, self.n);
         for i in 0..self.n {
@@ -685,8 +714,26 @@ impl<'a, T: Scalar> LUFactor<'a, T> {
             }
         }
         let ad = self.data.as_view().matrix_desc();
-        trsm_desc_matrix(self.ws, &ad, work, T::one(), false, Op::N, true, self.threads)?;
-        trsm_desc_matrix(self.ws, &ad, work, T::one(), true, Op::N, false, self.threads)
+        trsm_desc_matrix(
+            self.ws,
+            &ad,
+            work,
+            T::one(),
+            false,
+            Op::N,
+            true,
+            self.threads,
+        )?;
+        trsm_desc_matrix(
+            self.ws,
+            &ad,
+            work,
+            T::one(),
+            true,
+            Op::N,
+            false,
+            self.threads,
+        )
     }
 
     pub fn solve(&self, b: &Matrix<T>) -> Result<Matrix<T>, Error> {
@@ -723,7 +770,11 @@ impl<'a, T: Scalar> LUFactor<'a, T> {
         if b.len() != self.n {
             return Err(dim_error(
                 "LU.SolveVec",
-                format!("right-hand side has length {}, expected {}", b.len(), self.n),
+                format!(
+                    "right-hand side has length {}, expected {}",
+                    b.len(),
+                    self.n
+                ),
             ));
         }
         let mut work = Matrix::zeros(self.n, 1);
@@ -935,10 +986,7 @@ impl<'a, T: Scalar> QRFactor<'a, T> {
         if self.m < self.n {
             return Err(dim_error(
                 "QR.Solve",
-                format!(
-                    "QR solve requires rows >= cols, got {}x{}",
-                    self.m, self.n
-                ),
+                format!("QR solve requires rows >= cols, got {}x{}", self.m, self.n),
             ));
         }
         let k = self.n;
@@ -993,10 +1041,7 @@ impl<'a, T: Scalar> QRFactor<'a, T> {
         if self.m < self.n {
             return Err(dim_error(
                 "QR.Solve",
-                format!(
-                    "QR solve requires rows >= cols, got {}x{}",
-                    self.m, self.n
-                ),
+                format!("QR solve requires rows >= cols, got {}x{}", self.m, self.n),
             ));
         }
         if b.rows() != self.m {
@@ -1013,16 +1058,17 @@ impl<'a, T: Scalar> QRFactor<'a, T> {
         if self.m < self.n {
             return Err(dim_error(
                 "QR.SolveVec",
-                format!(
-                    "QR solve requires rows >= cols, got {}x{}",
-                    self.m, self.n
-                ),
+                format!("QR solve requires rows >= cols, got {}x{}", self.m, self.n),
             ));
         }
         if b.len() != self.m {
             return Err(dim_error(
                 "QR.SolveVec",
-                format!("right-hand side has length {}, expected {}", b.len(), self.m),
+                format!(
+                    "right-hand side has length {}, expected {}",
+                    b.len(),
+                    self.m
+                ),
             ));
         }
         let mut work = Matrix::zeros(self.m, 1);
@@ -1124,10 +1170,13 @@ impl<T: Scalar> Workspace<T> {
                 at.set(j, i, desc_at::<T>(&ad, i, j).conj());
             }
         }
-        let qr = self.qr_with(at.as_view(), QROptions {
-            pivot: false,
-            threads: opts.threads,
-        })?;
+        let qr = self.qr_with(
+            at.as_view(),
+            QROptions {
+                pivot: false,
+                threads: opts.threads,
+            },
+        )?;
         let info = qr.info;
         let threads = qr.threads;
         Ok(LQFactor {
@@ -1202,10 +1251,7 @@ impl<'a, T: Scalar> LQFactor<'a, T> {
         if self.m > self.n {
             return Err(dim_error(
                 "LQ.Solve",
-                format!(
-                    "LQ solve requires rows <= cols, got {}x{}",
-                    self.m, self.n
-                ),
+                format!("LQ solve requires rows <= cols, got {}x{}", self.m, self.n),
             ));
         }
         let k = self.m;
@@ -1230,7 +1276,16 @@ impl<'a, T: Scalar> LQFactor<'a, T> {
                 top.set(i, j, work.at(i, j));
             }
         }
-        trsm_desc_matrix(self.ws, &ldesc, &mut top, T::one(), false, Op::N, false, self.threads)?;
+        trsm_desc_matrix(
+            self.ws,
+            &ldesc,
+            &mut top,
+            T::one(),
+            false,
+            Op::N,
+            false,
+            self.threads,
+        )?;
         for i in 0..k {
             for j in 0..nrhs {
                 work.set(i, j, top.at(i, j));
@@ -1246,10 +1301,7 @@ impl<'a, T: Scalar> LQFactor<'a, T> {
         if self.m > self.n {
             return Err(dim_error(
                 "LQ.Solve",
-                format!(
-                    "LQ solve requires rows <= cols, got {}x{}",
-                    self.m, self.n
-                ),
+                format!("LQ solve requires rows <= cols, got {}x{}", self.m, self.n),
             ));
         }
         if b.rows() != self.m {
@@ -1265,16 +1317,17 @@ impl<'a, T: Scalar> LQFactor<'a, T> {
         if self.m > self.n {
             return Err(dim_error(
                 "LQ.SolveVec",
-                format!(
-                    "LQ solve requires rows <= cols, got {}x{}",
-                    self.m, self.n
-                ),
+                format!("LQ solve requires rows <= cols, got {}x{}", self.m, self.n),
             ));
         }
         if b.len() != self.m {
             return Err(dim_error(
                 "LQ.SolveVec",
-                format!("right-hand side has length {}, expected {}", b.len(), self.m),
+                format!(
+                    "right-hand side has length {}, expected {}",
+                    b.len(),
+                    self.m
+                ),
             ));
         }
         let mut bm = Matrix::zeros(self.m, 1);

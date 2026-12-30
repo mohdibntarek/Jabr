@@ -144,11 +144,7 @@ pub struct Api<T: Scalar> {
     ) -> c_int,
     pub rotg: unsafe extern "C" fn(*mut T, *const T, *mut T::Real, *mut T) -> c_int,
     pub rotm: Option<
-        unsafe extern "C" fn(
-            *const jabr_vector,
-            *const jabr_vector,
-            *const T::Real,
-        ) -> c_int,
+        unsafe extern "C" fn(*const jabr_vector, *const jabr_vector, *const T::Real) -> c_int,
     >,
     pub rotmg: Option<
         unsafe extern "C" fn(
@@ -211,20 +207,10 @@ pub struct Api<T: Scalar> {
         *const T,
         *const T,
     ) -> c_int,
-    pub trmv: unsafe extern "C" fn(
-        *const jabr_matrix,
-        c_int,
-        c_int,
-        c_int,
-        *const jabr_vector,
-    ) -> c_int,
-    pub trsv: unsafe extern "C" fn(
-        *const jabr_matrix,
-        c_int,
-        c_int,
-        c_int,
-        *const jabr_vector,
-    ) -> c_int,
+    pub trmv:
+        unsafe extern "C" fn(*const jabr_matrix, c_int, c_int, c_int, *const jabr_vector) -> c_int,
+    pub trsv:
+        unsafe extern "C" fn(*const jabr_matrix, c_int, c_int, c_int, *const jabr_vector) -> c_int,
     pub tbmv: unsafe extern "C" fn(
         *const jabr_matrix,
         usize,
@@ -241,22 +227,10 @@ pub struct Api<T: Scalar> {
         c_int,
         *const jabr_vector,
     ) -> c_int,
-    pub tpmv: unsafe extern "C" fn(
-        *mut c_void,
-        usize,
-        c_int,
-        c_int,
-        c_int,
-        *const jabr_vector,
-    ) -> c_int,
-    pub tpsv: unsafe extern "C" fn(
-        *mut c_void,
-        usize,
-        c_int,
-        c_int,
-        c_int,
-        *const jabr_vector,
-    ) -> c_int,
+    pub tpmv:
+        unsafe extern "C" fn(*mut c_void, usize, c_int, c_int, c_int, *const jabr_vector) -> c_int,
+    pub tpsv:
+        unsafe extern "C" fn(*mut c_void, usize, c_int, c_int, c_int, *const jabr_vector) -> c_int,
     pub ger: unsafe extern "C" fn(
         *const jabr_matrix,
         *const jabr_vector,
@@ -527,8 +501,28 @@ macro_rules! impl_scalar {
     };
 }
 
-impl_scalar!(f32, f32, "f32", false, 0.0f32, 1.0f32, |x| x as f32, |x| x, |x: f32| x.abs());
-impl_scalar!(f64, f64, "f64", false, 0.0f64, 1.0f64, |x| x, |x| x, |x: f64| x.abs());
+impl_scalar!(
+    f32,
+    f32,
+    "f32",
+    false,
+    0.0f32,
+    1.0f32,
+    |x| x as f32,
+    |x| x,
+    |x: f32| x.abs()
+);
+impl_scalar!(
+    f64,
+    f64,
+    "f64",
+    false,
+    0.0f64,
+    1.0f64,
+    |x| x,
+    |x| x,
+    |x: f64| x.abs()
+);
 impl_scalar!(
     Complex32,
     f32,

@@ -464,11 +464,7 @@ pub(crate) fn packed_len(n: usize) -> usize {
     n * (n + 1) / 2
 }
 
-pub(crate) fn check_packed<T: Scalar>(
-    op: &'static str,
-    ap: &[T],
-    n: usize,
-) -> Result<(), Error> {
+pub(crate) fn check_packed<T: Scalar>(op: &'static str, ap: &[T], n: usize) -> Result<(), Error> {
     if ap.len() < packed_len(n) {
         return Err(Error::new(
             op,

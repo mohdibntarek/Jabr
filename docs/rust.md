@@ -226,12 +226,22 @@ fn main() -> Result<(), jabr::Error> {
             ..Default::default()
         },
     )?;
-    println!("L^-1 B = [{} {}; {} {}]", xmat.at(0, 0), xmat.at(0, 1), xmat.at(1, 0), xmat.at(1, 1));
+    println!(
+        "L^-1 B = [{} {}; {} {}]",
+        xmat.at(0, 0),
+        xmat.at(0, 1),
+        xmat.at(1, 0),
+        xmat.at(1, 1)
+    );
 
     // LinearAlgebra-style dense factorizations.
     let spd = Matrix::from_slice(&[4.0, 1.0, 0.0, 1.0, 4.0, 1.0, 0.0, 1.0, 4.0], 3, 3)?;
     let chol = ws.cholesky(&spd)?;
-    println!("Cholesky det = {}, L[0,0] = {}", chol.det()?, chol.l().at(0, 0));
+    println!(
+        "Cholesky det = {}, L[0,0] = {}",
+        chol.det()?,
+        chol.l().at(0, 0)
+    );
     let rhs = [1.0, 2.0, 3.0];
     let sol = chol.solve_vec(&rhs)?;
     println!("Cholesky solve = {sol:?}");
@@ -247,7 +257,13 @@ fn main() -> Result<(), jabr::Error> {
     let qr = ws.qr(&a)?;
     let r = qr.r();
     println!("QR R[0,0] = {}", r.at(0, 0));
-    let piv = ws.qr_with(&a, QROptions { pivot: true, ..Default::default() })?;
+    let piv = ws.qr_with(
+        &a,
+        QROptions {
+            pivot: true,
+            ..Default::default()
+        },
+    )?;
     println!("QR pivoted permutation = {:?}", piv.p());
     let lq = ws.lq(&a)?;
     let lq_rec = lq.reconstruct()?;

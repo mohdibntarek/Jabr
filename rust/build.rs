@@ -251,8 +251,7 @@ fn main() {
     let explicit_set = explicit.is_some();
     let explicit_types_raw = env::var("JABR_TYPES").unwrap_or_default();
     let explicit_types = !explicit_types_raw.trim().is_empty();
-    let requested = normalize_types(explicit_types_raw.trim())
-        .expect("invalid JABR_TYPES");
+    let requested = normalize_types(explicit_types_raw.trim()).expect("invalid JABR_TYPES");
     let auto_build = env_flag("JABR_AUTO_BUILD", true);
     let force_rebuild = env_flag("JABR_REBUILD", false);
     let mut ran_build = false;

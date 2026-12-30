@@ -42,22 +42,29 @@ enum class Status : int {
 
 inline const char* status_name(Status s) noexcept {
     switch (s) {
-        case Status::Ok: return "ok";
-        case Status::OutOfMemory: return "out of memory";
-        case Status::DimensionMismatch: return "dimension mismatch";
-        case Status::InvalidThreadCount: return "invalid thread count";
-        case Status::InvalidArgument: return "invalid argument";
-        case Status::Singular: return "singular matrix";
-        case Status::NotPositiveDefinite: return "matrix is not positive definite";
+    case Status::Ok:
+        return "ok";
+    case Status::OutOfMemory:
+        return "out of memory";
+    case Status::DimensionMismatch:
+        return "dimension mismatch";
+    case Status::InvalidThreadCount:
+        return "invalid thread count";
+    case Status::InvalidArgument:
+        return "invalid argument";
+    case Status::Singular:
+        return "singular matrix";
+    case Status::NotPositiveDefinite:
+        return "matrix is not positive definite";
     }
     return "unknown status";
 }
 
 class Error : public std::runtime_error {
-public:
+  public:
     Error(const char* op_, Status status_, std::size_t info_, const std::string& msg)
-        : std::runtime_error(make_message(op_, status_, info_, msg)),
-          op_(op_), status_(status_), info_(info_) {}
+        : std::runtime_error(make_message(op_, status_, info_, msg)), op_(op_), status_(status_),
+          info_(info_) {}
     const char* op() const noexcept { return op_; }
     Status status() const noexcept { return status_; }
     std::size_t info() const noexcept { return info_; }
@@ -66,13 +73,15 @@ public:
         return status_ == Status::NotPositiveDefinite;
     }
 
-private:
+  private:
     static std::string make_message(const char* op, Status status, std::size_t info,
                                     const std::string& msg) {
         std::ostringstream os;
         os << "jabr." << (op ? op : "?") << ": " << status_name(status);
-        if (info != 0) os << " at pivot " << info;
-        if (!msg.empty()) os << ": " << msg;
+        if (info != 0)
+            os << " at pivot " << info;
+        if (!msg.empty())
+            os << ": " << msg;
         return os.str();
     }
     const char* op_;
@@ -104,32 +113,27 @@ struct RawVector {
     std::ptrdiff_t inc;
 };
 
-template <typename T>
-struct ScalarTraits;
+template <typename T> struct ScalarTraits;
 
-template <>
-struct ScalarTraits<float> {
+template <> struct ScalarTraits<float> {
     using Real = float;
     static constexpr const char* tag = "f32";
     static constexpr bool is_complex = false;
 };
 
-template <>
-struct ScalarTraits<double> {
+template <> struct ScalarTraits<double> {
     using Real = double;
     static constexpr const char* tag = "f64";
     static constexpr bool is_complex = false;
 };
 
-template <>
-struct ScalarTraits<std::complex<float>> {
+template <> struct ScalarTraits<std::complex<float>> {
     using Real = float;
     static constexpr const char* tag = "c32";
     static constexpr bool is_complex = true;
 };
 
-template <>
-struct ScalarTraits<std::complex<double>> {
+template <> struct ScalarTraits<std::complex<double>> {
     using Real = double;
     static constexpr const char* tag = "c64";
     static constexpr bool is_complex = true;
@@ -142,7 +146,8 @@ static_assert(sizeof(std::complex<double>) == 2 * sizeof(double),
 
 inline void check_status(int status, const char* op, std::size_t info = 0,
                          const std::string& msg = "") {
-    if (status == 0) return;
+    if (status == 0)
+        return;
     throw Error(op, static_cast<Status>(status), info, msg);
 }
 
@@ -154,12 +159,13 @@ inline std::string trim(std::string s) {
 }
 
 inline std::string normalize_types(const std::string& raw) {
-    const std::array<const char*, 10> all = {
-        "f16", "f32", "f64", "f80", "f128", "c16", "c32", "c64", "c80", "c128"};
+    const std::array<const char*, 10> all = {"f16", "f32", "f64", "f80", "f128",
+                                             "c16", "c32", "c64", "c80", "c128"};
     std::string src = raw.empty() ? std::string("all") : raw;
     std::vector<std::string> out;
     auto add = [&](const std::string& t) {
-        if (std::find(out.begin(), out.end(), t) == out.end()) out.push_back(t);
+        if (std::find(out.begin(), out.end(), t) == out.end())
+            out.push_back(t);
     };
     std::stringstream ss(src);
     std::string part;
@@ -167,9 +173,11 @@ inline std::string normalize_types(const std::string& raw) {
         part = trim(part);
         std::transform(part.begin(), part.end(), part.begin(),
                        [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-        if (part.empty()) continue;
+        if (part.empty())
+            continue;
         if (part == "all" || part == "*") {
-            for (auto* t : all) add(t);
+            for (auto* t : all)
+                add(t);
             continue;
         }
         if (std::find_if(all.begin(), all.end(), [&](const char* t) { return part == t; }) ==
@@ -185,7 +193,8 @@ inline std::string normalize_types(const std::string& raw) {
     }
     std::string joined;
     for (std::size_t i = 0; i < out.size(); ++i) {
-        if (i) joined += ',';
+        if (i)
+            joined += ',';
         joined += out[i];
     }
     return joined;
@@ -200,9 +209,12 @@ inline bool env_flag(const char* name, bool default_value) {
     std::string v = trim(env_string(name));
     std::transform(v.begin(), v.end(), v.begin(),
                    [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-    if (v.empty()) return default_value;
-    if (v == "1" || v == "true" || v == "yes" || v == "on") return true;
-    if (v == "0" || v == "false" || v == "no" || v == "off") return false;
+    if (v.empty())
+        return default_value;
+    if (v == "1" || v == "true" || v == "yes" || v == "on")
+        return true;
+    if (v == "0" || v == "false" || v == "no" || v == "off")
+        return false;
     return default_value;
 }
 
@@ -220,7 +232,8 @@ inline std::string find_lib_in_dir(const std::filesystem::path& dir) {
     std::error_code ec;
     for (const auto& name : lib_names()) {
         auto p = dir / name;
-        if (std::filesystem::is_regular_file(p, ec)) return p.string();
+        if (std::filesystem::is_regular_file(p, ec))
+            return p.string();
     }
     return "";
 }
@@ -234,7 +247,8 @@ inline std::filesystem::path find_native_dir() {
     if (const char* env = std::getenv("JABR_NATIVE_DIR")) {
         if (*env) {
             std::filesystem::path p(env);
-            if (is_native_dir(p)) return p;
+            if (is_native_dir(p))
+                return p;
         }
     }
     std::error_code ec;
@@ -242,18 +256,24 @@ inline std::filesystem::path find_native_dir() {
     if (!ec) {
         std::filesystem::path p = here.parent_path();
         for (int i = 0; i < 8 && !p.empty(); ++i) {
-            if (is_native_dir(p / "native")) return p / "native";
-            if (p.filename() == "native" && is_native_dir(p)) return p;
+            if (is_native_dir(p / "native"))
+                return p / "native";
+            if (p.filename() == "native" && is_native_dir(p))
+                return p;
             auto parent = p.parent_path();
-            if (parent == p) break;
+            if (parent == p)
+                break;
             p = parent;
         }
     }
     std::filesystem::path cwd = std::filesystem::current_path(ec);
     if (!ec) {
-        if (is_native_dir(cwd / "native")) return cwd / "native";
-        if (is_native_dir(cwd.parent_path() / "native")) return cwd.parent_path() / "native";
-        if (is_native_dir(cwd)) return cwd;
+        if (is_native_dir(cwd / "native"))
+            return cwd / "native";
+        if (is_native_dir(cwd.parent_path() / "native"))
+            return cwd.parent_path() / "native";
+        if (is_native_dir(cwd))
+            return cwd;
     }
     return {};
 }
@@ -264,7 +284,8 @@ inline std::filesystem::file_time_type newest_mtime(const std::filesystem::path&
     std::error_code ec;
     auto consider = [&](const std::filesystem::path& p) {
         auto t = std::filesystem::last_write_time(p, ec);
-        if (!ec && t > newest) newest = t;
+        if (!ec && t > newest)
+            newest = t;
     };
     consider(native / "build.zig");
     consider(native / "include" / "jabr.h");
@@ -284,17 +305,21 @@ inline std::filesystem::file_time_type newest_mtime(const std::filesystem::path&
 inline bool lib_usable(const std::filesystem::path& native, const std::filesystem::path& lib,
                        const std::string& spec, bool explicit_types) {
     std::error_code ec;
-    if (!std::filesystem::is_regular_file(lib, ec)) return false;
+    if (!std::filesystem::is_regular_file(lib, ec))
+        return false;
     if (explicit_types) {
         auto marker = lib.parent_path() / ".jabr-types";
         std::ifstream in(marker);
-        if (!in) return false;
+        if (!in)
+            return false;
         std::string content;
         std::getline(in, content);
-        if (trim(content) != spec) return false;
+        if (trim(content) != spec)
+            return false;
     }
     auto libTime = std::filesystem::last_write_time(lib, ec);
-    if (ec) return false;
+    if (ec)
+        return false;
     return !(libTime < newest_mtime(native));
 }
 
@@ -302,7 +327,8 @@ inline std::string shell_quote(const std::string& s) {
 #ifdef _WIN32
     std::string out = "\"";
     for (char c : s) {
-        if (c == '"') out += '\\';
+        if (c == '"')
+            out += '\\';
         out += c;
     }
     out += '"';
@@ -310,8 +336,10 @@ inline std::string shell_quote(const std::string& s) {
 #else
     std::string out = "'";
     for (char c : s) {
-        if (c == '\'') out += "'\\''";
-        else out += c;
+        if (c == '\'')
+            out += "'\\''";
+        else
+            out += c;
     }
     out += '\'';
     return out;
@@ -334,7 +362,8 @@ inline CommandResult run_shell(const std::string& command) {
         return {127, "could not start shell command"};
     }
     char buf[4096];
-    while (std::fgets(buf, sizeof(buf), pipe)) out += buf;
+    while (std::fgets(buf, sizeof(buf), pipe))
+        out += buf;
 #ifdef _WIN32
     int raw = _pclose(pipe);
     return {raw, out};
@@ -342,8 +371,10 @@ inline CommandResult run_shell(const std::string& command) {
     int raw = pclose(pipe);
     int code = 1;
     if (raw != -1) {
-        if (WIFEXITED(raw)) code = WEXITSTATUS(raw);
-        else code = 128 + (WIFSIGNALED(raw) ? WTERMSIG(raw) : 0);
+        if (WIFEXITED(raw))
+            code = WEXITSTATUS(raw);
+        else
+            code = 128 + (WIFSIGNALED(raw) ? WTERMSIG(raw) : 0);
     }
     return {code, out};
 #endif
@@ -352,7 +383,8 @@ inline CommandResult run_shell(const std::string& command) {
 inline std::filesystem::path build_native(const std::filesystem::path& native,
                                           const std::string& spec) {
     std::string zig = env_string("JABR_ZIG");
-    if (zig.empty()) zig = "zig";
+    if (zig.empty())
+        zig = "zig";
     std::string cmd;
 #ifdef _WIN32
     cmd = "cd /d " + shell_quote(native.string()) + " && " + shell_quote(zig) +
@@ -392,7 +424,8 @@ inline std::string resolve_library_path() {
                 }
                 return found;
             }
-            if (std::filesystem::is_regular_file(p, ec)) return p.string();
+            if (std::filesystem::is_regular_file(p, ec))
+                return p.string();
             throw Error("load", Status::InvalidArgument, 0,
                         "JABR_LIB=" + p.string() + " does not exist");
         }
@@ -420,11 +453,13 @@ inline std::string resolve_library_path() {
         try {
             return build_native(native, spec).string();
         } catch (const Error&) {
-            if (!existing.empty()) return existing;
+            if (!existing.empty())
+                return existing;
             throw;
         }
     }
-    if (!existing.empty()) return existing;
+    if (!existing.empty())
+        return existing;
     throw Error("load", Status::InvalidArgument, 0,
                 "libjabr was not found in " + libdir.string() +
                     "; build `zig build lib` in native/, set JABR_LIB, or enable JABR_AUTO_BUILD");
@@ -435,8 +470,8 @@ inline void* open_library(const std::string& path) {
     HMODULE h = LoadLibraryA(path.c_str());
     if (!h) {
         throw Error("load", Status::InvalidArgument, 0,
-                    "could not load " + path + " (Windows error " +
-                        std::to_string(GetLastError()) + ")");
+                    "could not load " + path + " (Windows error " + std::to_string(GetLastError()) +
+                        ")");
     }
     return reinterpret_cast<void*>(h);
 #else
@@ -452,15 +487,13 @@ inline void* open_library(const std::string& path) {
 
 inline void* library_symbol(void* handle, const char* name) {
 #ifdef _WIN32
-    return reinterpret_cast<void*>(
-        GetProcAddress(static_cast<HMODULE>(handle), name));
+    return reinterpret_cast<void*>(GetProcAddress(static_cast<HMODULE>(handle), name));
 #else
     return dlsym(handle, name);
 #endif
 }
 
-template <typename Fn>
-inline Fn load_symbol(void* handle, const std::string& name) {
+template <typename Fn> inline Fn load_symbol(void* handle, const std::string& name) {
     void* p = library_symbol(handle, name.c_str());
     if (!p) {
         throw Error("load", Status::InvalidArgument, 0,
@@ -481,9 +514,7 @@ struct Library {
     std::size_t (*scalar_align)(const char*) = nullptr;
     const char* (*status_string)(int) = nullptr;
 
-    bool has_type_name(const std::string& name) const {
-        return has_type(name.c_str()) != 0;
-    }
+    bool has_type_name(const std::string& name) const { return has_type(name.c_str()) != 0; }
 };
 
 inline Library load_library_impl() {
@@ -496,14 +527,12 @@ inline Library load_library_impl() {
         lib.scalar_size = load_symbol<std::size_t (*)(const char*)>(lib.handle, "jabr_scalar_size");
         lib.scalar_align =
             load_symbol<std::size_t (*)(const char*)>(lib.handle, "jabr_scalar_align");
-        lib.status_string =
-            load_symbol<const char* (*)(int)>(lib.handle, "jabr_status_string");
+        lib.status_string = load_symbol<const char* (*)(int)>(lib.handle, "jabr_status_string");
         int v = lib.version();
         if (v != ABI_VERSION) {
             throw Error("load", Status::InvalidArgument, 0,
-                        lib.path + " has ABI version " + std::to_string(v) +
-                            "; expected " + std::to_string(ABI_VERSION) +
-                            " (rebuild with `zig build lib`)");
+                        lib.path + " has ABI version " + std::to_string(v) + "; expected " +
+                            std::to_string(ABI_VERSION) + " (rebuild with `zig build lib`)");
         }
     } catch (...) {
         throw;
@@ -516,8 +545,7 @@ inline const Library& library() {
     return lib;
 }
 
-template <typename T>
-struct Api {
+template <typename T> struct Api {
     using R = typename ScalarTraits<T>::Real;
     using Mat = RawMatrix;
     using Vec = RawVector;
@@ -528,16 +556,14 @@ struct Api {
 
     int (*gemm)(void*, const Mat*, const Mat*, int, const Mat*, int, const T*, const T*,
                 std::size_t) = nullptr;
-    int (*rankk)(void*, const Mat*, int, int, const Mat*, int, const Mat*, int, const T*,
-                 const T*, std::size_t) = nullptr;
-    int (*symm)(void*, const Mat*, const Mat*, int, int, int, const Mat*, int, const T*,
-                const T*, int, std::size_t) = nullptr;
-    int (*trmm)(void*, const Mat*, int, int, int, const Mat*, const T*, int,
-                std::size_t) = nullptr;
-    int (*trsm)(void*, const Mat*, int, int, int, const Mat*, const T*, int,
-                std::size_t) = nullptr;
-    int (*gemmt)(void*, const Mat*, int, const Mat*, int, const Mat*, int, const T*,
-                 const T*, std::size_t) = nullptr;
+    int (*rankk)(void*, const Mat*, int, int, const Mat*, int, const Mat*, int, const T*, const T*,
+                 std::size_t) = nullptr;
+    int (*symm)(void*, const Mat*, const Mat*, int, int, int, const Mat*, int, const T*, const T*,
+                int, std::size_t) = nullptr;
+    int (*trmm)(void*, const Mat*, int, int, int, const Mat*, const T*, int, std::size_t) = nullptr;
+    int (*trsm)(void*, const Mat*, int, int, int, const Mat*, const T*, int, std::size_t) = nullptr;
+    int (*gemmt)(void*, const Mat*, int, const Mat*, int, const Mat*, int, const T*, const T*,
+                 std::size_t) = nullptr;
 
     int (*dotu)(const Vec*, const Vec*, T*) = nullptr;
     int (*dotc)(const Vec*, const Vec*, T*) = nullptr;
@@ -573,8 +599,8 @@ struct Api {
     int (*spr)(void*, std::size_t, int, int, const Vec*, const T*) = nullptr;
     int (*syr2)(const Mat*, int, int, const Vec*, const Vec*, const T*) = nullptr;
     int (*spr2)(void*, std::size_t, int, int, const Vec*, const Vec*, const T*) = nullptr;
-    int (*spmm)(void*, std::size_t, int, int, int, const Mat*, const Mat*, const T*,
-                const T*, int) = nullptr;
+    int (*spmm)(void*, std::size_t, int, int, int, const Mat*, const Mat*, const T*, const T*,
+                int) = nullptr;
     int (*tpmm)(void*, std::size_t, int, int, int, const Mat*, const T*, int) = nullptr;
     int (*tpsm)(void*, std::size_t, int, int, int, const Mat*, const T*, int) = nullptr;
 
@@ -595,8 +621,7 @@ inline std::string symbol_prefix(const char* tag) {
     return std::string("jabr_") + tag + "_";
 }
 
-template <typename T>
-inline const Api<T>& api() {
+template <typename T> inline const Api<T>& api() {
     static const Api<T> instance = [] {
         const Library& lib = library();
         const char* tag = ScalarTraits<T>::tag;
@@ -611,7 +636,8 @@ inline const Api<T>& api() {
         const std::string p = symbol_prefix(tag);
         void* h = lib.handle;
         a.workspace_create = load_symbol<decltype(a.workspace_create)>(h, p + "workspace_create");
-        a.workspace_destroy = load_symbol<decltype(a.workspace_destroy)>(h, p + "workspace_destroy");
+        a.workspace_destroy =
+            load_symbol<decltype(a.workspace_destroy)>(h, p + "workspace_destroy");
         a.workspace_max_threads =
             load_symbol<decltype(a.workspace_max_threads)>(h, p + "workspace_max_threads");
         a.gemm = load_symbol<decltype(a.gemm)>(h, p + "gemm");
@@ -655,20 +681,18 @@ inline const Api<T>& api() {
         a.spmm = load_symbol<decltype(a.spmm)>(h, p + "spmm");
         a.tpmm = load_symbol<decltype(a.tpmm)>(h, p + "tpmm");
         a.tpsm = load_symbol<decltype(a.tpsm)>(h, p + "tpsm");
-        a.cholesky_factor =
-            load_symbol<decltype(a.cholesky_factor)>(h, p + "cholesky_factor");
+        a.cholesky_factor = load_symbol<decltype(a.cholesky_factor)>(h, p + "cholesky_factor");
         a.lu_factor_0b = load_symbol<decltype(a.lu_factor_0b)>(h, p + "lu_factor_0b");
         a.qr_factor_0b = load_symbol<decltype(a.qr_factor_0b)>(h, p + "qr_factor_0b");
         a.ldlt_factor_0b = load_symbol<decltype(a.ldlt_factor_0b)>(h, p + "ldlt_factor_0b");
-        a.ldlt_unpivoted_factor_0b = load_symbol<decltype(a.ldlt_unpivoted_factor_0b)>(
-            h, p + "ldlt_unpivoted_factor_0b");
+        a.ldlt_unpivoted_factor_0b =
+            load_symbol<decltype(a.ldlt_unpivoted_factor_0b)>(h, p + "ldlt_unpivoted_factor_0b");
         return a;
     }();
     return instance;
 }
 
-template <typename T>
-inline T conj_value(T x) {
+template <typename T> inline T conj_value(T x) {
     if constexpr (ScalarTraits<T>::is_complex) {
         return std::conj(x);
     } else {
@@ -676,7 +700,7 @@ inline T conj_value(T x) {
     }
 }
 
-}  // namespace detail
-}  // namespace jabr
+} // namespace detail
+} // namespace jabr
 
-#endif  // JABR_CPP_DETAIL_ABI_HPP
+#endif // JABR_CPP_DETAIL_ABI_HPP

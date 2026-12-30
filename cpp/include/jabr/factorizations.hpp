@@ -14,8 +14,7 @@ namespace jabr {
 namespace detail {
 
 template <typename T>
-inline Matrix<T> from_col_major_buf(const std::vector<T>& buf, std::size_t rows,
-                                    std::size_t cols) {
+inline Matrix<T> from_col_major_buf(const std::vector<T>& buf, std::size_t rows, std::size_t cols) {
     Matrix<T> out(static_cast<typename Matrix<T>::Index>(rows),
                   static_cast<typename Matrix<T>::Index>(cols));
     const std::size_t ld = rows == 0 ? 1 : rows;
@@ -55,9 +54,11 @@ inline void apply_qr_reflector(Matrix<T>& y, std::size_t idx, const Matrix<T>& d
                                const std::vector<T>& tau) {
     using Index = typename Matrix<T>::Index;
     const T t = tau[idx];
-    if (t == T{}) return;
+    if (t == T{})
+        return;
     const std::size_t m = static_cast<std::size_t>(y.rows());
-    if (idx >= m) return;
+    if (idx >= m)
+        return;
     const std::size_t nr = m - idx;
     std::vector<T> v(nr, T{});
     v[0] = T(1);
@@ -79,30 +80,27 @@ inline void apply_qr_reflector(Matrix<T>& y, std::size_t idx, const Matrix<T>& d
         }
 }
 
-template <typename T>
-inline Matrix<T> make_row_major_copy(const Matrix<T>& m) {
+template <typename T> inline Matrix<T> make_row_major_copy(const Matrix<T>& m) {
     return m;
 }
 
-}  // namespace detail
+} // namespace detail
 
 // ===========================================================================
 // Cholesky factorization
 // ===========================================================================
 
-template <typename T>
-class CholeskyFactor {
-public:
+template <typename T> class CholeskyFactor {
+  public:
     using Real = typename detail::ScalarTraits<T>::Real;
     using Index = typename Matrix<T>::Index;
 
     explicit CholeskyFactor(const Matrix<T>& A) : CholeskyFactor(A, default_workspace<T>()) {}
     CholeskyFactor(const Matrix<T>& A, Workspace<T>& ws, bool lower = false, bool check = true,
-        std::size_t threads = 1)
+                   std::size_t threads = 1)
         : ws_(&ws), n_(static_cast<std::size_t>(A.rows())), threads_(threads == 0 ? 1 : threads) {
         if (A.rows() != A.cols()) {
-            throw Error("Cholesky", Status::DimensionMismatch, 0,
-                        "input must be square");
+            throw Error("Cholesky", Status::DimensionMismatch, 0, "input must be square");
         }
         const std::size_t n = n_;
         std::vector<T> raw(n * n, T{});
@@ -149,10 +147,12 @@ public:
                         "right-hand side has wrong length");
         }
         Matrix<T> work(static_cast<Index>(n_), 1);
-        for (std::size_t i = 0; i < n_; ++i) work(static_cast<Index>(i), 0) = b(static_cast<Index>(i));
+        for (std::size_t i = 0; i < n_; ++i)
+            work(static_cast<Index>(i), 0) = b(static_cast<Index>(i));
         solveWork(work);
         Vector<T> out(static_cast<Index>(n_));
-        for (std::size_t i = 0; i < n_; ++i) out(static_cast<Index>(i)) = work(static_cast<Index>(i), 0);
+        for (std::size_t i = 0; i < n_; ++i)
+            out(static_cast<Index>(i)) = work(static_cast<Index>(i), 0);
         return out;
     }
 
@@ -168,7 +168,7 @@ public:
         return d * d;
     }
 
-private:
+  private:
     void solveWork(Matrix<T>& work) const {
         const detail::RawMatrix ad = Workspace<T>::matrix_desc(data_);
         detail::trsm_desc(*ws_, ad, work, T(1), false, Op::N, false, threads_);
@@ -187,14 +187,13 @@ private:
 // LDLT
 // ===========================================================================
 
-template <typename T>
-class LDLTFactor {
-public:
+template <typename T> class LDLTFactor {
+  public:
     using Index = typename Matrix<T>::Index;
 
     explicit LDLTFactor(const Matrix<T>& A) : LDLTFactor(A, default_workspace<T>()) {}
     LDLTFactor(const Matrix<T>& A, Workspace<T>& ws, bool lower = false, bool unpivoted = false,
-         bool check = true, std::size_t threads = 1)
+               bool check = true, std::size_t threads = 1)
         : ws_(&ws), n_(static_cast<std::size_t>(A.rows())), threads_(threads == 0 ? 1 : threads) {
         if (A.rows() != A.cols()) {
             throw Error("LDLT", Status::DimensionMismatch, 0, "input must be square");
@@ -208,7 +207,8 @@ public:
         detail::RawMatrix dd = detail::col_major_desc(draw, n, n);
         std::vector<std::size_t> perm(n, 0);
         perm_.resize(n);
-        for (std::size_t i = 0; i < n; ++i) perm_[i] = i;
+        for (std::size_t i = 0; i < n; ++i)
+            perm_[i] = i;
         std::vector<unsigned char> block2(n, 0);
         std::size_t info = 0;
         int status;
@@ -217,16 +217,18 @@ public:
                 ws_->handle(), &ad, &ld, &dd, perm.data(), block2.data(), lower ? 0 : 1,
                 herm_ ? 1 : 0, check ? 1 : 0, threads_, &info);
         } else {
-            status = ws_->api().ldlt_factor_0b(
-                ws_->handle(), &ad, &ld, &dd, perm.data(), block2.data(), lower ? 0 : 1,
-                herm_ ? 1 : 0, check ? 1 : 0, threads_, &info);
+            status = ws_->api().ldlt_factor_0b(ws_->handle(), &ad, &ld, &dd, perm.data(),
+                                               block2.data(), lower ? 0 : 1, herm_ ? 1 : 0,
+                                               check ? 1 : 0, threads_, &info);
         }
         detail::check_status(status, "LDLT", info);
         lraw_ = detail::from_col_major_buf(lraw, n, n);
         d_ = detail::from_col_major_buf(draw, n, n);
-        for (std::size_t i = 0; i < n; ++i) perm_[i] = perm[i];
+        for (std::size_t i = 0; i < n; ++i)
+            perm_[i] = perm[i];
         block2_.resize(n);
-        for (std::size_t i = 0; i < n; ++i) block2_[i] = block2[i] != 0;
+        for (std::size_t i = 0; i < n; ++i)
+            block2_[i] = block2[i] != 0;
         info_ = info;
     }
 
@@ -258,10 +260,12 @@ public:
         if (static_cast<std::size_t>(b.size()) != n_)
             throw Error("LDLT.Solve", Status::DimensionMismatch, 0, "wrong RHS length");
         Matrix<T> work(static_cast<Index>(n_), 1);
-        for (std::size_t i = 0; i < n_; ++i) work(static_cast<Index>(i), 0) = b(static_cast<Index>(i));
+        for (std::size_t i = 0; i < n_; ++i)
+            work(static_cast<Index>(i), 0) = b(static_cast<Index>(i));
         Matrix<T> out = solveWork(work);
         Vector<T> v(static_cast<Index>(n_));
-        for (std::size_t i = 0; i < n_; ++i) v(static_cast<Index>(i)) = out(static_cast<Index>(i), 0);
+        for (std::size_t i = 0; i < n_; ++i)
+            v(static_cast<Index>(i)) = out(static_cast<Index>(i), 0);
         return v;
     }
 
@@ -297,7 +301,7 @@ public:
         return d;
     }
 
-private:
+  private:
     void solveD(Matrix<T>& work) const {
         std::size_t k = 0;
         while (k < n_) {
@@ -343,20 +347,19 @@ private:
         Matrix<T> work = input;
         bool permuted = false;
         for (std::size_t i = 0; i < n_; ++i)
-            if (perm_[i] != i) permuted = true;
+            if (perm_[i] != i)
+                permuted = true;
         if (permuted) {
             Matrix<T> pw(static_cast<Index>(n_), work.cols());
             for (std::size_t i = 0; i < n_; ++i)
                 for (Index j = 0; j < work.cols(); ++j)
-                    pw(static_cast<Index>(i), j) =
-                        work(static_cast<Index>(perm_[i]), j);
+                    pw(static_cast<Index>(i), j) = work(static_cast<Index>(perm_[i]), j);
             work = pw;
         }
         const detail::RawMatrix ldesc = Workspace<T>::matrix_desc(lraw_);
         detail::trsm_desc(*ws_, ldesc, work, T(1), false, Op::N, true, threads_);
         solveD(work);
-        detail::trsm_desc(*ws_, ldesc, work, T(1), false,
-                          herm_ ? Op::C : Op::T, true, threads_);
+        detail::trsm_desc(*ws_, ldesc, work, T(1), false, herm_ ? Op::C : Op::T, true, threads_);
         if (permuted) {
             Matrix<T> out(static_cast<Index>(n_), work.cols());
             for (std::size_t i = 0; i < n_; ++i)
@@ -382,16 +385,14 @@ private:
 // LU
 // ===========================================================================
 
-template <typename T>
-class LUFactor {
-public:
+template <typename T> class LUFactor {
+  public:
     using Index = typename Matrix<T>::Index;
 
     explicit LUFactor(const Matrix<T>& A) : LUFactor(A, default_workspace<T>()) {}
-    LUFactor(const Matrix<T>& A, Workspace<T>& ws, bool check = true,
-                 std::size_t threads = 1)
-        : ws_(&ws), m_(static_cast<std::size_t>(A.rows())),
-          n_(static_cast<std::size_t>(A.cols())), threads_(threads == 0 ? 1 : threads) {
+    LUFactor(const Matrix<T>& A, Workspace<T>& ws, bool check = true, std::size_t threads = 1)
+        : ws_(&ws), m_(static_cast<std::size_t>(A.rows())), n_(static_cast<std::size_t>(A.cols())),
+          threads_(threads == 0 ? 1 : threads) {
         const std::size_t m = m_, n = n_, k = std::min(m, n);
         std::vector<T> raw(m * n, T{});
         detail::RawMatrix ad = Workspace<T>::matrix_desc(A);
@@ -404,7 +405,8 @@ public:
         data_ = detail::from_col_major_buf(raw, m, n);
         piv_ = piv;
         p_.resize(m);
-        for (std::size_t i = 0; i < m; ++i) p_[i] = i;
+        for (std::size_t i = 0; i < m; ++i)
+            p_[i] = i;
         for (std::size_t i = 0; i < k; ++i) {
             if (piv_[i] >= m)
                 throw Error("LU", Status::InvalidArgument, 0, "invalid pivot");
@@ -426,7 +428,8 @@ public:
         Matrix<T> out(static_cast<Index>(m_), static_cast<Index>(k));
         for (std::size_t i = 0; i < m_; ++i)
             for (std::size_t j = 0; j < k; ++j) {
-                if (i == j) out(static_cast<Index>(i), static_cast<Index>(j)) = T(1);
+                if (i == j)
+                    out(static_cast<Index>(i), static_cast<Index>(j)) = T(1);
                 else if (i > j)
                     out(static_cast<Index>(i), static_cast<Index>(j)) =
                         data_(static_cast<Index>(i), static_cast<Index>(j));
@@ -460,16 +463,16 @@ public:
         if (static_cast<std::size_t>(b.size()) != n_)
             throw Error("LU.Solve", Status::DimensionMismatch, 0, "wrong RHS length");
         Matrix<T> work(static_cast<Index>(n_), 1);
-        for (std::size_t i = 0; i < n_; ++i) work(static_cast<Index>(i), 0) = b(static_cast<Index>(i));
+        for (std::size_t i = 0; i < n_; ++i)
+            work(static_cast<Index>(i), 0) = b(static_cast<Index>(i));
         solveWork(work);
         Vector<T> out(static_cast<Index>(n_));
-        for (std::size_t i = 0; i < n_; ++i) out(static_cast<Index>(i)) = work(static_cast<Index>(i), 0);
+        for (std::size_t i = 0; i < n_; ++i)
+            out(static_cast<Index>(i)) = work(static_cast<Index>(i), 0);
         return out;
     }
 
-    Matrix<T> inv() const {
-        return solve(Matrix<T>::identity(static_cast<Index>(n_)));
-    }
+    Matrix<T> inv() const { return solve(Matrix<T>::identity(static_cast<Index>(n_))); }
 
     Matrix<T> reconstruct() const {
         Matrix<T> lu = ws_->mul(L(), U());
@@ -490,12 +493,14 @@ public:
         std::size_t parity = 0;
         for (std::size_t i = 0; i < p_.size(); ++i)
             for (std::size_t j = i + 1; j < p_.size(); ++j)
-                if (p_[i] > p_[j]) parity ^= 1;
-        if (parity) d = -d;
+                if (p_[i] > p_[j])
+                    parity ^= 1;
+        if (parity)
+            d = -d;
         return d;
     }
 
-private:
+  private:
     void solveWork(Matrix<T>& work) const {
         for (std::size_t i = 0; i < n_; ++i) {
             std::size_t q = piv_[i];
@@ -526,18 +531,14 @@ private:
 // QR
 // ===========================================================================
 
-template <typename T>
-class QRFactor {
-public:
+template <typename T> class QRFactor {
+  public:
     using Index = typename Matrix<T>::Index;
 
-    explicit QRFactor(const Matrix<T>& A)
-        : QRFactor(A, default_workspace<T>(), false, 1) {}
-    QRFactor(const Matrix<T>& A, Workspace<T>& ws, bool pivot = false,
-             std::size_t threads = 1)
-        : ws_(&ws), m_(static_cast<std::size_t>(A.rows())),
-          n_(static_cast<std::size_t>(A.cols())), pivoted_(pivot),
-          threads_(threads == 0 ? 1 : threads) {
+    explicit QRFactor(const Matrix<T>& A) : QRFactor(A, default_workspace<T>(), false, 1) {}
+    QRFactor(const Matrix<T>& A, Workspace<T>& ws, bool pivot = false, std::size_t threads = 1)
+        : ws_(&ws), m_(static_cast<std::size_t>(A.rows())), n_(static_cast<std::size_t>(A.cols())),
+          pivoted_(pivot), threads_(threads == 0 ? 1 : threads) {
         const std::size_t m = m_, n = n_, k = std::min(m, n);
         std::vector<T> raw(m * n, T{});
         detail::RawMatrix ad = Workspace<T>::matrix_desc(A);
@@ -545,8 +546,8 @@ public:
         tau_.assign(k, T{});
         piv_.assign(n, 0);
         std::size_t info = 0;
-        int status = ws_->api().qr_factor_0b(ws_->handle(), &ad, &od, tau_.data(),
-                                             piv_.data(), pivot ? 1 : 0, threads_, &info);
+        int status = ws_->api().qr_factor_0b(ws_->handle(), &ad, &od, tau_.data(), piv_.data(),
+                                             pivot ? 1 : 0, threads_, &info);
         detail::check_status(status, "QR", info);
         data_ = detail::from_col_major_buf(raw, m, n);
         info_ = info;
@@ -579,8 +580,7 @@ public:
 
     Matrix<T> solve(const Matrix<T>& b) const {
         if (m_ < n_)
-            throw Error("QR.Solve", Status::DimensionMismatch, 0,
-                        "QR solve requires rows >= cols");
+            throw Error("QR.Solve", Status::DimensionMismatch, 0, "QR solve requires rows >= cols");
         if (static_cast<std::size_t>(b.rows()) != m_)
             throw Error("QR.Solve", Status::DimensionMismatch, 0, "wrong RHS rows");
         Matrix<T> work = b;
@@ -589,15 +589,16 @@ public:
 
     Vector<T> solve(const Vector<T>& b) const {
         if (m_ < n_)
-            throw Error("QR.Solve", Status::DimensionMismatch, 0,
-                        "QR solve requires rows >= cols");
+            throw Error("QR.Solve", Status::DimensionMismatch, 0, "QR solve requires rows >= cols");
         if (static_cast<std::size_t>(b.size()) != m_)
             throw Error("QR.Solve", Status::DimensionMismatch, 0, "wrong RHS length");
         Matrix<T> work(static_cast<Index>(m_), 1);
-        for (std::size_t i = 0; i < m_; ++i) work(static_cast<Index>(i), 0) = b(static_cast<Index>(i));
+        for (std::size_t i = 0; i < m_; ++i)
+            work(static_cast<Index>(i), 0) = b(static_cast<Index>(i));
         Matrix<T> out = solveWork(work);
         Vector<T> v(static_cast<Index>(n_));
-        for (std::size_t i = 0; i < n_; ++i) v(static_cast<Index>(i)) = out(static_cast<Index>(i), 0);
+        for (std::size_t i = 0; i < n_; ++i)
+            v(static_cast<Index>(i)) = out(static_cast<Index>(i), 0);
         return v;
     }
 
@@ -606,7 +607,8 @@ public:
         Matrix<T> q = qCols(k);
         Matrix<T> r = R();
         Matrix<T> a = ws_->mul(q, r);
-        if (!pivoted_) return a;
+        if (!pivoted_)
+            return a;
         Matrix<T> out(static_cast<Index>(m_), static_cast<Index>(n_));
         for (std::size_t i = 0; i < m_; ++i)
             for (std::size_t j = 0; j < n_; ++j) {
@@ -625,20 +627,24 @@ public:
         bool neg = false;
         for (std::size_t i = 0; i < n_; ++i) {
             d *= data_(static_cast<Index>(i), static_cast<Index>(i));
-            if (tau_[i] != T{}) neg = !neg;
+            if (tau_[i] != T{})
+                neg = !neg;
         }
         if (pivoted_) {
             std::size_t parity = 0;
             for (std::size_t i = 0; i < piv_.size(); ++i)
                 for (std::size_t j = i + 1; j < piv_.size(); ++j)
-                    if (piv_[i] > piv_[j]) parity ^= 1;
-            if (parity) neg = !neg;
+                    if (piv_[i] > piv_[j])
+                        parity ^= 1;
+            if (parity)
+                neg = !neg;
         }
-        if (neg) d = -d;
+        if (neg)
+            d = -d;
         return d;
     }
 
-protected:
+  protected:
     Matrix<T> qCols(std::size_t cols) const {
         Matrix<T> q(static_cast<Index>(m_), static_cast<Index>(cols));
         for (std::size_t i = 0; i < cols && i < m_; ++i)
@@ -695,16 +701,14 @@ protected:
 // LQ
 // ===========================================================================
 
-template <typename T>
-class LQFactor {
-public:
+template <typename T> class LQFactor {
+  public:
     using Index = typename Matrix<T>::Index;
 
     explicit LQFactor(const Matrix<T>& A) : LQFactor(A, default_workspace<T>()) {}
     LQFactor(const Matrix<T>& A, Workspace<T>& ws, std::size_t threads = 1)
-        : ws_(&ws), m_(static_cast<std::size_t>(A.rows())),
-          n_(static_cast<std::size_t>(A.cols())), threads_(threads == 0 ? 1 : threads),
-          qr_(A.adjoint(), ws, false, threads_) {
+        : ws_(&ws), m_(static_cast<std::size_t>(A.rows())), n_(static_cast<std::size_t>(A.cols())),
+          threads_(threads == 0 ? 1 : threads), qr_(A.adjoint(), ws, false, threads_) {
         info_ = qr_.info_;
     }
 
@@ -738,8 +742,7 @@ public:
 
     Matrix<T> solve(const Matrix<T>& b) const {
         if (m_ > n_)
-            throw Error("LQ.Solve", Status::DimensionMismatch, 0,
-                        "LQ solve requires rows <= cols");
+            throw Error("LQ.Solve", Status::DimensionMismatch, 0, "LQ solve requires rows <= cols");
         if (static_cast<std::size_t>(b.rows()) != m_)
             throw Error("LQ.Solve", Status::DimensionMismatch, 0, "wrong RHS rows");
         return solveImpl(b);
@@ -747,15 +750,16 @@ public:
 
     Vector<T> solve(const Vector<T>& b) const {
         if (m_ > n_)
-            throw Error("LQ.Solve", Status::DimensionMismatch, 0,
-                        "LQ solve requires rows <= cols");
+            throw Error("LQ.Solve", Status::DimensionMismatch, 0, "LQ solve requires rows <= cols");
         if (static_cast<std::size_t>(b.size()) != m_)
             throw Error("LQ.Solve", Status::DimensionMismatch, 0, "wrong RHS length");
         Matrix<T> bm(static_cast<Index>(m_), 1);
-        for (std::size_t i = 0; i < m_; ++i) bm(static_cast<Index>(i), 0) = b(static_cast<Index>(i));
+        for (std::size_t i = 0; i < m_; ++i)
+            bm(static_cast<Index>(i), 0) = b(static_cast<Index>(i));
         Matrix<T> out = solveImpl(bm);
         Vector<T> v(static_cast<Index>(n_));
-        for (std::size_t i = 0; i < n_; ++i) v(static_cast<Index>(i)) = out(static_cast<Index>(i), 0);
+        for (std::size_t i = 0; i < n_; ++i)
+            v(static_cast<Index>(i)) = out(static_cast<Index>(i), 0);
         return v;
     }
 
@@ -769,13 +773,15 @@ public:
         bool neg = false;
         for (std::size_t i = 0; i < n_; ++i) {
             d *= l(static_cast<Index>(i), static_cast<Index>(i));
-            if (qr_.tau_[i] != T{}) neg = !neg;
+            if (qr_.tau_[i] != T{})
+                neg = !neg;
         }
-        if (neg) d = -d;
+        if (neg)
+            d = -d;
         return d;
     }
 
-private:
+  private:
     Matrix<T> solveImpl(const Matrix<T>& b) const {
         const std::size_t k = m_;
         const Index nrhs = b.cols();
@@ -815,135 +821,109 @@ private:
 // Matrix member definitions
 // ---------------------------------------------------------------------------
 
-template <typename T>
-inline CholeskyFactor<T> Matrix<T>::cholesky() const {
+template <typename T> inline CholeskyFactor<T> Matrix<T>::cholesky() const {
     return CholeskyFactor<T>(*this);
 }
-template <typename T>
-inline CholeskyFactor<T> Matrix<T>::cholesky(Workspace<T>& ws) const {
+template <typename T> inline CholeskyFactor<T> Matrix<T>::cholesky(Workspace<T>& ws) const {
     return CholeskyFactor<T>(*this, ws);
 }
-template <typename T>
-inline LDLTFactor<T> Matrix<T>::ldlt() const {
+template <typename T> inline LDLTFactor<T> Matrix<T>::ldlt() const {
     return LDLTFactor<T>(*this);
 }
-template <typename T>
-inline LDLTFactor<T> Matrix<T>::ldlt(Workspace<T>& ws) const {
+template <typename T> inline LDLTFactor<T> Matrix<T>::ldlt(Workspace<T>& ws) const {
     return LDLTFactor<T>(*this, ws);
 }
-template <typename T>
-inline LUFactor<T> Matrix<T>::lu() const {
+template <typename T> inline LUFactor<T> Matrix<T>::lu() const {
     return LUFactor<T>(*this);
 }
-template <typename T>
-inline LUFactor<T> Matrix<T>::lu(Workspace<T>& ws) const {
+template <typename T> inline LUFactor<T> Matrix<T>::lu(Workspace<T>& ws) const {
     return LUFactor<T>(*this, ws);
 }
-template <typename T>
-inline QRFactor<T> Matrix<T>::qr(bool pivot) const {
+template <typename T> inline QRFactor<T> Matrix<T>::qr(bool pivot) const {
     return QRFactor<T>(*this, default_workspace<T>(), pivot, 1);
 }
-template <typename T>
-inline QRFactor<T> Matrix<T>::qr(Workspace<T>& ws, bool pivot) const {
+template <typename T> inline QRFactor<T> Matrix<T>::qr(Workspace<T>& ws, bool pivot) const {
     return QRFactor<T>(*this, ws, pivot, 1);
 }
-template <typename T>
-inline LQFactor<T> Matrix<T>::lq() const {
+template <typename T> inline LQFactor<T> Matrix<T>::lq() const {
     return LQFactor<T>(*this);
 }
-template <typename T>
-inline LQFactor<T> Matrix<T>::lq(Workspace<T>& ws) const {
+template <typename T> inline LQFactor<T> Matrix<T>::lq(Workspace<T>& ws) const {
     return LQFactor<T>(*this, ws);
 }
 
-template <typename T>
-inline Matrix<T> Matrix<T>::solve(const Matrix& b) const {
+template <typename T> inline Matrix<T> Matrix<T>::solve(const Matrix& b) const {
     return lu().solve(b);
 }
-template <typename T>
-inline Vector<T> Matrix<T>::solve(const Vector<T>& b) const {
+template <typename T> inline Vector<T> Matrix<T>::solve(const Vector<T>& b) const {
     return lu().solve(b);
 }
-template <typename T>
-inline T Matrix<T>::det() const {
+template <typename T> inline T Matrix<T>::det() const {
     return lu().det();
 }
-template <typename T>
-inline Matrix<T> Matrix<T>::inv() const {
+template <typename T> inline Matrix<T> Matrix<T>::inv() const {
     return lu().inv();
 }
 
 // LinearAlgebra-style free functions (cholesky, ldlt, lu, qr, lq, det, inv).
 
-template <typename T>
-inline CholeskyFactor<T> cholesky(const Matrix<T>& A) {
+template <typename T> inline CholeskyFactor<T> cholesky(const Matrix<T>& A) {
     return A.cholesky();
 }
 template <typename T>
-inline CholeskyFactor<T> cholesky(const Matrix<T>& A, Workspace<T>& ws,
-                                  bool lower = false, bool check = true,
-                                  std::size_t threads = 1) {
+inline CholeskyFactor<T> cholesky(const Matrix<T>& A, Workspace<T>& ws, bool lower = false,
+                                  bool check = true, std::size_t threads = 1) {
     return CholeskyFactor<T>(A, ws, lower, check, threads);
 }
 
-template <typename T>
-inline LDLTFactor<T> ldlt(const Matrix<T>& A) {
+template <typename T> inline LDLTFactor<T> ldlt(const Matrix<T>& A) {
     return A.ldlt();
 }
 template <typename T>
-inline LDLTFactor<T> ldlt(const Matrix<T>& A, Workspace<T>& ws,
-                          bool lower = false, bool unpivoted = false,
-                          bool check = true, std::size_t threads = 1) {
+inline LDLTFactor<T> ldlt(const Matrix<T>& A, Workspace<T>& ws, bool lower = false,
+                          bool unpivoted = false, bool check = true, std::size_t threads = 1) {
     return LDLTFactor<T>(A, ws, lower, unpivoted, check, threads);
 }
 
-template <typename T>
-inline LUFactor<T> lu(const Matrix<T>& A) {
+template <typename T> inline LUFactor<T> lu(const Matrix<T>& A) {
     return A.lu();
 }
 template <typename T>
-inline LUFactor<T> lu(const Matrix<T>& A, Workspace<T>& ws,
-                      bool check = true, std::size_t threads = 1) {
+inline LUFactor<T> lu(const Matrix<T>& A, Workspace<T>& ws, bool check = true,
+                      std::size_t threads = 1) {
     return LUFactor<T>(A, ws, check, threads);
 }
 
-template <typename T>
-inline QRFactor<T> qr(const Matrix<T>& A, bool pivot = false) {
+template <typename T> inline QRFactor<T> qr(const Matrix<T>& A, bool pivot = false) {
     return QRFactor<T>(A, default_workspace<T>(), pivot, 1);
 }
 template <typename T>
-inline QRFactor<T> qr(const Matrix<T>& A, Workspace<T>& ws,
-                      bool pivot = false, std::size_t threads = 1) {
+inline QRFactor<T> qr(const Matrix<T>& A, Workspace<T>& ws, bool pivot = false,
+                      std::size_t threads = 1) {
     return QRFactor<T>(A, ws, pivot, threads);
 }
 
-template <typename T>
-inline LQFactor<T> lq(const Matrix<T>& A) {
+template <typename T> inline LQFactor<T> lq(const Matrix<T>& A) {
     return A.lq();
 }
 template <typename T>
-inline LQFactor<T> lq(const Matrix<T>& A, Workspace<T>& ws,
-                      std::size_t threads = 1) {
+inline LQFactor<T> lq(const Matrix<T>& A, Workspace<T>& ws, std::size_t threads = 1) {
     return LQFactor<T>(A, ws, threads);
 }
 
-template <typename T>
-inline T det(const Matrix<T>& A) {
+template <typename T> inline T det(const Matrix<T>& A) {
     return A.det();
 }
-template <typename T>
-inline Matrix<T> inv(const Matrix<T>& A) {
+template <typename T> inline Matrix<T> inv(const Matrix<T>& A) {
     return A.inv();
 }
-template <typename T>
-inline Matrix<T> solve(const Matrix<T>& A, const Matrix<T>& B) {
+template <typename T> inline Matrix<T> solve(const Matrix<T>& A, const Matrix<T>& B) {
     return A.solve(B);
 }
-template <typename T>
-inline Vector<T> solve(const Matrix<T>& A, const Vector<T>& b) {
+template <typename T> inline Vector<T> solve(const Matrix<T>& A, const Vector<T>& b) {
     return A.solve(b);
 }
 
-}  // namespace jabr
+} // namespace jabr
 
-#endif  // JABR_CPP_FACTORIZATIONS_HPP
+#endif // JABR_CPP_FACTORIZATIONS_HPP

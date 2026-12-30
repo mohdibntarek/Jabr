@@ -24,13 +24,19 @@
 namespace jabr {
 
 /// Loads libjabr (building it with Zig if needed) and verifies its ABI.
-inline void load() { (void)detail::library(); }
+inline void load() {
+    (void)detail::library();
+}
 
 /// Path of the loaded libjabr shared library.
-inline std::string library_path() { return detail::library().path; }
+inline std::string library_path() {
+    return detail::library().path;
+}
 
 /// C ABI version reported by libjabr.
-inline int version() { return detail::library().version(); }
+inline int version() {
+    return detail::library().version();
+}
 
 /// Reports whether libjabr was compiled with kernels for a scalar type tag.
 inline bool has_type(const std::string& tag) {
@@ -44,7 +50,8 @@ inline std::vector<std::string> available_tags() {
                                 "c16", "c32", "c64", "c80", "c128"};
     std::vector<std::string> out;
     for (const char* t : all)
-        if (lib.has_type_name(t)) out.emplace_back(t);
+        if (lib.has_type_name(t))
+            out.emplace_back(t);
     return out;
 }
 
@@ -68,6 +75,6 @@ inline std::size_t scalar_align(const std::string& tag) {
     return n;
 }
 
-}  // namespace jabr
+} // namespace jabr
 
-#endif  // JABR_CPP_JABR_HPP
+#endif // JABR_CPP_JABR_HPP

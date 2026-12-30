@@ -370,10 +370,8 @@ static void testNumpyApi() {
     MatrixF64 lower = {{2, 0}, {1, 4}};
     VectorF64 tsol = jabr::linalg::solve_triangular(lower, VectorF64{2, 5}, true);
     check(approx(tsol(0), 1.0) && approx(tsol(1), 1.0), "numpy solve_triangular vector");
-    MatrixF64 tmat = jabr::linalg::solve_triangular(
-        lower, MatrixF64{{2, 4}, {5, 6}}, true);
-    check(approx(tmat(0, 0), 1.0) && approx(tmat(1, 1), 1.0),
-          "numpy solve_triangular matrix");
+    MatrixF64 tmat = jabr::linalg::solve_triangular(lower, MatrixF64{{2, 4}, {5, 6}}, true);
+    check(approx(tmat(0, 0), 1.0) && approx(tmat(1, 1), 1.0), "numpy solve_triangular matrix");
 }
 
 int main() {

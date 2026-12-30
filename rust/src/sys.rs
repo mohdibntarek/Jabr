@@ -65,9 +65,7 @@ mod platform {
             let msg = if e.is_null() {
                 "unknown dynamic loader error".to_string()
             } else {
-                unsafe { CStr::from_ptr(e) }
-                    .to_string_lossy()
-                    .into_owned()
+                unsafe { CStr::from_ptr(e) }.to_string_lossy().into_owned()
             };
             return Err(msg);
         }
@@ -305,15 +303,14 @@ fn load_library() -> Result<Library, Error> {
     })?;
     unsafe {
         let load_err = |e: Error| e;
-        let version: unsafe extern "C" fn() -> c_int = transmute_sym(
-            platform::symbol(handle, "jabr_version").ok_or_else(|| {
+        let version: unsafe extern "C" fn() -> c_int =
+            transmute_sym(platform::symbol(handle, "jabr_version").ok_or_else(|| {
                 load_err(Error::new(
                     "load",
                     crate::error::Status::InvalidArgument,
                     format!("{} does not export jabr_version", path.display()),
                 ))
-            })?,
-        );
+            })?);
         let v = version();
         if v != 3 {
             return Err(Error::new(

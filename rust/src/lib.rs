@@ -27,11 +27,11 @@
 mod complex;
 mod error;
 mod factorizations;
+pub mod linalg;
 mod matrix;
 mod scalar;
 mod sys;
 mod workspace;
-pub mod linalg;
 
 pub use complex::{Complex32, Complex64};
 pub use error::{Error, Status};
@@ -39,12 +39,10 @@ pub use factorizations::{
     CholeskyFactor, CholeskyOptions, LDLTFactor, LDLTOptions, LQFactor, LQOptions, LUFactor,
     LUOptions, QRFactor, QROptions,
 };
-pub use matrix::{
-    AsMatrixMut, AsMatrixRef, Layout, Matrix, MatrixView, MatrixViewMut, Op,
-};
+pub use matrix::{AsMatrixMut, AsMatrixRef, Layout, Matrix, MatrixView, MatrixViewMut, Op};
 pub use scalar::{RealScalar, Scalar};
 pub use workspace::{
-    GemmOptions, GemmtOptions, GemvOptions, RankKOptions, SpmmOptions, SymmOptions, SymOptions,
+    GemmOptions, GemmtOptions, GemvOptions, RankKOptions, SpmmOptions, SymOptions, SymmOptions,
     SymvOptions, TriMatrixOptions, TriVecOptions, Workspace,
 };
 
@@ -52,8 +50,7 @@ pub use workspace::{
 pub use linalg::{
     array, cholesky, det, dot, dot_vec, eye, frobenius_norm, inner, inv, ldlt, lq, lu, matmul,
     matmul_row_vec, matmul_vec, matrix_norm, norm, ones, outer, qr, qr_pivoted, slogdet, solve,
-    solve_triangular, solve_triangular_mat, solve_vec, trace, vdot, zeros,
-    SolveTriangularOptions,
+    solve_triangular, solve_triangular_mat, solve_vec, trace, vdot, zeros, SolveTriangularOptions,
 };
 
 /// C ABI version expected from libjabr.

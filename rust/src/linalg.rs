@@ -52,19 +52,16 @@ pub fn matmul_vec<T: Scalar>(a: &Matrix<T>, x: &[T]) -> Result<Vec<T>, Error> {
     if a.cols() != x.len() {
         return dim(
             "MatMulVec",
-            format!("matrix has {} columns, vector has length {}", a.cols(), x.len()),
+            format!(
+                "matrix has {} columns, vector has length {}",
+                a.cols(),
+                x.len()
+            ),
         );
     }
     let w = ws::<T>()?;
     let mut y = vec![T::zero(); a.rows()];
-    w.gemv(
-        a,
-        x,
-        &mut y,
-        T::one(),
-        T::zero(),
-        GemvOptions::default(),
-    )?;
+    w.gemv(a, x, &mut y, T::one(), T::zero(), GemvOptions::default())?;
     Ok(y)
 }
 
@@ -73,21 +70,16 @@ pub fn matmul_row_vec<T: Scalar>(x: &[T], a: &Matrix<T>) -> Result<Vec<T>, Error
     if a.rows() != x.len() {
         return dim(
             "MatMulRowVec",
-            format!("matrix has {} rows, vector has length {}", a.rows(), x.len()),
+            format!(
+                "matrix has {} rows, vector has length {}",
+                a.rows(),
+                x.len()
+            ),
         );
     }
     let w = ws::<T>()?;
     let mut y = vec![T::zero(); a.cols()];
-    w.gemv(
-        a,
-        x,
-        &mut y,
-        T::one(),
-        T::zero(),
-        GemvOptions {
-            op: Op::T,
-        },
-    )?;
+    w.gemv(a, x, &mut y, T::one(), T::zero(), GemvOptions { op: Op::T })?;
     Ok(y)
 }
 
@@ -243,9 +235,7 @@ pub fn qr<T: Scalar>(a: &Matrix<T>) -> Result<(Matrix<T>, Matrix<T>), Error> {
 }
 
 /// Pivoted QR factors `(Q, R, p)` with 0-based column permutation `p`.
-pub fn qr_pivoted<T: Scalar>(
-    a: &Matrix<T>,
-) -> Result<(Matrix<T>, Matrix<T>, Vec<usize>), Error> {
+pub fn qr_pivoted<T: Scalar>(a: &Matrix<T>) -> Result<(Matrix<T>, Matrix<T>, Vec<usize>), Error> {
     let w = ws::<T>()?;
     let f = w.qr_with(
         a.as_view(),
@@ -277,9 +267,7 @@ pub fn lq<T: Scalar>(a: &Matrix<T>) -> Result<(Matrix<T>, Matrix<T>), Error> {
 }
 
 /// LDLT factors `(L, D, p)` with `a[p, p] == L * D * L^H`.
-pub fn ldlt<T: Scalar>(
-    a: &Matrix<T>,
-) -> Result<(Matrix<T>, Matrix<T>, Vec<usize>), Error> {
+pub fn ldlt<T: Scalar>(a: &Matrix<T>) -> Result<(Matrix<T>, Matrix<T>, Vec<usize>), Error> {
     let w = ws::<T>()?;
     let f = w.ldlt(a.as_view())?;
     Ok((f.l(), f.d(), f.p()))
@@ -323,7 +311,11 @@ pub fn solve_triangular<T: Scalar>(
     if b.len() != a.rows() {
         return dim(
             "SolveTriangular",
-            format!("right-hand side has length {}, expected {}", b.len(), a.rows()),
+            format!(
+                "right-hand side has length {}, expected {}",
+                b.len(),
+                a.rows()
+            ),
         );
     }
     let w = ws::<T>()?;
@@ -354,7 +346,11 @@ pub fn solve_triangular_mat<T: Scalar>(
     if b.rows() != a.rows() {
         return dim(
             "SolveTriangular",
-            format!("right-hand side has {} rows, expected {}", b.rows(), a.rows()),
+            format!(
+                "right-hand side has {} rows, expected {}",
+                b.rows(),
+                a.rows()
+            ),
         );
     }
     let w = ws::<T>()?;
