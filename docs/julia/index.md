@@ -75,30 +75,42 @@ cd ..
 ```
 
 or let Jabr build it automatically at precompile/module-load time with
-Preferences.jl. Put this in your project's `LocalPreferences.toml`:
+Preferences.jl. Add a `[Jabr]` section to your active project's
+`LocalPreferences.toml` (next to its `Project.toml`; see
+[`examples/LocalPreferences.toml`](../../examples/LocalPreferences.toml) for a
+copyable, commented example):
 
 ```toml
 [Jabr]
+# Build libjabr automatically when Jabr is precompiled/loaded.
 compile_zig = true
+
+# Scalar types to compile: f16, f32, f64, f80, f128, c16, c32, c64, c80,
+# c128, or ["all"]. Default: ["f32", "f64"].
 zig_types = ["f32", "f64"]
 ```
 
-or call `Jabr.Zig.configure(; compile_zig=true, types=["f32", "f64"])` from
-Julia (the new preferences apply on the next precompile/reload of `Jabr`).
+Alternatively, call `Jabr.Zig.configure(; compile_zig=true, types=["f32", "f64"])`
+from Julia; it writes the same `[Jabr]` section to the active project's
+`LocalPreferences.toml`.
 
-`compile_zig` defaults to `false`. When it is `true`, loading or precompiling
-`Jabr` runs `zig build lib -Dtypes=<zig_types>` in `native/` (using `zig` on
-`PATH`, or `ENV["JABR_ZIG"]`) whenever the library is missing, stale, or built
-for a different type list. `zig_types` defaults to `["f32", "f64"]`; valid
-tags are `f16`, `f32`, `f64`, `f80`, `f128`, `c16`, `c32`, `c64`, `c80`,
-`c128`, or `"all"`.
+| Preference | Type | Default | Meaning |
+|---|---|---|---|
+| `compile_zig` | `Bool` | `false` | Run `zig build lib -Dtypes=<zig_types>` in `native/` automatically when `libjabr` is missing, stale, or built for a different type list. |
+| `zig_types` | array of strings | `["f32", "f64"]` | Scalar types compiled into `libjabr`: `f16`, `f32`, `f64`, `f80`, `f128`, `c16`, `c32`, `c64`, `c80`, `c128`, or `"all"`. |
+
+Preferences are read when `Jabr` is precompiled, so a change invalidates the
+precompile cache and applies on the next load; restart Julia or run
+`Pkg.precompile()` after editing the file. When `compile_zig = true`, the build
+uses `zig` from `PATH` (or `ENV["JABR_ZIG"]`). `ENV["JABR_LIB"]` takes
+precedence and points at an explicit existing library instead.
 
 `Jabr.Zig.isavailable()` reports whether `libjabr` was found,
 `Jabr.Zig.isavailable(T)` whether it was compiled for element type `T`, and
-`Jabr.Zig.compiled_types()` lists the compiled tags. `ENV["JABR_LIB"]` can
-also point at an explicit library path. If the library is not built or a
-requested element type was not compiled, Zig operations throw an error
-explaining how to enable it; the Julia kernels are unaffected.
+`Jabr.Zig.compiled_types()` lists the compiled tags. If the library is not
+built or a requested element type was not compiled, constructing or using Zig
+matrices throws an error explaining how to enable it; the Julia kernels are
+unaffected.
 
 ## 3. Run the tests
 

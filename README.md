@@ -52,7 +52,9 @@ zig build lib -Dtypes=all        # all scalar types, or e.g. -Dtypes=f32,f64,c64
 cd ..
 ```
 
-or enable automatic compilation in `LocalPreferences.toml`:
+or enable automatic compilation in your active project's `LocalPreferences.toml`
+(see [`examples/LocalPreferences.toml`](examples/LocalPreferences.toml) for a
+commented, copyable example):
 
 ```toml
 [Jabr]

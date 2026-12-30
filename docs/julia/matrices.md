@@ -101,10 +101,11 @@ C = ZigRowMajorMatrix(Float128.(rand(4, 4))) * ZigColMajorMatrix(Float128.(rand(
 `Jabr.Zig.compiled_types()` lists the compiled tags. The library is
 `native/zig-out/lib/libjabr.<ext>` (build it manually with `zig build lib` in
 `native/`, default types `f32` and `f64`, or enable the `compile_zig` /
-`zig_types` preferences to build it automatically) or the path in
-`ENV["JABR_LIB"]`. `Float80`/`Float128` arithmetic also needs the library
-(their `f80`/`f128` helpers are included when the real or matching complex
-type is compiled).
+`zig_types` preferences — see [the Julia quick start](index.md#optional-enable-the-zig-kernels)
+and [`examples/LocalPreferences.toml`](../../examples/LocalPreferences.toml))
+or the path in `ENV["JABR_LIB"]`. `Float80`/`Float128` arithmetic also needs
+the library (their `f80`/`f128` helpers are included when the real or matching
+complex type is compiled).
 
 ## Structured views
 
