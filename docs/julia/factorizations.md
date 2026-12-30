@@ -142,12 +142,11 @@ x = colmajor(A) \ [1.0, 4.0]
 
 ## Algorithms and generic scalars
 
-- **Cholesky**: recursive/blocked right-looking lower factorization; small
-  trailing blocks use pointer/SIMD leaf kernels, larger blocks recurse through
-  TRMM/TRSM and SYRK/HERK updates (generic scalars use the portable scalar
-  paths).  Threaded triangular solves and rank-k updates run serially below a
-  minimum work size, where waking worker threads would cost more than the
-  update itself.
+- **Cholesky**: recursive lower factorization; diagonal blocks of up to 32
+  columns use pointer/SIMD leaf kernels, and the off-diagonal blocks are
+  updated with TRSM and SYRK/HERK (run serially when the update is too small
+  to repay waking worker threads). Generic scalars use the portable scalar
+  paths.
 - **LDLᵀ**: blocked unpivoted with TRMM/GEMM updates; pivoted Bunch–Kaufman
   uses a blocked partial-factorization panel with 1×1/2×2 pivots and a
   triangular-level-3 trailing `gemmt` update, followed by explicit dense

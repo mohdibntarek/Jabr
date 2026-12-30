@@ -12122,12 +12122,7 @@ pub fn Blas3(comptime Real: type) type {
             const side_left = side == .left;
             const split_dim = if (side_left) n else m;
             const work = mulCap(mulCap(m, n, sat), if (side_left) m else n, sat) / 2;
-            // Small triangular solves are common inside recursive
-            // factorizations; a pool round-trip costs more than the solve.
-            // Fixed (not L2-scaled) so public TRSM/TRMM keep threading
-            // mid-sized solves on large-cache CPUs.
-            const min_tri_work: usize = 1 << 19;
-            var t: usize = if (req <= 1 or split_dim < 8 or work < min_tri_work)
+            var t: usize = if (req <= 1 or split_dim < 8 or work < 65536)
                 1
             else
                 @min(req, ws.max_threads);
@@ -12387,11 +12382,6 @@ pub fn Blas3(comptime Real: type) type {
             scaleTri(c, ldc, n, beta, upper);
             if (!(k == 0 or ops.isZero(t1.alpha))) {
                 const work = mulCap(mulCap(n, n, sat), k, sat) / 2;
-                // Triangular updates read/write half the output and are
-                // latency-bound at small sizes; keep them serial until the
-                // worker wake-up is clearly paid back.
-                const min_tri_work = MIN_PANEL + MIN_PANEL / 2;
-                const req_eff: usize = if (work < min_tri_work) 1 else req;
                 inline for (0..2) |i| {
                     const t: ?RankTerm = if (i == 0) t1 else t2;
                     if (t) |tt| {
@@ -12416,7 +12406,7 @@ pub fn Blas3(comptime Real: type) type {
                             .ap_base = ws.a.ptr,
                             .bp_base = ws.b.ptr,
                         };
-                        launchGemm(ws, req_eff, work, n, &ctx);
+                        launchGemm(ws, req, work, n, &ctx);
                     }
                 }
             }

@@ -667,6 +667,10 @@ fn cholLeaf(
     }
 }
 
+/// Below this many multiply-adds, recursive Cholesky TRSM/SYRK updates run
+/// serially.
+const chol_serial_work: usize = 1 << 19;
+
 fn cholRec(
     comptime T: type,
     ws: *jabr.Blas3(T).Workspace,
@@ -693,9 +697,12 @@ fn cholRec(
     if (rem > 0) {
         const l11 = B.MatRef{ .ptr = a + lo + lo * ld, .rows = w, .cols = w, .ld = ld, .layout = .col_major };
         const a21 = B.MatMut{ .ptr = a + mid + lo * ld, .rows = rem, .cols = w, .ld = ld, .layout = .col_major };
-        try B.triStrided(ws, l11, false, true, herm, false, a21, ops.one(), false, false, threads);
+        // Small off-diagonal updates near the leaves cost less than a worker
+        // wake-up; run them serially (public TRSM/SYRK keep their own cutoffs).
+        const upd_threads: usize = if (rem * w * w / 2 < chol_serial_work) 1 else threads;
+        try B.triStrided(ws, l11, false, true, herm, false, a21, ops.one(), false, false, upd_threads);
         const a22 = B.MatMut{ .ptr = a + mid + mid * ld, .rows = rem, .cols = rem, .ld = ld, .layout = .col_major };
-        try B.rankkStrided(ws, a22, false, herm, a21.asRef(), false, false, null, false, false, ops.neg(ops.one()), ops.one(), threads);
+        try B.rankkStrided(ws, a22, false, herm, a21.asRef(), false, false, null, false, false, ops.neg(ops.one()), ops.one(), upd_threads);
         try cholRec(T, ws, a, ld, mid, hi, herm, check, info, threads);
     }
 }

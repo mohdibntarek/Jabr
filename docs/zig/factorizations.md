@@ -189,7 +189,8 @@ kernels for all trailing updates and triangular solves:
 Factorization panel/level-1 helpers use the target architecture's SIMD lane
 width (`blas3_config.arch`) for real and complex axpy, fused pair updates,
 scale, dot-product, reflector and norm-reduction kernels, with a generic scalar
-path for custom types. Small rank-k and triangular trailing updates stay
-serial until the measured work clearly amortizes waking the worker pool.
+path for custom types. Recursive Cholesky runs its small off-diagonal TRSM and
+rank-k updates serially, where waking the worker pool would cost more than the
+update itself.
 Factorization outputs are dense column-major matrices, matching the C ABI
 contract. No host BLAS or LAPACK kernels are called.

@@ -1150,6 +1150,10 @@ function _jl_cholesky_generic!(
     return info
 end
 
+# Below this many multiply-adds, recursive Cholesky TRSM/HERK updates run
+# serially.
+const _F_CHOL_SERIAL_WORK = 1 << 19
+
 function _jl_chol_rec!(
     F::AbstractMatrix{T},
     base::Ptr{T},
@@ -1180,13 +1184,17 @@ function _jl_chol_rec!(
     _jl_chol_rec!(F, base, ld, lo, mid, herm, check, threads, ws, info)
     L11 = view(F, lo:mid, lo:mid)
     A21 = view(F, (mid + 1):hi, lo:mid)
-    trsm!(L11, A21; side=:R, uplo=:L, transa=:C, diag=:N, threads=threads, ws=ws)
+    # Small off-diagonal updates near the leaves cost less than a worker
+    # wake-up; run them serially.
+    w = mid - lo + 1
+    ut = widemul(hi - mid, w) * w ÷ 2 < _F_CHOL_SERIAL_WORK ? 1 : threads
+    trsm!(L11, A21; side=:R, uplo=:L, transa=:C, diag=:N, threads=ut, ws=ws)
     A22 = view(F, (mid + 1):hi, (mid + 1):hi)
     R = _real_type(T)
     if herm
-        herk!(A22, A21, -one(R), one(R); uplo=:L, threads=threads, ws=ws)
+        herk!(A22, A21, -one(R), one(R); uplo=:L, threads=ut, ws=ws)
     else
-        syrk!(A22, A21, -one(T), one(T); uplo=:L, threads=threads, ws=ws)
+        syrk!(A22, A21, -one(T), one(T); uplo=:L, threads=ut, ws=ws)
     end
     _jl_chol_rec!(F, base, ld, mid + 1, hi, herm, check, threads, ws, info)
     return nothing
