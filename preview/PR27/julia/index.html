@@ -231,12 +231,7 @@ X = <span class="hl-fn">lower</span>(L) \ [<span class="hl-number">4.0</span>, <
 <p>From the repository root, run the complete example with:</p>
 <pre><code class="language-sh">julia <span class="hl-flag">--project</span>=. <span class="hl-flag">-t4</span> examples/usage.jl</code></pre>
 <h3 id="optional-enable-the-zig-kernels">Optional: enable the Zig kernels</h3>
-<p>The pure-Julia kernels need no native build. To enable the <code>Jabr.Zig</code> matrix family, either build the native library from <code>native/</code>:</p>
-<pre><code class="language-sh">cd native
-zig build lib                    <span class="hl-comment"># f32 and f64 by default</span>
-zig build lib <span class="hl-flag">-Dtypes</span>=all        <span class="hl-comment"># all scalar types, or a comma-separated list</span>
-cd ..</code></pre>
-<p>or let Jabr build it automatically at precompile/module-load time with Preferences.jl. Write the preference <strong>before loading <code>Jabr</code></strong>: add a <code>&#91;Jabr&#93;</code> section to your active project&#39;s <code>LocalPreferences.toml</code> &#40;next to its <code>Project.toml</code>; see <a href="../../examples/LocalPreferences.toml"><code>examples/LocalPreferences.toml</code></a> for a copyable, commented example&#41;:</p>
+<p>The pure-Julia kernels need no native build. To enable the <code>Jabr.Zig</code> matrix family, let Jabr build <code>libjabr</code> automatically at precompile/module-load time with Preferences.jl. Write the preference <strong>before loading <code>Jabr</code></strong>: add a <code>&#91;Jabr&#93;</code> section to your active project&#39;s <code>LocalPreferences.toml</code> &#40;next to its <code>Project.toml</code>; see <a href="../../examples/LocalPreferences.toml"><code>examples/LocalPreferences.toml</code></a> for a copyable, commented example&#41;:</p>
 <pre><code class="language-toml"><span class="hl-type">[Jabr]</span>
 <span class="hl-comment"># Build libjabr automatically when Jabr is precompiled/loaded.</span>
 <span class="hl-fn">compile_zig</span> = <span class="hl-keyword">true</span>

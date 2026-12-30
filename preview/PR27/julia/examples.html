@@ -192,13 +192,13 @@ hr { border:0; border-top:1px solid var(--rule); margin:2.5rem 0; }
 <article>
 <div class="kicker">Julia · Chapter 09</div>
 <div class="markdown"><h1 id="full-julia-example">Full Julia example</h1>
-<p>The complete runnable Julia example from <code>examples/usage.jl</code> &#40;run it with <code>julia --project&#61;. -t4 examples/usage.jl</code> from the repository root&#41;. The Zig-backed sections run when <code>libjabr</code> has been built &#40;with <code>zig build lib</code> in <code>native/</code>, or via the <code>compile_zig</code> / <code>zig_types</code> preferences&#41; for the element types they use.</p>
+<p>The complete runnable Julia example from <code>examples/usage.jl</code> &#40;run it with <code>julia --project&#61;. -t4 examples/usage.jl</code> from the repository root&#41;. The Zig-backed sections run when <code>libjabr</code> is enabled via the <code>compile_zig</code> / <code>zig_types</code> preferences for the element types they use.</p>
 <pre><code class="language-julia"><span class="hl-comment"># Jabr usage example (Julia). From the repository root:</span>
 <span class="hl-comment">#   julia --project=. -t4 examples/usage.jl</span>
-<span class="hl-comment"># The Zig-backed sections run when libjabr is built (`zig build lib` in</span>
-<span class="hl-comment"># native/, or `compile_zig = true` in Jabr's preferences) and compiled for the</span>
-<span class="hl-comment"># element types used there. No LinearAlgebra needed: Jabr defines its own</span>
-<span class="hl-comment"># `mul!`, `ldiv!`, ... and the `Jabr.BLAS` module.</span>
+<span class="hl-comment"># The Zig-backed sections run when libjabr is enabled via `compile_zig = true`</span>
+<span class="hl-comment"># in Jabr's preferences and compiled for the element types used there. No</span>
+<span class="hl-comment"># LinearAlgebra needed: Jabr defines its own `mul!`, `ldiv!`, ... and the</span>
+<span class="hl-comment"># `Jabr.BLAS` module.</span>
 <span class="hl-keyword">using</span> <span class="hl-type">Jabr</span>
 
 <span class="hl-comment"># ---------------------------------------------------------------------------</span>
