@@ -1,7 +1,6 @@
 # Jabr
 
 [![CI](https://github.com/mohdibntarek/Jabr/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/mohdibntarek/Jabr/actions/workflows/ci.yml)
-[![Format Check](https://github.com/mohdibntarek/Jabr/actions/workflows/format-check.yml/badge.svg?branch=main)](https://github.com/mohdibntarek/Jabr/actions/workflows/format-check.yml)
 [![Docs](https://img.shields.io/badge/docs-online-blue)](https://mohdibntarek.github.io/Jabr/)
 
 ---
@@ -9,13 +8,13 @@
 [![Julia 1.12+](https://img.shields.io/badge/Julia-1.12%2B-9558B2?logo=julia&logoColor=white)](docs/julia/index.md)
 [![Aqua QA](https://raw.githubusercontent.com/JuliaTesting/Aqua.jl/master/badge.svg)](https://github.com/JuliaTesting/Aqua.jl)
 [![Code Style: Blue](https://img.shields.io/badge/code%20style-Blue-4473c9.svg)](https://github.com/invenia/BlueStyle)
-[![JET](https://img.shields.io/badge/%F0%9F%9B%A9%EF%B8%8F_tested_with-JET.jl-233f9a)](https://github.com/aviatesk/JET.jl)
+[![JET](https://img.shields.io/badge/%F0%9F%9B%A9%EF%B8%8F_tested_with-JET.jl-233f9a)](https://github.com/aviatesk/JET.jl) [![Julia Format Check](https://github.com/mohdibntarek/Jabr/actions/workflows/format-julia.yml/badge.svg?branch=main)](https://github.com/mohdibntarek/Jabr/actions/workflows/format-julia.yml)
 
-[![Zig 0.17+](https://img.shields.io/badge/Zig-0.17%2B-F7A41D?logo=zig&logoColor=white)](docs/zig/index.md)
+[![Zig 0.17+](https://img.shields.io/badge/Zig-0.17%2B-F7A41D?logo=zig&logoColor=white)](docs/zig/index.md) [![Zig Format Check](https://github.com/mohdibntarek/Jabr/actions/workflows/format-zig.yml/badge.svg?branch=main)](https://github.com/mohdibntarek/Jabr/actions/workflows/format-zig.yml)
 
-[![Python 3.9+](https://img.shields.io/badge/Python-3.9%2B-3776AB?logo=python&logoColor=white)](docs/python/index.md)
+[![Python 3.9+](https://img.shields.io/badge/Python-3.9%2B-3776AB?logo=python&logoColor=white)](docs/python/index.md) [![Python Format Check](https://github.com/mohdibntarek/Jabr/actions/workflows/format-python.yml/badge.svg?branch=main)](https://github.com/mohdibntarek/Jabr/actions/workflows/format-python.yml)
 
-[![TypeScript / JavaScript](https://img.shields.io/badge/TypeScript%20%2F%20JavaScript-3178C6?logo=typescript&logoColor=white)](docs/typescript/index.md)
+[![TypeScript / JavaScript](https://img.shields.io/badge/TypeScript%20%2F%20JavaScript-3178C6?logo=typescript&logoColor=white)](docs/typescript/index.md) [![TypeScript/JavaScript Format Check](https://github.com/mohdibntarek/Jabr/actions/workflows/format-typescript.yml/badge.svg?branch=main)](https://github.com/mohdibntarek/Jabr/actions/workflows/format-typescript.yml)
 
 [![Go 1.22+](https://img.shields.io/badge/Go-1.22%2B-00ADD8?logo=go&logoColor=white)](docs/go.md) [![Go Format Check](https://github.com/mohdibntarek/Jabr/actions/workflows/format-go.yml/badge.svg?branch=main)](https://github.com/mohdibntarek/Jabr/actions/workflows/format-go.yml)
 
