@@ -96,10 +96,13 @@ if ZIG
             ZigColMajorMatrix === Zig.ColMajorMatrix
         @test RowMajorMatrix === Julia.RowMajorMatrix &&
             ColMajorMatrix === Julia.ColMajorMatrix
-        # Products follow the family of the first Jabr factor.
-        @test (Z * transpose(J)) isa Zig.LayoutMatrix
-        @test (J * transpose(Z)) isa Julia.LayoutMatrix
-        @test (Z * transpose(J)) ≈ (J * transpose(Z))
+        # Zig matrices combine only with Zig matrices: convert explicitly.
+        @test_throws ArgumentError Z * transpose(J)
+        @test_throws ArgumentError J * transpose(Z)
+        @test (Z * transpose(Zig.ColMajorMatrix(J))) isa Zig.LayoutMatrix
+        @test (J * transpose(Julia.ColMajorMatrix(Z))) isa Julia.LayoutMatrix
+        @test (Z * transpose(Zig.ColMajorMatrix(J))) ≈
+            (J * transpose(Julia.ColMajorMatrix(Z)))
     end
 
     @testset "element types" begin

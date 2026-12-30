@@ -944,6 +944,7 @@ end
 function ldiv!(
     Y::AbstractVecOrMat, F::AbstractDenseFactorization, B::AbstractVecOrMat; kwargs...
 )
+    _check_zig_args(Y, _factor_storage(F), B)
     X = _factor_solve(F, B; kwargs...)
     size(Y) == size(X) || throw(DimensionMismatch("output and solution sizes differ"))
     copyto!(Y, X)

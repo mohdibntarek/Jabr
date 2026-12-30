@@ -55,6 +55,13 @@ function wrap(fam::Module, A::AbstractMatrix; rowmajor::Bool=false)
     return fam.ColMajorMatrix(colmajor(copy(A)))
 end
 
+# Right-hand sides for a factorization of family `fam`: Zig factorizations
+# take only Zig arrays (converted explicitly); the Julia family takes plain
+# arrays.
+rhs(fam, x::AbstractVector) = fam === Zig ? Zig.LayoutVector(copy(x)) : x
+rhs(fam, X::AbstractMatrix) = fam === Zig ? Zig.ColMajorMatrix(copy(X)) : X
+vectype(fam, ::Type{T}) where {T} = fam === Zig ? Zig.LayoutVector{T} : Vector{T}
+
 # Families/layouts exercised for a supported float/complex type.
 layouts(fam) = fam === Zig ? (false, true) : (false,)
 
@@ -64,8 +71,8 @@ layouts(fam) = fam === Zig ? (false, true) : (false,)
         for n in (1, 2, 5, 70)
             B = fact_data(T, n, n, 1.0)
             A = B * B' + T(n) * eye_like(T, n)
-            b = fact_data(T, n, 1, 2.0)[:]
-            X = fact_data(T, n, 2, 3.0)
+            b = rhs(fam, fact_data(T, n, 1, 2.0)[:])
+            X = rhs(fam, fact_data(T, n, 2, 3.0))
             for rowmajor in layouts(fam)
                 F = Jabr.cholesky(wrap(fam, A; rowmajor=rowmajor))
                 r = tol * 100
@@ -76,7 +83,7 @@ layouts(fam) = fam === Zig ? (false, true) : (false,)
                 @test isapprox(Matrix(F.L) * Matrix(F.L)', A; rtol=r, atol=r)
                 @test isapprox(Matrix(F.U), Matrix(F.L)'; atol=r)
                 x = F \ b
-                @test x isa Vector{T}
+                @test x isa vectype(fam, T)
                 @test isapprox(A * x, b; rtol=r, atol=r)
                 Y = F \ X
                 @test size(Y) == (n, 2)
@@ -144,10 +151,10 @@ end
                 @test length(F.ipiv) == min(m, n)
                 @test sort(F.p) == collect(1:m)
                 if m == n
-                    b = fact_data(T, m, 1, 3.0)[:]
-                    X = fact_data(T, m, 2, 4.0)
+                    b = rhs(fam, fact_data(T, m, 1, 3.0)[:])
+                    X = rhs(fam, fact_data(T, m, 2, 4.0))
                     x = F \ b
-                    @test x isa Vector{T}
+                    @test x isa vectype(fam, T)
                     @test isapprox(A * x, b; rtol=r * 4, atol=r * 4)
                     Y = F \ X
                     @test size(Y) == (m, 2)
@@ -204,14 +211,14 @@ end
             if m >= n
                 A2 = m == n ? A + T(2) * eye_like(T, m) : A
                 Xtrue = fact_data(T, n, 2, 7.0)
-                B = A2 * Xtrue
+                B = rhs(fam, A2 * Xtrue)
                 F = Jabr.qr(wrap(fam, A2))
                 X = F \ B
                 r = tol * 400
                 @test size(X) == (n, 2)
                 @test isapprox(A2 * X, B; rtol=r, atol=r)
                 @test isapprox(X, Xtrue; rtol=r, atol=r)
-                b = A2 * Xtrue[:, 1]
+                b = rhs(fam, A2 * Xtrue[:, 1])
                 @test isapprox(A2 * (F \ b), b; rtol=r, atol=r)
                 Fp = Jabr.qr(wrap(fam, A2); pivot=true)
                 @test isapprox(A2 * (Fp \ b), b; rtol=r, atol=r)
@@ -231,7 +238,7 @@ end
                 if m <= n
                     A2 = m == n ? A + T(2) * eye_like(T, m) : A
                     G2 = Jabr.lq(wrap(fam, A2; rowmajor=rowmajor))
-                    b = fact_data(T, m, 1, 5.0)[:]
+                    b = rhs(fam, fact_data(T, m, 1, 5.0)[:])
                     x = G2 \ b
                     @test size(x) == (n,)
                     @test isapprox(A2 * x, b; rtol=tol * 400, atol=tol * 400)
@@ -263,7 +270,7 @@ end
         for n in (1, 2, 4, 5, 40, 70)
             B = fact_data(T, n, n, 6.0)
             H = B + B' + T(0.5) * eye_like(T, n)
-            b = fact_data(T, n, 1, 8.0)[:]
+            b = rhs(fam, fact_data(T, n, 1, 8.0)[:])
             for rowmajor in layouts(fam)
                 F = Jabr.ldlt(wrap(fam, H; rowmajor=rowmajor); pivot=true)
                 r = tol * 500
@@ -292,7 +299,7 @@ end
         F2 = Jabr.ldlt(wrap(fam, H); pivot=true)
         @test any(F2.block2)
         @test isapprox(Matrix(F2), H; rtol=tol * 500, atol=tol * 500)
-        b = T[1, 2, 3]
+        b = rhs(fam, T[1, 2, 3])
         @test isapprox(H * (F2 \ b), b; rtol=tol * 500, atol=tol * 500)
         if T <: Complex
             M = Complex{Float64}[
@@ -301,7 +308,7 @@ end
                 0.2 + 0.3im -0.4 + 0.1im 6 + 0.2im
             ]
             Ms = T.(M)
-            bs = T[1.0 + 0.2im, 2.0 - 0.1im, 3.0 + 0.3im]
+            bs = rhs(fam, T[1.0 + 0.2im, 2.0 - 0.1im, 3.0 + 0.3im])
             for pivot in (true, false)
                 Fs = Jabr.ldlt(symmetric(wrap(fam, Ms)); pivot=pivot)
                 @test isapprox(Matrix(Fs), Ms; rtol=tol * 500, atol=tol * 500)
@@ -371,14 +378,17 @@ end
         for fam in FAMILIES
             for rowmajor in layouts(fam)
                 M = wrap(fam, A; rowmajor=rowmajor)
-                x = M \ b
+                bf = rhs(fam, b)
+                x = M \ bf
                 @test isapprox(A * x, b; rtol=tol * 200, atol=tol * 200)
                 Mc = wrap(fam, A; rowmajor=rowmajor)
                 @test isapprox(
-                    A * (Jabr.ldiv!(Mc, copy(b))), b; rtol=tol * 200, atol=tol * 200
+                    A * (Jabr.ldiv!(Mc, copy(bf))), b; rtol=tol * 200, atol=tol * 200
                 )
                 @test Jabr.factorize(M) isa Jabr.LUFactor
-                @test isapprox(Jabr.factorize(M) \ b, x; rtol=tol * 200, atol=tol * 200)
+                @test isapprox(Jabr.factorize(M) \ bf, x; rtol=tol * 200, atol=tol * 200)
+                # Zig factorizations take only Zig right-hand sides.
+                fam === Zig && @test_throws ArgumentError M \ b
             end
         end
         S = fact_data(T, 5, 5, 5.0)
@@ -410,7 +420,7 @@ end
     Z = Z + transpose(Z) + 8 * eye_like(ComplexF64, 4)
     @test_throws ArgumentError Jabr.cholesky(Jabr.symmetric(wrap(fam, Z)))
     # conj(symmetric) / conj(hermitian) solves see the conjugated matrix.
-    b = fact_data(ComplexF64, 4, 1, 6.0)[:]
+    b = rhs(fam, fact_data(ComplexF64, 4, 1, 6.0)[:])
     x = Jabr.conjview(Jabr.symmetric(wrap(fam, Z))) \ b
     @test conj(Z) * Vector(x) ≈ b
     H = fact_data(ComplexF64, 4, 4, 7.0)
@@ -425,22 +435,24 @@ end
     la, sg = Jabr.logabsdet(Jabr.ldlt(wrap(fam, -E[1:301, 1:301])))
     @test la ≈ 301 * log(1000) && sg == -1
     # A complex symmetric view promoted by the RHS eltype stays symmetric
-    # (not read as Hermitian).
-    Zs = ComplexF32.(Z)
-    bp = ComplexF64.(b)
-    Vs = Jabr.symmetric(wrap(fam, Zs))
-    @test ComplexF64.(Zs) * Vector(Vs \ bp) ≈ bp
-    @test ComplexF64.(Zs) * Jabr.ldiv!(Vs, copy(bp)) ≈ bp
+    # (not read as Hermitian). Zig arrays do not mix element types.
+    if fam === Julia
+        Zs = ComplexF32.(Z)
+        bp = ComplexF64.(b)
+        Vs = Jabr.symmetric(wrap(fam, Zs))
+        @test ComplexF64.(Zs) * Vector(Vs \ bp) ≈ bp
+        @test ComplexF64.(Zs) * Jabr.ldiv!(Vs, copy(bp)) ≈ bp
+    end
     # Cholesky logdet is real for Hermitian input.
     @test Jabr.logdet(Jabr.cholesky(wrap(fam, H))) isa Float64
     # In-place solves: a wide LQ solution cannot fit in B; a tall QR
     # least-squares solution fills B's leading rows.
     @test_throws DimensionMismatch Jabr.ldiv!(
-        Jabr.lq(wrap(fam, fact_data(Float64, 2, 4))), ones(2)
+        Jabr.lq(wrap(fam, fact_data(Float64, 2, 4))), rhs(fam, ones(2))
     )
     Tq = fact_data(Float64, 5, 3, 8.0)
-    xq = Jabr.ldiv!(Jabr.qr(wrap(fam, Tq)), ones(5))
-    @test xq[1:3] ≈ Jabr.qr(wrap(fam, Tq)) \ ones(5)
+    xq = Jabr.ldiv!(Jabr.qr(wrap(fam, Tq)), rhs(fam, ones(5)))
+    @test xq[1:3] ≈ Jabr.qr(wrap(fam, Tq)) \ rhs(fam, ones(5))
     # Pivoted QR keeps unsquared column norms, so huge/tiny columns still
     # pivot correctly; LU/QR scaling survives subnormal pivots/columns.
     for (T, sc) in
@@ -539,7 +551,7 @@ end
         @test F2.block2[1]
         @test all(isfinite, Matrix(F2.L))
         @test isapprox(Float64.(Matrix(F2)), Float64.(A2); rtol=5e-3)
-        x2 = F2 \ Float16[1, 2, 3]
+        x2 = F2 \ rhs(fam, Float16[1, 2, 3])
         @test isapprox(Float64.(A2) * Float64.(x2), [1, 2, 3]; rtol=2e-2)
     end
     for n in (2, 70), piv in (true, false)
@@ -563,7 +575,7 @@ end
 @testset "Symmetric wrappers keep their kind ($fam)" for fam in FAMILIES
     Z = fact_data(ComplexF64, 6, 6, 2.5) + 6 * eye_like(ComplexF64, 6)
     Zs = Z + transpose(Z)
-    b = fact_data(ComplexF64, 6, 1, 3.5)[:]
+    b = rhs(fam, fact_data(ComplexF64, 6, 1, 3.5)[:])
     for ul in (:U, :L)
         S = LinearAlgebra.Symmetric(wrap(fam, Z), ul)
         Sm = Matrix(S)

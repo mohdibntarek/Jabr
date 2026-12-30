@@ -50,6 +50,7 @@ else
         n = 5
         x, y = randn(T, n), randn(T, n)
         A, B, C = randn(T, n, n), randn(T, n, n), randn(T, n, n)
+        D = A + 4n * one(A)  # well conditioned, for the solves
         a, b = T(2), T(3)
         @testset "level 1" begin
             @test same(JB.dot, x, y)
@@ -76,7 +77,7 @@ else
             @test same((A, x, y) -> JB.gemv!('C', a, A, x, b, y), A, x, y; L=L)
             @test same((A, x, y) -> JB.symv!('U', a, A, x, b, y), A, x, y; L=L)
             @test same((A, x) -> JB.trmv!('L', 'N', 'N', A, x), A, x; L=L)
-            @test same((A, x) -> JB.trsv!('U', 'N', 'N', A + 4n * one(A), x), A, x; L=L)
+            @test same((D, x) -> JB.trsv!('U', 'N', 'N', D, x), D, x; L=L)
             @test same((A, x, y) -> JB.ger!(a, x, y, A), A, x, y; L=L)
             @test same((A, x) -> JB.syr!('L', a, x, A), A, x; L=L)
             if T <: Complex
@@ -92,9 +93,7 @@ else
             @test same((A, C) -> JB.syrk!('L', 'N', a, A, b, C), A, C; L=L)
             @test same((A, B, C) -> JB.syr2k!('U', 'T', a, A, B, b, C), A, B, C; L=L)
             @test same((A, B) -> JB.trmm!('L', 'U', 'N', 'N', a, A, B), A, B; L=L)
-            @test same(
-                (A, B) -> JB.trsm!('R', 'L', 'T', 'N', a, A + 4n * one(A), B), A, B; L=L
-            )
+            @test same((D, B) -> JB.trsm!('R', 'L', 'T', 'N', a, D, B), D, B; L=L)
             if T <: Complex
                 @test same((A, B, C) -> JB.hemm!('R', 'L', a, A, B, b, C), A, B, C; L=L)
                 @test same((A, C) -> JB.herk!('U', 'C', real(a), A, real(b), C), A, C; L=L)
@@ -117,6 +116,9 @@ else
             # Results stay on Zig.
             @test zA * zx isa Zig.LayoutVector{T}
             @test zA * zA isa Zig.LayoutMatrix{T}
+            @test JB.gemm('N', 'N', zA, zA) isa Zig.LayoutMatrix{T}
+            @test JB.gemv('N', zA, zx) isa Zig.LayoutVector{T}
+            @test JB.syrk('U', 'N', zA) isa Zig.LayoutMatrix{T}
             @test view(zA, :, 2) isa Zig.LayoutVector{T}
         end
     end

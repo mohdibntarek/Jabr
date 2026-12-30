@@ -13,6 +13,12 @@ using Jabr: conjview, lower, upper, unitlower, unitupper, symmetric, hermitian
 
 const ZIG = Jabr.Zig.isavailable(Float64) && Jabr.Zig.isavailable(ComplexF64)
 
+# Zig operands combine only with Zig arrays: `zig(X)` tells whether `X` is on
+# Zig, and `like(z, A)` converts a plain array `A` for operands on Zig (`z`).
+zig(X) = Jabr._any_on_zig(X)
+like(z::Bool, A::AbstractMatrix) = z ? Jabr.Zig.ColMajorMatrix(copy(A)) : A
+like(z::Bool, x::AbstractVector) = z ? ZigVector(copy(x)) : x
+
 # Dense containers holding the same values as `M`.
 function dense_bases(M::Matrix{T}) where {T}
     big = zeros(T, size(M, 1) + 2, size(M, 2) + 3)
@@ -124,6 +130,11 @@ _misc() = !isdefined(Main, :jabr_group) || Main.jabr_group(PORT * "-real")
     @testset "products" begin
         for X in lefts, Y in rights
             R = Matrix(X) * Matrix(Y)
+            z = zig(X)
+            if z != zig(Y)
+                @test_throws ArgumentError Jabr.mul!(like(z, zeros(T, n, n)), X, Y)
+                continue
+            end
             # When both factors are LinearAlgebra wrappers, `*` is
             # LinearAlgebra's own method (some odd nestings fail there even
             # for plain matrices); `mul!` below still covers the pair.
@@ -135,12 +146,13 @@ _misc() = !isdefined(Main, :jabr_group) || Main.jabr_group(PORT * "-real")
             end
             for mk in outs
                 C = mk()
+                zig(C) == z || continue
                 C0 = Matrix(C) .+ 1
                 copyto!(C, C0)
                 Jabr.mul!(C, X, Y, α, β)
                 @test isapprox(Matrix(C), α * R + β * C0; rtol=tol)
             end
-            C = zeros(T, n, n)
+            C = like(z, zeros(T, n, n))
             LinearAlgebra.mul!(C, X, Y)
             @test isapprox(C, R; rtol=tol)
         end
@@ -148,9 +160,10 @@ _misc() = !isdefined(Main, :jabr_group) || Main.jabr_group(PORT * "-real")
     @testset "matrix-vector" begin
         x = randn(T, n)
         for X in lefts
-            @test isapprox(X * x, Matrix(X) * x; rtol=tol)
-            y = zeros(T, n)
-            Jabr.mul!(y, X, x, α, false)
+            xX = like(zig(X), x)
+            @test isapprox(X * xX, Matrix(X) * x; rtol=tol)
+            y = like(zig(X), zeros(T, n))
+            Jabr.mul!(y, X, xX, α, false)
             @test isapprox(y, α * Matrix(X) * x; rtol=tol)
         end
     end
@@ -158,11 +171,13 @@ _misc() = !isdefined(Main, :jabr_group) || Main.jabr_group(PORT * "-real")
         dense_rhs = [randn(T, n, 3), Jabr.Julia.RowMajorMatrix(randn(T, n, 3))]
         ZIG && push!(dense_rhs, Jabr.Zig.ColMajorMatrix(randn(T, n, 3)))
         for X in filter(istri, lefts), D in dense_rhs
+            z = zig(X)
+            zig(D) == z || continue
             RX = Matrix(X)
             RD = Matrix(D)
             @test isapprox(Matrix(X \ D), RX \ RD; rtol=tol)
             @test isapprox(Matrix(transpose(D) / X), transpose(RD) / RX; rtol=tol)
-            @test isapprox(X \ RD[:, 1], RX \ RD[:, 1]; rtol=tol)
+            @test isapprox(X \ like(z, RD[:, 1]), RX \ RD[:, 1]; rtol=tol)
             D2 = copy(D)
             Jabr.ldiv!(X, D2)
             @test isapprox(Matrix(D2), RX \ RD; rtol=tol)
@@ -170,10 +185,10 @@ _misc() = !isdefined(Main, :jabr_group) || Main.jabr_group(PORT * "-real")
             Jabr.lmul!(X, D2)
             @test isapprox(Matrix(D2), RX * RD; rtol=tol)
             E = Matrix(transpose(RD))
-            E2 = copy(E)
+            E2 = like(z, E)
             Jabr.rdiv!(E2, X)
             @test isapprox(E2, E / RX; rtol=tol)
-            E2 = copy(E)
+            E2 = like(z, E)
             Jabr.rmul!(E2, X)
             @test isapprox(E2, E * RX; rtol=tol)
         end
