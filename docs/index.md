@@ -11,7 +11,8 @@ to other languages.
 > [R](r/index.md), [TypeScript/JavaScript](typescript/index.md),
 > [Go](go/index.md), [Rust](rust/index.md), [C++](cpp/index.md),
 > [C#/.NET](csharp/index.md), [Java/Kotlin/JVM](java/index.md),
-> [Swift](swift/index.md) or [Fortran](fortran/index.md). Each starts with
+> [Swift](swift/index.md), [Fortran](fortran/index.md),
+> [F#](fsharp/index.md) or [Mojo](mojo/index.md). Each starts with
 > installation and a first working program, then introduces one topic at a
 > time.
 
@@ -271,12 +272,40 @@ multiply your first matrices.
   `solve`, `qr`, `lu`, `lq`, `slogdet` and LFortran notes.
 - [Full Fortran example](fortran/examples.md): one complete runnable program.
 
+## F#
+
+The F# wrapper builds on the .NET 8 binding and adds idiomatic F# `Matrix`
+operators, factor wrappers and module-level `LinearAlgebra` and `NumPy` APIs.
+
+[**F# quick start →**](fsharp/index.md) — build `libjabr` automatically and
+multiply your first matrices.
+
+- [Matrices and vectors](fsharp/matrices.md)
+- [Operations and BLAS](fsharp/operations.md)
+- [Dense factorizations](fsharp/factorizations.md)
+- [NumPy-style API](fsharp/numpy.md)
+- [Full F# example](fsharp/examples.md)
+
+## Mojo
+
+The Mojo 1.3+ binding calls the C ABI through `std.ffi.external_call`, with a
+`Workspace`/factor API and a NumPy-style `jabr_numpy` module.
+
+[**Mojo quick start →**](mojo/index.md) — run with `mojo/run.py` and build
+`libjabr` automatically with Zig.
+
+- [Matrices and vectors](mojo/matrices.md)
+- [Operations and BLAS](mojo/operations.md)
+- [Dense factorizations](mojo/factorizations.md)
+- [NumPy-style API](mojo/numpy.md)
+- [Full Mojo example](mojo/examples.md)
+
 ## C and other languages
 
 The [C ABI](capi.md) exposes `libjabr` through `jabr.h` for C, C++, Rust,
-Go, Python, R, C#, Java, Swift, Fortran, TypeScript/JavaScript and any other
+Go, Python, R, C#, Java, Swift, Fortran, F#, Mojo, TypeScript/JavaScript and any other
 language with a C FFI. Julia's `Jabr.Zig` family, the Python and R packages,
-the Go/Rust/C++/C#/Java/Swift/Fortran wrappers and the TypeScript/JavaScript
+the Go/Rust/C++/C#/Java/Swift/Fortran/F#/Mojo wrappers and the TypeScript/JavaScript
 native backend use the same library underneath; the TypeScript/JavaScript
 frontend uses the standalone `wasm32-wasi` build (`zig build wasi`).
 
@@ -284,7 +313,8 @@ All bindings support Julia `LinearAlgebra`-style and NumPy-style APIs, with
 automatic Zig builds on any architecture: see the [R](r/index.md),
 [Go](go/index.md), [Rust](rust/index.md), [C++](cpp/index.md),
 [C#/.NET](csharp/index.md), [Java/Kotlin/JVM](java/index.md),
-[Swift](swift/index.md) and [Fortran](fortran/index.md) guides.
+[Swift](swift/index.md), [Fortran](fortran/index.md), [F#](fsharp/index.md) and
+[Mojo](mojo/index.md) guides.
 
 ## Reference
 

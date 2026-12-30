@@ -7,7 +7,7 @@
 #
 # Like the other bindings, a fresh native/zig-out/lib/libjabr.a with the
 # required scalar-type marker is reused when present; otherwise
-#   zig build lib -Dtypes=$JABR_R_TYPES   (default f64,c64)
+#   zig build lib -Dtypes=$JABR_R_TYPES   (default all)
 # runs in native/ (repository checkout) or tools/native/ (standalone tarball).
 # Set JABR_ZIG to choose a specific zig binary, JABR_LIB to use a prebuilt
 # static archive, or JABR_REBUILD=1 to force a rebuild.
@@ -34,10 +34,13 @@ fi
 # Copy the C ABI header next to the bridge so the C compiler can find it.
 cp "$src/include/jabr.h" "src/jabr.h"
 
-# Scalar types needed by the R bridge.  f64 (R double) and c64 (R complex)
-# are always required; JABR_R_TYPES may request more tags for jabr_has_type().
-rtypes=$(printf '%s' "${JABR_R_TYPES:-${JABR_TYPES:-f64,c64}}" | tr -d '[:space:]')
-[ -n "$rtypes" ] || rtypes="f64,c64"
+# Scalar types compiled into libjabr.  All scalar types are built by default;
+# f64 (R double) and c64 (R complex) are always included in any custom list.
+rtypes=$(printf '%s' "${JABR_R_TYPES:-${JABR_TYPES:-all}}" | tr -d '[:space:]')
+[ -n "$rtypes" ] || rtypes="all"
+case ",$rtypes," in
+  *,all,*|*,*,*) rtypes="f16,f32,f64,f80,f128,c16,c32,c64,c80,c128" ;;
+esac
 has_f64=0
 has_c64=0
 oldifs=$IFS

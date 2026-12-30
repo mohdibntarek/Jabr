@@ -36,15 +36,17 @@ Julia.
 ```sh
 git clone https://github.com/mohdibntarek/Jabr.git
 cd Jabr/native
-zig build lib          # builds libjabr (f32 + f64) + zig-out/include/jabr.h
+zig build lib          # Zig default: f32 + f64 + zig-out/include/jabr.h
 zig build lib -Dtypes=all   # all scalar types (or a comma-separated tag list)
 zig build test         # unit tests (ReleaseSafe by default)
 zig build example      # runs native/examples/usage.zig
 ```
 
 `zig build lib` creates the shared and static libraries in `zig-out/lib/` and
-the C header in `zig-out/include/jabr.h`. By default only `f32` and `f64`
-kernels are exported; `-Dtypes=` selects from `f16`, `f32`, `f64`, `f80`,
+the C header in `zig-out/include/jabr.h`. The bare Zig build defaults to
+`f32` and `f64` (language bindings request `all` by default when they build
+`libjabr`); pass `-Dtypes=all` for every scalar type. `-Dtypes=` selects from
+`f16`, `f32`, `f64`, `f80`,
 `f128`, `c16`, `c32`, `c64`, `c80`, `c128`, or `all`. `zig build c-example`
 builds and runs the C ABI example.
 

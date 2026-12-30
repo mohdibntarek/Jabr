@@ -54,3 +54,8 @@ swift/.swiftpm/
 .build/
 fortran-build/
 fortran-build-lf/
+
+# F# and Mojo build artifacts
+fsharp/**/bin/
+fsharp/**/obj/
+.mojo_cache/

@@ -59,8 +59,8 @@ pak::local_install("r")
 ```
 
 `configure` builds `libjabr` for the host architecture automatically with
-`zig build lib -Dtypes=f64,c64`, just like the Julia package's
-`compile_zig = true` preference. The build uses Zig's native target, so the
+`zig build lib -Dtypes=all` (all scalar types; `f64` and `c64` are always
+included), just like the Julia package's `compile_zig = true` preference. The build uses Zig's native target, so the
 same source package works on x86-64, aarch64 and other Zig-supported
 architectures and operating systems. The resulting static library is linked
 into the R package shared object; there is no runtime library path to manage.
@@ -71,7 +71,7 @@ Build controls:
 |---|---|
 | `JABR_ZIG` | Path to the `zig` binary (default: `zig` on `PATH`) |
 | `JABR_LIB` | Use a prebuilt static `libjabr.a` instead of compiling |
-| `JABR_R_TYPES` / `JABR_TYPES` | Scalar types to compile (default `f64,c64`; `f64` and `c64` are always included; set e.g. `all` for every scalar type) |
+| `JABR_R_TYPES` / `JABR_TYPES` | Scalar types to compile (default `all`; `f64` and `c64` are always included in custom lists) |
 | `JABR_NATIVE_DIR` | Use a different Jabr `native/` source directory |
 | `JABR_REBUILD` | Set to `1` to force `zig build lib` even if a fresh `libjabr.a` exists |
 

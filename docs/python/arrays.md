@@ -39,10 +39,10 @@ NumPy dtypes:
 | NumPy dtype | C ABI tag | Notes |
 |---|---|---|
 | `float16` | `f16` | only if built with `f16` |
-| `float32` | `f32` | included in the default build |
+| `float32` | `f32` | included in the default build (`-Dtypes=all`) |
 | `float64` | `f64` | included in the default build |
-| `complex64` | `c32` | build with e.g. `JABR_TYPES=all` or `f32,f64,c32,c64` |
-| `complex128` | `c64` | build with e.g. `JABR_TYPES=all` or `f32,f64,c32,c64` |
+| `complex64` | `c32` | included in the default build (`-Dtypes=all`); can be restricted with `JABR_TYPES` |
+| `complex128` | `c64` | included in the default build (`-Dtypes=all`); can be restricted with `JABR_TYPES` |
 | `longdouble` | `f80` or `f128` | optional, when NumPy's `longdouble` layout matches the C ABI type (e.g. x87 `f80` on x86-64) and it is compiled |
 | `clongdouble` | `c80` or `c128` | optional companion of `longdouble` when its layout matches and it is compiled |
 

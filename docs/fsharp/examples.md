@@ -1,0 +1,28 @@
+# Full F# example
+
+The complete runnable example is `fsharp/examples/Program.fs`.
+
+```fsharp
+open System
+open Jabr.FSharp
+
+[<EntryPoint>]
+let main _ =
+    JabrInfo.load ()
+    use ws = new Workspace(2)
+
+    let a = LinearAlgebra.array [| [| 1.0; 2.0; 3.0 |]; [| 4.0; 5.0; 6.0 |] |]
+    let b = LinearAlgebra.array [| [| 1.0; 0.0 |]; [| 0.0; 1.0 |]; [| 1.0; 1.0 |] |]
+    let c = a * b
+    printfn "A * B = %O" c
+
+    let spd = LinearAlgebra.array [| [| 4.0; 1.0; 0.0 |]; [| 1.0; 4.0; 1.0 |]; [| 0.0; 1.0; 4.0 |] |]
+    let chol = ws.Cholesky(spd)
+    let solution = chol.Solve([| 1.0; 2.0; 3.0 |])
+    printfn "Cholesky solve = %A, det = %g" solution (chol.Det())
+
+    let q, r = NumPy.qr a
+    printfn "QR shapes: Q=%dx%d, R=%dx%d" q.Rows q.Cols r.Rows r.Cols
+    printfn "f64 available: %b" (JabrInfo.hasType "f64")
+    0
+```

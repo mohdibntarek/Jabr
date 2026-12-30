@@ -10,7 +10,7 @@
 // libjabr is loaded dynamically at runtime. If the library is missing or stale
 // in the repository's native/ directory, the wrapper runs `zig build lib`
 // automatically (Zig 0.17+), mirroring Jabr's Julia backend. Set JABR_LIB to
-// point at a prebuilt library, or JABR_TYPES (default f32,f64), JABR_ZIG and
+// point at a prebuilt library, or JABR_TYPES (default all), JABR_ZIG and
 // JABR_NATIVE_DIR to customize the build.
 
 #include "detail/abi.hpp"

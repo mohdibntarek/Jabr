@@ -1,0 +1,166 @@
+from jabr import (
+    Matrix,
+    Workspace,
+    array,
+    eye,
+    from_flat,
+    jabr_has_type,
+    jabr_scalar_size,
+    jabr_version,
+    load,
+    ones,
+    zeros,
+)
+from jabr_numpy import (
+    cholesky,
+    det,
+    dot,
+    dot_mat,
+    inv,
+    ldlt,
+    lq,
+    lu,
+    matmul,
+    matmul_vec,
+    norm,
+    norm_mat,
+    outer,
+    qr,
+    slogdet,
+    solve,
+    solve_triangular_vec,
+    solve_vec,
+    trace,
+    vdot,
+)
+
+
+def check(ok: Bool, msg: String) raises:
+    if not ok:
+        raise Error("assertion failed: ", msg)
+
+
+def near(a: Float64, b: Float64, tol: Float64 = 1.0e-10) -> Bool:
+    var d = a - b
+    if d < 0.0:
+        d = -d
+    return d <= tol
+
+
+def main() raises:
+    load()
+    check(jabr_version() == 3, "ABI version")
+    check(jabr_has_type("f64"), "f64 compiled")
+    check(jabr_scalar_size("f64") == 8, "scalar size")
+
+    var ws = Workspace(2)
+    check(ws.max_threads() == 2, "max threads")
+
+    var a = array([[1.0, 2.0, 3.0], [4.0, 5.0, 6.0]])
+    var b = array([[1.0, 0.0], [0.0, 1.0], [1.0, 1.0]])
+    var c = ws.mul(a, b)
+    check(c[0, 0] == 4.0 and c[0, 1] == 5.0 and c[1, 0] == 10.0 and c[1, 1] == 11.0, "mul")
+    var gram = ws.mul(a, a.transpose())
+    check(gram[0, 0] == 14.0 and gram[0, 1] == 32.0 and gram[1, 1] == 77.0, "gram")
+
+    var x = List[Float64]([1.0, 2.0, 3.0])
+    var y = List[Float64]([4.0, 5.0, 6.0])
+    check(ws.dot(x, y) == 32.0, "dot")
+    check(ws.dotc(x, y) == 32.0, "dotc")
+    check(near(ws.nrm2(x), 3.741657386773941), "nrm2")
+    check(ws.asum(x) == 6.0, "asum")
+    check(ws.iamax(List[Float64]([1.0, -5.0, 3.0])) == 2, "iamax")
+    var yy = ws.axpy(2.0, x, y)
+    check(yy[0] == 6.0 and yy[2] == 12.0, "axpy")
+    var scaled = ws.scal(2.0, x)
+    check(scaled[0] == 2.0 and scaled[2] == 6.0, "scal")
+    var rotated = ws.rotg(3.0, 4.0)
+    check(near(rotated[0], 5.0) and near(rotated[1], 0.6) and near(rotated[2], 0.8), "rotg")
+
+    var spd = array([[4.0, 1.0, 0.0], [1.0, 4.0, 1.0], [0.0, 1.0, 4.0]])
+    var chol = ws.cholesky(spd)
+    check(chol.success(), "cholesky")
+    check(near(chol.det(), 56.0), "chol det")
+    var sol = chol.solve_vec(List[Float64]([1.0, 2.0, 3.0]))
+    check(near(4.0 * sol[0] + sol[1], 1.0), "chol solve")
+    check(near(chol.reconstruct()[1, 1], 4.0), "chol reconstruct")
+    check(near(chol.l()[0, 0], 2.0), "chol L")
+    check(near(chol.u()[0, 0], 2.0), "chol U")
+
+    var lu_f = ws.lu(spd)
+    check(near(lu_f.det(), 56.0), "lu det")
+    var lu_sol = ws.solve_vec(spd, List[Float64]([1.0, 2.0, 3.0]))
+    check(near(4.0 * lu_sol[0] + lu_sol[1], 1.0), "solve vec")
+    check(near(ws.solve(spd, eye(3))[0, 0], chol.solve_mat(eye(3))[0, 0]), "solve mat")
+    var rec = ws.mul(spd, ws.inv(spd))
+    check(near(rec[0, 0], 1.0), "inv")
+    check(near(ws.det(spd), 56.0), "det")
+    check(near(lu_f.reconstruct()[2, 2], 4.0), "lu reconstruct")
+
+    var ldlt_f = ws.ldlt(spd)
+    check(ldlt_f.success(), "ldlt")
+    var ld_sol = ldlt_f.solve_vec(List[Float64]([1.0, 2.0, 3.0]))
+    check(near(4.0 * ld_sol[0] + ld_sol[1], 1.0), "ldlt solve")
+    check(near(ldlt_f.det(), 56.0), "ldlt det")
+    check(near(ldlt_f.reconstruct()[1, 1], 4.0), "ldlt reconstruct")
+
+    var tall = array([[1.0, 0.0], [1.0, 1.0], [1.0, 2.0], [1.0, 3.0]])
+    var qr_f = ws.qr(tall, False)
+    check(qr_f.q().rows == 4 and qr_f.q().cols == 2, "qr shape")
+    var qr_sol = qr_f.solve_vec(List[Float64]([1.0, 2.0, 3.0, 4.0]))
+    check(near(qr_sol[0], 1.0) and near(qr_sol[1], 1.0), "qr solve")
+    var qr_rec = qr_f.reconstruct()
+    check(near(qr_rec[2, 1], 2.0), "qr reconstruct")
+
+    var wide = array([[1.0, 2.0, 3.0], [4.0, 5.0, 6.0]])
+    var qrp = ws.qr(wide, True)
+    check(len(qrp.p()) == 3, "qr pivots")
+    check(near(qrp.reconstruct()[1, 2], 6.0), "qr pivoted reconstruct")
+    var lq_f = ws.lq(wide)
+    check(near(lq_f.reconstruct()[1, 2], 6.0), "lq reconstruct")
+    var lq_sol = lq_f.solve_vec(List[Float64]([1.0, 2.0]))
+    var res = matmul(wide, Matrix(3, 1, lq_sol))
+    check(near(res[0, 0], 1.0) and near(res[1, 0], 2.0), "lq solve")
+
+    var tri = ws.solve_triangular_vec(
+        array([[2.0, 0.0], [1.0, 4.0]]), List[Float64]([2.0, 5.0]), True
+    )
+    check(near(tri[0], 1.0, 1.0e-12) and near(tri[1], 1.0, 1.0e-12), "solve_triangular vec")
+
+    # NumPy-style API.
+    var npa = array([[1.0, 2.0, 3.0], [4.0, 5.0, 6.0]])
+    var npb = array([[1.0, 0.0], [0.0, 1.0], [1.0, 1.0]])
+    var npc = matmul(npa, npb)
+    check(npc[0, 0] == 4.0 and npc[1, 1] == 11.0, "numpy matmul")
+    check(matmul_vec(npb, List[Float64]([1.0, 2.0]))[2] == 3.0, "numpy matmul vec")
+    check(dot(x, y) == 32.0, "numpy dot")
+    check(dot_mat(npa, npb)[1, 0] == 10.0, "numpy dot mat")
+    check(vdot(x, x) == 14.0, "numpy vdot")
+    check(outer(x, y)[1, 2] == 12.0, "numpy outer")
+    check(near(norm(x), 3.741657386773941), "numpy norm vec")
+    check(near(norm_mat(npa), 9.539392014169456), "numpy norm mat")
+    check(trace(spd) == 12.0, "numpy trace")
+    check(zeros(2, 2)[1, 1] == 0.0, "zeros")
+    check(ones(2, 2)[1, 1] == 1.0, "ones")
+    check(eye(2)[1, 1] == 1.0, "eye")
+    check(from_flat(List[Float64]([1.0, 4.0, 2.0, 5.0, 3.0, 6.0]), 2, 3)[1, 2] == 6.0, "from_flat")
+    check(near(solve_vec(spd, List[Float64]([1.0, 2.0, 3.0]))[0], sol[0]), "numpy solve")
+    check(near(det(spd), 56.0), "numpy det")
+    check(near(inv(spd)[0, 0], ws.inv(spd)[0, 0]), "numpy inv")
+    var slog = slogdet(spd)
+    check(near(slog[0], 1.0) and near(slog[1], 4.02535169073515), "numpy slogdet")
+    check(near(cholesky(spd)[0, 0], 2.0), "numpy cholesky")
+    var np_qr = qr(npa)
+    check(np_qr[0].rows == 2 and np_qr[1].cols == 3, "numpy qr")
+    var np_lu = lu(spd)
+    var np_rec = matmul(matmul(np_lu[0], np_lu[1]), np_lu[2])
+    check(near(np_rec[1, 1], 4.0), "numpy lu")
+    var np_lq = lq(npa)
+    check(near(matmul(np_lq[0], np_lq[1])[1, 2], 6.0), "numpy lq")
+    check(ldlt(spd).success(), "numpy ldlt")
+    var np_tri = solve_triangular_vec(
+        array([[2.0, 0.0], [1.0, 4.0]]), List[Float64]([2.0, 5.0]), True
+    )
+    check(near(np_tri[0], 1.0, 1.0e-12) and near(np_tri[1], 1.0, 1.0e-12), "numpy solve_triangular")
+
+    print("All Mojo tests passed.")
