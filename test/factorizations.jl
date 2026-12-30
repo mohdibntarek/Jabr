@@ -522,7 +522,7 @@ end
     # An Inf below the diagonal gives an infinite (not NaN) reflector norm.
     for Tq in (Float64, ComplexF64), piv in (false, true)
         Rinf = Matrix(Jabr.qr(wrap(fam, Tq[2 1; Inf 1]); pivot=piv).R)
-        @test isinf(Rinf[1, 1])
+        @test isinf(Rinf[1, 1]) && !isnan(Rinf[1, 1])
         # ...but a NaN in the same column still poisons the norm.
         Rnan = Matrix(Jabr.qr(wrap(fam, reshape(Tq[1, Inf, NaN], 3, 1)); pivot=piv).R)
         @test isnan(Rnan[1, 1])
@@ -612,6 +612,33 @@ end
         @test Jabr.ldlt(PH).herm
         @test Matrix(Jabr.ldlt(PH)) ≈ Hm
     end
+end
+
+# A minimal custom `Real` without `float`/`decompose` (so Base's `isinf`
+# fallback throws): the generic QR paths must not need Inf/NaN predicates.
+struct MyR <: Real
+    v::Float64
+end
+for op in (:+, :-, :*, :/)
+    @eval Base.$op(a::MyR, b::MyR) = MyR($op(a.v, b.v))
+end
+Base.:-(a::MyR) = MyR(-a.v)
+Base.abs(a::MyR) = MyR(abs(a.v))
+Base.sqrt(a::MyR) = MyR(sqrt(a.v))
+Base.:<(a::MyR, b::MyR) = a.v < b.v
+Base.:<=(a::MyR, b::MyR) = a.v <= b.v
+Base.:(==)(a::MyR, b::MyR) = a.v == b.v
+Base.zero(::Type{MyR}) = MyR(0.0)
+Base.one(::Type{MyR}) = MyR(1.0)
+Base.convert(::Type{MyR}, x::Real) = MyR(Float64(x))
+Base.convert(::Type{MyR}, x::MyR) = x
+MyR(x::MyR) = x
+Base.promote_rule(::Type{MyR}, ::Type{<:Real}) = MyR
+
+@testset "QR on a custom Real without isinf" begin
+    A = MyR.([4.0 1 2; 1 3 0; 2 0 5])
+    @test abs(Matrix(Jabr.qr(Julia.ColMajorMatrix(A)).R)[1, 1].v) ≈ sqrt(21)
+    @test abs(Matrix(Jabr.qr(Julia.ColMajorMatrix(A); pivot=true).R)[1, 1].v) ≈ sqrt(29)
 end
 
 end # module

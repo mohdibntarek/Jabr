@@ -2721,6 +2721,15 @@ end
     return ss
 end
 
+# u * r for a real r, per component: a zero component stays zero when r is
+# Inf (a complex multiply by Inf+0im would make it 0*Inf = NaN).
+@inline _f_mul_real(u, r) = u * r
+@inline function _f_mul_real(u::Complex, r::Real)
+    re = iszero(real(u)) ? real(u) : real(u) * r
+    im = iszero(imag(u)) ? imag(u) : imag(u) * r
+    return complex(re, im)
+end
+
 function _f_any_nan(x::Ptr{T}, len::Int) where {T}
     @inbounds for i in 0:(len - 1)
         v = unsafe_load(x, i + 1)
@@ -2740,7 +2749,8 @@ function _f_householder_col!(x::Ptr{T}, len::Int) where {T}
     end
     # An Inf entry has an Inf norm (Inf/Inf in the scaled sum would make it
     # NaN), unless a NaN entry (which never raises `scale`) is also present.
-    nrm = if isinf(scale)
+    # (Only for float scalars: a custom `Real` need not define `isinf`/NaN.)
+    nrm = if scale isa AbstractFloat && isinf(scale)
         _f_any_nan(x, len) ? R(NaN) : scale
     else
         scale * sqrt(_f_hh_scaled_sumsq(x, len, scale))
@@ -2748,7 +2758,7 @@ function _f_householder_col!(x::Ptr{T}, len::Int) where {T}
     alpha = _fg(x, 0)
     aabs = abs(alpha)
     nrmT = _f_to_T(T, nrm)
-    sigma = iszero(aabs) ? -nrmT : -(alpha / aabs) * nrmT
+    sigma = iszero(aabs) ? -nrmT : -_f_mul_real(alpha / aabs, nrm)
     beta = alpha - sigma
     _fs!(x, 0, one(T))
     vv = one(R)
@@ -2877,7 +2887,9 @@ function _f_col_norm(
         scale = ifelse(a > scale, a, scale)
     end
     iszero(scale) && return zero(R)
-    isinf(scale) && return _f_any_nan(ptr, nrows) ? R(NaN) : scale
+    scale isa AbstractFloat &&
+        isinf(scale) &&
+        return _f_any_nan(ptr, nrows) ? R(NaN) : scale
     return scale * sqrt(_f_scaled_sumsq(ptr, nrows, scale))
 end
 

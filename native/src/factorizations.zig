@@ -39,6 +39,18 @@ inline fn factIsNanScalar(comptime T: type, x: T) bool {
     return false;
 }
 
+/// u * r for a real r, per component: a zero component stays zero when r is
+/// Inf (a complex multiply by Inf+0i would make it 0*Inf = NaN).
+inline fn factMulReal(comptime T: type, u: T, r: FactorOps(T).RealScalar) T {
+    if (T == jabr.ComplexF64 or T == jabr.ComplexF32) {
+        return .{
+            .re = if (u.re == 0) u.re else u.re * r,
+            .im = if (u.im == 0) u.im else u.im * r,
+        };
+    }
+    return FactorOps(T).mul(u, FactorOps(T).fromReal(r));
+}
+
 fn factAnyNan(comptime T: type, x: [*]const T, len: usize) bool {
     var i: usize = 0;
     while (i < len) : (i += 1) if (factIsNanScalar(T, x[i])) return true;
@@ -1236,7 +1248,7 @@ fn householderColFast(comptime T: type, x: [*]T, len: usize) struct { sigma: T, 
     const sigma = if (Rops.isZero(aabs))
         ops.neg(ops.fromReal(nrm))
     else
-        ops.neg(ops.mul(ops.div(alpha, ops.fromReal(aabs)), ops.fromReal(nrm)));
+        ops.neg(factMulReal(T, ops.div(alpha, ops.fromReal(aabs)), nrm));
     const beta = ops.sub(alpha, sigma);
     x[0] = ops.one();
     if (len > 1) factScaleByInv(T, x + 1, beta, len - 1);
