@@ -1,13 +1,18 @@
 #!/usr/bin/env julia
 # Dependency-free static HTML renderer for the Jabr Markdown docs.
 # Uses only Julia stdlib `Markdown`; code blocks are highlighted at build time by
-# scripts/highlight.jl (no client-side JavaScript).
+# scripts/highlight.jl. The only client-side JavaScript is small inline
+# progressive enhancement: the masthead rain, folding the contents on phones,
+# and the benchmark table filters.
 #
 # Usage:
 #   julia --startup-file=no scripts/build_docs.jl
 # Output:
-#   docs/site/index.html, julia/*.html, zig/*.html, capi.html,
-#   architecture.html, kernel-design.html, benchmarking.html
+#   docs/site/julia/*.html and zig/*.html. The shared pages (overview, C ABI,
+#   architecture, ...) are rendered once into each language's tree, so they
+#   keep that language's navigation. docs/site/index.html and the old
+#   top-level shared URLs (capi.html, benchmarking.html, ...) redirect into
+#   the Julia tree.
 
 using Markdown
 
@@ -16,8 +21,20 @@ include(joinpath(@__DIR__, "highlight.jl"))
 const ROOT = normpath(joinpath(@__DIR__, ".."))
 const OUT = joinpath(ROOT, "docs", "site")
 
-const PAGES = [
-    (slug="index", label="Overview", source="docs/index.md", lang=:shared, section=:home),
+const LANGS = (:julia, :zig)
+const LANG_NAMES = Dict(:julia => "Julia", :zig => "Zig")
+
+# Language-independent pages. `old` is the pre-split top-level URL, kept as a
+# redirect so existing links (README, bookmarks) still work.
+const SHARED_PAGES = [
+    (name="overview", label="Overview", source="docs/index.md", section=:home, old="index"),
+    (name="capi", label="C ABI", source="docs/capi.md", section=:project, old="capi"),
+    (name="architecture", label="Architecture", source="docs/architecture.md", section=:project, old="architecture"),
+    (name="kernel-design", label="Kernel design", source="docs/kernel-design.md", section=:project, old="kernel-design"),
+    (name="benchmarking", label="Benchmarking", source="docs/benchmarking.md", section=:project, old="benchmarking"),
+]
+
+const GUIDE_PAGES = [
     (slug="julia/index", label="Quick start", source="docs/julia/index.md", lang=:julia, section=:start),
     (slug="julia/matrices", label="Matrices and views", source="docs/julia/matrices.md", lang=:julia, section=:core),
     (slug="julia/operations", label="Operations", source="docs/julia/operations.md", lang=:julia, section=:core),
@@ -33,15 +50,28 @@ const PAGES = [
     (slug="zig/sugar", label="Explicit BLAS calls", source="docs/zig/sugar.md", lang=:zig, section=:reference),
     (slug="zig/low-level", label="Low-level kernels", source="docs/zig/low-level.md", lang=:zig, section=:reference),
     (slug="zig/examples", label="Full example", source="docs/zig/examples.md", lang=:zig, section=:example),
-    (slug="capi", label="C ABI", source="docs/capi.md", lang=:shared, section=:reference),
-    (slug="architecture", label="Architecture", source="docs/architecture.md", lang=:shared, section=:reference),
-    (slug="kernel-design", label="Kernel design", source="docs/kernel-design.md", lang=:shared, section=:reference),
-    (slug="benchmarking", label="Benchmarking", source="docs/benchmarking.md", lang=:shared, section=:reference),
 ]
 
+# Every rendered page: each shared page once per language, then the guides.
+const PAGES = vcat(
+    [(slug="$(lang)/$(sp.name)", label=sp.label, source=sp.source, lang=lang, section=sp.section)
+     for lang in LANGS for sp in SHARED_PAGES],
+    GUIDE_PAGES,
+)
+
+overview_slug(lang::Symbol) = "$(lang)/overview"
+
+# A Markdown source resolves to the page for the linking page's language
+# (shared pages exist in both), else to its only page (a guide page).
 const SOURCE_TO_SLUG = Dict(
+    (normpath(joinpath(ROOT, page.source)), page.lang) => page.slug for page in PAGES
+)
+const SOURCE_TO_ANY_SLUG = Dict(
     normpath(joinpath(ROOT, page.source)) => page.slug for page in PAGES
 )
+
+resolve_source(target::String, lang::Symbol) =
+    get(SOURCE_TO_SLUG, (target, lang), get(SOURCE_TO_ANY_SLUG, target, nothing))
 
 const SECTION_LABELS = Dict(
     :start => "Start here",
@@ -50,7 +80,8 @@ const SECTION_LABELS = Dict(
     :example => "Example",
 )
 
-# When switching language, land on the closest equivalent guide page.
+# When switching language, land on the closest equivalent page: the same
+# shared page, or the matching guide page.
 const COUNTERPARTS = Dict(
     "julia/index" => "zig/index",
     "julia/matrices" => "zig/matrices",
@@ -70,76 +101,158 @@ const COUNTERPARTS = Dict(
 )
 
 function switch_target(page, lang::Symbol)
-    if page.lang === :shared
-        return lang === :julia ? "julia/index" : "zig/index"
-    end
-    fallback = lang === :julia ? "julia/index" : "zig/index"
-    return get(COUNTERPARTS, page.slug, fallback)
+    page.lang === lang && return page.slug
+    haskey(COUNTERPARTS, page.slug) && return COUNTERPARTS[page.slug]
+    same = "$(lang)/$(basename(page.slug))"
+    return any(p -> p.slug == same, PAGES) ? same : "$(lang)/index"
 end
 
 const CSS = """
-:root { color-scheme: light dark; --bg:#ffffff; --fg:#1f2328; --muted:#59636e;
-  --accent:#0969da; --border:#d0d7de; --code:#f6f8fa; --side:#f6f8fa;
-  --hl-comment:#59636e; --hl-string:#0a3069; --hl-keyword:#cf222e;
-  --hl-type:#953800; --hl-fn:#8250df; --hl-number:#0550ae;
-  --hl-macro:#116329; --hl-variable:#0550ae; }
-@media (prefers-color-scheme: dark) { :root { --bg:#0d1117; --fg:#e6edf3;
-  --muted:#8b949e; --accent:#58a6ff; --border:#30363d; --code:#161b22;
-  --side:#010409;
-  --hl-comment:#8b949e; --hl-string:#a5d6ff; --hl-keyword:#ff7b72;
-  --hl-type:#ffa657; --hl-fn:#d2a8ff; --hl-number:#79c0ff;
-  --hl-macro:#7ee787; --hl-variable:#79c0ff; } }
-* { box-sizing: border-box; }
-body { margin:0; font: 16px/1.6 -apple-system,BlinkMacSystemFont,"Segoe UI",
-  Helvetica,Arial,sans-serif; background:var(--bg); color:var(--fg); }
-.layout { display:grid; grid-template-columns: 250px minmax(0, 1fr); min-height:100vh; }
-nav.sidebar { background:var(--side); border-right:1px solid var(--border);
-  padding:1.25rem 1rem; position:sticky; top:0; align-self:start; height:100vh; overflow:auto; }
-nav.sidebar h1 { font-size:1.15rem; margin:0 0 .25rem; }
-nav.sidebar p { color:var(--muted); font-size:.82rem; margin:0 0 1rem; }
-nav.sidebar a { display:block; padding:.32rem .55rem; margin:.12rem 0;
-  border-radius:6px; color:var(--fg); text-decoration:none; font-size:.94rem; }
-nav.sidebar a:hover { background:var(--border); }
-nav.sidebar a.active { background:var(--accent); color:#fff; font-weight:600; }
-nav.sidebar a.source { margin-top:1rem; border-top:1px solid var(--border);
-  border-radius:0; padding-top:.75rem; color:var(--muted); }
-.lang-switch { display:flex; gap:.25rem; padding:.2rem; margin:0 0 .65rem;
-  background:var(--bg); border:1px solid var(--border); border-radius:8px; }
-nav.sidebar .lang-switch a { flex:1; text-align:center; margin:0; padding:.3rem .4rem;
-  font-size:.86rem; font-weight:600; border-radius:6px; color:var(--muted); }
-nav.sidebar .lang-switch a:hover { background:var(--border); color:var(--fg); }
-nav.sidebar .lang-switch a.active { background:var(--accent); color:#fff; }
-.nav-group { margin-top:.75rem; padding-top:.65rem; border-top:1px solid var(--border); }
-.nav-label { font-size:.72rem; font-weight:700; letter-spacing:.04em;
-  text-transform:uppercase; color:var(--muted); padding:0 .55rem .2rem; }
-.nav-sub { font-size:.75rem; font-weight:600; color:var(--muted); padding:.45rem .55rem .1rem; }
-.pager { display:flex; justify-content:space-between; gap:1rem; margin-top:2.5rem;
-  padding-top:1rem; border-top:1px solid var(--border); font-weight:600; }
-.pager a { text-decoration:none; }
-.pager .next { margin-left:auto; text-align:right; }
-main { padding:2rem 2.5rem 4rem; max-width:1050px; }
-h1,h2,h3 { line-height:1.25; margin-top:1.6em; }
-h1 { margin-top:0; border-bottom:1px solid var(--border); padding-bottom:.35rem; }
-h2 { border-bottom:1px solid var(--border); padding-bottom:.25rem; }
-a { color:var(--accent); }
-code { background:var(--code); padding:.12em .35em; border-radius:4px;
-  font: .9em ui-monospace,SFMono-Regular,Consolas,"Liberation Mono",monospace; }
-pre { background:var(--code); border:1px solid var(--border); border-radius:8px;
-  padding:1rem; overflow:auto; }
-pre code { background:transparent; padding:0; }
-table { border-collapse:collapse; width:100%; margin:1rem 0; font-size:.9rem; }
-th,td { border:1px solid var(--border); padding:.35rem .55rem; text-align:left; }
-th { background:var(--code); }
-blockquote { margin:1rem 0; padding:.4rem 1rem; border-left:4px solid var(--border); color:var(--muted); }
+/* A technical-book look on a black page: serif prose, a masthead with the
+   language tabs and matrix rain, and a numbered contents rail. The page is
+   dark for both languages; only the accent colours follow the language. */
+:root { color-scheme: dark;
+  --paper:#0b0b0d; --paper-2:#151619; --ink:#e9e4d8; --ink-2:#a39d90; --rule:#26282d;
+  --accent:#f08a5d; --accent-2:#1d1713; --mast:#121317; --mast-ink:#efe9dc; --mast-dim:#8a8478;
+  --code:#151619; --serif:"Iowan Old Style","Charter","Bitstream Charter","Source Serif 4",
+  "Source Serif Pro",Georgia,serif; --sans:-apple-system,BlinkMacSystemFont,"Segoe UI",
+  "Inter",Helvetica,Arial,sans-serif; --mono:ui-monospace,"JetBrains Mono",SFMono-Regular,
+  Consolas,"Liberation Mono",monospace;
+  --hl-comment:#8a8478; --hl-string:#9fd39a; --hl-keyword:#f08a5d;
+  --hl-type:#e5b567; --hl-fn:#c3a6ff; --hl-number:#7cc4f0;
+  --hl-macro:#9fd39a; --hl-variable:#7cc4f0; }
+* { box-sizing:border-box; }
+html { scroll-padding-top:1.5rem; }
+body { margin:0; background:var(--paper); color:var(--ink);
+  font:18px/1.7 var(--serif); -webkit-font-smoothing:antialiased; }
+a { color:var(--accent); text-decoration:underline; text-decoration-thickness:1px;
+  text-underline-offset:.18em; text-decoration-color:color-mix(in srgb, var(--accent) 40%, transparent); }
+a:hover { text-decoration-color:var(--accent); }
 
-.thread-controls { display:flex; gap:1rem; align-items:center; margin:1rem 0 1.25rem; flex-wrap:wrap; }
-.thread-controls label { display:flex; gap:.45rem; align-items:center; font-weight:600; font-size:.92rem; }
-.thread-controls select { font: inherit; padding:.35rem .55rem; border-radius:6px; border:1px solid var(--border);
-  background:var(--bg); color:var(--fg); }
-@media (max-width: 760px) {
-  .layout { grid-template-columns: 1fr; }
-  nav.sidebar { position:static; height:auto; border-right:0; border-bottom:1px solid var(--border); }
-  main { padding:1.25rem; }
+/* Masthead */
+.mast { position:relative; overflow:hidden; background:var(--mast); color:var(--mast-ink); font-family:var(--sans); }
+/* Falling "digital rain" of matrix glyphs (green mixed with the language colour) behind the masthead, with a
+   dark radial glow over it so the centred title stays readable. */
+.mast-bg { position:absolute; inset:0; width:100%; height:100%; opacity:.55; pointer-events:none; }
+.mast::after { content:""; position:absolute; inset:0; pointer-events:none;
+  background:radial-gradient(ellipse 42% 75% at 50% 45%, var(--mast) 35%, transparent 100%); }
+/* A centred title block: wordmark, description (ending in the GitHub link)
+   and the language row. */
+.mast-inner { position:relative; z-index:1; max-width:1240px; margin:0 auto; padding:1.4rem 2rem 0;
+  display:flex; flex-direction:column; align-items:center; }
+.wordmark { display:flex; align-items:baseline; gap:.7rem; color:var(--mast-ink); text-decoration:none; }
+.wordmark .glyph { font:600 1.9rem/1 var(--serif); color:var(--rain, var(--accent)); }
+.wordmark .name { font:600 1.6rem/1 var(--serif); letter-spacing:.01em; }
+.lede { max-width:720px; text-align:center; text-wrap:balance; margin:.9rem 0 0; font:1.08rem/1.6 var(--serif); color:var(--mast-ink); opacity:.88; }
+.lang-row { display:flex; align-items:flex-end; justify-content:center; gap:1.1rem; margin-top:1.6rem; }
+.lang-label { font-size:.72rem; font-weight:600; letter-spacing:.14em; text-transform:uppercase;
+  color:var(--mast-dim); padding-bottom:.7rem; }
+.repo { color:var(--mast-ink); white-space:nowrap; font-weight:600;
+  text-decoration-color:color-mix(in srgb, var(--mast-ink) 45%, transparent); }
+.repo:hover { color:#fff; text-decoration-color:#fff; }
+.repo svg { width:.95em; height:.95em; fill:currentColor; vertical-align:-.1em; margin-right:.3em; }
+.tabs { display:flex; gap:.35rem; }
+.tabs a { padding:.55rem 1.3rem .5rem; border-radius:10px 10px 0 0; text-decoration:none;
+  font-weight:600; font-size:.92rem; color:var(--mast-dim); background:#24272d; }
+.tabs a:hover { color:var(--mast-ink); }
+.tabs a.active { background:var(--paper); color:var(--ink); box-shadow:inset 0 3px 0 var(--tab); }
+.tabs a small { font-weight:400; opacity:.7; margin-left:.35rem; }
+/* Each tab carries its language's colour as a dot; the active tab also gets a
+   coloured top edge. */
+.tabs a::before { content:""; display:inline-block; width:.55em; height:.55em; border-radius:50%;
+  background:var(--tab); margin-right:.5em; vertical-align:.05em; opacity:.75; }
+.tabs a.active::before { opacity:1; }
+.tabs a:not(.active):hover { background:color-mix(in srgb, var(--tab) 22%, #24272d); }
+.tab-julia { --tab:#9461c4; }
+.tab-zig { --tab:#ff7a1f; }
+
+/* Per-language theme: Julia purple, Zig orange. Only accents change (links,
+   chapter kicker, current page in the contents, callouts); the black
+   background is shared. --rain / --rain-head colour the masthead rain. */
+body.lang-julia { --accent:#b48ad6; --accent-2:#1e1726; --rain:#8a52c4; --rain-head:#e2ccf7; }
+body.lang-zig { --accent:#ff8a3d; --accent-2:#25170e; --rain:#ff7a1f; --rain-head:#ffe3cf; }
+
+/* Page */
+/* Contents rail width and its gap to the text; the footer lines up with the text. */
+:root { --rail-w:250px; --rail-gap:2rem; }
+.page { max-width:1240px; margin:0 auto; padding:3rem 2rem 2rem;
+  display:grid; grid-template-columns:var(--rail-w) minmax(0,1fr); gap:var(--rail-gap); }
+article { min-width:0; max-width:780px; }
+.kicker { font:600 .75rem/1 var(--sans); letter-spacing:.14em; text-transform:uppercase;
+  color:var(--accent); margin-bottom:.8rem; }
+h1,h2,h3,h4 { font-family:var(--serif); font-weight:600; line-height:1.25; color:var(--ink); }
+h1 { font-size:2.6rem; margin:0 0 1.5rem; letter-spacing:-.015em; }
+h2 { font-size:1.65rem; margin:2.6rem 0 .8rem; padding-top:1.4rem; border-top:1px solid var(--rule); }
+h3 { font-size:1.25rem; margin:2rem 0 .5rem; }
+h4 { font-size:1.05rem; margin:1.6rem 0 .4rem; }
+p, li { hyphens:auto; }
+code { font:.82em var(--mono); background:var(--code); padding:.1em .32em; border-radius:4px; }
+pre { background:var(--code); border-left:3px solid var(--accent); border-radius:0 6px 6px 0;
+  padding:1rem 1.2rem; overflow:auto; font-size:.95rem; line-height:1.55; margin:1.4rem 0; }
+pre code { background:transparent; padding:0; font-size:.82em; }
+table { border-collapse:collapse; width:100%; margin:1.6rem 0; font:.88rem/1.5 var(--sans); }
+th, td { text-align:left; }
+th { font-weight:600; padding:.5rem .7rem; border-bottom:2px solid var(--ink); }
+td { padding:.45rem .7rem; border-bottom:1px solid var(--rule); vertical-align:top; }
+blockquote { margin:1.6rem 0; padding:1rem 1.3rem; background:var(--accent-2);
+  border-radius:6px; font-size:.95rem; }
+blockquote p { margin:.25rem 0; }
+hr { border:0; border-top:1px solid var(--rule); margin:2.5rem 0; }
+
+/* Contents rail */
+.rail { position:sticky; top:1.5rem; align-self:start; max-height:calc(100vh - 3rem);
+  overflow:auto; font-family:var(--sans); font-size:1rem; }
+.rail summary { display:none; }
+.rail h2 { all:unset; display:block; font:600 .78rem/1 var(--sans); letter-spacing:.14em;
+  text-transform:uppercase; color:var(--ink-2); margin:0 0 .9rem; }
+.rail ol { list-style:none; margin:0; padding:0; }
+.rail .grp { font-size:.75rem; letter-spacing:.1em; text-transform:uppercase; color:var(--ink-2);
+  margin:1.1rem 0 .35rem; opacity:.8; }
+.rail li > a { display:flex; gap:.7rem; padding:.28rem 0; color:var(--ink); text-decoration:none; }
+.rail li > a .n { font:500 .85rem/1.75 var(--mono); color:var(--ink-2); min-width:1.6rem; }
+.rail li > a:hover { color:var(--accent); }
+.rail li.active > a { color:var(--accent); font-weight:600; }
+.rail li.active > a .n { color:var(--accent); }
+.rail .sections { margin:.15rem 0 .5rem 2.3rem; border-left:1px solid var(--rule); }
+.rail .sections a { display:block; padding:.15rem 0 .15rem .8rem; color:var(--ink-2);
+  text-decoration:none; font-size:.92rem; }
+.rail .sections a:hover { color:var(--accent); }
+
+/* Footer */
+.foot { max-width:1240px; margin:3rem auto 0; padding:0 2rem 3rem; font-family:var(--sans); }
+.pager { display:grid; grid-template-columns:1fr 1fr; gap:1rem; max-width:780px; margin-left:calc(var(--rail-w) + var(--rail-gap)); }
+.pager a { display:block; padding:1rem 1.2rem; border:1px solid var(--rule); border-radius:8px;
+  text-decoration:none; color:var(--ink); background:var(--paper-2); }
+.pager a:hover { border-color:var(--accent); }
+.pager a small { display:block; font-size:.72rem; letter-spacing:.1em; text-transform:uppercase;
+  color:var(--ink-2); margin-bottom:.2rem; }
+.pager a span { font:600 1.05rem var(--serif); }
+.pager .next { grid-column:2; text-align:right; }
+.colophon { max-width:780px; margin-left:calc(var(--rail-w) + var(--rail-gap)); margin-top:2rem; padding-top:1rem; border-top:1px solid var(--rule);
+  display:flex; justify-content:space-between; gap:1rem; flex-wrap:wrap;
+  font-size:.8rem; color:var(--ink-2); }
+.colophon a { color:var(--ink-2); }
+
+.thread-controls { display:flex; gap:1rem; align-items:center; margin:1rem 0 1.25rem; flex-wrap:wrap;
+  font-family:var(--sans); }
+.thread-controls label { display:flex; gap:.45rem; align-items:center; font-weight:600; font-size:.88rem; }
+.thread-controls select { font:inherit; padding:.35rem .55rem; border-radius:6px; border:1px solid var(--rule);
+  background:var(--paper); color:var(--ink); }
+
+@media (max-width: 980px) {
+  body { font-size:17px; }
+  .page { grid-template-columns:1fr; gap:0; padding-top:1.5rem; }
+  .pager, .colophon { margin-left:0; }
+  .rail { position:static; max-height:none; order:-1; margin-bottom:1.5rem;
+    border:1px solid var(--rule); border-radius:8px; padding:.7rem 1rem; background:var(--paper-2); }
+  .rail summary { display:block; cursor:pointer; font-weight:600; }
+  .rail[open] summary { margin-bottom:.7rem; }
+  .rail h2 { display:none; }
+  .lede { font-size:.95rem; }
+  .lang-row { flex-direction:column; align-items:center; gap:.5rem; }
+  .lang-label { padding-bottom:0; }
+  .mast-inner, .page, .foot { padding-left:1.1rem; padding-right:1.1rem; }
+  h1 { font-size:2rem; }
 }
 """
 
@@ -268,7 +381,7 @@ function rewrite_links(html::String, page)
         endswith(path, ".md") || return m
         source_file = normpath(joinpath(ROOT, page.source))
         target = normpath(joinpath(dirname(source_file), path))
-        slug = get(SOURCE_TO_SLUG, target, nothing)
+        slug = resolve_source(target, page.lang)
         slug === nothing && return m
         new_href = rel_href(page.slug, slug) * (isempty(frag) ? "" : "#" * frag)
         return "href=\"" * new_href * "\""
@@ -304,85 +417,236 @@ function page_title(html::String, fallback::String)
 end
 
 const SOURCE_URL = "https://github.com/mohdibntarek/Jabr"
+const SOURCE_BRANCH = "main"
 
-function nav_link(current, target_slug::String, label::String)
-    cls = current.slug == target_slug ? " class=\"active\"" : ""
-    return "<a href=\"$(rel_href(current.slug, target_slug))\"$(cls)>$(label)</a>"
+const GITHUB_ICON = """<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg>"""
+
+# Reading order within a language: the overview, then the guide (numbered
+# chapters 01, 02, ...); the project reference pages are appendices A, B, ...
+function chapters(lang::Symbol)
+    main = vcat([p for p in PAGES if p.lang === lang && p.section === :home],
+                [p for p in GUIDE_PAGES if p.lang === lang])
+    appendix = [p for p in PAGES if p.lang === lang && p.section === :project]
+    numbered = [(page=p, num=lpad(i, 2, '0')) for (i, p) in enumerate(main)]
+    lettered = [(page=p, num=string('A' + i - 1)) for (i, p) in enumerate(appendix)]
+    return numbered, lettered
 end
 
-function render_nav(page)
-    parts = String[]
-    jcls = page.lang === :julia ? " class=\"active\"" : ""
-    zcls = page.lang === :zig ? " class=\"active\"" : ""
-    jtarget = page.lang === :julia ? "julia/index" : switch_target(page, :julia)
-    ztarget = page.lang === :zig ? "zig/index" : switch_target(page, :zig)
-    push!(parts, "<div class=\"lang-switch\" role=\"group\" aria-label=\"Language\">")
-    push!(parts, "  <a href=\"$(rel_href(page.slug, jtarget))\"$(jcls)>Julia</a>")
-    push!(parts, "  <a href=\"$(rel_href(page.slug, ztarget))\"$(zcls)>Zig</a>")
-    push!(parts, "</div>")
-    push!(parts, nav_link(page, "index", "Overview"))
-    if page.lang === :shared
-        push!(parts, "<div class=\"nav-group\"><div class=\"nav-label\">Language guides</div>")
-        push!(parts, nav_link(page, "julia/index", "Julia guide →"))
-        push!(parts, nav_link(page, "zig/index", "Zig guide →"))
-        push!(parts, "</div>")
-    else
-        guide_name = page.lang === :julia ? "Julia guide" : "Zig guide"
-        push!(parts, "<div class=\"nav-group\"><div class=\"nav-label\">$(guide_name)</div>")
-        current_section = nothing
-        for p in PAGES
-            p.lang === page.lang || continue
-            if p.section != current_section
-                current_section = p.section
-                if p.section !== :start
-                    push!(parts, "<div class=\"nav-sub\">$(SECTION_LABELS[p.section])</div>")
-                end
-            end
-            push!(parts, nav_link(page, p.slug, p.label))
+function chapter_of(page)
+    numbered, lettered = chapters(page.lang)
+    for c in numbered
+        c.page.slug == page.slug && return "Chapter $(c.num)"
+    end
+    for c in lettered
+        c.page.slug == page.slug && return "Appendix $(c.num)"
+    end
+    return ""
+end
+
+# The single language switch: masthead tabs. Each jumps to the counterpart of
+# the current page in that language.
+function render_tabs(page)
+    links = String[]
+    for lang in LANGS
+        name = LANG_NAMES[lang]
+        href = rel_href(page.slug, switch_target(page, lang))
+        if page.lang === lang
+            push!(links, "<a href=\"$(href)\" class=\"tab-$(lang) active\" aria-current=\"true\">$(name)</a>")
+        else
+            push!(links, "<a href=\"$(href)\" class=\"tab-$(lang)\" title=\"Read this in the $(name) docs\">$(name)</a>")
         end
-        push!(parts, "</div>")
     end
-    push!(parts, "<div class=\"nav-group\"><div class=\"nav-label\">Project reference</div>")
-    for p in PAGES
-        (p.lang === :shared && p.slug != "index") || continue
-        push!(parts, nav_link(page, p.slug, p.label))
+    return "<nav class=\"tabs\" aria-label=\"Language\">$(join(links))</nav>"
+end
+
+# One-line description of Jabr, shown in the masthead above the language tabs.
+const LEDE = "A self-contained matrix algebra library, implemented independently in " *
+             "Julia and Zig: row- and column-major matrices, BLAS levels 1–3, dense " *
+             "factorizations and a C&nbsp;ABI, without calling a host BLAS or LAPACK."
+
+function render_mast(page)
+    return """
+<header class="mast"><canvas class="mast-bg" aria-hidden="true"></canvas><div class="mast-inner">
+<a class="wordmark" href="$(rel_href(page.slug, overview_slug(page.lang)))"><span class="glyph">جبر</span><span class="name">Jabr</span></a>
+<p class="lede">$(LEDE) <a class="repo" href="$(SOURCE_URL)">$(GITHUB_ICON)Source on GitHub</a></p>
+<div class="lang-row"><span class="lang-label">Choose your language</span>
+$(render_tabs(page))
+</div>
+</div></header>"""
+end
+
+# The page's h2 headings, nested under the current chapter in the rail.
+function page_sections(body::String)
+    return [(id=m.captures[1], html=m.captures[2])
+            for m in eachmatch(r"<h2 id=\"([^\"]*)\">(.*?)</h2>"s, body)]
+end
+
+function rail_item(page, c, sections)
+    active = c.page.slug == page.slug
+    li = "<li$(active ? " class=\"active\"" : "")><a href=\"$(rel_href(page.slug, c.page.slug))\"" *
+         "$(active ? " aria-current=\"page\"" : "")><span class=\"n\">$(c.num)</span>" *
+         "<span>$(c.page.label)</span></a>"
+    if active && length(sections) >= 2
+        li *= "<div class=\"sections\">" *
+              join(("<a href=\"#$(s.id)\">$(s.html)</a>" for s in sections)) * "</div>"
     end
-    push!(parts, "</div>")
+    return li * "</li>"
+end
+
+# Contents rail: every chapter in reading order, guide-section group labels,
+# and the current page's sections. A <details> so it folds away on phones.
+function render_rail(page, body::String)
+    numbered, lettered = chapters(page.lang)
+    sections = page_sections(body)
+    parts = String["<details class=\"rail\" open><summary>Contents</summary>",
+                   "<h2>$(LANG_NAMES[page.lang]) contents</h2><ol>"]
+    current_section = nothing
+    for c in numbered
+        sec = c.page.section
+        if sec != current_section
+            current_section = sec
+            haskey(SECTION_LABELS, sec) && sec !== :start &&
+                push!(parts, "<li class=\"grp\">$(SECTION_LABELS[sec])</li>")
+        end
+        push!(parts, rail_item(page, c, sections))
+    end
+    push!(parts, "<li class=\"grp\">Appendix: project reference</li>")
+    for c in lettered
+        push!(parts, rail_item(page, c, sections))
+    end
+    push!(parts, "</ol></details>")
     return join(parts, "\n")
 end
 
+# Previous/next through the numbered chapters; appendices stand alone.
 function render_pager(page)
-    page.lang === :shared && return ""
-    guide = [p for p in PAGES if p.lang === page.lang]
-    idx = findfirst(p -> p.slug == page.slug, guide)
+    numbered, _ = chapters(page.lang)
+    idx = findfirst(c -> c.page.slug == page.slug, numbered)
     idx === nothing && return ""
-    prev = idx > 1 ? guide[idx - 1] : nothing
-    nxt = idx < length(guide) ? guide[idx + 1] : nothing
-    (prev === nothing && nxt === nothing) && return ""
-    parts = String["<nav class=\"pager\" aria-label=\"Guide pages\">"]
-    if prev === nothing
-        push!(parts, "<span></span>")
-    else
-        push!(parts, "<a class=\"prev\" href=\"$(rel_href(page.slug, prev.slug))\">← $(prev.label)</a>")
+    parts = String["<nav class=\"pager\" aria-label=\"Chapters\">"]
+    if idx > 1
+        c = numbered[idx - 1]
+        push!(parts, "<a class=\"prev\" href=\"$(rel_href(page.slug, c.page.slug))\"><small>← Previous · $(c.num)</small><span>$(c.page.label)</span></a>")
     end
-    if nxt === nothing
-        push!(parts, "<span></span>")
-    else
-        push!(parts, "<a class=\"next\" href=\"$(rel_href(page.slug, nxt.slug))\">$(nxt.label) →</a>")
+    if idx < length(numbered)
+        c = numbered[idx + 1]
+        push!(parts, "<a class=\"next\" href=\"$(rel_href(page.slug, c.page.slug))\"><small>Next · $(c.num) →</small><span>$(c.page.label)</span></a>")
     end
     push!(parts, "</nav>")
     return join(parts, "\n")
 end
 
+# Digital rain on the masthead canvas: columns of matrix glyphs falling at
+# their own speeds, a bright head glyph (--rain-head) and a fading trail; half
+# the columns are classic Matrix green and half the language colour (--rain). ~20 fps,
+# paused in background tabs (requestAnimationFrame); one still frame when the
+# reader prefers reduced motion.
+const RAIN_JS = raw"""<script>
+(function () {
+  const c = document.querySelector(".mast-bg");
+  if (!c || !c.getContext) return;
+  const ctx = c.getContext("2d");
+  const glyphs = "0123456789012345678901234567890.+-×=λΣ∂√[]()";
+  const bg = getComputedStyle(document.documentElement).getPropertyValue("--mast").trim() || "#17191d";
+  const css = getComputedStyle(document.body);
+  // Each column falls in either the classic Matrix green or the language colour.
+  const palette = ["#22e36b", css.getPropertyValue("--rain").trim() || "#22e36b"];
+  const head = css.getPropertyValue("--rain-head").trim() || "#d8ffe4";
+  const fs = 15;
+  let w = 0, h = 0, drops = [], speeds = [], colors = [], last = 0;
+  const pick = () => glyphs[Math.floor(Math.random() * glyphs.length)];
+  function resize() {
+    const dpr = window.devicePixelRatio || 1;
+    w = c.clientWidth; h = c.clientHeight;
+    c.width = w * dpr; c.height = h * dpr;
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.font = fs + "px ui-monospace, monospace";
+    ctx.textBaseline = "top";
+    const n = Math.ceil(w / fs);
+    drops = Array.from({ length: n }, () => Math.random() * -h / fs);
+    speeds = Array.from({ length: n }, () => 0.35 + Math.random() * 0.65);
+    colors = Array.from({ length: n }, () => palette[Math.random() < 0.5 ? 0 : 1]);
+    ctx.fillStyle = bg; ctx.fillRect(0, 0, w, h);
+  }
+  function step() {
+    ctx.globalAlpha = 0.09; ctx.fillStyle = bg; ctx.fillRect(0, 0, w, h);
+    ctx.globalAlpha = 1;
+    for (let i = 0; i < drops.length; i++) {
+      const prev = Math.floor(drops[i]);
+      drops[i] += speeds[i];
+      const row = Math.floor(drops[i]);
+      if (row === prev) continue;
+      const x = i * fs;
+      if (prev >= 0) {            // settle the old head into the green trail
+        ctx.fillStyle = bg; ctx.fillRect(x, prev * fs, fs, fs);
+        ctx.fillStyle = colors[i]; ctx.fillText(pick(), x, prev * fs);
+      }
+      if (row >= 0) { ctx.fillStyle = head; ctx.fillText(pick(), x, row * fs); }
+      if (row * fs > h && Math.random() > 0.95) drops[i] = Math.random() * -8;
+    }
+  }
+  function frame(t) {
+    if (t - last > 50) { step(); last = t; }
+    requestAnimationFrame(frame);
+  }
+  resize();
+  let timer;
+  addEventListener("resize", () => { clearTimeout(timer); timer = setTimeout(resize, 150); });
+  if (matchMedia("(prefers-reduced-motion: reduce)").matches) {
+    for (let k = 0; k < 120; k++) step();
+  } else {
+    requestAnimationFrame(frame);
+  }
+})();
+</script>"""
+
+const RAIL_JS = """<script>if (matchMedia("(max-width: 980px)").matches) document.querySelector("details.rail").open = false;</script>"""
+
+heading_text(h::Markdown.Header) = strip(Markdown.plain(Markdown.Paragraph(h.text)))
+
+header_level(b) = b isa Markdown.Header ? typeof(b).parameters[1] : nothing
+
+# docs/index.md is language-neutral (it is also read on GitHub), so it lists
+# both guides. On the site the overview lives inside one language's tab, where
+# that choice is already made: drop the other language's section (a heading
+# named "Julia" or "Zig", at any level, up to the next heading at the same or a
+# higher level). A "## Choose your language" wrapper, if present, becomes
+# "## Where to start" without its intro or the current language's own
+# sub-heading. The masthead links the repository, so a "Source code:" line goes.
+function tailor_overview!(md::Markdown.MD, lang::Symbol)
+    blocks = md.content
+    name, other = LANG_NAMES[lang], LANG_NAMES[lang === :julia ? :zig : :julia]
+    named(b, text) = header_level(b) !== nothing && heading_text(b) == text
+    function section_end(i)
+        lvl = header_level(blocks[i])
+        j = findnext(b -> (l = header_level(b); l !== nothing && l <= lvl), blocks, i + 1)
+        return something(j, length(blocks) + 1)
+    end
+    i = findfirst(b -> named(b, name), blocks)
+    j = findfirst(b -> named(b, other), blocks)
+    (i === nothing || j === nothing) &&
+        error("docs/index.md: expected a \"$(name)\" and a \"$(other)\" section heading")
+    deleteat!(blocks, j:section_end(j)-1)
+    c = findfirst(b -> header_level(b) == 2 && heading_text(b) == "Choose your language", blocks)
+    if c !== nothing
+        i = findfirst(b -> named(b, name), blocks)
+        # Drop the intro and the language's own heading; its content moves up.
+        deleteat!(blocks, vcat(c+1:i-1, [i]))
+        blocks[c] = Markdown.Header{2}(Any["Where to start"])
+    end
+    filter!(b -> !(b isa Markdown.Paragraph && startswith(strip(Markdown.plain(b)), "Source code:")), blocks)
+    return md
+end
+
 function render_page(page)
     source = joinpath(ROOT, page.source)
     md = Markdown.parse(read(source, String))
+    page.section === :home && tailor_overview!(md, page.lang)
     body = sprint(io -> show(io, MIME("text/html"), md))
     body = add_heading_ids(highlight_code_blocks(rewrite_links(body, page)))
     ptitle = page_title(body, page.label)
-    nav = render_nav(page)
-    pager = render_pager(page)
-    extra = page.slug == "benchmarking" ? BENCH_JS : ""
+    extra = basename(page.slug) == "benchmarking" ? BENCH_JS : ""
+    edit_url = "$(SOURCE_URL)/blob/$(SOURCE_BRANCH)/$(page.source)"
     return """
 <!doctype html>
 <html lang="en">
@@ -392,20 +656,22 @@ function render_page(page)
 <title>$(ptitle) — Jabr docs</title>
 <style>$(CSS)$(HIGHLIGHT_CSS)</style>
 </head>
-<body>
-<div class="layout">
-<nav class="sidebar">
-<h1>Jabr</h1>
-<p>Matrix algebra in Julia and Zig</p>
-$(nav)
-<a class="source" href="$(SOURCE_URL)">Source on GitHub ↗</a>
-</nav>
-<main>
+<body class="lang-$(page.lang)">
+$(render_mast(page))
+<div class="page">
+$(render_rail(page, body))
+<article>
+<div class="kicker">$(LANG_NAMES[page.lang]) · $(chapter_of(page))</div>
 $(body)
-$(pager)
 $(extra)
-</main>
+</article>
 </div>
+<footer class="foot">
+$(render_pager(page))
+<div class="colophon"><span>Jabr — matrix algebra, implemented independently in Julia and Zig.</span><a href="$(edit_url)">View this page's source on GitHub ↗</a></div>
+</footer>
+$(RAIN_JS)
+$(RAIL_JS)
 </body>
 </html>
 """
@@ -421,6 +687,22 @@ function main()
         outpath = joinpath(OUT, page.slug * ".html")
         mkpath(dirname(outpath))
         write(outpath, html)
+    end
+    for sp in SHARED_PAGES
+        target = rel_href(sp.old, "julia/$(sp.name)")
+        write(joinpath(OUT, sp.old * ".html"), """
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="refresh" content="0; url=$(target)">
+<link rel="canonical" href="$(target)">
+<title>Jabr docs</title>
+<script>location.replace("$(target)" + location.hash);</script>
+</head>
+<body><p>Moved to <a href="$(target)">$(target)</a>.</p></body>
+</html>
+""")
     end
     println("Rendered $(length(PAGES)) pages to $OUT")
     println("Open: file://$(joinpath(OUT, "index.html"))")
