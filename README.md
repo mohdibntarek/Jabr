@@ -27,15 +27,14 @@ languages, so it never calls a host BLAS or LAPACK library.
 <a href="https://mohdibntarek.github.io/Jabr/julia/benchmarking.html#summary">
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="benchmark/compare/results/summary-dark.svg">
-  <img alt="Geometric-mean speed of Jabr and other BLAS and linear-algebra libraries relative to OpenBLAS for BLAS-3 kernels and to LAPACK for dense factorizations, at 1 and 4 threads" src="benchmark/compare/results/summary-light.svg">
+  <img alt="Geometric-mean GEMM speed of Jabr and other libraries relative to OpenBLAS at 1 and 4 threads" src="benchmark/compare/results/summary-light.svg">
 </picture>
 </a>
 
-Speed relative to OpenBLAS (BLAS-3) and to LinearAlgebra's default LAPACK
-(factorizations) for the most recently recorded run; the figure names the
-machine and the Jabr commit. Click it for the interactive per-kernel breakdown
-with every recorded machine, or see [Benchmarking](docs/benchmarking.md) for
-the methodology.
+GEMM speed relative to OpenBLAS for the most recently recorded run; the figure
+names the machine and the Jabr commit. Click it for the interactive per-kernel
+breakdown (including SYRK, TRSM and dense factorizations) with every recorded
+machine, or see [Benchmarking](docs/benchmarking.md) for the methodology.
 
 ### Contributing benchmark results
 

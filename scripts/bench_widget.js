@@ -14,6 +14,28 @@
     cholesky: 'Cholesky', ldlt: 'LDLᵀ', lu: 'LU', qr: 'QR', qr_pivot: 'pivoted QR', lq: 'LQ',
   };
   const opname = (o) => OPNAMES[o] || o;
+  const GROUPNAMES = {
+    gemm: 'GEMM', syrk: 'SYRK', syr2k: 'SYR2K', herk: 'HERK', her2k: 'HER2K',
+    symm: 'SYMM', hemm: 'HEMM', trsm: 'TRSM',
+  };
+  const kernelGroup = (o) => {
+    for (const base of ['gemm', 'syr2k', 'syrk', 'her2k', 'herk', 'symm', 'hemm', 'trsm']) {
+      if (o === base || o.startsWith(base + '_')) return base;
+    }
+    return o;
+  };
+  const groupname = (g) => GROUPNAMES[g] || OPNAMES[g] || g;
+  function kernelGroups(S, rows) {
+    const out = [];
+    for (const i of S.ops.map((_, j) => j)) {
+      if (!rows.some((r) => r[3] === i)) continue;
+      const id = kernelGroup(S.ops[i]);
+      let g = out.find((x) => x.id === id);
+      if (!g) { g = { id, ops: [] }; out.push(g); }
+      g.ops.push(i);
+    }
+    return out;
+  }
   const fmt = (r) => (r >= 10 ? r.toFixed(0) : r.toFixed(2)) + '×';
   const geomean = (xs) => Math.exp(xs.reduce((s, x) => s + Math.log(x), 0) / xs.length);
   const color = (lib) => D.colors[lib] || '#8b949e';
@@ -29,7 +51,7 @@
   };
 
   const REPO = 'https://github.com/mohdibntarek/Jabr';
-  const state = { machine: D.default, suite: 'blas', threads: null, type: 'all' };
+  const state = { machine: D.default, suite: 'blas', threads: null, type: 'all', kernel: 'gemm' };
   const M = () => D.machines.find((m) => m.machine === state.machine) || D.machines[0];
 
   // ---- controls (one row) --------------------------------------------------
@@ -48,7 +70,7 @@
     for (const [value, text] of options) {
       const b = el('button', {
         type: 'button', role: 'radio', 'aria-checked': String(state[key] === value),
-        onclick: () => { state[key] = value; if (key === 'suite') normalize(); render(); },
+        onclick: () => { state[key] = value; if (key === 'suite') state.kernel = value === 'blas' ? 'gemm' : 'all'; normalize(); render(); },
       }, text);
       g.append(b);
     }
@@ -74,6 +96,11 @@
     const S = suites[state.suite];
     if (!S.threads.includes(state.threads)) state.threads = S.threads[S.threads.length - 1];
     if (state.type !== 'all' && !S.types.includes(state.type)) state.type = 'all';
+    const groups = kernelGroups(S, S.rows.filter((r) => r[1] === state.threads && (state.type === 'all' || S.types[r[2]] === state.type)));
+    if (state.kernel !== 'all' && !groups.some((g) => g.id === state.kernel)) {
+      state.kernel = Object.keys(M().suites).length && state.suite === 'blas' && groups.some((g) => g.id === 'gemm')
+        ? 'gemm' : 'all';
+    }
   }
 
   // ---- tooltip --------------------------------------------------------------
@@ -104,11 +131,15 @@
     const m = M();
     const S = m.suites[state.suite];
     const SUITES = { blas: 'BLAS-3', fact: 'Factorizations' };
+    const ti = state.type === 'all' ? -1 : S.types.indexOf(state.type);
+    const rowsAll = S.rows.filter((r) => r[1] === state.threads && (ti < 0 || r[2] === ti));
+    const groups = kernelGroups(S, rowsAll);
     controls.replaceChildren(
       machineSelect(),
       group('Suite', Object.keys(m.suites).map((k) => [k, SUITES[k] || k]), 'suite'),
       group('Threads', S.threads.map((t) => [t, String(t)]), 'threads'),
       group('Type', [['all', 'All'], ...S.types.map((t) => [t, t])], 'type'),
+      group('Kernel', [['all', 'All'], ...groups.map((g) => [g.id, groupname(g.id)])], 'kernel'),
     );
     const commit = el('a', { href: `${REPO}/commit/${m.commit}` }, m.commit.slice(0, 7));
     const join = (xs) => xs.filter(Boolean).join(' · ');
@@ -125,9 +156,11 @@
         `Julia ${m.julia}`, m.zig && `Zig ${m.zig}`, m.rustc && m.rustc.split(' (')[0]])),
       line('Code', 'commit ', commit, ` of ${m.commit_date.slice(0, 10)}` + (m.dirty ? ' (with local changes)' : '') +
         ` · run ${m.run_date}` + (m.notes ? ` · ${m.notes}` : '')));
-    barTitle.textContent = `Geometric-mean speed relative to ${S.baseline}`;
-    const ti = state.type === 'all' ? -1 : S.types.indexOf(state.type);
-    const rows = S.rows.filter((r) => r[1] === state.threads && (ti < 0 || r[2] === ti));
+    const selectedGroup = state.kernel === 'all' ? null : groups.find((g) => g.id === state.kernel);
+    const rows = selectedGroup ? rowsAll.filter((r) => selectedGroup.ops.includes(r[3])) : rowsAll;
+    barTitle.textContent = selectedGroup
+      ? `${groupname(selectedGroup.id)} speed relative to ${S.baseline}`
+      : `Geometric-mean speed relative to ${S.baseline}`;
 
     // per-library headline
     const byLib = new Map();
@@ -173,22 +206,21 @@
     }
     chart.append(axis);
 
-    // heatmap: library × kernel, geometric mean over sizes (and types)
-    heatTitle.textContent = 'Per kernel (geometric mean over sizes' + (ti < 0 ? ' and types' : '') + ')';
-    const ops = S.ops.map((_, i) => i).filter((i) => rows.some((r) => r[3] === i));
+    // heatmap: library × kernel family, geometric mean over variants, sizes (and types)
+    heatTitle.textContent = 'Per kernel family (variants combined; geometric mean over sizes' + (ti < 0 ? ' and types' : '') + ')';
     const table = el('table', { class: 'bw-heat' });
-    table.append(el('thead', {}, el('tr', {}, el('th', {}, ''), ...ops.map((i) => el('th', { scope: 'col' }, opname(S.ops[i]))))));
+    table.append(el('thead', {}, el('tr', {}, el('th', {}, ''), ...groups.map((g) => el('th', { scope: 'col' }, groupname(g.id))))));
     const tb = el('tbody');
     for (const d of ranked) {
       const tr = el('tr', {}, el('th', { scope: 'row', class: D.subjects.includes(d.lib) ? 'bw-subject' : '' },
         el('span', { class: 'bw-swatch', style: `background:${color(d.lib)}` }), label(d.lib)));
-      for (const i of ops) {
-        const rs = d.rs.filter((r) => r[3] === i);
+      for (const g of groups) {
+        const rs = d.rs.filter((r) => g.ops.includes(r[3]));
         if (!rs.length) { tr.append(el('td', { class: 'bw-na' }, '–')); continue; }
-        const g = geomean(rs.map((r) => r[5]));
-        const td = el('td', { style: `background:${diverge(g)}` }, fmt(g));
-        hover(td, () => `<b>${d.lib}</b> · ${opname(S.ops[i])}<br>` +
-          rs.map((r) => `${S.types[r[2]]} ${r[4]}: <b>${fmt(r[5])}</b>`).join('<br>'));
+        const gm = geomean(rs.map((r) => r[5]));
+        const td = el('td', { style: `background:${diverge(gm)}` }, fmt(gm));
+        hover(td, () => `<b>${d.lib}</b> · ${groupname(g.id)}<br>` +
+          rs.map((r) => `${opname(S.ops[r[3]])} ${S.types[r[2]]} ${r[4]}: <b>${fmt(r[5])}</b>`).join('<br>'));
         tr.append(td);
       }
       tb.append(tr);
