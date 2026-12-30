@@ -178,6 +178,8 @@ e = try Z.Workspace{Float64}(); nothing catch e; e end
 @test_throws ErrorException Jabr.BLAS.gemv!('N', 1.0, A, rand(2), 0.0, zeros(2))
 @test_throws ErrorException Jabr.BLAS.gemm!('N', 'N', 1.0, A, rand(2, 2), 0.0, zeros(2, 2))
 @test_throws ErrorException Z.PackedSymmetric([2.0 1.0; 1.0 2.0]) * rand(2)
+@test_throws ErrorException Jabr.BLAS.dot(A, A)
+@test_throws ErrorException Jabr.BLAS.nrm2(Z.RowMajorMatrix(rand(2, 2)))
 # Plain arrays under the Zig backend use the Julia kernels instead.
 x = [1.0, 2.0]
 @test Jabr.BLAS.with_backend(() -> Jabr.BLAS.dot(x, x), :zig) == 5.0

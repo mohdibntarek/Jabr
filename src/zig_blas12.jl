@@ -57,15 +57,90 @@ struct _Vec
 end
 
 function _vdesc(x)
-    x isa StridedVector || return nothing
+    f = _vfirst(x)
+    f === nothing && return nothing
     T = eltype(x)
     n = length(x)
     n == 0 && return _Vec(C_NULL, 0, 1)
-    s = stride(x, 1)
+    p, s = f
     s == 0 && return nothing
-    p = pointer(x)
     s < 0 && (p += (n - 1) * s * sizeof(T))
     return _Vec(Ptr{Cvoid}(p), n, s)
+end
+
+# Zig matrices, and the vectors over them the level-1 API passes (`vec(A)`
+# and range views of it).
+_zig_backed(::LayoutMatrix) = true
+_zig_backed(a::Base.ReshapedArray{<:Any,1}) = _zig_backed(parent(a))
+_zig_backed(a::SubArray{<:Any,1,<:Base.ReshapedArray{<:Any,1}}) = _zig_backed(parent(a))
+_zig_backed(_) = false
+
+# `vec` of a layout matrix, and range views of it: how the `Jabr.BLAS`
+# level-1 API passes matrices (elements in column-major order).
+const _LayoutVec{T} = Base.ReshapedArray{T,1,<:AbstractLayoutMatrix{T}}
+const _LayoutVecView{T} = SubArray{T,1,<:_LayoutVec{T},<:Tuple{AbstractRange{Int}}}
+
+# Element steps of a layout matrix: (down a column, along a row).
+function _steps(A::AbstractLayoutMatrix)
+    d = _desc(A)
+    ld = Int(d.ld)
+    return d.layout == 1 ? (1, ld) : (ld, 1)
+end
+
+# Address of `x[1]` and the stride (in elements) when the elements of `x` are
+# uniformly spaced in memory, else `nothing`.
+_vfirst(x) = x isa StridedVector ? (pointer(x), stride(x, 1)) : nothing
+function _vfirst(x::_LayoutVec)
+    A = parent(x)
+    m, n = size(A)
+    rs, cs = _steps(A)
+    s = if n <= 1
+        rs
+    elseif m <= 1
+        cs
+    elseif cs == m * rs
+        rs
+    else
+        return nothing
+    end
+    return (pointer(A), s)
+end
+function _vfirst(x::_LayoutVecView)
+    f = _vfirst(parent(x))
+    f === nothing && return nothing
+    p, s = f
+    r = only(parentindices(x))
+    return (p + (first(r) - 1) * s * sizeof(eltype(x)), s * step(r))
+end
+
+# Descriptor of elements `(j-1)*m+1 : j*m` of `x`: column `j` of a layout
+# matrix, otherwise a slice of a uniformly spaced vector.
+function _vchunk(x, j::Int, m::Int)
+    T = eltype(x)
+    if x isa _LayoutVec && _vfirst(x) === nothing
+        A = parent(x)
+        rs, cs = _steps(A)
+        return _Vec(Ptr{Cvoid}(pointer(A) + (j - 1) * cs * sizeof(T)), m, rs)
+    end
+    p, s = _vfirst(x)
+    p += (j - 1) * m * s * sizeof(T)
+    s < 0 && (p += (m - 1) * s * sizeof(T))
+    return _Vec(Ptr{Cvoid}(p), m, s)
+end
+
+# Rows of the layout matrices whose `vec` is not uniformly spaced (all must
+# agree: they are processed a column at a time), or 0 when the arguments
+# cannot be split that way.
+function _chunk_rows(vecs)
+    m = 0
+    for v in vecs
+        _vfirst(v) === nothing || continue
+        v isa _LayoutVec || return 0
+        r = size(parent(v), 1)
+        (m == 0 || m == r) || return 0
+        m = r
+    end
+    return m
 end
 
 function _mdesc(A)
@@ -110,7 +185,7 @@ end
         # Without a library, Zig operands report how to build it (as their
         # Level-3 calls do; `_load` also notices a library built since);
         # plain arrays fall back to Julia.
-        any(a -> a isa LayoutMatrix, arrays) || return nothing
+        any(_zig_backed, arrays) || return nothing
         _load()
     end
     T = eltype(first(arrays))
@@ -130,9 +205,48 @@ function _blas1(::Val{op}, args::Vararg{Any,N}) where {op,N}
     T = _eltype_of(vecs...)
     T === nothing && return _NOZIG
     ds = map(_vdesc, vecs)
-    any(isnothing, ds) && return _NOZIG
-    return _z1(T, real(T), Val(op), args, vecs, ds)
+    any(isnothing, ds) || return _z1(T, real(T), Val(op), args, vecs, ds)
+    # Matrices whose elements are not uniformly spaced (row-major, or
+    # column-major with padding): one Zig call per column.
+    m = _chunk_rows(vecs)
+    m == 0 && return _NOZIG
+    all(v -> length(v) == length(vecs[1]), vecs) || return _NOZIG
+    return _z1_chunks(T, real(T), Val(op), args, vecs, m)
 end
+
+function _z1_chunks(::Type{T}, ::Type{R}, ::Val{op}, args, vecs, m) where {T,R,op}
+    acc = zero(op === :dotu || op === :dotc ? T : R)
+    best, bestv = 0, zero(R)
+    r = _NOZIG
+    GC.@preserve vecs for j in 1:(length(vecs[1]) ÷ m)
+        r = _z1(T, R, Val(op), args, vecs, map(v -> _vchunk(v, j, m), vecs))
+        r === _NOZIG && return _NOZIG   # unconvertible scalars: before any update
+        if op === :dotu || op === :dotc || op === :asum
+            acc += r
+        elseif op === :nrm2
+            acc = hypot(acc, r)
+        elseif op === :iamax
+            # The first maximal |re| + |im|, as one scan would find it: a
+            # column whose scan started at a NaN is rescanned from `bestv`.
+            k0 = (j - 1) * m
+            v = _abs1(vecs[1][k0 + r])
+            if j == 1
+                best, bestv = k0 + r, v
+            elseif isnan(v)
+                for k in (k0 + 1):(k0 + m)
+                    a = _abs1(vecs[1][k])
+                    a > bestv && ((best, bestv) = (k, a))
+                end
+            elseif v > bestv
+                best, bestv = k0 + r, v
+            end
+        end
+    end
+    (op === :dotu || op === :dotc || op === :asum || op === :nrm2) && return acc
+    op === :iamax && return best
+    return r
+end
+_abs1(v) = abs(real(v)) + abs(imag(v))
 
 function _z1(::Type{T}, ::Type{R}, ::Val{op}, args, vecs, ds) where {T,R,op}
     GC.@preserve vecs begin

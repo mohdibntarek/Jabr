@@ -816,7 +816,7 @@ _supported(::Type{T}) where {T} = _abi_supported(T) && (_compiled(T) || !_quick_
 function _zig_shaped(a)
     a isa AbstractArray || return true
     a isa AbstractLayoutMatrix && return true
-    a isa AbstractVector && return _vdesc(a) !== nothing
+    a isa AbstractVector && return _vdesc(a) !== nothing || a isa _LayoutVec
     return _mdesc(a) !== nothing
 end
 

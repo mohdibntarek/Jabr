@@ -127,7 +127,7 @@ Default number of worker threads set by [`set_num_threads`](@ref).
 """
 get_num_threads() = Jabr._default_threads()
 
-_has_zig(x) = x isa Zig.LayoutMatrix
+_has_zig(x) = Zig._zig_backed(x)
 # Inlined recursion: `any` over a long heterogeneous tuple is not unrolled and
 # boxes every argument.
 @inline _any_zig() = false

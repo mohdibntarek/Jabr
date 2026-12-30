@@ -277,4 +277,54 @@ end
     end
 end
 
+if ZIG
+    # Level-1 BLAS on whole Zig matrices runs in Zig: uniformly spaced
+    # elements in one call, others (row-major, padded columns) per column.
+    @testset "level-1 BLAS on Zig matrices runs in Zig" begin
+        B = Jabr.BLAS
+        for T in (Float64, ComplexF64)
+            T === ComplexF64 && !Zig.isavailable(T) && continue
+            M = rand(T, 4, 3)
+            N = rand(T, 4, 3)
+            mats = (
+                "row-major" => (Zig.RowMajorMatrix(M), Zig.RowMajorMatrix(N)),
+                "col-major" => (Zig.ColMajorMatrix(M), Zig.ColMajorMatrix(N)),
+                "padded" => (
+                    view(Zig.ColMajorMatrix(vcat(M, rand(T, 2, 3))), 1:4, :),
+                    view(Zig.ColMajorMatrix(vcat(N, rand(T, 2, 3))), 1:4, :),
+                ),
+                "mixed" => (Zig.RowMajorMatrix(M), Zig.ColMajorMatrix(N)),
+            )
+            for (name, (X, Y)) in mats
+                @testset "$T $name" begin
+                    @test Zig._blas1(Val(:asum), vec(X)) !== Zig._NOZIG
+                    @test B.dot(X, Y) ≈ B.dot(M, N)
+                    @test B.dotu(X, Y) ≈ B.dotu(M, N)
+                    @test B.nrm2(X) ≈ B.nrm2(M)
+                    @test B.asum(X) ≈ B.asum(M)
+                    @test B.iamax(X) == B.iamax(M)
+                    @test B.dot(X, N) ≈ B.dot(M, N)   # with a plain matrix
+                    Y2 = copy(Y)
+                    B.axpy!(T(2), X, Y2)
+                    @test Y2 ≈ 2M + N
+                    B.axpby!(T(2), X, T(3), Y2)
+                    @test Y2 ≈ 2M + 3 * (2M + N)
+                    X2 = copy(X)
+                    B.scal!(T(3), X2)
+                    @test X2 ≈ 3M
+                end
+            end
+            # The first maximum wins across columns, also after a NaN.
+            R = Zig.RowMajorMatrix(T[1 5; 5 2])
+            @test B.iamax(R) == 2
+            R = Zig.RowMajorMatrix(T[1 NaN; 2 7])
+            @test B.iamax(R) == B.iamax(T[1 NaN; 2 7]) == 4
+            # Strided element selections of uniformly spaced matrices too.
+            C = Zig.ColMajorMatrix(M)
+            @test Zig._blas1(Val(:asum), view(vec(C), 1:2:11)) !== Zig._NOZIG
+            @test B.dot(6, C, 2, Zig.ColMajorMatrix(N), 2) ≈ B.dot(6, M, 2, N, 2)
+        end
+    end
+end
+
 end # module
