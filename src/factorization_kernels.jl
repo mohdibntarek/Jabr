@@ -14,16 +14,6 @@
 @inline _f_absmax(x::Real) = abs(x)
 @inline _f_absmax(x::Complex) = max(abs(real(x)), abs(imag(x)))
 @inline _f_absmax(x) = abs(x)
-# Reflector/norm scale contribution: like the SIMD real-part reductions, a NaN
-# component never raises the scale, but the other component of the same
-# complex entry still does.
-@inline _f_scale_absmax(x) = _f_absmax(x)
-@inline function _f_scale_absmax(x::Complex)
-    ar = abs(real(x))
-    ai = abs(imag(x))
-    m = ar > zero(ar) ? ar : zero(ar)
-    return ai > m ? ai : m
-end
 @inline _f_abs1(x::Real) = abs(x)
 @inline _f_abs1(x::Complex) = abs(real(x)) + abs(imag(x))
 @inline _f_abs1(x) = abs(x)
@@ -97,9 +87,6 @@ end
 @inline _f_vsplat(::Val{8}, x::Float64) = JuliaBlas3._v8f64splat(x)
 @inline _f_vsplat(::Val{8}, x::Float32) = JuliaBlas3._v8splat(x)
 @inline _f_vsplat(::Val{16}, x::Float32) = JuliaBlas3._v16f32splat(x)
-@inline _f_vsum(::Val{4}, v::NTuple{4,T}) where {T} = _f_sum4(v)
-@inline _f_vsum(::Val{8}, v::NTuple{8,T}) where {T} = _f_sum8(v)
-@inline _f_vsum(::Val{16}, v::NTuple{16,T}) where {T} = _f_sum16(v)
 @inline _f_vswap(::Val{W}, v::NTuple{W,Any}) where {W} =
     ntuple(i -> v[isodd(i) ? i + 1 : i - 1], Val(W))
 @inline _f_vsign(::Val{W}, ::Type{R}) where {W,R} =
@@ -2645,27 +2632,6 @@ end
     return ss
 end
 
-# sum(|x[i] / scale|^2), dividing when inv(scale) would overflow.
-function _f_scaled_sumsq(x::Ptr{T}, len::Int, scale::R) where {T,R}
-    ss = zero(R)
-    if _f_tiny(scale)
-        @inbounds for i in 0:(len - 1)
-            ss += _f_abs2(unsafe_load(x, i + 1) / scale)
-        end
-    elseif T === Float64 || T === Float32 || T === ComplexF64 || T === ComplexF32
-        invs = inv(scale)
-        @inbounds @simd for i in 0:(len - 1)
-            ss += _f_abs2(unsafe_load(x, i + 1) * invs)
-        end
-    else
-        invs = inv(scale)
-        @inbounds for i in 0:(len - 1)
-            ss += _f_abs2(unsafe_load(x, i + 1) * invs)
-        end
-    end
-    return ss
-end
-
 # x[0:len-1] ./= d, multiplying by inv(d) unless that would overflow.
 @inline function _f_scale_by_inv!(x::Ptr{T}, d::T, len::Int) where {T}
     if _f_tiny(_f_absmax(d))
@@ -2678,48 +2644,12 @@ end
     return nothing
 end
 
-# Reductions used by the Householder generator.  BLAS scalar types read
-# complex values as interleaved real parts so the loops vectorize; other
-# types use the generic per-element loops.
-@inline _f_hh_simd(::Type{T}) where {T} =
-    T === Float64 || T === Float32 || T === ComplexF64 || T === ComplexF32
-
-@inline function _f_hh_maxabs(x::Ptr{T}, len::Int) where {T}
-    R = _real_type(T)
-    if _f_hh_simd(T)
-        return _f_maxabs_real_parts(reinterpret(Ptr{R}, x), T <: Complex ? 2 * len : len)
-    end
-    scale = zero(R)
-    @inbounds for i in 0:(len - 1)
-        a = _f_scale_absmax(unsafe_load(x, i + 1))
-        if a > scale
-            scale = a
-        end
-    end
-    return scale
-end
-
-@inline function _f_hh_scaled_sumsq(x::Ptr{T}, len::Int, scale) where {T}
-    if _f_hh_simd(T)
-        R = _real_type(T)
-        cnt = T <: Complex ? 2 * len : len
-        return _f_scaled_sumsq_real_parts(reinterpret(Ptr{R}, x), cnt, scale)
-    end
-    return _f_scaled_sumsq(x, len, scale)
-end
-
-@inline function _f_hh_sum_abs2(x::Ptr{T}, len::Int) where {T}
-    R = _real_type(T)
-    if _f_hh_simd(T)
-        cnt = T <: Complex ? 2 * len : len
-        return _f_sum_abs2_real_parts(reinterpret(Ptr{R}, x), cnt)
-    end
-    ss = zero(R)
-    @inbounds for i in 0:(len - 1)
-        ss += _f_abs2(unsafe_load(x, i + 1))
-    end
-    return ss
-end
+# The fast QR kernels below (`_f_householder_col!`, `_f_col_norm`) are only
+# called for BLAS float types (`_FastFactorFloat`); generic scalars use
+# `_householder_col!`/`_column_norm`.  Complex values are read as interleaved
+# real parts so the reductions vectorize.
+@inline _f_real_ptr(x::Ptr{T}, len::Int) where {T} =
+    reinterpret(Ptr{_real_type(T)}, x), (T <: Complex ? 2 * len : len)
 
 # u * r for a real r, per component: a zero component stays zero when r is
 # Inf (a complex multiply by Inf+0im would make it 0*Inf = NaN).
@@ -2740,7 +2670,8 @@ end
 
 function _f_householder_col!(x::Ptr{T}, len::Int) where {T}
     R = _real_type(T)
-    scale = _f_hh_maxabs(x, len)
+    xp, cnt = _f_real_ptr(x, len)
+    scale = _f_maxabs_real_parts(xp, cnt)
     if iszero(scale)
         # No reflection (tau = 0); keep the diagonal as LAPACK xLARFG does
         # (beta = alpha), so a NaN (which never raises `scale`) survives
@@ -2749,11 +2680,10 @@ function _f_householder_col!(x::Ptr{T}, len::Int) where {T}
     end
     # An Inf entry has an Inf norm (Inf/Inf in the scaled sum would make it
     # NaN), unless a NaN entry (which never raises `scale`) is also present.
-    # (Only for float scalars: a custom `Real` need not define `isinf`/NaN.)
-    nrm = if scale isa AbstractFloat && isinf(scale)
+    nrm = if isinf(scale)
         _f_any_nan(x, len) ? R(NaN) : scale
     else
-        scale * sqrt(_f_hh_scaled_sumsq(x, len, scale))
+        scale * sqrt(_f_scaled_sumsq_real_parts(xp, cnt, scale))
     end
     alpha = _fg(x, 0)
     aabs = abs(alpha)
@@ -2764,7 +2694,8 @@ function _f_householder_col!(x::Ptr{T}, len::Int) where {T}
     vv = one(R)
     if len > 1
         _f_scale_by_inv!(_fpadd(x, 1), beta, len - 1)
-        vv += _f_hh_sum_abs2(_fpadd(x, 1), len - 1)
+        tp, tcnt = _f_real_ptr(_fpadd(x, 1), len - 1)
+        vv += _f_sum_abs2_real_parts(tp, tcnt)
     end
     return sigma, _f_to_T(T, 2 / vv)
 end
@@ -2870,27 +2801,13 @@ function _f_col_norm(
 ) where {T}
     R = _real_type(T)
     ptr = _fpadd(p, (col - 1) * ld + (row - 1))
-    if T === Float64 || T === Float32 || T === ComplexF64 || T === ComplexF32
-        isc = T <: Complex
-        cnt = isc ? 2 * nrows : nrows
-        rp = reinterpret(Ptr{R}, ptr)
-        scale = _f_maxabs_real_parts(rp, cnt)
-        iszero(scale) && return zero(R)
-        # Inf/Inf would make the norm NaN; a NaN entry (which never raises
-        # `scale`) still does, as in `_f_householder_col!`.
-        isinf(scale) && return _f_any_nan(ptr, nrows) ? R(NaN) : scale
-        return scale * sqrt(_f_scaled_sumsq_real_parts(rp, cnt, scale))
-    end
-    scale = zero(R)
-    @inbounds @simd for i in 0:(nrows - 1)
-        a = _f_scale_absmax(unsafe_load(ptr, i + 1))
-        scale = ifelse(a > scale, a, scale)
-    end
+    rp, cnt = _f_real_ptr(ptr, nrows)
+    scale = _f_maxabs_real_parts(rp, cnt)
     iszero(scale) && return zero(R)
-    scale isa AbstractFloat &&
-        isinf(scale) &&
-        return _f_any_nan(ptr, nrows) ? R(NaN) : scale
-    return scale * sqrt(_f_scaled_sumsq(ptr, nrows, scale))
+    # Inf/Inf would make the norm NaN; a NaN entry (which never raises
+    # `scale`) still does, as in `_f_householder_col!`.
+    isinf(scale) && return _f_any_nan(ptr, nrows) ? R(NaN) : scale
+    return scale * sqrt(_f_scaled_sumsq_real_parts(rp, cnt, scale))
 end
 
 function _f_swap_real_cols!(a::Ptr{R}, b::Ptr{R}, count::Int) where {R}

@@ -1209,12 +1209,8 @@ function _jl_cholesky_fast!(
     p = pointer(F)
     ld = F isa AbstractLayoutMatrix ? F.ld : stride(F, 2)
     herm = T <: Complex
-    # Resolve the workspace once at the full thread count: the recursion's
-    # first (serial) updates would otherwise cache a 1-thread workspace that
-    # the first threaded update then has to replace.
-    w = _pick_ws(T, ws, F, threads)
     GC.@preserve F begin
-        _jl_chol_rec!(F, p, ld, 1, n, herm, check, threads, w, info)
+        _jl_chol_rec!(F, p, ld, 1, n, herm, check, threads, ws, info)
     end
     return info[]
 end

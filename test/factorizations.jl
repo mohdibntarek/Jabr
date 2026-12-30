@@ -508,8 +508,9 @@ end
         @test any(isnan, Rq)
     end
     # A complex entry with one NaN component still contributes its other
-    # component to the reflector scale, so the NaN propagates through the
-    # reflector (SIMD and generic-scalar paths agree).
+    # component to the fast-path reflector scale, so the NaN propagates
+    # through the reflector; for these inputs the generic `Complex{BigFloat}`
+    # path gives the same NaN pattern.
     for piv in (false, true), z in (complex(NaN, 1), complex(1, NaN))
         Aq = ComplexF64[z 1; 0 1]
         Fq = Jabr.qr(wrap(fam, Aq); pivot=piv)
@@ -615,7 +616,7 @@ end
 end
 
 # A minimal custom `Real` without `float`/`decompose` (so Base's `isinf`
-# fallback throws): the generic QR paths must not need Inf/NaN predicates.
+# fallback throws) still factorizes through the generic QR path.
 struct MyR <: Real
     v::Float64
 end
