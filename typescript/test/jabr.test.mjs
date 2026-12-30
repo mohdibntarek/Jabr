@@ -1,0 +1,782 @@
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
+import { createRequire } from "node:module";
+import { fileURLToPath } from "node:url";
+import { test } from "node:test";
+
+import {
+  loadJabr,
+  createJabr,
+  Jabr,
+  RowMajorMatrix,
+  ColMajorMatrix,
+  JabrError,
+  DimensionMismatch,
+  PosDefError,
+  SingularError,
+  packedLength,
+} from "jabr-wasi";
+
+const here = path.dirname(fileURLToPath(import.meta.url));
+const repoRoot = path.resolve(here, "..", "..");
+
+function nativeLibPath() {
+  if (process.env.JABR_LIB && fs.existsSync(process.env.JABR_LIB)) return process.env.JABR_LIB;
+  const names =
+    process.platform === "win32"
+      ? ["jabr.dll", "libjabr.dll"]
+      : process.platform === "darwin"
+        ? ["libjabr.dylib", "libjabr.so"]
+        : ["libjabr.so"];
+  for (const dir of [
+    path.join(repoRoot, "native", "zig-out", "lib"),
+    path.join(repoRoot, "native", "zig-out", "bin"),
+  ]) {
+    for (const name of names) {
+      const p = path.join(dir, name);
+      if (fs.existsSync(p)) return p;
+    }
+  }
+  return null;
+}
+
+const close = (a, b, tol = 1e-10) => assert.ok(Math.abs(a - b) <= tol, `${a} !~= ${b}`);
+function closeArray(got, want, tol = 1e-10) {
+  assert.equal(got.length, want.length);
+  for (let i = 0; i < got.length; i++) {
+    if (Array.isArray(want[i])) closeArray(got[i], want[i], tol);
+    else close(got[i], want[i], tol);
+  }
+}
+
+for (const target of ["frontend", "backend"]) {
+  const lib = target === "backend" ? nativeLibPath() : null;
+  const skip = target === "backend" && !lib && process.env.JABR_REQUIRE_BACKEND !== "1";
+  if (skip) {
+    test("backend native C ABI (skipped: build libjabr or set JABR_LIB)", { skip: true }, () => {});
+    continue;
+  }
+
+  test(`${target}: loading and basic matrix operations`, async () => {
+    const jabr = await loadJabr({
+      target,
+      ...(target === "backend" ? { library: lib ?? undefined, autoBuild: false } : {}),
+    });
+    assert.equal(jabr.target, target);
+    assert.ok(jabr.version >= 3);
+    assert.ok(jabr.hasType("f64"));
+    assert.ok(jabr.hasTypes.includes("f64"));
+
+    const A = jabr.rowMajor([
+      [1, 2, 3],
+      [4, 5, 6],
+    ]);
+    const B = jabr.colMajor([
+      [1, 0],
+      [0, 1],
+      [1, 1],
+    ]);
+    assert.ok(A instanceof RowMajorMatrix);
+    assert.ok(B instanceof ColMajorMatrix);
+    assert.deepEqual(A.shape, [2, 3]);
+    assert.equal(A.get(1, 2), 6);
+    A.set(1, 2, 7);
+    assert.equal(A.get(1, 2), 7);
+    A.set(1, 2, 6);
+
+    const C = jabr.mul(A, B);
+    assert.deepEqual(C.toArray(), [
+      [4, 5],
+      [10, 11],
+    ]);
+    closeArray(jabr.mul(A, A.transpose()).toArray(), [
+      [14, 32],
+      [32, 77],
+    ]);
+    closeArray(A.mul(B).toArray(), [
+      [4, 5],
+      [10, 11],
+    ]);
+
+    // mulInto: C = 2 A B + C.
+    jabr.mulInto(C, A, B, 2, 1);
+    closeArray(C.toArray(), [
+      [12, 15],
+      [30, 33],
+    ]);
+
+    // Flat typed-array wrapping, padded leading dimension, and views.
+    const rowData = new Float64Array([1, 2, 3, 0, 4, 5, 6]);
+    const padded = jabr.rowMajor(rowData, 2, 3, { ld: 4 });
+    assert.equal(padded.ld, 4);
+    assert.equal(padded.get(1, 0), 4);
+    assert.equal(padded.storage().buffer, rowData.buffer);
+    assert.equal(padded.storage().length, 7);
+
+    // Vector product and triangular solve through views.
+    const b = jabr.vector([1, 1, 1]);
+    assert.deepEqual(A.mul(b).toArray(), [6, 15]);
+    const L = jabr.lower(
+      jabr.rowMajor([
+        [2, 0, 0],
+        [1, 1, 0],
+        [0, 3, 4],
+      ]),
+    );
+    const X = jabr.ldiv(
+      L,
+      jabr.rowMajor([
+        [1, 0],
+        [0, 1],
+        [1, 1],
+      ]),
+    );
+    closeArray(X.toArray(), [
+      [0.5, 0],
+      [-0.5, 1],
+      [0.625, -0.5],
+    ]);
+
+    // Symmetric / Hermitian views use only the selected triangle.
+    const S = jabr.symmetric(
+      jabr.rowMajor([
+        [2, 1],
+        [99, 3],
+      ]),
+      "U",
+    );
+    resetViewTest(S, jabr);
+    const packed = jabr.packedSymmetric(
+      [
+        [4, 1],
+        [1, 3],
+      ],
+      { uplo: "L" },
+    );
+    assert.equal(packed.storage().length, packedLength(2));
+    assert.equal(packed.length, 4);
+    jabr.rankUpdate(packed, [1, 2]);
+    assert.deepEqual(packed.toArray(), [
+      [5, 3],
+      [3, 7],
+    ]);
+    assert.equal(
+      jabr
+        .mul(packed, jabr.vector([1, 1]))
+        .toArray()
+        .join(","),
+      "8,10",
+    );
+
+    // f32 works too (mixed types promote to f64).
+    const F = jabr.rowMajor(
+      [
+        [1, 2],
+        [3, 4],
+      ],
+      { dtype: "f32" },
+    );
+    assert.equal(F.dtype, "f32");
+    const G = jabr.rowMajor(
+      [
+        [1, 0],
+        [0, 1],
+      ],
+      { dtype: "f64" },
+    );
+    assert.equal(F.mul(G).dtype, "f64");
+  });
+
+  test(`${target}: factorizations and solves`, async () => {
+    const jabr = await loadJabr({
+      target,
+      ...(target === "backend" ? { library: lib ?? undefined, autoBuild: false } : {}),
+    });
+    const A = jabr.rowMajor([
+      [4, 1],
+      [1, 3],
+    ]);
+    const b = jabr.vector([1, 2]);
+    const x = jabr.ldiv(A, b);
+    closeArray(jabr.mul(A, x).toArray(), [1, 2]);
+
+    const F = jabr.cholesky(A);
+    assert.equal(F.issuccess, true);
+    const Xnested = F.solve([
+      [1, 0],
+      [0, 1],
+    ]);
+    closeArray(jabr.mul(A, Xnested).toArray(), [
+      [1, 0],
+      [0, 1],
+    ]);
+    assert.equal(F.info, 0);
+    closeArray(F.L.toArray(), [
+      [2, 0],
+      [0.5, Math.sqrt(11) / 2],
+    ]);
+    close(F.det(), 11, 1e-10);
+    close(F.logdet(), Math.log(11), 1e-10);
+    closeArray(F.solve(b).toArray(), x.toArray());
+
+    // Not positive definite with check=false records info; check=true throws.
+    const bad = jabr.rowMajor([
+      [-1, 0],
+      [0, 1],
+    ]);
+    const badF = jabr.cholesky(bad, { check: false });
+    assert.equal(badF.info, 1);
+    assert.equal(badF.issuccess, false);
+    assert.throws(() => jabr.cholesky(bad), PosDefError);
+
+    const FL = jabr.ldlt(A);
+    closeArray(FL.reconstruct().toArray(), A.toArray());
+    closeArray(FL.solve(b).toArray(), x.toArray());
+    close(FL.det(), 11, 1e-10);
+    assert.deepEqual(FL.p, [0, 1]);
+
+    // Bunch-Kaufman 2x2 pivot.
+    const H = jabr.rowMajor([
+      [0, 1, 0],
+      [1, 0, 0],
+      [0, 0, 1],
+    ]);
+    const FH = jabr.ldlt(H, { pivot: true });
+    assert.equal(FH.block2[0], true);
+    closeArray(FH.reconstruct().toArray(), H.toArray());
+
+    const X = jabr.rowMajor([
+      [2, 1, 0],
+      [4, 3, 1],
+      [1, 0, -4],
+    ]);
+    const FLU = jabr.lu(X);
+    closeArray(FLU.reconstruct().toArray(), X.toArray());
+    const bx = jabr.vector([1, 2, 3]);
+    closeArray(jabr.mul(X, FLU.solve(bx)).toArray(), bx.toArray());
+
+    const FQ = jabr.qr(X);
+    closeArray(FQ.reconstruct().toArray(), X.toArray());
+    closeArray(jabr.mul(X, FQ.solve(bx)).toArray(), bx.toArray());
+    const FQP = jabr.qr(X, { pivot: true });
+    assert.equal(FQP.p.length, 3);
+    closeArray(FQP.reconstruct().toArray(), X.toArray());
+
+    const FLQ = jabr.lq(X);
+    closeArray(FLQ.reconstruct().toArray(), X.toArray());
+    closeArray(jabr.mul(X, FLQ.solve(bx)).toArray(), bx.toArray());
+
+    // Triangular right solve and general dense right divide.
+    const U = jabr.upper(
+      jabr.rowMajor([
+        [2, 1, 0],
+        [0, 3, 1],
+        [0, 0, 4],
+      ]),
+    );
+    const B = jabr.rowMajor([
+      [1, 2, 3],
+      [4, 5, 6],
+    ]);
+    const R = jabr.rdiv(B, U.transpose());
+    closeArray(jabr.mul(R, U.transpose()).toArray(), B.toArray());
+    const Y = jabr.rdiv(B, X);
+    closeArray(jabr.mul(Y, X).toArray(), B.toArray());
+  });
+
+  test(`${target}: BLAS namespace and explicit BLAS-3 sugar`, async () => {
+    const jabr = await loadJabr({
+      target,
+      ...(target === "backend" ? { library: lib ?? undefined, autoBuild: false } : {}),
+    });
+    const B = jabr.BLAS;
+    assert.equal(B.dot([1, 2, 3], [4, 5, 6]), 32);
+    assert.equal(B.dotu([1, 2, 3], [4, 5, 6]), 32);
+    assert.equal(B.nrm2([3, 4]), 5);
+    assert.equal(B.asum([1, -2, 3]), 6);
+    assert.equal(B.iamax([1, -5, 2]), 2);
+    const y = B.axpy(2, [1, 2, 3], [1, 1, 1]);
+    assert.deepEqual(y.toArray(), [3, 5, 7]);
+
+    const A = jabr.rowMajor([
+      [1, 2],
+      [3, 4],
+    ]);
+    assert.deepEqual(B.gemv("N", 1, A, [1, 1]).toArray(), [3, 7]);
+    const C = B.gemm("N", "T", A, A);
+    assert.deepEqual(C.toArray(), [
+      [5, 11],
+      [11, 25],
+    ]);
+    const S = B.syrk("L", "N", 1, A);
+    assert.deepEqual(S.toArray(), [
+      [5, 0],
+      [11, 25],
+    ]);
+    const T = B.trsm(
+      "L",
+      "L",
+      "N",
+      "N",
+      1,
+      jabr.lower(
+        jabr.rowMajor([
+          [2, 0],
+          [1, 1],
+        ]),
+      ),
+      jabr.rowMajor([
+        [2, 0],
+        [0, 2],
+      ]),
+    );
+    closeArray(T.toArray(), [
+      [1, 0],
+      [-1, 2],
+    ]);
+
+    // Explicit sugar with options.
+    const Cs = jabr.zeros(2, 2, { dtype: "f64" });
+    jabr.syrkInto(Cs, A, { uplo: "L" });
+    assert.deepEqual(Cs.toArray(), [
+      [5, 0],
+      [11, 25],
+    ]);
+    const G = jabr.gemm(A, A.transpose(), { alpha: 2 });
+    assert.deepEqual(G.toArray(), [
+      [10, 22],
+      [22, 50],
+    ]);
+    const Tm = jabr.trmm(
+      jabr.lower(
+        jabr.rowMajor([
+          [2, 0],
+          [1, 1],
+        ]),
+      ),
+      jabr.rowMajor([
+        [1, 0],
+        [0, 1],
+      ]),
+    );
+    assert.deepEqual(Tm.toArray(), [
+      [2, 0],
+      [1, 1],
+    ]);
+  });
+
+  test(`${target}: errors and workspaces`, async () => {
+    const jabr = await loadJabr({
+      target,
+      ...(target === "backend" ? { library: lib ?? undefined, autoBuild: false } : {}),
+    });
+    assert.throws(
+      () => jabr.mul(jabr.rowMajor([[1, 2]]), jabr.rowMajor([[1, 2]])),
+      DimensionMismatch,
+    );
+    assert.throws(() => jabr.zeros(2, 3).get(5, 0), RangeError);
+    const singular = jabr.rowMajor([
+      [1, 2],
+      [2, 4],
+    ]);
+    assert.throws(() => jabr.lu(singular), SingularError);
+    const F = jabr.lu(singular, { check: false });
+    assert.equal(F.info, 2);
+    assert.equal(F.issuccess, false);
+
+    const ws = new jabr.Workspace("f64", 2);
+    const A = jabr.rowMajor([
+      [1, 2],
+      [3, 4],
+    ]);
+    const C = jabr.zeros(2, 2);
+    jabr.gemmInto(C, A, A, { ws, threads: 2 });
+    assert.deepEqual(C.toArray(), [
+      [7, 10],
+      [15, 22],
+    ]);
+    assert.throws(() => jabr.gemmInto(C, A, A, { ws, threads: 3 }), /workspace max_threads/);
+    ws.close();
+    assert.equal(ws.closed, true);
+    assert.throws(() => jabr.gemmInto(C, A, A, { ws }), /closed/);
+    assert.equal(jabr.BLAS.get_num_threads(), 1);
+    jabr.BLAS.set_num_threads(2);
+    assert.equal(jabr.BLAS.get_num_threads(), 2);
+    jabr.BLAS.set_num_threads(1);
+  });
+}
+
+function resetViewTest(S, jabr) {
+  // S = symmetric([[2,1],[99,3]], U) reads only the upper triangle.
+  const M = jabr.mul(S, jabr.eye(2));
+  assert.deepEqual(M.toArray(), [
+    [2, 1],
+    [1, 3],
+  ]);
+}
+
+test("frontend can be configured with explicit WASM bytes", async () => {
+  const bytes = fs.readFileSync(path.join(repoRoot, "typescript", "jabr.wasm"));
+  const jabr = await createJabr({ target: "frontend", wasm: new Uint8Array(bytes) });
+  assert.equal(jabr.target, "frontend");
+  assert.deepEqual(jabr.mul(jabr.eye(2), jabr.eye(2)).toArray(), [
+    [1, 0],
+    [0, 1],
+  ]);
+  assert.ok(jabr instanceof Jabr);
+});
+
+test("CommonJS require works", async () => {
+  const require = createRequire(import.meta.url);
+  const mod = require("jabr-wasi");
+  assert.equal(typeof mod.loadJabr, "function");
+  const jabr = await mod.loadJabr({ target: "frontend" });
+  assert.deepEqual(
+    jabr
+      .rowMajor([
+        [1, 2],
+        [3, 4],
+      ])
+      .toArray(),
+    [
+      [1, 2],
+      [3, 4],
+    ],
+  );
+});
+
+for (const target of ["frontend", "backend"]) {
+  const lib = target === "backend" ? nativeLibPath() : null;
+  const skip = target === "backend" && !lib && process.env.JABR_REQUIRE_BACKEND !== "1";
+  if (skip) {
+    test(`${target}: NumPy and LinearAlgebra APIs (skipped: no libjabr)`, { skip: true }, () => {});
+    continue;
+  }
+
+  test(`${target}: NumPy API`, async () => {
+    const jabr = await loadJabr({
+      target,
+      ...(target === "backend" ? { library: lib ?? undefined, autoBuild: false } : {}),
+    });
+    const np = jabr.numpy;
+    assert.equal(np, jabr.np);
+    assert.equal(typeof np.linalg.solve, "function");
+
+    const A = np.array([
+      [1, 2],
+      [3, 4],
+    ]);
+    assert.deepEqual(A.shape, [2, 2]);
+    assert.equal(A.ndim, 2);
+    assert.equal(A.size, 4);
+    assert.deepEqual(A.tolist(), [
+      [1, 2],
+      [3, 4],
+    ]);
+    assert.deepEqual(A.T.toArray(), [
+      [1, 3],
+      [2, 4],
+    ]);
+    assert.deepEqual(A.H.toArray(), [
+      [1, 3],
+      [2, 4],
+    ]);
+    assert.equal(np.asarray(A).storage().buffer, A.storage().buffer);
+    assert.notEqual(np.array(A).storage().buffer, A.storage().buffer);
+    assert.equal(np.array(A, { dtype: "f32" }).dtype, "f32");
+    assert.equal(np.asarray(A, { dtype: "f32" }).dtype, "f32");
+
+    const v = np.array([1, 2]);
+    assert.deepEqual(v.shape, [2]);
+    assert.equal(v.ndim, 1);
+    assert.deepEqual(v.tolist(), [1, 2]);
+    assert.deepEqual(np.zeros([2, 2]).toArray(), [
+      [0, 0],
+      [0, 0],
+    ]);
+    assert.deepEqual(np.ones(2).toArray(), [1, 1]);
+    assert.deepEqual(np.eye(2, 3, 1).toArray(), [
+      [0, 1, 0],
+      [0, 0, 1],
+    ]);
+    assert.deepEqual(np.full([2, 2], 5).toArray(), [
+      [5, 5],
+      [5, 5],
+    ]);
+    assert.deepEqual(np.arange(1, 6, 2).toArray(), [1, 3, 5]);
+    assert.deepEqual(np.linspace(0, 1, 3).toArray(), [0, 0.5, 1]);
+    const zerosLike = np.zeros_like(A);
+    assert.deepEqual(zerosLike.shape, A.shape);
+    assert.equal(zerosLike.dtype, A.dtype);
+
+    assert.deepEqual(np.matmul(A, A).toArray(), [
+      [7, 10],
+      [15, 22],
+    ]);
+    assert.deepEqual(np.matmul(A, v).toArray(), [5, 11]);
+    assert.deepEqual(np.matmul(v, A).toArray(), [7, 10]);
+    assert.equal(np.matmul(v, v), 5);
+    assert.deepEqual(np.matmul(A, A, { alpha: 2 }).toArray(), [
+      [14, 20],
+      [30, 44],
+    ]);
+    const out = np.zeros([2, 2]);
+    const returned = np.matmul(A, A, { out, beta: 1 });
+    assert.equal(returned, out);
+    assert.deepEqual(out.toArray(), [
+      [7, 10],
+      [15, 22],
+    ]);
+
+    assert.deepEqual(np.dot(A, A).toArray(), [
+      [7, 10],
+      [15, 22],
+    ]);
+    assert.equal(np.dot(v, v), 5);
+    assert.equal(np.vdot(v, v), 5);
+    assert.deepEqual(np.outer(v, [3, 4]).toArray(), [
+      [3, 4],
+      [6, 8],
+    ]);
+    assert.deepEqual(np.inner([1, 2], [3, 4]), 11);
+
+    assert.equal(np.linalg.norm([3, 4]), 5);
+    assert.equal(np.norm([3, 4], 1), 7);
+    close(np.linalg.norm(A), Math.sqrt(30), 1e-12);
+    close(np.linalg.norm(A, 1), 6, 1e-12);
+    close(np.linalg.norm(A, Infinity), 7, 1e-12);
+    closeArray(np.linalg.norm(A, null, 0).toArray(), [Math.sqrt(10), Math.sqrt(20)]);
+    closeArray(np.linalg.norm(A, 2, 1).toArray(), [Math.sqrt(5), 5]);
+    const kept = np.linalg.norm(A, null, 0, true);
+    assert.deepEqual(kept.shape, [1, 2]);
+
+    assert.equal(np.trace(A), 5);
+    assert.equal(np.trace(A, 1), 2);
+    assert.deepEqual(np.diag(A).toArray(), [1, 4]);
+    assert.deepEqual(np.diag([1, 2], 1).toArray(), [
+      [0, 1, 0],
+      [0, 0, 2],
+      [0, 0, 0],
+    ]);
+    assert.deepEqual(np.triu(A).toArray(), [
+      [1, 2],
+      [0, 4],
+    ]);
+    assert.deepEqual(np.tril(A, -1).toArray(), [
+      [0, 0],
+      [3, 0],
+    ]);
+    assert.deepEqual(np.transpose(A).toArray(), [
+      [1, 3],
+      [2, 4],
+    ]);
+    assert.deepEqual(np.conj(A).toArray(), [
+      [1, 2],
+      [3, 4],
+    ]);
+    assert.deepEqual(np.reshape(np.arange(4), 2, 2).toArray(), [
+      [0, 1],
+      [2, 3],
+    ]);
+    assert.deepEqual(np.ravel(A).toArray(), [1, 2, 3, 4]);
+
+    const inv = np.linalg.inv(A);
+    closeArray(np.matmul(A, inv).toArray(), [
+      [1, 0],
+      [0, 1],
+    ]);
+    assert.equal(np.linalg.det(A), -2);
+    const [sign, logabs] = np.linalg.slogdet(A);
+    assert.equal(sign, -1);
+    close(logabs, Math.log(2), 1e-12);
+    closeArray(np.linalg.solve(A, [1, 2]).toArray(), [0, 0.5]);
+    assert.deepEqual(
+      np.linalg
+        .solve(A, [
+          [1, 0],
+          [0, 1],
+        ])
+        .toArray(),
+      inv.toArray(),
+    );
+
+    const spd = np.array([
+      [4, 1],
+      [1, 3],
+    ]);
+    const Lc = np.linalg.cholesky(spd);
+    assert.deepEqual(Lc.toArray()[0][0], 2);
+    close(Lc.toArray()[1][1], Math.sqrt(11) / 2);
+    assert.equal(np.linalg.cholesky(spd, { lower: false }).toArray()[0][1] > 0, true);
+    closeArray(np.linalg.solve(spd, [1, 2], { assume_a: "pos" }).toArray(), [1 / 11, 7 / 11]);
+
+    const [Q, R] = np.linalg.qr(
+      np.array([
+        [1, 2],
+        [3, 4],
+        [5, 6],
+      ]),
+    );
+    assert.deepEqual(Q.shape, [3, 2]);
+    assert.deepEqual(R.shape, [2, 2]);
+    closeArray(np.matmul(Q, R).toArray(), [
+      [1, 2],
+      [3, 4],
+      [5, 6],
+    ]);
+    const [Qc, Rc] = np.linalg.qr(
+      np.array([
+        [1, 2],
+        [3, 4],
+        [5, 6],
+      ]),
+      { mode: "complete" },
+    );
+    assert.deepEqual(Qc.shape, [3, 3]);
+    assert.deepEqual(Rc.shape, [3, 2]);
+    const [Qp, Rp, p] = np.linalg.qr(
+      np.array([
+        [1, 2],
+        [3, 4],
+        [5, 6],
+      ]),
+      { pivot: true },
+    );
+    assert.deepEqual(p, [1, 0]);
+    closeArray(np.matmul(Qp, Rp).toArray(), [
+      [2, 1],
+      [4, 3],
+      [6, 5],
+    ]);
+
+    const M = np.array([
+      [2, 1, 3],
+      [4, 2, 1],
+      [3, 5, 2],
+    ]);
+    const [P, L, U] = np.linalg.lu(M);
+    closeArray(np.matmul(np.matmul(P, L), U).toArray(), M.toArray());
+    const [Lq, Qq] = np.linalg.lq(M);
+    closeArray(np.matmul(Lq, Qq).toArray(), M.toArray());
+    const [Ld, Dd, pd] = np.linalg.ldlt(spd);
+    assert.deepEqual(pd, [0, 1]);
+    closeArray(np.matmul(np.matmul(Ld, Dd), Ld.transpose()).toArray(), spd.toArray());
+
+    closeArray(
+      np.linalg
+        .solve_triangular(
+          [
+            [2, 0],
+            [1, 1],
+          ],
+          [2, 3],
+          { lower: true },
+        )
+        .toArray(),
+      [1, 2],
+    );
+    const luPair = np.linalg.lu_factor(M);
+    closeArray(
+      np.linalg.lu_solve(luPair, [1, 2, 3]).toArray(),
+      np.linalg.solve(M, [1, 2, 3]).toArray(),
+    );
+    closeArray(
+      np.linalg.lu_solve(luPair, [1, 2, 3], { trans: "T" }).toArray(),
+      np.linalg.solve(M.transpose(), [1, 2, 3]).toArray(),
+    );
+    const cho = np.linalg.cho_factor(spd, { lower: true });
+    closeArray(np.linalg.cho_solve(cho, [1, 2]).toArray(), [1 / 11, 7 / 11]);
+    assert.equal(
+      np.linalg.matrix_rank([
+        [1, 2],
+        [2, 4],
+      ]),
+      1,
+    );
+    assert.equal(np.linalg.matrix_rank(M), 3);
+    assert.throws(() => np.linalg.svd(A), JabrError);
+  });
+
+  test(`${target}: Julia LinearAlgebra API namespace and helpers`, async () => {
+    const jabr = await loadJabr({
+      target,
+      ...(target === "backend" ? { library: lib ?? undefined, autoBuild: false } : {}),
+    });
+    const LA = jabr.LinearAlgebra;
+    const A = jabr.rowMajor([
+      [4, 1],
+      [1, 3],
+    ]);
+    close(LA.norm(A), Math.sqrt(27), 1e-12);
+    assert.equal(jabr.norm([3, 4]), 5);
+    assert.equal(jabr.norm(A, 1), 5);
+    assert.equal(LA.dot([1, 2], [3, 4]), 11);
+    assert.equal(jabr.dot(A, jabr.eye(2)), 7);
+    closeArray(jabr.inv(A).toArray(), [
+      [3 / 11, -1 / 11],
+      [-1 / 11, 4 / 11],
+    ]);
+    assert.equal(jabr.tr(A), 7);
+    assert.equal(jabr.det(A), 11);
+    close(jabr.logdet(A), Math.log(11), 1e-12);
+    close(jabr.logabsdet(A)[0], Math.log(11), 1e-12);
+    assert.deepEqual(jabr.diag(A).toArray(), [4, 3]);
+    assert.deepEqual(jabr.diagm([1, 2]).toArray(), [
+      [1, 0],
+      [0, 2],
+    ]);
+    assert.deepEqual(jabr.triu(A).toArray(), [
+      [4, 1],
+      [0, 3],
+    ]);
+    assert.deepEqual(jabr.tril(A).toArray(), [
+      [4, 0],
+      [1, 3],
+    ]);
+    assert.equal(jabr.issymmetric(A), true);
+    assert.equal(jabr.ishermitian(A), true);
+    assert.equal(
+      jabr.istriu(
+        jabr.rowMajor([
+          [1, 2],
+          [0, 3],
+        ]),
+      ),
+      true,
+    );
+    assert.equal(
+      jabr.istril(
+        jabr.rowMajor([
+          [1, 0],
+          [2, 3],
+        ]),
+      ),
+      true,
+    );
+    assert.equal(jabr.isdiag(jabr.eye(2)), true);
+    assert.equal(jabr.isposdef(A), true);
+    assert.equal(
+      jabr.isposdef(
+        jabr.rowMajor([
+          [1, 2],
+          [2, 1],
+        ]),
+      ),
+      false,
+    );
+    closeArray(jabr.normalize([3, 4]).toArray(), [0.6, 0.8]);
+    assert.equal(LA.BLAS, jabr.BLAS);
+    assert.equal(typeof LA.cholesky, "function");
+    assert.equal(typeof LA.lu, "function");
+    assert.deepEqual(
+      jabr
+        .rowMajor([
+          [1, 2],
+          [3, 4],
+        ])
+        .astype("f32").dtype,
+      "f32",
+    );
+  });
+}

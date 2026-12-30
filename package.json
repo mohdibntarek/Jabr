@@ -1,0 +1,80 @@
+{
+  "name": "jabr-wasi",
+  "version": "0.1.0",
+  "description": "Jabr matrix algebra for TypeScript and JavaScript: standalone WASI frontend and native C ABI backend",
+  "license": "MIT",
+  "author": "Mohamed Tarek <mohdibntarek@gmail.com>",
+  "type": "module",
+  "main": "./typescript/dist/index.cjs",
+  "module": "./typescript/dist/index.js",
+  "types": "./typescript/dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./typescript/dist/index.d.ts",
+      "import": "./typescript/dist/index.js",
+      "require": "./typescript/dist/index.cjs",
+      "default": "./typescript/dist/index.js"
+    },
+    "./wasm": "./typescript/jabr.wasm",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "typescript/dist",
+    "typescript/jabr.wasm",
+    "typescript/README.md",
+    "typescript/src",
+    "typescript/scripts",
+    "typescript/tsconfig.json",
+    "typescript/examples",
+    "native/build.zig",
+    "native/src",
+    "native/include",
+    "LICENSE",
+    "README.md",
+    "typescript/LICENSE"
+  ],
+  "scripts": {
+    "build": "node typescript/scripts/build.mjs",
+    "build:js": "node typescript/scripts/build.mjs --skip-zig",
+    "build:zig": "node typescript/scripts/build.mjs --zig-only",
+    "build:wasm": "node typescript/scripts/build.mjs --wasi-only",
+    "typecheck": "node ./node_modules/typescript/bin/tsc -p typescript/tsconfig.json --noEmit",
+    "test": "node --test typescript/test/*.test.mjs",
+    "jabr-build": "node ./typescript/scripts/jabr-build.mjs",
+    "format": "prettier --write \"typescript/src/**/*.ts\" \"typescript/scripts/*.mjs\" \"typescript/test/*.mjs\" \"typescript/examples/*.mjs\" \"typescript/tsconfig.json\" \"package.json\"",
+    "format:check": "prettier --check \"typescript/src/**/*.ts\" \"typescript/scripts/*.mjs\" \"typescript/test/*.mjs\" \"typescript/examples/*.mjs\" \"typescript/tsconfig.json\" \"package.json\""
+  },
+  "optionalDependencies": {
+    "koffi": "^3.6.0"
+  },
+  "devDependencies": {
+    "esbuild": "^0.28.2",
+    "typescript": "^7.1.2",
+    "prettier": "3.10.3"
+  },
+  "keywords": [
+    "linear algebra",
+    "matrix",
+    "BLAS",
+    "LAPACK",
+    "factorization",
+    "WASI",
+    "WebAssembly",
+    "Zig",
+    "Julia"
+  ],
+  "engines": {
+    "node": ">=18"
+  },
+  "bin": {
+    "jabr-build": "./typescript/scripts/jabr-build.mjs"
+  },
+  "homepage": "https://mohdibntarek.github.io/Jabr/",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/mohdibntarek/Jabr.git"
+  },
+  "bugs": {
+    "url": "https://github.com/mohdibntarek/Jabr/issues"
+  }
+}

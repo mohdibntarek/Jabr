@@ -7,11 +7,15 @@
 [![Aqua QA](https://raw.githubusercontent.com/JuliaTesting/Aqua.jl/master/badge.svg)](https://github.com/JuliaTesting/Aqua.jl)
 [![Code Style: Blue](https://img.shields.io/badge/code%20style-Blue-4473c9.svg)](https://github.com/invenia/BlueStyle)
 [![JET](https://img.shields.io/badge/%F0%9F%9B%A9%EF%B8%8F_tested_with-JET.jl-233f9a)](https://github.com/aviatesk/JET.jl)
+[![Julia 1.12+](https://img.shields.io/badge/Julia-1.12%2B-9558B2?logo=julia&logoColor=white)](docs/julia/index.md)
+[![Zig 0.17+](https://img.shields.io/badge/Zig-0.17%2B-F7A41D?logo=zig&logoColor=white)](docs/zig/index.md)
+[![Python 3.9+](https://img.shields.io/badge/Python-3.9%2B-3776AB?logo=python&logoColor=white)](docs/python/index.md)
+[![TypeScript / JavaScript](https://img.shields.io/badge/TypeScript%20%2F%20JavaScript-3178C6?logo=typescript&logoColor=white)](docs/typescript/index.md)
 
 **Jabr** is a self-contained matrix algebra library for Julia and Zig, with
-Python bindings to the Zig implementation. It implements BLAS levels 1–3 and
-dense matrix factorizations from scratch in both languages, so it never calls
-a host BLAS or LAPACK library.
+Python and TypeScript/JavaScript bindings to the Zig implementation. It
+implements BLAS levels 1–3 and dense matrix factorizations from scratch in
+both languages, so it never calls a host BLAS or LAPACK library.
 
 - **Julia:** matrix types with row- or column-major storage, `*`, `\`, `/`,
   dense factorizations, `Jabr.BLAS`, and optional `LinearAlgebra` integration.
@@ -21,6 +25,11 @@ a host BLAS or LAPACK library.
 - **Python:** NumPy-style bindings over the Zig kernels (`jabr.array`,
   `@`/`matmul`, `solve`, `cholesky`, factor objects) that interoperate with
   NumPy, SciPy and other common Python linear algebra libraries.
+- **TypeScript and JavaScript:** one high-level API with both Julia
+  `LinearAlgebra`-style and NumPy-style interfaces, over two backends chosen
+  when loading: the standalone WASI-compiled `jabr.wasm` module for frontends
+  and any JavaScript runtime, or native `libjabr` through its C ABI for
+  backend code. Ships ESM/CJS bundles and TypeScript declarations.
 - **C and other languages:** `libjabr` and `jabr.h` expose the Zig
   implementation through a C ABI.
 
@@ -173,6 +182,55 @@ for the local platform or runs `zig build lib` in `native/`; `jabr-build
 --types all --force` rebuilds it later, and `JABR_LIB` can point at an
 existing library. See the [Python quick start](docs/python/index.md).
 
+## Quick start: TypeScript and JavaScript
+
+Requires **Node.js 18+** (or any WebAssembly runtime for the frontend); the
+native backend builds `libjabr` with **Zig 0.17+** automatically like Julia.
+The package ships the standalone WASI `jabr.wasm`, so frontend mode needs no
+Zig and works on any architecture.
+
+```sh
+# Any JavaScript package manager works; from the repository root:
+npm install .            # or: pnpm add ., yarn add ., bun add .
+# or: npm pack && npm install ./jabr-wasi-0.1.0.tgz
+npm run build            # optionally rebuild WASM + native lib + bundles (uses Zig if present)
+jabr-build --types all --force   # rebuild only Zig artifacts (installed CLI)
+```
+
+```js
+import { loadJabr } from "jabr-wasi"; // or: const { loadJabr } = require("jabr-wasi");
+
+// Choose the backend when loading: WASI WebAssembly for frontends/any JS
+// runtime, or the native C ABI for Node.js backend code.
+const jabr = await loadJabr({ target: "frontend" }); // "backend" or "auto" also work
+
+const A = jabr.rowMajor([[1, 2, 3], [4, 5, 6]]);   // 2×3
+const B = jabr.rowMajor([[1, 0], [0, 1], [1, 1]]); // 3×2
+console.log(A.mul(B).toArray());                  // [[4, 5], [10, 11]]
+
+const F = jabr.cholesky(jabr.rowMajor([[4, 1], [1, 3]]));
+console.log(F.L.toArray(), F.det());              // [[2, 0], [0.5, 1.658...]], 11
+
+// Both APIs are available on the same instance:
+// Julia LinearAlgebra style: jabr.mul, jabr.inv, jabr.norm, jabr.BLAS, factors
+// NumPy style (jabr.numpy / jabr.np): array, matmul, dot, numpy.linalg
+const np = jabr.numpy;
+const N = np.array([[4, 1], [1, 3]]);
+console.log(np.linalg.det(N), np.linalg.solve(N, [1, 2]).toArray());
+```
+
+`loadJabr({ target: "frontend" })` loads the bundled import-free `wasm32-wasi`
+module; `loadJabr({ target: "backend" })` loads `libjabr.so`/`.dylib`/`.dll`
+through Koffi and auto-runs `zig build lib` when it is missing (disable with
+`autoBuild: false` or `JABR_AUTO_BUILD=0`, point at a library with
+`library`/`JABR_LIB`, or choose scalar types with `types`/`JABR_TYPES`).
+`target: "auto"` uses WASI in browsers/workers and prefers native on servers.
+In bundler-based frontends, pass the WASM asset (`import wasmUrl from
+"jabr-wasi/wasm?url"` in Vite, or pass bytes/URL via `{ wasm }`). Environment
+variables mirror the other wrappers: `JABR_TYPES`, `JABR_ZIG`, `JABR_LIB`,
+`JABR_AUTO_BUILD`, `JABR_REBUILD`, `JABR_NATIVE_DIR`. See the
+[TypeScript quick start](docs/typescript/index.md).
+
 ## Documentation
 
 - **[Documentation home](docs/index.md)** — choose a language guide and browse
@@ -198,6 +256,13 @@ existing library. See the [Python quick start](docs/python/index.md).
   [dense factorizations](docs/python/factorizations.md),
   [Julia `LinearAlgebra`-inspired API](docs/python/linearalgebra.md), and the
   [full example](docs/python/examples.md).
+- **TypeScript and JavaScript guide:** [quick start](docs/typescript/index.md),
+  [matrices and views](docs/typescript/matrices.md),
+  [operations](docs/typescript/operations.md),
+  [NumPy-style API](docs/typescript/numpy.md),
+  [`Jabr.BLAS`](docs/typescript/blas.md),
+  [dense factorizations](docs/typescript/factorizations.md), and the
+  [full example](docs/typescript/examples.md).
 - **Reference:** [C ABI](docs/capi.md),
   [repository architecture](docs/architecture.md),
   [kernel design](docs/kernel-design.md), and
@@ -223,6 +288,11 @@ julia --startup-file=no --project=. benchmark/bench_dense_factorizations.jl --th
 # Python tests and example (after `python -m pip install -e .`)
 python -m pytest python/tests
 python python/examples/usage.py
+
+# TypeScript/JavaScript tests and example (after `npm install && npm run build`)
+npm test
+node typescript/examples/usage.mjs
+JABR_TARGET=backend node typescript/examples/usage.mjs
 ```
 
 See [Benchmarking](docs/benchmarking.md) for methodology and results.
@@ -584,6 +654,12 @@ copies shown in the docs match the files.
   Julia/Zig API and Julia's MIT-licensed `LinearAlgebra` conventions; NumPy
   and SciPy are BSD-3-Clause permissive optional interop targets, not
   dependencies, and no GPL or copyleft library was used as API inspiration.
+  The TypeScript/JavaScript implementation was also written from scratch: its
+  Julia-style API follows Jabr's MIT Julia/Zig API and Julia's MIT-licensed
+  `LinearAlgebra` conventions, and its NumPy-style namespace uses NumPy's
+  BSD-3-Clause permissive array-function conventions as an optional interop/
+  format target without copying or linking NumPy code; no GPL or copyleft
+  library was used as inspiration or consulted.
 - **About the name:** *Jabr* comes from *al-jabr* (الجبر, "restoration" or
   "reunion of broken parts"), from the title of Muḥammad ibn Mūsā
   al-Khwārizmī's 9th-century treatise *al-Kitāb al-Mukhtaṣar fī Ḥisāb al-Jabr

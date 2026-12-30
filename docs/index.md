@@ -1,14 +1,15 @@
 # Jabr documentation
 
 **Jabr** is a self-contained matrix algebra library implemented independently
-in Julia and Zig. It provides row- and column-major matrix types, structured
-and packed matrices, dense factorizations, BLAS levels 1–3, and a C ABI
-(`libjabr`). Neither implementation calls a host BLAS or LAPACK library.
+in Julia and Zig, with Python and TypeScript/JavaScript bindings. It provides
+row- and column-major matrix types, structured and packed matrices, linear
+algebra and NumPy-style APIs, BLAS levels 1–3, dense factorizations, and a C
+ABI (`libjabr`). Neither implementation calls a host BLAS or LAPACK library.
 
 > **New to Jabr?** Pick the guide for the language you plan to use —
-> [Julia](julia/index.md), [Zig](zig/index.md) or [Python](python/index.md).
-> Each starts with installation and a first working program, then introduces
-> one topic at a time.
+> [Julia](julia/index.md), [Zig](zig/index.md), [Python](python/index.md) or
+> [TypeScript/JavaScript](typescript/index.md). Each starts with installation
+> and a first working program, then introduces one topic at a time.
 
 Source code: [github.com/mohdibntarek/Jabr](https://github.com/mohdibntarek/Jabr)
 
@@ -79,16 +80,44 @@ Learn the core API:
   NumPy/SciPy-style Cholesky, LDLᵀ, LU, QR and LQ helpers.
 - [Full Python example](python/examples.md): one complete runnable program.
 
+## TypeScript
+
+The TypeScript/JavaScript wrapper exposes both a Julia `LinearAlgebra`-style
+API and a NumPy-style API (`jabr.numpy`/`jabr.np`), over two backends chosen
+when loading: the standalone WASI-compiled WebAssembly module for frontends
+and any JavaScript runtime, and the native `libjabr` library through its C ABI
+for backend code.
+
+[**TypeScript quick start →**](typescript/index.md) — install with npm/pnpm/
+yarn/bun, load the WASI or native backend, and multiply your first matrices.
+
+Learn the core API:
+
+- [Matrices, views and vectors](typescript/matrices.md): row/column-major
+  matrices, typed-array interop, lazy views, packed storage and vectors.
+- [Operations](typescript/operations.md): `mul`/`ldiv`/`rdiv`, in-place
+  updates, BLAS-3 sugar, threads, workspaces, errors and the Julia
+  `LinearAlgebra` helpers/namespace.
+- [NumPy-style API](typescript/numpy.md): `array`/`asarray`, `matmul`/`dot`,
+  `norm`, `numpy.linalg` factorizations/solves, and Julia-vs-NumPy naming.
+- [`Jabr.BLAS`](typescript/blas.md): levels 1–3 on the Zig kernels.
+- [Dense factorizations](typescript/factorizations.md): Cholesky, LDLᵀ, LU,
+  QR and LQ factors, solves, reconstruction and determinants.
+- [Full TypeScript/JavaScript example](typescript/examples.md): one complete
+  runnable program.
+
 ## C and other languages
 
-The [C ABI](capi.md) exposes `libjabr` through `jabr.h` for C, C++, Rust, and
-any other language with a C FFI. Julia's `Jabr.Zig` family and the Python
-package use the same library underneath.
+The [C ABI](capi.md) exposes `libjabr` through `jabr.h` for C, C++, Rust,
+Python, TypeScript/JavaScript and any other language with a C FFI. Julia's
+`Jabr.Zig` family, the Python package and the TypeScript/JavaScript native
+backend use the same library underneath; the TypeScript/JavaScript frontend
+uses the standalone `wasm32-wasi` build (`zig build wasi`).
 
 ## Reference
 
 - [Architecture](architecture.md): repository layout, module structure, and
-  how the Julia, Zig and Python pieces fit together.
+  how the Julia, Zig, Python and TypeScript/JavaScript pieces fit together.
 - [Kernel design](kernel-design.md): blocking, SIMD and generic scalar paths,
   threading, and compatibility notes shared by both implementations.
 - [Benchmarking](benchmarking.md): methodology and interactive 1/4/8-thread

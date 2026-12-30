@@ -21,8 +21,10 @@ include(joinpath(@__DIR__, "highlight.jl"))
 const ROOT = normpath(joinpath(@__DIR__, ".."))
 const OUT = joinpath(ROOT, "docs", "site")
 
-const LANGS = (:julia, :zig, :python)
-const LANG_NAMES = Dict(:julia => "Julia", :zig => "Zig", :python => "Python")
+const LANGS = (:julia, :zig, :python, :typescript)
+const LANG_NAMES = Dict(
+    :julia => "Julia", :zig => "Zig", :python => "Python", :typescript => "TypeScript"
+)
 
 # Language-independent pages. `old` is the pre-split top-level URL, kept as a
 # redirect so existing links (README, bookmarks) still work.
@@ -200,6 +202,55 @@ const GUIDE_PAGES = [
         lang=:python,
         section=:example,
     ),
+    (
+        slug="typescript/index",
+        label="Quick start",
+        source="docs/typescript/index.md",
+        lang=:typescript,
+        section=:start,
+    ),
+    (
+        slug="typescript/matrices",
+        label="Matrices and views",
+        source="docs/typescript/matrices.md",
+        lang=:typescript,
+        section=:core,
+    ),
+    (
+        slug="typescript/operations",
+        label="Operations",
+        source="docs/typescript/operations.md",
+        lang=:typescript,
+        section=:core,
+    ),
+    (
+        slug="typescript/numpy",
+        label="NumPy API",
+        source="docs/typescript/numpy.md",
+        lang=:typescript,
+        section=:core,
+    ),
+    (
+        slug="typescript/factorizations",
+        label="Dense factorizations",
+        source="docs/typescript/factorizations.md",
+        lang=:typescript,
+        section=:core,
+    ),
+    (
+        slug="typescript/blas",
+        label="Jabr.BLAS",
+        source="docs/typescript/blas.md",
+        lang=:typescript,
+        section=:reference,
+    ),
+    (
+        slug="typescript/examples",
+        label="Full example",
+        source="docs/typescript/examples.md",
+        lang=:typescript,
+        section=:example,
+    ),
 ]
 
 # Every rendered page: each shared page once per language, then the guides.
@@ -248,6 +299,13 @@ const PYTHON_TARGET_MAP = Dict(
     "low-level" => "operations",
 )
 const PYTHON_SOURCE_MAP = Dict("arrays" => "matrices")
+const TS_TARGET_MAP = Dict(
+    "sugar" => "operations",
+    "blas" => "operations",
+    "low-level" => "operations",
+    "arrays" => "matrices",
+)
+const TS_SOURCE_MAP = Dict("numpy" => "operations")
 
 function switch_target(page, lang::Symbol)
     page.lang === lang && return page.slug
@@ -257,8 +315,20 @@ function switch_target(page, lang::Symbol)
     elseif page.lang === :python
         base = get(PYTHON_SOURCE_MAP, base, base)
     end
+    if lang === :typescript
+        base = get(TS_TARGET_MAP, base, base)
+    elseif page.lang === :typescript
+        base = get(TS_SOURCE_MAP, base, base)
+    end
     candidate = "$(lang)/$(base)"
-    return any(p -> p.slug == candidate, PAGES) ? candidate : "$(lang)/index"
+    if any(p -> p.slug == candidate, PAGES)
+        return candidate
+    end
+    if lang === :typescript || page.lang === :typescript
+        fallback = "$(lang)/operations"
+        any(p -> p.slug == fallback, PAGES) && return fallback
+    end
+    return "$(lang)/index"
 end
 
 const CSS = """
@@ -305,7 +375,7 @@ a:hover { text-decoration-color:var(--accent); }
   text-decoration-color:color-mix(in srgb, var(--mast-ink) 45%, transparent); }
 .repo:hover { color:#fff; text-decoration-color:#fff; }
 .repo svg { width:.95em; height:.95em; fill:currentColor; vertical-align:-.1em; margin-right:.3em; }
-.tabs { display:flex; gap:.35rem; }
+.tabs { display:flex; gap:.35rem; flex-wrap:wrap; justify-content:center; }
 .tabs a { padding:.55rem 1.3rem .5rem; border-radius:.625rem .625rem 0 0; text-decoration:none;
   font-weight:600; font-size:.92rem; color:var(--mast-dim); background:#24272d; }
 .tabs a:hover { color:var(--mast-ink); }
@@ -320,6 +390,7 @@ a:hover { text-decoration-color:var(--accent); }
 .tab-julia { --tab:#9461c4; }
 .tab-zig { --tab:#ff7a1f; }
 .tab-python { --tab:#4b8bbe; }
+.tab-typescript { --tab:#3178c6; }
 
 /* Per-language theme: Julia purple, Zig orange, Python blue. Only accents
    change (links, chapter kicker, current page in the contents, callouts); the
@@ -327,6 +398,7 @@ a:hover { text-decoration-color:var(--accent); }
 body.lang-julia { --accent:#b48ad6; --accent-2:#1e1726; --rain:#8a52c4; --rain-head:#e2ccf7; }
 body.lang-zig { --accent:#ff8a3d; --accent-2:#25170e; --rain:#ff7a1f; --rain-head:#ffe3cf; }
 body.lang-python { --accent:#7fb3f0; --accent-2:#121b28; --rain:#4b8bbe; --rain-head:#dbeafe; }
+body.lang-typescript { --accent:#6aa6f0; --accent-2:#101b2b; --rain:#3178c6; --rain-head:#dbeafe; }
 
 /* Page */
 /* Contents rail width and its gap to the text; the footer lines up with the text. */
@@ -666,7 +738,7 @@ end
 # One-line description of Jabr, shown in the masthead above the language tabs.
 const LEDE =
     "A self-contained matrix algebra library, implemented independently in " *
-    "Julia and Zig with NumPy-style Python bindings."
+    "Julia and Zig with Python and TypeScript/JavaScript bindings."
 
 function render_mast(page)
     return """
@@ -989,7 +1061,7 @@ $(extra)
 </div>
 <footer class="foot">
 $(render_pager(page))
-<div class="colophon"><span>Jabr — matrix algebra, implemented independently in Julia and Zig, with Python bindings.</span><a href="$(edit_url)">View this page's source on GitHub ↗</a></div>
+<div class="colophon"><span>Jabr — matrix algebra, implemented independently in Julia and Zig, with Python and TypeScript/JavaScript bindings.</span><a href="$(edit_url)">View this page's source on GitHub ↗</a></div>
 </footer>
 $(RAIN_JS)
 $(RAIL_JS)

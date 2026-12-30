@@ -124,6 +124,41 @@ pub fn build(b: *std.Build) void {
     const types_record = b.addWriteFiles().add("libjabr.types", types_opt);
     lib_step.dependOn(&b.addInstallLibFile(types_record, "libjabr.types").step);
 
+    // Standalone WASI WebAssembly module (`jabr.wasm`) for the TypeScript and
+    // JavaScript wrapper. It is single-threaded, links no libc and imports
+    // nothing from the host, so the same binary runs in browsers, workers,
+    // Node.js, Bun and Deno. `jabr_wasm_alloc`/`jabr_wasm_free` let the
+    // wrapper allocate matrix buffers in the module's linear memory.
+    const wasi_target = b.resolveTargetQuery(.{
+        .cpu_arch = .wasm32,
+        .os_tag = .wasi,
+        .cpu_features_add = std.Target.wasm.featureSet(&.{.simd128}),
+    });
+    const wasi_mod = b.createModule(.{
+        .root_source_file = b.path("src/capi.zig"),
+        .target = wasi_target,
+        .optimize = optimize,
+        .link_libc = false,
+        .single_threaded = true,
+    });
+    const wasi_options = b.addOptions();
+    wasi_options.addOption([]const u8, "types", types_opt);
+    wasi_mod.addOptions("build_options", wasi_options);
+    const wasi_exe = b.addExecutable(.{
+        .name = "jabr",
+        .root_module = wasi_mod,
+        .use_llvm = use_llvm,
+    });
+    wasi_exe.entry = .disabled;
+    wasi_exe.rdynamic = true;
+    const wasi_install = b.addInstallArtifact(wasi_exe, .{
+        .dest_dir = .{ .override = .lib },
+    });
+    const wasi_step = b.step("wasi", "Build the standalone WASI WebAssembly module (zig-out/lib/jabr.wasm)");
+    wasi_step.dependOn(&wasi_install.step);
+    const wasm_step = b.step("wasm", "Alias for `wasi`");
+    wasm_step.dependOn(&wasi_install.step);
+
     // C example that links the shared library (also a smoke test of jabr.h).
     const c_example_step = b.step("c-example", "Build and run the C usage example against libjabr");
     const c_mod = b.createModule(.{ .target = target, .optimize = optimize, .link_libc = true });
