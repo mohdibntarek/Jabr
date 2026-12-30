@@ -89,17 +89,27 @@ When `LinearAlgebra` is loaded, the `JabrLinearAlgebraExt` extension adds:
   wrapper around the opposite triangle, such as
   `UpperTriangular(LowerTriangular(A))` (a diagonal matrix), throws in Jabr's
   own functions.
-- **On Zig data, LinearAlgebra's wrapper constructors give Jabr's views**, so
-  LinearAlgebra's generic code never runs on Zig data: `UpperTriangular(Z)`
-  is `upper(Z)`, `Symmetric(Z, :L)` is `symmetric(Z, :L)`, `Transpose(Z)`
+- **On Zig data, LinearAlgebra's wrapper constructors give Jabr's views**:
+  `UpperTriangular(Z)` is `upper(Z)`, `Symmetric(Z, :L)` is `symmetric(Z, :L)`, `Transpose(Z)`
   and `Adjoint(Z)` are `transpose(Z)` and `adjoint(Z)`, and so on, at any
   nesting depth (`LowerTriangular(Symmetric(Z))` is
   `lower(symmetric(Z))`). This covers Zig matrices, Zig packed matrices,
   views of Zig matrices (`view(Z, [2, 1], :)`, whose transpose is a view of
   `transpose(Z)`) and Jabr views of these. `*`, `\` and `/` then run on the
   Zig kernels or throw an `ArgumentError`. Note that
-  `UpperTriangular(Z) isa UpperTriangular` is `false`.
-- Zig data as the right-hand side of `\` or the numerator of `/` with another
+  `UpperTriangular(Z) isa UpperTriangular` is `false`. As in LinearAlgebra,
+  wrapping a view in its own kind returns it (`Symmetric(symmetric(Z))`).
+  This applies to the one-argument (and `uplo`) constructors; other
+  LinearAlgebra wrappers, such as `UpperHessenberg(Z)` or the parametric
+  constructors (`Symmetric{T,typeof(Z)}(Z, 'U')`), are not converted.
+- **LinearAlgebra's factorizations and matrix functions throw on Zig data**
+  (and Jabr views of it): `cholesky`, `lu`, `qr`, `bunchkaufman`,
+  `factorize`, `eigen`, `svd`, `inv`, `det`, `exp`, `sqrt`, `log`, `A^p`
+  for a non-integer `p`, and so on would run Julia's generic code. Use
+  Jabr's own factorizations (`Jabr.cholesky`, `Jabr.lu`, `Jabr.qr`, ...),
+  which run on the Zig kernels, or convert with `Matrix(A)`. Integer powers
+  `A^n` are products and run on Zig.
+- Zig data (a matrix, or a Zig vector) as the right-hand side of `\` or the numerator of `/` with another
   divisor (`P \ Z`, `Z / P`, including LinearAlgebra's structured matrices
   and SparseArrays' sparse matrices) also runs on Jabr; it throws unless `P`
   is on Zig too. `x \ A` and `A / x` with a vector `x` are LinearAlgebra's

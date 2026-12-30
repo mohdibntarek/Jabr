@@ -12,6 +12,8 @@ using Test, LinearAlgebra, SparseArrays, Jabr
 using Jabr: conjview, lower, upper, unitlower, unitupper, symmetric, hermitian
 
 const ZIG = Jabr.Zig.isavailable(Float64) && Jabr.Zig.isavailable(ComplexF64)
+# The real-valued Zig tests need only Float64.
+const ZIG64 = Jabr.Zig.isavailable(Float64)
 
 # Zig operands combine only with Zig arrays: `zig(X)` tells whether `X` is on
 # Zig, and `like(z, A)` converts a plain array `A` for operands on Zig (`z`).
@@ -356,7 +358,7 @@ function la_wrapped(X)
     return false
 end
 
-ZIG &&
+ZIG64 &&
     _misc() &&
     @testset "LinearAlgebra wrappers of Zig data are Jabr views" begin
         Z = Jabr.Zig.ColMajorMatrix(randn(4, 4) + 4I)
@@ -406,7 +408,7 @@ ZIG &&
 # Zig data (and Jabr views of it, of any depth) on either side of `*`, `\`
 # and `/` dispatches to Jabr, never to LinearAlgebra's generic methods, and
 # without ambiguities. (`detect_ambiguities` misses some of these.)
-ZIG &&
+ZIG64 &&
     _misc() &&
     @testset "Zig data on either side dispatches to Jabr" begin
         Z = Jabr.Zig.ColMajorMatrix(randn(4, 4) + 4I)
@@ -502,7 +504,7 @@ ZIG &&
 # `B / A` with a non-triangular `A` is solved densely; the result has `B`'s
 # family and layout.
 _misc() && @testset "dense right division" begin
-    fams = ZIG ? (Jabr.Julia, Jabr.Zig) : (Jabr.Julia,)
+    fams = ZIG64 ? (Jabr.Julia, Jabr.Zig) : (Jabr.Julia,)
     for fam in fams, Bmk in (fam.ColMajorMatrix, fam.RowMajorMatrix)
         M = randn(4, 4) + 4I
         S = M + M'
@@ -526,8 +528,87 @@ _misc() && @testset "dense right division" begin
             end
         end
         @test_throws DimensionMismatch Bmk(randn(3, 5)) / A
+        # No least-squares `/`.
+        @test_throws DimensionMismatch Bmk(randn(3, 4)) / fam.ColMajorMatrix(randn(4, 1))
     end
 end
+
+ZIG64 &&
+    _misc() &&
+    @testset "LinearAlgebra on Zig data: constructors, numerics, vectors" begin
+        M = randn(4, 4)
+        Z = Jabr.Zig.ColMajorMatrix(M * M' + 4I)
+        # Wrapping a view in its own kind returns it, as in LinearAlgebra.
+        @test Hermitian(Hermitian(Z)) === Hermitian(Z)
+        @test Symmetric(Symmetric(Z, :L)) === Symmetric(Z, :L)
+        @test UpperTriangular(UpperTriangular(Z)) === upper(Z)
+        @test UnitLowerTriangular(unitlower(Z)) === unitlower(Z)
+        @test_throws ArgumentError Symmetric(symmetric(Z, :L), :U)
+        # LinearAlgebra's factorizations and matrix functions would run
+        # generic Julia code on Zig data, so they throw (and don't loop on
+        # `Hermitian(A)` being a Jabr view).
+        for X in (Z, Symmetric(Z), Hermitian(Z), UpperTriangular(Z), transpose(Z)),
+            f in (
+                factorize,
+                cholesky,
+                lu,
+                qr,
+                bunchkaufman,
+                eigen,
+                eigvals,
+                svd,
+                inv,
+                det,
+                logdet,
+                isposdef,
+                exp,
+                log,
+                sqrt,
+                opnorm,
+                A -> A^0.5,
+                A -> A^(1 // 2),
+                A -> cholesky(A, NoPivot()),
+                A -> cholesky(A, RowMaximum()),
+                A -> lu(A, NoPivot()),
+                A -> qr(A, ColumnNorm()),
+            )
+
+            @test_throws ArgumentError f(X)
+        end
+        @test Jabr.cholesky(Z) isa Jabr.CholeskyFactor
+        @test Z^2 isa Jabr.Zig.LayoutMatrix && Matrix(Z^2) ≈ Matrix(Z)^2
+        # Other data keeps LinearAlgebra's.
+        @test cholesky(Matrix(Z)) isa Cholesky
+        @test inv(Jabr.Julia.ColMajorMatrix(Matrix(Z))) ≈ inv(Matrix(Z))
+        # A Zig vector on the right of `\` (or `x' / B`) runs on Jabr: it
+        # throws unless the divisor is on Zig.
+        zv = ZigVector(randn(4))
+        P = Matrix(Z)
+        S = sparse(P)
+        for B in (P, Symmetric(P), Tridiagonal(P), UpperTriangular(P), Diagonal(P), S)
+            @test_throws ArgumentError B \ zv
+        end
+        @test_throws ArgumentError zv' / P
+        @test Z \ zv isa Jabr.Zig.LayoutVector
+        @test Vector(Z \ zv) ≈ P \ Vector(zv)
+        # `x * A` takes `A`'s layout.
+        R = zv * Jabr.Zig.ColMajorMatrix(randn(1, 4))
+        @test R isa Jabr.Zig.LayoutMatrix{Float64,Jabr.ColMajor}
+        # No ambiguities (`detect_ambiguities` misses some).
+        for (f, args) in (
+            (^, (Z, 0.5)),
+            (^, (Z, 2)),
+            (^, (Z, 1 // 2)),
+            (cholesky, (Z, NoPivot())),
+            (lu, (Z, RowMaximum())),
+            (qr, (Z, ColumnNorm())),
+            (\, (S, zv)),
+            (\, (Diagonal(P), zv)),
+        )
+            @test Base._which(Base.signature_type(f, map(typeof, args)); raise=false) !==
+                nothing
+        end
+    end
 
 _misc() && @testset "no method ambiguities with LinearAlgebra" begin
     @test isempty(Test.detect_ambiguities(Jabr, LinearAlgebra, SparseArrays; recursive=true))
