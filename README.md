@@ -34,8 +34,29 @@ languages, so it never calls a host BLAS or LAPACK library.
 Speed relative to OpenBLAS (BLAS-3) and to LinearAlgebra's default LAPACK
 (factorizations) for the most recently recorded run; the figure names the
 machine and the Jabr commit. Click it for the interactive per-kernel breakdown
-with every recorded machine, or see [Benchmarking](docs/benchmarking.md) to
-record a run on your own machine.
+with every recorded machine, or see [Benchmarking](docs/benchmarking.md) for
+the methodology.
+
+### Contributing benchmark results
+
+Results from other machines are welcome. From a clean checkout of `main` on an
+otherwise idle machine, run:
+
+```sh
+export JABR_ZIG=/path/to/zig-0.17
+cd native && $JABR_ZIG build lib -Doptimize=ReleaseFast -Dtypes=f32,f64,c32,c64 && cd ..
+julia --startup-file=no --project=. -e 'using Pkg; Pkg.instantiate()'
+julia --startup-file=no --project=benchmark/compare -e 'using Pkg; Pkg.instantiate()'
+julia --startup-file=no benchmark/compare/record.jl --label="<CPU> (<desktop/laptop/server>)"
+```
+
+Then open a pull request with the new `benchmark/compare/results/<machine>/`
+run directory and the regenerated `results/index.json`, `summary.json` and
+`summary-*.svg`. The run records hardware, OS and the Jabr commit, and nothing
+personally identifying. See
+[Contributing benchmark results](docs/benchmarking.md#contributing-benchmark-results)
+for prerequisites (Zig 0.17, optionally Rust for faer), options and tips for
+reliable numbers.
 
 ## Quick start: Julia
 
