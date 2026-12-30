@@ -95,6 +95,10 @@ optionally run `Pkg.precompile()`) to apply the new values. When
 `ENV["JABR_LIB"]` takes precedence and points at an explicit existing library
 instead.
 
+`Jabr.Zig.configure(; compile_zig=true, types=["f32", "f64"])` writes the same
+preferences to the active project's `LocalPreferences.toml` from Julia; restart
+Julia afterwards for them to take effect.
+
 `Jabr.Zig.isavailable()` reports whether `libjabr` was found,
 `Jabr.Zig.isavailable(T)` whether it was compiled for element type `T`, and
 `Jabr.Zig.compiled_types()` lists the compiled tags. If the library is not

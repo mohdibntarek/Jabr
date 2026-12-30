@@ -46,8 +46,13 @@ pub fn build(b: *std.Build) void {
         .target = target,
         .optimize = test_optimize,
     });
+    // Always compile with LLVM. Zig 0.17's self-hosted x86_64 backend (the
+    // Debug default) miscompiles parts of the threaded GEMM dispatch: Debug
+    // multi-threaded transposed-B GEMMs returned wrong values. Release modes
+    // already use LLVM.
+    const use_llvm = true;
     const test_step = b.step("test", "Run Zig unit tests");
-    const unit = b.addTest(.{ .root_module = test_mod });
+    const unit = b.addTest(.{ .root_module = test_mod, .use_llvm = use_llvm });
     test_step.dependOn(&b.addRunArtifact(unit).step);
 
     const bench_step = b.step("bench", "Build the native Zig BLAS-3 benchmark");
@@ -60,6 +65,7 @@ pub fn build(b: *std.Build) void {
     const bench_exe = b.addExecutable(.{
         .name = "bench_blas3",
         .root_module = bench_mod,
+        .use_llvm = use_llvm,
     });
     const bench_install = b.addInstallArtifact(bench_exe, .{});
     bench_step.dependOn(&bench_install.step);
@@ -75,6 +81,7 @@ pub fn build(b: *std.Build) void {
     const cases_exe = b.addExecutable(.{
         .name = "bench_cases",
         .root_module = cases_mod,
+        .use_llvm = use_llvm,
     });
     const cases_install = b.addInstallArtifact(cases_exe, .{});
     bench_step.dependOn(&cases_install.step);
@@ -103,6 +110,7 @@ pub fn build(b: *std.Build) void {
                 .name = "jabr",
                 .linkage = linkage,
                 .root_module = capi_mod,
+                .use_llvm = use_llvm,
             });
             const install = b.addInstallArtifact(lib, .{});
             lib_step.dependOn(&install.step);
@@ -127,9 +135,9 @@ pub fn build(b: *std.Build) void {
     // The C example exercises f64, c64 and f80.
     c_lib_options.addOption([]const u8, "types", "all");
     c_lib_mod.addOptions("build_options", c_lib_options);
-    const c_lib = b.addLibrary(.{ .name = "jabr", .linkage = .static, .root_module = c_lib_mod });
+    const c_lib = b.addLibrary(.{ .name = "jabr", .linkage = .static, .root_module = c_lib_mod, .use_llvm = use_llvm });
     c_mod.linkLibrary(c_lib);
-    const c_exe = b.addExecutable(.{ .name = "usage_c", .root_module = c_mod });
+    const c_exe = b.addExecutable(.{ .name = "usage_c", .root_module = c_mod, .use_llvm = use_llvm });
     c_example_step.dependOn(&b.addRunArtifact(c_exe).step);
 
     // Usage example shown in the docs (docs/index.md, README.md).
@@ -142,6 +150,7 @@ pub fn build(b: *std.Build) void {
     const example_exe = b.addExecutable(.{
         .name = "usage",
         .root_module = example_mod,
+        .use_llvm = use_llvm,
     });
     const example_step = b.step("example", "Build and run the usage example");
     example_step.dependOn(&b.addRunArtifact(example_exe).step);
