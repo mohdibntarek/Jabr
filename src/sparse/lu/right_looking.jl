@@ -15,8 +15,9 @@
 # active columns shrink and the merge never re-copies stale entries. A row→column
 # transpose (`rowcols`) locates the columns touched by each pivot in O(|U[k,:]|)
 # instead of scanning every trailing column.
-function right_looking_array_lu(A::SparseMatrixCSC, tol::Real = 0.0,
-                                q::Vector{Int} = collect(1:size(A, 2)))
+function right_looking_array_lu(
+    A::SparseMatrixCSC, tol::Real=0.0, q::Vector{Int}=collect(1:size(A, 2))
+)
     n = size(A, 1)
     size(A, 2) == n || throw(DimensionMismatch("LU requires a square matrix"))
     T = eltype(A)
@@ -43,9 +44,13 @@ function right_looking_array_lu(A::SparseMatrixCSC, tol::Real = 0.0,
     lvals = T[]
     newrows = Int[]
     newvals = T[]
-    sizehint!(Li, nnz(A)); sizehint!(Lx, nnz(A))
-    sizehint!(Ur, nnz(A)); sizehint!(Uc, nnz(A)); sizehint!(Uv, nnz(A))
-    sizehint!(newrows, nnz(A)); sizehint!(newvals, nnz(A))
+    sizehint!(Li, nnz(A))
+    sizehint!(Lx, nnz(A))
+    sizehint!(Ur, nnz(A))
+    sizehint!(Uc, nnz(A))
+    sizehint!(Uv, nnz(A))
+    sizehint!(newrows, nnz(A))
+    sizehint!(newvals, nnz(A))
 
     @inbounds for k in 1:n
         cr = crows[k]

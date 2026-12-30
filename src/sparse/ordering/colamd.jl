@@ -20,8 +20,9 @@ approximate minimum degree on the column intersection graph of `A` (the
 pattern of `AᴴA`), without building that graph. Reduces the fill in the `R`
 factor of the QR factorization.
 """
-function colamd(A::SparseMatrixCSC; dense::Real = 10.0, aggressive::Bool = true,
-                variant::Symbol = :faithful)
+function colamd(
+    A::SparseMatrixCSC; dense::Real=10.0, aggressive::Bool=true, variant::Symbol=:faithful
+)
     n = A.n
     nat = collect(1:n)
 
@@ -36,7 +37,7 @@ function colamd(A::SparseMatrixCSC; dense::Real = 10.0, aggressive::Bool = true,
     natfill = _qr_natural_fill(A)
     natfill <= 2 * length(A.nzval) + n && return nat
 
-    p = _colamd_direct(A; dense = dense)
+    p = _colamd_direct(A; dense=dense)
     # Keep the natural ordering if its exact R-factor fill is no worse, so
     # `colamd` never degrades a well-ordered matrix. Evaluated directly on the
     # permuted column order without materializing A[:, p].
@@ -46,7 +47,7 @@ end
 
 # Direct matrix-based approximate minimum degree over the row-hypergraph of A.
 # Returns a permutation suitable for column reordering of A.
-function _colamd_direct(A::SparseMatrixCSC; dense::Real = 10.0)
+function _colamd_direct(A::SparseMatrixCSC; dense::Real=10.0)
     m, n = A.m, A.n
     isnan(dense) && throw(ArgumentError("colamd: dense must not be NaN"))
     dthresh = dense < 0 ? typemax(Int) : max(16, ceil(Int, dense * sqrt(n)))
@@ -236,7 +237,8 @@ function _colamd_direct(A::SparseMatrixCSC; dense::Real = 10.0)
                 active_col[c] || continue
                 # unlink c from its old degree bucket
                 d = indeg[c]
-                pc = prv[c]; xc = nxt[c]
+                pc = prv[c]
+                xc = nxt[c]
                 if pc != 0
                     nxt[pc] = xc
                 else
@@ -266,7 +268,8 @@ function _colamd_direct(A::SparseMatrixCSC; dense::Real = 10.0)
             active_col[c] || continue
             # unlink c
             d = indeg[c]
-            pc = prv[c]; xc = nxt[c]
+            pc = prv[c]
+            xc = nxt[c]
             if pc != 0
                 nxt[pc] = xc
             else

@@ -24,14 +24,26 @@
 # the diagonal D in the middle) and are kept as separate `_ngpeyton_*_supernode!`
 # bodies dispatched by the style.
 
-function ngpeyton_cholesky(Ap::SparseMatrixCSC, sym::SymbolicFactor, p::Vector{Int},
-                           enabled::Bool, check::Bool = true, blas::Symbol = :auto)
-    _ngpeyton_factorize(CholStyle(), Ap, sym, p, enabled, check, blas)
+function ngpeyton_cholesky(
+    Ap::SparseMatrixCSC,
+    sym::SymbolicFactor,
+    p::Vector{Int},
+    enabled::Bool,
+    check::Bool=true,
+    blas::Symbol=:auto,
+)
+    return _ngpeyton_factorize(CholStyle(), Ap, sym, p, enabled, check, blas)
 end
 
-function _ngpeyton_factorize(style::AbstractFactorStyle, Ap::SparseMatrixCSC,
-                             sym::SymbolicFactor, p::Vector{Int}, enabled::Bool, check,
-                             blas::Symbol = :auto)
+function _ngpeyton_factorize(
+    style::AbstractFactorStyle,
+    Ap::SparseMatrixCSC,
+    sym::SymbolicFactor,
+    p::Vector{Int},
+    enabled::Bool,
+    check,
+    blas::Symbol=:auto,
+)
     n = sym.n
     T = eltype(Ap)
 
@@ -44,34 +56,96 @@ function _ngpeyton_factorize(style::AbstractFactorStyle, Ap::SparseMatrixCSC,
 
     dbuf, obuf, diagptr, offptr = _supernodal_buffers(firstcol, lastcol, extrows, T)
 
-    _level_loop = () -> begin
-        for lev in 1:length(level_buckets)
-            _parfor(level_buckets[lev], enabled) do j
-                _ngpeyton_step!(style, j, Ap, firstcol, lastcol, extrows, contrib,
-                                dbuf, obuf, diagptr, offptr, check)
+    _level_loop =
+        () -> begin
+            for lev in 1:length(level_buckets)
+                _parfor(level_buckets[lev], enabled) do j
+                    return _ngpeyton_step!(
+                        style,
+                        j,
+                        Ap,
+                        firstcol,
+                        lastcol,
+                        extrows,
+                        contrib,
+                        dbuf,
+                        obuf,
+                        diagptr,
+                        offptr,
+                        check,
+                    )
+                end
             end
         end
-    end
     _with_blas(_level_loop, _super_blas_single(blas))
 
     pp = Vector{Int}(p)
     FT = _ngpeyton_factor_type(style)
-    return FT{T}(n, Vector{Int}(firstcol), Vector{Int}(lastcol), extrows,
-                 dbuf, obuf, diagptr, offptr, pp, invperm(pp))
+    return FT{T}(
+        n,
+        Vector{Int}(firstcol),
+        Vector{Int}(lastcol),
+        extrows,
+        dbuf,
+        obuf,
+        diagptr,
+        offptr,
+        pp,
+        invperm(pp),
+    )
 end
 
-_ngpeyton_step!(::CholStyle, j, Ap, firstcol, lastcol, extrows, contrib, dbuf, obuf,
-                diagptr, offptr, check) =
-    _ngpeyton_supernode!(j, Ap, firstcol, lastcol, extrows, contrib, dbuf, obuf,
-                         diagptr, offptr, check)
+function _ngpeyton_step!(
+    ::CholStyle,
+    j,
+    Ap,
+    firstcol,
+    lastcol,
+    extrows,
+    contrib,
+    dbuf,
+    obuf,
+    diagptr,
+    offptr,
+    check,
+)
+    return _ngpeyton_supernode!(
+        j, Ap, firstcol, lastcol, extrows, contrib, dbuf, obuf, diagptr, offptr, check
+    )
+end
 
-_ngpeyton_step!(::LdltStyle, j, Ap, firstcol, lastcol, extrows, contrib, dbuf, obuf,
-                diagptr, offptr, check) =
-    _ngpeyton_ldlt_supernode!(j, Ap, firstcol, lastcol, extrows, contrib, dbuf, obuf,
-                              diagptr, offptr)
+function _ngpeyton_step!(
+    ::LdltStyle,
+    j,
+    Ap,
+    firstcol,
+    lastcol,
+    extrows,
+    contrib,
+    dbuf,
+    obuf,
+    diagptr,
+    offptr,
+    check,
+)
+    return _ngpeyton_ldlt_supernode!(
+        j, Ap, firstcol, lastcol, extrows, contrib, dbuf, obuf, diagptr, offptr
+    )
+end
 
-function _ngpeyton_supernode!(j::Int, Ap::SparseMatrixCSC, firstcol, lastcol, extrows,
-                              contrib, dbuf, obuf, diagptr, offptr, check::Bool)
+function _ngpeyton_supernode!(
+    j::Int,
+    Ap::SparseMatrixCSC,
+    firstcol,
+    lastcol,
+    extrows,
+    contrib,
+    dbuf,
+    obuf,
+    diagptr,
+    offptr,
+    check::Bool,
+)
     T = eltype(Ap)
     f = firstcol[j]
     l = lastcol[j]
@@ -98,8 +172,12 @@ function _ngpeyton_supernode!(j::Int, Ap::SparseMatrixCSC, firstcol, lastcol, ex
 
         # Diagonal-block update: Dd -= US * USᴴ.
         if cols_contig
-            symm_rankk_update!(view(Dd, pos_first:pos_last, pos_first:pos_last),
-                               view(Ud, a:b, :), -one(T), one(T))
+            symm_rankk_update!(
+                view(Dd, pos_first:pos_last, pos_first:pos_last),
+                view(Ud, a:b, :),
+                -one(T),
+                one(T),
+            )
         else
             for r2 in a:b, r1 in r2:b
                 s = zero(T)
@@ -118,13 +196,21 @@ function _ngpeyton_supernode!(j::Int, Ap::SparseMatrixCSC, firstcol, lastcol, ex
         b < length(Ed) || continue
         p_off = searchsortedfirst(E, Ed[b + 1])
         p_end = searchsortedfirst(E, Ed[length(Ed)])
-        rows_contig = (p_off <= m && E[p_off] == Ed[b + 1] &&
-                       p_end <= m && E[p_end] == Ed[length(Ed)] &&
-                       p_end - p_off + 1 == length(Ed) - b)
+        rows_contig = (
+            p_off <= m &&
+            E[p_off] == Ed[b + 1] &&
+            p_end <= m &&
+            E[p_end] == Ed[length(Ed)] &&
+            p_end - p_off + 1 == length(Ed) - b
+        )
         if cols_contig && rows_contig
-            _smul!(view(Doff, p_off:p_end, pos_first:pos_last),
-                 view(Ud, (b + 1):length(Ed), :), adjoint(view(Ud, a:b, :)),
-                 -one(T), one(T))
+            _smul!(
+                view(Doff, p_off:p_end, pos_first:pos_last),
+                view(Ud, (b + 1):length(Ed), :),
+                adjoint(view(Ud, a:b, :)),
+                -one(T),
+                one(T),
+            )
         else
             for ii in (b + 1):length(Ed)
                 r = Ed[ii]
@@ -141,15 +227,25 @@ function _ngpeyton_supernode!(j::Int, Ap::SparseMatrixCSC, firstcol, lastcol, ex
         end
     end
 
-    chol_lower!(Dd; check = check)
+    chol_lower!(Dd; check=check)
     if m > 0
         offdiag_solve!(Doff, Dd)
     end
     return nothing
 end
 
-function _ngpeyton_ldlt_supernode!(j::Int, Ap::SparseMatrixCSC, firstcol, lastcol,
-                                   extrows, contrib, dbuf, obuf, diagptr, offptr)
+function _ngpeyton_ldlt_supernode!(
+    j::Int,
+    Ap::SparseMatrixCSC,
+    firstcol,
+    lastcol,
+    extrows,
+    contrib,
+    dbuf,
+    obuf,
+    diagptr,
+    offptr,
+)
     T = eltype(Ap)
     f = firstcol[j]
     l = lastcol[j]
@@ -178,8 +274,13 @@ function _ngpeyton_ldlt_supernode!(j::Int, Ap::SparseMatrixCSC, firstcol, lastco
         # diagonal-block update: Dd -= US · diag(D_d) · USᴴ
         if cols_contig && len * wd >= 1024
             USd = view(Ud, a:b, :) * Diagonal(dblk)
-            _smul!(view(Dd, pos_first:pos_last, pos_first:pos_last),
-                 USd, adjoint(view(Ud, a:b, :)), -one(T), one(T))
+            _smul!(
+                view(Dd, pos_first:pos_last, pos_first:pos_last),
+                USd,
+                adjoint(view(Ud, a:b, :)),
+                -one(T),
+                one(T),
+            )
         else
             for r2 in a:b, r1 in r2:b
                 s = zero(T)
@@ -195,13 +296,22 @@ function _ngpeyton_ldlt_supernode!(j::Int, Ap::SparseMatrixCSC, firstcol, lastco
         b < length(Ed) || continue
         p_off = searchsortedfirst(E, Ed[b + 1])
         p_end = searchsortedfirst(E, Ed[length(Ed)])
-        rows_contig = (p_off <= m && E[p_off] == Ed[b + 1] &&
-                       p_end <= m && E[p_end] == Ed[length(Ed)] &&
-                       p_end - p_off + 1 == length(Ed) - b)
+        rows_contig = (
+            p_off <= m &&
+            E[p_off] == Ed[b + 1] &&
+            p_end <= m &&
+            E[p_end] == Ed[length(Ed)] &&
+            p_end - p_off + 1 == length(Ed) - b
+        )
         if cols_contig && rows_contig && (length(Ed) - b) * wd >= 1024
             UTd = view(Ud, (b + 1):length(Ed), :) * Diagonal(dblk)
-            _smul!(view(Doff, p_off:p_end, pos_first:pos_last),
-                 UTd, adjoint(view(Ud, a:b, :)), -one(T), one(T))
+            _smul!(
+                view(Doff, p_off:p_end, pos_first:pos_last),
+                UTd,
+                adjoint(view(Ud, a:b, :)),
+                -one(T),
+                one(T),
+            )
         else
             for ii in (b + 1):length(Ed)
                 r = Ed[ii]

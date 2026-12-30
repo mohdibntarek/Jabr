@@ -42,7 +42,7 @@ function _validate_perm(p, n::Int, what::AbstractString="perm")
         v = p[k]
         (1 <= v <= n) || throw(
             ArgumentError(
-                "$what must be a permutation of 1:$n (1-based p[new] = old); entry $k is $v"
+                "$what must be a permutation of 1:$n (1-based p[new] = old); entry $k is $v",
             ),
         )
         iv = Int(v)
@@ -71,7 +71,7 @@ function _normalize_order(ordering, perm, n::Int)
             pp = _validate_perm(perm, n, "perm")
             p == pp || throw(
                 ArgumentError(
-                    "pass a custom permutation either as `ordering = p` or `perm = p`, not two different permutations"
+                    "pass a custom permutation either as `ordering = p` or `perm = p`, not two different permutations",
                 ),
             )
         end
@@ -82,23 +82,24 @@ function _normalize_order(ordering, perm, n::Int)
         elseif ordering in _CUSTOM_ORDERING_KINDS
             throw(
                 ArgumentError(
-                    "ordering = :$ordering requires an explicit permutation; pass `perm = p` (length $n, 1-based p[new] = old) or `ordering = p`"
+                    "ordering = :$ordering requires an explicit permutation; pass `perm = p` (length $n, 1-based p[new] = old) or `ordering = p`",
                 ),
             )
         end
         return (ordering, nothing)
     end
-    throw(
+    return throw(
         ArgumentError(
-            "ordering must be a Symbol or an integer permutation vector; got $(typeof(ordering))"
+            "ordering must be a Symbol or an integer permutation vector; got $(typeof(ordering))",
         ),
     )
 end
 
 _has_explicit_perm(ordering, perm) = perm !== nothing || ordering isa AbstractVector
 
-function _resolve_perm(S::SparseMatrixCSC, ordering, perm;
-                       grid=nothing, grid_checked::Bool=false)
+function _resolve_perm(
+    S::SparseMatrixCSC, ordering, perm; grid=nothing, grid_checked::Bool=false
+)
     n = size(S, 1)
     ord, p = _normalize_order(ordering, perm, n)
     p !== nothing && return p
@@ -267,17 +268,17 @@ function _kkt_paired_perm(S::SparseMatrixCSC)
 end
 
 function _ldlt_perm(S::SparseMatrixCSC, ordering, perm)
-    if perm === nothing && ordering isa Symbol &&
-       (ordering === :amd || ordering === :auto) && _has_zero_or_missing_diag(S)
+    if perm === nothing &&
+        ordering isa Symbol &&
+        (ordering === :amd || ordering === :auto) &&
+        _has_zero_or_missing_diag(S)
         q = _kkt_paired_perm(S)
         q === nothing || return q
     end
     return _cached_sym_perm(S, ordering, perm)
 end
 
-
-function _sym_amd_or_natural(S::SparseMatrixCSC, grid=nothing,
-                             grid_checked::Bool=false)
+function _sym_amd_or_natural(S::SparseMatrixCSC, grid=nothing, grid_checked::Bool=false)
     n = S.n
     n == 0 && return Int[]
     if _is_banded(S)

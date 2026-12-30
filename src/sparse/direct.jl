@@ -272,7 +272,7 @@ function _shift_diag(S::SparseMatrixCSC, ε::Real)
     @inbounds for j in 1:n
         hasdiag = false
         for p in cp[j]:(cp[j + 1] - 1)
-            rv[p] == j && (hasdiag = true; break)
+            rv[p] == j && (hasdiag=true; break)
         end
         outcp[j + 1] = outcp[j] + (cp[j + 1] - cp[j]) + (hasdiag ? 0 : 1)
     end
@@ -329,7 +329,7 @@ function _validate_analysis_pattern(sym::SymbolicFactor, Ap::SparseMatrixCSC)
             (q <= qend && Li[q] == r) || throw(
                 ArgumentError(
                     "analysis symbolic pattern does not cover new entry ($r, $j); " *
-                    "re-analyze after changing the sparsity pattern"
+                    "re-analyze after changing the sparsity pattern",
                 ),
             )
         end
@@ -596,8 +596,7 @@ function _auto_qr_method(C::SparseMatrixCSC, enabled::Bool, dense_input::Bool=fa
     # Dense square patterns (e.g. dense indefinite/sparse-backed full CSC)
     # benefit from the compact-WY supernodal fronts from a slightly smaller
     # size; rectangular and low-fill patterns remain simplicial.
-    if eltype(C) <: BlasFloat && C.m == C.n && C.n >= 96 &&
-       nnz(C) * 2 >= C.m * C.n
+    if eltype(C) <: BlasFloat && C.m == C.n && C.n >= 96 && nnz(C) * 2 >= C.m * C.n
         return :supernodal
     end
     return :simplicial
@@ -733,7 +732,11 @@ the 1-based permutation `p[new] = old` actually used.
   supernodal backends, to test oversubscription).
 """
 function cholesky(
-    A::Union{SparseMatrixCSC,SymmetricView{<:Any,<:SparseMatrixCSC},HermitianView{<:Any,<:SparseMatrixCSC}};
+    A::Union{
+        SparseMatrixCSC,
+        SymmetricView{<:Any,<:SparseMatrixCSC},
+        HermitianView{<:Any,<:SparseMatrixCSC},
+    };
     check::Bool=true,
     method::Symbol=:auto,
     ordering=:amd,
@@ -753,17 +756,26 @@ function cholesky(
     if tol > 0
         (mth == :simplicial || mth == :auto) || throw(
             ArgumentError(
-                "tol > 0 (incomplete Cholesky) is supported only by method = :simplicial; got :$mth"
+                "tol > 0 (incomplete Cholesky) is supported only by method = :simplicial; got :$mth",
             ),
         )
         mth == :auto && (mth = :simplicial)
     end
-    if _fast && mth == :auto && _ZIG_CHOLESKY[] !== nothing &&
+    if _fast &&
+        mth == :auto &&
+        _ZIG_CHOLESKY[] !== nothing &&
         get(ENV, "JABR_ZIG_CHOLESKY", "0") in ("1", "true", "yes") &&
-        check && ordering === :amd && perm === nothing &&
-        supernode_min == 16 && tol == 0 && shift == 0 && !relax &&
-        relax_fill == 0.3 && blas == :auto &&
-        A isa SparseMatrixCSC && !A.dense &&
+        check &&
+        ordering === :amd &&
+        perm === nothing &&
+        supernode_min == 16 &&
+        tol == 0 &&
+        shift == 0 &&
+        !relax &&
+        relax_fill == 0.3 &&
+        blas == :auto &&
+        A isa SparseMatrixCSC &&
+        !A.dense &&
         (eltype(A) === Float32 || eltype(A) === Float64) &&
         get(ENV, "JABR_PURE_FLOAT", "0") ∉ ("1", "true", "yes")
         # Zig owns the whole decision: no ordering/symbolic/feature work is
@@ -780,7 +792,15 @@ function cholesky(
         ordering,
         perm,
         size(A, 1),
-        (:natural, :amd, :auto, :nd, :nested_dissection, :geo, :geometric_nested_dissection),
+        (
+            :natural,
+            :amd,
+            :auto,
+            :nd,
+            :nested_dissection,
+            :geo,
+            :geometric_nested_dissection,
+        ),
         "unknown ordering :$ordering; use :natural, :amd, :auto, :nd, :geo, or pass `perm`",
     )
     explicit_perm = _has_explicit_perm(ordering, perm)
@@ -794,8 +814,9 @@ function cholesky(
     # Explicit custom permutations and non-default ordering symbols skip this
     # fast path so the requested ordering is actually applied.
     dense_input = !(A isa SparseMatrixCSC) || A.dense
-    if (mth == :dense || (mth == :auto && dense_input)) && !explicit_perm &&
-       ordering in (:amd, :auto, :natural)
+    if (mth == :dense || (mth == :auto && dense_input)) &&
+        !explicit_perm &&
+        ordering in (:amd, :auto, :natural)
         n = size(A, 1)
         size(A, 2) == n || throw(DimensionMismatch("matrix must be square"))
         M = nothing
@@ -864,7 +885,8 @@ function cholesky(
         supernode_min == 16 &&
         relax_fill == 0.3 &&
         blas == :auto &&
-        _ord_norm in (:amd, :auto, :nd, :nested_dissection, :geo, :geometric_nested_dissection)
+        _ord_norm in
+        (:amd, :auto, :nd, :nested_dissection, :geo, :geometric_nested_dissection)
     scalar_grid = false
     grid_checked = false
     grid = nothing
@@ -885,8 +907,9 @@ function cholesky(
             # do not let the banded shortcut route them to simplicial.
             bd = _grid_block_size(S)
             if bd > 1
-                return blocked_cholesky(S, bd; check=check, enabled=enabled,
-                                        blas=blas, perm=explicit_p)
+                return blocked_cholesky(
+                    S, bd; check=check, enabled=enabled, blas=blas, perm=explicit_p
+                )
             end
         end
         banded = dense_pattern ? false : _is_banded(S)
@@ -914,7 +937,8 @@ function cholesky(
                 an = _blocked_analyze(S, b) # COV_EXCL_LINE
                 use_blocked = _blocked_worthwhile(an.symn)
                 if !use_blocked && selector_ok
-                    use_blocked = _learned_blocked_decision(S, an.symn, b, model_parallel) === true
+                    use_blocked =
+                        _learned_blocked_decision(S, an.symn, b, model_parallel) === true
                 end
                 if use_blocked # COV_EXCL_LINE
                     return blocked_cholesky( # COV_EXCL_LINE
@@ -963,17 +987,18 @@ function cholesky(
         # grid/blocked heuristics are bypassed, but the backend selection may
         # still use the symbolic factor of A[p, p] (every scalar backend and
         # the dense backend honor `p`).
-        chosen = explicit_perm ? _auto_method(sym, enabled, dense_input) :
-            (scalar_grid && grid !== nothing && grid.nz > 1 &&
-             size(S, 1) >= 1000) ?
-            _auto_method(sym, false, dense_input) :
-            (scalar_grid && grid !== nothing && grid.nz == 1 &&
-             size(S, 1) >= 10000) ?
-            (model_parallel ? :baspacho : :mtl5) : :simplicial
+        chosen = if explicit_perm
+            _auto_method(sym, enabled, dense_input)
+        elseif (scalar_grid && grid !== nothing && grid.nz > 1 && size(S, 1) >= 1000)
+            _auto_method(sym, false, dense_input)
+        elseif (scalar_grid && grid !== nothing && grid.nz == 1 && size(S, 1) >= 10000)
+            (model_parallel ? :baspacho : :mtl5)
+        else
+            :simplicial
+        end
     end
     return _cholesky_method(
-        Ap, sym, p, chosen, enabled, check, tol, blas;
-        dense_input=dense_input,
+        Ap, sym, p, chosen, enabled, check, tol, blas; dense_input=dense_input
     )
 end
 
@@ -1004,7 +1029,9 @@ function analyze(
     p = _ldlt_perm(S, ordering, perm)
     ip = invperm(p)
     Ap = _permute_sym(S, p, ip)
-    sym = _cached_symbolic(Ap; supernode_min=supernode_min, relax=relax, relax_fill=relax_fill)
+    sym = _cached_symbolic(
+        Ap; supernode_min=supernode_min, relax=relax, relax_fill=relax_fill
+    )
     return CholeskyAnalysis(sym, p, ip, relax, Float64(relax_fill), supernode_min)
 end
 
@@ -1032,7 +1059,7 @@ function factorize(
     if tol > 0
         (mth == :simplicial || mth == :auto) || throw(
             ArgumentError(
-                "tol > 0 (incomplete Cholesky) is supported only by method = :simplicial; got :$mth"
+                "tol > 0 (incomplete Cholesky) is supported only by method = :simplicial; got :$mth",
             ),
         )
         mth == :auto && (mth = :simplicial)
@@ -1069,16 +1096,13 @@ function factorize(
         if heuristic == :mtl5
             chosen = :mtl5
         else
-            learned = _learned_scalar_method(
-                S, an.sym, model_parallel; relaxed=an.relax
-            )
+            learned = _learned_scalar_method(S, an.sym, model_parallel; relaxed=an.relax)
             learned !== nothing && (chosen = learned)
         end
     end
     chosen == :auto && (chosen = :simplicial)
     return _cholesky_method(
-        Ap, an.sym, an.p, chosen, enabled, check, tol, blas;
-        dense_input=dense_input,
+        Ap, an.sym, an.p, chosen, enabled, check, tol, blas; dense_input=dense_input
     )
 end
 
@@ -1140,7 +1164,11 @@ permutation when pivoting is used); `Jabr.perm(F)` exposes it.
   make a semidefinite matrix well-posed; `0` (default) means no shift.
 """
 function ldlt(
-    A::Union{SparseMatrixCSC,SymmetricView{<:Any,<:SparseMatrixCSC},HermitianView{<:Any,<:SparseMatrixCSC}};
+    A::Union{
+        SparseMatrixCSC,
+        SymmetricView{<:Any,<:SparseMatrixCSC},
+        HermitianView{<:Any,<:SparseMatrixCSC},
+    };
     method::Symbol=:auto,
     ordering=:amd,
     perm=nothing,
@@ -1157,7 +1185,9 @@ function ldlt(
     p = _ldlt_perm(S, ordering, perm)
     ip = invperm(p)
     Ap = _permute_sym(S, p, ip)
-    sym = _cached_symbolic(Ap; supernode_min=supernode_min, relax=relax, relax_fill=relax_fill)
+    sym = _cached_symbolic(
+        Ap; supernode_min=supernode_min, relax=relax, relax_fill=relax_fill
+    )
     return _ldlt_method(
         Ap, sym, p, _canonical_method(method), _resolve_parallel(parallel), blas
     )
@@ -1200,7 +1230,7 @@ function _ldlt_method(
             return _ldlt_method(Ap, sym, p, chosen, enabled, blas)
         catch err
             err isa SingularException || rethrow()
-            return bunch_kaufman_supernodal_ldlt(Ap, sym, p, blas; parallel = enabled)
+            return bunch_kaufman_supernodal_ldlt(Ap, sym, p, blas; parallel=enabled)
         end
     end
     if m == :simplicial
@@ -1216,7 +1246,7 @@ function _ldlt_method(
     elseif m == :bunch_kaufman_reach
         return bunch_kaufman_reach_ldlt(Ap, sym, p)
     elseif m == :bunch_kaufman_supernodal
-        return bunch_kaufman_supernodal_ldlt(Ap, sym, p, blas; parallel = enabled)
+        return bunch_kaufman_supernodal_ldlt(Ap, sym, p, blas; parallel=enabled)
     else
         throw(ArgumentError("unknown LDLᵀ method :$m"))
     end
@@ -1316,7 +1346,11 @@ perm(an::LuAnalysis) = an.q
 colperm(an::LuAnalysis) = an.q
 
 function lu(
-    A::Union{SparseMatrixCSC,SymmetricView{<:Any,<:SparseMatrixCSC},HermitianView{<:Any,<:SparseMatrixCSC}};
+    A::Union{
+        SparseMatrixCSC,
+        SymmetricView{<:Any,<:SparseMatrixCSC},
+        HermitianView{<:Any,<:SparseMatrixCSC},
+    };
     method::Symbol=:gilbert_peierls,
     tol::Real=0.0,
     pivot::Symbol=:full,
@@ -1339,9 +1373,12 @@ function lu(
     )
     an = if method == :klu
         nothing
-    elseif method == :dense && !(ordering isa AbstractVector) &&
-           (perm === nothing && ordering === :natural ||
-            perm !== nothing && ordering in (:amd, :auto, :colamd, :natural))
+    elseif method == :dense &&
+        !(ordering isa AbstractVector) &&
+        (
+            perm === nothing && ordering === :natural ||
+            perm !== nothing && ordering in (:amd, :auto, :colamd, :natural)
+        )
         n = size(A, 1)
         p = perm === nothing ? collect(1:n) : _normalize_order(ordering, perm, n)[2]
         LuAnalysis(p, invperm(p), 1.0)
@@ -1412,7 +1449,9 @@ function lu_analyze(A::AbstractMatrix; ordering=:amd, perm=nothing)
     # any explicit permutation is already available; avoid materializing a
     # sparse CSC copy just to discover that (dominant overhead on dense Matrix
     # inputs). Orderings that could reorder (COLAMD) stay on the general path.
-    if perm !== nothing || ordering isa AbstractVector || ordering in (:amd, :auto, :natural)
+    if perm !== nothing ||
+        ordering isa AbstractVector ||
+        ordering in (:amd, :auto, :natural)
         if _dense_orderable_fill_half(A, n)
             _validate_ordering(
                 ordering,
@@ -1428,8 +1467,9 @@ function lu_analyze(A::AbstractMatrix; ordering=:amd, perm=nothing)
     end
     S = A isa SparseMatrixCSC ? A : SparseMatrixCSC(A)
     S.dense && (S = SparseMatrixCSC(Matrix(S)))
-    if perm === nothing && ordering isa Symbol &&
-       ordering in (:amd, :auto, :colamd, :natural)
+    if perm === nothing &&
+        ordering isa Symbol &&
+        ordering in (:amd, :auto, :colamd, :natural)
         q, nfill = _cached_lu_order(S, ordering)
     elseif perm === nothing && ordering == :amd
         q, nfill = _lu_order_and_natfill(S)
@@ -1472,7 +1512,8 @@ function lu_factorize(
     if method == :dense
         n = size(A, 1)
         size(A, 2) == n || throw(DimensionMismatch("LU requires a square matrix"))
-        an === nothing && throw(ArgumentError("LU analysis is required for method = :dense"))
+        an === nothing &&
+            throw(ArgumentError("LU analysis is required for method = :dense"))
         @static if _DENSE_BACKEND_ZIG_COMPILED
             if _effective_dense_backend(eltype(A)) === :zig
                 Fz = _zig_dense_lu(A, an.q, scale, shift, pivot, blas)
@@ -1494,9 +1535,15 @@ function lu_factorize(
     # matrices fall back to the selected LU backend.
     T = eltype(S)
     zero_diag_lu = method == :auto && _has_zero_or_missing_diag(S)
-    sym_candidate = (T === Float64 || T === Float32) && !dense_input && tol == 0 &&
-        method == :auto && !zero_diag_lu && !_is_banded(S) &&
-        _all_diag_positive(S) && _is_symmetric_roundoff(S)
+    sym_candidate =
+        (T === Float64 || T === Float32) &&
+        !dense_input &&
+        tol == 0 &&
+        method == :auto &&
+        !zero_diag_lu &&
+        !_is_banded(S) &&
+        _all_diag_positive(S) &&
+        _is_symmetric_roundoff(S)
     # Sum scaling (KLU's default; Davis & Natarajan 2010): factor Â = R·A·C with
     # unit row/column sums so partial pivoting picks numerically reliable pivots.
     # The factor stores R and C, and the solve applies them (b ← R·b, x ← C·x).
@@ -1531,8 +1578,7 @@ function lu_factorize(
             "unknown KLU column ordering :$kord; use :amd, :auto, :colamd, :natural, or pass `perm`",
         )
         return klu_factor(
-            S, tol, _resolve_parallel(parallel), R, Cs;
-            ordering=kord, perm=kperm,
+            S, tol, _resolve_parallel(parallel), R, Cs; ordering=kord, perm=kperm
         )
     end
     q = an.q
@@ -1541,9 +1587,7 @@ function lu_factorize(
             ipq = invperm(q)
             Sq = _permute_sym(S, q, ipq)
             symq = symbolic(Sq; supernode_min=16, relax=true, relax_fill=0.5)
-            Fc = baspacho_cholesky(
-                Sq, symq, q, _resolve_parallel(parallel), true, blas
-            )
+            Fc = baspacho_cholesky(Sq, symq, q, _resolve_parallel(parallel), true, blas)
             Lf = _chol_supernodal_to_lu(Fc, size(S, 1))
             return LuFactor(Lf.L, Lf.U, Lf.p, Lf.ip, Lf.q, Lf.iq, R, Cs)
         catch err
@@ -1563,8 +1607,11 @@ function lu_factorize(
         _permute_columns(S, q)
     end
     if method == :auto
-        method = zero_diag_lu ? :gilbert_peierls :
+        method = if zero_diag_lu
+            :gilbert_peierls
+        else
             _auto_lu_method(Aq, an.fill, _resolve_parallel(parallel), dense_input)
+        end
     end
     if method == :gilbert_peierls
         hint = an === nothing ? 0 : round(Int, an.fill * size(Aq, 1)^2)
@@ -1575,8 +1622,9 @@ function lu_factorize(
         F = right_looking_array_lu(Aq, tol, q)
     elseif method == :multifrontal
         F = _with_blas(
-            () -> multifrontal_lu(Aq, tol, pivot, q;
-                                  supernode_min=supernode_min, parallel=parallel),
+            () -> multifrontal_lu(
+                Aq, tol, pivot, q; supernode_min=supernode_min, parallel=parallel
+            ),
             _super_blas_single(blas),
         )
     elseif method == :supernodal
@@ -1659,7 +1707,11 @@ static `ordering` above:
   used. Invalid permutations are rejected with `ArgumentError`.
 """
 function qr(
-    A::Union{SparseMatrixCSC,SymmetricView{<:Any,<:SparseMatrixCSC},HermitianView{<:Any,<:SparseMatrixCSC}};
+    A::Union{
+        SparseMatrixCSC,
+        SymmetricView{<:Any,<:SparseMatrixCSC},
+        HermitianView{<:Any,<:SparseMatrixCSC},
+    };
     method::Symbol=:auto,
     ordering=:colamd,
     perm=nothing,
@@ -1684,14 +1736,19 @@ function qr(
             ),
         )
         wm = (method == :auto && dense_input) ? :dense : method
-        if wm == :dense && (method == :dense || (method == :auto && dense_input)) &&
-           dense_input && m > 0 && n > 0
-            return _dense_wide_qr(A; method=wm, ordering=ordering, perm=perm,
-                                   rtol=rtol, full=full, blas=blas)
+        if wm == :dense &&
+            (method == :dense || (method == :auto && dense_input)) &&
+            dense_input &&
+            m > 0 &&
+            n > 0
+            return _dense_wide_qr(
+                A; method=wm, ordering=ordering, perm=perm, rtol=rtol, full=full, blas=blas
+            )
         end
         S = A isa SparseMatrixCSC ? A : SparseMatrixCSC(A)
-        return wide_qr(S; method=wm, ordering=ordering, perm=perm, rtol=rtol, full=full,
-                       blas=blas)
+        return wide_qr(
+            S; method=wm, ordering=ordering, perm=perm, rtol=rtol, full=full, blas=blas
+        )
     end
     if pivot === :rank_revealing
         # Column pivoting determines the numerical pivot order dynamically; an
@@ -1722,8 +1779,11 @@ function qr(
         "unknown QR column ordering :$ordering; use :colamd, :natural, :auto, or pass `perm`",
     )
     explicit_perm = _has_explicit_perm(ordering, perm)
-    dense_auto = method == :auto && dense_input && eltype(A) <: BlasFloat &&
-                 _dense_qr_fill_half(A, m, n)
+    dense_auto =
+        method == :auto &&
+        dense_input &&
+        eltype(A) <: BlasFloat &&
+        _dense_qr_fill_half(A, m, n)
     if method == :dense || dense_auto
         # Dense fast path: resolve q and materialize A[:, q] directly as a
         # dense working matrix, skipping the dense→CSC→dense round trip.
@@ -1751,8 +1811,10 @@ function qr(
     if mth != :dense && S.dense
         S = SparseMatrixCSC(Matrix(S))
     end
-    if mth == :dense && method == :auto && !explicit_perm &&
-       ordering in (:colamd, :auto, :natural)
+    if mth == :dense &&
+        method == :auto &&
+        !explicit_perm &&
+        ordering in (:colamd, :auto, :natural)
         # Dense (or half-dense) input without an explicit permutation: skip the
         # colamd ordering (whose `_qr_natural_fill` guard is cubic on a dense
         # pattern) and go straight to the dense Householder backend.
@@ -1780,7 +1842,7 @@ function _resolve_qr_perm(S::SparseMatrixCSC, n::Int, ordering, perm)
     p !== nothing && return p
     ord === :natural && return collect(1:n)
     (ord === :colamd || ord === :auto) && return _cached_qr_perm(S, ord)
-    throw(
+    return throw(
         ArgumentError(
             "unknown QR column ordering :$ord; use :colamd, :natural, :auto, or pass `perm`"
         ),
@@ -1888,17 +1950,32 @@ function qr_factorize(
     pivot::Symbol=an.pivot,
     blas=:auto,
 )
-    size(A) == (an.m, an.n) ||
-        throw(DimensionMismatch("QR analysis is for a $(an.m)×$(an.n) matrix; got $(size(A,1))×$(size(A,2))"))
+    size(A) == (an.m, an.n) || throw(
+        DimensionMismatch(
+            "QR analysis is for a $(an.m)×$(an.n) matrix; got $(size(A,1))×$(size(A,2))"
+        ),
+    )
     if pivot === :rank_revealing
         return qr(
-            A; method=method, ordering=:user, perm=an.q, pivot=:rank_revealing,
-            rtol=rtol, full=full, blas=blas,
+            A;
+            method=method,
+            ordering=:user,
+            perm=an.q,
+            pivot=:rank_revealing,
+            rtol=rtol,
+            full=full,
+            blas=blas,
         )
     end
     return qr(
-        A; method=method, ordering=:user, perm=an.q, rtol=rtol, full=full,
-        pivot=:none, blas=blas,
+        A;
+        method=method,
+        ordering=:user,
+        perm=an.q,
+        rtol=rtol,
+        full=full,
+        pivot=:none,
+        blas=blas,
     )
 end
 
@@ -1964,8 +2041,9 @@ end
 # ---------------------------------------------------------------------------
 
 const _CHOLESKY_METHODS = (:simplicial, :ngpeyton, :baspacho, :mtl5, :blocked)
-const _LDLT_METHODS = (:simplicial, :ngpeyton, :baspacho, :mtl5, :bunch_kaufman,
-                       :bunch_kaufman_supernodal)
+const _LDLT_METHODS = (
+    :simplicial, :ngpeyton, :baspacho, :mtl5, :bunch_kaufman, :bunch_kaufman_supernodal
+)
 const _LU_METHODS = (:gilbert_peierls, :right_looking, :multifrontal, :supernodal, :klu)
 const _QR_METHODS = (:simplicial, :multifrontal, :supernodal)
 const _LQ_METHODS = (:simplicial, :multifrontal, :supernodal)
@@ -2101,4 +2179,3 @@ end
 function (R::Refactorization{<:QrAnalysis})(A::AbstractMatrix; kwargs...)
     return qr_factorize(R.analysis, A; kwargs...)
 end
-

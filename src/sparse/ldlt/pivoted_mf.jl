@@ -48,8 +48,7 @@ function _pivoted_swap_sym!(F, a::Int, b::Int, lo::Int, P::Int)
     return nothing
 end
 
-@inline function _pivoted_reserve_l!(Li::Vector{Int}, Lx::Vector{T},
-                                     need::Int) where {T}
+@inline function _pivoted_reserve_l!(Li::Vector{Int}, Lx::Vector{T}, need::Int) where {T}
     if need > length(Li)
         newcap = max(2 * length(Li), need + 1024)
         resize!(Li, newcap)
@@ -58,8 +57,9 @@ end
     return nothing
 end
 
-@inline function _pivoted_push_l!(Li::Vector{Int}, Lx::Vector{T}, idx::Int,
-                                   row::Int, val::T) where {T}
+@inline function _pivoted_push_l!(
+    Li::Vector{Int}, Lx::Vector{T}, idx::Int, row::Int, val::T
+) where {T}
     if idx > length(Li)
         newcap = max(2 * length(Li), idx + 1024)
         resize!(Li, newcap)
@@ -70,8 +70,9 @@ end
     return idx + 1
 end
 
-function _pivoted_sort_columns!(rows::Vector{Int}, vals::Vector{T},
-                                Lp::Vector{Int}, n::Int) where {T}
+function _pivoted_sort_columns!(
+    rows::Vector{Int}, vals::Vector{T}, Lp::Vector{Int}, n::Int
+) where {T}
     bits = zeros(UInt64, (n + 63) >>> 6)
     dense = Vector{T}(undef, n + 1)
     nwords = length(bits)
@@ -133,8 +134,9 @@ end
 
 # Updated column `col` of the front after the already-eliminated panel columns
 # 1:tcols: F[:, col] - Wp[:, 1:tcols] * conj(Lp[col, 1:tcols]).
-function _pivoted_updated_col!(out, F, col::Int, rows_lo::Int, P::Int,
-                                      Wp, Lp, tcols::Int, lrow)
+function _pivoted_updated_col!(
+    out, F, col::Int, rows_lo::Int, P::Int, Wp, Lp, tcols::Int, lrow
+)
     T = eltype(F)
     if tcols == 0
         @inbounds @simd for i in rows_lo:P
@@ -160,8 +162,7 @@ function _pivoted_updated_col!(out, F, col::Int, rows_lo::Int, P::Int,
     @inbounds for t in 1:tcols
         lrow[t] = conj(Lp[col, t])
     end
-    _smul!(outview, view(Wp, rows_lo:P, 1:tcols),
-         view(lrow, 1:tcols), -one(T), one(T))
+    _smul!(outview, view(Wp, rows_lo:P, 1:tcols), view(lrow, 1:tcols), -one(T), one(T))
     return out
 end
 
@@ -187,28 +188,36 @@ function _has_zero_or_missing_diag(A::SparseMatrixCSC)
     return false
 end
 
-function _pivoted_tri_block!(F, Wp, Lp, P::Int, bi::Int, k::Int, bs::Int,
-                             tcols::Int)
+function _pivoted_tri_block!(F, Wp, Lp, P::Int, bi::Int, k::Int, bs::Int, tcols::Int)
     T = eltype(F)
     c = k + (bi - 1) * bs
     c1 = min(c + bs - 1, P)
-    _smul!(view(F, c:c1, c:c1), view(Wp, c:c1, 1:tcols),
-         adjoint(view(Lp, c:c1, 1:tcols)), -one(T), one(T))
+    _smul!(
+        view(F, c:c1, c:c1),
+        view(Wp, c:c1, 1:tcols),
+        adjoint(view(Lp, c:c1, 1:tcols)),
+        -one(T),
+        one(T),
+    )
     if c1 < P
-        _smul!(view(F, (c1 + 1):P, c:c1), view(Wp, (c1 + 1):P, 1:tcols),
-             adjoint(view(Lp, c:c1, 1:tcols)), -one(T), one(T))
+        _smul!(
+            view(F, (c1 + 1):P, c:c1),
+            view(Wp, (c1 + 1):P, 1:tcols),
+            adjoint(view(Lp, c:c1, 1:tcols)),
+            -one(T),
+            one(T),
+        )
     end
     return nothing
 end
 
-function _pivoted_tri_update!(F, Wp, Lp, k::Int, P::Int, tcols::Int,
-                              enabled::Bool = false)
+function _pivoted_tri_update!(F, Wp, Lp, k::Int, P::Int, tcols::Int, enabled::Bool=false)
     len = P - k + 1
     bs = 128
     nblk = (len + bs - 1) ÷ bs
     if enabled && nblk > 1 && len >= 256
         _parfor(1:nblk, true; min_elems=2) do bi
-            _pivoted_tri_block!(F, Wp, Lp, P, bi, k, bs, tcols)
+            return _pivoted_tri_block!(F, Wp, Lp, P, bi, k, bs, tcols)
         end
     else
         @inbounds for bi in 1:nblk
@@ -265,17 +274,31 @@ end
 const _PIVOTED_MF_NB = 32
 const _PIVOTED_PIVOT_THRESHOLD = 0.01
 
-function _pivoted_mf_core!(Ap::SparseMatrixCSC{T}, sym::SymbolicFactor,
-                           setup::SupernodalSetup, nb::Int, enabled::Bool,
-                           order_pos::Vector{Int}, permAp::Vector{Int},
-                           Ddiag::Vector{T}, Dsub::Vector{T},
-                           block2::BitVector, Lp_raw::Vector{Int},
-                           Li_raw::Vector{Int}, Lx_raw::Vector{T},
-                           contrib::Vector{Union{Nothing,_PivotedContrib{T}}},
-                           posmap::Vector{Int}, ucol::Vector{T}, ycol::Vector{T},
-                           lrow::Vector{T}, lrow2::Vector{T},
-                           cmapbuf::Vector{Int}, Fbuf::Matrix{T},
-                           Wbuf::Matrix{T}, Lbuf::Matrix{T}) where {T}
+function _pivoted_mf_core!(
+    Ap::SparseMatrixCSC{T},
+    sym::SymbolicFactor,
+    setup::SupernodalSetup,
+    nb::Int,
+    enabled::Bool,
+    order_pos::Vector{Int},
+    permAp::Vector{Int},
+    Ddiag::Vector{T},
+    Dsub::Vector{T},
+    block2::BitVector,
+    Lp_raw::Vector{Int},
+    Li_raw::Vector{Int},
+    Lx_raw::Vector{T},
+    contrib::Vector{Union{Nothing,_PivotedContrib{T}}},
+    posmap::Vector{Int},
+    ucol::Vector{T},
+    ycol::Vector{T},
+    lrow::Vector{T},
+    lrow2::Vector{T},
+    cmapbuf::Vector{Int},
+    Fbuf::Matrix{T},
+    Wbuf::Matrix{T},
+    Lbuf::Matrix{T},
+) where {T}
     n = sym.n
     RT = typeof(real(zero(T)))
     α = convert(RT, (1 + sqrt(17.0)) / 8)
@@ -298,7 +321,7 @@ function _pivoted_mf_core!(Ap::SparseMatrixCSC{T}, sym::SymbolicFactor,
     # Reuse the front work buffers across every supernode so the core loop
     # does not grow Julia arrays (and trigger GC) once per front.
     maxchildren = 0
-    @inbounds for j in 1:length(csptr)-1
+    @inbounds for j in 1:(length(csptr) - 1)
         nc = csptr[j + 1] - csptr[j]
         nc > maxchildren && (maxchildren = nc)
     end
@@ -510,7 +533,9 @@ function _pivoted_mf_core!(Ap::SparseMatrixCSC{T}, sym::SymbolicFactor,
                             end
                         end
                         _pivoted_updated_col!(ucol, F, k, k, P, Wp, Lp, tcols, lrow)
-                        _pivoted_updated_col!(ycol, F, k + 1, k + 1, P, Wp, Lp, tcols, lrow2)
+                        _pivoted_updated_col!(
+                            ycol, F, k + 1, k + 1, P, Wp, Lp, tcols, lrow2
+                        )
                         a = ucol[k]
                         b = ucol[k + 1]
                         c = ycol[k + 1]
@@ -651,10 +676,13 @@ function _pivoted_mf_core!(Ap::SparseMatrixCSC{T}, sym::SymbolicFactor,
     return next_pos
 end
 
-function bunch_kaufman_supernodal_ldlt(Ap::SparseMatrixCSC{T},
-                                        sym::SymbolicFactor, p::Vector{Int},
-                                        blas::Symbol = :auto;
-                                        parallel::Bool = false) where {T}
+function bunch_kaufman_supernodal_ldlt(
+    Ap::SparseMatrixCSC{T},
+    sym::SymbolicFactor,
+    p::Vector{Int},
+    blas::Symbol=:auto;
+    parallel::Bool=false,
+) where {T}
     n = sym.n
     nb = _PIVOTED_MF_NB
     setup = children_setup(sym)
@@ -684,10 +712,31 @@ function bunch_kaufman_supernodal_ldlt(Ap::SparseMatrixCSC{T},
     Lbuf = Matrix{T}(undef, 0, nb + 2)
 
     next_pos = _with_blas(
-        () -> _pivoted_mf_core!(Ap, sym, setup, nb, parallel, order_pos,
-                                permAp, Ddiag, Dsub, block2, Lp_raw, Li_raw,
-                                Lx_raw, contrib, posmap, ucol, ycol, lrow,
-                                lrow2, cmapbuf, Fbuf, Wbuf, Lbuf),
+        () -> _pivoted_mf_core!(
+            Ap,
+            sym,
+            setup,
+            nb,
+            parallel,
+            order_pos,
+            permAp,
+            Ddiag,
+            Dsub,
+            block2,
+            Lp_raw,
+            Li_raw,
+            Lx_raw,
+            contrib,
+            posmap,
+            ucol,
+            ycol,
+            lrow,
+            lrow2,
+            cmapbuf,
+            Fbuf,
+            Wbuf,
+            Lbuf,
+        ),
         _super_blas_single(blas),
     )
 

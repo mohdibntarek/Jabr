@@ -13,7 +13,6 @@ struct SparseQRQ{T}
     n::Int
 end
 
-
 struct SparseAdjointQRQ{T,Q<:SparseQRQ{T}}
     Q::Q
 end
@@ -29,9 +28,12 @@ function _apply_reflectors!(Q::SparseQRQ, y::AbstractVector, rev::Bool)
     Q.V.dense && return _apply_reflectors_dense!(Q, y, rev)
     rng = rev ? (Q.n:-1:1) : (1:Q.n)
     V = Q.V
-    Vp = V.colptr; Vi = V.rowval; Vx = V.nzval
+    Vp = V.colptr
+    Vi = V.rowval
+    Vx = V.nzval
     @inbounds for k in rng
-        p0 = Vp[k]; p1 = Vp[k + 1] - 1
+        p0 = Vp[k]
+        p1 = Vp[k + 1] - 1
         τ = rev ? Q.tau[k] : conj(Q.tau[k])
         s = zero(eltype(y))
         for p in p0:p1
@@ -47,9 +49,17 @@ end
 
 # Apply H_k to column c of Y (the per-column kernel, kept type-stable so the
 # parallel loop below compiles cleanly).
-@inline function _happly_col!(Y::AbstractMatrix, Vp::Vector{Int}, Vi::Vector{Int},
-                              Vx::AbstractVector, k::Int, τ, c::Int)
-    p0 = Vp[k]; p1 = Vp[k + 1] - 1
+@inline function _happly_col!(
+    Y::AbstractMatrix,
+    Vp::Vector{Int},
+    Vi::Vector{Int},
+    Vx::AbstractVector,
+    k::Int,
+    τ,
+    c::Int,
+)
+    p0 = Vp[k]
+    p1 = Vp[k + 1] - 1
     s = zero(eltype(Y))
     @inbounds for p in p0:p1
         s += conj(Vx[p]) * Y[Vi[p], c]
@@ -70,7 +80,9 @@ function _apply_reflectors!(Q::SparseQRQ, Y::AbstractMatrix, rev::Bool)
     Q.V.dense && return _apply_reflectors_dense!(Q, Y, rev)
     rng = rev ? (Q.n:-1:1) : (1:Q.n)
     V = Q.V
-    Vp = V.colptr; Vi = V.rowval; Vx = V.nzval
+    Vp = V.colptr
+    Vi = V.rowval
+    Vx = V.nzval
     enabled = _resolve_parallel(:auto) && size(Y, 2) >= 4
     @inbounds for k in rng
         τ = rev ? Q.tau[k] : conj(Q.tau[k])

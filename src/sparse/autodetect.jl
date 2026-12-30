@@ -27,11 +27,12 @@ end
 # Forward substitution L x = b (L lower-triangular, non-unit diagonal).
 function _solve_lower!(L::SparseMatrixCSC, b::AbstractVector)
     n = L.n
-    Lp = L.colptr; Li = L.rowval; Lx = L.nzval
+    Lp = L.colptr
+    Li = L.rowval
+    Lx = L.nzval
     @inbounds for j in 1:n
         q = Lp[j]
-        (q <= Lp[j + 1] - 1 && Li[q] == j && !iszero(Lx[q])) ||
-            throw(SingularException(j))
+        (q <= Lp[j + 1] - 1 && Li[q] == j && !iszero(Lx[q])) || throw(SingularException(j))
         bj = b[j] / Lx[q]
         b[j] = bj
         for p in (q + 1):(Lp[j + 1] - 1)
@@ -44,11 +45,12 @@ end
 # Backward substitution U x = b (U upper-triangular, non-unit diagonal).
 function _solve_upper!(U::SparseMatrixCSC, b::AbstractVector)
     n = U.n
-    Up = U.colptr; Ui = U.rowval; Ux = U.nzval
+    Up = U.colptr
+    Ui = U.rowval
+    Ux = U.nzval
     @inbounds for j in n:-1:1
         ql = Up[j + 1] - 1
-        (ql >= Up[j] && Ui[ql] == j && !iszero(Ux[ql])) ||
-            throw(SingularException(j))
+        (ql >= Up[j] && Ui[ql] == j && !iszero(Ux[ql])) || throw(SingularException(j))
         bj = b[j] / Ux[ql]
         b[j] = bj
         for q in Up[j]:(ql - 1)
@@ -61,11 +63,12 @@ end
 # Solve Lᴴ x = b for a sparse lower-triangular L in O(nnz).
 function _solve_lower_adj!(L::SparseMatrixCSC, b::AbstractVector)
     n = L.n
-    Lp = L.colptr; Li = L.rowval; Lx = L.nzval
+    Lp = L.colptr
+    Li = L.rowval
+    Lx = L.nzval
     @inbounds for j in n:-1:1
         q = Lp[j]
-        (q <= Lp[j + 1] - 1 && Li[q] == j && !iszero(Lx[q])) ||
-            throw(SingularException(j))
+        (q <= Lp[j + 1] - 1 && Li[q] == j && !iszero(Lx[q])) || throw(SingularException(j))
         s = zero(eltype(b))
         for p in (q + 1):(Lp[j + 1] - 1)
             s += conj(Lx[p]) * b[Li[p]]
@@ -108,10 +111,11 @@ Base.:\(F::SparseTriangular, b::AbstractVecOrMat) = ldiv!(F, _promote_rhs(F, b))
 
 # Disambiguate against the LinearAlgebra generic `\(::Factorization{T},
 # ::Union{Array{Complex{T},1},Array{Complex{T},2}})` (Aqua method ambiguity).
-Base.:\(
-    F::SparseTriangular{T},
-    B::Union{Array{Complex{T},1},Array{Complex{T},2}},
-) where {T<:Union{Float32,Float64}} = ldiv!(F, _promote_rhs(F, B))
+function Base.:\(
+    F::SparseTriangular{T}, B::Union{Array{Complex{T},1},Array{Complex{T},2}}
+) where {T<:Union{Float32,Float64}}
+    return ldiv!(F, _promote_rhs(F, B))
+end
 
 Base.Matrix(F::SparseTriangular) = Matrix(F.data)
 """
@@ -137,14 +141,12 @@ function factorize(A::SparseMatrixCSC)
             return SparseTriangular(A, true)
         end
         if ishermitian(A)
-            return ldlt(A; method = :bunch_kaufman)
+            return ldlt(A; method=:bunch_kaufman)
         end
         return lu(A)
     end
     return qr(A)
 end
-
-
 
 # --- `\` and `ldiv!` on the raw matrix types ---------------------------------
 
@@ -204,4 +206,3 @@ function _upper(A::SparseMatrixCSC, B::AbstractMatrix)
     end
     return X
 end
-

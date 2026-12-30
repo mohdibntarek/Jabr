@@ -7,7 +7,6 @@ export SparseMatrixCSC
 #
 # Invariant: within each column, `rowval` is sorted in ascending order.
 
-
 struct SparseMatrixCSC{T} <: AbstractMatrix{T}
     m::Int
     n::Int
@@ -17,8 +16,9 @@ struct SparseMatrixCSC{T} <: AbstractMatrix{T}
     rowval::Vector{Int}    # length nnz, 1-based row indices, sorted per column (empty when dense)
     nzval::Vector{T}       # length nnz (sparse), m·n (:full), or n(n+1)/2 (:lower/:upper)
 
-    function SparseMatrixCSC{T}(m::Int, n::Int, colptr::Vector{Int},
-                             rowval::Vector{Int}, nzval::Vector{T}) where {T}
+    function SparseMatrixCSC{T}(
+        m::Int, n::Int, colptr::Vector{Int}, rowval::Vector{Int}, nzval::Vector{T}
+    ) where {T}
         @assert m >= 0 && n >= 0
         @assert length(colptr) == n + 1
         @assert length(rowval) == length(nzval)
@@ -40,20 +40,25 @@ struct SparseMatrixCSC{T} <: AbstractMatrix{T}
                 _sort_column!(rowval, nzval, c0, c1, scratch)
             end
         end
-        new{T}(m, n, false, :full, colptr, rowval, nzval)
+        return new{T}(m, n, false, :full, colptr, rowval, nzval)
     end
 
     # Trusted full-pattern CSC (caller guarantees sorted strictly-increasing
     # rows per column): skip the O(nnz) sorted-column validation for freshly
     # built full-pattern wrappers (e.g. dense Matrix → CSC fast path).
-    function SparseMatrixCSC{T}(m::Int, n::Int, colptr::Vector{Int},
-                             rowval::Vector{Int}, nzval::Vector{T},
-                             ::Val{:trusted_sorted}) where {T}
+    function SparseMatrixCSC{T}(
+        m::Int,
+        n::Int,
+        colptr::Vector{Int},
+        rowval::Vector{Int},
+        nzval::Vector{T},
+        ::Val{:trusted_sorted},
+    ) where {T}
         @assert m >= 0 && n >= 0
         @assert length(colptr) == n + 1
         @assert length(rowval) == length(nzval)
         @assert colptr[1] == 1 && colptr[end] == length(rowval) + 1
-        new{T}(m, n, false, :full, colptr, rowval, nzval)
+        return new{T}(m, n, false, :full, colptr, rowval, nzval)
     end
 
     # Dense-backed representation: `nzval` holds the dense values (full column-major
@@ -62,48 +67,82 @@ struct SparseMatrixCSC{T} <: AbstractMatrix{T}
     function SparseMatrixCSC{T}(tri::Symbol, m::Int, n::Int, nzval::Vector{T}) where {T}
         @assert m >= 0 && n >= 0
         tri in (:full, :lower, :upper) || throw(ArgumentError("unknown triangle :$tri"))
-        want = tri === :full ? m * n :
-               tri === :lower ? n * (2m - n + 1) ÷ 2 : n * (n + 1) ÷ 2
+        want = if tri === :full
+            m * n
+        elseif tri === :lower
+            n * (2m - n + 1) ÷ 2
+        else
+            n * (n + 1) ÷ 2
+        end
         @assert length(nzval) == want
-        new{T}(m, n, true, tri, Int[], Int[], nzval)
+        return new{T}(m, n, true, tri, Int[], Int[], nzval)
     end
 end
 
 # Wrap a dense matrix as a dense-backed `SparseMatrixCSC` (no iszero scan).
-_dense_csc(A::AbstractMatrix{T}) where {T} = SparseMatrixCSC{T}(:full, size(A, 1), size(A, 2), vec(collect(A)))
+function _dense_csc(A::AbstractMatrix{T}) where {T}
+    return SparseMatrixCSC{T}(:full, size(A, 1), size(A, 2), vec(collect(A)))
+end
 
 # Packed lower/upper-triangular column-major indices (LAPACK `tp` layout). The
 # lower-triangular pack is rectangular (m rows, n columns; column j has the m-j+1
 # rows j..m), so the offset formula needs both `m` and `n`; the upper pack is
 # always the top n×n triangle (column j has rows 1..j) and needs no row count.
-@inline _lower_packed(m::Int, n::Int, i::Int, j::Int) = (j - 1) * (2m - j + 2) ÷ 2 + (i - j) + 1
+@inline _lower_packed(m::Int, n::Int, i::Int, j::Int) =
+    (j - 1) * (2m - j + 2) ÷ 2 + (i - j) + 1
 @inline _upper_packed(i::Int, j::Int) = (j - 1) * j ÷ 2 + i
 
-SparseMatrixCSC(m::Int, n::Int, colptr::Vector{Int}, rowval::Vector{Int}, nzval::Vector{T}) where {T} =
-    SparseMatrixCSC{T}(m, n, colptr, rowval, nzval)
+function SparseMatrixCSC(
+    m::Int, n::Int, colptr::Vector{Int}, rowval::Vector{Int}, nzval::Vector{T}
+) where {T}
+    return SparseMatrixCSC{T}(m, n, colptr, rowval, nzval)
+end
 
-SparseMatrixCSC(tri::Symbol, m::Integer, n::Integer, nzval::AbstractVector{T}) where {T} =
-    SparseMatrixCSC{T}(tri, Int(m), Int(n), collect(nzval))
+function SparseMatrixCSC(
+    tri::Symbol, m::Integer, n::Integer, nzval::AbstractVector{T}
+) where {T}
+    return SparseMatrixCSC{T}(tri, Int(m), Int(n), collect(nzval))
+end
 
 Base.size(A::SparseMatrixCSC) = (A.m, A.n)
-Base.size(A::SparseMatrixCSC, d::Integer) = d == 1 ? A.m : d == 2 ? A.n : 1
+Base.size(A::SparseMatrixCSC, d::Integer) =
+    if d == 1
+        A.m
+    elseif d == 2
+        A.n
+    else
+        1
+    end
 Base.eltype(::SparseMatrixCSC{T}) where {T} = T
 Base.IndexStyle(::Type{<:SparseMatrixCSC}) = IndexCartesian()
-Base.copy(A::SparseMatrixCSC{T}) where {T} =
-    A.dense ? SparseMatrixCSC{T}(A.triangular, A.m, A.n, copy(A.nzval)) :
-    SparseMatrixCSC{T}(A.m, A.n, copy(A.colptr), copy(A.rowval), copy(A.nzval))
+function Base.copy(A::SparseMatrixCSC{T}) where {T}
+    return if A.dense
+        SparseMatrixCSC{T}(A.triangular, A.m, A.n, copy(A.nzval))
+    else
+        SparseMatrixCSC{T}(A.m, A.n, copy(A.colptr), copy(A.rowval), copy(A.nzval))
+    end
+end
 
-nnz(A::SparseMatrixCSC) = A.dense ?
-    (A.triangular === :full ? A.m * A.n :
-     A.triangular === :lower ? A.n * (2 * A.m - A.n + 1) ÷ 2 : A.n * (A.n + 1) ÷ 2) :
-    length(A.nzval)
+nnz(A::SparseMatrixCSC) = A.dense ? (
+    if A.triangular === :full
+        A.m * A.n
+    elseif A.triangular === :lower
+        A.n * (2 * A.m - A.n + 1) ÷ 2
+    else
+        A.n * (A.n + 1) ÷ 2
+    end
+) : length(A.nzval)
 
-Base.summary(A::SparseMatrixCSC) =
-    A.dense ? "$(A.m)×$(A.n) SparseMatrixCSC{$(eltype(A))} (dense $(A.triangular))" :
-    "$(A.m)×$(A.n) SparseMatrixCSC{$(eltype(A))} with $(nnz(A)) stored entries"
+function Base.summary(A::SparseMatrixCSC)
+    return if A.dense
+        "$(A.m)×$(A.n) SparseMatrixCSC{$(eltype(A))} (dense $(A.triangular))"
+    else
+        "$(A.m)×$(A.n) SparseMatrixCSC{$(eltype(A))} with $(nnz(A)) stored entries"
+    end
+end
 
 function Base.show(io::IO, A::SparseMatrixCSC)
-    print(io, summary(A))
+    return print(io, summary(A))
 end
 
 # --- Construction -----------------------------------------------------------
@@ -114,8 +153,13 @@ end
 Construct an `m×n` sparse matrix from triplet lists `I` (rows), `J` (columns)
 and `V` (values). Duplicate entries are summed.
 """
-function SparseMatrixCSC(I::AbstractVector{<:Integer}, J::AbstractVector{<:Integer},
-                      V::AbstractVector, m::Integer, n::Integer)
+function SparseMatrixCSC(
+    I::AbstractVector{<:Integer},
+    J::AbstractVector{<:Integer},
+    V::AbstractVector,
+    m::Integer,
+    n::Integer,
+)
     length(I) == length(J) == length(V) ||
         throw(DimensionMismatch("I, J, V must have equal lengths"))
     return _csc_from_coo(Int(m), Int(n), Int.(I), Int.(J), collect(V))
@@ -123,8 +167,9 @@ end
 
 # Zig path: triplets already concrete `Vector{Int}`/`Vector{T}` (the assemblers
 # preallocate exactly these). Skip the `Int.(I)`/`Int.(J)`/`collect(V)` copies.
-function SparseMatrixCSC(I::Vector{Int}, J::Vector{Int}, V::Vector{T},
-                         m::Integer, n::Integer) where {T}
+function SparseMatrixCSC(
+    I::Vector{Int}, J::Vector{Int}, V::Vector{T}, m::Integer, n::Integer
+) where {T}
     length(I) == length(J) == length(V) ||
         throw(DimensionMismatch("I, J, V must have equal lengths"))
     return _csc_from_coo(Int(m), Int(n), I, J, V)
@@ -138,11 +183,15 @@ exact zeros.
 """
 function SparseMatrixCSC(A::AbstractMatrix)
     m, n = size(A)
-    I = Int[]; J = Int[]; V = eltype(A)[]
+    I = Int[]
+    J = Int[]
+    V = eltype(A)[]
     for j in 1:n, i in 1:m
         v = A[i, j]
         if !iszero(v)
-            push!(I, i); push!(J, j); push!(V, v)
+            push!(I, i)
+            push!(J, j)
+            push!(V, v)
         end
     end
     return _csc_from_coo(m, n, I, J, V)
@@ -159,14 +208,20 @@ mutable struct _ColumnSortScratch{T}
     bufval::Vector{T}
 end
 
-_ColumnSortScratch{T}() where {T} =
-    _ColumnSortScratch{T}(Int[], Int[], Int[], Int[], T[])
+_ColumnSortScratch{T}() where {T} = _ColumnSortScratch{T}(Int[], Int[], Int[], Int[], T[])
 
 # Counting sort of the `(rowval, nzval)` pairs in `[c0, c1]`, whose row indices
 # all lie in `[lo, lo + span - 1]`. Stable for duplicate rows. `s.cnt` is kept
 # zero outside the active span.
-function _counting_sort_column!(rowval::Vector{Int}, nzval::Vector{T}, c0::Int, c1::Int,
-                                lo::Int, span::Int, s::_ColumnSortScratch{T}) where {T}
+function _counting_sort_column!(
+    rowval::Vector{Int},
+    nzval::Vector{T},
+    c0::Int,
+    c1::Int,
+    lo::Int,
+    span::Int,
+    s::_ColumnSortScratch{T},
+) where {T}
     len = c1 - c0 + 1
     if length(s.cnt) < span + 1
         resize!(s.cnt, span + 1)
@@ -204,8 +259,9 @@ end
 
 # `sortperm!` + two `permute!` round-trips, for long columns whose row span is
 # too large for a counting sort.
-function _sortperm_column!(rowval::Vector{Int}, nzval::Vector{T}, c0::Int, c1::Int,
-                           s::_ColumnSortScratch{T}) where {T}
+function _sortperm_column!(
+    rowval::Vector{Int}, nzval::Vector{T}, c0::Int, c1::Int, s::_ColumnSortScratch{T}
+) where {T}
     len = c1 - c0 + 1
     if length(s.ord) < len
         resize!(s.ord, len)
@@ -228,8 +284,9 @@ end
 # fallback — never the old O(len²) insertion sort. Row indices are unique
 # inside a CSC column, so the result is independent of sort stability (the
 # counting sort is stable anyway).
-@inline function _sort_column!(rowval::Vector{Int}, nzval::Vector{T}, c0::Int, c1::Int,
-                               s::_ColumnSortScratch{T}) where {T}
+@inline function _sort_column!(
+    rowval::Vector{Int}, nzval::Vector{T}, c0::Int, c1::Int, s::_ColumnSortScratch{T}
+) where {T}
     len = c1 - c0 + 1
     if len > 64
         budget = 2 * (len - 1)
@@ -290,7 +347,9 @@ end
     return nothing
 end
 
-function _csc_from_coo(m::Int, n::Int, I::Vector{Int}, J::Vector{Int}, V::Vector{T}) where {T}
+function _csc_from_coo(
+    m::Int, n::Int, I::Vector{Int}, J::Vector{Int}, V::Vector{T}
+) where {T}
     k = length(I)
     colptr = fill!(Vector{Int}(undef, n + 1), zero(Int))
     @inbounds for j in J
@@ -320,12 +379,14 @@ function _csc_from_coo(m::Int, n::Int, I::Vector{Int}, J::Vector{Int}, V::Vector
     # insertion sort on a dense column would dominate.
     newrow = Int[]
     newval = T[]
-    sizehint!(newrow, k); sizehint!(newval, k)
+    sizehint!(newrow, k)
+    sizehint!(newval, k)
     newcolptr = fill!(Vector{Int}(undef, n + 1), zero(Int))
     scratch = _ColumnSortScratch{T}()
     @inbounds for j in 1:n
         newcolptr[j] = length(newrow) + 1
-        c0 = colptr[j]; c1 = colptr[j + 1] - 1
+        c0 = colptr[j]
+        c1 = colptr[j + 1] - 1
         _sort_column!(rowval, nzval, c0, c1, scratch)
         # combine duplicate rows (adjacent after the sort)
         p = c0
@@ -351,8 +412,9 @@ end
 # Zig COO -> CSC for triplets whose (row, column) pairs are already unique
 # (factor output columns). Sorts each column in place and skips the duplicate
 # combine / second copying pass of `_csc_from_coo`.
-function _csc_from_coo_nodup(m::Int, n::Int, I::Vector{Int}, J::Vector{Int},
-                             V::Vector{T}; sorted_cols::Bool=false) where {T}
+function _csc_from_coo_nodup(
+    m::Int, n::Int, I::Vector{Int}, J::Vector{Int}, V::Vector{T}; sorted_cols::Bool=false
+) where {T}
     k = length(I)
     colptr = fill!(Vector{Int}(undef, n + 1), zero(Int))
     @inbounds for j in J
@@ -399,7 +461,8 @@ end
             return i <= j ? A.nzval[_upper_packed(i, j)] : zero(eltype(A))
         end
     end
-    c0 = A.colptr[j]; c1 = A.colptr[j + 1] - 1
+    c0 = A.colptr[j]
+    c1 = A.colptr[j + 1] - 1
     @inbounds while c0 <= c1
         mid = (c0 + c1) >> 1
         r = A.rowval[mid]
@@ -419,8 +482,11 @@ function Base.getindex(A::SparseMatrixCSC, i::Integer, j::Integer)
     return _getindex(A, Int(i), Int(j))
 end
 
-function Base.getindex(A::SparseMatrixCSC, I::AbstractVector{<:Integer}, J::AbstractVector{<:Integer})
-    Ii = Int.(I); Jj = Int.(J)
+function Base.getindex(
+    A::SparseMatrixCSC, I::AbstractVector{<:Integer}, J::AbstractVector{<:Integer}
+)
+    Ii = Int.(I)
+    Jj = Int.(J)
     @boundscheck checkbounds(A, Ii, Jj)
     A.dense && return SparseMatrixCSC(Matrix(A)[Ii, Jj])
     # old index -> submatrix index (0 = not selected); O(nnz) extraction instead
@@ -429,14 +495,20 @@ function Base.getindex(A::SparseMatrixCSC, I::AbstractVector{<:Integer}, J::Abst
     @inbounds for (ii, i) in enumerate(Ii)
         rowmap[i] = ii
     end
-    Icoo = Int[]; Jcoo = Int[]; V = eltype(A)[]
-    sizehint!(Icoo, length(A.nzval)); sizehint!(Jcoo, length(A.nzval)); sizehint!(V, length(A.nzval))
+    Icoo = Int[]
+    Jcoo = Int[]
+    V = eltype(A)[]
+    sizehint!(Icoo, length(A.nzval))
+    sizehint!(Jcoo, length(A.nzval))
+    sizehint!(V, length(A.nzval))
     for jj in 1:length(Jj)
         j = Jj[jj]
         @inbounds for p in A.colptr[j]:(A.colptr[j + 1] - 1)
             ii = rowmap[A.rowval[p]]
             ii == 0 && continue
-            push!(Icoo, ii); push!(Jcoo, jj); push!(V, A.nzval[p])
+            push!(Icoo, ii)
+            push!(Jcoo, jj)
+            push!(V, A.nzval[p])
         end
     end
     return _csc_from_coo(length(Ii), length(Jj), Icoo, Jcoo, V)
@@ -445,8 +517,13 @@ end
 # Column / row views (dense), completing the `A[:, j]` / `A[i, :]` API.
 function Base.getindex(A::SparseMatrixCSC, ::Colon, j::Integer)
     @boundscheck checkbounds(A, 1, j)
-    A.dense && return A.triangular === :full ? A.nzval[((Int(j) - 1) * A.m + 1):(Int(j) * A.m)] : [_getindex(A, i, Int(j)) for i in 1:A.m]
-    c0 = A.colptr[j]; c1 = A.colptr[j + 1] - 1
+    A.dense && return if A.triangular === :full
+        A.nzval[((Int(j) - 1) * A.m + 1):(Int(j) * A.m)]
+    else
+        [_getindex(A, i, Int(j)) for i in 1:A.m]
+    end
+    c0 = A.colptr[j]
+    c1 = A.colptr[j + 1] - 1
     out = fill!(Vector{eltype(A)}(undef, A.m), zero(eltype(A)))
     @inbounds for p in c0:c1
         out[A.rowval[p]] = A.nzval[p]
@@ -465,13 +542,13 @@ end
 
 # --- Transpose / adjoint ----------------------------------------------------
 
-function Base.transpose(A::SparseMatrixCSC{T}; parallel = :none) where {T}
+function Base.transpose(A::SparseMatrixCSC{T}; parallel=:none) where {T}
     return _transpose_impl(A, identity, _resolve_parallel(parallel))
 end
 
-Base.adjoint(A::SparseMatrixCSC{<:Real}; parallel = :none) = transpose(A; parallel = parallel)
+Base.adjoint(A::SparseMatrixCSC{<:Real}; parallel=:none) = transpose(A; parallel=parallel)
 
-function Base.adjoint(A::SparseMatrixCSC; parallel = :none)
+function Base.adjoint(A::SparseMatrixCSC; parallel=:none)
     return _transpose_impl(A, conj, _resolve_parallel(parallel))
 end
 
@@ -520,7 +597,7 @@ function _transpose_impl(A::SparseMatrixCSC{T}, f, enabled::Bool) where {T}
     I = Vector{Int}(undef, k)
     J = Vector{Int}(undef, k)
     V = Vector{T}(undef, k)
-    _parfor(1:n, enabled; min_elems = 1) do j
+    _parfor(1:n, enabled; min_elems=1) do j
         c0 = A.colptr[j]
         c1 = A.colptr[j + 1] - 1
         @inbounds for p in c0:c1
@@ -534,7 +611,7 @@ end
 
 # --- Densification ----------------------------------------------------------
 
-function Base.Matrix(A::SparseMatrixCSC{T}; parallel = :none) where {T}
+function Base.Matrix(A::SparseMatrixCSC{T}; parallel=:none) where {T}
     if A.dense
         if A.triangular === :full
             return reshape(copy(A.nzval), A.m, A.n) # COV_EXCL_LINE
@@ -563,7 +640,7 @@ function Base.Matrix(A::SparseMatrixCSC{T}; parallel = :none) where {T}
     end
     M = fill!(Matrix{T}(undef, A.m, A.n), zero(T))
     enabled = _resolve_parallel(parallel)
-    _parfor(1:A.n, enabled; min_elems = 1) do j
+    _parfor(1:A.n, enabled; min_elems=1) do j
         @inbounds for p in A.colptr[j]:(A.colptr[j + 1] - 1)
             M[A.rowval[p], j] = A.nzval[p]
         end
@@ -571,28 +648,36 @@ function Base.Matrix(A::SparseMatrixCSC{T}; parallel = :none) where {T}
     return M
 end
 
-Base.Array(A::SparseMatrixCSC; parallel = :none) = Matrix(A; parallel = parallel)
+Base.Array(A::SparseMatrixCSC; parallel=:none) = Matrix(A; parallel=parallel)
 
 # --- Triangle extraction ----------------------------------------------------
 
 function _tril(A::SparseMatrixCSC{T}, k::Int) where {T}
     A.dense && return SparseMatrixCSC(_dense_tril(Matrix(A), k))
-    I = Int[]; J = Int[]; V = T[]
+    I = Int[]
+    J = Int[]
+    V = T[]
     @inbounds for j in 1:A.n, p in A.colptr[j]:(A.colptr[j + 1] - 1)
         i = A.rowval[p]
         i >= j - k || continue
-        push!(I, i); push!(J, j); push!(V, A.nzval[p])
+        push!(I, i)
+        push!(J, j)
+        push!(V, A.nzval[p])
     end
     return _csc_from_coo(A.m, A.n, I, J, V)
 end
 
 function _triu(A::SparseMatrixCSC{T}, k::Int) where {T}
     A.dense && return SparseMatrixCSC(_dense_triu(Matrix(A), k))
-    I = Int[]; J = Int[]; V = T[]
+    I = Int[]
+    J = Int[]
+    V = T[]
     @inbounds for j in 1:A.n, p in A.colptr[j]:(A.colptr[j + 1] - 1)
         i = A.rowval[p]
         i <= j - k || continue
-        push!(I, i); push!(J, j); push!(V, A.nzval[p])
+        push!(I, i)
+        push!(J, j)
+        push!(V, A.nzval[p])
     end
     return _csc_from_coo(A.m, A.n, I, J, V)
 end
@@ -604,8 +689,7 @@ triu(A::SparseMatrixCSC) = _triu(A, 0)
 
 # --- Symmetric permutation A[p, p] ------------------------------------------
 
-function _permute_sym(A::SparseMatrixCSC, p::Vector{Int}, ip::Vector{Int};
-                      parallel = :none)
+function _permute_sym(A::SparseMatrixCSC, p::Vector{Int}, ip::Vector{Int}; parallel=:none)
     n = A.n
     # Zig path: identity permutation (natural ordering). The columns are already
     # sorted and the factorization only reads the matrix, so alias it directly
@@ -645,7 +729,8 @@ function _permute_sym(A::SparseMatrixCSC, p::Vector{Int}, ip::Vector{Int};
     colptr .+= 1
     scratch = _ColumnSortScratch{eltype(A)}()
     @inbounds for jj in 1:n
-        c0 = colptr[jj]; c1 = colptr[jj + 1] - 1
+        c0 = colptr[jj]
+        c1 = colptr[jj + 1] - 1
         _sort_column!(rowval, nzval, c0, c1, scratch)
     end
     return SparseMatrixCSC(n, n, colptr, rowval, nzval)
@@ -663,24 +748,40 @@ end
 # representation for the structural operations below (dense data is small).
 _to_sparse_repr(A::SparseMatrixCSC) = A.dense ? SparseMatrixCSC(Matrix(A)) : A
 
-function Base.:*(A::SparseMatrixCSC, x::AbstractVector; parallel = :none, reduction = :deterministic)
+function Base.:*(
+    A::SparseMatrixCSC, x::AbstractVector; parallel=:none, reduction=:deterministic
+)
     length(x) == A.n || throw(DimensionMismatch())
     T = promote_type(eltype(A), eltype(x))
     y = fill!(Vector{T}(undef, A.m), zero(T))
     return mul!(y, A, x)
 end
 
-function mul!(y::AbstractVector, A::SparseMatrixCSC, x::AbstractVector;
-                            parallel = :none, reduction = :deterministic)
+function mul!(
+    y::AbstractVector,
+    A::SparseMatrixCSC,
+    x::AbstractVector;
+    parallel=:none,
+    reduction=:deterministic,
+)
     return _mul_csc!(y, A, x, one(eltype(y)), zero(eltype(y)))
 end
 
-function mul!(y::AbstractVector, A::SparseMatrixCSC, x::AbstractVector,
-                            α::Number, β::Number; parallel = :none, reduction = :deterministic)
+function mul!(
+    y::AbstractVector,
+    A::SparseMatrixCSC,
+    x::AbstractVector,
+    α::Number,
+    β::Number;
+    parallel=:none,
+    reduction=:deterministic,
+)
     return _mul_csc!(y, A, x, α, β)
 end
 
-function _mul_csc!(y::AbstractVector, A::SparseMatrixCSC, x::AbstractVector, α::Number, β::Number)
+function _mul_csc!(
+    y::AbstractVector, A::SparseMatrixCSC, x::AbstractVector, α::Number, β::Number
+)
     length(x) == A.n || throw(DimensionMismatch())
     length(y) == A.m || throw(DimensionMismatch())
     if iszero(β)
@@ -707,7 +808,7 @@ function _mul_csc!(y::AbstractVector, A::SparseMatrixCSC, x::AbstractVector, α:
     return y
 end
 
-function norm(A::SparseMatrixCSC, p::Real = 2)
+function norm(A::SparseMatrixCSC, p::Real=2)
     # dense-backed factors store only one triangle; norm them through the full
     # reconstruction so the entrywise p-norm sees the missing half.
     # Mirrors `LinearAlgebra.norm(itr, p)` on the dense twin: for matrices the
@@ -719,7 +820,7 @@ function norm(A::SparseMatrixCSC, p::Real = 2)
     elseif p == 1
         return sum(abs, A.nzval)
     elseif p == Inf
-        return maximum(abs, A.nzval; init = zero(eltype(A)))
+        return maximum(abs, A.nzval; init=zero(eltype(A)))
     else
         throw(ArgumentError("norm p=$p not supported"))
     end
@@ -732,13 +833,19 @@ function _sp_addsub(A::SparseMatrixCSC, B::SparseMatrixCSC, sgn)
     A = _to_sparse_repr(A)
     B = _to_sparse_repr(B)
     T = promote_type(eltype(A), eltype(B))
-    I = Int[]; J = Int[]; V = T[]
+    I = Int[]
+    J = Int[]
+    V = T[]
     sizehint!.((I, J, V), nnz(A) + nnz(B))
     @inbounds for j in 1:A.n, p in A.colptr[j]:(A.colptr[j + 1] - 1)
-        push!(I, A.rowval[p]); push!(J, j); push!(V, A.nzval[p])
+        push!(I, A.rowval[p])
+        push!(J, j)
+        push!(V, A.nzval[p])
     end
     @inbounds for j in 1:B.n, p in B.colptr[j]:(B.colptr[j + 1] - 1)
-        push!(I, B.rowval[p]); push!(J, j); push!(V, sgn(B.nzval[p]))
+        push!(I, B.rowval[p])
+        push!(J, j)
+        push!(V, sgn(B.nzval[p]))
     end
     return _csc_from_coo(A.m, A.n, I, J, V)
 end
@@ -746,13 +853,23 @@ end
 Base.:+(A::SparseMatrixCSC, B::SparseMatrixCSC) = _sp_addsub(A, B, +)
 Base.:-(A::SparseMatrixCSC, B::SparseMatrixCSC) = _sp_addsub(A, B, -)
 
-Base.:-(A::SparseMatrixCSC{T}) where {T} =
-    A.dense ? SparseMatrixCSC{T}(A.triangular, A.m, A.n, -copy(A.nzval)) :
-    SparseMatrixCSC(A.m, A.n, copy(A.colptr), copy(A.rowval), -copy(A.nzval))
+function Base.:-(A::SparseMatrixCSC{T}) where {T}
+    return if A.dense
+        SparseMatrixCSC{T}(A.triangular, A.m, A.n, -copy(A.nzval))
+    else
+        SparseMatrixCSC(A.m, A.n, copy(A.colptr), copy(A.rowval), -copy(A.nzval))
+    end
+end
 
-Base.:*(α::Number, A::SparseMatrixCSC{T}) where {T} =
-    A.dense ? SparseMatrixCSC{promote_type(T, typeof(α))}(A.triangular, A.m, A.n, α .* copy(A.nzval)) :
-    SparseMatrixCSC(A.m, A.n, copy(A.colptr), copy(A.rowval), α .* copy(A.nzval))
+function Base.:*(α::Number, A::SparseMatrixCSC{T}) where {T}
+    return if A.dense
+        SparseMatrixCSC{promote_type(T, typeof(α))}(
+            A.triangular, A.m, A.n, α .* copy(A.nzval)
+        )
+    else
+        SparseMatrixCSC(A.m, A.n, copy(A.colptr), copy(A.rowval), α .* copy(A.nzval))
+    end
+end
 Base.:*(A::SparseMatrixCSC, α::Number) = α * A
 
 # Elementwise vector equality (a plain loop rather than Base's memcmp-backed
@@ -765,14 +882,27 @@ function _veq(a::AbstractVector, b::AbstractVector)
     return true
 end
 
-Base.:(==)(A::SparseMatrixCSC, B::SparseMatrixCSC) =
-    A.dense == B.dense &&
-    (A.dense ? (A.m == B.m && A.n == B.n && A.triangular == B.triangular && _veq(A.nzval, B.nzval)) :
-     size(A) == size(B) && _veq(A.colptr, B.colptr) && _veq(A.rowval, B.rowval) && _veq(A.nzval, B.nzval))
+function Base.:(==)(A::SparseMatrixCSC, B::SparseMatrixCSC)
+    return A.dense == B.dense && (
+        if A.dense
+            (
+                A.m == B.m &&
+                A.n == B.n &&
+                A.triangular == B.triangular &&
+                _veq(A.nzval, B.nzval)
+            )
+        else
+            size(A) == size(B) &&
+            _veq(A.colptr, B.colptr) &&
+            _veq(A.rowval, B.rowval) &&
+            _veq(A.nzval, B.nzval)
+        end
+    )
+end
 
 # --- Structural predicates (O(nnz)) -----------------------------------------
 
-function istril(A::SparseMatrixCSC, k::Integer = 0)
+function istril(A::SparseMatrixCSC, k::Integer=0)
     kk = Int(k)
     A.dense && return _dense_istril(Matrix(A), kk)
     @inbounds for j in 1:A.n, p in A.colptr[j]:(A.colptr[j + 1] - 1)
@@ -781,7 +911,7 @@ function istril(A::SparseMatrixCSC, k::Integer = 0)
     return true
 end
 
-function istriu(A::SparseMatrixCSC, k::Integer = 0)
+function istriu(A::SparseMatrixCSC, k::Integer=0)
     kk = Int(k)
     A.dense && return _dense_istriu(Matrix(A), kk)
     @inbounds for j in 1:A.n, p in A.colptr[j]:(A.colptr[j + 1] - 1)
@@ -790,20 +920,23 @@ function istriu(A::SparseMatrixCSC, k::Integer = 0)
     return true
 end
 
-issymmetric(A::SparseMatrixCSC) = A.dense ? _dense_issymmetric(Matrix(A)) : A == transpose(A)
+function issymmetric(A::SparseMatrixCSC)
+    return A.dense ? _dense_issymmetric(Matrix(A)) : A == transpose(A)
+end
 ishermitian(A::SparseMatrixCSC) = A.dense ? _dense_ishermitian(Matrix(A)) : A == adjoint(A)
-
 
 # --- dense fallback helpers (no LinearAlgebra dependency) --------------------
 function _dense_tril(M::AbstractMatrix{T}, k::Int) where {T}
-    m, n = size(M); out = zeros(T, m, n)
+    m, n = size(M)
+    out = zeros(T, m, n)
     @inbounds for j in 1:n, i in 1:m
         i >= j - k && (out[i, j] = M[i, j])
     end
     return out
 end
 function _dense_triu(M::AbstractMatrix{T}, k::Int) where {T}
-    m, n = size(M); out = zeros(T, m, n)
+    m, n = size(M)
+    out = zeros(T, m, n)
     @inbounds for j in 1:n, i in 1:m
         i <= j + k && (out[i, j] = M[i, j])
     end
@@ -812,14 +945,24 @@ end
 function _dense_norm(M::AbstractMatrix{T}, p::Real) where {T}
     if p == 2
         s = zero(real(T))
-        for v in M; s += abs2(v); end
+        for v in M
+            s += abs2(v)
+        end
         return sqrt(s)
     elseif p == 1
-        s = zero(real(T)); for v in M; s += abs(v); end; return s
+        s = zero(real(T))
+        for v in M
+            s += abs(v)
+        end
+        return s
     elseif p == Inf
-        s = zero(real(T)); for v in M; s = max(s, abs(v)); end; return s
+        s = zero(real(T))
+        for v in M
+            s = max(s, abs(v))
+        end
+        return s
     end
-    throw(ArgumentError("norm p=$p not supported"))
+    return throw(ArgumentError("norm p=$p not supported"))
 end
 function _dense_istril(M::AbstractMatrix, k::Int)
     m, n = size(M)
@@ -836,17 +979,19 @@ function _dense_istriu(M::AbstractMatrix, k::Int)
     return true
 end
 function _dense_issymmetric(M::AbstractMatrix)
-    m, n = size(M); m == n || return false
-    @inbounds for j in 1:n, i in 1:j-1
+    m, n = size(M)
+    m == n || return false
+    @inbounds for j in 1:n, i in 1:(j - 1)
         M[i, j] == M[j, i] || return false
     end
     return true
 end
 function _dense_ishermitian(M::AbstractMatrix)
-    m, n = size(M); m == n || return false
+    m, n = size(M)
+    m == n || return false
     @inbounds for j in 1:n
         isreal(M[j, j]) || return false
-        for i in 1:j-1
+        for i in 1:(j - 1)
             M[i, j] == conj(M[j, i]) || return false
         end
     end

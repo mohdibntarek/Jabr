@@ -19,14 +19,19 @@ permutation.
 supernode's frontal matrix (SuperLU-style); `pivot = :within` confines pivoting
 to each supernode's diagonal block.
 """
-function supernodal_lu(A::SparseMatrixCSC, tol::Real = 0.0, pivot::Symbol = :full,
-                       q::Vector{Int} = collect(1:size(A, 2));
-                       supernode_min::Int = 16)
+function supernodal_lu(
+    A::SparseMatrixCSC,
+    tol::Real=0.0,
+    pivot::Symbol=:full,
+    q::Vector{Int}=collect(1:size(A, 2));
+    supernode_min::Int=16,
+)
     n = size(A, 1)
     size(A, 2) == n || throw(DimensionMismatch("LU requires a square matrix"))
     T = eltype(A)
     full = pivot === :full
-    full || pivot === :within ||
+    full ||
+        pivot === :within ||
         throw(ArgumentError("unknown pivoting strategy :$pivot (use :full or :within)"))
 
     parent = etree_ata(A)
@@ -79,11 +84,19 @@ function supernodal_lu(A::SparseMatrixCSC, tol::Real = 0.0, pivot::Symbol = :ful
     rows_s = Vector{Vector{Int}}(undef, ns)
     cols_s = Vector{Vector{Int}}(undef, ns)
 
-    Lr = Int[]; Lc = Int[]; Lv = T[]
-    Ur = Int[]; Uc = Int[]; Uv = T[]
+    Lr = Int[]
+    Lc = Int[]
+    Lv = T[]
+    Ur = Int[]
+    Uc = Int[]
+    Uv = T[]
     nz = length(A.nzval)
-    sizehint!(Lr, nz); sizehint!(Lc, nz); sizehint!(Lv, nz)
-    sizehint!(Ur, nz); sizehint!(Uc, nz); sizehint!(Uv, nz)
+    sizehint!(Lr, nz)
+    sizehint!(Lc, nz)
+    sizehint!(Lv, nz)
+    sizehint!(Ur, nz)
+    sizehint!(Uc, nz)
+    sizehint!(Uv, nz)
     p = zeros(Int, n)
     pinv = zeros(Int, n)
 
@@ -144,8 +157,14 @@ function supernodal_lu(A::SparseMatrixCSC, tol::Real = 0.0, pivot::Symbol = :ful
         nc = w + length(C)
 
         F = _bump_matrix_strided!(T, nr, nc)
-        for (i, r) in enumerate(rows); rpos[r] = i; rmark[r] = s; end
-        for (j, cj) in enumerate(cols); cpos[cj] = j; cmark[cj] = s; end
+        for (i, r) in enumerate(rows)
+            rpos[r] = i
+            rmark[r] = s
+        end
+        for (j, cj) in enumerate(cols)
+            cpos[cj] = j
+            cmark[cj] = s
+        end
 
         # assemble from A (all entries; the descendants' L·U updates below then
         # reduce the flowed rows to their Schur-complement values)
@@ -162,7 +181,10 @@ function supernodal_lu(A::SparseMatrixCSC, tol::Real = 0.0, pivot::Symbol = :ful
             Udd = Ud[d]
             rd = rows_s[d]
             cd = cols_s[d]
-            empty!(ridx); empty!(cidx); empty!(ridx_d); empty!(cidx_d)
+            empty!(ridx)
+            empty!(cidx)
+            empty!(ridx_d)
+            empty!(cidx_d)
             for (i, r) in enumerate(rd)
                 rmark[r] == s && (push!(ridx, rpos[r]); push!(ridx_d, i))
             end
@@ -186,17 +208,23 @@ function supernodal_lu(A::SparseMatrixCSC, tol::Real = 0.0, pivot::Symbol = :ful
         # store L and U, and record the pivots
         for kk in 1:w
             k = f + kk - 1
-            push!(Lr, rows[kk]); push!(Lc, k); push!(Lv, one(T))
+            push!(Lr, rows[kk])
+            push!(Lc, k)
+            push!(Lv, one(T))
             for i in (kk + 1):nr
                 lv = F[i, kk]
                 if !iszero(lv) && (tol <= 0 || abs(lv) > tol)
-                    push!(Lr, rows[i]); push!(Lc, k); push!(Lv, lv)
+                    push!(Lr, rows[i])
+                    push!(Lc, k)
+                    push!(Lv, lv)
                 end
             end
             for jj in kk:nc
                 uv = F[kk, jj]
                 if !iszero(uv)
-                    push!(Ur, rows[kk]); push!(Uc, cols[jj]); push!(Uv, uv)
+                    push!(Ur, rows[kk])
+                    push!(Uc, cols[jj])
+                    push!(Uv, uv)
                 end
             end
             p[k] = rows[kk]

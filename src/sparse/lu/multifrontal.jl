@@ -26,7 +26,7 @@ function _tall_lu!(F::AbstractMatrix{T}, rows::Vector{Int}, npiv::Int, full::Boo
         amax = abs(F[k, k])
         for i in (k + 1):hi
             t = abs(F[i, k])
-            t > amax && (amax = t; piv = i)
+            t > amax && (amax=t; piv=i)
         end
         (isfinite(amax) && !iszero(amax)) || throw(SingularException(k))
         if piv != k
@@ -63,7 +63,9 @@ end
 # loop) and the external/displaced rows' L entries are produced directly by it.
 # With `full == false` it runs on the `npiv × npiv` diagonal block and the
 # external rows are solved with a separate BLAS trsm (`rdiv!`).
-function _tall_lu!(F::StridedMatrix{T}, rows::Vector{Int}, npiv::Int, full::Bool) where {T<:BlasFloat}
+function _tall_lu!(
+    F::StridedMatrix{T}, rows::Vector{Int}, npiv::Int, full::Bool
+) where {T<:BlasFloat}
     nr, nc = size(F)
     npiv == 0 && return rows
     nr < npiv && throw(SingularException(npiv))
@@ -85,26 +87,27 @@ function _tall_lu!(F::StridedMatrix{T}, rows::Vector{Int}, npiv::Int, full::Bool
     end
     if nc > npiv
         # U top = Ld⁻¹ · (permuted upper block)
-        ldiv!(unitlower(view(F, 1:npiv, 1:npiv)),
-              view(F, 1:npiv, (npiv + 1):nc))
+        ldiv!(unitlower(view(F, 1:npiv, 1:npiv)), view(F, 1:npiv, (npiv + 1):nc))
     end
     if nr > npiv
         if !full
             # external rows: L = F / U (not needed with full pivoting, where
             # the native blocked LU already produced the external L entries)
-            _rdiv_upper!(view(F, (npiv + 1):nr, 1:npiv),
-                         view(F, 1:npiv, 1:npiv))
+            _rdiv_upper!(view(F, (npiv + 1):nr, 1:npiv), view(F, 1:npiv, 1:npiv))
         end
         if nc > npiv
             # trailing Schur complement: F -= L_ext * U_top
-            _smul!(view(F, (npiv + 1):nr, (npiv + 1):nc),
-                 view(F, (npiv + 1):nr, 1:npiv),
-                 view(F, 1:npiv, (npiv + 1):nc), -one(T), one(T))
+            _smul!(
+                view(F, (npiv + 1):nr, (npiv + 1):nc),
+                view(F, (npiv + 1):nr, 1:npiv),
+                view(F, 1:npiv, (npiv + 1):nc),
+                -one(T),
+                one(T),
+            )
         end
     end
     return rows
 end
-
 
 # --- elimination-tree postorder for O(1) ancestor tests (Liu 1990; Davis 2006 §4.4) ---
 
@@ -188,8 +191,10 @@ function _lu_supernodes(parent::Vector{Int}, supernode_min::Int)
     while i <= nc
         push!(sup_first, cf[i])
         l = cl[i]
-        while i < nc && l - sup_first[end] + 1 < supernode_min &&
-              parent[cl[i]] != 0 && parent[cl[i]] <= cl[i + 1] &&
+        while i < nc &&
+              l - sup_first[end] + 1 < supernode_min &&
+              parent[cl[i]] != 0 &&
+              parent[cl[i]] <= cl[i + 1] &&
               colcount[cl[i]] >= colcount[cl[i + 1]]
             i += 1
             l = cl[i]
@@ -207,23 +212,42 @@ function _lu_supernodes(parent::Vector{Int}, supernode_min::Int)
     return sup_first, sup_last, col2sup
 end
 
-
 # Process one supernode: assemble the frontal, extend-add child contributions,
 # factor the diagonal block, record L/U triplets into the caller's buffers, and
 # pass the contribution block to the parent. Per-chunk dense stamp/position
 # scratch arrays make this safe to run on independent supernodes of one level.
 function _mf_lu_supernode!(
     s::Int,
-    A::SparseMatrixCSC{T}, At,
-    parent::Vector{Int}, pos::Vector{Int}, subsize::Vector{Int},
-    leftmost::Vector{Int}, rows_by_pos,
-    sup_first::Vector{Int}, sup_last::Vector{Int}, childrensup,
-    contrib, extrows, ccols, p::Vector{Int}, pinv::Vector{Int},
-    piv_rows::Vector{Int}, piv_cols::Vector{Int},
-    cpos::Vector{Int}, rpos::Vector{Int}, cmark::Vector{Int}, rmark::Vector{Int},
-    Lr::Vector{Int}, Lc::Vector{Int}, Lv::Vector{T},
-    Ur::Vector{Int}, Uc::Vector{Int}, Uv::Vector{T},
-    full::Bool, tol::Real, use_bumper::Bool,
+    A::SparseMatrixCSC{T},
+    At,
+    parent::Vector{Int},
+    pos::Vector{Int},
+    subsize::Vector{Int},
+    leftmost::Vector{Int},
+    rows_by_pos,
+    sup_first::Vector{Int},
+    sup_last::Vector{Int},
+    childrensup,
+    contrib,
+    extrows,
+    ccols,
+    p::Vector{Int},
+    pinv::Vector{Int},
+    piv_rows::Vector{Int},
+    piv_cols::Vector{Int},
+    cpos::Vector{Int},
+    rpos::Vector{Int},
+    cmark::Vector{Int},
+    rmark::Vector{Int},
+    Lr::Vector{Int},
+    Lc::Vector{Int},
+    Lv::Vector{T},
+    Ur::Vector{Int},
+    Uc::Vector{Int},
+    Uv::Vector{T},
+    full::Bool,
+    tol::Real,
+    use_bumper::Bool,
 ) where {T}
     f, l = sup_first[s], sup_last[s]
     w = l - f + 1
@@ -256,10 +280,19 @@ function _mf_lu_supernode!(
         cols = vcat(collect(f:l), C)
         nc = w + length(C)
 
-        F = use_bumper ? _bump_matrix_strided!(T, nr, nc) :
+        F = if use_bumper
+            _bump_matrix_strided!(T, nr, nc)
+        else
             fill!(Matrix{T}(undef, nr, nc), zero(T))
-        for (i, r) in enumerate(rows); rpos[r] = i; rmark[r] = s; end
-        for (j, cj) in enumerate(cols); cpos[cj] = j; cmark[cj] = s; end
+        end
+        for (i, r) in enumerate(rows)
+            rpos[r] = i
+            rmark[r] = s
+        end
+        for (j, cj) in enumerate(cols)
+            cpos[cj] = j
+            cmark[cj] = s
+        end
 
         for (ri, r) in enumerate(rows)
             (f <= leftmost[r] <= l) || continue
@@ -288,17 +321,23 @@ function _mf_lu_supernode!(
 
         for kk in 1:w
             k = f + kk - 1
-            push!(Lr, rows[kk]); push!(Lc, k); push!(Lv, one(T))
+            push!(Lr, rows[kk])
+            push!(Lc, k)
+            push!(Lv, one(T))
             for i in (kk + 1):nr
                 lv = F[i, kk]
                 if !iszero(lv) && (tol <= 0 || abs(lv) > tol)
-                    push!(Lr, rows[i]); push!(Lc, k); push!(Lv, lv)
+                    push!(Lr, rows[i])
+                    push!(Lc, k)
+                    push!(Lv, lv)
                 end
             end
             for jj in kk:nc
                 uv = F[kk, jj]
                 if !iszero(uv)
-                    push!(Ur, rows[kk]); push!(Uc, cols[jj]); push!(Uv, uv)
+                    push!(Ur, rows[kk])
+                    push!(Uc, cols[jj])
+                    push!(Uv, uv)
                 end
             end
             p[k] = rows[kk]
@@ -308,8 +347,11 @@ function _mf_lu_supernode!(
 
         extrows[s] = rows[(w + 1):nr]
         if nr > w && length(C) > 0
-            Cm = use_bumper ? _bump_matrix_raw_strided!(T, nr - w, nc - w) :
+            Cm = if use_bumper
+                _bump_matrix_raw_strided!(T, nr - w, nc - w)
+            else
                 Matrix{T}(undef, nr - w, nc - w)
+            end
             copyto!(Cm, view(F, (w + 1):nr, (w + 1):nc))
             contrib[s] = Cm
         else
@@ -329,14 +371,20 @@ unit lower-triangular, `U` upper-triangular, and `p` the row permutation.
 frontal matrix (SuperLU-style); `pivot = :within` confines pivoting to each
 supernode's diagonal block.
 """
-function multifrontal_lu(A::SparseMatrixCSC, tol::Real = 0.0, pivot::Symbol = :full,
-                         q::Vector{Int} = collect(1:size(A, 2));
-                         supernode_min::Int = 16, parallel=false)
+function multifrontal_lu(
+    A::SparseMatrixCSC,
+    tol::Real=0.0,
+    pivot::Symbol=:full,
+    q::Vector{Int}=collect(1:size(A, 2));
+    supernode_min::Int=16,
+    parallel=false,
+)
     n = size(A, 1)
     size(A, 2) == n || throw(DimensionMismatch("LU requires a square matrix"))
     T = eltype(A)
     full = pivot === :full
-    full || pivot === :within ||
+    full ||
+        pivot === :within ||
         throw(ArgumentError("unknown pivoting strategy :$pivot (use :full or :within)"))
 
     parent = etree_ata(A)          # column etree of AᴴA
@@ -381,11 +429,19 @@ function multifrontal_lu(A::SparseMatrixCSC, tol::Real = 0.0, pivot::Symbol = :f
     contrib = Vector{_contrib_eltype(T)}(nothing, ns)
     extrows = [Int[] for _ in 1:ns]   # active (unpivoted) external rows per supernode
     ccols = [Int[] for _ in 1:ns]     # contributing columns per supernode
-    Lr = Int[]; Lc = Int[]; Lv = T[]
-    Ur = Int[]; Uc = Int[]; Uv = T[]
+    Lr = Int[]
+    Lc = Int[]
+    Lv = T[]
+    Ur = Int[]
+    Uc = Int[]
+    Uv = T[]
     nz = length(A.nzval)
-    sizehint!(Lr, nz); sizehint!(Lc, nz); sizehint!(Lv, nz)
-    sizehint!(Ur, nz); sizehint!(Uc, nz); sizehint!(Uv, nz)
+    sizehint!(Lr, nz)
+    sizehint!(Lc, nz)
+    sizehint!(Lv, nz)
+    sizehint!(Ur, nz)
+    sizehint!(Uc, nz)
+    sizehint!(Uv, nz)
     p = zeros(Int, n)
     pinv = zeros(Int, n)
 
@@ -436,11 +492,39 @@ function multifrontal_lu(A::SparseMatrixCSC, tol::Real = 0.0, pivot::Symbol = :f
                 s = level[idx]
                 empty!(piv_rows)
                 empty!(piv_cols)
-                _mf_lu_supernode!(s, A, At, parent, pos, subsize, leftmost, rows_by_pos,
-                    sup_first, sup_last, childrensup, contrib, extrows, ccols, p, pinv,
-                    piv_rows, piv_cols,
-                    cpos_s[1], rpos_s[1], cmark_s[1], rmark_s[1],
-                    Lr, Lc, Lv, Ur, Uc, Uv, full, tol, true)
+                _mf_lu_supernode!(
+                    s,
+                    A,
+                    At,
+                    parent,
+                    pos,
+                    subsize,
+                    leftmost,
+                    rows_by_pos,
+                    sup_first,
+                    sup_last,
+                    childrensup,
+                    contrib,
+                    extrows,
+                    ccols,
+                    p,
+                    pinv,
+                    piv_rows,
+                    piv_cols,
+                    cpos_s[1],
+                    rpos_s[1],
+                    cmark_s[1],
+                    rmark_s[1],
+                    Lr,
+                    Lc,
+                    Lv,
+                    Ur,
+                    Uc,
+                    Uv,
+                    full,
+                    tol,
+                    true,
+                )
                 @inbounds for q in eachindex(piv_rows)
                     pinv[piv_rows[q]] = piv_cols[q]
                 end
@@ -451,36 +535,100 @@ function multifrontal_lu(A::SparseMatrixCSC, tol::Real = 0.0, pivot::Symbol = :f
                 s = level[1]
                 empty!(piv_rows)
                 empty!(piv_cols)
-                _mf_lu_supernode!(s, A, At, parent, pos, subsize, leftmost, rows_by_pos,
-                    sup_first, sup_last, childrensup, contrib, extrows, ccols, p, pinv,
-                    piv_rows, piv_cols,
-                    cpos_s[1], rpos_s[1], cmark_s[1], rmark_s[1],
-                    Lr, Lc, Lv, Ur, Uc, Uv, full, tol, true)
+                _mf_lu_supernode!(
+                    s,
+                    A,
+                    At,
+                    parent,
+                    pos,
+                    subsize,
+                    leftmost,
+                    rows_by_pos,
+                    sup_first,
+                    sup_last,
+                    childrensup,
+                    contrib,
+                    extrows,
+                    ccols,
+                    p,
+                    pinv,
+                    piv_rows,
+                    piv_cols,
+                    cpos_s[1],
+                    rpos_s[1],
+                    cmark_s[1],
+                    rmark_s[1],
+                    Lr,
+                    Lc,
+                    Lv,
+                    Ur,
+                    Uc,
+                    Uv,
+                    full,
+                    tol,
+                    true,
+                )
                 @inbounds for q in eachindex(piv_rows)
                     pinv[piv_rows[q]] = piv_cols[q]
                 end
             else
                 pinv_read = copy(pinv)
                 for t in 1:nt
-                    empty!(Lrb[t]); empty!(Lcb[t]); empty!(Lvb[t])
-                    empty!(Urb[t]); empty!(Ucb[t]); empty!(Uvb[t])
-                    empty!(pivrb[t]); empty!(pivcb[t])
+                    empty!(Lrb[t])
+                    empty!(Lcb[t])
+                    empty!(Lvb[t])
+                    empty!(Urb[t])
+                    empty!(Ucb[t])
+                    empty!(Uvb[t])
+                    empty!(pivrb[t])
+                    empty!(pivcb[t])
                 end
                 _parfor_chunks(nlev, true) do t, lo, hi
                     for idx in lo:hi
                         snode = level[idx]
-                        _mf_lu_supernode!(snode, A, At, parent, pos, subsize, leftmost, rows_by_pos,
-                            sup_first, sup_last, childrensup, contrib, extrows, ccols, p,
-                            pinv_read, pivrb[t], pivcb[t],
-                            cpos_s[t], rpos_s[t], cmark_s[t], rmark_s[t],
-                            Lrb[t], Lcb[t], Lvb[t], Urb[t], Ucb[t], Uvb[t],
-                            full, tol, false)
+                        _mf_lu_supernode!(
+                            snode,
+                            A,
+                            At,
+                            parent,
+                            pos,
+                            subsize,
+                            leftmost,
+                            rows_by_pos,
+                            sup_first,
+                            sup_last,
+                            childrensup,
+                            contrib,
+                            extrows,
+                            ccols,
+                            p,
+                            pinv_read,
+                            pivrb[t],
+                            pivcb[t],
+                            cpos_s[t],
+                            rpos_s[t],
+                            cmark_s[t],
+                            rmark_s[t],
+                            Lrb[t],
+                            Lcb[t],
+                            Lvb[t],
+                            Urb[t],
+                            Ucb[t],
+                            Uvb[t],
+                            full,
+                            tol,
+                            false,
+                        )
                     end
                     return nothing
                 end
                 for t in 1:nt
-                    append!(Lr, Lrb[t]); append!(Lc, Lcb[t]); append!(Lv, Lvb[t])
-                    append!(Ur, Urb[t]); append!(Uc, Ucb[t]); append!(Uv, Uvb[t])
+                    append!(Lr, Lrb[t])
+                    append!(Lc, Lcb[t])
+                    append!(Lv, Lvb[t])
+                    append!(Ur, Urb[t])
+                    append!(Uc, Ucb[t])
+                    append!(Uv, Uvb[t])
                     @inbounds for q in eachindex(pivrb[t])
                         pinv[pivrb[t][q]] = pivcb[t][q]
                     end
@@ -503,17 +651,19 @@ function multifrontal_lu(A::SparseMatrixCSC, tol::Real = 0.0, pivot::Symbol = :f
     return LuFactor(L, U, p, invperm(p), q, invperm(q))
 end
 
-
 # Symmetry test (pattern + values up to floating roundoff) for the SPD LU fast
 # path. Columns are searched with a binary search over sorted row indices.
 function _is_symmetric_roundoff(A::SparseMatrixCSC{T}) where {T}
     m, n = size(A)
     m == n || return false
-    cp = A.colptr; rv = A.rowval; nz = A.nzval
+    cp = A.colptr
+    rv = A.rowval
+    nz = A.nzval
     @inbounds for j in 1:n
         for p in cp[j]:(cp[j + 1] - 1)
             i = rv[p]
-            lo = cp[i]; hi = cp[i + 1] - 1
+            lo = cp[i]
+            hi = cp[i + 1] - 1
             found = 0
             while lo <= hi
                 mid = (lo + hi) >>> 1
@@ -528,7 +678,8 @@ function _is_symmetric_roundoff(A::SparseMatrixCSC{T}) where {T}
                 end
             end
             found != 0 || return false
-            a = nz[p]; b = nz[found]
+            a = nz[p]
+            b = nz[found]
             if a != b
                 ab = max(abs(a), abs(b))
                 abs(a - b) <= 64 * eps(T) * ab || return false
@@ -560,22 +711,29 @@ function _chol_supernodal_to_lu(Fc::AbstractSupernodal{T}, n::Int) where {T}
     diagptr = getfield(Fc, :diagptr)::Vector{Int}
     offptr = getfield(Fc, :offptr)::Vector{Int}
     er = getfield(Fc, :extrows)::PackedRows{Vector{Int}}
-    edata = er.data; eptr = er.ptr
+    edata = er.data
+    eptr = er.ptr
     ns = length(firstcol)
     lcnt = zeros(Int, n)
     ucnt = zeros(Int, n)
     @inbounds for j in 1:ns
-        f = firstcol[j]; l = lastcol[j]; w = l - f + 1
-        doff = diagptr[j] - 1; oo = offptr[j]
-        e0 = eptr[j]; m = eptr[j + 1] - e0
+        f = firstcol[j]
+        l = lastcol[j]
+        w = l - f + 1
+        doff = diagptr[j] - 1
+        oo = offptr[j]
+        e0 = eptr[j]
+        m = eptr[j + 1] - e0
         for jj in 1:w
             col = f + jj - 1
             dbase = doff + (jj - 1) * w
-            lcnt[col] += 1; ucnt[col] += 1
+            lcnt[col] += 1
+            ucnt[col] += 1
             for ii in (jj + 1):w
                 if !iszero(diag[dbase + ii])
                     row = f + ii - 1
-                    lcnt[col] += 1; ucnt[row] += 1
+                    lcnt[col] += 1
+                    ucnt[row] += 1
                 end
             end
             if m > 0
@@ -583,41 +741,59 @@ function _chol_supernodal_to_lu(Fc::AbstractSupernodal{T}, n::Int) where {T}
                 for t in 0:(m - 1)
                     if !iszero(off[obase + t])
                         row = edata[e0 + t]
-                        lcnt[col] += 1; ucnt[row] += 1
+                        lcnt[col] += 1
+                        ucnt[row] += 1
                     end
                 end
             end
         end
     end
-    lp = Vector{Int}(undef, n + 1); up = Vector{Int}(undef, n + 1)
-    lp[1] = 1; up[1] = 1
+    lp = Vector{Int}(undef, n + 1)
+    up = Vector{Int}(undef, n + 1)
+    lp[1] = 1
+    up[1] = 1
     @inbounds for j in 1:n
         lp[j + 1] = lp[j] + lcnt[j]
         up[j + 1] = up[j] + ucnt[j]
     end
     nnzL = lp[n + 1] - 1
-    li = Vector{Int}(undef, nnzL); lx = Vector{T}(undef, nnzL)
-    ui = Vector{Int}(undef, nnzL); ux = Vector{T}(undef, nnzL)
+    li = Vector{Int}(undef, nnzL)
+    lx = Vector{T}(undef, nnzL)
+    ui = Vector{Int}(undef, nnzL)
+    ux = Vector{T}(undef, nnzL)
     ucur = copy(up)
     @inbounds for j in 1:ns
-        f = firstcol[j]; l = lastcol[j]; w = l - f + 1
-        doff = diagptr[j] - 1; oo = offptr[j]
-        e0 = eptr[j]; m = eptr[j + 1] - e0
+        f = firstcol[j]
+        l = lastcol[j]
+        w = l - f + 1
+        doff = diagptr[j] - 1
+        oo = offptr[j]
+        e0 = eptr[j]
+        m = eptr[j + 1] - e0
         for jj in 1:w
             col = f + jj - 1
             dbase = doff + (jj - 1) * w
             diagv = diag[dbase + jj]
             invd = one(T) / diagv
             pos = lp[col]
-            li[pos] = col; lx[pos] = one(T)
-            upos = ucur[col]; ui[upos] = col; ux[upos] = diagv * diagv; ucur[col] = upos + 1
+            li[pos] = col
+            lx[pos] = one(T)
+            upos = ucur[col]
+            ui[upos] = col
+            ux[upos] = diagv * diagv
+            ucur[col] = upos + 1
             pos += 1
             for ii in (jj + 1):w
                 v = diag[dbase + ii]
                 if !iszero(v)
                     row = f + ii - 1
-                    li[pos] = row; lx[pos] = v * invd; pos += 1
-                    upos = ucur[row]; ui[upos] = col; ux[upos] = diagv * v; ucur[row] = upos + 1
+                    li[pos] = row
+                    lx[pos] = v * invd
+                    pos += 1
+                    upos = ucur[row]
+                    ui[upos] = col
+                    ux[upos] = diagv * v
+                    ucur[row] = upos + 1
                 end
             end
             if m > 0
@@ -626,8 +802,13 @@ function _chol_supernodal_to_lu(Fc::AbstractSupernodal{T}, n::Int) where {T}
                     v = off[obase + t]
                     if !iszero(v)
                         row = edata[e0 + t]
-                        li[pos] = row; lx[pos] = v * invd; pos += 1
-                        upos = ucur[row]; ui[upos] = col; ux[upos] = diagv * v; ucur[row] = upos + 1
+                        li[pos] = row
+                        lx[pos] = v * invd
+                        pos += 1
+                        upos = ucur[row]
+                        ui[upos] = col
+                        ux[upos] = diagv * v
+                        ucur[row] = upos + 1
                     end
                 end
             end

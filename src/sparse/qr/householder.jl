@@ -126,8 +126,9 @@ function _happly!(colptr, rowval, nzval, j, τ, x::AbstractVector)
     return x
 end
 
-apply_householder!(V::SparseMatrixCSC, j, τ, x) =
-    _happly!(V.colptr, V.rowval, V.nzval, j, τ, x)
+function apply_householder!(V::SparseMatrixCSC, j, τ, x)
+    return _happly!(V.colptr, V.rowval, V.nzval, j, τ, x)
+end
 
 # ---------------------------------------------------------------------------
 # Column elimination tree of AᴴA (without forming AᴴA)
@@ -163,7 +164,6 @@ function etree_ata(A::SparseMatrixCSC)
     end
     return parent
 end
-
 
 # ---------------------------------------------------------------------------
 # Zig elimination-tree symbolic reach of AᴴA (George & Heath 1980; Davis 2006)
@@ -232,7 +232,9 @@ end
 
 # Permute the rows of C: result[perm[i], j] = C[i, j].
 function _permute_rows(C::SparseMatrixCSC, perm::Vector{Int})
-    I = Int[]; J = Int[]; V = eltype(C)[]
+    I = Int[]
+    J = Int[]
+    V = eltype(C)[]
     @inbounds for j in 1:C.n, p in C.colptr[j]:(C.colptr[j + 1] - 1)
         push!(I, perm[C.rowval[p]])
         push!(J, j)
@@ -471,7 +473,7 @@ function qr_pinv(leftmost::Vector{Int}, parent::Vector{Int})
     free_pos = [k for k in 1:n if !used_pos[k]]
     idx = 1
     for p in free_pos
-        idx <= length(unassigned) && (pinv[unassigned[idx]] = p; idx += 1)
+        idx <= length(unassigned) && (pinv[unassigned[idx]]=p; idx += 1)
     end
     nextpos = n + 1
     for i in idx:length(unassigned)

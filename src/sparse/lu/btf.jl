@@ -116,8 +116,7 @@ function _btf(A::SparseMatrixCSC)
     n = size(A, 1)
     size(A, 2) == n || throw(DimensionMismatch("BTF requires a square matrix"))
     imatch, jmatch = _max_matching(A)
-    all(i -> i != 0, imatch) ||
-        throw(SingularException(0))
+    all(i -> i != 0, imatch) || throw(SingularException(0))
 
     # directed graph on columns: edge mc -> c for each nonzero A[i, c] where
     # mc = imatch[i] (the matched column of row i).
@@ -190,13 +189,17 @@ function _block_submatrix(B::SparseMatrixCSC, r::UnitRange{Int})
     w = length(r)
     f = first(r)
     l = last(r)
-    I = Int[]; J = Int[]; V = eltype(B)[]
+    I = Int[]
+    J = Int[]
+    V = eltype(B)[]
     @inbounds for j in r
         jj = j - f + 1
         for t in B.colptr[j]:(B.colptr[j + 1] - 1)
             i = B.rowval[t]
             if f <= i <= l
-                push!(I, i - f + 1); push!(J, jj); push!(V, B.nzval[t])
+                push!(I, i - f + 1)
+                push!(J, jj)
+                push!(V, B.nzval[t])
             end
         end
     end
@@ -247,17 +250,23 @@ function _structural_sym_deg(A::SparseMatrixCSC)
     deg = Vector{Int}(undef, n)
     w = 0
     @inbounds for j in 1:n
-        pa = cp[j]; pae = cp[j + 1] - 1
-        pb = atp[j]; pbe = atp[j + 1] - 1
+        pa = cp[j]
+        pae = cp[j + 1] - 1
+        pb = atp[j]
+        pbe = atp[j + 1] - 1
         last = 0
         dj = 0
         while pa <= pae || pb <= pbe
             if pb > pbe || (pa <= pae && rv[pa] < ati[pb])
-                r = rv[pa]; pa += 1
+                r = rv[pa]
+                pa += 1
             elseif pa > pae || ati[pb] < rv[pa]
-                r = ati[pb]; pb += 1
+                r = ati[pb]
+                pb += 1
             else
-                r = rv[pa]; pa += 1; pb += 1
+                r = rv[pa]
+                pa += 1
+                pb += 1
             end
             if r != last
                 w += 1
@@ -367,13 +376,19 @@ end
 # LU, `tol > 0`) keep the reference Gilbert–Peierls kernel.
 const _KLU_BLOCK_FRONTAL_MIN = 64
 
-function _klu_block_lu(Bkp::SparseMatrixCSC{T}, tol::Real,
-                      Bk::Union{Nothing,SparseMatrixCSC}=nothing,
-                      qb::Union{Nothing,Vector{Int}}=nothing) where {T}
+function _klu_block_lu(
+    Bkp::SparseMatrixCSC{T},
+    tol::Real,
+    Bk::Union{Nothing,SparseMatrixCSC}=nothing,
+    qb::Union{Nothing,Vector{Int}}=nothing,
+) where {T}
     n = size(Bkp, 1)
-    if tol <= 0 && Bk !== nothing && qb !== nothing &&
-       (T === Float64 || T === Float32) && size(Bk, 1) == n &&
-       _is_symmetric_roundoff(Bk)
+    if tol <= 0 &&
+        Bk !== nothing &&
+        qb !== nothing &&
+        (T === Float64 || T === Float32) &&
+        size(Bk, 1) == n &&
+        _is_symmetric_roundoff(Bk)
         # Symmetric positive-definite block: try the sparse Cholesky supernodal
         # backend with the block's column ordering, then split Lc·Lcᵀ into LU
         # factors of the already-column-permuted block `Bkp = Bk[:, qb]`.
@@ -422,8 +437,9 @@ structure. Within each BTF diagonal block:
   remains the BTF column permutation. Use a non-KLU LU method when an exact
   global `F.q == p` is required.
 """
-function klu_factor(A::SparseMatrixCSC, tol::Real, enabled::Bool, R, C;
-                    ordering=:amd, perm=nothing)
+function klu_factor(
+    A::SparseMatrixCSC, tol::Real, enabled::Bool, R, C; ordering=:amd, perm=nothing
+)
     A.dense && (A = SparseMatrixCSC(Matrix(A)))
     n = size(A, 1)
     size(A, 2) == n || throw(DimensionMismatch("LU requires a square matrix"))
@@ -451,8 +467,7 @@ end
 # (1-based `p[new] = old` on A's columns; `q` is the BTF column permutation so
 # B column `j` is original column `q[j]`). Returns `blkiq[k] = invperm(qb)`
 # where `qb` sequences block k's local columns by ascending position in `perm`.
-function _klu_block_custom(B::SparseMatrixCSC, blkrows, q::Vector{Int},
-                           perm::Vector{Int})
+function _klu_block_custom(B::SparseMatrixCSC, blkrows, q::Vector{Int}, perm::Vector{Int})
     n = size(B, 1)
     rank = invperm(perm) # rank[old_col] = position (1-based) in the user order
     blkiq = Vector{Vector{Int}}(undef, length(blkrows))
@@ -469,8 +484,7 @@ function _klu_block_custom(B::SparseMatrixCSC, blkrows, q::Vector{Int},
     return blkiq
 end
 
-function _klu_block_orders(B::SparseMatrixCSC, blkrows, q::Vector{Int},
-                           ordering, perm)
+function _klu_block_orders(B::SparseMatrixCSC, blkrows, q::Vector{Int}, ordering, perm)
     n = size(B, 1)
     ord, p = _normalize_order(ordering, perm, n)
     p !== nothing && return _klu_block_custom(B, blkrows, q, p)
@@ -499,13 +513,17 @@ function _klu_factorize(B::SparseMatrixCSC, p, q, blkrows, blkiq, tol, enabled, 
     end
 
     # strictly upper-block coupling (block(row) < block(col))
-    oI = Int[]; oJ = Int[]; oV = T[]
+    oI = Int[]
+    oJ = Int[]
+    oV = T[]
     @inbounds for j in 1:n
         kj = blkind[j]
         for t in B.colptr[j]:(B.colptr[j + 1] - 1)
             i = B.rowval[t]
             if blkind[i] < kj
-                push!(oI, i); push!(oJ, j); push!(oV, B.nzval[t])
+                push!(oI, i)
+                push!(oJ, j)
+                push!(oV, B.nzval[t])
             end
         end
     end
@@ -518,7 +536,7 @@ function _klu_factorize(B::SparseMatrixCSC, p, q, blkrows, blkiq, tol, enabled, 
         Bk = _block_submatrix(B, r)
         qb = invperm(blkiq[k])
         Bkp = _permute_columns(Bk, qb)
-        blocks[k] = _klu_block_lu(Bkp, tol, Bk, qb)
+        return blocks[k] = _klu_block_lu(Bkp, tol, Bk, qb)
     end
 
     return KluFactor{T}(n, blocks, p, q, invperm(q), blkrows, offB, blkiq, R, C)
@@ -540,11 +558,7 @@ diagonal block by ascending rank in `p`. The resolved per-block inverse orders
 are stored in the returned analysis (`an.blkiq`) and reused unchanged by every
 `klu_factorize(an, A)` call and `Refactorization(...; method=:klu)` plan.
 """
-function klu_analyze(
-    A::AbstractMatrix;
-    ordering=:amd,
-    perm=nothing,
-)
+function klu_analyze(A::AbstractMatrix; ordering=:amd, perm=nothing)
     S = A isa SparseMatrixCSC ? A : SparseMatrixCSC(A) # COV_EXCL_LINE
     S.dense && (S = SparseMatrixCSC(Matrix(S)))
     size(S, 1) == size(S, 2) || throw(DimensionMismatch("KLU requires a square matrix")) # COV_EXCL_LINE
@@ -555,10 +569,13 @@ end
 
 function _klu_validate_pattern(an::KluAnalysis, S::SparseMatrixCSC)
     size(S, 1) == size(S, 2) || throw(DimensionMismatch("KLU requires a square matrix"))
-    (length(S.colptr) == length(an.colptr) && S.colptr == an.colptr &&
-     S.rowval == an.rowval) || throw(
+    (
+        length(S.colptr) == length(an.colptr) &&
+        S.colptr == an.colptr &&
+        S.rowval == an.rowval
+    ) || throw(
         ArgumentError(
-            "KLU analysis pattern does not match the new matrix; call klu_analyze again after changing the sparsity pattern"
+            "KLU analysis pattern does not match the new matrix; call klu_analyze again after changing the sparsity pattern",
         ),
     )
     return nothing
@@ -570,8 +587,9 @@ end
 Numeric KLU factorization reusing the BTF + per-block orderings precomputed by
 `klu_analyze`. `scale` (KLU's default sum scaling) and `tol` mirror `lu`.
 """
-function klu_factorize(an::KluAnalysis, A::AbstractMatrix; tol::Real = 0.0,
-                       parallel = :auto, scale::Bool = true)
+function klu_factorize(
+    an::KluAnalysis, A::AbstractMatrix; tol::Real=0.0, parallel=:auto, scale::Bool=true
+)
     S = A isa SparseMatrixCSC ? A : SparseMatrixCSC(A)
     S.dense && (S = SparseMatrixCSC(Matrix(S)))
     _klu_validate_pattern(an, S)
@@ -582,8 +600,17 @@ function klu_factorize(an::KluAnalysis, A::AbstractMatrix; tol::Real = 0.0,
     else
         R = C = ones(T, size(S, 1))
     end
-    return _klu_factorize(_permute_rows_cols(S, an.p, an.q), an.p, an.q,
-                          an.blkrows, an.blkiq, tol, _resolve_parallel(parallel), R, C)
+    return _klu_factorize(
+        _permute_rows_cols(S, an.p, an.q),
+        an.p,
+        an.q,
+        an.blkrows,
+        an.blkiq,
+        tol,
+        _resolve_parallel(parallel),
+        R,
+        C,
+    )
 end
 
 # --- KLU solves ---------------------------------------------------------------
@@ -627,12 +654,14 @@ end
 function ldiv!(F::KluFactor, B::AbstractMatrix; parallel=:auto)
     enabled = _resolve_parallel(parallel)
     _parfor(1:size(B, 2), enabled) do c
-        ldiv!(F, view(B, :, c))
+        return ldiv!(F, view(B, :, c))
     end
     return B
 end
 
-Base.:\(F::KluFactor, b::AbstractVecOrMat; parallel=:auto) = ldiv!(F, _promote_rhs(F, b); parallel=parallel)
+function Base.:\(F::KluFactor, b::AbstractVecOrMat; parallel=:auto)
+    return ldiv!(F, _promote_rhs(F, b); parallel=parallel)
+end
 
 perm(F::KluFactor) = F.p
 q(F::KluFactor) = F.q

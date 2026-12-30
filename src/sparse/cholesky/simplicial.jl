@@ -60,8 +60,13 @@ function _simplicial_factorize(
     tol,
 )
     return _simplicial_factorize_idx(
-        style, Ap, sym, p, check, tol,
-        _simplicial_idx_type(size(Ap, 1), length(sym.Li), sym.colcount)
+        style,
+        Ap,
+        sym,
+        p,
+        check,
+        tol,
+        _simplicial_idx_type(size(Ap, 1), length(sym.Li), sym.colcount),
     )
 end
 

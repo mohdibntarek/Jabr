@@ -3,7 +3,9 @@
 # `SparseMatrixCSC` (the packed lower triangle, dense flag on) so the existing
 # SimplicialFactor type is reused unchanged and the solve dispatches to dense BLAS
 # triangular solves. `check` mirrors `cholesky!`.
-function dense_cholesky(Ap::SparseMatrixCSC, p::Vector{Int}, check::Bool = true, blas::Symbol = :auto) # COV_EXCL_LINE
+function dense_cholesky(
+    Ap::SparseMatrixCSC, p::Vector{Int}, check::Bool=true, blas::Symbol=:auto
+) # COV_EXCL_LINE
     n = size(Ap, 1) # COV_EXCL_LINE
     M = Matrix(Ap) # COV_EXCL_LINE
     _with_blas(() -> _blocked_chol_lower!(M, _NB_CHOL, check), _dense_blas_single(blas)) # COV_EXCL_LINE

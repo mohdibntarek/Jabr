@@ -69,7 +69,7 @@ function bunch_kaufman_ldlt(Ap::SparseMatrixCSC, sym::SymbolicFactor, p::Vector{
         rmax = zero(RT)
         for i in (k + 1):n
             t = abs(x[i])
-            t > rmax && (rmax = t; r = i)
+            t > rmax && (rmax=t; r=i)
         end
 
         need_2x2 = false
@@ -211,8 +211,9 @@ end
 #   entries of rows k+1 and r (`rowpos[i]` = the `Li` positions holding row i),
 #   then swaps the `rowcols`/`rowpos` lists wholesale — O(nnz of those two rows)
 #   rather than O(nnz(L)).
-function bunch_kaufman_reach_ldlt(Ap::SparseMatrixCSC, sym::SymbolicFactor, p::Vector{Int};
-                                  static_pivot::Bool = false)
+function bunch_kaufman_reach_ldlt(
+    Ap::SparseMatrixCSC, sym::SymbolicFactor, p::Vector{Int}; static_pivot::Bool=false
+)
     n = sym.n
     T = eltype(Ap)
     RT = typeof(real(zero(T)))
@@ -299,7 +300,7 @@ function bunch_kaufman_reach_ldlt(Ap::SparseMatrixCSC, sym::SymbolicFactor, p::V
             i = xpat[j]
             i > k || continue
             t = abs(x[i])
-            t > rmax && (rmax = t; r = i)
+            t > rmax && (rmax=t; r=i)
         end
 
         # Full 3-way Bunch–Kaufman selection: 1×1 at k, 1×1 at r, or 2×2 (k,r).
@@ -615,7 +616,13 @@ function inertia(F::LdltSimplicialFactor)
     p = n = z = 0
     for d in F.D
         r = real(d)
-        r > 0 ? (p += 1) : r < 0 ? (n += 1) : (z += 1)
+        if r > 0
+            (p += 1)
+        elseif r < 0
+            (n += 1)
+        else
+            (z += 1)
+        end
     end
     return (p, n, z)
 end
@@ -626,7 +633,13 @@ function inertia(F::LdltFactor)
         Ld = _diag_block(F, j)
         for k in 1:size(Ld, 1)
             r = real(Ld[k, k])
-            r > 0 ? (p += 1) : r < 0 ? (n += 1) : (z += 1)
+            if r > 0
+                (p += 1)
+            elseif r < 0
+                (n += 1)
+            else
+                (z += 1)
+            end
         end
     end
     return (p, n, z)

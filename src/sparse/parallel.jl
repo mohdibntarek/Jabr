@@ -81,13 +81,15 @@ end
 
 # The generic refusal for a device with no launcher; a GPU tier must extend
 # `_launch`/`_launch_chunks` (explicit opt-in, never a silent fallback).
-_device_launch_error(device) = throw(
-    ArgumentError(
-        "no kernel launcher for compute device $(typeof(device)); the CPU device " *
-        "is the default (`gpu_available() == false` here), and a GPU tier must " *
-        "opt in explicitly",
-    ),
-)
+function _device_launch_error(device)
+    return throw(
+        ArgumentError(
+            "no kernel launcher for compute device $(typeof(device)); the CPU device " *
+            "is the default (`gpu_available() == false` here), and a GPU tier must " *
+            "opt in explicitly",
+        ),
+    )
+end
 
 # ---------------------------------------------------------------------------
 # Nesting guard
@@ -120,9 +122,7 @@ and not already inside a parallel region); otherwise it runs a plain serial
 loop. `min_elems` skips threading for tiny index sets. An unsupported device
 refuses loudly.
 """
-function _parfor(
-    f::F, idx::I, enabled::Bool; min_elems::Int=0, device=nothing,
-) where {F,I}
+function _parfor(f::F, idx::I, enabled::Bool; min_elems::Int=0, device=nothing) where {F,I}
     # `nothing` (the default) is statically the CPU path, so hot kernels stay
     # type-stable; a caller opts into another device by passing it explicitly
     # (e.g. `device = current_device()`).
@@ -138,11 +138,13 @@ function _launch_cpu(f::F, idx::I, enabled::Bool; min_elems::Int=0) where {F,I}
     return _parfor_serial(f, idx)
 end
 
-_launch(::CPUDevice, f::F, idx::I, enabled::Bool; min_elems::Int=0) where {F,I} =
-    _launch_cpu(f, idx, enabled; min_elems=min_elems)
+function _launch(::CPUDevice, f::F, idx::I, enabled::Bool; min_elems::Int=0) where {F,I}
+    return _launch_cpu(f, idx, enabled; min_elems=min_elems)
+end
 
-_launch(device::AbstractComputeDevice, f, idx, enabled::Bool; min_elems::Int=0) =
-    _device_launch_error(device)
+function _launch(device::AbstractComputeDevice, f, idx, enabled::Bool; min_elems::Int=0)
+    return _device_launch_error(device)
+end
 
 # The threaded branch (atomics + try/finally) lives here: reverse-mode AD
 # (Mooncake) cannot differentiate try/finally or atomic (llvmcall) intrinsics,
@@ -200,7 +202,7 @@ end
 # may migrate. The chunk boundaries match `_nchunks` so a caller allocates exactly
 # `nt` scratch slots.
 function _parfor_chunks(
-    f::F, n::Int, enabled::Bool; min_elems::Int=0, device=nothing,
+    f::F, n::Int, enabled::Bool; min_elems::Int=0, device=nothing
 ) where {F}
     device === nothing && return _launch_chunks_cpu(f, n, enabled; min_elems=min_elems)
     return _launch_chunks(device, f, n, enabled; min_elems=min_elems)
@@ -215,11 +217,17 @@ function _launch_chunks_cpu(f::F, n::Int, enabled::Bool; min_elems::Int=0) where
     return nothing
 end
 
-_launch_chunks(::CPUDevice, f::F, n::Int, enabled::Bool; min_elems::Int=0) where {F} =
-    _launch_chunks_cpu(f, n, enabled; min_elems=min_elems)
+function _launch_chunks(
+    ::CPUDevice, f::F, n::Int, enabled::Bool; min_elems::Int=0
+) where {F}
+    return _launch_chunks_cpu(f, n, enabled; min_elems=min_elems)
+end
 
-_launch_chunks(device::AbstractComputeDevice, f, n, enabled::Bool; min_elems::Int=0) =
-    _device_launch_error(device)
+function _launch_chunks(
+    device::AbstractComputeDevice, f, n, enabled::Bool; min_elems::Int=0
+)
+    return _device_launch_error(device)
+end
 
 # The threaded branch (atomics + try/finally) lives here (see `_parfor_threaded`).
 # The raw `:static` schedule is not composable on Julia 1.12 (it aborts when a
@@ -232,7 +240,7 @@ function _parfor_chunks_threaded(f::F, n::Int, nt::Int) where {F} # COV_EXCL_LIN
             _run_threaded_region(nt) do t # COV_EXCL_LINE
                 lo = ((t - 1) * n) ÷ nt + 1
                 hi = (t * n) ÷ nt
-                f(t, lo, hi)
+                return f(t, lo, hi)
             end
         finally
             _leave_parallel!() # COV_EXCL_LINE
@@ -243,4 +251,3 @@ function _parfor_chunks_threaded(f::F, n::Int, nt::Int) where {F} # COV_EXCL_LIN
     f(1, 1, n) # COV_EXCL_LINE
     return nothing # COV_EXCL_LINE
 end
-
