@@ -40,16 +40,19 @@ a:hover { text-decoration-color:var(--accent); }
 .wordmark .glyph { font:600 1.9rem/1 var(--serif); color:var(--rain, var(--accent)); }
 .wordmark .name { font:600 1.6rem/1 var(--serif); letter-spacing:.01em; }
 .lede { max-width:45rem; text-align:center; text-wrap:balance; margin:.9rem 0 0; font:1.08rem/1.6 var(--serif); color:var(--mast-ink); opacity:.88; }
-.lang-row { display:flex; align-items:flex-end; justify-content:center; gap:1.1rem; margin-top:1.6rem; }
+.lang-row { display:flex; align-items:center; justify-content:center; gap:1.1rem; margin-top:1.6rem; }
 .lang-label { font-size:.72rem; font-weight:600; letter-spacing:.14em; text-transform:uppercase;
-  color:var(--mast-dim); padding-bottom:.7rem; }
+  color:var(--mast-dim); }
 .repo { color:var(--mast-ink); white-space:nowrap; font-weight:600;
   text-decoration-color:color-mix(in srgb, var(--mast-ink) 45%, transparent); }
 .repo:hover { color:#fff; text-decoration-color:#fff; }
 .repo svg { width:.95em; height:.95em; fill:currentColor; vertical-align:-.1em; margin-right:.3em; }
-.tabs { display:flex; gap:.35rem; flex-wrap:wrap; justify-content:center; }
-.tabs a { padding:.55rem 1.3rem .5rem; border-radius:.625rem .625rem 0 0; text-decoration:none;
-  font-weight:600; font-size:.92rem; color:var(--mast-dim); background:#24272d; }
+/* Two rows of six tabs, so all twelve language choices stay balanced. */
+.tabs { display:grid; grid-template-columns:repeat(6, minmax(0, 1fr)); gap:.4rem .35rem;
+  width:min(100%, 54rem); justify-content:center; }
+.tabs a { padding:.55rem .9rem .5rem; border-radius:.625rem; text-align:center;
+  text-decoration:none; font-weight:600; font-size:.92rem; color:var(--mast-dim);
+  background:#24272d; }
 .tabs a:hover { color:var(--mast-ink); }
 .tabs a.active { background:var(--paper); color:var(--ink); box-shadow:inset 0 .1875rem 0 var(--tab); }
 .tabs a small { font-weight:400; opacity:.7; margin-left:.35rem; }
@@ -67,6 +70,10 @@ a:hover { text-decoration-color:var(--accent); }
 .tab-go { --tab:#00add8; }
 .tab-rust { --tab:#dea584; }
 .tab-cpp { --tab:#659ad2; }
+.tab-csharp { --tab:#512bd4; }
+.tab-java { --tab:#ed8b00; }
+.tab-swift { --tab:#f05138; }
+.tab-fortran { --tab:#734f96; }
 
 /* Per-language theme: Julia purple, Zig orange, Python blue, TypeScript blue,
    R blue, Go cyan, Rust salmon and C++ blue. Only accents change (links,
@@ -77,6 +84,10 @@ body.lang-zig { --accent:#ff8a3d; --accent-2:#25170e; --rain:#ff7a1f; --rain-hea
 body.lang-python { --accent:#7fb3f0; --accent-2:#121b28; --rain:#4b8bbe; --rain-head:#dbeafe; }
 body.lang-r { --accent:#7fb0e8; --accent-2:#111a26; --rain:#276dc3; --rain-head:#d9e8fb; }
 body.lang-typescript { --accent:#6aa6f0; --accent-2:#101b2b; --rain:#3178c6; --rain-head:#dbeafe; }
+body.lang-csharp { --accent:#9b8cff; --accent-2:#151228; --rain:#512bd4; --rain-head:#e4ddff; }
+body.lang-java { --accent:#f0a34b; --accent-2:#251a0c; --rain:#ed8b00; --rain-head:#ffe8c7; }
+body.lang-swift { --accent:#ff7a66; --accent-2:#261310; --rain:#f05138; --rain-head:#ffd9d1; }
+body.lang-fortran { --accent:#b18ad6; --accent-2:#1b1424; --rain:#734f96; --rain-head:#eadcf7; }
 body.lang-go { --accent:#4cc9f0; --accent-2:#0e2027; --rain:#00add8; --rain-head:#d7f4ff; }
 body.lang-rust { --accent:#e6a17d; --accent-2:#261813; --rain:#dea584; --rain-head:#fff0e8; }
 body.lang-cpp { --accent:#6aa9e0; --accent-2:#101c2c; --rain:#00599c; --rain-head:#dbeafe; }
@@ -180,7 +191,7 @@ hr { border:0; border-top:1px solid var(--rule); margin:2.5rem 0; }
   .rail h2 { display:none; }
   .lede { font-size:.95rem; }
   .lang-row { flex-direction:column; align-items:center; gap:.5rem; }
-  .lang-label { padding-bottom:0; }
+  .tabs { grid-template-columns:repeat(2, minmax(0, 1fr)); width:100%; }
   .mast-inner, .page, .foot { padding-left:1.1rem; padding-right:1.1rem; }
   h1 { font-size:2rem; }
 }
@@ -199,7 +210,7 @@ hr { border:0; border-top:1px solid var(--rule); margin:2.5rem 0; }
 <a class="wordmark" href="overview.html"><span class="glyph">جبر</span><span class="name">Jabr</span></a>
 <p class="lede">A self-contained matrix algebra library, implemented independently in Julia and Zig with Python, R, TypeScript/JavaScript, Go, Rust and C++ bindings. <a class="repo" href="https://github.com/mohdibntarek/Jabr"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg>Source on GitHub</a></p>
 <div class="lang-row"><span class="lang-label">Choose your language</span>
-<nav class="tabs" aria-label="Language"><a href="../julia/factorizations.html" class="tab-julia" title="Read this in the Julia docs">Julia</a><a href="../zig/factorizations.html" class="tab-zig" title="Read this in the Zig docs">Zig</a><a href="../python/factorizations.html" class="tab-python" title="Read this in the Python docs">Python</a><a href="../typescript/factorizations.html" class="tab-typescript" title="Read this in the TypeScript docs">TypeScript</a><a href="../r/factorizations.html" class="tab-r" title="Read this in the R docs">R</a><a href="../go/factorizations.html" class="tab-go" title="Read this in the Go docs">Go</a><a href="../rust/factorizations.html" class="tab-rust" title="Read this in the Rust docs">Rust</a><a href="factorizations.html" class="tab-cpp active" aria-current="true">C++</a></nav>
+<nav class="tabs" aria-label="Language"><a href="../julia/factorizations.html" class="tab-julia" title="Read this in the Julia docs">Julia</a><a href="../zig/factorizations.html" class="tab-zig" title="Read this in the Zig docs">Zig</a><a href="../python/factorizations.html" class="tab-python" title="Read this in the Python docs">Python</a><a href="../typescript/factorizations.html" class="tab-typescript" title="Read this in the TypeScript docs">TypeScript</a><a href="../r/factorizations.html" class="tab-r" title="Read this in the R docs">R</a><a href="../go/factorizations.html" class="tab-go" title="Read this in the Go docs">Go</a><a href="../rust/factorizations.html" class="tab-rust" title="Read this in the Rust docs">Rust</a><a href="factorizations.html" class="tab-cpp active" aria-current="true">C++</a><a href="../csharp/factorizations.html" class="tab-csharp" title="Read this in the C# docs">C#</a><a href="../java/factorizations.html" class="tab-java" title="Read this in the Java docs">Java</a><a href="../swift/factorizations.html" class="tab-swift" title="Read this in the Swift docs">Swift</a><a href="../fortran/factorizations.html" class="tab-fortran" title="Read this in the Fortran docs">Fortran</a></nav>
 </div>
 </div></header>
 <div class="page">
