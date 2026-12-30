@@ -222,7 +222,7 @@ hr { border:0; border-top:1px solid var(--rule); margin:2.5rem 0; }
 /* Footer */
 .foot { max-width:77.5rem; margin:3rem auto 0; padding:0 2rem 3rem; font-family:var(--sans); }
 .pager { display:flex; justify-content:space-between; flex-wrap:wrap; gap:1rem; max-width:48.75rem; margin-left:calc(var(--rail-w) + var(--rail-gap)); }
-.pager a { display:block; width:fit-content; max-width:100%; padding:1rem 1.2rem; border:1px solid var(--rule); border-radius:.5rem;
+.pager a { display:block; width:fit-content; min-width:11.15rem; max-width:100%; padding:1rem 1.2rem; border:1px solid var(--rule); border-radius:.5rem;
   text-decoration:none; color:var(--ink); background:var(--paper-2); }
 .pager a:hover { border-color:var(--accent); }
 .pager a small { display:block; font-size:.72rem; letter-spacing:.1em; text-transform:uppercase;
