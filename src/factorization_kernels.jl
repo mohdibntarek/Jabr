@@ -100,8 +100,8 @@ end
 @inline _f_vsum(::Val{4}, v::NTuple{4,T}) where {T} = _f_sum4(v)
 @inline _f_vsum(::Val{8}, v::NTuple{8,T}) where {T} = _f_sum8(v)
 @inline _f_vsum(::Val{16}, v::NTuple{16,T}) where {T} = _f_sum16(v)
-@inline _f_vswap(::Val{W}, v::NTuple{N,R}) where {W,N,R} =
-    ntuple(i -> v[isodd(i) ? i + 1 : i - 1], Val(N))
+@inline _f_vswap(::Val{W}, v::NTuple{W,Any}) where {W} =
+    ntuple(i -> v[isodd(i) ? i + 1 : i - 1], Val(W))
 @inline _f_vsign(::Val{W}, ::Type{R}) where {W,R} =
     ntuple(i -> isodd(i) ? one(R) : -one(R), Val(W))
 
@@ -2678,34 +2678,16 @@ end
     return nothing
 end
 
-function _f_householder_col!(x::Ptr{T}, len::Int) where {T}
+# Reductions used by the Householder generator.  BLAS scalar types read
+# complex values as interleaved real parts so the loops vectorize; other
+# types use the generic per-element loops.
+@inline _f_hh_simd(::Type{T}) where {T} =
+    T === Float64 || T === Float32 || T === ComplexF64 || T === ComplexF32
+
+@inline function _f_hh_maxabs(x::Ptr{T}, len::Int) where {T}
     R = _real_type(T)
-    if T === Float64 || T === Float32 || T === ComplexF64 || T === ComplexF32
-        isc = T <: Complex
-        cnt = isc ? 2 * len : len
-        xp = reinterpret(Ptr{R}, x)
-        scale = _f_maxabs_real_parts(xp, cnt)
-        if iszero(scale)
-            return _fg(x, 0), zero(T)
-        end
-        ss = _f_scaled_sumsq_real_parts(xp, cnt, scale)
-        nrm = scale * sqrt(ss)
-        alpha = _fg(x, 0)
-        aabs = abs(alpha)
-        nrmT = _f_to_T(T, nrm)
-        sigma = iszero(aabs) ? -nrmT : -(alpha / aabs) * nrmT
-        beta = alpha - sigma
-        _fs!(x, 0, one(T))
-        if len > 1
-            _f_scale_by_inv!(_fpadd(x, 1), beta, len - 1)
-        end
-        vv = one(R)
-        if len > 1
-            tailcnt = isc ? 2 * (len - 1) : (len - 1)
-            tailp = isc ? _fpadd(xp, 2) : _fpadd(xp, 1)
-            vv += _f_sum_abs2_real_parts(tailp, tailcnt)
-        end
-        return sigma, _f_to_T(T, 2 / vv)
+    if _f_hh_simd(T)
+        return _f_maxabs_real_parts(reinterpret(Ptr{R}, x), T <: Complex ? 2 * len : len)
     end
     scale = zero(R)
     @inbounds for i in 0:(len - 1)
@@ -2714,31 +2696,55 @@ function _f_householder_col!(x::Ptr{T}, len::Int) where {T}
             scale = a
         end
     end
+    return scale
+end
+
+@inline function _f_hh_scaled_sumsq(x::Ptr{T}, len::Int, scale) where {T}
+    if _f_hh_simd(T)
+        R = _real_type(T)
+        cnt = T <: Complex ? 2 * len : len
+        return _f_scaled_sumsq_real_parts(reinterpret(Ptr{R}, x), cnt, scale)
+    end
+    return _f_scaled_sumsq(x, len, scale)
+end
+
+@inline function _f_hh_sum_abs2(x::Ptr{T}, len::Int) where {T}
+    R = _real_type(T)
+    if _f_hh_simd(T)
+        cnt = T <: Complex ? 2 * len : len
+        return _f_sum_abs2_real_parts(reinterpret(Ptr{R}, x), cnt)
+    end
+    ss = zero(R)
+    @inbounds for i in 0:(len - 1)
+        ss += _f_abs2(unsafe_load(x, i + 1))
+    end
+    return ss
+end
+
+function _f_householder_col!(x::Ptr{T}, len::Int) where {T}
+    R = _real_type(T)
+    scale = _f_hh_maxabs(x, len)
     if iszero(scale)
         # No reflection (tau = 0); keep the diagonal as LAPACK xLARFG does
         # (beta = alpha), so a NaN (which never raises `scale`) survives
         # into R instead of being replaced by 0.
         return _fg(x, 0), zero(T)
     end
-    ss = _f_scaled_sumsq(x, len, scale)
-    nrm = scale * sqrt(ss)
+    # An Inf entry has an Inf norm (Inf/Inf in the scaled sum would make it
+    # NaN), matching `_f_col_norm`.
+    nrm = isinf(scale) ? scale : scale * sqrt(_f_hh_scaled_sumsq(x, len, scale))
     alpha = _fg(x, 0)
     aabs = abs(alpha)
     nrmT = _f_to_T(T, nrm)
     sigma = iszero(aabs) ? -nrmT : -(alpha / aabs) * nrmT
     beta = alpha - sigma
     _fs!(x, 0, one(T))
-    if len > 1
-        _f_scale_by_inv!(_fpadd(x, 1), beta, len - 1)
-    end
     vv = one(R)
     if len > 1
-        @inbounds for i in 1:(len - 1)
-            vv += _f_abs2(unsafe_load(x, i + 1))
-        end
+        _f_scale_by_inv!(_fpadd(x, 1), beta, len - 1)
+        vv += _f_hh_sum_abs2(_fpadd(x, 1), len - 1)
     end
-    tau = _f_to_T(T, 2 / vv)
-    return sigma, tau
+    return sigma, _f_to_T(T, 2 / vv)
 end
 
 function _f_apply_reflector_cols!(

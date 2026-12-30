@@ -510,14 +510,19 @@ end
     # A complex entry with one NaN component still contributes its other
     # component to the reflector scale, so the NaN propagates through the
     # reflector (SIMD and generic-scalar paths agree).
-    for piv in (false, true)
-        Aq = ComplexF64[complex(NaN, 1) 1; 0 1]
+    for piv in (false, true), z in (complex(NaN, 1), complex(1, NaN))
+        Aq = ComplexF64[z 1; 0 1]
         Fq = Jabr.qr(wrap(fam, Aq); pivot=piv)
         @test any(isnan, Matrix(Fq.R))
         if fam === Julia
             Fb = Jabr.qr(wrap(fam, Complex{BigFloat}.(Aq)); pivot=piv)
             @test isnan.(Matrix(Fb.R)) == isnan.(Matrix(Fq.R))
         end
+    end
+    # An Inf below the diagonal gives an infinite (not NaN) reflector norm.
+    for Tq in (Float64, ComplexF64), piv in (false, true)
+        Rinf = Matrix(Jabr.qr(wrap(fam, Tq[2 1; Inf 1]); pivot=piv).R)
+        @test isinf(Rinf[1, 1])
     end
     # Integer matrices (Julia family only; Zig matrices are float-only)
     # solve in floating point (no InexactError).

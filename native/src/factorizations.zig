@@ -11,9 +11,12 @@ const blas3_config = @import("blas3_config.zig");
 
 inline fn factAbsMax(comptime T: type, x: T) FactorOps(T).RealScalar {
     if (T == jabr.ComplexF64 or T == jabr.ComplexF32) {
+        // A NaN component never wins, so the other component still counts
+        // (matching the SIMD real-part reductions).
         const ar = @abs(x.re);
         const ai = @abs(x.im);
-        return if (ar > ai) ar else ai;
+        const m = if (ar > 0) ar else 0;
+        return if (ai > m) ai else m;
     }
     if (@typeInfo(T) == .float) return @abs(x);
     return FactorOps(T).absVal(x);
@@ -1239,8 +1242,13 @@ fn householderColFast(comptime T: type, x: [*]T, len: usize) struct { sigma: T, 
         // into R instead of being replaced by 0.
         return .{ .sigma = x[0], .tau = ops.zero() };
     }
-    const ss = factScaledSumSq(T, x, len, scale);
-    const nrm = Rops.mul(scale, Rops.sqrtVal(ss));
+    // An Inf entry has an Inf norm (Inf/Inf in the scaled sum would make it
+    // NaN), matching the column-norm helpers.
+    const scale_inf = comptime (@typeInfo(ops.RealScalar) == .float);
+    const nrm = if (scale_inf and std.math.isInf(scale))
+        scale
+    else
+        Rops.mul(scale, Rops.sqrtVal(factScaledSumSq(T, x, len, scale)));
     const alpha = x[0];
     const aabs = ops.absVal(alpha);
     const sigma = if (Rops.isZero(aabs))
