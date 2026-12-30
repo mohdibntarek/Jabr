@@ -1,6 +1,6 @@
 #!/usr/bin/env julia
-# Compare Jabr's BLAS-3 kernels (Julia and Zig) with permissively licensed
-# matmul/BLAS-3 libraries under one protocol. Benchmark-only: none of these
+# Compare Jabr's BLAS-3 kernels (Julia and Zig) with other matmul/BLAS-3
+# libraries (permissively licensed ones, plus Intel MKL) under one protocol. Benchmark-only: none of these
 # libraries is a dependency of Jabr itself.
 #
 # Setup (once, from the repository root):
@@ -30,7 +30,7 @@ using LinearAlgebra
 using Libdl
 using Printf
 using Jabr.JuliaBlas3
-using blis_jll, blasfeo_jll, oneDNN_jll, XNNPACK_jll, PThreadPool_jll
+using blis_jll, MKL_jll, blasfeo_jll, oneDNN_jll, XNNPACK_jll, PThreadPool_jll
 using CompilerSupportLibraries_jll
 using Octavian
 using LoopVectorization, Tullio
@@ -287,15 +287,19 @@ function openblas(::Type{T}, c::Case, P, t) where {T}
     end
 end
 
-# --- BLIS (blis_jll, ILP64 BLAS interface): column-major --------------------
+# --- ILP64 Fortran BLAS: BLIS (blis_jll) and MKL (MKL_jll), column-major ----
+# Both export the 64-bit-integer Fortran interface (BLIS as `dgemm_64_`, MKL as
+# `dgemm_64`); one generated set of wrappers per library feeds `ilp64_blas`.
 const libblis = blis_jll.blis_path
-for (T, g, s, tr) in (
-    (Float64, :dgemm_64_, :dsyrk_64_, :dtrsm_64_),
-    (Float32, :sgemm_64_, :ssyrk_64_, :strsm_64_),
-)
+const libmkl = MKL_jll.libmkl_rt
+for (pfx, lib, sfx) in ((:blis, libblis, "_64_"), (:mkl, libmkl, "_64")),
+    (T, ch) in ((Float64, "d"), (Float32, "s"))
+
+    g, s, tr = (Symbol(ch, op, sfx) for op in ("gemm", "syrk", "trsm"))
+    gemm!, syrk!, trsm! = (Symbol(pfx, op) for op in (:_gemm!, :_syrk!, :_trsm!))
     @eval begin
-        blis_gemm!(ta, tb, m, n, k, alpha::$T, A, lda, B, ldb, beta::$T, C, ldc) = ccall(
-            ($(QuoteNode(g)), libblis),
+        $gemm!(ta, tb, m, n, k, alpha::$T, A, lda, B, ldb, beta::$T, C, ldc) = ccall(
+            ($(QuoteNode(g)), $lib),
             Cvoid,
             (
                 Ref{UInt8},
@@ -330,8 +334,8 @@ for (T, g, s, tr) in (
             1,
             1,
         )
-        blis_syrk!(uplo, tr, n, k, alpha::$T, A, lda, beta::$T, C, ldc) = ccall(
-            ($(QuoteNode(s)), libblis),
+        $syrk!(uplo, tr, n, k, alpha::$T, A, lda, beta::$T, C, ldc) = ccall(
+            ($(QuoteNode(s)), $lib),
             Cvoid,
             (
                 Ref{UInt8},
@@ -360,8 +364,8 @@ for (T, g, s, tr) in (
             1,
             1,
         )
-        blis_trsm!(side, uplo, ta, diag, m, n, alpha::$T, A, lda, B, ldb) = ccall(
-            ($(QuoteNode(tr)), libblis),
+        $trsm!(side, uplo, ta, diag, m, n, alpha::$T, A, lda, B, ldb) = ccall(
+            ($(QuoteNode(tr)), $lib),
             Cvoid,
             (
                 Ref{UInt8},
@@ -399,57 +403,33 @@ for (T, g, s, tr) in (
     end
 end
 blis_threads!(t) = ccall((:bli_thread_set_num_threads, libblis), Cvoid, (Int64,), t)
+mkl_threads!(t) = ccall((:MKL_Set_Num_Threads, libmkl), Cvoid, (Cint,), t)
 
 function blis(::Type{T}, c::Case, P, t) where {T}
-    prep = () -> blis_threads!(t)
-    rel = () -> blis_threads!(1)
+    return ilp64_blas(T, c, P, t, blis_gemm!, blis_syrk!, blis_trsm!, blis_threads!)
+end
+function mkl(::Type{T}, c::Case, P, t) where {T}
+    return ilp64_blas(T, c, P, t, mkl_gemm!, mkl_syrk!, mkl_trsm!, mkl_threads!)
+end
+
+function ilp64_blas(::Type{T}, c::Case, P, t, gemm!, syrk!, trsm!, threads!) where {T}
+    prep = () -> threads!(t)
+    rel = () -> threads!(1)
     m, n, k = c.m, c.n, c.k
     if c.op in (:gemm_nn, :gemm_nt)
         A, B = P.A, P.B
         C = zeros(T, m, n)
         call = if c.op == :gemm_nn
-            (
-                () -> blis_gemm!(
-                    UInt8('N'),
-                    UInt8('N'),
-                    m,
-                    n,
-                    k,
-                    one(T),
-                    A,
-                    m,
-                    B,
-                    k,
-                    zero(T),
-                    C,
-                    m,
-                )
-            )
+            (() -> gemm!(UInt8('N'), UInt8('N'), m, n, k, one(T), A, m, B, k, zero(T), C, m))
         else
-            (
-                () -> blis_gemm!(
-                    UInt8('N'),
-                    UInt8('T'),
-                    m,
-                    n,
-                    k,
-                    one(T),
-                    A,
-                    m,
-                    B,
-                    n,
-                    zero(T),
-                    C,
-                    m,
-                )
-            )
+            (() -> gemm!(UInt8('N'), UInt8('T'), m, n, k, one(T), A, m, B, n, zero(T), C, m))
         end
         return Runner(call, noop, (i, j) -> C[i, j]; prepare=prep, release=rel)
     elseif c.op == :syrk_lower
         A = P.A
         C = zeros(T, n, n)
         return Runner(
-            () -> blis_syrk!(UInt8('L'), UInt8('N'), n, k, one(T), A, n, zero(T), C, n),
+            () -> syrk!(UInt8('L'), UInt8('N'), n, k, one(T), A, n, zero(T), C, n),
             noop,
             (i, j) -> C[i, j];
             prepare=prep,
@@ -461,9 +441,7 @@ function blis(::Type{T}, c::Case, P, t) where {T}
         X = copy(X0)
         ul = UInt8(c.op == :trsm_lower ? 'L' : 'U')
         return Runner(
-            () -> blis_trsm!(
-                UInt8('L'), ul, UInt8('N'), UInt8('N'), m, n, one(T), Tm, m, X, m
-            ),
+            () -> trsm!(UInt8('L'), ul, UInt8('N'), UInt8('N'), m, n, one(T), Tm, m, X, m),
             () -> copyto!(X, X0),
             (i, j) -> X[i, j];
             prepare=prep,
@@ -1043,6 +1021,7 @@ const INPROCESS = [
     ("Jabr (Julia)", jabr_julia),
     ("OpenBLAS", openblas),
     ("BLIS", blis),
+    ("MKL", mkl),
     ("BLASFEO", blasfeo),
     ("Octavian", octavian),
     ("Tullio", tullio),
@@ -1227,6 +1206,7 @@ function versions()
         "Jabr (Zig)" => "this repository",
         "OpenBLAS" => openblas_version(),
         "BLIS" => string(pkgversion(blis_jll)),
+        "MKL" => string(pkgversion(MKL_jll)),
         "BLASFEO" => string(pkgversion(blasfeo_jll)),
         "Octavian" => string(pkgversion(Octavian)),
         "Tullio" => string(pkgversion(Tullio)),

@@ -1,5 +1,69 @@
 # Benchmarking
 
+## Summary
+
+Speed of Jabr and every compared library relative to a reference on the same
+case: OpenBLAS for the BLAS-3 kernels (`gemm`, `syrk`, `trsm`), and LAPACK
+(LinearAlgebra's default, the one bundled with OpenBLAS) for the dense
+factorizations (Cholesky, LDLᵀ, LU, QR, pivoted QR, LQ). Bars to the right of
+1× are faster than the reference. Pick the suite, thread count and element type
+above the chart; hover a bar or cell for the per-case numbers.
+
+[[benchmark-widget]]
+
+Each machine that has recorded a run can be picked from the **Machine** menu;
+the most recent run is shown by default. Under the controls are the machine
+(CPU, cores, caches, SIMD extensions, memory, OS and architecture) and the Jabr
+commit the run measured, with that commit's date. Every run's raw TSVs and full
+per-case tables (`tables.md`) are in
+[`benchmark/compare/results/`](https://github.com/mohdibntarek/Jabr/tree/main/benchmark/compare/results).
+These are timings from a single run per configuration, so treat differences
+under about 10% as ties.
+
+### Recording a run and adding a machine
+
+The summary compares Jabr (Julia and Zig) with OpenBLAS, MKL, BLIS, BLASFEO,
+Octavian, Tullio, oneDNN, XNNPACK, libxsmm and faer for BLAS-3, and with
+LAPACK, MKL, RecursiveFactorization and faer for the dense factorizations.
+`benchmark/compare/record.jl` runs both comparisons with the standard settings
+and stores the run under `results/<machine>/<run date>-<commit>/`:
+
+| File | Contents |
+|---|---|
+| `run.toml` | machine (CPU, LLVM target, physical cores, hardware threads, sockets, clock, caches, SIMD, memory, OS name and version, kernel, architecture), Jabr commit and commit date, whether the tree had local changes, Julia/Zig/Rust versions, settings |
+| `blas.tsv` | BLAS-3 results (`compare.jl --out`) |
+| `factorizations.tsv` | factorization results (`bench_dense_factorizations.jl --out`) |
+| `tables.md` | both harnesses' Markdown tables |
+
+It then runs `summarize.jl`, which regenerates `results/index.json` (every run
+on every machine, with its files), `results/summary.json` (this page's chart:
+the latest full run of each machine) and the README figure (the latest run
+overall). Nothing personally identifying is recorded: only hardware and OS
+facts, the commit and toolchain versions. Harness output is scrubbed of the
+home directory and user name, and the run is rejected if any remain. To add a
+machine, record a run on it and open a pull request with the new run directory
+and the regenerated files:
+
+```sh
+export JABR_ZIG=/path/to/zig-0.17   # Jabr (Zig) runner
+cd native && zig build lib -Doptimize=ReleaseFast -Dtypes=f32,f64,c32,c64 && cd ..
+julia --startup-file=no --project=. -e 'using Pkg; Pkg.instantiate()'
+julia --startup-file=no --project=benchmark/compare -e 'using Pkg; Pkg.instantiate()'
+julia --startup-file=no benchmark/compare/record.jl --label="AMD Ryzen 9 7950X (desktop)"
+```
+
+`--machine=<id>` overrides the directory name (default: a slug of the CPU
+model; pass a distinct one when two machines share a CPU), `--threads=1,4`
+the thread counts, `--candidates=...` the factorization competitors, and
+`--quick` runs tiny sizes as a smoke test (listed in `index.json`, never
+summarized). Run on an otherwise idle machine on AC power. faer needs a Rust
+toolchain (its runners are built on first use from
+`benchmark/compare/faer_bench`); libxsmm runs only when `JABR_LIBXSMM` points
+at a `libxsmm.so`; MKL is x86-only. faer has no LQ and RecursiveFactorization
+only provides LU on real types, so those libraries are averaged over the
+kernels they have. `julia --startup-file=no benchmark/compare/summarize.jl`
+regenerates the summary files from the recorded runs at any time.
+
 ## Running
 
 Build the native Zig benchmark binary, then run the combined Julia/Zig/OpenBLAS
