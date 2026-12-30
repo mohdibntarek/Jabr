@@ -92,6 +92,7 @@ blockquote { margin:1rem 0; padding:.4rem 1rem; border-left:4px solid var(--bord
 <div class="nav-sub">Core API</div>
 <a href="matrices.html">Matrices, vectors and views</a>
 <a href="operations.html">Operations</a>
+<a href="factorizations.html">Dense factorizations</a>
 <div class="nav-sub">Reference</div>
 <a href="sugar.html">Explicit BLAS calls</a>
 <a href="low-level.html" class="active">Low-level kernels</a>
@@ -171,7 +172,7 @@ blockquote { margin:1rem 0; padding:.4rem 1rem; border-left:4px solid var(--bord
 <p>Zig&#39;s <code>Blas3&#40;T&#41;</code> <code>MR</code>/<code>NR</code>/<code>KC</code>/<code>MC</code>/<code>NC</code> are derived from the build target, so their values depend on the CPU.</p>
 <h2 id="current-limits">Current limits</h2>
 <ul>
-<li><p>LAPACK/factorization routines &#40;Cholesky, LU, QR, …&#41; are intentionally outside this BLAS-3 kernel layer.</p>
+<li><p>Dense factorizations &#40;Cholesky, LDLᵀ, LU, QR, LQ&#41; are a layer above these kernels and live in the dedicated factorization guide; LAPACK is never called.</p>
 </li>
 <li><p>Zig <code>f32</code>/<code>f64</code> and complex types use <code>@Vector</code> microkernels; generic scalar types use the scalar microkernel.</p>
 </li>

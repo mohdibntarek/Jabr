@@ -92,6 +92,7 @@ blockquote { margin:1rem 0; padding:.4rem 1rem; border-left:4px solid var(--bord
 <div class="nav-sub">Core API</div>
 <a href="matrices.html">Matrices and views</a>
 <a href="operations.html">Operations</a>
+<a href="factorizations.html">Dense factorizations</a>
 <div class="nav-sub">Reference</div>
 <a href="sugar.html" class="active">Explicit BLAS calls</a>
 <a href="blas.html">Jabr.BLAS</a>
@@ -110,7 +111,7 @@ blockquote { margin:1rem 0; padding:.4rem 1rem; border-left:4px solid var(--bord
 <main>
 <div class="markdown"><h1 id="explicit-blas-calls">Explicit BLAS calls</h1>
 <p>The BLAS-3 sugar provides one function per BLAS-3 operation &#40;<code>gemm&#33;</code>, <code>syrk&#33;</code>, <code>trsm&#33;</code>, ...&#41; with keyword options. It accepts any <code>AbstractMatrix</code> in Julia. The structure-aware API &#40;<code>*</code>, <code>mul&#33;</code>, <code>ldiv&#33;</code>, views and packed matrices&#41; is described in <a href="matrices.html">Matrices and views</a> and <a href="operations.html">Operations and LinearAlgebra</a>; it is built on these functions. For direct control of flat buffers and leading dimensions, see <a href="low-level.html">Low-level kernels</a>.</p>
-<p>The sugar adds no copies for supported Julia layouts. LAPACK and dense factorizations are out of scope.</p>
+<p>The sugar adds no copies for supported Julia layouts. LAPACK is never called; dense factorizations live in the dedicated factorization guide.</p>
 <p><code>using Jabr</code> exports the matrix API. The low-level row-major kernels remain available under <code>Jabr.JuliaBlas3</code>.</p>
 <h2 id="mutating-functions">Mutating functions</h2>
 <pre><code class="language-julia"><span class="hl-fn">gemm!</span>(C, A, B; alpha=<span class="hl-fn">one</span>(<span class="hl-fn">eltype</span>(C)), beta=<span class="hl-fn">zero</span>(<span class="hl-fn">eltype</span>(C)), threads=BLAS.<span class="hl-fn">get_num_threads</span>(), ws=<span class="hl-keyword">nothing</span>)
@@ -171,7 +172,7 @@ X = <span class="hl-fn">copy</span>(B); L = [<span class="hl-number">2.0</span> 
 <span class="hl-fn">trsm!</span>(L, X; side=:L, uplo=:L)          <span class="hl-comment"># solve L * X = B in place</span></code></pre>
 </div>
 <nav class="pager" aria-label="Guide pages">
-<a class="prev" href="operations.html">← Operations</a>
+<a class="prev" href="factorizations.html">← Dense factorizations</a>
 <a class="next" href="blas.html">Jabr.BLAS →</a>
 </nav>
 

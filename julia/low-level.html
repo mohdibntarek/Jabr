@@ -92,6 +92,7 @@ blockquote { margin:1rem 0; padding:.4rem 1rem; border-left:4px solid var(--bord
 <div class="nav-sub">Core API</div>
 <a href="matrices.html">Matrices and views</a>
 <a href="operations.html">Operations</a>
+<a href="factorizations.html">Dense factorizations</a>
 <div class="nav-sub">Reference</div>
 <a href="sugar.html">Explicit BLAS calls</a>
 <a href="blas.html">Jabr.BLAS</a>
@@ -156,7 +157,7 @@ blockquote { margin:1rem 0; padding:.4rem 1rem; border-left:4px solid var(--bord
 </ul>
 <h2 id="current-limits">Current limits</h2>
 <ul>
-<li><p>LAPACK/factorization routines &#40;Cholesky, LU, QR, …&#41; are intentionally outside this BLAS-3 kernel layer.</p>
+<li><p>Dense factorizations &#40;Cholesky, LDLᵀ, LU, QR, LQ&#41; are a layer above these kernels and live in the dedicated factorization guide; LAPACK is never called.</p>
 </li>
 <li><p>Julia <code>Float32</code>/<code>Float64</code>/<code>ComplexF32</code>/<code>ComplexF64</code> use packed SIMD when every buffer has unit stride &#40;a <code>Vector</code>, or a unit-stride view of an <code>Array</code>&#41;; strided views, other <code>AbstractVector</code>s, and other element types use the generic scalar fallback.</p>
 </li>

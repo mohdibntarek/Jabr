@@ -116,6 +116,8 @@ blockquote { margin:1rem 0; padding:.4rem 1rem; border-left:4px solid var(--bord
 </li>
 <li><p><a href="julia/operations.html">Operations and LinearAlgebra</a>: <code>*</code>, <code>\</code>, <code>/</code>, in-place updates, backend/thread selection, and optional <code>LinearAlgebra</code> integration.</p>
 </li>
+<li><p><a href="julia/factorizations.html">Dense factorizations</a>: Cholesky, LDLᵀ, LU, QR and LQ factors, accessors, solves, reconstruction and determinants.</p>
+</li>
 <li><p><a href="julia/sugar.html">Explicit BLAS calls</a>: <code>gemm&#33;</code>, <code>syrk&#33;</code>, <code>trsm&#33;</code>, and friends with keyword options.</p>
 </li>
 <li><p><a href="julia/blas.html"><code>Jabr.BLAS</code> reference</a>: a drop-in for <code>LinearAlgebra.BLAS</code>, levels 1–3.</p>
@@ -132,6 +134,8 @@ blockquote { margin:1rem 0; padding:.4rem 1rem; border-left:4px solid var(--bord
 <li><p><a href="zig/matrices.html">Matrices, vectors and views</a>: scalar types, dense matrix types, zero-copy views, vectors, and packed matrices.</p>
 </li>
 <li><p><a href="zig/operations.html">Operations</a>: <code>mul</code>, <code>ldiv</code>, <code>mulVec</code>, rank updates, and the BLAS-named functions.</p>
+</li>
+<li><p><a href="zig/factorizations.html">Dense factorizations</a>: generic Zig Cholesky, LDLᵀ, LU, QR and LQ on strided descriptors, with 0/1-based pivot arrays.</p>
 </li>
 <li><p><a href="zig/sugar.html">Explicit BLAS calls</a>: the <code>MatrixView</code>-based <code>gemm</code>, <code>syrk</code>, <code>trsm</code>, and <code>trmm</code> sugar.</p>
 </li>
@@ -151,6 +155,8 @@ blockquote { margin:1rem 0; padding:.4rem 1rem; border-left:4px solid var(--bord
 <li><p><strong>Structured operands</strong>: triangular, symmetric, and Hermitian views and packed storage for all three.</p>
 </li>
 <li><p><strong>Familiar APIs</strong>: <code>*</code>, <code>\</code>, <code>/</code>, <code>mul&#33;</code>, <code>lmul&#33;</code>, <code>ldiv&#33;</code>, and <code>rdiv&#33;</code> in Julia; <code>mul</code>, <code>ldiv</code>, <code>mulVec</code>, and BLAS-named functions in Zig.</p>
+</li>
+<li><p><strong>Dense factorizations</strong>: Cholesky, LDLᵀ &#40;Bunch–Kaufman&#41;, LU, QR &#40;including column pivoting&#41; and LQ with solves and reconstruction in both backends.</p>
 </li>
 <li><p><strong>Optional <code>LinearAlgebra</code> integration</strong> in Julia and a full <code>Jabr.BLAS</code> drop-in.</p>
 </li>

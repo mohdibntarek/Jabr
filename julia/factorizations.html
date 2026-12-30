@@ -1,0 +1,194 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Dense factorizations — Jabr docs</title>
+<style>:root { color-scheme: light dark; --bg:#ffffff; --fg:#1f2328; --muted:#59636e;
+  --accent:#0969da; --border:#d0d7de; --code:#f6f8fa; --side:#f6f8fa;
+  --hl-comment:#59636e; --hl-string:#0a3069; --hl-keyword:#cf222e;
+  --hl-type:#953800; --hl-fn:#8250df; --hl-number:#0550ae;
+  --hl-macro:#116329; --hl-variable:#0550ae; }
+@media (prefers-color-scheme: dark) { :root { --bg:#0d1117; --fg:#e6edf3;
+  --muted:#8b949e; --accent:#58a6ff; --border:#30363d; --code:#161b22;
+  --side:#010409;
+  --hl-comment:#8b949e; --hl-string:#a5d6ff; --hl-keyword:#ff7b72;
+  --hl-type:#ffa657; --hl-fn:#d2a8ff; --hl-number:#79c0ff;
+  --hl-macro:#7ee787; --hl-variable:#79c0ff; } }
+* { box-sizing: border-box; }
+body { margin:0; font: 16px/1.6 -apple-system,BlinkMacSystemFont,"Segoe UI",
+  Helvetica,Arial,sans-serif; background:var(--bg); color:var(--fg); }
+.layout { display:grid; grid-template-columns: 250px minmax(0, 1fr); min-height:100vh; }
+nav.sidebar { background:var(--side); border-right:1px solid var(--border);
+  padding:1.25rem 1rem; position:sticky; top:0; align-self:start; height:100vh; overflow:auto; }
+nav.sidebar h1 { font-size:1.15rem; margin:0 0 .25rem; }
+nav.sidebar p { color:var(--muted); font-size:.82rem; margin:0 0 1rem; }
+nav.sidebar a { display:block; padding:.32rem .55rem; margin:.12rem 0;
+  border-radius:6px; color:var(--fg); text-decoration:none; font-size:.94rem; }
+nav.sidebar a:hover { background:var(--border); }
+nav.sidebar a.active { background:var(--accent); color:#fff; font-weight:600; }
+nav.sidebar a.source { margin-top:1rem; border-top:1px solid var(--border);
+  border-radius:0; padding-top:.75rem; color:var(--muted); }
+.lang-switch { display:flex; gap:.25rem; padding:.2rem; margin:0 0 .65rem;
+  background:var(--bg); border:1px solid var(--border); border-radius:8px; }
+nav.sidebar .lang-switch a { flex:1; text-align:center; margin:0; padding:.3rem .4rem;
+  font-size:.86rem; font-weight:600; border-radius:6px; color:var(--muted); }
+nav.sidebar .lang-switch a:hover { background:var(--border); color:var(--fg); }
+nav.sidebar .lang-switch a.active { background:var(--accent); color:#fff; }
+.nav-group { margin-top:.75rem; padding-top:.65rem; border-top:1px solid var(--border); }
+.nav-label { font-size:.72rem; font-weight:700; letter-spacing:.04em;
+  text-transform:uppercase; color:var(--muted); padding:0 .55rem .2rem; }
+.nav-sub { font-size:.75rem; font-weight:600; color:var(--muted); padding:.45rem .55rem .1rem; }
+.pager { display:flex; justify-content:space-between; gap:1rem; margin-top:2.5rem;
+  padding-top:1rem; border-top:1px solid var(--border); font-weight:600; }
+.pager a { text-decoration:none; }
+.pager .next { margin-left:auto; text-align:right; }
+main { padding:2rem 2.5rem 4rem; max-width:1050px; }
+h1,h2,h3 { line-height:1.25; margin-top:1.6em; }
+h1 { margin-top:0; border-bottom:1px solid var(--border); padding-bottom:.35rem; }
+h2 { border-bottom:1px solid var(--border); padding-bottom:.25rem; }
+a { color:var(--accent); }
+code { background:var(--code); padding:.12em .35em; border-radius:4px;
+  font: .9em ui-monospace,SFMono-Regular,Consolas,"Liberation Mono",monospace; }
+pre { background:var(--code); border:1px solid var(--border); border-radius:8px;
+  padding:1rem; overflow:auto; }
+pre code { background:transparent; padding:0; }
+table { border-collapse:collapse; width:100%; margin:1rem 0; font-size:.9rem; }
+th,td { border:1px solid var(--border); padding:.35rem .55rem; text-align:left; }
+th { background:var(--code); }
+blockquote { margin:1rem 0; padding:.4rem 1rem; border-left:4px solid var(--border); color:var(--muted); }
+
+.thread-controls { display:flex; gap:1rem; align-items:center; margin:1rem 0 1.25rem; flex-wrap:wrap; }
+.thread-controls label { display:flex; gap:.45rem; align-items:center; font-weight:600; font-size:.92rem; }
+.thread-controls select { font: inherit; padding:.35rem .55rem; border-radius:6px; border:1px solid var(--border);
+  background:var(--bg); color:var(--fg); }
+@media (max-width: 760px) {
+  .layout { grid-template-columns: 1fr; }
+  nav.sidebar { position:static; height:auto; border-right:0; border-bottom:1px solid var(--border); }
+  main { padding:1.25rem; }
+}
+.hl-comment { color:var(--hl-comment); font-style:italic; }
+.hl-string { color:var(--hl-string); }
+.hl-keyword { color:var(--hl-keyword); font-weight:600; }
+.hl-type { color:var(--hl-type); }
+.hl-fn { color:var(--hl-fn); }
+.hl-number { color:var(--hl-number); }
+.hl-macro, .hl-builtin { color:var(--hl-macro); }
+.hl-variable, .hl-flag { color:var(--hl-variable); }
+</style>
+</head>
+<body>
+<div class="layout">
+<nav class="sidebar">
+<h1>Jabr</h1>
+<p>Matrix algebra in Julia and Zig</p>
+<div class="lang-switch" role="group" aria-label="Language">
+  <a href="index.html" class="active">Julia</a>
+  <a href="../zig/factorizations.html">Zig</a>
+</div>
+<a href="../index.html">Overview</a>
+<div class="nav-group"><div class="nav-label">Julia guide</div>
+<a href="index.html">Quick start</a>
+<div class="nav-sub">Core API</div>
+<a href="matrices.html">Matrices and views</a>
+<a href="operations.html">Operations</a>
+<a href="factorizations.html" class="active">Dense factorizations</a>
+<div class="nav-sub">Reference</div>
+<a href="sugar.html">Explicit BLAS calls</a>
+<a href="blas.html">Jabr.BLAS</a>
+<a href="low-level.html">Low-level kernels</a>
+<div class="nav-sub">Example</div>
+<a href="examples.html">Full example</a>
+</div>
+<div class="nav-group"><div class="nav-label">Project reference</div>
+<a href="../capi.html">C ABI</a>
+<a href="../architecture.html">Architecture</a>
+<a href="../kernel-design.html">Kernel design</a>
+<a href="../benchmarking.html">Benchmarking</a>
+</div>
+<a class="source" href="https://github.com/mohdibntarek/Jabr">Source on GitHub ↗</a>
+</nav>
+<main>
+<div class="markdown"><h1 id="dense-factorizations">Dense factorizations</h1>
+<p>Jabr provides dense <strong>Cholesky</strong>, <strong>LDLᵀ</strong> &#40;unpivoted and Bunch–Kaufman&#41;, <strong>LU</strong> &#40;partial pivoting&#41;, <strong>QR</strong> &#40;unpivoted blocked and column-pivoted&#41;, and <strong>LQ</strong> factorizations. They return dense factor objects with LinearAlgebra-like accessors and solves, and work on both matrix families:</p>
+<ul>
+<li><p><code>Jabr.Julia</code> matrices run the pure-Julia algorithms on the Julia BLAS-3 kernels.</p>
+</li>
+<li><p><code>Jabr.Zig</code> matrices run the native Zig algorithms through the C ABI on the Zig BLAS-3 kernels.</p>
+</li>
+</ul>
+<p>Neither path calls a host BLAS or LAPACK routine. The algorithms use only the Jabr BLAS-3 kernels for their trailing updates and triangular solves, and support generic scalar types &#40;the Julia family accepts any scalar type, while the Zig family accepts the built-in real/complex types and the Zig scalar protocol; see the Zig guide&#41;.</p>
+<h2 id="entry-points">Entry points</h2>
+<p>The constructors are qualified as <code>Jabr.&lt;name&gt;</code> &#40;not exported, so they never clash with <code>LinearAlgebra</code>&#41;:</p>
+<table><tr><th align="right">Function</th><th align="right">Result</th><th align="right">Notes</th></tr><tr><td align="right"><code>Jabr.cholesky&#40;A; uplo&#61;:U, check&#61;true, threads&#61;1, ws&#61;nothing&#41;</code></td><td align="right"><code>CholeskyFactor</code></td><td align="right"><code>A ≈ L*L&#39;</code> &#40;Hermitian&#41;, lower factor stored</td></tr><tr><td align="right"><code>Jabr.ldlt&#40;A; uplo&#61;:U, pivot&#61;true, check&#61;true, threads&#61;1, ws&#61;nothing&#41;</code></td><td align="right"><code>LDLTFactor</code></td><td align="right"><code>A&#91;p,p&#93; ≈ L*D*L&#39;</code>; default Bunch–Kaufman 1×1/2×2 pivots</td></tr><tr><td align="right"><code>Jabr.bunchkaufman&#40;A; ...&#41;</code></td><td align="right"><code>LDLTFactor</code></td><td align="right">alias for <code>ldlt&#40;...; pivot&#61;true&#41;</code></td></tr><tr><td align="right"><code>Jabr.lu&#40;A; check&#61;true, threads&#61;1, ws&#61;nothing&#41;</code></td><td align="right"><code>LUFactor</code></td><td align="right">partial pivoting, <code>A&#91;p,:&#93; ≈ L*U</code></td></tr><tr><td align="right"><code>Jabr.qr&#40;A; full&#61;false, pivot&#61;false, threads&#61;1, ws&#61;nothing&#41;</code></td><td align="right"><code>QRFactor</code></td><td align="right"><code>A&#91;:,p&#93; ≈ Q*R</code>; <code>pivot&#61;true</code> uses column pivoting</td></tr><tr><td align="right"><code>Jabr.lq&#40;A; threads&#61;1, ws&#61;nothing&#41;</code></td><td align="right"><code>LQFactor</code></td><td align="right"><code>A ≈ L*Q</code></td></tr><tr><td align="right"><code>Jabr.factorize&#40;A; kwargs...&#41;</code></td><td align="right"><code>LUFactor</code></td><td align="right">shorthand for <code>Jabr.lu&#40;A; kwargs...&#41;</code></td></tr></table>
+<p>In-place variants <code>Jabr.cholesky&#33;</code>, <code>Jabr.ldlt&#33;</code>, <code>Jabr.lu&#33;</code>, <code>Jabr.qr&#33;</code> and <code>Jabr.lq&#33;</code> write the compact factor back into the input matrix and return the factorization. <code>uplo</code> selects the triangle read from a dense matrix &#40;<code>:U</code> default, or <code>:L</code>&#41;; wrapping <code>A</code> in <code>Jabr.symmetric</code>, <code>Jabr.hermitian</code>, or their <code>LinearAlgebra</code> counterparts uses the wrapper&#39;s triangle and symmetry.</p>
+<p>The <code>threads</code> keyword controls the trailing BLAS-3 updates and solves. Passing a <code>Jabr.JuliaBlas3.Workspace</code> or <code>Jabr.Zig.Workspace</code> via <code>ws</code> reuses an existing workspace; otherwise a cached task-local workspace is used. The backend is chosen by the matrix family &#40;a <code>Jabr.Zig</code> matrix uses the Zig backend&#41;, and column- or row-major inputs are both accepted.</p>
+<h2 id="solves-and-reconstruction">Solves and reconstruction</h2>
+<p>Every factor supports <code>F \ B</code> for a vector or matrix right-hand side, and in-place/output-first variants through <code>Jabr.ldiv&#33;</code> and <code>Jabr.solve&#33;</code>:</p>
+<pre><code class="language-julia"><span class="hl-keyword">using</span> <span class="hl-type">Jabr</span>
+
+A = [<span class="hl-number">4.0</span> <span class="hl-number">1.0</span> <span class="hl-number">0.0</span>; <span class="hl-number">1.0</span> <span class="hl-number">4.0</span> <span class="hl-number">1.0</span>; <span class="hl-number">0.0</span> <span class="hl-number">1.0</span> <span class="hl-number">4.0</span>]
+F = <span class="hl-type">Jabr</span>.<span class="hl-fn">cholesky</span>(<span class="hl-fn">colmajor</span>(A))
+b = [<span class="hl-number">1.0</span>, <span class="hl-number">2.0</span>, <span class="hl-number">3.0</span>]
+x = F \ b
+<span class="hl-macro">@assert</span> A * x ≈ b
+<span class="hl-macro">@assert</span> <span class="hl-type">Matrix</span>(F) ≈ A
+<span class="hl-macro">@assert</span> <span class="hl-type">Matrix</span>(F.L) * <span class="hl-type">Matrix</span>(F.L)' ≈ A
+
+Y = <span class="hl-type">Jabr</span>.<span class="hl-fn">ldiv!</span>(<span class="hl-fn">copy</span>(b), F, b)       <span class="hl-comment"># output-first</span>
+Z = <span class="hl-fn">copy</span>(b); <span class="hl-type">Jabr</span>.<span class="hl-fn">ldiv!</span>(F, Z)       <span class="hl-comment"># in-place on the RHS</span>
+<span class="hl-macro">@assert</span> Y ≈ x &amp;&amp; Z ≈ x</code></pre>
+<p><code>Matrix&#40;F&#41;</code> reconstructs the original matrix &#40;unpermuting pivoted factors&#41;, and the factor matrices are available as layout matrices. The <code>L</code>, <code>U</code>, <code>D</code> and <code>Q</code> accessors return matrices or lazy triangular views; <code>Matrix&#40;F.L&#41;</code> and friends materialize ordinary <code>Matrix</code> values.</p>
+<pre><code class="language-julia">X = [<span class="hl-number">2.0</span> <span class="hl-number">1.0</span> <span class="hl-number">0.0</span>; <span class="hl-number">0.0</span> <span class="hl-number">3.0</span> <span class="hl-number">1.0</span>; <span class="hl-number">1.0</span> <span class="hl-number">0.0</span> -<span class="hl-number">4.0</span>]
+
+<span class="hl-type">Fq</span> = <span class="hl-type">Jabr</span>.<span class="hl-fn">qr</span>(<span class="hl-fn">colmajor</span>(X); pivot=<span class="hl-keyword">true</span>)
+<span class="hl-macro">@assert</span> <span class="hl-type">Matrix</span>(<span class="hl-type">Fq</span>) ≈ X
+<span class="hl-macro">@assert</span> <span class="hl-type">Matrix</span>(<span class="hl-type">Fq</span>.Q) * <span class="hl-type">Matrix</span>(<span class="hl-type">Fq</span>.R) ≈ X[:, <span class="hl-type">Fq</span>.p]
+<span class="hl-macro">@assert</span> <span class="hl-type">Fq</span>.p <span class="hl-keyword">isa</span> <span class="hl-type">Vector</span>{<span class="hl-type">Int</span>} &amp;&amp; <span class="hl-type">Fq</span>.tau <span class="hl-keyword">isa</span> <span class="hl-type">Vector</span>{<span class="hl-type">Float64</span>}
+
+<span class="hl-type">Fl</span> = <span class="hl-type">Jabr</span>.<span class="hl-fn">lq</span>(<span class="hl-fn">colmajor</span>(X))
+<span class="hl-macro">@assert</span> <span class="hl-type">Matrix</span>(<span class="hl-type">Fl</span>.L) * <span class="hl-type">Matrix</span>(<span class="hl-type">Fl</span>.Q) ≈ X
+
+H = [<span class="hl-number">0.0</span> <span class="hl-number">1.0</span> <span class="hl-number">0.0</span>; <span class="hl-number">1.0</span> <span class="hl-number">0.0</span> <span class="hl-number">0.0</span>; <span class="hl-number">0.0</span> <span class="hl-number">0.0</span> <span class="hl-number">1.0</span>]
+<span class="hl-type">Fd</span> = <span class="hl-type">Jabr</span>.<span class="hl-fn">ldlt</span>(<span class="hl-fn">colmajor</span>(H); pivot=<span class="hl-keyword">true</span>)
+<span class="hl-macro">@assert</span> <span class="hl-fn">any</span>(<span class="hl-type">Fd</span>.block2)
+<span class="hl-macro">@assert</span> <span class="hl-type">Matrix</span>(<span class="hl-type">Fd</span>) ≈ H
+<span class="hl-macro">@assert</span> <span class="hl-type">Matrix</span>(<span class="hl-type">Fd</span>.L) * <span class="hl-type">Matrix</span>(<span class="hl-type">Fd</span>.D) * <span class="hl-type">Matrix</span>(<span class="hl-type">Fd</span>.L)' ≈ H[<span class="hl-type">Fd</span>.p, <span class="hl-type">Fd</span>.p]</code></pre>
+<h3 id="accessors">Accessors</h3>
+<table><tr><th align="right">Factor</th><th align="right">Accessors</th></tr><tr><td align="right"><code>CholeskyFactor</code></td><td align="right"><code>L</code>, <code>U</code>, <code>factors</code>, <code>uplo</code>, <code>info</code></td></tr><tr><td align="right"><code>LDLTFactor</code></td><td align="right"><code>L</code>, <code>D</code>, <code>p</code>, <code>block2</code>, <code>herm</code>, <code>uplo</code>, <code>info</code></td></tr><tr><td align="right"><code>LUFactor</code></td><td align="right"><code>L</code>, <code>U</code>, <code>p</code>, <code>ipiv</code>, <code>factors</code>, <code>info</code></td></tr><tr><td align="right"><code>QRFactor</code></td><td align="right"><code>Q</code>, <code>R</code>, <code>p</code>/<code>perm</code>, <code>tau</code>, <code>factors</code>, <code>full</code>, <code>pivoted</code>, <code>info</code></td></tr><tr><td align="right"><code>LQFactor</code></td><td align="right"><code>L</code>, <code>Q</code>, <code>p</code>/<code>perm</code>, <code>tau</code>, <code>qr</code>, <code>info</code></td></tr></table>
+<p>For QR, <code>full&#61;false</code> &#40;default&#41; gives a thin <code>Q</code> &#40;<code>m×min&#40;m,n&#41;</code>&#41; and <code>R</code> &#40;<code>min&#40;m,n&#41;×n</code>&#41;; <code>full&#61;true</code> gives an <code>m×m</code> <code>Q</code> and <code>m×n</code> <code>R</code>, matching the standard thin/full conventions. For LQ, <code>L</code> is <code>m×m</code> when <code>m &lt;&#61; n</code> and <code>m×n</code> otherwise, while <code>Q</code> has <code>min&#40;m,n&#41;</code> orthonormal rows.</p>
+<p>Pivoted factors also expose the 1-based pivot/permutation arrays &#40;<code>p</code>/<code>ipiv</code>&#41; and Bunch–Kaufman&#39;s <code>block2</code> vector marking the first row of each 2×2 block. The triangular factor <code>L</code> is unit lower; <code>D</code> stores the 1×1/2×2 block diagonal &#40;including the conjugate upper entry of a Hermitian 2×2 block&#41;.</p>
+<h3 id="determinants-and-status">Determinants and status</h3>
+<p><code>Jabr.det&#40;F&#41;</code> and <code>Jabr.logabsdet&#40;F&#41;</code> are defined for every factor; <code>Jabr.logdet&#40;F&#41;</code> is the real Cholesky log-determinant. Determinants include the row/column permutation sign and the sign of each nontrivial Householder reflection.</p>
+<p>With <code>check&#61;true</code> &#40;the default&#41;, a non-positive Cholesky pivot throws <code>Jabr.PosDefException&#40;info&#41;</code> and a zero LU/LDLT pivot throws <code>Jabr.SingularException&#40;info&#41;</code>. With <code>check&#61;false</code> the factorization returns the partial factor and records the first bad 1-based pivot in <code>F.info</code>; <code>Jabr.issuccess&#40;F&#41;</code> is <code>info &#61;&#61; 0</code>.</p>
+<h2 id="solving-dense-matrices-with">Solving dense matrices with <code>\</code></h2>
+<p>The LinearAlgebra-style <code>\</code> and <code>Jabr.ldiv&#33;</code> also work on dense Jabr layout matrices: triangular views keep the direct TRSM path, symmetric/Hermitian views use pivoted LDLᵀ, and other dense matrices use LU. The result inherits the usual family/layout rules, and mixed element types are promoted to an ordinary <code>Matrix</code>/<code>Vector</code>.</p>
+<pre><code class="language-julia">A = [<span class="hl-number">3.0</span> <span class="hl-number">1.0</span>; <span class="hl-number">1.0</span> <span class="hl-number">2.0</span>]
+x = <span class="hl-fn">colmajor</span>(A) \ [<span class="hl-number">1.0</span>, <span class="hl-number">4.0</span>]
+<span class="hl-macro">@assert</span> A * x ≈ [<span class="hl-number">1.0</span>, <span class="hl-number">4.0</span>]</code></pre>
+<h2 id="algorithms-and-generic-scalars">Algorithms and generic scalars</h2>
+<ul>
+<li><p><strong>Cholesky</strong>: blocked right-looking lower factorization; diagonal blocks use recursive pointer/SIMD panel kernels, trailing blocks use TRMM/TRSM and SYRK/HERK updates &#40;generic scalars use the portable scalar paths&#41;.</p>
+</li>
+<li><p><strong>LDLᵀ</strong>: blocked unpivoted with TRMM/GEMM updates; pivoted Bunch–Kaufman uses a blocked partial-factorization panel with 1×1/2×2 pivots and a triangular-level-3 trailing <code>gemmt</code> update, followed by explicit dense <code>L</code>/<code>D</code>/<code>p</code> extraction.</p>
+</li>
+<li><p><strong>LU</strong>: partial pivoting with recursive right-looking panels &#40;TRSM/GEMM inside the panel&#41;, row interchanges, and GEMM trailing updates.</p>
+</li>
+<li><p><strong>QR</strong>: blocked compact-WY Householder with GEMM trailing updates; column pivoting uses a blocked Businger–Golub panel &#40;downdated norms plus a compact trailing GEMM update&#41;, matching the pivoted-product surface.</p>
+</li>
+<li><p><strong>LQ</strong>: QR of the adjoint, with <code>L &#61; R&#39;</code> and <code>Q &#61; Q&#39;</code>; the adjoint copy is cache-tiled and the factorization runs in place on that copy.</p>
+</li>
+<li><p><strong>Kernels and portability</strong>: factorization panels use architecture-specific SIMD widths &#40;AVX-512 / AVX2 / NEON lane widths&#41; for real and complex axpy, scale, dot-product and reflector work, with portable scalar fallbacks; the large updates use the same Julia BLAS-3 kernels as the rest of the package.</p>
+</li>
+</ul>
+<p>The Julia implementations work with generic real/complex number types such as <code>Float32</code>, <code>BigFloat</code> or a custom <code>Number</code> implementing the usual arithmetic operations. The Zig backend uses built-in floats/complex types directly and supports the Zig factorization scalar protocol for other scalar types.</p>
+</div>
+<nav class="pager" aria-label="Guide pages">
+<a class="prev" href="operations.html">← Operations</a>
+<a class="next" href="sugar.html">Explicit BLAS calls →</a>
+</nav>
+
+</main>
+</div>
+</body>
+</html>

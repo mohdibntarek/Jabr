@@ -92,6 +92,7 @@ blockquote { margin:1rem 0; padding:.4rem 1rem; border-left:4px solid var(--bord
 <div class="nav-sub">Core API</div>
 <a href="matrices.html">Matrices, vectors and views</a>
 <a href="operations.html">Operations</a>
+<a href="factorizations.html">Dense factorizations</a>
 <div class="nav-sub">Reference</div>
 <a href="sugar.html">Explicit BLAS calls</a>
 <a href="low-level.html">Low-level kernels</a>
@@ -161,6 +162,8 @@ zig build example      <span class="hl-comment"># runs native/examples/usage.zig
 <li><p><a href="matrices.html">Matrices, vectors and views</a>: scalar types, dense matrix types, zero-copy views, vectors, and packed matrices.</p>
 </li>
 <li><p><a href="operations.html">Operations</a>: <code>mul</code>, <code>lmul</code>, <code>ldiv</code>, rank updates, and the BLAS-named functions.</p>
+</li>
+<li><p><a href="factorizations.html">Dense factorizations</a>: native Zig Cholesky, LDLᵀ, LU, QR and LQ on strided descriptors, generic scalars and 0/1-based pivot arrays.</p>
 </li>
 <li><p><a href="sugar.html">Explicit BLAS calls</a>: use the <code>MatrixView</code>-based <code>gemm</code>, <code>syrk</code>, <code>trsm</code>, and <code>trmm</code> sugar.</p>
 </li>

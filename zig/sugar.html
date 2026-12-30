@@ -92,6 +92,7 @@ blockquote { margin:1rem 0; padding:.4rem 1rem; border-left:4px solid var(--bord
 <div class="nav-sub">Core API</div>
 <a href="matrices.html">Matrices, vectors and views</a>
 <a href="operations.html">Operations</a>
+<a href="factorizations.html">Dense factorizations</a>
 <div class="nav-sub">Reference</div>
 <a href="sugar.html" class="active">Explicit BLAS calls</a>
 <a href="low-level.html">Low-level kernels</a>
@@ -109,7 +110,7 @@ blockquote { margin:1rem 0; padding:.4rem 1rem; border-left:4px solid var(--bord
 <main>
 <div class="markdown"><h1 id="explicit-blas-calls">Explicit BLAS calls</h1>
 <p>This page covers the <code>MatrixView</code>-based BLAS-3 sugar in Zig: direct calls to <code>gemm</code>, <code>syrk</code>, <code>trsm</code>, and <code>trmm</code> with default-valued options structs. The higher-level <code>Matrix</code>/view API is described in <a href="matrices.html">Matrices, vectors and views</a> and <a href="operations.html">Operations</a>; the raw flat-buffer kernels are in <a href="low-level.html">Low-level kernels</a>.</p>
-<p>The sugar adds negligible overhead for <code>MatrixView</code> slices. LAPACK and dense factorizations are out of scope.</p>
+<p>The sugar adds negligible overhead for <code>MatrixView</code> slices. LAPACK is never called; dense factorizations live in the dedicated factorization guide.</p>
 <p><code>jabr.MatrixView&#40;T&#41;</code> and <code>jabr.ConstMatrixView&#40;T&#41;</code> wrap row-major slices with <code>data: &#91;&#93;T</code> &#40;or <code>&#91;&#93;const T</code>&#41;, <code>rows</code>, <code>cols</code>, and <code>ld</code>. Construction checks dimensions and buffer length and returns <code>error.DimensionMismatch</code>:</p>
 <pre><code class="language-zig"><span class="hl-keyword">const</span> V = jabr.<span class="hl-type">MatrixView</span>(<span class="hl-type">f64</span>);
 <span class="hl-keyword">const</span> a_view = <span class="hl-keyword">try</span> V.<span class="hl-fn">init</span>(&amp;a, <span class="hl-number">2</span>, <span class="hl-number">3</span>);            <span class="hl-comment">// ld = cols</span>
@@ -160,7 +161,7 @@ blockquote { margin:1rem 0; padding:.4rem 1rem; border-left:4px solid var(--bord
 <span class="hl-keyword">try</span> B3.<span class="hl-fn">trsm</span>(&amp;ws, l_view, x_view, .{ .uplo = .lower });</code></pre>
 </div>
 <nav class="pager" aria-label="Guide pages">
-<a class="prev" href="operations.html">← Operations</a>
+<a class="prev" href="factorizations.html">← Dense factorizations</a>
 <a class="next" href="low-level.html">Low-level kernels →</a>
 </nav>
 
