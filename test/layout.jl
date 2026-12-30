@@ -259,8 +259,10 @@ _nalloc(f::F, args...) where {F} = (f(args...); f(args...); @allocated f(args...
         M = rand(T, n, n)
         foreach(i -> M[i, i] += 4n, 1:n)
         D = fam.ColMajorMatrix(M)
-        x = rand(T, n)
-        y = zeros(T, n)
+        # Zig arrays combine only with Zig vectors.
+        vec_ = fam === Zig ? ZigVector : identity
+        x = vec_(rand(T, n))
+        y = vec_(zeros(T, n))
         P = fam.PackedSymmetric(rand(T, n, n))
         # The Julia BLAS-3 kernels make a few small, size-independent
         # allocations per call (runtime-flag dispatch in the packers); the

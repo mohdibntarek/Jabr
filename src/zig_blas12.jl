@@ -57,14 +57,21 @@ struct _Vec
 end
 
 function _vdesc(x)
+    _vdesc_ok(x) || return nothing
+    return _vdesc_unchecked(x)
+end
+# Whether `_vdesc(x)` describes `x`: uniformly spaced, and a zero stride
+# (one element repeated) only for one element.
+function _vdesc_ok(x)
     f = _vfirst(x)
-    f === nothing && return nothing
+    return f !== nothing && (length(x) <= 1 || f[2] != 0)
+end
+function _vdesc_unchecked(x)
     T = eltype(x)
     n = length(x)
     n == 0 && return _Vec(C_NULL, 0, 1)
-    p, s = f
-    # A zero stride repeats one element: fine for one element only.
-    s == 0 && (n == 1 ? (s = 1) : return nothing)
+    p, s = _vfirst(x)
+    s == 0 && (s = 1)
     s < 0 && (p += (n - 1) * s * sizeof(T))
     return _Vec(Ptr{Cvoid}(p), n, s)
 end
@@ -263,8 +270,9 @@ function _blas1(::Val{op}, args::Vararg{Any,N}) where {op,N}
     vecs = filter(a -> a isa AbstractArray, args)
     T = _eltype_of(_l1_shaped, vecs...)
     T === nothing && return _NOZIG
-    ds = map(_vdesc, vecs)
-    any(isnothing, ds) || return _z1(T, real(T), Val(op), args, vecs, ds)
+    # Concrete descriptors (no `Union{Nothing,_Vec}` tuple: a dynamic call).
+    all(_vdesc_ok, vecs) &&
+        return _z1(T, real(T), Val(op), args, vecs, map(_vdesc_unchecked, vecs))
     # Matrices whose elements are not uniformly spaced (row-major, padded
     # columns) and strided views of them: one Zig call per uniform run (a
     # column, or shorter for views stepping across columns).
@@ -331,13 +339,13 @@ function _z1(::Type{T}, ::Type{R}, ::Val{op}, args, vecs, ds) where {T,R,op}
             st = @ccall gc_safe = true $fp(
                 Ref(ds[1])::Ref{_Vec}, Ref(ds[2])::Ref{_Vec}, out::Ref{T}
             )::Cint
-            _check_status(st, string(op))
+            _check_status(st, op)
             return out[]
         elseif op === :nrm2 || op === :asum
             out = Ref{R}()
             fp = op === :nrm2 ? _kp(T, Val(:nrm2)) : _kp(T, Val(:asum))
             st = @ccall gc_safe = true $fp(Ref(ds[1])::Ref{_Vec}, out::Ref{R})::Cint
-            _check_status(st, string(op))
+            _check_status(st, op)
             return out[]
         elseif op === :iamax
             out = Ref{Csize_t}()
@@ -351,7 +359,7 @@ function _z1(::Type{T}, ::Type{R}, ::Val{op}, args, vecs, ds) where {T,R,op}
             fp = _kp(T, Val(:scal))
             st = @ccall gc_safe = true $fp(Ref(a)::Ref{T}, Ref(ds[1])::Ref{_Vec})::Cint
             _check_status(st, "scal")
-            return args[2]
+            return nothing
         elseif op === :copy!
             # args = (y, x)
             fp = _kp(T, Val(:copy))
@@ -359,14 +367,14 @@ function _z1(::Type{T}, ::Type{R}, ::Val{op}, args, vecs, ds) where {T,R,op}
                 Ref(ds[2])::Ref{_Vec}, Ref(ds[1])::Ref{_Vec}
             )::Cint
             _check_status(st, "copy")
-            return args[1]
+            return nothing
         elseif op === :swap!
             fp = _kp(T, Val(:swap))
             st = @ccall gc_safe = true $fp(
                 Ref(ds[1])::Ref{_Vec}, Ref(ds[2])::Ref{_Vec}
             )::Cint
             _check_status(st, "swap")
-            return (args[1], args[2])
+            return nothing
         elseif op === :rot!
             c = _conv(R, args[3])
             s = _conv(T, args[4])
@@ -376,7 +384,7 @@ function _z1(::Type{T}, ::Type{R}, ::Val{op}, args, vecs, ds) where {T,R,op}
                 Ref(ds[1])::Ref{_Vec}, Ref(ds[2])::Ref{_Vec}, Ref(c)::Ref{R}, Ref(s)::Ref{T}
             )::Cint
             _check_status(st, "rot")
-            return (args[1], args[2])
+            return nothing
         elseif op === :axpy!
             a = _conv(T, args[1])
             a === nothing && return _NOZIG
@@ -385,7 +393,7 @@ function _z1(::Type{T}, ::Type{R}, ::Val{op}, args, vecs, ds) where {T,R,op}
                 Ref(a)::Ref{T}, Ref(ds[1])::Ref{_Vec}, Ref(ds[2])::Ref{_Vec}
             )::Cint
             _check_status(st, "axpy")
-            return args[3]
+            return nothing
         elseif op === :axpby!
             a = _conv(T, args[1])
             b = _conv(T, args[3])
@@ -395,7 +403,7 @@ function _z1(::Type{T}, ::Type{R}, ::Val{op}, args, vecs, ds) where {T,R,op}
                 Ref(a)::Ref{T}, Ref(ds[1])::Ref{_Vec}, Ref(b)::Ref{T}, Ref(ds[2])::Ref{_Vec}
             )::Cint
             _check_status(st, "axpby")
-            return args[4]
+            return nothing
         end
     end
     return _NOZIG
@@ -445,7 +453,7 @@ function _z2(::Type{T}, ::Val{kind}, args::Vararg{Any,N}) where {T,kind,N}
             end
         end
         _check_status(st, "gemv")
-        return y
+        return nothing  # (a struct result would be boxed)
     elseif kind === :symv
         y, A, n, upper, herm, x, a, b, k, packed, cja = args
         dx = _vdesc(x)
@@ -501,7 +509,7 @@ function _z2(::Type{T}, ::Val{kind}, args::Vararg{Any,N}) where {T,kind,N}
             end
         end
         _check_status(st, herm ? "hemv" : "symv")
-        return y
+        return nothing  # (a struct result would be boxed)
     elseif kind === :tri
         A, n, upper, tr, cj, unit, x, k, packed, solve = args
         dx = _vdesc(x)
@@ -547,7 +555,7 @@ function _z2(::Type{T}, ::Val{kind}, args::Vararg{Any,N}) where {T,kind,N}
             end
         end
         _check_status(st, solve ? "trsv" : "trmv")
-        return x
+        return nothing  # (a struct result would be boxed)
     elseif kind === :ger
         A, m, n, x, y, a, cjy = args
         dA = _mdesc(A)
@@ -565,7 +573,7 @@ function _z2(::Type{T}, ::Val{kind}, args::Vararg{Any,N}) where {T,kind,N}
             )::Cint
         end
         _check_status(st, "ger")
-        return A
+        return nothing  # (a struct result would be boxed)
     elseif kind === :syr || kind === :syr2
         two = kind === :syr2
         if two
@@ -630,8 +638,8 @@ function _z2(::Type{T}, ::Val{kind}, args::Vararg{Any,N}) where {T,kind,N}
                 end
             end
         end
-        _check_status(st, string(kind))
-        return A
+        _check_status(st, kind)
+        return nothing  # (a struct result would be boxed)
     end
     return _NOZIG
 end

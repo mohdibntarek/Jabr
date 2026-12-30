@@ -127,6 +127,14 @@ function LA.mul!(C::StridedVector, A::_Ours, x::StridedVector, α::Number, β::N
     return Jabr.mul!(C, A, x, α, β)
 end
 
+# A Zig vector result (`A * x` through LinearAlgebra's generic `*`) runs on
+# Jabr (the Zig kernels, or an error) rather than LinearAlgebra's loops.
+function LA.mul!(
+    C::Jabr.Zig.LayoutVector, A::AbstractVecOrMat, B::AbstractVector, α::Number, β::Number
+)
+    return Jabr.mul!(C, A, B, α, β)
+end
+
 LA.lmul!(A::_Ours, B::AbstractVecOrMat) = Jabr.lmul!(A, B)
 LA.rmul!(A::AbstractMatrix, B::_JabrMat) = Jabr.rmul!(A, B)
 LA.rmul!(A::Union{StridedMatrix,AbstractLayoutMatrix}, B::_Wrapped) = Jabr.rmul!(A, B)

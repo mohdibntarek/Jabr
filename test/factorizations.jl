@@ -87,7 +87,7 @@ layouts(fam) = fam === Zig ? (false, true) : (false,)
                 @test isapprox(A * x, b; rtol=r, atol=r)
                 Y = F \ X
                 @test size(Y) == (n, 2)
-                @test isapprox(A * Y, X; rtol=r, atol=r)
+                @test isapprox(A * Matrix(Y), X; rtol=r, atol=r)
                 @test isapprox(Jabr.ldiv!(copy(x), F, b), x; rtol=r, atol=r)
                 y = copy(b)
                 @test isapprox(Jabr.ldiv!(F, y), x; rtol=r, atol=r)
@@ -158,7 +158,7 @@ end
                     @test isapprox(A * x, b; rtol=r * 4, atol=r * 4)
                     Y = F \ X
                     @test size(Y) == (m, 2)
-                    @test isapprox(A * Y, X; rtol=r * 4, atol=r * 4)
+                    @test isapprox(A * Matrix(Y), X; rtol=r * 4, atol=r * 4)
                     @test isapprox(Jabr.ldiv!(copy(x), F, b), x; rtol=r * 4, atol=r * 4)
                     Aip = wrap(fam, copy(A); rowmajor=rowmajor)
                     Fip = Jabr.lu!(Aip)
@@ -216,7 +216,7 @@ end
                 X = F \ B
                 r = tol * 400
                 @test size(X) == (n, 2)
-                @test isapprox(A2 * X, B; rtol=r, atol=r)
+                @test isapprox(A2 * Matrix(X), B; rtol=r, atol=r)
                 @test isapprox(X, Xtrue; rtol=r, atol=r)
                 b = rhs(fam, A2 * Xtrue[:, 1])
                 @test isapprox(A2 * (F \ b), b; rtol=r, atol=r)

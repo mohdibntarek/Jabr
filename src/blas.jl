@@ -538,7 +538,7 @@ end
 """
 function gemv(trans::AbstractChar, alpha::Number, A::AbstractMatrix, X::AbstractVector)
     tr, _ = _chktrans(trans)
-    T = promote_type(eltype(A), eltype(X), typeof(alpha))
+    T = _restype(alpha, A, X)
     Y = Jabr._zeros_vector(T, tr ? size(A, 2) : size(A, 1), A, X)
     return gemv!(trans, alpha, A, X, zero(T), Y)
 end
@@ -589,7 +589,7 @@ function gbmv(
     x::AbstractVector,
 )
     tr, _ = _chktrans(trans)
-    T = promote_type(eltype(A), eltype(x), typeof(alpha))
+    T = _restype(alpha, A, x)
     y = Jabr._zeros_vector(T, tr ? size(A, 2) : m, A, x)
     return gbmv!(trans, m, kl, ku, alpha, A, x, zero(T), y)
 end
@@ -637,7 +637,7 @@ for (f, herm) in ((:symv, false), (:hemv, true))
             $($(string(f)))(ul, alpha, A, x) / $($(string(f)))(ul, A, x)
         """
         function $f(uplo::AbstractChar, alpha::Number, A::AbstractMatrix, x::AbstractVector)
-            T = promote_type(eltype(A), eltype(x), typeof(alpha))
+            T = _restype(alpha, A, x)
             return $fb(uplo, alpha, A, x, zero(T), Jabr._zeros_vector(T, size(A, 1), A, x))
         end
         $f(uplo::AbstractChar, A::AbstractMatrix, x::AbstractVector) =
@@ -705,7 +705,7 @@ for (f, herm) in ((:sbmv, false), (:hbmv, true))
             A::AbstractMatrix,
             x::AbstractVector,
         )
-            T = promote_type(eltype(A), eltype(x), typeof(alpha))
+            T = _restype(alpha, A, x)
             return $fb(
                 uplo, k, alpha, A, x, zero(T), Jabr._zeros_vector(T, size(A, 2), A, x)
             )
@@ -794,9 +794,7 @@ function trmv(
     A::AbstractMatrix,
     x::AbstractVector,
 )
-    return trmv!(
-        uplo, trans, diag, A, copyto!(similar(x, promote_type(eltype(A), eltype(x))), x)
-    )
+    return trmv!(uplo, trans, diag, A, copyto!(similar(x, _restype(true, A, x)), x))
 end
 """
     trsv!(ul, tA, dA, A, b): solve `op(A) * x = b` in place.
@@ -827,9 +825,7 @@ function trsv(
     A::AbstractMatrix,
     x::AbstractVector,
 )
-    return trsv!(
-        uplo, trans, diag, A, copyto!(similar(x, promote_type(eltype(A), eltype(x))), x)
-    )
+    return trsv!(uplo, trans, diag, A, copyto!(similar(x, _restype(true, A, x)), x))
 end
 
 for (f, solve) in ((:tbmv!, false), (:tbsv!, true))
@@ -1067,7 +1063,7 @@ function gemm(
 )
     ta, _ = _chktrans(transA)
     tb, _ = _chktrans(transB)
-    T = promote_type(eltype(A), eltype(B), typeof(alpha))
+    T = _restype(alpha, A, B)
     m = ta ? size(A, 2) : size(A, 1)
     n = tb ? size(B, 1) : size(B, 2)
     return gemm!(transA, transB, alpha, A, B, zero(T), Jabr._zeros_matrix(T, m, n, A, B))
@@ -1076,6 +1072,15 @@ function gemm(
     transA::AbstractChar, transB::AbstractChar, A::AbstractVecOrMat, B::AbstractVecOrMat
 )
     return gemm(transA, transB, one(promote_type(eltype(A), eltype(B))), A, B)
+end
+
+# Element type of a new result for the array arguments `xs` and scalar
+# `alpha`: Zig arrays (one element type, checked) fix it, and the scalar is
+# converted to it; plain arrays promote.
+function _restype(alpha, xs::Vararg{AbstractArray,N}) where {N}
+    Jabr._check_zig_args(xs...)
+    Jabr._any_on_zig(xs...) && return eltype(first(xs))
+    return promote_type(map(eltype, xs)..., typeof(alpha))
 end
 
 # op(X) as a zero-copy wrapper understood by the sugar normalization.
@@ -1148,7 +1153,7 @@ function gemmt(
     B::AbstractVecOrMat,
 )
     ta, _ = _chktrans(transA)
-    T = promote_type(eltype(A), eltype(B), typeof(alpha))
+    T = _restype(alpha, A, B)
     m = ta ? size(A, 2) : size(A, 1)
     return gemmt!(
         uplo, transA, transB, alpha, A, B, zero(T), Jabr._zeros_matrix(T, m, m, A, B)
@@ -1213,7 +1218,7 @@ for (f, herm) in ((:symm, false), (:hemm, true))
             A::AbstractMatrix,
             B::AbstractMatrix,
         )
-            T = promote_type(eltype(A), eltype(B), typeof(alpha))
+            T = _restype(alpha, A, B)
             return $fb(
                 side,
                 uplo,
@@ -1266,7 +1271,7 @@ end
     syrk(uplo, trans, alpha, A) / syrk(uplo, trans, A)
 """
 function syrk(uplo::AbstractChar, trans::AbstractChar, alpha::Number, A::AbstractVecOrMat)
-    T = promote_type(eltype(A), typeof(alpha))
+    T = _restype(alpha, A)
     n = trans == 'N' ? size(A, 1) : size(A, 2)
     return syrk!(uplo, trans, alpha, A, zero(T), Jabr._zeros_matrix(T, n, n, A))
 end
@@ -1371,7 +1376,7 @@ function syr2k(
     A::AbstractVecOrMat,
     B::AbstractVecOrMat,
 )
-    T = promote_type(eltype(A), eltype(B), typeof(alpha))
+    T = _restype(alpha, A, B)
     n = trans == 'N' ? size(A, 1) : size(A, 2)
     return syr2k!(uplo, trans, alpha, A, B, zero(T), Jabr._zeros_matrix(T, n, n, A, B))
 end
@@ -1429,7 +1434,7 @@ function her2k(
     A::AbstractVecOrMat,
     B::AbstractVecOrMat,
 )
-    T = promote_type(eltype(A), eltype(B), typeof(alpha))
+    T = _restype(alpha, A, B)
     n = trans == 'N' ? size(A, 1) : size(A, 2)
     return her2k!(
         uplo, trans, alpha, A, B, zero(real(T)), Jabr._zeros_matrix(T, n, n, A, B)
@@ -1502,7 +1507,7 @@ for (f, sugar) in ((:trmm, :trmm!), (:trsm, :trsm!))
             diag,
             alpha,
             A,
-            copyto!(similar(B, promote_type(eltype(A), eltype(B), typeof(alpha))), B),
+            copyto!(similar(B, _restype(alpha, A, B)), B),
         )
     end
 end

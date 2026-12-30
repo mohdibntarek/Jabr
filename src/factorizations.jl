@@ -2547,6 +2547,7 @@ factorize(A::AbstractMatrix; kwargs...) = lu(A; kwargs...)
 # Dense matrix backslash: triangular views stay on the TRSM fast path,
 # symmetric/Hermitian views use pivoted LDLT, and general dense matrices use LU.
 function _dense_solve(A::AbstractMatrix, B::AbstractVecOrMat)
+    _check_zig_args(A, B)  # before any promotion
     k = _kind(A)
     if k === :tri || k === :ptri
         return _tri_solve(A, B)

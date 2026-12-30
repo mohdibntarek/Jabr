@@ -16,8 +16,26 @@ const ZIG = Jabr.Zig.isavailable(Float64) && Jabr.Zig.isavailable(ComplexF64)
 # Zig operands combine only with Zig arrays: `zig(X)` tells whether `X` is on
 # Zig, and `like(z, A)` converts a plain array `A` for operands on Zig (`z`).
 zig(X) = Jabr._any_on_zig(X)
-like(z::Bool, A::AbstractMatrix) = z ? Jabr.Zig.ColMajorMatrix(copy(A)) : A
-like(z::Bool, x::AbstractVector) = z ? ZigVector(copy(x)) : x
+like(z::Bool, A::AbstractMatrix) = z ? Jabr.Zig.ColMajorMatrix(copy(A)) : copy(A)
+like(z::Bool, x::AbstractVector) = z ? ZigVector(copy(x)) : copy(x)
+# A LinearAlgebra structure wrapper around another one (e.g.
+# `Symmetric(LowerTriangular(B))`): no Zig kernel takes it, so on Zig it
+# throws instead of running a generic Julia loop.
+const _LAStruct = Union{
+    Symmetric,
+    Hermitian,
+    LowerTriangular,
+    UpperTriangular,
+    UnitLowerTriangular,
+    UnitUpperTriangular,
+}
+function nested(X)
+    return if X isa Union{Transpose,Adjoint}
+        nested(parent(X))
+    else
+        X isa _LAStruct && parent(X) isa _LAStruct
+    end
+end
 
 # Dense containers holding the same values as `M`.
 function dense_bases(M::Matrix{T}) where {T}
@@ -131,7 +149,7 @@ _misc() = !isdefined(Main, :jabr_group) || Main.jabr_group(PORT * "-real")
         for X in lefts, Y in rights
             R = Matrix(X) * Matrix(Y)
             z = zig(X)
-            if z != zig(Y)
+            if z != zig(Y) || (z && (nested(X) || nested(Y)))
                 @test_throws ArgumentError Jabr.mul!(like(z, zeros(T, n, n)), X, Y)
                 continue
             end
@@ -161,6 +179,10 @@ _misc() = !isdefined(Main, :jabr_group) || Main.jabr_group(PORT * "-real")
         x = randn(T, n)
         for X in lefts
             xX = like(zig(X), x)
+            if zig(X) && nested(X)
+                @test_throws ArgumentError X * xX
+                continue
+            end
             @test isapprox(X * xX, Matrix(X) * x; rtol=tol)
             y = like(zig(X), zeros(T, n))
             Jabr.mul!(y, X, xX, α, false)
@@ -173,6 +195,11 @@ _misc() = !isdefined(Main, :jabr_group) || Main.jabr_group(PORT * "-real")
         for X in filter(istri, lefts), D in dense_rhs
             z = zig(X)
             zig(D) == z || continue
+            if z && nested(X)
+                @test_throws ArgumentError Jabr.ldiv!(X, copy(D))
+                @test_throws ArgumentError Jabr.lmul!(X, copy(D))
+                continue
+            end
             RX = Matrix(X)
             RD = Matrix(D)
             @test isapprox(Matrix(X \ D), RX \ RD; rtol=tol)

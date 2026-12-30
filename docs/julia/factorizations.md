@@ -132,7 +132,9 @@ The LinearAlgebra-style `\` and `Jabr.ldiv!` also work on dense Jabr layout
 matrices: triangular views keep the direct TRSM path, symmetric/Hermitian
 views use pivoted LDLᵀ, and other dense (and packed) matrices use LU. The result inherits
 the usual family/layout rules, and mixed element types are promoted to an
-ordinary `Matrix`/`Vector`.
+ordinary `Matrix`/`Vector`. Zig factorizations and matrices take only Zig
+right-hand sides of their element type (`ZigVector(b)`,
+`ZigColMajorMatrix(B)`) and return Zig results; anything else throws.
 
 ```julia
 A = [3.0 1.0; 1.0 2.0]

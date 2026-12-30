@@ -137,3 +137,19 @@ end
 function _as_matrix(v::LayoutVector{T}) where {T}
     return RowMajorMatrix{T}(Jabr._SkipEltypeCheck(), v.mem, v.offset, v.len, 1, v.inc)
 end
+
+# Broadcasting over Zig arrays gives Zig arrays (`A .+ 1`, `A + B`, ...);
+# element types the library cannot hold (`Bool` from comparisons, ...) give
+# plain arrays, as with `similar`.
+struct _ZigStyle{N} <: Broadcast.AbstractArrayStyle{N} end
+_ZigStyle{N}(::Val{M}) where {N,M} = _ZigStyle{M}()
+Base.BroadcastStyle(::Type{<:LayoutMatrix}) = _ZigStyle{2}()
+Base.BroadcastStyle(::Type{<:LayoutVector}) = _ZigStyle{1}()
+function Base.similar(bc::Broadcast.Broadcasted{_ZigStyle{N}}, ::Type{S}) where {N,S}
+    ax = axes(bc)
+    if _supported(S)
+        length(ax) == 1 && return LayoutVector{S}(undef, length(ax[1]))
+        length(ax) == 2 && return ColMajorMatrix{S}(undef, length(ax[1]), length(ax[2]))
+    end
+    return similar(Array{S}, ax)
+end

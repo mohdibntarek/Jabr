@@ -423,7 +423,27 @@ end
 @inline function _check_zig_args(xs::Vararg{Any,N}) where {N}
     z, o = _zig_mix(xs...)
     (z && o) && _mixed_zig(xs...)
+    # Nor do they mix element types (no silent promotion).
+    z && !_same_eltype(_first_eltype(xs...), xs...) && _mixed_zig_eltypes(xs...)
     return nothing
+end
+@inline _first_eltype() = Union{}
+@inline function _first_eltype(x, xs::Vararg{Any,N}) where {N}
+    return x isa AbstractArray ? eltype(x) : _first_eltype(xs...)
+end
+@inline _same_eltype(::Type) = true
+@inline function _same_eltype(::Type{T}, x, xs::Vararg{Any,N}) where {T,N}
+    return (!(x isa AbstractArray) || eltype(x) === T) && _same_eltype(T, xs...)
+end
+@noinline function _mixed_zig_eltypes(xs...)
+    arrays = filter(x -> x isa AbstractArray, collect(Any, xs))
+    return throw(
+        ArgumentError(
+            "Jabr.Zig: Zig matrices and vectors combine only with Zig matrices and " *
+            "vectors of the same element type; got $(join(map(typeof, arrays), ", ")). " *
+            "Convert explicitly, e.g. `ZigColMajorMatrix{ComplexF64}(A)`.",
+        ),
+    )
 end
 @noinline function _mixed_zig(xs...)
     arrays = filter(x -> x isa AbstractArray, collect(Any, xs))
@@ -1487,6 +1507,7 @@ function gemm(
     threads::Integer=_default_threads(),
     ws=nothing,
 )
+    _check_zig_args(A, B)  # before any promotion
     T = promote_type(eltype(A), eltype(B))
     A2 = eltype(A) === T ? A : Matrix{T}(A)
     B2 = eltype(B) === T ? B : Matrix{T}(B)
@@ -1501,6 +1522,7 @@ function gemm(
     threads::Integer=_default_threads(),
     ws=nothing,
 )
+    _check_zig_args(A, B)  # before any promotion
     T = promote_type(eltype(A), eltype(B))
     A2 = eltype(A) === T ? A : Matrix{T}(A)
     B2 = eltype(B) === T ? B : Matrix{T}(B)
@@ -1883,6 +1905,7 @@ function symm(
     threads::Integer=_default_threads(),
     ws=nothing,
 )
+    _check_zig_args(A, B)  # before any promotion
     T = promote_type(eltype(A), eltype(B))
     A2 = eltype(A) === T ? A : Matrix{T}(A)
     B2 = eltype(B) === T ? B : Matrix{T}(B)
@@ -1899,6 +1922,7 @@ function hemm(
     threads::Integer=_default_threads(),
     ws=nothing,
 )
+    _check_zig_args(A, B)  # before any promotion
     T = promote_type(eltype(A), eltype(B))
     A2 = eltype(A) === T ? A : Matrix{T}(A)
     B2 = eltype(B) === T ? B : Matrix{T}(B)
