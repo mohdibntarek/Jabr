@@ -1,17 +1,18 @@
 # Jabr documentation
 
 **Jabr** is a self-contained matrix algebra library implemented independently
-in Julia and Zig, with Python, TypeScript/JavaScript, Go, Rust and C++ bindings.
-It provides row- and column-major matrix types, structured and packed matrices,
-linear algebra and NumPy-style APIs, BLAS levels 1–3, dense factorizations, and
-a C ABI (`libjabr`). Neither implementation calls a host BLAS or LAPACK library.
+in Julia and Zig, with Python, R, TypeScript/JavaScript, Go, Rust and C++
+bindings. It provides row- and column-major matrix types, structured and packed
+matrices, linear algebra and NumPy-style APIs, BLAS levels 1–3, dense
+factorizations, and a C ABI (`libjabr`). Neither implementation calls a host
+BLAS or LAPACK library.
 
 > **New to Jabr?** Pick the guide for the language you plan to use —
 > [Julia](julia/index.md), [Zig](zig/index.md), [Python](python/index.md),
-> [TypeScript/JavaScript](typescript/index.md), [Go](go/index.md),
-> [Rust](rust/index.md) or [C++](cpp/index.md). Each starts with
-> installation and a first working program, then introduces one topic at a
-> time.
+> [R](r/index.md), [TypeScript/JavaScript](typescript/index.md),
+> [Go](go/index.md), [Rust](rust/index.md) or [C++](cpp/index.md). Each
+> starts with installation and a first working program, then introduces one
+> topic at a time.
 
 Source code: [github.com/mohdibntarek/Jabr](https://github.com/mohdibntarek/Jabr)
 
@@ -108,6 +109,23 @@ Learn the core API:
 - [Full TypeScript/JavaScript example](typescript/examples.md): one complete
   runnable program.
 
+## R
+
+The R package uses plain R matrices with both a Julia `LinearAlgebra`-style
+functional API and a NumPy-style `jabr_numpy` compatibility API over the Zig
+kernels, plus complete BLAS levels 1–3.
+
+[**R quick start →**](r/index.md) — install with any R package manager, then
+multiply your first matrices with the Zig kernels.
+
+Learn the core API:
+
+- [Operations and factorizations](r/operations.md): the Julia
+  `LinearAlgebra`-style functional API, the NumPy-style `jabr_numpy` API,
+  factor objects, workspaces and threads.
+- [BLAS calls](r/blas.md): explicit levels 1–3, band and packed routines.
+- [Full R example](r/examples.md): one complete runnable program.
+
 ## Go
 
 The Go package wraps `libjabr` through its C ABI with generic `Matrix[T]` and
@@ -138,20 +156,20 @@ operator-overloaded products and solves, dense factorizations, and a NumPy-style
 ## C and other languages
 
 The [C ABI](capi.md) exposes `libjabr` through `jabr.h` for C, C++, Rust,
-Go, Python, TypeScript/JavaScript and any other language with a C FFI. Julia's
-`Jabr.Zig` family, the Python package, the Go/Rust/C++ wrappers and the
-TypeScript/JavaScript native backend use the same library underneath; the
-TypeScript/JavaScript frontend uses the standalone `wasm32-wasi` build
+Go, Python, R, TypeScript/JavaScript and any other language with a C FFI.
+Julia's `Jabr.Zig` family, the Python and R packages, the Go/Rust/C++ wrappers
+and the TypeScript/JavaScript native backend use the same library underneath;
+the TypeScript/JavaScript frontend uses the standalone `wasm32-wasi` build
 (`zig build wasi`).
 
 All bindings support Julia `LinearAlgebra`-style and NumPy-style APIs, with
-automatic Zig builds on any architecture: see the [Go](go/index.md),
-[Rust](rust/index.md) and [C++](cpp/index.md) guides.
+automatic Zig builds on any architecture: see the [R](r/index.md),
+[Go](go/index.md), [Rust](rust/index.md) and [C++](cpp/index.md) guides.
 
 ## Reference
 
 - [Architecture](architecture.md): repository layout, module structure, and
-  how the Julia, Zig, Python, TypeScript/JavaScript, Go, Rust and C++ pieces
+  how the Julia, Zig, Python, R, TypeScript/JavaScript, Go, Rust and C++ pieces
   fit together.
 - [Kernel design](kernel-design.md): blocking, SIMD and generic scalar paths,
   threading, and compatibility notes shared by both implementations.

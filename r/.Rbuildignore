@@ -1,0 +1,9 @@
+^tools/native/\.zig-cache$
+^tools/native/zig-out$
+^src/Makevars$
+^src/Makevars\.win$
+^src/jabr\.h$
+^src/libjabr\..*$
+^src/.*\.o$
+^src/.*\.so$
+^src/.*\.dll$

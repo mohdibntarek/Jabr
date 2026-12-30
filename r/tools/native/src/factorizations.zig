@@ -1,0 +1,3526 @@
+//! Dense Cholesky, LDLT, QR and LU factorizations on top of the Zig BLAS
+//! kernels.  All algorithms are comptime-generic over the scalar type and
+//! column-major dense storage.  Pivot/permutation arrays are written in
+//! either 0-based or 1-based form selected at comptime (`IndexBase`), with
+//! zero runtime cost.
+
+const std = @import("std");
+const jabr = @import("jabr.zig");
+const FactorOps = @import("factor_ops.zig").FactorOps;
+const blas3_config = @import("blas3_config.zig");
+
+inline fn factAbsMax(comptime T: type, x: T) FactorOps(T).RealScalar {
+    if (T == jabr.ComplexF64 or T == jabr.ComplexF32) {
+        // NaN-propagating like Julia's `max`: tiny-pivot checks then take the
+        // same branch in both families. (Reflector/norm scales of complex
+        // values use the component-wise SIMD reductions instead.)
+        const ar = @abs(x.re);
+        const ai = @abs(x.im);
+        if (std.math.isNan(ar) or std.math.isNan(ai)) return std.math.nan(@TypeOf(ar));
+        return @max(ar, ai);
+    }
+    if (@typeInfo(T) == .float) return @abs(x);
+    return FactorOps(T).absVal(x);
+}
+
+inline fn factIsNan(comptime R: type, x: R) bool {
+    if (@typeInfo(R) != .float) return false;
+    return std.math.isNan(x);
+}
+
+/// NaN test on a scalar's components (not via absVal: complex absVal uses
+/// @max/@min, which drop a NaN operand).
+inline fn factIsNanScalar(comptime T: type, x: T) bool {
+    if (@typeInfo(T) == .float) return std.math.isNan(x);
+    if (comptime @typeInfo(T) == .@"struct" and @hasField(T, "re") and @hasField(T, "im")) {
+        const R = @TypeOf(x.re);
+        if (@typeInfo(R) == .float) return std.math.isNan(x.re) or std.math.isNan(x.im);
+    }
+    return false;
+}
+
+fn factAnyNan(comptime T: type, x: [*]const T, len: usize) bool {
+    var i: usize = 0;
+    while (i < len) : (i += 1) if (factIsNanScalar(T, x[i])) return true;
+    return false;
+}
+
+/// Whether `1/x` would overflow (|x| below the smallest normal), so scaling
+/// must divide by `x` instead of multiplying by its reciprocal (LAPACK sfmin).
+inline fn factTiny(comptime R: type, ax: R) bool {
+    if (@typeInfo(R) != .float) return false;
+    return ax < std.math.floatMin(R);
+}
+
+/// sum |x[i]/scale|^2, dividing when 1/scale would overflow.
+fn factScaledSumSq(comptime T: type, x: [*]const T, len: usize, scale: FactorOps(T).RealScalar) FactorOps(T).RealScalar {
+    if (T == f32 or T == f64) {
+        return factScaledSumSqReal(T, x, len, scale);
+    }
+    if (T == jabr.ComplexF32 or T == jabr.ComplexF64) {
+        const R = FactorOps(T).RealScalar;
+        const rp: [*]const R = @ptrCast(x);
+        return factScaledSumSqReal(R, rp, 2 * len, scale);
+    }
+    const ops = FactorOps(T);
+    const Rops = FactorOps(ops.RealScalar);
+    var ss = Rops.zero();
+    var i: usize = 0;
+    if (factTiny(ops.RealScalar, scale)) {
+        const s = ops.fromReal(scale);
+        while (i < len) : (i += 1) ss = Rops.add(ss, factAbs2(T, ops.div(x[i], s)));
+    } else {
+        const invs = ops.fromReal(Rops.div(Rops.one(), scale));
+        while (i < len) : (i += 1) ss = Rops.add(ss, factAbs2(T, ops.mul(x[i], invs)));
+    }
+    return ss;
+}
+
+/// Component-wise SIMD max of |real/imag parts| over contiguous real scalars.
+fn factMaxAbsReal(comptime R: type, x: [*]const R, count: usize) R {
+    const VW = comptime factVW(R);
+    const V = @Vector(VW, R);
+    var scale: R = 0;
+    var i: usize = 0;
+    while (i + VW <= count) : (i += VW) {
+        const p: *align(1) const V = @ptrCast(x + i);
+        const m = @reduce(.Max, @abs(p.*));
+        if (m > scale) scale = m;
+    }
+    while (i < count) : (i += 1) {
+        const a = @abs(x[i]);
+        if (a > scale) scale = a;
+    }
+    return scale;
+}
+
+/// sum (x[i] / scale)^2 over contiguous real scalars.
+fn factScaledSumSqReal(comptime R: type, x: [*]const R, count: usize, scale: R) R {
+    const VW = comptime factVW(R);
+    const V = @Vector(VW, R);
+    if (factTiny(R, scale)) {
+        if (scale == 0) return 0;
+        var ss: R = 0;
+        var i: usize = 0;
+        while (i < count) : (i += 1) {
+            const v = x[i] / scale;
+            ss += v * v;
+        }
+        return ss;
+    }
+    const invs: R = @as(R, 1) / scale;
+    const iv: V = @splat(invs);
+    var acc: V = @splat(@as(R, 0));
+    var i: usize = 0;
+    while (i + VW <= count) : (i += VW) {
+        const p: *align(1) const V = @ptrCast(x + i);
+        const v = p.* * iv;
+        acc = @mulAdd(V, v, v, acc);
+    }
+    var ss: R = @reduce(.Add, acc);
+    while (i < count) : (i += 1) {
+        const v = x[i] * invs;
+        ss += v * v;
+    }
+    return ss;
+}
+
+/// sum |x[i]|^2 over contiguous scalars (complex stored as interleaved parts).
+fn factSumAbs2Contig(comptime T: type, x: [*]const T, len: usize) FactorOps(T).RealScalar {
+    const R = FactorOps(T).RealScalar;
+    if (T == f32 or T == f64) {
+        const VW = comptime factVW(R);
+        const V = @Vector(VW, R);
+        const z: V = @splat(@as(R, 0));
+        var acc = z;
+        var i: usize = 0;
+        while (i + VW <= len) : (i += VW) {
+            const p: *align(1) const V = @ptrCast(x + i);
+            acc = @mulAdd(V, p.*, p.*, acc);
+        }
+        var ss: R = @reduce(.Add, acc);
+        while (i < len) : (i += 1) ss += x[i] * x[i];
+        return ss;
+    }
+    if (T == jabr.ComplexF32 or T == jabr.ComplexF64) {
+        const rp: [*]const R = @ptrCast(x);
+        const count = 2 * len;
+        const VW = comptime factVW(R);
+        const V = @Vector(VW, R);
+        const z: V = @splat(@as(R, 0));
+        var acc = z;
+        var i: usize = 0;
+        while (i + VW <= count) : (i += VW) {
+            const p: *align(1) const V = @ptrCast(rp + i);
+            acc = @mulAdd(V, p.*, p.*, acc);
+        }
+        var ss: R = @reduce(.Add, acc);
+        while (i < count) : (i += 1) ss += rp[i] * rp[i];
+        return ss;
+    }
+    const Rops = FactorOps(R);
+    var ss = Rops.zero();
+    var i: usize = 0;
+    while (i < len) : (i += 1) ss = Rops.add(ss, factAbs2(T, x[i]));
+    return ss;
+}
+
+fn factMaxAbsContig(comptime T: type, x: [*]const T, len: usize) FactorOps(T).RealScalar {
+    const R = FactorOps(T).RealScalar;
+    if (T == f32 or T == f64) return factMaxAbsReal(T, x, len);
+    if (T == jabr.ComplexF32 or T == jabr.ComplexF64) {
+        const rp: [*]const R = @ptrCast(x);
+        return factMaxAbsReal(R, rp, 2 * len);
+    }
+    const Rops = FactorOps(R);
+    var scale = Rops.zero();
+    var i: usize = 0;
+    while (i < len) : (i += 1) {
+        const av = factAbsMax(T, x[i]);
+        if (Rops.gtReal(av, scale)) scale = av;
+    }
+    return scale;
+}
+
+/// x[0..len] /= d, multiplying by 1/d unless that reciprocal would overflow
+/// (LAPACK xGETF2's sfmin guard).
+fn factScaleByInv(comptime T: type, x: [*]T, d: T, len: usize) void {
+    const ops = FactorOps(T);
+    if (factTiny(ops.RealScalar, factAbsMax(T, d))) {
+        var i: usize = 0;
+        while (i < len) : (i += 1) x[i] = ops.div(x[i], d);
+    } else {
+        factScale(T, x, ops.div(ops.one(), d), len);
+    }
+}
+
+inline fn factAbs1(comptime T: type, x: T) FactorOps(T).RealScalar {
+    if (T == jabr.ComplexF64 or T == jabr.ComplexF32) return @abs(x.re) + @abs(x.im);
+    if (@typeInfo(T) == .float) return @abs(x);
+    return FactorOps(T).absVal(x);
+}
+
+inline fn factAbs2(comptime T: type, x: T) FactorOps(T).RealScalar {
+    if (T == jabr.ComplexF64 or T == jabr.ComplexF32) return x.re * x.re + x.im * x.im;
+    if (@typeInfo(T) == .float) return x * x;
+    return FactorOps(T).abs2Real(x);
+}
+
+inline fn factVW(comptime R: type) usize {
+    return if (R == f32 or R == f64)
+        blas3_config.arch.lanesOf(R)
+    else
+        1;
+}
+
+fn pairSwapMask(comptime N: usize) @Vector(N, i32) {
+    return comptime blk: {
+        var m: [N]i32 = undefined;
+        var i: usize = 0;
+        while (i < N) : (i += 2) {
+            m[i] = @intCast(i + 1);
+            m[i + 1] = @intCast(i);
+        }
+        break :blk @bitCast(m);
+    };
+}
+
+fn altSigns(comptime T: type, comptime N: usize) @Vector(N, T) {
+    return comptime blk: {
+        var m: [N]T = undefined;
+        var i: usize = 0;
+        while (i < N) : (i += 1) m[i] = if (i % 2 == 0) @as(T, 1) else @as(T, -1);
+        break :blk @bitCast(m);
+    };
+}
+
+pub const IndexBase = enum { zero, one };
+
+pub inline fn encodeIndex(comptime base: IndexBase, i: usize) usize {
+    return if (base == .one) i + 1 else i;
+}
+
+pub inline fn decodeIndex(comptime base: IndexBase, i: usize) usize {
+    return if (base == .one) i - 1 else i;
+}
+
+inline fn offsetOf(ld: usize, i: usize, j: usize, layout: jabr.Layout) usize {
+    return if (layout == .col_major) i + j * ld else i * ld + j;
+}
+
+inline fn getRef(comptime T: type, a: jabr.Blas3(T).MatRef, i: usize, j: usize) T {
+    return a.ptr[offsetOf(a.ld, i, j, a.layout)];
+}
+
+fn colMajorSpan(rows: usize, cols: usize, ld: usize) usize {
+    if (rows == 0 or cols == 0) return 0;
+    return (cols - 1) * ld + rows;
+}
+
+fn checkThreads(comptime T: type, ws: *jabr.Blas3(T).Workspace, threads: usize) jabr.Error!void {
+    if (threads == 0 or threads > ws.max_threads) return error.InvalidThreadCount;
+}
+
+fn symRead(comptime T: type, a: jabr.Blas3(T).MatRef, i: usize, j: usize, upper: bool, herm: bool) T {
+    const ops = FactorOps(T);
+    const selected = if (upper) i <= j else i >= j;
+    var v: T = undefined;
+    if (selected) {
+        v = getRef(T, a, i, j);
+    } else {
+        v = getRef(T, a, j, i);
+        if (herm) v = ops.conj(v);
+    }
+    if (i == j and herm) v = ops.realScalar(v);
+    return v;
+}
+
+/// The input's leading dimension must cover its inner extent (as the BLAS-3
+/// entry points' `checkLd` requires); otherwise columns/rows overlap.
+fn checkInputLd(comptime T: type, a: jabr.Blas3(T).MatRef) jabr.Error!void {
+    if (a.rows == 0 or a.cols == 0) return;
+    const inner = if (a.layout == .col_major) a.rows else a.cols;
+    if (a.ld < inner) return error.DimensionMismatch;
+}
+
+fn checkColMajorSquare(comptime T: type, m: jabr.Blas3(T).MatMut, n: usize) jabr.Error!void {
+    if (m.rows != n or m.cols != n) return error.DimensionMismatch;
+    if (m.layout != .col_major or m.ld < n) return error.InvalidArgument;
+}
+
+inline fn factCAxpy64(y: [*]jabr.ComplexF64, x: [*]const jabr.ComplexF64, a: jabr.ComplexF64, n: usize) void {
+    const VW = comptime factVW(f64);
+    const C = VW / 2;
+    const V = @Vector(VW, f64);
+    const ar = a.re;
+    const ai = a.im;
+    const av: V = @splat(ar);
+    const signs = altSigns(f64, VW);
+    const cv: V = @as(V, @splat(-ai)) * signs;
+    const mask = comptime pairSwapMask(VW);
+    const yp: [*]f64 = @ptrCast(y);
+    const xp: [*]const f64 = @ptrCast(x);
+    var i: usize = 0;
+    while (i + C <= n) : (i += C) {
+        const off = 2 * i;
+        const xv: V = @as(*align(1) const V, @ptrCast(xp + off)).*;
+        const sw: V = @shuffle(f64, xv, xv, mask);
+        const ax: V = @mulAdd(V, av, xv, sw * cv);
+        const yv: V = @as(*align(1) const V, @ptrCast(yp + off)).*;
+        @as(*align(1) V, @ptrCast(yp + off)).* = yv + ax;
+    }
+    while (i < n) : (i += 1) {
+        const xr = xp[2 * i];
+        const xi = xp[2 * i + 1];
+        yp[2 * i] += ar * xr - ai * xi;
+        yp[2 * i + 1] += ar * xi + ai * xr;
+    }
+}
+
+inline fn factCAxpy32(y: [*]jabr.ComplexF32, x: [*]const jabr.ComplexF32, a: jabr.ComplexF32, n: usize) void {
+    const VW = comptime factVW(f32);
+    const C = VW / 2;
+    const V = @Vector(VW, f32);
+    const ar = a.re;
+    const ai = a.im;
+    const av: V = @splat(ar);
+    const signs = altSigns(f32, VW);
+    const cv: V = @as(V, @splat(-ai)) * signs;
+    const mask = comptime pairSwapMask(VW);
+    const yp: [*]f32 = @ptrCast(y);
+    const xp: [*]const f32 = @ptrCast(x);
+    var i: usize = 0;
+    while (i + C <= n) : (i += C) {
+        const off = 2 * i;
+        const xv: V = @as(*align(1) const V, @ptrCast(xp + off)).*;
+        const sw: V = @shuffle(f32, xv, xv, mask);
+        const ax: V = @mulAdd(V, av, xv, sw * cv);
+        const yv: V = @as(*align(1) const V, @ptrCast(yp + off)).*;
+        @as(*align(1) V, @ptrCast(yp + off)).* = yv + ax;
+    }
+    while (i < n) : (i += 1) {
+        const xr = xp[2 * i];
+        const xi = xp[2 * i + 1];
+        yp[2 * i] += ar * xr - ai * xi;
+        yp[2 * i + 1] += ar * xi + ai * xr;
+    }
+}
+
+inline fn factCScale64(y: [*]jabr.ComplexF64, a: jabr.ComplexF64, n: usize) void {
+    const VW = comptime factVW(f64);
+    const C = VW / 2;
+    const V = @Vector(VW, f64);
+    const av: V = @splat(a.re);
+    const signs = altSigns(f64, VW);
+    const cv: V = @as(V, @splat(-a.im)) * signs;
+    const mask = comptime pairSwapMask(VW);
+    const yp: [*]f64 = @ptrCast(y);
+    var i: usize = 0;
+    while (i + C <= n) : (i += C) {
+        const off = 2 * i;
+        const xv: V = @as(*align(1) const V, @ptrCast(yp + off)).*;
+        const sw: V = @shuffle(f64, xv, xv, mask);
+        @as(*align(1) V, @ptrCast(yp + off)).* = @mulAdd(V, av, xv, sw * cv);
+    }
+    while (i < n) : (i += 1) {
+        const xr = yp[2 * i];
+        const xi = yp[2 * i + 1];
+        yp[2 * i] = a.re * xr - a.im * xi;
+        yp[2 * i + 1] = a.re * xi + a.im * xr;
+    }
+}
+
+inline fn factCScale32(y: [*]jabr.ComplexF32, a: jabr.ComplexF32, n: usize) void {
+    const VW = comptime factVW(f32);
+    const C = VW / 2;
+    const V = @Vector(VW, f32);
+    const av: V = @splat(a.re);
+    const signs = altSigns(f32, VW);
+    const cv: V = @as(V, @splat(-a.im)) * signs;
+    const mask = comptime pairSwapMask(VW);
+    const yp: [*]f32 = @ptrCast(y);
+    var i: usize = 0;
+    while (i + C <= n) : (i += C) {
+        const off = 2 * i;
+        const xv: V = @as(*align(1) const V, @ptrCast(yp + off)).*;
+        const sw: V = @shuffle(f32, xv, xv, mask);
+        @as(*align(1) V, @ptrCast(yp + off)).* = @mulAdd(V, av, xv, sw * cv);
+    }
+    while (i < n) : (i += 1) {
+        const xr = yp[2 * i];
+        const xi = yp[2 * i + 1];
+        yp[2 * i] = a.re * xr - a.im * xi;
+        yp[2 * i + 1] = a.re * xi + a.im * xr;
+    }
+}
+
+inline fn factScale(comptime T: type, x: [*]T, alpha: T, n: usize) void {
+    if (T == f32 or T == f64) {
+        const vw: usize = comptime factVW(T);
+        const V = @Vector(vw, T);
+        const av: V = @splat(alpha);
+        var i: usize = 0;
+        while (i + vw <= n) : (i += vw) {
+            const p: *align(1) V = @ptrCast(x + i);
+            p.* = p.* * av;
+        }
+        while (i < n) : (i += 1) x[i] *= alpha;
+    } else if (T == jabr.ComplexF64) {
+        factCScale64(x, alpha, n);
+    } else if (T == jabr.ComplexF32) {
+        factCScale32(x, alpha, n);
+    } else {
+        const ops = FactorOps(T);
+        var i: usize = 0;
+        while (i < n) : (i += 1) x[i] = ops.mul(alpha, x[i]);
+    }
+}
+
+inline fn factAxpy(comptime T: type, y: [*]T, x: [*]const T, alpha: T, n: usize) void {
+    if (T == f32 or T == f64) {
+        const vw: usize = comptime factVW(T);
+        const V = @Vector(vw, T);
+        const av: V = @splat(alpha);
+        var i: usize = 0;
+        while (i + vw <= n) : (i += vw) {
+            const yp: *align(1) V = @ptrCast(y + i);
+            const xp: *align(1) const V = @ptrCast(x + i);
+            yp.* = @mulAdd(V, av, xp.*, yp.*);
+        }
+        while (i < n) : (i += 1) y[i] = @mulAdd(T, alpha, x[i], y[i]);
+    } else if (T == jabr.ComplexF64) {
+        factCAxpy64(y, x, alpha, n);
+    } else if (T == jabr.ComplexF32) {
+        factCAxpy32(y, x, alpha, n);
+    } else {
+        const ops = FactorOps(T);
+        var i: usize = 0;
+        while (i < n) : (i += 1) y[i] = ops.mulAdd(alpha, x[i], y[i]);
+    }
+}
+
+inline fn factAxpy2(
+    comptime T: type,
+    y0: [*]T,
+    y1: [*]T,
+    x: [*]const T,
+    a0: T,
+    a1: T,
+    n: usize,
+) void {
+    if (T == f32 or T == f64) {
+        const vw: usize = comptime factVW(T);
+        const V = @Vector(vw, T);
+        const a0v: V = @splat(a0);
+        const a1v: V = @splat(a1);
+        var i: usize = 0;
+        while (i + vw <= n) : (i += vw) {
+            const xp: *align(1) const V = @ptrCast(x + i);
+            const p0: *align(1) V = @ptrCast(y0 + i);
+            const p1: *align(1) V = @ptrCast(y1 + i);
+            const xv = xp.*;
+            p0.* = @mulAdd(V, a0v, xv, p0.*);
+            p1.* = @mulAdd(V, a1v, xv, p1.*);
+        }
+        while (i < n) : (i += 1) {
+            y0[i] = @mulAdd(T, a0, x[i], y0[i]);
+            y1[i] = @mulAdd(T, a1, x[i], y1[i]);
+        }
+    } else if (T == jabr.ComplexF64) {
+        factCAxpyPair(jabr.ComplexF64, f64, y0, y1, x, a0, a1, n);
+    } else if (T == jabr.ComplexF32) {
+        factCAxpyPair(jabr.ComplexF32, f32, y0, y1, x, a0, a1, n);
+    } else {
+        const ops = FactorOps(T);
+        var i: usize = 0;
+        while (i < n) : (i += 1) {
+            y0[i] = ops.mulAdd(a0, x[i], y0[i]);
+            y1[i] = ops.mulAdd(a1, x[i], y1[i]);
+        }
+    }
+}
+
+inline fn factAxpy3(
+    comptime T: type,
+    y0: [*]T,
+    y1: [*]T,
+    y2: [*]T,
+    x: [*]const T,
+    a0: T,
+    a1: T,
+    a2: T,
+    n: usize,
+) void {
+    if (T == f32 or T == f64) {
+        const vw: usize = comptime factVW(T);
+        const V = @Vector(vw, T);
+        const a0v: V = @splat(a0);
+        const a1v: V = @splat(a1);
+        const a2v: V = @splat(a2);
+        var i: usize = 0;
+        while (i + vw <= n) : (i += vw) {
+            const xp: *align(1) const V = @ptrCast(x + i);
+            const p0: *align(1) V = @ptrCast(y0 + i);
+            const p1: *align(1) V = @ptrCast(y1 + i);
+            const p2: *align(1) V = @ptrCast(y2 + i);
+            const xv = xp.*;
+            p0.* = @mulAdd(V, a0v, xv, p0.*);
+            p1.* = @mulAdd(V, a1v, xv, p1.*);
+            p2.* = @mulAdd(V, a2v, xv, p2.*);
+        }
+        while (i < n) : (i += 1) {
+            y0[i] = @mulAdd(T, a0, x[i], y0[i]);
+            y1[i] = @mulAdd(T, a1, x[i], y1[i]);
+            y2[i] = @mulAdd(T, a2, x[i], y2[i]);
+        }
+    } else if (T == jabr.ComplexF64) {
+        factCAxpyPair(jabr.ComplexF64, f64, y0, y1, x, a0, a1, n);
+        factCAxpy64(y2, x, a2, n);
+    } else if (T == jabr.ComplexF32) {
+        factCAxpyPair(jabr.ComplexF32, f32, y0, y1, x, a0, a1, n);
+        factCAxpy32(y2, x, a2, n);
+    } else {
+        const ops = FactorOps(T);
+        var i: usize = 0;
+        while (i < n) : (i += 1) {
+            y0[i] = ops.mulAdd(a0, x[i], y0[i]);
+            y1[i] = ops.mulAdd(a1, x[i], y1[i]);
+            y2[i] = ops.mulAdd(a2, x[i], y2[i]);
+        }
+    }
+}
+
+inline fn factAxpy4(
+    comptime T: type,
+    y0: [*]T,
+    y1: [*]T,
+    y2: [*]T,
+    y3: [*]T,
+    x: [*]const T,
+    a0: T,
+    a1: T,
+    a2: T,
+    a3: T,
+    n: usize,
+) void {
+    if (T == f32 or T == f64) {
+        const vw: usize = comptime factVW(T);
+        const V = @Vector(vw, T);
+        const a0v: V = @splat(a0);
+        const a1v: V = @splat(a1);
+        const a2v: V = @splat(a2);
+        const a3v: V = @splat(a3);
+        var i: usize = 0;
+        while (i + vw <= n) : (i += vw) {
+            const xp: *align(1) const V = @ptrCast(x + i);
+            const p0: *align(1) V = @ptrCast(y0 + i);
+            const p1: *align(1) V = @ptrCast(y1 + i);
+            const p2: *align(1) V = @ptrCast(y2 + i);
+            const p3: *align(1) V = @ptrCast(y3 + i);
+            const xv = xp.*;
+            p0.* = @mulAdd(V, a0v, xv, p0.*);
+            p1.* = @mulAdd(V, a1v, xv, p1.*);
+            p2.* = @mulAdd(V, a2v, xv, p2.*);
+            p3.* = @mulAdd(V, a3v, xv, p3.*);
+        }
+        while (i < n) : (i += 1) {
+            y0[i] = @mulAdd(T, a0, x[i], y0[i]);
+            y1[i] = @mulAdd(T, a1, x[i], y1[i]);
+            y2[i] = @mulAdd(T, a2, x[i], y2[i]);
+            y3[i] = @mulAdd(T, a3, x[i], y3[i]);
+        }
+    } else if (T == jabr.ComplexF64) {
+        factCAxpyPair(jabr.ComplexF64, f64, y0, y1, x, a0, a1, n);
+        factCAxpyPair(jabr.ComplexF64, f64, y2, y3, x, a2, a3, n);
+    } else if (T == jabr.ComplexF32) {
+        factCAxpyPair(jabr.ComplexF32, f32, y0, y1, x, a0, a1, n);
+        factCAxpyPair(jabr.ComplexF32, f32, y2, y3, x, a2, a3, n);
+    } else {
+        const ops = FactorOps(T);
+        var i: usize = 0;
+        while (i < n) : (i += 1) {
+            y0[i] = ops.mulAdd(a0, x[i], y0[i]);
+            y1[i] = ops.mulAdd(a1, x[i], y1[i]);
+            y2[i] = ops.mulAdd(a2, x[i], y2[i]);
+            y3[i] = ops.mulAdd(a3, x[i], y3[i]);
+        }
+    }
+}
+
+fn factSwapRowsPanel(comptime T: type, a: [*]T, ld: usize, r1: usize, r2: usize, c0: usize, c1: usize) void {
+    if (r1 == r2) return;
+    var c = c0;
+    while (c < c1) : (c += 1) {
+        const p1 = a[r1 + c * ld];
+        a[r1 + c * ld] = a[r2 + c * ld];
+        a[r2 + c * ld] = p1;
+    }
+}
+
+fn bkAlpha(comptime Real: type) Real {
+    if (@typeInfo(Real) == .float) return @floatCast((1.0 + @sqrt(17.0)) / 8.0);
+    const F = FactorOps(Real);
+    var seventeen = F.one();
+    var i: usize = 0;
+    while (i < 16) : (i += 1) seventeen = F.add(seventeen, F.one());
+    const sq = F.sqrtVal(seventeen);
+    var eight = F.zero();
+    var j: usize = 0;
+    while (j < 8) : (j += 1) eight = F.add(eight, F.one());
+    return F.div(F.add(F.one(), sq), eight);
+}
+
+// ---------------------------------------------------------------------------
+// Cholesky
+// ---------------------------------------------------------------------------
+
+fn cholLeaf(
+    comptime T: type,
+    p: [*]T,
+    ld: usize,
+    w: usize,
+    herm: bool,
+    check: bool,
+    info: *usize,
+    offset: usize,
+) jabr.Error!void {
+    const ops = FactorOps(T);
+    const Rops = FactorOps(ops.RealScalar);
+    var j: usize = 0;
+    while (j < w) : (j += 1) {
+        const colj = p + j * ld;
+        var d = ops.realVal(colj[j]);
+        if (Rops.leReal(d, Rops.zero())) {
+            if (info.* == 0) info.* = offset + j + 1;
+            if (check) return error.NotPositiveDefinite;
+            d = Rops.neg(d);
+        }
+        const ljj = Rops.sqrtVal(d);
+        colj[j] = ops.fromReal(ljj);
+        if (j + 1 < w) {
+            factScale(T, colj + j + 1, ops.div(ops.one(), ops.fromReal(ljj)), w - j - 1);
+            var k: usize = j + 1;
+            while (k < w) : (k += 1) {
+                const lkj = colj[k];
+                if (ops.isZero(lkj)) continue;
+                const beta = if (herm) ops.conj(lkj) else lkj;
+                const colk = p + k * ld;
+                factAxpy(T, colk + k, colj + k, ops.neg(beta), w - k);
+            }
+        }
+    }
+}
+
+/// Below this many multiply-adds, recursive Cholesky TRSM/SYRK updates run
+/// serially.
+const chol_serial_work: usize = 1 << 19;
+
+fn cholRec(
+    comptime T: type,
+    ws: *jabr.Blas3(T).Workspace,
+    a: [*]T,
+    ld: usize,
+    lo: usize,
+    hi: usize,
+    herm: bool,
+    check: bool,
+    info: *usize,
+    threads: usize,
+) jabr.Error!void {
+    const B = jabr.Blas3(T);
+    const ops = FactorOps(T);
+    const len = hi - lo;
+    const leaf: usize = 32;
+    if (len <= leaf) {
+        return cholLeaf(T, a + lo + lo * ld, ld, len, herm, check, info, lo);
+    }
+    const mid = lo + len / 2;
+    try cholRec(T, ws, a, ld, lo, mid, herm, check, info, threads);
+    const w = mid - lo;
+    const rem = hi - mid;
+    if (rem > 0) {
+        const l11 = B.MatRef{ .ptr = a + lo + lo * ld, .rows = w, .cols = w, .ld = ld, .layout = .col_major };
+        const a21 = B.MatMut{ .ptr = a + mid + lo * ld, .rows = rem, .cols = w, .ld = ld, .layout = .col_major };
+        // Small off-diagonal updates near the leaves cost less than a worker
+        // wake-up; run them serially (public TRSM/SYRK keep their own cutoffs).
+        const upd_threads: usize = if (@as(u128, rem) * w * w / 2 < chol_serial_work) 1 else threads;
+        try B.triStrided(ws, l11, false, true, herm, false, a21, ops.one(), false, false, upd_threads);
+        const a22 = B.MatMut{ .ptr = a + mid + mid * ld, .rows = rem, .cols = rem, .ld = ld, .layout = .col_major };
+        try B.rankkStrided(ws, a22, false, herm, a21.asRef(), false, false, null, false, false, ops.neg(ops.one()), ops.one(), upd_threads);
+        try cholRec(T, ws, a, ld, mid, hi, herm, check, info, threads);
+    }
+}
+
+pub fn choleskyFactor(
+    comptime T: type,
+    ws: *jabr.Blas3(T).Workspace,
+    a: jabr.Blas3(T).MatRef,
+    l_out: jabr.Blas3(T).MatMut,
+    upper: bool,
+    herm: bool,
+    check: bool,
+    threads: usize,
+    info: *usize,
+) jabr.Error!void {
+    info.* = 0;
+    try checkThreads(T, ws, threads);
+    try checkInputLd(T, a);
+    // Cholesky needs a Hermitian matrix; a complex symmetric one has no
+    // real positive pivots to take square roots of.
+    if (comptime FactorOps(T).RealScalar != T) {
+        if (!herm) return error.InvalidArgument;
+    }
+    if (a.rows != a.cols) return error.DimensionMismatch;
+    const n = a.rows;
+    try checkColMajorSquare(T, l_out, n);
+    const ld = l_out.ld;
+    const lp = l_out.ptr;
+    if (n > 0) {
+        const acol = a.layout == .col_major;
+        const contiguous = (upper and !acol) or ((!upper) and acol);
+        const conj_off = upper and herm;
+        if (contiguous) {
+            copySymContig(T, a.ptr, a.ld, lp, ld, n, herm, conj_off, true);
+        } else {
+            copySymStrided(T, a.ptr, a.ld, lp, ld, n, herm, conj_off, true);
+        }
+    }
+    if (n == 0) return;
+    try cholRec(T, ws, lp, ld, 0, n, herm, check, info, threads);
+}
+
+// ---------------------------------------------------------------------------
+// LU with partial pivoting
+// ---------------------------------------------------------------------------
+
+fn luLaswpCols(
+    comptime T: type,
+    p: [*]T,
+    ld: usize,
+    ipiv: []const usize,
+    c1: usize,
+    c2: usize,
+    k1: usize,
+    k2: usize,
+) void {
+    if (c1 >= c2) return;
+    var c = c1;
+    while (c < c2) : (c += 1) {
+        const col = p + c * ld;
+        var k = k1;
+        while (k < k2) : (k += 1) {
+            const q = ipiv[k];
+            if (q != k) {
+                const tmp = col[k];
+                col[k] = col[q];
+                col[q] = tmp;
+            }
+        }
+    }
+}
+
+fn copyMatrixInput(comptime T: type, p: [*]T, ld: usize, a: jabr.Blas3(T).MatRef) void {
+    const m = a.rows;
+    const n = a.cols;
+    if (a.layout == .col_major) {
+        var j: usize = 0;
+        while (j < n) : (j += 1) {
+            const src = a.ptr + j * a.ld;
+            const dst = p + j * ld;
+            var i: usize = 0;
+            while (i < m) : (i += 1) dst[i] = src[i];
+        }
+        return;
+    }
+    const B: usize = 32;
+    var ri0: usize = 0;
+    while (ri0 < m) : (ri0 += B) {
+        const ri1 = @min(m, ri0 + B);
+        var j0: usize = 0;
+        while (j0 < n) : (j0 += B) {
+            const j1 = @min(n, j0 + B);
+            var j = j0;
+            while (j < j1) : (j += 1) {
+                var i = ri0;
+                while (i < ri1) : (i += 1) p[i + j * ld] = a.ptr[i * a.ld + j];
+            }
+        }
+    }
+}
+
+fn luBase(
+    comptime T: type,
+    p: [*]T,
+    ld: usize,
+    ipiv: []usize,
+    r0: usize,
+    c0: usize,
+    m: usize,
+    n: usize,
+    check: bool,
+    info: *usize,
+) jabr.Error!void {
+    const ops = FactorOps(T);
+    const Rops = FactorOps(ops.RealScalar);
+    const mn = @min(m, n);
+    var j: usize = 0;
+    while (j < mn) : (j += 1) {
+        const gj = c0 + j;
+        const colj = p + gj * ld;
+        const row0 = r0 + j;
+        var pvt = row0;
+        var amax = factAbs1(T, colj[row0]);
+        var i = row0 + 1;
+        while (i < r0 + m) : (i += 1) {
+            const av = factAbs1(T, colj[i]);
+            if (Rops.gtReal(av, amax)) {
+                amax = av;
+                pvt = i;
+            }
+        }
+        ipiv[gj] = pvt;
+        const pv = colj[pvt];
+        if (ops.isZero(pv)) {
+            if (info.* == 0) info.* = gj + 1;
+            if (check) return error.Singular;
+            continue;
+        }
+        if (pvt != row0) {
+            factSwapRowsPanel(T, p, ld, row0, pvt, c0, c0 + n);
+        }
+        const len = m - j - 1;
+        if (len > 0) {
+            factScaleByInv(T, colj + row0 + 1, colj[row0], len);
+            var cc = j + 1;
+            while (cc < mn) : (cc += 1) {
+                const colc = p + (c0 + cc) * ld;
+                const uk = colc[row0];
+                if (!ops.isZero(uk)) {
+                    factAxpy(T, colc + row0 + 1, colj + row0 + 1, ops.neg(uk), len);
+                }
+            }
+        }
+    }
+}
+
+fn luRec(
+    comptime T: type,
+    ws: *jabr.Blas3(T).Workspace,
+    p: [*]T,
+    ld: usize,
+    ipiv: []usize,
+    r0: usize,
+    c0: usize,
+    m: usize,
+    n: usize,
+    cutoff: usize,
+    check: bool,
+    info: *usize,
+    threads: usize,
+) jabr.Error!void {
+    const B = jabr.Blas3(T);
+    const ops = FactorOps(T);
+    if (n <= cutoff) {
+        try luBase(T, p, ld, ipiv, r0, c0, m, n, check, info);
+        return;
+    }
+    const n1 = n >> 1;
+    const n2 = n - n1;
+    try luRec(T, ws, p, ld, ipiv, r0, c0, m, n1, cutoff, check, info, threads);
+    luLaswpCols(T, p, ld, ipiv, c0 + n1, c0 + n, c0, c0 + n1);
+    const l11 = B.MatRef{ .ptr = p + r0 + c0 * ld, .rows = n1, .cols = n1, .ld = ld, .layout = .col_major };
+    const u12m = B.MatMut{ .ptr = p + r0 + (c0 + n1) * ld, .rows = n1, .cols = n2, .ld = ld, .layout = .col_major };
+    try B.triStrided(ws, l11, false, false, false, true, u12m, ops.one(), true, false, threads);
+    if (m > n1) {
+        const l21 = B.MatRef{ .ptr = p + (r0 + n1) + c0 * ld, .rows = m - n1, .cols = n1, .ld = ld, .layout = .col_major };
+        const a22 = B.MatMut{ .ptr = p + (r0 + n1) + (c0 + n1) * ld, .rows = m - n1, .cols = n2, .ld = ld, .layout = .col_major };
+        try B.gemmStrided(ws, a22, l21, false, false, u12m.asRef(), false, false, ops.neg(ops.one()), ops.one(), threads);
+    }
+    try luRec(T, ws, p, ld, ipiv, r0 + n1, c0 + n1, m - n1, n2, cutoff, check, info, threads);
+    luLaswpCols(T, p, ld, ipiv, c0, c0 + n1, c0 + n1, c0 + n);
+}
+
+pub fn luFactor(
+    comptime T: type,
+    comptime base: IndexBase,
+    ws: *jabr.Blas3(T).Workspace,
+    a: jabr.Blas3(T).MatRef,
+    out: jabr.Blas3(T).MatMut,
+    piv: []usize,
+    check: bool,
+    threads: usize,
+    info: *usize,
+) jabr.Error!void {
+    const B = jabr.Blas3(T);
+    const ops = FactorOps(T);
+    const Rops = FactorOps(ops.RealScalar);
+    info.* = 0;
+    try checkThreads(T, ws, threads);
+    try checkInputLd(T, a);
+    const m = a.rows;
+    const n = a.cols;
+    if (out.rows != m or out.cols != n or out.layout != .col_major or out.ld < m) return error.InvalidArgument;
+    const kdim = @min(m, n);
+    if (piv.len < kdim) return error.DimensionMismatch;
+    const ld = out.ld;
+    const p = out.ptr;
+    if (!(a.layout == .col_major and a.ptr == p and a.ld == ld)) {
+        copyMatrixInput(T, p, ld, a);
+    }
+    if (m == 0 or n == 0) {
+        var idx: usize = 0;
+        while (idx < kdim) : (idx += 1) piv[idx] = encodeIndex(base, idx);
+        return;
+    }
+    if (m >= n) {
+        const cutoff: usize = 16;
+        try luRec(T, ws, p, ld, piv, 0, 0, m, n, cutoff, check, info, threads);
+        var idx: usize = 0;
+        while (idx < kdim) : (idx += 1) {
+            piv[idx] = encodeIndex(base, piv[idx]);
+        }
+        return;
+    }
+    // Wide matrices (m < n): blocked panel path.
+    var j0: usize = 0;
+    const nb: usize = if (kdim <= 64) kdim else 64;
+    while (j0 < kdim) {
+        const jb = @min(nb, kdim - j0);
+        const j2 = j0 + jb;
+        var k = j0;
+        while (k < j2) : (k += 1) {
+            var pivrow = k;
+            var amax = factAbs1(T, p[k + k * ld]);
+            var i = k + 1;
+            while (i < m) : (i += 1) {
+                const av = factAbs1(T, p[i + k * ld]);
+                if (Rops.gtReal(av, amax)) {
+                    amax = av;
+                    pivrow = i;
+                }
+            }
+            piv[k] = encodeIndex(base, pivrow);
+            if (pivrow != k) factSwapRowsPanel(T, p, ld, k, pivrow, 0, n);
+            const pivval = p[k + k * ld];
+            if (ops.isZero(pivval)) {
+                if (info.* == 0) info.* = k + 1;
+                if (check) return error.Singular;
+                i = k + 1;
+                while (i < m) : (i += 1) p[i + k * ld] = ops.zero();
+                continue;
+            }
+            if (k + 1 < m) factScaleByInv(T, p + (k + 1) + k * ld, pivval, m - k - 1);
+            var c = k + 1;
+            while (c < j2) : (c += 1) {
+                const ukc = p[k + c * ld];
+                if (!ops.isZero(ukc)) factAxpy(T, p + (k + 1) + c * ld, p + (k + 1) + k * ld, ops.neg(ukc), m - k - 1);
+            }
+        }
+        if (j2 < n) {
+            const top_cols = n - j2;
+            const l11_ref = B.MatRef{ .ptr = p + j0 + j0 * ld, .rows = jb, .cols = jb, .ld = ld, .layout = .col_major };
+            const top_mut = B.MatMut{ .ptr = p + j0 + j2 * ld, .rows = jb, .cols = top_cols, .ld = ld, .layout = .col_major };
+            try B.triStrided(ws, l11_ref, false, false, false, true, top_mut, ops.one(), true, false, threads);
+            if (j2 < m) {
+                const a21 = B.MatRef{ .ptr = p + j2 + j0 * ld, .rows = m - j2, .cols = jb, .ld = ld, .layout = .col_major };
+                const a22 = B.MatMut{ .ptr = p + j2 + j2 * ld, .rows = m - j2, .cols = top_cols, .ld = ld, .layout = .col_major };
+                try B.gemmStrided(ws, a22, a21, false, false, top_mut.asRef(), false, false, ops.neg(ops.one()), ops.one(), threads);
+            }
+        }
+        j0 = j2;
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Householder QR / LQ
+// ---------------------------------------------------------------------------
+
+inline fn factCDotConj64(x: [*]const jabr.ComplexF64, y: [*]const jabr.ComplexF64, len: usize) jabr.ComplexF64 {
+    const VW = comptime factVW(f64);
+    const C = VW / 2;
+    const V = @Vector(VW, f64);
+    const xp: [*]const f64 = @ptrCast(x);
+    const yp: [*]const f64 = @ptrCast(y);
+    const sign = altSigns(f64, VW);
+    const mask = comptime pairSwapMask(VW);
+    var accR0: V = @splat(@as(f64, 0));
+    var accI0: V = @splat(@as(f64, 0));
+    var accR1: V = @splat(@as(f64, 0));
+    var accI1: V = @splat(@as(f64, 0));
+    var i: usize = 0;
+    while (i + 2 * C <= len) : (i += 2 * C) {
+        var off = 2 * i;
+        var xv: V = @as(*align(1) const V, @ptrCast(xp + off)).*;
+        var yv: V = @as(*align(1) const V, @ptrCast(yp + off)).*;
+        var swy: V = @shuffle(f64, yv, yv, mask);
+        accR0 = @mulAdd(V, xv, yv, accR0);
+        accI0 = @mulAdd(V, xv * sign, swy, accI0);
+        off += 2 * C;
+        xv = @as(*align(1) const V, @ptrCast(xp + off)).*;
+        yv = @as(*align(1) const V, @ptrCast(yp + off)).*;
+        swy = @shuffle(f64, yv, yv, mask);
+        accR1 = @mulAdd(V, xv, yv, accR1);
+        accI1 = @mulAdd(V, xv * sign, swy, accI1);
+    }
+    while (i + C <= len) : (i += C) {
+        const off = 2 * i;
+        const xv: V = @as(*align(1) const V, @ptrCast(xp + off)).*;
+        const yv: V = @as(*align(1) const V, @ptrCast(yp + off)).*;
+        const swy: V = @shuffle(f64, yv, yv, mask);
+        accR0 = @mulAdd(V, xv, yv, accR0);
+        accI0 = @mulAdd(V, xv * sign, swy, accI0);
+    }
+    var sr: f64 = @reduce(.Add, accR0 + accR1);
+    var si: f64 = @reduce(.Add, accI0 + accI1);
+    while (i < len) : (i += 1) {
+        const vr = xp[2 * i];
+        const vi = xp[2 * i + 1];
+        const yr = yp[2 * i];
+        const yi = yp[2 * i + 1];
+        sr += vr * yr + vi * yi;
+        si += vr * yi - vi * yr;
+    }
+    return .{ .re = sr, .im = si };
+}
+
+inline fn factCDotConj32(x: [*]const jabr.ComplexF32, y: [*]const jabr.ComplexF32, len: usize) jabr.ComplexF32 {
+    const VW = comptime factVW(f32);
+    const C = VW / 2;
+    const V = @Vector(VW, f32);
+    const xp: [*]const f32 = @ptrCast(x);
+    const yp: [*]const f32 = @ptrCast(y);
+    const sign = altSigns(f32, VW);
+    const mask = comptime pairSwapMask(VW);
+    var accR0: V = @splat(@as(f32, 0));
+    var accI0: V = @splat(@as(f32, 0));
+    var accR1: V = @splat(@as(f32, 0));
+    var accI1: V = @splat(@as(f32, 0));
+    var i: usize = 0;
+    while (i + 2 * C <= len) : (i += 2 * C) {
+        var off = 2 * i;
+        var xv: V = @as(*align(1) const V, @ptrCast(xp + off)).*;
+        var yv: V = @as(*align(1) const V, @ptrCast(yp + off)).*;
+        var swy: V = @shuffle(f32, yv, yv, mask);
+        accR0 = @mulAdd(V, xv, yv, accR0);
+        accI0 = @mulAdd(V, xv * sign, swy, accI0);
+        off += 2 * C;
+        xv = @as(*align(1) const V, @ptrCast(xp + off)).*;
+        yv = @as(*align(1) const V, @ptrCast(yp + off)).*;
+        swy = @shuffle(f32, yv, yv, mask);
+        accR1 = @mulAdd(V, xv, yv, accR1);
+        accI1 = @mulAdd(V, xv * sign, swy, accI1);
+    }
+    while (i + C <= len) : (i += C) {
+        const off = 2 * i;
+        const xv: V = @as(*align(1) const V, @ptrCast(xp + off)).*;
+        const yv: V = @as(*align(1) const V, @ptrCast(yp + off)).*;
+        const swy: V = @shuffle(f32, yv, yv, mask);
+        accR0 = @mulAdd(V, xv, yv, accR0);
+        accI0 = @mulAdd(V, xv * sign, swy, accI0);
+    }
+    var sr: f32 = @reduce(.Add, accR0 + accR1);
+    var si: f32 = @reduce(.Add, accI0 + accI1);
+    while (i < len) : (i += 1) {
+        const vr = xp[2 * i];
+        const vi = xp[2 * i + 1];
+        const yr = yp[2 * i];
+        const yi = yp[2 * i + 1];
+        sr += vr * yr + vi * yi;
+        si += vr * yi - vi * yr;
+    }
+    return .{ .re = sr, .im = si };
+}
+
+/// Two conjugated dots sharing each loaded vector of `x`.
+inline fn factCDotConjPair(
+    comptime C: type,
+    comptime R: type,
+    x: [*]const C,
+    y0: [*]const C,
+    y1: [*]const C,
+    len: usize,
+) [2]C {
+    const VW = comptime factVW(R);
+    const N = VW / 2;
+    const V = @Vector(VW, R);
+    const xp: [*]const R = @ptrCast(x);
+    const y0p: [*]const R = @ptrCast(y0);
+    const y1p: [*]const R = @ptrCast(y1);
+    const sign = altSigns(R, VW);
+    const mask = comptime pairSwapMask(VW);
+    const z: V = @splat(@as(R, 0));
+    var r0 = z;
+    var im0 = z;
+    var r1 = z;
+    var im1 = z;
+    var i: usize = 0;
+    while (i + N <= len) : (i += N) {
+        const off = 2 * i;
+        const xv: V = @as(*align(1) const V, @ptrCast(xp + off)).*;
+        const xs = xv * sign;
+        const yv0: V = @as(*align(1) const V, @ptrCast(y0p + off)).*;
+        const sw0: V = @shuffle(R, yv0, yv0, mask);
+        r0 = @mulAdd(V, xv, yv0, r0);
+        im0 = @mulAdd(V, xs, sw0, im0);
+        const yv1: V = @as(*align(1) const V, @ptrCast(y1p + off)).*;
+        const sw1: V = @shuffle(R, yv1, yv1, mask);
+        r1 = @mulAdd(V, xv, yv1, r1);
+        im1 = @mulAdd(V, xs, sw1, im1);
+    }
+    var sr0: R = @reduce(.Add, r0);
+    var si0: R = @reduce(.Add, im0);
+    var sr1: R = @reduce(.Add, r1);
+    var si1: R = @reduce(.Add, im1);
+    while (i < len) : (i += 1) {
+        const xr = xp[2 * i];
+        const xi = xp[2 * i + 1];
+        const a0r = y0p[2 * i];
+        const a0i = y0p[2 * i + 1];
+        sr0 += xr * a0r + xi * a0i;
+        si0 += xr * a0i - xi * a0r;
+        const a1r = y1p[2 * i];
+        const a1i = y1p[2 * i + 1];
+        sr1 += xr * a1r + xi * a1i;
+        si1 += xr * a1i - xi * a1r;
+    }
+    return .{ .{ .re = sr0, .im = si0 }, .{ .re = sr1, .im = si1 } };
+}
+
+/// Two complex axpy columns sharing each loaded vector of `x`.
+inline fn factCAxpyPair(
+    comptime C: type,
+    comptime R: type,
+    y0: [*]C,
+    y1: [*]C,
+    x: [*]const C,
+    a0: C,
+    a1: C,
+    n: usize,
+) void {
+    const VW = comptime factVW(R);
+    const N = VW / 2;
+    const V = @Vector(VW, R);
+    const xp: [*]const R = @ptrCast(x);
+    const y0p: [*]R = @ptrCast(y0);
+    const y1p: [*]R = @ptrCast(y1);
+    const sign = altSigns(R, VW);
+    const mask = comptime pairSwapMask(VW);
+    const a0r: V = @splat(a0.re);
+    const a0c: V = @as(V, @splat(-a0.im)) * sign;
+    const a1r: V = @splat(a1.re);
+    const a1c: V = @as(V, @splat(-a1.im)) * sign;
+    var i: usize = 0;
+    while (i + N <= n) : (i += N) {
+        const off = 2 * i;
+        const xv: V = @as(*align(1) const V, @ptrCast(xp + off)).*;
+        const sw: V = @shuffle(R, xv, xv, mask);
+        const p0: *align(1) V = @ptrCast(y0p + off);
+        p0.* = p0.* + @mulAdd(V, a0r, xv, sw * a0c);
+        const p1: *align(1) V = @ptrCast(y1p + off);
+        p1.* = p1.* + @mulAdd(V, a1r, xv, sw * a1c);
+    }
+    while (i < n) : (i += 1) {
+        const xr = xp[2 * i];
+        const xi = xp[2 * i + 1];
+        y0p[2 * i] += a0.re * xr - a0.im * xi;
+        y0p[2 * i + 1] += a0.re * xi + a0.im * xr;
+        y1p[2 * i] += a1.re * xr - a1.im * xi;
+        y1p[2 * i + 1] += a1.re * xi + a1.im * xr;
+    }
+}
+
+fn factDotConj(comptime T: type, x: [*]const T, y: [*]const T, len: usize) T {
+    const ops = FactorOps(T);
+    if (T == f32 or T == f64) {
+        const vw: usize = comptime factVW(T);
+        const V = @Vector(vw, T);
+        const z: V = @splat(@as(T, 0));
+        var acc0 = z;
+        var acc1 = z;
+        var acc2 = z;
+        var acc3 = z;
+        var i: usize = 0;
+        while (i + 4 * vw <= len) : (i += 4 * vw) {
+            const x0: *align(1) const V = @ptrCast(x + i);
+            const y0: *align(1) const V = @ptrCast(y + i);
+            const x1: *align(1) const V = @ptrCast(x + i + vw);
+            const y1: *align(1) const V = @ptrCast(y + i + vw);
+            const x2: *align(1) const V = @ptrCast(x + i + 2 * vw);
+            const y2: *align(1) const V = @ptrCast(y + i + 2 * vw);
+            const x3: *align(1) const V = @ptrCast(x + i + 3 * vw);
+            const y3: *align(1) const V = @ptrCast(y + i + 3 * vw);
+            acc0 = @mulAdd(V, x0.*, y0.*, acc0);
+            acc1 = @mulAdd(V, x1.*, y1.*, acc1);
+            acc2 = @mulAdd(V, x2.*, y2.*, acc2);
+            acc3 = @mulAdd(V, x3.*, y3.*, acc3);
+        }
+        while (i + vw <= len) : (i += vw) {
+            const xp: *align(1) const V = @ptrCast(x + i);
+            const yp: *align(1) const V = @ptrCast(y + i);
+            acc0 = @mulAdd(V, xp.*, yp.*, acc0);
+        }
+        var s: T = @reduce(.Add, (acc0 + acc1) + (acc2 + acc3));
+        while (i < len) : (i += 1) s += x[i] * y[i];
+        return s;
+    } else if (T == jabr.ComplexF64) {
+        return factCDotConj64(x, y, len);
+    } else if (T == jabr.ComplexF32) {
+        return factCDotConj32(x, y, len);
+    }
+    var s = ops.zero();
+    var i: usize = 0;
+    while (i < len) : (i += 1) s = ops.mulAdd(ops.conj(x[i]), y[i], s);
+    return s;
+}
+
+fn householderColFast(comptime T: type, x: [*]T, len: usize) struct { sigma: T, tau: T } {
+    const ops = FactorOps(T);
+    const Rops = FactorOps(ops.RealScalar);
+    const scale = factMaxAbsContig(T, x, len);
+    if (Rops.isZero(scale)) {
+        // No reflection (tau = 0). NaN never raises `scale`, so a column of
+        // zeros and NaNs lands here: report NaN on the diagonal rather than
+        // treating it as a zero column.
+        if (comptime @typeInfo(ops.RealScalar) == .float) {
+            if (factAnyNan(T, x, len))
+                return .{ .sigma = ops.fromReal(std.math.nan(ops.RealScalar)), .tau = ops.zero() };
+        }
+        return .{ .sigma = x[0], .tau = ops.zero() };
+    }
+    // An Inf entry makes the norm NaN (Inf/Inf in the scaled sum), so the
+    // reflector and R propagate NaN as LAPACK xLARFG does.
+    const nrm = Rops.mul(scale, Rops.sqrtVal(factScaledSumSq(T, x, len, scale)));
+    const alpha = x[0];
+    const aabs = ops.absVal(alpha);
+    const sigma = if (Rops.isZero(aabs))
+        ops.neg(ops.fromReal(nrm))
+    else
+        ops.neg(ops.mul(ops.div(alpha, ops.fromReal(aabs)), ops.fromReal(nrm)));
+    const beta = ops.sub(alpha, sigma);
+    x[0] = ops.one();
+    if (len > 1) factScaleByInv(T, x + 1, beta, len - 1);
+    var vv = Rops.one();
+    if (len > 1) vv = Rops.add(vv, factSumAbs2Contig(T, x + 1, len - 1));
+    const two = Rops.add(Rops.one(), Rops.one());
+    return .{ .sigma = sigma, .tau = ops.fromReal(Rops.div(two, vv)) };
+}
+
+fn factDotConj4(
+    comptime T: type,
+    x: [*]const T,
+    y0: [*]const T,
+    y1: [*]const T,
+    y2: [*]const T,
+    y3: [*]const T,
+    len: usize,
+) [4]T {
+    const ops = FactorOps(T);
+    if (T == f32 or T == f64) {
+        const vw: usize = comptime factVW(T);
+        const V = @Vector(vw, T);
+        const z: V = @splat(@as(T, 0));
+        var s0 = z;
+        var s1 = z;
+        var s2 = z;
+        var s3 = z;
+        var i: usize = 0;
+        while (i + vw <= len) : (i += vw) {
+            const xp: *align(1) const V = @ptrCast(x + i);
+            const p0: *align(1) const V = @ptrCast(y0 + i);
+            const p1: *align(1) const V = @ptrCast(y1 + i);
+            const p2: *align(1) const V = @ptrCast(y2 + i);
+            const p3: *align(1) const V = @ptrCast(y3 + i);
+            const xv = xp.*;
+            s0 = @mulAdd(V, xv, p0.*, s0);
+            s1 = @mulAdd(V, xv, p1.*, s1);
+            s2 = @mulAdd(V, xv, p2.*, s2);
+            s3 = @mulAdd(V, xv, p3.*, s3);
+        }
+        var r0: T = @reduce(.Add, s0);
+        var r1: T = @reduce(.Add, s1);
+        var r2: T = @reduce(.Add, s2);
+        var r3: T = @reduce(.Add, s3);
+        while (i < len) : (i += 1) {
+            const xv = x[i];
+            r0 += xv * y0[i];
+            r1 += xv * y1[i];
+            r2 += xv * y2[i];
+            r3 += xv * y3[i];
+        }
+        return .{ r0, r1, r2, r3 };
+    }
+    if (T == jabr.ComplexF64) {
+        const a = factCDotConjPair(jabr.ComplexF64, f64, x, y0, y1, len);
+        const b = factCDotConjPair(jabr.ComplexF64, f64, x, y2, y3, len);
+        return .{ a[0], a[1], b[0], b[1] };
+    } else if (T == jabr.ComplexF32) {
+        const a = factCDotConjPair(jabr.ComplexF32, f32, x, y0, y1, len);
+        const b = factCDotConjPair(jabr.ComplexF32, f32, x, y2, y3, len);
+        return .{ a[0], a[1], b[0], b[1] };
+    }
+    var r0 = ops.zero();
+    var r1 = ops.zero();
+    var r2 = ops.zero();
+    var r3 = ops.zero();
+    var i: usize = 0;
+    while (i < len) : (i += 1) {
+        const cv = ops.conj(x[i]);
+        r0 = ops.mulAdd(cv, y0[i], r0);
+        r1 = ops.mulAdd(cv, y1[i], r1);
+        r2 = ops.mulAdd(cv, y2[i], r2);
+        r3 = ops.mulAdd(cv, y3[i], r3);
+    }
+    return .{ r0, r1, r2, r3 };
+}
+
+fn applyReflectorColsFast(
+    comptime T: type,
+    base: [*]T,
+    ld: usize,
+    row: usize,
+    len: usize,
+    vcol: usize,
+    c1: usize,
+    c2: usize,
+    tau: T,
+) void {
+    const ops = FactorOps(T);
+    if (c1 > c2 or len == 0 or ops.isZero(tau)) return;
+    const v = base + row + vcol * ld;
+    var c = c1;
+    // Four target columns at a time share the reflector load and amortize the
+    // dot product / axpy work.
+    while (c + 3 <= c2) : (c += 4) {
+        const y0 = base + row + c * ld;
+        const y1 = base + row + (c + 1) * ld;
+        const y2 = base + row + (c + 2) * ld;
+        const y3 = base + row + (c + 3) * ld;
+        const d = factDotConj4(T, v, y0, y1, y2, y3, len);
+        const w0 = ops.mul(tau, d[0]);
+        const w1 = ops.mul(tau, d[1]);
+        const w2 = ops.mul(tau, d[2]);
+        const w3 = ops.mul(tau, d[3]);
+        factAxpy4(T, y0, y1, y2, y3, v, ops.neg(w0), ops.neg(w1), ops.neg(w2), ops.neg(w3), len);
+    }
+    while (c <= c2) : (c += 1) {
+        const y = base + row + c * ld;
+        const s = ops.mul(tau, factDotConj(T, v, y, len));
+        if (!ops.isZero(s)) factAxpy(T, y, v, ops.neg(s), len);
+    }
+}
+
+/// Apply `H = I - tau * v * v^H` to `ncols` contiguous columns of length
+/// `len` (column stride `ldy`) starting at `y`. `v[0] = 1` is implicit and
+/// `v_tail` holds `v[1..len]`, the layout of a compact QR factor column
+/// below its diagonal. Uses the same SIMD dot/axpy kernels as the QR panel.
+pub fn applyHouseholderCols(
+    comptime T: type,
+    v_tail: [*]const T,
+    len: usize,
+    tau: T,
+    y: [*]T,
+    ldy: usize,
+    ncols: usize,
+) void {
+    const ops = FactorOps(T);
+    if (len == 0 or ncols == 0 or ops.isZero(tau)) return;
+    const tl = len - 1;
+    var c: usize = 0;
+    while (c + 4 <= ncols) : (c += 4) {
+        const y0 = y + c * ldy;
+        const y1 = y0 + ldy;
+        const y2 = y1 + ldy;
+        const y3 = y2 + ldy;
+        const d = if (tl > 0) factDotConj4(T, v_tail, y0 + 1, y1 + 1, y2 + 1, y3 + 1, tl) else [4]T{ ops.zero(), ops.zero(), ops.zero(), ops.zero() };
+        const w0 = ops.mul(tau, ops.add(y0[0], d[0]));
+        const w1 = ops.mul(tau, ops.add(y1[0], d[1]));
+        const w2 = ops.mul(tau, ops.add(y2[0], d[2]));
+        const w3 = ops.mul(tau, ops.add(y3[0], d[3]));
+        y0[0] = ops.sub(y0[0], w0);
+        y1[0] = ops.sub(y1[0], w1);
+        y2[0] = ops.sub(y2[0], w2);
+        y3[0] = ops.sub(y3[0], w3);
+        if (tl > 0) factAxpy4(T, y0 + 1, y1 + 1, y2 + 1, y3 + 1, v_tail, ops.neg(w0), ops.neg(w1), ops.neg(w2), ops.neg(w3), tl);
+    }
+    while (c < ncols) : (c += 1) {
+        const yc = y + c * ldy;
+        const d = if (tl > 0) factDotConj(T, v_tail, yc + 1, tl) else ops.zero();
+        const w = ops.mul(tau, ops.add(yc[0], d));
+        if (ops.isZero(w)) continue;
+        yc[0] = ops.sub(yc[0], w);
+        if (tl > 0) factAxpy(T, yc + 1, v_tail, ops.neg(w), tl);
+    }
+}
+
+fn qrPanelFast(
+    comptime T: type,
+    base: [*]T,
+    ld: usize,
+    row0: usize,
+    col0: usize,
+    mrows: usize,
+    ncols: usize,
+    tau: []T,
+) void {
+    const kk = @min(mrows, ncols);
+    var t: usize = 0;
+    while (t < kk) : (t += 1) {
+        const row = row0 + t;
+        const col = col0 + t;
+        const len = mrows - t;
+        const x = base + row + col * ld;
+        const hh = householderColFast(T, x, len);
+        tau[col] = hh.tau;
+        if (!isZeroT(T, hh.tau) and col + 1 < col0 + ncols) {
+            applyReflectorColsFast(T, base, ld, row, len, col, col + 1, col0 + ncols - 1, hh.tau);
+        }
+        x[0] = hh.sigma;
+    }
+}
+
+inline fn isZeroT(comptime T: type, x: T) bool {
+    return FactorOps(T).isZero(x);
+}
+
+/// Unsquared scaled 2-norm of a contiguous real vector (vectorized).
+/// Squaring would overflow/underflow far earlier (LAPACK xGEQP3/xLAQPS).
+fn factColNormReal(comptime R: type, x: [*]const R, len: usize) R {
+    const VW = comptime factVW(R);
+    const V = @Vector(VW, R);
+    var scale: R = 0;
+    var i: usize = 0;
+    while (i + VW <= len) : (i += VW) {
+        const p: *align(1) const V = @ptrCast(x + i);
+        const m = @reduce(.Max, @abs(p.*));
+        if (m > scale) scale = m;
+    }
+    while (i < len) : (i += 1) {
+        const a = @abs(x[i]);
+        if (a > scale) scale = a;
+    }
+    // NaN never raises `scale`: a column of zeros and NaNs has a NaN norm.
+    if (scale == 0) return if (factAnyNan(R, x, len)) std.math.nan(R) else 0;
+    // An Inf entry: Inf/Inf would make the norm NaN and hide the column
+    // (a NaN entry, which never raises `scale`, still makes it NaN).
+    if (std.math.isInf(scale)) return if (factAnyNan(R, x, len)) std.math.nan(R) else scale;
+    var ss: R = 0;
+    if (factTiny(R, scale)) {
+        // 1/scale overflows for a subnormal scale: divide instead.
+        i = 0;
+        while (i < len) : (i += 1) {
+            const v = x[i] / scale;
+            ss += v * v;
+        }
+        return scale * @sqrt(ss);
+    }
+    const invs: R = @as(R, 1) / scale;
+    const iv: V = @splat(invs);
+    var acc: V = @splat(@as(R, 0));
+    i = 0;
+    while (i + VW <= len) : (i += VW) {
+        const p: *align(1) const V = @ptrCast(x + i);
+        const vx = p.* * iv;
+        acc = @mulAdd(V, vx, vx, acc);
+    }
+    ss = @reduce(.Add, acc);
+    while (i < len) : (i += 1) {
+        const v = x[i] * invs;
+        ss += v * v;
+    }
+    return scale * @sqrt(ss);
+}
+
+/// Scaled 2-norm of a column segment.  The unsquared norm is kept (as in
+/// LAPACK xGEQP3/xLAQPS): squaring would overflow/underflow far earlier.
+fn factColNorm(comptime T: type, base: [*]const T, ld: usize, row: usize, nrows: usize, col: usize) FactorOps(T).RealScalar {
+    const ops = FactorOps(T);
+    const R = ops.RealScalar;
+    const Rops = FactorOps(R);
+    const x = base + row + col * ld;
+    if (T == f32 or T == f64) {
+        const xr: [*]const R = @ptrCast(x);
+        return factColNormReal(R, xr, nrows);
+    }
+    if (T == jabr.ComplexF32 or T == jabr.ComplexF64) {
+        const xr: [*]const R = @ptrCast(x);
+        return factColNormReal(R, xr, 2 * nrows);
+    }
+    var scale = Rops.zero();
+    var i: usize = 0;
+    while (i < nrows) : (i += 1) {
+        const av = factAbsMax(T, x[i]);
+        if (Rops.gtReal(av, scale)) scale = av;
+    }
+    if (Rops.isZero(scale)) {
+        // NaN never raises `scale`: a column of zeros and NaNs has a NaN norm.
+        if (comptime @typeInfo(ops.RealScalar) == .float) {
+            if (factAnyNan(T, x, nrows)) return std.math.nan(ops.RealScalar);
+        }
+        return Rops.zero();
+    }
+    // An Inf entry: Inf/Inf would make the norm NaN and hide the column.
+    if (comptime @typeInfo(ops.RealScalar) == .float) {
+        if (std.math.isInf(scale))
+            return if (factAnyNan(T, x, nrows)) std.math.nan(ops.RealScalar) else scale;
+    }
+    const ss = factScaledSumSq(T, x, nrows, scale);
+    return Rops.mul(scale, Rops.sqrtVal(ss));
+}
+
+fn factSwapCols(comptime T: type, base: [*]T, ld: usize, m: usize, c1: usize, c2: usize) void {
+    if (c1 == c2) return;
+    const a = base + c1 * ld;
+    const b = base + c2 * ld;
+    if (T == f32 or T == f64 or T == jabr.ComplexF32 or T == jabr.ComplexF64) {
+        const R = FactorOps(T).RealScalar;
+        const count = if (T == f32 or T == f64) m else 2 * m;
+        const VW = comptime factVW(R);
+        const V = @Vector(VW, R);
+        const ap: [*]R = @ptrCast(a);
+        const bp: [*]R = @ptrCast(b);
+        var i: usize = 0;
+        while (i + VW <= count) : (i += VW) {
+            const pa: *align(1) V = @ptrCast(ap + i);
+            const pb: *align(1) V = @ptrCast(bp + i);
+            const va = pa.*;
+            const vb = pb.*;
+            pa.* = vb;
+            pb.* = va;
+        }
+        while (i < count) : (i += 1) {
+            const tmp = ap[i];
+            ap[i] = bp[i];
+            bp[i] = tmp;
+        }
+        return;
+    }
+    var i: usize = 0;
+    while (i < m) : (i += 1) {
+        const tmp = a[i];
+        a[i] = b[i];
+        b[i] = tmp;
+    }
+}
+
+fn qrPivotedFast(
+    comptime T: type,
+    ws: *jabr.Blas3(T).Workspace,
+    base: [*]T,
+    ld: usize,
+    m: usize,
+    n: usize,
+    tau: []T,
+    piv: []usize,
+    comptime base_idx: IndexBase,
+    threads: usize,
+) jabr.Error!void {
+    const B = jabr.Blas3(T);
+    const ops = FactorOps(T);
+    const R = FactorOps(T).RealScalar;
+    const Rops = FactorOps(R);
+    const kdim = @min(m, n);
+    var ii: usize = 0;
+    while (ii < n) : (ii += 1) piv[ii] = encodeIndex(base_idx, ii);
+    if (kdim == 0) return;
+
+    const allocator = ws.allocator;
+    const norms = try allocator.alloc(R, n);
+    defer allocator.free(norms);
+    const orig = try allocator.alloc(R, n);
+    defer allocator.free(orig);
+    const lost_link = try allocator.alloc(usize, n);
+    defer allocator.free(lost_link);
+    @memset(lost_link, std.math.maxInt(usize));
+    const nbmax: usize = @min(n, 32);
+    const auxv = try allocator.alloc(T, nbmax);
+    defer allocator.free(auxv);
+    const Fbuf = try allocator.alloc(T, n * nbmax);
+    defer allocator.free(Fbuf);
+    const rowacc = try allocator.alloc(T, n);
+    defer allocator.free(rowacc);
+    const fbase = Fbuf.ptr;
+    const ldF = n;
+    const tol: R = if (@typeInfo(R) == .float)
+        @sqrt(std.math.floatEps(R))
+    else
+        Rops.zero();
+
+    ii = 0;
+    while (ii < n) : (ii += 1) {
+        const v = factColNorm(T, base, ld, 0, m, ii);
+        norms[ii] = v;
+        orig[ii] = v;
+    }
+
+    const NONE = std.math.maxInt(usize);
+    var offset: usize = 0;
+    while (offset < kdim) {
+        const N = n - offset;
+        var lost_head: usize = NONE;
+        var k: usize = 0;
+        while (k < nbmax and lost_head == NONE and offset + k < kdim) {
+            const g = offset + k;
+            // Choose the pivot column among local columns k..N-1.
+            var best = k;
+            var bn = norms[offset + k];
+            // A NaN norm never wins a comparison: seed below every real norm
+            // so a NaN column in slot k does not keep the pivot.
+            if (comptime @typeInfo(@TypeOf(bn)) == .float) {
+                if (std.math.isNan(bn)) bn = -std.math.inf(@TypeOf(bn));
+            }
+            var li = k + 1;
+            while (li < N) : (li += 1) {
+                const ci = offset + li;
+                if (Rops.gtReal(norms[ci], bn)) {
+                    bn = norms[ci];
+                    best = li;
+                }
+            }
+            if (best != k) {
+                factSwapCols(T, base, ld, m, offset + k, offset + best);
+                const tp = piv[offset + k];
+                piv[offset + k] = piv[offset + best];
+                piv[offset + best] = tp;
+                const tn = norms[offset + k];
+                norms[offset + k] = norms[offset + best];
+                norms[offset + best] = tn;
+                const to = orig[offset + k];
+                orig[offset + k] = orig[offset + best];
+                orig[offset + best] = to;
+                var jj: usize = 0;
+                while (jj < k) : (jj += 1) {
+                    const ia = best + jj * ldF;
+                    const ib = k + jj * ldF;
+                    const tmp = fbase[ia];
+                    fbase[ia] = fbase[ib];
+                    fbase[ib] = tmp;
+                }
+            }
+
+            const len = m - g;
+            // Apply previously generated panel reflectors to column g.
+            if (k > 0) {
+                const y = base + g + g * ld;
+                var j: usize = 0;
+                while (j + 4 <= k) : (j += 4) {
+                    const c0 = ops.neg(fbase[k + j * ldF]);
+                    const c1 = ops.neg(fbase[k + (j + 1) * ldF]);
+                    const c2 = ops.neg(fbase[k + (j + 2) * ldF]);
+                    const c3 = ops.neg(fbase[k + (j + 3) * ldF]);
+                    factAxpy4Src(T, y, base + g + (offset + j) * ld, base + g + (offset + j + 1) * ld, base + g + (offset + j + 2) * ld, base + g + (offset + j + 3) * ld, c0, c1, c2, c3, len);
+                }
+                while (j < k) : (j += 1) {
+                    const c = fbase[k + j * ldF];
+                    if (!ops.isZero(c)) {
+                        factAxpy(T, y, base + g + (offset + j) * ld, ops.neg(c), len);
+                    }
+                }
+            }
+
+            // Generate the panel Householder reflector.
+            const x = base + g + g * ld;
+            const hh = householderColFast(T, x, len);
+            tau[g] = hh.tau;
+            const tk = hh.tau;
+            x[0] = ops.one();
+            const fcol = fbase + k * ldF;
+
+            // F(k+1:N,k) = tau * v^H * A(g:m, g+1:n).
+            li = k + 1;
+            if (!ops.isZero(tk)) {
+                while (li + 4 <= N) : (li += 4) {
+                    const cg = offset + li;
+                    const d = factDotConj4(T, x, base + g + cg * ld, base + g + (cg + 1) * ld, base + g + (cg + 2) * ld, base + g + (cg + 3) * ld, len);
+                    fcol[li] = ops.mul(tk, d[0]);
+                    fcol[li + 1] = ops.mul(tk, d[1]);
+                    fcol[li + 2] = ops.mul(tk, d[2]);
+                    fcol[li + 3] = ops.mul(tk, d[3]);
+                }
+                while (li < N) : (li += 1) {
+                    const cg = offset + li;
+                    const dot = factDotConj(T, x, base + g + cg * ld, len);
+                    fcol[li] = ops.mul(tk, dot);
+                }
+            } else {
+                while (li < N) : (li += 1) fcol[li] = ops.zero();
+            }
+            li = 0;
+            while (li <= k) : (li += 1) fcol[li] = ops.zero();
+
+            // Incremental update of F(:,k).
+            if (k > 0) {
+                if (ops.isZero(tk)) {
+                    var j: usize = 0;
+                    while (j < k) : (j += 1) auxv[j] = ops.zero();
+                } else {
+                    var j: usize = 0;
+                    while (j + 4 <= k) : (j += 4) {
+                        const cg = offset + j;
+                        const d = factDotConj4(T, x, base + g + cg * ld, base + g + (cg + 1) * ld, base + g + (cg + 2) * ld, base + g + (cg + 3) * ld, len);
+                        auxv[j] = ops.neg(ops.mul(tk, d[0]));
+                        auxv[j + 1] = ops.neg(ops.mul(tk, d[1]));
+                        auxv[j + 2] = ops.neg(ops.mul(tk, d[2]));
+                        auxv[j + 3] = ops.neg(ops.mul(tk, d[3]));
+                    }
+                    while (j < k) : (j += 1) {
+                        const dot = factDotConj(T, x, base + g + (offset + j) * ld, len);
+                        auxv[j] = ops.neg(ops.mul(tk, dot));
+                    }
+                }
+                var j: usize = 0;
+                while (j < k) : (j += 1) {
+                    const c = auxv[j];
+                    if (!ops.isZero(c)) {
+                        factAxpy(T, fcol, fbase + j * ldF, c, N);
+                    }
+                }
+            }
+
+            // Update the current row of A: gather once, then contiguous
+            // axpys over the F columns, and update residual column norms.
+            var rowv: [65]T = undefined;
+            var j: usize = 0;
+            while (j <= k) : (j += 1) rowv[j] = base[g + (offset + j) * ld];
+            const lenr = N - k - 1;
+            if (lenr > 0) {
+                li = k + 1;
+                while (li < N) : (li += 1) {
+                    const cg = offset + li;
+                    rowacc[li - k - 1] = base[g + cg * ld];
+                }
+                j = 0;
+                while (j + 4 <= k + 1) : (j += 4) {
+                    const c0 = rowv[j];
+                    const c1 = rowv[j + 1];
+                    const c2 = rowv[j + 2];
+                    const c3 = rowv[j + 3];
+                    if (!(ops.isZero(c0) and ops.isZero(c1) and ops.isZero(c2) and ops.isZero(c3))) {
+                        factAxpy4Src(T, rowacc.ptr, fbase + (k + 1) + j * ldF, fbase + (k + 1) + (j + 1) * ldF, fbase + (k + 1) + (j + 2) * ldF, fbase + (k + 1) + (j + 3) * ldF, ops.neg(c0), ops.neg(c1), ops.neg(c2), ops.neg(c3), lenr);
+                    }
+                }
+                while (j <= k) : (j += 1) {
+                    const c = rowv[j];
+                    if (!ops.isZero(c)) {
+                        factAxpy(T, rowacc.ptr, fbase + (k + 1) + j * ldF, ops.neg(c), lenr);
+                    }
+                }
+                li = k + 1;
+                while (li < N) : (li += 1) {
+                    const cg = offset + li;
+                    const aptr = base + g + cg * ld;
+                    const acc = rowacc[li - k - 1];
+                    aptr[0] = acc;
+                    if (!Rops.isZero(norms[cg])) {
+                        // LAPACK xLAQPS downdate on unsquared norms: the
+                        // column is "lost" (recomputed) once cancellation
+                        // would leave less than sqrt(eps) of its last
+                        // computed norm squared.
+                        const vn1 = norms[cg];
+                        const r = Rops.div(ops.absVal(acc), vn1);
+                        var temp = Rops.mul(Rops.add(Rops.one(), r), Rops.sub(Rops.one(), r));
+                        if (Rops.leReal(temp, Rops.zero())) temp = Rops.zero();
+                        const q = Rops.div(vn1, orig[cg]);
+                        const temp2 = Rops.mul(temp, Rops.mul(q, q));
+                        if (Rops.leReal(temp2, tol)) {
+                            lost_link[cg] = lost_head;
+                            lost_head = cg;
+                        } else {
+                            norms[cg] = Rops.mul(vn1, Rops.sqrtVal(temp));
+                        }
+                    }
+                }
+            }
+            x[0] = hh.sigma;
+            k += 1;
+        }
+
+        const kb = k;
+        const kend = offset + kb;
+        if (kb > 0 and kend < m and kend < n) {
+            const c = B.MatMut{ .ptr = base + kend + kend * ld, .rows = m - kend, .cols = n - kend, .ld = ld, .layout = .col_major };
+            const aref = B.MatRef{ .ptr = base + kend + offset * ld, .rows = m - kend, .cols = kb, .ld = ld, .layout = .col_major };
+            const fref = B.MatRef{ .ptr = fbase + kb, .rows = N - kb, .cols = kb, .ld = ldF, .layout = .col_major };
+            try B.gemmStrided(ws, c, aref, false, false, fref, true, false, ops.neg(ops.one()), ops.one(), threads);
+        }
+        while (lost_head != NONE) {
+            const ci = lost_head;
+            lost_head = lost_link[ci];
+            const v = factColNorm(T, base, ld, kend, m - kend, ci);
+            norms[ci] = v;
+            orig[ci] = v;
+        }
+        offset = kend;
+        if (kb == 0) break;
+    }
+}
+
+fn qrUnblocked(comptime T: type, p: [*]T, ld: usize, m: usize, n: usize, tau: []T, piv: []usize, comptime base: IndexBase, pivot: bool) void {
+    _ = pivot;
+    qrPanelFast(T, p, ld, 0, 0, m, n, tau);
+    var i: usize = 0;
+    while (i < n) : (i += 1) piv[i] = encodeIndex(base, i);
+}
+
+fn qrBlocked(comptime T: type, ws: *jabr.Blas3(T).Workspace, p: [*]T, ld: usize, m: usize, n: usize, tau: []T, piv: []usize, comptime base: IndexBase, threads: usize) !void {
+    const B = jabr.Blas3(T);
+    const ops = FactorOps(T);
+    const allocator = ws.allocator;
+    const kdim = @min(m, n);
+    var i: usize = 0;
+    while (i < n) : (i += 1) piv[i] = encodeIndex(base, i);
+    const kk = kdim;
+    if (kk == 0) return;
+    const nb: usize = if (T == f64)
+        (if (kk <= 384) 16 else if (kk <= 768) 24 else 32)
+    else if (T == f32)
+        (if (kk <= 768) 16 else 24)
+    else if (T == jabr.ComplexF64)
+        (if (kk <= 256) 16 else if (kk <= 768) 24 else 32)
+    else
+        (if (kk <= 768) 16 else 24);
+    const nbc = @min(nb, kk);
+    const Vbuf = try allocator.alloc(T, m * nbc);
+    defer allocator.free(Vbuf);
+    const Tbuf = try allocator.alloc(T, nbc * nbc);
+    defer allocator.free(Tbuf);
+    const Wbuf = try allocator.alloc(T, nbc * n);
+    defer allocator.free(Wbuf);
+    const Zbuf = try allocator.alloc(T, nbc * n);
+    defer allocator.free(Zbuf);
+    var j: usize = 0;
+    while (j < kk) {
+        const j2 = @min(j + nb, kk); // exclusive
+        const ib = j2 - j;
+        qrPanelFast(T, p, ld, j, j, m - j, ib, tau);
+        if (j2 < n) {
+            const pheight = m - j;
+            const ncol = n - j2;
+            var z: usize = 0;
+            const nz = ib * ib;
+            while (z < nz) : (z += 1) Tbuf[z] = ops.zero();
+            var c: usize = 0;
+            while (c < ib) : (c += 1) {
+                var zc: usize = 0;
+                while (zc < c) : (zc += 1) Vbuf[zc + c * pheight] = ops.zero();
+                Vbuf[c + c * pheight] = ops.one();
+                var r = c + 1;
+                while (r < pheight) : (r += 1) {
+                    Vbuf[r + c * pheight] = p[(j + r) + (j + c) * ld];
+                }
+            }
+            var d_buf: [64]T = undefined;
+            i = 0;
+            while (i < ib) : (i += 1) {
+                const ti = tau[j + i];
+                Tbuf[i + i * ib] = ti;
+                if (i > 0) {
+                    const vi_ptr = Vbuf.ptr + i * pheight;
+                    var q: usize = 0;
+                    while (q + 4 <= i) : (q += 4) {
+                        const dd = factDotConj4(
+                            T,
+                            vi_ptr,
+                            Vbuf.ptr + q * pheight,
+                            Vbuf.ptr + (q + 1) * pheight,
+                            Vbuf.ptr + (q + 2) * pheight,
+                            Vbuf.ptr + (q + 3) * pheight,
+                            pheight,
+                        );
+                        d_buf[q] = ops.conj(dd[0]);
+                        d_buf[q + 1] = ops.conj(dd[1]);
+                        d_buf[q + 2] = ops.conj(dd[2]);
+                        d_buf[q + 3] = ops.conj(dd[3]);
+                    }
+                    while (q < i) : (q += 1) {
+                        d_buf[q] = factDotConj(T, Vbuf.ptr + q * pheight, vi_ptr, pheight);
+                    }
+                    var r: usize = 0;
+                    while (r < i) : (r += 1) {
+                        var acc = ops.zero();
+                        var q2 = r;
+                        while (q2 < i) : (q2 += 1) {
+                            acc = ops.mulAdd(Tbuf[r + q2 * ib], d_buf[q2], acc);
+                        }
+                        Tbuf[r + i * ib] = ops.neg(ops.mul(ti, acc));
+                    }
+                }
+            }
+            const Vref = B.MatRef{ .ptr = Vbuf.ptr, .rows = pheight, .cols = ib, .ld = pheight, .layout = .col_major };
+            const Tref = B.MatRef{ .ptr = Tbuf.ptr, .rows = ib, .cols = ib, .ld = ib, .layout = .col_major };
+            const Wmut = B.MatMut{ .ptr = Wbuf.ptr, .rows = ib, .cols = ncol, .ld = ib, .layout = .col_major };
+            const Zmut = B.MatMut{ .ptr = Zbuf.ptr, .rows = ib, .cols = ncol, .ld = ib, .layout = .col_major };
+            const Cmut = B.MatMut{ .ptr = p + j + j2 * ld, .rows = pheight, .cols = ncol, .ld = ld, .layout = .col_major };
+            const Cref = Cmut.asRef();
+            const Wref = Wmut.asRef();
+            const Zref = Zmut.asRef();
+            try B.gemmStrided(ws, Wmut, Vref, true, true, Cref, false, false, ops.one(), ops.zero(), threads);
+            try B.gemmStrided(ws, Zmut, Tref, true, true, Wref, false, false, ops.one(), ops.zero(), threads);
+            try B.gemmStrided(ws, Cmut, Vref, false, false, Zref, false, false, ops.neg(ops.one()), ops.one(), threads);
+        }
+        j = j2;
+    }
+}
+
+pub fn qrFactor(
+    comptime T: type,
+    comptime base: IndexBase,
+    ws: *jabr.Blas3(T).Workspace,
+    a: jabr.Blas3(T).MatRef,
+    out: jabr.Blas3(T).MatMut,
+    tau: []T,
+    piv: []usize,
+    pivot: bool,
+    threads: usize,
+    info: *usize,
+) jabr.Error!void {
+    info.* = 0;
+    try checkThreads(T, ws, threads);
+    try checkInputLd(T, a);
+    const m = a.rows;
+    const n = a.cols;
+    if (out.rows != m or out.cols != n or out.layout != .col_major or out.ld < m) return error.InvalidArgument;
+    const kdim = @min(m, n);
+    if (tau.len < kdim or piv.len < n) return error.DimensionMismatch;
+    const ld = out.ld;
+    const p = out.ptr;
+    if (!(a.layout == .col_major and a.ptr == p and a.ld == ld)) {
+        copyMatrixInput(T, p, ld, a);
+    }
+    if (pivot) {
+        try qrPivotedFast(T, ws, p, ld, m, n, tau, piv, base, threads);
+    } else {
+        try qrBlocked(T, ws, p, ld, m, n, tau, piv, base, threads);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// LDLT: unpivoted blocked and Bunch-Kaufman pivoted
+// ---------------------------------------------------------------------------
+
+fn ldltUnpivoted(
+    comptime T: type,
+    ws: *jabr.Blas3(T).Workspace,
+    a: jabr.Blas3(T).MatRef,
+    Lout: jabr.Blas3(T).MatMut,
+    Dout: jabr.Blas3(T).MatMut,
+    upper: bool,
+    herm: bool,
+    check: bool,
+    threads: usize,
+    info: *usize,
+) jabr.Error!void {
+    const B = jabr.Blas3(T);
+    const ops = FactorOps(T);
+    const n = a.rows;
+    try checkColMajorSquare(T, Lout, n);
+    try checkColMajorSquare(T, Dout, n);
+    const ld = Lout.ld;
+    const lp = Lout.ptr;
+    const dp = Dout.ptr;
+    const ldD = Dout.ld;
+    @memset(Dout.ptr[0..colMajorSpan(n, n, Dout.ld)], ops.zero());
+    if (n > 0) {
+        const acol = a.layout == .col_major;
+        const contiguous = (upper and !acol) or ((!upper) and acol);
+        const conj_off = upper and herm;
+        if (contiguous) {
+            copySymContig(T, a.ptr, a.ld, lp, ld, n, herm, conj_off, true);
+        } else {
+            copySymStrided(T, a.ptr, a.ld, lp, ld, n, herm, conj_off, true);
+        }
+    }
+    if (n == 0) return;
+    const nb: usize = 32;
+    var j0: usize = 0;
+    while (j0 < n) {
+        const jb = @min(nb, n - j0);
+        const j2 = j0 + jb;
+        var k = j0;
+        while (k < j2) : (k += 1) {
+            var d = lp[k + k * ld];
+            var q = j0;
+            while (q < k) : (q += 1) {
+                const kq = lp[k + q * ld];
+                const kq_adj = if (herm) ops.conj(kq) else kq;
+                d = ops.sub(d, ops.mul(ops.mul(kq, dp[q + q * ldD]), kq_adj));
+            }
+            if (herm) d = ops.realScalar(d);
+            // NaN pivots are singular on every path (as in Bunch-Kaufman).
+            if (ops.isZero(d) or factIsNanScalar(T, d)) {
+                if (info.* == 0) info.* = k + 1;
+                if (check) return error.Singular;
+            }
+            dp[k + k * ldD] = d;
+            if (k + 1 < j2) {
+                var i = k + 1;
+                while (i < j2) : (i += 1) {
+                    var s = lp[i + k * ld];
+                    q = j0;
+                    while (q < k) : (q += 1) {
+                        const kq = lp[k + q * ld];
+                        const kq_adj = if (herm) ops.conj(kq) else kq;
+                        s = ops.sub(s, ops.mul(ops.mul(lp[i + q * ld], dp[q + q * ldD]), kq_adj));
+                    }
+                    lp[i + k * ld] = if (ops.isZero(d)) ops.zero() else ops.div(s, d);
+                }
+            }
+        }
+        if (j2 < n) {
+            const rem = n - j2;
+            const l11 = B.MatRef{ .ptr = lp + j0 + j0 * ld, .rows = jb, .cols = jb, .ld = ld, .layout = .col_major };
+            const a21 = B.MatMut{ .ptr = lp + j2 + j0 * ld, .rows = rem, .cols = jb, .ld = ld, .layout = .col_major };
+            try B.triStrided(ws, l11, false, true, herm, true, a21, ops.one(), false, false, threads);
+            // Scale columns by 1/D and form W = L21 * D.
+            const W = try ws.allocator.alloc(T, rem * jb);
+            defer ws.allocator.free(W);
+            var c: usize = 0;
+            while (c < jb) : (c += 1) {
+                const dk = dp[(j0 + c) + (j0 + c) * ldD];
+                // Divide when 1/dk would overflow (subnormal pivot).
+                const tiny = factTiny(ops.RealScalar, factAbsMax(T, dk));
+                const invd = if (ops.isZero(dk) or tiny) ops.zero() else ops.div(ops.one(), dk);
+                var r: usize = 0;
+                while (r < rem) : (r += 1) {
+                    const x = lp[(j2 + r) + (j0 + c) * ld];
+                    const v = if (tiny and !ops.isZero(dk)) ops.div(x, dk) else ops.mul(x, invd);
+                    lp[(j2 + r) + (j0 + c) * ld] = v;
+                    W[r + c * rem] = ops.mul(lp[(j2 + r) + (j0 + c) * ld], dk);
+                }
+            }
+            const Wref = B.MatRef{ .ptr = W.ptr, .rows = rem, .cols = jb, .ld = rem, .layout = .col_major };
+            const a21r = a21.asRef();
+            const a22 = B.MatMut{ .ptr = lp + j2 + j2 * ld, .rows = rem, .cols = rem, .ld = ld, .layout = .col_major };
+            try B.gemmStrided(ws, a22, Wref, false, false, a21r, true, herm, ops.neg(ops.one()), ops.one(), threads);
+            // Clear upper triangle of the trailing block.
+            c = 0;
+            while (c < rem) : (c += 1) {
+                var r: usize = 0;
+                while (r < c) : (r += 1) {
+                    lp[(j2 + r) + (j2 + c) * ld] = ops.zero();
+                }
+            }
+        }
+        j0 = j2;
+    }
+    // L has an implicit unit diagonal; D entries are stored on the diagonal.
+    var i: usize = 0;
+    while (i < n) : (i += 1) {
+        lp[i + i * ld] = ops.one();
+        var c: usize = i + 1;
+        while (c < n) : (c += 1) lp[i + c * ld] = ops.zero();
+    }
+    i = 0;
+    while (i < n) : (i += 1) {
+        var c: usize = 0;
+        while (c < n) : (c += 1) {
+            if (i != c) dp[i + c * ldD] = ops.zero();
+        }
+    }
+}
+
+fn swapSymTrailing(comptime T: type, p: [*]T, ld: usize, pos1: usize, pos2: usize, kstart: usize, n: usize) void {
+    if (pos1 == pos2) return;
+    var j = kstart;
+    while (j < n) : (j += 1) {
+        const a = p[pos1 + j * ld];
+        p[pos1 + j * ld] = p[pos2 + j * ld];
+        p[pos2 + j * ld] = a;
+    }
+    var i = kstart;
+    while (i < n) : (i += 1) {
+        const a = p[i + pos1 * ld];
+        p[i + pos1 * ld] = p[i + pos2 * ld];
+        p[i + pos2 * ld] = a;
+    }
+}
+
+inline fn symGet(comptime T: type, p: [*]const T, ld: usize, i: usize, j: usize, herm: bool) T {
+    const ops = FactorOps(T);
+    if (i >= j) return p[i + j * ld];
+    const v = p[j + i * ld];
+    return if (herm) ops.conj(v) else v;
+}
+
+inline fn symSet(comptime T: type, p: [*]T, ld: usize, i: usize, j: usize, v: T, herm: bool) void {
+    const ops = FactorOps(T);
+    if (i >= j) {
+        p[i + j * ld] = v;
+    } else {
+        p[j + i * ld] = if (herm) ops.conj(v) else v;
+    }
+}
+
+fn symSwapLower(
+    comptime T: type,
+    p: [*]T,
+    ld: usize,
+    pos1: usize,
+    pos2: usize,
+    k: usize,
+    n: usize,
+    herm: bool,
+) void {
+    if (pos1 == pos2) return;
+    const ops = FactorOps(T);
+    var j = k;
+    while (j < n) : (j += 1) {
+        if (j == pos1 or j == pos2) continue;
+        const a = symGet(T, p, ld, pos1, j, herm);
+        const b = symGet(T, p, ld, pos2, j, herm);
+        symSet(T, p, ld, pos1, j, b, herm);
+        symSet(T, p, ld, pos2, j, a, herm);
+    }
+    const d1 = p[pos1 + pos1 * ld];
+    const d2 = p[pos2 + pos2 * ld];
+    p[pos1 + pos1 * ld] = d2;
+    p[pos2 + pos2 * ld] = d1;
+    const lo = @min(pos1, pos2);
+    const hi = @max(pos1, pos2);
+    const v = p[hi + lo * ld];
+    p[hi + lo * ld] = if (herm) ops.conj(v) else v;
+}
+
+inline fn factAxpy2Src(
+    comptime T: type,
+    y: [*]T,
+    x1: [*]const T,
+    x2: [*]const T,
+    a1: T,
+    a2: T,
+    n: usize,
+) void {
+    if (T == f32 or T == f64) {
+        const vw: usize = comptime factVW(T);
+        const V = @Vector(vw, T);
+        const a1v: V = @splat(a1);
+        const a2v: V = @splat(a2);
+        var i: usize = 0;
+        while (i + vw <= n) : (i += vw) {
+            const p1: *align(1) const V = @ptrCast(x1 + i);
+            const p2: *align(1) const V = @ptrCast(x2 + i);
+            const yp: *align(1) V = @ptrCast(y + i);
+            yp.* = @mulAdd(V, a1v, p1.*, @mulAdd(V, a2v, p2.*, yp.*));
+        }
+        while (i < n) : (i += 1) {
+            y[i] = @mulAdd(T, a1, x1[i], @mulAdd(T, a2, x2[i], y[i]));
+        }
+    } else if (T == jabr.ComplexF64) {
+        factCAxpy64(y, x1, a1, n);
+        factCAxpy64(y, x2, a2, n);
+    } else if (T == jabr.ComplexF32) {
+        factCAxpy32(y, x1, a1, n);
+        factCAxpy32(y, x2, a2, n);
+    } else {
+        const ops = FactorOps(T);
+        var i: usize = 0;
+        while (i < n) : (i += 1) {
+            y[i] = ops.mulAdd(a1, x1[i], ops.mulAdd(a2, x2[i], y[i]));
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Blocked Bunch-Kaufman LDLT (lower, 1x1/2x2 pivots, Level-3 trailing update)
+// ---------------------------------------------------------------------------
+
+const LdasyfResult = struct { kb: usize, info: usize };
+
+inline fn factCAxpy4SrcImpl(
+    comptime C: type,
+    comptime R: type,
+    y: [*]C,
+    x0: [*]const C,
+    x1: [*]const C,
+    x2: [*]const C,
+    x3: [*]const C,
+    a0: C,
+    a1: C,
+    a2: C,
+    a3: C,
+    n: usize,
+) void {
+    const VW = comptime factVW(R);
+    const NC = VW / 2;
+    const V = @Vector(VW, R);
+    const signs = comptime altSigns(R, VW);
+    const mask = comptime pairSwapMask(VW);
+    const yp: [*]R = @ptrCast(y);
+    const xps = [4][*]const R{ @ptrCast(x0), @ptrCast(x1), @ptrCast(x2), @ptrCast(x3) };
+    const as = [4]C{ a0, a1, a2, a3 };
+    var i: usize = 0;
+    while (i + NC <= n) : (i += NC) {
+        const off = 2 * i;
+        var res: V = @as(*align(1) const V, @ptrCast(yp + off)).*;
+        inline for (0..4) |q| {
+            const av: V = @splat(as[q].re);
+            const cv: V = @as(V, @splat(-as[q].im)) * signs;
+            const xv: V = @as(*align(1) const V, @ptrCast(xps[q] + off)).*;
+            const sw: V = @shuffle(R, xv, xv, mask);
+            res = res + @mulAdd(V, av, xv, sw * cv);
+        }
+        @as(*align(1) V, @ptrCast(yp + off)).* = res;
+    }
+    while (i < n) : (i += 1) {
+        var yr = yp[2 * i];
+        var yi = yp[2 * i + 1];
+        inline for (0..4) |q| {
+            const xr = xps[q][2 * i];
+            const xi = xps[q][2 * i + 1];
+            yr += as[q].re * xr - as[q].im * xi;
+            yi += as[q].re * xi + as[q].im * xr;
+        }
+        yp[2 * i] = yr;
+        yp[2 * i + 1] = yi;
+    }
+}
+
+inline fn factAxpy4Src(
+    comptime T: type,
+    y: [*]T,
+    x0: [*]const T,
+    x1: [*]const T,
+    x2: [*]const T,
+    x3: [*]const T,
+    a0: T,
+    a1: T,
+    a2: T,
+    a3: T,
+    n: usize,
+) void {
+    const ops = FactorOps(T);
+    if (T == f32 or T == f64) {
+        const vw: usize = comptime factVW(T);
+        const V = @Vector(vw, T);
+        const a0v: V = @splat(a0);
+        const a1v: V = @splat(a1);
+        const a2v: V = @splat(a2);
+        const a3v: V = @splat(a3);
+        var i: usize = 0;
+        while (i + vw <= n) : (i += vw) {
+            const p0: *align(1) const V = @ptrCast(x0 + i);
+            const p1: *align(1) const V = @ptrCast(x1 + i);
+            const p2: *align(1) const V = @ptrCast(x2 + i);
+            const p3: *align(1) const V = @ptrCast(x3 + i);
+            const yp: *align(1) V = @ptrCast(y + i);
+            const acc = @mulAdd(V, a0v, p0.*, @mulAdd(V, a1v, p1.*, @mulAdd(V, a2v, p2.*, @mulAdd(V, a3v, p3.*, yp.*))));
+            yp.* = acc;
+        }
+        while (i < n) : (i += 1) {
+            y[i] = @mulAdd(T, a0, x0[i], @mulAdd(T, a1, x1[i], @mulAdd(T, a2, x2[i], @mulAdd(T, a3, x3[i], y[i]))));
+        }
+    } else if (T == jabr.ComplexF64) {
+        factCAxpy4SrcImpl(jabr.ComplexF64, f64, y, x0, x1, x2, x3, a0, a1, a2, a3, n);
+    } else if (T == jabr.ComplexF32) {
+        factCAxpy4SrcImpl(jabr.ComplexF32, f32, y, x0, x1, x2, x3, a0, a1, a2, a3, n);
+    } else {
+        var i: usize = 0;
+        while (i < n) : (i += 1) {
+            y[i] = ops.mulAdd(a0, x0[i], ops.mulAdd(a1, x1[i], ops.mulAdd(a2, x2[i], ops.mulAdd(a3, x3[i], y[i]))));
+        }
+    }
+}
+
+inline fn panelWUpdate(
+    comptime T: type,
+    wdst: [*]T,
+    asrc0: [*]const T,
+    ld: usize,
+    w: [*]const T,
+    wrow: usize,
+    ldw: usize,
+    ncols: usize,
+    len: usize,
+) void {
+    const ops = FactorOps(T);
+    var j: usize = 0;
+    while (j + 4 <= ncols) : (j += 4) {
+        const c0 = ops.neg(w[wrow + j * ldw]);
+        const c1 = ops.neg(w[wrow + (j + 1) * ldw]);
+        const c2 = ops.neg(w[wrow + (j + 2) * ldw]);
+        const c3 = ops.neg(w[wrow + (j + 3) * ldw]);
+        if (ops.isZero(c0) and ops.isZero(c1) and ops.isZero(c2) and ops.isZero(c3)) continue;
+        factAxpy4Src(T, wdst, asrc0 + j * ld, asrc0 + (j + 1) * ld, asrc0 + (j + 2) * ld, asrc0 + (j + 3) * ld, c0, c1, c2, c3, len);
+    }
+    while (j < ncols) : (j += 1) {
+        const coeff = w[wrow + j * ldw];
+        if (!ops.isZero(coeff)) {
+            factAxpy(T, wdst, asrc0 + j * ld, ops.neg(coeff), len);
+        }
+    }
+}
+
+fn copySymContig(
+    comptime T: type,
+    ap: [*]const T,
+    ldP: usize,
+    lp: [*]T,
+    ldL: usize,
+    n: usize,
+    herm: bool,
+    conj_off: bool,
+    comptime zero_upper: bool,
+) void {
+    const ops = FactorOps(T);
+    const fast = T == f32 or T == f64 or T == jabr.ComplexF32 or T == jabr.ComplexF64;
+    var j: usize = 0;
+    while (j < n) : (j += 1) {
+        const src = ap + j * (ldP + 1);
+        const dst_col = lp + j * ldL;
+        if (zero_upper) @memset(dst_col[0..j], ops.zero());
+        const dst = dst_col + j;
+        const len = n - j;
+        if (fast and !(herm and conj_off)) {
+            @memcpy(dst[0..len], src[0..len]);
+            if (herm) dst[0] = ops.realScalar(dst[0]);
+        } else {
+            var i: usize = 0;
+            while (i < len) : (i += 1) {
+                var x = src[i];
+                if (herm) {
+                    if (i == 0) x = ops.realScalar(x) else if (conj_off) x = ops.conj(x);
+                }
+                dst[i] = x;
+            }
+        }
+    }
+}
+
+fn copySymStrided(
+    comptime T: type,
+    ap: [*]const T,
+    ldP: usize,
+    lp: [*]T,
+    ldL: usize,
+    n: usize,
+    herm: bool,
+    conj_off: bool,
+    comptime zero_upper: bool,
+) void {
+    const ops = FactorOps(T);
+    const fast = T == f32 or T == f64 or T == jabr.ComplexF32 or T == jabr.ComplexF64;
+    const B: usize = if (T == jabr.ComplexF32 or T == jabr.ComplexF64) 16 else 32;
+    if (fast) {
+        var tmp: [B * B]T = undefined;
+        const ptmp: [*]T = &tmp;
+        var j0: usize = 0;
+        while (j0 < n) : (j0 += B) {
+            const j1 = @min(n, j0 + B);
+            var ri0: usize = j0;
+            while (ri0 < n) : (ri0 += B) {
+                const ri1 = @min(n, ri0 + B);
+                var i = ri0;
+                while (i < ri1) : (i += 1) {
+                    const jend = @min(j1, i + 1);
+                    const srcrow = ap + i * ldP;
+                    var j = j0;
+                    while (j < jend) : (j += 1) {
+                        var v = srcrow[j];
+                        if (herm) {
+                            if (i == j) v = ops.realScalar(v) else if (conj_off) v = ops.conj(v);
+                        }
+                        ptmp[(i - ri0) + (j - j0) * B] = v;
+                    }
+                }
+                var j = j0;
+                while (j < j1) : (j += 1) {
+                    const istart = @max(ri0, j);
+                    if (istart >= ri1) continue;
+                    const len = ri1 - istart;
+                    const src = ptmp + (istart - ri0) + (j - j0) * B;
+                    const dst = lp + istart + j * ldL;
+                    var q: usize = 0;
+                    while (q < len) : (q += 1) dst[q] = src[q];
+                }
+            }
+        }
+    } else {
+        var j0: usize = 0;
+        while (j0 < n) : (j0 += B) {
+            const j1 = @min(n, j0 + B);
+            var bi0: usize = j0;
+            while (bi0 < n) : (bi0 += B) {
+                const bi1 = @min(n, bi0 + B);
+                var j = j0;
+                while (j < j1) : (j += 1) {
+                    const istart = @max(bi0, j);
+                    if (istart >= bi1) continue;
+                    var src = ap + istart * ldP + j;
+                    var dst = lp + istart + j * ldL;
+                    var i = istart;
+                    while (i < bi1) : (i += 1) {
+                        var v = src[0];
+                        if (herm) {
+                            if (i == j) v = ops.realScalar(v) else if (conj_off) v = ops.conj(v);
+                        }
+                        dst[0] = v;
+                        src += ldP;
+                        dst += 1;
+                    }
+                }
+            }
+        }
+    }
+    if (zero_upper) {
+        var j: usize = 0;
+        while (j < n) : (j += 1) {
+            @memset(lp[j * ldL .. j * ldL + j], ops.zero());
+        }
+    }
+}
+
+fn ldasyfLower(
+    comptime T: type,
+    lp: [*]T,
+    ld: usize,
+    k0: usize,
+    n: usize,
+    nb: usize,
+    wp: [*]T,
+    ldw: usize,
+    ipiv: []isize,
+    herm: bool,
+) LdasyfResult {
+    const ops = FactorOps(T);
+    const R = ops.RealScalar;
+    const Rops = FactorOps(R);
+    const nsub = n - k0;
+    const alpha = bkAlpha(R);
+    var info: usize = 0;
+    var k: usize = 0;
+    var j: usize = 0;
+    while (k < nsub and !(k >= nb - 1 and nb < nsub)) {
+        const wcol = wp + k * ldw;
+        // Copy the lower triangle of column k into W(:, k) and update it
+        // against the previously computed panel columns.
+        var i = k;
+        while (i < nsub) : (i += 1) {
+            var v = lp[(k0 + i) + (k0 + k) * ld];
+            if (herm and i == k) v = ops.realScalar(v);
+            wcol[i] = v;
+        }
+        if (k > 0) {
+            panelWUpdate(T, wcol + k, lp + (k0 + k) + k0 * ld, ld, wp, k, ldw, k, nsub - k);
+        }
+        if (herm) wcol[k] = ops.realScalar(wcol[k]);
+
+        var kstep: usize = 1;
+        const absakk = factAbs1(T, wcol[k]);
+        var imax = k;
+        var colmax = Rops.zero();
+        i = k + 1;
+        while (i < nsub) : (i += 1) {
+            const t = factAbs1(T, wcol[i]);
+            if (Rops.gtReal(t, colmax)) {
+                colmax = t;
+                imax = i;
+            }
+        }
+        var kp = k;
+        var nonzero = true;
+        const wcol1 = wp + (k + 1) * ldw;
+        // As LAPACK xLASYF: a zero column or a NaN diagonal is a singular
+        // pivot (a NaN would otherwise be taken as a 1x1 pivot unflagged).
+        if ((Rops.isZero(absakk) and Rops.isZero(colmax)) or factIsNan(ops.RealScalar, absakk)) {
+            nonzero = false;
+            if (info == 0) info = k + 1;
+            i = k;
+            while (i < nsub) : (i += 1) {
+                lp[(k0 + i) + (k0 + k) * ld] = wcol[i];
+            }
+        } else if (!Rops.isZero(absakk) and Rops.geReal(absakk, Rops.mul(alpha, colmax))) {
+            kp = k;
+        } else {
+            // Copy/update column imax into W(:, k+1).
+            i = k;
+            while (i < imax) : (i += 1) {
+                var v = lp[(k0 + imax) + (k0 + i) * ld];
+                if (herm) v = ops.conj(v);
+                wcol1[i] = v;
+            }
+            i = imax;
+            while (i < nsub) : (i += 1) {
+                var v = lp[(k0 + i) + (k0 + imax) * ld];
+                if (herm and i == imax) v = ops.realScalar(v);
+                wcol1[i] = v;
+            }
+            if (k > 0) {
+                panelWUpdate(T, wcol1 + k, lp + (k0 + k) + k0 * ld, ld, wp, imax, ldw, k, nsub - k);
+            }
+            if (herm) wcol1[imax] = ops.realScalar(wcol1[imax]);
+            var rowmax = Rops.zero();
+            i = k;
+            while (i < nsub) : (i += 1) {
+                if (i == imax) continue;
+                const t = factAbs1(T, wcol1[i]);
+                if (Rops.gtReal(t, rowmax)) rowmax = t;
+            }
+            // A zero diagonal with a nonzero column is never a 1x1 pivot,
+            // even when the right-hand side underflows to 0.
+            if (!Rops.isZero(absakk) and Rops.geReal(absakk, Rops.mul(Rops.mul(alpha, colmax), Rops.div(colmax, rowmax)))) {
+                kp = k;
+            } else if (Rops.geReal(factAbs1(T, wcol1[imax]), Rops.mul(alpha, rowmax))) {
+                kp = imax;
+                i = k;
+                while (i < nsub) : (i += 1) wcol[i] = wcol1[i];
+            } else {
+                kp = imax;
+                kstep = 2;
+            }
+        }
+
+        const kk = k + kstep - 1;
+        if (nonzero and kp != kk) {
+            var dv = lp[(k0 + kk) + (k0 + kk) * ld];
+            if (herm) dv = ops.realScalar(dv);
+            lp[(k0 + kp) + (k0 + kp) * ld] = dv;
+            i = kk + 1;
+            while (i < kp) : (i += 1) {
+                var v = lp[(k0 + i) + (k0 + kk) * ld];
+                if (herm) v = ops.conj(v);
+                lp[(k0 + kp) + (k0 + i) * ld] = v;
+            }
+            i = kp + 1;
+            while (i < nsub) : (i += 1) {
+                const v = lp[(k0 + i) + (k0 + kk) * ld];
+                lp[(k0 + i) + (k0 + kp) * ld] = v;
+            }
+            j = 0;
+            while (j < k) : (j += 1) {
+                const a = lp[(k0 + kk) + (k0 + j) * ld];
+                const b = lp[(k0 + kp) + (k0 + j) * ld];
+                lp[(k0 + kk) + (k0 + j) * ld] = b;
+                lp[(k0 + kp) + (k0 + j) * ld] = a;
+            }
+            j = 0;
+            while (j <= kk) : (j += 1) {
+                const a = wp[kk + j * ldw];
+                const b = wp[kp + j * ldw];
+                wp[kk + j * ldw] = b;
+                wp[kp + j * ldw] = a;
+            }
+        }
+
+        if (nonzero) {
+            if (kstep == 1) {
+                i = k;
+                while (i < nsub) : (i += 1) {
+                    var v = wcol[i];
+                    if (herm and i == k) v = ops.realScalar(v);
+                    lp[(k0 + i) + (k0 + k) * ld] = v;
+                }
+                if (k + 1 < nsub) {
+                    var d = lp[(k0 + k) + (k0 + k) * ld];
+                    if (herm) d = ops.realScalar(d);
+                    if (!ops.isZero(d)) {
+                        factScaleByInv(T, lp + (k0 + k + 1) + (k0 + k) * ld, d, nsub - k - 1);
+                    } else if (info == 0) {
+                        info = k + 1; // never silently keep a zero pivot
+                    }
+                    if (herm) {
+                        i = k + 1;
+                        while (i < nsub) : (i += 1) wcol[i] = ops.conj(wcol[i]);
+                    }
+                }
+            } else {
+                if (k + 2 < nsub and factTiny(R, factAbsMax(T, wcol[k + 1]))) {
+                    // 1/d21 would overflow for a subnormal d21: use the
+                    // division form (no reciprocal).
+                    const d21 = wcol[k + 1];
+                    if (herm) {
+                        const d11 = ops.div(wcol1[k + 1], d21);
+                        const d22 = ops.div(wcol[k], ops.conj(d21));
+                        const tden = Rops.sub(ops.realVal(ops.mul(d11, d22)), Rops.one());
+                        const t = ops.fromReal(Rops.div(Rops.one(), tden));
+                        const cd21 = ops.conj(d21);
+                        j = k + 2;
+                        while (j < nsub) : (j += 1) {
+                            const w1 = wcol[j];
+                            const w2 = wcol1[j];
+                            lp[(k0 + j) + (k0 + k) * ld] = ops.mul(t, ops.div(ops.sub(ops.mul(d11, w1), w2), cd21));
+                            lp[(k0 + j) + (k0 + k + 1) * ld] = ops.mul(t, ops.div(ops.sub(ops.mul(d22, w2), w1), d21));
+                        }
+                    } else {
+                        const d11 = ops.div(wcol1[k + 1], d21);
+                        const d22 = ops.div(wcol[k], d21);
+                        const t = ops.div(ops.one(), ops.sub(ops.mul(d11, d22), ops.one()));
+                        j = k + 2;
+                        while (j < nsub) : (j += 1) {
+                            const w1 = wcol[j];
+                            const w2 = wcol1[j];
+                            lp[(k0 + j) + (k0 + k) * ld] = ops.mul(t, ops.div(ops.sub(ops.mul(d11, w1), w2), d21));
+                            lp[(k0 + j) + (k0 + k + 1) * ld] = ops.mul(t, ops.div(ops.sub(ops.mul(d22, w2), w1), d21));
+                        }
+                    }
+                } else if (k + 2 < nsub) {
+                    const d21 = wcol[k + 1];
+                    const invd21 = ops.div(ops.one(), d21);
+                    if (herm) {
+                        const invcd21 = ops.conj(invd21);
+                        const d11 = ops.mul(wcol1[k + 1], invd21);
+                        const d22 = ops.mul(wcol[k], invcd21);
+                        const tden = Rops.sub(ops.realVal(ops.mul(d11, d22)), Rops.one());
+                        const t = ops.fromReal(Rops.div(Rops.one(), tden));
+                        const a1 = ops.mul(t, invcd21);
+                        const a2 = ops.mul(t, invd21);
+                        j = k + 2;
+                        while (j < nsub) : (j += 1) {
+                            const w1 = wcol[j];
+                            const w2 = wcol1[j];
+                            lp[(k0 + j) + (k0 + k) * ld] = ops.mul(a1, ops.sub(ops.mul(d11, w1), w2));
+                            lp[(k0 + j) + (k0 + k + 1) * ld] = ops.mul(a2, ops.sub(ops.mul(d22, w2), w1));
+                        }
+                    } else {
+                        const d11 = ops.mul(wcol1[k + 1], invd21);
+                        const d22 = ops.mul(wcol[k], invd21);
+                        const t = ops.div(ops.one(), ops.sub(ops.mul(d11, d22), ops.one()));
+                        const a1 = ops.mul(t, invd21);
+                        j = k + 2;
+                        while (j < nsub) : (j += 1) {
+                            const w1 = wcol[j];
+                            const w2 = wcol1[j];
+                            lp[(k0 + j) + (k0 + k) * ld] = ops.mul(a1, ops.sub(ops.mul(d11, w1), w2));
+                            lp[(k0 + j) + (k0 + k + 1) * ld] = ops.mul(a1, ops.sub(ops.mul(d22, w2), w1));
+                        }
+                    }
+                }
+                var vkk = wcol[k];
+                var vkk1 = wcol1[k + 1];
+                if (herm) {
+                    vkk = ops.realScalar(vkk);
+                    vkk1 = ops.realScalar(vkk1);
+                }
+                lp[(k0 + k) + (k0 + k) * ld] = vkk;
+                lp[(k0 + k + 1) + (k0 + k) * ld] = wcol[k + 1];
+                lp[(k0 + k + 1) + (k0 + k + 1) * ld] = vkk1;
+                if (herm) {
+                    i = k + 1;
+                    while (i < nsub) : (i += 1) wcol[i] = ops.conj(wcol[i]);
+                    i = k + 2;
+                    while (i < nsub) : (i += 1) wcol1[i] = ops.conj(wcol1[i]);
+                }
+            }
+        }
+
+        if (kstep == 1) {
+            ipiv[k0 + k] = @intCast(k0 + kp);
+        } else {
+            const v: isize = -@as(isize, @intCast(k0 + kp + 1));
+            ipiv[k0 + k] = v;
+            ipiv[k0 + k + 1] = v;
+        }
+        k += kstep;
+    }
+    return .{ .kb = k, .info = info };
+}
+
+fn ldasyfUndoLower(
+    comptime T: type,
+    lp: [*]T,
+    ld: usize,
+    k0: usize,
+    kb: usize,
+    ipiv: []const isize,
+) void {
+    if (kb < 2) return;
+    var j: usize = kb;
+    while (j >= 2) {
+        const jj = j;
+        const ip = ipiv[k0 + jj - 1];
+        var jp: usize = 0;
+        var j2: usize = 0;
+        if (ip < 0) {
+            jp = @intCast(-ip - 1);
+            j2 = if (jj >= 2) jj - 2 else 0;
+        } else {
+            jp = @intCast(ip);
+            j2 = jj - 1;
+        }
+        const row_cur = k0 + jj - 1;
+        if (jp != row_cur and j2 >= 1) {
+            const col_end = k0 + j2;
+            var col = k0;
+            while (col < col_end) : (col += 1) {
+                const ia = jp + col * ld;
+                const ib = row_cur + col * ld;
+                const tmp = lp[ia];
+                lp[ia] = lp[ib];
+                lp[ib] = tmp;
+            }
+        }
+        if (j2 <= 1) break;
+        j = j2;
+    }
+}
+
+fn ldltPivotedBlocked(
+    comptime T: type,
+    ws: *jabr.Blas3(T).Workspace,
+    a: jabr.Blas3(T).MatRef,
+    Lout: jabr.Blas3(T).MatMut,
+    Dout: jabr.Blas3(T).MatMut,
+    perm_out: []usize,
+    block2: []u8,
+    upper: bool,
+    herm: bool,
+    check: bool,
+    threads: usize,
+    info: *usize,
+) jabr.Error!void {
+    const B = jabr.Blas3(T);
+    const ops = FactorOps(T);
+    const n = a.rows;
+    try checkColMajorSquare(T, Lout, n);
+    try checkColMajorSquare(T, Dout, n);
+    if (perm_out.len < n or block2.len < n) return error.DimensionMismatch;
+    const ldL = Lout.ld;
+    const ldD = Dout.ld;
+    const Lp = Lout.ptr;
+    const Dp = Dout.ptr;
+    info.* = 0;
+    @memset(block2[0..n], 0);
+    {
+        const acol = a.layout == .col_major;
+        const contiguous = (upper and !acol) or ((!upper) and acol);
+        const conj_off = upper and herm;
+        if (contiguous) {
+            copySymContig(T, a.ptr, a.ld, Lp, ldL, n, herm, conj_off, false);
+        } else {
+            copySymStrided(T, a.ptr, a.ld, Lp, ldL, n, herm, conj_off, false);
+        }
+    }
+    if (n == 0) return;
+
+    const allocator = ws.allocator;
+    const nb: usize = @min(n, 64);
+    const ipiv = try allocator.alloc(isize, n);
+    defer allocator.free(ipiv);
+    // Column staging buffer for the final L pass, allocated with ipiv.
+    const colbuf = try allocator.alloc(T, n);
+    defer allocator.free(colbuf);
+    @memset(ipiv, 0);
+    // D is not needed until extraction, so reuse it as the panel-update
+    // workspace.  ldasyfLower can touch W column k+1 for k up to the panel
+    // width (e.g. a NaN diagonal in the last column), so W needs nb+1
+    // columns: D (n columns) only has them when nb < n; otherwise (n <= 64)
+    // allocate a small separate buffer.
+    const borrow_d = nb < n;
+    const wbuf: []T = if (borrow_d) &.{} else try allocator.alloc(T, n * (nb + 1));
+    defer if (!borrow_d) allocator.free(wbuf);
+    const wp: [*]T = if (borrow_d) Dout.ptr else wbuf.ptr;
+    const ldw: usize = if (borrow_d) ldD else n;
+    var k0: usize = 0;
+    while (k0 < n) {
+        const pr = ldasyfLower(T, Lp, ldL, k0, n, nb, wp, ldw, ipiv, herm);
+        const kb = pr.kb;
+        if (info.* == 0 and pr.info != 0) {
+            info.* = k0 + pr.info;
+            if (check) {
+                @memset(Dout.ptr[0..colMajorSpan(n, n, ldD)], ops.zero());
+                return error.Singular;
+            }
+        }
+        const kend = k0 + kb;
+        if (kend < n) {
+            const m = n - kend;
+            const a22 = B.MatMut{ .ptr = Lp + kend + kend * ldL, .rows = m, .cols = m, .ld = ldL, .layout = .col_major };
+            const l21 = B.MatRef{ .ptr = Lp + kend + k0 * ldL, .rows = m, .cols = kb, .ld = ldL, .layout = .col_major };
+            const w21 = B.MatRef{ .ptr = wp + kb, .rows = m, .cols = kb, .ld = ldw, .layout = .col_major };
+            try B.gemmtStrided(ws, a22, false, l21, false, false, w21, true, false, ops.neg(ops.one()), ops.one(), threads);
+        }
+        ldasyfUndoLower(T, Lp, ldL, k0, kb, ipiv);
+        k0 = kend;
+    }
+    @memset(Dout.ptr[0..colMajorSpan(n, n, ldD)], ops.zero());
+
+    // Extract D from the raw lower storage.
+    var i: usize = 0;
+    while (i < n) {
+        if (ipiv[i] < 0) {
+            block2[i] = 1;
+            var av = Lp[i + i * ldL];
+            var cv = Lp[(i + 1) + (i + 1) * ldL];
+            const ev = Lp[(i + 1) + i * ldL];
+            if (herm) {
+                av = ops.realScalar(av);
+                cv = ops.realScalar(cv);
+            }
+            Dp[i + i * ldD] = av;
+            Dp[(i + 1) + (i + 1) * ldD] = cv;
+            Dp[(i + 1) + i * ldD] = ev;
+            Dp[i + (i + 1) * ldD] = if (herm) ops.conj(ev) else ev;
+            Lp[(i + 1) + i * ldL] = ops.zero();
+            i += 2;
+        } else {
+            var v = Lp[i + i * ldL];
+            if (herm) v = ops.realScalar(v);
+            Dp[i + i * ldD] = v;
+            i += 1;
+        }
+    }
+
+    // Collect the effective row interchanges once, then convert each raw
+    // column to explicit L in a cache-resident pass.
+    const sw1 = try allocator.alloc(usize, n);
+    defer allocator.free(sw1);
+    const sw2 = try allocator.alloc(usize, n);
+    defer allocator.free(sw2);
+    const sws = try allocator.alloc(usize, n);
+    defer allocator.free(sws);
+    var ns: usize = 0;
+    var step: usize = 0;
+    while (step < n) {
+        const ip = ipiv[step];
+        if (ip >= 0) {
+            const pvt: usize = @intCast(ip);
+            if (pvt != step) {
+                sw1[ns] = step;
+                sw2[ns] = pvt;
+                sws[ns] = step;
+                ns += 1;
+            }
+            step += 1;
+        } else {
+            const ix = step + 1;
+            const kp: usize = @intCast(-ip - 1);
+            if (kp != ix) {
+                sw1[ns] = ix;
+                sw2[ns] = kp;
+                sws[ns] = step;
+                ns += 1;
+            }
+            step += 2;
+        }
+    }
+    var col: usize = 0;
+    var start_idx: usize = 0;
+    while (col < n) : (col += 1) {
+        while (start_idx < ns and sws[start_idx] <= col) : (start_idx += 1) {}
+        const colp = Lp + col * ldL;
+        if (start_idx >= ns) {
+            // No row exchanges left for this column: finish it in place.
+            @memset(colp[0..col], ops.zero());
+            colp[col] = ops.one();
+            continue;
+        }
+        // Stage the column contiguously so random row exchanges stay in L1
+        // instead of missing on scattered cache lines of the factor storage.
+        @memcpy(colbuf, colp[0..n]);
+        var t = start_idx;
+        while (t < ns) : (t += 1) {
+            const r1 = sw1[t];
+            const r2 = sw2[t];
+            const tmp = colbuf[r1];
+            colbuf[r1] = colbuf[r2];
+            colbuf[r2] = tmp;
+        }
+        @memset(colbuf[0..col], ops.zero());
+        colbuf[col] = ops.one();
+        @memcpy(colp[0..n], colbuf);
+    }
+
+    // Permutation (A[perm, perm] = L D L^H).
+    i = 0;
+    while (i < n) : (i += 1) perm_out[i] = i;
+    i = 0;
+    while (i < n) {
+        const ip = ipiv[i];
+        if (ip >= 0) {
+            const pvt: usize = @intCast(ip);
+            const tmp = perm_out[i];
+            perm_out[i] = perm_out[pvt];
+            perm_out[pvt] = tmp;
+            i += 1;
+        } else {
+            const kp: usize = @intCast(-ip - 1);
+            const tmp = perm_out[i + 1];
+            perm_out[i + 1] = perm_out[kp];
+            perm_out[kp] = tmp;
+            i += 2;
+        }
+    }
+}
+
+fn ldltPivoted(
+    comptime T: type,
+    ws: *jabr.Blas3(T).Workspace,
+    a: jabr.Blas3(T).MatRef,
+    Lout: jabr.Blas3(T).MatMut,
+    Dout: jabr.Blas3(T).MatMut,
+    perm_out: []usize,
+    block2: []u8,
+    upper: bool,
+    herm: bool,
+    check: bool,
+    threads: usize,
+    info: *usize,
+) jabr.Error!void {
+    _ = threads;
+    const ops = FactorOps(T);
+    const Rops = FactorOps(ops.RealScalar);
+    const n = a.rows;
+    try checkColMajorSquare(T, Lout, n);
+    try checkColMajorSquare(T, Dout, n);
+    if (perm_out.len < n or block2.len < n) return error.DimensionMismatch;
+    const ldL = Lout.ld;
+    const ldD = Dout.ld;
+    const Lp = Lout.ptr;
+    const Dp = Dout.ptr;
+    @memset(Lout.ptr[0..colMajorSpan(n, n, Lout.ld)], ops.zero());
+    @memset(Dout.ptr[0..colMajorSpan(n, n, Dout.ld)], ops.zero());
+    @memset(block2[0..n], 0);
+    var j0: usize = 0;
+    while (j0 < n) : (j0 += 1) {
+        var ir0: usize = j0;
+        while (ir0 < n) : (ir0 += 1) {
+            Lp[ir0 + j0 * ldL] = symRead(T, a, ir0, j0, upper, herm);
+        }
+    }
+    const allocator = ws.allocator;
+    const perm = try allocator.alloc(usize, n);
+    defer allocator.free(perm);
+    const w1 = try allocator.alloc(T, n);
+    defer allocator.free(w1);
+    const w2 = try allocator.alloc(T, n);
+    defer allocator.free(w2);
+    var ii: usize = 0;
+    while (ii < n) : (ii += 1) perm[ii] = ii;
+
+    const alpha = bkAlpha(ops.RealScalar);
+    var k: usize = 0;
+    while (k < n) {
+        var xkk = symGet(T, Lp, ldL, k, k, herm);
+        if (herm) xkk = ops.realScalar(xkk);
+        const absakk = ops.absVal(xkk);
+        var r: usize = 0;
+        var rmax = Rops.zero();
+        var i = k + 1;
+        const colk = Lp + k * ldL;
+        while (i < n) : (i += 1) {
+            const av = ops.absVal(colk[i]);
+            if (Rops.gtReal(av, rmax)) {
+                rmax = av;
+                r = i;
+            }
+        }
+        var need2 = false;
+        // A NaN diagonal takes the 1x1 path below, which flags it singular
+        // (complex absVal can hide the NaN and look like a small pivot).
+        if (r != 0 and !factIsNanScalar(T, xkk) and (Rops.isZero(absakk) or Rops.ltReal(absakk, Rops.mul(alpha, rmax)))) {
+            var rowmax = Rops.zero();
+            i = k + 1;
+            while (i < n) : (i += 1) {
+                if (i == r) continue;
+                const av = ops.absVal(symGet(T, Lp, ldL, r, i, herm));
+                if (Rops.gtReal(av, rowmax)) rowmax = av;
+            }
+            if (Rops.gtReal(rmax, rowmax)) rowmax = rmax;
+            var yrr = symGet(T, Lp, ldL, r, r, herm);
+            if (herm) yrr = ops.realScalar(yrr);
+            if (!Rops.isZero(rowmax) and !Rops.isZero(absakk) and Rops.geReal(absakk, Rops.mul(Rops.mul(alpha, rmax), Rops.div(rmax, rowmax)))) {
+                need2 = false;
+            } else if (Rops.geReal(ops.absVal(yrr), Rops.mul(alpha, rowmax))) {
+                symSwapLower(T, Lp, ldL, k, r, k, n, herm);
+                const tmp = perm[k];
+                perm[k] = perm[r];
+                perm[r] = tmp;
+                var jj: usize = 0;
+                while (jj < k) : (jj += 1) {
+                    const tv = Lp[k + jj * ldL];
+                    Lp[k + jj * ldL] = Lp[r + jj * ldL];
+                    Lp[r + jj * ldL] = tv;
+                }
+                need2 = false;
+            } else {
+                need2 = true;
+            }
+        }
+        if (!need2) {
+            var d = symGet(T, Lp, ldL, k, k, herm);
+            if (herm) d = ops.realScalar(d);
+            // A NaN pivot is singular too (LAPACK xSYTF2), as in the blocked path.
+            if (ops.isZero(d) or factIsNanScalar(T, d)) {
+                if (info.* == 0) info.* = k + 1;
+                if (check) {
+                    return error.Singular;
+                }
+                Dp[k + k * ldD] = ops.zero();
+                colk[k] = ops.one();
+                i = k + 1;
+                while (i < n) : (i += 1) colk[i] = ops.zero();
+                k += 1;
+                continue;
+            }
+            Dp[k + k * ldD] = d;
+            if (k + 1 < n) {
+                factScaleByInv(T, colk + k + 1, d, n - k - 1);
+                var j = k + 1;
+                while (j < n) : (j += 1) {
+                    const lj = colk[j];
+                    const beta = if (herm) ops.conj(lj) else lj;
+                    const aparam = ops.mul(d, beta);
+                    const colj = Lp + j * ldL;
+                    factAxpy(T, colj + j, colk + j, ops.neg(aparam), n - j);
+                }
+            }
+            colk[k] = ops.one();
+            k += 1;
+        } else {
+            if (r != k + 1) {
+                symSwapLower(T, Lp, ldL, k + 1, r, k, n, herm);
+                const tmp = perm[k + 1];
+                perm[k + 1] = perm[r];
+                perm[r] = tmp;
+                var jj: usize = 0;
+                while (jj < k) : (jj += 1) {
+                    const tv = Lp[(k + 1) + jj * ldL];
+                    Lp[(k + 1) + jj * ldL] = Lp[r + jj * ldL];
+                    Lp[r + jj * ldL] = tv;
+                }
+            }
+            var aa = symGet(T, Lp, ldL, k, k, herm);
+            if (herm) aa = ops.realScalar(aa);
+            const bb = symGet(T, Lp, ldL, k + 1, k, herm);
+            var cc = symGet(T, Lp, ldL, k + 1, k + 1, herm);
+            if (herm) cc = ops.realScalar(cc);
+            const bbar = if (herm) ops.conj(bb) else bb;
+            // Solve [l1 l2] * [aa bbar; bb cc] = [xi yi] in LAPACK xSYTF2's
+            // scaled form (never forming det = aa*cc - |bb|^2, whose square
+            // of bb over/underflows): with p = aa/bb, q = cc/bbar and
+            // t = 1/(p*q - 1),  l1 = t*(q*xi/bb - yi/bbar) and
+            // l2 = t*(p*yi/bbar - xi/bb).
+            const bzero = ops.isZero(bb);
+            const pp = if (bzero) ops.zero() else ops.div(aa, bb);
+            const qq = if (bzero) ops.zero() else ops.div(cc, bbar);
+            const tden = ops.sub(ops.mul(pp, qq), ops.one());
+            const det0 = if (bzero) ops.mul(aa, cc) else tden;
+            if (ops.isZero(det0)) {
+                if (info.* == 0) info.* = k + 1;
+                if (check) return error.Singular;
+            }
+            const tt = if (ops.isZero(det0)) ops.zero() else ops.div(ops.one(), tden);
+            Dp[k + k * ldD] = aa;
+            Dp[(k + 1) + (k + 1) * ldD] = cc;
+            Dp[(k + 1) + k * ldD] = bb;
+            Dp[k + (k + 1) * ldD] = bbar;
+            block2[k] = 1;
+            const colk1 = Lp + (k + 1) * ldL;
+            if (k + 2 < n) {
+                var idx: usize = 0;
+                i = k + 2;
+                while (i < n) : (i += 1) {
+                    const xi = colk[i];
+                    const yi = colk1[i];
+                    var l1 = ops.zero();
+                    var l2 = ops.zero();
+                    if (bzero) {
+                        // Diagonal 2x2 block (only reachable via singular input).
+                        if (!ops.isZero(aa)) l1 = ops.div(xi, aa);
+                        if (!ops.isZero(cc)) l2 = ops.div(yi, cc);
+                    } else if (!ops.isZero(det0)) {
+                        l1 = ops.mul(tt, ops.sub(ops.div(ops.mul(qq, xi), bb), ops.div(yi, bbar)));
+                        l2 = ops.mul(tt, ops.sub(ops.div(ops.mul(pp, yi), bbar), ops.div(xi, bb)));
+                    }
+                    colk[i] = l1;
+                    colk1[i] = l2;
+                    w1[idx] = ops.add(ops.mul(l1, aa), ops.mul(l2, bb));
+                    w2[idx] = ops.add(ops.mul(l1, bbar), ops.mul(l2, cc));
+                    idx += 1;
+                }
+                var j = k + 2;
+                while (j < n) : (j += 1) {
+                    const l1j = colk[j];
+                    const l2j = colk1[j];
+                    const a1 = if (herm) ops.conj(l1j) else l1j;
+                    const a2 = if (herm) ops.conj(l2j) else l2j;
+                    const colj = Lp + j * ldL;
+                    const off = j - (k + 2);
+                    factAxpy2Src(T, colj + j, w1.ptr + off, w2.ptr + off, ops.neg(a1), ops.neg(a2), n - j);
+                }
+            }
+            colk[k] = ops.one();
+            colk[k + 1] = ops.zero();
+            colk1[k + 1] = ops.one();
+            k += 2;
+        }
+    }
+    var idx: usize = 0;
+    while (idx < n) : (idx += 1) perm_out[idx] = perm[idx];
+}
+
+pub fn ldltFactor(
+    comptime T: type,
+    comptime base: IndexBase,
+    ws: *jabr.Blas3(T).Workspace,
+    a: jabr.Blas3(T).MatRef,
+    Lout: jabr.Blas3(T).MatMut,
+    Dout: jabr.Blas3(T).MatMut,
+    perm: []usize,
+    block2: []u8,
+    upper: bool,
+    herm: bool,
+    pivot: bool,
+    check: bool,
+    threads: usize,
+    info: *usize,
+) jabr.Error!void {
+    info.* = 0;
+    try checkThreads(T, ws, threads);
+    try checkInputLd(T, a);
+    if (a.rows != a.cols) return error.DimensionMismatch;
+    const n = a.rows;
+    try checkColMajorSquare(T, Lout, n);
+    try checkColMajorSquare(T, Dout, n);
+    if (perm.len < n or block2.len < n) return error.DimensionMismatch;
+    if (pivot) {
+        const p0 = try ws.allocator.alloc(usize, n);
+        defer ws.allocator.free(p0);
+        if (T == f32 or T == f64 or T == jabr.ComplexF32 or T == jabr.ComplexF64) {
+            try ldltPivotedBlocked(T, ws, a, Lout, Dout, p0, block2, upper, herm, check, threads, info);
+        } else {
+            try ldltPivoted(T, ws, a, Lout, Dout, p0, block2, upper, herm, check, threads, info);
+        }
+        var i: usize = 0;
+        while (i < n) : (i += 1) perm[i] = encodeIndex(base, p0[i]);
+    } else {
+        try ldltUnpivoted(T, ws, a, Lout, Dout, upper, herm, check, threads, info);
+        var i: usize = 0;
+        while (i < n) : (i += 1) {
+            perm[i] = encodeIndex(base, i);
+            block2[i] = 0;
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Tests
+// ---------------------------------------------------------------------------
+
+const testing = std.testing;
+
+fn fillMat(comptime T: type, buf: []T, m: usize, n: usize, seed: u64) void {
+    const ops = FactorOps(T);
+    var s = seed;
+    var j: usize = 0;
+    while (j < n) : (j += 1) {
+        var i: usize = 0;
+        while (i < m) : (i += 1) {
+            s = s *% 6364136223846793005 +% 1442695040888963407;
+            const u = @as(f64, @floatFromInt((s >> 33) & 0x7fffffff)) / 1.0e9;
+            if (comptime @typeInfo(T) == .float) {
+                buf[i + j * m] = @floatCast(u - 1.0);
+            } else {
+                buf[i + j * m] = ops.fromReal(ops.fromReal(@as(u8, 0)));
+                _ = &u;
+            }
+        }
+    }
+}
+
+test "dense factorization: cholesky/lu/qr/ldlt f64 native and index bases" {
+    if (@typeInfo(f64) != .float) return;
+    const allocator = testing.allocator;
+    const n = 5;
+    var ws = try jabr.f64blas.Workspace.init(allocator, testing.io, 1);
+    defer ws.deinit();
+    var A: [25]f64 = undefined;
+    fillMat(f64, &A, n, n, 42);
+    // SPD = A*A^T + n*I
+    var spd: [25]f64 = undefined;
+    var i: usize = 0;
+    while (i < n) : (i += 1) {
+        var j: usize = 0;
+        while (j < n) : (j += 1) {
+            var s: f64 = 0;
+            var q: usize = 0;
+            while (q < n) : (q += 1) s += A[i + q * n] * A[j + q * n];
+            if (i == j) s += @floatFromInt(n);
+            spd[i + j * n] = s;
+        }
+    }
+    const aref = jabr.f64blas.MatRef{ .ptr = &spd, .rows = n, .cols = n, .ld = n, .layout = .col_major };
+    var L: [25]f64 = undefined;
+    const lmut = jabr.f64blas.MatMut{ .ptr = &L, .rows = n, .cols = n, .ld = n, .layout = .col_major };
+    var info: usize = 0;
+    try choleskyFactor(f64, &ws, aref, lmut, false, false, true, 1, &info);
+    try testing.expectEqual(@as(usize, 0), info);
+    // reconstruct L L^T
+    i = 0;
+    while (i < n) : (i += 1) {
+        var j: usize = 0;
+        while (j < n) : (j += 1) {
+            var s: f64 = 0;
+            var q: usize = 0;
+            while (q <= @min(i, j)) : (q += 1) {
+                s += L[i + q * n] * L[j + q * n];
+            }
+            try testing.expectApproxEqAbs(spd[i + j * n], s, 1e-10);
+        }
+    }
+    // LU with 1-based pivots
+    var lu: [25]f64 = undefined;
+    var piv: [5]usize = undefined;
+    const lumut = jabr.f64blas.MatMut{ .ptr = &lu, .rows = n, .cols = n, .ld = n, .layout = .col_major };
+    try luFactor(f64, .one, &ws, aref, lumut, &piv, true, 1, &info);
+    try testing.expectEqual(@as(usize, 0), info);
+    try testing.expect(piv[0] >= 1 and piv[0] <= n);
+    // QR with 0-based pivots
+    var qr: [25]f64 = undefined;
+    var tau: [5]f64 = undefined;
+    var qpiv: [5]usize = undefined;
+    const qrmut = jabr.f64blas.MatMut{ .ptr = &qr, .rows = n, .cols = n, .ld = n, .layout = .col_major };
+    try qrFactor(f64, .zero, &ws, aref, qrmut, &tau, &qpiv, false, 1, &info);
+    try testing.expect(qpiv[0] == 0 and qpiv[4] == 4);
+    // LDLT Bunch-Kaufman on a symmetric indefinite matrix
+    var H: [25]f64 = @splat(0);
+    H[0 + 1 * n] = 1;
+    H[1 + 0 * n] = 1;
+    H[2 + 2 * n] = 3;
+    H[3 + 3 * n] = 1;
+    H[4 + 4 * n] = 1;
+    H[1 + 1 * n] = 0;
+    const href = jabr.f64blas.MatRef{ .ptr = &H, .rows = n, .cols = n, .ld = n, .layout = .col_major };
+    var Ll: [25]f64 = undefined;
+    var D: [25]f64 = undefined;
+    var perm: [5]usize = undefined;
+    var blk: [5]u8 = undefined;
+    const llmut = jabr.f64blas.MatMut{ .ptr = &Ll, .rows = n, .cols = n, .ld = n, .layout = .col_major };
+    const dmut = jabr.f64blas.MatMut{ .ptr = &D, .rows = n, .cols = n, .ld = n, .layout = .col_major };
+    try ldltFactor(f64, .one, &ws, href, llmut, dmut, &perm, &blk, false, false, true, true, 1, &info);
+    try testing.expectEqual(@as(usize, 0), info);
+    try testing.expect(perm[0] >= 1 and perm[0] <= n);
+}
+
+// A minimal custom scalar implementing the scalar-ops protocol plus the
+// factorization extras (absVal, sqrt, lt), to exercise the comptime generic
+// factorization path end to end.
+const Quad = struct {
+    v: f64,
+
+    pub fn zero() Quad {
+        return .{ .v = 0 };
+    }
+    pub fn one() Quad {
+        return .{ .v = 1 };
+    }
+    pub fn add(a: Quad, b: Quad) Quad {
+        return .{ .v = a.v + b.v };
+    }
+    pub fn sub(a: Quad, b: Quad) Quad {
+        return .{ .v = a.v - b.v };
+    }
+    pub fn mul(a: Quad, b: Quad) Quad {
+        return .{ .v = a.v * b.v };
+    }
+    pub fn div(a: Quad, b: Quad) Quad {
+        return .{ .v = a.v / b.v };
+    }
+    pub fn mulAdd(a: Quad, b: Quad, c: Quad) Quad {
+        return .{ .v = a.v * b.v + c.v };
+    }
+    pub fn neg(a: Quad) Quad {
+        return .{ .v = -a.v };
+    }
+    pub fn isZero(a: Quad) bool {
+        return a.v == 0;
+    }
+    pub fn isOne(a: Quad) bool {
+        return a.v == 1;
+    }
+    pub fn absVal(a: Quad) Quad {
+        return .{ .v = @abs(a.v) };
+    }
+    pub fn sqrt(a: Quad) Quad {
+        return .{ .v = @sqrt(a.v) };
+    }
+    pub fn lt(a: Quad, b: Quad) bool {
+        return a.v < b.v;
+    }
+};
+
+fn expectQuadClose(a: Quad, b: f64, tol: f64) !void {
+    try testing.expectApproxEqAbs(b, a.v, tol);
+}
+
+test "dense factorization: generic scalar protocol for all four factorizations" {
+    const T = Quad;
+    const B = jabr.Blas3(T);
+    var ws = try B.Workspace.init(testing.allocator, testing.io, 1);
+    defer ws.deinit();
+    const n = 4;
+    // SPD matrix A = C*C^T + n*I
+    const C = [4]f64{ 1, 0.2, -0.4, 0.3 };
+    var spd: [16]T = undefined;
+    var i: usize = 0;
+    while (i < n) : (i += 1) {
+        var j: usize = 0;
+        while (j < n) : (j += 1) {
+            var s: f64 = 0;
+            var q: usize = 0;
+            while (q < n) : (q += 1) s += C[i] * C[j];
+            if (i == j) s += @as(f64, @floatFromInt(n));
+            spd[i + j * n] = .{ .v = s };
+        }
+    }
+    var L: [16]T = undefined;
+    var info: usize = 0;
+    try choleskyFactor(T, &ws, .{ .ptr = &spd, .rows = n, .cols = n, .ld = n, .layout = .col_major }, .{ .ptr = &L, .rows = n, .cols = n, .ld = n, .layout = .col_major }, false, false, true, 1, &info);
+    try testing.expectEqual(@as(usize, 0), info);
+    i = 0;
+    while (i < n) : (i += 1) {
+        var j: usize = 0;
+        while (j <= i) : (j += 1) {
+            var s: f64 = 0;
+            var q: usize = 0;
+            while (q <= j) : (q += 1) s += L[i + q * n].v * L[j + q * n].v;
+            try testing.expectApproxEqAbs(spd[i + j * n].v, s, 1e-10);
+        }
+    }
+
+    // LU with 0-based pivot indices and solve of L U x = P b by a tiny loop.
+    var A: [16]T = undefined;
+    i = 0;
+    while (i < 4) : (i += 1) {
+        var j: usize = 0;
+        while (j < 4) : (j += 1) A[i + j * n] = .{ .v = @as(f64, @floatFromInt((i * 7 + j * 3) % 11)) + @as(f64, if (i == j) 10.0 else 0.0) };
+    }
+    var lu: [16]T = undefined;
+    var piv: [4]usize = undefined;
+    try luFactor(T, .zero, &ws, .{ .ptr = &A, .rows = n, .cols = n, .ld = n, .layout = .col_major }, .{ .ptr = &lu, .rows = n, .cols = n, .ld = n, .layout = .col_major }, &piv, true, 1, &info);
+    try testing.expectEqual(@as(usize, 0), info);
+    try testing.expect(piv[0] < n);
+
+    // QR (pivoted) with 1-based permutation indices.
+    var qr: [16]T = undefined;
+    var tau: [4]T = undefined;
+    var qpiv: [4]usize = undefined;
+    try qrFactor(T, .one, &ws, .{ .ptr = &A, .rows = n, .cols = n, .ld = n, .layout = .col_major }, .{ .ptr = &qr, .rows = n, .cols = n, .ld = n, .layout = .col_major }, &tau, &qpiv, true, 1, &info);
+    try testing.expectEqual(@as(usize, 0), info);
+    try testing.expect(qpiv[0] >= 1 and qpiv[0] <= n);
+
+    // LDLT pivoted and unpivoted.
+    var H: [16]T = undefined;
+    i = 0;
+    while (i < n) : (i += 1) {
+        var j: usize = 0;
+        while (j < n) : (j += 1) {
+            const v: f64 = if (i == j) 4.0 + @as(f64, @floatFromInt(i)) else 0.4 * @as(f64, @floatFromInt((i + 2 * j) % 5)) - 0.8;
+            H[i + j * n] = .{ .v = v };
+            H[j + i * n] = .{ .v = v };
+        }
+    }
+    var Ll: [16]T = undefined;
+    var D: [16]T = undefined;
+    var perm: [4]usize = undefined;
+    var blk: [4]u8 = undefined;
+    try ldltFactor(T, .one, &ws, .{ .ptr = &H, .rows = n, .cols = n, .ld = n, .layout = .col_major }, .{ .ptr = &Ll, .rows = n, .cols = n, .ld = n, .layout = .col_major }, .{ .ptr = &D, .rows = n, .cols = n, .ld = n, .layout = .col_major }, &perm, &blk, false, false, true, true, 1, &info);
+    try testing.expectEqual(@as(usize, 0), info);
+    try expectQuadClose(D[0 + 0 * n], 4.0, 1e-10);
+    try testing.expect(perm[0] >= 1 and perm[0] <= n);
+
+    var Lu: [16]T = undefined;
+    try ldltFactor(T, .zero, &ws, .{ .ptr = &H, .rows = n, .cols = n, .ld = n, .layout = .col_major }, .{ .ptr = &Lu, .rows = n, .cols = n, .ld = n, .layout = .col_major }, .{ .ptr = &D, .rows = n, .cols = n, .ld = n, .layout = .col_major }, &perm, &blk, false, false, false, true, 1, &info);
+    try testing.expectEqual(@as(usize, 0), info);
+    try testing.expectEqual(@as(usize, 0), perm[0]);
+}
+
+test "dense factorization: complex hermitian and row-major inputs" {
+    const T = jabr.ComplexF64;
+    const B = jabr.Blas3(T);
+    var ws = try B.Workspace.init(testing.allocator, testing.io, 1);
+    defer ws.deinit();
+    const n = 4;
+    // Hermitian matrix stored row-major as input to cholesky.
+    var Arow: [16]T = undefined;
+    var Acol: [16]T = undefined;
+    var i: usize = 0;
+    while (i < n) : (i += 1) {
+        var j: usize = 0;
+        while (j < n) : (j += 1) {
+            const re: f64 = if (i == j) 5.0 else 0.3 * @as(f64, @floatFromInt((i + j) % 3)) - 0.2;
+            const im: f64 = if (i == j) 0 else 0.2 * @as(f64, @floatFromInt((i + 2 * j) % 3)) - 0.1;
+            const v: T = if (i > j)
+                .{ .re = re, .im = im }
+            else if (i < j)
+                .{ .re = @as(f64, @floatFromInt((j * 3 + i) % 3)) * 0.3 - 0.2, .im = -im }
+            else
+                .{ .re = re, .im = 0 };
+            // Build a Hermitian matrix: lower entry gets conjugate of upper.
+            if (i <= j) {
+                Acol[i + j * n] = v;
+                Arow[i * n + j] = v;
+            } else {
+                Acol[i + j * n] = .{ .re = Acol[j + i * n].re, .im = -Acol[j + i * n].im };
+                Arow[i * n + j] = Acol[i + j * n];
+            }
+        }
+    }
+    var L: [16]T = undefined;
+    var info: usize = 0;
+    try choleskyFactor(T, &ws, .{ .ptr = &Arow, .rows = n, .cols = n, .ld = n, .layout = .row_major }, .{ .ptr = &L, .rows = n, .cols = n, .ld = n, .layout = .col_major }, true, true, true, 1, &info);
+    try testing.expectEqual(@as(usize, 0), info);
+    try testing.expect(L[0 + 0 * n].re > 0);
+}
+
+test "dense factorization: unpivoted ldlt indexes D with its own leading dimension" {
+    const B = jabr.Blas3(f64);
+    var ws = try B.Workspace.init(testing.allocator, testing.io, 1);
+    defer ws.deinit();
+    const n = 5;
+    var A: [n * n]f64 = undefined;
+    var i: usize = 0;
+    while (i < n) : (i += 1) {
+        var j: usize = 0;
+        while (j < n) : (j += 1) {
+            A[i + j * n] = if (i == j) 10.0 else 1.0 / @as(f64, @floatFromInt(i + j + 1));
+        }
+    }
+    const aref = B.MatRef{ .ptr = &A, .rows = n, .cols = n, .ld = n, .layout = .col_major };
+    // L has ld = 2n while D is tight (ld = n) with a guard tail after it.
+    var L: [2 * n * n]f64 = undefined;
+    var D: [n * n + 8]f64 = @splat(-7.0);
+    const lmut = B.MatMut{ .ptr = &L, .rows = n, .cols = n, .ld = 2 * n, .layout = .col_major };
+    const dmut = B.MatMut{ .ptr = &D, .rows = n, .cols = n, .ld = n, .layout = .col_major };
+    var perm: [n]usize = undefined;
+    var block2: [n]u8 = undefined;
+    var info: usize = 0;
+    try ldltFactor(f64, .zero, &ws, aref, lmut, dmut, &perm, &block2, false, false, false, true, 1, &info);
+    try testing.expectEqual(@as(usize, 0), info);
+    for (D[n * n ..]) |g| try testing.expectEqual(@as(f64, -7.0), g);
+    // Reconstruct A = L D L^T.
+    i = 0;
+    while (i < n) : (i += 1) {
+        var j: usize = 0;
+        while (j < n) : (j += 1) {
+            var s: f64 = 0;
+            var q: usize = 0;
+            while (q < n) : (q += 1) s += L[i + q * 2 * n] * D[q + q * n] * L[j + q * 2 * n];
+            try testing.expectApproxEqAbs(A[i + j * n], s, 1e-12);
+        }
+    }
+}
+
+test "dense factorization: complex symmetric cholesky is rejected" {
+    const T = jabr.ComplexF64;
+    const B = jabr.Blas3(T);
+    var ws = try B.Workspace.init(testing.allocator, testing.io, 1);
+    defer ws.deinit();
+    var A: [4]T = .{ .{ .re = 4, .im = 1 }, .{ .re = 1, .im = 1 }, .{ .re = 1, .im = 1 }, .{ .re = 4, .im = -1 } };
+    var L: [4]T = undefined;
+    const aref = B.MatRef{ .ptr = &A, .rows = 2, .cols = 2, .ld = 2, .layout = .col_major };
+    const lmut = B.MatMut{ .ptr = &L, .rows = 2, .cols = 2, .ld = 2, .layout = .col_major };
+    var info: usize = 0;
+    try testing.expectError(error.InvalidArgument, choleskyFactor(T, &ws, aref, lmut, false, false, true, 1, &info));
+    try choleskyFactor(T, &ws, aref, lmut, false, true, true, 1, &info);
+}
+
+test "dense factorization: input and output leading dimensions may differ" {
+    const B = jabr.Blas3(f64);
+    var ws = try B.Workspace.init(testing.allocator, testing.io, 1);
+    defer ws.deinit();
+    const n = 4;
+    var base: [n * n]f64 = undefined;
+    var i: usize = 0;
+    while (i < n) : (i += 1) {
+        var j: usize = 0;
+        while (j < n) : (j += 1) base[i + j * n] = if (i == j) 8.0 else 1.0 / @as(f64, @floatFromInt(i + j + 1));
+    }
+    // (a.ld, L.ld) in both directions, col-major lower (the contiguous copy).
+    const lds = [_][2]usize{ .{ 2 * n, n }, .{ n, 2 * n } };
+    for (lds) |pair| {
+        const lda = pair[0];
+        const ldl = pair[1];
+        var A: [2 * n * n]f64 = @splat(std.math.nan(f64));
+        var c: usize = 0;
+        while (c < n) : (c += 1) {
+            var r: usize = 0;
+            while (r < n) : (r += 1) A[r + c * lda] = base[r + c * n];
+        }
+        const aref = B.MatRef{ .ptr = &A, .rows = n, .cols = n, .ld = lda, .layout = .col_major };
+        var L: [2 * n * n + 8]f64 = @splat(-7.0);
+        const lmut = B.MatMut{ .ptr = &L, .rows = n, .cols = n, .ld = ldl, .layout = .col_major };
+        var info: usize = 0;
+        try choleskyFactor(f64, &ws, aref, lmut, false, false, true, 1, &info);
+        try testing.expectEqual(@as(usize, 0), info);
+        for (L[(n - 1) * ldl + n ..]) |g| try testing.expectEqual(@as(f64, -7.0), g);
+        i = 0;
+        while (i < n) : (i += 1) {
+            var j: usize = 0;
+            while (j < n) : (j += 1) {
+                var s: f64 = 0;
+                var q: usize = 0;
+                while (q <= @min(i, j)) : (q += 1) s += L[i + q * ldl] * L[j + q * ldl];
+                try testing.expectApproxEqAbs(base[i + j * n], s, 1e-12);
+            }
+        }
+        // Bunch-Kaufman LDLT (pivoted, blocked path for f64).
+        var Lb: [2 * n * n]f64 = undefined;
+        var D: [n * n]f64 = undefined;
+        const lbmut = B.MatMut{ .ptr = &Lb, .rows = n, .cols = n, .ld = ldl, .layout = .col_major };
+        const dmut = B.MatMut{ .ptr = &D, .rows = n, .cols = n, .ld = n, .layout = .col_major };
+        var perm: [n]usize = undefined;
+        var block2: [n]u8 = undefined;
+        try ldltFactor(f64, .zero, &ws, aref, lbmut, dmut, &perm, &block2, false, false, true, true, 1, &info);
+        try testing.expectEqual(@as(usize, 0), info);
+        // A[p,p] = L D L^T.
+        i = 0;
+        while (i < n) : (i += 1) {
+            var j: usize = 0;
+            while (j < n) : (j += 1) {
+                var s: f64 = 0;
+                var q: usize = 0;
+                while (q < n) : (q += 1) {
+                    var r: usize = 0;
+                    while (r < n) : (r += 1) s += Lb[i + q * ldl] * D[q + r * n] * Lb[j + r * ldl];
+                }
+                try testing.expectApproxEqAbs(base[perm[i] + perm[j] * n], s, 1e-12);
+            }
+        }
+    }
+    // An input leading dimension smaller than the column height is rejected.
+    var out: [n * n]f64 = undefined;
+    var piv: [n]usize = undefined;
+    var info: usize = 0;
+    const bad = B.MatRef{ .ptr = &base, .rows = n, .cols = n, .ld = 1, .layout = .col_major };
+    const omut = B.MatMut{ .ptr = &out, .rows = n, .cols = n, .ld = n, .layout = .col_major };
+    try testing.expectError(error.DimensionMismatch, luFactor(f64, .zero, &ws, bad, omut, &piv, true, 1, &info));
+}

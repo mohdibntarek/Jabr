@@ -39,6 +39,7 @@ jobs:
       zig: ${{ steps.classify.outputs.zig }}
       julia: ${{ steps.classify.outputs.julia }}
       python: ${{ steps.classify.outputs.python }}
+      r: ${{ steps.classify.outputs.r }}
       typescript: ${{ steps.classify.outputs.typescript }}
       go: ${{ steps.classify.outputs.go }}
       rust: ${{ steps.classify.outputs.rust }}
@@ -87,6 +88,7 @@ jobs:
           zig=false
           julia=false
           python=false
+          r=false
           typescript=false
           go=false
           rust=false
@@ -98,6 +100,7 @@ jobs:
             zig=true
             julia=true
             python=true
+            r=true
             typescript=true
             go=true
             rust=true
@@ -117,6 +120,8 @@ jobs:
                   ;; # benchmark harnesses: run manually, never in CI
                 python/*|pyproject.toml|setup.py|MANIFEST.in)
                   python=true ;;
+                r/*)
+                  r=true ;;
                 typescript/*|package.json|package-lock.json)
                   typescript=true ;;
                 go/*)
@@ -130,6 +135,7 @@ jobs:
                   # factorization jobs, not the BLAS test suites.
                   dense=true
                   python=true
+                  r=true
                   typescript=true
                   go=true
                   rust=true
@@ -146,6 +152,7 @@ jobs:
                   zig=true
                   julia=true
                   python=true
+                  r=true
                   typescript=true
                   go=true
                   rust=true
@@ -167,12 +174,13 @@ jobs:
           echo "zig=$zig" >> "$GITHUB_OUTPUT"
           echo "julia=$julia" >> "$GITHUB_OUTPUT"
           echo "python=$python" >> "$GITHUB_OUTPUT"
+          echo "r=$r" >> "$GITHUB_OUTPUT"
           echo "typescript=$typescript" >> "$GITHUB_OUTPUT"
           echo "go=$go" >> "$GITHUB_OUTPUT"
           echo "rust=$rust" >> "$GITHUB_OUTPUT"
           echo "cpp=$cpp" >> "$GITHUB_OUTPUT"
           echo "dense_only=$dense_only" >> "$GITHUB_OUTPUT"
-          echo "Selected: zig=$zig julia=$julia python=$python typescript=$typescript go=$go rust=$rust cpp=$cpp dense=$dense dense_only=$dense_only"
+          echo "Selected: zig=$zig julia=$julia python=$python r=$r typescript=$typescript go=$go rust=$rust cpp=$cpp dense=$dense dense_only=$dense_only"
 
   # Zig unit tests. Compiling the test binary dominates (5-7 min), so each
   # configuration is its own job. x86-64 and native aarch64 (NEON) both run:
@@ -534,6 +542,64 @@ jobs:
           cmake --build cpp-build -j2
           ctest --test-dir cpp-build --output-on-failure
           ./cpp-build/jabr_cpp_example
+
+  # R wrapper tests on x86-64 Linux, aarch64 Linux and Apple silicon: build
+  # the standalone source tarball, install it with R CMD INSTALL (which builds
+  # libjabr automatically for the host with Zig) and run the R tests and
+  # example.
+  r:
+    name: R tests (${{ matrix.name }})
+    needs: changes
+    if: needs.changes.outputs.r == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: linux-x86-64, os: ubuntu-latest }
+          - { name: linux-aarch64, os: ubuntu-24.04-arm }
+          - { name: macos-aarch64, os: macos-latest }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      # actions/checkout initializes a SHA-1 repository and cannot fetch from
+      # this SHA-256 repository, so check out the commit manually.
+      - name: Check out (SHA-256 repository)
+        run: |
+          git init -q --object-format=sha256 .
+          git remote add origin "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY"
+          git fetch -q --no-tags --depth=1 origin "$GITHUB_SHA"
+          git checkout -q --detach FETCH_HEAD
+          git log -1 --format='%H %s'
+      - name: Set up Zig
+        uses: mlugg/setup-zig@v2
+        with:
+          version: ${{ env.ZIG_VERSION }}
+      - name: Set up R
+        uses: r-lib/actions/setup-r@v2
+        with:
+          r-version: 'release'
+          use-public-rspm: false
+      - name: Build and install R package from standalone source tarball
+        run: |
+          R CMD build r
+          mkdir -p "$RUNNER_TEMP/rlib"
+          cp jabr_*.tar.gz "$RUNNER_TEMP/"
+          cd "$RUNNER_TEMP"
+          R CMD INSTALL --library="$RUNNER_TEMP/rlib" jabr_*.tar.gz
+      - name: Check installed package loads outside the checkout
+        env:
+          R_LIBS: ${{ runner.temp }}/rlib
+        run: |
+          cd "$RUNNER_TEMP"
+          Rscript -e 'library(jabr); stopifnot(isTRUE(all.equal(jabr_mul(matrix(1, 1, 1), matrix(1, 1, 1)), matrix(1, 1, 1))))'
+      - name: Run R tests
+        env:
+          R_LIBS: ${{ runner.temp }}/rlib
+        run: Rscript r/tests/jabr-tests.R
+      - name: Run R example
+        env:
+          R_LIBS: ${{ runner.temp }}/rlib
+        run: Rscript r/examples/usage.R
 
   # Dense factorization-only native changes run just the filtered Zig
   # factorization tests, skipping the BLAS test suites.

@@ -1,0 +1,174 @@
+#!/bin/sh
+# Copyright (c) 2026 Mohamed Tarek. MIT License (see LICENSE).
+# Build libjabr for this machine automatically, just like Jabr's Julia
+# preferences and Python build hook do.  Zig's default target is the host
+# architecture/OS/ABI (see tools/native/build.zig), so the same package builds
+# on x86-64, aarch64, riscv64, macOS, Windows and so on with Zig 0.17+.
+#
+# Like the other bindings, a fresh native/zig-out/lib/libjabr.a with the
+# required scalar-type marker is reused when present; otherwise
+#   zig build lib -Dtypes=$JABR_R_TYPES   (default f64,c64)
+# runs in native/ (repository checkout) or tools/native/ (standalone tarball).
+# Set JABR_ZIG to choose a specific zig binary, JABR_LIB to use a prebuilt
+# static archive, or JABR_REBUILD=1 to force a rebuild.
+set -e
+
+pkgdir=$(pwd)
+src=""
+if [ -n "${JABR_NATIVE_DIR:-}" ]; then
+  src="$JABR_NATIVE_DIR"
+elif [ -f "../native/build.zig" ]; then
+  src="../native"
+elif [ -f "tools/native/build.zig" ]; then
+  src="tools/native"
+else
+  echo "configure: cannot find the Jabr Zig sources (expected ../native or tools/native)" >&2
+  exit 1
+fi
+
+if [ ! -f "$src/include/jabr.h" ]; then
+  echo "configure: missing $src/include/jabr.h" >&2
+  exit 1
+fi
+
+# Copy the C ABI header next to the bridge so the C compiler can find it.
+cp "$src/include/jabr.h" "src/jabr.h"
+
+# Scalar types needed by the R bridge.  f64 (R double) and c64 (R complex)
+# are always required; JABR_R_TYPES may request more tags for jabr_has_type().
+rtypes=$(printf '%s' "${JABR_R_TYPES:-${JABR_TYPES:-f64,c64}}" | tr -d '[:space:]')
+[ -n "$rtypes" ] || rtypes="f64,c64"
+has_f64=0
+has_c64=0
+oldifs=$IFS
+IFS=','
+for t in $rtypes; do
+  t=$(printf '%s' "$t" | tr -d '[:space:]')
+  if [ "$t" = "all" ] || [ "$t" = "*" ]; then has_f64=1; has_c64=1; fi
+  [ "$t" = "f64" ] && has_f64=1
+  [ "$t" = "c64" ] && has_c64=1
+done
+IFS=$oldifs
+[ "$has_f64" -eq 1 ] || rtypes="$rtypes,f64"
+[ "$has_c64" -eq 1 ] || rtypes="$rtypes,c64"
+
+libfile=""
+if [ -n "${JABR_LIB:-}" ]; then
+  if [ -f "$JABR_LIB" ]; then
+    libfile="$JABR_LIB"
+  elif [ -d "$JABR_LIB" ]; then
+    for cand in "$JABR_LIB/libjabr.a" "$JABR_LIB/libjabr.lib" \
+                "$JABR_LIB/jabr.lib" "$JABR_LIB/libjabr.so" \
+                "$JABR_LIB/libjabr.dylib" "$JABR_LIB/jabr.dll"; do
+      if [ -f "$cand" ]; then libfile="$cand"; break; fi
+    done
+    if [ -z "$libfile" ]; then
+      echo "configure: no libjabr library found in JABR_LIB directory $JABR_LIB" >&2
+      exit 1
+    fi
+  else
+    echo "configure: JABR_LIB does not point to a file or directory: $JABR_LIB" >&2
+    exit 1
+  fi
+else
+  native_lib="$src/zig-out/lib/libjabr.a"
+  native_marker="$src/zig-out/lib/.jabr-types"
+  fresh=0
+  if [ "${JABR_REBUILD:-0}" != "1" ] && [ -f "$native_lib" ] && [ -f "$native_marker" ]; then
+    marker=$(tr -d '[:space:]' < "$native_marker")
+    if [ "$marker" = "$rtypes" ]; then
+      newer=$(find "$src/src" "$src/build.zig" "$src/include/jabr.h" \
+                   -newer "$native_lib" -type f -print 2>/dev/null | head -n 1)
+      if [ -z "$newer" ]; then fresh=1; fi
+    fi
+  fi
+
+  if [ "$fresh" -eq 1 ]; then
+    libfile="$native_lib"
+    echo "configure: reusing fresh $native_lib (types=$rtypes)"
+  else
+    zigbin=""
+    if [ -n "${JABR_ZIG:-}" ]; then
+      zigbin="$JABR_ZIG"
+    elif [ -n "${ZIG:-}" ]; then
+      zigbin="$ZIG"
+    else
+      zigbin=$(command -v zig 2>/dev/null || true)
+    fi
+    if [ -z "$zigbin" ] || [ ! -x "$zigbin" ]; then
+      if command -v zig >/dev/null 2>&1; then
+        zigbin=$(command -v zig)
+      else
+        echo "configure: Zig 0.17+ is required to build libjabr (install Zig or set JABR_ZIG=/path/to/zig; alternatively set JABR_LIB=/path/to/libjabr.a)" >&2
+        exit 1
+      fi
+    fi
+    zigver=$("$zigbin" version 2>/dev/null || true)
+    if [ -z "$zigver" ]; then
+      echo "configure: could not run '$zigbin version'" >&2
+      exit 1
+    fi
+    zig_major=$(printf '%s' "$zigver" | cut -d. -f1)
+    zig_minor=$(printf '%s' "$zigver" | cut -d. -f2)
+    case "$zig_major" in ''|*[!0-9]*) echo "configure: unexpected Zig version '$zigver'" >&2; exit 1 ;; esac
+    case "$zig_minor" in ''|*[!0-9]*) zig_minor=0 ;; esac
+    if [ "$zig_major" -eq 0 ] && [ "$zig_minor" -lt 17 ]; then
+      echo "configure: Jabr requires Zig 0.17 or newer (found $zigver at $zigbin). Set JABR_ZIG to a newer zig binary." >&2
+      exit 1
+    fi
+
+    echo "configure: building libjabr with $zigbin $zigver (types=$rtypes) from $src"
+    if ! (cd "$src" && "$zigbin" build lib -Dtypes="$rtypes"); then
+      echo "configure: zig build lib failed (see output above)" >&2
+      exit 1
+    fi
+    if [ ! -f "$native_lib" ]; then
+      for cand in "$src/zig-out/lib/libjabr.a" "$src/zig-out/lib/libjabr.lib" \
+                  "$src/zig-out/lib/jabr.lib" "$src/zig-out/lib/libjabr.so" \
+                  "$src/zig-out/lib/libjabr.dylib" "$src/zig-out/bin/libjabr.dll"; do
+        if [ -f "$cand" ]; then native_lib="$cand"; break; fi
+      done
+    fi
+    if [ ! -f "$native_lib" ]; then
+      echo "configure: zig build lib did not produce a library under $src/zig-out" >&2
+      exit 1
+    fi
+    mkdir -p "$src/zig-out/lib"
+    printf '%s' "$rtypes" > "$native_marker"
+    libfile="$native_lib"
+  fi
+fi
+
+libname=$(basename "$libfile")
+if [ "$libfile" != "src/$libname" ]; then
+  cp "$libfile" "src/$libname"
+fi
+
+sysname=$(uname -s 2>/dev/null || echo unknown)
+case "$sysname" in
+  Darwin*) extra_libs="-lm" ;;
+  MINGW*|MSYS*|CYGWIN*|Windows*) extra_libs="-lws2_32 -lbcrypt -lntdll" ;;
+  *) extra_libs="-lpthread -lm" ;;
+esac
+
+case "$libname" in
+  *.a|*.lib)
+    libs="./$libname $extra_libs"
+    ;;
+  *)
+    # A prebuilt shared library supplied through JABR_LIB: link it directly.
+    abs=$(cd "$(dirname "$libfile")" && pwd)/"$libname"
+    libs="$abs $extra_libs"
+    ;;
+esac
+
+cat > src/Makevars <<EOF
+PKG_CPPFLAGS = -I.
+PKG_LIBS = $libs
+EOF
+cat > src/Makevars.win <<EOF
+PKG_CPPFLAGS = -I.
+PKG_LIBS = $libs
+EOF
+
+echo "configure: using $libname for libjabr"

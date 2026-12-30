@@ -16,6 +16,8 @@
 
 [![TypeScript / JavaScript](https://img.shields.io/badge/TypeScript%20%2F%20JavaScript-3178C6?logo=typescript&logoColor=white)](docs/typescript/index.md) [![TypeScript/JavaScript Format Check](https://github.com/mohdibntarek/Jabr/actions/workflows/format-typescript.yml/badge.svg?branch=main)](https://github.com/mohdibntarek/Jabr/actions/workflows/format-typescript.yml)
 
+[![R 4.1+](https://img.shields.io/badge/R-4.1%2B-276DC3?logo=r&logoColor=white)](docs/r/index.md) [![R Format Check](https://github.com/mohdibntarek/Jabr/actions/workflows/format-r.yml/badge.svg?branch=main)](https://github.com/mohdibntarek/Jabr/actions/workflows/format-r.yml)
+
 [![Go 1.22+](https://img.shields.io/badge/Go-1.22%2B-00ADD8?logo=go&logoColor=white)](docs/go/index.md) [![Go Format Check](https://github.com/mohdibntarek/Jabr/actions/workflows/format-go.yml/badge.svg?branch=main)](https://github.com/mohdibntarek/Jabr/actions/workflows/format-go.yml)
 
 [![Rust 1.70+](https://img.shields.io/badge/Rust-1.70%2B-000000?logo=rust&logoColor=white)](docs/rust/index.md) [![Rust Format Check](https://github.com/mohdibntarek/Jabr/actions/workflows/format-rust.yml/badge.svg?branch=main)](https://github.com/mohdibntarek/Jabr/actions/workflows/format-rust.yml)
@@ -23,7 +25,7 @@
 [![C++17](https://img.shields.io/badge/C%2B%2B-17-00599C?logo=cplusplus&logoColor=white)](docs/cpp/index.md) [![C++ Format Check](https://github.com/mohdibntarek/Jabr/actions/workflows/format-cpp.yml/badge.svg?branch=main)](https://github.com/mohdibntarek/Jabr/actions/workflows/format-cpp.yml)
 
 **Jabr** is a self-contained matrix algebra library for Julia and Zig, with
-Python, TypeScript/JavaScript, Go, Rust and C++ bindings to the Zig
+Python, R, TypeScript/JavaScript, Go, Rust and C++ bindings to the Zig
 implementation. It implements BLAS levels 1–3 and dense matrix factorizations
 from scratch in both languages, so it never calls a host BLAS or LAPACK
 library.
@@ -41,6 +43,10 @@ library.
   when loading: the standalone WASI-compiled `jabr.wasm` module for frontends
   and any JavaScript runtime, or native `libjabr` through its C ABI for
   backend code. Ships ESM/CJS bundles and TypeScript declarations.
+- **R:** Julia `LinearAlgebra`-style functional bindings (`jabr_mul`,
+  `jabr_ldiv`, `jabr_rdiv`, factor objects, norms and determinants) and a
+  NumPy-style API (`jabr_numpy$matmul`, `solve`, `qr`, `cholesky`, ...) over
+  the Zig kernels on plain R matrices, plus complete BLAS levels 1–3.
 - **C and other languages:** `libjabr` and `jabr.h` expose the Zig
   implementation through a C ABI. Go, Rust and header-only C++17 wrappers build
   on it with both Julia `LinearAlgebra`-style and NumPy-style APIs and
@@ -244,6 +250,50 @@ variables mirror the other wrappers: `JABR_TYPES`, `JABR_ZIG`, `JABR_LIB`,
 `JABR_AUTO_BUILD`, `JABR_REBUILD`, `JABR_NATIVE_DIR`. See the
 [TypeScript quick start](docs/typescript/index.md).
 
+## Quick start: R
+
+Requires **R 4.1+** with a C compiler and **Zig 0.17+** (the package builds
+`libjabr` automatically for the host architecture during installation).
+
+```sh
+# Any R package manager works; from the repository root:
+R CMD INSTALL r
+# or build a source tarball and install it:
+R CMD build r
+R CMD INSTALL jabr_0.1.0.tar.gz
+```
+
+```r
+library(jabr)
+
+A <- matrix(c(1, 2, 3, 4, 5, 6), nrow = 2, byrow = TRUE)  # 2 x 3
+B <- matrix(c(1, 0, 0, 1, 1, 1), nrow = 3, byrow = TRUE)  # 3 x 2
+print(jabr_mul(A, B))                                      # [4 5; 10 11]
+
+M <- matrix(c(4, 1, 1, 3), nrow = 2, byrow = TRUE)
+print(jabr_ldiv(M, c(1, 2)))
+print(jabr_det(M))                                         # 11
+F <- jabr_cholesky(M)
+print(F$L)
+
+# NumPy-style API over the same kernels:
+print(jabr_numpy$matmul(A, B))
+print(jabr_numpy$solve(M, c(1, 2)))
+```
+
+The functional R API follows Julia's MIT-licensed `LinearAlgebra` syntax
+(`jabr_mul`, `jabr_ldiv`, `jabr_rdiv`, `jabr_transpose`, `jabr_adjoint`,
+`jabr_cholesky`, `jabr_lu`, `jabr_qr`, ...) and also provides a NumPy-style
+compatibility namespace `jabr_numpy` (`matmul`, `dot`, `vdot`, `inner`,
+`outer`, `trace`, `cross`, `norm`, `solve`, `inv`, `det`, `slogdet`,
+`cholesky`, `qr`, `lu`, `lq`, `ldlt`, `matrix_power`, `multi_dot`, ...) plus
+top-level aliases such as `jabr_matmul`, `jabr_solve` and `jabr_slogdet`.
+`configure` runs `zig build lib -Dtypes=f64,c64` for the native target (or uses
+`JABR_LIB` if set), so the same source package works on any architecture
+supported by Zig 0.17+. `JABR_ZIG` selects a specific Zig binary and
+`JABR_R_TYPES` / `JABR_TYPES` adds extra scalar types. See the
+[R quick start](docs/r/index.md).
+
 ## Documentation
 
 - **[Documentation home](docs/index.md)** — choose a language guide and browse
@@ -276,6 +326,10 @@ variables mirror the other wrappers: `JABR_TYPES`, `JABR_ZIG`, `JABR_LIB`,
   [`Jabr.BLAS`](docs/typescript/blas.md),
   [dense factorizations](docs/typescript/factorizations.md), and the
   [full example](docs/typescript/examples.md).
+- **R guide:** [quick start](docs/r/index.md),
+  [operations and factorizations](docs/r/operations.md),
+  [BLAS calls](docs/r/blas.md), and the
+  [full example](docs/r/examples.md).
 - **Other language bindings:** [Go](docs/go/index.md),
   [Rust](docs/rust/index.md), and [C++](docs/cpp/index.md).
 - **Reference:** [C ABI](docs/capi.md),
@@ -308,6 +362,10 @@ python python/examples/usage.py
 npm test
 node typescript/examples/usage.mjs
 JABR_TARGET=backend node typescript/examples/usage.mjs
+
+# R tests and example (after `R CMD INSTALL r`)
+R CMD check --no-manual r
+Rscript r/examples/usage.R
 
 # Go bindings (the Zig native library is built automatically on first use)
 (cd go && go test ./... && go run ./examples/usage)
@@ -660,7 +718,181 @@ print("All Python examples passed.")
 
 </details>
 
-All three examples run in CI, and `scripts/check_docs.jl` verifies that the
+<details>
+<summary><b>R example</b> (<code>r/examples/usage.R</code>)</summary>
+
+Run after installing the package (`R CMD INSTALL r`) with
+`Rscript r/examples/usage.R`.
+
+```r
+# Copyright (c) 2026 Mohamed Tarek. MIT License (see LICENSE).
+# Jabr R usage example. After installing the package (see docs/r/index.md):
+#   Rscript r/examples/usage.R
+# The default installation compiles the f64 and c64 kernels automatically.
+
+library(jabr)
+
+cat(
+  "Jabr libjabr ABI", jabr_version(), "; available types:",
+  paste(jabr_available_types(), collapse = ", "), "\n"
+)
+
+# Two API styles share the same Zig kernels:
+#   * Julia LinearAlgebra-style jabr_* functions (factor objects, ldiv/rdiv)
+#   * NumPy-style jabr_numpy$... environment (matrix-returning linalg helpers)
+#     plus top-level aliases such as jabr_matmul, jabr_solve, jabr_slogdet
+
+# ---------------------------------------------------------------------------
+# Julia LinearAlgebra-style API on plain R matrices. The functional API is
+# original MIT code over the Zig kernels; it returns/accepts plain R matrices
+# and vectors directly.
+# ---------------------------------------------------------------------------
+A <- matrix(c(1.0, 2.0, 3.0, 4.0, 5.0, 6.0), nrow = 2, byrow = TRUE)
+B <- matrix(c(1.0, 0.0, 0.0, 1.0, 1.0, 1.0), nrow = 3, byrow = TRUE)
+C <- jabr_mul(A, B)
+stopifnot(isTRUE(all.equal(C, matrix(c(4.0, 5.0, 10.0, 11.0),
+  nrow = 2, byrow = TRUE
+))))
+print(C)
+
+# Functional BLAS-3 wrappers with Julia LinearAlgebra/BLAS-style options.
+stopifnot(isTRUE(all.equal(jabr_gemm(A, B, alpha = 2.0), 2.0 * C)))
+G <- jabr_syrk(A, uplo = "L")
+print(G)
+
+# ---------------------------------------------------------------------------
+# Dense factorizations and solves.
+# ---------------------------------------------------------------------------
+SPD <- matrix(c(
+  4.0, 1.0, 0.0,
+  1.0, 4.0, 1.0,
+  0.0, 1.0, 4.0
+), nrow = 3, byrow = TRUE)
+rhs <- c(1.0, 2.0, 3.0)
+x <- jabr_ldiv(SPD, rhs)
+stopifnot(max(abs(jabr_mul(SPD, x) - rhs)) < 1e-10)
+stopifnot(isTRUE(all.equal(jabr_det(SPD), 56.0)))
+stopifnot(isTRUE(all.equal(jabr_logdet(jabr_cholesky(SPD)), log(56.0))))
+
+Fc <- jabr_cholesky(SPD) # factor object
+stopifnot(jabr_issuccess(Fc))
+stopifnot(isTRUE(all.equal(jabr_reconstruct(Fc), SPD)))
+stopifnot(max(abs(jabr_mul(Fc$L, jabr_transpose(Fc$L)) - SPD)) < 1e-10)
+stopifnot(isTRUE(all.equal(jabr_ldiv(Fc, rhs), x)))
+stopifnot(isTRUE(all.equal(jabr_det(Fc), 56.0)))
+
+Fq <- jabr_qr(SPD, pivot = TRUE)
+stopifnot(isTRUE(all.equal(jabr_reconstruct(Fq), SPD)))
+stopifnot(isTRUE(all.equal(jabr_mul(Fq$Q, Fq$R), SPD[, Fq$p, drop = FALSE])))
+
+Fl <- jabr_lq(A)
+stopifnot(isTRUE(all.equal(jabr_reconstruct(Fl), A)))
+stopifnot(isTRUE(all.equal(jabr_mul(Fl$L, Fl$Q), A)))
+
+H <- matrix(c(
+  0.0, 1.0, 0.0,
+  1.0, 0.0, 0.0,
+  0.0, 0.0, 1.0
+), nrow = 3, byrow = TRUE)
+Fd <- jabr_ldlt(H, pivot = TRUE)
+stopifnot(any(Fd$block2))
+stopifnot(isTRUE(all.equal(jabr_reconstruct(Fd), H)))
+stopifnot(isTRUE(all.equal(
+  jabr_mul(jabr_mul(Fd$L, Fd$D), jabr_transpose(Fd$L)),
+  H[Fd$p, Fd$p, drop = FALSE]
+)))
+
+# ---------------------------------------------------------------------------
+# Norms, products and triangular solves.
+# ---------------------------------------------------------------------------
+stopifnot(isTRUE(all.equal(jabr_dot(rhs, rhs), sum(rhs^2))))
+stopifnot(isTRUE(all.equal(jabr_norm(rhs), sqrt(sum(rhs^2)))))
+
+L <- matrix(c(
+  2.0, 0.0, 0.0,
+  1.0, 1.0, 0.0,
+  0.0, 3.0, 4.0
+), nrow = 3, byrow = TRUE)
+Y <- jabr_mul(L, SPD)
+X <- jabr_trsm(L, Y, uplo = "L")
+stopifnot(isTRUE(all.equal(X, SPD, tolerance = 1e-12)))
+stopifnot(isTRUE(all.equal(
+  as.numeric(jabr_trsv(L, rhs, uplo = "L")),
+  as.numeric(jabr_ldiv(L, rhs)),
+  tolerance = 1e-12
+)))
+
+# ---------------------------------------------------------------------------
+# BLAS levels 1-2 and explicit options.
+# ---------------------------------------------------------------------------
+v <- c(1.0, 2.0, 3.0)
+w <- c(4.0, 5.0, 6.0)
+stopifnot(isTRUE(all.equal(jabr_dot(v, w), 32.0)))
+stopifnot(isTRUE(all.equal(jabr_nrm2(v), sqrt(14.0))))
+stopifnot(isTRUE(all.equal(jabr_asum(c(-1.0, 2.0)), 3.0)))
+stopifnot(jabr_iamax(c(1.0, -5.0, 3.0)) == 2L)
+stopifnot(isTRUE(all.equal(jabr_axpy(2.0, v, w), 2.0 * v + w)))
+stopifnot(isTRUE(all.equal(jabr_scal(2.0, v), 2.0 * v)))
+stopifnot(isTRUE(all.equal(
+  as.numeric(jabr_gemv(A, rhs)),
+  as.numeric(jabr_mul(A, rhs))
+)))
+stopifnot(isTRUE(all.equal(
+  jabr_ger(matrix(0.0, 2, 2), c(1.0, 2.0), c(3.0, 4.0)),
+  matrix(c(3.0, 6.0, 4.0, 8.0), 2, 2)
+)))
+
+# Explicit workspaces and thread count (the default workspace supports up to
+# 16 threads; the worker pool starts threads lazily).
+ws <- jabr_workspace("double", max_threads = 4L)
+stopifnot(jabr_workspace_max_threads(ws) == 4L)
+stopifnot(isTRUE(all.equal(jabr_gemm(A, B, workspace = ws), C)))
+jabr_set_num_threads(2L)
+stopifnot(jabr_get_num_threads() == 2L)
+jabr_set_num_threads(1L)
+
+# ---------------------------------------------------------------------------
+# NumPy-style API: matrix-returning linalg helpers under jabr_numpy and
+# top-level aliases.
+# ---------------------------------------------------------------------------
+stopifnot(isTRUE(all.equal(jabr_numpy$matmul(A, B), C)))
+stopifnot(isTRUE(all.equal(jabr_numpy$dot(A, B), C)))
+stopifnot(isTRUE(all.equal(jabr_matmul(A, B), C)))
+stopifnot(isTRUE(all.equal(jabr_numpy$norm(rhs), sqrt(sum(rhs^2)))))
+stopifnot(isTRUE(all.equal(jabr_numpy$norm(SPD, ord = 1), 6.0)))
+Qp <- jabr_numpy$qr(A)
+stopifnot(isTRUE(all.equal(jabr_mul(Qp$Q, Qp$R), A)))
+stopifnot(isTRUE(all.equal(jabr_numpy$cholesky(SPD), Fc$L)))
+stopifnot(isTRUE(all.equal(
+  jabr_numpy$solve(SPD, rhs),
+  jabr_solve(SPD, rhs)
+)))
+stopifnot(isTRUE(all.equal(jabr_numpy$det(SPD), 56.0)))
+stopifnot(isTRUE(all.equal(jabr_slogdet(SPD)$logabsdet, log(56.0))))
+LU <- jabr_numpy$lu(SPD)
+stopifnot(isTRUE(all.equal(jabr_mul(jabr_mul(LU$P, LU$L), LU$U), SPD)))
+stopifnot(isTRUE(all.equal(jabr_trace(SPD), 12.0)))
+I3 <- jabr_eye(3)
+stopifnot(isTRUE(all.equal(jabr_numpy$matrix_power(I3, 2L), I3)))
+
+# ---------------------------------------------------------------------------
+# Complex Hermitian matrices.
+# ---------------------------------------------------------------------------
+Z <- matrix(c(2, 1 + 1i, 1 - 1i, 3), nrow = 2)
+b <- c(1 + 0i, 0 + 1i)
+z <- jabr_ldiv(Z, b)
+stopifnot(max(Mod(jabr_mul(Z, z) - b)) < 1e-10)
+Fz <- jabr_cholesky(Z)
+stopifnot(isTRUE(all.equal(jabr_mul(Fz$L, jabr_adjoint(Fz$L)), Z)))
+stopifnot(isTRUE(all.equal(jabr_ldiv(Fz, b), z)))
+print(jabr_available_types())
+
+cat("All R examples passed.\n")
+```
+
+</details>
+
+All four examples run in CI, and `scripts/check_docs.jl` verifies that the
 copies shown in the docs match the files.
 
 ## Project notes
@@ -670,8 +902,10 @@ copies shown in the docs match the files.
   dependencies (all for the optional Zig build settings); `LinearAlgebra`
   is a weak dependency that activates the integration extension. Zig uses only
   `std`. The Python wrapper's only runtime dependency is NumPy (SciPy and
-  PyTorch arrays are accepted when those packages are installed); the
-  benchmark and docs scripts use only Julia `Base` and the standard library.
+  PyTorch arrays are accepted when those packages are installed). The R
+  package has no external R package dependencies; its C bridge links the
+  automatically built static `libjabr`. The benchmark and docs scripts use
+  only Julia `Base` and the standard library.
 - **Vibe coded:** all implementations were written from scratch using only
   permissively licensed sources and academic literature; no copyleft or
   non-permissively licensed software was consulted or copied. The Python
@@ -679,6 +913,11 @@ copies shown in the docs match the files.
   Julia/Zig API and Julia's MIT-licensed `LinearAlgebra` conventions; NumPy
   and SciPy are BSD-3-Clause permissive optional interop targets, not
   dependencies, and no GPL or copyleft library was used as API inspiration.
+  The R package is also MIT-licensed and original; its API follows Jabr's MIT
+  Julia/Zig API and Julia's MIT-licensed `LinearAlgebra` conventions, with a
+  NumPy-style compatibility namespace. NumPy is permissively licensed
+  (BSD-3-Clause, not copyleft); no source code from it is copied or linked
+  into `jabr`.
   The TypeScript/JavaScript implementation was also written from scratch: its
   Julia-style API follows Jabr's MIT Julia/Zig API and Julia's MIT-licensed
   `LinearAlgebra` conventions, and its NumPy-style namespace uses NumPy's
