@@ -450,7 +450,8 @@ end
 
 `B * inv(A)` by a right triangular solve (TRSM) for a triangular Jabr view `A`.
 With LinearAlgebra loaded, any other square `A` is solved densely as
-`(Aᵀ \\ Bᵀ)ᵀ` (see `A \\ B`); the result has `B`'s family and layout.
+`(Aᵀ \\ Bᵀ)ᵀ` (see `A \\ B`); the result has `B`'s family and layout (`A`'s
+when `B` is a plain matrix).
 """
 Base.:/(B::AbstractMatrix, A::_JabrMat) = _tri_rsolve(B, A)
 

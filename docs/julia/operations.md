@@ -101,20 +101,25 @@ When `LinearAlgebra` is loaded, the `JabrLinearAlgebraExt` extension adds:
   wrapping a view in its own kind returns it (`Symmetric(symmetric(Z))`).
   This applies to the one-argument (and `uplo`) constructors; other
   LinearAlgebra wrappers, such as `UpperHessenberg(Z)` or the parametric
-  constructors (`Symmetric{T,typeof(Z)}(Z, 'U')`), are not converted.
+  constructors (`Symmetric{T,typeof(Z)}(Z, 'U')`), are not converted, and
+  neither are wrappers of reshapes of Zig matrices (`reshape(Z, 4, 4)`).
 - **LinearAlgebra's factorizations and matrix functions throw on Zig data**
   (and Jabr views of it): `cholesky`, `lu`, `qr`, `bunchkaufman`,
   `factorize`, `eigen`, `svd`, `inv`, `det`, `exp`, `sqrt`, `log`, `A^p`
   for a non-integer `p`, and so on would run Julia's generic code. Use
   Jabr's own factorizations (`Jabr.cholesky`, `Jabr.lu`, `Jabr.qr`, ...),
   which run on the Zig kernels, or convert with `Matrix(A)`. Integer powers
-  `A^n` are products and run on Zig.
+  `A^n` are products and run on Zig. Solving Zig data with a LinearAlgebra
+  factorization (`lu(P) \ Z`, `Z / qr(P)`) throws too; the in-place
+  `ldiv!(F, Z)` and `rdiv!(Z, F)` with a LinearAlgebra factorization `F` are
+  not intercepted.
 - Zig data (a matrix, or a Zig vector) as the right-hand side of `\` or the numerator of `/` with another
   divisor (`P \ Z`, `Z / P`, including LinearAlgebra's structured matrices
   and SparseArrays' sparse matrices) also runs on Jabr; it throws unless `P`
-  is on Zig too. `x \ A` and `A / x` with a vector `x` are LinearAlgebra's
-  least-squares solves, which run through Jabr's products, and `x / A` gives
-  a vector, as in LinearAlgebra.
+  is on Zig too. `x \ A` with a vector `x` is LinearAlgebra's
+  least-squares solve, which runs through Jabr's products; `A / x` (and
+  `x' \ A`) would run LinearAlgebra's generic QR, so it throws for Zig `A`.
+  `x / A` gives a vector, as in LinearAlgebra.
 
 ```julia
 using Jabr, LinearAlgebra

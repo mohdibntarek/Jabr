@@ -186,7 +186,7 @@ function Base.:/(u::LA.Transpose{<:Any,<:AbstractVector}, A::_JabrMat)
 end
 
 # Dense right division for a non-triangular `A`: B / A = (Aᵀ \ Bᵀ)ᵀ, with the
-# result in `B`'s family and layout.
+# result in `B`'s family and layout (`A`'s when `B` is a plain matrix).
 function Jabr._dense_rsolve(B::AbstractMatrix, A::AbstractMatrix)
     Jabr._check_zig_args(B, A)
     LA.checksquare(A)  # no least-squares `/`
@@ -320,6 +320,16 @@ end
 # Dividing by a row vector is LinearAlgebra's least-squares solve, which
 # works through Jabr's products.
 Base.:/(A::_ZigData, x::_RowVec) = invoke(/, Tuple{AbstractMatrix,typeof(x)}, A, x)
+# `x' \ A` and `A / x` with a vector `x` are LinearAlgebra's least-squares
+# solves by its generic QR, which Zig data doesn't run.
+function Base.:\(x::_RowVec, A::_ZigData)
+    _zigtype(typeof(A)) && _la_numeric_error(:\, A)
+    return invoke(\, Tuple{typeof(x),AbstractMatrix}, x, A)
+end
+function Base.:/(A::_ZigData, x::AbstractVector)
+    _zigtype(typeof(A)) && _la_numeric_error(:/, A)
+    return invoke(/, Tuple{AbstractMatrix,typeof(x)}, A, x)
+end
 
 # A column vector times or divided by a Jabr matrix (as an n×1 matrix; the
 # quotient is a vector, as in LinearAlgebra).
@@ -467,7 +477,12 @@ for (M, fs) in (
             length(sig.parameters) == 3 || continue
             AbstractMatrix <: Base.rewrap_unionall(sig.parameters[2], m.sig) || continue
             X = Base.rewrap_unionall(sig.parameters[3], m.sig)
-            Base.isvarargtype(sig.parameters[3]) && continue
+            if Base.isvarargtype(sig.parameters[3])  # `lu(A, args...)`
+                @eval function $M.$f(A::_ZigOrView, x, xs...; kwargs...)
+                    return _la_numeric($F, $(QuoteNode(f)), A, x, xs...; kwargs...)
+                end
+                continue
+            end
             @eval function $M.$f(A::_ZigOrView, x::$X; kwargs...)
                 return _la_numeric($F, $(QuoteNode(f)), A, x; kwargs...)
             end
@@ -482,6 +497,27 @@ for (M, fs) in (
                 end
             end
         end
+    end
+end
+# Tie-breakers with LinearAlgebra's `svd(A::AbstractMatrix{T}, B::AbstractMatrix{T})`.
+const _ZigOrViewT{T} = Union{
+    Jabr.Zig.LayoutMatrix{T},
+    Jabr.Zig.PackedSymmetric{T},
+    Jabr.Zig.PackedHermitian{T},
+    Jabr.Zig.PackedTriangular{T},
+    SubArray{T,2,<:Jabr.Zig.LayoutMatrix},
+    Jabr.ConjView{T},
+    Jabr.TriangularView{T},
+    Jabr.SymmetricView{T},
+    Jabr.HermitianView{T},
+}
+for (TA, TB) in (
+    (:(AbstractMatrix{T}), :(_ZigOrViewT{T})),
+    (:(_ZigOrViewT{T}), :(AbstractMatrix{T})),
+    (:(_ZigOrViewT{T}), :(_ZigOrViewT{T})),
+)
+    @eval function LA.svd(A::$TA, B::$TB; kwargs...) where {T<:LA.BlasFloat}
+        return _la_numeric(LA.svd, :svd, A, B; kwargs...)
     end
 end
 # Integer powers are products (Jabr's `*`); others are matrix functions.
@@ -508,9 +544,9 @@ for (op, pos) in ((:\, 2), (:/, 1))
     end
     for T in unique(sigs), Z in (_ZigOrView, Jabr.Zig.LayoutVector)
         if pos == 2
-            @eval Base.$op(D::$T, B::$Z) = _la_numeric($F, $(QuoteNode(op)), D, B)
+            @eval (::typeof($F))(D::$T, B::$Z) = _la_numeric($F, $(QuoteNode(op)), D, B)
         else
-            @eval Base.$op(B::$Z, D::$T) = _la_numeric($F, $(QuoteNode(op)), B, D)
+            @eval (::typeof($F))(B::$Z, D::$T) = _la_numeric($F, $(QuoteNode(op)), B, D)
         end
     end
 end

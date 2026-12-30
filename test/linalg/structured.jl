@@ -305,7 +305,7 @@ end
 # A triangular wrapper around the opposite triangle is diagonal, not a
 # triangular operand: Jabr throws rather than use either triangle.
 _misc() && @testset "opposite-triangle nesting" begin
-    fams = ZIG ? (Jabr.Julia, Jabr.Zig) : (Jabr.Julia,)
+    fams = ZIG64 ? (Jabr.Julia, Jabr.Zig) : (Jabr.Julia,)
     for fam in fams
         A = fam.ColMajorMatrix(randn(4, 4) + 4I)
         B = fam.ColMajorMatrix(randn(4, 4))
@@ -589,6 +589,24 @@ ZIG64 &&
             @test_throws ArgumentError f()
         end
         @test_throws r"Jabr.ldlt" ldlt(Z)
+        @test_throws r"`lu`" lu(Z, RowMaximum())
+        @test_throws r"`qr`" qr(Z, NoPivot())
+        # Least squares by a vector would run LinearAlgebra's generic QR.
+        @test_throws ArgumentError Jabr.Zig.ColMajorMatrix(randn(3, 1)) /
+            ZigVector(randn(4))
+        @test_throws ArgumentError ZigVector(randn(4))' \
+            Jabr.Zig.ColMajorMatrix(randn(1, 3))
+        # Two-matrix forms with one Zig matrix: an ArgumentError, no ambiguity.
+        As = (
+            P, Z, Symmetric(P), Diagonal(P), upper(Z), Jabr.Zig.ColMajorMatrix(Float32.(P))
+        )
+        for f in (svd, svdvals, eigen, eigvals, schur), a in As, b in As
+            @test Base._which(
+                Base.signature_type(f, (typeof(a), typeof(b))); raise=false
+            ) !== nothing
+            (Jabr._zigtype(typeof(a)) || Jabr._zigtype(typeof(b))) &&
+                @test_throws ArgumentError f(a, b)
+        end
         @test Jabr.cholesky(Z) isa Jabr.CholeskyFactor
         # Jabr views of other data keep LinearAlgebra's methods.
         J = Jabr.Julia.ColMajorMatrix(P)
