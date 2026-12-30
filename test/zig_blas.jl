@@ -6,6 +6,7 @@
 module TestZigBLAS
 
 using Test, Random
+using LinearAlgebra: LinearAlgebra
 using Jabr
 using Jabr: Zig
 const JB = Jabr.BLAS
@@ -70,6 +71,13 @@ else
             @test same(A -> JB.nrm2(A), A; L=L)
             @test same(A -> JB.iamax(A), A; L=L)
             @test same((A, B) -> JB.axpy!(a, A, B), A, B; L=L)
+            # LinearAlgebra's level-1 functions run the same kernels.
+            @test same(LinearAlgebra.dot, x, y)
+            @test same(LinearAlgebra.norm, x)
+            @test same(LinearAlgebra.norm, A; L=L)
+            @test same(LinearAlgebra.dot, A, B; L=L)
+            @test same((x, y) -> LinearAlgebra.axpy!(a, x, y), x, y)
+            @test same((x, y) -> LinearAlgebra.axpby!(a, x, b, y), x, y)
         end
         @testset "level 2" begin
             @test same((A, x, y) -> JB.gemv!('N', a, A, x, b, y), A, x, y; L=L)
@@ -89,6 +97,9 @@ else
             @test same((A, B, C) -> JB.gemm!('N', 'N', a, A, B, b, C), A, B, C; L=L)
             @test same((A, B, C) -> JB.gemm!('T', 'C', a, A, B, b, C), A, B, C; L=L)
             @test same((A, B) -> JB.gemm('N', 'T', A, B), A, B; L=L)
+            # α = 0: C is only scaled (the Zig scal kernel), A and B unread.
+            @test same((A, B, C) -> Jabr.mul!(C, A, B, 0, b), A, B, C; L=L)
+            @test same((A, x, y) -> Jabr.mul!(y, A, x, 0, b), A, x, y; L=L)
             @test same((A, B, C) -> JB.symm!('L', 'U', a, A, B, b, C), A, B, C; L=L)
             @test same((A, C) -> JB.syrk!('L', 'N', a, A, b, C), A, C; L=L)
             @test same((A, B, C) -> JB.syr2k!('U', 'T', a, A, B, b, C), A, B, C; L=L)

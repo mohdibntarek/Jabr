@@ -135,6 +135,26 @@ function LA.mul!(
     return Jabr.mul!(C, A, B, α, β)
 end
 
+# LinearAlgebra's level-1 functions on Zig arrays run the Zig kernels (Zig
+# arrays combine only with Zig arrays of their element type).
+const _ZigArr = Union{Jabr.Zig.LayoutVector,Jabr.Zig.LayoutMatrix}
+function LA.dot(x::_ZigArr, y::_ZigArr)
+    size(x) == size(y) ||
+        throw(DimensionMismatch("x has size $(size(x)), y has size $(size(y))"))
+    return Jabr.BLAS.dotc(x, y)
+end
+LA.norm(x::_ZigArr) = Jabr.BLAS.nrm2(x)
+function LA.axpy!(a::Number, x::_ZigArr, y::_ZigArr)
+    size(x) == size(y) ||
+        throw(DimensionMismatch("x has size $(size(x)), y has size $(size(y))"))
+    return Jabr.BLAS.axpy!(a, x, y)
+end
+function LA.axpby!(a::Number, x::_ZigArr, b::Number, y::_ZigArr)
+    size(x) == size(y) ||
+        throw(DimensionMismatch("x has size $(size(x)), y has size $(size(y))"))
+    return Jabr.BLAS.axpby!(a, x, b, y)
+end
+
 LA.lmul!(A::_Ours, B::AbstractVecOrMat) = Jabr.lmul!(A, B)
 LA.rmul!(A::AbstractMatrix, B::_JabrMat) = Jabr.rmul!(A, B)
 LA.rmul!(A::Union{StridedMatrix,AbstractLayoutMatrix}, B::_Wrapped) = Jabr.rmul!(A, B)

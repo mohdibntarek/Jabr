@@ -62,7 +62,10 @@ Zig arrays combine only with Zig arrays: a plain `Matrix`/`Vector` or a
 explicit conversion. A call the Zig kernels cannot take (Zig arrays of
 different element types, a non-strided view of a Zig matrix) also throws
 rather than running Julia. Rows and columns of Zig matrices (`view(A, :, j)`,
-`A[i, :]`) are `ZigVector`s. The Julia kernels take `Matrix`, strided views
+`A[i, :]`) are `ZigVector`s. Allocating functions (`gemm`, `gemv`, `syrk`,
+…) return Zig results for Zig arguments, with the arguments' element type
+(scalars are converted to it). `LinearAlgebra.dot`, `norm`, `axpy!` and
+`axpby!` on two Zig arrays run the same Zig kernels. The Julia kernels take `Matrix`, strided views
 (including padded ones), `transpose`/`adjoint` wrappers and `Jabr.Julia`
 matrices in either layout, with any element type.
 

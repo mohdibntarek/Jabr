@@ -113,7 +113,11 @@ function mul!(
     Cm, Am, Bm = _asmat(C), _asmat(A), _asmat(B)
     # Strong zero: with α == 0 the factors are not read (NaNs do not leak).
     if iszero(α)
-        _scale_full_generic!(Cm, β)
+        if _on_zig(C) && !iszero(β) && !isone(β)
+            BLAS.scal!(β, C)  # the Zig kernel (β = 0 is a plain zero fill)
+        else
+            _scale_full_generic!(Cm, β)
+        end
         return C
     end
     # Mixed element types (e.g. complex C, real A): promote the factors.
