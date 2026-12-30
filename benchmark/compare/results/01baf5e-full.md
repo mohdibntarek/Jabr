@@ -2,6 +2,7 @@
 
 - Commit: `01baf5e`
 - Branch: `perf/remaining-gaps` (PR #49)
+- Later review commits in PR #49 were not re-measured. They leave the real BLAS3 paths unchanged; in the factorizations they skip LDLT column staging when no row exchanges remain (less work) and reorder complex axpy scalar-tail rounding.
 - Environment: Intel Core i9-12900K (8 P-cores pinned, one logical CPU per physical P-core), Windows 11 x86-64, Julia 1.12.6 (4 threads), Zig 0.17.0
 - Versions: Jabr (Julia) this repository; Jabr (Zig) this repository; OpenBLAS 0.3.29; BLIS 2.0.0+2; BLASFEO 0.1.4+0; Octavian 0.3.29; Tullio 0.3.10; StaticArrays 1.9.27; oneDNN 3.5.3+0; faer 0.22 (Cargo.lock)
 - Comparison full suite: Float64/Float32, 1 and 4 threads, sizes 128–2048, `--min-ms=50 --rounds=5`

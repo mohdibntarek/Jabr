@@ -2734,6 +2734,10 @@ fn ldltPivotedBlocked(
     const nb: usize = @min(n, 64);
     const ipiv = try allocator.alloc(isize, n);
     defer allocator.free(ipiv);
+    // Column staging buffer for the final L pass; allocated before any
+    // work so an allocation failure leaves the input untouched.
+    const colbuf = try allocator.alloc(T, n);
+    defer allocator.free(colbuf);
     @memset(ipiv, 0);
     // D is not needed until extraction, so reuse it as the panel-update
     // workspace.  ldasyfLower can touch W column k+1 for k up to the panel
@@ -2828,8 +2832,6 @@ fn ldltPivotedBlocked(
             step += 2;
         }
     }
-    const colbuf = try allocator.alloc(T, n);
-    defer allocator.free(colbuf);
     var col: usize = 0;
     var start_idx: usize = 0;
     while (col < n) : (col += 1) {
