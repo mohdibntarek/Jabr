@@ -1,7 +1,8 @@
 # Preferences controlling the optional Zig backend (`Jabr.Zig`).
 #
-# Preferences are read at precompile time, so changing them invalidates the
-# precompile cache and reloads `Jabr` with the new configuration:
+# Preferences are read at precompile time, so they must be written before
+# `Jabr` is loaded/precompiled (changing them later invalidates the precompile
+# cache and reloads `Jabr` with the new configuration):
 #
 #     [Jabr]
 #     compile_zig = true

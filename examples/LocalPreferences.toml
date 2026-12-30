@@ -1,20 +1,12 @@
 # Example Jabr preferences.
 #
 # Copy this file to your active Julia project's LocalPreferences.toml (or merge
-# the [Jabr] section into it), then restart Julia or run:
+# the [Jabr] section into it) BEFORE loading or precompiling Jabr. Preferences
+# are read at precompile time, so changing them after Jabr is loaded requires
+# restarting Julia (or re-running Pkg.precompile() before the next load).
 #
-#     julia --project=. -e 'using Pkg; Pkg.precompile()'
-#
-# Preferences are read when Jabr is precompiled, so changing them invalidates
-# the cached precompile image and reloads Jabr with the new configuration.
-#
-# Alternatively, call from Julia:
-#
-#     using Jabr
-#     Jabr.Zig.configure(; compile_zig=true, types=["f32", "f64"])
-#
-# which writes the same [Jabr] section to the active project's
-# LocalPreferences.toml.
+#     cp examples/LocalPreferences.toml /path/to/your/project/LocalPreferences.toml
+#     julia --project=/path/to/your/project -e 'using Pkg; Pkg.precompile()'
 
 [Jabr]
 # If true, Jabr automatically runs

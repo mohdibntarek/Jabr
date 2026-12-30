@@ -75,8 +75,9 @@ cd ..
 ```
 
 or let Jabr build it automatically at precompile/module-load time with
-Preferences.jl. Add a `[Jabr]` section to your active project's
-`LocalPreferences.toml` (next to its `Project.toml`; see
+Preferences.jl. Write the preference **before loading `Jabr`**: add a `[Jabr]`
+section to your active project's `LocalPreferences.toml` (next to its
+`Project.toml`; see
 [`examples/LocalPreferences.toml`](../../examples/LocalPreferences.toml) for a
 copyable, commented example):
 
@@ -90,20 +91,18 @@ compile_zig = true
 zig_types = ["f32", "f64"]
 ```
 
-Alternatively, call `Jabr.Zig.configure(; compile_zig=true, types=["f32", "f64"])`
-from Julia; it writes the same `[Jabr]` section to the active project's
-`LocalPreferences.toml`.
-
 | Preference | Type | Default | Meaning |
 |---|---|---|---|
 | `compile_zig` | `Bool` | `false` | Run `zig build lib -Dtypes=<zig_types>` in `native/` automatically when `libjabr` is missing, stale, or built for a different type list. |
 | `zig_types` | array of strings | `["f32", "f64"]` | Scalar types compiled into `libjabr`: `f16`, `f32`, `f64`, `f80`, `f128`, `c16`, `c32`, `c64`, `c80`, `c128`, or `"all"`. |
 
-Preferences are read when `Jabr` is precompiled, so a change invalidates the
-precompile cache and applies on the next load; restart Julia or run
-`Pkg.precompile()` after editing the file. When `compile_zig = true`, the build
-uses `zig` from `PATH` (or `ENV["JABR_ZIG"]`). `ENV["JABR_LIB"]` takes
-precedence and points at an explicit existing library instead.
+Preferences are compile-time settings read when `Jabr` is precompiled, so
+write the file before `using Jabr` / `Pkg.precompile()`. Changing them after
+`Jabr` is loaded does not affect the current session; restart Julia (and
+optionally run `Pkg.precompile()`) to apply the new values. When
+`compile_zig = true`, the build uses `zig` from `PATH` (or `ENV["JABR_ZIG"]`).
+`ENV["JABR_LIB"]` takes precedence and points at an explicit existing library
+instead.
 
 `Jabr.Zig.isavailable()` reports whether `libjabr` was found,
 `Jabr.Zig.isavailable(T)` whether it was compiled for element type `T`, and

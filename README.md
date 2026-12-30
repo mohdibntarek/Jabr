@@ -52,8 +52,9 @@ zig build lib -Dtypes=all        # all scalar types, or e.g. -Dtypes=f32,f64,c64
 cd ..
 ```
 
-or enable automatic compilation in your active project's `LocalPreferences.toml`
-(see [`examples/LocalPreferences.toml`](examples/LocalPreferences.toml) for a
+or enable automatic compilation by writing your active project's
+`LocalPreferences.toml` **before loading `Jabr`** (see
+[`examples/LocalPreferences.toml`](examples/LocalPreferences.toml) for a
 commented, copyable example):
 
 ```toml
@@ -62,17 +63,18 @@ compile_zig = true
 zig_types = ["f32", "f64"]
 ```
 
-or from Julia with `Jabr.Zig.configure(; compile_zig=true, types=["f32", "f64"])`.
-With `compile_zig = true`, loading or precompiling `Jabr` runs
-`zig build lib -Dtypes=<zig_types>` in `native/` when the library is missing,
-stale, or built for different types. `zig_types` accepts `f16`, `f32`, `f64`,
-`f80`, `f128`, `c16`, `c32`, `c64`, `c80`, `c128`, or `"all"` (default
-`["f32", "f64"]`). `Jabr.Zig.isavailable()` reports whether `libjabr` can be
-loaded, `Jabr.Zig.isavailable(T)` whether it was built for element type `T`,
-and `Jabr.Zig.compiled_types()` lists the compiled tags. `ENV["JABR_LIB"]` can
-still point at an explicit library path. If the library or a requested element
-type was not compiled, Zig operations throw an error explaining how to enable
-it.
+Preferences are compile-time settings read when `Jabr` is precompiled, so edit
+the file before `using Jabr` / `Pkg.precompile()`; changes made after `Jabr` is
+loaded require restarting Julia. With `compile_zig = true`, loading or
+precompiling `Jabr` runs `zig build lib -Dtypes=<zig_types>` in `native/` when
+the library is missing, stale, or built for different types. `zig_types`
+accepts `f16`, `f32`, `f64`, `f80`, `f128`, `c16`, `c32`, `c64`, `c80`, `c128`,
+or `"all"` (default `["f32", "f64"]`). `Jabr.Zig.isavailable()` reports whether
+`libjabr` can be loaded, `Jabr.Zig.isavailable(T)` whether it was built for
+element type `T`, and `Jabr.Zig.compiled_types()` lists the compiled tags.
+`ENV["JABR_LIB"]` can still point at an explicit library path. If the library
+or a requested element type was not compiled, Zig operations throw an error
+explaining how to enable it.
 
 > The repository uses Git's SHA-256 object format, so clone it with the `git`
 > CLI rather than `Pkg.add(url=...)`.
