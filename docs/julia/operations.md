@@ -56,8 +56,9 @@ The semantics follow Julia `LinearAlgebra`:
   arrays.
 - **Solves**: triangular `\`, `/`, `ldiv!` and `rdiv!` use TRSM directly.
   For dense square matrices, `\` and `ldiv!` factorize internally (pivoted
-  LDLᵀ for symmetric/Hermitian views, LU otherwise); `/` and `rdiv!` remain
-  triangular. Explicit factorization objects and their solves are documented
+  LDLᵀ for symmetric/Hermitian views, LU otherwise). With LinearAlgebra
+  loaded, `/` does the same as `(Aᵀ \ Bᵀ)ᵀ`, with the result in `B`'s family
+  and layout; `rdiv!` remains triangular. Explicit factorization objects and their solves are documented
   in [Dense factorizations](factorizations.md).
 
 The worker count is `Jabr.BLAS.get_num_threads()`, which defaults to 1; change
@@ -92,9 +93,9 @@ things:
 - `*`, `\` and `/` with a LinearAlgebra wrapper around a Zig matrix, nested
   up to three deep, or with a non-strided view of a Zig matrix
   (`view(Z, [2, 1], :)`), run on Jabr rather than LinearAlgebra's generic
-  code: on the Zig kernels, or an `ArgumentError`. `B / A` with a
-  non-triangular `A` such as `Symmetric(Z)` is solved densely as
-  `(Aᵀ \ Bᵀ)ᵀ`.
+  code: on the Zig kernels, or an `ArgumentError`. The wrapped data can be a
+  Zig matrix, a Zig packed matrix, a Jabr view of either, or a view of a Zig
+  matrix. Deeper nestings, or wrappers around views of views, aren't covered.
 
 ```julia
 using Jabr, LinearAlgebra

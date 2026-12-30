@@ -404,12 +404,18 @@ end
     B / A
 
 `B * inv(A)` by a right triangular solve (TRSM) for a triangular Jabr view `A`.
+With LinearAlgebra loaded, any other square `A` is solved densely as
+`(Aᵀ \\ Bᵀ)ᵀ` (see `A \\ B`); the result has `B`'s family and layout.
 """
 Base.:/(B::AbstractMatrix, A::_JabrMat) = _tri_rsolve(B, A)
 
+# Dense right division; the LinearAlgebra extension, which has `transpose`,
+# adds the method for matrices.
+_dense_rsolve(B, A) = _need_tri("/")
+
 function _tri_rsolve(B::AbstractMatrix, A::AbstractMatrix)
     _check_zig_args(B, A)
-    _kind(A) in (:tri, :ptri) || _need_tri("/")
+    _kind(A) in (:tri, :ptri) || return _dense_rsolve(B, A)
     size(B, 2) == size(A, 1) ||
         throw(DimensionMismatch("B has size $(size(B)), A has size $(size(A))"))
     T = promote_type(eltype(A), eltype(B))

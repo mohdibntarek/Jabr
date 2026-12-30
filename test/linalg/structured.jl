@@ -414,6 +414,36 @@ ZIG &&
         @test Matrix(X) ≈ Matrix(B) / Symmetric(Matrix(Z))
     end
 
+# `B / A` with a non-triangular `A` is solved densely; the result has `B`'s
+# family and layout.
+_misc() && @testset "dense right division" begin
+    fams = ZIG ? (Jabr.Julia, Jabr.Zig) : (Jabr.Julia,)
+    for fam in fams, Bmk in (fam.ColMajorMatrix, fam.RowMajorMatrix)
+        M = randn(4, 4) + 4I
+        S = M + M'
+        A = fam.ColMajorMatrix(M)
+        AS = fam.ColMajorMatrix(S)
+        Bm = randn(3, 4)
+        B = Bmk(Bm)
+        for (X, R) in (
+            (A, M),
+            (transpose(A), transpose(M)),
+            (symmetric(AS), S),
+            (Symmetric(AS), S),
+            (Hermitian(A, :L), Hermitian(M, :L)),
+        )
+            Y = B / X
+            @test Matrix(Y) ≈ Bm / Matrix(R)
+            # LinearAlgebra's wrappers of Julia matrices keep LinearAlgebra's
+            # own `/`.
+            if fam === Jabr.Zig || !(X isa Union{Symmetric,Hermitian})
+                @test typeof(Y) == typeof(B)
+            end
+        end
+        @test_throws DimensionMismatch Bmk(randn(3, 5)) / A
+    end
+end
+
 _misc() && @testset "no method ambiguities with LinearAlgebra" begin
     @test isempty(Test.detect_ambiguities(Jabr, LinearAlgebra; recursive=true))
 end

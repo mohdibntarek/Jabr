@@ -185,6 +185,17 @@ function Base.:/(u::LA.Transpose{<:Any,<:AbstractVector}, A::_JabrMat)
     return transpose(transpose(A) \ parent(u))
 end
 
+# Dense right division for a non-triangular `A`: B / A = (Aᵀ \ Bᵀ)ᵀ, with the
+# result in `B`'s family and layout.
+function Jabr._dense_rsolve(B::AbstractMatrix, A::AbstractMatrix)
+    Jabr._check_zig_args(B, A)
+    size(B, 2) == size(A, 1) ||
+        throw(DimensionMismatch("B has size $(size(B)), A has size $(size(A))"))
+    Xt = Jabr._dense_solve(transpose(A), transpose(B))
+    X = Jabr._result(B, A, eltype(Xt), size(B, 1), size(B, 2))
+    return copyto!(X, transpose(Xt))
+end
+
 # ---------------------------------------------------------------------------
 # LinearAlgebra wrappers around Zig matrices, nested ones included
 # ---------------------------------------------------------------------------
@@ -236,12 +247,7 @@ _zmul(A, B::AbstractVector) = Jabr._mul_vec(A, B)
 _zmul(A, B) = Jabr._mul_alloc(A, B)
 _zmul(A::AbstractVector, B) = Jabr._mul_alloc(reshape(A, length(A), 1), B)
 _zldiv(A, B) = Jabr._tri_solve(A, B)
-# A triangular `A` takes TRSM; any other is solved densely: B / A = (Aᵀ \ Bᵀ)ᵀ.
-function _zrdiv(B, A)
-    Jabr._kind(A) in (:tri, :ptri) && return Jabr._tri_rsolve(B, A)
-    Jabr._check_zig_args(B, A)
-    return transpose(Jabr._dense_solve(transpose(A), transpose(B)))
-end
+_zrdiv(B, A) = Jabr._tri_rsolve(B, A)
 _zrdiv(B::AbstractVector, A) = _zrdiv(reshape(B, length(B), 1), A)
 
 for A in _OUTER
