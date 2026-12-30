@@ -439,7 +439,9 @@ fn dcSecularRoot(comptime R: type, d: []const R, z: []const R, rho_recip: R, lef
     }
     const use_right = !last and ro.leReal(fmid, ro.zero());
     var lo = ro.zero();
-    var hi = halfw;
+    // The last interval [d_n, d_n + rho*z'z] is searched from its left end
+    // over its whole width (its root may lie past the midpoint).
+    var hi = if (last) width else halfw;
     var x = halfw;
     var f = fmid;
     var df = dfmid;
@@ -1664,7 +1666,7 @@ fn realSchurQRTiled(
     // is reported instead of returning an unconverged Schur form.
     var converged = false;
     var iter: usize = 0;
-    while (true) : (iter += 1) {
+    while (true) {
         if (istart + 1 >= istop) {
             converged = true;
             break;
@@ -1738,6 +1740,7 @@ fn realSchurQRTiled(
         // Budget check only before a sweep, so a deflation found after the
         // last allowed sweep still counts as convergence.
         if (iter >= maxit) break;
+        iter += 1;
         k_defl += 1;
         var a00: R = undefined;
         var a01: R = undefined;
@@ -2340,7 +2343,7 @@ fn schurQR(
         const delta = ops.mul(ops.sub(a2, d2), ops.fromReal(ro.div(ro.one(), two)));
         const disc = csqrt(C, ops.mulAdd(delta, delta, ops.mul(b2, c2)));
         const l1 = ops.add(ops.add(d2, delta), disc);
-        const l2 = ops.add(ops.sub(d2, delta), disc);
+        const l2 = ops.sub(ops.add(d2, delta), disc);
         kdefl += 1;
         var mu = if (!ro.gtReal(ops.absVal(ops.sub(l1, d2)), ops.absVal(ops.sub(l2, d2)))) l1 else l2;
         if (kdefl % 20 == 0) {

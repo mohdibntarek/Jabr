@@ -28,7 +28,9 @@ function _s_dc_secular_root(
     # offsets from the pole accurate when the root lies next to it.
     use_right = !last && fmid <= zero(R)
     lo = zero(R)
-    hi = halfw
+    # The last interval [d_n, d_n + rho*z'z] is searched from its left end
+    # over its whole width (its root may lie past the midpoint).
+    hi = last ? width : halfw
     x = halfw
     f = fmid
     df = dfmid

@@ -2194,13 +2194,6 @@ end
 function _s_inv_dense(V::Matrix{T}) where {T<:Number}
     n = size(V, 1)
     A = copy(V)
-    # Pivots below this are numerically zero: V is singular to working
-    # precision (defective input), and V * D * inv(V) would be meaningless.
-    vmax = zero(real(T))
-    @inbounds for x in V
-        vmax = max(vmax, abs(x))
-    end
-    ptol = 10 * n * eps(real(T)) * vmax
     invA = zeros(T, n, n)
     for i in 1:n
         invA[i, i] = one(T)
@@ -2226,7 +2219,7 @@ function _s_inv_dense(V::Matrix{T}) where {T<:Number}
             end
         end
         d = A[k, k]
-        abs(d) <= ptol && throw(SingularException(k))
+        iszero(d) && throw(SingularException(k))
         invd = inv(d)
         for j in 1:n
             A[k, j] *= invd
@@ -2242,7 +2235,22 @@ function _s_inv_dense(V::Matrix{T}) where {T<:Number}
             end
         end
     end
+    # V singular to working precision (defective input, e.g. a Jordan block):
+    # cond1(V) * eps >= 1 means V * D * inv(V) carries no correct digits.
+    _s_norm1(V) * _s_norm1(invA) * eps(real(T)) >= 1 && throw(SingularException(n))
     return invA
+end
+
+function _s_norm1(M::Matrix)
+    nrm = zero(real(eltype(M)))
+    @inbounds for j in axes(M, 2)
+        s = zero(nrm)
+        for i in axes(M, 1)
+            s += abs(M[i, j])
+        end
+        nrm = max(nrm, s)
+    end
+    return nrm
 end
 
 # Reconstruct V * Diagonal(values) * inv(V) (V * Diagonal * V' when Hermitian).

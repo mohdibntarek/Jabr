@@ -373,6 +373,30 @@ end
     @test_throws Jabr.SingularException Matrix(Fd)
     # A Jordan block's computed eigenvectors are parallel to working precision.
     @test_throws Jabr.SingularException Matrix(Jabr.eigen(spec_wrap(fam, [1.0 1; 0 1])))
+    # Diagonalizable low-precision input still reconstructs (the singularity
+    # test is a condition estimate, not a pivot threshold growing with n*eps).
+    if fam === Julia || (Zig.isavailable(Float16) && Zig.isavailable(ComplexF16))
+        for n in (8, 16)
+            B = Float16.(spec_data(Float64, n, n, 3.0) .+ 2 .* spec_eye(Float64, n))
+            Rc = Matrix(Jabr.eigen(spec_wrap(fam, B)))
+            @test maximum(abs.(ComplexF64.(Rc) .- B)) <
+                0.2 * LinearAlgebra.opnorm(Float64.(B))
+        end
+    end
+    # Divide-and-conquer merge whose largest secular root lies past the
+    # midpoint of the last interval (a large coupling in the middle).
+    for ecut in (3.0, 1.0)
+        n = 200
+        dv = [1.0 + 1e-3 * sin(i) for i in 1:n]
+        ev = fill(1e-4, n - 1)
+        ev[100] = ecut
+        S = LinearAlgebra.SymTridiagonal(dv, ev)
+        ref = LinearAlgebra.eigvals(S)
+        H = spec_wrap(fam, Matrix(S))
+        tol = 1e-12 * LinearAlgebra.opnorm(Matrix(S))
+        @test maximum(abs.(Jabr.eigvals(H; hermitian=true) .- ref)) < tol
+        @test maximum(abs.(Jabr.eigen(H; hermitian=true).values .- ref)) < tol
+    end
     # Thread counts are validated on every path.
     @test_throws ArgumentError Jabr.eigvals(spec_wrap(fam, [1.0 2; 3 4]); threads=0)
     # A workspace of the wrong type is rejected on the general path too.
