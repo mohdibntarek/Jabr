@@ -1,0 +1,356 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Kernel design — Jabr docs</title>
+<style>/* A technical-book look on a black page: serif prose, a masthead with the
+   language tabs and matrix rain, and a numbered contents rail. The page is
+   dark for both languages; only the accent colours follow the language. */
+:root { color-scheme: dark;
+  --paper:#0b0b0d; --paper-2:#151619; --ink:#e9e4d8; --ink-2:#a39d90; --rule:#26282d;
+  --accent:#f08a5d; --accent-2:#1d1713; --mast:#121317; --mast-ink:#efe9dc; --mast-dim:#8a8478;
+  --code:#151619; --serif:"Iowan Old Style","Charter","Bitstream Charter","Source Serif 4",
+  "Source Serif Pro",Georgia,serif; --sans:-apple-system,BlinkMacSystemFont,"Segoe UI",
+  "Inter",Helvetica,Arial,sans-serif; --mono:ui-monospace,"JetBrains Mono",SFMono-Regular,
+  Consolas,"Liberation Mono",monospace;
+  --hl-comment:#8a8478; --hl-string:#9fd39a; --hl-keyword:#f08a5d;
+  --hl-type:#e5b567; --hl-fn:#c3a6ff; --hl-number:#7cc4f0;
+  --hl-macro:#9fd39a; --hl-variable:#7cc4f0; }
+* { box-sizing:border-box; }
+html { font-size:110%; scroll-padding-top:1.5rem; }
+body { margin:0; background:var(--paper); color:var(--ink);
+  font:1.03125rem/1.7 var(--serif); -webkit-font-smoothing:antialiased; }
+a { color:var(--accent); text-decoration:underline; text-decoration-thickness:1px;
+  text-underline-offset:.18em; text-decoration-color:color-mix(in srgb, var(--accent) 40%, transparent); }
+a:hover { text-decoration-color:var(--accent); }
+
+/* Masthead */
+.mast { position:relative; overflow:hidden; background:var(--mast); color:var(--mast-ink); font-family:var(--sans); }
+/* Falling "digital rain" of matrix glyphs (green mixed with the language colour) behind the masthead, with a
+   dark radial glow over it so the centred title stays readable. */
+.mast-bg { position:absolute; inset:0; width:100%; height:100%; opacity:.55; pointer-events:none; }
+.mast::after { content:""; position:absolute; inset:0; pointer-events:none;
+  background:radial-gradient(ellipse 42% 75% at 50% 45%, var(--mast) 35%, transparent 100%); }
+/* A centred title block: wordmark, description (ending in the GitHub link)
+   and the language row. */
+.mast-inner { position:relative; z-index:1; max-width:77.5rem; margin:0 auto; padding:1.4rem 2rem 0;
+  display:flex; flex-direction:column; align-items:center; }
+.wordmark { display:flex; align-items:baseline; gap:.7rem; color:var(--mast-ink); text-decoration:none; }
+.wordmark .glyph { font:600 1.9rem/1 var(--serif); color:var(--rain, var(--accent)); }
+.wordmark .name { font:600 1.6rem/1 var(--serif); letter-spacing:.01em; }
+.lede { max-width:45rem; text-align:center; text-wrap:balance; margin:.9rem 0 0; font:1.08rem/1.6 var(--serif); color:var(--mast-ink); opacity:.88; }
+.lang-row { display:flex; align-items:flex-end; justify-content:center; gap:1.1rem; margin-top:1.6rem; }
+.lang-label { font-size:.72rem; font-weight:600; letter-spacing:.14em; text-transform:uppercase;
+  color:var(--mast-dim); padding-bottom:.7rem; }
+.repo { color:var(--mast-ink); white-space:nowrap; font-weight:600;
+  text-decoration-color:color-mix(in srgb, var(--mast-ink) 45%, transparent); }
+.repo:hover { color:#fff; text-decoration-color:#fff; }
+.repo svg { width:.95em; height:.95em; fill:currentColor; vertical-align:-.1em; margin-right:.3em; }
+.tabs { display:flex; gap:.35rem; }
+.tabs a { padding:.55rem 1.3rem .5rem; border-radius:.625rem .625rem 0 0; text-decoration:none;
+  font-weight:600; font-size:.92rem; color:var(--mast-dim); background:#24272d; }
+.tabs a:hover { color:var(--mast-ink); }
+.tabs a.active { background:var(--paper); color:var(--ink); box-shadow:inset 0 .1875rem 0 var(--tab); }
+.tabs a small { font-weight:400; opacity:.7; margin-left:.35rem; }
+/* Each tab carries its language's colour as a dot; the active tab also gets a
+   coloured top edge. */
+.tabs a::before { content:""; display:inline-block; width:.55em; height:.55em; border-radius:50%;
+  background:var(--tab); margin-right:.5em; vertical-align:.05em; opacity:.75; }
+.tabs a.active::before { opacity:1; }
+.tabs a:not(.active):hover { background:color-mix(in srgb, var(--tab) 22%, #24272d); }
+.tab-julia { --tab:#9461c4; }
+.tab-zig { --tab:#ff7a1f; }
+.tab-python { --tab:#4b8bbe; }
+
+/* Per-language theme: Julia purple, Zig orange, Python blue. Only accents
+   change (links, chapter kicker, current page in the contents, callouts); the
+   black background is shared. --rain / --rain-head colour the masthead rain. */
+body.lang-julia { --accent:#b48ad6; --accent-2:#1e1726; --rain:#8a52c4; --rain-head:#e2ccf7; }
+body.lang-zig { --accent:#ff8a3d; --accent-2:#25170e; --rain:#ff7a1f; --rain-head:#ffe3cf; }
+body.lang-python { --accent:#7fb3f0; --accent-2:#121b28; --rain:#4b8bbe; --rain-head:#dbeafe; }
+
+/* Page */
+/* Contents rail width and its gap to the text; the footer lines up with the text. */
+:root { --rail-w:15.625rem; --rail-gap:2rem; }
+.page { max-width:77.5rem; margin:0 auto; padding:3rem 2rem 2rem;
+  display:grid; grid-template-columns:var(--rail-w) minmax(0,1fr); gap:var(--rail-gap); }
+article { min-width:0; max-width:48.75rem; }
+.kicker { font:600 .75rem/1 var(--sans); letter-spacing:.14em; text-transform:uppercase;
+  color:var(--accent); margin-bottom:.8rem; }
+h1,h2,h3,h4 { font-family:var(--serif); font-weight:600; line-height:1.25; color:var(--ink); }
+h1 { font-size:2.6rem; margin:0 0 1.5rem; letter-spacing:-.015em; }
+h2 { font-size:1.65rem; margin:2.6rem 0 .8rem; padding-top:1.4rem; border-top:1px solid var(--rule); }
+h3 { font-size:1.25rem; margin:2rem 0 .5rem; }
+h4 { font-size:1.05rem; margin:1.6rem 0 .4rem; }
+p, li { hyphens:auto; }
+code { font:.82em var(--mono); background:var(--code); padding:.1em .32em; border-radius:.25rem; }
+pre { background:var(--code); border-left:3px solid var(--accent); border-radius:0 .375rem .375rem 0;
+  padding:1rem 1.2rem; overflow:auto; font-size:.95rem; line-height:1.55; margin:1.4rem 0; }
+pre code { background:transparent; padding:0; font-size:.82em; }
+table { border-collapse:collapse; width:100%; margin:1.6rem 0; font:.88rem/1.5 var(--sans); }
+th, td { text-align:left; }
+th { font-weight:600; padding:.5rem .7rem; border-bottom:2px solid var(--ink); }
+td { padding:.45rem .7rem; border-bottom:1px solid var(--rule); vertical-align:top; }
+blockquote { margin:1.6rem 0; padding:1rem 1.3rem; background:var(--accent-2);
+  border-radius:.375rem; font-size:.95rem; }
+blockquote p { margin:.25rem 0; }
+hr { border:0; border-top:1px solid var(--rule); margin:2.5rem 0; }
+
+/* Contents rail */
+.rail { position:sticky; top:1.5rem; align-self:start; max-height:calc(100vh - 3rem);
+  overflow:auto; font-family:var(--sans); font-size:1rem; }
+.rail summary { display:none; }
+.rail h2 { all:unset; display:block; font:600 .78rem/1 var(--sans); letter-spacing:.14em;
+  text-transform:uppercase; color:var(--ink-2); margin:0 0 .9rem; }
+.rail ol { list-style:none; margin:0; padding:0; }
+.rail .grp { font-size:.75rem; letter-spacing:.1em; text-transform:uppercase; color:var(--ink-2);
+  margin:1.1rem 0 .35rem; opacity:.8; }
+.rail li > a { display:flex; gap:.7rem; padding:.28rem 0; color:var(--ink); text-decoration:none; }
+.rail li > a .n { font:500 .85rem/1.75 var(--mono); color:var(--ink-2); min-width:1.6rem; }
+.rail li > a:hover { color:var(--accent); }
+.rail li.active > a { color:var(--accent); font-weight:600; }
+.rail li.active > a .n { color:var(--accent); }
+.rail .sections { margin:.15rem 0 .5rem 2.3rem; border-left:1px solid var(--rule);
+  padding-right:.75rem; }
+.rail .sections a { display:block; padding:.15rem 0 .15rem .8rem; color:var(--ink-2);
+  text-decoration:none; font-size:.92rem; overflow-wrap:anywhere; }
+.rail .sections a:hover { color:var(--accent); }
+.rail .burger { display:none; }
+.rail-panel { min-width:0; }
+
+/* Footer */
+.foot { max-width:77.5rem; margin:3rem auto 0; padding:0 2rem 3rem; font-family:var(--sans); }
+.pager { display:flex; justify-content:space-between; flex-wrap:wrap; gap:1rem; max-width:48.75rem; margin-left:calc(var(--rail-w) + var(--rail-gap)); }
+.pager a { display:block; width:fit-content; min-width:11.15rem; max-width:100%; padding:1rem 1.2rem; border:1px solid var(--rule); border-radius:.5rem;
+  text-decoration:none; color:var(--ink); background:var(--paper-2); }
+.pager a:hover { border-color:var(--accent); }
+.pager a small { display:block; font-size:.72rem; letter-spacing:.1em; text-transform:uppercase;
+  color:var(--ink-2); margin-bottom:.2rem; }
+.pager a span { font:600 1.05rem var(--serif); }
+.pager .next { margin-left:auto; text-align:right; }
+.colophon { max-width:48.75rem; margin-left:calc(var(--rail-w) + var(--rail-gap)); margin-top:2rem; padding-top:1rem; border-top:1px solid var(--rule);
+  display:flex; justify-content:space-between; gap:1rem; flex-wrap:wrap;
+  font-size:.8rem; color:var(--ink-2); }
+.colophon a { color:var(--ink-2); }
+
+.thread-controls { display:flex; gap:1rem; align-items:center; margin:1rem 0 1.25rem; flex-wrap:wrap;
+  font-family:var(--sans); }
+.thread-controls label { display:flex; gap:.45rem; align-items:center; font-weight:600; font-size:.88rem; }
+.thread-controls select { font:inherit; padding:.35rem .55rem; border-radius:6px; border:1px solid var(--rule);
+  background:var(--paper); color:var(--ink); }
+
+@media (max-width: 67.375em) {
+  body { font-size:.96875rem; }
+  .page { grid-template-columns:1fr; gap:0; padding-top:1.5rem; }
+  .pager, .colophon { margin-left:0; }
+  .rail { position:fixed; right:max(1rem, env(safe-area-inset-right));
+    top:max(1rem, env(safe-area-inset-top)); z-index:50; max-height:none;
+    overflow:visible; margin:0; padding:0; border:0; background:transparent; }
+  .rail summary { display:inline-flex; align-items:center; justify-content:center;
+    width:3.1rem; height:3.1rem; padding:0; border:1px solid var(--accent); border-radius:50%;
+    background:var(--accent); color:var(--paper); cursor:pointer; list-style:none;
+    box-shadow:0 .35rem 1rem rgba(0,0,0,.45); -webkit-tap-highlight-color:transparent; }
+  .rail summary::-webkit-details-marker { display:none; }
+  .rail summary:hover, .rail summary:focus-visible { filter:brightness(1.08); outline:2px solid var(--ink);
+    outline-offset:3px; }
+  .rail .rail-label { display:none; }
+  .rail .burger { display:inline-flex; flex-direction:column; justify-content:center; gap:.24rem;
+    width:1.15rem; height:.95rem; flex:none; }
+  .rail .burger span { display:block; width:100%; height:2px; border-radius:2px;
+    background:currentColor; transition:transform .18s ease, opacity .18s ease; }
+  .rail[open] .burger span:nth-child(1) { transform:translateY(.36rem) rotate(45deg); }
+  .rail[open] .burger span:nth-child(2) { opacity:0; }
+  .rail[open] .burger span:nth-child(3) { transform:translateY(-.36rem) rotate(-45deg); }
+  .rail-panel { position:absolute; right:0; top:calc(100% + .65rem);
+    width:min(20rem, calc(100vw - 2rem)); max-height:min(70vh, 34rem); overflow:auto;
+    overscroll-behavior:contain; padding:.9rem 1rem 1rem; border:1px solid var(--rule);
+    border-radius:.5rem; background:var(--paper); box-shadow:0 .75rem 2rem rgba(0,0,0,.45); }
+  .rail h2 { display:none; }
+  .lede { font-size:.95rem; }
+  .lang-row { flex-direction:column; align-items:center; gap:.5rem; }
+  .lang-label { padding-bottom:0; }
+  .mast-inner, .page, .foot { padding-left:1.1rem; padding-right:1.1rem; }
+  h1 { font-size:2rem; }
+}
+.hl-comment { color:var(--hl-comment); font-style:italic; }
+.hl-string { color:var(--hl-string); }
+.hl-keyword { color:var(--hl-keyword); font-weight:600; }
+.hl-type { color:var(--hl-type); }
+.hl-fn { color:var(--hl-fn); }
+.hl-number { color:var(--hl-number); }
+.hl-macro, .hl-builtin { color:var(--hl-macro); }
+.hl-variable, .hl-flag { color:var(--hl-variable); }
+</style>
+</head>
+<body class="lang-python">
+<header class="mast"><canvas class="mast-bg" aria-hidden="true"></canvas><div class="mast-inner">
+<a class="wordmark" href="overview.html"><span class="glyph">جبر</span><span class="name">Jabr</span></a>
+<p class="lede">A self-contained matrix algebra library, implemented independently in Julia and Zig with NumPy-style Python bindings. <a class="repo" href="https://github.com/mohdibntarek/Jabr"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg>Source on GitHub</a></p>
+<div class="lang-row"><span class="lang-label">Choose your language</span>
+<nav class="tabs" aria-label="Language"><a href="../julia/kernel-design.html" class="tab-julia" title="Read this in the Julia docs">Julia</a><a href="../zig/kernel-design.html" class="tab-zig" title="Read this in the Zig docs">Zig</a><a href="kernel-design.html" class="tab-python active" aria-current="true">Python</a></nav>
+</div>
+</div></header>
+<div class="page">
+<details class="rail" open><summary aria-label="Contents"><span class="burger" aria-hidden="true"><span></span><span></span><span></span></span><span class="rail-label">Contents</span></summary>
+<div class="rail-panel">
+<h2>Python contents</h2><ol>
+<li><a href="overview.html"><span class="n">01</span><span>Overview</span></a></li>
+<li><a href="index.html"><span class="n">02</span><span>Quick start</span></a></li>
+<li class="grp">Core API</li>
+<li><a href="arrays.html"><span class="n">03</span><span>Arrays and interop</span></a></li>
+<li><a href="operations.html"><span class="n">04</span><span>Operations and BLAS</span></a></li>
+<li><a href="factorizations.html"><span class="n">05</span><span>Dense factorizations</span></a></li>
+<li class="grp">Reference</li>
+<li><a href="linearalgebra.html"><span class="n">06</span><span>Julia LinearAlgebra API</span></a></li>
+<li class="grp">Example</li>
+<li><a href="examples.html"><span class="n">07</span><span>Full example</span></a></li>
+<li class="grp">Appendix: project reference</li>
+<li><a href="capi.html"><span class="n">A</span><span>C ABI</span></a></li>
+<li><a href="architecture.html"><span class="n">B</span><span>Architecture</span></a></li>
+<li class="active"><a href="kernel-design.html" aria-current="page"><span class="n">C</span><span>Kernel design</span></a><div class="sections"><a href="#algorithm-structure">Algorithm structure</a><a href="#compatibility-notes">Compatibility notes</a><a href="#dense-factorizations">Dense factorizations</a></div></li>
+<li><a href="benchmarking.html"><span class="n">D</span><span>Benchmarking</span></a></li>
+</ol></div></details>
+<article>
+<div class="kicker">Python · Appendix C</div>
+<div class="markdown"><h1 id="kernel-design">Kernel design</h1>
+<p>This page describes the algorithms shared by the Julia and Zig BLAS-3 implementations: Goto/BLIS-style blocking, real and complex SIMD paths, generic scalar paths, and threading. For the public low-level API of each implementation, see <a href="../julia/low-level.html">Julia low-level kernels</a> and <a href="../zig/low-level.html">Zig low-level kernels</a>.</p>
+<h2 id="algorithm-structure">Algorithm structure</h2>
+<h3 id="real-simd-path-40float32float6441">Real SIMD path &#40;<code>Float32</code>/<code>Float64</code>&#41;</h3>
+<p>Both implementations use Goto/BLIS-style five-loop blocking for general matrices:</p>
+<ol>
+<li><p>Cache blocks are derived at comptime in Zig from the target architecture and cache hierarchy &#40;<code>native/src/blas3_config.zig</code>; <code>KC/MC/NC</code> tuned per type, with AVX2/AVX-512 register tiles&#41; and mirrored in Julia&#39;s typed blocking helpers &#40;<code>KC &#61; 256</code>; e.g. f64 <code>MC &#61; 480, NC &#61; 4080</code>, f32 <code>MC &#61; 960, NC &#61; 4080</code>, complex <code>MC &#61; 240/639</code>&#41;. Both use a 64-wide TRSM block &#40;<code>NB_TRSM &#61; 64</code>&#41; for triangular updates.</p>
+</li>
+<li><p>Packed A micro-panels &#40;<code>MR × KCP</code>, <code>KUNROLL</code> padded&#41; and packed B micro-panels &#40;<code>KCP × NR</code>, <code>NR &#61; NRV × VW</code>, with <code>VW &#61; 4</code> f64 / <code>8</code> f32&#41;; register tile shapes are selected by a load/register model &#40;e.g. f64 <code>4×12</code>, f32 <code>6×16</code>, complex <code>3×4</code>/<code>3×8</code> in Julia and <code>1×12</code>/<code>1×24</code> in Zig&#41;. Zig&#39;s SIMD microkernel prefetches the next packed A and B lines.</p>
+</li>
+<li><p>Fast full-tile microkernels add directly into pre-scaled <code>C</code>; partial edge tiles and masked triangle tiles use a bounds-aware store path that only accumulates the active vector groups for narrow column tails &#40;for example f64 4/8-column tails and complex partial panels&#41;, avoiding full-width work on edge tiles. <code>α</code> is folded into packed A &#40;or the left operand&#41;; <code>β</code> scaling is applied once on the output &#40;or selected triangle&#41; before accumulation in the packed-A path. Small/medium real GEMMs skip packing altogether with unpacked register tiles &#40;<code>4×12</code> f64, <code>6×16</code> f32 on AVX2&#41; that apply <code>α</code> per A row and <code>β</code> directly in the store, using beta&#61;0 stores that do not read C. Julia generates the direct row-block kernels with k unrolled by four and hoisted <code>β</code> stores; Zig hoists the <code>β</code> branches in its direct row kernel. Transposed-B direct GEMM stages <code>max&#40;NR, 16&#41;</code>-column B panels &#40;in Julia on AVX-512, 24 for f64 and 32 for f32: the widest direct tiles&#41; with vectorized 8×8/4×4 transpose blocks so the staged panel stays hot while all rows consume it. Larger full real GEMMs with an untransposed A and at least four output column strips use a packed-B/direct-A path instead: B is packed into <code>2×KC</code>-deep, <code>NR</code>-wide micro-panels while A is read directly from row-major storage in L2-resident row blocks &#40;64 rows for f64, 144 for f32&#41;, with the same direct register kernels. The N block is about half of <code>NC</code> rounded up to <code>4×NR</code>, with the workspace B buffer sized for the deeper panel. Very tall outputs &#40;&gt;1024 rows&#41; use 24/48-row blocks to bound the A-block cache footprint.</p>
+</li>
+<li><p>Complex <code>ComplexF32</code>/<code>ComplexF64</code> operands use the same packed/blocked drivers with split real/imaginary packed panels and vectorized complex microkernels &#40;<code>&#40;a·b&#41;.re &#61; aᵣbᵣ − aᵢbᵢ</code>, <code>&#40;a·b&#41;.im &#61; aᵣbᵢ &#43; aᵢbᵣ</code>&#41;, so conjugation/transposition happens during packing with no extra copies. Complex transposed packing and triangular diagonal split/merge use SIMD shuffle kernels.</p>
+</li>
+<li><p>Threading partitions output columns &#40;GEMM/SYMM/HEMM/SYRK/SYR2K/HERK/HER2K; tall-skinny GEMMs split rows instead&#41; or independent solution columns/rows &#40;TRMM/TRSM&#41; into disjoint strips; every output element is produced by one worker with the same k-ascending order as the serial path, and full tiles, edge tiles and scalar tails all use the same fused multiply-add rounding &#40;FMA when the CPU has it&#41;, so results are bitwise identical across thread counts. Full-output GEMM splits columns into equal strips; the packed-A/packed-B path cooperatively packs shared A panels across workers, while the packed-B/direct-A path has each worker pack its own B column strip of whole <code>NR</code> panels; when there are fewer panels than workers &#40;tall-skinny C&#41; the workers also split rows. Triangular modes split contiguous column ranges by estimated triangular work &#40;using mirrored tile pairs when tile counts divide evenly&#41;. TRMM/TRSM strips start on kernel-chunk boundaries so each column &#40;left&#41; or row &#40;right&#41; takes the same kernel path as in a serial solve &#40;for complex left solves, 8-column boundaries; real strips need no alignment because vector chunks and scalar tails use identical per-element arithmetic&#41;. Left-side TRMM/TRSM copy narrow solution-column panels into private compact workspace buffers when space permits, avoiding shared-row cache contention. Julia dispatches short parallel regions through a persistent pool of pinned tasks &#40;spin briefly, then park on per-worker conditions&#41;, with a spawned task fallback for non-main callers or concurrent calls; Zig uses its spin-then-park OS worker pool and the caller as worker 0.</p>
+</li>
+<li><p>TRSM uses blocked/recursive triangular solves with packed GEMM trailing updates; above <code>TRSM_REC_MIN</code> the solve splits recursively &#40;deep-k GEMMs&#41; and TRMM recursively splits its triangular multiply. TRSM divides by the diagonal &#40;never a reciprocal&#41;, preserving subnormal behavior; TRSM/TRMM diagonal block kernels vectorize across right-hand-side columns, including vectorized transposed-A access in the update path.</p>
+</li>
+</ol>
+<h3 id="generic-scalar-path">Generic scalar path</h3>
+<p>Jabr&#39;s Julia implementation supports scalar types closed under <code>&#43;</code>, <code>-</code>, <code>*</code>, <code>/</code> &#40;floating-point, <code>Float16</code>, <code>Complex</code>, <code>BigFloat</code>, rationals, dual numbers, …&#41; via scalar fallback loops; integer and <code>Bool</code> element types are not supported. <code>conj</code> is used for <code>&#39;C&#39;</code>/Hermitian operations and <code>real</code> projects Hermitian diagonals; real-like scalar types normally inherit identity <code>conj</code> from Base. <code>syrk&#33;</code> computes the non-conjugated symmetric <code>op&#40;A&#41;·op&#40;A&#41;ᵀ</code> &#40;use <code>herk&#33;</code> for <code>A·Aᴴ</code>&#41;. The generic path applies <code>α</code> to the left operand before the dot product &#40;matching the packed paths&#41; and preserves the same triangle/padding and <code>α&#61;0</code>/<code>β&#61;0</code> semantics. Strided and non-<code>Vector</code> storage also take this path.</p>
+<p>Zig&#39;s <code>jabr.Blas3&#40;T&#41;</code> is comptime-generic: <code>f32</code>/<code>f64</code> select SIMD microkernels, <code>ComplexF32</code>/<code>ComplexF64</code> &#40;re-exported as <code>jabr.Complex&#40;Float&#41;</code>&#41; select complex SIMD microkernels, and every other scalar uses a generic scalar microkernel through <code>scalar_ops.ScalarOps&#40;T&#41;</code> with the same packed/blocked driver and threading. Custom scalar types must be commutative &#40;the kernels reorder products freely; quaternion-like types are not supported&#41; and implement:</p>
+<pre><code class="language-zig"><span class="hl-keyword">const</span> <span class="hl-type">MyScalar</span> = <span class="hl-keyword">struct</span> {
+    <span class="hl-keyword">pub</span> <span class="hl-keyword">fn</span> <span class="hl-fn">zero</span>() <span class="hl-type">MyScalar</span> { ... }
+    <span class="hl-keyword">pub</span> <span class="hl-keyword">fn</span> <span class="hl-fn">one</span>() <span class="hl-type">MyScalar</span> { ... }
+    <span class="hl-keyword">pub</span> <span class="hl-keyword">fn</span> <span class="hl-fn">add</span>(a: <span class="hl-type">MyScalar</span>, b: <span class="hl-type">MyScalar</span>) <span class="hl-type">MyScalar</span> { ... }
+    <span class="hl-keyword">pub</span> <span class="hl-keyword">fn</span> <span class="hl-fn">sub</span>(a: <span class="hl-type">MyScalar</span>, b: <span class="hl-type">MyScalar</span>) <span class="hl-type">MyScalar</span> { ... }
+    <span class="hl-keyword">pub</span> <span class="hl-keyword">fn</span> <span class="hl-fn">mul</span>(a: <span class="hl-type">MyScalar</span>, b: <span class="hl-type">MyScalar</span>) <span class="hl-type">MyScalar</span> { ... }
+    <span class="hl-keyword">pub</span> <span class="hl-keyword">fn</span> <span class="hl-fn">div</span>(a: <span class="hl-type">MyScalar</span>, b: <span class="hl-type">MyScalar</span>) <span class="hl-type">MyScalar</span> { ... }
+    <span class="hl-keyword">pub</span> <span class="hl-keyword">fn</span> <span class="hl-fn">mulAdd</span>(a: <span class="hl-type">MyScalar</span>, b: <span class="hl-type">MyScalar</span>, c: <span class="hl-type">MyScalar</span>) <span class="hl-type">MyScalar</span> { ... }
+    <span class="hl-keyword">pub</span> <span class="hl-keyword">fn</span> <span class="hl-fn">neg</span>(a: <span class="hl-type">MyScalar</span>) <span class="hl-type">MyScalar</span> { ... }
+    <span class="hl-keyword">pub</span> <span class="hl-keyword">fn</span> <span class="hl-fn">isZero</span>(a: <span class="hl-type">MyScalar</span>) <span class="hl-type">bool</span> { ... }
+    <span class="hl-keyword">pub</span> <span class="hl-keyword">fn</span> <span class="hl-fn">isOne</span>(a: <span class="hl-type">MyScalar</span>) <span class="hl-type">bool</span> { ... }
+    <span class="hl-comment">// Optional complex-like support (used by conj / Hermitian variants):</span>
+    <span class="hl-comment">// pub const Base = RealPartType;</span>
+    <span class="hl-comment">// pub fn fromReal(r: Base) MyScalar { ... }</span>
+    <span class="hl-comment">// pub fn conj(a: MyScalar) MyScalar { ... }</span>
+    <span class="hl-comment">// pub fn realPart(a: MyScalar) MyScalar { ... }</span>
+};</code></pre>
+<p>Real-like custom types may omit the four optional complex helpers: <code>conj</code> and <code>realPart</code> then default to the identity. Complex-like types must provide <code>Base</code>, <code>fromReal</code>, and <code>conj</code> &#40;checked at compile time&#41;. <code>realPart</code> is optional: Hermitian diagonal projection falls back to <code>&#40;a &#43; conj&#40;a&#41;&#41; / 2</code>. The built-in <code>jabr.Complex&#40;Float&#41;</code> type implements them all.</p>
+<h2 id="compatibility-notes">Compatibility notes</h2>
+<ul>
+<li><p>The <code>SB</code> blocking constant was removed &#40;Zig <code>Blas3&#40;T&#41;.SB</code>, Julia <code>JuliaBlas3.SB</code>&#41;, as were Julia&#39;s module-level <code>MR</code>/<code>KC</code>/<code>MC</code>/<code>NC</code>; blocking is per element type &#40;<code>_mr/_kc/_mc/_nc&#40;T&#41;</code> in Julia&#41;. Zig&#39;s <code>Blas3&#40;T&#41;</code> <code>MR</code>/<code>NR</code>/<code>KC</code>/<code>MC</code>/<code>NC</code> are derived from the build target, so their values depend on the CPU.</p>
+</li>
+<li><p>Julia packed workspaces &#40;now including <code>ComplexF32</code>/<code>ComplexF64</code>&#41; hold tens of MB of packing buffers; create one and reuse it. Buffers passed to the inner <code>Workspace&#123;T&#125;&#40;a, b, max_threads&#41;</code> constructor must meet the new sizes. For <code>Float32</code>/<code>Float64</code> the B buffer must now hold <code>_b_need&#40;T, max_threads&#41;</code> elements, which can exceed the earlier <code>_kcp&#40;T&#41; * max&#40;_nc&#40;T&#41; &#43; 2mt*_nr&#40;T&#41;, mt*_tri_segcols&#40;T&#41;&#41;</code> because the packed-B/direct-A path packs a deeper K panel. Size custom buffers with <code>_b_need</code> rather than copying the formula.</p>
+</li>
+</ul>
+<h2 id="dense-factorizations">Dense factorizations</h2>
+<p>The dense factorization algorithms are layered on the same BLAS-3 kernels described above; they never call a host BLAS/LAPACK library. The Julia family uses the Julia workspace and kernels, and the Zig family uses the Zig workspace and kernels through the C ABI. Cholesky, LU, QR and unpivoted LDLᵀ are blocked or recursive: diagonal/panel work uses pointer-level SIMD/scalar kernels and trailing updates call TRMM/TRSM, SYRK/HERK or GEMM. Bunch–Kaufman LDLᵀ uses a blocked partial-factorization panel with 1×1/2×2 pivots and a triangular <code>gemmt</code>/<code>gemmtStrided</code> trailing update, followed by extraction of the explicit <code>L</code>, compact block-diagonal <code>D</code> &#40;<code>Ddiag</code>/<code>Dsub</code>, with the <code>D</code> accessor materializing a dense layout matrix&#41; and permutation. Column-pivoted QR uses a blocked panel that maintains compact reflector coefficients <code>F</code>, downdated column norms with exact recomputation for difficult columns, batched row and column updates, and a compact trailing GEMM update. Factor panels use architecture-specific SIMD lane widths for real and complex axpy/scale/dot kernels &#40;AVX-512/AVX2/NEON&#41;, with generic scalar fallbacks.</p>
+<p>Pivot/permutation arrays &#40;<code>piv</code>, <code>perm</code>&#41; are produced in either 0-based or 1-based form selected at comptime in Zig &#40;<code>IndexBase.zero</code>/<code>.one</code>&#41;, with no runtime branch; the C ABI exposes both as <code>_0b</code>/<code>_1b</code> suffixes and Julia passes 1-based arrays to the Zig implementation. Dense factorization outputs are separate column-major dense buffers &#40;no sparse structures are reused&#41;; permutations, block-diagonal <code>D</code>, reflectors/<code>tau</code> and <code>block2</code> are stored explicitly and applied by the solve/reconstruction paths.</p>
+<p>Factorization scalars extend the BLAS scalar protocol in <code>native/src/factor_ops.zig</code>: built-in floats and <code>jabr.Complex&#40;Float&#41;</code> provide the operations directly, while a custom scalar additionally provides <code>absVal</code> &#40;returning its real scalar type&#41;, <code>sqrt</code>/<code>sqrtVal</code> on the real scalar type and an ordering predicate <code>lt</code> on the real scalar type. Real projections, conjugation and comparisons are dispatched this way without converting custom scalars to a host float type.</p>
+</div>
+
+</article>
+</div>
+<footer class="foot">
+
+<div class="colophon"><span>Jabr — matrix algebra, implemented independently in Julia and Zig, with Python bindings.</span><a href="https://github.com/mohdibntarek/Jabr/blob/main/docs/kernel-design.md">View this page's source on GitHub ↗</a></div>
+</footer>
+<script>
+(function () {
+  const c = document.querySelector(".mast-bg");
+  if (!c || !c.getContext) return;
+  const ctx = c.getContext("2d");
+  const glyphs = "0123456789012345678901234567890.+-×=λΣ∂√[]()";
+  const bg = getComputedStyle(document.documentElement).getPropertyValue("--mast").trim() || "#17191d";
+  const css = getComputedStyle(document.body);
+  // Each column falls in either the classic Matrix green or the language colour.
+  const palette = ["#22e36b", css.getPropertyValue("--rain").trim() || "#22e36b"];
+  const head = css.getPropertyValue("--rain-head").trim() || "#d8ffe4";
+  const fs = 16.5;
+  let w = 0, h = 0, drops = [], speeds = [], colors = [], last = 0;
+  const pick = () => glyphs[Math.floor(Math.random() * glyphs.length)];
+  function resize() {
+    const dpr = window.devicePixelRatio || 1;
+    w = c.clientWidth; h = c.clientHeight;
+    c.width = w * dpr; c.height = h * dpr;
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.font = fs + "px ui-monospace, monospace";
+    ctx.textBaseline = "top";
+    const n = Math.ceil(w / fs);
+    drops = Array.from({ length: n }, () => Math.random() * -h / fs);
+    speeds = Array.from({ length: n }, () => 0.35 + Math.random() * 0.65);
+    colors = Array.from({ length: n }, () => palette[Math.random() < 0.5 ? 0 : 1]);
+    ctx.fillStyle = bg; ctx.fillRect(0, 0, w, h);
+  }
+  function step() {
+    ctx.globalAlpha = 0.09; ctx.fillStyle = bg; ctx.fillRect(0, 0, w, h);
+    ctx.globalAlpha = 1;
+    for (let i = 0; i < drops.length; i++) {
+      const prev = Math.floor(drops[i]);
+      drops[i] += speeds[i];
+      const row = Math.floor(drops[i]);
+      if (row === prev) continue;
+      const x = i * fs;
+      if (prev >= 0) {            // settle the old head into the green trail
+        ctx.fillStyle = bg; ctx.fillRect(x, prev * fs, fs, fs);
+        ctx.fillStyle = colors[i]; ctx.fillText(pick(), x, prev * fs);
+      }
+      if (row >= 0) { ctx.fillStyle = head; ctx.fillText(pick(), x, row * fs); }
+      if (row * fs > h && Math.random() > 0.95) drops[i] = Math.random() * -8;
+    }
+  }
+  function frame(t) {
+    if (t - last > 50) { step(); last = t; }
+    requestAnimationFrame(frame);
+  }
+  resize();
+  let timer;
+  addEventListener("resize", () => { clearTimeout(timer); timer = setTimeout(resize, 150); });
+  if (matchMedia("(prefers-reduced-motion: reduce)").matches) {
+    for (let k = 0; k < 120; k++) step();
+  } else {
+    requestAnimationFrame(frame);
+  }
+})();
+</script>
+<script>
+(function() {
+  const rail = document.querySelector("details.rail");
+  if (!rail) return;
+  const mobile = matchMedia("(max-width: 67.375em)");
+  if (mobile.matches) rail.open = false;
+  // Only collapse the rail on narrow screens, where it is a floating menu.
+  // On desktop it is the always-visible sidebar; clicks in the article or TOC
+  // must not set details.open=false (which hides the sidebar entirely).
+  const close = () => { if (mobile.matches) rail.open = false; };
+  document.addEventListener("click", (event) => {
+    if (rail.open && !rail.contains(event.target)) close();
+  });
+  document.addEventListener("keydown", (event) => {
+    if (event.key === "Escape" && rail.open) { close(); rail.querySelector("summary")?.focus(); }
+  });
+  rail.querySelectorAll(".rail-panel a").forEach((link) => link.addEventListener("click", close));
+  const sync = () => { rail.open = !mobile.matches; };
+  if (mobile.addEventListener) mobile.addEventListener("change", sync);
+  else if (mobile.addListener) mobile.addListener(sync);
+})();
+</script>
+</body>
+</html>

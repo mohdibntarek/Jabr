@@ -61,12 +61,14 @@ a:hover { text-decoration-color:var(--accent); }
 .tabs a:not(.active):hover { background:color-mix(in srgb, var(--tab) 22%, #24272d); }
 .tab-julia { --tab:#9461c4; }
 .tab-zig { --tab:#ff7a1f; }
+.tab-python { --tab:#4b8bbe; }
 
-/* Per-language theme: Julia purple, Zig orange. Only accents change (links,
-   chapter kicker, current page in the contents, callouts); the black
-   background is shared. --rain / --rain-head colour the masthead rain. */
+/* Per-language theme: Julia purple, Zig orange, Python blue. Only accents
+   change (links, chapter kicker, current page in the contents, callouts); the
+   black background is shared. --rain / --rain-head colour the masthead rain. */
 body.lang-julia { --accent:#b48ad6; --accent-2:#1e1726; --rain:#8a52c4; --rain-head:#e2ccf7; }
 body.lang-zig { --accent:#ff8a3d; --accent-2:#25170e; --rain:#ff7a1f; --rain-head:#ffe3cf; }
+body.lang-python { --accent:#7fb3f0; --accent-2:#121b28; --rain:#4b8bbe; --rain-head:#dbeafe; }
 
 /* Page */
 /* Contents rail width and its gap to the text; the footer lines up with the text. */
@@ -184,9 +186,9 @@ hr { border:0; border-top:1px solid var(--rule); margin:2.5rem 0; }
 <body class="lang-julia">
 <header class="mast"><canvas class="mast-bg" aria-hidden="true"></canvas><div class="mast-inner">
 <a class="wordmark" href="overview.html"><span class="glyph">جبر</span><span class="name">Jabr</span></a>
-<p class="lede">A self-contained matrix algebra library, implemented independently in Julia and Zig: row- and column-major matrices, BLAS levels 1–3, dense factorizations and a C&nbsp;ABI, without calling a host BLAS or LAPACK. <a class="repo" href="https://github.com/mohdibntarek/Jabr"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg>Source on GitHub</a></p>
+<p class="lede">A self-contained matrix algebra library, implemented independently in Julia and Zig with NumPy-style Python bindings. <a class="repo" href="https://github.com/mohdibntarek/Jabr"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg>Source on GitHub</a></p>
 <div class="lang-row"><span class="lang-label">Choose your language</span>
-<nav class="tabs" aria-label="Language"><a href="kernel-design.html" class="tab-julia active" aria-current="true">Julia</a><a href="../zig/kernel-design.html" class="tab-zig" title="Read this in the Zig docs">Zig</a></nav>
+<nav class="tabs" aria-label="Language"><a href="kernel-design.html" class="tab-julia active" aria-current="true">Julia</a><a href="../zig/kernel-design.html" class="tab-zig" title="Read this in the Zig docs">Zig</a><a href="../python/kernel-design.html" class="tab-python" title="Read this in the Python docs">Python</a></nav>
 </div>
 </div></header>
 <div class="page">
@@ -270,7 +272,7 @@ hr { border:0; border-top:1px solid var(--rule); margin:2.5rem 0; }
 </div>
 <footer class="foot">
 
-<div class="colophon"><span>Jabr — matrix algebra, implemented independently in Julia and Zig.</span><a href="https://github.com/mohdibntarek/Jabr/blob/main/docs/kernel-design.md">View this page's source on GitHub ↗</a></div>
+<div class="colophon"><span>Jabr — matrix algebra, implemented independently in Julia and Zig, with Python bindings.</span><a href="https://github.com/mohdibntarek/Jabr/blob/main/docs/kernel-design.md">View this page's source on GitHub ↗</a></div>
 </footer>
 <script>
 (function () {
@@ -334,8 +336,12 @@ hr { border:0; border-top:1px solid var(--rule); margin:2.5rem 0; }
 (function() {
   const rail = document.querySelector("details.rail");
   if (!rail) return;
-  if (matchMedia("(max-width: 67.375em)").matches) rail.open = false;
-  const close = () => { rail.open = false; };
+  const mobile = matchMedia("(max-width: 67.375em)");
+  if (mobile.matches) rail.open = false;
+  // Only collapse the rail on narrow screens, where it is a floating menu.
+  // On desktop it is the always-visible sidebar; clicks in the article or TOC
+  // must not set details.open=false (which hides the sidebar entirely).
+  const close = () => { if (mobile.matches) rail.open = false; };
   document.addEventListener("click", (event) => {
     if (rail.open && !rail.contains(event.target)) close();
   });
@@ -343,6 +349,9 @@ hr { border:0; border-top:1px solid var(--rule); margin:2.5rem 0; }
     if (event.key === "Escape" && rail.open) { close(); rail.querySelector("summary")?.focus(); }
   });
   rail.querySelectorAll(".rail-panel a").forEach((link) => link.addEventListener("click", close));
+  const sync = () => { rail.open = !mobile.matches; };
+  if (mobile.addEventListener) mobile.addEventListener("change", sync);
+  else if (mobile.addListener) mobile.addListener(sync);
 })();
 </script>
 </body>
