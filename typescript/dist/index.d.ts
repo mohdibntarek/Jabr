@@ -1,0 +1,9 @@
+/** Jabr for TypeScript and JavaScript (WASI frontend + native C ABI backend). */
+export { loadJabr, createJabr, initJabr, Jabr, Workspace, DenseFactorization, CholeskyFactor, LDLTFactor, LUFactor, QRFactor, LQFactor, type LoadOptions, type OperationOptions, type WorkspaceLike, } from "./jabr.js";
+export { NumpyAPI, NumpyLinalgAPI, type NumpyArrayOptions } from "./numpy.js";
+export { MatrixLike, JabrMatrix, RowMajorMatrix, ColMajorMatrix, JabrVector, OpView, TriangularView, SymmetricView, allocateMatrix, allocateVector, matrixFromNested, matrixFromFlat, makeOpView, materializeMatrixLike, isMatrixLike, isJabrVector, matrixFromRef, type MatrixOptions, } from "./matrix.js";
+export { JabrMatrix as ndarray } from "./matrix.js";
+export { PackedMatrix, PackedSymmetric, PackedHermitian, PackedTriangular, packedLength, isPacked, } from "./packed.js";
+export { BLAS } from "./blas.js";
+export { JabrError, DimensionMismatch, InvalidArgument, InvalidThreadCount, OutOfMemory, LinAlgError, SingularError, PosDefError, statusName, } from "./errors.js";
+export { SUPPORTED_DTYPES, isComplex, components, componentBytes, elementBytes, realBytes, realDtype, toComplex, promoteDtype, type Dtype, type RealDtype, type Complex, type ScalarValue, type LayoutName, type MatRef, type VecRef, } from "./types.js";

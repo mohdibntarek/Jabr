@@ -39,6 +39,7 @@ jobs:
       zig: ${{ steps.classify.outputs.zig }}
       julia: ${{ steps.classify.outputs.julia }}
       python: ${{ steps.classify.outputs.python }}
+      typescript: ${{ steps.classify.outputs.typescript }}
       dense_only: ${{ steps.classify.outputs.dense_only }}
     steps:
       - name: Classify changed paths
@@ -83,6 +84,7 @@ jobs:
           zig=false
           julia=false
           python=false
+          typescript=false
           dense=false
           other=false
           dense_only=false
@@ -90,6 +92,7 @@ jobs:
             zig=true
             julia=true
             python=true
+            typescript=true
             dense=true
             other=true
             echo "Running everything (tag, manual run, or no file list)."
@@ -105,11 +108,14 @@ jobs:
                   ;; # benchmark harnesses: run manually, never in CI
                 python/*|pyproject.toml|setup.py|MANIFEST.in)
                   python=true ;;
+                typescript/*|package.json|package-lock.json)
+                  typescript=true ;;
                 native/src/factorizations.zig|native/src/factor_ops.zig)
                   # Dense factorization-only changes run only the dense
                   # factorization jobs, not the BLAS test suites.
                   dense=true
                   python=true
+                  typescript=true
                   zig=true
                   julia=true ;;
                 src/factorizations.jl|src/factorization_kernels.jl|test/factorizations.jl)
@@ -122,6 +128,7 @@ jobs:
                   zig=true
                   julia=true
                   python=true
+                  typescript=true
                   other=true ;;
                 src/*|ext/*|test/*|examples/*|Project.toml|Manifest.toml)
                   julia=true
@@ -139,8 +146,9 @@ jobs:
           echo "zig=$zig" >> "$GITHUB_OUTPUT"
           echo "julia=$julia" >> "$GITHUB_OUTPUT"
           echo "python=$python" >> "$GITHUB_OUTPUT"
+          echo "typescript=$typescript" >> "$GITHUB_OUTPUT"
           echo "dense_only=$dense_only" >> "$GITHUB_OUTPUT"
-          echo "Selected: zig=$zig julia=$julia python=$python dense=$dense dense_only=$dense_only"
+          echo "Selected: zig=$zig julia=$julia python=$python typescript=$typescript dense=$dense dense_only=$dense_only"
 
   # Zig unit tests. Compiling the test binary dominates (5-7 min), so each
   # configuration is its own job. x86-64 and native aarch64 (NEON) both run:
@@ -313,6 +321,75 @@ jobs:
         run: python -m pytest -q python/tests
       - name: Run Python example
         run: python python/examples/usage.py
+
+  # TypeScript/JavaScript wrapper tests on x86-64 Linux, aarch64 Linux and
+  # Apple silicon: build the standalone WASI module and host libjabr with Zig,
+  # run the ESM/CJS suite on both backends, and install a packed tarball in a
+  # clean project to check frontend use and automatic backend building.
+  typescript:
+    name: TypeScript/JavaScript tests (${{ matrix.name }})
+    needs: changes
+    if: needs.changes.outputs.typescript == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: linux-x86-64, os: ubuntu-latest }
+          - { name: linux-aarch64, os: ubuntu-24.04-arm }
+          - { name: macos-aarch64, os: macos-latest }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      # actions/checkout initializes a SHA-1 repository and cannot fetch from
+      # this SHA-256 repository, so check out the commit manually.
+      - name: Check out (SHA-256 repository)
+        run: |
+          git init -q --object-format=sha256 .
+          git remote add origin "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY"
+          git fetch -q --no-tags --depth=1 origin "$GITHUB_SHA"
+          git checkout -q --detach FETCH_HEAD
+          git log -1 --format='%H %s'
+      - name: Set up Zig
+        uses: mlugg/setup-zig@v2
+        with:
+          version: ${{ env.ZIG_VERSION }}
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Install JavaScript dependencies
+        run: npm install --no-audit --no-fund
+      - name: Build WASI module, native libjabr, and JS/TS bundles
+        run: npm run build
+      - name: Run TypeScript/JavaScript tests (both backends)
+        env:
+          JABR_REQUIRE_BACKEND: '1'
+        run: npm test
+      - name: Run frontend and backend examples
+        run: |
+          node typescript/examples/usage.mjs
+          JABR_TARGET=backend node typescript/examples/usage.mjs
+      - name: Test packed tarball install outside the checkout
+        run: |
+          npm pack --pack-destination "$RUNNER_TEMP"
+          mkdir -p "$RUNNER_TEMP/jabr-ts-consumer"
+          cd "$RUNNER_TEMP/jabr-ts-consumer"
+          npm init -y >/dev/null
+          npm install "$RUNNER_TEMP"/jabr-wasi-*.tgz --no-audit --no-fund
+          node --input-type=module -e '
+            import { loadJabr } from "jabr-wasi";
+            const j = await loadJabr({ target: "frontend" });
+            const C = j.mul(j.rowMajor([[1,2,3],[4,5,6]]), j.rowMajor([[1,0],[0,1],[1,1]]));
+            if (C.toArray()[1][1] !== 11) throw new Error("frontend tarball check failed");
+            console.log("tarball frontend ok");
+          '
+          node --input-type=module -e '
+            import { loadJabr } from "jabr-wasi";
+            const j = await loadJabr({ target: "backend" });
+            const F = j.cholesky(j.rowMajor([[4,1],[1,3]]));
+            if (Math.abs(F.det() - 11) > 1e-10) throw new Error("backend tarball check failed");
+            console.log("tarball backend ok");
+          '
 
   # Dense factorization-only native changes run just the filtered Zig
   # factorization tests, skipping the BLAS test suites.

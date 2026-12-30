@@ -68,8 +68,11 @@ const allocator = if (builtin.cpu.arch.isWasm()) std.heap.wasm_allocator else st
 // the statically initialized instance provides without installing signal
 // handlers in the host process. The library links libc (see build.zig), so
 // the pool's `std.Thread` workers are pthreads; Zig's raw clone threads hang
-// inside a glibc host such as Julia.
+// inside a glibc host such as Julia. WASI builds are single-threaded and
+// use the no-I/O implementation so the module has no host imports and runs
+// in browsers and every JavaScript runtime.
 fn libIo() std.Io {
+    if (builtin.cpu.arch.isWasm()) return std.Io.failing;
     return std.Io.Threaded.global_single_threaded.io();
 }
 
@@ -616,6 +619,25 @@ fn FloatApi(comptime F: type) type {
     };
 }
 
+const wasm_align: std.mem.Alignment = .@"16";
+
+/// Allocate `size` bytes in the module's linear memory (wasm builds only).
+/// The JavaScript/TypeScript wrapper uses this for matrix buffers. The
+/// returned pointer is 16-byte aligned; release it with `jabr_wasm_free`.
+fn wasmAlloc(size: usize) callconv(.c) ?[*]u8 {
+    if (size == 0) return null;
+    const slice = allocator.alignedAlloc(u8, wasm_align, size) catch return null;
+    return slice.ptr;
+}
+
+/// Free a buffer returned by `jabr_wasm_alloc` (wasm builds only).
+fn wasmFree(ptr: ?[*]u8, size: usize) callconv(.c) void {
+    const p = ptr orelse return;
+    if (size == 0) return;
+    const aligned: [*]align(16) u8 = @ptrCast(@alignCast(p));
+    allocator.free(aligned[0..size]);
+}
+
 /// ABI version; bumped on incompatible changes.
 fn version() callconv(.c) c_int {
     return 3;
@@ -712,4 +734,8 @@ comptime {
     @export(&scalarSize, .{ .name = "jabr_scalar_size" });
     @export(&scalarAlign, .{ .name = "jabr_scalar_align" });
     @export(&statusString, .{ .name = "jabr_status_string" });
+    if (builtin.cpu.arch.isWasm()) {
+        @export(&wasmAlloc, .{ .name = "jabr_wasm_alloc" });
+        @export(&wasmFree, .{ .name = "jabr_wasm_free" });
+    }
 }

@@ -36,6 +36,22 @@ const _PYTHON_BUILTINS = Set(split("""
     property range repr reversed round set setattr slice sorted str sum super
     tuple type vars zip"""))
 
+const _TS_KEYWORDS = Set(split("""
+    abstract any as asserts async await boolean break case catch class const
+    constructor continue debugger declare default delete do else enum export
+    extends false finally for from function get if implements import in infer
+    instanceof interface is keyof let module namespace never new null number
+    object of override private protected public readonly require return set
+    static string super switch symbol this throw true try type typeof undefined
+    unique unknown var void while with yield"""))
+
+const _TS_BUILTINS = Set(split("""
+    Array ArrayBuffer BigInt BigInt64Array BigUint64Array Boolean Date Deno
+    Error Float32Array Float64Array Int32Array JSON Map Math Number Object
+    Promise RangeError RegExp Response Set String Symbol TextDecoder TextEncoder
+    TypeError URL Uint8Array WebAssembly WeakMap WeakSet Bun console document
+    fetch globalThis navigator process window"""))
+
 const _SH_KEYWORDS = Set(split("""
     case do done elif else esac export fi for function if in then until while"""))
 
@@ -74,6 +90,17 @@ const _RULES = Dict{String,Vector{Tuple{Union{Nothing,String},Regex}}}(
         ),
         ("ident", r"[A-Za-z_][A-Za-z0-9_]*"),
     ],
+    "typescript" => [
+        ("comment", r"//[^\n]*"),
+        ("comment", r"/\*[\s\S]*?\*/"),
+        ("string", r"`(?:\\.|[^`\\])*`"),
+        ("string", r"\"(?:\\.|[^\"\\])*\"|'(?:\\.|[^'\\])*'"),
+        (
+            "number",
+            r"\b(?:0x[0-9a-fA-F_]+|0b[01_]+|0o[0-7_]+|\d[\d_]*(?:\.\d+)?(?:[eE][+-]?\d+)?n?)\b",
+        ),
+        ("ident", r"\$?[A-Za-z_][A-Za-z0-9_$]*"),
+    ],
     "sh" => [
         ("comment", r"(?<![^\s])#[^\n]*"),
         ("string", r"\"(?:\\.|[^\"\\])*\""),
@@ -96,6 +123,9 @@ for alias in ("bash", "shell", "console")
 end
 for alias in ("py", "python3")
     _RULES[alias] = _RULES["python"]
+end
+for alias in ("ts", "javascript", "js", "mjs", "cjs", "jsx", "tsx")
+    _RULES[alias] = _RULES["typescript"]
 end
 
 function _escape(s::AbstractString)
@@ -129,6 +159,11 @@ function _ident_class(lang, word, rest)
     elseif lang in ("python", "py", "python3")
         word in _PYTHON_KEYWORDS && return "keyword"
         word in _PYTHON_BUILTINS && return "builtin"
+        _typelike(word) && return "type"
+        startswith(rest, "(") && return "fn"
+    elseif lang in ("typescript", "ts", "javascript", "js", "mjs", "cjs", "jsx", "tsx")
+        word in _TS_KEYWORDS && return "keyword"
+        word in _TS_BUILTINS && return "builtin"
         _typelike(word) && return "type"
         startswith(rest, "(") && return "fn"
     elseif lang in ("sh", "bash", "shell", "console")

@@ -1,0 +1,247 @@
+# TypeScript and JavaScript quick start
+
+The **jabr-wasi** package wraps Jabr for TypeScript and plain JavaScript. It
+has one high-level API and two interchangeable backends, chosen when the
+library is loaded:
+
+| Backend | What it loads | Use it for |
+|---|---|---|
+| `frontend` | `jabr.wasm`, the standalone WASI-compiled Zig module | Browsers, web workers, Deno, Bun, Node.js, and any JavaScript runtime with WebAssembly SIMD. It has **no host imports** and works on **any CPU architecture**. |
+| `backend` | native `libjabr` (`libjabr.so`/`.dylib`/`.dll`) through the C ABI | Node.js backend/server code (and any runtime that can load the optional Koffi FFI package). It uses OS worker threads and passes typed arrays to native code without copying. |
+| `auto` | native backend when a library is available, otherwise the bundled WASI module | Default when no target is passed. Browsers/workers always use the frontend. |
+
+The package ships TypeScript declarations, ESM and CommonJS builds, and the
+prebuilt WASI module, so it works from both TypeScript and plain JavaScript
+projects without a TypeScript compiler or build step. Plain JavaScript can
+use `import { loadJabr } from "jabr-wasi"` (ESM) or
+`const { loadJabr } = require("jabr-wasi")` (CommonJS) exactly as shown
+below.
+
+## Install with any package manager
+
+From the repository root (or from a packed tarball):
+
+```sh
+# Any JavaScript package manager works:
+npm install /path/to/Jabr
+# pnpm add /path/to/Jabr
+# yarn add /path/to/Jabr
+# bun add /path/to/Jabr
+
+# Or pack a tarball once and install it anywhere:
+npm pack
+npm install ./jabr-wasi-0.1.0.tgz
+
+# From the repository root itself:
+npm install .
+```
+
+The package name is `jabr-wasi`:
+
+```js
+// ESM (JavaScript or TypeScript)
+import { loadJabr } from "jabr-wasi";
+
+// CommonJS
+const { loadJabr } = require("jabr-wasi");
+```
+
+The only runtime dependency is the optional `koffi` package for the native
+backend on Node.js; frontend/WASI mode needs no native dependency at all.
+The prebuilt `jabr.wasm` targets `wasm32-wasi` with SIMD, links no libc and
+has no imports, so the same module runs in browsers, workers and server
+runtimes on x86-64, arm64, wasm and any other architecture.
+
+## Choose frontend or backend when loading
+
+`loadJabr(options)` is async and returns a `Jabr` instance. Select the
+backend explicitly with `target: "frontend"` or `target: "backend"`:
+
+```js
+import { loadJabr } from "jabr-wasi";
+
+// WASI WebAssembly: runs anywhere WebAssembly runs, including browsers.
+const web = await loadJabr({ target: "frontend" });
+
+// Native C ABI via libjabr: Node.js/backend code.
+const native = await loadJabr({
+  target: "backend",
+  // library: "/path/to/libjabr.so", // or set JABR_LIB
+});
+```
+
+`target: "auto"` (the default) uses the WASI module in browsers/workers and
+tries the native library in server runtimes, falling back to WASI if no
+library can be built or found. `mode` is accepted as an alias for `target`.
+
+### Backend loading, building and architectures
+
+Backend mode searches for `libjabr` in this order:
+
+1. `options.library`
+2. the `JABR_LIB` environment variable
+3. `native/zig-out/lib/` beside the package (and `JABR_LIB_DIR`)
+4. the system loader paths
+
+If the library is missing and Zig 0.17+ is installed, `loadJabr` runs
+`zig build lib` automatically in the repository's `native/` directory, just
+like Julia's `compile_zig` preference. The build targets the host architecture
+automatically, so the same command works on x86-64, arm64, macOS, Linux and
+Windows. Disable this with `autoBuild: false`, choose a Zig binary with
+`zig`/`JABR_ZIG`, and choose scalar types with
+
+```js
+const native = await loadJabr({
+  target: "backend",
+  types: "all", // passed as -Dtypes=all (default: all; JABR_TYPES can restrict)
+});
+```
+
+The checked-in `typescript/jabr.wasm` and native build artifacts are rebuilt
+with the repository's build script:
+
+```sh
+npm install              # installs dev tools and optional koffi
+npm run build            # zig build wasi + zig build lib + TS bundles (uses Zig if present)
+npm run build:js         # only regenerate dist/ declarations and ESM/CJS bundles
+npm run build:wasm       # zig build wasi (default -Dtypes=all; copy to typescript/jabr.wasm)
+npm run build:zig -- --types=f32,f64   # rebuild WASM and native lib for selected types
+JABR_TYPES=f32,f64 npm run build       # same, via environment
+```
+
+If Zig is not installed, `npm run build` keeps the checked-in WASI module and
+only rebuilds the JavaScript/TypeScript output. `JABR_ZIG` selects a Zig
+executable by path. TypeScript/JavaScript sources are formatted with Prettier
+(`npm run format`, checked in CI by `npm run format:check`). The WASI build uses Zig's `wasm32-wasi` target with
+`single_threaded = true`; the native build uses `zig build lib` and produces
+`libjabr.so`/`libjabr.dylib`/`libjabr.dll` for the host.
+
+The package also installs a `jabr-build` command (also
+`npm run jabr-build -- ...`) for rebuilding the Zig artifacts without the
+JS/TS build dependencies:
+
+```sh
+jabr-build --types all --force    # rebuild WASI module + native libjabr
+jabr-build --wasi-only            # only typescript/jabr.wasm
+jabr-build --lib-only             # only native/zig-out/lib/libjabr.*
+```
+
+Environment variables mirror the Julia and Python workflows:
+
+- `JABR_TYPES` — comma-separated scalar tags or `all` (build default: `all`;
+  every scalar type exported by the Zig C ABI)
+- `JABR_ZIG` — Zig executable (default `zig` on `PATH`)
+- `JABR_LIB` — explicit prebuilt shared library path
+- `JABR_AUTO_BUILD=0` — disable automatic backend building at load time
+- `JABR_REBUILD=1` — force a rebuild on load from a source checkout
+- `JABR_NATIVE_DIR` — override the repository's `native/` directory
+- `JABR_LIB_DIR` — extra directory searched for `libjabr`
+
+`jabr-build` records the compiled scalar types in
+`native/zig-out/lib/.jabr-types`; `jabr.hasTypes` / `jabr.hasType(tag)` report
+what the loaded library exports.
+
+## Install WASM for a bundler-based frontend
+
+In browser builds with Vite, Webpack, Rollup, Parcel or Bun, pass the WASM
+asset explicitly (bundlers copy it next to the JS chunk):
+
+```js
+import wasmUrl from "jabr-wasi/wasm?url"; // Vite; use your bundler's asset URL
+import { loadJabr } from "jabr-wasi";
+
+const jabr = await loadJabr({ target: "frontend", wasm: wasmUrl });
+```
+
+`wasm` accepts a URL or path string, `URL`, `Response`, `ArrayBuffer`,
+`Uint8Array` or a precompiled `WebAssembly.Module`; `instance` accepts an
+already-instantiated `WebAssembly.Instance`. In plain Node.js, Deno and Bun
+the bundled `jabr.wasm` is located automatically, and in browsers served over
+HTTP the default fetch resolves relative to the module URL.
+
+## First program
+
+```js
+import { loadJabr } from "jabr-wasi";
+
+const jabr = await loadJabr({ target: "frontend" });
+
+const A = jabr.rowMajor([
+  [1, 2, 3],
+  [4, 5, 6],
+]); // 2×3, f64 by default
+const B = jabr.rowMajor([
+  [1, 0],
+  [0, 1],
+  [1, 1],
+]); // 3×2
+
+const C = A.mul(B); // or jabr.mul(A, B)
+console.log(C.toArray()); // [[4, 5], [10, 11]]
+
+// Dense Cholesky factorization and solve.
+const M = jabr.rowMajor([
+  [4, 1],
+  [1, 3],
+]);
+const F = jabr.cholesky(M);
+console.log(F.L.toArray(), F.det()); // [[2, 0], [0.5, 1.658...]], 11
+console.log(F.solve(jabr.vector([1, 2])).toArray());
+```
+
+JavaScript arrays, typed arrays and nested arrays are accepted as inputs, and
+`toArray()` / `get()` / `set()` keep the API natural from plain JavaScript.
+See the [full example](examples.md) for a complete runnable program.
+
+## Scalar types and availability
+
+The JS/TS wrapper exposes `f32`, `f64`, `c32` and `c64`. By default the
+package build compiles all Zig C ABI scalar types (`-Dtypes=all`, matching the
+Python wrapper), and the bundled `jabr.wasm` includes `f32`, `f64`, `c32` and
+`c64` so complex kernels are available out of the box; set `JABR_TYPES` or
+`--types` (e.g. `f32,f64,c32,c64` or `f32,f64`) to restrict a rebuild. Check
+at runtime:
+
+```js
+console.log(jabr.hasTypes); // e.g. ["f32", "f64"]
+if (jabr.hasType("c64")) {
+  const H = jabr.rowMajor(
+    [
+      [{ re: 2, im: 0 }, { re: 1, im: 1 }],
+      [{ re: 1, im: -1 }, { re: 3, im: 0 }],
+    ],
+    { dtype: "c64" },
+  );
+}
+```
+
+Complex values are `{ re, im }` objects (or `[re, im]` pairs); matrices store
+complex data interleaved in a `Float32Array`/`Float64Array`. Requests for an
+uncompiled type throw an error explaining how to rebuild.
+
+## Next steps
+
+1. [Matrices, views and vectors](matrices.md): constructors, layouts, padded
+   buffers, lazy views, packed storage and typed-array interop.
+2. [Operations](operations.md): `mul`/`ldiv`/`rdiv`, structured dispatch,
+   in-place updates, threads and workspaces.
+3. [BLAS](blas.md): the `Jabr.BLAS` namespace and the explicit BLAS-3 sugar.
+4. [NumPy-style API](numpy.md): arrays, `matmul`/`dot`, `numpy.linalg`, and
+   Julia vs NumPy differences.
+5. [Dense factorizations](factorizations.md): Cholesky, LDLᵀ, LU, QR and LQ.
+6. [Full example](examples.md): one complete runnable program.
+
+## License and API provenance
+
+`jabr-wasi` and Jabr are MIT-licensed (see `LICENSE`). All implementation code
+in `typescript/` was written from scratch for Jabr. The Julia-style factor,
+solve and linear-algebra APIs follow Jabr's own MIT-licensed Julia/Zig API
+(which in turn follows Julia's MIT-licensed `LinearAlgebra` conventions). The
+NumPy-style namespace and array-function conventions are used for user
+familiarity and array interoperability; NumPy is permissively licensed
+(BSD-3-Clause, not copyleft) and is an optional interoperability/format target
+rather than a dependency, and no source code from it is copied or linked into
+the wrapper. No GPL or copyleft library was used as API inspiration or
+consulted for the implementation. The optional native backend's runtime
+dependency Koffi is MIT-licensed; TypeScript, esbuild and Prettier are
+build-time/development tools only.
