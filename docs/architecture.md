@@ -90,7 +90,7 @@ through its C ABI. Both families share one storage representation.
 | `benchmark/bench_dense_factorizations.jl` | Isolated-worker Julia/Zig/LAPACK dense factorization benchmark at 1 and multiple threads |
 | `test/runtests.jl` | Julia test runner: reference helpers, then `test/core.jl` (kernels, generic types, threaded equivalence, errors), `test/coverage_matrix.jl`, `test/api.jl`, `test/blas3_extended.jl`, `test/layout.jl`, `test/factorizations.jl` and `test/linalg/*.jl`. `JABR_TEST_GROUP` (`core`, `factorizations`, `blas`, `triangular-real`, `triangular-complex`, `structured-real`, `structured-complex`) runs one part, as the CI jobs do; unset, everything runs |
 | `test/linalg/` | Ports of LinearAlgebra's BLAS-level tests (`blas.jl`, `matmul.jl`, `triangular.jl`, `symmetric.jl`) and all structured operand pairings, on both backends |
-| `docs/` | Markdown documentation: overview, separate `julia/`, `zig/`, `python/` and `typescript/` guides, Go/Rust/C++ binding guides, and shared references (`capi`, architecture, kernel design, benchmarking) |
+| `docs/` | Markdown documentation: overview, separate `julia/`, `zig/`, `python/`, `typescript/`, `go/`, `rust/` and `cpp/` guides, and shared references (`capi`, architecture, kernel design, benchmarking) |
 | `scripts/check_docs.jl` | Dependency-free docs validation (files, fences, links) |
 | `scripts/build_docs.jl` | Dependency-free static HTML renderer using Julia stdlib `Markdown` |
 | `scripts/highlight.jl` | Build-time syntax highlighting of Julia/Zig/Go/Rust/C++/Python/TypeScript-JavaScript/shell/TOML code blocks (no client-side JavaScript) |

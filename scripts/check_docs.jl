@@ -190,9 +190,9 @@ for f in (
     "docs/typescript/blas.md",
     "docs/typescript/factorizations.md",
     "docs/typescript/examples.md",
-    "docs/go.md",
-    "docs/rust.md",
-    "docs/cpp.md",
+    "docs/go/index.md",
+    "docs/rust/index.md",
+    "docs/cpp/index.md",
     "docs/capi.md",
     "docs/architecture.md",
     "docs/kernel-design.md",
@@ -224,9 +224,9 @@ for (doc, example, lang) in (
     ("docs/zig/examples.md", "native/examples/usage.zig", "zig"),
     ("docs/python/examples.md", "python/examples/usage.py", "python"),
     ("docs/typescript/examples.md", "typescript/examples/usage.mjs", "js"),
-    ("docs/go.md", "go/examples/usage/main.go", "go"),
-    ("docs/rust.md", "rust/examples/usage.rs", "rust"),
-    ("docs/cpp.md", "cpp/examples/usage.cpp", "cpp"),
+    ("docs/go/index.md", "go/examples/usage/main.go", "go"),
+    ("docs/rust/index.md", "rust/examples/usage.rs", "rust"),
+    ("docs/cpp/index.md", "cpp/examples/usage.cpp", "cpp"),
 )
     code = rstrip(read(joinpath(ROOT, example), String), '\n')
     block = "```$(lang)\n$(code)\n```"

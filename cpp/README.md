@@ -67,7 +67,7 @@ int main() {
 }
 ```
 
-See the C++ guide in the repository documentation (`docs/cpp.md`) for the full
+See the C++ guide in the repository documentation (`docs/cpp/index.md`) for the full
 API reference and runnable example.
 
 ## License and API provenance

@@ -7,9 +7,9 @@ linear algebra and NumPy-style APIs, BLAS levels 1–3, dense factorizations, an
 a C ABI (`libjabr`). Neither implementation calls a host BLAS or LAPACK library.
 
 > **New to Jabr?** Pick the guide for the language you plan to use —
-> [Julia](julia/index.md), [Zig](zig/index.md), [Python](python/index.md) or
-> [TypeScript/JavaScript](typescript/index.md), or the C ABI binding guides
-> for [Go](go.md), [Rust](rust.md) and [C++](cpp.md). Each starts with
+> [Julia](julia/index.md), [Zig](zig/index.md), [Python](python/index.md),
+> [TypeScript/JavaScript](typescript/index.md), [Go](go/index.md),
+> [Rust](rust/index.md) or [C++](cpp/index.md). Each starts with
 > installation and a first working program, then introduces one topic at a
 > time.
 
@@ -108,6 +108,33 @@ Learn the core API:
 - [Full TypeScript/JavaScript example](typescript/examples.md): one complete
   runnable program.
 
+## Go
+
+The Go package wraps `libjabr` through its C ABI with generic `Matrix[T]` and
+`Workspace[T]`, BLAS levels 1–3, dense factorizations, a `LinearAlgebra`-style
+surface and a NumPy-style API.
+
+[**Go quick start →**](go/index.md) — install the package, let it build
+`libjabr` automatically, and multiply your first matrices.
+
+## Rust
+
+The `jabr` Rust crate wraps `libjabr` through its C ABI with safe owned
+matrices, zero-copy views, BLAS levels 1–3, dense factorizations, a
+`LinearAlgebra`-style surface and a NumPy-style API.
+
+[**Rust quick start →**](rust/index.md) — add the crate, let `build.rs` build
+`libjabr` automatically, and multiply your first matrices.
+
+## C++
+
+The header-only C++17 wrapper exposes `libjabr` with `Matrix<T>`/`Vector<T>`,
+operator-overloaded products and solves, dense factorizations, and a NumPy-style
+`jabr::linalg` namespace.
+
+[**C++ quick start →**](cpp/index.md) — include `jabr/jabr.hpp`, let it build
+`libjabr` automatically, and multiply your first matrices.
+
 ## C and other languages
 
 The [C ABI](capi.md) exposes `libjabr` through `jabr.h` for C, C++, Rust,
@@ -117,16 +144,9 @@ TypeScript/JavaScript native backend use the same library underneath; the
 TypeScript/JavaScript frontend uses the standalone `wasm32-wasi` build
 (`zig build wasi`).
 
-Language bindings (each supports both Julia `LinearAlgebra`-style and
-NumPy-style APIs, with automatic Zig builds on any architecture):
-
-- [Go bindings](go.md): generic `Matrix[T]` and `Workspace[T]`, BLAS levels 1–3,
-  factor objects, and NumPy-style free functions (`MatMul`, `Solve`,
-  `Cholesky`, `QR`, ...).
-- [Rust bindings](rust.md): safe `Matrix<T>` and zero-copy views, a `Workspace`
-  with BLAS and factorization objects, and NumPy-style free functions.
-- [C++ bindings](cpp.md): a header-only C++17 wrapper with LinearAlgebra-style
-  methods/factors and a NumPy-style `jabr::linalg` namespace.
+All bindings support Julia `LinearAlgebra`-style and NumPy-style APIs, with
+automatic Zig builds on any architecture: see the [Go](go/index.md),
+[Rust](rust/index.md) and [C++](cpp/index.md) guides.
 
 ## Reference
 

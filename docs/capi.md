@@ -8,7 +8,8 @@ Python package in `python/` wraps this ABI with a NumPy-style API; see the
 [Python guide](python/index.md). The TypeScript/JavaScript wrapper also uses
 this ABI for its native backend and ships a standalone WASI build for frontend
 code; see the [TypeScript guide](typescript/index.md). Ready-made wrappers are
-documented for [Go](go.md), [Rust](rust.md) and [C++](cpp.md).
+documented for [Go](go/index.md), [Rust](rust/index.md) and
+[C++](cpp/index.md).
 
 ```sh
 cd native
