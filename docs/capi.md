@@ -3,7 +3,7 @@
 `libjabr` exports the whole Zig API through a C ABI, so any language with a C
 FFI can call it: C, C++, Julia (this is how `Jabr.Zig` works), Python
 `ctypes`, R (through a small C bridge), Go, Rust, C#, Java/Kotlin, Swift,
-Fortran, TypeScript/JavaScript and others. The header is
+Fortran, F#, Mojo, TypeScript/JavaScript and others. The header is
 `native/include/jabr.h`, and the ABI version is 3 (`jabr_version()`). The
 Python package in `python/` wraps this ABI with a NumPy-style API, and the R
 package in `r/` wraps it with Julia `LinearAlgebra`-style and NumPy-style APIs;
@@ -13,7 +13,8 @@ ships a standalone WASI build for frontend code; see the
 [TypeScript guide](typescript/index.md). Ready-made wrappers are documented
 for [Go](go/index.md), [Rust](rust/index.md), [C++](cpp/index.md),
 [C#/.NET](csharp/index.md), [Java/Kotlin/JVM](java/index.md),
-[Swift](swift/index.md) and [Fortran](fortran/index.md).
+[Swift](swift/index.md), [Fortran](fortran/index.md), [F#](fsharp/index.md)
+and [Mojo](mojo/index.md).
 
 ```sh
 cd native
@@ -25,8 +26,9 @@ zig build c-example            # builds and runs examples/usage.c against the sh
 
 `-Dtypes=` selects which scalar type APIs are exported (`f16`, `f32`, `f64`,
 `f80`, `f128`, `c16`, `c32`, `c64`, `c80`, `c128`, or `all`); the default is
-`f32,f64`. `jabr_has_type(name)` reports whether a type is available in a
-given build.
+`f32,f64`. Language bindings request `all` scalar types by default when they
+automatically build `libjabr`. `jabr_has_type(name)` reports whether a type is
+available in a given build.
 
 The library links the system C library, so its worker threads are ordinary
 pthreads that coexist with the host's runtime. It installs no signal

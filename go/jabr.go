@@ -6,7 +6,7 @@
 // The package loads libjabr dynamically at runtime. By default it builds the
 // Zig project in the repository's native/ directory automatically with
 // `zig build lib` (like Jabr's Julia backend), using the scalar types in
-// JABR_TYPES (default f32,f64). Set JABR_LIB to an explicit libjabr path or
+// JABR_TYPES (default all). Set JABR_LIB to an explicit libjabr path or
 // JABR_ZIG/JABR_NATIVE_DIR to customize the build. Both float32/float64 and
 // complex64/complex128 are supported.
 package jabr
