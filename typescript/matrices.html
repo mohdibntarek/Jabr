@@ -1,0 +1,405 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Matrices and views — Jabr docs</title>
+<style>/* A technical-book look on a black page: serif prose, a masthead with the
+   language tabs and matrix rain, and a numbered contents rail. The page is
+   dark for both languages; only the accent colours follow the language. */
+:root { color-scheme: dark;
+  --paper:#0b0b0d; --paper-2:#151619; --ink:#e9e4d8; --ink-2:#a39d90; --rule:#26282d;
+  --accent:#f08a5d; --accent-2:#1d1713; --mast:#121317; --mast-ink:#efe9dc; --mast-dim:#8a8478;
+  --code:#151619; --serif:"Iowan Old Style","Charter","Bitstream Charter","Source Serif 4",
+  "Source Serif Pro",Georgia,serif; --sans:-apple-system,BlinkMacSystemFont,"Segoe UI",
+  "Inter",Helvetica,Arial,sans-serif; --mono:ui-monospace,"JetBrains Mono",SFMono-Regular,
+  Consolas,"Liberation Mono",monospace;
+  --hl-comment:#8a8478; --hl-string:#9fd39a; --hl-keyword:#f08a5d;
+  --hl-type:#e5b567; --hl-fn:#c3a6ff; --hl-number:#7cc4f0;
+  --hl-macro:#9fd39a; --hl-variable:#7cc4f0; }
+* { box-sizing:border-box; }
+html { font-size:110%; scroll-padding-top:1.5rem; }
+body { margin:0; background:var(--paper); color:var(--ink);
+  font:1.03125rem/1.7 var(--serif); -webkit-font-smoothing:antialiased; }
+a { color:var(--accent); text-decoration:underline; text-decoration-thickness:1px;
+  text-underline-offset:.18em; text-decoration-color:color-mix(in srgb, var(--accent) 40%, transparent); }
+a:hover { text-decoration-color:var(--accent); }
+
+/* Masthead */
+.mast { position:relative; overflow:hidden; background:var(--mast); color:var(--mast-ink); font-family:var(--sans); }
+/* Falling "digital rain" of matrix glyphs (green mixed with the language colour) behind the masthead, with a
+   dark radial glow over it so the centred title stays readable. */
+.mast-bg { position:absolute; inset:0; width:100%; height:100%; opacity:.55; pointer-events:none; }
+.mast::after { content:""; position:absolute; inset:0; pointer-events:none;
+  background:radial-gradient(ellipse 42% 75% at 50% 45%, var(--mast) 35%, transparent 100%); }
+/* A centred title block: wordmark, description (ending in the GitHub link)
+   and the language row. */
+.mast-inner { position:relative; z-index:1; max-width:77.5rem; margin:0 auto; padding:1.4rem 2rem 0;
+  display:flex; flex-direction:column; align-items:center; }
+.wordmark { display:flex; align-items:baseline; gap:.7rem; color:var(--mast-ink); text-decoration:none; }
+.wordmark .glyph { font:600 1.9rem/1 var(--serif); color:var(--rain, var(--accent)); }
+.wordmark .name { font:600 1.6rem/1 var(--serif); letter-spacing:.01em; }
+.lede { max-width:45rem; text-align:center; text-wrap:balance; margin:.9rem 0 0; font:1.08rem/1.6 var(--serif); color:var(--mast-ink); opacity:.88; }
+.lang-row { display:flex; align-items:flex-end; justify-content:center; gap:1.1rem; margin-top:1.6rem; }
+.lang-label { font-size:.72rem; font-weight:600; letter-spacing:.14em; text-transform:uppercase;
+  color:var(--mast-dim); padding-bottom:.7rem; }
+.repo { color:var(--mast-ink); white-space:nowrap; font-weight:600;
+  text-decoration-color:color-mix(in srgb, var(--mast-ink) 45%, transparent); }
+.repo:hover { color:#fff; text-decoration-color:#fff; }
+.repo svg { width:.95em; height:.95em; fill:currentColor; vertical-align:-.1em; margin-right:.3em; }
+.tabs { display:flex; gap:.35rem; flex-wrap:wrap; justify-content:center; }
+.tabs a { padding:.55rem 1.3rem .5rem; border-radius:.625rem .625rem 0 0; text-decoration:none;
+  font-weight:600; font-size:.92rem; color:var(--mast-dim); background:#24272d; }
+.tabs a:hover { color:var(--mast-ink); }
+.tabs a.active { background:var(--paper); color:var(--ink); box-shadow:inset 0 .1875rem 0 var(--tab); }
+.tabs a small { font-weight:400; opacity:.7; margin-left:.35rem; }
+/* Each tab carries its language's colour as a dot; the active tab also gets a
+   coloured top edge. */
+.tabs a::before { content:""; display:inline-block; width:.55em; height:.55em; border-radius:50%;
+  background:var(--tab); margin-right:.5em; vertical-align:.05em; opacity:.75; }
+.tabs a.active::before { opacity:1; }
+.tabs a:not(.active):hover { background:color-mix(in srgb, var(--tab) 22%, #24272d); }
+.tab-julia { --tab:#9461c4; }
+.tab-zig { --tab:#ff7a1f; }
+.tab-python { --tab:#4b8bbe; }
+.tab-typescript { --tab:#3178c6; }
+
+/* Per-language theme: Julia purple, Zig orange, Python blue. Only accents
+   change (links, chapter kicker, current page in the contents, callouts); the
+   black background is shared. --rain / --rain-head colour the masthead rain. */
+body.lang-julia { --accent:#b48ad6; --accent-2:#1e1726; --rain:#8a52c4; --rain-head:#e2ccf7; }
+body.lang-zig { --accent:#ff8a3d; --accent-2:#25170e; --rain:#ff7a1f; --rain-head:#ffe3cf; }
+body.lang-python { --accent:#7fb3f0; --accent-2:#121b28; --rain:#4b8bbe; --rain-head:#dbeafe; }
+body.lang-typescript { --accent:#6aa6f0; --accent-2:#101b2b; --rain:#3178c6; --rain-head:#dbeafe; }
+
+/* Page */
+/* Contents rail width and its gap to the text; the footer lines up with the text. */
+:root { --rail-w:15.625rem; --rail-gap:2rem; }
+.page { max-width:77.5rem; margin:0 auto; padding:3rem 2rem 2rem;
+  display:grid; grid-template-columns:var(--rail-w) minmax(0,1fr); gap:var(--rail-gap); }
+article { min-width:0; max-width:48.75rem; }
+.kicker { font:600 .75rem/1 var(--sans); letter-spacing:.14em; text-transform:uppercase;
+  color:var(--accent); margin-bottom:.8rem; }
+h1,h2,h3,h4 { font-family:var(--serif); font-weight:600; line-height:1.25; color:var(--ink); }
+h1 { font-size:2.6rem; margin:0 0 1.5rem; letter-spacing:-.015em; }
+h2 { font-size:1.65rem; margin:2.6rem 0 .8rem; padding-top:1.4rem; border-top:1px solid var(--rule); }
+h3 { font-size:1.25rem; margin:2rem 0 .5rem; }
+h4 { font-size:1.05rem; margin:1.6rem 0 .4rem; }
+p, li { hyphens:auto; }
+code { font:.82em var(--mono); background:var(--code); padding:.1em .32em; border-radius:.25rem; }
+pre { background:var(--code); border-left:3px solid var(--accent); border-radius:0 .375rem .375rem 0;
+  padding:1rem 1.2rem; overflow:auto; font-size:.95rem; line-height:1.55; margin:1.4rem 0; }
+pre code { background:transparent; padding:0; font-size:.82em; }
+table { border-collapse:collapse; width:100%; margin:1.6rem 0; font:.88rem/1.5 var(--sans); }
+th, td { text-align:left; }
+th { font-weight:600; padding:.5rem .7rem; border-bottom:2px solid var(--ink); }
+td { padding:.45rem .7rem; border-bottom:1px solid var(--rule); vertical-align:top; }
+blockquote { margin:1.6rem 0; padding:1rem 1.3rem; background:var(--accent-2);
+  border-radius:.375rem; font-size:.95rem; }
+blockquote p { margin:.25rem 0; }
+hr { border:0; border-top:1px solid var(--rule); margin:2.5rem 0; }
+
+/* Contents rail */
+.rail { position:sticky; top:1.5rem; align-self:start; max-height:calc(100vh - 3rem);
+  overflow:auto; font-family:var(--sans); font-size:1rem; }
+.rail summary { display:none; }
+.rail h2 { all:unset; display:block; font:600 .78rem/1 var(--sans); letter-spacing:.14em;
+  text-transform:uppercase; color:var(--ink-2); margin:0 0 .9rem; }
+.rail ol { list-style:none; margin:0; padding:0; }
+.rail .grp { font-size:.75rem; letter-spacing:.1em; text-transform:uppercase; color:var(--ink-2);
+  margin:1.1rem 0 .35rem; opacity:.8; }
+.rail li > a { display:flex; gap:.7rem; padding:.28rem 0; color:var(--ink); text-decoration:none; }
+.rail li > a .n { font:500 .85rem/1.75 var(--mono); color:var(--ink-2); min-width:1.6rem; }
+.rail li > a:hover { color:var(--accent); }
+.rail li.active > a { color:var(--accent); font-weight:600; }
+.rail li.active > a .n { color:var(--accent); }
+.rail .sections { margin:.15rem 0 .5rem 2.3rem; border-left:1px solid var(--rule);
+  padding-right:.75rem; }
+.rail .sections a { display:block; padding:.15rem 0 .15rem .8rem; color:var(--ink-2);
+  text-decoration:none; font-size:.92rem; overflow-wrap:anywhere; }
+.rail .sections a:hover { color:var(--accent); }
+.rail .burger { display:none; }
+.rail-panel { min-width:0; }
+
+/* Footer */
+.foot { max-width:77.5rem; margin:3rem auto 0; padding:0 2rem 3rem; font-family:var(--sans); }
+.pager { display:flex; justify-content:space-between; flex-wrap:wrap; gap:1rem; max-width:48.75rem; margin-left:calc(var(--rail-w) + var(--rail-gap)); }
+.pager a { display:block; width:fit-content; min-width:11.15rem; max-width:100%; padding:1rem 1.2rem; border:1px solid var(--rule); border-radius:.5rem;
+  text-decoration:none; color:var(--ink); background:var(--paper-2); }
+.pager a:hover { border-color:var(--accent); }
+.pager a small { display:block; font-size:.72rem; letter-spacing:.1em; text-transform:uppercase;
+  color:var(--ink-2); margin-bottom:.2rem; }
+.pager a span { font:600 1.05rem var(--serif); }
+.pager .next { margin-left:auto; text-align:right; }
+.colophon { max-width:48.75rem; margin-left:calc(var(--rail-w) + var(--rail-gap)); margin-top:2rem; padding-top:1rem; border-top:1px solid var(--rule);
+  display:flex; justify-content:space-between; gap:1rem; flex-wrap:wrap;
+  font-size:.8rem; color:var(--ink-2); }
+.colophon a { color:var(--ink-2); }
+
+.thread-controls { display:flex; gap:1rem; align-items:center; margin:1rem 0 1.25rem; flex-wrap:wrap;
+  font-family:var(--sans); }
+.thread-controls label { display:flex; gap:.45rem; align-items:center; font-weight:600; font-size:.88rem; }
+.thread-controls select { font:inherit; padding:.35rem .55rem; border-radius:6px; border:1px solid var(--rule);
+  background:var(--paper); color:var(--ink); }
+
+@media (max-width: 67.375em) {
+  body { font-size:.96875rem; }
+  .page { grid-template-columns:1fr; gap:0; padding-top:1.5rem; }
+  .pager, .colophon { margin-left:0; }
+  .rail { position:fixed; right:max(1rem, env(safe-area-inset-right));
+    top:max(1rem, env(safe-area-inset-top)); z-index:50; max-height:none;
+    overflow:visible; margin:0; padding:0; border:0; background:transparent; }
+  .rail summary { display:inline-flex; align-items:center; justify-content:center;
+    width:3.1rem; height:3.1rem; padding:0; border:1px solid var(--accent); border-radius:50%;
+    background:var(--accent); color:var(--paper); cursor:pointer; list-style:none;
+    box-shadow:0 .35rem 1rem rgba(0,0,0,.45); -webkit-tap-highlight-color:transparent; }
+  .rail summary::-webkit-details-marker { display:none; }
+  .rail summary:hover, .rail summary:focus-visible { filter:brightness(1.08); outline:2px solid var(--ink);
+    outline-offset:3px; }
+  .rail .rail-label { display:none; }
+  .rail .burger { display:inline-flex; flex-direction:column; justify-content:center; gap:.24rem;
+    width:1.15rem; height:.95rem; flex:none; }
+  .rail .burger span { display:block; width:100%; height:2px; border-radius:2px;
+    background:currentColor; transition:transform .18s ease, opacity .18s ease; }
+  .rail[open] .burger span:nth-child(1) { transform:translateY(.36rem) rotate(45deg); }
+  .rail[open] .burger span:nth-child(2) { opacity:0; }
+  .rail[open] .burger span:nth-child(3) { transform:translateY(-.36rem) rotate(-45deg); }
+  .rail-panel { position:absolute; right:0; top:calc(100% + .65rem);
+    width:min(20rem, calc(100vw - 2rem)); max-height:min(70vh, 34rem); overflow:auto;
+    overscroll-behavior:contain; padding:.9rem 1rem 1rem; border:1px solid var(--rule);
+    border-radius:.5rem; background:var(--paper); box-shadow:0 .75rem 2rem rgba(0,0,0,.45); }
+  .rail h2 { display:none; }
+  .lede { font-size:.95rem; }
+  .lang-row { flex-direction:column; align-items:center; gap:.5rem; }
+  .lang-label { padding-bottom:0; }
+  .mast-inner, .page, .foot { padding-left:1.1rem; padding-right:1.1rem; }
+  h1 { font-size:2rem; }
+}
+.hl-comment { color:var(--hl-comment); font-style:italic; }
+.hl-string { color:var(--hl-string); }
+.hl-keyword { color:var(--hl-keyword); font-weight:600; }
+.hl-type { color:var(--hl-type); }
+.hl-fn { color:var(--hl-fn); }
+.hl-number { color:var(--hl-number); }
+.hl-macro, .hl-builtin { color:var(--hl-macro); }
+.hl-variable, .hl-flag { color:var(--hl-variable); }
+</style>
+</head>
+<body class="lang-typescript">
+<header class="mast"><canvas class="mast-bg" aria-hidden="true"></canvas><div class="mast-inner">
+<a class="wordmark" href="overview.html"><span class="glyph">جبر</span><span class="name">Jabr</span></a>
+<p class="lede">A self-contained matrix algebra library, implemented independently in Julia and Zig with Python and TypeScript/JavaScript bindings. <a class="repo" href="https://github.com/mohdibntarek/Jabr"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg>Source on GitHub</a></p>
+<div class="lang-row"><span class="lang-label">Choose your language</span>
+<nav class="tabs" aria-label="Language"><a href="../julia/matrices.html" class="tab-julia" title="Read this in the Julia docs">Julia</a><a href="../zig/matrices.html" class="tab-zig" title="Read this in the Zig docs">Zig</a><a href="../python/arrays.html" class="tab-python" title="Read this in the Python docs">Python</a><a href="matrices.html" class="tab-typescript active" aria-current="true">TypeScript</a></nav>
+</div>
+</div></header>
+<div class="page">
+<details class="rail" open><summary aria-label="Contents"><span class="burger" aria-hidden="true"><span></span><span></span><span></span></span><span class="rail-label">Contents</span></summary>
+<div class="rail-panel">
+<h2>TypeScript contents</h2><ol>
+<li><a href="overview.html"><span class="n">01</span><span>Overview</span></a></li>
+<li><a href="index.html"><span class="n">02</span><span>Quick start</span></a></li>
+<li class="grp">Core API</li>
+<li class="active"><a href="matrices.html" aria-current="page"><span class="n">03</span><span>Matrices and views</span></a><div class="sections"><a href="#dense-matrices">Dense matrices</a><a href="#numpy-style-arrays">NumPy-style arrays</a><a href="#lazy-views">Lazy views</a><a href="#vectors">Vectors</a><a href="#packed-matrices">Packed matrices</a></div></li>
+<li><a href="operations.html"><span class="n">04</span><span>Operations</span></a></li>
+<li><a href="numpy.html"><span class="n">05</span><span>NumPy API</span></a></li>
+<li><a href="factorizations.html"><span class="n">06</span><span>Dense factorizations</span></a></li>
+<li class="grp">Reference</li>
+<li><a href="blas.html"><span class="n">07</span><span>Jabr.BLAS</span></a></li>
+<li class="grp">Example</li>
+<li><a href="examples.html"><span class="n">08</span><span>Full example</span></a></li>
+<li class="grp">Appendix: project reference</li>
+<li><a href="capi.html"><span class="n">A</span><span>C ABI</span></a></li>
+<li><a href="architecture.html"><span class="n">B</span><span>Architecture</span></a></li>
+<li><a href="kernel-design.html"><span class="n">C</span><span>Kernel design</span></a></li>
+<li><a href="benchmarking.html"><span class="n">D</span><span>Benchmarking</span></a></li>
+</ol></div></details>
+<article>
+<div class="kicker">TypeScript · Chapter 03</div>
+<div class="markdown"><h1 id="matrices-views-and-vectors">Matrices, views and vectors</h1>
+<h2 id="dense-matrices">Dense matrices</h2>
+<p>Create row- or column-major dense matrices through the loaded <code>jabr</code> instance so they are attached to its kernels:</p>
+<pre><code class="language-js"><span class="hl-keyword">const</span> R = jabr.<span class="hl-fn">rowMajor</span>([[<span class="hl-number">1</span>, <span class="hl-number">2</span>, <span class="hl-number">3</span>], [<span class="hl-number">4</span>, <span class="hl-number">5</span>, <span class="hl-number">6</span>]]); <span class="hl-comment">// 2×3 row-major</span>
+<span class="hl-keyword">const</span> C = jabr.<span class="hl-fn">colMajor</span>([[<span class="hl-number">1</span>, <span class="hl-number">2</span>, <span class="hl-number">3</span>], [<span class="hl-number">4</span>, <span class="hl-number">5</span>, <span class="hl-number">6</span>]]); <span class="hl-comment">// 2×3 column-major</span></code></pre>
+<p>The <code>RowMajorMatrix</code> and <code>ColMajorMatrix</code> classes are also exported; the factories accept the same inputs and attach the matrix to the instance. Matrices are 0-based: <code>A.get&#40;i, j&#41;</code> / <code>A.set&#40;i, j, value&#41;</code> use JavaScript indexing. <code>shape</code>, <code>rows</code>, <code>cols</code>, <code>dtype</code>, <code>layout</code> &#40;<code>0</code> row / <code>1</code> column&#41;, <code>ld</code> and <code>storage&#40;&#41;</code> are available.</p>
+<h3 id="constructors-and-flat-buffers">Constructors and flat buffers</h3>
+<pre><code class="language-js"><span class="hl-comment">// Allocate a zero-filled matrix.</span>
+<span class="hl-keyword">const</span> Z = jabr.<span class="hl-fn">zeros</span>(<span class="hl-number">3</span>, <span class="hl-number">4</span>, { dtype: <span class="hl-string">&quot;f64&quot;</span>, layout: <span class="hl-string">&quot;row&quot;</span> });
+<span class="hl-keyword">const</span> I = jabr.<span class="hl-fn">eye</span>(<span class="hl-number">3</span>);
+<span class="hl-keyword">const</span> O = jabr.<span class="hl-fn">ones</span>(<span class="hl-number">2</span>, <span class="hl-number">2</span>);
+
+<span class="hl-comment">// Wrap a typed array without copying. A padded leading dimension (`ld`) is</span>
+<span class="hl-comment">// supported; the buffer must contain (rows-1)*ld + cols elements for row-major</span>
+<span class="hl-comment">// or (cols-1)*ld + rows for column-major.</span>
+<span class="hl-keyword">const</span> buf = <span class="hl-keyword">new</span> <span class="hl-builtin">Float64Array</span>([
+  <span class="hl-number">1</span>, <span class="hl-number">2</span>, <span class="hl-number">3</span>, <span class="hl-number">0</span>, <span class="hl-comment">// row 1, padding at index 3</span>
+  <span class="hl-number">4</span>, <span class="hl-number">5</span>, <span class="hl-number">6</span>,    <span class="hl-comment">// row 2</span>
+]);
+<span class="hl-keyword">const</span> P = jabr.<span class="hl-fn">rowMajor</span>(buf, <span class="hl-number">2</span>, <span class="hl-number">3</span>, { ld: <span class="hl-number">4</span> });
+P.<span class="hl-fn">storage</span>().buffer === buf.buffer; <span class="hl-comment">// true (no copy)</span>
+P.<span class="hl-keyword">get</span>(<span class="hl-number">1</span>, <span class="hl-number">0</span>); <span class="hl-comment">// 4</span>
+
+<span class="hl-comment">// Column-major 2×3 matrix with ld = 3.</span>
+<span class="hl-keyword">const</span> cbuf = <span class="hl-keyword">new</span> <span class="hl-builtin">Float64Array</span>([<span class="hl-number">1</span>, <span class="hl-number">4</span>, <span class="hl-number">0</span>, <span class="hl-number">2</span>, <span class="hl-number">5</span>, <span class="hl-number">0</span>, <span class="hl-number">3</span>, <span class="hl-number">6</span>]);
+<span class="hl-keyword">const</span> CP = jabr.<span class="hl-fn">colMajor</span>(cbuf, <span class="hl-number">2</span>, <span class="hl-number">3</span>, { ld: <span class="hl-number">3</span> });
+
+<span class="hl-comment">// Pass { copy: true } to copy a flat typed array instead of wrapping it.</span>
+<span class="hl-keyword">const</span> copy = jabr.<span class="hl-fn">rowMajor</span>(buf, <span class="hl-number">2</span>, <span class="hl-number">3</span>, { ld: <span class="hl-number">4</span>, copy: <span class="hl-keyword">true</span> });</code></pre>
+<p>Nested arrays are copied into tightly packed storage; typed arrays are wrapped zero-copy unless <code>copy: true</code> &#40;or a dtype conversion is required&#41;. <code>jabr.matrix&#40;source, &#123; layout: &quot;col&quot;, dtype: &quot;f32&quot; &#125;&#41;</code> is a shorthand that accepts nested arrays, typed arrays, or <code>&#123; data, rows, cols, ld &#125;</code> objects. <code>storage&#40;&#41;</code> returns a view of the stored span including padding slots; <code>toArray&#40;&#41;</code> returns nested JavaScript arrays; <code>toTypedArray&#40;&#41;</code> returns a tightly packed row-major copy; <code>copy&#40;&#41;</code> returns a fresh dense matrix in the same layout.</p>
+<h3 id="element-types">Element types</h3>
+<table><tr><th align="right"><code>dtype</code></th><th align="right">JS storage</th><th align="right">Components per element</th></tr><tr><td align="right"><code>f32</code></td><td align="right"><code>Float32Array</code></td><td align="right">1</td></tr><tr><td align="right"><code>f64</code></td><td align="right"><code>Float64Array</code> &#40;default&#41;</td><td align="right">1</td></tr><tr><td align="right"><code>c32</code></td><td align="right"><code>Float32Array</code>, <code>&#91;re, im&#93;</code> interleaved</td><td align="right">2</td></tr><tr><td align="right"><code>c64</code></td><td align="right"><code>Float64Array</code>, <code>&#91;re, im&#93;</code> interleaved</td><td align="right">2</td></tr></table>
+<p>For complex matrices, <code>get&#40;&#41;</code> returns <code>&#123; re, im &#125;</code>; <code>set&#40;&#41;</code> accepts a <code>&#123; re, im &#125;</code> object, a <code>&#91;re, im&#93;</code> pair, or a real number. Complex kernels are included in the default build &#40;<code>-Dtypes&#61;all</code>, matching the Python wrapper&#41;; <code>JABR_TYPES</code> can restrict the build, and <code>jabr.hasType&#40;tag&#41;</code> checks what the loaded WASM/native library exports. Mixed element types in an operation promote <code>f32</code> &#43; <code>f64</code> to <code>f64</code> and real &#43; complex to <code>c32</code>/<code>c64</code>.</p>
+<h2 id="numpy-style-arrays">NumPy-style arrays</h2>
+<p>The instance exposes a NumPy-style namespace at <code>jabr.numpy</code> &#40;alias <code>jabr.np</code>&#41; and common creation helpers directly on the instance &#40;<code>jabr.array</code>, <code>jabr.asarray</code>&#41;. A 2-D array is a <code>JabrMatrix</code> &#40;exported as the type/runtime alias <code>ndarray</code>&#41;, and a 1-D array is a <code>JabrVector</code>; both carry <code>shape</code>, <code>ndim</code>, <code>size</code>, <code>dtype</code>, <code>tolist&#40;&#41;</code>/<code>toArray&#40;&#41;</code>, <code>astype&#40;dtype&#41;</code>, <code>copy&#40;&#41;</code> and <code>storage&#40;&#41;</code>.</p>
+<pre><code class="language-js"><span class="hl-keyword">const</span> np = jabr.numpy;
+<span class="hl-keyword">const</span> A = np.<span class="hl-fn">array</span>([[<span class="hl-number">1</span>, <span class="hl-number">2</span>], [<span class="hl-number">3</span>, <span class="hl-number">4</span>]]);      <span class="hl-comment">// copies (NumPy array semantics)</span>
+<span class="hl-keyword">const</span> B = np.<span class="hl-fn">asarray</span>(A);                   <span class="hl-comment">// shares memory</span>
+<span class="hl-keyword">const</span> C = np.<span class="hl-fn">asarray</span>(<span class="hl-keyword">new</span> <span class="hl-builtin">Float64Array</span>([<span class="hl-number">1</span>, <span class="hl-number">2</span>, <span class="hl-number">3</span>])); <span class="hl-comment">// zero-copy 1-D f64</span>
+A.T.<span class="hl-fn">toArray</span>();                             <span class="hl-comment">// transpose view</span>
+A.H.<span class="hl-fn">toArray</span>();                             <span class="hl-comment">// conjugate transpose view</span>
+np.<span class="hl-fn">asarray</span>(A, { dtype: <span class="hl-string">&quot;f32&quot;</span> }).dtype;     <span class="hl-comment">// &quot;f32&quot;</span>
+<span class="hl-keyword">const</span> v = np.<span class="hl-fn">array</span>([<span class="hl-number">1</span>, <span class="hl-number">2</span>]);                <span class="hl-comment">// 1-D JabrVector</span>
+v.<span class="hl-fn">dot</span>(A);                                  <span class="hl-comment">// NumPy matmul; A.dot(v) also works</span>
+np.<span class="hl-fn">transpose</span>(A).<span class="hl-fn">toArray</span>();                 <span class="hl-comment">// [[1, 3], [2, 4]]</span>
+np.<span class="hl-fn">conj</span>(A).<span class="hl-fn">toArray</span>();                      <span class="hl-comment">// elementwise conjugate copy</span>
+np.<span class="hl-fn">reshape</span>(np.<span class="hl-fn">arange</span>(<span class="hl-number">4</span>), <span class="hl-number">2</span>, <span class="hl-number">2</span>).<span class="hl-fn">toArray</span>();  <span class="hl-comment">// [[0, 1], [2, 3]]</span>
+np.<span class="hl-fn">ravel</span>(A).<span class="hl-fn">toArray</span>();                     <span class="hl-comment">// [1, 2, 3, 4]</span></code></pre>
+<p><code>np.array&#40;obj, &#123; dtype, copy, order &#125;&#41;</code> and <code>np.asarray&#40;obj, &#123; dtype, copy, order &#125;&#41;</code> accept nested arrays, typed arrays, <code>JabrMatrix</code>/<code>JabrVector</code> and matrix views. <code>order: &quot;F&quot;</code>/<code>&quot;col&quot;</code> constructs column-major storage; <code>order: &quot;C&quot;</code>/<code>&quot;row&quot;</code> is the default for nested arrays. <code>ndarray</code> methods <code>T</code>, <code>H</code>, <code>dot</code>, <code>matmul</code>, <code>tolist</code>, <code>astype</code>, <code>ravel</code>, <code>flatten</code> and <code>conjugate</code> are available on every dense matrix view and vector as well.</p>
+<h2 id="lazy-views">Lazy views</h2>
+<p>Views share the underlying buffer and never copy:</p>
+<pre><code class="language-js"><span class="hl-keyword">const</span> A = jabr.<span class="hl-fn">rowMajor</span>([[<span class="hl-number">1</span>, <span class="hl-number">2</span>], [<span class="hl-number">3</span>, <span class="hl-number">4</span>]]);
+
+A.<span class="hl-fn">transpose</span>().<span class="hl-fn">toArray</span>(); <span class="hl-comment">// [[1, 3], [2, 4]]</span>
+A.<span class="hl-fn">adjoint</span>().<span class="hl-fn">toArray</span>();   <span class="hl-comment">// conjugate transpose (same for real)</span>
+A.<span class="hl-fn">conj</span>().<span class="hl-fn">toArray</span>();      <span class="hl-comment">// elementwise conjugate</span>
+jabr.<span class="hl-fn">lower</span>(A).<span class="hl-fn">toArray</span>(); <span class="hl-comment">// [[1, 0], [3, 4]]</span>
+jabr.<span class="hl-fn">upper</span>(A).<span class="hl-fn">toArray</span>(); <span class="hl-comment">// [[1, 2], [0, 4]]</span>
+jabr.<span class="hl-fn">unitlower</span>(A);       <span class="hl-comment">// unit diagonal implied</span>
+jabr.<span class="hl-fn">unitupper</span>(A);
+
+<span class="hl-keyword">const</span> S = jabr.<span class="hl-fn">symmetric</span>(A, <span class="hl-string">&quot;U&quot;</span>);  <span class="hl-comment">// read only A's upper triangle</span>
+<span class="hl-keyword">const</span> H = jabr.<span class="hl-fn">hermitian</span>(A, <span class="hl-string">&quot;L&quot;</span>);  <span class="hl-comment">// Hermitian view, real diagonal</span></code></pre>
+<p><code>transpose&#40;&#41;</code>, <code>adjoint&#40;&#41;</code> and <code>conj&#40;&#41;</code> compose lazily and are passed as C ABI flags where possible. <code>lower&#40;&#41;</code>/<code>upper&#40;&#41;</code> and their <code>unit</code> forms produce triangular views usable by products, solves and <code>trmm</code>/<code>trsm</code>. <code>symmetric&#40;&#41;</code> and <code>hermitian&#40;&#41;</code> take <code>&quot;U&quot;</code>/<code>&quot;L&quot;</code> &#40;or a boolean, default upper&#41; and read only the selected triangle; the other triangle is mirrored &#40;conjugated for Hermitian views&#41;. Views support <code>get</code>, <code>set</code>, <code>toArray</code>, <code>copy</code> &#40;materializes a dense matrix&#41;, and all operations accept them wherever a matrix is accepted.</p>
+<h2 id="vectors">Vectors</h2>
+<pre><code class="language-js"><span class="hl-keyword">const</span> x = jabr.<span class="hl-fn">vector</span>([<span class="hl-number">1</span>, <span class="hl-number">2</span>, <span class="hl-number">3</span>]);            <span class="hl-comment">// f64</span>
+<span class="hl-keyword">const</span> f = jabr.<span class="hl-fn">vector</span>(<span class="hl-keyword">new</span> <span class="hl-builtin">Float32Array</span>(<span class="hl-number">4</span>), { dtype: <span class="hl-string">&quot;f32&quot;</span> });
+x.<span class="hl-keyword">get</span>(<span class="hl-number">1</span>);            <span class="hl-comment">// 2</span>
+x.<span class="hl-keyword">set</span>(<span class="hl-number">1</span>, <span class="hl-number">5</span>);
+x.<span class="hl-fn">toArray</span>();         <span class="hl-comment">// [1, 5, 3]</span>
+x.length;            <span class="hl-comment">// 3</span></code></pre>
+<p>Vectors work with <code>A.mul&#40;x&#41;</code>, <code>A.ldiv&#40;x&#41;</code>, <code>A.rdiv&#40;x&#41;</code>, <code>jabr.mul&#40;A, x&#41;</code>, factor <code>.solve&#40;x&#41;</code> and BLAS level-1/2 methods. A plain JavaScript array or typed array of numbers is accepted as a vector in those places too. Vectors store a contiguous typed array with <code>dtype</code> and support complex <code>&#123; re, im &#125;</code> entries.</p>
+<h2 id="packed-matrices">Packed matrices</h2>
+<p>Packed matrices store one triangle of an <code>n × n</code> matrix in <code>n&#40;n&#43;1&#41;/2</code> column-packed BLAS order:</p>
+<pre><code class="language-js"><span class="hl-keyword">import</span> { packedLength } <span class="hl-keyword">from</span> <span class="hl-string">&quot;jabr-wasi&quot;</span>;
+
+<span class="hl-keyword">const</span> P = jabr.<span class="hl-fn">packedSymmetric</span>([[<span class="hl-number">4</span>, <span class="hl-number">1</span>], [<span class="hl-number">1</span>, <span class="hl-number">3</span>]], { uplo: <span class="hl-string">&quot;L&quot;</span> });
+<span class="hl-keyword">const</span> H = jabr.<span class="hl-fn">packedHermitian</span>([[<span class="hl-number">2</span>, { re: <span class="hl-number">1</span>, im: <span class="hl-number">1</span> }], [{ re: <span class="hl-number">1</span>, im: -<span class="hl-number">1</span> }, <span class="hl-number">3</span>]], {
+  dtype: <span class="hl-string">&quot;c64&quot;</span>,
+  uplo: <span class="hl-string">&quot;U&quot;</span>,
+});
+<span class="hl-keyword">const</span> T = jabr.<span class="hl-fn">packedTriangular</span>([[<span class="hl-number">1</span>, <span class="hl-number">2</span>], [<span class="hl-number">0</span>, <span class="hl-number">3</span>]], { uplo: <span class="hl-string">&quot;U&quot;</span> });
+<span class="hl-keyword">const</span> U = jabr.<span class="hl-fn">packedTriangular</span>([[<span class="hl-number">1</span>, <span class="hl-number">2</span>], [<span class="hl-number">0</span>, <span class="hl-number">3</span>]], { uplo: <span class="hl-string">&quot;U&quot;</span>, unit: <span class="hl-keyword">true</span> });
+
+<span class="hl-fn">packedLength</span>(<span class="hl-number">2</span>);          <span class="hl-comment">// 3</span>
+P.<span class="hl-fn">storage</span>().length;       <span class="hl-comment">// 3</span>
+P.<span class="hl-fn">toArray</span>();              <span class="hl-comment">// [[4, 1], [1, 3]]</span>
+P.<span class="hl-keyword">get</span>(<span class="hl-number">1</span>, <span class="hl-number">0</span>);              <span class="hl-comment">// mirrored from the stored triangle</span></code></pre>
+<p>The constructors accept nested arrays, a flat typed array with <code>n</code>, or an existing packed matrix. <code>PackedSymmetric</code>, <code>PackedHermitian</code> and <code>PackedTriangular</code> are exported classes; the instance factories are <code>jabr.packedSymmetric</code>, <code>jabr.packedHermitian</code> and <code>jabr.packedTriangular</code>. Reading outside the stored triangle mirrors &#40;and conjugates for Hermitian&#41;; writing outside it throws. <code>toMatrix&#40;&#41;</code> materializes a dense column-major matrix &#40;<code>copy&#40;&#41;</code> does the same for operations&#41;.</p>
+<p><code>jabr.rankUpdate&#40;P, x, alpha&#41;</code> updates the stored triangle in place with a rank-1 update <code>P &#43;&#61; alpha x xᵀ</code> &#40;or <code>x xᴴ</code> for Hermitian&#41; using BLAS SPR/HPR; <code>P.mul&#40;B&#41;</code> and <code>A.mul&#40;P&#41;</code> multiply by a dense matrix or vector. Pass a second vector <code>rankUpdate&#40;P, x, y, alpha&#41;</code> for the rank-2 update SPR2/HPR2, or use <code>&#123; alpha &#125;</code> as the options argument:</p>
+<pre><code class="language-js">jabr.<span class="hl-fn">rankUpdate</span>(P, [<span class="hl-number">1</span>, <span class="hl-number">2</span>]);              <span class="hl-comment">// P += x x^T</span>
+jabr.<span class="hl-fn">rankUpdate</span>(P, [<span class="hl-number">1</span>, <span class="hl-number">2</span>], [<span class="hl-number">2</span>, <span class="hl-number">1</span>], <span class="hl-number">0.5</span>); <span class="hl-comment">// P += 0.5 (x y^T + y x^T)</span>
+jabr.<span class="hl-fn">rankUpdate</span>(P, [<span class="hl-number">1</span>, <span class="hl-number">2</span>], { alpha: <span class="hl-number">1</span> });</code></pre>
+<p>Packed matrices can be passed to <code>mul</code>, <code>ldiv</code>, <code>rdiv</code> and BLAS functions; where a packed kernel is not available they materialize the dense matrix.</p>
+</div>
+
+</article>
+</div>
+<footer class="foot">
+<nav class="pager" aria-label="Chapters">
+<a class="prev" href="index.html"><small>← Previous · 02</small><span>Quick start</span></a>
+<a class="next" href="operations.html"><small>Next · 04 →</small><span>Operations</span></a>
+</nav>
+<div class="colophon"><span>Jabr — matrix algebra, implemented independently in Julia and Zig, with Python and TypeScript/JavaScript bindings.</span><a href="https://github.com/mohdibntarek/Jabr/blob/main/docs/typescript/matrices.md">View this page's source on GitHub ↗</a></div>
+</footer>
+<script>
+(function () {
+  const c = document.querySelector(".mast-bg");
+  if (!c || !c.getContext) return;
+  const ctx = c.getContext("2d");
+  const glyphs = "0123456789012345678901234567890.+-×=λΣ∂√[]()";
+  const bg = getComputedStyle(document.documentElement).getPropertyValue("--mast").trim() || "#17191d";
+  const css = getComputedStyle(document.body);
+  // Each column falls in either the classic Matrix green or the language colour.
+  const palette = ["#22e36b", css.getPropertyValue("--rain").trim() || "#22e36b"];
+  const head = css.getPropertyValue("--rain-head").trim() || "#d8ffe4";
+  const fs = 16.5;
+  let w = 0, h = 0, drops = [], speeds = [], colors = [], last = 0;
+  const pick = () => glyphs[Math.floor(Math.random() * glyphs.length)];
+  function resize() {
+    const dpr = window.devicePixelRatio || 1;
+    w = c.clientWidth; h = c.clientHeight;
+    c.width = w * dpr; c.height = h * dpr;
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.font = fs + "px ui-monospace, monospace";
+    ctx.textBaseline = "top";
+    const n = Math.ceil(w / fs);
+    drops = Array.from({ length: n }, () => Math.random() * -h / fs);
+    speeds = Array.from({ length: n }, () => 0.35 + Math.random() * 0.65);
+    colors = Array.from({ length: n }, () => palette[Math.random() < 0.5 ? 0 : 1]);
+    ctx.fillStyle = bg; ctx.fillRect(0, 0, w, h);
+  }
+  function step() {
+    ctx.globalAlpha = 0.09; ctx.fillStyle = bg; ctx.fillRect(0, 0, w, h);
+    ctx.globalAlpha = 1;
+    for (let i = 0; i < drops.length; i++) {
+      const prev = Math.floor(drops[i]);
+      drops[i] += speeds[i];
+      const row = Math.floor(drops[i]);
+      if (row === prev) continue;
+      const x = i * fs;
+      if (prev >= 0) {            // settle the old head into the green trail
+        ctx.fillStyle = bg; ctx.fillRect(x, prev * fs, fs, fs);
+        ctx.fillStyle = colors[i]; ctx.fillText(pick(), x, prev * fs);
+      }
+      if (row >= 0) { ctx.fillStyle = head; ctx.fillText(pick(), x, row * fs); }
+      if (row * fs > h && Math.random() > 0.95) drops[i] = Math.random() * -8;
+    }
+  }
+  function frame(t) {
+    if (t - last > 50) { step(); last = t; }
+    requestAnimationFrame(frame);
+  }
+  resize();
+  let timer;
+  addEventListener("resize", () => { clearTimeout(timer); timer = setTimeout(resize, 150); });
+  if (matchMedia("(prefers-reduced-motion: reduce)").matches) {
+    for (let k = 0; k < 120; k++) step();
+  } else {
+    requestAnimationFrame(frame);
+  }
+})();
+</script>
+<script>
+(function() {
+  const rail = document.querySelector("details.rail");
+  if (!rail) return;
+  const mobile = matchMedia("(max-width: 67.375em)");
+  if (mobile.matches) rail.open = false;
+  // Only collapse the rail on narrow screens, where it is a floating menu.
+  // On desktop it is the always-visible sidebar; clicks in the article or TOC
+  // must not set details.open=false (which hides the sidebar entirely).
+  const close = () => { if (mobile.matches) rail.open = false; };
+  document.addEventListener("click", (event) => {
+    if (rail.open && !rail.contains(event.target)) close();
+  });
+  document.addEventListener("keydown", (event) => {
+    if (event.key === "Escape" && rail.open) { close(); rail.querySelector("summary")?.focus(); }
+  });
+  rail.querySelectorAll(".rail-panel a").forEach((link) => link.addEventListener("click", close));
+  const sync = () => { rail.open = !mobile.matches; };
+  if (mobile.addEventListener) mobile.addEventListener("change", sync);
+  else if (mobile.addListener) mobile.addListener(sync);
+})();
+</script>
+</body>
+</html>
