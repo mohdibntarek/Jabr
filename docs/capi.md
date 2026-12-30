@@ -2,14 +2,18 @@
 
 `libjabr` exports the whole Zig API through a C ABI, so any language with a C
 FFI can call it: C, C++, Julia (this is how `Jabr.Zig` works), Python
-`ctypes`, Rust and others. The header is `native/include/jabr.h`, and the ABI
-version is 3 (`jabr_version()`). The Python package in `python/` wraps this
-ABI with a NumPy-style API; see the [Python guide](python/index.md).
+`ctypes`, Rust, TypeScript/JavaScript and others. The header is
+`native/include/jabr.h`, and the ABI version is 3 (`jabr_version()`). The
+Python package in `python/` wraps this ABI with a NumPy-style API; see the
+[Python guide](python/index.md). The TypeScript/JavaScript wrapper also uses
+this ABI for its native backend and ships a standalone WASI build for frontend
+code; see the [TypeScript guide](typescript/index.md).
 
 ```sh
 cd native
 zig build lib                  # f32 and f64 only; zig-out/lib/libjabr.* and zig-out/include/jabr.h
 zig build lib -Dtypes=all      # all scalar types (or a comma-separated tag list)
+zig build wasi                 # standalone wasm32-wasi module: zig-out/lib/jabr.wasm
 zig build c-example            # builds and runs examples/usage.c against the shared library
 ```
 
@@ -21,6 +25,12 @@ given build.
 The library links the system C library, so its worker threads are ordinary
 pthreads that coexist with the host's runtime. It installs no signal
 handlers.
+
+`zig build wasi` compiles the same C ABI to a single-threaded, import-free
+`wasm32-wasi` module (`jabr.wasm`) for the TypeScript/JavaScript frontend. It
+exports the same `jabr_<t>_*` functions plus `jabr_wasm_alloc(size)` and
+`jabr_wasm_free(ptr, size)` for allocating caller buffers in the module's
+linear memory. The native shared library keeps the same ABI version 3.
 
 ## Conventions
 

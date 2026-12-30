@@ -1,0 +1,5 @@
+node_modules/
+typescript/dist/
+docs/site/
+native/
+package-lock.json

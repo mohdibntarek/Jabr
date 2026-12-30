@@ -1,0 +1,3684 @@
+/** High-level Julia-like interface to Jabr (matrices, operations, BLAS, factorizations). */
+
+import {
+  ABI,
+  type Arg,
+  type CallOptions,
+  type NativeRuntime,
+  type Runtime,
+  type WasmExports,
+  type WasmRuntime,
+} from "./abi.js";
+import {
+  JabrError,
+  InvalidArgument,
+  InvalidThreadCount,
+  DimensionMismatch,
+  SingularError,
+  PosDefError,
+  checkStatus,
+  errorFromStatus,
+} from "./errors.js";
+import {
+  type Complex,
+  type Dtype,
+  type LayoutCode,
+  type LayoutName,
+  type MatRef,
+  type RealDtype,
+  type RealTypedArray,
+  type ScalarValue,
+  type VecRef,
+  absScalar,
+  addScalar,
+  componentBytes,
+  components,
+  conjValue,
+  divScalar,
+  elementBytes,
+  isComplex,
+  isComplexValue,
+  isOneScalar,
+  isZeroScalar,
+  mulScalar,
+  negScalar,
+  normalizeDiag,
+  normalizeOp,
+  normalizeSide,
+  normalizeUplo,
+  promoteDtype,
+  readScalarAt,
+  realBytes,
+  realDtype,
+  spanElements,
+  subScalar,
+  toComplex,
+  typedArrayFor,
+  validateShape,
+  writeScalarAt,
+} from "./types.js";
+import {
+  type DenseInfo,
+  type JabrOwner,
+  type MatrixLike,
+  type MatrixOptions,
+  type SymInfo,
+  type TriInfo,
+  ColMajorMatrix,
+  JabrMatrix,
+  JabrVector,
+  RowMajorMatrix,
+  SymmetricView,
+  TriangularView,
+  allocateMatrix,
+  allocateVector,
+  copyAsDtypeMatrix,
+  copyAsDtypeVector,
+  isJabrVector,
+  isMatrixLike,
+  makeOpView,
+  materializeMatrixLike,
+  matrixFromFlat,
+  matrixFromNested,
+  OpView,
+} from "./matrix.js";
+import { createBLAS, type BLAS } from "./blas.js";
+import { computeNorm, createNumpy, type NumpyAPI } from "./numpy.js";
+import {
+  PackedMatrix,
+  PackedSymmetric,
+  PackedHermitian,
+  PackedTriangular,
+  isPacked,
+  rankUpdate as packedRankUpdate,
+} from "./packed.js";
+
+declare const __dirname: string | undefined;
+
+function moduleBaseUrl(): URL | undefined {
+  try {
+    const meta = import.meta as any;
+    if (meta && typeof meta.url === "string" && meta.url) return new URL(".", meta.url);
+  } catch {
+    // not ESM
+  }
+  if (typeof __dirname === "string") {
+    let p = __dirname.replace(/\\/g, "/");
+    if (/^[A-Za-z]:\//.test(p)) p = "/" + p;
+    else if (!p.startsWith("/")) p = "/" + p;
+    const encoded = p
+      .split("/")
+      .map((seg, i) => (i === 0 ? "" : encodeURIComponent(seg)))
+      .join("/");
+    try {
+      return new URL("file://" + encoded + "/");
+    } catch {
+      return undefined;
+    }
+  }
+  return undefined;
+}
+
+async function fileUrlToPath(url: URL | string): Promise<string> {
+  const u = typeof url === "string" ? new URL(url) : url;
+  if (u.protocol === "file:") {
+    try {
+      const spec = "node:url";
+      const urlMod = await import(/* @vite-ignore */ spec);
+      if (urlMod && typeof urlMod.fileURLToPath === "function") return urlMod.fileURLToPath(u);
+    } catch {
+      // fall through to manual decoding
+    }
+  }
+  let p = decodeURIComponent(u.pathname);
+  if (/^\/[A-Za-z]:\//.test(p)) p = p.slice(1);
+  return p;
+}
+
+export interface LoadOptions {
+  /** Load the WASI module for frontend/any-JS use, or the native C ABI for backend use. */
+  target?: "frontend" | "backend" | "auto";
+  /** Alias for `target`. */
+  mode?: "frontend" | "backend" | "auto";
+  /** Backend shared library path (`libjabr.so`, `.dylib`, `.dll`); defaults to JABR_LIB or auto-discovery. */
+  library?: string;
+  /** Frontend WASM bytes/URL/Response/module; defaults to the bundled `jabr.wasm`. */
+  wasm?: Uint8Array | ArrayBuffer | WebAssembly.Module | Response | URL | string;
+  /** Also accept a pre-instantiated WebAssembly instance (frontend only). */
+  instance?: WebAssembly.Instance;
+  /** Default thread count used by BLAS-3 calls (default 1). */
+  threads?: number;
+  /** Maximum cached workspace threads (grows automatically when `threads` rises). */
+  maxThreads?: number;
+  /** Build libjabr with Zig automatically in backend mode if it is missing (default true). */
+  autoBuild?: boolean;
+  /** Zig executable for automatic native/WASM builds (default `zig` or JABR_ZIG). */
+  zig?: string;
+  /** Comma-separated scalar type list passed to `zig build` (default `all`). */
+  types?: string;
+  /** Koffi-compatible FFI override (reserved for custom backends). */
+  ffi?: unknown;
+}
+
+export interface OperationOptions {
+  threads?: number;
+  ws?: Workspace;
+  check?: boolean;
+  upper?: boolean;
+  uplo?: "U" | "L" | string | boolean;
+  pivot?: boolean;
+  full?: boolean;
+  herm?: boolean;
+}
+
+export interface WorkspaceLike {
+  dtype: Dtype;
+  maxThreads: number;
+  readonly closed: boolean;
+  _handle(): any;
+}
+
+export class Workspace implements WorkspaceLike {
+  readonly dtype: Dtype;
+  readonly maxThreads: number;
+  private handle: any;
+  private _closed = false;
+  private owner: Jabr;
+
+  constructor(owner: Jabr, dtype: Dtype, maxThreads = 1) {
+    if (!Number.isInteger(maxThreads) || maxThreads < 1) {
+      throw new RangeError("maxThreads must be a positive integer");
+    }
+    if (!owner._abi.hasType(dtype)) {
+      throw new InvalidArgument(`libjabr was not compiled with scalar type ${dtype}`);
+    }
+    this.owner = owner;
+    this.dtype = dtype;
+    this.maxThreads = maxThreads;
+    this.handle = owner._abi.workspaceCreate(dtype, maxThreads);
+  }
+
+  get closed(): boolean {
+    return this._closed;
+  }
+
+  _handle(): any {
+    if (this._closed) throw new InvalidArgument("workspace is closed");
+    return this.handle;
+  }
+
+  close(): void {
+    if (this._closed) return;
+    this._closed = true;
+    this.owner._abi.workspaceDestroy(this.dtype, this.handle);
+    this.handle = null;
+  }
+
+  dispose(): void {
+    this.close();
+  }
+}
+
+interface ResolvedDense {
+  kind: "dense";
+  info: DenseInfo;
+  rows: number;
+  cols: number;
+  dtype: Dtype;
+  layout: LayoutCode;
+  original: MatrixLike;
+}
+interface ResolvedTri {
+  kind: "tri";
+  tri: TriInfo;
+  rows: number;
+  cols: number;
+  dtype: Dtype;
+  layout: LayoutCode;
+  original: MatrixLike;
+}
+interface ResolvedSym {
+  kind: "sym";
+  sym: SymInfo;
+  herm: boolean;
+  rows: number;
+  cols: number;
+  dtype: Dtype;
+  layout: LayoutCode;
+  original: MatrixLike;
+}
+type Resolved = ResolvedDense | ResolvedTri | ResolvedSym;
+
+function opCode(transpose: boolean, conj: boolean): number {
+  return (transpose ? 1 : 0) | (conj ? 2 : 0);
+}
+
+function denseOpCode(info: DenseInfo): number {
+  return opCode(info.transpose, info.conj);
+}
+
+function triOpCode(tri: TriInfo): number {
+  return opCode(tri.transpose, tri.conj);
+}
+
+function scalarOne(dtype: Dtype): ScalarValue {
+  return isComplex(dtype) ? { re: 1, im: 0 } : 1;
+}
+function scalarZero(dtype: Dtype): ScalarValue {
+  return isComplex(dtype) ? { re: 0, im: 0 } : 0;
+}
+
+function permParity(p: ArrayLike<number>, n: number): number {
+  const seen = new Uint8Array(n);
+  let parity = 0;
+  for (let i = 0; i < n; i++) {
+    if (seen[i]) continue;
+    let len = 0;
+    let j = i;
+    while (!seen[j]) {
+      seen[j] = 1;
+      j = p[j];
+      len++;
+    }
+    parity += len - 1;
+  }
+  return parity;
+}
+
+function copyLogicalInto(src: MatrixLike | JabrVector, dst: MatrixLike): void {
+  if (isJabrVector(src)) {
+    if (dst.cols !== 1 || dst.rows !== src.length) {
+      throw new DimensionMismatch(
+        `vector copy: destination is ${dst.rows}\u00d7${dst.cols}, vector length ${src.length}`,
+      );
+    }
+    for (let i = 0; i < src.length; i++) dst.set(i, 0, src.get(i));
+    return;
+  }
+  if (dst.rows !== src.rows || dst.cols !== src.cols) {
+    throw new DimensionMismatch(
+      `copy: destination ${dst.rows}\u00d7${dst.cols} != source ${src.rows}\u00d7${src.cols}`,
+    );
+  }
+  for (let i = 0; i < src.rows; i++) {
+    for (let j = 0; j < src.cols; j++) dst.set(i, j, src.get(i, j));
+  }
+}
+
+function vectorAsColumnMatrix(v: JabrVector, owner: Jabr, dtype?: Dtype): JabrMatrix {
+  const tag = dtype ?? v.dtype;
+  const m = allocateMatrix(1, v.length, 1, tag, owner);
+  for (let i = 0; i < v.length; i++) {
+    let value: any = v.get(i);
+    if (isComplex(tag) && !isComplex(v.dtype)) value = { re: value as number, im: 0 };
+    else if (!isComplex(tag) && isComplex(v.dtype)) value = (value as Complex).re;
+    m.set(i, 0, value);
+  }
+  return m;
+}
+
+function matrixAsVector(m: MatrixLike, owner: Jabr): JabrVector {
+  if (m.cols !== 1)
+    throw new DimensionMismatch(
+      `expected a column matrix for vector result, got ${m.rows}\u00d7${m.cols}`,
+    );
+  const v = allocateVector(m.rows, m.dtype, owner);
+  for (let i = 0; i < m.rows; i++) v.set(i, m.get(i, 0));
+  return v;
+}
+
+function nestedFromAny(value: any): any[][] {
+  if (isMatrixLike(value)) return value.toArray();
+  if (!Array.isArray(value))
+    throw new InvalidArgument("expected a nested array, typed array or matrix");
+  if (value.length === 0) return [];
+  if (!Array.isArray(value[0]) && !ArrayBuffer.isView(value[0])) {
+    return [value.slice()];
+  }
+  return value;
+}
+
+function factorDenseInput(A: MatrixLike, owner: Jabr): JabrMatrix {
+  if (A instanceof JabrMatrix) return A;
+  if (A instanceof OpView) {
+    return materializeMatrixLike(A);
+  }
+  if (A instanceof TriangularView || A instanceof SymmetricView) {
+    return materializeMatrixLike(A);
+  }
+  return materializeMatrixLike(A);
+}
+
+function symmetrySource(
+  A: MatrixLike,
+  uploOption?: unknown,
+): { input: JabrMatrix; upper: boolean; herm: boolean; dtype: Dtype } {
+  let upper: boolean;
+  let herm: boolean;
+  if (A instanceof SymmetricView) {
+    upper = A.isUpper;
+    herm = A.isHermitian;
+  } else if (A._kind() === "sym") {
+    const s = (A as any)._resolveSym() as SymInfo;
+    upper = s.upper;
+    herm = s.herm;
+  } else {
+    upper = normalizeUplo(uploOption ?? "U") === "U";
+    herm = true;
+  }
+  // Materialize so input can be row- or column-major and any view.
+  const input = A instanceof JabrMatrix ? A : materializeMatrixLike(A);
+  return { input, upper, herm, dtype: A.dtype };
+}
+
+// ---------------------------------------------------------------------------
+// Factorizations
+// ---------------------------------------------------------------------------
+
+export abstract class DenseFactorization {
+  readonly dtype: Dtype;
+  readonly info: number;
+  protected owner: Jabr;
+  protected threads: number;
+
+  constructor(owner: Jabr, dtype: Dtype, info: number, threads: number) {
+    this.owner = owner;
+    this.dtype = dtype;
+    this.info = info;
+    this.threads = threads;
+  }
+
+  abstract get rows(): number;
+  abstract get cols(): number;
+  abstract get uplo(): "U" | "L" | undefined;
+
+  get issuccess(): boolean {
+    return this.info === 0;
+  }
+
+  abstract reconstruct(): JabrMatrix;
+  abstract solve(rhs: MatrixLike | JabrVector | ArrayLike<any>, opts?: OperationOptions): any;
+  abstract det(): number | Complex;
+  abstract logabsdet(): [number, number | Complex];
+
+  ldiv(rhs: MatrixLike | JabrVector | ArrayLike<any>, opts?: OperationOptions): any {
+    return this.solve(rhs, opts);
+  }
+
+  ldivInto(rhs: MatrixLike | JabrVector, opts?: OperationOptions): any {
+    const sol = this.solve(rhs, opts);
+    if (isJabrVector(rhs)) {
+      if (!isJabrVector(sol)) throw new InvalidArgument("internal: expected vector solution");
+      for (let i = 0; i < rhs.length; i++) rhs.set(i, sol.get(i));
+      return rhs;
+    }
+    if (!isMatrixLike(sol) || !isMatrixLike(rhs))
+      throw new InvalidArgument("expected a matrix right-hand side");
+    for (let i = 0; i < rhs.rows; i++) {
+      for (let j = 0; j < rhs.cols; j++) rhs.set(i, j, sol.get(i, j));
+    }
+    return rhs;
+  }
+
+  solveInto(rhs: MatrixLike | JabrVector, opts?: OperationOptions): any {
+    return this.ldivInto(rhs, opts);
+  }
+}
+
+export class CholeskyFactor extends DenseFactorization {
+  private _data: JabrMatrix;
+  private _uplo: "U" | "L";
+  private _n: number;
+
+  constructor(owner: Jabr, data: JabrMatrix, uplo: "U" | "L", info: number, threads: number) {
+    super(owner, data.dtype, info, threads);
+    this._data = data;
+    this._uplo = uplo;
+    this._n = data.rows;
+  }
+
+  get rows(): number {
+    return this._n;
+  }
+  get cols(): number {
+    return this._n;
+  }
+  get uplo(): "U" | "L" {
+    return this._uplo;
+  }
+  get factors(): JabrMatrix {
+    return this._data;
+  }
+  get L(): MatrixLike {
+    return new TriangularView(this._data, false, false);
+  }
+  get U(): MatrixLike {
+    return new TriangularView(this._data, false, false).adjoint();
+  }
+
+  reconstruct(): JabrMatrix {
+    const n = this._n;
+    const L = this._data;
+    const out = allocateMatrix("col", n, n, this.dtype, this.owner);
+    const herm = isComplex(this.dtype);
+    for (let j = 0; j < n; j++) {
+      for (let i = 0; i < n; i++) {
+        let s: ScalarValue = scalarZero(this.dtype);
+        const kMax = Math.min(i, j);
+        for (let k = 0; k <= kMax; k++) {
+          const lik = i >= k ? L.get(i, k) : scalarZero(this.dtype);
+          let ljk = j >= k ? L.get(j, k) : scalarZero(this.dtype);
+          if (herm) ljk = conjValue(this.dtype, ljk) as any;
+          s = addScalar(this.dtype, s, mulScalar(this.dtype, lik, ljk));
+        }
+        out.set(i, j, s);
+      }
+    }
+    return out;
+  }
+
+  solve(rhs: MatrixLike | JabrVector | ArrayLike<any>, opts: OperationOptions = {}): any {
+    const rhsIsVector = this.owner._looksLikeVector(rhs);
+    const threads = this.owner._resolveThreads(opts.threads ?? this.threads);
+    const ws = this.owner._workspaceHandle(this.dtype, threads, opts.ws);
+    let X: JabrMatrix;
+    if (rhsIsVector) {
+      const v = this.owner._toVector(rhs as any, this.dtype);
+      if (v.length !== this._n)
+        throw new DimensionMismatch(`Cholesky solve: rhs length ${v.length} != ${this._n}`);
+      X = vectorAsColumnMatrix(v, this.owner, this.dtype);
+    } else {
+      const M = this.owner._toMatrix(rhs as any, this.dtype);
+      if (M.rows !== this._n)
+        throw new DimensionMismatch(`Cholesky solve: rhs rows ${M.rows} != ${this._n}`);
+      X = allocateMatrix(M.layout, M.rows, M.cols, this.dtype, this.owner);
+      copyLogicalInto(M, X);
+    }
+    const xref = X._denseInfo().ref;
+    this.owner._abi.trsm(
+      this.dtype,
+      ws,
+      this._data._denseInfo().ref,
+      false,
+      0,
+      false,
+      xref,
+      scalarOne(this.dtype),
+      true,
+      threads,
+    );
+    this.owner._abi.trsm(
+      this.dtype,
+      ws,
+      this._data._denseInfo().ref,
+      false,
+      3,
+      false,
+      xref,
+      scalarOne(this.dtype),
+      true,
+      threads,
+    );
+    if (rhsIsVector) return matrixAsVector(X, this.owner);
+    return X;
+  }
+
+  det(): number | Complex {
+    const vals: ScalarValue[] = [];
+    for (let i = 0; i < this._n; i++) {
+      const v = this._data.get(i, i);
+      vals.push(v, v);
+    }
+    let d: ScalarValue = scalarOne(this.dtype);
+    for (const v of vals) d = mulScalar(this.dtype, d, v);
+    return d as any;
+  }
+
+  logabsdet(): [number, number | Complex] {
+    const vals: ScalarValue[] = [];
+    for (let i = 0; i < this._n; i++) {
+      const v = this._data.get(i, i);
+      vals.push(v, v);
+    }
+    let logabs = 0;
+    let sign: ScalarValue = scalarOne(this.dtype);
+    for (const v of vals) {
+      const a = absScalar(this.dtype, v);
+      logabs += Math.log(a);
+      const z = toComplex(v);
+      if (a !== 0) {
+        sign = mulScalar(this.dtype, sign, { re: z.re / a, im: z.im / a } as any);
+      }
+    }
+    return [logabs, isComplex(this.dtype) ? (sign as Complex) : (sign as number)];
+  }
+
+  logdet(): number {
+    const [la, s] = this.logabsdet();
+    const realSign = typeof s === "number" ? s : s.re;
+    return la + Math.log(realSign);
+  }
+}
+
+export class LDLTFactor extends DenseFactorization {
+  private _Lmat: JabrMatrix;
+  private _Ddiag: ScalarValue[];
+  private _Dsub: ScalarValue[];
+  private _p: number[];
+  private _block2: boolean[];
+  private _uplo: "U" | "L";
+  private _herm: boolean;
+  private _n: number;
+
+  constructor(
+    owner: Jabr,
+    Lmat: JabrMatrix,
+    Ddiag: ScalarValue[],
+    Dsub: ScalarValue[],
+    p: number[],
+    block2: boolean[],
+    uplo: "U" | "L",
+    herm: boolean,
+    info: number,
+    threads: number,
+  ) {
+    super(owner, Lmat.dtype, info, threads);
+    this._Lmat = Lmat;
+    this._Ddiag = Ddiag;
+    this._Dsub = Dsub;
+    this._p = p;
+    this._block2 = block2;
+    this._uplo = uplo;
+    this._herm = herm;
+    this._n = Lmat.rows;
+  }
+
+  get rows(): number {
+    return this._n;
+  }
+  get cols(): number {
+    return this._n;
+  }
+  get uplo(): "U" | "L" {
+    return this._uplo;
+  }
+  get herm(): boolean {
+    return this._herm;
+  }
+  get p(): number[] {
+    return this._p.slice();
+  }
+  get perm(): number[] {
+    return this.p;
+  }
+  get block2(): boolean[] {
+    return this._block2.slice();
+  }
+  get Lmat(): JabrMatrix {
+    return this._Lmat;
+  }
+  get L(): MatrixLike {
+    return new TriangularView(this._Lmat, false, true);
+  }
+  get D(): JabrMatrix {
+    const n = this._n;
+    const D = allocateMatrix("col", n, n, this.dtype, this.owner);
+    let i = 0;
+    while (i < n) {
+      if (i + 1 < n && this._block2[i]) {
+        D.set(i, i, this._Ddiag[i]);
+        D.set(i + 1, i + 1, this._Ddiag[i + 1]);
+        D.set(i + 1, i, this._Dsub[i]);
+        const upper = this._herm ? conjValue(this.dtype, this._Dsub[i]) : this._Dsub[i];
+        D.set(i, i + 1, upper);
+        i += 2;
+      } else {
+        D.set(i, i, this._Ddiag[i]);
+        i += 1;
+      }
+    }
+    return D;
+  }
+  get Dmat(): JabrMatrix {
+    return this.D;
+  }
+
+  reconstruct(): JabrMatrix {
+    const n = this._n;
+    const D = this.D;
+    const L = this._Lmat;
+    const LD = allocateMatrix("col", n, n, this.dtype, this.owner);
+    for (let j = 0; j < n; j++) {
+      for (let i = 0; i < n; i++) {
+        let s: ScalarValue = scalarZero(this.dtype);
+        for (let l = 0; l < n; l++) {
+          const v = i === l ? scalarOne(this.dtype) : i > l ? L.get(i, l) : scalarZero(this.dtype);
+          s = addScalar(this.dtype, s, mulScalar(this.dtype, v, D.get(l, j)));
+        }
+        LD.set(i, j, s);
+      }
+    }
+    const B = allocateMatrix("col", n, n, this.dtype, this.owner);
+    for (let j = 0; j < n; j++) {
+      for (let i = 0; i < n; i++) {
+        let s: ScalarValue = scalarZero(this.dtype);
+        for (let l = 0; l < n; l++) {
+          const v = j === l ? scalarOne(this.dtype) : j > l ? L.get(j, l) : scalarZero(this.dtype);
+          const adj = this._herm ? (conjValue(this.dtype, v) as any) : v;
+          s = addScalar(this.dtype, s, mulScalar(this.dtype, LD.get(i, l), adj));
+        }
+        B.set(i, j, s);
+      }
+    }
+    const out = allocateMatrix("col", n, n, this.dtype, this.owner);
+    for (let i = 0; i < n; i++) {
+      for (let j = 0; j < n; j++) {
+        out.set(this._p[i], this._p[j], B.get(i, j));
+      }
+    }
+    return out;
+  }
+
+  solve(rhs: MatrixLike | JabrVector | ArrayLike<any>, opts: OperationOptions = {}): any {
+    const rhsIsVector = this.owner._looksLikeVector(rhs);
+    const threads = this.owner._resolveThreads(opts.threads ?? this.threads);
+    const ws = this.owner._workspaceHandle(this.dtype, threads, opts.ws);
+    const n = this._n;
+    let X: JabrMatrix;
+    if (rhsIsVector) {
+      const v = this.owner._toVector(rhs as any, this.dtype);
+      if (v.length !== n) throw new DimensionMismatch(`LDLT solve: rhs length ${v.length} != ${n}`);
+      X = vectorAsColumnMatrix(v, this.owner, this.dtype);
+    } else {
+      const M = this.owner._toMatrix(rhs as any, this.dtype);
+      if (M.rows !== n) throw new DimensionMismatch(`LDLT solve: rhs rows ${M.rows} != ${n}`);
+      X = allocateMatrix("col", n, M.cols, this.dtype, this.owner);
+      copyLogicalInto(M, X);
+    }
+    // Permute rows: X = B[p, :]
+    const permuted = allocateMatrix("col", n, X.cols, this.dtype, this.owner);
+    for (let j = 0; j < X.cols; j++) {
+      for (let i = 0; i < n; i++) permuted.set(i, j, X.get(this._p[i], j));
+    }
+    X = permuted;
+    const xref = X._denseInfo().ref;
+    const lref = this._Lmat._denseInfo().ref;
+    // L Y = B_perm (unit lower)
+    this.owner._abi.trsm(
+      this.dtype,
+      ws,
+      lref,
+      false,
+      0,
+      true,
+      xref,
+      scalarOne(this.dtype),
+      true,
+      threads,
+    );
+    // D Z = Y (1x1 / 2x2 blocks)
+    const comps = components(this.dtype);
+    for (let j = 0; j < X.cols; j++) {
+      let k = 0;
+      while (k < n) {
+        if (k + 1 < n && this._block2[k]) {
+          const a = this._Ddiag[k];
+          const c = this._Ddiag[k + 1];
+          const b = this._Dsub[k];
+          const bbar = this._herm ? (conjValue(this.dtype, b) as any) : b;
+          const y1 = X.get(k, j);
+          const y2 = X.get(k + 1, j);
+          if (isZeroScalar(this.dtype, b)) {
+            if (isZeroScalar(this.dtype, a) || isZeroScalar(this.dtype, c)) {
+              throw new SingularError("LDLT solve: singular 2x2 block", k + 1);
+            }
+            X.set(k, j, divScalar(this.dtype, y1, a));
+            X.set(k + 1, j, divScalar(this.dtype, y2, c));
+          } else {
+            const pp = divScalar(this.dtype, a, b);
+            const qq = divScalar(this.dtype, c, bbar);
+            const tden = subScalar(
+              this.dtype,
+              mulScalar(this.dtype, pp, qq),
+              scalarOne(this.dtype),
+            );
+            if (isZeroScalar(this.dtype, tden)) {
+              throw new SingularError("LDLT solve: singular 2x2 block", k + 1);
+            }
+            const t = divScalar(this.dtype, scalarOne(this.dtype), tden);
+            const y1b = divScalar(this.dtype, y1, b);
+            const y2b = divScalar(this.dtype, y2, b);
+            const y1bb = divScalar(this.dtype, y1, bbar);
+            const y2bb = divScalar(this.dtype, y2, bbar);
+            X.set(
+              k,
+              j,
+              mulScalar(this.dtype, t, subScalar(this.dtype, mulScalar(this.dtype, qq, y1b), y2b)),
+            );
+            X.set(
+              k + 1,
+              j,
+              mulScalar(
+                this.dtype,
+                t,
+                subScalar(this.dtype, mulScalar(this.dtype, pp, y2bb), y1bb),
+              ),
+            );
+          }
+          k += 2;
+        } else {
+          const d = this._Ddiag[k];
+          if (isZeroScalar(this.dtype, d))
+            throw new SingularError("LDLT solve: singular pivot", k + 1);
+          X.set(k, j, divScalar(this.dtype, X.get(k, j), d));
+          k += 1;
+        }
+      }
+    }
+    // L^H Z = W (Hermitian) or L^T Z = W (complex symmetric)
+    this.owner._abi.trsm(
+      this.dtype,
+      ws,
+      lref,
+      false,
+      this._herm ? 3 : 1,
+      true,
+      xref,
+      scalarOne(this.dtype),
+      true,
+      threads,
+    );
+    const out = allocateMatrix("col", n, X.cols, this.dtype, this.owner);
+    for (let j = 0; j < X.cols; j++) {
+      for (let i = 0; i < n; i++) out.set(this._p[i], j, X.get(i, j));
+    }
+    if (rhsIsVector) return matrixAsVector(out, this.owner);
+    return out;
+  }
+
+  det(): number | Complex {
+    const vals = this.detParts();
+    let d: ScalarValue = scalarOne(this.dtype);
+    for (const v of vals) d = mulScalar(this.dtype, d, v);
+    return d as any;
+  }
+
+  logabsdet(): [number, number | Complex] {
+    const vals = this.detParts();
+    let logabs = 0;
+    let sign: ScalarValue = scalarOne(this.dtype);
+    for (const v of vals) {
+      const a = absScalar(this.dtype, v);
+      logabs += Math.log(a);
+      if (a !== 0) {
+        const z = toComplex(v);
+        sign = mulScalar(this.dtype, sign, { re: z.re / a, im: z.im / a } as any);
+      }
+    }
+    return [logabs, isComplex(this.dtype) ? (sign as Complex) : (sign as number)];
+  }
+
+  private detParts(): ScalarValue[] {
+    const n = this._n;
+    const vals: ScalarValue[] = [];
+    let k = 0;
+    while (k < n) {
+      if (k + 1 < n && this._block2[k]) {
+        const a = this._Ddiag[k];
+        const c = this._Ddiag[k + 1];
+        const b = this._Dsub[k];
+        const bbar = this._herm ? (conjValue(this.dtype, b) as any) : b;
+        if (isZeroScalar(this.dtype, b)) {
+          vals.push(a, c);
+        } else {
+          const pq1 = subScalar(
+            this.dtype,
+            mulScalar(this.dtype, divScalar(this.dtype, a, b), divScalar(this.dtype, c, bbar)),
+            scalarOne(this.dtype),
+          );
+          if (this._herm) {
+            const ab = absScalar(this.dtype, b);
+            vals.push(ab, ab, isComplex(this.dtype) ? { re: toComplex(pq1).re, im: 0 } : pq1);
+          } else {
+            vals.push(b, bbar, pq1);
+          }
+        }
+        k += 2;
+      } else {
+        vals.push(this._Ddiag[k]);
+        k += 1;
+      }
+    }
+    return vals;
+  }
+}
+
+export class LUFactor extends DenseFactorization {
+  private _data: JabrMatrix;
+  private _p: number[];
+  private _ipiv: number[];
+  private _m: number;
+  private _n: number;
+
+  constructor(
+    owner: Jabr,
+    data: JabrMatrix,
+    p: number[],
+    ipiv: number[],
+    info: number,
+    threads: number,
+  ) {
+    super(owner, data.dtype, info, threads);
+    this._data = data;
+    this._p = p;
+    this._ipiv = ipiv;
+    this._m = data.rows;
+    this._n = data.cols;
+  }
+
+  get rows(): number {
+    return this._m;
+  }
+  get cols(): number {
+    return this._n;
+  }
+  get uplo(): undefined {
+    return undefined;
+  }
+  get p(): number[] {
+    return this._p.slice();
+  }
+  get ipiv(): number[] {
+    return this._ipiv.slice();
+  }
+  get factors(): JabrMatrix {
+    return this._data;
+  }
+  get L(): MatrixLike {
+    const m = this._m;
+    const n = this._n;
+    const k = Math.min(m, n);
+    if (m === n) return new TriangularView(this._data, false, true);
+    const L = allocateMatrix("col", m, k, this.dtype, this.owner);
+    for (let j = 0; j < k; j++) {
+      L.set(j, j, scalarOne(this.dtype));
+      for (let i = j + 1; i < m; i++) L.set(i, j, this._data.get(i, j));
+    }
+    return new TriangularView(L, false, false);
+  }
+  get U(): MatrixLike {
+    const m = this._m;
+    const n = this._n;
+    const k = Math.min(m, n);
+    if (m === n) return new TriangularView(this._data, true, false);
+    const U = allocateMatrix("col", k, n, this.dtype, this.owner);
+    for (let j = 0; j < n; j++) {
+      for (let i = 0; i < Math.min(j + 1, k); i++) U.set(i, j, this._data.get(i, j));
+    }
+    return new TriangularView(U, true, false);
+  }
+
+  reconstruct(): JabrMatrix {
+    const m = this._m;
+    const n = this._n;
+    const k = Math.min(m, n);
+    const X = allocateMatrix("col", m, n, this.dtype, this.owner);
+    for (let j = 0; j < n; j++) {
+      for (let i = 0; i < m; i++) {
+        let s: ScalarValue = scalarZero(this.dtype);
+        for (let l = 0; l < k; l++) {
+          const lik =
+            i === l ? scalarOne(this.dtype) : i > l ? this._data.get(i, l) : scalarZero(this.dtype);
+          const ulj = l <= j ? this._data.get(l, j) : scalarZero(this.dtype);
+          s = addScalar(this.dtype, s, mulScalar(this.dtype, lik, ulj));
+        }
+        X.set(i, j, s);
+      }
+    }
+    const out = allocateMatrix("col", m, n, this.dtype, this.owner);
+    for (let i = 0; i < m; i++) {
+      for (let j = 0; j < n; j++) out.set(this._p[i], j, X.get(i, j));
+    }
+    return out;
+  }
+
+  solve(rhs: MatrixLike | JabrVector | ArrayLike<any>, opts: OperationOptions = {}): any {
+    const m = this._m;
+    const n = this._n;
+    if (m !== n)
+      throw new DimensionMismatch(`LU solve requires a square factor, got ${m}\u00d7${n}`);
+    const rhsIsVector = this.owner._looksLikeVector(rhs);
+    const threads = this.owner._resolveThreads(opts.threads ?? this.threads);
+    const ws = this.owner._workspaceHandle(this.dtype, threads, opts.ws);
+    let X: JabrMatrix;
+    if (rhsIsVector) {
+      const v = this.owner._toVector(rhs as any, this.dtype);
+      if (v.length !== n) throw new DimensionMismatch(`LU solve: rhs length ${v.length} != ${n}`);
+      X = vectorAsColumnMatrix(v, this.owner, this.dtype);
+    } else {
+      const M = this.owner._toMatrix(rhs as any, this.dtype);
+      if (M.rows !== n) throw new DimensionMismatch(`LU solve: rhs rows ${M.rows} != ${n}`);
+      X = allocateMatrix("col", n, M.cols, this.dtype, this.owner);
+      copyLogicalInto(M, X);
+    }
+    // Apply row interchanges.
+    for (let k = 0; k < Math.min(m, n); k++) {
+      const p = this._ipiv[k];
+      if (p !== k) {
+        for (let j = 0; j < X.cols; j++) {
+          const a = X.get(k, j);
+          X.set(k, j, X.get(p, j));
+          X.set(p, j, a);
+        }
+      }
+    }
+    const xref = X._denseInfo().ref;
+    const dref = this._data._denseInfo().ref;
+    this.owner._abi.trsm(
+      this.dtype,
+      ws,
+      dref,
+      false,
+      0,
+      true,
+      xref,
+      scalarOne(this.dtype),
+      true,
+      threads,
+    );
+    this.owner._abi.trsm(
+      this.dtype,
+      ws,
+      dref,
+      true,
+      0,
+      false,
+      xref,
+      scalarOne(this.dtype),
+      true,
+      threads,
+    );
+    if (rhsIsVector) return matrixAsVector(X, this.owner);
+    return X;
+  }
+
+  det(): number | Complex {
+    const m = this._m;
+    const n = this._n;
+    if (m !== n) throw new DimensionMismatch("det requires a square LU factor");
+    let d: ScalarValue = scalarOne(this.dtype);
+    for (let i = 0; i < n; i++) d = mulScalar(this.dtype, d, this._data.get(i, i));
+    if (permParity(this._p, n) % 2 !== 0) d = negScalar(this.dtype, d);
+    return d as any;
+  }
+
+  logabsdet(): [number, number | Complex] {
+    const m = this._m;
+    const n = this._n;
+    if (m !== n) throw new DimensionMismatch("logabsdet requires a square LU factor");
+    let logabs = 0;
+    let sign: ScalarValue =
+      permParity(this._p, n) % 2 !== 0
+        ? negScalar(this.dtype, scalarOne(this.dtype))
+        : scalarOne(this.dtype);
+    for (let i = 0; i < n; i++) {
+      const v = this._data.get(i, i);
+      const a = absScalar(this.dtype, v);
+      logabs += Math.log(a);
+      if (a !== 0) {
+        const z = toComplex(v);
+        sign = mulScalar(this.dtype, sign, { re: z.re / a, im: z.im / a } as any);
+      }
+    }
+    return [logabs, isComplex(this.dtype) ? (sign as Complex) : (sign as number)];
+  }
+}
+
+export class QRFactor extends DenseFactorization {
+  private _data: JabrMatrix;
+  private _tauArr: RealTypedArray;
+  private _p: number[];
+  private _m: number;
+  private _n: number;
+  private _full: boolean;
+  private _pivoted: boolean;
+
+  constructor(
+    owner: Jabr,
+    data: JabrMatrix,
+    tau: RealTypedArray,
+    p: number[],
+    full: boolean,
+    pivoted: boolean,
+    info: number,
+    threads: number,
+  ) {
+    super(owner, data.dtype, info, threads);
+    this._data = data;
+    this._tauArr = tau;
+    this._p = p;
+    this._m = data.rows;
+    this._n = data.cols;
+    this._full = full;
+    this._pivoted = pivoted;
+  }
+
+  get rows(): number {
+    return this._m;
+  }
+  get cols(): number {
+    return this._n;
+  }
+  get uplo(): undefined {
+    return undefined;
+  }
+  get full(): boolean {
+    return this._full;
+  }
+  get pivoted(): boolean {
+    return this._pivoted;
+  }
+  get p(): number[] {
+    return this._p.slice();
+  }
+  get perm(): number[] {
+    return this.p;
+  }
+  get tau(): Array<number | Complex> {
+    const out: Array<number | Complex> = [];
+    const comps = components(this.dtype);
+    for (let i = 0; i < Math.min(this._m, this._n); i++) {
+      out.push(readScalarAt(this._tauArr, i * comps, this.dtype));
+    }
+    return out;
+  }
+  get factors(): JabrMatrix {
+    return this._data;
+  }
+  private tauAt(i: number): ScalarValue {
+    return readScalarAt(this._tauArr, i * components(this.dtype), this.dtype);
+  }
+
+  private qMatrix(full: boolean): JabrMatrix {
+    const m = this._m;
+    const n = this._n;
+    const k = Math.min(m, n);
+    const rows = full ? m : k;
+    const Q = allocateMatrix("col", m, full ? m : k, this.dtype, this.owner);
+    for (let j = 0; j < Q.cols; j++) Q.set(j, j, scalarOne(this.dtype));
+    const data = this._data;
+    const dtype = this.dtype;
+    for (let idx = k - 1; idx >= 0; idx--) {
+      const tau = this.tauAt(idx);
+      if (isZeroScalar(dtype, tau)) continue;
+      for (let col = 0; col < Q.cols; col++) {
+        let s: ScalarValue = Q.get(idx, col);
+        for (let r = idx + 1; r < m; r++) {
+          const v = conjValue(dtype, data.get(r, idx)) as any;
+          s = addScalar(dtype, s, mulScalar(dtype, v, Q.get(r, col)));
+        }
+        const w = mulScalar(dtype, tau, s);
+        Q.set(idx, col, subScalar(dtype, Q.get(idx, col), w));
+        for (let r = idx + 1; r < m; r++) {
+          Q.set(r, col, subScalar(dtype, Q.get(r, col), mulScalar(dtype, w, data.get(r, idx))));
+        }
+      }
+    }
+    return Q;
+  }
+
+  private rMatrix(): JabrMatrix {
+    const m = this._m;
+    const n = this._n;
+    const k = Math.min(m, n);
+    const rows = this._full ? m : k;
+    const R = allocateMatrix("col", rows, n, this.dtype, this.owner);
+    for (let j = 0; j < n; j++) {
+      for (let i = 0; i < rows; i++) {
+        if (i <= j && i < k) R.set(i, j, this._data.get(i, j));
+      }
+    }
+    return R;
+  }
+
+  get Q(): JabrMatrix {
+    return this.qMatrix(this._full);
+  }
+  get R(): JabrMatrix {
+    return this.rMatrix();
+  }
+
+  reconstruct(): JabrMatrix {
+    const m = this._m;
+    const n = this._n;
+    const Q = this.qMatrix(this._full);
+    const R = this.rMatrix();
+    const X = this.owner.mul(Q, R);
+    const out = allocateMatrix("col", m, n, this.dtype, this.owner);
+    for (let i = 0; i < m; i++) {
+      for (let j = 0; j < n; j++) {
+        if (this._pivoted) out.set(i, this._p[j], X.get(i, j));
+        else out.set(i, j, X.get(i, j));
+      }
+    }
+    return out;
+  }
+
+  solve(rhs: MatrixLike | JabrVector | ArrayLike<any>, opts: OperationOptions = {}): any {
+    const m = this._m;
+    const n = this._n;
+    if (m < n) throw new DimensionMismatch(`QR solve requires rows >= columns, got ${m}\u00d7${n}`);
+    const rhsIsVector = this.owner._looksLikeVector(rhs);
+    const threads = this.owner._resolveThreads(opts.threads ?? this.threads);
+    const ws = this.owner._workspaceHandle(this.dtype, threads, opts.ws);
+    let X: JabrMatrix;
+    if (rhsIsVector) {
+      const v = this.owner._toVector(rhs as any, this.dtype);
+      if (v.length !== m) throw new DimensionMismatch(`QR solve: rhs length ${v.length} != ${m}`);
+      X = vectorAsColumnMatrix(v, this.owner, this.dtype);
+    } else {
+      const M = this.owner._toMatrix(rhs as any, this.dtype);
+      if (M.rows !== m) throw new DimensionMismatch(`QR solve: rhs rows ${M.rows} != ${m}`);
+      X = allocateMatrix("col", m, M.cols, this.dtype, this.owner);
+      copyLogicalInto(M, X);
+    }
+    const k = Math.min(m, n);
+    const dtype = this.dtype;
+    const data = this._data;
+    // Apply Q^H = H_k ... H_1 to the RHS.
+    for (let idx = 0; idx < k; idx++) {
+      const tau = this.tauAt(idx);
+      if (isZeroScalar(dtype, tau)) continue;
+      for (let col = 0; col < X.cols; col++) {
+        let s: ScalarValue = X.get(idx, col);
+        for (let r = idx + 1; r < m; r++) {
+          s = addScalar(
+            dtype,
+            s,
+            mulScalar(dtype, conjValue(dtype, data.get(r, idx)) as any, X.get(r, col)),
+          );
+        }
+        const w = mulScalar(dtype, tau, s);
+        X.set(idx, col, subScalar(dtype, X.get(idx, col), w));
+        for (let r = idx + 1; r < m; r++) {
+          X.set(r, col, subScalar(dtype, X.get(r, col), mulScalar(dtype, w, data.get(r, idx))));
+        }
+      }
+    }
+    // Extract top n x n rhs and solve R Y = Q^H B.
+    const Y = allocateMatrix("col", n, X.cols, dtype, this.owner);
+    for (let j = 0; j < X.cols; j++) {
+      for (let i = 0; i < n; i++) Y.set(i, j, X.get(i, j));
+    }
+    const yref = Y._denseInfo().ref;
+    const rref = {
+      data: data.data,
+      offset: data.offset,
+      rows: n,
+      cols: n,
+      ld: data.ld,
+      layout: data.layout,
+    };
+    this.owner._abi.trsm(dtype, ws, rref, true, 0, false, yref, scalarOne(dtype), true, threads);
+    const out = allocateMatrix("col", n, X.cols, dtype, this.owner);
+    for (let j = 0; j < X.cols; j++) {
+      for (let i = 0; i < n; i++) {
+        if (this._pivoted) out.set(this._p[i], j, Y.get(i, j));
+        else out.set(i, j, Y.get(i, j));
+      }
+    }
+    if (rhsIsVector) return matrixAsVector(out, this.owner);
+    return out;
+  }
+
+  det(): number | Complex {
+    const m = this._m;
+    const n = this._n;
+    if (m !== n) throw new DimensionMismatch("det requires a square QR factor");
+    let d: ScalarValue = scalarOne(this.dtype);
+    for (let i = 0; i < n; i++) d = mulScalar(this.dtype, d, this._data.get(i, i));
+    let neg = false;
+    for (let i = 0; i < n; i++) if (!isZeroScalar(this.dtype, this.tauAt(i))) neg = !neg;
+    if (this._pivoted && permParity(this._p, n) % 2 !== 0) neg = !neg;
+    if (neg) d = negScalar(this.dtype, d);
+    return d as any;
+  }
+
+  logabsdet(): [number, number | Complex] {
+    const m = this._m;
+    const n = this._n;
+    if (m !== n) throw new DimensionMismatch("logabsdet requires a square QR factor");
+    let logabs = 0;
+    let neg = false;
+    for (let i = 0; i < n; i++) {
+      const v = this._data.get(i, i);
+      logabs += Math.log(absScalar(this.dtype, v));
+      if (!isZeroScalar(this.dtype, this.tauAt(i))) neg = !neg;
+    }
+    if (this._pivoted && permParity(this._p, n) % 2 !== 0) neg = !neg;
+    let sign: any = scalarOne(this.dtype);
+    for (let i = 0; i < n; i++) {
+      const v = this._data.get(i, i);
+      const a = absScalar(this.dtype, v);
+      if (a !== 0) {
+        const z = toComplex(v);
+        sign = mulScalar(this.dtype, sign, { re: z.re / a, im: z.im / a } as any);
+      }
+    }
+    if (neg) sign = negScalar(this.dtype, sign);
+    return [logabs, isComplex(this.dtype) ? (sign as Complex) : (sign as number)];
+  }
+}
+
+export class LQFactor extends DenseFactorization {
+  private _qr: QRFactor;
+  private _m: number;
+  private _n: number;
+
+  constructor(owner: Jabr, qr: QRFactor, m: number, n: number) {
+    super(owner, qr.dtype, qr.info, 1);
+    this._qr = qr;
+    this._m = m;
+    this._n = n;
+  }
+
+  get rows(): number {
+    return this._m;
+  }
+  get cols(): number {
+    return this._n;
+  }
+  get uplo(): undefined {
+    return undefined;
+  }
+  get qr(): QRFactor {
+    return this._qr;
+  }
+  get p(): number[] {
+    return this._qr.p;
+  }
+  get perm(): number[] {
+    return this.p;
+  }
+  get tau(): Array<number | Complex> {
+    return this._qr.tau;
+  }
+  get factors(): JabrMatrix {
+    return this._qr.factors;
+  }
+
+  get L(): JabrMatrix {
+    const qr = this._qr;
+    const R = qr.R;
+    const lrows = R.cols;
+    const lcols = R.rows;
+    const L = allocateMatrix("col", lrows, lcols, this.dtype, this.owner);
+    const herm = isComplex(this.dtype);
+    for (let j = 0; j < lcols; j++) {
+      for (let i = 0; i < lrows; i++) {
+        let v = R.get(j, i);
+        if (herm) v = conjValue(this.dtype, v) as any;
+        L.set(i, j, v);
+      }
+    }
+    return L;
+  }
+
+  get Q(): JabrMatrix {
+    const qr = this._qr as any;
+    const m = this._m;
+    const n = this._n;
+    const Qfull = qr.qMatrix(true) as JabrMatrix;
+    const qrows = m <= n ? m : n;
+    const Q = allocateMatrix("col", qrows, n, this.dtype, this.owner);
+    const herm = isComplex(this.dtype);
+    for (let j = 0; j < n; j++) {
+      for (let i = 0; i < qrows; i++) {
+        let v = Qfull.get(j, i);
+        if (herm) v = conjValue(this.dtype, v) as any;
+        Q.set(i, j, v);
+      }
+    }
+    return Q;
+  }
+
+  reconstruct(): JabrMatrix {
+    const L = this.L;
+    const Q = this.Q;
+    return this.owner.mul(L, Q);
+  }
+
+  solve(rhs: MatrixLike | JabrVector | ArrayLike<any>, opts: OperationOptions = {}): any {
+    const m = this._m;
+    const n = this._n;
+    if (m > n) throw new DimensionMismatch(`LQ solve requires rows <= columns, got ${m}\u00d7${n}`);
+    const rhsIsVector = this.owner._looksLikeVector(rhs);
+    const threads = this.owner._resolveThreads(opts.threads ?? this.threads);
+    const ws = this.owner._workspaceHandle(this.dtype, threads, opts.ws);
+    let B: JabrMatrix;
+    if (rhsIsVector) {
+      const v = this.owner._toVector(rhs as any, this.dtype);
+      if (v.length !== m) throw new DimensionMismatch(`LQ solve: rhs length ${v.length} != ${m}`);
+      B = vectorAsColumnMatrix(v, this.owner, this.dtype);
+    } else {
+      const M = this.owner._toMatrix(rhs as any, this.dtype);
+      if (M.rows !== m) throw new DimensionMismatch(`LQ solve: rhs rows ${M.rows} != ${m}`);
+      B = allocateMatrix("col", m, M.cols, this.dtype, this.owner);
+      copyLogicalInto(M, B);
+    }
+    const L = this.L;
+    const L11 = this.mulSquare(L);
+    const Y = allocateMatrix("col", m, B.cols, this.dtype, this.owner);
+    copyLogicalInto(B, Y);
+    const yref = Y._denseInfo().ref;
+    const lref = L._denseInfo().ref;
+    this.owner._abi.trsm(
+      this.dtype,
+      ws,
+      lref,
+      false,
+      0,
+      false,
+      yref,
+      scalarOne(this.dtype),
+      true,
+      threads,
+    );
+    const qr = this._qr;
+    const qrData = qr.factors;
+    const k = Math.min(qr.rows, qr.cols);
+    const Z = allocateMatrix("col", n, B.cols, this.dtype, this.owner);
+    for (let j = 0; j < B.cols; j++) {
+      for (let i = 0; i < m; i++) Z.set(i, j, Y.get(i, j));
+    }
+    const dtype = this.dtype;
+    const tau = qr.tau;
+    for (let idx = k - 1; idx >= 0; idx--) {
+      const t = tau[idx];
+      if (isZeroScalar(dtype, t)) continue;
+      for (let col = 0; col < Z.cols; col++) {
+        let s: ScalarValue = Z.get(idx, col);
+        for (let r = idx + 1; r < n; r++) {
+          s = addScalar(
+            dtype,
+            s,
+            mulScalar(dtype, conjValue(dtype, qrData.get(r, idx)) as any, Z.get(r, col)),
+          );
+        }
+        const w = mulScalar(dtype, t, s);
+        Z.set(idx, col, subScalar(dtype, Z.get(idx, col), w));
+        for (let r = idx + 1; r < n; r++) {
+          Z.set(r, col, subScalar(dtype, Z.get(r, col), mulScalar(dtype, w, qrData.get(r, idx))));
+        }
+      }
+    }
+    if (rhsIsVector) return matrixAsVector(Z, this.owner);
+    return Z;
+  }
+
+  private mulSquare(L: JabrMatrix): MatrixLike {
+    // L is m x n with m <= n and its leading m x m lower block is invertible.
+    if (L.rows === L.cols) return L;
+    const M = allocateMatrix("col", this._m, this._m, this.dtype, this.owner);
+    for (let i = 0; i < this._m; i++) {
+      for (let j = 0; j < this._m; j++) M.set(i, j, L.get(i, j));
+    }
+    return M;
+  }
+
+  det(): number | Complex {
+    if (this._m !== this._n) throw new DimensionMismatch("det requires a square LQ factor");
+    const L = this.L;
+    let d: ScalarValue = scalarOne(this.dtype);
+    for (let i = 0; i < this._n; i++) d = mulScalar(this.dtype, d, L.get(i, i));
+    let neg = false;
+    for (const t of this._qr.tau) if (!isZeroScalar(this.dtype, t)) neg = !neg;
+    if (neg) d = negScalar(this.dtype, d);
+    return d as any;
+  }
+
+  logabsdet(): [number, number | Complex] {
+    if (this._m !== this._n) throw new DimensionMismatch("logabsdet requires a square LQ factor");
+    const L = this.L;
+    let logabs = 0;
+    let sign: ScalarValue = scalarOne(this.dtype);
+    for (let i = 0; i < this._n; i++) {
+      const v = L.get(i, i);
+      const a = absScalar(this.dtype, v);
+      logabs += Math.log(a);
+      if (a !== 0) {
+        const z = toComplex(v);
+        sign = mulScalar(this.dtype, sign, { re: z.re / a, im: z.im / a } as any);
+      }
+    }
+    let neg = false;
+    for (const t of this._qr.tau) if (!isZeroScalar(this.dtype, t)) neg = !neg;
+    if (neg) sign = negScalar(this.dtype, sign);
+    return [logabs, isComplex(this.dtype) ? (sign as Complex) : (sign as number)];
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Jabr runtime and high-level API
+// ---------------------------------------------------------------------------
+
+export class Jabr implements JabrOwner {
+  readonly _abi: ABI;
+  readonly target: "frontend" | "backend";
+  readonly libraryPath?: string;
+  readonly BLAS: BLAS;
+  readonly numpy!: NumpyAPI;
+  readonly np!: NumpyAPI;
+  readonly LinearAlgebra!: Record<string, any>;
+  readonly Workspace!: new (dtype: Dtype, maxThreads?: number) => Workspace;
+  private _defaultThreads: number;
+  private _workspaces = new Map<Dtype, { handle: any; maxThreads: number }>();
+  private _closed = false;
+
+  constructor(runtime: Runtime, options: LoadOptions = {}) {
+    this._abi = new ABI(runtime);
+    this.target = runtime.target;
+    this.libraryPath = runtime.libraryPath;
+    const t = options.threads ?? 1;
+    if (!Number.isInteger(t) || t < 1) throw new RangeError("threads must be a positive integer");
+    this._defaultThreads = t;
+    this.BLAS = createBLAS(this);
+    this._bindMethods();
+    const owner = this;
+    this.Workspace = class extends Workspace {
+      constructor(dtype: Dtype, maxThreads = 1) {
+        super(owner, dtype, maxThreads);
+      }
+    } as any;
+    this.numpy = createNumpy(this);
+    this.np = this.numpy;
+    this.LinearAlgebra = this._makeLinearAlgebra();
+  }
+
+  private _makeLinearAlgebra(): Record<string, any> {
+    return {
+      mul: this.mul,
+      mulInto: this.mulInto,
+      lmul: this.lmul,
+      lmulInto: this.lmulInto,
+      rmul: this.rmul,
+      rmulInto: this.rmulInto,
+      ldiv: this.ldiv,
+      ldivInto: this.ldivInto,
+      solve: this.solve,
+      solveInto: this.solveInto,
+      rdiv: this.rdiv,
+      rdivInto: this.rdivInto,
+      dot: this.dot,
+      norm: this.norm,
+      normalize: this.normalize,
+      inv: this.inv,
+      det: this.det,
+      logdet: this.logdet,
+      logabsdet: this.logabsdet,
+      tr: this.tr,
+      diag: this.diag,
+      diagm: this.diagm,
+      triu: this.triu,
+      tril: this.tril,
+      issymmetric: this.issymmetric,
+      ishermitian: this.ishermitian,
+      istriu: this.istriu,
+      istril: this.istril,
+      isdiag: this.isdiag,
+      isposdef: this.isposdef,
+      cholesky: this.cholesky,
+      ldlt: this.ldlt,
+      bunchkaufman: this.bunchkaufman,
+      lu: this.lu,
+      qr: this.qr,
+      lq: this.lq,
+      factorize: this.factorize,
+      issuccess: this.issuccess,
+      gemm: this.gemm,
+      gemmInto: this.gemmInto,
+      gemmt: this.gemmt,
+      gemmtInto: this.gemmtInto,
+      syrk: this.syrk,
+      syrkInto: this.syrkInto,
+      syr2k: this.syr2k,
+      syr2kInto: this.syr2kInto,
+      herk: this.herk,
+      herkInto: this.herkInto,
+      her2k: this.her2k,
+      her2kInto: this.her2kInto,
+      symm: this.symm,
+      symmInto: this.symmInto,
+      hemm: this.hemm,
+      hemmInto: this.hemmInto,
+      trmm: this.trmm,
+      trmmInto: this.trmmInto,
+      trsm: this.trsm,
+      trsmInto: this.trsmInto,
+      rankUpdate: this.rankUpdate,
+      transpose: this.transpose,
+      adjoint: this.adjoint,
+      conj: this.conj,
+      lower: this.lower,
+      upper: this.upper,
+      symmetric: this.symmetric,
+      hermitian: this.hermitian,
+      BLAS: this.BLAS,
+    };
+  }
+
+  private _bindMethods(): void {
+    const names = [
+      "rowMajor",
+      "colMajor",
+      "matrix",
+      "zeros",
+      "ones",
+      "eye",
+      "vector",
+      "array",
+      "asarray",
+      "matmul",
+      "dot",
+      "vdot",
+      "outer",
+      "norm",
+      "inv",
+      "tr",
+      "diag",
+      "diagm",
+      "triu",
+      "tril",
+      "issymmetric",
+      "ishermitian",
+      "istriu",
+      "istril",
+      "isdiag",
+      "isposdef",
+      "normalize",
+      "slogdet",
+      "solve_triangular",
+      "transpose",
+      "adjoint",
+      "conj",
+      "lower",
+      "upper",
+      "unitlower",
+      "unitupper",
+      "symmetric",
+      "hermitian",
+      "packedSymmetric",
+      "packedHermitian",
+      "packedTriangular",
+      "mul",
+      "mulInto",
+      "lmul",
+      "rmul",
+      "ldiv",
+      "ldivInto",
+      "rdiv",
+      "rdivInto",
+      "solve",
+      "gemm",
+      "gemmInto",
+      "gemmt",
+      "gemmtInto",
+      "syrk",
+      "syrkInto",
+      "syr2k",
+      "syr2kInto",
+      "herk",
+      "herkInto",
+      "her2k",
+      "her2kInto",
+      "symm",
+      "symmInto",
+      "hemm",
+      "hemmInto",
+      "trmm",
+      "trmmInto",
+      "trsm",
+      "trsmInto",
+      "rankUpdate",
+      "cholesky",
+      "ldlt",
+      "bunchkaufman",
+      "lu",
+      "qr",
+      "lq",
+      "factorize",
+      "det",
+      "logabsdet",
+      "logdet",
+      "issuccess",
+      "get_num_threads",
+      "set_num_threads",
+    ];
+    for (const name of names) {
+      const fn = (this as any)[name];
+      if (typeof fn === "function") (this as any)[name] = fn.bind(this);
+    }
+  }
+
+  get version(): number {
+    return this._abi.version;
+  }
+
+  get hasTypes(): string[] {
+    return ["f32", "f64", "c32", "c64"].filter((t) => this._abi.hasType(t));
+  }
+
+  hasType(tag: string): boolean {
+    return this._abi.hasType(tag);
+  }
+
+  get_num_threads(): number {
+    return this._defaultThreads;
+  }
+
+  set_num_threads(n: number): void {
+    if (!Number.isInteger(n) || n < 1)
+      throw new RangeError("thread count must be a positive integer");
+    this._defaultThreads = n;
+  }
+
+  _resolveThreads(threads?: number): number {
+    const t = threads ?? this._defaultThreads;
+    if (!Number.isInteger(t) || t < 1)
+      throw new InvalidThreadCount(`invalid thread count ${String(t)}`);
+    return t;
+  }
+
+  _workspaceHandle(tag: Dtype, threads: number, ws?: WorkspaceLike | Workspace | any): any {
+    if (ws instanceof Workspace) {
+      if (ws.closed) throw new InvalidArgument("workspace is closed");
+      if (ws.dtype !== tag)
+        throw new InvalidArgument(`workspace dtype ${ws.dtype} does not match ${tag}`);
+      if (threads > ws.maxThreads)
+        throw new InvalidThreadCount(
+          `workspace max_threads ${ws.maxThreads} < requested ${threads}`,
+        );
+      return ws._handle();
+    }
+    if (ws && typeof ws === "object" && "dtype" in ws && "maxThreads" in ws && "_handle" in ws) {
+      if ((ws as any).closed) throw new InvalidArgument("workspace is closed");
+      if ((ws as any).dtype !== tag)
+        throw new InvalidArgument(`workspace dtype ${(ws as any).dtype} does not match ${tag}`);
+      if (threads > (ws as any).maxThreads)
+        throw new InvalidThreadCount(
+          `workspace max_threads ${(ws as any).maxThreads} < requested ${threads}`,
+        );
+      return (ws as any)._handle();
+    }
+    if (ws !== undefined && ws !== null) {
+      // Raw handle; trust caller.
+      return ws;
+    }
+    if (!this._abi.hasType(tag)) {
+      throw new InvalidArgument(
+        `libjabr was not compiled with scalar type ${tag}; build with -Dtypes=f32,f64,c32,c64 or all`,
+      );
+    }
+    const entry = this._workspaces.get(tag);
+    if (!entry || entry.maxThreads < threads) {
+      if (entry) {
+        try {
+          this._abi.workspaceDestroy(tag, entry.handle);
+        } catch {
+          // ignore
+        }
+      }
+      const handle = this._abi.workspaceCreate(tag, Math.max(threads, 1));
+      this._workspaces.set(tag, { handle, maxThreads: Math.max(threads, 1) });
+      return handle;
+    }
+    return entry.handle;
+  }
+
+  _requireType(tag: Dtype): void {
+    if (!this._abi.hasType(tag)) {
+      throw new InvalidArgument(
+        `libjabr was not compiled with scalar type ${tag}. ` +
+          (this.target === "frontend"
+            ? "Rebuild jabr.wasm with `jabr-build --types all --force` (or `zig build wasi -Dtypes=all`)."
+            : "Rebuild libjabr with `jabr-build --types all --force` (or `zig build lib -Dtypes=all`)."),
+      );
+    }
+  }
+
+  // ------------------------------------------------------------------------
+  // Constructors
+  // ------------------------------------------------------------------------
+
+  rowMajor(...args: any[]): RowMajorMatrix {
+    const m = this._createDense(0, args);
+    return m as RowMajorMatrix;
+  }
+
+  colMajor(...args: any[]): ColMajorMatrix {
+    const m = this._createDense(1, args);
+    return m as ColMajorMatrix;
+  }
+
+  private _createDense(layout: LayoutCode, args: any[]): JabrMatrix {
+    let m: JabrMatrix;
+    if (layout === 0) {
+      m = new RowMajorMatrix(...args);
+    } else {
+      m = new ColMajorMatrix(...args);
+    }
+    m._jabr = this;
+    this._requireType(m.dtype);
+    return m;
+  }
+
+  matrix(source?: any, options: MatrixOptions = {}): JabrMatrix {
+    const layout = String(options.layout ?? "")
+      .toLowerCase()
+      .startsWith("col")
+      ? 1
+      : 0;
+    if (source === undefined)
+      throw new InvalidArgument("matrix(source, options) requires a source");
+    if (typeof source === "number" && typeof options === "object" && "cols" in (options as any)) {
+      const cols = (options as any).cols;
+      return this._createDense(layout, [source, cols, options]);
+    }
+    if (source instanceof JabrMatrix || isMatrixLike(source)) {
+      const out = allocateMatrix(
+        layout,
+        source.rows,
+        source.cols,
+        (options.dtype ?? source.dtype) as Dtype,
+        this,
+      );
+      for (let i = 0; i < source.rows; i++) {
+        for (let j = 0; j < source.cols; j++) out.set(i, j, source.get(i, j));
+      }
+      return out;
+    }
+    if (
+      source &&
+      typeof source === "object" &&
+      !Array.isArray(source) &&
+      !ArrayBuffer.isView(source) &&
+      "data" in source &&
+      "rows" in source &&
+      "cols" in source
+    ) {
+      const rows = (source as any).rows;
+      const cols = (source as any).cols;
+      const o: any = { ...options };
+      if (o.ld === undefined && (source as any).ld !== undefined) o.ld = (source as any).ld;
+      if (o.dtype === undefined && (source as any).dtype !== undefined)
+        o.dtype = (source as any).dtype;
+      return this._createDense(layout, [(source as any).data, rows, cols, o]);
+    }
+    return this._createDense(layout, [source, options]);
+  }
+
+  zeros(rows: number, cols: number, options: MatrixOptions = {}): JabrMatrix {
+    const layout = String(options.layout ?? "")
+      .toLowerCase()
+      .startsWith("col")
+      ? 1
+      : 0;
+    return this._createDense(layout, [rows, cols, options]);
+  }
+
+  ones(rows: number, cols: number, options: MatrixOptions = {}): JabrMatrix {
+    const m = this.zeros(rows, cols, options);
+    const one = scalarOne(m.dtype);
+    for (let i = 0; i < rows; i++) for (let j = 0; j < cols; j++) m.set(i, j, one);
+    return m;
+  }
+
+  eye(n: number, options: MatrixOptions = {}): JabrMatrix {
+    const m = this.zeros(n, n, options);
+    const one = scalarOne(m.dtype);
+    for (let i = 0; i < n; i++) m.set(i, i, one);
+    return m;
+  }
+
+  identity(n: number, options: MatrixOptions = {}): JabrMatrix {
+    return this.eye(n, options);
+  }
+
+  vector(values: ArrayLike<any> | number, options: any = {}): JabrVector {
+    const v =
+      typeof values === "number"
+        ? new JabrVector(values, options)
+        : new JabrVector(values as any, options);
+    v._jabr = this;
+    this._requireType(v.dtype);
+    return v;
+  }
+
+  // ------------------------------------------------------------------------
+  // Views
+  // ------------------------------------------------------------------------
+
+  transpose(A: MatrixLike): MatrixLike {
+    return A.transpose();
+  }
+  adjoint(A: MatrixLike): MatrixLike {
+    return A.adjoint();
+  }
+  conj(A: MatrixLike): MatrixLike {
+    return A.conj();
+  }
+  lower(A: MatrixLike): MatrixLike {
+    return A.lower();
+  }
+  upper(A: MatrixLike): MatrixLike {
+    return A.upper();
+  }
+  unitlower(A: MatrixLike): MatrixLike {
+    return A.unitlower();
+  }
+  unitupper(A: MatrixLike): MatrixLike {
+    return A.unitupper();
+  }
+  symmetric(A: MatrixLike, uplo: "U" | "L" | boolean = "U"): MatrixLike {
+    return A.symmetric(uplo);
+  }
+  hermitian(A: MatrixLike, uplo: "U" | "L" | boolean = "U"): MatrixLike {
+    return A.hermitian(uplo);
+  }
+
+  // NumPy-style creation aliases (high-level; see jabr.numpy for the full namespace).
+  array(source: any, options: any = {}): any {
+    return this.numpy.array(source, options);
+  }
+  asarray(source: any, options: any = {}): any {
+    return this.numpy.asarray(source, options);
+  }
+  matmul(a: any, b: any, outOrOpts?: any): any {
+    return this.numpy.matmul(a, b, outOrOpts);
+  }
+  vdot(a: any, b: any, out?: any): any {
+    return this.numpy.vdot(a, b, out);
+  }
+  outer(a: any, b: any, out?: any): any {
+    return this.numpy.outer(a, b, out);
+  }
+  slogdet(a: any, opts: any = {}): [any, number] {
+    return this.numpy.linalg.slogdet(a, opts);
+  }
+  solve_triangular(a: any, b: any, opts: any = {}): any {
+    return this.numpy.linalg.solve_triangular(a, b, opts);
+  }
+
+  // Julia LinearAlgebra-style helpers -------------------------------------
+
+  /** Conjugating inner product (Julia `LinearAlgebra.dot`). */
+  dot(a: any, b: any): number | Complex {
+    const av = isJabrVector(a) || this._looksLikeVector(a);
+    const bv = isJabrVector(b) || this._looksLikeVector(b);
+    if (av && bv) {
+      const x = this._toVector(a, undefined);
+      const y = this._toVector(b, undefined);
+      if (x.length !== y.length)
+        throw new DimensionMismatch(`dot: lengths ${x.length} and ${y.length} differ`);
+      const tag = promoteDtype(x.dtype, y.dtype);
+      const xx = x.dtype === tag ? x : copyAsDtypeVector(x, tag, this);
+      const yy = y.dtype === tag ? y : copyAsDtypeVector(y, tag, this);
+      return this.BLAS.dot(xx, yy);
+    }
+    const Am = this._toMatrix(a, undefined);
+    const Bm = this._toMatrix(b, undefined);
+    if (Am.rows !== Bm.rows || Am.cols !== Bm.cols) {
+      throw new DimensionMismatch(
+        `dot: shapes (${Am.rows},${Am.cols}) and (${Bm.rows},${Bm.cols}) differ`,
+      );
+    }
+    const tag = promoteDtype(Am.dtype, Bm.dtype);
+    let sum: ScalarValue = isComplex(tag) ? { re: 0, im: 0 } : 0;
+    for (let i = 0; i < Am.rows; i++) {
+      for (let j = 0; j < Am.cols; j++) {
+        let xv: any = Am.get(i, j);
+        let yv: any = Bm.get(i, j);
+        if (Am.dtype !== tag) xv = isComplex(tag) ? { re: toComplex(xv).re, im: 0 } : xv;
+        if (Bm.dtype !== tag) yv = isComplex(tag) ? { re: toComplex(yv).re, im: 0 } : yv;
+        if (isComplex(tag)) xv = conjValue(tag, xv);
+        sum = addScalar(tag, sum, mulScalar(tag, xv, yv));
+      }
+    }
+    return sum as any;
+  }
+
+  norm(x: any, ordOrOpts: any = null, axis: number | null = null, keepdims = false): any {
+    if (ordOrOpts && typeof ordOrOpts === "object" && !Array.isArray(ordOrOpts)) {
+      const o = ordOrOpts as any;
+      return computeNorm(this, x, o.ord ?? null, o.axis ?? null, Boolean(o.keepdims));
+    }
+    return computeNorm(this, x, ordOrOpts, axis, keepdims);
+  }
+
+  normalize(x: any, ord: any = null): any {
+    const n = this.norm(x, ord);
+    if (n === 0) throw new InvalidArgument("normalize: zero norm");
+    if (isJabrVector(x) || this._looksLikeVector(x)) {
+      const v = this._toVector(x, undefined);
+      const out = allocateVector(v.length, v.dtype, this);
+      const inv = 1 / n;
+      for (let i = 0; i < v.length; i++) out.set(i, mulScalar(v.dtype, v.get(i), inv as any));
+      return out;
+    }
+    const M = isMatrixLike(x) ? x : this._toMatrix(x, undefined);
+    const out = allocateMatrix(M.layout, M.rows, M.cols, M.dtype, this);
+    const inv = 1 / n;
+    for (let i = 0; i < M.rows; i++) {
+      for (let j = 0; j < M.cols; j++) out.set(i, j, mulScalar(M.dtype, M.get(i, j), inv as any));
+    }
+    return out;
+  }
+
+  inv(A: MatrixLike | any, opts: OperationOptions = {}): MatrixLike {
+    if (!isMatrixLike(A)) A = this._toMatrix(A, undefined);
+    if (A.rows !== A.cols)
+      throw new DimensionMismatch(`inv requires a square matrix, got ${A.rows}\u00d7${A.cols}`);
+    const tag = A.dtype;
+    const I = allocateMatrix(A.layout, A.rows, A.cols, tag, this);
+    const one = isComplex(tag) ? { re: 1, im: 0 } : 1;
+    for (let i = 0; i < A.rows; i++) I.set(i, i, one);
+    const F = this.lu(A, opts);
+    const sol = F.solve(I, opts);
+    const out = allocateMatrix(A.layout, A.rows, A.cols, tag, this);
+    for (let i = 0; i < A.rows; i++) for (let j = 0; j < A.cols; j++) out.set(i, j, sol.get(i, j));
+    return out;
+  }
+
+  tr(A: MatrixLike, k = 0): number | Complex {
+    const M = isMatrixLike(A) ? A : this._toMatrix(A, undefined);
+    const start = Math.max(0, -k);
+    const end = Math.min(M.rows, M.cols - k);
+    let sum: ScalarValue = isComplex(M.dtype) ? { re: 0, im: 0 } : 0;
+    for (let i = start; i < end; i++) sum = addScalar(M.dtype, sum, M.get(i, i + k));
+    return sum as any;
+  }
+
+  diag(a: any, k = 0): any {
+    if (isJabrVector(a) || this._looksLikeVector(a)) {
+      const v = this._toVector(a, undefined);
+      const n = v.length + Math.abs(k);
+      const out = allocateMatrix(0, n, n, v.dtype, this);
+      for (let i = 0; i < v.length; i++) {
+        if (k >= 0) out.set(i, i + k, v.get(i));
+        else out.set(i - k, i, v.get(i));
+      }
+      return out;
+    }
+    const M = isMatrixLike(a) ? a : this._toMatrix(a, undefined);
+    const start = Math.max(0, -k);
+    const end = Math.min(M.rows, M.cols - k);
+    const len = Math.max(0, end - start);
+    const v = allocateVector(len, M.dtype, this);
+    for (let i = 0; i < len; i++) v.set(i, M.get(start + i, start + i + k));
+    return v;
+  }
+
+  diagm(v: any, k = 0): JabrMatrix {
+    const d = this.diag(v, k);
+    if (!isMatrixLike(d)) throw new InvalidArgument("diagm expects a vector");
+    return d as JabrMatrix;
+  }
+
+  triu(A: any, k = 0): JabrMatrix {
+    const M = isMatrixLike(A) ? A : this._toMatrix(A, undefined);
+    const out = allocateMatrix(M.layout, M.rows, M.cols, M.dtype, this);
+    const zero = isComplex(M.dtype) ? { re: 0, im: 0 } : 0;
+    for (let i = 0; i < M.rows; i++) {
+      for (let j = 0; j < M.cols; j++) out.set(i, j, j - i >= k ? M.get(i, j) : zero);
+    }
+    return out;
+  }
+
+  tril(A: any, k = 0): JabrMatrix {
+    const M = isMatrixLike(A) ? A : this._toMatrix(A, undefined);
+    const out = allocateMatrix(M.layout, M.rows, M.cols, M.dtype, this);
+    const zero = isComplex(M.dtype) ? { re: 0, im: 0 } : 0;
+    for (let i = 0; i < M.rows; i++) {
+      for (let j = 0; j < M.cols; j++) out.set(i, j, j - i <= k ? M.get(i, j) : zero);
+    }
+    return out;
+  }
+
+  private _scalarEq(tag: Dtype, a: any, b: any): boolean {
+    if (isComplex(tag)) {
+      const x = toComplex(a);
+      const y = toComplex(b);
+      return x.re === y.re && x.im === y.im;
+    }
+    return Number(a) === Number(b);
+  }
+
+  issymmetric(A: any): boolean {
+    const M = isMatrixLike(A) ? A : this._toMatrix(A, undefined);
+    if (M.rows !== M.cols) return false;
+    for (let i = 0; i < M.rows; i++) {
+      for (let j = 0; j < i; j++) {
+        if (!this._scalarEq(M.dtype, M.get(i, j), M.get(j, i))) return false;
+      }
+    }
+    return true;
+  }
+
+  ishermitian(A: any): boolean {
+    const M = isMatrixLike(A) ? A : this._toMatrix(A, undefined);
+    if (M.rows !== M.cols) return false;
+    for (let i = 0; i < M.rows; i++) {
+      for (let j = 0; j < i; j++) {
+        const v = M.get(j, i);
+        const conj = isComplex(M.dtype) ? conjValue(M.dtype, v) : v;
+        if (!this._scalarEq(M.dtype, M.get(i, j), conj)) return false;
+      }
+      if (isComplex(M.dtype) && toComplex(M.get(i, i)).im !== 0) return false;
+    }
+    return true;
+  }
+
+  istriu(A: any, k = 0): boolean {
+    const M = isMatrixLike(A) ? A : this._toMatrix(A, undefined);
+    for (let i = 0; i < M.rows; i++) {
+      for (let j = 0; j < M.cols; j++) {
+        if (j - i < k && !isZeroScalar(M.dtype, M.get(i, j))) return false;
+      }
+    }
+    return true;
+  }
+
+  istril(A: any, k = 0): boolean {
+    const M = isMatrixLike(A) ? A : this._toMatrix(A, undefined);
+    for (let i = 0; i < M.rows; i++) {
+      for (let j = 0; j < M.cols; j++) {
+        if (j - i > k && !isZeroScalar(M.dtype, M.get(i, j))) return false;
+      }
+    }
+    return true;
+  }
+
+  isdiag(A: any): boolean {
+    const M = isMatrixLike(A) ? A : this._toMatrix(A, undefined);
+    for (let i = 0; i < M.rows; i++) {
+      for (let j = 0; j < M.cols; j++) {
+        if (i !== j && !isZeroScalar(M.dtype, M.get(i, j))) return false;
+      }
+    }
+    return true;
+  }
+
+  isposdef(A: any, opts: OperationOptions = {}): boolean {
+    try {
+      const M = isMatrixLike(A) ? A : this._toMatrix(A, undefined);
+      this.cholesky(M, { ...opts, check: true });
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  // Packed constructors are wired in packed.ts through the owner interface.
+  packedSymmetric(source: any, options: any = {}): PackedSymmetric {
+    const p = new PackedSymmetric(source, options);
+    p._jabr = this;
+    this._requireType(p.dtype);
+    return p;
+  }
+  packedHermitian(source: any, options: any = {}): PackedHermitian {
+    const p = new PackedHermitian(source, options);
+    p._jabr = this;
+    this._requireType(p.dtype);
+    return p;
+  }
+  packedTriangular(source: any, options: any = {}): PackedTriangular {
+    const p = new PackedTriangular(source, options);
+    p._jabr = this;
+    this._requireType(p.dtype);
+    return p;
+  }
+
+  // ------------------------------------------------------------------------
+  // Operand conversion and resolution
+  // ------------------------------------------------------------------------
+
+  _looksLikeVector(x: unknown): boolean {
+    if (isJabrVector(x)) return true;
+    if (Array.isArray(x)) {
+      if (x.length === 0) return true;
+      const first = x[0];
+      if (typeof first === "number") return true;
+      if (first && typeof first === "object" && !Array.isArray(first)) {
+        const o = first as any;
+        return "re" in o && "im" in o;
+      }
+      return false;
+    }
+    if (x instanceof Float32Array || x instanceof Float64Array) return true;
+    return false;
+  }
+
+  _toVector(x: any, dtype?: Dtype): JabrVector {
+    if (isJabrVector(x)) {
+      if (!dtype || x.dtype === dtype) return x as JabrVector;
+      return copyAsDtypeVector(x, dtype, this);
+    }
+    const tag =
+      dtype ??
+      (x instanceof Float32Array
+        ? "f32"
+        : Array.isArray(x) && x.some((v: any) => isComplexValue(v))
+          ? "c64"
+          : "f64");
+    this._requireType(tag);
+    const v = new JabrVector(x, { dtype: tag });
+    v._jabr = this;
+    return v;
+  }
+
+  _toMatrix(x: any, dtype?: Dtype): JabrMatrix {
+    if (isMatrixLike(x)) {
+      if (!dtype || x.dtype === dtype) {
+        if (x instanceof JabrMatrix) return x;
+        return materializeMatrixLike(x);
+      }
+      return copyAsDtypeMatrix(x, dtype, this);
+    }
+    if (isJabrVector(x)) {
+      const v = dtype && x.dtype !== dtype ? copyAsDtypeVector(x, dtype, this) : x;
+      const col = allocateMatrix(1, v.length, 1, v.dtype, this);
+      for (let i = 0; i < v.length; i++) col.set(i, 0, v.get(i));
+      return col;
+    }
+    if (Array.isArray(x)) {
+      if (
+        x.length > 0 &&
+        !Array.isArray(x[0]) &&
+        !(x[0] && typeof x[0] === "object" && "rows" in x[0])
+      ) {
+        const v = this._toVector(x, dtype);
+        return vectorAsColumnMatrix(v, this, dtype ?? v.dtype);
+      }
+      const m = this.matrix(x, { dtype });
+      if (dtype && m.dtype !== dtype) return copyAsDtypeMatrix(m, dtype, this);
+      return m;
+    }
+    if (x instanceof Float32Array || x instanceof Float64Array) {
+      const v = this._toVector(x, dtype);
+      return vectorAsColumnMatrix(v, this, dtype ?? v.dtype);
+    }
+    throw new InvalidArgument("expected a matrix, vector, nested array or typed array");
+  }
+
+  private _resolve(op: MatrixLike): Resolved {
+    if (op._kind() === "dense") {
+      const info = op._denseInfo();
+      return {
+        kind: "dense",
+        info,
+        rows: op.rows,
+        cols: op.cols,
+        dtype: op.dtype,
+        layout: op.layout,
+        original: op,
+      };
+    }
+    if (op._kind() === "tri") {
+      const tri = (op as any)._resolveTri() as TriInfo;
+      return {
+        kind: "tri",
+        tri,
+        rows: op.rows,
+        cols: op.cols,
+        dtype: op.dtype,
+        layout: op.layout,
+        original: op,
+      };
+    }
+    if (op._kind() === "sym") {
+      const sym = (op as any)._resolveSym() as SymInfo;
+      return {
+        kind: "sym",
+        sym,
+        herm: (op as any).isHermitian ?? true,
+        rows: op.rows,
+        cols: op.cols,
+        dtype: op.dtype,
+        layout: op.layout,
+        original: op,
+      };
+    }
+    if (isPacked(op)) {
+      const materialized = (op as any).toMatrix() as JabrMatrix;
+      const info = materialized._denseInfo();
+      return {
+        kind: "dense",
+        info,
+        rows: materialized.rows,
+        cols: materialized.cols,
+        dtype: materialized.dtype,
+        layout: materialized.layout,
+        original: materialized,
+      };
+    }
+    throw new InvalidArgument(`unsupported operand kind ${op._kind()}`);
+  }
+
+  private _coerceResolved(r: Resolved, dtype: Dtype): Resolved {
+    if (r.dtype === dtype) return r;
+    const conv = copyAsDtypeMatrix(r.original, dtype, this);
+    const info = conv._denseInfo();
+    return {
+      kind: "dense",
+      info,
+      rows: conv.rows,
+      cols: conv.cols,
+      dtype,
+      layout: conv.layout,
+      original: conv,
+    };
+  }
+
+  private _resultLayout(r: Resolved): LayoutCode {
+    return r.layout;
+  }
+
+  // ------------------------------------------------------------------------
+  // Matrix products and solves
+  // ------------------------------------------------------------------------
+
+  mul(
+    A: any,
+    B: any,
+    opts: { alpha?: ScalarValue; beta?: ScalarValue; threads?: number; ws?: Workspace } = {},
+  ): any {
+    if (isMatrixLike(A) && this._looksLikeVector(B)) {
+      return this._mulMatrixVector(A as MatrixLike, B, opts);
+    }
+    if (!isMatrixLike(A)) {
+      throw new InvalidArgument("mul: left operand must be a Jabr matrix or matrix view");
+    }
+    if (!isMatrixLike(B)) {
+      throw new InvalidArgument("mul: right operand must be a Jabr matrix/view (or use a vector)");
+    }
+    const tag = promoteDtype(A.dtype, B.dtype);
+    this._requireType(tag);
+    const ra = this._coerceResolved(this._resolve(A), tag);
+    const rb = this._coerceResolved(this._resolve(B), tag);
+    if (ra.cols !== rb.rows) {
+      throw new DimensionMismatch(
+        `mul: dimension mismatch (${ra.rows}\u00d7${ra.cols} * ${rb.rows}\u00d7${rb.cols})`,
+      );
+    }
+    const alpha = opts.alpha ?? scalarOne(tag);
+    const threads = this._resolveThreads(opts.threads);
+    const ws = this._workspaceHandle(tag, threads, opts.ws);
+    const layout = this._resultLayout(ra);
+    const C = allocateMatrix(layout, ra.rows, rb.cols, tag, this);
+    const cref = C._denseInfo().ref;
+
+    if (ra.kind === "dense" && rb.kind === "dense") {
+      this._abi.gemm(
+        tag,
+        ws,
+        cref,
+        ra.info.ref,
+        denseOpCode(ra.info),
+        rb.info.ref,
+        denseOpCode(rb.info),
+        alpha,
+        scalarZero(tag),
+        threads,
+      );
+      return C;
+    }
+    if (ra.kind === "sym") {
+      const Bmat =
+        rb.kind === "dense"
+          ? rb
+          : (this._coerceResolved(
+              this._resolve(materializeMatrixLike((rb as any).original)),
+              tag,
+            ) as ResolvedDense);
+      if (Bmat.kind !== "dense")
+        throw new InvalidArgument("internal: expected dense right operand");
+      this._abi.symm(
+        tag,
+        ws,
+        cref,
+        ra.sym.ref,
+        ra.sym.upper,
+        ra.herm,
+        ra.sym.conjA,
+        Bmat.info.ref,
+        denseOpCode(Bmat.info),
+        alpha,
+        scalarZero(tag),
+        true,
+        threads,
+      );
+      return C;
+    }
+    if (rb.kind === "sym") {
+      const Amat =
+        ra.kind === "dense"
+          ? ra
+          : (this._coerceResolved(
+              this._resolve(materializeMatrixLike((ra as any).original)),
+              tag,
+            ) as ResolvedDense);
+      if (Amat.kind !== "dense") throw new InvalidArgument("internal: expected dense left operand");
+      this._abi.symm(
+        tag,
+        ws,
+        cref,
+        rb.sym.ref,
+        rb.sym.upper,
+        rb.herm,
+        rb.sym.conjA,
+        Amat.info.ref,
+        denseOpCode(Amat.info),
+        alpha,
+        scalarZero(tag),
+        false,
+        threads,
+      );
+      return C;
+    }
+    if (ra.kind === "tri") {
+      const Bmat =
+        rb.kind === "dense"
+          ? rb
+          : (this._coerceResolved(
+              this._resolve(materializeMatrixLike((rb as any).original)),
+              tag,
+            ) as ResolvedDense);
+      if (Bmat.kind !== "dense")
+        throw new InvalidArgument("internal: expected dense right operand");
+      copyLogicalInto(Bmat.original, C);
+      this._abi.trmm(
+        tag,
+        ws,
+        ra.tri.ref,
+        ra.tri.upper,
+        triOpCode(ra.tri),
+        ra.tri.unit,
+        cref,
+        alpha,
+        true,
+        threads,
+      );
+      return C;
+    }
+    if (rb.kind === "tri") {
+      const Amat =
+        ra.kind === "dense"
+          ? ra
+          : (this._coerceResolved(
+              this._resolve(materializeMatrixLike((ra as any).original)),
+              tag,
+            ) as ResolvedDense);
+      if (Amat.kind !== "dense") throw new InvalidArgument("internal: expected dense left operand");
+      copyLogicalInto(Amat.original, C);
+      this._abi.trmm(
+        tag,
+        ws,
+        rb.tri.ref,
+        rb.tri.upper,
+        triOpCode(rb.tri),
+        rb.tri.unit,
+        cref,
+        alpha,
+        false,
+        threads,
+      );
+      return C;
+    }
+    throw new InvalidArgument("unsupported operands for mul");
+  }
+
+  private _mulMatrixVector(
+    A: MatrixLike,
+    B: any,
+    opts: { alpha?: ScalarValue; beta?: ScalarValue; threads?: number; ws?: Workspace } = {},
+  ): JabrVector {
+    const v = this._looksLikeVector(B) ? this._toVector(B, undefined) : null;
+    if (!v) throw new InvalidArgument("expected a vector right-hand side");
+    const tag = promoteDtype(A.dtype, v.dtype);
+    this._requireType(tag);
+    const ra = this._coerceResolved(this._resolve(A), tag);
+    const rv = v.dtype === tag ? v : copyAsDtypeVector(v, tag, this);
+    if (ra.cols !== rv.length) {
+      throw new DimensionMismatch(
+        `mul: dimension mismatch (${ra.rows}\u00d7${ra.cols} * vector length ${rv.length})`,
+      );
+    }
+    if (ra.kind !== "dense") {
+      const col = allocateMatrix(1, rv.length, 1, tag, this);
+      for (let i = 0; i < rv.length; i++) col.set(i, 0, rv.get(i));
+      const res = this.mul(ra.original, col, opts) as JabrMatrix;
+      const out = allocateVector(ra.rows, tag, this);
+      for (let i = 0; i < ra.rows; i++) out.set(i, res.get(i, 0));
+      return out;
+    }
+    const alpha = opts.alpha ?? scalarOne(tag);
+    const out = allocateVector(ra.rows, tag, this);
+    // gemv: y = alpha op(A) x + beta y; beta = 0 strong zero.
+    this._abi.callStatus(
+      tag,
+      "gemv",
+      [
+        { kind: "mat", value: ra.info.ref },
+        { kind: "int", value: denseOpCode(ra.info) },
+        { kind: "vec", value: rv._vecRef() },
+        { kind: "vec", value: out._vecRef(), dir: "inout" },
+        { kind: "scalar", value: alpha, tag },
+        { kind: "scalar", value: scalarZero(tag), tag },
+      ],
+      "i32",
+      "gemv",
+    );
+    return out;
+  }
+
+  mulInto(
+    C: MatrixLike,
+    A: any,
+    B: any,
+    alpha: ScalarValue = 1,
+    beta: ScalarValue = 0,
+    opts: OperationOptions = {},
+  ): MatrixLike {
+    if (!isMatrixLike(C)) throw new InvalidArgument("mulInto: destination must be a matrix");
+    if (!isMatrixLike(A) || !isMatrixLike(B))
+      throw new InvalidArgument("mulInto: A and B must be matrices");
+    const tag = promoteDtype(C.dtype, A.dtype, B.dtype);
+    this._requireType(tag);
+    if (C.dtype !== tag)
+      throw new InvalidArgument(
+        `mulInto: destination dtype ${C.dtype} must be the promoted dtype ${tag}`,
+      );
+    if (C.rows !== (A as any).rows || C.cols !== (B as any).cols) {
+      throw new DimensionMismatch(
+        `mulInto: destination ${C.rows}\u00d7${C.cols} does not match result ${(A as any).rows}\u00d7${(B as any).cols}`,
+      );
+    }
+    const threads = this._resolveThreads(opts.threads);
+    const ws = this._workspaceHandle(tag, threads, opts.ws);
+    const ra = this._coerceResolved(this._resolve(A as MatrixLike), tag);
+    const rb = this._coerceResolved(this._resolve(B as MatrixLike), tag);
+    if (C instanceof JabrMatrix && ra.kind === "dense" && rb.kind === "dense") {
+      const cref = C._denseInfo().ref;
+      this._abi.gemm(
+        tag,
+        ws,
+        cref,
+        ra.info.ref,
+        denseOpCode(ra.info),
+        rb.info.ref,
+        denseOpCode(rb.info),
+        alpha,
+        beta,
+        threads,
+      );
+      return C;
+    }
+    // General destination (view) or structured operands: compute product and combine.
+    const result = this.mul(A as MatrixLike, B as MatrixLike, { alpha: 1, threads, ws });
+    const Cview = C;
+    for (let i = 0; i < C.rows; i++) {
+      for (let j = 0; j < C.cols; j++) {
+        let v = mulScalar(tag, alpha, result.get(i, j));
+        if (!isZeroScalar(tag, beta)) v = addScalar(tag, v, mulScalar(tag, beta, Cview.get(i, j)));
+        Cview.set(i, j, v);
+      }
+    }
+    return C;
+  }
+
+  lmul(A: MatrixLike, B: MatrixLike, opts: OperationOptions = {}): MatrixLike {
+    const result = this.mul(A, B, opts);
+    if (!isMatrixLike(result) || result.rows !== B.rows || result.cols !== B.cols) {
+      throw new DimensionMismatch("lmul: B must have the shape of A*B");
+    }
+    copyLogicalInto(result, B);
+    return B;
+  }
+
+  lmulInto(A: MatrixLike, B: MatrixLike, opts: OperationOptions = {}): MatrixLike {
+    return this.lmul(A, B, opts);
+  }
+
+  rmul(B: MatrixLike, A: MatrixLike, opts: OperationOptions = {}): MatrixLike {
+    const result = this.mul(B, A, opts);
+    if (!isMatrixLike(result) || result.rows !== B.rows || result.cols !== B.cols) {
+      throw new DimensionMismatch("rmul: B must have the shape of B*A");
+    }
+    copyLogicalInto(result, B);
+    return B;
+  }
+
+  rmulInto(B: MatrixLike, A: MatrixLike, opts: OperationOptions = {}): MatrixLike {
+    return this.rmul(B, A, opts);
+  }
+
+  ldiv(A: MatrixLike, B: any, opts: OperationOptions = {}): any {
+    if (!isMatrixLike(A)) throw new InvalidArgument("ldiv: left operand must be a matrix or view");
+    if (A.rows !== A.cols)
+      throw new DimensionMismatch(`ldiv: matrix must be square, got ${A.rows}\u00d7${A.cols}`);
+    const rhsIsVector = this._looksLikeVector(B);
+    if (rhsIsVector) {
+      const v = this._toVector(B, undefined);
+      const tag = promoteDtype(A.dtype, v.dtype);
+      this._requireType(tag);
+      const ra = this._coerceResolved(this._resolve(A), tag);
+      if (v.length !== A.rows)
+        throw new DimensionMismatch(`ldiv: rhs length ${v.length} != ${A.rows}`);
+      if (ra.kind === "tri") {
+        const threads = this._resolveThreads(opts.threads);
+        const ws = this._workspaceHandle(tag, threads, opts.ws);
+        const col = allocateMatrix(1, v.length, 1, tag, this);
+        for (let i = 0; i < v.length; i++)
+          col.set(i, 0, v.dtype === tag ? v.get(i) : this._convertScalar(v.get(i), v.dtype, tag));
+        const cref = col._denseInfo().ref;
+        this._abi.trsm(
+          tag,
+          ws,
+          ra.tri.ref,
+          ra.tri.upper,
+          triOpCode(ra.tri),
+          ra.tri.unit,
+          cref,
+          scalarOne(tag),
+          true,
+          threads,
+        );
+        const out = allocateVector(ra.rows, tag, this);
+        for (let i = 0; i < out.length; i++) out.set(i, col.get(i, 0));
+        return out;
+      }
+      const F = this.lu(ra.original as MatrixLike, opts);
+      return F.solve(v, opts);
+    }
+    const Bm = this._toMatrix(B, undefined);
+    const tag = promoteDtype(A.dtype, Bm.dtype);
+    this._requireType(tag);
+    const ra = this._coerceResolved(this._resolve(A), tag);
+    if (Bm.rows !== A.rows) throw new DimensionMismatch(`ldiv: rhs rows ${Bm.rows} != ${A.rows}`);
+    const threads = this._resolveThreads(opts.threads);
+    const ws = this._workspaceHandle(tag, threads, opts.ws);
+    if (ra.kind === "tri") {
+      const X = allocateMatrix(Bm.layout, Bm.rows, Bm.cols, tag, this);
+      copyLogicalInto(Bm, X);
+      const xref = X._denseInfo().ref;
+      this._abi.trsm(
+        tag,
+        ws,
+        ra.tri.ref,
+        ra.tri.upper,
+        triOpCode(ra.tri),
+        ra.tri.unit,
+        xref,
+        scalarOne(tag),
+        true,
+        threads,
+      );
+      return X;
+    }
+    const F = this.lu(ra.original as MatrixLike, opts);
+    return F.solve(Bm, opts);
+  }
+
+  ldivInto(A: MatrixLike, B: any, opts: OperationOptions = {}): any {
+    const sol = this.ldiv(A, B, opts);
+    if (isJabrVector(B)) {
+      for (let i = 0; i < B.length; i++) B.set(i, (sol as JabrVector).get(i));
+      return B;
+    }
+    if (isMatrixLike(B)) {
+      for (let i = 0; i < B.rows; i++) for (let j = 0; j < B.cols; j++) B.set(i, j, sol.get(i, j));
+      return B;
+    }
+    return sol;
+  }
+
+  solve(A: MatrixLike, B: any, opts: OperationOptions = {}): any {
+    return this.ldiv(A, B, opts);
+  }
+
+  solveInto(A: MatrixLike, B: any, opts: OperationOptions = {}): any {
+    return this.ldivInto(A, B, opts);
+  }
+
+  rdiv(B: any, A: MatrixLike, opts: OperationOptions = {}): any {
+    if (!isMatrixLike(A)) throw new InvalidArgument("rdiv: right operand must be a matrix or view");
+    const Bm = this._toMatrix(B, undefined);
+    if (Bm.cols !== A.rows)
+      throw new DimensionMismatch(
+        `rdiv: dimension mismatch (${Bm.rows}\u00d7${Bm.cols} / ${A.rows}\u00d7${A.cols})`,
+      );
+    const tag = promoteDtype(A.dtype, Bm.dtype);
+    this._requireType(tag);
+    const ra = this._coerceResolved(this._resolve(A), tag);
+    if (ra.kind === "tri") {
+      const threads = this._resolveThreads(opts.threads);
+      const ws = this._workspaceHandle(tag, threads, opts.ws);
+      const X = allocateMatrix(Bm.layout, Bm.rows, A.cols, tag, this);
+      copyLogicalInto(Bm, X);
+      const xref = X._denseInfo().ref;
+      this._abi.trsm(
+        tag,
+        ws,
+        ra.tri.ref,
+        ra.tri.upper,
+        triOpCode(ra.tri),
+        ra.tri.unit,
+        xref,
+        scalarOne(tag),
+        false,
+        threads,
+      );
+      return X;
+    }
+    // General dense: X = (A^T \ B^T)^T
+    const At = A.transpose();
+    const Bt = Bm.transpose();
+    const sol = this.ldiv(At, Bt, opts) as MatrixLike;
+    const result = allocateMatrix(Bm.layout, Bm.rows, A.cols, tag, this);
+    for (let i = 0; i < result.rows; i++) {
+      for (let j = 0; j < result.cols; j++) result.set(i, j, sol.get(j, i));
+    }
+    return result;
+  }
+
+  rdivInto(B: any, A: MatrixLike, opts: OperationOptions = {}): any {
+    const sol = this.rdiv(B, A, opts);
+    if (isMatrixLike(B)) {
+      for (let i = 0; i < B.rows; i++) for (let j = 0; j < B.cols; j++) B.set(i, j, sol.get(i, j));
+      return B;
+    }
+    return sol;
+  }
+
+  private _convertScalar(v: number | Complex, from: Dtype, to: Dtype): ScalarValue {
+    if (isComplex(to) && !isComplex(from)) return { re: v as number, im: 0 };
+    if (!isComplex(to) && isComplex(from)) return (v as Complex).re;
+    return v as ScalarValue;
+  }
+
+  // ------------------------------------------------------------------------
+  // BLAS-3 sugar
+  // ------------------------------------------------------------------------
+
+  private _parseTrans(value: unknown): "N" | "T" | "C" {
+    return normalizeOp(value ?? "N", "N");
+  }
+
+  private _parseUploDefault(value: unknown, fallback: "U" | "L" = "L"): "U" | "L" {
+    return normalizeUplo(value, fallback);
+  }
+
+  private _alphaBeta(
+    tag: Dtype,
+    opts: any,
+    defaults: { alpha?: number; beta?: number } = {},
+  ): [ScalarValue, ScalarValue] {
+    const alpha = opts.alpha ?? defaults.alpha ?? scalarOne(tag);
+    const beta = opts.beta ?? defaults.beta ?? scalarZero(tag);
+    return [alpha, beta];
+  }
+
+  gemm(A: MatrixLike, B: MatrixLike, opts: any = {}): MatrixLike {
+    const C = this.zeros(A.rows, B.cols, {
+      dtype: promoteDtype(A.dtype, B.dtype),
+      layout: A.layout === 0 ? "row" : "col",
+    });
+    this.gemmInto(C, A, B, opts);
+    return C;
+  }
+
+  gemmInto(C: MatrixLike, A: MatrixLike, B: MatrixLike, opts: any = {}): MatrixLike {
+    const tag = promoteDtype(C.dtype, A.dtype, B.dtype);
+    const [alpha, beta] = this._alphaBeta(tag, opts);
+    const threads = this._resolveThreads(opts.threads);
+    const ws = this._workspaceHandle(tag, threads, opts.ws);
+    const ra = this._coerceResolved(this._resolve(A), tag);
+    const rb = this._coerceResolved(this._resolve(B), tag);
+    if (ra.kind !== "dense" || rb.kind !== "dense")
+      throw new InvalidArgument("gemm requires dense operands");
+    const cOut = this._outputRef(C, tag);
+    this._abi.gemm(
+      tag,
+      ws,
+      cOut,
+      ra.info.ref,
+      denseOpCode(ra.info),
+      rb.info.ref,
+      denseOpCode(rb.info),
+      alpha,
+      beta,
+      threads,
+    );
+    return C;
+  }
+
+  gemmt(A: MatrixLike, B: MatrixLike, opts: any = {}): MatrixLike {
+    const C = this.zeros(A.rows, A.rows, {
+      dtype: promoteDtype(A.dtype, B.dtype),
+      layout: A.layout === 0 ? "row" : "col",
+    });
+    this.gemmtInto(C, A, B, opts);
+    return C;
+  }
+
+  gemmtInto(C: MatrixLike, A: MatrixLike, B: MatrixLike, opts: any = {}): MatrixLike {
+    const tag = promoteDtype(C.dtype, A.dtype, B.dtype);
+    const upper = this._parseUploDefault(opts.uplo, "U") === "U";
+    const alpha = opts.alpha ?? scalarOne(tag);
+    const beta = opts.beta ?? scalarZero(tag);
+    const threads = this._resolveThreads(opts.threads);
+    const ws = this._workspaceHandle(tag, threads, opts.ws);
+    const ra = this._coerceResolved(this._resolve(A), tag);
+    const rb = this._coerceResolved(this._resolve(B), tag);
+    if (ra.kind !== "dense" || rb.kind !== "dense")
+      throw new InvalidArgument("gemmt requires dense operands");
+    const cOut = this._outputRef(C, tag);
+    this._abi.gemmt(
+      tag,
+      ws,
+      cOut,
+      upper,
+      ra.info.ref,
+      denseOpCode(ra.info),
+      rb.info.ref,
+      denseOpCode(rb.info),
+      alpha,
+      beta,
+      threads,
+    );
+    return C;
+  }
+
+  syrk(A: MatrixLike, opts: any = {}): MatrixLike {
+    const C = this.zeros(A.rows, A.rows, { dtype: A.dtype, layout: "row" });
+    this.syrkInto(C, A, opts);
+    return C;
+  }
+
+  syrkInto(C: MatrixLike, A: MatrixLike, opts: any = {}): MatrixLike {
+    return this._rankkInto(C, A, null, false, opts, "syrk");
+  }
+
+  syr2k(A: MatrixLike, B: MatrixLike, opts: any = {}): MatrixLike {
+    const C = this.zeros(A.rows, A.rows, { dtype: promoteDtype(A.dtype, B.dtype), layout: "row" });
+    this.syr2kInto(C, A, B, opts);
+    return C;
+  }
+
+  syr2kInto(C: MatrixLike, A: MatrixLike, B: MatrixLike, opts: any = {}): MatrixLike {
+    return this._rankkInto(C, A, B, false, opts, "syr2k");
+  }
+
+  herk(A: MatrixLike, opts: any = {}): MatrixLike {
+    const C = this.zeros(A.rows, A.rows, { dtype: A.dtype, layout: "row" });
+    this.herkInto(C, A, opts);
+    return C;
+  }
+
+  herkInto(C: MatrixLike, A: MatrixLike, opts: any = {}): MatrixLike {
+    return this._rankkInto(C, A, null, true, opts, "herk");
+  }
+
+  her2k(A: MatrixLike, B: MatrixLike, opts: any = {}): MatrixLike {
+    const C = this.zeros(A.rows, A.rows, { dtype: promoteDtype(A.dtype, B.dtype), layout: "row" });
+    this.her2kInto(C, A, B, opts);
+    return C;
+  }
+
+  her2kInto(C: MatrixLike, A: MatrixLike, B: MatrixLike, opts: any = {}): MatrixLike {
+    return this._rankkInto(C, A, B, true, opts, "her2k");
+  }
+
+  private _rankkInto(
+    C: MatrixLike,
+    A: MatrixLike,
+    B: MatrixLike | null,
+    herm: boolean,
+    opts: any,
+    what: string,
+  ): MatrixLike {
+    const tag = promoteDtype(C.dtype, A.dtype, ...(B ? [B.dtype] : []));
+    const upper = this._parseUploDefault(opts.uplo, "L") === "U";
+    const trans = opts.trans ?? opts.transa ?? "N";
+    const opA = this._parseTrans(trans);
+    let opCodeA = opA === "N" ? 0 : opA === "T" ? 1 : 3;
+    if (herm && opA === "T") opCodeA = 3; // accepted alias for Hermitian variants
+    let opCodeB = 0;
+    if (B) {
+      const tb = this._parseTrans(opts.transb ?? trans);
+      opCodeB = tb === "N" ? 0 : tb === "T" ? 1 : 3;
+      if (herm && tb === "T") opCodeB = 3;
+    }
+    const alpha = opts.alpha ?? scalarOne(tag);
+    const beta = opts.beta ?? scalarZero(tag);
+    const threads = this._resolveThreads(opts.threads);
+    const ws = this._workspaceHandle(tag, threads, opts.ws);
+    const ra = this._coerceResolved(this._resolve(A), tag);
+    const rb = B ? this._coerceResolved(this._resolve(B), tag) : null;
+    if (ra.kind !== "dense" || (rb && rb.kind !== "dense"))
+      throw new InvalidArgument(`${what} requires dense operands`);
+    const cOut = this._outputRef(C, tag);
+    this._abi.rankk(
+      tag,
+      ws,
+      cOut,
+      upper,
+      herm,
+      ra.info.ref,
+      opCodeA,
+      rb ? rb.info.ref : null,
+      opCodeB,
+      alpha,
+      beta,
+      threads,
+    );
+    return C;
+  }
+
+  symm(A: MatrixLike, B: MatrixLike, opts: any = {}): MatrixLike {
+    const C = this.zeros(A.rows, B.cols, {
+      dtype: promoteDtype(A.dtype, B.dtype),
+      layout: A.layout === 0 ? "row" : "col",
+    });
+    this.symmInto(C, A, B, opts);
+    return C;
+  }
+
+  symmInto(C: MatrixLike, A: MatrixLike, B: MatrixLike, opts: any = {}): MatrixLike {
+    return this._symmInto(C, A, B, false, opts);
+  }
+
+  hemm(A: MatrixLike, B: MatrixLike, opts: any = {}): MatrixLike {
+    const C = this.zeros(A.rows, B.cols, {
+      dtype: promoteDtype(A.dtype, B.dtype),
+      layout: A.layout === 0 ? "row" : "col",
+    });
+    this.hemmInto(C, A, B, opts);
+    return C;
+  }
+
+  hemmInto(C: MatrixLike, A: MatrixLike, B: MatrixLike, opts: any = {}): MatrixLike {
+    return this._symmInto(C, A, B, true, opts);
+  }
+
+  private _symmInto(
+    C: MatrixLike,
+    A: MatrixLike,
+    B: MatrixLike,
+    herm: boolean,
+    opts: any,
+  ): MatrixLike {
+    const tag = promoteDtype(C.dtype, A.dtype, B.dtype);
+    const sideLeft = normalizeSide(opts.side, "L") === "L";
+    const upper = this._parseUploDefault(opts.uplo, "L") === "U";
+    const opB = this._parseTrans(opts.transb ?? (sideLeft ? opts.transa : opts.transa) ?? "N");
+    const opCodeB = opB === "N" ? 0 : opB === "T" ? 1 : 3;
+    const alpha = opts.alpha ?? scalarOne(tag);
+    const beta = opts.beta ?? scalarZero(tag);
+    const threads = this._resolveThreads(opts.threads);
+    const ws = this._workspaceHandle(tag, threads, opts.ws);
+    const ra = this._resolve(A);
+    const rb = this._coerceResolved(this._resolve(B), tag);
+    if (rb.kind !== "dense") throw new InvalidArgument("symm/hemm requires a dense B");
+    const aMat =
+      ra.kind === "dense"
+        ? ra
+        : (this._coerceResolved(this._resolve(materializeMatrixLike(A)), tag) as ResolvedDense);
+    const aRef = aMat.kind === "dense" ? aMat.info.ref : (aMat as any).sym.ref;
+    let upperFlag = upper;
+    let conjA = false;
+    if (ra.kind === "sym") {
+      upperFlag = ra.sym.upper;
+      conjA = ra.sym.conjA;
+    } else if (ra.kind === "dense") {
+      // plain dense, read triangle from opts
+    }
+    const cOut = this._outputRef(C, tag);
+    this._abi.symm(
+      tag,
+      ws,
+      cOut,
+      aRef,
+      upperFlag,
+      herm || (ra.kind === "sym" ? ra.herm : false),
+      conjA,
+      rb.info.ref,
+      opCodeB,
+      alpha,
+      beta,
+      sideLeft,
+      threads,
+    );
+    return C;
+  }
+
+  trmm(A: MatrixLike, B: MatrixLike, opts: any = {}): MatrixLike {
+    const C = allocateMatrix(B.layout, B.rows, B.cols, promoteDtype(A.dtype, B.dtype), this);
+    copyLogicalInto(B, C);
+    this.trmmInto(A, C, opts);
+    return C;
+  }
+
+  trmmInto(A: MatrixLike, X: MatrixLike, opts: any = {}): MatrixLike {
+    const tag = promoteDtype(A.dtype, X.dtype);
+    const sideLeft = normalizeSide(opts.side, "L") === "L";
+    const upperDefault = normalizeUplo(opts.uplo, "L") === "U";
+    const trans = normalizeOp(opts.transa ?? opts.trans ?? "N", "N");
+    const unit = normalizeDiag(opts.diag, "N") === "U";
+    const alpha = opts.alpha ?? scalarOne(tag);
+    const threads = this._resolveThreads(opts.threads);
+    const ws = this._workspaceHandle(tag, threads, opts.ws);
+    const ra = this._resolve(A);
+    const xOut = this._outputRef(X, tag);
+    let ref: MatRef;
+    let upper: boolean;
+    let opA: number;
+    let unitFlag = unit;
+    if (ra.kind === "tri") {
+      ref = ra.tri.ref;
+      upper = ra.tri.upper;
+      opA = triOpCode(ra.tri);
+      unitFlag = unitFlag || ra.tri.unit;
+      if (trans !== "N") {
+        const reqTr = trans === "T" || trans === "C";
+        const reqCj = trans === "C";
+        opA = opCode(ra.tri.transpose !== reqTr, ra.tri.conj !== reqCj);
+        if (reqTr !== ra.tri.transpose) upper = !upper;
+      }
+    } else if (ra.kind === "dense") {
+      ref = ra.info.ref;
+      upper = upperDefault;
+      opA = denseOpCode(ra.info);
+      if (trans !== "N") {
+        const reqTr = trans === "T" || trans === "C";
+        const reqCj = trans === "C";
+        opA = opCode(ra.info.transpose !== reqTr, ra.info.conj !== reqCj);
+        if (reqTr !== ra.info.transpose) upper = !upper;
+      }
+    } else {
+      throw new InvalidArgument("trmm requires a triangular or dense operand");
+    }
+    this._abi.trmm(tag, ws, ref, upper, opA, unitFlag, xOut, alpha, sideLeft, threads);
+    return X;
+  }
+
+  trsm(A: MatrixLike, B: MatrixLike, opts: any = {}): MatrixLike {
+    const C = allocateMatrix(B.layout, B.rows, B.cols, promoteDtype(A.dtype, B.dtype), this);
+    copyLogicalInto(B, C);
+    this.trsmInto(A, C, opts);
+    return C;
+  }
+
+  trsmInto(A: MatrixLike, X: MatrixLike, opts: any = {}): MatrixLike {
+    const tag = promoteDtype(A.dtype, X.dtype);
+    const sideLeft = normalizeSide(opts.side, "L") === "L";
+    const upperDefault = normalizeUplo(opts.uplo, "L") === "U";
+    const trans = normalizeOp(opts.transa ?? opts.trans ?? "N", "N");
+    const unit = normalizeDiag(opts.diag, "N") === "U";
+    const alpha = opts.alpha ?? scalarOne(tag);
+    const threads = this._resolveThreads(opts.threads);
+    const ws = this._workspaceHandle(tag, threads, opts.ws);
+    const ra = this._resolve(A);
+    const xOut = this._outputRef(X, tag);
+    let ref: MatRef;
+    let upper: boolean;
+    let opA: number;
+    let unitFlag = unit;
+    if (ra.kind === "tri") {
+      ref = ra.tri.ref;
+      upper = ra.tri.upper;
+      opA = triOpCode(ra.tri);
+      unitFlag = unitFlag || ra.tri.unit;
+      if (trans !== "N") {
+        const reqTr = trans === "T" || trans === "C";
+        const reqCj = trans === "C";
+        opA = opCode(ra.tri.transpose !== reqTr, ra.tri.conj !== reqCj);
+        if (reqTr !== ra.tri.transpose) upper = !upper;
+      }
+    } else if (ra.kind === "dense") {
+      ref = ra.info.ref;
+      upper = upperDefault;
+      opA = denseOpCode(ra.info);
+      if (trans !== "N") {
+        const reqTr = trans === "T" || trans === "C";
+        const reqCj = trans === "C";
+        opA = opCode(ra.info.transpose !== reqTr, ra.info.conj !== reqCj);
+        if (reqTr !== ra.info.transpose) upper = !upper;
+      }
+    } else {
+      throw new InvalidArgument("trsm requires a triangular or dense operand");
+    }
+    this._abi.trsm(tag, ws, ref, upper, opA, unitFlag, xOut, alpha, sideLeft, threads);
+    return X;
+  }
+
+  rankUpdate(P: any, x: any, y?: any, opts: any = {}): any {
+    return packedRankUpdate(this, P, x, y, opts);
+  }
+
+  private _outputRef(C: MatrixLike, tag: Dtype): MatRef {
+    if (C.dtype !== tag)
+      throw new InvalidArgument(`destination dtype ${C.dtype} does not match ${tag}`);
+    if (C instanceof JabrMatrix) {
+      return {
+        data: C.data,
+        offset: C.offset,
+        rows: C.rows,
+        cols: C.cols,
+        ld: C.ld,
+        layout: C.layout,
+      };
+    }
+    if (C._kind() === "dense") {
+      const info = C._denseInfo();
+      if (info.conj)
+        throw new InvalidArgument("cannot write through a conjugated view as an output");
+      if (!info.transpose) {
+        return info.ref;
+      }
+      // A transposed view is the physical descriptor with rows/cols and layout swapped.
+      const ref = info.ref;
+      return {
+        data: ref.data,
+        offset: ref.offset,
+        rows: ref.cols,
+        cols: ref.rows,
+        ld: ref.ld,
+        layout: ref.layout === 0 ? 1 : 0,
+      };
+    }
+    throw new InvalidArgument("destination must be a dense matrix or dense view");
+  }
+
+  // ------------------------------------------------------------------------
+  // Factorizations
+  // ------------------------------------------------------------------------
+
+  cholesky(A: MatrixLike, opts: OperationOptions = {}): CholeskyFactor {
+    if (!isMatrixLike(A)) throw new InvalidArgument("cholesky: expected a matrix");
+    if (A.rows !== A.cols)
+      throw new DimensionMismatch(
+        `cholesky requires a square matrix, got ${A.rows}\u00d7${A.cols}`,
+      );
+    const tag = A.dtype;
+    this._requireType(tag);
+    const { input, upper, herm } = symmetrySource(A, opts.uplo);
+    if (isComplex(tag) && !herm) {
+      throw new InvalidArgument(
+        "cholesky needs a Hermitian matrix; got a complex symmetric (non-Hermitian) one",
+      );
+    }
+    const n = A.rows;
+    const L = allocateMatrix("col", n, n, tag, this);
+    const threads = this._resolveThreads(opts.threads);
+    const ws = this._workspaceHandle(tag, threads, opts.ws);
+    const check = opts.check ?? true;
+    const res = this._abi.raw(tag, "cholesky_factor", [
+      { kind: "ws", value: ws },
+      { kind: "mat", value: input._denseInfo().ref },
+      { kind: "mat", value: L._denseInfo().ref, dir: "out" },
+      { kind: "int", value: upper ? 1 : 0 },
+      { kind: "int", value: herm ? 1 : 0 },
+      { kind: "int", value: check ? 1 : 0 },
+      { kind: "size", value: threads },
+      { kind: "sizeOut" },
+    ]);
+    const info = Number(res.outs[0] ?? 0);
+    const st = Number(res.value);
+    if (st !== 0) throw errorFromStatus(st, "cholesky_factor", info);
+    return new CholeskyFactor(this, L, upper ? "U" : "L", info, threads);
+  }
+
+  ldlt(A: MatrixLike, opts: OperationOptions = {}): LDLTFactor {
+    return this._ldlt(A, true, opts);
+  }
+
+  bunchkaufman(A: MatrixLike, opts: OperationOptions = {}): LDLTFactor {
+    return this._ldlt(A, true, opts);
+  }
+
+  private _ldlt(A: MatrixLike, pivot: boolean, opts: OperationOptions): LDLTFactor {
+    if (!isMatrixLike(A)) throw new InvalidArgument("ldlt: expected a matrix");
+    if (A.rows !== A.cols)
+      throw new DimensionMismatch(`ldlt requires a square matrix, got ${A.rows}\u00d7${A.cols}`);
+    const tag = A.dtype;
+    this._requireType(tag);
+    const { input, upper, herm } = symmetrySource(A, opts.uplo);
+    const n = A.rows;
+    const L = allocateMatrix("col", n, n, tag, this);
+    const D = allocateMatrix("col", n, n, tag, this);
+    const threads = this._resolveThreads(opts.threads);
+    const ws = this._workspaceHandle(tag, threads, opts.ws);
+    const check = opts.check ?? true;
+    const suffix = pivot ? "ldlt_factor_0b" : "ldlt_unpivoted_factor_0b";
+    const res = this._abi.raw(tag, suffix, [
+      { kind: "ws", value: ws },
+      { kind: "mat", value: input._denseInfo().ref },
+      { kind: "mat", value: L._denseInfo().ref, dir: "out" },
+      { kind: "mat", value: D._denseInfo().ref, dir: "out" },
+      { kind: "sizeArray", count: n, dir: "out" },
+      { kind: "u8Array", count: n, dir: "out" },
+      { kind: "int", value: upper ? 1 : 0 },
+      { kind: "int", value: herm ? 1 : 0 },
+      { kind: "int", value: check ? 1 : 0 },
+      { kind: "size", value: threads },
+      { kind: "sizeOut" },
+    ]);
+    const st = Number(res.value);
+    const perm = res.outs[0] as number[] | undefined;
+    const page = res.outs[1] as Uint8Array | undefined;
+    const info = Number(res.outs[2] ?? 0);
+    if (st !== 0) throw errorFromStatus(st, suffix, info);
+    const p = perm ? Array.from(perm, (x) => Number(x)) : Array.from({ length: n }, (_, i) => i);
+    const block2: boolean[] = [];
+    for (let i = 0; i < n; i++) block2.push(Boolean(page ? page[i] : 0));
+    const Ddiag: ScalarValue[] = new Array(n);
+    const Dsub: ScalarValue[] = new Array(n).fill(scalarZero(tag));
+    let i = 0;
+    while (i < n) {
+      if (i + 1 < n && block2[i]) {
+        Ddiag[i] = D.get(i, i);
+        Ddiag[i + 1] = D.get(i + 1, i + 1);
+        Dsub[i] = D.get(i + 1, i);
+        Dsub[i + 1] = scalarZero(tag);
+        i += 2;
+      } else {
+        Ddiag[i] = D.get(i, i);
+        Dsub[i] = scalarZero(tag);
+        i += 1;
+      }
+    }
+    return new LDLTFactor(this, L, Ddiag, Dsub, p, block2, upper ? "U" : "L", herm, info, threads);
+  }
+
+  lu(A: MatrixLike, opts: OperationOptions = {}): LUFactor {
+    if (!isMatrixLike(A)) throw new InvalidArgument("lu: expected a matrix");
+    const tag = A.dtype;
+    this._requireType(tag);
+    const input = factorDenseInput(A, this);
+    const m = input.rows;
+    const n = input.cols;
+    const k = Math.min(m, n);
+    const F = allocateMatrix("col", m, n, tag, this);
+    const threads = this._resolveThreads(opts.threads);
+    const ws = this._workspaceHandle(tag, threads, opts.ws);
+    const check = opts.check ?? true;
+    const res = this._abi.raw(tag, "lu_factor_0b", [
+      { kind: "ws", value: ws },
+      { kind: "mat", value: input._denseInfo().ref },
+      { kind: "mat", value: F._denseInfo().ref, dir: "out" },
+      { kind: "sizeArray", count: k, dir: "out" },
+      { kind: "int", value: check ? 1 : 0 },
+      { kind: "size", value: threads },
+      { kind: "sizeOut" },
+    ]);
+    const st = Number(res.value);
+    const piv = res.outs[0] as number[] | undefined;
+    const info = Number(res.outs[1] ?? 0);
+    if (st !== 0) throw errorFromStatus(st, "lu_factor", info);
+    const ipiv = Array.from({ length: k }, (_, idx) => Number(piv ? piv[idx] : idx));
+    const p = Array.from({ length: m }, (_, idx) => idx);
+    for (let i = 0; i < k; i++) {
+      const pivrow = ipiv[i];
+      if (pivrow < 0 || pivrow >= m)
+        throw new InvalidArgument(`lu_factor: invalid pivot ${pivrow}`);
+      const tmp = p[i];
+      p[i] = p[pivrow];
+      p[pivrow] = tmp;
+    }
+    return new LUFactor(this, F, p, ipiv, info, threads);
+  }
+
+  qr(A: MatrixLike, opts: OperationOptions = {}): QRFactor {
+    if (!isMatrixLike(A)) throw new InvalidArgument("qr: expected a matrix");
+    const tag = A.dtype;
+    this._requireType(tag);
+    const input = factorDenseInput(A, this);
+    const m = input.rows;
+    const n = input.cols;
+    const k = Math.min(m, n);
+    const F = allocateMatrix("col", m, n, tag, this);
+    const tau = new (typedArrayFor(tag))(k * components(tag));
+    const threads = this._resolveThreads(opts.threads);
+    const ws = this._workspaceHandle(tag, threads, opts.ws);
+    const pivot = Boolean(opts.pivot);
+    const res = this._abi.raw(tag, "qr_factor_0b", [
+      { kind: "ws", value: ws },
+      { kind: "mat", value: input._denseInfo().ref },
+      { kind: "mat", value: F._denseInfo().ref, dir: "out" },
+      { kind: "typedArray", tag, count: k, value: tau, dir: "out" },
+      { kind: "sizeArray", count: n, dir: "out" },
+      { kind: "int", value: pivot ? 1 : 0 },
+      { kind: "size", value: threads },
+      { kind: "sizeOut" },
+    ]);
+    const st = Number(res.value);
+    const tauOut = res.outs[0] as RealTypedArray;
+    const piv = res.outs[1] as number[] | undefined;
+    const info = Number(res.outs[2] ?? 0);
+    if (st !== 0) throw errorFromStatus(st, "qr_factor", info);
+    const p = Array.from({ length: n }, (_, i) => Number(piv ? piv[i] : i));
+    return new QRFactor(this, F, tauOut, p, Boolean(opts.full), pivot, info, threads);
+  }
+
+  lq(A: MatrixLike, opts: OperationOptions = {}): LQFactor {
+    if (!isMatrixLike(A)) throw new InvalidArgument("lq: expected a matrix");
+    const tag = A.dtype;
+    this._requireType(tag);
+    const input = factorDenseInput(A, this);
+    const m = input.rows;
+    const n = input.cols;
+    // At = adjoint(A) column-major n x m
+    const At = allocateMatrix("col", n, m, tag, this);
+    const herm = isComplex(tag);
+    for (let i = 0; i < n; i++) {
+      for (let j = 0; j < m; j++) {
+        let v = input.get(j, i);
+        if (herm) v = conjValue(tag, v) as any;
+        At.set(i, j, v);
+      }
+    }
+    const qr = this.qr(At, { ...opts, full: false, pivot: false });
+    // QRFactor internals: constructor threads default; keep solve threads from opts via owner default
+    return new LQFactor(this, qr, m, n);
+  }
+
+  factorize(A: MatrixLike, opts: OperationOptions = {}): LUFactor {
+    return this.lu(A, opts);
+  }
+
+  det(x: DenseFactorization | MatrixLike | any, opts: OperationOptions = {}): number | Complex {
+    if (x instanceof DenseFactorization) return x.det();
+    const M = isMatrixLike(x) ? x : this._toMatrix(x, undefined);
+    return this.lu(M, opts).det();
+  }
+  logabsdet(
+    x: DenseFactorization | MatrixLike | any,
+    opts: OperationOptions = {},
+  ): [number, number | Complex] {
+    if (x instanceof DenseFactorization) return x.logabsdet();
+    const M = isMatrixLike(x) ? x : this._toMatrix(x, undefined);
+    return this.lu(M, opts).logabsdet();
+  }
+  logdet(
+    x: CholeskyFactor | DenseFactorization | MatrixLike | any,
+    opts: OperationOptions = {},
+  ): number {
+    if (typeof (x as any).logdet === "function") return (x as any).logdet();
+    const F =
+      x instanceof DenseFactorization
+        ? x
+        : this.lu(isMatrixLike(x) ? x : this._toMatrix(x, undefined), opts);
+    const [la, s] = F.logabsdet();
+    const re = typeof s === "number" ? s : (s as Complex).re;
+    return la + Math.log(re);
+  }
+  issuccess(F: DenseFactorization): boolean {
+    return F.issuccess;
+  }
+
+  // Release cached workspaces (not the whole module instance; call close on the loaded instance).
+  close(): void {
+    if (this._closed) return;
+    this._closed = true;
+    for (const [tag, entry] of this._workspaces) {
+      try {
+        this._abi.workspaceDestroy(tag, entry.handle);
+      } catch {
+        // ignored
+      }
+    }
+    this._workspaces.clear();
+    this._abi.runtime.destroy();
+  }
+}
+
+export async function loadJabr(options: LoadOptions = {}): Promise<Jabr> {
+  const target = options.target ?? options.mode ?? "auto";
+  if (target === "frontend") {
+    const runtime = await loadWasmRuntime(options);
+    return new Jabr(runtime, options);
+  }
+  if (target === "backend") {
+    const runtime = await loadNativeRuntime(options);
+    return new Jabr(runtime, options);
+  }
+  if (target !== "auto")
+    throw new InvalidArgument(
+      `unknown target ${String(target)} (use "frontend", "backend" or "auto")`,
+    );
+  // Auto: browsers and workers use the standalone WASI module; server runtimes
+  // prefer the native C ABI when a library can be found, otherwise fall back
+  // to the bundled WASM module.
+  const isBrowser =
+    typeof window !== "undefined" || typeof (globalThis as any).WorkerGlobalScope !== "undefined";
+  if (!isBrowser) {
+    try {
+      const runtime = await loadNativeRuntime(options);
+      return new Jabr(runtime, options);
+    } catch (err) {
+      if (options.library) throw err;
+    }
+  }
+  const runtime = await loadWasmRuntime(options);
+  return new Jabr(runtime, options);
+}
+
+export const createJabr = loadJabr;
+export const initJabr = loadJabr;
+
+async function loadWasmRuntime(options: LoadOptions): Promise<Runtime> {
+  const { WasmRuntime } = await import("./abi.js");
+  if (options.instance) return new WasmRuntime(options.instance);
+  const source = options.wasm;
+  let bytes: any;
+  if (source instanceof WebAssembly.Module) {
+    bytes = source;
+  } else {
+    bytes = await resolveWasmBytes(source);
+  }
+  const imports: WebAssembly.Imports = {};
+  const instantiated = await WebAssembly.instantiate(bytes as any, imports);
+  if (instantiated instanceof WebAssembly.Instance) return new WasmRuntime(instantiated);
+  return new WasmRuntime(instantiated.instance);
+}
+
+async function resolveWasmBytes(source: LoadOptions["wasm"]): Promise<any> {
+  if (source === undefined) {
+    const base = moduleBaseUrl();
+    if (!base)
+      throw new JabrError("Could not locate jabr.wasm automatically; pass { wasm: bytesOrPath }");
+    return fetchWasm(new URL("../jabr.wasm", base));
+  }
+  if (source instanceof Uint8Array) return source as any;
+  if (source instanceof ArrayBuffer) return source as any;
+  if (typeof Response !== "undefined" && source instanceof Response) {
+    return new Uint8Array(await source.arrayBuffer());
+  }
+  if (source instanceof URL) return fetchWasm(source);
+  if (typeof source === "string") {
+    if (/^https?:\/\//.test(source) || source.startsWith("file://")) {
+      return fetchWasm(new URL(source));
+    }
+    return fetchWasm(source);
+  }
+  throw new InvalidArgument(
+    "unsupported wasm source; pass bytes, ArrayBuffer, Response, URL or a path/URL string",
+  );
+}
+
+async function fetchWasm(urlOrPath: URL | string): Promise<any> {
+  const isUrl = typeof urlOrPath !== "string";
+  const href = isUrl ? urlOrPath.href : urlOrPath;
+  if (isUrl && href.startsWith("file:")) {
+    const path = await fileUrlToPath(urlOrPath as URL);
+    return readFileBytes(path);
+  }
+  if (
+    typeof fetch === "function" &&
+    (isUrl || /^https?:/.test(href) || typeof window !== "undefined")
+  ) {
+    const response = await fetch(urlOrPath as any);
+    if (!response.ok)
+      throw new JabrError(`Failed to fetch ${String(urlOrPath)}: HTTP ${response.status}`);
+    return new Uint8Array(await response.arrayBuffer());
+  }
+  return readFileBytes(href);
+}
+
+async function readFileBytes(path: string): Promise<Uint8Array> {
+  const g: any = globalThis as any;
+  if (g.Deno?.readFile) {
+    const data = await g.Deno.readFile(path);
+    return data instanceof Uint8Array ? data : new Uint8Array(data);
+  }
+  if (g.Bun?.file) {
+    return new Uint8Array(await g.Bun.file(path).arrayBuffer());
+  }
+  try {
+    const specifier = "node:fs/promises";
+    const fs = await import(/* @vite-ignore */ specifier);
+    const buf = await fs.readFile(path);
+    return new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength);
+  } catch (err: any) {
+    throw new JabrError(`Could not read WASM file ${path}: ${err?.message ?? err}`);
+  }
+}
+
+function pathJoin(...parts: string[]): string {
+  return parts.join("/").replace(/\/+/g, "/");
+}
+
+function envFlag(value: any): boolean {
+  const s = String(value ?? "")
+    .trim()
+    .toLowerCase();
+  return s === "1" || s === "true" || s === "yes";
+}
+
+function envOff(value: any): boolean {
+  const s = String(value ?? "")
+    .trim()
+    .toLowerCase();
+  return s === "0" || s === "false" || s === "no";
+}
+
+async function resolveNativeLibrary(options: LoadOptions): Promise<string> {
+  const env = (globalThis as any).process?.env ?? {};
+  let candidate = options.library ?? env.JABR_LIB;
+  if (candidate) return candidate;
+  const autoBuildEnabled =
+    options.autoBuild !== undefined ? Boolean(options.autoBuild) : !envOff(env.JABR_AUTO_BUILD);
+  if (autoBuildEnabled && envFlag(env.JABR_REBUILD)) {
+    const rebuilt = await autoBuildNative(options);
+    if (rebuilt) return rebuilt;
+  }
+
+  const os = detectOs();
+  const names =
+    os === "win32"
+      ? ["jabr.dll", "libjabr.dll"]
+      : os === "darwin"
+        ? ["libjabr.dylib", "libjabr.so"]
+        : ["libjabr.so", "libjabr.dylib"];
+  const dirs: string[] = [];
+  if (env.JABR_LIB_DIR) dirs.push(env.JABR_LIB_DIR);
+  if (env.JABR_NATIVE_DIR) {
+    dirs.push(pathJoin(env.JABR_NATIVE_DIR, "zig-out", "lib"));
+    dirs.push(pathJoin(env.JABR_NATIVE_DIR, "zig-out", "bin"));
+  }
+  // Look next to the package and in the repository's native/zig-out/lib.
+  const base = moduleBaseUrl();
+  if (base) {
+    for (const rel of [
+      "../native/zig-out/lib/",
+      "../native/zig-out/bin/",
+      "../../native/zig-out/lib/",
+      "../../native/zig-out/bin/",
+    ]) {
+      try {
+        const p = await fileUrlToPath(new URL(rel, base));
+        if (!dirs.includes(p)) dirs.push(p);
+      } catch {
+        // ignore
+      }
+    }
+  }
+  const pathMod = await importNodePath();
+  const proc = (globalThis as any).process;
+  const cwd = env.PWD || (proc ? proc.cwd?.() : undefined);
+  if (cwd) {
+    dirs.push(
+      pathMod?.join ? pathMod.join(cwd, "native", "zig-out", "lib") : `${cwd}/native/zig-out/lib`,
+    );
+    dirs.push(
+      pathMod?.join ? pathMod.join(cwd, "native", "zig-out", "bin") : `${cwd}/native/zig-out/bin`,
+    );
+  }
+  const fs = await importNodeFs();
+  for (const dir of dirs) {
+    for (const name of names) {
+      const p = pathMod?.join ? pathMod.join(dir, name) : `${dir}/${name}`;
+      try {
+        if (fs.existsSync(p)) return p;
+      } catch {
+        // ignore
+      }
+    }
+  }
+  if (autoBuildEnabled) {
+    const built = await autoBuildNative(options);
+    if (built) return built;
+  }
+  throw new JabrError(
+    "Backend mode could not find libjabr. Build it with `zig build lib -Dtypes=all` " +
+      "in native/ (Zig 0.17+), or pass { library: '/path/to/libjabr.so' } / set JABR_LIB.",
+  );
+}
+
+async function loadNativeRuntime(options: LoadOptions): Promise<Runtime> {
+  const { NativeRuntime } = await import("./abi.js");
+  const libraryPath = await resolveNativeLibrary(options);
+  return NativeRuntime.load(libraryPath);
+}
+
+function detectOs(): string {
+  const g: any = globalThis as any;
+  if (g.process?.platform) return g.process.platform;
+  if (g.Deno?.build?.os) {
+    const os = String(g.Deno.build.os);
+    return os === "windows" ? "win32" : os;
+  }
+  if (g.navigator?.userAgent?.includes("Windows")) return "win32";
+  if (g.navigator?.userAgent?.includes("Mac")) return "darwin";
+  return "linux";
+}
+
+async function importNodePath(): Promise<any> {
+  try {
+    const specifier = "node:path";
+    return await import(/* @vite-ignore */ specifier);
+  } catch {
+    return null;
+  }
+}
+
+async function importNodeFs(): Promise<any> {
+  try {
+    const specifier = "node:fs";
+    return await import(/* @vite-ignore */ specifier);
+  } catch {
+    return null;
+  }
+}
+
+async function autoBuildNative(options: LoadOptions): Promise<string | null> {
+  const g: any = globalThis as any;
+  const env = g.process?.env ?? {};
+  const zig = options.zig ?? env.JABR_ZIG ?? "zig";
+  const types = options.types ?? env.JABR_TYPES ?? "all";
+  const fs = await importNodeFs();
+  if (!fs) return null;
+  const pathMod = await importNodePath();
+  const candidates: string[] = [];
+  const addCandidate = (p: string) => {
+    if (!candidates.includes(p)) candidates.push(p);
+  };
+  if (env.JABR_NATIVE_DIR) addCandidate(env.JABR_NATIVE_DIR);
+  const base = moduleBaseUrl();
+  if (base) {
+    for (const rel of ["../../", "../", "./"]) {
+      try {
+        const rootUrl = new URL(rel, base);
+        if (rootUrl.protocol === "file:") {
+          const root = await fileUrlToPath(rootUrl);
+          addCandidate(pathMod?.join ? pathMod.join(root, "native") : `${root}/native`);
+          addCandidate(root);
+        }
+      } catch {
+        // ignore
+      }
+    }
+  }
+  const proc = (globalThis as any).process;
+  if (proc && proc.cwd) {
+    const cwdNative = pathMod?.join ? pathMod.join(proc.cwd(), "native") : `${proc.cwd()}/native`;
+    addCandidate(cwdNative);
+    addCandidate(proc.cwd());
+  }
+  for (const dir of candidates) {
+    const buildFile = pathMod?.join ? pathMod.join(dir, "build.zig") : `${dir}/build.zig`;
+    if (!fs.existsSync(buildFile)) continue;
+    try {
+      const built = await runZigBuild(zig, dir, types);
+      if (built) return built;
+    } catch {
+      // try next candidate
+    }
+  }
+  return null;
+}
+
+async function runZigBuild(zig: string, nativeDir: string, types: string): Promise<string | null> {
+  const g: any = globalThis as any;
+  const args = ["build", "lib", `-Dtypes=${types}`];
+  let status = 1;
+  if (g.Bun?.spawn) {
+    const proc = g.Bun.spawn([zig, ...args], {
+      cwd: nativeDir,
+      stdout: "ignore",
+      stderr: "ignore",
+    });
+    status = await proc.exited;
+  } else if (g.Deno?.Command) {
+    const cmd = new g.Deno.Command(zig, { args, cwd: nativeDir, stdout: "null", stderr: "null" });
+    const out = await cmd.output();
+    status = out.code;
+  } else {
+    const spec = "node:child_process";
+    const { spawnSync } = await import(/* @vite-ignore */ spec);
+    const res = spawnSync(zig, args, { cwd: nativeDir, stdio: "ignore" });
+    status = res.status ?? 1;
+  }
+  if (status !== 0) return null;
+  const os = detectOs();
+  const names =
+    os === "win32"
+      ? ["jabr.dll", "libjabr.dll"]
+      : os === "darwin"
+        ? ["libjabr.dylib", "libjabr.so"]
+        : ["libjabr.so"];
+  const fs = await importNodeFs();
+  const pathMod = await importNodePath();
+  for (const name of names) {
+    const p = pathMod?.join
+      ? pathMod.join(nativeDir, "zig-out", "lib", name)
+      : `${nativeDir}/zig-out/lib/${name}`;
+    if (fs.existsSync(p)) {
+      try {
+        const markerDir = pathMod?.join
+          ? pathMod.join(nativeDir, "zig-out", "lib")
+          : `${nativeDir}/zig-out/lib`;
+        if (fs.mkdirSync) fs.mkdirSync(markerDir, { recursive: true });
+        const marker = pathMod?.join
+          ? pathMod.join(markerDir, ".jabr-types")
+          : `${markerDir}/.jabr-types`;
+        if (fs.writeFileSync) fs.writeFileSync(marker, types);
+      } catch {
+        // best effort marker
+      }
+      return p;
+    }
+  }
+  return null;
+}

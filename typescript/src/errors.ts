@@ -1,0 +1,68 @@
+/** Exceptions raised by the Jabr wrapper and the libjabr C ABI. */
+
+export class JabrError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = new.target.name;
+  }
+}
+
+export class DimensionMismatch extends JabrError {}
+export class InvalidArgument extends JabrError {}
+export class InvalidThreadCount extends InvalidArgument {}
+export class OutOfMemory extends JabrError {}
+export class LinAlgError extends JabrError {
+  /** 1-based pivot index from libjabr, or 0 when unknown. */
+  info: number;
+  constructor(message: string, info = 0) {
+    super(message);
+    this.info = info;
+  }
+}
+export class SingularError extends LinAlgError {}
+export class PosDefError extends LinAlgError {}
+
+export function statusName(code: number): string {
+  switch (code) {
+    case 0:
+      return "ok";
+    case 1:
+      return "out of memory";
+    case 2:
+      return "dimension mismatch";
+    case 3:
+      return "invalid thread count";
+    case 4:
+      return "invalid argument";
+    case 5:
+      return "singular";
+    case 6:
+      return "not positive definite";
+    default:
+      return `unknown status ${code}`;
+  }
+}
+
+export function errorFromStatus(code: number, what: string, info = 0): JabrError {
+  const msg = `${what}: ${statusName(code)}`;
+  switch (code) {
+    case 1:
+      return new OutOfMemory(msg);
+    case 2:
+      return new DimensionMismatch(msg);
+    case 3:
+      return new InvalidThreadCount(msg);
+    case 4:
+      return new InvalidArgument(msg);
+    case 5:
+      return new SingularError(msg, info);
+    case 6:
+      return new PosDefError(msg, info);
+    default:
+      return new JabrError(msg);
+  }
+}
+
+export function checkStatus(code: number, what: string, info = 0): void {
+  if (code !== 0) throw errorFromStatus(code, what, info);
+}

@@ -1,0 +1,1114 @@
+/** `jabr.BLAS`: BLAS levels 1-3 on Jabr's kernels (mutating names match BLAS). */
+
+import {
+  type Complex,
+  type Dtype,
+  type ScalarValue,
+  components,
+  conjValue,
+  isComplex,
+  isComplexValue,
+  promoteDtype,
+  realDtype,
+  toComplex,
+} from "./types.js";
+import { DimensionMismatch, InvalidArgument } from "./errors.js";
+import {
+  type MatrixLike,
+  type MatrixOptions,
+  isMatrixLike,
+  isJabrVector,
+  type JabrVector,
+  allocateVector,
+} from "./matrix.js";
+
+type JabrInternal = any;
+
+function parseOp(value: unknown, fallback: "N" | "T" | "C" = "N"): "N" | "T" | "C" {
+  if (value === undefined) return fallback;
+  if (typeof value === "boolean") return value ? "T" : "N";
+  if (typeof value === "string") {
+    const v = value.trim().toUpperCase();
+    if (v === "N" || v === "NONE" || v === "NO") return "N";
+    if (v === "T" || v === "TRANSPOSE") return "T";
+    if (v === "C" || v === "ADJOINT" || v === "CONJTRANSPOSE") return "C";
+  }
+  throw new InvalidArgument(`invalid BLAS option ${String(value)}`);
+}
+
+function parseUplo(value: unknown, fallback: "U" | "L" = "U"): "U" | "L" {
+  if (value === undefined) return fallback;
+  if (typeof value === "boolean") return value ? "U" : "L";
+  if (typeof value === "string") {
+    const v = value.trim().toUpperCase();
+    if (v === "U" || v === "UPPER") return "U";
+    if (v === "L" || v === "LOWER") return "L";
+  }
+  throw new InvalidArgument(`invalid uplo ${String(value)}`);
+}
+
+function parseDiag(value: unknown, fallback: "N" | "U" = "N"): "N" | "U" {
+  if (value === undefined) return fallback;
+  if (typeof value === "boolean") return value ? "U" : "N";
+  if (typeof value === "string") {
+    const v = value.trim().toUpperCase();
+    if (v === "N" || v === "NONUNIT") return "N";
+    if (v === "U" || v === "UNIT") return "U";
+  }
+  throw new InvalidArgument(`invalid diag ${String(value)}`);
+}
+
+function opCodeFrom(v: "N" | "T" | "C", conjForT = false): number {
+  if (v === "N") return 0;
+  if (v === "T") return conjForT ? 3 : 1;
+  return 3;
+}
+
+function scalarZero(dtype: Dtype): ScalarValue {
+  return isComplex(dtype) ? { re: 0, im: 0 } : 0;
+}
+function scalarOne(dtype: Dtype): ScalarValue {
+  return isComplex(dtype) ? { re: 1, im: 0 } : 1;
+}
+
+function matrixRows(A: MatrixLike): number {
+  return A.rows;
+}
+function matrixCols(A: MatrixLike): number {
+  return A.cols;
+}
+
+export class BLAS {
+  private owner: JabrInternal;
+
+  constructor(owner: JabrInternal) {
+    this.owner = owner;
+  }
+
+  get_num_threads(): number {
+    return this.owner.get_num_threads();
+  }
+
+  set_num_threads(n: number): void {
+    this.owner.set_num_threads(n);
+  }
+
+  private ws(tag: Dtype, threads: number, ws?: any): any {
+    return this.owner._workspaceHandle(tag, threads, ws);
+  }
+
+  private vec(x: any, dtype?: Dtype): JabrVector {
+    return this.owner._toVector(x, dtype);
+  }
+
+  private mat(A: any, dtype?: Dtype): MatrixLike {
+    return this.owner._toMatrix(A, dtype);
+  }
+
+  private checkVec(v: JabrVector, what: string): void {
+    if (v.inc === 0 && v.length > 0)
+      throw new InvalidArgument(`${what}: vector stride must be nonzero`);
+  }
+
+  // Level 1 ---------------------------------------------------------------
+
+  dotu(x: any, y: any): number | Complex {
+    const xv = this.vec(x);
+    const tag = promoteDtype(xv.dtype, this.vec(y).dtype);
+    const yv = this.vec(y, tag);
+    const x2 = xv.dtype === tag ? xv : this.vec(x, tag);
+    if (x2.length !== yv.length)
+      throw new DimensionMismatch(`dotu: lengths ${x2.length} and ${yv.length} differ`);
+    const res = this.owner._abi.callStatus(
+      tag,
+      "dotu",
+      [
+        { kind: "vec", value: x2._vecRef() },
+        { kind: "vec", value: yv._vecRef() },
+        { kind: "scalarOut", tag },
+      ],
+      "i32",
+      "dotu",
+    );
+    return res.outs[0];
+  }
+
+  dotc(x: any, y: any): number | Complex {
+    const xv = this.vec(x);
+    const tag = promoteDtype(xv.dtype, this.vec(y).dtype);
+    const yv = this.vec(y, tag);
+    const x2 = xv.dtype === tag ? xv : this.vec(x, tag);
+    if (x2.length !== yv.length)
+      throw new DimensionMismatch(`dotc: lengths ${x2.length} and ${yv.length} differ`);
+    const res = this.owner._abi.callStatus(
+      tag,
+      "dotc",
+      [
+        { kind: "vec", value: x2._vecRef() },
+        { kind: "vec", value: yv._vecRef() },
+        { kind: "scalarOut", tag },
+      ],
+      "i32",
+      "dotc",
+    );
+    return res.outs[0];
+  }
+
+  dot(x: any, y: any): number | Complex {
+    const xv = this.vec(x);
+    if (isComplex(xv.dtype)) return this.dotc(x, y);
+    return this.dotu(x, y);
+  }
+
+  nrm2(x: any): number {
+    const xv = this.vec(x);
+    this.checkVec(xv, "nrm2");
+    const res = this.owner._abi.callStatus(
+      xv.dtype,
+      "nrm2",
+      [
+        { kind: "vec", value: xv._vecRef() },
+        { kind: "realOut", tag: xv.dtype },
+      ],
+      "i32",
+      "nrm2",
+    );
+    return Number(res.outs[0]);
+  }
+
+  asum(x: any): number {
+    const xv = this.vec(x);
+    this.checkVec(xv, "asum");
+    const res = this.owner._abi.callStatus(
+      xv.dtype,
+      "asum",
+      [
+        { kind: "vec", value: xv._vecRef() },
+        { kind: "realOut", tag: xv.dtype },
+      ],
+      "i32",
+      "asum",
+    );
+    return Number(res.outs[0]);
+  }
+
+  iamax(x: any): number {
+    const xv = this.vec(x);
+    this.checkVec(xv, "iamax");
+    const res = this.owner._abi.callStatus(
+      xv.dtype,
+      "iamax",
+      [{ kind: "vec", value: xv._vecRef() }, { kind: "sizeOut" }],
+      "i32",
+      "iamax",
+    );
+    return Number(res.outs[0]);
+  }
+
+  axpy(alpha: ScalarValue, x: any, y: any): JabrVector {
+    const xv0 = this.vec(x);
+    const yv0 = this.vec(y);
+    const tag = promoteDtype(xv0.dtype, yv0.dtype);
+    const xv = xv0.dtype === tag ? xv0 : this.vec(x, tag);
+    const yv = yv0.dtype === tag ? yv0 : this.vec(y, tag);
+    if (xv.length !== yv.length)
+      throw new DimensionMismatch(`axpy: lengths ${xv.length} and ${yv.length} differ`);
+    this.owner._abi.callStatus(
+      tag,
+      "axpy",
+      [
+        { kind: "scalar", value: alpha, tag },
+        { kind: "vec", value: xv._vecRef() },
+        { kind: "vec", value: yv._vecRef(), dir: "inout" },
+      ],
+      "i32",
+      "axpy",
+    );
+    return yv;
+  }
+
+  axpby(alpha: ScalarValue, x: any, beta: ScalarValue, y: any): JabrVector {
+    const xv0 = this.vec(x);
+    const yv0 = this.vec(y);
+    const tag = promoteDtype(xv0.dtype, yv0.dtype);
+    const xv = xv0.dtype === tag ? xv0 : this.vec(x, tag);
+    const yv = yv0.dtype === tag ? yv0 : this.vec(y, tag);
+    if (xv.length !== yv.length)
+      throw new DimensionMismatch(`axpby: lengths ${xv.length} and ${yv.length} differ`);
+    this.owner._abi.callStatus(
+      tag,
+      "axpby",
+      [
+        { kind: "scalar", value: alpha, tag },
+        { kind: "vec", value: xv._vecRef() },
+        { kind: "scalar", value: beta, tag },
+        { kind: "vec", value: yv._vecRef(), dir: "inout" },
+      ],
+      "i32",
+      "axpby",
+    );
+    return yv;
+  }
+
+  scal(alpha: ScalarValue, x: any): JabrVector {
+    const xv = this.vec(x);
+    this.owner._abi.callStatus(
+      xv.dtype,
+      "scal",
+      [
+        { kind: "scalar", value: alpha, tag: xv.dtype },
+        { kind: "vec", value: xv._vecRef(), dir: "inout" },
+      ],
+      "i32",
+      "scal",
+    );
+    return xv;
+  }
+
+  copy(x: any, y: any): JabrVector {
+    const xv0 = this.vec(x);
+    const yv0 = this.vec(y);
+    const tag = promoteDtype(xv0.dtype, yv0.dtype);
+    const xv = xv0.dtype === tag ? xv0 : this.vec(x, tag);
+    const yv = yv0.dtype === tag ? yv0 : this.vec(y, tag);
+    if (xv.length !== yv.length)
+      throw new DimensionMismatch(`copy: lengths ${xv.length} and ${yv.length} differ`);
+    this.owner._abi.callStatus(
+      tag,
+      "copy",
+      [
+        { kind: "vec", value: xv._vecRef() },
+        { kind: "vec", value: yv._vecRef(), dir: "inout" },
+      ],
+      "i32",
+      "copy",
+    );
+    return yv;
+  }
+
+  swap(x: any, y: any): [JabrVector, JabrVector] {
+    const xv0 = this.vec(x);
+    const yv0 = this.vec(y);
+    if (xv0.length !== yv0.length)
+      throw new DimensionMismatch(`swap: lengths ${xv0.length} and ${yv0.length} differ`);
+    this.owner._abi.callStatus(
+      xv0.dtype,
+      "swap",
+      [
+        { kind: "vec", value: xv0._vecRef(), dir: "inout" },
+        { kind: "vec", value: yv0._vecRef(), dir: "inout" },
+      ],
+      "i32",
+      "swap",
+    );
+    return [xv0, yv0];
+  }
+
+  rot(x: any, y: any, c: number, s: ScalarValue): [JabrVector, JabrVector] {
+    const xv = this.vec(x);
+    const yv = this.vec(y, xv.dtype);
+    if (xv.length !== yv.length)
+      throw new DimensionMismatch(`rot: lengths ${xv.length} and ${yv.length} differ`);
+    this.owner._abi.callStatus(
+      xv.dtype,
+      "rot",
+      [
+        { kind: "vec", value: xv._vecRef(), dir: "inout" },
+        { kind: "vec", value: yv._vecRef(), dir: "inout" },
+        { kind: "realInout", value: c, tag: xv.dtype },
+        { kind: "scalar", value: s, tag: xv.dtype },
+      ],
+      "i32",
+      "rot",
+    );
+    return [xv, yv];
+  }
+
+  rotg(a: ScalarValue, b: ScalarValue): { r: number | Complex; c: number; s: number | Complex } {
+    const tag: Dtype = isComplexValue(a) || isComplexValue(b) ? "c64" : "f64";
+    const res = this.owner._abi.callStatus(
+      tag,
+      "rotg",
+      [
+        { kind: "scalarInout", value: a, tag },
+        { kind: "scalar", value: b, tag },
+        { kind: "realOut", tag },
+        { kind: "scalarOut", tag },
+      ],
+      "i32",
+      "rotg",
+    );
+    return { r: res.outs[0], c: Number(res.outs[1]), s: res.outs[2] };
+  }
+
+  rotm(x: any, y: any, param: ArrayLike<number>): [JabrVector, JabrVector] {
+    const xv = this.vec(x);
+    const yv = this.vec(y, xv.dtype);
+    if (xv.length !== yv.length)
+      throw new DimensionMismatch(`rotm: lengths ${xv.length} and ${yv.length} differ`);
+    const tag = xv.dtype;
+    const res = this.owner._abi.callStatus(
+      tag,
+      "rotm",
+      [
+        { kind: "vec", value: xv._vecRef(), dir: "inout" },
+        { kind: "vec", value: yv._vecRef(), dir: "inout" },
+        { kind: "realArray", tag, count: 5, value: param as any },
+      ],
+      "i32",
+      "rotm",
+    );
+    return [xv, yv];
+  }
+
+  rotmg(
+    d1: number,
+    d2: number,
+    x1: number,
+    y1: number,
+  ): { d1: number; d2: number; x1: number; param: Float32Array | Float64Array } {
+    const tag: Dtype = "f64";
+    const res = this.owner._abi.callStatus(
+      tag,
+      "rotmg",
+      [
+        { kind: "realInout", value: d1, tag },
+        { kind: "realInout", value: d2, tag },
+        { kind: "realInout", value: x1, tag },
+        { kind: "realInout", value: y1, tag },
+        { kind: "realArray", tag, count: 5, dir: "out" },
+      ],
+      "i32",
+      "rotmg",
+    );
+    return { d1: res.outs[0], d2: res.outs[1], x1: res.outs[2], param: res.outs[4] };
+  }
+
+  // Level 2 ---------------------------------------------------------------
+
+  gemv(
+    op: unknown,
+    alpha: ScalarValue,
+    A: any,
+    x: any,
+    beta: ScalarValue = 0,
+    y?: any,
+  ): JabrVector {
+    const opChar = parseOp(op, "N");
+    const Am = this.mat(A);
+    const xv0 = this.vec(x);
+    const tag = promoteDtype(Am.dtype, xv0.dtype);
+    const Am2 = Am.dtype === tag ? Am : this.mat(A, tag);
+    const xv = xv0.dtype === tag ? xv0 : this.vec(x, tag);
+    const transposed = opChar !== "N";
+    const m = transposed ? Am2.cols : Am2.rows;
+    const n = transposed ? Am2.rows : Am2.cols;
+    if (xv.length !== n) throw new DimensionMismatch(`gemv: x length ${xv.length} != ${n}`);
+    let yv: JabrVector;
+    if (y === undefined) {
+      yv = allocateVector(m, tag, this.owner);
+    } else {
+      yv = this.vec(y, tag);
+      if (yv.length !== m) throw new DimensionMismatch(`gemv: y length ${yv.length} != ${m}`);
+    }
+    const ref = Am2._denseInfo().ref;
+    // gemv has no op flag for conjugation? C ABI op_a supports N/T/J/C.
+    const opc = opChar === "N" ? 0 : opChar === "T" ? 1 : 3;
+    this.owner._abi.callStatus(
+      tag,
+      "gemv",
+      [
+        { kind: "mat", value: ref },
+        { kind: "int", value: opc },
+        { kind: "vec", value: xv._vecRef() },
+        { kind: "vec", value: yv._vecRef(), dir: y !== undefined ? "inout" : "out" },
+        { kind: "scalar", value: alpha, tag },
+        { kind: "scalar", value: beta, tag },
+      ],
+      "i32",
+      "gemv",
+    );
+    return yv;
+  }
+
+  ger(alpha: ScalarValue, x: any, y: any, A?: any): any {
+    return this._ger(alpha, x, y, A, false);
+  }
+  geru(alpha: ScalarValue, x: any, y: any, A?: any): any {
+    return this._ger(alpha, x, y, A, false);
+  }
+  gerc(alpha: ScalarValue, x: any, y: any, A?: any): any {
+    return this._ger(alpha, x, y, A, true);
+  }
+  private _ger(alpha: ScalarValue, x: any, y: any, A: any, conjY: boolean): any {
+    const xv = this.vec(x);
+    const yv = this.vec(y, xv.dtype);
+    const tag = xv.dtype;
+    const m = xv.length;
+    const n = yv.length;
+    const M = A === undefined ? this.owner.zeros(m, n, { dtype: tag }) : this.mat(A, tag);
+    if (M.rows !== m || M.cols !== n)
+      throw new DimensionMismatch(`ger: A is ${M.rows}\u00d7${M.cols}, expected ${m}\u00d7${n}`);
+    this.owner._abi.callStatus(
+      tag,
+      "ger",
+      [
+        { kind: "mat", value: M._denseInfo().ref, dir: "inout" },
+        { kind: "vec", value: xv._vecRef() },
+        { kind: "vec", value: yv._vecRef() },
+        { kind: "scalar", value: alpha, tag },
+        { kind: "int", value: conjY ? 1 : 0 },
+      ],
+      "i32",
+      "ger",
+    );
+    return M;
+  }
+
+  symv(A: any, x: any, opts: any = {}): JabrVector {
+    const upper = parseUplo(opts.uplo ?? opts.upper, "U") === "U";
+    const herm = opts.herm ?? false;
+    const alpha = opts.alpha ?? 1;
+    const beta = opts.beta ?? 0;
+    return this._symv(A, x, upper, herm, false, alpha, beta, opts.y);
+  }
+
+  hemv(A: any, x: any, opts: any = {}): JabrVector {
+    const upper = parseUplo(opts.uplo ?? opts.upper, "U") === "U";
+    const alpha = opts.alpha ?? 1;
+    const beta = opts.beta ?? 0;
+    return this._symv(A, x, upper, true, false, alpha, beta, opts.y);
+  }
+
+  private _symv(
+    A: any,
+    x: any,
+    upper: boolean,
+    herm: boolean,
+    conjA: boolean,
+    alpha: ScalarValue,
+    beta: ScalarValue,
+    y?: any,
+  ): JabrVector {
+    const M = this.mat(A);
+    const xv = this.vec(x, M.dtype);
+    if (M.rows !== M.cols)
+      throw new DimensionMismatch(`symv: A must be square, got ${M.rows}\u00d7${M.cols}`);
+    if (xv.length !== M.rows)
+      throw new DimensionMismatch(`symv: x length ${xv.length} != ${M.rows}`);
+    const yv = y === undefined ? allocateVector(M.rows, M.dtype, this.owner) : this.vec(y, M.dtype);
+    if (yv.length !== M.rows)
+      throw new DimensionMismatch(`symv: y length ${yv.length} != ${M.rows}`);
+    this.owner._abi.callStatus(
+      M.dtype,
+      "symv",
+      [
+        { kind: "mat", value: M._denseInfo().ref },
+        { kind: "int", value: upper ? 1 : 0 },
+        { kind: "int", value: herm ? 1 : 0 },
+        { kind: "int", value: conjA ? 1 : 0 },
+        { kind: "vec", value: xv._vecRef() },
+        { kind: "vec", value: yv._vecRef(), dir: y !== undefined ? "inout" : "out" },
+        { kind: "scalar", value: alpha, tag: M.dtype },
+        { kind: "scalar", value: beta, tag: M.dtype },
+      ],
+      "i32",
+      "symv",
+    );
+    return yv;
+  }
+
+  trmv(A: any, x: any, opts: any = {}): JabrVector {
+    return this._trv("trmv", A, x, opts);
+  }
+  trsv(A: any, x: any, opts: any = {}): JabrVector {
+    return this._trv("trsv", A, x, opts);
+  }
+  private _trv(name: "trmv" | "trsv", A: any, x: any, opts: any): JabrVector {
+    const upper = parseUplo(opts.uplo ?? opts.upper, "U") === "U";
+    const op = parseOp(opts.transa ?? opts.trans, "N");
+    const unit = parseDiag(opts.diag, "N") === "U";
+    const M = this.mat(A);
+    const xv = this.vec(x, M.dtype);
+    if (M.rows !== M.cols || xv.length !== M.rows)
+      throw new DimensionMismatch(`${name}: dimension mismatch`);
+    const opCode = opCodeFrom(op, true);
+    this.owner._abi.callStatus(
+      M.dtype,
+      name,
+      [
+        { kind: "mat", value: M._denseInfo().ref },
+        { kind: "int", value: upper ? 1 : 0 },
+        { kind: "int", value: opCode },
+        { kind: "int", value: unit ? 1 : 0 },
+        { kind: "vec", value: xv._vecRef(), dir: "inout" },
+      ],
+      "i32",
+      name,
+    );
+    return xv;
+  }
+
+  syr(A: any, alpha: ScalarValue, x: any, opts: any = {}): MatrixLike {
+    return this._syr(A, alpha, x, opts, false);
+  }
+  her(A: any, alpha: ScalarValue, x: any, opts: any = {}): MatrixLike {
+    return this._syr(A, alpha, x, opts, true);
+  }
+  private _syr(A: any, alpha: ScalarValue, x: any, opts: any, herm: boolean): MatrixLike {
+    const upper = parseUplo(opts.uplo ?? opts.upper, "U") === "U";
+    const M = this.mat(A);
+    const xv = this.vec(x, M.dtype);
+    if (M.rows !== M.cols || xv.length !== M.rows)
+      throw new DimensionMismatch(`syr/her: dimension mismatch`);
+    this.owner._abi.callStatus(
+      M.dtype,
+      "syr",
+      [
+        { kind: "mat", value: M._denseInfo().ref, dir: "inout" },
+        { kind: "int", value: upper ? 1 : 0 },
+        { kind: "int", value: herm ? 1 : 0 },
+        { kind: "vec", value: xv._vecRef() },
+        { kind: "scalar", value: alpha, tag: M.dtype },
+      ],
+      "i32",
+      "syr",
+    );
+    return M;
+  }
+
+  syr2(A: any, alpha: ScalarValue, x: any, y: any, opts: any = {}): MatrixLike {
+    return this._syr2(A, alpha, x, y, opts, false);
+  }
+  her2(A: any, alpha: ScalarValue, x: any, y: any, opts: any = {}): MatrixLike {
+    return this._syr2(A, alpha, x, y, opts, true);
+  }
+  private _syr2(A: any, alpha: ScalarValue, x: any, y: any, opts: any, herm: boolean): MatrixLike {
+    const upper = parseUplo(opts.uplo ?? opts.upper, "U") === "U";
+    const M = this.mat(A);
+    const xv = this.vec(x, M.dtype);
+    const yv = this.vec(y, M.dtype);
+    if (M.rows !== M.cols || xv.length !== M.rows || yv.length !== M.rows)
+      throw new DimensionMismatch("syr2/her2: dimension mismatch");
+    this.owner._abi.callStatus(
+      M.dtype,
+      "syr2",
+      [
+        { kind: "mat", value: M._denseInfo().ref, dir: "inout" },
+        { kind: "int", value: upper ? 1 : 0 },
+        { kind: "int", value: herm ? 1 : 0 },
+        { kind: "vec", value: xv._vecRef() },
+        { kind: "vec", value: yv._vecRef() },
+        { kind: "scalar", value: alpha, tag: M.dtype },
+      ],
+      "i32",
+      "syr2",
+    );
+    return M;
+  }
+
+  gbmv(
+    op: unknown,
+    alpha: ScalarValue,
+    ab: any,
+    m: number,
+    kl: number,
+    ku: number,
+    x: any,
+    beta: ScalarValue = 0,
+    y?: any,
+  ): JabrVector {
+    const opChar = parseOp(op, "N");
+    const AB = this.mat(ab);
+    const xv0 = this.vec(x);
+    const tag = promoteDtype(AB.dtype, xv0.dtype);
+    const ABm = AB.dtype === tag ? AB : this.mat(ab, tag);
+    const xv = xv0.dtype === tag ? xv0 : this.vec(x, tag);
+    const n = ABm.cols;
+    const ylen = opChar === "N" ? m : n;
+    const yv = y === undefined ? allocateVector(ylen, tag, this.owner) : this.vec(y, tag);
+    if (yv.length !== ylen) throw new DimensionMismatch(`gbmv: y length ${yv.length} != ${ylen}`);
+    this.owner._abi.callStatus(
+      tag,
+      "gbmv",
+      [
+        { kind: "mat", value: ABm._denseInfo().ref },
+        { kind: "size", value: m },
+        { kind: "size", value: kl },
+        { kind: "size", value: ku },
+        { kind: "int", value: opChar === "N" ? 0 : opChar === "T" ? 1 : 3 },
+        { kind: "vec", value: xv._vecRef() },
+        { kind: "vec", value: yv._vecRef(), dir: y === undefined ? "out" : "inout" },
+        { kind: "scalar", value: alpha, tag },
+        { kind: "scalar", value: beta, tag },
+      ],
+      "i32",
+      "gbmv",
+    );
+    return yv;
+  }
+
+  sbmv(alpha: ScalarValue, ab: any, k: number, x: any, opts: any = {}): JabrVector {
+    const upper = parseUplo(opts.uplo ?? opts.upper, "U") === "U";
+    const herm = Boolean(opts.herm);
+    const beta = opts.beta ?? 0;
+    const AB = this.mat(ab);
+    const xv = this.vec(x, AB.dtype);
+    const n = AB.cols;
+    if (xv.length !== n) throw new DimensionMismatch(`sbmv: x length ${xv.length} != ${n}`);
+    const yv =
+      opts.y === undefined ? allocateVector(n, AB.dtype, this.owner) : this.vec(opts.y, AB.dtype);
+    this.owner._abi.callStatus(
+      AB.dtype,
+      "sbmv",
+      [
+        { kind: "mat", value: AB._denseInfo().ref },
+        { kind: "size", value: k },
+        { kind: "int", value: upper ? 1 : 0 },
+        { kind: "int", value: herm ? 1 : 0 },
+        { kind: "int", value: opts.conj_a ? 1 : 0 },
+        { kind: "vec", value: xv._vecRef() },
+        { kind: "vec", value: yv._vecRef(), dir: opts.y === undefined ? "out" : "inout" },
+        { kind: "scalar", value: alpha, tag: AB.dtype },
+        { kind: "scalar", value: beta, tag: AB.dtype },
+      ],
+      "i32",
+      "sbmv",
+    );
+    return yv;
+  }
+
+  spmv(alpha: ScalarValue, P: any, x: any, opts: any = {}): JabrVector {
+    const info = packedStorageInfo(P, opts);
+    const tag = info.tag;
+    const xv = this.vec(x, tag);
+    if (xv.length !== info.n)
+      throw new DimensionMismatch(`spmv: x length ${xv.length} != ${info.n}`);
+    const beta = opts.beta ?? 0;
+    const yv =
+      opts.y === undefined ? allocateVector(info.n, tag, this.owner) : this.vec(opts.y, tag);
+    this.owner._abi.callStatus(
+      tag,
+      "spmv",
+      [
+        { kind: "typedArray", tag, count: info.count, value: info.storage },
+        { kind: "size", value: info.n },
+        { kind: "int", value: info.upper ? 1 : 0 },
+        { kind: "int", value: info.herm ? 1 : 0 },
+        { kind: "int", value: opts.conj_a ? 1 : 0 },
+        { kind: "vec", value: xv._vecRef() },
+        { kind: "vec", value: yv._vecRef(), dir: opts.y === undefined ? "out" : "inout" },
+        { kind: "scalar", value: alpha, tag },
+        { kind: "scalar", value: beta, tag },
+      ],
+      "i32",
+      "spmv",
+    );
+    return yv;
+  }
+
+  tbmv(alpha: ScalarValue, ab: any, k: number, x: any, opts: any = {}): JabrVector {
+    return this._tbm("tbmv", ab, k, x, opts);
+  }
+  tbsv(alpha: ScalarValue, ab: any, k: number, x: any, opts: any = {}): JabrVector {
+    return this._tbm("tbsv", ab, k, x, opts);
+  }
+  private _tbm(name: "tbmv" | "tbsv", ab: any, k: number, x: any, opts: any): JabrVector {
+    const upper = parseUplo(opts.uplo ?? opts.upper, "U") === "U";
+    const op = parseOp(opts.transa ?? opts.trans, "N");
+    const unit = parseDiag(opts.diag, "N") === "U";
+    const AB = this.mat(ab);
+    const xv = this.vec(x, AB.dtype);
+    this.owner._abi.callStatus(
+      AB.dtype,
+      name,
+      [
+        { kind: "mat", value: AB._denseInfo().ref },
+        { kind: "size", value: k },
+        { kind: "int", value: upper ? 1 : 0 },
+        { kind: "int", value: opCodeFrom(op, true) },
+        { kind: "int", value: unit ? 1 : 0 },
+        { kind: "vec", value: xv._vecRef(), dir: "inout" },
+      ],
+      "i32",
+      name,
+    );
+    return xv;
+  }
+
+  tpmv(alpha: ScalarValue, P: any, x: any, opts: any = {}): JabrVector {
+    return this._tpm("tpmv", P, x, opts);
+  }
+  tpsv(alpha: ScalarValue, P: any, x: any, opts: any = {}): JabrVector {
+    return this._tpm("tpsv", P, x, opts);
+  }
+  private _tpm(name: "tpmv" | "tpsv", P: any, x: any, opts: any): JabrVector {
+    const info = packedStorageInfo(P, opts);
+    const tag = info.tag;
+    const op = parseOp(opts.transa ?? opts.trans, "N");
+    const unit = parseDiag(opts.diag, "N") === "U" || info.unit;
+    const xv = this.vec(x, tag);
+    if (xv.length !== info.n)
+      throw new DimensionMismatch(`${name}: x length ${xv.length} != ${info.n}`);
+    this.owner._abi.callStatus(
+      tag,
+      name,
+      [
+        { kind: "typedArray", tag, count: info.count, dir: "inout", value: info.storage },
+        { kind: "size", value: info.n },
+        { kind: "int", value: info.upper ? 1 : 0 },
+        { kind: "int", value: opCodeFrom(op, true) },
+        { kind: "int", value: unit ? 1 : 0 },
+        { kind: "vec", value: xv._vecRef(), dir: "inout" },
+      ],
+      "i32",
+      name,
+    );
+    return xv;
+  }
+
+  spmm(alpha: ScalarValue, P: any, B: any, opts: any = {}): MatrixLike {
+    const info = packedStorageInfo(P, opts);
+    const tag = info.tag;
+    const Bm = this.mat(B, tag);
+    const left = String(opts.side ?? "L").toUpperCase() !== "R";
+    const rows = left ? info.n : Bm.rows;
+    const cols = left ? Bm.cols : info.n;
+    const C = this.owner.zeros(rows, cols, { dtype: tag });
+    this.spmmInto(C, alpha, P, B, opts);
+    return C;
+  }
+
+  spmmInto(C: MatrixLike, alpha: ScalarValue, P: any, B: any, opts: any = {}): MatrixLike {
+    const info = packedStorageInfo(P, opts);
+    const tag = info.tag;
+    const Bm = this.mat(B, tag);
+    const beta = opts.beta ?? 0;
+    const left = String(opts.side ?? "L").toUpperCase() !== "R";
+    this.owner._abi.callStatus(
+      tag,
+      "spmm",
+      [
+        { kind: "typedArray", tag, count: info.count, value: info.storage },
+        { kind: "size", value: info.n },
+        { kind: "int", value: info.upper ? 1 : 0 },
+        { kind: "int", value: info.herm ? 1 : 0 },
+        { kind: "int", value: opts.conj_a ? 1 : 0 },
+        { kind: "mat", value: Bm._denseInfo().ref },
+        { kind: "mat", value: C._denseInfo().ref, dir: "inout" },
+        { kind: "scalar", value: alpha, tag },
+        { kind: "scalar", value: beta, tag },
+        { kind: "int", value: left ? 1 : 0 },
+      ],
+      "i32",
+      "spmm",
+    );
+    return C;
+  }
+
+  tpmm(alpha: ScalarValue, P: any, X: any, opts: any = {}): MatrixLike {
+    return this._tpmm("tpmm", alpha, P, X, opts);
+  }
+  tpsm(alpha: ScalarValue, P: any, X: any, opts: any = {}): MatrixLike {
+    return this._tpmm("tpsm", alpha, P, X, opts);
+  }
+  private _tpmm(name: "tpmm" | "tpsm", alpha: ScalarValue, P: any, X: any, opts: any): MatrixLike {
+    const info = packedStorageInfo(P, opts);
+    const tag = info.tag;
+    const Xm = this.mat(X, tag);
+    const left = String(opts.side ?? "L").toUpperCase() !== "R";
+    const unit = parseDiag(opts.diag, "N") === "U" || info.unit;
+    this.owner._abi.callStatus(
+      tag,
+      name,
+      [
+        { kind: "typedArray", tag, count: info.count, value: info.storage },
+        { kind: "size", value: info.n },
+        { kind: "int", value: info.upper ? 1 : 0 },
+        { kind: "int", value: opCodeFrom(parseOp(opts.transa ?? opts.trans, "N"), true) },
+        { kind: "int", value: unit ? 1 : 0 },
+        { kind: "mat", value: Xm._denseInfo().ref, dir: "inout" },
+        { kind: "scalar", value: alpha, tag },
+        { kind: "int", value: left ? 1 : 0 },
+      ],
+      "i32",
+      name,
+    );
+    return Xm;
+  }
+
+  gemmt(
+    opA: unknown,
+    opB: unknown,
+    alpha: ScalarValue,
+    A: any,
+    B: any,
+    beta: ScalarValue = 0,
+    opts: any = {},
+  ): any {
+    const Am = this.mat(A);
+    const Bm = this.mat(B);
+    const C = this.owner.zeros(Am.rows, Am.rows, { dtype: promoteDtype(Am.dtype, Bm.dtype) });
+    this.owner.gemmtInto(C, Am, Bm, {
+      alpha,
+      beta,
+      uplo: parseUplo(opts.uplo ?? opts.upper, "U"),
+      transa: parseOp(opA, "N"),
+      transb: parseOp(opB, "N"),
+    });
+    return C;
+  }
+
+  // Level 3 convenience wrappers (delegate to the high-level kernel sugar) --
+
+  gemm(
+    opA: unknown,
+    opB: unknown,
+    A: any,
+    B: any,
+    alpha: ScalarValue = 1,
+    beta: ScalarValue = 0,
+  ): any {
+    // BLAS gemm has no result C: compute A * B with optional alpha and return it.
+    const Am = this.mat(A);
+    const Bm = this.mat(B);
+    const opa = parseOp(opA, "N");
+    const opb = parseOp(opB, "N");
+    const Aview = opa === "N" ? Am : opa === "T" ? Am.transpose() : Am.adjoint();
+    const Bview = opb === "N" ? Bm : opb === "T" ? Bm.transpose() : Bm.adjoint();
+    const C = this.owner.mul(Aview, Bview, { alpha });
+    return C;
+  }
+
+  gemvRaw(
+    op: unknown,
+    alpha: ScalarValue,
+    A: any,
+    x: any,
+    beta: ScalarValue = 0,
+    y?: any,
+  ): JabrVector {
+    return this.gemv(op, alpha, A, x, beta, y);
+  }
+
+  symm(
+    side: unknown,
+    uplo: unknown,
+    alpha: ScalarValue,
+    A: any,
+    B: any,
+    beta: ScalarValue = 0,
+  ): any {
+    const S = parseUplo(uplo, "U") === "U" ? "U" : "L";
+    const left = String(side).toUpperCase() !== "R";
+    const Am = this.mat(A);
+    const Bm = this.mat(B);
+    const C = left
+      ? this.owner.zeros(Am.rows, Bm.cols, {
+          dtype: promoteDtype(Am.dtype, Bm.dtype),
+          layout: Bm.layout === 0 ? "row" : "col",
+        })
+      : this.owner.zeros(Bm.rows, Am.cols, {
+          dtype: promoteDtype(Am.dtype, Bm.dtype),
+          layout: Bm.layout === 0 ? "row" : "col",
+        });
+    this.owner._symmInto(C, Am.symmetric(S), Bm, { side: left ? "L" : "R", uplo: S, alpha, beta });
+    return C;
+  }
+
+  hemm(
+    side: unknown,
+    uplo: unknown,
+    alpha: ScalarValue,
+    A: any,
+    B: any,
+    beta: ScalarValue = 0,
+  ): any {
+    const S = parseUplo(uplo, "U") === "U" ? "U" : "L";
+    const left = String(side).toUpperCase() !== "R";
+    const Am = this.mat(A);
+    const Bm = this.mat(B);
+    const C = left
+      ? this.owner.zeros(Am.rows, Bm.cols, {
+          dtype: promoteDtype(Am.dtype, Bm.dtype),
+          layout: Bm.layout === 0 ? "row" : "col",
+        })
+      : this.owner.zeros(Bm.rows, Am.cols, {
+          dtype: promoteDtype(Am.dtype, Bm.dtype),
+          layout: Bm.layout === 0 ? "row" : "col",
+        });
+    this.owner._symmInto(C, Am.hermitian(S), Bm, { side: left ? "L" : "R", uplo: S, alpha, beta });
+    return C;
+  }
+
+  syrk(uplo: unknown, trans: unknown, alpha: ScalarValue, A: any, beta: ScalarValue = 0): any {
+    const Am = this.mat(A);
+    const C = this.owner.zeros(Am.rows, Am.rows, { dtype: Am.dtype, layout: "row" });
+    this.owner.syrkInto(C, Am, {
+      uplo: parseUplo(uplo, "U") === "U" ? "U" : "L",
+      trans: parseOp(trans, "N"),
+      alpha,
+      beta,
+    });
+    return C;
+  }
+
+  herk(uplo: unknown, trans: unknown, alpha: ScalarValue, A: any, beta: ScalarValue = 0): any {
+    const Am = this.mat(A);
+    const C = this.owner.zeros(Am.rows, Am.rows, { dtype: Am.dtype, layout: "row" });
+    this.owner.herkInto(C, Am, {
+      uplo: parseUplo(uplo, "U") === "U" ? "U" : "L",
+      trans: parseOp(trans, "N"),
+      alpha,
+      beta,
+    });
+    return C;
+  }
+
+  syr2k(
+    uplo: unknown,
+    trans: unknown,
+    alpha: ScalarValue,
+    A: any,
+    B: any,
+    beta: ScalarValue = 0,
+  ): any {
+    const Am = this.mat(A);
+    const Bm = this.mat(B);
+    const C = this.owner.zeros(Am.rows, Am.rows, {
+      dtype: promoteDtype(Am.dtype, Bm.dtype),
+      layout: "row",
+    });
+    this.owner.syr2kInto(C, Am, Bm, {
+      uplo: parseUplo(uplo, "U") === "U" ? "U" : "L",
+      trans: parseOp(trans, "N"),
+      alpha,
+      beta,
+    });
+    return C;
+  }
+
+  her2k(
+    uplo: unknown,
+    trans: unknown,
+    alpha: ScalarValue,
+    A: any,
+    B: any,
+    beta: ScalarValue = 0,
+  ): any {
+    const Am = this.mat(A);
+    const Bm = this.mat(B);
+    const C = this.owner.zeros(Am.rows, Am.rows, {
+      dtype: promoteDtype(Am.dtype, Bm.dtype),
+      layout: "row",
+    });
+    this.owner.her2kInto(C, Am, Bm, {
+      uplo: parseUplo(uplo, "U") === "U" ? "U" : "L",
+      trans: parseOp(trans, "N"),
+      alpha,
+      beta,
+    });
+    return C;
+  }
+
+  trmm(
+    side: unknown,
+    uplo: unknown,
+    transa: unknown,
+    diag: unknown,
+    alpha: ScalarValue,
+    A: any,
+    B: any,
+  ): any {
+    const left = String(side).toUpperCase() !== "R";
+    const Aview = parseUplo(uplo, "U") === "U" ? this.mat(A).upper() : this.mat(A).lower();
+    return left
+      ? this.owner.trmm(Aview, this.mat(B), {
+          side: "L",
+          uplo: parseUplo(uplo, "U"),
+          transa: parseOp(transa, "N"),
+          diag: parseDiag(diag, "N"),
+          alpha,
+        })
+      : this.owner.trmm(Aview, this.mat(B), {
+          side: "R",
+          uplo: parseUplo(uplo, "U"),
+          transa: parseOp(transa, "N"),
+          diag: parseDiag(diag, "N"),
+          alpha,
+        });
+  }
+
+  trsm(
+    side: unknown,
+    uplo: unknown,
+    transa: unknown,
+    diag: unknown,
+    alpha: ScalarValue,
+    A: any,
+    B: any,
+  ): any {
+    const left = String(side).toUpperCase() !== "R";
+    const Aview = parseUplo(uplo, "U") === "U" ? this.mat(A).upper() : this.mat(A).lower();
+    return left
+      ? this.owner.trsm(Aview, this.mat(B), {
+          side: "L",
+          uplo: parseUplo(uplo, "U"),
+          transa: parseOp(transa, "N"),
+          diag: parseDiag(diag, "N"),
+          alpha,
+        })
+      : this.owner.trsm(Aview, this.mat(B), {
+          side: "R",
+          uplo: parseUplo(uplo, "U"),
+          transa: parseOp(transa, "N"),
+          diag: parseDiag(diag, "N"),
+          alpha,
+        });
+  }
+}
+
+function packedStorageInfo(P: any, opts: any = {}) {
+  if (P && P._kind && String(P._kind()).startsWith("packed") && typeof P.storage === "function") {
+    const n = P.n ?? P.rows;
+    return {
+      tag: P.dtype as Dtype,
+      storage: P.storage(),
+      n,
+      count: Math.floor(P.storage().length / components(P.dtype)),
+      upper: P.isUpper ?? true,
+      herm: P._herm ?? String(P._kind()) === "packed-herm",
+      unit: P.unit ?? false,
+    };
+  }
+  // Flat packed buffer with explicit options.
+  if (P instanceof Float32Array || P instanceof Float64Array || Array.isArray(P)) {
+    const tag: Dtype = opts.dtype ?? (P instanceof Float32Array ? "f32" : "f64");
+    const n = opts.n ?? opts.size;
+    if (!Number.isInteger(n) || n < 0)
+      throw new InvalidArgument("packed BLAS call requires { n } with a flat buffer");
+    const count = (n * (n + 1)) / 2;
+    return {
+      tag,
+      storage: P,
+      n,
+      count,
+      upper: parseUplo(opts.uplo ?? opts.upper, "U") === "U",
+      herm: Boolean(opts.herm),
+      unit: Boolean(opts.unit),
+    };
+  }
+  throw new InvalidArgument("expected a packed matrix or flat packed buffer");
+}
+
+export function createBLAS(owner: JabrInternal): BLAS {
+  const blas = new BLAS(owner);
+  // Bind methods so `const { dot } = jabr.BLAS` works too.
+  for (const key of Object.getOwnPropertyNames(BLAS.prototype)) {
+    if (key === "constructor") continue;
+    const desc = Object.getOwnPropertyDescriptor(BLAS.prototype, key);
+    if (desc && typeof desc.value === "function")
+      (blas as any)[key] = (desc.value as Function).bind(blas);
+  }
+  return blas;
+}

@@ -37,7 +37,7 @@ through its C ABI. Both families share one storage representation.
                         └──────────────┬───────────────────┘
                                        ▼
                          docs/ + scripts/build_docs.jl
-                         CI (.github/workflows/ci.yml, docs.yml, docs-preview-cleanup.yml)
+                         CI (.github/workflows/ci.yml, format-check.yml, docs.yml, docs-preview-cleanup.yml)
 ```
 
 ## Directory and file responsibilities
@@ -62,8 +62,9 @@ through its C ABI. Both families share one storage representation.
 | `python/jabr/` | Python bindings over the C ABI: NumPy-style arrays/ops and factorization objects (`_lib.py`, `_array.py`, `_capi.py`, `linalg.py`, `blas.py`, `factorizations.py`), structured/packed views (`structured.py`), a Julia `LinearAlgebra`-inspired layer (`linearalgebra.py`), plus seamless Zig building (`_build.py`) |
 | `python/tests/`, `python/examples/usage.py` | Python test suite and the runnable Python example shown in the docs |
 | `python/pyproject.toml`, `python/setup.py`, `python/_jabr_build.py`, root `pyproject.toml`, `setup.py` | Python packaging for pip/uv/Poetry/PDM/etc.; the build hook bundles `libjabr` for the local platform and auto-builds with Zig when needed |
+| `typescript/`, root `package.json` | TypeScript/JavaScript package `jabr-wasi`: Julia `LinearAlgebra`-style and NumPy-style APIs (`src/`), ESM/CJS bundles and declarations (`dist/`), bundled WASI module (`jabr.wasm`), build script and `jabr-build` CLI (`scripts/`), tests (`test/`) and example (`examples/usage.mjs`). `abi.ts` shares one interface between the WASI runtime (`WasmRuntime`) and native C ABI/Koffi runtime (`NativeRuntime`) |
 | `ext/JabrLinearAlgebraExt.jl` | Routes `LinearAlgebra.mul!` & co. and LinearAlgebra's wrappers (in any nesting) to Jabr |
-| `native/build.zig` | Zig build: `zig build lib` (`libjabr` + `jabr.h`, `-Dtypes=` scalar selection), `test`, `bench` (native benchmark CLI), `example`, `c-example` |
+| `native/build.zig` | Zig build: `zig build lib` (`libjabr` + `jabr.h`, `-Dtypes=` scalar selection), `zig build wasi` (standalone import-free `jabr.wasm` for TypeScript/JavaScript), `test`, `bench` (native benchmark CLI), `example`, `c-example` |
 | `native/src/jabr.zig` | Zig library root `jabr`: comptime-generic `Blas3(Real)` kernels, strided layer (`gemmStrided`, `gemmtStrided`, ...), `MatrixView`-based BLAS-3 sugar, low-level APIs, real/complex SIMD |
 | `native/src/blas12.zig` | `Blas12(T)`: BLAS-1/2 kernels and structured × dense routines on dense/band/packed `Storage` |
 | `native/src/matrix.zig` | Native `Matrix`/`Vector`/view/packed types |
@@ -86,11 +87,12 @@ through its C ABI. Both families share one storage representation.
 | `benchmark/bench_dense_factorizations.jl` | Isolated-worker Julia/Zig/LAPACK dense factorization benchmark at 1 and multiple threads |
 | `test/runtests.jl` | Julia test runner: reference helpers, then `test/core.jl` (kernels, generic types, threaded equivalence, errors), `test/coverage_matrix.jl`, `test/api.jl`, `test/blas3_extended.jl`, `test/layout.jl`, `test/factorizations.jl` and `test/linalg/*.jl`. `JABR_TEST_GROUP` (`core`, `factorizations`, `blas`, `triangular-real`, `triangular-complex`, `structured-real`, `structured-complex`) runs one part, as the CI jobs do; unset, everything runs |
 | `test/linalg/` | Ports of LinearAlgebra's BLAS-level tests (`blas.jl`, `matmul.jl`, `triangular.jl`, `symmetric.jl`) and all structured operand pairings, on both backends |
-| `docs/` | Markdown documentation: overview, separate `julia/`, `zig/` and `python/` guides, and shared references (`capi`, architecture, kernel design, benchmarking) |
+| `docs/` | Markdown documentation: overview, separate `julia/`, `zig/`, `python/` and `typescript/` guides, and shared references (`capi`, architecture, kernel design, benchmarking) |
 | `scripts/check_docs.jl` | Dependency-free docs validation (files, fences, links) |
 | `scripts/build_docs.jl` | Dependency-free static HTML renderer using Julia stdlib `Markdown` |
-| `scripts/highlight.jl` | Build-time syntax highlighting of Julia/Zig/Python/shell/TOML code blocks (no client-side JavaScript) |
-| `.github/workflows/ci.yml` | Parallel jobs, each well under 15 minutes: Zig tests per configuration (x86-64, aarch64, single-threaded, baseline x86-64), filtered Zig dense-factorization tests for dense-only changes, one cross-compile job per target (the wasm one also builds the static `libjabr`), the Zig and C examples with a compile-only check of the benchmark CLI, the Python wrapper tests on x86-64 Linux, aarch64 Linux and macOS aarch64, the Julia tests in seven groups (including a separate `factorizations` group) using Jabr's `compile_zig` preferences against one shared `libjabr` build, the core/dense factorization Julia groups on Linux and macOS aarch64 with `libjabr` built natively via preferences, and a default-preference (`f32`/`f64`) job testing missing compiled input types; benchmarks are not run in CI |
+| `scripts/highlight.jl` | Build-time syntax highlighting of Julia/Zig/Python/TypeScript-JavaScript/shell/TOML code blocks (no client-side JavaScript) |
+| `.github/workflows/ci.yml` | Parallel jobs, each well under 15 minutes: Zig tests per configuration (x86-64, aarch64, single-threaded, baseline x86-64), filtered Zig dense-factorization tests for dense-only changes, one cross-compile job per target (the wasm one also builds the static `libjabr`), the Zig and C examples with a compile-only check of the benchmark CLI, the Python wrapper tests on x86-64 Linux, aarch64 Linux and macOS aarch64, the TypeScript/JavaScript wrapper tests on the same three platforms (including packed-tarball installation and automatic native building), the Julia tests in seven groups (including a separate `factorizations` group) using Jabr's `compile_zig` preferences against one shared `libjabr` build, the core/dense factorization Julia groups on Linux and macOS aarch64 with `libjabr` built natively via preferences, and a default-preference (`f32`/`f64`) job testing missing compiled input types; benchmarks are not run in CI |
+| `.github/workflows/format-check.yml` | Language-agnostic format workflow checking Julia (JuliaFormatter/BlueStyle), Zig (`zig fmt`), Python (`ruff format`) and TypeScript/JavaScript (Prettier) in one workflow |
 | `.github/workflows/docs.yml` | Builds the HTML docs on every push/PR and publishes them to the `gh-pages` branch: `main` at the site root, same-repository PRs under `preview/PR<n>/` (linked from a PR comment) |
 | `.github/workflows/docs-preview-cleanup.yml` | Removes a PR's docs preview from `gh-pages` when the PR closes (or all closed PRs' previews when run manually) |
 
