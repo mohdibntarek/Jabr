@@ -2246,6 +2246,10 @@ function _f_ldasyf_lower!(F::AbstractMatrix{T}, k0::Int, n::Int, nb::Int,
                 vkk = unsafe_load(wcolk, k + 1)
                 vkk1 = unsafe_load(wcol1, k + 2)
                 herm && (vkk = _f_realscalar(vkk); vkk1 = _f_realscalar(vkk1))
+                # A NaN in a 2x2 pivot block is singular, as for 1x1 pivots.
+                if isnan(vkk) || isnan(vkk1) || isnan(unsafe_load(wcolk, k + 2))
+                    info == 0 && (info = k + 1)
+                end
                 _f_lower_set!(asub, ld, k + 1, k + 1, vkk)
                 _f_lower_set!(asub, ld, k + 2, k + 1, unsafe_load(wcolk, k + 2))
                 _f_lower_set!(asub, ld, k + 2, k + 2, vkk1)

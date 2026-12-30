@@ -456,6 +456,12 @@ end
         @test Mz ≈ Float64.(Az) rtol = 1e-2
         @test Mz[1, 2] ≈ Float64(Tz(az)) rtol = 1e-2  # the tiny entry survives
     end
+    # A NaN inside a 2x2 Bunch-Kaufman block is flagged (both families).
+    for Tn in (Float64, ComplexF64, Float16)
+        An2 = Tn[0 1 0; 1 NaN 0; 0 0 3]
+        @test Jabr.ldlt(wrap(fam, An2); check=false).info != 0
+        @test_throws Jabr.SingularException Jabr.ldlt(wrap(fam, An2))
+    end
     # QR keeps a NaN diagonal in R (it used to become 0 with tau = 0).
     for Tq in (Float64, ComplexF64), piv in (false, true)
         Rq = Matrix(Jabr.qr(wrap(fam, Tq[NaN 1; 0 1]); pivot=piv).R)

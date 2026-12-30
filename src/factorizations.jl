@@ -1307,7 +1307,7 @@ function _jl_ldlt_bk_generic!(F::AbstractMatrix{T}, D::AbstractMatrix{T},
             qq = bzero ? zero(T) : c / bbar
             tden = pp * qq - one(T)
             det0 = bzero ? a * c : tden
-            if iszero(det0)
+            if iszero(det0) || isnan(det0)  # a NaN 2x2 block is singular too
                 info == 0 && (info = k)
                 if check
                     throw(SingularException(k))
