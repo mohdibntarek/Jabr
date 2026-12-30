@@ -1805,7 +1805,7 @@ end
             unsafe_store!(p, $T(real(old) + re[$lane], imag(old) + im[$lane]))
         end)
     end
-    return Expr(:block, ex..., :(return nothing))
+    return Expr(:block, Expr(:meta, :inline), ex..., :(return nothing))
 end
 
 # ---------------------------------------------------------------------------
@@ -3641,7 +3641,7 @@ end
             end,
         )
     end
-    return Expr(:block, ex..., :(return nothing))
+    return Expr(:block, Expr(:meta, :inline), ex..., :(return nothing))
 end
 
 @inline function _ukernel_cplx_partial_f64!(

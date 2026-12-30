@@ -422,8 +422,9 @@ pub fn Blas3(comptime Real: type) type {
         pub const TRSM_REC_MIN: usize = cfg.trsm_rec_min;
         /// Smallest problem worth threading.
         pub const MIN_PANEL: usize = cfg.min_panel;
-        /// Triangular-solve multiply-adds needed to amortize a pool wakeup,
-        /// so factorization recursion leaves its small diagonal solves
+        /// Triangular-solve multiply-adds needed to amortize a pool wakeup.
+        /// `runTri` applies it to every TRSM/TRMM call (public API included),
+        /// mainly so factorization recursion leaves its small diagonal solves
         /// serial. For f32/f64/ComplexF32/ComplexF64 the values equal Julia's
         /// per-worker `_thread_wake_work` (in multiply-adds), but this is a
         /// single cutoff while Julia's `_choose_workers` scales the gate by

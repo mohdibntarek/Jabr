@@ -1491,6 +1491,9 @@ end
 # Fused complex axpy kernels parameterized by real vector width. `W` real
 # lanes hold `W/2` complex numbers; both the AVX2/NEON and AVX-512 widths use
 # the same loop, sharing each loaded vector across the columns it updates.
+# Each source contributes two `fmuladd`s (real term, then cross term). Zig's
+# `factCAxpy4SrcImpl` keeps `res + mulAdd(a, x, swap(x) * c)`, so complex
+# Julia/Zig factorizations agree to rounding, not bitwise.
 @inline function _f_axpy4src_c_width!(
     ::Val{W},
     y::Ptr{T},
