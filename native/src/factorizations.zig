@@ -19,6 +19,11 @@ inline fn factAbsMax(comptime T: type, x: T) FactorOps(T).RealScalar {
     return FactorOps(T).absVal(x);
 }
 
+inline fn factIsNan(comptime R: type, x: R) bool {
+    if (@typeInfo(R) != .float) return false;
+    return std.math.isNan(x);
+}
+
 inline fn factAbs1(comptime T: type, x: T) FactorOps(T).RealScalar {
     if (T == jabr.ComplexF64 or T == jabr.ComplexF32) return @abs(x.re) + @abs(x.im);
     if (@typeInfo(T) == .float) return @abs(x);
@@ -546,7 +551,6 @@ pub fn choleskyFactor(
     threads: usize,
     info: *usize,
 ) jabr.Error!void {
-    const ops = FactorOps(T);
     info.* = 0;
     try checkThreads(T, ws, threads);
     if (a.rows != a.cols) return error.DimensionMismatch;
@@ -554,15 +558,14 @@ pub fn choleskyFactor(
     try checkColMajorSquare(T, l_out, n);
     const ld = l_out.ld;
     const lp = l_out.ptr;
-    @memset(l_out.ptr[0..colMajorSpan(n, n, ld)], ops.zero());
     if (n > 0) {
         const acol = a.layout == .col_major;
         const contiguous = (upper and !acol) or ((!upper) and acol);
         const conj_off = upper and herm;
         if (contiguous) {
-            copySymContig(T, a.ptr, a.ld, lp, ld, n, herm, conj_off);
+            copySymContig(T, a.ptr, a.ld, lp, ld, n, herm, conj_off, true);
         } else {
-            copySymStrided(T, a.ptr, a.ld, lp, ld, n, herm, conj_off);
+            copySymStrided(T, a.ptr, a.ld, lp, ld, n, herm, conj_off, true);
         }
     }
     if (n == 0) return;
@@ -1127,10 +1130,51 @@ inline fn isZeroT(comptime T: type, x: T) bool {
     return FactorOps(T).isZero(x);
 }
 
+fn factColNorm2Real(comptime R: type, x: [*]const R, len: usize) R {
+    const VW = comptime factVW(R);
+    const V = @Vector(VW, R);
+    var scale: R = 0;
+    var i: usize = 0;
+    while (i + VW <= len) : (i += VW) {
+        const p: *align(1) const V = @ptrCast(x + i);
+        const m = @reduce(.Max, @abs(p.*));
+        if (m > scale) scale = m;
+    }
+    while (i < len) : (i += 1) {
+        const a = @abs(x[i]);
+        if (a > scale) scale = a;
+    }
+    if (scale == 0) return 0;
+    const invs: R = @as(R, 1) / scale;
+    const iv: V = @splat(invs);
+    var acc: V = @splat(@as(R, 0));
+    i = 0;
+    while (i + VW <= len) : (i += VW) {
+        const p: *align(1) const V = @ptrCast(x + i);
+        const vx = p.* * iv;
+        acc = @mulAdd(V, vx, vx, acc);
+    }
+    var ss: R = @reduce(.Add, acc);
+    while (i < len) : (i += 1) {
+        const v = x[i] * invs;
+        ss += v * v;
+    }
+    return (scale * scale) * ss;
+}
+
 fn factColNorm2(comptime T: type, base: [*]const T, ld: usize, row: usize, nrows: usize, col: usize) FactorOps(T).RealScalar {
     const ops = FactorOps(T);
-    const Rops = FactorOps(ops.RealScalar);
+    const R = ops.RealScalar;
+    const Rops = FactorOps(R);
     const x = base + row + col * ld;
+    if (T == f32 or T == f64) {
+        const xr: [*]const R = @ptrCast(x);
+        return factColNorm2Real(R, xr, nrows);
+    }
+    if (T == jabr.ComplexF32 or T == jabr.ComplexF64) {
+        const xr: [*]const R = @ptrCast(x);
+        return factColNorm2Real(R, xr, 2 * nrows);
+    }
     var scale = Rops.zero();
     var i: usize = 0;
     while (i < nrows) : (i += 1) {
@@ -1152,6 +1196,29 @@ fn factSwapCols(comptime T: type, base: [*]T, ld: usize, m: usize, c1: usize, c2
     if (c1 == c2) return;
     const a = base + c1 * ld;
     const b = base + c2 * ld;
+    if (T == f32 or T == f64 or T == jabr.ComplexF32 or T == jabr.ComplexF64) {
+        const R = FactorOps(T).RealScalar;
+        const count = if (T == f32 or T == f64) m else 2 * m;
+        const VW = comptime factVW(R);
+        const V = @Vector(VW, R);
+        const ap: [*]R = @ptrCast(a);
+        const bp: [*]R = @ptrCast(b);
+        var i: usize = 0;
+        while (i + VW <= count) : (i += VW) {
+            const pa: *align(1) V = @ptrCast(ap + i);
+            const pb: *align(1) V = @ptrCast(bp + i);
+            const va = pa.*;
+            const vb = pb.*;
+            pa.* = vb;
+            pb.* = va;
+        }
+        while (i < count) : (i += 1) {
+            const tmp = ap[i];
+            ap[i] = bp[i];
+            bp[i] = tmp;
+        }
+        return;
+    }
     var i: usize = 0;
     while (i < m) : (i += 1) {
         const tmp = a[i];
@@ -1194,6 +1261,8 @@ fn qrPivotedFast(
     defer allocator.free(auxv);
     const Fbuf = try allocator.alloc(T, n * nbmax);
     defer allocator.free(Fbuf);
+    const rowacc = try allocator.alloc(T, n);
+    defer allocator.free(rowacc);
     const fbase = Fbuf.ptr;
     const ldF = n;
     const tol: R = if (@typeInfo(R) == .float)
@@ -1277,15 +1346,22 @@ fn qrPivotedFast(
             const fcol = fbase + k * ldF;
 
             // F(k+1:N,k) = tau * v^H * A(g:m, g+1:n).
+            li = k + 1;
             if (!ops.isZero(tk)) {
-                li = k + 1;
+                while (li + 4 <= N) : (li += 4) {
+                    const cg = offset + li;
+                    const d = factDotConj4(T, x, base + g + cg * ld, base + g + (cg + 1) * ld, base + g + (cg + 2) * ld, base + g + (cg + 3) * ld, len);
+                    fcol[li] = ops.mul(tk, d[0]);
+                    fcol[li + 1] = ops.mul(tk, d[1]);
+                    fcol[li + 2] = ops.mul(tk, d[2]);
+                    fcol[li + 3] = ops.mul(tk, d[3]);
+                }
                 while (li < N) : (li += 1) {
                     const cg = offset + li;
                     const dot = factDotConj(T, x, base + g + cg * ld, len);
                     fcol[li] = ops.mul(tk, dot);
                 }
             } else {
-                li = k + 1;
                 while (li < N) : (li += 1) fcol[li] = ops.zero();
             }
             li = 0;
@@ -1298,6 +1374,14 @@ fn qrPivotedFast(
                     while (j < k) : (j += 1) auxv[j] = ops.zero();
                 } else {
                     var j: usize = 0;
+                    while (j + 4 <= k) : (j += 4) {
+                        const cg = offset + j;
+                        const d = factDotConj4(T, x, base + g + cg * ld, base + g + (cg + 1) * ld, base + g + (cg + 2) * ld, base + g + (cg + 3) * ld, len);
+                        auxv[j] = ops.neg(ops.mul(tk, d[0]));
+                        auxv[j + 1] = ops.neg(ops.mul(tk, d[1]));
+                        auxv[j + 2] = ops.neg(ops.mul(tk, d[2]));
+                        auxv[j + 3] = ops.neg(ops.mul(tk, d[3]));
+                    }
                     while (j < k) : (j += 1) {
                         const dot = factDotConj(T, x, base + g + (offset + j) * ld, len);
                         auxv[j] = ops.neg(ops.mul(tk, dot));
@@ -1312,30 +1396,51 @@ fn qrPivotedFast(
                 }
             }
 
-            // Update the current row of A and the residual column norms.
+            // Update the current row of A: gather once, then contiguous
+            // axpys over the F columns, and update residual column norms.
             var rowv: [65]T = undefined;
             var j: usize = 0;
             while (j <= k) : (j += 1) rowv[j] = base[g + (offset + j) * ld];
-            li = k + 1;
-            while (li < N) : (li += 1) {
-                const cg = offset + li;
-                const aptr = base + g + cg * ld;
-                var acc = aptr[0];
-                j = 0;
-                while (j <= k) : (j += 1) {
-                    acc = ops.sub(acc, ops.mul(rowv[j], fbase[li + j * ldF]));
+            const lenr = N - k - 1;
+            if (lenr > 0) {
+                li = k + 1;
+                while (li < N) : (li += 1) {
+                    const cg = offset + li;
+                    rowacc[li - k - 1] = base[g + cg * ld];
                 }
-                aptr[0] = acc;
-                if (!Rops.isZero(norms[cg])) {
-                    const snn = Rops.sub(norms[cg], factAbs2(T, acc));
-                    if (Rops.leReal(snn, Rops.zero()) or
-                        (Rops.gtReal(orig[cg], Rops.zero()) and
-                            Rops.leReal(snn, Rops.mul(orig[cg], tol))))
-                    {
-                        lost_link[cg] = lost_head;
-                        lost_head = cg;
-                    } else {
-                        norms[cg] = snn;
+                j = 0;
+                while (j + 4 <= k + 1) : (j += 4) {
+                    const c0 = rowv[j];
+                    const c1 = rowv[j + 1];
+                    const c2 = rowv[j + 2];
+                    const c3 = rowv[j + 3];
+                    if (!(ops.isZero(c0) and ops.isZero(c1) and ops.isZero(c2) and ops.isZero(c3))) {
+                        factAxpy4Src(T, rowacc.ptr, fbase + (k + 1) + j * ldF, fbase + (k + 1) + (j + 1) * ldF, fbase + (k + 1) + (j + 2) * ldF, fbase + (k + 1) + (j + 3) * ldF, ops.neg(c0), ops.neg(c1), ops.neg(c2), ops.neg(c3), lenr);
+                    }
+                }
+                while (j <= k) : (j += 1) {
+                    const c = rowv[j];
+                    if (!ops.isZero(c)) {
+                        factAxpy(T, rowacc.ptr, fbase + (k + 1) + j * ldF, ops.neg(c), lenr);
+                    }
+                }
+                li = k + 1;
+                while (li < N) : (li += 1) {
+                    const cg = offset + li;
+                    const aptr = base + g + cg * ld;
+                    const acc = rowacc[li - k - 1];
+                    aptr[0] = acc;
+                    if (!Rops.isZero(norms[cg])) {
+                        const snn = Rops.sub(norms[cg], factAbs2(T, acc));
+                        if (Rops.leReal(snn, Rops.zero()) or
+                            (Rops.gtReal(orig[cg], Rops.zero()) and
+                                Rops.leReal(snn, Rops.mul(orig[cg], tol))))
+                        {
+                            lost_link[cg] = lost_head;
+                            lost_head = cg;
+                        } else {
+                            norms[cg] = snn;
+                        }
                     }
                 }
             }
@@ -1378,12 +1483,24 @@ fn qrBlocked(comptime T: type, ws: *jabr.Blas3(T).Workspace, p: [*]T, ld: usize,
     var i: usize = 0;
     while (i < n) : (i += 1) piv[i] = encodeIndex(base, i);
     const kk = kdim;
+    if (kk == 0) return;
     const nb: usize = if (T == f64)
         (if (kk <= 384) 16 else if (kk <= 768) 24 else 32)
     else if (T == f32)
-        (if (kk <= 768) 32 else 64)
+        (if (kk <= 768) 16 else 24)
+    else if (T == jabr.ComplexF64)
+        (if (kk <= 256) 16 else if (kk <= 768) 24 else 32)
     else
-        32;
+        (if (kk <= 768) 16 else 24);
+    const nbc = @min(nb, kk);
+    const Vbuf = try allocator.alloc(T, m * nbc);
+    defer allocator.free(Vbuf);
+    const Tbuf = try allocator.alloc(T, nbc * nbc);
+    defer allocator.free(Tbuf);
+    const Wbuf = try allocator.alloc(T, nbc * n);
+    defer allocator.free(Wbuf);
+    const Zbuf = try allocator.alloc(T, nbc * n);
+    defer allocator.free(Zbuf);
     var j: usize = 0;
     while (j < kk) {
         const j2 = @min(j + nb, kk); // exclusive
@@ -1392,36 +1509,31 @@ fn qrBlocked(comptime T: type, ws: *jabr.Blas3(T).Workspace, p: [*]T, ld: usize,
         if (j2 < n) {
             const pheight = m - j;
             const ncol = n - j2;
-            const V = try allocator.alloc(T, pheight * ib);
-            defer allocator.free(V);
-            const Tmat = try allocator.alloc(T, ib * ib);
-            defer allocator.free(Tmat);
-            const W = try allocator.alloc(T, ib * ncol);
-            defer allocator.free(W);
-            const Z = try allocator.alloc(T, ib * ncol);
-            defer allocator.free(Z);
-            @memset(Tmat, ops.zero());
-            @memset(V, ops.zero());
+            var z: usize = 0;
+            const nz = ib * ib;
+            while (z < nz) : (z += 1) Tbuf[z] = ops.zero();
             var c: usize = 0;
             while (c < ib) : (c += 1) {
-                V[c + c * pheight] = ops.one();
+                var zc: usize = 0;
+                while (zc < c) : (zc += 1) Vbuf[zc + c * pheight] = ops.zero();
+                Vbuf[c + c * pheight] = ops.one();
                 var r = c + 1;
                 while (r < pheight) : (r += 1) {
-                    V[r + c * pheight] = p[(j + r) + (j + c) * ld];
+                    Vbuf[r + c * pheight] = p[(j + r) + (j + c) * ld];
                 }
             }
             var d_buf: [64]T = undefined;
             i = 0;
             while (i < ib) : (i += 1) {
                 const ti = tau[j + i];
-                Tmat[i + i * ib] = ti;
+                Tbuf[i + i * ib] = ti;
                 if (i > 0) {
                     var q: usize = 0;
                     while (q < i) : (q += 1) {
                         var acc = ops.zero();
                         var r: usize = q;
                         while (r < pheight) : (r += 1) {
-                            acc = ops.mulAdd(ops.conj(V[r + q * pheight]), V[r + i * pheight], acc);
+                            acc = ops.mulAdd(ops.conj(Vbuf[r + q * pheight]), Vbuf[r + i * pheight], acc);
                         }
                         d_buf[q] = acc;
                     }
@@ -1430,16 +1542,16 @@ fn qrBlocked(comptime T: type, ws: *jabr.Blas3(T).Workspace, p: [*]T, ld: usize,
                         var acc = ops.zero();
                         var q2 = r;
                         while (q2 < i) : (q2 += 1) {
-                            acc = ops.mulAdd(Tmat[r + q2 * ib], d_buf[q2], acc);
+                            acc = ops.mulAdd(Tbuf[r + q2 * ib], d_buf[q2], acc);
                         }
-                        Tmat[r + i * ib] = ops.neg(ops.mul(ti, acc));
+                        Tbuf[r + i * ib] = ops.neg(ops.mul(ti, acc));
                     }
                 }
             }
-            const Vref = B.MatRef{ .ptr = V.ptr, .rows = pheight, .cols = ib, .ld = pheight, .layout = .col_major };
-            const Tref = B.MatRef{ .ptr = Tmat.ptr, .rows = ib, .cols = ib, .ld = ib, .layout = .col_major };
-            const Wmut = B.MatMut{ .ptr = W.ptr, .rows = ib, .cols = ncol, .ld = ib, .layout = .col_major };
-            const Zmut = B.MatMut{ .ptr = Z.ptr, .rows = ib, .cols = ncol, .ld = ib, .layout = .col_major };
+            const Vref = B.MatRef{ .ptr = Vbuf.ptr, .rows = pheight, .cols = ib, .ld = pheight, .layout = .col_major };
+            const Tref = B.MatRef{ .ptr = Tbuf.ptr, .rows = ib, .cols = ib, .ld = ib, .layout = .col_major };
+            const Wmut = B.MatMut{ .ptr = Wbuf.ptr, .rows = ib, .cols = ncol, .ld = ib, .layout = .col_major };
+            const Zmut = B.MatMut{ .ptr = Zbuf.ptr, .rows = ib, .cols = ncol, .ld = ib, .layout = .col_major };
             const Cmut = B.MatMut{ .ptr = p + j + j2 * ld, .rows = pheight, .cols = ncol, .ld = ld, .layout = .col_major };
             const Cref = Cmut.asRef();
             const Wref = Wmut.asRef();
@@ -1508,15 +1620,14 @@ fn ldltUnpivoted(
     const lp = Lout.ptr;
     const dp = Dout.ptr;
     @memset(Dout.ptr[0..colMajorSpan(n, n, Dout.ld)], ops.zero());
-    @memset(Lout.ptr[0..colMajorSpan(n, n, ld)], ops.zero());
     if (n > 0) {
         const acol = a.layout == .col_major;
         const contiguous = (upper and !acol) or ((!upper) and acol);
         const conj_off = upper and herm;
         if (contiguous) {
-            copySymContig(T, a.ptr, a.ld, lp, ld, n, herm, conj_off);
+            copySymContig(T, a.ptr, a.ld, lp, ld, n, herm, conj_off, true);
         } else {
-            copySymStrided(T, a.ptr, a.ld, lp, ld, n, herm, conj_off);
+            copySymStrided(T, a.ptr, a.ld, lp, ld, n, herm, conj_off, true);
         }
     }
     if (n == 0) return;
@@ -1844,23 +1955,29 @@ fn copySymContig(
     n: usize,
     herm: bool,
     conj_off: bool,
+    comptime zero_upper: bool,
 ) void {
     const ops = FactorOps(T);
-    _ = ldL;
+    const fast = T == f32 or T == f64 or T == jabr.ComplexF32 or T == jabr.ComplexF64;
     var j: usize = 0;
     while (j < n) : (j += 1) {
-        const off = j * (ldP + 1);
-        const src = ap + off;
-        const dst = lp + off;
+        const src = ap + j * (ldP + 1);
+        const dst_col = lp + j * ldL;
+        if (zero_upper) @memset(dst_col[0..j], ops.zero());
+        const dst = dst_col + j;
         const len = n - j;
-        var v = src[0];
-        if (herm) v = ops.realScalar(v);
-        dst[0] = v;
-        var i: usize = 1;
-        while (i < len) : (i += 1) {
-            var x = src[i];
-            if (herm and conj_off) x = ops.conj(x);
-            dst[i] = x;
+        if (fast and !(herm and conj_off)) {
+            @memcpy(dst[0..len], src[0..len]);
+            if (herm) dst[0] = ops.realScalar(dst[0]);
+        } else {
+            var i: usize = 0;
+            while (i < len) : (i += 1) {
+                var x = src[i];
+                if (herm) {
+                    if (i == 0) x = ops.realScalar(x) else if (conj_off) x = ops.conj(x);
+                }
+                dst[i] = x;
+            }
         }
     }
 }
@@ -1874,10 +1991,12 @@ fn copySymStrided(
     n: usize,
     herm: bool,
     conj_off: bool,
+    comptime zero_upper: bool,
 ) void {
     const ops = FactorOps(T);
-    const B: usize = 32;
-    if (T == f32 or T == f64) {
+    const fast = T == f32 or T == f64 or T == jabr.ComplexF32 or T == jabr.ComplexF64;
+    const B: usize = if (T == jabr.ComplexF32 or T == jabr.ComplexF64) 16 else 32;
+    if (fast) {
         var tmp: [B * B]T = undefined;
         const ptmp: [*]T = &tmp;
         var j0: usize = 0;
@@ -1911,31 +2030,37 @@ fn copySymStrided(
                 }
             }
         }
-        return;
-    }
-    var j0: usize = 0;
-    while (j0 < n) : (j0 += B) {
-        const j1 = @min(n, j0 + B);
-        var bi0: usize = j0;
-        while (bi0 < n) : (bi0 += B) {
-            const bi1 = @min(n, bi0 + B);
-            var j = j0;
-            while (j < j1) : (j += 1) {
-                const istart = @max(bi0, j);
-                if (istart >= bi1) continue;
-                var src = ap + istart * ldP + j;
-                var dst = lp + istart + j * ldL;
-                var i = istart;
-                while (i < bi1) : (i += 1) {
-                    var v = src[0];
-                    if (herm) {
-                        if (i == j) v = ops.realScalar(v) else if (conj_off) v = ops.conj(v);
+    } else {
+        var j0: usize = 0;
+        while (j0 < n) : (j0 += B) {
+            const j1 = @min(n, j0 + B);
+            var bi0: usize = j0;
+            while (bi0 < n) : (bi0 += B) {
+                const bi1 = @min(n, bi0 + B);
+                var j = j0;
+                while (j < j1) : (j += 1) {
+                    const istart = @max(bi0, j);
+                    if (istart >= bi1) continue;
+                    var src = ap + istart * ldP + j;
+                    var dst = lp + istart + j * ldL;
+                    var i = istart;
+                    while (i < bi1) : (i += 1) {
+                        var v = src[0];
+                        if (herm) {
+                            if (i == j) v = ops.realScalar(v) else if (conj_off) v = ops.conj(v);
+                        }
+                        dst[0] = v;
+                        src += ldP;
+                        dst += 1;
                     }
-                    dst[0] = v;
-                    src += ldP;
-                    dst += 1;
                 }
             }
+        }
+    }
+    if (zero_upper) {
+        var j: usize = 0;
+        while (j < n) : (j += 1) {
+            @memset(lp[j * ldL .. j * ldL + j], ops.zero());
         }
     }
 }
@@ -1990,7 +2115,9 @@ fn ldasyfLower(
         var kp = k;
         var nonzero = true;
         const wcol1 = wp + (k + 1) * ldw;
-        if (Rops.isZero(absakk) and Rops.isZero(colmax)) {
+        // As LAPACK xLASYF: a zero column or a NaN diagonal is a singular
+        // pivot (a NaN would otherwise be taken as a 1x1 pivot unflagged).
+        if ((Rops.isZero(absakk) and Rops.isZero(colmax)) or factIsNan(ops.RealScalar, absakk)) {
             nonzero = false;
             if (info == 0) info = k + 1;
             i = k;
@@ -2095,29 +2222,33 @@ fn ldasyfLower(
             } else {
                 if (k + 2 < nsub) {
                     const d21 = wcol[k + 1];
+                    const invd21 = ops.div(ops.one(), d21);
                     if (herm) {
-                        const d11 = ops.div(wcol1[k + 1], d21);
-                        const d22 = ops.div(wcol[k], ops.conj(d21));
+                        const invcd21 = ops.conj(invd21);
+                        const d11 = ops.mul(wcol1[k + 1], invd21);
+                        const d22 = ops.mul(wcol[k], invcd21);
                         const tden = Rops.sub(ops.realVal(ops.mul(d11, d22)), Rops.one());
                         const t = ops.fromReal(Rops.div(Rops.one(), tden));
-                        const conj_d21 = ops.conj(d21);
+                        const a1 = ops.mul(t, invcd21);
+                        const a2 = ops.mul(t, invd21);
                         j = k + 2;
                         while (j < nsub) : (j += 1) {
                             const w1 = wcol[j];
                             const w2 = wcol1[j];
-                            lp[(k0 + j) + (k0 + k) * ld] = ops.mul(t, ops.div(ops.sub(ops.mul(d11, w1), w2), conj_d21));
-                            lp[(k0 + j) + (k0 + k + 1) * ld] = ops.mul(t, ops.div(ops.sub(ops.mul(d22, w2), w1), d21));
+                            lp[(k0 + j) + (k0 + k) * ld] = ops.mul(a1, ops.sub(ops.mul(d11, w1), w2));
+                            lp[(k0 + j) + (k0 + k + 1) * ld] = ops.mul(a2, ops.sub(ops.mul(d22, w2), w1));
                         }
                     } else {
-                        const d11 = ops.div(wcol1[k + 1], d21);
-                        const d22 = ops.div(wcol[k], d21);
+                        const d11 = ops.mul(wcol1[k + 1], invd21);
+                        const d22 = ops.mul(wcol[k], invd21);
                         const t = ops.div(ops.one(), ops.sub(ops.mul(d11, d22), ops.one()));
+                        const a1 = ops.mul(t, invd21);
                         j = k + 2;
                         while (j < nsub) : (j += 1) {
                             const w1 = wcol[j];
                             const w2 = wcol1[j];
-                            lp[(k0 + j) + (k0 + k) * ld] = ops.mul(t, ops.div(ops.sub(ops.mul(d11, w1), w2), d21));
-                            lp[(k0 + j) + (k0 + k + 1) * ld] = ops.mul(t, ops.div(ops.sub(ops.mul(d22, w2), w1), d21));
+                            lp[(k0 + j) + (k0 + k) * ld] = ops.mul(a1, ops.sub(ops.mul(d11, w1), w2));
+                            lp[(k0 + j) + (k0 + k + 1) * ld] = ops.mul(a1, ops.sub(ops.mul(d22, w2), w1));
                         }
                     }
                 }
@@ -2215,47 +2346,57 @@ fn ldltPivotedBlocked(
     const Lp = Lout.ptr;
     const Dp = Dout.ptr;
     info.* = 0;
-    @memset(Dout.ptr[0..colMajorSpan(n, n, ldD)], ops.zero());
     @memset(block2[0..n], 0);
     {
         const acol = a.layout == .col_major;
         const contiguous = (upper and !acol) or ((!upper) and acol);
         const conj_off = upper and herm;
         if (contiguous) {
-            copySymContig(T, a.ptr, a.ld, Lp, ldL, n, herm, conj_off);
+            copySymContig(T, a.ptr, a.ld, Lp, ldL, n, herm, conj_off, false);
         } else {
-            copySymStrided(T, a.ptr, a.ld, Lp, ldL, n, herm, conj_off);
+            copySymStrided(T, a.ptr, a.ld, Lp, ldL, n, herm, conj_off, false);
         }
     }
     if (n == 0) return;
 
     const allocator = ws.allocator;
     const nb: usize = @min(n, 64);
-    const wbuf = try allocator.alloc(T, n * (nb + 1));
-    defer allocator.free(wbuf);
     const ipiv = try allocator.alloc(isize, n);
     defer allocator.free(ipiv);
     @memset(ipiv, 0);
-    const ldw = n;
+    // D is not needed until extraction, so reuse it as the panel-update
+    // workspace.  ldasyfLower can touch W column k+1 for k up to the panel
+    // width (e.g. a NaN diagonal in the last column), so W needs nb+1
+    // columns: D (n columns) only has them when nb < n; otherwise (n <= 64)
+    // allocate a small separate buffer.
+    const borrow_d = nb < n;
+    const wbuf: []T = if (borrow_d) &.{} else try allocator.alloc(T, n * (nb + 1));
+    defer if (!borrow_d) allocator.free(wbuf);
+    const wp: [*]T = if (borrow_d) Dout.ptr else wbuf.ptr;
+    const ldw: usize = if (borrow_d) ldD else n;
     var k0: usize = 0;
     while (k0 < n) {
-        const pr = ldasyfLower(T, Lp, ldL, k0, n, nb, wbuf.ptr, ldw, ipiv, herm);
+        const pr = ldasyfLower(T, Lp, ldL, k0, n, nb, wp, ldw, ipiv, herm);
         const kb = pr.kb;
         if (info.* == 0 and pr.info != 0) {
             info.* = k0 + pr.info;
-            if (check) return error.Singular;
+            if (check) {
+                @memset(Dout.ptr[0..colMajorSpan(n, n, ldD)], ops.zero());
+                return error.Singular;
+            }
         }
         const kend = k0 + kb;
         if (kend < n) {
             const m = n - kend;
             const a22 = B.MatMut{ .ptr = Lp + kend + kend * ldL, .rows = m, .cols = m, .ld = ldL, .layout = .col_major };
             const l21 = B.MatRef{ .ptr = Lp + kend + k0 * ldL, .rows = m, .cols = kb, .ld = ldL, .layout = .col_major };
-            const w21 = B.MatRef{ .ptr = wbuf.ptr + kb, .rows = m, .cols = kb, .ld = ldw, .layout = .col_major };
+            const w21 = B.MatRef{ .ptr = wp + kb, .rows = m, .cols = kb, .ld = ldw, .layout = .col_major };
             try B.gemmtStrided(ws, a22, false, l21, false, false, w21, true, false, ops.neg(ops.one()), ops.one(), threads);
         }
         ldasyfUndoLower(T, Lp, ldL, k0, kb, ipiv);
         k0 = kend;
     }
+    @memset(Dout.ptr[0..colMajorSpan(n, n, ldD)], ops.zero());
 
     // Extract D from the raw lower storage.
     var i: usize = 0;

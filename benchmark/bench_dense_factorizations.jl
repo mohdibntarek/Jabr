@@ -10,7 +10,7 @@
 #
 # Usage:
 #   julia --startup-file=no --project=. benchmark/bench_dense_factorizations.jl
-#   julia --startup-file=no --project=. benchmark/bench_dense_factorizations.jl --threads=1,4 --sizes=64,128,256,512 --types=Float64,ComplexF64 --reps=3
+#   julia --startup-file=no --project=. benchmark/bench_dense_factorizations.jl --threads=1,4 --sizes=64,128,256,512 --types=Float64,ComplexF64 --reps=3 --rounds=2
 #   julia --startup-file=no --project=. benchmark/bench_dense_factorizations.jl --full
 
 using Jabr
@@ -170,6 +170,8 @@ types = parse_type_list()
 sizes = parse_int_list("sizes", "--full" in ARGS ? (128, 256, 512) : (64, 128, 256))
 threads_list = parse_int_list("threads", (1, 4))
 reps = only(parse_int_list("reps", (3,)))
+rounds = only(parse_int_list("rounds", (2,)))
+rounds >= 1 || error("--rounds must be >= 1")
 candidates = ("julia", "zig", "lapack")
 
 struct Row
@@ -199,14 +201,21 @@ function run_worker(candidate, threads_list, types, sizes, reps)
 end
 
 allrows = Row[]
-for cand in candidates
-    append!(allrows, run_worker(cand, threads_list, types, sizes, reps))
+for round in 1:rounds
+    order = isodd(round) ? candidates : reverse(candidates)
+    for cand in order
+        append!(allrows, run_worker(cand, threads_list, types, sizes, reps))
+    end
 end
 
 oporder = ["cholesky", "ldlt", "lu", "qr", "qr_pivot", "lq"]
 for th in threads_list
     rows = filter(r -> r.threads == th, allrows)
-    bykey = Dict((r.candidate, r.type, r.op, r.n) => r.ms for r in rows)
+    bykey = Dict{Tuple{String,String,String,Int},Float64}()
+    for r in rows
+        key = (r.candidate, r.type, r.op, r.n)
+        bykey[key] = min(get(bykey, key, Inf), r.ms)
+    end
     println("\n### $(th) thread(s)")
     @printf("| Type | Kernel | Size | Julia ms | Zig ms | LAPACK ms | Julia/LAPACK | Zig/LAPACK |\n")
     println("| --- | --- | --- | ---: | ---: | ---: | ---: | ---: |")
