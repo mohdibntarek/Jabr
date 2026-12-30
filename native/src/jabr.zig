@@ -422,6 +422,24 @@ pub fn Blas3(comptime Real: type) type {
         pub const TRSM_REC_MIN: usize = cfg.trsm_rec_min;
         /// Smallest problem worth threading.
         pub const MIN_PANEL: usize = cfg.min_panel;
+        /// Triangular-solve multiply-adds needed to amortize a pool wakeup.
+        /// `runTri` applies it to every TRSM/TRMM call (public API included),
+        /// mainly so factorization recursion leaves its small diagonal solves
+        /// serial. For f32/f64/ComplexF32/ComplexF64 the values equal Julia's
+        /// per-worker `_thread_wake_work` (in multiply-adds), but this is a
+        /// single cutoff while Julia's `_choose_workers` scales the gate by
+        /// worker count, so the two backends can thread near-threshold
+        /// solves differently. Other element types use a Zig-only default.
+        const TRSM_WAKE_WORK: usize = if (Real == f64)
+            350_000
+        else if (Real == f32)
+            700_000
+        else if (Real == ComplexF64)
+            75_000
+        else if (Real == ComplexF32)
+            150_000
+        else
+            500_000;
         const KCP: usize = alignUp(KC, KUNROLL);
         /// Row block for the packed-B/direct-A full real GEMM path. It keeps
         /// the source-A row slices L2-resident without packing A; very tall
@@ -969,6 +987,45 @@ pub fn Blas3(comptime Real: type) type {
                 }
             }
 
+            /// Serial range without the Ctx indirection/function-pointer
+            /// boundary used by the worker pool. Small single-threaded GEMMs
+            /// otherwise spend more time setting up jobRun than multiplying.
+            inline fn runSerial(
+                comptime atr: bool,
+                comptime alpha_one: bool,
+                c: [*]Real,
+                ldc: usize,
+                a: [*]const Real,
+                lda: usize,
+                b: [*]const Real,
+                ldb: usize,
+                btr: bool,
+                tmp: [*]Real,
+                m: usize,
+                n: usize,
+                k: usize,
+                alpha: Real,
+                beta: Real,
+            ) void {
+                if (btr) {
+                    // Intentionally differs from Julia's `_direct_gemm_nt!`
+                    // (AVX-512: 24 f64 / 32 f32; otherwise `lcm(_nr, 8)`, i.e.
+                    // 24 f64 / 16 f32): Zig's `nr` is target-derived, and its
+                    // panel keeps whole `2*vw` direct tiles. Only the edge-tile
+                    // split can differ, so Julia/Zig parity is to rounding.
+                    const panel = @max(nr, 16);
+                    var jj: usize = 0;
+                    while (jj < n) {
+                        const pw = @min(panel, n - jj);
+                        transposeB(tmp, b + jj * ldb, ldb, pw, k);
+                        kernel(atr, alpha_one, c + jj, ldc, a, lda, tmp, pw, m, pw, k, alpha, beta);
+                        jj += pw;
+                    }
+                } else {
+                    kernel(atr, alpha_one, c, ldc, a, lda, b, ldb, m, n, k, alpha, beta);
+                }
+            }
+
             fn jobRun(ctx_raw: *const anyopaque, worker: usize, nworkers: usize) void {
                 const ctx: *const Ctx = @ptrCast(@alignCast(ctx_raw));
                 if (ctx.row_split) {
@@ -1097,6 +1154,22 @@ pub fn Blas3(comptime Real: type) type {
                 }
                 // Disjoint per-worker regions: `n*k <= btr_len` in total.
                 std.debug.assert(!btr or n * k <= btr_len);
+                if (nw <= 1) {
+                    if (atr) {
+                        if (alpha == 1) {
+                            runSerial(true, true, c, ldc, a, lda, b, ldb, btr, ws.b.ptr, m, n, k, alpha, beta);
+                        } else {
+                            runSerial(true, false, c, ldc, a, lda, b, ldb, btr, ws.b.ptr, m, n, k, alpha, beta);
+                        }
+                    } else {
+                        if (alpha == 1) {
+                            runSerial(false, true, c, ldc, a, lda, b, ldb, btr, ws.b.ptr, m, n, k, alpha, beta);
+                        } else {
+                            runSerial(false, false, c, ldc, a, lda, b, ldb, btr, ws.b.ptr, m, n, k, alpha, beta);
+                        }
+                    }
+                    return;
+                }
                 if (row_split and btr) transposeB(ws.b.ptr, b, ldb, n, k);
                 const ctx = Ctx{
                     .c = c,
@@ -1116,11 +1189,7 @@ pub fn Blas3(comptime Real: type) type {
                     .tmp = ws.b.ptr,
                     .row_split = row_split and nw > 1,
                 };
-                if (nw <= 1) {
-                    jobRun(@ptrCast(&ctx), 0, 1);
-                } else {
-                    ws.pool.run(.{ .ctx = @ptrCast(&ctx), .runFn = jobRun }, nw);
-                }
+                ws.pool.run(.{ .ctx = @ptrCast(&ctx), .runFn = jobRun }, nw);
             }
         } else struct {};
 
@@ -3946,6 +4015,24 @@ pub fn Blas3(comptime Real: type) type {
             const ao = Op.of(transa);
             const bo = Op.of(transb);
             if (comptime use_simd) {
+                if (req == 1 and m <= 64 and n <= 64 and k <= 64) {
+                    // Same scratch guarantee `Direct.run` asserts.
+                    std.debug.assert(!bo.isTrans() or ws.b.len >= Direct.btr_len);
+                    if (ao.isTrans()) {
+                        if (alpha == 1) {
+                            Direct.runSerial(true, true, c, ldc, a, lda, b, ldb, bo.isTrans(), ws.b.ptr, m, n, k, alpha, beta);
+                        } else {
+                            Direct.runSerial(true, false, c, ldc, a, lda, b, ldb, bo.isTrans(), ws.b.ptr, m, n, k, alpha, beta);
+                        }
+                    } else {
+                        if (alpha == 1) {
+                            Direct.runSerial(false, true, c, ldc, a, lda, b, ldb, bo.isTrans(), ws.b.ptr, m, n, k, alpha, beta);
+                        } else {
+                            Direct.runSerial(false, false, c, ldc, a, lda, b, ldb, bo.isTrans(), ws.b.ptr, m, n, k, alpha, beta);
+                        }
+                    }
+                    return;
+                }
                 if (Direct.run(ws, c, ldc, a, lda, ao.isTrans(), b, ldb, bo.isTrans(), m, n, k, alpha, beta, req)) return;
             }
             scaleFull(c, ldc, m, n, beta);
@@ -12122,7 +12209,7 @@ pub fn Blas3(comptime Real: type) type {
             const side_left = side == .left;
             const split_dim = if (side_left) n else m;
             const work = mulCap(mulCap(m, n, sat), if (side_left) m else n, sat) / 2;
-            var t: usize = if (req <= 1 or split_dim < 8 or work < 65536)
+            var t: usize = if (req <= 1 or split_dim < 8 or work < TRSM_WAKE_WORK)
                 1
             else
                 @min(req, ws.max_threads);

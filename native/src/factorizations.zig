@@ -2734,6 +2734,9 @@ fn ldltPivotedBlocked(
     const nb: usize = @min(n, 64);
     const ipiv = try allocator.alloc(isize, n);
     defer allocator.free(ipiv);
+    // Column staging buffer for the final L pass, allocated with ipiv.
+    const colbuf = try allocator.alloc(T, n);
+    defer allocator.free(colbuf);
     @memset(ipiv, 0);
     // D is not needed until extraction, so reuse it as the panel-update
     // workspace.  ldasyfLower can touch W column k+1 for k up to the panel
@@ -2833,17 +2836,26 @@ fn ldltPivotedBlocked(
     while (col < n) : (col += 1) {
         while (start_idx < ns and sws[start_idx] <= col) : (start_idx += 1) {}
         const colp = Lp + col * ldL;
+        if (start_idx >= ns) {
+            // No row exchanges left for this column: finish it in place.
+            @memset(colp[0..col], ops.zero());
+            colp[col] = ops.one();
+            continue;
+        }
+        // Stage the column contiguously so random row exchanges stay in L1
+        // instead of missing on scattered cache lines of the factor storage.
+        @memcpy(colbuf, colp[0..n]);
         var t = start_idx;
         while (t < ns) : (t += 1) {
             const r1 = sw1[t];
             const r2 = sw2[t];
-            const tmp = colp[r1];
-            colp[r1] = colp[r2];
-            colp[r2] = tmp;
+            const tmp = colbuf[r1];
+            colbuf[r1] = colbuf[r2];
+            colbuf[r2] = tmp;
         }
-        var r: usize = 0;
-        while (r < col) : (r += 1) colp[r] = ops.zero();
-        colp[col] = ops.one();
+        @memset(colbuf[0..col], ops.zero());
+        colbuf[col] = ops.one();
+        @memcpy(colp[0..n], colbuf);
     }
 
     // Permutation (A[perm, perm] = L D L^H).

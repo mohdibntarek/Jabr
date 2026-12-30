@@ -1491,6 +1491,9 @@ end
 # Fused complex axpy kernels parameterized by real vector width. `W` real
 # lanes hold `W/2` complex numbers; both the AVX2/NEON and AVX-512 widths use
 # the same loop, sharing each loaded vector across the columns it updates.
+# Each source contributes two `fmuladd`s (real term, then cross term). Zig's
+# `factCAxpy4SrcImpl` keeps `res + mulAdd(a, x, swap(x) * c)`, so complex
+# Julia/Zig factorizations agree to rounding, not bitwise.
 @inline function _f_axpy4src_c_width!(
     ::Val{W},
     y::Ptr{T},
@@ -1525,29 +1528,17 @@ end
         off = 2i
         res = _f_vload(Val(W), _fpadd(yp, off))
         xv = _f_vload(Val(W), _fpadd(x0p, off))
-        res = _f_vadd(
-            Val(W),
-            res,
-            _f_vfmadd(Val(W), ar0, xv, _f_vmul(Val(W), _f_vswap(Val(W), xv), cv0)),
-        )
+        res = _f_vfmadd(Val(W), ar0, xv, res)
+        res = _f_vfmadd(Val(W), cv0, _f_vswap(Val(W), xv), res)
         xv = _f_vload(Val(W), _fpadd(x1p, off))
-        res = _f_vadd(
-            Val(W),
-            res,
-            _f_vfmadd(Val(W), ar1, xv, _f_vmul(Val(W), _f_vswap(Val(W), xv), cv1)),
-        )
+        res = _f_vfmadd(Val(W), ar1, xv, res)
+        res = _f_vfmadd(Val(W), cv1, _f_vswap(Val(W), xv), res)
         xv = _f_vload(Val(W), _fpadd(x2p, off))
-        res = _f_vadd(
-            Val(W),
-            res,
-            _f_vfmadd(Val(W), ar2, xv, _f_vmul(Val(W), _f_vswap(Val(W), xv), cv2)),
-        )
+        res = _f_vfmadd(Val(W), ar2, xv, res)
+        res = _f_vfmadd(Val(W), cv2, _f_vswap(Val(W), xv), res)
         xv = _f_vload(Val(W), _fpadd(x3p, off))
-        res = _f_vadd(
-            Val(W),
-            res,
-            _f_vfmadd(Val(W), ar3, xv, _f_vmul(Val(W), _f_vswap(Val(W), xv), cv3)),
-        )
+        res = _f_vfmadd(Val(W), ar3, xv, res)
+        res = _f_vfmadd(Val(W), cv3, _f_vswap(Val(W), xv), res)
         _f_vstore!(Val(W), _fpadd(yp, off), res)
         i += C
     end
@@ -1562,64 +1553,28 @@ end
         i3 = unsafe_load(x3p, 2i + 2)
         yr = unsafe_load(yp, 2i + 1)
         yi = unsafe_load(yp, 2i + 2)
-        unsafe_store!(
-            yp,
-            muladd(
-                real(a0),
-                r0,
-                muladd(
-                    -imag(a0),
-                    i0,
-                    muladd(
-                        real(a1),
-                        r1,
-                        muladd(
-                            -imag(a1),
-                            i1,
-                            muladd(
-                                real(a2),
-                                r2,
-                                muladd(
-                                    -imag(a2),
-                                    i2,
-                                    muladd(real(a3), r3, muladd(-imag(a3), i3, yr)),
-                                ),
-                            ),
-                        ),
-                    ),
-                ),
-            ),
-            2i + 1,
-        )
-        unsafe_store!(
-            yp,
-            muladd(
-                real(a0),
-                i0,
-                muladd(
-                    imag(a0),
-                    r0,
-                    muladd(
-                        real(a1),
-                        i1,
-                        muladd(
-                            imag(a1),
-                            r1,
-                            muladd(
-                                real(a2),
-                                i2,
-                                muladd(
-                                    imag(a2),
-                                    r2,
-                                    muladd(real(a3), i3, muladd(imag(a3), r3, yi)),
-                                ),
-                            ),
-                        ),
-                    ),
-                ),
-            ),
-            2i + 2,
-        )
+        # Same operation order as the vector body (real term, then cross
+        # term, source by source), and `muladd` lowers to the same
+        # `llvm.fmuladd` as `_f_vfmadd`, so tail elements round like body
+        # elements.
+        yr = muladd(real(a0), r0, yr)
+        yr = muladd(-imag(a0), i0, yr)
+        yr = muladd(real(a1), r1, yr)
+        yr = muladd(-imag(a1), i1, yr)
+        yr = muladd(real(a2), r2, yr)
+        yr = muladd(-imag(a2), i2, yr)
+        yr = muladd(real(a3), r3, yr)
+        yr = muladd(-imag(a3), i3, yr)
+        yi = muladd(real(a0), i0, yi)
+        yi = muladd(imag(a0), r0, yi)
+        yi = muladd(real(a1), i1, yi)
+        yi = muladd(imag(a1), r1, yi)
+        yi = muladd(real(a2), i2, yi)
+        yi = muladd(imag(a2), r2, yi)
+        yi = muladd(real(a3), i3, yi)
+        yi = muladd(imag(a3), r3, yi)
+        unsafe_store!(yp, yr, 2i + 1)
+        unsafe_store!(yp, yi, 2i + 2)
         i += 1
     end
     return nothing
@@ -1660,29 +1615,21 @@ end
         xv = _f_vload(Val(W), _fpadd(xp, off))
         sw = _f_vswap(Val(W), xv)
         yv = _f_vload(Val(W), _fpadd(y0p, off))
-        _f_vstore!(
-            Val(W),
-            _fpadd(y0p, off),
-            _f_vadd(Val(W), yv, _f_vfmadd(Val(W), ar0, xv, _f_vmul(Val(W), sw, cv0))),
-        )
+        yv = _f_vfmadd(Val(W), ar0, xv, yv)
+        yv = _f_vfmadd(Val(W), cv0, sw, yv)
+        _f_vstore!(Val(W), _fpadd(y0p, off), yv)
         yv = _f_vload(Val(W), _fpadd(y1p, off))
-        _f_vstore!(
-            Val(W),
-            _fpadd(y1p, off),
-            _f_vadd(Val(W), yv, _f_vfmadd(Val(W), ar1, xv, _f_vmul(Val(W), sw, cv1))),
-        )
+        yv = _f_vfmadd(Val(W), ar1, xv, yv)
+        yv = _f_vfmadd(Val(W), cv1, sw, yv)
+        _f_vstore!(Val(W), _fpadd(y1p, off), yv)
         yv = _f_vload(Val(W), _fpadd(y2p, off))
-        _f_vstore!(
-            Val(W),
-            _fpadd(y2p, off),
-            _f_vadd(Val(W), yv, _f_vfmadd(Val(W), ar2, xv, _f_vmul(Val(W), sw, cv2))),
-        )
+        yv = _f_vfmadd(Val(W), ar2, xv, yv)
+        yv = _f_vfmadd(Val(W), cv2, sw, yv)
+        _f_vstore!(Val(W), _fpadd(y2p, off), yv)
         yv = _f_vload(Val(W), _fpadd(y3p, off))
-        _f_vstore!(
-            Val(W),
-            _fpadd(y3p, off),
-            _f_vadd(Val(W), yv, _f_vfmadd(Val(W), ar3, xv, _f_vmul(Val(W), sw, cv3))),
-        )
+        yv = _f_vfmadd(Val(W), ar3, xv, yv)
+        yv = _f_vfmadd(Val(W), cv3, sw, yv)
+        _f_vstore!(Val(W), _fpadd(y3p, off), yv)
         i += C
     end
     @inbounds while i < n
@@ -1691,8 +1638,10 @@ end
         for (yp, a) in ((y0p, a0), (y1p, a1), (y2p, a2), (y3p, a3))
             yr = unsafe_load(yp, 2i + 1)
             yi = unsafe_load(yp, 2i + 2)
-            unsafe_store!(yp, muladd(real(a), xr, muladd(-imag(a), xi, yr)), 2i + 1)
-            unsafe_store!(yp, muladd(real(a), xi, muladd(imag(a), xr, yi)), 2i + 2)
+            # Vector-body order (real term, then cross term) with the same
+            # `llvm.fmuladd` lowering as `_f_vfmadd`.
+            unsafe_store!(yp, muladd(-imag(a), xi, muladd(real(a), xr, yr)), 2i + 1)
+            unsafe_store!(yp, muladd(imag(a), xr, muladd(real(a), xi, yi)), 2i + 2)
         end
         i += 1
     end
@@ -4010,7 +3959,8 @@ function _f_ldlt_bk_blocked_compact!(
     wmat = _factor_alloc_like(F, T, n, nb + 1)
     wp = pointer(wmat)
     ldw = wmat isa AbstractLayoutMatrix ? wmat.ld : stride(wmat, 2)
-    GC.@preserve F wmat ipiv begin
+    colbuf = Vector{T}(undef, n)
+    GC.@preserve F wmat ipiv colbuf begin
         k0 = 1
         while k0 <= n
             loc_info = Ref(0)
@@ -4095,23 +4045,40 @@ function _f_ldlt_bk_blocked_compact!(
                 step += 2
             end
         end
+        tp = pointer(colbuf)
         start_idx = 1
         for col in 1:n
             while start_idx <= ns && sws[start_idx] <= col
                 start_idx += 1
             end
             colp = _fpadd(p, (col - 1) * ld)
+            if start_idx > ns
+                # No row exchanges left for this column: finish it in place.
+                @inbounds @simd for r in 0:(col - 2)
+                    unsafe_store!(colp, zero(T), r + 1)
+                end
+                _fs!(colp, col - 1, one(T))
+                continue
+            end
+            # Stage the column contiguously so the random row exchanges stay
+            # in L1 instead of missing on scattered cache lines of F.
+            @inbounds @simd for r in 0:(n - 1)
+                unsafe_store!(tp, unsafe_load(colp, r + 1), r + 1)
+            end
             for t in start_idx:ns
                 r1 = sw1[t]
                 r2 = sw2[t]
-                a = _fg(colp, r1 - 1)
-                _fs!(colp, r1 - 1, _fg(colp, r2 - 1))
-                _fs!(colp, r2 - 1, a)
+                a = _fg(tp, r1 - 1)
+                _fs!(tp, r1 - 1, _fg(tp, r2 - 1))
+                _fs!(tp, r2 - 1, a)
             end
             @inbounds @simd for r in 0:(col - 2)
-                unsafe_store!(colp, zero(T), r + 1)
+                unsafe_store!(tp, zero(T), r + 1)
             end
-            _fs!(colp, col - 1, one(T))
+            _fs!(tp, col - 1, one(T))
+            @inbounds @simd for r in 0:(n - 1)
+                unsafe_store!(colp, unsafe_load(tp, r + 1), r + 1)
+            end
         end
     end
     perm .= 1:n
