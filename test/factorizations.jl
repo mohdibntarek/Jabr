@@ -415,6 +415,14 @@ end
     @test Matrix(C.L) * Matrix(C.L)' ≈ A[1:3, 1:3]
     Ld = Jabr.ldlt(view(A, 1:4, 1:4))
     @test isapprox(Ld \ ones(4), A[1:4, 1:4] \ ones(4); rtol=1e-10)
+    # Non-strided views keep the family of the viewed matrix (a Zig matrix
+    # factors on Zig).
+    Wv = wrap(fam, A)
+    for V in (view(Wv, 1:2:5, 1:2:5), view(Wv, [1, 3, 2], [1, 3, 2]))
+        @test Jabr.lu(V).data isa fam.LayoutMatrix
+        @test Jabr.cholesky(V).data isa fam.LayoutMatrix
+        @test Matrix(Jabr.cholesky(V)) ≈ Matrix(V)
+    end
     # Complex symmetric (non-Hermitian) input has no Cholesky factor.
     Z = fact_data(ComplexF64, 4, 4, 3.0)
     Z = Z + transpose(Z) + 8 * eye_like(ComplexF64, 4)

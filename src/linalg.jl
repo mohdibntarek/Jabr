@@ -312,6 +312,12 @@ function _family_src(A::Union{ConjView,TriangularView,SymmetricView,HermitianVie
 end
 _family_src(P::AbstractPackedMatrix) = _pk_proto(P)
 _family_src(x::Zig.LayoutVector) = x
+# Views and reshapes of Zig arrays stay on Zig (results, factorization
+# copies); those of other arrays keep their previous (plain) results.
+function _family_src(x::Union{SubArray,Base.ReshapedArray})
+    s = _family_src(parent(x))
+    return s isa Union{Zig.LayoutMatrix,Zig.LayoutVector} ? s : nothing
+end
 _family_src(::Any) = nothing
 
 function _result(A, B, ::Type{T}, m::Int, n::Int) where {T}
