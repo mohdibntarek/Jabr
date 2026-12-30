@@ -6,8 +6,8 @@ higher-level `Matrix`/view API is described in
 [Matrices, vectors and views](matrices.md) and [Operations](operations.md);
 the raw flat-buffer kernels are in [Low-level kernels](low-level.md).
 
-The sugar adds negligible overhead for `MatrixView` slices. LAPACK and dense
-factorizations are out of scope.
+The sugar adds negligible overhead for `MatrixView` slices. LAPACK is never
+called; dense factorizations live in the dedicated factorization guide.
 
 `jabr.MatrixView(T)` and `jabr.ConstMatrixView(T)` wrap row-major slices with
 `data: []T` (or `[]const T`), `rows`, `cols`, and `ld`. Construction checks

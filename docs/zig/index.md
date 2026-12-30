@@ -74,8 +74,10 @@ From `native/`, `zig build example` runs the complete example in
    types, zero-copy views, vectors, and packed matrices.
 2. [Operations](operations.md): `mul`, `lmul`, `ldiv`, rank updates, and the
    BLAS-named functions.
-3. [Explicit BLAS calls](sugar.md): use the `MatrixView`-based `gemm`, `syrk`,
+3. [Dense factorizations](factorizations.md): native Zig Cholesky, LDLᵀ, LU,
+   QR and LQ on strided descriptors, generic scalars and 0/1-based pivot arrays.
+4. [Explicit BLAS calls](sugar.md): use the `MatrixView`-based `gemm`, `syrk`,
    `trsm`, and `trmm` sugar.
-4. [Low-level kernels](low-level.md): `Blas3(T)`, `Blas12(T)`, the strided
+5. [Low-level kernels](low-level.md): `Blas3(T)`, `Blas12(T)`, the strided
    flag-level layer, and custom scalar types.
-5. [Full Zig example](examples.md): see every feature in one runnable file.
+6. [Full Zig example](examples.md): see every feature in one runnable file.

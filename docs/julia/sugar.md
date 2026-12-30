@@ -8,8 +8,8 @@ described in [Matrices and views](matrices.md) and
 For direct control of flat buffers and leading dimensions, see
 [Low-level kernels](low-level.md).
 
-The sugar adds no copies for supported Julia layouts. LAPACK and dense
-factorizations are out of scope.
+The sugar adds no copies for supported Julia layouts. LAPACK is never called;
+dense factorizations live in the dedicated factorization guide.
 
 `using Jabr` exports the matrix API. The low-level row-major kernels remain
 available under `Jabr.JuliaBlas3`.

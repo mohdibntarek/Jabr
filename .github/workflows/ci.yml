@@ -38,6 +38,7 @@ jobs:
     outputs:
       zig: ${{ steps.classify.outputs.zig }}
       julia: ${{ steps.classify.outputs.julia }}
+      dense_only: ${{ steps.classify.outputs.dense_only }}
     steps:
       - name: Classify changed paths
         id: classify
@@ -80,9 +81,14 @@ jobs:
 
           zig=false
           julia=false
+          dense=false
+          other=false
+          dense_only=false
           if [ "$full" = true ]; then
             zig=true
             julia=true
+            dense=true
+            other=true
             echo "Running everything (tag, manual run, or no file list)."
           else
             echo "Changed files:"
@@ -94,21 +100,34 @@ jobs:
                   ;; # docs only: covered by docs.yml
                 benchmark/*)
                   ;; # benchmark harnesses: run manually, never in CI
+                src/factorizations.jl|src/factorization_kernels.jl|test/factorizations.jl|native/src/factorizations.zig|native/src/factor_ops.zig)
+                  # Dense factorization-only changes run only the dense
+                  # factorization jobs, not the BLAS test suites.
+                  dense=true ;;
                 native/*)
                   # The Julia tests also exercise libjabr (Jabr.Zig).
                   zig=true
-                  julia=true ;;
+                  julia=true
+                  other=true ;;
                 src/*|test/*|examples/*|Project.toml|Manifest.toml)
-                  julia=true ;;
+                  julia=true
+                  other=true ;;
                 *)
                   zig=true
-                  julia=true ;;
+                  julia=true
+                  other=true ;;
               esac
             done <<< "$files"
+            if [ "$dense" = true ] && [ "$other" != true ]; then
+              dense_only=true
+              julia=true
+              zig=true
+            fi
           fi
           echo "zig=$zig" >> "$GITHUB_OUTPUT"
           echo "julia=$julia" >> "$GITHUB_OUTPUT"
-          echo "Selected: zig=$zig julia=$julia"
+          echo "dense_only=$dense_only" >> "$GITHUB_OUTPUT"
+          echo "Selected: zig=$zig julia=$julia dense=$dense dense_only=$dense_only"
 
   # Zig unit tests. Compiling the test binary dominates (5-7 min), so each
   # configuration is its own job. x86-64 and native aarch64 (NEON) both run:
@@ -116,7 +135,7 @@ jobs:
   zig-test:
     name: Zig tests (${{ matrix.name }})
     needs: changes
-    if: needs.changes.outputs.zig == 'true'
+    if: needs.changes.outputs.zig == 'true' && needs.changes.outputs.dense_only != 'true'
     strategy:
       fail-fast: false
       matrix:
@@ -164,7 +183,7 @@ jobs:
   zig-cross:
     name: Zig cross-compile (${{ matrix.target }})
     needs: changes
-    if: needs.changes.outputs.zig == 'true'
+    if: needs.changes.outputs.zig == 'true' && needs.changes.outputs.dense_only != 'true'
     strategy:
       fail-fast: false
       matrix:
@@ -201,7 +220,7 @@ jobs:
   zig-examples:
     name: Zig examples (${{ matrix.os }})
     needs: changes
-    if: needs.changes.outputs.zig == 'true'
+    if: needs.changes.outputs.zig == 'true' && needs.changes.outputs.dense_only != 'true'
     strategy:
       fail-fast: false
       matrix:
@@ -231,6 +250,33 @@ jobs:
         run: cd native && zig build c-example
       - name: Check benchmark CLI compiles
         run: cd native && zig build bench -Doptimize=ReleaseFast
+
+  # Dense factorization-only native changes run just the filtered Zig
+  # factorization tests, skipping the BLAS test suites.
+  zig-dense:
+    name: Zig dense factorization tests
+    needs: changes
+    if: needs.changes.outputs.dense_only == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      # actions/checkout initializes a SHA-1 repository and cannot fetch from
+      # this SHA-256 repository, so check out the commit manually.
+      - name: Check out (SHA-256 repository)
+        run: |
+          git init -q --object-format=sha256 .
+          git remote add origin "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY"
+          git fetch -q --no-tags --depth=1 origin "$GITHUB_SHA"
+          git checkout -q --detach FETCH_HEAD
+          git log -1 --format='%H %s'
+      - name: Set up Zig
+        uses: mlugg/setup-zig@v2
+        with:
+          version: ${{ env.ZIG_VERSION }}
+      - name: Check Zig formatting
+        run: zig fmt --check native/build.zig native/src/*.zig native/bench/*.zig native/examples/*.zig
+      - name: Run Zig dense factorization tests
+        run: cd native && zig test -OReleaseSafe --test-filter "dense factorization" src/jabr.zig
 
   # libjabr backs the Jabr.Zig types; built once and shared with the Julia
   # test jobs.
@@ -270,11 +316,11 @@ jobs:
   julia:
     name: Julia tests (${{ matrix.group }})
     needs: [changes, libjabr]
-    if: needs.changes.outputs.julia == 'true'
+    if: needs.changes.outputs.julia == 'true' && (needs.changes.outputs.dense_only != 'true' || matrix.group == 'factorizations')
     strategy:
       fail-fast: false
       matrix:
-        group: [core, blas, triangular-real, triangular-complex, structured-real, structured-complex]
+        group: [core, factorizations, blas, triangular-real, triangular-complex, structured-real, structured-complex]
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -317,7 +363,7 @@ jobs:
   julia-platforms:
     name: Julia tests (core, ${{ matrix.name }})
     needs: changes
-    if: needs.changes.outputs.julia == 'true'
+    if: needs.changes.outputs.julia == 'true' && needs.changes.outputs.dense_only != 'true'
     strategy:
       fail-fast: false
       matrix:
@@ -348,10 +394,18 @@ jobs:
         run: cd native && zig build lib
       - name: Instantiate
         run: julia --startup-file=no --project=. -e 'using Pkg; Pkg.instantiate()'
-      - name: Run Julia tests
+      - name: Run Julia core tests
+        if: needs.changes.outputs.dense_only != 'true'
         env:
           JULIA_NUM_THREADS: '4'
           JABR_REQUIRE_THREADS: '1'
           JABR_REQUIRE_ZIG: '1'
           JABR_TEST_GROUP: core
+        run: julia --startup-file=no --project=. -e 'using Pkg; Pkg.test()'
+      - name: Run Julia dense factorization tests
+        env:
+          JULIA_NUM_THREADS: '4'
+          JABR_REQUIRE_THREADS: '1'
+          JABR_REQUIRE_ZIG: '1'
+          JABR_TEST_GROUP: factorizations
         run: julia --startup-file=no --project=. -e 'using Pkg; Pkg.test()'

@@ -168,8 +168,8 @@ so their values depend on the CPU.
 
 ## Current limits
 
-- LAPACK/factorization routines (Cholesky, LU, QR, …) are intentionally outside
-  this BLAS-3 kernel layer.
+- Dense factorizations (Cholesky, LDLᵀ, LU, QR, LQ) are a layer above these
+  kernels and live in the dedicated factorization guide; LAPACK is never called.
 - Zig `f32`/`f64` and complex types use `@Vector` microkernels; generic scalar
   types use the scalar microkernel.
 - TRSM does not skip zero off-diagonal coefficients, so `0·Inf`/`0·NaN`

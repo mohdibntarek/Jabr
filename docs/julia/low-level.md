@@ -143,8 +143,8 @@ also take this path.
 
 ## Current limits
 
-- LAPACK/factorization routines (Cholesky, LU, QR, …) are intentionally outside
-  this BLAS-3 kernel layer.
+- Dense factorizations (Cholesky, LDLᵀ, LU, QR, LQ) are a layer above these
+  kernels and live in the dedicated factorization guide; LAPACK is never called.
 - Julia `Float32`/`Float64`/`ComplexF32`/`ComplexF64` use packed SIMD when every
   buffer has unit stride (a `Vector`, or a unit-stride view of an `Array`);
   strided views, other `AbstractVector`s, and other element types use the

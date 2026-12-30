@@ -26,6 +26,8 @@ solve.
   matrices.
 - [Operations and LinearAlgebra](julia/operations.md): `*`, `\`, `/`, in-place
   updates, backend/thread selection, and optional `LinearAlgebra` integration.
+- [Dense factorizations](julia/factorizations.md): Cholesky, LDLᵀ, LU, QR and
+  LQ factors, accessors, solves, reconstruction and determinants.
 - [Explicit BLAS calls](julia/sugar.md): `gemm!`, `syrk!`, `trsm!`, and friends
   with keyword options.
 - [`Jabr.BLAS` reference](julia/blas.md): a drop-in for
@@ -45,6 +47,8 @@ product.
   types, zero-copy views, vectors, and packed matrices.
 - [Operations](zig/operations.md): `mul`, `ldiv`, `mulVec`, rank updates, and
   the BLAS-named functions.
+- [Dense factorizations](zig/factorizations.md): generic Zig Cholesky, LDLᵀ,
+  LU, QR and LQ on strided descriptors, with 0/1-based pivot arrays.
 - [Explicit BLAS calls](zig/sugar.md): the `MatrixView`-based `gemm`, `syrk`,
   `trsm`, and `trmm` sugar.
 - [Low-level kernels](zig/low-level.md): `Blas3(T)`, `Blas12(T)`, the strided
@@ -67,6 +71,8 @@ the same library underneath.
   packed storage for all three.
 - **Familiar APIs**: `*`, `\`, `/`, `mul!`, `lmul!`, `ldiv!`, and `rdiv!` in
   Julia; `mul`, `ldiv`, `mulVec`, and BLAS-named functions in Zig.
+- **Dense factorizations**: Cholesky, LDLᵀ (Bunch–Kaufman), LU, QR (including
+  column pivoting) and LQ with solves and reconstruction in both backends.
 - **Optional `LinearAlgebra` integration** in Julia and a full `Jabr.BLAS`
   drop-in.
 - **Tests and benchmarks** covering real and complex types, multiple thread

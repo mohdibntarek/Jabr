@@ -65,6 +65,7 @@ pub const safe_caches = CacheInfo{ .l1d = 32 << 10, .l2 = 1 << 20, .l3 = 8 << 20
 /// purpose: the packed-B panel is streamed, and measured GEMM throughput on
 /// a smaller-L3 part (i5-1135G7, 8 MB) was 2-7% better with the larger NC.
 fn fallbackCaches() CacheInfo {
+    @setEvalBranchQuota(10_000);
     const name = builtin.cpu.model.name;
     const eq = std.mem.eql;
     if (eq(u8, name, "arrowlake_s")) return .{ .l1d = 48 << 10, .l2 = 3 << 20, .l3 = 36 << 20, .line = 64 };

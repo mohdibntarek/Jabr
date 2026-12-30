@@ -13,10 +13,12 @@
 #   triangular view \ dense, dense / tri   → TRSM
 #
 # Transposes, `conjview` and complex adjoints are absorbed into the operands
-# (no copies). Factorization-based solves are out of scope: `ldiv!`/`\` with a
-# non-triangular matrix throws. With LinearAlgebra loaded, the package
-# extension makes `LinearAlgebra.mul!` & co. and its wrappers (`Transpose`,
-# `Adjoint`, `LowerTriangular`, `Symmetric`, `Hermitian`, ...) use these.
+# (no copies). Triangular solves take the direct TRSM path; dense square
+# matrices in `\` / `ldiv!` dispatch to the dense factorizations (pivoted
+# LDLT for symmetric/Hermitian views, LU otherwise). With LinearAlgebra
+# loaded, the package extension makes `LinearAlgebra.mul!` & co. and its
+# wrappers (`Transpose`, `Adjoint`, `LowerTriangular`, `Symmetric`,
+# `Hermitian`, ...) use these.
 
 # Operand structure: :dense, :tri (triangular) or :sym (symmetric/Hermitian).
 _kind(::Any) = :dense
@@ -210,18 +212,22 @@ end
     Jabr.ldiv!(A, B) -> B
     Jabr.ldiv!(Y, A, B) -> Y
 
-Solve `A * X = B` in place (TRSM) for a triangular `A`; the 3-argument form
-writes the solution to `Y`. Non-triangular `A` throws `ArgumentError`.
+Solve `A * X = B` in place: TRSM for a triangular `A`, and an internal dense
+LU/LDLᵀ factorization for a general dense `A`. The 3-argument form writes the
+solution to `Y`.
 """
 function ldiv!(A::AbstractMatrix, B::AbstractVecOrMat)
     A = _tri_eltype_for(B, A)
     k = _kind(A)
     if k === :ptri
         _pk_trmm!(_asmat(B), A, true, true, true)
-    else
-        k === :tri || _need_tri("ldiv!")
+        return B
+    elseif k === :tri
         trsm!(A, _asmat(B); side=:L)
+        return B
     end
+    X = _dense_solve(A, B)
+    copyto!(B, X)
     return B
 end
 ldiv!(Y::AbstractVecOrMat, A::AbstractMatrix, B::AbstractVecOrMat) = ldiv!(A, copyto!(Y, B))
@@ -294,19 +300,24 @@ end
 """
     A \\ B
 
-Triangular solve (TRSM) for a triangular Jabr view `A`; the result has `B`'s
-shape (a `Vector` for a vector `B`). Other `A` throw `ArgumentError`.
+Triangular solve (TRSM) for a triangular Jabr view `A`; for a general dense
+Jabr matrix `A` this factors `A` (`ldlt` for symmetric/Hermitian views, `lu`
+otherwise) and solves. The result has `B`'s shape (a `Vector` for a vector
+`B`).
 """
 Base.:\(A::_JabrMat, B::AbstractVecOrMat) = _tri_solve(A, B)
 
 function _tri_solve(A::AbstractMatrix, B::AbstractVecOrMat)
-    _kind(A) in (:tri, :ptri) || _need_tri("\\")
-    size(A, 1) == size(B, 1) ||
-        throw(DimensionMismatch("A has size $(size(A)), B has size $(size(B))"))
-    T = promote_type(eltype(A), eltype(B))
-    X = B isa AbstractVector ? Vector{T}(undef, length(B)) : _result(A, B, T, size(B, 1), size(B, 2))
-    copyto!(X, B)
-    return ldiv!(_tri_eltype(T, A), X)
+    k = _kind(A)
+    if k === :tri || k === :ptri
+        size(A, 1) == size(B, 1) ||
+            throw(DimensionMismatch("A has size $(size(A)), B has size $(size(B))"))
+        T = promote_type(eltype(A), eltype(B))
+        X = B isa AbstractVector ? Vector{T}(undef, length(B)) : _result(A, B, T, size(B, 1), size(B, 2))
+        copyto!(X, B)
+        return ldiv!(_tri_eltype(T, A), X)
+    end
+    return _dense_solve(A, B)
 end
 
 """
