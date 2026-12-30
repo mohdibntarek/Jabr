@@ -526,6 +526,10 @@ end
         # ...but a NaN in the same column still poisons the norm.
         Rnan = Matrix(Jabr.qr(wrap(fam, reshape(Tq[1, Inf, NaN], 3, 1)); pivot=piv).R)
         @test isnan(Rnan[1, 1])
+        # The pivot norm agrees: an Inf+NaN column is not ranked as Inf, so
+        # it does not displace the finite first column.
+        Ap = Tq[1 1; 1 Inf; 1 NaN]
+        piv && @test Jabr.qr(wrap(fam, Ap); pivot=true).p[1] == 1
     end
     # Integer matrices (Julia family only; Zig matrices are float-only)
     # solve in floating point (no InexactError).

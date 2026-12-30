@@ -683,7 +683,7 @@ fn cholRec(
         const a21 = B.MatMut{ .ptr = a + mid + lo * ld, .rows = rem, .cols = w, .ld = ld, .layout = .col_major };
         // Small off-diagonal updates near the leaves cost less than a worker
         // wake-up; run them serially (public TRSM/SYRK keep their own cutoffs).
-        const upd_threads: usize = if (rem * w * w / 2 < chol_serial_work) 1 else threads;
+        const upd_threads: usize = if (@as(u128, rem) * w * w / 2 < chol_serial_work) 1 else threads;
         try B.triStrided(ws, l11, false, true, herm, false, a21, ops.one(), false, false, upd_threads);
         const a22 = B.MatMut{ .ptr = a + mid + mid * ld, .rows = rem, .cols = rem, .ld = ld, .layout = .col_major };
         try B.rankkStrided(ws, a22, false, herm, a21.asRef(), false, false, null, false, false, ops.neg(ops.one()), ops.one(), upd_threads);
@@ -1440,8 +1440,9 @@ fn factColNormReal(comptime R: type, x: [*]const R, len: usize) R {
         if (a > scale) scale = a;
     }
     if (scale == 0) return 0;
-    // An Inf entry: Inf/Inf would make the norm NaN and hide the column.
-    if (std.math.isInf(scale)) return scale;
+    // An Inf entry: Inf/Inf would make the norm NaN and hide the column
+    // (a NaN entry, which never raises `scale`, still makes it NaN).
+    if (std.math.isInf(scale)) return if (factAnyNan(R, x, len)) std.math.nan(R) else scale;
     var ss: R = 0;
     if (factTiny(R, scale)) {
         // 1/scale overflows for a subnormal scale: divide instead.
@@ -1493,7 +1494,8 @@ fn factColNorm(comptime T: type, base: [*]const T, ld: usize, row: usize, nrows:
     if (Rops.isZero(scale)) return Rops.zero();
     // An Inf entry: Inf/Inf would make the norm NaN and hide the column.
     if (comptime @typeInfo(ops.RealScalar) == .float) {
-        if (std.math.isInf(scale)) return scale;
+        if (std.math.isInf(scale))
+            return if (factAnyNan(T, x, nrows)) std.math.nan(ops.RealScalar) else scale;
     }
     const ss = factScaledSumSq(T, x, nrows, scale);
     return Rops.mul(scale, Rops.sqrtVal(ss));

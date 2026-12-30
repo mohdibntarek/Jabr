@@ -2866,7 +2866,9 @@ function _f_col_norm(
         rp = reinterpret(Ptr{R}, ptr)
         scale = _f_maxabs_real_parts(rp, cnt)
         iszero(scale) && return zero(R)
-        isinf(scale) && return scale
+        # Inf/Inf would make the norm NaN; a NaN entry (which never raises
+        # `scale`) still does, as in `_f_householder_col!`.
+        isinf(scale) && return _f_any_nan(ptr, nrows) ? R(NaN) : scale
         return scale * sqrt(_f_scaled_sumsq_real_parts(rp, cnt, scale))
     end
     scale = zero(R)
@@ -2875,7 +2877,7 @@ function _f_col_norm(
         scale = ifelse(a > scale, a, scale)
     end
     iszero(scale) && return zero(R)
-    isinf(scale) && return scale  # Inf/Inf would make the norm NaN
+    isinf(scale) && return _f_any_nan(ptr, nrows) ? R(NaN) : scale
     return scale * sqrt(_f_scaled_sumsq(ptr, nrows, scale))
 end
 
