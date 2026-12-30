@@ -303,7 +303,52 @@ const _JabrMat = Union{
     SymmetricView,
     HermitianView,
     AbstractPackedMatrix,
+    # Views of Zig matrices that aren't Zig matrices themselves (e.g.
+    # `view(Z, :, [2, 1])`): Jabr's methods run them on Zig or throw.
+    SubArray{<:Any,2,<:Zig.LayoutMatrix},
 }
+
+# Zig data and Jabr views (of Zig data or not, at any depth). `_zigtype`
+# tells from the type whether the data underneath is Zig's. The extensions
+# use these for LinearAlgebra's wrapper constructors and for Zig data on the
+# other side of LinearAlgebra's `\` and `/`.
+const _ZigSub = SubArray{<:Any,2,<:Zig.LayoutMatrix}
+const _JabrView = Union{ConjView,TriangularView,SymmetricView,HermitianView}
+const _ZigData = Union{
+    Zig.LayoutMatrix,
+    Zig.PackedSymmetric,
+    Zig.PackedHermitian,
+    Zig.PackedTriangular,
+    _ZigSub,
+    _JabrView,
+}
+_zigtype(::Type) = false
+function _zigtype(
+    ::Type{
+        <:Union{
+            Zig.LayoutMatrix,
+            Zig.PackedSymmetric,
+            Zig.PackedHermitian,
+            Zig.PackedTriangular,
+            _ZigSub,
+        },
+    },
+)
+    return true
+end
+_zigtype(::Type{V}) where {V<:_JabrView} = _zigtype(fieldtype(V, :parent))
+
+# `B \ A` and `A / B` with Zig data `A` on the other side of a divisor `B`
+# Jabr doesn't own: Jabr's solve (Zig kernels or an `ArgumentError`) for Zig
+# data, else the method that applies without these (`invoke`).
+function _ldiv_other(B, A)
+    _zigtype(typeof(A)) && return _tri_solve(B, A)
+    return invoke(\, Tuple{typeof(B),AbstractMatrix}, B, A)
+end
+function _rdiv_other(A, B)
+    _zigtype(typeof(A)) && return _tri_rsolve(A, B)
+    return invoke(/, Tuple{AbstractMatrix,typeof(B)}, A, B)
+end
 
 # The layout matrix whose family (and layout) a result inherits, if any.
 _family_src(A::AbstractLayoutMatrix) = A

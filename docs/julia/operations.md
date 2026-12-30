@@ -72,8 +72,7 @@ first Jabr factor.
 
 ## Julia `LinearAlgebra` integration
 
-When `LinearAlgebra` is loaded, the `JabrLinearAlgebraExt` extension adds two
-things:
+When `LinearAlgebra` is loaded, the `JabrLinearAlgebraExt` extension adds:
 
 - `LinearAlgebra.mul!`, `lmul!`, `rmul!`, `ldiv!` and `rdiv!` call the Jabr
   versions for Jabr operands. These are layout matrices, views and packed
@@ -90,15 +89,22 @@ things:
   wrapper around the opposite triangle, such as
   `UpperTriangular(LowerTriangular(A))` (a diagonal matrix), throws in Jabr's
   own functions.
-- `*`, `\` and `/` with a LinearAlgebra wrapper around a Zig matrix, nested
-  up to three deep, or with a non-strided view of a Zig matrix
-  (`view(Z, [2, 1], :)`), on either side, run on Jabr rather than
-  LinearAlgebra's generic code: on the Zig kernels, or an `ArgumentError`.
-  So do `P \ Z` and `Z / P` with a bare Zig `Z` and any other matrix `P`
-  (they throw unless `P` is on Zig too), and `x / A` gives a vector, as in
-  LinearAlgebra. The wrapped data can be a
-  Zig matrix, a Zig packed matrix, a Jabr view of either, or a view of a Zig
-  matrix. Deeper nestings, or wrappers around views of views, aren't covered.
+- **On Zig data, LinearAlgebra's wrapper constructors give Jabr's views**, so
+  LinearAlgebra's generic code never runs on Zig data: `UpperTriangular(Z)`
+  is `upper(Z)`, `Symmetric(Z, :L)` is `symmetric(Z, :L)`, `Transpose(Z)`
+  and `Adjoint(Z)` are `transpose(Z)` and `adjoint(Z)`, and so on, at any
+  nesting depth (`LowerTriangular(Symmetric(Z))` is
+  `lower(symmetric(Z))`). This covers Zig matrices, Zig packed matrices,
+  views of Zig matrices (`view(Z, [2, 1], :)`, whose transpose is a view of
+  `transpose(Z)`) and Jabr views of these. `*`, `\` and `/` then run on the
+  Zig kernels or throw an `ArgumentError`. Note that
+  `UpperTriangular(Z) isa UpperTriangular` is `false`.
+- Zig data as the right-hand side of `\` or the numerator of `/` with another
+  divisor (`P \ Z`, `Z / P`, including LinearAlgebra's structured matrices
+  and SparseArrays' sparse matrices) also runs on Jabr; it throws unless `P`
+  is on Zig too. `x \ A` and `A / x` with a vector `x` are LinearAlgebra's
+  least-squares solves, which run through Jabr's products, and `x / A` gives
+  a vector, as in LinearAlgebra.
 
 ```julia
 using Jabr, LinearAlgebra

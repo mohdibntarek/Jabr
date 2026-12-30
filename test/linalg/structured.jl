@@ -8,7 +8,7 @@
 
 module TestJabrStructured
 
-using Test, LinearAlgebra, Jabr
+using Test, LinearAlgebra, SparseArrays, Jabr
 using Jabr: conjview, lower, upper, unitlower, unitupper, symmetric, hermitian
 
 const ZIG = Jabr.Zig.isavailable(Float64) && Jabr.Zig.isavailable(ComplexF64)
@@ -18,22 +18,25 @@ const ZIG = Jabr.Zig.isavailable(Float64) && Jabr.Zig.isavailable(ComplexF64)
 zig(X) = Jabr._any_on_zig(X)
 like(z::Bool, A::AbstractMatrix) = z ? Jabr.Zig.ColMajorMatrix(copy(A)) : copy(A)
 like(z::Bool, x::AbstractVector) = z ? ZigVector(copy(x)) : copy(x)
-# A LinearAlgebra structure wrapper around another one (e.g.
-# `Symmetric(LowerTriangular(B))`): no Zig kernel takes it, so on Zig it
-# throws instead of running a generic Julia loop.
-const _LAStruct = Union{
+# A structure wrapper around another one (e.g. `Symmetric(LowerTriangular(B))`,
+# which on Zig data is `symmetric(lower(B))`): no Zig kernel takes it, so on
+# Zig it throws instead of running a generic Julia loop.
+const _Struct = Union{
     Symmetric,
     Hermitian,
     LowerTriangular,
     UpperTriangular,
     UnitLowerTriangular,
     UnitUpperTriangular,
+    Jabr.TriangularView,
+    Jabr.SymmetricView,
+    Jabr.HermitianView,
 }
 function nested(X)
-    return if X isa Union{Transpose,Adjoint}
+    return if X isa Union{Transpose,Adjoint,Jabr.ConjView}
         nested(parent(X))
     else
-        X isa _LAStruct && parent(X) isa _LAStruct
+        X isa _Struct && parent(X) isa _Struct
     end
 end
 
@@ -332,14 +335,30 @@ _misc() && @testset "opposite-triangle nesting" begin
     end
 end
 
-# `*`, `\` and `/` with a LinearAlgebra wrapper (nested up to three deep) of
-# Zig data, a non-strided view of a Zig matrix, or bare Zig data, on either
-# side, dispatch to Jabr, never to LinearAlgebra's generic methods, and
-# without ambiguities. (Not covered by
-# `detect_ambiguities`, which misses some of these.)
+# LinearAlgebra's wrapper constructors on Zig data give Jabr views, at any
+# nesting depth, so no LinearAlgebra wrapper ever holds Zig data (where
+# LinearAlgebra's generic code would run on it). Wrappers of other data are
+# LinearAlgebra's.
+const _LAWrap = Union{
+    Symmetric,
+    Hermitian,
+    LowerTriangular,
+    UpperTriangular,
+    UnitLowerTriangular,
+    UnitUpperTriangular,
+    Transpose,
+    Adjoint,
+}
+function la_wrapped(X)
+    X isa _LAWrap && return true
+    X isa Union{Jabr.ConjView,Jabr.TriangularView,Jabr.SymmetricView,Jabr.HermitianView} &&
+        return la_wrapped(parent(X))
+    return false
+end
+
 ZIG &&
     _misc() &&
-    @testset "LinearAlgebra wrappers of Zig matrices dispatch to Jabr" begin
+    @testset "LinearAlgebra wrappers of Zig data are Jabr views" begin
         Z = Jabr.Zig.ColMajorMatrix(randn(4, 4) + 4I)
         ws = (
             UpperTriangular,
@@ -350,79 +369,134 @@ ZIG &&
             Hermitian,
             Transpose,
             Adjoint,
+            transpose,
+            adjoint,
         )
-        # Each wrapper over each kind of Zig data, every pair of wrappers over a
-        # Zig matrix, and some three-deep nestings.
-        As = Any[view(Z, [2, 1, 3, 4], :)]
         Pk = Jabr.Zig.PackedHermitian(randn(4, 4); uplo=:L)
-        for b in (Z, symmetric(Z), view(Z, [2, 1, 3, 4], :), Pk), w in ws
-            push!(As, w(b))
+        V = view(Z, [2, 1, 3, 4], :)
+        bad = String[]
+        for b in (Z, Jabr.Zig.RowMajorMatrix(randn(4, 4)), symmetric(Z), V, Pk),
+            w1 in ws, w2 in ws,
+            w3 in ws
+
+            X = w3(w2(w1(b)))
+            (la_wrapped(X) || !Jabr._on_zig(X)) && push!(bad, string(typeof(X)))
         end
-        for w1 in ws, w2 in ws
-            push!(As, w2(w1(Z)))
-        end
-        for w in ws
-            push!(As, Transpose(LowerTriangular(w(Z))), Symmetric(Adjoint(w(Z))))
-        end
+        @test isempty(bad)
+        isempty(bad) || foreach(println, first(bad, 10))
+        @test UpperTriangular(Z) === upper(Z)
+        @test Symmetric(Z, :L) isa Jabr.SymmetricView
+        @test LowerTriangular(Symmetric(Z)) isa Jabr.TriangularView
+        @test transpose(V) isa SubArray && Matrix(transpose(V)) == transpose(Matrix(V))
+        @test Matrix(adjoint(V)) == adjoint(Matrix(V))
+        # Other data keeps LinearAlgebra's wrappers.
+        J = Jabr.Julia.ColMajorMatrix(randn(4, 4))
+        @test UpperTriangular(J) isa UpperTriangular
+        @test Symmetric(upper(J)) isa Symmetric
+        @test Transpose(upper(J)) isa Transpose
+        # The case that used to run LinearAlgebra's generic code.
+        @test_throws ArgumentError LowerTriangular(Symmetric(Z)) \
+            Jabr.Zig.ColMajorMatrix(randn(4, 2))
+        B = Jabr.Zig.ColMajorMatrix(randn(3, 4))
+        X = B / Symmetric(Z)
+        @test X isa Jabr.Zig.LayoutMatrix
+        @test Matrix(X) ≈ Matrix(B) / Symmetric(Matrix(Z))
+    end
+
+# Zig data (and Jabr views of it, of any depth) on either side of `*`, `\`
+# and `/` dispatches to Jabr, never to LinearAlgebra's generic methods, and
+# without ambiguities. (`detect_ambiguities` misses some of these.)
+ZIG &&
+    _misc() &&
+    @testset "Zig data on either side dispatches to Jabr" begin
+        Z = Jabr.Zig.ColMajorMatrix(randn(4, 4) + 4I)
+        Pk = Jabr.Zig.PackedHermitian(randn(4, 4); uplo=:L)
+        V = view(Z, [2, 1, 3, 4], :)
+        As = Any[
+            Z,
+            Jabr.Zig.RowMajorMatrix(randn(4, 4)),
+            Pk,
+            V,
+            upper(Z),
+            UpperTriangular(Z),
+            Symmetric(Z),
+            Hermitian(V),
+            transpose(V),
+            LowerTriangular(Symmetric(Z)),
+            Symmetric(LowerTriangular(transpose(Z))),
+            UnitUpperTriangular(Symmetric(LowerTriangular(Z))),
+            Adjoint(Symmetric(Pk)),
+        ]
         P = randn(4, 4)
+        J = Jabr.Julia.ColMajorMatrix(P)
+        Bd = Bidiagonal(randn(4), randn(3), :U)
+        Td = Tridiagonal(P)
         Bs = Any[
             Z,
             ZigVector(randn(4)),
             P,
             randn(4),
-            UpperTriangular(Z),
-            Symmetric(LowerTriangular(Z)),
-            Bidiagonal(randn(4), randn(3), :U),
+            upper(Z),
+            Bd,
             UpperHessenberg(P),
             Diagonal(randn(4)),
-            Tridiagonal(P),
+            Td,
+            SymTridiagonal(randn(4), randn(3)),
             UpperTriangular(P),
+            UnitUpperTriangular(P),
+            LowerTriangular(P),
             UnitLowerTriangular(P),
             Symmetric(P),
+            Hermitian(P),
             Transpose(P),
-            Jabr.Julia.ColMajorMatrix(P),
+            Adjoint(P),
+            Transpose(Bd),
+            Adjoint(Bd),
+            Transpose(Td),
+            Adjoint(Td),
+            J,
+            upper(J),
+            UpperTriangular(J),
+            Symmetric(J),
             transpose(randn(4)),
             randn(4)',
-            # Bare Zig data and LinearAlgebra's other structured operands,
-            # each on either side.
-            upper(Z),
             Pk,
-            Jabr.Zig.RowMajorMatrix(P),
-            SymTridiagonal(randn(4), randn(3)),
-            Hermitian(P),
-            Adjoint(P),
-            Transpose(Bidiagonal(randn(4), randn(3), :L)),
-            Adjoint(Tridiagonal(P)),
-            upper(Jabr.Julia.ColMajorMatrix(P)),
-            UpperTriangular(Jabr.Julia.ColMajorMatrix(P)),
-            Symmetric(Jabr.Julia.ColMajorMatrix(P)),
+            V,
         ]
-        ours(m) =
-            m !== nothing &&
-            m.module in (Jabr, Base.get_extension(Jabr, :JabrLinearAlgebraExt))
+        ext = Base.get_extension(Jabr, :JabrLinearAlgebraExt)
         bad = String[]
         for A in As, B in Bs, f in (\, *, /), args in ((A, B), (B, A))
-            # `raise=false`: `nothing` for an ambiguity, without building the
-            # (slow, with these signatures) error message.
+            # A vector on the left of `\` or as the divisor of `/` is
+            # LinearAlgebra's least-squares solve, which runs through Jabr's
+            # products.
+            f === (\) && args[1] isa AbstractVector && continue
+            f === (/) && args[2] isa AbstractVector && continue
+            # `raise=false`: `nothing` for an ambiguity.
             mm = Base._which(Base.signature_type(f, map(typeof, args)); raise=false)
-            m = mm === nothing ? nothing : mm.method
-            ours(m) || push!(
+            ok = mm !== nothing && mm.method.module in (Jabr, ext)
+            ok || push!(
                 bad,
                 string(
-                    f, map(typeof, args), " => ", m === nothing ? "ambiguous" : m.module
+                    f,
+                    map(typeof, args),
+                    " => ",
+                    mm === nothing ? "ambiguous" : mm.method.module,
                 ),
             )
         end
         @test isempty(bad)
         isempty(bad) || foreach(println, first(bad, 10))
-        # The case that used to run LinearAlgebra's generic code.
-        S = LowerTriangular(Symmetric(Z))
-        @test_throws ArgumentError S \ Jabr.Zig.ColMajorMatrix(randn(4, 2))
-        # Dense right division with a non-triangular wrapper stays on Zig.
-        B = Jabr.Zig.ColMajorMatrix(randn(3, 4))
-        X = B / Symmetric(Z)
-        @test Jabr._on_zig(X)
-        @test Matrix(X) ≈ Matrix(B) / Symmetric(Matrix(Z))
+        # With SparseArrays loaded too.
+        S = sprand(4, 4, 0.5) + I
+        for A in As,
+            B in (S, transpose(S), adjoint(S), UpperTriangular(S), Symmetric(S)),
+            f in (\, *, /),
+            args in ((A, B), (B, A))
+
+            @test Base._which(Base.signature_type(f, map(typeof, args)); raise=false) !==
+                nothing
+        end
+        @test_throws ArgumentError S \ Z
     end
 
 # `B / A` with a non-triangular `A` is solved densely; the result has `B`'s
@@ -456,7 +530,7 @@ _misc() && @testset "dense right division" begin
 end
 
 _misc() && @testset "no method ambiguities with LinearAlgebra" begin
-    @test isempty(Test.detect_ambiguities(Jabr, LinearAlgebra; recursive=true))
+    @test isempty(Test.detect_ambiguities(Jabr, LinearAlgebra, SparseArrays; recursive=true))
 end
 
 end # module
