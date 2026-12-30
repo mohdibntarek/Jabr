@@ -144,10 +144,14 @@ fn Methods(comptime Self: type, comptime Real: type) type {
         pub inline fn imagPart(a: Self) Real {
             return a.im;
         }
-        /// Euclidean magnitude (scaled to avoid overflow/underflow).
+        /// Euclidean magnitude (scaled to avoid overflow/underflow). Follows
+        /// IEEE hypot for non-finite parts: Inf if either part is infinite,
+        /// else NaN if either is NaN (`@max` alone would drop a NaN part).
         pub inline fn absVal(a: Self) Real {
             const ar = @abs(a.re);
             const ai = @abs(a.im);
+            if (std.math.isInf(ar) or std.math.isInf(ai)) return std.math.inf(Real);
+            if (std.math.isNan(ar) or std.math.isNan(ai)) return std.math.nan(Real);
             const m = @max(ar, ai);
             if (m == 0) return 0;
             const r = @min(ar, ai) / m;
@@ -207,4 +211,15 @@ test "f80 and Complex(f80): {re, im} layout and identical bits on every target" 
     const p = C.mul(q, C{ .re = three, .im = one });
     try std.testing.expectApproxEqRel(one, p.re, 1e-18);
     try std.testing.expectApproxEqRel(three, p.im, 1e-18);
+}
+
+test "complex magnitude of non-finite values follows hypot" {
+    const C = Complex(f64);
+    const nan = std.math.nan(f64);
+    const inf = std.math.inf(f64);
+    try std.testing.expect(std.math.isNan((C{ .re = nan, .im = 0 }).absVal()));
+    try std.testing.expect(std.math.isNan((C{ .re = 0, .im = nan }).absVal()));
+    try std.testing.expectEqual(inf, (C{ .re = inf, .im = inf }).absVal());
+    try std.testing.expectEqual(inf, (C{ .re = nan, .im = -inf }).absVal());
+    try std.testing.expectEqual(@as(f64, 5), (C{ .re = 3, .im = -4 }).absVal());
 }

@@ -32,7 +32,11 @@ function _s_dc_secular_root(
     x = halfw
     f = fmid
     df = dfmid
-    for iter in 1:100
+    # Newton converges in a handful of steps; the cap leaves room for a long
+    # run of bisection fallbacks in wide types (Float128 has 113 bits).
+    maxit = max(100, 4 * (1 - exponent(epsR)))
+    converged = false
+    for iter in 1:maxit
         if iter > 1
             f = rho_recip
             df = zero(R)
@@ -71,10 +75,12 @@ function _s_dc_secular_root(
         if x_new == x ||
             abs(x_new - x) <= convert(R, 4) * epsR * max(abs(x_new), abs(x), floatmin(R))
             x = x_new
+            converged = true
             break
         end
         x = x_new
     end
+    converged || error("eigen: divide-and-conquer secular equation did not converge")
     return use_right ? (right, -x) : (left, x)
 end
 

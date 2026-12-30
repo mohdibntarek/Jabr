@@ -334,6 +334,14 @@ end
         @test all(isnan, Jabr.eigen(A).values)
         @test all(isnan, Jabr.svdvals(A))
         @test all(isnan, Jabr.svd(A).S)
+        # Inf input behaves like NaN input (scaling by Inf would create NaN).
+        A = spec_wrap(fam, T[Inf 0; 0 1])
+        @test all(isnan, Jabr.eigvals(A; hermitian=true))
+        @test all(isnan, Jabr.eigen(A; hermitian=true).values)
+        @test all(isnan, Jabr.eigvals(A))
+        @test all(isnan, Jabr.eigen(A).values)
+        @test all(isnan, Jabr.svdvals(A))
+        @test all(isnan, Jabr.svd(A).S)
     end
     # A workspace of the wrong type is rejected on the general path too.
     A = spec_wrap(fam, spec_data(ComplexF64, 4, 4, 0.5))
@@ -355,7 +363,7 @@ end
 if ZIG
     @testset "Zig general eigen for types without a native real path" begin
         for T in (Float16,)
-            Zig.isavailable(T) || continue
+            (Zig.isavailable(T) && Zig.isavailable(Complex{T})) || continue
             B = T[4 1 0; 1 3 1; 0 1 2]
             ref = LinearAlgebra.eigvals(Float64.(B))
             @test spec_set_matches(
@@ -364,6 +372,16 @@ if ZIG
             F = Jabr.eigen(Zig.ColMajorMatrix(B))
             @test eltype(F.values) === Complex{T}
             @test spec_set_matches(ComplexF64.(F.values), ref, 5e-3)
+            # The caller's workspace is checked even though it is not used.
+            wrong = Zig.Workspace{Float32}(1)
+            @test_throws ArgumentError Jabr.eigen(Zig.ColMajorMatrix(B); ws=wrong)
+            @test_throws ArgumentError Jabr.eigvals(Zig.ColMajorMatrix(B); ws=wrong)
+            close(wrong)
+            right = Zig.Workspace{T}(1)
+            @test spec_set_matches(
+                ComplexF64.(Jabr.eigvals(Zig.ColMajorMatrix(B); ws=right)), ref, 5e-3
+            )
+            close(right)
         end
     end
 end

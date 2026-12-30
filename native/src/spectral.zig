@@ -17,13 +17,15 @@ const FactorOps = @import("factor_ops.zig").FactorOps;
 const fact = @import("factorizations.zig");
 const blas3_config = @import("blas3_config.zig");
 
-/// Running max of |entries| for the scaling scans. NaN is sticky (like
-/// Julia's `max`), so a matrix whose only non-zeros are NaN reports NaN
-/// instead of taking the all-zero shortcut.
+/// Running max of |entries| for the scaling scans. A non-finite entry (NaN
+/// or Inf) turns the result into a sticky NaN: scaling by Inf would itself
+/// create NaN, and the iterations never converge on NaN, so callers take
+/// their NaN shortcut instead (also keeps an all-NaN matrix off the all-zero
+/// shortcut).
 inline fn maxAbsNan(comptime R: type, scale: R, av: R) R {
     if (@typeInfo(R) == .float) {
         if (std.math.isNan(scale)) return scale;
-        if (std.math.isNan(av)) return av;
+        if (!std.math.isFinite(av)) return std.math.nan(R);
     }
     return if (FactorOps(R).gtReal(av, scale)) av else scale;
 }
@@ -421,7 +423,7 @@ fn dcSecular(comptime R: type, shift: R, mu: R, d: []const R, z: []const R, rho_
     return res;
 }
 
-fn dcSecularRoot(comptime R: type, d: []const R, z: []const R, rho_recip: R, left: R, right: R, last: bool, n: usize) struct { shift: R, mu: R } {
+fn dcSecularRoot(comptime R: type, d: []const R, z: []const R, rho_recip: R, left: R, right: R, last: bool, n: usize) jabr.Error!struct { shift: R, mu: R } {
     const ro = FactorOps(R);
     const epsR = std.math.floatEps(R);
     const sml = std.math.floatMin(R);
@@ -442,8 +444,12 @@ fn dcSecularRoot(comptime R: type, d: []const R, z: []const R, rho_recip: R, lef
     var x = halfw;
     var f = fmid;
     var df = dfmid;
+    // Newton converges in a handful of steps; the cap leaves room for a long
+    // run of bisection fallbacks in wide types (f128 has 113 bits).
+    const maxit: usize = @max(100, 4 * (std.math.floatFractionalBits(R) + 1));
+    var converged = false;
     var iter: usize = 0;
-    while (iter < 100) : (iter += 1) {
+    while (iter < maxit) : (iter += 1) {
         if (iter > 0) {
             f = rho_recip;
             df = ro.zero();
@@ -477,10 +483,12 @@ fn dcSecularRoot(comptime R: type, d: []const R, z: []const R, rho_recip: R, lef
         const scale = @max(@max(ro.absVal(x_new), ro.absVal(x)), sml);
         if (ro.eqReal(x_new, x) or ro.leReal(diff, ro.mul(ro.mul(ro.add(ro.add(ro.one(), ro.one()), ro.add(ro.one(), ro.one())), epsR), scale))) {
             x = x_new;
+            converged = true;
             break;
         }
         x = x_new;
     }
+    if (!converged) return error.NoConvergence;
     if (use_right) return .{ .shift = right, .mu = ro.neg(x) };
     return .{ .shift = left, .mu = x };
 }
@@ -670,7 +678,7 @@ fn dcMerge(
             const left = pd[qq];
             const islast = qq == non_def - 1;
             const right = if (islast) ro.add(left, ro.mul(rho, z2)) else pd[qq + 1];
-            const rt = dcSecularRoot(R, pd, pz, rho_recip, left, right, islast, non_def);
+            const rt = try dcSecularRoot(R, pd, pz, rho_recip, left, right, islast, non_def);
             shifts[qq] = rt.shift;
             mus[qq] = rt.mu;
         }

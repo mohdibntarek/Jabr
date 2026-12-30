@@ -96,14 +96,13 @@ end
 # Scalar helpers
 # ---------------------------------------------------------------------------
 
-# Running max of |entries| for the scaling scans; NaN is sticky (like `max`),
-# so a matrix whose only non-zeros are NaN yields NaN instead of taking the
-# all-zero shortcut.
+# Running max of |entries| for the scaling scans. A non-finite entry (NaN or
+# Inf) turns the result into a sticky NaN: scaling by Inf would itself create
+# NaN, and the iterations never converge on NaN, so callers take their NaN
+# shortcut instead (also keeps an all-NaN matrix off the all-zero shortcut).
 @inline _s_maxabs_step(scale, a) =
-    isnan(scale) ? scale : ((isnan(a) || a > scale) ? a : scale)
+    isnan(scale) ? scale : (!isfinite(a) ? a - a : (a > scale ? a : scale))
 
-# x / scale for the scaling passes: multiply by a precomputed inverse unless
-# scale is subnormal (inv(scale) would overflow to Inf).
 # NaN of a real or complex floating-point type, and an m x n family matrix of
 # NaN (results for NaN input: the iterations would never converge on NaN).
 _s_nan(::Type{T}) where {T<:Number} = T <: Complex ? T(NaN, NaN) : T(NaN)
@@ -115,6 +114,8 @@ function _s_nan_like(A::AbstractMatrix, ::Type{T}, m::Int, n::Int) where {T<:Num
     return M
 end
 
+# x / scale for the scaling passes: multiply by a precomputed inverse unless
+# scale is subnormal (inv(scale) would overflow to Inf).
 @inline _s_unscale(x, scale, invs, tiny::Bool) = tiny ? x / scale : x * invs
 
 @inline _s_absmax_real(x::Float64) = abs(x)
@@ -737,6 +738,15 @@ function _s_copy_layout(M::Matrix{T}, A::AbstractMatrix) where {T<:Number}
     return out
 end
 
+const _S_WS_DOC = """
+`ws` must be a workspace of the matrix's family and element type; any other
+workspace throws `ArgumentError`. Some general (non-Hermitian) paths only check
+it: general real input on the Julia family is reduced to real Schur form and
+its eigenvectors are finished in complex arithmetic with an internal cached
+complex workspace; on the Zig family, real types other than `Float32`/`Float64`
+run entirely in complex arithmetic with an internal cached complex workspace;
+and Julia-family general `eigvals` needs no workspace at all."""
+
 """
     Jabr.eigen(A; uplo=:U, hermitian=nothing, threads=..., ws=nothing) -> EigenFactor
 
@@ -745,9 +755,7 @@ Dense eigenvalue decomposition.  Symmetric/Hermitian inputs (wrapped with
 eigenvalues and orthonormal eigenvectors; general matrices return complex
 eigenpairs.  Eigenvalues are sorted ascending for Hermitian inputs.
 
-`ws` must be a workspace of the matrix's element type and family. General
-(non-Hermitian) real input is computed in complex arithmetic with an internal
-complex workspace, so there `ws` is checked but not used.
+$(_S_WS_DOC)
 """
 function eigen(
     A::AbstractMatrix;
@@ -2088,7 +2096,7 @@ function _s_general_eigvals(A::AbstractMatrix; threads::Integer=1, ws=nothing)
     R = _real_type(T)
     T <: Real && return _s_general_eigvals_real(A; threads=threads, ws=ws)
     C = T <: Complex ? T : Complex{R}
-    wC = ws === nothing ? _dense_factor_workspace(A, C, nothing, threads) : ws
+    # No gemm on this path: the (already validated) workspace is not needed.
     if n == 0
         return C[]
     end
@@ -2269,6 +2277,8 @@ end
 Return eigenvalues of a square matrix without accumulating eigenvectors.
 Hermitian/symmetric inputs give real ascending eigenvalues; general inputs
 give complex eigenvalues.
+
+$(_S_WS_DOC)
 """
 function eigvals(
     A::AbstractMatrix;
@@ -2381,11 +2391,20 @@ function _zig_eigen_general_values(
         end
         P
     end
-    # A caller's workspace must match the input type; for the widened types
-    # the native call needs a complex workspace, so a cached one is used.
+    # A caller's workspace must match the input type. The widened types run
+    # entirely in complex arithmetic, so there the caller's workspace is only
+    # checked and the native call uses a cached complex one.
     w = if S === T
         _dense_factor_workspace(A, T, ws, threads)
     else
+        ws === nothing || _dense_factor_workspace(A, T, ws, threads)
+        Zig.isavailable(S) || throw(
+            ArgumentError(
+                "Zig general eigen of a $T matrix runs in $S arithmetic, which " *
+                "this libjabr build does not include; add the " *
+                "\"$(_ZIG_FACTOR_TAGS[S])\" type to the Zig type preference",
+            ),
+        )
         _dense_factor_workspace(A, S, nothing, threads)
     end
     tag = _ZIG_FACTOR_TAGS[S]
