@@ -20,49 +20,110 @@ per-case tables (`tables.md`) are in
 These are timings from a single run per configuration, so treat differences
 under about 10% as ties.
 
-### Recording a run and adding a machine
+## Contributing benchmark results
 
-The summary compares Jabr (Julia and Zig) with OpenBLAS, MKL, BLIS, BLASFEO,
-Octavian, Tullio, oneDNN, XNNPACK, libxsmm and faer for BLAS-3, and with
-LAPACK, MKL, RecursiveFactorization and faer for the dense factorizations.
-`benchmark/compare/record.jl` runs both comparisons with the standard settings
-and stores the run under `results/<machine>/<run date>-<commit>/`:
+Results from more machines make the comparison more useful, and anyone can add
+theirs. A contribution is one new directory under
+`benchmark/compare/results/<machine>/` plus the regenerated summary files,
+submitted as a pull request.
+
+### Prerequisites
+
+- Julia 1.12+ and git (as for Jabr itself).
+- Zig 0.17, for the Jabr (Zig) results. Point `JABR_ZIG` at the `zig` binary
+  if it is not the `zig` on your `PATH`.
+- A Rust toolchain (`cargo`) for faer. Its runners are built on first use from
+  `benchmark/compare/faer_bench`. Without Rust, leave `faer` out of
+  `--candidates`.
+- Optional: `JABR_LIBXSMM` pointing at a `libxsmm.so` to include libxsmm.
+  MKL is installed automatically but only runs on x86-64.
+
+### Steps
+
+1. Start from an up-to-date, clean checkout of `main`. The run records the
+   commit and flags uncommitted changes outside `benchmark/compare/results/`.
+2. Build `libjabr` with every element type and install both environments:
+
+   ```sh
+   export JABR_ZIG=/path/to/zig-0.17
+   cd native && $JABR_ZIG build lib -Doptimize=ReleaseFast -Dtypes=f32,f64,c32,c64 && cd ..
+   julia --startup-file=no --project=. -e 'using Pkg; Pkg.instantiate()'
+   julia --startup-file=no --project=benchmark/compare -e 'using Pkg; Pkg.instantiate()'
+   ```
+
+3. Optionally smoke-test the setup in a few minutes (quick runs are listed in
+   `index.json` but never shown; delete the directory afterwards):
+
+   ```sh
+   julia --startup-file=no benchmark/compare/record.jl --quick --machine=smoke-test
+   ```
+
+4. Record the run (about 20 minutes on a 4-core laptop):
+
+   ```sh
+   julia --startup-file=no benchmark/compare/record.jl --label="AMD Ryzen 9 7950X (desktop)"
+   ```
+
+   This runs both comparisons, writes
+   `results/<machine>/<run date>-<commit>/`, and regenerates the summary files.
+5. Check the result. Open `run.toml` and `tables.md` in the new directory, and
+   optionally build the docs (`julia --startup-file=no scripts/build_docs.jl`)
+   to see your machine in the chart.
+6. Commit the new run directory together with `results/index.json`,
+   `results/summary.json` and `results/summary-*.svg`, and open a pull request.
+   Mention anything unusual about the machine (e.g. a laptop on battery, or a
+   cloud VM).
+
+### Options
+
+| Option | Meaning |
+|---|---|
+| `--label="..."` | Name shown in the Machine menu (default: the CPU model). Describe the hardware; don't put names in it. |
+| `--machine=<id>` | Directory name (default: a slug of the CPU model such as `intel-core-i5-1135g7`). Pass a distinct one when two machines share a CPU. |
+| `--threads=1,4` | Thread counts to measure. Keep `1` and the default `4` so the README panels are filled; add more (e.g. `1,4,16`) on bigger machines. |
+| `--candidates=...` | Factorization competitors (default `julia,zig,lapack,mkl,recfact,faer`). |
+| `--no-blas`, `--no-fact` | Skip one of the two suites. |
+| `--quick` | Tiny sizes; a smoke test that is never summarized. |
+
+### Getting reliable numbers
+
+- Use an otherwise idle machine: close browsers and IDEs, and pause
+  indexing, backups and updates.
+- Keep laptops on AC power with a performance power profile.
+- Don't run anything else CPU-heavy while recording. One run per
+  configuration is recorded, so background load shows up directly in the
+  numbers.
+- Run on the machine itself, not under emulation (e.g. Rosetta) or inside a
+  heavily shared VM.
+
+### What a run records
 
 | File | Contents |
 |---|---|
-| `run.toml` | machine (CPU, LLVM target, physical cores, hardware threads, sockets, clock, caches, SIMD, memory, OS name and version, kernel, architecture), Jabr commit and commit date, whether the tree had local changes, Julia/Zig/Rust versions, settings |
+| `run.toml` | machine (CPU, LLVM target, physical cores, hardware threads, sockets, clock, caches, SIMD extensions, memory, OS name and version, kernel, architecture), Jabr commit and commit date, whether the tree had local changes, Julia/Zig/Rust versions, settings |
 | `blas.tsv` | BLAS-3 results (`compare.jl --out`) |
 | `factorizations.tsv` | factorization results (`bench_dense_factorizations.jl --out`) |
 | `tables.md` | both harnesses' Markdown tables |
 
-It then runs `summarize.jl`, which regenerates `results/index.json` (every run
-on every machine, with its files), `results/summary.json` (this page's chart:
-the latest full run of each machine) and the README figure (the latest run
-overall). Nothing personally identifying is recorded: only hardware and OS
-facts, the commit and toolchain versions. Harness output is scrubbed of the
-home directory and user name, and the run is rejected if any remain. To add a
-machine, record a run on it and open a pull request with the new run directory
-and the regenerated files:
+Nothing personally identifying is recorded: only hardware and OS facts, the
+commit and toolchain versions; no host name, user name or paths. `record.jl`
+scrubs the home directory and user name from the harness output it saves, and
+rejects the run if either remains or the host name appears.
 
-```sh
-export JABR_ZIG=/path/to/zig-0.17   # Jabr (Zig) runner
-cd native && zig build lib -Doptimize=ReleaseFast -Dtypes=f32,f64,c32,c64 && cd ..
-julia --startup-file=no --project=. -e 'using Pkg; Pkg.instantiate()'
-julia --startup-file=no --project=benchmark/compare -e 'using Pkg; Pkg.instantiate()'
-julia --startup-file=no benchmark/compare/record.jl --label="AMD Ryzen 9 7950X (desktop)"
-```
+`summarize.jl` then regenerates three things from every recorded run:
+`results/index.json` (every run on every machine, with its files),
+`results/summary.json` (this page's chart: the latest full run of each machine)
+and the README figure (the latest run overall). Re-running on a machine at a
+newer commit adds a new run directory; the chart shows that machine's latest
+run, and older runs stay listed in `index.json`. Don't edit or remove other
+people's runs. To regenerate the summary files at any time, run
+`julia --startup-file=no benchmark/compare/summarize.jl`.
 
-`--machine=<id>` overrides the directory name (default: a slug of the CPU
-model; pass a distinct one when two machines share a CPU), `--threads=1,4`
-the thread counts, `--candidates=...` the factorization competitors, and
-`--quick` runs tiny sizes as a smoke test (listed in `index.json`, never
-summarized). Run on an otherwise idle machine on AC power. faer needs a Rust
-toolchain (its runners are built on first use from
-`benchmark/compare/faer_bench`); libxsmm runs only when `JABR_LIBXSMM` points
-at a `libxsmm.so`; MKL is x86-only. faer has no LQ and RecursiveFactorization
-only provides LU on real types, so those libraries are averaged over the
-kernels they have. `julia --startup-file=no benchmark/compare/summarize.jl`
-regenerates the summary files from the recorded runs at any time.
+### Coverage notes
+
+faer has no LQ, and RecursiveFactorization only provides LU on real types.
+In the chart those libraries are averaged over the kernels they have and
+marked with †.
 
 ## Running
 
