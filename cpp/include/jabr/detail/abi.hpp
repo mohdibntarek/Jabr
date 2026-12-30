@@ -156,7 +156,7 @@ inline std::string trim(std::string s) {
 inline std::string normalize_types(const std::string& raw) {
     const std::array<const char*, 10> all = {
         "f16", "f32", "f64", "f80", "f128", "c16", "c32", "c64", "c80", "c128"};
-    std::string src = raw.empty() ? std::string("f32,f64") : raw;
+    std::string src = raw.empty() ? std::string("all") : raw;
     std::vector<std::string> out;
     auto add = [&](const std::string& t) {
         if (std::find(out.begin(), out.end(), t) == out.end()) out.push_back(t);
@@ -194,6 +194,16 @@ inline std::string normalize_types(const std::string& raw) {
 inline const char* env_string(const char* name) {
     const char* v = std::getenv(name);
     return v ? v : "";
+}
+
+inline bool env_flag(const char* name, bool default_value) {
+    std::string v = trim(env_string(name));
+    std::transform(v.begin(), v.end(), v.begin(),
+                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    if (v.empty()) return default_value;
+    if (v == "1" || v == "true" || v == "yes" || v == "on") return true;
+    if (v == "0" || v == "false" || v == "no" || v == "off") return false;
+    return default_value;
 }
 
 inline std::vector<std::string> lib_names() {
@@ -271,16 +281,18 @@ inline std::filesystem::file_time_type newest_mtime(const std::filesystem::path&
     return newest;
 }
 
-inline bool lib_fresh(const std::filesystem::path& native, const std::filesystem::path& lib,
-                      const std::string& spec) {
+inline bool lib_usable(const std::filesystem::path& native, const std::filesystem::path& lib,
+                       const std::string& spec, bool explicit_types) {
     std::error_code ec;
     if (!std::filesystem::is_regular_file(lib, ec)) return false;
-    auto marker = lib.parent_path() / ".jabr-types";
-    std::ifstream in(marker);
-    if (!in) return false;
-    std::string content;
-    std::getline(in, content);
-    if (trim(content) != spec) return false;
+    if (explicit_types) {
+        auto marker = lib.parent_path() / ".jabr-types";
+        std::ifstream in(marker);
+        if (!in) return false;
+        std::string content;
+        std::getline(in, content);
+        if (trim(content) != spec) return false;
+    }
     auto libTime = std::filesystem::last_write_time(lib, ec);
     if (ec) return false;
     return !(libTime < newest_mtime(native));
@@ -391,16 +403,31 @@ inline std::string resolve_library_path() {
                     "could not locate Jabr's native/ directory; clone the Jabr repository, "
                     "build `zig build lib` in native/ and set JABR_LIB, or set JABR_NATIVE_DIR");
     }
-    auto spec = normalize_types(env_string("JABR_TYPES"));
+    std::string raw_types = trim(env_string("JABR_TYPES"));
+    const bool explicit_types = !raw_types.empty();
+    auto spec = normalize_types(raw_types);
     auto libdir = native / "zig-out" / "lib";
     auto existing = find_lib_in_dir(libdir);
-    if (!existing.empty() && lib_fresh(native, existing, spec)) return existing;
-    try {
-        return build_native(native, spec).string();
-    } catch (const Error&) {
-        if (!existing.empty()) return existing;
-        throw;
+    const bool auto_build = env_flag("JABR_AUTO_BUILD", true);
+    const bool force_rebuild = env_flag("JABR_REBUILD", false);
+    bool needs_build = existing.empty();
+    if (auto_build && !needs_build) {
+        if (force_rebuild || !lib_usable(native, existing, spec, explicit_types)) {
+            needs_build = true;
+        }
     }
+    if (auto_build && needs_build) {
+        try {
+            return build_native(native, spec).string();
+        } catch (const Error&) {
+            if (!existing.empty()) return existing;
+            throw;
+        }
+    }
+    if (!existing.empty()) return existing;
+    throw Error("load", Status::InvalidArgument, 0,
+                "libjabr was not found in " + libdir.string() +
+                    "; build `zig build lib` in native/, set JABR_LIB, or enable JABR_AUTO_BUILD");
 }
 
 inline void* open_library(const std::string& path) {

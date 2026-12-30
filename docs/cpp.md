@@ -46,14 +46,21 @@ flag is baked in. On first use:
 1. `JABR_LIB` (a shared library or directory) is used if set.
 2. Otherwise the header finds the repository's `native/` directory from the
    header's compile-time path (or the working directory/`JABR_NATIVE_DIR`),
-   checks `native/zig-out/lib/libjabr.*` and `.jabr-types`, and compares mtimes
-   against `native/src/**/*.zig`, `build.zig` and `jabr.h`.
+   checks `native/zig-out/lib/libjabr.*`, and compares its mtime against
+   `native/src/**/*.zig`, `build.zig` and `jabr.h`. A fresh existing library is
+   reused even if it was built manually without a marker; if `JABR_TYPES` is
+   set explicitly, the marker must match.
 3. If missing or stale it runs `zig build lib -Dtypes=<types>` in `native/`
-   with `JABR_ZIG` (default `zig`), `JABR_TYPES` (default `f32,f64`; use
-   `all` for complex/extended types), then writes the marker. Zig builds for
-   the host OS/CPU, so the same header works on x86-64, aarch64, RISC-V and
-   other Zig targets. If Zig is unavailable or rebuilding fails and an older
-   library exists, the older library is used.
+   with `JABR_ZIG` (default `zig`) and `JABR_TYPES` (default `all`, matching
+   the Zig C ABI; use `JABR_TYPES=f32,f64` to restrict it), then writes the
+   marker. Zig builds for the host OS/CPU, so the same header works on x86-64,
+   aarch64, RISC-V and other Zig targets.
+
+Environment controls parallel the Julia and Python wrappers:
+`JABR_AUTO_BUILD=0`/`false` disables automatic compilation,
+`JABR_REBUILD=1`/`true` forces a rebuild in a source checkout, and `JABR_LIB`
+selects an explicit prebuilt library (disabling auto-build). If automatic
+rebuilding fails while an older library exists, the older library is used.
 
 Supported scalar types in the C++ API are `float`, `double`,
 `std::complex<float>` and `std::complex<double>` (mapped to C ABI `f32`,
@@ -258,3 +265,14 @@ int main() {
     return 0;
 }
 ```
+
+## License and provenance
+
+The C++ wrapper is MIT-licensed. Its implementation was written from scratch
+for Jabr; factor objects and solve semantics follow Jabr's own MIT-licensed
+Julia/Zig API and Julia's MIT-licensed `LinearAlgebra` conventions. NumPy-style
+function conventions are used for familiarity and interoperability; NumPy is
+permissively licensed (BSD-3-Clause, not copyleft) and is an optional
+compatibility target rather than a dependency, and no source code from it is
+copied or linked into the wrapper. No GPL or copyleft library was used as API
+inspiration or consulted.

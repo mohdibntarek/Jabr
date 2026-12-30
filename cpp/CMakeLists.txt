@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.16)
-project(jabr_cpp LANGUAGES CXX)
+project(jabr_cpp VERSION 0.1.0 LANGUAGES CXX)
 
 # Header-only C++17 bindings to Jabr's native Zig library (libjabr).
 add_library(jabr INTERFACE)
@@ -26,3 +26,8 @@ if (JABR_BUILD_TESTS)
   target_link_libraries(jabr_cpp_test PRIVATE jabr::jabr)
   add_test(NAME jabr_cpp_test COMMAND jabr_cpp_test)
 endif ()
+
+include(GNUInstallDirs)
+install(DIRECTORY include/ DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
+install(TARGETS jabr EXPORT jabrTargets)
+install(EXPORT jabrTargets NAMESPACE jabr:: DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/jabr)

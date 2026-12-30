@@ -37,15 +37,22 @@ architecture or link-time library filename. On first use (or `jabr.Load()`):
    that library is used directly.
 2. Otherwise the wrapper locates the repository's `native/` directory (from
    the Go source file path, the working directory or `JABR_NATIVE_DIR`), checks
-   `native/zig-out/lib/libjabr.*` and its `.jabr-types` marker, and compares
-   mtimes against `native/src/**/*.zig`, `build.zig` and `jabr.h`.
+   `native/zig-out/lib/libjabr.*`, and compares its mtime against
+   `native/src/**/*.zig`, `build.zig` and `jabr.h`. A fresh existing library is
+   reused even if it was built manually without a marker; if `JABR_TYPES` is
+   set explicitly, the marker must match.
 3. If the library is missing or stale, it runs
    `zig build lib -Dtypes=<types>` in `native/`, using `JABR_ZIG` (default
-   `zig`) and `JABR_TYPES` (default `f32,f64`; set `JABR_TYPES=all` for complex
-   and extended types). The native build uses Zig's host target, so it works on
-   x86-64, aarch64, RISC-V and other Zig targets without wrapper changes.
+   `zig`) and `JABR_TYPES` (default `all`, matching the Zig C ABI; set
+   `JABR_TYPES=f32,f64` to restrict it). The native build uses Zig's host
+   target, so it works on x86-64, aarch64, RISC-V and other Zig targets
+   without wrapper changes.
 
-If Zig is unavailable but an existing library is present, that library is
+Environment controls parallel the Julia and Python wrappers: `JABR_LIB`
+(explicit prebuilt library, disables auto-build), `JABR_AUTO_BUILD=0`/`false`
+(disable automatic compilation), `JABR_REBUILD=1`/`true` (force a rebuild in a
+source checkout), `JABR_ZIG`, `JABR_TYPES` and `JABR_NATIVE_DIR`. If automatic
+rebuilding fails while an existing library is present, the existing library is
 used. Requesting a scalar type that was not compiled into `libjabr` returns an
 error explaining how to rebuild with `-Dtypes=all`.
 
@@ -291,3 +298,14 @@ func main() {
 	fmt.Println("All Go examples passed.")
 }
 ```
+
+## License and provenance
+
+The Go wrapper is MIT-licensed. Its implementation was written from scratch for
+Jabr; factor objects and solve semantics follow Jabr's own MIT-licensed
+Julia/Zig API and Julia's MIT-licensed `LinearAlgebra` conventions. NumPy-style
+function conventions are used for familiarity and interoperability; NumPy is
+permissively licensed (BSD-3-Clause, not copyleft) and is an optional
+compatibility target rather than a dependency, and no source code from it is
+copied or linked into the wrapper. No GPL or copyleft library was used as API
+inspiration or consulted.

@@ -675,6 +675,12 @@ copies shown in the docs match the files.
   BSD-3-Clause permissive array-function conventions as an optional interop/
   format target without copying or linking NumPy code; no GPL or copyleft
   library was used as inspiration or consulted.
+  non-permissively licensed software was consulted or copied. The Go, Rust and
+  C++ wrappers follow this repository's MIT-licensed Julia/Zig API and Julia's
+  MIT-licensed `LinearAlgebra` conventions; NumPy-style function conventions
+  are used for familiarity and interoperability, and NumPy is permissively
+  licensed (BSD-3-Clause, not copyleft) and an optional compatibility target,
+  not a dependency. No GPL or copyleft library was used as API inspiration.
 - **About the name:** *Jabr* comes from *al-jabr* (الجبر, "restoration" or
   "reunion of broken parts"), from the title of Muḥammad ibn Mūsā
   al-Khwārizmī's 9th-century treatise *al-Kitāb al-Mukhtaṣar fī Ḥisāb al-Jabr

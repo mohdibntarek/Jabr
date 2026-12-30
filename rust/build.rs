@@ -18,7 +18,7 @@ const ALL_TAGS: [&str; 10] = [
 
 fn normalize_types(raw: &str) -> Result<String, String> {
     if raw.trim().is_empty() {
-        return normalize_types("f32,f64");
+        return normalize_types("all");
     }
     let mut out: Vec<&str> = Vec::new();
     for part in raw.split(',') {
@@ -102,15 +102,35 @@ fn newest_source_mtime(native: &Path) -> SystemTime {
     newest
 }
 
-fn is_fresh(native: &Path, lib: &Path, spec: &str) -> bool {
+fn env_flag(name: &str, default: bool) -> bool {
+    match env::var(name) {
+        Ok(raw) => {
+            let v = raw.trim().to_ascii_lowercase();
+            if v.is_empty() {
+                default
+            } else if matches!(v.as_str(), "1" | "true" | "yes" | "on") {
+                true
+            } else if matches!(v.as_str(), "0" | "false" | "no" | "off") {
+                false
+            } else {
+                default
+            }
+        }
+        Err(_) => default,
+    }
+}
+
+fn lib_usable(native: &Path, lib: &Path, spec: &str, explicit_types: bool) -> bool {
     let meta = match fs::metadata(lib) {
         Ok(m) => m,
         Err(_) => return false,
     };
-    let marker = lib.with_file_name(".jabr-types");
-    match fs::read_to_string(&marker) {
-        Ok(s) if s.trim() == spec => {}
-        _ => return false,
+    if explicit_types {
+        let marker = lib.with_file_name(".jabr-types");
+        match fs::read_to_string(&marker) {
+            Ok(s) if s.trim() == spec => {}
+            _ => return false,
+        }
     }
     match meta.modified() {
         Ok(t) => t >= newest_source_mtime(native),
@@ -206,6 +226,8 @@ fn main() {
         "JABR_ZIG",
         "JABR_NATIVE_DIR",
         "JABR_ZIG_TARGET",
+        "JABR_AUTO_BUILD",
+        "JABR_REBUILD",
     ] {
         println!("cargo:rerun-if-env-changed={var}");
     }
@@ -227,8 +249,12 @@ fn main() {
 
     let explicit = env::var("JABR_LIB").ok().filter(|s| !s.trim().is_empty());
     let explicit_set = explicit.is_some();
-    let requested = normalize_types(&env::var("JABR_TYPES").unwrap_or_else(|_| "f32,f64".into()))
+    let explicit_types_raw = env::var("JABR_TYPES").unwrap_or_default();
+    let explicit_types = !explicit_types_raw.trim().is_empty();
+    let requested = normalize_types(explicit_types_raw.trim())
         .expect("invalid JABR_TYPES");
+    let auto_build = env_flag("JABR_AUTO_BUILD", true);
+    let force_rebuild = env_flag("JABR_REBUILD", false);
     let mut ran_build = false;
     let lib = if let Some(explicit) = explicit {
         let p = PathBuf::from(&explicit);
@@ -243,9 +269,24 @@ fn main() {
         }
     } else {
         let built = find_lib_in_dir(&native.join("zig-out").join("lib"), &target_os);
-        if let Some(existing) = built.as_ref() {
-            if is_fresh(&native, existing, &requested) {
-                existing.clone()
+        let mut needs_build = built.is_none();
+        if auto_build && !needs_build {
+            let existing = built.as_ref().unwrap();
+            if force_rebuild || !lib_usable(&native, existing, &requested, explicit_types) {
+                needs_build = true;
+            }
+        }
+        if auto_build && needs_build {
+            if !native.join("build.zig").is_file() {
+                if let Some(existing) = built.as_ref() {
+                    println!("cargo:warning=Jabr: cannot rebuild libjabr: {}/build.zig is missing; using existing library", native.display());
+                    existing.clone()
+                } else {
+                    panic!(
+                        "could not find libjabr or {}/build.zig; build `zig build lib` in Jabr's native/ directory and set JABR_LIB, or set JABR_NATIVE_DIR",
+                        native.display()
+                    )
+                }
             } else {
                 match build_lib(&native, &requested, &target, &host) {
                     Ok(()) => {
@@ -259,29 +300,22 @@ fn main() {
                             })
                     }
                     Err(e) => {
-                        println!("cargo:warning=Jabr: using existing libjabr without rebuilding ({e})");
-                        existing.clone()
+                        if let Some(existing) = built.as_ref() {
+                            println!("cargo:warning=Jabr: using existing libjabr without rebuilding ({e})");
+                            existing.clone()
+                        } else {
+                            panic!("{e}");
+                        }
                     }
                 }
             }
+        } else if let Some(existing) = built {
+            existing
         } else {
-            if !native.join("build.zig").is_file() {
-                panic!(
-                    "could not find libjabr or {}/build.zig; build `zig build lib` in Jabr's native/ directory and set JABR_LIB, or set JABR_NATIVE_DIR",
-                    native.display()
-                );
-            }
-            if let Err(e) = build_lib(&native, &requested, &target, &host) {
-                panic!("{e}");
-            }
-            ran_build = true;
-            find_lib_in_dir(&native.join("zig-out").join("lib"), &target_os)
-                .unwrap_or_else(|| {
-                    panic!(
-                        "zig build lib succeeded but did not produce libjabr in {}/zig-out/lib",
-                        native.display()
-                    )
-                })
+            panic!(
+                "libjabr was not found in {}/zig-out/lib; build `zig build lib` in Jabr's native/ directory, set JABR_LIB, or enable JABR_AUTO_BUILD",
+                native.display()
+            );
         }
     };
     let lib = lib.canonicalize().unwrap_or(lib);

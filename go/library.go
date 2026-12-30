@@ -76,7 +76,7 @@ func isNativeDir(dir string) bool {
 
 func normalizeTypes(raw string) (string, error) {
 	if strings.TrimSpace(raw) == "" {
-		raw = "f32,f64"
+		raw = "all"
 	}
 	known := make(map[string]bool, len(allTypeTags))
 	for _, t := range allTypeTags {
@@ -131,15 +131,32 @@ func newestSourceMtime(nativeDir string) time.Time {
 	return newest
 }
 
-func libFresh(nativeDir, lib, spec string) bool {
+func envFlag(name string, def bool) bool {
+	raw := strings.ToLower(strings.TrimSpace(os.Getenv(name)))
+	if raw == "" {
+		return def
+	}
+	switch raw {
+	case "1", "true", "yes", "on":
+		return true
+	case "0", "false", "no", "off":
+		return false
+	default:
+		return def
+	}
+}
+
+func libUsable(nativeDir, lib, spec string, explicitTypes bool) bool {
 	st, err := os.Stat(lib)
 	if err != nil {
 		return false
 	}
-	markerPath := filepath.Join(filepath.Dir(lib), buildMarker)
-	marker, err := os.ReadFile(markerPath)
-	if err != nil || strings.TrimSpace(string(marker)) != spec {
-		return false
+	if explicitTypes {
+		markerPath := filepath.Join(filepath.Dir(lib), buildMarker)
+		marker, err := os.ReadFile(markerPath)
+		if err != nil || strings.TrimSpace(string(marker)) != spec {
+			return false
+		}
 	}
 	return !st.ModTime().Before(newestSourceMtime(nativeDir))
 }
@@ -220,30 +237,37 @@ func resolveLibrary() (string, error) {
 	if nativeDir == "" {
 		return "", fmt.Errorf("could not locate Jabr's native/ directory; clone the Jabr repository, build `zig build lib` in native/, and set JABR_LIB to the library, or set JABR_NATIVE_DIR")
 	}
-	spec, err := normalizeTypes(os.Getenv("JABR_TYPES"))
+	explicitRaw := strings.TrimSpace(os.Getenv("JABR_TYPES"))
+	explicitTypes := explicitRaw != ""
+	spec, err := normalizeTypes(explicitRaw)
 	if err != nil {
 		return "", err
 	}
 	lib := findBuiltLib(nativeDir)
-	if lib != "" && libFresh(nativeDir, lib, spec) {
+	autoBuild := envFlag("JABR_AUTO_BUILD", true)
+	forceRebuild := envFlag("JABR_REBUILD", false)
+	needsBuild := lib == ""
+	if autoBuild && !needsBuild {
+		if forceRebuild || !libUsable(nativeDir, lib, spec, explicitTypes) {
+			needsBuild = true
+		}
+	}
+	if autoBuild && needsBuild {
+		buildErr := buildNative(nativeDir, spec)
+		if buildErr != nil {
+			if lib == "" {
+				return "", buildErr
+			}
+			// Keep a usable existing build if rebuilding fails.
+		} else {
+			lib = findBuiltLib(nativeDir)
+		}
+	}
+	if lib != "" {
 		return lib, nil
 	}
 	zig := zigExecutable()
-	if zigAvailable(zig) {
-		if err := buildNative(nativeDir, spec); err != nil {
-			if lib != "" && !libFresh(nativeDir, lib, spec) {
-				// Keep the diagnostic focused on the failed build.
-				return "", err
-			}
-			return "", err
-		}
-		return findBuiltLib(nativeDir), nil
-	}
-	if lib != "" {
-		// Use an existing build if Zig is not installed.
-		return lib, nil
-	}
-	return "", fmt.Errorf("libjabr was not found in %s and Zig 0.17+ (%s) is not available; install Zig, build with `zig build lib -Dtypes=%s`, or set JABR_LIB", nativeDir, zig, spec)
+	return "", fmt.Errorf("libjabr was not found in %s and Zig 0.17+ (%s) is not available; install Zig, build with `zig build lib -Dtypes=%s`, or set JABR_LIB (automatic builds: JABR_AUTO_BUILD, JABR_REBUILD)", nativeDir, zig, spec)
 }
 
 // Load ensures libjabr is available and loaded into the process. It builds the

@@ -35,14 +35,21 @@ jabr = { path = "../Jabr/rust" }
 with Zig, mirroring Jabr's Julia backend:
 
 1. `JABR_LIB` (a file or directory) takes precedence.
-2. Otherwise `build.rs` looks in the repository's `native/zig-out/lib`, checks
-   the `.jabr-types` marker and compares the library mtime against
-   `native/build.zig`, `native/include/jabr.h` and `native/src/**/*.zig`.
+2. Otherwise `build.rs` looks in the repository's `native/zig-out/lib` and
+   compares the library mtime against `native/build.zig`, `native/include/jabr.h`
+   and `native/src/**/*.zig`. A fresh existing library is reused even if it was
+   built manually without a marker; if `JABR_TYPES` is set explicitly, the
+   marker must match.
 3. If missing or stale it runs `zig build lib -Dtypes=<types>` in `native/`
-   using `JABR_ZIG` (default `zig`) and `JABR_TYPES` (default `f32,f64`; use
-   `JABR_TYPES=all` for complex and extended types). `JABR_NATIVE_DIR`
+   using `JABR_ZIG` (default `zig`) and `JABR_TYPES` (default `all`, matching
+   the Zig C ABI; use `JABR_TYPES=f32,f64` to restrict it). `JABR_NATIVE_DIR`
    overrides the native directory. For cross-compilation the Rust target triple
    is mapped to a Zig `-Dtarget=` value (override with `JABR_ZIG_TARGET`).
+
+Environment controls parallel the Julia and Python wrappers:
+`JABR_AUTO_BUILD=0`/`false` disables automatic compilation,
+`JABR_REBUILD=1`/`true` forces a rebuild in a source checkout, and `JABR_LIB`
+selects an explicit prebuilt library (disabling auto-build).
 
 The crate loads the shared library dynamically at runtime (`dlopen` on Unix,
 `LoadLibrary` on Windows), so it does not bake in a platform library name or
@@ -250,3 +257,14 @@ fn main() -> Result<(), jabr::Error> {
     Ok(())
 }
 ```
+
+## License and provenance
+
+The Rust crate is MIT-licensed. Its implementation was written from scratch for
+Jabr; factor objects and solve semantics follow Jabr's own MIT-licensed
+Julia/Zig API and Julia's MIT-licensed `LinearAlgebra` conventions. NumPy-style
+function conventions are used for familiarity and interoperability; NumPy is
+permissively licensed (BSD-3-Clause, not copyleft) and is an optional
+compatibility target rather than a dependency, and no source code from it is
+copied or linked into the crate. No GPL or copyleft library was used as API
+inspiration or consulted.
