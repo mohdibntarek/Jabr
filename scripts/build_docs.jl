@@ -8,8 +8,8 @@
 # Usage:
 #   julia --startup-file=no scripts/build_docs.jl
 # Output:
-#   One HTML tree per language: julia/, zig/, python/, typescript/, go/, rust/
-#   and cpp/. The shared pages (overview, C ABI, architecture, ...) are
+#   One HTML tree per language: julia/, zig/, python/, typescript/, r/, go/,
+#   rust/ and cpp/. The shared pages (overview, C ABI, architecture, ...) are
 #   rendered once into each language's tree, so they keep that language's
 #   navigation. docs/site/index.html and the old top-level shared URLs
 #   (capi.html, benchmarking.html, ...) redirect into the Julia tree.
@@ -21,12 +21,13 @@ include(joinpath(@__DIR__, "highlight.jl"))
 const ROOT = normpath(joinpath(@__DIR__, ".."))
 const OUT = joinpath(ROOT, "docs", "site")
 
-const LANGS = (:julia, :zig, :python, :typescript, :go, :rust, :cpp)
+const LANGS = (:julia, :zig, :python, :typescript, :r, :go, :rust, :cpp)
 const LANG_NAMES = Dict(
     :julia => "Julia",
     :zig => "Zig",
     :python => "Python",
     :typescript => "TypeScript",
+    :r => "R",
     :go => "Go",
     :rust => "Rust",
     :cpp => "C++",
@@ -258,6 +259,34 @@ const GUIDE_PAGES = [
         section=:example,
     ),
     (
+        slug="r/index",
+        label="Quick start",
+        source="docs/r/index.md",
+        lang=:r,
+        section=:start,
+    ),
+    (
+        slug="r/operations",
+        label="Operations and factorizations",
+        source="docs/r/operations.md",
+        lang=:r,
+        section=:core,
+    ),
+    (
+        slug="r/blas",
+        label="BLAS calls",
+        source="docs/r/blas.md",
+        lang=:r,
+        section=:reference,
+    ),
+    (
+        slug="r/examples",
+        label="Full example",
+        source="docs/r/examples.md",
+        lang=:r,
+        section=:example,
+    ),
+    (
         slug="go/index",
         label="Go bindings",
         source="docs/go/index.md",
@@ -353,6 +382,14 @@ const TS_TARGET_MAP = Dict(
     "arrays" => "matrices",
 )
 const TS_SOURCE_MAP = Dict("numpy" => "operations")
+const R_TARGET_MAP = Dict(
+    "arrays" => "operations",
+    "matrices" => "operations",
+    "factorizations" => "operations",
+    "sugar" => "blas",
+    "low-level" => "blas",
+)
+const R_SOURCE_MAP = Dict("blas" => "sugar")
 
 function switch_target(page, lang::Symbol)
     page.lang === lang && return page.slug
@@ -366,6 +403,11 @@ function switch_target(page, lang::Symbol)
         base = get(TS_TARGET_MAP, base, base)
     elseif page.lang === :typescript
         base = get(TS_SOURCE_MAP, base, base)
+    end
+    if lang === :r
+        base = get(R_TARGET_MAP, base, base)
+    elseif page.lang === :r
+        base = get(R_SOURCE_MAP, base, base)
     end
     candidate = "$(lang)/$(base)"
     if any(p -> p.slug == candidate, PAGES)
@@ -437,18 +479,20 @@ a:hover { text-decoration-color:var(--accent); }
 .tab-julia { --tab:#9461c4; }
 .tab-zig { --tab:#ff7a1f; }
 .tab-python { --tab:#4b8bbe; }
+.tab-r { --tab:#276dc3; }
 .tab-typescript { --tab:#3178c6; }
 .tab-go { --tab:#00add8; }
 .tab-rust { --tab:#dea584; }
 .tab-cpp { --tab:#659ad2; }
 
 /* Per-language theme: Julia purple, Zig orange, Python blue, TypeScript blue,
-   Go cyan, Rust salmon and C++ blue. Only accents change (links, chapter
-   kicker, current page in the contents, callouts); the black background is
-   shared. --rain / --rain-head colour the masthead rain. */
+   R blue, Go cyan, Rust salmon and C++ blue. Only accents change (links,
+   chapter kicker, current page in the contents, callouts); the black
+   background is shared. --rain / --rain-head colour the masthead rain. */
 body.lang-julia { --accent:#b48ad6; --accent-2:#1e1726; --rain:#8a52c4; --rain-head:#e2ccf7; }
 body.lang-zig { --accent:#ff8a3d; --accent-2:#25170e; --rain:#ff7a1f; --rain-head:#ffe3cf; }
 body.lang-python { --accent:#7fb3f0; --accent-2:#121b28; --rain:#4b8bbe; --rain-head:#dbeafe; }
+body.lang-r { --accent:#7fb0e8; --accent-2:#111a26; --rain:#276dc3; --rain-head:#d9e8fb; }
 body.lang-typescript { --accent:#6aa6f0; --accent-2:#101b2b; --rain:#3178c6; --rain-head:#dbeafe; }
 body.lang-go { --accent:#4cc9f0; --accent-2:#0e2027; --rain:#00add8; --rain-head:#d7f4ff; }
 body.lang-rust { --accent:#e6a17d; --accent-2:#261813; --rain:#dea584; --rain-head:#fff0e8; }
@@ -792,7 +836,7 @@ end
 # One-line description of Jabr, shown in the masthead above the language tabs.
 const LEDE =
     "A self-contained matrix algebra library, implemented independently in " *
-    "Julia and Zig with Python, TypeScript/JavaScript, Go, Rust and C++ bindings."
+    "Julia and Zig with Python, R, TypeScript/JavaScript, Go, Rust and C++ bindings."
 
 function render_mast(page)
     return """
@@ -1115,7 +1159,7 @@ $(extra)
 </div>
 <footer class="foot">
 $(render_pager(page))
-<div class="colophon"><span>Jabr — matrix algebra, implemented independently in Julia and Zig, with Python, TypeScript/JavaScript, Go, Rust and C++ bindings.</span><a href="$(edit_url)">View this page's source on GitHub ↗</a></div>
+<div class="colophon"><span>Jabr — matrix algebra, implemented independently in Julia and Zig, with Python, R, TypeScript/JavaScript, Go, Rust and C++ bindings.</span><a href="$(edit_url)">View this page's source on GitHub ↗</a></div>
 </footer>
 $(RAIN_JS)
 $(RAIL_JS)

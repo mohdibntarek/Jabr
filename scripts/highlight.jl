@@ -3,9 +3,9 @@
 #
 # `highlight_code_blocks(html)` rewrites every
 # `<pre><code class="language-L">…</code></pre>` emitted by the Markdown stdlib
-# for a supported language L (julia, zig, go, rust, cpp, python, sh/bash/shell,
-# toml) into tokens wrapped in `<span class="hl-…">`. Other blocks are left
-# untouched.
+# for a supported language L (julia, zig, go, rust, cpp, python, r,
+# sh/bash/shell, toml) into tokens wrapped in `<span class="hl-…">`. Other
+# blocks are left untouched.
 
 const _JULIA_KEYWORDS = Set(split("""
     abstract baremodule begin break catch const continue do else elseif end
@@ -71,6 +71,10 @@ const _CPP_KEYWORDS = Set(split("""
     register reinterpret_cast return short signed sizeof static static_assert
     static_cast struct switch template this throw true try typedef typeid
     typename union unsigned using virtual void volatile while"""))
+
+const _R_KEYWORDS = Set(split("""
+    break else FALSE for function if in Inf NA NaN next NULL repeat return TRUE
+    while library require"""))
 
 const _SH_KEYWORDS = Set(split("""
     case do done elif else esac export fi for function if in then until while"""))
@@ -146,6 +150,14 @@ const _RULES = Dict{String,Vector{Tuple{Union{Nothing,String},Regex}}}(
             r"\b(?:0x[0-9a-fA-F_]+|0b[01_]+|0o[0-7_]+|\d[\d_]*(?:\.\d+)?(?:[eE][+-]?\d+)?n?)\b",
         ),
         ("ident", r"\$?[A-Za-z_][A-Za-z0-9_$]*"),
+    ],
+    "r" => [
+        ("comment", r"#[^\n]*"),
+        ("string", r"\"(?:\\.|[^\"\\])*\""),
+        ("string", r"'(?:\\.|[^'\\])*'"),
+        ("string", r"`[^`]*`"),
+        ("number", r"\b(?:0x[0-9a-fA-F]+|\d[\d_]*(?:\.\d+)?(?:[eE][+-]?\d+)?L?)\b"),
+        ("ident", r"[A-Za-z.][A-Za-z0-9._]*"),
     ],
     "sh" => [
         ("comment", r"(?<![^\s])#[^\n]*"),
@@ -225,6 +237,10 @@ function _ident_class(lang, word, rest)
     elseif lang in ("typescript", "ts", "javascript", "js", "mjs", "cjs", "jsx", "tsx")
         word in _TS_KEYWORDS && return "keyword"
         word in _TS_BUILTINS && return "builtin"
+        _typelike(word) && return "type"
+        startswith(rest, "(") && return "fn"
+    elseif lang == "r"
+        word in _R_KEYWORDS && return "keyword"
         _typelike(word) && return "type"
         startswith(rest, "(") && return "fn"
     elseif lang in ("sh", "bash", "shell", "console")

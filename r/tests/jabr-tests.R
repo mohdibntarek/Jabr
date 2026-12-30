@@ -1,0 +1,574 @@
+# Copyright (c) 2026 Mohamed Tarek. MIT License (see LICENSE).
+# R test suite (no testthat dependency) run by R CMD check.
+library(jabr)
+
+same <- function(a, b, tolerance = 1e-9) {
+  if (xor(is.null(dim(a)), is.null(dim(b)))) {
+    a <- as.vector(a)
+    b <- as.vector(b)
+  }
+  isTRUE(all.equal(unname(a), unname(b),
+    tolerance = tolerance, check.attributes = FALSE
+  ))
+}
+ref_mul <- function(A, B) {
+  m <- nrow(A)
+  k <- ncol(A)
+  n <- ncol(B)
+  stopifnot(k == nrow(B))
+  out <- if (is.complex(A) || is.complex(B)) {
+    matrix(complex(length.out = m * n), m, n)
+  } else {
+    matrix(numeric(m * n), m, n)
+  }
+  for (i in seq_len(m)) {
+    for (j in seq_len(n)) {
+      out[i, j] <- sum(A[i, ] * B[, j])
+    }
+  }
+  out
+}
+ref_t <- function(A) {
+  out <- matrix(A[1], nrow = ncol(A), ncol = nrow(A))
+  for (i in seq_len(nrow(A))) {
+    for (j in seq_len(ncol(A))) out[j, i] <- A[i, j]
+  }
+  out
+}
+ref_adj <- function(A) {
+  out <- ref_t(A)
+  if (is.complex(out)) out <- Conj(out)
+  out
+}
+ref_identity <- function(n, complex = FALSE) {
+  out <- if (complex) {
+    matrix(complex(length.out = n * n), n, n)
+  } else {
+    matrix(numeric(n * n), n, n)
+  }
+  if (n > 0L) {
+    one <- if (complex) 1 + 0i else 1
+    for (i in seq_len(n)) out[i, i] <- one
+  }
+  out
+}
+check <- function(name, condition) {
+  if (!isTRUE(condition)) {
+    stop(sprintf("jabr test failed: %s", name), call. = FALSE)
+  }
+}
+
+check("abi version", jabr_version() == 3L)
+check("types available", jabr_has_type("f64") && jabr_has_type("c64"))
+check("workspace", {
+  ws <- jabr_workspace("double", max_threads = 2L)
+  inherits(ws, "jabr_workspace") && jabr_workspace_max_threads(ws) == 2L
+})
+check("threads option", {
+  old <- jabr_get_num_threads()
+  jabr_set_num_threads(2L)
+  ok <- jabr_get_num_threads() == 2L
+  jabr_set_num_threads(old)
+  ok
+})
+
+# ---- Multiplication and norms --------------------------------------------
+A <- matrix(c(1, 2, 3, 4, 5, 6), 2, byrow = TRUE)
+B <- matrix(c(1, 0, 0, 1, 1, 1), 3, byrow = TRUE)
+check("matrix product", same(jabr_mul(A, B), ref_mul(A, B)))
+check("vector products", {
+  v <- c(1, 2, 3)
+  w <- c(4, 5, 6)
+  same(jabr_mul(v, w), matrix(32, 1, 1)) &&
+    same(jabr_mul(A, v), ref_mul(A, matrix(v, ncol = 1))) &&
+    same(jabr_mul(w, B), ref_mul(matrix(w, nrow = 1), B))
+})
+check("outer", same(
+  jabr_outer(c(1, 2), c(3, 4)),
+  matrix(c(3, 6, 4, 8), 2, 2)
+))
+check("norms", {
+  M <- matrix(c(1, 2, 3, 4), 2, 2)
+  isTRUE(all.equal(jabr_norm(c(3, 4)), 5)) &&
+    isTRUE(all.equal(jabr_norm(M, "F"), sqrt(30))) &&
+    isTRUE(all.equal(jabr_norm(M, "O"), 7)) &&
+    isTRUE(all.equal(jabr_norm(M, "I"), 6)) &&
+    isTRUE(all.equal(jabr_norm(M, "M"), 4))
+})
+
+# ---- BLAS level 3 ---------------------------------------------------------
+set.seed(123)
+X <- matrix(rnorm(24), 4, 6)
+Y <- matrix(rnorm(24), 6, 4)
+C0 <- matrix(rnorm(16), 4, 4)
+check("gemm", same(jabr_gemm(X, Y), ref_mul(X, Y)))
+check(
+  "gemm alpha beta C",
+  same(
+    jabr_gemm(X, Y, alpha = 2, beta = 3, C = C0),
+    2 * ref_mul(X, Y) + 3 * C0
+  )
+)
+check(
+  "gemm trans",
+  same(
+    jabr_gemm(X, Y, trans_a = "T", trans_b = "T"),
+    ref_mul(ref_t(X), ref_t(Y))
+  )
+)
+check("gemmt", {
+  P <- ref_mul(X, ref_t(X))
+  C <- matrix(5, 4, 4)
+  got <- jabr_gemmt(X, ref_t(X), beta = 1, uplo = "L", C = C)
+  want <- matrix(5, 4, 4)
+  want[lower.tri(want, diag = TRUE)] <- (P + 5)[lower.tri(P, diag = TRUE)]
+  same(got, want)
+})
+check("syrk", {
+  got <- jabr_syrk(X, uplo = "L")
+  want <- ref_mul(X, ref_t(X))
+  want[upper.tri(want)] <- 0
+  same(got, want)
+})
+check("syrk transposed", {
+  got <- jabr_syrk(X, trans = "T", uplo = "U")
+  want <- ref_mul(ref_t(X), X)
+  want[lower.tri(want)] <- 0
+  same(got, want)
+})
+check("syr2k", {
+  Y2 <- matrix(rnorm(24), 4, 6)
+  got <- jabr_syr2k(X, Y2, uplo = "L")
+  want <- ref_mul(X, ref_t(Y2)) + ref_mul(Y2, ref_t(X))
+  want[upper.tri(want)] <- 0
+  same(got, want)
+})
+check("symm", {
+  S <- matrix(rnorm(16), 4, 4)
+  S <- S + ref_t(S)
+  Z <- matrix(rnorm(12), 4, 3)
+  same(jabr_symm(S, Z), ref_mul(S, Z)) &&
+    same(jabr_symm(S, ref_t(Z), side = "R"), ref_mul(ref_t(Z), S))
+})
+check("trmm trsm", {
+  T <- matrix(rnorm(16), 4, 4)
+  T[upper.tri(T)] <- 0
+  for (i in 1:4) T[i, i] <- T[i, i] + 4
+  Z <- matrix(rnorm(12), 4, 3)
+  same(jabr_trmm(T, Z, uplo = "L"), ref_mul(T, Z)) &&
+    same(jabr_trsm(T, jabr_trmm(T, Z, uplo = "L"), uplo = "L"), Z) &&
+    same(
+      jabr_trmm(T, ref_t(Z), side = "R", uplo = "L"),
+      ref_mul(ref_t(Z), T)
+    )
+})
+
+# ---- BLAS levels 1 and 2 --------------------------------------------------
+x <- c(1, -2, 3, 0.5)
+y <- c(4, 5, -6, 7)
+check("dot", isTRUE(all.equal(jabr_dot(x, y), sum(x * y))))
+check("dotc", isTRUE(all.equal(
+  jabr_dotc(c(1 + 1i, 2), c(3, 4 - 1i)),
+  sum(Conj(c(1 + 1i, 2)) * c(3, 4 - 1i))
+)))
+check("norms level 1", isTRUE(all.equal(jabr_nrm2(x), sqrt(sum(x^2)))) &&
+  isTRUE(all.equal(jabr_asum(x), sum(abs(x)))) &&
+  jabr_iamax(x) == which.max(abs(x)))
+check("axpy scal", same(jabr_axpy(2, x, y), 2 * x + y) &&
+  same(jabr_scal(2, x), 2 * x) &&
+  same(jabr_axpby(2, x, 3, y), 2 * x + 3 * y))
+check("swap rot", {
+  s <- jabr_swap(x, y)
+  r <- jabr_rot(x, y, 0.6, 0.8)
+  isTRUE(all.equal(s$x, y)) && isTRUE(all.equal(s$y, x)) &&
+    isTRUE(all.equal(r$x, 0.6 * x + 0.8 * y)) &&
+    isTRUE(all.equal(r$y, 0.6 * y - 0.8 * x))
+})
+check("ger syr syr2", {
+  ref_outer <- function(a, b) {
+    out <- matrix(0, length(a), length(b))
+    for (i in seq_along(a)) for (j in seq_along(b)) out[i, j] <- a[i] * b[j]
+    out
+  }
+  G <- jabr_ger(matrix(0, 4, 3), x, y[1:3])
+  S0 <- matrix(0, 4, 4)
+  S <- jabr_syr(S0, x, uplo = "U")
+  S2 <- jabr_syr2(S0, x, y, uplo = "L")
+  want_s <- ref_outer(x, x)
+  want_s[lower.tri(want_s)] <- 0
+  want_s2 <- ref_outer(x, y) + ref_outer(y, x)
+  want_s2[upper.tri(want_s2)] <- 0
+  same(G, ref_outer(x, y[1:3])) && same(S, want_s) && same(S2, want_s2)
+})
+check("gemv", {
+  X <- matrix(rnorm(12), 3, 4)
+  z <- rnorm(4)
+  same(jabr_gemv(X, z), ref_mul(X, matrix(z, ncol = 1))) &&
+    same(
+      jabr_gemv(X, c(1, 2, 3), trans = "T"),
+      ref_mul(ref_t(X), matrix(c(1, 2, 3), ncol = 1))
+    )
+})
+check("symv", {
+  S <- matrix(rnorm(9), 3, 3)
+  S <- S + ref_t(S)
+  same(
+    jabr_symv(S, c(1, 2, 3)),
+    ref_mul(S, matrix(c(1, 2, 3), ncol = 1))
+  )
+})
+check("trmv trsv", {
+  T <- matrix(rnorm(9), 3, 3)
+  T[upper.tri(T)] <- 0
+  for (i in 1:3) T[i, i] <- T[i, i] + 3
+  v <- c(1, 2, 3)
+  y <- as.numeric(jabr_trmv(T, v, uplo = "L"))
+  same(y, ref_mul(T, matrix(v, ncol = 1))) &&
+    same(jabr_trsv(T, y, uplo = "L"), v)
+})
+check("packed symmetric", {
+  ap <- c(4, 1, 3)
+  S <- matrix(c(4, 1, 1, 3), 2)
+  same(
+    jabr_spmv(ap, 2, c(1, 1), uplo = "L"),
+    as.numeric(ref_mul(S, matrix(c(1, 1), ncol = 1)))
+  ) &&
+    isTRUE(all.equal(
+      jabr_spr(numeric(3), 2, c(1, 2), uplo = "L"),
+      c(1, 2, 4)
+    ))
+})
+check("packed triangular", {
+  ap <- c(2, 1, 3)
+  L <- matrix(c(2, 1, 0, 3), 2)
+  same(
+    jabr_tpmv(ap, 2, c(1, 1), uplo = "L"),
+    as.numeric(ref_mul(L, matrix(c(1, 1), ncol = 1)))
+  ) &&
+    same(jabr_tpsv(ap, 2, c(2, 4), uplo = "L"), c(1, 1))
+})
+check("band gemv", {
+  ab <- matrix(c(0, 1, 3, 2, 4, 6, 5, 7, 0), 3, 3)
+  Amat <- matrix(c(1, 3, 0, 2, 4, 6, 0, 5, 7), 3, 3)
+  same(
+    jabr_gbmv(ab, 3, 1, 1, c(1, 1, 1)),
+    as.numeric(ref_mul(Amat, matrix(c(1, 1, 1), ncol = 1)))
+  )
+})
+
+# ---- Solves, inverses and determinants -----------------------------------
+M <- matrix(c(4, 1, 1, 3), 2)
+b <- c(1, 2)
+check("ldiv", {
+  sol <- jabr_ldiv(M, b)
+  same(ref_mul(M, matrix(sol, ncol = 1)), matrix(b, ncol = 1))
+})
+check("ldiv matrix rhs", {
+  B <- matrix(c(1, 2, 3, 4), 2, 2)
+  sol <- jabr_ldiv(M, B)
+  same(ref_mul(M, sol), B)
+})
+check("ldiv pos", {
+  sol <- jabr_ldiv(M, b, assume_a = "pos")
+  same(ref_mul(M, matrix(sol, ncol = 1)), matrix(b, ncol = 1))
+})
+check("rdiv", {
+  B <- matrix(c(1, 2, 3, 4), 2, 2)
+  sol <- jabr_rdiv(B, M)
+  same(ref_mul(sol, M), B)
+})
+check("inverse", {
+  inv <- jabr_inv(M)
+  same(ref_mul(M, inv), ref_identity(2)) &&
+    same(ref_mul(inv, M), ref_identity(2))
+})
+check("det and logabsdet", {
+  isTRUE(all.equal(jabr_det(M), 11)) &&
+    isTRUE(all.equal(jabr_det(jabr_lu(M)), 11)) &&
+    isTRUE(all.equal(jabr_logdet(jabr_cholesky(M)), log(11))) &&
+    isTRUE(all.equal(jabr_logabsdet(M)$logabsdet, log(11))) &&
+    isTRUE(all.equal(jabr_logabsdet(M)$sign, 1))
+})
+check("factor solve", {
+  F <- jabr_lu(M)
+  same(jabr_ldiv(F, b), jabr_ldiv(M, b))
+})
+
+# ---- Factorizations -------------------------------------------------------
+for (kind in c("lu", "qr", "lq", "chol", "ldlt")) {
+  F <- switch(kind,
+    lu = jabr_lu(M),
+    qr = jabr_qr(M, pivot = TRUE),
+    lq = jabr_lq(M),
+    chol = jabr_cholesky(M),
+    ldlt = jabr_ldlt(M)
+  )
+  check(paste("factor reconstruct", kind), same(jabr_reconstruct(F), M))
+  check(paste("factor solve", kind), {
+    sol <- jabr_ldiv(F, b)
+    same(ref_mul(M, matrix(sol, ncol = 1)), matrix(b, ncol = 1))
+  })
+  check(paste("factor determinant", kind), isTRUE(all.equal(jabr_det(F), 11)))
+  check(paste("factor success", kind), jabr_issuccess(F))
+}
+check("LU pivoted", {
+  set.seed(7)
+  A <- matrix(rnorm(36), 6, 6)
+  A[1, ] <- A[1, ] * 1e-4
+  F <- jabr_lu(A)
+  same(A[F$p, , drop = FALSE], ref_mul(F$L, F$U)) &&
+    same(jabr_reconstruct(F), A) && {
+    bb <- rep(1, 6)
+    same(
+      ref_mul(A, matrix(jabr_ldiv(F, bb), ncol = 1)),
+      matrix(bb, ncol = 1)
+    )
+  }
+})
+check("QR rectangular least squares", {
+  set.seed(8)
+  A <- matrix(rnorm(30), 6, 5)
+  bb <- rnorm(6)
+  Fq <- jabr_qr(A, pivot = TRUE)
+  x <- jabr_ldiv(Fq, bb)
+  same(jabr_reconstruct(Fq), A) &&
+    same(
+      ref_mul(ref_t(A), ref_mul(A, matrix(x, ncol = 1)) -
+        matrix(bb, ncol = 1)), matrix(0, 5, 1),
+      tolerance = 1e-8
+    ) &&
+    same(ref_mul(Fq$Q, Fq$R), A[, Fq$p, drop = FALSE])
+})
+check("LQ wide minimum norm", {
+  set.seed(9)
+  A <- matrix(rnorm(15), 3, 5)
+  bb <- rnorm(3)
+  F <- jabr_lq(A)
+  x <- jabr_ldiv(F, bb)
+  same(jabr_reconstruct(F), A) &&
+    same(ref_mul(A, matrix(x, ncol = 1)), matrix(bb, ncol = 1),
+      tolerance = 1e-8
+    )
+})
+check("LDLT unpivoted", {
+  A <- matrix(c(4, 1, 0, 1, 4, 1, 0, 1, 4), 3)
+  F <- jabr_ldlt(A, pivot = FALSE)
+  all(F$p == 1:3) && !any(F$block2) && same(jabr_reconstruct(F), A) &&
+    same(
+      ref_mul(A, matrix(jabr_ldiv(F, c(1, 2, 3)), ncol = 1)),
+      matrix(c(1, 2, 3), ncol = 1)
+    )
+})
+check("LDLT 2x2 block", {
+  A <- matrix(c(0, 1, 0, 1, 0, 0, 0, 0, 1), 3)
+  F <- jabr_ldlt(A, pivot = TRUE)
+  any(F$block2) && same(jabr_reconstruct(F), A) &&
+    same(
+      ref_mul(A, matrix(jabr_ldiv(F, c(1, 2, 3)), ncol = 1)),
+      matrix(c(1, 2, 3), ncol = 1)
+    )
+})
+check("check=false reports info", {
+  S <- matrix(c(1, 2, 2, 4), 2)
+  F <- jabr_lu(S, check = FALSE)
+  !jabr_issuccess(F) && F$info == 2L
+})
+check("singular ldiv errors", {
+  S <- matrix(c(1, 2, 2, 4), 2)
+  inherits(try(jabr_ldiv(S, c(1, 2)), silent = TRUE), "try-error")
+})
+check("non-positive Cholesky errors", {
+  S <- matrix(c(1, 2, 2, 1), 2)
+  inherits(try(jabr_cholesky(S), silent = TRUE), "try-error")
+})
+
+# ---- Complex --------------------------------------------------------------
+Z <- matrix(c(2 + 0i, 1 + 1i, 1 - 1i, 3 + 0i), 2)
+zb <- c(1 + 0i, 0 + 1i)
+check("complex matmul", same(jabr_mul(Z, Z), ref_mul(Z, Z)))
+check("complex ldiv", {
+  z <- jabr_ldiv(Z, zb)
+  same(ref_mul(Z, matrix(z, ncol = 1)), matrix(zb, ncol = 1))
+})
+check("complex det", isTRUE(all.equal(jabr_det(Z), 4 + 0i)))
+check("complex chol", {
+  L <- jabr_cholesky(Z)$L
+  same(ref_mul(L, ref_adj(L)), Z)
+})
+check("complex qr", {
+  F <- jabr_qr(Z)
+  same(ref_mul(F$Q, F$R), Z)
+})
+check("complex lq", {
+  F <- jabr_lq(Z)
+  same(ref_mul(F$L, F$Q), Z)
+})
+check("complex hermitian blas", {
+  S <- Z
+  v <- c(1 + 1i, 2 - 1i)
+  same(jabr_symv(S, v), as.vector(ref_mul(S, matrix(v, ncol = 1)))) &&
+    same(
+      jabr_gemv(S, v, trans = "C"),
+      as.vector(ref_mul(ref_adj(S), matrix(v, ncol = 1)))
+    )
+})
+
+# ---- NumPy-style API ------------------------------------------------------
+check("numpy matmul and dot", {
+  An <- matrix(c(1, 2, 3, 4, 5, 6), 2, byrow = TRUE)
+  Bn <- matrix(c(1, 0, 0, 1, 1, 1), 3, byrow = TRUE)
+  v <- c(2, 3, 4)
+  same(jabr_numpy$matmul(An, Bn), ref_mul(An, Bn)) &&
+    same(jabr_matmul(An, Bn), ref_mul(An, Bn)) &&
+    isTRUE(all.equal(jabr_numpy$matmul(c(1, 2), c(3, 4)), 11)) &&
+    same(
+      jabr_numpy$matmul(v, Bn),
+      as.vector(ref_mul(matrix(v, nrow = 1L), Bn))
+    ) &&
+    same(
+      jabr_numpy$matmul(An, v),
+      as.vector(ref_mul(An, matrix(v, ncol = 1L)))
+    ) &&
+    same(jabr_numpy$dot(An, Bn), ref_mul(An, Bn)) &&
+    same(
+      jabr_numpy$dot(v, Bn),
+      as.vector(ref_mul(matrix(v, nrow = 1L), Bn))
+    )
+})
+check("numpy vdot inner outer trace cross", {
+  An <- matrix(c(1, 2, 3, 4, 5, 6), 2, byrow = TRUE)
+  z1 <- matrix(c(1 + 1i, 2 + 0i), 1, 2)
+  z2 <- matrix(c(3 + 0i, 4 - 1i), 1, 2)
+  flat1 <- c(1 + 1i, 2 + 0i)
+  flat2 <- c(3 + 0i, 4 - 1i)
+  M3 <- matrix(c(1, 2, 3, 4, 5, 6, 7, 8, 9), 3, 3, byrow = TRUE)
+  Mmat <- matrix(rnorm(12), 4, 3)
+  isTRUE(all.equal(jabr_numpy$vdot(z1, z2), sum(Conj(flat1) * flat2))) &&
+    isTRUE(all.equal(jabr_numpy$inner(c(1, 2), c(3, 4)), 11)) &&
+    same(jabr_numpy$inner(An, Mmat), ref_mul(An, ref_t(Mmat))) &&
+    same(
+      jabr_numpy$outer(c(1, 2), c(3, 4)),
+      matrix(c(3, 6, 4, 8), 2, 2)
+    ) &&
+    isTRUE(all.equal(jabr_numpy$trace(M3), 1 + 5 + 9)) &&
+    isTRUE(all.equal(jabr_numpy$trace(M3, offset = 1L), 2 + 6)) &&
+    same(jabr_numpy$cross(c(1, 0, 0), c(0, 1, 0)), c(0, 0, 1))
+})
+check("numpy norm", {
+  v <- c(3, 4)
+  Mn <- matrix(c(1, 2, 3, 4), 2, 2)
+  isTRUE(all.equal(jabr_numpy$norm(v), 5)) &&
+    isTRUE(all.equal(jabr_numpy$norm(v, ord = 1), 7)) &&
+    isTRUE(all.equal(jabr_numpy$norm(v, ord = Inf), 4)) &&
+    isTRUE(all.equal(jabr_norm(v, ord = 1), 7)) &&
+    isTRUE(all.equal(jabr_numpy$norm(Mn, ord = "fro"), sqrt(30))) &&
+    isTRUE(all.equal(jabr_numpy$norm(Mn, ord = 1), 7)) &&
+    isTRUE(all.equal(jabr_numpy$norm(Mn, ord = Inf), 6)) &&
+    same(jabr_numpy$norm(Mn, axis = 0), c(sqrt(5), 5)) &&
+    same(jabr_numpy$norm(Mn, axis = 1), c(sqrt(10), sqrt(20)))
+})
+check("numpy constructors", {
+  same(jabr_numpy$eye(2), ref_identity(2)) &&
+    same(jabr_identity(3), ref_identity(3)) &&
+    same(
+      jabr_numpy$array(matrix(c(1, 2, 3, 4), 2)),
+      matrix(c(1, 2, 3, 4), 2)
+    ) &&
+    same(
+      jabr_array(matrix(c(1, 2, 3, 4), 2)),
+      matrix(c(1, 2, 3, 4), 2)
+    )
+})
+check("numpy solve inv det", {
+  Mn <- matrix(c(4, 1, 1, 3), 2)
+  bn <- c(1, 2)
+  sol <- jabr_numpy$solve(Mn, bn)
+  sol2 <- jabr_solve(Mn, bn)
+  inv <- jabr_numpy$inv(Mn)
+  same(ref_mul(Mn, matrix(sol, ncol = 1)), matrix(bn, ncol = 1)) &&
+    same(sol, sol2) &&
+    same(ref_mul(Mn, inv), ref_identity(2)) &&
+    isTRUE(all.equal(jabr_numpy$det(Mn), 11)) &&
+    isTRUE(all.equal(jabr_slogdet(Mn)$logabsdet, log(11)))
+})
+check("numpy factorizations", {
+  An <- matrix(c(1, 2, 3, 4, 5, 6), 2, byrow = TRUE)
+  M2 <- matrix(c(4, 1, 1, 3), 2)
+  L <- jabr_numpy$cholesky(M2)
+  same(ref_mul(L, ref_adj(L)), M2) && {
+    Q <- jabr_numpy$qr(An)
+    same(ref_mul(Q$Q, Q$R), An)
+  } && {
+    Mrect <- matrix(rnorm(12), 4, 3)
+    Q <- jabr_numpy$qr(Mrect, mode = "complete")
+    identical(dim(Q$Q), c(4L, 4L)) &&
+      identical(dim(Q$R), c(4L, 3L)) &&
+      same(ref_mul(Q$Q, Q$R), Mrect) &&
+      same(jabr_numpy$qr(Mrect, mode = "r"), Q$R[1:3, , drop = FALSE])
+  } && {
+    LU <- jabr_numpy$lu(M2)
+    same(ref_mul(ref_mul(LU$P, LU$L), LU$U), M2)
+  } && {
+    LQ <- jabr_numpy$lq(An)
+    same(ref_mul(LQ$L, LQ$Q), An)
+  } && {
+    LD <- jabr_numpy$ldlt(M2)
+    same(
+      ref_mul(ref_mul(LD$L, LD$D), ref_t(LD$L)),
+      M2[LD$p, LD$p, drop = FALSE]
+    )
+  }
+})
+check("numpy matrix_power multi_dot", {
+  An <- matrix(c(1, 2, 3, 4, 5, 6), 2, byrow = TRUE)
+  Bn <- matrix(c(1, 0, 0, 1, 1, 1), 3, byrow = TRUE)
+  Mn <- matrix(c(4, 1, 1, 3), 2)
+  same(jabr_numpy$matrix_power(Mn, 2L), ref_mul(Mn, Mn)) &&
+    same(jabr_numpy$matrix_power(Mn, 0L), ref_identity(2)) &&
+    same(ref_mul(Mn, jabr_numpy$matrix_power(Mn, -1L)), ref_identity(2)) &&
+    same(jabr_multi_dot(list(An, Bn)), ref_mul(An, Bn))
+})
+
+# ---- Errors and edge cases -----------------------------------------------
+check("dimension mismatch errors", {
+  inherits(
+    try(jabr_gemm(matrix(1, 2, 3), matrix(1, 4, 5)), silent = TRUE),
+    "try-error"
+  ) &&
+    inherits(
+      try(jabr_gemv(matrix(1, 2, 3), c(1, 2)), silent = TRUE),
+      "try-error"
+    )
+})
+check("empty matrices", {
+  E <- matrix(numeric(0), 0, 0)
+  isTRUE(all.equal(jabr_det(E), 1)) &&
+    identical(dim(jabr_gemm(E, E)), c(0L, 0L)) &&
+    identical(dim(jabr_qr(E)$Q), c(0L, 0L))
+})
+check("integer and logical inputs", {
+  I <- matrix(1:4, 2)
+  same(jabr_gemm(I, I), ref_mul(I, I)) &&
+    same(
+      jabr_gemm(matrix(c(TRUE, FALSE, FALSE, TRUE), 2), I),
+      ref_mul(ref_identity(2), I)
+    )
+})
+check("complex scalar promotion", {
+  same(jabr_gemm(M, ref_identity(2), alpha = 1i), 1i * M)
+})
+check("workspace type check", {
+  wc <- jabr_workspace("complex")
+  inherits(try(jabr_gemm(M, M, workspace = wc), silent = TRUE), "try-error")
+})
+check("bad options", {
+  inherits(try(jabr_gemm(M, M, trans_a = "Z"), silent = TRUE), "try-error") &&
+    inherits(try(jabr_gemm(M, M, threads = 0), silent = TRUE), "try-error")
+})
+check("rotg and rotmg", {
+  rg <- jabr_rotg(3, 4)
+  isTRUE(all.equal(rg$r, 5)) &&
+    isTRUE(all.equal(rg$c, 3 / 5)) &&
+    isTRUE(all.equal(rg$s, 4 / 5)) &&
+    length(jabr_rotmg(1, 1, 1, 1)$param) == 5L
+})

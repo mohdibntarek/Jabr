@@ -1,0 +1,5 @@
+#!/bin/sh
+# Copyright (c) 2026 Mohamed Tarek. MIT License (see LICENSE).
+# On Windows Rtools provides a POSIX shell; reuse the same configure logic so
+# Zig builds libjabr for the native target automatically there too.
+exec sh ./configure
