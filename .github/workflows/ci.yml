@@ -98,6 +98,8 @@ jobs:
               case "$file" in
                 docs/*|*.md|LICENSE|scripts/build_docs.jl|scripts/check_docs.jl|scripts/highlight.jl|.github/workflows/docs*.yml)
                   ;; # docs only: covered by docs.yml
+                .github/workflows/format*.yml|.github/workflows/JET*.yml|.JuliaFormatter.toml)
+                  ;; # formatting/JET only: covered by their own workflows
                 benchmark/*)
                   ;; # benchmark harnesses: run manually, never in CI
                 src/factorizations.jl|src/factorization_kernels.jl|test/factorizations.jl|native/src/factorizations.zig|native/src/factor_ops.zig)
@@ -349,7 +351,7 @@ jobs:
       matrix:
         # The matrix context is not available in a job-level `if`, so
         # dense-factorization-only changes narrow the matrix itself.
-        group: ${{ fromJSON(needs.changes.outputs.dense_only == 'true' && '["factorizations"]' || '["core", "factorizations", "blas", "triangular-real", "triangular-complex", "structured-real", "structured-complex"]') }}
+        group: ${{ fromJSON(needs.changes.outputs.dense_only == 'true' && '["factorizations"]' || '["core", "factorizations", "blas", "triangular-real", "triangular-complex", "structured-real", "structured-complex", "aqua"]') }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:

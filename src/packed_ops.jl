@@ -18,11 +18,18 @@ Base.IndexStyle(::Type{<:AbstractPackedMatrix}) = IndexCartesian()
 
 The packed elements of `P` (a view of its memory, `packedlength(P.n)` long).
 """
-storage(P::AbstractPackedMatrix) = view(P.mem, P.offset+1:P.offset+packedlength(P.n))
+function storage(P::AbstractPackedMatrix)
+    return view(P.mem, (P.offset + 1):(P.offset + packedlength(P.n)))
+end
 Base.dataids(P::AbstractPackedMatrix) = Base.dataids(P.mem)
 
-_checksquare_pk(A) = (size(A, 1) == size(A, 2) ||
-    throw(DimensionMismatch("matrix is not square: dimensions are $(size(A))")); size(A, 1))
+function _checksquare_pk(A)
+    return (
+        size(A, 1) == size(A, 2) ||
+            throw(DimensionMismatch("matrix is not square: dimensions are $(size(A))"));
+        size(A, 1)
+    )
+end
 
 @inline _pk_stored(P::AbstractPackedMatrix, i::Int, j::Int) = P.upper ? i <= j : i >= j
 
@@ -31,7 +38,7 @@ _checksquare_pk(A) = (size(A, 1) == size(A, 2) ||
     r, c, u = L === ColMajor ? (i, j, P.upper) : (j, i, !P.upper)
     return u ? r + ((c * (c - 1)) >> 1) : r + (((c - 1) * (2 * P.n - c)) >> 1)
 end
-@inline _pk_load(P, i, j) = @inbounds P.mem[P.offset+_pk_index(P, i, j)]
+@inline _pk_load(P, i, j) = @inbounds P.mem[P.offset + _pk_index(P, i, j)]
 
 Base.@propagate_inbounds function Base.getindex(P::AbstractPackedSymmetric, i::Int, j::Int)
     @boundscheck checkbounds(P, i, j)
@@ -42,7 +49,9 @@ Base.@propagate_inbounds function Base.getindex(P::AbstractPackedHermitian, i::I
     i == j && return _realpart_pk(_pk_load(P, i, i))
     return _pk_stored(P, i, j) ? _pk_load(P, i, j) : conj(_pk_load(P, j, i))
 end
-Base.@propagate_inbounds function Base.getindex(P::AbstractPackedTriangular{T}, i::Int, j::Int) where {T}
+Base.@propagate_inbounds function Base.getindex(
+    P::AbstractPackedTriangular{T}, i::Int, j::Int
+) where {T}
     @boundscheck checkbounds(P, i, j)
     i == j && P.unit && return oneunit(T)
     return _pk_stored(P, i, j) ? _pk_load(P, i, j) : zero(T)
@@ -53,29 +62,51 @@ _realpart_pk(x) = x
 Base.@propagate_inbounds function Base.setindex!(P::AbstractPackedMatrix, v, i::Int, j::Int)
     @boundscheck checkbounds(P, i, j)
     if !_pk_stored(P, i, j) || (P isa AbstractPackedTriangular && P.unit && i == j)
-        throw(ArgumentError("cannot set index ($i, $j) outside the stored triangle of a $(nameof(typeof(P)))"))
+        throw(
+            ArgumentError(
+                "cannot set index ($i, $j) outside the stored triangle of a $(nameof(typeof(P)))",
+            ),
+        )
     end
-    @inbounds P.mem[P.offset+_pk_index(P, i, j)] = v
+    @inbounds P.mem[P.offset + _pk_index(P, i, j)] = v
     return P
 end
 
 function _pack!(P::AbstractPackedMatrix, A::AbstractMatrix)
-    size(A) == size(P) || throw(DimensionMismatch("cannot pack a $(size(A)) matrix into $(size(P))"))
+    size(A) == size(P) ||
+        throw(DimensionMismatch("cannot pack a $(size(A)) matrix into $(size(P))"))
     n = P.n
     @inbounds for j in 1:n, i in (P.upper ? (1:j) : (j:n))
-        P.mem[P.offset+_pk_index(P, i, j)] = A[i, j]
+        P.mem[P.offset + _pk_index(P, i, j)] = A[i, j]
     end
     return P
 end
 
-Base.copy(P::AbstractPackedMatrix{T,L}) where {T,L} =
-    _pk_wrap(P, L, copyto!(Memory{T}(undef, packedlength(P.n)), storage(P)), 0, P.n, P.upper,
-             P isa AbstractPackedTriangular && P.unit)
+function Base.copy(P::AbstractPackedMatrix{T,L}) where {T,L}
+    return _pk_wrap(
+        P,
+        L,
+        copyto!(Memory{T}(undef, packedlength(P.n)), storage(P)),
+        0,
+        P.n,
+        P.upper,
+        P isa AbstractPackedTriangular && P.unit,
+    )
+end
 
 # Row packing of triangle `u` == column packing of triangle `!u` of the
 # transpose, so the transpose is the same memory with both flipped.
-Base.transpose(P::AbstractPackedMatrix{T,L}) where {T,L} =
-    _pk_wrap(P, _flip(L), P.mem, P.offset, P.n, !P.upper, P isa AbstractPackedTriangular && P.unit)
+function Base.transpose(P::AbstractPackedMatrix{T,L}) where {T,L}
+    return _pk_wrap(
+        P,
+        _flip(L),
+        P.mem,
+        P.offset,
+        P.n,
+        !P.upper,
+        P isa AbstractPackedTriangular && P.unit,
+    )
+end
 Base.adjoint(P::AbstractPackedHermitian) = P
 Base.adjoint(P::AbstractPackedMatrix{<:Real}) = transpose(P)
 Base.adjoint(P::AbstractPackedMatrix) = conjview(transpose(P))
@@ -130,20 +161,27 @@ end
 function _pk_symm!(C::AbstractMatrix{T}, S, D::AbstractMatrix, a, b, left::Bool) where {T}
     P, cj = _pk_parts(S)
     n = P.n
-    (left ? size(C, 1) : size(C, 2)) == n && size(D) == size(C) ||
-        throw(DimensionMismatch("mul!: C is $(size(C)), the packed factor is $(size(P)), the dense factor is $(size(D))"))
+    (left ? size(C, 1) : size(C, 2)) == n && size(D) == size(C) || throw(
+        DimensionMismatch(
+            "mul!: C is $(size(C)), the packed factor is $(size(P)), the dense factor is $(size(D))",
+        ),
+    )
     AP, _, up, _, c, _ = _pk_args(P, cj)
     herm = P isa AbstractPackedHermitian
     Dm = _pk_dense(D)
     if _pk_zig(P)
         Cd = _output(C)
-        Cd !== nothing && Zig._spmm!(Cd, AP, n, up, herm, c, Dm, T(a), T(b), left) && return C
+        Cd !== nothing &&
+            Zig._spmm!(Cd, AP, n, up, herm, c, Dm, T(a), T(b), left) &&
+            return C
     end
     S12 = JuliaBlas12._Packed(AP, n, up)
     # Right side: rows r of C: rᵀ = a * Sᵀ * dᵀ, with Sᵀ = S and Hᵀ = conj(H).
     c2 = left ? c : xor(c, herm)
     for k in 1:(left ? size(C, 2) : size(C, 1))
-        JuliaBlas12.symv!(_Line(C, k, left), S12, n, up, herm, _Line(Dm, k, left), T(a), T(b), c2)
+        JuliaBlas12.symv!(
+            _Line(C, k, left), S12, n, up, herm, _Line(Dm, k, left), T(a), T(b), c2
+        )
     end
     return C
 end
@@ -152,12 +190,17 @@ end
 function _pk_trmm!(X::AbstractMatrix{T}, Tm, a, left::Bool, solve::Bool) where {T}
     P, cj = _pk_parts(Tm)
     n = P.n
-    (left ? size(X, 1) : size(X, 2)) == n ||
-        throw(DimensionMismatch("the packed triangular factor is $(size(P)), the other is $(size(X))"))
+    (left ? size(X, 1) : size(X, 2)) == n || throw(
+        DimensionMismatch(
+            "the packed triangular factor is $(size(P)), the other is $(size(X))"
+        ),
+    )
     AP, _, up, tr, c, unit = _pk_args(P, cj)
     if _pk_zig(P)
         Xd = _output(X)
-        Xd !== nothing && Zig._tpmm!(Xd, AP, n, up, tr, c, unit, T(a), left, solve) && return X
+        Xd !== nothing &&
+            Zig._tpmm!(Xd, AP, n, up, tr, c, unit, T(a), left, solve) &&
+            return X
     end
     S12 = JuliaBlas12._Packed(AP, n, up)
     t2 = left ? tr : !tr
@@ -202,20 +245,31 @@ Rank-1 update `P = α*x*xᵀ + P` (`PackedSymmetric`) or `P = α*x*xᴴ + P`
 (`α*x*yᴴ + conj(α)*y*xᴴ`), touching only the stored triangle (SPR/HPR/
 SPR2/HPR2 on the matrix's backend).
 """
-function rankupdate!(P::Union{AbstractPackedSymmetric{T},AbstractPackedHermitian{T}},
-                     x::AbstractVector, α::Number=true) where {T}
+function rankupdate!(
+    P::Union{AbstractPackedSymmetric{T},AbstractPackedHermitian{T}},
+    x::AbstractVector,
+    α::Number=true,
+) where {T}
     return _pk_rank!(P, x, nothing, α)
 end
-function rankupdate!(P::Union{AbstractPackedSymmetric{T},AbstractPackedHermitian{T}},
-                     x::AbstractVector, y::AbstractVector, α::Number=true) where {T}
+function rankupdate!(
+    P::Union{AbstractPackedSymmetric{T},AbstractPackedHermitian{T}},
+    x::AbstractVector,
+    y::AbstractVector,
+    α::Number=true,
+) where {T}
     return _pk_rank!(P, x, y, α)
 end
 
 function _pk_rank!(P::AbstractPackedMatrix{T}, x, y, α) where {T}
-    length(x) == P.n && (y === nothing || length(y) == P.n) ||
-        throw(DimensionMismatch("rankupdate!: P is $(size(P)), vectors must have length $(P.n)"))
+    length(x) == P.n && (y === nothing || length(y) == P.n) || throw(
+        DimensionMismatch("rankupdate!: P is $(size(P)), vectors must have length $(P.n)"),
+    )
     herm = P isa AbstractPackedHermitian
-    herm && y === nothing && !isreal(α) && throw(DomainError(α, "α must be real for a Hermitian rank-1 update"))
+    herm &&
+        y === nothing &&
+        !isreal(α) &&
+        throw(DomainError(α, "α must be real for a Hermitian rank-1 update"))
     AP, n, up, _, c, _ = _pk_args(P, false)
     # Row-packed Hermitian storage holds conj(P): update it with conjugates.
     xx = c ? conj.(x) : x

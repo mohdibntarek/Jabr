@@ -15,10 +15,15 @@ const FAMILIES = ZIG ? (Julia, Zig) : (Julia,)
 # Reference product without LinearAlgebra (BigFloat accumulation).
 function refmul(A, B)
     W = eltype(A) <: Complex || eltype(B) <: Complex ? Complex{BigFloat} : BigFloat
-    m, k = size(A); n = size(B, 2)
+    m, k = size(A)
+    n = size(B, 2)
     return [sum(W(A[i, q]) * W(B[q, j]) for q in 1:k) for i in 1:m, j in 1:n]
 end
-relerr(X, R) = Float64(maximum(abs.(map(x -> Complex{BigFloat}(x), X) .- R)) / max(1, maximum(abs.(R))))
+function relerr(X, R)
+    return Float64(
+        maximum(abs.(map(x -> Complex{BigFloat}(x), X) .- R)) / max(1, maximum(abs.(R)))
+    )
+end
 
 @testset "construction and storage ($fam)" for fam in FAMILIES
     A = [1.0 2.0 3.0; 4.0 5.0 6.0]
@@ -43,9 +48,17 @@ relerr(X, R) = Float64(maximum(abs.(map(x -> Complex{BigFloat}(x), X) .- R)) / m
     # Uninitialized and similar.
     U = fam.RowMajorMatrix{Float32}(undef, 3, 2)
     @test size(U) == (3, 2) && eltype(U) == Float32 && layout(U) === RowMajor()
-    Ts = fam === Julia ? ComplexF64 :
-         (Zig.isavailable(ComplexF64) ? ComplexF64 :
-          first(T for T in map(first, Zig._TYPES) if Zig.isavailable(T)))
+    Ts = if fam === Julia
+        ComplexF64
+    else
+        (
+            if Zig.isavailable(ComplexF64)
+                ComplexF64
+            else
+                first(T for T in map(first, Zig._TYPES) if Zig.isavailable(T))
+            end
+        )
+    end
     S = similar(C, Ts, (4, 5))
     @test S isa fam.ColMajorMatrix{Ts} && size(S) == (4, 5)
     # transpose is the same buffer in the other layout.
@@ -74,8 +87,10 @@ if ZIG
         @test storage(J2) === storage(J)
         Zr = Zig.RowMajorMatrix(transpose(A))
         @test Zr == transpose(A)
-        @test ZigRowMajorMatrix === Zig.RowMajorMatrix && ZigColMajorMatrix === Zig.ColMajorMatrix
-        @test RowMajorMatrix === Julia.RowMajorMatrix && ColMajorMatrix === Julia.ColMajorMatrix
+        @test ZigRowMajorMatrix === Zig.RowMajorMatrix &&
+            ZigColMajorMatrix === Zig.ColMajorMatrix
+        @test RowMajorMatrix === Julia.RowMajorMatrix &&
+            ColMajorMatrix === Julia.ColMajorMatrix
         # Products follow the family of the first Jabr factor.
         @test (Z * transpose(J)) isa Zig.LayoutMatrix
         @test (J * transpose(Z)) isa Julia.LayoutMatrix
@@ -137,16 +152,29 @@ if ZIG
     end
 
     @testset "Zig products for every compiled scalar type" begin
-        for T in (Float16, Float32, Float64, Float80, Float128,
-                  ComplexF16, ComplexF32, ComplexF64, Complex{Float80}, Complex{Float128})
+        for T in (
+            Float16,
+            Float32,
+            Float64,
+            Float80,
+            Float128,
+            ComplexF16,
+            ComplexF32,
+            ComplexF64,
+            Complex{Float80},
+            Complex{Float128},
+        )
             Zig.isavailable(T) || continue
             R = real(T)
             mk(i, j) = T <: Complex ? T(R(i) / R(7), R(j) / R(5)) : T(R(i + 2j) / R(7))
             A = [mk(i, j) for i in 1:6, j in 1:5]
             B = [mk(j, i) for i in 1:5, j in 1:4]
             tol = T <: Union{Float16,ComplexF16} ? 1e-2 : 100 * Float64(eps(R))
-            for LA in (Zig.ColMajorMatrix, Zig.RowMajorMatrix), LB in (Zig.ColMajorMatrix, Zig.RowMajorMatrix)
-                ZA = LA(A); ZB = LB(B)
+            for LA in (Zig.ColMajorMatrix, Zig.RowMajorMatrix),
+                LB in (Zig.ColMajorMatrix, Zig.RowMajorMatrix)
+
+                ZA = LA(A)
+                ZB = LB(B)
                 Rf = refmul(A, B)
                 @test relerr(ZA * ZB, Rf) < tol
                 @test relerr(transpose(ZB) * transpose(ZA), permutedims(Rf)) < tol
@@ -159,7 +187,10 @@ if ZIG
             M = [i == j ? T(n + 1) : (i > j ? mk(i, j) : zero(T)) for i in 1:n, j in 1:n]
             X = Zig.ColMajorMatrix([mk(i, j) for i in 1:n, j in 1:2])
             Y = lower(Zig.RowMajorMatrix(M)) \ X
-            @test relerr(Zig.ColMajorMatrix(M) * Y, refmul(Matrix(X), [one(T) zero(T); zero(T) one(T)])) < 10 * tol
+            @test relerr(
+                Zig.ColMajorMatrix(M) * Y,
+                refmul(Matrix(X), [one(T) zero(T); zero(T) one(T)]),
+            ) < 10 * tol
             Sm = symmetric(Zig.ColMajorMatrix(M), :L)
             @test relerr(Sm * X, refmul(Matrix(Sm), Matrix(X))) < tol
         end
@@ -169,7 +200,8 @@ end
 @testset "gemmt!" begin
     for fam in FAMILIES, T in (Float64, ComplexF64), uplo in (:U, :L)
         fam === Zig && !Zig.isavailable(T) && continue
-        A = fam.ColMajorMatrix(rand(T, 5, 3)); B = fam.RowMajorMatrix(rand(T, 3, 5))
+        A = fam.ColMajorMatrix(rand(T, 5, 3))
+        B = fam.RowMajorMatrix(rand(T, 3, 5))
         C0 = rand(T, 5, 5)
         C = fam.RowMajorMatrix(copy(C0))
         gemmt!(C, A, B, T(2), T(1); uplo=uplo)
@@ -184,13 +216,15 @@ end
 @testset "default thread count" begin
     @test Jabr.BLAS.get_num_threads() == 1
     @test_throws ArgumentError Jabr.BLAS.set_num_threads(0)
-    A = rand(300, 200); B = rand(200, 250)
+    A = rand(300, 200)
+    B = rand(200, 250)
     ref = A * B
     try
         Jabr.BLAS.set_num_threads(4)
         @test Jabr.BLAS.get_num_threads() == 4
         for fam in FAMILIES
-            X = fam.ColMajorMatrix(A); Y = fam.RowMajorMatrix(B)
+            X = fam.ColMajorMatrix(A)
+            Y = fam.RowMajorMatrix(B)
             @test X * Y ≈ ref
             C = fam.RowMajorMatrix(zeros(300, 250))
             Jabr.mul!(C, X, Y)
@@ -211,11 +245,14 @@ _nalloc(f::F, args...) where {F} = (f(args...); f(args...); @allocated f(args...
     n = 48
     for fam in FAMILIES, T in (Float64, ComplexF64)
         fam === Zig && !Zig.isavailable(T) && continue
-        A = fam.ColMajorMatrix(rand(T, n, n)); B = fam.RowMajorMatrix(rand(T, n, n))
+        A = fam.ColMajorMatrix(rand(T, n, n))
+        B = fam.RowMajorMatrix(rand(T, n, n))
         C = fam.ColMajorMatrix(zeros(T, n, n))
-        M = rand(T, n, n); foreach(i -> M[i, i] += 4n, 1:n)
+        M = rand(T, n, n)
+        foreach(i -> M[i, i] += 4n, 1:n)
         D = fam.ColMajorMatrix(M)
-        x = rand(T, n); y = zeros(T, n)
+        x = rand(T, n)
+        y = zeros(T, n)
         P = fam.PackedSymmetric(rand(T, n, n))
         # The Julia BLAS-3 kernels make a few small, size-independent
         # allocations per call (runtime-flag dispatch in the packers); the
@@ -237,7 +274,9 @@ _nalloc(f::F, args...) where {F} = (f(args...); f(args...); @allocated f(args...
 end
 
 @testset "layout matrices take the packed SIMD path" begin
-    for T in (Float32, Float64, ComplexF32, ComplexF64), M in (Julia.ColMajorMatrix, Julia.RowMajorMatrix)
+    for T in (Float32, Float64, ComplexF32, ComplexF64),
+        M in (Julia.ColMajorMatrix, Julia.RowMajorMatrix)
+
         X = M(zeros(T, 5, 4))
         @test Jabr.JuliaBlas3._use_packed(T, Jabr._buf(X))
         @test Jabr.JuliaBlas3._use_packed(T, Jabr._buf(view(X, 2:4, 1:3)))

@@ -8,11 +8,11 @@ const ROOT = normpath(joinpath(@__DIR__, ".."))
 
 function fail(msg)
     println(stderr, "docs check: FAIL — ", msg)
-    exit(1)
+    return exit(1)
 end
 
 function check_file(path)
-    isfile(joinpath(ROOT, path)) || fail("missing required file: $path")
+    return isfile(joinpath(ROOT, path)) || fail("missing required file: $path")
 end
 
 function check_markdown(path)
@@ -39,28 +39,61 @@ function check_markdown(path)
 end
 
 for f in (
-    "Project.toml", "LICENSE", "README.md",
-    "src/Jabr.jl", "src/blas3_julia.jl", "src/api.jl",
-    "src/zig_preferences.jl", "src/zig.jl", "src/zig_blas12.jl",
-    "src/factorization_kernels.jl", "src/factorizations.jl",
-    "native/build.zig", "native/src/jabr.zig", "native/src/blas3_config.zig",
-    "native/src/complex.zig", "native/src/pool.zig",
-    "native/src/scalar_ops.zig", "native/src/factor_ops.zig",
-    "native/src/factorizations.zig", "native/bench/bench_blas3.zig",
-    "benchmark/bench_blas3.jl", "benchmark/bench_dense_factorizations.jl",
-    "test/runtests.jl", "test/coverage_matrix.jl", "test/factorizations.jl",
-    "test/api.jl", "test/blas3_extended.jl", "test/zig_types.jl", "scripts/build_docs.jl",
-    "scripts/highlight.jl", "examples/usage.jl", "examples/LocalPreferences.toml",
+    "Project.toml",
+    "LICENSE",
+    "README.md",
+    "src/Jabr.jl",
+    "src/blas3_julia.jl",
+    "src/api.jl",
+    "src/zig_preferences.jl",
+    "src/zig.jl",
+    "src/zig_blas12.jl",
+    "src/factorization_kernels.jl",
+    "src/factorizations.jl",
+    "native/build.zig",
+    "native/src/jabr.zig",
+    "native/src/blas3_config.zig",
+    "native/src/complex.zig",
+    "native/src/pool.zig",
+    "native/src/scalar_ops.zig",
+    "native/src/factor_ops.zig",
+    "native/src/factorizations.zig",
+    "native/bench/bench_blas3.zig",
+    "benchmark/bench_blas3.jl",
+    "benchmark/bench_dense_factorizations.jl",
+    "test/runtests.jl",
+    "test/coverage_matrix.jl",
+    "test/factorizations.jl",
+    "test/api.jl",
+    "test/blas3_extended.jl",
+    "test/zig_types.jl",
+    "scripts/build_docs.jl",
+    "scripts/highlight.jl",
+    "examples/usage.jl",
+    "examples/LocalPreferences.toml",
     "native/examples/usage.zig",
-    "native/examples/usage.c", "native/include/jabr.h", "test/layout.jl",
-    "docs/index.md", "docs/julia/index.md", "docs/julia/matrices.md",
-    "docs/julia/operations.md", "docs/julia/factorizations.md",
-    "docs/julia/sugar.md", "docs/julia/blas.md",
-    "docs/julia/low-level.md", "docs/julia/examples.md",
-    "docs/zig/index.md", "docs/zig/matrices.md", "docs/zig/operations.md",
-    "docs/zig/factorizations.md", "docs/zig/sugar.md",
-    "docs/zig/low-level.md", "docs/zig/examples.md",
-    "docs/capi.md", "docs/architecture.md", "docs/kernel-design.md",
+    "native/examples/usage.c",
+    "native/include/jabr.h",
+    "test/layout.jl",
+    "docs/index.md",
+    "docs/julia/index.md",
+    "docs/julia/matrices.md",
+    "docs/julia/operations.md",
+    "docs/julia/factorizations.md",
+    "docs/julia/sugar.md",
+    "docs/julia/blas.md",
+    "docs/julia/low-level.md",
+    "docs/julia/examples.md",
+    "docs/zig/index.md",
+    "docs/zig/matrices.md",
+    "docs/zig/operations.md",
+    "docs/zig/factorizations.md",
+    "docs/zig/sugar.md",
+    "docs/zig/low-level.md",
+    "docs/zig/examples.md",
+    "docs/capi.md",
+    "docs/architecture.md",
+    "docs/kernel-design.md",
     "docs/benchmarking.md",
 )
     check_file(f)

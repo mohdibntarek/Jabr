@@ -16,9 +16,13 @@ const ZIG = Jabr.Zig.isavailable(Float64) && Jabr.Zig.isavailable(ComplexF64)
 # Dense containers holding the same values as `M`.
 function dense_bases(M::Matrix{T}) where {T}
     big = zeros(T, size(M, 1) + 2, size(M, 2) + 3)
-    big[2:end-1, 3:end-1] .= M
-    bases = Any[M, Jabr.Julia.ColMajorMatrix(M), Jabr.Julia.RowMajorMatrix(M),
-                view(big, 2:size(M, 1)+1, 3:size(M, 2)+2)]
+    big[2:(end - 1), 3:(end - 1)] .= M
+    bases = Any[
+        M,
+        Jabr.Julia.ColMajorMatrix(M),
+        Jabr.Julia.RowMajorMatrix(M),
+        view(big, 2:(size(M, 1) + 1), 3:(size(M, 2) + 2)),
+    ]
     if ZIG
         push!(bases, Jabr.Zig.ColMajorMatrix(M), Jabr.Zig.RowMajorMatrix(M))
     end
@@ -28,13 +32,30 @@ end
 # Operands whose value is a function of `B` (a dense base).
 function wrapped(B)
     return Any[
-        B, transpose(B), adjoint(B), conjview(B),
-        lower(B), unitupper(B), symmetric(B, :L), hermitian(B, :U),
-        LowerTriangular(B), UnitUpperTriangular(B), Symmetric(B, :U), Hermitian(B, :L),
-        UpperTriangular(transpose(B)), transpose(LowerTriangular(B)), adjoint(UpperTriangular(B)),
-        Symmetric(adjoint(B), :L), Hermitian(transpose(B), :U), transpose(Symmetric(B)),
-        adjoint(Hermitian(B)), LowerTriangular(Symmetric(B)), Symmetric(LowerTriangular(B), :L),
-        UnitLowerTriangular(adjoint(B)), lower(transpose(B)), symmetric(adjoint(B), :U),
+        B,
+        transpose(B),
+        adjoint(B),
+        conjview(B),
+        lower(B),
+        unitupper(B),
+        symmetric(B, :L),
+        hermitian(B, :U),
+        LowerTriangular(B),
+        UnitUpperTriangular(B),
+        Symmetric(B, :U),
+        Hermitian(B, :L),
+        UpperTriangular(transpose(B)),
+        transpose(LowerTriangular(B)),
+        adjoint(UpperTriangular(B)),
+        Symmetric(adjoint(B), :L),
+        Hermitian(transpose(B), :U),
+        transpose(Symmetric(B)),
+        adjoint(Hermitian(B)),
+        LowerTriangular(Symmetric(B)),
+        Symmetric(LowerTriangular(B), :L),
+        UnitLowerTriangular(adjoint(B)),
+        lower(transpose(B)),
+        symmetric(adjoint(B), :U),
     ]
 end
 
@@ -45,8 +66,21 @@ function packed(M::Matrix{T}) where {T}
         S = fam.PackedSymmetric(M; uplo=up, layout=L)
         H = fam.PackedHermitian(M; uplo=up, layout=L)
         Tr = fam.PackedTriangular(M; uplo=up, layout=L, unit=up === :L)
-        append!(ops, Any[S, H, Tr, transpose(Tr), adjoint(Tr), conjview(S), adjoint(S),
-                         transpose(H), Transpose(Tr), Adjoint(H)])
+        append!(
+            ops,
+            Any[
+                S,
+                H,
+                Tr,
+                transpose(Tr),
+                adjoint(Tr),
+                conjview(S),
+                adjoint(S),
+                transpose(H),
+                Transpose(Tr),
+                Adjoint(H),
+            ],
+        )
     end
     return ops
 end
@@ -77,9 +111,15 @@ _misc() = !isdefined(Main, :jabr_group) || Main.jabr_group(PORT * "-real")
         (i + k) % 6 == 0 && push!(rights, X)
     end
     append!(rights, packed(M2)[[1, 2, 3, 4, 13, 18]])
-    outs = ZIG ? (() -> zeros(T, n, n), () -> Jabr.Zig.RowMajorMatrix(zeros(T, n, n)),
-                  () -> Jabr.Julia.ColMajorMatrix(zeros(T, n, n))) :
-                 (() -> zeros(T, n, n), () -> Jabr.Julia.RowMajorMatrix(zeros(T, n, n)))
+    outs = if ZIG
+        (
+            () -> zeros(T, n, n),
+            () -> Jabr.Zig.RowMajorMatrix(zeros(T, n, n)),
+            () -> Jabr.Julia.ColMajorMatrix(zeros(T, n, n)),
+        )
+    else
+        (() -> zeros(T, n, n), () -> Jabr.Julia.RowMajorMatrix(zeros(T, n, n)))
+    end
     α, β = T(2), T(1) / 3
     @testset "products" begin
         for X in lefts, Y in rights
@@ -87,11 +127,16 @@ _misc() = !isdefined(Main, :jabr_group) || Main.jabr_group(PORT * "-real")
             # When both factors are LinearAlgebra wrappers, `*` is
             # LinearAlgebra's own method (some odd nestings fail there even
             # for plain matrices); `mul!` below still covers the pair.
-            if !(parentmodule(typeof(X)) === LinearAlgebra && parentmodule(typeof(Y)) === LinearAlgebra)
+            if !(
+                parentmodule(typeof(X)) === LinearAlgebra &&
+                parentmodule(typeof(Y)) === LinearAlgebra
+            )
                 @test isapprox(X * Y, R; rtol=tol)
             end
             for mk in outs
-                C = mk(); C0 = Matrix(C) .+ 1; copyto!(C, C0)
+                C = mk()
+                C0 = Matrix(C) .+ 1
+                copyto!(C, C0)
                 Jabr.mul!(C, X, Y, α, β)
                 @test isapprox(Matrix(C), α * R + β * C0; rtol=tol)
             end
@@ -113,15 +158,24 @@ _misc() = !isdefined(Main, :jabr_group) || Main.jabr_group(PORT * "-real")
         dense_rhs = [randn(T, n, 3), Jabr.Julia.RowMajorMatrix(randn(T, n, 3))]
         ZIG && push!(dense_rhs, Jabr.Zig.ColMajorMatrix(randn(T, n, 3)))
         for X in filter(istri, lefts), D in dense_rhs
-            RX = Matrix(X); RD = Matrix(D)
+            RX = Matrix(X)
+            RD = Matrix(D)
             @test isapprox(Matrix(X \ D), RX \ RD; rtol=tol)
             @test isapprox(Matrix(transpose(D) / X), transpose(RD) / RX; rtol=tol)
             @test isapprox(X \ RD[:, 1], RX \ RD[:, 1]; rtol=tol)
-            D2 = copy(D); Jabr.ldiv!(X, D2); @test isapprox(Matrix(D2), RX \ RD; rtol=tol)
-            D2 = copy(D); Jabr.lmul!(X, D2); @test isapprox(Matrix(D2), RX * RD; rtol=tol)
+            D2 = copy(D)
+            Jabr.ldiv!(X, D2)
+            @test isapprox(Matrix(D2), RX \ RD; rtol=tol)
+            D2 = copy(D)
+            Jabr.lmul!(X, D2)
+            @test isapprox(Matrix(D2), RX * RD; rtol=tol)
             E = Matrix(transpose(RD))
-            E2 = copy(E); Jabr.rdiv!(E2, X); @test isapprox(E2, E / RX; rtol=tol)
-            E2 = copy(E); Jabr.rmul!(E2, X); @test isapprox(E2, E * RX; rtol=tol)
+            E2 = copy(E)
+            Jabr.rdiv!(E2, X)
+            @test isapprox(E2, E / RX; rtol=tol)
+            E2 = copy(E)
+            Jabr.rmul!(E2, X)
+            @test isapprox(E2, E * RX; rtol=tol)
         end
     end
 end
@@ -153,16 +207,22 @@ _misc() && @testset "packed types" begin
         @test Tr[2, 2] == 1 && Tr[2, 1] == 0
         @test_throws ArgumentError (Tr[1, 1] = 3)
         # rank updates
-        for P in (fam.PackedSymmetric(A; uplo=:U, layout=L), fam.PackedHermitian(A; uplo=:U, layout=L))
-            x = randn(ComplexF64, 4); y = randn(ComplexF64, 4)
+        for P in (
+            fam.PackedSymmetric(A; uplo=:U, layout=L),
+            fam.PackedHermitian(A; uplo=:U, layout=L),
+        )
+            x = randn(ComplexF64, 4)
+            y = randn(ComplexF64, 4)
             R = Matrix(P)
             herm = P isa Jabr.AbstractPackedHermitian
             rankupdate!(P, x, 0.5)
             @test Matrix(P) ≈ R + 0.5 * x * (herm ? x' : transpose(x))
             R = Matrix(P)
             rankupdate!(P, x, y, 2 - im)
-            @test Matrix(P) ≈ R + (2 - im) * x * (herm ? y' : transpose(y)) +
-                                  (herm ? conj(2 - im) : (2 - im)) * y * (herm ? x' : transpose(x))
+            @test Matrix(P) ≈
+                R +
+                  (2 - im) * x * (herm ? y' : transpose(y)) +
+                  (herm ? conj(2 - im) : (2 - im)) * y * (herm ? x' : transpose(x))
         end
     end
     @test_throws ArgumentError Jabr.Zig.PackedSymmetric(rand(Int, 3, 3))

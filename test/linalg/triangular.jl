@@ -17,26 +17,53 @@ module TestJabrTriangular
 
 using Test, LinearAlgebra, Jabr
 
-const ZIG = Jabr.Zig.isavailable(Float32) && Jabr.Zig.isavailable(Float64) &&
-            Jabr.Zig.isavailable(ComplexF32) && Jabr.Zig.isavailable(ComplexF64)
-const DENSE = ZIG ?
-    (Jabr.Julia.ColMajorMatrix, Jabr.Julia.RowMajorMatrix, Jabr.Zig.ColMajorMatrix, Jabr.Zig.RowMajorMatrix) :
+const ZIG =
+    Jabr.Zig.isavailable(Float32) &&
+    Jabr.Zig.isavailable(Float64) &&
+    Jabr.Zig.isavailable(ComplexF32) &&
+    Jabr.Zig.isavailable(ComplexF64)
+const DENSE = if ZIG
+    (
+        Jabr.Julia.ColMajorMatrix,
+        Jabr.Julia.RowMajorMatrix,
+        Jabr.Zig.ColMajorMatrix,
+        Jabr.Zig.RowMajorMatrix,
+    )
+else
     (Jabr.Julia.ColMajorMatrix, Jabr.Julia.RowMajorMatrix)
+end
 const FAMS = ZIG ? (Jabr.Julia, Jabr.Zig) : (Jabr.Julia,)
 
-const KINDS = ((UpperTriangular, :U, false), (UnitUpperTriangular, :U, true),
-               (LowerTriangular, :L, false), (UnitLowerTriangular, :L, true))
-jview(t) = t === UpperTriangular ? Jabr.upper : t === UnitUpperTriangular ? Jabr.unitupper :
-           t === LowerTriangular ? Jabr.lower : Jabr.unitlower
+const KINDS = (
+    (UpperTriangular, :U, false),
+    (UnitUpperTriangular, :U, true),
+    (LowerTriangular, :L, false),
+    (UnitLowerTriangular, :L, true),
+)
+jview(t) =
+    if t === UpperTriangular
+        Jabr.upper
+    elseif t === UnitUpperTriangular
+        Jabr.unitupper
+    elseif t === LowerTriangular
+        Jabr.lower
+    else
+        Jabr.unitlower
+    end
 
 # Triangular operand makers: (name, (t, uplo, unit, M) -> operand).
 function makers(k::Int)
     J = DENSE[mod1(k, length(DENSE))]
     fam = FAMS[mod1(k, length(FAMS))]
     L = isodd(k) ? ColMajor : RowMajor
-    return (("LA wrapper of $(nameof(J))", (t, u, un, M) -> t(J(M))),
-            ("Jabr view of $(nameof(J))", (t, u, un, M) -> jview(t)(J(M))),
-            ("$fam.PackedTriangular{$L}", (t, u, un, M) -> fam.PackedTriangular(M; uplo=u, unit=un, layout=L)))
+    return (
+        ("LA wrapper of $(nameof(J))", (t, u, un, M) -> t(J(M))),
+        ("Jabr view of $(nameof(J))", (t, u, un, M) -> jview(t)(J(M))),
+        (
+            "$fam.PackedTriangular{$L}",
+            (t, u, un, M) -> fam.PackedTriangular(M; uplo=u, unit=un, layout=L),
+        ),
+    )
 end
 
 function trimat(::Type{T}, n, uplo) where {T}
@@ -66,12 +93,18 @@ _misc() = !isdefined(Main, :jabr_group) || Main.jabr_group(PORT * "-real")
                 M2 = Matrix(t2(M2s))
                 @test isapprox(A1 * A2, M1 * M2; rtol=rt)
                 @test isapprox(transpose(A1) * A2, transpose(M1) * M2; rtol=rt)
-                @test isapprox(transpose(A1) * adjoint(A2), transpose(M1) * adjoint(M2); rtol=rt)
-                @test isapprox(adjoint(A1) * transpose(A2), adjoint(M1) * transpose(M2); rtol=rt)
+                @test isapprox(
+                    transpose(A1) * adjoint(A2), transpose(M1) * adjoint(M2); rtol=rt
+                )
+                @test isapprox(
+                    adjoint(A1) * transpose(A2), adjoint(M1) * transpose(M2); rtol=rt
+                )
                 @test isapprox(A1'A2, M1'M2; rtol=rt)
                 @test isapprox(A1 * transpose(A2), M1 * transpose(M2); rtol=rt)
                 @test isapprox(A1 * A2', M1 * M2'; rtol=rt)
-                @test isapprox(transpose(A1) * transpose(A2), transpose(M1) * transpose(M2); rtol=rt)
+                @test isapprox(
+                    transpose(A1) * transpose(A2), transpose(M1) * transpose(M2); rtol=rt
+                )
                 @test isapprox(A1'A2', M1'M2'; rtol=rt)
                 @test isapprox(A1 / A2, M1 / M2; rtol=rt)
                 @test isapprox(A1 \ A2, M1 \ M2; rtol=rt)
@@ -88,18 +121,28 @@ _misc() = !isdefined(Main, :jabr_group) || Main.jabr_group(PORT * "-real")
                 # In-place with a dense right-hand side of each family.
                 D = Matrix(A2)
                 @test isapprox(Jabr.lmul!(adjoint(A1), copy(D)), M1' * M2; rtol=rt)
-                @test isapprox(Jabr.lmul!(transpose(A1), copy(D)), transpose(M1) * M2; rtol=rt)
+                @test isapprox(
+                    Jabr.lmul!(transpose(A1), copy(D)), transpose(M1) * M2; rtol=rt
+                )
                 @test isapprox(Jabr.ldiv!(adjoint(A1), copy(D)), M1' \ M2; rtol=rt)
-                @test isapprox(Jabr.ldiv!(transpose(A1), copy(D)), transpose(M1) \ M2; rtol=rt)
+                @test isapprox(
+                    Jabr.ldiv!(transpose(A1), copy(D)), transpose(M1) \ M2; rtol=rt
+                )
                 @test isapprox(Jabr.rmul!(copy(D), adjoint(A1)), M2 * M1'; rtol=rt)
-                @test isapprox(Jabr.rmul!(copy(D), transpose(A1)), M2 * transpose(M1); rtol=rt)
+                @test isapprox(
+                    Jabr.rmul!(copy(D), transpose(A1)), M2 * transpose(M1); rtol=rt
+                )
                 @test isapprox(Jabr.rdiv!(copy(D), adjoint(A1)), M2 / M1'; rtol=rt)
-                @test isapprox(Jabr.rdiv!(copy(D), transpose(A1)), M2 / transpose(M1); rtol=rt)
+                @test isapprox(
+                    Jabr.rdiv!(copy(D), transpose(A1)), M2 / transpose(M1); rtol=rt
+                )
             end
         end
         @testset "$mname $t1 × dense" begin
             for eltyB in unique((elty1, ComplexF64)), J in DENSE
-                Bm = convert(Matrix{eltyB}, (elty1 <: Complex ? real(M1) : M1) * fill(1.0, n, n))
+                Bm = convert(
+                    Matrix{eltyB}, (elty1 <: Complex ? real(M1) : M1) * fill(1.0, n, n)
+                )
                 B = J(Bm)
                 b = Bm[:, 1]
                 @test isapprox(A1 * b, M1 * b; rtol=rt)
@@ -110,32 +153,51 @@ _misc() = !isdefined(Main, :jabr_group) || Main.jabr_group(PORT * "-real")
                 @test isapprox(A1'B, M1'Bm; rtol=rt)
                 @test isapprox(A1 * transpose(B), M1 * transpose(Bm); rtol=rt)
                 @test isapprox(adjoint(A1) * transpose(B), M1' * transpose(Bm); rtol=rt)
-                @test isapprox(transpose(A1) * adjoint(B), transpose(M1) * adjoint(Bm); rtol=rt)
+                @test isapprox(
+                    transpose(A1) * adjoint(B), transpose(M1) * adjoint(Bm); rtol=rt
+                )
                 @test isapprox(A1 * B', M1 * Bm'; rtol=rt)
                 @test isapprox(B * A1, Bm * M1; rtol=rt)
                 @test isapprox(transpose(b) * A1, transpose(b) * M1; rtol=rt)
                 @test isapprox(b'A1, b'M1; rtol=rt)
                 @test isapprox(transpose(B) * A1, transpose(Bm) * M1; rtol=rt)
                 @test isapprox(transpose(B) * adjoint(A1), transpose(Bm) * M1'; rtol=rt)
-                @test isapprox(adjoint(B) * transpose(A1), adjoint(Bm) * transpose(M1); rtol=rt)
+                @test isapprox(
+                    adjoint(B) * transpose(A1), adjoint(Bm) * transpose(M1); rtol=rt
+                )
                 @test isapprox(B'A1, Bm'M1; rtol=rt)
                 @test isapprox(B * transpose(A1), Bm * transpose(M1); rtol=rt)
                 @test isapprox(B * A1', Bm * M1'; rtol=rt)
-                @test isapprox(transpose(b) * transpose(A1), transpose(b) * transpose(M1); rtol=rt)
+                @test isapprox(
+                    transpose(b) * transpose(A1), transpose(b) * transpose(M1); rtol=rt
+                )
                 @test isapprox(b'A1', b'M1'; rtol=rt)
-                @test isapprox(transpose(B) * transpose(A1), transpose(Bm) * transpose(M1); rtol=rt)
+                @test isapprox(
+                    transpose(B) * transpose(A1), transpose(Bm) * transpose(M1); rtol=rt
+                )
                 @test isapprox(B'A1', Bm'M1'; rtol=rt)
                 if eltyB == elty1
                     S = similar(B)
-                    for (X, RX) in ((A1, M1), (adjoint(A1), M1'), (transpose(A1), transpose(M1))),
-                        (Y, RY) in ((B, Bm), (adjoint(B), Bm'), (transpose(B), transpose(Bm)))
+                    for (X, RX) in
+                        ((A1, M1), (adjoint(A1), M1'), (transpose(A1), transpose(M1))),
+                        (Y, RY) in
+                        ((B, Bm), (adjoint(B), Bm'), (transpose(B), transpose(Bm)))
+
                         @test isapprox(Matrix(Jabr.mul!(S, X, Y)), RX * RY; rtol=rt)
-                        @test isapprox(Matrix(LinearAlgebra.mul!(S, X, Y)), RX * RY; rtol=rt)
+                        @test isapprox(
+                            Matrix(LinearAlgebra.mul!(S, X, Y)), RX * RY; rtol=rt
+                        )
                     end
                     B1 = vec(Bm[1, :])
                     @test isapprox(Jabr.mul!(similar(B1), A1, B1), M1 * B1; rtol=rt)
-                    @test isapprox(Jabr.mul!(similar(B1), adjoint(A1), B1), M1' * B1; rtol=rt)
-                    @test isapprox(Jabr.mul!(similar(B1), transpose(A1), B1), transpose(M1) * B1; rtol=rt)
+                    @test isapprox(
+                        Jabr.mul!(similar(B1), adjoint(A1), B1), M1' * B1; rtol=rt
+                    )
+                    @test isapprox(
+                        Jabr.mul!(similar(B1), transpose(A1), B1),
+                        transpose(M1) * B1;
+                        rtol=rt,
+                    )
                 end
                 # error handling
                 Bmm, bm = Matrix{eltyB}(undef, n + 1, n + 1), Vector{eltyB}(undef, n + 1)
@@ -153,14 +215,18 @@ _misc() = !isdefined(Main, :jabr_group) || Main.jabr_group(PORT * "-real")
                 @test isapprox(A1' \ B, M1' \ Bm; rtol=rt)
                 @test isapprox(A1 \ transpose(B), M1 \ transpose(Bm); rtol=rt)
                 @test isapprox(A1 \ B', M1 \ Bm'; rtol=rt)
-                @test isapprox(transpose(A1) \ transpose(B), transpose(M1) \ transpose(Bm); rtol=rt)
+                @test isapprox(
+                    transpose(A1) \ transpose(B), transpose(M1) \ transpose(Bm); rtol=rt
+                )
                 @test isapprox(A1' \ B', M1' \ Bm'; rtol=rt)
                 @test isapprox(B / A1, Bm / M1; rtol=rt)
                 @test isapprox(B / transpose(A1), Bm / transpose(M1); rtol=rt)
                 @test isapprox(B / A1', Bm / M1'; rtol=rt)
                 @test isapprox(transpose(B) / A1, transpose(Bm) / M1; rtol=rt)
                 @test isapprox(B' / A1, Bm' / M1; rtol=rt)
-                @test isapprox(transpose(B) / transpose(A1), transpose(Bm) / transpose(M1); rtol=rt)
+                @test isapprox(
+                    transpose(B) / transpose(A1), transpose(Bm) / transpose(M1); rtol=rt
+                )
                 @test isapprox(B' / A1', Bm' / M1'; rtol=rt)
             end
         end
@@ -171,7 +237,9 @@ _misc() && @testset "rdiv! dimension checks (Float16 fallback)" begin
     n = 5
     A = rand(Float16, n, n)
     B = rand(Float16, n - 1, n - 1)
-    for t in (LowerTriangular, UpperTriangular, UnitLowerTriangular, UnitUpperTriangular), f in (identity, adjoint, transpose)
+    for t in (LowerTriangular, UpperTriangular, UnitLowerTriangular, UnitUpperTriangular),
+        f in (identity, adjoint, transpose)
+
         @test_throws DimensionMismatch Jabr.rdiv!(A, f(t(Jabr.Julia.ColMajorMatrix(B))))
     end
 end
@@ -198,6 +266,7 @@ _misc() && @testset "adjoint/transpose triangular/vector multiplication" begin
 end
 
 # Issue 16196
-@test UpperTriangular(Jabr.Julia.ColMajorMatrix(Matrix(1.0I, 3, 3))) \ view(fill(1., 3), [1, 2, 3]) == fill(1., 3)
+@test UpperTriangular(Jabr.Julia.ColMajorMatrix(Matrix(1.0I, 3, 3))) \
+      view(fill(1.0, 3), [1, 2, 3]) == fill(1.0, 3)
 
 end # module

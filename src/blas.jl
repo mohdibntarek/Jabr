@@ -25,11 +25,63 @@ using Base.ScopedValues: ScopedValue, with
 
 const _J12 = JuliaBlas12
 
-export rot!, scal!, scal, blascopy!, dot, dotc, dotu, nrm2, asum, iamax, axpy!, axpby!,
-       gemv!, gemv, gbmv!, gbmv, hemv!, hemv, hbmv!, hbmv, hpmv!, symv!, symv, sbmv!, sbmv,
-       spmv!, trmv!, trmv, trsv!, trsv, ger!, geru!, gerc!, her!, hpr!, syr!, spr!,
-       gemmt!, gemmt, gemm!, gemm, symm!, symm, hemm!, hemm, syrk!, syrk, herk!, herk,
-       syr2k!, syr2k, her2k!, her2k, trmm!, trmm, trsm!, trsm
+export rot!,
+    scal!,
+    scal,
+    blascopy!,
+    dot,
+    dotc,
+    dotu,
+    nrm2,
+    asum,
+    iamax,
+    axpy!,
+    axpby!,
+    gemv!,
+    gemv,
+    gbmv!,
+    gbmv,
+    hemv!,
+    hemv,
+    hbmv!,
+    hbmv,
+    hpmv!,
+    symv!,
+    symv,
+    sbmv!,
+    sbmv,
+    spmv!,
+    trmv!,
+    trmv,
+    trsv!,
+    trsv,
+    ger!,
+    geru!,
+    gerc!,
+    her!,
+    hpr!,
+    syr!,
+    spr!,
+    gemmt!,
+    gemmt,
+    gemm!,
+    gemm,
+    symm!,
+    symm,
+    hemm!,
+    hemm,
+    syrk!,
+    syrk,
+    herk!,
+    herk,
+    syr2k!,
+    syr2k,
+    her2k!,
+    her2k,
+    trmm!,
+    trmm,
+    trsm!,
+    trsm
 
 """
     Jabr.BLAS.BACKEND :: ScopedValue{Symbol}
@@ -87,13 +139,17 @@ _has_zig(x) = x isa Zig.LayoutMatrix
 # ---------------------------------------------------------------------------
 
 function _chkuplo(uplo::AbstractChar)
-    (uplo == 'U' || uplo == 'L') ||
-        throw(ArgumentError("uplo argument must be 'U' (upper) or 'L' (lower), got '$uplo'"))
+    (uplo == 'U' || uplo == 'L') || throw(
+        ArgumentError("uplo argument must be 'U' (upper) or 'L' (lower), got '$uplo'")
+    )
     return uplo == 'U'
 end
 function _chktrans(t::AbstractChar)
-    (t == 'N' || t == 'T' || t == 'C') ||
-        throw(ArgumentError("trans argument must be 'N' (no transpose), 'T' (transpose), or 'C' (conjugate transpose), got '$t'"))
+    (t == 'N' || t == 'T' || t == 'C') || throw(
+        ArgumentError(
+            "trans argument must be 'N' (no transpose), 'T' (transpose), or 'C' (conjugate transpose), got '$t'",
+        ),
+    )
     return (t != 'N', t == 'C')
 end
 function _chkdiag(d::AbstractChar)
@@ -102,15 +158,19 @@ function _chkdiag(d::AbstractChar)
     return d == 'U'
 end
 function _chkside(s::AbstractChar)
-    (s == 'L' || s == 'R') ||
-        throw(ArgumentError("side argument must be 'L' (left hand multiply) or 'R' (right hand multiply), got '$s'"))
+    (s == 'L' || s == 'R') || throw(
+        ArgumentError(
+            "side argument must be 'L' (left hand multiply) or 'R' (right hand multiply), got '$s'",
+        ),
+    )
     return s == 'L'
 end
 
 # Strided `(n, X, incx)` view with BLAS semantics (a negative increment walks
 # the buffer backwards from its end).
 function _sv(X::AbstractArray, n::Integer, inc::Integer)
-    n = Int(n); inc = Int(inc)
+    n = Int(n)
+    inc = Int(inc)
     n < 0 && throw(ArgumentError("n must be non-negative"))
     v = vec(X)
     n == 0 && return view(v, 1:0)
@@ -132,8 +192,9 @@ _vecarg(x::AbstractArray) = vec(x)
 
 Overwrite `X` with `a * X` (the first `n` strided elements).
 """
-scal!(n::Integer, a::Number, X::AbstractArray, incx::Integer) =
-    (_l1(Val(:scal!), a, _sv(X, n, incx)); X)
+function scal!(n::Integer, a::Number, X::AbstractArray, incx::Integer)
+    return (_l1(Val(:scal!), a, _sv(X, n, incx)); X)
+end
 scal!(a::Number, X::AbstractArray) = (_l1(Val(:scal!), a, _vecarg(X)); X)
 """
     scal(n, a, X, incx) / scal(a, X): `a * X` in a new array.
@@ -146,14 +207,18 @@ scal(a::Number, X::AbstractArray) = scal!(a, copy(X))
 
 Copy `n` strided elements of `X` into `Y`.
 """
-blascopy!(n::Integer, X::AbstractArray, incx::Integer, Y::AbstractArray, incy::Integer) =
-    (_l1(Val(:copy!), _sv(Y, n, incy), _sv(X, n, incx)); Y)
+function blascopy!(
+    n::Integer, X::AbstractArray, incx::Integer, Y::AbstractArray, incy::Integer
+)
+    return (_l1(Val(:copy!), _sv(Y, n, incy), _sv(X, n, incx)); Y)
+end
 
 """
     swap!(n, X, incx, Y, incy) / swap!(X, Y): exchange the strided elements.
 """
-swap!(n::Integer, X::AbstractArray, incx::Integer, Y::AbstractArray, incy::Integer) =
-    (_l1(Val(:swap!), _sv(X, n, incx), _sv(Y, n, incy)); (X, Y))
+function swap!(n::Integer, X::AbstractArray, incx::Integer, Y::AbstractArray, incy::Integer)
+    return (_l1(Val(:swap!), _sv(X, n, incx), _sv(Y, n, incy)); (X, Y))
+end
 swap!(X::AbstractVector, Y::AbstractVector) = (_l1(Val(:swap!), X, Y); (X, Y))
 
 """
@@ -161,9 +226,20 @@ swap!(X::AbstractVector, Y::AbstractVector) = (_l1(Val(:swap!), X, Y); (X, Y))
 
 Apply the plane rotation `(x, y) ← (c*x + s*y, -conj(s)*x + c*y)`.
 """
-rot!(n::Integer, X::AbstractArray, incx::Integer, Y::AbstractArray, incy::Integer, c::Real, s::Number) =
-    (_l1(Val(:rot!), _sv(X, n, incx), _sv(Y, n, incy), c, s); (X, Y))
-rot!(X::AbstractVector, Y::AbstractVector, c::Real, s::Number) = (_l1(Val(:rot!), X, Y, c, s); (X, Y))
+function rot!(
+    n::Integer,
+    X::AbstractArray,
+    incx::Integer,
+    Y::AbstractArray,
+    incy::Integer,
+    c::Real,
+    s::Number,
+)
+    return (_l1(Val(:rot!), _sv(X, n, incx), _sv(Y, n, incy), c, s); (X, Y))
+end
+function rot!(X::AbstractVector, Y::AbstractVector, c::Real, s::Number)
+    return (_l1(Val(:rot!), X, Y, c, s); (X, Y))
+end
 
 """
     rotg(a, b) -> (c, s, r): plane rotation zeroing `b` (`xROTG`).
@@ -172,33 +248,48 @@ rotg(a::Number, b::Number) = _J12.rotg(a, b)
 """
     rotmg(d1, d2, x1, y1) -> (d1, d2, x1, param): modified Givens (`xROTMG`).
 """
-rotmg(d1::Real, d2::Real, x1::Real, y1::Real) = _J12.rotmg(promote(float(d1), d2, x1, y1)...)
+function rotmg(d1::Real, d2::Real, x1::Real, y1::Real)
+    return _J12.rotmg(promote(float(d1), d2, x1, y1)...)
+end
 """
     rotm!(n, X, incx, Y, incy, param) / rotm!(X, Y, param): apply a modified Givens rotation.
 """
-rotm!(n::Integer, X::AbstractArray, incx::Integer, Y::AbstractArray, incy::Integer, param::AbstractVector) =
-    (_J12.rotm!(_sv(X, n, incx), _sv(Y, n, incy), param); (X, Y))
-rotm!(X::AbstractVector, Y::AbstractVector, param::AbstractVector) = (_J12.rotm!(X, Y, param); (X, Y))
+function rotm!(
+    n::Integer,
+    X::AbstractArray,
+    incx::Integer,
+    Y::AbstractArray,
+    incy::Integer,
+    param::AbstractVector,
+)
+    return (_J12.rotm!(_sv(X, n, incx), _sv(Y, n, incy), param); (X, Y))
+end
+function rotm!(X::AbstractVector, Y::AbstractVector, param::AbstractVector)
+    return (_J12.rotm!(X, Y, param); (X, Y))
+end
 
 """
     dot(n, X, incx, Y, incy) / dot(x, y)
 
 `Σ x[i] * y[i]` for real vectors (`dotc` for complex ones).
 """
-dot(n::Integer, X::AbstractArray, incx::Integer, Y::AbstractArray, incy::Integer) =
-    dotc(n, X, incx, Y, incy)
+function dot(n::Integer, X::AbstractArray, incx::Integer, Y::AbstractArray, incy::Integer)
+    return dotc(n, X, incx, Y, incy)
+end
 dot(x::AbstractArray, y::AbstractArray) = dotc(x, y)
 """
     dotc(n, X, incx, Y, incy) / dotc(x, y): `Σ conj(x[i]) * y[i]`.
 """
-dotc(n::Integer, X::AbstractArray, incx::Integer, Y::AbstractArray, incy::Integer) =
-    _l1(Val(:dotc), _sv(X, n, incx), _sv(Y, n, incy))
+function dotc(n::Integer, X::AbstractArray, incx::Integer, Y::AbstractArray, incy::Integer)
+    return _l1(Val(:dotc), _sv(X, n, incx), _sv(Y, n, incy))
+end
 dotc(x::AbstractArray, y::AbstractArray) = _l1(Val(:dotc), _vecarg(x), _vecarg(y))
 """
     dotu(n, X, incx, Y, incy) / dotu(x, y): `Σ x[i] * y[i]`.
 """
-dotu(n::Integer, X::AbstractArray, incx::Integer, Y::AbstractArray, incy::Integer) =
-    _l1(Val(:dotu), _sv(X, n, incx), _sv(Y, n, incy))
+function dotu(n::Integer, X::AbstractArray, incx::Integer, Y::AbstractArray, incy::Integer)
+    return _l1(Val(:dotu), _sv(X, n, incx), _sv(Y, n, incy))
+end
 dotu(x::AbstractArray, y::AbstractArray) = _l1(Val(:dotu), _vecarg(x), _vecarg(y))
 
 """
@@ -228,11 +319,16 @@ function axpy!(a::Number, X::AbstractArray, Y::AbstractArray)
     _l1(Val(:axpy!), a, _vecarg(X), _vecarg(Y))
     return Y
 end
-function axpy!(a::Number, X::AbstractArray, rx::AbstractRange{<:Integer},
-               Y::AbstractArray, ry::AbstractRange{<:Integer})
-    length(rx) == length(ry) ||
-        throw(DimensionMismatch("ranges of differing lengths"))
-    _chkrange(X, rx); _chkrange(Y, ry)
+function axpy!(
+    a::Number,
+    X::AbstractArray,
+    rx::AbstractRange{<:Integer},
+    Y::AbstractArray,
+    ry::AbstractRange{<:Integer},
+)
+    length(rx) == length(ry) || throw(DimensionMismatch("ranges of differing lengths"))
+    _chkrange(X, rx)
+    _chkrange(Y, ry)
     _l1(Val(:axpy!), a, view(vec(X), rx), view(vec(Y), ry))
     return Y
 end
@@ -250,17 +346,25 @@ end
 Copy `src[rsrc]` to `dest[rdest]` (equal-length ranges), like
 `LinearAlgebra.BLAS.copyto!`. Not exported (it would shadow `Base.copyto!`).
 """
-function copyto!(dest::AbstractArray, rdest::AbstractRange{<:Integer},
-                 src::AbstractArray, rsrc::AbstractRange{<:Integer})
+function copyto!(
+    dest::AbstractArray,
+    rdest::AbstractRange{<:Integer},
+    src::AbstractArray,
+    rsrc::AbstractRange{<:Integer},
+)
     length(rdest) == length(rsrc) ||
         throw(DimensionMismatch("ranges must be of the same length"))
-    _chkrange(dest, rdest); _chkrange(src, rsrc)
+    _chkrange(dest, rdest)
+    _chkrange(src, rsrc)
     _l1(Val(:copy!), view(vec(dest), rdest), view(vec(src), rsrc))
     return dest
 end
 copyto!(args...) = Base.copyto!(args...)
-axpy!(n::Integer, a::Number, X::AbstractArray, incx::Integer, Y::AbstractArray, incy::Integer) =
-    (_l1(Val(:axpy!), a, _sv(X, n, incx), _sv(Y, n, incy)); Y)
+function axpy!(
+    n::Integer, a::Number, X::AbstractArray, incx::Integer, Y::AbstractArray, incy::Integer
+)
+    return (_l1(Val(:axpy!), a, _sv(X, n, incx), _sv(Y, n, incy)); Y)
+end
 """
     axpby!(a, X, b, Y): `Y = a * X + b * Y`.
 """
@@ -274,7 +378,7 @@ end
 # A destination with stride 0 aliases itself: every update would race.
 _zerostride(x) = x isa StridedVector && length(x) > 1 && stride(x, 1) == 0
 @noinline _zs_dest() = throw(ArgumentError("dest vector with 0 stride is not allowed"))
-const _L1_DEST = (scal! = 2, copy! = 1, swap! = 0, rot! = 0, axpy! = 3, axpby! = 4)
+const _L1_DEST = ((scal!)=2, (copy!)=1, (swap!)=0, (rot!)=0, (axpy!)=3, (axpby!)=4)
 
 # Level-1 dispatcher: Zig for supported strided vectors when requested.
 function _l1(::Val{op}, args::Vararg{Any,N}) where {op,N}
@@ -290,19 +394,33 @@ function _l1(::Val{op}, args::Vararg{Any,N}) where {op,N}
     end
     return _l1_julia(Val(op), args...)
 end
-_l1_julia(::Val{op}, args::Vararg{Any,N}) where {op,N} =
-    op === :scal! ? _J12.scal!(args...) :
-    op === :copy! ? _J12.copy!(args...) :
-    op === :swap! ? _J12.swap!(args...) :
-    op === :rot! ? _J12.rot!(args...) :
-    op === :dotc ? _J12.dotc(args...) :
-    op === :dotu ? _J12.dotu(args...) :
-    op === :nrm2 ? _J12.nrm2(args...) :
-    op === :asum ? _J12.asum(args...) :
-    op === :iamax ? _J12.iamax(args...) :
-    op === :axpy! ? _J12.axpy!(args...) :
-    op === :axpby! ? _J12.axpby!(args...) :
-    throw(ArgumentError("unknown level-1 op $op"))
+function _l1_julia(::Val{op}, args::Vararg{Any,N}) where {op,N}
+    if op === :scal!
+        _J12.scal!(args...)
+    elseif op === :copy!
+        _J12.copy!(args...)
+    elseif op === :swap!
+        _J12.swap!(args...)
+    elseif op === :rot!
+        _J12.rot!(args...)
+    elseif op === :dotc
+        _J12.dotc(args...)
+    elseif op === :dotu
+        _J12.dotu(args...)
+    elseif op === :nrm2
+        _J12.nrm2(args...)
+    elseif op === :asum
+        _J12.asum(args...)
+    elseif op === :iamax
+        _J12.iamax(args...)
+    elseif op === :axpy!
+        _J12.axpy!(args...)
+    elseif op === :axpby!
+        _J12.axpby!(args...)
+    else
+        throw(ArgumentError("unknown level-1 op $op"))
+    end
+end
 
 # ---------------------------------------------------------------------------
 # Level 2
@@ -312,7 +430,13 @@ _l1_julia(::Val{op}, args::Vararg{Any,N}) where {op,N} =
 # element types on strided storage, everything else runs in Julia.
 function _l2(::Val{kind}, args::Vararg{Any,N}) where {kind,N}
     # gemv/symv write `y` (first argument); tri writes `x` (7th).
-    dst = kind === :gemv || kind === :symv ? args[1] : kind === :tri ? args[7] : nothing
+    dst = if kind === :gemv || kind === :symv
+        args[1]
+    elseif kind === :tri
+        args[7]
+    else
+        nothing
+    end
     dst !== nothing && _zerostride(dst) && _zs_dest()
     if _zig_wanted(args...) && Zig.isavailable()
         r = Zig._blas2(Val(kind), args...)
@@ -335,14 +459,28 @@ function _l2_julia(::Val{kind}, args::Vararg{Any,N}) where {kind,N}
         return _J12.gemv!(y, S, m, n, x, a, b, tr, cj)
     elseif kind === :symv
         y, A, n, upper, herm, x, a, b, k, packed, cja = args
-        S = packed ? _J12._Packed(A, n, upper) : k < 0 ? _J12._Dense(A) :
+        S = if packed
+            _J12._Packed(A, n, upper)
+        elseif k < 0
+            _J12._Dense(A)
+        else
             (upper ? _J12._Band(A, 0, k) : _J12._Band(A, k, 0))
+        end
         return _J12.symv!(y, S, n, upper, herm, x, a, b, cja)
     elseif kind === :tri
         A, n, upper, tr, cj, unit, x, k, packed, solve = args
-        S = packed ? _J12._Packed(A, n, upper) : k < 0 ? _J12._Dense(A) :
+        S = if packed
+            _J12._Packed(A, n, upper)
+        elseif k < 0
+            _J12._Dense(A)
+        else
             (upper ? _J12._Band(A, 0, k) : _J12._Band(A, k, 0))
-        return solve ? _J12.trsv!(S, n, upper, tr, cj, unit, x) : _J12.trmv!(S, n, upper, tr, cj, unit, x)
+        end
+        return if solve
+            _J12.trsv!(S, n, upper, tr, cj, unit, x)
+        else
+            _J12.trmv!(S, n, upper, tr, cj, unit, x)
+        end
     elseif kind === :ger
         A, m, n, x, y, a, cjy = args
         _J12.ger!(_J12._Dense(A), m, n, x, y, a, cjy)
@@ -358,7 +496,7 @@ function _l2_julia(::Val{kind}, args::Vararg{Any,N}) where {kind,N}
         _J12.syr2!(S, n, upper, herm, x, y, a)
         return A
     end
-    throw(ArgumentError("unknown level-2 op $kind"))
+    return throw(ArgumentError("unknown level-2 op $kind"))
 end
 
 _promote_scalar(::Type{T}, a) where {T} = convert(T, a)
@@ -374,15 +512,37 @@ end
 
 `y = alpha * op(A) * x + beta * y` with `op` from `tA` (`'N'`, `'T'`, `'C'`).
 """
-function gemv!(trans::AbstractChar, alpha::Number, A::AbstractVecOrMat, X::AbstractVector,
-               beta::Number, Y::AbstractVector)
+function gemv!(
+    trans::AbstractChar,
+    alpha::Number,
+    A::AbstractVecOrMat,
+    X::AbstractVector,
+    beta::Number,
+    Y::AbstractVector,
+)
     tr, cj = _chktrans(trans)
     m, n = size(A, 1), size(A, 2)
-    lx = tr ? m : n; ly = tr ? n : m
-    length(X) == lx || throw(DimensionMismatch("A has dimensions $(size(A)), X has length $(length(X))"))
-    length(Y) == ly || throw(DimensionMismatch("A has dimensions $(size(A)), Y has length $(length(Y))"))
+    lx = tr ? m : n
+    ly = tr ? n : m
+    length(X) == lx ||
+        throw(DimensionMismatch("A has dimensions $(size(A)), X has length $(length(X))"))
+    length(Y) == ly ||
+        throw(DimensionMismatch("A has dimensions $(size(A)), Y has length $(length(Y))"))
     T = eltype(Y)
-    _l2(Val(:gemv), Y, A isa AbstractVector ? reshape(A, :, 1) : A, m, n, X, T(alpha), T(beta), tr, cj, -1, -1)
+    _l2(
+        Val(:gemv),
+        Y,
+        A isa AbstractVector ? reshape(A, :, 1) : A,
+        m,
+        n,
+        X,
+        T(alpha),
+        T(beta),
+        tr,
+        cj,
+        -1,
+        -1,
+    )
     return Y
 end
 """
@@ -394,7 +554,9 @@ function gemv(trans::AbstractChar, alpha::Number, A::AbstractMatrix, X::Abstract
     Y = zeros(T, tr ? size(A, 2) : size(A, 1))
     return gemv!(trans, alpha, A, X, zero(T), Y)
 end
-gemv(trans::AbstractChar, A::AbstractMatrix, X::AbstractVector) = gemv(trans, one(eltype(A)), A, X)
+function gemv(trans::AbstractChar, A::AbstractMatrix, X::AbstractVector)
+    return gemv(trans, one(eltype(A)), A, X)
+end
 
 """
     gbmv!(trans, m, kl, ku, alpha, A, x, beta, y)
@@ -402,11 +564,24 @@ gemv(trans::AbstractChar, A::AbstractMatrix, X::AbstractVector) = gemv(trans, on
 `y = alpha * op(A) * x + beta * y` for the `m × size(A, 2)` band matrix with
 `kl` sub- and `ku` super-diagonals in BLAS band storage `A`.
 """
-function gbmv!(trans::AbstractChar, m::Integer, kl::Integer, ku::Integer, alpha::Number,
-               A::AbstractMatrix, x::AbstractVector, beta::Number, y::AbstractVector)
+function gbmv!(
+    trans::AbstractChar,
+    m::Integer,
+    kl::Integer,
+    ku::Integer,
+    alpha::Number,
+    A::AbstractMatrix,
+    x::AbstractVector,
+    beta::Number,
+    y::AbstractVector,
+)
     tr, cj = _chktrans(trans)
     n = size(A, 2)
-    size(A, 1) >= kl + ku + 1 || throw(DimensionMismatch("band storage has $(size(A, 1)) rows; need kl + ku + 1 = $(kl + ku + 1)"))
+    size(A, 1) >= kl + ku + 1 || throw(
+        DimensionMismatch(
+            "band storage has $(size(A, 1)) rows; need kl + ku + 1 = $(kl + ku + 1)"
+        ),
+    )
     length(x) == (tr ? m : n) || throw(DimensionMismatch("x has length $(length(x))"))
     length(y) == (tr ? n : m) || throw(DimensionMismatch("y has length $(length(y))"))
     T = eltype(y)
@@ -416,15 +591,30 @@ end
 """
     gbmv(trans, m, kl, ku, alpha, A, x) / gbmv(trans, m, kl, ku, A, x)
 """
-function gbmv(trans::AbstractChar, m::Integer, kl::Integer, ku::Integer, alpha::Number,
-              A::AbstractMatrix, x::AbstractVector)
+function gbmv(
+    trans::AbstractChar,
+    m::Integer,
+    kl::Integer,
+    ku::Integer,
+    alpha::Number,
+    A::AbstractMatrix,
+    x::AbstractVector,
+)
     tr, _ = _chktrans(trans)
     T = promote_type(eltype(A), eltype(x), typeof(alpha))
     y = zeros(T, tr ? size(A, 2) : m)
     return gbmv!(trans, m, kl, ku, alpha, A, x, zero(T), y)
 end
-gbmv(trans::AbstractChar, m::Integer, kl::Integer, ku::Integer, A::AbstractMatrix, x::AbstractVector) =
-    gbmv(trans, m, kl, ku, one(eltype(A)), A, x)
+function gbmv(
+    trans::AbstractChar,
+    m::Integer,
+    kl::Integer,
+    ku::Integer,
+    A::AbstractMatrix,
+    x::AbstractVector,
+)
+    return gbmv(trans, m, kl, ku, one(eltype(A)), A, x)
+end
 
 for (f, herm) in ((:symv, false), (:hemv, true))
     fb = Symbol(f, :!)
@@ -435,12 +625,22 @@ for (f, herm) in ((:symv, false), (:hemv, true))
         `y = alpha * A * x + beta * y` with $($(herm ? "Hermitian" : "symmetric")) `A`
         read from triangle `ul` (`'U'`/`'L'`).
         """
-        function $fb(uplo::AbstractChar, alpha::Number, A::AbstractMatrix, x::AbstractVector,
-                     beta::Number, y::AbstractVector)
+        function $fb(
+            uplo::AbstractChar,
+            alpha::Number,
+            A::AbstractMatrix,
+            x::AbstractVector,
+            beta::Number,
+            y::AbstractVector,
+        )
             upper = _chkuplo(uplo)
             n = _checksquare(A)
-            length(x) == n || throw(DimensionMismatch("A has size $(size(A)), and x has length $(length(x))"))
-            length(y) == n || throw(DimensionMismatch("A has size $(size(A)), and y has length $(length(y))"))
+            length(x) == n || throw(
+                DimensionMismatch("A has size $(size(A)), and x has length $(length(x))"),
+            )
+            length(y) == n || throw(
+                DimensionMismatch("A has size $(size(A)), and y has length $(length(y))"),
+            )
             T = eltype(y)
             _l2(Val(:symv), y, A, n, upper, $herm, x, T(alpha), T(beta), -1, false, false)
             return y
@@ -452,7 +652,8 @@ for (f, herm) in ((:symv, false), (:hemv, true))
             T = promote_type(eltype(A), eltype(x), typeof(alpha))
             return $fb(uplo, alpha, A, x, zero(T), zeros(T, size(A, 1)))
         end
-        $f(uplo::AbstractChar, A::AbstractMatrix, x::AbstractVector) = $f(uplo, one(eltype(A)), A, x)
+        $f(uplo::AbstractChar, A::AbstractMatrix, x::AbstractVector) =
+            $f(uplo, one(eltype(A)), A, x)
     end
 end
 
@@ -465,15 +666,43 @@ for (f, herm) in ((:sbmv, false), (:hbmv, true))
         `y = alpha * A * x + beta * y` with $($(herm ? "Hermitian" : "symmetric")) band
         `A` (`k` off-diagonals, triangle `uplo`, BLAS band storage).
         """
-        function $fb(uplo::AbstractChar, k::Integer, alpha::Number, A::AbstractMatrix,
-                     x::AbstractVector, beta::Number, y::AbstractVector)
+        function $fb(
+            uplo::AbstractChar,
+            k::Integer,
+            alpha::Number,
+            A::AbstractMatrix,
+            x::AbstractVector,
+            beta::Number,
+            y::AbstractVector,
+        )
             upper = _chkuplo(uplo)
             n = size(A, 2)
-            size(A, 1) >= k + 1 || throw(DimensionMismatch("band storage has $(size(A, 1)) rows; need k + 1 = $(k + 1)"))
-            length(x) == n || throw(DimensionMismatch("A has size $(size(A)), and x has length $(length(x))"))
-            length(y) == n || throw(DimensionMismatch("A has size $(size(A)), and y has length $(length(y))"))
+            size(A, 1) >= k + 1 || throw(
+                DimensionMismatch(
+                    "band storage has $(size(A, 1)) rows; need k + 1 = $(k + 1)"
+                ),
+            )
+            length(x) == n || throw(
+                DimensionMismatch("A has size $(size(A)), and x has length $(length(x))"),
+            )
+            length(y) == n || throw(
+                DimensionMismatch("A has size $(size(A)), and y has length $(length(y))"),
+            )
             T = eltype(y)
-            _l2(Val(:symv), y, A, n, upper, $herm, x, T(alpha), T(beta), Int(k), false, false)
+            _l2(
+                Val(:symv),
+                y,
+                A,
+                n,
+                upper,
+                $herm,
+                x,
+                T(alpha),
+                T(beta),
+                Int(k),
+                false,
+                false,
+            )
             return y
         end
         """
@@ -481,7 +710,13 @@ for (f, herm) in ((:sbmv, false), (:hbmv, true))
 
         Allocating form of [`$($(string(fb)))`](@ref): returns `alpha * A * x`.
         """
-        function $f(uplo::AbstractChar, k::Integer, alpha::Number, A::AbstractMatrix, x::AbstractVector)
+        function $f(
+            uplo::AbstractChar,
+            k::Integer,
+            alpha::Number,
+            A::AbstractMatrix,
+            x::AbstractVector,
+        )
             T = promote_type(eltype(A), eltype(x), typeof(alpha))
             return $fb(uplo, k, alpha, A, x, zero(T), zeros(T, size(A, 2)))
         end
@@ -491,8 +726,11 @@ for (f, herm) in ((:sbmv, false), (:hbmv, true))
 end
 
 function _packed_n(AP::AbstractVector, n::Integer)
-    length(AP) >= (n * (n + 1)) >> 1 ||
-        throw(DimensionMismatch("packed storage has length $(length(AP)); need n(n+1)/2 = $((n * (n + 1)) >> 1)"))
+    length(AP) >= (n * (n + 1)) >> 1 || throw(
+        DimensionMismatch(
+            "packed storage has length $(length(AP)); need n(n+1)/2 = $((n * (n + 1)) >> 1)",
+        ),
+    )
     return Int(n)
 end
 
@@ -504,14 +742,34 @@ for (f, herm) in ((:spmv!, false), (:hpmv!, true))
         `y = alpha * A * x + beta * y` with $($(herm ? "Hermitian" : "symmetric")) `A` in
         packed storage `AP` (triangle `uplo`, column-major order).
         """
-        function $f(uplo::AbstractChar, alpha::Number, AP::AbstractArray, x::AbstractArray,
-                    beta::Number, y::AbstractArray)
+        function $f(
+            uplo::AbstractChar,
+            alpha::Number,
+            AP::AbstractArray,
+            x::AbstractArray,
+            beta::Number,
+            y::AbstractArray,
+        )
             upper = _chkuplo(uplo)
             n = length(y)
-            length(x) == n || throw(DimensionMismatch("x has length $(length(x)), but y has length $n"))
+            length(x) == n ||
+                throw(DimensionMismatch("x has length $(length(x)), but y has length $n"))
             _packed_n(_vecarg(AP), n)
             T = eltype(y)
-            _l2(Val(:symv), _vecarg(y), _vecarg(AP), n, upper, $herm, _vecarg(x), T(alpha), T(beta), -1, true, false)
+            _l2(
+                Val(:symv),
+                _vecarg(y),
+                _vecarg(AP),
+                n,
+                upper,
+                $herm,
+                _vecarg(x),
+                T(alpha),
+                T(beta),
+                -1,
+                true,
+                false,
+            )
             return y
         end
     end
@@ -520,35 +778,69 @@ end
 """
     trmv!(ul, tA, dA, A, b): `b = op(A) * b` for triangular `A`.
 """
-function trmv!(uplo::AbstractChar, trans::AbstractChar, diag::AbstractChar, A::AbstractMatrix,
-               x::AbstractVector)
-    upper = _chkuplo(uplo); tr, cj = _chktrans(trans); unit = _chkdiag(diag)
+function trmv!(
+    uplo::AbstractChar,
+    trans::AbstractChar,
+    diag::AbstractChar,
+    A::AbstractMatrix,
+    x::AbstractVector,
+)
+    upper = _chkuplo(uplo)
+    tr, cj = _chktrans(trans)
+    unit = _chkdiag(diag)
     n = _checksquare(A)
-    length(x) == n || throw(DimensionMismatch("A has size ($n,$n), x has length $(length(x))"))
+    length(x) == n ||
+        throw(DimensionMismatch("A has size ($n,$n), x has length $(length(x))"))
     _l2(Val(:tri), A, n, upper, tr, cj, unit, x, -1, false, false)
     return x
 end
 """
     trmv(ul, tA, dA, A, b): `op(A) * b` in a new vector.
 """
-trmv(uplo::AbstractChar, trans::AbstractChar, diag::AbstractChar, A::AbstractMatrix, x::AbstractVector) =
-    trmv!(uplo, trans, diag, A, copyto!(similar(x, promote_type(eltype(A), eltype(x))), x))
+function trmv(
+    uplo::AbstractChar,
+    trans::AbstractChar,
+    diag::AbstractChar,
+    A::AbstractMatrix,
+    x::AbstractVector,
+)
+    return trmv!(
+        uplo, trans, diag, A, copyto!(similar(x, promote_type(eltype(A), eltype(x))), x)
+    )
+end
 """
     trsv!(ul, tA, dA, A, b): solve `op(A) * x = b` in place.
 """
-function trsv!(uplo::AbstractChar, trans::AbstractChar, diag::AbstractChar, A::AbstractMatrix,
-               x::AbstractVector)
-    upper = _chkuplo(uplo); tr, cj = _chktrans(trans); unit = _chkdiag(diag)
+function trsv!(
+    uplo::AbstractChar,
+    trans::AbstractChar,
+    diag::AbstractChar,
+    A::AbstractMatrix,
+    x::AbstractVector,
+)
+    upper = _chkuplo(uplo)
+    tr, cj = _chktrans(trans)
+    unit = _chkdiag(diag)
     n = _checksquare(A)
-    length(x) == n || throw(DimensionMismatch("size of A is $n != length(x) = $(length(x))"))
+    length(x) == n ||
+        throw(DimensionMismatch("size of A is $n != length(x) = $(length(x))"))
     _l2(Val(:tri), A, n, upper, tr, cj, unit, x, -1, false, true)
     return x
 end
 """
     trsv(ul, tA, dA, A, b): the solution of `op(A) * x = b` in a new vector.
 """
-trsv(uplo::AbstractChar, trans::AbstractChar, diag::AbstractChar, A::AbstractMatrix, x::AbstractVector) =
-    trsv!(uplo, trans, diag, A, copyto!(similar(x, promote_type(eltype(A), eltype(x))), x))
+function trsv(
+    uplo::AbstractChar,
+    trans::AbstractChar,
+    diag::AbstractChar,
+    A::AbstractMatrix,
+    x::AbstractVector,
+)
+    return trsv!(
+        uplo, trans, diag, A, copyto!(similar(x, promote_type(eltype(A), eltype(x))), x)
+    )
+end
 
 for (f, solve) in ((:tbmv!, false), (:tbsv!, true))
     @eval begin
@@ -558,12 +850,22 @@ for (f, solve) in ((:tbmv!, false), (:tbsv!, true))
         $($(solve ? "Solve `op(A) * x = b` in place" : "`x = op(A) * x`")) for triangular band `A`
         (`k` off-diagonals, BLAS band storage).
         """
-        function $f(uplo::AbstractChar, trans::AbstractChar, diag::AbstractChar, k::Integer,
-                    A::AbstractMatrix, x::AbstractVector)
-            upper = _chkuplo(uplo); tr, cj = _chktrans(trans); unit = _chkdiag(diag)
+        function $f(
+            uplo::AbstractChar,
+            trans::AbstractChar,
+            diag::AbstractChar,
+            k::Integer,
+            A::AbstractMatrix,
+            x::AbstractVector,
+        )
+            upper = _chkuplo(uplo)
+            tr, cj = _chktrans(trans)
+            unit = _chkdiag(diag)
             n = size(A, 2)
-            size(A, 1) >= k + 1 || throw(DimensionMismatch("band storage has $(size(A, 1)) rows; need k + 1"))
-            length(x) == n || throw(DimensionMismatch("A has $n columns, x has length $(length(x))"))
+            size(A, 1) >= k + 1 ||
+                throw(DimensionMismatch("band storage has $(size(A, 1)) rows; need k + 1"))
+            length(x) == n ||
+                throw(DimensionMismatch("A has $n columns, x has length $(length(x))"))
             _l2(Val(:tri), A, n, upper, tr, cj, unit, x, Int(k), false, $solve)
             return x
         end
@@ -577,9 +879,16 @@ for (f, solve) in ((:tpmv!, false), (:tpsv!, true))
         $($(solve ? "Solve `op(A) * x = b` in place" : "`x = op(A) * x`")) for triangular `A`
         in packed storage `AP`.
         """
-        function $f(uplo::AbstractChar, trans::AbstractChar, diag::AbstractChar,
-                    AP::AbstractArray, x::AbstractVector)
-            upper = _chkuplo(uplo); tr, cj = _chktrans(trans); unit = _chkdiag(diag)
+        function $f(
+            uplo::AbstractChar,
+            trans::AbstractChar,
+            diag::AbstractChar,
+            AP::AbstractArray,
+            x::AbstractVector,
+        )
+            upper = _chkuplo(uplo)
+            tr, cj = _chktrans(trans)
+            unit = _chkdiag(diag)
             n = _packed_n(_vecarg(AP), length(x))
             _l2(Val(:tri), _vecarg(AP), n, upper, tr, cj, unit, x, -1, true, $solve)
             return x
@@ -589,26 +898,34 @@ end
 
 function _ger(A, x, y, alpha, cjy)
     m, n = size(A)
-    length(x) == m || throw(DimensionMismatch("A has size ($m,$n), x has length $(length(x))"))
-    length(y) == n || throw(DimensionMismatch("A has size ($m,$n), y has length $(length(y))"))
+    length(x) == m ||
+        throw(DimensionMismatch("A has size ($m,$n), x has length $(length(x))"))
+    length(y) == n ||
+        throw(DimensionMismatch("A has size ($m,$n), y has length $(length(y))"))
     _l2(Val(:ger), A, m, n, x, y, eltype(A)(alpha), cjy)
     return A
 end
 """
     ger!(alpha, x, y, A): `A = alpha * x * y' + A` (conjugating `y` for complex).
 """
-ger!(alpha::Number, x::AbstractVector, y::AbstractVector, A::AbstractMatrix) =
-    _ger(A, x, y, alpha, eltype(A) <: Complex)
+function ger!(alpha::Number, x::AbstractVector, y::AbstractVector, A::AbstractMatrix)
+    return _ger(A, x, y, alpha, eltype(A) <: Complex)
+end
 """
     geru!(alpha, x, y, A): `A = alpha * x * transpose(y) + A`.
 """
-geru!(alpha::Number, x::AbstractVector, y::AbstractVector, A::AbstractMatrix) = _ger(A, x, y, alpha, false)
+function geru!(alpha::Number, x::AbstractVector, y::AbstractVector, A::AbstractMatrix)
+    return _ger(A, x, y, alpha, false)
+end
 """
     gerc!(alpha, x, y, A): `A = alpha * x * y' + A`.
 """
-gerc!(alpha::Number, x::AbstractVector, y::AbstractVector, A::AbstractMatrix) = _ger(A, x, y, alpha, true)
+function gerc!(alpha::Number, x::AbstractVector, y::AbstractVector, A::AbstractMatrix)
+    return _ger(A, x, y, alpha, true)
+end
 
-for (f, herm, packed) in ((:syr!, false, false), (:her!, true, false), (:spr!, false, true), (:hpr!, true, true))
+for (f, herm, packed) in
+    ((:syr!, false, false), (:her!, true, false), (:spr!, false, true), (:hpr!, true, true))
     @eval begin
         """
             $($(string(f)))(uplo, alpha, x, A)
@@ -619,9 +936,23 @@ for (f, herm, packed) in ((:syr!, false, false), (:her!, true, false), (:spr!, f
         function $f(uplo::AbstractChar, alpha::Number, x::AbstractArray, A::AbstractArray)
             upper = _chkuplo(uplo)
             xv = _vecarg(x)
-            $(packed ? :(n = _packed_n(_vecarg(A), length(xv))) :
-                       :(n = _checksquare(A); length(xv) == n || throw(DimensionMismatch("A has size ($n,$n), x has length $(length(xv))"))))
-            $(herm ? :(isreal(alpha) || throw(DomainError(alpha, "alpha must be real"))) : nothing)
+            $(
+                if packed
+                    :(n = _packed_n(_vecarg(A), length(xv)))
+                else
+                    :(n = _checksquare(A);
+                    length(xv) == n || throw(
+                        DimensionMismatch("A has size ($n,$n), x has length $(length(xv))"),
+                    ))
+                end
+            )
+            $(
+                if herm
+                    :(isreal(alpha) || throw(DomainError(alpha, "alpha must be real")))
+                else
+                    nothing
+                end
+            )
             T = eltype(A)
             a = $(herm ? :(T(real(alpha))) : :(T(alpha)))
             _l2(Val(:syr), $(packed ? :(_vecarg(A)) : :A), n, upper, $herm, xv, a, $packed)
@@ -630,7 +961,12 @@ for (f, herm, packed) in ((:syr!, false, false), (:her!, true, false), (:spr!, f
     end
 end
 
-for (f, herm, packed) in ((:syr2!, false, false), (:her2!, true, false), (:spr2!, false, true), (:hpr2!, true, true))
+for (f, herm, packed) in (
+    (:syr2!, false, false),
+    (:her2!, true, false),
+    (:spr2!, false, true),
+    (:hpr2!, true, true),
+)
     @eval begin
         """
             $($(string(f)))(uplo, alpha, x, y, A)
@@ -638,13 +974,38 @@ for (f, herm, packed) in ((:syr2!, false, false), (:her2!, true, false), (:spr2!
         Rank-2 update of the $($(herm ? "Hermitian" : "symmetric")) `A` in triangle `uplo`$($(packed ? " (packed storage)" : "")):
         $($(herm ? "`A = alpha*x*y' + conj(alpha)*y*x' + A`" : "`A = alpha*x*transpose(y) + alpha*y*transpose(x) + A`")).
         """
-        function $f(uplo::AbstractChar, alpha::Number, x::AbstractArray, y::AbstractArray, A::AbstractArray)
+        function $f(
+            uplo::AbstractChar,
+            alpha::Number,
+            x::AbstractArray,
+            y::AbstractArray,
+            A::AbstractArray,
+        )
             upper = _chkuplo(uplo)
-            xv = _vecarg(x); yv = _vecarg(y)
+            xv = _vecarg(x)
+            yv = _vecarg(y)
             length(yv) == length(xv) || throw(DimensionMismatch("x and y lengths differ"))
-            $(packed ? :(n = _packed_n(_vecarg(A), length(xv))) :
-                       :(n = _checksquare(A); length(xv) == n || throw(DimensionMismatch("A has size ($n,$n), x has length $(length(xv))"))))
-            _l2(Val(:syr2), $(packed ? :(_vecarg(A)) : :A), n, upper, $herm, xv, yv, eltype(A)(alpha), $packed)
+            $(
+                if packed
+                    :(n = _packed_n(_vecarg(A), length(xv)))
+                else
+                    :(n = _checksquare(A);
+                    length(xv) == n || throw(
+                        DimensionMismatch("A has size ($n,$n), x has length $(length(xv))"),
+                    ))
+                end
+            )
+            _l2(
+                Val(:syr2),
+                $(packed ? :(_vecarg(A)) : :A),
+                n,
+                upper,
+                $herm,
+                xv,
+                yv,
+                eltype(A)(alpha),
+                $packed,
+            )
             return A
         end
     end
@@ -667,32 +1028,57 @@ _opchar(t::AbstractChar) = (_chktrans(t); Char(t))
 """
     gemm!(tA, tB, alpha, A, B, beta, C): `C = alpha * op(A) * op(B) + beta * C`.
 """
-function gemm!(transA::AbstractChar, transB::AbstractChar, alpha::Number, A::AbstractVecOrMat,
-               B::AbstractVecOrMat, beta::Number, C::AbstractVecOrMat)
-    ta, ca = _chktrans(transA); tb, cb = _chktrans(transB)
+function gemm!(
+    transA::AbstractChar,
+    transB::AbstractChar,
+    alpha::Number,
+    A::AbstractVecOrMat,
+    B::AbstractVecOrMat,
+    beta::Number,
+    C::AbstractVecOrMat,
+)
+    ta, ca = _chktrans(transA)
+    tb, cb = _chktrans(transB)
     Am = A isa AbstractVector ? reshape(A, :, 1) : A
     Bm = B isa AbstractVector ? reshape(B, :, 1) : B
     Cm = C isa AbstractVector ? reshape(C, :, 1) : C
-    m = ta ? size(Am, 2) : size(Am, 1); ka = ta ? size(Am, 1) : size(Am, 2)
-    kb = tb ? size(Bm, 2) : size(Bm, 1); n = tb ? size(Bm, 1) : size(Bm, 2)
-    (ka == kb && size(Cm) == (m, n)) ||
-        throw(DimensionMismatch("A has size $(size(A)), B has size $(size(B)), C has size $(size(C))"))
+    m = ta ? size(Am, 2) : size(Am, 1)
+    ka = ta ? size(Am, 1) : size(Am, 2)
+    kb = tb ? size(Bm, 2) : size(Bm, 1)
+    n = tb ? size(Bm, 1) : size(Bm, 2)
+    (ka == kb && size(Cm) == (m, n)) || throw(
+        DimensionMismatch(
+            "A has size $(size(A)), B has size $(size(B)), C has size $(size(C))"
+        ),
+    )
     T = eltype(C)
-    Jabr.gemm!(Cm, _opview(Am, ta, ca), _opview(Bm, tb, cb), T(alpha), T(beta); ws=_ws3(T, A, B, C))
+    Jabr.gemm!(
+        Cm, _opview(Am, ta, ca), _opview(Bm, tb, cb), T(alpha), T(beta); ws=_ws3(T, A, B, C)
+    )
     return C
 end
 """
     gemm(tA, tB, alpha, A, B) / gemm(tA, tB, A, B): `alpha * op(A) * op(B)` in a new matrix.
 """
-function gemm(transA::AbstractChar, transB::AbstractChar, alpha::Number, A::AbstractVecOrMat,
-              B::AbstractVecOrMat)
-    ta, _ = _chktrans(transA); tb, _ = _chktrans(transB)
+function gemm(
+    transA::AbstractChar,
+    transB::AbstractChar,
+    alpha::Number,
+    A::AbstractVecOrMat,
+    B::AbstractVecOrMat,
+)
+    ta, _ = _chktrans(transA)
+    tb, _ = _chktrans(transB)
     T = promote_type(eltype(A), eltype(B), typeof(alpha))
-    m = ta ? size(A, 2) : size(A, 1); n = tb ? size(B, 1) : size(B, 2)
+    m = ta ? size(A, 2) : size(A, 1)
+    n = tb ? size(B, 1) : size(B, 2)
     return gemm!(transA, transB, alpha, A, B, zero(T), zeros(T, m, n))
 end
-gemm(transA::AbstractChar, transB::AbstractChar, A::AbstractVecOrMat, B::AbstractVecOrMat) =
-    gemm(transA, transB, one(promote_type(eltype(A), eltype(B))), A, B)
+function gemm(
+    transA::AbstractChar, transB::AbstractChar, A::AbstractVecOrMat, B::AbstractVecOrMat
+)
+    return gemm(transA, transB, one(promote_type(eltype(A), eltype(B))), A, B)
+end
 
 # op(X) as a zero-copy wrapper understood by the sugar normalization.
 function _opview(X::AbstractMatrix, tr::Bool, cj::Bool)
@@ -716,33 +1102,67 @@ end
 Triangle `uplo` of `C = alpha * op(A) * op(B) + beta * C` (the other triangle
 is not referenced).
 """
-function gemmt!(uplo::AbstractChar, transA::AbstractChar, transB::AbstractChar, alpha::Number,
-                A::AbstractVecOrMat, B::AbstractVecOrMat, beta::Number, C::AbstractVecOrMat)
+function gemmt!(
+    uplo::AbstractChar,
+    transA::AbstractChar,
+    transB::AbstractChar,
+    alpha::Number,
+    A::AbstractVecOrMat,
+    B::AbstractVecOrMat,
+    beta::Number,
+    C::AbstractVecOrMat,
+)
     upper = _chkuplo(uplo)
-    ta, ca = _chktrans(transA); tb, cb = _chktrans(transB)
+    ta, ca = _chktrans(transA)
+    tb, cb = _chktrans(transB)
     Am = A isa AbstractVector ? reshape(A, :, 1) : A
     Bm = B isa AbstractVector ? reshape(B, :, 1) : B
-    m = ta ? size(Am, 2) : size(Am, 1); ka = ta ? size(Am, 1) : size(Am, 2)
-    kb = tb ? size(Bm, 2) : size(Bm, 1); n = tb ? size(Bm, 1) : size(Bm, 2)
-    (ka == kb && size(C) == (m, n) && m == n) ||
-        throw(DimensionMismatch("A has size $(size(A)), B has size $(size(B)), C has size $(size(C))"))
+    m = ta ? size(Am, 2) : size(Am, 1)
+    ka = ta ? size(Am, 1) : size(Am, 2)
+    kb = tb ? size(Bm, 2) : size(Bm, 1)
+    n = tb ? size(Bm, 1) : size(Bm, 2)
+    (ka == kb && size(C) == (m, n) && m == n) || throw(
+        DimensionMismatch(
+            "A has size $(size(A)), B has size $(size(B)), C has size $(size(C))"
+        ),
+    )
     T = eltype(C)
-    Jabr._gemmt_impl!(C, _opview(Am, ta, ca), _opview(Bm, tb, cb), T(alpha), T(beta), upper,
-                      _ws3(T, A, B, C))
+    Jabr._gemmt_impl!(
+        C,
+        _opview(Am, ta, ca),
+        _opview(Bm, tb, cb),
+        T(alpha),
+        T(beta),
+        upper,
+        _ws3(T, A, B, C),
+    )
     return C
 end
 """
     gemmt(uplo, tA, tB, alpha, A, B) / gemmt(uplo, tA, tB, A, B)
 """
-function gemmt(uplo::AbstractChar, transA::AbstractChar, transB::AbstractChar, alpha::Number,
-               A::AbstractVecOrMat, B::AbstractVecOrMat)
+function gemmt(
+    uplo::AbstractChar,
+    transA::AbstractChar,
+    transB::AbstractChar,
+    alpha::Number,
+    A::AbstractVecOrMat,
+    B::AbstractVecOrMat,
+)
     ta, _ = _chktrans(transA)
     T = promote_type(eltype(A), eltype(B), typeof(alpha))
     m = ta ? size(A, 2) : size(A, 1)
     return gemmt!(uplo, transA, transB, alpha, A, B, zero(T), zeros(T, m, m))
 end
-gemmt(uplo::AbstractChar, transA::AbstractChar, transB::AbstractChar, A::AbstractVecOrMat,
-      B::AbstractVecOrMat) = gemmt(uplo, transA, transB, one(promote_type(eltype(A), eltype(B))), A, B)
+function gemmt(
+    uplo::AbstractChar,
+    transA::AbstractChar,
+    transB::AbstractChar,
+    A::AbstractVecOrMat,
+    B::AbstractVecOrMat,
+)
+    return gemmt(uplo, transA, transB, one(promote_type(eltype(A), eltype(B))), A, B)
+end
 
 for (f, herm) in ((:symm, false), (:hemm, true))
     fb = Symbol(f, :!)
@@ -753,23 +1173,46 @@ for (f, herm) in ((:symm, false), (:hemm, true))
         `C = alpha*A*B + beta*C` (`side = 'L'`) or `alpha*B*A + beta*C` (`'R'`) with
         $($(herm ? "Hermitian" : "symmetric")) `A` read from triangle `ul`.
         """
-        function $fb(side::AbstractChar, uplo::AbstractChar, alpha::Number, A::AbstractMatrix,
-                     B::AbstractMatrix, beta::Number, C::AbstractMatrix)
-            left = _chkside(side); upper = _chkuplo(uplo)
+        function $fb(
+            side::AbstractChar,
+            uplo::AbstractChar,
+            alpha::Number,
+            A::AbstractMatrix,
+            B::AbstractMatrix,
+            beta::Number,
+            C::AbstractMatrix,
+        )
+            left = _chkside(side)
+            upper = _chkuplo(uplo)
             m, n = size(C)
             j = _checksquare(A)
-            j == (left ? m : n) || throw(DimensionMismatch("A has size $(size(A)), C has size ($m,$n)"))
-            size(B) == (m, n) || throw(DimensionMismatch("B has size $(size(B)), C has size ($m,$n)"))
+            j == (left ? m : n) ||
+                throw(DimensionMismatch("A has size $(size(A)), C has size ($m,$n)"))
+            size(B) == (m, n) ||
+                throw(DimensionMismatch("B has size $(size(B)), C has size ($m,$n)"))
             T = eltype(C)
-            Jabr.$fb(C, A, B, T(alpha), T(beta); side=left ? :L : :R, uplo=upper ? :U : :L,
-                     ws=_ws3(T, A, B, C))
+            Jabr.$fb(
+                C,
+                A,
+                B,
+                T(alpha),
+                T(beta);
+                side=left ? :L : :R,
+                uplo=upper ? :U : :L,
+                ws=_ws3(T, A, B, C),
+            )
             return C
         end
         """
             $($(string(f)))(side, ul, alpha, A, B) / $($(string(f)))(side, ul, A, B)
         """
-        function $f(side::AbstractChar, uplo::AbstractChar, alpha::Number, A::AbstractMatrix,
-                    B::AbstractMatrix)
+        function $f(
+            side::AbstractChar,
+            uplo::AbstractChar,
+            alpha::Number,
+            A::AbstractMatrix,
+            B::AbstractMatrix,
+        )
             T = promote_type(eltype(A), eltype(B), typeof(alpha))
             return $fb(side, uplo, alpha, A, B, zero(T), zeros(T, size(B)))
         end
@@ -784,8 +1227,14 @@ end
 Triangle `uplo` of `C = alpha * A * transpose(A) + beta * C` (`trans = 'N'`)
 or `alpha * transpose(A) * A + beta * C` (`'T'`).
 """
-function syrk!(uplo::AbstractChar, trans::AbstractChar, alpha::Number, A::AbstractVecOrMat,
-               beta::Number, C::AbstractMatrix)
+function syrk!(
+    uplo::AbstractChar,
+    trans::AbstractChar,
+    alpha::Number,
+    A::AbstractVecOrMat,
+    beta::Number,
+    C::AbstractMatrix,
+)
     upper = _chkuplo(uplo)
     (trans == 'N' || trans == 'T' || (trans == 'C' && !(eltype(C) <: Complex))) ||
         throw(ArgumentError("trans argument must be 'N' or 'T', got '$trans'"))
@@ -794,8 +1243,15 @@ function syrk!(uplo::AbstractChar, trans::AbstractChar, alpha::Number, A::Abstra
     nn = trans == 'N' ? size(Am, 1) : size(Am, 2)
     nn == n || throw(DimensionMismatch("C has size ($n,$n), A has size $(size(A))"))
     T = eltype(C)
-    Jabr.syrk!(C, Am, T(alpha), T(beta); uplo=upper ? :U : :L, trans=trans == 'N' ? :N : :T,
-               ws=_ws3(T, A, C))
+    Jabr.syrk!(
+        C,
+        Am,
+        T(alpha),
+        T(beta);
+        uplo=upper ? :U : :L,
+        trans=trans == 'N' ? :N : :T,
+        ws=_ws3(T, A, C),
+    )
     return C
 end
 """
@@ -806,7 +1262,9 @@ function syrk(uplo::AbstractChar, trans::AbstractChar, alpha::Number, A::Abstrac
     n = trans == 'N' ? size(A, 1) : size(A, 2)
     return syrk!(uplo, trans, alpha, A, zero(T), zeros(T, n, n))
 end
-syrk(uplo::AbstractChar, trans::AbstractChar, A::AbstractVecOrMat) = syrk(uplo, trans, one(eltype(A)), A)
+function syrk(uplo::AbstractChar, trans::AbstractChar, A::AbstractVecOrMat)
+    return syrk(uplo, trans, one(eltype(A)), A)
+end
 
 """
     herk!(uplo, trans, alpha, A, beta, C)
@@ -814,18 +1272,35 @@ syrk(uplo::AbstractChar, trans::AbstractChar, A::AbstractVecOrMat) = syrk(uplo, 
 Hermitian triangle `uplo` of `C = alpha * A * A' + beta * C` (`'N'`) or
 `alpha * A' * A + beta * C` (`'C'`), real `alpha` and `beta`.
 """
-function herk!(uplo::AbstractChar, trans::AbstractChar, alpha::Real, A::AbstractVecOrMat,
-               beta::Real, C::AbstractMatrix)
+function herk!(
+    uplo::AbstractChar,
+    trans::AbstractChar,
+    alpha::Real,
+    A::AbstractVecOrMat,
+    beta::Real,
+    C::AbstractMatrix,
+)
     upper = _chkuplo(uplo)
     (trans == 'N' || trans == 'C' || (trans == 'T' && !(eltype(C) <: Complex))) ||
         throw(ArgumentError("trans argument must be 'N' or 'C', got '$trans'"))
     n = _checksquare(C)
     Am = A isa AbstractVector ? reshape(A, :, 1) : A
     nn = trans == 'N' ? size(Am, 1) : size(Am, 2)
-    nn == n || throw(DimensionMismatch("the matrix to update has dimension $n, but the dimension of A is $nn"))
+    nn == n || throw(
+        DimensionMismatch(
+            "the matrix to update has dimension $n, but the dimension of A is $nn"
+        ),
+    )
     T = eltype(C)
-    Jabr.herk!(C, Am, real(T)(alpha), real(T)(beta); uplo=upper ? :U : :L,
-               trans=trans == 'N' ? :N : :C, ws=_ws3(T, A, C))
+    Jabr.herk!(
+        C,
+        Am,
+        real(T)(alpha),
+        real(T)(beta);
+        uplo=upper ? :U : :L,
+        trans=trans == 'N' ? :N : :C,
+        ws=_ws3(T, A, C),
+    )
     return C
 end
 """
@@ -836,7 +1311,9 @@ function herk(uplo::AbstractChar, trans::AbstractChar, alpha::Real, A::AbstractV
     n = trans == 'N' ? size(A, 1) : size(A, 2)
     return herk!(uplo, trans, alpha, A, zero(real(T)), zeros(T, n, n))
 end
-herk(uplo::AbstractChar, trans::AbstractChar, A::AbstractVecOrMat) = herk(uplo, trans, one(real(eltype(A))), A)
+function herk(uplo::AbstractChar, trans::AbstractChar, A::AbstractVecOrMat)
+    return herk(uplo, trans, one(real(eltype(A))), A)
+end
 
 """
     syr2k!(uplo, trans, alpha, A, B, beta, C)
@@ -844,8 +1321,15 @@ herk(uplo::AbstractChar, trans::AbstractChar, A::AbstractVecOrMat) = herk(uplo, 
 Triangle `uplo` of `C = alpha*A*transpose(B) + alpha*B*transpose(A) + beta*C`
 (`'N'`) or the transposed products (`'T'`).
 """
-function syr2k!(uplo::AbstractChar, trans::AbstractChar, alpha::Number, A::AbstractVecOrMat,
-                B::AbstractVecOrMat, beta::Number, C::AbstractMatrix)
+function syr2k!(
+    uplo::AbstractChar,
+    trans::AbstractChar,
+    alpha::Number,
+    A::AbstractVecOrMat,
+    B::AbstractVecOrMat,
+    beta::Number,
+    C::AbstractMatrix,
+)
     upper = _chkuplo(uplo)
     (trans == 'N' || trans == 'T' || (trans == 'C' && !(eltype(C) <: Complex))) ||
         throw(ArgumentError("trans argument must be 'N' or 'T', got '$trans'"))
@@ -854,23 +1338,40 @@ function syr2k!(uplo::AbstractChar, trans::AbstractChar, alpha::Number, A::Abstr
     Bm = B isa AbstractVector ? reshape(B, :, 1) : B
     nn = trans == 'N' ? size(Am, 1) : size(Am, 2)
     nn == n || throw(DimensionMismatch("C has size ($n,$n), A has size $(size(A))"))
-    size(Bm) == size(Am) || throw(DimensionMismatch("A has size $(size(A)), B has size $(size(B))"))
+    size(Bm) == size(Am) ||
+        throw(DimensionMismatch("A has size $(size(A)), B has size $(size(B))"))
     T = eltype(C)
-    Jabr.syr2k!(C, Am, Bm, T(alpha), T(beta); uplo=upper ? :U : :L, trans=trans == 'N' ? :N : :T,
-                ws=_ws3(T, A, B, C))
+    Jabr.syr2k!(
+        C,
+        Am,
+        Bm,
+        T(alpha),
+        T(beta);
+        uplo=upper ? :U : :L,
+        trans=trans == 'N' ? :N : :T,
+        ws=_ws3(T, A, B, C),
+    )
     return C
 end
 """
     syr2k(uplo, trans, alpha, A, B) / syr2k(uplo, trans, A, B)
 """
-function syr2k(uplo::AbstractChar, trans::AbstractChar, alpha::Number, A::AbstractVecOrMat,
-               B::AbstractVecOrMat)
+function syr2k(
+    uplo::AbstractChar,
+    trans::AbstractChar,
+    alpha::Number,
+    A::AbstractVecOrMat,
+    B::AbstractVecOrMat,
+)
     T = promote_type(eltype(A), eltype(B), typeof(alpha))
     n = trans == 'N' ? size(A, 1) : size(A, 2)
     return syr2k!(uplo, trans, alpha, A, B, zero(T), zeros(T, n, n))
 end
-syr2k(uplo::AbstractChar, trans::AbstractChar, A::AbstractVecOrMat, B::AbstractVecOrMat) =
-    syr2k(uplo, trans, one(eltype(A)), A, B)
+function syr2k(
+    uplo::AbstractChar, trans::AbstractChar, A::AbstractVecOrMat, B::AbstractVecOrMat
+)
+    return syr2k(uplo, trans, one(eltype(A)), A, B)
+end
 
 """
     her2k!(uplo, trans, alpha, A, B, beta, C)
@@ -878,8 +1379,15 @@ syr2k(uplo::AbstractChar, trans::AbstractChar, A::AbstractVecOrMat, B::AbstractV
 Hermitian triangle of `C = alpha*A*B' + conj(alpha)*B*A' + beta*C` (`'N'`) or
 `alpha*A'*B + conj(alpha)*B'*A + beta*C` (`'C'`), real `beta`.
 """
-function her2k!(uplo::AbstractChar, trans::AbstractChar, alpha::Number, A::AbstractVecOrMat,
-                B::AbstractVecOrMat, beta::Real, C::AbstractMatrix)
+function her2k!(
+    uplo::AbstractChar,
+    trans::AbstractChar,
+    alpha::Number,
+    A::AbstractVecOrMat,
+    B::AbstractVecOrMat,
+    beta::Real,
+    C::AbstractMatrix,
+)
     upper = _chkuplo(uplo)
     (trans == 'N' || trans == 'C' || (trans == 'T' && !(eltype(C) <: Complex))) ||
         throw(ArgumentError("trans argument must be 'N' or 'C', got '$trans'"))
@@ -888,23 +1396,40 @@ function her2k!(uplo::AbstractChar, trans::AbstractChar, alpha::Number, A::Abstr
     Bm = B isa AbstractVector ? reshape(B, :, 1) : B
     nn = trans == 'N' ? size(Am, 1) : size(Am, 2)
     nn == n || throw(DimensionMismatch("C has size ($n,$n), A has size $(size(A))"))
-    size(Bm) == size(Am) || throw(DimensionMismatch("A has size $(size(A)), B has size $(size(B))"))
+    size(Bm) == size(Am) ||
+        throw(DimensionMismatch("A has size $(size(A)), B has size $(size(B))"))
     T = eltype(C)
-    Jabr.her2k!(C, Am, Bm, T(alpha), real(T)(beta); uplo=upper ? :U : :L,
-                trans=trans == 'N' ? :N : :C, ws=_ws3(T, A, B, C))
+    Jabr.her2k!(
+        C,
+        Am,
+        Bm,
+        T(alpha),
+        real(T)(beta);
+        uplo=upper ? :U : :L,
+        trans=trans == 'N' ? :N : :C,
+        ws=_ws3(T, A, B, C),
+    )
     return C
 end
 """
     her2k(uplo, trans, alpha, A, B) / her2k(uplo, trans, A, B)
 """
-function her2k(uplo::AbstractChar, trans::AbstractChar, alpha::Number, A::AbstractVecOrMat,
-               B::AbstractVecOrMat)
+function her2k(
+    uplo::AbstractChar,
+    trans::AbstractChar,
+    alpha::Number,
+    A::AbstractVecOrMat,
+    B::AbstractVecOrMat,
+)
     T = promote_type(eltype(A), eltype(B), typeof(alpha))
     n = trans == 'N' ? size(A, 1) : size(A, 2)
     return her2k!(uplo, trans, alpha, A, B, zero(real(T)), zeros(T, n, n))
 end
-her2k(uplo::AbstractChar, trans::AbstractChar, A::AbstractVecOrMat, B::AbstractVecOrMat) =
-    her2k(uplo, trans, one(eltype(A)), A, B)
+function her2k(
+    uplo::AbstractChar, trans::AbstractChar, A::AbstractVecOrMat, B::AbstractVecOrMat
+)
+    return her2k(uplo, trans, one(eltype(A)), A, B)
+end
 
 for (f, sugar) in ((:trmm, :trmm!), (:trsm, :trsm!))
     fb = Symbol(f, :!)
@@ -916,25 +1441,59 @@ for (f, sugar) in ((:trmm, :trmm!), (:trsm, :trsm!))
                           "Solve `op(A) * X = alpha * B` (`'L'`) or `X * op(A) = alpha * B` (`'R'`) in place"))
         for triangular `A` (triangle `ul`, unit diagonal when `dA = 'U'`).
         """
-        function $fb(side::AbstractChar, uplo::AbstractChar, transa::AbstractChar,
-                     diag::AbstractChar, alpha::Number, A::AbstractMatrix, B::AbstractMatrix)
-            left = _chkside(side); upper = _chkuplo(uplo); _chktrans(transa); _chkdiag(diag)
+        function $fb(
+            side::AbstractChar,
+            uplo::AbstractChar,
+            transa::AbstractChar,
+            diag::AbstractChar,
+            alpha::Number,
+            A::AbstractMatrix,
+            B::AbstractMatrix,
+        )
+            left = _chkside(side)
+            upper = _chkuplo(uplo)
+            _chktrans(transa)
+            _chkdiag(diag)
             m, n = size(B)
             k = _checksquare(A)
-            k == (left ? m : n) ||
-                throw(DimensionMismatch("size of A, $(size(A)), doesn't match $(left ? "left" : "right") side of B with dims, $(size(B))"))
+            k == (left ? m : n) || throw(
+                DimensionMismatch(
+                    "size of A, $(size(A)), doesn't match $(left ? "left" : "right") side of B with dims, $(size(B))",
+                ),
+            )
             T = eltype(B)
-            Jabr.$sugar(A, B, T(alpha); side=left ? :L : :R, uplo=upper ? :U : :L,
-                        transa=Symbol(transa), diag=Symbol(diag), ws=_ws3(T, A, B))
+            Jabr.$sugar(
+                A,
+                B,
+                T(alpha);
+                side=left ? :L : :R,
+                uplo=upper ? :U : :L,
+                transa=Symbol(transa),
+                diag=Symbol(diag),
+                ws=_ws3(T, A, B),
+            )
             return B
         end
         """
             $($(string(f)))(side, ul, tA, dA, alpha, A, B): the result in a new matrix.
         """
-        $f(side::AbstractChar, uplo::AbstractChar, transa::AbstractChar, diag::AbstractChar,
-           alpha::Number, A::AbstractMatrix, B::AbstractMatrix) =
-            $fb(side, uplo, transa, diag, alpha, A,
-                copyto!(similar(B, promote_type(eltype(A), eltype(B), typeof(alpha))), B))
+        $f(
+            side::AbstractChar,
+            uplo::AbstractChar,
+            transa::AbstractChar,
+            diag::AbstractChar,
+            alpha::Number,
+            A::AbstractMatrix,
+            B::AbstractMatrix,
+        ) = $fb(
+            side,
+            uplo,
+            transa,
+            diag,
+            alpha,
+            A,
+            copyto!(similar(B, promote_type(eltype(A), eltype(B), typeof(alpha))), B),
+        )
     end
 end
 

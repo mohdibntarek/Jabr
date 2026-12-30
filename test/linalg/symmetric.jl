@@ -15,23 +15,51 @@ module TestJabrSymmetric
 
 using Test, LinearAlgebra, Jabr
 
-const ZIG = Jabr.Zig.isavailable(Float32) && Jabr.Zig.isavailable(Float64) &&
-            Jabr.Zig.isavailable(ComplexF32) && Jabr.Zig.isavailable(ComplexF64)
-const DENSE = ZIG ?
-    (Jabr.Julia.ColMajorMatrix, Jabr.Julia.RowMajorMatrix, Jabr.Zig.ColMajorMatrix, Jabr.Zig.RowMajorMatrix) :
+const ZIG =
+    Jabr.Zig.isavailable(Float32) &&
+    Jabr.Zig.isavailable(Float64) &&
+    Jabr.Zig.isavailable(ComplexF32) &&
+    Jabr.Zig.isavailable(ComplexF64)
+const DENSE = if ZIG
+    (
+        Jabr.Julia.ColMajorMatrix,
+        Jabr.Julia.RowMajorMatrix,
+        Jabr.Zig.ColMajorMatrix,
+        Jabr.Zig.RowMajorMatrix,
+    )
+else
     (Jabr.Julia.ColMajorMatrix, Jabr.Julia.RowMajorMatrix)
+end
 const FAMS = ZIG ? (Jabr.Julia, Jabr.Zig) : (Jabr.Julia,)
 
 # (name, herm::Bool -> (M, uplo) -> operand)
 function symmakers()
     out = Any[]
     for (k, J) in enumerate(DENSE)
-        push!(out, ("LA wrapper of $(nameof(J))", (h, M, u) -> (h ? Hermitian : Symmetric)(J(M), u)))
-        push!(out, ("Jabr view of $(nameof(J))", (h, M, u) -> (h ? Jabr.hermitian : Jabr.symmetric)(J(M), u)))
+        push!(
+            out,
+            (
+                "LA wrapper of $(nameof(J))",
+                (h, M, u) -> (h ? Hermitian : Symmetric)(J(M), u),
+            ),
+        )
+        push!(
+            out,
+            (
+                "Jabr view of $(nameof(J))",
+                (h, M, u) -> (h ? Jabr.hermitian : Jabr.symmetric)(J(M), u),
+            ),
+        )
     end
     for fam in FAMS, L in (ColMajor, RowMajor)
-        push!(out, ("$fam.Packed{$L}",
-                    (h, M, u) -> (h ? fam.PackedHermitian : fam.PackedSymmetric)(M; uplo=u, layout=L)))
+        push!(
+            out,
+            (
+                "$fam.Packed{$L}",
+                (h, M, u) ->
+                    (h ? fam.PackedHermitian : fam.PackedSymmetric)(M; uplo=u, layout=L),
+            ),
+        )
     end
     return out
 end
@@ -47,7 +75,10 @@ end
     y = convert(Vector{eltya}, randn(n))
     b = convert(Matrix{eltya}, randn(n, n) / 2)
     rt = real(eltya) == Float32 ? 1e-4 : 1e-10
-    for (mname, mk) in symmakers(), uplo in (:U, :L), J in DENSE[1:(length(DENSE) == 4 ? 3 : 2):end]
+    for (mname, mk) in symmakers(),
+        uplo in (:U, :L),
+        J in DENSE[1:(length(DENSE) == 4 ? 3 : 2):end]
+
         S = mk(false, asym, uplo)
         H = mk(true, aherm, uplo)
         aJ = J(a)
@@ -64,13 +95,16 @@ end
                 yy = copy(y)
                 @test isapprox(Jabr.mul!(yy, H, x, 2, 3), 2 * aherm * x + 3 * y; rtol=rt)
                 yy = copy(y)
-                @test isapprox(Jabr.mul!(yy, transpose(S), x, 2, 3), 2 * asym * x + 3 * y; rtol=rt)
+                @test isapprox(
+                    Jabr.mul!(yy, transpose(S), x, 2, 3), 2 * asym * x + 3 * y; rtol=rt
+                )
             end
             @testset "mat * mat" begin
                 C = J(zeros(eltya, n, n))
                 @test isapprox(H * aJ, aherm * a; rtol=rt)
                 @test isapprox(aJ * H, a * aherm; rtol=rt)
-                aa = J([a; a]); a2 = J([a a])
+                aa = J([a; a])
+                a2 = J([a a])
                 @test isapprox(aa * H, [a; a] * aherm; rtol=rt)
                 @test isapprox(H * a2, aherm * [a a]; rtol=rt)
                 bothLA || @test isapprox(H * H, aherm * aherm; rtol=rt)
@@ -91,15 +125,26 @@ end
                 Jabr.mul!(C, aJ, S)
                 @test isapprox(Matrix(C), a * asym; rtol=rt)
 
-                for tri_b in (UpperTriangular(J(triu(b))), Jabr.upper(J(triu(b))),
-                              FAMS[end].PackedTriangular(triu(b); uplo=:U))
+                for tri_b in (
+                    UpperTriangular(J(triu(b))),
+                    Jabr.upper(J(triu(b))),
+                    FAMS[end].PackedTriangular(triu(b); uplo=:U),
+                )
                     tb = Matrix(tri_b)
-                    @test isapprox(Matrix(transpose(H) * tri_b), transpose(aherm) * tb; rtol=rt)
-                    @test isapprox(Matrix(tri_b * transpose(H)), tb * transpose(aherm); rtol=rt)
+                    @test isapprox(
+                        Matrix(transpose(H) * tri_b), transpose(aherm) * tb; rtol=rt
+                    )
+                    @test isapprox(
+                        Matrix(tri_b * transpose(H)), tb * transpose(aherm); rtol=rt
+                    )
                     @test isapprox(Matrix(H' * tri_b), aherm' * tb; rtol=rt)
                     @test isapprox(Matrix(tri_b * H'), tb * aherm'; rtol=rt)
-                    @test isapprox(Matrix(transpose(S) * tri_b), transpose(asym) * tb; rtol=rt)
-                    @test isapprox(Matrix(tri_b * transpose(S)), tb * transpose(asym); rtol=rt)
+                    @test isapprox(
+                        Matrix(transpose(S) * tri_b), transpose(asym) * tb; rtol=rt
+                    )
+                    @test isapprox(
+                        Matrix(tri_b * transpose(S)), tb * transpose(asym); rtol=rt
+                    )
                     @test isapprox(Matrix(S' * tri_b), asym' * tb; rtol=rt)
                     @test isapprox(Matrix(tri_b * S'), tb * asym'; rtol=rt)
                 end
@@ -109,14 +154,22 @@ end
 end
 
 @testset "Multiplications symmetric/hermitian for $T and $S" for T in (Float32, Float64),
-        S in (ComplexF32, ComplexF64), J in DENSE
+    S in (ComplexF32, ComplexF64),
+    J in DENSE
+
     rt = 1e-4
-    let A = transpose(Symmetric(J(rand(S, 3, 3)))), Bv = Vector(rand(T, 3)), Bm = J(rand(T, 3, 3))
+    let A = transpose(Symmetric(J(rand(S, 3, 3)))),
+        Bv = Vector(rand(T, 3)),
+        Bm = J(rand(T, 3, 3))
+
         @test isapprox(A * Bv, Matrix(A) * Bv; rtol=rt)
         @test isapprox(A * Bm, Matrix(A) * Matrix(Bm); rtol=rt)
         @test isapprox(Bm * A, Matrix(Bm) * Matrix(A); rtol=rt)
     end
-    let A = adjoint(Hermitian(J(rand(S, 3, 3)))), Bv = Vector(rand(T, 3)), Bm = J(rand(T, 3, 3))
+    let A = adjoint(Hermitian(J(rand(S, 3, 3)))),
+        Bv = Vector(rand(T, 3)),
+        Bm = J(rand(T, 3, 3))
+
         @test isapprox(A * Bv, Matrix(A) * Bv; rtol=rt)
         @test isapprox(A * Bm, Matrix(A) * Matrix(Bm); rtol=rt)
         @test isapprox(Bm * A, Matrix(Bm) * Matrix(A); rtol=rt)

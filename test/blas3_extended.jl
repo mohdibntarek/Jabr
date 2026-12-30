@@ -30,10 +30,17 @@ function _ext_data(::Type{T}, len::Int, seed::Int) where {T}
 end
 
 function _ext_tol(::Type{T}) where {T}
-    T === Float64 || T === ComplexF64 ? 1e-8 :
-    T === Float32 || T === ComplexF32 ? 5e-3 :
-    T === Float16 ? 5e-2 :
-    T === BigFloat ? big"1e-45" : 1e-9
+    if T === Float64 || T === ComplexF64
+        1e-8
+    elseif T === Float32 || T === ComplexF32
+        5e-3
+    elseif T === Float16
+        5e-2
+    elseif T === BigFloat
+        big"1e-45"
+    else
+        1e-9
+    end
 end
 
 function _ext_close(got, want, ::Type{T}) where {T}
@@ -128,8 +135,11 @@ function _ext_padded(::Type{T}, rows::Int, cols::Int, ld::Int, seed::Int) where 
     return x
 end
 
-_ext_pad_ok(x, rows, cols, ld) =
-    all(x[i * ld + j + 1] == _EXT_SENTINEL for i in 0:(rows - 1) for j in cols:(ld - 1))
+function _ext_pad_ok(x, rows, cols, ld)
+    return all(
+        x[i * ld + j + 1] == _EXT_SENTINEL for i in 0:(rows - 1) for j in cols:(ld - 1)
+    )
+end
 
 function _ext_check_gemm(T, ta::Char, tb::Char, m, n, k, alpha, beta, nt, strided)
     ws = _ext_ws(T)
@@ -169,14 +179,31 @@ function _ext_check_gemm(T, ta::Char, tb::Char, m, n, k, alpha, beta, nt, stride
     Ain = _ext_maybe_strided(A, strided)
     Bin = _ext_maybe_strided(B, strided)
     Cin = _ext_maybe_strided(C, strided)
-    JB.gemm!(ws, Cin, ldc, Ain, lda, Bin, ldb, m, n, k, alphaT, betaT;
-             transa=ta, transb=tb, threads=nt)
+    JB.gemm!(
+        ws,
+        Cin,
+        ldc,
+        Ain,
+        lda,
+        Bin,
+        ldb,
+        m,
+        n,
+        k,
+        alphaT,
+        betaT;
+        transa=ta,
+        transb=tb,
+        threads=nt,
+    )
     Cout = collect(Cin)
     got = _ext_unpack(Cout, m, n, ldc)
     return _ext_close(got, R, T) && _ext_pad_ok(Cout, m, n, ldc)
 end
 
-function _ext_check_rank2(T, kind::Symbol, uplo::Char, tr::Char, n, k, alpha, beta, nt, strided)
+function _ext_check_rank2(
+    T, kind::Symbol, uplo::Char, tr::Char, n, k, alpha, beta, nt, strided
+)
     ws = _ext_ws(T)
     cols = tr == 'N' ? k : n
     lda = cols + 1
@@ -219,15 +246,21 @@ function _ext_check_rank2(T, kind::Symbol, uplo::Char, tr::Char, n, k, alpha, be
     Cref = W.(_ext_unpack(C, n, n, ldc))
     R = zeros(W, n, n)
     if kind === :syrk
-        R = W(alphaT) * _ext_mmul(Aref, _ext_op(Aref, 'T')) + (iszero(betaT) ? zero(Cref) : W(betaT) * Cref)
+        R =
+            W(alphaT) * _ext_mmul(Aref, _ext_op(Aref, 'T')) +
+            (iszero(betaT) ? zero(Cref) : W(betaT) * Cref)
     elseif kind === :syr2k
-        R = W(alphaT) * (_ext_mmul(Aref, _ext_op(Bref, 'T')) + _ext_mmul(Bref, _ext_op(Aref, 'T'))) +
+        R =
+            W(alphaT) *
+            (_ext_mmul(Aref, _ext_op(Bref, 'T')) + _ext_mmul(Bref, _ext_op(Aref, 'T'))) +
             (iszero(betaT) ? zero(Cref) : W(betaT) * Cref)
     elseif kind === :herk
-        R = W(alphaR) * _ext_mmul(Aref, _ext_op(Aref, 'C')) +
+        R =
+            W(alphaR) * _ext_mmul(Aref, _ext_op(Aref, 'C')) +
             (iszero(betaR) ? zero(Cref) : W(betaR) * Cref)
     else # her2k
-        R = W(alphaT) * _ext_mmul(Aref, _ext_op(Bref, 'C')) +
+        R =
+            W(alphaT) * _ext_mmul(Aref, _ext_op(Bref, 'C')) +
             W(conj(alphaT)) * _ext_mmul(Bref, _ext_op(Aref, 'C')) +
             (iszero(betaR) ? zero(Cref) : W(betaR) * Cref)
     end
@@ -240,13 +273,47 @@ function _ext_check_rank2(T, kind::Symbol, uplo::Char, tr::Char, n, k, alpha, be
     Bin = _ext_maybe_strided(B, strided)
     Cin = _ext_maybe_strided(C, strided)
     if kind === :syrk
-        JB.syrk!(ws, Cin, ldc, Ain, lda, n, k, alphaT, betaT; uplo=uplo, trans=tr, threads=nt)
+        JB.syrk!(
+            ws, Cin, ldc, Ain, lda, n, k, alphaT, betaT; uplo=uplo, trans=tr, threads=nt
+        )
     elseif kind === :syr2k
-        JB.syr2k!(ws, Cin, ldc, Ain, lda, Bin, lda + 1, n, k, alphaT, betaT; uplo=uplo, trans=tr, threads=nt)
+        JB.syr2k!(
+            ws,
+            Cin,
+            ldc,
+            Ain,
+            lda,
+            Bin,
+            lda + 1,
+            n,
+            k,
+            alphaT,
+            betaT;
+            uplo=uplo,
+            trans=tr,
+            threads=nt,
+        )
     elseif kind === :herk
-        JB.herk!(ws, Cin, ldc, Ain, lda, n, k, alphaR, betaR; uplo=uplo, trans=tr, threads=nt)
+        JB.herk!(
+            ws, Cin, ldc, Ain, lda, n, k, alphaR, betaR; uplo=uplo, trans=tr, threads=nt
+        )
     else
-        JB.her2k!(ws, Cin, ldc, Ain, lda, Bin, lda + 1, n, k, alphaT, betaR; uplo=uplo, trans=tr, threads=nt)
+        JB.her2k!(
+            ws,
+            Cin,
+            ldc,
+            Ain,
+            lda,
+            Bin,
+            lda + 1,
+            n,
+            k,
+            alphaT,
+            betaR;
+            uplo=uplo,
+            trans=tr,
+            threads=nt,
+        )
     end
     Cout = collect(Cin)
     got = _ext_unpack(Cout, n, n, ldc)
@@ -261,7 +328,9 @@ function _ext_check_rank2(T, kind::Symbol, uplo::Char, tr::Char, n, k, alpha, be
     return ok && _ext_pad_ok(Cout, n, n, ldc)
 end
 
-function _ext_check_symm(T, herm::Bool, side::Char, uplo::Char, m, n, alpha, beta, nt, strided)
+function _ext_check_symm(
+    T, herm::Bool, side::Char, uplo::Char, m, n, alpha, beta, nt, strided
+)
     ws = _ext_ws(T)
     adim = side == 'L' ? m : n
     A = _ext_padded(T, adim, adim, adim + 1, 31)
@@ -300,14 +369,29 @@ function _ext_check_symm(T, herm::Bool, side::Char, uplo::Char, m, n, alpha, bet
     Bin = _ext_maybe_strided(B, strided)
     Cin = _ext_maybe_strided(C, strided)
     f = herm ? JB.hemm! : JB.symm!
-    f(ws, Cin, ldc, Ain, lda, Bin, ldb, m, n, alphaT, betaT;
-      side=side, uplo=uplo, threads=nt)
+    f(
+        ws,
+        Cin,
+        ldc,
+        Ain,
+        lda,
+        Bin,
+        ldb,
+        m,
+        n,
+        alphaT,
+        betaT;
+        side=side,
+        uplo=uplo,
+        threads=nt,
+    )
     Cout = collect(Cin)
     return _ext_close(_ext_unpack(Cout, m, n, ldc), R, T) && _ext_pad_ok(Cout, m, n, ldc)
 end
 
-function _ext_check_tri(T, trmm::Bool, side::Char, uplo::Char, tr::Char,
-                        unit::Bool, m, n, alpha, nt, strided)
+function _ext_check_tri(
+    T, trmm::Bool, side::Char, uplo::Char, tr::Char, unit::Bool, m, n, alpha, nt, strided
+)
     ws = _ext_ws(T)
     adim = side == 'L' ? m : n
     lda = adim + 1
@@ -341,15 +425,41 @@ function _ext_check_tri(T, trmm::Bool, side::Char, uplo::Char, tr::Char,
     Xin = _ext_maybe_strided(X, strided)
     alphaT = T(alpha)
     if trmm
-        JB.trmm!(ws, Ain, lda, Xin, ldx, m, n, alphaT;
-                 side=side, uplo=uplo, transa=tr, diag=unit ? 'U' : 'N', threads=nt)
+        JB.trmm!(
+            ws,
+            Ain,
+            lda,
+            Xin,
+            ldx,
+            m,
+            n,
+            alphaT;
+            side=side,
+            uplo=uplo,
+            transa=tr,
+            diag=unit ? 'U' : 'N',
+            threads=nt,
+        )
         Xout = collect(Xin)
         Xm = _ext_unpack(Xout, m, n, ldx)
         R = side == 'L' ? W(alphaT) * _ext_mmul(Top, X0m) : W(alphaT) * _ext_mmul(X0m, Top)
         return _ext_close(Xm, R, T) && _ext_pad_ok(Xout, m, n, ldx)
     else
-        JB.trsm!(ws, Ain, lda, Xin, ldx, m, n, alphaT;
-                 side=side, uplo=uplo, transa=tr, diag=unit ? 'U' : 'N', threads=nt)
+        JB.trsm!(
+            ws,
+            Ain,
+            lda,
+            Xin,
+            ldx,
+            m,
+            n,
+            alphaT;
+            side=side,
+            uplo=uplo,
+            transa=tr,
+            diag=unit ? 'U' : 'N',
+            threads=nt,
+        )
         Xout = collect(Xin)
         Xm = _ext_unpack(Xout, m, n, ldx)
         L = side == 'L' ? _ext_mmul(Top, Xm) : _ext_mmul(Xm, Top)
@@ -361,10 +471,14 @@ end
 @testset "Extended BLAS-3 kernels" begin
     # Small full-variant matrix over fast SIMD, complex, generic, and strided paths.
     variants = [
-        (Float64, false), (Float32, false),
-        (ComplexF64, false), (ComplexF32, false),
-        (BigFloat, false), (Float16, false),
-        (Float64, true), (ComplexF64, true),
+        (Float64, false),
+        (Float32, false),
+        (ComplexF64, false),
+        (ComplexF32, false),
+        (BigFloat, false),
+        (Float16, false),
+        (Float64, true),
+        (ComplexF64, true),
     ]
     for (T, strided) in variants
         transes = T <: Complex ? ('N', 'T', 'C') : ('N', 'T')
@@ -375,7 +489,9 @@ end
                 @test _ext_check_gemm(T, ta, tb, 6, 5, 4, 1.2, 0.3, nt, strided)
             end
             for (alpha, beta) in ((0.0, 0.0), (0.0, 0.5), (1.0, 1.0), (-0.5, 0.5))
-                @test _ext_check_gemm(T, 'N', transes[end], 5, 4, 3, alpha, beta, nt, strided)
+                @test _ext_check_gemm(
+                    T, 'N', transes[end], 5, 4, 3, alpha, beta, nt, strided
+                )
             end
             # Rank-k variants.
             for uplo in ('L', 'U')
@@ -403,8 +519,12 @@ end
                 @test _ext_check_tri(T, false, side, uplo, tr, unit, 5, 4, 1.2, nt, strided)
             end
             for side in ('L', 'R'), uplo in ('L', 'U'), trmm in (true, false)
-                @test _ext_check_tri(T, trmm, side, uplo, 'N', false, 5, 4, 0.0, nt, strided)
-                @test _ext_check_tri(T, trmm, side, uplo, 'N', false, 5, 4, 1.0, nt, strided)
+                @test _ext_check_tri(
+                    T, trmm, side, uplo, 'N', false, 5, 4, 0.0, nt, strided
+                )
+                @test _ext_check_tri(
+                    T, trmm, side, uplo, 'N', false, 5, 4, 1.0, nt, strided
+                )
             end
         end
     end
@@ -417,8 +537,18 @@ end
         @test _ext_check_gemm(T, 'N', 'N', 5, nc + 1, 5, 0.7, 0.1, 1, false)
         @test _ext_check_rank2(T, :syrk, 'U', 'T', 7, kc + 3, 1.1, 0.3, 1, false)
         @test _ext_check_rank2(T, :syr2k, 'U', 'N', 7, kc + 3, 1.1, 0.3, 1, false)
-        @test _ext_check_rank2(T, T <: Complex ? :herk : :syrk, 'U', T <: Complex ? 'C' : 'T',
-                               7, kc + 3, 1.1, 0.3, 4, false)
+        @test _ext_check_rank2(
+            T,
+            T <: Complex ? :herk : :syrk,
+            'U',
+            T <: Complex ? 'C' : 'T',
+            7,
+            kc + 3,
+            1.1,
+            0.3,
+            4,
+            false,
+        )
         if T <: Complex
             @test _ext_check_rank2(T, :her2k, 'L', 'C', 7, kc + 3, 1.1, 0.3, 4, false)
         end
@@ -466,13 +596,17 @@ end
     # Results are bitwise identical across thread counts (strip boundaries
     # must not change rounding, including complex edge tiles). Needs >= 4
     # threads to actually exercise the threaded paths.
-    Threads.nthreads() >= 4 || @warn "determinism checks need JULIA_NUM_THREADS >= 4; threaded paths not exercised"
-    for T in (Float64, Float32, ComplexF64, ComplexF32), trmm in (true, false),
-            side in ('L', 'R'), uplo in ('L', 'U'),
-            (m, n) in ((200, 100), (100, 200), (600, 8), (700, 90), (37, 300), (300, 37), (24, 4133))
+    Threads.nthreads() >= 4 ||
+        @warn "determinism checks need JULIA_NUM_THREADS >= 4; threaded paths not exercised"
+    for T in (Float64, Float32, ComplexF64, ComplexF32),
+        trmm in (true, false), side in ('L', 'R'), uplo in ('L', 'U'),
+        (m, n) in
+        ((200, 100), (100, 200), (600, 8), (700, 90), (37, 300), (300, 37), (24, 4133))
+
         ad = side == 'L' ? m : n
         A = [T(i == j ? 4 : sin(i + 2j) / ad) for i in 1:ad for j in 1:ad]
-        X1 = [T(cos(0.3i)) for i in 1:m*n]; X4 = copy(X1)
+        X1 = [T(cos(0.3i)) for i in 1:(m * n)]
+        X4 = copy(X1)
         f = trmm ? JB.trmm! : JB.trsm!
         f(_ext_ws(T), A, ad, X1, n, m, n; side=side, uplo=uplo, threads=1)
         f(_ext_ws(T), A, ad, X4, n, m, n; side=side, uplo=uplo, threads=4)
@@ -482,16 +616,23 @@ end
     # Threaded SYRK/HERK with balanced triangular strips across several NC
     # panels: bitwise equal to serial, repeatedly (guards packed-B slot races).
     for T in (Float64, ComplexF64)
-        n = JB._nc(T) + 77; k = JB._kc(T) + 9
-        A = [T(sin(i)) for i in 1:n*k]
+        n = JB._nc(T) + 77
+        k = JB._kc(T) + 9
+        A = [T(sin(i)) for i in 1:(n * k)]
         for uplo in ('L', 'U')
             C1 = zeros(T, n * n)
-            T <: Complex ? JB.herk!(_ext_ws(T), C1, n, A, k, n, k; uplo=uplo, threads=1) :
-                           JB.syrk!(_ext_ws(T), C1, n, A, k, n, k; uplo=uplo, threads=1)
+            if T <: Complex
+                JB.herk!(_ext_ws(T), C1, n, A, k, n, k; uplo=uplo, threads=1)
+            else
+                JB.syrk!(_ext_ws(T), C1, n, A, k, n, k; uplo=uplo, threads=1)
+            end
             for _ in 1:3
                 C4 = zeros(T, n * n)
-                T <: Complex ? JB.herk!(_ext_ws(T), C4, n, A, k, n, k; uplo=uplo, threads=4) :
-                               JB.syrk!(_ext_ws(T), C4, n, A, k, n, k; uplo=uplo, threads=4)
+                if T <: Complex
+                    JB.herk!(_ext_ws(T), C4, n, A, k, n, k; uplo=uplo, threads=4)
+                else
+                    JB.syrk!(_ext_ws(T), C4, n, A, k, n, k; uplo=uplo, threads=4)
+                end
                 @test C1 == C4
             end
         end
@@ -513,7 +654,8 @@ end
     ws = JB.Workspace(Float64, 1)
     a = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0]   # 3x2, used transposed (n=2, k=3)
     b = [-1.0, 0.5, 2.0, 1.0, 0.0, 3.0]
-    c1 = zeros(4); c2 = zeros(4)
+    c1 = zeros(4)
+    c2 = zeros(4)
     JB.syrk!(ws, c1, 2, a, 2, 2, 3; trans='T')
     JB.syrk!(ws, c2, 2, a, 2, 2, 3; trans='C')
     @test c1 == c2
@@ -564,6 +706,3 @@ end
     @test_throws ArgumentError JB.herk!(ws, v, 2, v, 2, -1, 2)
     @test_throws ArgumentError JB.her2k!(ws, v, 2, v, 2, v, 2, 2, -1)
 end
-
-
-

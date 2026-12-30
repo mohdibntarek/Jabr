@@ -103,14 +103,26 @@ end
 # CI runs the suite as parallel jobs, one per JABR_TEST_GROUP; without it
 # (or with "all") everything runs. "<port>-real"/"<port>-complex" split the
 # long triangular and structured ports by element type.
-const JABR_TEST_GROUPS = ("core", "factorizations", "blas", "triangular-real",
-                          "triangular-complex", "structured-real", "structured-complex")
+const JABR_TEST_GROUPS = (
+    "core",
+    "factorizations",
+    "blas",
+    "triangular-real",
+    "triangular-complex",
+    "structured-real",
+    "structured-complex",
+    "aqua",
+    "jet",
+)
 const JABR_TEST_GROUP = get(ENV, "JABR_TEST_GROUP", "all")
-JABR_TEST_GROUP == "all" || JABR_TEST_GROUP in JABR_TEST_GROUPS ||
+JABR_TEST_GROUP == "all" ||
+    JABR_TEST_GROUP in JABR_TEST_GROUPS ||
     error("unknown JABR_TEST_GROUP=$JABR_TEST_GROUP; use one of $(JABR_TEST_GROUPS) or all")
 jabr_group(g) = JABR_TEST_GROUP == "all" || JABR_TEST_GROUP == g
 # Element types of the split `port` that the current group runs.
-jabr_eltypes(port, Ts) = Tuple(T for T in Ts if jabr_group(port * (T <: Complex ? "-complex" : "-real")))
+function jabr_eltypes(port, Ts)
+    return Tuple(T for T in Ts if jabr_group(port * (T <: Complex ? "-complex" : "-real")))
+end
 
 # CI builds libjabr and sets JABR_REQUIRE_ZIG=1 so the Zig-backend tests
 # cannot be skipped silently.
@@ -144,3 +156,11 @@ end
     include("linalg/triangular.jl")
 (jabr_group("structured-real") || jabr_group("structured-complex")) &&
     include("linalg/structured.jl")
+
+if jabr_group("aqua")
+    include("aqua.jl")
+end
+
+if jabr_group("jet")
+    include("jet.jl")
+end

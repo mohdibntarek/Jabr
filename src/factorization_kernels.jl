@@ -25,8 +25,16 @@
     return (((t[1] + t[2]) + (t[3] + t[4])) + ((t[5] + t[6]) + (t[7] + t[8])))
 end
 @inline function _f_sum16(t::NTuple{16,T}) where {T}
-    return _f_sum8((t[1] + t[9], t[2] + t[10], t[3] + t[11], t[4] + t[12],
-                    t[5] + t[13], t[6] + t[14], t[7] + t[15], t[8] + t[16]))
+    return _f_sum8((
+        t[1] + t[9],
+        t[2] + t[10],
+        t[3] + t[11],
+        t[4] + t[12],
+        t[5] + t[13],
+        t[6] + t[14],
+        t[7] + t[15],
+        t[8] + t[16],
+    ))
 end
 
 @inline function _f_axpy!(y::Ptr{Float64}, x::Ptr{Float64}, a::Float64, n::Int)
@@ -118,26 +126,45 @@ end
 @inline function _f_vdot_conj(v::Ptr{Float64}, y::Ptr{Float64}, len::Int)
     if _f_wide()
         z = JuliaBlas3._v8f64splat(0.0)
-        acc0 = z; acc1 = z; acc2 = z; acc3 = z
+        acc0 = z
+        acc1 = z
+        acc2 = z
+        acc3 = z
         i = 0
         @inbounds while i + 32 <= len
-            acc0 = JuliaBlas3._v8f64fmadd(JuliaBlas3._v8f64load(_fpadd(v, i)),
-                                          JuliaBlas3._v8f64load(_fpadd(y, i)), acc0)
-            acc1 = JuliaBlas3._v8f64fmadd(JuliaBlas3._v8f64load(_fpadd(v, i + 8)),
-                                          JuliaBlas3._v8f64load(_fpadd(y, i + 8)), acc1)
-            acc2 = JuliaBlas3._v8f64fmadd(JuliaBlas3._v8f64load(_fpadd(v, i + 16)),
-                                          JuliaBlas3._v8f64load(_fpadd(y, i + 16)), acc2)
-            acc3 = JuliaBlas3._v8f64fmadd(JuliaBlas3._v8f64load(_fpadd(v, i + 24)),
-                                          JuliaBlas3._v8f64load(_fpadd(y, i + 24)), acc3)
+            acc0 = JuliaBlas3._v8f64fmadd(
+                JuliaBlas3._v8f64load(_fpadd(v, i)),
+                JuliaBlas3._v8f64load(_fpadd(y, i)),
+                acc0,
+            )
+            acc1 = JuliaBlas3._v8f64fmadd(
+                JuliaBlas3._v8f64load(_fpadd(v, i + 8)),
+                JuliaBlas3._v8f64load(_fpadd(y, i + 8)),
+                acc1,
+            )
+            acc2 = JuliaBlas3._v8f64fmadd(
+                JuliaBlas3._v8f64load(_fpadd(v, i + 16)),
+                JuliaBlas3._v8f64load(_fpadd(y, i + 16)),
+                acc2,
+            )
+            acc3 = JuliaBlas3._v8f64fmadd(
+                JuliaBlas3._v8f64load(_fpadd(v, i + 24)),
+                JuliaBlas3._v8f64load(_fpadd(y, i + 24)),
+                acc3,
+            )
             i += 32
         end
         @inbounds while i + 8 <= len
-            acc0 = JuliaBlas3._v8f64fmadd(JuliaBlas3._v8f64load(_fpadd(v, i)),
-                                          JuliaBlas3._v8f64load(_fpadd(y, i)), acc0)
+            acc0 = JuliaBlas3._v8f64fmadd(
+                JuliaBlas3._v8f64load(_fpadd(v, i)),
+                JuliaBlas3._v8f64load(_fpadd(y, i)),
+                acc0,
+            )
             i += 8
         end
-        acc = JuliaBlas3._v8f64add(JuliaBlas3._v8f64add(acc0, acc1),
-                                   JuliaBlas3._v8f64add(acc2, acc3))
+        acc = JuliaBlas3._v8f64add(
+            JuliaBlas3._v8f64add(acc0, acc1), JuliaBlas3._v8f64add(acc2, acc3)
+        )
         s = _f_sum8(acc)
         @inbounds while i < len
             s = muladd(unsafe_load(v, i + 1), unsafe_load(y, i + 1), s)
@@ -156,26 +183,45 @@ end
 @inline function _f_vdot_conj(v::Ptr{Float32}, y::Ptr{Float32}, len::Int)
     if _f_wide()
         z = JuliaBlas3._v16f32splat(0.0f0)
-        acc0 = z; acc1 = z; acc2 = z; acc3 = z
+        acc0 = z
+        acc1 = z
+        acc2 = z
+        acc3 = z
         i = 0
         @inbounds while i + 64 <= len
-            acc0 = JuliaBlas3._v16f32fmadd(JuliaBlas3._v16f32load(_fpadd(v, i)),
-                                           JuliaBlas3._v16f32load(_fpadd(y, i)), acc0)
-            acc1 = JuliaBlas3._v16f32fmadd(JuliaBlas3._v16f32load(_fpadd(v, i + 16)),
-                                           JuliaBlas3._v16f32load(_fpadd(y, i + 16)), acc1)
-            acc2 = JuliaBlas3._v16f32fmadd(JuliaBlas3._v16f32load(_fpadd(v, i + 32)),
-                                           JuliaBlas3._v16f32load(_fpadd(y, i + 32)), acc2)
-            acc3 = JuliaBlas3._v16f32fmadd(JuliaBlas3._v16f32load(_fpadd(v, i + 48)),
-                                           JuliaBlas3._v16f32load(_fpadd(y, i + 48)), acc3)
+            acc0 = JuliaBlas3._v16f32fmadd(
+                JuliaBlas3._v16f32load(_fpadd(v, i)),
+                JuliaBlas3._v16f32load(_fpadd(y, i)),
+                acc0,
+            )
+            acc1 = JuliaBlas3._v16f32fmadd(
+                JuliaBlas3._v16f32load(_fpadd(v, i + 16)),
+                JuliaBlas3._v16f32load(_fpadd(y, i + 16)),
+                acc1,
+            )
+            acc2 = JuliaBlas3._v16f32fmadd(
+                JuliaBlas3._v16f32load(_fpadd(v, i + 32)),
+                JuliaBlas3._v16f32load(_fpadd(y, i + 32)),
+                acc2,
+            )
+            acc3 = JuliaBlas3._v16f32fmadd(
+                JuliaBlas3._v16f32load(_fpadd(v, i + 48)),
+                JuliaBlas3._v16f32load(_fpadd(y, i + 48)),
+                acc3,
+            )
             i += 64
         end
         @inbounds while i + 16 <= len
-            acc0 = JuliaBlas3._v16f32fmadd(JuliaBlas3._v16f32load(_fpadd(v, i)),
-                                           JuliaBlas3._v16f32load(_fpadd(y, i)), acc0)
+            acc0 = JuliaBlas3._v16f32fmadd(
+                JuliaBlas3._v16f32load(_fpadd(v, i)),
+                JuliaBlas3._v16f32load(_fpadd(y, i)),
+                acc0,
+            )
             i += 16
         end
-        acc = JuliaBlas3._v16f32add(JuliaBlas3._v16f32add(acc0, acc1),
-                                    JuliaBlas3._v16f32add(acc2, acc3))
+        acc = JuliaBlas3._v16f32add(
+            JuliaBlas3._v16f32add(acc0, acc1), JuliaBlas3._v16f32add(acc2, acc3)
+        )
         s = _f_sum16(acc)
         @inbounds while i < len
             s = muladd(unsafe_load(v, i + 1), unsafe_load(y, i + 1), s)
@@ -192,11 +238,18 @@ end
 end
 
 @inline function _f_vdot_conj4_f64(
-    v::Ptr{Float64}, y0::Ptr{Float64}, y1::Ptr{Float64},
-    y2::Ptr{Float64}, y3::Ptr{Float64}, len::Int,
+    v::Ptr{Float64},
+    y0::Ptr{Float64},
+    y1::Ptr{Float64},
+    y2::Ptr{Float64},
+    y3::Ptr{Float64},
+    len::Int,
 )
     z = JuliaBlas3._v8f64splat(0.0)
-    r0 = z; r1 = z; r2 = z; r3 = z
+    r0 = z
+    r1 = z
+    r2 = z
+    r3 = z
     q = 0
     @inbounds while q + 8 <= len
         xv = JuliaBlas3._v8f64load(_fpadd(v, q))
@@ -206,7 +259,10 @@ end
         r3 = JuliaBlas3._v8f64fmadd(xv, JuliaBlas3._v8f64load(_fpadd(y3, q)), r3)
         q += 8
     end
-    s0 = _f_sum8(r0); s1 = _f_sum8(r1); s2 = _f_sum8(r2); s3 = _f_sum8(r3)
+    s0 = _f_sum8(r0)
+    s1 = _f_sum8(r1)
+    s2 = _f_sum8(r2)
+    s3 = _f_sum8(r3)
     @inbounds while q < len
         xv = unsafe_load(v, q + 1)
         s0 = muladd(xv, unsafe_load(y0, q + 1), s0)
@@ -219,11 +275,18 @@ end
 end
 
 @inline function _f_vdot_conj4_f32(
-    v::Ptr{Float32}, y0::Ptr{Float32}, y1::Ptr{Float32},
-    y2::Ptr{Float32}, y3::Ptr{Float32}, len::Int,
+    v::Ptr{Float32},
+    y0::Ptr{Float32},
+    y1::Ptr{Float32},
+    y2::Ptr{Float32},
+    y3::Ptr{Float32},
+    len::Int,
 )
     z = JuliaBlas3._v16f32splat(0.0f0)
-    r0 = z; r1 = z; r2 = z; r3 = z
+    r0 = z
+    r1 = z
+    r2 = z
+    r3 = z
     q = 0
     @inbounds while q + 16 <= len
         xv = JuliaBlas3._v16f32load(_fpadd(v, q))
@@ -233,7 +296,10 @@ end
         r3 = JuliaBlas3._v16f32fmadd(xv, JuliaBlas3._v16f32load(_fpadd(y3, q)), r3)
         q += 16
     end
-    s0 = _f_sum16(r0); s1 = _f_sum16(r1); s2 = _f_sum16(r2); s3 = _f_sum16(r3)
+    s0 = _f_sum16(r0)
+    s1 = _f_sum16(r1)
+    s2 = _f_sum16(r2)
+    s3 = _f_sum16(r3)
     @inbounds while q < len
         xv = unsafe_load(v, q + 1)
         s0 = muladd(xv, unsafe_load(y0, q + 1), s0)
@@ -246,8 +312,7 @@ end
 end
 
 @inline function _f_vdot_conj4(
-    ::Type{T}, v::Ptr{T}, y0::Ptr{T}, y1::Ptr{T}, y2::Ptr{T}, y3::Ptr{T},
-    len::Int,
+    ::Type{T}, v::Ptr{T}, y0::Ptr{T}, y1::Ptr{T}, y2::Ptr{T}, y3::Ptr{T}, len::Int
 ) where {T}
     if _f_wide()
         if T === Float64
@@ -260,8 +325,12 @@ end
             return _f_vdot_conj4_c32(v, y0, y1, y2, y3, len)
         end
     end
-    return (_f_vdot_conj(v, y0, len), _f_vdot_conj(v, y1, len),
-            _f_vdot_conj(v, y2, len), _f_vdot_conj(v, y3, len))
+    return (
+        _f_vdot_conj(v, y0, len),
+        _f_vdot_conj(v, y1, len),
+        _f_vdot_conj(v, y2, len),
+        _f_vdot_conj(v, y3, len),
+    )
 end
 
 @inline function _f_axpy!(y::Ptr{T}, x::Ptr{T}, a::T, n::Int) where {T}
@@ -290,61 +359,272 @@ end
     return nothing
 end
 
-@inline function _f_axpy4!(y0::Ptr{T}, y1::Ptr{T}, y2::Ptr{T}, y3::Ptr{T},
-                           x::Ptr{T}, a0::T, a1::T, a2::T, a3::T, n::Int) where {T}
+@inline function _f_axpy4!(
+    y0::Ptr{T},
+    y1::Ptr{T},
+    y2::Ptr{T},
+    y3::Ptr{T},
+    x::Ptr{T},
+    a0::T,
+    a1::T,
+    a2::T,
+    a3::T,
+    n::Int,
+) where {T}
     if T === ComplexF64 || T === ComplexF32
         if _f_wide()
             if T === ComplexF64
                 xp = reinterpret(Ptr{Float64}, x)
-                y0p = reinterpret(Ptr{Float64}, y0); y1p = reinterpret(Ptr{Float64}, y1)
-                y2p = reinterpret(Ptr{Float64}, y2); y3p = reinterpret(Ptr{Float64}, y3)
-                av0 = JuliaBlas3._v8f64splat(real(a0)); cv0 = (-imag(a0), imag(a0), -imag(a0), imag(a0), -imag(a0), imag(a0), -imag(a0), imag(a0))
-                av1 = JuliaBlas3._v8f64splat(real(a1)); cv1 = (-imag(a1), imag(a1), -imag(a1), imag(a1), -imag(a1), imag(a1), -imag(a1), imag(a1))
-                av2 = JuliaBlas3._v8f64splat(real(a2)); cv2 = (-imag(a2), imag(a2), -imag(a2), imag(a2), -imag(a2), imag(a2), -imag(a2), imag(a2))
-                av3 = JuliaBlas3._v8f64splat(real(a3)); cv3 = (-imag(a3), imag(a3), -imag(a3), imag(a3), -imag(a3), imag(a3), -imag(a3), imag(a3))
+                y0p = reinterpret(Ptr{Float64}, y0)
+                y1p = reinterpret(Ptr{Float64}, y1)
+                y2p = reinterpret(Ptr{Float64}, y2)
+                y3p = reinterpret(Ptr{Float64}, y3)
+                av0 = JuliaBlas3._v8f64splat(real(a0))
+                cv0 = (
+                    -imag(a0),
+                    imag(a0),
+                    -imag(a0),
+                    imag(a0),
+                    -imag(a0),
+                    imag(a0),
+                    -imag(a0),
+                    imag(a0),
+                )
+                av1 = JuliaBlas3._v8f64splat(real(a1))
+                cv1 = (
+                    -imag(a1),
+                    imag(a1),
+                    -imag(a1),
+                    imag(a1),
+                    -imag(a1),
+                    imag(a1),
+                    -imag(a1),
+                    imag(a1),
+                )
+                av2 = JuliaBlas3._v8f64splat(real(a2))
+                cv2 = (
+                    -imag(a2),
+                    imag(a2),
+                    -imag(a2),
+                    imag(a2),
+                    -imag(a2),
+                    imag(a2),
+                    -imag(a2),
+                    imag(a2),
+                )
+                av3 = JuliaBlas3._v8f64splat(real(a3))
+                cv3 = (
+                    -imag(a3),
+                    imag(a3),
+                    -imag(a3),
+                    imag(a3),
+                    -imag(a3),
+                    imag(a3),
+                    -imag(a3),
+                    imag(a3),
+                )
                 i = 0
                 @inbounds while i + 4 <= n
                     xv = JuliaBlas3._v8f64load(_fpadd(xp, 2i))
                     sw = (xv[2], xv[1], xv[4], xv[3], xv[6], xv[5], xv[8], xv[7])
-                    JuliaBlas3._v8f64store!(_fpadd(y0p, 2i), JuliaBlas3._v8f64add(JuliaBlas3._v8f64load(_fpadd(y0p, 2i)), JuliaBlas3._v8f64fmadd(av0, xv, JuliaBlas3._v8f64mul(sw, cv0))))
-                    JuliaBlas3._v8f64store!(_fpadd(y1p, 2i), JuliaBlas3._v8f64add(JuliaBlas3._v8f64load(_fpadd(y1p, 2i)), JuliaBlas3._v8f64fmadd(av1, xv, JuliaBlas3._v8f64mul(sw, cv1))))
-                    JuliaBlas3._v8f64store!(_fpadd(y2p, 2i), JuliaBlas3._v8f64add(JuliaBlas3._v8f64load(_fpadd(y2p, 2i)), JuliaBlas3._v8f64fmadd(av2, xv, JuliaBlas3._v8f64mul(sw, cv2))))
-                    JuliaBlas3._v8f64store!(_fpadd(y3p, 2i), JuliaBlas3._v8f64add(JuliaBlas3._v8f64load(_fpadd(y3p, 2i)), JuliaBlas3._v8f64fmadd(av3, xv, JuliaBlas3._v8f64mul(sw, cv3))))
+                    JuliaBlas3._v8f64store!(
+                        _fpadd(y0p, 2i),
+                        JuliaBlas3._v8f64add(
+                            JuliaBlas3._v8f64load(_fpadd(y0p, 2i)),
+                            JuliaBlas3._v8f64fmadd(av0, xv, JuliaBlas3._v8f64mul(sw, cv0)),
+                        ),
+                    )
+                    JuliaBlas3._v8f64store!(
+                        _fpadd(y1p, 2i),
+                        JuliaBlas3._v8f64add(
+                            JuliaBlas3._v8f64load(_fpadd(y1p, 2i)),
+                            JuliaBlas3._v8f64fmadd(av1, xv, JuliaBlas3._v8f64mul(sw, cv1)),
+                        ),
+                    )
+                    JuliaBlas3._v8f64store!(
+                        _fpadd(y2p, 2i),
+                        JuliaBlas3._v8f64add(
+                            JuliaBlas3._v8f64load(_fpadd(y2p, 2i)),
+                            JuliaBlas3._v8f64fmadd(av2, xv, JuliaBlas3._v8f64mul(sw, cv2)),
+                        ),
+                    )
+                    JuliaBlas3._v8f64store!(
+                        _fpadd(y3p, 2i),
+                        JuliaBlas3._v8f64add(
+                            JuliaBlas3._v8f64load(_fpadd(y3p, 2i)),
+                            JuliaBlas3._v8f64fmadd(av3, xv, JuliaBlas3._v8f64mul(sw, cv3)),
+                        ),
+                    )
                     i += 4
                 end
                 @inbounds while i < n
-                    xr = unsafe_load(xp, 2i + 1); xi = unsafe_load(xp, 2i + 2)
+                    xr = unsafe_load(xp, 2i + 1)
+                    xi = unsafe_load(xp, 2i + 2)
                     for (yp, a) in ((y0p, a0), (y1p, a1), (y2p, a2), (y3p, a3))
-                        yr = unsafe_load(yp, 2i + 1); yi = unsafe_load(yp, 2i + 2)
-                        unsafe_store!(yp, muladd(real(a), xr, muladd(-imag(a), xi, yr)), 2i + 1)
-                        unsafe_store!(yp, muladd(real(a), xi, muladd(imag(a), xr, yi)), 2i + 2)
+                        yr = unsafe_load(yp, 2i + 1)
+                        yi = unsafe_load(yp, 2i + 2)
+                        unsafe_store!(
+                            yp, muladd(real(a), xr, muladd(-imag(a), xi, yr)), 2i + 1
+                        )
+                        unsafe_store!(
+                            yp, muladd(real(a), xi, muladd(imag(a), xr, yi)), 2i + 2
+                        )
                     end
                     i += 1
                 end
             else
                 xp = reinterpret(Ptr{Float32}, x)
-                y0p = reinterpret(Ptr{Float32}, y0); y1p = reinterpret(Ptr{Float32}, y1)
-                y2p = reinterpret(Ptr{Float32}, y2); y3p = reinterpret(Ptr{Float32}, y3)
-                av0 = JuliaBlas3._v16f32splat(real(a0)); cv0 = (-imag(a0), imag(a0), -imag(a0), imag(a0), -imag(a0), imag(a0), -imag(a0), imag(a0), -imag(a0), imag(a0), -imag(a0), imag(a0), -imag(a0), imag(a0), -imag(a0), imag(a0))
-                av1 = JuliaBlas3._v16f32splat(real(a1)); cv1 = (-imag(a1), imag(a1), -imag(a1), imag(a1), -imag(a1), imag(a1), -imag(a1), imag(a1), -imag(a1), imag(a1), -imag(a1), imag(a1), -imag(a1), imag(a1), -imag(a1), imag(a1))
-                av2 = JuliaBlas3._v16f32splat(real(a2)); cv2 = (-imag(a2), imag(a2), -imag(a2), imag(a2), -imag(a2), imag(a2), -imag(a2), imag(a2), -imag(a2), imag(a2), -imag(a2), imag(a2), -imag(a2), imag(a2), -imag(a2), imag(a2))
-                av3 = JuliaBlas3._v16f32splat(real(a3)); cv3 = (-imag(a3), imag(a3), -imag(a3), imag(a3), -imag(a3), imag(a3), -imag(a3), imag(a3), -imag(a3), imag(a3), -imag(a3), imag(a3), -imag(a3), imag(a3), -imag(a3), imag(a3))
+                y0p = reinterpret(Ptr{Float32}, y0)
+                y1p = reinterpret(Ptr{Float32}, y1)
+                y2p = reinterpret(Ptr{Float32}, y2)
+                y3p = reinterpret(Ptr{Float32}, y3)
+                av0 = JuliaBlas3._v16f32splat(real(a0))
+                cv0 = (
+                    -imag(a0),
+                    imag(a0),
+                    -imag(a0),
+                    imag(a0),
+                    -imag(a0),
+                    imag(a0),
+                    -imag(a0),
+                    imag(a0),
+                    -imag(a0),
+                    imag(a0),
+                    -imag(a0),
+                    imag(a0),
+                    -imag(a0),
+                    imag(a0),
+                    -imag(a0),
+                    imag(a0),
+                )
+                av1 = JuliaBlas3._v16f32splat(real(a1))
+                cv1 = (
+                    -imag(a1),
+                    imag(a1),
+                    -imag(a1),
+                    imag(a1),
+                    -imag(a1),
+                    imag(a1),
+                    -imag(a1),
+                    imag(a1),
+                    -imag(a1),
+                    imag(a1),
+                    -imag(a1),
+                    imag(a1),
+                    -imag(a1),
+                    imag(a1),
+                    -imag(a1),
+                    imag(a1),
+                )
+                av2 = JuliaBlas3._v16f32splat(real(a2))
+                cv2 = (
+                    -imag(a2),
+                    imag(a2),
+                    -imag(a2),
+                    imag(a2),
+                    -imag(a2),
+                    imag(a2),
+                    -imag(a2),
+                    imag(a2),
+                    -imag(a2),
+                    imag(a2),
+                    -imag(a2),
+                    imag(a2),
+                    -imag(a2),
+                    imag(a2),
+                    -imag(a2),
+                    imag(a2),
+                )
+                av3 = JuliaBlas3._v16f32splat(real(a3))
+                cv3 = (
+                    -imag(a3),
+                    imag(a3),
+                    -imag(a3),
+                    imag(a3),
+                    -imag(a3),
+                    imag(a3),
+                    -imag(a3),
+                    imag(a3),
+                    -imag(a3),
+                    imag(a3),
+                    -imag(a3),
+                    imag(a3),
+                    -imag(a3),
+                    imag(a3),
+                    -imag(a3),
+                    imag(a3),
+                )
                 i = 0
                 @inbounds while i + 8 <= n
                     xv = JuliaBlas3._v16f32load(_fpadd(xp, 2i))
-                    sw = (xv[2], xv[1], xv[4], xv[3], xv[6], xv[5], xv[8], xv[7], xv[10], xv[9], xv[12], xv[11], xv[14], xv[13], xv[16], xv[15])
-                    JuliaBlas3._v16f32store!(_fpadd(y0p, 2i), JuliaBlas3._v16f32add(JuliaBlas3._v16f32load(_fpadd(y0p, 2i)), JuliaBlas3._v16f32fmadd(av0, xv, JuliaBlas3._v16f32mul(sw, cv0))))
-                    JuliaBlas3._v16f32store!(_fpadd(y1p, 2i), JuliaBlas3._v16f32add(JuliaBlas3._v16f32load(_fpadd(y1p, 2i)), JuliaBlas3._v16f32fmadd(av1, xv, JuliaBlas3._v16f32mul(sw, cv1))))
-                    JuliaBlas3._v16f32store!(_fpadd(y2p, 2i), JuliaBlas3._v16f32add(JuliaBlas3._v16f32load(_fpadd(y2p, 2i)), JuliaBlas3._v16f32fmadd(av2, xv, JuliaBlas3._v16f32mul(sw, cv2))))
-                    JuliaBlas3._v16f32store!(_fpadd(y3p, 2i), JuliaBlas3._v16f32add(JuliaBlas3._v16f32load(_fpadd(y3p, 2i)), JuliaBlas3._v16f32fmadd(av3, xv, JuliaBlas3._v16f32mul(sw, cv3))))
+                    sw = (
+                        xv[2],
+                        xv[1],
+                        xv[4],
+                        xv[3],
+                        xv[6],
+                        xv[5],
+                        xv[8],
+                        xv[7],
+                        xv[10],
+                        xv[9],
+                        xv[12],
+                        xv[11],
+                        xv[14],
+                        xv[13],
+                        xv[16],
+                        xv[15],
+                    )
+                    JuliaBlas3._v16f32store!(
+                        _fpadd(y0p, 2i),
+                        JuliaBlas3._v16f32add(
+                            JuliaBlas3._v16f32load(_fpadd(y0p, 2i)),
+                            JuliaBlas3._v16f32fmadd(
+                                av0, xv, JuliaBlas3._v16f32mul(sw, cv0)
+                            ),
+                        ),
+                    )
+                    JuliaBlas3._v16f32store!(
+                        _fpadd(y1p, 2i),
+                        JuliaBlas3._v16f32add(
+                            JuliaBlas3._v16f32load(_fpadd(y1p, 2i)),
+                            JuliaBlas3._v16f32fmadd(
+                                av1, xv, JuliaBlas3._v16f32mul(sw, cv1)
+                            ),
+                        ),
+                    )
+                    JuliaBlas3._v16f32store!(
+                        _fpadd(y2p, 2i),
+                        JuliaBlas3._v16f32add(
+                            JuliaBlas3._v16f32load(_fpadd(y2p, 2i)),
+                            JuliaBlas3._v16f32fmadd(
+                                av2, xv, JuliaBlas3._v16f32mul(sw, cv2)
+                            ),
+                        ),
+                    )
+                    JuliaBlas3._v16f32store!(
+                        _fpadd(y3p, 2i),
+                        JuliaBlas3._v16f32add(
+                            JuliaBlas3._v16f32load(_fpadd(y3p, 2i)),
+                            JuliaBlas3._v16f32fmadd(
+                                av3, xv, JuliaBlas3._v16f32mul(sw, cv3)
+                            ),
+                        ),
+                    )
                     i += 8
                 end
                 @inbounds while i < n
-                    xr = unsafe_load(xp, 2i + 1); xi = unsafe_load(xp, 2i + 2)
+                    xr = unsafe_load(xp, 2i + 1)
+                    xi = unsafe_load(xp, 2i + 2)
                     for (yp, a) in ((y0p, a0), (y1p, a1), (y2p, a2), (y3p, a3))
-                        yr = unsafe_load(yp, 2i + 1); yi = unsafe_load(yp, 2i + 2)
-                        unsafe_store!(yp, muladd(real(a), xr, muladd(-imag(a), xi, yr)), 2i + 1)
-                        unsafe_store!(yp, muladd(real(a), xi, muladd(imag(a), xr, yi)), 2i + 2)
+                        yr = unsafe_load(yp, 2i + 1)
+                        yi = unsafe_load(yp, 2i + 2)
+                        unsafe_store!(
+                            yp, muladd(real(a), xr, muladd(-imag(a), xi, yr)), 2i + 1
+                        )
+                        unsafe_store!(
+                            yp, muladd(real(a), xi, muladd(imag(a), xr, yi)), 2i + 2
+                        )
                     end
                     i += 1
                 end
@@ -358,15 +638,37 @@ end
     elseif T === Float64 || T === Float32
         if _f_wide()
             if T === Float64
-                a0v = JuliaBlas3._v8f64splat(a0); a1v = JuliaBlas3._v8f64splat(a1)
-                a2v = JuliaBlas3._v8f64splat(a2); a3v = JuliaBlas3._v8f64splat(a3)
+                a0v = JuliaBlas3._v8f64splat(a0)
+                a1v = JuliaBlas3._v8f64splat(a1)
+                a2v = JuliaBlas3._v8f64splat(a2)
+                a3v = JuliaBlas3._v8f64splat(a3)
                 i = 0
                 @inbounds while i + 8 <= n
                     xv = JuliaBlas3._v8f64load(_fpadd(x, i))
-                    JuliaBlas3._v8f64store!(_fpadd(y0, i), JuliaBlas3._v8f64fmadd(a0v, xv, JuliaBlas3._v8f64load(_fpadd(y0, i))))
-                    JuliaBlas3._v8f64store!(_fpadd(y1, i), JuliaBlas3._v8f64fmadd(a1v, xv, JuliaBlas3._v8f64load(_fpadd(y1, i))))
-                    JuliaBlas3._v8f64store!(_fpadd(y2, i), JuliaBlas3._v8f64fmadd(a2v, xv, JuliaBlas3._v8f64load(_fpadd(y2, i))))
-                    JuliaBlas3._v8f64store!(_fpadd(y3, i), JuliaBlas3._v8f64fmadd(a3v, xv, JuliaBlas3._v8f64load(_fpadd(y3, i))))
+                    JuliaBlas3._v8f64store!(
+                        _fpadd(y0, i),
+                        JuliaBlas3._v8f64fmadd(
+                            a0v, xv, JuliaBlas3._v8f64load(_fpadd(y0, i))
+                        ),
+                    )
+                    JuliaBlas3._v8f64store!(
+                        _fpadd(y1, i),
+                        JuliaBlas3._v8f64fmadd(
+                            a1v, xv, JuliaBlas3._v8f64load(_fpadd(y1, i))
+                        ),
+                    )
+                    JuliaBlas3._v8f64store!(
+                        _fpadd(y2, i),
+                        JuliaBlas3._v8f64fmadd(
+                            a2v, xv, JuliaBlas3._v8f64load(_fpadd(y2, i))
+                        ),
+                    )
+                    JuliaBlas3._v8f64store!(
+                        _fpadd(y3, i),
+                        JuliaBlas3._v8f64fmadd(
+                            a3v, xv, JuliaBlas3._v8f64load(_fpadd(y3, i))
+                        ),
+                    )
                     i += 8
                 end
                 @inbounds while i < n
@@ -378,15 +680,37 @@ end
                     i += 1
                 end
             else
-                a0v = JuliaBlas3._v16f32splat(a0); a1v = JuliaBlas3._v16f32splat(a1)
-                a2v = JuliaBlas3._v16f32splat(a2); a3v = JuliaBlas3._v16f32splat(a3)
+                a0v = JuliaBlas3._v16f32splat(a0)
+                a1v = JuliaBlas3._v16f32splat(a1)
+                a2v = JuliaBlas3._v16f32splat(a2)
+                a3v = JuliaBlas3._v16f32splat(a3)
                 i = 0
                 @inbounds while i + 16 <= n
                     xv = JuliaBlas3._v16f32load(_fpadd(x, i))
-                    JuliaBlas3._v16f32store!(_fpadd(y0, i), JuliaBlas3._v16f32fmadd(a0v, xv, JuliaBlas3._v16f32load(_fpadd(y0, i))))
-                    JuliaBlas3._v16f32store!(_fpadd(y1, i), JuliaBlas3._v16f32fmadd(a1v, xv, JuliaBlas3._v16f32load(_fpadd(y1, i))))
-                    JuliaBlas3._v16f32store!(_fpadd(y2, i), JuliaBlas3._v16f32fmadd(a2v, xv, JuliaBlas3._v16f32load(_fpadd(y2, i))))
-                    JuliaBlas3._v16f32store!(_fpadd(y3, i), JuliaBlas3._v16f32fmadd(a3v, xv, JuliaBlas3._v16f32load(_fpadd(y3, i))))
+                    JuliaBlas3._v16f32store!(
+                        _fpadd(y0, i),
+                        JuliaBlas3._v16f32fmadd(
+                            a0v, xv, JuliaBlas3._v16f32load(_fpadd(y0, i))
+                        ),
+                    )
+                    JuliaBlas3._v16f32store!(
+                        _fpadd(y1, i),
+                        JuliaBlas3._v16f32fmadd(
+                            a1v, xv, JuliaBlas3._v16f32load(_fpadd(y1, i))
+                        ),
+                    )
+                    JuliaBlas3._v16f32store!(
+                        _fpadd(y2, i),
+                        JuliaBlas3._v16f32fmadd(
+                            a2v, xv, JuliaBlas3._v16f32load(_fpadd(y2, i))
+                        ),
+                    )
+                    JuliaBlas3._v16f32store!(
+                        _fpadd(y3, i),
+                        JuliaBlas3._v16f32fmadd(
+                            a3v, xv, JuliaBlas3._v16f32load(_fpadd(y3, i))
+                        ),
+                    )
                     i += 16
                 end
                 @inbounds while i < n
@@ -424,7 +748,10 @@ end
     yp = reinterpret(Ptr{Float64}, y)
     if _f_wide()
         z = JuliaBlas3._v8f64splat(0.0)
-        accR0 = z; accI0 = z; accR1 = z; accI1 = z
+        accR0 = z
+        accI0 = z
+        accR1 = z
+        accI1 = z
         sign = (1.0, -1.0, 1.0, -1.0, 1.0, -1.0, 1.0, -1.0)
         i = 0
         @inbounds while i + 8 <= len
@@ -451,8 +778,10 @@ end
         sr = _f_sum8(JuliaBlas3._v8f64add(accR0, accR1))
         si = _f_sum8(JuliaBlas3._v8f64add(accI0, accI1))
         @inbounds while i < len
-            vr = unsafe_load(vp, 2i + 1); vi = unsafe_load(vp, 2i + 2)
-            yr = unsafe_load(yp, 2i + 1); yi = unsafe_load(yp, 2i + 2)
+            vr = unsafe_load(vp, 2i + 1)
+            vi = unsafe_load(vp, 2i + 2)
+            yr = unsafe_load(yp, 2i + 1)
+            yi = unsafe_load(yp, 2i + 2)
             sr += vr * yr + vi * yi
             si += vr * yi - vi * yr
             i += 1
@@ -460,7 +789,8 @@ end
         return Complex(sr, si)
     end
     z = JuliaBlas3._v4splat(0.0)
-    accR = z; accI = z
+    accR = z
+    accI = z
     sign = (1.0, -1.0, 1.0, -1.0)
     i = 0
     @inbounds while i + 2 <= len
@@ -474,8 +804,10 @@ end
     sr = accR[1] + accR[2] + accR[3] + accR[4]
     si = accI[1] + accI[2] + accI[3] + accI[4]
     @inbounds while i < len
-        vr = unsafe_load(vp, 2i + 1); vi = unsafe_load(vp, 2i + 2)
-        yr = unsafe_load(yp, 2i + 1); yi = unsafe_load(yp, 2i + 2)
+        vr = unsafe_load(vp, 2i + 1)
+        vi = unsafe_load(vp, 2i + 2)
+        yr = unsafe_load(yp, 2i + 1)
+        yi = unsafe_load(yp, 2i + 2)
         sr += vr * yr + vi * yi
         si += vr * yi - vi * yr
         i += 1
@@ -488,21 +820,72 @@ end
     yp = reinterpret(Ptr{Float32}, y)
     if _f_wide()
         z = JuliaBlas3._v16f32splat(0.0f0)
-        accR0 = z; accI0 = z; accR1 = z; accI1 = z
-        sign = (1.0f0, -1.0f0, 1.0f0, -1.0f0, 1.0f0, -1.0f0, 1.0f0, -1.0f0,
-                1.0f0, -1.0f0, 1.0f0, -1.0f0, 1.0f0, -1.0f0, 1.0f0, -1.0f0)
+        accR0 = z
+        accI0 = z
+        accR1 = z
+        accI1 = z
+        sign = (
+            1.0f0,
+            -1.0f0,
+            1.0f0,
+            -1.0f0,
+            1.0f0,
+            -1.0f0,
+            1.0f0,
+            -1.0f0,
+            1.0f0,
+            -1.0f0,
+            1.0f0,
+            -1.0f0,
+            1.0f0,
+            -1.0f0,
+            1.0f0,
+            -1.0f0,
+        )
         i = 0
         @inbounds while i + 16 <= len
             vv = JuliaBlas3._v16f32load(_fpadd(vp, 2i))
             yy = JuliaBlas3._v16f32load(_fpadd(yp, 2i))
-            swy = (yy[2], yy[1], yy[4], yy[3], yy[6], yy[5], yy[8], yy[7],
-                   yy[10], yy[9], yy[12], yy[11], yy[14], yy[13], yy[16], yy[15])
+            swy = (
+                yy[2],
+                yy[1],
+                yy[4],
+                yy[3],
+                yy[6],
+                yy[5],
+                yy[8],
+                yy[7],
+                yy[10],
+                yy[9],
+                yy[12],
+                yy[11],
+                yy[14],
+                yy[13],
+                yy[16],
+                yy[15],
+            )
             accR0 = JuliaBlas3._v16f32fmadd(vv, yy, accR0)
             accI0 = JuliaBlas3._v16f32fmadd(JuliaBlas3._v16f32mul(vv, sign), swy, accI0)
             vv = JuliaBlas3._v16f32load(_fpadd(vp, 2i + 16))
             yy = JuliaBlas3._v16f32load(_fpadd(yp, 2i + 16))
-            swy = (yy[2], yy[1], yy[4], yy[3], yy[6], yy[5], yy[8], yy[7],
-                   yy[10], yy[9], yy[12], yy[11], yy[14], yy[13], yy[16], yy[15])
+            swy = (
+                yy[2],
+                yy[1],
+                yy[4],
+                yy[3],
+                yy[6],
+                yy[5],
+                yy[8],
+                yy[7],
+                yy[10],
+                yy[9],
+                yy[12],
+                yy[11],
+                yy[14],
+                yy[13],
+                yy[16],
+                yy[15],
+            )
             accR1 = JuliaBlas3._v16f32fmadd(vv, yy, accR1)
             accI1 = JuliaBlas3._v16f32fmadd(JuliaBlas3._v16f32mul(vv, sign), swy, accI1)
             i += 16
@@ -510,8 +893,24 @@ end
         @inbounds while i + 8 <= len
             vv = JuliaBlas3._v16f32load(_fpadd(vp, 2i))
             yy = JuliaBlas3._v16f32load(_fpadd(yp, 2i))
-            swy = (yy[2], yy[1], yy[4], yy[3], yy[6], yy[5], yy[8], yy[7],
-                   yy[10], yy[9], yy[12], yy[11], yy[14], yy[13], yy[16], yy[15])
+            swy = (
+                yy[2],
+                yy[1],
+                yy[4],
+                yy[3],
+                yy[6],
+                yy[5],
+                yy[8],
+                yy[7],
+                yy[10],
+                yy[9],
+                yy[12],
+                yy[11],
+                yy[14],
+                yy[13],
+                yy[16],
+                yy[15],
+            )
             accR0 = JuliaBlas3._v16f32fmadd(vv, yy, accR0)
             accI0 = JuliaBlas3._v16f32fmadd(JuliaBlas3._v16f32mul(vv, sign), swy, accI0)
             i += 8
@@ -519,8 +918,10 @@ end
         sr = _f_sum16(JuliaBlas3._v16f32add(accR0, accR1))
         si = _f_sum16(JuliaBlas3._v16f32add(accI0, accI1))
         @inbounds while i < len
-            vr = unsafe_load(vp, 2i + 1); vi = unsafe_load(vp, 2i + 2)
-            yr = unsafe_load(yp, 2i + 1); yi = unsafe_load(yp, 2i + 2)
+            vr = unsafe_load(vp, 2i + 1)
+            vi = unsafe_load(vp, 2i + 2)
+            yr = unsafe_load(yp, 2i + 1)
+            yi = unsafe_load(yp, 2i + 2)
             sr += vr * yr + vi * yi
             si += vr * yi - vi * yr
             i += 1
@@ -528,7 +929,8 @@ end
         return Complex(sr, si)
     end
     z = JuliaBlas3._v8splat(0.0f0)
-    accR = z; accI = z
+    accR = z
+    accI = z
     sign = (1.0f0, -1.0f0, 1.0f0, -1.0f0, 1.0f0, -1.0f0, 1.0f0, -1.0f0)
     i = 0
     @inbounds while i + 4 <= len
@@ -542,8 +944,10 @@ end
     sr = accR[1] + accR[2] + accR[3] + accR[4] + accR[5] + accR[6] + accR[7] + accR[8]
     si = accI[1] + accI[2] + accI[3] + accI[4] + accI[5] + accI[6] + accI[7] + accI[8]
     @inbounds while i < len
-        vr = unsafe_load(vp, 2i + 1); vi = unsafe_load(vp, 2i + 2)
-        yr = unsafe_load(yp, 2i + 1); yi = unsafe_load(yp, 2i + 2)
+        vr = unsafe_load(vp, 2i + 1)
+        vi = unsafe_load(vp, 2i + 2)
+        yr = unsafe_load(yp, 2i + 1)
+        yi = unsafe_load(yp, 2i + 2)
         sr += vr * yr + vi * yi
         si += vr * yi - vi * yr
         i += 1
@@ -552,14 +956,27 @@ end
 end
 
 @inline function _f_vdot_conj4_c64(
-    v::Ptr{ComplexF64}, y0::Ptr{ComplexF64}, y1::Ptr{ComplexF64},
-    y2::Ptr{ComplexF64}, y3::Ptr{ComplexF64}, len::Int,
+    v::Ptr{ComplexF64},
+    y0::Ptr{ComplexF64},
+    y1::Ptr{ComplexF64},
+    y2::Ptr{ComplexF64},
+    y3::Ptr{ComplexF64},
+    len::Int,
 )
     vp = reinterpret(Ptr{Float64}, v)
-    y0p = reinterpret(Ptr{Float64}, y0); y1p = reinterpret(Ptr{Float64}, y1)
-    y2p = reinterpret(Ptr{Float64}, y2); y3p = reinterpret(Ptr{Float64}, y3)
+    y0p = reinterpret(Ptr{Float64}, y0)
+    y1p = reinterpret(Ptr{Float64}, y1)
+    y2p = reinterpret(Ptr{Float64}, y2)
+    y3p = reinterpret(Ptr{Float64}, y3)
     z = JuliaBlas3._v8f64splat(0.0)
-    r0 = z; i0 = z; r1 = z; i1 = z; r2 = z; i2 = z; r3 = z; i3 = z
+    r0 = z
+    i0 = z
+    r1 = z
+    i1 = z
+    r2 = z
+    i2 = z
+    r3 = z
+    i3 = z
     sign = (1.0, -1.0, 1.0, -1.0, 1.0, -1.0, 1.0, -1.0)
     q = 0
     @inbounds while q + 4 <= len
@@ -568,175 +985,621 @@ end
         vs = JuliaBlas3._v8f64mul(vv, sign)
         yy = JuliaBlas3._v8f64load(_fpadd(y0p, off))
         sw = (yy[2], yy[1], yy[4], yy[3], yy[6], yy[5], yy[8], yy[7])
-        r0 = JuliaBlas3._v8f64fmadd(vv, yy, r0); i0 = JuliaBlas3._v8f64fmadd(vs, sw, i0)
+        r0 = JuliaBlas3._v8f64fmadd(vv, yy, r0)
+        i0 = JuliaBlas3._v8f64fmadd(vs, sw, i0)
         yy = JuliaBlas3._v8f64load(_fpadd(y1p, off))
         sw = (yy[2], yy[1], yy[4], yy[3], yy[6], yy[5], yy[8], yy[7])
-        r1 = JuliaBlas3._v8f64fmadd(vv, yy, r1); i1 = JuliaBlas3._v8f64fmadd(vs, sw, i1)
+        r1 = JuliaBlas3._v8f64fmadd(vv, yy, r1)
+        i1 = JuliaBlas3._v8f64fmadd(vs, sw, i1)
         yy = JuliaBlas3._v8f64load(_fpadd(y2p, off))
         sw = (yy[2], yy[1], yy[4], yy[3], yy[6], yy[5], yy[8], yy[7])
-        r2 = JuliaBlas3._v8f64fmadd(vv, yy, r2); i2 = JuliaBlas3._v8f64fmadd(vs, sw, i2)
+        r2 = JuliaBlas3._v8f64fmadd(vv, yy, r2)
+        i2 = JuliaBlas3._v8f64fmadd(vs, sw, i2)
         yy = JuliaBlas3._v8f64load(_fpadd(y3p, off))
         sw = (yy[2], yy[1], yy[4], yy[3], yy[6], yy[5], yy[8], yy[7])
-        r3 = JuliaBlas3._v8f64fmadd(vv, yy, r3); i3 = JuliaBlas3._v8f64fmadd(vs, sw, i3)
+        r3 = JuliaBlas3._v8f64fmadd(vv, yy, r3)
+        i3 = JuliaBlas3._v8f64fmadd(vs, sw, i3)
         q += 4
     end
-    sr0 = _f_sum8(r0); si0 = _f_sum8(i0)
-    sr1 = _f_sum8(r1); si1 = _f_sum8(i1)
-    sr2 = _f_sum8(r2); si2 = _f_sum8(i2)
-    sr3 = _f_sum8(r3); si3 = _f_sum8(i3)
+    sr0 = _f_sum8(r0)
+    si0 = _f_sum8(i0)
+    sr1 = _f_sum8(r1)
+    si1 = _f_sum8(i1)
+    sr2 = _f_sum8(r2)
+    si2 = _f_sum8(i2)
+    sr3 = _f_sum8(r3)
+    si3 = _f_sum8(i3)
     @inbounds while q < len
-        vr = unsafe_load(vp, 2q + 1); vi = unsafe_load(vp, 2q + 2)
-        yr = unsafe_load(y0p, 2q + 1); yi = unsafe_load(y0p, 2q + 2)
-        sr0 += vr * yr + vi * yi; si0 += vr * yi - vi * yr
-        yr = unsafe_load(y1p, 2q + 1); yi = unsafe_load(y1p, 2q + 2)
-        sr1 += vr * yr + vi * yi; si1 += vr * yi - vi * yr
-        yr = unsafe_load(y2p, 2q + 1); yi = unsafe_load(y2p, 2q + 2)
-        sr2 += vr * yr + vi * yi; si2 += vr * yi - vi * yr
-        yr = unsafe_load(y3p, 2q + 1); yi = unsafe_load(y3p, 2q + 2)
-        sr3 += vr * yr + vi * yi; si3 += vr * yi - vi * yr
+        vr = unsafe_load(vp, 2q + 1)
+        vi = unsafe_load(vp, 2q + 2)
+        yr = unsafe_load(y0p, 2q + 1)
+        yi = unsafe_load(y0p, 2q + 2)
+        sr0 += vr * yr + vi * yi
+        si0 += vr * yi - vi * yr
+        yr = unsafe_load(y1p, 2q + 1)
+        yi = unsafe_load(y1p, 2q + 2)
+        sr1 += vr * yr + vi * yi
+        si1 += vr * yi - vi * yr
+        yr = unsafe_load(y2p, 2q + 1)
+        yi = unsafe_load(y2p, 2q + 2)
+        sr2 += vr * yr + vi * yi
+        si2 += vr * yi - vi * yr
+        yr = unsafe_load(y3p, 2q + 1)
+        yi = unsafe_load(y3p, 2q + 2)
+        sr3 += vr * yr + vi * yi
+        si3 += vr * yi - vi * yr
         q += 1
     end
     return (Complex(sr0, si0), Complex(sr1, si1), Complex(sr2, si2), Complex(sr3, si3))
 end
 
 @inline function _f_vdot_conj4_c32(
-    v::Ptr{ComplexF32}, y0::Ptr{ComplexF32}, y1::Ptr{ComplexF32},
-    y2::Ptr{ComplexF32}, y3::Ptr{ComplexF32}, len::Int,
+    v::Ptr{ComplexF32},
+    y0::Ptr{ComplexF32},
+    y1::Ptr{ComplexF32},
+    y2::Ptr{ComplexF32},
+    y3::Ptr{ComplexF32},
+    len::Int,
 )
     vp = reinterpret(Ptr{Float32}, v)
-    y0p = reinterpret(Ptr{Float32}, y0); y1p = reinterpret(Ptr{Float32}, y1)
-    y2p = reinterpret(Ptr{Float32}, y2); y3p = reinterpret(Ptr{Float32}, y3)
+    y0p = reinterpret(Ptr{Float32}, y0)
+    y1p = reinterpret(Ptr{Float32}, y1)
+    y2p = reinterpret(Ptr{Float32}, y2)
+    y3p = reinterpret(Ptr{Float32}, y3)
     z = JuliaBlas3._v16f32splat(0.0f0)
-    r0 = z; i0 = z; r1 = z; i1 = z; r2 = z; i2 = z; r3 = z; i3 = z
-    sign = (1.0f0, -1.0f0, 1.0f0, -1.0f0, 1.0f0, -1.0f0, 1.0f0, -1.0f0,
-            1.0f0, -1.0f0, 1.0f0, -1.0f0, 1.0f0, -1.0f0, 1.0f0, -1.0f0)
+    r0 = z
+    i0 = z
+    r1 = z
+    i1 = z
+    r2 = z
+    i2 = z
+    r3 = z
+    i3 = z
+    sign = (
+        1.0f0,
+        -1.0f0,
+        1.0f0,
+        -1.0f0,
+        1.0f0,
+        -1.0f0,
+        1.0f0,
+        -1.0f0,
+        1.0f0,
+        -1.0f0,
+        1.0f0,
+        -1.0f0,
+        1.0f0,
+        -1.0f0,
+        1.0f0,
+        -1.0f0,
+    )
     q = 0
     @inbounds while q + 8 <= len
         off = 2q
         vv = JuliaBlas3._v16f32load(_fpadd(vp, off))
         vs = JuliaBlas3._v16f32mul(vv, sign)
         yy = JuliaBlas3._v16f32load(_fpadd(y0p, off))
-        sw = (yy[2], yy[1], yy[4], yy[3], yy[6], yy[5], yy[8], yy[7],
-              yy[10], yy[9], yy[12], yy[11], yy[14], yy[13], yy[16], yy[15])
-        r0 = JuliaBlas3._v16f32fmadd(vv, yy, r0); i0 = JuliaBlas3._v16f32fmadd(vs, sw, i0)
+        sw = (
+            yy[2],
+            yy[1],
+            yy[4],
+            yy[3],
+            yy[6],
+            yy[5],
+            yy[8],
+            yy[7],
+            yy[10],
+            yy[9],
+            yy[12],
+            yy[11],
+            yy[14],
+            yy[13],
+            yy[16],
+            yy[15],
+        )
+        r0 = JuliaBlas3._v16f32fmadd(vv, yy, r0)
+        i0 = JuliaBlas3._v16f32fmadd(vs, sw, i0)
         yy = JuliaBlas3._v16f32load(_fpadd(y1p, off))
-        sw = (yy[2], yy[1], yy[4], yy[3], yy[6], yy[5], yy[8], yy[7],
-              yy[10], yy[9], yy[12], yy[11], yy[14], yy[13], yy[16], yy[15])
-        r1 = JuliaBlas3._v16f32fmadd(vv, yy, r1); i1 = JuliaBlas3._v16f32fmadd(vs, sw, i1)
+        sw = (
+            yy[2],
+            yy[1],
+            yy[4],
+            yy[3],
+            yy[6],
+            yy[5],
+            yy[8],
+            yy[7],
+            yy[10],
+            yy[9],
+            yy[12],
+            yy[11],
+            yy[14],
+            yy[13],
+            yy[16],
+            yy[15],
+        )
+        r1 = JuliaBlas3._v16f32fmadd(vv, yy, r1)
+        i1 = JuliaBlas3._v16f32fmadd(vs, sw, i1)
         yy = JuliaBlas3._v16f32load(_fpadd(y2p, off))
-        sw = (yy[2], yy[1], yy[4], yy[3], yy[6], yy[5], yy[8], yy[7],
-              yy[10], yy[9], yy[12], yy[11], yy[14], yy[13], yy[16], yy[15])
-        r2 = JuliaBlas3._v16f32fmadd(vv, yy, r2); i2 = JuliaBlas3._v16f32fmadd(vs, sw, i2)
+        sw = (
+            yy[2],
+            yy[1],
+            yy[4],
+            yy[3],
+            yy[6],
+            yy[5],
+            yy[8],
+            yy[7],
+            yy[10],
+            yy[9],
+            yy[12],
+            yy[11],
+            yy[14],
+            yy[13],
+            yy[16],
+            yy[15],
+        )
+        r2 = JuliaBlas3._v16f32fmadd(vv, yy, r2)
+        i2 = JuliaBlas3._v16f32fmadd(vs, sw, i2)
         yy = JuliaBlas3._v16f32load(_fpadd(y3p, off))
-        sw = (yy[2], yy[1], yy[4], yy[3], yy[6], yy[5], yy[8], yy[7],
-              yy[10], yy[9], yy[12], yy[11], yy[14], yy[13], yy[16], yy[15])
-        r3 = JuliaBlas3._v16f32fmadd(vv, yy, r3); i3 = JuliaBlas3._v16f32fmadd(vs, sw, i3)
+        sw = (
+            yy[2],
+            yy[1],
+            yy[4],
+            yy[3],
+            yy[6],
+            yy[5],
+            yy[8],
+            yy[7],
+            yy[10],
+            yy[9],
+            yy[12],
+            yy[11],
+            yy[14],
+            yy[13],
+            yy[16],
+            yy[15],
+        )
+        r3 = JuliaBlas3._v16f32fmadd(vv, yy, r3)
+        i3 = JuliaBlas3._v16f32fmadd(vs, sw, i3)
         q += 8
     end
-    sr0 = _f_sum16(r0); si0 = _f_sum16(i0)
-    sr1 = _f_sum16(r1); si1 = _f_sum16(i1)
-    sr2 = _f_sum16(r2); si2 = _f_sum16(i2)
-    sr3 = _f_sum16(r3); si3 = _f_sum16(i3)
+    sr0 = _f_sum16(r0)
+    si0 = _f_sum16(i0)
+    sr1 = _f_sum16(r1)
+    si1 = _f_sum16(i1)
+    sr2 = _f_sum16(r2)
+    si2 = _f_sum16(i2)
+    sr3 = _f_sum16(r3)
+    si3 = _f_sum16(i3)
     @inbounds while q < len
-        vr = unsafe_load(vp, 2q + 1); vi = unsafe_load(vp, 2q + 2)
-        yr = unsafe_load(y0p, 2q + 1); yi = unsafe_load(y0p, 2q + 2)
-        sr0 += vr * yr + vi * yi; si0 += vr * yi - vi * yr
-        yr = unsafe_load(y1p, 2q + 1); yi = unsafe_load(y1p, 2q + 2)
-        sr1 += vr * yr + vi * yi; si1 += vr * yi - vi * yr
-        yr = unsafe_load(y2p, 2q + 1); yi = unsafe_load(y2p, 2q + 2)
-        sr2 += vr * yr + vi * yi; si2 += vr * yi - vi * yr
-        yr = unsafe_load(y3p, 2q + 1); yi = unsafe_load(y3p, 2q + 2)
-        sr3 += vr * yr + vi * yi; si3 += vr * yi - vi * yr
+        vr = unsafe_load(vp, 2q + 1)
+        vi = unsafe_load(vp, 2q + 2)
+        yr = unsafe_load(y0p, 2q + 1)
+        yi = unsafe_load(y0p, 2q + 2)
+        sr0 += vr * yr + vi * yi
+        si0 += vr * yi - vi * yr
+        yr = unsafe_load(y1p, 2q + 1)
+        yi = unsafe_load(y1p, 2q + 2)
+        sr1 += vr * yr + vi * yi
+        si1 += vr * yi - vi * yr
+        yr = unsafe_load(y2p, 2q + 1)
+        yi = unsafe_load(y2p, 2q + 2)
+        sr2 += vr * yr + vi * yi
+        si2 += vr * yi - vi * yr
+        yr = unsafe_load(y3p, 2q + 1)
+        yi = unsafe_load(y3p, 2q + 2)
+        sr3 += vr * yr + vi * yi
+        si3 += vr * yi - vi * yr
         q += 1
     end
     return (Complex(sr0, si0), Complex(sr1, si1), Complex(sr2, si2), Complex(sr3, si3))
 end
 
-@inline function _f_axpy4src!(y::Ptr{T}, x0::Ptr{T}, x1::Ptr{T},
-                               x2::Ptr{T}, x3::Ptr{T},
-                               a0::T, a1::T, a2::T, a3::T, n::Int) where {T}
+@inline function _f_axpy4src!(
+    y::Ptr{T},
+    x0::Ptr{T},
+    x1::Ptr{T},
+    x2::Ptr{T},
+    x3::Ptr{T},
+    a0::T,
+    a1::T,
+    a2::T,
+    a3::T,
+    n::Int,
+) where {T}
     if T === ComplexF64 && _f_wide()
         yp = reinterpret(Ptr{Float64}, y)
-        x0p = reinterpret(Ptr{Float64}, x0); x1p = reinterpret(Ptr{Float64}, x1)
-        x2p = reinterpret(Ptr{Float64}, x2); x3p = reinterpret(Ptr{Float64}, x3)
-        av0 = JuliaBlas3._v8f64splat(real(a0)); cv0 = (-imag(a0), imag(a0), -imag(a0), imag(a0), -imag(a0), imag(a0), -imag(a0), imag(a0))
-        av1 = JuliaBlas3._v8f64splat(real(a1)); cv1 = (-imag(a1), imag(a1), -imag(a1), imag(a1), -imag(a1), imag(a1), -imag(a1), imag(a1))
-        av2 = JuliaBlas3._v8f64splat(real(a2)); cv2 = (-imag(a2), imag(a2), -imag(a2), imag(a2), -imag(a2), imag(a2), -imag(a2), imag(a2))
-        av3 = JuliaBlas3._v8f64splat(real(a3)); cv3 = (-imag(a3), imag(a3), -imag(a3), imag(a3), -imag(a3), imag(a3), -imag(a3), imag(a3))
+        x0p = reinterpret(Ptr{Float64}, x0)
+        x1p = reinterpret(Ptr{Float64}, x1)
+        x2p = reinterpret(Ptr{Float64}, x2)
+        x3p = reinterpret(Ptr{Float64}, x3)
+        av0 = JuliaBlas3._v8f64splat(real(a0))
+        cv0 = (
+            -imag(a0),
+            imag(a0),
+            -imag(a0),
+            imag(a0),
+            -imag(a0),
+            imag(a0),
+            -imag(a0),
+            imag(a0),
+        )
+        av1 = JuliaBlas3._v8f64splat(real(a1))
+        cv1 = (
+            -imag(a1),
+            imag(a1),
+            -imag(a1),
+            imag(a1),
+            -imag(a1),
+            imag(a1),
+            -imag(a1),
+            imag(a1),
+        )
+        av2 = JuliaBlas3._v8f64splat(real(a2))
+        cv2 = (
+            -imag(a2),
+            imag(a2),
+            -imag(a2),
+            imag(a2),
+            -imag(a2),
+            imag(a2),
+            -imag(a2),
+            imag(a2),
+        )
+        av3 = JuliaBlas3._v8f64splat(real(a3))
+        cv3 = (
+            -imag(a3),
+            imag(a3),
+            -imag(a3),
+            imag(a3),
+            -imag(a3),
+            imag(a3),
+            -imag(a3),
+            imag(a3),
+        )
         i = 0
         @inbounds while i + 4 <= n
             res = JuliaBlas3._v8f64load(_fpadd(yp, 2i))
             xv = JuliaBlas3._v8f64load(_fpadd(x0p, 2i))
             sw = (xv[2], xv[1], xv[4], xv[3], xv[6], xv[5], xv[8], xv[7])
-            res = JuliaBlas3._v8f64add(res, JuliaBlas3._v8f64fmadd(av0, xv, JuliaBlas3._v8f64mul(sw, cv0)))
+            res = JuliaBlas3._v8f64add(
+                res, JuliaBlas3._v8f64fmadd(av0, xv, JuliaBlas3._v8f64mul(sw, cv0))
+            )
             xv = JuliaBlas3._v8f64load(_fpadd(x1p, 2i))
             sw = (xv[2], xv[1], xv[4], xv[3], xv[6], xv[5], xv[8], xv[7])
-            res = JuliaBlas3._v8f64add(res, JuliaBlas3._v8f64fmadd(av1, xv, JuliaBlas3._v8f64mul(sw, cv1)))
+            res = JuliaBlas3._v8f64add(
+                res, JuliaBlas3._v8f64fmadd(av1, xv, JuliaBlas3._v8f64mul(sw, cv1))
+            )
             xv = JuliaBlas3._v8f64load(_fpadd(x2p, 2i))
             sw = (xv[2], xv[1], xv[4], xv[3], xv[6], xv[5], xv[8], xv[7])
-            res = JuliaBlas3._v8f64add(res, JuliaBlas3._v8f64fmadd(av2, xv, JuliaBlas3._v8f64mul(sw, cv2)))
+            res = JuliaBlas3._v8f64add(
+                res, JuliaBlas3._v8f64fmadd(av2, xv, JuliaBlas3._v8f64mul(sw, cv2))
+            )
             xv = JuliaBlas3._v8f64load(_fpadd(x3p, 2i))
             sw = (xv[2], xv[1], xv[4], xv[3], xv[6], xv[5], xv[8], xv[7])
-            res = JuliaBlas3._v8f64add(res, JuliaBlas3._v8f64fmadd(av3, xv, JuliaBlas3._v8f64mul(sw, cv3)))
+            res = JuliaBlas3._v8f64add(
+                res, JuliaBlas3._v8f64fmadd(av3, xv, JuliaBlas3._v8f64mul(sw, cv3))
+            )
             JuliaBlas3._v8f64store!(_fpadd(yp, 2i), res)
             i += 4
         end
         @inbounds while i < n
-            r0 = unsafe_load(x0p, 2i + 1); i0 = unsafe_load(x0p, 2i + 2)
-            r1 = unsafe_load(x1p, 2i + 1); i1 = unsafe_load(x1p, 2i + 2)
-            r2 = unsafe_load(x2p, 2i + 1); i2 = unsafe_load(x2p, 2i + 2)
-            r3 = unsafe_load(x3p, 2i + 1); i3 = unsafe_load(x3p, 2i + 2)
-            yr = unsafe_load(yp, 2i + 1); yi = unsafe_load(yp, 2i + 2)
-            unsafe_store!(yp, muladd(real(a0), r0, muladd(-imag(a0), i0,
-                        muladd(real(a1), r1, muladd(-imag(a1), i1,
-                        muladd(real(a2), r2, muladd(-imag(a2), i2,
-                        muladd(real(a3), r3, muladd(-imag(a3), i3, yr)))))))), 2i + 1)
-            unsafe_store!(yp, muladd(real(a0), i0, muladd(imag(a0), r0,
-                        muladd(real(a1), i1, muladd(imag(a1), r1,
-                        muladd(real(a2), i2, muladd(imag(a2), r2,
-                        muladd(real(a3), i3, muladd(imag(a3), r3, yi)))))))), 2i + 2)
+            r0 = unsafe_load(x0p, 2i + 1)
+            i0 = unsafe_load(x0p, 2i + 2)
+            r1 = unsafe_load(x1p, 2i + 1)
+            i1 = unsafe_load(x1p, 2i + 2)
+            r2 = unsafe_load(x2p, 2i + 1)
+            i2 = unsafe_load(x2p, 2i + 2)
+            r3 = unsafe_load(x3p, 2i + 1)
+            i3 = unsafe_load(x3p, 2i + 2)
+            yr = unsafe_load(yp, 2i + 1)
+            yi = unsafe_load(yp, 2i + 2)
+            unsafe_store!(
+                yp,
+                muladd(
+                    real(a0),
+                    r0,
+                    muladd(
+                        -imag(a0),
+                        i0,
+                        muladd(
+                            real(a1),
+                            r1,
+                            muladd(
+                                -imag(a1),
+                                i1,
+                                muladd(
+                                    real(a2),
+                                    r2,
+                                    muladd(
+                                        -imag(a2),
+                                        i2,
+                                        muladd(real(a3), r3, muladd(-imag(a3), i3, yr)),
+                                    ),
+                                ),
+                            ),
+                        ),
+                    ),
+                ),
+                2i + 1,
+            )
+            unsafe_store!(
+                yp,
+                muladd(
+                    real(a0),
+                    i0,
+                    muladd(
+                        imag(a0),
+                        r0,
+                        muladd(
+                            real(a1),
+                            i1,
+                            muladd(
+                                imag(a1),
+                                r1,
+                                muladd(
+                                    real(a2),
+                                    i2,
+                                    muladd(
+                                        imag(a2),
+                                        r2,
+                                        muladd(real(a3), i3, muladd(imag(a3), r3, yi)),
+                                    ),
+                                ),
+                            ),
+                        ),
+                    ),
+                ),
+                2i + 2,
+            )
             i += 1
         end
     elseif T === ComplexF32 && _f_wide()
         yp = reinterpret(Ptr{Float32}, y)
-        x0p = reinterpret(Ptr{Float32}, x0); x1p = reinterpret(Ptr{Float32}, x1)
-        x2p = reinterpret(Ptr{Float32}, x2); x3p = reinterpret(Ptr{Float32}, x3)
-        av0 = JuliaBlas3._v16f32splat(real(a0)); cv0 = (-imag(a0), imag(a0), -imag(a0), imag(a0), -imag(a0), imag(a0), -imag(a0), imag(a0), -imag(a0), imag(a0), -imag(a0), imag(a0), -imag(a0), imag(a0), -imag(a0), imag(a0))
-        av1 = JuliaBlas3._v16f32splat(real(a1)); cv1 = (-imag(a1), imag(a1), -imag(a1), imag(a1), -imag(a1), imag(a1), -imag(a1), imag(a1), -imag(a1), imag(a1), -imag(a1), imag(a1), -imag(a1), imag(a1), -imag(a1), imag(a1))
-        av2 = JuliaBlas3._v16f32splat(real(a2)); cv2 = (-imag(a2), imag(a2), -imag(a2), imag(a2), -imag(a2), imag(a2), -imag(a2), imag(a2), -imag(a2), imag(a2), -imag(a2), imag(a2), -imag(a2), imag(a2), -imag(a2), imag(a2))
-        av3 = JuliaBlas3._v16f32splat(real(a3)); cv3 = (-imag(a3), imag(a3), -imag(a3), imag(a3), -imag(a3), imag(a3), -imag(a3), imag(a3), -imag(a3), imag(a3), -imag(a3), imag(a3), -imag(a3), imag(a3), -imag(a3), imag(a3))
+        x0p = reinterpret(Ptr{Float32}, x0)
+        x1p = reinterpret(Ptr{Float32}, x1)
+        x2p = reinterpret(Ptr{Float32}, x2)
+        x3p = reinterpret(Ptr{Float32}, x3)
+        av0 = JuliaBlas3._v16f32splat(real(a0))
+        cv0 = (
+            -imag(a0),
+            imag(a0),
+            -imag(a0),
+            imag(a0),
+            -imag(a0),
+            imag(a0),
+            -imag(a0),
+            imag(a0),
+            -imag(a0),
+            imag(a0),
+            -imag(a0),
+            imag(a0),
+            -imag(a0),
+            imag(a0),
+            -imag(a0),
+            imag(a0),
+        )
+        av1 = JuliaBlas3._v16f32splat(real(a1))
+        cv1 = (
+            -imag(a1),
+            imag(a1),
+            -imag(a1),
+            imag(a1),
+            -imag(a1),
+            imag(a1),
+            -imag(a1),
+            imag(a1),
+            -imag(a1),
+            imag(a1),
+            -imag(a1),
+            imag(a1),
+            -imag(a1),
+            imag(a1),
+            -imag(a1),
+            imag(a1),
+        )
+        av2 = JuliaBlas3._v16f32splat(real(a2))
+        cv2 = (
+            -imag(a2),
+            imag(a2),
+            -imag(a2),
+            imag(a2),
+            -imag(a2),
+            imag(a2),
+            -imag(a2),
+            imag(a2),
+            -imag(a2),
+            imag(a2),
+            -imag(a2),
+            imag(a2),
+            -imag(a2),
+            imag(a2),
+            -imag(a2),
+            imag(a2),
+        )
+        av3 = JuliaBlas3._v16f32splat(real(a3))
+        cv3 = (
+            -imag(a3),
+            imag(a3),
+            -imag(a3),
+            imag(a3),
+            -imag(a3),
+            imag(a3),
+            -imag(a3),
+            imag(a3),
+            -imag(a3),
+            imag(a3),
+            -imag(a3),
+            imag(a3),
+            -imag(a3),
+            imag(a3),
+            -imag(a3),
+            imag(a3),
+        )
         i = 0
         @inbounds while i + 8 <= n
             res = JuliaBlas3._v16f32load(_fpadd(yp, 2i))
             xv = JuliaBlas3._v16f32load(_fpadd(x0p, 2i))
-            sw = (xv[2], xv[1], xv[4], xv[3], xv[6], xv[5], xv[8], xv[7], xv[10], xv[9], xv[12], xv[11], xv[14], xv[13], xv[16], xv[15])
-            res = JuliaBlas3._v16f32add(res, JuliaBlas3._v16f32fmadd(av0, xv, JuliaBlas3._v16f32mul(sw, cv0)))
+            sw = (
+                xv[2],
+                xv[1],
+                xv[4],
+                xv[3],
+                xv[6],
+                xv[5],
+                xv[8],
+                xv[7],
+                xv[10],
+                xv[9],
+                xv[12],
+                xv[11],
+                xv[14],
+                xv[13],
+                xv[16],
+                xv[15],
+            )
+            res = JuliaBlas3._v16f32add(
+                res, JuliaBlas3._v16f32fmadd(av0, xv, JuliaBlas3._v16f32mul(sw, cv0))
+            )
             xv = JuliaBlas3._v16f32load(_fpadd(x1p, 2i))
-            sw = (xv[2], xv[1], xv[4], xv[3], xv[6], xv[5], xv[8], xv[7], xv[10], xv[9], xv[12], xv[11], xv[14], xv[13], xv[16], xv[15])
-            res = JuliaBlas3._v16f32add(res, JuliaBlas3._v16f32fmadd(av1, xv, JuliaBlas3._v16f32mul(sw, cv1)))
+            sw = (
+                xv[2],
+                xv[1],
+                xv[4],
+                xv[3],
+                xv[6],
+                xv[5],
+                xv[8],
+                xv[7],
+                xv[10],
+                xv[9],
+                xv[12],
+                xv[11],
+                xv[14],
+                xv[13],
+                xv[16],
+                xv[15],
+            )
+            res = JuliaBlas3._v16f32add(
+                res, JuliaBlas3._v16f32fmadd(av1, xv, JuliaBlas3._v16f32mul(sw, cv1))
+            )
             xv = JuliaBlas3._v16f32load(_fpadd(x2p, 2i))
-            sw = (xv[2], xv[1], xv[4], xv[3], xv[6], xv[5], xv[8], xv[7], xv[10], xv[9], xv[12], xv[11], xv[14], xv[13], xv[16], xv[15])
-            res = JuliaBlas3._v16f32add(res, JuliaBlas3._v16f32fmadd(av2, xv, JuliaBlas3._v16f32mul(sw, cv2)))
+            sw = (
+                xv[2],
+                xv[1],
+                xv[4],
+                xv[3],
+                xv[6],
+                xv[5],
+                xv[8],
+                xv[7],
+                xv[10],
+                xv[9],
+                xv[12],
+                xv[11],
+                xv[14],
+                xv[13],
+                xv[16],
+                xv[15],
+            )
+            res = JuliaBlas3._v16f32add(
+                res, JuliaBlas3._v16f32fmadd(av2, xv, JuliaBlas3._v16f32mul(sw, cv2))
+            )
             xv = JuliaBlas3._v16f32load(_fpadd(x3p, 2i))
-            sw = (xv[2], xv[1], xv[4], xv[3], xv[6], xv[5], xv[8], xv[7], xv[10], xv[9], xv[12], xv[11], xv[14], xv[13], xv[16], xv[15])
-            res = JuliaBlas3._v16f32add(res, JuliaBlas3._v16f32fmadd(av3, xv, JuliaBlas3._v16f32mul(sw, cv3)))
+            sw = (
+                xv[2],
+                xv[1],
+                xv[4],
+                xv[3],
+                xv[6],
+                xv[5],
+                xv[8],
+                xv[7],
+                xv[10],
+                xv[9],
+                xv[12],
+                xv[11],
+                xv[14],
+                xv[13],
+                xv[16],
+                xv[15],
+            )
+            res = JuliaBlas3._v16f32add(
+                res, JuliaBlas3._v16f32fmadd(av3, xv, JuliaBlas3._v16f32mul(sw, cv3))
+            )
             JuliaBlas3._v16f32store!(_fpadd(yp, 2i), res)
             i += 8
         end
         @inbounds while i < n
-            r0 = unsafe_load(x0p, 2i + 1); i0 = unsafe_load(x0p, 2i + 2)
-            r1 = unsafe_load(x1p, 2i + 1); i1 = unsafe_load(x1p, 2i + 2)
-            r2 = unsafe_load(x2p, 2i + 1); i2 = unsafe_load(x2p, 2i + 2)
-            r3 = unsafe_load(x3p, 2i + 1); i3 = unsafe_load(x3p, 2i + 2)
-            yr = unsafe_load(yp, 2i + 1); yi = unsafe_load(yp, 2i + 2)
-            unsafe_store!(yp, muladd(real(a0), r0, muladd(-imag(a0), i0,
-                        muladd(real(a1), r1, muladd(-imag(a1), i1,
-                        muladd(real(a2), r2, muladd(-imag(a2), i2,
-                        muladd(real(a3), r3, muladd(-imag(a3), i3, yr)))))))), 2i + 1)
-            unsafe_store!(yp, muladd(real(a0), i0, muladd(imag(a0), r0,
-                        muladd(real(a1), i1, muladd(imag(a1), r1,
-                        muladd(real(a2), i2, muladd(imag(a2), r2,
-                        muladd(real(a3), i3, muladd(imag(a3), r3, yi)))))))), 2i + 2)
+            r0 = unsafe_load(x0p, 2i + 1)
+            i0 = unsafe_load(x0p, 2i + 2)
+            r1 = unsafe_load(x1p, 2i + 1)
+            i1 = unsafe_load(x1p, 2i + 2)
+            r2 = unsafe_load(x2p, 2i + 1)
+            i2 = unsafe_load(x2p, 2i + 2)
+            r3 = unsafe_load(x3p, 2i + 1)
+            i3 = unsafe_load(x3p, 2i + 2)
+            yr = unsafe_load(yp, 2i + 1)
+            yi = unsafe_load(yp, 2i + 2)
+            unsafe_store!(
+                yp,
+                muladd(
+                    real(a0),
+                    r0,
+                    muladd(
+                        -imag(a0),
+                        i0,
+                        muladd(
+                            real(a1),
+                            r1,
+                            muladd(
+                                -imag(a1),
+                                i1,
+                                muladd(
+                                    real(a2),
+                                    r2,
+                                    muladd(
+                                        -imag(a2),
+                                        i2,
+                                        muladd(real(a3), r3, muladd(-imag(a3), i3, yr)),
+                                    ),
+                                ),
+                            ),
+                        ),
+                    ),
+                ),
+                2i + 1,
+            )
+            unsafe_store!(
+                yp,
+                muladd(
+                    real(a0),
+                    i0,
+                    muladd(
+                        imag(a0),
+                        r0,
+                        muladd(
+                            real(a1),
+                            i1,
+                            muladd(
+                                imag(a1),
+                                r1,
+                                muladd(
+                                    real(a2),
+                                    i2,
+                                    muladd(
+                                        imag(a2),
+                                        r2,
+                                        muladd(real(a3), i3, muladd(imag(a3), r3, yi)),
+                                    ),
+                                ),
+                            ),
+                        ),
+                    ),
+                ),
+                2i + 2,
+            )
             i += 1
         end
     elseif T === ComplexF64 || T === ComplexF32
@@ -747,44 +1610,84 @@ end
     elseif T === Float64 || T === Float32
         if _f_wide()
             if T === Float64
-                a0v = JuliaBlas3._v8f64splat(a0); a1v = JuliaBlas3._v8f64splat(a1)
-                a2v = JuliaBlas3._v8f64splat(a2); a3v = JuliaBlas3._v8f64splat(a3)
+                a0v = JuliaBlas3._v8f64splat(a0)
+                a1v = JuliaBlas3._v8f64splat(a1)
+                a2v = JuliaBlas3._v8f64splat(a2)
+                a3v = JuliaBlas3._v8f64splat(a3)
                 i = 0
                 @inbounds while i + 8 <= n
                     acc = JuliaBlas3._v8f64load(_fpadd(y, i))
-                    acc = JuliaBlas3._v8f64fmadd(a0v, JuliaBlas3._v8f64load(_fpadd(x0, i)), acc)
-                    acc = JuliaBlas3._v8f64fmadd(a1v, JuliaBlas3._v8f64load(_fpadd(x1, i)), acc)
-                    acc = JuliaBlas3._v8f64fmadd(a2v, JuliaBlas3._v8f64load(_fpadd(x2, i)), acc)
-                    acc = JuliaBlas3._v8f64fmadd(a3v, JuliaBlas3._v8f64load(_fpadd(x3, i)), acc)
+                    acc = JuliaBlas3._v8f64fmadd(
+                        a0v, JuliaBlas3._v8f64load(_fpadd(x0, i)), acc
+                    )
+                    acc = JuliaBlas3._v8f64fmadd(
+                        a1v, JuliaBlas3._v8f64load(_fpadd(x1, i)), acc
+                    )
+                    acc = JuliaBlas3._v8f64fmadd(
+                        a2v, JuliaBlas3._v8f64load(_fpadd(x2, i)), acc
+                    )
+                    acc = JuliaBlas3._v8f64fmadd(
+                        a3v, JuliaBlas3._v8f64load(_fpadd(x3, i)), acc
+                    )
                     JuliaBlas3._v8f64store!(_fpadd(y, i), acc)
                     i += 8
                 end
                 @inbounds while i < n
-                    acc = muladd(a0, unsafe_load(x0, i + 1),
-                          muladd(a1, unsafe_load(x1, i + 1),
-                          muladd(a2, unsafe_load(x2, i + 1),
-                          muladd(a3, unsafe_load(x3, i + 1), unsafe_load(y, i + 1)))))
-                    unsafe_store!(y, acc, i + 1); i += 1
+                    acc = muladd(
+                        a0,
+                        unsafe_load(x0, i + 1),
+                        muladd(
+                            a1,
+                            unsafe_load(x1, i + 1),
+                            muladd(
+                                a2,
+                                unsafe_load(x2, i + 1),
+                                muladd(a3, unsafe_load(x3, i + 1), unsafe_load(y, i + 1)),
+                            ),
+                        ),
+                    )
+                    unsafe_store!(y, acc, i + 1)
+                    i += 1
                 end
             else
-                a0v = JuliaBlas3._v16f32splat(a0); a1v = JuliaBlas3._v16f32splat(a1)
-                a2v = JuliaBlas3._v16f32splat(a2); a3v = JuliaBlas3._v16f32splat(a3)
+                a0v = JuliaBlas3._v16f32splat(a0)
+                a1v = JuliaBlas3._v16f32splat(a1)
+                a2v = JuliaBlas3._v16f32splat(a2)
+                a3v = JuliaBlas3._v16f32splat(a3)
                 i = 0
                 @inbounds while i + 16 <= n
                     acc = JuliaBlas3._v16f32load(_fpadd(y, i))
-                    acc = JuliaBlas3._v16f32fmadd(a0v, JuliaBlas3._v16f32load(_fpadd(x0, i)), acc)
-                    acc = JuliaBlas3._v16f32fmadd(a1v, JuliaBlas3._v16f32load(_fpadd(x1, i)), acc)
-                    acc = JuliaBlas3._v16f32fmadd(a2v, JuliaBlas3._v16f32load(_fpadd(x2, i)), acc)
-                    acc = JuliaBlas3._v16f32fmadd(a3v, JuliaBlas3._v16f32load(_fpadd(x3, i)), acc)
+                    acc = JuliaBlas3._v16f32fmadd(
+                        a0v, JuliaBlas3._v16f32load(_fpadd(x0, i)), acc
+                    )
+                    acc = JuliaBlas3._v16f32fmadd(
+                        a1v, JuliaBlas3._v16f32load(_fpadd(x1, i)), acc
+                    )
+                    acc = JuliaBlas3._v16f32fmadd(
+                        a2v, JuliaBlas3._v16f32load(_fpadd(x2, i)), acc
+                    )
+                    acc = JuliaBlas3._v16f32fmadd(
+                        a3v, JuliaBlas3._v16f32load(_fpadd(x3, i)), acc
+                    )
                     JuliaBlas3._v16f32store!(_fpadd(y, i), acc)
                     i += 16
                 end
                 @inbounds while i < n
-                    acc = muladd(a0, unsafe_load(x0, i + 1),
-                          muladd(a1, unsafe_load(x1, i + 1),
-                          muladd(a2, unsafe_load(x2, i + 1),
-                          muladd(a3, unsafe_load(x3, i + 1), unsafe_load(y, i + 1)))))
-                    unsafe_store!(y, acc, i + 1); i += 1
+                    acc = muladd(
+                        a0,
+                        unsafe_load(x0, i + 1),
+                        muladd(
+                            a1,
+                            unsafe_load(x1, i + 1),
+                            muladd(
+                                a2,
+                                unsafe_load(x2, i + 1),
+                                muladd(a3, unsafe_load(x3, i + 1), unsafe_load(y, i + 1)),
+                            ),
+                        ),
+                    )
+                    unsafe_store!(y, acc, i + 1)
+                    i += 1
                 end
             end
         else
@@ -793,7 +1696,11 @@ end
                 v1 = unsafe_load(x1, i + 1)
                 v2 = unsafe_load(x2, i + 1)
                 v3 = unsafe_load(x3, i + 1)
-                acc = muladd(a0, v0, muladd(a1, v1, muladd(a2, v2, muladd(a3, v3, unsafe_load(y, i + 1)))))
+                acc = muladd(
+                    a0,
+                    v0,
+                    muladd(a1, v1, muladd(a2, v2, muladd(a3, v3, unsafe_load(y, i + 1)))),
+                )
                 unsafe_store!(y, acc, i + 1)
             end
         end
@@ -803,16 +1710,27 @@ end
             v1 = unsafe_load(x1, i + 1)
             v2 = unsafe_load(x2, i + 1)
             v3 = unsafe_load(x3, i + 1)
-            acc = muladd(a0, v0, muladd(a1, v1, muladd(a2, v2, muladd(a3, v3, unsafe_load(y, i + 1)))))
+            acc = muladd(
+                a0,
+                v0,
+                muladd(a1, v1, muladd(a2, v2, muladd(a3, v3, unsafe_load(y, i + 1)))),
+            )
             unsafe_store!(y, acc, i + 1)
         end
     end
     return nothing
 end
 
-@inline function _f_panel_wupdate!(wdst::Ptr{T}, asrc0::Ptr{T}, ld::Int,
-                                   w::Ptr{T}, wrow::Int, ldw::Int,
-                                   ncols::Int, len::Int) where {T}
+@inline function _f_panel_wupdate!(
+    wdst::Ptr{T},
+    asrc0::Ptr{T},
+    ld::Int,
+    w::Ptr{T},
+    wrow::Int,
+    ldw::Int,
+    ncols::Int,
+    len::Int,
+) where {T}
     j = 0
     while j + 4 <= ncols
         c0 = -_fg(w, wrow + j * ldw)
@@ -820,10 +1738,18 @@ end
         c2 = -_fg(w, wrow + (j + 2) * ldw)
         c3 = -_fg(w, wrow + (j + 3) * ldw)
         iszero(c0) && iszero(c1) && iszero(c2) && iszero(c3) && (j += 4; continue)
-        _f_axpy4src!(wdst,
-                     _fpadd(asrc0, j * ld), _fpadd(asrc0, (j + 1) * ld),
-                     _fpadd(asrc0, (j + 2) * ld), _fpadd(asrc0, (j + 3) * ld),
-                     c0, c1, c2, c3, len)
+        _f_axpy4src!(
+            wdst,
+            _fpadd(asrc0, j * ld),
+            _fpadd(asrc0, (j + 1) * ld),
+            _fpadd(asrc0, (j + 2) * ld),
+            _fpadd(asrc0, (j + 3) * ld),
+            c0,
+            c1,
+            c2,
+            c3,
+            len,
+        )
         j += 4
     end
     while j < ncols
@@ -836,75 +1762,170 @@ end
     return nothing
 end
 
-@inline function _f_axpy3!(y0::Ptr{T}, y1::Ptr{T}, y2::Ptr{T},
-                           x::Ptr{T}, a0::T, a1::T, a2::T, n::Int) where {T}
+@inline function _f_axpy3!(
+    y0::Ptr{T}, y1::Ptr{T}, y2::Ptr{T}, x::Ptr{T}, a0::T, a1::T, a2::T, n::Int
+) where {T}
     if T === ComplexF64 || T === ComplexF32
         if _f_wide()
             if T === ComplexF64
                 xp = reinterpret(Ptr{Float64}, x)
-                y0p = reinterpret(Ptr{Float64}, y0); y1p = reinterpret(Ptr{Float64}, y1); y2p = reinterpret(Ptr{Float64}, y2)
-                av0 = JuliaBlas3._v8f64splat(real(a0)); cv0 = (-imag(a0), imag(a0), -imag(a0), imag(a0), -imag(a0), imag(a0), -imag(a0), imag(a0))
-                av1 = JuliaBlas3._v8f64splat(real(a1)); cv1 = (-imag(a1), imag(a1), -imag(a1), imag(a1), -imag(a1), imag(a1), -imag(a1), imag(a1))
-                av2 = JuliaBlas3._v8f64splat(real(a2)); cv2 = (-imag(a2), imag(a2), -imag(a2), imag(a2), -imag(a2), imag(a2), -imag(a2), imag(a2))
+                y0p = reinterpret(Ptr{Float64}, y0)
+                y1p = reinterpret(Ptr{Float64}, y1)
+                y2p = reinterpret(Ptr{Float64}, y2)
+                av0 = JuliaBlas3._v8f64splat(real(a0))
+                cv0 = (
+                    -imag(a0),
+                    imag(a0),
+                    -imag(a0),
+                    imag(a0),
+                    -imag(a0),
+                    imag(a0),
+                    -imag(a0),
+                    imag(a0),
+                )
+                av1 = JuliaBlas3._v8f64splat(real(a1))
+                cv1 = (
+                    -imag(a1),
+                    imag(a1),
+                    -imag(a1),
+                    imag(a1),
+                    -imag(a1),
+                    imag(a1),
+                    -imag(a1),
+                    imag(a1),
+                )
+                av2 = JuliaBlas3._v8f64splat(real(a2))
+                cv2 = (
+                    -imag(a2),
+                    imag(a2),
+                    -imag(a2),
+                    imag(a2),
+                    -imag(a2),
+                    imag(a2),
+                    -imag(a2),
+                    imag(a2),
+                )
                 i = 0
                 @inbounds while i + 4 <= n
                     xv = JuliaBlas3._v8f64load(_fpadd(xp, 2i))
                     sw = (xv[2], xv[1], xv[4], xv[3], xv[6], xv[5], xv[8], xv[7])
-                    JuliaBlas3._v8f64store!(_fpadd(y0p, 2i), JuliaBlas3._v8f64add(JuliaBlas3._v8f64load(_fpadd(y0p, 2i)), JuliaBlas3._v8f64fmadd(av0, xv, JuliaBlas3._v8f64mul(sw, cv0))))
-                    JuliaBlas3._v8f64store!(_fpadd(y1p, 2i), JuliaBlas3._v8f64add(JuliaBlas3._v8f64load(_fpadd(y1p, 2i)), JuliaBlas3._v8f64fmadd(av1, xv, JuliaBlas3._v8f64mul(sw, cv1))))
-                    JuliaBlas3._v8f64store!(_fpadd(y2p, 2i), JuliaBlas3._v8f64add(JuliaBlas3._v8f64load(_fpadd(y2p, 2i)), JuliaBlas3._v8f64fmadd(av2, xv, JuliaBlas3._v8f64mul(sw, cv2))))
+                    JuliaBlas3._v8f64store!(
+                        _fpadd(y0p, 2i),
+                        JuliaBlas3._v8f64add(
+                            JuliaBlas3._v8f64load(_fpadd(y0p, 2i)),
+                            JuliaBlas3._v8f64fmadd(av0, xv, JuliaBlas3._v8f64mul(sw, cv0)),
+                        ),
+                    )
+                    JuliaBlas3._v8f64store!(
+                        _fpadd(y1p, 2i),
+                        JuliaBlas3._v8f64add(
+                            JuliaBlas3._v8f64load(_fpadd(y1p, 2i)),
+                            JuliaBlas3._v8f64fmadd(av1, xv, JuliaBlas3._v8f64mul(sw, cv1)),
+                        ),
+                    )
+                    JuliaBlas3._v8f64store!(
+                        _fpadd(y2p, 2i),
+                        JuliaBlas3._v8f64add(
+                            JuliaBlas3._v8f64load(_fpadd(y2p, 2i)),
+                            JuliaBlas3._v8f64fmadd(av2, xv, JuliaBlas3._v8f64mul(sw, cv2)),
+                        ),
+                    )
                     i += 4
                 end
                 @inbounds while i < n
-                    xr = unsafe_load(xp, 2i + 1); xi = unsafe_load(xp, 2i + 2)
+                    xr = unsafe_load(xp, 2i + 1)
+                    xi = unsafe_load(xp, 2i + 2)
                     for (yp, a) in ((y0p, a0), (y1p, a1), (y2p, a2))
-                        yr = unsafe_load(yp, 2i + 1); yi = unsafe_load(yp, 2i + 2)
-                        unsafe_store!(yp, muladd(real(a), xr, muladd(-imag(a), xi, yr)), 2i + 1)
-                        unsafe_store!(yp, muladd(real(a), xi, muladd(imag(a), xr, yi)), 2i + 2)
+                        yr = unsafe_load(yp, 2i + 1)
+                        yi = unsafe_load(yp, 2i + 2)
+                        unsafe_store!(
+                            yp, muladd(real(a), xr, muladd(-imag(a), xi, yr)), 2i + 1
+                        )
+                        unsafe_store!(
+                            yp, muladd(real(a), xi, muladd(imag(a), xr, yi)), 2i + 2
+                        )
                     end
                     i += 1
                 end
             else
-                _f_axpy!(y0, x, a0, n); _f_axpy!(y1, x, a1, n); _f_axpy!(y2, x, a2, n)
+                _f_axpy!(y0, x, a0, n)
+                _f_axpy!(y1, x, a1, n)
+                _f_axpy!(y2, x, a2, n)
             end
         else
-            _f_axpy!(y0, x, a0, n); _f_axpy!(y1, x, a1, n); _f_axpy!(y2, x, a2, n)
+            _f_axpy!(y0, x, a0, n)
+            _f_axpy!(y1, x, a1, n)
+            _f_axpy!(y2, x, a2, n)
         end
     elseif T === Float64 || T === Float32
         if _f_wide()
             if T === Float64
-                a0v=JuliaBlas3._v8f64splat(a0); a1v=JuliaBlas3._v8f64splat(a1); a2v=JuliaBlas3._v8f64splat(a2)
-                i=0
-                @inbounds while i+8<=n
-                    xv=JuliaBlas3._v8f64load(_fpadd(x,i))
-                    JuliaBlas3._v8f64store!(_fpadd(y0,i),JuliaBlas3._v8f64fmadd(a0v,xv,JuliaBlas3._v8f64load(_fpadd(y0,i))))
-                    JuliaBlas3._v8f64store!(_fpadd(y1,i),JuliaBlas3._v8f64fmadd(a1v,xv,JuliaBlas3._v8f64load(_fpadd(y1,i))))
-                    JuliaBlas3._v8f64store!(_fpadd(y2,i),JuliaBlas3._v8f64fmadd(a2v,xv,JuliaBlas3._v8f64load(_fpadd(y2,i))))
-                    i+=8
+                a0v = JuliaBlas3._v8f64splat(a0)
+                a1v = JuliaBlas3._v8f64splat(a1)
+                a2v = JuliaBlas3._v8f64splat(a2)
+                i = 0
+                @inbounds while i + 8 <= n
+                    xv = JuliaBlas3._v8f64load(_fpadd(x, i))
+                    JuliaBlas3._v8f64store!(
+                        _fpadd(y0, i),
+                        JuliaBlas3._v8f64fmadd(
+                            a0v, xv, JuliaBlas3._v8f64load(_fpadd(y0, i))
+                        ),
+                    )
+                    JuliaBlas3._v8f64store!(
+                        _fpadd(y1, i),
+                        JuliaBlas3._v8f64fmadd(
+                            a1v, xv, JuliaBlas3._v8f64load(_fpadd(y1, i))
+                        ),
+                    )
+                    JuliaBlas3._v8f64store!(
+                        _fpadd(y2, i),
+                        JuliaBlas3._v8f64fmadd(
+                            a2v, xv, JuliaBlas3._v8f64load(_fpadd(y2, i))
+                        ),
+                    )
+                    i += 8
                 end
-                @inbounds while i<n
-                    v=unsafe_load(x,i+1)
-                    unsafe_store!(y0,muladd(a0,v,unsafe_load(y0,i+1)),i+1)
-                    unsafe_store!(y1,muladd(a1,v,unsafe_load(y1,i+1)),i+1)
-                    unsafe_store!(y2,muladd(a2,v,unsafe_load(y2,i+1)),i+1)
-                    i+=1
+                @inbounds while i < n
+                    v = unsafe_load(x, i + 1)
+                    unsafe_store!(y0, muladd(a0, v, unsafe_load(y0, i + 1)), i + 1)
+                    unsafe_store!(y1, muladd(a1, v, unsafe_load(y1, i + 1)), i + 1)
+                    unsafe_store!(y2, muladd(a2, v, unsafe_load(y2, i + 1)), i + 1)
+                    i += 1
                 end
             else
-                a0v=JuliaBlas3._v16f32splat(a0); a1v=JuliaBlas3._v16f32splat(a1); a2v=JuliaBlas3._v16f32splat(a2)
-                i=0
-                @inbounds while i+16<=n
-                    xv=JuliaBlas3._v16f32load(_fpadd(x,i))
-                    JuliaBlas3._v16f32store!(_fpadd(y0,i),JuliaBlas3._v16f32fmadd(a0v,xv,JuliaBlas3._v16f32load(_fpadd(y0,i))))
-                    JuliaBlas3._v16f32store!(_fpadd(y1,i),JuliaBlas3._v16f32fmadd(a1v,xv,JuliaBlas3._v16f32load(_fpadd(y1,i))))
-                    JuliaBlas3._v16f32store!(_fpadd(y2,i),JuliaBlas3._v16f32fmadd(a2v,xv,JuliaBlas3._v16f32load(_fpadd(y2,i))))
-                    i+=16
+                a0v = JuliaBlas3._v16f32splat(a0)
+                a1v = JuliaBlas3._v16f32splat(a1)
+                a2v = JuliaBlas3._v16f32splat(a2)
+                i = 0
+                @inbounds while i + 16 <= n
+                    xv = JuliaBlas3._v16f32load(_fpadd(x, i))
+                    JuliaBlas3._v16f32store!(
+                        _fpadd(y0, i),
+                        JuliaBlas3._v16f32fmadd(
+                            a0v, xv, JuliaBlas3._v16f32load(_fpadd(y0, i))
+                        ),
+                    )
+                    JuliaBlas3._v16f32store!(
+                        _fpadd(y1, i),
+                        JuliaBlas3._v16f32fmadd(
+                            a1v, xv, JuliaBlas3._v16f32load(_fpadd(y1, i))
+                        ),
+                    )
+                    JuliaBlas3._v16f32store!(
+                        _fpadd(y2, i),
+                        JuliaBlas3._v16f32fmadd(
+                            a2v, xv, JuliaBlas3._v16f32load(_fpadd(y2, i))
+                        ),
+                    )
+                    i += 16
                 end
-                @inbounds while i<n
-                    v=unsafe_load(x,i+1)
-                    unsafe_store!(y0,muladd(a0,v,unsafe_load(y0,i+1)),i+1)
-                    unsafe_store!(y1,muladd(a1,v,unsafe_load(y1,i+1)),i+1)
-                    unsafe_store!(y2,muladd(a2,v,unsafe_load(y2,i+1)),i+1)
-                    i+=1
+                @inbounds while i < n
+                    v = unsafe_load(x, i + 1)
+                    unsafe_store!(y0, muladd(a0, v, unsafe_load(y0, i + 1)), i + 1)
+                    unsafe_store!(y1, muladd(a1, v, unsafe_load(y1, i + 1)), i + 1)
+                    unsafe_store!(y2, muladd(a2, v, unsafe_load(y2, i + 1)), i + 1)
+                    i += 1
                 end
             end
         else
@@ -926,65 +1947,124 @@ end
     return nothing
 end
 
-@inline function _f_axpy2!(y0::Ptr{T}, y1::Ptr{T}, x::Ptr{T},
-                           a0::T, a1::T, n::Int) where {T}
+@inline function _f_axpy2!(
+    y0::Ptr{T}, y1::Ptr{T}, x::Ptr{T}, a0::T, a1::T, n::Int
+) where {T}
     if T === ComplexF64 || T === ComplexF32
         if _f_wide() && T === ComplexF64
             xp = reinterpret(Ptr{Float64}, x)
-            y0p = reinterpret(Ptr{Float64}, y0); y1p = reinterpret(Ptr{Float64}, y1)
-            av0 = JuliaBlas3._v8f64splat(real(a0)); cv0 = (-imag(a0), imag(a0), -imag(a0), imag(a0), -imag(a0), imag(a0), -imag(a0), imag(a0))
-            av1 = JuliaBlas3._v8f64splat(real(a1)); cv1 = (-imag(a1), imag(a1), -imag(a1), imag(a1), -imag(a1), imag(a1), -imag(a1), imag(a1))
+            y0p = reinterpret(Ptr{Float64}, y0)
+            y1p = reinterpret(Ptr{Float64}, y1)
+            av0 = JuliaBlas3._v8f64splat(real(a0))
+            cv0 = (
+                -imag(a0),
+                imag(a0),
+                -imag(a0),
+                imag(a0),
+                -imag(a0),
+                imag(a0),
+                -imag(a0),
+                imag(a0),
+            )
+            av1 = JuliaBlas3._v8f64splat(real(a1))
+            cv1 = (
+                -imag(a1),
+                imag(a1),
+                -imag(a1),
+                imag(a1),
+                -imag(a1),
+                imag(a1),
+                -imag(a1),
+                imag(a1),
+            )
             i = 0
             @inbounds while i + 4 <= n
                 xv = JuliaBlas3._v8f64load(_fpadd(xp, 2i))
                 sw = (xv[2], xv[1], xv[4], xv[3], xv[6], xv[5], xv[8], xv[7])
-                JuliaBlas3._v8f64store!(_fpadd(y0p, 2i), JuliaBlas3._v8f64add(JuliaBlas3._v8f64load(_fpadd(y0p, 2i)), JuliaBlas3._v8f64fmadd(av0, xv, JuliaBlas3._v8f64mul(sw, cv0))))
-                JuliaBlas3._v8f64store!(_fpadd(y1p, 2i), JuliaBlas3._v8f64add(JuliaBlas3._v8f64load(_fpadd(y1p, 2i)), JuliaBlas3._v8f64fmadd(av1, xv, JuliaBlas3._v8f64mul(sw, cv1))))
+                JuliaBlas3._v8f64store!(
+                    _fpadd(y0p, 2i),
+                    JuliaBlas3._v8f64add(
+                        JuliaBlas3._v8f64load(_fpadd(y0p, 2i)),
+                        JuliaBlas3._v8f64fmadd(av0, xv, JuliaBlas3._v8f64mul(sw, cv0)),
+                    ),
+                )
+                JuliaBlas3._v8f64store!(
+                    _fpadd(y1p, 2i),
+                    JuliaBlas3._v8f64add(
+                        JuliaBlas3._v8f64load(_fpadd(y1p, 2i)),
+                        JuliaBlas3._v8f64fmadd(av1, xv, JuliaBlas3._v8f64mul(sw, cv1)),
+                    ),
+                )
                 i += 4
             end
             @inbounds while i < n
-                xr = unsafe_load(xp, 2i + 1); xi = unsafe_load(xp, 2i + 2)
+                xr = unsafe_load(xp, 2i + 1)
+                xi = unsafe_load(xp, 2i + 2)
                 for (yp, a) in ((y0p, a0), (y1p, a1))
-                    yr = unsafe_load(yp, 2i + 1); yi = unsafe_load(yp, 2i + 2)
+                    yr = unsafe_load(yp, 2i + 1)
+                    yi = unsafe_load(yp, 2i + 2)
                     unsafe_store!(yp, muladd(real(a), xr, muladd(-imag(a), xi, yr)), 2i + 1)
                     unsafe_store!(yp, muladd(real(a), xi, muladd(imag(a), xr, yi)), 2i + 2)
                 end
                 i += 1
             end
         else
-            _f_axpy!(y0, x, a0, n); _f_axpy!(y1, x, a1, n)
+            _f_axpy!(y0, x, a0, n)
+            _f_axpy!(y1, x, a1, n)
         end
     elseif T === Float64 || T === Float32
         if _f_wide()
             if T === Float64
-                a0v=JuliaBlas3._v8f64splat(a0); a1v=JuliaBlas3._v8f64splat(a1)
-                i=0
-                @inbounds while i+8<=n
-                    xv=JuliaBlas3._v8f64load(_fpadd(x,i))
-                    JuliaBlas3._v8f64store!(_fpadd(y0,i),JuliaBlas3._v8f64fmadd(a0v,xv,JuliaBlas3._v8f64load(_fpadd(y0,i))))
-                    JuliaBlas3._v8f64store!(_fpadd(y1,i),JuliaBlas3._v8f64fmadd(a1v,xv,JuliaBlas3._v8f64load(_fpadd(y1,i))))
-                    i+=8
+                a0v = JuliaBlas3._v8f64splat(a0)
+                a1v = JuliaBlas3._v8f64splat(a1)
+                i = 0
+                @inbounds while i + 8 <= n
+                    xv = JuliaBlas3._v8f64load(_fpadd(x, i))
+                    JuliaBlas3._v8f64store!(
+                        _fpadd(y0, i),
+                        JuliaBlas3._v8f64fmadd(
+                            a0v, xv, JuliaBlas3._v8f64load(_fpadd(y0, i))
+                        ),
+                    )
+                    JuliaBlas3._v8f64store!(
+                        _fpadd(y1, i),
+                        JuliaBlas3._v8f64fmadd(
+                            a1v, xv, JuliaBlas3._v8f64load(_fpadd(y1, i))
+                        ),
+                    )
+                    i += 8
                 end
-                @inbounds while i<n
-                    v=unsafe_load(x,i+1)
-                    unsafe_store!(y0,muladd(a0,v,unsafe_load(y0,i+1)),i+1)
-                    unsafe_store!(y1,muladd(a1,v,unsafe_load(y1,i+1)),i+1)
-                    i+=1
+                @inbounds while i < n
+                    v = unsafe_load(x, i + 1)
+                    unsafe_store!(y0, muladd(a0, v, unsafe_load(y0, i + 1)), i + 1)
+                    unsafe_store!(y1, muladd(a1, v, unsafe_load(y1, i + 1)), i + 1)
+                    i += 1
                 end
             else
-                a0v=JuliaBlas3._v16f32splat(a0); a1v=JuliaBlas3._v16f32splat(a1)
-                i=0
-                @inbounds while i+16<=n
-                    xv=JuliaBlas3._v16f32load(_fpadd(x,i))
-                    JuliaBlas3._v16f32store!(_fpadd(y0,i),JuliaBlas3._v16f32fmadd(a0v,xv,JuliaBlas3._v16f32load(_fpadd(y0,i))))
-                    JuliaBlas3._v16f32store!(_fpadd(y1,i),JuliaBlas3._v16f32fmadd(a1v,xv,JuliaBlas3._v16f32load(_fpadd(y1,i))))
-                    i+=16
+                a0v = JuliaBlas3._v16f32splat(a0)
+                a1v = JuliaBlas3._v16f32splat(a1)
+                i = 0
+                @inbounds while i + 16 <= n
+                    xv = JuliaBlas3._v16f32load(_fpadd(x, i))
+                    JuliaBlas3._v16f32store!(
+                        _fpadd(y0, i),
+                        JuliaBlas3._v16f32fmadd(
+                            a0v, xv, JuliaBlas3._v16f32load(_fpadd(y0, i))
+                        ),
+                    )
+                    JuliaBlas3._v16f32store!(
+                        _fpadd(y1, i),
+                        JuliaBlas3._v16f32fmadd(
+                            a1v, xv, JuliaBlas3._v16f32load(_fpadd(y1, i))
+                        ),
+                    )
+                    i += 16
                 end
-                @inbounds while i<n
-                    v=unsafe_load(x,i+1)
-                    unsafe_store!(y0,muladd(a0,v,unsafe_load(y0,i+1)),i+1)
-                    unsafe_store!(y1,muladd(a1,v,unsafe_load(y1,i+1)),i+1)
-                    i+=1
+                @inbounds while i < n
+                    v = unsafe_load(x, i + 1)
+                    unsafe_store!(y0, muladd(a0, v, unsafe_load(y0, i + 1)), i + 1)
+                    unsafe_store!(y1, muladd(a1, v, unsafe_load(y1, i + 1)), i + 1)
+                    i += 1
                 end
             end
         else
@@ -1044,7 +2124,8 @@ end
 @inline _f_realscalar(x) = x
 @inline _f_to_T(::Type{T}, x) where {T} = convert(T, x)
 @inline _f_to_T(::Type{T}, x::Real) where {T<:Real} = convert(T, x)
-@inline _f_to_T(::Type{Complex{T}}, x::Real) where {T<:Real} = Complex{T}(convert(T, x), zero(T))
+@inline _f_to_T(::Type{Complex{T}}, x::Real) where {T<:Real} =
+    Complex{T}(convert(T, x), zero(T))
 
 # ---------------------------------------------------------------------------
 # Cholesky recursive panel / leaf (lower, Hermitian or symmetric)
@@ -1081,8 +2162,9 @@ function _f_chol_leaf!(p::Ptr{T}, ld::Int, w::Int, check::Bool, herm::Bool) wher
     return info
 end
 
-function _f_trsm_right_lower_trans!(x::Ptr{T}, ldx::Int, m::Int, w::Int,
-                                    l::Ptr{T}, ldl::Int, herm::Bool, unit::Bool) where {T}
+function _f_trsm_right_lower_trans!(
+    x::Ptr{T}, ldx::Int, m::Int, w::Int, l::Ptr{T}, ldl::Int, herm::Bool, unit::Bool
+) where {T}
     (w == 0 || m == 0) && return nothing
     @inbounds begin
         j = 0
@@ -1093,10 +2175,15 @@ function _f_trsm_right_lower_trans!(x::Ptr{T}, ldx::Int, m::Int, w::Int,
             c3 = _fpadd(x, (j + 3) * ldx)
             for k in 0:(j - 1)
                 ck = _fpadd(x, k * ldx)
-                a0 = _fg(l, j + k * ldl); a1 = _fg(l, j + 1 + k * ldl)
-                a2 = _fg(l, j + 2 + k * ldl); a3 = _fg(l, j + 3 + k * ldl)
+                a0 = _fg(l, j + k * ldl)
+                a1 = _fg(l, j + 1 + k * ldl)
+                a2 = _fg(l, j + 2 + k * ldl)
+                a3 = _fg(l, j + 3 + k * ldl)
                 if herm
-                    a0 = conj(a0); a1 = conj(a1); a2 = conj(a2); a3 = conj(a3)
+                    a0 = conj(a0)
+                    a1 = conj(a1)
+                    a2 = conj(a2)
+                    a3 = conj(a3)
                 end
                 _f_axpy4!(c0, c1, c2, c3, ck, -a0, -a1, -a2, -a3, m)
             end
@@ -1105,9 +2192,13 @@ function _f_trsm_right_lower_trans!(x::Ptr{T}, ldx::Int, m::Int, w::Int,
                 herm && (d0 = conj(d0))
                 _f_scale!(c0, inv(d0), m)
             end
-            a1 = _fg(l, j + 1 + j * ldl); a2 = _fg(l, j + 2 + j * ldl); a3 = _fg(l, j + 3 + j * ldl)
+            a1 = _fg(l, j + 1 + j * ldl)
+            a2 = _fg(l, j + 2 + j * ldl)
+            a3 = _fg(l, j + 3 + j * ldl)
             if herm
-                a1 = conj(a1); a2 = conj(a2); a3 = conj(a3)
+                a1 = conj(a1)
+                a2 = conj(a2)
+                a3 = conj(a3)
             end
             _f_axpy3!(c1, c2, c3, c0, -a1, -a2, -a3, m)
             if !unit
@@ -1115,9 +2206,11 @@ function _f_trsm_right_lower_trans!(x::Ptr{T}, ldx::Int, m::Int, w::Int,
                 herm && (d1 = conj(d1))
                 _f_scale!(c1, inv(d1), m)
             end
-            a2 = _fg(l, j + 2 + (j + 1) * ldl); a3 = _fg(l, j + 3 + (j + 1) * ldl)
+            a2 = _fg(l, j + 2 + (j + 1) * ldl)
+            a3 = _fg(l, j + 3 + (j + 1) * ldl)
             if herm
-                a2 = conj(a2); a3 = conj(a3)
+                a2 = conj(a2)
+                a3 = conj(a3)
             end
             _f_axpy2!(c2, c3, c1, -a2, -a3, m)
             if !unit
@@ -1154,8 +2247,9 @@ function _f_trsm_right_lower_trans!(x::Ptr{T}, ldx::Int, m::Int, w::Int,
     return nothing
 end
 
-function _f_syrk_lower!(c::Ptr{T}, ldc::Int, a::Ptr{T}, lda::Int,
-                        rows::Int, kdim::Int, herm::Bool) where {T}
+function _f_syrk_lower!(
+    c::Ptr{T}, ldc::Int, a::Ptr{T}, lda::Int, rows::Int, kdim::Int, herm::Bool
+) where {T}
     @inbounds for j in 0:(rows - 1)
         cj = _fpadd(c, j * ldc + j)
         aj = _fpadd(a, j)
@@ -1169,7 +2263,9 @@ function _f_syrk_lower!(c::Ptr{T}, ldc::Int, a::Ptr{T}, lda::Int,
     return nothing
 end
 
-function _f_chol_panel!(p::Ptr{T}, ld::Int, b::Int, check::Bool, herm::Bool, leaf::Int) where {T}
+function _f_chol_panel!(
+    p::Ptr{T}, ld::Int, b::Int, check::Bool, herm::Bool, leaf::Int
+) where {T}
     if b <= leaf
         return _f_chol_leaf!(p, ld, b, check, herm)
     end
@@ -1192,8 +2288,9 @@ end
 # LU recursive panel and row interchanges
 # ---------------------------------------------------------------------------
 
-function _f_laswp_cols!(p::Ptr{T}, ld::Int, ipiv::Vector{Int},
-                        c1::Int, c2::Int, k1::Int, k2::Int) where {T}
+function _f_laswp_cols!(
+    p::Ptr{T}, ld::Int, ipiv::Vector{Int}, c1::Int, c2::Int, k1::Int, k2::Int
+) where {T}
     c1 > c2 && return nothing
     @inbounds begin
         c = c1
@@ -1206,15 +2303,24 @@ function _f_laswp_cols!(p::Ptr{T}, ld::Int, ipiv::Vector{Int},
                 for i in k1:k2
                     q = ipiv[i]
                     if q != i
-                        a1 = i - 1; b1 = q - 1
-                        t0 = unsafe_load(col0, a1 + 1); s0 = unsafe_load(col0, b1 + 1)
-                        t1 = unsafe_load(col1, a1 + 1); s1 = unsafe_load(col1, b1 + 1)
-                        t2 = unsafe_load(col2, a1 + 1); s2 = unsafe_load(col2, b1 + 1)
-                        t3 = unsafe_load(col3, a1 + 1); s3 = unsafe_load(col3, b1 + 1)
-                        unsafe_store!(col0, s0, a1 + 1); unsafe_store!(col0, t0, b1 + 1)
-                        unsafe_store!(col1, s1, a1 + 1); unsafe_store!(col1, t1, b1 + 1)
-                        unsafe_store!(col2, s2, a1 + 1); unsafe_store!(col2, t2, b1 + 1)
-                        unsafe_store!(col3, s3, a1 + 1); unsafe_store!(col3, t3, b1 + 1)
+                        a1 = i - 1
+                        b1 = q - 1
+                        t0 = unsafe_load(col0, a1 + 1)
+                        s0 = unsafe_load(col0, b1 + 1)
+                        t1 = unsafe_load(col1, a1 + 1)
+                        s1 = unsafe_load(col1, b1 + 1)
+                        t2 = unsafe_load(col2, a1 + 1)
+                        s2 = unsafe_load(col2, b1 + 1)
+                        t3 = unsafe_load(col3, a1 + 1)
+                        s3 = unsafe_load(col3, b1 + 1)
+                        unsafe_store!(col0, s0, a1 + 1)
+                        unsafe_store!(col0, t0, b1 + 1)
+                        unsafe_store!(col1, s1, a1 + 1)
+                        unsafe_store!(col1, t1, b1 + 1)
+                        unsafe_store!(col2, s2, a1 + 1)
+                        unsafe_store!(col2, t2, b1 + 1)
+                        unsafe_store!(col3, s3, a1 + 1)
+                        unsafe_store!(col3, t3, b1 + 1)
                     end
                 end
                 c += 4
@@ -1225,7 +2331,8 @@ function _f_laswp_cols!(p::Ptr{T}, ld::Int, ipiv::Vector{Int},
             for i in k1:k2
                 q = ipiv[i]
                 if q != i
-                    a1 = i - 1; b1 = q - 1
+                    a1 = i - 1
+                    b1 = q - 1
                     t = unsafe_load(col, a1 + 1)
                     unsafe_store!(col, unsafe_load(col, b1 + 1), a1 + 1)
                     unsafe_store!(col, t, b1 + 1)
@@ -1237,9 +2344,17 @@ function _f_laswp_cols!(p::Ptr{T}, ld::Int, ipiv::Vector{Int},
     return nothing
 end
 
-function _f_lu_base!(p::Ptr{T}, ld::Int, ipiv::Vector{Int},
-                     r0::Int, c0::Int, m::Int, n::Int,
-                     check::Bool, info::Ref{Int}) where {T}
+function _f_lu_base!(
+    p::Ptr{T},
+    ld::Int,
+    ipiv::Vector{Int},
+    r0::Int,
+    c0::Int,
+    m::Int,
+    n::Int,
+    check::Bool,
+    info::Ref{Int},
+) where {T}
     mn = min(m, n)
     @inbounds for j in 0:(mn - 1)
         gj = c0 + j
@@ -1290,9 +2405,21 @@ function _f_lu_base!(p::Ptr{T}, ld::Int, ipiv::Vector{Int},
     return nothing
 end
 
-function _f_lu_rec!(F::AbstractMatrix{T}, p::Ptr{T}, ld::Int, ipiv::Vector{Int},
-                    r0::Int, c0::Int, m::Int, n::Int, cutoff::Int,
-                    check::Bool, info::Ref{Int}, threads::Integer, ws) where {T}
+function _f_lu_rec!(
+    F::AbstractMatrix{T},
+    p::Ptr{T},
+    ld::Int,
+    ipiv::Vector{Int},
+    r0::Int,
+    c0::Int,
+    m::Int,
+    n::Int,
+    cutoff::Int,
+    check::Bool,
+    info::Ref{Int},
+    threads::Integer,
+    ws,
+) where {T}
     if n <= cutoff
         _f_lu_base!(p, ld, ipiv, r0, c0, m, n, check, info)
         return nothing
@@ -1303,14 +2430,15 @@ function _f_lu_rec!(F::AbstractMatrix{T}, p::Ptr{T}, ld::Int, ipiv::Vector{Int},
     _f_laswp_cols!(p, ld, ipiv, c0 + n1, c0 + n - 1, c0, c0 + n1 - 1)
     L11 = view(F, r0:(r0 + n1 - 1), c0:(c0 + n1 - 1))
     U12 = view(F, r0:(r0 + n1 - 1), (c0 + n1):(c0 + n - 1))
-    trsm!(L11, U12; side=:L, uplo=:L, transa=:N, diag=:U,
-          threads=threads, ws=ws)
+    trsm!(L11, U12; side=:L, uplo=:L, transa=:N, diag=:U, threads=threads, ws=ws)
     if m > n1
         L21 = view(F, (r0 + n1):(r0 + m - 1), c0:(c0 + n1 - 1))
         A22 = view(F, (r0 + n1):(r0 + m - 1), (c0 + n1):(c0 + n - 1))
         gemm!(A22, L21, U12, -one(T), one(T); threads=threads, ws=ws)
     end
-    _f_lu_rec!(F, p, ld, ipiv, r0 + n1, c0 + n1, m - n1, n2, cutoff, check, info, threads, ws)
+    _f_lu_rec!(
+        F, p, ld, ipiv, r0 + n1, c0 + n1, m - n1, n2, cutoff, check, info, threads, ws
+    )
     _f_laswp_cols!(p, ld, ipiv, c0, c0 + n1 - 1, c0 + n1, c0 + n - 1)
     return nothing
 end
@@ -1399,8 +2527,9 @@ function _f_householder_col!(x::Ptr{T}, len::Int) where {T}
     return sigma, tau
 end
 
-function _f_apply_reflector_cols!(base::Ptr{T}, ld::Int, row::Int, len::Int,
-                                  vcol::Int, c1::Int, c2::Int, tau::T) where {T}
+function _f_apply_reflector_cols!(
+    base::Ptr{T}, ld::Int, row::Int, len::Int, vcol::Int, c1::Int, c2::Int, tau::T
+) where {T}
     (iszero(tau) || c1 > c2 || len <= 0) && return nothing
     v = _fpadd(base, (vcol - 1) * ld + (row - 1))
     roff = row - 1
@@ -1413,7 +2542,10 @@ function _f_apply_reflector_cols!(base::Ptr{T}, ld::Int, row::Int, len::Int,
                 y1 = _fpadd(base, c * ld + roff)
                 y2 = _fpadd(base, (c + 1) * ld + roff)
                 y3 = _fpadd(base, (c + 2) * ld + roff)
-                s0 = zero(T); s1 = zero(T); s2 = zero(T); s3 = zero(T)
+                s0 = zero(T)
+                s1 = zero(T)
+                s2 = zero(T)
+                s3 = zero(T)
                 @simd for i in 0:(len - 1)
                     vr = unsafe_load(v, i + 1)
                     s0 = muladd(vr, unsafe_load(y0, i + 1), s0)
@@ -1421,7 +2553,10 @@ function _f_apply_reflector_cols!(base::Ptr{T}, ld::Int, row::Int, len::Int,
                     s2 = muladd(vr, unsafe_load(y2, i + 1), s2)
                     s3 = muladd(vr, unsafe_load(y3, i + 1), s3)
                 end
-                w0 = tau * s0; w1 = tau * s1; w2 = tau * s2; w3 = tau * s3
+                w0 = tau * s0
+                w1 = tau * s1
+                w2 = tau * s2
+                w3 = tau * s3
                 _f_axpy4!(y0, y1, y2, y3, v, -w0, -w1, -w2, -w3, len)
                 c += 4
             end
@@ -1451,7 +2586,10 @@ function _f_apply_reflector_cols!(base::Ptr{T}, ld::Int, row::Int, len::Int,
                     d2 = _f_vdot_conj(v, y2, len)
                     d3 = _f_vdot_conj(v, y3, len)
                 end
-                w0 = tau * d0; w1 = tau * d1; w2 = tau * d2; w3 = tau * d3
+                w0 = tau * d0
+                w1 = tau * d1
+                w2 = tau * d2
+                w3 = tau * d3
                 _f_axpy4!(y0, y1, y2, y3, v, -w0, -w1, -w2, -w3, len)
                 c += 4
             end
@@ -1466,8 +2604,9 @@ function _f_apply_reflector_cols!(base::Ptr{T}, ld::Int, row::Int, len::Int,
     return nothing
 end
 
-function _f_qr_panel!(base::Ptr{T}, ld::Int, row0::Int, col0::Int,
-                      mrows::Int, ncols::Int, tau::Vector{T}) where {T}
+function _f_qr_panel!(
+    base::Ptr{T}, ld::Int, row0::Int, col0::Int, mrows::Int, ncols::Int, tau::Vector{T}
+) where {T}
     @inbounds begin
         for t in 0:(min(mrows, ncols) - 1)
             row = row0 + t
@@ -1477,8 +2616,9 @@ function _f_qr_panel!(base::Ptr{T}, ld::Int, row0::Int, col0::Int,
             sigma, tk = _f_householder_col!(x, len)
             tau[col] = tk
             if !iszero(tk) && col < col0 + ncols - 1
-                _f_apply_reflector_cols!(base, ld, row, len, col,
-                                         col + 1, col0 + ncols - 1, tk)
+                _f_apply_reflector_cols!(
+                    base, ld, row, len, col, col + 1, col0 + ncols - 1, tk
+                )
             end
             _fs!(x, 0, sigma)
         end
@@ -1492,7 +2632,9 @@ end
 
 # Scaled 2-norm of a column segment.  The unsquared norm is kept (as in
 # LAPACK xGEQP3/xLAQPS): squaring would overflow/underflow far earlier.
-function _f_col_norm(::Type{T}, p::Ptr{T}, ld::Int, row::Int, nrows::Int, col::Int) where {T}
+function _f_col_norm(
+    ::Type{T}, p::Ptr{T}, ld::Int, row::Int, nrows::Int, col::Int
+) where {T}
     R = _real_type(T)
     ptr = _fpadd(p, (col - 1) * ld + (row - 1))
     scale = zero(R)
@@ -1570,15 +2712,24 @@ end
     return s
 end
 
-function _f_qr_pivoted_blocked!(F::AbstractMatrix{T}, tau::Vector{T},
-                                perm::Vector{Int}, threads::Integer,
-                                ws=nothing) where {T}
+function _f_qr_pivoted_blocked!(
+    F::AbstractMatrix{T}, tau::Vector{T}, perm::Vector{Int}, threads::Integer, ws=nothing
+) where {T}
     m, n = size(F)
     kdim = min(m, n)
     R = _real_type(T)
     base = pointer(F)
     ld = F isa AbstractLayoutMatrix ? F.ld : stride(F, 2)
-    nbmax = min(n, T === Float64 ? 32 : T === Float32 ? 32 : 32)
+    nbmax = min(
+        n,
+        if T === Float64
+            32
+        elseif T === Float32
+            32
+        else
+            32
+        end,
+    )
     nbmax = max(nbmax, 1)
     Fmat = _factor_alloc_like(F, T, n, nbmax)
     fbase = pointer(Fmat)
@@ -1616,7 +2767,8 @@ function _f_qr_pivoted_blocked!(F::AbstractMatrix{T}, tau::Vector{T},
                 end
                 if best != k
                     _f_swap_cols!(base, ld, m, offset + k + 1, offset + best + 1)
-                    c1 = offset + k + 1; c2 = offset + best + 1
+                    c1 = offset + k + 1
+                    c2 = offset + best + 1
                     perm[c1], perm[c2] = perm[c2], perm[c1]
                     norms[c1], norms[c2] = norms[c2], norms[c1]
                     orig[c1], orig[c2] = orig[c2], orig[c1]
@@ -1639,12 +2791,18 @@ function _f_qr_pivoted_blocked!(F::AbstractMatrix{T}, tau::Vector{T},
                         c1 = -_fg(fbase, (j + 1) * ldF + k)
                         c2 = -_fg(fbase, (j + 2) * ldF + k)
                         c3 = -_fg(fbase, (j + 3) * ldF + k)
-                        _f_axpy4src!(y,
-                                     _fpadd(base, g + (offset + j) * ld),
-                                     _fpadd(base, g + (offset + j + 1) * ld),
-                                     _fpadd(base, g + (offset + j + 2) * ld),
-                                     _fpadd(base, g + (offset + j + 3) * ld),
-                                     c0, c1, c2, c3, len)
+                        _f_axpy4src!(
+                            y,
+                            _fpadd(base, g + (offset + j) * ld),
+                            _fpadd(base, g + (offset + j + 1) * ld),
+                            _fpadd(base, g + (offset + j + 2) * ld),
+                            _fpadd(base, g + (offset + j + 3) * ld),
+                            c0,
+                            c1,
+                            c2,
+                            c3,
+                            len,
+                        )
                         j += 4
                     end
                     while j < k
@@ -1740,8 +2898,10 @@ function _f_qr_pivoted_blocked!(F::AbstractMatrix{T}, tau::Vector{T},
                     rp = pointer(rowacc)
                     j = 0
                     while j + 3 <= k
-                        c0 = rowvals[j + 1]; c1 = rowvals[j + 2]
-                        c2 = rowvals[j + 3]; c3 = rowvals[j + 4]
+                        c0 = rowvals[j + 1]
+                        c1 = rowvals[j + 2]
+                        c2 = rowvals[j + 3]
+                        c3 = rowvals[j + 4]
                         if !(iszero(c0) && iszero(c1) && iszero(c2) && iszero(c3))
                             x0 = _fpadd(fbase, j * ldF + k + 1)
                             x1 = _fpadd(fbase, (j + 1) * ldF + k + 1)
@@ -1791,8 +2951,7 @@ function _f_qr_pivoted_blocked!(F::AbstractMatrix{T}, tau::Vector{T},
                 C = view(F, (kend + 1):m, (kend + 1):n)
                 Apanel = view(F, (kend + 1):m, (offset + 1):kend)
                 Fsub = view(Fmat, (kb + 1):N, 1:kb)
-                gemm!(C, Apanel, transpose(Fsub), -one(T), one(T);
-                      threads=threads, ws=ws)
+                gemm!(C, Apanel, transpose(Fsub), -one(T), one(T); threads=threads, ws=ws)
             end
             while lost_head != 0
                 ci = lost_head
@@ -1830,8 +2989,9 @@ end
     return nothing
 end
 
-function _f_sym_swap!(p::Ptr{T}, ld::Int, pos1::Int, pos2::Int,
-                      k::Int, n::Int, herm::Bool) where {T}
+function _f_sym_swap!(
+    p::Ptr{T}, ld::Int, pos1::Int, pos2::Int, k::Int, n::Int, herm::Bool
+) where {T}
     pos1 == pos2 && return nothing
     @inbounds begin
         for j in k:n
@@ -1856,17 +3016,32 @@ function _f_sym_swap!(p::Ptr{T}, ld::Int, pos1::Int, pos2::Int,
     return nothing
 end
 
-@inline function _f_axpy2src!(y::Ptr{T}, x1::Ptr{T}, x2::Ptr{T},
-                              a1::T, a2::T, n::Int) where {T}
+@inline function _f_axpy2src!(
+    y::Ptr{T}, x1::Ptr{T}, x2::Ptr{T}, a1::T, a2::T, n::Int
+) where {T}
     if T === Float64 || T === Float32 || T === ComplexF64 || T === ComplexF32
         @inbounds @simd for i in 0:(n - 1)
-            unsafe_store!(y, muladd(a1, unsafe_load(x1, i + 1),
-                                    muladd(a2, unsafe_load(x2, i + 1), unsafe_load(y, i + 1))), i + 1)
+            unsafe_store!(
+                y,
+                muladd(
+                    a1,
+                    unsafe_load(x1, i + 1),
+                    muladd(a2, unsafe_load(x2, i + 1), unsafe_load(y, i + 1)),
+                ),
+                i + 1,
+            )
         end
     else
         @inbounds for i in 0:(n - 1)
-            unsafe_store!(y, muladd(a1, unsafe_load(x1, i + 1),
-                                    muladd(a2, unsafe_load(x2, i + 1), unsafe_load(y, i + 1))), i + 1)
+            unsafe_store!(
+                y,
+                muladd(
+                    a1,
+                    unsafe_load(x1, i + 1),
+                    muladd(a2, unsafe_load(x2, i + 1), unsafe_load(y, i + 1)),
+                ),
+                i + 1,
+            )
         end
     end
     return nothing
@@ -1875,7 +3050,8 @@ end
 # Vectorized complex axpy/scale on contiguous interleaved storage (used for the
 # real/complex fast factorization panels).
 @inline function _f_axpy!(y::Ptr{ComplexF64}, x::Ptr{ComplexF64}, a::ComplexF64, n::Int)
-    ar = real(a); ai = imag(a)
+    ar = real(a)
+    ai = imag(a)
     yp = reinterpret(Ptr{Float64}, y)
     xp = reinterpret(Ptr{Float64}, x)
     i = 0
@@ -1903,8 +3079,10 @@ end
         end
     end
     @inbounds while i < n
-        xr = unsafe_load(xp, 2i + 1); xi = unsafe_load(xp, 2i + 2)
-        yr = unsafe_load(yp, 2i + 1); yi = unsafe_load(yp, 2i + 2)
+        xr = unsafe_load(xp, 2i + 1)
+        xi = unsafe_load(xp, 2i + 2)
+        yr = unsafe_load(yp, 2i + 1)
+        yi = unsafe_load(yp, 2i + 2)
         unsafe_store!(yp, muladd(ar, xr, muladd(-ai, xi, yr)), 2i + 1)
         unsafe_store!(yp, muladd(ar, xi, muladd(ai, xr, yi)), 2i + 2)
         i += 1
@@ -1913,7 +3091,8 @@ end
 end
 
 @inline function _f_axpy!(y::Ptr{ComplexF32}, x::Ptr{ComplexF32}, a::ComplexF32, n::Int)
-    ar = real(a); ai = imag(a)
+    ar = real(a)
+    ai = imag(a)
     yp = reinterpret(Ptr{Float32}, y)
     xp = reinterpret(Ptr{Float32}, x)
     i = 0
@@ -1922,8 +3101,24 @@ end
         av = JuliaBlas3._v16f32splat(ar)
         @inbounds while i + 8 <= n
             xv = JuliaBlas3._v16f32load(_fpadd(xp, 2i))
-            sw = (xv[2], xv[1], xv[4], xv[3], xv[6], xv[5], xv[8], xv[7],
-                  xv[10], xv[9], xv[12], xv[11], xv[14], xv[13], xv[16], xv[15])
+            sw = (
+                xv[2],
+                xv[1],
+                xv[4],
+                xv[3],
+                xv[6],
+                xv[5],
+                xv[8],
+                xv[7],
+                xv[10],
+                xv[9],
+                xv[12],
+                xv[11],
+                xv[14],
+                xv[13],
+                xv[16],
+                xv[15],
+            )
             ax = JuliaBlas3._v16f32fmadd(av, xv, JuliaBlas3._v16f32mul(sw, cvec))
             yv = JuliaBlas3._v16f32load(_fpadd(yp, 2i))
             JuliaBlas3._v16f32store!(_fpadd(yp, 2i), JuliaBlas3._v16f32add(yv, ax))
@@ -1942,8 +3137,10 @@ end
         end
     end
     @inbounds while i < n
-        xr = unsafe_load(xp, 2i + 1); xi = unsafe_load(xp, 2i + 2)
-        yr = unsafe_load(yp, 2i + 1); yi = unsafe_load(yp, 2i + 2)
+        xr = unsafe_load(xp, 2i + 1)
+        xi = unsafe_load(xp, 2i + 2)
+        yr = unsafe_load(yp, 2i + 1)
+        yi = unsafe_load(yp, 2i + 2)
         unsafe_store!(yp, muladd(ar, xr, muladd(-ai, xi, yr)), 2i + 1)
         unsafe_store!(yp, muladd(ar, xi, muladd(ai, xr, yi)), 2i + 2)
         i += 1
@@ -1952,7 +3149,8 @@ end
 end
 
 @inline function _f_scale!(y::Ptr{ComplexF64}, a::ComplexF64, n::Int)
-    ar = real(a); ai = imag(a)
+    ar = real(a)
+    ai = imag(a)
     yp = reinterpret(Ptr{Float64}, y)
     i = 0
     if _f_wide()
@@ -1977,7 +3175,8 @@ end
         end
     end
     @inbounds while i < n
-        xr = unsafe_load(yp, 2i + 1); xi = unsafe_load(yp, 2i + 2)
+        xr = unsafe_load(yp, 2i + 1)
+        xi = unsafe_load(yp, 2i + 2)
         unsafe_store!(yp, ar * xr - ai * xi, 2i + 1)
         unsafe_store!(yp, ar * xi + ai * xr, 2i + 2)
         i += 1
@@ -1986,7 +3185,8 @@ end
 end
 
 @inline function _f_scale!(y::Ptr{ComplexF32}, a::ComplexF32, n::Int)
-    ar = real(a); ai = imag(a)
+    ar = real(a)
+    ai = imag(a)
     yp = reinterpret(Ptr{Float32}, y)
     i = 0
     if _f_wide()
@@ -1994,8 +3194,24 @@ end
         av = JuliaBlas3._v16f32splat(ar)
         @inbounds while i + 8 <= n
             xv = JuliaBlas3._v16f32load(_fpadd(yp, 2i))
-            sw = (xv[2], xv[1], xv[4], xv[3], xv[6], xv[5], xv[8], xv[7],
-                  xv[10], xv[9], xv[12], xv[11], xv[14], xv[13], xv[16], xv[15])
+            sw = (
+                xv[2],
+                xv[1],
+                xv[4],
+                xv[3],
+                xv[6],
+                xv[5],
+                xv[8],
+                xv[7],
+                xv[10],
+                xv[9],
+                xv[12],
+                xv[11],
+                xv[14],
+                xv[13],
+                xv[16],
+                xv[15],
+            )
             r = JuliaBlas3._v16f32fmadd(av, xv, JuliaBlas3._v16f32mul(sw, cvec))
             JuliaBlas3._v16f32store!(_fpadd(yp, 2i), r)
             i += 8
@@ -2012,7 +3228,8 @@ end
         end
     end
     @inbounds while i < n
-        xr = unsafe_load(yp, 2i + 1); xi = unsafe_load(yp, 2i + 2)
+        xr = unsafe_load(yp, 2i + 1)
+        xi = unsafe_load(yp, 2i + 2)
         unsafe_store!(yp, ar * xr - ai * xi, 2i + 1)
         unsafe_store!(yp, ar * xi + ai * xr, 2i + 2)
         i += 1
@@ -2034,9 +3251,17 @@ end
     return nothing
 end
 
-function _f_ldasyf_lower!(F::AbstractMatrix{T}, k0::Int, n::Int, nb::Int,
-                          w::Ptr{T}, ldw::Int, ipiv::Vector{Int},
-                          info_out::Ref{Int}, herm::Bool) where {T}
+function _f_ldasyf_lower!(
+    F::AbstractMatrix{T},
+    k0::Int,
+    n::Int,
+    nb::Int,
+    w::Ptr{T},
+    ldw::Int,
+    ipiv::Vector{Int},
+    info_out::Ref{Int},
+    herm::Bool,
+) where {T}
     ld = F isa AbstractLayoutMatrix ? F.ld : stride(F, 2)
     p = pointer(F)
     nsub = n - k0
@@ -2058,8 +3283,7 @@ function _f_ldasyf_lower!(F::AbstractMatrix{T}, k0::Int, n::Int, nb::Int,
             unsafe_store!(wcolk, unsafe_load(acolk, i + 1), i + 1)
         end
         if k > 0
-            _f_panel_wupdate!(_fpadd(wcolk, k), _fpadd(asub, k), ld,
-                              w, k, ldw, k, nsub - k)
+            _f_panel_wupdate!(_fpadd(wcolk, k), _fpadd(asub, k), ld, w, k, ldw, k, nsub - k)
         end
         if herm
             unsafe_store!(wcolk, _f_realscalar(unsafe_load(wcolk, k + 1)), k + 1)
@@ -2107,8 +3331,9 @@ function _f_ldasyf_lower!(F::AbstractMatrix{T}, k0::Int, n::Int, nb::Int,
                 unsafe_store!(wcol1, v, i + 1)
             end
             if k > 0
-                _f_panel_wupdate!(_fpadd(wcol1, k), _fpadd(asub, k), ld,
-                                  w, imax, ldw, k, nsub - k)
+                _f_panel_wupdate!(
+                    _fpadd(wcol1, k), _fpadd(asub, k), ld, w, imax, ldw, k, nsub - k
+                )
             end
             if herm
                 unsafe_store!(wcol1, _f_realscalar(unsafe_load(wcol1, imax + 1)), imax + 1)
@@ -2203,7 +3428,11 @@ function _f_ldasyf_lower!(F::AbstractMatrix{T}, k0::Int, n::Int, nb::Int,
                     cd21 = herm ? conj(d21) : d21
                     d11 = unsafe_load(wcol1, k + 2) / d21
                     d22 = unsafe_load(wcolk, k + 1) / cd21
-                    t = herm ? inv(_f_to_T(T, real(d11 * d22) - one(R))) : inv(d11 * d22 - one(T))
+                    t = if herm
+                        inv(_f_to_T(T, real(d11 * d22) - one(R)))
+                    else
+                        inv(d11 * d22 - one(T))
+                    end
                     for j in (k + 2):(nsub - 1)
                         w1 = unsafe_load(wcolk, j + 1)
                         w2 = unsafe_load(wcol1, j + 1)
@@ -2223,10 +3452,8 @@ function _f_ldasyf_lower!(F::AbstractMatrix{T}, k0::Int, n::Int, nb::Int,
                         for j in (k + 2):(nsub - 1)
                             w1 = unsafe_load(wcolk, j + 1)
                             w2 = unsafe_load(wcol1, j + 1)
-                            _f_lower_set!(asub, ld, j + 1, k + 1,
-                                          a1 * (d11 * w1 - w2))
-                            _f_lower_set!(asub, ld, j + 1, k + 2,
-                                          a2 * (d22 * w2 - w1))
+                            _f_lower_set!(asub, ld, j + 1, k + 1, a1 * (d11 * w1 - w2))
+                            _f_lower_set!(asub, ld, j + 1, k + 2, a2 * (d22 * w2 - w1))
                         end
                     else
                         d11 = unsafe_load(wcol1, k + 2) * invd21
@@ -2245,7 +3472,7 @@ function _f_ldasyf_lower!(F::AbstractMatrix{T}, k0::Int, n::Int, nb::Int,
                 end
                 vkk = unsafe_load(wcolk, k + 1)
                 vkk1 = unsafe_load(wcol1, k + 2)
-                herm && (vkk = _f_realscalar(vkk); vkk1 = _f_realscalar(vkk1))
+                herm && (vkk=_f_realscalar(vkk); vkk1=_f_realscalar(vkk1))
                 # A NaN in a 2x2 pivot block is singular, as for 1x1 pivots.
                 if isnan(vkk) || isnan(vkk1) || isnan(unsafe_load(wcolk, k + 2))
                     info == 0 && (info = k + 1)
@@ -2280,8 +3507,9 @@ end
 # panel so that each stored L column is left in its raw (creation-order)
 # form; the global extraction pass then applies the full interchange
 # sequence once.
-function _f_ldasyf_undo!(F::AbstractMatrix{T}, k0::Int, kb::Int,
-                          ipiv::Vector{Int}) where {T}
+function _f_ldasyf_undo!(
+    F::AbstractMatrix{T}, k0::Int, kb::Int, ipiv::Vector{Int}
+) where {T}
     ld = F isa AbstractLayoutMatrix ? F.ld : stride(F, 2)
     p = pointer(F)
     j = kb
@@ -2323,8 +3551,9 @@ end
     return nothing
 end
 
-@inline function _f_sym_copy_fallback!(F::AbstractMatrix{T}, P::AbstractMatrix{T},
-                                       upper::Bool, herm::Bool) where {T}
+@inline function _f_sym_copy_fallback!(
+    F::AbstractMatrix{T}, P::AbstractMatrix{T}, upper::Bool, herm::Bool
+) where {T}
     n = size(F, 1)
     # Fill the lower triangle (i >= j), which the factorization kernels read.
     @inbounds for j in 1:n
@@ -2335,18 +3564,21 @@ end
     return nothing
 end
 
-function _f_sym_copy_lower!(F::AbstractMatrix{T}, P::AbstractLayoutMatrix{T,RowMajor},
-                            herm::Bool) where {T}
+function _f_sym_copy_lower!(
+    F::AbstractMatrix{T}, P::AbstractLayoutMatrix{T,RowMajor}, herm::Bool
+) where {T}
     # upper=false, row-major source: P[b,a] with row b varying has stride ldP.
     _f_sym_copy_strided_lower!(F, P, P.ld, herm)
     return nothing
 end
 
-function _f_sym_copy_strided_lower!(F::AbstractMatrix{T}, P::AbstractMatrix{T},
-                                    ldP::Int, herm::Bool) where {T}
+function _f_sym_copy_strided_lower!(
+    F::AbstractMatrix{T}, P::AbstractMatrix{T}, ldP::Int, herm::Bool
+) where {T}
     n = size(F, 1)
     ldF = F isa AbstractLayoutMatrix ? F.ld : stride(F, 2)
-    pF = pointer(F); pP = pointer(P)
+    pF = pointer(F)
+    pP = pointer(P)
     B = 32
     GC.@preserve F P begin
         @inbounds for a0 in 1:B:n
@@ -2362,13 +3594,17 @@ function _f_sym_copy_strided_lower!(F::AbstractMatrix{T}, P::AbstractMatrix{T},
                         unsafe_store!(dst, _f_realscalar(unsafe_load(src, 1)), 1)
                         idx = 1
                         while idx < b1 - bs + 1
-                            unsafe_store!(dst, unsafe_load(_fpadd(src, idx * ldP), 1), idx + 1)
+                            unsafe_store!(
+                                dst, unsafe_load(_fpadd(src, idx * ldP), 1), idx + 1
+                            )
                             idx += 1
                         end
                     else
                         idx = 0
                         while idx < b1 - bs + 1
-                            unsafe_store!(dst, unsafe_load(_fpadd(src, idx * ldP), 1), idx + 1)
+                            unsafe_store!(
+                                dst, unsafe_load(_fpadd(src, idx * ldP), 1), idx + 1
+                            )
                             idx += 1
                         end
                     end
@@ -2379,11 +3615,13 @@ function _f_sym_copy_strided_lower!(F::AbstractMatrix{T}, P::AbstractMatrix{T},
     return nothing
 end
 
-function _f_sym_copy_upper!(F::AbstractMatrix{T}, P::AbstractLayoutMatrix{T,RowMajor},
-                            herm::Bool) where {T}
+function _f_sym_copy_upper!(
+    F::AbstractMatrix{T}, P::AbstractLayoutMatrix{T,RowMajor}, herm::Bool
+) where {T}
     n = size(F, 1)
     ldF = F isa AbstractLayoutMatrix ? F.ld : stride(F, 2)
-    pF = pointer(F); pP = pointer(P)
+    pF = pointer(F)
+    pP = pointer(P)
     ldP = P.ld
     GC.@preserve F P begin
         for a in 1:n
@@ -2407,11 +3645,13 @@ function _f_sym_copy_upper!(F::AbstractMatrix{T}, P::AbstractLayoutMatrix{T,RowM
     return nothing
 end
 
-function _f_sym_copy_upper_col_fast!(F::AbstractMatrix{T}, P::AbstractMatrix{T},
-                                     ldP::Int, herm::Bool, B::Int) where {T}
+function _f_sym_copy_upper_col_fast!(
+    F::AbstractMatrix{T}, P::AbstractMatrix{T}, ldP::Int, herm::Bool, B::Int
+) where {T}
     n = size(F, 1)
     ldF = F isa AbstractLayoutMatrix ? F.ld : stride(F, 2)
-    pF = pointer(F); pP = pointer(P)
+    pF = pointer(F)
+    pP = pointer(P)
     tmp = Vector{T}(undef, B * B)
     ptmp = pointer(tmp)
     GC.@preserve F P tmp begin
@@ -2447,11 +3687,13 @@ function _f_sym_copy_upper_col_fast!(F::AbstractMatrix{T}, P::AbstractMatrix{T},
     return nothing
 end
 
-function _f_sym_copy_upper_col_generic!(F::AbstractMatrix{T}, P::AbstractMatrix{T},
-                                        ldP::Int, herm::Bool) where {T}
+function _f_sym_copy_upper_col_generic!(
+    F::AbstractMatrix{T}, P::AbstractMatrix{T}, ldP::Int, herm::Bool
+) where {T}
     n = size(F, 1)
     ldF = F isa AbstractLayoutMatrix ? F.ld : stride(F, 2)
-    pF = pointer(F); pP = pointer(P)
+    pF = pointer(F)
+    pP = pointer(P)
     B = 32
     GC.@preserve F P begin
         @inbounds for a0 in 1:B:n
@@ -2488,11 +3730,13 @@ function _f_sym_copy_upper_col_generic!(F::AbstractMatrix{T}, P::AbstractMatrix{
     return nothing
 end
 
-function _f_sym_copy_col_lower!(F::AbstractMatrix{T}, P::AbstractMatrix{T},
-                                ldP::Int, herm::Bool) where {T}
+function _f_sym_copy_col_lower!(
+    F::AbstractMatrix{T}, P::AbstractMatrix{T}, ldP::Int, herm::Bool
+) where {T}
     n = size(F, 1)
     ldF = F isa AbstractLayoutMatrix ? F.ld : stride(F, 2)
-    pF = pointer(F); pP = pointer(P)
+    pF = pointer(F)
+    pP = pointer(P)
     GC.@preserve F P begin
         for a in 1:n
             colp = _fpadd(pF, (a - 1) * ldF)
@@ -2512,13 +3756,15 @@ function _f_sym_copy_col_lower!(F::AbstractMatrix{T}, P::AbstractMatrix{T},
     return nothing
 end
 
-function _f_copy_sym_lower!(F::AbstractMatrix{T}, P::AbstractMatrix{T},
-                            upper::Bool, herm::Bool) where {T}
+function _f_copy_sym_lower!(
+    F::AbstractMatrix{T}, P::AbstractMatrix{T}, upper::Bool, herm::Bool
+) where {T}
     return _f_copy_sym_lower!(F, P, upper, herm, Val(true))
 end
 
-function _f_copy_sym_lower!(F::AbstractMatrix{T}, P::AbstractMatrix{T},
-                            upper::Bool, herm::Bool, ::Val{Z}) where {T,Z}
+function _f_copy_sym_lower!(
+    F::AbstractMatrix{T}, P::AbstractMatrix{T}, upper::Bool, herm::Bool, ::Val{Z}
+) where {T,Z}
     Z && _f_zero_matrix!(F)
     if P isa AbstractLayoutMatrix{T,RowMajor}
         if upper
@@ -2530,8 +3776,9 @@ function _f_copy_sym_lower!(F::AbstractMatrix{T}, P::AbstractMatrix{T},
     elseif P isa AbstractLayoutMatrix{T,ColMajor}
         if upper
             if T === Float64 || T === Float32 || T === ComplexF64 || T === ComplexF32
-                _f_sym_copy_upper_col_fast!(F, P, P.ld, herm,
-                    (T === ComplexF64 || T === ComplexF32) ? 16 : 32)
+                _f_sym_copy_upper_col_fast!(
+                    F, P, P.ld, herm, (T === ComplexF64 || T === ComplexF32) ? 16 : 32
+                )
             else
                 _f_sym_copy_upper_col_generic!(F, P, P.ld, herm)
             end
@@ -2542,8 +3789,9 @@ function _f_copy_sym_lower!(F::AbstractMatrix{T}, P::AbstractMatrix{T},
     elseif P isa Matrix{T}
         if upper
             if T === Float64 || T === Float32 || T === ComplexF64 || T === ComplexF32
-                _f_sym_copy_upper_col_fast!(F, P, size(P, 1), herm,
-                    (T === ComplexF64 || T === ComplexF32) ? 16 : 32)
+                _f_sym_copy_upper_col_fast!(
+                    F, P, size(P, 1), herm, (T === ComplexF64 || T === ComplexF32) ? 16 : 32
+                )
             else
                 _f_sym_copy_upper_col_generic!(F, P, size(P, 1), herm)
             end
@@ -2556,11 +3804,19 @@ function _f_copy_sym_lower!(F::AbstractMatrix{T}, P::AbstractMatrix{T},
     return nothing
 end
 
-function _f_ldlt_bk_blocked_compact!(F::AbstractMatrix{T}, Ddiag::Vector{T},
-                                     Dsub::Vector{T}, perm::Vector{Int},
-                                     block2::Vector{Bool}, P::AbstractMatrix,
-                                     upper::Bool, herm::Bool, check::Bool,
-                                     threads::Integer, ws=nothing) where {T}
+function _f_ldlt_bk_blocked_compact!(
+    F::AbstractMatrix{T},
+    Ddiag::Vector{T},
+    Dsub::Vector{T},
+    perm::Vector{Int},
+    block2::Vector{Bool},
+    P::AbstractMatrix,
+    upper::Bool,
+    herm::Bool,
+    check::Bool,
+    threads::Integer,
+    ws=nothing,
+) where {T}
     n = size(F, 1)
     info = 0
     p = pointer(F)
@@ -2587,8 +3843,16 @@ function _f_ldlt_bk_blocked_compact!(F::AbstractMatrix{T}, Ddiag::Vector{T},
                 A22 = view(F, (kend + 1):n, (kend + 1):n)
                 L21 = view(F, (kend + 1):n, k0:kend)
                 W21 = view(wmat, (kb + 1):(n - k0 + 1), 1:kb)
-                gemmt!(A22, L21, transpose(W21), -one(T), one(T);
-                       uplo=:L, threads=threads, ws=ws)
+                gemmt!(
+                    A22,
+                    L21,
+                    transpose(W21),
+                    -one(T),
+                    one(T);
+                    uplo=:L,
+                    threads=threads,
+                    ws=ws,
+                )
             end
             _f_ldasyf_undo!(F, k0 - 1, kb, ipiv)
             k0 += kb
@@ -2634,7 +3898,9 @@ function _f_ldlt_bk_blocked_compact!(F::AbstractMatrix{T}, Ddiag::Vector{T},
             if ip > 0
                 if ip != step
                     ns += 1
-                    sw1[ns] = step; sw2[ns] = ip; sws[ns] = step
+                    sw1[ns] = step
+                    sw2[ns] = ip
+                    sws[ns] = step
                 end
                 step += 1
             else
@@ -2642,7 +3908,9 @@ function _f_ldlt_bk_blocked_compact!(F::AbstractMatrix{T}, Ddiag::Vector{T},
                 kp = -ipiv[ix]
                 if kp != ix
                     ns += 1
-                    sw1[ns] = ix; sw2[ns] = kp; sws[ns] = step
+                    sw1[ns] = ix
+                    sw2[ns] = kp
+                    sws[ns] = step
                 end
                 step += 2
             end
@@ -2654,7 +3922,8 @@ function _f_ldlt_bk_blocked_compact!(F::AbstractMatrix{T}, Ddiag::Vector{T},
             end
             colp = _fpadd(p, (col - 1) * ld)
             for t in start_idx:ns
-                r1 = sw1[t]; r2 = sw2[t]
+                r1 = sw1[t]
+                r2 = sw2[t]
                 a = _fg(colp, r1 - 1)
                 _fs!(colp, r1 - 1, _fg(colp, r2 - 1))
                 _fs!(colp, r2 - 1, a)
@@ -2684,9 +3953,13 @@ function _f_ldlt_bk_blocked_compact!(F::AbstractMatrix{T}, Ddiag::Vector{T},
     return info
 end
 
-function _f_ldlt_fill_dense_D!(D::AbstractMatrix{T}, Ddiag::Vector{T},
-                                Dsub::Vector{T}, block2::Vector{Bool},
-                                herm::Bool) where {T}
+function _f_ldlt_fill_dense_D!(
+    D::AbstractMatrix{T},
+    Ddiag::Vector{T},
+    Dsub::Vector{T},
+    block2::Vector{Bool},
+    herm::Bool,
+) where {T}
     # Raw-pointer zeroing is only valid for isbits scalars (BigFloat etc.
     # need GC write barriers).
     isbitstype(T) ? _f_zero_matrix!(D) : fill!(D, zero(T))
@@ -2708,15 +3981,24 @@ function _f_ldlt_fill_dense_D!(D::AbstractMatrix{T}, Ddiag::Vector{T},
     return nothing
 end
 
-function _f_ldlt_bk_blocked!(F::AbstractMatrix{T}, D::AbstractMatrix{T},
-                             perm::Vector{Int}, block2::Vector{Bool},
-                             P::AbstractMatrix, upper::Bool, herm::Bool,
-                             check::Bool, threads::Integer, ws=nothing) where {T}
+function _f_ldlt_bk_blocked!(
+    F::AbstractMatrix{T},
+    D::AbstractMatrix{T},
+    perm::Vector{Int},
+    block2::Vector{Bool},
+    P::AbstractMatrix,
+    upper::Bool,
+    herm::Bool,
+    check::Bool,
+    threads::Integer,
+    ws=nothing,
+) where {T}
     n = size(F, 1)
     Ddiag = Vector{T}(undef, n)
     Dsub = Vector{T}(undef, n)
-    info = _f_ldlt_bk_blocked_compact!(F, Ddiag, Dsub, perm, block2, P,
-                                       upper, herm, check, threads, ws)
+    info = _f_ldlt_bk_blocked_compact!(
+        F, Ddiag, Dsub, perm, block2, P, upper, herm, check, threads, ws
+    )
     _f_ldlt_fill_dense_D!(D, Ddiag, Dsub, block2, herm)
     return info
 end

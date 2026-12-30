@@ -52,7 +52,8 @@ T = PackedTriangular([1.0 2.0; 0.0 3.0]; uplo=:U)
 # ---------------------------------------------------------------------------
 # Jabr.BLAS mirrors LinearAlgebra.BLAS (levels 1, 2 and 3) on Jabr's kernels.
 # ---------------------------------------------------------------------------
-x = [1.0, 2.0, 3.0]; y = [1.0, 1.0, 1.0]
+x = [1.0, 2.0, 3.0];
+y = [1.0, 1.0, 1.0]
 @assert Jabr.BLAS.dot(x, y) == 6.0
 Jabr.BLAS.axpy!(2.0, x, y)                                # y = 2x + y
 @assert y == [3.0, 5.0, 7.0]
@@ -88,7 +89,7 @@ if Jabr.Zig.isavailable(Float64)
         @assert Float64.(Matrix(F * F)) == [7.0 10.0; 15.0 22.0]
     end
     if Jabr.Zig.isavailable(ComplexF64)
-        Pz = ZigPackedHermitian(ComplexF64[2 1+im; 1-im 3]; uplo=:U)
+        Pz = ZigPackedHermitian(ComplexF64[2 1 + im; 1 - im 3]; uplo=:U)
         @assert Pz * ComplexF64[1, 0] == ComplexF64[2, 1 - im]
     end
     println("Zig examples passed.")
