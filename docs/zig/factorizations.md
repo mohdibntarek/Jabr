@@ -3,9 +3,13 @@
 The native Zig implementation of dense **Cholesky**, **LDLᵀ**
 (Bunch–Kaufman and unpivoted), **LU**, **QR** and **LQ** is comptime-generic
 over the scalar type and works on row- or column-major inputs without copies
-for dense matrices. The high-level layer lives in `native/src/factors.zig`;
-the raw descriptor kernels live in `native/src/factorizations.zig` and back
-the C ABI used by Julia.
+for dense matrices. Symmetric/Hermitian and general eigenvalue
+decompositions and SVD live in `native/src/spectral.zig`, re-exported as
+`jabr.spectral`; the high-level factor layer lives in `native/src/factors.zig`
+and the raw descriptor kernels live in `native/src/factorizations.zig` and
+`native/src/spectral.zig`, backing the C ABI used by Julia. All operate on the
+same strided descriptors (`Blas3(T).MatRef` and `MatMut`), so inputs can be
+row- or column-major without copies.
 
 For Julia-facing usage see the Julia guide's
 [Dense factorizations](../julia/factorizations.md) (`Jabr.cholesky` etc.); the
@@ -126,6 +130,9 @@ on success or the first bad 1-based pivot.
 | `F.luFactor(T, base, ws, a, out, piv, check, threads, info)` | compact `L\U`, pivot rows in `piv` |
 | `F.qrFactor(T, base, ws, a, out, tau, piv, pivot, threads, info)` | Householder reflectors/`R`, `tau`, column permutation |
 | `F.ldltFactor(T, base, ws, a, l, d, perm, block2, upper, herm, pivot, check, threads, info)` | unit-lower `L` and block-diagonal `D`, 1×1/2×2 pivoting when `pivot` is true, natural permutation otherwise |
+| `S.eigenSym(T, ws, a, values, vectors, upper, herm, threads, info)` | real `values` and column-major `vectors` for a symmetric/Hermitian input (`vectors` may be `null` for eigenvalues only) |
+| `S.eigenGeneral(T, ws, a, values, vectors, threads, info)` | general complex-scalar eigenpairs (values/vectors are complex `T`; `vectors` may be `null`) |
+| `S.svdFactor(T, ws, a, u, s, vt, full, threads, info)` | real singular values `s` and column-major `u`/`vt` (`u`/`vt` may be `null` for values only) |
 
 ```zig
 const jabr = @import("jabr");
@@ -184,7 +191,18 @@ kernels for all trailing updates and triangular solves:
 - blocked compact-WY QR plus a blocked column-pivoted QR panel with
   downdated column norms and trailing GEMM updates,
 - blocked unpivoted LDLᵀ and blocked Bunch–Kaufman LDLᵀ with 1×1/2×2 pivots,
-  partial panel factorization and triangular trailing updates (`gemmtStrided`).
+  partial panel factorization and triangular trailing updates (`gemmtStrided`),
+- blocked Hermitian tridiagonalization with rank-2k trailing updates,
+  divide-and-conquer real tridiagonal eigenvectors (with implicit QR for
+  small leaf blocks), and compact-WY eigenvector accumulation,
+- Householder Hessenberg reduction; real inputs use a cache-tiled Francis
+  double-shift real Schur iteration and 2x2 complex Schur conversion, while
+  complex inputs use shifted Hessenberg QR and triangular eigenvector
+  back-substitution,
+- Householder bidiagonalization with fused trailing updates, a symmetric
+  tridiagonal `B'B` divide-and-conquer path for well-conditioned SVD factors,
+  Golub-Kahan QR fallback for ill-conditioned factors, and compact-WY
+  singular-vector accumulation.
 
 Factorization panel/level-1 helpers use the target architecture's SIMD lane
 width (`blas3_config.arch`) for real and complex axpy, fused pair updates,

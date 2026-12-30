@@ -105,6 +105,8 @@ pub const matrix = @import("matrix.zig");
 pub const linalg = @import("linalg.zig");
 /// Dense factorizations on strided descriptors (see `factorizations.zig`).
 pub const factorizations = @import("factorizations.zig");
+/// Dense eigenvalue and singular value decompositions (see `spectral.zig`).
+pub const spectral = @import("spectral.zig");
 /// Scalar operations used by the factorizations (`factor_ops.zig`).
 pub const factor_ops = @import("factor_ops.zig");
 /// High-level dense factorization objects and constructors (`factors.zig`).

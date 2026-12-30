@@ -1,9 +1,11 @@
-# Dense factorizations
+# Dense factorizations and spectral decompositions
 
 Jabr provides dense **Cholesky**, **LDLᵀ** (unpivoted and Bunch–Kaufman),
-**LU** (partial pivoting), **QR** (unpivoted blocked and column-pivoted), and
-**LQ** factorizations. They return dense factor objects with
-Julia `LinearAlgebra`-like accessors and solves, and work on both matrix families:
+**LU** (partial pivoting), **QR** (unpivoted blocked and column-pivoted),
+**LQ**, **symmetric/Hermitian and general eigenvalue decompositions**, and
+**singular value decompositions** (SVD). They return dense factor objects with
+Julia `LinearAlgebra`-like accessors; the factorizations other than
+eigen/SVD also provide solves. All work on both matrix families:
 
 - `Jabr.Julia` matrices run the pure-Julia algorithms on the Julia BLAS-3
   kernels.
@@ -11,10 +13,11 @@ Julia `LinearAlgebra`-like accessors and solves, and work on both matrix familie
   Zig BLAS-3 kernels.
 
 Neither path calls a host BLAS or LAPACK routine. The algorithms use only the
-Jabr BLAS-3 kernels for their trailing updates and triangular solves, and
-support generic scalar types (the Julia family accepts any scalar type, while
-the Zig family accepts the built-in real/complex types and the Zig scalar
-protocol; see the Zig guide).
+Jabr BLAS-3 kernels for their trailing updates and triangular solves. The
+factorization constructors support generic scalar types (the Julia family
+accepts any scalar type, while the Zig family accepts the built-in real/complex
+types and the Zig scalar protocol; see the Zig guide); the eigenvalue and SVD
+entry points target bitstype floating/complex scalars (see below).
 
 ## Entry points
 
@@ -30,6 +33,10 @@ clash with Julia `LinearAlgebra`):
 | `Jabr.qr(A; full=false, pivot=false, threads=1, ws=nothing)` | `QRFactor` | `A[:,p] ≈ Q*R`; `pivot=true` uses column pivoting |
 | `Jabr.lq(A; threads=1, ws=nothing)` | `LQFactor` | `A ≈ L*Q` |
 | `Jabr.factorize(A; kwargs...)` | `LUFactor` | shorthand for `Jabr.lu(A; kwargs...)` |
+| `Jabr.eigen(A; uplo=:U, hermitian=nothing, threads=1, ws=nothing)` | `EigenFactor` | `values`/`vectors`; symmetric/Hermitian inputs give real ascending eigenvalues and orthonormal vectors; general inputs give complex eigenpairs |
+| `Jabr.eigvals(A; uplo=:U, hermitian=nothing, threads=1, ws=nothing)` | `Vector` | eigenvalues only (skips eigenvector accumulation) |
+| `Jabr.svd(A; full=false, threads=1, ws=nothing)` | `SVDFactor` | `A ≈ U*Diagonal(S)*Vt`; thin factors by default, full orthogonal factors with `full=true` |
+| `Jabr.svdvals(A; threads=1, ws=nothing)` | `Vector` | singular values only, descending |
 
 In-place variants `Jabr.cholesky!`, `Jabr.ldlt!`, `Jabr.lu!`, `Jabr.qr!` and
 `Jabr.lq!` write the compact factor back into the input matrix and return the
@@ -37,8 +44,10 @@ factorization. `uplo` selects the triangle read from a dense matrix
 (`:U` default, or `:L`); wrapping `A` in `Jabr.symmetric`, `Jabr.hermitian`,
 or their Julia `LinearAlgebra` counterparts (or using a packed symmetric/Hermitian
 matrix) uses the wrapper's triangle and symmetry. A plain dense matrix is read
-as Hermitian. Cholesky needs a Hermitian matrix: a complex *symmetric*
-wrapper throws `ArgumentError` (use `Jabr.ldlt` instead).
+as Hermitian by `cholesky`; for `eigen`/`eigvals` a plain matrix uses the
+general (non-Hermitian) solver unless `hermitian=true` is passed or it is
+wrapped in `symmetric`/`hermitian`. Cholesky needs a Hermitian matrix: a
+complex *symmetric* wrapper throws `ArgumentError` (use `Jabr.ldlt` instead).
 
 The `threads` keyword controls the trailing BLAS-3 updates and solves. Passing
 a `Jabr.JuliaBlas3.Workspace` or `Jabr.Zig.Workspace` via `ws` reuses an
@@ -48,8 +57,11 @@ backend), and column- or row-major inputs are both accepted.
 
 ## Solves and reconstruction
 
-Every factor supports `F \ B` for a vector or matrix right-hand side, and
-in-place/output-first variants through `Jabr.ldiv!` and `Jabr.solve!`:
+Every solving factorization (`CholeskyFactor`, `LDLTFactor`, `LUFactor`,
+`QRFactor`, `LQFactor`) supports `F \ B` for a vector or matrix right-hand
+side, and in-place/output-first variants through `Jabr.ldiv!` and
+`Jabr.solve!`; `Matrix(F)` reconstructs the original matrix for all factor
+types including `EigenFactor` and `SVDFactor`:
 
 ```julia
 using Jabr
@@ -99,6 +111,8 @@ Fd = Jabr.ldlt(colmajor(H); pivot=true)
 | `LUFactor` | `L`, `U`, `p`, `ipiv`, `factors`, `info` |
 | `QRFactor` | `Q`, `R`, `p`/`perm`, `tau`, `factors`, `full`, `pivoted`, `info` |
 | `LQFactor` | `L`, `Q`, `p`/`perm`, `tau`, `qr`, `info` |
+| `EigenFactor` | `values`, `vectors` (plus `hermitian`, `size`) |
+| `SVDFactor` | `U`, `S`, `Vt`, `V` (`adjoint(Vt)`), `full` |
 
 For QR, `full=false` (default) gives a thin `Q` (`m×min(m,n)`) and `R`
 (`min(m,n)×n`); `full=true` gives an `m×m` `Q` and `m×n` `R`, matching the
@@ -160,6 +174,27 @@ x = colmajor(A) \ [1.0, 4.0]
   compact trailing GEMM update), matching the pivoted-product surface.
 - **LQ**: QR of the adjoint, with `L = R'` and `Q = Q'`; the adjoint copy is
   cache-tiled and the factorization runs in place on that copy.
+- **Hermitian eigen**: blocked Householder tridiagonalization with explicit
+  compact low-rank panel updates and HER2K/SYR2K trailing updates, followed by
+  a Cuppen divide-and-conquer real tridiagonal eigensolver (safeguarded
+  Newton secular roots and compact-WY cluster deflation); eigenvalues-only
+  runs propagate just the boundary rows of each recursive block. Small blocks
+  use implicit shifted QR with Wilkinson shifts. Blocked compact-WY reflects
+  the Householder eigenvectors back.
+- **General eigen**: Householder Hessenberg reduction. Real inputs use a
+  cache-tiled real Francis double-shift QR iteration to quasi-triangular Schur
+  form, with 2x2 diagonal blocks converted to triangular complex Schur form;
+  complex inputs use shifted Hessenberg QR with exceptional shifts. Both
+  share triangular eigenvector back-substitution and compact-WY
+  back-transformation of the Schur vectors.
+- **SVD**: Householder bidiagonalization with a fused rank-2 trailing update
+  (and complex conjugation-aware right reflectors). Well-conditioned
+  bidiagonal factors use the eigenvalues/eigenvectors of the tridiagonal
+  `B'B` via the divide-and-conquer solver, with `U = B V / σ`; values-only
+  uses the eigenvalue path directly. Ill-conditioned factors fall back to
+  real Golub-Kahan implicit QR on the bidiagonal. Compact-WY accumulates the
+  left/right singular-vector transforms. `full`
+  selects full or thin `U`/`Vt` dimensions.
 - **Kernels and portability**: factorization panels use architecture-specific
   SIMD widths (AVX-512 / AVX2 / NEON lane widths) for real and complex axpy,
   scale, dot-product and reflector work, including fused multi-vector pair
@@ -167,7 +202,11 @@ x = colmajor(A) \ [1.0, 4.0]
   the large updates use the same Julia BLAS-3 kernels as the rest of the
   package.
 
-The Julia implementations work with generic real/complex number types such as
-`Float32`, `BigFloat` or a custom `Number` implementing the usual arithmetic
-operations. The Zig backend uses built-in floats/complex types directly and
-supports the Zig factorization scalar protocol for other scalar types.
+The Julia factorization implementations work with generic real/complex number
+types such as `Float32`, `BigFloat` or a custom `Number` implementing the
+usual arithmetic operations. The eigenvalue and SVD entry points target
+bitstype real/complex floating-point scalars (`Float16`/`Float32`/`Float64`
+and their complex counterparts, plus bitstype custom floats); non-bitstype
+scalars such as `BigFloat` raise an `ArgumentError`. The Zig backend uses
+built-in floats/complex types directly and supports the Zig factorization
+scalar protocol for other scalar types.

@@ -395,6 +395,55 @@ JABR_DECLARE_FACTORIZATIONS(c80, jabr_c80)
 JABR_DECLARE_FACTORIZATIONS(c128, jabr_c128)
 
 /*
+ * Dense spectral decompositions (same workspace/layout conventions as the
+ * factorizations above; outputs must be column-major and must not overlap a).
+ * For real scalar types R == T; for complex types R is the corresponding real
+ * type.  `values`/`s` are real for `eigen_sym` and `svd_factor`; passing NULL
+ * for `vectors` (eigen) or both `u` and `vt` (SVD) computes values only.
+ * `eigen_sym` reads the triangle selected by `upper`; complex inputs must be
+ * Hermitian (`herm != 0`).  `eigen_general` is exported for complex scalar
+ * types (complex output T) and for real f32/f64 (input workspace and matrix
+ * are real, while `values`/`vectors` are complex jabr_c32/jabr_c64).
+ *
+ * jabr_status jabr_<t>_eigen_sym(jabr_workspace *ws,
+ *     const jabr_matrix *a, R *values, const jabr_matrix *vectors,
+ *     int upper, int herm, size_t threads, size_t *info);
+ * jabr_status jabr_<t>_eigen_general(jabr_workspace *ws,
+ *     const jabr_matrix *a, T *values, const jabr_matrix *vectors,
+ *     size_t threads, size_t *info);
+ * jabr_status jabr_<t>_svd_factor(jabr_workspace *ws,
+ *     const jabr_matrix *a, const jabr_matrix *u, R *s,
+ *     const jabr_matrix *vt, int full, size_t threads, size_t *info);
+ */
+#define JABR_DECLARE_SPECTRAL_REAL(t, T, R)                                                 \
+    jabr_status jabr_##t##_eigen_sym(jabr_workspace *ws, const jabr_matrix *a,              \
+        R *values, const jabr_matrix *vectors, int upper, int herm, size_t threads,         \
+        size_t *info);                                                                      \
+    jabr_status jabr_##t##_svd_factor(jabr_workspace *ws, const jabr_matrix *a,             \
+        const jabr_matrix *u, R *s, const jabr_matrix *vt, int full, size_t threads,        \
+        size_t *info);
+
+#define JABR_DECLARE_SPECTRAL_COMPLEX(t, T, R)                                              \
+    JABR_DECLARE_SPECTRAL_REAL(t, T, R)                                                     \
+    jabr_status jabr_##t##_eigen_general(jabr_workspace *ws, const jabr_matrix *a,          \
+        T *values, const jabr_matrix *vectors, size_t threads, size_t *info);
+
+JABR_DECLARE_SPECTRAL_REAL(f16, _Float16, _Float16)
+JABR_DECLARE_SPECTRAL_REAL(f32, float, float)
+JABR_DECLARE_SPECTRAL_REAL(f64, double, double)
+jabr_status jabr_f32_eigen_general(jabr_workspace *ws, const jabr_matrix *a,
+    jabr_c32 *values, const jabr_matrix *vectors, size_t threads, size_t *info);
+jabr_status jabr_f64_eigen_general(jabr_workspace *ws, const jabr_matrix *a,
+    jabr_c64 *values, const jabr_matrix *vectors, size_t threads, size_t *info);
+JABR_DECLARE_SPECTRAL_REAL(f80, jabr_f80, jabr_f80)
+JABR_DECLARE_SPECTRAL_REAL(f128, jabr_f128, jabr_f128)
+JABR_DECLARE_SPECTRAL_COMPLEX(c16, jabr_c16, _Float16)
+JABR_DECLARE_SPECTRAL_COMPLEX(c32, jabr_c32, float)
+JABR_DECLARE_SPECTRAL_COMPLEX(c64, jabr_c64, double)
+JABR_DECLARE_SPECTRAL_COMPLEX(c80, jabr_c80, jabr_f80)
+JABR_DECLARE_SPECTRAL_COMPLEX(c128, jabr_c128, jabr_f128)
+
+/*
  * Scalar helpers for f80 and f128 (t = f80 or f128, F = jabr_f80/jabr_f128),
  * so languages without these types can reproduce Zig's arithmetic exactly:
  *   void   jabr_<t>_from_f64(double x, F *out);   double jabr_<t>_to_f64(const F *x);
