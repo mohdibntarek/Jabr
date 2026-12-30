@@ -2,14 +2,34 @@ using LinearAlgebra
 
 function _sparse_lap2(n::Int; T=Float64)
     N = n * n
-    I = Int[]; J = Int[]; V = T[]
+    I = Int[]
+    J = Int[]
+    V = T[]
     for j in 1:n, i in 1:n
         k = (j - 1) * n + i
-        push!(I, k); push!(J, k); push!(V, T(4))
-        if i > 1; push!(I, k); push!(J, k - 1); push!(V, T(-1)); end
-        if i < n; push!(I, k); push!(J, k + 1); push!(V, T(-1)); end
-        if j > 1; push!(I, k); push!(J, k - n); push!(V, T(-1)); end
-        if j < n; push!(I, k); push!(J, k + n); push!(V, T(-1)); end
+        push!(I, k)
+        push!(J, k)
+        push!(V, T(4))
+        if i > 1
+            push!(I, k)
+            push!(J, k - 1)
+            push!(V, T(-1))
+        end
+        if i < n
+            push!(I, k)
+            push!(J, k + 1)
+            push!(V, T(-1))
+        end
+        if j > 1
+            push!(I, k)
+            push!(J, k - n)
+            push!(V, T(-1))
+        end
+        if j < n
+            push!(I, k)
+            push!(J, k + n)
+            push!(V, T(-1))
+        end
     end
     return Jabr.SparseMatrixCSC(I, J, V, N, N)
 end
@@ -26,7 +46,9 @@ end
 
 @testset "sparse Cholesky methods" begin
     A = _sparse_lap2(4)
-    Ma = Matrix(A); b = collect(1.0:size(A, 1)); b ./= norm(b)
+    Ma = Matrix(A)
+    b = collect(1.0:size(A, 1))
+    b ./= norm(b)
     for m in (:simplicial, :ngpeyton, :baspacho, :mtl5, :blocked, :dense, :auto)
         F = Jabr.cholesky(A; method=m, ordering=:natural)
         x = F \ b
@@ -52,7 +74,8 @@ end
     Bm = Matrix(A) - 2.2 * Matrix{Float64}(I, n, n)
     B = Jabr.SparseMatrixCSC(Bm)
     b = collect(1.0:n)
-    for m in (:simplicial, :bunch_kaufman, :ngpeyton, :mtl5, :bunch_kaufman_supernodal, :auto)
+    for m in
+        (:simplicial, :bunch_kaufman, :ngpeyton, :mtl5, :bunch_kaufman_supernodal, :auto)
         F = Jabr.ldlt(B; method=m, ordering=:natural)
         x = F \ b
         @test norm(Bm * x - b) < 1e-9
@@ -64,10 +87,13 @@ end
 @testset "sparse LU and KLU" begin
     A = _sparse_lap2(3)
     n = size(A, 1)
-    Cm = Matrix(A) + 0.3 * [sin(i + j) for i in 1:n, j in 1:n] .* (abs.(collect(1:n) .- collect(1:n)') .< 3)
+    Cm =
+        Matrix(A) +
+        0.3 * [sin(i + j) for i in 1:n, j in 1:n] .* (abs.(collect(1:n) .- collect(1:n)') .< 3)
     C = Jabr.SparseMatrixCSC(Cm)
     b = randn(n)
-    for m in (:gilbert_peierls, :right_looking, :multifrontal, :supernodal, :klu, :dense, :auto)
+    for m in
+        (:gilbert_peierls, :right_looking, :multifrontal, :supernodal, :klu, :dense, :auto)
         F = Jabr.lu(C; method=m, ordering=:natural)
         x = F \ b
         @test norm(Cm * x - b) < 1e-9
@@ -115,7 +141,9 @@ end
         @test Float64(norm(Matrix(Ab) * (F \ bb) - bb)) < 1e-20
     end
     N = 9
-    Rm = [complex(randn() * (rand() > 0.7), randn() * (rand() > 0.7)) for _ in 1:N, _ in 1:N]
+    Rm = [
+        complex(randn() * (rand() > 0.7), randn() * (rand() > 0.7)) for _ in 1:N, _ in 1:N
+    ]
     Hm = Rm' * Rm + Matrix{ComplexF64}(I, N, N)
     H = Jabr.SparseMatrixCSC(Hm)
     bc = randn(ComplexF64, N)

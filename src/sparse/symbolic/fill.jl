@@ -87,8 +87,9 @@ nonzeros stay ≥ `relax_fill` of its dense size. This can produce the larger de
 blocks that FEM/block matrices need, while `:auto` still selects the simplicial
 backend for grids/bands (whose relaxed blocks fall below the fill threshold).
 """
-function symbolic(A::SparseMatrixCSC; supernode_min::Int = 16, relax::Bool = false,
-                  relax_fill::Real = 0.5)
+function symbolic(
+    A::SparseMatrixCSC; supernode_min::Int=16, relax::Bool=false, relax_fill::Real=0.5
+)
     n = size(A, 1)
     size(A, 2) == n || throw(DimensionMismatch("symbolic requires a square matrix"))
 
@@ -226,7 +227,8 @@ function symbolic(A::SparseMatrixCSC; supernode_min::Int = 16, relax::Bool = fal
     while k <= length(fund_first)
         push!(super_first, fund_first[k])
         l = fund_last[k]
-        while l - super_first[end] + 1 < supernode_min && k < length(fund_first) &&
+        while l - super_first[end] + 1 < supernode_min &&
+              k < length(fund_first) &&
               parent[l] == fund_first[k + 1]
             k += 1
             l = fund_last[k]
@@ -249,10 +251,24 @@ function symbolic(A::SparseMatrixCSC; supernode_min::Int = 16, relax::Bool = fal
         end
     end
 
-    return SymbolicFactor(n, parent, post, colcount, Lp, Li,
-                          super_first, super_last, col2super,
-                          fund_first, fund_last, fund_col2super,
-                          Ref{Any}(nothing), Ref{Any}(nothing), Ref{Any}(nothing),
-                          Ref{Any}(nothing), Ref{Any}(nothing),
-                          Base.Threads.SpinLock())
+    return SymbolicFactor(
+        n,
+        parent,
+        post,
+        colcount,
+        Lp,
+        Li,
+        super_first,
+        super_last,
+        col2super,
+        fund_first,
+        fund_last,
+        fund_col2super,
+        Ref{Any}(nothing),
+        Ref{Any}(nothing),
+        Ref{Any}(nothing),
+        Ref{Any}(nothing),
+        Ref{Any}(nothing),
+        Base.Threads.SpinLock(),
+    )
 end

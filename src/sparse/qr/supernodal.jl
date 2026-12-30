@@ -19,15 +19,27 @@ const _QR_SUPERNODE_MIN_WIDTH = 48
 # row in its subtree, so the frontal structure is the exact sparse structure
 # of the factor and matrices are not densified by unmatched pivot rows.
 
-@inline function _qr_put_r_safe!(rr::Vector{Int}, rv::Vector{T}, cur::Vector{Int},
-                                  lim::Vector{Int}, orow::Vector{Int},
-                                  ocol::Vector{Int}, oval::Vector{T},
-                                  row::Int, col::Int, val::T) where {T}
+@inline function _qr_put_r_safe!(
+    rr::Vector{Int},
+    rv::Vector{T},
+    cur::Vector{Int},
+    lim::Vector{Int},
+    orow::Vector{Int},
+    ocol::Vector{Int},
+    oval::Vector{T},
+    row::Int,
+    col::Int,
+    val::T,
+) where {T}
     pos = cur[col]
     if pos < lim[col + 1]
-        rr[pos] = row; rv[pos] = val; cur[col] = pos + 1
+        rr[pos] = row
+        rv[pos] = val
+        cur[col] = pos + 1
     else
-        push!(orow, row); push!(ocol, col); push!(oval, val)
+        push!(orow, row)
+        push!(ocol, col)
+        push!(oval, val)
     end
     return nothing
 end
@@ -39,8 +51,9 @@ Supernodal multifrontal Householder QR of the column-permuted matrix
 `C = A[:,q]`. Produces the same `Q` (Householder) and `R` factors as
 `simplicial_qr`, using dense supernodal fronts and compact-WY BLAS-3 updates.
 """
-function supernodal_qr(C::SparseMatrixCSC, sym::SymbolicQr, q::Vector{Int};
-                       rtol::Real = 0.0, full::Bool = false)
+function supernodal_qr(
+    C::SparseMatrixCSC, sym::SymbolicQr, q::Vector{Int}; rtol::Real=0.0, full::Bool=false
+)
     m = sym.m
     n = sym.n
     T = eltype(C)
@@ -72,7 +85,8 @@ function supernodal_qr(C::SparseMatrixCSC, sym::SymbolicQr, q::Vector{Int};
     while i <= length(fund_first)
         push!(sup_first, fund_first[i])
         l = fund_last[i]
-        while l - sup_first[end] + 1 < _QR_SUPERNODE_MIN_WIDTH && i < length(fund_first) &&
+        while l - sup_first[end] + 1 < _QR_SUPERNODE_MIN_WIDTH &&
+              i < length(fund_first) &&
               parent_col[l] == fund_first[i + 1]
             i += 1
             l = fund_last[i]
@@ -156,11 +170,13 @@ function supernodal_qr(C::SparseMatrixCSC, sym::SymbolicQr, q::Vector{Int};
     # V is written directly into preallocated CSC arrays in column order;
     # capacity grows only if a wide/tall front produces more fill than the
     # R-based estimate.
-    Vp = Vector{Int}(undef, n + 1); Vp[1] = 1
+    Vp = Vector{Int}(undef, n + 1)
+    Vp[1] = 1
     Vi = Vector{Int}(undef, est)
     Vx = Vector{T}(undef, est)
     nv = 0
-    Rptr = Vector{Int}(undef, n + 1); Rptr[1] = 1
+    Rptr = Vector{Int}(undef, n + 1)
+    Rptr[1] = 1
     @inbounds for j in 1:n
         Rptr[j + 1] = Rptr[j] + sym.colcount[j]
     end
@@ -168,7 +184,9 @@ function supernodal_qr(C::SparseMatrixCSC, sym::SymbolicQr, q::Vector{Int};
     Rrow = Vector{Int}(undef, Rcap)
     Rval = Vector{T}(undef, Rcap)
     Rcur = copy(Rptr)
-    orow = Int[]; ocol = Int[]; oval = T[]
+    orow = Int[]
+    ocol = Int[]
+    oval = T[]
     tau = fill!(Vector{T}(undef, n), zero(T))
 
     cpos = zeros(Int, n)
@@ -315,11 +333,13 @@ function supernodal_qr(C::SparseMatrixCSC, sym::SymbolicQr, q::Vector{Int};
             ntr = nr_c - wc
             ntc = nc_c - wc
             (ntr <= 0 || ntc <= 0) && continue
-            empty!(rmap); sizehint!(rmap, ntr)
+            empty!(rmap)
+            sizehint!(rmap, ntr)
             for ri in (wc + 1):nr_c
                 push!(rmap, rpos[crows[ri]])
             end
-            empty!(cmap); sizehint!(cmap, ntc)
+            empty!(cmap)
+            sizehint!(cmap, ntc)
             for ci in (wc + 1):nc_c
                 push!(cmap, cpos[ccols[ci]])
             end
@@ -370,16 +390,19 @@ function supernodal_qr(C::SparseMatrixCSC, sym::SymbolicQr, q::Vector{Int};
                 need = nv + (nr - col + 1)
                 if need > length(Vi)
                     newcap = max(need, 2 * length(Vi))
-                    resize!(Vi, newcap); resize!(Vx, newcap)
+                    resize!(Vi, newcap)
+                    resize!(Vx, newcap)
                 end
                 # V column: unit diagonal + LAPACK's below-diagonal reflector.
                 nv += 1
-                Vi[nv] = grow; Vx[nv] = one(T)
+                Vi[nv] = grow
+                Vx[nv] = one(T)
                 for ridx in (col + 1):nr
                     v = F[ridx, col]
                     if !iszero(v)
                         nv += 1
-                        Vi[nv] = rset[ridx]; Vx[nv] = v
+                        Vi[nv] = rset[ridx]
+                        Vx[nv] = v
                     end
                 end
                 Vp[grow + 1] = nv + 1
@@ -387,7 +410,9 @@ function supernodal_qr(C::SparseMatrixCSC, sym::SymbolicQr, q::Vector{Int};
                 for r in 1:col
                     v = F[r, col]
                     if !iszero(v)
-                        _qr_put_r_safe!(Rrow, Rval, Rcur, Rptr, orow, ocol, oval, f + r - 1, grow, v)
+                        _qr_put_r_safe!(
+                            Rrow, Rval, Rcur, Rptr, orow, ocol, oval, f + r - 1, grow, v
+                        )
                     end
                 end
             end
@@ -399,7 +424,9 @@ function supernodal_qr(C::SparseMatrixCSC, sym::SymbolicQr, q::Vector{Int};
                 for col in 1:w
                     v = F[col, ci]
                     if !iszero(v)
-                        _qr_put_r_safe!(Rrow, Rval, Rcur, Rptr, orow, ocol, oval, f + col - 1, ccol, v)
+                        _qr_put_r_safe!(
+                            Rrow, Rval, Rcur, Rptr, orow, ocol, oval, f + col - 1, ccol, v
+                        )
                     end
                 end
             end
@@ -433,7 +460,9 @@ function supernodal_qr(C::SparseMatrixCSC, sym::SymbolicQr, q::Vector{Int};
                     for r in 1:(col - 1)
                         v = F[r, col]
                         if !iszero(v)
-                            _qr_put_r_safe!(Rrow, Rval, Rcur, Rptr, orow, ocol, oval, f + r - 1, grow, v)
+                            _qr_put_r_safe!(
+                                Rrow, Rval, Rcur, Rptr, orow, ocol, oval, f + r - 1, grow, v
+                            )
                         end
                     end
                     for r in kk:(col - 1)
@@ -441,7 +470,9 @@ function supernodal_qr(C::SparseMatrixCSC, sym::SymbolicQr, q::Vector{Int};
                     end
                     σ, τk = householder!(view(F, col:nr, col), 1, nr - col + 1)
                     tau[grow] = τk
-                    !iszero(σ) && _qr_put_r_safe!(Rrow, Rval, Rcur, Rptr, orow, ocol, oval, grow, grow, σ)
+                    !iszero(σ) && _qr_put_r_safe!(
+                        Rrow, Rval, Rcur, Rptr, orow, ocol, oval, grow, grow, σ
+                    )
 
                     if j < b
                         for cc in (col + 1):pen
@@ -522,15 +553,18 @@ function supernodal_qr(C::SparseMatrixCSC, sym::SymbolicQr, q::Vector{Int};
                 need = nv + (nr - col + 1)
                 if need > length(Vi)
                     newcap = max(need, 2 * length(Vi))
-                    resize!(Vi, newcap); resize!(Vx, newcap)
+                    resize!(Vi, newcap)
+                    resize!(Vx, newcap)
                 end
                 nv += 1
-                Vi[nv] = grow; Vx[nv] = one(T)
+                Vi[nv] = grow
+                Vx[nv] = one(T)
                 for ridx in (col + 1):nr
                     v = F[ridx, col]
                     if !iszero(v)
                         nv += 1
-                        Vi[nv] = rset[ridx]; Vx[nv] = v
+                        Vi[nv] = rset[ridx]
+                        Vx[nv] = v
                     end
                 end
                 Vp[grow + 1] = nv + 1
@@ -542,7 +576,9 @@ function supernodal_qr(C::SparseMatrixCSC, sym::SymbolicQr, q::Vector{Int};
                 for rloc in 1:w
                     v = F[rloc, ci]
                     if !iszero(v)
-                        _qr_put_r_safe!(Rrow, Rval, Rcur, Rptr, orow, ocol, oval, f + rloc - 1, ccol, v)
+                        _qr_put_r_safe!(
+                            Rrow, Rval, Rcur, Rptr, orow, ocol, oval, f + rloc - 1, ccol, v
+                        )
                     end
                 end
             end
@@ -566,7 +602,8 @@ function supernodal_qr(C::SparseMatrixCSC, sym::SymbolicQr, q::Vector{Int};
             # Compact the per-column R segments in place: destination offsets
             # are always <= source offsets, so forward memmove-style copies are
             # safe and no second R(row|val) allocation is needed.
-            Rptr2 = Vector{Int}(undef, n + 1); Rptr2[1] = 1
+            Rptr2 = Vector{Int}(undef, n + 1)
+            Rptr2[1] = 1
             write_pos = 1
             @inbounds for j in 1:n
                 Rptr2[j] = write_pos
@@ -589,13 +626,19 @@ function supernodal_qr(C::SparseMatrixCSC, sym::SymbolicQr, q::Vector{Int};
     else
         # Rare rank-deficient overflow: rebuild from the filled segments plus
         # overflow entries through the general sorted COO path.
-        cr = Int[]; cc = Int[]; cv = T[]
+        cr = Int[]
+        cc = Int[]
+        cv = T[]
         for j in 1:n
             for p in Rptr[j]:(Rcur[j] - 1)
-                push!(cr, Rrow[p]); push!(cc, j); push!(cv, Rval[p])
+                push!(cr, Rrow[p])
+                push!(cc, j)
+                push!(cv, Rval[p])
             end
         end
-        append!(cr, orow); append!(cc, ocol); append!(cv, oval)
+        append!(cr, orow)
+        append!(cc, ocol)
+        append!(cv, oval)
         R = _csc_from_coo_nodup(full ? m : n, n, cr, cc, cv)
     end
     return QrFactor(V, R, tau, q, invperm(q), iprow, m, n, Float64(rtol), full, false)

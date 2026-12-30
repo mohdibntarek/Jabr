@@ -219,8 +219,11 @@ end
 # blocked FEM backend can only factor block-aligned supernodes.
 function _block_node_perm(p_dof::Vector{Int}, b::Int)
     n = length(p_dof)
-    n % b == 0 ||
-        throw(ArgumentError("method = :blocked requires n to be divisible by the block size b=$b"))
+    n % b == 0 || throw(
+        ArgumentError(
+            "method = :blocked requires n to be divisible by the block size b=$b"
+        ),
+    )
     nb = n ÷ b
     pbn = Vector{Int}(undef, nb)
     seen = falses(nb)
@@ -372,14 +375,22 @@ function _blocked_worthwhile(symn::SymbolicFactor) # COV_EXCL_LINE
     return maxsup * 8 >= nn || maxsup >= 200 # COV_EXCL_LINE
 end
 
-function blocked_cholesky(S::SparseMatrixCSC, b::Int; check::Bool=true,
-                         enabled::Bool=false, blas::Symbol=:auto, perm=nothing)
-    return blocked_cholesky(_blocked_analyze(S, b; perm=perm); check=check,
-                            enabled=enabled, blas=blas)
+function blocked_cholesky(
+    S::SparseMatrixCSC,
+    b::Int;
+    check::Bool=true,
+    enabled::Bool=false,
+    blas::Symbol=:auto,
+    perm=nothing,
+)
+    return blocked_cholesky(
+        _blocked_analyze(S, b; perm=perm); check=check, enabled=enabled, blas=blas
+    )
 end
 
-function blocked_cholesky(an::BlockedAnalysis; check::Bool=true, enabled::Bool=false,
-                          blas::Symbol=:auto)
+function blocked_cholesky(
+    an::BlockedAnalysis; check::Bool=true, enabled::Bool=false, blas::Symbol=:auto
+)
     Ap = an.Ap
     b = an.b
     n = Ap.n

@@ -24,9 +24,15 @@
     return !(enabled && Threads.nthreads() > 1)
 end
 
-function mtl5_cholesky(Ap::SparseMatrixCSC, sym::SymbolicFactor, p::Vector{Int},
-                       check::Bool = true, blas::Symbol = :auto; enabled::Bool = false)
-    _mtl5_factorize(CholStyle(), Ap, sym, p, check, blas; enabled=enabled)
+function mtl5_cholesky(
+    Ap::SparseMatrixCSC,
+    sym::SymbolicFactor,
+    p::Vector{Int},
+    check::Bool=true,
+    blas::Symbol=:auto;
+    enabled::Bool=false,
+)
+    return _mtl5_factorize(CholStyle(), Ap, sym, p, check, blas; enabled=enabled)
 end
 
 # Fused Schur-complement scatter for narrow supernodes (`w <= 8`).
@@ -41,14 +47,25 @@ end
 # mirroring the right-looking kernel in `native/src/chol_rightlooking.zig`.
 const _MTL5_FUSED_MAX_WIDTH = 6
 
-function _mtl5_fused_scatter_core!(style::Style, dbuf::Vector{T}, obuf::Vector{T},
-                                   diagptr::Vector{Int}, offptr::Vector{Int},
-                                   firstcol::Vector{Int}, lastcol::Vector{Int},
-                                   extrows, col2super::Vector{Int},
-                                   E::AbstractVector{Int}, m::Int, optr::Int,
-                                   dvec::Vector{T}, ucwork::Vector{T},
-                                   msrc::Vector{Int}, mdst::Vector{Int},
-                                   ::Val{W}) where {Style<:AbstractFactorStyle,T,W}
+function _mtl5_fused_scatter_core!(
+    style::Style,
+    dbuf::Vector{T},
+    obuf::Vector{T},
+    diagptr::Vector{Int},
+    offptr::Vector{Int},
+    firstcol::Vector{Int},
+    lastcol::Vector{Int},
+    extrows,
+    col2super::Vector{Int},
+    E::AbstractVector{Int},
+    m::Int,
+    optr::Int,
+    dvec::Vector{T},
+    ucwork::Vector{T},
+    msrc::Vector{Int},
+    mdst::Vector{Int},
+    ::Val{W},
+) where {Style<:AbstractFactorStyle,T,W}
     @inbounds begin
         p0 = 1
         while p0 <= m
@@ -184,62 +201,226 @@ function _mtl5_fused_scatter_core!(style::Style, dbuf::Vector{T}, obuf::Vector{T
     return nothing
 end
 
-@inline function _mtl5_fused_scatter!(style::AbstractFactorStyle,
-                                      dbuf::Vector{T}, obuf::Vector{T},
-                                      diagptr::Vector{Int}, offptr::Vector{Int},
-                                      firstcol::Vector{Int}, lastcol::Vector{Int},
-                                      extrows, col2super::Vector{Int},
-                                      E::AbstractVector{Int}, m::Int, optr::Int,
-                                      dvec::Vector{T}, ucwork::Vector{T},
-                                      msrc::Vector{Int}, mdst::Vector{Int},
-                                      vw::Val{W}) where {T,W}
-    _mtl5_fused_scatter_core!(style, dbuf, obuf, diagptr, offptr, firstcol,
-                              lastcol, extrows, col2super, E, m, optr, dvec,
-                              ucwork, msrc, mdst, vw)
+@inline function _mtl5_fused_scatter!(
+    style::AbstractFactorStyle,
+    dbuf::Vector{T},
+    obuf::Vector{T},
+    diagptr::Vector{Int},
+    offptr::Vector{Int},
+    firstcol::Vector{Int},
+    lastcol::Vector{Int},
+    extrows,
+    col2super::Vector{Int},
+    E::AbstractVector{Int},
+    m::Int,
+    optr::Int,
+    dvec::Vector{T},
+    ucwork::Vector{T},
+    msrc::Vector{Int},
+    mdst::Vector{Int},
+    vw::Val{W},
+) where {T,W}
+    _mtl5_fused_scatter_core!(
+        style,
+        dbuf,
+        obuf,
+        diagptr,
+        offptr,
+        firstcol,
+        lastcol,
+        extrows,
+        col2super,
+        E,
+        m,
+        optr,
+        dvec,
+        ucwork,
+        msrc,
+        mdst,
+        vw,
+    )
     return nothing
 end
 
-@inline function _mtl5_fused_scatter_small!(style::AbstractFactorStyle,
-                                            dbuf::Vector{T}, obuf::Vector{T},
-                                            diagptr::Vector{Int}, offptr::Vector{Int},
-                                            firstcol::Vector{Int}, lastcol::Vector{Int},
-                                            extrows, col2super::Vector{Int},
-                                            E::AbstractVector{Int}, m::Int, optr::Int,
-                                            w::Int, dvec::Vector{T},
-                                            ucwork::Vector{T},
-                                            msrc::Vector{Int}, mdst::Vector{Int}) where {T}
+@inline function _mtl5_fused_scatter_small!(
+    style::AbstractFactorStyle,
+    dbuf::Vector{T},
+    obuf::Vector{T},
+    diagptr::Vector{Int},
+    offptr::Vector{Int},
+    firstcol::Vector{Int},
+    lastcol::Vector{Int},
+    extrows,
+    col2super::Vector{Int},
+    E::AbstractVector{Int},
+    m::Int,
+    optr::Int,
+    w::Int,
+    dvec::Vector{T},
+    ucwork::Vector{T},
+    msrc::Vector{Int},
+    mdst::Vector{Int},
+) where {T}
     if w == 1
-        _mtl5_fused_scatter!(style, dbuf, obuf, diagptr, offptr, firstcol,
-                             lastcol, extrows, col2super, E, m, optr, dvec,
-                             ucwork, msrc, mdst, Val(1))
+        _mtl5_fused_scatter!(
+            style,
+            dbuf,
+            obuf,
+            diagptr,
+            offptr,
+            firstcol,
+            lastcol,
+            extrows,
+            col2super,
+            E,
+            m,
+            optr,
+            dvec,
+            ucwork,
+            msrc,
+            mdst,
+            Val(1),
+        )
     elseif w == 2
-        _mtl5_fused_scatter!(style, dbuf, obuf, diagptr, offptr, firstcol,
-                             lastcol, extrows, col2super, E, m, optr, dvec,
-                             ucwork, msrc, mdst, Val(2))
+        _mtl5_fused_scatter!(
+            style,
+            dbuf,
+            obuf,
+            diagptr,
+            offptr,
+            firstcol,
+            lastcol,
+            extrows,
+            col2super,
+            E,
+            m,
+            optr,
+            dvec,
+            ucwork,
+            msrc,
+            mdst,
+            Val(2),
+        )
     elseif w == 3
-        _mtl5_fused_scatter!(style, dbuf, obuf, diagptr, offptr, firstcol,
-                             lastcol, extrows, col2super, E, m, optr, dvec,
-                             ucwork, msrc, mdst, Val(3))
+        _mtl5_fused_scatter!(
+            style,
+            dbuf,
+            obuf,
+            diagptr,
+            offptr,
+            firstcol,
+            lastcol,
+            extrows,
+            col2super,
+            E,
+            m,
+            optr,
+            dvec,
+            ucwork,
+            msrc,
+            mdst,
+            Val(3),
+        )
     elseif w == 4
-        _mtl5_fused_scatter!(style, dbuf, obuf, diagptr, offptr, firstcol,
-                             lastcol, extrows, col2super, E, m, optr, dvec,
-                             ucwork, msrc, mdst, Val(4))
+        _mtl5_fused_scatter!(
+            style,
+            dbuf,
+            obuf,
+            diagptr,
+            offptr,
+            firstcol,
+            lastcol,
+            extrows,
+            col2super,
+            E,
+            m,
+            optr,
+            dvec,
+            ucwork,
+            msrc,
+            mdst,
+            Val(4),
+        )
     elseif w == 5
-        _mtl5_fused_scatter!(style, dbuf, obuf, diagptr, offptr, firstcol,
-                             lastcol, extrows, col2super, E, m, optr, dvec,
-                             ucwork, msrc, mdst, Val(5))
+        _mtl5_fused_scatter!(
+            style,
+            dbuf,
+            obuf,
+            diagptr,
+            offptr,
+            firstcol,
+            lastcol,
+            extrows,
+            col2super,
+            E,
+            m,
+            optr,
+            dvec,
+            ucwork,
+            msrc,
+            mdst,
+            Val(5),
+        )
     elseif w == 6
-        _mtl5_fused_scatter!(style, dbuf, obuf, diagptr, offptr, firstcol,
-                             lastcol, extrows, col2super, E, m, optr, dvec,
-                             ucwork, msrc, mdst, Val(6))
+        _mtl5_fused_scatter!(
+            style,
+            dbuf,
+            obuf,
+            diagptr,
+            offptr,
+            firstcol,
+            lastcol,
+            extrows,
+            col2super,
+            E,
+            m,
+            optr,
+            dvec,
+            ucwork,
+            msrc,
+            mdst,
+            Val(6),
+        )
     elseif w == 7
-        _mtl5_fused_scatter!(style, dbuf, obuf, diagptr, offptr, firstcol,
-                             lastcol, extrows, col2super, E, m, optr, dvec,
-                             ucwork, msrc, mdst, Val(7))
+        _mtl5_fused_scatter!(
+            style,
+            dbuf,
+            obuf,
+            diagptr,
+            offptr,
+            firstcol,
+            lastcol,
+            extrows,
+            col2super,
+            E,
+            m,
+            optr,
+            dvec,
+            ucwork,
+            msrc,
+            mdst,
+            Val(7),
+        )
     else
-        _mtl5_fused_scatter!(style, dbuf, obuf, diagptr, offptr, firstcol,
-                             lastcol, extrows, col2super, E, m, optr, dvec,
-                             ucwork, msrc, mdst, Val(8))
+        _mtl5_fused_scatter!(
+            style,
+            dbuf,
+            obuf,
+            diagptr,
+            offptr,
+            firstcol,
+            lastcol,
+            extrows,
+            col2super,
+            E,
+            m,
+            optr,
+            dvec,
+            ucwork,
+            msrc,
+            mdst,
+            Val(8),
+        )
     end
     return nothing
 end
@@ -249,13 +430,23 @@ end
 # target's block bases, diagonal row runs and off-diagonal row map once per
 # group (instead of binary-searching inside every column), mirroring the
 # right-looking scatter in `native/src/chol_rightlooking.zig`.
-function _mtl5_scatter_wide!(dbuf::Vector{T}, obuf::Vector{T},
-                             diagptr::Vector{Int}, offptr::Vector{Int},
-                             firstcol::Vector{Int}, lastcol::Vector{Int},
-                             extrows, col2super::Vector{Int},
-                             E::AbstractVector{Int}, m::Int, S::AbstractMatrix{T},
-                             msrc::Vector{Int}, mdst::Vector{Int},
-                             drs::Vector{Int}, dre::Vector{Int}) where {T}
+function _mtl5_scatter_wide!(
+    dbuf::Vector{T},
+    obuf::Vector{T},
+    diagptr::Vector{Int},
+    offptr::Vector{Int},
+    firstcol::Vector{Int},
+    lastcol::Vector{Int},
+    extrows,
+    col2super::Vector{Int},
+    E::AbstractVector{Int},
+    m::Int,
+    S::AbstractMatrix{T},
+    msrc::Vector{Int},
+    mdst::Vector{Int},
+    drs::Vector{Int},
+    dre::Vector{Int},
+) where {T}
     @inbounds begin
         p0 = 1
         while p0 <= m
@@ -372,9 +563,15 @@ function _mtl5_scatter_wide!(dbuf::Vector{T}, obuf::Vector{T},
     return nothing
 end
 
-function _mtl5_factorize(style::AbstractFactorStyle, Ap::SparseMatrixCSC,
-                         sym::SymbolicFactor, p::Vector{Int}, check, blas::Symbol = :auto;
-                         enabled::Bool = false)
+function _mtl5_factorize(
+    style::AbstractFactorStyle,
+    Ap::SparseMatrixCSC,
+    sym::SymbolicFactor,
+    p::Vector{Int},
+    check,
+    blas::Symbol=:auto;
+    enabled::Bool=false,
+)
     n = sym.n
     T = eltype(Ap)
 
@@ -397,10 +594,12 @@ function _mtl5_factorize(style::AbstractFactorStyle, Ap::SparseMatrixCSC,
     # Reused Schur-complement workspace: only the lower triangle (or the full
     # tile for the LDLᵀ gemm) is written before being read, so no zero-fill is
     # needed and the scratch arena buffer can be reused across factorizations.
-    S = maxm > 0 ? _bump_matrix_raw_strided!(T, maxm, maxm) :
+    S = maxm > 0 ? _bump_matrix_raw_strided!(T, maxm, maxm) : Matrix{T}(undef, 0, 0)
+    ldl_backup = if style isa LdltStyle
+        _bump_matrix_raw_strided!(T, maxw, maxw)
+    else
         Matrix{T}(undef, 0, 0)
-    ldl_backup = style isa LdltStyle ? _bump_matrix_raw_strided!(T, maxw, maxw) :
-        Matrix{T}(undef, 0, 0)
+    end
     msrc = Vector{Int}(undef, maxm)
     mdst = Vector{Int}(undef, maxm)
     drs = Vector{Int}(undef, maxm)
@@ -430,10 +629,25 @@ function _mtl5_factorize(style::AbstractFactorStyle, Ap::SparseMatrixCSC,
                     end
                 end
                 if wj <= _MTL5_FUSED_MAX_WIDTH
-                    _mtl5_fused_scatter_small!(style, dbuf, obuf, diagptr, offptr,
-                                               firstcol, lastcol, extrows, col2super,
-                                               E, m, offptr[j], wj, dwork, ucwork,
-                                               msrc, mdst)
+                    _mtl5_fused_scatter_small!(
+                        style,
+                        dbuf,
+                        obuf,
+                        diagptr,
+                        offptr,
+                        firstcol,
+                        lastcol,
+                        extrows,
+                        col2super,
+                        E,
+                        m,
+                        offptr[j],
+                        wj,
+                        dwork,
+                        ucwork,
+                        msrc,
+                        mdst,
+                    )
                 else
                     Sv = view(S, 1:m, 1:m)
                     if style isa LdltStyle
@@ -442,9 +656,23 @@ function _mtl5_factorize(style::AbstractFactorStyle, Ap::SparseMatrixCSC,
                         symm_rankk_update!(Sv, Doff, one(T), zero(T))
                     end
 
-                    _mtl5_scatter_wide!(dbuf, obuf, diagptr, offptr, firstcol,
-                                        lastcol, extrows, col2super, E, m, S,
-                                        msrc, mdst, drs, dre)
+                    _mtl5_scatter_wide!(
+                        dbuf,
+                        obuf,
+                        diagptr,
+                        offptr,
+                        firstcol,
+                        lastcol,
+                        extrows,
+                        col2super,
+                        E,
+                        m,
+                        S,
+                        msrc,
+                        mdst,
+                        drs,
+                        dre,
+                    )
                 end
             end
         end
@@ -453,11 +681,21 @@ function _mtl5_factorize(style::AbstractFactorStyle, Ap::SparseMatrixCSC,
     _release_bump_buffer!()
     pp = Vector{Int}(p)
     FT = _mtl5_factor_type(style)
-    return FT{T}(n, Vector{Int}(firstcol), Vector{Int}(lastcol), extrows,
-                 dbuf, obuf, diagptr, offptr, pp, invperm(pp))
+    return FT{T}(
+        n,
+        Vector{Int}(firstcol),
+        Vector{Int}(lastcol),
+        extrows,
+        dbuf,
+        obuf,
+        diagptr,
+        offptr,
+        pp,
+        invperm(pp),
+    )
 end
 
-_mtl5_diag_factor!(::CholStyle, Dd, check, ::AbstractMatrix) = chol_lower!(Dd; check = check)
+_mtl5_diag_factor!(::CholStyle, Dd, check, ::AbstractMatrix) = chol_lower!(Dd; check=check)
 
 # For sizable positive-diagonal diagonal blocks, factor through the optimized
 # Cholesky kernel (host LAPACK / native blocked for BlasFloat) and convert
@@ -483,7 +721,7 @@ function _mtl5_diag_factor!(::LdltStyle, Dd, check, backup::AbstractMatrix)
             end
             ok = true
             try
-                chol_lower!(Dd; check = true)
+                chol_lower!(Dd; check=true)
             catch err
                 err isa PosDefException || rethrow()
                 ok = false

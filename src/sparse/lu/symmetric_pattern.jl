@@ -24,7 +24,8 @@ function _has_symmetric_pattern_diag(A::SparseMatrixCSC)
                 found = true
             else
                 # binary search for column j in row i's column
-                lo = cp[i]; hi = cp[i + 1] - 1
+                lo = cp[i]
+                hi = cp[i + 1] - 1
                 hit = false
                 while lo <= hi
                     mid = (lo + hi) >>> 1
@@ -49,8 +50,7 @@ end
 # Blocked no-pivot LU of the leading `w` columns of the square `nr × nr`
 # frontal block stored in the upper-left of `W` (with leading dimension
 # `stride(W, 2)`). Returns false if a pivot violates the growth guard.
-function _nopivot_lu_leading!(W::Matrix{T}, nr::Int, w::Int,
-                              piv_tol::Real) where {T}
+function _nopivot_lu_leading!(W::Matrix{T}, nr::Int, w::Int, piv_tol::Real) where {T}
     nb = 32
     tol_abs = convert(real(T), piv_tol)
     @inbounds for k in 1:nb:w
@@ -65,7 +65,8 @@ function _nopivot_lu_leading!(W::Matrix{T}, nr::Int, w::Int,
                 a = abs(W[i, j])
                 a > colmax && (colmax = a)
             end
-            (isfinite(apiv) && apiv > tol_abs * colmax && apiv > zero(real(T))) || return false
+            (isfinite(apiv) && apiv > tol_abs * colmax && apiv > zero(real(T))) ||
+                return false
             invp = one(T) / piv
             for i in (j + 1):nr
                 W[i, j] *= invp
@@ -95,8 +96,9 @@ end
 # returned factor since no row interchanges are made). Returns `nothing` when
 # the diagonal is numerically unsuitable, in which case the regular pivoting
 # backend must be used.
-function _sympattern_lu(S::SparseMatrixCSC{T}, q::Vector{Int}, iq::Vector{Int},
-                        supernode_min::Int, R, Cs) where {T}
+function _sympattern_lu(
+    S::SparseMatrixCSC{T}, q::Vector{Int}, iq::Vector{Int}, supernode_min::Int, R, Cs
+) where {T}
     n = S.n
     B = _permute_sym(S, q, iq)
     sym = symbolic(B; supernode_min=supernode_min, relax=true, relax_fill=0.5)
@@ -126,8 +128,11 @@ function _sympattern_lu(S::SparseMatrixCSC{T}, q::Vector{Int}, iq::Vector{Int},
         contrib_ptr[j + 1] = contrib_ptr[j] + mj * mj
     end
     total_contrib = contrib_ptr[ns + 1] - 1
-    contrib_data = total_contrib > 0 ?
-        _bump_matrix_raw_strided!(T, total_contrib, 1) : Matrix{T}(undef, 0, 1)
+    contrib_data = if total_contrib > 0
+        _bump_matrix_raw_strided!(T, total_contrib, 1)
+    else
+        Matrix{T}(undef, 0, 1)
+    end
 
     # L is emitted directly in CSC order (columns and rows ascending).
     Lp = Vector{Int}(undef, n + 1)
@@ -179,159 +184,161 @@ function _sympattern_lu(S::SparseMatrixCSC{T}, q::Vector{Int}, iq::Vector{Int},
     # emitted L columns and U row entries monotonically ordered, avoiding the
     # per-column factor sorts in the final CSC assembly.
     @inbounds for s in 1:ns
-            f = firstcol[s]
-            l = lastcol[s]
-            w = l - f + 1
-            E = extrows[s]
-            m = length(E)
-            nr = w + m
+        f = firstcol[s]
+        l = lastcol[s]
+        w = l - f + 1
+        E = extrows[s]
+        m = length(E)
+        nr = w + m
 
-            # Zero the active frontal workspace.
-            for col in 1:nr
-                for row in 1:nr
-                    W[row, col] = zero(T)
-                end
+        # Zero the active frontal workspace.
+        for col in 1:nr
+            for row in 1:nr
+                W[row, col] = zero(T)
             end
+        end
 
-            # Row/column positions of the supernode's internal and external
-            # indices within the square front.
-            for idx in 1:w
-                r = f + idx - 1
-                rpos[r] = idx
-                rmark[r] = s
-            end
-            for idx in 1:m
-                r = E[idx]
-                rpos[r] = w + idx
-                rmark[r] = s
-            end
+        # Row/column positions of the supernode's internal and external
+        # indices within the square front.
+        for idx in 1:w
+            r = f + idx - 1
+            rpos[r] = idx
+            rmark[r] = s
+        end
+        for idx in 1:m
+            r = E[idx]
+            rpos[r] = w + idx
+            rmark[r] = s
+        end
 
-            # Assemble the original entries of the front columns: internal
-            # columns f..l followed by external columns E (all > l, sorted).
-            # For an external column only the internal rows f..l are needed;
-            # binary-search the sorted column and stop at l instead of scanning
-            # the whole (possibly dense hub) column on every front.
-            for cidx in 1:nr
-                c = cidx <= w ? f + cidx - 1 : E[cidx - w]
-                c0 = B.colptr[c]
-                c1 = B.colptr[c + 1] - 1
-                c0 > c1 && continue
-                # lower_bound(B.rowval, f, c0, c1)
-                lo = c0
-                hi = c1
-                while lo < hi
-                    mid = (lo + hi) >>> 1
-                    if B.rowval[mid] < f
-                        lo = mid + 1
-                    else
-                        hi = mid
-                    end
-                end
-                if B.rowval[lo] < f
-                    lo = c1 + 1
-                end
-                if cidx > w
-                    for p in lo:c1
-                        r = B.rowval[p]
-                        r <= l || break
-                        W[rpos[r], cidx] = B.nzval[p]
-                    end
+        # Assemble the original entries of the front columns: internal
+        # columns f..l followed by external columns E (all > l, sorted).
+        # For an external column only the internal rows f..l are needed;
+        # binary-search the sorted column and stop at l instead of scanning
+        # the whole (possibly dense hub) column on every front.
+        for cidx in 1:nr
+            c = cidx <= w ? f + cidx - 1 : E[cidx - w]
+            c0 = B.colptr[c]
+            c1 = B.colptr[c + 1] - 1
+            c0 > c1 && continue
+            # lower_bound(B.rowval, f, c0, c1)
+            lo = c0
+            hi = c1
+            while lo < hi
+                mid = (lo + hi) >>> 1
+                if B.rowval[mid] < f
+                    lo = mid + 1
                 else
-                    for p in lo:c1
-                        r = B.rowval[p]
-                        if rmark[r] == s
-                            ridx = rpos[r]
-                            W[ridx, cidx] = B.nzval[p]
-                        end
+                    hi = mid
+                end
+            end
+            if B.rowval[lo] < f
+                lo = c1 + 1
+            end
+            if cidx > w
+                for p in lo:c1
+                    r = B.rowval[p]
+                    r <= l || break
+                    W[rpos[r], cidx] = B.nzval[p]
+                end
+            else
+                for p in lo:c1
+                    r = B.rowval[p]
+                    if rmark[r] == s
+                        ridx = rpos[r]
+                        W[ridx, cidx] = B.nzval[p]
                     end
                 end
             end
+        end
 
-            # Extend-add child contribution blocks into this square front.
-            for cs in childrensuper[s]
-                mc = length(extrows[cs])
-                mc == 0 && continue
-                Ec = extrows[cs]
-                empty!(mapbuf)
-                sizehint!(mapbuf, mc)
+        # Extend-add child contribution blocks into this square front.
+        for cs in childrensuper[s]
+            mc = length(extrows[cs])
+            mc == 0 && continue
+            Ec = extrows[cs]
+            empty!(mapbuf)
+            sizehint!(mapbuf, mc)
+            for ii in 1:mc
+                r = Ec[ii]
+                if rmark[r] != s
+                    _release_bump_buffer!()
+                    return nothing
+                end
+                push!(mapbuf, rpos[r])
+            end
+            base_c = contrib_ptr[cs]
+            for jj in 1:mc
+                pj = mapbuf[jj]
+                off = base_c + (jj - 1) * mc
                 for ii in 1:mc
-                    r = Ec[ii]
-                    if rmark[r] != s
-                        _release_bump_buffer!()
-                        return nothing
-                    end
-                    push!(mapbuf, rpos[r])
-                end
-                base_c = contrib_ptr[cs]
-                for jj in 1:mc
-                    pj = mapbuf[jj]
-                    off = base_c + (jj - 1) * mc
-                    for ii in 1:mc
-                        W[mapbuf[ii], pj] += contrib_data[off + ii - 1]
-                    end
+                    W[mapbuf[ii], pj] += contrib_data[off + ii - 1]
                 end
             end
+        end
 
-            if !_nopivot_lu_leading!(W, nr, w, 1e-4)
-                _release_bump_buffer!()
-                return nothing
+        if !_nopivot_lu_leading!(W, nr, w, 1e-4)
+            _release_bump_buffer!()
+            return nothing
+        end
+
+        # Emit L directly in CSC order and advance the prebuilt U pattern
+        # pointers for this supernode's rows/columns.
+        for kk in 1:w
+            c = f + kk - 1
+            # L diagonal (unit) and below-diagonal entries.
+            need = nl + (nr - kk + 1)
+            if need > length(Li)
+                newcap = max(need, 2 * length(Li))
+                resize!(Li, newcap)
+                resize!(Lx, newcap)
             end
-
-            # Emit L directly in CSC order and advance the prebuilt U pattern
-            # pointers for this supernode's rows/columns.
-            for kk in 1:w
-                c = f + kk - 1
-                # L diagonal (unit) and below-diagonal entries.
-                need = nl + (nr - kk + 1)
-                if need > length(Li)
-                    newcap = max(need, 2 * length(Li))
-                    resize!(Li, newcap); resize!(Lx, newcap)
+            nl += 1
+            Li[nl] = c
+            Lx[nl] = one(T)
+            for pos in (kk + 1):nr
+                v = W[pos, kk]
+                if !iszero(v)
+                    row = pos <= w ? f + pos - 1 : E[pos - w]
+                    nl += 1
+                    Li[nl] = row
+                    Lx[nl] = v
                 end
-                nl += 1
-                Li[nl] = c; Lx[nl] = one(T)
-                for pos in (kk + 1):nr
+            end
+            lpc += 1
+            Lp[lpc] = nl + 1
+            # U entries in this internal column (rows arrive ascending).
+            upend = Up[c + 1] - 1
+            up = Ucur[c]
+            for pos in 1:kk
+                r = f + pos - 1
+                if up <= upend && Ui[up] == r
                     v = W[pos, kk]
-                    if !iszero(v)
-                        row = pos <= w ? f + pos - 1 : E[pos - w]
-                        nl += 1
-                        Li[nl] = row; Lx[nl] = v
-                    end
-                end
-                lpc += 1
-                Lp[lpc] = nl + 1
-                # U entries in this internal column (rows arrive ascending).
-                upend = Up[c + 1] - 1
-                up = Ucur[c]
-                for pos in 1:kk
-                    r = f + pos - 1
-                    if up <= upend && Ui[up] == r
-                        v = W[pos, kk]
-                        Ux[up] = v
-                        has_zero_u |= iszero(v)
-                        up += 1
-                    end
-                end
-                Ucur[c] = up
-                # U entries in trailing (external) columns.
-                for epos in 1:m
-                    col = E[epos]
-                    up = Ucur[col]
-                    if up <= Up[col + 1] - 1 && Ui[up] == c
-                        v = W[kk, w + epos]
-                        Ux[up] = v
-                        has_zero_u |= iszero(v)
-                        Ucur[col] = up + 1
-                    end
+                    Ux[up] = v
+                    has_zero_u |= iszero(v)
+                    up += 1
                 end
             end
+            Ucur[c] = up
+            # U entries in trailing (external) columns.
+            for epos in 1:m
+                col = E[epos]
+                up = Ucur[col]
+                if up <= Up[col + 1] - 1 && Ui[up] == c
+                    v = W[kk, w + epos]
+                    Ux[up] = v
+                    has_zero_u |= iszero(v)
+                    Ucur[col] = up + 1
+                end
+            end
+        end
 
-            if m > 0
-                base_s = contrib_ptr[s]
-                for jj in 1:m, ii in 1:m
-                    contrib_data[base_s + (jj - 1) * m + ii - 1] =
-                        W[w + ii, w + jj]
-                end
+        if m > 0
+            base_s = contrib_ptr[s]
+            for jj in 1:m, ii in 1:m
+                contrib_data[base_s + (jj - 1) * m + ii - 1] = W[w + ii, w + jj]
             end
+        end
     end
 
     # Every structural U position must have been emitted.

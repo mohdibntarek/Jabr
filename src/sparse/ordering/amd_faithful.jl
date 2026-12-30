@@ -19,8 +19,9 @@ const AMD_EMPTY = -1
 @inline _flip(i::Int) = -i - 2
 @inline _unflip(i::Int) = -i - 2   # FLIP is an involution
 
-function _amd_faithful(n::Int, colptr, rowval, deg::Vector{Int},
-                       dthresh::Float64, aggressive::Bool)
+function _amd_faithful(
+    n::Int, colptr, rowval, deg::Vector{Int}, dthresh::Float64, aggressive::Bool
+)
     pe = fill(AMD_EMPTY, n)
     len = zeros(Int, n)
     elen = zeros(Int, n)
@@ -499,7 +500,6 @@ function _amd_faithful(n::Int, colptr, rowval, deg::Vector{Int},
     end
     return perm
 end
-
 
 function _clear_flag(w, wflg, n)
     if wflg < 2 || wflg >= typemax(Int) - n

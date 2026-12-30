@@ -21,7 +21,6 @@
 # sparse input never materializes a dense m×n buffer.
 const _RR_DENSE_MAX_ELEMS = 4_000_000
 
-
 """
     rank_revealing_qr(A::SparseMatrixCSC; rtol = 0.0, full = false, initial_perm = nothing) -> QrFactor
 
@@ -37,10 +36,13 @@ of length `n` applied *before* pivoting (equivalent to running the pivoting QR
 on `A[:, initial_perm]`); the returned `F.q` is the composed permutation
 `initial_perm[q_pivot]` and `A[:, F.q] = Q R` still holds.
 """
-function rank_revealing_qr(A::SparseMatrixCSC; rtol::Real = 0.0, full::Bool = false,
-                           initial_perm = nothing)
+function rank_revealing_qr(
+    A::SparseMatrixCSC; rtol::Real=0.0, full::Bool=false, initial_perm=nothing
+)
     m, n = size(A)
-    m >= n || throw(DimensionMismatch("QR requires a matrix with at least as many rows as columns"))
+    m >= n || throw(
+        DimensionMismatch("QR requires a matrix with at least as many rows as columns")
+    )
     p0 = _validate_perm(initial_perm, n, "perm")
     if p0 !== nothing
         ident = true
@@ -64,7 +66,6 @@ function rank_revealing_qr(A::SparseMatrixCSC; rtol::Real = 0.0, full::Bool = fa
     end
     T = eltype(A)
     Tr = real(T)
-    
 
     q = collect(1:n)
 
@@ -233,7 +234,9 @@ function rank_revealing_qr(A::SparseMatrixCSC; rtol::Real = 0.0, full::Bool = fa
     Rc = Int[]
     Rv = T[]
     nz = sum(length(c) for c in Rcol)
-    sizehint!(Rr, nz); sizehint!(Rc, nz); sizehint!(Rv, nz)
+    sizehint!(Rr, nz)
+    sizehint!(Rc, nz)
+    sizehint!(Rv, nz)
     for j in 1:n
         for (i, v) in Rcol[j]
             push!(Rr, i)
@@ -243,6 +246,6 @@ function rank_revealing_qr(A::SparseMatrixCSC; rtol::Real = 0.0, full::Bool = fa
     end
 
     V = SparseMatrixCSC(m, n, Vp, Vi, Vx)
-    R = _csc_from_coo_nodup(full ? m : n, n, Rr, Rc, Rv; sorted_cols = true)
+    R = _csc_from_coo_nodup(full ? m : n, n, Rr, Rc, Rv; sorted_cols=true)
     return QrFactor(V, R, tau, q, invperm(q), collect(1:m), m, n, Float64(rtol), full, true)
 end

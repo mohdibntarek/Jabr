@@ -26,7 +26,7 @@ struct _PermCacheEntry
     hash::UInt64
     ordering::Symbol
     grid_checked::Bool
-    grid::Union{Nothing, GeometricGrid}
+    grid::Union{Nothing,GeometricGrid}
     colptr::Vector{Int}
     rowval::Vector{Int}
     p::Vector{Int}
@@ -77,16 +77,18 @@ struct _QrSymCacheEntry
     bytes::Int
 end
 
-const _PERM_CACHE = Vector{Union{Nothing, _PermCacheEntry}}(nothing, _PATTERN_PERM_SLOTS)
+const _PERM_CACHE = Vector{Union{Nothing,_PermCacheEntry}}(nothing, _PATTERN_PERM_SLOTS)
 const _PERM_CACHE_NEXT = Ref(0)
-const _LU_CACHE = Vector{Union{Nothing, _LuCacheEntry}}(nothing, _PATTERN_PERM_SLOTS)
+const _LU_CACHE = Vector{Union{Nothing,_LuCacheEntry}}(nothing, _PATTERN_PERM_SLOTS)
 const _LU_CACHE_NEXT = Ref(0)
-const _QR_ORDER_CACHE = Vector{Union{Nothing, _QrOrderCacheEntry}}(nothing, _PATTERN_PERM_SLOTS)
+const _QR_ORDER_CACHE = Vector{Union{Nothing,_QrOrderCacheEntry}}(
+    nothing, _PATTERN_PERM_SLOTS
+)
 const _QR_ORDER_CACHE_NEXT = Ref(0)
-const _QR_SYM_CACHE = Vector{Union{Nothing, _QrSymCacheEntry}}(nothing, _PATTERN_SYM_SLOTS)
+const _QR_SYM_CACHE = Vector{Union{Nothing,_QrSymCacheEntry}}(nothing, _PATTERN_SYM_SLOTS)
 const _QR_SYM_CACHE_NEXT = Ref(0)
 const _QR_SYM_CACHE_BYTES = Ref(0)
-const _SYM_CACHE = Vector{Union{Nothing, _SymCacheEntry}}(nothing, _PATTERN_SYM_SLOTS)
+const _SYM_CACHE = Vector{Union{Nothing,_SymCacheEntry}}(nothing, _PATTERN_SYM_SLOTS)
 const _SYM_CACHE_NEXT = Ref(0)
 const _SYM_CACHE_BYTES = Ref(0)
 
@@ -121,20 +123,25 @@ orderings (`:amd` / `:auto`). Explicit permutations and other ordering symbols
 go straight to `_resolve_perm`. Returns a fresh permutation vector so callers
 may own/mutate it freely.
 """
-function _cached_sym_perm(S::SparseMatrixCSC, ordering, perm;
-                          grid=nothing, grid_checked::Bool=false)
+function _cached_sym_perm(
+    S::SparseMatrixCSC, ordering, perm; grid=nothing, grid_checked::Bool=false
+)
     n = S.n
-    if perm === nothing && ordering isa Symbol &&
-       (ordering === :amd || ordering === :auto) &&
-       !S.dense && n >= _PATTERN_CACHE_MIN_N &&
-       length(S.rowval) >= _PATTERN_CACHE_MIN_NNZ
+    if perm === nothing &&
+        ordering isa Symbol &&
+        (ordering === :amd || ordering === :auto) &&
+        !S.dense &&
+        n >= _PATTERN_CACHE_MIN_N &&
+        length(S.rowval) >= _PATTERN_CACHE_MIN_NNZ
         hash = _pattern_hash(n, S.colptr, S.rowval)
         lock(_PATTERN_CACHE_LOCK)
         try
             for entry in _PERM_CACHE
                 entry === nothing && continue
-                if entry.ordering === ordering && entry.grid_checked === grid_checked &&
-                   entry.grid == grid && _same_pattern(entry, S, hash)
+                if entry.ordering === ordering &&
+                    entry.grid_checked === grid_checked &&
+                    entry.grid == grid &&
+                    _same_pattern(entry, S, hash)
                     return copy(entry.p)
                 end
             end
@@ -142,11 +149,21 @@ function _cached_sym_perm(S::SparseMatrixCSC, ordering, perm;
             unlock(_PATTERN_CACHE_LOCK)
         end
         p = _resolve_perm(S, ordering, perm; grid=grid, grid_checked=grid_checked)
-        bytes = sizeof(_PermCacheEntry) +
-                (3 * length(S.colptr) + 2 * length(S.rowval) + length(p)) * sizeof(Int)
+        bytes =
+            sizeof(_PermCacheEntry) +
+            (3 * length(S.colptr) + 2 * length(S.rowval) + length(p)) * sizeof(Int)
         if bytes <= _PATTERN_PERM_MAX_ENTRY_BYTES
-            entry = _PermCacheEntry(n, hash, ordering, grid_checked, grid,
-                                    copy(S.colptr), copy(S.rowval), copy(p), bytes)
+            entry = _PermCacheEntry(
+                n,
+                hash,
+                ordering,
+                grid_checked,
+                grid,
+                copy(S.colptr),
+                copy(S.rowval),
+                copy(p),
+                bytes,
+            )
             lock(_PATTERN_CACHE_LOCK)
             try
                 slot = _PERM_CACHE_NEXT[] + 1
@@ -169,24 +186,30 @@ read-only structure arrays are shared between calls with the same pattern and
 parameters; its derived setup/transpose caches are synchronized and reused.
 Small matrices bypass the cache.
 """
-function _cached_symbolic(A::SparseMatrixCSC; supernode_min::Int=16,
-                          relax::Bool=false, relax_fill::Real=0.5)
+function _cached_symbolic(
+    A::SparseMatrixCSC; supernode_min::Int=16, relax::Bool=false, relax_fill::Real=0.5
+)
     n = A.n
     rf = Float64(relax_fill)
-    if A.dense || size(A, 2) != n || n < _PATTERN_CACHE_MIN_N ||
-       length(A.rowval) < _PATTERN_CACHE_MIN_NNZ
+    if A.dense ||
+        size(A, 2) != n ||
+        n < _PATTERN_CACHE_MIN_N ||
+        length(A.rowval) < _PATTERN_CACHE_MIN_NNZ
         return symbolic(A; supernode_min=supernode_min, relax=relax, relax_fill=relax_fill)
     end
-    hash = _pattern_hash(n, A.colptr, A.rowval) ⊻
-           (UInt64(supernode_min) * UInt64(0x9e3779b97f4a7c15)) ⊻
-           (UInt64(relax) * UInt64(0xbf58476d1ce4e5b9)) ⊻
-           (reinterpret(UInt64, rf) * UInt64(0x94d049bb133111eb))
+    hash =
+        _pattern_hash(n, A.colptr, A.rowval) ⊻
+        (UInt64(supernode_min) * UInt64(0x9e3779b97f4a7c15)) ⊻
+        (UInt64(relax) * UInt64(0xbf58476d1ce4e5b9)) ⊻
+        (reinterpret(UInt64, rf) * UInt64(0x94d049bb133111eb))
     lock(_PATTERN_CACHE_LOCK)
     try
         for entry in _SYM_CACHE
             entry === nothing && continue
-            if entry.supernode_min == supernode_min && entry.relax == relax &&
-               entry.relax_fill == rf && _same_pattern(entry, A, hash)
+            if entry.supernode_min == supernode_min &&
+                entry.relax == relax &&
+                entry.relax_fill == rf &&
+                _same_pattern(entry, A, hash)
                 return entry.sym
             end
         end
@@ -198,8 +221,9 @@ function _cached_symbolic(A::SparseMatrixCSC; supernode_min::Int=16,
     sym_bytes = Base.summarysize(sym)
     bytes = sizeof(_SymCacheEntry) + pat_bytes + sym_bytes
     if bytes <= _PATTERN_SYM_MAX_ENTRY_BYTES
-        entry = _SymCacheEntry(n, hash, supernode_min, relax, rf,
-                               copy(A.colptr), copy(A.rowval), sym, bytes)
+        entry = _SymCacheEntry(
+            n, hash, supernode_min, relax, rf, copy(A.colptr), copy(A.rowval), sym, bytes
+        )
         lock(_PATTERN_CACHE_LOCK)
         try
             slot = _SYM_CACHE_NEXT[] + 1
@@ -240,16 +264,19 @@ fresh copy of the column permutation.
 """
 function _cached_lu_order(S::SparseMatrixCSC, ordering::Symbol)
     n = S.n
-    if S.dense || size(S, 2) != n || n < _PATTERN_CACHE_MIN_N ||
-       length(S.rowval) < _PATTERN_CACHE_MIN_NNZ
+    if S.dense ||
+        size(S, 2) != n ||
+        n < _PATTERN_CACHE_MIN_N ||
+        length(S.rowval) < _PATTERN_CACHE_MIN_NNZ
         if ordering === :amd
             return _lu_order_and_natfill(S)
         end
         nfill = _lu_natfill(S)
         return _resolve_lu_perm(S, n, ordering, nothing, nfill), nfill
     end
-    phash = _pattern_hash(n, S.colptr, S.rowval) ⊻
-            UInt64(Base.hash(ordering)) * UInt64(0x9e3779b97f4a7c15)
+    phash =
+        _pattern_hash(n, S.colptr, S.rowval) ⊻
+        UInt64(Base.hash(ordering)) * UInt64(0x9e3779b97f4a7c15)
     lock(_PATTERN_CACHE_LOCK)
     try
         for entry in _LU_CACHE
@@ -269,11 +296,13 @@ function _cached_lu_order(S::SparseMatrixCSC, ordering::Symbol)
         nfill = _lu_natfill(S)
         q = _resolve_lu_perm(S, n, ordering, nothing, nfill)
     end
-    bytes = sizeof(_LuCacheEntry) +
-            (length(S.colptr) + 2 * length(S.rowval) + 2 * n) * sizeof(Int)
+    bytes =
+        sizeof(_LuCacheEntry) +
+        (length(S.colptr) + 2 * length(S.rowval) + 2 * n) * sizeof(Int)
     if bytes <= _PATTERN_PERM_MAX_ENTRY_BYTES
-        entry = _LuCacheEntry(n, phash, ordering, copy(S.colptr), copy(S.rowval),
-                              copy(q), nfill, bytes)
+        entry = _LuCacheEntry(
+            n, phash, ordering, copy(S.colptr), copy(S.rowval), copy(q), nfill, bytes
+        )
         lock(_PATTERN_CACHE_LOCK)
         try
             slot = _LU_CACHE_NEXT[] + 1
@@ -294,18 +323,20 @@ one-shot factorizations of the same sparsity pattern.
 """
 function _cached_qr_perm(S::SparseMatrixCSC, ordering::Symbol)
     n = S.n
-    if S.dense || size(S, 2) != n || n < _PATTERN_CACHE_MIN_N ||
-       length(S.rowval) < _PATTERN_CACHE_MIN_NNZ
+    if S.dense ||
+        size(S, 2) != n ||
+        n < _PATTERN_CACHE_MIN_N ||
+        length(S.rowval) < _PATTERN_CACHE_MIN_NNZ
         return colamd(S)
     end
-    phash = _pattern_hash(n, S.colptr, S.rowval) ⊻
-            UInt64(Base.hash(ordering)) * UInt64(0x9e3779b97f4a7c15)
+    phash =
+        _pattern_hash(n, S.colptr, S.rowval) ⊻
+        UInt64(Base.hash(ordering)) * UInt64(0x9e3779b97f4a7c15)
     lock(_PATTERN_CACHE_LOCK)
     try
         for entry in _QR_ORDER_CACHE
             entry === nothing && continue
-            if entry.ordering === ordering &&
-               _same_pattern(entry, S, phash)
+            if entry.ordering === ordering && _same_pattern(entry, S, phash)
                 return copy(entry.q)
             end
         end
@@ -313,11 +344,13 @@ function _cached_qr_perm(S::SparseMatrixCSC, ordering::Symbol)
         unlock(_PATTERN_CACHE_LOCK)
     end
     q = colamd(S)
-    bytes = sizeof(_QrOrderCacheEntry) +
-            (2 * length(S.colptr) + 2 * length(S.rowval) + n) * sizeof(Int)
+    bytes =
+        sizeof(_QrOrderCacheEntry) +
+        (2 * length(S.colptr) + 2 * length(S.rowval) + n) * sizeof(Int)
     if bytes <= _PATTERN_PERM_MAX_ENTRY_BYTES
-        entry = _QrOrderCacheEntry(n, phash, ordering, copy(S.colptr),
-                                   copy(S.rowval), copy(q), bytes)
+        entry = _QrOrderCacheEntry(
+            n, phash, ordering, copy(S.colptr), copy(S.rowval), copy(q), bytes
+        )
         lock(_PATTERN_CACHE_LOCK)
         try
             slot = _QR_ORDER_CACHE_NEXT[] + 1
@@ -338,20 +371,22 @@ the cache; cached symbolic factors are read-only after construction.
 """
 function _cached_qr_symbolic(A::SparseMatrixCSC; counts_only::Bool=false)
     m, n = A.m, A.n
-    if A.dense || n < _PATTERN_CACHE_MIN_N ||
-       length(A.rowval) < _PATTERN_CACHE_MIN_NNZ
+    if A.dense || n < _PATTERN_CACHE_MIN_N || length(A.rowval) < _PATTERN_CACHE_MIN_NNZ
         return qr_symbolic(A; counts_only=counts_only)
     end
-    phash = _pattern_hash(n, A.colptr, A.rowval) ⊻
-            (UInt64(m) * UInt64(0x9e3779b97f4a7c15)) ⊻
-            (UInt64(counts_only) * UInt64(0xbf58476d1ce4e5b9))
+    phash =
+        _pattern_hash(n, A.colptr, A.rowval) ⊻ (UInt64(m) * UInt64(0x9e3779b97f4a7c15)) ⊻
+        (UInt64(counts_only) * UInt64(0xbf58476d1ce4e5b9))
     lock(_PATTERN_CACHE_LOCK)
     try
         for entry in _QR_SYM_CACHE
             entry === nothing && continue
-            if entry.m == m && entry.counts_only == counts_only &&
-               entry.n == n && entry.colptr == A.colptr &&
-               entry.rowval == A.rowval && entry.hash == phash
+            if entry.m == m &&
+                entry.counts_only == counts_only &&
+                entry.n == n &&
+                entry.colptr == A.colptr &&
+                entry.rowval == A.rowval &&
+                entry.hash == phash
                 return entry.sym
             end
         end
@@ -359,12 +394,14 @@ function _cached_qr_symbolic(A::SparseMatrixCSC; counts_only::Bool=false)
         unlock(_PATTERN_CACHE_LOCK)
     end
     sym = qr_symbolic(A; counts_only=counts_only)
-    bytes = sizeof(_QrSymCacheEntry) +
-            (length(A.colptr) + length(A.rowval)) * sizeof(Int) +
-            Base.summarysize(sym)
+    bytes =
+        sizeof(_QrSymCacheEntry) +
+        (length(A.colptr) + length(A.rowval)) * sizeof(Int) +
+        Base.summarysize(sym)
     if bytes <= _PATTERN_SYM_MAX_ENTRY_BYTES
-        entry = _QrSymCacheEntry(m, n, phash, counts_only,
-                                 copy(A.colptr), copy(A.rowval), sym, bytes)
+        entry = _QrSymCacheEntry(
+            m, n, phash, counts_only, copy(A.colptr), copy(A.rowval), sym, bytes
+        )
         lock(_PATTERN_CACHE_LOCK)
         try
             slot = _QR_SYM_CACHE_NEXT[] + 1

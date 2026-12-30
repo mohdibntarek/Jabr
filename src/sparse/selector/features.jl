@@ -49,16 +49,34 @@ const SELECTOR_FEATURE_NAMES = (
 # Zig path: pattern metrics only. A prefix of the full scalar contract, so the
 # Zig selector never needs a Julia symbolic factorization.
 const ZIG_FEATURE_NAMES = (
-    SELECTOR_FEATURE_NAMES[1:10]..., SELECTOR_FEATURE_NAMES[13:15]...,
+    SELECTOR_FEATURE_NAMES[1:10]...,
+    SELECTOR_FEATURE_NAMES[13:15]...,
     :component_ratio,
-    :frac_deg2, :frac_deg3, :frac_deg4, :frac_deg5, :frac_deg6, :frac_deg7,
-    :frac_deg8plus, :degree_entropy,
-    :comp_max_ratio, :comp_second_ratio, :comp_cv,
-    :bw_p50_ratio, :bw_p90_ratio, :bw_p99_ratio, :bw_sq_mean_ratio,
+    :frac_deg2,
+    :frac_deg3,
+    :frac_deg4,
+    :frac_deg5,
+    :frac_deg6,
+    :frac_deg7,
+    :frac_deg8plus,
+    :degree_entropy,
+    :comp_max_ratio,
+    :comp_second_ratio,
+    :comp_cv,
+    :bw_p50_ratio,
+    :bw_p90_ratio,
+    :bw_p99_ratio,
+    :bw_sq_mean_ratio,
     :envelope_sq_ratio,
-    :max_row_nnz_ratio, :dense_rows_frac, :top1pct_nnz_frac,
-    :diag_fill_b2, :diag_fill_b3, :diag_fill_b4, :diag_fill_b8,
-    :equal_degree_edge_frac, :diag_dominance_ratio,
+    :max_row_nnz_ratio,
+    :dense_rows_frac,
+    :top1pct_nnz_frac,
+    :diag_fill_b2,
+    :diag_fill_b3,
+    :diag_fill_b4,
+    :diag_fill_b8,
+    :equal_degree_edge_frac,
+    :diag_dominance_ratio,
 )
 
 const BLOCKED_FEATURE_NAMES = (
@@ -126,23 +144,23 @@ end
 function _symbolic_stats(sym)
     n = sym.n
     n == 0 && return (
-        fill_ratio = 0.0,
-        fill_per_col = 0.0,
-        nsuper_ratio = 0.0,
-        maxsup = 1,
-        maxsup_ratio = 0.0,
-        mean_w_ratio = 0.0,
-        p90_w_ratio = 0.0,
-        p99_w_ratio = 0.0,
-        frac32 = 0.0,
-        frac64 = 0.0,
-        frac256 = 0.0,
-        super_fill = 0.0,
-        dense_area = 0.0,
-        depth_ratio = 0.0,
-        leaf_ratio = 0.0,
-        flop_ratio = 0.0,
-        flops_per_nnz = 0.0,
+        fill_ratio=0.0,
+        fill_per_col=0.0,
+        nsuper_ratio=0.0,
+        maxsup=1,
+        maxsup_ratio=0.0,
+        mean_w_ratio=0.0,
+        p90_w_ratio=0.0,
+        p99_w_ratio=0.0,
+        frac32=0.0,
+        frac64=0.0,
+        frac256=0.0,
+        super_fill=0.0,
+        dense_area=0.0,
+        depth_ratio=0.0,
+        leaf_ratio=0.0,
+        flop_ratio=0.0,
+        flops_per_nnz=0.0,
     )
 
     colcount = sym.colcount
@@ -183,23 +201,23 @@ function _symbolic_stats(sym)
     maxd, leaves = _etree_depth(sym)
 
     return (
-        fill_ratio = _safe_ratio(nnzL, tri),
-        fill_per_col = _safe_ratio(nnzL, n),
-        nsuper_ratio = _safe_ratio(nsuper, n),
-        maxsup = maxsup,
-        maxsup_ratio = _safe_ratio(maxsup, n),
-        mean_w_ratio = _safe_ratio(sum(w), n),
-        p90_w_ratio = _safe_ratio(_sorted_quantile(sorted_w, 0.90), n),
-        p99_w_ratio = _safe_ratio(_sorted_quantile(sorted_w, 0.99), n),
-        frac32 = frac(32),
-        frac64 = frac(64),
-        frac256 = frac(256),
-        super_fill = _supernodal_fill(sym),
-        dense_area = _safe_ratio(dense_area, tri),
-        depth_ratio = _safe_ratio(maxd, n),
-        leaf_ratio = _safe_ratio(leaves, n),
-        flop_ratio = _safe_log10(_safe_ratio(super_ops + 1, simp_ops + 1)),
-        flops_per_nnz = _safe_log10(_safe_ratio(super_ops + 1, max(nnzL, 1))),
+        fill_ratio=_safe_ratio(nnzL, tri),
+        fill_per_col=_safe_ratio(nnzL, n),
+        nsuper_ratio=_safe_ratio(nsuper, n),
+        maxsup=maxsup,
+        maxsup_ratio=_safe_ratio(maxsup, n),
+        mean_w_ratio=_safe_ratio(sum(w), n),
+        p90_w_ratio=_safe_ratio(_sorted_quantile(sorted_w, 0.90), n),
+        p99_w_ratio=_safe_ratio(_sorted_quantile(sorted_w, 0.99), n),
+        frac32=frac(32),
+        frac64=frac(64),
+        frac256=frac(256),
+        super_fill=_supernodal_fill(sym),
+        dense_area=_safe_ratio(dense_area, tri),
+        depth_ratio=_safe_ratio(maxd, n),
+        leaf_ratio=_safe_ratio(leaves, n),
+        flop_ratio=_safe_log10(_safe_ratio(super_ops + 1, simp_ops + 1)),
+        flops_per_nnz=_safe_log10(_safe_ratio(super_ops + 1, max(nnzL, 1))),
     )
 end
 
@@ -209,20 +227,20 @@ end
 function _matrix_stats(S::SparseMatrixCSC)
     n = S.n
     n == 0 && return (
-        nnz_per_col = 0.0,
-        lower_density = 0.0,
-        envelope_ratio = 0.0,
-        bandwidth_ratio = 0.0,
-        mean_degree = 0.0,
-        max_degree_ratio = 0.0,
-        degree_cv = 0.0,
-        degree_p90_ratio = 0.0,
-        is_banded = 0.0,
-        grid_dof = 0.0,
-        grid_dim = 0.0,
-        block_size = 0.0,
-        block_offdiag_fill = 0.0,
-        block_avg_degree_ratio = 0.0,
+        nnz_per_col=0.0,
+        lower_density=0.0,
+        envelope_ratio=0.0,
+        bandwidth_ratio=0.0,
+        mean_degree=0.0,
+        max_degree_ratio=0.0,
+        degree_cv=0.0,
+        degree_p90_ratio=0.0,
+        is_banded=0.0,
+        grid_dof=0.0,
+        grid_dim=0.0,
+        block_size=0.0,
+        block_offdiag_fill=0.0,
+        block_avg_degree_ratio=0.0,
     )
 
     nnzS = nnz(S)
@@ -266,20 +284,20 @@ function _matrix_stats(S::SparseMatrixCSC)
     end
 
     return (
-        nnz_per_col = _safe_ratio(nnzS, n),
-        lower_density = _safe_ratio(lower, n * (n + 1) / 2),
-        envelope_ratio = _safe_ratio(env, 2 * nnzS + n),
-        bandwidth_ratio = _safe_ratio(bw, n),
-        mean_degree = _safe_ratio(mean_d - 1, n),
-        max_degree_ratio = _safe_ratio(max_d, n),
-        degree_cv = cv,
-        degree_p90_ratio = _safe_ratio(p90, n),
-        is_banded = banded ? 1.0 : 0.0,
-        grid_dof = g === nothing ? 0.0 : Float64(g.dof),
-        grid_dim = g === nothing ? 0.0 : Float64((g.nx > 1) + (g.ny > 1) + (g.nz > 1)),
-        block_size = Float64(b > 1 ? b : 0),
-        block_offdiag_fill = offdiag,
-        block_avg_degree_ratio = deg_ratio,
+        nnz_per_col=_safe_ratio(nnzS, n),
+        lower_density=_safe_ratio(lower, n * (n + 1) / 2),
+        envelope_ratio=_safe_ratio(env, 2 * nnzS + n),
+        bandwidth_ratio=_safe_ratio(bw, n),
+        mean_degree=_safe_ratio(mean_d - 1, n),
+        max_degree_ratio=_safe_ratio(max_d, n),
+        degree_cv=cv,
+        degree_p90_ratio=_safe_ratio(p90, n),
+        is_banded=banded ? 1.0 : 0.0,
+        grid_dof=g === nothing ? 0.0 : Float64(g.dof),
+        grid_dim=g === nothing ? 0.0 : Float64((g.nx > 1) + (g.ny > 1) + (g.nz > 1)),
+        block_size=Float64(b > 1 ? b : 0),
+        block_offdiag_fill=offdiag,
+        block_avg_degree_ratio=deg_ratio,
     )
 end
 
@@ -335,7 +353,8 @@ function _zig_extra_features(S::SparseMatrixCSC)
         for p in colptr[j]:(colptr[j + 1] - 1)
             i = rowval[p]
             i > j || continue
-            ri = findroot(i); rj = findroot(j)
+            ri = findroot(i)
+            rj = findroot(j)
             ri != rj && (parent[ri] = rj)
         end
     end
@@ -370,14 +389,19 @@ function _zig_extra_features(S::SparseMatrixCSC)
         entropy -= p * log(p)
     end
     frac(dlo, dhi) = sum(dcount[d + 1] for d in dlo:min(dhi, n)) / total
-    frac2 = frac(2, 2); frac3 = frac(3, 3); frac4 = frac(4, 4)
-    frac5 = frac(5, 5); frac6 = frac(6, 6); frac7 = frac(7, 7)
+    frac2 = frac(2, 2)
+    frac3 = frac(3, 3)
+    frac4 = frac(4, 4)
+    frac5 = frac(5, 5)
+    frac6 = frac(6, 6)
+    frac7 = frac(7, 7)
     frac8 = sum(dcount[d + 1] for d in 8:n) / total
     maxrow = rowdeg[argmax(rowdeg)] / n
     dense_thr = 2 * sqrt(n)
     dense_rows = count(>(dense_thr), rowdeg) / total
     ktop = max(1, round(Int, 0.01 * n))
-    top_nnz = 0; seen = 0
+    top_nnz = 0
+    seen = 0
     @inbounds for d in n:-1:0
         c = rcount[d + 1]
         c == 0 && continue
@@ -399,11 +423,14 @@ function _zig_extra_features(S::SparseMatrixCSC)
         end
         return (n - 1) / n
     end
-    bw_p50 = qratio(0.50); bw_p90 = qratio(0.90); bw_p99 = qratio(0.99)
+    bw_p50 = qratio(0.50)
+    bw_p90 = qratio(0.90)
+    bw_p99 = qratio(0.99)
     bw_sq = sum(bwcount) == 0 ? 0.0 : d2sum / (sum(bwcount) * n * n)
 
     # Envelope second moment.
-    env = 0; env2 = 0.0
+    env = 0
+    env2 = 0.0
     @inbounds for i in 1:n
         leftmost[i] <= n || continue
         sky = i - leftmost[i] + 1
@@ -447,12 +474,29 @@ function _zig_extra_features(S::SparseMatrixCSC)
     dom = maxdiag > 0 ? margin / maxdiag : 0.0
 
     return Float64[
-        frac2, frac3, frac4, frac5, frac6, frac7, frac8, entropy,
-        comp_max, comp_second, comp_cv,
-        bw_p50, bw_p90, bw_p99, bw_sq,
+        frac2,
+        frac3,
+        frac4,
+        frac5,
+        frac6,
+        frac7,
+        frac8,
+        entropy,
+        comp_max,
+        comp_second,
+        comp_cv,
+        bw_p50,
+        bw_p90,
+        bw_p99,
+        bw_sq,
         env_ratio2,
-        maxrow, dense_rows, top_frac,
-        fillvals[1], fillvals[2], fillvals[3], fillvals[4],
+        maxrow,
+        dense_rows,
+        top_frac,
+        fillvals[1],
+        fillvals[2],
+        fillvals[3],
+        fillvals[4],
         edges == 0 ? 0.0 : eqedges / edges,
         dom,
     ]
@@ -473,7 +517,8 @@ function _component_ratio(S::SparseMatrixCSC)
         for p in S.colptr[j]:(S.colptr[j + 1] - 1)
             i = S.rowval[p]
             i > j || continue
-            ri = findroot(i); rj = findroot(j)
+            ri = findroot(i)
+            rj = findroot(j)
             ri != rj && (parent[ri] = rj)
         end
     end

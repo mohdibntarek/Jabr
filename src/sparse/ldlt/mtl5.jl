@@ -5,7 +5,12 @@
 # diagonal block with `ldl_lower!` (unit L + diagonal D) and scatters the Schur
 # complement Loff · diag(D) · Loffᴴ to the ancestor supernodes.
 
-function mtl5_ldlt(Ap::SparseMatrixCSC, sym::SymbolicFactor, p::Vector{Int},
-                   blas::Symbol = :auto; enabled::Bool = false)
-    _mtl5_factorize(LdltStyle(), Ap, sym, p, nothing, blas; enabled=enabled)
+function mtl5_ldlt(
+    Ap::SparseMatrixCSC,
+    sym::SymbolicFactor,
+    p::Vector{Int},
+    blas::Symbol=:auto;
+    enabled::Bool=false,
+)
+    return _mtl5_factorize(LdltStyle(), Ap, sym, p, nothing, blas; enabled=enabled)
 end
