@@ -65,15 +65,16 @@ using Jabr: Zig
                         W = view(zeros(T, 6, 6), 1:2:5, 1:2:5)   # strided, no unit stride
                         @test Jabr.BLAS.gemv!('N', one(T), W, x, zero(T), zeros(T, 3)) ==
                             zeros(T, 3)
-                        # Mixed element types run in Julia (or are rejected).
+                        # Mixed element types get the sugar's error, not "not
+                        # compiled" (C's type is missing too).
+                        S = T === Float16 ? ComplexF16 : Float16
                         r = try
-                            Jabr.BLAS.gemm!(
-                                'N', 'N', one(T), A, A, zero(T), zeros(Float32, 3, 3)
-                            )
+                            Jabr.BLAS.gemm!('N', 'N', one(T), A, A, zero(T), zeros(S, 3, 3))
                         catch e
                             e
                         end
-                        @test !(r isa ArgumentError && occursin("not compiled", r.msg))
+                        @test r isa ArgumentError &&
+                            occursin("same element type", sprint(showerror, r))
                         V = view(A, [1, 2, 3], :)
                         @test Jabr.BLAS.gemm!(
                             'N', 'N', one(T), V, V, zero(T), zeros(T, 3, 3)

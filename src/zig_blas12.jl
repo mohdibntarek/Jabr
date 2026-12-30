@@ -148,7 +148,9 @@ _l1_shaped(a) = _zig_shaped(a) || _runnable(a)
 
 # Level-1 vectors `_vrun` can address (a zero stride is not a vector).
 function _runnable(x)
-    x isa Union{_LayoutVec,_LayoutVecView} && return true
+    x isa _LayoutVec && return true
+    # A zero step repeats one element: not a vector the kernels take.
+    x isa _LayoutVecView && return length(x) <= 1 || step(only(parentindices(x))) != 0
     return x isa StridedVector && (length(x) <= 1 || stride(x, 1) != 0)
 end
 

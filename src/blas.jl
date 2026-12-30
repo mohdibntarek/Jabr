@@ -1026,6 +1026,11 @@ end
 function _ws3(::Type{T}, args...) where {T}
     _zig_wanted(args...) || return nothing
     Zig._abi_supported(T) || return nothing
+    Zig._compiled(T) && return Jabr._cached_ws(Zig.Workspace, T, 1)
+    # Mixed element types and arrays the kernels never take run in Julia,
+    # with or without a library.
+    all(a -> !(a isa AbstractArray) || eltype(a) === T, args) || return nothing
+    all(Zig._zig_shaped, args) || return nothing
     if !Zig._quick_load()
         # Zig operands report the missing library (`_load` also picks up one
         # built since); plain arrays use Julia.
@@ -1033,9 +1038,6 @@ function _ws3(::Type{T}, args...) where {T}
         Zig._load()
     end
     Zig._compiled(T) && return Jabr._cached_ws(Zig.Workspace, T, 1)
-    # Mixed element types and arrays the kernels never take run in Julia.
-    all(a -> !(a isa AbstractArray) || eltype(a) === T, args) || return nothing
-    all(Zig._zig_shaped, args) || return nothing
     return Zig._not_compiled(T)
 end
 

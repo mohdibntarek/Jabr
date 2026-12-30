@@ -349,6 +349,9 @@ if ZIG
                 B.axpy!(4, T(2), X, 3, Y2, 3)
                 @test Y2 ≈ N + 2 * reshape([i % 3 == 1 ? M[i] : 0 for i in 1:12], 4, 3)
             end
+            # A zero-step selection is not a vector the kernels take.
+            Z0 = view(vec(Zig.RowMajorMatrix(M)), StepRangeLen(1, 0, 3))
+            @test B.nrm2(Z0) ≈ sqrt(3) * abs(M[1])
             # Packed triangles stored in a Zig matrix reach the Zig kernels.
             @test Zig._pdesc(vec(Zig.ColMajorMatrix(rand(T, 6, 1)))) !== nothing
         end
