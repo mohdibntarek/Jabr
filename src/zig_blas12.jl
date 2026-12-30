@@ -63,7 +63,8 @@ function _vdesc(x)
     n = length(x)
     n == 0 && return _Vec(C_NULL, 0, 1)
     p, s = f
-    s == 0 && return nothing
+    # A zero stride repeats one element: fine for one element only.
+    s == 0 && (n == 1 ? (s = 1) : return nothing)
     s < 0 && (p += (n - 1) * s * sizeof(T))
     return _Vec(Ptr{Cvoid}(p), n, s)
 end
@@ -123,6 +124,7 @@ end
 const _UNIFORM = typemax(Int)
 function _vrun(x, k::Int)
     p, s = _vfirst(x)
+    s == 0 && (s = 1)   # one element (`_runnable`)
     return (p + (k - 1) * s * sizeof(eltype(x)), s, _UNIFORM, _UNIFORM)
 end
 function _vrun(x::_LayoutVec, k::Int)
@@ -139,6 +141,7 @@ end
 function _vrun(x::_LayoutVecView, k::Int)
     r = only(parentindices(x))
     t = step(r)
+    t == 0 && (t = 1)   # one element (`_runnable`)
     p, s, fwd, back = _vrun(parent(x), first(r) + (k - 1) * t)
     room = t > 0 ? fwd : back
     run = room == _UNIFORM ? _UNIFORM : (room - 1) ÷ abs(t) + 1

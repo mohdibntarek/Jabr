@@ -382,6 +382,9 @@ end
 
 # A destination with stride 0 aliases itself: every update would race.
 _zerostride(x) = x isa StridedVector && length(x) > 1 && stride(x, 1) == 0
+function _zerostride(x::Zig._LayoutVecView)
+    return length(x) > 1 && step(only(parentindices(x))) == 0
+end
 @noinline _zs_dest() = throw(ArgumentError("dest vector with 0 stride is not allowed"))
 const _L1_DEST = ((scal!)=2, (copy!)=1, (swap!)=0, (rot!)=0, (axpy!)=3, (axpby!)=4)
 

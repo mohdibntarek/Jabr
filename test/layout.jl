@@ -352,6 +352,12 @@ if ZIG
             # A zero-step selection is not a vector the kernels take.
             Z0 = view(vec(Zig.RowMajorMatrix(M)), StepRangeLen(1, 0, 3))
             @test B.nrm2(Z0) ≈ sqrt(3) * abs(M[1])
+            @test_throws ArgumentError B.scal!(T(2), Z0)   # zero-stride destination
+            Z1 = view(vec(Zig.RowMajorMatrix(M)), StepRangeLen(2, 0, 1))
+            @test B.nrm2(Z1) ≈ abs(M[2]) && B.iamax(Z1) == 1
+            B.with_backend(:zig) do
+                @test B.nrm2(view(vec(M), StepRangeLen(2, 0, 1))) ≈ abs(M[2])
+            end
             # Packed triangles stored in a Zig matrix reach the Zig kernels.
             @test Zig._pdesc(vec(Zig.ColMajorMatrix(rand(T, 6, 1)))) !== nothing
         end
