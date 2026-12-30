@@ -192,13 +192,15 @@ hr { border:0; border-top:1px solid var(--rule); margin:2.5rem 0; }
 <article>
 <div class="kicker">Zig · Appendix A</div>
 <div class="markdown"><h1 id="c-abi">C ABI</h1>
-<p><code>libjabr</code> exports the whole Zig API through a C ABI, so any language with a C FFI can call it: C, C&#43;&#43;, Julia &#40;this is how <code>Jabr.Zig</code> works&#41;, Python <code>ctypes</code>, Rust and others. The header is <code>native/include/jabr.h</code>, and the ABI version is 2 &#40;<code>jabr_version&#40;&#41;</code>&#41;.</p>
+<p><code>libjabr</code> exports the whole Zig API through a C ABI, so any language with a C FFI can call it: C, C&#43;&#43;, Julia &#40;this is how <code>Jabr.Zig</code> works&#41;, Python <code>ctypes</code>, Rust and others. The header is <code>native/include/jabr.h</code>, and the ABI version is 3 &#40;<code>jabr_version&#40;&#41;</code>&#41;.</p>
 <pre><code class="language-sh">cd native
-zig build lib          <span class="hl-comment"># zig-out/lib/libjabr.{so,dylib,dll,a} and zig-out/include/jabr.h</span>
-zig build c-example    <span class="hl-comment"># builds and runs examples/usage.c against the shared library</span></code></pre>
+zig build lib                  <span class="hl-comment"># f32 and f64 only; zig-out/lib/libjabr.* and zig-out/include/jabr.h</span>
+zig build lib <span class="hl-flag">-Dtypes</span>=all      <span class="hl-comment"># all scalar types (or a comma-separated tag list)</span>
+zig build c-example            <span class="hl-comment"># builds and runs examples/usage.c against the shared library</span></code></pre>
+<p><code>-Dtypes&#61;</code> selects which scalar type APIs are exported &#40;<code>f16</code>, <code>f32</code>, <code>f64</code>, <code>f80</code>, <code>f128</code>, <code>c16</code>, <code>c32</code>, <code>c64</code>, <code>c80</code>, <code>c128</code>, or <code>all</code>&#41;; the default is <code>f32,f64</code>. <code>jabr_has_type&#40;name&#41;</code> reports whether a type is available in a given build.</p>
 <p>The library links the system C library, so its worker threads are ordinary pthreads that coexist with the host&#39;s runtime. It installs no signal handlers.</p>
 <h2 id="conventions">Conventions</h2>
-<p><strong>Scalar types and prefixes.</strong> Every function exists once per scalar type, prefixed <code>jabr_&lt;t&gt;_</code>:</p>
+<p><strong>Scalar types and prefixes.</strong> Every function exists once per compiled scalar type, prefixed <code>jabr_&lt;t&gt;_</code>:</p>
 <table><tr><th align="right"><code>t</code></th><th align="right">C type</th><th align="right"><code>t</code></th><th align="right">C type</th></tr><tr><td align="right"><code>f16</code></td><td align="right"><code>_Float16</code></td><td align="right"><code>c16</code></td><td align="right"><code>jabr_c16 &#123;_Float16 re, im&#125;</code></td></tr><tr><td align="right"><code>f32</code></td><td align="right"><code>float</code></td><td align="right"><code>c32</code></td><td align="right"><code>jabr_c32 &#123;float re, im&#125;</code></td></tr><tr><td align="right"><code>f64</code></td><td align="right"><code>double</code></td><td align="right"><code>c64</code></td><td align="right"><code>jabr_c64 &#123;double re, im&#125;</code></td></tr><tr><td align="right"><code>f80</code></td><td align="right"><code>jabr_f80</code> &#40;16 opaque bytes&#41;</td><td align="right"><code>c80</code></td><td align="right"><code>jabr_c80</code></td></tr><tr><td align="right"><code>f128</code></td><td align="right"><code>jabr_f128</code> &#40;16 opaque bytes&#41;</td><td align="right"><code>c128</code></td><td align="right"><code>jabr_c128</code></td></tr></table>
 <p>The complex structs are layout-compatible with C99 <code>_Complex</code> and Julia&#39;s <code>Complex&#123;T&#125;</code>. Scalars &#40;<code>alpha</code>, <code>beta</code>, ...&#41; are passed by pointer. Functions whose results are real, such as <code>nrm2</code>, <code>asum</code>, the cosine of <code>rot</code>/<code>rotg</code> and the parameters of <code>rotm</code>/<code>rotmg</code>, use the real type <code>R</code> of <code>T</code>.</p>
 <p><strong>Status codes.</strong> Every routine returns <code>jabr_status</code>: <code>JABR_OK</code> &#40;0&#41;, <code>JABR_OUT_OF_MEMORY</code> &#40;1&#41;, <code>JABR_DIMENSION_MISMATCH</code> &#40;2&#41;, <code>JABR_INVALID_THREAD_COUNT</code> &#40;3&#41;, <code>JABR_INVALID_ARGUMENT</code> &#40;4&#41;, <code>JABR_SINGULAR</code> &#40;5&#41; and <code>JABR_NOT_POSITIVE_DEFINITE</code> &#40;6&#41;. <code>jabr_status_string&#40;s&#41;</code> describes a code. Null pointers and invalid flags return <code>JABR_INVALID_ARGUMENT</code>; nothing aborts.</p>
@@ -231,7 +233,7 @@ zig build c-example    <span class="hl-comment"># builds and runs examples/usage
 <li><p>text: <code>parse</code>, <code>format</code> &#40;shortest round-trip decimal&#41;</p>
 </li>
 </ul>
-<p><code>jabr_scalar_size&#40;name&#41;</code> and <code>jabr_scalar_align&#40;name&#41;</code> report the size and alignment of a scalar type by name.</p>
+<p><code>jabr_scalar_size&#40;name&#41;</code> and <code>jabr_scalar_align&#40;name&#41;</code> report the size and alignment of a scalar type by name. <code>jabr_has_type&#40;name&#41;</code> returns nonzero if the scalar type&#39;s kernel API is compiled into the library.</p>
 <h2 id="example">Example</h2>
 <pre><code class="language-c">#include &quot;jabr.h&quot;
 

@@ -193,12 +193,13 @@ hr { border:0; border-top:1px solid var(--rule); margin:2.5rem 0; }
 <article>
 <div class="kicker">Julia · Chapter 09</div>
 <div class="markdown"><h1 id="full-julia-example">Full Julia example</h1>
-<p>The complete runnable Julia example from <code>examples/usage.jl</code> &#40;run it with <code>julia --project&#61;. -t4 examples/usage.jl</code> from the repository root&#41;. The Zig-backed sections run when <code>libjabr</code> has been built with <code>zig build lib</code> in <code>native/</code>.</p>
+<p>The complete runnable Julia example from <code>examples/usage.jl</code> &#40;run it with <code>julia --project&#61;. -t4 examples/usage.jl</code> from the repository root&#41;. The Zig-backed sections run when <code>libjabr</code> is enabled via the <code>compile_zig</code> / <code>zig_types</code> preferences for the element types they use.</p>
 <pre><code class="language-julia"><span class="hl-comment"># Jabr usage example (Julia). From the repository root:</span>
 <span class="hl-comment">#   julia --project=. -t4 examples/usage.jl</span>
-<span class="hl-comment"># The Zig-backed sections run when libjabr is built (`zig build lib` in</span>
-<span class="hl-comment"># native/). No LinearAlgebra needed: Jabr defines its own `mul!`, `ldiv!`,</span>
-<span class="hl-comment"># ... and the `Jabr.BLAS` module.</span>
+<span class="hl-comment"># The Zig-backed sections run when libjabr is enabled via `compile_zig = true`</span>
+<span class="hl-comment"># in Jabr's preferences and compiled for the element types used there. No</span>
+<span class="hl-comment"># LinearAlgebra needed: Jabr defines its own `mul!`, `ldiv!`, ... and the</span>
+<span class="hl-comment"># `Jabr.BLAS` module.</span>
 <span class="hl-keyword">using</span> <span class="hl-type">Jabr</span>
 
 <span class="hl-comment"># ---------------------------------------------------------------------------</span>
@@ -269,19 +270,23 @@ M = [<span class="hl-number">1.0</span> <span class="hl-number">2.0</span>; <spa
 
 <span class="hl-comment"># ---------------------------------------------------------------------------</span>
 <span class="hl-comment"># Zig kernels: same API, Zig.* types (and every Zig float type, including</span>
-<span class="hl-comment"># Float80/Float128 and their complex counterparts).</span>
+<span class="hl-comment"># Float80/Float128 and their complex counterparts, when compiled in).</span>
 <span class="hl-comment"># ---------------------------------------------------------------------------</span>
-<span class="hl-keyword">if</span> <span class="hl-type">Jabr</span>.<span class="hl-type">Zig</span>.<span class="hl-fn">isavailable</span>()
+<span class="hl-keyword">if</span> <span class="hl-type">Jabr</span>.<span class="hl-type">Zig</span>.<span class="hl-fn">isavailable</span>(<span class="hl-type">Float64</span>)
     <span class="hl-type">Az</span> = <span class="hl-type">ZigColMajorMatrix</span>(A)                 <span class="hl-comment"># zero-copy: shares A's memory</span>
     <span class="hl-macro">@assert</span> <span class="hl-fn">storage</span>(<span class="hl-type">Az</span>) === <span class="hl-fn">storage</span>(A)
     <span class="hl-macro">@assert</span> <span class="hl-type">Az</span> * B == A * B                   <span class="hl-comment"># runs on the Zig kernels</span>
     <span class="hl-type">Jabr</span>.BLAS.<span class="hl-fn">with_backend</span>(:zig) <span class="hl-keyword">do</span>           <span class="hl-comment"># Jabr.BLAS on the Zig backend</span>
         <span class="hl-macro">@assert</span> <span class="hl-type">Jabr</span>.BLAS.<span class="hl-fn">dot</span>(x, x) == <span class="hl-number">14.0</span>
     <span class="hl-keyword">end</span>
-    F = <span class="hl-type">ZigRowMajorMatrix</span>(<span class="hl-type">Float80</span>.([<span class="hl-number">1.0</span> <span class="hl-number">2.0</span>; <span class="hl-number">3.0</span> <span class="hl-number">4.0</span>]))
-    <span class="hl-macro">@assert</span> <span class="hl-type">Float64</span>.(<span class="hl-type">Matrix</span>(F * F)) == [<span class="hl-number">7.0</span> <span class="hl-number">10.0</span>; <span class="hl-number">15.0</span> <span class="hl-number">22.0</span>]
-    <span class="hl-type">Pz</span> = <span class="hl-type">ZigPackedHermitian</span>(<span class="hl-type">ComplexF64</span>[<span class="hl-number">2</span> <span class="hl-number">1</span>+im; <span class="hl-number">1</span>-im <span class="hl-number">3</span>]; uplo=:U)
-    <span class="hl-macro">@assert</span> <span class="hl-type">Pz</span> * <span class="hl-type">ComplexF64</span>[<span class="hl-number">1</span>, <span class="hl-number">0</span>] == <span class="hl-type">ComplexF64</span>[<span class="hl-number">2</span>, <span class="hl-number">1</span> - im]
+    <span class="hl-keyword">if</span> <span class="hl-type">Jabr</span>.<span class="hl-type">Zig</span>.<span class="hl-fn">isavailable</span>(<span class="hl-type">Float80</span>)
+        F = <span class="hl-type">ZigRowMajorMatrix</span>(<span class="hl-type">Float80</span>.([<span class="hl-number">1.0</span> <span class="hl-number">2.0</span>; <span class="hl-number">3.0</span> <span class="hl-number">4.0</span>]))
+        <span class="hl-macro">@assert</span> <span class="hl-type">Float64</span>.(<span class="hl-type">Matrix</span>(F * F)) == [<span class="hl-number">7.0</span> <span class="hl-number">10.0</span>; <span class="hl-number">15.0</span> <span class="hl-number">22.0</span>]
+    <span class="hl-keyword">end</span>
+    <span class="hl-keyword">if</span> <span class="hl-type">Jabr</span>.<span class="hl-type">Zig</span>.<span class="hl-fn">isavailable</span>(<span class="hl-type">ComplexF64</span>)
+        <span class="hl-type">Pz</span> = <span class="hl-type">ZigPackedHermitian</span>(<span class="hl-type">ComplexF64</span>[<span class="hl-number">2</span> <span class="hl-number">1</span>+im; <span class="hl-number">1</span>-im <span class="hl-number">3</span>]; uplo=:U)
+        <span class="hl-macro">@assert</span> <span class="hl-type">Pz</span> * <span class="hl-type">ComplexF64</span>[<span class="hl-number">1</span>, <span class="hl-number">0</span>] == <span class="hl-type">ComplexF64</span>[<span class="hl-number">2</span>, <span class="hl-number">1</span> - im]
+    <span class="hl-keyword">end</span>
     <span class="hl-fn">println</span>(<span class="hl-string">&quot;Zig examples passed.&quot;</span>)
 <span class="hl-keyword">end</span>
 
