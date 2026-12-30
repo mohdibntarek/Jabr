@@ -212,18 +212,14 @@ hr { border:0; border-top:1px solid var(--rule); margin:2.5rem 0; }
 <article>
 <div class="kicker">R · Chapter 02</div>
 <div class="markdown"><h1 id="r-quick-start">R quick start</h1>
-<p>The R package &#40;<code>jabr</code>&#41; wraps the Zig <code>libjabr</code> kernels through a small C bridge. Its functional API follows Julia&#39;s MIT-licensed <code>LinearAlgebra</code> conventions on plain R matrices and vectors:</p>
+<p>The R package &#40;<code>jabr</code>&#41; wraps the Zig <code>libjabr</code> kernels through a small C bridge and offers two syntax styles over the same kernels:</p>
 <ul>
-<li><p><code>jabr_mul&#40;A, B&#41;</code>, <code>jabr_ldiv&#40;A, B&#41;</code>, <code>jabr_rdiv&#40;B, A&#41;</code></p>
+<li><p><strong>Julia <code>LinearAlgebra</code> syntax &#40;MIT&#41;:</strong> <code>jabr_mul&#40;A, B&#41;</code>, <code>jabr_ldiv&#40;A, B&#41;</code>, <code>jabr_rdiv&#40;B, A&#41;</code>, <code>jabr_transpose</code>, <code>jabr_adjoint</code>, <code>jabr_cholesky</code>, <code>jabr_ldlt</code>, <code>jabr_bunchkaufman</code>, <code>jabr_lu</code>, <code>jabr_qr</code>, <code>jabr_lq</code>, <code>jabr_factorize</code>, <code>jabr_det</code>, <code>jabr_logabsdet</code>, <code>jabr_logdet</code>, <code>jabr_inv</code>, <code>jabr_norm</code>, and the full <code>jabr_*</code> BLAS levels 1–3 surface. Constructors return list-like <code>jabr_factor</code> objects with <code>L</code>/<code>U</code>/<code>D</code>/<code>Q</code>/<code>R</code>/<code>p</code> fields, <code>info</code>, <code>issuccess</code>, and <code>jabr_reconstruct&#40;&#41;</code>.</p>
 </li>
-<li><p><code>jabr_cholesky</code>, <code>jabr_ldlt</code>, <code>jabr_bunchkaufman</code>, <code>jabr_lu</code>, <code>jabr_qr</code>, <code>jabr_lq</code>, <code>jabr_factorize</code></p>
-</li>
-<li><p><code>jabr_det</code>, <code>jabr_logabsdet</code>, <code>jabr_logdet</code>, <code>jabr_inv</code>, <code>jabr_norm</code></p>
-</li>
-<li><p><code>jabr_dot</code>, <code>jabr_gemm</code>, and the full <code>jabr_*</code> BLAS levels 1–3 surface</p>
+<li><p><strong>NumPy-style API:</strong> the exported <code>jabr_numpy</code> environment provides <code>matmul</code>, <code>dot</code>, <code>vdot</code>, <code>inner</code>, <code>outer</code>, <code>trace</code>, <code>cross</code>, <code>norm</code>, <code>matrix_power</code>, <code>multi_dot</code>, <code>solve</code>, <code>inv</code>, <code>det</code>, <code>slogdet</code>, <code>cholesky</code>, <code>qr</code>, <code>lu</code>, <code>lq</code>, <code>ldlt</code>, <code>array</code>, <code>asarray</code>, <code>eye</code> and <code>identity</code> with matrix-returning results; top-level aliases include <code>jabr_matmul</code>, <code>jabr_solve</code>, <code>jabr_slogdet</code>, <code>jabr_inner</code>, <code>jabr_trace</code> and <code>jabr_multi_dot</code>.</p>
 </li>
 </ul>
-<p>Inputs and results are plain double or complex R matrices/vectors, and factors are list-like <code>jabr_factor</code> objects with <code>L</code>/<code>U</code>/<code>D</code>/<code>Q</code>/<code>R</code>/<code>p</code> fields, <code>info</code>, <code>issuccess</code>, and <code>jabr_reconstruct&#40;&#41;</code>. All package code is MIT licensed; the API syntax follows Julia LinearAlgebra &#40;MIT&#41;.</p>
+<p>Inputs and results are plain double or complex R matrices/vectors. All package code is MIT licensed; the primary API syntax follows Julia LinearAlgebra &#40;MIT&#41;, with the NumPy-style compatibility namespace on top of the same kernels.</p>
 <h2 id="requirements">Requirements</h2>
 <ul>
 <li><p><strong>R 4.1&#43;</strong> with a C compiler &#40;Rtools on Windows&#41;</p>
@@ -264,7 +260,12 @@ x &lt;- <span class="hl-fn">jabr_ldiv</span>(M, <span class="hl-fn">c</span>(<sp
 <span class="hl-fn">print</span>(<span class="hl-fn">jabr_det</span>(M))                                        <span class="hl-comment"># 11</span>
 F &lt;- <span class="hl-fn">jabr_cholesky</span>(M)
 <span class="hl-fn">print</span>(F$L)                                                <span class="hl-comment"># lower factor</span>
-<span class="hl-fn">print</span>(<span class="hl-fn">jabr_ldiv</span>(F, <span class="hl-fn">c</span>(<span class="hl-number">1</span>, <span class="hl-number">2</span>)))</code></pre>
+<span class="hl-fn">print</span>(<span class="hl-fn">jabr_ldiv</span>(F, <span class="hl-fn">c</span>(<span class="hl-number">1</span>, <span class="hl-number">2</span>)))
+
+<span class="hl-comment"># NumPy-style API over the same kernels.</span>
+<span class="hl-fn">print</span>(jabr_numpy$<span class="hl-fn">matmul</span>(A, B))
+<span class="hl-fn">print</span>(jabr_numpy$<span class="hl-fn">solve</span>(M, <span class="hl-fn">c</span>(<span class="hl-number">1</span>, <span class="hl-number">2</span>)))
+<span class="hl-fn">print</span>(jabr_numpy$<span class="hl-fn">qr</span>(M)$R)</code></pre>
 <p>All <code>jabr_*</code> functions accept plain R matrices and vectors and return new values rather than mutating their inputs. Complex matrices use the same functions.</p>
 <h2 id="3-run-the-tests-and-example">3. Run the tests and example</h2>
 <pre><code class="language-sh"><span class="hl-comment"># from the repository root, after installing the package</span>

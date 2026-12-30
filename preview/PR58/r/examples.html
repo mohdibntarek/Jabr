@@ -212,7 +212,7 @@ hr { border:0; border-top:1px solid var(--rule); margin:2.5rem 0; }
 <article>
 <div class="kicker">R · Chapter 05</div>
 <div class="markdown"><h1 id="full-r-example">Full R example</h1>
-<p>The complete runnable R example from <code>r/examples/usage.R</code> &#40;run it after installing the package with <code>Rscript r/examples/usage.R</code>&#41;. It walks through the R-style matrix class and generics, functional linear algebra, factor objects, explicit BLAS calls, workspaces/threads and complex matrices.</p>
+<p>The complete runnable R example from <code>r/examples/usage.R</code> &#40;run it after installing the package with <code>Rscript r/examples/usage.R</code>&#41;. It walks through the Julia <code>LinearAlgebra</code>-style <code>jabr_*</code> API, the NumPy-style <code>jabr_numpy</code> compatibility API, factor objects, explicit BLAS calls, workspaces/threads and complex matrices.</p>
 <pre><code class="language-r"><span class="hl-comment"># Copyright (c) 2026 Mohamed Tarek. MIT License (see LICENSE).</span>
 <span class="hl-comment"># Jabr R usage example. After installing the package (see docs/r/index.md):</span>
 <span class="hl-comment">#   Rscript r/examples/usage.R</span>
@@ -222,6 +222,11 @@ hr { border:0; border-top:1px solid var(--rule); margin:2.5rem 0; }
 
 <span class="hl-fn">cat</span>(<span class="hl-string">&quot;Jabr libjabr ABI&quot;</span>, <span class="hl-fn">jabr_version</span>(), <span class="hl-string">&quot;; available types:&quot;</span>,
     <span class="hl-fn">paste</span>(<span class="hl-fn">jabr_available_types</span>(), collapse = <span class="hl-string">&quot;, &quot;</span>), <span class="hl-string">&quot;\n&quot;</span>)
+
+<span class="hl-comment"># Two API styles share the same Zig kernels:</span>
+<span class="hl-comment">#   * Julia LinearAlgebra-style jabr_* functions (factor objects, ldiv/rdiv)</span>
+<span class="hl-comment">#   * NumPy-style jabr_numpy$... environment (matrix-returning linalg helpers)</span>
+<span class="hl-comment">#     plus top-level aliases such as jabr_matmul, jabr_solve, jabr_slogdet</span>
 
 <span class="hl-comment"># ---------------------------------------------------------------------------</span>
 <span class="hl-comment"># Julia LinearAlgebra-style API on plain R matrices. The functional API is</span>
@@ -318,6 +323,29 @@ ws &lt;- <span class="hl-fn">jabr_workspace</span>(<span class="hl-string">&quot
 <span class="hl-fn">jabr_set_num_threads</span>(<span class="hl-number">2L</span>)
 <span class="hl-fn">stopifnot</span>(<span class="hl-fn">jabr_get_num_threads</span>() == <span class="hl-number">2L</span>)
 <span class="hl-fn">jabr_set_num_threads</span>(<span class="hl-number">1L</span>)
+
+<span class="hl-comment"># ---------------------------------------------------------------------------</span>
+<span class="hl-comment"># NumPy-style API: matrix-returning linalg helpers under jabr_numpy and</span>
+<span class="hl-comment"># top-level aliases.</span>
+<span class="hl-comment"># ---------------------------------------------------------------------------</span>
+<span class="hl-fn">stopifnot</span>(<span class="hl-fn">isTRUE</span>(<span class="hl-fn">all.equal</span>(jabr_numpy$<span class="hl-fn">matmul</span>(A, B), C)))
+<span class="hl-fn">stopifnot</span>(<span class="hl-fn">isTRUE</span>(<span class="hl-fn">all.equal</span>(jabr_numpy$<span class="hl-fn">dot</span>(A, B), C)))
+<span class="hl-fn">stopifnot</span>(<span class="hl-fn">isTRUE</span>(<span class="hl-fn">all.equal</span>(<span class="hl-fn">jabr_matmul</span>(A, B), C)))
+<span class="hl-fn">stopifnot</span>(<span class="hl-fn">isTRUE</span>(<span class="hl-fn">all.equal</span>(jabr_numpy$<span class="hl-fn">norm</span>(rhs), <span class="hl-fn">sqrt</span>(<span class="hl-fn">sum</span>(rhs^<span class="hl-number">2</span>)))))
+<span class="hl-fn">stopifnot</span>(<span class="hl-fn">isTRUE</span>(<span class="hl-fn">all.equal</span>(jabr_numpy$<span class="hl-fn">norm</span>(SPD, ord = <span class="hl-number">1</span>), <span class="hl-number">6.0</span>)))
+<span class="hl-type">Qp</span> &lt;- jabr_numpy$<span class="hl-fn">qr</span>(A)
+<span class="hl-fn">stopifnot</span>(<span class="hl-fn">isTRUE</span>(<span class="hl-fn">all.equal</span>(<span class="hl-fn">jabr_mul</span>(<span class="hl-type">Qp</span>$Q, <span class="hl-type">Qp</span>$R), A)))
+<span class="hl-fn">stopifnot</span>(<span class="hl-fn">isTRUE</span>(<span class="hl-fn">all.equal</span>(jabr_numpy$<span class="hl-fn">cholesky</span>(SPD), <span class="hl-type">Fc</span>$L)))
+<span class="hl-fn">stopifnot</span>(<span class="hl-fn">isTRUE</span>(<span class="hl-fn">all.equal</span>(
+  jabr_numpy$<span class="hl-fn">solve</span>(SPD, rhs),
+  <span class="hl-fn">jabr_solve</span>(SPD, rhs))))
+<span class="hl-fn">stopifnot</span>(<span class="hl-fn">isTRUE</span>(<span class="hl-fn">all.equal</span>(jabr_numpy$<span class="hl-fn">det</span>(SPD), <span class="hl-number">56.0</span>)))
+<span class="hl-fn">stopifnot</span>(<span class="hl-fn">isTRUE</span>(<span class="hl-fn">all.equal</span>(<span class="hl-fn">jabr_slogdet</span>(SPD)$logabsdet, <span class="hl-fn">log</span>(<span class="hl-number">56.0</span>))))
+LU &lt;- jabr_numpy$<span class="hl-fn">lu</span>(SPD)
+<span class="hl-fn">stopifnot</span>(<span class="hl-fn">isTRUE</span>(<span class="hl-fn">all.equal</span>(<span class="hl-fn">jabr_mul</span>(<span class="hl-fn">jabr_mul</span>(LU$P, LU$L), LU$U), SPD)))
+<span class="hl-fn">stopifnot</span>(<span class="hl-fn">isTRUE</span>(<span class="hl-fn">all.equal</span>(<span class="hl-fn">jabr_trace</span>(SPD), <span class="hl-number">12.0</span>)))
+I3 &lt;- <span class="hl-fn">jabr_eye</span>(<span class="hl-number">3</span>)
+<span class="hl-fn">stopifnot</span>(<span class="hl-fn">isTRUE</span>(<span class="hl-fn">all.equal</span>(jabr_numpy$<span class="hl-fn">matrix_power</span>(I3, <span class="hl-number">2L</span>), I3)))
 
 <span class="hl-comment"># ---------------------------------------------------------------------------</span>
 <span class="hl-comment"># Complex Hermitian matrices.</span>
