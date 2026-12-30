@@ -6,8 +6,10 @@ Speed of Jabr and every compared library relative to a reference on the same
 case: OpenBLAS for the BLAS-3 kernels (`gemm`, `syrk`, `trsm`), and LAPACK
 (LinearAlgebra's default, the one bundled with OpenBLAS) for the dense
 factorizations (Cholesky, LDLᵀ, LU, QR, pivoted QR, LQ). Bars to the right of
-1× are faster than the reference. Pick the suite, thread count and element type
-above the chart; hover a bar or cell for the per-case numbers.
+1× are faster than the reference. Pick the suite, thread count, element type
+and kernel above the chart (GEMM is selected by default; kernel variants such
+as GEMM NN/NT or SYRK lower/upper are combined by geometric mean). Hover a bar
+or cell for the per-case numbers.
 
 [[benchmark-widget]]
 
