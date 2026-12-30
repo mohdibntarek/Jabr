@@ -241,7 +241,7 @@ column-major:  (cols - 1) * ld + rows</code></pre>
 </li>
 <li><p><code>a.transpose&#40;&#41;</code> returns the same buffer with the opposite layout and the same <code>ld</code> &#40;a row-major stride becomes a column-major stride&#41;.</p>
 </li>
-<li><p><code>a.dupe&#40;allocator&#41;</code> / <code>alloc</code> / <code>zeros</code> allocate tightly packed matrices with default <code>ld</code>; use <code>initWithLd</code> or <code>WithLd</code> to wrap padded storage.</p>
+<li><p><code>a.dupe&#40;allocator&#41;</code> / <code>alloc</code> / <code>zeros</code> allocate tightly packed matrices with default <code>ld</code>; use <code>initWithLd</code>, <code>rowMajorWithLd</code> or <code>colMajorWithLd</code> to wrap padded storage.</p>
 </li>
 </ul>
 <p>The explicit types remain available, and <code>MatrixView&#40;T&#41;</code> / <code>ConstMatrixView&#40;T&#41;</code> are aliases of <code>RowMajorMatrix&#40;T&#41;</code> / <code>ConstRowMajorMatrix&#40;T&#41;</code>:</p>
@@ -274,7 +274,7 @@ a.<span class="hl-fn">set</span>(<span class="hl-number">0</span>, <span class="
 <span class="hl-keyword">try</span> h.<span class="hl-fn">packFrom</span>(a.<span class="hl-fn">hermitian</span>(.upper));       <span class="hl-comment">// from any matrix value with get()</span>
 <span class="hl-keyword">const</span> t = <span class="hl-keyword">try</span> jabr.<span class="hl-type">PackedTriangular</span>(<span class="hl-type">f64</span>, .row_major).<span class="hl-fn">initDiag</span>(&amp;buf, n, .lower, .unit);
 <span class="hl-keyword">const</span> v = h.<span class="hl-fn">get</span>(<span class="hl-number">2</span>, <span class="hl-number">0</span>);                     <span class="hl-comment">// mirrored/conjugated as appropriate</span></code></pre>
-<p><code>transpose&#40;&#41;</code> is zero-copy &#40;it flips layout and triangle&#41;, <code>conj&#40;&#41;</code> and <code>adjoint&#40;&#41;</code> mark the value conjugated, and <code>set</code> writes the stored triangle. Packed symmetric/Hermitian matrices are also accepted directly by the dense factorizations &#40;<code>ws.cholesky&#40;p, .&#123;&#125;&#41;</code>, <code>ws.ldlt&#40;p, .&#123;&#125;&#41;</code>&#41;.</p>
+<p><code>transpose&#40;&#41;</code> is zero-copy &#40;it flips layout and triangle&#41;, <code>conj&#40;&#41;</code> and <code>adjoint&#40;&#41;</code> mark the value conjugated, and <code>set</code> writes the stored triangle. Packed symmetric/Hermitian matrices are also accepted directly by the dense factorizations &#40;<code>ws.cholesky&#40;allocator, p, .&#123;&#125;&#41;</code>, <code>ws.ldlt&#40;allocator, p, .&#123;&#125;&#41;</code>&#41;.</p>
 </div>
 
 </article>

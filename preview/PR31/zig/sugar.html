@@ -219,7 +219,7 @@ hr { border:0; border-top:1px solid var(--rule); margin:2.5rem 0; }
 <span class="hl-keyword">try</span> ws.<span class="hl-fn">trsm</span>(l_view, x_view, .{ .uplo = .lower, .transa = .no, .diag = .non_unit, .alpha = <span class="hl-number">1</span> });
 <span class="hl-keyword">try</span> ws.<span class="hl-fn">trmm</span>(l_view, x_view, .{ .side = .left, .uplo = .upper });</code></pre>
 <p>The same calls without the <code>ws.</code> prefix are <code>jabr.api.gemm&#40;&amp;ws, ...&#41;</code>, <code>jabr.api.syrk&#40;&amp;ws, ...&#41;</code>, and so on; <code>jabr.f64blas.gemm&#40;&amp;ws, ...&#41;</code> works too.</p>
-<p>Options structs &#40;nested under <code>Blas3&#40;T&#41;</code> and available through <code>ws</code>&#41;:</p>
+<p>Options structs &#40;nested under <code>Blas3&#40;T&#41;</code>, e.g. <code>jabr.f64blas.GemmOptions</code>&#41;:</p>
 <ul>
 <li><p><code>GemmOptions</code>: <code>alpha: T &#61; 1</code>, <code>beta: T &#61; 0</code>, <code>trans_a: bool &#61; false</code>, <code>trans_b: bool &#61; false</code>, <code>threads: usize &#61; 1</code>.</p>
 </li>
@@ -231,8 +231,7 @@ hr { border:0; border-top:1px solid var(--rule); margin:2.5rem 0; }
 <p><code>trans_a</code>/<code>trans_b</code>/<code>trans</code> select the non-conjugated transpose flag; use <code>transa: Trans</code> in <code>TrsmOptions</code> for <code>.no</code>, <code>.transpose</code>, or <code>.conjugate</code>. Dimension and view validation runs before the kernel and returns <code>error.DimensionMismatch</code>; invalid thread counts return <code>error.InvalidThreadCount</code>.</p>
 <p><code>Workspace.initDefault&#40;allocator, io&#41;</code> sizes a workspace to <code>std.Thread.getCpuCount&#40;&#41;</code> capped at <code>jabr.max_workers</code>. The explicit <code>Workspace.init&#40;allocator, io, max_threads&#41;</code> remains available when you want a specific cap. The low-level row-major entry points &#40;<code>gemmRaw</code>, <code>syrkRaw</code>, <code>trsmRaw</code>, <code>gemmNn</code>, <code>syrkLower</code>, <code>trsmLower</code>, and the rest&#41; keep their original names and signatures.</p>
 <h2 id="example">Example</h2>
-<pre><code class="language-zig"><span class="hl-keyword">const</span> B3 = jabr.f64blas;
-<span class="hl-keyword">var</span> ws = <span class="hl-keyword">try</span> jabr.api.<span class="hl-type">Workspace</span>(<span class="hl-type">f64</span>).<span class="hl-fn">initDefault</span>(init.gpa, init.io);
+<pre><code class="language-zig"><span class="hl-keyword">var</span> ws = <span class="hl-keyword">try</span> jabr.api.<span class="hl-type">Workspace</span>(<span class="hl-type">f64</span>).<span class="hl-fn">initDefault</span>(init.gpa, init.io);
 <span class="hl-keyword">defer</span> ws.<span class="hl-fn">deinit</span>();
 
 <span class="hl-keyword">var</span> c = [_]<span class="hl-type">f64</span>{ <span class="hl-number">0</span>, <span class="hl-number">0</span>, <span class="hl-number">0</span>, <span class="hl-number">0</span> };

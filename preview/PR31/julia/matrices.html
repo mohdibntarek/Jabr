@@ -253,13 +253,13 @@ C = <span class="hl-type">ColMajorMatrix</span>(cbuf, <span class="hl-number">2<
 <span class="hl-macro">@assert</span> C[<span class="hl-number">2</span>, <span class="hl-number">3</span>] == <span class="hl-number">6.0</span></code></pre>
 <p>The <code>ld</code> keyword is available on both families &#40;<code>RowMajorMatrix</code> / <code>ColMajorMatrix</code> and their <code>Zig</code> counterparts&#41;. For flat row-major buffers, <code>rowmajor&#40;data, rows, cols; ld&#61;ld&#41;</code> is a shorthand for <code>RowMajorMatrix&#40;data, rows, cols; ld&#61;ld&#41;</code>; use <code>ColMajorMatrix&#40;data, rows, cols; ld&#61;ld&#41;</code> for padded column-major buffers. Related zero-copy operations keep or adjust <code>ld</code> consistently:</p>
 <ul>
-<li><p><code>view&#40;A, i:j, k:l&#41;</code> &#40;and <code>A.sub</code>-style submatrix views&#41; keep the parent&#39;s <code>ld</code> and adjust <code>offset</code>; they do not re-pack the submatrix.</p>
+<li><p><code>view&#40;A, i:j, k:l&#41;</code> keeps the parent&#39;s <code>ld</code> and adjusts <code>offset</code>; it does not re-pack the submatrix.</p>
 </li>
 <li><p><code>transpose&#40;A&#41;</code> swaps the layout and keeps the same <code>ld</code>, so a row-major <code>ld</code> becomes a column-major <code>ld</code> &#40;and vice versa&#41;.</p>
 </li>
 <li><p><code>storage&#40;A&#41;</code> returns the flat <code>Memory</code> span including padding slots between rows/columns; <code>length&#40;storage&#40;A&#41;&#41;</code> is the span formula above.</p>
 </li>
-<li><p><code>unbox&#40;A&#41;</code> only succeeds zero-copy when <code>ld</code> matches the tight layout &#40;no padding&#41;; padded layouts stay as <code>AbstractLayoutMatrix</code> values.</p>
+<li><p><code>unbox&#40;A&#41;</code> only succeeds when <code>ld</code> matches the tight layout &#40;no padding&#41;; a padded matrix throws an <code>ArgumentError</code> because it cannot be reshaped without a copy.</p>
 </li>
 </ul>
 <p>Ordinary Julia <code>Matrix</code> values are always tightly packed column-major &#40;<code>stride&#40;A, 1&#41; &#61;&#61; 1</code>, <code>stride&#40;A, 2&#41; &#61;&#61; size&#40;A, 1&#41;</code>&#41;; wrap them with <code>ColMajorMatrix</code> &#40;zero-copy&#41; or <code>RowMajorMatrix</code> &#40;copies&#41; when you need a specific layout. To wrap already-padded storage without copying, construct a layout matrix with the explicit <code>ld</code> as shown above.</p>

@@ -246,6 +246,7 @@ zig build example      <span class="hl-comment"># runs native/examples/usage.zig
 <p>From <code>native/</code>, <code>zig build example</code> runs the complete example in <code>native/examples/usage.zig</code>, including views, vectors, packed matrices and dense factorizations.</p>
 <h2 id="3-use-jabr-in-another-zig-project">3. Use Jabr in another Zig project</h2>
 <p>The Zig implementation is a source module rather than a packaged dependency. Add <code>native/src/jabr.zig</code> as a module named <code>jabr</code> in your <code>build.zig</code>; see <code>native/build.zig</code> for a minimal example.</p>
+<p>Compile with the LLVM backend &#40;<code>.use_llvm &#61; true</code> on your artifact, or <code>-fllvm</code> on the command line&#41;, as <code>native/build.zig</code> does. Zig 0.17&#39;s self-hosted x86_64 backend, the default for Debug builds, miscompiles parts of the multi-threaded GEMM dispatch and can return wrong results; Release modes already use LLVM.</p>
 <h2 id="next-steps">Next steps</h2>
 <p>Start with the three core guides:</p>
 <ol>

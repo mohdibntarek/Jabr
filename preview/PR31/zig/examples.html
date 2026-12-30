@@ -256,7 +256,7 @@ hr { border:0; border-top:1px solid var(--rule); margin:2.5rem 0; }
 
     <span class="hl-comment">// Allocating solve: F \ b as a Vector (or ColMajorMatrix for a matrix b).</span>
     <span class="hl-keyword">var</span> rhs_data = [_]<span class="hl-type">f64</span>{ <span class="hl-number">1</span>, <span class="hl-number">2</span>, <span class="hl-number">3</span> };
-    <span class="hl-keyword">const</span> x = <span class="hl-keyword">try</span> F.<span class="hl-fn">solve</span>(al, &amp;ws, jabr.<span class="hl-fn">vector</span>(&amp;rhs_data), .{ .threads = threads });
+    <span class="hl-keyword">const</span> x = <span class="hl-keyword">try</span> F.<span class="hl-fn">solve</span>(&amp;ws, al, jabr.<span class="hl-fn">vector</span>(&amp;rhs_data), .{ .threads = threads });
     <span class="hl-keyword">defer</span> x.<span class="hl-fn">free</span>(al);
     <span class="hl-keyword">var</span> r_data = [_]<span class="hl-type">f64</span>{ <span class="hl-number">0</span>, <span class="hl-number">0</span>, <span class="hl-number">0</span> };
     <span class="hl-keyword">try</span> ws.<span class="hl-fn">mul</span>(<span class="hl-keyword">try</span> jabr.<span class="hl-fn">colMajor</span>(&amp;r_data, <span class="hl-number">3</span>, <span class="hl-number">1</span>), A, (<span class="hl-keyword">try</span> jabr.<span class="hl-fn">colMajor</span>(x.data, <span class="hl-number">3</span>, <span class="hl-number">1</span>)).<span class="hl-fn">asConst</span>(), .{});
