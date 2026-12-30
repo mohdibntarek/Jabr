@@ -124,7 +124,7 @@ const CSS = """
 * { box-sizing:border-box; }
 html { scroll-padding-top:1.5rem; }
 body { margin:0; background:var(--paper); color:var(--ink);
-  font:18px/1.7 var(--serif); -webkit-font-smoothing:antialiased; }
+  font:16.5px/1.7 var(--serif); -webkit-font-smoothing:antialiased; }
 a { color:var(--accent); text-decoration:underline; text-decoration-thickness:1px;
   text-underline-offset:.18em; text-decoration-color:color-mix(in srgb, var(--accent) 40%, transparent); }
 a:hover { text-decoration-color:var(--accent); }
@@ -240,7 +240,7 @@ hr { border:0; border-top:1px solid var(--rule); margin:2.5rem 0; }
   background:var(--paper); color:var(--ink); }
 
 @media (max-width: 980px) {
-  body { font-size:17px; }
+  body { font-size:15.5px; }
   .page { grid-template-columns:1fr; gap:0; padding-top:1.5rem; }
   .pager, .colophon { margin-left:0; }
   .rail { position:static; max-height:none; order:-1; margin-bottom:1.5rem;
