@@ -1033,7 +1033,8 @@ function _ws3(::Type{T}, args...) where {T}
         Zig._load()
     end
     Zig._compiled(T) && return Jabr._cached_ws(Zig.Workspace, T, 1)
-    # Arrays the kernels never take run in Julia.
+    # Mixed element types and arrays the kernels never take run in Julia.
+    all(a -> !(a isa AbstractArray) || eltype(a) === T, args) || return nothing
     all(Zig._zig_shaped, args) || return nothing
     return Zig._not_compiled(T)
 end

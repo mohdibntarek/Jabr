@@ -56,6 +56,8 @@ end
             Jabr._SkipEltypeCheck(), Memory{Float16}(undef, 4), 0, 2, 2, 2
         )
         @test similar(H) isa Zig.ColMajorMatrix{Float16}
+        @test transpose(H) isa Zig.RowMajorMatrix{Float16}
+        @test view(H, 1:1, 1:2) isa Zig.ColMajorMatrix{Float16}
     end
     if fam === Zig && !Zig.isavailable(ComplexF64)
         @test similar(C, ComplexF64, (4, 5)) isa Matrix{ComplexF64}   # not compiled
@@ -327,8 +329,15 @@ if ZIG
             @test B.iamax(R) == 2
             R = Zig.RowMajorMatrix(T[1 NaN; 2 7])
             @test B.iamax(R) == B.iamax(T[1 NaN; 2 7]) == 4
-            # NaN wins over Inf in a per-column nrm2, as in a single scan.
+            # NaN wins over Inf in a per-column nrm2, as in a single scan;
+            # several infinities give Inf in every path.
             @test isnan(B.nrm2(Zig.RowMajorMatrix(T[Inf 1; 2 NaN])))
+            for I in (T[Inf 1; 2 Inf], T[Inf Inf; 2 1])
+                @test B.nrm2(I) ==
+                    B.nrm2(Zig.ColMajorMatrix(I)) ==
+                    B.nrm2(Zig.RowMajorMatrix(I)) ==
+                    Inf
+            end
             # Strided element selections (`n, X, incx`), across columns too.
             for X in (Zig.ColMajorMatrix(M), Zig.RowMajorMatrix(M))
                 @test Zig._blas1(Val(:asum), view(vec(X), 1:2:11)) !== Zig._NOZIG

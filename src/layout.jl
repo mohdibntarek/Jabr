@@ -735,7 +735,8 @@ function _family_defs(fam::String)
             rows::Int,
             cols::Int,
             ld::Int,
-        ) where {T,L} = LayoutMatrix{T,L}(mem, offset, rows, cols, ld)
+        ) where {T,L} =
+            LayoutMatrix{T,L}($J._SkipEltypeCheck(), mem, offset, rows, cols, ld)
         $J._family_alloc(
             ::LayoutMatrix, ::Type{S}, ::Type{L}, rows::Int, cols::Int
         ) where {S,L} =

@@ -144,6 +144,8 @@ function _vrun(x::_LayoutVecView, k::Int)
     run = room == _UNIFORM ? _UNIFORM : (room - 1) ÷ abs(t) + 1
     return (p, s * t, run, _UNIFORM)
 end
+_l1_shaped(a) = _zig_shaped(a) || _runnable(a)
+
 # Level-1 vectors `_vrun` can address (a zero stride is not a vector).
 function _runnable(x)
     x isa Union{_LayoutVec,_LayoutVecView} && return true
@@ -182,19 +184,22 @@ end
 # loaded library throws the "not compiled" error instead when the arrays are
 # ones the kernels take: the Zig backend was requested, so silently running
 # Julia would hide it.
-@inline function _eltype_of(arrays::Vararg{Any,N}) where {N}
+@inline _eltype_of(arrays::Vararg{Any,N}) where {N} = _eltype_of(_zig_shaped, arrays...)
+# `shaped(a)`: whether the kernels of the caller take `a` (level 1 also
+# takes the vectors it splits into uniformly spaced runs).
+@inline function _eltype_of(shaped::F, arrays::Vararg{Any,N}) where {F<:Function,N}
     # Fast path, inlined so the arrays are not boxed into a call.
     T = eltype(first(arrays))
     _compiled(T) && all(a -> eltype(a) === T, arrays) && return T
-    return _eltype_of_slow(arrays...)
+    return _eltype_of_slow(shaped, arrays...)
 end
-@noinline function _eltype_of_slow(arrays::Vararg{Any,N}) where {N}
+@noinline function _eltype_of_slow(shaped::F, arrays::Vararg{Any,N}) where {F,N}
     # Arguments the Zig kernels could never take run in Julia, with or
     # without a library.
     T = eltype(first(arrays))
     _abi_supported(T) || return nothing
     all(a -> eltype(a) === T, arrays) || return nothing
-    all(_zig_shaped, arrays) || return nothing
+    all(shaped, arrays) || return nothing
     if !_quick_load()
         # Without a library, Zig operands report how to build it (as their
         # Level-3 calls do; `_load` also notices a library built since);
@@ -212,7 +217,7 @@ end
 
 function _blas1(::Val{op}, args::Vararg{Any,N}) where {op,N}
     vecs = filter(a -> a isa AbstractArray, args)
-    T = _eltype_of(vecs...)
+    T = _eltype_of(_l1_shaped, vecs...)
     T === nothing && return _NOZIG
     ds = map(_vdesc, vecs)
     any(isnothing, ds) || return _z1(T, real(T), Val(op), args, vecs, ds)
