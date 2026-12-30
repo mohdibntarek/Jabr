@@ -52,6 +52,8 @@ const _MIN_THREAD_WORK = 1 << 17
 
 # `(pr, pi)` with `1/(dr + im*di) == pr - im*pi`, by Smith's ratio method so a
 # tiny or huge complex TRSM diagonal does not overflow/underflow `dr^2 + di^2`.
+# Limit: for |d| within about 2x of floatmax, `den` can still overflow (giving
+# 0), and above ~2^1022 the reciprocal is subnormal and loses precision.
 @inline function _crecip_parts(dr::R, di::R) where {R<:AbstractFloat}
     if abs(di) <= abs(dr)
         r = di / dr

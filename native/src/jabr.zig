@@ -178,6 +178,8 @@ pub inline fn fma(comptime T: type, a: T, b: T, c: T) T {
 
 /// `(pr, pi)` with `1/(dr + i*di) == pr - i*pi`, by Smith's ratio method so a
 /// tiny or huge complex TRSM diagonal does not overflow/underflow `dr^2 + di^2`.
+/// Limit: for |d| within about 2x of the largest float, `den` can still
+/// overflow (giving 0), and above ~2^1022 (f64) the reciprocal is subnormal.
 inline fn complexRecipParts(dr: anytype, di: @TypeOf(dr)) [2]@TypeOf(dr) {
     if (@abs(di) <= @abs(dr)) {
         const r = di / dr;
