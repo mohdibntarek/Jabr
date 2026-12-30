@@ -240,9 +240,7 @@ const PYTHON_TARGET_MAP = Dict(
     "blas" => "operations",
     "low-level" => "operations",
 )
-const PYTHON_SOURCE_MAP = Dict(
-    "arrays" => "matrices",
-)
+const PYTHON_SOURCE_MAP = Dict("arrays" => "matrices")
 
 function switch_target(page, lang::Symbol)
     page.lang === lang && return page.slug
@@ -856,16 +854,14 @@ function tailor_overview!(md::Markdown.MD, lang::Symbol)
     ranges = Tuple{Int,Int}[]
     for other in others
         j = findfirst(b -> named(b, other), blocks)
-        j === nothing &&
-            error("docs/index.md: expected a \"$(other)\" section heading")
+        j === nothing && error("docs/index.md: expected a \"$(other)\" section heading")
         push!(ranges, (j, section_end(j) - 1))
     end
-    for (a, b) in sort!(ranges, by=first, rev=true)
+    for (a, b) in sort!(ranges; by=first, rev=true)
         deleteat!(blocks, a:b)
     end
     i = findfirst(b -> named(b, name), blocks)
-    i === nothing &&
-        error("docs/index.md: expected a \"$(name)\" section heading")
+    i === nothing && error("docs/index.md: expected a \"$(name)\" section heading")
     c = findfirst(
         b -> header_level(b) == 2 && heading_text(b) == "Choose your language", blocks
     )

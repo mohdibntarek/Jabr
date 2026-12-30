@@ -68,7 +68,10 @@ const _RULES = Dict{String,Vector{Tuple{Union{Nothing,String},Regex}}}(
         ("string", r"(?:\"\"\"[\s\S]*?\"\"\"|'''[\s\S]*?''')"),
         ("string", r"(?:\"(?:\\.|[^\"\\])*\"|'(?:\\.|[^'\\])*')"),
         ("builtin", r"@[A-Za-z_][A-Za-z0-9_.]*"),
-        ("number", r"\b(?:0x[0-9a-fA-F_]+|0o[0-7_]+|0b[01_]+|\d[\d_]*(?:\.\d+)?(?:[eE][+-]?\d+)?[jJ]?)\b"),
+        (
+            "number",
+            r"\b(?:0x[0-9a-fA-F_]+|0o[0-7_]+|0b[01_]+|\d[\d_]*(?:\.\d+)?(?:[eE][+-]?\d+)?[jJ]?)\b",
+        ),
         ("ident", r"[A-Za-z_][A-Za-z0-9_]*"),
     ],
     "sh" => [
