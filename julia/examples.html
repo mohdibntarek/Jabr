@@ -297,17 +297,17 @@ M = [<span class="hl-number">1.0</span> <span class="hl-number">2.0</span>; <spa
 <span class="hl-keyword">if</span> <span class="hl-type">Jabr</span>.<span class="hl-type">Zig</span>.<span class="hl-fn">isavailable</span>(<span class="hl-type">Float64</span>)
     <span class="hl-type">Az</span> = <span class="hl-type">ZigColMajorMatrix</span>(A)                 <span class="hl-comment"># zero-copy: shares A's memory</span>
     <span class="hl-macro">@assert</span> <span class="hl-fn">storage</span>(<span class="hl-type">Az</span>) === <span class="hl-fn">storage</span>(A)
-    <span class="hl-macro">@assert</span> <span class="hl-type">Az</span> * B == A * B                   <span class="hl-comment"># runs on the Zig kernels</span>
-    <span class="hl-type">Jabr</span>.BLAS.<span class="hl-fn">with_backend</span>(:zig) <span class="hl-keyword">do</span>           <span class="hl-comment"># Jabr.BLAS on the Zig backend</span>
-        <span class="hl-macro">@assert</span> <span class="hl-type">Jabr</span>.BLAS.<span class="hl-fn">dot</span>(x, x) == <span class="hl-number">14.0</span>
-    <span class="hl-keyword">end</span>
+    <span class="hl-type">Bz</span> = <span class="hl-type">ZigRowMajorMatrix</span>(B)                 <span class="hl-comment"># Zig takes only Zig arrays</span>
+    <span class="hl-macro">@assert</span> <span class="hl-type">Az</span> * <span class="hl-type">Bz</span> == A * B                  <span class="hl-comment"># runs on the Zig kernels</span>
+    xz = <span class="hl-type">ZigVector</span>(x)                         <span class="hl-comment"># zero-copy Zig vector</span>
+    <span class="hl-macro">@assert</span> <span class="hl-type">Jabr</span>.BLAS.<span class="hl-fn">dot</span>(xz, xz) == <span class="hl-number">14.0</span>     <span class="hl-comment"># Jabr.BLAS on the Zig kernels</span>
     <span class="hl-keyword">if</span> <span class="hl-type">Jabr</span>.<span class="hl-type">Zig</span>.<span class="hl-fn">isavailable</span>(<span class="hl-type">Float80</span>)
         F = <span class="hl-type">ZigRowMajorMatrix</span>(<span class="hl-type">Float80</span>.([<span class="hl-number">1.0</span> <span class="hl-number">2.0</span>; <span class="hl-number">3.0</span> <span class="hl-number">4.0</span>]))
         <span class="hl-macro">@assert</span> <span class="hl-type">Float64</span>.(<span class="hl-type">Matrix</span>(F * F)) == [<span class="hl-number">7.0</span> <span class="hl-number">10.0</span>; <span class="hl-number">15.0</span> <span class="hl-number">22.0</span>]
     <span class="hl-keyword">end</span>
     <span class="hl-keyword">if</span> <span class="hl-type">Jabr</span>.<span class="hl-type">Zig</span>.<span class="hl-fn">isavailable</span>(<span class="hl-type">ComplexF64</span>)
         <span class="hl-type">Pz</span> = <span class="hl-type">ZigPackedHermitian</span>(<span class="hl-type">ComplexF64</span>[<span class="hl-number">2</span> <span class="hl-number">1</span> + im; <span class="hl-number">1</span> - im <span class="hl-number">3</span>]; uplo=:U)
-        <span class="hl-macro">@assert</span> <span class="hl-type">Pz</span> * <span class="hl-type">ComplexF64</span>[<span class="hl-number">1</span>, <span class="hl-number">0</span>] == <span class="hl-type">ComplexF64</span>[<span class="hl-number">2</span>, <span class="hl-number">1</span> - im]
+        <span class="hl-macro">@assert</span> <span class="hl-type">Pz</span> * <span class="hl-type">ZigVector</span>(<span class="hl-type">ComplexF64</span>[<span class="hl-number">1</span>, <span class="hl-number">0</span>]) == <span class="hl-type">ComplexF64</span>[<span class="hl-number">2</span>, <span class="hl-number">1</span> - im]
     <span class="hl-keyword">end</span>
     <span class="hl-fn">println</span>(<span class="hl-string">&quot;Zig examples passed.&quot;</span>)
 <span class="hl-keyword">end</span>
