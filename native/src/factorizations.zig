@@ -24,6 +24,52 @@ inline fn factIsNan(comptime R: type, x: R) bool {
     return std.math.isNan(x);
 }
 
+/// NaN test on a scalar's components (not via absVal: complex absVal uses
+/// @max/@min, which drop a NaN operand).
+inline fn factIsNanScalar(comptime T: type, x: T) bool {
+    if (@typeInfo(T) == .float) return std.math.isNan(x);
+    if (comptime @typeInfo(T) == .@"struct" and @hasField(T, "re") and @hasField(T, "im")) {
+        const R = @TypeOf(x.re);
+        if (@typeInfo(R) == .float) return std.math.isNan(x.re) or std.math.isNan(x.im);
+    }
+    return false;
+}
+
+/// Whether `1/x` would overflow (|x| below the smallest normal), so scaling
+/// must divide by `x` instead of multiplying by its reciprocal (LAPACK sfmin).
+inline fn factTiny(comptime R: type, ax: R) bool {
+    if (@typeInfo(R) != .float) return false;
+    return ax < std.math.floatMin(R);
+}
+
+/// sum |x[i]/scale|^2, dividing when 1/scale would overflow.
+fn factScaledSumSq(comptime T: type, x: [*]const T, len: usize, scale: FactorOps(T).RealScalar) FactorOps(T).RealScalar {
+    const ops = FactorOps(T);
+    const Rops = FactorOps(ops.RealScalar);
+    var ss = Rops.zero();
+    var i: usize = 0;
+    if (factTiny(ops.RealScalar, scale)) {
+        const s = ops.fromReal(scale);
+        while (i < len) : (i += 1) ss = Rops.add(ss, factAbs2(T, ops.div(x[i], s)));
+    } else {
+        const invs = ops.fromReal(Rops.div(Rops.one(), scale));
+        while (i < len) : (i += 1) ss = Rops.add(ss, factAbs2(T, ops.mul(x[i], invs)));
+    }
+    return ss;
+}
+
+/// x[0..len] /= d, multiplying by 1/d unless that reciprocal would overflow
+/// (LAPACK xGETF2's sfmin guard).
+fn factScaleByInv(comptime T: type, x: [*]T, d: T, len: usize) void {
+    const ops = FactorOps(T);
+    if (factTiny(ops.RealScalar, factAbsMax(T, d))) {
+        var i: usize = 0;
+        while (i < len) : (i += 1) x[i] = ops.div(x[i], d);
+    } else {
+        factScale(T, x, ops.div(ops.one(), d), len);
+    }
+}
+
 inline fn factAbs1(comptime T: type, x: T) FactorOps(T).RealScalar {
     if (T == jabr.ComplexF64 or T == jabr.ComplexF32) return @abs(x.re) + @abs(x.im);
     if (@typeInfo(T) == .float) return @abs(x);
@@ -103,6 +149,14 @@ fn symRead(comptime T: type, a: jabr.Blas3(T).MatRef, i: usize, j: usize, upper:
     }
     if (i == j and herm) v = ops.realScalar(v);
     return v;
+}
+
+/// The input's leading dimension must cover its inner extent (as the BLAS-3
+/// entry points' `checkLd` requires); otherwise columns/rows overlap.
+fn checkInputLd(comptime T: type, a: jabr.Blas3(T).MatRef) jabr.Error!void {
+    if (a.rows == 0 or a.cols == 0) return;
+    const inner = if (a.layout == .col_major) a.rows else a.cols;
+    if (a.ld < inner) return error.DimensionMismatch;
 }
 
 fn checkColMajorSquare(comptime T: type, m: jabr.Blas3(T).MatMut, n: usize) jabr.Error!void {
@@ -553,6 +607,12 @@ pub fn choleskyFactor(
 ) jabr.Error!void {
     info.* = 0;
     try checkThreads(T, ws, threads);
+    try checkInputLd(T, a);
+    // Cholesky needs a Hermitian matrix; a complex symmetric one has no
+    // real positive pivots to take square roots of.
+    if (comptime FactorOps(T).RealScalar != T) {
+        if (!herm) return error.InvalidArgument;
+    }
     if (a.rows != a.cols) return error.DimensionMismatch;
     const n = a.rows;
     try checkColMajorSquare(T, l_out, n);
@@ -673,8 +733,7 @@ fn luBase(
         }
         const len = m - j - 1;
         if (len > 0) {
-            const invp = ops.div(ops.one(), colj[row0]);
-            factScale(T, colj + row0 + 1, invp, len);
+            factScaleByInv(T, colj + row0 + 1, colj[row0], len);
             var cc = j + 1;
             while (cc < mn) : (cc += 1) {
                 const colc = p + (c0 + cc) * ld;
@@ -740,6 +799,7 @@ pub fn luFactor(
     const Rops = FactorOps(ops.RealScalar);
     info.* = 0;
     try checkThreads(T, ws, threads);
+    try checkInputLd(T, a);
     const m = a.rows;
     const n = a.cols;
     if (out.rows != m or out.cols != n or out.layout != .col_major or out.ld < m) return error.InvalidArgument;
@@ -792,8 +852,7 @@ pub fn luFactor(
                 while (i < m) : (i += 1) p[i + k * ld] = ops.zero();
                 continue;
             }
-            const invp = ops.div(ops.one(), pivval);
-            if (k + 1 < m) factScale(T, p + (k + 1) + k * ld, invp, m - k - 1);
+            if (k + 1 < m) factScaleByInv(T, p + (k + 1) + k * ld, pivval, m - k - 1);
             var c = k + 1;
             while (c < j2) : (c += 1) {
                 const ukc = p[k + c * ld];
@@ -969,16 +1028,12 @@ fn householderColFast(comptime T: type, x: [*]T, len: usize) struct { sigma: T, 
         if (Rops.gtReal(av, scale)) scale = av;
     }
     if (Rops.isZero(scale)) {
-        x[0] = ops.zero();
-        return .{ .sigma = ops.zero(), .tau = ops.zero() };
+        // No reflection (tau = 0); keep the diagonal as LAPACK xLARFG does
+        // (beta = alpha), so a NaN (which never raises `scale`) survives
+        // into R instead of being replaced by 0.
+        return .{ .sigma = x[0], .tau = ops.zero() };
     }
-    const invs = ops.fromReal(Rops.div(Rops.one(), scale));
-    var ss = Rops.zero();
-    i = 0;
-    while (i < len) : (i += 1) {
-        const v = ops.mul(x[i], invs);
-        ss = Rops.add(ss, factAbs2(T, v));
-    }
+    const ss = factScaledSumSq(T, x, len, scale);
     const nrm = Rops.mul(scale, Rops.sqrtVal(ss));
     const alpha = x[0];
     const aabs = ops.absVal(alpha);
@@ -988,11 +1043,7 @@ fn householderColFast(comptime T: type, x: [*]T, len: usize) struct { sigma: T, 
         ops.neg(ops.mul(ops.div(alpha, ops.fromReal(aabs)), ops.fromReal(nrm)));
     const beta = ops.sub(alpha, sigma);
     x[0] = ops.one();
-    if (len > 1) {
-        const invb = ops.div(ops.one(), beta);
-        var k: usize = 1;
-        while (k < len) : (k += 1) x[k] = ops.mul(x[k], invb);
-    }
+    if (len > 1) factScaleByInv(T, x + 1, beta, len - 1);
     var vv = Rops.one();
     i = 1;
     while (i < len) : (i += 1) vv = Rops.add(vv, factAbs2(T, x[i]));
@@ -1130,7 +1181,9 @@ inline fn isZeroT(comptime T: type, x: T) bool {
     return FactorOps(T).isZero(x);
 }
 
-fn factColNorm2Real(comptime R: type, x: [*]const R, len: usize) R {
+/// Unsquared scaled 2-norm of a contiguous real vector (vectorized).
+/// Squaring would overflow/underflow far earlier (LAPACK xGEQP3/xLAQPS).
+fn factColNormReal(comptime R: type, x: [*]const R, len: usize) R {
     const VW = comptime factVW(R);
     const V = @Vector(VW, R);
     var scale: R = 0;
@@ -1145,6 +1198,18 @@ fn factColNorm2Real(comptime R: type, x: [*]const R, len: usize) R {
         if (a > scale) scale = a;
     }
     if (scale == 0) return 0;
+    // An Inf entry: Inf/Inf would make the norm NaN and hide the column.
+    if (std.math.isInf(scale)) return scale;
+    var ss: R = 0;
+    if (factTiny(R, scale)) {
+        // 1/scale overflows for a subnormal scale: divide instead.
+        i = 0;
+        while (i < len) : (i += 1) {
+            const v = x[i] / scale;
+            ss += v * v;
+        }
+        return scale * @sqrt(ss);
+    }
     const invs: R = @as(R, 1) / scale;
     const iv: V = @splat(invs);
     var acc: V = @splat(@as(R, 0));
@@ -1154,26 +1219,28 @@ fn factColNorm2Real(comptime R: type, x: [*]const R, len: usize) R {
         const vx = p.* * iv;
         acc = @mulAdd(V, vx, vx, acc);
     }
-    var ss: R = @reduce(.Add, acc);
+    ss = @reduce(.Add, acc);
     while (i < len) : (i += 1) {
         const v = x[i] * invs;
         ss += v * v;
     }
-    return (scale * scale) * ss;
+    return scale * @sqrt(ss);
 }
 
-fn factColNorm2(comptime T: type, base: [*]const T, ld: usize, row: usize, nrows: usize, col: usize) FactorOps(T).RealScalar {
+/// Scaled 2-norm of a column segment.  The unsquared norm is kept (as in
+/// LAPACK xGEQP3/xLAQPS): squaring would overflow/underflow far earlier.
+fn factColNorm(comptime T: type, base: [*]const T, ld: usize, row: usize, nrows: usize, col: usize) FactorOps(T).RealScalar {
     const ops = FactorOps(T);
     const R = ops.RealScalar;
     const Rops = FactorOps(R);
     const x = base + row + col * ld;
     if (T == f32 or T == f64) {
         const xr: [*]const R = @ptrCast(x);
-        return factColNorm2Real(R, xr, nrows);
+        return factColNormReal(R, xr, nrows);
     }
     if (T == jabr.ComplexF32 or T == jabr.ComplexF64) {
         const xr: [*]const R = @ptrCast(x);
-        return factColNorm2Real(R, xr, 2 * nrows);
+        return factColNormReal(R, xr, 2 * nrows);
     }
     var scale = Rops.zero();
     var i: usize = 0;
@@ -1182,14 +1249,12 @@ fn factColNorm2(comptime T: type, base: [*]const T, ld: usize, row: usize, nrows
         if (Rops.gtReal(av, scale)) scale = av;
     }
     if (Rops.isZero(scale)) return Rops.zero();
-    const invs = ops.fromReal(Rops.div(Rops.one(), scale));
-    var ss = Rops.zero();
-    i = 0;
-    while (i < nrows) : (i += 1) {
-        const v = ops.mul(x[i], invs);
-        ss = Rops.add(ss, factAbs2(T, v));
+    // An Inf entry: Inf/Inf would make the norm NaN and hide the column.
+    if (comptime @typeInfo(ops.RealScalar) == .float) {
+        if (std.math.isInf(scale)) return scale;
     }
-    return Rops.mul(Rops.mul(scale, scale), ss);
+    const ss = factScaledSumSq(T, x, nrows, scale);
+    return Rops.mul(scale, Rops.sqrtVal(ss));
 }
 
 fn factSwapCols(comptime T: type, base: [*]T, ld: usize, m: usize, c1: usize, c2: usize) void {
@@ -1272,7 +1337,7 @@ fn qrPivotedFast(
 
     ii = 0;
     while (ii < n) : (ii += 1) {
-        const v = factColNorm2(T, base, ld, 0, m, ii);
+        const v = factColNorm(T, base, ld, 0, m, ii);
         norms[ii] = v;
         orig[ii] = v;
     }
@@ -1431,15 +1496,21 @@ fn qrPivotedFast(
                     const acc = rowacc[li - k - 1];
                     aptr[0] = acc;
                     if (!Rops.isZero(norms[cg])) {
-                        const snn = Rops.sub(norms[cg], factAbs2(T, acc));
-                        if (Rops.leReal(snn, Rops.zero()) or
-                            (Rops.gtReal(orig[cg], Rops.zero()) and
-                                Rops.leReal(snn, Rops.mul(orig[cg], tol))))
-                        {
+                        // LAPACK xLAQPS downdate on unsquared norms: the
+                        // column is "lost" (recomputed) once cancellation
+                        // would leave less than sqrt(eps) of its last
+                        // computed norm squared.
+                        const vn1 = norms[cg];
+                        const r = Rops.div(ops.absVal(acc), vn1);
+                        var temp = Rops.mul(Rops.add(Rops.one(), r), Rops.sub(Rops.one(), r));
+                        if (Rops.leReal(temp, Rops.zero())) temp = Rops.zero();
+                        const q = Rops.div(vn1, orig[cg]);
+                        const temp2 = Rops.mul(temp, Rops.mul(q, q));
+                        if (Rops.leReal(temp2, tol)) {
                             lost_link[cg] = lost_head;
                             lost_head = cg;
                         } else {
-                            norms[cg] = snn;
+                            norms[cg] = Rops.mul(vn1, Rops.sqrtVal(temp));
                         }
                     }
                 }
@@ -1459,7 +1530,7 @@ fn qrPivotedFast(
         while (lost_head != NONE) {
             const ci = lost_head;
             lost_head = lost_link[ci];
-            const v = factColNorm2(T, base, ld, kend, m - kend, ci);
+            const v = factColNorm(T, base, ld, kend, m - kend, ci);
             norms[ci] = v;
             orig[ci] = v;
         }
@@ -1578,6 +1649,7 @@ pub fn qrFactor(
 ) jabr.Error!void {
     info.* = 0;
     try checkThreads(T, ws, threads);
+    try checkInputLd(T, a);
     const m = a.rows;
     const n = a.cols;
     if (out.rows != m or out.cols != n or out.layout != .col_major or out.ld < m) return error.InvalidArgument;
@@ -1619,6 +1691,7 @@ fn ldltUnpivoted(
     const ld = Lout.ld;
     const lp = Lout.ptr;
     const dp = Dout.ptr;
+    const ldD = Dout.ld;
     @memset(Dout.ptr[0..colMajorSpan(n, n, Dout.ld)], ops.zero());
     if (n > 0) {
         const acol = a.layout == .col_major;
@@ -1643,14 +1716,15 @@ fn ldltUnpivoted(
             while (q < k) : (q += 1) {
                 const kq = lp[k + q * ld];
                 const kq_adj = if (herm) ops.conj(kq) else kq;
-                d = ops.sub(d, ops.mul(ops.mul(kq, dp[q + q * ld]), kq_adj));
+                d = ops.sub(d, ops.mul(ops.mul(kq, dp[q + q * ldD]), kq_adj));
             }
             if (herm) d = ops.realScalar(d);
-            if (ops.isZero(d)) {
+            // NaN pivots are singular on every path (as in Bunch-Kaufman).
+            if (ops.isZero(d) or factIsNanScalar(T, d)) {
                 if (info.* == 0) info.* = k + 1;
                 if (check) return error.Singular;
             }
-            dp[k + k * ld] = d;
+            dp[k + k * ldD] = d;
             if (k + 1 < j2) {
                 var i = k + 1;
                 while (i < j2) : (i += 1) {
@@ -1659,7 +1733,7 @@ fn ldltUnpivoted(
                     while (q < k) : (q += 1) {
                         const kq = lp[k + q * ld];
                         const kq_adj = if (herm) ops.conj(kq) else kq;
-                        s = ops.sub(s, ops.mul(ops.mul(lp[i + q * ld], dp[q + q * ld]), kq_adj));
+                        s = ops.sub(s, ops.mul(ops.mul(lp[i + q * ld], dp[q + q * ldD]), kq_adj));
                     }
                     lp[i + k * ld] = if (ops.isZero(d)) ops.zero() else ops.div(s, d);
                 }
@@ -1675,11 +1749,14 @@ fn ldltUnpivoted(
             defer ws.allocator.free(W);
             var c: usize = 0;
             while (c < jb) : (c += 1) {
-                const dk = dp[(j0 + c) + (j0 + c) * ld];
-                const invd = if (ops.isZero(dk)) ops.zero() else ops.div(ops.one(), dk);
+                const dk = dp[(j0 + c) + (j0 + c) * ldD];
+                // Divide when 1/dk would overflow (subnormal pivot).
+                const tiny = factTiny(ops.RealScalar, factAbsMax(T, dk));
+                const invd = if (ops.isZero(dk) or tiny) ops.zero() else ops.div(ops.one(), dk);
                 var r: usize = 0;
                 while (r < rem) : (r += 1) {
-                    const v = ops.mul(lp[(j2 + r) + (j0 + c) * ld], invd);
+                    const x = lp[(j2 + r) + (j0 + c) * ld];
+                    const v = if (tiny and !ops.isZero(dk)) ops.div(x, dk) else ops.mul(x, invd);
                     lp[(j2 + r) + (j0 + c) * ld] = v;
                     W[r + c * rem] = ops.mul(lp[(j2 + r) + (j0 + c) * ld], dk);
                 }
@@ -1710,7 +1787,7 @@ fn ldltUnpivoted(
     while (i < n) : (i += 1) {
         var c: usize = 0;
         while (c < n) : (c += 1) {
-            if (i != c) dp[i + c * ld] = ops.zero();
+            if (i != c) dp[i + c * ldD] = ops.zero();
         }
     }
 }
@@ -2207,12 +2284,7 @@ fn ldasyfLower(
                     var d = lp[(k0 + k) + (k0 + k) * ld];
                     if (herm) d = ops.realScalar(d);
                     if (!ops.isZero(d)) {
-                        const invd = ops.div(ops.one(), d);
-                        i = k + 1;
-                        while (i < nsub) : (i += 1) {
-                            lp[(k0 + i) + (k0 + k) * ld] =
-                                ops.mul(lp[(k0 + i) + (k0 + k) * ld], invd);
-                        }
+                        factScaleByInv(T, lp + (k0 + k + 1) + (k0 + k) * ld, d, nsub - k - 1);
                     }
                     if (herm) {
                         i = k + 1;
@@ -2560,7 +2632,9 @@ fn ldltPivoted(
             }
         }
         var need2 = false;
-        if (r != 0 and Rops.ltReal(absakk, Rops.mul(alpha, rmax))) {
+        // A NaN diagonal takes the 1x1 path below, which flags it singular
+        // (complex absVal can hide the NaN and look like a small pivot).
+        if (r != 0 and !factIsNanScalar(T, xkk) and Rops.ltReal(absakk, Rops.mul(alpha, rmax))) {
             var rowmax = Rops.zero();
             i = k + 1;
             while (i < n) : (i += 1) {
@@ -2592,7 +2666,8 @@ fn ldltPivoted(
         if (!need2) {
             var d = symGet(T, Lp, ldL, k, k, herm);
             if (herm) d = ops.realScalar(d);
-            if (ops.isZero(d)) {
+            // A NaN pivot is singular too (LAPACK xSYTF2), as in the blocked path.
+            if (ops.isZero(d) or factIsNanScalar(T, d)) {
                 if (info.* == 0) info.* = k + 1;
                 if (check) {
                     return error.Singular;
@@ -2606,7 +2681,7 @@ fn ldltPivoted(
             }
             Dp[k + k * ldD] = d;
             if (k + 1 < n) {
-                factScale(T, colk + k + 1, ops.div(ops.one(), d), n - k - 1);
+                factScaleByInv(T, colk + k + 1, d, n - k - 1);
                 var j = k + 1;
                 while (j < n) : (j += 1) {
                     const lj = colk[j];
@@ -2637,12 +2712,21 @@ fn ldltPivoted(
             var cc = symGet(T, Lp, ldL, k + 1, k + 1, herm);
             if (herm) cc = ops.realScalar(cc);
             const bbar = if (herm) ops.conj(bb) else bb;
-            const det = ops.sub(ops.mul(aa, cc), ops.mul(bb, bbar));
-            if (ops.isZero(det)) {
+            // Solve [l1 l2] * [aa bbar; bb cc] = [xi yi] in LAPACK xSYTF2's
+            // scaled form (never forming det = aa*cc - |bb|^2, whose square
+            // of bb over/underflows): with p = aa/bb, q = cc/bbar and
+            // t = 1/(p*q - 1),  l1 = t*(q*xi/bb - yi/bbar) and
+            // l2 = t*(p*yi/bbar - xi/bb).
+            const bzero = ops.isZero(bb);
+            const pp = if (bzero) ops.zero() else ops.div(aa, bb);
+            const qq = if (bzero) ops.zero() else ops.div(cc, bbar);
+            const tden = ops.sub(ops.mul(pp, qq), ops.one());
+            const det0 = if (bzero) ops.mul(aa, cc) else tden;
+            if (ops.isZero(det0)) {
                 if (info.* == 0) info.* = k + 1;
                 if (check) return error.Singular;
             }
-            const invdet = if (ops.isZero(det)) ops.zero() else ops.div(ops.one(), det);
+            const tt = if (ops.isZero(det0)) ops.zero() else ops.div(ops.one(), tden);
             Dp[k + k * ldD] = aa;
             Dp[(k + 1) + (k + 1) * ldD] = cc;
             Dp[(k + 1) + k * ldD] = bb;
@@ -2655,8 +2739,16 @@ fn ldltPivoted(
                 while (i < n) : (i += 1) {
                     const xi = colk[i];
                     const yi = colk1[i];
-                    const l1 = ops.mul(ops.sub(ops.mul(cc, xi), ops.mul(bb, yi)), invdet);
-                    const l2 = ops.mul(ops.sub(ops.mul(aa, yi), ops.mul(bbar, xi)), invdet);
+                    var l1 = ops.zero();
+                    var l2 = ops.zero();
+                    if (bzero) {
+                        // Diagonal 2x2 block (only reachable via singular input).
+                        if (!ops.isZero(aa)) l1 = ops.div(xi, aa);
+                        if (!ops.isZero(cc)) l2 = ops.div(yi, cc);
+                    } else if (!ops.isZero(det0)) {
+                        l1 = ops.mul(tt, ops.sub(ops.div(ops.mul(qq, xi), bb), ops.div(yi, bbar)));
+                        l2 = ops.mul(tt, ops.sub(ops.div(ops.mul(pp, yi), bbar), ops.div(xi, bb)));
+                    }
                     colk[i] = l1;
                     colk1[i] = l2;
                     w1[idx] = ops.add(ops.mul(l1, aa), ops.mul(l2, bb));
@@ -2702,6 +2794,7 @@ pub fn ldltFactor(
 ) jabr.Error!void {
     info.* = 0;
     try checkThreads(T, ws, threads);
+    try checkInputLd(T, a);
     if (a.rows != a.cols) return error.DimensionMismatch;
     const n = a.rows;
     try checkColMajorSquare(T, Lout, n);
@@ -2995,4 +3088,128 @@ test "dense factorization: complex hermitian and row-major inputs" {
     try choleskyFactor(T, &ws, .{ .ptr = &Arow, .rows = n, .cols = n, .ld = n, .layout = .row_major }, .{ .ptr = &L, .rows = n, .cols = n, .ld = n, .layout = .col_major }, true, true, true, 1, &info);
     try testing.expectEqual(@as(usize, 0), info);
     try testing.expect(L[0 + 0 * n].re > 0);
+}
+
+test "dense factorization: unpivoted ldlt indexes D with its own leading dimension" {
+    const B = jabr.Blas3(f64);
+    var ws = try B.Workspace.init(testing.allocator, testing.io, 1);
+    defer ws.deinit();
+    const n = 5;
+    var A: [n * n]f64 = undefined;
+    var i: usize = 0;
+    while (i < n) : (i += 1) {
+        var j: usize = 0;
+        while (j < n) : (j += 1) {
+            A[i + j * n] = if (i == j) 10.0 else 1.0 / @as(f64, @floatFromInt(i + j + 1));
+        }
+    }
+    const aref = B.MatRef{ .ptr = &A, .rows = n, .cols = n, .ld = n, .layout = .col_major };
+    // L has ld = 2n while D is tight (ld = n) with a guard tail after it.
+    var L: [2 * n * n]f64 = undefined;
+    var D: [n * n + 8]f64 = @splat(-7.0);
+    const lmut = B.MatMut{ .ptr = &L, .rows = n, .cols = n, .ld = 2 * n, .layout = .col_major };
+    const dmut = B.MatMut{ .ptr = &D, .rows = n, .cols = n, .ld = n, .layout = .col_major };
+    var perm: [n]usize = undefined;
+    var block2: [n]u8 = undefined;
+    var info: usize = 0;
+    try ldltFactor(f64, .zero, &ws, aref, lmut, dmut, &perm, &block2, false, false, false, true, 1, &info);
+    try testing.expectEqual(@as(usize, 0), info);
+    for (D[n * n ..]) |g| try testing.expectEqual(@as(f64, -7.0), g);
+    // Reconstruct A = L D L^T.
+    i = 0;
+    while (i < n) : (i += 1) {
+        var j: usize = 0;
+        while (j < n) : (j += 1) {
+            var s: f64 = 0;
+            var q: usize = 0;
+            while (q < n) : (q += 1) s += L[i + q * 2 * n] * D[q + q * n] * L[j + q * 2 * n];
+            try testing.expectApproxEqAbs(A[i + j * n], s, 1e-12);
+        }
+    }
+}
+
+test "dense factorization: complex symmetric cholesky is rejected" {
+    const T = jabr.ComplexF64;
+    const B = jabr.Blas3(T);
+    var ws = try B.Workspace.init(testing.allocator, testing.io, 1);
+    defer ws.deinit();
+    var A: [4]T = .{ .{ .re = 4, .im = 1 }, .{ .re = 1, .im = 1 }, .{ .re = 1, .im = 1 }, .{ .re = 4, .im = -1 } };
+    var L: [4]T = undefined;
+    const aref = B.MatRef{ .ptr = &A, .rows = 2, .cols = 2, .ld = 2, .layout = .col_major };
+    const lmut = B.MatMut{ .ptr = &L, .rows = 2, .cols = 2, .ld = 2, .layout = .col_major };
+    var info: usize = 0;
+    try testing.expectError(error.InvalidArgument, choleskyFactor(T, &ws, aref, lmut, false, false, true, 1, &info));
+    try choleskyFactor(T, &ws, aref, lmut, false, true, true, 1, &info);
+}
+
+test "dense factorization: input and output leading dimensions may differ" {
+    const B = jabr.Blas3(f64);
+    var ws = try B.Workspace.init(testing.allocator, testing.io, 1);
+    defer ws.deinit();
+    const n = 4;
+    var base: [n * n]f64 = undefined;
+    var i: usize = 0;
+    while (i < n) : (i += 1) {
+        var j: usize = 0;
+        while (j < n) : (j += 1) base[i + j * n] = if (i == j) 8.0 else 1.0 / @as(f64, @floatFromInt(i + j + 1));
+    }
+    // (a.ld, L.ld) in both directions, col-major lower (the contiguous copy).
+    const lds = [_][2]usize{ .{ 2 * n, n }, .{ n, 2 * n } };
+    for (lds) |pair| {
+        const lda = pair[0];
+        const ldl = pair[1];
+        var A: [2 * n * n]f64 = @splat(std.math.nan(f64));
+        var c: usize = 0;
+        while (c < n) : (c += 1) {
+            var r: usize = 0;
+            while (r < n) : (r += 1) A[r + c * lda] = base[r + c * n];
+        }
+        const aref = B.MatRef{ .ptr = &A, .rows = n, .cols = n, .ld = lda, .layout = .col_major };
+        var L: [2 * n * n + 8]f64 = @splat(-7.0);
+        const lmut = B.MatMut{ .ptr = &L, .rows = n, .cols = n, .ld = ldl, .layout = .col_major };
+        var info: usize = 0;
+        try choleskyFactor(f64, &ws, aref, lmut, false, false, true, 1, &info);
+        try testing.expectEqual(@as(usize, 0), info);
+        for (L[(n - 1) * ldl + n ..]) |g| try testing.expectEqual(@as(f64, -7.0), g);
+        i = 0;
+        while (i < n) : (i += 1) {
+            var j: usize = 0;
+            while (j < n) : (j += 1) {
+                var s: f64 = 0;
+                var q: usize = 0;
+                while (q <= @min(i, j)) : (q += 1) s += L[i + q * ldl] * L[j + q * ldl];
+                try testing.expectApproxEqAbs(base[i + j * n], s, 1e-12);
+            }
+        }
+        // Bunch-Kaufman LDLT (pivoted, blocked path for f64).
+        var Lb: [2 * n * n]f64 = undefined;
+        var D: [n * n]f64 = undefined;
+        const lbmut = B.MatMut{ .ptr = &Lb, .rows = n, .cols = n, .ld = ldl, .layout = .col_major };
+        const dmut = B.MatMut{ .ptr = &D, .rows = n, .cols = n, .ld = n, .layout = .col_major };
+        var perm: [n]usize = undefined;
+        var block2: [n]u8 = undefined;
+        try ldltFactor(f64, .zero, &ws, aref, lbmut, dmut, &perm, &block2, false, false, true, true, 1, &info);
+        try testing.expectEqual(@as(usize, 0), info);
+        // A[p,p] = L D L^T.
+        i = 0;
+        while (i < n) : (i += 1) {
+            var j: usize = 0;
+            while (j < n) : (j += 1) {
+                var s: f64 = 0;
+                var q: usize = 0;
+                while (q < n) : (q += 1) {
+                    var r: usize = 0;
+                    while (r < n) : (r += 1) s += Lb[i + q * ldl] * D[q + r * n] * Lb[j + r * ldl];
+                }
+                try testing.expectApproxEqAbs(base[perm[i] + perm[j] * n], s, 1e-12);
+            }
+        }
+    }
+    // An input leading dimension smaller than the column height is rejected.
+    var out: [n * n]f64 = undefined;
+    var piv: [n]usize = undefined;
+    var info: usize = 0;
+    const bad = B.MatRef{ .ptr = &base, .rows = n, .cols = n, .ld = 1, .layout = .col_major };
+    const omut = B.MatMut{ .ptr = &out, .rows = n, .cols = n, .ld = n, .layout = .col_major };
+    try testing.expectError(error.DimensionMismatch, luFactor(f64, .zero, &ws, bad, omut, &piv, true, 1, &info));
 }

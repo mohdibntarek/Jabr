@@ -9,6 +9,7 @@
 module TestJabrFactorizations
 
 using Test, Jabr
+import LinearAlgebra
 using Jabr: Julia, Zig
 
 const ZIG = Zig.isavailable()
@@ -352,6 +353,170 @@ end
         @test isapprox(H * (hermitian(H) \ b), b; rtol=tol*200, atol=tol*200)
         Hs = Matrix(symmetric(H))
         @test isapprox(Hs * (symmetric(H) \ b), b; rtol=tol*200, atol=tol*200)
+    end
+end
+
+@testset "Review regressions ($fam)" for fam in FAMILIES
+    # Cholesky reports the global failing pivot (not one relative to the
+    # trailing half of a recursive panel).
+    X = fact_data(Float64, 40, 40, 1.0)
+    S = X * X' + 40 * eye_like(Float64, 40)
+    S[35, 35] = -1e6
+    @test Jabr.cholesky(wrap(fam, S); check=false).info == 35
+    @test_throws Jabr.PosDefException(35) Jabr.cholesky(wrap(fam, S))
+    # Inputs that are not layout matrices or `Matrix` (here a SubArray) use
+    # the generic copy, which must fill the lower triangle.
+    A = fact_data(Float64, 5, 5, 2.0)
+    A = A * A' + 5 * eye_like(Float64, 5)
+    C = Jabr.cholesky(view(A, 1:3, 1:3))
+    @test Matrix(C.L) * Matrix(C.L)' ≈ A[1:3, 1:3]
+    Ld = Jabr.ldlt(view(A, 1:4, 1:4))
+    @test isapprox(Ld \ ones(4), A[1:4, 1:4] \ ones(4); rtol=1e-10)
+    # Complex symmetric (non-Hermitian) input has no Cholesky factor.
+    Z = fact_data(ComplexF64, 4, 4, 3.0)
+    Z = Z + transpose(Z) + 8 * eye_like(ComplexF64, 4)
+    @test_throws ArgumentError Jabr.cholesky(Jabr.symmetric(wrap(fam, Z)))
+    # conj(symmetric) / conj(hermitian) solves see the conjugated matrix.
+    b = fact_data(ComplexF64, 4, 1, 6.0)[:]
+    x = Jabr.conjview(Jabr.symmetric(wrap(fam, Z))) \ b
+    @test conj(Z) * Vector(x) ≈ b
+    H = fact_data(ComplexF64, 4, 4, 7.0)
+    H = H + H' + 8 * eye_like(ComplexF64, 4)
+    x = Jabr.conjview(Jabr.hermitian(wrap(fam, H))) \ b
+    @test conj(H) * Vector(x) ≈ b
+    # logdet/logabsdet do not overflow when det does.
+    E = 1000 * eye_like(Float64, 400)
+    @test Jabr.logdet(Jabr.cholesky(wrap(fam, E))) ≈ 400 * log(1000)
+    la, sg = Jabr.logabsdet(Jabr.lu(wrap(fam, -E)))
+    @test la ≈ 400 * log(1000) && sg == 1
+    la, sg = Jabr.logabsdet(Jabr.ldlt(wrap(fam, -E[1:301, 1:301])))
+    @test la ≈ 301 * log(1000) && sg == -1
+    # A complex symmetric view promoted by the RHS eltype stays symmetric
+    # (not read as Hermitian).
+    Zs = ComplexF32.(Z)
+    bp = ComplexF64.(b)
+    Vs = Jabr.symmetric(wrap(fam, Zs))
+    @test ComplexF64.(Zs) * Vector(Vs \ bp) ≈ bp
+    @test ComplexF64.(Zs) * Jabr.ldiv!(Vs, copy(bp)) ≈ bp
+    # Cholesky logdet is real for Hermitian input.
+    @test Jabr.logdet(Jabr.cholesky(wrap(fam, H))) isa Float64
+    # In-place solves: a wide LQ solution cannot fit in B; a tall QR
+    # least-squares solution fills B's leading rows.
+    @test_throws DimensionMismatch Jabr.ldiv!(Jabr.lq(wrap(fam, fact_data(Float64, 2, 4))), ones(2))
+    Tq = fact_data(Float64, 5, 3, 8.0)
+    xq = Jabr.ldiv!(Jabr.qr(wrap(fam, Tq)), ones(5))
+    @test xq[1:3] ≈ Jabr.qr(wrap(fam, Tq)) \ ones(5)
+    # Pivoted QR keeps unsquared column norms, so huge/tiny columns still
+    # pivot correctly; LU/QR scaling survives subnormal pivots/columns.
+    for (T, sc) in ((Float64, 1e160), (Float64, 1e-165), (Float32, 1f-23), (Float32, 1f20))
+        Fp = Jabr.qr(wrap(fam, T[sc 0; 0 2sc]); pivot=true)
+        @test Fp.p == [2, 1]
+        @test abs(Fp.R[1, 1]) ≈ 2sc && abs(Fp.R[2, 2]) ≈ sc
+    end
+    @test Jabr.lu(wrap(fam, reshape([1e-309, 5e-310], 2, 1))).L[2, 1] ≈ 0.5
+    Rs = Jabr.qr(wrap(fam, reshape([1e-310, 0.0], 2, 1))).R[1, 1]
+    @test isfinite(Rs) && abs(Rs) ≈ 1e-310
+    # A NaN diagonal is a singular Bunch-Kaufman / Cholesky pivot (it used
+    # to fall through to a 2x2 pivot past the last column).
+    for n in (1, 2, 3, 70)
+        An = eye_like(Float64, n); An[n, n] = NaN
+        @test Jabr.ldlt(wrap(fam, An); check=false).info != 0
+    end
+    An = 4 * eye_like(Float64, 3); An[2, 2] = NaN
+    @test Jabr.cholesky(wrap(fam, An); check=false).info == 2
+    # Non-blocked Bunch-Kaufman types flag NaN pivots too; subnormal 1x1
+    # pivots divide instead of overflowing 1/d (pivoted, blocked and
+    # unpivoted paths).
+    An16 = Float16[NaN 1; 1 1]
+    @test Jabr.ldlt(wrap(fam, An16); check=false).info == 1
+    @test Jabr.ldlt(wrap(fam, An16); pivot=false, check=false).info == 1
+    # Complex NaN pivots (complex absVal can hide a NaN) on every LDLT path.
+    for Tc in (ComplexF16, ComplexF32, ComplexF64), piv in (true, false)
+        Ac = Tc[NaN 1; 1 1]
+        @test Jabr.ldlt(Jabr.hermitian(wrap(fam, Ac)); pivot=piv, check=false).info == 1
+        @test_throws Jabr.SingularException Jabr.ldlt(Jabr.hermitian(wrap(fam, Ac)); pivot=piv)
+    end
+    # QR keeps a NaN diagonal in R (it used to become 0 with tau = 0).
+    for Tq in (Float64, ComplexF64), piv in (false, true)
+        Rq = Matrix(Jabr.qr(wrap(fam, Tq[NaN 1; 0 1]); pivot=piv).R)
+        @test any(isnan, Rq)
+    end
+    # Integer matrices (Julia family only; Zig matrices are float-only)
+    # solve in floating point (no InexactError).
+    if fam === Julia
+        @test wrap(fam, [3 1; 1 2]) \ [1, 4] ≈ [-0.4, 2.2]
+        @test Jabr.symmetric(wrap(fam, [3 1; 1 2])) \ [1, 4] ≈ [-0.4, 2.2]
+    end
+    # An Inf column has an Inf (not NaN) norm, so pivoted QR picks it first.
+    Ai = fact_data(Float64, 3, 3, 1.0); Ai[1, 2] = Inf
+    @test Jabr.qr(wrap(fam, Ai); pivot=true).p[1] == 2
+    # Hermitian LDLT determinants with 2x2 blocks are exactly real.
+    Hd = ComplexF64[0 2+1im 0; 2-1im 0 1; 0 1 3]
+    dsg = Jabr.logabsdet(Jabr.ldlt(Jabr.hermitian(wrap(fam, Hd))))[2]
+    @test imag(dsg) == 0 && real(dsg) == -1
+    # Generic (Float16) LU divides by a subnormal pivot instead of inv().
+    Fl = Jabr.lu(wrap(fam, Float16[1e-6 1; 5e-7 1]))
+    @test all(isfinite, Matrix(Fl.L)) && all(isfinite, Matrix(Fl.U))
+    @test Float64.(Matrix(Fl.L)) * Float64.(Matrix(Fl.U)) ≈ Float64.(Float16[1e-6 1; 5e-7 1])[Fl.p, :] rtol = 1e-2
+    # logabsdet of 2x2 Bunch-Kaufman blocks does not square b.
+    for bb in (1e200, 1e-200)
+        la, sg = Jabr.logabsdet(Jabr.ldlt(wrap(fam, [0.0 bb 0; bb 0 0; 0 0 1.0])))
+        @test la ≈ 2 * log(bb) && sg == -1
+    end
+    # 2x2 Bunch-Kaufman pivots use the scaled formula: in Float16 the
+    # naive det = a*c - |b|^2 under/overflows for |b| < 0.004 or > 256.
+    for sc in (1.0, 1e5)  # off-diagonals ~0.003 and ~300; all finite in Float16
+        A2 = Float16.([0 0.003 0.001; 0.003 0 0.001; 0.001 0.001 0.5] .* sc)
+        F2 = Jabr.ldlt(wrap(fam, A2))
+        @test F2.block2[1]
+        @test all(isfinite, Matrix(F2.L))
+        @test isapprox(Float64.(Matrix(F2)), Float64.(A2); rtol=5e-3)
+        x2 = F2 \ Float16[1, 2, 3]
+        @test isapprox(Float64.(A2) * Float64.(x2), [1, 2, 3]; rtol=2e-2)
+    end
+    for n in (2, 70), piv in (true, false)
+        As = eye_like(Float64, n); As[1, 1] = 1e-309; As[2, 1] = As[1, 2] = 5e-310
+        Fs = Jabr.ldlt(wrap(fam, As); pivot=piv)
+        @test all(isfinite, Matrix(Fs.L)) && all(isfinite, Matrix(Fs.D))
+        @test Matrix(Fs.L)[2, 1] ≈ 0.5
+    end
+end
+
+# Exporting these would make them ambiguous under `using LinearAlgebra, Jabr`.
+@test !(:PosDefException in names(Jabr))
+@test !(:SingularException in names(Jabr))
+
+# LinearAlgebra Symmetric/Hermitian wrappers (and packed symmetric
+# matrices) keep their symmetry kind: a complex Symmetric is not read as
+# Hermitian.  Solves go through Jabr.ldiv!/Jabr.ldlt (plain `\` on an
+# LA.Symmetric dispatches to LinearAlgebra itself).
+@testset "Symmetric wrappers keep their kind ($fam)" for fam in FAMILIES
+    Z = fact_data(ComplexF64, 6, 6, 2.5) + 6 * eye_like(ComplexF64, 6)
+    Zs = Z + transpose(Z)
+    b = fact_data(ComplexF64, 6, 1, 3.5)[:]
+    for ul in (:U, :L)
+        S = LinearAlgebra.Symmetric(wrap(fam, Z), ul)
+        Sm = Matrix(S)
+        @test !Jabr.ldlt(S).herm
+        @test Matrix(Jabr.ldlt(S)) ≈ Sm
+        @test Sm * Jabr.ldiv!(S, copy(b)) ≈ b
+        @test Matrix(Jabr.ldlt(S')) ≈ Sm'
+        @test Sm' * Jabr.ldiv!(S', copy(b)) ≈ b
+        @test_throws ArgumentError Jabr.cholesky(S)
+        H = LinearAlgebra.Hermitian(wrap(fam, Z + Z'), ul)
+        Hm = Matrix(H)
+        @test Hm * Jabr.ldiv!(H, copy(b)) ≈ b
+        @test transpose(Hm) * Jabr.ldiv!(transpose(H), copy(b)) ≈ b
+        @test Matrix(Jabr.ldlt(transpose(H))) ≈ transpose(Hm)
+        @test Jabr.cholesky(H).info == 0
+        # Packed symmetric / Hermitian.
+        PS = (fam === Zig ? Jabr.ZigPackedSymmetric : Jabr.PackedSymmetric)(Zs; uplo=ul)
+        @test !Jabr.ldlt(PS).herm
+        @test Matrix(Jabr.ldlt(PS)) ≈ Zs
+        @test_throws ArgumentError Jabr.cholesky(PS)
+        PH = (fam === Zig ? Jabr.ZigPackedHermitian : Jabr.PackedHermitian)(Hm; uplo=ul)
+        @test Jabr.ldlt(PH).herm
+        @test Matrix(Jabr.ldlt(PH)) ≈ Hm
     end
 end
 

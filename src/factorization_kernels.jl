@@ -1056,7 +1056,7 @@ function _f_chol_leaf!(p::Ptr{T}, ld::Int, w::Int, check::Bool, herm::Bool) wher
     @inbounds for j in 0:(w - 1)
         colj = _fpadd(p, j * ld)
         d = real(_fg(colj, j))
-        if d <= zero(R)
+        if !(d > zero(R))  # also flags NaN, like the Zig family
             info == 0 && (info = j + 1)
             if check
                 return info
@@ -1184,7 +1184,8 @@ function _f_chol_panel!(p::Ptr{T}, ld::Int, b::Int, check::Bool, herm::Bool, lea
     a22 = _fpadd(p, b1 + b1 * ld)
     _f_syrk_lower!(a22, ld, l21, ld, b2, b1, herm)
     info2 = _f_chol_panel!(a22, ld, b2, check, herm, leaf)
-    return info != 0 ? info : info2
+    # info2 is relative to the trailing block; report a global pivot index.
+    return info != 0 ? info : (info2 != 0 ? b1 + info2 : 0)
 end
 
 # ---------------------------------------------------------------------------
@@ -1274,9 +1275,8 @@ function _f_lu_base!(p::Ptr{T}, ld::Int, ipiv::Vector{Int},
         end
         len = m - j - 1
         if len > 0
-            invp = inv(_fg(colj, row0 - 1))
             below = _fpadd(colj, row0)
-            _f_scale!(below, invp, len)
+            _f_scale_by_inv!(below, _fg(colj, row0 - 1), len)
             if j + 1 < mn
                 for c in (j + 1):(mn - 1)
                     colc = _fpadd(p, (c0 + c - 1) * ld)
@@ -1319,6 +1319,44 @@ end
 # QR householder reflectors and blocked panel
 # ---------------------------------------------------------------------------
 
+# Whether `inv(x)` would overflow (|x| below the smallest normal), so scaling
+# must divide instead of multiplying by the reciprocal (LAPACK's sfmin guard).
+@inline _f_tiny(ax::R) where {R<:AbstractFloat} = ax < floatmin(R)
+@inline _f_tiny(ax) = false
+
+# sum(|x[i] / scale|^2), dividing when inv(scale) would overflow.
+function _f_scaled_sumsq(x::Ptr{T}, len::Int, scale::R) where {T,R}
+    ss = zero(R)
+    if _f_tiny(scale)
+        @inbounds for i in 0:(len - 1)
+            ss += _f_abs2(unsafe_load(x, i + 1) / scale)
+        end
+    elseif T === Float64 || T === Float32 || T === ComplexF64 || T === ComplexF32
+        invs = inv(scale)
+        @inbounds @simd for i in 0:(len - 1)
+            ss += _f_abs2(unsafe_load(x, i + 1) * invs)
+        end
+    else
+        invs = inv(scale)
+        @inbounds for i in 0:(len - 1)
+            ss += _f_abs2(unsafe_load(x, i + 1) * invs)
+        end
+    end
+    return ss
+end
+
+# x[0:len-1] ./= d, multiplying by inv(d) unless that would overflow.
+@inline function _f_scale_by_inv!(x::Ptr{T}, d::T, len::Int) where {T}
+    if _f_tiny(_f_absmax(d))
+        @inbounds for i in 0:(len - 1)
+            _fs!(x, i, _fg(x, i) / d)
+        end
+    else
+        _f_scale!(x, inv(d), len)
+    end
+    return nothing
+end
+
 function _f_householder_col!(x::Ptr{T}, len::Int) where {T}
     R = _real_type(T)
     scale = zero(R)
@@ -1329,22 +1367,12 @@ function _f_householder_col!(x::Ptr{T}, len::Int) where {T}
         end
     end
     if iszero(scale)
-        _fs!(x, 0, zero(T))
-        return zero(T), zero(T)
+        # No reflection (tau = 0); keep the diagonal as LAPACK xLARFG does
+        # (beta = alpha), so a NaN (which never raises `scale`) survives
+        # into R instead of being replaced by 0.
+        return _fg(x, 0), zero(T)
     end
-    invs = inv(scale)
-    ss = zero(R)
-    if T === Float64 || T === Float32 || T === ComplexF64 || T === ComplexF32
-        @inbounds @simd for i in 0:(len - 1)
-            v = unsafe_load(x, i + 1) * invs
-            ss += _f_abs2(v)
-        end
-    else
-        @inbounds for i in 0:(len - 1)
-            v = unsafe_load(x, i + 1) * invs
-            ss += _f_abs2(v)
-        end
-    end
+    ss = _f_scaled_sumsq(x, len, scale)
     nrm = scale * sqrt(ss)
     alpha = _fg(x, 0)
     aabs = abs(alpha)
@@ -1353,8 +1381,7 @@ function _f_householder_col!(x::Ptr{T}, len::Int) where {T}
     beta = alpha - sigma
     _fs!(x, 0, one(T))
     if len > 1
-        invb = inv(beta)
-        _f_scale!(_fpadd(x, 1), invb, len - 1)
+        _f_scale_by_inv!(_fpadd(x, 1), beta, len - 1)
     end
     vv = one(R)
     if len > 1
@@ -1463,7 +1490,9 @@ end
 # Column-pivoted QR with downdated squared column norms
 # ---------------------------------------------------------------------------
 
-function _f_col_norm2(::Type{T}, p::Ptr{T}, ld::Int, row::Int, nrows::Int, col::Int) where {T}
+# Scaled 2-norm of a column segment.  The unsquared norm is kept (as in
+# LAPACK xGEQP3/xLAQPS): squaring would overflow/underflow far earlier.
+function _f_col_norm(::Type{T}, p::Ptr{T}, ld::Int, row::Int, nrows::Int, col::Int) where {T}
     R = _real_type(T)
     ptr = _fpadd(p, (col - 1) * ld + (row - 1))
     scale = zero(R)
@@ -1472,20 +1501,8 @@ function _f_col_norm2(::Type{T}, p::Ptr{T}, ld::Int, row::Int, nrows::Int, col::
         scale = ifelse(a > scale, a, scale)
     end
     iszero(scale) && return zero(R)
-    invs = inv(scale)
-    ss = zero(R)
-    if T === Float64 || T === Float32 || T === ComplexF64 || T === ComplexF32
-        @inbounds @simd for i in 0:(nrows - 1)
-            v = unsafe_load(ptr, i + 1) * invs
-            ss += _f_abs2(v)
-        end
-    else
-        @inbounds for i in 0:(nrows - 1)
-            v = unsafe_load(ptr, i + 1) * invs
-            ss += _f_abs2(v)
-        end
-    end
-    return (scale * scale) * ss
+    isinf(scale) && return scale  # Inf/Inf would make the norm NaN
+    return scale * sqrt(_f_scaled_sumsq(ptr, nrows, scale))
 end
 
 function _f_swap_real_cols!(a::Ptr{R}, b::Ptr{R}, count::Int) where {R}
@@ -1574,7 +1591,7 @@ function _f_qr_pivoted_blocked!(F::AbstractMatrix{T}, tau::Vector{T},
     rowacc = Vector{T}(undef, n)
     tol = sqrt(eps(R))
     @inbounds for c in 1:n
-        v = _f_col_norm2(T, base, ld, 1, m, c)
+        v = _f_col_norm(T, base, ld, 1, m, c)
         norms[c] = v
         orig[c] = v
         perm[c] = c
@@ -1748,12 +1765,19 @@ function _f_qr_pivoted_blocked!(F::AbstractMatrix{T}, tau::Vector{T},
                         _fs!(aptr, 0, acc)
                         ci = cg + 1
                         if !iszero(norms[ci])
-                            snn = norms[ci] - _f_abs2(acc)
-                            if snn <= zero(R) || (orig[ci] > zero(R) && snn <= orig[ci] * tol)
+                            # LAPACK xLAQPS downdate on unsquared norms: the
+                            # column is "lost" (recomputed) once cancellation
+                            # leaves less than sqrt(eps) of its last computed
+                            # norm squared.
+                            vn1 = norms[ci]
+                            r = abs(acc) / vn1
+                            temp = max(zero(R), (one(R) + r) * (one(R) - r))
+                            q = vn1 / orig[ci]
+                            if temp * (q * q) <= tol
                                 lost_link[ci] = lost_head
                                 lost_head = ci
                             else
-                                norms[ci] = snn
+                                norms[ci] = vn1 * sqrt(temp)
                             end
                         end
                     end
@@ -1773,67 +1797,12 @@ function _f_qr_pivoted_blocked!(F::AbstractMatrix{T}, tau::Vector{T},
             while lost_head != 0
                 ci = lost_head
                 lost_head = lost_link[ci]
-                v = _f_col_norm2(T, base, ld, kend + 1, m - kend, ci)
+                v = _f_col_norm(T, base, ld, kend + 1, m - kend, ci)
                 norms[ci] = v
                 orig[ci] = v
             end
             offset = kend
             kb == 0 && break
-        end
-    end
-    return nothing
-end
-
-function _f_qr_pivoted!(F::AbstractMatrix{T}, p::Ptr{T}, ld::Int,
-                        tau::Vector{T}, perm::Vector{Int}, m::Int, n::Int) where {T}
-    kdim = min(m, n)
-    R = _real_type(T)
-    norms = Vector{R}(undef, n)
-    orig = Vector{R}(undef, n)
-    @inbounds for c in 1:n
-        v = _f_col_norm2(T, p, ld, 1, m, c)
-        norms[c] = v
-        orig[c] = v
-        perm[c] = c
-    end
-    GC.@preserve F norms orig begin
-        @inbounds for j in 1:kdim
-            # choose the remaining column with the largest norm
-            best = j
-            bn = norms[j]
-            for c in (j + 1):n
-                if norms[c] > bn
-                    bn = norms[c]
-                    best = c
-                end
-            end
-            if best != j
-                _f_swap_cols!(p, ld, m, j, best)
-                perm[j], perm[best] = perm[best], perm[j]
-                norms[j], norms[best] = norms[best], norms[j]
-                orig[j], orig[best] = orig[best], orig[j]
-            end
-            len = m - j + 1
-            x = _fpadd(p, (j - 1) * ld + (j - 1))
-            sigma, tk = _f_householder_col!(x, len)
-            tau[j] = tk
-            if !iszero(tk) && j < n
-                _f_apply_reflector_cols!(p, ld, j, len, j, j + 1, n, tk)
-            end
-            _fs!(x, 0, sigma)
-            # downdate the remaining column norms with the new row-j entries
-            if j < n
-                rowptr = _fpadd(p, j - 1)
-                for c in (j + 1):n
-                    a = unsafe_load(_fpadd(p, (c - 1) * ld + (j - 1)), 1)
-                    nn = norms[c] - real(a * conj(a))
-                    if nn <= zero(R) || (orig[c] > zero(R) && nn < orig[c] * convert(R, 1e-4))
-                        nn = _f_col_norm2(T, p, ld, j + 1, m - j, c)
-                        orig[c] = max(nn, orig[c])
-                    end
-                    norms[c] = nn
-                end
-            end
         end
     end
     return nothing
@@ -1901,167 +1870,6 @@ end
         end
     end
     return nothing
-end
-
-function _f_ldlt_bk!(F::AbstractMatrix{T}, D::AbstractMatrix{T},
-                     perm::Vector{Int}, block2::Vector{Bool},
-                     P::AbstractMatrix, upper::Bool, herm::Bool,
-                     check::Bool, threads::Integer, ws=nothing) where {T}
-    n = size(F, 1)
-    R = _real_type(T)
-    alpha_bk = convert(R, (1 + sqrt(17.0)) / 8)
-    info = 0
-    p = pointer(F)
-    ld = F isa AbstractLayoutMatrix ? F.ld : stride(F, 2)
-    w1 = Vector{T}(undef, n)
-    w2 = Vector{T}(undef, n)
-    @inbounds for j in 1:n, i in 1:n
-        D[i, j] = zero(T)
-        F[i, j] = (i >= j) ? _sym_read(P, i, j, upper, herm) : zero(T)
-    end
-    fill!(block2, false)
-    perm .= 1:n
-    GC.@preserve F D w1 w2 begin
-        k = 1
-        while k <= n
-            xkk = _f_symget(p, ld, k, k, herm)
-            herm && (xkk = _f_realscalar(xkk))
-            absakk = abs(xkk)
-            r = 0
-            rmax = zero(R)
-            @inbounds for i in (k + 1):n
-                t = abs(_fg(_fpadd(p, (k - 1) * ld), i - 1))
-                if t > rmax
-                    rmax = t
-                    r = i
-                end
-            end
-            need2 = false
-            if r != 0 && absakk < alpha_bk * rmax
-                rowmax = zero(R)
-                @inbounds for i in (k + 1):n
-                    i == r && continue
-                    t = abs(_f_symget(p, ld, r, i, herm))
-                    t > rowmax && (rowmax = t)
-                end
-                rmax > rowmax && (rowmax = rmax)
-                yrr = _f_symget(p, ld, r, r, herm)
-                herm && (yrr = _f_realscalar(yrr))
-                if rowmax > zero(R) && absakk >= alpha_bk * rmax * (rmax / rowmax)
-                    need2 = false
-                elseif abs(yrr) >= alpha_bk * rowmax
-                    _f_sym_swap!(p, ld, k, r, k, n, herm)
-                    perm[k], perm[r] = perm[r], perm[k]
-                    @inbounds for j in 1:(k - 1)
-                        a = _f_symget(p, ld, k, j, herm)
-                        b = _f_symget(p, ld, r, j, herm)
-                        _f_symset!(p, ld, k, j, b, herm)
-                        _f_symset!(p, ld, r, j, a, herm)
-                    end
-                    need2 = false
-                else
-                    need2 = true
-                end
-            end
-            if !need2
-                d = _f_symget(p, ld, k, k, herm)
-                herm && (d = _f_realscalar(d))
-                if iszero(d)
-                    info == 0 && (info = k)
-                    if check
-                        throw(SingularException(k))
-                    end
-                    D[k, k] = zero(T)
-                    colk = _fpadd(p, (k - 1) * ld)
-                    for i in (k + 1):n
-                        _fs!(colk, i - 1, zero(T))
-                    end
-                    _fs!(colk, k - 1, one(T))
-                    k += 1
-                    continue
-                end
-                D[k, k] = d
-                colk = _fpadd(p, (k - 1) * ld)
-                len = n - k
-                if len > 0
-                    invd = inv(d)
-                    _f_scale!(_fpadd(colk, k), invd, len)
-                    for j in (k + 1):n
-                        lj = _fg(colk, j - 1)
-                        beta = herm ? conj(lj) : lj
-                        alpha = d * beta
-                        colj = _fpadd(p, (j - 1) * ld)
-                        _f_axpy!(_fpadd(colj, j - 1), _fpadd(colk, j - 1), -alpha, n - j + 1)
-                    end
-                end
-                _fs!(colk, k - 1, one(T))
-                k += 1
-            else
-                if r != k + 1
-                    _f_sym_swap!(p, ld, k + 1, r, k, n, herm)
-                    perm[k + 1], perm[r] = perm[r], perm[k + 1]
-                    @inbounds for j in 1:(k - 1)
-                        a = _f_symget(p, ld, k + 1, j, herm)
-                        b = _f_symget(p, ld, r, j, herm)
-                        _f_symset!(p, ld, k + 1, j, b, herm)
-                        _f_symset!(p, ld, r, j, a, herm)
-                    end
-                end
-                a = _f_symget(p, ld, k, k, herm)
-                herm && (a = _f_realscalar(a))
-                b = _f_symget(p, ld, k + 1, k, herm)
-                c = _f_symget(p, ld, k + 1, k + 1, herm)
-                herm && (c = _f_realscalar(c))
-                bbar = herm ? conj(b) : b
-                det = a * c - b * bbar
-                if iszero(det)
-                    info == 0 && (info = k)
-                    if check
-                        throw(SingularException(k))
-                    end
-                end
-                invdet = iszero(det) ? zero(T) : inv(det)
-                D[k, k] = a
-                D[k + 1, k + 1] = c
-                D[k + 1, k] = b
-                D[k, k + 1] = bbar
-                block2[k] = true
-                colk = _fpadd(p, (k - 1) * ld)
-                colk1 = _fpadd(p, (k + 1 - 1) * ld)
-                n2 = n - (k + 1)
-                if n2 > 0
-                    @inbounds for idx in 1:n2
-                        i = k + 1 + idx
-                        xi = _fg(colk, i - 1)
-                        yi = _fg(colk1, i - 1)
-                        l1 = (c * xi - b * yi) * invdet
-                        l2 = (a * yi - bbar * xi) * invdet
-                        _fs!(colk, i - 1, l1)
-                        _fs!(colk1, i - 1, l2)
-                        w1[i - (k + 2) + 1] = l1 * a + l2 * b
-                        w2[i - (k + 2) + 1] = l1 * bbar + l2 * c
-                    end
-                    @inbounds for j in (k + 2):n
-                        l1j = _fg(colk, j - 1)
-                        l2j = _fg(colk1, j - 1)
-                        a1 = herm ? conj(l1j) : l1j
-                        a2 = herm ? conj(l2j) : l2j
-                        colj = _fpadd(p, (j - 1) * ld)
-                        off = j - (k + 2) + 1
-                        _f_axpy2src!(_fpadd(colj, j - 1),
-                                     _fpadd(pointer(w1), off - 1),
-                                     _fpadd(pointer(w2), off - 1),
-                                     -a1, -a2, n - j + 1)
-                    end
-                end
-                _fs!(colk, k - 1, one(T))
-                _fs!(colk, k, zero(T))
-                _fs!(colk1, k, one(T))
-                k += 2
-            end
-        end
-    end
-    return info
 end
 
 # Vectorized complex axpy/scale on contiguous interleaved storage (used for the
@@ -2364,10 +2172,18 @@ function _f_ldasyf_lower!(F::AbstractMatrix{T}, k0::Int, n::Int, nb::Int,
                 if k < nsub - 1
                     d = _f_lower_get(asub, ld, k + 1, k + 1)
                     herm && (d = _f_realscalar(d))
-                    invd = inv(d)
-                    for i in (k + 1):(nsub - 1)
-                        v = _f_lower_get(asub, ld, i + 1, k + 1)
-                        _f_lower_set!(asub, ld, i + 1, k + 1, v * invd)
+                    if _f_tiny(_f_absmax(d))
+                        # inv(d) would overflow for a subnormal pivot: divide.
+                        for i in (k + 1):(nsub - 1)
+                            v = _f_lower_get(asub, ld, i + 1, k + 1)
+                            _f_lower_set!(asub, ld, i + 1, k + 1, v / d)
+                        end
+                    else
+                        invd = inv(d)
+                        for i in (k + 1):(nsub - 1)
+                            v = _f_lower_get(asub, ld, i + 1, k + 1)
+                            _f_lower_set!(asub, ld, i + 1, k + 1, v * invd)
+                        end
                     end
                     if herm
                         for i in (k + 1):(nsub - 1)

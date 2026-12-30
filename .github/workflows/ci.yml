@@ -316,11 +316,13 @@ jobs:
   julia:
     name: Julia tests (${{ matrix.group }})
     needs: [changes, libjabr]
-    if: needs.changes.outputs.julia == 'true' && (needs.changes.outputs.dense_only != 'true' || matrix.group == 'factorizations')
+    if: needs.changes.outputs.julia == 'true'
     strategy:
       fail-fast: false
       matrix:
-        group: [core, factorizations, blas, triangular-real, triangular-complex, structured-real, structured-complex]
+        # The matrix context is not available in a job-level `if`, so
+        # dense-factorization-only changes narrow the matrix itself.
+        group: ${{ fromJSON(needs.changes.outputs.dense_only == 'true' && '["factorizations"]' || '["core", "factorizations", "blas", "triangular-real", "triangular-complex", "structured-real", "structured-complex"]') }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -395,7 +397,6 @@ jobs:
       - name: Instantiate
         run: julia --startup-file=no --project=. -e 'using Pkg; Pkg.instantiate()'
       - name: Run Julia core tests
-        if: needs.changes.outputs.dense_only != 'true'
         env:
           JULIA_NUM_THREADS: '4'
           JABR_REQUIRE_THREADS: '1'
