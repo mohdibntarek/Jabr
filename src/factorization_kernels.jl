@@ -25,11 +25,8 @@
     return (((t[1] + t[2]) + (t[3] + t[4])) + ((t[5] + t[6]) + (t[7] + t[8])))
 end
 @inline function _f_sum16(t::NTuple{16,T}) where {T}
-    s = zero(T)
-    @inbounds for i in 1:16
-        s += t[i]
-    end
-    return s
+    return _f_sum8((t[1] + t[9], t[2] + t[10], t[3] + t[11], t[4] + t[12],
+                    t[5] + t[13], t[6] + t[14], t[7] + t[15], t[8] + t[16]))
 end
 
 @inline function _f_axpy!(y::Ptr{Float64}, x::Ptr{Float64}, a::Float64, n::Int)
@@ -192,6 +189,79 @@ end
         end
         return s
     end
+end
+
+@inline function _f_vdot_conj4_f64(
+    v::Ptr{Float64}, y0::Ptr{Float64}, y1::Ptr{Float64},
+    y2::Ptr{Float64}, y3::Ptr{Float64}, len::Int,
+)
+    z = JuliaBlas3._v8f64splat(0.0)
+    r0 = z; r1 = z; r2 = z; r3 = z
+    q = 0
+    @inbounds while q + 8 <= len
+        xv = JuliaBlas3._v8f64load(_fpadd(v, q))
+        r0 = JuliaBlas3._v8f64fmadd(xv, JuliaBlas3._v8f64load(_fpadd(y0, q)), r0)
+        r1 = JuliaBlas3._v8f64fmadd(xv, JuliaBlas3._v8f64load(_fpadd(y1, q)), r1)
+        r2 = JuliaBlas3._v8f64fmadd(xv, JuliaBlas3._v8f64load(_fpadd(y2, q)), r2)
+        r3 = JuliaBlas3._v8f64fmadd(xv, JuliaBlas3._v8f64load(_fpadd(y3, q)), r3)
+        q += 8
+    end
+    s0 = _f_sum8(r0); s1 = _f_sum8(r1); s2 = _f_sum8(r2); s3 = _f_sum8(r3)
+    @inbounds while q < len
+        xv = unsafe_load(v, q + 1)
+        s0 = muladd(xv, unsafe_load(y0, q + 1), s0)
+        s1 = muladd(xv, unsafe_load(y1, q + 1), s1)
+        s2 = muladd(xv, unsafe_load(y2, q + 1), s2)
+        s3 = muladd(xv, unsafe_load(y3, q + 1), s3)
+        q += 1
+    end
+    return (s0, s1, s2, s3)
+end
+
+@inline function _f_vdot_conj4_f32(
+    v::Ptr{Float32}, y0::Ptr{Float32}, y1::Ptr{Float32},
+    y2::Ptr{Float32}, y3::Ptr{Float32}, len::Int,
+)
+    z = JuliaBlas3._v16f32splat(0.0f0)
+    r0 = z; r1 = z; r2 = z; r3 = z
+    q = 0
+    @inbounds while q + 16 <= len
+        xv = JuliaBlas3._v16f32load(_fpadd(v, q))
+        r0 = JuliaBlas3._v16f32fmadd(xv, JuliaBlas3._v16f32load(_fpadd(y0, q)), r0)
+        r1 = JuliaBlas3._v16f32fmadd(xv, JuliaBlas3._v16f32load(_fpadd(y1, q)), r1)
+        r2 = JuliaBlas3._v16f32fmadd(xv, JuliaBlas3._v16f32load(_fpadd(y2, q)), r2)
+        r3 = JuliaBlas3._v16f32fmadd(xv, JuliaBlas3._v16f32load(_fpadd(y3, q)), r3)
+        q += 16
+    end
+    s0 = _f_sum16(r0); s1 = _f_sum16(r1); s2 = _f_sum16(r2); s3 = _f_sum16(r3)
+    @inbounds while q < len
+        xv = unsafe_load(v, q + 1)
+        s0 = muladd(xv, unsafe_load(y0, q + 1), s0)
+        s1 = muladd(xv, unsafe_load(y1, q + 1), s1)
+        s2 = muladd(xv, unsafe_load(y2, q + 1), s2)
+        s3 = muladd(xv, unsafe_load(y3, q + 1), s3)
+        q += 1
+    end
+    return (s0, s1, s2, s3)
+end
+
+@inline function _f_vdot_conj4(
+    ::Type{T}, v::Ptr{T}, y0::Ptr{T}, y1::Ptr{T}, y2::Ptr{T}, y3::Ptr{T},
+    len::Int,
+) where {T}
+    if _f_wide()
+        if T === Float64
+            return _f_vdot_conj4_f64(v, y0, y1, y2, y3, len)
+        elseif T === Float32
+            return _f_vdot_conj4_f32(v, y0, y1, y2, y3, len)
+        elseif T === ComplexF64
+            return _f_vdot_conj4_c64(v, y0, y1, y2, y3, len)
+        elseif T === ComplexF32
+            return _f_vdot_conj4_c32(v, y0, y1, y2, y3, len)
+        end
+    end
+    return (_f_vdot_conj(v, y0, len), _f_vdot_conj(v, y1, len),
+            _f_vdot_conj(v, y2, len), _f_vdot_conj(v, y3, len))
 end
 
 @inline function _f_axpy!(y::Ptr{T}, x::Ptr{T}, a::T, n::Int) where {T}
@@ -479,6 +549,107 @@ end
         i += 1
     end
     return Complex(sr, si)
+end
+
+@inline function _f_vdot_conj4_c64(
+    v::Ptr{ComplexF64}, y0::Ptr{ComplexF64}, y1::Ptr{ComplexF64},
+    y2::Ptr{ComplexF64}, y3::Ptr{ComplexF64}, len::Int,
+)
+    vp = reinterpret(Ptr{Float64}, v)
+    y0p = reinterpret(Ptr{Float64}, y0); y1p = reinterpret(Ptr{Float64}, y1)
+    y2p = reinterpret(Ptr{Float64}, y2); y3p = reinterpret(Ptr{Float64}, y3)
+    z = JuliaBlas3._v8f64splat(0.0)
+    r0 = z; i0 = z; r1 = z; i1 = z; r2 = z; i2 = z; r3 = z; i3 = z
+    sign = (1.0, -1.0, 1.0, -1.0, 1.0, -1.0, 1.0, -1.0)
+    q = 0
+    @inbounds while q + 4 <= len
+        off = 2q
+        vv = JuliaBlas3._v8f64load(_fpadd(vp, off))
+        vs = JuliaBlas3._v8f64mul(vv, sign)
+        yy = JuliaBlas3._v8f64load(_fpadd(y0p, off))
+        sw = (yy[2], yy[1], yy[4], yy[3], yy[6], yy[5], yy[8], yy[7])
+        r0 = JuliaBlas3._v8f64fmadd(vv, yy, r0); i0 = JuliaBlas3._v8f64fmadd(vs, sw, i0)
+        yy = JuliaBlas3._v8f64load(_fpadd(y1p, off))
+        sw = (yy[2], yy[1], yy[4], yy[3], yy[6], yy[5], yy[8], yy[7])
+        r1 = JuliaBlas3._v8f64fmadd(vv, yy, r1); i1 = JuliaBlas3._v8f64fmadd(vs, sw, i1)
+        yy = JuliaBlas3._v8f64load(_fpadd(y2p, off))
+        sw = (yy[2], yy[1], yy[4], yy[3], yy[6], yy[5], yy[8], yy[7])
+        r2 = JuliaBlas3._v8f64fmadd(vv, yy, r2); i2 = JuliaBlas3._v8f64fmadd(vs, sw, i2)
+        yy = JuliaBlas3._v8f64load(_fpadd(y3p, off))
+        sw = (yy[2], yy[1], yy[4], yy[3], yy[6], yy[5], yy[8], yy[7])
+        r3 = JuliaBlas3._v8f64fmadd(vv, yy, r3); i3 = JuliaBlas3._v8f64fmadd(vs, sw, i3)
+        q += 4
+    end
+    sr0 = _f_sum8(r0); si0 = _f_sum8(i0)
+    sr1 = _f_sum8(r1); si1 = _f_sum8(i1)
+    sr2 = _f_sum8(r2); si2 = _f_sum8(i2)
+    sr3 = _f_sum8(r3); si3 = _f_sum8(i3)
+    @inbounds while q < len
+        vr = unsafe_load(vp, 2q + 1); vi = unsafe_load(vp, 2q + 2)
+        yr = unsafe_load(y0p, 2q + 1); yi = unsafe_load(y0p, 2q + 2)
+        sr0 += vr * yr + vi * yi; si0 += vr * yi - vi * yr
+        yr = unsafe_load(y1p, 2q + 1); yi = unsafe_load(y1p, 2q + 2)
+        sr1 += vr * yr + vi * yi; si1 += vr * yi - vi * yr
+        yr = unsafe_load(y2p, 2q + 1); yi = unsafe_load(y2p, 2q + 2)
+        sr2 += vr * yr + vi * yi; si2 += vr * yi - vi * yr
+        yr = unsafe_load(y3p, 2q + 1); yi = unsafe_load(y3p, 2q + 2)
+        sr3 += vr * yr + vi * yi; si3 += vr * yi - vi * yr
+        q += 1
+    end
+    return (Complex(sr0, si0), Complex(sr1, si1), Complex(sr2, si2), Complex(sr3, si3))
+end
+
+@inline function _f_vdot_conj4_c32(
+    v::Ptr{ComplexF32}, y0::Ptr{ComplexF32}, y1::Ptr{ComplexF32},
+    y2::Ptr{ComplexF32}, y3::Ptr{ComplexF32}, len::Int,
+)
+    vp = reinterpret(Ptr{Float32}, v)
+    y0p = reinterpret(Ptr{Float32}, y0); y1p = reinterpret(Ptr{Float32}, y1)
+    y2p = reinterpret(Ptr{Float32}, y2); y3p = reinterpret(Ptr{Float32}, y3)
+    z = JuliaBlas3._v16f32splat(0.0f0)
+    r0 = z; i0 = z; r1 = z; i1 = z; r2 = z; i2 = z; r3 = z; i3 = z
+    sign = (1.0f0, -1.0f0, 1.0f0, -1.0f0, 1.0f0, -1.0f0, 1.0f0, -1.0f0,
+            1.0f0, -1.0f0, 1.0f0, -1.0f0, 1.0f0, -1.0f0, 1.0f0, -1.0f0)
+    q = 0
+    @inbounds while q + 8 <= len
+        off = 2q
+        vv = JuliaBlas3._v16f32load(_fpadd(vp, off))
+        vs = JuliaBlas3._v16f32mul(vv, sign)
+        yy = JuliaBlas3._v16f32load(_fpadd(y0p, off))
+        sw = (yy[2], yy[1], yy[4], yy[3], yy[6], yy[5], yy[8], yy[7],
+              yy[10], yy[9], yy[12], yy[11], yy[14], yy[13], yy[16], yy[15])
+        r0 = JuliaBlas3._v16f32fmadd(vv, yy, r0); i0 = JuliaBlas3._v16f32fmadd(vs, sw, i0)
+        yy = JuliaBlas3._v16f32load(_fpadd(y1p, off))
+        sw = (yy[2], yy[1], yy[4], yy[3], yy[6], yy[5], yy[8], yy[7],
+              yy[10], yy[9], yy[12], yy[11], yy[14], yy[13], yy[16], yy[15])
+        r1 = JuliaBlas3._v16f32fmadd(vv, yy, r1); i1 = JuliaBlas3._v16f32fmadd(vs, sw, i1)
+        yy = JuliaBlas3._v16f32load(_fpadd(y2p, off))
+        sw = (yy[2], yy[1], yy[4], yy[3], yy[6], yy[5], yy[8], yy[7],
+              yy[10], yy[9], yy[12], yy[11], yy[14], yy[13], yy[16], yy[15])
+        r2 = JuliaBlas3._v16f32fmadd(vv, yy, r2); i2 = JuliaBlas3._v16f32fmadd(vs, sw, i2)
+        yy = JuliaBlas3._v16f32load(_fpadd(y3p, off))
+        sw = (yy[2], yy[1], yy[4], yy[3], yy[6], yy[5], yy[8], yy[7],
+              yy[10], yy[9], yy[12], yy[11], yy[14], yy[13], yy[16], yy[15])
+        r3 = JuliaBlas3._v16f32fmadd(vv, yy, r3); i3 = JuliaBlas3._v16f32fmadd(vs, sw, i3)
+        q += 8
+    end
+    sr0 = _f_sum16(r0); si0 = _f_sum16(i0)
+    sr1 = _f_sum16(r1); si1 = _f_sum16(i1)
+    sr2 = _f_sum16(r2); si2 = _f_sum16(i2)
+    sr3 = _f_sum16(r3); si3 = _f_sum16(i3)
+    @inbounds while q < len
+        vr = unsafe_load(vp, 2q + 1); vi = unsafe_load(vp, 2q + 2)
+        yr = unsafe_load(y0p, 2q + 1); yi = unsafe_load(y0p, 2q + 2)
+        sr0 += vr * yr + vi * yi; si0 += vr * yi - vi * yr
+        yr = unsafe_load(y1p, 2q + 1); yi = unsafe_load(y1p, 2q + 2)
+        sr1 += vr * yr + vi * yi; si1 += vr * yi - vi * yr
+        yr = unsafe_load(y2p, 2q + 1); yi = unsafe_load(y2p, 2q + 2)
+        sr2 += vr * yr + vi * yi; si2 += vr * yi - vi * yr
+        yr = unsafe_load(y3p, 2q + 1); yi = unsafe_load(y3p, 2q + 2)
+        sr3 += vr * yr + vi * yi; si3 += vr * yi - vi * yr
+        q += 1
+    end
+    return (Complex(sr0, si0), Complex(sr1, si1), Complex(sr2, si2), Complex(sr3, si3))
 end
 
 @inline function _f_axpy4src!(y::Ptr{T}, x0::Ptr{T}, x1::Ptr{T},
@@ -852,9 +1023,11 @@ end
     if T === Float64
         return k <= 384 ? 16 : (k <= 768 ? 24 : 32)
     elseif T === Float32
-        return k <= 768 ? 32 : 64
+        return k <= 768 ? 16 : 24
+    elseif T === ComplexF64
+        return k <= 256 ? 16 : (k <= 768 ? 24 : 32)
     end
-    return 32
+    return k <= 768 ? 16 : 24
 end
 
 @inline function _f_nb_lu(::Type{T}, n::Int) where {T}
@@ -869,6 +1042,9 @@ end
 @inline _f_adj(x, herm::Bool) = x
 @inline _f_realscalar(x::Complex) = complex(real(x))
 @inline _f_realscalar(x) = x
+@inline _f_to_T(::Type{T}, x) where {T} = convert(T, x)
+@inline _f_to_T(::Type{T}, x::Real) where {T<:Real} = convert(T, x)
+@inline _f_to_T(::Type{Complex{T}}, x::Real) where {T<:Real} = Complex{T}(convert(T, x), zero(T))
 
 # ---------------------------------------------------------------------------
 # Cholesky recursive panel / leaf (lower, Hermitian or symmetric)
@@ -888,8 +1064,8 @@ function _f_chol_leaf!(p::Ptr{T}, ld::Int, w::Int, check::Bool, herm::Bool) wher
             d = abs(d)
         end
         ljj = sqrt(d)
-        _fs!(colj, j, convert(T, ljj))
-        invd = convert(T, inv(ljj))
+        _fs!(colj, j, _f_to_T(T, ljj))
+        invd = _f_to_T(T, inv(ljj))
         rem = w - (j + 1)
         if rem > 0
             _f_scale!(_fpadd(colj, j + 1), invd, rem)
@@ -1172,7 +1348,8 @@ function _f_householder_col!(x::Ptr{T}, len::Int) where {T}
     nrm = scale * sqrt(ss)
     alpha = _fg(x, 0)
     aabs = abs(alpha)
-    sigma = iszero(aabs) ? -convert(T, nrm) : -(alpha / aabs) * convert(T, nrm)
+    nrmT = _f_to_T(T, nrm)
+    sigma = iszero(aabs) ? -nrmT : -(alpha / aabs) * nrmT
     beta = alpha - sigma
     _fs!(x, 0, one(T))
     if len > 1
@@ -1191,7 +1368,7 @@ function _f_householder_col!(x::Ptr{T}, len::Int) where {T}
             end
         end
     end
-    tau = convert(T, 2 / vv)
+    tau = _f_to_T(T, 2 / vv)
     return sigma, tau
 end
 
@@ -1237,14 +1414,18 @@ function _f_apply_reflector_cols!(base::Ptr{T}, ld::Int, row::Int, len::Int,
                 y1 = _fpadd(base, c * ld + roff)
                 y2 = _fpadd(base, (c + 1) * ld + roff)
                 y3 = _fpadd(base, (c + 2) * ld + roff)
-                w0 = tau * _f_vdot_conj(v, y0, len)
-                w1 = tau * _f_vdot_conj(v, y1, len)
-                w2 = tau * _f_vdot_conj(v, y2, len)
-                w3 = tau * _f_vdot_conj(v, y3, len)
-                _f_axpy!(y0, v, -w0, len)
-                _f_axpy!(y1, v, -w1, len)
-                _f_axpy!(y2, v, -w2, len)
-                _f_axpy!(y3, v, -w3, len)
+                if _f_wide() && T === ComplexF64
+                    d0, d1, d2, d3 = _f_vdot_conj4_c64(v, y0, y1, y2, y3, len)
+                elseif _f_wide() && T === ComplexF32
+                    d0, d1, d2, d3 = _f_vdot_conj4_c32(v, y0, y1, y2, y3, len)
+                else
+                    d0 = _f_vdot_conj(v, y0, len)
+                    d1 = _f_vdot_conj(v, y1, len)
+                    d2 = _f_vdot_conj(v, y2, len)
+                    d3 = _f_vdot_conj(v, y3, len)
+                end
+                w0 = tau * d0; w1 = tau * d1; w2 = tau * d2; w3 = tau * d3
+                _f_axpy4!(y0, y1, y2, y3, v, -w0, -w1, -w2, -w3, len)
                 c += 4
             end
             while c <= c2
@@ -1286,11 +1467,9 @@ function _f_col_norm2(::Type{T}, p::Ptr{T}, ld::Int, row::Int, nrows::Int, col::
     R = _real_type(T)
     ptr = _fpadd(p, (col - 1) * ld + (row - 1))
     scale = zero(R)
-    @inbounds for i in 0:(nrows - 1)
+    @inbounds @simd for i in 0:(nrows - 1)
         a = _f_absmax(unsafe_load(ptr, i + 1))
-        if a > scale
-            scale = a
-        end
+        scale = ifelse(a > scale, a, scale)
     end
     iszero(scale) && return zero(R)
     invs = inv(scale)
@@ -1309,18 +1488,45 @@ function _f_col_norm2(::Type{T}, p::Ptr{T}, ld::Int, row::Int, nrows::Int, col::
     return (scale * scale) * ss
 end
 
+function _f_swap_real_cols!(a::Ptr{R}, b::Ptr{R}, count::Int) where {R}
+    i = 0
+    if R === Float64 && _f_wide()
+        @inbounds while i + 8 <= count
+            av = JuliaBlas3._v8f64load(_fpadd(a, i))
+            bv = JuliaBlas3._v8f64load(_fpadd(b, i))
+            JuliaBlas3._v8f64store!(_fpadd(a, i), bv)
+            JuliaBlas3._v8f64store!(_fpadd(b, i), av)
+            i += 8
+        end
+    elseif R === Float32 && _f_wide()
+        @inbounds while i + 16 <= count
+            av = JuliaBlas3._v16f32load(_fpadd(a, i))
+            bv = JuliaBlas3._v16f32load(_fpadd(b, i))
+            JuliaBlas3._v16f32store!(_fpadd(a, i), bv)
+            JuliaBlas3._v16f32store!(_fpadd(b, i), av)
+            i += 16
+        end
+    end
+    @inbounds while i < count
+        ta = unsafe_load(a, i + 1)
+        unsafe_store!(a, unsafe_load(b, i + 1), i + 1)
+        unsafe_store!(b, ta, i + 1)
+        i += 1
+    end
+    return nothing
+end
+
 function _f_swap_cols!(p::Ptr{T}, ld::Int, m::Int, c1::Int, c2::Int) where {T}
     c1 == c2 && return nothing
     a = _fpadd(p, (c1 - 1) * ld)
     b = _fpadd(p, (c2 - 1) * ld)
-    @inbounds if T === Float64 || T === Float32 || T === ComplexF64 || T === ComplexF32
-        @simd for i in 0:(m - 1)
-            ta = unsafe_load(a, i + 1)
-            unsafe_store!(a, unsafe_load(b, i + 1), i + 1)
-            unsafe_store!(b, ta, i + 1)
-        end
+    if T === Float64 || T === Float32
+        _f_swap_real_cols!(a, b, m)
+    elseif T === ComplexF64 || T === ComplexF32
+        R = T === ComplexF64 ? Float64 : Float32
+        _f_swap_real_cols!(reinterpret(Ptr{R}, a), reinterpret(Ptr{R}, b), 2 * m)
     else
-        for i in 0:(m - 1)
+        @inbounds for i in 0:(m - 1)
             ta = unsafe_load(a, i + 1)
             unsafe_store!(a, unsafe_load(b, i + 1), i + 1)
             unsafe_store!(b, ta, i + 1)
@@ -1365,6 +1571,7 @@ function _f_qr_pivoted_blocked!(F::AbstractMatrix{T}, tau::Vector{T},
     lost_link = zeros(Int, n)
     auxv = Vector{T}(undef, nbmax)
     rowvals = Vector{T}(undef, nbmax + 1)
+    rowacc = Vector{T}(undef, n)
     tol = sqrt(eps(R))
     @inbounds for c in 1:n
         v = _f_col_norm2(T, base, ld, 1, m, c)
@@ -1372,7 +1579,7 @@ function _f_qr_pivoted_blocked!(F::AbstractMatrix{T}, tau::Vector{T},
         orig[c] = v
         perm[c] = c
     end
-    GC.@preserve F Fmat norms orig lost_link auxv rowvals begin
+    GC.@preserve F Fmat norms orig lost_link auxv rowvals rowacc begin
         offset = 0
         while offset < kdim
             N = n - offset
@@ -1438,15 +1645,31 @@ function _f_qr_pivoted_blocked!(F::AbstractMatrix{T}, tau::Vector{T},
                 _fs!(x, 0, one(T))
                 fcol = _fpadd(fbase, k * ldF)
                 # F(k+1:N,k) = tau * v^H * A(g:m, g+1:n)
+                li = k + 1
                 if !iszero(tk)
-                    for li in (k + 1):(N - 1)
+                    while li + 3 <= N - 1
+                        cg = offset + li
+                        y0 = _fpadd(base, g + cg * ld)
+                        y1 = _fpadd(base, g + (cg + 1) * ld)
+                        y2 = _fpadd(base, g + (cg + 2) * ld)
+                        y3 = _fpadd(base, g + (cg + 3) * ld)
+                        d0, d1, d2, d3 = _f_vdot_conj4(T, x, y0, y1, y2, y3, len)
+                        _fs!(fcol, li, tk * d0)
+                        _fs!(fcol, li + 1, tk * d1)
+                        _fs!(fcol, li + 2, tk * d2)
+                        _fs!(fcol, li + 3, tk * d3)
+                        li += 4
+                    end
+                    while li <= N - 1
                         cg = offset + li
                         y = _fpadd(base, g + cg * ld)
                         _fs!(fcol, li, tk * _f_vdot_conj(x, y, len))
+                        li += 1
                     end
                 else
-                    for li in (k + 1):(N - 1)
+                    while li <= N - 1
                         _fs!(fcol, li, zero(T))
+                        li += 1
                     end
                 end
                 for li in 0:k
@@ -1459,9 +1682,24 @@ function _f_qr_pivoted_blocked!(F::AbstractMatrix{T}, tau::Vector{T},
                             auxv[j + 1] = zero(T)
                         end
                     else
-                        for j in 0:(k - 1)
+                        j = 0
+                        while j + 3 <= k - 1
+                            cg = offset + j
+                            a0 = _fpadd(base, g + cg * ld)
+                            a1 = _fpadd(base, g + (cg + 1) * ld)
+                            a2 = _fpadd(base, g + (cg + 2) * ld)
+                            a3 = _fpadd(base, g + (cg + 3) * ld)
+                            d0, d1, d2, d3 = _f_vdot_conj4(T, x, a0, a1, a2, a3, len)
+                            auxv[j + 1] = -tk * d0
+                            auxv[j + 2] = -tk * d1
+                            auxv[j + 3] = -tk * d2
+                            auxv[j + 4] = -tk * d3
+                            j += 4
+                        end
+                        while j < k
                             a = _fpadd(base, g + (offset + j) * ld)
                             auxv[j + 1] = -tk * _f_vdot_conj(x, a, len)
+                            j += 1
                         end
                     end
                     for j in 0:(k - 1)
@@ -1471,26 +1709,52 @@ function _f_qr_pivoted_blocked!(F::AbstractMatrix{T}, tau::Vector{T},
                         end
                     end
                 end
-                # update the current row of A
+                # Update the current row of A: gather the row segment once,
+                # then apply the strided F columns as contiguous axpys.
                 for j in 0:k
                     rowvals[j + 1] = _fg(_fpadd(base, (offset + j) * ld), g)
                 end
-                for li in (k + 1):(N - 1)
-                    cg = offset + li
-                    aptr = _fpadd(base, g + cg * ld)
-                    acc = _fg(aptr, 0)
-                    for j in 0:k
-                        acc -= rowvals[j + 1] * _fg(_fpadd(fbase, j * ldF), li)
+                lenr = N - k - 1
+                if lenr > 0
+                    for li in (k + 1):(N - 1)
+                        cg = offset + li
+                        rowacc[li - k] = _fg(_fpadd(base, g + cg * ld), 0)
                     end
-                    _fs!(aptr, 0, acc)
-                    ci = cg + 1
-                    if !iszero(norms[ci])
-                        snn = norms[ci] - _f_abs2(acc)
-                        if snn <= zero(R) || (orig[ci] > zero(R) && snn <= orig[ci] * tol)
-                            lost_link[ci] = lost_head
-                            lost_head = ci
-                        else
-                            norms[ci] = snn
+                    rp = pointer(rowacc)
+                    j = 0
+                    while j + 3 <= k
+                        c0 = rowvals[j + 1]; c1 = rowvals[j + 2]
+                        c2 = rowvals[j + 3]; c3 = rowvals[j + 4]
+                        if !(iszero(c0) && iszero(c1) && iszero(c2) && iszero(c3))
+                            x0 = _fpadd(fbase, j * ldF + k + 1)
+                            x1 = _fpadd(fbase, (j + 1) * ldF + k + 1)
+                            x2 = _fpadd(fbase, (j + 2) * ldF + k + 1)
+                            x3 = _fpadd(fbase, (j + 3) * ldF + k + 1)
+                            _f_axpy4src!(rp, x0, x1, x2, x3, -c0, -c1, -c2, -c3, lenr)
+                        end
+                        j += 4
+                    end
+                    while j <= k
+                        c = rowvals[j + 1]
+                        if !iszero(c)
+                            _f_axpy!(rp, _fpadd(fbase, j * ldF + k + 1), -c, lenr)
+                        end
+                        j += 1
+                    end
+                    for li in (k + 1):(N - 1)
+                        cg = offset + li
+                        aptr = _fpadd(base, g + cg * ld)
+                        acc = unsafe_load(rp, li - k)
+                        _fs!(aptr, 0, acc)
+                        ci = cg + 1
+                        if !iszero(norms[ci])
+                            snn = norms[ci] - _f_abs2(acc)
+                            if snn <= zero(R) || (orig[ci] > zero(R) && snn <= orig[ci] * tol)
+                                lost_link[ci] = lost_head
+                                lost_head = ci
+                            else
+                                norms[ci] = snn
+                            end
                         end
                     end
                 end
@@ -1661,7 +1925,7 @@ function _f_ldlt_bk!(F::AbstractMatrix{T}, D::AbstractMatrix{T},
         k = 1
         while k <= n
             xkk = _f_symget(p, ld, k, k, herm)
-            herm && (xkk = convert(T, real(xkk)))
+            herm && (xkk = _f_realscalar(xkk))
             absakk = abs(xkk)
             r = 0
             rmax = zero(R)
@@ -1682,7 +1946,7 @@ function _f_ldlt_bk!(F::AbstractMatrix{T}, D::AbstractMatrix{T},
                 end
                 rmax > rowmax && (rowmax = rmax)
                 yrr = _f_symget(p, ld, r, r, herm)
-                herm && (yrr = convert(T, real(yrr)))
+                herm && (yrr = _f_realscalar(yrr))
                 if rowmax > zero(R) && absakk >= alpha_bk * rmax * (rmax / rowmax)
                     need2 = false
                 elseif abs(yrr) >= alpha_bk * rowmax
@@ -1701,7 +1965,7 @@ function _f_ldlt_bk!(F::AbstractMatrix{T}, D::AbstractMatrix{T},
             end
             if !need2
                 d = _f_symget(p, ld, k, k, herm)
-                herm && (d = convert(T, real(d)))
+                herm && (d = _f_realscalar(d))
                 if iszero(d)
                     info == 0 && (info = k)
                     if check
@@ -1744,10 +2008,10 @@ function _f_ldlt_bk!(F::AbstractMatrix{T}, D::AbstractMatrix{T},
                     end
                 end
                 a = _f_symget(p, ld, k, k, herm)
-                herm && (a = convert(T, real(a)))
+                herm && (a = _f_realscalar(a))
                 b = _f_symget(p, ld, k + 1, k, herm)
                 c = _f_symget(p, ld, k + 1, k + 1, herm)
-                herm && (c = convert(T, real(c)))
+                herm && (c = _f_realscalar(c))
                 bbar = herm ? conj(b) : b
                 det = a * c - b * bbar
                 if iszero(det)
@@ -1977,19 +2241,20 @@ function _f_ldasyf_lower!(F::AbstractMatrix{T}, k0::Int, n::Int, nb::Int,
         # column k of W = updated column k of the Schur complement
         wcolk = _fpadd(w, k * ldw)
         acolk = _fpadd(asub, k * ld)
-        for i in k:(nsub - 1)
-            v = unsafe_load(acolk, i + 1)
-            if herm && i == k
-                v = convert(T, real(v))
-            end
-            unsafe_store!(wcolk, v, i + 1)
+        vdiag = unsafe_load(acolk, k + 1)
+        if herm
+            vdiag = _f_realscalar(vdiag)
+        end
+        unsafe_store!(wcolk, vdiag, k + 1)
+        for i in (k + 1):(nsub - 1)
+            unsafe_store!(wcolk, unsafe_load(acolk, i + 1), i + 1)
         end
         if k > 0
             _f_panel_wupdate!(_fpadd(wcolk, k), _fpadd(asub, k), ld,
                               w, k, ldw, k, nsub - k)
         end
         if herm
-            unsafe_store!(wcolk, convert(T, real(unsafe_load(wcolk, k + 1))), k + 1)
+            unsafe_store!(wcolk, _f_realscalar(unsafe_load(wcolk, k + 1)), k + 1)
         end
         kstep = 1
         absakk = _f_abs1(unsafe_load(wcolk, k + 1))
@@ -2004,13 +2269,16 @@ function _f_ldasyf_lower!(F::AbstractMatrix{T}, k0::Int, n::Int, nb::Int,
         end
         kp = k
         nonzero = true
-        if iszero(absakk) && iszero(colmax)
+        # As LAPACK xLASYF: a zero column or a NaN diagonal is a singular
+        # pivot.  (A NaN would otherwise fail every test below and fall
+        # through to a 2x2 pivot, even past the last column.)
+        if (iszero(absakk) && iszero(colmax)) || isnan(absakk)
             nonzero = false
             info == 0 && (info = k + 1)
             for i in k:(nsub - 1)
                 _f_lower_set!(asub, ld, i + 1, k + 1, unsafe_load(wcolk, i + 1))
             end
-        elseif absakk >= alpha * colmax
+        elseif absakk >= alpha * colmax || imax == k
             kp = k
         else
             wcol1 = _fpadd(w, (k + 1) * ldw)
@@ -2021,11 +2289,13 @@ function _f_ldasyf_lower!(F::AbstractMatrix{T}, k0::Int, n::Int, nb::Int,
                 herm && (v = conj(v))
                 unsafe_store!(wcol1, v, i + 1)
             end
-            for i in imax:(nsub - 1)
+            vdiag = _f_lower_get(asub, ld, imax + 1, imax + 1)
+            if herm
+                vdiag = _f_realscalar(vdiag)
+            end
+            unsafe_store!(wcol1, vdiag, imax + 1)
+            for i in (imax + 1):(nsub - 1)
                 v = _f_lower_get(asub, ld, i + 1, imax + 1)
-                if herm && i == imax
-                    v = convert(T, real(v))
-                end
                 unsafe_store!(wcol1, v, i + 1)
             end
             if k > 0
@@ -2033,7 +2303,7 @@ function _f_ldasyf_lower!(F::AbstractMatrix{T}, k0::Int, n::Int, nb::Int,
                                   w, imax, ldw, k, nsub - k)
             end
             if herm
-                unsafe_store!(wcol1, convert(T, real(unsafe_load(wcol1, imax + 1))), imax + 1)
+                unsafe_store!(wcol1, _f_realscalar(unsafe_load(wcol1, imax + 1)), imax + 1)
             end
             rowmax = zero(R)
             @inbounds for i in k:(nsub - 1)
@@ -2057,7 +2327,7 @@ function _f_ldasyf_lower!(F::AbstractMatrix{T}, k0::Int, n::Int, nb::Int,
         if nonzero && kp != kk
             # symmetric interchange of KP and KK in the partial factor
             dv = _f_lower_get(asub, ld, kk + 1, kk + 1)
-            herm && (dv = convert(T, real(dv)))
+            herm && (dv = _f_realscalar(dv))
             _f_lower_set!(asub, ld, kp + 1, kp + 1, dv)
             for i in (kk + 1):(kp - 1)
                 v = _f_lower_get(asub, ld, i + 1, kk + 1)
@@ -2083,16 +2353,17 @@ function _f_ldasyf_lower!(F::AbstractMatrix{T}, k0::Int, n::Int, nb::Int,
         end
         if nonzero
             if kstep == 1
-                for i in k:(nsub - 1)
-                    v = unsafe_load(wcolk, i + 1)
-                    if herm && i == k
-                        v = convert(T, real(v))
-                    end
-                    _f_lower_set!(asub, ld, i + 1, k + 1, v)
+                vk = unsafe_load(wcolk, k + 1)
+                if herm
+                    vk = _f_realscalar(vk)
+                end
+                _f_lower_set!(asub, ld, k + 1, k + 1, vk)
+                for i in (k + 1):(nsub - 1)
+                    _f_lower_set!(asub, ld, i + 1, k + 1, unsafe_load(wcolk, i + 1))
                 end
                 if k < nsub - 1
                     d = _f_lower_get(asub, ld, k + 1, k + 1)
-                    herm && (d = convert(T, real(d)))
+                    herm && (d = _f_realscalar(d))
                     invd = inv(d)
                     for i in (k + 1):(nsub - 1)
                         v = _f_lower_get(asub, ld, i + 1, k + 1)
@@ -2107,35 +2378,40 @@ function _f_ldasyf_lower!(F::AbstractMatrix{T}, k0::Int, n::Int, nb::Int,
             else
                 if k + 2 < nsub
                     d21 = unsafe_load(wcolk, k + 2)
+                    invd21 = inv(d21)
                     if herm
-                        d11 = unsafe_load(wcol1, k + 2) / d21
-                        d22 = unsafe_load(wcolk, k + 1) / conj(d21)
-                        t = inv(convert(T, real(d11 * d22) - one(R)))
+                        invcd21 = conj(invd21)
+                        d11 = unsafe_load(wcol1, k + 2) * invd21
+                        d22 = unsafe_load(wcolk, k + 1) * invcd21
+                        t = inv(_f_to_T(T, real(d11 * d22) - one(R)))
+                        a1 = t * invcd21
+                        a2 = t * invd21
                         for j in (k + 2):(nsub - 1)
                             w1 = unsafe_load(wcolk, j + 1)
                             w2 = unsafe_load(wcol1, j + 1)
                             _f_lower_set!(asub, ld, j + 1, k + 1,
-                                          t * ((d11 * w1 - w2) / conj(d21)))
+                                          a1 * (d11 * w1 - w2))
                             _f_lower_set!(asub, ld, j + 1, k + 2,
-                                          t * ((d22 * w2 - w1) / d21))
+                                          a2 * (d22 * w2 - w1))
                         end
                     else
-                        d11 = unsafe_load(wcol1, k + 2) / d21
-                        d22 = unsafe_load(wcolk, k + 1) / d21
+                        d11 = unsafe_load(wcol1, k + 2) * invd21
+                        d22 = unsafe_load(wcolk, k + 1) * invd21
                         t = inv(d11 * d22 - one(T))
+                        a1 = t * invd21
                         for j in (k + 2):(nsub - 1)
                             w1 = unsafe_load(wcolk, j + 1)
                             w2 = unsafe_load(wcol1, j + 1)
-                            _f_lower_set!(asub, ld, j + 1, k + 1,
-                                          t * ((d11 * w1 - w2) / d21))
-                            _f_lower_set!(asub, ld, j + 1, k + 2,
-                                          t * ((d22 * w2 - w1) / d21))
+                            v1 = a1 * (d11 * w1 - w2)
+                            v2 = a1 * (d22 * w2 - w1)
+                            _f_lower_set!(asub, ld, j + 1, k + 1, v1)
+                            _f_lower_set!(asub, ld, j + 1, k + 2, v2)
                         end
                     end
                 end
                 vkk = unsafe_load(wcolk, k + 1)
                 vkk1 = unsafe_load(wcol1, k + 2)
-                herm && (vkk = convert(T, real(vkk)); vkk1 = convert(T, real(vkk1)))
+                herm && (vkk = _f_realscalar(vkk); vkk1 = _f_realscalar(vkk1))
                 _f_lower_set!(asub, ld, k + 1, k + 1, vkk)
                 _f_lower_set!(asub, ld, k + 2, k + 1, unsafe_load(wcolk, k + 2))
                 _f_lower_set!(asub, ld, k + 2, k + 2, vkk1)
@@ -2212,10 +2488,10 @@ end
 @inline function _f_sym_copy_fallback!(F::AbstractMatrix{T}, P::AbstractMatrix{T},
                                        upper::Bool, herm::Bool) where {T}
     n = size(F, 1)
+    # Fill the lower triangle (i >= j), which the factorization kernels read.
     @inbounds for j in 1:n
-        for i in 1:j
-            v = _sym_read(P, i, j, upper, herm)
-            F[i, j] = v
+        for i in j:n
+            F[i, j] = _sym_read(P, i, j, upper, herm)
         end
     end
     return nothing
@@ -2245,8 +2521,7 @@ function _f_sym_copy_strided_lower!(F::AbstractMatrix{T}, P::AbstractMatrix{T},
                     src = _fpadd(pP, (bs - 1) * ldP + (a - 1))
                     dst = _fpadd(pF, (bs - 1) + (a - 1) * ldF)
                     if herm && bs == a
-                        v = unsafe_load(src, 1)
-                        unsafe_store!(dst, convert(T, real(v)), 1)
+                        unsafe_store!(dst, _f_realscalar(unsafe_load(src, 1)), 1)
                         idx = 1
                         while idx < b1 - bs + 1
                             unsafe_store!(dst, unsafe_load(_fpadd(src, idx * ldP), 1), idx + 1)
@@ -2268,19 +2543,18 @@ end
 
 function _f_sym_copy_upper!(F::AbstractMatrix{T}, P::AbstractLayoutMatrix{T,RowMajor},
                             herm::Bool) where {T}
-    # upper=true, row-major source: P[a,b] with column b varying is contiguous;
-    # destination F[b,a] down column a is also contiguous.
     n = size(F, 1)
     ldF = F isa AbstractLayoutMatrix ? F.ld : stride(F, 2)
     pF = pointer(F); pP = pointer(P)
     ldP = P.ld
     GC.@preserve F P begin
         for a in 1:n
+            colp = _fpadd(pF, (a - 1) * ldF)
             src = _fpadd(pP, (a - 1) * ldP + (a - 1))
-            dst = _fpadd(pF, (a - 1) * ldF + (a - 1))
+            dst = _fpadd(colp, a - 1)
             len = n - a + 1
             if herm
-                unsafe_store!(dst, convert(T, real(unsafe_load(src, 1))), 1)
+                unsafe_store!(dst, _f_realscalar(unsafe_load(src, 1)), 1)
                 @inbounds @simd for idx in 1:(len - 1)
                     unsafe_store!(dst, conj(unsafe_load(src, idx + 1)), idx + 1)
                 end
@@ -2295,51 +2569,11 @@ function _f_sym_copy_upper!(F::AbstractMatrix{T}, P::AbstractLayoutMatrix{T,RowM
     return nothing
 end
 
-function _f_sym_copy_upper_col!(F::AbstractMatrix{T}, P::AbstractMatrix{T},
-                                ldP::Int, herm::Bool) where {T}
+function _f_sym_copy_upper_col_fast!(F::AbstractMatrix{T}, P::AbstractMatrix{T},
+                                     ldP::Int, herm::Bool, B::Int) where {T}
     n = size(F, 1)
-    if !(T === Float64 || T === Float32 || T === ComplexF64 || T === ComplexF32)
-        # Generic strided copy.
-        ldF = F isa AbstractLayoutMatrix ? F.ld : stride(F, 2)
-        pF = pointer(F); pP = pointer(P)
-        B = 32
-        GC.@preserve F P begin
-            @inbounds for a0 in 1:B:n
-                a1 = min(n, a0 + B - 1)
-                for b0 in a0:B:n
-                    b1 = min(n, b0 + B - 1)
-                    for a in a0:a1
-                        bs = max(b0, a)
-                        bs <= b1 || continue
-                        src = _fpadd(pP, (a - 1) + (bs - 1) * ldP)
-                        dst = _fpadd(pF, (bs - 1) + (a - 1) * ldF)
-                        if herm && bs == a
-                            v = unsafe_load(src, 1)
-                            unsafe_store!(dst, convert(T, real(v)), 1)
-                            idx = 1
-                            while idx < b1 - bs + 1
-                                w = unsafe_load(_fpadd(src, idx * ldP), 1)
-                                unsafe_store!(dst, conj(w), idx + 1)
-                                idx += 1
-                            end
-                        else
-                            idx = 0
-                            while idx < b1 - bs + 1
-                                w = unsafe_load(_fpadd(src, idx * ldP), 1)
-                                herm && (w = conj(w))
-                                unsafe_store!(dst, w, idx + 1)
-                                idx += 1
-                            end
-                        end
-                    end
-                end
-            end
-        end
-        return nothing
-    end
     ldF = F isa AbstractLayoutMatrix ? F.ld : stride(F, 2)
     pF = pointer(F); pP = pointer(P)
-    B = 32
     tmp = Vector{T}(undef, B * B)
     ptmp = pointer(tmp)
     GC.@preserve F P tmp begin
@@ -2347,9 +2581,6 @@ function _f_sym_copy_upper_col!(F::AbstractMatrix{T}, P::AbstractMatrix{T},
             a1 = min(n, a0 + B - 1)
             for b0 in a0:B:n
                 b1 = min(n, b0 + B - 1)
-                # Load the source upper tile into a temporary column-major
-                # tile indexed (row=b-b0, col=a-a0), conjugating off-diagonal
-                # entries for Hermitian inputs.
                 for b in b0:b1
                     lb = b - b0
                     src = _fpadd(pP, (b - 1) * ldP)
@@ -2357,12 +2588,11 @@ function _f_sym_copy_upper_col!(F::AbstractMatrix{T}, P::AbstractMatrix{T},
                     for a in a0:aend
                         v = unsafe_load(src, a)
                         if herm
-                            v = (a == b) ? convert(T, real(v)) : conj(v)
+                            v = (a == b) ? T(real(v)) : conj(v)
                         end
                         unsafe_store!(ptmp, v, lb + (a - a0) * B + 1)
                     end
                 end
-                # Write destination lower columns contiguously.
                 for a in a0:a1
                     bs = max(b0, a)
                     bs <= b1 || continue
@@ -2379,20 +2609,60 @@ function _f_sym_copy_upper_col!(F::AbstractMatrix{T}, P::AbstractMatrix{T},
     return nothing
 end
 
+function _f_sym_copy_upper_col_generic!(F::AbstractMatrix{T}, P::AbstractMatrix{T},
+                                        ldP::Int, herm::Bool) where {T}
+    n = size(F, 1)
+    ldF = F isa AbstractLayoutMatrix ? F.ld : stride(F, 2)
+    pF = pointer(F); pP = pointer(P)
+    B = 32
+    GC.@preserve F P begin
+        @inbounds for a0 in 1:B:n
+            a1 = min(n, a0 + B - 1)
+            for b0 in a0:B:n
+                b1 = min(n, b0 + B - 1)
+                for a in a0:a1
+                    bs = max(b0, a)
+                    bs <= b1 || continue
+                    src = _fpadd(pP, (a - 1) + (bs - 1) * ldP)
+                    dst = _fpadd(pF, (bs - 1) + (a - 1) * ldF)
+                    if herm && bs == a
+                        v = unsafe_load(src, 1)
+                        unsafe_store!(dst, _f_realscalar(v), 1)
+                        idx = 1
+                        while idx < b1 - bs + 1
+                            w = unsafe_load(_fpadd(src, idx * ldP), 1)
+                            unsafe_store!(dst, conj(w), idx + 1)
+                            idx += 1
+                        end
+                    else
+                        idx = 0
+                        while idx < b1 - bs + 1
+                            w = unsafe_load(_fpadd(src, idx * ldP), 1)
+                            herm && (w = conj(w))
+                            unsafe_store!(dst, w, idx + 1)
+                            idx += 1
+                        end
+                    end
+                end
+            end
+        end
+    end
+    return nothing
+end
+
 function _f_sym_copy_col_lower!(F::AbstractMatrix{T}, P::AbstractMatrix{T},
                                 ldP::Int, herm::Bool) where {T}
-    # upper=false, column-major source: P[b,a] and F[b,a] are both contiguous
-    # down column a.
     n = size(F, 1)
     ldF = F isa AbstractLayoutMatrix ? F.ld : stride(F, 2)
     pF = pointer(F); pP = pointer(P)
     GC.@preserve F P begin
         for a in 1:n
+            colp = _fpadd(pF, (a - 1) * ldF)
             src = _fpadd(pP, (a - 1) * ldP + (a - 1))
-            dst = _fpadd(pF, (a - 1) * ldF + (a - 1))
+            dst = _fpadd(colp, a - 1)
             len = n - a + 1
             if herm
-                unsafe_store!(dst, convert(T, real(unsafe_load(src, 1))), 1)
+                unsafe_store!(dst, _f_realscalar(unsafe_load(src, 1)), 1)
             else
                 unsafe_store!(dst, unsafe_load(src, 1), 1)
             end
@@ -2406,6 +2676,12 @@ end
 
 function _f_copy_sym_lower!(F::AbstractMatrix{T}, P::AbstractMatrix{T},
                             upper::Bool, herm::Bool) where {T}
+    return _f_copy_sym_lower!(F, P, upper, herm, Val(true))
+end
+
+function _f_copy_sym_lower!(F::AbstractMatrix{T}, P::AbstractMatrix{T},
+                            upper::Bool, herm::Bool, ::Val{Z}) where {T,Z}
+    Z && _f_zero_matrix!(F)
     if P isa AbstractLayoutMatrix{T,RowMajor}
         if upper
             _f_sym_copy_upper!(F, P, herm)
@@ -2415,14 +2691,24 @@ function _f_copy_sym_lower!(F::AbstractMatrix{T}, P::AbstractMatrix{T},
         return nothing
     elseif P isa AbstractLayoutMatrix{T,ColMajor}
         if upper
-            _f_sym_copy_upper_col!(F, P, P.ld, herm)
+            if T === Float64 || T === Float32 || T === ComplexF64 || T === ComplexF32
+                _f_sym_copy_upper_col_fast!(F, P, P.ld, herm,
+                    (T === ComplexF64 || T === ComplexF32) ? 16 : 32)
+            else
+                _f_sym_copy_upper_col_generic!(F, P, P.ld, herm)
+            end
         else
             _f_sym_copy_col_lower!(F, P, P.ld, herm)
         end
         return nothing
     elseif P isa Matrix{T}
         if upper
-            _f_sym_copy_upper_col!(F, P, size(P, 1), herm)
+            if T === Float64 || T === Float32 || T === ComplexF64 || T === ComplexF32
+                _f_sym_copy_upper_col_fast!(F, P, size(P, 1), herm,
+                    (T === ComplexF64 || T === ComplexF32) ? 16 : 32)
+            else
+                _f_sym_copy_upper_col_generic!(F, P, size(P, 1), herm)
+            end
         else
             _f_sym_copy_col_lower!(F, P, size(P, 1), herm)
         end
@@ -2432,23 +2718,25 @@ function _f_copy_sym_lower!(F::AbstractMatrix{T}, P::AbstractMatrix{T},
     return nothing
 end
 
-function _f_ldlt_bk_blocked!(F::AbstractMatrix{T}, D::AbstractMatrix{T},
-                             perm::Vector{Int}, block2::Vector{Bool},
-                             P::AbstractMatrix, upper::Bool, herm::Bool,
-                             check::Bool, threads::Integer, ws=nothing) where {T}
+function _f_ldlt_bk_blocked_compact!(F::AbstractMatrix{T}, Ddiag::Vector{T},
+                                     Dsub::Vector{T}, perm::Vector{Int},
+                                     block2::Vector{Bool}, P::AbstractMatrix,
+                                     upper::Bool, herm::Bool, check::Bool,
+                                     threads::Integer, ws=nothing) where {T}
     n = size(F, 1)
     info = 0
     p = pointer(F)
     ld = F isa AbstractLayoutMatrix ? F.ld : stride(F, 2)
-    _f_copy_sym_lower!(F, P, upper, herm)
-    _f_zero_matrix!(D)
+    _f_copy_sym_lower!(F, P, upper, herm, Val(false))
     fill!(block2, false)
     ipiv = zeros(Int, n)
-    wmat = _factor_alloc_like(F, T, n, min(n, 64))
+    nb = min(n, 64)
+    # nb+1 columns: _f_ldasyf_lower! can touch W column k+1 for k up to the
+    # panel width (e.g. a NaN diagonal in the last column of a panel).
+    wmat = _factor_alloc_like(F, T, n, nb + 1)
     wp = pointer(wmat)
     ldw = wmat isa AbstractLayoutMatrix ? wmat.ld : stride(wmat, 2)
-    nb = min(n, 64)
-    GC.@preserve F D wmat ipiv begin
+    GC.@preserve F wmat ipiv begin
         k0 = 1
         while k0 <= n
             loc_info = Ref(0)
@@ -2477,19 +2765,22 @@ function _f_ldlt_bk_blocked!(F::AbstractMatrix{T}, D::AbstractMatrix{T},
                 c = _f_lower_get(p, ld, i + 1, i + 1)
                 e = _f_lower_get(p, ld, i + 1, i)
                 if herm
-                    a = convert(T, real(a))
-                    c = convert(T, real(c))
+                    a = _f_realscalar(a)
+                    c = _f_realscalar(c)
                 end
-                D[i, i] = a
-                D[i + 1, i + 1] = c
-                D[i + 1, i] = e
-                D[i, i + 1] = herm ? conj(e) : e
+                Ddiag[i] = a
+                Ddiag[i + 1] = c
+                Dsub[i] = e
+                Dsub[i + 1] = zero(T)
+                block2[i + 1] = false
                 _f_lower_set!(p, ld, i + 1, i, zero(T))
                 i += 2
             else
                 v = _f_lower_get(p, ld, i, i)
-                herm && (v = convert(T, real(v)))
-                D[i, i] = v
+                herm && (v = _f_realscalar(v))
+                Ddiag[i] = v
+                Dsub[i] = zero(T)
+                block2[i] = false
                 i += 1
             end
         end
@@ -2552,5 +2843,42 @@ function _f_ldlt_bk_blocked!(F::AbstractMatrix{T}, D::AbstractMatrix{T},
     if check && info != 0
         throw(SingularException(info))
     end
+    return info
+end
+
+function _f_ldlt_fill_dense_D!(D::AbstractMatrix{T}, Ddiag::Vector{T},
+                                Dsub::Vector{T}, block2::Vector{Bool},
+                                herm::Bool) where {T}
+    # Raw-pointer zeroing is only valid for isbits scalars (BigFloat etc.
+    # need GC write barriers).
+    isbitstype(T) ? _f_zero_matrix!(D) : fill!(D, zero(T))
+    n = length(Ddiag)
+    i = 1
+    @inbounds while i <= n
+        if i < n && block2[i]
+            D[i, i] = Ddiag[i]
+            D[i + 1, i + 1] = Ddiag[i + 1]
+            b = Dsub[i]
+            D[i + 1, i] = b
+            D[i, i + 1] = herm ? conj(b) : b
+            i += 2
+        else
+            D[i, i] = Ddiag[i]
+            i += 1
+        end
+    end
+    return nothing
+end
+
+function _f_ldlt_bk_blocked!(F::AbstractMatrix{T}, D::AbstractMatrix{T},
+                             perm::Vector{Int}, block2::Vector{Bool},
+                             P::AbstractMatrix, upper::Bool, herm::Bool,
+                             check::Bool, threads::Integer, ws=nothing) where {T}
+    n = size(F, 1)
+    Ddiag = Vector{T}(undef, n)
+    Dsub = Vector{T}(undef, n)
+    info = _f_ldlt_bk_blocked_compact!(F, Ddiag, Dsub, perm, block2, P,
+                                       upper, herm, check, threads, ws)
+    _f_ldlt_fill_dense_D!(D, Ddiag, Dsub, block2, herm)
     return info
 end

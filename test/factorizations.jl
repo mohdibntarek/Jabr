@@ -233,7 +233,9 @@ end
 @testset "LDLT ($fam)" for fam in FAMILIES
     for T in (Float64, Float32, ComplexF64, ComplexF32)
         tol = fact_tol(T)
-        for n in (1, 2, 4, 5, 40)
+        # 70 > 64 covers multiple Bunch-Kaufman panels (and Zig reusing D
+        # as the panel workspace).
+        for n in (1, 2, 4, 5, 40, 70)
             B = fact_data(T, n, n, 6.0)
             H = B + B' + T(0.5) * eye_like(T, n)
             b = fact_data(T, n, 1, 8.0)[:]
@@ -286,6 +288,15 @@ end
         @test_throws Jabr.SingularException Jabr.ldlt(wrap(fam, Z); pivot=true)
         Fz = Jabr.ldlt(wrap(fam, Z); pivot=true, check=false)
         @test !Jabr.issuccess(Fz)
+        # A NaN diagonal in the last column is a singular pivot (it must not
+        # fall through to a 2x2 pivot past the end of the matrix).
+        for n in (1, 3, 66)
+            Hn = fact_data(T, n, n, 2.0); Hn = Hn + Hn' + T(2n) * eye_like(T, n)
+            Hn[n, n] = T(NaN)
+            @test_throws Jabr.SingularException Jabr.ldlt(wrap(fam, Hn); pivot=true)
+            Fn = Jabr.ldlt(wrap(fam, Hn); pivot=true, check=false)
+            @test Fn.info == n
+        end
     end
     if fam === Julia
         T = BigFloat
@@ -295,6 +306,15 @@ end
         @test maximum(abs.(Matrix(F) .- H)) < BigFloat(1e-35)
         b = T[1, 2, 3, 4, 5]
         @test maximum(abs.(H * (F \ b) .- b)) < BigFloat(1e-35)
+        # Non-layout, non-Matrix sources (a SubArray of a Matrix) go through
+        # the generic symmetric copy, which must fill the lower triangle.
+        for Tv in (Float64, ComplexF64), uplo in (:U, :L)
+            n = 70
+            Bv = fact_data(Tv, n, n, 3.0); Hv = Bv + Bv' + Tv(0.5) * eye_like(Tv, n)
+            Pad = zeros(Tv, n + 3, n + 3); Pad[1:n, 1:n] = Hv
+            Fv = Jabr.ldlt(Jabr.hermitian(view(Pad, 1:n, 1:n), uplo))
+            @test isapprox(Matrix(Fv), Hv; rtol=1e-9, atol=1e-9)
+        end
     end
 end
 
