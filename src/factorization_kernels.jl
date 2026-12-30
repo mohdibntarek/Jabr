@@ -2727,7 +2727,9 @@ function _f_ldlt_bk_blocked_compact!(F::AbstractMatrix{T}, Ddiag::Vector{T},
     fill!(block2, false)
     ipiv = zeros(Int, n)
     nb = min(n, 64)
-    wmat = _factor_alloc_like(F, T, n, nb)
+    # nb+1 columns: _f_ldasyf_lower! can touch W column k+1 for k up to the
+    # panel width (e.g. a NaN diagonal in the last column of a panel).
+    wmat = _factor_alloc_like(F, T, n, nb + 1)
     wp = pointer(wmat)
     ldw = wmat isa AbstractLayoutMatrix ? wmat.ld : stride(wmat, 2)
     GC.@preserve F wmat ipiv begin

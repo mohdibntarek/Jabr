@@ -2357,10 +2357,16 @@ fn ldltPivotedBlocked(
     const ipiv = try allocator.alloc(isize, n);
     defer allocator.free(ipiv);
     @memset(ipiv, 0);
-    // D is not needed until extraction; use its first nb columns as the
-    // panel-update workspace instead of allocating a separate buffer.
-    const wp = Dout.ptr;
-    const ldw = ldD;
+    // D is not needed until extraction, so reuse it as the panel-update
+    // workspace.  ldasyfLower can touch W column k+1 for k up to the panel
+    // width (e.g. a NaN diagonal in the last column), so W needs nb+1
+    // columns: D (n columns) only has them when nb < n; otherwise (n <= 64)
+    // allocate a small separate buffer.
+    const borrow_d = nb < n;
+    const wbuf: []T = if (borrow_d) &.{} else try allocator.alloc(T, n * (nb + 1));
+    defer if (!borrow_d) allocator.free(wbuf);
+    const wp: [*]T = if (borrow_d) Dout.ptr else wbuf.ptr;
+    const ldw: usize = if (borrow_d) ldD else n;
     var k0: usize = 0;
     while (k0 < n) {
         const pr = ldasyfLower(T, Lp, ldL, k0, n, nb, wp, ldw, ipiv, herm);
