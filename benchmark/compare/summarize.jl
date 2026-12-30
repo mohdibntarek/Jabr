@@ -267,12 +267,9 @@ function svg(panels, theme, meta)
     valw = 78
     rowh = 20
     plotw = colw - labelw - valw
-    xof(r, x0, lo, hi) =
-        x0 + labelw + plotw * (clamp(log2(r), lo, hi) - lo) / (hi - lo)
+    xof(r, x0, lo, hi) = x0 + labelw + plotw * (clamp(log2(r), lo, hi) - lo) / (hi - lo)
     io = IOBuffer()
-    prow(i) = maximum(
-        length(panels[j][3]) for j in (2i - 1):min(2i, length(panels))
-    )
+    prow(i) = maximum(length(panels[j][3]) for j in (2i - 1):min(2i, length(panels)))
     ph(i) = 34 + rowh * prow(i) + 26
     top = 88
     npanel_rows = cld(length(panels), 2)
