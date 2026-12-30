@@ -214,12 +214,15 @@ hr { border:0; border-top:1px solid var(--rule); margin:2.5rem 0; }
 <li><a href="examples.html"><span class="n">09</span><span>Full example</span></a></li>
 <li class="grp">Appendix: project reference</li>
 <li><a href="capi.html"><span class="n">A</span><span>C ABI</span></a></li>
-<li><a href="architecture.html"><span class="n">B</span><span>Architecture</span></a></li>
-<li><a href="kernel-design.html"><span class="n">C</span><span>Kernel design</span></a></li>
-<li class="active"><a href="benchmarking.html" aria-current="page"><span class="n">D</span><span>Benchmarking</span></a><div class="sections"><a href="#summary">Summary</a><a href="#contributing-benchmark-results">Contributing benchmark results</a><a href="#running">Running</a><a href="#dense-factorization-benchmark">Dense factorization benchmark</a><a href="#recorded-full-snapshot">Recorded full snapshot</a><a href="#external-blas-backend-comparison">External BLAS backend comparison</a></div></li>
+<li><a href="go.html"><span class="n">B</span><span>Go bindings</span></a></li>
+<li><a href="rust.html"><span class="n">C</span><span>Rust bindings</span></a></li>
+<li><a href="cpp.html"><span class="n">D</span><span>C++ bindings</span></a></li>
+<li><a href="architecture.html"><span class="n">E</span><span>Architecture</span></a></li>
+<li><a href="kernel-design.html"><span class="n">F</span><span>Kernel design</span></a></li>
+<li class="active"><a href="benchmarking.html" aria-current="page"><span class="n">G</span><span>Benchmarking</span></a><div class="sections"><a href="#summary">Summary</a><a href="#contributing-benchmark-results">Contributing benchmark results</a><a href="#running">Running</a><a href="#dense-factorization-benchmark">Dense factorization benchmark</a><a href="#recorded-full-snapshot">Recorded full snapshot</a><a href="#external-blas-backend-comparison">External BLAS backend comparison</a></div></li>
 </ol></div></details>
 <article>
-<div class="kicker">Julia · Appendix D</div>
+<div class="kicker">Julia · Appendix G</div>
 <div class="markdown"><h1 id="benchmarking">Benchmarking</h1>
 <h2 id="summary">Summary</h2>
 <p>Speed of Jabr and every compared library relative to a reference on the same case: OpenBLAS for the BLAS-3 kernels &#40;<code>gemm</code>, <code>syrk</code>, <code>trsm</code>&#41;, and LAPACK &#40;LinearAlgebra&#39;s default, the one bundled with OpenBLAS&#41; for the dense factorizations &#40;Cholesky, LDLᵀ, LU, QR, pivoted QR, LQ&#41;. Bars to the right of 1× are faster than the reference. Pick the suite, thread count, element type and kernel above the chart &#40;GEMM is selected by default; kernel variants such as GEMM NN/NT or SYRK lower/upper are combined by geometric mean&#41;. Hover a bar or cell for the per-case numbers.</p>

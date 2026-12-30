@@ -210,14 +210,17 @@ hr { border:0; border-top:1px solid var(--rule); margin:2.5rem 0; }
 <li><a href="examples.html"><span class="n">05</span><span>Full example</span></a></li>
 <li class="grp">Appendix: project reference</li>
 <li class="active"><a href="capi.html" aria-current="page"><span class="n">A</span><span>C ABI</span></a><div class="sections"><a href="#conventions">Conventions</a><a href="#functions">Functions</a><a href="#example">Example</a></div></li>
-<li><a href="architecture.html"><span class="n">B</span><span>Architecture</span></a></li>
-<li><a href="kernel-design.html"><span class="n">C</span><span>Kernel design</span></a></li>
-<li><a href="benchmarking.html"><span class="n">D</span><span>Benchmarking</span></a></li>
+<li><a href="go.html"><span class="n">B</span><span>Go bindings</span></a></li>
+<li><a href="rust.html"><span class="n">C</span><span>Rust bindings</span></a></li>
+<li><a href="cpp.html"><span class="n">D</span><span>C++ bindings</span></a></li>
+<li><a href="architecture.html"><span class="n">E</span><span>Architecture</span></a></li>
+<li><a href="kernel-design.html"><span class="n">F</span><span>Kernel design</span></a></li>
+<li><a href="benchmarking.html"><span class="n">G</span><span>Benchmarking</span></a></li>
 </ol></div></details>
 <article>
 <div class="kicker">R · Appendix A</div>
 <div class="markdown"><h1 id="c-abi">C ABI</h1>
-<p><code>libjabr</code> exports the whole Zig API through a C ABI, so any language with a C FFI can call it: C, C&#43;&#43;, Julia &#40;this is how <code>Jabr.Zig</code> works&#41;, Python <code>ctypes</code>, R &#40;through a small C bridge&#41;, Rust, TypeScript/JavaScript and others. The header is <code>native/include/jabr.h</code>, and the ABI version is 3 &#40;<code>jabr_version&#40;&#41;</code>&#41;. The Python package in <code>python/</code> wraps this ABI with a NumPy-style API, and the R package in <code>r/</code> wraps it with Julia <code>LinearAlgebra</code>-style and NumPy-style APIs; see the <a href="../python/index.html">Python guide</a> and <a href="index.html">R guide</a>. The TypeScript/JavaScript wrapper also uses this ABI for its native backend and ships a standalone WASI build for frontend code; see the <a href="../typescript/index.html">TypeScript guide</a>.</p>
+<p><code>libjabr</code> exports the whole Zig API through a C ABI, so any language with a C FFI can call it: C, C&#43;&#43;, Julia &#40;this is how <code>Jabr.Zig</code> works&#41;, Python <code>ctypes</code>, R &#40;through a small C bridge&#41;, Go, Rust, TypeScript/JavaScript and others. The header is <code>native/include/jabr.h</code>, and the ABI version is 3 &#40;<code>jabr_version&#40;&#41;</code>&#41;. The Python package in <code>python/</code> wraps this ABI with a NumPy-style API, and the R package in <code>r/</code> wraps it with Julia <code>LinearAlgebra</code>-style and NumPy-style APIs; see the <a href="../python/index.html">Python guide</a> and <a href="index.html">R guide</a>. The TypeScript/JavaScript wrapper also uses this ABI for its native backend and ships a standalone WASI build for frontend code; see the <a href="../typescript/index.html">TypeScript guide</a>. Ready-made wrappers are documented for <a href="go.html">Go</a>, <a href="rust.html">Rust</a> and <a href="cpp.html">C&#43;&#43;</a>.</p>
 <pre><code class="language-sh">cd native
 zig build lib                  <span class="hl-comment"># f32 and f64 only; zig-out/lib/libjabr.* and zig-out/include/jabr.h</span>
 zig build lib <span class="hl-flag">-Dtypes</span>=all      <span class="hl-comment"># all scalar types (or a comma-separated tag list)</span>
