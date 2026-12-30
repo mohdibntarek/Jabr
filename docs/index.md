@@ -9,9 +9,11 @@ to other languages.
 > **New to Jabr?** Pick the guide for the language you plan to use —
 > [Julia](julia/index.md), [Zig](zig/index.md), [Python](python/index.md),
 > [R](r/index.md), [TypeScript/JavaScript](typescript/index.md),
-> [Go](go/index.md), [Rust](rust/index.md) or [C++](cpp/index.md). Each
-> starts with installation and a first working program, then introduces one
-> topic at a time.
+> [Go](go/index.md), [Rust](rust/index.md), [C++](cpp/index.md),
+> [C#/.NET](csharp/index.md), [Java/Kotlin/JVM](java/index.md),
+> [Swift](swift/index.md) or [Fortran](fortran/index.md). Each starts with
+> installation and a first working program, then introduces one topic at a
+> time.
 
 Source code: [github.com/mohdibntarek/Jabr](https://github.com/mohdibntarek/Jabr)
 
@@ -196,24 +198,99 @@ Learn the core API:
   products, norms, factorizations and triangular solves.
 - [Full C++ example](cpp/examples.md): one complete runnable program.
 
+## C#
+
+The .NET 8 P/Invoke wrapper exposes `Matrix`, `Workspace`, dense factor
+objects and a NumPy-style static API over the Zig kernels.
+
+[**C#/.NET quick start →**](csharp/index.md) — build `libjabr` automatically
+with Zig and multiply your first matrices.
+
+- [Matrices and vectors](csharp/matrices.md): `Matrix`, indexing, conversions
+  and basic operations.
+- [Operations and BLAS](csharp/operations.md): `Workspace`, BLAS levels 1–3,
+  options and threads.
+- [Dense factorizations](csharp/factorizations.md): Cholesky, LDLT, LU, QR and
+  LQ factor classes.
+- [NumPy-style API](csharp/numpy.md): `NumPy.Zeros`, `Matmul`, `Solve`,
+  `Qr`, `Lu` and friends.
+- [Full C# example](csharp/examples.md): one complete runnable program.
+
+## Java
+
+The Java 22+ Foreign Function & Memory wrapper provides `Matrix`, `Workspace`,
+factor classes and a NumPy-style static API, usable from Java and Kotlin/JVM.
+
+[**Java/JVM quick start →**](java/index.md) — compile with FFM support and
+multiply your first matrices.
+
+- [Matrices and vectors](java/matrices.md): `Matrix`, indexing, conversions and
+  basic operations.
+- [Operations and BLAS](java/operations.md): `Workspace`, BLAS levels 1–3,
+  options and threads.
+- [Dense factorizations](java/factorizations.md): Cholesky, LDLT, LU, QR and LQ
+  factor classes.
+- [NumPy-style API](java/numpy.md): `NumPy.zeros`, `matmul`, `solve`, `qr`,
+  `lu` and friends.
+- [Full Java example](java/examples.md): one complete runnable program.
+
+## Swift
+
+The SwiftPM package uses a dynamic-loader C shim and provides value-type
+`Matrix`, class `Workspace`, factor structs and a NumPy-style `NumPy` enum.
+
+[**Swift quick start →**](swift/index.md) — build `libjabr` automatically with
+Zig and multiply your first matrices.
+
+- [Matrices and vectors](swift/matrices.md): `Matrix`, indexing, conversions
+  and basic operations.
+- [Operations and BLAS](swift/operations.md): `Workspace`, BLAS levels 1–3,
+  options and threads.
+- [Dense factorizations](swift/factorizations.md): Cholesky, LDLT, LU, QR and
+  LQ factor structs.
+- [NumPy-style API](swift/numpy.md): `NumPy.zeros`, `matmul`, `solve`, `qr`,
+  `lu` and friends.
+- [Full Swift example](swift/examples.md): one complete runnable program.
+
+## Fortran
+
+The Fortran 2008 `iso_c_binding` wrapper supports GNU Fortran and LFortran and
+provides a `workspace`/factor module and a `jabr_numpy` module for NumPy-style
+names.
+
+[**Fortran quick start →**](fortran/index.md) — configure with CMake and
+multiply your first matrices.
+
+- [Matrices and vectors](fortran/matrices.md): column-major arrays, library
+  information, errors and linked libraries.
+- [Operations and BLAS](fortran/operations.md): `workspace`, BLAS levels 1–3,
+  options and threads.
+- [Dense factorizations](fortran/factorizations.md): Cholesky, LDLT, LU, QR and
+  LQ factor derived types.
+- [NumPy-style API](fortran/numpy.md): the `jabr_numpy` module, `matmul`,
+  `solve`, `qr`, `lu`, `lq`, `slogdet` and LFortran notes.
+- [Full Fortran example](fortran/examples.md): one complete runnable program.
+
 ## C and other languages
 
 The [C ABI](capi.md) exposes `libjabr` through `jabr.h` for C, C++, Rust,
-Go, Python, R, TypeScript/JavaScript and any other language with a C FFI.
-Julia's `Jabr.Zig` family, the Python and R packages, the Go/Rust/C++ wrappers
-and the TypeScript/JavaScript native backend use the same library underneath;
-the TypeScript/JavaScript frontend uses the standalone `wasm32-wasi` build
-(`zig build wasi`).
+Go, Python, R, C#, Java, Swift, Fortran, TypeScript/JavaScript and any other
+language with a C FFI. Julia's `Jabr.Zig` family, the Python and R packages,
+the Go/Rust/C++/C#/Java/Swift/Fortran wrappers and the TypeScript/JavaScript
+native backend use the same library underneath; the TypeScript/JavaScript
+frontend uses the standalone `wasm32-wasi` build (`zig build wasi`).
 
 All bindings support Julia `LinearAlgebra`-style and NumPy-style APIs, with
 automatic Zig builds on any architecture: see the [R](r/index.md),
-[Go](go/index.md), [Rust](rust/index.md) and [C++](cpp/index.md) guides.
+[Go](go/index.md), [Rust](rust/index.md), [C++](cpp/index.md),
+[C#/.NET](csharp/index.md), [Java/Kotlin/JVM](java/index.md),
+[Swift](swift/index.md) and [Fortran](fortran/index.md) guides.
 
 ## Reference
 
 - [Architecture](architecture.md): repository layout, module structure, and
-  how the Julia, Zig, Python, R, TypeScript/JavaScript, Go, Rust and C++ pieces
-  fit together.
+  how the Julia, Zig, Python, R, TypeScript/JavaScript, Go, Rust, C++,
+  C#/.NET, Java/Kotlin/JVM, Swift and Fortran pieces fit together.
 - [Kernel design](kernel-design.md): blocking, SIMD and generic scalar paths,
   threading, and compatibility notes shared by both implementations.
 - [Benchmarking](benchmarking.md): methodology and interactive 1/4/8-thread

@@ -44,6 +44,10 @@ jobs:
       go: ${{ steps.classify.outputs.go }}
       rust: ${{ steps.classify.outputs.rust }}
       cpp: ${{ steps.classify.outputs.cpp }}
+      csharp: ${{ steps.classify.outputs.csharp }}
+      java: ${{ steps.classify.outputs.java }}
+      swift: ${{ steps.classify.outputs.swift }}
+      fortran: ${{ steps.classify.outputs.fortran }}
       dense_only: ${{ steps.classify.outputs.dense_only }}
     steps:
       - name: Classify changed paths
@@ -93,6 +97,10 @@ jobs:
           go=false
           rust=false
           cpp=false
+          csharp=false
+          java=false
+          swift=false
+          fortran=false
           dense=false
           other=false
           dense_only=false
@@ -105,6 +113,10 @@ jobs:
             go=true
             rust=true
             cpp=true
+            csharp=true
+            java=true
+            swift=true
+            fortran=true
             dense=true
             other=true
             echo "Running everything (tag, manual run, or no file list)."
@@ -130,6 +142,14 @@ jobs:
                   rust=true ;;
                 cpp/*)
                   cpp=true ;;
+                csharp/*)
+                  csharp=true ;;
+                java/*)
+                  java=true ;;
+                swift/*)
+                  swift=true ;;
+                fortran/*)
+                  fortran=true ;;
                 native/src/factorizations.zig|native/src/factor_ops.zig)
                   # Dense factorization-only changes run only the dense
                   # factorization jobs, not the BLAS test suites.
@@ -140,6 +160,10 @@ jobs:
                   go=true
                   rust=true
                   cpp=true
+                  csharp=true
+                  java=true
+                  swift=true
+                  fortran=true
                   zig=true
                   julia=true ;;
                 src/factorizations.jl|src/factorization_kernels.jl|test/factorizations.jl)
@@ -157,6 +181,10 @@ jobs:
                   go=true
                   rust=true
                   cpp=true
+                  csharp=true
+                  java=true
+                  swift=true
+                  fortran=true
                   other=true ;;
                 src/*|ext/*|test/*|examples/*|Project.toml|Manifest.toml)
                   julia=true
@@ -179,8 +207,12 @@ jobs:
           echo "go=$go" >> "$GITHUB_OUTPUT"
           echo "rust=$rust" >> "$GITHUB_OUTPUT"
           echo "cpp=$cpp" >> "$GITHUB_OUTPUT"
+          echo "csharp=$csharp" >> "$GITHUB_OUTPUT"
+          echo "java=$java" >> "$GITHUB_OUTPUT"
+          echo "swift=$swift" >> "$GITHUB_OUTPUT"
+          echo "fortran=$fortran" >> "$GITHUB_OUTPUT"
           echo "dense_only=$dense_only" >> "$GITHUB_OUTPUT"
-          echo "Selected: zig=$zig julia=$julia python=$python r=$r typescript=$typescript go=$go rust=$rust cpp=$cpp dense=$dense dense_only=$dense_only"
+          echo "Selected: zig=$zig julia=$julia python=$python r=$r typescript=$typescript go=$go rust=$rust cpp=$cpp csharp=$csharp java=$java swift=$swift fortran=$fortran dense=$dense dense_only=$dense_only"
 
   # Zig unit tests. Compiling the test binary dominates (5-7 min), so each
   # configuration is its own job. x86-64 and native aarch64 (NEON) both run:
@@ -600,6 +632,204 @@ jobs:
         env:
           R_LIBS: ${{ runner.temp }}/rlib
         run: Rscript r/examples/usage.R
+
+  # C#/.NET wrapper tests on x86-64 Linux, aarch64 Linux and Apple silicon:
+  # build libjabr with Zig, then run the .NET test program and example.
+  csharp:
+    name: C# tests (${{ matrix.name }})
+    needs: changes
+    if: needs.changes.outputs.csharp == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: linux-x86-64, os: ubuntu-latest }
+          - { name: linux-aarch64, os: ubuntu-24.04-arm }
+          - { name: macos-aarch64, os: macos-latest }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - name: Check out (SHA-256 repository)
+        run: |
+          git init -q --object-format=sha256 .
+          git remote add origin "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY"
+          git fetch -q --no-tags --depth=1 origin "$GITHUB_SHA"
+          git checkout -q --detach FETCH_HEAD
+          git log -1 --format='%H %s'
+      - name: Set up Zig
+        uses: mlugg/setup-zig@v2
+        with:
+          version: ${{ env.ZIG_VERSION }}
+      - name: Set up .NET
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+      - name: Build libjabr (all scalar types)
+        run: cd native && zig build lib -Dtypes=all
+      - name: Run C# tests and example
+        env:
+          JABR_LIB: ${{ github.workspace }}/native/zig-out/lib
+          DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+        run: |
+          dotnet run --project csharp/tests/Jabr.Tests.csproj
+          dotnet run --project csharp/examples/Jabr.Example.csproj
+
+  # Java/JVM wrapper tests on x86-64 Linux, aarch64 Linux and Apple silicon:
+  # build libjabr with Zig, compile with javac, and run tests and example.
+  java:
+    name: Java tests (${{ matrix.name }})
+    needs: changes
+    if: needs.changes.outputs.java == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: linux-x86-64, os: ubuntu-latest }
+          - { name: linux-aarch64, os: ubuntu-24.04-arm }
+          - { name: macos-aarch64, os: macos-latest }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - name: Check out (SHA-256 repository)
+        run: |
+          git init -q --object-format=sha256 .
+          git remote add origin "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY"
+          git fetch -q --no-tags --depth=1 origin "$GITHUB_SHA"
+          git checkout -q --detach FETCH_HEAD
+          git log -1 --format='%H %s'
+      - name: Set up Zig
+        uses: mlugg/setup-zig@v2
+        with:
+          version: ${{ env.ZIG_VERSION }}
+      - name: Set up JDK
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '22'
+      - name: Build libjabr (all scalar types)
+        run: cd native && zig build lib -Dtypes=all
+      - name: Run Java tests and example
+        env:
+          JABR_LIB: ${{ github.workspace }}/native/zig-out/lib
+        run: |
+          mkdir -p java-build
+          javac --release 22 -d java-build $(find java/src java/examples -name '*.java')
+          java --enable-native-access=ALL-UNNAMED -cp java-build jabr.TestJabr
+          java --enable-native-access=ALL-UNNAMED -cp java-build jabr.examples.Usage
+
+  # Swift wrapper tests on Apple silicon: build libjabr with Zig, then run
+  # SwiftPM tests and the example.
+  swift:
+    name: Swift tests (macos-aarch64)
+    needs: changes
+    if: needs.changes.outputs.swift == 'true'
+    runs-on: macos-latest
+    timeout-minutes: 25
+    steps:
+      - name: Check out (SHA-256 repository)
+        run: |
+          git init -q --object-format=sha256 .
+          git remote add origin "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY"
+          git fetch -q --no-tags --depth=1 origin "$GITHUB_SHA"
+          git checkout -q --detach FETCH_HEAD
+          git log -1 --format='%H %s'
+      - name: Set up Zig
+        uses: mlugg/setup-zig@v2
+        with:
+          version: ${{ env.ZIG_VERSION }}
+      - name: Build libjabr (all scalar types)
+        run: cd native && zig build lib -Dtypes=all
+      - name: Run Swift tests and example
+        env:
+          JABR_LIB: ${{ github.workspace }}/native/zig-out/lib
+        run: |
+          swift test --package-path swift
+          swift run --package-path swift JabrUsage
+
+  # Fortran wrapper tests with GNU Fortran on Linux x86-64 and aarch64.
+  fortran-gfortran:
+    name: Fortran GNU tests (${{ matrix.name }})
+    needs: changes
+    if: needs.changes.outputs.fortran == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: linux-x86-64, os: ubuntu-latest }
+          - { name: linux-aarch64, os: ubuntu-24.04-arm }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - name: Check out (SHA-256 repository)
+        run: |
+          git init -q --object-format=sha256 .
+          git remote add origin "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY"
+          git fetch -q --no-tags --depth=1 origin "$GITHUB_SHA"
+          git checkout -q --detach FETCH_HEAD
+          git log -1 --format='%H %s'
+      - name: Install gfortran and CMake
+        run: sudo apt-get update && sudo apt-get install -y gfortran cmake
+      - name: Set up Zig
+        uses: mlugg/setup-zig@v2
+        with:
+          version: ${{ env.ZIG_VERSION }}
+      - name: Build libjabr (all scalar types)
+        run: cd native && zig build lib -Dtypes=all
+      - name: Build and run Fortran tests and examples
+        env:
+          JABR_LIB: ${{ github.workspace }}/native/zig-out/lib
+        run: |
+          cmake -S fortran -B fortran-build -DJABR_LIB="$JABR_LIB"
+          cmake --build fortran-build -j2
+          ctest --test-dir fortran-build --output-on-failure
+          ./fortran-build/jabr_fortran_example
+          ./fortran-build/jabr_fortran_numpy_example
+
+  # Fortran wrapper tests with LFortran (the actively maintained modern
+  # Fortran compiler) on Linux x86-64.
+  fortran-lfortran:
+    name: Fortran LFortran tests (linux-x86-64)
+    needs: changes
+    if: needs.changes.outputs.fortran == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Check out (SHA-256 repository)
+        run: |
+          git init -q --object-format=sha256 .
+          git remote add origin "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY"
+          git fetch -q --no-tags --depth=1 origin "$GITHUB_SHA"
+          git checkout -q --detach FETCH_HEAD
+          git log -1 --format='%H %s'
+      - name: Set up Zig
+        uses: mlugg/setup-zig@v2
+        with:
+          version: ${{ env.ZIG_VERSION }}
+      - name: Build libjabr (all scalar types)
+        run: cd native && zig build lib -Dtypes=all
+      - name: Set up Conda
+        uses: conda-incubator/setup-miniconda@v3
+        with:
+          miniforge-version: latest
+          activate-environment: lfortran
+          auto-activate-base: false
+          channels: conda-forge
+          channel-priority: strict
+      - name: Install LFortran
+        shell: bash -el {0}
+        run: conda install -y lfortran=0.71.0
+      - name: Build and run LFortran tests and examples
+        shell: bash -el {0}
+        env:
+          JABR_LIB: ${{ github.workspace }}/native/zig-out/lib
+        run: |
+          cmake -S fortran -B fortran-build-lf \
+            -DCMAKE_Fortran_COMPILER="$(which lfortran)" \
+            -DJABR_LIB="$JABR_LIB"
+          cmake --build fortran-build-lf -j2
+          ctest --test-dir fortran-build-lf --output-on-failure
+          ./fortran-build-lf/jabr_fortran_example
+          ./fortran-build-lf/jabr_fortran_numpy_example
 
   # Dense factorization-only native changes run just the filtered Zig
   # factorization tests, skipping the BLAS test suites.

@@ -2,16 +2,18 @@
 
 `libjabr` exports the whole Zig API through a C ABI, so any language with a C
 FFI can call it: C, C++, Julia (this is how `Jabr.Zig` works), Python
-`ctypes`, R (through a small C bridge), Go, Rust, TypeScript/JavaScript and
-others. The header is `native/include/jabr.h`, and the ABI version is 3
-(`jabr_version()`). The Python package in `python/` wraps this ABI with a
-NumPy-style API, and the R package in `r/` wraps it with Julia
-`LinearAlgebra`-style and NumPy-style APIs; see the [Python guide](python/index.md)
-and [R guide](r/index.md). The TypeScript/JavaScript wrapper also uses this
-ABI for its native backend and ships a standalone WASI build for frontend
-code; see the [TypeScript guide](typescript/index.md). Ready-made wrappers are
-documented for [Go](go/index.md), [Rust](rust/index.md) and
-[C++](cpp/index.md).
+`ctypes`, R (through a small C bridge), Go, Rust, C#, Java/Kotlin, Swift,
+Fortran, TypeScript/JavaScript and others. The header is
+`native/include/jabr.h`, and the ABI version is 3 (`jabr_version()`). The
+Python package in `python/` wraps this ABI with a NumPy-style API, and the R
+package in `r/` wraps it with Julia `LinearAlgebra`-style and NumPy-style APIs;
+see the [Python guide](python/index.md) and [R guide](r/index.md). The
+TypeScript/JavaScript wrapper also uses this ABI for its native backend and
+ships a standalone WASI build for frontend code; see the
+[TypeScript guide](typescript/index.md). Ready-made wrappers are documented
+for [Go](go/index.md), [Rust](rust/index.md), [C++](cpp/index.md),
+[C#/.NET](csharp/index.md), [Java/Kotlin/JVM](java/index.md),
+[Swift](swift/index.md) and [Fortran](fortran/index.md).
 
 ```sh
 cd native

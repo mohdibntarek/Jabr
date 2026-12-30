@@ -21,7 +21,20 @@ include(joinpath(@__DIR__, "highlight.jl"))
 const ROOT = normpath(joinpath(@__DIR__, ".."))
 const OUT = joinpath(ROOT, "docs", "site")
 
-const LANGS = (:julia, :zig, :python, :typescript, :r, :go, :rust, :cpp)
+const LANGS = (
+    :julia,
+    :zig,
+    :python,
+    :typescript,
+    :r,
+    :go,
+    :rust,
+    :cpp,
+    :csharp,
+    :java,
+    :swift,
+    :fortran,
+)
 const LANG_NAMES = Dict(
     :julia => "Julia",
     :zig => "Zig",
@@ -31,6 +44,10 @@ const LANG_NAMES = Dict(
     :go => "Go",
     :rust => "Rust",
     :cpp => "C++",
+    :csharp => "C#",
+    :java => "Java",
+    :swift => "Swift",
+    :fortran => "Fortran",
 )
 
 # Language-independent pages. `old` is the pre-split top-level URL, kept as a
@@ -433,6 +450,174 @@ const GUIDE_PAGES = [
         lang=:cpp,
         section=:example,
     ),
+    (
+        slug="csharp/index",
+        label="Quick start",
+        source="docs/csharp/index.md",
+        lang=:csharp,
+        section=:start,
+    ),
+    (
+        slug="csharp/matrices",
+        label="Matrices and vectors",
+        source="docs/csharp/matrices.md",
+        lang=:csharp,
+        section=:core,
+    ),
+    (
+        slug="csharp/operations",
+        label="Operations and BLAS",
+        source="docs/csharp/operations.md",
+        lang=:csharp,
+        section=:core,
+    ),
+    (
+        slug="csharp/factorizations",
+        label="Dense factorizations",
+        source="docs/csharp/factorizations.md",
+        lang=:csharp,
+        section=:core,
+    ),
+    (
+        slug="csharp/numpy",
+        label="NumPy-style API",
+        source="docs/csharp/numpy.md",
+        lang=:csharp,
+        section=:reference,
+    ),
+    (
+        slug="csharp/examples",
+        label="Full example",
+        source="docs/csharp/examples.md",
+        lang=:csharp,
+        section=:example,
+    ),
+    (
+        slug="java/index",
+        label="Quick start",
+        source="docs/java/index.md",
+        lang=:java,
+        section=:start,
+    ),
+    (
+        slug="java/matrices",
+        label="Matrices and vectors",
+        source="docs/java/matrices.md",
+        lang=:java,
+        section=:core,
+    ),
+    (
+        slug="java/operations",
+        label="Operations and BLAS",
+        source="docs/java/operations.md",
+        lang=:java,
+        section=:core,
+    ),
+    (
+        slug="java/factorizations",
+        label="Dense factorizations",
+        source="docs/java/factorizations.md",
+        lang=:java,
+        section=:core,
+    ),
+    (
+        slug="java/numpy",
+        label="NumPy-style API",
+        source="docs/java/numpy.md",
+        lang=:java,
+        section=:reference,
+    ),
+    (
+        slug="java/examples",
+        label="Full example",
+        source="docs/java/examples.md",
+        lang=:java,
+        section=:example,
+    ),
+    (
+        slug="swift/index",
+        label="Quick start",
+        source="docs/swift/index.md",
+        lang=:swift,
+        section=:start,
+    ),
+    (
+        slug="swift/matrices",
+        label="Matrices and vectors",
+        source="docs/swift/matrices.md",
+        lang=:swift,
+        section=:core,
+    ),
+    (
+        slug="swift/operations",
+        label="Operations and BLAS",
+        source="docs/swift/operations.md",
+        lang=:swift,
+        section=:core,
+    ),
+    (
+        slug="swift/factorizations",
+        label="Dense factorizations",
+        source="docs/swift/factorizations.md",
+        lang=:swift,
+        section=:core,
+    ),
+    (
+        slug="swift/numpy",
+        label="NumPy-style API",
+        source="docs/swift/numpy.md",
+        lang=:swift,
+        section=:reference,
+    ),
+    (
+        slug="swift/examples",
+        label="Full example",
+        source="docs/swift/examples.md",
+        lang=:swift,
+        section=:example,
+    ),
+    (
+        slug="fortran/index",
+        label="Quick start",
+        source="docs/fortran/index.md",
+        lang=:fortran,
+        section=:start,
+    ),
+    (
+        slug="fortran/matrices",
+        label="Matrices and vectors",
+        source="docs/fortran/matrices.md",
+        lang=:fortran,
+        section=:core,
+    ),
+    (
+        slug="fortran/operations",
+        label="Operations and BLAS",
+        source="docs/fortran/operations.md",
+        lang=:fortran,
+        section=:core,
+    ),
+    (
+        slug="fortran/factorizations",
+        label="Dense factorizations",
+        source="docs/fortran/factorizations.md",
+        lang=:fortran,
+        section=:core,
+    ),
+    (
+        slug="fortran/numpy",
+        label="NumPy-style API",
+        source="docs/fortran/numpy.md",
+        lang=:fortran,
+        section=:reference,
+    ),
+    (
+        slug="fortran/examples",
+        label="Full example",
+        source="docs/fortran/examples.md",
+        lang=:fortran,
+        section=:example,
+    ),
 ]
 
 # The Go, Rust and C++ guides used to be shared project pages rendered inside
@@ -453,6 +638,10 @@ const LEGACY_REDIRECTS = [
     ("typescript/go", "go/index"),
     ("typescript/rust", "rust/index"),
     ("typescript/cpp", "cpp/index"),
+    ("csharp", "csharp/index"),
+    ("java", "java/index"),
+    ("swift", "swift/index"),
+    ("fortran", "fortran/index"),
 ]
 
 # Every rendered page: each shared page once per language, then the guides.
@@ -582,16 +771,19 @@ a:hover { text-decoration-color:var(--accent); }
 .wordmark .glyph { font:600 1.9rem/1 var(--serif); color:var(--rain, var(--accent)); }
 .wordmark .name { font:600 1.6rem/1 var(--serif); letter-spacing:.01em; }
 .lede { max-width:45rem; text-align:center; text-wrap:balance; margin:.9rem 0 0; font:1.08rem/1.6 var(--serif); color:var(--mast-ink); opacity:.88; }
-.lang-row { display:flex; align-items:flex-end; justify-content:center; gap:1.1rem; margin-top:1.6rem; }
+.lang-row { display:flex; align-items:center; justify-content:center; gap:1.1rem; margin-top:1.6rem; }
 .lang-label { font-size:.72rem; font-weight:600; letter-spacing:.14em; text-transform:uppercase;
-  color:var(--mast-dim); padding-bottom:.7rem; }
+  color:var(--mast-dim); }
 .repo { color:var(--mast-ink); white-space:nowrap; font-weight:600;
   text-decoration-color:color-mix(in srgb, var(--mast-ink) 45%, transparent); }
 .repo:hover { color:#fff; text-decoration-color:#fff; }
 .repo svg { width:.95em; height:.95em; fill:currentColor; vertical-align:-.1em; margin-right:.3em; }
-.tabs { display:flex; gap:.35rem; flex-wrap:wrap; justify-content:center; }
-.tabs a { padding:.55rem 1.3rem .5rem; border-radius:.625rem .625rem 0 0; text-decoration:none;
-  font-weight:600; font-size:.92rem; color:var(--mast-dim); background:#24272d; }
+/* Two rows of six tabs, so all twelve language choices stay balanced. */
+.tabs { display:grid; grid-template-columns:repeat(6, minmax(0, 1fr)); gap:.4rem .35rem;
+  width:min(100%, 54rem); justify-content:center; }
+.tabs a { padding:.55rem .9rem .5rem; border-radius:.625rem; text-align:center;
+  text-decoration:none; font-weight:600; font-size:.92rem; color:var(--mast-dim);
+  background:#24272d; }
 .tabs a:hover { color:var(--mast-ink); }
 .tabs a.active { background:var(--paper); color:var(--ink); box-shadow:inset 0 .1875rem 0 var(--tab); }
 .tabs a small { font-weight:400; opacity:.7; margin-left:.35rem; }
@@ -609,6 +801,10 @@ a:hover { text-decoration-color:var(--accent); }
 .tab-go { --tab:#00add8; }
 .tab-rust { --tab:#dea584; }
 .tab-cpp { --tab:#659ad2; }
+.tab-csharp { --tab:#512bd4; }
+.tab-java { --tab:#ed8b00; }
+.tab-swift { --tab:#f05138; }
+.tab-fortran { --tab:#734f96; }
 
 /* Per-language theme: Julia purple, Zig orange, Python blue, TypeScript blue,
    R blue, Go cyan, Rust salmon and C++ blue. Only accents change (links,
@@ -619,6 +815,10 @@ body.lang-zig { --accent:#ff8a3d; --accent-2:#25170e; --rain:#ff7a1f; --rain-hea
 body.lang-python { --accent:#7fb3f0; --accent-2:#121b28; --rain:#4b8bbe; --rain-head:#dbeafe; }
 body.lang-r { --accent:#7fb0e8; --accent-2:#111a26; --rain:#276dc3; --rain-head:#d9e8fb; }
 body.lang-typescript { --accent:#6aa6f0; --accent-2:#101b2b; --rain:#3178c6; --rain-head:#dbeafe; }
+body.lang-csharp { --accent:#9b8cff; --accent-2:#151228; --rain:#512bd4; --rain-head:#e4ddff; }
+body.lang-java { --accent:#f0a34b; --accent-2:#251a0c; --rain:#ed8b00; --rain-head:#ffe8c7; }
+body.lang-swift { --accent:#ff7a66; --accent-2:#261310; --rain:#f05138; --rain-head:#ffd9d1; }
+body.lang-fortran { --accent:#b18ad6; --accent-2:#1b1424; --rain:#734f96; --rain-head:#eadcf7; }
 body.lang-go { --accent:#4cc9f0; --accent-2:#0e2027; --rain:#00add8; --rain-head:#d7f4ff; }
 body.lang-rust { --accent:#e6a17d; --accent-2:#261813; --rain:#dea584; --rain-head:#fff0e8; }
 body.lang-cpp { --accent:#6aa9e0; --accent-2:#101c2c; --rain:#00599c; --rain-head:#dbeafe; }
@@ -722,7 +922,7 @@ hr { border:0; border-top:1px solid var(--rule); margin:2.5rem 0; }
   .rail h2 { display:none; }
   .lede { font-size:.95rem; }
   .lang-row { flex-direction:column; align-items:center; gap:.5rem; }
-  .lang-label { padding-bottom:0; }
+  .tabs { grid-template-columns:repeat(2, minmax(0, 1fr)); width:100%; }
   .mast-inner, .page, .foot { padding-left:1.1rem; padding-right:1.1rem; }
   h1 { font-size:2rem; }
 }
