@@ -61,7 +61,8 @@ the parameters of `rotm`/`rotmg`, use the real type `R` of `T`.
 **Status codes.** Every routine returns `jabr_status`: `JABR_OK` (0),
 `JABR_OUT_OF_MEMORY` (1), `JABR_DIMENSION_MISMATCH` (2),
 `JABR_INVALID_THREAD_COUNT` (3), `JABR_INVALID_ARGUMENT` (4),
-`JABR_SINGULAR` (5) and `JABR_NOT_POSITIVE_DEFINITE` (6).
+`JABR_SINGULAR` (5), `JABR_NOT_POSITIVE_DEFINITE` (6) and `JABR_NO_CONVERGENCE` (7, an
+eigenvalue or SVD iteration hit its limit).
 `jabr_status_string(s)` describes a code. Null pointers and invalid flags
 return `JABR_INVALID_ARGUMENT`; nothing aborts.
 

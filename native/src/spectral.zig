@@ -17,6 +17,49 @@ const FactorOps = @import("factor_ops.zig").FactorOps;
 const fact = @import("factorizations.zig");
 const blas3_config = @import("blas3_config.zig");
 
+/// Running max of |entries| for the scaling scans. NaN is sticky (like
+/// Julia's `max`), so a matrix whose only non-zeros are NaN reports NaN
+/// instead of taking the all-zero shortcut.
+inline fn maxAbsNan(comptime R: type, scale: R, av: R) R {
+    if (@typeInfo(R) == .float) {
+        if (std.math.isNan(scale)) return scale;
+        if (std.math.isNan(av)) return av;
+    }
+    return if (FactorOps(R).gtReal(av, scale)) av else scale;
+}
+
+/// True when `x` is a NaN of a built-in float type (always false for custom
+/// real scalars, which have no NaN).
+inline fn isNanReal(comptime R: type, x: R) bool {
+    if (comptime @typeInfo(R) == .float) return std.math.isNan(x);
+    return false;
+}
+
+/// NaN of a built-in float or of a complex type over one (re = im = NaN).
+fn nanOf(comptime T: type) T {
+    if (comptime @typeInfo(T) == .float) return std.math.nan(T);
+    const R = FactorOps(T).RealScalar;
+    if (comptime @typeInfo(R) != .float) unreachable;
+    return .{ .re = std.math.nan(R), .im = std.math.nan(R) };
+}
+
+/// Fill a rows x cols column-major output (leading dimension ld) with NaN.
+fn fillNan(comptime T: type, ptr: [*]T, rows: usize, cols: usize, ld: usize) void {
+    var j: usize = 0;
+    while (j < cols) : (j += 1) @memset(ptr[j * ld .. j * ld + rows], nanOf(T));
+}
+
+/// Write the rows x cols identity-like matrix into a column-major output with
+/// leading dimension `ld`, touching only the matrix itself (never the padding
+/// rows rows..ld-1 of each column, which may belong to the caller).
+fn fillIdentity(comptime T: type, ptr: [*]T, rows: usize, cols: usize, ld: usize, zero: T, one: T) void {
+    var j: usize = 0;
+    while (j < cols) : (j += 1) {
+        @memset(ptr[j * ld .. j * ld + rows], zero);
+        if (j < rows) ptr[j + j * ld] = one;
+    }
+}
+
 fn mulSize(a: usize, b: usize) jabr.Error!usize {
     return std.math.mul(usize, a, b) catch error.OutOfMemory;
 }
@@ -110,7 +153,7 @@ fn larfg(comptime T: type, x: [*]T, len: usize) struct { beta: FactorOps(T).Real
     var i: usize = 0;
     while (i < len) : (i += 1) {
         const av = fact.factAbsMax(T, x[i]);
-        if (ro.gtReal(av, scale)) scale = av;
+        scale = maxAbsNan(@TypeOf(scale), scale, av);
     }
     if (ro.isZero(scale)) {
         return .{ .beta = ro.zero(), .tau = ops.zero() };
@@ -215,7 +258,7 @@ fn tridiagQR(
     u: ?[*]R,
     ldU: usize,
     threads_ignored: usize,
-) void {
+) jabr.Error!void {
     _ = threads_ignored;
     const ro = FactorOps(R);
     const n = d.len;
@@ -258,6 +301,7 @@ fn tridiagQR(
     const max_iters = @max(60, 30 * @sizeOf(R)) * n * n;
     var end1: usize = n - 1;
     var start1: usize = 0;
+    var converged = false;
     var iter: usize = 0;
     while (iter < max_iters) : (iter += 1) {
         if (end1 > start1) {
@@ -270,7 +314,10 @@ fn tridiagQR(
             }
         }
         while (end1 > 0 and ro.isZero(e[end1 - 1])) end1 -= 1;
-        if (end1 == 0) break;
+        if (end1 == 0) {
+            converged = true;
+            break;
+        }
         start1 = end1 - 1;
         while (start1 > 0 and !ro.isZero(e[start1 - 1])) start1 -= 1;
         const td = ro.mul(ro.sub(d[end1 - 1], d[end1]), ro.div(ro.one(), two));
@@ -314,6 +361,7 @@ fn tridiagQR(
             if (want_u) rotColsR(R, u.?, ldU, k, k + 1, n, c, s);
         }
     }
+    if (!converged) return error.NoConvergence;
     // ascending eigenvalues, carrying the matching eigenvectors
     {
         var i: usize = 0;
@@ -766,7 +814,7 @@ fn dcRec(
 ) jabr.Error!void {
     const ro = FactorOps(R);
     if (n <= 64) {
-        tridiagQR(R, d, e, u_out, ldu, threads);
+        try tridiagQR(R, d, e, u_out, ldu, threads);
         return;
     }
     const n1 = n / 2;
@@ -1108,17 +1156,21 @@ pub fn eigenSym(
             while (i <= j) : (i += 1) {
                 const v = symRead(T, a, i, j, upper, herm);
                 const av = ops.absVal(v);
-                if (ro.gtReal(av, scale)) scale = av;
+                scale = maxAbsNan(@TypeOf(scale), scale, av);
             }
         }
+    }
+    if (isNanReal(R, scale)) {
+        // NaN in, NaN out (the iteration would never converge on NaN).
+        @memset(vals[0..n], nanOf(R));
+        if (vectors) |v| fillNan(T, v.ptr, n, n, v.ld);
+        return;
     }
     if (ro.isZero(scale)) {
         var i: usize = 0;
         while (i < n) : (i += 1) vals[i] = ro.zero();
         if (vectors) |v| {
-            @memset(v.ptr[0 .. v.ld * n], ops.zero());
-            var j: usize = 0;
-            while (j < n) : (j += 1) v.ptr[j + j * v.ld] = ops.one();
+            fillIdentity(T, v.ptr, n, n, v.ld, ops.zero(), ops.one());
         }
         return;
     }
@@ -1173,7 +1225,7 @@ pub fn eigenSym(
             }
         }
     } else {
-        tridiagQR(R, d, e, null, 0, threads);
+        try tridiagQR(R, d, e, null, 0, threads);
     }
     var i: usize = 0;
     while (i < n) : (i += 1) vals[i] = ro.mul(d[i], scale);
@@ -1600,9 +1652,16 @@ fn realSchurQRTiled(
     var istop: usize = n;
     var istart: usize = 0;
     var v: [3]R = undefined;
+    // As in LAPACK's dlahqr, `maxit` bounds the iterations spent on each
+    // deflation (reset when a 1x1 or 2x2 block splits off), and running out
+    // is reported instead of returning an unconverged Schur form.
+    var converged = false;
     var iter: usize = 0;
     while (iter < maxit) : (iter += 1) {
-        if (istart + 1 >= istop) break;
+        if (istart + 1 >= istop) {
+            converged = true;
+            break;
+        }
         var i = istop - 1;
         while (i > istart) : (i -= 1) {
             const a_sub = d[t8Idx(nt, i, i - 1)];
@@ -1634,6 +1693,7 @@ fn realSchurQRTiled(
         if (istart + 2 >= istop) {
             if (istart + 1 == istop) {
                 k_defl = 0;
+                iter = 0;
                 istop = istart;
                 istart = 0;
                 continue;
@@ -1662,6 +1722,7 @@ fn realSchurQRTiled(
                     }
                 }
                 k_defl = 0;
+                iter = 0;
                 istop = istart;
                 istart = 0;
                 continue;
@@ -1766,6 +1827,7 @@ fn realSchurQRTiled(
             }
         }
     }
+    if (!converged) return error.NoConvergence;
     t8ToMatrix(R, h, d.ptr, nt, n);
 }
 
@@ -1984,17 +2046,20 @@ pub fn eigenGeneralReal(
             var i: usize = 0;
             while (i < n) : (i += 1) {
                 const av = ro.absVal(matGet(T, a, i, j));
-                if (ro.gtReal(av, scale)) scale = av;
+                scale = maxAbsNan(@TypeOf(scale), scale, av);
             }
         }
+    }
+    if (isNanReal(T, scale)) {
+        @memset(vals[0..n], nanOf(C));
+        if (vectors) |vv| fillNan(C, vv.ptr, n, n, vv.ld);
+        return;
     }
     if (ro.isZero(scale)) {
         var i: usize = 0;
         while (i < n) : (i += 1) vals[i] = opsC.zero();
         if (vectors) |vv| {
-            @memset(vv.ptr[0 .. vv.ld * n], opsC.zero());
-            var j: usize = 0;
-            while (j < n) : (j += 1) vv.ptr[j + j * vv.ld] = opsC.one();
+            fillIdentity(C, vv.ptr, n, n, vv.ld, opsC.zero(), opsC.one());
         }
         return;
     }
@@ -2260,7 +2325,7 @@ fn schurQR(
             l -= 1;
         }
         iter += 1;
-        if (iter > max_iters) return error.InvalidArgument;
+        if (iter > max_iters) return error.NoConvergence;
         const mb = m - 1;
         const a2 = ht[(mb - 1) + (mb - 1) * ld];
         const b2 = ht[mb + (mb - 1) * ld];
@@ -2322,8 +2387,8 @@ pub fn eigenGeneral(
     const n = a.rows;
     const want_v = vectors != null;
     if (want_v) try checkSquareColMajor(T, vectors.?, n);
-    const vals = values orelse return error.InvalidArgument;
     if (n == 0) return;
+    const vals = values orelse return error.InvalidArgument;
     const allocator = ws.allocator;
     const h = try allocator.alloc(T, try mulSize(n, n));
     defer allocator.free(h);
@@ -2336,16 +2401,19 @@ pub fn eigenGeneral(
             while (i < n) : (i += 1) {
                 const v = matGet(T, a, i, j);
                 const av = ops.absVal(v);
-                if (ro.gtReal(av, scale)) scale = av;
+                scale = maxAbsNan(@TypeOf(scale), scale, av);
             }
         }
+    }
+    if (isNanReal(R, scale)) {
+        @memset(vals[0..n], nanOf(T));
+        if (vectors) |vv| fillNan(T, vv.ptr, n, n, vv.ld);
+        return;
     }
     if (ro.isZero(scale)) {
         @memset(vals[0..n], ops.zero());
         if (vectors) |vv| {
-            @memset(vv.ptr[0 .. vv.ld * n], ops.zero());
-            var j: usize = 0;
-            while (j < n) : (j += 1) vv.ptr[j + j * vv.ld] = ops.one();
+            fillIdentity(T, vv.ptr, n, n, vv.ld, ops.zero(), ops.one());
         }
         return;
     }
@@ -2551,7 +2619,7 @@ fn bidiagQR(
     ub: ?[*]R,
     vb: ?[*]R,
     n: usize,
-) void {
+) jabr.Error!void {
     const ro = FactorOps(R);
     const want_ub = ub != null;
     const want_vb = vb != null;
@@ -2596,6 +2664,7 @@ fn bidiagQR(
     const sml = std.math.floatMin(R);
     const max_iters = @max(60, 30 * @sizeOf(R)) * n * n;
     const half = ro.div(ro.one(), ro.add(ro.one(), ro.one()));
+    var converged = false;
     var iter: usize = 0;
     while (iter < max_iters) : (iter += 1) {
         {
@@ -2608,7 +2677,10 @@ fn bidiagQR(
         }
         var endc: usize = n;
         while (endc >= 2 and ro.leReal(ro.mul(e[endc - 2], e[endc - 2]), sml)) endc -= 1;
-        if (endc == 1) break;
+        if (endc == 1) {
+            converged = true;
+            break;
+        }
         var st: usize = endc - 1;
         while (st > 0 and !ro.isZero(e[st - 1])) st -= 1;
         var found_zero = false;
@@ -2692,6 +2764,7 @@ fn bidiagQR(
             if (want_vb) rotColsR(R, vb.?, n, k, k1, n, c, s);
         }
     }
+    if (!converged) return error.NoConvergence;
     // positive diagonal, flipping the matching V columns
     {
         var j: usize = 0;
@@ -3005,14 +3078,10 @@ pub fn svdFactor(
         // Nothing to compute; fill any requested orthogonal factor with its
         // identity-like convention.
         if (out_u) |u| {
-            @memset(u.ptr[0 .. u.ld * u.cols], ops.zero());
-            var i: usize = 0;
-            while (i < @min(u.rows, u.cols)) : (i += 1) u.ptr[i + i * u.ld] = ops.one();
+            fillIdentity(T, u.ptr, u.rows, u.cols, u.ld, ops.zero(), ops.one());
         }
         if (out_vt) |v| {
-            @memset(v.ptr[0 .. v.ld * v.cols], ops.zero());
-            var i: usize = 0;
-            while (i < @min(v.rows, v.cols)) : (i += 1) v.ptr[i + i * v.ld] = ops.one();
+            fillIdentity(T, v.ptr, v.rows, v.cols, v.ld, ops.zero(), ops.one());
         }
         return;
     }
@@ -3024,21 +3093,23 @@ pub fn svdFactor(
             var i: usize = 0;
             while (i < m) : (i += 1) {
                 const av = ops.absVal(matGet(T, a, i, j));
-                if (ro.gtReal(av, scale)) scale = av;
+                scale = maxAbsNan(@TypeOf(scale), scale, av);
             }
         }
+    }
+    if (isNanReal(R, scale)) {
+        @memset(vals[0..rdim], nanOf(R));
+        if (out_u) |u| fillNan(T, u.ptr, u.rows, u.cols, u.ld);
+        if (out_vt) |v| fillNan(T, v.ptr, v.rows, v.cols, v.ld);
+        return;
     }
     if (ro.isZero(scale)) {
         @memset(vals[0..rdim], ro.zero());
         if (out_u) |u| {
-            @memset(u.ptr[0 .. u.ld * u.cols], ops.zero());
-            var i: usize = 0;
-            while (i < @min(u.rows, u.cols)) : (i += 1) u.ptr[i + i * u.ld] = ops.one();
+            fillIdentity(T, u.ptr, u.rows, u.cols, u.ld, ops.zero(), ops.one());
         }
         if (out_vt) |v| {
-            @memset(v.ptr[0 .. v.ld * v.cols], ops.zero());
-            var i: usize = 0;
-            while (i < @min(v.rows, v.cols)) : (i += 1) v.ptr[i + i * v.ld] = ops.one();
+            fillIdentity(T, v.ptr, v.rows, v.cols, v.ld, ops.zero(), ops.one());
         }
         return;
     }
@@ -3086,7 +3157,7 @@ pub fn svdFactor(
         used_fast = try bidiagSvdFast(T, R, allocator, ws, d, e, ub.ptr, vb.ptr, N, threads);
     }
     if (!used_fast) {
-        bidiagQR(R, d, e, if (want_uv) ub.ptr else null, if (want_uv) vb.ptr else null, N);
+        try bidiagQR(R, d, e, if (want_uv) ub.ptr else null, if (want_uv) vb.ptr else null, N);
     }
     var i: usize = 0;
     while (i < N) : (i += 1) vals[i] = ro.mul(d[i], scale);
@@ -3151,4 +3222,49 @@ pub fn svdFactor(
             }
         }
     }
+}
+
+test "zero/NaN shortcuts write only the output matrix, not its padding" {
+    const testing = std.testing;
+    const T = f64;
+    const B = jabr.Blas3(T);
+    const al = testing.allocator;
+    var ws = try B.Workspace.init(al, testing.io, 1);
+    defer ws.deinit();
+    const n: usize = 3;
+    const ld: usize = 5; // vectors: a 3x3 view into a 5x3 buffer
+    var a: [n * n]T = @splat(0);
+    var vals: [n]T = undefined;
+    var buf: [ld * n]T = @splat(7);
+    var info: usize = 0;
+    const aref = B.MatRef{ .ptr = &a, .rows = n, .cols = n, .ld = n, .layout = .col_major };
+    const vm = B.MatMut{ .ptr = &buf, .rows = n, .cols = n, .ld = ld, .layout = .col_major };
+    try eigenSym(T, &ws, aref, &vals, vm, true, false, 1, &info);
+    var j: usize = 0;
+    while (j < n) : (j += 1) {
+        var i: usize = 0;
+        while (i < ld) : (i += 1) {
+            const want: T = if (i >= n) 7 else if (i == j) 1 else 0;
+            try testing.expectEqual(want, buf[i + j * ld]);
+        }
+    }
+    // NaN in, NaN out; padding still untouched.
+    a[4] = std.math.nan(T);
+    try eigenSym(T, &ws, aref, &vals, vm, true, false, 1, &info);
+    for (vals) |v| try testing.expect(std.math.isNan(v));
+    try testing.expect(std.math.isNan(buf[0]));
+    try testing.expectEqual(@as(T, 7), buf[3]);
+    try testing.expectEqual(@as(T, 7), buf[4]);
+}
+
+test "complex eigenGeneral accepts a 0x0 input without values" {
+    const testing = std.testing;
+    const C = jabr.ComplexF64;
+    const B = jabr.Blas3(C);
+    var ws = try B.Workspace.init(testing.allocator, testing.io, 1);
+    defer ws.deinit();
+    var dummy: [1]C = undefined;
+    var info: usize = 0;
+    const aref = B.MatRef{ .ptr = &dummy, .rows = 0, .cols = 0, .ld = 1, .layout = .col_major };
+    try eigenGeneral(C, &ws, aref, null, null, 1, &info);
 }

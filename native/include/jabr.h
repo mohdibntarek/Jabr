@@ -85,7 +85,8 @@ typedef enum jabr_status {
     JABR_INVALID_THREAD_COUNT = 3,
     JABR_INVALID_ARGUMENT = 4,
     JABR_SINGULAR = 5,
-    JABR_NOT_POSITIVE_DEFINITE = 6
+    JABR_NOT_POSITIVE_DEFINITE = 6,
+    JABR_NO_CONVERGENCE = 7
 } jabr_status;
 
 typedef enum jabr_layout { JABR_ROW_MAJOR = 0, JABR_COL_MAJOR = 1 } jabr_layout;

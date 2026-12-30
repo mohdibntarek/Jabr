@@ -97,6 +97,8 @@ pub const Error = error{
     Singular,
     /// A Cholesky pivot was not positive definite and `check` was set.
     NotPositiveDefinite,
+    /// An iterative eigenvalue/SVD kernel hit its iteration limit.
+    NoConvergence,
 };
 
 /// Required element span of a row-major `rows x cols` view with row stride `ld`.
@@ -13900,6 +13902,7 @@ test {
     _ = @import("blas12_test.zig");
     _ = @import("factorizations.zig");
     _ = @import("factors.zig");
+    _ = @import("spectral.zig");
     _ = @import("api_test.zig");
 }
 

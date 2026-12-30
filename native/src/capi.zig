@@ -46,6 +46,7 @@ pub const Status = enum(c_int) {
     invalid_argument = 4,
     singular = 5,
     not_positive_definite = 6,
+    no_convergence = 7,
 };
 
 fn code(e: jabr.Error) c_int {
@@ -56,6 +57,7 @@ fn code(e: jabr.Error) c_int {
         error.InvalidArgument, error.AllocatorRequired => Status.invalid_argument,
         error.Singular => Status.singular,
         error.NotPositiveDefinite => Status.not_positive_definite,
+        error.NoConvergence => Status.no_convergence,
     });
 }
 
@@ -778,6 +780,7 @@ fn statusString(s: c_int) callconv(.c) [*:0]const u8 {
         4 => "invalid argument",
         5 => "singular",
         6 => "not positive definite",
+        7 => "no convergence",
         else => "unknown status",
     };
 }

@@ -264,8 +264,18 @@ function _s_real_schur_qr_tiled!(H::Matrix{R}, Z::Union{Nothing,Matrix{R}}) wher
     istop = n
     istart = 0
     v = Vector{R}(undef, 3)
-    @inbounds for iter in 0:(maxit - 1)
-        istart + 1 >= istop && break
+    # As in LAPACK's dlahqr, `maxit` bounds the iterations spent on each
+    # deflation (reset when a 1x1 or 2x2 block splits off); running out is an
+    # error rather than an unconverged Schur form.
+    its = 0
+    converged = false
+    @inbounds while true
+        if istart + 1 >= istop
+            converged = true
+            break
+        end
+        its >= maxit && break
+        its += 1
         for i in (istop - 1):-1:(istart + 1)
             a_sub = _t8_get(D, nt, i, i - 1)
             if abs(a_sub) < small_num
@@ -300,6 +310,7 @@ function _s_real_schur_qr_tiled!(H::Matrix{R}, Z::Union{Nothing,Matrix{R}}) wher
         if istart + 2 >= istop
             if istart + 1 == istop
                 k_defl = 0
+                its = 0
                 istop = istart
                 istart = 0
                 continue
@@ -324,6 +335,7 @@ function _s_real_schur_qr_tiled!(H::Matrix{R}, Z::Union{Nothing,Matrix{R}}) wher
                     _s_real_rot_right!(Z, 1, n, i, i + 1, cs, sn)
                 end
                 k_defl = 0
+                its = 0
                 istop = istart
                 istart = 0
                 continue
@@ -423,6 +435,7 @@ function _s_real_schur_qr_tiled!(H::Matrix{R}, Z::Union{Nothing,Matrix{R}}) wher
             i += 1
         end
     end
+    converged || error("eigen: real Schur QR did not converge")
     _t8_to_matrix!(H, D, nt)
     return nothing
 end

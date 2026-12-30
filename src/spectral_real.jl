@@ -210,10 +210,18 @@ function _s_real_schur_qr!(H::Matrix{R}, Z::Union{Nothing,Matrix{R}}) where {R<:
     istop = n
     istart = 0
     v = Vector{R}(undef, 3)
-    for iter in 0:(maxit - 1)
+    # As in LAPACK's dlahqr, `maxit` bounds the iterations spent on each
+    # deflation (reset when a 1x1 or 2x2 block splits off); running out is an
+    # error rather than an unconverged Schur form.
+    its = 0
+    converged = false
+    while true
         if istart + 1 >= istop
+            converged = true
             break
         end
+        its >= maxit && break
+        its += 1
         # Deflation scan from the bottom.
         for i in (istop - 1):-1:(istart + 1)
             @inbounds if abs(H[i + 1, i]) < small_num
@@ -248,6 +256,7 @@ function _s_real_schur_qr!(H::Matrix{R}, Z::Union{Nothing,Matrix{R}}) where {R<:
         if istart + 2 >= istop
             if istart + 1 == istop
                 k_defl = 0
+                its = 0
                 istop = istart
                 istart = 0
                 continue
@@ -274,6 +283,7 @@ function _s_real_schur_qr!(H::Matrix{R}, Z::Union{Nothing,Matrix{R}}) where {R<:
                     _s_real_rot_right!(Z, 1, n, i, i + 1, cs, sn)
                 end
                 k_defl = 0
+                its = 0
                 istop = istart
                 istart = 0
                 continue
@@ -388,6 +398,7 @@ function _s_real_schur_qr!(H::Matrix{R}, Z::Union{Nothing,Matrix{R}}) where {R<:
             i += 1
         end
     end
+    converged || error("eigen: real Schur QR did not converge")
     return nothing
 end
 
@@ -551,7 +562,10 @@ function _s_general_eigen_real(
     scale = zero(R)
     @inbounds for j in 1:n, i in 1:n
         a = abs(A[i, j])
-        a > scale && (scale = a)
+        scale = _s_maxabs_step(scale, a)
+    end
+    if isnan(scale)
+        return EigenFactor(fill(_s_nan(C), n), _s_nan_like(A, C, n, n), false, n)
     end
     if iszero(scale)
         vals = zeros(C, n)
@@ -562,9 +576,10 @@ function _s_general_eigen_real(
         return EigenFactor(vals, vecs, false, n)
     end
     invs = inv(scale)
+    tiny = scale < floatmin(R)
     H = Matrix{R}(undef, n, n)
     @inbounds for j in 1:n, i in 1:n
-        H[i, j] = A[i, j] * invs
+        H[i, j] = _s_unscale(A[i, j], scale, invs, tiny)
     end
     refl = Matrix{R}(undef, n, n)
     tau = Vector{R}(undef, max(n - 2, 0))
@@ -610,13 +625,15 @@ function _s_general_eigvals_real(
     scale = zero(R)
     @inbounds for j in 1:n, i in 1:n
         a = abs(A[i, j])
-        a > scale && (scale = a)
+        scale = _s_maxabs_step(scale, a)
     end
+    isnan(scale) && return fill(_s_nan(C), n)
     iszero(scale) && return zeros(C, n)
     invs = inv(scale)
+    tiny = scale < floatmin(R)
     H = Matrix{R}(undef, n, n)
     @inbounds for j in 1:n, i in 1:n
-        H[i, j] = A[i, j] * invs
+        H[i, j] = _s_unscale(A[i, j], scale, invs, tiny)
     end
     refl = Matrix{R}(undef, n, n)
     tau = Vector{R}(undef, max(n - 2, 0))

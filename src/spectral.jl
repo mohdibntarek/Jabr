@@ -96,6 +96,27 @@ end
 # Scalar helpers
 # ---------------------------------------------------------------------------
 
+# Running max of |entries| for the scaling scans; NaN is sticky (like `max`),
+# so a matrix whose only non-zeros are NaN yields NaN instead of taking the
+# all-zero shortcut.
+@inline _s_maxabs_step(scale, a) =
+    isnan(scale) ? scale : ((isnan(a) || a > scale) ? a : scale)
+
+# x / scale for the scaling passes: multiply by a precomputed inverse unless
+# scale is subnormal (inv(scale) would overflow to Inf).
+# NaN of a real or complex floating-point type, and an m x n family matrix of
+# NaN (results for NaN input: the iterations would never converge on NaN).
+_s_nan(::Type{T}) where {T<:Number} = T <: Complex ? T(NaN, NaN) : T(NaN)
+function _s_nan_like(A::AbstractMatrix, ::Type{T}, m::Int, n::Int) where {T<:Number}
+    M = _factor_alloc_like(A, T, m, n)
+    @inbounds for j in 1:n, i in 1:m
+        M[i, j] = _s_nan(T)
+    end
+    return M
+end
+
+@inline _s_unscale(x, scale, invs, tiny::Bool) = tiny ? x / scale : x * invs
+
 @inline _s_absmax_real(x::Float64) = abs(x)
 @inline _s_absmax_real(x::Float32) = abs(x)
 
@@ -494,6 +515,7 @@ function _s_tridiag_qr!(
     max_iters = max(60, 30 * sizeof(R)) * n * n
     end1 = n
     start1 = 1
+    converged = false
     for iter in 1:max_iters
         @inbounds for i in start1:(end1 - 1)
             if abs(e[i]) < sml || abs(e[i]) < epsR * hypot(d[i], d[i + 1])
@@ -503,7 +525,10 @@ function _s_tridiag_qr!(
         while end1 > 1 && e[end1 - 1] == zero(R)
             end1 -= 1
         end
-        end1 == 1 && break
+        if end1 == 1
+            converged = true
+            break
+        end
         start1 = end1 - 1
         while start1 > 1 && e[start1 - 1] != zero(R)
             start1 -= 1
@@ -551,6 +576,7 @@ function _s_tridiag_qr!(
             k += 1
         end
     end
+    converged || error("eigen: tridiagonal QR did not converge")
     # ascending eigenvalues
     @inbounds for i in 1:(n - 1)
         mi = i
@@ -605,9 +631,10 @@ function _s_hermitian_eigen(
         for i in (upper ? (1:j) : (j:n))
             v = _sym_read(P, i, j, upper, true)
             a = abs(v)
-            a > scale && (scale = a)
+            scale = _s_maxabs_step(scale, a)
         end
     end
+    isnan(scale) && return fill(_s_nan(R), n), _s_nan_like(A, T, n, n)
     vecs = _factor_alloc_like(A, T, n, n)
     if iszero(scale)
         @inbounds for j in 1:n, i in 1:n
@@ -717,6 +744,10 @@ Dense eigenvalue decomposition.  Symmetric/Hermitian inputs (wrapped with
 `Jabr.symmetric`/`Jabr.hermitian` or when `hermitian=true`) return real
 eigenvalues and orthonormal eigenvectors; general matrices return complex
 eigenpairs.  Eigenvalues are sorted ascending for Hermitian inputs.
+
+`ws` must be a workspace of the matrix's element type and family. General
+(non-Hermitian) real input is computed in complex arithmetic with an internal
+complex workspace, so there `ws` is checked but not used.
 """
 function eigen(
     A::AbstractMatrix;
@@ -905,6 +936,7 @@ function _s_bidiag_qr!(
     eps2 = epsR * epsR
     sml = floatmin(R)
     max_iters = max(60, 30 * sizeof(R)) * n * n
+    converged = false
     for iter in 1:max_iters
         @inbounds for i in 1:(n - 1)
             if abs2(e[i]) <= eps2 * abs(d[i] * d[i + 1]) + sml
@@ -915,7 +947,10 @@ function _s_bidiag_qr!(
         while endc >= 2 && abs2(e[endc - 1]) <= sml
             endc -= 1
         end
-        endc == 1 && break
+        if endc == 1
+            converged = true
+            break
+        end
         start1 = endc
         while start1 > 1 && e[start1 - 1] != zero(R)
             start1 -= 1
@@ -995,6 +1030,7 @@ function _s_bidiag_qr!(
             want_vb && _s_rot_cols!(Vb, n, k, k1, n, c, s)
         end
     end
+    converged || error("svd: bidiagonal QR did not converge")
     # positive diagonal, flipping V columns
     @inbounds for j in 1:n
         if d[j] < zero(R)
@@ -1039,6 +1075,7 @@ function _s_bidiag_svd_fast(
     d::Vector{R}, e::Vector{R}, threads::Integer, ws, A
 ) where {R<:Real}
     n = length(d)
+    n == 0 && return false
     Rw = R === Float32 ? Float64 : R
     dw = Vector{Rw}(undef, n)
     ew = Vector{Rw}(undef, n)
@@ -1135,6 +1172,13 @@ function _s_svd(
 ) where {T<:Number}
     m, n = size(A)
     At, scale, iswide = _s_copy_scaled_svd(A)
+    if isnan(scale)
+        R = _real_type(T)
+        k = min(m, n)
+        U = fill(_s_nan(T), m, full ? m : k)
+        Vt = fill(_s_nan(T), full ? n : k, n)
+        return _s_svd_factor(A, U, fill(_s_nan(R), k), Vt, full, m, n)
+    end
     U, S, V = _s_svd_tall(At, full; threads=threads, ws=ws)
     if !iszero(scale)
         @inbounds for i in eachindex(S)
@@ -1200,7 +1244,7 @@ function _s_copy_scaled_svd(A::AbstractMatrix{T}) where {T<:Number}
     scale = zero(R)
     @inbounds for v in At
         a = abs(v)
-        a > scale && (scale = a)
+        scale = _s_maxabs_step(scale, a)
     end
     if !iszero(scale)
         if scale < floatmin(R)
@@ -1221,6 +1265,7 @@ function _s_svdvals(A::AbstractMatrix{T}; threads::Integer=1, ws=nothing) where 
     At, scale, _ = _s_copy_scaled_svd(A)
     m2, n2 = size(At)
     R = _real_type(T)
+    isnan(scale) && return fill(_s_nan(R), min(m2, n2))
     d = zeros(R, min(m2, n2))
     e = zeros(R, min(m2, n2))
     emptyT = Matrix{T}(undef, 0, 0)
@@ -1927,16 +1972,17 @@ function _s_to_complex_scaled(A::AbstractMatrix, ::Type{C}, n::Int) where {C<:Co
     scale = zero(R)
     @inbounds for j in 1:n, i in 1:n
         a = abs(A[i, j])
-        a > scale && (scale = a)
+        scale = _s_maxabs_step(scale, a)
     end
     H = Matrix{C}(undef, n, n)
-    if iszero(scale)
+    if iszero(scale) || isnan(scale)
         fill!(H, zero(C))
         return H, scale
     end
     invs = inv(scale)
+    tiny = scale < floatmin(R)
     @inbounds for j in 1:n, i in 1:n
-        H[i, j] = convert(C, A[i, j] * invs)
+        H[i, j] = convert(C, _s_unscale(A[i, j], scale, invs, tiny))
     end
     return H, scale
 end
@@ -1948,13 +1994,17 @@ function _s_general_eigen(
     R = _real_type(T)
     T <: Real && return _s_general_eigen_real(A; threads=threads, ws=ws)
     C = T <: Complex ? T : Complex{R}
-    wC = _dense_factor_workspace(A, C, nothing, threads)
+    # Complex input: the caller's (already validated) workspace has type C.
+    wC = ws === nothing ? _dense_factor_workspace(A, C, nothing, threads) : ws
     if n == 0
         vals = C[]
         vecs = _factor_alloc_like(A, C, 0, 0)
         return EigenFactor(vals, vecs, false, 0)
     end
     H, scale = _s_to_complex_scaled(A, C, n)
+    if isnan(scale)
+        return EigenFactor(fill(_s_nan(C), n), _s_nan_like(A, C, n, n), false, n)
+    end
     if iszero(scale)
         vals = zeros(C, n)
         vecs = _factor_alloc_like(A, C, n, n)
@@ -2038,11 +2088,12 @@ function _s_general_eigvals(A::AbstractMatrix; threads::Integer=1, ws=nothing)
     R = _real_type(T)
     T <: Real && return _s_general_eigvals_real(A; threads=threads, ws=ws)
     C = T <: Complex ? T : Complex{R}
-    wC = _dense_factor_workspace(A, C, nothing, threads)
+    wC = ws === nothing ? _dense_factor_workspace(A, C, nothing, threads) : ws
     if n == 0
         return C[]
     end
     H, scale = _s_to_complex_scaled(A, C, n)
+    isnan(scale) && return fill(_s_nan(C), n)
     if iszero(scale)
         return zeros(C, n)
     end
@@ -2077,9 +2128,10 @@ function _s_hermitian_eigvals(
         for i in (upper ? (1:j) : (j:n))
             v = _sym_read(P, i, j, upper, true)
             a = abs(v)
-            a > scale && (scale = a)
+            scale = _s_maxabs_step(scale, a)
         end
     end
+    isnan(scale) && return fill(_s_nan(R), n)
     scale == zero(R) && return zeros(R, n)
     Awork = Matrix{T}(undef, n, n)
     if scale < floatmin(R)
@@ -2247,7 +2299,7 @@ function eigvals(
         return _zig_eigvals_general(A; threads=threads, ws=ws)
     end
     w = _dense_factor_workspace(A, T, ws, threads)
-    return _jl_eigvals_general(A; threads=threads, ws=ws)
+    return _jl_eigvals_general(A; threads=threads, ws=w)
 end
 
 # ---------------------------------------------------------------------------
@@ -2315,23 +2367,29 @@ function _zig_eigen_general_values(
     T = eltype(A)
     R = _real_type(T)
     C = T <: Complex ? T : Complex{R}
-    # Real inputs use the native real Schur path with complex outputs; complex
-    # inputs call the complex Schur path directly.
-    Pin = if A isa Zig.LayoutMatrix{T}
+    # Float32/Float64 inputs use the native real Schur path with complex
+    # outputs; complex inputs call the complex Schur path directly. Other real
+    # types (Float16, Float80, Float128) have no native real path, so they are
+    # widened to complex and take the complex path (outputs are complex anyway).
+    S = (T <: Real && !(T === Float32 || T === Float64)) ? C : T
+    Pin = if A isa Zig.LayoutMatrix{S}
         A
-    elseif T <: Real
-        Zig.ColMajorMatrix{T}(undef, n, n)
     else
-        Zig.ColMajorMatrix{C}(undef, n, n)
-    end
-    if !(A isa Zig.LayoutMatrix{T})
+        P = Zig.ColMajorMatrix{S}(undef, n, n)
         @inbounds for j in 1:n, i in 1:n
-            Pin[i, j] = convert(eltype(Pin), A[i, j])
+            P[i, j] = convert(S, A[i, j])
         end
+        P
     end
-    w = _dense_factor_workspace(A, T, (ws isa Zig.Workspace{T} ? ws : nothing), threads)
-    tag = _ZIG_FACTOR_TAGS[T]
-    fp = _zig_factor_sym(T, Symbol("jabr_", tag, "_eigen_general"))
+    # A caller's workspace must match the input type; for the widened types
+    # the native call needs a complex workspace, so a cached one is used.
+    w = if S === T
+        _dense_factor_workspace(A, T, ws, threads)
+    else
+        _dense_factor_workspace(A, S, nothing, threads)
+    end
+    tag = _ZIG_FACTOR_TAGS[S]
+    fp = _zig_factor_sym(S, Symbol("jabr_", tag, "_eigen_general"))
     values = Vector{C}(undef, n)
     vecs = want_vectors ? Zig.ColMajorMatrix{C}(undef, n, n) : nothing
     info = Ref{Csize_t}(0)

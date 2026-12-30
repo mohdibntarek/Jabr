@@ -301,4 +301,71 @@ end
     end
 end
 
+@testset "Edge cases ($fam)" for fam in FAMILIES
+    # Empty matrices.
+    for T in (Float64, ComplexF64),
+        (m, n) in ((0, 0), (3, 0), (0, 3)),
+        full in (false, true)
+
+        F = Jabr.svd(fam.ColMajorMatrix{T}(undef, m, n); full=full)
+        @test isempty(F.S)
+        @test size(F.U) == (m, full ? m : min(m, n))
+        @test size(F.Vt) == (full ? n : min(m, n), n)
+        @test isempty(Jabr.svdvals(fam.ColMajorMatrix{T}(undef, m, n)))
+    end
+    for T in (Float64, ComplexF64)
+        E = fam.ColMajorMatrix{T}(undef, 0, 0)
+        @test isempty(Jabr.eigen(E).values)
+        @test isempty(Jabr.eigvals(E))
+    end
+    # Subnormal entries: scaling must not overflow (inv(scale) == Inf).
+    for T in (Float64, ComplexF64)
+        A = spec_wrap(fam, T[1e-310 0; 0 2e-310])
+        @test spec_set_matches(Jabr.eigvals(A), [1e-310, 2e-310], 1e-12)
+        @test spec_set_matches(Jabr.eigen(A).values, [1e-310, 2e-310], 1e-12)
+        @test isapprox(Jabr.svdvals(A), [2e-310, 1e-310]; rtol=1e-12)
+    end
+    # NaN anywhere gives NaN results (never a clean zero decomposition).
+    for T in (Float64, ComplexF64)
+        A = spec_wrap(fam, T[NaN 0; 0 0])
+        @test all(isnan, Jabr.eigvals(A; hermitian=true))
+        @test all(isnan, Jabr.eigen(A; hermitian=true).values)
+        @test all(isnan, Jabr.eigvals(A))
+        @test all(isnan, Jabr.eigen(A).values)
+        @test all(isnan, Jabr.svdvals(A))
+        @test all(isnan, Jabr.svd(A).S)
+    end
+    # A workspace of the wrong type is rejected on the general path too.
+    A = spec_wrap(fam, spec_data(ComplexF64, 4, 4, 0.5))
+    wrong =
+        fam === Julia ? Jabr.JuliaBlas3.Workspace(Float32, 1) : Zig.Workspace{Float32}(1)
+    @test_throws ArgumentError Jabr.eigvals(A; ws=wrong)
+    @test_throws ArgumentError Jabr.eigen(A; ws=wrong)
+    fam === Zig && close(wrong)
+    right = if fam === Julia
+        Jabr.JuliaBlas3.Workspace(ComplexF64, 1)
+    else
+        Zig.Workspace{ComplexF64}(1)
+    end
+    ref = LinearAlgebra.eigvals(Matrix(A))
+    @test spec_set_matches(Jabr.eigvals(A; ws=right), ref, 1e-9)
+    fam === Zig && close(right)
+end
+
+if ZIG
+    @testset "Zig general eigen for types without a native real path" begin
+        for T in (Float16,)
+            Zig.isavailable(T) || continue
+            B = T[4 1 0; 1 3 1; 0 1 2]
+            ref = LinearAlgebra.eigvals(Float64.(B))
+            @test spec_set_matches(
+                ComplexF64.(Jabr.eigvals(Zig.ColMajorMatrix(B))), ref, 5e-3
+            )
+            F = Jabr.eigen(Zig.ColMajorMatrix(B))
+            @test eltype(F.values) === Complex{T}
+            @test spec_set_matches(ComplexF64.(F.values), ref, 5e-3)
+        end
+    end
+end
+
 end # module
