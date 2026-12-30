@@ -243,12 +243,41 @@ _zw(W) = W{<:Any,<:_ZigInner}
 const _ZigView = SubArray{<:Any,2,<:_ZigM}
 const _OUTER = (map(_zw, _WRAPPERS)..., _ZigView)
 
+# LinearAlgebra's structured types with their own `\`/`/` methods for any
+# matrix on the other side.
+const _OTHER_SIDE = (
+    LA.Diagonal,
+    LA.Bidiagonal,
+    LA.Tridiagonal,
+    LA.SymTridiagonal,
+    LA.UpperHessenberg,
+    LA.UpperTriangular,
+    LA.UnitUpperTriangular,
+    LA.LowerTriangular,
+    LA.UnitLowerTriangular,
+    LA.Symmetric,
+    LA.Hermitian,
+    LA.Transpose{<:Any,<:LA.Bidiagonal},
+    LA.Adjoint{<:Any,<:LA.Bidiagonal},
+    LA.Transpose{<:Any,<:LA.Tridiagonal},
+    LA.Adjoint{<:Any,<:LA.Tridiagonal},
+    # The unions LinearAlgebra's own signatures use.
+    Union{LA.LowerTriangular,LA.UpperTriangular},
+    Union{LA.UnitLowerTriangular,LA.UnitUpperTriangular},
+    Union{LA.Hermitian{T,S},LA.Symmetric{T,S}} where {T,S},
+    Union{LA.Adjoint{<:Any,<:LA.Bidiagonal},LA.Transpose{<:Any,<:LA.Bidiagonal}},
+)
+
 _zmul(A, B::AbstractVector) = Jabr._mul_vec(A, B)
 _zmul(A, B) = Jabr._mul_alloc(A, B)
 _zmul(A::AbstractVector, B) = Jabr._mul_alloc(reshape(A, length(A), 1), B)
 _zldiv(A, B) = Jabr._tri_solve(A, B)
 _zrdiv(B, A) = Jabr._tri_rsolve(B, A)
-_zrdiv(B::AbstractVector, A) = _zrdiv(reshape(B, length(B), 1), A)
+# A column vector over a 1×1 `A`: a vector, as in LinearAlgebra.
+function _zrdiv(x::AbstractVector, A)
+    X = _zrdiv(reshape(x, length(x), 1), A)
+    return copyto!(Jabr._result_vec(A, x, eltype(X), length(x)), vec(X))
+end
 
 for A in _OUTER
     @eval begin
@@ -301,6 +330,43 @@ for A in _OUTER
     end
 end
 
+# Zig data as the right-hand side of `\` or the numerator of `/` (Jabr's own
+# `\`/`/` methods take it only as the divisor), with tie-breakers for
+# LinearAlgebra's structured operands, Jabr's types and the `_Wrapped`
+# methods above.
+const _ZigBare = Union{
+    _ZigM,
+    _ZigPacked,
+    Jabr.ConjView{<:Any,<:Union{_ZigM,_ZigPacked}},
+    Jabr.TriangularView{<:Any,<:_ZigM},
+    Jabr.SymmetricView{<:Any,<:_ZigM},
+    Jabr.HermitianView{<:Any,<:_ZigM},
+}
+const _LATriLayout = Union{map(W -> W{<:Any,<:AbstractLayoutMatrix}, _WRAPPERS[1:4])...}
+for A in (_OUTER..., _ZigBare)
+    @eval begin
+        Base.:\(B::AbstractMatrix, A::$A) = _zldiv(B, A)
+        Base.:\(x::AbstractVector, A::$A) = _zldiv(reshape(x, length(x), 1), A)
+        Base.:/(A::$A, B::AbstractMatrix) = _zrdiv(A, B)
+        Base.:/(A::$A, x::AbstractVector) = _zrdiv(A, reshape(x, length(x), 1))
+        Base.:\(B::_JabrMat, A::$A) = _zldiv(B, A)
+        Base.:/(A::$A, B::_JabrMat) = _zrdiv(A, B)
+    end
+    for S in (_OTHER_SIDE..., _LATriLayout)
+        @eval begin
+            Base.:\(B::$S, A::$A) = _zldiv(B, A)
+            Base.:/(A::$A, B::$S) = _zrdiv(A, B)
+        end
+    end
+end
+# A wrapper of Zig data on one side and bare Zig data on the other.
+for A in _OUTER
+    @eval begin
+        Base.:\(A::$A, B::_ZigBare) = _zldiv(A, B)
+        Base.:/(B::_ZigBare, A::$A) = _zrdiv(B, A)
+    end
+end
+
 # A column vector times or divided by a Jabr matrix, as an n×1 matrix.
 Base.:*(x::AbstractVector, A::_JabrMat) = _zmul(x, A)
 Base.:/(x::AbstractVector, A::_JabrMat) = _zrdiv(x, A)
@@ -313,6 +379,8 @@ for W in _WRAPPERS
         Base.:*(B::AbstractLayoutMatrix, A::$A) = _zmul(B, A)
         Base.:\(A::$A, B::AbstractLayoutMatrix) = _zldiv(A, B)
         Base.:/(B::AbstractLayoutMatrix, A::$A) = _zrdiv(B, A)
+        Base.:\(A::$A, B::_ZigBare) = _zldiv(A, B)
+        Base.:/(B::_ZigBare, A::$A) = _zrdiv(B, A)
     end
 end
 

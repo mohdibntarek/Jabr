@@ -92,8 +92,11 @@ things:
   own functions.
 - `*`, `\` and `/` with a LinearAlgebra wrapper around a Zig matrix, nested
   up to three deep, or with a non-strided view of a Zig matrix
-  (`view(Z, [2, 1], :)`), run on Jabr rather than LinearAlgebra's generic
-  code: on the Zig kernels, or an `ArgumentError`. The wrapped data can be a
+  (`view(Z, [2, 1], :)`), on either side, run on Jabr rather than
+  LinearAlgebra's generic code: on the Zig kernels, or an `ArgumentError`.
+  So do `P \ Z` and `Z / P` with a bare Zig `Z` and any other matrix `P`
+  (they throw unless `P` is on Zig too), and `x / A` gives a vector, as in
+  LinearAlgebra. The wrapped data can be a
   Zig matrix, a Zig packed matrix, a Jabr view of either, or a view of a Zig
   matrix. Deeper nestings, or wrappers around views of views, aren't covered.
 

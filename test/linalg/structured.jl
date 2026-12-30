@@ -332,9 +332,10 @@ _misc() && @testset "opposite-triangle nesting" begin
     end
 end
 
-# `*`, `\` and `/` with a LinearAlgebra wrapper (nested up to three deep) or
-# a non-strided view of a Zig matrix dispatch to Jabr, never to
-# LinearAlgebra's generic methods, and without ambiguities. (Not covered by
+# `*`, `\` and `/` with a LinearAlgebra wrapper (nested up to three deep) of
+# Zig data, a non-strided view of a Zig matrix, or bare Zig data, on either
+# side, dispatch to Jabr, never to LinearAlgebra's generic methods, and
+# without ambiguities. (Not covered by
 # `detect_ambiguities`, which misses some of these.)
 ZIG &&
     _misc() &&
@@ -351,8 +352,7 @@ ZIG &&
             Adjoint,
         )
         # Each wrapper over each kind of Zig data, every pair of wrappers over a
-        # Zig matrix, and some three-deep nestings (`which` is slow with these
-        # signatures, so not the full cross product).
+        # Zig matrix, and some three-deep nestings.
         As = Any[view(Z, [2, 1, 3, 4], :)]
         Pk = Jabr.Zig.PackedHermitian(randn(4, 4); uplo=:L)
         for b in (Z, symmetric(Z), view(Z, [2, 1, 3, 4], :), Pk), w in ws
@@ -383,23 +383,34 @@ ZIG &&
             Jabr.Julia.ColMajorMatrix(P),
             transpose(randn(4)),
             randn(4)',
+            # Bare Zig data and LinearAlgebra's other structured operands,
+            # each on either side.
+            upper(Z),
+            Pk,
+            Jabr.Zig.RowMajorMatrix(P),
+            SymTridiagonal(randn(4), randn(3)),
+            Hermitian(P),
+            Adjoint(P),
+            Transpose(Bidiagonal(randn(4), randn(3), :L)),
+            Adjoint(Tridiagonal(P)),
+            upper(Jabr.Julia.ColMajorMatrix(P)),
+            UpperTriangular(Jabr.Julia.ColMajorMatrix(P)),
+            Symmetric(Jabr.Julia.ColMajorMatrix(P)),
         ]
         ours(m) =
-            m isa Method &&
+            m !== nothing &&
             m.module in (Jabr, Base.get_extension(Jabr, :JabrLinearAlgebraExt))
         bad = String[]
-        for A in As,
-            B in Bs,
-            (f, args) in ((\, (A, B)), (*, (A, B)), (*, (B, A)), (/, (B, A)))
-
-            m = try
-                which(f, map(typeof, args))
-            catch e
-                e
-            end
+        for A in As, B in Bs, f in (\, *, /), args in ((A, B), (B, A))
+            # `raise=false`: `nothing` for an ambiguity, without building the
+            # (slow, with these signatures) error message.
+            mm = Base._which(Base.signature_type(f, map(typeof, args)); raise=false)
+            m = mm === nothing ? nothing : mm.method
             ours(m) || push!(
                 bad,
-                string(f, map(typeof, args), " => ", m isa Method ? m.module : typeof(m)),
+                string(
+                    f, map(typeof, args), " => ", m === nothing ? "ambiguous" : m.module
+                ),
             )
         end
         @test isempty(bad)
