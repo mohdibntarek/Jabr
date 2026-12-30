@@ -433,3 +433,157 @@ test "ergonomic factorizations: complex QR/LQ/LU/LDLT solves and determinants" {
     try ws.mul(try jabr.colMajor(&g_buf, 3, 3), Q.adjoint(), Q, .{});
     for (0..3) |i| for (0..3) |j| try expectClose(T, g_buf[i + 3 * j], if (i == j) c(1, 0) else c(0, 0), 10);
 }
+
+// Randomized differential check: every factor type, both layouts, real and
+// complex, against residuals, in-place/allocating agreement, reconstruction
+// and LU determinants.
+
+fn fzRnd(comptime T: type, r: std.Random) T {
+    if (T == f64) return r.float(f64) * 2 - 1;
+    return .{ .re = r.float(f64) * 2 - 1, .im = r.float(f64) * 2 - 1 };
+}
+fn fzAbs(comptime T: type, x: T) f64 {
+    if (T == f64) return @abs(x);
+    return @abs(x.re) + @abs(x.im);
+}
+fn fzSub(comptime T: type, a: T, b: T) T {
+    if (T == f64) return a - b;
+    return .{ .re = a.re - b.re, .im = a.im - b.im };
+}
+
+fn fzResidual(comptime T: type, ws: anytype, A: anytype, x: []T, b: []const T, m: usize, n: usize) !f64 {
+    const al = testing.allocator;
+    const r = try al.alloc(T, m);
+    defer al.free(r);
+    const xm = try jabr.colMajor(x, n, 1);
+    try ws.mul(try jabr.colMajor(r, m, 1), A, xm, .{});
+    var e: f64 = 0;
+    for (r, b) |ri, bi| e = @max(e, fzAbs(T, fzSub(T, ri, bi)));
+    return e;
+}
+
+fn fzRun(comptime T: type, comptime layout: jabr.Layout, seed: u64) !void {
+    const al = testing.allocator;
+    var prng = std.Random.DefaultPrng.init(seed);
+    const r = prng.random();
+    var ws = try jabr.api.Workspace(T).init(al, testing.io, 2);
+    defer ws.deinit();
+    var iter: usize = 0;
+    while (iter < 20) : (iter += 1) {
+        const n = 1 + r.uintLessThan(usize, 12);
+        const m = 1 + r.uintLessThan(usize, 12);
+        const threads = 1 + r.uintLessThan(usize, 2);
+        // square general
+        const a = try al.alloc(T, n * n);
+        defer al.free(a);
+        for (a) |*v| v.* = fzRnd(T, r);
+        const A = if (layout == .row_major) try jabr.rowMajor(a, n, n) else try jabr.colMajor(a, n, n);
+        // Hermitian / SPD: S = A^H A + n I
+        const s = try al.alloc(T, n * n);
+        defer al.free(s);
+        const S = try jabr.colMajor(s, n, n);
+        try ws.mul(S, A.adjoint(), A, .{});
+        for (0..n) |i| S.set(i, i, if (T == f64) S.get(i, i) + @as(f64, @floatFromInt(n)) else .{ .re = S.get(i, i).re + @as(f64, @floatFromInt(n)), .im = 0 });
+        // Hermitian indefinite: H = S - 2n I (keeps it Hermitian)
+        const h = try al.dupe(T, s);
+        defer al.free(h);
+        const H = try jabr.colMajor(h, n, n);
+        for (0..n) |i| H.set(i, i, if (T == f64) H.get(i, i) - 2.5 * @as(f64, @floatFromInt(n)) else .{ .re = H.get(i, i).re - 2.5 * @as(f64, @floatFromInt(n)), .im = 0 });
+        const b = try al.alloc(T, @max(m, n));
+        defer al.free(b);
+        for (b) |*v| v.* = fzRnd(T, r);
+        const x = try al.alloc(T, @max(m, n));
+        defer al.free(x);
+
+        // LU / QR / LQ / Cholesky / LDLT on square
+        inline for (.{ "lu", "qr", "qrp", "lq", "chol", "ldlt", "ldltu" }) |kind| {
+            const F = blk: {
+                if (comptime std.mem.eql(u8, kind, "lu")) break :blk try ws.lu(al, A, .{ .threads = threads });
+                if (comptime std.mem.eql(u8, kind, "qr")) break :blk try ws.qr(al, A, .{ .threads = threads });
+                if (comptime std.mem.eql(u8, kind, "qrp")) break :blk try ws.qr(al, A, .{ .pivot = true, .threads = threads });
+                if (comptime std.mem.eql(u8, kind, "lq")) break :blk try ws.lq(al, A, .{ .threads = threads });
+                if (comptime std.mem.eql(u8, kind, "chol")) break :blk try ws.cholesky(al, S, .{ .threads = threads });
+                if (comptime std.mem.eql(u8, kind, "ldlt")) break :blk try ws.ldlt(al, H, .{ .threads = threads });
+                break :blk try ws.ldlt(al, S, .{ .pivot = false, .threads = threads });
+            };
+            defer F.free(al);
+            const M = if (comptime std.mem.eql(u8, kind, "chol") or std.mem.eql(u8, kind, "ldltu")) S else if (comptime std.mem.eql(u8, kind, "ldlt")) H else A;
+            const bb = b[0..n];
+            const xs = try F.solve(&ws, al, jabr.vector(bb), .{ .threads = threads });
+            defer xs.free(al);
+            const res = try fzResidual(T, &ws, M, xs.data, bb, n, n);
+            @memcpy(x[0..n], bb);
+            try F.ldiv(&ws, jabr.vector(x[0..n]), .{ .allocator = al, .threads = threads });
+            var d: f64 = 0;
+            for (0..n) |i| d = @max(d, fzAbs(T, fzSub(T, x[i], xs.get(i))));
+            // reconstruct
+            const R = try F.reconstruct(al);
+            defer R.free(al);
+            var rd: f64 = 0;
+            for (0..n) |i| for (0..n) |j| {
+                rd = @max(rd, fzAbs(T, fzSub(T, R.get(i, j), M.get(i, j))));
+            };
+            // det vs LU det
+            const Fl = try ws.lu(al, M, .{ .check = false });
+            defer Fl.free(al);
+            const dd = fzAbs(T, fzSub(T, try F.det(), try Fl.det()));
+            const dscale = 1 + fzAbs(T, try Fl.det());
+            if (res > 1e-6 or d > 1e-6 or rd > 1e-9 * @as(f64, @floatFromInt(n * n)) or dd > 1e-8 * dscale) {
+                std.debug.print("FAIL {s} {s} {s} n={d} res={e} ldiff={e} recon={e} det={e}\n", .{ @typeName(T), @tagName(layout), kind, n, res, d, rd, dd / dscale });
+                return error.Mismatch;
+            }
+        }
+
+        // rectangular: tall QR least squares (normal eqn residual), wide LQ min-norm
+        {
+            const rm = @max(m, n);
+            const rn = @min(m, n);
+            const t = try al.alloc(T, rm * rn);
+            defer al.free(t);
+            for (t) |*v| v.* = fzRnd(T, r);
+            const Tm = if (layout == .row_major) try jabr.rowMajor(t, rm, rn) else try jabr.colMajor(t, rm, rn);
+            const Fq = try ws.qr(al, Tm, .{});
+            defer Fq.free(al);
+            const xq = try Fq.solve(&ws, al, jabr.vector(b[0..rm]), .{});
+            defer xq.free(al);
+            // A^H (A x - b) ~ 0
+            const rr = try al.alloc(T, rm);
+            defer al.free(rr);
+            try ws.mul(try jabr.colMajor(rr, rm, 1), Tm, try jabr.colMajor(xq.data, rn, 1), .{});
+            for (rr, b[0..rm]) |*ri, bi| ri.* = fzSub(T, ri.*, bi);
+            const g = try al.alloc(T, rn);
+            defer al.free(g);
+            try ws.mul(try jabr.colMajor(g, rn, 1), Tm.adjoint(), try jabr.colMajor(rr, rm, 1), .{});
+            var ge: f64 = 0;
+            for (g) |gi| ge = @max(ge, fzAbs(T, gi));
+            // in-place matches
+            @memcpy(x[0..rm], b[0..rm]);
+            try Fq.ldiv(&ws, jabr.vector(x[0..rm]), .{});
+            var d: f64 = 0;
+            for (0..rn) |i| d = @max(d, fzAbs(T, fzSub(T, x[i], xq.get(i))));
+            // wide LQ on Tm^H (rn x rm)
+            const Flq = try ws.lq(al, Tm.adjoint(), .{});
+            defer Flq.free(al);
+            const xl = try Flq.solve(&ws, al, jabr.vector(b[0..rn]), .{});
+            defer xl.free(al);
+            const lres = try fzResidual(T, &ws, Tm.adjoint(), xl.data, b[0..rn], rn, rm);
+            @memcpy(x[0..rn], b[0..rn]);
+            for (x[rn..rm]) |*v| v.* = fzRnd(T, r); // garbage below m must be ignored
+            try Flq.ldiv(&ws, jabr.vector(x[0..rm]), .{});
+            var dl: f64 = 0;
+            for (0..rm) |i| dl = @max(dl, fzAbs(T, fzSub(T, x[i], xl.get(i))));
+            if (ge > 1e-8 or d > 1e-8 or lres > 1e-8 or dl > 1e-8) {
+                std.debug.print("FAIL rect {s} {s} {d}x{d} ge={e} d={e} lres={e} dl={e}\n", .{ @typeName(T), @tagName(layout), rm, rn, ge, d, lres, dl });
+                return error.Mismatch;
+            }
+        }
+    }
+}
+
+test "ergonomic factorizations: randomized differential check" {
+    inline for (.{ f64, jabr.ComplexF64 }) |T| {
+        inline for (.{ jabr.Layout.row_major, jabr.Layout.col_major }) |L| {
+            for (0..2) |seed| try fzRun(T, L, seed);
+        }
+    }
+}
