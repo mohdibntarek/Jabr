@@ -10,8 +10,10 @@
 # blocked Householder QR (with optional column pivoting), Householder LQ via
 # the QR of the adjoint, and blocked LU with partial pivoting.
 
-export CholeskyFactor, LDLTFactor, LUFactor, QRFactor, LQFactor,
-       PosDefException, SingularException
+# `PosDefException`/`SingularException` are deliberately not exported: they
+# would clash with LinearAlgebra's exports under `using LinearAlgebra, Jabr`.
+# Refer to them as `Jabr.PosDefException`/`Jabr.SingularException`.
+export CholeskyFactor, LDLTFactor, LUFactor, QRFactor, LQFactor
 
 """
     PosDefException(info::Int)
@@ -28,7 +30,8 @@ Base.showerror(io::IO, e::PosDefException) =
 """
     SingularException(info::Int)
 
-Thrown by dense factorizations when a required pivot is exactly singular.
+Thrown by dense factorizations when a required pivot is exactly zero (or NaN
+for LDLT).
 """
 struct SingularException <: Exception
     info::Int
@@ -78,14 +81,24 @@ end
 
 @inline _adj_scalar(x, herm::Bool) = herm ? conj(x) : x
 
+# `(source, upper, herm)` of a symmetric/Hermitian operand: Jabr views,
+# LinearAlgebra `Symmetric`/`Hermitian` (via the extension), their
+# transposes/adjoints and `conjview`s all go through `_sym_parts` (packed
+# symmetric/Hermitian matrices through `_pk_parts`), so a complex symmetric
+# wrapper is never read as Hermitian.  Any other matrix is
+# read as Hermitian from triangle `uplo`.
 function _sym_source(A::AbstractMatrix, uplo)
-    if A isa SymmetricView
-        return parent(A), A.upper, false
-    elseif A isa HermitianView
-        return parent(A), A.upper, true
-    else
-        return A, _parse_uplo(uplo) === :U, true
+    k = _kind(A)
+    if k === :sym
+        P, upper, herm, cj = _sym_parts(A)
+        return (cj ? conjview(P) : P), upper, herm
+    elseif k === :psym
+        # Packed operands index as full matrices; only the symmetry kind
+        # comes from the (unwrapped) packed type.
+        P, _ = _pk_parts(A)
+        return A, true, P isa AbstractPackedHermitian
     end
+    return A, _parse_uplo(uplo) === :U, true
 end
 
 @inline function _sym_read(P::AbstractMatrix, i::Int, j::Int, upper::Bool, herm::Bool)
@@ -624,11 +637,23 @@ function _ldlt_solve_matrix(F::LDLTFactor, Bmat::Matrix{T}, threads, ws) where {
                 c = F.Ddiag[k + 1]
                 b = F.Dsub[k]
                 bbar = _adj_scalar(b, herm)
-                det = a * c - b * bbar
-                iszero(det) && throw(SingularException(k))
                 y1 = X[k, j]; y2 = X[k + 1, j]
-                X[k, j] = (c * y1 - bbar * y2) / det
-                X[k + 1, j] = (a * y2 - b * y1) / det
+                if iszero(b)
+                    (iszero(a) || iszero(c)) && throw(SingularException(k))
+                    X[k, j] = y1 / a
+                    X[k + 1, j] = y2 / c
+                else
+                    # Scaled 2x2 solve (LAPACK xSYTRS): never forms
+                    # det = a*c - |b|^2, whose |b|^2 over/underflows.
+                    pp = a / b; qq = c / bbar
+                    tden = pp * qq - one(T)
+                    iszero(tden) && throw(SingularException(k))
+                    t = inv(tden)
+                    # Divide the RHS by b first, as xSYTRS does, so q*y
+                    # cannot overflow before the division.
+                    X[k, j] = t * (qq * (y1 / b) - y2 / b)
+                    X[k + 1, j] = t * (pp * (y2 / bbar) - y1 / bbar)
+                end
                 k += 2
             else
                 d = F.Ddiag[k]
@@ -792,11 +817,16 @@ Base.:\(F::AbstractDenseFactorization, B::AbstractVecOrMat, ::Val{threads}) wher
 
 function ldiv!(F::AbstractDenseFactorization, B::AbstractVecOrMat; kwargs...)
     X = _factor_solve(F, B; kwargs...)
-    if B isa AbstractVector
+    # As in LinearAlgebra, a least-squares solution (tall QR) fills the
+    # leading rows of B; a solution longer than B (wide LQ) cannot fit.
+    size(X, 1) <= size(B, 1) && size(X, 2) == size(B, 2) ||
+        throw(DimensionMismatch("ldiv!: solution has size $(size(X)) but B has size $(size(B)); use F \\ B"))
+    if size(X) == size(B)
         copyto!(B, X)
+    elseif B isa AbstractVector
+        copyto!(B, 1, X, 1, length(X))
     else
-        size(B) == size(X) || throw(DimensionMismatch("RHS and solution sizes differ"))
-        copyto!(B, X)
+        copyto!(view(B, 1:size(X, 1), :), X)
     end
     return B
 end
@@ -809,93 +839,116 @@ function ldiv!(Y::AbstractVecOrMat, F::AbstractDenseFactorization, B::AbstractVe
 end
 
 # Convenience accessors.
-function _factor_det(F::CholeskyFactor)
-    L = F.data
-    n = size(F, 1)
-    d = one(eltype(F))
-    @inbounds for i in 1:n
-        d *= L[i, i]
-    end
-    return d * d
-end
-function _factor_det(F::LUFactor)
-    m, n = F.m, F.n
-    m == n || throw(DimensionMismatch("det requires a square LU factor"))
-    d = one(eltype(F))
-    @inbounds for i in 1:n
-        d *= F.data[i, i]
-    end
+#
+# `_det_parts(F)` returns `(vals, s)` with `det(F) == s * prod(vals)`: the
+# pivot terms and the permutation/reflection sign.  `det` multiplies them;
+# `logabsdet`/`logdet` sum their logarithms so they do not overflow.
+function _perm_parity(p::AbstractVector{Int}, n::Int)
     seen = falses(n)
-    perm_parity = 0
+    parity = 0
     @inbounds for i in 1:n
         seen[i] && continue
         j = i
         len = 0
         while !seen[j]
             seen[j] = true
-            j = F.p[j]
+            j = p[j]
             len += 1
         end
-        perm_parity += len - 1
+        parity += len - 1
     end
-    return isodd(perm_parity) ? -d : d
+    return parity
 end
-function _factor_det(F::LDLTFactor)
+
+function _det_parts(F::CholeskyFactor)
+    L = F.data
     n = size(F, 1)
-    d = one(eltype(F))
+    vals = Vector{eltype(F)}(undef, 2n)
+    @inbounds for i in 1:n
+        vals[2i - 1] = vals[2i] = L[i, i]
+    end
+    return vals, one(eltype(F))
+end
+function _det_parts(F::LUFactor)
+    m, n = F.m, F.n
+    m == n || throw(DimensionMismatch("det requires a square LU factor"))
+    vals = eltype(F)[F.data[i, i] for i in 1:n]
+    s = isodd(_perm_parity(F.p, n)) ? -one(eltype(F)) : one(eltype(F))
+    return vals, s
+end
+function _det_parts(F::LDLTFactor)
+    n = size(F, 1)
+    vals = eltype(F)[]
     k = 1
     @inbounds while k <= n
         if F.block2[k]
             a = F.Ddiag[k]; c = F.Ddiag[k + 1]; b = F.Dsub[k]
-            d *= a * c - b * _adj_scalar(b, F.herm)
+            # det of the 2x2 block = b*bbar*((a/b)*(c/bbar) - 1): keep the
+            # factors separate so logabsdet does not square b.
+            bbar = _adj_scalar(b, F.herm)
+            if iszero(b)
+                push!(vals, a, c)
+            else
+                pq1 = (a / b) * (c / bbar) - one(eltype(F))
+                if F.herm
+                    # |b|^2 and p*q are real for a Hermitian block: keep
+                    # det/logabsdet exactly real.
+                    ab = convert(eltype(F), abs(b))
+                    push!(vals, ab, ab, convert(eltype(F), real(pq1)))
+                else
+                    push!(vals, b, bbar, pq1)
+                end
+            end
             k += 2
         else
-            d *= F.Ddiag[k]
+            push!(vals, F.Ddiag[k])
             k += 1
         end
     end
-    return d
+    return vals, one(eltype(F))
 end
-function _factor_det(F::QRFactor)
+function _det_parts(F::QRFactor)
     m, n = F.m, F.n
     m == n || throw(DimensionMismatch("det requires a square QR factor"))
-    d = one(eltype(F))
+    vals = eltype(F)[F.data[i, i] for i in 1:n]
     s = one(eltype(F))
     @inbounds for i in 1:n
-        d *= F.data[i, i]
         iszero(F.tau[i]) || (s = -s)
     end
-    if F.pivoted
-        seen = falses(n)
-        parity = 0
-        @inbounds for i in 1:n
-            seen[i] && continue
-            j = i; len = 0
-            while !seen[j]
-                seen[j] = true
-                j = F.p[j]
-                len += 1
-            end
-            parity += len - 1
-        end
-        isodd(parity) && (s = -s)
-    end
-    return d * s
+    F.pivoted && isodd(_perm_parity(F.p, n)) && (s = -s)
+    return vals, s
 end
-function _factor_det(F::LQFactor)
+function _det_parts(F::LQFactor)
     m, n = F.m, F.n
     m == n || throw(DimensionMismatch("det requires a square LQ factor"))
     L = _lq_L_matrix(F)
-    d = one(eltype(F))
-    @inbounds for i in 1:n
-        d *= L[i, i]
-    end
+    vals = eltype(F)[L[i, i] for i in 1:n]
     # parity of Q_t reflectors
     s = one(eltype(F)); qr = F.qr
     for i in 1:n
         iszero(qr.tau[i]) || (s = -s)
     end
+    return vals, s
+end
+
+function _factor_det(F::AbstractDenseFactorization)
+    vals, s = _det_parts(F)
+    d = one(eltype(F))
+    for v in vals
+        d *= v
+    end
     return d * s
+end
+
+function _factor_logabsdet(F::AbstractDenseFactorization)
+    vals, s = _det_parts(F)
+    R = _real_type(eltype(F))
+    la = zero(float(R))
+    for v in vals
+        la += log(abs(v))
+        s *= sign(v)
+    end
+    return la, s
 end
 """
     Jabr.det(F::AbstractDenseFactorization)
@@ -910,10 +963,11 @@ end
     Jabr.logabsdet(F::AbstractDenseFactorization) -> (logabs, sign)
 
 Logarithm of the absolute determinant and the determinant sign/phase.
+Computed from the logarithms of the pivots, so it does not overflow when
+the determinant itself does.
 """
 function logabsdet(F::AbstractDenseFactorization)
-    d = _factor_det(F)
-    return (log(abs(d)), sign(d))
+    return _factor_logabsdet(F)
 end
 """
     Jabr.logdet(F::CholeskyFactor)
@@ -922,8 +976,9 @@ Logarithm of the determinant of a Cholesky factorization (real for Hermitian
 positive-definite input).
 """
 function logdet(F::CholeskyFactor)
-    d = _factor_det(F)
-    return log(d)
+    la, s = _factor_logabsdet(F)
+    # Hermitian positive definite: det is real, so return a real logdet.
+    return la + log(real(s))
 end
 
 # ---------------------------------------------------------------------------
@@ -948,7 +1003,7 @@ function _jl_cholesky_generic!(F::AbstractMatrix{T}, check::Bool, threads::Integ
                 v = F[k, q]
                 d -= real(abs2(v))
             end
-            if d <= zero(R)
+            if !(d > zero(R))  # also flags NaN, like the Zig family
                 info == 0 && (info = k)
                 if check
                     throw(PosDefException(k))
@@ -1050,7 +1105,7 @@ function _jl_ldlt_unpivoted!(F::AbstractMatrix{T}, Ddiag::Vector{T},
                 d -= F[k, q] * Ddiag[q] * _adj_scalar(F[k, q], herm)
             end
             herm && (d = convert(T, real(d)))
-            if iszero(d)
+            if iszero(d) || isnan(d)  # NaN pivots are singular on every path
                 info == 0 && (info = k)
                 if check
                     throw(SingularException(k))
@@ -1073,9 +1128,16 @@ function _jl_ldlt_unpivoted!(F::AbstractMatrix{T}, Ddiag::Vector{T},
             trsm!(L11, A21; side=:R, uplo=:L, transa=herm ? :C : :T, diag=:U, threads=threads, ws=ws)
             @inbounds for k in j:j2
                 dk = Ddiag[k]
-                invd = iszero(dk) ? zero(T) : inv(dk)
-                for i in (j2 + 1):n
-                    A21[i - j2, k - j + 1] *= invd
+                if !iszero(dk) && _f_tiny(_f_absmax(dk))
+                    # inv(dk) would overflow for a subnormal pivot: divide.
+                    for i in (j2 + 1):n
+                        A21[i - j2, k - j + 1] /= dk
+                    end
+                else
+                    invd = iszero(dk) ? zero(T) : inv(dk)
+                    for i in (j2 + 1):n
+                        A21[i - j2, k - j + 1] *= invd
+                    end
                 end
             end
             A22 = view(F, (j2 + 1):n, (j2 + 1):n)
@@ -1110,14 +1172,6 @@ function _sym_swap_trailing!(F::AbstractMatrix, p::Int, q::Int, k::Int, n::Int)
         end
     end
     return nothing
-end
-
-# Right-looking dense Bunch-Kaufman LDLT wrapper.
-function _jl_ldlt_bk_fast!(F::AbstractMatrix{T}, D::AbstractMatrix{T},
-                           perm::Vector{Int}, block2::Vector{Bool},
-                           P::AbstractMatrix, upper::Bool, herm::Bool,
-                           check::Bool, threads::Integer, ws=nothing) where {T}
-    return _f_ldlt_bk!(F, D, perm, block2, P, upper, herm, check, threads, ws)
 end
 
 function _jl_ldlt_bk!(F::AbstractMatrix{T}, D::AbstractMatrix{T},
@@ -1166,7 +1220,7 @@ function _jl_ldlt_bk_generic!(F::AbstractMatrix{T}, D::AbstractMatrix{T},
             end
         end
         need_2x2 = false
-        if r != 0 && absakk < alpha_bk * rmax
+        if r != 0 && (iszero(absakk) || absakk < alpha_bk * rmax)
             # Column r of the current trailing Schur complement.
             rowmax = zero(R)
             @inbounds for i in (k + 1):n
@@ -1179,7 +1233,7 @@ function _jl_ldlt_bk_generic!(F::AbstractMatrix{T}, D::AbstractMatrix{T},
             rmax > rowmax && (rowmax = rmax)
             yrr = F[r, r]
             herm && (yrr = convert(T, real(yrr)))
-            if rowmax > zero(R) && absakk >= alpha_bk * rmax * (rmax / rowmax)
+            if rowmax > zero(R) && !iszero(absakk) && absakk >= alpha_bk * rmax * (rmax / rowmax)
                 need_2x2 = false
             elseif abs(yrr) >= alpha_bk * rowmax
                 # 1x1 pivot at position r: swap positions k and r.
@@ -1196,7 +1250,7 @@ function _jl_ldlt_bk_generic!(F::AbstractMatrix{T}, D::AbstractMatrix{T},
         if !need_2x2
             d = F[k, k]
             herm && (d = convert(T, real(d)))
-            if iszero(d)
+            if iszero(d) || isnan(d)  # a NaN pivot is singular (LAPACK xSYTF2)
                 info == 0 && (info = k)
                 if check
                     throw(SingularException(k))
@@ -1244,14 +1298,22 @@ function _jl_ldlt_bk_generic!(F::AbstractMatrix{T}, D::AbstractMatrix{T},
             c = F[k + 1, k + 1]
             herm && (c = convert(T, real(c)))
             bbar = _adj_scalar(b, herm)
-            det = a * c - b * bbar
-            if iszero(det)
+            # LAPACK xSYTF2's scaled form: with p = a/b, q = c/bbar and
+            # t = 1/(p*q - 1), [l1 l2] * [a bbar; b c] = [xi yi] gives
+            # l1 = t*(q*xi/b - yi/bbar), l2 = t*(p*yi/bbar - xi/b), without
+            # forming det = a*c - |b|^2 (|b|^2 over/underflows).
+            bzero = iszero(b)
+            pp = bzero ? zero(T) : a / b
+            qq = bzero ? zero(T) : c / bbar
+            tden = pp * qq - one(T)
+            det0 = bzero ? a * c : tden
+            if iszero(det0) || isnan(det0)  # a NaN 2x2 block is singular too
                 info == 0 && (info = k)
                 if check
                     throw(SingularException(k))
                 end
             end
-            invdet = iszero(det) ? zero(T) : inv(det)
+            t = iszero(det0) ? zero(T) : inv(tden)
             D[k, k] = a
             D[k + 1, k + 1] = c
             D[k + 1, k] = b
@@ -1260,8 +1322,16 @@ function _jl_ldlt_bk_generic!(F::AbstractMatrix{T}, D::AbstractMatrix{T},
             @inbounds for i in (k + 2):n
                 xi = F[i, k]
                 yi = F[i, k + 1]
-                F[i, k] = (c * xi - b * yi) * invdet
-                F[i, k + 1] = (a * yi - bbar * xi) * invdet
+                if bzero
+                    F[i, k] = iszero(a) ? zero(T) : xi / a
+                    F[i, k + 1] = iszero(c) ? zero(T) : yi / c
+                elseif iszero(det0)
+                    F[i, k] = zero(T)
+                    F[i, k + 1] = zero(T)
+                else
+                    F[i, k] = t * (qq * xi / b - yi / bbar)
+                    F[i, k + 1] = t * (pp * yi / bbar - xi / b)
+                end
             end
             @inbounds for i in 1:(k - 1)
                 F[i, k] = zero(T)
@@ -1358,7 +1428,7 @@ function _jl_lu_generic!(F::AbstractMatrix{T}, p::Vector{Int}, ipiv::Vector{Int}
     info = 0
     fill!(ipiv, 0)
     p .= 1:m
-    m == 0 || n == 0 && return info
+    (m == 0 || n == 0) && return info
     nb = kmax <= 64 ? kmax : 64
     j = 1
     while j <= kmax
@@ -1397,9 +1467,17 @@ function _jl_lu_generic!(F::AbstractMatrix{T}, p::Vector{Int}, ipiv::Vector{Int}
             end
             # Scale multipliers
             @inbounds begin
-                invp = inv(F[k, k])
-                for i in (k + 1):m
-                    F[i, k] *= invp
+                pk = F[k, k]
+                if _f_tiny(_f_absmax(pk))
+                    # inv(pk) would overflow for a subnormal pivot: divide.
+                    for i in (k + 1):m
+                        F[i, k] /= pk
+                    end
+                else
+                    invp = inv(pk)
+                    for i in (k + 1):m
+                        F[i, k] *= invp
+                    end
                 end
             end
             # Update remaining panel columns k+1:j2 (rank-1, small panel)
@@ -1507,34 +1585,9 @@ function _jl_qr_unblocked_generic!(F::AbstractMatrix{T}, tau::Vector{T}, p::Vect
     return 0
 end
 
-function _jl_qr_unblocked_fast!(F::AbstractMatrix{T}, tau::Vector{T}, p::Vector{Int},
-                                pivot::Bool, threads::Integer) where {T}
-    m, n = size(F)
-    k = min(m, n)
-    base = pointer(F)
-    ld = F isa AbstractLayoutMatrix ? F.ld : stride(F, 2)
-    if pivot
-        GC.@preserve F p tau begin
-            _f_qr_pivoted!(F, base, ld, tau, p, m, n)
-        end
-    else
-        p .= 1:n
-        flat_tau = zeros(T, max(n, 1))
-        GC.@preserve F flat_tau begin
-            _f_qr_panel!(base, ld, 1, 1, m, n, flat_tau)
-            @inbounds for i in 1:k
-                tau[i] = flat_tau[i]
-            end
-        end
-    end
-    return 0
-end
-
 function _jl_qr_unblocked!(F::AbstractMatrix{T}, tau::Vector{T}, p::Vector{Int},
                            pivot::Bool, threads::Integer) where {T}
-    if T <: _FastFactorFloat
-        return _jl_qr_unblocked_fast!(F, tau, p, pivot, threads)
-    end
+    # Fast float types use _f_qr_pivoted_blocked!/_jl_qr_blocked! instead.
     return _jl_qr_unblocked_generic!(F, tau, p, pivot, threads)
 end
 
@@ -1696,8 +1749,9 @@ const _ZIG_FACTOR_LOCK = ReentrantLock()
 
 @inline function _zig_factor_sym(::Type{T}, name::Symbol) where {T}
     key = (T, name)
-    ref = get(_ZIG_FACTOR_SYMS, key, nothing)
-    ref === nothing || return Zig._sym(ref, name)
+    # Read under the lock too: a lock-free `get` can observe the Dict mid-
+    # rehash while another task inserts.  The lock is negligible next to a
+    # factorization.
     lock(_ZIG_FACTOR_LOCK) do
         r = get!(_ZIG_FACTOR_SYMS, key) do
             Base.RefValue{Ptr{Cvoid}}(C_NULL)
@@ -1834,8 +1888,9 @@ end
 """
     Jabr.cholesky(A; uplo=:U, check=true, threads=..., ws=nothing) -> CholeskyFactor
 
-Compute the dense Cholesky factorization `A = L*L'` (Hermitian/symmetric
-positive-definite `A`, read from triangle `uplo`).  For `Jabr.Julia` matrices
+Compute the dense Cholesky factorization `A = L*L'` (Hermitian positive-
+definite `A`, read from triangle `uplo`; a complex symmetric wrapper throws
+`ArgumentError`).  For `Jabr.Julia` matrices
 the pure-Julia blocked algorithm on top of the Julia BLAS kernels is used; for
 `Jabr.Zig` matrices the native Zig factorization on top of the Zig BLAS kernels
 is used.
@@ -1847,6 +1902,8 @@ function cholesky(A::AbstractMatrix; uplo=:U, check::Bool=true,
     T = eltype(A)
     n = size(A, 1)
     P, upper, herm = _sym_source(A, uplo)
+    T <: Complex && !herm &&
+        throw(ArgumentError("cholesky needs a Hermitian matrix; got a complex symmetric (non-Hermitian) one"))
     F = _dense_factor_alloc_like(A, T, n, n)
     if _is_zig_dense(A)
         w = _dense_factor_workspace(A, T, ws, threads)
@@ -2180,9 +2237,21 @@ function _dense_solve(A::AbstractMatrix, B::AbstractVecOrMat)
         throw(DimensionMismatch("dense solve requires a square matrix, got $(size(A))"))
     size(A, 1) == size(B, 1) ||
         throw(DimensionMismatch("A has size $(size(A)), B has size $(size(B))"))
-    T = promote_type(eltype(A), eltype(B))
+    T0 = promote_type(eltype(A), eltype(B))
+    # Solve in the division type (Int -> Float64, Rational stays Rational),
+    # like LinearAlgebra's lu, so integer matrices do not hit InexactError.
+    T = typeof(zero(T0) / oneunit(T0))
     if eltype(A) !== T || eltype(B) !== T
-        A = eltype(A) === T ? A : _with_eltype(T, A)
+        if eltype(A) !== T && k === :sym
+            # Converting the wrapper would give a plain matrix, which ldlt
+            # reads as Hermitian; keep symmetric vs Hermitian explicit.
+            P, upper, herm = _sym_source(A, :U)
+            Pc = _with_eltype(T, P)
+            ul = upper ? :U : :L
+            A = herm ? hermitian(Pc, ul) : symmetric(Pc, ul)
+        else
+            A = eltype(A) === T ? A : _with_eltype(T, A)
+        end
         B = eltype(B) === T ? B :
             (B isa AbstractVector ? Vector{T}(B) : Matrix{T}(B))
     end

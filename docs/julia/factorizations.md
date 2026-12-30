@@ -24,7 +24,7 @@ clash with `LinearAlgebra`):
 | Function | Result | Notes |
 |---|---|---|
 | `Jabr.cholesky(A; uplo=:U, check=true, threads=1, ws=nothing)` | `CholeskyFactor` | `A ≈ L*L'` (Hermitian), lower factor stored |
-| `Jabr.ldlt(A; uplo=:U, pivot=true, check=true, threads=1, ws=nothing)` | `LDLTFactor` | `A[p,p] ≈ L*D*L'`; default Bunch–Kaufman 1×1/2×2 pivots |
+| `Jabr.ldlt(A; uplo=:U, pivot=true, check=true, threads=1, ws=nothing)` | `LDLTFactor` | `A[p,p] ≈ L*D*L'` (`L*D*transpose(L)` for complex symmetric); default Bunch–Kaufman 1×1/2×2 pivots |
 | `Jabr.bunchkaufman(A; ...)` | `LDLTFactor` | alias for `ldlt(...; pivot=true)` |
 | `Jabr.lu(A; check=true, threads=1, ws=nothing)` | `LUFactor` | partial pivoting, `A[p,:] ≈ L*U` |
 | `Jabr.qr(A; full=false, pivot=false, threads=1, ws=nothing)` | `QRFactor` | `A[:,p] ≈ Q*R`; `pivot=true` uses column pivoting |
@@ -35,7 +35,10 @@ In-place variants `Jabr.cholesky!`, `Jabr.ldlt!`, `Jabr.lu!`, `Jabr.qr!` and
 `Jabr.lq!` write the compact factor back into the input matrix and return the
 factorization. `uplo` selects the triangle read from a dense matrix
 (`:U` default, or `:L`); wrapping `A` in `Jabr.symmetric`, `Jabr.hermitian`,
-or their `LinearAlgebra` counterparts uses the wrapper's triangle and symmetry.
+or their `LinearAlgebra` counterparts (or using a packed symmetric/Hermitian
+matrix) uses the wrapper's triangle and symmetry. A plain dense matrix is read
+as Hermitian. Cholesky needs a Hermitian matrix: a complex *symmetric*
+wrapper throws `ArgumentError` (use `Jabr.ldlt` instead).
 
 The `threads` keyword controls the trailing BLAS-3 updates and solves. Passing
 a `Jabr.JuliaBlas3.Workspace` or `Jabr.Zig.Workspace` via `ws` reuses an
@@ -112,11 +115,14 @@ The triangular factor `L` is unit lower; `D` stores the 1×1/2×2 block diagonal
 `Jabr.det(F)` and `Jabr.logabsdet(F)` are defined for every factor;
 `Jabr.logdet(F)` is the real Cholesky log-determinant. Determinants include
 the row/column permutation sign and the sign of each nontrivial Householder
-reflection.
+reflection. `logabsdet`/`logdet` sum the logarithms of the pivot terms, so
+they stay finite when the determinant itself over- or underflows.
 
-With `check=true` (the default), a non-positive Cholesky pivot throws
-`Jabr.PosDefException(info)` and a zero LU/LDLT pivot throws
-`Jabr.SingularException(info)`. With `check=false` the factorization returns
+With `check=true` (the default), a non-positive (or NaN) Cholesky pivot
+throws `Jabr.PosDefException(info)`, and a zero LU pivot or a zero/NaN LDLT
+pivot throws `Jabr.SingularException(info)`. These exception types are not
+exported (they would clash with `LinearAlgebra`'s), so refer to them
+qualified. With `check=false` the factorization returns
 the partial factor and records the first bad 1-based pivot in `F.info`;
 `Jabr.issuccess(F)` is `info == 0`.
 
@@ -124,7 +130,7 @@ the partial factor and records the first bad 1-based pivot in `F.info`;
 
 The LinearAlgebra-style `\` and `Jabr.ldiv!` also work on dense Jabr layout
 matrices: triangular views keep the direct TRSM path, symmetric/Hermitian
-views use pivoted LDLᵀ, and other dense matrices use LU. The result inherits
+views use pivoted LDLᵀ, and other dense (and packed) matrices use LU. The result inherits
 the usual family/layout rules, and mixed element types are promoted to an
 ordinary `Matrix`/`Vector`.
 
