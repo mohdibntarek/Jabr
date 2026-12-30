@@ -72,7 +72,11 @@ end
 # and range views of it).
 _zig_backed(::LayoutMatrix) = true
 _zig_backed(a::Base.ReshapedArray{<:Any,1}) = _zig_backed(parent(a))
-_zig_backed(a::SubArray{<:Any,1,<:Base.ReshapedArray{<:Any,1}}) = _zig_backed(parent(a))
+function _zig_backed(
+    a::SubArray{<:Any,1,<:Base.ReshapedArray{<:Any,1},<:Tuple{AbstractRange{Int}}}
+)
+    return _zig_backed(parent(a))
+end
 _zig_backed(_) = false
 
 # `vec` of a layout matrix, and range views of it: how the `Jabr.BLAS`
@@ -113,34 +117,37 @@ function _vfirst(x::_LayoutVecView)
     return (p + (first(r) - 1) * s * sizeof(eltype(x)), s * step(r))
 end
 
-# Descriptor of elements `(j-1)*m+1 : j*m` of `x`: column `j` of a layout
-# matrix, otherwise a slice of a uniformly spaced vector.
-function _vchunk(x, j::Int, m::Int)
-    T = eltype(x)
-    if x isa _LayoutVec && _vfirst(x) === nothing
-        A = parent(x)
-        rs, cs = _steps(A)
-        return _Vec(Ptr{Cvoid}(pointer(A) + (j - 1) * cs * sizeof(T)), m, rs)
-    end
+# Element `k` of a level-1 vector: (address, stride to element `k+1`,
+# elements from `k` on (forward) and up to `k` (backward) at that stride).
+# `typemax(Int)` runs: uniformly spaced throughout.
+const _UNIFORM = typemax(Int)
+function _vrun(x, k::Int)
     p, s = _vfirst(x)
-    p += (j - 1) * m * s * sizeof(T)
-    s < 0 && (p += (m - 1) * s * sizeof(T))
-    return _Vec(Ptr{Cvoid}(p), m, s)
+    return (p + (k - 1) * s * sizeof(eltype(x)), s, _UNIFORM, _UNIFORM)
 end
-
-# Rows of the layout matrices whose `vec` is not uniformly spaced (all must
-# agree: they are processed a column at a time), or 0 when the arguments
-# cannot be split that way.
-function _chunk_rows(vecs)
-    m = 0
-    for v in vecs
-        _vfirst(v) === nothing || continue
-        v isa _LayoutVec || return 0
-        r = size(parent(v), 1)
-        (m == 0 || m == r) || return 0
-        m = r
-    end
-    return m
+function _vrun(x::_LayoutVec, k::Int)
+    f = _vfirst(x)
+    f === nothing ||
+        return (f[1] + (k - 1) * f[2] * sizeof(eltype(x)), f[2], _UNIFORM, _UNIFORM)
+    A = parent(x)
+    m = size(A, 1)
+    rs, cs = _steps(A)
+    i, j = (k - 1) % m + 1, (k - 1) ÷ m + 1
+    p = pointer(A) + ((i - 1) * rs + (j - 1) * cs) * sizeof(eltype(x))
+    return (p, rs, m - i + 1, i)
+end
+function _vrun(x::_LayoutVecView, k::Int)
+    r = only(parentindices(x))
+    t = step(r)
+    p, s, fwd, back = _vrun(parent(x), first(r) + (k - 1) * t)
+    room = t > 0 ? fwd : back
+    run = room == _UNIFORM ? _UNIFORM : (room - 1) ÷ abs(t) + 1
+    return (p, s * t, run, _UNIFORM)
+end
+# Level-1 vectors `_vrun` can address (a zero stride is not a vector).
+function _runnable(x)
+    x isa Union{_LayoutVec,_LayoutVecView} && return true
+    return x isa StridedVector && (length(x) <= 1 || stride(x, 1) != 0)
 end
 
 function _mdesc(A)
@@ -159,10 +166,11 @@ end
 
 # Contiguous packed triangle.
 function _pdesc(AP)
-    AP isa StridedVector || return nothing
+    f = _vfirst(AP)
+    f === nothing && return nothing
     length(AP) == 0 && return C_NULL
-    stride(AP, 1) == 1 || return nothing
-    return Ptr{Cvoid}(pointer(AP))
+    f[2] == 1 || return nothing
+    return Ptr{Cvoid}(f[1])
 end
 
 function _conv(::Type{T}, a) where {T}
@@ -181,6 +189,12 @@ end
     return _eltype_of_slow(arrays...)
 end
 @noinline function _eltype_of_slow(arrays::Vararg{Any,N}) where {N}
+    # Arguments the Zig kernels could never take run in Julia, with or
+    # without a library.
+    T = eltype(first(arrays))
+    _abi_supported(T) || return nothing
+    all(a -> eltype(a) === T, arrays) || return nothing
+    all(_zig_shaped, arrays) || return nothing
     if !_quick_load()
         # Without a library, Zig operands report how to build it (as their
         # Level-3 calls do; `_load` also notices a library built since);
@@ -188,11 +202,7 @@ end
         any(_zig_backed, arrays) || return nothing
         _load()
     end
-    T = eltype(first(arrays))
-    _abi_supported(T) || return nothing
-    all(a -> eltype(a) === T, arrays) || return nothing
     _compiled(T) && return T
-    all(_zig_shaped, arrays) || return nothing
     return _not_compiled(T)
 end
 
@@ -206,41 +216,52 @@ function _blas1(::Val{op}, args::Vararg{Any,N}) where {op,N}
     T === nothing && return _NOZIG
     ds = map(_vdesc, vecs)
     any(isnothing, ds) || return _z1(T, real(T), Val(op), args, vecs, ds)
-    # Matrices whose elements are not uniformly spaced (row-major, or
-    # column-major with padding): one Zig call per column.
-    m = _chunk_rows(vecs)
-    m == 0 && return _NOZIG
+    # Matrices whose elements are not uniformly spaced (row-major, padded
+    # columns) and strided views of them: one Zig call per uniform run (a
+    # column, or shorter for views stepping across columns).
+    all(_runnable, vecs) || return _NOZIG
     all(v -> length(v) == length(vecs[1]), vecs) || return _NOZIG
-    return _z1_chunks(T, real(T), Val(op), args, vecs, m)
+    return _z1_runs(T, real(T), Val(op), args, vecs)
 end
 
-function _z1_chunks(::Type{T}, ::Type{R}, ::Val{op}, args, vecs, m) where {T,R,op}
+# The arguments were checked above (lengths, strides), so no call can fail
+# part way and leave a destination partly updated.
+function _z1_runs(::Type{T}, ::Type{R}, ::Val{op}, args, vecs) where {T,R,op}
+    n = length(vecs[1])
     acc = zero(op === :dotu || op === :dotc ? T : R)
     best, bestv = 0, zero(R)
     r = _NOZIG
-    GC.@preserve vecs for j in 1:(length(vecs[1]) ÷ m)
-        r = _z1(T, R, Val(op), args, vecs, map(v -> _vchunk(v, j, m), vecs))
+    k = 1
+    GC.@preserve vecs while k <= n
+        runs = map(v -> _vrun(v, k), vecs)
+        len = min(n - k + 1, minimum(x -> x[3], runs))
+        ds = map(runs) do (p, s)
+            s < 0 && (p += (len - 1) * s * sizeof(T))
+            _Vec(Ptr{Cvoid}(p), len, s)
+        end
+        r = _z1(T, R, Val(op), args, vecs, ds)
         r === _NOZIG && return _NOZIG   # unconvertible scalars: before any update
         if op === :dotu || op === :dotc || op === :asum
             acc += r
         elseif op === :nrm2
-            acc = hypot(acc, r)
+            # NaN wins over Inf, as in a single scan (`hypot` prefers Inf).
+            acc = (isnan(acc) || isnan(r)) ? R(NaN) : hypot(acc, r)
         elseif op === :iamax
-            # The first maximal |re| + |im|, as one scan would find it: a
-            # column whose scan started at a NaN is rescanned from `bestv`.
-            k0 = (j - 1) * m
-            v = _abs1(vecs[1][k0 + r])
-            if j == 1
-                best, bestv = k0 + r, v
+            # The first maximal |re| + |im|, as one scan would find it: a run
+            # whose scan started at a NaN is rescanned from `bestv`.
+            v = _abs1(vecs[1][k - 1 + r])
+            if k == 1
+                best, bestv = r, v
             elseif isnan(v)
-                for k in (k0 + 1):(k0 + m)
-                    a = _abs1(vecs[1][k])
-                    a > bestv && ((best, bestv) = (k, a))
+                for q in k:(k + len - 1)
+                    a = _abs1(vecs[1][q])
+                    a > bestv && ((best, bestv) = (q, a))
                 end
             elseif v > bestv
-                best, bestv = k0 + r, v
+                best, bestv = k - 1 + r, v
             end
         end
+        k += len
     end
     (op === :dotu || op === :dotc || op === :asum || op === :nrm2) && return acc
     op === :iamax && return best

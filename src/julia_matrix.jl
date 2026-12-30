@@ -52,6 +52,7 @@ end
 
 _supported(::Type) = true
 _check_eltype(::Type) = nothing
+LayoutMatrix{T,L}(::Jabr._SkipEltypeCheck, args...) where {T,L} = LayoutMatrix{T,L}(args...)
 
 Core.eval(@__MODULE__, Jabr._family_defs("Julia"))
 Core.eval(@__MODULE__, Jabr._packed_defs("Julia"))

@@ -816,7 +816,7 @@ _supported(::Type{T}) where {T} = _abi_supported(T) && (_compiled(T) || !_quick_
 function _zig_shaped(a)
     a isa AbstractArray || return true
     a isa AbstractLayoutMatrix && return true
-    a isa AbstractVector && return _vdesc(a) !== nothing || a isa _LayoutVec
+    a isa AbstractVector && return _vdesc(a) !== nothing || _runnable(a)
     return _mdesc(a) !== nothing
 end
 
@@ -940,6 +940,11 @@ struct LayoutMatrix{T,L<:MemoryLayout} <: AbstractLayoutMatrix{T,L}
         mem::Memory{T}, offset::Int, rows::Int, cols::Int, ld::Int
     ) where {T,L<:MemoryLayout}
         _check_eltype(T)
+        return LayoutMatrix{T,L}(Jabr._SkipEltypeCheck(), mem, offset, rows, cols, ld)
+    end
+    function LayoutMatrix{T,L}(
+        ::Jabr._SkipEltypeCheck, mem::Memory{T}, offset::Int, rows::Int, cols::Int, ld::Int
+    ) where {T,L<:MemoryLayout}
         Jabr._layout_check(
             L,
             mem,

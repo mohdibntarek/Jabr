@@ -49,6 +49,14 @@ end
     # Uninitialized and similar.
     U = fam.RowMajorMatrix{Float32}(undef, 3, 2)
     @test size(U) == (3, 2) && eltype(U) == Float32 && layout(U) === RowMajor()
+    if fam === Zig && !Zig.isavailable(Float16)
+        # A matrix of a missing type wrapped before the library loaded:
+        # `similar` makes another like it instead of throwing.
+        H = Zig.ColMajorMatrix{Float16}(
+            Jabr._SkipEltypeCheck(), Memory{Float16}(undef, 4), 0, 2, 2, 2
+        )
+        @test similar(H) isa Zig.ColMajorMatrix{Float16}
+    end
     if fam === Zig && !Zig.isavailable(ComplexF64)
         @test similar(C, ComplexF64, (4, 5)) isa Matrix{ComplexF64}   # not compiled
     else
@@ -319,10 +327,21 @@ if ZIG
             @test B.iamax(R) == 2
             R = Zig.RowMajorMatrix(T[1 NaN; 2 7])
             @test B.iamax(R) == B.iamax(T[1 NaN; 2 7]) == 4
-            # Strided element selections of uniformly spaced matrices too.
-            C = Zig.ColMajorMatrix(M)
-            @test Zig._blas1(Val(:asum), view(vec(C), 1:2:11)) !== Zig._NOZIG
-            @test B.dot(6, C, 2, Zig.ColMajorMatrix(N), 2) ≈ B.dot(6, M, 2, N, 2)
+            # NaN wins over Inf in a per-column nrm2, as in a single scan.
+            @test isnan(B.nrm2(Zig.RowMajorMatrix(T[Inf 1; 2 NaN])))
+            # Strided element selections (`n, X, incx`), across columns too.
+            for X in (Zig.ColMajorMatrix(M), Zig.RowMajorMatrix(M))
+                @test Zig._blas1(Val(:asum), view(vec(X), 1:2:11)) !== Zig._NOZIG
+                @test Zig._blas1(Val(:asum), view(vec(X), 12:-5:1)) !== Zig._NOZIG
+                @test B.asum(6, X, 2) ≈ B.asum(6, M, 2)
+                @test B.dot(6, X, 2, Zig.RowMajorMatrix(N), 2) ≈ B.dot(6, M, 2, N, 2)
+                @test B.iamax(4, X, 3) == B.iamax(4, M, 3)
+                Y2 = copy(N)
+                B.axpy!(4, T(2), X, 3, Y2, 3)
+                @test Y2 ≈ N + 2 * reshape([i % 3 == 1 ? M[i] : 0 for i in 1:12], 4, 3)
+            end
+            # Packed triangles stored in a Zig matrix reach the Zig kernels.
+            @test Zig._pdesc(vec(Zig.ColMajorMatrix(rand(T, 6, 1)))) !== nothing
         end
     end
 end

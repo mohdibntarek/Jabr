@@ -180,6 +180,9 @@ e = try Z.Workspace{Float64}(); nothing catch e; e end
 @test_throws ErrorException Z.PackedSymmetric([2.0 1.0; 1.0 2.0]) * rand(2)
 @test_throws ErrorException Jabr.BLAS.dot(A, A)
 @test_throws ErrorException Jabr.BLAS.nrm2(Z.RowMajorMatrix(rand(2, 2)))
+# Calls the Zig kernels could never take run in Julia, library or not.
+@test Jabr.BLAS.dot(Z.ColMajorMatrix([1.0 2.0; 3.0 4.0]), Float32[1, 1, 1, 1]) == 10
+@test Jabr.BLAS.asum(view(vec(Z.RowMajorMatrix([1.0 -2.0; 3.0 4.0])), [1, 2])) == 4
 # Plain arrays under the Zig backend use the Julia kernels instead.
 x = [1.0, 2.0]
 @test Jabr.BLAS.with_backend(() -> Jabr.BLAS.dot(x, x), :zig) == 5.0

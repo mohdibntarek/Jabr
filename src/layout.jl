@@ -717,6 +717,10 @@ end
 # Defines, inside a family module, the outer constructors and aliases for its
 # `LayoutMatrix{T,L}` struct (fields mem, offset, rows, cols, ld). `check(T)`
 # is the family's element-type check.
+# Constructor argument skipping the Zig element-type check (allocating a
+# matrix like an existing one).
+struct _SkipEltypeCheck end
+
 function _family_defs(fam::String)
     J = @__MODULE__
     return quote
@@ -740,11 +744,19 @@ function _family_defs(fam::String)
             else
                 Matrix{S}(undef, rows, cols)
             end
-        # Same element type as the source: the family supports it (the source
-        # exists), so the result type is concrete and inferable.
+        # Same element type as the source: a matrix like it, so the result type
+        # is concrete and inferable (without the element-type check, which a
+        # source wrapped before the library loaded may not pass).
         $J._family_alloc(
             ::LayoutMatrix{S}, ::Type{S}, ::Type{L}, rows::Int, cols::Int
-        ) where {S,L} = LayoutMatrix{S,L}(undef, rows, cols)
+        ) where {S,L} = LayoutMatrix{S,L}(
+            $J._SkipEltypeCheck(),
+            Memory{S}(undef, Base.checked_mul(max(rows, 0), max(cols, 0))),
+            0,
+            rows,
+            cols,
+            max(_inner_of(L, rows, cols), 0),
+        )
 
         LayoutMatrix{T,L}(
             mem::Memory{T}, offset::Integer, rows::Integer, cols::Integer, ld::Integer
