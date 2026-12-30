@@ -361,7 +361,9 @@ views of plain arrays are involved).
 Base.:*(A::_JabrMat, B::_JabrMat) = _mul_alloc(A, B)
 Base.:*(A::_JabrMat, B::AbstractMatrix) = _mul_alloc(A, B)
 Base.:*(A::AbstractMatrix, B::_JabrMat) = _mul_alloc(A, B)
-function Base.:*(A::_JabrMat, x::AbstractVector)
+Base.:*(A::_JabrMat, x::AbstractVector) = _mul_vec(A, x)
+
+function _mul_vec(A::AbstractMatrix, x::AbstractVector)
     _check_mul_dims(A, x)
     _check_zig_args(A, x)
     T = promote_type(eltype(A), eltype(x))

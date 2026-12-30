@@ -32,14 +32,10 @@ end
 
 @inline _flip_uplo(u::Symbol) = u === :L ? :U : :L
 
-Jabr._tri_expr(A::LA.LowerTriangular, ::Symbol) = Jabr._tri_expr(parent(A), :L)
-Jabr._tri_expr(A::LA.UpperTriangular, ::Symbol) = Jabr._tri_expr(parent(A), :U)
-function Jabr._tri_expr(A::LA.UnitLowerTriangular, ::Symbol)
-    return Jabr._tri_unit(Jabr._tri_expr(parent(A), :L), true)
-end
-function Jabr._tri_expr(A::LA.UnitUpperTriangular, ::Symbol)
-    return Jabr._tri_unit(Jabr._tri_expr(parent(A), :U), true)
-end
+Jabr._tri_expr(A::LA.LowerTriangular, ::Symbol) = Jabr._tri_wrap(parent(A), :L, false)
+Jabr._tri_expr(A::LA.UpperTriangular, ::Symbol) = Jabr._tri_wrap(parent(A), :U, false)
+Jabr._tri_expr(A::LA.UnitLowerTriangular, ::Symbol) = Jabr._tri_wrap(parent(A), :L, true)
+Jabr._tri_expr(A::LA.UnitUpperTriangular, ::Symbol) = Jabr._tri_wrap(parent(A), :U, true)
 function Jabr._tri_expr(A::LA.Transpose, sel::Symbol)
     raw, u, t, un = Jabr._tri_expr(parent(A), _flip_uplo(sel))
     return (raw, u, Jabr._compose_trans('T', t), un)
@@ -187,6 +183,131 @@ function Base.:/(u::LA.Adjoint{<:Any,<:AbstractVector}, A::_JabrMat)
 end
 function Base.:/(u::LA.Transpose{<:Any,<:AbstractVector}, A::_JabrMat)
     return transpose(transpose(A) \ parent(u))
+end
+
+# ---------------------------------------------------------------------------
+# LinearAlgebra wrappers around Zig matrices, nested ones included
+# ---------------------------------------------------------------------------
+#
+# `*`, `\` and `/` with a LinearAlgebra wrapper around Zig data (such as
+# `LowerTriangular(Symmetric(Z))` or `transpose(UpperTriangular(Z))`) run on
+# Jabr: the Zig kernels, or an `ArgumentError` for a shape they can't take.
+# They never reach LinearAlgebra's generic loops. Each method names one
+# concrete outer wrapper kind over a Zig-backed parent, so it is more specific
+# than every LinearAlgebra method it shadows; where LinearAlgebra is more
+# specific in the other argument, a tie-breaker with that argument's exact
+# LinearAlgebra type follows. Wrappers nest up to three deep.
+
+const _WRAPPERS = (
+    LA.UpperTriangular,
+    LA.LowerTriangular,
+    LA.UnitUpperTriangular,
+    LA.UnitLowerTriangular,
+    LA.Symmetric,
+    LA.Hermitian,
+    LA.Transpose,
+    LA.Adjoint,
+)
+const _ZigM = Jabr.Zig.LayoutMatrix
+const _ZigPacked = Union{
+    Jabr.Zig.PackedSymmetric,Jabr.Zig.PackedHermitian,Jabr.Zig.PackedTriangular
+}
+const _ZigBase = Union{
+    _ZigM,
+    _ZigPacked,
+    Jabr.ConjView{<:Any,<:Union{_ZigM,_ZigPacked}},
+    Jabr.TriangularView{<:Any,<:_ZigM},
+    Jabr.SymmetricView{<:Any,<:_ZigM},
+    Jabr.HermitianView{<:Any,<:_ZigM},
+    SubArray{<:Any,2,<:_ZigM},
+}
+_wrap_over(X) = Union{map(W -> W{<:Any,<:X}, _WRAPPERS)...}
+const _ZigWrap1 = _wrap_over(_ZigBase)
+const _ZigWrap2 = _wrap_over(_ZigWrap1)
+# Parents of the outer wrapper: Zig data under at most two more wrappers.
+const _ZigInner = Union{_ZigBase,_ZigWrap1,_ZigWrap2}
+_zw(W) = W{<:Any,<:_ZigInner}
+# The outer operand types: each wrapper kind over Zig data, and views of Zig
+# matrices that are not Zig matrices themselves (e.g. `view(Z, [2, 1], :)`).
+const _ZigView = SubArray{<:Any,2,<:_ZigM}
+const _OUTER = (map(_zw, _WRAPPERS)..., _ZigView)
+
+_zmul(A, B::AbstractVector) = Jabr._mul_vec(A, B)
+_zmul(A, B) = Jabr._mul_alloc(A, B)
+_zmul(A::AbstractVector, B) = Jabr._mul_alloc(reshape(A, length(A), 1), B)
+_zldiv(A, B) = Jabr._tri_solve(A, B)
+# A triangular `A` takes TRSM; any other is solved densely: B / A = (Aᵀ \ Bᵀ)ᵀ.
+function _zrdiv(B, A)
+    Jabr._kind(A) in (:tri, :ptri) && return Jabr._tri_rsolve(B, A)
+    Jabr._check_zig_args(B, A)
+    return transpose(Jabr._dense_solve(transpose(A), transpose(B)))
+end
+_zrdiv(B::AbstractVector, A) = _zrdiv(reshape(B, length(B), 1), A)
+
+for A in _OUTER
+    @eval begin
+        Base.:*(A::$A, B::AbstractMatrix) = _zmul(A, B)
+        Base.:*(A::$A, B::AbstractVector) = _zmul(A, B)
+        Base.:*(B::AbstractMatrix, A::$A) = _zmul(B, A)
+        Base.:*(B::AbstractVector, A::$A) = _zmul(B, A)
+        # Tie-breakers with Jabr's own `*(::AbstractMatrix, ::_JabrMat)`.
+        Base.:*(A::$A, B::_JabrMat) = _zmul(A, B)
+        Base.:*(B::_JabrMat, A::$A) = _zmul(B, A)
+        Base.:\(A::$A, B::AbstractMatrix) = _zldiv(A, B)
+        Base.:\(A::$A, B::AbstractVector) = _zldiv(A, B)
+        Base.:/(B::AbstractMatrix, A::$A) = _zrdiv(B, A)
+        Base.:/(B::AbstractVector, A::$A) = _zrdiv(B, A)
+        # Row vectors.
+        function Base.:*(x::LA.Adjoint{<:Any,<:AbstractVector}, A::$A)
+            return adjoint(Jabr._mul_vec(adjoint(A), parent(x)))
+        end
+        function Base.:*(x::LA.Transpose{<:Any,<:AbstractVector}, A::$A)
+            return transpose(Jabr._mul_vec(transpose(A), parent(x)))
+        end
+        function Base.:/(u::LA.Adjoint{<:Any,<:AbstractVector}, A::$A)
+            return adjoint(Jabr._tri_solve(adjoint(A), parent(u)))
+        end
+        function Base.:/(u::LA.Transpose{<:Any,<:AbstractVector}, A::$A)
+            return transpose(Jabr._tri_solve(transpose(A), parent(u)))
+        end
+    end
+    # Tie-breakers with LinearAlgebra's triangular `\` and `/` methods for
+    # structured operands.
+    for S in (
+        LA.Bidiagonal,
+        LA.UpperHessenberg,
+        LA.UpperTriangular,
+        LA.UnitUpperTriangular,
+        LA.LowerTriangular,
+        LA.UnitLowerTriangular,
+    )
+        @eval begin
+            Base.:\(A::$A, B::$S) = _zldiv(A, B)
+            Base.:/(B::$S, A::$A) = _zrdiv(B, A)
+        end
+    end
+    for B in _OUTER
+        @eval begin
+            Base.:*(A::$A, B::$B) = _zmul(A, B)
+            Base.:\(A::$A, B::$B) = _zldiv(A, B)
+            Base.:/(B::$B, A::$A) = _zrdiv(B, A)
+        end
+    end
+end
+
+# A column vector times or divided by a Jabr matrix, as an n×1 matrix.
+Base.:*(x::AbstractVector, A::_JabrMat) = _zmul(x, A)
+Base.:/(x::AbstractVector, A::_JabrMat) = _zrdiv(x, A)
+
+# Tie-breakers with the `_Wrapped` methods above.
+for W in _WRAPPERS
+    A = W{<:Any,<:_ZigM}
+    @eval begin
+        Base.:*(A::$A, B::AbstractLayoutMatrix) = _zmul(A, B)
+        Base.:*(B::AbstractLayoutMatrix, A::$A) = _zmul(B, A)
+        Base.:\(A::$A, B::AbstractLayoutMatrix) = _zldiv(A, B)
+        Base.:/(B::AbstractLayoutMatrix, A::$A) = _zrdiv(B, A)
+    end
 end
 
 end # module JabrLinearAlgebraExt

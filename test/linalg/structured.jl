@@ -109,6 +109,16 @@ function packed(M::Matrix{T}) where {T}
     return ops
 end
 
+# `f()` either matches `R` or throws an `ArgumentError`; never a wrong result.
+function right_or_argerror(f, R, tol)
+    return try
+        isapprox(Matrix(f()), R; rtol=tol)
+    catch e
+        e isa ArgumentError || rethrow()
+        true
+    end
+end
+
 istri(X) = Jabr._kind(X) in (:tri, :ptri) && !(X isa Union{Symmetric,Hermitian})
 
 const PORT = "structured"
@@ -156,18 +166,17 @@ _misc() = !isdefined(Main, :jabr_group) || Main.jabr_group(PORT * "-real")
                 # No Zig kernel takes the nesting itself; with another
                 # structured factor it may be materialized (a Zig copy).
                 # Either way, never a wrong result.
-                ok = try
-                    isapprox(Matrix(Jabr.mul!(like(z, zeros(T, n, n)), X, Y)), R; rtol=tol)
-                catch e
-                    e isa ArgumentError
+                @test right_or_argerror(R, tol) do
+                    Jabr.mul!(like(z, zeros(T, n, n)), X, Y)
                 end
-                @test ok
+                # `*` runs on Jabr too, not LinearAlgebra's generic code.
+                @test right_or_argerror(() -> X * Y, R, tol)
                 continue
             end
-            # When both factors are LinearAlgebra wrappers, `*` is
-            # LinearAlgebra's own method (some odd nestings fail there even
-            # for plain matrices); `mul!` below still covers the pair.
-            if !(
+            # When both factors are LinearAlgebra wrappers of non-Zig data,
+            # `*` is LinearAlgebra's own method (some odd nestings fail there
+            # even for plain matrices); `mul!` below still covers the pair.
+            if z || !(
                 parentmodule(typeof(X)) === LinearAlgebra &&
                 parentmodule(typeof(Y)) === LinearAlgebra
             )
@@ -209,6 +218,10 @@ _misc() = !isdefined(Main, :jabr_group) || Main.jabr_group(PORT * "-real")
             if z && nested(X)
                 @test_throws ArgumentError Jabr.ldiv!(X, copy(D))
                 @test_throws ArgumentError Jabr.lmul!(X, copy(D))
+                RX = Matrix(X)
+                RD = Matrix(D)
+                @test right_or_argerror(() -> X \ D, RX \ RD, tol)
+                @test right_or_argerror(() -> transpose(D) / X, transpose(RD) / RX, tol)
                 continue
             end
             RX = Matrix(X)
@@ -283,6 +296,123 @@ _misc() && @testset "packed types" begin
     @test_throws ArgumentError Jabr.Zig.PackedSymmetric(rand(Int, 3, 3))
     @test_throws DimensionMismatch PackedSymmetric(rand(3), 3)
 end
+
+# A triangular wrapper around the opposite triangle is diagonal, not a
+# triangular operand: Jabr throws rather than use either triangle.
+_misc() && @testset "opposite-triangle nesting" begin
+    fams = ZIG ? (Jabr.Julia, Jabr.Zig) : (Jabr.Julia,)
+    for fam in fams
+        A = fam.ColMajorMatrix(randn(4, 4) + 4I)
+        B = fam.ColMajorMatrix(randn(4, 4))
+        for X in (
+            UpperTriangular(LowerTriangular(A)),
+            UnitLowerTriangular(UpperTriangular(A)),
+            LowerTriangular(transpose(LowerTriangular(A))),
+            upper(lower(A)),
+            UpperTriangular(unitlower(A)),
+        )
+            @test_throws ArgumentError X * B
+            @test_throws ArgumentError Jabr.lmul!(X, copy(B))
+            if fam === Jabr.Zig || X isa Jabr.TriangularView
+                @test_throws ArgumentError X \ B
+            else
+                # LinearAlgebra's own `\` for its nesting of a Julia matrix.
+                @test Matrix(X \ B) ≈ Matrix(X) \ Matrix(B)
+            end
+        end
+        # Same-triangle nestings are fine.
+        for X in (
+            UpperTriangular(UnitUpperTriangular(A)),
+            LowerTriangular(transpose(UpperTriangular(A))),
+            upper(UpperTriangular(A)),
+        )
+            @test Matrix(X * B) ≈ Matrix(X) * Matrix(B)
+            @test Matrix(X \ B) ≈ Matrix(X) \ Matrix(B)
+        end
+    end
+end
+
+# `*`, `\` and `/` with a LinearAlgebra wrapper (nested up to three deep) or
+# a non-strided view of a Zig matrix dispatch to Jabr, never to
+# LinearAlgebra's generic methods, and without ambiguities. (Not covered by
+# `detect_ambiguities`, which misses some of these.)
+ZIG &&
+    _misc() &&
+    @testset "LinearAlgebra wrappers of Zig matrices dispatch to Jabr" begin
+        Z = Jabr.Zig.ColMajorMatrix(randn(4, 4) + 4I)
+        ws = (
+            UpperTriangular,
+            LowerTriangular,
+            UnitUpperTriangular,
+            UnitLowerTriangular,
+            Symmetric,
+            Hermitian,
+            Transpose,
+            Adjoint,
+        )
+        # Each wrapper over each kind of Zig data, every pair of wrappers over a
+        # Zig matrix, and some three-deep nestings (`which` is slow with these
+        # signatures, so not the full cross product).
+        As = Any[view(Z, [2, 1, 3, 4], :)]
+        Pk = Jabr.Zig.PackedHermitian(randn(4, 4); uplo=:L)
+        for b in (Z, symmetric(Z), view(Z, [2, 1, 3, 4], :), Pk), w in ws
+            push!(As, w(b))
+        end
+        for w1 in ws, w2 in ws
+            push!(As, w2(w1(Z)))
+        end
+        for w in ws
+            push!(As, Transpose(LowerTriangular(w(Z))), Symmetric(Adjoint(w(Z))))
+        end
+        P = randn(4, 4)
+        Bs = Any[
+            Z,
+            ZigVector(randn(4)),
+            P,
+            randn(4),
+            UpperTriangular(Z),
+            Symmetric(LowerTriangular(Z)),
+            Bidiagonal(randn(4), randn(3), :U),
+            UpperHessenberg(P),
+            Diagonal(randn(4)),
+            Tridiagonal(P),
+            UpperTriangular(P),
+            UnitLowerTriangular(P),
+            Symmetric(P),
+            Transpose(P),
+            Jabr.Julia.ColMajorMatrix(P),
+            transpose(randn(4)),
+            randn(4)',
+        ]
+        ours(m) =
+            m isa Method &&
+            m.module in (Jabr, Base.get_extension(Jabr, :JabrLinearAlgebraExt))
+        bad = String[]
+        for A in As,
+            B in Bs,
+            (f, args) in ((\, (A, B)), (*, (A, B)), (*, (B, A)), (/, (B, A)))
+
+            m = try
+                which(f, map(typeof, args))
+            catch e
+                e
+            end
+            ours(m) || push!(
+                bad,
+                string(f, map(typeof, args), " => ", m isa Method ? m.module : typeof(m)),
+            )
+        end
+        @test isempty(bad)
+        isempty(bad) || foreach(println, first(bad, 10))
+        # The case that used to run LinearAlgebra's generic code.
+        S = LowerTriangular(Symmetric(Z))
+        @test_throws ArgumentError S \ Jabr.Zig.ColMajorMatrix(randn(4, 2))
+        # Dense right division with a non-triangular wrapper stays on Zig.
+        B = Jabr.Zig.ColMajorMatrix(randn(3, 4))
+        X = B / Symmetric(Z)
+        @test Jabr._on_zig(X)
+        @test Matrix(X) ≈ Matrix(B) / Symmetric(Matrix(Z))
+    end
 
 _misc() && @testset "no method ambiguities with LinearAlgebra" begin
     @test isempty(Test.detect_ambiguities(Jabr, LinearAlgebra; recursive=true))

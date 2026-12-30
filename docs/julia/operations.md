@@ -82,9 +82,19 @@ things:
   `Transpose`, `Adjoint`, `LowerTriangular`, `UpperTriangular`,
   `UnitLowerTriangular`, `UnitUpperTriangular`, `Symmetric` and `Hermitian`.
   For example, `Symmetric(adjoint(A), :L)`, `transpose(LowerTriangular(A))`,
-  `LowerTriangular(Symmetric(A))` (the lower triangle of the symmetric
-  matrix), `Hermitian(transpose(A))` and `Adjoint(PackedHermitian(...))` all
-  map onto the same kernel calls as Jabr's own views.
+  `Hermitian(transpose(A))` and `Adjoint(PackedHermitian(...))` all map onto
+  the same kernel calls as Jabr's own views. A nesting no kernel takes, such
+  as `LowerTriangular(Symmetric(A))`, runs the generic Julia loops for Julia
+  matrices and throws an `ArgumentError` for Zig matrices. A triangular
+  wrapper around the opposite triangle, such as
+  `UpperTriangular(LowerTriangular(A))` (a diagonal matrix), throws in Jabr's
+  own functions.
+- `*`, `\` and `/` with a LinearAlgebra wrapper around a Zig matrix, nested
+  up to three deep, or with a non-strided view of a Zig matrix
+  (`view(Z, [2, 1], :)`), run on Jabr rather than LinearAlgebra's generic
+  code: on the Zig kernels, or an `ArgumentError`. `B / A` with a
+  non-triangular `A` such as `Symmetric(Z)` is solved densely as
+  `(Aᵀ \ Bᵀ)ᵀ`.
 
 ```julia
 using Jabr, LinearAlgebra
