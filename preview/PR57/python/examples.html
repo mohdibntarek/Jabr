@@ -215,7 +215,7 @@ hr { border:0; border-top:1px solid var(--rule); margin:2.5rem 0; }
 <p>The complete runnable Python example from <code>python/examples/usage.py</code> &#40;run it after installing the package with <code>python python/examples/usage.py</code>&#41;. It walks through NumPy-style arrays and operators, dense factorization objects, NumPy/SciPy-style convenience functions, explicit BLAS calls, and optional complex support.</p>
 <pre><code class="language-python"><span class="hl-comment"># Jabr Python usage example. From the repository root:</span>
 <span class="hl-comment">#   python python/examples/usage.py       (after `pip install .`)</span>
-<span class="hl-comment"># The Zig-backed complex sections run when libjabr was built with c128</span>
+<span class="hl-comment"># The Zig-backed complex sections run when libjabr was built with c64</span>
 <span class="hl-comment"># (`zig build lib -Dtypes=all`); the default build supports f32/f64.</span>
 <span class="hl-keyword">import</span> numpy <span class="hl-keyword">as</span> np
 
@@ -298,7 +298,7 @@ X = np.<span class="hl-fn">array</span>([[<span class="hl-number">1.0</span>, <s
 <span class="hl-comment"># ---------------------------------------------------------------------------</span>
 <span class="hl-comment"># Optional complex support (compiled into libjabr with -Dtypes=all).</span>
 <span class="hl-comment"># ---------------------------------------------------------------------------</span>
-<span class="hl-keyword">if</span> jabr.<span class="hl-fn">has_type</span>(<span class="hl-string">&quot;c128&quot;</span>):
+<span class="hl-keyword">if</span> jabr.<span class="hl-fn">has_type</span>(np.complex128):
     H = np.<span class="hl-fn">array</span>([[<span class="hl-number">2.0</span>, <span class="hl-number">1.0</span> + <span class="hl-number">1.0j</span>], [<span class="hl-number">1.0</span> - <span class="hl-number">1.0j</span>, <span class="hl-number">3.0</span>]], dtype=np.complex128)
     FH = jabr.<span class="hl-type">CholeskyFactor</span>(H)
     <span class="hl-keyword">assert</span> np.<span class="hl-fn">allclose</span>(FH.<span class="hl-fn">reconstruct</span>(), H)

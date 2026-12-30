@@ -247,7 +247,7 @@ x = np.<span class="hl-fn">arange</span>(<span class="hl-number">5.0</span>)[::-
 y = np.<span class="hl-fn">zeros</span>(<span class="hl-number">5</span>)
 jabr.<span class="hl-fn">axpy</span>(<span class="hl-number">2.0</span>, x, y)                     <span class="hl-comment"># in-place BLAS level 1</span>
 <span class="hl-keyword">assert</span> np.<span class="hl-fn">allclose</span>(y, <span class="hl-number">2.0</span> * x)</code></pre>
-<p>Examples with complex arrays assume <code>libjabr</code> was built with <code>c64</code>/<code>c128</code> &#40;<code>JABR_TYPES&#61;all</code> or <code>jabr-build --types all --force</code>&#41;.</p>
+<p>Examples with complex arrays assume <code>libjabr</code> was built with the complex types &#40;<code>JABR_TYPES&#61;all</code>, <code>JABR_TYPES&#61;f32,f64,c32,c64</code>, or <code>jabr-build --types all --force</code>&#41;.</p>
 </div>
 
 </article>
