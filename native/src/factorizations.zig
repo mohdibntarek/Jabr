@@ -1848,7 +1848,8 @@ fn qrBlocked(comptime T: type, ws: *jabr.Blas3(T).Workspace, p: [*]T, ld: usize,
                     var q: usize = 0;
                     while (q + 4 <= i) : (q += 4) {
                         const dd = factDotConj4(
-                            T, vi_ptr,
+                            T,
+                            vi_ptr,
                             Vbuf.ptr + q * pheight,
                             Vbuf.ptr + (q + 1) * pheight,
                             Vbuf.ptr + (q + 2) * pheight,

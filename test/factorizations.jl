@@ -507,6 +507,18 @@ end
         Rq = Matrix(Jabr.qr(wrap(fam, Tq[NaN 1; 0 1]); pivot=piv).R)
         @test any(isnan, Rq)
     end
+    # A complex entry with one NaN component still contributes its other
+    # component to the reflector scale, so the NaN propagates through the
+    # reflector (SIMD and generic-scalar paths agree).
+    for piv in (false, true)
+        Aq = ComplexF64[complex(NaN, 1) 1; 0 1]
+        Fq = Jabr.qr(wrap(fam, Aq); pivot=piv)
+        @test any(isnan, Matrix(Fq.R))
+        if fam === Julia
+            Fb = Jabr.qr(wrap(fam, Complex{BigFloat}.(Aq)); pivot=piv)
+            @test isnan.(Matrix(Fb.R)) == isnan.(Matrix(Fq.R))
+        end
+    end
     # Integer matrices (Julia family only; Zig matrices are float-only)
     # solve in floating point (no InexactError).
     if fam === Julia

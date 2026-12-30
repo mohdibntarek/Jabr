@@ -145,9 +145,9 @@ x = colmajor(A) \ [1.0, 4.0]
 - **Cholesky**: recursive/blocked right-looking lower factorization; small
   trailing blocks use pointer/SIMD leaf kernels, larger blocks recurse through
   TRMM/TRSM and SYRK/HERK updates (generic scalars use the portable scalar
-  paths).  Higher-level drivers cache workspace geometry and keep tiny
-  triangular/rank-k updates serial when a thread wake-up would cost more than
-  the update itself.
+  paths).  Threaded triangular solves and rank-k updates run serially below a
+  minimum work size, where waking worker threads would cost more than the
+  update itself.
 - **LDLᵀ**: blocked unpivoted with TRMM/GEMM updates; pivoted Bunch–Kaufman
   uses a blocked partial-factorization panel with 1×1/2×2 pivots and a
   triangular-level-3 trailing `gemmt` update, followed by explicit dense

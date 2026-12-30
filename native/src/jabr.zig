@@ -12124,8 +12124,10 @@ pub fn Blas3(comptime Real: type) type {
             const work = mulCap(mulCap(m, n, sat), if (side_left) m else n, sat) / 2;
             // Small triangular solves are common inside recursive
             // factorizations; a pool round-trip costs more than the solve.
-            const min_tri_work = 2 * MIN_PANEL;
-            var t: usize = if (req <= 1 or split_dim < 8 or work < 65536 or work < min_tri_work)
+            // Fixed (not L2-scaled) so public TRSM/TRMM keep threading
+            // mid-sized solves on large-cache CPUs.
+            const min_tri_work: usize = 1 << 19;
+            var t: usize = if (req <= 1 or split_dim < 8 or work < min_tri_work)
                 1
             else
                 @min(req, ws.max_threads);

@@ -14,6 +14,16 @@
 @inline _f_absmax(x::Real) = abs(x)
 @inline _f_absmax(x::Complex) = max(abs(real(x)), abs(imag(x)))
 @inline _f_absmax(x) = abs(x)
+# Reflector/norm scale contribution: like the SIMD real-part reductions, a NaN
+# component never raises the scale, but the other component of the same
+# complex entry still does.
+@inline _f_scale_absmax(x) = _f_absmax(x)
+@inline function _f_scale_absmax(x::Complex)
+    ar = abs(real(x))
+    ai = abs(imag(x))
+    m = ar > zero(ar) ? ar : zero(ar)
+    return ai > m ? ai : m
+end
 @inline _f_abs1(x::Real) = abs(x)
 @inline _f_abs1(x::Complex) = abs(real(x)) + abs(imag(x))
 @inline _f_abs1(x) = abs(x)
@@ -1702,107 +1712,6 @@ end
     return nothing
 end
 
-@inline function _f_axpy3_c_width!(
-    ::Val{W}, y0::Ptr{T}, y1::Ptr{T}, y2::Ptr{T}, x::Ptr{T}, a0::T, a1::T, a2::T, n::Int
-) where {W,T}
-    R = _real_type(T)
-    C = W >> 1
-    xp = reinterpret(Ptr{R}, x)
-    y0p = reinterpret(Ptr{R}, y0)
-    y1p = reinterpret(Ptr{R}, y1)
-    y2p = reinterpret(Ptr{R}, y2)
-    sign = _f_vsign(Val(W), R)
-    ar0 = _f_vsplat(Val(W), real(a0))
-    cv0 = _f_vmul(Val(W), _f_vsplat(Val(W), -imag(a0)), sign)
-    ar1 = _f_vsplat(Val(W), real(a1))
-    cv1 = _f_vmul(Val(W), _f_vsplat(Val(W), -imag(a1)), sign)
-    ar2 = _f_vsplat(Val(W), real(a2))
-    cv2 = _f_vmul(Val(W), _f_vsplat(Val(W), -imag(a2)), sign)
-    i = 0
-    @inbounds while i + C <= n
-        off = 2i
-        xv = _f_vload(Val(W), _fpadd(xp, off))
-        sw = _f_vswap(Val(W), xv)
-        yv = _f_vload(Val(W), _fpadd(y0p, off))
-        _f_vstore!(
-            Val(W),
-            _fpadd(y0p, off),
-            _f_vadd(Val(W), yv, _f_vfmadd(Val(W), ar0, xv, _f_vmul(Val(W), sw, cv0))),
-        )
-        yv = _f_vload(Val(W), _fpadd(y1p, off))
-        _f_vstore!(
-            Val(W),
-            _fpadd(y1p, off),
-            _f_vadd(Val(W), yv, _f_vfmadd(Val(W), ar1, xv, _f_vmul(Val(W), sw, cv1))),
-        )
-        yv = _f_vload(Val(W), _fpadd(y2p, off))
-        _f_vstore!(
-            Val(W),
-            _fpadd(y2p, off),
-            _f_vadd(Val(W), yv, _f_vfmadd(Val(W), ar2, xv, _f_vmul(Val(W), sw, cv2))),
-        )
-        i += C
-    end
-    @inbounds while i < n
-        xr = unsafe_load(xp, 2i + 1)
-        xi = unsafe_load(xp, 2i + 2)
-        for (yp, a) in ((y0p, a0), (y1p, a1), (y2p, a2))
-            yr = unsafe_load(yp, 2i + 1)
-            yi = unsafe_load(yp, 2i + 2)
-            unsafe_store!(yp, muladd(real(a), xr, muladd(-imag(a), xi, yr)), 2i + 1)
-            unsafe_store!(yp, muladd(real(a), xi, muladd(imag(a), xr, yi)), 2i + 2)
-        end
-        i += 1
-    end
-    return nothing
-end
-
-@inline function _f_axpy2_c_width!(
-    ::Val{W}, y0::Ptr{T}, y1::Ptr{T}, x::Ptr{T}, a0::T, a1::T, n::Int
-) where {W,T}
-    R = _real_type(T)
-    C = W >> 1
-    xp = reinterpret(Ptr{R}, x)
-    y0p = reinterpret(Ptr{R}, y0)
-    y1p = reinterpret(Ptr{R}, y1)
-    sign = _f_vsign(Val(W), R)
-    ar0 = _f_vsplat(Val(W), real(a0))
-    cv0 = _f_vmul(Val(W), _f_vsplat(Val(W), -imag(a0)), sign)
-    ar1 = _f_vsplat(Val(W), real(a1))
-    cv1 = _f_vmul(Val(W), _f_vsplat(Val(W), -imag(a1)), sign)
-    i = 0
-    @inbounds while i + C <= n
-        off = 2i
-        xv = _f_vload(Val(W), _fpadd(xp, off))
-        sw = _f_vswap(Val(W), xv)
-        yv = _f_vload(Val(W), _fpadd(y0p, off))
-        _f_vstore!(
-            Val(W),
-            _fpadd(y0p, off),
-            _f_vadd(Val(W), yv, _f_vfmadd(Val(W), ar0, xv, _f_vmul(Val(W), sw, cv0))),
-        )
-        yv = _f_vload(Val(W), _fpadd(y1p, off))
-        _f_vstore!(
-            Val(W),
-            _fpadd(y1p, off),
-            _f_vadd(Val(W), yv, _f_vfmadd(Val(W), ar1, xv, _f_vmul(Val(W), sw, cv1))),
-        )
-        i += C
-    end
-    @inbounds while i < n
-        xr = unsafe_load(xp, 2i + 1)
-        xi = unsafe_load(xp, 2i + 2)
-        for (yp, a) in ((y0p, a0), (y1p, a1))
-            yr = unsafe_load(yp, 2i + 1)
-            yi = unsafe_load(yp, 2i + 2)
-            unsafe_store!(yp, muladd(real(a), xr, muladd(-imag(a), xi, yr)), 2i + 1)
-            unsafe_store!(yp, muladd(real(a), xi, muladd(imag(a), xr, yi)), 2i + 2)
-        end
-        i += 1
-    end
-    return nothing
-end
-
 # Fused real axpy kernels parameterized by vector width (narrow AVX2/NEON
 # path uses the same shared-source loads as the wide AVX-512 path).
 @inline function _f_axpy4src_r_width!(
@@ -2459,210 +2368,9 @@ end
     return nothing
 end
 
-@inline function _f_axpy3!(
-    y0::Ptr{T}, y1::Ptr{T}, y2::Ptr{T}, x::Ptr{T}, a0::T, a1::T, a2::T, n::Int
-) where {T}
-    if T === ComplexF64
-        if _f_wide()
-            _f_axpy3_c_width!(Val(8), y0, y1, y2, x, a0, a1, a2, n)
-        else
-            _f_axpy3_c_width!(Val(4), y0, y1, y2, x, a0, a1, a2, n)
-        end
-    elseif T === ComplexF32
-        if _f_wide()
-            _f_axpy3_c_width!(Val(16), y0, y1, y2, x, a0, a1, a2, n)
-        else
-            _f_axpy3_c_width!(Val(8), y0, y1, y2, x, a0, a1, a2, n)
-        end
-    elseif T === Float64 || T === Float32
-        if _f_wide()
-            if T === Float64
-                a0v = JuliaBlas3._v8f64splat(a0)
-                a1v = JuliaBlas3._v8f64splat(a1)
-                a2v = JuliaBlas3._v8f64splat(a2)
-                i = 0
-                @inbounds while i + 8 <= n
-                    xv = JuliaBlas3._v8f64load(_fpadd(x, i))
-                    JuliaBlas3._v8f64store!(
-                        _fpadd(y0, i),
-                        JuliaBlas3._v8f64fmadd(
-                            a0v, xv, JuliaBlas3._v8f64load(_fpadd(y0, i))
-                        ),
-                    )
-                    JuliaBlas3._v8f64store!(
-                        _fpadd(y1, i),
-                        JuliaBlas3._v8f64fmadd(
-                            a1v, xv, JuliaBlas3._v8f64load(_fpadd(y1, i))
-                        ),
-                    )
-                    JuliaBlas3._v8f64store!(
-                        _fpadd(y2, i),
-                        JuliaBlas3._v8f64fmadd(
-                            a2v, xv, JuliaBlas3._v8f64load(_fpadd(y2, i))
-                        ),
-                    )
-                    i += 8
-                end
-                @inbounds while i < n
-                    v = unsafe_load(x, i + 1)
-                    unsafe_store!(y0, muladd(a0, v, unsafe_load(y0, i + 1)), i + 1)
-                    unsafe_store!(y1, muladd(a1, v, unsafe_load(y1, i + 1)), i + 1)
-                    unsafe_store!(y2, muladd(a2, v, unsafe_load(y2, i + 1)), i + 1)
-                    i += 1
-                end
-            else
-                a0v = JuliaBlas3._v16f32splat(a0)
-                a1v = JuliaBlas3._v16f32splat(a1)
-                a2v = JuliaBlas3._v16f32splat(a2)
-                i = 0
-                @inbounds while i + 16 <= n
-                    xv = JuliaBlas3._v16f32load(_fpadd(x, i))
-                    JuliaBlas3._v16f32store!(
-                        _fpadd(y0, i),
-                        JuliaBlas3._v16f32fmadd(
-                            a0v, xv, JuliaBlas3._v16f32load(_fpadd(y0, i))
-                        ),
-                    )
-                    JuliaBlas3._v16f32store!(
-                        _fpadd(y1, i),
-                        JuliaBlas3._v16f32fmadd(
-                            a1v, xv, JuliaBlas3._v16f32load(_fpadd(y1, i))
-                        ),
-                    )
-                    JuliaBlas3._v16f32store!(
-                        _fpadd(y2, i),
-                        JuliaBlas3._v16f32fmadd(
-                            a2v, xv, JuliaBlas3._v16f32load(_fpadd(y2, i))
-                        ),
-                    )
-                    i += 16
-                end
-                @inbounds while i < n
-                    v = unsafe_load(x, i + 1)
-                    unsafe_store!(y0, muladd(a0, v, unsafe_load(y0, i + 1)), i + 1)
-                    unsafe_store!(y1, muladd(a1, v, unsafe_load(y1, i + 1)), i + 1)
-                    unsafe_store!(y2, muladd(a2, v, unsafe_load(y2, i + 1)), i + 1)
-                    i += 1
-                end
-            end
-        else
-            @inbounds @simd for i in 0:(n - 1)
-                v = unsafe_load(x, i + 1)
-                unsafe_store!(y0, muladd(a0, v, unsafe_load(y0, i + 1)), i + 1)
-                unsafe_store!(y1, muladd(a1, v, unsafe_load(y1, i + 1)), i + 1)
-                unsafe_store!(y2, muladd(a2, v, unsafe_load(y2, i + 1)), i + 1)
-            end
-        end
-    else
-        @inbounds for i in 0:(n - 1)
-            v = unsafe_load(x, i + 1)
-            unsafe_store!(y0, muladd(a0, v, unsafe_load(y0, i + 1)), i + 1)
-            unsafe_store!(y1, muladd(a1, v, unsafe_load(y1, i + 1)), i + 1)
-            unsafe_store!(y2, muladd(a2, v, unsafe_load(y2, i + 1)), i + 1)
-        end
-    end
-    return nothing
-end
-
-@inline function _f_axpy2!(
-    y0::Ptr{T}, y1::Ptr{T}, x::Ptr{T}, a0::T, a1::T, n::Int
-) where {T}
-    if T === ComplexF64
-        if _f_wide()
-            _f_axpy2_c_width!(Val(8), y0, y1, x, a0, a1, n)
-        else
-            _f_axpy2_c_width!(Val(4), y0, y1, x, a0, a1, n)
-        end
-    elseif T === ComplexF32
-        if _f_wide()
-            _f_axpy2_c_width!(Val(16), y0, y1, x, a0, a1, n)
-        else
-            _f_axpy2_c_width!(Val(8), y0, y1, x, a0, a1, n)
-        end
-    elseif T === Float64 || T === Float32
-        if _f_wide()
-            if T === Float64
-                a0v = JuliaBlas3._v8f64splat(a0)
-                a1v = JuliaBlas3._v8f64splat(a1)
-                i = 0
-                @inbounds while i + 8 <= n
-                    xv = JuliaBlas3._v8f64load(_fpadd(x, i))
-                    JuliaBlas3._v8f64store!(
-                        _fpadd(y0, i),
-                        JuliaBlas3._v8f64fmadd(
-                            a0v, xv, JuliaBlas3._v8f64load(_fpadd(y0, i))
-                        ),
-                    )
-                    JuliaBlas3._v8f64store!(
-                        _fpadd(y1, i),
-                        JuliaBlas3._v8f64fmadd(
-                            a1v, xv, JuliaBlas3._v8f64load(_fpadd(y1, i))
-                        ),
-                    )
-                    i += 8
-                end
-                @inbounds while i < n
-                    v = unsafe_load(x, i + 1)
-                    unsafe_store!(y0, muladd(a0, v, unsafe_load(y0, i + 1)), i + 1)
-                    unsafe_store!(y1, muladd(a1, v, unsafe_load(y1, i + 1)), i + 1)
-                    i += 1
-                end
-            else
-                a0v = JuliaBlas3._v16f32splat(a0)
-                a1v = JuliaBlas3._v16f32splat(a1)
-                i = 0
-                @inbounds while i + 16 <= n
-                    xv = JuliaBlas3._v16f32load(_fpadd(x, i))
-                    JuliaBlas3._v16f32store!(
-                        _fpadd(y0, i),
-                        JuliaBlas3._v16f32fmadd(
-                            a0v, xv, JuliaBlas3._v16f32load(_fpadd(y0, i))
-                        ),
-                    )
-                    JuliaBlas3._v16f32store!(
-                        _fpadd(y1, i),
-                        JuliaBlas3._v16f32fmadd(
-                            a1v, xv, JuliaBlas3._v16f32load(_fpadd(y1, i))
-                        ),
-                    )
-                    i += 16
-                end
-                @inbounds while i < n
-                    v = unsafe_load(x, i + 1)
-                    unsafe_store!(y0, muladd(a0, v, unsafe_load(y0, i + 1)), i + 1)
-                    unsafe_store!(y1, muladd(a1, v, unsafe_load(y1, i + 1)), i + 1)
-                    i += 1
-                end
-            end
-        else
-            @inbounds @simd for i in 0:(n - 1)
-                v = unsafe_load(x, i + 1)
-                unsafe_store!(y0, muladd(a0, v, unsafe_load(y0, i + 1)), i + 1)
-                unsafe_store!(y1, muladd(a1, v, unsafe_load(y1, i + 1)), i + 1)
-            end
-        end
-    else
-        @inbounds for i in 0:(n - 1)
-            v = unsafe_load(x, i + 1)
-            unsafe_store!(y0, muladd(a0, v, unsafe_load(y0, i + 1)), i + 1)
-            unsafe_store!(y1, muladd(a1, v, unsafe_load(y1, i + 1)), i + 1)
-        end
-    end
-    return nothing
-end
-
 # ---------------------------------------------------------------------------
 # Dense block sizes tuned by scalar type / problem size
 # ---------------------------------------------------------------------------
-
-@inline function _f_nb_chol(::Type{T}, n::Int) where {T}
-    if T === Float64
-        return n <= 256 ? 48 : 96
-    elseif T === Float32
-        return n <= 128 ? 48 : (n <= 512 ? 64 : 48)
-    end
-    return 64
-end
 
 @inline function _f_nb_qr(::Type{T}, m::Int, n::Int) where {T}
     k = min(m, n)
@@ -2682,7 +2390,6 @@ end
     return T === Float32 ? 256 : 384
 end
 
-@inline _f_chol_leaf(::Type{T}) where {T} = 16
 @inline _f_chol_leaf_fast(::Type{T}) where {T} = 32
 @inline _f_lu_cutoff() = 16
 
@@ -2728,128 +2435,6 @@ function _f_chol_leaf!(p::Ptr{T}, ld::Int, w::Int, check::Bool, herm::Bool) wher
         end
     end
     return info
-end
-
-function _f_trsm_right_lower_trans!(
-    x::Ptr{T}, ldx::Int, m::Int, w::Int, l::Ptr{T}, ldl::Int, herm::Bool, unit::Bool
-) where {T}
-    (w == 0 || m == 0) && return nothing
-    @inbounds begin
-        j = 0
-        while j + 4 <= w
-            c0 = _fpadd(x, j * ldx)
-            c1 = _fpadd(x, (j + 1) * ldx)
-            c2 = _fpadd(x, (j + 2) * ldx)
-            c3 = _fpadd(x, (j + 3) * ldx)
-            for k in 0:(j - 1)
-                ck = _fpadd(x, k * ldx)
-                a0 = _fg(l, j + k * ldl)
-                a1 = _fg(l, j + 1 + k * ldl)
-                a2 = _fg(l, j + 2 + k * ldl)
-                a3 = _fg(l, j + 3 + k * ldl)
-                if herm
-                    a0 = conj(a0)
-                    a1 = conj(a1)
-                    a2 = conj(a2)
-                    a3 = conj(a3)
-                end
-                _f_axpy4!(c0, c1, c2, c3, ck, -a0, -a1, -a2, -a3, m)
-            end
-            if !unit
-                d0 = _fg(l, j + j * ldl)
-                herm && (d0 = conj(d0))
-                _f_scale!(c0, inv(d0), m)
-            end
-            a1 = _fg(l, j + 1 + j * ldl)
-            a2 = _fg(l, j + 2 + j * ldl)
-            a3 = _fg(l, j + 3 + j * ldl)
-            if herm
-                a1 = conj(a1)
-                a2 = conj(a2)
-                a3 = conj(a3)
-            end
-            _f_axpy3!(c1, c2, c3, c0, -a1, -a2, -a3, m)
-            if !unit
-                d1 = _fg(l, j + 1 + (j + 1) * ldl)
-                herm && (d1 = conj(d1))
-                _f_scale!(c1, inv(d1), m)
-            end
-            a2 = _fg(l, j + 2 + (j + 1) * ldl)
-            a3 = _fg(l, j + 3 + (j + 1) * ldl)
-            if herm
-                a2 = conj(a2)
-                a3 = conj(a3)
-            end
-            _f_axpy2!(c2, c3, c1, -a2, -a3, m)
-            if !unit
-                d2 = _fg(l, j + 2 + (j + 2) * ldl)
-                herm && (d2 = conj(d2))
-                _f_scale!(c2, inv(d2), m)
-            end
-            a3 = _fg(l, j + 3 + (j + 2) * ldl)
-            herm && (a3 = conj(a3))
-            iszero(a3) || _f_axpy!(c3, c2, -a3, m)
-            if !unit
-                d3 = _fg(l, j + 3 + (j + 3) * ldl)
-                herm && (d3 = conj(d3))
-                _f_scale!(c3, inv(d3), m)
-            end
-            j += 4
-        end
-        while j < w
-            colj = _fpadd(x, j * ldx)
-            for k in 0:(j - 1)
-                a = _fg(l, j + k * ldl)
-                herm && (a = conj(a))
-                iszero(a) && continue
-                _f_axpy!(colj, _fpadd(x, k * ldx), -a, m)
-            end
-            if !unit
-                d = _fg(l, j + j * ldl)
-                herm && (d = conj(d))
-                _f_scale!(colj, inv(d), m)
-            end
-            j += 1
-        end
-    end
-    return nothing
-end
-
-function _f_syrk_lower!(
-    c::Ptr{T}, ldc::Int, a::Ptr{T}, lda::Int, rows::Int, kdim::Int, herm::Bool
-) where {T}
-    @inbounds for j in 0:(rows - 1)
-        cj = _fpadd(c, j * ldc + j)
-        aj = _fpadd(a, j)
-        for k in 0:(kdim - 1)
-            beta = _fg(a, j + k * lda)
-            beta = herm ? conj(beta) : beta
-            iszero(beta) && continue
-            _f_axpy!(cj, _fpadd(a, k * lda + j), -beta, rows - j)
-        end
-    end
-    return nothing
-end
-
-function _f_chol_panel!(
-    p::Ptr{T}, ld::Int, b::Int, check::Bool, herm::Bool, leaf::Int
-) where {T}
-    if b <= leaf
-        return _f_chol_leaf!(p, ld, b, check, herm)
-    end
-    b1 = b >> 1
-    b2 = b - b1
-    info = _f_chol_panel!(p, ld, b1, check, herm, leaf)
-    if check && info != 0
-        return info
-    end
-    l21 = _fpadd(p, b1)
-    _f_trsm_right_lower_trans!(l21, ld, b2, b1, p, ld, herm, false)
-    a22 = _fpadd(p, b1 + b1 * ld)
-    _f_syrk_lower!(a22, ld, l21, ld, b2, b1, herm)
-    info2 = _f_chol_panel!(a22, ld, b2, check, herm, leaf)
-    # info2 is relative to the trailing block; report a global pivot index.
-    return info != 0 ? info : (info2 != 0 ? b1 + info2 : 0)
 end
 
 # ---------------------------------------------------------------------------
@@ -3124,7 +2709,7 @@ function _f_householder_col!(x::Ptr{T}, len::Int) where {T}
     end
     scale = zero(R)
     @inbounds for i in 0:(len - 1)
-        a = _f_absmax(unsafe_load(x, i + 1))
+        a = _f_scale_absmax(unsafe_load(x, i + 1))
         if a > scale
             scale = a
         end
@@ -3268,7 +2853,7 @@ function _f_col_norm(
     end
     scale = zero(R)
     @inbounds @simd for i in 0:(nrows - 1)
-        a = _f_absmax(unsafe_load(ptr, i + 1))
+        a = _f_scale_absmax(unsafe_load(ptr, i + 1))
         scale = ifelse(a > scale, a, scale)
     end
     iszero(scale) && return zero(R)
@@ -3402,224 +2987,220 @@ function _f_qr_pivoted_blocked!(
         perm[c] = c
     end
     GC.@preserve F Fmat norms orig lost_link auxv rowvals rowacc begin
-        @inbounds begin
-            offset = 0
-            while offset < kdim
-                N = n - offset
-                lost_head = 0
-                k = 0
-                while k < nbmax && lost_head == 0 && offset + k < kdim
-                    g = offset + k
-                    # pivot search among local columns k..N-1
-                    best = k
-                    bn = norms[offset + k + 1]
-                    for li in (k + 1):(N - 1)
-                        ci = offset + li + 1
-                        if norms[ci] > bn
-                            bn = norms[ci]
-                            best = li
-                        end
+        offset = 0
+        while offset < kdim
+            N = n - offset
+            lost_head = 0
+            k = 0
+            while k < nbmax && lost_head == 0 && offset + k < kdim
+                g = offset + k
+                # pivot search among local columns k..N-1
+                best = k
+                bn = norms[offset + k + 1]
+                @inbounds for li in (k + 1):(N - 1)
+                    ci = offset + li + 1
+                    if norms[ci] > bn
+                        bn = norms[ci]
+                        best = li
                     end
-                    if best != k
-                        _f_swap_cols!(base, ld, m, offset + k + 1, offset + best + 1)
-                        c1 = offset + k + 1
-                        c2 = offset + best + 1
-                        perm[c1], perm[c2] = perm[c2], perm[c1]
-                        norms[c1], norms[c2] = norms[c2], norms[c1]
-                        orig[c1], orig[c2] = orig[c2], orig[c1]
-                        for jj in 0:(k - 1)
-                            pa = _fpadd(fbase, jj * ldF)
-                            v1 = _fg(pa, best)
-                            v2 = _fg(pa, k)
-                            _fs!(pa, best, v2)
-                            _fs!(pa, k, v1)
-                        end
+                end
+                if best != k
+                    _f_swap_cols!(base, ld, m, offset + k + 1, offset + best + 1)
+                    c1 = offset + k + 1
+                    c2 = offset + best + 1
+                    perm[c1], perm[c2] = perm[c2], perm[c1]
+                    norms[c1], norms[c2] = norms[c2], norms[c1]
+                    orig[c1], orig[c2] = orig[c2], orig[c1]
+                    for jj in 0:(k - 1)
+                        pa = _fpadd(fbase, jj * ldF)
+                        v1 = _fg(pa, best)
+                        v2 = _fg(pa, k)
+                        _fs!(pa, best, v2)
+                        _fs!(pa, k, v1)
                     end
-                    g = offset + k
-                    len = m - g
-                    # apply previous panel reflectors to current column rows g:m
-                    if k > 0
-                        y = _fpadd(base, g + g * ld)
+                end
+                g = offset + k
+                len = m - g
+                # apply previous panel reflectors to current column rows g:m
+                if k > 0
+                    y = _fpadd(base, g + g * ld)
+                    j = 0
+                    while j + 4 <= k
+                        c0 = -_fg(fbase, j * ldF + k)
+                        c1 = -_fg(fbase, (j + 1) * ldF + k)
+                        c2 = -_fg(fbase, (j + 2) * ldF + k)
+                        c3 = -_fg(fbase, (j + 3) * ldF + k)
+                        _f_axpy4src!(
+                            y,
+                            _fpadd(base, g + (offset + j) * ld),
+                            _fpadd(base, g + (offset + j + 1) * ld),
+                            _fpadd(base, g + (offset + j + 2) * ld),
+                            _fpadd(base, g + (offset + j + 3) * ld),
+                            c0,
+                            c1,
+                            c2,
+                            c3,
+                            len,
+                        )
+                        j += 4
+                    end
+                    while j < k
+                        c = -_fg(fbase, j * ldF + k)
+                        if !iszero(c)
+                            _f_axpy!(y, _fpadd(base, g + (offset + j) * ld), c, len)
+                        end
+                        j += 1
+                    end
+                end
+                # generate the panel Householder reflector
+                x = _fpadd(base, g + g * ld)
+                sigma, tk = _f_householder_col!(x, len)
+                tau[g + 1] = tk
+                _fs!(x, 0, one(T))
+                fcol = _fpadd(fbase, k * ldF)
+                # F(k+1:N,k) = tau * v^H * A(g:m, g+1:n)
+                li = k + 1
+                if !iszero(tk)
+                    while li + 3 <= N - 1
+                        cg = offset + li
+                        y0 = _fpadd(base, g + cg * ld)
+                        y1 = _fpadd(base, g + (cg + 1) * ld)
+                        y2 = _fpadd(base, g + (cg + 2) * ld)
+                        y3 = _fpadd(base, g + (cg + 3) * ld)
+                        d0, d1, d2, d3 = _f_vdot_conj4(T, x, y0, y1, y2, y3, len)
+                        _fs!(fcol, li, tk * d0)
+                        _fs!(fcol, li + 1, tk * d1)
+                        _fs!(fcol, li + 2, tk * d2)
+                        _fs!(fcol, li + 3, tk * d3)
+                        li += 4
+                    end
+                    while li <= N - 1
+                        cg = offset + li
+                        y = _fpadd(base, g + cg * ld)
+                        _fs!(fcol, li, tk * _f_vdot_conj(x, y, len))
+                        li += 1
+                    end
+                else
+                    while li <= N - 1
+                        _fs!(fcol, li, zero(T))
+                        li += 1
+                    end
+                end
+                for li in 0:k
+                    _fs!(fcol, li, zero(T))
+                end
+                # incremental update of column k of F
+                if k > 0
+                    if iszero(tk)
+                        for j in 0:(k - 1)
+                            auxv[j + 1] = zero(T)
+                        end
+                    else
                         j = 0
-                        while j + 4 <= k
-                            c0 = -_fg(fbase, j * ldF + k)
-                            c1 = -_fg(fbase, (j + 1) * ldF + k)
-                            c2 = -_fg(fbase, (j + 2) * ldF + k)
-                            c3 = -_fg(fbase, (j + 3) * ldF + k)
-                            _f_axpy4src!(
-                                y,
-                                _fpadd(base, g + (offset + j) * ld),
-                                _fpadd(base, g + (offset + j + 1) * ld),
-                                _fpadd(base, g + (offset + j + 2) * ld),
-                                _fpadd(base, g + (offset + j + 3) * ld),
-                                c0,
-                                c1,
-                                c2,
-                                c3,
-                                len,
-                            )
+                        while j + 3 <= k - 1
+                            cg = offset + j
+                            a0 = _fpadd(base, g + cg * ld)
+                            a1 = _fpadd(base, g + (cg + 1) * ld)
+                            a2 = _fpadd(base, g + (cg + 2) * ld)
+                            a3 = _fpadd(base, g + (cg + 3) * ld)
+                            d0, d1, d2, d3 = _f_vdot_conj4(T, x, a0, a1, a2, a3, len)
+                            auxv[j + 1] = -tk * d0
+                            auxv[j + 2] = -tk * d1
+                            auxv[j + 3] = -tk * d2
+                            auxv[j + 4] = -tk * d3
                             j += 4
                         end
                         while j < k
-                            c = -_fg(fbase, j * ldF + k)
-                            if !iszero(c)
-                                _f_axpy!(y, _fpadd(base, g + (offset + j) * ld), c, len)
-                            end
+                            a = _fpadd(base, g + (offset + j) * ld)
+                            auxv[j + 1] = -tk * _f_vdot_conj(x, a, len)
                             j += 1
                         end
                     end
-                    # generate the panel Householder reflector
-                    x = _fpadd(base, g + g * ld)
-                    sigma, tk = _f_householder_col!(x, len)
-                    tau[g + 1] = tk
-                    _fs!(x, 0, one(T))
-                    fcol = _fpadd(fbase, k * ldF)
-                    # F(k+1:N,k) = tau * v^H * A(g:m, g+1:n)
-                    li = k + 1
-                    if !iszero(tk)
-                        while li + 3 <= N - 1
-                            cg = offset + li
-                            y0 = _fpadd(base, g + cg * ld)
-                            y1 = _fpadd(base, g + (cg + 1) * ld)
-                            y2 = _fpadd(base, g + (cg + 2) * ld)
-                            y3 = _fpadd(base, g + (cg + 3) * ld)
-                            d0, d1, d2, d3 = _f_vdot_conj4(T, x, y0, y1, y2, y3, len)
-                            _fs!(fcol, li, tk * d0)
-                            _fs!(fcol, li + 1, tk * d1)
-                            _fs!(fcol, li + 2, tk * d2)
-                            _fs!(fcol, li + 3, tk * d3)
-                            li += 4
-                        end
-                        while li <= N - 1
-                            cg = offset + li
-                            y = _fpadd(base, g + cg * ld)
-                            _fs!(fcol, li, tk * _f_vdot_conj(x, y, len))
-                            li += 1
-                        end
-                    else
-                        while li <= N - 1
-                            _fs!(fcol, li, zero(T))
-                            li += 1
+                    for j in 0:(k - 1)
+                        c = auxv[j + 1]
+                        if !iszero(c)
+                            _f_axpy!(fcol, _fpadd(fbase, j * ldF), c, N)
                         end
                     end
-                    for li in 0:k
-                        _fs!(fcol, li, zero(T))
-                    end
-                    # incremental update of column k of F
-                    if k > 0
-                        if iszero(tk)
-                            for j in 0:(k - 1)
-                                auxv[j + 1] = zero(T)
-                            end
-                        else
-                            j = 0
-                            while j + 3 <= k - 1
-                                cg = offset + j
-                                a0 = _fpadd(base, g + cg * ld)
-                                a1 = _fpadd(base, g + (cg + 1) * ld)
-                                a2 = _fpadd(base, g + (cg + 2) * ld)
-                                a3 = _fpadd(base, g + (cg + 3) * ld)
-                                d0, d1, d2, d3 = _f_vdot_conj4(T, x, a0, a1, a2, a3, len)
-                                auxv[j + 1] = -tk * d0
-                                auxv[j + 2] = -tk * d1
-                                auxv[j + 3] = -tk * d2
-                                auxv[j + 4] = -tk * d3
-                                j += 4
-                            end
-                            while j < k
-                                a = _fpadd(base, g + (offset + j) * ld)
-                                auxv[j + 1] = -tk * _f_vdot_conj(x, a, len)
-                                j += 1
-                            end
-                        end
-                        for j in 0:(k - 1)
-                            c = auxv[j + 1]
-                            if !iszero(c)
-                                _f_axpy!(fcol, _fpadd(fbase, j * ldF), c, N)
-                            end
-                        end
-                    end
-                    # Update the current row of A: gather the row segment once,
-                    # then apply the strided F columns as contiguous axpys.
-                    for j in 0:k
-                        rowvals[j + 1] = _fg(_fpadd(base, (offset + j) * ld), g)
-                    end
-                    lenr = N - k - 1
-                    if lenr > 0
-                        for li in (k + 1):(N - 1)
-                            cg = offset + li
-                            rowacc[li - k] = _fg(_fpadd(base, g + cg * ld), 0)
-                        end
-                        rp = pointer(rowacc)
-                        j = 0
-                        while j + 3 <= k
-                            c0 = rowvals[j + 1]
-                            c1 = rowvals[j + 2]
-                            c2 = rowvals[j + 3]
-                            c3 = rowvals[j + 4]
-                            if !(iszero(c0) && iszero(c1) && iszero(c2) && iszero(c3))
-                                x0 = _fpadd(fbase, j * ldF + k + 1)
-                                x1 = _fpadd(fbase, (j + 1) * ldF + k + 1)
-                                x2 = _fpadd(fbase, (j + 2) * ldF + k + 1)
-                                x3 = _fpadd(fbase, (j + 3) * ldF + k + 1)
-                                _f_axpy4src!(rp, x0, x1, x2, x3, -c0, -c1, -c2, -c3, lenr)
-                            end
-                            j += 4
-                        end
-                        while j <= k
-                            c = rowvals[j + 1]
-                            if !iszero(c)
-                                _f_axpy!(rp, _fpadd(fbase, j * ldF + k + 1), -c, lenr)
-                            end
-                            j += 1
-                        end
-                        for li in (k + 1):(N - 1)
-                            cg = offset + li
-                            aptr = _fpadd(base, g + cg * ld)
-                            acc = unsafe_load(rp, li - k)
-                            _fs!(aptr, 0, acc)
-                            ci = cg + 1
-                            if !iszero(norms[ci])
-                                # LAPACK xLAQPS downdate on unsquared norms: the
-                                # column is "lost" (recomputed) once cancellation
-                                # leaves less than sqrt(eps) of its last computed
-                                # norm squared.
-                                vn1 = norms[ci]
-                                r = abs(acc) / vn1
-                                temp = max(zero(R), (one(R) + r) * (one(R) - r))
-                                q = vn1 / orig[ci]
-                                if temp * (q * q) <= tol
-                                    lost_link[ci] = lost_head
-                                    lost_head = ci
-                                else
-                                    norms[ci] = vn1 * sqrt(temp)
-                                end
-                            end
-                        end
-                    end
-                    _fs!(x, 0, sigma)
-                    k += 1
                 end
-                kb = k
-                kend = offset + kb
-                if kb > 0 && kend < m && kend < n
-                    C = view(F, (kend + 1):m, (kend + 1):n)
-                    Apanel = view(F, (kend + 1):m, (offset + 1):kend)
-                    Fsub = view(Fmat, (kb + 1):N, 1:kb)
-                    gemm!(
-                        C, Apanel, transpose(Fsub), -one(T), one(T); threads=threads, ws=ws
-                    )
+                # Update the current row of A: gather the row segment once,
+                # then apply the strided F columns as contiguous axpys.
+                for j in 0:k
+                    rowvals[j + 1] = _fg(_fpadd(base, (offset + j) * ld), g)
                 end
-                while lost_head != 0
-                    ci = lost_head
-                    lost_head = lost_link[ci]
-                    v = _f_col_norm(T, base, ld, kend + 1, m - kend, ci)
-                    norms[ci] = v
-                    orig[ci] = v
+                lenr = N - k - 1
+                if lenr > 0
+                    @inbounds for li in (k + 1):(N - 1)
+                        cg = offset + li
+                        rowacc[li - k] = _fg(_fpadd(base, g + cg * ld), 0)
+                    end
+                    rp = pointer(rowacc)
+                    j = 0
+                    while j + 3 <= k
+                        c0 = rowvals[j + 1]
+                        c1 = rowvals[j + 2]
+                        c2 = rowvals[j + 3]
+                        c3 = rowvals[j + 4]
+                        if !(iszero(c0) && iszero(c1) && iszero(c2) && iszero(c3))
+                            x0 = _fpadd(fbase, j * ldF + k + 1)
+                            x1 = _fpadd(fbase, (j + 1) * ldF + k + 1)
+                            x2 = _fpadd(fbase, (j + 2) * ldF + k + 1)
+                            x3 = _fpadd(fbase, (j + 3) * ldF + k + 1)
+                            _f_axpy4src!(rp, x0, x1, x2, x3, -c0, -c1, -c2, -c3, lenr)
+                        end
+                        j += 4
+                    end
+                    while j <= k
+                        c = rowvals[j + 1]
+                        if !iszero(c)
+                            _f_axpy!(rp, _fpadd(fbase, j * ldF + k + 1), -c, lenr)
+                        end
+                        j += 1
+                    end
+                    @inbounds for li in (k + 1):(N - 1)
+                        cg = offset + li
+                        aptr = _fpadd(base, g + cg * ld)
+                        acc = unsafe_load(rp, li - k)
+                        _fs!(aptr, 0, acc)
+                        ci = cg + 1
+                        if !iszero(norms[ci])
+                            # LAPACK xLAQPS downdate on unsquared norms: the
+                            # column is "lost" (recomputed) once cancellation
+                            # leaves less than sqrt(eps) of its last computed
+                            # norm squared.
+                            vn1 = norms[ci]
+                            r = abs(acc) / vn1
+                            temp = max(zero(R), (one(R) + r) * (one(R) - r))
+                            q = vn1 / orig[ci]
+                            if temp * (q * q) <= tol
+                                lost_link[ci] = lost_head
+                                lost_head = ci
+                            else
+                                norms[ci] = vn1 * sqrt(temp)
+                            end
+                        end
+                    end
                 end
-                offset = kend
-                kb == 0 && break
+                _fs!(x, 0, sigma)
+                k += 1
             end
+            kb = k
+            kend = offset + kb
+            if kb > 0 && kend < m && kend < n
+                C = view(F, (kend + 1):m, (kend + 1):n)
+                Apanel = view(F, (kend + 1):m, (offset + 1):kend)
+                Fsub = view(Fmat, (kb + 1):N, 1:kb)
+                gemm!(C, Apanel, transpose(Fsub), -one(T), one(T); threads=threads, ws=ws)
+            end
+            while lost_head != 0
+                ci = lost_head
+                lost_head = lost_link[ci]
+                v = _f_col_norm(T, base, ld, kend + 1, m - kend, ci)
+                norms[ci] = v
+                orig[ci] = v
+            end
+            offset = kend
+            kb == 0 && break
         end
     end
     return nothing
