@@ -1,8 +1,8 @@
 # Julia quick start
 
 Jabr's Julia package gives you row- and column-major matrix types, structured
-views, packed matrices, `*`/`\`/`/`, dense factorizations, and a `Jabr.BLAS`
-drop-in. The pure-Julia kernels work on their own; the optional `Jabr.Zig`
+views, packed matrices, `*`/`\`/`/`, dense and sparse direct factorizations,
+and a `Jabr.BLAS` drop-in. The pure-Julia kernels work on their own; the optional `Jabr.Zig`
 matrix family runs the native Zig kernels.
 
 ## Requirements
@@ -132,8 +132,8 @@ Start with the three core guides:
    conversions, structured views, and packed matrices.
 2. [Operations and LinearAlgebra](operations.md): understand `*`, `\`, `/`,
    in-place functions, and how `LinearAlgebra` wrappers are handled.
-3. [Dense factorizations](factorizations.md): Cholesky, LDLᵀ, LU, QR and LQ
-   factors, solves, and reconstruction.
+3. [Dense and sparse factorizations](factorizations.md): Cholesky, LDLᵀ,
+   LU/KLU, QR and LQ factors, sparse CSC inputs, solves, and reconstruction.
 
 When you need lower-level control:
 

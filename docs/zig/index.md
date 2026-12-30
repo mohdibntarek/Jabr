@@ -2,7 +2,8 @@
 
 The Zig library (`jabr`) provides native matrix, vector, view, and packed
 types, a LinearAlgebra-style API, BLAS-named functions, dense factorization
-objects, and low-level flat-buffer kernels. It works standalone without Julia
+objects, comptime-generic sparse factorizations (`jabr.sparse`), and
+low-level flat-buffer kernels. It works standalone without Julia
 and follows Zig conventions:
 
 - **Explicit allocators and `io`.** `Workspace` is created with an allocator
@@ -98,9 +99,10 @@ Start with the three core guides:
    types, inferred constructors, zero-copy views, vectors, and packed matrices.
 2. [Operations](operations.md): `ws.mul`, `jabr.api.mul`, `lmul`, `ldiv`, rank
    updates, and the BLAS-named functions.
-3. [Dense factorizations](factorizations.md): native Zig Cholesky, LDLᵀ, LU,
-   QR and LQ factor objects, solves, reconstruction and determinants, plus the
-   raw strided layer used by the C ABI.
+3. [Dense and sparse factorizations](factorizations.md): native Zig Cholesky,
+   LDLᵀ, LU, QR and LQ factor objects, solves, reconstruction and
+   determinants, the raw strided layer used by the C ABI, and `jabr.sparse`
+   with comptime 0/1-based indexing and generic scalar support.
 
 When you need lower-level control:
 

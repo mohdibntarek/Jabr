@@ -31,6 +31,7 @@ include("blas.jl")
 include("factorization_kernels.jl")
 include("factorizations.jl")
 include("packed_ops.jl")
+include("sparse/direct.jl")
 
 function __init__()
     Zig._init!()

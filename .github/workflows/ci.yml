@@ -351,7 +351,7 @@ jobs:
       matrix:
         # The matrix context is not available in a job-level `if`, so
         # dense-factorization-only changes narrow the matrix itself.
-        group: ${{ fromJSON(needs.changes.outputs.dense_only == 'true' && '["factorizations"]' || '["core", "factorizations", "blas", "triangular-real", "triangular-complex", "structured-real", "structured-complex", "aqua"]') }}
+        group: ${{ fromJSON(needs.changes.outputs.dense_only == 'true' && '["factorizations"]' || '["core", "factorizations", "sparse", "blas", "triangular-real", "triangular-complex", "structured-real", "structured-complex", "aqua"]') }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:

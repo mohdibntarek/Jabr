@@ -59,6 +59,7 @@ through its C ABI. Both families share one storage representation.
 | `src/blas.jl` | `Jabr.BLAS`: `LinearAlgebra.BLAS`-compatible levels 1–3 with backend selection |
 | `src/factorizations.jl` | Dense `CholeskyFactor`, `LDLTFactor`, `LUFactor`, `QRFactor`, `LQFactor`; public constructors/accessors, Julia BLAS-3-backed algorithms for `Jabr.Julia`, C-ABI dispatch for `Jabr.Zig`, solves and determinants |
 | `src/factorization_kernels.jl` | Low-level Julia factorization kernels: SIMD axpy/scale/dot products, Householder/panel kernels, recursive Cholesky/LU/QR panels, Bunch–Kaufman panel and explicit factor extraction |
+| `src/sparse/` | Sparse CSC matrix, orderings, symbolic analysis/pattern cache and Julia sparse Cholesky/LDLᵀ/LU/KLU/QR/LQ factorizations, solves and refactorization plans (using Jabr dense kernels; no host BLAS/LAPACK) |
 | `ext/JabrLinearAlgebraExt.jl` | Routes `LinearAlgebra.mul!` & co. and LinearAlgebra's wrappers (in any nesting) to Jabr |
 | `native/build.zig` | Zig build: `zig build lib` (`libjabr` + `jabr.h`, `-Dtypes=` scalar selection), `test`, `bench` (native benchmark CLI), `example`, `c-example` |
 | `native/src/jabr.zig` | Zig library root `jabr`: comptime-generic `Blas3(Real)` kernels, strided layer (`gemmStrided`, `gemmtStrided`, ...), `MatrixView`-based BLAS-3 sugar, low-level APIs, real/complex SIMD |
@@ -67,6 +68,7 @@ through its C ABI. Both families share one storage representation.
 | `native/src/linalg.zig` | LinearAlgebra-style sugar (`mul`, `lmul`, `ldiv`, `mulVec`, `rankUpdate`, BLAS-named level-1/2 functions), re-exported through `Blas3(T)` |
 | `native/src/factorizations.zig` | Native Zig dense Cholesky, LU, QR, LDLᵀ (blocked/Bunch–Kaufman) on strided descriptors with comptime 0/1-based pivots and generic scalar protocol |
 | `native/src/factor_ops.zig` | Factorization scalar helpers (`absVal`, `sqrt`, real comparisons, projection/conjugation) layered on `ScalarOps(T)` |
+| `native/src/sparse.zig` | Comptime-generic sparse CSC symbolic/numeric factorizations with `.zero`/`.one` index bases and `FactorOps(T)` scalar support |
 | `native/src/capi.zig`, `native/include/jabr.h` | C ABI (version 3) for the selected scalar types and its header, including dense factorization entry points, status codes and `jabr_has_type` |
 | `native/src/*_test.zig` | Zig unit tests (layouts, BLAS-1/2, packed, every operand pairing, factorizations and generic scalar protocol) |
 | `native/src/blas3_config.zig` | Comptime CPU architecture/cache model and blocking/tile selection |
@@ -325,5 +327,7 @@ is a weak dependency that loads the integration extension.
 - The kernels cover BLAS levels 1–3, with dense Cholesky, LDLᵀ, LU, QR and LQ
   factorizations layered on top for both backends (see
   [Julia factorizations](julia/factorizations.md) and
-  [Zig factorizations](zig/factorizations.md)). Sparse factorizations and
-  block-sparse/BLAS-3 extensions are out of scope.
+  [Zig factorizations](zig/factorizations.md)). Sparse direct factorizations
+  are provided in Julia for CSC inputs, with a comptime-generic sparse Zig
+  module (0/1-based indices, generic scalars); block-sparse/BLAS-3 extensions
+  remain out of scope.

@@ -9,14 +9,16 @@
 [![JET](https://img.shields.io/badge/%F0%9F%9B%A9%EF%B8%8F_tested_with-JET.jl-233f9a)](https://github.com/aviatesk/JET.jl)
 
 **Jabr** is a self-contained matrix algebra library for Julia and Zig. It
-implements BLAS levels 1–3 and dense matrix factorizations from scratch in both
-languages, so it never calls a host BLAS or LAPACK library.
+implements BLAS levels 1–3 and dense and sparse direct factorizations from
+scratch in both languages, so it never calls a host BLAS or LAPACK library.
 
 - **Julia:** matrix types with row- or column-major storage, `*`, `\`, `/`,
-  dense factorizations, `Jabr.BLAS`, and optional `LinearAlgebra` integration.
+  dense and sparse direct factorizations (`Jabr.SparseMatrixCSC`), `Jabr.BLAS`,
+  and optional `LinearAlgebra` integration.
 - **Zig:** native matrices, vectors, views, packed matrices, workspace
-  methods and top-level `jabr.api` calls, dense factorization objects, and
-  low-level flat-buffer kernels.
+  methods and top-level `jabr.api` calls, dense factorization objects,
+  comptime-generic sparse factorizations (`jabr.sparse`, 0/1-based indices),
+  and low-level flat-buffer kernels.
 - **C and other languages:** `libjabr` and `jabr.h` expose the Zig
   implementation through a C ABI.
 
@@ -140,7 +142,7 @@ import Jabr into another Zig project.
 - **Julia guide:** [quick start](docs/julia/index.md),
   [matrices and views](docs/julia/matrices.md),
   [operations](docs/julia/operations.md),
-  [dense factorizations](docs/julia/factorizations.md),
+  [dense and sparse factorizations](docs/julia/factorizations.md),
   [explicit BLAS calls](docs/julia/sugar.md),
   [`Jabr.BLAS`](docs/julia/blas.md),
   [low-level kernels](docs/julia/low-level.md), and the
@@ -148,7 +150,7 @@ import Jabr into another Zig project.
 - **Zig guide:** [quick start](docs/zig/index.md),
   [matrices, vectors and views](docs/zig/matrices.md),
   [operations](docs/zig/operations.md),
-  [dense factorizations](docs/zig/factorizations.md),
+  [dense and sparse factorizations](docs/zig/factorizations.md),
   [explicit BLAS calls](docs/zig/sugar.md),
   [low-level kernels](docs/zig/low-level.md), and the
   [full example](docs/zig/examples.md).

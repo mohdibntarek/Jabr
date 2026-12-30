@@ -1,9 +1,9 @@
-# Dense factorizations
+# Dense and sparse factorizations
 
-Jabr provides dense **Cholesky**, **LDLᵀ** (unpivoted and Bunch–Kaufman),
-**LU** (partial pivoting), **QR** (unpivoted blocked and column-pivoted), and
-**LQ** factorizations. They return dense factor objects with
-LinearAlgebra-like accessors and solves, and work on both matrix families:
+Jabr provides dense and sparse **Cholesky**, **LDLᵀ** (unpivoted and
+Bunch–Kaufman), **LU/KLU** (partial pivoting), **QR** (blocked, column-pivoted
+and sparse rank-revealing), and **LQ** factorizations. Dense factors work on
+both matrix families:
 
 - `Jabr.Julia` matrices run the pure-Julia algorithms on the Julia BLAS-3
   kernels.
@@ -171,3 +171,37 @@ The Julia implementations work with generic real/complex number types such as
 `Float32`, `BigFloat` or a custom `Number` implementing the usual arithmetic
 operations. The Zig backend uses built-in floats/complex types directly and
 supports the Zig factorization scalar protocol for other scalar types.
+
+
+## Sparse factorizations
+
+`Jabr.SparseMatrixCSC` is a self-contained compressed-sparse-column matrix type
+(no `SparseArrays` dependency). Sparse direct factorizations reuse the same
+entry points as dense factorizations (`Jabr.cholesky`, `Jabr.ldlt`, `Jabr.lu`,
+`Jabr.klu`/`:klu`, `Jabr.qr`, `Jabr.lq`) on sparse inputs and keep the same
+pivot/permutation conventions and `\`, `Jabr.ldiv!`, `Jabr.solve!` solve API.
+
+```julia
+using Jabr
+A = Jabr.SparseMatrixCSC([4.0 1.0 0.0; 1.0 4.0 1.0; 0.0 1.0 4.0])
+F = Jabr.cholesky(A; ordering = :amd)        # or method=:simplicial/:supernodal...
+x = F \ [1.0, 2.0, 3.0]
+# Symbolic reuse and refactorization
+an = Jabr.analyze(A; ordering = :amd)
+F2 = Jabr.factorize(an, A)
+R = Jabr.Refactorization(A; method = :lu)
+```
+
+Sparse Cholesky, LDLᵀ (simplicial, Bunch–Kaufman, supernodal), LU/KLU
+(Gilbert–Peierls, right-looking, supernodal, multifrontal, dense), QR
+(simplicial, supernodal, multifrontal, dense, rank-revealing pivoting) and LQ
+(including wide matrices) are implemented purely on Jabr's Julia kernels and
+dense factorization primitives — no host BLAS/LAPACK calls are made. Orderings
+include `:natural`, AMD, COLAMD, nested dissection, geometric nested dissection
+and explicit permutations (`perm = p`, `p[new] = old`). All scalar types
+supported by the Julia kernels (`Float32`, `Float64`, complex types,
+`BigFloat`, `Float16`, custom scalars) work on sparse inputs. Scratch blocks
+reuse a task-local arena so repeated supernodal/multifrontal factorizations do
+not pay repeated allocation costs. The `LinearAlgebra` extension forwards
+`cholesky`, `ldlt`, `lu`, `qr`, `lq`, `mul!`, `rank`, `det`, `logabsdet`, and
+symmetric/Hermitian wrappers to the sparse implementations.

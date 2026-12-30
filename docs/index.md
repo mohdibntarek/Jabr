@@ -2,8 +2,8 @@
 
 **Jabr** is a self-contained matrix algebra library implemented independently
 in Julia and Zig. It provides row- and column-major matrix types, structured
-and packed matrices, a LinearAlgebra-style API, BLAS levels 1–3, dense
-factorizations, and a C ABI (`libjabr`). Neither implementation calls a host
+and packed matrices, a LinearAlgebra-style API, BLAS levels 1–3, dense and
+sparse direct factorizations, and a C ABI (`libjabr`). Neither implementation calls a host
 BLAS or LAPACK library.
 
 > **New to Jabr?** Pick the guide for the language you plan to use —
@@ -24,8 +24,8 @@ Learn the core API:
 - [Operations and LinearAlgebra](julia/operations.md): `*`, `\`, `/`, in-place
   updates, backend and thread selection, and optional `LinearAlgebra`
   integration.
-- [Dense factorizations](julia/factorizations.md): Cholesky, LDLᵀ, LU, QR and
-  LQ factors, solves, and reconstruction.
+- [Dense and sparse factorizations](julia/factorizations.md): Cholesky, LDLᵀ,
+  LU/KLU, QR and LQ factors, sparse CSC inputs, solves, and reconstruction.
 - [Full Julia example](julia/examples.md): one complete runnable program.
 
 Reference:
@@ -47,8 +47,9 @@ Learn the core API:
   types, zero-copy views, vectors, and packed matrices.
 - [Operations](zig/operations.md): `mul`, `ldiv`, `mulVec`, rank updates, and
   the BLAS-named functions.
-- [Dense factorizations](zig/factorizations.md): Cholesky, LDLᵀ, LU, QR and
-  LQ on strided descriptors.
+- [Dense and sparse factorizations](zig/factorizations.md): Cholesky, LDLᵀ,
+  LU, QR and LQ on strided descriptors plus the `jabr.sparse` comptime-generic
+  sparse module (0/1-based indices).
 - [Full Zig example](zig/examples.md): one complete runnable program.
 
 Reference:
