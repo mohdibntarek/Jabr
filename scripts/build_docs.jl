@@ -22,8 +22,18 @@ const ROOT = normpath(joinpath(@__DIR__, ".."))
 const OUT = joinpath(ROOT, "docs", "site")
 
 const LANGS = (
-    :julia, :zig, :python, :typescript, :r, :go,
-    :rust, :cpp, :csharp, :java, :swift, :fortran,
+    :julia,
+    :zig,
+    :python,
+    :typescript,
+    :r,
+    :go,
+    :rust,
+    :cpp,
+    :csharp,
+    :java,
+    :swift,
+    :fortran,
 )
 const LANG_NAMES = Dict(
     :julia => "Julia",
