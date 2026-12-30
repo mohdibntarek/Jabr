@@ -1,6 +1,12 @@
 # Jabr
 
+[![CI](https://github.com/mohdibntarek/Jabr/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/mohdibntarek/Jabr/actions/workflows/ci.yml)
+[![Format Check](https://github.com/mohdibntarek/Jabr/actions/workflows/format-check.yml/badge.svg?branch=main)](https://github.com/mohdibntarek/Jabr/actions/workflows/format-check.yml)
+[![JET Report](https://github.com/mohdibntarek/Jabr/actions/workflows/JET.yml/badge.svg?branch=main)](https://github.com/mohdibntarek/Jabr/actions/workflows/JET.yml)
 [![Docs](https://img.shields.io/badge/docs-online-blue)](https://mohdibntarek.github.io/Jabr/)
+[![Aqua QA](https://raw.githubusercontent.com/JuliaTesting/Aqua.jl/master/badge.svg)](https://github.com/JuliaTesting/Aqua.jl)
+[![Code Style: Blue](https://img.shields.io/badge/code%20style-Blue-4473c9.svg)](https://github.com/invenia/BlueStyle)
+[![JET](https://img.shields.io/badge/%F0%9F%9B%A9%EF%B8%8F_tested_with-JET.jl-233f9a)](https://github.com/aviatesk/JET.jl)
 
 **Jabr** is a self-contained matrix algebra library for Julia and Zig. It
 implements BLAS levels 1–3 and dense matrix factorizations from scratch in both
