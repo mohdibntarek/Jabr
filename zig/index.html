@@ -192,7 +192,20 @@ hr { border:0; border-top:1px solid var(--rule); margin:2.5rem 0; }
 <article>
 <div class="kicker">Zig · Chapter 02</div>
 <div class="markdown"><h1 id="zig-quick-start">Zig quick start</h1>
-<p>The Zig library &#40;<code>jabr</code>&#41; provides native matrix, vector, view, and packed types, a LinearAlgebra-style API, BLAS-named functions, and low-level flat-buffer kernels. It works standalone without Julia and follows Zig conventions: types wrap caller-owned slices, invalid input returns error unions rather than panicking, and options structs have defaults so <code>.&#123;&#125;</code> is the common case.</p>
+<p>The Zig library &#40;<code>jabr</code>&#41; provides native matrix, vector, view, and packed types, a LinearAlgebra-style API, BLAS-named functions, dense factorization objects, and low-level flat-buffer kernels. It works standalone without Julia and follows Zig conventions:</p>
+<ul>
+<li><p><strong>Explicit allocators and <code>io</code>.</strong> <code>Workspace</code> is created with an allocator and <code>io</code>; matrix constructors that own memory take an allocator; factor constructors and <code>solve</code> take an explicit allocator; operations that need a temporary take one in their options. Free with the same allocator.</p>
+</li>
+<li><p><strong>Errors, not panics.</strong> Invalid sizes, strides and arguments return <code>jabr.Error</code> &#40;<code>DimensionMismatch</code>, <code>InvalidArgument</code>, <code>InvalidThreadCount</code>, <code>OutOfMemory</code>, <code>AllocatorRequired</code>, <code>Singular</code>, <code>NotPositiveDefinite</code>&#41;.</p>
+</li>
+<li><p><strong>Options structs with defaults</strong>, so <code>.&#123;&#125;</code> is the common case.</p>
+</li>
+<li><p><strong>Comptime dispatch.</strong> Operand kinds &#40;dense, view, packed&#41; and layouts are resolved at compile time; unsupported combinations are compile errors.</p>
+</li>
+<li><p><strong>Julia-like readability.</strong> Constructors such as <code>jabr.rowMajor</code> and <code>jabr.colMajor</code> infer the element type and layout, workspace methods read like Julia calls &#40;<code>ws.mul</code>, <code>ws.ldiv</code>, <code>ws.cholesky</code>&#41;, factor objects expose <code>L</code>/<code>U</code>/<code>D</code>/<code>R</code>/<code>Q</code>, <code>solve</code>, <code>ldiv</code>, <code>reconstruct</code> and <code>det</code>, and the top-level <code>jabr.api</code> module exposes the same operations &#40;<code>jabr.api.mul</code>, <code>jabr.api.cholesky</code>&#41;.</p>
+</li>
+</ul>
+<p>The C ABI used by Julia calls the raw strided kernels and factorization descriptors directly, so the high-level Zig ergonomics add no overhead to Julia.</p>
 <h2 id="requirements">Requirements</h2>
 <ul>
 <li><p><strong>Zig 0.17&#43;</strong></p>
@@ -213,37 +226,40 @@ zig build example      <span class="hl-comment"># runs native/examples/usage.zig
 <span class="hl-keyword">const</span> jabr = <span class="hl-builtin">@import</span>(<span class="hl-string">&quot;jabr&quot;</span>);
 
 <span class="hl-keyword">pub</span> <span class="hl-keyword">fn</span> <span class="hl-fn">main</span>(init: std.process.<span class="hl-type">Init</span>) !<span class="hl-type">void</span> {
-    <span class="hl-keyword">const</span> B3 = jabr.f64blas;
-    <span class="hl-keyword">var</span> ws = <span class="hl-keyword">try</span> B3.<span class="hl-type">Workspace</span>.<span class="hl-fn">initDefault</span>(init.gpa, init.io);
+    <span class="hl-comment">// The workspace owns packing buffers, the worker pool and the scalar type.</span>
+    <span class="hl-keyword">var</span> ws = <span class="hl-keyword">try</span> jabr.api.<span class="hl-type">Workspace</span>(<span class="hl-type">f64</span>).<span class="hl-fn">initDefault</span>(init.gpa, init.io);
     <span class="hl-keyword">defer</span> ws.<span class="hl-fn">deinit</span>();
 
     <span class="hl-keyword">const</span> a_data = [_]<span class="hl-type">f64</span>{ <span class="hl-number">1</span>, <span class="hl-number">2</span>, <span class="hl-number">3</span>, <span class="hl-number">4</span>, <span class="hl-number">5</span>, <span class="hl-number">6</span> }; <span class="hl-comment">// 2×3</span>
     <span class="hl-keyword">const</span> b_data = [_]<span class="hl-type">f64</span>{ <span class="hl-number">1</span>, <span class="hl-number">0</span>, <span class="hl-number">0</span>, <span class="hl-number">1</span>, <span class="hl-number">1</span>, <span class="hl-number">1</span> }; <span class="hl-comment">// 3×2</span>
-    <span class="hl-keyword">var</span> c: [<span class="hl-number">4</span>]<span class="hl-type">f64</span> = <span class="hl-builtin">@splat</span>(<span class="hl-number">0</span>);                 <span class="hl-comment">// 2×2</span>
+    <span class="hl-keyword">var</span> c_data: [<span class="hl-number">4</span>]<span class="hl-type">f64</span> = <span class="hl-builtin">@splat</span>(<span class="hl-number">0</span>);             <span class="hl-comment">// 2×2</span>
 
-    <span class="hl-keyword">const</span> a = <span class="hl-keyword">try</span> jabr.<span class="hl-type">ConstMatrixView</span>(<span class="hl-type">f64</span>).<span class="hl-fn">init</span>(&amp;a_data, <span class="hl-number">2</span>, <span class="hl-number">3</span>);
-    <span class="hl-keyword">const</span> b = <span class="hl-keyword">try</span> jabr.<span class="hl-type">ConstMatrixView</span>(<span class="hl-type">f64</span>).<span class="hl-fn">init</span>(&amp;b_data, <span class="hl-number">3</span>, <span class="hl-number">2</span>);
-    <span class="hl-keyword">const</span> c_view = <span class="hl-keyword">try</span> jabr.<span class="hl-type">MatrixView</span>(<span class="hl-type">f64</span>).<span class="hl-fn">init</span>(&amp;c, <span class="hl-number">2</span>, <span class="hl-number">2</span>);
+    <span class="hl-comment">// Zero-copy views; the scalar type and layout are inferred.</span>
+    <span class="hl-keyword">const</span> a = <span class="hl-keyword">try</span> jabr.<span class="hl-fn">rowMajor</span>(&amp;a_data, <span class="hl-number">2</span>, <span class="hl-number">3</span>);
+    <span class="hl-keyword">const</span> b = <span class="hl-keyword">try</span> jabr.<span class="hl-fn">rowMajor</span>(&amp;b_data, <span class="hl-number">3</span>, <span class="hl-number">2</span>);
+    <span class="hl-keyword">const</span> c = <span class="hl-keyword">try</span> jabr.<span class="hl-fn">rowMajor</span>(&amp;c_data, <span class="hl-number">2</span>, <span class="hl-number">2</span>);
 
-    <span class="hl-keyword">try</span> B3.<span class="hl-fn">gemm</span>(&amp;ws, c_view, a, b, .{});
-    std.debug.<span class="hl-fn">print</span>(<span class="hl-string">&quot;A * B = {any}\n&quot;</span>, .{c});
+    <span class="hl-keyword">try</span> ws.<span class="hl-fn">mul</span>(c, a, b, .{});                    <span class="hl-comment">// C = A * B</span>
+    <span class="hl-comment">// try jabr.api.mul(&amp;ws, c, a, b, .{});      // same operation, top-level</span>
+    std.debug.<span class="hl-fn">print</span>(<span class="hl-string">&quot;A * B = {any}\n&quot;</span>, .{c_data});
 }</code></pre>
-<p>From <code>native/</code>, <code>zig build example</code> runs the complete example in <code>native/examples/usage.zig</code>.</p>
+<p>From <code>native/</code>, <code>zig build example</code> runs the complete example in <code>native/examples/usage.zig</code>, including views, vectors, packed matrices and dense factorizations.</p>
 <h2 id="3-use-jabr-in-another-zig-project">3. Use Jabr in another Zig project</h2>
 <p>The Zig implementation is a source module rather than a packaged dependency. Add <code>native/src/jabr.zig</code> as a module named <code>jabr</code> in your <code>build.zig</code>; see <code>native/build.zig</code> for a minimal example.</p>
+<p>Compile with the LLVM backend &#40;<code>.use_llvm &#61; true</code> on your artifact, or <code>-fllvm</code> on the command line&#41;, as <code>native/build.zig</code> does. Zig 0.17&#39;s self-hosted x86_64 backend, the default for Debug builds, miscompiles parts of the multi-threaded GEMM dispatch and can return wrong results; Release modes already use LLVM.</p>
 <h2 id="next-steps">Next steps</h2>
 <p>Start with the three core guides:</p>
 <ol>
-<li><p><a href="matrices.html">Matrices, vectors and views</a>: scalar types, dense matrix types, zero-copy views, vectors, and packed matrices.</p>
+<li><p><a href="matrices.html">Matrices, vectors and views</a>: scalar types, dense matrix types, inferred constructors, zero-copy views, vectors, and packed matrices.</p>
 </li>
-<li><p><a href="operations.html">Operations</a>: <code>mul</code>, <code>lmul</code>, <code>ldiv</code>, rank updates, and the BLAS-named functions.</p>
+<li><p><a href="operations.html">Operations</a>: <code>ws.mul</code>, <code>jabr.api.mul</code>, <code>lmul</code>, <code>ldiv</code>, rank updates, and the BLAS-named functions.</p>
 </li>
-<li><p><a href="factorizations.html">Dense factorizations</a>: native Zig Cholesky, LDLᵀ, LU, QR and LQ on strided descriptors.</p>
+<li><p><a href="factorizations.html">Dense factorizations</a>: native Zig Cholesky, LDLᵀ, LU, QR and LQ factor objects, solves, reconstruction and determinants, plus the raw strided layer used by the C ABI.</p>
 </li>
 </ol>
 <p>When you need lower-level control:</p>
 <ul>
-<li><p><a href="sugar.html">Explicit BLAS calls</a>: use the <code>MatrixView</code>-based <code>gemm</code>, <code>syrk</code>, <code>trsm</code>, and <code>trmm</code> sugar.</p>
+<li><p><a href="sugar.html">Explicit BLAS calls</a>: use the <code>Matrix</code>/view-based <code>gemm</code>, <code>syrk</code>, <code>trsm</code>, and <code>trmm</code> sugar.</p>
 </li>
 <li><p><a href="low-level.html">Low-level kernels</a>: <code>Blas3&#40;T&#41;</code>, <code>Blas12&#40;T&#41;</code>, the strided flag-level layer, and custom scalar types.</p>
 </li>
