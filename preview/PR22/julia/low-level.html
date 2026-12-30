@@ -152,7 +152,7 @@ blockquote { margin:1rem 0; padding:.4rem 1rem; border-left:4px solid var(--bord
 <ul>
 <li><p>The <code>SB</code> blocking constant was removed &#40;<code>JuliaBlas3.SB</code>&#41;, as were Julia&#39;s module-level <code>MR</code>/<code>KC</code>/<code>MC</code>/<code>NC</code>; blocking is per element type &#40;<code>_mr/_kc/_mc/_nc&#40;T&#41;</code> in Julia&#41;.</p>
 </li>
-<li><p>Julia packed workspaces &#40;now including <code>ComplexF32</code>/<code>ComplexF64</code>&#41; hold tens of MB of packing buffers; create one and reuse it. Buffers passed to the inner <code>Workspace&#123;T&#125;&#40;a, b, max_threads&#41;</code> constructor must meet the new sizes.</p>
+<li><p>Julia packed workspaces &#40;now including <code>ComplexF32</code>/<code>ComplexF64</code>&#41; hold tens of MB of packing buffers; create one and reuse it. Buffers passed to the inner <code>Workspace&#123;T&#125;&#40;a, b, max_threads&#41;</code> constructor must meet the new sizes. For <code>Float32</code>/<code>Float64</code> the B buffer must now hold <code>_b_need&#40;T, max_threads&#41;</code> elements, which can exceed the earlier <code>_kcp&#40;T&#41; * max&#40;_nc&#40;T&#41; &#43; 2mt*_nr&#40;T&#41;, mt*_tri_segcols&#40;T&#41;&#41;</code> because the packed-B/direct-A path packs a deeper K panel. Size custom buffers with <code>_b_need</code> rather than copying the formula.</p>
 </li>
 </ul>
 <h2 id="current-limits">Current limits</h2>
