@@ -39,6 +39,40 @@ it never calls a host BLAS or LAPACK library.
 
 📖 **Documentation:** https://mohdibntarek.github.io/Jabr/
 
+## Repository layout
+
+Jabr keeps the root-hosted packages at the repository root and gives every
+other language its own self-contained package root:
+
+```text
+Project.toml              # Julia package root (required by Pkg.jl)
+src/, test/, ext/         # Julia entry point, tests and extensions
+native/                   # Shared Zig library and C ABI (build.zig, include/jabr.h)
+pyproject.toml, setup.py  # Python root install entry point
+package.json              # npm/TypeScript root install entry point
+python/                   # Python package and build hook
+r/                        # R package root (DESCRIPTION, NAMESPACE, R/, src/)
+typescript/               # TypeScript/JavaScript sources, bundles and builds
+go/                       # Go module (go.mod)
+rust/                     # Rust crate (Cargo.toml)
+cpp/                      # C++ CMake package
+csharp/, fsharp/          # .NET projects
+java/                     # Maven project (pom.xml)
+swift/                    # SwiftPM package (Package.swift)
+fortran/                  # Fortran CMake package
+mojo/                     # Mojo package and automatic Zig runner
+docs/, scripts/, examples/
+```
+
+The root files are intentional: Julia's `Pkg` expects `Project.toml`,
+`src/`, and `test/` at the package root, `pip install .` uses the root
+Python metadata, and `npm install .` uses the root `package.json`. R's
+`R CMD build`/`INSTALL` expects `DESCRIPTION` and friends at the root of
+`r/`, while Go, Rust, C++, .NET, Java, Swift, Fortran, and Mojo each keep
+their native package manifest in their own directory. Every wrapper locates
+or builds the shared `native/` library with Zig (all scalar types by default
+for language bindings, while the bare Zig build defaults to `f32,f64`).
+
 ## Performance
 
 <a href="https://mohdibntarek.github.io/Jabr/julia/benchmarking.html#summary">
