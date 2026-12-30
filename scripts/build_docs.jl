@@ -29,33 +29,148 @@ const LANG_NAMES = Dict(:julia => "Julia", :zig => "Zig")
 const SHARED_PAGES = [
     (name="overview", label="Overview", source="docs/index.md", section=:home, old="index"),
     (name="capi", label="C ABI", source="docs/capi.md", section=:project, old="capi"),
-    (name="architecture", label="Architecture", source="docs/architecture.md", section=:project, old="architecture"),
-    (name="kernel-design", label="Kernel design", source="docs/kernel-design.md", section=:project, old="kernel-design"),
-    (name="benchmarking", label="Benchmarking", source="docs/benchmarking.md", section=:project, old="benchmarking"),
+    (
+        name="architecture",
+        label="Architecture",
+        source="docs/architecture.md",
+        section=:project,
+        old="architecture",
+    ),
+    (
+        name="kernel-design",
+        label="Kernel design",
+        source="docs/kernel-design.md",
+        section=:project,
+        old="kernel-design",
+    ),
+    (
+        name="benchmarking",
+        label="Benchmarking",
+        source="docs/benchmarking.md",
+        section=:project,
+        old="benchmarking",
+    ),
 ]
 
 const GUIDE_PAGES = [
-    (slug="julia/index", label="Quick start", source="docs/julia/index.md", lang=:julia, section=:start),
-    (slug="julia/matrices", label="Matrices and views", source="docs/julia/matrices.md", lang=:julia, section=:core),
-    (slug="julia/operations", label="Operations", source="docs/julia/operations.md", lang=:julia, section=:core),
-    (slug="julia/factorizations", label="Dense factorizations", source="docs/julia/factorizations.md", lang=:julia, section=:core),
-    (slug="julia/sugar", label="Explicit BLAS calls", source="docs/julia/sugar.md", lang=:julia, section=:reference),
-    (slug="julia/blas", label="Jabr.BLAS", source="docs/julia/blas.md", lang=:julia, section=:reference),
-    (slug="julia/low-level", label="Low-level kernels", source="docs/julia/low-level.md", lang=:julia, section=:reference),
-    (slug="julia/examples", label="Full example", source="docs/julia/examples.md", lang=:julia, section=:example),
-    (slug="zig/index", label="Quick start", source="docs/zig/index.md", lang=:zig, section=:start),
-    (slug="zig/matrices", label="Matrices, vectors and views", source="docs/zig/matrices.md", lang=:zig, section=:core),
-    (slug="zig/operations", label="Operations", source="docs/zig/operations.md", lang=:zig, section=:core),
-    (slug="zig/factorizations", label="Dense factorizations", source="docs/zig/factorizations.md", lang=:zig, section=:core),
-    (slug="zig/sugar", label="Explicit BLAS calls", source="docs/zig/sugar.md", lang=:zig, section=:reference),
-    (slug="zig/low-level", label="Low-level kernels", source="docs/zig/low-level.md", lang=:zig, section=:reference),
-    (slug="zig/examples", label="Full example", source="docs/zig/examples.md", lang=:zig, section=:example),
+    (
+        slug="julia/index",
+        label="Quick start",
+        source="docs/julia/index.md",
+        lang=:julia,
+        section=:start,
+    ),
+    (
+        slug="julia/matrices",
+        label="Matrices and views",
+        source="docs/julia/matrices.md",
+        lang=:julia,
+        section=:core,
+    ),
+    (
+        slug="julia/operations",
+        label="Operations",
+        source="docs/julia/operations.md",
+        lang=:julia,
+        section=:core,
+    ),
+    (
+        slug="julia/factorizations",
+        label="Dense factorizations",
+        source="docs/julia/factorizations.md",
+        lang=:julia,
+        section=:core,
+    ),
+    (
+        slug="julia/sugar",
+        label="Explicit BLAS calls",
+        source="docs/julia/sugar.md",
+        lang=:julia,
+        section=:reference,
+    ),
+    (
+        slug="julia/blas",
+        label="Jabr.BLAS",
+        source="docs/julia/blas.md",
+        lang=:julia,
+        section=:reference,
+    ),
+    (
+        slug="julia/low-level",
+        label="Low-level kernels",
+        source="docs/julia/low-level.md",
+        lang=:julia,
+        section=:reference,
+    ),
+    (
+        slug="julia/examples",
+        label="Full example",
+        source="docs/julia/examples.md",
+        lang=:julia,
+        section=:example,
+    ),
+    (
+        slug="zig/index",
+        label="Quick start",
+        source="docs/zig/index.md",
+        lang=:zig,
+        section=:start,
+    ),
+    (
+        slug="zig/matrices",
+        label="Matrices, vectors and views",
+        source="docs/zig/matrices.md",
+        lang=:zig,
+        section=:core,
+    ),
+    (
+        slug="zig/operations",
+        label="Operations",
+        source="docs/zig/operations.md",
+        lang=:zig,
+        section=:core,
+    ),
+    (
+        slug="zig/factorizations",
+        label="Dense factorizations",
+        source="docs/zig/factorizations.md",
+        lang=:zig,
+        section=:core,
+    ),
+    (
+        slug="zig/sugar",
+        label="Explicit BLAS calls",
+        source="docs/zig/sugar.md",
+        lang=:zig,
+        section=:reference,
+    ),
+    (
+        slug="zig/low-level",
+        label="Low-level kernels",
+        source="docs/zig/low-level.md",
+        lang=:zig,
+        section=:reference,
+    ),
+    (
+        slug="zig/examples",
+        label="Full example",
+        source="docs/zig/examples.md",
+        lang=:zig,
+        section=:example,
+    ),
 ]
 
 # Every rendered page: each shared page once per language, then the guides.
 const PAGES = vcat(
-    [(slug="$(lang)/$(sp.name)", label=sp.label, source=sp.source, lang=lang, section=sp.section)
-     for lang in LANGS for sp in SHARED_PAGES],
+    [
+        (
+            slug="$(lang)/$(sp.name)",
+            label=sp.label,
+            source=sp.source,
+            lang=lang,
+            section=sp.section,
+        ) for lang in LANGS for sp in SHARED_PAGES
+    ],
     GUIDE_PAGES,
 )
 
@@ -70,8 +185,9 @@ const SOURCE_TO_ANY_SLUG = Dict(
     normpath(joinpath(ROOT, page.source)) => page.slug for page in PAGES
 )
 
-resolve_source(target::String, lang::Symbol) =
-    get(SOURCE_TO_SLUG, (target, lang), get(SOURCE_TO_ANY_SLUG, target, nothing))
+function resolve_source(target::String, lang::Symbol)
+    return get(SOURCE_TO_SLUG, (target, lang), get(SOURCE_TO_ANY_SLUG, target, nothing))
+end
 
 const SECTION_LABELS = Dict(
     :start => "Start here",
@@ -369,24 +485,31 @@ end
 function rewrite_links(html::String, page)
     # Resolve relative Markdown links against the source Markdown tree, then
     # rewrite them to the corresponding output HTML path (preserving `#fragment`).
-    return replace(html, r"href=\"([^\"]+)\"" => function (m)
-        mm = match(r"href=\"([^\"]+)\"", m)
-        mm === nothing && return m
-        href = mm.captures[1]
-        (startswith(href, "http://") || startswith(href, "https://") ||
-         startswith(href, "mailto:") || startswith(href, "#") ||
-         startswith(href, "/")) && return m
-        parts = split(href, "#"; limit=2)
-        path = String(parts[1])
-        frag = length(parts) == 2 ? String(parts[2]) : ""
-        endswith(path, ".md") || return m
-        source_file = normpath(joinpath(ROOT, page.source))
-        target = normpath(joinpath(dirname(source_file), path))
-        slug = resolve_source(target, page.lang)
-        slug === nothing && return m
-        new_href = rel_href(page.slug, slug) * (isempty(frag) ? "" : "#" * frag)
-        return "href=\"" * new_href * "\""
-    end)
+    return replace(
+        html,
+        r"href=\"([^\"]+)\"" => function (m)
+            mm = match(r"href=\"([^\"]+)\"", m)
+            mm === nothing && return m
+            href = mm.captures[1]
+            (
+                startswith(href, "http://") ||
+                startswith(href, "https://") ||
+                startswith(href, "mailto:") ||
+                startswith(href, "#") ||
+                startswith(href, "/")
+            ) && return m
+            parts = split(href, "#"; limit=2)
+            path = String(parts[1])
+            frag = length(parts) == 2 ? String(parts[2]) : ""
+            endswith(path, ".md") || return m
+            source_file = normpath(joinpath(ROOT, page.source))
+            target = normpath(joinpath(dirname(source_file), path))
+            slug = resolve_source(target, page.lang)
+            slug === nothing && return m
+            new_href = rel_href(page.slug, slug) * (isempty(frag) ? "" : "#" * frag)
+            return "href=\"" * new_href * "\""
+        end,
+    )
 end
 
 # GitHub-style heading ids, so `page.md#some-heading` links work on the site
@@ -394,26 +517,38 @@ end
 # hyphens, and `-1`, `-2`, ... suffixes for repeated headings.
 function add_heading_ids(html::String)
     seen = Dict{String,Int}()
-    return replace(html, r"<h([1-6])>(.*?)</h\1>"s => function (m)
-        mm = match(r"<h([1-6])>(.*?)</h\1>"s, m)
-        level, inner = mm.captures
-        text = replace(inner, r"<[^>]+>" => "")
-        text = replace(text, "&amp;" => "&", "&lt;" => "<", "&gt;" => ">", "&#39;" => "'", "&quot;" => "\"")
-        slug = lowercase(text)
-        slug = replace(slug, r"[^\p{L}\p{N}\s_-]" => "")
-        slug = replace(strip(slug), r"\s" => "-")
-        n = get(seen, slug, 0)
-        seen[slug] = n + 1
-        id = n == 0 ? slug : "$(slug)-$(n)"
-        return "<h$(level) id=\"$(id)\">$(inner)</h$(level)>"
-    end)
+    return replace(
+        html,
+        r"<h([1-6])>(.*?)</h\1>"s => function (m)
+            mm = match(r"<h([1-6])>(.*?)</h\1>"s, m)
+            level, inner = mm.captures
+            text = replace(inner, r"<[^>]+>" => "")
+            text = replace(
+                text,
+                "&amp;" => "&",
+                "&lt;" => "<",
+                "&gt;" => ">",
+                "&#39;" => "'",
+                "&quot;" => "\"",
+            )
+            slug = lowercase(text)
+            slug = replace(slug, r"[^\p{L}\p{N}\s_-]" => "")
+            slug = replace(strip(slug), r"\s" => "-")
+            n = get(seen, slug, 0)
+            seen[slug] = n + 1
+            id = n == 0 ? slug : "$(slug)-$(n)"
+            return "<h$(level) id=\"$(id)\">$(inner)</h$(level)>"
+        end,
+    )
 end
 
 function page_title(html::String, fallback::String)
     m = match(r"<h1>(.*?)</h1>"s, html)
     m === nothing && return fallback
     t = replace(m.captures[1], r"<[^>]+>" => "")
-    t = replace(t, "&amp;" => "&", "&lt;" => "<", "&gt;" => ">", "&#39;" => "'", "&quot;" => "\"")
+    t = replace(
+        t, "&amp;" => "&", "&lt;" => "<", "&gt;" => ">", "&#39;" => "'", "&quot;" => "\""
+    )
     return strip(t)
 end
 
@@ -425,8 +560,10 @@ const GITHUB_ICON = """<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 0
 # Reading order within a language: the overview, then the guide (numbered
 # chapters 01, 02, ...); the project reference pages are appendices A, B, ...
 function chapters(lang::Symbol)
-    main = vcat([p for p in PAGES if p.lang === lang && p.section === :home],
-                [p for p in GUIDE_PAGES if p.lang === lang])
+    main = vcat(
+        [p for p in PAGES if p.lang === lang && p.section === :home],
+        [p for p in GUIDE_PAGES if p.lang === lang],
+    )
     appendix = [p for p in PAGES if p.lang === lang && p.section === :project]
     numbered = [(page=p, num=lpad(i, 2, '0')) for (i, p) in enumerate(main)]
     lettered = [(page=p, num=string('A' + i - 1)) for (i, p) in enumerate(appendix)]
@@ -452,18 +589,25 @@ function render_tabs(page)
         name = LANG_NAMES[lang]
         href = rel_href(page.slug, switch_target(page, lang))
         if page.lang === lang
-            push!(links, "<a href=\"$(href)\" class=\"tab-$(lang) active\" aria-current=\"true\">$(name)</a>")
+            push!(
+                links,
+                "<a href=\"$(href)\" class=\"tab-$(lang) active\" aria-current=\"true\">$(name)</a>",
+            )
         else
-            push!(links, "<a href=\"$(href)\" class=\"tab-$(lang)\" title=\"Read this in the $(name) docs\">$(name)</a>")
+            push!(
+                links,
+                "<a href=\"$(href)\" class=\"tab-$(lang)\" title=\"Read this in the $(name) docs\">$(name)</a>",
+            )
         end
     end
     return "<nav class=\"tabs\" aria-label=\"Language\">$(join(links))</nav>"
 end
 
 # One-line description of Jabr, shown in the masthead above the language tabs.
-const LEDE = "A self-contained matrix algebra library, implemented independently in " *
-             "Julia and Zig: row- and column-major matrices, BLAS levels 1–3, dense " *
-             "factorizations and a C&nbsp;ABI, without calling a host BLAS or LAPACK."
+const LEDE =
+    "A self-contained matrix algebra library, implemented independently in " *
+    "Julia and Zig: row- and column-major matrices, BLAS levels 1–3, dense " *
+    "factorizations and a C&nbsp;ABI, without calling a host BLAS or LAPACK."
 
 function render_mast(page)
     return """
@@ -478,18 +622,23 @@ end
 
 # The page's h2 headings, nested under the current chapter in the rail.
 function page_sections(body::String)
-    return [(id=m.captures[1], html=m.captures[2])
-            for m in eachmatch(r"<h2 id=\"([^\"]*)\">(.*?)</h2>"s, body)]
+    return [
+        (id=m.captures[1], html=m.captures[2]) for
+        m in eachmatch(r"<h2 id=\"([^\"]*)\">(.*?)</h2>"s, body)
+    ]
 end
 
 function rail_item(page, c, sections)
     active = c.page.slug == page.slug
-    li = "<li$(active ? " class=\"active\"" : "")><a href=\"$(rel_href(page.slug, c.page.slug))\"" *
-         "$(active ? " aria-current=\"page\"" : "")><span class=\"n\">$(c.num)</span>" *
-         "<span>$(c.page.label)</span></a>"
+    li =
+        "<li$(active ? " class=\"active\"" : "")><a href=\"$(rel_href(page.slug, c.page.slug))\"" *
+        "$(active ? " aria-current=\"page\"" : "")><span class=\"n\">$(c.num)</span>" *
+        "<span>$(c.page.label)</span></a>"
     if active && length(sections) >= 2
-        li *= "<div class=\"sections\">" *
-              join(("<a href=\"#$(s.id)\">$(s.html)</a>" for s in sections)) * "</div>"
+        li *=
+            "<div class=\"sections\">" *
+            join(("<a href=\"#$(s.id)\">$(s.html)</a>" for s in sections)) *
+            "</div>"
     end
     return li * "</li>"
 end
@@ -499,14 +648,17 @@ end
 function render_rail(page, body::String)
     numbered, lettered = chapters(page.lang)
     sections = page_sections(body)
-    parts = String["<details class=\"rail\" open><summary>Contents</summary>",
-                   "<h2>$(LANG_NAMES[page.lang]) contents</h2><ol>"]
+    parts = String[
+        "<details class=\"rail\" open><summary>Contents</summary>",
+        "<h2>$(LANG_NAMES[page.lang]) contents</h2><ol>",
+    ]
     current_section = nothing
     for c in numbered
         sec = c.page.section
         if sec != current_section
             current_section = sec
-            haskey(SECTION_LABELS, sec) && sec !== :start &&
+            haskey(SECTION_LABELS, sec) &&
+                sec !== :start &&
                 push!(parts, "<li class=\"grp\">$(SECTION_LABELS[sec])</li>")
         end
         push!(parts, rail_item(page, c, sections))
@@ -527,11 +679,17 @@ function render_pager(page)
     parts = String["<nav class=\"pager\" aria-label=\"Chapters\">"]
     if idx > 1
         c = numbered[idx - 1]
-        push!(parts, "<a class=\"prev\" href=\"$(rel_href(page.slug, c.page.slug))\"><small>← Previous · $(c.num)</small><span>$(c.page.label)</span></a>")
+        push!(
+            parts,
+            "<a class=\"prev\" href=\"$(rel_href(page.slug, c.page.slug))\"><small>← Previous · $(c.num)</small><span>$(c.page.label)</span></a>",
+        )
     end
     if idx < length(numbered)
         c = numbered[idx + 1]
-        push!(parts, "<a class=\"next\" href=\"$(rel_href(page.slug, c.page.slug))\"><small>Next · $(c.num) →</small><span>$(c.page.label)</span></a>")
+        push!(
+            parts,
+            "<a class=\"next\" href=\"$(rel_href(page.slug, c.page.slug))\"><small>Next · $(c.num) →</small><span>$(c.page.label)</span></a>",
+        )
     end
     push!(parts, "</nav>")
     return join(parts, "\n")
@@ -620,22 +778,30 @@ function tailor_overview!(md::Markdown.MD, lang::Symbol)
     named(b, text) = header_level(b) !== nothing && heading_text(b) == text
     function section_end(i)
         lvl = header_level(blocks[i])
-        j = findnext(b -> (l = header_level(b); l !== nothing && l <= lvl), blocks, i + 1)
+        j = findnext(b -> (l=header_level(b); l !== nothing && l <= lvl), blocks, i + 1)
         return something(j, length(blocks) + 1)
     end
     i = findfirst(b -> named(b, name), blocks)
     j = findfirst(b -> named(b, other), blocks)
     (i === nothing || j === nothing) &&
         error("docs/index.md: expected a \"$(name)\" and a \"$(other)\" section heading")
-    deleteat!(blocks, j:section_end(j)-1)
-    c = findfirst(b -> header_level(b) == 2 && heading_text(b) == "Choose your language", blocks)
+    deleteat!(blocks, j:(section_end(j) - 1))
+    c = findfirst(
+        b -> header_level(b) == 2 && heading_text(b) == "Choose your language", blocks
+    )
     if c !== nothing
         i = findfirst(b -> named(b, name), blocks)
         # Drop the intro and the language's own heading; its content moves up.
-        deleteat!(blocks, vcat(c+1:i-1, [i]))
+        deleteat!(blocks, vcat((c + 1):(i - 1), [i]))
         blocks[c] = Markdown.Header{2}(Any["Where to start"])
     end
-    filter!(b -> !(b isa Markdown.Paragraph && startswith(strip(Markdown.plain(b)), "Source code:")), blocks)
+    filter!(
+        b -> !(
+            b isa Markdown.Paragraph &&
+            startswith(strip(Markdown.plain(b)), "Source code:")
+        ),
+        blocks,
+    )
     return md
 end
 
@@ -691,7 +857,9 @@ function main()
     end
     for sp in SHARED_PAGES
         target = rel_href(sp.old, "julia/$(sp.name)")
-        write(joinpath(OUT, sp.old * ".html"), """
+        write(
+            joinpath(OUT, sp.old * ".html"),
+            """
 <!doctype html>
 <html lang="en">
 <head>
@@ -703,7 +871,8 @@ function main()
 </head>
 <body><p>Moved to <a href="$(target)">$(target)</a>.</p></body>
 </html>
-""")
+""",
+        )
     end
     println("Rendered $(length(PAGES)) pages to $OUT")
     println("Open: file://$(joinpath(OUT, "index.html"))")

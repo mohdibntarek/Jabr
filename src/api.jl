@@ -14,15 +14,60 @@
 # kernels); otherwise the output's family decides (a `Zig.LayoutMatrix`
 # output uses a cached Zig workspace, anything else a cached Julia one).
 
-export gemm!, gemm, gemmt!, syrk!, syrk, syr2k!, syr2k, herk!, herk, her2k!, her2k,
-       symm!, symm, hemm!, hemm, trmm!, trmm, trsm!, trsm,
-       MemoryLayout, RowMajor, ColMajor, AbstractLayoutMatrix, RowMajorMatrix, ColMajorMatrix,
-       ZigRowMajorMatrix, ZigColMajorMatrix, Float80, Float128,
-       layout, rowmajor, colmajor, unbox, storage,
-       ConjView, TriangularView, SymmetricView, HermitianView,
-       conjview, lower, upper, unitlower, unitupper, symmetric, hermitian,
-       AbstractPackedMatrix, PackedSymmetric, PackedHermitian, PackedTriangular,
-       ZigPackedSymmetric, ZigPackedHermitian, ZigPackedTriangular, packedlength, rankupdate!
+export gemm!,
+    gemm,
+    gemmt!,
+    syrk!,
+    syrk,
+    syr2k!,
+    syr2k,
+    herk!,
+    herk,
+    her2k!,
+    her2k,
+    symm!,
+    symm,
+    hemm!,
+    hemm,
+    trmm!,
+    trmm,
+    trsm!,
+    trsm,
+    MemoryLayout,
+    RowMajor,
+    ColMajor,
+    AbstractLayoutMatrix,
+    RowMajorMatrix,
+    ColMajorMatrix,
+    ZigRowMajorMatrix,
+    ZigColMajorMatrix,
+    Float80,
+    Float128,
+    layout,
+    rowmajor,
+    colmajor,
+    unbox,
+    storage,
+    ConjView,
+    TriangularView,
+    SymmetricView,
+    HermitianView,
+    conjview,
+    lower,
+    upper,
+    unitlower,
+    unitupper,
+    symmetric,
+    hermitian,
+    AbstractPackedMatrix,
+    PackedSymmetric,
+    PackedHermitian,
+    PackedTriangular,
+    ZigPackedSymmetric,
+    ZigPackedHermitian,
+    ZigPackedTriangular,
+    packedlength,
+    rankupdate!
 
 """
     RowMajorMatrix{T} = Jabr.Julia.RowMajorMatrix{T}
@@ -136,7 +181,11 @@ end
     r, c = size(A)
     if r == 0 || c == 0
         mo = _mem_off(A, nothing, 0)
-        return mo === nothing ? nothing : (_jl_unsafe(ColMajor, mo[1], mo[2], r, c, r), false)
+        return if mo === nothing
+            nothing
+        else
+            (_jl_unsafe(ColMajor, mo[1], mo[2], r, c, r), false)
+        end
     end
     (stride(A, 1) == 1 && stride(A, 2) >= r) || return nothing
     ld = stride(A, 2)
@@ -200,8 +249,11 @@ storage. Throws `ArgumentError` when `A` cannot be wrapped without a copy.
 """
 function colmajor(A::AbstractMatrix)
     r = _operand(A)
-    (r === nothing || r[2] || !_iscol(r[1])) &&
-        throw(ArgumentError("colmajor: expected column-major strided storage (e.g. Matrix, a unit-stride SubArray, or the transpose of a row-major matrix)"))
+    (r === nothing || r[2] || !_iscol(r[1])) && throw(
+        ArgumentError(
+            "colmajor: expected column-major strided storage (e.g. Matrix, a unit-stride SubArray, or the transpose of a row-major matrix)",
+        ),
+    )
     return r[1]
 end
 
@@ -215,12 +267,16 @@ such as `transpose(colmajor(M))` for a `Matrix` `M`), or of a flat buffer.
 """
 function rowmajor(A::AbstractMatrix{T}) where {T}
     r = _operand(A)
-    (r === nothing || r[2] || _iscol(r[1])) &&
-        throw(ArgumentError("rowmajor: expected row-major strided storage or the transpose of column-major storage (a complex adjoint would need conjugation)"))
+    (r === nothing || r[2] || _iscol(r[1])) && throw(
+        ArgumentError(
+            "rowmajor: expected row-major strided storage or the transpose of column-major storage (a complex adjoint would need conjugation)",
+        ),
+    )
     return r[1]
 end
-rowmajor(data::AbstractVector, rows::Integer, cols::Integer; ld::Integer=cols) =
-    RowMajorMatrix(data, rows, cols; ld=ld)
+function rowmajor(data::AbstractVector, rows::Integer, cols::Integer; ld::Integer=cols)
+    return RowMajorMatrix(data, rows, cols; ld=ld)
+end
 
 # (transpose, conjugate) of a composed option: N, T, C, or J (conjugate only).
 @inline _trans_pair(t::Char) = (t == 'T' || t == 'C', t == 'C' || t == 'J')
@@ -235,7 +291,15 @@ rowmajor(data::AbstractVector, rows::Integer, cols::Integer; ld::Integer=cols) =
     (u === :U || u === :u || u === :upper || u === 'U' || u === 'u') && return :U
     throw(ArgumentError("uplo must be :L/:U or 'L'/'U'"))
 end
-@inline _parse_uplo(u) = _parse_uplo(Symbol(lowercase(string(u)) == "lower" ? "L" : lowercase(string(u)) == "upper" ? "U" : string(u)))
+@inline _parse_uplo(u) = _parse_uplo(Symbol(
+    if lowercase(string(u)) == "lower"
+        "L"
+    elseif lowercase(string(u)) == "upper"
+        "U"
+    else
+        string(u)
+    end,
+))
 @inline function _parse_side(s::Union{Symbol,Char})::Symbol
     (s === :L || s === :l || s === :left || s === 'L' || s === 'l') && return :L
     (s === :R || s === :r || s === :right || s === 'R' || s === 'r') && return :R
@@ -243,7 +307,8 @@ end
 end
 @inline _parse_side(s) = _parse_side(Symbol(lowercase(string(s))))
 @inline function _parse_diag(d::Union{Symbol,Char})::Char
-    (d === :N || d === :n || d === :non_unit || d === :nonunit || d === 'N' || d === 'n') && return 'N'
+    (d === :N || d === :n || d === :non_unit || d === :nonunit || d === 'N' || d === 'n') &&
+        return 'N'
     (d === :U || d === :u || d === :unit || d === 'U' || d === 'u') && return 'U'
     throw(ArgumentError("diag must be :N/:U or 'N'/'U'"))
 end
@@ -257,8 +322,20 @@ end
 @inline function _parse_trans(t)::Char
     s = uppercase(string(t))
     isempty(s) && throw(ArgumentError("trans must be 'N', 'T', or 'C'"))
-    s[1] == 'N' ? 'N' : s[1] == 'T' ? 'T' : s[1] == 'C' ? 'C' :
+    if s[1] == 'N'
+        'N'
+    elseif s[1] == 'T'
+        'T'
+    elseif s[1] == 'C'
+        'C'
+    else
         throw(ArgumentError("trans must be 'N', 'T', or 'C'"))
+    end
+end
+@inline function _zeros_matrix(::Type{T}, m, n) where {T}
+    C = Matrix{T}(undef, m, n)
+    fill!(C, zero(T))
+    return C
 end
 @inline _uplo_char(u::Symbol) = u === :U ? 'U' : 'L'
 @inline _side_char(s::Symbol) = s === :L ? 'L' : 'R'
@@ -267,7 +344,6 @@ end
 @inline _proj_real(x::Real) = x
 @inline _proj_real(x::Complex) = complex(real(x), zero(real(x)))
 @inline _proj_real(x) = (x + conj(x)) / 2
-
 
 # Validates an explicit `ws` (type and capacity) without choosing a backend.
 @inline function _check_ws_arg(::Type{T}, ws, threads::Integer) where {T}
@@ -289,15 +365,19 @@ _default_threads() = _DEFAULT_THREADS[]
 @inline function _pick_ws(::Type{T}, ws::Nothing, oc, threads::Integer) where {T}
     return _cached_ws(_default_backend(oc), T, threads)
 end
-@inline function _pick_ws(::Type{T}, ws::Union{_JLB.Workspace{T},Zig.Workspace{T}}, oc,
-                          threads::Integer) where {T}
+@inline function _pick_ws(
+    ::Type{T}, ws::Union{_JLB.Workspace{T},Zig.Workspace{T}}, oc, threads::Integer
+) where {T}
     threads >= 1 || throw(ArgumentError("threads must be >= 1"))
     threads <= ws.max_threads ||
         throw(ArgumentError("workspace max_threads=$(ws.max_threads) < requested $threads"))
     return ws
 end
-@noinline _pick_ws(::Type{T}, ws, oc, threads::Integer) where {T} =
-    throw(ArgumentError("workspace must be a JuliaBlas3.Workspace{$T} or Jabr.Zig.Workspace{$T}, got $(typeof(ws))"))
+@noinline _pick_ws(::Type{T}, ws, oc, threads::Integer) where {T} = throw(
+    ArgumentError(
+        "workspace must be a JuliaBlas3.Workspace{$T} or Jabr.Zig.Workspace{$T}, got $(typeof(ws))",
+    ),
+)
 
 _default_backend(::Zig.LayoutMatrix) = Zig.Workspace
 _default_backend(::Any) = _JLB.Workspace
@@ -330,7 +410,9 @@ function _scale_full_generic!(C::AbstractMatrix{T}, beta) where {T}
     return C
 end
 
-function _scale_tri_generic!(C::AbstractMatrix{T}, uplo::Symbol, beta; hermitian::Bool=false) where {T}
+function _scale_tri_generic!(
+    C::AbstractMatrix{T}, uplo::Symbol, beta; hermitian::Bool=false
+) where {T}
     n = size(C, 1)
     upper = uplo === :U
     @inbounds for j in 1:n, i in 1:n
@@ -350,13 +432,15 @@ function _validate_gemm_sizes(C, A, B)
     m, n = size(C)
     ma, ka = size(A)
     kb, nb = size(B)
-    (ma == m && kb == ka && nb == n) ||
-        throw(DimensionMismatch("gemm!: C is $(m)×$(n), A is $(ma)×$(ka), B is $(kb)×$(nb)"))
+    (ma == m && kb == ka && nb == n) || throw(
+        DimensionMismatch("gemm!: C is $(m)×$(n), A is $(ma)×$(ka), B is $(kb)×$(nb)")
+    )
     return m, n, ka
 end
 
-function _gemm_generic!(C::AbstractMatrix{T}, A::AbstractMatrix, B::AbstractMatrix,
-                        alpha::T, beta::T) where {T}
+function _gemm_generic!(
+    C::AbstractMatrix{T}, A::AbstractMatrix, B::AbstractMatrix, alpha::T, beta::T
+) where {T}
     m, n = size(C)
     k = size(A, 2)
     @inbounds for j in 1:n, i in 1:m
@@ -375,17 +459,25 @@ function _validate_rankk(C, A, tr::Char)
     n = n1
     ra, ca = size(A)
     if tr == 'N'
-        ra == n || throw(DimensionMismatch("rank-k: A must have $n rows for trans='N', got $(ra)×$(ca)"))
+        ra == n || throw(
+            DimensionMismatch("rank-k: A must have $n rows for trans='N', got $(ra)×$(ca)"),
+        )
         return n, ca
     else
-        ca == n || throw(DimensionMismatch("rank-k: A must have $n columns for trans='$tr', got $(ra)×$(ca)"))
+        ca == n || throw(
+            DimensionMismatch(
+                "rank-k: A must have $n columns for trans='$tr', got $(ra)×$(ca)"
+            ),
+        )
         return n, ra
     end
 end
 
-function _syrk_generic!(C::AbstractMatrix{T}, A::AbstractMatrix, alpha::T, beta::T,
-                        uplo::Symbol, tr::Char) where {T}
-    n = size(C, 1); k = size(A, 2)
+function _syrk_generic!(
+    C::AbstractMatrix{T}, A::AbstractMatrix, alpha::T, beta::T, uplo::Symbol, tr::Char
+) where {T}
+    n = size(C, 1)
+    k = size(A, 2)
     upper = uplo === :U
     @inbounds for j in 1:n, i in 1:n
         if (upper && i > j) || (!upper && i < j)
@@ -407,9 +499,11 @@ function _syrk_generic!(C::AbstractMatrix{T}, A::AbstractMatrix, alpha::T, beta:
     return C
 end
 
-function _herk_generic!(C::AbstractMatrix{T}, A::AbstractMatrix, ar, br,
-                        uplo::Symbol, tr::Char) where {T}
-    n = size(C, 1); k = tr == 'N' ? size(A, 2) : size(A, 1)
+function _herk_generic!(
+    C::AbstractMatrix{T}, A::AbstractMatrix, ar, br, uplo::Symbol, tr::Char
+) where {T}
+    n = size(C, 1)
+    k = tr == 'N' ? size(A, 2) : size(A, 1)
     upper = uplo === :U
     @inbounds for j in 1:n, i in 1:n
         if (upper && i > j) || (!upper && i < j)
@@ -432,9 +526,17 @@ function _herk_generic!(C::AbstractMatrix{T}, A::AbstractMatrix, ar, br,
     return C
 end
 
-function _syr2k_generic!(C::AbstractMatrix{T}, A::AbstractMatrix, B::AbstractMatrix,
-                         alpha::T, beta::T, uplo::Symbol, tr::Char) where {T}
-    n = size(C, 1); k = tr == 'N' ? size(A, 2) : size(A, 1)
+function _syr2k_generic!(
+    C::AbstractMatrix{T},
+    A::AbstractMatrix,
+    B::AbstractMatrix,
+    alpha::T,
+    beta::T,
+    uplo::Symbol,
+    tr::Char,
+) where {T}
+    n = size(C, 1)
+    k = tr == 'N' ? size(A, 2) : size(A, 1)
     upper = uplo === :U
     @inbounds for j in 1:n, i in 1:n
         if (upper && i > j) || (!upper && i < j)
@@ -458,16 +560,25 @@ function _syr2k_generic!(C::AbstractMatrix{T}, A::AbstractMatrix, B::AbstractMat
     return C
 end
 
-function _her2k_generic!(C::AbstractMatrix{T}, A::AbstractMatrix, B::AbstractMatrix,
-                         alpha::T, br, uplo::Symbol, trc::Char) where {T}
-    n = size(C, 1); k = trc == 'N' ? size(A, 2) : size(A, 1)
+function _her2k_generic!(
+    C::AbstractMatrix{T},
+    A::AbstractMatrix,
+    B::AbstractMatrix,
+    alpha::T,
+    br,
+    uplo::Symbol,
+    trc::Char,
+) where {T}
+    n = size(C, 1)
+    k = trc == 'N' ? size(A, 2) : size(A, 1)
     upper = uplo === :U
     ca = conj(alpha)
     @inbounds for j in 1:n, i in 1:n
         if (upper && i > j) || (!upper && i < j)
             continue
         end
-        s1 = zero(T); s2 = zero(T)
+        s1 = zero(T)
+        s2 = zero(T)
         if trc == 'N'
             for q in 1:k
                 s1 = muladd(A[i, q], conj(B[j, q]), s1)
@@ -501,9 +612,16 @@ end
     end
 end
 
-function _symm_generic!(herm::Bool, C::AbstractMatrix{T}, A::AbstractMatrix,
-                        B::AbstractMatrix, alpha::T, beta::T,
-                        side::Symbol, uplo::Symbol) where {T}
+function _symm_generic!(
+    herm::Bool,
+    C::AbstractMatrix{T},
+    A::AbstractMatrix,
+    B::AbstractMatrix,
+    alpha::T,
+    beta::T,
+    side::Symbol,
+    uplo::Symbol,
+) where {T}
     m, n = size(C)
     @inbounds for j in 1:n, i in 1:m
         s = zero(T)
@@ -524,7 +642,8 @@ end
 @inline function _compose_trans(a::Char, b::Char)::Char
     tr_a, cj_a = _trans_pair(a)
     tr_b, cj_b = _trans_pair(b)
-    tr = xor(tr_a, tr_b); cj = xor(cj_a, cj_b)
+    tr = xor(tr_a, tr_b)
+    cj = xor(cj_a, cj_b)
     tr && cj && return 'C'
     tr && return 'T'
     cj && return 'J'
@@ -537,15 +656,18 @@ end
 # asked for a unit diagonal. The LinearAlgebra extension adds methods for its
 # wrappers.
 _tri_expr(A, sel::Symbol) = (A, sel, 'N', false)
-_tri_expr(A::TriangularView, ::Symbol) = _tri_unit(_tri_expr(parent(A), A.upper ? :U : :L), A.unit)
+function _tri_expr(A::TriangularView, ::Symbol)
+    return _tri_unit(_tri_expr(parent(A), A.upper ? :U : :L), A.unit)
+end
 function _tri_expr(A::ConjView, sel::Symbol)
     raw, u, t, un = _tri_expr(parent(A), sel)
     return (raw, u, _compose_trans('J', t), un)
 end
 @inline _tri_unit(r, unit::Bool) = (r[1], r[2], r[3], r[4] | unit)
 
-function _tri_dense(::Type{T}, raw::AbstractMatrix, uplo::Symbol, tr::Char,
-                    unit::Bool) where {T}
+function _tri_dense(
+    ::Type{T}, raw::AbstractMatrix, uplo::Symbol, tr::Char, unit::Bool
+) where {T}
     n = size(raw, 1)
     X = Matrix{T}(undef, n, n)
     @inbounds for j in 1:n, i in 1:n
@@ -570,8 +692,17 @@ function _tri_dense(::Type{T}, raw::AbstractMatrix, uplo::Symbol, tr::Char,
     end
 end
 
-function _trmm_generic!(A::AbstractMatrix, B::AbstractMatrix, m::Int, n::Int,
-                        alpha, side::Symbol, uplo::Symbol, tr::Char, diag::Char)
+function _trmm_generic!(
+    A::AbstractMatrix,
+    B::AbstractMatrix,
+    m::Int,
+    n::Int,
+    alpha,
+    side::Symbol,
+    uplo::Symbol,
+    tr::Char,
+    diag::Char,
+)
     T = eltype(B)
     Tmat = _tri_dense(T, A, uplo, tr, diag == 'U')
     Y = Matrix{T}(undef, m, n)
@@ -592,8 +723,17 @@ function _trmm_generic!(A::AbstractMatrix, B::AbstractMatrix, m::Int, n::Int,
     return B
 end
 
-function _trsm_generic!(A::AbstractMatrix, B::AbstractMatrix, m::Int, n::Int,
-                        alpha, side::Symbol, uplo::Symbol, tr::Char, diag::Char)
+function _trsm_generic!(
+    A::AbstractMatrix,
+    B::AbstractMatrix,
+    m::Int,
+    n::Int,
+    alpha,
+    side::Symbol,
+    uplo::Symbol,
+    tr::Char,
+    diag::Char,
+)
     T = eltype(B)
     Tmat = _tri_dense(T, A, uplo, tr, diag == 'U')
     # Determine whether Tmat is upper or lower triangular.
@@ -729,21 +869,35 @@ end
 # GEMM
 # ---------------------------------------------------------------------------
 
-function _gemm_impl!(C::AbstractMatrix{T}, A::AbstractMatrix, B::AbstractMatrix,
-                     alpha, beta, threads::Integer, ws) where {T}
+function _gemm_impl!(
+    C::AbstractMatrix{T},
+    A::AbstractMatrix,
+    B::AbstractMatrix,
+    alpha,
+    beta,
+    threads::Integer,
+    ws,
+) where {T}
     Base.require_one_based_indexing(C, A, B)
-    eltype(A) === T && eltype(B) === T ||
-        throw(ArgumentError("gemm!: C, A, and B must have the same element type (got $T, $(eltype(A)), $(eltype(B)))"))
+    eltype(A) === T && eltype(B) === T || throw(
+        ArgumentError(
+            "gemm!: C, A, and B must have the same element type (got $T, $(eltype(A)), $(eltype(B)))",
+        ),
+    )
     m, n, k = _validate_gemm_sizes(C, A, B)
     threads >= 1 || throw(ArgumentError("threads must be >= 1"))
     _check_ws_arg(T, ws, threads)
-    a = T(alpha); b = T(beta)
+    a = T(alpha)
+    b = T(beta)
     (m == 0 || n == 0) && return C
-    oc = _output(C); oa = _operand(A); ob = _operand(B)
+    oc = _output(C)
+    oa = _operand(A)
+    ob = _operand(B)
     if oc !== nothing && oa !== nothing && ob !== nothing
         w = _pick_ws(T, ws, oc, threads)
-        _lgemm!(w, oc, oa[1], false, oa[2], ob[1], false, ob[2], a, b,
-                     _ws_threads(w, threads))
+        _lgemm!(
+            w, oc, oa[1], false, oa[2], ob[1], false, ob[2], a, b, _ws_threads(w, threads)
+        )
         return C
     end
     if k == 0 || iszero(a)
@@ -756,22 +910,48 @@ end
 
 # GEMMT: triangle `uplo` of C = alpha*A*B + beta*C (A/B may be transposed or
 # conjugated views; the other triangle of C is not touched).
-function _gemmt_impl!(C::AbstractMatrix{T}, A::AbstractMatrix, B::AbstractMatrix,
-                      alpha, beta, upper::Bool, ws; threads::Integer=_default_threads()) where {T}
+function _gemmt_impl!(
+    C::AbstractMatrix{T},
+    A::AbstractMatrix,
+    B::AbstractMatrix,
+    alpha,
+    beta,
+    upper::Bool,
+    ws;
+    threads::Integer=_default_threads(),
+) where {T}
     Base.require_one_based_indexing(C, A, B)
-    eltype(A) === T && eltype(B) === T ||
-        throw(ArgumentError("gemmt!: C, A, and B must have the same element type (got $T, $(eltype(A)), $(eltype(B)))"))
+    eltype(A) === T && eltype(B) === T || throw(
+        ArgumentError(
+            "gemmt!: C, A, and B must have the same element type (got $T, $(eltype(A)), $(eltype(B)))",
+        ),
+    )
     m, n, k = _validate_gemm_sizes(C, A, B)
     m == n || throw(DimensionMismatch("gemmt!: C must be square, got $(size(C))"))
     threads >= 1 || throw(ArgumentError("threads must be >= 1"))
     _check_ws_arg(T, ws, threads)
-    a = T(alpha); b = T(beta)
+    a = T(alpha)
+    b = T(beta)
     n == 0 && return C
-    oc = _output(C); oa = _operand(A); ob = _operand(B)
+    oc = _output(C)
+    oa = _operand(A)
+    ob = _operand(B)
     if oc !== nothing && oa !== nothing && ob !== nothing
         w = _pick_ws(T, ws, oc, threads)
-        _lgemmt!(w, oc, upper, oa[1], false, oa[2], ob[1], false, ob[2], a, b,
-                 _ws_threads(w, threads))
+        _lgemmt!(
+            w,
+            oc,
+            upper,
+            oa[1],
+            false,
+            oa[2],
+            ob[1],
+            false,
+            ob[2],
+            a,
+            b,
+            _ws_threads(w, threads),
+        )
         return C
     end
     @inbounds for j in 1:n, i in (upper ? (1:j) : (j:n))
@@ -792,8 +972,16 @@ triangle of `C` is not referenced. `A`/`B` may be transposed or conjugated
 views (`transpose`, `conjview`, `adjoint`); layout matrices of either family,
 `Matrix` and strided views all run on the kernels.
 """
-function gemmt!(C::AbstractMatrix, A::AbstractMatrix, B::AbstractMatrix, alpha::Number=true,
-                beta::Number=false; uplo=:U, threads::Integer=_default_threads(), ws=nothing)
+function gemmt!(
+    C::AbstractMatrix,
+    A::AbstractMatrix,
+    B::AbstractMatrix,
+    alpha::Number=true,
+    beta::Number=false;
+    uplo=:U,
+    threads::Integer=_default_threads(),
+    ws=nothing,
+)
     return _gemmt_impl!(C, A, B, alpha, beta, _parse_uplo(uplo) === :U, ws; threads=threads)
 end
 
@@ -801,22 +989,45 @@ end
 # SYRK / HERK / SYR2K / HER2K
 # ---------------------------------------------------------------------------
 
-function _syrk_impl!(C::AbstractMatrix{T}, A::AbstractMatrix, alpha, beta,
-                     uplo, trans, threads::Integer, ws) where {T}
+function _syrk_impl!(
+    C::AbstractMatrix{T}, A::AbstractMatrix, alpha, beta, uplo, trans, threads::Integer, ws
+) where {T}
     Base.require_one_based_indexing(C, A)
-    eltype(A) === T || throw(ArgumentError("syrk!: C and A must have the same element type (got $T, $(eltype(A)))"))
-    u = _parse_uplo(uplo); tr = _parse_trans(trans)
-    tr == 'C' && throw(ArgumentError("syrk!: trans must be :N or :T (use herk! for Hermitian updates)"))
+    eltype(A) === T || throw(
+        ArgumentError(
+            "syrk!: C and A must have the same element type (got $T, $(eltype(A)))"
+        ),
+    )
+    u = _parse_uplo(uplo)
+    tr = _parse_trans(trans)
+    tr == 'C' && throw(
+        ArgumentError("syrk!: trans must be :N or :T (use herk! for Hermitian updates)")
+    )
     n, k = _validate_rankk(C, A, tr)
     threads >= 1 || throw(ArgumentError("threads must be >= 1"))
     _check_ws_arg(T, ws, threads)
-    a = T(alpha); b = T(beta)
+    a = T(alpha)
+    b = T(beta)
     n == 0 && return C
-    oc = _output(C); oa = _operand(A)
+    oc = _output(C)
+    oa = _operand(A)
     if oc !== nothing && oa !== nothing
         w = _pick_ws(T, ws, oc, threads)
-        _lrankk!(w, oc, u === :U, false, oa[1], tr == 'T', oa[2],
-                      nothing, false, false, a, b, _ws_threads(w, threads))
+        _lrankk!(
+            w,
+            oc,
+            u === :U,
+            false,
+            oa[1],
+            tr == 'T',
+            oa[2],
+            nothing,
+            false,
+            false,
+            a,
+            b,
+            _ws_threads(w, threads),
+        )
         return C
     end
     if k == 0 || iszero(a)
@@ -827,24 +1038,46 @@ function _syrk_impl!(C::AbstractMatrix{T}, A::AbstractMatrix, alpha, beta,
     return C
 end
 
-function _herk_impl!(C::AbstractMatrix{T}, A::AbstractMatrix, alpha, beta,
-                     uplo, trans, threads::Integer, ws) where {T}
+function _herk_impl!(
+    C::AbstractMatrix{T}, A::AbstractMatrix, alpha, beta, uplo, trans, threads::Integer, ws
+) where {T}
     Base.require_one_based_indexing(C, A)
-    eltype(A) === T || throw(ArgumentError("herk!: C and A must have the same element type (got $T, $(eltype(A)))"))
-    u = _parse_uplo(uplo); trc = _parse_trans(trans)
+    eltype(A) === T || throw(
+        ArgumentError(
+            "herk!: C and A must have the same element type (got $T, $(eltype(A)))"
+        ),
+    )
+    u = _parse_uplo(uplo)
+    trc = _parse_trans(trans)
     tr = trc == 'N' ? 'N' : 'C'
     n, k = _validate_rankk(C, A, tr)
     threads >= 1 || throw(ArgumentError("threads must be >= 1"))
     _check_ws_arg(T, ws, threads)
-    ar = convert(real(T), alpha); br = convert(real(T), beta)
-    a = T(ar); b = T(br)
+    ar = convert(real(T), alpha)
+    br = convert(real(T), beta)
+    a = T(ar)
+    b = T(br)
     n == 0 && return C
-    oc = _output(C); oa = _operand(A)
+    oc = _output(C)
+    oa = _operand(A)
     if oc !== nothing && oa !== nothing
         t = tr == 'C'
         w = _pick_ws(T, ws, oc, threads)
-        _lrankk!(w, oc, u === :U, true, oa[1], t, xor(oa[2], t),
-                      nothing, false, false, a, b, _ws_threads(w, threads))
+        _lrankk!(
+            w,
+            oc,
+            u === :U,
+            true,
+            oa[1],
+            t,
+            xor(oa[2], t),
+            nothing,
+            false,
+            false,
+            a,
+            b,
+            _ws_threads(w, threads),
+        )
         return C
     end
     if k == 0 || iszero(ar)
@@ -855,25 +1088,53 @@ function _herk_impl!(C::AbstractMatrix{T}, A::AbstractMatrix, alpha, beta,
     return C
 end
 
-function _syr2k_impl!(C::AbstractMatrix{T}, A::AbstractMatrix, B::AbstractMatrix,
-                      alpha, beta, uplo, trans, threads::Integer, ws) where {T}
+function _syr2k_impl!(
+    C::AbstractMatrix{T},
+    A::AbstractMatrix,
+    B::AbstractMatrix,
+    alpha,
+    beta,
+    uplo,
+    trans,
+    threads::Integer,
+    ws,
+) where {T}
     Base.require_one_based_indexing(C, A, B)
     eltype(A) === T && eltype(B) === T ||
         throw(ArgumentError("syr2k!: C, A, B must have the same element type"))
-    u = _parse_uplo(uplo); tr = _parse_trans(trans)
+    u = _parse_uplo(uplo)
+    tr = _parse_trans(trans)
     tr == 'C' && throw(ArgumentError("syr2k!: trans must be :N or :T"))
     n, k = _validate_rankk(C, A, tr)
-    size(B) == size(A) || throw(DimensionMismatch("syr2k!: A is $(size(A)), B is $(size(B)); sizes must match"))
+    size(B) == size(A) || throw(
+        DimensionMismatch("syr2k!: A is $(size(A)), B is $(size(B)); sizes must match")
+    )
     threads >= 1 || throw(ArgumentError("threads must be >= 1"))
     _check_ws_arg(T, ws, threads)
-    a = T(alpha); b = T(beta)
+    a = T(alpha)
+    b = T(beta)
     n == 0 && return C
-    oc = _output(C); oa = _operand(A); ob = _operand(B)
+    oc = _output(C)
+    oa = _operand(A)
+    ob = _operand(B)
     if oc !== nothing && oa !== nothing && ob !== nothing
         t = tr == 'T'
         w = _pick_ws(T, ws, oc, threads)
-        _lrankk!(w, oc, u === :U, false, oa[1], t, oa[2], ob[1], t, ob[2],
-                      a, b, _ws_threads(w, threads))
+        _lrankk!(
+            w,
+            oc,
+            u === :U,
+            false,
+            oa[1],
+            t,
+            oa[2],
+            ob[1],
+            t,
+            ob[2],
+            a,
+            b,
+            _ws_threads(w, threads),
+        )
         return C
     end
     if k == 0 || iszero(a)
@@ -884,25 +1145,53 @@ function _syr2k_impl!(C::AbstractMatrix{T}, A::AbstractMatrix, B::AbstractMatrix
     return C
 end
 
-function _her2k_impl!(C::AbstractMatrix{T}, A::AbstractMatrix, B::AbstractMatrix,
-                      alpha, beta, uplo, trans, threads::Integer, ws) where {T}
+function _her2k_impl!(
+    C::AbstractMatrix{T},
+    A::AbstractMatrix,
+    B::AbstractMatrix,
+    alpha,
+    beta,
+    uplo,
+    trans,
+    threads::Integer,
+    ws,
+) where {T}
     Base.require_one_based_indexing(C, A, B)
     eltype(A) === T && eltype(B) === T ||
         throw(ArgumentError("her2k!: C, A, B must have the same element type"))
-    u = _parse_uplo(uplo); trc = _parse_trans(trans)
+    u = _parse_uplo(uplo)
+    trc = _parse_trans(trans)
     tr = trc == 'N' ? 'N' : 'C'
     n, k = _validate_rankk(C, A, tr)
-    size(B) == size(A) || throw(DimensionMismatch("her2k!: A is $(size(A)), B is $(size(B)); sizes must match"))
+    size(B) == size(A) || throw(
+        DimensionMismatch("her2k!: A is $(size(A)), B is $(size(B)); sizes must match")
+    )
     threads >= 1 || throw(ArgumentError("threads must be >= 1"))
     _check_ws_arg(T, ws, threads)
-    a = T(alpha); br = convert(real(T), beta)
+    a = T(alpha)
+    br = convert(real(T), beta)
     n == 0 && return C
-    oc = _output(C); oa = _operand(A); ob = _operand(B)
+    oc = _output(C)
+    oa = _operand(A)
+    ob = _operand(B)
     if oc !== nothing && oa !== nothing && ob !== nothing
         t = tr == 'C'
         w = _pick_ws(T, ws, oc, threads)
-        _lrankk!(w, oc, u === :U, true, oa[1], t, xor(oa[2], t),
-                      ob[1], t, xor(ob[2], t), a, T(br), _ws_threads(w, threads))
+        _lrankk!(
+            w,
+            oc,
+            u === :U,
+            true,
+            oa[1],
+            t,
+            xor(oa[2], t),
+            ob[1],
+            t,
+            xor(ob[2], t),
+            a,
+            T(br),
+            _ws_threads(w, threads),
+        )
         return C
     end
     if k == 0 || iszero(a)
@@ -917,13 +1206,24 @@ end
 # SYMM / HEMM
 # ---------------------------------------------------------------------------
 
-function _symm_impl!(herm::Bool, C::AbstractMatrix{T}, A::AbstractMatrix, B::AbstractMatrix,
-                     alpha, beta, side, uplo, threads::Integer, ws) where {T}
+function _symm_impl!(
+    herm::Bool,
+    C::AbstractMatrix{T},
+    A::AbstractMatrix,
+    B::AbstractMatrix,
+    alpha,
+    beta,
+    side,
+    uplo,
+    threads::Integer,
+    ws,
+) where {T}
     Base.require_one_based_indexing(C, A, B)
     name = herm ? "hemm!" : "symm!"
     eltype(A) === T && eltype(B) === T ||
         throw(ArgumentError("$name: C, A, B must have the same element type"))
-    sd = _parse_side(side); u = _parse_uplo(uplo)
+    sd = _parse_side(side)
+    u = _parse_uplo(uplo)
     m, n = size(C)
     size(B) == (m, n) ||
         throw(DimensionMismatch("$name: B must have size $(m)×$(n), got $(size(B))"))
@@ -932,13 +1232,29 @@ function _symm_impl!(herm::Bool, C::AbstractMatrix{T}, A::AbstractMatrix, B::Abs
         throw(DimensionMismatch("$name: A must be $(ad)×$(ad), got $(size(A))"))
     threads >= 1 || throw(ArgumentError("threads must be >= 1"))
     _check_ws_arg(T, ws, threads)
-    a = T(alpha); b = T(beta)
+    a = T(alpha)
+    b = T(beta)
     (m == 0 || n == 0) && return C
-    oc = _output(C); oa = _operand(A); ob = _operand(B)
+    oc = _output(C)
+    oa = _operand(A)
+    ob = _operand(B)
     if oc !== nothing && oa !== nothing && ob !== nothing
         w = _pick_ws(T, ws, oc, threads)
-        _lsymm!(w, oc, oa[1], oa[2], ob[1], false, ob[2], a, b, sd === :L,
-                     u === :U, herm, _ws_threads(w, threads))
+        _lsymm!(
+            w,
+            oc,
+            oa[1],
+            oa[2],
+            ob[1],
+            false,
+            ob[2],
+            a,
+            b,
+            sd === :L,
+            u === :U,
+            herm,
+            _ws_threads(w, threads),
+        )
         return C
     end
     if iszero(a)
@@ -955,14 +1271,27 @@ end
 
 @inline _flip_uplo(u::Symbol) = u === :L ? :U : :L
 
-function _tri_impl!(is_trmm::Bool, A::AbstractMatrix, B::AbstractMatrix, alpha,
-                    side, uplo, transa, diag, threads::Integer, ws)
+function _tri_impl!(
+    is_trmm::Bool,
+    A::AbstractMatrix,
+    B::AbstractMatrix,
+    alpha,
+    side,
+    uplo,
+    transa,
+    diag,
+    threads::Integer,
+    ws,
+)
     Base.require_one_based_indexing(A, B)
     name = is_trmm ? "trmm!" : "trsm!"
     T = eltype(B)
-    eltype(A) === T || throw(ArgumentError("$name: A and B must have the same element type"))
-    sd = _parse_side(side); u = _parse_uplo(uplo)
-    tra = _parse_trans(transa); dg = _parse_diag(diag)
+    eltype(A) === T ||
+        throw(ArgumentError("$name: A and B must have the same element type"))
+    sd = _parse_side(side)
+    u = _parse_uplo(uplo)
+    tra = _parse_trans(transa)
+    dg = _parse_diag(diag)
     m, n = size(B)
     ad = sd === :L ? m : n
     size(A) == (ad, ad) ||
@@ -976,12 +1305,24 @@ function _tri_impl!(is_trmm::Bool, A::AbstractMatrix, B::AbstractMatrix, alpha,
     size(raw) == (ad, ad) ||
         throw(DimensionMismatch("$name: A must be $(ad)×$(ad), got $(size(raw))"))
     tr = _compose_trans(tra, tr_wrapped)
-    ox = _output(B); oa = _operand(raw)
+    ox = _output(B)
+    oa = _operand(raw)
     if ox !== nothing && oa !== nothing
         t, c = _trans_pair(tr)
         w = _pick_ws(T, ws, ox, threads)
-        _ltri!(w, oa[1], ox, a, sd === :L, uplo_stored === :U, t,
-                    xor(c, oa[2]), dg == 'U', _ws_threads(w, threads), is_trmm)
+        _ltri!(
+            w,
+            oa[1],
+            ox,
+            a,
+            sd === :L,
+            uplo_stored === :U,
+            t,
+            xor(c, oa[2]),
+            dg == 'U',
+            _ws_threads(w, threads),
+            is_trmm,
+        )
         return B
     end
     if iszero(a)
@@ -995,142 +1336,356 @@ function _tri_impl!(is_trmm::Bool, A::AbstractMatrix, B::AbstractMatrix, alpha,
     end
     return B
 end
-_trmm_impl!(A, B, alpha, side, uplo, transa, diag, threads, ws) =
-    _tri_impl!(true, A, B, alpha, side, uplo, transa, diag, threads, ws)
-_trsm_impl!(A, B, alpha, side, uplo, transa, diag, threads, ws) =
-    _tri_impl!(false, A, B, alpha, side, uplo, transa, diag, threads, ws)
+function _trmm_impl!(A, B, alpha, side, uplo, transa, diag, threads, ws)
+    return _tri_impl!(true, A, B, alpha, side, uplo, transa, diag, threads, ws)
+end
+function _trsm_impl!(A, B, alpha, side, uplo, transa, diag, threads, ws)
+    return _tri_impl!(false, A, B, alpha, side, uplo, transa, diag, threads, ws)
+end
 
 # ---------------------------------------------------------------------------
 # Public mutating functions
 # ---------------------------------------------------------------------------
 
-function gemm!(C::AbstractMatrix, A::AbstractMatrix, B::AbstractMatrix;
-               alpha=one(eltype(C)), beta=zero(eltype(C)), threads::Integer=_default_threads(), ws=nothing)
+function gemm!(
+    C::AbstractMatrix,
+    A::AbstractMatrix,
+    B::AbstractMatrix;
+    alpha=one(eltype(C)),
+    beta=zero(eltype(C)),
+    threads::Integer=_default_threads(),
+    ws=nothing,
+)
     return _gemm_impl!(C, A, B, alpha, beta, threads, ws)
 end
-function gemm!(C::AbstractMatrix, A::AbstractMatrix, B::AbstractMatrix, alpha::Number;
-               beta=zero(eltype(C)), threads::Integer=_default_threads(), ws=nothing)
+function gemm!(
+    C::AbstractMatrix,
+    A::AbstractMatrix,
+    B::AbstractMatrix,
+    alpha::Number;
+    beta=zero(eltype(C)),
+    threads::Integer=_default_threads(),
+    ws=nothing,
+)
     return _gemm_impl!(C, A, B, alpha, beta, threads, ws)
 end
-function gemm!(C::AbstractMatrix, A::AbstractMatrix, B::AbstractMatrix, alpha::Number, beta::Number;
-               threads::Integer=_default_threads(), ws=nothing)
+function gemm!(
+    C::AbstractMatrix,
+    A::AbstractMatrix,
+    B::AbstractMatrix,
+    alpha::Number,
+    beta::Number;
+    threads::Integer=_default_threads(),
+    ws=nothing,
+)
     return _gemm_impl!(C, A, B, alpha, beta, threads, ws)
 end
-function gemm(A::AbstractMatrix, B::AbstractMatrix;
-              alpha=one(promote_type(eltype(A), eltype(B))),
-              threads::Integer=_default_threads(), ws=nothing)
+function gemm(
+    A::AbstractMatrix,
+    B::AbstractMatrix;
+    alpha=one(promote_type(eltype(A), eltype(B))),
+    threads::Integer=_default_threads(),
+    ws=nothing,
+)
     T = promote_type(eltype(A), eltype(B))
     A2 = eltype(A) === T ? A : Matrix{T}(A)
     B2 = eltype(B) === T ? B : Matrix{T}(B)
-    C = zeros(T, size(A, 1), size(B, 2))
+    C = _zeros_matrix(T, size(A, 1), size(B, 2))
     _gemm_impl!(C, A2, B2, alpha, zero(T), threads, ws)
     return C
 end
-function gemm(A::AbstractMatrix, B::AbstractMatrix, alpha::Number;
-              threads::Integer=_default_threads(), ws=nothing)
+function gemm(
+    A::AbstractMatrix,
+    B::AbstractMatrix,
+    alpha::Number;
+    threads::Integer=_default_threads(),
+    ws=nothing,
+)
     T = promote_type(eltype(A), eltype(B))
     A2 = eltype(A) === T ? A : Matrix{T}(A)
     B2 = eltype(B) === T ? B : Matrix{T}(B)
-    C = zeros(T, size(A, 1), size(B, 2))
+    C = _zeros_matrix(T, size(A, 1), size(B, 2))
     _gemm_impl!(C, A2, B2, alpha, zero(T), threads, ws)
     return C
 end
-function syrk!(C::AbstractMatrix, A::AbstractMatrix;
-               uplo=:L, trans=:N, alpha=one(eltype(C)), beta=zero(eltype(C)),
-               threads::Integer=_default_threads(), ws=nothing)
+function syrk!(
+    C::AbstractMatrix,
+    A::AbstractMatrix;
+    uplo=:L,
+    trans=:N,
+    alpha=one(eltype(C)),
+    beta=zero(eltype(C)),
+    threads::Integer=_default_threads(),
+    ws=nothing,
+)
     return _syrk_impl!(C, A, alpha, beta, uplo, trans, threads, ws)
 end
-function syrk!(C::AbstractMatrix, A::AbstractMatrix, alpha::Number;
-               uplo=:L, trans=:N, beta=zero(eltype(C)), threads::Integer=_default_threads(), ws=nothing)
+function syrk!(
+    C::AbstractMatrix,
+    A::AbstractMatrix,
+    alpha::Number;
+    uplo=:L,
+    trans=:N,
+    beta=zero(eltype(C)),
+    threads::Integer=_default_threads(),
+    ws=nothing,
+)
     return _syrk_impl!(C, A, alpha, beta, uplo, trans, threads, ws)
 end
-function syrk!(C::AbstractMatrix, A::AbstractMatrix, alpha::Number, beta::Number;
-               uplo=:L, trans=:N, threads::Integer=_default_threads(), ws=nothing)
+function syrk!(
+    C::AbstractMatrix,
+    A::AbstractMatrix,
+    alpha::Number,
+    beta::Number;
+    uplo=:L,
+    trans=:N,
+    threads::Integer=_default_threads(),
+    ws=nothing,
+)
     return _syrk_impl!(C, A, alpha, beta, uplo, trans, threads, ws)
 end
-function herk!(C::AbstractMatrix, A::AbstractMatrix;
-               uplo=:L, trans=:N, alpha=one(real(eltype(C))), beta=zero(real(eltype(C))),
-               threads::Integer=_default_threads(), ws=nothing)
+function herk!(
+    C::AbstractMatrix,
+    A::AbstractMatrix;
+    uplo=:L,
+    trans=:N,
+    alpha=one(real(eltype(C))),
+    beta=zero(real(eltype(C))),
+    threads::Integer=_default_threads(),
+    ws=nothing,
+)
     return _herk_impl!(C, A, alpha, beta, uplo, trans, threads, ws)
 end
-function herk!(C::AbstractMatrix, A::AbstractMatrix, alpha::Number;
-               uplo=:L, trans=:N, beta=zero(real(eltype(C))), threads::Integer=_default_threads(), ws=nothing)
+function herk!(
+    C::AbstractMatrix,
+    A::AbstractMatrix,
+    alpha::Number;
+    uplo=:L,
+    trans=:N,
+    beta=zero(real(eltype(C))),
+    threads::Integer=_default_threads(),
+    ws=nothing,
+)
     return _herk_impl!(C, A, alpha, beta, uplo, trans, threads, ws)
 end
-function herk!(C::AbstractMatrix, A::AbstractMatrix, alpha::Number, beta::Number;
-               uplo=:L, trans=:N, threads::Integer=_default_threads(), ws=nothing)
+function herk!(
+    C::AbstractMatrix,
+    A::AbstractMatrix,
+    alpha::Number,
+    beta::Number;
+    uplo=:L,
+    trans=:N,
+    threads::Integer=_default_threads(),
+    ws=nothing,
+)
     return _herk_impl!(C, A, alpha, beta, uplo, trans, threads, ws)
 end
-function syr2k!(C::AbstractMatrix, A::AbstractMatrix, B::AbstractMatrix;
-                uplo=:L, trans=:N, alpha=one(eltype(C)), beta=zero(eltype(C)),
-                threads::Integer=_default_threads(), ws=nothing)
+function syr2k!(
+    C::AbstractMatrix,
+    A::AbstractMatrix,
+    B::AbstractMatrix;
+    uplo=:L,
+    trans=:N,
+    alpha=one(eltype(C)),
+    beta=zero(eltype(C)),
+    threads::Integer=_default_threads(),
+    ws=nothing,
+)
     return _syr2k_impl!(C, A, B, alpha, beta, uplo, trans, threads, ws)
 end
-function syr2k!(C::AbstractMatrix, A::AbstractMatrix, B::AbstractMatrix, alpha::Number;
-                uplo=:L, trans=:N, beta=zero(eltype(C)), threads::Integer=_default_threads(), ws=nothing)
+function syr2k!(
+    C::AbstractMatrix,
+    A::AbstractMatrix,
+    B::AbstractMatrix,
+    alpha::Number;
+    uplo=:L,
+    trans=:N,
+    beta=zero(eltype(C)),
+    threads::Integer=_default_threads(),
+    ws=nothing,
+)
     return _syr2k_impl!(C, A, B, alpha, beta, uplo, trans, threads, ws)
 end
-function syr2k!(C::AbstractMatrix, A::AbstractMatrix, B::AbstractMatrix, alpha::Number, beta::Number;
-                uplo=:L, trans=:N, threads::Integer=_default_threads(), ws=nothing)
+function syr2k!(
+    C::AbstractMatrix,
+    A::AbstractMatrix,
+    B::AbstractMatrix,
+    alpha::Number,
+    beta::Number;
+    uplo=:L,
+    trans=:N,
+    threads::Integer=_default_threads(),
+    ws=nothing,
+)
     return _syr2k_impl!(C, A, B, alpha, beta, uplo, trans, threads, ws)
 end
-function her2k!(C::AbstractMatrix, A::AbstractMatrix, B::AbstractMatrix;
-                uplo=:L, trans=:N, alpha=one(eltype(C)), beta=zero(real(eltype(C))),
-                threads::Integer=_default_threads(), ws=nothing)
+function her2k!(
+    C::AbstractMatrix,
+    A::AbstractMatrix,
+    B::AbstractMatrix;
+    uplo=:L,
+    trans=:N,
+    alpha=one(eltype(C)),
+    beta=zero(real(eltype(C))),
+    threads::Integer=_default_threads(),
+    ws=nothing,
+)
     return _her2k_impl!(C, A, B, alpha, beta, uplo, trans, threads, ws)
 end
-function her2k!(C::AbstractMatrix, A::AbstractMatrix, B::AbstractMatrix, alpha::Number;
-                uplo=:L, trans=:N, beta=zero(real(eltype(C))), threads::Integer=_default_threads(), ws=nothing)
+function her2k!(
+    C::AbstractMatrix,
+    A::AbstractMatrix,
+    B::AbstractMatrix,
+    alpha::Number;
+    uplo=:L,
+    trans=:N,
+    beta=zero(real(eltype(C))),
+    threads::Integer=_default_threads(),
+    ws=nothing,
+)
     return _her2k_impl!(C, A, B, alpha, beta, uplo, trans, threads, ws)
 end
-function her2k!(C::AbstractMatrix, A::AbstractMatrix, B::AbstractMatrix, alpha::Number, beta::Number;
-                uplo=:L, trans=:N, threads::Integer=_default_threads(), ws=nothing)
+function her2k!(
+    C::AbstractMatrix,
+    A::AbstractMatrix,
+    B::AbstractMatrix,
+    alpha::Number,
+    beta::Number;
+    uplo=:L,
+    trans=:N,
+    threads::Integer=_default_threads(),
+    ws=nothing,
+)
     return _her2k_impl!(C, A, B, alpha, beta, uplo, trans, threads, ws)
 end
-function symm!(C::AbstractMatrix, A::AbstractMatrix, B::AbstractMatrix;
-               side=:L, uplo=:L, alpha=one(eltype(C)), beta=zero(eltype(C)),
-               threads::Integer=_default_threads(), ws=nothing)
+function symm!(
+    C::AbstractMatrix,
+    A::AbstractMatrix,
+    B::AbstractMatrix;
+    side=:L,
+    uplo=:L,
+    alpha=one(eltype(C)),
+    beta=zero(eltype(C)),
+    threads::Integer=_default_threads(),
+    ws=nothing,
+)
     return _symm_impl!(false, C, A, B, alpha, beta, side, uplo, threads, ws)
 end
-function symm!(C::AbstractMatrix, A::AbstractMatrix, B::AbstractMatrix, alpha::Number;
-               side=:L, uplo=:L, beta=zero(eltype(C)), threads::Integer=_default_threads(), ws=nothing)
+function symm!(
+    C::AbstractMatrix,
+    A::AbstractMatrix,
+    B::AbstractMatrix,
+    alpha::Number;
+    side=:L,
+    uplo=:L,
+    beta=zero(eltype(C)),
+    threads::Integer=_default_threads(),
+    ws=nothing,
+)
     return _symm_impl!(false, C, A, B, alpha, beta, side, uplo, threads, ws)
 end
-function symm!(C::AbstractMatrix, A::AbstractMatrix, B::AbstractMatrix, alpha::Number, beta::Number;
-               side=:L, uplo=:L, threads::Integer=_default_threads(), ws=nothing)
+function symm!(
+    C::AbstractMatrix,
+    A::AbstractMatrix,
+    B::AbstractMatrix,
+    alpha::Number,
+    beta::Number;
+    side=:L,
+    uplo=:L,
+    threads::Integer=_default_threads(),
+    ws=nothing,
+)
     return _symm_impl!(false, C, A, B, alpha, beta, side, uplo, threads, ws)
 end
-function hemm!(C::AbstractMatrix, A::AbstractMatrix, B::AbstractMatrix;
-               side=:L, uplo=:L, alpha=one(eltype(C)), beta=zero(eltype(C)),
-               threads::Integer=_default_threads(), ws=nothing)
+function hemm!(
+    C::AbstractMatrix,
+    A::AbstractMatrix,
+    B::AbstractMatrix;
+    side=:L,
+    uplo=:L,
+    alpha=one(eltype(C)),
+    beta=zero(eltype(C)),
+    threads::Integer=_default_threads(),
+    ws=nothing,
+)
     return _symm_impl!(true, C, A, B, alpha, beta, side, uplo, threads, ws)
 end
-function hemm!(C::AbstractMatrix, A::AbstractMatrix, B::AbstractMatrix, alpha::Number;
-               side=:L, uplo=:L, beta=zero(eltype(C)), threads::Integer=_default_threads(), ws=nothing)
+function hemm!(
+    C::AbstractMatrix,
+    A::AbstractMatrix,
+    B::AbstractMatrix,
+    alpha::Number;
+    side=:L,
+    uplo=:L,
+    beta=zero(eltype(C)),
+    threads::Integer=_default_threads(),
+    ws=nothing,
+)
     return _symm_impl!(true, C, A, B, alpha, beta, side, uplo, threads, ws)
 end
-function hemm!(C::AbstractMatrix, A::AbstractMatrix, B::AbstractMatrix, alpha::Number, beta::Number;
-               side=:L, uplo=:L, threads::Integer=_default_threads(), ws=nothing)
+function hemm!(
+    C::AbstractMatrix,
+    A::AbstractMatrix,
+    B::AbstractMatrix,
+    alpha::Number,
+    beta::Number;
+    side=:L,
+    uplo=:L,
+    threads::Integer=_default_threads(),
+    ws=nothing,
+)
     return _symm_impl!(true, C, A, B, alpha, beta, side, uplo, threads, ws)
 end
-function trmm!(A::AbstractMatrix, B::AbstractMatrix;
-               side=:L, uplo=:L, transa=:N, diag=:N, alpha=one(eltype(B)),
-               threads::Integer=_default_threads(), ws=nothing)
+function trmm!(
+    A::AbstractMatrix,
+    B::AbstractMatrix;
+    side=:L,
+    uplo=:L,
+    transa=:N,
+    diag=:N,
+    alpha=one(eltype(B)),
+    threads::Integer=_default_threads(),
+    ws=nothing,
+)
     return _trmm_impl!(A, B, alpha, side, uplo, transa, diag, threads, ws)
 end
-function trmm!(A::AbstractMatrix, B::AbstractMatrix, alpha::Number;
-               side=:L, uplo=:L, transa=:N, diag=:N,
-               threads::Integer=_default_threads(), ws=nothing)
+function trmm!(
+    A::AbstractMatrix,
+    B::AbstractMatrix,
+    alpha::Number;
+    side=:L,
+    uplo=:L,
+    transa=:N,
+    diag=:N,
+    threads::Integer=_default_threads(),
+    ws=nothing,
+)
     return _trmm_impl!(A, B, alpha, side, uplo, transa, diag, threads, ws)
 end
-function trsm!(A::AbstractMatrix, B::AbstractMatrix;
-               side=:L, uplo=:L, transa=:N, diag=:N, alpha=one(eltype(B)),
-               threads::Integer=_default_threads(), ws=nothing)
+function trsm!(
+    A::AbstractMatrix,
+    B::AbstractMatrix;
+    side=:L,
+    uplo=:L,
+    transa=:N,
+    diag=:N,
+    alpha=one(eltype(B)),
+    threads::Integer=_default_threads(),
+    ws=nothing,
+)
     return _trsm_impl!(A, B, alpha, side, uplo, transa, diag, threads, ws)
 end
-function trsm!(A::AbstractMatrix, B::AbstractMatrix, alpha::Number;
-               side=:L, uplo=:L, transa=:N, diag=:N,
-               threads::Integer=_default_threads(), ws=nothing)
+function trsm!(
+    A::AbstractMatrix,
+    B::AbstractMatrix,
+    alpha::Number;
+    side=:L,
+    uplo=:L,
+    transa=:N,
+    diag=:N,
+    threads::Integer=_default_threads(),
+    ws=nothing,
+)
     return _trsm_impl!(A, B, alpha, side, uplo, transa, diag, threads, ws)
 end
 
@@ -1138,73 +1693,124 @@ end
 # Non-mutating convenience wrappers
 # ---------------------------------------------------------------------------
 
-function syrk(A::AbstractMatrix, alpha=one(eltype(A));
-              uplo=:L, trans=:N, threads::Integer=_default_threads(), ws=nothing)
+function syrk(
+    A::AbstractMatrix,
+    alpha=one(eltype(A));
+    uplo=:L,
+    trans=:N,
+    threads::Integer=_default_threads(),
+    ws=nothing,
+)
     T = eltype(A)
-    u = _parse_uplo(uplo); tr = _parse_trans(trans)
+    u = _parse_uplo(uplo)
+    tr = _parse_trans(trans)
     n = tr == 'N' ? size(A, 1) : size(A, 2)
-    C = zeros(T, n, n)
+    C = _zeros_matrix(T, n, n)
     syrk!(C, A, T(alpha), zero(T); uplo=u, trans=tr, threads=threads, ws=ws)
     _mirror_tri!(C, u, false)
     return C
 end
-function herk(A::AbstractMatrix, alpha=one(real(eltype(A)));
-              uplo=:L, trans=:N, threads::Integer=_default_threads(), ws=nothing)
+function herk(
+    A::AbstractMatrix,
+    alpha=one(real(eltype(A)));
+    uplo=:L,
+    trans=:N,
+    threads::Integer=_default_threads(),
+    ws=nothing,
+)
     T = eltype(A)
-    u = _parse_uplo(uplo); trc = _parse_trans(trans)
+    u = _parse_uplo(uplo)
+    trc = _parse_trans(trans)
     tr = trc == 'N' ? 'N' : 'C'
     n = tr == 'N' ? size(A, 1) : size(A, 2)
-    C = zeros(T, n, n)
-    herk!(C, A, convert(real(T), alpha), zero(real(T)); uplo=u, trans=trans, threads=threads, ws=ws)
+    C = _zeros_matrix(T, n, n)
+    herk!(
+        C,
+        A,
+        convert(real(T), alpha),
+        zero(real(T));
+        uplo=u,
+        trans=trans,
+        threads=threads,
+        ws=ws,
+    )
     _mirror_tri!(C, u, true)
     return C
 end
-function syr2k(A::AbstractMatrix, B::AbstractMatrix, alpha=one(eltype(A));
-               uplo=:L, trans=:N, threads::Integer=_default_threads(), ws=nothing)
+function syr2k(
+    A::AbstractMatrix,
+    B::AbstractMatrix,
+    alpha=one(eltype(A));
+    uplo=:L,
+    trans=:N,
+    threads::Integer=_default_threads(),
+    ws=nothing,
+)
     T = eltype(A)
-    u = _parse_uplo(uplo); tr = _parse_trans(trans)
+    u = _parse_uplo(uplo)
+    tr = _parse_trans(trans)
     n = tr == 'N' ? size(A, 1) : size(A, 2)
-    C = zeros(T, n, n)
+    C = _zeros_matrix(T, n, n)
     syr2k!(C, A, B, T(alpha), zero(T); uplo=u, trans=tr, threads=threads, ws=ws)
     _mirror_tri!(C, u, false)
     return C
 end
-function her2k(A::AbstractMatrix, B::AbstractMatrix, alpha=one(eltype(A));
-               uplo=:L, trans=:N, threads::Integer=_default_threads(), ws=nothing)
+function her2k(
+    A::AbstractMatrix,
+    B::AbstractMatrix,
+    alpha=one(eltype(A));
+    uplo=:L,
+    trans=:N,
+    threads::Integer=_default_threads(),
+    ws=nothing,
+)
     T = eltype(A)
-    u = _parse_uplo(uplo); trc = _parse_trans(trans)
+    u = _parse_uplo(uplo)
+    trc = _parse_trans(trans)
     tr = trc == 'N' ? 'N' : 'C'
     n = tr == 'N' ? size(A, 1) : size(A, 2)
-    C = zeros(T, n, n)
+    C = _zeros_matrix(T, n, n)
     her2k!(C, A, B, T(alpha), zero(real(T)); uplo=u, trans=trans, threads=threads, ws=ws)
     _mirror_tri!(C, u, true)
     return C
 end
-function symm(A::AbstractMatrix, B::AbstractMatrix, alpha=one(eltype(B));
-              side=:L, uplo=:L, threads::Integer=_default_threads(), ws=nothing)
+function symm(
+    A::AbstractMatrix,
+    B::AbstractMatrix,
+    alpha=one(eltype(B));
+    side=:L,
+    uplo=:L,
+    threads::Integer=_default_threads(),
+    ws=nothing,
+)
     T = promote_type(eltype(A), eltype(B))
     A2 = eltype(A) === T ? A : Matrix{T}(A)
     B2 = eltype(B) === T ? B : Matrix{T}(B)
-    C = zeros(T, size(B, 1), size(B, 2))
+    C = _zeros_matrix(T, size(B, 1), size(B, 2))
     symm!(C, A2, B2, T(alpha), zero(T); side=side, uplo=uplo, threads=threads, ws=ws)
     return C
 end
-function hemm(A::AbstractMatrix, B::AbstractMatrix, alpha=one(eltype(B));
-              side=:L, uplo=:L, threads::Integer=_default_threads(), ws=nothing)
+function hemm(
+    A::AbstractMatrix,
+    B::AbstractMatrix,
+    alpha=one(eltype(B));
+    side=:L,
+    uplo=:L,
+    threads::Integer=_default_threads(),
+    ws=nothing,
+)
     T = promote_type(eltype(A), eltype(B))
     A2 = eltype(A) === T ? A : Matrix{T}(A)
     B2 = eltype(B) === T ? B : Matrix{T}(B)
-    C = zeros(T, size(B, 1), size(B, 2))
+    C = _zeros_matrix(T, size(B, 1), size(B, 2))
     hemm!(C, A2, B2, T(alpha), zero(T); side=side, uplo=uplo, threads=threads, ws=ws)
     return C
 end
-function trmm(A::AbstractMatrix, B::AbstractMatrix, alpha=one(eltype(B));
-              kwargs...)
+function trmm(A::AbstractMatrix, B::AbstractMatrix, alpha=one(eltype(B)); kwargs...)
     X = copy(B)
     return trmm!(A, X, alpha; kwargs...)
 end
-function trsm(A::AbstractMatrix, B::AbstractMatrix, alpha=one(eltype(B));
-              kwargs...)
+function trsm(A::AbstractMatrix, B::AbstractMatrix, alpha=one(eltype(B)); kwargs...)
     X = copy(B)
     return trsm!(A, X, alpha; kwargs...)
 end
@@ -1364,4 +1970,3 @@ Allocating [`trmm!`](@ref) on a copy of `B`.
 
 Allocating [`trsm!`](@ref): solves on a copy of `B`.
 """ trsm
-

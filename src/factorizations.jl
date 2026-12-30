@@ -24,8 +24,13 @@ positive definite.
 struct PosDefException <: Exception
     info::Int
 end
-Base.showerror(io::IO, e::PosDefException) =
-    print(io, "PosDefException: matrix is not positive definite; factorization failed at pivot ", e.info)
+function Base.showerror(io::IO, e::PosDefException)
+    return print(
+        io,
+        "PosDefException: matrix is not positive definite; factorization failed at pivot ",
+        e.info,
+    )
+end
 
 """
     SingularException(info::Int)
@@ -36,8 +41,9 @@ for LDLT).
 struct SingularException <: Exception
     info::Int
 end
-Base.showerror(io::IO, e::SingularException) =
-    print(io, "SingularException: matrix is singular at pivot ", e.info)
+function Base.showerror(io::IO, e::SingularException)
+    return print(io, "SingularException: matrix is singular at pivot ", e.info)
+end
 
 abstract type AbstractFactorization{T} end
 abstract type AbstractDenseFactorization{T} <: AbstractFactorization{T} end
@@ -51,29 +57,39 @@ _is_zig_dense(A) = _family_src_dense(A) isa Zig.LayoutMatrix
 _real_type(::Type{T}) where {T} = typeof(real(zero(T)))
 
 function _dense_factor_alloc_like(A, ::Type{T}, m::Int, n::Int) where {T}
-    return _is_zig_dense(A) ? Zig.ColMajorMatrix{T}(undef, m, n) :
-                             Julia.ColMajorMatrix{T}(undef, m, n)
+    return if _is_zig_dense(A)
+        Zig.ColMajorMatrix{T}(undef, m, n)
+    else
+        Julia.ColMajorMatrix{T}(undef, m, n)
+    end
 end
 
 # Allocate a scratch matrix of the same family as A (column-major; factor
 # scratch blocks are always column-major regardless of A's layout).
 function _factor_alloc_like(A::AbstractMatrix, ::Type{T}, m::Int, n::Int) where {T}
-    return _is_zig_dense(A) ? Zig.ColMajorMatrix{T}(undef, m, n) :
-                             Julia.ColMajorMatrix{T}(undef, m, n)
+    return if _is_zig_dense(A)
+        Zig.ColMajorMatrix{T}(undef, m, n)
+    else
+        Julia.ColMajorMatrix{T}(undef, m, n)
+    end
 end
 
 function _dense_factor_workspace(A, ::Type{T}, ws, threads::Integer) where {T}
     threads >= 1 || throw(ArgumentError("threads must be >= 1"))
     if _is_zig_dense(A)
         w = ws === nothing ? _cached_ws(Zig.Workspace, T, threads) : ws
-        w isa Zig.Workspace{T} ||
-            throw(ArgumentError("a Zig-family factorization needs a Jabr.Zig.Workspace{$T}"))
+        w isa Zig.Workspace{T} || throw(
+            ArgumentError("a Zig-family factorization needs a Jabr.Zig.Workspace{$T}")
+        )
         _ws_threads(w, threads)
         return w
     else
         w = ws === nothing ? _cached_ws(_JLB.Workspace, T, threads) : ws
-        w isa JuliaBlas3.Workspace{T} ||
-            throw(ArgumentError("a Julia-family factorization needs a Jabr.JuliaBlas3.Workspace{$T}"))
+        w isa JuliaBlas3.Workspace{T} || throw(
+            ArgumentError(
+                "a Julia-family factorization needs a Jabr.JuliaBlas3.Workspace{$T}"
+            ),
+        )
         _ws_threads(w, threads)
         return w
     end
@@ -114,7 +130,9 @@ end
     return v
 end
 
-function _copy_lower_sym!(F::AbstractMatrix{T}, P::AbstractMatrix, upper::Bool, herm::Bool) where {T}
+function _copy_lower_sym!(
+    F::AbstractMatrix{T}, P::AbstractMatrix, upper::Bool, herm::Bool
+) where {T}
     n = size(F, 1)
     if F isa AbstractLayoutMatrix && isbitstype(T)
         _f_zero_matrix!(F)
@@ -140,10 +158,12 @@ function _copy_matrix!(F::AbstractMatrix{T}, A::AbstractMatrix) where {T}
         pF = pointer(F)
         ldF = F.ld
         if A isa AbstractLayoutMatrix{T,ColMajor}
-            pA = pointer(A); ldA = A.ld
+            pA = pointer(A)
+            ldA = A.ld
             GC.@preserve F A begin
                 @inbounds for j in 0:(n - 1)
-                    dst = _fpadd(pF, j * ldF); src = _fpadd(pA, j * ldA)
+                    dst = _fpadd(pF, j * ldF)
+                    src = _fpadd(pA, j * ldA)
                     @simd for i in 0:(m - 1)
                         unsafe_store!(dst, unsafe_load(src, i + 1), i + 1)
                     end
@@ -151,10 +171,12 @@ function _copy_matrix!(F::AbstractMatrix{T}, A::AbstractMatrix) where {T}
             end
             return F
         elseif A isa Matrix{T}
-            pA = pointer(A); ldA = size(A, 1)
+            pA = pointer(A)
+            ldA = size(A, 1)
             GC.@preserve F A begin
                 @inbounds for j in 0:(n - 1)
-                    dst = _fpadd(pF, j * ldF); src = _fpadd(pA, j * ldA)
+                    dst = _fpadd(pF, j * ldF)
+                    src = _fpadd(pA, j * ldA)
                     @simd for i in 0:(m - 1)
                         unsafe_store!(dst, unsafe_load(src, i + 1), i + 1)
                     end
@@ -213,12 +235,22 @@ Base.size(F::CholeskyFactor, d::Integer) = size(F.data, d)
 Base.eltype(::CholeskyFactor{T}) where {T} = T
 Base.eltype(::Type{<:CholeskyFactor{T}}) where {T} = T
 Base.getproperty(F::CholeskyFactor, s::Symbol) =
-    s === :L ? lower(getfield(F, :data)) :
-    s === :U ? adjoint(lower(getfield(F, :data))) :
-    s === :factors ? getfield(F, :data) :
-    getfield(F, s)
-Base.propertynames(::CholeskyFactor, private::Bool=false) =
-    private ? (:data, :info, :uplo, :L, :U, :factors) : (:L, :U, :uplo, :info, :factors)
+    if s === :L
+        lower(getfield(F, :data))
+    elseif s === :U
+        adjoint(lower(getfield(F, :data)))
+    elseif s === :factors
+        getfield(F, :data)
+    else
+        getfield(F, s)
+    end
+function Base.propertynames(::CholeskyFactor, private::Bool=false)
+    return if private
+        (:data, :info, :uplo, :L, :U, :factors)
+    else
+        (:L, :U, :uplo, :info, :factors)
+    end
+end
 
 struct LDLTFactor{T,M<:AbstractLayoutMatrix{T}} <: AbstractDenseFactorization{T}
     Lmat::M
@@ -230,9 +262,17 @@ struct LDLTFactor{T,M<:AbstractLayoutMatrix{T}} <: AbstractDenseFactorization{T}
     uplo::Symbol
     herm::Bool
 end
-LDLTFactor(L::M, Ddiag::Vector{T}, Dsub::Vector{T}, p::Vector{Int},
-           block2::Vector{Bool}, info::Int, uplo::Symbol) where {T,M<:AbstractLayoutMatrix{T}} =
-    LDLTFactor{T,M}(L, Ddiag, Dsub, p, block2, info, uplo, true)
+function LDLTFactor(
+    L::M,
+    Ddiag::Vector{T},
+    Dsub::Vector{T},
+    p::Vector{Int},
+    block2::Vector{Bool},
+    info::Int,
+    uplo::Symbol,
+) where {T,M<:AbstractLayoutMatrix{T}}
+    return LDLTFactor{T,M}(L, Ddiag, Dsub, p, block2, info, uplo, true)
+end
 Base.size(F::LDLTFactor) = size(F.Lmat)
 Base.size(F::LDLTFactor, d::Integer) = size(F.Lmat, d)
 Base.eltype(::LDLTFactor{T}) where {T} = T
@@ -244,15 +284,26 @@ function _ldlt_dense_D(F::LDLTFactor{T}) where {T}
     return D
 end
 Base.getproperty(F::LDLTFactor, s::Symbol) =
-    s === :L ? unitlower(getfield(F, :Lmat)) :
-    s === :D || s === :Dmat ? _ldlt_dense_D(F) :
-    s === :Lmat ? getfield(F, :Lmat) :
-    s === :p ? getfield(F, :p) :
-    s === :block2 ? getfield(F, :block2) :
-    getfield(F, s)
-Base.propertynames(::LDLTFactor, private::Bool=false) =
-    private ? (:Lmat, :Ddiag, :Dsub, :Dmat, :p, :block2, :info, :uplo, :herm) :
-              (:L, :D, :p, :block2, :uplo, :info, :herm)
+    if s === :L
+        unitlower(getfield(F, :Lmat))
+    elseif s === :D || s === :Dmat
+        _ldlt_dense_D(F)
+    elseif s === :Lmat
+        getfield(F, :Lmat)
+    elseif s === :p
+        getfield(F, :p)
+    elseif s === :block2
+        getfield(F, :block2)
+    else
+        getfield(F, s)
+    end
+function Base.propertynames(::LDLTFactor, private::Bool=false)
+    return if private
+        (:Lmat, :Ddiag, :Dsub, :Dmat, :p, :block2, :info, :uplo, :herm)
+    else
+        (:L, :D, :p, :block2, :uplo, :info, :herm)
+    end
+end
 
 struct LUFactor{T,M<:AbstractLayoutMatrix{T}} <: AbstractDenseFactorization{T}
     data::M
@@ -263,7 +314,14 @@ struct LUFactor{T,M<:AbstractLayoutMatrix{T}} <: AbstractDenseFactorization{T}
     info::Int
 end
 Base.size(F::LUFactor) = (F.m, F.n)
-Base.size(F::LUFactor, d::Integer) = d == 1 ? F.m : d == 2 ? F.n : 1
+Base.size(F::LUFactor, d::Integer) =
+    if d == 1
+        F.m
+    elseif d == 2
+        F.n
+    else
+        1
+    end
 Base.eltype(::LUFactor{T}) where {T} = T
 Base.eltype(::Type{<:LUFactor{T}}) where {T} = T
 function Base.getproperty(F::LUFactor, s::Symbol)
@@ -273,7 +331,8 @@ function Base.getproperty(F::LUFactor, s::Symbol)
         if m == n
             return unitlower(getfield(F, :data))
         end
-        T = eltype(F); M = typeof(getfield(F, :data))
+        T = eltype(F)
+        M = typeof(getfield(F, :data))
         L = _family_alloc(getfield(F, :data), T, ColMajor, m, k)
         @inbounds for j in 1:k
             L[j, j] = one(T)
@@ -307,8 +366,13 @@ function Base.getproperty(F::LUFactor, s::Symbol)
     end
     return getfield(F, s)
 end
-Base.propertynames(::LUFactor, private::Bool=false) =
-    private ? (:data, :p, :ipiv, :m, :n, :info) : (:L, :U, :p, :ipiv, :factors, :info)
+function Base.propertynames(::LUFactor, private::Bool=false)
+    return if private
+        (:data, :p, :ipiv, :m, :n, :info)
+    else
+        (:L, :U, :p, :ipiv, :factors, :info)
+    end
+end
 
 struct QRFactor{T,M<:AbstractLayoutMatrix{T}} <: AbstractDenseFactorization{T}
     data::M
@@ -321,7 +385,14 @@ struct QRFactor{T,M<:AbstractLayoutMatrix{T}} <: AbstractDenseFactorization{T}
     info::Int
 end
 Base.size(F::QRFactor) = (F.m, F.n)
-Base.size(F::QRFactor, d::Integer) = d == 1 ? F.m : d == 2 ? F.n : 1
+Base.size(F::QRFactor, d::Integer) =
+    if d == 1
+        F.m
+    elseif d == 2
+        F.n
+    else
+        1
+    end
 Base.eltype(::QRFactor{T}) where {T} = T
 Base.eltype(::Type{<:QRFactor{T}}) where {T} = T
 
@@ -391,9 +462,13 @@ function Base.getproperty(F::QRFactor, s::Symbol)
     end
     return getfield(F, s)
 end
-Base.propertynames(::QRFactor, private::Bool=false) =
-    private ? (:data, :tau, :p, :m, :n, :full, :pivoted, :info) :
-              (:Q, :R, :factors, :tau, :p, :perm, :full, :pivoted, :info)
+function Base.propertynames(::QRFactor, private::Bool=false)
+    return if private
+        (:data, :tau, :p, :m, :n, :full, :pivoted, :info)
+    else
+        (:Q, :R, :factors, :tau, :p, :perm, :full, :pivoted, :info)
+    end
+end
 
 # LQ is represented by the QR of the adjoint.  A = L * Q with L lower
 # trapezoidal (m x n) and Q unitary (n x n).
@@ -403,7 +478,14 @@ struct LQFactor{T,M<:AbstractLayoutMatrix{T}} <: AbstractDenseFactorization{T}
     n::Int
 end
 Base.size(F::LQFactor) = (F.m, F.n)
-Base.size(F::LQFactor, d::Integer) = d == 1 ? F.m : d == 2 ? F.n : 1
+Base.size(F::LQFactor, d::Integer) =
+    if d == 1
+        F.m
+    elseif d == 2
+        F.n
+    else
+        1
+    end
 Base.eltype(::LQFactor{T}) where {T} = T
 Base.eltype(::Type{<:LQFactor{T}}) where {T} = T
 
@@ -457,8 +539,9 @@ function Base.getproperty(F::LQFactor, s::Symbol)
     end
     return getfield(F, s)
 end
-Base.propertynames(::LQFactor, private::Bool=false) =
-    private ? (:qr, :m, :n) : (:L, :Q, :p, :perm, :tau, :info, :factors, :qr)
+function Base.propertynames(::LQFactor, private::Bool=false)
+    return private ? (:qr, :m, :n) : (:L, :Q, :p, :perm, :tau, :info, :factors, :qr)
+end
 
 # ---------------------------------------------------------------------------
 # Reconstruction and factor solves
@@ -637,7 +720,8 @@ function _ldlt_solve_matrix(F::LDLTFactor, Bmat::Matrix{T}, threads, ws) where {
                 c = F.Ddiag[k + 1]
                 b = F.Dsub[k]
                 bbar = _adj_scalar(b, herm)
-                y1 = X[k, j]; y2 = X[k + 1, j]
+                y1 = X[k, j]
+                y2 = X[k + 1, j]
                 if iszero(b)
                     (iszero(a) || iszero(c)) && throw(SingularException(k))
                     X[k, j] = y1 / a
@@ -645,7 +729,8 @@ function _ldlt_solve_matrix(F::LDLTFactor, Bmat::Matrix{T}, threads, ws) where {
                 else
                     # Scaled 2x2 solve (LAPACK xSYTRS): never forms
                     # det = a*c - |b|^2, whose |b|^2 over/underflows.
-                    pp = a / b; qq = c / bbar
+                    pp = a / b
+                    qq = c / bbar
                     tden = pp * qq - one(T)
                     iszero(tden) && throw(SingularException(k))
                     t = inv(tden)
@@ -664,7 +749,9 @@ function _ldlt_solve_matrix(F::LDLTFactor, Bmat::Matrix{T}, threads, ws) where {
         end
     end
     # L^H Z = W (Hermitian) or L^T Z = W (complex symmetric)
-    trsm!(F.Lmat, X; side=:L, uplo=:L, transa=herm ? :C : :T, diag=:U, threads=threads, ws=ws)
+    trsm!(
+        F.Lmat, X; side=:L, uplo=:L, transa=herm ? :C : :T, diag=:U, threads=threads, ws=ws
+    )
     out = Matrix{T}(undef, n, size(X, 2))
     if F.p != collect(1:n)
         @inbounds for j in 1:size(X, 2), i in 1:n
@@ -770,7 +857,9 @@ function _lq_solve_matrix(F::LQFactor, Bmat::Matrix{T}, threads, ws) where {T}
 end
 
 # Factor generic solve entry points.
-function _factor_solve_matrix(F::AbstractDenseFactorization{T}, Bmat::Matrix{T}, threads, ws) where {T}
+function _factor_solve_matrix(
+    F::AbstractDenseFactorization{T}, Bmat::Matrix{T}, threads, ws
+) where {T}
     if F isa CholeskyFactor
         return _chol_solve_matrix(F, Bmat, threads, ws)
     elseif F isa LDLTFactor
@@ -785,21 +874,31 @@ function _factor_solve_matrix(F::AbstractDenseFactorization{T}, Bmat::Matrix{T},
 end
 
 _factor_storage(F::LQFactor) = F.qr.data
-_factor_storage(F::AbstractDenseFactorization) =
-    F isa LDLTFactor ? F.Lmat : F.data
+_factor_storage(F::AbstractDenseFactorization) = F isa LDLTFactor ? F.Lmat : F.data
 
-function _factor_solve(F::AbstractDenseFactorization, B::AbstractVecOrMat;
-                        threads::Integer=_default_threads(), ws=nothing)
+function _factor_solve(
+    F::AbstractDenseFactorization,
+    B::AbstractVecOrMat;
+    threads::Integer=_default_threads(),
+    ws=nothing,
+)
     T = eltype(F)
-    eltype(B) == T || throw(ArgumentError("factor and RHS must have the same element type (got $T and $(eltype(B)))"))
+    eltype(B) == T || throw(
+        ArgumentError(
+            "factor and RHS must have the same element type (got $T and $(eltype(B)))"
+        ),
+    )
     n = size(F, 1)
     # Check dimensions according to factor type.
     if F isa LQFactor
-        size(B, 1) == F.m || throw(DimensionMismatch("RHS has $(size(B, 1)) rows; expected $(F.m)"))
+        size(B, 1) == F.m ||
+            throw(DimensionMismatch("RHS has $(size(B, 1)) rows; expected $(F.m)"))
     elseif F isa QRFactor
-        size(B, 1) == F.m || throw(DimensionMismatch("RHS has $(size(B, 1)) rows; expected $(F.m)"))
+        size(B, 1) == F.m ||
+            throw(DimensionMismatch("RHS has $(size(B, 1)) rows; expected $(F.m)"))
     else
-        size(B, 1) == n || throw(DimensionMismatch("RHS has $(size(B, 1)) rows; expected $n"))
+        size(B, 1) == n ||
+            throw(DimensionMismatch("RHS has $(size(B, 1)) rows; expected $n"))
     end
     w = _dense_factor_workspace(_factor_storage(F), T, ws, threads)
     Bmat = _factor_rhs_matrix(F, B)
@@ -812,15 +911,21 @@ function _factor_solve(F::AbstractDenseFactorization, B::AbstractVecOrMat;
 end
 
 Base.:\(F::AbstractDenseFactorization, B::AbstractVecOrMat) = _factor_solve(F, B)
-Base.:\(F::AbstractDenseFactorization, B::AbstractVecOrMat, ::Val{threads}) where {threads} =
-    _factor_solve(F, B; threads=threads)
+function Base.:\(
+    F::AbstractDenseFactorization, B::AbstractVecOrMat, ::Val{threads}
+) where {threads}
+    return _factor_solve(F, B; threads=threads)
+end
 
 function ldiv!(F::AbstractDenseFactorization, B::AbstractVecOrMat; kwargs...)
     X = _factor_solve(F, B; kwargs...)
     # As in LinearAlgebra, a least-squares solution (tall QR) fills the
     # leading rows of B; a solution longer than B (wide LQ) cannot fit.
-    size(X, 1) <= size(B, 1) && size(X, 2) == size(B, 2) ||
-        throw(DimensionMismatch("ldiv!: solution has size $(size(X)) but B has size $(size(B)); use F \\ B"))
+    size(X, 1) <= size(B, 1) && size(X, 2) == size(B, 2) || throw(
+        DimensionMismatch(
+            "ldiv!: solution has size $(size(X)) but B has size $(size(B)); use F \\ B"
+        ),
+    )
     if size(X) == size(B)
         copyto!(B, X)
     elseif B isa AbstractVector
@@ -831,7 +936,9 @@ function ldiv!(F::AbstractDenseFactorization, B::AbstractVecOrMat; kwargs...)
     return B
 end
 
-function ldiv!(Y::AbstractVecOrMat, F::AbstractDenseFactorization, B::AbstractVecOrMat; kwargs...)
+function ldiv!(
+    Y::AbstractVecOrMat, F::AbstractDenseFactorization, B::AbstractVecOrMat; kwargs...
+)
     X = _factor_solve(F, B; kwargs...)
     size(Y) == size(X) || throw(DimensionMismatch("output and solution sizes differ"))
     copyto!(Y, X)
@@ -882,7 +989,9 @@ function _det_parts(F::LDLTFactor)
     k = 1
     @inbounds while k <= n
         if F.block2[k]
-            a = F.Ddiag[k]; c = F.Ddiag[k + 1]; b = F.Dsub[k]
+            a = F.Ddiag[k]
+            c = F.Ddiag[k + 1]
+            b = F.Dsub[k]
             # det of the 2x2 block = b*bbar*((a/b)*(c/bbar) - 1): keep the
             # factors separate so logabsdet does not square b.
             bbar = _adj_scalar(b, F.herm)
@@ -924,7 +1033,8 @@ function _det_parts(F::LQFactor)
     L = _lq_L_matrix(F)
     vals = eltype(F)[L[i, i] for i in 1:n]
     # parity of Q_t reflectors
-    s = one(eltype(F)); qr = F.qr
+    s = one(eltype(F))
+    qr = F.qr
     for i in 1:n
         iszero(qr.tau[i]) || (s = -s)
     end
@@ -987,7 +1097,9 @@ end
 
 const _FastFactorFloat = Union{Float32,Float64,ComplexF32,ComplexF64}
 
-function _jl_cholesky_generic!(F::AbstractMatrix{T}, check::Bool, threads::Integer, ws=nothing) where {T}
+function _jl_cholesky_generic!(
+    F::AbstractMatrix{T}, check::Bool, threads::Integer, ws=nothing
+) where {T}
     n = size(F, 1)
     info = 0
     n == 0 && return info
@@ -1038,7 +1150,9 @@ function _jl_cholesky_generic!(F::AbstractMatrix{T}, check::Bool, threads::Integ
     return info
 end
 
-function _jl_cholesky_fast!(F::AbstractMatrix{T}, check::Bool, threads::Integer, ws=nothing) where {T}
+function _jl_cholesky_fast!(
+    F::AbstractMatrix{T}, check::Bool, threads::Integer, ws=nothing
+) where {T}
     n = size(F, 1)
     info = 0
     n == 0 && return info
@@ -1064,8 +1178,9 @@ function _jl_cholesky_fast!(F::AbstractMatrix{T}, check::Bool, threads::Integer,
             if j2 < n
                 L11 = view(F, j:j2, j:j2)
                 A21 = view(F, (j2 + 1):n, j:j2)
-                trsm!(L11, A21; side=:R, uplo=:L, transa=:C, diag=:N,
-                      threads=threads, ws=ws)
+                trsm!(
+                    L11, A21; side=:R, uplo=:L, transa=:C, diag=:N, threads=threads, ws=ws
+                )
                 A22 = view(F, (j2 + 1):n, (j2 + 1):n)
                 if herm
                     herk!(A22, A21, -one(R), one(R); uplo=:L, threads=threads, ws=ws)
@@ -1079,16 +1194,23 @@ function _jl_cholesky_fast!(F::AbstractMatrix{T}, check::Bool, threads::Integer,
     return info
 end
 
-function _jl_cholesky!(F::AbstractMatrix{T}, check::Bool, threads::Integer, ws=nothing) where {T}
+function _jl_cholesky!(
+    F::AbstractMatrix{T}, check::Bool, threads::Integer, ws=nothing
+) where {T}
     if T <: _FastFactorFloat
         return _jl_cholesky_fast!(F, check, threads, ws)
     end
     return _jl_cholesky_generic!(F, check, threads, ws)
 end
 
-function _jl_ldlt_unpivoted!(F::AbstractMatrix{T}, Ddiag::Vector{T},
-                             check::Bool, threads::Integer, ws=nothing,
-                             herm::Bool=true) where {T}
+function _jl_ldlt_unpivoted!(
+    F::AbstractMatrix{T},
+    Ddiag::Vector{T},
+    check::Bool,
+    threads::Integer,
+    ws=nothing,
+    herm::Bool=true,
+) where {T}
     n = size(F, 1)
     info = 0
     n == 0 && return info
@@ -1125,7 +1247,16 @@ function _jl_ldlt_unpivoted!(F::AbstractMatrix{T}, Ddiag::Vector{T},
         if j2 < n
             A21 = view(F, (j2 + 1):n, j:j2)
             L11 = view(F, j:j2, j:j2)
-            trsm!(L11, A21; side=:R, uplo=:L, transa=herm ? :C : :T, diag=:U, threads=threads, ws=ws)
+            trsm!(
+                L11,
+                A21;
+                side=:R,
+                uplo=:L,
+                transa=herm ? :C : :T,
+                diag=:U,
+                threads=threads,
+                ws=ws,
+            )
             @inbounds for k in j:j2
                 dk = Ddiag[k]
                 if !iszero(dk) && _f_tiny(_f_absmax(dk))
@@ -1149,7 +1280,15 @@ function _jl_ldlt_unpivoted!(F::AbstractMatrix{T}, Ddiag::Vector{T},
                     W[r, c] = A21[r, c] * dk
                 end
             end
-            gemm!(A22, W, herm ? adjoint(A21) : transpose(A21), -one(T), one(T); threads=threads, ws=ws)
+            gemm!(
+                A22,
+                W,
+                herm ? adjoint(A21) : transpose(A21),
+                -one(T),
+                one(T);
+                threads=threads,
+                ws=ws,
+            )
             @inbounds for c in 1:n2, r in 1:(c - 1)
                 A22[r, c] = zero(T)
             end
@@ -1174,13 +1313,20 @@ function _sym_swap_trailing!(F::AbstractMatrix, p::Int, q::Int, k::Int, n::Int)
     return nothing
 end
 
-function _jl_ldlt_bk!(F::AbstractMatrix{T}, D::AbstractMatrix{T},
-                      perm::Vector{Int}, block2::Vector{Bool},
-                      P::AbstractMatrix, upper::Bool, herm::Bool,
-                      check::Bool, threads::Integer, ws=nothing) where {T}
+function _jl_ldlt_bk!(
+    F::AbstractMatrix{T},
+    D::AbstractMatrix{T},
+    perm::Vector{Int},
+    block2::Vector{Bool},
+    P::AbstractMatrix,
+    upper::Bool,
+    herm::Bool,
+    check::Bool,
+    threads::Integer,
+    ws=nothing,
+) where {T}
     if T <: _FastFactorFloat
-        return _f_ldlt_bk_blocked!(F, D, perm, block2, P, upper, herm,
-                                   check, threads, ws)
+        return _f_ldlt_bk_blocked!(F, D, perm, block2, P, upper, herm, check, threads, ws)
     end
     return _jl_ldlt_bk_generic!(F, D, perm, block2, P, upper, herm, check, threads, ws)
 end
@@ -1188,10 +1334,18 @@ end
 # Right-looking dense Bunch-Kaufman LDLT (1x1 and 2x2 pivots).  The trailing
 # Schur complement is maintained in the output matrix and updated with rank-1/
 # rank-2 GEMM updates, so only O(n) pivot scans remain outside BLAS.
-function _jl_ldlt_bk_generic!(F::AbstractMatrix{T}, D::AbstractMatrix{T},
-                      perm::Vector{Int}, block2::Vector{Bool},
-                      P::AbstractMatrix, upper::Bool, herm::Bool,
-                      check::Bool, threads::Integer, ws=nothing) where {T}
+function _jl_ldlt_bk_generic!(
+    F::AbstractMatrix{T},
+    D::AbstractMatrix{T},
+    perm::Vector{Int},
+    block2::Vector{Bool},
+    P::AbstractMatrix,
+    upper::Bool,
+    herm::Bool,
+    check::Bool,
+    threads::Integer,
+    ws=nothing,
+) where {T}
     n = size(F, 1)
     R = _real_type(T)
     alpha_bk = convert(R, (1 + sqrt(17.0)) / 8)
@@ -1233,7 +1387,9 @@ function _jl_ldlt_bk_generic!(F::AbstractMatrix{T}, D::AbstractMatrix{T},
             rmax > rowmax && (rowmax = rmax)
             yrr = F[r, r]
             herm && (yrr = convert(T, real(yrr)))
-            if rowmax > zero(R) && !iszero(absakk) && absakk >= alpha_bk * rmax * (rmax / rowmax)
+            if rowmax > zero(R) &&
+                !iszero(absakk) &&
+                absakk >= alpha_bk * rmax * (rmax / rowmax)
                 need_2x2 = false
             elseif abs(yrr) >= alpha_bk * rowmax
                 # 1x1 pivot at position r: swap positions k and r.
@@ -1365,8 +1521,14 @@ function _jl_ldlt_bk_generic!(F::AbstractMatrix{T}, D::AbstractMatrix{T},
 end
 
 # Blocked LU with partial pivoting (square or rectangular, m >= n or any).
-function _jl_lu_fast!(F::AbstractMatrix{T}, p::Vector{Int}, ipiv::Vector{Int},
-                      check::Bool, threads::Integer, ws=nothing) where {T}
+function _jl_lu_fast!(
+    F::AbstractMatrix{T},
+    p::Vector{Int},
+    ipiv::Vector{Int},
+    check::Bool,
+    threads::Integer,
+    ws=nothing,
+) where {T}
     m, n = size(F)
     kmax = min(m, n)
     info = Ref(0)
@@ -1385,20 +1547,28 @@ function _jl_lu_fast!(F::AbstractMatrix{T}, p::Vector{Int}, ipiv::Vector{Int},
             while j <= kmax
                 jb = min(bs, kmax - j + 1)
                 j2 = j + jb - 1
-                _f_lu_rec!(F, base, ld, ipiv, j, j, m - j + 1, jb, cutoff,
-                           check, info, threads, ws)
+                _f_lu_rec!(
+                    F, base, ld, ipiv, j, j, m - j + 1, jb, cutoff, check, info, threads, ws
+                )
                 j > 1 && _f_laswp_cols!(base, ld, ipiv, 1, j - 1, j, j2)
                 if j2 < n
                     _f_laswp_cols!(base, ld, ipiv, j2 + 1, n, j, j2)
                     L11 = view(F, j:j2, j:j2)
                     U12 = view(F, j:j2, (j2 + 1):n)
-                    trsm!(L11, U12; side=:L, uplo=:L, transa=:N, diag=:U,
-                          threads=threads, ws=ws)
+                    trsm!(
+                        L11,
+                        U12;
+                        side=:L,
+                        uplo=:L,
+                        transa=:N,
+                        diag=:U,
+                        threads=threads,
+                        ws=ws,
+                    )
                     if j2 < m
                         L21 = view(F, (j2 + 1):m, j:j2)
                         A22 = view(F, (j2 + 1):m, (j2 + 1):n)
-                        gemm!(A22, L21, U12, -one(T), one(T);
-                              threads=threads, ws=ws)
+                        gemm!(A22, L21, U12, -one(T), one(T); threads=threads, ws=ws)
                     end
                 end
                 j = j2 + 1
@@ -1412,8 +1582,14 @@ function _jl_lu_fast!(F::AbstractMatrix{T}, p::Vector{Int}, ipiv::Vector{Int},
     return info[]
 end
 
-function _jl_lu!(F::AbstractMatrix{T}, p::Vector{Int}, ipiv::Vector{Int},
-                 check::Bool, threads::Integer, ws=nothing) where {T}
+function _jl_lu!(
+    F::AbstractMatrix{T},
+    p::Vector{Int},
+    ipiv::Vector{Int},
+    check::Bool,
+    threads::Integer,
+    ws=nothing,
+) where {T}
     m, n = size(F)
     if T <: _FastFactorFloat && m >= n
         return _jl_lu_fast!(F, p, ipiv, check, threads, ws)
@@ -1421,8 +1597,14 @@ function _jl_lu!(F::AbstractMatrix{T}, p::Vector{Int}, ipiv::Vector{Int},
     return _jl_lu_generic!(F, p, ipiv, check, threads, ws)
 end
 
-function _jl_lu_generic!(F::AbstractMatrix{T}, p::Vector{Int}, ipiv::Vector{Int},
-                 check::Bool, threads::Integer, ws=nothing) where {T}
+function _jl_lu_generic!(
+    F::AbstractMatrix{T},
+    p::Vector{Int},
+    ipiv::Vector{Int},
+    check::Bool,
+    threads::Integer,
+    ws=nothing,
+) where {T}
     m, n = size(F)
     kmax = min(m, n)
     info = 0
@@ -1493,15 +1675,17 @@ function _jl_lu_generic!(F::AbstractMatrix{T}, p::Vector{Int}, ipiv::Vector{Int}
         end
         if j2 < n
             # Trailing columns: U12 <- L11^{-1} * A12 (unit lower L11)
-            top = view(F, j:j2, j2 + 1:n)
+            top = view(F, j:j2, (j2 + 1):n)
             L11 = view(F, j:j2, j:j2)
             if j2 <= m
-                trsm!(L11, top; side=:L, uplo=:L, transa=:N, diag=:U, threads=threads, ws=ws)
+                trsm!(
+                    L11, top; side=:L, uplo=:L, transa=:N, diag=:U, threads=threads, ws=ws
+                )
             end
             # A22 -= L21 * U12
             if j2 < m
                 A21 = view(F, (j2 + 1):m, j:j2)
-                A22 = view(F, (j2 + 1):m, j2 + 1:n)
+                A22 = view(F, (j2 + 1):m, (j2 + 1):n)
                 gemm!(A22, A21, top, -one(T), one(T); threads=threads, ws=ws)
             end
         end
@@ -1534,8 +1718,9 @@ function _householder_col!(F::AbstractMatrix{T}, k::Int, m::Int, col::Int) where
     return convert(T, tr)
 end
 
-function _apply_reflector_col!(F::AbstractMatrix{T}, k::Int, m::Int, vcol::Int,
-                               tau::T, col::Int) where {T}
+function _apply_reflector_col!(
+    F::AbstractMatrix{T}, k::Int, m::Int, vcol::Int, tau::T, col::Int
+) where {T}
     iszero(tau) && return nothing
     @inbounds begin
         s = F[k, col]
@@ -1552,8 +1737,9 @@ function _apply_reflector_col!(F::AbstractMatrix{T}, k::Int, m::Int, vcol::Int,
 end
 
 # Unblocked Householder QR (optionally column-pivoted).
-function _jl_qr_unblocked_generic!(F::AbstractMatrix{T}, tau::Vector{T}, p::Vector{Int},
-                           pivot::Bool, threads::Integer) where {T}
+function _jl_qr_unblocked_generic!(
+    F::AbstractMatrix{T}, tau::Vector{T}, p::Vector{Int}, pivot::Bool, threads::Integer
+) where {T}
     m, n = size(F)
     k = min(m, n)
     p .= 1:n
@@ -1585,16 +1771,18 @@ function _jl_qr_unblocked_generic!(F::AbstractMatrix{T}, tau::Vector{T}, p::Vect
     return 0
 end
 
-function _jl_qr_unblocked!(F::AbstractMatrix{T}, tau::Vector{T}, p::Vector{Int},
-                           pivot::Bool, threads::Integer) where {T}
+function _jl_qr_unblocked!(
+    F::AbstractMatrix{T}, tau::Vector{T}, p::Vector{Int}, pivot::Bool, threads::Integer
+) where {T}
     # Fast float types use _f_qr_pivoted_blocked!/_jl_qr_blocked! instead.
     return _jl_qr_unblocked_generic!(F, tau, p, pivot, threads)
 end
 
 # Blocked compact-WY Householder QR (unpivoted).  Column pivoting uses the
 # unblocked rank-revealing path above; this path is the default fast path.
-function _jl_qr_blocked_generic!(F::AbstractMatrix{T}, tau::Vector{T}, p::Vector{Int},
-                         threads::Integer, ws=nothing) where {T}
+function _jl_qr_blocked_generic!(
+    F::AbstractMatrix{T}, tau::Vector{T}, p::Vector{Int}, threads::Integer, ws=nothing
+) where {T}
     m, n = size(F)
     k = min(m, n)
     p .= 1:n
@@ -1659,8 +1847,9 @@ function _jl_qr_blocked_generic!(F::AbstractMatrix{T}, tau::Vector{T}, p::Vector
     return 0
 end
 
-function _jl_qr_blocked_fast!(F::AbstractMatrix{T}, tau::Vector{T}, p::Vector{Int},
-                              threads::Integer, ws=nothing) where {T}
+function _jl_qr_blocked_fast!(
+    F::AbstractMatrix{T}, tau::Vector{T}, p::Vector{Int}, threads::Integer, ws=nothing
+) where {T}
     m, n = size(F)
     k = min(m, n)
     p .= 1:n
@@ -1673,8 +1862,10 @@ function _jl_qr_blocked_fast!(F::AbstractMatrix{T}, tau::Vector{T}, p::Vector{In
     Wmax = _factor_alloc_like(F, T, nb, n)
     Zmax = _factor_alloc_like(F, T, nb, n)
     d = Vector{T}(undef, max(nb - 1, 0))
-    pV = pointer(Vmax); ldV = Vmax isa AbstractLayoutMatrix ? Vmax.ld : stride(Vmax, 2)
-    pT = pointer(Tmax); ldT = Tmax isa AbstractLayoutMatrix ? Tmax.ld : stride(Tmax, 2)
+    pV = pointer(Vmax)
+    ldV = Vmax isa AbstractLayoutMatrix ? Vmax.ld : stride(Vmax, 2)
+    pT = pointer(Tmax)
+    ldT = Tmax isa AbstractLayoutMatrix ? Tmax.ld : stride(Tmax, 2)
     GC.@preserve F base Vmax Tmax Wmax Zmax d begin
         j = 1
         while j <= k
@@ -1705,8 +1896,11 @@ function _jl_qr_blocked_fast!(F::AbstractMatrix{T}, tau::Vector{T}, p::Vector{In
                     _fs!(pT, (i - 1) + (i - 1) * ldT, ti)
                     if i > 1
                         for q in 1:(i - 1)
-                            d[q] = _f_vdot_conj(_fpadd(pV, (q - 1) * ldV),
-                                                _fpadd(pV, (i - 1) * ldV), pheight)
+                            d[q] = _f_vdot_conj(
+                                _fpadd(pV, (q - 1) * ldV),
+                                _fpadd(pV, (i - 1) * ldV),
+                                pheight,
+                            )
                         end
                         for r in 1:(i - 1)
                             acc = zero(T)
@@ -1733,8 +1927,9 @@ function _jl_qr_blocked_fast!(F::AbstractMatrix{T}, tau::Vector{T}, p::Vector{In
     return 0
 end
 
-function _jl_qr_blocked!(F::AbstractMatrix{T}, tau::Vector{T}, p::Vector{Int},
-                         threads::Integer, ws=nothing) where {T}
+function _jl_qr_blocked!(
+    F::AbstractMatrix{T}, tau::Vector{T}, p::Vector{Int}, threads::Integer, ws=nothing
+) where {T}
     if T <: _FastFactorFloat
         return _jl_qr_blocked_fast!(F, tau, p, threads, ws)
     end
@@ -1760,7 +1955,7 @@ const _ZIG_FACTOR_LOCK = ReentrantLock()
     end
 end
 
-@inline function _factor_status!(st::Cint, what::String, info::Csize_t=0)
+@inline function _factor_status!(st::Cint, what::String, info::Csize_t=Csize_t(0))
     st == 0 && return Int(info)
     st == 1 && throw(OutOfMemoryError())
     st == 2 && throw(DimensionMismatch("Zig $what: dimension mismatch"))
@@ -1777,40 +1972,73 @@ end
     return Zig._desc(X)
 end
 
-function _zig_cholesky_factor!(F::Zig.ColMajorMatrix{T}, P::AbstractMatrix,
-                               upper::Bool, herm::Bool, check::Bool,
-                               w::Zig.Workspace{T}, threads::Integer) where {T}
+function _zig_cholesky_factor!(
+    F::Zig.ColMajorMatrix{T},
+    P::AbstractMatrix,
+    upper::Bool,
+    herm::Bool,
+    check::Bool,
+    w::Zig.Workspace{T},
+    threads::Integer,
+) where {T}
     tag = _ZIG_FACTOR_TAGS[T]
     fp = _zig_factor_sym(T, Symbol("jabr_", tag, "_cholesky_factor"))
     # Ensure the input is a Zig layout matrix; copy if it is a view/plain
     # matrix in the Zig family path.
-    Pin = P isa Zig.LayoutMatrix ? P :
-          (S = Zig.ColMajorMatrix{T}(undef, size(P)...); _copy_matrix!(S, P); S)
+    Pin = if P isa Zig.LayoutMatrix
+        P
+    else
+        (S=Zig.ColMajorMatrix{T}(undef, size(P)...); _copy_matrix!(S, P); S)
+    end
     info = Ref{Csize_t}(0)
     st = GC.@preserve w F Pin info begin
-        da = Ref(_zig_desc(Pin)); dl = Ref(_zig_desc(F))
-        @ccall gc_safe = true $fp(w.ptr::Ptr{Cvoid}, da::Ref{Zig._Mat}, dl::Ref{Zig._Mat},
-                                  Cint(upper)::Cint, Cint(herm)::Cint, Cint(check)::Cint,
-                                  Csize_t(threads)::Csize_t, info::Ref{Csize_t})::Cint
+        da = Ref(_zig_desc(Pin))
+        dl = Ref(_zig_desc(F))
+        @ccall gc_safe = true $fp(
+            w.ptr::Ptr{Cvoid},
+            da::Ref{Zig._Mat},
+            dl::Ref{Zig._Mat},
+            Cint(upper)::Cint,
+            Cint(herm)::Cint,
+            Cint(check)::Cint,
+            Csize_t(threads)::Csize_t,
+            info::Ref{Csize_t},
+        )::Cint
     end
     return _factor_status!(st, "cholesky_factor", info[])
 end
 
-function _zig_lu_factor!(F::Zig.ColMajorMatrix{T}, P::AbstractMatrix,
-                         p::Vector{Int}, ipiv::Vector{Int}, check::Bool,
-                         w::Zig.Workspace{T}, threads::Integer) where {T}
+function _zig_lu_factor!(
+    F::Zig.ColMajorMatrix{T},
+    P::AbstractMatrix,
+    p::Vector{Int},
+    ipiv::Vector{Int},
+    check::Bool,
+    w::Zig.Workspace{T},
+    threads::Integer,
+) where {T}
     tag = _ZIG_FACTOR_TAGS[T]
     fp = _zig_factor_sym(T, Symbol("jabr_", tag, "_lu_factor_1b"))
-    Pin = P isa Zig.LayoutMatrix ? P :
-          (S = Zig.ColMajorMatrix{T}(undef, size(P)...); _copy_matrix!(S, P); S)
+    Pin = if P isa Zig.LayoutMatrix
+        P
+    else
+        (S=Zig.ColMajorMatrix{T}(undef, size(P)...); _copy_matrix!(S, P); S)
+    end
     k = min(size(P)...)
     piv = zeros(Csize_t, k)
     info = Ref{Csize_t}(0)
     st = GC.@preserve w F Pin piv info begin
-        da = Ref(_zig_desc(Pin)); dl = Ref(_zig_desc(F))
-        @ccall gc_safe = true $fp(w.ptr::Ptr{Cvoid}, da::Ref{Zig._Mat}, dl::Ref{Zig._Mat},
-                                  pointer(piv)::Ptr{Csize_t}, Cint(check)::Cint,
-                                  Csize_t(threads)::Csize_t, info::Ref{Csize_t})::Cint
+        da = Ref(_zig_desc(Pin))
+        dl = Ref(_zig_desc(F))
+        @ccall gc_safe = true $fp(
+            w.ptr::Ptr{Cvoid},
+            da::Ref{Zig._Mat},
+            dl::Ref{Zig._Mat},
+            pointer(piv)::Ptr{Csize_t},
+            Cint(check)::Cint,
+            Csize_t(threads)::Csize_t,
+            info::Ref{Csize_t},
+        )::Cint
     end
     _factor_status!(st, "lu_factor", info[])
     m = size(P, 1)
@@ -1820,30 +2048,45 @@ function _zig_lu_factor!(F::Zig.ColMajorMatrix{T}, P::AbstractMatrix,
     p .= 1:m
     for i in 1:k
         pivrow = ipiv[i]
-        (1 <= pivrow <= m) ||
-            throw(ArgumentError("Zig lu_factor: invalid pivot $pivrow"))
+        (1 <= pivrow <= m) || throw(ArgumentError("Zig lu_factor: invalid pivot $pivrow"))
         p[i], p[pivrow] = p[pivrow], p[i]
     end
     return Int(info[])
 end
 
-function _zig_qr_factor!(F::Zig.ColMajorMatrix{T}, P::AbstractMatrix, tau::Vector{T},
-                         p::Vector{Int}, pivot::Bool, w::Zig.Workspace{T},
-                         threads::Integer) where {T}
+function _zig_qr_factor!(
+    F::Zig.ColMajorMatrix{T},
+    P::AbstractMatrix,
+    tau::Vector{T},
+    p::Vector{Int},
+    pivot::Bool,
+    w::Zig.Workspace{T},
+    threads::Integer,
+) where {T}
     tag = _ZIG_FACTOR_TAGS[T]
     fp = _zig_factor_sym(T, Symbol("jabr_", tag, "_qr_factor_1b"))
-    Pin = P isa Zig.LayoutMatrix ? P :
-          (S = Zig.ColMajorMatrix{T}(undef, size(P)...); _copy_matrix!(S, P); S)
+    Pin = if P isa Zig.LayoutMatrix
+        P
+    else
+        (S=Zig.ColMajorMatrix{T}(undef, size(P)...); _copy_matrix!(S, P); S)
+    end
     m, n = size(P)
     k = min(m, n)
     piv = zeros(Csize_t, n)
     info = Ref{Csize_t}(0)
     st = GC.@preserve w F Pin tau piv info begin
-        da = Ref(_zig_desc(Pin)); dl = Ref(_zig_desc(F))
-        @ccall gc_safe = true $fp(w.ptr::Ptr{Cvoid}, da::Ref{Zig._Mat}, dl::Ref{Zig._Mat},
-                                  pointer(tau)::Ptr{T}, pointer(piv)::Ptr{Csize_t},
-                                  Cint(pivot)::Cint, Csize_t(threads)::Csize_t,
-                                  info::Ref{Csize_t})::Cint
+        da = Ref(_zig_desc(Pin))
+        dl = Ref(_zig_desc(F))
+        @ccall gc_safe = true $fp(
+            w.ptr::Ptr{Cvoid},
+            da::Ref{Zig._Mat},
+            dl::Ref{Zig._Mat},
+            pointer(tau)::Ptr{T},
+            pointer(piv)::Ptr{Csize_t},
+            Cint(pivot)::Cint,
+            Csize_t(threads)::Csize_t,
+            info::Ref{Csize_t},
+        )::Cint
     end
     _factor_status!(st, "qr_factor", info[])
     for i in 1:n
@@ -1852,26 +2095,48 @@ function _zig_qr_factor!(F::Zig.ColMajorMatrix{T}, P::AbstractMatrix, tau::Vecto
     return Int(info[])
 end
 
-function _zig_ldlt_factor!(F::Zig.ColMajorMatrix{T}, D::Zig.ColMajorMatrix{T},
-                           P::AbstractMatrix, p::Vector{Int}, block2::Vector{Bool},
-                           upper::Bool, herm::Bool, pivot::Bool, check::Bool,
-                           w::Zig.Workspace{T}, threads::Integer) where {T}
+function _zig_ldlt_factor!(
+    F::Zig.ColMajorMatrix{T},
+    D::Zig.ColMajorMatrix{T},
+    P::AbstractMatrix,
+    p::Vector{Int},
+    block2::Vector{Bool},
+    upper::Bool,
+    herm::Bool,
+    pivot::Bool,
+    check::Bool,
+    w::Zig.Workspace{T},
+    threads::Integer,
+) where {T}
     tag = _ZIG_FACTOR_TAGS[T]
     suffix = pivot ? "_ldlt_factor_1b" : "_ldlt_unpivoted_factor_1b"
     fp = _zig_factor_sym(T, Symbol("jabr_", tag, suffix))
-    Pin = P isa Zig.LayoutMatrix ? P :
-          (S = Zig.ColMajorMatrix{T}(undef, size(P)...); _copy_matrix!(S, P); S)
+    Pin = if P isa Zig.LayoutMatrix
+        P
+    else
+        (S=Zig.ColMajorMatrix{T}(undef, size(P)...); _copy_matrix!(S, P); S)
+    end
     n = size(P, 1)
     perm = zeros(Csize_t, n)
     blk = zeros(UInt8, n)
     info = Ref{Csize_t}(0)
     st = GC.@preserve w F D Pin perm blk info begin
-        da = Ref(_zig_desc(Pin)); dl = Ref(_zig_desc(F)); dd = Ref(_zig_desc(D))
-        @ccall gc_safe = true $fp(w.ptr::Ptr{Cvoid}, da::Ref{Zig._Mat}, dl::Ref{Zig._Mat},
-                                  dd::Ref{Zig._Mat}, pointer(perm)::Ptr{Csize_t},
-                                  pointer(blk)::Ptr{UInt8}, Cint(upper)::Cint,
-                                  Cint(herm)::Cint, Cint(check)::Cint,
-                                  Csize_t(threads)::Csize_t, info::Ref{Csize_t})::Cint
+        da = Ref(_zig_desc(Pin))
+        dl = Ref(_zig_desc(F))
+        dd = Ref(_zig_desc(D))
+        @ccall gc_safe = true $fp(
+            w.ptr::Ptr{Cvoid},
+            da::Ref{Zig._Mat},
+            dl::Ref{Zig._Mat},
+            dd::Ref{Zig._Mat},
+            pointer(perm)::Ptr{Csize_t},
+            pointer(blk)::Ptr{UInt8},
+            Cint(upper)::Cint,
+            Cint(herm)::Cint,
+            Cint(check)::Cint,
+            Csize_t(threads)::Csize_t,
+            info::Ref{Csize_t},
+        )::Cint
     end
     _factor_status!(st, "ldlt_factor", info[])
     for i in 1:n
@@ -1895,20 +2160,31 @@ the pure-Julia blocked algorithm on top of the Julia BLAS kernels is used; for
 `Jabr.Zig` matrices the native Zig factorization on top of the Zig BLAS kernels
 is used.
 """
-function cholesky(A::AbstractMatrix; uplo=:U, check::Bool=true,
-                  threads::Integer=_default_threads(), ws=nothing)
+function cholesky(
+    A::AbstractMatrix;
+    uplo=:U,
+    check::Bool=true,
+    threads::Integer=_default_threads(),
+    ws=nothing,
+)
     size(A, 1) == size(A, 2) ||
         throw(DimensionMismatch("cholesky requires a square matrix, got $(size(A))"))
     T = eltype(A)
     n = size(A, 1)
     P, upper, herm = _sym_source(A, uplo)
-    T <: Complex && !herm &&
-        throw(ArgumentError("cholesky needs a Hermitian matrix; got a complex symmetric (non-Hermitian) one"))
+    T <: Complex &&
+        !herm &&
+        throw(
+            ArgumentError(
+                "cholesky needs a Hermitian matrix; got a complex symmetric (non-Hermitian) one",
+            ),
+        )
     F = _dense_factor_alloc_like(A, T, n, n)
     if _is_zig_dense(A)
+        Fz = F::Zig.ColMajorMatrix{T}
         w = _dense_factor_workspace(A, T, ws, threads)
-        info = _zig_cholesky_factor!(F, P, upper, herm, check, w, threads)
-        return CholeskyFactor(F, info)
+        info = _zig_cholesky_factor!(Fz, P, upper, herm, check, w, threads)
+        return CholeskyFactor(Fz, info)
     else
         w = _dense_factor_workspace(A, T, ws, threads)
         _copy_lower_sym!(F, P, upper, herm)
@@ -1917,8 +2193,13 @@ function cholesky(A::AbstractMatrix; uplo=:U, check::Bool=true,
     end
 end
 
-function cholesky!(A::AbstractMatrix; uplo=:U, check::Bool=true,
-                   threads::Integer=_default_threads(), ws=nothing)
+function cholesky!(
+    A::AbstractMatrix;
+    uplo=:U,
+    check::Bool=true,
+    threads::Integer=_default_threads(),
+    ws=nothing,
+)
     F = cholesky(A; uplo=uplo, check=check, threads=threads, ws=ws)
     n = size(A, 1)
     # Copy the lower factor back into A, zeroing the upper triangle.
@@ -1934,8 +2215,9 @@ function cholesky!(A::AbstractMatrix; uplo=:U, check::Bool=true,
     return CholeskyFactor(data, F.info)
 end
 
-function _ldlt_compact_from_dense!(Ddiag::Vector{T}, Dsub::Vector{T},
-                                   D::AbstractMatrix{T}, block2::Vector{Bool}) where {T}
+function _ldlt_compact_from_dense!(
+    Ddiag::Vector{T}, Dsub::Vector{T}, D::AbstractMatrix{T}, block2::Vector{Bool}
+) where {T}
     n = length(Ddiag)
     i = 1
     @inbounds while i <= n
@@ -1962,8 +2244,14 @@ Compute a dense LDLᵀ factorization of a symmetric/Hermitian matrix.  With
 `pivot=false` an unpivoted diagonal-D factorization is computed.  The factor
 satisfies `A[p,p] ≈ L*D*L'` (Hermitian: `L*D*Lᴴ`).
 """
-function ldlt(A::AbstractMatrix; uplo=:U, pivot::Bool=true, check::Bool=true,
-              threads::Integer=_default_threads(), ws=nothing)
+function ldlt(
+    A::AbstractMatrix;
+    uplo=:U,
+    pivot::Bool=true,
+    check::Bool=true,
+    threads::Integer=_default_threads(),
+    ws=nothing,
+)
     size(A, 1) == size(A, 2) ||
         throw(DimensionMismatch("ldlt requires a square matrix, got $(size(A))"))
     T = eltype(A)
@@ -1975,17 +2263,21 @@ function ldlt(A::AbstractMatrix; uplo=:U, pivot::Bool=true, check::Bool=true,
     p = collect(1:n)
     block2 = Vector{Bool}(falses(n))
     if _is_zig_dense(A)
-        D = _dense_factor_alloc_like(A, T, n, n)
+        Lz = L::Zig.ColMajorMatrix{T}
+        Dz = _dense_factor_alloc_like(A, T, n, n)::Zig.ColMajorMatrix{T}
         w = _dense_factor_workspace(A, T, ws, threads)
-        info = _zig_ldlt_factor!(L, D, P, p, block2, upper, herm, pivot, check, w, threads)
-        _ldlt_compact_from_dense!(Ddiag, Dsub, D, block2)
-        return LDLTFactor(L, Ddiag, Dsub, p, block2, info, :L, herm)
+        info = _zig_ldlt_factor!(
+            Lz, Dz, P, p, block2, upper, herm, pivot, check, w, threads
+        )
+        _ldlt_compact_from_dense!(Ddiag, Dsub, Dz, block2)
+        return LDLTFactor(Lz, Ddiag, Dsub, p, block2, info, :L, herm)
     else
         w = _dense_factor_workspace(A, T, ws, threads)
         if pivot
             if T <: _FastFactorFloat
-                info = _f_ldlt_bk_blocked_compact!(L, Ddiag, Dsub, p, block2,
-                                                   P, upper, herm, check, threads, w)
+                info = _f_ldlt_bk_blocked_compact!(
+                    L, Ddiag, Dsub, p, block2, P, upper, herm, check, threads, w
+                )
             else
                 D = _dense_factor_alloc_like(A, T, n, n)
                 info = _jl_ldlt_bk!(L, D, p, block2, P, upper, herm, check, threads, w)
@@ -2032,8 +2324,13 @@ end
 Bunch–Kaufman pivoted (1×1/2×2) dense LDLᵀ factorization; alias for
 `ldlt(A; pivot=true)`. See [`ldlt`](@ref).
 """
-function bunchkaufman(A::AbstractMatrix; uplo=:U, check::Bool=true,
-                      threads::Integer=_default_threads(), ws=nothing)
+function bunchkaufman(
+    A::AbstractMatrix;
+    uplo=:U,
+    check::Bool=true,
+    threads::Integer=_default_threads(),
+    ws=nothing,
+)
     return ldlt(A; uplo=uplo, pivot=true, check=check, threads=threads, ws=ws)
 end
 
@@ -2043,8 +2340,9 @@ end
 Dense LU factorization with partial pivoting: `A[p,:] ≈ L*U`, with `L` unit
 lower-triangular and `U` upper-triangular.
 """
-function lu(A::AbstractMatrix; check::Bool=true,
-            threads::Integer=_default_threads(), ws=nothing)
+function lu(
+    A::AbstractMatrix; check::Bool=true, threads::Integer=_default_threads(), ws=nothing
+)
     m, n = size(A)
     T = eltype(A)
     k = min(m, n)
@@ -2052,9 +2350,10 @@ function lu(A::AbstractMatrix; check::Bool=true,
     p = collect(1:m)
     ipiv = zeros(Int, k)
     if _is_zig_dense(A)
+        Fz = F::Zig.ColMajorMatrix{T}
         w = _dense_factor_workspace(A, T, ws, threads)
-        info = _zig_lu_factor!(F, A, p, ipiv, check, w, threads)
-        return LUFactor(F, p, ipiv, m, n, info)
+        info = _zig_lu_factor!(Fz, A, p, ipiv, check, w, threads)
+        return LUFactor(Fz, p, ipiv, m, n, info)
     else
         _copy_matrix!(F, A)
         w = _dense_factor_workspace(A, T, ws, threads)
@@ -2079,20 +2378,30 @@ Dense Householder QR factorization `A[:,p] ≈ Q*R`.  With `pivot=true` column
 pivoting (Businger–Golub) is used; otherwise the columns stay in their natural
 order.  `full=true` exposes a full-size `R` and `Q` accessor.
 """
-function qr(A::AbstractMatrix; full::Bool=false, pivot=false,
-            threads::Integer=_default_threads(), ws=nothing)
+function qr(
+    A::AbstractMatrix;
+    full::Bool=false,
+    pivot=false,
+    threads::Integer=_default_threads(),
+    ws=nothing,
+)
     m, n = size(A)
     T = eltype(A)
     k = min(m, n)
     F = _dense_factor_alloc_like(A, T, m, n)
     tau = zeros(T, k)
     p = collect(1:n)
-    pivoted = pivot === true || pivot === :column || pivot === :column_pivoting ||
-              pivot === :rank_revealing || pivot === :column_pivot
+    pivoted =
+        pivot === true ||
+        pivot === :column ||
+        pivot === :column_pivoting ||
+        pivot === :rank_revealing ||
+        pivot === :column_pivot
     if _is_zig_dense(A)
+        Fz = F::Zig.ColMajorMatrix{T}
         w = _dense_factor_workspace(A, T, ws, threads)
-        info = _zig_qr_factor!(F, A, tau, p, pivoted, w, threads)
-        return QRFactor(F, tau, p, m, n, full, pivoted, info)
+        info = _zig_qr_factor!(Fz, A, tau, p, pivoted, w, threads)
+        return QRFactor(Fz, tau, p, m, n, full, pivoted, info)
     else
         _copy_matrix!(F, A)
         w = _dense_factor_workspace(A, T, ws, threads)
@@ -2125,10 +2434,12 @@ end
 Dense LQ factorization `A ≈ L*Q` computed from the QR factorization of the
 adjoint.  `L` is lower trapezoidal and `Q` is unitary.
 """
-function _dense_adjoint_copy_col!(At::AbstractMatrix{T}, A::AbstractMatrix{T},
-                                 m::Int, n::Int, ldA::Int) where {T}
+function _dense_adjoint_copy_col!(
+    At::AbstractMatrix{T}, A::AbstractMatrix{T}, m::Int, n::Int, ldA::Int
+) where {T}
     ldAt = At isa AbstractLayoutMatrix ? At.ld : stride(At, 2)
-    pA = pointer(A); pAt = pointer(At)
+    pA = pointer(A)
+    pAt = pointer(At)
     B = 32
     GC.@preserve A At begin
         @inbounds for j0 in 1:B:m
@@ -2162,7 +2473,8 @@ function _dense_adjoint_copy(A::AbstractMatrix{T}) where {T}
     elseif A isa AbstractLayoutMatrix{T,RowMajor}
         ldA = A.ld
         ldAt = At isa AbstractLayoutMatrix ? At.ld : stride(At, 2)
-        pA = pointer(A); pAt = pointer(At)
+        pA = pointer(A)
+        pAt = pointer(At)
         GC.@preserve A At begin
             for j in 1:m
                 src = _fpadd(pA, (j - 1) * ldA)
@@ -2252,8 +2564,7 @@ function _dense_solve(A::AbstractMatrix, B::AbstractVecOrMat)
         else
             A = eltype(A) === T ? A : _with_eltype(T, A)
         end
-        B = eltype(B) === T ? B :
-            (B isa AbstractVector ? Vector{T}(B) : Matrix{T}(B))
+        B = eltype(B) === T ? B : (B isa AbstractVector ? Vector{T}(B) : Matrix{T}(B))
     end
     F = k === :sym ? ldlt(A; pivot=true) : lu(A)
     return F \ B
@@ -2278,8 +2589,9 @@ Solve `F * x = b` using a dense factorization, writing the result to `x`
 (output-first) or overwriting `b` in place. Equivalent to
 `Jabr.ldiv!(x, F, b)` / `Jabr.ldiv!(F, b)`; accepts `threads` and `ws`.
 """
-function solve!(x::AbstractVecOrMat, F::AbstractDenseFactorization, b::AbstractVecOrMat;
-                kwargs...)
+function solve!(
+    x::AbstractVecOrMat, F::AbstractDenseFactorization, b::AbstractVecOrMat; kwargs...
+)
     return ldiv!(x, F, b; kwargs...)
 end
 function solve!(F::AbstractDenseFactorization, b::AbstractVecOrMat; kwargs...)

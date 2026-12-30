@@ -7,8 +7,11 @@
         ws = JB.Workspace(T)
 
         # GEMM NN with edge sizes, leading dimensions and alpha/beta variants.
-        for (m, n, k, ld_pad) in ((1, 1, 1, 0), (7, 13, 9, 3), (37, 53, 29, 5), (70, 64, 65, 0))
-            lda = k + ld_pad; ldb = n + ld_pad; ldc = n + ld_pad
+        for (m, n, k, ld_pad) in
+            ((1, 1, 1, 0), (7, 13, 9, 3), (37, 53, 29, 5), (70, 64, 65, 0))
+            lda = k + ld_pad
+            ldb = n + ld_pad
+            ldc = n + ld_pad
             A = rand_vec(T, m * lda, 10 + m)
             B = rand_vec(T, k * ldb, 20 + n)
             C = rand_vec(T, m * ldc, 30 + k)
@@ -27,7 +30,9 @@
 
         # GEMM NT.
         for (m, n, k, ld_pad) in ((1, 1, 1, 0), (5, 7, 9, 4), (31, 27, 19, 3))
-            lda = k + ld_pad; ldb = k + ld_pad; ldc = n + ld_pad
+            lda = k + ld_pad
+            ldb = k + ld_pad
+            ldc = n + ld_pad
             A = rand_vec(T, m * lda, 41 + m)
             B = rand_vec(T, n * ldb, 51 + n)
             C = rand_vec(T, m * ldc, 61 + k)
@@ -39,7 +44,8 @@
 
         # SYRK lower: upper triangle must remain untouched.
         for (n, k, ld_pad) in ((1, 1, 0), (9, 7, 3), (33, 21, 4), (70, 40, 0))
-            lda = k + ld_pad; ldc = n + ld_pad
+            lda = k + ld_pad
+            ldc = n + ld_pad
             A = rand_vec(T, n * lda, 71 + n)
             C = rand_vec(T, n * ldc, 81 + k)
             upper_before = Dict{Tuple{Int,Int},T}()
@@ -57,7 +63,8 @@
 
         # TRSM lower/upper solve residuals and alpha scaling.
         for (n, nrhs, ld_pad) in ((1, 1, 0), (7, 3, 2), (33, 9, 3), (70, 13, 0))
-            ldl = n + ld_pad; ldx = nrhs + ld_pad
+            ldl = n + ld_pad
+            ldx = nrhs + ld_pad
             L = lower_tri(T, n, 100 + n)
             if ld_pad != 0
                 Lpad = zeros(T, n * ldl)
@@ -165,7 +172,6 @@ end
         end
         @test abs(s - alpha * X0[i * nrhs + c + 1]) < tol * (1 + abs(s))
     end
-
 end
 
 @testset "Threaded execution" begin
@@ -179,7 +185,8 @@ end
         m, n, k = 131, 127, 119
         A = rand_vec(T, m * k, 200 + m)
         B = rand_vec(T, k * n, 210 + n)
-        C1 = zeros(T, m * n); C4 = zeros(T, m * n)
+        C1 = zeros(T, m * n)
+        C4 = zeros(T, m * n)
         JB.gemm_nn!(ws1, C1, n, A, k, B, n, m, n, k, T(1.1), T(0); threads=1)
         JB.gemm_nn!(ws4, C4, n, A, k, B, n, m, n, k, T(1.1), T(0); threads=4)
         @test C1 == C4
@@ -187,7 +194,8 @@ end
         # SYRK
         nn, kk = 137, 61
         A2 = rand_vec(T, nn * kk, 220)
-        S1 = rand_vec(T, nn * nn, 221); S4 = copy(S1)
+        S1 = rand_vec(T, nn * nn, 221)
+        S4 = copy(S1)
         JB.syrk_lower!(ws1, S1, nn, A2, kk, nn, kk, T(1.2), T(0.5); threads=1)
         JB.syrk_lower!(ws4, S4, nn, A2, kk, nn, kk, T(1.2), T(0.5); threads=4)
         @test S1 == S4
@@ -197,18 +205,24 @@ end
         L = lower_tri(T, n2, 230)
         U = upper_tri(T, n2, 231)
         X0 = rand_vec(T, n2 * nrhs, 232)
-        X1 = copy(X0); X4 = copy(X0)
+        X1 = copy(X0)
+        X4 = copy(X0)
         JB.trsm_lower!(ws1, L, n2, X1, nrhs, n2, nrhs, T(1); threads=1)
         JB.trsm_lower!(ws4, L, n2, X4, nrhs, n2, nrhs, T(1); threads=4)
         @test X1 == X4
-        X1 = copy(X0); X4 = copy(X0)
+        X1 = copy(X0)
+        X4 = copy(X0)
         JB.trsm_upper!(ws1, U, n2, X1, nrhs, n2, nrhs, T(1); threads=1)
         JB.trsm_upper!(ws4, U, n2, X4, nrhs, n2, nrhs, T(1); threads=4)
         @test X1 == X4
 
         # Thread-argument validation
-        @test_throws ArgumentError JB.gemm_nn!(ws1, C1, n, A, k, B, n, m, n, k, T(1), T(0); threads=4)
-        @test_throws ArgumentError JB.gemm_nn!(ws4, C1, n, A, k, B, n, m, n, k, T(1), T(0); threads=0)
+        @test_throws ArgumentError JB.gemm_nn!(
+            ws1, C1, n, A, k, B, n, m, n, k, T(1), T(0); threads=4
+        )
+        @test_throws ArgumentError JB.gemm_nn!(
+            ws4, C1, n, A, k, B, n, m, n, k, T(1), T(0); threads=0
+        )
     end
 
     # Generic scalar path also accepts threaded workspaces.
@@ -218,7 +232,8 @@ end
     m, n, k = 7, 5, 3
     A = rand_vec(T, m * k, 250)
     B = rand_vec(T, k * n, 251)
-    C1 = zeros(T, m * n); C4 = zeros(T, m * n)
+    C1 = zeros(T, m * n)
+    C4 = zeros(T, m * n)
     JB.gemm_nn!(ws1, C1, n, A, k, B, n, m, n, k, T(1), T(0); threads=1)
     JB.gemm_nn!(ws4, C4, n, A, k, B, n, m, n, k, T(1), T(0); threads=4)
     @test C1 == C4
@@ -237,8 +252,19 @@ end
             Xs = map((1, 2, 3, 4)) do nt
                 X = copy(X0)
                 f = trmm ? JB.trmm! : JB.trsm!
-                f(JB.Workspace(T, nt), A, m2, X, nrhs, m2, nrhs, one(T);
-                  side='L', uplo=uplo, threads=nt)
+                f(
+                    JB.Workspace(T, nt),
+                    A,
+                    m2,
+                    X,
+                    nrhs,
+                    m2,
+                    nrhs,
+                    one(T);
+                    side='L',
+                    uplo=uplo,
+                    threads=nt,
+                )
                 X
             end
             @test all(==(Xs[1]), Xs)
@@ -251,20 +277,48 @@ end
     # must not switch to the packed kernel (different rounding) based on it,
     # including when n*k exceeds the smallest buffer (column-blocked staging).
     # Tall narrow shapes take the direct kernel's row split.
-    for T in (Float64, Float32), (m, n, k) in ((15, 1856, 600), (33, 517, 257), (2, 3000, 1500),
-                                               (4099, 5, 600), (30001, 1, 300))
+    for T in (Float64, Float32),
+        (m, n, k) in
+        ((15, 1856, 600), (33, 517, 257), (2, 3000, 1500), (4099, 5, 600), (30001, 1, 300))
+
         A = rand_vec(T, m * k, 270)
         B = rand_vec(T, n * k, 271)
         Cs = map((1, 2, 3, 4)) do nt
             C = fill(T(NaN), m * n)
-            JB.gemm!(JB.Workspace(T, nt), C, n, A, k, B, k, m, n, k, one(T), zero(T);
-                     transa='N', transb='T', threads=nt)
+            JB.gemm!(
+                JB.Workspace(T, nt),
+                C,
+                n,
+                A,
+                k,
+                B,
+                k,
+                m,
+                n,
+                k,
+                one(T),
+                zero(T);
+                transa='N',
+                transb='T',
+                threads=nt,
+            )
             C
         end
         @test all(==(Cs[1]), Cs)
         Cref = zeros(T, m * n)
-        ref_gemm!(Cref, n, A, k, [B[j * k + p + 1] for p in 0:(k - 1) for j in 0:(n - 1)],
-                  n, m, n, k, one(T), zero(T))
+        ref_gemm!(
+            Cref,
+            n,
+            A,
+            k,
+            [B[j * k + p + 1] for p in 0:(k - 1) for j in 0:(n - 1)],
+            n,
+            m,
+            n,
+            k,
+            one(T),
+            zero(T),
+        )
         @test isapprox(Cs[1], Cref; rtol=sqrt(eps(T)))
     end
 end
@@ -276,18 +330,24 @@ end
     # `threads` is capped at Threads.nthreads(), so a single-threaded run only
     # checks the serial result against the reference.
     nts = Threads.nthreads() < 2 ? (1,) : (1, 2, 3, 4, 6, 8)
-    Threads.nthreads() < 2 && @test_skip "thread-count identity needs JULIA_NUM_THREADS >= 2"
+    Threads.nthreads() < 2 &&
+        @test_skip "thread-count identity needs JULIA_NUM_THREADS >= 2"
     # The tall-narrow cases have 5 NR panels, so their row-group grid only
     # runs with 6+ threads (the grid itself is unit-tested below).
-    Threads.nthreads() < 6 && @test_skip "tall-narrow row groups need JULIA_NUM_THREADS >= 6"
+    Threads.nthreads() < 6 &&
+        @test_skip "tall-narrow row groups need JULIA_NUM_THREADS >= 6"
     # The last two cases are tall and narrow (5 NR panels): with more threads
     # than panels the workers also split rows.
     # Every size exceeds the direct-kernel work limit (2^27/2^28 multiply-adds
     # with AVX-512), so the packed-B/direct-A path is the one under test.
-    for (T, m, n, k) in ((Float64, 512, 503, 600), (Float32, 512, 505, 1100),
-                         (Float64, 128, 2101, 600), (Float32, 128, 2063, 1100),
-                         (Float64, 6007, 4 * JB._nr(Float64) + 3, 1100),
-                         (Float32, 6007, 4 * JB._nr(Float32) + 5, 1100))
+    for (T, m, n, k) in (
+        (Float64, 512, 503, 600),
+        (Float32, 512, 505, 1100),
+        (Float64, 128, 2101, 600),
+        (Float32, 128, 2063, 1100),
+        (Float64, 6007, 4 * JB._nr(Float64) + 3, 1100),
+        (Float32, 6007, 4 * JB._nr(Float32) + 5, 1100),
+    )
         @test m * n * k > JB._direct_work_limit(T)
         # One workspace per thread count (they differ in size; the result must
         # not), reused across calls.
@@ -301,21 +361,40 @@ end
             # The reference product A*op(B) is computed once (in Float64) and
             # combined with each alpha/beta below.
             P = zeros(Float64, m * n)
-            (transb == 'N' ? ref_gemm! : ref_gemm_nt!)(P, n, Float64.(A), lda, Float64.(B),
-                                                       ldb, m, n, k, 1.0, 0.0)
+            (transb == 'N' ? ref_gemm! : ref_gemm_nt!)(
+                P, n, Float64.(A), lda, Float64.(B), ldb, m, n, k, 1.0, 0.0
+            )
             # alpha == 1 compiles a separate kernel specialization, and
             # beta == 0 must overwrite C (filled with NaN) rather than scale it.
             for (alpha, beta) in ((T(1.3), T(-0.4)), (one(T), zero(T)), (T(0.7), one(T)))
                 C0 = iszero(beta) ? fill(T(NaN), m * n) : rand_vec(T, m * n, 282)
                 Cs = map(nts) do nt
                     C = copy(C0)
-                    JB.gemm!(wss[nt], C, n, A, lda, B, ldb, m, n, k,
-                             alpha, beta; transa=transa, transb=transb, threads=nt)
+                    JB.gemm!(
+                        wss[nt],
+                        C,
+                        n,
+                        A,
+                        lda,
+                        B,
+                        ldb,
+                        m,
+                        n,
+                        k,
+                        alpha,
+                        beta;
+                        transa=transa,
+                        transb=transb,
+                        threads=nt,
+                    )
                     C
                 end
                 @test all(==(Cs[1]), Cs)
-                Cref = iszero(beta) ? Float64(alpha) .* P :
-                       Float64(alpha) .* P .+ Float64(beta) .* Float64.(C0)
+                Cref = if iszero(beta)
+                    Float64(alpha) .* P
+                else
+                    Float64(alpha) .* P .+ Float64(beta) .* Float64.(C0)
+                end
                 @test isapprox(Float64.(Cs[1]), Cref; rtol=sqrt(eps(T)))
             end
         end
@@ -336,8 +415,11 @@ end
         for nw in 1:64, panels in 1:npmax, rowtiles in (1, 3, 1000)
             cap = npmax + nw
             ncg, nrg = JB._bpack_grid(nw, panels, rowtiles, cap)
-            ok = 1 <= ncg <= min(nw, panels) && 1 <= nrg && ncg * nrg <= nw &&
-                 ncg * nrg * cld(panels, ncg) <= cap
+            ok =
+                1 <= ncg <= min(nw, panels) &&
+                1 <= nrg &&
+                ncg * nrg <= nw &&
+                ncg * nrg * cld(panels, ncg) <= cap
             if nw >= 2 * panels && rowtiles >= nw
                 ok &= cld(panels, ncg) * cld(rowtiles, nrg) < rowtiles
             end
@@ -367,13 +449,13 @@ end
         finished = Threads.Atomic{Int}(0)
         err = try
             JB._run_parallel_workers(nw, t -> begin
-                t == bad && error("share $t failed")
-                s = 0.0
-                for i in 1:2_000_000
-                    s += sqrt(i)
-                end
-                s > 0 && Threads.atomic_add!(finished, 1)
-            end)
+                    t == bad && error("share $t failed")
+                    s = 0.0
+                    for i in 1:2_000_000
+                        s += sqrt(i)
+                    end
+                    s > 0 && Threads.atomic_add!(finished, 1)
+                end)
             nothing
         catch e
             e
@@ -408,16 +490,20 @@ end
     for T in (Float64, Float32)
         ws = JB.Workspace(T, 1)
         m, n, k = 9, 7, 5
-        A = rand_vec(T, m * k, 300); B = rand_vec(T, k * n, 301)
-        Abuf = zeros(T, 2 * m * k); Abuf[1:2:end] .= A
+        A = rand_vec(T, m * k, 300)
+        B = rand_vec(T, k * n, 301)
+        Abuf = zeros(T, 2 * m * k)
+        Abuf[1:2:end] .= A
         Av = view(Abuf, 1:2:length(Abuf))
-        Cref = zeros(T, m * n); C = zeros(T, m * n)
+        Cref = zeros(T, m * n)
+        C = zeros(T, m * n)
         ref_gemm!(Cref, n, A, k, B, n, m, n, k, one(T), zero(T))
         JB.gemm_nn!(ws, C, n, Av, k, B, n, m, n, k)
         @test isapprox(C, Cref; rtol=sqrt(eps(T)))
 
         # Strided output buffer.
-        Cbuf = zeros(T, 3 * m * n); Cv = view(Cbuf, 1:3:length(Cbuf))
+        Cbuf = zeros(T, 3 * m * n)
+        Cv = view(Cbuf, 1:3:length(Cbuf))
         JB.gemm_nn!(ws, Cv, n, A, k, B, n, m, n, k)
         @test isapprox(collect(Cv), Cref; rtol=sqrt(eps(T)))
         @test all(iszero, Cbuf[2:3:end]) && all(iszero, Cbuf[3:3:end])
@@ -435,7 +521,8 @@ end
     m, n, k = 4, 3, 5
     A = T[complex(sin(i), cos(i)) for i in 1:(m * k)]
     B = T[complex(cos(i), sin(2i)) for i in 1:(k * n)]
-    C = zeros(T, m * n); Cref = zeros(T, m * n)
+    C = zeros(T, m * n)
+    Cref = zeros(T, m * n)
     ref_gemm!(Cref, n, A, k, B, n, m, n, k, one(T), zero(T))
     JB.gemm_nn!(ws, C, n, A, k, B, n, m, n, k)          # default alpha/beta
     @test isapprox(C, Cref; rtol=1e-12)
@@ -458,6 +545,10 @@ end
 
 @testset "TRSM validates threads even for empty problems" begin
     ws = JB.Workspace(Float64, 1)
-    @test_throws ArgumentError JB.trsm_lower!(ws, [1.0], 1, Float64[], 1, 0, 1, 1.0; threads=0)
-    @test_throws ArgumentError JB.trsm_upper!(ws, [1.0], 1, Float64[], 1, 0, 1, 1.0; threads=2)
+    @test_throws ArgumentError JB.trsm_lower!(
+        ws, [1.0], 1, Float64[], 1, 0, 1, 1.0; threads=0
+    )
+    @test_throws ArgumentError JB.trsm_upper!(
+        ws, [1.0], 1, Float64[], 1, 0, 1, 1.0; threads=2
+    )
 end

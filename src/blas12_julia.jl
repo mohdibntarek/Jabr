@@ -36,7 +36,8 @@ end
     S.upper ? i + ((j * (j - 1)) >> 1) : i + (((j - 1) * (2 * S.n - j)) >> 1)
 @inline _get(S::_Packed, i::Int, j::Int) = @inbounds S.AP[_pidx(S, i, j)]
 @inline _set!(S::_Dense, v, i::Int, j::Int) = (@inbounds S.A[i, j] = v; nothing)
-@inline _set!(S::_Band, v, i::Int, j::Int) = (@inbounds S.AB[S.ku + 1 + i - j, j] = v; nothing)
+@inline _set!(S::_Band, v, i::Int, j::Int) =
+    (@inbounds S.AB[S.ku + 1 + i - j, j] = v; nothing)
 @inline _set!(S::_Packed, v, i::Int, j::Int) = (@inbounds S.AP[_pidx(S, i, j)] = v; nothing)
 
 # Stored row range of column `j` (`tri` = 0 full, 1 upper, 2 lower), m rows.
@@ -45,7 +46,8 @@ end
     return tri == 1 ? (1:min(j, m)) : (j:m)
 end
 @inline function _rng(S::_Band, j::Int, m::Int, tri::Int)
-    lo = max(1, j - S.ku); hi = min(m, j + S.kl)
+    lo = max(1, j - S.ku)
+    hi = min(m, j + S.kl)
     tri == 1 && (hi = min(hi, j))
     tri == 2 && (lo = max(lo, j))
     return lo:hi
@@ -77,7 +79,8 @@ end
 """
 function dotu(x::AbstractVector, y::AbstractVector)
     n = length(x)
-    length(y) == n || throw(DimensionMismatch("dot: x has length $n, y has length $(length(y))"))
+    length(y) == n ||
+        throw(DimensionMismatch("dot: x has length $n, y has length $(length(y))"))
     s = zero(promote_type(eltype(x), eltype(y)))
     @inbounds @simd for i in 1:n
         s = muladd(x[i], y[i], s)
@@ -90,7 +93,8 @@ end
 """
 function dotc(x::AbstractVector, y::AbstractVector)
     n = length(x)
-    length(y) == n || throw(DimensionMismatch("dot: x has length $n, y has length $(length(y))"))
+    length(y) == n ||
+        throw(DimensionMismatch("dot: x has length $n, y has length $(length(y))"))
     s = zero(promote_type(eltype(x), eltype(y)))
     @inbounds @simd for i in 1:n
         s = muladd(conj(x[i]), y[i], s)
@@ -113,7 +117,8 @@ end
 """
 function nrm2(x::AbstractVector{T}) where {T}
     R = real(float(T))
-    scale = zero(R); ssq = one(R)
+    scale = zero(R)
+    ssq = one(R)
     @inbounds for i in eachindex(x)
         v = x[i]
         if v isa Complex
@@ -154,7 +159,8 @@ function iamax(x::AbstractVector)
     @inbounds for i in 2:n
         v = _abs1(x[firstindex(x) + i - 1])
         if v > m
-            m = v; best = i
+            m = v
+            best = i
         end
     end
     return best
@@ -165,7 +171,8 @@ end
 """
 function axpy!(a, x::AbstractVector, y::AbstractVector)
     n = length(x)
-    length(y) == n || throw(DimensionMismatch("axpy!: x has length $n, y has length $(length(y))"))
+    length(y) == n ||
+        throw(DimensionMismatch("axpy!: x has length $n, y has length $(length(y))"))
     iszero(a) && return y
     @inbounds @simd for i in 1:n
         y[i] = muladd(a, x[i], y[i])
@@ -178,7 +185,8 @@ end
 """
 function axpby!(a, x::AbstractVector, b, y::AbstractVector)
     n = length(x)
-    length(y) == n || throw(DimensionMismatch("axpby!: x has length $n, y has length $(length(y))"))
+    length(y) == n ||
+        throw(DimensionMismatch("axpby!: x has length $n, y has length $(length(y))"))
     if iszero(b)
         @inbounds for i in 1:n
             y[i] = a * x[i]
@@ -270,7 +278,9 @@ rotg(a, b) = rotg(promote(a, b)...)
 Apply the modified Givens rotation `H` encoded in `param` (as produced by
 [`rotmg`](@ref)): `[x y] = [x y] * Hᵀ` elementwise, real vectors only.
 """
-function rotm!(x::AbstractVector{T}, y::AbstractVector{T}, param::AbstractVector) where {T<:Real}
+function rotm!(
+    x::AbstractVector{T}, y::AbstractVector{T}, param::AbstractVector
+) where {T<:Real}
     length(y) == length(x) || throw(DimensionMismatch("rotm!: lengths differ"))
     flag = param[1]
     flag == -2 && return x, y
@@ -296,12 +306,15 @@ Construct the modified Givens rotation that zeros the second component of
 `[sqrt(d1)*x1; sqrt(d2)*y1]` (reference BLAS `xROTMG`).
 """
 function rotmg(d1::T, d2::T, x1::T, y1::T) where {T<:AbstractFloat}
-    gam = T(4096); gamsq = gam * gam; rgamsq = one(T) / gamsq
+    gam = T(4096)
+    gamsq = gam * gam
+    rgamsq = one(T) / gamsq
     param = zeros(T, 5)
     h11 = h12 = h21 = h22 = zero(T)
     flag = zero(T)
     if d1 < 0
-        flag = -one(T); d1 = d2 = x1 = zero(T)
+        flag = -one(T)
+        d1 = d2 = x1 = zero(T)
     else
         p2 = d2 * y1
         if iszero(p2)
@@ -317,13 +330,19 @@ function rotmg(d1::T, d2::T, x1::T, y1::T) where {T<:AbstractFloat}
             u = one(T) - h12 * h21
             if u > 0
                 flag = zero(T)
-                d1 /= u; d2 /= u; x1 *= u
+                d1 /= u
+                d2 /= u
+                x1 *= u
             else
-                flag = -one(T); h11 = h12 = h21 = h22 = zero(T); d1 = d2 = x1 = zero(T)
+                flag = -one(T)
+                h11 = h12 = h21 = h22 = zero(T)
+                d1 = d2 = x1 = zero(T)
             end
         else
             if q2 < 0
-                flag = -one(T); h11 = h12 = h21 = h22 = zero(T); d1 = d2 = x1 = zero(T)
+                flag = -one(T)
+                h11 = h12 = h21 = h22 = zero(T)
+                d1 = d2 = x1 = zero(T)
             else
                 flag = one(T)
                 h11 = p1 / p2
@@ -338,38 +357,61 @@ function rotmg(d1::T, d2::T, x1::T, y1::T) where {T<:AbstractFloat}
         if !iszero(d1)
             while d1 <= rgamsq || d1 >= gamsq
                 if flag == 0
-                    h11 = one(T); h22 = one(T); flag = -one(T)
+                    h11 = one(T)
+                    h22 = one(T)
+                    flag = -one(T)
                 else
-                    h21 = -one(T); h12 = one(T); flag = -one(T)
+                    h21 = -one(T)
+                    h12 = one(T)
+                    flag = -one(T)
                 end
                 if d1 <= rgamsq
-                    d1 *= gam^2; x1 /= gam; h11 /= gam; h12 /= gam
+                    d1 *= gam^2
+                    x1 /= gam
+                    h11 /= gam
+                    h12 /= gam
                 else
-                    d1 /= gam^2; x1 *= gam; h11 *= gam; h12 *= gam
+                    d1 /= gam^2
+                    x1 *= gam
+                    h11 *= gam
+                    h12 *= gam
                 end
             end
         end
         if !iszero(d2)
             while abs(d2) <= rgamsq || abs(d2) >= gamsq
                 if flag == 0
-                    h11 = one(T); h22 = one(T); flag = -one(T)
+                    h11 = one(T)
+                    h22 = one(T)
+                    flag = -one(T)
                 else
-                    h21 = -one(T); h12 = one(T); flag = -one(T)
+                    h21 = -one(T)
+                    h12 = one(T)
+                    flag = -one(T)
                 end
                 if abs(d2) <= rgamsq
-                    d2 *= gam^2; h21 /= gam; h22 /= gam
+                    d2 *= gam^2
+                    h21 /= gam
+                    h22 /= gam
                 else
-                    d2 /= gam^2; h21 *= gam; h22 *= gam
+                    d2 /= gam^2
+                    h21 *= gam
+                    h22 *= gam
                 end
             end
         end
     end
     if flag < 0
-        param[2] = h11; param[3] = h21; param[4] = h12; param[5] = h22
+        param[2] = h11
+        param[3] = h21
+        param[4] = h12
+        param[5] = h22
     elseif flag == 0
-        param[3] = h21; param[4] = h12
+        param[3] = h21
+        param[4] = h12
     else
-        param[2] = h11; param[5] = h22
+        param[2] = h11
+        param[5] = h22
     end
     param[1] = flag
     return (d1, d2, x1, param)
@@ -396,9 +438,14 @@ end
 `y = a * op(A) * x + b * y` for the `m × n` matrix in storage `S` (dense or
 band), with op = transpose (`tr`) and/or conjugate (`cj`).
 """
-function gemv!(y::AbstractVector, S, m::Int, n::Int, x::AbstractVector, a, b, tr::Bool, cj::Bool)
-    length(y) == (tr ? n : m) && length(x) == (tr ? m : n) ||
-        throw(DimensionMismatch("gemv!: op(A) is $(tr ? (n, m) : (m, n)), x has length $(length(x)), y has length $(length(y))"))
+function gemv!(
+    y::AbstractVector, S, m::Int, n::Int, x::AbstractVector, a, b, tr::Bool, cj::Bool
+)
+    length(y) == (tr ? n : m) && length(x) == (tr ? m : n) || throw(
+        DimensionMismatch(
+            "gemv!: op(A) is $(tr ? (n, m) : (m, n)), x has length $(length(x)), y has length $(length(y))",
+        ),
+    )
     _scale_y!(y, b)
     (m == 0 || n == 0 || iszero(a)) && return y
     if S isa _Dense && _rowfirst(S.A)
@@ -443,8 +490,11 @@ end
     ger!(S, m, n, x, y, a, cjy): A = a * x * op(y)ᵀ + A (op = conj when `cjy`).
 """
 function ger!(S, m::Int, n::Int, x::AbstractVector, y::AbstractVector, a, cjy::Bool)
-    length(x) == m && length(y) == n ||
-        throw(DimensionMismatch("ger!: A is $(m)×$(n), x has length $(length(x)), y has length $(length(y))"))
+    length(x) == m && length(y) == n || throw(
+        DimensionMismatch(
+            "ger!: A is $(m)×$(n), x has length $(length(x)), y has length $(length(y))"
+        ),
+    )
     iszero(a) && return S
     if S isa _Dense && _rowfirst(S.A)
         A = S.A
@@ -476,10 +526,22 @@ end
 from the stored triangle (`upper`) of storage `S` (dense, band or packed),
 conjugated when `cja`.
 """
-function symv!(y::AbstractVector, S, n::Int, upper::Bool, herm::Bool, x::AbstractVector, a, b,
-               cja::Bool=false)
-    length(y) == n && length(x) == n ||
-        throw(DimensionMismatch("symv!: A is $(n)×$(n), x has length $(length(x)), y has length $(length(y))"))
+function symv!(
+    y::AbstractVector,
+    S,
+    n::Int,
+    upper::Bool,
+    herm::Bool,
+    x::AbstractVector,
+    a,
+    b,
+    cja::Bool=false,
+)
+    length(y) == n && length(x) == n || throw(
+        DimensionMismatch(
+            "symv!: A is $(n)×$(n), x has length $(length(x)), y has length $(length(y))",
+        ),
+    )
     _scale_y!(y, b)
     (n == 0 || iszero(a)) && return y
     tri = upper ? 1 : 2
@@ -505,7 +567,8 @@ end
 on the stored triangle; Hermitian updates leave a real diagonal.
 """
 function syr!(S, n::Int, upper::Bool, herm::Bool, x::AbstractVector, a, cv::Bool=false)
-    length(x) == n || throw(DimensionMismatch("syr!: A is $(n)×$(n), x has length $(length(x))"))
+    length(x) == n ||
+        throw(DimensionMismatch("syr!: A is $(n)×$(n), x has length $(length(x))"))
     tri = upper ? 1 : 2
     @inbounds for j in 1:n
         t = a * _cj(_cj(x[j], cv), herm)
@@ -522,10 +585,21 @@ end
 
 A = a*x*yᵀ + a*y*xᵀ + A, or (herm) a*x*yᴴ + conj(a)*y*xᴴ + A, on the stored triangle.
 """
-function syr2!(S, n::Int, upper::Bool, herm::Bool, x::AbstractVector, y::AbstractVector, a,
-               cv::Bool=false)
-    length(x) == n && length(y) == n ||
-        throw(DimensionMismatch("syr2!: A is $(n)×$(n), x has length $(length(x)), y has length $(length(y))"))
+function syr2!(
+    S,
+    n::Int,
+    upper::Bool,
+    herm::Bool,
+    x::AbstractVector,
+    y::AbstractVector,
+    a,
+    cv::Bool=false,
+)
+    length(x) == n && length(y) == n || throw(
+        DimensionMismatch(
+            "syr2!: A is $(n)×$(n), x has length $(length(x)), y has length $(length(y))",
+        ),
+    )
     tri = upper ? 1 : 2
     ac = herm ? conj(a) : a
     @inbounds for j in 1:n
@@ -548,7 +622,8 @@ end
 stored triangle of storage `S`.
 """
 function trmv!(S, n::Int, upper::Bool, tr::Bool, cj::Bool, unit::Bool, x::AbstractVector)
-    length(x) == n || throw(DimensionMismatch("trmv!: A is $(n)×$(n), x has length $(length(x))"))
+    length(x) == n ||
+        throw(DimensionMismatch("trmv!: A is $(n)×$(n), x has length $(length(x))"))
     tri = upper ? 1 : 2
     @inbounds if !tr
         js = upper ? (1:n) : (n:-1:1)
@@ -579,7 +654,8 @@ end
     trsv!(S, n, upper, tr, cj, unit, x): solve op(A) * x = b in place.
 """
 function trsv!(S, n::Int, upper::Bool, tr::Bool, cj::Bool, unit::Bool, x::AbstractVector)
-    length(x) == n || throw(DimensionMismatch("trsv!: A is $(n)×$(n), x has length $(length(x))"))
+    length(x) == n ||
+        throw(DimensionMismatch("trsv!: A is $(n)×$(n), x has length $(length(x))"))
     tri = upper ? 1 : 2
     @inbounds if !tr
         js = upper ? (n:-1:1) : (1:n)

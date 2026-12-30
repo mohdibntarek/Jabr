@@ -79,20 +79,27 @@ HPMV/TPMV per column). Vectors are treated as one-column matrices. When
 both factors are structured, `B` is materialized first. `C` must not alias
 `A` or `B`.
 """
-function mul!(C::AbstractVecOrMat, A::AbstractVecOrMat, B::AbstractVecOrMat,
-              α::Number, β::Number)
+function mul!(
+    C::AbstractVecOrMat, A::AbstractVecOrMat, B::AbstractVecOrMat, α::Number, β::Number
+)
     _check_mul_dims(C, A, B)
     (Base.mightalias(C, A) || Base.mightalias(C, B)) &&
         throw(ArgumentError("output matrix must not be aliased with input matrix"))
     T = eltype(C)
     # Dense matrix times vector: GEMV directly, without reshaping the vectors.
-    if C isa AbstractVector && B isa AbstractVector && A isa AbstractMatrix &&
-       _kind(A) === :dense && !iszero(α)
+    if C isa AbstractVector &&
+        B isa AbstractVector &&
+        A isa AbstractMatrix &&
+        _kind(A) === :dense &&
+        !iszero(α)
         Av = eltype(A) === T ? A : _with_eltype(T, A)
         Bv = eltype(B) === T ? B : copyto!(Vector{T}(undef, length(B)), B)
         args = (C, Av, size(Av, 1), size(Av, 2), Bv, T(α), T(β), false, false, -1, -1)
-        BLAS._has_zig(Av) ? BLAS._l2_zig_or_julia(Val(:gemv), args...) :
-                            BLAS._l2_julia(Val(:gemv), args...)
+        if BLAS._has_zig(Av)
+            BLAS._l2_zig_or_julia(Val(:gemv), args...)
+        else
+            BLAS._l2_julia(Val(:gemv), args...)
+        end
         return C
     end
     Cm, Am, Bm = _asmat(C), _asmat(A), _asmat(B)
@@ -129,22 +136,33 @@ function mul!(C::AbstractVecOrMat, A::AbstractVecOrMat, B::AbstractVecOrMat,
     end
     return C
 end
-mul!(C::AbstractVecOrMat, A::AbstractVecOrMat, B::AbstractVecOrMat) = mul!(C, A, B, true, false)
+function mul!(C::AbstractVecOrMat, A::AbstractVecOrMat, B::AbstractVecOrMat)
+    return mul!(C, A, B, true, false)
+end
 
 # LinearAlgebra's error messages for incompatible shapes.
 function _check_mul_dims(A, B)
-    ka = size(A, 2); kb = size(B, 1)
-    ka == kb || throw(DimensionMismatch(
-        "incompatible dimensions for matrix multiplication: tried to multiply a matrix of size $(size(A)) with a matrix of size $(size(B)). The second dimension of the first matrix: $ka, does not match the first dimension of the second matrix: $kb."))
+    ka = size(A, 2)
+    kb = size(B, 1)
+    ka == kb || throw(
+        DimensionMismatch(
+            "incompatible dimensions for matrix multiplication: tried to multiply a matrix of size $(size(A)) with a matrix of size $(size(B)). The second dimension of the first matrix: $ka, does not match the first dimension of the second matrix: $kb.",
+        ),
+    )
     return nothing
 end
 function _check_mul_dims(C, A, B)
     _check_mul_dims(A, B)
     want = B isa AbstractVector ? (size(A, 1),) : (size(A, 1), size(B, 2))
     sc = C isa AbstractVector ? (length(C),) : size(C)
-    (sc == want || (C isa AbstractMatrix && B isa AbstractVector && size(C) == (want[1], 1))) ||
-        throw(DimensionMismatch(
-            "incompatible destination size: the destination $(C isa AbstractVector ? "vector" : "matrix") of size $(size(C)) is incompatible with the product of a matrix of size $(size(A)) and a $(B isa AbstractVector ? "vector" : "matrix") of size $(size(B)). The destination must be of size $want."))
+    (
+        sc == want ||
+        (C isa AbstractMatrix && B isa AbstractVector && size(C) == (want[1], 1))
+    ) || throw(
+        DimensionMismatch(
+            "incompatible destination size: the destination $(C isa AbstractVector ? "vector" : "matrix") of size $(size(C)) is incompatible with the product of a matrix of size $(size(A)) and a $(B isa AbstractVector ? "vector" : "matrix") of size $(size(B)). The destination must be of size $want.",
+        ),
+    )
     return nothing
 end
 
@@ -160,7 +178,7 @@ function _tri_eltype(::Type{T}, A::AbstractMatrix) where {T}
     src = _family_src(A)
     M = copyto!(src === nothing ? Matrix{T}(undef, size(A)) : similar(src, T, size(A)), A)
     n = size(M, 1)
-    up = all(iszero(M[i, j]) for j in 1:n for i in j+1:n)
+    up = all(iszero(M[i, j]) for j in 1:n for i in (j + 1):n)
     return up ? upper(M) : lower(M)
 end
 _tri_eltype_for(B, A) = _kind(A) in (:tri, :ptri) ? _tri_eltype(eltype(B), A) : A
@@ -205,8 +223,11 @@ function rmul!(A::AbstractMatrix, B::AbstractMatrix)
     return A
 end
 
-@noinline _need_tri(f) = throw(ArgumentError(
-    "Jabr.$f supports triangular factors (lower/upper/unitlower/unitupper views, PackedTriangular, or LinearAlgebra triangular wrappers) via TRSM/TPSV; factorize general matrices first"))
+@noinline _need_tri(f) = throw(
+    ArgumentError(
+        "Jabr.$f supports triangular factors (lower/upper/unitlower/unitupper views, PackedTriangular, or LinearAlgebra triangular wrappers) via TRSM/TPSV; factorize general matrices first",
+    ),
+)
 
 """
     Jabr.ldiv!(A, B) -> B
@@ -253,12 +274,20 @@ end
 # Operators
 # ---------------------------------------------------------------------------
 
-const _JabrMat = Union{AbstractLayoutMatrix,ConjView,TriangularView,SymmetricView,HermitianView,
-                      AbstractPackedMatrix}
+const _JabrMat = Union{
+    AbstractLayoutMatrix,
+    ConjView,
+    TriangularView,
+    SymmetricView,
+    HermitianView,
+    AbstractPackedMatrix,
+}
 
 # The layout matrix whose family (and layout) a result inherits, if any.
 _family_src(A::AbstractLayoutMatrix) = A
-_family_src(A::Union{ConjView,TriangularView,SymmetricView,HermitianView}) = _family_src(parent(A))
+function _family_src(A::Union{ConjView,TriangularView,SymmetricView,HermitianView})
+    return _family_src(parent(A))
+end
 _family_src(P::AbstractPackedMatrix) = _pk_proto(P)
 _family_src(::Any) = nothing
 
@@ -313,7 +342,11 @@ function _tri_solve(A::AbstractMatrix, B::AbstractVecOrMat)
         size(A, 1) == size(B, 1) ||
             throw(DimensionMismatch("A has size $(size(A)), B has size $(size(B))"))
         T = promote_type(eltype(A), eltype(B))
-        X = B isa AbstractVector ? Vector{T}(undef, length(B)) : _result(A, B, T, size(B, 1), size(B, 2))
+        X = if B isa AbstractVector
+            Vector{T}(undef, length(B))
+        else
+            _result(A, B, T, size(B, 1), size(B, 2))
+        end
         copyto!(X, B)
         return ldiv!(_tri_eltype(T, A), X)
     end

@@ -47,8 +47,7 @@ const _NATIVE_DIR = normpath(joinpath(@__DIR__, "..", "native"))
 const _BUILD_MARKER = joinpath(_NATIVE_DIR, "zig-out", "lib", ".jabr-types")
 
 function _default_libpath()
-    return normpath(joinpath(_NATIVE_DIR, "zig-out", "lib",
-                             "libjabr." * _Libdl.dlext))
+    return normpath(joinpath(_NATIVE_DIR, "zig-out", "lib", "libjabr." * _Libdl.dlext))
 end
 
 """
@@ -69,8 +68,9 @@ end
 # ---------------------------------------------------------------------------
 
 function _build_sources()
-    paths = String[joinpath(_NATIVE_DIR, "build.zig"),
-                   joinpath(_NATIVE_DIR, "include", "jabr.h")]
+    paths = String[
+        joinpath(_NATIVE_DIR, "build.zig"), joinpath(_NATIVE_DIR, "include", "jabr.h")
+    ]
     srcdir = joinpath(_NATIVE_DIR, "src")
     if isdir(srcdir)
         for (root, _, files) in walkdir(srcdir)
@@ -106,25 +106,34 @@ function _compile_zig_lib!(types::Vector{String})
     errbuf = IOBuffer()
     proc = try
         cmd = Cmd(Cmd(String[zig, "build", "lib", "-Dtypes=" * spec]); dir=_NATIVE_DIR)
-        run(pipeline(ignorestatus(cmd), stdout=outbuf, stderr=errbuf))
+        run(pipeline(ignorestatus(cmd); stdout=outbuf, stderr=errbuf))
     catch e
-        throw(ErrorException(
-            "Jabr.Zig: could not run `$zig build lib -Dtypes=$spec` in $_NATIVE_DIR. " *
-            "Install Zig 0.17+ and make sure `zig` is on PATH (or set ENV[\"JABR_ZIG\"]), " *
-            "or disable automatic compilation with the Jabr preference `compile_zig = false` " *
-            "(manual builds and ENV[\"JABR_LIB\"] still work). Underlying error: " *
-            sprint(showerror, e)))
+        throw(
+            ErrorException(
+                "Jabr.Zig: could not run `$zig build lib -Dtypes=$spec` in $_NATIVE_DIR. " *
+                "Install Zig 0.17+ and make sure `zig` is on PATH (or set ENV[\"JABR_ZIG\"]), " *
+                "or disable automatic compilation with the Jabr preference `compile_zig = false` " *
+                "(manual builds and ENV[\"JABR_LIB\"] still work). Underlying error: " *
+                sprint(showerror, e),
+            ),
+        )
     end
     if proc.exitcode != 0
         out = String(take!(outbuf))
         err = String(take!(errbuf))
         detail = strip(isempty(err) ? out : err)
-        throw(ErrorException(
-            "Jabr.Zig: `zig build lib -Dtypes=$spec` failed with exit code $(proc.exitcode)." *
-            (isempty(detail) ? "" : "\n" * detail)))
+        throw(
+            ErrorException(
+                "Jabr.Zig: `zig build lib -Dtypes=$spec` failed with exit code $(proc.exitcode)." *
+                (isempty(detail) ? "" : "\n" * detail),
+            ),
+        )
     end
-    isfile(_default_libpath()) || throw(ErrorException(
-        "Jabr.Zig: `zig build lib -Dtypes=$spec` succeeded but did not produce $(_default_libpath())"))
+    isfile(_default_libpath()) || throw(
+        ErrorException(
+            "Jabr.Zig: `zig build lib -Dtypes=$spec` succeeded but did not produce $(_default_libpath())",
+        ),
+    )
     mkpath(dirname(_BUILD_MARKER))
     write(_BUILD_MARKER, spec)
     return nothing
@@ -147,18 +156,27 @@ function _load()
             p = libpath()
             h2 = _Libdl.dlopen(p, _Libdl.RTLD_NOW; throw_error=false)
             if h2 === nothing
-                throw(ErrorException(
-                    "Jabr.Zig: cannot load $p. Build it with `zig build lib` in Jabr's native/ " *
-                    "directory (Zig 0.17), point ENV[\"JABR_LIB\"] at an existing library, or " *
-                    "enable automatic compilation with the Jabr preferences " *
-                    "`compile_zig = true` and `zig_types = [\"f32\", \"f64\"]`."))
+                throw(
+                    ErrorException(
+                        "Jabr.Zig: cannot load $p. Build it with `zig build lib` in Jabr's native/ " *
+                        "directory (Zig 0.17), point ENV[\"JABR_LIB\"] at an existing library, or " *
+                        "enable automatic compilation with the Jabr preferences " *
+                        "`compile_zig = true` and `zig_types = [\"f32\", \"f64\"]`.",
+                    ),
+                )
             end
             v = ccall(_Libdl.dlsym(h2, :jabr_version), Cint, ())
-            v == 3 || throw(ErrorException(
-                "Jabr.Zig: $p has ABI version $v; expected 3 (rebuild with `zig build lib`)"))
+            v == 3 || throw(
+                ErrorException(
+                    "Jabr.Zig: $p has ABI version $v; expected 3 (rebuild with `zig build lib`)",
+                ),
+            )
             has = _Libdl.dlsym(h2, :jabr_has_type; throw_error=false)
-            has === nothing && throw(ErrorException(
-                "Jabr.Zig: $p does not export jabr_has_type (rebuild with `zig build lib`)"))
+            has === nothing && throw(
+                ErrorException(
+                    "Jabr.Zig: $p does not export jabr_has_type (rebuild with `zig build lib`)",
+                ),
+            )
             hastype = has::Ptr{Cvoid}
             mask = UInt32(0)
             for (i, (_, tag)) in enumerate(_TYPES)
@@ -212,9 +230,10 @@ end
             tag = parts[2]
             for (T, t) in _TYPES
                 if t == tag
-                    msg *= " Element type $T ($tag) is not compiled into this libjabr; " *
-                           "add \"$tag\" to Jabr's `zig_types` preference (or rebuild with " *
-                           "`zig build lib -Dtypes=...`)."
+                    msg *=
+                        " Element type $T ($tag) is not compiled into this libjabr; " *
+                        "add \"$tag\" to Jabr's `zig_types` preference (or rebuild with " *
+                        "`zig build lib -Dtypes=...`)."
                     break
                 end
             end
@@ -256,8 +275,26 @@ _tname(::Type{Float80}) = "f80"
 _tname(::Type{Float128}) = "f128"
 
 for (F, t) in ((Float80, "f80"), (Float128, "f128"))
-    for f in (:from_f64, :to_f64, :from_i64, :to_i64, :add, :sub, :mul, :div, :rem, :fma,
-              :sqrt, :trunc, :floor, :ceil, :round, :cmp, :parse, :format)
+    for f in (
+        :from_f64,
+        :to_f64,
+        :from_i64,
+        :to_i64,
+        :add,
+        :sub,
+        :mul,
+        :div,
+        :rem,
+        :fma,
+        :sqrt,
+        :trunc,
+        :floor,
+        :ceil,
+        :round,
+        :cmp,
+        :parse,
+        :format,
+    )
         ref = Symbol(:_p_, t, :_, f)
         name = QuoteNode(Symbol("jabr_", t, "_", f))
         @eval const $ref = Ref{Ptr{Cvoid}}(C_NULL)
@@ -289,11 +326,15 @@ function (::Type{F})(x::Int64) where {F<:_ExtFloat}
     ccall(_fp(F, Val(:from_i64)), Cvoid, (Int64, Ref{F}), x, out)
     return _canon(out[])
 end
-(::Type{F})(x::Union{Int8,Int16,Int32,UInt8,UInt16,UInt32}) where {F<:_ExtFloat} = F(Int64(x))
-(::Type{F})(x::Integer) where {F<:_ExtFloat} =
-    typemin(Int64) <= x <= typemax(Int64) ? F(Int64(x)) : parse(F, string(x))
-(::Type{F})(x::BigFloat) where {F<:_ExtFloat} =
-    isfinite(x) ? parse(F, string(x)) : F(Float64(x))
+function (::Type{F})(x::Union{Int8,Int16,Int32,UInt8,UInt16,UInt32}) where {F<:_ExtFloat}
+    return F(Int64(x))
+end
+function (::Type{F})(x::Integer) where {F<:_ExtFloat}
+    return typemin(Int64) <= x <= typemax(Int64) ? F(Int64(x)) : parse(F, string(x))
+end
+function (::Type{F})(x::BigFloat) where {F<:_ExtFloat}
+    return isfinite(x) ? parse(F, string(x)) : F(Float64(x))
+end
 (::Type{F})(x::Rational) where {F<:_ExtFloat} = F(numerator(x)) / F(denominator(x))
 (::Type{F})(x::F) where {F<:_ExtFloat} = x
 Float80(x::Float128) = parse(Float80, string(x))
@@ -305,17 +346,29 @@ Base.Float32(x::_ExtFloat) = Float32(Float64(x))
 Base.Float16(x::_ExtFloat) = Float16(Float64(x))
 Base.BigFloat(x::_ExtFloat; kws...) = BigFloat(string(x); kws...)
 function Base.Int64(x::F) where {F<:_ExtFloat}
-    (isfinite(x) && trunc(x) == x && F(-9.223372036854775808e18) <= x < F(9.223372036854775808e18)) ||
-        throw(InexactError(:Int64, Int64, x))
+    (
+        isfinite(x) &&
+        trunc(x) == x &&
+        F(-9.223372036854775808e18) <= x < F(9.223372036854775808e18)
+    ) || throw(InexactError(:Int64, Int64, x))
     return ccall(_fp(F, Val(:to_i64)), Int64, (Ref{F},), x)
 end
 (::Type{I})(x::_ExtFloat) where {I<:Integer} = I(Int64(x))
-Base.Bool(x::_ExtFloat) = iszero(x) ? false : x == one(x) ? true : throw(InexactError(:Bool, Bool, x))
+Base.Bool(x::_ExtFloat) =
+    if iszero(x)
+        false
+    elseif x == one(x)
+        true
+    else
+        throw(InexactError(:Bool, Bool, x))
+    end
 
 function Base.parse(::Type{F}, s::AbstractString) where {F<:_ExtFloat}
     str = String(strip(s))
     out = Ref{F}()
-    st = ccall(_fp(F, Val(:parse)), Cint, (Ptr{UInt8}, Csize_t, Ref{F}), str, sizeof(str), out)
+    st = ccall(
+        _fp(F, Val(:parse)), Cint, (Ptr{UInt8}, Csize_t, Ref{F}), str, sizeof(str), out
+    )
     st == 0 || throw(ArgumentError("cannot parse $(repr(s)) as $F"))
     return _canon(out[])
 end
@@ -329,7 +382,9 @@ end
 
 function Base.string(x::F) where {F<:_ExtFloat}
     buf = Vector{UInt8}(undef, 64)
-    n = ccall(_fp(F, Val(:format)), Csize_t, (Ref{F}, Ptr{UInt8}, Csize_t), x, buf, length(buf))
+    n = ccall(
+        _fp(F, Val(:format)), Csize_t, (Ref{F}, Ptr{UInt8}, Csize_t), x, buf, length(buf)
+    )
     return String(resize!(buf, n))
 end
 Base.show(io::IO, x::F) where {F<:_ExtFloat} = print(io, F, "(\"", string(x), "\")")
@@ -341,7 +396,9 @@ Base.:*(a::F, b::F) where {F<:_ExtFloat} = _binop(F, Val(:mul), a, b)
 Base.:/(a::F, b::F) where {F<:_ExtFloat} = _binop(F, Val(:div), a, b)
 Base.rem(a::F, b::F) where {F<:_ExtFloat} = _binop(F, Val(:rem), a, b)
 Base.:-(a::F) where {F<:_ExtFloat} = reinterpret(F, reinterpret(UInt128, a) ⊻ _signmask(F))
-Base.abs(a::F) where {F<:_ExtFloat} = reinterpret(F, reinterpret(UInt128, a) & ~_signmask(F))
+function Base.abs(a::F) where {F<:_ExtFloat}
+    return reinterpret(F, reinterpret(UInt128, a) & ~_signmask(F))
+end
 Base.signbit(a::F) where {F<:_ExtFloat} = reinterpret(UInt128, a) & _signmask(F) != 0
 Base.sqrt(a::F) where {F<:_ExtFloat} = _unop(F, Val(:sqrt), a)
 Base.trunc(a::F) where {F<:_ExtFloat} = _unop(F, Val(:trunc), a)
@@ -362,17 +419,33 @@ function Base.hypot(a::F, b::F) where {F<:_ExtFloat}
 end
 Base.abs(z::Complex{F}) where {F<:_ExtFloat} = hypot(real(z), imag(z))
 
-@inline _cmp(a::F, b::F) where {F<:_ExtFloat} = ccall(_fp(F, Val(:cmp)), Cint, (Ref{F}, Ref{F}), a, b)
+@inline _cmp(a::F, b::F) where {F<:_ExtFloat} =
+    ccall(_fp(F, Val(:cmp)), Cint, (Ref{F}, Ref{F}), a, b)
+@inline _cmp(a::Float80, b::Float128) = _cmp(Float128(a), b)
+@inline _cmp(a::Float128, b::Float80) = _cmp(a, Float128(b))
 Base.:(==)(a::F, b::F) where {F<:_ExtFloat} = _cmp(a, b) == 0
 Base.:<(a::F, b::F) where {F<:_ExtFloat} = _cmp(a, b) == -1
-Base.:<=(a::F, b::F) where {F<:_ExtFloat} = (c = _cmp(a, b); c == -1 || c == 0)
-Base.isless(a::F, b::F) where {F<:_ExtFloat} =
-    isnan(a) ? false : isnan(b) ? true : (signbit(a) && !signbit(b) && iszero(a) && iszero(b)) || a < b
+Base.:<=(a::F, b::F) where {F<:_ExtFloat} = (c=_cmp(a, b); c == -1 || c == 0)
+function Base.isless(a::F, b::F) where {F<:_ExtFloat}
+    if isnan(a)
+        false
+    elseif isnan(b)
+        true
+    else
+        (signbit(a) && !signbit(b) && iszero(a) && iszero(b)) || a < b
+    end
+end
 Base.isnan(a::_ExtFloat) = _cmp(a, a) == 2
 Base.isinf(a::F) where {F<:_ExtFloat} = !isnan(a) && isnan(a - a)
 Base.isfinite(a::F) where {F<:_ExtFloat} = !isnan(a - a)
 Base.iszero(a::F) where {F<:_ExtFloat} = reinterpret(UInt128, abs(a)) == 0
-Base.hash(x::_ExtFloat, h::UInt) = isfinite(x) && Float64(x) == x ? hash(Float64(x), h) : hash(reinterpret(UInt128, _canon(x)), h)
+function Base.hash(x::_ExtFloat, h::UInt)
+    return if isfinite(x) && Float64(x) == x
+        hash(Float64(x), h)
+    else
+        hash(reinterpret(UInt128, _canon(x)), h)
+    end
+end
 
 Base.zero(::Type{F}) where {F<:_ExtFloat} = reinterpret(F, UInt128(0))
 Base.one(::Type{F}) where {F<:_ExtFloat} = F(1.0)
@@ -380,15 +453,23 @@ Base.precision(::Type{Float80}) = 64
 Base.precision(::Type{Float128}) = 113
 Base.eps(::Type{F}) where {F<:_ExtFloat} = F(2.0^(1 - precision(F)))
 Base.floatmax(::Type{Float80}) = parse(Float80, "1.18973149535723176502e4932")
-Base.floatmax(::Type{Float128}) = parse(Float128, "1.18973149535723176508575932662800702e4932")
+function Base.floatmax(::Type{Float128})
+    return parse(Float128, "1.18973149535723176508575932662800702e4932")
+end
 Base.floatmin(::Type{Float80}) = parse(Float80, "3.36210314311209350626e-4932")
-Base.floatmin(::Type{Float128}) = parse(Float128, "3.36210314311209350626267781732175260e-4932")
+function Base.floatmin(::Type{Float128})
+    return parse(Float128, "3.36210314311209350626267781732175260e-4932")
+end
 Base.typemax(::Type{F}) where {F<:_ExtFloat} = F(Inf)
 Base.typemin(::Type{F}) where {F<:_ExtFloat} = F(-Inf)
 Base.float(::Type{F}) where {F<:_ExtFloat} = F
 Base.widen(::Type{Float80}) = Float128
 
-Base.promote_rule(::Type{F}, ::Type{<:Union{Float16,Float32,Float64,Integer}}) where {F<:_ExtFloat} = F
+function Base.promote_rule(
+    ::Type{F}, ::Type{<:Union{Float16,Float32,Float64,Integer}}
+) where {F<:_ExtFloat}
+    return F
+end
 Base.promote_rule(::Type{F}, ::Type{<:Rational}) where {F<:_ExtFloat} = F
 Base.promote_rule(::Type{Float128}, ::Type{Float80}) = Float128
 Base.promote_rule(::Type{BigFloat}, ::Type{<:_ExtFloat}) = BigFloat
@@ -399,9 +480,18 @@ Base.convert(::Type{F}, x::F) where {F<:_ExtFloat} = x
 # Supported element types and the matrix family
 # ---------------------------------------------------------------------------
 
-const _TYPES = ((Float16, "f16"), (Float32, "f32"), (Float64, "f64"), (Float80, "f80"),
-                (Float128, "f128"), (ComplexF16, "c16"), (ComplexF32, "c32"),
-                (ComplexF64, "c64"), (Complex{Float80}, "c80"), (Complex{Float128}, "c128"))
+const _TYPES = (
+    (Float16, "f16"),
+    (Float32, "f32"),
+    (Float64, "f64"),
+    (Float80, "f80"),
+    (Float128, "f128"),
+    (ComplexF16, "c16"),
+    (ComplexF32, "c32"),
+    (ComplexF64, "c64"),
+    (Complex{Float80}, "c80"),
+    (Complex{Float128}, "c128"),
+)
 
 """
     Zig.ScalarTypes
@@ -450,19 +540,26 @@ when the library is unavailable.
 function compiled_types()
     isavailable() || return String[]
     mask = _type_mask[]
-    return String[t for (i, (_, t)) in enumerate(_TYPES)
-                  if (mask & (UInt32(1) << (i - 1))) != 0]
+    return String[
+        t for (i, (_, t)) in enumerate(_TYPES) if (mask & (UInt32(1) << (i - 1))) != 0
+    ]
 end
 
 function _check_eltype(::Type{T}) where {T}
-    _abi_supported(T) || throw(ArgumentError(
-        "Zig matrices support element types $(join(map(t -> string(t[1]), _TYPES), ", ")); got $T"))
+    _abi_supported(T) || throw(
+        ArgumentError(
+            "Zig matrices support element types $(join(map(t -> string(t[1]), _TYPES), ", ")); got $T",
+        ),
+    )
     _load()
-    _compiled(T) || throw(ArgumentError(
-        "Zig matrices support element type $T, but this libjabr ($(libpath())) was not " *
-        "compiled with it ($(_type_tag(T))). Add \"$(_type_tag(T))\" to Jabr's `zig_types` " *
-        "preference (or rebuild with `zig build lib -Dtypes=...`). Compiled types: " *
-        "$(join(compiled_types(), ", "))."))
+    _compiled(T) || throw(
+        ArgumentError(
+            "Zig matrices support element type $T, but this libjabr ($(libpath())) was not " *
+            "compiled with it ($(_type_tag(T))). Add \"$(_type_tag(T))\" to Jabr's `zig_types` " *
+            "preference (or rebuild with `zig build lib -Dtypes=...`). Compiled types: " *
+            "$(join(compiled_types(), ", ")).",
+        ),
+    )
     return nothing
 end
 
@@ -487,10 +584,19 @@ struct LayoutMatrix{T,L<:MemoryLayout} <: AbstractLayoutMatrix{T,L}
     cols::Int
     ld::Int
 
-    function LayoutMatrix{T,L}(mem::Memory{T}, offset::Int, rows::Int, cols::Int, ld::Int) where {T,L<:MemoryLayout}
+    function LayoutMatrix{T,L}(
+        mem::Memory{T}, offset::Int, rows::Int, cols::Int, ld::Int
+    ) where {T,L<:MemoryLayout}
         _check_eltype(T)
-        Jabr._layout_check(L, mem, offset, rows, cols, ld,
-                           L === RowMajor ? "Zig.RowMajorMatrix" : "Zig.ColMajorMatrix")
+        Jabr._layout_check(
+            L,
+            mem,
+            offset,
+            rows,
+            cols,
+            ld,
+            L === RowMajor ? "Zig.RowMajorMatrix" : "Zig.ColMajorMatrix",
+        )
         return new{T,L}(mem, offset, rows, cols, ld)
     end
 end
@@ -540,8 +646,13 @@ mutable struct Workspace{T}
         _check_eltype(T)
         max_threads >= 1 || throw(ArgumentError("max_threads must be >= 1"))
         out = Ref{Ptr{Cvoid}}(C_NULL)
-        st = ccall(_kp(T, Val(:workspace_create)), Cint, (Csize_t, Ref{Ptr{Cvoid}}),
-                   max_threads, out)
+        st = ccall(
+            _kp(T, Val(:workspace_create)),
+            Cint,
+            (Csize_t, Ref{Ptr{Cvoid}}),
+            max_threads,
+            out,
+        )
         _check_status(st, "workspace_create")
         ws = new{T}(out[], Int(max_threads))
         finalizer(_destroy!, ws)
@@ -566,7 +677,7 @@ function _check_status(st::Cint, what)
     st == 1 && throw(OutOfMemoryError())
     st == 2 && throw(DimensionMismatch("Zig $what: dimension mismatch"))
     st == 3 && throw(ArgumentError("Zig $what: invalid thread count"))
-    throw(ArgumentError("Zig $what: invalid argument (status $st)"))
+    return throw(ArgumentError("Zig $what: invalid argument (status $st)"))
 end
 
 function Jabr._ws_threads(ws::Workspace, threads::Integer)
@@ -589,68 +700,161 @@ end
     _Mat(Ptr{Cvoid}(pointer(X)), X.rows, X.cols, X.ld, L === RowMajor ? Cint(0) : Cint(1))
 @inline _op(tr::Bool, cj::Bool) = Cint(tr) | (Cint(cj) << 1)
 
-function Jabr._lgemm!(ws::Workspace{T}, C::AbstractLayoutMatrix{T}, A::AbstractLayoutMatrix{T},
-                      atr::Bool, acj::Bool, B::AbstractLayoutMatrix{T}, btr::Bool, bcj::Bool,
-                      a::T, b::T, nt::Int) where {T}
+function Jabr._lgemm!(
+    ws::Workspace{T},
+    C::AbstractLayoutMatrix{T},
+    A::AbstractLayoutMatrix{T},
+    atr::Bool,
+    acj::Bool,
+    B::AbstractLayoutMatrix{T},
+    btr::Bool,
+    bcj::Bool,
+    a::T,
+    b::T,
+    nt::Int,
+) where {T}
     fp = _kp(T, Val(:gemm))
     st = GC.@preserve ws C A B begin
-        dc = Ref(_desc(C)); da = Ref(_desc(A)); db = Ref(_desc(B))
-        @ccall gc_safe = true $fp(ws.ptr::Ptr{Cvoid}, dc::Ref{_Mat}, da::Ref{_Mat},
-                                  _op(atr, acj)::Cint, db::Ref{_Mat}, _op(btr, bcj)::Cint,
-                                  Ref(a)::Ref{T}, Ref(b)::Ref{T}, nt::Csize_t)::Cint
+        dc = Ref(_desc(C))
+        da = Ref(_desc(A))
+        db = Ref(_desc(B))
+        @ccall gc_safe = true $fp(
+            ws.ptr::Ptr{Cvoid},
+            dc::Ref{_Mat},
+            da::Ref{_Mat},
+            _op(atr, acj)::Cint,
+            db::Ref{_Mat},
+            _op(btr, bcj)::Cint,
+            Ref(a)::Ref{T},
+            Ref(b)::Ref{T},
+            nt::Csize_t,
+        )::Cint
     end
     _check_status(st, "gemm")
     return C
 end
 
-function Jabr._lrankk!(ws::Workspace{T}, C::AbstractLayoutMatrix{T}, upper::Bool, herm::Bool,
-                       A::AbstractLayoutMatrix{T}, ltr::Bool, lcj::Bool,
-                       B::Union{Nothing,AbstractLayoutMatrix{T}}, rtr::Bool, rcj::Bool,
-                       a::T, b::T, nt::Int) where {T}
+function Jabr._lrankk!(
+    ws::Workspace{T},
+    C::AbstractLayoutMatrix{T},
+    upper::Bool,
+    herm::Bool,
+    A::AbstractLayoutMatrix{T},
+    ltr::Bool,
+    lcj::Bool,
+    B::Union{Nothing,AbstractLayoutMatrix{T}},
+    rtr::Bool,
+    rcj::Bool,
+    a::T,
+    b::T,
+    nt::Int,
+) where {T}
     fp = _kp(T, Val(:rankk))
     st = GC.@preserve ws C A B begin
-        dc = Ref(_desc(C)); da = Ref(_desc(A))
+        dc = Ref(_desc(C))
+        da = Ref(_desc(A))
         if B === nothing
-            @ccall gc_safe = true $fp(ws.ptr::Ptr{Cvoid}, dc::Ref{_Mat}, Cint(upper)::Cint,
-                                      Cint(herm)::Cint, da::Ref{_Mat}, _op(ltr, lcj)::Cint,
-                                      C_NULL::Ptr{_Mat}, Cint(0)::Cint, Ref(a)::Ref{T},
-                                      Ref(b)::Ref{T}, nt::Csize_t)::Cint
+            @ccall gc_safe = true $fp(
+                ws.ptr::Ptr{Cvoid},
+                dc::Ref{_Mat},
+                Cint(upper)::Cint,
+                Cint(herm)::Cint,
+                da::Ref{_Mat},
+                _op(ltr, lcj)::Cint,
+                C_NULL::Ptr{_Mat},
+                Cint(0)::Cint,
+                Ref(a)::Ref{T},
+                Ref(b)::Ref{T},
+                nt::Csize_t,
+            )::Cint
         else
             db = Ref(_desc(B))
-            @ccall gc_safe = true $fp(ws.ptr::Ptr{Cvoid}, dc::Ref{_Mat}, Cint(upper)::Cint,
-                                      Cint(herm)::Cint, da::Ref{_Mat}, _op(ltr, lcj)::Cint,
-                                      db::Ref{_Mat}, _op(rtr, rcj)::Cint, Ref(a)::Ref{T},
-                                      Ref(b)::Ref{T}, nt::Csize_t)::Cint
+            @ccall gc_safe = true $fp(
+                ws.ptr::Ptr{Cvoid},
+                dc::Ref{_Mat},
+                Cint(upper)::Cint,
+                Cint(herm)::Cint,
+                da::Ref{_Mat},
+                _op(ltr, lcj)::Cint,
+                db::Ref{_Mat},
+                _op(rtr, rcj)::Cint,
+                Ref(a)::Ref{T},
+                Ref(b)::Ref{T},
+                nt::Csize_t,
+            )::Cint
         end
     end
     _check_status(st, herm ? "rank-k (Hermitian)" : "rank-k")
     return C
 end
 
-function Jabr._lsymm!(ws::Workspace{T}, C::AbstractLayoutMatrix{T}, A::AbstractLayoutMatrix{T},
-                      ucj::Bool, B::AbstractLayoutMatrix{T}, btr::Bool, bcj::Bool, a::T, b::T,
-                      side_left::Bool, upper::Bool, herm::Bool, nt::Int) where {T}
+function Jabr._lsymm!(
+    ws::Workspace{T},
+    C::AbstractLayoutMatrix{T},
+    A::AbstractLayoutMatrix{T},
+    ucj::Bool,
+    B::AbstractLayoutMatrix{T},
+    btr::Bool,
+    bcj::Bool,
+    a::T,
+    b::T,
+    side_left::Bool,
+    upper::Bool,
+    herm::Bool,
+    nt::Int,
+) where {T}
     fp = _kp(T, Val(:symm))
     st = GC.@preserve ws C A B begin
-        dc = Ref(_desc(C)); da = Ref(_desc(A)); db = Ref(_desc(B))
-        @ccall gc_safe = true $fp(ws.ptr::Ptr{Cvoid}, dc::Ref{_Mat}, da::Ref{_Mat},
-                                  Cint(upper)::Cint, Cint(herm)::Cint, Cint(ucj)::Cint,
-                                  db::Ref{_Mat}, _op(btr, bcj)::Cint, Ref(a)::Ref{T},
-                                  Ref(b)::Ref{T}, Cint(side_left)::Cint, nt::Csize_t)::Cint
+        dc = Ref(_desc(C))
+        da = Ref(_desc(A))
+        db = Ref(_desc(B))
+        @ccall gc_safe = true $fp(
+            ws.ptr::Ptr{Cvoid},
+            dc::Ref{_Mat},
+            da::Ref{_Mat},
+            Cint(upper)::Cint,
+            Cint(herm)::Cint,
+            Cint(ucj)::Cint,
+            db::Ref{_Mat},
+            _op(btr, bcj)::Cint,
+            Ref(a)::Ref{T},
+            Ref(b)::Ref{T},
+            Cint(side_left)::Cint,
+            nt::Csize_t,
+        )::Cint
     end
     _check_status(st, herm ? "hemm" : "symm")
     return C
 end
 
-function Jabr._ltri!(ws::Workspace{T}, A::AbstractLayoutMatrix{T}, X::AbstractLayoutMatrix{T},
-                     a::T, side_left::Bool, upper::Bool, tr::Bool, cj::Bool,
-                     unit::Bool, nt::Int, is_trmm::Bool) where {T}
+function Jabr._ltri!(
+    ws::Workspace{T},
+    A::AbstractLayoutMatrix{T},
+    X::AbstractLayoutMatrix{T},
+    a::T,
+    side_left::Bool,
+    upper::Bool,
+    tr::Bool,
+    cj::Bool,
+    unit::Bool,
+    nt::Int,
+    is_trmm::Bool,
+) where {T}
     fp = is_trmm ? _kp(T, Val(:trmm)) : _kp(T, Val(:trsm))
     st = GC.@preserve ws A X begin
-        da = Ref(_desc(A)); dx = Ref(_desc(X))
-        @ccall gc_safe = true $fp(ws.ptr::Ptr{Cvoid}, da::Ref{_Mat}, Cint(upper)::Cint,
-                                  _op(tr, cj)::Cint, Cint(unit)::Cint, dx::Ref{_Mat},
-                                  Ref(a)::Ref{T}, Cint(side_left)::Cint, nt::Csize_t)::Cint
+        da = Ref(_desc(A))
+        dx = Ref(_desc(X))
+        @ccall gc_safe = true $fp(
+            ws.ptr::Ptr{Cvoid},
+            da::Ref{_Mat},
+            Cint(upper)::Cint,
+            _op(tr, cj)::Cint,
+            Cint(unit)::Cint,
+            dx::Ref{_Mat},
+            Ref(a)::Ref{T},
+            Cint(side_left)::Cint,
+            nt::Csize_t,
+        )::Cint
     end
     _check_status(st, is_trmm ? "trmm" : "trsm")
     return X

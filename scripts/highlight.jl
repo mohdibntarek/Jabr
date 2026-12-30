@@ -72,13 +72,18 @@ for alias in ("bash", "shell", "console")
     _RULES[alias] = _RULES["sh"]
 end
 
-_escape(s::AbstractString) =
-    replace(s, "&" => "&amp;", "<" => "&lt;", ">" => "&gt;", "\"" => "&quot;")
+function _escape(s::AbstractString)
+    return replace(s, "&" => "&amp;", "<" => "&lt;", ">" => "&gt;", "\"" => "&quot;")
+end
 
 function _unescape(s::AbstractString)
-    s = replace(s, r"&#(\d+);" => m -> string(Char(parse(Int, m[3:end-1]))))
-    s = replace(s, r"&#x([0-9a-fA-F]+);" => m -> string(Char(parse(Int, m[4:end-1]; base = 16))))
-    return replace(s, "&lt;" => "<", "&gt;" => ">", "&quot;" => "\"", "&apos;" => "'", "&amp;" => "&")
+    s = replace(s, r"&#(\d+);" => m -> string(Char(parse(Int, m[3:(end - 1)]))))
+    s = replace(
+        s, r"&#x([0-9a-fA-F]+);" => m -> string(Char(parse(Int, m[4:(end - 1)]; base=16)))
+    )
+    return replace(
+        s, "&lt;" => "<", "&gt;" => ">", "&quot;" => "\"", "&apos;" => "'", "&amp;" => "&"
+    )
 end
 
 # Type-like names: capitalized and containing a lowercase letter (`Float64`,
@@ -150,12 +155,19 @@ end
 Highlights every fenced code block in stdlib-Markdown HTML output.
 """
 function highlight_code_blocks(html::AbstractString)
-    return replace(html, r"<pre><code class=\"language-([A-Za-z0-9_+-]+)\">([\s\S]*?)</code></pre>" => function (m)
-        mm = match(r"<pre><code class=\"language-([A-Za-z0-9_+-]+)\">([\s\S]*?)</code></pre>", m)
-        lang = lowercase(mm[1])
-        body = highlight(_unescape(mm[2]), lang)
-        return "<pre><code class=\"language-$(lang)\">$(body)</code></pre>"
-    end)
+    return replace(
+        html,
+        r"<pre><code class=\"language-([A-Za-z0-9_+-]+)\">([\s\S]*?)</code></pre>" =>
+            function (m)
+                mm = match(
+                    r"<pre><code class=\"language-([A-Za-z0-9_+-]+)\">([\s\S]*?)</code></pre>",
+                    m,
+                )
+                lang = lowercase(mm[1])
+                body = highlight(_unescape(mm[2]), lang)
+                return "<pre><code class=\"language-$(lang)\">$(body)</code></pre>"
+            end,
+    )
 end
 
 const HIGHLIGHT_CSS = """

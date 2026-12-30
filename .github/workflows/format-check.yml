@@ -1,0 +1,168 @@
+name: Format Check
+
+on:
+  pull_request:
+    branches:
+      - main
+    paths:
+      - '**/*.jl'
+      - '**/*.zig'
+      - '.JuliaFormatter.toml'
+      - '.github/workflows/format-check.yml'
+  push:
+    branches:
+      - main
+    paths:
+      - '**/*.jl'
+      - '**/*.zig'
+      - '.JuliaFormatter.toml'
+      - '.github/workflows/format-check.yml'
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  JULIA_VERSION: '1.12.6'
+  JULIAFORMATTER_VERSION: '2.14.12'
+  ZIG_VERSION: '0.17.0'
+
+permissions:
+  contents: read
+  pull-requests: write
+
+jobs:
+  julia-format:
+    name: "format: Check JuliaFormatter"
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      # actions/checkout initializes a SHA-1 repository and cannot fetch from
+      # this SHA-256 repository, so check out the commit manually.
+      - name: Check out (SHA-256 repository)
+        run: |
+          git init -q --object-format=sha256 .
+          git remote add origin "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY"
+          git fetch -q --no-tags --depth=1 origin "$GITHUB_SHA"
+          git checkout -q --detach FETCH_HEAD
+          git log -1 --format='%H %s'
+
+      - name: Set up Julia
+        uses: julia-actions/setup-julia@v2
+        with:
+          version: ${{ env.JULIA_VERSION }}
+
+      - name: Install JuliaFormatter
+        run: julia --startup-file=no -e 'using Pkg; Pkg.add(Pkg.PackageSpec(name="JuliaFormatter", version=ENV["JULIAFORMATTER_VERSION"]))'
+
+      - name: Check Julia formatting
+        id: check
+        run: |
+          julia --startup-file=no -e '
+            using JuliaFormatter
+            ver = string(pkgversion(JuliaFormatter))
+            println("JuliaFormatter version: ", ver)
+            bad = String[]
+            skip = (".git", "native/.zig-cache", "native/zig-out", "docs/site")
+            for (root, dirs, files) in walkdir(".")
+              rel = relpath(root)
+              any(p -> rel == p || startswith(rel, p * "/"), skip) && continue
+              for f in files
+                endswith(f, ".jl") || continue
+                path = joinpath(root, f)
+                format(path, BlueStyle(); overwrite=false) || push!(bad, path)
+              end
+            end
+            if !isempty(bad)
+              sort!(bad)
+              println("The following files need formatting:")
+              for p in bad; println("  ", p); end
+              write("format_comment.md", join([
+                "### Formatting issues",
+                "",
+                "Thank you for contributing! The following files need formatting:",
+                "",
+                join(["- `" * p * "`" for p in bad], "\n"),
+                "",
+                "To fix, run the following from the repository root using " *
+                "JuliaFormatter v$(ver) (the exact version this check uses):",
+                "",
+                "```bash",
+                "cd <your-local-clone>",
+                "julia -e '\''import Pkg; Pkg.add(PackageSpec(name=\"JuliaFormatter\", version=\"$(ver)\"))'\''",
+                "julia -e '\''using JuliaFormatter; format(\".\", BlueStyle())'\''",
+                "```",
+                "",
+                "Then commit and push the changes.",
+              ], "\n"))
+              exit(1)
+            else
+              write("format_comment.md", "### Formatting check passed\n\nThank you for contributing! All Julia files are correctly formatted (JuliaFormatter v$(ver), BlueStyle).")
+            end
+          '
+
+      - name: Post formatting comment
+        if: always() && github.event_name == 'pull_request'
+        uses: actions/github-script@v8
+        with:
+          script: |
+            const fs = require('fs');
+            const body = fs.readFileSync('format_comment.md', 'utf8');
+            const tagged = body + '\n\n<!-- auto-pr-comment: formatting -->';
+
+            const comments = await github.rest.issues.listComments({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              issue_number: context.issue.number,
+            });
+            // Find this checker's own previous comment (newest first), not the
+            // last comment overall, so the JET checker's comment is ignored.
+            const myTag = '<!-- auto-pr-comment: formatting -->';
+            const existing = comments.data
+              .slice()
+              .reverse()
+              .find(c => c.body && c.body.includes(myTag));
+
+            if (existing) {
+              if (existing.body === tagged) {
+                console.log('Comment unchanged — skipping.');
+                return;
+              }
+              await github.rest.issues.updateComment({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                comment_id: existing.id,
+                body: tagged,
+              });
+            } else {
+              await github.rest.issues.createComment({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                issue_number: context.issue.number,
+                body: tagged,
+              });
+            }
+
+  zig-format:
+    name: "format: Check zig fmt"
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      # actions/checkout initializes a SHA-1 repository and cannot fetch from
+      # this SHA-256 repository, so check out the commit manually.
+      - name: Check out (SHA-256 repository)
+        run: |
+          git init -q --object-format=sha256 .
+          git remote add origin "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY"
+          git fetch -q --no-tags --depth=1 origin "$GITHUB_SHA"
+          git checkout -q --detach FETCH_HEAD
+          git log -1 --format='%H %s'
+
+      - name: Set up Zig
+        uses: mlugg/setup-zig@v2
+        with:
+          version: ${{ env.ZIG_VERSION }}
+
+      - name: Check Zig formatting
+        run: zig fmt --check native/build.zig native/src/*.zig native/bench/*.zig native/examples/*.zig
