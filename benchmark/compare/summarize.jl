@@ -3,10 +3,11 @@
 #
 # Reads the BLAS-3 comparison (compare.jl --out) and the dense-factorization
 # comparison (bench_dense_factorizations.jl --out) and writes, next to them:
-#   summary.json        speed of every library relative to OpenBLAS, per case
+#   summary.json        speed of every library relative to the reference
+#                       (OpenBLAS for BLAS-3, LAPACK for factorizations), per case
 #                       (consumed by the widget on the docs Benchmarking page)
 #   summary-light.svg,  the README figure: per-library geometric-mean speed
-#   summary-dark.svg    relative to OpenBLAS, BLAS-3 and factorizations at 1
+#   summary-dark.svg    relative to the reference, BLAS-3 and factorizations at 1
 #                       and 4 threads (light and dark GitHub themes)
 #
 # Usage (stdlib only):
@@ -19,7 +20,8 @@ using Printf
 using Dates
 
 const RESULTS = joinpath(@__DIR__, "results")
-const BASELINE = "OpenBLAS"
+# Reference library per suite: speeds are relative to it on the same case.
+const BASELINE = Dict("blas" => "OpenBLAS", "fact" => "LAPACK")
 const SUBJECTS = ("Jabr (Julia)", "Jabr (Zig)")
 const TYPENAMES = Dict(
     "f64" => "Float64", "f32" => "Float32", "c64" => "ComplexF64", "c32" => "ComplexF32"
@@ -45,7 +47,7 @@ function read_tsv(path)
 end
 
 # One comparable case: library, threads, element type, kernel, size label, and
-# speed relative to OpenBLAS on the same case (> 1 = faster than OpenBLAS).
+# speed relative to the suite's reference on the same case (> 1 = faster).
 struct Point
     lib::String
     threads::Int
@@ -56,12 +58,13 @@ struct Point
 end
 
 function blas_points(path)
+    BASE = BASELINE["blas"]
     rows = read_tsv(path)
     key(r) = (r["op"], r["type"], r["threads"], r["m"], r["n"], r["k"])
-    base = Dict(key(r) => parse(Float64, r["gflops"]) for r in rows if r["lib"] == BASELINE)
+    base = Dict(key(r) => parse(Float64, r["gflops"]) for r in rows if r["lib"] == BASE)
     pts = Point[]
     for r in rows
-        r["lib"] == BASELINE && continue
+        r["lib"] == BASE && continue
         b = get(base, key(r), NaN)
         g = parse(Float64, r["gflops"])
         (isfinite(b) && b > 0 && g > 0) || continue
@@ -78,12 +81,13 @@ function blas_points(path)
 end
 
 function fact_points(path)
+    BASE = BASELINE["fact"]
     rows = read_tsv(path)
     key(r) = (r["op"], r["type"], r["threads"], r["n"])
-    base = Dict(key(r) => parse(Float64, r["ms"]) for r in rows if r["lib"] == BASELINE)
+    base = Dict(key(r) => parse(Float64, r["ms"]) for r in rows if r["lib"] == BASE)
     pts = Point[]
     for r in rows
-        r["lib"] == BASELINE && continue
+        r["lib"] == BASE && continue
         b = get(base, key(r), NaN)
         t = parse(Float64, r["ms"])
         (isfinite(b) && b > 0 && t > 0) || continue
@@ -97,7 +101,7 @@ end
 
 geomean(xs) = exp(sum(log, xs) / length(xs))
 
-# Per-library geometric mean over every case it shares with OpenBLAS.
+# Per-library geometric mean over every case it shares with the reference.
 function headline(pts, threads)
     libs = unique(p.lib for p in pts if p.threads == threads)
     out = [
@@ -154,6 +158,7 @@ function suite_json(suite, title, unit, pts)
            join(
                [
                    "\"title\":" * jstr(title),
+                   "\"baseline\":" * jstr(BASELINE[suite]),
                    "\"unit\":" * jstr(unit),
                    "\"libs\":" * jarr(jstr.(libs)),
                    "\"types\":" * jarr(jstr.(types)),
@@ -233,11 +238,11 @@ function svg(panels, theme, meta)
     print(
         io,
         """<svg xmlns="http://www.w3.org/2000/svg" width="$W" height="$H" viewBox="0 0 $W $H" font-family="$font" role="img" aria-labelledby="t d">
-<title id="t">Jabr benchmark summary: speed relative to OpenBLAS</title>
-<desc id="d">Geometric-mean speed of each library relative to OpenBLAS (1× = same speed, right = faster), for BLAS-3 kernels and dense factorizations at 1 and 4 threads. $(xml(meta))</desc>
+<title id="t">Jabr benchmark summary: speed relative to OpenBLAS (BLAS-3) and LAPACK (factorizations)</title>
+<desc id="d">Geometric-mean speed of each library relative to OpenBLAS for BLAS-3 kernels and to LAPACK for dense factorizations (1× = same speed, right = faster), at 1 and 4 threads. $(xml(meta))</desc>
 <rect width="$W" height="$H" rx="8" fill="$(c.surface)"/>
-<text x="$pad" y="30" font-size="17" font-weight="600" fill="$(c.ink)">Speed relative to OpenBLAS (geometric mean over the cases each library runs)</text>
-<text x="$pad" y="50" font-size="12" fill="$(c.ink2)">Right of the 1× line = faster than OpenBLAS. Log scale. $(xml(meta))</text>
+<text x="$pad" y="30" font-size="17" font-weight="600" fill="$(c.ink)">Speed relative to the reference (geometric mean over the cases each library runs)</text>
+<text x="$pad" y="50" font-size="12" fill="$(c.ink2)">Reference: OpenBLAS for BLAS-3, LAPACK (LinearAlgebra default) for factorizations. Right of 1× = faster. Log scale. $(xml(meta))</text>
 """,
     )
     y = top
@@ -275,7 +280,7 @@ function svg(panels, theme, meta)
                 note = isempty(scope) ? "" : " ($(scope))"
                 print(
                     io,
-                    """<g><title>$(xml(lib)): $(fmtx(s)) OpenBLAS speed over $n cases$(xml(note))</title>""",
+                    """<g><title>$(xml(lib)): $(fmtx(s)) $(BASELINE[suite]) speed over $n cases$(xml(note))</title>""",
                 )
                 print(
                     io,
@@ -326,7 +331,6 @@ function main()
             [
                 "\"date\":" * jstr(when),
                 "\"machine\":" * jstr(cpu),
-                "\"baseline\":" * jstr(BASELINE),
                 "\"subjects\":" * jarr(jstr.(SUBJECTS)),
                 "\"colors\":{" *
                 join(
@@ -344,10 +348,10 @@ function main()
         "}\n"
     write(joinpath(RESULTS, "summary.json"), json)
     panels = [
-        ("BLAS-3, 1 thread", "blas", headline(bp, 1)),
-        ("BLAS-3, 4 threads", "blas", headline(bp, 4)),
-        ("Factorizations, 1 thread", "fact", headline(fp, 1)),
-        ("Factorizations, 4 threads", "fact", headline(fp, 4)),
+        ("BLAS-3 vs OpenBLAS, 1 thread", "blas", headline(bp, 1)),
+        ("BLAS-3 vs OpenBLAS, 4 threads", "blas", headline(bp, 4)),
+        ("Factorizations vs LAPACK, 1 thread", "fact", headline(fp, 1)),
+        ("Factorizations vs LAPACK, 4 threads", "fact", headline(fp, 4)),
     ]
     for theme in ("light", "dark")
         write(joinpath(RESULTS, "summary-$(theme).svg"), svg(panels, theme, meta))

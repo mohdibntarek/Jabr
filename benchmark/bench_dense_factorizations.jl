@@ -225,7 +225,7 @@ end
 const LABELS = Dict(
     "julia" => "Jabr (Julia)",
     "zig" => "Jabr (Zig)",
-    "lapack" => "OpenBLAS",
+    "lapack" => "LAPACK",
     "mkl" => "MKL",
     "recfact" => "RecursiveFactorization",
     "faer" => "faer",
@@ -322,7 +322,7 @@ if out_path !== nothing
 end
 
 # Markdown: milliseconds per candidate (best in bold), then each candidate's
-# geometric-mean time ratio to OpenBLAS LAPACK.
+# geometric-mean time ratio to LAPACK.
 fmt(t) = isfinite(t) ? @sprintf("%.3f", t) : "–"
 for th in threads_list
     println("\n### $(th) thread(s), milliseconds (lower is better)\n")
@@ -348,7 +348,7 @@ for th in threads_list
         isempty(ratios) && continue
         gm = exp(sum(log, ratios) / length(ratios))
         @printf(
-            "%s geometric-mean time ratio to OpenBLAS at %d thread(s): %.2fx (%d cases)\n",
+            "%s geometric-mean time ratio to LAPACK at %d thread(s): %.2fx (%d cases)\n",
             LABELS[cand],
             th,
             gm,

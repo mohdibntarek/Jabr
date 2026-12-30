@@ -1,7 +1,8 @@
 // Benchmark summary widget for the docs Benchmarking page.
 // Data: window.JABR_BENCH (benchmark/compare/results/summary.json, inlined by
-// scripts/build_docs.jl). Every value is speed relative to OpenBLAS on the
-// same case (> 1 = faster than OpenBLAS).
+// scripts/build_docs.jl). Every value is speed relative to the suite's
+// reference library on the same case (OpenBLAS for BLAS-3, LAPACK for the
+// factorizations; > 1 = faster than the reference).
 (function () {
   const D = window.JABR_BENCH;
   const root = document.getElementById('bench-widget');
@@ -36,7 +37,8 @@
   const heat = el('div', { class: 'bw-heat-wrap' });
   const tip = el('div', { class: 'bw-tip', role: 'tooltip' });
   const note = el('p', { class: 'bw-note' });
-  root.append(controls, el('h4', { class: 'bw-h' }, 'Geometric-mean speed relative to OpenBLAS'), chart, heatTitle, heat, note, tip);
+  const barTitle = el('h4', { class: 'bw-h' });
+  root.append(controls, barTitle, chart, heatTitle, heat, note, tip);
 
   function group(label, options, key) {
     const g = el('div', { class: 'bw-group', role: 'radiogroup', 'aria-label': label }, el('span', { class: 'bw-label' }, label));
@@ -87,6 +89,7 @@
       group('Threads', S.threads.map((t) => [t, String(t)]), 'threads'),
       group('Type', [['all', 'All'], ...S.types.map((t) => [t, t])], 'type'),
     );
+    barTitle.textContent = `Geometric-mean speed relative to ${S.baseline}`;
     const ti = state.type === 'all' ? -1 : S.types.indexOf(state.type);
     const rows = S.rows.filter((r) => r[1] === state.threads && (ti < 0 || r[2] === ti));
 
@@ -119,14 +122,14 @@
       for (let e = -R; e <= R; e++) track.append(el('span', { class: e === 0 ? 'bw-grid bw-one' : 'bw-grid', style: `left:${pos(2 ** e)}%` }));
       track.append(el('span', { class: 'bw-bar', style: `left:${a}%;width:${Math.max(b - a, 0.4)}%;background:${color(d.lib)}` }));
       const row = el('div', { class: 'bw-row' + (subject ? ' bw-subject' : ''), role: 'listitem',
-        'aria-label': `${d.lib}: ${fmt(d.g)} OpenBLAS speed, faster in ${d.wins} of ${d.rs.length} cases` },
+        'aria-label': `${d.lib}: ${fmt(d.g)} ${S.baseline} speed, faster in ${d.wins} of ${d.rs.length} cases` },
         el('span', { class: 'bw-name' }, label(d.lib)), track,
         el('span', { class: 'bw-val' }, fmt(d.g), el('small', {}, ` · ${d.rs.length}`)));
       hover(row, () => {
         const best = d.rs.reduce((x, y) => (y[5] > x[5] ? y : x));
         const worst = d.rs.reduce((x, y) => (y[5] < x[5] ? y : x));
         const c = (r) => `${opname(S.ops[r[3]])} ${S.types[r[2]]} ${r[4]}`;
-        return `<b>${d.lib}</b>` + (scope(d.lib) ? ` (${scope(d.lib)})` : '') + `<br>${fmt(d.g)} OpenBLAS speed (geometric mean)<br>` +
+        return `<b>${d.lib}</b>` + (scope(d.lib) ? ` (${scope(d.lib)})` : '') + `<br>${fmt(d.g)} ${S.baseline} speed (geometric mean)<br>` +
           `faster in <b>${d.wins}</b> of ${d.rs.length} cases<br>` +
           `best ${fmt(best[5])} (${c(best)})<br>worst ${fmt(worst[5])} (${c(worst)})`;
       });
@@ -157,7 +160,7 @@
     table.append(tb);
     heat.replaceChildren(table);
     const partial = ranked.filter((d) => scope(d.lib)).map((d) => `${d.lib}: ${scope(d.lib)}`);
-    note.textContent = (partial.length ? `† Partial coverage, averaged over its own cases only: ${partial.join('; ')}. ` : '') + `Speed relative to OpenBLAS on the same case (higher is better; ${S.unit === 'ms' ? 'from wall time' : 'from GFLOP/s'}). ` +
+    note.textContent = (partial.length ? `† Partial coverage, averaged over its own cases only: ${partial.join('; ')}. ` : '') + `Speed relative to ${S.baseline === 'LAPACK' ? "LAPACK (LinearAlgebra's default, bundled with OpenBLAS)" : S.baseline} on the same case (higher is better; ${S.unit === 'ms' ? 'from wall time' : 'from GFLOP/s'}). ` +
       `The number after each value is how many cases the library ran; libraries that support only a few kernels or types are averaged over those alone. ` +
       `${D.machine}, ${D.date}. Hover a bar or cell for details.`;
   }
