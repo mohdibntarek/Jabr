@@ -105,6 +105,10 @@ pub const matrix = @import("matrix.zig");
 pub const linalg = @import("linalg.zig");
 /// Dense factorizations on strided descriptors (see `factorizations.zig`).
 pub const factorizations = @import("factorizations.zig");
+/// High-level dense factorization objects and constructors (`factors.zig`).
+pub const factors = @import("factors.zig");
+/// Julia-style top-level BLAS and factorization wrappers (`api.zig`).
+pub const api = @import("api.zig");
 /// Correctly rounded decimal parsing for `f80` (`std.fmt.parseFloat(f80, ...)`
 /// is not), see `f80.zig`.
 pub const f80_parse = @import("f80.zig");
@@ -147,6 +151,17 @@ pub const PackedKind = matrix.PackedKind;
 pub const packedLen = matrix.packedLen;
 /// See `ConstVector` in matrix.zig.
 pub const ConstVector = matrix.ConstVector;
+
+/// Zero-copy row-major matrix over a slice or array (inferred scalar type).
+pub const rowMajor = matrix.rowMajor;
+/// Zero-copy row-major matrix with an explicit leading dimension.
+pub const rowMajorWithLd = matrix.rowMajorWithLd;
+/// Zero-copy column-major matrix over a slice or array (inferred scalar type).
+pub const colMajor = matrix.colMajor;
+/// Zero-copy column-major matrix with an explicit leading dimension.
+pub const colMajorWithLd = matrix.colMajorWithLd;
+/// Zero-copy contiguous vector over a slice or array (inferred scalar type).
+pub const vector = matrix.vector;
 
 /// BLAS levels 1 and 2 (`blas12.zig`), including banded and packed storage.
 pub const blas12 = @import("blas12.zig");
@@ -360,10 +375,15 @@ pub fn Blas3(comptime Real: type) type {
 
         /// Scalar type.
         pub const scalar: type = Real;
+        /// Scalar type (conventional alias used by the matrix types).
+        pub const Scalar: type = Real;
         /// Real type of the scalar.
         pub const RealScalar: type = real_scalar;
         /// Whether the real SIMD micro-kernels are used.
         pub const simd: bool = use_simd;
+
+        const sugar = linalg.Sugar(Real);
+        const vsugar = linalg.VecSugar(Real);
 
         const vw: usize = if (use_simd or is_cplx) cfg.lanes else 1;
         /// Thread strips of TRSM/TRMM start on multiples of these (columns on
@@ -1630,6 +1650,9 @@ pub fn Blas3(comptime Real: type) type {
             max_threads: usize,
             pool: *pool.Pool,
 
+            /// Scalar type served by this workspace.
+            pub const Scalar: type = Real;
+
             /// `io` drives the worker pool's synchronization. The pool's workers
             /// are plain OS threads, so `io` must be safe to call from any OS
             /// thread — a `std.Io.Threaded`-style implementation such as
@@ -1682,6 +1705,111 @@ pub fn Blas3(comptime Real: type) type {
             /// OS refuses to create threads; kernels then run on fewer workers.
             pub fn ensureWorkers(self: *Workspace, want: usize) usize {
                 return self.pool.ensure(@min(want, self.max_threads));
+            }
+
+            // ----------------------------------------------------------
+            // LinearAlgebra-style methods (the workspace as the context)
+            // ----------------------------------------------------------
+
+            /// `C = alpha * A * B + beta * C` (see `mul`).
+            pub fn mul(self: *Workspace, c: anytype, a: anytype, b: anytype, opts: sugar.MulOptions) Error!void {
+                return sugar.mul(self, c, a, b, opts);
+            }
+            /// `B = A * B` in place (see `lmul`).
+            pub fn lmul(self: *Workspace, a: anytype, b: anytype, opts: sugar.InPlaceOptions) Error!void {
+                return sugar.lmul(self, a, b, opts);
+            }
+            /// `B = B * A` in place (see `rmul`).
+            pub fn rmul(self: *Workspace, b: anytype, a: anytype, opts: sugar.InPlaceOptions) Error!void {
+                return sugar.rmul(self, b, a, opts);
+            }
+            /// `B = A \ (alpha * B)` in place for triangular `A` (see `ldiv`).
+            pub fn ldiv(self: *Workspace, a: anytype, b: anytype, opts: sugar.SolveOptions) Error!void {
+                return sugar.ldiv(self, a, b, opts);
+            }
+            /// `B = (alpha * B) / A` in place for triangular `A` (see `rdiv`).
+            pub fn rdiv(self: *Workspace, b: anytype, a: anytype, opts: sugar.SolveOptions) Error!void {
+                return sugar.rdiv(self, b, a, opts);
+            }
+            /// `C = alpha * op(A) * op(B) + beta * C` (see `gemm`).
+            pub fn gemm(self: *Workspace, c: anytype, a: anytype, b: anytype, opts: sugar.GemmOptions) Error!void {
+                return sugar.gemm(self, c, a, b, opts);
+            }
+            /// Rank-k update (see `syrk`).
+            pub fn syrk(self: *Workspace, c: anytype, a: anytype, opts: sugar.SyrkOptions) Error!void {
+                return sugar.syrk(self, c, a, opts);
+            }
+            /// Rank-2k update (see `syr2k`).
+            pub fn syr2k(self: *Workspace, c: anytype, a: anytype, b: anytype, opts: sugar.SyrkOptions) Error!void {
+                return sugar.syr2k(self, c, a, b, opts);
+            }
+            /// Hermitian rank-k update (see `herk`).
+            pub fn herk(self: *Workspace, c: anytype, a: anytype, opts: sugar.HerkOptions) Error!void {
+                return sugar.herk(self, c, a, opts);
+            }
+            /// Hermitian rank-2k update (see `her2k`).
+            pub fn her2k(self: *Workspace, c: anytype, a: anytype, b: anytype, opts: sugar.Her2kOptions) Error!void {
+                return sugar.her2k(self, c, a, b, opts);
+            }
+            /// Symmetric multiply (see `symm`).
+            pub fn symm(self: *Workspace, c: anytype, a: anytype, b: anytype, opts: sugar.SymmOptions) Error!void {
+                return sugar.symm(self, c, a, b, opts);
+            }
+            /// Hermitian multiply (see `hemm`).
+            pub fn hemm(self: *Workspace, c: anytype, a: anytype, b: anytype, opts: sugar.SymmOptions) Error!void {
+                return sugar.hemm(self, c, a, b, opts);
+            }
+            /// Solve `op(T) * X = alpha * X` (see `trsm`).
+            pub fn trsm(self: *Workspace, t: anytype, x: anytype, opts: sugar.TrsmOptions) Error!void {
+                return sugar.trsm(self, t, x, opts);
+            }
+            /// `X = alpha * op(T) * X` (see `trmm`).
+            pub fn trmm(self: *Workspace, t: anytype, x: anytype, opts: sugar.TrmmOptions) Error!void {
+                return sugar.trmm(self, t, x, opts);
+            }
+            /// Triangle of `C = alpha * op(A) * op(B) + beta * C` (see `gemmt`).
+            pub fn gemmt(self: *Workspace, c: anytype, a: anytype, b: anytype, opts: vsugar.GemmtOptions) Error!void {
+                return vsugar.gemmt(self, c, a, b, opts);
+            }
+            /// `y = alpha * A * x + beta * y` (see `mulVec`).
+            pub fn mulVec(self: *Workspace, y: anytype, a: anytype, x: anytype, opts: vsugar.MulVecOptions) Error!void {
+                _ = self;
+                return vsugar.mulVec(y, a, x, opts);
+            }
+            /// Rank update of a packed matrix (see `rankUpdate`).
+            pub fn rankUpdate(self: *Workspace, p: anytype, x: anytype, opts: vsugar.RankUpdateOptions) Error!void {
+                _ = self;
+                return vsugar.rankUpdate(p, x, opts);
+            }
+            /// Rank-2 update of a packed matrix (see `rankUpdate2`).
+            pub fn rankUpdate2(self: *Workspace, p: anytype, x: anytype, y: anytype, opts: vsugar.RankUpdateOptions) Error!void {
+                _ = self;
+                return vsugar.rankUpdate2(p, x, y, opts);
+            }
+
+            /// Dense Cholesky factorization (see `jabr.cholesky`).
+            pub fn cholesky(self: *Workspace, allocator: std.mem.Allocator, a: anytype, opts: factors.CholeskyOptions) Error!factors.CholeskyFactor(Real) {
+                return factors.cholesky(Real, allocator, self, a, opts);
+            }
+            /// Dense LDL^T factorization (see `jabr.ldlt`).
+            pub fn ldlt(self: *Workspace, allocator: std.mem.Allocator, a: anytype, opts: factors.LdltOptions) Error!factors.LdltFactor(Real) {
+                return factors.ldlt(Real, allocator, self, a, opts);
+            }
+            /// Alias for pivoted `ldlt`.
+            pub fn bunchkaufman(self: *Workspace, allocator: std.mem.Allocator, a: anytype, opts: factors.LdltOptions) Error!factors.LdltFactor(Real) {
+                return factors.bunchkaufman(Real, allocator, self, a, opts);
+            }
+            /// Dense LU factorization (see `jabr.lu`).
+            pub fn lu(self: *Workspace, allocator: std.mem.Allocator, a: anytype, opts: factors.LuOptions) Error!factors.LuFactor(Real) {
+                return factors.lu(Real, allocator, self, a, opts);
+            }
+            /// Dense QR factorization (see `jabr.qr`).
+            pub fn qr(self: *Workspace, allocator: std.mem.Allocator, a: anytype, opts: factors.QrOptions) Error!factors.QrFactor(Real) {
+                return factors.qr(Real, allocator, self, a, opts);
+            }
+            /// Dense LQ factorization (see `jabr.lq`).
+            pub fn lq(self: *Workspace, allocator: std.mem.Allocator, a: anytype, opts: factors.LqOptions) Error!factors.LqFactor(Real) {
+                return factors.lq(Real, allocator, self, a, opts);
             }
 
             /// Free the buffers and join the worker threads.
@@ -11249,32 +11377,32 @@ pub fn Blas3(comptime Real: type) type {
                                 const qq = q + u;
                                 const cr = cbR[colbase + qq];
                                 const ci = cbI[colbase + qq];
-                                const qr: VecT = @as(*align(1) const VecT, @ptrCast(srp + qq * VW)).*;
+                                const qrv: VecT = @as(*align(1) const VecT, @ptrCast(srp + qq * VW)).*;
                                 const qi: VecT = @as(*align(1) const VecT, @ptrCast(sip + qq * VW)).*;
                                 switch (u) {
                                     0 => {
-                                        sR0 = fma(VecT, @splat(-cr), qr, sR0);
+                                        sR0 = fma(VecT, @splat(-cr), qrv, sR0);
                                         sI0 = fma(VecT, @splat(-cr), qi, sI0);
                                         sR0 = fma(VecT, @splat(ci), qi, sR0);
-                                        sI0 = fma(VecT, @splat(-ci), qr, sI0);
+                                        sI0 = fma(VecT, @splat(-ci), qrv, sI0);
                                     },
                                     1 => {
-                                        sR1 = fma(VecT, @splat(-cr), qr, sR1);
+                                        sR1 = fma(VecT, @splat(-cr), qrv, sR1);
                                         sI1 = fma(VecT, @splat(-cr), qi, sI1);
                                         sR1 = fma(VecT, @splat(ci), qi, sR1);
-                                        sI1 = fma(VecT, @splat(-ci), qr, sI1);
+                                        sI1 = fma(VecT, @splat(-ci), qrv, sI1);
                                     },
                                     2 => {
-                                        sR2 = fma(VecT, @splat(-cr), qr, sR2);
+                                        sR2 = fma(VecT, @splat(-cr), qrv, sR2);
                                         sI2 = fma(VecT, @splat(-cr), qi, sI2);
                                         sR2 = fma(VecT, @splat(ci), qi, sR2);
-                                        sI2 = fma(VecT, @splat(-ci), qr, sI2);
+                                        sI2 = fma(VecT, @splat(-ci), qrv, sI2);
                                     },
                                     else => {
-                                        sR3 = fma(VecT, @splat(-cr), qr, sR3);
+                                        sR3 = fma(VecT, @splat(-cr), qrv, sR3);
                                         sI3 = fma(VecT, @splat(-cr), qi, sI3);
                                         sR3 = fma(VecT, @splat(ci), qi, sR3);
-                                        sI3 = fma(VecT, @splat(-ci), qr, sI3);
+                                        sI3 = fma(VecT, @splat(-ci), qrv, sI3);
                                     },
                                 }
                             }
@@ -11282,12 +11410,12 @@ pub fn Blas3(comptime Real: type) type {
                         while (q < jb) : (q += 1) {
                             const cr = cbR[colbase + q];
                             const ci = cbI[colbase + q];
-                            const qr: VecT = @as(*align(1) const VecT, @ptrCast(srp + q * VW)).*;
+                            const qrv: VecT = @as(*align(1) const VecT, @ptrCast(srp + q * VW)).*;
                             const qi: VecT = @as(*align(1) const VecT, @ptrCast(sip + q * VW)).*;
-                            sR0 = fma(VecT, @splat(-cr), qr, sR0);
+                            sR0 = fma(VecT, @splat(-cr), qrv, sR0);
                             sI0 = fma(VecT, @splat(-cr), qi, sI0);
                             sR0 = fma(VecT, @splat(ci), qi, sR0);
-                            sI0 = fma(VecT, @splat(-ci), qr, sI0);
+                            sI0 = fma(VecT, @splat(-ci), qrv, sI0);
                         }
                         var sR: VecT = (sR0 + sR1) + (sR2 + sR3);
                         var sI: VecT = (sI0 + sI1) + (sI2 + sI3);
@@ -11323,32 +11451,32 @@ pub fn Blas3(comptime Real: type) type {
                                 const qq = q + u;
                                 const cr = cbR[colbase + qq];
                                 const ci = cbI[colbase + qq];
-                                const qr: VecT = @as(*align(1) const VecT, @ptrCast(srp + qq * VW)).*;
+                                const qrv: VecT = @as(*align(1) const VecT, @ptrCast(srp + qq * VW)).*;
                                 const qi: VecT = @as(*align(1) const VecT, @ptrCast(sip + qq * VW)).*;
                                 switch (u) {
                                     0 => {
-                                        sR0 = fma(VecT, @splat(-cr), qr, sR0);
+                                        sR0 = fma(VecT, @splat(-cr), qrv, sR0);
                                         sI0 = fma(VecT, @splat(-cr), qi, sI0);
                                         sR0 = fma(VecT, @splat(ci), qi, sR0);
-                                        sI0 = fma(VecT, @splat(-ci), qr, sI0);
+                                        sI0 = fma(VecT, @splat(-ci), qrv, sI0);
                                     },
                                     1 => {
-                                        sR1 = fma(VecT, @splat(-cr), qr, sR1);
+                                        sR1 = fma(VecT, @splat(-cr), qrv, sR1);
                                         sI1 = fma(VecT, @splat(-cr), qi, sI1);
                                         sR1 = fma(VecT, @splat(ci), qi, sR1);
-                                        sI1 = fma(VecT, @splat(-ci), qr, sI1);
+                                        sI1 = fma(VecT, @splat(-ci), qrv, sI1);
                                     },
                                     2 => {
-                                        sR2 = fma(VecT, @splat(-cr), qr, sR2);
+                                        sR2 = fma(VecT, @splat(-cr), qrv, sR2);
                                         sI2 = fma(VecT, @splat(-cr), qi, sI2);
                                         sR2 = fma(VecT, @splat(ci), qi, sR2);
-                                        sI2 = fma(VecT, @splat(-ci), qr, sI2);
+                                        sI2 = fma(VecT, @splat(-ci), qrv, sI2);
                                     },
                                     else => {
-                                        sR3 = fma(VecT, @splat(-cr), qr, sR3);
+                                        sR3 = fma(VecT, @splat(-cr), qrv, sR3);
                                         sI3 = fma(VecT, @splat(-cr), qi, sI3);
                                         sR3 = fma(VecT, @splat(ci), qi, sR3);
-                                        sI3 = fma(VecT, @splat(-ci), qr, sI3);
+                                        sI3 = fma(VecT, @splat(-ci), qrv, sI3);
                                     },
                                 }
                             }
@@ -11356,12 +11484,12 @@ pub fn Blas3(comptime Real: type) type {
                         while (q < cc) : (q += 1) {
                             const cr = cbR[colbase + q];
                             const ci = cbI[colbase + q];
-                            const qr: VecT = @as(*align(1) const VecT, @ptrCast(srp + q * VW)).*;
+                            const qrv: VecT = @as(*align(1) const VecT, @ptrCast(srp + q * VW)).*;
                             const qi: VecT = @as(*align(1) const VecT, @ptrCast(sip + q * VW)).*;
-                            sR0 = fma(VecT, @splat(-cr), qr, sR0);
+                            sR0 = fma(VecT, @splat(-cr), qrv, sR0);
                             sI0 = fma(VecT, @splat(-cr), qi, sI0);
                             sR0 = fma(VecT, @splat(ci), qi, sR0);
-                            sI0 = fma(VecT, @splat(-ci), qr, sI0);
+                            sI0 = fma(VecT, @splat(-ci), qrv, sI0);
                         }
                         var sR: VecT = (sR0 + sR1) + (sR2 + sR3);
                         var sI: VecT = (sI0 + sI1) + (sI2 + sI3);
@@ -12697,7 +12825,6 @@ pub fn Blas3(comptime Real: type) type {
         // Ergonomic API on native matrix types (see `linalg.zig`)
         // ------------------------------------------------------------------
 
-        const sugar = linalg.Sugar(Real);
         /// See `MulOptions` in linalg.zig (`Sugar`).
         pub const MulOptions = sugar.MulOptions;
         /// See `InPlaceOptions` in linalg.zig (`Sugar`).
@@ -12748,7 +12875,6 @@ pub fn Blas3(comptime Real: type) type {
         pub const trmm = sugar.trmm;
 
         // Level-1/2 sugar on native vectors and matrices (`linalg.VecSugar`).
-        const vsugar = linalg.VecSugar(Real);
         /// See `MulVecOptions` in linalg.zig (`VecSugar`).
         pub const MulVecOptions = vsugar.MulVecOptions;
         /// See `GemvOptions` in linalg.zig (`VecSugar`).
@@ -12821,6 +12947,59 @@ pub fn Blas3(comptime Real: type) type {
         pub const rankUpdate = vsugar.rankUpdate;
         /// See `rankUpdate2` in linalg.zig (`VecSugar`).
         pub const rankUpdate2 = vsugar.rankUpdate2;
+
+        // ------------------------------------------------------------------
+        // High-level dense factorizations (`factors.zig`)
+        // ------------------------------------------------------------------
+
+        /// Cholesky factor type for this scalar.
+        pub const CholeskyFactor = factors.CholeskyFactor(Real);
+        /// Bunch-Kaufman / unpivoted LDL^T factor type.
+        pub const LdltFactor = factors.LdltFactor(Real);
+        /// LU factor type.
+        pub const LuFactor = factors.LuFactor(Real);
+        /// QR factor type.
+        pub const QrFactor = factors.QrFactor(Real);
+        /// LQ factor type.
+        pub const LqFactor = factors.LqFactor(Real);
+
+        /// Options of `cholesky`.
+        pub const CholeskyOptions = factors.CholeskyOptions;
+        /// Options of `ldlt` / `bunchkaufman`.
+        pub const LdltOptions = factors.LdltOptions;
+        /// Options of `lu`.
+        pub const LuOptions = factors.LuOptions;
+        /// Options of `qr`.
+        pub const QrOptions = factors.QrOptions;
+        /// Options of `lq`.
+        pub const LqOptions = factors.LqOptions;
+        /// Options of factor solves.
+        pub const FactorSolveOptions = factors.FactorSolveOptions;
+
+        /// Dense Cholesky factorization of `a` (see `jabr.cholesky`).
+        pub fn cholesky(ws: *Workspace, allocator: std.mem.Allocator, a: anytype, opts: CholeskyOptions) Error!CholeskyFactor {
+            return factors.cholesky(Real, allocator, ws, a, opts);
+        }
+        /// Dense LDL^T factorization of `a` (see `jabr.ldlt`).
+        pub fn ldlt(ws: *Workspace, allocator: std.mem.Allocator, a: anytype, opts: LdltOptions) Error!LdltFactor {
+            return factors.ldlt(Real, allocator, ws, a, opts);
+        }
+        /// Alias for pivoted `ldlt`.
+        pub fn bunchkaufman(ws: *Workspace, allocator: std.mem.Allocator, a: anytype, opts: LdltOptions) Error!LdltFactor {
+            return factors.bunchkaufman(Real, allocator, ws, a, opts);
+        }
+        /// Dense LU factorization of `a` (see `jabr.lu`).
+        pub fn lu(ws: *Workspace, allocator: std.mem.Allocator, a: anytype, opts: LuOptions) Error!LuFactor {
+            return factors.lu(Real, allocator, ws, a, opts);
+        }
+        /// Dense QR factorization of `a` (see `jabr.qr`).
+        pub fn qr(ws: *Workspace, allocator: std.mem.Allocator, a: anytype, opts: QrOptions) Error!QrFactor {
+            return factors.qr(Real, allocator, ws, a, opts);
+        }
+        /// Dense LQ factorization of `a` (see `jabr.lq`).
+        pub fn lq(ws: *Workspace, allocator: std.mem.Allocator, a: anytype, opts: LqOptions) Error!LqFactor {
+            return factors.lq(Real, allocator, ws, a, opts);
+        }
     };
 }
 
@@ -13312,6 +13491,8 @@ test {
     _ = @import("layout_test.zig");
     _ = @import("blas12_test.zig");
     _ = @import("factorizations.zig");
+    _ = @import("factors.zig");
+    _ = @import("api_test.zig");
 }
 
 test "blas3 wider built-in floats run every kernel" {

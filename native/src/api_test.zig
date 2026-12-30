@@ -1,0 +1,336 @@
+//! Tests for the ergonomic Zig API: inferred matrix/vector constructors,
+//! workspace methods, top-level `jabr.api` wrappers, and the factor objects
+//! (accessors, solves, reconstruction and determinants).
+
+const std = @import("std");
+const jabr = @import("jabr.zig");
+const testing = std.testing;
+
+fn scalar(comptime T: type, r: f64, im: f64) T {
+    if (T == jabr.ComplexF64) return .{ .re = r, .im = im };
+    if (T == jabr.ComplexF32) return .{ .re = @floatCast(r), .im = @floatCast(im) };
+    return @floatCast(r);
+}
+
+fn tol(comptime T: type) f64 {
+    return switch (T) {
+        f64, jabr.ComplexF64 => 1e-10,
+        f32, jabr.ComplexF32 => 5e-4,
+        else => 5e-3,
+    };
+}
+
+fn expectClose(comptime T: type, got: T, want: T, scale: f64) !void {
+    const d = if (T == jabr.ComplexF64 or T == jabr.ComplexF32) blk: {
+        const dr: f64 = @floatCast(got.re - want.re);
+        const di: f64 = @floatCast(got.im - want.im);
+        break :blk @abs(dr) + @abs(di);
+    } else @abs(@as(f64, @floatCast(got - want)));
+    if (!(d <= tol(T) * (1 + scale))) {
+        std.debug.print("mismatch {any} vs {any} (scale {d})\n", .{ got, want, scale });
+        return error.TestExpectedApproxEq;
+    }
+}
+
+test "ergonomic BLAS API: constructors, workspace methods, top-level api" {
+    const al = testing.allocator;
+    var ws = try jabr.api.Workspace(f64).init(al, testing.io, 1);
+    defer ws.deinit();
+
+    var a_buf = [_]f64{ 1, 2, 3, 4, 5, 6 }; // 2x3 row-major
+    var b_buf = [_]f64{ 1, 3, 0, 1, 1, 1 }; // 3x2 col-major: [[1,0],[3,1],[0,1]]? build correctly below
+    // Column-major 3x2 = [[1,0,1],[0,1,1]] row-major.
+    b_buf = .{ 1, 0, 1, 0, 1, 1 };
+    var c_buf = [_]f64{ 0, 0, 0, 0 };
+    const a = try jabr.rowMajor(&a_buf, 2, 3);
+    const b = try jabr.colMajor(&b_buf, 3, 2);
+    const c = try jabr.colMajor(&c_buf, 2, 2);
+    try ws.mul(c, a, b, .{});
+    // A*B = [[4,5],[10,11]] -> column-major [4,10,5,11].
+    try testing.expectEqualSlices(f64, &.{ 4, 10, 5, 11 }, &c_buf);
+
+    // Top-level api wrapper with a transposed view.
+    try jabr.api.mul(&ws, c, a, a.transpose(), .{});
+    try testing.expectEqualSlices(f64, &.{ 14, 32, 32, 77 }, &c_buf);
+
+    // Triangular solve through the workspace method.
+    var l_buf = [_]f64{ 2, 1, 0, 0, 0, 1, 0, 0, 1 };
+    // Wait: column-major 3x3 below is [[2,0,0],[1,1,0],[0,3,4]].
+    l_buf = .{ 2, 1, 0, 0, 1, 3, 0, 0, 4 };
+    var x_buf = [_]f64{ 1, 2, 3 };
+    const L = try jabr.colMajor(&l_buf, 3, 3);
+    const x = try jabr.colMajor(&x_buf, 3, 1);
+    try ws.ldiv(L.lower(), x, .{});
+    try testing.expectApproxEqAbs(@as(f64, 0.5), x.get(0, 0), 1e-12);
+    try testing.expectApproxEqAbs(@as(f64, 1.5), x.get(1, 0), 1e-12);
+    try testing.expectApproxEqAbs(@as(f64, -0.375), x.get(2, 0), 1e-12);
+
+    // Vector sugar infers the scalar type and works via jabr.api too.
+    var v_buf = [_]f64{ 1, 2, 3 };
+    var w_buf = [_]f64{ 1, 1, 1 };
+    const v = jabr.vector(&v_buf).asConst();
+    const w = try jabr.colMajor(&w_buf, 3, 1);
+    // A is 2x3, so use A^T (3x2) * [1,1]^T = [5,7,9]^T.
+    var y_buf = [_]f64{ 0, 0, 0 };
+    var ones = [_]f64{ 1, 1 };
+    try jabr.api.mulVec(jabr.vector(&y_buf), a.transpose(), jabr.vector(&ones), .{});
+    try testing.expectApproxEqAbs(@as(f64, 5), y_buf[0], 1e-12);
+    try testing.expectApproxEqAbs(@as(f64, 7), y_buf[1], 1e-12);
+    try testing.expectApproxEqAbs(@as(f64, 9), y_buf[2], 1e-12);
+    try testing.expectApproxEqAbs(@as(f64, 14), try jabr.api.dot(v, v), 1e-12);
+    try testing.expectApproxEqAbs(@as(f64, 6), try jabr.api.dot(v, jabr.vector(&w_buf).asConst()), 1e-12);
+    try testing.expectEqual(@as(f64, 1), w.get(0, 0));
+    try testing.expectEqual(@as(f64, 1), w.get(1, 0));
+    try testing.expectEqual(@as(f64, 1), w.get(2, 0));
+}
+
+test "ergonomic factorizations: Cholesky" {
+    const al = testing.allocator;
+    var ws = try jabr.api.Workspace(f64).init(al, testing.io, 1);
+    defer ws.deinit();
+    const A = [_]f64{ 4, 1, 0, 1, 4, 1, 0, 1, 4 }; // row-major
+    var a_buf = A;
+    const Am = try jabr.rowMajor(&a_buf, 3, 3);
+    const F = try ws.cholesky(al, Am, .{});
+    defer F.free(al);
+    try testing.expect(F.issuccess());
+    try testing.expectEqual([2]usize{ 3, 3 }, F.size());
+    try expectClose(f64, F.L().get(0, 0), 2, 1);
+    try expectClose(f64, F.L().get(1, 0), 0.5, 1);
+    try expectClose(f64, F.U().get(0, 1), 0.5, 1);
+
+    // Solve vector RHS without mutating the input.
+    var b_buf = [_]f64{ 1, 2, 3 };
+    const x = try F.solve(al, &ws, jabr.vector(&b_buf), .{});
+    defer x.free(al);
+    try testing.expectEqual(@as(usize, 3), x.len);
+    var x_buf = [_]f64{ x.get(0), x.get(1), x.get(2) };
+    var r_buf = [_]f64{ 0, 0, 0 };
+    const xm = try jabr.colMajor(&x_buf, 3, 1);
+    const xm_const = xm.asConst();
+    try ws.mul(try jabr.colMajor(&r_buf, 3, 1), Am.asConst(), xm_const, .{});
+    try testing.expectApproxEqAbs(@as(f64, 1), r_buf[0], 1e-10);
+    try testing.expectApproxEqAbs(@as(f64, 2), r_buf[1], 1e-10);
+    try testing.expectApproxEqAbs(@as(f64, 3), r_buf[2], 1e-10);
+
+    // In-place vector solve matches the allocating solve.
+    var y_buf = [_]f64{ 1, 2, 3 };
+    const yv = jabr.vector(&y_buf);
+    try F.ldiv(&ws, yv, .{});
+    try testing.expectApproxEqAbs(x.get(0), y_buf[0], 1e-12);
+    try testing.expectApproxEqAbs(x.get(1), y_buf[1], 1e-12);
+    try testing.expectApproxEqAbs(x.get(2), y_buf[2], 1e-12);
+
+    // Matrix solve.
+    var b2_buf = [_]f64{ 1, 0, 2, 1, 3, 2 }; // row-major 3x2
+    const Bm = try jabr.rowMajor(&b2_buf, 3, 2);
+    const X = try F.solve(al, &ws, Bm, .{});
+    defer X.free(al);
+    try testing.expectEqual([2]usize{ 3, 2 }, .{ X.rows, X.cols });
+    var x_check = [_]f64{ 0, 0, 0, 0, 0, 0 };
+    const Xchk = try jabr.colMajor(&x_check, 3, 2);
+    try ws.mul(Xchk, Am.asConst(), X.asConst(), .{});
+    for (0..3) |i| for (0..2) |j| try testing.expectApproxEqAbs(Bm.get(i, j), Xchk.get(i, j), 1e-10);
+
+    // Reconstruction and determinant.
+    const Ar = try F.reconstruct(al);
+    defer Ar.free(al);
+    for (0..3) |i| for (0..3) |j| try expectClose(f64, Ar.get(i, j), A[i * 3 + j], 1);
+    try testing.expectApproxEqAbs(@as(f64, 56), try F.det(), 1e-10);
+
+    // Lower-triangle input with garbage in the upper triangle.
+    var lower_buf = [_]f64{ 4, 999, 999, 1, 4, 999, 0, 1, 4 };
+    const Lm = try jabr.rowMajor(&lower_buf, 3, 3);
+    const Fl = try jabr.api.cholesky(al, &ws, Lm, .{ .uplo = .lower });
+    defer Fl.free(al);
+    try testing.expectApproxEqAbs(@as(f64, 56), try Fl.det(), 1e-10);
+
+    // Negative definite input fails with check, reports info without it.
+    var neg_buf = [_]f64{ -1, 0, 0, -1 };
+    const N = try jabr.colMajor(&neg_buf, 2, 2);
+    try testing.expectError(error.NotPositiveDefinite, ws.cholesky(al, N, .{}));
+    const Fn = try ws.cholesky(al, N, .{ .check = false });
+    defer Fn.free(al);
+    try testing.expect(!Fn.issuccess());
+    try testing.expect(Fn.info > 0);
+}
+
+test "ergonomic factorizations: LDLT" {
+    const al = testing.allocator;
+    var ws = try jabr.api.Workspace(f64).init(al, testing.io, 1);
+    defer ws.deinit();
+
+    // Indefinite 2x2 matrix forcing a 2x2 pivot block: H = [[0,1],[1,0]].
+    const H = [_]f64{ 0, 1, 1, 0 }; // column-major
+    var h_buf = H;
+    const Hm = try jabr.colMajor(&h_buf, 2, 2);
+    const F = try ws.ldlt(al, Hm, .{});
+    defer F.free(al);
+    try testing.expect(F.issuccess());
+    try testing.expect(F.block2[0]);
+    try testing.expectEqual(@as(usize, 2), F.p.len);
+    try testing.expectApproxEqAbs(@as(f64, -1), try F.det(), 1e-10);
+    const Hr = try F.reconstruct(al);
+    defer Hr.free(al);
+    for (0..2) |i| for (0..2) |j| try expectClose(f64, Hr.get(i, j), H[i + j * 2], 1);
+    var hb_buf = [_]f64{ 1, 2 };
+    const hx = try F.solve(al, &ws, jabr.vector(&hb_buf), .{});
+    defer hx.free(al);
+    try testing.expectApproxEqAbs(@as(f64, 2), hx.get(0), 1e-12);
+    try testing.expectApproxEqAbs(@as(f64, 1), hx.get(1), 1e-12);
+
+    // Unpivoted SPD matrix: reconstruct and solve.
+    const A = [_]f64{ 4, 1, 0, 1, 4, 1, 0, 1, 4 }; // row-major
+    var a_buf = A;
+    const Am = try jabr.rowMajor(&a_buf, 3, 3);
+    const Fu = try ws.ldlt(al, Am, .{ .pivot = false });
+    defer Fu.free(al);
+    try testing.expect(Fu.issuccess());
+    const Aur = try Fu.reconstruct(al);
+    defer Aur.free(al);
+    for (0..3) |i| for (0..3) |j| try expectClose(f64, Aur.get(i, j), A[i * 3 + j], 1);
+
+    var b_buf = [_]f64{ 1, 2, 3 };
+    const x = try Fu.solve(al, &ws, jabr.vector(&b_buf), .{});
+    defer x.free(al);
+    var x_buf = [_]f64{ x.get(0), x.get(1), x.get(2) };
+    var r_buf = [_]f64{ 0, 0, 0 };
+    try ws.mul(try jabr.colMajor(&r_buf, 3, 1), Am.asConst(), (try jabr.colMajor(&x_buf, 3, 1)).asConst(), .{});
+    for (0..3) |i| try testing.expectApproxEqAbs(b_buf[i], r_buf[i], 1e-10);
+
+    // Packed symmetric input is accepted.
+    var p = try jabr.PackedSymmetric(f64, .col_major).zeros(al, 3, .lower);
+    defer p.free(al);
+    for (0..3) |j| for (j..3) |i| p.set(i, j, A[i * 3 + j]);
+    const Fp = try ws.cholesky(al, p.asConst(), .{});
+    defer Fp.free(al);
+    try testing.expectApproxEqAbs(@as(f64, 56), try Fp.det(), 1e-10);
+}
+
+test "ergonomic factorizations: LU, QR, LQ" {
+    const al = testing.allocator;
+    var ws = try jabr.api.Workspace(f64).init(al, testing.io, 1);
+    defer ws.deinit();
+
+    // LU square solve/reconstruct/det.
+    const A = [_]f64{ 2, 1, 3, 4, 1, 2, 1, 5, 1 }; // row-major
+    var a_buf = A;
+    const Am = try jabr.rowMajor(&a_buf, 3, 3);
+    const Flu = try ws.lu(al, Am, .{});
+    defer Flu.free(al);
+    try testing.expect(Flu.issuccess());
+    const Alur = try Flu.reconstruct(al);
+    defer Alur.free(al);
+    for (0..3) |i| for (0..3) |j| try expectClose(f64, Alur.get(i, j), A[i * 3 + j], 1);
+    const det_a = A[0] * (A[4] * A[8] - A[5] * A[7]) - A[1] * (A[3] * A[8] - A[5] * A[6]) + A[2] * (A[3] * A[7] - A[4] * A[6]);
+    try testing.expectApproxEqAbs(det_a, try Flu.det(), 1e-10);
+    var x_buf = [_]f64{ 1, 2, 3 };
+    try Flu.ldiv(&ws, jabr.vector(&x_buf), .{});
+    var r_buf = [_]f64{ 0, 0, 0 };
+    try ws.mul(try jabr.colMajor(&r_buf, 3, 1), Am.asConst(), (try jabr.colMajor(&x_buf, 3, 1)).asConst(), .{});
+    try testing.expectApproxEqAbs(@as(f64, 1), r_buf[0], 1e-10);
+    try testing.expectApproxEqAbs(@as(f64, 2), r_buf[1], 1e-10);
+    try testing.expectApproxEqAbs(@as(f64, 3), r_buf[2], 1e-10);
+
+    // Rectangular LU.
+    const R = [_]f64{ 1, 2, 3, 4, 5, 6 };
+    var rm_buf = R;
+    const Rm = try jabr.rowMajor(&rm_buf, 2, 3);
+    const Flr = try ws.lu(al, Rm, .{});
+    defer Flr.free(al);
+    const Rr = try Flr.reconstruct(al);
+    defer Rr.free(al);
+    for (0..2) |i| for (0..3) |j| try expectClose(f64, Rr.get(i, j), R[i * 3 + j], 1);
+
+    // QR tall with pivoting: reconstruct, Q/R shapes, solve.
+    const Trow = [_]f64{ 1, 2, 3, 4, 5, 6, 7, 9, 10, 11, 12, 13 }; // 4x3 row-major
+    var t_buf = Trow;
+    const Tm = try jabr.rowMajor(&t_buf, 4, 3);
+    const Fq = try ws.qr(al, Tm, .{ .pivot = true });
+    defer Fq.free(al);
+    try testing.expect(Fq.issuccess());
+    const Tr = try Fq.reconstruct(al);
+    defer Tr.free(al);
+    for (0..4) |i| for (0..3) |j| try expectClose(f64, Tr.get(i, j), Trow[i * 3 + j], 100);
+    const Qq = try Fq.Q(al);
+    defer Qq.free(al);
+    try testing.expectEqual([2]usize{ 4, 3 }, .{ Qq.rows, Qq.cols });
+    try testing.expectEqual([2]usize{ 3, 3 }, .{ Fq.R().parent.rows, Fq.R().parent.cols });
+
+    const xt = [_]f64{ 1, -2, 0.5 };
+    var xm_buf = [_]f64{ xt[0], xt[1], xt[2] };
+    var b_buf = [_]f64{ 0, 0, 0, 0 };
+    try ws.mul(try jabr.colMajor(&b_buf, 4, 1), Tm.asConst(), (try jabr.colMajor(&xm_buf, 3, 1)).asConst(), .{});
+    const xq = try Fq.solve(al, &ws, jabr.vector(&b_buf), .{});
+    defer xq.free(al);
+    try testing.expectEqual(@as(usize, 3), xq.len);
+    for (0..3) |i| try expectClose(f64, xq.get(i), xt[i], 20);
+
+    // Square QR determinant with column pivoting.
+    const S = [_]f64{ 2, 1, 0, 0, 3, 1, 1, 0, -4 }; // row-major
+    var s_buf = S;
+    const Sm = try jabr.rowMajor(&s_buf, 3, 3);
+    const Fs = try ws.qr(al, Sm, .{ .pivot = true });
+    defer Fs.free(al);
+    try testing.expectApproxEqAbs(@as(f64, -23), try Fs.det(), 1e-10);
+
+    // LQ wide reconstruct/solve.
+    const W = [_]f64{ 2, 1, 0, 1, 4, 1, 3, 2 }; // 2x4 row-major
+    var w_buf = W;
+    const Wm = try jabr.rowMajor(&w_buf, 2, 4);
+    const Flq = try ws.lq(al, Wm, .{});
+    defer Flq.free(al);
+    try testing.expect(Flq.issuccess());
+    const Wr = try Flq.reconstruct(al);
+    defer Wr.free(al);
+    for (0..2) |i| for (0..4) |j| try expectClose(f64, Wr.get(i, j), W[i * 4 + j], 20);
+    const Qlq = try Flq.Q(al);
+    defer Qlq.free(al);
+    try testing.expectEqual([2]usize{ 2, 4 }, .{ Qlq.rows, Qlq.cols });
+    try testing.expectEqual([2]usize{ 2, 2 }, .{ Flq.L().parent.rows, Flq.L().parent.cols });
+
+    var xb_buf = [_]f64{ 5, 6 };
+    const xlq = try Flq.solve(al, &ws, jabr.vector(&xb_buf), .{});
+    defer xlq.free(al);
+    try testing.expectEqual(@as(usize, 4), xlq.len);
+    var res_buf = [_]f64{ 0, 0 };
+    var xlq_buf = [_]f64{ xlq.get(0), xlq.get(1), xlq.get(2), xlq.get(3) };
+    try ws.mul(try jabr.colMajor(&res_buf, 2, 1), Wm.asConst(), (try jabr.colMajor(&xlq_buf, 4, 1)).asConst(), .{});
+    try testing.expectApproxEqAbs(@as(f64, 5), res_buf[0], 1e-9);
+    try testing.expectApproxEqAbs(@as(f64, 6), res_buf[1], 1e-9);
+    try testing.expectError(error.DimensionMismatch, Flq.ldiv(&ws, jabr.vector(&xb_buf), .{}));
+}
+
+test "ergonomic factorizations: complex Hermitian and generic scalar" {
+    const al = testing.allocator;
+    const T = jabr.ComplexF64;
+    var ws = try jabr.api.Workspace(T).init(al, testing.io, 1);
+    defer ws.deinit();
+    // Hermitian 2x2: [[4, 1+i],[1-i, 3]] row-major.
+    const A = [4]T{
+        .{ .re = 4, .im = 0 },  .{ .re = 1, .im = 1 },
+        .{ .re = 1, .im = -1 }, .{ .re = 3, .im = 0 },
+    };
+    var a_buf = A;
+    const Am = try jabr.rowMajor(&a_buf, 2, 2);
+    const F = try ws.cholesky(al, Am.hermitian(.upper), .{});
+    defer F.free(al);
+    const Ar = try F.reconstruct(al);
+    defer Ar.free(al);
+    for (0..2) |i| for (0..2) |j| try expectClose(T, Ar.get(i, j), A[i * 2 + j], 1);
+    var b_buf = [2]T{ scalar(T, 2, 1), scalar(T, 1, -1) };
+    const x = try F.solve(al, &ws, jabr.vector(&b_buf), .{});
+    defer x.free(al);
+    var x_buf = [2]T{ x.get(0), x.get(1) };
+    var r_buf = [2]T{ scalar(T, 0, 0), scalar(T, 0, 0) };
+    try ws.mul(try jabr.colMajor(&r_buf, 2, 1), Am.asConst(), (try jabr.colMajor(&x_buf, 2, 1)).asConst(), .{});
+    for (0..2) |i| try expectClose(T, r_buf[i], b_buf[i], 10);
+
+    // Complex symmetric (non-Hermitian) Cholesky is rejected.
+    var sym_buf = [_]jabr.ComplexF64{
+        .{ .re = 4, .im = 0 }, .{ .re = 1, .im = 1 },
+        .{ .re = 1, .im = 1 }, .{ .re = 4, .im = 0 },
+    };
+    const Sym = try jabr.colMajor(&sym_buf, 2, 2);
+    try testing.expectError(error.InvalidArgument, ws.cholesky(al, Sym.symmetric(.upper), .{}));
+}

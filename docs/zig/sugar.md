@@ -1,25 +1,34 @@
 # Explicit BLAS calls
 
-This page covers the `MatrixView`-based BLAS-3 sugar in Zig: direct calls to
-`gemm`, `syrk`, `trsm`, and `trmm` with default-valued options structs. The
-higher-level `Matrix`/view API is described in
-[Matrices, vectors and views](matrices.md) and [Operations](operations.md);
-the raw flat-buffer kernels are in [Low-level kernels](low-level.md).
+This page covers the BLAS-3 sugar in Zig: direct calls to `gemm`, `syrk`,
+`trsm`, and `trmm` with default-valued options structs. These are available
+on the workspace (`ws.gemm(...)`), in `jabr.api` (`jabr.api.gemm(&ws, ...)`),
+and in `jabr.Blas3(T)` (`jabr.f64blas.gemm(&ws, ...)`). The higher-level
+view API is described in [Matrices, vectors and views](matrices.md) and
+[Operations](operations.md); the raw flat-buffer kernels are in
+[Low-level kernels](low-level.md).
 
-The sugar adds negligible overhead for `MatrixView` slices. LAPACK is never
-called; dense factorizations live in the dedicated factorization guide.
+The sugar adds negligible overhead. LAPACK is never called; dense
+factorizations live in the dedicated [factorizations guide](factorizations.md).
 
-`jabr.MatrixView(T)` and `jabr.ConstMatrixView(T)` wrap row-major slices with
-`data: []T` (or `[]const T`), `rows`, `cols`, and `ld`. Construction checks
-dimensions and buffer length and returns `error.DimensionMismatch`:
+`jabr.rowMajor(data, rows, cols)` and `jabr.colMajor(data, rows, cols)` build
+zero-copy shared views (with `initWithLd`-style variants `rowMajorWithLd` /
+`colMajorWithLd` for padded buffers). `jabr.MatrixView(T)` and
+`jabr.ConstMatrixView(T)` remain as aliases of the row-major matrix types:
 
 ```zig
-const V = jabr.MatrixView(f64);
-const a_view = try V.init(&a, 2, 3);            // ld = cols
-const b_view = try V.initWithLd(&b, 3, 2, 4);   // padded leading dimension
-const block = try a_view.sub(1, 0, 1, 3);       // zero-copy submatrix
-const ro = a_view.asConst();                    // ConstMatrixView
-const x = try block.at(0, 1);                   // checked element access
+var a = [_]f64{ 1, 2, 3, 4, 5, 6 };
+var b = [_]f64{ 1, 0, 0, 1, 1, 1 };
+var c: [4]f64 = @splat(0);
+const a_view = try jabr.rowMajor(&a, 2, 3);          // ld = cols
+const b_view = try jabr.colMajor(&b, 3, 2);          // ld = rows
+const c_view = try jabr.colMajor(&c, 2, 2);
+var padded_buf = [_]f64{ 1, 2, 3, 99, 4, 5, 6 }; // 2x3 with ld=4
+const padded = try jabr.rowMajorWithLd(&padded_buf, 2, 3, 4); // explicit ld
+// See "Leading dimension (ld) and padded storage" in matrices.md.
+const block = try c_view.sub(0, 0, 1, 1);            // zero-copy submatrix
+const ro = a_view.asConst();
+const x = try block.at(0, 0);                        // checked element access
 ```
 
 `sub(r0, c0, rows, cols)` keeps the parent's `ld` and returns a view over the
@@ -28,19 +37,25 @@ corresponding slice. Out-of-bounds submatrices and too-short buffers return
 
 ## Sugar entry points and options
 
-Inside `Blas3(T)` the sugar methods accept both mutable and const views for
-input operands and require a mutable `MatrixView(T)` for the output/solution.
-Every options struct has defaults, so `.{}` is the simplest call:
+Every sugar call accepts mutable and const matrices/views for input operands
+and requires a mutable matrix for the output/solution. Every options struct
+has defaults, so `.{}` is the simplest call:
 
 ```zig
-try B3.gemm(&ws, c, a, b, .{}); // alpha=1, beta=0, N/N, threads=1
-try B3.gemm(&ws, c, a, b, .{ .alpha = 2, .beta = -1, .trans_b = true, .threads = 4 });
-try B3.syrk(&ws, s, a, .{ .uplo = .lower, .trans = false });
-try B3.trsm(&ws, l, x, .{ .uplo = .lower, .transa = .no, .diag = .non_unit, .alpha = 1 });
-try B3.trmm(&ws, l, x, .{ .side = .left, .uplo = .upper });
+var ws = try jabr.api.Workspace(f64).initDefault(gpa, io);
+defer ws.deinit();
+
+try ws.gemm(c_view, a_view, b_view, .{}); // alpha=1, beta=0, N/N, threads=1
+try ws.gemm(c_view, a_view, b_view, .{ .alpha = 2, .beta = -1, .trans_b = true, .threads = 4 });
+try ws.syrk(s_view, a_view, .{ .uplo = .lower, .trans = false });
+try ws.trsm(l_view, x_view, .{ .uplo = .lower, .transa = .no, .diag = .non_unit, .alpha = 1 });
+try ws.trmm(l_view, x_view, .{ .side = .left, .uplo = .upper });
 ```
 
-Options structs (nested under `Blas3(T)`):
+The same calls without the `ws.` prefix are `jabr.api.gemm(&ws, ...)`,
+`jabr.api.syrk(&ws, ...)`, and so on; `jabr.f64blas.gemm(&ws, ...)` works too.
+
+Options structs (nested under `Blas3(T)` and available through `ws`):
 
 - `GemmOptions`: `alpha: T = 1`, `beta: T = 0`, `trans_a: bool = false`,
   `trans_b: bool = false`, `threads: usize = 1`.
@@ -67,24 +82,24 @@ original names and signatures.
 
 ```zig
 const B3 = jabr.f64blas;
-var ws = try B3.Workspace.initDefault(init.gpa, init.io);
+var ws = try jabr.api.Workspace(f64).initDefault(init.gpa, init.io);
 defer ws.deinit();
 
-var c: [4]f64 = @splat(0);
-const a_data = [_]f64{ 1, 2, 3, 4, 5, 6 };
-const b_data = [_]f64{ 1, 0, 0, 1, 1, 1 };
-const a = try jabr.ConstMatrixView(f64).init(&a_data, 2, 3);
-const b = try jabr.ConstMatrixView(f64).init(&b_data, 3, 2);
-const c_view = try jabr.MatrixView(f64).init(&c, 2, 2);
-try B3.gemm(&ws, c_view, a, b, .{ .threads = @min(4, ws.max_threads) });
+var c = [_]f64{ 0, 0, 0, 0 };
+var a_data = [_]f64{ 1, 2, 3, 4, 5, 6 };
+var b_data = [_]f64{ 1, 0, 0, 1, 1, 1 };
+const a = try jabr.rowMajor(&a_data, 2, 3);
+const b = try jabr.rowMajor(&b_data, 3, 2);
+const c_view = try jabr.rowMajor(&c, 2, 2);
+try ws.gemm(c_view, a, b, .{ .threads = @min(4, ws.max_threads) });
 
 var s = [_]f64{ 0, -1, 0, 0 };
-const s_view = try jabr.MatrixView(f64).init(&s, 2, 2);
-try B3.syrk(&ws, s_view, a, .{ .uplo = .lower });
+const s_view = try jabr.rowMajor(&s, 2, 2);
+try ws.syrk(s_view, a, .{ .uplo = .lower });
 
 var x = [_]f64{ 1, 0, 0, 1, 1, 1 };
 const l = [_]f64{ 2, 0, 0, 1, 1, 0, 0, 3, 4 };
-const l_view = try jabr.ConstMatrixView(f64).init(&l, 3, 3);
-const x_view = try jabr.MatrixView(f64).init(&x, 3, 2);
-try B3.trsm(&ws, l_view, x_view, .{ .uplo = .lower });
+const l_view = try jabr.rowMajor(&l, 3, 3);
+const x_view = try jabr.rowMajor(&x, 3, 2);
+try ws.trsm(l_view, x_view, .{ .uplo = .lower });
 ```

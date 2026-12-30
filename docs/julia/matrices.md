@@ -58,6 +58,83 @@ S = similar(A, ComplexF64, (4, 4))          # same family and layout
 - `storage(A)` returns the stored elements as a view of the `Memory`, and
   `layout(A)` returns `RowMajor()` or `ColMajor()`.
 
+### Leading dimensions and padded storage (`ld`)
+
+The logical size of a matrix is `rows × cols`, but its **leading dimension**
+`ld` is the physical stride between consecutive rows (for `RowMajor`) or
+consecutive columns (for `ColMajor`). It matters when the rows or columns do
+not sit next to each other in memory — for example when a buffer is padded so
+each row starts on an aligned boundary, or when a matrix is a slice of a
+larger buffer.
+
+With 1-based matrix indices `(i, j)`, element `(i, j)` lives at
+
+- `RowMajor`: `mem[offset + (i-1)*ld + j]`, with `ld ≥ cols`;
+- `ColMajor`: `mem[offset + (j-1)*ld + i]`, with `ld ≥ rows`.
+
+When `ld == cols` (row-major) or `ld == rows` (column-major), the matrix is
+tightly packed (no padding). When `ld` is larger, the extra slots between
+rows/columns are **padding**: they lie inside the buffer but outside the
+logical matrix. Kernels step by `ld` to reach the next row/column and never
+read or write the padding slots as matrix entries.
+
+The number of elements the buffer must provide from the start of the matrix
+is:
+
+```text
+RowMajor:  (rows - 1) * ld + cols
+ColMajor:  (cols - 1) * ld + rows
+```
+
+(For an empty matrix with `rows == 0` or `cols == 0`, the required span is
+`0`.) `ld` must satisfy `ld >= cols` for row-major or `ld >= rows` for
+column-major; otherwise construction throws `DimensionMismatch`. A buffer that
+is shorter than the span above also throws `DimensionMismatch`.
+
+```julia
+# Row-major 2x3 matrix with row stride ld=4: one padding slot per row.
+# Logical rows are [1 2 3] and [4 5 6]; the 0s are padding slots.
+buf = [1.0, 2.0, 3.0, 0.0,    # row 1: entries 1..3, padding at slot 4
+       4.0, 5.0, 6.0]         # row 2: entries 5..7 (no trailing padding needed)
+P = RowMajorMatrix(buf, 2, 3; ld=4)
+@assert P.ld == 4
+@assert strides(P) == (4, 1)      # row stride 4, column stride 1
+@assert P[2, 1] == 4.0
+@assert length(storage(P)) == 7   # (2-1)*4 + 3
+
+# Column-major 2x3 matrix with column stride ld=3: one padding slot per column.
+# Columns are [1, 4], [2, 5], [3, 6]; the 0s are padding.
+cbuf = [1.0, 4.0, 0.0,             # column 1, padding at slot 3
+        2.0, 5.0, 0.0,             # column 2, padding at slot 6
+        3.0, 6.0]                  # column 3
+C = ColMajorMatrix(cbuf, 2, 3; ld=3)
+@assert C.ld == 3
+@assert strides(C) == (1, 3)      # row stride 1, column stride 3
+@assert C[2, 3] == 6.0
+```
+
+The `ld` keyword is available on both families (`RowMajorMatrix` /
+`ColMajorMatrix` and their `Zig` counterparts). For flat row-major buffers,
+`rowmajor(data, rows, cols; ld=ld)` is a shorthand for
+`RowMajorMatrix(data, rows, cols; ld=ld)`; use
+`ColMajorMatrix(data, rows, cols; ld=ld)` for padded column-major buffers.
+Related zero-copy operations keep or adjust `ld` consistently:
+
+- `view(A, i:j, k:l)` (and `A.sub`-style submatrix views) keep the parent's
+  `ld` and adjust `offset`; they do not re-pack the submatrix.
+- `transpose(A)` swaps the layout and keeps the same `ld`, so a row-major
+  `ld` becomes a column-major `ld` (and vice versa).
+- `storage(A)` returns the flat `Memory` span including padding slots between
+  rows/columns; `length(storage(A))` is the span formula above.
+- `unbox(A)` only succeeds zero-copy when `ld` matches the tight layout (no
+  padding); padded layouts stay as `AbstractLayoutMatrix` values.
+
+Ordinary Julia `Matrix` values are always tightly packed column-major
+(`stride(A, 1) == 1`, `stride(A, 2) == size(A, 1)`); wrap them with
+`ColMajorMatrix` (zero-copy) or `RowMajorMatrix` (copies) when you need a
+specific layout. To wrap already-padded storage without copying, construct a
+layout matrix with the explicit `ld` as shown above.
+
 ### Zero-copy operations
 
 | Operation | Result |
