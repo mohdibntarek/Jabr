@@ -1,6 +1,6 @@
 # Jabr documentation
 
-**Jabr** is a dependency-free matrix algebra library implemented independently
+**Jabr** is a self-contained matrix algebra library implemented independently
 in Julia and Zig. It provides row- and column-major matrix types, structured
 and packed matrices, a LinearAlgebra-style API, BLAS levels 1–3, dense
 factorizations, and a C ABI (`libjabr`). Neither implementation calls a host

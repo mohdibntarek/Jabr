@@ -13,6 +13,7 @@ for (T, t) in _TYPES
         ref = Symbol(:_p_, t, :_, f)
         name = QuoteNode(Symbol("jabr_", t, "_", f))
         @eval const $ref = Ref{Ptr{Cvoid}}(C_NULL)
+        push!(_SYM_REFS, getfield(@__MODULE__, ref))
         @eval @inline _kp(::Type{$T}, ::Val{$(QuoteNode(f))}) = _sym($ref, $name)
     end
 end
@@ -62,7 +63,7 @@ _conv(::Type{T}, a) where {T} = (a isa Number && (T <: Complex || isreal(a))) ? 
 
 function _eltype_of(arrays...)
     T = eltype(first(arrays))
-    _supported(T) || return nothing
+    _available(T) || return nothing
     all(a -> eltype(a) === T, arrays) || return nothing
     return T
 end

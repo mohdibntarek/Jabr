@@ -43,8 +43,11 @@ relerr(X, R) = Float64(maximum(abs.(map(x -> Complex{BigFloat}(x), X) .- R)) / m
     # Uninitialized and similar.
     U = fam.RowMajorMatrix{Float32}(undef, 3, 2)
     @test size(U) == (3, 2) && eltype(U) == Float32 && layout(U) === RowMajor()
-    S = similar(C, ComplexF64, (4, 5))
-    @test S isa fam.ColMajorMatrix{ComplexF64} && size(S) == (4, 5)
+    Ts = fam === Julia ? ComplexF64 :
+         (Zig.isavailable(ComplexF64) ? ComplexF64 :
+          first(T for T in map(first, Zig._TYPES) if Zig.isavailable(T)))
+    S = similar(C, Ts, (4, 5))
+    @test S isa fam.ColMajorMatrix{Ts} && size(S) == (4, 5)
     # transpose is the same buffer in the other layout.
     Rt = transpose(R)
     @test Rt isa fam.ColMajorMatrix{Float64} && Rt == permutedims(A)
@@ -92,6 +95,7 @@ if ZIG
 
     @testset "Float80 / Float128" begin
         for F in (Float80, Float128)
+            Zig.isavailable(F) || continue
             @test sizeof(F) == 16
             x = F(1) / F(3)
             @test x * F(3) == F(1) || abs(Float64(x * F(3) - F(1))) < 1e-18
@@ -132,9 +136,10 @@ if ZIG
         end
     end
 
-    @testset "Zig products for every supported scalar type" begin
+    @testset "Zig products for every compiled scalar type" begin
         for T in (Float16, Float32, Float64, Float80, Float128,
                   ComplexF16, ComplexF32, ComplexF64, Complex{Float80}, Complex{Float128})
+            Zig.isavailable(T) || continue
             R = real(T)
             mk(i, j) = T <: Complex ? T(R(i) / R(7), R(j) / R(5)) : T(R(i + 2j) / R(7))
             A = [mk(i, j) for i in 1:6, j in 1:5]
@@ -163,6 +168,7 @@ end
 
 @testset "gemmt!" begin
     for fam in FAMILIES, T in (Float64, ComplexF64), uplo in (:U, :L)
+        fam === Zig && !Zig.isavailable(T) && continue
         A = fam.ColMajorMatrix(rand(T, 5, 3)); B = fam.RowMajorMatrix(rand(T, 3, 5))
         C0 = rand(T, 5, 5)
         C = fam.RowMajorMatrix(copy(C0))
@@ -204,6 +210,7 @@ _nalloc(f::F, args...) where {F} = (f(args...); f(args...); @allocated f(args...
 @testset "allocation-free calls" begin
     n = 48
     for fam in FAMILIES, T in (Float64, ComplexF64)
+        fam === Zig && !Zig.isavailable(T) && continue
         A = fam.ColMajorMatrix(rand(T, n, n)); B = fam.RowMajorMatrix(rand(T, n, n))
         C = fam.ColMajorMatrix(zeros(T, n, n))
         M = rand(T, n, n); foreach(i -> M[i, i] += 4n, 1:n)

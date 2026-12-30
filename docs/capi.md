@@ -3,13 +3,19 @@
 `libjabr` exports the whole Zig API through a C ABI, so any language with a C
 FFI can call it: C, C++, Julia (this is how `Jabr.Zig` works), Python
 `ctypes`, Rust and others. The header is `native/include/jabr.h`, and the ABI
-version is 2 (`jabr_version()`).
+version is 3 (`jabr_version()`).
 
 ```sh
 cd native
-zig build lib          # zig-out/lib/libjabr.{so,dylib,dll,a} and zig-out/include/jabr.h
-zig build c-example    # builds and runs examples/usage.c against the shared library
+zig build lib                  # f32 and f64 only; zig-out/lib/libjabr.* and zig-out/include/jabr.h
+zig build lib -Dtypes=all      # all scalar types (or a comma-separated tag list)
+zig build c-example            # builds and runs examples/usage.c against the shared library
 ```
+
+`-Dtypes=` selects which scalar type APIs are exported (`f16`, `f32`, `f64`,
+`f80`, `f128`, `c16`, `c32`, `c64`, `c80`, `c128`, or `all`); the default is
+`f32,f64`. `jabr_has_type(name)` reports whether a type is available in a
+given build.
 
 The library links the system C library, so its worker threads are ordinary
 pthreads that coexist with the host's runtime. It installs no signal
@@ -17,8 +23,8 @@ handlers.
 
 ## Conventions
 
-**Scalar types and prefixes.** Every function exists once per scalar type,
-prefixed `jabr_<t>_`:
+**Scalar types and prefixes.** Every function exists once per compiled scalar
+type, prefixed `jabr_<t>_`:
 
 | `t` | C type | `t` | C type |
 |---|---|---|---|
@@ -143,7 +149,8 @@ arithmetic exactly. Each takes `t = f80` or `t = f128`:
 - text: `parse`, `format` (shortest round-trip decimal)
 
 `jabr_scalar_size(name)` and `jabr_scalar_align(name)` report the size and
-alignment of a scalar type by name.
+alignment of a scalar type by name. `jabr_has_type(name)` returns nonzero if
+the scalar type's kernel API is compiled into the library.
 
 ## Example
 

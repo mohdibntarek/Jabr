@@ -22,6 +22,7 @@ include("blas12_julia.jl")
 include("layout.jl")
 include("packed.jl")
 include("julia_matrix.jl")
+include("zig_preferences.jl")
 include("zig.jl")
 include("views.jl")
 include("api.jl")
@@ -30,5 +31,10 @@ include("blas.jl")
 include("factorization_kernels.jl")
 include("factorizations.jl")
 include("packed_ops.jl")
+
+function __init__()
+    Zig._init!()
+    return nothing
+end
 
 end # module Jabr

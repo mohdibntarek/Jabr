@@ -82,7 +82,7 @@ Z * J                               # Zig GEMM (the first Jabr factor's family)
 | Family | Element types |
 |---|---|
 | `Jabr.Julia` | any `Number`. `Float32`/`Float64` and their complex types use the SIMD-packed path; everything else (`Float16`, `BigFloat`, `Rational`, `Float80`, ...) uses the generic path. |
-| `Jabr.Zig` | the C ABI types only: `Float16`, `Float32`, `Float64`, `Float80`, `Float128` and `Complex` of each. Constructing a Zig matrix with any other element type throws `ArgumentError`. |
+| `Jabr.Zig` | the compiled C ABI types: `Float16`, `Float32`, `Float64`, `Float80`, `Float128` and `Complex` of each. Constructing a Zig matrix with any other element type, or one not compiled into the loaded `libjabr` (see the `zig_types` preference), throws `ArgumentError`. |
 
 `Float80` and `Float128` (exported) mirror Zig's `f80` (x87 80-bit extended
 precision, stored in 16 bytes) and `f128` (IEEE binary128) bit for bit.
@@ -96,10 +96,15 @@ Float64(x), BigFloat(x), string(x)
 C = ZigRowMajorMatrix(Float128.(rand(4, 4))) * ZigColMajorMatrix(Float128.(rand(4, 4)))
 ```
 
-`Jabr.Zig.isavailable()` reports whether `libjabr` can be loaded. The library
-is `native/zig-out/lib/libjabr.<ext>` (build it with `zig build lib` in
-`native/`) or the path in `ENV["JABR_LIB"]`. `Float80`/`Float128` arithmetic
-also needs the library.
+`Jabr.Zig.isavailable()` reports whether `libjabr` can be loaded,
+`Jabr.Zig.isavailable(T)` whether it was compiled for element type `T`, and
+`Jabr.Zig.compiled_types()` lists the compiled tags. The library is built
+automatically by the `compile_zig` / `zig_types` preferences — see
+[the Julia quick start](index.md#optional-enable-the-zig-kernels) and
+[`examples/LocalPreferences.toml`](../../examples/LocalPreferences.toml) — or
+can be pointed to with `ENV["JABR_LIB"]`. `Float80`/`Float128` arithmetic also
+needs the library (their `f80`/`f128` helpers are included when the real or
+matching complex type is compiled).
 
 ## Structured views
 

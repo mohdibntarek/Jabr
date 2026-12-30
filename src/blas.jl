@@ -656,7 +656,7 @@ end
 
 # Workspace for the selected backend (nothing = sugar default by output family).
 function _ws3(::Type{T}, args...) where {T}
-    if _zig_wanted(args...) && Zig._supported(T) && Zig.isavailable()
+    if _zig_wanted(args...) && Zig._available(T)
         return Jabr._cached_ws(Zig.Workspace, T, 1)
     end
     return nothing

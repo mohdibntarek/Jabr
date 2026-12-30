@@ -21,6 +21,11 @@ pub fn build(b: *std.Build) void {
         "Prioritize performance, safety, or binary size",
     );
     const optimize = optimize_opt orelse fallback_mode;
+    const types_opt = b.option(
+        []const u8,
+        "types",
+        "Comma-separated scalar type tags exported by libjabr (f16,f32,f64,f80,f128,c16,c32,c64,c80,c128) or 'all' (default: f32,f64)",
+    ) orelse "f32,f64";
 
     const jabr_mod = b.createModule(.{
         .root_source_file = b.path("src/jabr.zig"),
@@ -91,6 +96,9 @@ pub fn build(b: *std.Build) void {
                 // pthreads; Zig's raw clone-based threads hang inside a glibc process.
                 .link_libc = true,
             });
+            const capi_options = b.addOptions();
+            capi_options.addOption([]const u8, "types", types_opt);
+            capi_mod.addOptions("build_options", capi_options);
             const lib = b.addLibrary(.{
                 .name = "jabr",
                 .linkage = linkage,
@@ -115,6 +123,10 @@ pub fn build(b: *std.Build) void {
         .pic = true,
         .link_libc = true,
     });
+    const c_lib_options = b.addOptions();
+    // The C example exercises f64, c64 and f80.
+    c_lib_options.addOption([]const u8, "types", "all");
+    c_lib_mod.addOptions("build_options", c_lib_options);
     const c_lib = b.addLibrary(.{ .name = "jabr", .linkage = .static, .root_module = c_lib_mod });
     c_mod.linkLibrary(c_lib);
     const c_exe = b.addExecutable(.{ .name = "usage_c", .root_module = c_mod });

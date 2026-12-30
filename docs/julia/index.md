@@ -64,16 +64,43 @@ julia --project=. -t4 examples/usage.jl
 
 ### Optional: enable the Zig kernels
 
-To use the `Jabr.Zig` matrix family, build the native library from `native/`:
+The pure-Julia kernels need no native build. To enable the `Jabr.Zig` matrix
+family, let Jabr build `libjabr` automatically at precompile/module-load time
+with Preferences.jl. Write the preference **before loading `Jabr`**: add a
+`[Jabr]` section to your active project's `LocalPreferences.toml` (next to its
+`Project.toml`; see
+[`examples/LocalPreferences.toml`](../../examples/LocalPreferences.toml) for a
+copyable, commented example):
 
-```sh
-cd native
-zig build lib          # creates zig-out/lib/libjabr.* and zig-out/include/jabr.h
-cd ..
+```toml
+[Jabr]
+# Build libjabr automatically when Jabr is precompiled/loaded.
+compile_zig = true
+
+# Scalar types to compile: f16, f32, f64, f80, f128, c16, c32, c64, c80,
+# c128, or ["all"]. Default: ["f32", "f64"].
+zig_types = ["f32", "f64"]
 ```
 
-`Jabr.Zig.isavailable()` reports whether `libjabr` was found. You can also
-point at an explicit path with the `JABR_LIB` environment variable.
+| Preference | Type | Default | Meaning |
+|---|---|---|---|
+| `compile_zig` | `Bool` | `false` | Run `zig build lib -Dtypes=<zig_types>` in `native/` automatically when `libjabr` is missing, stale, or built for a different type list. |
+| `zig_types` | array of strings | `["f32", "f64"]` | Scalar types compiled into `libjabr`: `f16`, `f32`, `f64`, `f80`, `f128`, `c16`, `c32`, `c64`, `c80`, `c128`, or `"all"`. |
+
+Preferences are compile-time settings read when `Jabr` is precompiled, so
+write the file before `using Jabr` / `Pkg.precompile()`. Changing them after
+`Jabr` is loaded does not affect the current session; restart Julia (and
+optionally run `Pkg.precompile()`) to apply the new values. When
+`compile_zig = true`, the build uses `zig` from `PATH` (or `ENV["JABR_ZIG"]`).
+`ENV["JABR_LIB"]` takes precedence and points at an explicit existing library
+instead.
+
+`Jabr.Zig.isavailable()` reports whether `libjabr` was found,
+`Jabr.Zig.isavailable(T)` whether it was compiled for element type `T`, and
+`Jabr.Zig.compiled_types()` lists the compiled tags. If the library is not
+built or a requested element type was not compiled, constructing or using Zig
+matrices throws an error explaining how to enable it; the Julia kernels are
+unaffected.
 
 ## 3. Run the tests
 
