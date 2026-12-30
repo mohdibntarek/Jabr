@@ -543,14 +543,15 @@ running `Pkg.precompile()`.
 function configure(; compile_zig=nothing, types=nothing)
     pairs = Pair{String,Any}[]
     if compile_zig !== nothing
-        compile_zig isa Bool || throw(ArgumentError(
-            "`compile_zig` must be a Bool; got $(repr(compile_zig))"))
+        compile_zig isa Bool ||
+            throw(ArgumentError("`compile_zig` must be a Bool; got $(repr(compile_zig))"))
         push!(pairs, "compile_zig" => compile_zig)
     end
     if types !== nothing
         push!(pairs, "zig_types" => Jabr._normalize_zig_types(types))
     end
-    isempty(pairs) && throw(ArgumentError("specify at least one of `compile_zig` or `types`"))
+    isempty(pairs) &&
+        throw(ArgumentError("specify at least one of `compile_zig` or `types`"))
     Jabr.Preferences.set_preferences!(Jabr, pairs...; force=true)
     return nothing
 end
