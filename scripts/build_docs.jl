@@ -334,6 +334,8 @@ hr { border:0; border-top:1px solid var(--rule); margin:2.5rem 0; }
 .rail .sections a { display:block; padding:.15rem 0 .15rem .8rem; color:var(--ink-2);
   text-decoration:none; font-size:.92rem; overflow-wrap:anywhere; }
 .rail .sections a:hover { color:var(--accent); }
+.rail .burger { display:none; }
+.rail-panel { min-width:0; }
 
 /* Footer */
 .foot { max-width:77.5rem; margin:3rem auto 0; padding:0 2rem 3rem; font-family:var(--sans); }
@@ -360,11 +362,30 @@ hr { border:0; border-top:1px solid var(--rule); margin:2.5rem 0; }
   body { font-size:.96875rem; }
   .page { grid-template-columns:1fr; gap:0; padding-top:1.5rem; }
   .pager, .colophon { margin-left:0; }
-  .rail { position:static; max-height:none; order:-1; margin-bottom:1.5rem;
-    border:1px solid var(--rule); border-radius:.5rem; padding:.7rem 1rem; background:var(--paper-2); }
-  .rail summary { display:block; cursor:pointer; font-weight:600; }
-  .rail[open] summary { margin-bottom:.7rem; }
+  .rail { position:fixed; right:max(1rem, env(safe-area-inset-right));
+    bottom:max(1rem, env(safe-area-inset-bottom)); z-index:50; max-height:none;
+    overflow:visible; margin:0; padding:0; border:0; background:transparent; }
+  .rail summary { display:inline-flex; align-items:center; justify-content:center;
+    width:3.1rem; height:3.1rem; padding:0; border:1px solid var(--accent); border-radius:50%;
+    background:var(--accent); color:var(--paper); cursor:pointer; list-style:none;
+    box-shadow:0 .35rem 1rem rgba(0,0,0,.45); -webkit-tap-highlight-color:transparent; }
+  .rail summary::-webkit-details-marker { display:none; }
+  .rail summary:hover, .rail summary:focus-visible { filter:brightness(1.08); outline:2px solid var(--ink);
+    outline-offset:3px; }
+  .rail .rail-label { display:none; }
+  .rail .burger { display:inline-flex; flex-direction:column; justify-content:center; gap:.24rem;
+    width:1.15rem; height:.95rem; flex:none; }
+  .rail .burger span { display:block; width:100%; height:2px; border-radius:2px;
+    background:currentColor; transition:transform .18s ease, opacity .18s ease; }
+  .rail[open] .burger span:nth-child(1) { transform:translateY(.36rem) rotate(45deg); }
+  .rail[open] .burger span:nth-child(2) { opacity:0; }
+  .rail[open] .burger span:nth-child(3) { transform:translateY(-.36rem) rotate(-45deg); }
+  .rail-panel { position:absolute; right:0; bottom:calc(100% + .65rem);
+    width:min(20rem, calc(100vw - 2rem)); max-height:min(70vh, 34rem); overflow:auto;
+    overscroll-behavior:contain; padding:.9rem 1rem 1rem; border:1px solid var(--rule);
+    border-radius:.5rem; background:var(--paper); box-shadow:0 .75rem 2rem rgba(0,0,0,.45); }
   .rail h2 { display:none; }
+  .foot { padding-bottom:5.5rem; }
   .lede { font-size:.95rem; }
   .lang-row { flex-direction:column; align-items:center; gap:.5rem; }
   .lang-label { padding-bottom:0; }
@@ -649,7 +670,8 @@ function render_rail(page, body::String)
     numbered, lettered = chapters(page.lang)
     sections = page_sections(body)
     parts = String[
-        "<details class=\"rail\" open><summary>Contents</summary>",
+        "<details class=\"rail\" open><summary aria-label=\"Contents\"><span class=\"burger\" aria-hidden=\"true\"><span></span><span></span><span></span></span><span class=\"rail-label\">Contents</span></summary>",
+        "<div class=\"rail-panel\">",
         "<h2>$(LANG_NAMES[page.lang]) contents</h2><ol>",
     ]
     current_section = nothing
@@ -667,7 +689,7 @@ function render_rail(page, body::String)
     for c in lettered
         push!(parts, rail_item(page, c, sections))
     end
-    push!(parts, "</ol></details>")
+    push!(parts, "</ol></div></details>")
     return join(parts, "\n")
 end
 
@@ -759,7 +781,21 @@ const RAIN_JS = raw"""<script>
 })();
 </script>"""
 
-const RAIL_JS = """<script>if (matchMedia("(max-width: 67.375em)").matches) document.querySelector("details.rail").open = false;</script>"""
+const RAIL_JS = raw"""<script>
+(function() {
+  const rail = document.querySelector("details.rail");
+  if (!rail) return;
+  if (matchMedia("(max-width: 67.375em)").matches) rail.open = false;
+  const close = () => { rail.open = false; };
+  document.addEventListener("click", (event) => {
+    if (rail.open && !rail.contains(event.target)) close();
+  });
+  document.addEventListener("keydown", (event) => {
+    if (event.key === "Escape" && rail.open) { close(); rail.querySelector("summary")?.focus(); }
+  });
+  rail.querySelectorAll(".rail-panel a").forEach((link) => link.addEventListener("click", close));
+})();
+</script>"""
 
 heading_text(h::Markdown.Header) = strip(Markdown.plain(Markdown.Paragraph(h.text)))
 
