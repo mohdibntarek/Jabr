@@ -101,69 +101,56 @@ blockquote { margin:1rem 0; padding:.4rem 1rem; border-left:4px solid var(--bord
 </nav>
 <main>
 <div class="markdown"><h1 id="jabr-documentation">Jabr documentation</h1>
+<p><strong>Jabr</strong> is a dependency-free matrix algebra library implemented independently in Julia and Zig. It provides row- and column-major matrix types, structured and packed matrices, a LinearAlgebra-style API, BLAS levels 1–3, dense factorizations, and a C ABI &#40;<code>libjabr</code>&#41;. Neither implementation calls a host BLAS or LAPACK library.</p>
 <blockquote>
-<p><strong>This repository is fully vibe coded.</strong> All implementations were written from scratch using only permissively licensed sources and academic literature; no copyleft or non-permissively licensed software was consulted or copied.</p>
+<p><strong>New to Jabr?</strong> Pick the guide for the language you plan to use — <a href="julia/index.html">Julia</a> or <a href="zig/index.html">Zig</a>. Each starts with installation and a first working program, then introduces one topic at a time.</p>
 </blockquote>
-<p><strong>Jabr</strong> is a dependency-free matrix algebra library implemented independently in Julia and Zig. It provides row-major and column-major matrix types, structured and packed matrices, a LinearAlgebra-style API, BLAS levels 1–3, and a C ABI &#40;<code>libjabr</code>&#41;. Neither implementation calls a host BLAS or LAPACK.</p>
 <p>Source code: <a href="https://github.com/mohdibntarek/Jabr">github.com/mohdibntarek/Jabr</a></p>
-<h2 id="choose-your-language">Choose your language</h2>
-<p>Each guide is separate and self-contained, ordered from a first working example to the lower-level reference.</p>
-<h3 id="julia">Julia</h3>
-<p><a href="julia/index.html"><strong>Julia quick start →</strong></a></p>
-<p>Install the package, build your first matrix product, and try a triangular solve.</p>
+<h2 id="julia">Julia</h2>
+<p><a href="julia/index.html"><strong>Julia quick start →</strong></a> — install Jabr and multiply your first pair of matrices.</p>
+<p>Learn the core API:</p>
 <ul>
-<li><p><a href="julia/matrices.html">Matrices and views</a>: row- and column-major types, the Julia and Zig-backed families, element types, structured views, and packed matrices.</p>
+<li><p><a href="julia/matrices.html">Matrices and views</a>: row- and column-major types, the pure-Julia and Zig-backed families, zero-copy views, and packed matrices.</p>
 </li>
-<li><p><a href="julia/operations.html">Operations and LinearAlgebra</a>: <code>*</code>, <code>\</code>, <code>/</code>, in-place updates, backend/thread selection, and optional <code>LinearAlgebra</code> integration.</p>
+<li><p><a href="julia/operations.html">Operations and LinearAlgebra</a>: <code>*</code>, <code>\</code>, <code>/</code>, in-place updates, backend and thread selection, and optional <code>LinearAlgebra</code> integration.</p>
 </li>
-<li><p><a href="julia/factorizations.html">Dense factorizations</a>: Cholesky, LDLᵀ, LU, QR and LQ factors, accessors, solves, reconstruction and determinants.</p>
+<li><p><a href="julia/factorizations.html">Dense factorizations</a>: Cholesky, LDLᵀ, LU, QR and LQ factors, solves, and reconstruction.</p>
 </li>
-<li><p><a href="julia/sugar.html">Explicit BLAS calls</a>: <code>gemm&#33;</code>, <code>syrk&#33;</code>, <code>trsm&#33;</code>, and friends with keyword options.</p>
+<li><p><a href="julia/examples.html">Full Julia example</a>: one complete runnable program.</p>
 </li>
-<li><p><a href="julia/blas.html"><code>Jabr.BLAS</code> reference</a>: a drop-in for <code>LinearAlgebra.BLAS</code>, levels 1–3.</p>
+</ul>
+<p>Reference:</p>
+<ul>
+<li><p><a href="julia/sugar.html">Explicit BLAS calls</a>: <code>gemm&#33;</code>, <code>syrk&#33;</code>, <code>trsm&#33;</code>, and friends.</p>
+</li>
+<li><p><a href="julia/blas.html"><code>Jabr.BLAS</code></a>: a <code>LinearAlgebra.BLAS</code>-compatible levels 1–3 API.</p>
 </li>
 <li><p><a href="julia/low-level.html">Low-level kernels</a>: <code>Jabr.JuliaBlas3</code> and <code>Jabr.JuliaBlas12</code> on flat buffers and BLAS storage schemes.</p>
 </li>
-<li><p><a href="julia/examples.html">Full Julia example</a>: the complete runnable example.</p>
-</li>
 </ul>
-<h3 id="zig">Zig</h3>
-<p><a href="zig/index.html"><strong>Zig quick start →</strong></a></p>
-<p>Build <code>libjabr</code>, run the tests and example, and create your first matrix product.</p>
+<h2 id="zig">Zig</h2>
+<p><a href="zig/index.html"><strong>Zig quick start →</strong></a> — build <code>libjabr</code>, run the tests and example, and create your first matrix product.</p>
+<p>Learn the core API:</p>
 <ul>
 <li><p><a href="zig/matrices.html">Matrices, vectors and views</a>: scalar types, dense matrix types, zero-copy views, vectors, and packed matrices.</p>
 </li>
 <li><p><a href="zig/operations.html">Operations</a>: <code>mul</code>, <code>ldiv</code>, <code>mulVec</code>, rank updates, and the BLAS-named functions.</p>
 </li>
-<li><p><a href="zig/factorizations.html">Dense factorizations</a>: generic Zig Cholesky, LDLᵀ, LU, QR and LQ on strided descriptors, with 0/1-based pivot arrays.</p>
+<li><p><a href="zig/factorizations.html">Dense factorizations</a>: Cholesky, LDLᵀ, LU, QR and LQ on strided descriptors.</p>
 </li>
+<li><p><a href="zig/examples.html">Full Zig example</a>: one complete runnable program.</p>
+</li>
+</ul>
+<p>Reference:</p>
+<ul>
 <li><p><a href="zig/sugar.html">Explicit BLAS calls</a>: the <code>MatrixView</code>-based <code>gemm</code>, <code>syrk</code>, <code>trsm</code>, and <code>trmm</code> sugar.</p>
 </li>
-<li><p><a href="zig/low-level.html">Low-level kernels</a>: <code>Blas3&#40;T&#41;</code>, <code>Blas12&#40;T&#41;</code>, the strided flag-level layer, and the custom scalar protocol.</p>
-</li>
-<li><p><a href="zig/examples.html">Full Zig example</a>: the complete runnable example.</p>
+<li><p><a href="zig/low-level.html">Low-level kernels</a>: <code>Blas3&#40;T&#41;</code>, <code>Blas12&#40;T&#41;</code>, the strided layer, and the custom scalar protocol.</p>
 </li>
 </ul>
-<h3 id="c-and-other-languages">C and other languages</h3>
+<h2 id="c-and-other-languages">C and other languages</h2>
 <p>The <a href="capi.html">C ABI</a> exposes <code>libjabr</code> through <code>jabr.h</code> for C, C&#43;&#43;, Rust, Python, and any other language with a C FFI. Julia&#39;s <code>Jabr.Zig</code> family uses the same library underneath.</p>
-<h2 id="what-is-in-jabr">What is in Jabr?</h2>
-<ul>
-<li><p><strong>Two independent implementations</strong> of BLAS levels 1–3, in pure Julia and pure Zig. No host BLAS/LAPACK library is called.</p>
-</li>
-<li><p><strong>Matrix types</strong> for row-major and column-major storage, with the layout as a type/comptime parameter so mixing layouts needs no copies.</p>
-</li>
-<li><p><strong>Structured operands</strong>: triangular, symmetric, and Hermitian views and packed storage for all three.</p>
-</li>
-<li><p><strong>Familiar APIs</strong>: <code>*</code>, <code>\</code>, <code>/</code>, <code>mul&#33;</code>, <code>lmul&#33;</code>, <code>ldiv&#33;</code>, and <code>rdiv&#33;</code> in Julia; <code>mul</code>, <code>ldiv</code>, <code>mulVec</code>, and BLAS-named functions in Zig.</p>
-</li>
-<li><p><strong>Dense factorizations</strong>: Cholesky, LDLᵀ &#40;Bunch–Kaufman&#41;, LU, QR &#40;including column pivoting&#41; and LQ with solves and reconstruction in both backends.</p>
-</li>
-<li><p><strong>Optional <code>LinearAlgebra</code> integration</strong> in Julia and a full <code>Jabr.BLAS</code> drop-in.</p>
-</li>
-<li><p><strong>Tests and benchmarks</strong> covering real and complex types, multiple thread counts, and comparisons against OpenBLAS and other permissively licensed libraries.</p>
-</li>
-</ul>
-<h2 id="project-reference">Project reference</h2>
+<h2 id="reference">Reference</h2>
 <ul>
 <li><p><a href="architecture.html">Architecture</a>: repository layout, module structure, and how the Julia and Zig pieces fit together.</p>
 </li>
@@ -172,6 +159,8 @@ blockquote { margin:1rem 0; padding:.4rem 1rem; border-left:4px solid var(--bord
 <li><p><a href="benchmarking.html">Benchmarking</a>: methodology and interactive 1/4/8-thread Julia/Zig/OpenBLAS tables.</p>
 </li>
 </ul>
+<h2 id="project-notes">Project notes</h2>
+<p>This repository is fully vibe coded. All implementations were written from scratch using only permissively licensed sources and academic literature; no copyleft or non-permissively licensed software was consulted or copied.</p>
 </div>
 
 
