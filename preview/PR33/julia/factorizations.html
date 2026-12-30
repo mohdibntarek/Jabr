@@ -114,6 +114,8 @@ hr { border:0; border-top:1px solid var(--rule); margin:2.5rem 0; }
 .rail .sections a { display:block; padding:.15rem 0 .15rem .8rem; color:var(--ink-2);
   text-decoration:none; font-size:.92rem; overflow-wrap:anywhere; }
 .rail .sections a:hover { color:var(--accent); }
+.rail .burger { display:none; }
+.rail-panel { min-width:0; }
 
 /* Footer */
 .foot { max-width:77.5rem; margin:3rem auto 0; padding:0 2rem 3rem; font-family:var(--sans); }
@@ -140,10 +142,28 @@ hr { border:0; border-top:1px solid var(--rule); margin:2.5rem 0; }
   body { font-size:.96875rem; }
   .page { grid-template-columns:1fr; gap:0; padding-top:1.5rem; }
   .pager, .colophon { margin-left:0; }
-  .rail { position:static; max-height:none; order:-1; margin-bottom:1.5rem;
-    border:1px solid var(--rule); border-radius:.5rem; padding:.7rem 1rem; background:var(--paper-2); }
-  .rail summary { display:block; cursor:pointer; font-weight:600; }
-  .rail[open] summary { margin-bottom:.7rem; }
+  .rail { position:fixed; right:max(1rem, env(safe-area-inset-right));
+    top:max(1rem, env(safe-area-inset-top)); z-index:50; max-height:none;
+    overflow:visible; margin:0; padding:0; border:0; background:transparent; }
+  .rail summary { display:inline-flex; align-items:center; justify-content:center;
+    width:3.1rem; height:3.1rem; padding:0; border:1px solid var(--accent); border-radius:50%;
+    background:var(--accent); color:var(--paper); cursor:pointer; list-style:none;
+    box-shadow:0 .35rem 1rem rgba(0,0,0,.45); -webkit-tap-highlight-color:transparent; }
+  .rail summary::-webkit-details-marker { display:none; }
+  .rail summary:hover, .rail summary:focus-visible { filter:brightness(1.08); outline:2px solid var(--ink);
+    outline-offset:3px; }
+  .rail .rail-label { display:none; }
+  .rail .burger { display:inline-flex; flex-direction:column; justify-content:center; gap:.24rem;
+    width:1.15rem; height:.95rem; flex:none; }
+  .rail .burger span { display:block; width:100%; height:2px; border-radius:2px;
+    background:currentColor; transition:transform .18s ease, opacity .18s ease; }
+  .rail[open] .burger span:nth-child(1) { transform:translateY(.36rem) rotate(45deg); }
+  .rail[open] .burger span:nth-child(2) { opacity:0; }
+  .rail[open] .burger span:nth-child(3) { transform:translateY(-.36rem) rotate(-45deg); }
+  .rail-panel { position:absolute; right:0; top:calc(100% + .65rem);
+    width:min(20rem, calc(100vw - 2rem)); max-height:min(70vh, 34rem); overflow:auto;
+    overscroll-behavior:contain; padding:.9rem 1rem 1rem; border:1px solid var(--rule);
+    border-radius:.5rem; background:var(--paper); box-shadow:0 .75rem 2rem rgba(0,0,0,.45); }
   .rail h2 { display:none; }
   .lede { font-size:.95rem; }
   .lang-row { flex-direction:column; align-items:center; gap:.5rem; }
@@ -170,7 +190,8 @@ hr { border:0; border-top:1px solid var(--rule); margin:2.5rem 0; }
 </div>
 </div></header>
 <div class="page">
-<details class="rail" open><summary>Contents</summary>
+<details class="rail" open><summary aria-label="Contents"><span class="burger" aria-hidden="true"><span></span><span></span><span></span></span><span class="rail-label">Contents</span></summary>
+<div class="rail-panel">
 <h2>Julia contents</h2><ol>
 <li><a href="overview.html"><span class="n">01</span><span>Overview</span></a></li>
 <li><a href="index.html"><span class="n">02</span><span>Quick start</span></a></li>
@@ -189,7 +210,7 @@ hr { border:0; border-top:1px solid var(--rule); margin:2.5rem 0; }
 <li><a href="architecture.html"><span class="n">B</span><span>Architecture</span></a></li>
 <li><a href="kernel-design.html"><span class="n">C</span><span>Kernel design</span></a></li>
 <li><a href="benchmarking.html"><span class="n">D</span><span>Benchmarking</span></a></li>
-</ol></details>
+</ol></div></details>
 <article>
 <div class="kicker">Julia · Chapter 05</div>
 <div class="markdown"><h1 id="dense-factorizations-and-spectral-decompositions">Dense factorizations and spectral decompositions</h1>
@@ -251,7 +272,7 @@ x = <span class="hl-fn">colmajor</span>(A) \ [<span class="hl-number">1.0</span>
 <span class="hl-macro">@assert</span> A * x ≈ [<span class="hl-number">1.0</span>, <span class="hl-number">4.0</span>]</code></pre>
 <h2 id="algorithms-and-generic-scalars">Algorithms and generic scalars</h2>
 <ul>
-<li><p><strong>Cholesky</strong>: blocked right-looking lower factorization; diagonal blocks use recursive pointer/SIMD panel kernels, trailing blocks use TRMM/TRSM and SYRK/HERK updates &#40;generic scalars use the portable scalar paths&#41;.</p>
+<li><p><strong>Cholesky</strong>: recursive lower factorization; diagonal blocks of up to 32 columns use pointer/SIMD leaf kernels, and the off-diagonal blocks are updated with TRSM and SYRK/HERK &#40;run serially when the update is too small to repay waking worker threads&#41;. Generic scalars use the portable scalar paths.</p>
 </li>
 <li><p><strong>LDLᵀ</strong>: blocked unpivoted with TRMM/GEMM updates; pivoted Bunch–Kaufman uses a blocked partial-factorization panel with 1×1/2×2 pivots and a triangular-level-3 trailing <code>gemmt</code> update, followed by explicit dense <code>L</code>/<code>D</code>/<code>p</code> extraction.</p>
 </li>
@@ -261,13 +282,13 @@ x = <span class="hl-fn">colmajor</span>(A) \ [<span class="hl-number">1.0</span>
 </li>
 <li><p><strong>LQ</strong>: QR of the adjoint, with <code>L &#61; R&#39;</code> and <code>Q &#61; Q&#39;</code>; the adjoint copy is cache-tiled and the factorization runs in place on that copy.</p>
 </li>
-<li><p><strong>Hermitian eigen</strong>: blocked Householder tridiagonalization with explicit compact low-rank panel updates and HER2K/SYR2K trailing updates, a real implicit shifted QR tridiagonal solver &#40;Wilkinson shifts&#41;, and blocked compact-WY accumulation of the Householder eigenvector transform.</p>
+<li><p><strong>Hermitian eigen</strong>: blocked Householder tridiagonalization with explicit compact low-rank panel updates and HER2K/SYR2K trailing updates, followed by a Cuppen divide-and-conquer real tridiagonal eigensolver &#40;safeguarded Newton secular roots and compact-WY cluster deflation&#41;; eigenvalues-only runs propagate just the boundary rows of each recursive block. Small blocks use implicit shifted QR with Wilkinson shifts. Blocked compact-WY reflects the Householder eigenvectors back.</p>
 </li>
-<li><p><strong>General eigen</strong>: Householder Hessenberg reduction, a complex shifted Hessenberg QR sweep to Schur form &#40;with exceptional shifts for unitary and cyclic cases&#41;, triangular eigenvector back-substitution, and compact-WY back-transformation of the Schur vectors.</p>
+<li><p><strong>General eigen</strong>: Householder Hessenberg reduction. Real inputs use a cache-tiled real Francis double-shift QR iteration to quasi-triangular Schur form, with 2x2 diagonal blocks converted to triangular complex Schur form; complex inputs use shifted Hessenberg QR with exceptional shifts. Both share triangular eigenvector back-substitution and compact-WY back-transformation of the Schur vectors.</p>
 </li>
-<li><p><strong>SVD</strong>: Householder bidiagonalization &#40;with complex conjugation-aware right reflectors&#41;, real Golub–Kahan implicit QR on the bidiagonal factor, and compact-WY accumulation of the left/right singular vector factors. <code>full</code> selects full or thin <code>U</code>/<code>Vt</code> dimensions.</p>
+<li><p><strong>SVD</strong>: Householder bidiagonalization with a fused rank-2 trailing update &#40;and complex conjugation-aware right reflectors&#41;. Well-conditioned bidiagonal factors use the eigenvalues/eigenvectors of the tridiagonal <code>B&#39;B</code> via the divide-and-conquer solver, with <code>U &#61; B V / σ</code>; values-only uses the eigenvalue path directly. Ill-conditioned factors fall back to real Golub-Kahan implicit QR on the bidiagonal. Compact-WY accumulates the left/right singular-vector transforms. <code>full</code> selects full or thin <code>U</code>/<code>Vt</code> dimensions.</p>
 </li>
-<li><p><strong>Kernels and portability</strong>: factorization panels use architecture-specific SIMD widths &#40;AVX-512 / AVX2 / NEON lane widths&#41; for real and complex axpy, scale, dot-product and reflector work, with portable scalar fallbacks; the large updates use the same Julia BLAS-3 kernels as the rest of the package.</p>
+<li><p><strong>Kernels and portability</strong>: factorization panels use architecture-specific SIMD widths &#40;AVX-512 / AVX2 / NEON lane widths&#41; for real and complex axpy, scale, dot-product and reflector work, including fused multi-vector pair updates and component-wise norm reductions, with portable scalar fallbacks; the large updates use the same Julia BLAS-3 kernels as the rest of the package.</p>
 </li>
 </ul>
 <p>The Julia factorization implementations work with generic real/complex number types such as <code>Float32</code>, <code>BigFloat</code> or a custom <code>Number</code> implementing the usual arithmetic operations. The eigenvalue and SVD entry points target bitstype real/complex floating-point scalars &#40;<code>Float16</code>/<code>Float32</code>/<code>Float64</code> and their complex counterparts, plus bitstype custom floats&#41;; non-bitstype scalars such as <code>BigFloat</code> raise an <code>ArgumentError</code>. The Zig backend uses built-in floats/complex types directly and supports the Zig factorization scalar protocol for other scalar types.</p>
@@ -340,6 +361,20 @@ x = <span class="hl-fn">colmajor</span>(A) \ [<span class="hl-number">1.0</span>
   }
 })();
 </script>
-<script>if (matchMedia("(max-width: 67.375em)").matches) document.querySelector("details.rail").open = false;</script>
+<script>
+(function() {
+  const rail = document.querySelector("details.rail");
+  if (!rail) return;
+  if (matchMedia("(max-width: 67.375em)").matches) rail.open = false;
+  const close = () => { rail.open = false; };
+  document.addEventListener("click", (event) => {
+    if (rail.open && !rail.contains(event.target)) close();
+  });
+  document.addEventListener("keydown", (event) => {
+    if (event.key === "Escape" && rail.open) { close(); rail.querySelector("summary")?.focus(); }
+  });
+  rail.querySelectorAll(".rail-panel a").forEach((link) => link.addEventListener("click", close));
+})();
+</script>
 </body>
 </html>
