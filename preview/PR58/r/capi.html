@@ -47,7 +47,7 @@ a:hover { text-decoration-color:var(--accent); }
   text-decoration-color:color-mix(in srgb, var(--mast-ink) 45%, transparent); }
 .repo:hover { color:#fff; text-decoration-color:#fff; }
 .repo svg { width:.95em; height:.95em; fill:currentColor; vertical-align:-.1em; margin-right:.3em; }
-.tabs { display:flex; gap:.35rem; }
+.tabs { display:flex; gap:.35rem; flex-wrap:wrap; justify-content:center; }
 .tabs a { padding:.55rem 1.3rem .5rem; border-radius:.625rem .625rem 0 0; text-decoration:none;
   font-weight:600; font-size:.92rem; color:var(--mast-dim); background:#24272d; }
 .tabs a:hover { color:var(--mast-ink); }
@@ -63,15 +63,17 @@ a:hover { text-decoration-color:var(--accent); }
 .tab-zig { --tab:#ff7a1f; }
 .tab-python { --tab:#4b8bbe; }
 .tab-r { --tab:#276dc3; }
+.tab-typescript { --tab:#3178c6; }
 
-/* Per-language theme: Julia purple, Zig orange, Python blue, R blue. Only
-   accents change (links, chapter kicker, current page in the contents,
-   callouts); the black background is shared. --rain / --rain-head colour the
-   masthead rain. */
+/* Per-language theme: Julia purple, Zig orange, Python blue, R blue,
+   TypeScript blue. Only accents change (links, chapter kicker, current page
+   in the contents, callouts); the black background is shared. --rain /
+   --rain-head colour the masthead rain. */
 body.lang-julia { --accent:#b48ad6; --accent-2:#1e1726; --rain:#8a52c4; --rain-head:#e2ccf7; }
 body.lang-zig { --accent:#ff8a3d; --accent-2:#25170e; --rain:#ff7a1f; --rain-head:#ffe3cf; }
 body.lang-python { --accent:#7fb3f0; --accent-2:#121b28; --rain:#4b8bbe; --rain-head:#dbeafe; }
 body.lang-r { --accent:#7fb0e8; --accent-2:#111a26; --rain:#276dc3; --rain-head:#d9e8fb; }
+body.lang-typescript { --accent:#6aa6f0; --accent-2:#101b2b; --rain:#3178c6; --rain-head:#dbeafe; }
 
 /* Page */
 /* Contents rail width and its gap to the text; the footer lines up with the text. */
@@ -189,9 +191,9 @@ hr { border:0; border-top:1px solid var(--rule); margin:2.5rem 0; }
 <body class="lang-r">
 <header class="mast"><canvas class="mast-bg" aria-hidden="true"></canvas><div class="mast-inner">
 <a class="wordmark" href="overview.html"><span class="glyph">جبر</span><span class="name">Jabr</span></a>
-<p class="lede">A self-contained matrix algebra library, implemented independently in Julia and Zig with NumPy-style Python bindings and an R binding. <a class="repo" href="https://github.com/mohdibntarek/Jabr"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg>Source on GitHub</a></p>
+<p class="lede">A self-contained matrix algebra library, implemented independently in Julia and Zig with Python, R and TypeScript/JavaScript bindings. <a class="repo" href="https://github.com/mohdibntarek/Jabr"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg>Source on GitHub</a></p>
 <div class="lang-row"><span class="lang-label">Choose your language</span>
-<nav class="tabs" aria-label="Language"><a href="../julia/capi.html" class="tab-julia" title="Read this in the Julia docs">Julia</a><a href="../zig/capi.html" class="tab-zig" title="Read this in the Zig docs">Zig</a><a href="../python/capi.html" class="tab-python" title="Read this in the Python docs">Python</a><a href="capi.html" class="tab-r active" aria-current="true">R</a></nav>
+<nav class="tabs" aria-label="Language"><a href="../julia/capi.html" class="tab-julia" title="Read this in the Julia docs">Julia</a><a href="../zig/capi.html" class="tab-zig" title="Read this in the Zig docs">Zig</a><a href="../python/capi.html" class="tab-python" title="Read this in the Python docs">Python</a><a href="capi.html" class="tab-r active" aria-current="true">R</a><a href="../typescript/capi.html" class="tab-typescript" title="Read this in the TypeScript docs">TypeScript</a></nav>
 </div>
 </div></header>
 <div class="page">
@@ -215,13 +217,15 @@ hr { border:0; border-top:1px solid var(--rule); margin:2.5rem 0; }
 <article>
 <div class="kicker">R · Appendix A</div>
 <div class="markdown"><h1 id="c-abi">C ABI</h1>
-<p><code>libjabr</code> exports the whole Zig API through a C ABI, so any language with a C FFI can call it: C, C&#43;&#43;, Julia &#40;this is how <code>Jabr.Zig</code> works&#41;, Python <code>ctypes</code>, R &#40;through a small C bridge&#41;, Rust and others. The header is <code>native/include/jabr.h</code>, and the ABI version is 3 &#40;<code>jabr_version&#40;&#41;</code>&#41;. The Python package in <code>python/</code> wraps this ABI with a NumPy-style API, and the R package in <code>r/</code> wraps it with Julia <code>LinearAlgebra</code>-style and NumPy-style APIs; see the <a href="../python/index.html">Python guide</a> and <a href="index.html">R guide</a>.</p>
+<p><code>libjabr</code> exports the whole Zig API through a C ABI, so any language with a C FFI can call it: C, C&#43;&#43;, Julia &#40;this is how <code>Jabr.Zig</code> works&#41;, Python <code>ctypes</code>, R &#40;through a small C bridge&#41;, Rust, TypeScript/JavaScript and others. The header is <code>native/include/jabr.h</code>, and the ABI version is 3 &#40;<code>jabr_version&#40;&#41;</code>&#41;. The Python package in <code>python/</code> wraps this ABI with a NumPy-style API, and the R package in <code>r/</code> wraps it with Julia <code>LinearAlgebra</code>-style and NumPy-style APIs; see the <a href="../python/index.html">Python guide</a> and <a href="index.html">R guide</a>. The TypeScript/JavaScript wrapper also uses this ABI for its native backend and ships a standalone WASI build for frontend code; see the <a href="../typescript/index.html">TypeScript guide</a>.</p>
 <pre><code class="language-sh">cd native
 zig build lib                  <span class="hl-comment"># f32 and f64 only; zig-out/lib/libjabr.* and zig-out/include/jabr.h</span>
 zig build lib <span class="hl-flag">-Dtypes</span>=all      <span class="hl-comment"># all scalar types (or a comma-separated tag list)</span>
+zig build wasi                 <span class="hl-comment"># standalone wasm32-wasi module: zig-out/lib/jabr.wasm</span>
 zig build c-example            <span class="hl-comment"># builds and runs examples/usage.c against the shared library</span></code></pre>
 <p><code>-Dtypes&#61;</code> selects which scalar type APIs are exported &#40;<code>f16</code>, <code>f32</code>, <code>f64</code>, <code>f80</code>, <code>f128</code>, <code>c16</code>, <code>c32</code>, <code>c64</code>, <code>c80</code>, <code>c128</code>, or <code>all</code>&#41;; the default is <code>f32,f64</code>. <code>jabr_has_type&#40;name&#41;</code> reports whether a type is available in a given build.</p>
 <p>The library links the system C library, so its worker threads are ordinary pthreads that coexist with the host&#39;s runtime. It installs no signal handlers.</p>
+<p><code>zig build wasi</code> compiles the same C ABI to a single-threaded, import-free <code>wasm32-wasi</code> module &#40;<code>jabr.wasm</code>&#41; for the TypeScript/JavaScript frontend. It exports the same <code>jabr_&lt;t&gt;_*</code> functions plus <code>jabr_wasm_alloc&#40;size&#41;</code> and <code>jabr_wasm_free&#40;ptr, size&#41;</code> for allocating caller buffers in the module&#39;s linear memory. The native shared library keeps the same ABI version 3.</p>
 <h2 id="conventions">Conventions</h2>
 <p><strong>Scalar types and prefixes.</strong> Every function exists once per compiled scalar type, prefixed <code>jabr_&lt;t&gt;_</code>:</p>
 <table><tr><th align="right"><code>t</code></th><th align="right">C type</th><th align="right"><code>t</code></th><th align="right">C type</th></tr><tr><td align="right"><code>f16</code></td><td align="right"><code>_Float16</code></td><td align="right"><code>c16</code></td><td align="right"><code>jabr_c16 &#123;_Float16 re, im&#125;</code></td></tr><tr><td align="right"><code>f32</code></td><td align="right"><code>float</code></td><td align="right"><code>c32</code></td><td align="right"><code>jabr_c32 &#123;float re, im&#125;</code></td></tr><tr><td align="right"><code>f64</code></td><td align="right"><code>double</code></td><td align="right"><code>c64</code></td><td align="right"><code>jabr_c64 &#123;double re, im&#125;</code></td></tr><tr><td align="right"><code>f80</code></td><td align="right"><code>jabr_f80</code> &#40;16 opaque bytes&#41;</td><td align="right"><code>c80</code></td><td align="right"><code>jabr_c80</code></td></tr><tr><td align="right"><code>f128</code></td><td align="right"><code>jabr_f128</code> &#40;16 opaque bytes&#41;</td><td align="right"><code>c128</code></td><td align="right"><code>jabr_c128</code></td></tr></table>
@@ -279,7 +283,7 @@ jabr_f64_workspace_destroy(ws);</code></pre>
 </div>
 <footer class="foot">
 
-<div class="colophon"><span>Jabr — matrix algebra, implemented independently in Julia and Zig, with Python and R bindings.</span><a href="https://github.com/mohdibntarek/Jabr/blob/main/docs/capi.md">View this page's source on GitHub ↗</a></div>
+<div class="colophon"><span>Jabr — matrix algebra, implemented independently in Julia and Zig, with Python, R and TypeScript/JavaScript bindings.</span><a href="https://github.com/mohdibntarek/Jabr/blob/main/docs/capi.md">View this page's source on GitHub ↗</a></div>
 </footer>
 <script>
 (function () {
