@@ -31,7 +31,6 @@ const LANG_NAMES = Dict(
     :go => "Go",
     :rust => "Rust",
     :cpp => "C++",
-
 )
 
 # Language-independent pages. `old` is the pre-split top-level URL, kept as a
