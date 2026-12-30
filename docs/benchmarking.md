@@ -113,7 +113,7 @@ rejects the run if either remains or the host name appears.
 `summarize.jl` then regenerates three things from every recorded run:
 `results/index.json` (every run on every machine, with its files),
 `results/summary.json` (this page's chart: the latest full run of each machine)
-and the README figure (the latest run overall). Re-running on a machine at a
+and the README figure (GEMM only, from the latest run overall). Re-running on a machine at a
 newer commit adds a new run directory; the chart shows that machine's latest
 run, and older runs stay listed in `index.json`. Don't edit or remove other
 people's runs. To regenerate the summary files at any time, run
