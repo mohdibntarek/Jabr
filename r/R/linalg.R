@@ -16,8 +16,10 @@ jabr_mul <- function(A, B, alpha = 1) {
     x <- .jabr_as_vector(A, type, "A")
     y <- .jabr_as_vector(B, type, "B")
     if (length(x) != length(y)) {
-      stop(sprintf("mul dimension mismatch: lengths %d and %d",
-                   length(x), length(y)), call. = FALSE)
+      stop(sprintf(
+        "mul dimension mismatch: lengths %d and %d",
+        length(x), length(y)
+      ), call. = FALSE)
     }
     value <- jabr_dot(x, y) * .jabr_as_scalar(alpha, type, "alpha")
     return(matrix(value, 1L, 1L))
@@ -26,8 +28,10 @@ jabr_mul <- function(A, B, alpha = 1) {
     x <- .jabr_as_vector(A, type, "A")
     B <- .jabr_as_matrix(B, type, "B")
     if (length(x) != nrow(B)) {
-      stop(sprintf("mul dimension mismatch: (%d,) x (%d x %d)",
-                   length(x), nrow(B), ncol(B)), call. = FALSE)
+      stop(sprintf(
+        "mul dimension mismatch: (%d,) x (%d x %d)",
+        length(x), nrow(B), ncol(B)
+      ), call. = FALSE)
     }
     y <- if (nrow(B) == 0L || ncol(B) == 0L) {
       if (type == "complex") complex(length.out = ncol(B)) else numeric(ncol(B))
@@ -41,8 +45,10 @@ jabr_mul <- function(A, B, alpha = 1) {
   A <- .jabr_as_matrix(A, type, "A")
   y <- .jabr_as_vector(B, type, "B")
   if (length(y) != ncol(A)) {
-    stop(sprintf("mul dimension mismatch: (%d x %d) x (%d,)",
-                 nrow(A), ncol(A), length(y)), call. = FALSE)
+    stop(sprintf(
+      "mul dimension mismatch: (%d x %d) x (%d,)",
+      nrow(A), ncol(A), length(y)
+    ), call. = FALSE)
   }
   if (nrow(A) == 0L || ncol(A) == 0L) {
     out <- if (type == "complex") {
@@ -52,7 +58,8 @@ jabr_mul <- function(A, B, alpha = 1) {
     }
   } else {
     out <- matrix(jabr_gemv(A, y, alpha = alpha, trans = "N"),
-                  nrow = nrow(A), ncol = 1L)
+      nrow = nrow(A), ncol = 1L
+    )
   }
   dimnames(out) <- list(rownames(A), NULL)
   out
@@ -66,11 +73,14 @@ jabr_outer <- function(a, b) {
   type <- .jabr_type_of(a, b)
   a <- .jabr_as_vector(a, type, "a")
   b <- .jabr_as_vector(b, type, "b")
-  m <- length(a); n <- length(b)
+  m <- length(a)
+  n <- length(b)
   out <- .jabr_zero_matrix(type, m, n)
   if (m > 0L && n > 0L) {
-    .jabr_call("c_jabr_ger", .jabr_type_code(type), out, a, b,
-               .jabr_as_scalar(1, type, "1"), 0L)
+    .jabr_call(
+      "c_jabr_ger", .jabr_type_code(type), out, a, b,
+      .jabr_as_scalar(1, type, "1"), 0L
+    )
   }
   out
 }
@@ -82,7 +92,7 @@ jabr_norm <- function(x, type = NULL, ord = NULL, axis = NULL,
   }
   if (is.null(type)) type <- "F"
   if (!is.character(type) || length(type) != 1L ||
-      !(toupper(type) %in% c("F", "O", "I", "M", "2"))) {
+    !(toupper(type) %in% c("F", "O", "I", "M", "2"))) {
     return(.np_norm(x, ord = type))
   }
   type <- match.arg(toupper(type), c("F", "O", "I", "M", "2"))
@@ -93,7 +103,8 @@ jabr_norm <- function(x, type = NULL, ord = NULL, axis = NULL,
     }
     if (type == "2") {
       stop("the spectral norm requires an SVD, which Jabr does not implement",
-           call. = FALSE)
+        call. = FALSE
+      )
     }
     a <- abs(arr)
     if (type == "O") {
@@ -109,8 +120,12 @@ jabr_norm <- function(x, type = NULL, ord = NULL, axis = NULL,
     return(jabr_nrm2(v))
   }
   a <- abs(v)
-  if (type == "O") return(if (length(a)) sum(a) else 0)
-  if (type == "I" || type == "M") return(if (length(a)) max(a) else 0)
+  if (type == "O") {
+    return(if (length(a)) sum(a) else 0)
+  }
+  if (type == "I" || type == "M") {
+    return(if (length(a)) max(a) else 0)
+  }
   stop("unsupported norm type", call. = FALSE)
 }
 
@@ -128,8 +143,10 @@ jabr_ldiv <- function(A, B, assume_a = "gen", lower = FALSE, check = TRUE,
   type <- .jabr_type_of(A, B)
   A <- .jabr_as_matrix(A, type, "A")
   if (nrow(A) != ncol(A)) {
-    stop(sprintf("ldiv requires a square matrix, got %d x %d",
-                 nrow(A), ncol(A)), call. = FALSE)
+    stop(sprintf(
+      "ldiv requires a square matrix, got %d x %d",
+      nrow(A), ncol(A)
+    ), call. = FALSE)
   }
   assume_a <- tolower(trimws(as.character(assume_a)))
   if (length(assume_a) != 1L) {
@@ -137,18 +154,27 @@ jabr_ldiv <- function(A, B, assume_a = "gen", lower = FALSE, check = TRUE,
   }
   F <- if (assume_a %in% c("gen", "general", "lu")) {
     jabr_lu(A, check = check, threads = threads, workspace = workspace)
-  } else if (assume_a %in% c("pos", "spd", "positive", "positive definite",
-                             "cholesky")) {
-    jabr_cholesky(A, uplo = if (isTRUE(lower)) "L" else "U",
-                  check = check, threads = threads, workspace = workspace)
-  } else if (assume_a %in% c("sym", "symmetric", "herm", "hermitian",
-                             "ldlt")) {
-    jabr_ldlt(A, uplo = if (isTRUE(lower)) "L" else "U",
-              hermitian = is.complex(A), check = check, threads = threads,
-              workspace = workspace)
+  } else if (assume_a %in% c(
+    "pos", "spd", "positive", "positive definite",
+    "cholesky"
+  )) {
+    jabr_cholesky(A,
+      uplo = if (isTRUE(lower)) "L" else "U",
+      check = check, threads = threads, workspace = workspace
+    )
+  } else if (assume_a %in% c(
+    "sym", "symmetric", "herm", "hermitian",
+    "ldlt"
+  )) {
+    jabr_ldlt(A,
+      uplo = if (isTRUE(lower)) "L" else "U",
+      hermitian = is.complex(A), check = check, threads = threads,
+      workspace = workspace
+    )
   } else {
     stop("assume_a must be 'gen', 'pos'/'spd', or 'sym'/'herm'",
-         call. = FALSE)
+      call. = FALSE
+    )
   }
   .jabr_factor_solve(F, B, threads = threads, workspace = workspace)
 }
@@ -162,14 +188,17 @@ jabr_rdiv <- function(B, A, check = TRUE, threads = NULL,
   A <- .jabr_as_matrix(A, type, "A")
   B <- .jabr_as_matrix(B, type, "B")
   if (nrow(A) != ncol(A)) {
-    stop(sprintf("rdiv requires a square matrix, got %d x %d",
-                 nrow(A), ncol(A)), call. = FALSE)
+    stop(sprintf(
+      "rdiv requires a square matrix, got %d x %d",
+      nrow(A), ncol(A)
+    ), call. = FALSE)
   }
   if (ncol(B) != nrow(A)) {
     stop("rdiv: B must have as many columns as A has rows", call. = FALSE)
   }
   Xt <- jabr_ldiv(.jabr_transpose_matrix(A), .jabr_transpose_matrix(B),
-                  check = check, threads = threads, workspace = workspace)
+    check = check, threads = threads, workspace = workspace
+  )
   .jabr_transpose_matrix(Xt)
 }
 
@@ -178,22 +207,30 @@ jabr_inv <- function(A, assume_a = "gen", lower = FALSE, check = TRUE,
   type <- .jabr_type_of(A)
   A <- .jabr_as_matrix(A, type, "A")
   if (nrow(A) != ncol(A)) {
-    stop(sprintf("inv requires a square matrix, got %d x %d",
-                 nrow(A), ncol(A)), call. = FALSE)
+    stop(sprintf(
+      "inv requires a square matrix, got %d x %d",
+      nrow(A), ncol(A)
+    ), call. = FALSE)
   }
   n <- nrow(A)
   eye <- .jabr_identity_matrix(type, n)
-  jabr_ldiv(A, eye, assume_a = assume_a, lower = lower, check = check,
-            threads = threads, workspace = workspace)
+  jabr_ldiv(A, eye,
+    assume_a = assume_a, lower = lower, check = check,
+    threads = threads, workspace = workspace
+  )
 }
 
 jabr_det <- function(A, check = TRUE, threads = NULL, workspace = NULL) {
-  if (inherits(A, "jabr_factor")) return(.jabr_factor_det(A))
+  if (inherits(A, "jabr_factor")) {
+    return(.jabr_factor_det(A))
+  }
   type <- .jabr_type_of(A)
   A <- .jabr_as_matrix(A, type, "A")
   if (nrow(A) != ncol(A)) {
-    stop(sprintf("det requires a square matrix, got %d x %d",
-                 nrow(A), ncol(A)), call. = FALSE)
+    stop(sprintf(
+      "det requires a square matrix, got %d x %d",
+      nrow(A), ncol(A)
+    ), call. = FALSE)
   }
   F <- jabr_lu(A, check = check, threads = threads, workspace = workspace)
   .jabr_factor_det(F)
@@ -232,17 +269,24 @@ jabr_logabsdet <- function(A, check = TRUE, threads = NULL,
 jabr_logdet <- function(A, check = TRUE, threads = NULL, workspace = NULL) {
   if (inherits(A, "jabr_factor") && identical(A$kind, "cholesky")) {
     n <- A$n
-    if (n == 0L) return(0)
+    if (n == 0L) {
+      return(0)
+    }
     d <- Re(.jabr_diag_vector(A$.Lraw))
     return(2 * sum(log(d)))
   }
-  res <- jabr_logabsdet(A, check = check, threads = threads,
-                        workspace = workspace)
+  res <- jabr_logabsdet(A,
+    check = check, threads = threads,
+    workspace = workspace
+  )
   if (is.complex(res$sign) || res$sign < 0) {
     stop("logdet is real only for matrices with positive determinant; use jabr_logabsdet",
-         call. = FALSE)
+      call. = FALSE
+    )
   }
-  if (res$sign == 0) return(-Inf)
+  if (res$sign == 0) {
+    return(-Inf)
+  }
   res$logabsdet
 }
 
@@ -260,8 +304,10 @@ jabr_has_type <- function(tag) {
 }
 
 jabr_available_types <- function() {
-  tags <- c("f16", "f32", "f64", "f80", "f128",
-            "c16", "c32", "c64", "c80", "c128")
+  tags <- c(
+    "f16", "f32", "f64", "f80", "f128",
+    "c16", "c32", "c64", "c80", "c128"
+  )
   tags[vapply(tags, jabr_has_type, logical(1L))]
 }
 
@@ -270,12 +316,14 @@ jabr_workspace <- function(dtype = c("double", "complex"),
   if (is.character(dtype)) dtype <- match.arg(dtype)
   type <- .jabr_type_name(dtype)
   if (is.logical(max_threads) || length(max_threads) != 1L ||
-      !is.numeric(max_threads) || is.na(max_threads) || max_threads < 1 ||
-      max_threads != floor(max_threads)) {
+    !is.numeric(max_threads) || is.na(max_threads) || max_threads < 1 ||
+    max_threads != floor(max_threads)) {
     stop("max_threads must be a positive integer", call. = FALSE)
   }
-  ws <- .jabr_call("c_jabr_workspace_create", .jabr_type_code(type),
-                   as.integer(max_threads))
+  ws <- .jabr_call(
+    "c_jabr_workspace_create", .jabr_type_code(type),
+    as.integer(max_threads)
+  )
   class(ws) <- "jabr_workspace"
   ws
 }

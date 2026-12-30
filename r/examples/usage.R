@@ -5,8 +5,10 @@
 
 library(jabr)
 
-cat("Jabr libjabr ABI", jabr_version(), "; available types:",
-    paste(jabr_available_types(), collapse = ", "), "\n")
+cat(
+  "Jabr libjabr ABI", jabr_version(), "; available types:",
+  paste(jabr_available_types(), collapse = ", "), "\n"
+)
 
 # Two API styles share the same Zig kernels:
 #   * Julia LinearAlgebra-style jabr_* functions (factor objects, ldiv/rdiv)
@@ -22,7 +24,8 @@ A <- matrix(c(1.0, 2.0, 3.0, 4.0, 5.0, 6.0), nrow = 2, byrow = TRUE)
 B <- matrix(c(1.0, 0.0, 0.0, 1.0, 1.0, 1.0), nrow = 3, byrow = TRUE)
 C <- jabr_mul(A, B)
 stopifnot(isTRUE(all.equal(C, matrix(c(4.0, 5.0, 10.0, 11.0),
-                                      nrow = 2, byrow = TRUE))))
+  nrow = 2, byrow = TRUE
+))))
 print(C)
 
 # Functional BLAS-3 wrappers with Julia LinearAlgebra/BLAS-style options.
@@ -33,16 +36,18 @@ print(G)
 # ---------------------------------------------------------------------------
 # Dense factorizations and solves.
 # ---------------------------------------------------------------------------
-SPD <- matrix(c(4.0, 1.0, 0.0,
-                1.0, 4.0, 1.0,
-                0.0, 1.0, 4.0), nrow = 3, byrow = TRUE)
+SPD <- matrix(c(
+  4.0, 1.0, 0.0,
+  1.0, 4.0, 1.0,
+  0.0, 1.0, 4.0
+), nrow = 3, byrow = TRUE)
 rhs <- c(1.0, 2.0, 3.0)
 x <- jabr_ldiv(SPD, rhs)
 stopifnot(max(abs(jabr_mul(SPD, x) - rhs)) < 1e-10)
 stopifnot(isTRUE(all.equal(jabr_det(SPD), 56.0)))
 stopifnot(isTRUE(all.equal(jabr_logdet(jabr_cholesky(SPD)), log(56.0))))
 
-Fc <- jabr_cholesky(SPD)               # factor object
+Fc <- jabr_cholesky(SPD) # factor object
 stopifnot(jabr_issuccess(Fc))
 stopifnot(isTRUE(all.equal(jabr_reconstruct(Fc), SPD)))
 stopifnot(max(abs(jabr_mul(Fc$L, jabr_transpose(Fc$L)) - SPD)) < 1e-10)
@@ -57,14 +62,18 @@ Fl <- jabr_lq(A)
 stopifnot(isTRUE(all.equal(jabr_reconstruct(Fl), A)))
 stopifnot(isTRUE(all.equal(jabr_mul(Fl$L, Fl$Q), A)))
 
-H <- matrix(c(0.0, 1.0, 0.0,
-              1.0, 0.0, 0.0,
-              0.0, 0.0, 1.0), nrow = 3, byrow = TRUE)
+H <- matrix(c(
+  0.0, 1.0, 0.0,
+  1.0, 0.0, 0.0,
+  0.0, 0.0, 1.0
+), nrow = 3, byrow = TRUE)
 Fd <- jabr_ldlt(H, pivot = TRUE)
 stopifnot(any(Fd$block2))
 stopifnot(isTRUE(all.equal(jabr_reconstruct(Fd), H)))
-stopifnot(isTRUE(all.equal(jabr_mul(jabr_mul(Fd$L, Fd$D), jabr_transpose(Fd$L)),
-                           H[Fd$p, Fd$p, drop = FALSE])))
+stopifnot(isTRUE(all.equal(
+  jabr_mul(jabr_mul(Fd$L, Fd$D), jabr_transpose(Fd$L)),
+  H[Fd$p, Fd$p, drop = FALSE]
+)))
 
 # ---------------------------------------------------------------------------
 # Norms, products and triangular solves.
@@ -72,15 +81,19 @@ stopifnot(isTRUE(all.equal(jabr_mul(jabr_mul(Fd$L, Fd$D), jabr_transpose(Fd$L)),
 stopifnot(isTRUE(all.equal(jabr_dot(rhs, rhs), sum(rhs^2))))
 stopifnot(isTRUE(all.equal(jabr_norm(rhs), sqrt(sum(rhs^2)))))
 
-L <- matrix(c(2.0, 0.0, 0.0,
-              1.0, 1.0, 0.0,
-              0.0, 3.0, 4.0), nrow = 3, byrow = TRUE)
+L <- matrix(c(
+  2.0, 0.0, 0.0,
+  1.0, 1.0, 0.0,
+  0.0, 3.0, 4.0
+), nrow = 3, byrow = TRUE)
 Y <- jabr_mul(L, SPD)
 X <- jabr_trsm(L, Y, uplo = "L")
 stopifnot(isTRUE(all.equal(X, SPD, tolerance = 1e-12)))
 stopifnot(isTRUE(all.equal(
   as.numeric(jabr_trsv(L, rhs, uplo = "L")),
-  as.numeric(jabr_ldiv(L, rhs)), tolerance = 1e-12)))
+  as.numeric(jabr_ldiv(L, rhs)),
+  tolerance = 1e-12
+)))
 
 # ---------------------------------------------------------------------------
 # BLAS levels 1-2 and explicit options.
@@ -95,10 +108,12 @@ stopifnot(isTRUE(all.equal(jabr_axpy(2.0, v, w), 2.0 * v + w)))
 stopifnot(isTRUE(all.equal(jabr_scal(2.0, v), 2.0 * v)))
 stopifnot(isTRUE(all.equal(
   as.numeric(jabr_gemv(A, rhs)),
-  as.numeric(jabr_mul(A, rhs)))))
+  as.numeric(jabr_mul(A, rhs))
+)))
 stopifnot(isTRUE(all.equal(
   jabr_ger(matrix(0.0, 2, 2), c(1.0, 2.0), c(3.0, 4.0)),
-  matrix(c(3.0, 6.0, 4.0, 8.0), 2, 2))))
+  matrix(c(3.0, 6.0, 4.0, 8.0), 2, 2)
+)))
 
 # Explicit workspaces and thread count (the default workspace supports up to
 # 16 threads; the worker pool starts threads lazily).
@@ -123,7 +138,8 @@ stopifnot(isTRUE(all.equal(jabr_mul(Qp$Q, Qp$R), A)))
 stopifnot(isTRUE(all.equal(jabr_numpy$cholesky(SPD), Fc$L)))
 stopifnot(isTRUE(all.equal(
   jabr_numpy$solve(SPD, rhs),
-  jabr_solve(SPD, rhs))))
+  jabr_solve(SPD, rhs)
+)))
 stopifnot(isTRUE(all.equal(jabr_numpy$det(SPD), 56.0)))
 stopifnot(isTRUE(all.equal(jabr_slogdet(SPD)$logabsdet, log(56.0))))
 LU <- jabr_numpy$lu(SPD)

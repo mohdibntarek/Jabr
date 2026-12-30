@@ -9,27 +9,36 @@
 }
 
 .np_norm_vec <- function(v, ord = NULL) {
-  if (length(v) == 0L) return(0)
+  if (length(v) == 0L) {
+    return(0)
+  }
   if (is.null(ord) || identical(ord, 2) || identical(ord, 2L) ||
-      identical(ord, "fro") || identical(ord, "f")) {
+    identical(ord, "fro") || identical(ord, "f")) {
     return(jabr_nrm2(v))
   }
-  if (identical(ord, 1) || identical(ord, 1L)) return(sum(abs(v)))
+  if (identical(ord, 1) || identical(ord, 1L)) {
+    return(sum(abs(v)))
+  }
   if (is.numeric(ord) && length(ord) == 1L) {
-    if (ord == 0) return(sum(v != 0))
-    if (is.infinite(ord)) return(if (ord > 0) max(abs(v)) else min(abs(v)))
+    if (ord == 0) {
+      return(sum(v != 0))
+    }
+    if (is.infinite(ord)) {
+      return(if (ord > 0) max(abs(v)) else min(abs(v)))
+    }
     return(sum(abs(v)^ord)^(1 / ord))
   }
   if (identical(ord, "inf") || identical(ord, "Inf") ||
-      identical(ord, Inf)) {
+    identical(ord, Inf)) {
     return(max(abs(v)))
   }
   if (identical(ord, "-inf") || identical(ord, "-Inf") ||
-      identical(ord, -Inf)) {
+    identical(ord, -Inf)) {
     return(min(abs(v)))
   }
   stop(sprintf("unsupported vector norm order %s", deparse(ord)),
-       call. = FALSE)
+    call. = FALSE
+  )
 }
 
 .np_norm <- function(x, ord = NULL, axis = NULL, keepdims = FALSE) {
@@ -43,42 +52,62 @@
         out <- numeric(ncol(a))
         if (is.complex(a)) out <- complex(length.out = ncol(a))
         for (j in seq_len(ncol(a))) out[j] <- .np_norm_vec(a[, j], ord)
-        if (isTRUE(keepdims)) return(matrix(out, nrow = 1L, ncol = ncol(a)))
+        if (isTRUE(keepdims)) {
+          return(matrix(out, nrow = 1L, ncol = ncol(a)))
+        }
         return(out)
       }
       out <- numeric(nrow(a))
       if (is.complex(a)) out <- complex(length.out = nrow(a))
       for (i in seq_len(nrow(a))) out[i] <- .np_norm_vec(a[i, ], ord)
-      if (isTRUE(keepdims)) return(matrix(out, nrow = nrow(a), ncol = 1L))
+      if (isTRUE(keepdims)) {
+        return(matrix(out, nrow = nrow(a), ncol = 1L))
+      }
       return(out)
     }
     if (is.null(ord) || identical(ord, "fro") || identical(ord, "f") ||
-        identical(ord, "F")) {
+      identical(ord, "F")) {
       return(jabr_nrm2(x))
     }
     if (identical(ord, "nuc") || identical(ord, 2) || identical(ord, 2L) ||
-        identical(ord, -2) || identical(ord, -2L)) {
+      identical(ord, -2) || identical(ord, -2L)) {
       stop("matrix spectral/nuclear norms require an SVD, which Jabr does not implement",
-           call. = FALSE)
+        call. = FALSE
+      )
     }
     a <- .jabr_as_matrix(x, NULL, "x")
-    if (length(a) == 0L) return(0)
-    if (identical(ord, 1) || identical(ord, 1L)) return(max(colSums(abs(a))))
-    if (identical(ord, -1) || identical(ord, -1L)) return(min(colSums(abs(a))))
-    if (identical(ord, Inf)) return(max(rowSums(abs(a))))
-    if (identical(ord, -Inf)) return(min(rowSums(abs(a))))
+    if (length(a) == 0L) {
+      return(0)
+    }
+    if (identical(ord, 1) || identical(ord, 1L)) {
+      return(max(colSums(abs(a))))
+    }
+    if (identical(ord, -1) || identical(ord, -1L)) {
+      return(min(colSums(abs(a))))
+    }
+    if (identical(ord, Inf)) {
+      return(max(rowSums(abs(a))))
+    }
+    if (identical(ord, -Inf)) {
+      return(min(rowSums(abs(a))))
+    }
     stop(sprintf("unsupported matrix norm order %s", deparse(ord)),
-         call. = FALSE)
+      call. = FALSE
+    )
   }
   v <- .jabr_as_flat(x, NULL, "x")
   attributes(v) <- NULL
   value <- .np_norm_vec(v, ord)
-  if (isTRUE(keepdims) && !is.null(axis)) return(matrix(value, 1L, 1L))
+  if (isTRUE(keepdims) && !is.null(axis)) {
+    return(matrix(value, 1L, 1L))
+  }
   value
 }
 
 .np_store_out <- function(out, result) {
-  if (is.null(out)) return(result)
+  if (is.null(out)) {
+    return(result)
+  }
   if (is.matrix(out) || !is.null(dim(out))) {
     if (!identical(as.integer(dim(out)), as.integer(dim(result)))) {
       stop("out has the wrong shape", call. = FALSE)
@@ -95,8 +124,11 @@
 np_array <- function(a, dtype = NULL) {
   type <- if (is.null(dtype)) .jabr_type_of(a) else dtype
   if (is.data.frame(a)) a <- as.matrix(a)
-  if (is.matrix(a)) .jabr_as_matrix(a, type, "a")
-  else .jabr_as_vector(a, type, "a")
+  if (is.matrix(a)) {
+    .jabr_as_matrix(a, type, "a")
+  } else {
+    .jabr_as_vector(a, type, "a")
+  }
 }
 
 np_asarray <- function(a, dtype = NULL) np_array(a, dtype = dtype)
@@ -133,8 +165,10 @@ np_matmul <- function(a, b, out = NULL) {
     x <- .np_flatten(a, type, "a")
     y <- .np_flatten(b, type, "b")
     if (length(x) != length(y)) {
-      stop(sprintf("matmul dimension mismatch: (%d,) x (%d,)",
-                   length(x), length(y)), call. = FALSE)
+      stop(sprintf(
+        "matmul dimension mismatch: (%d,) x (%d,)",
+        length(x), length(y)
+      ), call. = FALSE)
     }
     result <- jabr_dot(x, y)
     return(.np_store_out(out, result))
@@ -143,8 +177,10 @@ np_matmul <- function(a, b, out = NULL) {
     a <- .jabr_as_vector(a, type, "a")
     b <- .jabr_as_matrix(b, type, "b")
     if (length(a) != nrow(b)) {
-      stop(sprintf("matmul dimension mismatch: (%d,) x (%d x %d)",
-                   length(a), nrow(b), ncol(b)), call. = FALSE)
+      stop(sprintf(
+        "matmul dimension mismatch: (%d,) x (%d x %d)",
+        length(a), nrow(b), ncol(b)
+      ), call. = FALSE)
     }
     result <- if (nrow(b) == 0L) {
       if (type == "complex") complex(length.out = ncol(b)) else numeric(ncol(b))
@@ -157,8 +193,10 @@ np_matmul <- function(a, b, out = NULL) {
     a <- .jabr_as_matrix(a, type, "a")
     b <- .jabr_as_vector(b, type, "b")
     if (length(b) != ncol(a)) {
-      stop(sprintf("matmul dimension mismatch: (%d x %d) x (%d,)",
-                   nrow(a), ncol(a), length(b)), call. = FALSE)
+      stop(sprintf(
+        "matmul dimension mismatch: (%d x %d) x (%d,)",
+        nrow(a), ncol(a), length(b)
+      ), call. = FALSE)
     }
     result <- if (nrow(a) == 0L || ncol(a) == 0L) {
       if (type == "complex") complex(length.out = nrow(a)) else numeric(nrow(a))
@@ -170,8 +208,10 @@ np_matmul <- function(a, b, out = NULL) {
   a <- .jabr_as_matrix(a, type, "a")
   b <- .jabr_as_matrix(b, type, "b")
   if (ncol(a) != nrow(b)) {
-    stop(sprintf("matmul dimension mismatch: (%d x %d) x (%d x %d)",
-                 nrow(a), ncol(a), nrow(b), ncol(b)), call. = FALSE)
+    stop(sprintf(
+      "matmul dimension mismatch: (%d x %d) x (%d x %d)",
+      nrow(a), ncol(a), nrow(b), ncol(b)
+    ), call. = FALSE)
   }
   result <- jabr_gemm(a, b)
   .np_store_out(out, result)
@@ -183,9 +223,15 @@ np_dot <- function(a, b, out = NULL) {
   if (length(dim(a)) > 2L || length(dim(b)) > 2L) {
     stop("dot supports vectors and 2-D matrices", call. = FALSE)
   }
-  if (a_mat && b_mat) return(np_matmul(a, b, out = out))
-  if (!a_mat && !b_mat) return(np_matmul(a, b, out = out))
-  if (!a_mat && b_mat) return(np_matmul(a, b, out = out))
+  if (a_mat && b_mat) {
+    return(np_matmul(a, b, out = out))
+  }
+  if (!a_mat && !b_mat) {
+    return(np_matmul(a, b, out = out))
+  }
+  if (!a_mat && b_mat) {
+    return(np_matmul(a, b, out = out))
+  }
   np_matmul(a, b, out = out)
 }
 
@@ -198,7 +244,8 @@ np_vdot <- function(a, b) {
   y <- .np_flatten(b, type, "b")
   if (length(x) != length(y)) {
     stop(sprintf("vdot dimension mismatch: %d vs %d", length(x), length(y)),
-         call. = FALSE)
+      call. = FALSE
+    )
   }
   jabr_dotc(x, y)
 }
@@ -241,7 +288,8 @@ np_outer <- function(a, b) {
 np_trace <- function(a, offset = 0L) {
   a <- .jabr_as_matrix(a, NULL, "a")
   offset <- as.integer(offset)
-  rows <- nrow(a); cols <- ncol(a)
+  rows <- nrow(a)
+  cols <- ncol(a)
   if (offset >= 0L) {
     i <- seq_len(max(0L, min(rows, cols - offset)))
     j <- i + offset
@@ -250,7 +298,7 @@ np_trace <- function(a, offset = 0L) {
     i <- j - offset
   }
   if (!length(i) || any(i < 1L) || any(j < 1L) ||
-      any(i > rows) || any(j > cols)) {
+    any(i > rows) || any(j > cols)) {
     return(if (is.complex(a)) 0 + 0i else 0)
   }
   if (is.complex(a)) {
@@ -286,7 +334,9 @@ np_matrix_power <- function(a, n) {
   n <- as.integer(n)
   type <- .jabr_type_of(a)
   a <- .jabr_as_matrix(a, type, "a")
-  if (n == 0L) return(.jabr_identity_matrix(type, nrow(a)))
+  if (n == 0L) {
+    return(.jabr_identity_matrix(type, nrow(a)))
+  }
   if (n < 0L) {
     a <- jabr_inv(a)
     n <- -n
@@ -334,15 +384,21 @@ np_qr <- function(a, mode = "reduced", pivot = FALSE) {
   if (mode == "raw") {
     return(list(h = F$factors, tau = F$tau))
   }
-  m <- nrow(a); n <- ncol(a); k <- min(m, n)
+  m <- nrow(a)
+  n <- ncol(a)
+  k <- min(m, n)
   R <- F$R
   if (mode == "complete" && m > n) {
     Rfull <- .jabr_zero_matrix(F$type, m, n)
     if (k > 0L) Rfull[seq_len(k), ] <- R
     R <- Rfull
   }
-  if (mode == "r") return(R)
-  if (isTRUE(pivot)) return(list(Q = F$Q, R = R, p = F$p))
+  if (mode == "r") {
+    return(R)
+  }
+  if (isTRUE(pivot)) {
+    return(list(Q = F$Q, R = R, p = F$p))
+  }
   list(Q = F$Q, R = R)
 }
 

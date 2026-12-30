@@ -26,8 +26,10 @@ jabr_cholesky <- function(A, uplo = "U", check = TRUE, threads = NULL,
   factors <- .jabr_zero_matrix(type, n, n)
   ws <- .jabr_ws(type, workspace)
   threads <- .jabr_check_threads(threads)
-  info <- .jabr_call("c_jabr_cholesky", .jabr_type_code(type), ws, A, factors,
-                     upper, 1L, as.integer(isTRUE(check)), threads)
+  info <- .jabr_call(
+    "c_jabr_cholesky", .jabr_type_code(type), ws, A, factors,
+    upper, 1L, as.integer(isTRUE(check)), threads
+  )
   L <- factors
   if (n > 0L) {
     L[upper.tri(L)] <- if (type == "complex") 0 + 0i else 0
@@ -52,10 +54,14 @@ jabr_cholesky <- function(A, uplo = "U", check = TRUE, threads = NULL,
   threads <- .jabr_check_threads(threads)
   one <- .jabr_one(type)
   code <- .jabr_type_code(type)
-  .jabr_call("c_jabr_trsm", code, ws, F$.Lraw, work, one,
-             0L, 0L, 0L, 1L, threads)
-  .jabr_call("c_jabr_trsm", code, ws, F$.Lraw, work, one,
-             0L, 3L, 0L, 1L, threads)
+  .jabr_call(
+    "c_jabr_trsm", code, ws, F$.Lraw, work, one,
+    0L, 0L, 0L, 1L, threads
+  )
+  .jabr_call(
+    "c_jabr_trsm", code, ws, F$.Lraw, work, one,
+    0L, 3L, 0L, 1L, threads
+  )
   work
 }
 
@@ -76,7 +82,9 @@ jabr_cholesky <- function(A, uplo = "U", check = TRUE, threads = NULL,
 }
 
 .jabr_det_cholesky <- function(F) {
-  if (F$n == 0L) return(.jabr_one(F$type))
+  if (F$n == 0L) {
+    return(.jabr_one(F$type))
+  }
   d <- prod(.jabr_diag_vector(F$.Lraw))
   d * d
 }
@@ -98,10 +106,12 @@ jabr_ldlt <- function(A, uplo = "U", pivot = TRUE, hermitian = NULL,
   D <- .jabr_zero_matrix(type, n, n)
   perm <- integer(n)
   block2 <- raw(n)
-  info <- .jabr_call("c_jabr_ldlt", .jabr_type_code(type), ws, A, Lraw, D,
-                     perm, block2, upper, as.integer(herm),
-                     as.integer(isTRUE(pivot)), as.integer(isTRUE(check)),
-                     threads)
+  info <- .jabr_call(
+    "c_jabr_ldlt", .jabr_type_code(type), ws, A, Lraw, D,
+    perm, block2, upper, as.integer(herm),
+    as.integer(isTRUE(pivot)), as.integer(isTRUE(check)),
+    threads
+  )
   L <- Lraw
   if (n > 0L) {
     L[upper.tri(L, diag = TRUE)] <- if (type == "complex") 0 + 0i else 0
@@ -123,8 +133,10 @@ jabr_ldlt <- function(A, uplo = "U", pivot = TRUE, hermitian = NULL,
 jabr_bunchkaufman <- function(A, uplo = "U", hermitian = NULL,
                               check = TRUE, threads = NULL,
                               workspace = NULL) {
-  jabr_ldlt(A, uplo = uplo, pivot = TRUE, hermitian = hermitian,
-            check = check, threads = threads, workspace = workspace)
+  jabr_ldlt(A,
+    uplo = uplo, pivot = TRUE, hermitian = hermitian,
+    check = check, threads = threads, workspace = workspace
+  )
 }
 
 .jabr_ldlt_solve_work <- function(F, work, threads = NULL, workspace = NULL) {
@@ -137,8 +149,10 @@ jabr_bunchkaufman <- function(A, uplo = "U", hermitian = NULL,
   threads <- .jabr_check_threads(threads)
   one <- .jabr_one(type)
   code <- .jabr_type_code(type)
-  .jabr_call("c_jabr_trsm", code, ws, F$.Lraw, work, one,
-             0L, 0L, 1L, 1L, threads)
+  .jabr_call(
+    "c_jabr_trsm", code, ws, F$.Lraw, work, one,
+    0L, 0L, 1L, 1L, threads
+  )
   D <- F$.D
   block2 <- F$.block2
   herm <- F$.herm
@@ -176,8 +190,10 @@ jabr_bunchkaufman <- function(A, uplo = "U", hermitian = NULL,
       k <- k + 1L
     }
   }
-  .jabr_call("c_jabr_trsm", code, ws, F$.Lraw, work, one,
-             0L, if (herm) 3L else 1L, 1L, 1L, threads)
+  .jabr_call(
+    "c_jabr_trsm", code, ws, F$.Lraw, work, one,
+    0L, if (herm) 3L else 1L, 1L, 1L, threads
+  )
   if (permuted) {
     out <- .jabr_zero_matrix(type, n, ncol(work))
     out[perm, ] <- work
@@ -209,7 +225,9 @@ jabr_bunchkaufman <- function(A, uplo = "U", hermitian = NULL,
 }
 
 .jabr_det_ldlt <- function(F) {
-  if (F$n == 0L) return(.jabr_one(F$type))
+  if (F$n == 0L) {
+    return(.jabr_one(F$type))
+  }
   D <- F$.D
   block2 <- F$.block2
   n <- F$n
@@ -236,19 +254,25 @@ jabr_bunchkaufman <- function(A, uplo = "U", hermitian = NULL,
 jabr_lu <- function(A, check = TRUE, threads = NULL, workspace = NULL) {
   type <- .jabr_type_of(A)
   A <- .jabr_as_matrix(A, type, "A")
-  m <- nrow(A); n <- ncol(A); k <- min(m, n)
+  m <- nrow(A)
+  n <- ncol(A)
+  k <- min(m, n)
   ws <- .jabr_ws(type, workspace)
   threads <- .jabr_check_threads(threads)
   out <- .jabr_zero_matrix(type, m, n)
   piv <- integer(k)
-  info <- .jabr_call("c_jabr_lu", .jabr_type_code(type), ws, A, out, piv,
-                     as.integer(isTRUE(check)), threads)
+  info <- .jabr_call(
+    "c_jabr_lu", .jabr_type_code(type), ws, A, out, piv,
+    as.integer(isTRUE(check)), threads
+  )
   p <- seq_len(m)
   if (k > 0L) {
     for (i in seq_len(k)) {
       q <- piv[i]
       if (is.na(q) || q < 1L || q > m) stop("LU returned an invalid pivot", call. = FALSE)
-      tmp <- p[i]; p[i] <- p[q]; p[q] <- tmp
+      tmp <- p[i]
+      p[i] <- p[q]
+      p[q] <- tmp
     }
   }
   zero <- if (type == "complex") 0 + 0i else 0
@@ -274,7 +298,8 @@ jabr_lu <- function(A, check = TRUE, threads = NULL, workspace = NULL) {
 }
 
 .jabr_lu_solve_work <- function(F, work, threads = NULL, workspace = NULL) {
-  m <- F$m; n <- F$n
+  m <- F$m
+  n <- F$n
   if (m != n) {
     stop(sprintf("LU solve requires a square factor, got %d x %d", m, n), call. = FALSE)
   }
@@ -292,10 +317,14 @@ jabr_lu <- function(A, check = TRUE, threads = NULL, workspace = NULL) {
   threads <- .jabr_check_threads(threads)
   one <- .jabr_one(type)
   code <- .jabr_type_code(type)
-  .jabr_call("c_jabr_trsm", code, ws, F$.factors, work, one,
-             0L, 0L, 1L, 1L, threads)
-  .jabr_call("c_jabr_trsm", code, ws, F$.factors, work, one,
-             1L, 0L, 0L, 1L, threads)
+  .jabr_call(
+    "c_jabr_trsm", code, ws, F$.factors, work, one,
+    0L, 0L, 1L, 1L, threads
+  )
+  .jabr_call(
+    "c_jabr_trsm", code, ws, F$.factors, work, one,
+    1L, 0L, 0L, 1L, threads
+  )
   work
 }
 
@@ -319,7 +348,9 @@ jabr_lu <- function(A, check = TRUE, threads = NULL, workspace = NULL) {
 
 .jabr_det_lu <- function(F) {
   if (F$m != F$n) stop("LU determinant requires a square factor", call. = FALSE)
-  if (F$n == 0L) return(.jabr_one(F$type))
+  if (F$n == 0L) {
+    return(.jabr_one(F$type))
+  }
   d <- prod(.jabr_diag_vector(F$.factors)) * .jabr_perm_sign(F$.p)
   d
 }
@@ -332,10 +363,14 @@ jabr_lu <- function(A, check = TRUE, threads = NULL, workspace = NULL) {
 
 .jabr_qr_apply_reflector <- function(Y, i, factors, tau) {
   t <- tau[i]
-  if (.jabr_qr_is_zero(t)) return(Y)
+  if (.jabr_qr_is_zero(t)) {
+    return(Y)
+  }
   m <- nrow(Y)
   len <- m - i + 1L
-  if (len <= 0L) return(Y)
+  if (len <= 0L) {
+    return(Y)
+  }
   v <- if (is.complex(Y)) complex(len) else numeric(len)
   v[1L] <- 1
   if (len > 1L) v[2L:len] <- factors[(i + 1L):m, i]
@@ -389,20 +424,27 @@ jabr_qr <- function(A, pivot = FALSE, full = FALSE, threads = NULL,
                     workspace = NULL) {
   type <- .jabr_type_of(A)
   A <- .jabr_as_matrix(A, type, "A")
-  m <- nrow(A); n <- ncol(A); k <- min(m, n)
+  m <- nrow(A)
+  n <- ncol(A)
+  k <- min(m, n)
   ws <- .jabr_ws(type, workspace)
   threads <- .jabr_check_threads(threads)
   out <- .jabr_zero_matrix(type, m, n)
   tau <- if (type == "complex") complex(k) else numeric(k)
   piv <- integer(n)
-  info <- .jabr_call("c_jabr_qr", .jabr_type_code(type), ws, A, out, tau, piv,
-                     as.integer(isTRUE(pivot)), threads)
-  .jabr_make_qr_object(out, tau, piv, m, n, isTRUE(pivot), isTRUE(full),
-                       info, type)
+  info <- .jabr_call(
+    "c_jabr_qr", .jabr_type_code(type), ws, A, out, tau, piv,
+    as.integer(isTRUE(pivot)), threads
+  )
+  .jabr_make_qr_object(
+    out, tau, piv, m, n, isTRUE(pivot), isTRUE(full),
+    info, type
+  )
 }
 
 .jabr_qr_solve_work <- function(F, work, threads = NULL, workspace = NULL) {
-  m <- F$m; n <- F$n
+  m <- F$m
+  n <- F$n
   if (m < n) {
     stop(sprintf("QR solve requires rows >= cols, got %d x %d", m, n), call. = FALSE)
   }
@@ -416,8 +458,10 @@ jabr_qr <- function(A, pivot = FALSE, full = FALSE, threads = NULL,
   ws <- .jabr_ws(F$type, workspace)
   threads <- .jabr_check_threads(threads)
   R <- factors[seq_len(n), seq_len(n), drop = FALSE]
-  .jabr_call("c_jabr_trsm", .jabr_type_code(F$type), ws, R, top,
-             .jabr_one(F$type), 1L, 0L, 0L, 1L, threads)
+  .jabr_call(
+    "c_jabr_trsm", .jabr_type_code(F$type), ws, R, top,
+    .jabr_one(F$type), 1L, 0L, 0L, 1L, threads
+  )
   work[seq_len(n), ] <- top
   if (isTRUE(F$pivoted) && n > 0L) {
     p <- F$.p
@@ -429,7 +473,8 @@ jabr_qr <- function(A, pivot = FALSE, full = FALSE, threads = NULL,
 }
 
 .jabr_solve_qr <- function(a, b, threads = NULL, workspace = NULL) {
-  m <- a$m; n <- a$n
+  m <- a$m
+  n <- a$n
   if (m < n) stop("QR solve requires rows >= cols", call. = FALSE)
   if (missing(b)) {
     if (m != n) stop("solve(QR factor) without b needs a square factor", call. = FALSE)
@@ -441,7 +486,9 @@ jabr_qr <- function(A, pivot = FALSE, full = FALSE, threads = NULL,
 }
 
 .jabr_reconstruct_qr <- function(F) {
-  m <- F$m; n <- F$n; k <- min(m, n)
+  m <- F$m
+  n <- F$n
+  k <- min(m, n)
   Q <- .jabr_qr_build_Q(F$.factors, F$.tau, m, n, FALSE)
   zero <- if (F$type == "complex") 0 + 0i else 0
   if (k > 0L) {
@@ -462,7 +509,9 @@ jabr_qr <- function(A, pivot = FALSE, full = FALSE, threads = NULL,
 .jabr_det_qr <- function(F) {
   if (F$m != F$n) stop("QR determinant requires a square factor", call. = FALSE)
   n <- F$n
-  if (n == 0L) return(.jabr_one(F$type))
+  if (n == 0L) {
+    return(.jabr_one(F$type))
+  }
   d <- prod(.jabr_diag_vector(F$.factors))
   neg <- FALSE
   for (i in seq_len(n)) {
@@ -478,7 +527,9 @@ jabr_qr <- function(A, pivot = FALSE, full = FALSE, threads = NULL,
 jabr_lq <- function(A, threads = NULL, workspace = NULL) {
   type <- .jabr_type_of(A)
   A <- .jabr_as_matrix(A, type, "A")
-  m <- nrow(A); n <- ncol(A); k <- min(m, n)
+  m <- nrow(A)
+  n <- ncol(A)
+  k <- min(m, n)
   ws <- .jabr_ws(type, workspace)
   threads <- .jabr_check_threads(threads)
   At <- if (type == "complex") .jabr_adjoint_matrix(A) else .jabr_transpose_matrix(A)
@@ -488,8 +539,10 @@ jabr_lq <- function(A, threads = NULL, workspace = NULL) {
   out <- .jabr_zero_matrix(type, qr_n, qr_m)
   tau <- if (type == "complex") complex(k) else numeric(k)
   piv <- integer(qr_m)
-  info <- .jabr_call("c_jabr_qr", .jabr_type_code(type), ws, At, out, tau, piv,
-                     0L, threads)
+  info <- .jabr_call(
+    "c_jabr_qr", .jabr_type_code(type), ws, At, out, tau, piv,
+    0L, threads
+  )
   qr <- .jabr_make_qr_object(out, tau, piv, qr_n, qr_m, FALSE, TRUE, info, type)
   zero <- if (type == "complex") 0 + 0i else 0
   if (k > 0L) {
@@ -514,7 +567,9 @@ jabr_lq <- function(A, threads = NULL, workspace = NULL) {
 }
 
 .jabr_solve_lq <- function(a, b, threads = NULL, workspace = NULL) {
-  m <- a$m; n <- a$n; k <- min(m, n)
+  m <- a$m
+  n <- a$n
+  k <- min(m, n)
   if (m > n) stop("LQ solve requires rows <= cols", call. = FALSE)
   if (missing(b)) {
     if (m != n) stop("solve(LQ factor) without b needs a square factor", call. = FALSE)
@@ -528,8 +583,10 @@ jabr_lq <- function(A, threads = NULL, workspace = NULL) {
   Lmat <- a$L
   if (k > 0L) {
     Lmat <- Lmat[seq_len(m), seq_len(m), drop = FALSE]
-    .jabr_call("c_jabr_trsm", .jabr_type_code(type), ws, Lmat, top,
-               .jabr_one(type), 0L, 0L, 0L, 1L, threads)
+    .jabr_call(
+      "c_jabr_trsm", .jabr_type_code(type), ws, Lmat, top,
+      .jabr_one(type), 0L, 0L, 0L, 1L, threads
+    )
   }
   work <- .jabr_zero_matrix(type, n, ncol(top))
   if (m > 0L) work[seq_len(m), ] <- top
@@ -548,7 +605,9 @@ jabr_lq <- function(A, threads = NULL, workspace = NULL) {
 .jabr_det_lq <- function(F) {
   if (F$m != F$n) stop("LQ determinant requires a square factor", call. = FALSE)
   n <- F$n
-  if (n == 0L) return(.jabr_one(F$type))
+  if (n == 0L) {
+    return(.jabr_one(F$type))
+  }
   L <- F$L
   d <- prod(.jabr_diag_vector(L))
   neg <- FALSE
@@ -593,8 +652,10 @@ jabr_factorize <- function(A, check = TRUE, threads = NULL, workspace = NULL) {
 
 .jabr_factor_solve <- function(F, b, threads = NULL, workspace = NULL) {
   switch(F$kind,
-    cholesky = .jabr_solve_cholesky(F, b, threads = threads,
-                                    workspace = workspace),
+    cholesky = .jabr_solve_cholesky(F, b,
+      threads = threads,
+      workspace = workspace
+    ),
     ldlt = .jabr_solve_ldlt(F, b, threads = threads, workspace = workspace),
     lu = .jabr_solve_lu(F, b, threads = threads, workspace = workspace),
     qr = .jabr_solve_qr(F, b, threads = threads, workspace = workspace),

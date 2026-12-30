@@ -11,15 +11,23 @@
 
 .jabr_type_code <- function(type) {
   if (is.numeric(type) && length(type) == 1L) {
-    if (type == 0) return(0L)
-    if (type == 1) return(1L)
+    if (type == 0) {
+      return(0L)
+    }
+    if (type == 1) {
+      return(1L)
+    }
   }
   if (!is.character(type) || length(type) != 1L) {
     stop("dtype must be one of \"double\", \"complex\", \"f64\", \"c64\"", call. = FALSE)
   }
   switch(tolower(type),
-    "double" = 0L, "numeric" = 0L, "real" = 0L, "f64" = 0L,
-    "complex" = 1L, "c64" = 1L,
+    "double" = 0L,
+    "numeric" = 0L,
+    "real" = 0L,
+    "f64" = 0L,
+    "complex" = 1L,
+    "c64" = 1L,
     stop("dtype must be one of \"double\", \"complex\", \"f64\", \"c64\"", call. = FALSE)
   )
 }
@@ -32,7 +40,9 @@
   values <- list(...)
   for (value in values) {
     if (is.null(value)) next
-    if (is.complex(value)) return("complex")
+    if (is.complex(value)) {
+      return("complex")
+    }
     if (!is.numeric(value) && !is.logical(value)) {
       if (!is.matrix(value) && !is.array(value)) {
         stop("expected numeric or complex values", call. = FALSE)
@@ -157,13 +167,19 @@
 }
 
 .jabr_output_matrix <- function(x, type, nrow, ncol, what = "out", copy = TRUE) {
-  if (is.null(x)) return(.jabr_zero_matrix(type, nrow, ncol))
+  if (is.null(x)) {
+    return(.jabr_zero_matrix(type, nrow, ncol))
+  }
   x <- .jabr_as_matrix(x, type, what)
   if (nrow(x) != nrow || ncol(x) != ncol) {
-    stop(sprintf("%s must have dimensions %d x %d, got %d x %d",
-                 what, nrow, ncol, nrow(x), ncol(x)), call. = FALSE)
+    stop(sprintf(
+      "%s must have dimensions %d x %d, got %d x %d",
+      what, nrow, ncol, nrow(x), ncol(x)
+    ), call. = FALSE)
   }
-  if (!copy) return(x)
+  if (!copy) {
+    return(x)
+  }
   out <- .jabr_zero_matrix(type, nrow, ncol)
   if (length(out)) out[] <- x
   out
@@ -190,67 +206,99 @@
 .jabr_check_threads <- function(threads = NULL) {
   if (is.null(threads)) threads <- .jabr_state$threads
   if (is.logical(threads) || length(threads) != 1L || !is.numeric(threads) ||
-      is.na(threads) || !is.finite(threads) || threads < 1 ||
-      threads != floor(threads)) {
+    is.na(threads) || !is.finite(threads) || threads < 1 ||
+    threads != floor(threads)) {
     stop("threads must be a positive integer", call. = FALSE)
   }
   as.integer(threads)
 }
 
 .jabr_parse_op <- function(x, what = "trans") {
-  if (is.null(x)) return(0L)
+  if (is.null(x)) {
+    return(0L)
+  }
   if (is.numeric(x)) {
     v <- as.integer(x)
-    if (length(v) == 1L && v %in% 0:3) return(v)
+    if (length(v) == 1L && v %in% 0:3) {
+      return(v)
+    }
     stop(sprintf("%s must be one of \"N\", \"T\", \"C\", \"J\"", what), call. = FALSE)
   }
   if (!is.character(x) || length(x) != 1L) {
     stop(sprintf("%s must be a character string", what), call. = FALSE)
   }
   switch(toupper(trimws(x)),
-    "N" = 0L, "NO" = 0L, "NONE" = 0L, "IDENTITY" = 0L,
-    "T" = 1L, "TRANSPOSE" = 1L,
-    "J" = 2L, "CONJ" = 2L, "CONJUGATE" = 2L,
-    "C" = 3L, "H" = 3L, "HERMITIAN" = 3L, "CONJTRANSPOSE" = 3L, "ADJOINT" = 3L,
+    "N" = 0L,
+    "NO" = 0L,
+    "NONE" = 0L,
+    "IDENTITY" = 0L,
+    "T" = 1L,
+    "TRANSPOSE" = 1L,
+    "J" = 2L,
+    "CONJ" = 2L,
+    "CONJUGATE" = 2L,
+    "C" = 3L,
+    "H" = 3L,
+    "HERMITIAN" = 3L,
+    "CONJTRANSPOSE" = 3L,
+    "ADJOINT" = 3L,
     stop(sprintf("%s must be one of \"N\", \"T\", \"C\", \"J\"", what), call. = FALSE)
   )
 }
 
 .jabr_parse_uplo <- function(x, default = "U") {
   if (is.null(x)) x <- default
-  if (is.logical(x) && length(x) == 1L) return(if (x) 1L else 0L)
+  if (is.logical(x) && length(x) == 1L) {
+    return(if (x) 1L else 0L)
+  }
   if (!is.character(x) || length(x) != 1L) {
     stop("uplo must be \"U\"/\"upper\" or \"L\"/\"lower\"", call. = FALSE)
   }
   switch(tolower(trimws(x)),
-    "u" = 1L, "upper" = 1L, "up" = 1L,
-    "l" = 0L, "lower" = 0L, "lo" = 0L,
+    "u" = 1L,
+    "upper" = 1L,
+    "up" = 1L,
+    "l" = 0L,
+    "lower" = 0L,
+    "lo" = 0L,
     stop("uplo must be \"U\"/\"upper\" or \"L\"/\"lower\"", call. = FALSE)
   )
 }
 
 .jabr_parse_diag <- function(x, default = "N") {
   if (is.null(x)) x <- default
-  if (is.logical(x) && length(x) == 1L) return(if (x) 1L else 0L)
+  if (is.logical(x) && length(x) == 1L) {
+    return(if (x) 1L else 0L)
+  }
   if (!is.character(x) || length(x) != 1L) {
     stop("diag must be \"N\"/\"nonunit\" or \"U\"/\"unit\"", call. = FALSE)
   }
   switch(tolower(trimws(x)),
-    "n" = 0L, "nonunit" = 0L, "non-unit" = 0L, "general" = 0L,
-    "u" = 1L, "unit" = 1L, "unitdiagonal" = 1L, "unit-diagonal" = 1L,
+    "n" = 0L,
+    "nonunit" = 0L,
+    "non-unit" = 0L,
+    "general" = 0L,
+    "u" = 1L,
+    "unit" = 1L,
+    "unitdiagonal" = 1L,
+    "unit-diagonal" = 1L,
     stop("diag must be \"N\"/\"nonunit\" or \"U\"/\"unit\"", call. = FALSE)
   )
 }
 
 .jabr_parse_side <- function(x, default = "L") {
   if (is.null(x)) x <- default
-  if (is.logical(x) && length(x) == 1L) return(if (x) 1L else 0L)
+  if (is.logical(x) && length(x) == 1L) {
+    return(if (x) 1L else 0L)
+  }
   if (!is.character(x) || length(x) != 1L) {
     stop("side must be \"L\"/\"left\" or \"R\"/\"right\"", call. = FALSE)
   }
   switch(tolower(trimws(x)),
-    "l" = 1L, "left" = 1L,
-    "r" = 0L, "right" = 0L,
+    "l" = 1L,
+    "left" = 1L,
+    "r" = 0L,
+    "right" = 0L,
     stop("side must be \"L\"/\"left\" or \"R\"/\"right\"", call. = FALSE)
   )
 }
@@ -316,7 +364,9 @@
 .jabr_diag_vector <- function(A) {
   A <- .jabr_as_matrix(A, NULL, "A")
   n <- min(nrow(A), ncol(A))
-  if (n == 0L) return(if (is.complex(A)) complex(length.out = 0L) else numeric(0))
+  if (n == 0L) {
+    return(if (is.complex(A)) complex(length.out = 0L) else numeric(0))
+  }
   out <- if (is.complex(A)) complex(length.out = n) else numeric(n)
   for (i in seq_len(n)) out[i] <- A[i, i]
   out
@@ -360,7 +410,9 @@
 
 .jabr_perm_sign <- function(p) {
   n <- length(p)
-  if (n <= 1L) return(1)
+  if (n <= 1L) {
+    return(1)
+  }
   seen <- logical(n)
   cycles <- 0L
   for (i in seq_len(n)) {
