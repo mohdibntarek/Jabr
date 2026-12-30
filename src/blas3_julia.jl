@@ -5792,7 +5792,64 @@ function _bpack_worker!(
     buf = _padd(ctx.bp, worker * kc * bstride)
     neg = ctx.alpha == -one(T)
     alpha = neg ? one(T) : ctx.alpha
-    GC.@preserve ctx begin
+    if ctx.mode == 0
+        GC.@preserve ctx begin
+            jr = 0
+            pidx = 0
+            while jr < c1 - c0
+                w = min(NRv, c1 - c0 - jr)
+                bp = _padd(buf, pidx * kc * NRv)
+                _pack_b_general!(
+                    T, bp, ctx.b, ctx.ldb, pc, kc, jc + c0 + jr, w, kc, ctx.btr, ctx.bcj
+                )
+                if neg
+                    _negate_packed_panel!(T, bp, kc * NRv)
+                end
+                jr += w
+                pidx += 1
+            end
+            gb = r0
+            while gb < r1
+                mc = min(MCv, r1 - gb)
+                jr = 0
+                pidx = 0
+                while jr < c1 - c0
+                    w = min(NRv, c1 - c0 - jr)
+                    bp = _padd(buf, pidx * kc * NRv)
+                    cp = _padd(ctx.c, gb * ctx.ldc + jc + c0 + jr)
+                    ap = _padd(ctx.a, gb * ctx.lda + pc)
+                    _direct_gemm_bn!(
+                        T,
+                        cp,
+                        ctx.ldc,
+                        ap,
+                        ctx.lda,
+                        bp,
+                        NRv,
+                        mc,
+                        w,
+                        kc,
+                        alpha,
+                        one(T),
+                        Val(false),
+                    )
+                    jr += w
+                    pidx += 1
+                end
+                gb += mc
+            end
+        end
+        return nothing
+    end
+    # Triangular output (SYRK/SYR2K mode 1 = lower, 2 = upper). Only the
+    # diagonal panel band needs masking; everything strictly inside the
+    # triangle uses the full direct kernel, and the complementary band is
+    # skipped. The diagonal band is evaluated into a small tile with the same
+    # kernel and added with a triangular mask, preserving the k-order.
+    lower = ctx.mode == 1
+    diag = Vector{T}(undef, NRv * NRv)
+    GC.@preserve ctx diag begin
+        dp = pointer(diag)
         jr = 0
         pidx = 0
         while jr < c1 - c0
@@ -5804,38 +5861,60 @@ function _bpack_worker!(
             if neg
                 _negate_packed_panel!(T, bp, kc * NRv)
             end
+            col0 = jc + c0 + jr
+            if lower
+                # Full rows: g >= col0 + w - 1.
+                g0 = max(r0, col0 + w - 1)
+                gb = g0
+                while gb < r1
+                    mc = min(MCv, r1 - gb)
+                    cp = _padd(ctx.c, gb * ctx.ldc + col0)
+                    ap = _padd(ctx.a, gb * ctx.lda + pc)
+                    _direct_gemm_bn!(
+                        T, cp, ctx.ldc, ap, ctx.lda, bp, NRv, mc, w, kc, alpha, one(T), Val(false)
+                    )
+                    gb += mc
+                end
+                # Diagonal band: col0 <= g < col0 + w - 1.
+                d0 = max(r0, col0)
+                d1 = min(r1, col0 + w - 1)
+            else
+                # Full rows: g <= col0 (upper triangle).
+                g1 = min(r1, col0 + 1)
+                gb = r0
+                while gb < g1
+                    mc = min(MCv, g1 - gb)
+                    cp = _padd(ctx.c, gb * ctx.ldc + col0)
+                    ap = _padd(ctx.a, gb * ctx.lda + pc)
+                    _direct_gemm_bn!(
+                        T, cp, ctx.ldc, ap, ctx.lda, bp, NRv, mc, w, kc, alpha, one(T), Val(false)
+                    )
+                    gb += mc
+                end
+                # Diagonal band: col0 < g < col0 + w.
+                d0 = max(r0, col0 + 1)
+                d1 = min(r1, col0 + w)
+            end
+            if d0 < d1
+                mc = d1 - d0
+                ap = _padd(ctx.a, d0 * ctx.lda + pc)
+                _direct_gemm_bn!(
+                    T, dp, NRv, ap, ctx.lda, bp, NRv, mc, w, kc, alpha, zero(T), Val(false)
+                )
+                for r in 0:(mc - 1)
+                    g = d0 + r
+                    jlo = lower ? 0 : max(0, g - col0)
+                    jhi = lower ? min(w, g - col0 + 1) : w
+                    cp = _padd(ctx.c, g * ctx.ldc + col0)
+                    trow = _padd(dp, r * NRv)
+                    for j in jlo:(jhi - 1)
+                        cptr = _padd(cp, j)
+                        unsafe_store!(cptr, unsafe_load(cptr) + unsafe_load(trow, j + 1))
+                    end
+                end
+            end
             jr += w
             pidx += 1
-        end
-        gb = r0
-        while gb < r1
-            mc = min(MCv, r1 - gb)
-            jr = 0
-            pidx = 0
-            while jr < c1 - c0
-                w = min(NRv, c1 - c0 - jr)
-                bp = _padd(buf, pidx * kc * NRv)
-                cp = _padd(ctx.c, gb * ctx.ldc + jc + c0 + jr)
-                ap = _padd(ctx.a, gb * ctx.lda + pc)
-                _direct_gemm_bn!(
-                    T,
-                    cp,
-                    ctx.ldc,
-                    ap,
-                    ctx.lda,
-                    bp,
-                    NRv,
-                    mc,
-                    w,
-                    kc,
-                    alpha,
-                    one(T),
-                    Val(false),
-                )
-                jr += w
-                pidx += 1
-            end
-            gb += mc
         end
     end
     return nothing
@@ -5884,7 +5963,7 @@ end
 function _gemm_packed_core!(ctx::_GemmCtx{T}, nt::Int, allow_bpack::Bool=true) where {T}
     if allow_bpack &&
         (T === Float64 || T === Float32) &&
-        ctx.mode == 0 &&
+        (ctx.mode == 0 || ctx.mode == 1 || ctx.mode == 2) &&
         !ctx.atr &&
         !ctx.acj &&
         !ctx.asym &&
@@ -24036,6 +24115,185 @@ end
     return nothing
 end
 
+@inline function _tiny8_store_f32!(
+    ::Val{HASBETA}, c::Ptr{Float32}, ldc::Int, beta::Float32, c0, c1, c2, c3, c4, c5, c6, c7
+) where {HASBETA}
+    if !HASBETA || iszero(beta)
+        _vstore!(Val(8), _padd(c, 0 * ldc), c0)
+        _vstore!(Val(8), _padd(c, 1 * ldc), c1)
+        _vstore!(Val(8), _padd(c, 2 * ldc), c2)
+        _vstore!(Val(8), _padd(c, 3 * ldc), c3)
+        _vstore!(Val(8), _padd(c, 4 * ldc), c4)
+        _vstore!(Val(8), _padd(c, 5 * ldc), c5)
+        _vstore!(Val(8), _padd(c, 6 * ldc), c6)
+        _vstore!(Val(8), _padd(c, 7 * ldc), c7)
+    elseif isone(beta)
+        _vstore!(Val(8), _padd(c, 0 * ldc), _vadd(_vload(Val(8), _padd(c, 0 * ldc)), c0))
+        _vstore!(Val(8), _padd(c, 1 * ldc), _vadd(_vload(Val(8), _padd(c, 1 * ldc)), c1))
+        _vstore!(Val(8), _padd(c, 2 * ldc), _vadd(_vload(Val(8), _padd(c, 2 * ldc)), c2))
+        _vstore!(Val(8), _padd(c, 3 * ldc), _vadd(_vload(Val(8), _padd(c, 3 * ldc)), c3))
+        _vstore!(Val(8), _padd(c, 4 * ldc), _vadd(_vload(Val(8), _padd(c, 4 * ldc)), c4))
+        _vstore!(Val(8), _padd(c, 5 * ldc), _vadd(_vload(Val(8), _padd(c, 5 * ldc)), c5))
+        _vstore!(Val(8), _padd(c, 6 * ldc), _vadd(_vload(Val(8), _padd(c, 6 * ldc)), c6))
+        _vstore!(Val(8), _padd(c, 7 * ldc), _vadd(_vload(Val(8), _padd(c, 7 * ldc)), c7))
+    else
+        for r in 0:7
+            d = _padd(c, r * ldc)
+            v = r == 0 ? c0 : r == 1 ? c1 : r == 2 ? c2 : r == 3 ? c3 : r == 4 ? c4 : r == 5 ? c5 : r == 6 ? c6 : c7
+            _vstore!(Val(8), d, _vadd(_vscale(beta, _vload(Val(8), d)), v))
+        end
+    end
+    return nothing
+end
+
+@inline function _tiny8_nn_f32!(
+    c::Ptr{Float32},
+    ldc::Int,
+    a::Ptr{Float32},
+    lda::Int,
+    b::Ptr{Float32},
+    ldb::Int,
+    alpha::Float32,
+    beta::Float32,
+)
+    z = _vzero(Val(8), Float32)
+    c0 = z
+    c1 = z
+    c2 = z
+    c3 = z
+    c4 = z
+    c5 = z
+    c6 = z
+    c7 = z
+    if alpha == 1.0f0
+        @inbounds for kk in 0:7
+            bv = _vload(Val(8), _padd(b, kk * ldb))
+            c0 = _vmuladd(unsafe_load(_padd(a, 0 * lda + kk)), bv, c0)
+            c1 = _vmuladd(unsafe_load(_padd(a, 1 * lda + kk)), bv, c1)
+            c2 = _vmuladd(unsafe_load(_padd(a, 2 * lda + kk)), bv, c2)
+            c3 = _vmuladd(unsafe_load(_padd(a, 3 * lda + kk)), bv, c3)
+            c4 = _vmuladd(unsafe_load(_padd(a, 4 * lda + kk)), bv, c4)
+            c5 = _vmuladd(unsafe_load(_padd(a, 5 * lda + kk)), bv, c5)
+            c6 = _vmuladd(unsafe_load(_padd(a, 6 * lda + kk)), bv, c6)
+            c7 = _vmuladd(unsafe_load(_padd(a, 7 * lda + kk)), bv, c7)
+        end
+    else
+        @inbounds for kk in 0:7
+            bv = _vload(Val(8), _padd(b, kk * ldb))
+            c0 = _vmuladd(alpha * unsafe_load(_padd(a, 0 * lda + kk)), bv, c0)
+            c1 = _vmuladd(alpha * unsafe_load(_padd(a, 1 * lda + kk)), bv, c1)
+            c2 = _vmuladd(alpha * unsafe_load(_padd(a, 2 * lda + kk)), bv, c2)
+            c3 = _vmuladd(alpha * unsafe_load(_padd(a, 3 * lda + kk)), bv, c3)
+            c4 = _vmuladd(alpha * unsafe_load(_padd(a, 4 * lda + kk)), bv, c4)
+            c5 = _vmuladd(alpha * unsafe_load(_padd(a, 5 * lda + kk)), bv, c5)
+            c6 = _vmuladd(alpha * unsafe_load(_padd(a, 6 * lda + kk)), bv, c6)
+            c7 = _vmuladd(alpha * unsafe_load(_padd(a, 7 * lda + kk)), bv, c7)
+        end
+    end
+    _tiny8_store_f32!(Val(true), c, ldc, beta, c0, c1, c2, c3, c4, c5, c6, c7)
+    return nothing
+end
+
+@inline function _tiny8_nn_f64_block!(
+    c::Ptr{Float64},
+    ldc::Int,
+    a::Ptr{Float64},
+    lda::Int,
+    b::Ptr{Float64},
+    ldb::Int,
+    alpha::Float64,
+    beta::Float64,
+    row0::Int,
+)
+    z = _vzero(Val(4), Float64)
+    c00 = z
+    c01 = z
+    c10 = z
+    c11 = z
+    c20 = z
+    c21 = z
+    c30 = z
+    c31 = z
+    if alpha == 1.0
+        @inbounds for kk in 0:7
+            b0 = _vload(Val(4), _padd(b, kk * ldb))
+            b1 = _vload(Val(4), _padd(b, kk * ldb + 4))
+            a0 = unsafe_load(_padd(a, row0 * lda + kk))
+            a1 = unsafe_load(_padd(a, (row0 + 1) * lda + kk))
+            a2 = unsafe_load(_padd(a, (row0 + 2) * lda + kk))
+            a3 = unsafe_load(_padd(a, (row0 + 3) * lda + kk))
+            c00 = _vmuladd(a0, b0, c00)
+            c01 = _vmuladd(a0, b1, c01)
+            c10 = _vmuladd(a1, b0, c10)
+            c11 = _vmuladd(a1, b1, c11)
+            c20 = _vmuladd(a2, b0, c20)
+            c21 = _vmuladd(a2, b1, c21)
+            c30 = _vmuladd(a3, b0, c30)
+            c31 = _vmuladd(a3, b1, c31)
+        end
+    else
+        @inbounds for kk in 0:7
+            b0 = _vload(Val(4), _padd(b, kk * ldb))
+            b1 = _vload(Val(4), _padd(b, kk * ldb + 4))
+            a0 = alpha * unsafe_load(_padd(a, row0 * lda + kk))
+            a1 = alpha * unsafe_load(_padd(a, (row0 + 1) * lda + kk))
+            a2 = alpha * unsafe_load(_padd(a, (row0 + 2) * lda + kk))
+            a3 = alpha * unsafe_load(_padd(a, (row0 + 3) * lda + kk))
+            c00 = _vmuladd(a0, b0, c00)
+            c01 = _vmuladd(a0, b1, c01)
+            c10 = _vmuladd(a1, b0, c10)
+            c11 = _vmuladd(a1, b1, c11)
+            c20 = _vmuladd(a2, b0, c20)
+            c21 = _vmuladd(a2, b1, c21)
+            c30 = _vmuladd(a3, b0, c30)
+            c31 = _vmuladd(a3, b1, c31)
+        end
+    end
+    cp = _padd(c, row0 * ldc)
+    if iszero(beta)
+        _vstore!(Val(4), _padd(cp, 0 * ldc), c00)
+        _vstore!(Val(4), _padd(cp, 0 * ldc + 4), c01)
+        _vstore!(Val(4), _padd(cp, 1 * ldc), c10)
+        _vstore!(Val(4), _padd(cp, 1 * ldc + 4), c11)
+        _vstore!(Val(4), _padd(cp, 2 * ldc), c20)
+        _vstore!(Val(4), _padd(cp, 2 * ldc + 4), c21)
+        _vstore!(Val(4), _padd(cp, 3 * ldc), c30)
+        _vstore!(Val(4), _padd(cp, 3 * ldc + 4), c31)
+    elseif isone(beta)
+        _vstore!(Val(4), _padd(cp, 0 * ldc), _vadd(_vload(Val(4), _padd(cp, 0 * ldc)), c00))
+        _vstore!(Val(4), _padd(cp, 0 * ldc + 4), _vadd(_vload(Val(4), _padd(cp, 0 * ldc + 4)), c01))
+        _vstore!(Val(4), _padd(cp, 1 * ldc), _vadd(_vload(Val(4), _padd(cp, 1 * ldc)), c10))
+        _vstore!(Val(4), _padd(cp, 1 * ldc + 4), _vadd(_vload(Val(4), _padd(cp, 1 * ldc + 4)), c11))
+        _vstore!(Val(4), _padd(cp, 2 * ldc), _vadd(_vload(Val(4), _padd(cp, 2 * ldc)), c20))
+        _vstore!(Val(4), _padd(cp, 2 * ldc + 4), _vadd(_vload(Val(4), _padd(cp, 2 * ldc + 4)), c21))
+        _vstore!(Val(4), _padd(cp, 3 * ldc), _vadd(_vload(Val(4), _padd(cp, 3 * ldc)), c30))
+        _vstore!(Val(4), _padd(cp, 3 * ldc + 4), _vadd(_vload(Val(4), _padd(cp, 3 * ldc + 4)), c31))
+    else
+        vals = ((c00, c01), (c10, c11), (c20, c21), (c30, c31))
+        for r in 0:3
+            d = _padd(cp, r * ldc)
+            _vstore!(Val(4), d, _vadd(_vscale(beta, _vload(Val(4), d)), vals[r + 1][1]))
+            _vstore!(Val(4), _padd(d, 4), _vadd(_vscale(beta, _vload(Val(4), _padd(d, 4))), vals[r + 1][2]))
+        end
+    end
+    return nothing
+end
+
+@inline function _tiny8_nn_f64!(
+    c::Ptr{Float64},
+    ldc::Int,
+    a::Ptr{Float64},
+    lda::Int,
+    b::Ptr{Float64},
+    ldb::Int,
+    alpha::Float64,
+    beta::Float64,
+)
+    _tiny8_nn_f64_block!(c, ldc, a, lda, b, ldb, alpha, beta, 0)
+    _tiny8_nn_f64_block!(c, ldc, a, lda, b, ldb, alpha, beta, 4)
+    return nothing
+end
+
 @inline function _direct_gemm_nt!(
     ::Type{T},
     c::Ptr{T},
@@ -24462,6 +24720,22 @@ end
     if _is_real_simd(T) &&
         _use_packed(T, C, A, B) &&
         nt == 1 &&
+        mi == 8 &&
+        ni == 8 &&
+        ki == 8 &&
+        !iszero(a)
+        GC.@preserve C A B begin
+            if T === Float64
+                _tiny8_nn_f64!(pointer(C), lci, pointer(A), lai, pointer(B), lbi, a, b)
+            else
+                _tiny8_nn_f32!(pointer(C), lci, pointer(A), lai, pointer(B), lbi, a, b)
+            end
+        end
+        return C
+    end
+    if _is_real_simd(T) &&
+        _use_packed(T, C, A, B) &&
+        nt == 1 &&
         mi > 0 &&
         ni > 0 &&
         ki > 0 &&
@@ -24514,6 +24788,28 @@ end
     a = T(alpha)
     b = T(beta)
     nt = _resolve_threads(ws, threads)
+    if _is_real_simd(T) &&
+        _use_packed(T, C, A, B) &&
+        nt == 1 &&
+        mi == 8 &&
+        ni == 8 &&
+        ki == 8 &&
+        !iszero(a)
+        GC.@preserve C A B ws begin
+            if T === Float64
+                _transpose8x8_f64!(pointer(B), lbi * 8, pointer(ws.b), 8 * 8)
+                _tiny8_nn_f64!(
+                    pointer(C), lci, pointer(A), lai, pointer(ws.b), 8, a, b
+                )
+            else
+                _transpose8x8_f32!(pointer(B), lbi * 4, pointer(ws.b), 8 * 4)
+                _tiny8_nn_f32!(
+                    pointer(C), lci, pointer(A), lai, pointer(ws.b), 8, a, b
+                )
+            end
+        end
+        return C
+    end
     if _is_real_simd(T) &&
         _use_packed(T, C, A, B) &&
         nt == 1 &&
