@@ -17,11 +17,11 @@
 
 [![TypeScript / JavaScript](https://img.shields.io/badge/TypeScript%20%2F%20JavaScript-3178C6?logo=typescript&logoColor=white)](docs/typescript/index.md)
 
-[![Go 1.22+](https://img.shields.io/badge/Go-1.22%2B-00ADD8?logo=go&logoColor=white)](docs/go.md)
+[![Go 1.22+](https://img.shields.io/badge/Go-1.22%2B-00ADD8?logo=go&logoColor=white)](docs/go.md) [![Go Format Check](https://github.com/mohdibntarek/Jabr/actions/workflows/format-go.yml/badge.svg?branch=main)](https://github.com/mohdibntarek/Jabr/actions/workflows/format-go.yml)
 
-[![Rust 1.70+](https://img.shields.io/badge/Rust-1.70%2B-000000?logo=rust&logoColor=white)](docs/rust.md)
+[![Rust 1.70+](https://img.shields.io/badge/Rust-1.70%2B-000000?logo=rust&logoColor=white)](docs/rust.md) [![Rust Format Check](https://github.com/mohdibntarek/Jabr/actions/workflows/format-rust.yml/badge.svg?branch=main)](https://github.com/mohdibntarek/Jabr/actions/workflows/format-rust.yml)
 
-[![C++17](https://img.shields.io/badge/C%2B%2B-17-00599C?logo=cplusplus&logoColor=white)](docs/cpp.md)
+[![C++17](https://img.shields.io/badge/C%2B%2B-17-00599C?logo=cplusplus&logoColor=white)](docs/cpp.md) [![C++ Format Check](https://github.com/mohdibntarek/Jabr/actions/workflows/format-cpp.yml/badge.svg?branch=main)](https://github.com/mohdibntarek/Jabr/actions/workflows/format-cpp.yml)
 
 **Jabr** is a self-contained matrix algebra library for Julia and Zig, with
 Python, TypeScript/JavaScript, Go, Rust and C++ bindings to the Zig
