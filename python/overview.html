@@ -62,18 +62,20 @@ a:hover { text-decoration-color:var(--accent); }
 .tab-julia { --tab:#9461c4; }
 .tab-zig { --tab:#ff7a1f; }
 .tab-python { --tab:#4b8bbe; }
+.tab-r { --tab:#276dc3; }
 .tab-typescript { --tab:#3178c6; }
 .tab-go { --tab:#00add8; }
 .tab-rust { --tab:#dea584; }
 .tab-cpp { --tab:#659ad2; }
 
 /* Per-language theme: Julia purple, Zig orange, Python blue, TypeScript blue,
-   Go cyan, Rust salmon and C++ blue. Only accents change (links, chapter
-   kicker, current page in the contents, callouts); the black background is
-   shared. --rain / --rain-head colour the masthead rain. */
+   R blue, Go cyan, Rust salmon and C++ blue. Only accents change (links,
+   chapter kicker, current page in the contents, callouts); the black
+   background is shared. --rain / --rain-head colour the masthead rain. */
 body.lang-julia { --accent:#b48ad6; --accent-2:#1e1726; --rain:#8a52c4; --rain-head:#e2ccf7; }
 body.lang-zig { --accent:#ff8a3d; --accent-2:#25170e; --rain:#ff7a1f; --rain-head:#ffe3cf; }
 body.lang-python { --accent:#7fb3f0; --accent-2:#121b28; --rain:#4b8bbe; --rain-head:#dbeafe; }
+body.lang-r { --accent:#7fb0e8; --accent-2:#111a26; --rain:#276dc3; --rain-head:#d9e8fb; }
 body.lang-typescript { --accent:#6aa6f0; --accent-2:#101b2b; --rain:#3178c6; --rain-head:#dbeafe; }
 body.lang-go { --accent:#4cc9f0; --accent-2:#0e2027; --rain:#00add8; --rain-head:#d7f4ff; }
 body.lang-rust { --accent:#e6a17d; --accent-2:#261813; --rain:#dea584; --rain-head:#fff0e8; }
@@ -195,9 +197,9 @@ hr { border:0; border-top:1px solid var(--rule); margin:2.5rem 0; }
 <body class="lang-python">
 <header class="mast"><canvas class="mast-bg" aria-hidden="true"></canvas><div class="mast-inner">
 <a class="wordmark" href="overview.html"><span class="glyph">جبر</span><span class="name">Jabr</span></a>
-<p class="lede">A self-contained matrix algebra library, implemented independently in Julia and Zig with Python, TypeScript/JavaScript, Go, Rust and C++ bindings. <a class="repo" href="https://github.com/mohdibntarek/Jabr"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg>Source on GitHub</a></p>
+<p class="lede">A self-contained matrix algebra library, implemented independently in Julia and Zig with Python, R, TypeScript/JavaScript, Go, Rust and C++ bindings. <a class="repo" href="https://github.com/mohdibntarek/Jabr"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg>Source on GitHub</a></p>
 <div class="lang-row"><span class="lang-label">Choose your language</span>
-<nav class="tabs" aria-label="Language"><a href="../julia/overview.html" class="tab-julia" title="Read this in the Julia docs">Julia</a><a href="../zig/overview.html" class="tab-zig" title="Read this in the Zig docs">Zig</a><a href="overview.html" class="tab-python active" aria-current="true">Python</a><a href="../typescript/overview.html" class="tab-typescript" title="Read this in the TypeScript docs">TypeScript</a><a href="../go/overview.html" class="tab-go" title="Read this in the Go docs">Go</a><a href="../rust/overview.html" class="tab-rust" title="Read this in the Rust docs">Rust</a><a href="../cpp/overview.html" class="tab-cpp" title="Read this in the C++ docs">C++</a></nav>
+<nav class="tabs" aria-label="Language"><a href="../julia/overview.html" class="tab-julia" title="Read this in the Julia docs">Julia</a><a href="../zig/overview.html" class="tab-zig" title="Read this in the Zig docs">Zig</a><a href="overview.html" class="tab-python active" aria-current="true">Python</a><a href="../typescript/overview.html" class="tab-typescript" title="Read this in the TypeScript docs">TypeScript</a><a href="../r/overview.html" class="tab-r" title="Read this in the R docs">R</a><a href="../go/overview.html" class="tab-go" title="Read this in the Go docs">Go</a><a href="../rust/overview.html" class="tab-rust" title="Read this in the Rust docs">Rust</a><a href="../cpp/overview.html" class="tab-cpp" title="Read this in the C++ docs">C++</a></nav>
 </div>
 </div></header>
 <div class="page">
@@ -223,9 +225,9 @@ hr { border:0; border-top:1px solid var(--rule); margin:2.5rem 0; }
 <article>
 <div class="kicker">Python · Chapter 01</div>
 <div class="markdown"><h1 id="jabr-documentation">Jabr documentation</h1>
-<p><strong>Jabr</strong> is a self-contained matrix algebra library implemented independently in Julia and Zig, with Python, TypeScript/JavaScript, Go, Rust and C&#43;&#43; bindings. It provides row- and column-major matrix types, structured and packed matrices, linear algebra and NumPy-style APIs, BLAS levels 1–3, dense factorizations, and a C ABI &#40;<code>libjabr</code>&#41;. Neither implementation calls a host BLAS or LAPACK library.</p>
+<p><strong>Jabr</strong> is a self-contained matrix algebra library implemented independently in Julia and Zig, with Python, R, TypeScript/JavaScript, Go, Rust and C&#43;&#43; bindings. It provides row- and column-major matrix types, structured and packed matrices, linear algebra and NumPy-style APIs, BLAS levels 1–3, dense factorizations, and a C ABI &#40;<code>libjabr</code>&#41;. Neither implementation calls a host BLAS or LAPACK library.</p>
 <blockquote>
-<p><strong>New to Jabr?</strong> Pick the guide for the language you plan to use — <a href="../julia/index.html">Julia</a>, <a href="../zig/index.html">Zig</a>, <a href="index.html">Python</a>, <a href="../typescript/index.html">TypeScript/JavaScript</a>, <a href="../go/index.html">Go</a>, <a href="../rust/index.html">Rust</a> or <a href="../cpp/index.html">C&#43;&#43;</a>. Each starts with installation and a first working program, then introduces one topic at a time.</p>
+<p><strong>New to Jabr?</strong> Pick the guide for the language you plan to use — <a href="../julia/index.html">Julia</a>, <a href="../zig/index.html">Zig</a>, <a href="index.html">Python</a>, <a href="../r/index.html">R</a>, <a href="../typescript/index.html">TypeScript/JavaScript</a>, <a href="../go/index.html">Go</a>, <a href="../rust/index.html">Rust</a> or <a href="../cpp/index.html">C&#43;&#43;</a>. Each starts with installation and a first working program, then introduces one topic at a time.</p>
 </blockquote>
 <h2 id="python">Python</h2>
 <p>The Python bindings use a NumPy-style API on top of the Zig kernels.</p>
@@ -242,11 +244,11 @@ hr { border:0; border-top:1px solid var(--rule); margin:2.5rem 0; }
 </li>
 </ul>
 <h2 id="c-and-other-languages">C and other languages</h2>
-<p>The <a href="capi.html">C ABI</a> exposes <code>libjabr</code> through <code>jabr.h</code> for C, C&#43;&#43;, Rust, Go, Python, TypeScript/JavaScript and any other language with a C FFI. Julia&#39;s <code>Jabr.Zig</code> family, the Python package, the Go/Rust/C&#43;&#43; wrappers and the TypeScript/JavaScript native backend use the same library underneath; the TypeScript/JavaScript frontend uses the standalone <code>wasm32-wasi</code> build &#40;<code>zig build wasi</code>&#41;.</p>
-<p>All bindings support Julia <code>LinearAlgebra</code>-style and NumPy-style APIs, with automatic Zig builds on any architecture: see the <a href="../go/index.html">Go</a>, <a href="../rust/index.html">Rust</a> and <a href="../cpp/index.html">C&#43;&#43;</a> guides.</p>
+<p>The <a href="capi.html">C ABI</a> exposes <code>libjabr</code> through <code>jabr.h</code> for C, C&#43;&#43;, Rust, Go, Python, R, TypeScript/JavaScript and any other language with a C FFI. Julia&#39;s <code>Jabr.Zig</code> family, the Python and R packages, the Go/Rust/C&#43;&#43; wrappers and the TypeScript/JavaScript native backend use the same library underneath; the TypeScript/JavaScript frontend uses the standalone <code>wasm32-wasi</code> build &#40;<code>zig build wasi</code>&#41;.</p>
+<p>All bindings support Julia <code>LinearAlgebra</code>-style and NumPy-style APIs, with automatic Zig builds on any architecture: see the <a href="../r/index.html">R</a>, <a href="../go/index.html">Go</a>, <a href="../rust/index.html">Rust</a> and <a href="../cpp/index.html">C&#43;&#43;</a> guides.</p>
 <h2 id="reference">Reference</h2>
 <ul>
-<li><p><a href="architecture.html">Architecture</a>: repository layout, module structure, and how the Julia, Zig, Python, TypeScript/JavaScript, Go, Rust and C&#43;&#43; pieces fit together.</p>
+<li><p><a href="architecture.html">Architecture</a>: repository layout, module structure, and how the Julia, Zig, Python, R, TypeScript/JavaScript, Go, Rust and C&#43;&#43; pieces fit together.</p>
 </li>
 <li><p><a href="kernel-design.html">Kernel design</a>: blocking, SIMD and generic scalar paths, threading, and compatibility notes shared by both implementations.</p>
 </li>
@@ -263,7 +265,7 @@ hr { border:0; border-top:1px solid var(--rule); margin:2.5rem 0; }
 <nav class="pager" aria-label="Chapters">
 <a class="next" href="index.html"><small>Next · 02 →</small><span>Quick start</span></a>
 </nav>
-<div class="colophon"><span>Jabr — matrix algebra, implemented independently in Julia and Zig, with Python, TypeScript/JavaScript, Go, Rust and C++ bindings.</span><a href="https://github.com/mohdibntarek/Jabr/blob/main/docs/index.md">View this page's source on GitHub ↗</a></div>
+<div class="colophon"><span>Jabr — matrix algebra, implemented independently in Julia and Zig, with Python, R, TypeScript/JavaScript, Go, Rust and C++ bindings.</span><a href="https://github.com/mohdibntarek/Jabr/blob/main/docs/index.md">View this page's source on GitHub ↗</a></div>
 </footer>
 <script>
 (function () {
