@@ -666,9 +666,7 @@ end
 # One-line description of Jabr, shown in the masthead above the language tabs.
 const LEDE =
     "A self-contained matrix algebra library, implemented independently in " *
-    "Julia and Zig with NumPy-style Python bindings: row- and column-major " *
-    "matrices, BLAS levels 1–3, dense factorizations and a C&nbsp;ABI, " *
-    "without calling a host BLAS or LAPACK."
+    "Julia and Zig with NumPy-style Python bindings."
 
 function render_mast(page)
     return """
