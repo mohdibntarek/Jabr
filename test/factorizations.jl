@@ -520,22 +520,18 @@ end
             @test isnan.(Matrix(Fb.R)) == isnan.(Matrix(Fq.R))
         end
     end
-    # An Inf below the diagonal gives an infinite (not NaN) reflector norm.
+    # As in LAPACK xLARFG, an Inf in a column propagates as NaN through its
+    # reflector (on or below the diagonal, with or without a NaN).
     for Tq in (Float64, ComplexF64), piv in (false, true)
-        Rinf = Matrix(Jabr.qr(wrap(fam, Tq[2 1; Inf 1]); pivot=piv).R)
-        @test isinf(Rinf[1, 1]) && !isnan(Rinf[1, 1])
-        # ...but a NaN in the same column still poisons the norm.
-        Rnan = Matrix(Jabr.qr(wrap(fam, reshape(Tq[1, Inf, NaN], 3, 1)); pivot=piv).R)
-        @test isnan(Rnan[1, 1])
-        # The pivot norm agrees: an Inf+NaN column is not ranked as Inf, so
-        # it does not displace the finite first column.
+        for Ai in (Tq[2 1; Inf 1], Tq[Inf 1; 2 1], reshape(Tq[1, Inf, NaN], 3, 1))
+            @test isnan(Matrix(Jabr.qr(wrap(fam, Ai); pivot=piv).R)[1, 1])
+        end
+        # The pivot norm of an Inf+NaN column is NaN, not Inf: it does not
+        # displace a finite first column...
         Ap = Tq[1 1; 1 Inf; 1 NaN]
         piv && @test Jabr.qr(wrap(fam, Ap); pivot=true).p[1] == 1
-        # ...nor keeps the pivot when it is already in the first slot.
+        # ...nor keep the pivot when it is already in the first slot.
         piv && @test Jabr.qr(wrap(fam, Ap[:, [2, 1]]); pivot=true).p[1] == 2
-        # An Inf on the diagonal gives an infinite (not NaN) R entry.
-        Rd = Matrix(Jabr.qr(wrap(fam, Tq[Inf 1; 2 1]); pivot=piv).R)
-        @test isinf(Rd[1, 1]) && !isnan(Rd[1, 1])
     end
     # Integer matrices (Julia family only; Zig matrices are float-only)
     # solve in floating point (no InexactError).

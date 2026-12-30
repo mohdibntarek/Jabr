@@ -2651,22 +2651,6 @@ end
 @inline _f_real_ptr(x::Ptr{T}, len::Int) where {T} =
     reinterpret(Ptr{_real_type(T)}, x), (T <: Complex ? 2 * len : len)
 
-# u * r for a real r, per component: a zero component stays zero when r is
-# Inf (a complex multiply by Inf+0im would make it 0*Inf = NaN).
-@inline _f_mul_real(u, r) = u * r
-@inline function _f_mul_real(u::Complex, r::Real)
-    re = iszero(real(u)) ? real(u) : real(u) * r
-    im = iszero(imag(u)) ? imag(u) : imag(u) * r
-    return complex(re, im)
-end
-
-# alpha / |alpha|, taking the sign of each infinite component when |alpha| is
-# Inf (Inf/Inf would be NaN), like LAPACK xLARFG's -sign(alpha) * norm.
-@inline _f_unit_phase(alpha, aabs) = isinf(aabs) ? _f_inf_phase(alpha) : alpha / aabs
-@inline _f_inf_sign(v) = isinf(v) ? sign(v) : zero(v)
-@inline _f_inf_phase(a::Real) = sign(a)
-@inline _f_inf_phase(a::Complex) = complex(_f_inf_sign(real(a)), _f_inf_sign(imag(a)))
-
 function _f_any_nan(x::Ptr{T}, len::Int) where {T}
     @inbounds for i in 0:(len - 1)
         v = unsafe_load(x, i + 1)
@@ -2685,17 +2669,13 @@ function _f_householder_col!(x::Ptr{T}, len::Int) where {T}
         # into R instead of being replaced by 0.
         return _fg(x, 0), zero(T)
     end
-    # An Inf entry has an Inf norm (Inf/Inf in the scaled sum would make it
-    # NaN), unless a NaN entry (which never raises `scale`) is also present.
-    nrm = if isinf(scale)
-        _f_any_nan(x, len) ? R(NaN) : scale
-    else
-        scale * sqrt(_f_scaled_sumsq_real_parts(xp, cnt, scale))
-    end
+    # An Inf entry makes the norm NaN (Inf/Inf in the scaled sum), so the
+    # reflector and R propagate NaN as LAPACK xLARFG does.
+    nrm = scale * sqrt(_f_scaled_sumsq_real_parts(xp, cnt, scale))
     alpha = _fg(x, 0)
     aabs = abs(alpha)
     nrmT = _f_to_T(T, nrm)
-    sigma = iszero(aabs) ? -nrmT : -_f_mul_real(_f_unit_phase(alpha, aabs), nrm)
+    sigma = iszero(aabs) ? -nrmT : -(alpha / aabs) * nrmT
     beta = alpha - sigma
     _fs!(x, 0, one(T))
     vv = one(R)

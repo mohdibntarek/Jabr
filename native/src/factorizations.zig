@@ -39,38 +39,6 @@ inline fn factIsNanScalar(comptime T: type, x: T) bool {
     return false;
 }
 
-/// u * r for a real r, per component: a zero component stays zero when r is
-/// Inf (a complex multiply by Inf+0i would make it 0*Inf = NaN).
-inline fn factMulReal(comptime T: type, u: T, r: FactorOps(T).RealScalar) T {
-    if (T == jabr.ComplexF64 or T == jabr.ComplexF32) {
-        return .{
-            .re = if (u.re == 0) u.re else u.re * r,
-            .im = if (u.im == 0) u.im else u.im * r,
-        };
-    }
-    return FactorOps(T).mul(u, FactorOps(T).fromReal(r));
-}
-
-/// alpha / |alpha|, taking the sign of each infinite component when |alpha|
-/// is Inf (Inf/Inf would be NaN), like LAPACK xLARFG's -sign(alpha) * norm.
-inline fn factUnitPhase(comptime T: type, alpha: T, aabs: FactorOps(T).RealScalar) T {
-    const ops = FactorOps(T);
-    if (comptime @typeInfo(ops.RealScalar) == .float) {
-        if (std.math.isInf(aabs)) {
-            if (T == jabr.ComplexF64 or T == jabr.ComplexF32) {
-                return .{ .re = factInfSign(alpha.re), .im = factInfSign(alpha.im) };
-            }
-            if (comptime @typeInfo(T) == .float) return if (alpha < 0) -1 else 1;
-        }
-    }
-    return ops.div(alpha, ops.fromReal(aabs));
-}
-
-inline fn factInfSign(v: anytype) @TypeOf(v) {
-    if (!std.math.isInf(v)) return 0;
-    return if (v < 0) -1 else 1;
-}
-
 fn factAnyNan(comptime T: type, x: [*]const T, len: usize) bool {
     var i: usize = 0;
     while (i < len) : (i += 1) if (factIsNanScalar(T, x[i])) return true;
@@ -1255,20 +1223,15 @@ fn householderColFast(comptime T: type, x: [*]T, len: usize) struct { sigma: T, 
         // into R instead of being replaced by 0.
         return .{ .sigma = x[0], .tau = ops.zero() };
     }
-    // An Inf entry has an Inf norm (Inf/Inf in the scaled sum would make it
-    // NaN), matching the column-norm helpers.
-    const scale_inf = comptime (@typeInfo(ops.RealScalar) == .float);
-    const nrm = if (scale_inf and std.math.isInf(scale))
-        // ...unless a NaN is also present (NaN never raises `scale`).
-        (if (factAnyNan(T, x, len)) std.math.nan(ops.RealScalar) else scale)
-    else
-        Rops.mul(scale, Rops.sqrtVal(factScaledSumSq(T, x, len, scale)));
+    // An Inf entry makes the norm NaN (Inf/Inf in the scaled sum), so the
+    // reflector and R propagate NaN as LAPACK xLARFG does.
+    const nrm = Rops.mul(scale, Rops.sqrtVal(factScaledSumSq(T, x, len, scale)));
     const alpha = x[0];
     const aabs = ops.absVal(alpha);
     const sigma = if (Rops.isZero(aabs))
         ops.neg(ops.fromReal(nrm))
     else
-        ops.neg(factMulReal(T, factUnitPhase(T, alpha, aabs), nrm));
+        ops.neg(ops.mul(ops.div(alpha, ops.fromReal(aabs)), ops.fromReal(nrm)));
     const beta = ops.sub(alpha, sigma);
     x[0] = ops.one();
     if (len > 1) factScaleByInv(T, x + 1, beta, len - 1);
