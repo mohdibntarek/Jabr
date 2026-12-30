@@ -65,7 +65,7 @@ func main() {
 	must(ws.Trsm(L, X, 1, &jabr.TriMatrixOptions{Lower: true, Threads: 2}))
 	fmt.Printf("L^-1 B = [%g %g; %g %g]\n", X.At(0, 0), X.At(0, 1), X.At(1, 0), X.At(1, 1))
 
-	// Dense factorizations follow a LinearAlgebra-style interface.
+	// Dense factorizations follow a Julia LinearAlgebra-style interface.
 	spdData := []float64{4, 1, 0, 1, 4, 1, 0, 1, 4}
 	A3, err := jabr.RowMajor(spdData, 3, 3, 3)
 	must(err)

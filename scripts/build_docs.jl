@@ -266,9 +266,23 @@ const GUIDE_PAGES = [
         section=:start,
     ),
     (
+        slug="r/matrices",
+        label="Matrices and vectors",
+        source="docs/r/matrices.md",
+        lang=:r,
+        section=:core,
+    ),
+    (
         slug="r/operations",
-        label="Operations and factorizations",
+        label="Operations and workspaces",
         source="docs/r/operations.md",
+        lang=:r,
+        section=:core,
+    ),
+    (
+        slug="r/factorizations",
+        label="Dense factorizations",
+        source="docs/r/factorizations.md",
         lang=:r,
         section=:core,
     ),
@@ -276,6 +290,13 @@ const GUIDE_PAGES = [
         slug="r/blas",
         label="BLAS calls",
         source="docs/r/blas.md",
+        lang=:r,
+        section=:reference,
+    ),
+    (
+        slug="r/numpy",
+        label="NumPy-style API",
+        source="docs/r/numpy.md",
         lang=:r,
         section=:reference,
     ),
@@ -288,24 +309,129 @@ const GUIDE_PAGES = [
     ),
     (
         slug="go/index",
-        label="Go bindings",
+        label="Quick start",
         source="docs/go/index.md",
         lang=:go,
         section=:start,
     ),
     (
+        slug="go/matrices",
+        label="Matrices and vectors",
+        source="docs/go/matrices.md",
+        lang=:go,
+        section=:core,
+    ),
+    (
+        slug="go/operations",
+        label="Operations and BLAS",
+        source="docs/go/operations.md",
+        lang=:go,
+        section=:core,
+    ),
+    (
+        slug="go/factorizations",
+        label="Dense factorizations",
+        source="docs/go/factorizations.md",
+        lang=:go,
+        section=:core,
+    ),
+    (
+        slug="go/numpy",
+        label="NumPy-style API",
+        source="docs/go/numpy.md",
+        lang=:go,
+        section=:reference,
+    ),
+    (
+        slug="go/examples",
+        label="Full example",
+        source="docs/go/examples.md",
+        lang=:go,
+        section=:example,
+    ),
+    (
         slug="rust/index",
-        label="Rust bindings",
+        label="Quick start",
         source="docs/rust/index.md",
         lang=:rust,
         section=:start,
     ),
     (
+        slug="rust/matrices",
+        label="Matrices, views and vectors",
+        source="docs/rust/matrices.md",
+        lang=:rust,
+        section=:core,
+    ),
+    (
+        slug="rust/operations",
+        label="Operations and BLAS",
+        source="docs/rust/operations.md",
+        lang=:rust,
+        section=:core,
+    ),
+    (
+        slug="rust/factorizations",
+        label="Dense factorizations",
+        source="docs/rust/factorizations.md",
+        lang=:rust,
+        section=:core,
+    ),
+    (
+        slug="rust/numpy",
+        label="NumPy-style API",
+        source="docs/rust/numpy.md",
+        lang=:rust,
+        section=:reference,
+    ),
+    (
+        slug="rust/examples",
+        label="Full example",
+        source="docs/rust/examples.md",
+        lang=:rust,
+        section=:example,
+    ),
+    (
         slug="cpp/index",
-        label="C++ bindings",
+        label="Quick start",
         source="docs/cpp/index.md",
         lang=:cpp,
         section=:start,
+    ),
+    (
+        slug="cpp/matrices",
+        label="Matrices and vectors",
+        source="docs/cpp/matrices.md",
+        lang=:cpp,
+        section=:core,
+    ),
+    (
+        slug="cpp/operations",
+        label="Operations and BLAS",
+        source="docs/cpp/operations.md",
+        lang=:cpp,
+        section=:core,
+    ),
+    (
+        slug="cpp/factorizations",
+        label="Dense factorizations",
+        source="docs/cpp/factorizations.md",
+        lang=:cpp,
+        section=:core,
+    ),
+    (
+        slug="cpp/numpy",
+        label="NumPy-style API",
+        source="docs/cpp/numpy.md",
+        lang=:cpp,
+        section=:reference,
+    ),
+    (
+        slug="cpp/examples",
+        label="Full example",
+        source="docs/cpp/examples.md",
+        lang=:cpp,
+        section=:example,
     ),
 ]
 
@@ -383,13 +509,12 @@ const TS_TARGET_MAP = Dict(
 )
 const TS_SOURCE_MAP = Dict("numpy" => "operations")
 const R_TARGET_MAP = Dict(
-    "arrays" => "operations",
-    "matrices" => "operations",
-    "factorizations" => "operations",
+    "arrays" => "matrices",
+    "linearalgebra" => "operations",
     "sugar" => "blas",
     "low-level" => "blas",
 )
-const R_SOURCE_MAP = Dict("blas" => "sugar")
+const R_SOURCE_MAP = Dict("blas" => "sugar", "numpy" => "operations")
 
 function switch_target(page, lang::Symbol)
     page.lang === lang && return page.slug
@@ -1159,7 +1284,7 @@ $(extra)
 </div>
 <footer class="foot">
 $(render_pager(page))
-<div class="colophon"><span>Jabr — matrix algebra, implemented independently in Julia and Zig, with Python, R, TypeScript/JavaScript, Go, Rust and C++ bindings.</span><a href="$(edit_url)">View this page's source on GitHub ↗</a></div>
+<div class="colophon"><a href="$(edit_url)">View this page's source on GitHub ↗</a></div>
 </footer>
 $(RAIN_JS)
 $(RAIL_JS)

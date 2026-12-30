@@ -1,0 +1,130 @@
+# Dense factorizations
+
+The Rust wrapper exposes dense Cholesky, LDLT (Bunch–Kaufman pivoted or
+unpivoted), LU (partial pivoting), QR (optional column pivoting) and LQ
+factorizations. Constructors are methods on `Workspace<T>` and return factor
+objects that borrow the workspace (`'a` lifetime); the factor data itself is
+owned by the factor. All returned factor matrices are row-major copies.
+
+## Entry points
+
+| Method | Factor | Options (defaults) |
+|---|---|---|
+| `ws.cholesky(a)` / `cholesky_with(a, opts)` | `CholeskyFactor<'_, T>`: `A = L * L^H` | `CholeskyOptions{lower, no_check, threads}`: upper triangle, checked, 1 thread. |
+| `ws.ldlt(a)` / `ldlt_with(a, opts)` | `LDLTFactor<'_, T>`: `A = P^T * L * D * L^H * P` | `LDLTOptions{lower, unpivoted, no_check, threads}`: upper, Bunch–Kaufman, checked, 1 thread. |
+| `ws.lu(a)` / `lu_with(a, opts)` | `LUFactor<'_, T>`: `P * L * U = A` or `A[p, :] = L * U` | `LUOptions{no_check, threads}`: checked, 1 thread. |
+| `ws.qr(a)` / `qr_with(a, opts)` | `QRFactor<'_, T>`: `A = Q * R` or `A[:, p] = Q * R` | `QROptions{pivot, threads}`: unpivoted, 1 thread. |
+| `ws.lq(a)` / `lq_with(a, opts)` | `LQFactor<'_, T>`: `A = L * Q` | `LQOptions{threads}`: 1 thread. |
+
+All constructors accept any `AsMatrixRef<T>` (owned matrices, `&Matrix`, or
+`MatrixView`). Cholesky and LDLT require square input; complex inputs are
+Hermitian. `NoCheck`/`no_check: true` returns a partial factor with
+`success() == false` and the 1-based failing pivot in `info()` instead of an
+error. With the default checked behavior, singular LU/LDLT pivots return
+`Status::Singular` and non-positive Cholesky pivots return
+`Status::NotPositiveDefinite`; both errors carry the pivot in `info`.
+
+```rust
+use jabr::Matrix;
+
+let spd = Matrix::from_slice(&[4.0, 1.0, 0.0, 1.0, 4.0, 1.0, 0.0, 1.0, 4.0], 3, 3)?;
+let chol = ws.cholesky(&spd)?;
+println!("det = {}, L[0,0] = {}", chol.det()?, chol.l().at(0, 0)); // det = 56
+let rhs = [1.0, 2.0, 3.0];
+let x = chol.solve_vec(&rhs)?;
+let rec = chol.reconstruct()?;
+assert!((rec.at(1, 1) - 4.0).abs() < 1e-12);
+```
+
+## Factors and accessors
+
+| Factor | Common methods | Factor-specific methods |
+|---|---|---|
+| `CholeskyFactor<'a, T>` | `success()`, `info()`, `shape()`, `solve`, `solve_vec`, `reconstruct`, `det` | `factors()`, `l()`, `u()` (`L^H`). |
+| `LDLTFactor<'a, T>` | `success`, `info`, `shape`, `solve`, `solve_vec`, `reconstruct`, `det` | `l()` (unit lower), `d()`, `p()` (0-based permutation), `block2()`, `hermitian()`. |
+| `LUFactor<'a, T>` | `success`, `info`, `shape`, `solve`, `solve_vec`, `reconstruct`, `det` | `factors()`, `l()`, `u()`, `p()` (0-based row permutation), `ipiv()` (0-based row swaps). |
+| `QRFactor<'a, T>` | `success`, `info`, `shape`, `solve`, `solve_vec`, `reconstruct`, `det` | `factors()`, `q()`, `q_full()`, `r()`, `tau()`, `p()` (0-based column permutation), `pivoted()`. |
+| `LQFactor<'a, T>` | `success`, `info`, `shape`, `solve`, `solve_vec`, `reconstruct`, `det` | `factors()`, `l()`, `q()`, `qr() -> &QRFactor<'a, T>`. |
+
+- `shape()` returns `(n, n)` for Cholesky and LDLT, `(m, n)` for LU, QR and LQ.
+- `factors()` returns a copy of the compact factor buffer where available.
+- `l()`, `u()`, `d()`, `q()`, `q_full()` and `r()` return row-major `Matrix<T>`
+  copies with implicit structure materialized. `q()` is the reduced factor
+  (`m × min(m, n)`) and `q_full()` is the full `m × m` orthogonal matrix.
+- `p()` entries are **0-based**: for LU `A[p[i], :] ≈ L*U`, for LDLT
+  `A[p, p] ≈ L*D*L^H` and for pivoted QR `A[:, p] ≈ Q*R`. `block2()` marks
+  each 2×2 Bunch–Kaufman pivot block.
+
+## Solves
+
+`F.solve(&b)` accepts a `&Matrix<T>` right-hand side and returns an allocated
+`Matrix<T>`; `F.solve_vec(&b)` accepts a slice and returns `Vec<T>`. They do not
+modify the factor or the caller's right-hand side.
+
+| Factor | Right-hand side shape | Notes |
+|---|---|---|
+| Cholesky | `n` rows / length `n` | Solves `L*L^H X = B`. |
+| LDLT | `n` rows / length `n` | Handles 1×1 and 2×2 pivot blocks; solves the permuted system. |
+| LU | `n` rows / length `n` | Requires a square factor; rectangular LU factors can be inspected or reconstructed. |
+| QR | `m` rows / length `m` | Requires `m >= n`; gives the least-squares solution for tall/square factors. |
+| LQ | `m` rows / length `m` | Requires `m <= n`; gives the minimum-norm solution for wide/square factors. |
+
+```rust
+let b = [1.0, 2.0, 3.0];
+let x = chol.solve_vec(&b)?;
+let matrix_rhs = Matrix::from_slice(&[1.0, 0.0, 0.0, 1.0, 0.0, 0.0], 3, 2)?;
+let multi = chol.solve(&matrix_rhs)?; // two right-hand sides
+assert_eq!(multi.shape(), (3, 2));
+```
+
+Dimension mismatches return `Error` with `Status::DimensionMismatch`; a
+non-square factor returns that error for `det()` and `LUFactor::solve*()`.
+QR/LQ solve on the wrong side of square (`m < n` for QR, `m > n` for LQ) also
+returns `DimensionMismatch`.
+
+## Reconstruction and determinants
+
+- `reconstruct()` materializes the original matrix, undoing permutations for
+  LDLT, LU and pivoted QR.
+- `det()` returns the determinant for square factors, including pivot parity
+  and Householder reflector signs for QR/LQ and the squared diagonal product
+  for Cholesky. Rectangular factors return `Status::DimensionMismatch`.
+- `success()` is `info() == 0`. With `no_check: true`, inspect `info()` and
+  `success()` before using the partial factor for solves.
+
+```rust
+let rec = chol.reconstruct()?;
+assert!((rec.at(1, 1) - 4.0).abs() < 1e-12);
+assert!((chol.det()? - 56.0).abs() < 1e-10);
+```
+
+## Partial factors and errors
+
+```rust
+let singular = Matrix::from_slice(&[1.0, 2.0, 2.0, 4.0], 2, 2)?;
+let err = ws.lu(&singular).unwrap_err();
+assert!(err.is_singular());
+assert_eq!(err.info, 2); // 1-based pivot
+
+let partial = ws.lu_with(&singular, jabr::LUOptions { no_check: true, ..Default::default() })?;
+assert!(!partial.success());
+assert_eq!(partial.info(), 2);
+```
+
+`is_singular()` and `is_not_positive_definite()` classify checked errors; see
+[Operations and BLAS](operations.md#errors-and-status-codes) for the full
+status table. Factors borrow the workspace, so the workspace must outlive them
+and they cannot be moved out of that scope while still borrowed.
+
+## Choosing a factorization
+
+| Need | Use |
+|---|---|
+| Symmetric/Hermitian positive-definite system | `cholesky` (fastest, requires positive definiteness). |
+| General square system, determinant or inverse | `lu` (partial pivoting). |
+| Symmetric indefinite system | `ldlt` (Bunch–Kaufman) or `ldlt_with(..., LDLTOptions { unpivoted: true, ..Default::default() })`. |
+| Tall/square least-squares or orthogonal factor | `qr` (optionally `pivot: true`). |
+| Wide/square minimum-norm system | `lq`. |
+
+For array-returning counterparts that use a fresh default workspace and return
+`(Q, R)`, `(P, L, U)`, etc., see the [NumPy-style API](numpy.md#factorizations).

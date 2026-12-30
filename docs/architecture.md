@@ -55,7 +55,7 @@ through its C ABI. Both families share one storage representation.
 | `src/views.jl` | `ConjView`, `TriangularView`, `SymmetricView`, `HermitianView` and their constructors |
 | `src/packed.jl`, `src/packed_ops.jl` | Packed symmetric/Hermitian/triangular types (both families), indexing, products, solves, rank updates |
 | `src/api.jl` | BLAS-3 sugar (`gemm!`/`syrk!`/`trsm!`/`gemmt!` and friends), column-major descriptor mapping, `rowmajor`/`colmajor`/`unbox`, per-task workspace cache, exports |
-| `src/linalg.jl` | `*`, `\`, `/`, `Jabr.mul!`/`lmul!`/`rmul!`/`ldiv!`/`rdiv!`: operand-structure dispatch onto GEMM/SYMM/TRMM/TRSM/GEMV/... with LinearAlgebra semantics |
+| `src/linalg.jl` | `*`, `\`, `/`, `Jabr.mul!`/`lmul!`/`rmul!`/`ldiv!`/`rdiv!`: operand-structure dispatch onto GEMM/SYMM/TRMM/TRSM/GEMV/... with Julia `LinearAlgebra` semantics |
 | `src/blas.jl` | `Jabr.BLAS`: `LinearAlgebra.BLAS`-compatible levels 1–3 with backend selection |
 | `src/factorizations.jl` | Dense `CholeskyFactor`, `LDLTFactor`, `LUFactor`, `QRFactor`, `LQFactor`; public constructors/accessors, Julia BLAS-3-backed algorithms for `Jabr.Julia`, C-ABI dispatch for `Jabr.Zig`, solves and determinants |
 | `src/factorization_kernels.jl` | Low-level Julia factorization kernels: SIMD axpy/scale/dot products, Householder/panel kernels, recursive Cholesky/LU/QR panels, Bunch–Kaufman panel and explicit factor extraction |
@@ -64,7 +64,7 @@ through its C ABI. Both families share one storage representation.
 | `python/pyproject.toml`, `python/setup.py`, `python/_jabr_build.py`, root `pyproject.toml`, `setup.py` | Python packaging for pip/uv/Poetry/PDM/etc.; the build hook bundles `libjabr` for the local platform and auto-builds with Zig when needed |
 | `typescript/`, root `package.json` | TypeScript/JavaScript package `jabr-wasi`: Julia `LinearAlgebra`-style and NumPy-style APIs (`src/`), ESM/CJS bundles and declarations (`dist/`), bundled WASI module (`jabr.wasm`), build script and `jabr-build` CLI (`scripts/`), tests (`test/`) and example (`examples/usage.mjs`). `abi.ts` shares one interface between the WASI runtime (`WasmRuntime`) and native C ABI/Koffi runtime (`NativeRuntime`) |
 | `r/` | Standard R source package `jabr`: `DESCRIPTION`/`NAMESPACE`, Julia `LinearAlgebra`-style `jabr_*` functional API and factor objects, NumPy-style `jabr_numpy` compatibility API, `src/jabr_r.c` C bridge, `configure` that auto-builds `libjabr` for the host target (with a synced `tools/native/` copy for standalone tarballs), `man/`, `tests/` and `examples/usage.R` |
-| `ext/JabrLinearAlgebraExt.jl` | Routes `LinearAlgebra.mul!` & co. and LinearAlgebra's wrappers (in any nesting) to Jabr |
+| `ext/JabrLinearAlgebraExt.jl` | Routes `LinearAlgebra.mul!` & co. and Julia `LinearAlgebra`'s wrappers (in any nesting) to Jabr |
 | `native/build.zig` | Zig build: `zig build lib` (`libjabr` + `jabr.h`, `-Dtypes=` scalar selection), `zig build wasi` (standalone import-free `jabr.wasm` for TypeScript/JavaScript), `test`, `bench` (native benchmark CLI), `example`, `c-example` |
 | `native/src/jabr.zig` | Zig library root `jabr`: comptime-generic `Blas3(Real)` kernels, strided layer (`gemmStrided`, `gemmtStrided`, ...), `MatrixView`-based BLAS-3 sugar, low-level APIs, real/complex SIMD |
 | `native/src/blas12.zig` | `Blas12(T)`: BLAS-1/2 kernels and structured × dense routines on dense/band/packed `Storage` |
@@ -83,14 +83,14 @@ through its C ABI. Both families share one storage representation.
 | `benchmark/compare/` | Comparison with other permissively licensed libraries: `compare.jl`, the faer runner, a pinned environment and raw results; run manually, never in CI |
 | `native/examples/usage.zig` | Zig usage example shown in the docs; run in CI |
 | `native/examples/usage.c` | C usage example against `libjabr`; run in CI |
-| `go/` | Go bindings (`module github.com/mohdibntarek/Jabr/go`): dynamic libjabr loader with automatic Zig build, generic `Matrix[T]`/`Workspace[T]`, LinearAlgebra-style methods/factors and NumPy-style free functions, BLAS levels 1–3, tests and `examples/usage/main.go` |
-| `rust/` | Rust crate `jabr`: `build.rs` automatic Zig build, dynamic libjabr loader, `Matrix<T>`/views/`Workspace<T>`, LinearAlgebra-style methods/factors and NumPy-style free functions, BLAS, tests and `examples/usage.rs` |
-| `cpp/` | Header-only C++17 wrapper (`include/jabr/jabr.hpp`): dynamic libjabr loader with automatic Zig build, LinearAlgebra-style and NumPy-style (`jabr::linalg`) APIs, BLAS and factorizations, CMake interface target, tests and `examples/usage.cpp` |
+| `go/` | Go bindings (`module github.com/mohdibntarek/Jabr/go`): dynamic libjabr loader with automatic Zig build, generic `Matrix[T]`/`Workspace[T]`, Julia `LinearAlgebra`-style methods/factors and NumPy-style free functions, BLAS levels 1–3, tests and `examples/usage/main.go` |
+| `rust/` | Rust crate `jabr`: `build.rs` automatic Zig build, dynamic libjabr loader, `Matrix<T>`/views/`Workspace<T>`, Julia `LinearAlgebra`-style methods/factors and NumPy-style free functions, BLAS, tests and `examples/usage.rs` |
+| `cpp/` | Header-only C++17 wrapper (`include/jabr/jabr.hpp`): dynamic libjabr loader with automatic Zig build, Julia `LinearAlgebra`-style and NumPy-style (`jabr::linalg`) APIs, BLAS and factorizations, CMake interface target, tests and `examples/usage.cpp` |
 | `examples/usage.jl` | Julia usage example shown in the docs; run in CI |
 | `benchmark/bench_blas3.jl` | Paired/alternating Julia + OpenBLAS reference + native Zig CLI, merges 1/4/8-thread tables and dispersion stats |
 | `benchmark/bench_dense_factorizations.jl` | Isolated-worker Julia/Zig/LAPACK dense factorization benchmark at 1 and multiple threads |
 | `test/runtests.jl` | Julia test runner: reference helpers, then `test/core.jl` (kernels, generic types, threaded equivalence, errors), `test/coverage_matrix.jl`, `test/api.jl`, `test/blas3_extended.jl`, `test/layout.jl`, `test/factorizations.jl` and `test/linalg/*.jl`. `JABR_TEST_GROUP` (`core`, `factorizations`, `blas`, `triangular-real`, `triangular-complex`, `structured-real`, `structured-complex`) runs one part, as the CI jobs do; unset, everything runs |
-| `test/linalg/` | Ports of LinearAlgebra's BLAS-level tests (`blas.jl`, `matmul.jl`, `triangular.jl`, `symmetric.jl`) and all structured operand pairings, on both backends |
+| `test/linalg/` | Ports of Julia `LinearAlgebra`'s BLAS-level tests (`blas.jl`, `matmul.jl`, `triangular.jl`, `symmetric.jl`) and all structured operand pairings, on both backends |
 | `docs/` | Markdown documentation: overview, separate `julia/`, `zig/`, `python/`, `typescript/`, `r/`, `go/`, `rust/` and `cpp/` guides, and shared references (`capi`, architecture, kernel design, benchmarking) |
 | `scripts/check_docs.jl` | Dependency-free docs validation (files, fences, links) |
 | `scripts/build_docs.jl` | Dependency-free static HTML renderer using Julia stdlib `Markdown` |
@@ -175,8 +175,8 @@ Above the kernels, the Julia API has three layers:
    result. `_output` does the same for destinations. `_kind` classifies
    operands (`:dense`, `:tri`, `:sym`, `:ptri`, `:psym`) so `mul!` and the
    solves pick GEMM, SYMM/HEMM, TRMM/TRSM or the packed routines. The
-   LinearAlgebra extension adds `_kind`/`_tri_expr`/`_sym_parts`/`_pk_parts`
-   methods for LinearAlgebra's wrappers, which is how nested wrappers map onto
+   Julia `LinearAlgebra` extension adds `_kind`/`_tri_expr`/`_sym_parts`/`_pk_parts`
+   methods for Julia `LinearAlgebra`'s wrappers, which is how nested wrappers map onto
    the same calls.
 3. **Front ends**: the BLAS-3 sugar (`gemm!`, ...), `*`/`\`/`/` and
    `Jabr.mul!` & co., and `Jabr.BLAS`. When `ws === nothing`, a task-local

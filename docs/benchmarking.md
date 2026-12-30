@@ -4,7 +4,7 @@
 
 Speed of Jabr and every compared library relative to a reference on the same
 case: OpenBLAS for the BLAS-3 kernels (`gemm`, `syrk`, `trsm`), and LAPACK
-(LinearAlgebra's default, the one bundled with OpenBLAS) for the dense
+(Julia `LinearAlgebra`'s default, the one bundled with OpenBLAS) for the dense
 factorizations (Cholesky, LDLᵀ, LU, QR, pivoted QR, LQ). Bars to the right of
 1× are faster than the reference. Pick the suite, thread count, element type
 and kernel above the chart (GEMM is selected by default; kernel variants such
@@ -212,7 +212,7 @@ the dispersion table for variance.
 ## Dense factorization benchmark
 
 `benchmark/bench_dense_factorizations.jl` compares `Jabr.Julia` and `Jabr.Zig`
-dense factorizations against LAPACK (`LinearAlgebra`'s `cholesky`,
+dense factorizations against LAPACK (Julia `LinearAlgebra`'s `cholesky`,
 `bunchkaufman`, `lu`, `qr`, `qr(A, ColumnNorm())` and `lq`) at one and multiple
 threads. Each candidate runs in its own worker process: the Julia worker uses
 `JULIA_NUM_THREADS=th`, the Zig worker sizes its workspace/thread argument to

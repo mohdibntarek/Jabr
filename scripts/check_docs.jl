@@ -15,6 +15,22 @@ function check_file(path)
     return isfile(joinpath(ROOT, path)) || fail("missing required file: $path")
 end
 
+# Drop fenced code blocks and inline code spans so link checks only inspect
+# prose; generic syntax such as `NewMatrix[T](rows, cols)` is not a link.
+function prose_only(text::String)
+    lines = String[]
+    in_fence = false
+    for line in split(text, '\n')
+        if startswith(strip(line), "```")
+            in_fence = !in_fence
+            continue
+        end
+        in_fence && continue
+        push!(lines, replace(line, r"`[^`]*`" => ""))
+    end
+    return join(lines, '\n')
+end
+
 function check_markdown(path)
     full = joinpath(ROOT, path)
     isfile(full) || fail("missing markdown file: $path")
@@ -23,8 +39,8 @@ function check_markdown(path)
     # Balanced fenced code blocks.
     fences = count(l -> startswith(strip(l), "```"), lines)
     iseven(fences) || fail("unbalanced code fence in $path")
-    # Relative links exist.
-    for m in eachmatch(r"\[[^\]]*\]\(([^)]+)\)", text)
+    # Relative links exist in prose (outside code blocks and inline code).
+    for m in eachmatch(r"\[[^\]]*\]\(([^)]+)\)", prose_only(text))
         raw = m.captures[1]
         startswith(raw, "http://") && continue
         startswith(raw, "https://") && continue
@@ -215,12 +231,30 @@ for f in (
     "docs/typescript/factorizations.md",
     "docs/typescript/examples.md",
     "docs/r/index.md",
+    "docs/r/matrices.md",
     "docs/r/operations.md",
+    "docs/r/factorizations.md",
     "docs/r/blas.md",
+    "docs/r/numpy.md",
     "docs/r/examples.md",
     "docs/go/index.md",
+    "docs/go/matrices.md",
+    "docs/go/operations.md",
+    "docs/go/factorizations.md",
+    "docs/go/numpy.md",
+    "docs/go/examples.md",
     "docs/rust/index.md",
+    "docs/rust/matrices.md",
+    "docs/rust/operations.md",
+    "docs/rust/factorizations.md",
+    "docs/rust/numpy.md",
+    "docs/rust/examples.md",
     "docs/cpp/index.md",
+    "docs/cpp/matrices.md",
+    "docs/cpp/operations.md",
+    "docs/cpp/factorizations.md",
+    "docs/cpp/numpy.md",
+    "docs/cpp/examples.md",
     "docs/capi.md",
     "docs/architecture.md",
     "docs/kernel-design.md",
@@ -254,9 +288,9 @@ for (doc, example, lang) in (
     ("docs/typescript/examples.md", "typescript/examples/usage.mjs", "js"),
     ("README.md", "r/examples/usage.R", "r"),
     ("docs/r/examples.md", "r/examples/usage.R", "r"),
-    ("docs/go/index.md", "go/examples/usage/main.go", "go"),
-    ("docs/rust/index.md", "rust/examples/usage.rs", "rust"),
-    ("docs/cpp/index.md", "cpp/examples/usage.cpp", "cpp"),
+    ("docs/go/examples.md", "go/examples/usage/main.go", "go"),
+    ("docs/rust/examples.md", "rust/examples/usage.rs", "rust"),
+    ("docs/cpp/examples.md", "cpp/examples/usage.cpp", "cpp"),
 )
     code = rstrip(read(joinpath(ROOT, example), String), '\n')
     block = "```$(lang)\n$(code)\n```"

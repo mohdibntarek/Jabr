@@ -4,7 +4,7 @@ The BLAS-3 sugar provides one function per BLAS-3 operation (`gemm!`, `syrk!`,
 `trsm!`, ...) with keyword options. It accepts any `AbstractMatrix` in Julia.
 The structure-aware API (`*`, `mul!`, `ldiv!`, views and packed matrices) is
 described in [Matrices and views](matrices.md) and
-[Operations and LinearAlgebra](operations.md); it is built on these functions.
+[Operations and Julia `LinearAlgebra`](operations.md); it is built on these functions.
 For direct control of flat buffers and leading dimensions, see
 [Low-level kernels](low-level.md).
 
@@ -119,7 +119,7 @@ storage. It also wraps a flat vector, with `rowmajor(data, rows, cols; ld)`.
 Both throw `ArgumentError` when a copy would be needed. `unbox` throws for
 padded matrices, which cannot be reshaped zero-copy; use `Matrix(A)` to copy.
 
-`trsm!`/`trmm!` also accept Jabr's triangular views and LinearAlgebra's
+`trsm!`/`trmm!` also accept Jabr's triangular views and Julia `LinearAlgebra`'s
 triangular wrappers. The wrapper selects the stored triangle, and `side`,
 `transa` and `diag` compose with it.
 

@@ -10,7 +10,7 @@ Zig-backed sections run when `libjabr` is enabled via the `compile_zig` /
 #   julia --project=. -t4 examples/usage.jl
 # The Zig-backed sections run when libjabr is enabled via `compile_zig = true`
 # in Jabr's preferences and compiled for the element types used there. No
-# LinearAlgebra needed: Jabr defines its own `mul!`, `ldiv!`, ... and the
+# No Julia LinearAlgebra needed: Jabr defines its own `mul!`, `ldiv!`, ... and the
 # `Jabr.BLAS` module.
 using Jabr
 
@@ -26,7 +26,7 @@ C = A * B                     # GEMM on the Julia kernels; mixed layouts are fin
 @assert C == [4.0 5.0; 10.0 11.0]
 println("A * B = ", Matrix(C))
 
-# mul!(C, A, B, α, β): C = α A B + β C in place, with the usual LinearAlgebra
+# mul!(C, A, B, α, β): C = α A B + β C in place, with the usual Julia LinearAlgebra
 # semantics (strong zero for β = 0, aliasing checks, DimensionMismatch).
 Jabr.mul!(C, A, B, 2.0, 1.0)
 @assert C == 3 .* [4.0 5.0; 10.0 11.0]

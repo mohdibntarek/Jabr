@@ -18,7 +18,7 @@ B.syr!('U', 0.5, x, A)                 # A += 0.5 x xᵀ (upper triangle)
 B.gemm('N', 'C', A, A)                 # A Aᴴ
 ```
 
-Options are characters as in LinearAlgebra (`'N'`/`'T'`/`'C'`, `'U'`/`'L'`,
+Options are characters as in Julia `LinearAlgebra` (`'N'`/`'T'`/`'C'`, `'U'`/`'L'`,
 `'L'`/`'R'` for the side, `'N'`/`'U'` for the diagonal). Invalid options throw
 `ArgumentError`, and size mismatches throw `DimensionMismatch`.
 
@@ -80,7 +80,7 @@ always run single-threaded.
 
 ## Differences from `LinearAlgebra.BLAS`
 
-`test/linalg/blas.jl` ports LinearAlgebra's BLAS tests and runs them on both
+`test/linalg/blas.jl` ports Julia `LinearAlgebra`'s BLAS tests and runs them on both
 backends. Jabr is more permissive in a few places, each marked `# Jabr:` in the
 port:
 
