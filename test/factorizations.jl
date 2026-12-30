@@ -84,7 +84,7 @@ layouts(fam) = fam === Zig ? (false, true) : (false,)
                 @test isapprox(Matrix(F.U), Matrix(F.L)'; atol=r)
                 x = F \ b
                 @test x isa vectype(fam, T)
-                @test isapprox(A * x, b; rtol=r, atol=r)
+                @test isapprox(A * Array(x), b; rtol=r, atol=r)
                 Y = F \ X
                 @test size(Y) == (n, 2)
                 @test isapprox(A * Matrix(Y), X; rtol=r, atol=r)
@@ -107,7 +107,7 @@ layouts(fam) = fam === Zig ? (false, true) : (false,)
                 Mip = wrap(fam, Aip; rowmajor=rowmajor)
                 Fip = Jabr.cholesky!(Mip)
                 @test isapprox(Matrix(Fip), A; rtol=r, atol=r)
-                @test isapprox(Aip * (Fip \ b), b; rtol=r, atol=r)
+                @test isapprox(Aip * Array(Fip \ b), b; rtol=r, atol=r)
             end
             # lower-triangle input with garbage in the upper triangle
             Ag = copy(A)
@@ -155,7 +155,7 @@ end
                     X = rhs(fam, fact_data(T, m, 2, 4.0))
                     x = F \ b
                     @test x isa vectype(fam, T)
-                    @test isapprox(A * x, b; rtol=r * 4, atol=r * 4)
+                    @test isapprox(A * Array(x), b; rtol=r * 4, atol=r * 4)
                     Y = F \ X
                     @test size(Y) == (m, 2)
                     @test isapprox(A * Matrix(Y), X; rtol=r * 4, atol=r * 4)
@@ -219,9 +219,9 @@ end
                 @test isapprox(A2 * Matrix(X), B; rtol=r, atol=r)
                 @test isapprox(X, Xtrue; rtol=r, atol=r)
                 b = rhs(fam, A2 * Xtrue[:, 1])
-                @test isapprox(A2 * (F \ b), b; rtol=r, atol=r)
+                @test isapprox(A2 * Array(F \ b), b; rtol=r, atol=r)
                 Fp = Jabr.qr(wrap(fam, A2); pivot=true)
-                @test isapprox(A2 * (Fp \ b), b; rtol=r, atol=r)
+                @test isapprox(A2 * Array(Fp \ b), b; rtol=r, atol=r)
             end
             Aip = wrap(fam, copy(A))
             Fip = Jabr.qr!(Aip)
@@ -241,7 +241,7 @@ end
                     b = rhs(fam, fact_data(T, m, 1, 5.0)[:])
                     x = G2 \ b
                     @test size(x) == (n,)
-                    @test isapprox(A2 * x, b; rtol=tol * 400, atol=tol * 400)
+                    @test isapprox(A2 * Array(x), b; rtol=tol * 400, atol=tol * 400)
                 end
             end
             Gip = wrap(fam, copy(A))
@@ -283,13 +283,13 @@ end
                 D = Matrix(F.D)
                 @test isapprox(L * D * L', H[F.p, F.p]; rtol=r, atol=r)
                 x = F \ b
-                @test isapprox(H * x, b; rtol=r, atol=r)
+                @test isapprox(H * Array(x), b; rtol=r, atol=r)
                 Hd = H + T(4) * eye_like(T, n)
                 Fu = Jabr.ldlt(wrap(fam, Hd; rowmajor=rowmajor); pivot=false)
                 @test Fu.p == collect(1:n)
                 @test all(!, Fu.block2)
                 @test isapprox(Matrix(Fu), Hd; rtol=r, atol=r)
-                @test isapprox(Hd * (Fu \ b), b; rtol=r, atol=r)
+                @test isapprox(Hd * Array(Fu \ b), b; rtol=r, atol=r)
                 Fb = Jabr.bunchkaufman(wrap(fam, H; rowmajor=rowmajor))
                 @test Fb.p isa Vector{Int}
             end
@@ -300,7 +300,7 @@ end
         @test any(F2.block2)
         @test isapprox(Matrix(F2), H; rtol=tol * 500, atol=tol * 500)
         b = rhs(fam, T[1, 2, 3])
-        @test isapprox(H * (F2 \ b), b; rtol=tol * 500, atol=tol * 500)
+        @test isapprox(H * Array(F2 \ b), b; rtol=tol * 500, atol=tol * 500)
         if T <: Complex
             M = Complex{Float64}[
                 4 + 0.1im 0.5 - 0.2im 0.2 + 0.3im;
@@ -312,7 +312,7 @@ end
             for pivot in (true, false)
                 Fs = Jabr.ldlt(symmetric(wrap(fam, Ms)); pivot=pivot)
                 @test isapprox(Matrix(Fs), Ms; rtol=tol * 500, atol=tol * 500)
-                @test isapprox(Ms * (Fs \ bs), bs; rtol=tol * 500, atol=tol * 500)
+                @test isapprox(Ms * Array(Fs \ bs), bs; rtol=tol * 500, atol=tol * 500)
             end
         end
         Hip = wrap(fam, copy(H))
@@ -380,10 +380,10 @@ end
                 M = wrap(fam, A; rowmajor=rowmajor)
                 bf = rhs(fam, b)
                 x = M \ bf
-                @test isapprox(A * x, b; rtol=tol * 200, atol=tol * 200)
+                @test isapprox(A * Array(x), b; rtol=tol * 200, atol=tol * 200)
                 Mc = wrap(fam, A; rowmajor=rowmajor)
                 @test isapprox(
-                    A * (Jabr.ldiv!(Mc, copy(bf))), b; rtol=tol * 200, atol=tol * 200
+                    A * Array(Jabr.ldiv!(Mc, copy(bf))), b; rtol=tol * 200, atol=tol * 200
                 )
                 @test Jabr.factorize(M) isa Jabr.LUFactor
                 @test isapprox(Jabr.factorize(M) \ bf, x; rtol=tol * 200, atol=tol * 200)
@@ -552,7 +552,7 @@ end
         @test all(isfinite, Matrix(F2.L))
         @test isapprox(Float64.(Matrix(F2)), Float64.(A2); rtol=5e-3)
         x2 = F2 \ rhs(fam, Float16[1, 2, 3])
-        @test isapprox(Float64.(A2) * Float64.(x2), [1, 2, 3]; rtol=2e-2)
+        @test isapprox(Float64.(A2) * Float64.(Array(x2)), [1, 2, 3]; rtol=2e-2)
     end
     for n in (2, 70), piv in (true, false)
         As = eye_like(Float64, n)
@@ -581,14 +581,14 @@ end
         Sm = Matrix(S)
         @test !Jabr.ldlt(S).herm
         @test Matrix(Jabr.ldlt(S)) ≈ Sm
-        @test Sm * Jabr.ldiv!(S, copy(b)) ≈ b
+        @test Sm * Array(Jabr.ldiv!(S, copy(b))) ≈ b
         @test Matrix(Jabr.ldlt(S')) ≈ Sm'
-        @test Sm' * Jabr.ldiv!(S', copy(b)) ≈ b
+        @test Sm' * Array(Jabr.ldiv!(S', copy(b))) ≈ b
         @test_throws ArgumentError Jabr.cholesky(S)
         H = LinearAlgebra.Hermitian(wrap(fam, Z + Z'), ul)
         Hm = Matrix(H)
-        @test Hm * Jabr.ldiv!(H, copy(b)) ≈ b
-        @test transpose(Hm) * Jabr.ldiv!(transpose(H), copy(b)) ≈ b
+        @test Hm * Array(Jabr.ldiv!(H, copy(b))) ≈ b
+        @test transpose(Hm) * Array(Jabr.ldiv!(transpose(H), copy(b))) ≈ b
         @test Matrix(Jabr.ldlt(transpose(H))) ≈ transpose(Hm)
         @test Jabr.cholesky(H).info == 0
         # Packed symmetric / Hermitian.

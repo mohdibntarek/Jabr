@@ -149,8 +149,19 @@ _misc() = !isdefined(Main, :jabr_group) || Main.jabr_group(PORT * "-real")
         for X in lefts, Y in rights
             R = Matrix(X) * Matrix(Y)
             z = zig(X)
-            if z != zig(Y) || (z && (nested(X) || nested(Y)))
+            if z != zig(Y)
                 @test_throws ArgumentError Jabr.mul!(like(z, zeros(T, n, n)), X, Y)
+                continue
+            elseif z && (nested(X) || nested(Y))
+                # No Zig kernel takes the nesting itself; with another
+                # structured factor it may be materialized (a Zig copy).
+                # Either way, never a wrong result.
+                ok = try
+                    isapprox(Matrix(Jabr.mul!(like(z, zeros(T, n, n)), X, Y)), R; rtol=tol)
+                catch e
+                    e isa ArgumentError
+                end
+                @test ok
                 continue
             end
             # When both factors are LinearAlgebra wrappers, `*` is

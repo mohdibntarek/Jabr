@@ -267,22 +267,25 @@ end
 
 _misc() && @testset "adjoint/transpose triangular/vector multiplication" begin
     for elty in (Float64, ComplexF64), trity in (UpperTriangular, LowerTriangular), J in DENSE
+        fam = famof(J)
         A1 = trity(J(rand(elty, 1, 1)))
-        b1 = rand(elty, 1)
+        p1 = rand(elty, 1)
+        b1 = tofam(fam, p1)
         A4 = trity(J(rand(elty, 4, 4)))
-        b4 = rand(elty, 4)
-        @test A1 * b1' ≈ Matrix(A1) * b1'
+        p4 = rand(elty, 4)
+        b4 = tofam(fam, p4)
+        @test A1 * b1' ≈ Matrix(A1) * p1'
         @test_throws DimensionMismatch A4 * b4'
-        @test A1 * transpose(b1) ≈ Matrix(A1) * transpose(b1)
+        @test A1 * transpose(b1) ≈ Matrix(A1) * transpose(p1)
         @test_throws DimensionMismatch A4 * transpose(b4)
-        @test A1' * b1' ≈ Matrix(A1') * b1'
+        @test A1' * b1' ≈ Matrix(A1') * p1'
         @test_throws DimensionMismatch A4' * b4'
-        @test transpose(A1) * transpose(b1) ≈ Matrix(transpose(A1)) * transpose(b1)
+        @test transpose(A1) * transpose(b1) ≈ Matrix(transpose(A1)) * transpose(p1)
         @test_throws DimensionMismatch transpose(A4) * transpose(b4)
-        @test b1' * transpose(A1) ≈ b1' * Matrix(transpose(A1))
-        @test b4' * transpose(A4) ≈ b4' * Matrix(transpose(A4))
-        @test transpose(b1) * A1' ≈ transpose(b1) * Matrix(A1')
-        @test transpose(b4) * A4' ≈ transpose(b4) * Matrix(A4')
+        @test b1' * transpose(A1) ≈ p1' * Matrix(transpose(A1))
+        @test b4' * transpose(A4) ≈ p4' * Matrix(transpose(A4))
+        @test transpose(b1) * A1' ≈ transpose(p1) * Matrix(A1')
+        @test transpose(b4) * A4' ≈ transpose(p4) * Matrix(A4')
     end
 end
 

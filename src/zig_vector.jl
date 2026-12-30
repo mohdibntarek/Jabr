@@ -153,3 +153,18 @@ function Base.similar(bc::Broadcast.Broadcasted{_ZigStyle{N}}, ::Type{S}) where 
     end
     return similar(Array{S}, ax)
 end
+
+# `reshape(v, m, k)` stays a Zig matrix on the same memory when it can (one
+# column of any increment; several columns of a contiguous vector), so
+# vector-times-matrix products (`v * B` reshapes `v`) run on Zig.
+function Base.reshape(v::LayoutVector{T}, dims::Tuple{Int,Int}) where {T}
+    m, k = dims
+    m >= 0 && k >= 0 && m * k == v.len || throw(
+        DimensionMismatch("cannot reshape a Zig vector of length $(v.len) to $m × $k")
+    )
+    k == 1 && return _as_matrix(v)
+    if v.inc == 1 || m * k <= 1
+        return ColMajorMatrix{T}(Jabr._SkipEltypeCheck(), v.mem, v.offset, m, k, max(m, 1))
+    end
+    return Base.ReshapedArray(v, dims, ())
+end

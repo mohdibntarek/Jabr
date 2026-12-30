@@ -406,7 +406,9 @@ end
 
 # Whether `x` is a Zig matrix, or a view, wrapper (`transpose`, structured
 # views, packed) or reshape of one.
-_on_zig(x) = _family_src(x) isa Zig.LayoutMatrix || Zig._zig_backed(x)
+function _on_zig(x)
+    return _family_src(x) isa Union{Zig.LayoutMatrix,Zig.LayoutVector} || Zig._zig_backed(x)
+end
 _on_zig(x::Union{SubArray,Base.ReshapedArray}) = _on_zig(parent(x))
 @inline _any_on_zig() = false
 @inline _any_on_zig(x, xs::Vararg{Any,N}) where {N} = _on_zig(x) || _any_on_zig(xs...)
