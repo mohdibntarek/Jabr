@@ -578,7 +578,11 @@ copies shown in the docs match the files.
   benchmark and docs scripts use only Julia `Base` and the standard library.
 - **Vibe coded:** all implementations were written from scratch using only
   permissively licensed sources and academic literature; no copyleft or
-  non-permissively licensed software was consulted or copied.
+  non-permissively licensed software was consulted or copied. The Python
+  wrapper's factor/solve API follows this repository's MIT-licensed
+  Julia/Zig API and Julia's MIT-licensed `LinearAlgebra` conventions; NumPy
+  and SciPy are BSD-3-Clause permissive optional interop targets, not
+  dependencies, and no GPL or copyleft library was used as API inspiration.
 - **About the name:** *Jabr* comes from *al-jabr* (الجبر, "restoration" or
   "reunion of broken parts"), from the title of Muḥammad ibn Mūsā
   al-Khwārizmī's 9th-century treatise *al-Kitāb al-Mukhtaṣar fī Ḥisāb al-Jabr

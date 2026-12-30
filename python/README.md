@@ -61,4 +61,15 @@ print(B @ B)
 See the Python guide in the repository documentation (`docs/python/`) for
 arrays and interop, operations/BLAS, factorizations, and a complete example.
 
-License: MIT.
+## License and API provenance
+
+This package is MIT-licensed (see `LICENSE`) and all implementation code in
+`python/jabr/` was written from scratch for Jabr. Factor objects, accessors and
+solve semantics follow Jabr's own Julia/Zig API in this MIT repository (which
+in turn follows Julia's MIT-licensed `LinearAlgebra` conventions). The
+array-function style is NumPy-style for user familiarity and array
+interoperability; NumPy and SciPy are permissively licensed (BSD-3-Clause, not
+copyleft) and are optional interoperability/format targets rather than
+dependencies, and no source code from them is copied or linked into `jabr`.
+No GPL or copyleft library was used as API inspiration or consulted for the
+implementation.
