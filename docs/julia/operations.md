@@ -112,7 +112,8 @@ When `LinearAlgebra` is loaded, the `JabrLinearAlgebraExt` extension adds:
   `A^n` are products and run on Zig. Solving Zig data with a LinearAlgebra
   factorization (`lu(P) \ Z`, `Z / qr(P)`) throws too; the in-place
   `ldiv!(F, Z)` and `rdiv!(Z, F)` with a LinearAlgebra factorization `F` are
-  not intercepted.
+  not intercepted, and neither is `mul!` into a view of a Zig matrix
+  (`mul!(view(C, p, :), A, B)`).
 - Zig data (a matrix, or a Zig vector) as the right-hand side of `\` or the numerator of `/` with another
   divisor (`P \ Z`, `Z / P`, including LinearAlgebra's structured matrices
   and SparseArrays' sparse matrices) also runs on Jabr; it throws unless `P`

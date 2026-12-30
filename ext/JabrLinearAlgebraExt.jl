@@ -222,6 +222,10 @@ _adjoint(A::_ZigSub) = Jabr.conjview(_transpose(A))
 
 # As in LinearAlgebra, wrapping a view in its own kind returns it
 # (`UpperTriangular(upper(Z)) === upper(Z)`, `Symmetric(symmetric(Z, :L))`).
+# As in LinearAlgebra, wrapping a matrix that already has the structure
+# returns it (`UpperTriangular(upper(Z)) === upper(Z)`,
+# `Symmetric(symmetric(Z, :L))`, a matching packed matrix), and
+# `Symmetric`/`Hermitian` of the other kind rewrap its parent.
 for (W, f, up, unit) in (
     (LA.UpperTriangular, Jabr.upper, true, false),
     (LA.LowerTriangular, Jabr.lower, false, false),
@@ -230,25 +234,54 @@ for (W, f, up, unit) in (
 )
     @eval function (::Type{$W})(A::_ZigOrView)
         _zigtype(typeof(A)) || return invoke($W, Tuple{AbstractMatrix}, A)
-        A isa Jabr.TriangularView && A.upper == $up && A.unit == $unit && return A
+        A isa Union{Jabr.TriangularView,Jabr.Zig.PackedTriangular} &&
+            A.upper == $up &&
+            A.unit == $unit &&
+            return A
         return $f(A)
     end
 end
-for (W, V, f) in (
-    (LA.Symmetric, Jabr.SymmetricView, Jabr.symmetric),
-    (LA.Hermitian, Jabr.HermitianView, Jabr.hermitian),
+for (W, V, PV, f, OV, POV) in (
+    (
+        LA.Symmetric,
+        Jabr.SymmetricView,
+        Jabr.Zig.PackedSymmetric,
+        Jabr.symmetric,
+        Jabr.HermitianView,
+        Jabr.Zig.PackedHermitian,
+    ),
+    (
+        LA.Hermitian,
+        Jabr.HermitianView,
+        Jabr.Zig.PackedHermitian,
+        Jabr.hermitian,
+        Jabr.SymmetricView,
+        Jabr.Zig.PackedSymmetric,
+    ),
 )
     @eval begin
-        (::Type{$W})(A::_ZigOrView) = $W(A, A isa $V && !A.upper ? :L : :U)
+        function (::Type{$W})(A::_ZigOrView)
+            u = A isa Union{$V,$PV,$OV,$POV} && !A.upper ? :L : :U
+            return $W(A, u)
+        end
         function (::Type{$W})(A::_ZigOrView, uplo::Symbol)
             _zigtype(typeof(A)) || return invoke($W, Tuple{AbstractMatrix,Symbol}, A, uplo)
-            if A isa $V
-                A.upper == Jabr._uplo_upper(uplo) || throw(
-                    ArgumentError(string("Cannot construct ", $W, "; uplo doesn't match")),
+            A isa Union{$V,$PV,$OV,$POV} || return $f(A, uplo)
+            A.upper == Jabr._uplo_upper(uplo) || throw(
+                ArgumentError(string("Cannot construct ", $W, "; uplo doesn't match"))
+            )
+            A isa Union{$V,$PV} && return A
+            # The other kind, as LinearAlgebra's `Symmetric(::Hermitian)`.
+            $W === LA.Symmetric &&
+                !(eltype(A) <: Real) &&
+                any(i -> !isreal(A[i, i]), axes(A, 1)) &&
+                throw(
+                    ArgumentError(
+                        "Cannot construct Symmetric(Hermitian)); diagonal contains complex values",
+                    ),
                 )
-                return A
-            end
-            return $f(A, uplo)
+            A isa $OV && return $f(parent(A), uplo)
+            return $f(A, uplo)  # a packed matrix of the other kind
         end
     end
 end
@@ -362,9 +395,14 @@ const _JABR_FACTOR = (
 # the arguments as plain matrices).
 _invoke_type(A::AbstractMatrix) = AbstractMatrix{eltype(A)}
 _invoke_type(x) = typeof(x)
+const _ZigVecs = Union{
+    Jabr.Zig.LayoutVector,
+    LA.Adjoint{<:Any,<:Jabr.Zig.LayoutVector},
+    LA.Transpose{<:Any,<:Jabr.Zig.LayoutVector},
+}
 function _la_numeric(F, f, args...; kwargs...)
     for A in args
-        (_zigtype(typeof(A)) || A isa Jabr.Zig.LayoutVector) && _la_numeric_error(f, A)
+        (_zigtype(typeof(A)) || A isa _ZigVecs) && _la_numeric_error(f, A)
     end
     return invoke(F, Tuple{map(_invoke_type, args)...}, args...; kwargs...)
 end
@@ -521,7 +559,10 @@ for (TA, TB) in (
     end
 end
 # Integer powers are products (Jabr's `*`); others are matrix functions.
-Base.:^(A::_ZigOrView, p::Integer) = invoke(^, Tuple{AbstractMatrix,Integer}, A, p)
+function Base.:^(A::_ZigOrView, p::Integer)
+    _zigtype(typeof(A)) && return invoke(^, Tuple{AbstractMatrix,Integer}, A, p)
+    return invoke(^, Tuple{AbstractMatrix{eltype(A)},typeof(p)}, A, p)
+end
 for P in (Number, Real)  # LinearAlgebra's signatures
     @eval Base.:^(A::_ZigOrView, p::$P) = _la_numeric(^, :^, A, p)
 end
@@ -542,7 +583,8 @@ for (op, pos) in ((:\, 2), (:/, 1))
         O = Base.rewrap_unionall(sig.parameters[pos + 1], m.sig)
         T <: _LAFact && _ZigOrView <: O && push!(sigs, T)
     end
-    for T in unique(sigs), Z in (_ZigOrView, Jabr.Zig.LayoutVector)
+    Zs = pos == 2 ? (_ZigOrView, Jabr.Zig.LayoutVector) : (_ZigOrView, _ZigVecs)
+    for T in unique(sigs), Z in Zs
         if pos == 2
             @eval (::typeof($F))(D::$T, B::$Z) = _la_numeric($F, $(QuoteNode(op)), D, B)
         else

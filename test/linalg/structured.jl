@@ -589,6 +589,25 @@ ZIG64 &&
             @test_throws ArgumentError f()
         end
         @test_throws r"Jabr.ldlt" ldlt(Z)
+        # Cross-kind and packed wrappers unwrap as in LinearAlgebra.
+        @test Symmetric(Hermitian(Z, :L)) === symmetric(Z, :L)
+        @test Hermitian(Symmetric(Z, :L)) === hermitian(Z, :L)
+        @test Matrix(Symmetric(Hermitian(Z, :L)) * Z) ≈ Symmetric(P, :L) * P
+        @test_throws ArgumentError Hermitian(Symmetric(Z, :L), :U)
+        PU = Jabr.Zig.PackedTriangular(triu(P); uplo=:U)
+        @test UpperTriangular(PU) === PU
+        @test Matrix(UpperTriangular(PU) * Z) ≈ triu(P) * P
+        Pk = Jabr.Zig.PackedHermitian(P; uplo=:L)
+        @test Hermitian(Pk) === Pk
+        @test Matrix(Hermitian(Pk) * Z) ≈ P * P
+        # A Zig row vector divided by a LinearAlgebra factorization.
+        @test_throws ArgumentError ZigVector(randn(4))' / lu(P)
+        @test_throws ArgumentError transpose(ZigVector(randn(4))) / cholesky(P)
+        # Integer powers of views of other data keep LinearAlgebra's methods.
+        Ji = Jabr.Julia.ColMajorMatrix([1 1; 1 0])
+        @test eltype(symmetric(Ji)^big(3)) == BigInt
+        q = -1
+        @test_throws DomainError symmetric(Ji)^q
         @test_throws r"`lu`" lu(Z, RowMaximum())
         @test_throws r"`qr`" qr(Z, NoPivot())
         # Least squares by a vector would run LinearAlgebra's generic QR.
@@ -597,9 +616,8 @@ ZIG64 &&
         @test_throws ArgumentError ZigVector(randn(4))' \
             Jabr.Zig.ColMajorMatrix(randn(1, 3))
         # Two-matrix forms with one Zig matrix: an ArgumentError, no ambiguity.
-        As = (
-            P, Z, Symmetric(P), Diagonal(P), upper(Z), Jabr.Zig.ColMajorMatrix(Float32.(P))
-        )
+        As = Any[P, Z, Symmetric(P), Diagonal(P), upper(Z)]
+        Jabr.Zig.isavailable(Float32) && push!(As, Jabr.Zig.ColMajorMatrix(Float32.(P)))
         for f in (svd, svdvals, eigen, eigvals, schur), a in As, b in As
             @test Base._which(
                 Base.signature_type(f, (typeof(a), typeof(b))); raise=false
