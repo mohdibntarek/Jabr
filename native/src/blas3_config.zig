@@ -180,7 +180,9 @@ pub fn pickBlocks(comptime R: type, comptime a: Arch, comptime cache_in: CacheIn
         nc = @max(nr, nc);
 
         const nb_chol: usize = if (c.l2 >= 1 << 20) 64 else 32;
-        const nb_trsm = 2 * nb_chol;
+        // Match Julia's fixed NB_TRSM: shorter diagonal solves leave more of
+        // the threaded solve in packed GEMM trailing updates (especially f32).
+        const nb_trsm: usize = 64;
         const trsm_leaf = nb_chol;
         var rec_min = 4 * (c.l2 / (kc * elem));
         rec_min = alignUp(@as(usize, 256), rec_min);

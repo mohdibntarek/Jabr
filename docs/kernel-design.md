@@ -17,7 +17,8 @@ matrices:
    cache hierarchy (`native/src/blas3_config.zig`; `KC/MC/NC` tuned per type,
    with AVX2/AVX-512 register tiles) and mirrored in Julia's typed blocking
    helpers (`KC = 256`; e.g. f64 `MC = 480, NC = 4080`, f32
-   `MC = 960, NC = 4080`, complex `MC = 240/639`).
+   `MC = 960, NC = 4080`, complex `MC = 240/639`). Both use a 64-wide TRSM
+   block (`NB_TRSM = 64`) for triangular updates.
 2. Packed A micro-panels (`MR × KCP`, `KUNROLL` padded) and packed B
    micro-panels (`KCP × NR`, `NR = NRV × VW`, with `VW = 4` f64 / `8` f32);
    register tile shapes are selected by a load/register model (e.g. f64
@@ -29,10 +30,23 @@ matrices:
    f64 4/8-column tails and complex partial panels), avoiding full-width work
    on edge tiles. `α` is folded into packed A (or the left operand); `β`
    scaling is applied once on the output (or selected triangle) before
-   accumulation in the packed path. Small/medium real GEMMs skip packing
+   accumulation in the packed-A path. Small/medium real GEMMs skip packing
    altogether with unpacked register tiles (`4×12` f64, `6×16` f32 on AVX2)
    that apply `α` per A row and `β` directly in the store, using beta=0
-   stores that do not read C.
+   stores that do not read C. Julia generates the direct row-block kernels with
+   k unrolled by four and hoisted `β` stores; Zig hoists the `β` branches in its
+   direct row kernel. Transposed-B direct GEMM stages `max(NR, 16)`-column B panels (in Julia on
+   AVX-512, 24 for f64 and 32 for f32: the widest direct tiles) with
+   vectorized 8×8/4×4 transpose blocks so the staged panel stays hot while all
+   rows consume it.
+   Larger full real GEMMs with an untransposed A and at least four output
+   column strips use a packed-B/direct-A path instead: B is packed into
+   `2×KC`-deep, `NR`-wide micro-panels while A is read directly from
+   row-major storage in L2-resident row blocks (64 rows for f64, 144 for
+   f32), with the same direct register kernels. The N block is about half of
+   `NC` rounded up to `4×NR`, with the workspace B buffer sized for
+   the deeper panel. Very tall outputs (>1024 rows) use 24/48-row blocks to
+   bound the A-block cache footprint.
 4. Complex `ComplexF32`/`ComplexF64` operands use the same packed/blocked
    drivers with split real/imaginary packed panels and vectorized complex
    microkernels (`(a·b).re = aᵣbᵣ − aᵢbᵢ`, `(a·b).im = aᵣbᵢ + aᵢbᵣ`), so
@@ -45,15 +59,19 @@ matrices:
    worker with the same k-ascending order as the serial path, and full tiles,
    edge tiles and scalar tails all use the same fused multiply-add rounding
    (FMA when the CPU has it), so results are bitwise identical across thread
-   counts. Full-output GEMM cooperatively packs shared A panels across workers
-   and splits columns into equal strips; triangular modes split contiguous
-   column ranges by estimated triangular work (using mirrored tile pairs when
-   tile counts divide evenly). TRMM/TRSM strips start on multiples of the
-   widest SIMD block of the diagonal-block kernels, so each column (left) or
-   row (right) takes the same kernel path as in a serial solve. Left-side
-   TRMM/TRSM copy narrow solution-column panels into private compact workspace
-   buffers when space permits, avoiding shared-row cache contention. Julia
-   dispatches short parallel regions through a persistent pool of pinned
+   counts. Full-output GEMM splits columns into equal strips; the
+   packed-A/packed-B path cooperatively packs shared A panels across workers,
+   while the packed-B/direct-A path has each worker pack its own B column
+   strip of whole `NR` panels; when there are fewer panels than workers
+   (tall-skinny C) the workers also split rows. Triangular modes split contiguous column ranges by estimated
+   triangular work (using mirrored tile pairs when tile counts divide evenly).
+   TRMM/TRSM strips start on kernel-chunk boundaries so each column (left) or
+   row (right) takes the same kernel path as in a serial solve (for complex
+   left solves, 8-column boundaries; real strips need no alignment because
+   vector chunks and scalar tails use identical per-element arithmetic).
+   Left-side TRMM/TRSM copy narrow solution-column panels into private compact
+   workspace buffers when space permits, avoiding shared-row cache contention.
+   Julia dispatches short parallel regions through a persistent pool of pinned
    tasks (spin briefly, then park on per-worker conditions), with a spawned
    task fallback for non-main callers or concurrent calls; Zig uses its
    spin-then-park OS worker pool and the caller as worker 0.
@@ -122,6 +140,11 @@ The built-in `jabr.Complex(Float)` type implements them all.
   tens of MB of packing buffers; create one and reuse it. Buffers passed to
   the inner `Workspace{T}(a, b, max_threads)` constructor must meet the new
   sizes.
+  For `Float32`/`Float64` the B buffer must now hold
+  `_b_need(T, max_threads)` elements, which can exceed the earlier
+  `_kcp(T) * max(_nc(T) + 2mt*_nr(T), mt*_tri_segcols(T))` because the
+  packed-B/direct-A path packs a deeper K panel. Size custom buffers with
+  `_b_need` rather than copying the formula.
 
 ## Dense factorizations
 

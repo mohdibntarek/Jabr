@@ -114,9 +114,16 @@ scratch space) and the full BLAS-3 mutating kernel surface:
   1. **SIMD path** (`Float32`/`Float64`/`ComplexF32`/`ComplexF64` with every
      buffer a `Vector` or a unit-stride view of an `Array`): small/medium real
      GEMMs use unpacked register tiles that read A and B directly and apply
-     `β` while storing (packing is skipped); larger GEMMs and complex kernels
-     pack panels and run the LLVM-vectorized `NTuple` microkernel (split
-     real/imaginary panels for complex). Output columns are split into
+     `β` while storing (packing is skipped). Larger full real GEMMs with an
+     untransposed A and at least four column strips pack B panels (a `2×KC`
+     deep K block and an N block of half `NC` rounded up to `4×NR`) while
+     reading A directly in L2-resident row blocks (64/144 rows f64/f32,
+     24/48 when `m > 1024`); other
+     larger GEMMs pack A and B panels, and complex kernels use split
+     real/imaginary packed panels. Direct transposed-B GEMM stages
+     `max(NR, 16)`-column panels (Julia on AVX-512: 24 for f64, 32 for f32,
+     the widest direct tiles) through 8×8/4×4 transpose kernels; its
+     threaded row split for narrow outputs stages the whole (narrow) B once. Output columns are split into
      disjoint strips, or rows for tall-skinny GEMMs, executed by a low-latency
      persistent worker pool with a spawned-task fallback when the caller is
      not on the main thread or the pool is busy.
@@ -258,13 +265,21 @@ orientations no flag can express, an internal copy.
   register count and cache sizes (`native/src/blas3_config.zig`); Julia uses
   fixed per-type tables (`_mr`/`_nr`/`_kc`/`_mc`/`_nc` in
   `src/blas3_julia.jl`; e.g. f64 `KC=256, MC=480, NC=4080`). `α` is folded
-  into packed A and `β` is applied to `C` once before accumulation.
+  into packed A in the packed-A path and applied per A row by the direct
+  kernels; `β` is applied to `C` once before accumulation in the packed path
+  or directly in the direct-kernel stores. The packed-B/direct-A full-GEMM
+  path packs `2×KC`-deep B panels with an N block of half `NC` rounded up to
+  `4×NR` (the workspace B buffer is sized for the deeper panel), and 64/144
+  row A blocks (24/48 above 1024 rows).
 - **Scheduling and packing:** small/medium real GEMMs in both backends use
   unpacked vector tiles with direct `β` stores (up to `2^24` multiply-adds
-  for f64 and `2^27` for f32). Larger full-output GEMMs split columns into
-  equal strips and cooperatively pack shared A panels in parallel (tall-skinny
-  GEMMs split rows instead); triangular rank-k/triangular-MM modes split
-  columns by estimated triangular work, in slot-wide sub-strips.
+  for f64 and `2^27` for f32). Larger full-output GEMMs with an untransposed A
+  and at least four column strips use packed-B/direct-A packing (each worker
+  packs its own B column strip of whole `NR` panels, and splits rows too when
+  there are fewer panels than workers); other full-output GEMMs split columns into
+  equal strips and cooperatively pack shared A panels in parallel, and
+  tall-skinny GEMMs split rows instead. Triangular rank-k/triangular-MM modes
+  split columns by estimated triangular work, in slot-wide sub-strips.
   Left-side TRSM/TRMM use compact private column-panel buffers when workspace
   space permits and solve diagonal blocks with vectorized column kernels;
   complex diagonal solves split/merge re/im vectors with shuffles. Zig's SIMD

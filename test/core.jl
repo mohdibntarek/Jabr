@@ -269,6 +269,87 @@ end
     end
 end
 
+@testset "Packed-B direct-A GEMM is bitwise identical across thread counts" begin
+    # Above the direct-kernel work limit, the real GEMM path packs B and reads
+    # A directly. Its rounding must not depend on the worker partition or
+    # workspace sizing, including when n spans more than one packed N block.
+    # `threads` is capped at Threads.nthreads(), so a single-threaded run only
+    # checks the serial result against the reference.
+    nts = Threads.nthreads() < 2 ? (1,) : (1, 2, 3, 4, 6, 8)
+    Threads.nthreads() < 2 && @test_skip "thread-count identity needs JULIA_NUM_THREADS >= 2"
+    # The tall-narrow cases have 5 NR panels, so their row-group grid only
+    # runs with 6+ threads (the grid itself is unit-tested below).
+    Threads.nthreads() < 6 && @test_skip "tall-narrow row groups need JULIA_NUM_THREADS >= 6"
+    # The last two cases are tall and narrow (5 NR panels): with more threads
+    # than panels the workers also split rows.
+    # Every size exceeds the direct-kernel work limit (2^27/2^28 multiply-adds
+    # with AVX-512), so the packed-B/direct-A path is the one under test.
+    for (T, m, n, k) in ((Float64, 512, 503, 600), (Float32, 512, 505, 1100),
+                         (Float64, 128, 2101, 600), (Float32, 128, 2063, 1100),
+                         (Float64, 6007, 4 * JB._nr(Float64) + 3, 1100),
+                         (Float32, 6007, 4 * JB._nr(Float32) + 5, 1100))
+        @test m * n * k > JB._direct_work_limit(T)
+        # One workspace per thread count (they differ in size; the result must
+        # not), reused across calls.
+        wss = Dict(nt => JB.Workspace(T, nt) for nt in nts)
+        for transb in ('N', 'T')
+            transa = 'N'
+            lda = k
+            ldb = transb == 'N' ? n : k
+            A = rand_vec(T, m * lda, 280)
+            B = rand_vec(T, transb == 'N' ? k * ldb : n * ldb, 281)
+            # The reference product A*op(B) is computed once (in Float64) and
+            # combined with each alpha/beta below.
+            P = zeros(Float64, m * n)
+            (transb == 'N' ? ref_gemm! : ref_gemm_nt!)(P, n, Float64.(A), lda, Float64.(B),
+                                                       ldb, m, n, k, 1.0, 0.0)
+            # alpha == 1 compiles a separate kernel specialization, and
+            # beta == 0 must overwrite C (filled with NaN) rather than scale it.
+            for (alpha, beta) in ((T(1.3), T(-0.4)), (one(T), zero(T)), (T(0.7), one(T)))
+                C0 = iszero(beta) ? fill(T(NaN), m * n) : rand_vec(T, m * n, 282)
+                Cs = map(nts) do nt
+                    C = copy(C0)
+                    JB.gemm!(wss[nt], C, n, A, lda, B, ldb, m, n, k,
+                             alpha, beta; transa=transa, transb=transb, threads=nt)
+                    C
+                end
+                @test all(==(Cs[1]), Cs)
+                Cref = iszero(beta) ? Float64(alpha) .* P :
+                       Float64(alpha) .* P .+ Float64(beta) .* Float64.(C0)
+                @test isapprox(Float64.(Cs[1]), Cref; rtol=sqrt(eps(T)))
+            end
+        end
+    end
+end
+
+@testset "Packed-B direct-A worker grid" begin
+    # Grids for every worker count and block width the path can see: column
+    # groups x row groups never exceed the workers, per-worker B slots fit
+    # the buffer (NC_bpack/NR + nw panels), and no grid has more column
+    # groups than panels. Narrow blocks with at least twice as many workers
+    # as panels and enough rows must split rows (less work per worker than
+    # one full-height column group per panel).
+    for T in (Float64, Float32)
+        npmax = JB._nc_bpack(T) ÷ JB._nr(T)
+        @test npmax >= 4
+        nfail = 0
+        for nw in 1:64, panels in 1:npmax, rowtiles in (1, 3, 1000)
+            cap = npmax + nw
+            ncg, nrg = JB._bpack_grid(nw, panels, rowtiles, cap)
+            ok = 1 <= ncg <= min(nw, panels) && 1 <= nrg && ncg * nrg <= nw &&
+                 ncg * nrg * cld(panels, ncg) <= cap
+            if nw >= 2 * panels && rowtiles >= nw
+                ok &= cld(panels, ncg) * cld(rowtiles, nrg) < rowtiles
+            end
+            nfail += !ok
+        end
+        @test nfail == 0
+        @test JB._bpack_grid(8, 5, 1000, npmax + 8) == (1, 8)
+        @test JB._bpack_grid(8, 5, 1, npmax + 8) == (5, 1)
+        @test JB._bpack_grid(4, 256, 1000, npmax + 4) == (4, 1)
+    end
+end
+
 @testset "Parallel worker dispatch" begin
     nmax = max(2, min(Threads.nthreads(), 8))
     # Every share index runs exactly once, for varying worker counts.
