@@ -91,6 +91,8 @@ src/
   api.jl                BLAS-3 sugar (gemm!/syrk!/...), zero-copy wrappers, default workspace
   linalg.jl             *, \, /, mul!, lmul!, rmul!, ldiv!, rdiv!
   blas.jl               Jabr.BLAS (LinearAlgebra.BLAS-compatible levels 1-3)
+  factorizations.jl     dense Cholesky, LDLT, LU, QR, LQ factors and solves
+  factorization_kernels.jl  low-level SIMD/Householder/Bunch-Kaufman panel kernels
 ext/JabrLinearAlgebraExt.jl  LinearAlgebra functions and wrappers -> Jabr
 native/
   build.zig             Zig build (`lib`, `test`, `bench`, `example`, `c-example`)
@@ -99,6 +101,8 @@ native/
   src/blas12.zig        BLAS-1/2 kernels (dense, band, packed storage)
   src/matrix.zig        native matrix, vector, view and packed types
   src/linalg.zig        LinearAlgebra-style sugar (mul, ldiv, mulVec, ...)
+  src/factorizations.zig dense Cholesky, LDLT, LU, QR, LQ on strided descriptors
+  src/factor_ops.zig    factorization scalar protocol helpers
   src/capi.zig          C ABI exports (libjabr)
   src/blas3_config.zig  comptime CPU geometry/blocking model
   src/complex.zig       dependency-free complex scalar (ComplexF32/F64 SIMD path)
@@ -110,6 +114,7 @@ native/
   examples/usage.c      C usage example (`zig build c-example`)
 examples/usage.jl       Julia usage example
 benchmark/bench_blas3.jl isolated paired/alternating Julia + Zig + OpenBLAS benchmark harness
+benchmark/bench_dense_factorizations.jl isolated-worker dense factorization benchmark vs LAPACK (1/multiple threads)
 benchmark/bench_external.jl optional MKL/BLIS CBLAS external comparison
 benchmark/compare/      comparison with other libraries (own environment; run manually)
 docs/                   documentation (overview, julia/ and zig/ guides, shared references)
@@ -122,6 +127,7 @@ test/coverage_matrix.jl every kernel x type x threads 1/4 x edge shapes
 test/api.jl             BLAS-3 sugar, wrappers, LinearAlgebra integration
 test/blas3_extended.jl  full BLAS-3 variant coverage (complex/conjugated, etc.)
 test/layout.jl          matrix types, conversions, Float80/Float128, Zig on every scalar type
+test/factorizations.jl  dense Cholesky, LDLT, LU, QR and LQ on both families
 test/linalg/            ports of LinearAlgebra's blas/matmul/triangular/symmetric tests,
                         and every structured operand pairing, on both backends
 ```
@@ -150,6 +156,7 @@ JULIA_NUM_THREADS=4 julia --startup-file=no --project=. examples/usage.jl
 # Combined Julia + Zig + OpenBLAS benchmark (default 1, 4, and 8 threads)
 julia --startup-file=no --project=. benchmark/bench_blas3.jl --pin
 julia --startup-file=no --project=. benchmark/bench_blas3.jl --full --pin
+julia --startup-file=no --project=. benchmark/bench_dense_factorizations.jl --threads=1,4
 # Optional MKL/BLIS comparison (set JABR_MKL_LIB / JABR_BLIS_LIB)
 julia --startup-file=no --project=. benchmark/bench_external.jl --pin --threads=4,8
 
@@ -165,11 +172,15 @@ julia --startup-file=no scripts/build_docs.jl   # -> docs/site/index.html
 - [Julia quick start](docs/julia/index.md): installation and first program.
 - [Julia matrices and views](docs/julia/matrices.md): matrix types, element
   types, views, packed matrices.
+- [Julia dense factorizations](docs/julia/factorizations.md): Cholesky, LDLᵀ,
+  LU, QR and LQ factors, solves and reconstruction.
 - [Julia operations and LinearAlgebra](docs/julia/operations.md): `*`, `\`,
   `/`, in-place operations, and LinearAlgebra integration.
 - [`Jabr.BLAS`](docs/julia/blas.md): `LinearAlgebra.BLAS`-compatible levels 1–3.
 - [Zig quick start](docs/zig/index.md): build, test, and first program.
 - [Zig matrices, vectors and views](docs/zig/matrices.md): native types.
+- [Zig dense factorizations](docs/zig/factorizations.md): native Cholesky,
+  LDLᵀ, LU, QR and LQ on strided descriptors.
 - [Zig operations](docs/zig/operations.md): `mul`, `ldiv`, and BLAS-named
   functions.
 - [C ABI](docs/capi.md): `libjabr`/`jabr.h`.
@@ -184,7 +195,8 @@ The level-1/2 kernels and flat-buffer APIs are documented in the
 [Zig low-level kernels](docs/zig/low-level.md) pages. Both implementations also
 expose the original **row-major flat buffers** API
 with explicit leading dimensions in elements (`ld >= columns`) covering the
-full BLAS-3 surface (LAPACK/factorizations are intentionally out of scope):
+full BLAS-3 surface; dense factorizations are layered on top of these kernels
+(see the factorization guides above):
 
 - GEMM: `gemm!` / `gemmNn`-style entry points with `N`/`T`/`C` orientations
   (real and complex), plus `gemm_nn!`, `gemm_nt!`, `gemm_tn!`, `gemm_tt!`
@@ -447,13 +459,13 @@ and all others select the scalar generic microkernel. See
 
 Benchmark results and methodology are in the docs:
 
-- [Benchmarking](https://mohdibntarek.github.io/Jabr/benchmarking.html): Jabr (Julia and Zig) against OpenBLAS at 1, 4 and 8 threads, plus an optional MKL/BLIS comparison.
+- [Benchmarking](https://mohdibntarek.github.io/Jabr/benchmarking.html): Jabr (Julia and Zig) against OpenBLAS at 1, 4 and 8 threads, dense factorization timings against LAPACK at 1 and 4 threads, plus an optional MKL/BLIS comparison.
 
 ## Documentation
 
 - [`docs/index.md`](docs/index.md) — choose a language guide and browse project references
-- **Julia guide:** [quick start](docs/julia/index.md), [matrices and views](docs/julia/matrices.md), [operations](docs/julia/operations.md), [explicit BLAS calls](docs/julia/sugar.md), [`Jabr.BLAS`](docs/julia/blas.md), [low-level kernels](docs/julia/low-level.md), [full example](docs/julia/examples.md)
-- **Zig guide:** [quick start](docs/zig/index.md), [matrices, vectors and views](docs/zig/matrices.md), [operations](docs/zig/operations.md), [explicit BLAS calls](docs/zig/sugar.md), [low-level kernels](docs/zig/low-level.md), [full example](docs/zig/examples.md)
+- **Julia guide:** [quick start](docs/julia/index.md), [matrices and views](docs/julia/matrices.md), [operations](docs/julia/operations.md), [dense factorizations](docs/julia/factorizations.md), [explicit BLAS calls](docs/julia/sugar.md), [`Jabr.BLAS`](docs/julia/blas.md), [low-level kernels](docs/julia/low-level.md), [full example](docs/julia/examples.md)
+- **Zig guide:** [quick start](docs/zig/index.md), [matrices, vectors and views](docs/zig/matrices.md), [operations](docs/zig/operations.md), [dense factorizations](docs/zig/factorizations.md), [explicit BLAS calls](docs/zig/sugar.md), [low-level kernels](docs/zig/low-level.md), [full example](docs/zig/examples.md)
 - [`docs/capi.md`](docs/capi.md) — C ABI
 - [`docs/architecture.md`](docs/architecture.md) — layout, module structure, threading and scalar protocol
 - [`docs/kernel-design.md`](docs/kernel-design.md) — kernel algorithms, SIMD + generic scalar design, limits

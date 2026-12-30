@@ -122,3 +122,36 @@ The built-in `jabr.Complex(Float)` type implements them all.
   tens of MB of packing buffers; create one and reuse it. Buffers passed to
   the inner `Workspace{T}(a, b, max_threads)` constructor must meet the new
   sizes.
+
+## Dense factorizations
+
+The dense factorization algorithms are layered on the same BLAS-3 kernels
+described above; they never call a host BLAS/LAPACK library. The Julia family
+uses the Julia workspace and kernels, and the Zig family uses the Zig workspace
+and kernels through the C ABI. Cholesky, LU, QR and unpivoted LDLᵀ are blocked
+or recursive: diagonal/panel work uses pointer-level SIMD/scalar kernels and
+trailing updates call TRMM/TRSM, SYRK/HERK or GEMM. Bunch–Kaufman LDLᵀ uses a
+blocked partial-factorization panel with 1×1/2×2 pivots and a triangular
+`gemmt`/`gemmtStrided` trailing update, followed by dense extraction of the
+explicit `L`, `D` and permutation. Column-pivoted QR uses a blocked panel that
+maintains compact reflector coefficients `F`, downdated column norms with
+exact recomputation for difficult columns, row updates, and a compact trailing
+GEMM update. Factor panels use architecture-specific SIMD lane widths for real
+and complex axpy/scale/dot kernels (AVX-512/AVX2/NEON), with generic scalar
+fallbacks.
+
+Pivot/permutation arrays (`piv`, `perm`) are produced in either 0-based or
+1-based form selected at comptime in Zig (`IndexBase.zero`/`.one`), with no
+runtime branch; the C ABI exposes both as `_0b`/`_1b` suffixes and Julia
+passes 1-based arrays to the Zig implementation. Dense factorization outputs
+are separate column-major dense buffers (no sparse structures are reused);
+permutations, block-diagonal `D`, reflectors/`tau` and `block2` are stored
+explicitly and applied by the solve/reconstruction paths.
+
+Factorization scalars extend the BLAS scalar protocol in `native/src/factor_ops.zig`:
+built-in floats and `jabr.Complex(Float)` provide the operations directly,
+while a custom scalar additionally provides `absVal` (returning its real
+scalar type), `sqrt`/`sqrtVal` on the real scalar type and an ordering
+predicate `lt` on the real scalar type. Real projections, conjugation and
+comparisons are dispatched this way without converting custom scalars to a
+host float type.

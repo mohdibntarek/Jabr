@@ -103,8 +103,8 @@ end
 # CI runs the suite as parallel jobs, one per JABR_TEST_GROUP; without it
 # (or with "all") everything runs. "<port>-real"/"<port>-complex" split the
 # long triangular and structured ports by element type.
-const JABR_TEST_GROUPS = ("core", "blas", "triangular-real", "triangular-complex",
-                          "structured-real", "structured-complex")
+const JABR_TEST_GROUPS = ("core", "factorizations", "blas", "triangular-real",
+                          "triangular-complex", "structured-real", "structured-complex")
 const JABR_TEST_GROUP = get(ENV, "JABR_TEST_GROUP", "all")
 JABR_TEST_GROUP == "all" || JABR_TEST_GROUP in JABR_TEST_GROUPS ||
     error("unknown JABR_TEST_GROUP=$JABR_TEST_GROUP; use one of $(JABR_TEST_GROUPS) or all")
@@ -126,6 +126,10 @@ if jabr_group("core")
     include("blas3_extended.jl")
     include("api.jl")
     include("layout.jl")
+end
+
+if jabr_group("factorizations")
+    include("factorizations.jl")
 end
 
 # Ports of LinearAlgebra's BLAS-level test suites, run against both Jabr

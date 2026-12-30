@@ -14,6 +14,18 @@ export Workspace,
     herk!, her2k!, symm!, hemm!,
     trmm!, trsm!, trsm_lower!, trsm_upper!
 
+const _HAS_AVX512 = Ref(false)
+function __init__()
+    _HAS_AVX512[] = false
+    if Sys.ARCH === :x86_64
+        # AVX512F/DQ/VL feature ids from Julia's features_h.jl (1.12).
+        f = ccall(:jl_test_cpu_feature, Bool, (UInt32,), UInt32(80))
+        dq = ccall(:jl_test_cpu_feature, Bool, (UInt32,), UInt32(81))
+        vl = ccall(:jl_test_cpu_feature, Bool, (UInt32,), UInt32(95))
+        _HAS_AVX512[] = f && dq && vl
+    end
+end
+
 const RealFloat = Union{Float32,Float64}
 const ComplexFloat = Union{Complex{Float32},Complex{Float64}}
 const FastFloat = Union{RealFloat,ComplexFloat}
@@ -2190,6 +2202,383 @@ end
 @inline _split_cplx!(::Type{ComplexF64}, pr, pi, src) = _split_cplx4!(pr, pi, src)
 @inline _split_cplx!(::Type{ComplexF32}, pr, pi, src) = _split_cplx8!(pr, pi, src)
 
+# ---------------------------------------------------------------------------
+# AVX-512-width complex microkernels: pair two packed NR tiles into one
+# 8-real-lane (ComplexF64) or 16-real-lane (ComplexF32) vector FMA.
+# ---------------------------------------------------------------------------
+
+@inline function _v8f64load2(p0::Ptr{Float64}, p1::Ptr{Float64})
+    Base.llvmcall(("""
+        define [8 x double] @entry(ptr %p0, ptr %p1) alwaysinline {
+        top:
+            %a = load <4 x double>, ptr %p0, align 1
+            %b = load <4 x double>, ptr %p1, align 1
+            %r0 = call <8 x double> @llvm.vector.insert.v8f64.v4f64(<8 x double> poison, <4 x double> %a, i64 0)
+            %r1 = call <8 x double> @llvm.vector.insert.v8f64.v4f64(<8 x double> %r0, <4 x double> %b, i64 4)
+            %a2 = alloca [8 x double], align 64
+            store <8 x double> %r1, ptr %a2, align 64
+            %out = load [8 x double], ptr %a2, align 64
+            ret [8 x double] %out
+        }
+    """, "entry"), NTuple{8,Float64}, Tuple{Ptr{Float64}, Ptr{Float64}}, p0, p1)
+end
+
+@inline function _v8f64splat(x::Float64)
+    Base.llvmcall(("""
+        define [8 x double] @entry(double %x) alwaysinline {
+        top:
+            %v0 = insertelement <8 x double> poison, double %x, i32 0
+            %r = shufflevector <8 x double> %v0, <8 x double> poison, <8 x i32> zeroinitializer
+            %a = alloca [8 x double], align 64
+            store <8 x double> %r, ptr %a, align 64
+            %out = load [8 x double], ptr %a, align 64
+            ret [8 x double] %out
+        }
+    """, "entry"), NTuple{8,Float64}, Tuple{Float64}, x)
+end
+
+@inline function _v8f64fmadd(a::NTuple{8,Float64}, b::NTuple{8,Float64}, c::NTuple{8,Float64})
+    Base.llvmcall(("""
+        define [8 x double] @entry([8 x double] %a, [8 x double] %b, [8 x double] %c) alwaysinline {
+        top:
+            %at = alloca [8 x double], align 64
+            store [8 x double] %a, ptr %at, align 64
+            %av = load <8 x double>, ptr %at, align 64
+            %bt = alloca [8 x double], align 64
+            store [8 x double] %b, ptr %bt, align 64
+            %bv = load <8 x double>, ptr %bt, align 64
+            %ct = alloca [8 x double], align 64
+            store [8 x double] %c, ptr %ct, align 64
+            %cv = load <8 x double>, ptr %ct, align 64
+            %r = call <8 x double> @llvm.fmuladd.v8f64(<8 x double> %av, <8 x double> %bv, <8 x double> %cv)
+            store <8 x double> %r, ptr %at, align 64
+            %out = load [8 x double], ptr %at, align 64
+            ret [8 x double] %out
+        }
+    """, "entry"), NTuple{8,Float64}, Tuple{NTuple{8,Float64}, NTuple{8,Float64}, NTuple{8,Float64}}, a, b, c)
+end
+
+@inline function _v8f64add(v::NTuple{8,Float64}, w::NTuple{8,Float64})
+    Base.llvmcall(("""
+        define [8 x double] @entry([8 x double] %a, [8 x double] %b) alwaysinline {
+        top:
+            %at = alloca [8 x double], align 64
+            store [8 x double] %a, ptr %at, align 64
+            %av = load <8 x double>, ptr %at, align 64
+            %bt = alloca [8 x double], align 64
+            store [8 x double] %b, ptr %bt, align 64
+            %bv = load <8 x double>, ptr %bt, align 64
+            %r = fadd <8 x double> %av, %bv
+            store <8 x double> %r, ptr %at, align 64
+            %out = load [8 x double], ptr %at, align 64
+            ret [8 x double] %out
+        }
+    """, "entry"), NTuple{8,Float64}, Tuple{NTuple{8,Float64}, NTuple{8,Float64}}, v, w)
+end
+
+@inline function _v16f32load2(p0::Ptr{Float32}, p1::Ptr{Float32})
+    Base.llvmcall(("""
+        define [16 x float] @entry(ptr %p0, ptr %p1) alwaysinline {
+        top:
+            %a = load <8 x float>, ptr %p0, align 1
+            %b = load <8 x float>, ptr %p1, align 1
+            %r0 = call <16 x float> @llvm.vector.insert.v16f32.v8f32(<16 x float> poison, <8 x float> %a, i64 0)
+            %r1 = call <16 x float> @llvm.vector.insert.v16f32.v8f32(<16 x float> %r0, <8 x float> %b, i64 8)
+            %a2 = alloca [16 x float], align 64
+            store <16 x float> %r1, ptr %a2, align 64
+            %out = load [16 x float], ptr %a2, align 64
+            ret [16 x float] %out
+        }
+    """, "entry"), NTuple{16,Float32}, Tuple{Ptr{Float32}, Ptr{Float32}}, p0, p1)
+end
+
+@inline function _v16f32splat(x::Float32)
+    Base.llvmcall(("""
+        define [16 x float] @entry(float %x) alwaysinline {
+        top:
+            %v0 = insertelement <16 x float> poison, float %x, i32 0
+            %r = shufflevector <16 x float> %v0, <16 x float> poison, <16 x i32> zeroinitializer
+            %a = alloca [16 x float], align 64
+            store <16 x float> %r, ptr %a, align 64
+            %out = load [16 x float], ptr %a, align 64
+            ret [16 x float] %out
+        }
+    """, "entry"), NTuple{16,Float32}, Tuple{Float32}, x)
+end
+
+@inline function _v16f32fmadd(a::NTuple{16,Float32}, b::NTuple{16,Float32}, c::NTuple{16,Float32})
+    Base.llvmcall(("""
+        define [16 x float] @entry([16 x float] %a, [16 x float] %b, [16 x float] %c) alwaysinline {
+        top:
+            %at = alloca [16 x float], align 64
+            store [16 x float] %a, ptr %at, align 64
+            %av = load <16 x float>, ptr %at, align 64
+            %bt = alloca [16 x float], align 64
+            store [16 x float] %b, ptr %bt, align 64
+            %bv = load <16 x float>, ptr %bt, align 64
+            %ct = alloca [16 x float], align 64
+            store [16 x float] %c, ptr %ct, align 64
+            %cv = load <16 x float>, ptr %ct, align 64
+            %r = call <16 x float> @llvm.fmuladd.v16f32(<16 x float> %av, <16 x float> %bv, <16 x float> %cv)
+            store <16 x float> %r, ptr %at, align 64
+            %out = load [16 x float], ptr %at, align 64
+            ret [16 x float] %out
+        }
+    """, "entry"), NTuple{16,Float32}, Tuple{NTuple{16,Float32}, NTuple{16,Float32}, NTuple{16,Float32}}, a, b, c)
+end
+
+@inline function _v16f32add(v::NTuple{16,Float32}, w::NTuple{16,Float32})
+    Base.llvmcall(("""
+        define [16 x float] @entry([16 x float] %a, [16 x float] %b) alwaysinline {
+        top:
+            %at = alloca [16 x float], align 64
+            store [16 x float] %a, ptr %at, align 64
+            %av = load <16 x float>, ptr %at, align 64
+            %bt = alloca [16 x float], align 64
+            store [16 x float] %b, ptr %bt, align 64
+            %bv = load <16 x float>, ptr %bt, align 64
+            %r = fadd <16 x float> %av, %bv
+            store <16 x float> %r, ptr %at, align 64
+            %out = load [16 x float], ptr %at, align 64
+            ret [16 x float] %out
+        }
+    """, "entry"), NTuple{16,Float32}, Tuple{NTuple{16,Float32}, NTuple{16,Float32}}, v, w)
+end
+
+@inline function _v8f64load(p::Ptr{Float64})
+    Base.llvmcall(("""
+        define [8 x double] @entry(ptr %p) alwaysinline {
+        top:
+            %v = load <8 x double>, ptr %p, align 1
+            %a = alloca [8 x double], align 64
+            store <8 x double> %v, ptr %a, align 64
+            %out = load [8 x double], ptr %a, align 64
+            ret [8 x double] %out
+        }
+    """, "entry"), NTuple{8,Float64}, Tuple{Ptr{Float64}}, p)
+end
+
+@inline function _v8f64store!(p::Ptr{Float64}, v::NTuple{8,Float64})
+    Base.llvmcall(("""
+        define void @entry(ptr %p, [8 x double] %v) alwaysinline {
+        top:
+            %a = alloca [8 x double], align 64
+            store [8 x double] %v, ptr %a, align 64
+            %vv = load <8 x double>, ptr %a, align 64
+            store <8 x double> %vv, ptr %p, align 1
+            ret void
+        }
+    """, "entry"), Cvoid, Tuple{Ptr{Float64}, NTuple{8,Float64}}, p, v)
+end
+
+@inline function _v8f64mul(v::NTuple{8,Float64}, w::NTuple{8,Float64})
+    Base.llvmcall(("""
+        define [8 x double] @entry([8 x double] %a, [8 x double] %b) alwaysinline {
+        top:
+            %at = alloca [8 x double], align 64
+            store [8 x double] %a, ptr %at, align 64
+            %av = load <8 x double>, ptr %at, align 64
+            %bt = alloca [8 x double], align 64
+            store [8 x double] %b, ptr %bt, align 64
+            %bv = load <8 x double>, ptr %bt, align 64
+            %r = fmul <8 x double> %av, %bv
+            store <8 x double> %r, ptr %at, align 64
+            %out = load [8 x double], ptr %at, align 64
+            ret [8 x double] %out
+        }
+    """, "entry"), NTuple{8,Float64}, Tuple{NTuple{8,Float64}, NTuple{8,Float64}}, v, w)
+end
+
+@inline function _v16f32load(p::Ptr{Float32})
+    Base.llvmcall(("""
+        define [16 x float] @entry(ptr %p) alwaysinline {
+        top:
+            %v = load <16 x float>, ptr %p, align 1
+            %a = alloca [16 x float], align 64
+            store <16 x float> %v, ptr %a, align 64
+            %out = load [16 x float], ptr %a, align 64
+            ret [16 x float] %out
+        }
+    """, "entry"), NTuple{16,Float32}, Tuple{Ptr{Float32}}, p)
+end
+
+@inline function _v16f32store!(p::Ptr{Float32}, v::NTuple{16,Float32})
+    Base.llvmcall(("""
+        define void @entry(ptr %p, [16 x float] %v) alwaysinline {
+        top:
+            %a = alloca [16 x float], align 64
+            store [16 x float] %v, ptr %a, align 64
+            %vv = load <16 x float>, ptr %a, align 64
+            store <16 x float> %vv, ptr %p, align 1
+            ret void
+        }
+    """, "entry"), Cvoid, Tuple{Ptr{Float32}, NTuple{16,Float32}}, p, v)
+end
+
+@inline function _v16f32mul(v::NTuple{16,Float32}, w::NTuple{16,Float32})
+    Base.llvmcall(("""
+        define [16 x float] @entry([16 x float] %a, [16 x float] %b) alwaysinline {
+        top:
+            %at = alloca [16 x float], align 64
+            store [16 x float] %a, ptr %at, align 64
+            %av = load <16 x float>, ptr %at, align 64
+            %bt = alloca [16 x float], align 64
+            store [16 x float] %b, ptr %bt, align 64
+            %bv = load <16 x float>, ptr %bt, align 64
+            %r = fmul <16 x float> %av, %bv
+            store <16 x float> %r, ptr %at, align 64
+            %out = load [16 x float], ptr %at, align 64
+            ret [16 x float] %out
+        }
+    """, "entry"), NTuple{16,Float32}, Tuple{NTuple{16,Float32}, NTuple{16,Float32}}, v, w)
+end
+
+@inline function _cplx_accum_wide_c64(apR::Ptr{Float64}, bpR0::Ptr{Float64},
+                                      bpR1::Ptr{Float64}, kcp::Int)
+    NR = 4
+    MR = 3
+    api = _padd(apR, MR * kcp)
+    bpi0 = _padd(bpR0, kcp * NR)
+    bpi1 = _padd(bpR1, kcp * NR)
+    r1 = _padd(apR, kcp); r2 = _padd(apR, 2 * kcp)
+    i1 = _padd(api, kcp); i2 = _padd(api, 2 * kcp)
+    z = _v8f64splat(0.0)
+    pr0 = z; pi0 = z; qr0 = z; qi0 = z
+    pr1 = z; pi1 = z; qr1 = z; qi1 = z
+    pr2 = z; pi2 = z; qr2 = z; qi2 = z
+    k = 0
+    while k + 4 <= kcp
+        Base.Cartesian.@nexprs 4 u -> begin
+            kk = k + u - 1
+            br = _v8f64load2(_padd(bpR0, kk * NR), _padd(bpR1, kk * NR))
+            bi = _v8f64load2(_padd(bpi0, kk * NR), _padd(bpi1, kk * NR))
+            ar = _v8f64splat(unsafe_load(apR, kk + 1))
+            ai_s = unsafe_load(api, kk + 1)
+            ai = _v8f64splat(ai_s); nai = _v8f64splat(-ai_s)
+            pr0 = _v8f64fmadd(ar, br, pr0); pi0 = _v8f64fmadd(ar, bi, pi0)
+            qr0 = _v8f64fmadd(nai, bi, qr0); qi0 = _v8f64fmadd(ai, br, qi0)
+            ar = _v8f64splat(unsafe_load(r1, kk + 1))
+            ai_s = unsafe_load(i1, kk + 1)
+            ai = _v8f64splat(ai_s); nai = _v8f64splat(-ai_s)
+            pr1 = _v8f64fmadd(ar, br, pr1); pi1 = _v8f64fmadd(ar, bi, pi1)
+            qr1 = _v8f64fmadd(nai, bi, qr1); qi1 = _v8f64fmadd(ai, br, qi1)
+            ar = _v8f64splat(unsafe_load(r2, kk + 1))
+            ai_s = unsafe_load(i2, kk + 1)
+            ai = _v8f64splat(ai_s); nai = _v8f64splat(-ai_s)
+            pr2 = _v8f64fmadd(ar, br, pr2); pi2 = _v8f64fmadd(ar, bi, pi2)
+            qr2 = _v8f64fmadd(nai, bi, qr2); qi2 = _v8f64fmadd(ai, br, qi2)
+        end
+        k += 4
+    end
+    while k < kcp
+        br = _v8f64load2(_padd(bpR0, k * NR), _padd(bpR1, k * NR))
+        bi = _v8f64load2(_padd(bpi0, k * NR), _padd(bpi1, k * NR))
+        ar = _v8f64splat(unsafe_load(apR, k + 1))
+        ai_s = unsafe_load(api, k + 1)
+        ai = _v8f64splat(ai_s); nai = _v8f64splat(-ai_s)
+        pr0 = _v8f64fmadd(ar, br, pr0); pi0 = _v8f64fmadd(ar, bi, pi0)
+        qr0 = _v8f64fmadd(nai, bi, qr0); qi0 = _v8f64fmadd(ai, br, qi0)
+        ar = _v8f64splat(unsafe_load(r1, k + 1))
+        ai_s = unsafe_load(i1, k + 1)
+        ai = _v8f64splat(ai_s); nai = _v8f64splat(-ai_s)
+        pr1 = _v8f64fmadd(ar, br, pr1); pi1 = _v8f64fmadd(ar, bi, pi1)
+        qr1 = _v8f64fmadd(nai, bi, qr1); qi1 = _v8f64fmadd(ai, br, qi1)
+        ar = _v8f64splat(unsafe_load(r2, k + 1))
+        ai_s = unsafe_load(i2, k + 1)
+        ai = _v8f64splat(ai_s); nai = _v8f64splat(-ai_s)
+        pr2 = _v8f64fmadd(ar, br, pr2); pi2 = _v8f64fmadd(ar, bi, pi2)
+        qr2 = _v8f64fmadd(nai, bi, qr2); qi2 = _v8f64fmadd(ai, br, qi2)
+        k += 1
+    end
+    return (_v8f64add(pr0, qr0), _v8f64add(pi0, qi0),
+            _v8f64add(pr1, qr1), _v8f64add(pi1, qi1),
+            _v8f64add(pr2, qr2), _v8f64add(pi2, qi2))
+end
+
+@inline function _cplx_accum_wide_c32(apR::Ptr{Float32}, bpR0::Ptr{Float32},
+                                      bpR1::Ptr{Float32}, kcp::Int)
+    NR = 8
+    MR = 3
+    api = _padd(apR, MR * kcp)
+    bpi0 = _padd(bpR0, kcp * NR)
+    bpi1 = _padd(bpR1, kcp * NR)
+    r1 = _padd(apR, kcp); r2 = _padd(apR, 2 * kcp)
+    i1 = _padd(api, kcp); i2 = _padd(api, 2 * kcp)
+    z = _v16f32splat(0.0f0)
+    pr0 = z; pi0 = z; qr0 = z; qi0 = z
+    pr1 = z; pi1 = z; qr1 = z; qi1 = z
+    pr2 = z; pi2 = z; qr2 = z; qi2 = z
+    k = 0
+    while k + 4 <= kcp
+        Base.Cartesian.@nexprs 4 u -> begin
+            kk = k + u - 1
+            br = _v16f32load2(_padd(bpR0, kk * NR), _padd(bpR1, kk * NR))
+            bi = _v16f32load2(_padd(bpi0, kk * NR), _padd(bpi1, kk * NR))
+            ar = _v16f32splat(unsafe_load(apR, kk + 1))
+            ai_s = unsafe_load(api, kk + 1)
+            ai = _v16f32splat(ai_s); nai = _v16f32splat(-ai_s)
+            pr0 = _v16f32fmadd(ar, br, pr0); pi0 = _v16f32fmadd(ar, bi, pi0)
+            qr0 = _v16f32fmadd(nai, bi, qr0); qi0 = _v16f32fmadd(ai, br, qi0)
+            ar = _v16f32splat(unsafe_load(r1, kk + 1))
+            ai_s = unsafe_load(i1, kk + 1)
+            ai = _v16f32splat(ai_s); nai = _v16f32splat(-ai_s)
+            pr1 = _v16f32fmadd(ar, br, pr1); pi1 = _v16f32fmadd(ar, bi, pi1)
+            qr1 = _v16f32fmadd(nai, bi, qr1); qi1 = _v16f32fmadd(ai, br, qi1)
+            ar = _v16f32splat(unsafe_load(r2, kk + 1))
+            ai_s = unsafe_load(i2, kk + 1)
+            ai = _v16f32splat(ai_s); nai = _v16f32splat(-ai_s)
+            pr2 = _v16f32fmadd(ar, br, pr2); pi2 = _v16f32fmadd(ar, bi, pi2)
+            qr2 = _v16f32fmadd(nai, bi, qr2); qi2 = _v16f32fmadd(ai, br, qi2)
+        end
+        k += 4
+    end
+    while k < kcp
+        br = _v16f32load2(_padd(bpR0, k * NR), _padd(bpR1, k * NR))
+        bi = _v16f32load2(_padd(bpi0, k * NR), _padd(bpi1, k * NR))
+        ar = _v16f32splat(unsafe_load(apR, k + 1))
+        ai_s = unsafe_load(api, k + 1)
+        ai = _v16f32splat(ai_s); nai = _v16f32splat(-ai_s)
+        pr0 = _v16f32fmadd(ar, br, pr0); pi0 = _v16f32fmadd(ar, bi, pi0)
+        qr0 = _v16f32fmadd(nai, bi, qr0); qi0 = _v16f32fmadd(ai, br, qi0)
+        ar = _v16f32splat(unsafe_load(r1, k + 1))
+        ai_s = unsafe_load(i1, k + 1)
+        ai = _v16f32splat(ai_s); nai = _v16f32splat(-ai_s)
+        pr1 = _v16f32fmadd(ar, br, pr1); pi1 = _v16f32fmadd(ar, bi, pi1)
+        qr1 = _v16f32fmadd(nai, bi, qr1); qi1 = _v16f32fmadd(ai, br, qi1)
+        ar = _v16f32splat(unsafe_load(r2, k + 1))
+        ai_s = unsafe_load(i2, k + 1)
+        ai = _v16f32splat(ai_s); nai = _v16f32splat(-ai_s)
+        pr2 = _v16f32fmadd(ar, br, pr2); pi2 = _v16f32fmadd(ar, bi, pi2)
+        qr2 = _v16f32fmadd(nai, bi, qr2); qi2 = _v16f32fmadd(ai, br, qi2)
+        k += 1
+    end
+    return (_v16f32add(pr0, qr0), _v16f32add(pi0, qi0),
+            _v16f32add(pr1, qr1), _v16f32add(pi1, qi1),
+            _v16f32add(pr2, qr2), _v16f32add(pi2, qi2))
+end
+
+@inline function _ukernel_cplx_full_wide!(
+    ::Type{ComplexF64}, apR::Ptr{Float64}, bpR0::Ptr{Float64},
+    bpR1::Ptr{Float64}, c::Ptr{ComplexF64}, ldc::Int, kcp::Int,
+)
+    cr0, ci0, cr1, ci1, cr2, ci2 = _cplx_accum_wide_c64(apR, bpR0, bpR1, kcp)
+    _store_cplx_row!(ComplexF64, c, cr0, ci0, 0)
+    _store_cplx_row!(ComplexF64, _padd(c, ldc), cr1, ci1, 0)
+    _store_cplx_row!(ComplexF64, _padd(c, 2 * ldc), cr2, ci2, 0)
+    return nothing
+end
+
+@inline function _ukernel_cplx_full_wide!(
+    ::Type{ComplexF32}, apR::Ptr{Float32}, bpR0::Ptr{Float32},
+    bpR1::Ptr{Float32}, c::Ptr{ComplexF32}, ldc::Int, kcp::Int,
+)
+    cr0, ci0, cr1, ci1, cr2, ci2 = _cplx_accum_wide_c32(apR, bpR0, bpR1, kcp)
+    _store_cplx_row!(ComplexF32, c, cr0, ci0, 0)
+    _store_cplx_row!(ComplexF32, _padd(c, ldc), cr1, ci1, 0)
+    _store_cplx_row!(ComplexF32, _padd(c, 2 * ldc), cr2, ci2, 0)
+    return nothing
+end
+
 @inline function _cplx_accum_c64(apR::Ptr{Float64}, bpR::Ptr{Float64}, kcp::Int)
     NR = 4
     MR = 3
@@ -2387,6 +2776,66 @@ end
     else
         _ukernel_cplx_partial_f32!(T, apR, bpR, c, ldc, kcp, rows, cols, row_base, col_base, mode)
     end
+    return nothing
+end
+
+@inline function _cplx_tile_kernel!(
+    ::Type{T}, ctx::_GemmCtx{T}, ap::Ptr, bp::Ptr, cptr::Ptr{T},
+    kcp::Int, rows::Int, cols::Int, gi::Int, gj::Int,
+) where {T}
+    MRv = _mr(T); NRv = _nr(T)
+    if ctx.mode == 0
+        if rows == MRv && cols == NRv
+            _ukernel_cplx_full!(T, ap, bp, cptr, ctx.ldc, kcp)
+        else
+            _ukernel_cplx_partial_simd!(T, ap, bp, cptr, ctx.ldc,
+                kcp, rows, cols, gi, gj, 0)
+        end
+    elseif ctx.mode == 1
+        if gi + rows > gj
+            full = gi >= gj + cols - 1
+            if full && rows == MRv && cols == NRv
+                _ukernel_cplx_full!(T, ap, bp, cptr, ctx.ldc, kcp)
+            elseif full
+                _ukernel_cplx_partial_simd!(T, ap, bp, cptr, ctx.ldc,
+                    kcp, rows, cols, gi, gj, 0)
+            else
+                _ukernel_cplx_partial_simd!(T, ap, bp, cptr, ctx.ldc,
+                    kcp, rows, cols, gi, gj, 1)
+            end
+        end
+    else
+        if gi < gj + cols
+            full = gi + rows - 1 <= gj
+            if full && rows == MRv && cols == NRv
+                _ukernel_cplx_full!(T, ap, bp, cptr, ctx.ldc, kcp)
+            elseif full
+                _ukernel_cplx_partial_simd!(T, ap, bp, cptr, ctx.ldc,
+                    kcp, rows, cols, gi, gj, 0)
+            else
+                _ukernel_cplx_partial_simd!(T, ap, bp, cptr, ctx.ldc,
+                    kcp, rows, cols, gi, gj, 2)
+            end
+        end
+    end
+    return nothing
+end
+
+@inline function _cplx_pair_kernel!(
+    ::Type{T}, ctx::_GemmCtx{T}, ap::Ptr{R}, bp0::Ptr{R}, bp1::Ptr{R},
+    cptr::Ptr{T}, kcp::Int, rows::Int, NRv::Int, gi::Int, gj::Int,
+) where {T,R}
+    MRv = _mr(T)
+    if rows == MRv
+        if ctx.mode == 0 ||
+           (ctx.mode == 1 && gi >= gj + 2 * NRv - 1) ||
+           (ctx.mode == 2 && gi + rows - 1 <= gj)
+            _ukernel_cplx_full_wide!(T, ap, bp0, bp1, cptr, ctx.ldc, kcp)
+            return nothing
+        end
+    end
+    _cplx_tile_kernel!(T, ctx, ap, bp0, cptr, kcp, rows, NRv, gi, gj)
+    _cplx_tile_kernel!(T, ctx, ap, bp1, _padd(cptr, NRv), kcp, rows, NRv, gi, gj + NRv)
     return nothing
 end
 
@@ -2949,49 +3398,32 @@ function _gemm_strip_range_cplx!(
                 cols = min(NRv, wnj - jr)
                 gj = jc + c0 + jr
                 bpanel = _padd(bprR, jr * kcp * 2)
-                ir = 0
-                while ir < mc
-                    rows = min(MRv, mc - ir)
-                    gi = ic + ir
-                    apanel = _padd(aprR, ir * kcp * 2)
-                    cptr = _padd(ctx.c, gi * ctx.ldc + gj)
-                    if ctx.mode == 0
-                        if rows == MRv && cols == NRv
-                            _ukernel_cplx_full!(T, apanel, bpanel, cptr, ctx.ldc, kcp)
-                        else
-                            _ukernel_cplx_partial_simd!(T, apanel, bpanel, cptr, ctx.ldc,
-                                kcp, rows, cols, gi, gj, 0)
-                        end
-                    elseif ctx.mode == 1
-                        if gi + rows > gj
-                            full = gi >= gj + cols - 1
-                            if full && rows == MRv && cols == NRv
-                                _ukernel_cplx_full!(T, apanel, bpanel, cptr, ctx.ldc, kcp)
-                            elseif full
-                                _ukernel_cplx_partial_simd!(T, apanel, bpanel, cptr, ctx.ldc,
-                                    kcp, rows, cols, gi, gj, 0)
-                            else
-                                _ukernel_cplx_partial_simd!(T, apanel, bpanel, cptr, ctx.ldc,
-                                    kcp, rows, cols, gi, gj, 1)
-                            end
-                        end
-                    else
-                        if gi < gj + cols
-                            full = gi + rows - 1 <= gj
-                            if full && rows == MRv && cols == NRv
-                                _ukernel_cplx_full!(T, apanel, bpanel, cptr, ctx.ldc, kcp)
-                            elseif full
-                                _ukernel_cplx_partial_simd!(T, apanel, bpanel, cptr, ctx.ldc,
-                                    kcp, rows, cols, gi, gj, 0)
-                            else
-                                _ukernel_cplx_partial_simd!(T, apanel, bpanel, cptr, ctx.ldc,
-                                    kcp, rows, cols, gi, gj, 2)
-                            end
-                        end
+                if _HAS_AVX512[] && cols == NRv && jr + 2 * NRv <= wnj
+                    bpanel2 = _padd(bpanel, NRv * kcp * 2)
+                    ir = 0
+                    while ir < mc
+                        rows = min(MRv, mc - ir)
+                        gi = ic + ir
+                        apanel = _padd(aprR, ir * kcp * 2)
+                        cptr = _padd(ctx.c, gi * ctx.ldc + gj)
+                        _cplx_pair_kernel!(T, ctx, apanel, bpanel, bpanel2,
+                                           cptr, kcp, rows, NRv, gi, gj)
+                        ir += MRv
                     end
-                    ir += MRv
+                    jr += 2 * NRv
+                else
+                    ir = 0
+                    while ir < mc
+                        rows = min(MRv, mc - ir)
+                        gi = ic + ir
+                        apanel = _padd(aprR, ir * kcp * 2)
+                        cptr = _padd(ctx.c, gi * ctx.ldc + gj)
+                        _cplx_tile_kernel!(T, ctx, apanel, bpanel, cptr,
+                                           kcp, rows, cols, gi, gj)
+                        ir += MRv
+                    end
+                    jr += NRv
                 end
-                jr += NRv
             end
             ic += MCv
         end
@@ -3252,48 +3684,30 @@ function _gemm_coop_range_cplx!(
             cols = min(NRv, wnj - jr)
             gj = jc + c0 + jr
             bpanel = _padd(bprR, jr * kcp * 2)
-            g = gb
-            while g < ge
-                rows = min(MRv, ctx.m - g)
-                apanel = _padd(apRbase, g * kcp * 2)
-                cptr = _padd(ctx.c, g * ctx.ldc + gj)
-                if ctx.mode == 0
-                    if rows == MRv && cols == NRv
-                        _ukernel_cplx_full!(T, apanel, bpanel, cptr, ctx.ldc, kcp)
-                    else
-                        _ukernel_cplx_partial_simd!(T, apanel, bpanel, cptr, ctx.ldc,
-                            kcp, rows, cols, g, gj, 0)
-                    end
-                elseif ctx.mode == 1
-                    if g + rows > gj
-                        full = g >= gj + cols - 1
-                        if full && rows == MRv && cols == NRv
-                            _ukernel_cplx_full!(T, apanel, bpanel, cptr, ctx.ldc, kcp)
-                        elseif full
-                            _ukernel_cplx_partial_simd!(T, apanel, bpanel, cptr, ctx.ldc,
-                                kcp, rows, cols, g, gj, 0)
-                        else
-                            _ukernel_cplx_partial_simd!(T, apanel, bpanel, cptr, ctx.ldc,
-                                kcp, rows, cols, g, gj, 1)
-                        end
-                    end
-                else
-                    if g < gj + cols
-                        full = g + rows - 1 <= gj
-                        if full && rows == MRv && cols == NRv
-                            _ukernel_cplx_full!(T, apanel, bpanel, cptr, ctx.ldc, kcp)
-                        elseif full
-                            _ukernel_cplx_partial_simd!(T, apanel, bpanel, cptr, ctx.ldc,
-                                kcp, rows, cols, g, gj, 0)
-                        else
-                            _ukernel_cplx_partial_simd!(T, apanel, bpanel, cptr, ctx.ldc,
-                                kcp, rows, cols, g, gj, 2)
-                        end
-                    end
+            if _HAS_AVX512[] && cols == NRv && jr + 2 * NRv <= wnj
+                bpanel2 = _padd(bpanel, NRv * kcp * 2)
+                g = gb
+                while g < ge
+                    rows = min(MRv, ctx.m - g)
+                    apanel = _padd(apRbase, g * kcp * 2)
+                    cptr = _padd(ctx.c, g * ctx.ldc + gj)
+                    _cplx_pair_kernel!(T, ctx, apanel, bpanel, bpanel2,
+                                       cptr, kcp, rows, NRv, g, gj)
+                    g += MRv
                 end
-                g += MRv
+                jr += 2 * NRv
+            else
+                g = gb
+                while g < ge
+                    rows = min(MRv, ctx.m - g)
+                    apanel = _padd(apRbase, g * kcp * 2)
+                    cptr = _padd(ctx.c, g * ctx.ldc + gj)
+                    _cplx_tile_kernel!(T, ctx, apanel, bpanel, cptr,
+                                       kcp, rows, cols, g, gj)
+                    g += MRv
+                end
+                jr += NRv
             end
-            jr += NRv
         end
         gb += MCv
     end
@@ -11774,15 +12188,31 @@ end
 ) where {T,ATR}
     if alpha == one(T)
         if T === Float64
-            _direct_bn_f64!(c, ldc, a, lda, b, ldb, m, n, k, alpha, beta, Val(ATR), Val(true))
+            if _HAS_AVX512[]
+                _direct_bn_f64_avx512!(c, ldc, a, lda, b, ldb, m, n, k, alpha, beta, Val(ATR), Val(true))
+            else
+                _direct_bn_f64!(c, ldc, a, lda, b, ldb, m, n, k, alpha, beta, Val(ATR), Val(true))
+            end
         else
-            _direct_bn_f32!(c, ldc, a, lda, b, ldb, m, n, k, alpha, beta, Val(ATR), Val(true))
+            if _HAS_AVX512[]
+                _direct_bn_f32_avx512!(c, ldc, a, lda, b, ldb, m, n, k, alpha, beta, Val(ATR), Val(true))
+            else
+                _direct_bn_f32!(c, ldc, a, lda, b, ldb, m, n, k, alpha, beta, Val(ATR), Val(true))
+            end
         end
     else
         if T === Float64
-            _direct_bn_f64!(c, ldc, a, lda, b, ldb, m, n, k, alpha, beta, Val(ATR), Val(false))
+            if _HAS_AVX512[]
+                _direct_bn_f64_avx512!(c, ldc, a, lda, b, ldb, m, n, k, alpha, beta, Val(ATR), Val(false))
+            else
+                _direct_bn_f64!(c, ldc, a, lda, b, ldb, m, n, k, alpha, beta, Val(ATR), Val(false))
+            end
         else
-            _direct_bn_f32!(c, ldc, a, lda, b, ldb, m, n, k, alpha, beta, Val(ATR), Val(false))
+            if _HAS_AVX512[]
+                _direct_bn_f32_avx512!(c, ldc, a, lda, b, ldb, m, n, k, alpha, beta, Val(ATR), Val(false))
+            else
+                _direct_bn_f32!(c, ldc, a, lda, b, ldb, m, n, k, alpha, beta, Val(ATR), Val(false))
+            end
         end
     end
     return nothing
@@ -12387,6 +12817,624 @@ end
     return nothing
 end
 
+@inline function _dgemm_store_zmm!(cp::Ptr{Float64}, v::NTuple{8,Float64}, beta::Float64)
+    if iszero(beta)
+        _v8f64store!(cp, v)
+    elseif isone(beta)
+        _v8f64store!(cp, _v8f64add(_v8f64load(cp), v))
+    else
+        _v8f64store!(cp, _v8f64add(_v8f64mul(_v8f64splat(beta), _v8f64load(cp)), v))
+    end
+    return nothing
+end
+@inline function _dgemm_store_zmm16!(cp::Ptr{Float32}, v::NTuple{16,Float32}, beta::Float32)
+    if iszero(beta)
+        _v16f32store!(cp, v)
+    elseif isone(beta)
+        _v16f32store!(cp, _v16f32add(_v16f32load(cp), v))
+    else
+        _v16f32store!(cp, _v16f32add(_v16f32mul(_v16f32splat(beta), _v16f32load(cp)), v))
+    end
+    return nothing
+end
+
+@noinline function _direct_bn_float64_avx512_v3!(c::Ptr{Float64}, ldc::Int, a::Ptr{Float64}, lda::Int,
+    b::Ptr{Float64}, ldb::Int, m::Int, k::Int, alpha::Float64, beta::Float64,
+    ::Val{ATR}, ::Val{AONE}) where {ATR,AONE}
+    VW = 8
+    i0 = 0
+    while i0 + 8 <= m
+        z = _v8f64splat(0.0)
+        c0_0 = z; c0_1 = z; c0_2 = z
+        c1_0 = z; c1_1 = z; c1_2 = z
+        c2_0 = z; c2_1 = z; c2_2 = z
+        c3_0 = z; c3_1 = z; c3_2 = z
+        c4_0 = z; c4_1 = z; c4_2 = z
+        c5_0 = z; c5_1 = z; c5_2 = z
+        c6_0 = z; c6_1 = z; c6_2 = z
+        c7_0 = z; c7_1 = z; c7_2 = z
+        kk = 0
+        while kk < k
+            b0 = _v8f64load(_padd(b, kk * ldb + 0))
+            b1 = _v8f64load(_padd(b, kk * ldb + 8))
+            b2 = _v8f64load(_padd(b, kk * ldb + 16))
+            a0 = _dgemm_a(Val(ATR), a, lda, i0 + 0, kk)
+            if !AONE; a0 *= alpha; end
+            av0 = _v8f64splat(a0)
+            a1 = _dgemm_a(Val(ATR), a, lda, i0 + 1, kk)
+            if !AONE; a1 *= alpha; end
+            av1 = _v8f64splat(a1)
+            a2 = _dgemm_a(Val(ATR), a, lda, i0 + 2, kk)
+            if !AONE; a2 *= alpha; end
+            av2 = _v8f64splat(a2)
+            a3 = _dgemm_a(Val(ATR), a, lda, i0 + 3, kk)
+            if !AONE; a3 *= alpha; end
+            av3 = _v8f64splat(a3)
+            a4 = _dgemm_a(Val(ATR), a, lda, i0 + 4, kk)
+            if !AONE; a4 *= alpha; end
+            av4 = _v8f64splat(a4)
+            a5 = _dgemm_a(Val(ATR), a, lda, i0 + 5, kk)
+            if !AONE; a5 *= alpha; end
+            av5 = _v8f64splat(a5)
+            a6 = _dgemm_a(Val(ATR), a, lda, i0 + 6, kk)
+            if !AONE; a6 *= alpha; end
+            av6 = _v8f64splat(a6)
+            a7 = _dgemm_a(Val(ATR), a, lda, i0 + 7, kk)
+            if !AONE; a7 *= alpha; end
+            av7 = _v8f64splat(a7)
+            c0_0 = _v8f64fmadd(av0, b0, c0_0)
+            c0_1 = _v8f64fmadd(av0, b1, c0_1)
+            c0_2 = _v8f64fmadd(av0, b2, c0_2)
+            c1_0 = _v8f64fmadd(av1, b0, c1_0)
+            c1_1 = _v8f64fmadd(av1, b1, c1_1)
+            c1_2 = _v8f64fmadd(av1, b2, c1_2)
+            c2_0 = _v8f64fmadd(av2, b0, c2_0)
+            c2_1 = _v8f64fmadd(av2, b1, c2_1)
+            c2_2 = _v8f64fmadd(av2, b2, c2_2)
+            c3_0 = _v8f64fmadd(av3, b0, c3_0)
+            c3_1 = _v8f64fmadd(av3, b1, c3_1)
+            c3_2 = _v8f64fmadd(av3, b2, c3_2)
+            c4_0 = _v8f64fmadd(av4, b0, c4_0)
+            c4_1 = _v8f64fmadd(av4, b1, c4_1)
+            c4_2 = _v8f64fmadd(av4, b2, c4_2)
+            c5_0 = _v8f64fmadd(av5, b0, c5_0)
+            c5_1 = _v8f64fmadd(av5, b1, c5_1)
+            c5_2 = _v8f64fmadd(av5, b2, c5_2)
+            c6_0 = _v8f64fmadd(av6, b0, c6_0)
+            c6_1 = _v8f64fmadd(av6, b1, c6_1)
+            c6_2 = _v8f64fmadd(av6, b2, c6_2)
+            c7_0 = _v8f64fmadd(av7, b0, c7_0)
+            c7_1 = _v8f64fmadd(av7, b1, c7_1)
+            c7_2 = _v8f64fmadd(av7, b2, c7_2)
+            kk += 1
+        end
+        cp = _padd(c, i0 * ldc)
+        _dgemm_store_zmm!(_padd(cp, 0 * ldc + 0), c0_0, beta)
+        _dgemm_store_zmm!(_padd(cp, 0 * ldc + 8), c0_1, beta)
+        _dgemm_store_zmm!(_padd(cp, 0 * ldc + 16), c0_2, beta)
+        _dgemm_store_zmm!(_padd(cp, 1 * ldc + 0), c1_0, beta)
+        _dgemm_store_zmm!(_padd(cp, 1 * ldc + 8), c1_1, beta)
+        _dgemm_store_zmm!(_padd(cp, 1 * ldc + 16), c1_2, beta)
+        _dgemm_store_zmm!(_padd(cp, 2 * ldc + 0), c2_0, beta)
+        _dgemm_store_zmm!(_padd(cp, 2 * ldc + 8), c2_1, beta)
+        _dgemm_store_zmm!(_padd(cp, 2 * ldc + 16), c2_2, beta)
+        _dgemm_store_zmm!(_padd(cp, 3 * ldc + 0), c3_0, beta)
+        _dgemm_store_zmm!(_padd(cp, 3 * ldc + 8), c3_1, beta)
+        _dgemm_store_zmm!(_padd(cp, 3 * ldc + 16), c3_2, beta)
+        _dgemm_store_zmm!(_padd(cp, 4 * ldc + 0), c4_0, beta)
+        _dgemm_store_zmm!(_padd(cp, 4 * ldc + 8), c4_1, beta)
+        _dgemm_store_zmm!(_padd(cp, 4 * ldc + 16), c4_2, beta)
+        _dgemm_store_zmm!(_padd(cp, 5 * ldc + 0), c5_0, beta)
+        _dgemm_store_zmm!(_padd(cp, 5 * ldc + 8), c5_1, beta)
+        _dgemm_store_zmm!(_padd(cp, 5 * ldc + 16), c5_2, beta)
+        _dgemm_store_zmm!(_padd(cp, 6 * ldc + 0), c6_0, beta)
+        _dgemm_store_zmm!(_padd(cp, 6 * ldc + 8), c6_1, beta)
+        _dgemm_store_zmm!(_padd(cp, 6 * ldc + 16), c6_2, beta)
+        _dgemm_store_zmm!(_padd(cp, 7 * ldc + 0), c7_0, beta)
+        _dgemm_store_zmm!(_padd(cp, 7 * ldc + 8), c7_1, beta)
+        _dgemm_store_zmm!(_padd(cp, 7 * ldc + 16), c7_2, beta)
+        i0 += 8
+    end
+    while i0 < m
+        z = _v8f64splat(0.0)
+        d0 = z
+        d1 = z
+        d2 = z
+        kk = 0
+        while kk < k
+            b0 = _v8f64load(_padd(b, kk * ldb + 0))
+            b1 = _v8f64load(_padd(b, kk * ldb + 8))
+            b2 = _v8f64load(_padd(b, kk * ldb + 16))
+            a0 = _dgemm_a(Val(ATR), a, lda, i0, kk)
+            if !AONE; a0 *= alpha; end
+            av = _v8f64splat(a0)
+            d0 = _v8f64fmadd(av, b0, d0)
+            d1 = _v8f64fmadd(av, b1, d1)
+            d2 = _v8f64fmadd(av, b2, d2)
+            kk += 1
+        end
+        cp = _padd(c, i0 * ldc)
+        _dgemm_store_zmm!(_padd(cp, 0), d0, beta)
+        _dgemm_store_zmm!(_padd(cp, 8), d1, beta)
+        _dgemm_store_zmm!(_padd(cp, 16), d2, beta)
+        i0 += 1
+    end
+    return nothing
+end
+
+@noinline function _direct_bn_float64_avx512_v2!(c::Ptr{Float64}, ldc::Int, a::Ptr{Float64}, lda::Int,
+    b::Ptr{Float64}, ldb::Int, m::Int, k::Int, alpha::Float64, beta::Float64,
+    ::Val{ATR}, ::Val{AONE}) where {ATR,AONE}
+    VW = 8
+    i0 = 0
+    while i0 + 8 <= m
+        z = _v8f64splat(0.0)
+        c0_0 = z; c0_1 = z
+        c1_0 = z; c1_1 = z
+        c2_0 = z; c2_1 = z
+        c3_0 = z; c3_1 = z
+        c4_0 = z; c4_1 = z
+        c5_0 = z; c5_1 = z
+        c6_0 = z; c6_1 = z
+        c7_0 = z; c7_1 = z
+        kk = 0
+        while kk < k
+            b0 = _v8f64load(_padd(b, kk * ldb + 0))
+            b1 = _v8f64load(_padd(b, kk * ldb + 8))
+            a0 = _dgemm_a(Val(ATR), a, lda, i0 + 0, kk)
+            if !AONE; a0 *= alpha; end
+            av0 = _v8f64splat(a0)
+            a1 = _dgemm_a(Val(ATR), a, lda, i0 + 1, kk)
+            if !AONE; a1 *= alpha; end
+            av1 = _v8f64splat(a1)
+            a2 = _dgemm_a(Val(ATR), a, lda, i0 + 2, kk)
+            if !AONE; a2 *= alpha; end
+            av2 = _v8f64splat(a2)
+            a3 = _dgemm_a(Val(ATR), a, lda, i0 + 3, kk)
+            if !AONE; a3 *= alpha; end
+            av3 = _v8f64splat(a3)
+            a4 = _dgemm_a(Val(ATR), a, lda, i0 + 4, kk)
+            if !AONE; a4 *= alpha; end
+            av4 = _v8f64splat(a4)
+            a5 = _dgemm_a(Val(ATR), a, lda, i0 + 5, kk)
+            if !AONE; a5 *= alpha; end
+            av5 = _v8f64splat(a5)
+            a6 = _dgemm_a(Val(ATR), a, lda, i0 + 6, kk)
+            if !AONE; a6 *= alpha; end
+            av6 = _v8f64splat(a6)
+            a7 = _dgemm_a(Val(ATR), a, lda, i0 + 7, kk)
+            if !AONE; a7 *= alpha; end
+            av7 = _v8f64splat(a7)
+            c0_0 = _v8f64fmadd(av0, b0, c0_0)
+            c0_1 = _v8f64fmadd(av0, b1, c0_1)
+            c1_0 = _v8f64fmadd(av1, b0, c1_0)
+            c1_1 = _v8f64fmadd(av1, b1, c1_1)
+            c2_0 = _v8f64fmadd(av2, b0, c2_0)
+            c2_1 = _v8f64fmadd(av2, b1, c2_1)
+            c3_0 = _v8f64fmadd(av3, b0, c3_0)
+            c3_1 = _v8f64fmadd(av3, b1, c3_1)
+            c4_0 = _v8f64fmadd(av4, b0, c4_0)
+            c4_1 = _v8f64fmadd(av4, b1, c4_1)
+            c5_0 = _v8f64fmadd(av5, b0, c5_0)
+            c5_1 = _v8f64fmadd(av5, b1, c5_1)
+            c6_0 = _v8f64fmadd(av6, b0, c6_0)
+            c6_1 = _v8f64fmadd(av6, b1, c6_1)
+            c7_0 = _v8f64fmadd(av7, b0, c7_0)
+            c7_1 = _v8f64fmadd(av7, b1, c7_1)
+            kk += 1
+        end
+        cp = _padd(c, i0 * ldc)
+        _dgemm_store_zmm!(_padd(cp, 0 * ldc + 0), c0_0, beta)
+        _dgemm_store_zmm!(_padd(cp, 0 * ldc + 8), c0_1, beta)
+        _dgemm_store_zmm!(_padd(cp, 1 * ldc + 0), c1_0, beta)
+        _dgemm_store_zmm!(_padd(cp, 1 * ldc + 8), c1_1, beta)
+        _dgemm_store_zmm!(_padd(cp, 2 * ldc + 0), c2_0, beta)
+        _dgemm_store_zmm!(_padd(cp, 2 * ldc + 8), c2_1, beta)
+        _dgemm_store_zmm!(_padd(cp, 3 * ldc + 0), c3_0, beta)
+        _dgemm_store_zmm!(_padd(cp, 3 * ldc + 8), c3_1, beta)
+        _dgemm_store_zmm!(_padd(cp, 4 * ldc + 0), c4_0, beta)
+        _dgemm_store_zmm!(_padd(cp, 4 * ldc + 8), c4_1, beta)
+        _dgemm_store_zmm!(_padd(cp, 5 * ldc + 0), c5_0, beta)
+        _dgemm_store_zmm!(_padd(cp, 5 * ldc + 8), c5_1, beta)
+        _dgemm_store_zmm!(_padd(cp, 6 * ldc + 0), c6_0, beta)
+        _dgemm_store_zmm!(_padd(cp, 6 * ldc + 8), c6_1, beta)
+        _dgemm_store_zmm!(_padd(cp, 7 * ldc + 0), c7_0, beta)
+        _dgemm_store_zmm!(_padd(cp, 7 * ldc + 8), c7_1, beta)
+        i0 += 8
+    end
+    while i0 < m
+        z = _v8f64splat(0.0)
+        d0 = z
+        d1 = z
+        kk = 0
+        while kk < k
+            b0 = _v8f64load(_padd(b, kk * ldb + 0))
+            b1 = _v8f64load(_padd(b, kk * ldb + 8))
+            a0 = _dgemm_a(Val(ATR), a, lda, i0, kk)
+            if !AONE; a0 *= alpha; end
+            av = _v8f64splat(a0)
+            d0 = _v8f64fmadd(av, b0, d0)
+            d1 = _v8f64fmadd(av, b1, d1)
+            kk += 1
+        end
+        cp = _padd(c, i0 * ldc)
+        _dgemm_store_zmm!(_padd(cp, 0), d0, beta)
+        _dgemm_store_zmm!(_padd(cp, 8), d1, beta)
+        i0 += 1
+    end
+    return nothing
+end
+
+@noinline function _direct_bn_float64_avx512_v1!(c::Ptr{Float64}, ldc::Int, a::Ptr{Float64}, lda::Int,
+    b::Ptr{Float64}, ldb::Int, m::Int, k::Int, alpha::Float64, beta::Float64,
+    ::Val{ATR}, ::Val{AONE}) where {ATR,AONE}
+    VW = 8
+    i0 = 0
+    while i0 + 8 <= m
+        z = _v8f64splat(0.0)
+        c0_0 = z
+        c1_0 = z
+        c2_0 = z
+        c3_0 = z
+        c4_0 = z
+        c5_0 = z
+        c6_0 = z
+        c7_0 = z
+        kk = 0
+        while kk < k
+            b0 = _v8f64load(_padd(b, kk * ldb + 0))
+            a0 = _dgemm_a(Val(ATR), a, lda, i0 + 0, kk)
+            if !AONE; a0 *= alpha; end
+            av0 = _v8f64splat(a0)
+            a1 = _dgemm_a(Val(ATR), a, lda, i0 + 1, kk)
+            if !AONE; a1 *= alpha; end
+            av1 = _v8f64splat(a1)
+            a2 = _dgemm_a(Val(ATR), a, lda, i0 + 2, kk)
+            if !AONE; a2 *= alpha; end
+            av2 = _v8f64splat(a2)
+            a3 = _dgemm_a(Val(ATR), a, lda, i0 + 3, kk)
+            if !AONE; a3 *= alpha; end
+            av3 = _v8f64splat(a3)
+            a4 = _dgemm_a(Val(ATR), a, lda, i0 + 4, kk)
+            if !AONE; a4 *= alpha; end
+            av4 = _v8f64splat(a4)
+            a5 = _dgemm_a(Val(ATR), a, lda, i0 + 5, kk)
+            if !AONE; a5 *= alpha; end
+            av5 = _v8f64splat(a5)
+            a6 = _dgemm_a(Val(ATR), a, lda, i0 + 6, kk)
+            if !AONE; a6 *= alpha; end
+            av6 = _v8f64splat(a6)
+            a7 = _dgemm_a(Val(ATR), a, lda, i0 + 7, kk)
+            if !AONE; a7 *= alpha; end
+            av7 = _v8f64splat(a7)
+            c0_0 = _v8f64fmadd(av0, b0, c0_0)
+            c1_0 = _v8f64fmadd(av1, b0, c1_0)
+            c2_0 = _v8f64fmadd(av2, b0, c2_0)
+            c3_0 = _v8f64fmadd(av3, b0, c3_0)
+            c4_0 = _v8f64fmadd(av4, b0, c4_0)
+            c5_0 = _v8f64fmadd(av5, b0, c5_0)
+            c6_0 = _v8f64fmadd(av6, b0, c6_0)
+            c7_0 = _v8f64fmadd(av7, b0, c7_0)
+            kk += 1
+        end
+        cp = _padd(c, i0 * ldc)
+        _dgemm_store_zmm!(_padd(cp, 0 * ldc + 0), c0_0, beta)
+        _dgemm_store_zmm!(_padd(cp, 1 * ldc + 0), c1_0, beta)
+        _dgemm_store_zmm!(_padd(cp, 2 * ldc + 0), c2_0, beta)
+        _dgemm_store_zmm!(_padd(cp, 3 * ldc + 0), c3_0, beta)
+        _dgemm_store_zmm!(_padd(cp, 4 * ldc + 0), c4_0, beta)
+        _dgemm_store_zmm!(_padd(cp, 5 * ldc + 0), c5_0, beta)
+        _dgemm_store_zmm!(_padd(cp, 6 * ldc + 0), c6_0, beta)
+        _dgemm_store_zmm!(_padd(cp, 7 * ldc + 0), c7_0, beta)
+        i0 += 8
+    end
+    while i0 < m
+        z = _v8f64splat(0.0)
+        d0 = z
+        kk = 0
+        while kk < k
+            b0 = _v8f64load(_padd(b, kk * ldb + 0))
+            a0 = _dgemm_a(Val(ATR), a, lda, i0, kk)
+            if !AONE; a0 *= alpha; end
+            av = _v8f64splat(a0)
+            d0 = _v8f64fmadd(av, b0, d0)
+            kk += 1
+        end
+        cp = _padd(c, i0 * ldc)
+        _dgemm_store_zmm!(_padd(cp, 0), d0, beta)
+        i0 += 1
+    end
+    return nothing
+end
+
+@noinline function _direct_bn_float32_avx512_v2!(c::Ptr{Float32}, ldc::Int, a::Ptr{Float32}, lda::Int,
+    b::Ptr{Float32}, ldb::Int, m::Int, k::Int, alpha::Float32, beta::Float32,
+    ::Val{ATR}, ::Val{AONE}) where {ATR,AONE}
+    VW = 16
+    i0 = 0
+    while i0 + 12 <= m
+        z = _v16f32splat(0.0f0)
+        c0_0 = z; c0_1 = z
+        c1_0 = z; c1_1 = z
+        c2_0 = z; c2_1 = z
+        c3_0 = z; c3_1 = z
+        c4_0 = z; c4_1 = z
+        c5_0 = z; c5_1 = z
+        c6_0 = z; c6_1 = z
+        c7_0 = z; c7_1 = z
+        c8_0 = z; c8_1 = z
+        c9_0 = z; c9_1 = z
+        c10_0 = z; c10_1 = z
+        c11_0 = z; c11_1 = z
+        kk = 0
+        while kk < k
+            b0 = _v16f32load(_padd(b, kk * ldb + 0))
+            b1 = _v16f32load(_padd(b, kk * ldb + 16))
+            a0 = _dgemm_a(Val(ATR), a, lda, i0 + 0, kk)
+            if !AONE; a0 *= alpha; end
+            av0 = _v16f32splat(a0)
+            a1 = _dgemm_a(Val(ATR), a, lda, i0 + 1, kk)
+            if !AONE; a1 *= alpha; end
+            av1 = _v16f32splat(a1)
+            a2 = _dgemm_a(Val(ATR), a, lda, i0 + 2, kk)
+            if !AONE; a2 *= alpha; end
+            av2 = _v16f32splat(a2)
+            a3 = _dgemm_a(Val(ATR), a, lda, i0 + 3, kk)
+            if !AONE; a3 *= alpha; end
+            av3 = _v16f32splat(a3)
+            a4 = _dgemm_a(Val(ATR), a, lda, i0 + 4, kk)
+            if !AONE; a4 *= alpha; end
+            av4 = _v16f32splat(a4)
+            a5 = _dgemm_a(Val(ATR), a, lda, i0 + 5, kk)
+            if !AONE; a5 *= alpha; end
+            av5 = _v16f32splat(a5)
+            a6 = _dgemm_a(Val(ATR), a, lda, i0 + 6, kk)
+            if !AONE; a6 *= alpha; end
+            av6 = _v16f32splat(a6)
+            a7 = _dgemm_a(Val(ATR), a, lda, i0 + 7, kk)
+            if !AONE; a7 *= alpha; end
+            av7 = _v16f32splat(a7)
+            a8 = _dgemm_a(Val(ATR), a, lda, i0 + 8, kk)
+            if !AONE; a8 *= alpha; end
+            av8 = _v16f32splat(a8)
+            a9 = _dgemm_a(Val(ATR), a, lda, i0 + 9, kk)
+            if !AONE; a9 *= alpha; end
+            av9 = _v16f32splat(a9)
+            a10 = _dgemm_a(Val(ATR), a, lda, i0 + 10, kk)
+            if !AONE; a10 *= alpha; end
+            av10 = _v16f32splat(a10)
+            a11 = _dgemm_a(Val(ATR), a, lda, i0 + 11, kk)
+            if !AONE; a11 *= alpha; end
+            av11 = _v16f32splat(a11)
+            c0_0 = _v16f32fmadd(av0, b0, c0_0)
+            c0_1 = _v16f32fmadd(av0, b1, c0_1)
+            c1_0 = _v16f32fmadd(av1, b0, c1_0)
+            c1_1 = _v16f32fmadd(av1, b1, c1_1)
+            c2_0 = _v16f32fmadd(av2, b0, c2_0)
+            c2_1 = _v16f32fmadd(av2, b1, c2_1)
+            c3_0 = _v16f32fmadd(av3, b0, c3_0)
+            c3_1 = _v16f32fmadd(av3, b1, c3_1)
+            c4_0 = _v16f32fmadd(av4, b0, c4_0)
+            c4_1 = _v16f32fmadd(av4, b1, c4_1)
+            c5_0 = _v16f32fmadd(av5, b0, c5_0)
+            c5_1 = _v16f32fmadd(av5, b1, c5_1)
+            c6_0 = _v16f32fmadd(av6, b0, c6_0)
+            c6_1 = _v16f32fmadd(av6, b1, c6_1)
+            c7_0 = _v16f32fmadd(av7, b0, c7_0)
+            c7_1 = _v16f32fmadd(av7, b1, c7_1)
+            c8_0 = _v16f32fmadd(av8, b0, c8_0)
+            c8_1 = _v16f32fmadd(av8, b1, c8_1)
+            c9_0 = _v16f32fmadd(av9, b0, c9_0)
+            c9_1 = _v16f32fmadd(av9, b1, c9_1)
+            c10_0 = _v16f32fmadd(av10, b0, c10_0)
+            c10_1 = _v16f32fmadd(av10, b1, c10_1)
+            c11_0 = _v16f32fmadd(av11, b0, c11_0)
+            c11_1 = _v16f32fmadd(av11, b1, c11_1)
+            kk += 1
+        end
+        cp = _padd(c, i0 * ldc)
+        _dgemm_store_zmm16!(_padd(cp, 0 * ldc + 0), c0_0, beta)
+        _dgemm_store_zmm16!(_padd(cp, 0 * ldc + 16), c0_1, beta)
+        _dgemm_store_zmm16!(_padd(cp, 1 * ldc + 0), c1_0, beta)
+        _dgemm_store_zmm16!(_padd(cp, 1 * ldc + 16), c1_1, beta)
+        _dgemm_store_zmm16!(_padd(cp, 2 * ldc + 0), c2_0, beta)
+        _dgemm_store_zmm16!(_padd(cp, 2 * ldc + 16), c2_1, beta)
+        _dgemm_store_zmm16!(_padd(cp, 3 * ldc + 0), c3_0, beta)
+        _dgemm_store_zmm16!(_padd(cp, 3 * ldc + 16), c3_1, beta)
+        _dgemm_store_zmm16!(_padd(cp, 4 * ldc + 0), c4_0, beta)
+        _dgemm_store_zmm16!(_padd(cp, 4 * ldc + 16), c4_1, beta)
+        _dgemm_store_zmm16!(_padd(cp, 5 * ldc + 0), c5_0, beta)
+        _dgemm_store_zmm16!(_padd(cp, 5 * ldc + 16), c5_1, beta)
+        _dgemm_store_zmm16!(_padd(cp, 6 * ldc + 0), c6_0, beta)
+        _dgemm_store_zmm16!(_padd(cp, 6 * ldc + 16), c6_1, beta)
+        _dgemm_store_zmm16!(_padd(cp, 7 * ldc + 0), c7_0, beta)
+        _dgemm_store_zmm16!(_padd(cp, 7 * ldc + 16), c7_1, beta)
+        _dgemm_store_zmm16!(_padd(cp, 8 * ldc + 0), c8_0, beta)
+        _dgemm_store_zmm16!(_padd(cp, 8 * ldc + 16), c8_1, beta)
+        _dgemm_store_zmm16!(_padd(cp, 9 * ldc + 0), c9_0, beta)
+        _dgemm_store_zmm16!(_padd(cp, 9 * ldc + 16), c9_1, beta)
+        _dgemm_store_zmm16!(_padd(cp, 10 * ldc + 0), c10_0, beta)
+        _dgemm_store_zmm16!(_padd(cp, 10 * ldc + 16), c10_1, beta)
+        _dgemm_store_zmm16!(_padd(cp, 11 * ldc + 0), c11_0, beta)
+        _dgemm_store_zmm16!(_padd(cp, 11 * ldc + 16), c11_1, beta)
+        i0 += 12
+    end
+    while i0 < m
+        z = _v16f32splat(0.0f0)
+        d0 = z
+        d1 = z
+        kk = 0
+        while kk < k
+            b0 = _v16f32load(_padd(b, kk * ldb + 0))
+            b1 = _v16f32load(_padd(b, kk * ldb + 16))
+            a0 = _dgemm_a(Val(ATR), a, lda, i0, kk)
+            if !AONE; a0 *= alpha; end
+            av = _v16f32splat(a0)
+            d0 = _v16f32fmadd(av, b0, d0)
+            d1 = _v16f32fmadd(av, b1, d1)
+            kk += 1
+        end
+        cp = _padd(c, i0 * ldc)
+        _dgemm_store_zmm16!(_padd(cp, 0), d0, beta)
+        _dgemm_store_zmm16!(_padd(cp, 16), d1, beta)
+        i0 += 1
+    end
+    return nothing
+end
+
+@noinline function _direct_bn_float32_avx512_v1!(c::Ptr{Float32}, ldc::Int, a::Ptr{Float32}, lda::Int,
+    b::Ptr{Float32}, ldb::Int, m::Int, k::Int, alpha::Float32, beta::Float32,
+    ::Val{ATR}, ::Val{AONE}) where {ATR,AONE}
+    VW = 16
+    i0 = 0
+    while i0 + 12 <= m
+        z = _v16f32splat(0.0f0)
+        c0_0 = z
+        c1_0 = z
+        c2_0 = z
+        c3_0 = z
+        c4_0 = z
+        c5_0 = z
+        c6_0 = z
+        c7_0 = z
+        c8_0 = z
+        c9_0 = z
+        c10_0 = z
+        c11_0 = z
+        kk = 0
+        while kk < k
+            b0 = _v16f32load(_padd(b, kk * ldb + 0))
+            a0 = _dgemm_a(Val(ATR), a, lda, i0 + 0, kk)
+            if !AONE; a0 *= alpha; end
+            av0 = _v16f32splat(a0)
+            a1 = _dgemm_a(Val(ATR), a, lda, i0 + 1, kk)
+            if !AONE; a1 *= alpha; end
+            av1 = _v16f32splat(a1)
+            a2 = _dgemm_a(Val(ATR), a, lda, i0 + 2, kk)
+            if !AONE; a2 *= alpha; end
+            av2 = _v16f32splat(a2)
+            a3 = _dgemm_a(Val(ATR), a, lda, i0 + 3, kk)
+            if !AONE; a3 *= alpha; end
+            av3 = _v16f32splat(a3)
+            a4 = _dgemm_a(Val(ATR), a, lda, i0 + 4, kk)
+            if !AONE; a4 *= alpha; end
+            av4 = _v16f32splat(a4)
+            a5 = _dgemm_a(Val(ATR), a, lda, i0 + 5, kk)
+            if !AONE; a5 *= alpha; end
+            av5 = _v16f32splat(a5)
+            a6 = _dgemm_a(Val(ATR), a, lda, i0 + 6, kk)
+            if !AONE; a6 *= alpha; end
+            av6 = _v16f32splat(a6)
+            a7 = _dgemm_a(Val(ATR), a, lda, i0 + 7, kk)
+            if !AONE; a7 *= alpha; end
+            av7 = _v16f32splat(a7)
+            a8 = _dgemm_a(Val(ATR), a, lda, i0 + 8, kk)
+            if !AONE; a8 *= alpha; end
+            av8 = _v16f32splat(a8)
+            a9 = _dgemm_a(Val(ATR), a, lda, i0 + 9, kk)
+            if !AONE; a9 *= alpha; end
+            av9 = _v16f32splat(a9)
+            a10 = _dgemm_a(Val(ATR), a, lda, i0 + 10, kk)
+            if !AONE; a10 *= alpha; end
+            av10 = _v16f32splat(a10)
+            a11 = _dgemm_a(Val(ATR), a, lda, i0 + 11, kk)
+            if !AONE; a11 *= alpha; end
+            av11 = _v16f32splat(a11)
+            c0_0 = _v16f32fmadd(av0, b0, c0_0)
+            c1_0 = _v16f32fmadd(av1, b0, c1_0)
+            c2_0 = _v16f32fmadd(av2, b0, c2_0)
+            c3_0 = _v16f32fmadd(av3, b0, c3_0)
+            c4_0 = _v16f32fmadd(av4, b0, c4_0)
+            c5_0 = _v16f32fmadd(av5, b0, c5_0)
+            c6_0 = _v16f32fmadd(av6, b0, c6_0)
+            c7_0 = _v16f32fmadd(av7, b0, c7_0)
+            c8_0 = _v16f32fmadd(av8, b0, c8_0)
+            c9_0 = _v16f32fmadd(av9, b0, c9_0)
+            c10_0 = _v16f32fmadd(av10, b0, c10_0)
+            c11_0 = _v16f32fmadd(av11, b0, c11_0)
+            kk += 1
+        end
+        cp = _padd(c, i0 * ldc)
+        _dgemm_store_zmm16!(_padd(cp, 0 * ldc + 0), c0_0, beta)
+        _dgemm_store_zmm16!(_padd(cp, 1 * ldc + 0), c1_0, beta)
+        _dgemm_store_zmm16!(_padd(cp, 2 * ldc + 0), c2_0, beta)
+        _dgemm_store_zmm16!(_padd(cp, 3 * ldc + 0), c3_0, beta)
+        _dgemm_store_zmm16!(_padd(cp, 4 * ldc + 0), c4_0, beta)
+        _dgemm_store_zmm16!(_padd(cp, 5 * ldc + 0), c5_0, beta)
+        _dgemm_store_zmm16!(_padd(cp, 6 * ldc + 0), c6_0, beta)
+        _dgemm_store_zmm16!(_padd(cp, 7 * ldc + 0), c7_0, beta)
+        _dgemm_store_zmm16!(_padd(cp, 8 * ldc + 0), c8_0, beta)
+        _dgemm_store_zmm16!(_padd(cp, 9 * ldc + 0), c9_0, beta)
+        _dgemm_store_zmm16!(_padd(cp, 10 * ldc + 0), c10_0, beta)
+        _dgemm_store_zmm16!(_padd(cp, 11 * ldc + 0), c11_0, beta)
+        i0 += 12
+    end
+    while i0 < m
+        z = _v16f32splat(0.0f0)
+        d0 = z
+        kk = 0
+        while kk < k
+            b0 = _v16f32load(_padd(b, kk * ldb + 0))
+            a0 = _dgemm_a(Val(ATR), a, lda, i0, kk)
+            if !AONE; a0 *= alpha; end
+            av = _v16f32splat(a0)
+            d0 = _v16f32fmadd(av, b0, d0)
+            kk += 1
+        end
+        cp = _padd(c, i0 * ldc)
+        _dgemm_store_zmm16!(_padd(cp, 0), d0, beta)
+        i0 += 1
+    end
+    return nothing
+end
+
+@noinline function _direct_bn_f64_avx512!(c::Ptr{Float64}, ldc::Int, a::Ptr{Float64}, lda::Int,
+    b::Ptr{Float64}, ldb::Int, m::Int, n::Int, k::Int, alpha::Float64, beta::Float64,
+    ::Val{ATR}, ::Val{AONE}) where {ATR,AONE}
+    j0 = 0
+    while j0 < n
+        rem = n - j0
+        cp = _padd(c, j0)
+        bp = _padd(b, j0)
+        if rem >= 24
+            _direct_bn_float64_avx512_v3!(cp, ldc, a, lda, bp, ldb, m, k, alpha, beta, Val(ATR), Val(AONE))
+            j0 += 24
+        elseif rem >= 16
+            _direct_bn_float64_avx512_v2!(cp, ldc, a, lda, bp, ldb, m, k, alpha, beta, Val(ATR), Val(AONE))
+            j0 += 16
+        elseif rem >= 8
+            _direct_bn_float64_avx512_v1!(cp, ldc, a, lda, bp, ldb, m, k, alpha, beta, Val(ATR), Val(AONE))
+            j0 += 8
+        else
+            _direct_bn_f64_scalar!(cp, ldc, a, lda, bp, ldb, m, k, rem, alpha, beta, Val(ATR), Val(AONE))
+            j0 = n
+        end
+    end
+    return nothing
+end
+
+@noinline function _direct_bn_f32_avx512!(c::Ptr{Float32}, ldc::Int, a::Ptr{Float32}, lda::Int,
+    b::Ptr{Float32}, ldb::Int, m::Int, n::Int, k::Int, alpha::Float32, beta::Float32,
+    ::Val{ATR}, ::Val{AONE}) where {ATR,AONE}
+    j0 = 0
+    while j0 < n
+        rem = n - j0
+        cp = _padd(c, j0)
+        bp = _padd(b, j0)
+        if rem >= 32
+            _direct_bn_float32_avx512_v2!(cp, ldc, a, lda, bp, ldb, m, k, alpha, beta, Val(ATR), Val(AONE))
+            j0 += 32
+        elseif rem >= 16
+            _direct_bn_float32_avx512_v1!(cp, ldc, a, lda, bp, ldb, m, k, alpha, beta, Val(ATR), Val(AONE))
+            j0 += 16
+        else
+            _direct_bn_f32_scalar!(cp, ldc, a, lda, bp, ldb, m, k, rem, alpha, beta, Val(ATR), Val(AONE))
+            j0 = n
+        end
+    end
+    return nothing
+end
+
 @noinline function _direct_bn_f64!(c::Ptr{Float64}, ldc::Int, a::Ptr{Float64}, lda::Int,
     b::Ptr{Float64}, ldb::Int, m::Int, n::Int, k::Int, alpha::Float64, beta::Float64,
     ::Val{ATR}, ::Val{AONE}) where {ATR,AONE}
@@ -12559,8 +13607,8 @@ end
 
 # Work threshold below which unpacked SIMD tiles beat packing. Float32 direct
 # tiles stay cache-resident through 512^3; Float64 ones only through 256^3.
-@inline _direct_work_limit(::Type{Float64}) = 1 << 24
-@inline _direct_work_limit(::Type{Float32}) = 1 << 27
+@inline _direct_work_limit(::Type{Float64}) = _HAS_AVX512[] ? (1 << 27) : (1 << 24)
+@inline _direct_work_limit(::Type{Float32}) = _HAS_AVX512[] ? (1 << 28) : (1 << 27)
 # Transposed-B staging capacity of the direct path: the B buffer of a
 # single-thread workspace (every workspace is at least this large).
 @inline _direct_btr_len(::Type{T}) where {T} = _b_need(T, 1)

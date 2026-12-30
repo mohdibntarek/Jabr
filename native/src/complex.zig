@@ -43,6 +43,8 @@ pub fn Complex(comptime Real: type) type {
         pub const conj = M.conj;
         pub const realPart = M.realPart;
         pub const imagPart = M.imagPart;
+        pub const absVal = M.absVal;
+        pub const realVal = M.realVal;
     } else struct {
         re: Real,
         im: Real,
@@ -62,6 +64,8 @@ pub fn Complex(comptime Real: type) type {
         pub const conj = M.conj;
         pub const realPart = M.realPart;
         pub const imagPart = M.imagPart;
+        pub const absVal = M.absVal;
+        pub const realVal = M.realVal;
     };
     comptime {
         if (@offsetOf(T, "re") != 0 or @offsetOf(T, "im") != @sizeOf(Real) or
@@ -139,6 +143,18 @@ fn Methods(comptime Self: type, comptime Real: type) type {
         }
         pub inline fn imagPart(a: Self) Real {
             return a.im;
+        }
+        /// Euclidean magnitude (scaled to avoid overflow/underflow).
+        pub inline fn absVal(a: Self) Real {
+            const ar = @abs(a.re);
+            const ai = @abs(a.im);
+            const m = @max(ar, ai);
+            if (m == 0) return 0;
+            const r = @min(ar, ai) / m;
+            return m * @sqrt(1 + r * r);
+        }
+        pub inline fn realVal(a: Self) Real {
+            return a.re;
         }
     };
 }

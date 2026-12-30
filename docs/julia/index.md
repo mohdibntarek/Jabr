@@ -79,13 +79,15 @@ julia --project=. -t4 examples/usage.jl
    conversions, structured views, and packed matrices.
 2. [Operations and LinearAlgebra](operations.md): understand `*`, `\`, `/`,
    in-place functions, and how `LinearAlgebra` wrappers are handled.
-3. [Explicit BLAS calls](sugar.md): call `gemm!`, `syrk!`, `trsm!`, and other
+3. [Dense factorizations](factorizations.md): Cholesky, LDLᵀ, LU, QR and LQ
+   factors, pivoting, solves, reconstruction and determinants.
+4. [Explicit BLAS calls](sugar.md): call `gemm!`, `syrk!`, `trsm!`, and other
    routines directly.
-4. [`Jabr.BLAS` reference](blas.md): use BLAS levels 1–3 with
+5. [`Jabr.BLAS` reference](blas.md): use BLAS levels 1–3 with
    `LinearAlgebra.BLAS`-compatible signatures.
-5. [Low-level kernels](low-level.md): work directly with
+6. [Low-level kernels](low-level.md): work directly with
    `Jabr.JuliaBlas3`, `Jabr.JuliaBlas12`, and flat buffers.
-6. [Full Julia example](examples.md): see every feature in one runnable file.
+7. [Full Julia example](examples.md): see every feature in one runnable file.
 
 ## Run the tests
 

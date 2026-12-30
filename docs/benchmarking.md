@@ -9,6 +9,7 @@ comparison:
 cd native && zig build bench -Doptimize=ReleaseFast && cd ..
 julia --startup-file=no --project=. benchmark/bench_blas3.jl --pin
 julia --startup-file=no --project=. benchmark/bench_blas3.jl --full --pin
+julia --startup-file=no --project=. benchmark/bench_dense_factorizations.jl --threads=1,4
 ```
 
 For an optional comparison against Intel MKL and BLIS, point `JABR_MKL_LIB`
@@ -78,6 +79,102 @@ idle machine; despite isolated workers, GC isolation, and alternating paired
 rounds, background Windows processes, CPU frequency, and thermal drift still
 affect absolute timings, so compare rows within one recorded snapshot and check
 the dispersion table for variance.
+
+
+
+## Dense factorization benchmark
+
+`benchmark/bench_dense_factorizations.jl` compares `Jabr.Julia` and `Jabr.Zig`
+dense factorizations against LAPACK (`LinearAlgebra`'s `cholesky`,
+`bunchkaufman`, `lu`, `qr`, `qr(A, ColumnNorm())` and `lq`) at one and multiple
+threads. Each candidate runs in its own worker process: the Julia worker uses
+`JULIA_NUM_THREADS=th`, the Zig worker sizes its workspace/thread argument to
+`th`, and the LAPACK worker uses `LinearAlgebra.BLAS.set_num_threads(th)`.
+Each row warms up once, disables GC during the timed repetitions and reports
+the minimum time. Pass `--threads=1,4,8`, `--sizes=...`, `--types=...`,
+`--reps=N` or `--full` as needed.
+
+Recorded snapshot (Linux, Intel Core i5-1135G7, Julia 1.12.6, Zig 0.17.0;
+`--threads=1,4 --types=Float64,Float32,ComplexF64,ComplexF32
+--sizes=128,256,512 --reps=2`). Geometric-mean time ratios over all
+four types and six kernels are **1.19x** (Julia) and **1.05x** (Zig) to
+LAPACK at 1 thread, and **1.14x** / **1.20x** at 4 threads. LAPACK
+(OpenBLAS) is used only as the benchmark reference, never by Jabr.
+
+| Type | Kernel | Size | Julia 1t ms | Zig 1t ms | LAPACK 1t ms | Julia 4t ms | Zig 4t ms | LAPACK 4t ms |
+| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Float64 | cholesky | 128 | 0.056 | 0.047 | 0.068 | 0.055 | 0.060 | 0.085 |
+| Float64 | cholesky | 256 | 0.296 | 0.272 | 0.318 | 0.302 | 0.334 | 0.221 |
+| Float64 | cholesky | 512 | 1.645 | 1.843 | 1.822 | 1.378 | 1.329 | 0.920 |
+| Float64 | ldlt | 128 | 0.205 | 0.130 | 0.082 | 0.121 | 0.376 | 0.087 |
+| Float64 | ldlt | 256 | 0.544 | 0.530 | 0.407 | 0.543 | 0.659 | 0.438 |
+| Float64 | ldlt | 512 | 2.508 | 2.557 | 2.140 | 2.514 | 2.662 | 2.148 |
+| Float64 | lu | 128 | 0.102 | 0.075 | 0.103 | 0.078 | 0.087 | 0.100 |
+| Float64 | lu | 256 | 0.440 | 0.421 | 0.517 | 0.391 | 0.557 | 0.463 |
+| Float64 | lu | 512 | 3.000 | 2.872 | 3.141 | 2.720 | 2.577 | 1.977 |
+| Float64 | qr | 128 | 0.176 | 0.188 | 0.215 | 0.180 | 0.170 | 0.240 |
+| Float64 | qr | 256 | 0.975 | 0.923 | 0.886 | 0.818 | 0.891 | 0.844 |
+| Float64 | qr | 512 | 6.437 | 7.176 | 5.224 | 4.379 | 6.258 | 3.326 |
+| Float64 | qr_pivot | 128 | 0.335 | 0.325 | 0.290 | 0.352 | 0.327 | 0.500 |
+| Float64 | qr_pivot | 256 | 1.777 | 1.773 | 1.420 | 1.841 | 1.958 | 1.704 |
+| Float64 | qr_pivot | 512 | 12.939 | 12.788 | 11.217 | 12.697 | 13.185 | 11.420 |
+| Float64 | lq | 128 | 0.177 | 0.190 | 0.249 | 0.180 | 0.171 | 0.462 |
+| Float64 | lq | 256 | 0.968 | 0.919 | 1.100 | 0.829 | 0.907 | 1.255 |
+| Float64 | lq | 512 | 6.917 | 7.277 | 6.982 | 4.453 | 6.203 | 5.454 |
+| Float32 | cholesky | 128 | 0.048 | 0.033 | 0.055 | 0.044 | 0.046 | 0.057 |
+| Float32 | cholesky | 256 | 0.255 | 0.162 | 0.239 | 0.166 | 0.206 | 0.223 |
+| Float32 | cholesky | 512 | 0.955 | 0.843 | 1.137 | 0.746 | 0.877 | 0.614 |
+| Float32 | ldlt | 128 | 0.103 | 0.097 | 0.066 | 0.092 | 0.099 | 0.065 |
+| Float32 | ldlt | 256 | 0.369 | 0.368 | 0.272 | 0.342 | 0.362 | 0.290 |
+| Float32 | ldlt | 512 | 1.590 | 1.578 | 1.356 | 1.416 | 1.771 | 1.474 |
+| Float32 | lu | 128 | 0.066 | 0.061 | 0.086 | 0.061 | 0.073 | 0.087 |
+| Float32 | lu | 256 | 0.281 | 0.288 | 0.372 | 0.273 | 0.387 | 0.363 |
+| Float32 | lu | 512 | 1.704 | 1.845 | 1.800 | 1.309 | 1.650 | 1.263 |
+| Float32 | qr | 128 | 0.222 | 0.195 | 0.176 | 0.208 | 0.195 | 0.202 |
+| Float32 | qr | 256 | 0.903 | 0.918 | 0.587 | 0.845 | 0.915 | 0.632 |
+| Float32 | qr | 512 | 4.697 | 5.118 | 3.018 | 4.400 | 4.544 | 2.293 |
+| Float32 | qr_pivot | 128 | 0.441 | 0.313 | 0.198 | 0.444 | 0.320 | 0.306 |
+| Float32 | qr_pivot | 256 | 1.737 | 1.371 | 0.846 | 1.822 | 1.378 | 1.037 |
+| Float32 | qr_pivot | 512 | 8.539 | 7.278 | 4.876 | 11.139 | 7.902 | 5.083 |
+| Float32 | lq | 128 | 0.201 | 0.200 | 0.167 | 0.214 | 0.211 | 0.273 |
+| Float32 | lq | 256 | 0.917 | 0.968 | 0.830 | 0.853 | 0.935 | 0.972 |
+| Float32 | lq | 512 | 4.747 | 5.083 | 4.561 | 4.475 | 4.694 | 3.796 |
+| ComplexF64 | cholesky | 128 | 0.167 | 0.108 | 0.112 | 0.179 | 0.129 | 0.093 |
+| ComplexF64 | cholesky | 256 | 1.206 | 0.643 | 0.632 | 0.618 | 0.577 | 0.361 |
+| ComplexF64 | cholesky | 512 | 5.563 | 4.384 | 4.736 | 2.540 | 3.326 | 1.744 |
+| ComplexF64 | ldlt | 128 | 0.365 | 0.260 | 0.205 | 0.455 | 0.267 | 0.232 |
+| ComplexF64 | ldlt | 256 | 1.597 | 1.164 | 1.012 | 1.458 | 1.223 | 1.098 |
+| ComplexF64 | ldlt | 512 | 8.167 | 6.177 | 5.572 | 6.411 | 5.610 | 4.694 |
+| ComplexF64 | lu | 128 | 0.287 | 0.189 | 0.207 | 0.264 | 0.252 | 0.234 |
+| ComplexF64 | lu | 256 | 1.402 | 1.261 | 1.227 | 0.959 | 1.190 | 0.897 |
+| ComplexF64 | lu | 512 | 9.211 | 8.181 | 8.128 | 4.696 | 6.114 | 3.560 |
+| ComplexF64 | qr | 128 | 0.640 | 0.607 | 0.567 | 0.555 | 0.623 | 0.552 |
+| ComplexF64 | qr | 256 | 3.206 | 3.297 | 2.798 | 2.262 | 3.111 | 1.983 |
+| ComplexF64 | qr | 512 | 21.427 | 20.094 | 17.375 | 13.708 | 15.618 | 9.191 |
+| ComplexF64 | qr_pivot | 128 | 0.689 | 0.651 | 0.599 | 0.675 | 0.659 | 0.701 |
+| ComplexF64 | qr_pivot | 256 | 3.990 | 3.619 | 3.582 | 3.978 | 3.799 | 2.987 |
+| ComplexF64 | qr_pivot | 512 | 30.539 | 27.569 | 27.630 | 26.581 | 26.285 | 13.480 |
+| ComplexF64 | lq | 128 | 0.634 | 0.618 | 0.502 | 0.561 | 0.621 | 0.927 |
+| ComplexF64 | lq | 256 | 3.287 | 3.513 | 3.131 | 2.452 | 3.116 | 3.171 |
+| ComplexF64 | lq | 512 | 21.484 | 20.401 | 19.981 | 12.474 | 13.187 | 13.648 |
+| ComplexF32 | cholesky | 128 | 0.112 | 0.078 | 0.081 | 0.117 | 0.147 | 0.072 |
+| ComplexF32 | cholesky | 256 | 0.578 | 0.411 | 0.413 | 0.428 | 0.530 | 0.258 |
+| ComplexF32 | cholesky | 512 | 2.969 | 2.421 | 2.467 | 1.672 | 2.240 | 1.100 |
+| ComplexF32 | ldlt | 128 | 0.298 | 0.176 | 0.163 | 0.306 | 0.194 | 0.179 |
+| ComplexF32 | ldlt | 256 | 1.284 | 0.758 | 0.649 | 1.218 | 0.757 | 0.796 |
+| ComplexF32 | ldlt | 512 | 5.837 | 3.761 | 3.598 | 5.179 | 3.672 | 3.484 |
+| ComplexF32 | lu | 128 | 0.145 | 0.131 | 0.146 | 0.154 | 0.210 | 0.175 |
+| ComplexF32 | lu | 256 | 0.789 | 0.722 | 0.768 | 0.615 | 0.796 | 0.601 |
+| ComplexF32 | lu | 512 | 4.863 | 4.612 | 4.694 | 3.170 | 3.702 | 2.469 |
+| ComplexF32 | qr | 128 | 0.473 | 0.441 | 0.434 | 0.444 | 0.433 | 0.473 |
+| ComplexF32 | qr | 256 | 2.049 | 2.318 | 1.804 | 1.840 | 2.227 | 1.537 |
+| ComplexF32 | qr | 512 | 11.646 | 12.378 | 10.210 | 8.690 | 10.651 | 6.422 |
+| ComplexF32 | qr_pivot | 128 | 0.830 | 0.564 | 0.577 | 0.901 | 0.558 | 0.548 |
+| ComplexF32 | qr_pivot | 256 | 3.798 | 2.695 | 2.746 | 3.945 | 2.702 | 2.670 |
+| ComplexF32 | qr_pivot | 512 | 21.876 | 16.506 | 16.729 | 21.556 | 16.896 | 11.359 |
+| ComplexF32 | lq | 128 | 0.455 | 0.442 | 0.395 | 0.451 | 0.435 | 0.607 |
+| ComplexF32 | lq | 256 | 2.111 | 2.218 | 2.192 | 1.942 | 2.232 | 2.100 |
+| ComplexF32 | lq | 512 | 11.796 | 12.567 | 13.686 | 8.930 | 11.130 | 8.741 |
 
 ## Recorded full snapshot
 

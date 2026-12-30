@@ -16,7 +16,7 @@ never clash with LinearAlgebra's):
 | `A * B`, `A * x` | product; the result has the family and layout of the first Jabr factor |
 | `Jabr.mul!(C, A, B, α=true, β=false)` | `C = α A B + β C` |
 | `Jabr.lmul!(A, B)`, `Jabr.rmul!(B, A)` | `B = A B`, `B = B A` in place |
-| `A \ B`, `Jabr.ldiv!(A, B)`, `Jabr.ldiv!(Y, A, B)` | triangular solve `A X = B` |
+| `A \ B`, `Jabr.ldiv!(A, B)`, `Jabr.ldiv!(Y, A, B)` | triangular solve (TRSM); general dense matrices solve by factorization |
 | `B / A`, `Jabr.rdiv!(B, A)` | triangular solve `X A = B` |
 | `gemmt!(C, A, B, α=true, β=false; uplo=:U)` | one triangle of `α A B + β C` (GEMMT) |
 | `rankupdate!(P, x[, y], α)` | packed rank-1/2 update |
@@ -47,9 +47,11 @@ The semantics follow LinearAlgebra:
 - **Element types**: mixed element types are promoted. A real triangular
   factor can divide a complex right-hand side, for example. In-place
   operations keep the destination's type.
-- **Solves**: `\`, `/`, `ldiv!` and `rdiv!` need a triangular factor. General
-  matrices throw `ArgumentError`, because factorizations (LU, Cholesky, ...)
-  are out of Jabr's BLAS-level scope.
+- **Solves**: triangular `\`, `/`, `ldiv!` and `rdiv!` use TRSM directly.
+  For dense square matrices, `\` and `ldiv!` factorize internally (pivoted
+  LDLᵀ for symmetric/Hermitian views, LU otherwise); `/` and `rdiv!` remain
+  triangular. Explicit factorization objects and their solves are documented
+  in [Dense factorizations](factorizations.md).
 
 The worker count is `Jabr.BLAS.get_num_threads()`, which defaults to 1; change
 it with `Jabr.BLAS.set_num_threads(n)`. The backend follows the output: a `Jabr.Zig` output runs the Zig kernels with
