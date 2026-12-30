@@ -1525,29 +1525,17 @@ end
         off = 2i
         res = _f_vload(Val(W), _fpadd(yp, off))
         xv = _f_vload(Val(W), _fpadd(x0p, off))
-        res = _f_vadd(
-            Val(W),
-            res,
-            _f_vfmadd(Val(W), ar0, xv, _f_vmul(Val(W), _f_vswap(Val(W), xv), cv0)),
-        )
+        res = _f_vfmadd(Val(W), ar0, xv, res)
+        res = _f_vfmadd(Val(W), cv0, _f_vswap(Val(W), xv), res)
         xv = _f_vload(Val(W), _fpadd(x1p, off))
-        res = _f_vadd(
-            Val(W),
-            res,
-            _f_vfmadd(Val(W), ar1, xv, _f_vmul(Val(W), _f_vswap(Val(W), xv), cv1)),
-        )
+        res = _f_vfmadd(Val(W), ar1, xv, res)
+        res = _f_vfmadd(Val(W), cv1, _f_vswap(Val(W), xv), res)
         xv = _f_vload(Val(W), _fpadd(x2p, off))
-        res = _f_vadd(
-            Val(W),
-            res,
-            _f_vfmadd(Val(W), ar2, xv, _f_vmul(Val(W), _f_vswap(Val(W), xv), cv2)),
-        )
+        res = _f_vfmadd(Val(W), ar2, xv, res)
+        res = _f_vfmadd(Val(W), cv2, _f_vswap(Val(W), xv), res)
         xv = _f_vload(Val(W), _fpadd(x3p, off))
-        res = _f_vadd(
-            Val(W),
-            res,
-            _f_vfmadd(Val(W), ar3, xv, _f_vmul(Val(W), _f_vswap(Val(W), xv), cv3)),
-        )
+        res = _f_vfmadd(Val(W), ar3, xv, res)
+        res = _f_vfmadd(Val(W), cv3, _f_vswap(Val(W), xv), res)
         _f_vstore!(Val(W), _fpadd(yp, off), res)
         i += C
     end
@@ -1660,29 +1648,21 @@ end
         xv = _f_vload(Val(W), _fpadd(xp, off))
         sw = _f_vswap(Val(W), xv)
         yv = _f_vload(Val(W), _fpadd(y0p, off))
-        _f_vstore!(
-            Val(W),
-            _fpadd(y0p, off),
-            _f_vadd(Val(W), yv, _f_vfmadd(Val(W), ar0, xv, _f_vmul(Val(W), sw, cv0))),
-        )
+        yv = _f_vfmadd(Val(W), ar0, xv, yv)
+        yv = _f_vfmadd(Val(W), cv0, sw, yv)
+        _f_vstore!(Val(W), _fpadd(y0p, off), yv)
         yv = _f_vload(Val(W), _fpadd(y1p, off))
-        _f_vstore!(
-            Val(W),
-            _fpadd(y1p, off),
-            _f_vadd(Val(W), yv, _f_vfmadd(Val(W), ar1, xv, _f_vmul(Val(W), sw, cv1))),
-        )
+        yv = _f_vfmadd(Val(W), ar1, xv, yv)
+        yv = _f_vfmadd(Val(W), cv1, sw, yv)
+        _f_vstore!(Val(W), _fpadd(y1p, off), yv)
         yv = _f_vload(Val(W), _fpadd(y2p, off))
-        _f_vstore!(
-            Val(W),
-            _fpadd(y2p, off),
-            _f_vadd(Val(W), yv, _f_vfmadd(Val(W), ar2, xv, _f_vmul(Val(W), sw, cv2))),
-        )
+        yv = _f_vfmadd(Val(W), ar2, xv, yv)
+        yv = _f_vfmadd(Val(W), cv2, sw, yv)
+        _f_vstore!(Val(W), _fpadd(y2p, off), yv)
         yv = _f_vload(Val(W), _fpadd(y3p, off))
-        _f_vstore!(
-            Val(W),
-            _fpadd(y3p, off),
-            _f_vadd(Val(W), yv, _f_vfmadd(Val(W), ar3, xv, _f_vmul(Val(W), sw, cv3))),
-        )
+        yv = _f_vfmadd(Val(W), ar3, xv, yv)
+        yv = _f_vfmadd(Val(W), cv3, sw, yv)
+        _f_vstore!(Val(W), _fpadd(y3p, off), yv)
         i += C
     end
     @inbounds while i < n
@@ -4010,7 +3990,8 @@ function _f_ldlt_bk_blocked_compact!(
     wmat = _factor_alloc_like(F, T, n, nb + 1)
     wp = pointer(wmat)
     ldw = wmat isa AbstractLayoutMatrix ? wmat.ld : stride(wmat, 2)
-    GC.@preserve F wmat ipiv begin
+    colbuf = Vector{T}(undef, n)
+    GC.@preserve F wmat ipiv colbuf begin
         k0 = 1
         while k0 <= n
             loc_info = Ref(0)
@@ -4095,23 +4076,32 @@ function _f_ldlt_bk_blocked_compact!(
                 step += 2
             end
         end
+        tp = pointer(colbuf)
         start_idx = 1
         for col in 1:n
             while start_idx <= ns && sws[start_idx] <= col
                 start_idx += 1
             end
             colp = _fpadd(p, (col - 1) * ld)
+            # Stage the column contiguously so the random row exchanges stay
+            # in L1 instead of missing on scattered cache lines of F.
+            @inbounds @simd for r in 0:(n - 1)
+                unsafe_store!(tp, unsafe_load(colp, r + 1), r + 1)
+            end
             for t in start_idx:ns
                 r1 = sw1[t]
                 r2 = sw2[t]
-                a = _fg(colp, r1 - 1)
-                _fs!(colp, r1 - 1, _fg(colp, r2 - 1))
-                _fs!(colp, r2 - 1, a)
+                a = _fg(tp, r1 - 1)
+                _fs!(tp, r1 - 1, _fg(tp, r2 - 1))
+                _fs!(tp, r2 - 1, a)
             end
             @inbounds @simd for r in 0:(col - 2)
-                unsafe_store!(colp, zero(T), r + 1)
+                unsafe_store!(tp, zero(T), r + 1)
             end
-            _fs!(colp, col - 1, one(T))
+            _fs!(tp, col - 1, one(T))
+            @inbounds @simd for r in 0:(n - 1)
+                unsafe_store!(colp, unsafe_load(tp, r + 1), r + 1)
+            end
         end
     end
     perm .= 1:n

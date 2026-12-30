@@ -334,9 +334,10 @@ end
 # ---------------------------------------------------------------------------
 
 @inline function _fits(buf, rows::Int, ld::Int, cols::Int)
-    need, o1 = Base.mul_with_overflow(rows - 1, ld)
-    need, o2 = Base.add_with_overflow(need, cols)
-    return !(o1 | o2) && length(buf) >= need
+    # Widened arithmetic avoids overflow without the duplicate multiply LLVM
+    # emitted for `mul_with_overflow` in this hot validation path.
+    need = UInt128(rows - 1) * UInt128(ld) + UInt128(cols)
+    return need <= UInt128(length(buf))
 end
 
 @inline function _trans_code(c::Char)
@@ -1022,6 +1023,23 @@ end
             end
         end
         jr += NRv
+    end
+    return nothing
+end
+
+# Negate a packed B panel in place. Used when alpha == -1 so the direct-A
+# kernel can run its unscaled (alpha == 1) path, which is bitwise identical:
+# (-a) * b == a * (-b) and FMA accumulates the same products in the same order.
+@inline function _negate_packed_panel!(::Type{T}, p::Ptr{T}, len::Int) where {T}
+    VW = _vw(T)
+    i = 0
+    while i + VW <= len
+        _vstore!(Val(VW), _padd(p, i), _vscale(-one(T), _vload(Val(VW), _padd(p, i))))
+        i += VW
+    end
+    while i < len
+        unsafe_store!(p, -unsafe_load(p, i + 1), i + 1)
+        i += 1
     end
     return nothing
 end
@@ -1772,15 +1790,18 @@ end
 
 @inline _as_realptr(::Type{R}, p::Ptr{S}) where {R,S} = reinterpret(Ptr{R}, p)
 
-@inline function _store_cplx_row!(
-    ::Type{T}, crow::Ptr{T}, re::NTuple, im::NTuple, col_off::Int
-) where {T}
-    for lane in eachindex(re)
-        p = _padd(crow, col_off + lane - 1)
-        old = unsafe_load(p)
-        unsafe_store!(p, T(real(old) + re[lane], imag(old) + im[lane]))
+@generated function _store_cplx_row!(
+    ::Type{T}, crow::Ptr{T}, re::NTuple{N,R}, im::NTuple{N,R}, col_off::Int
+) where {T,R,N}
+    ex = Expr[]
+    for lane in 1:N
+        push!(ex, quote
+            p = _padd(crow, col_off + $(lane - 1))
+            old = unsafe_load(p)
+            unsafe_store!(p, $T(real(old) + re[$lane], imag(old) + im[$lane]))
+        end)
     end
-    return nothing
+    return Expr(:block, ex..., :(return nothing))
 end
 
 # ---------------------------------------------------------------------------
@@ -3587,29 +3608,36 @@ end
     return nothing
 end
 
-@inline function _store_cplx_group_masked!(
+@generated function _store_cplx_group_masked!(
     ::Type{T},
     crow::Ptr{T},
-    re::NTuple,
-    im::NTuple,
+    re::NTuple{N,R},
+    im::NTuple{N,R},
     off::Int,
     cols::Int,
     gi::Int,
     col_base::Int,
     mode::Int,
-) where {T}
-    for lane in eachindex(re)
-        j = off + lane - 1
-        j < cols || continue
-        gj = col_base + j
-        if (mode == 1 && gi < gj) || (mode == 2 && gi > gj)
-            continue
-        end
-        p = _padd(crow, j)
-        old = unsafe_load(p)
-        unsafe_store!(p, T(real(old) + re[lane], imag(old) + im[lane]))
+) where {T,R,N}
+    ex = Expr[]
+    for lane in 1:N
+        joff = lane - 1
+        push!(
+            ex,
+            quote
+                j = off + $joff
+                if j < cols
+                    gj = col_base + j
+                    if !((mode == 1 && gi < gj) || (mode == 2 && gi > gj))
+                        p = _padd(crow, j)
+                        old = unsafe_load(p)
+                        unsafe_store!(p, $T(real(old) + re[$lane], imag(old) + im[$lane]))
+                    end
+                end
+            end,
+        )
     end
-    return nothing
+    return Expr(:block, ex..., :(return nothing))
 end
 
 @inline function _ukernel_cplx_partial_f64!(
@@ -3685,7 +3713,7 @@ end
     return nothing
 end
 
-@inline function _cplx_tile_kernel!(
+@inline function _cplx_tile_kernel_fast!(
     ::Type{T},
     ctx::_GemmCtx{T},
     ap::Ptr,
@@ -3707,7 +3735,7 @@ end
                 T, ap, bp, cptr, ctx.ldc, kcp, rows, cols, gi, gj, 0
             )
         end
-    elseif ctx.mode == 1
+    else
         if gi + rows > gj
             full = gi >= gj + cols - 1
             if full && rows == MRv && cols == NRv
@@ -3722,21 +3750,60 @@ end
                 )
             end
         end
-    else
-        if gi < gj + cols
-            full = gi + rows - 1 <= gj
-            if full && rows == MRv && cols == NRv
-                _ukernel_cplx_full!(T, ap, bp, cptr, ctx.ldc, kcp)
-            elseif full
-                _ukernel_cplx_partial_simd!(
-                    T, ap, bp, cptr, ctx.ldc, kcp, rows, cols, gi, gj, 0
-                )
-            else
-                _ukernel_cplx_partial_simd!(
-                    T, ap, bp, cptr, ctx.ldc, kcp, rows, cols, gi, gj, 2
-                )
-            end
+    end
+    return nothing
+end
+
+# The upper-triangle path is kept out of line: inlining a third copy of the
+# large complex kernel into the strip driver made LLVM spill heavily and cut
+# upper-triangle throughput by ~30%. As a standalone kernel it matches mode 1.
+@noinline function _cplx_tile_kernel_upper!(
+    ::Type{T},
+    ctx::_GemmCtx{T},
+    ap::Ptr,
+    bp::Ptr,
+    cptr::Ptr{T},
+    kcp::Int,
+    rows::Int,
+    cols::Int,
+    gi::Int,
+    gj::Int,
+) where {T}
+    MRv = _mr(T)
+    NRv = _nr(T)
+    if gi < gj + cols
+        full = gi + rows - 1 <= gj
+        if full && rows == MRv && cols == NRv
+            _ukernel_cplx_full!(T, ap, bp, cptr, ctx.ldc, kcp)
+        elseif full
+            _ukernel_cplx_partial_simd!(
+                T, ap, bp, cptr, ctx.ldc, kcp, rows, cols, gi, gj, 0
+            )
+        else
+            _ukernel_cplx_partial_simd!(
+                T, ap, bp, cptr, ctx.ldc, kcp, rows, cols, gi, gj, 2
+            )
         end
+    end
+    return nothing
+end
+
+@inline function _cplx_tile_kernel!(
+    ::Type{T},
+    ctx::_GemmCtx{T},
+    ap::Ptr,
+    bp::Ptr,
+    cptr::Ptr{T},
+    kcp::Int,
+    rows::Int,
+    cols::Int,
+    gi::Int,
+    gj::Int,
+) where {T}
+    if ctx.mode == 2
+        _cplx_tile_kernel_upper!(T, ctx, ap, bp, cptr, kcp, rows, cols, gi, gj)
+    else
+        _cplx_tile_kernel_fast!(T, ctx, ap, bp, cptr, kcp, rows, cols, gi, gj)
     end
     return nothing
 end
@@ -5688,11 +5755,10 @@ function _bpack_worker!(
     T === Float64 || T === Float32 || return nothing
     NRv = _nr(T)
     MRv = _mr(T)
-    KB = _kc_bpack(T)
     MCv = _mc_bpack(T, ctx.m)
     panels = cld(nj, NRv)
     RA = _bpack_row_unit(T)
-    # The B buffer holds at least KB * (NC_bpack + nw*NR) elements (_b_need).
+    # The B buffer holds at least KCB * (NC_bpack + nw*NR) elements (_b_need).
     ncg, nrg = _bpack_grid(nw, panels, cld(ctx.m, RA), _nc_bpack(T) ÷ NRv + nw)
     worker < ncg * nrg || return nothing
     cg = worker % ncg
@@ -5708,7 +5774,12 @@ function _bpack_worker!(
     r1 = min(ctx.m, div(rowtiles * (rg + 1), nrg) * RA)
     (c0 >= c1 || r0 >= r1) && return nothing
     bstride = cld(panels, ncg) * NRv
-    buf = _padd(ctx.bp, worker * KB * bstride)
+    # Each worker only stores `kc` rows of its packed panels, so workers can
+    # be spaced by the actual panel depth instead of the maximum KB. This also
+    # makes the per-worker TRSM update slots (sized in KCPT columns) fit.
+    buf = _padd(ctx.bp, worker * kc * bstride)
+    neg = ctx.alpha == -one(T)
+    alpha = neg ? one(T) : ctx.alpha
     GC.@preserve ctx begin
         jr = 0
         pidx = 0
@@ -5718,6 +5789,9 @@ function _bpack_worker!(
             _pack_b_general!(
                 T, bp, ctx.b, ctx.ldb, pc, kc, jc + c0 + jr, w, kc, ctx.btr, ctx.bcj
             )
+            if neg
+                _negate_packed_panel!(T, bp, kc * NRv)
+            end
             jr += w
             pidx += 1
         end
@@ -5742,7 +5816,7 @@ function _bpack_worker!(
                     mc,
                     w,
                     kc,
-                    ctx.alpha,
+                    alpha,
                     one(T),
                     Val(false),
                 )
@@ -5996,7 +6070,14 @@ function _gemm_update!(
             ap,
             bp,
         )
-        _gemm_packed_core!(ctx, nt, false)
+        if (T === Float64 || T === Float32) && !atr && !acj && k <= _kcp(T)
+            # Packed-B/direct-A updates avoid packing A. The guard keeps the
+            # packed panels within a per-worker KCPT×bcols slot and selects
+            # the same path for every thread partition (bitwise determinism).
+            _gemm_bpack_direct_a!(ctx, nt)
+        else
+            _gemm_packed_core!(ctx, nt, false)
+        end
         j += nj
     end
     return nothing
@@ -23962,7 +24043,7 @@ end
     # Panels match the widest direct tile (AVX-512: 24 f64 / 32 f32 columns)
     # so it is not split into narrower tiles; each panel needs only `w*k` of
     # scratch, within the caller's column range.
-    panel = _HAS_AVX512[] ? (T === Float64 ? 24 : 32) : max(_nr(T), 16)
+    panel = _HAS_AVX512[] ? (T === Float64 ? 24 : 32) : lcm(_nr(T), 8)
     S = sizeof(T)
     jj = 0
     while jj < n
@@ -24173,6 +24254,66 @@ end
 # matches Zig's `Direct.btr_len`.
 @inline _direct_btr_len(::Type{T}) where {T} = _b_need_packed(T, 1)
 
+@noinline function _gemm_core_zero_alpha!(
+    ::Type{T}, C::AbstractVector{T}, lci::Int, mi::Int, ni::Int, b::T
+) where {T}
+    GC.@preserve C begin
+        _scale_full!(T, pointer(C), lci, mi, ni, b)
+    end
+    return nothing
+end
+
+@noinline function _gemm_core_blocked!(
+    ws::Workspace{T},
+    C::AbstractVector{T},
+    lci::Int,
+    A::AbstractVector{T},
+    lai::Int,
+    atr::Bool,
+    acj::Bool,
+    B::AbstractVector{T},
+    lbi::Int,
+    btr::Bool,
+    bcj::Bool,
+    mi::Int,
+    ni::Int,
+    ki::Int,
+    a::T,
+    b::T,
+    nt::Int,
+) where {T}
+    GC.@preserve C A B ws begin
+        cptr = pointer(C)
+        _scale_full!(T, cptr, lci, mi, ni, b)
+        ctx = _GemmCtx{T}(
+            cptr,
+            lci,
+            pointer(A),
+            lai,
+            atr,
+            acj,
+            false,
+            false,
+            pointer(B),
+            lbi,
+            btr,
+            bcj,
+            false,
+            false,
+            mi,
+            ni,
+            ki,
+            a,
+            0,
+            false,
+            pointer(ws.a),
+            pointer(ws.b),
+        )
+        _gemm_packed_core!(ctx, nt)
+    end
+    return C
+end
+
 # Flag-based GEMM core shared by the flat-buffer and layout-matrix entry
 # points: C = alpha * op(A) * op(B) + beta * C with row-major storage and
 # independent transpose/conjugate flags per operand (so conjugation without
@@ -24201,26 +24342,26 @@ end
         _gemm_generic!(T, C, lci, A, lai, B, lbi, mi, ni, ki, a, b, atr, acj, btr, bcj, nt)
         return C
     end
-    GC.@preserve C A B ws begin
-        cptr = pointer(C)
-        if ki == 0 || iszero(a)
-            _scale_full!(T, cptr, lci, mi, ni, b)
-            return C
-        end
-        if _is_real_simd(T)
-            work = widemul(mi, ni) * ki
-            tlen = _direct_btr_len(T)
-            if work <= _direct_work_limit(T) && (!btr || ki <= tlen)
-                # A transposed B is staged in column blocks sized from the
-                # smallest possible workspace, so the path taken and every
-                # column's arithmetic are independent of the workspace's
-                # thread count (results stay bitwise identical).
-                bw = ni
-                if btr && widemul(ni, ki) > tlen
-                    bw = tlen ÷ ki
-                    nr2 = 2 * _vw(T)
-                    bw >= nr2 && (bw -= bw % nr2)
-                end
+    if ki == 0 || iszero(a)
+        _gemm_core_zero_alpha!(T, C, lci, mi, ni, b)
+        return C
+    end
+    if _is_real_simd(T)
+        work = widemul(mi, ni) * ki
+        tlen = _direct_btr_len(T)
+        if work <= _direct_work_limit(T) && (!btr || ki <= tlen)
+            # A transposed B is staged in column blocks sized from the
+            # smallest possible workspace, so the path taken and every
+            # column's arithmetic are independent of the workspace's thread
+            # count (results stay bitwise identical).
+            bw = ni
+            if btr && widemul(ni, ki) > tlen
+                bw = tlen ÷ ki
+                nr2 = 2 * _vw(T)
+                bw >= nr2 && (bw -= bw % nr2)
+            end
+            GC.@preserve C A B ws begin
+                cptr = pointer(C)
                 j0 = 0
                 while j0 < ni
                     w = min(bw, ni - j0)
@@ -24267,37 +24408,13 @@ end
                     end
                     j0 += w
                 end
-                return C
             end
+            return C
         end
-        _scale_full!(T, cptr, lci, mi, ni, b)
-        ctx = _GemmCtx{T}(
-            cptr,
-            lci,
-            pointer(A),
-            lai,
-            atr,
-            acj,
-            false,
-            false,
-            pointer(B),
-            lbi,
-            btr,
-            bcj,
-            false,
-            false,
-            mi,
-            ni,
-            ki,
-            a,
-            0,
-            false,
-            pointer(ws.a),
-            pointer(ws.b),
-        )
-        _gemm_packed_core!(ctx, nt)
     end
-    return C
+    return _gemm_core_blocked!(
+        ws, C, lci, A, lai, atr, acj, B, lbi, btr, bcj, mi, ni, ki, a, b, nt
+    )
 end
 
 @inline function gemm_nn!(
@@ -24321,6 +24438,35 @@ end
     a = T(alpha)
     b = T(beta)
     nt = _resolve_threads(ws, threads)
+    if _is_real_simd(T) &&
+        _use_packed(T, C, A, B) &&
+        nt == 1 &&
+        mi > 0 &&
+        ni > 0 &&
+        ki > 0 &&
+        !iszero(a) &&
+        mi <= 64 &&
+        ni <= 64 &&
+        ki <= 64
+        GC.@preserve C A B begin
+            _direct_gemm_bn!(
+                T,
+                pointer(C),
+                lci,
+                pointer(A),
+                lai,
+                pointer(B),
+                lbi,
+                mi,
+                ni,
+                ki,
+                a,
+                b,
+                Val(false),
+            )
+        end
+        return C
+    end
     return _gemm_core!(
         ws, C, lci, A, lai, false, false, B, lbi, false, false, mi, ni, ki, a, b, nt
     )
@@ -24347,6 +24493,36 @@ end
     a = T(alpha)
     b = T(beta)
     nt = _resolve_threads(ws, threads)
+    if _is_real_simd(T) &&
+        _use_packed(T, C, A, B) &&
+        nt == 1 &&
+        mi > 0 &&
+        ni > 0 &&
+        ki > 0 &&
+        !iszero(a) &&
+        mi <= 64 &&
+        ni <= 64 &&
+        ki <= 64
+        GC.@preserve C A B ws begin
+            _direct_gemm_nt!(
+                T,
+                pointer(C),
+                lci,
+                pointer(A),
+                lai,
+                pointer(B),
+                lbi,
+                mi,
+                ni,
+                ki,
+                a,
+                b,
+                false,
+                pointer(ws.b),
+            )
+        end
+        return C
+    end
     return _gemm_core!(
         ws, C, lci, A, lai, false, false, B, lbi, true, false, mi, ni, ki, a, b, nt
     )

@@ -1060,12 +1060,35 @@ pub fn lq(comptime T: type, ws: *jabr.Blas3(T).Workspace, allocator: std.mem.All
     const At = try mat.ColMajorMatrix(T).alloc(allocator, n, m);
     errdefer At.free(allocator);
     {
-        var i: usize = 0;
-        while (i < n) : (i += 1) {
+        const ldAt = At.ld;
+        if (ref.layout == .row_major) {
             var j: usize = 0;
             while (j < m) : (j += 1) {
-                const v = ref.ptr[if (ref.layout == .row_major) j * ref.ld + i else i * ref.ld + j];
-                At.set(i, j, ops.conj(v));
+                const src = ref.ptr + j * ref.ld;
+                const dst = At.data.ptr + j * ldAt;
+                var i: usize = 0;
+                while (i < n) : (i += 1) dst[i] = ops.conj(src[i]);
+            }
+        } else {
+            // Blocked conjugate transpose, 32x32 tiles keep both source and
+            // destination streams cache-resident.
+            const B: usize = 32;
+            var ib: usize = 0;
+            while (ib < n) : (ib += B) {
+                const ie = @min(ib + B, n);
+                var jb: usize = 0;
+                while (jb < m) : (jb += B) {
+                    const je = @min(jb + B, m);
+                    var j = jb;
+                    while (j < je) : (j += 1) {
+                        const src = ref.ptr + j + ib * ref.ld;
+                        const dst = At.data.ptr + j * ldAt;
+                        var i = ib;
+                        while (i < ie) : (i += 1) {
+                            dst[i] = ops.conj(src[(i - ib) * ref.ld]);
+                        }
+                    }
+                }
             }
         }
     }
