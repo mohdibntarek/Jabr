@@ -2,17 +2,25 @@
 
 [![CI](https://github.com/mohdibntarek/Jabr/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/mohdibntarek/Jabr/actions/workflows/ci.yml)
 [![Format Check](https://github.com/mohdibntarek/Jabr/actions/workflows/format-check.yml/badge.svg?branch=main)](https://github.com/mohdibntarek/Jabr/actions/workflows/format-check.yml)
-[![JET Report](https://github.com/mohdibntarek/Jabr/actions/workflows/JET.yml/badge.svg?branch=main)](https://github.com/mohdibntarek/Jabr/actions/workflows/JET.yml)
 [![Docs](https://img.shields.io/badge/docs-online-blue)](https://mohdibntarek.github.io/Jabr/)
+
+---
+
+[![Julia 1.12+](https://img.shields.io/badge/Julia-1.12%2B-9558B2?logo=julia&logoColor=white)](docs/julia/index.md)
 [![Aqua QA](https://raw.githubusercontent.com/JuliaTesting/Aqua.jl/master/badge.svg)](https://github.com/JuliaTesting/Aqua.jl)
 [![Code Style: Blue](https://img.shields.io/badge/code%20style-Blue-4473c9.svg)](https://github.com/invenia/BlueStyle)
 [![JET](https://img.shields.io/badge/%F0%9F%9B%A9%EF%B8%8F_tested_with-JET.jl-233f9a)](https://github.com/aviatesk/JET.jl)
-[![Julia 1.12+](https://img.shields.io/badge/Julia-1.12%2B-9558B2?logo=julia&logoColor=white)](docs/julia/index.md)
+
 [![Zig 0.17+](https://img.shields.io/badge/Zig-0.17%2B-F7A41D?logo=zig&logoColor=white)](docs/zig/index.md)
+
 [![Python 3.9+](https://img.shields.io/badge/Python-3.9%2B-3776AB?logo=python&logoColor=white)](docs/python/index.md)
+
 [![TypeScript / JavaScript](https://img.shields.io/badge/TypeScript%20%2F%20JavaScript-3178C6?logo=typescript&logoColor=white)](docs/typescript/index.md)
+
 [![Go 1.22+](https://img.shields.io/badge/Go-1.22%2B-00ADD8?logo=go&logoColor=white)](docs/go.md)
+
 [![Rust 1.70+](https://img.shields.io/badge/Rust-1.70%2B-000000?logo=rust&logoColor=white)](docs/rust.md)
+
 [![C++17](https://img.shields.io/badge/C%2B%2B-17-00599C?logo=cplusplus&logoColor=white)](docs/cpp.md)
 
 **Jabr** is a self-contained matrix algebra library for Julia and Zig, with
