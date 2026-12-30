@@ -825,8 +825,12 @@ const RAIL_JS = raw"""<script>
 (function() {
   const rail = document.querySelector("details.rail");
   if (!rail) return;
-  if (matchMedia("(max-width: 67.375em)").matches) rail.open = false;
-  const close = () => { rail.open = false; };
+  const mobile = matchMedia("(max-width: 67.375em)");
+  if (mobile.matches) rail.open = false;
+  // Only collapse the rail on narrow screens, where it is a floating menu.
+  // On desktop it is the always-visible sidebar; clicks in the article or TOC
+  // must not set details.open=false (which hides the sidebar entirely).
+  const close = () => { if (mobile.matches) rail.open = false; };
   document.addEventListener("click", (event) => {
     if (rail.open && !rail.contains(event.target)) close();
   });
@@ -834,6 +838,9 @@ const RAIL_JS = raw"""<script>
     if (event.key === "Escape" && rail.open) { close(); rail.querySelector("summary")?.focus(); }
   });
   rail.querySelectorAll(".rail-panel a").forEach((link) => link.addEventListener("click", close));
+  const sync = () => { rail.open = !mobile.matches; };
+  if (mobile.addEventListener) mobile.addEventListener("change", sync);
+  else if (mobile.addListener) mobile.addListener(sync);
 })();
 </script>"""
 
