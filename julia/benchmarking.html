@@ -468,15 +468,18 @@ hr { border:0; border-top:1px solid var(--rule); margin:2.5rem 0; }
     }
     chart.append(axis);
 
-    // heatmap: library × kernel family, geometric mean over variants, sizes (and types)
-    heatTitle.textContent = 'Per kernel family (variants combined; geometric mean over sizes' + (ti < 0 ? ' and types' : '') + ')';
+    // heatmap: library × selected kernel family (or all families), geometric mean over variants, sizes (and types)
+    const heatGroups = selectedGroup ? [selectedGroup] : groups;
+    heatTitle.textContent = selectedGroup
+      ? `${groupname(selectedGroup.id)} by library (geometric mean over variants and sizes' + (ti < 0 ? ' and types' : '') + ')`
+      : 'Per kernel family (variants combined; geometric mean over sizes' + (ti < 0 ? ' and types' : '') + ')';
     const table = el('table', { class: 'bw-heat' });
-    table.append(el('thead', {}, el('tr', {}, el('th', {}, ''), ...groups.map((g) => el('th', { scope: 'col' }, groupname(g.id))))));
+    table.append(el('thead', {}, el('tr', {}, el('th', {}, ''), ...heatGroups.map((g) => el('th', { scope: 'col' }, groupname(g.id))))));
     const tb = el('tbody');
     for (const d of ranked) {
       const tr = el('tr', {}, el('th', { scope: 'row', class: D.subjects.includes(d.lib) ? 'bw-subject' : '' },
         el('span', { class: 'bw-swatch', style: `background:${color(d.lib)}` }), label(d.lib)));
-      for (const g of groups) {
+      for (const g of heatGroups) {
         const rs = d.rs.filter((r) => g.ops.includes(r[3]));
         if (!rs.length) { tr.append(el('td', { class: 'bw-na' }, '–')); continue; }
         const gm = geomean(rs.map((r) => r[5]));
