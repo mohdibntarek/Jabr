@@ -1550,64 +1550,26 @@ end
         i3 = unsafe_load(x3p, 2i + 2)
         yr = unsafe_load(yp, 2i + 1)
         yi = unsafe_load(yp, 2i + 2)
-        unsafe_store!(
-            yp,
-            muladd(
-                real(a0),
-                r0,
-                muladd(
-                    -imag(a0),
-                    i0,
-                    muladd(
-                        real(a1),
-                        r1,
-                        muladd(
-                            -imag(a1),
-                            i1,
-                            muladd(
-                                real(a2),
-                                r2,
-                                muladd(
-                                    -imag(a2),
-                                    i2,
-                                    muladd(real(a3), r3, muladd(-imag(a3), i3, yr)),
-                                ),
-                            ),
-                        ),
-                    ),
-                ),
-            ),
-            2i + 1,
-        )
-        unsafe_store!(
-            yp,
-            muladd(
-                real(a0),
-                i0,
-                muladd(
-                    imag(a0),
-                    r0,
-                    muladd(
-                        real(a1),
-                        i1,
-                        muladd(
-                            imag(a1),
-                            r1,
-                            muladd(
-                                real(a2),
-                                i2,
-                                muladd(
-                                    imag(a2),
-                                    r2,
-                                    muladd(real(a3), i3, muladd(imag(a3), r3, yi)),
-                                ),
-                            ),
-                        ),
-                    ),
-                ),
-            ),
-            2i + 2,
-        )
+        # Same operation order as the vector body (real term, then cross
+        # term, source by source) so tail elements round like body elements.
+        yr = fma(real(a0), r0, yr)
+        yr = fma(-imag(a0), i0, yr)
+        yr = fma(real(a1), r1, yr)
+        yr = fma(-imag(a1), i1, yr)
+        yr = fma(real(a2), r2, yr)
+        yr = fma(-imag(a2), i2, yr)
+        yr = fma(real(a3), r3, yr)
+        yr = fma(-imag(a3), i3, yr)
+        yi = fma(real(a0), i0, yi)
+        yi = fma(imag(a0), r0, yi)
+        yi = fma(real(a1), i1, yi)
+        yi = fma(imag(a1), r1, yi)
+        yi = fma(real(a2), i2, yi)
+        yi = fma(imag(a2), r2, yi)
+        yi = fma(real(a3), i3, yi)
+        yi = fma(imag(a3), r3, yi)
+        unsafe_store!(yp, yr, 2i + 1)
+        unsafe_store!(yp, yi, 2i + 2)
         i += 1
     end
     return nothing
@@ -1671,8 +1633,9 @@ end
         for (yp, a) in ((y0p, a0), (y1p, a1), (y2p, a2), (y3p, a3))
             yr = unsafe_load(yp, 2i + 1)
             yi = unsafe_load(yp, 2i + 2)
-            unsafe_store!(yp, muladd(real(a), xr, muladd(-imag(a), xi, yr)), 2i + 1)
-            unsafe_store!(yp, muladd(real(a), xi, muladd(imag(a), xr, yi)), 2i + 2)
+            # Vector-body order: real term, then cross term.
+            unsafe_store!(yp, fma(-imag(a), xi, fma(real(a), xr, yr)), 2i + 1)
+            unsafe_store!(yp, fma(imag(a), xr, fma(real(a), xi, yi)), 2i + 2)
         end
         i += 1
     end

@@ -423,8 +423,10 @@ pub fn Blas3(comptime Real: type) type {
         /// Smallest problem worth threading.
         pub const MIN_PANEL: usize = cfg.min_panel;
         /// Triangular-solve multiply-adds needed to amortize a pool wakeup.
-        /// Matches the Julia backend's type-dependent wake threshold so
-        /// factorization recursion leaves its small diagonal solves serial.
+        /// For f32/f64/ComplexF32/ComplexF64 this matches the Julia backend's
+        /// type-dependent wake threshold so factorization recursion leaves
+        /// its small diagonal solves serial; other element types use a
+        /// conservative Zig-only default.
         const TRSM_WAKE_WORK: usize = if (Real == f64)
             350_000
         else if (Real == f32)
@@ -1003,6 +1005,8 @@ pub fn Blas3(comptime Real: type) type {
                 beta: Real,
             ) void {
                 if (btr) {
+                    // Julia's `_direct_gemm_nt!` uses `lcm(_nr, 8)` (24/32 on AVX-512),
+                    // so the backends may tile transposed B differently.
                     const panel = @max(nr, 16);
                     var jj: usize = 0;
                     while (jj < n) {
