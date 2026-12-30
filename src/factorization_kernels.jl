@@ -2681,9 +2681,14 @@ function _f_swap_cols!(p::Ptr{T}, ld::Int, m::Int, c1::Int, c2::Int) where {T}
     b = _fpadd(p, (c2 - 1) * ld)
     if T === Float64 || T === Float32
         _f_swap_real_cols!(a, b, m)
-    elseif T === ComplexF64 || T === ComplexF32
-        R = T === ComplexF64 ? Float64 : Float32
-        _f_swap_real_cols!(reinterpret(Ptr{R}, a), reinterpret(Ptr{R}, b), 2 * m)
+    elseif T === ComplexF64
+        _f_swap_real_cols!(
+            reinterpret(Ptr{Float64}, a), reinterpret(Ptr{Float64}, b), 2 * m
+        )
+    elseif T === ComplexF32
+        _f_swap_real_cols!(
+            reinterpret(Ptr{Float32}, a), reinterpret(Ptr{Float32}, b), 2 * m
+        )
     else
         @inbounds for i in 0:(m - 1)
             ta = unsafe_load(a, i + 1)
@@ -3273,6 +3278,7 @@ function _f_ldasyf_lower!(
     while k < nsub && !(k >= nb - 1 && nb < nsub)
         # column k of W = updated column k of the Schur complement
         wcolk = _fpadd(w, k * ldw)
+        wcol1 = _fpadd(w, (k + 1) * ldw)
         acolk = _fpadd(asub, k * ld)
         vdiag = unsafe_load(acolk, k + 1)
         if herm
@@ -3313,7 +3319,6 @@ function _f_ldasyf_lower!(
         elseif (!iszero(absakk) && absakk >= alpha * colmax) || imax == k
             kp = k
         else
-            wcol1 = _fpadd(w, (k + 1) * ldw)
             # copy column imax into W(:, k+1)
             for i in k:(imax - 1)
                 # A(imax, i) is a lower entry (row imax > col i)

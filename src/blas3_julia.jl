@@ -786,6 +786,7 @@ end
         rows = min(MRv, mc - ir)
         base = (div(ir, MRv)) * MRv * kcp
         full = vec_reflect && rows == MRv
+        kfull = 0
         if full
             if !upper
                 kfull = min(kc, max(0, (ic + ir + MRv - 1) - pc + 1))
@@ -3826,6 +3827,7 @@ end
             rows = min(MRv, mc - ir)
             panel = _padd(apR, ((div(ir, MRv)) * MRv * kcp) * 2)
             full_panel = rows == MRv
+            kfull = 0
             if full_panel
                 if !UPPER
                     kfull = min(kc, max(0, (ic + ir + MRv - 1) - pc + 1))
@@ -24066,31 +24068,33 @@ function _direct_gemm_threaded!(
         bb = btr ? tmp : b
         lb = btr ? n : ldb
         rt = cld(m, 4)
-        _run_parallel_workers(
-            nw,
-            t -> begin
-                r0 = div(rt * t, nw) * 4
-                r1 = min(m, div(rt * (t + 1), nw) * 4)
-                if r0 < r1
-                    ap = atr ? _padd(a, r0) : _padd(a, r0 * lda)
-                    _direct_gemm_bn!(
-                        T,
-                        _padd(c, r0 * ldc),
-                        ldc,
-                        ap,
-                        lda,
-                        bb,
-                        lb,
-                        r1 - r0,
-                        n,
-                        k,
-                        alpha,
-                        beta,
-                        Val(atr),
-                    )
-                end
-            end,
-        )
+        let nw = nw
+            _run_parallel_workers(
+                nw,
+                t -> begin
+                    r0 = div(rt * t, nw) * 4
+                    r1 = min(m, div(rt * (t + 1), nw) * 4)
+                    if r0 < r1
+                        ap = atr ? _padd(a, r0) : _padd(a, r0 * lda)
+                        _direct_gemm_bn!(
+                            T,
+                            _padd(c, r0 * ldc),
+                            ldc,
+                            ap,
+                            lda,
+                            bb,
+                            lb,
+                            r1 - r0,
+                            n,
+                            k,
+                            alpha,
+                            beta,
+                            Val(atr),
+                        )
+                    end
+                end,
+            )
+        end
         return true
     end
     tiles >= 2 || return false
@@ -24099,54 +24103,56 @@ function _direct_gemm_threaded!(
     # Transposed-B scratch: worker columns c0:c1 use the disjoint region
     # `tmp[c0*k .. c1*k)`, so the total is `n*k` for every worker count.
     btr && (widemul(n, k) <= tmp_len || return false)
-    _run_parallel_workers(
-        nw,
-        t -> begin
-            t0 = div(tiles * t, nw)
-            t1 = div(tiles * (t + 1), nw)
-            c0 = t0 * NR2
-            c1 = min(n, t1 * NR2)
-            if c0 < c1
-                nc = c1 - c0
-                cp = _padd(c, c0)
-                if btr
-                    bp = _padd(tmp, c0 * k)
-                    _direct_gemm_nt!(
-                        T,
-                        cp,
-                        ldc,
-                        a,
-                        lda,
-                        _padd(b, c0 * ldb),
-                        ldb,
-                        m,
-                        nc,
-                        k,
-                        alpha,
-                        beta,
-                        atr,
-                        bp,
-                    )
-                else
-                    _direct_gemm_bn!(
-                        T,
-                        cp,
-                        ldc,
-                        a,
-                        lda,
-                        _padd(b, c0),
-                        ldb,
-                        m,
-                        nc,
-                        k,
-                        alpha,
-                        beta,
-                        Val(atr),
-                    )
+    let nw = nw
+        _run_parallel_workers(
+            nw,
+            t -> begin
+                t0 = div(tiles * t, nw)
+                t1 = div(tiles * (t + 1), nw)
+                c0 = t0 * NR2
+                c1 = min(n, t1 * NR2)
+                if c0 < c1
+                    nc = c1 - c0
+                    cp = _padd(c, c0)
+                    if btr
+                        bp = _padd(tmp, c0 * k)
+                        _direct_gemm_nt!(
+                            T,
+                            cp,
+                            ldc,
+                            a,
+                            lda,
+                            _padd(b, c0 * ldb),
+                            ldb,
+                            m,
+                            nc,
+                            k,
+                            alpha,
+                            beta,
+                            atr,
+                            bp,
+                        )
+                    else
+                        _direct_gemm_bn!(
+                            T,
+                            cp,
+                            ldc,
+                            a,
+                            lda,
+                            _padd(b, c0),
+                            ldb,
+                            m,
+                            nc,
+                            k,
+                            alpha,
+                            beta,
+                            Val(atr),
+                        )
+                    end
                 end
-            end
-        end,
-    )
+            end,
+        )
+    end
     return true
 end
 

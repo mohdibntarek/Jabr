@@ -54,7 +54,7 @@ jobs:
           version: ${{ env.JULIA_VERSION }}
 
       - name: Install JuliaFormatter
-        run: julia --startup-file=no -e 'import Pkg; Pkg.add(PackageSpec(name="JuliaFormatter", version=ENV["JULIAFORMATTER_VERSION"]))'
+        run: julia --startup-file=no -e 'using Pkg; Pkg.add(Pkg.PackageSpec(name="JuliaFormatter", version=ENV["JULIAFORMATTER_VERSION"]))'
 
       - name: Check Julia formatting
         id: check

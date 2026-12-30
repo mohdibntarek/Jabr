@@ -421,6 +421,8 @@ Base.abs(z::Complex{F}) where {F<:_ExtFloat} = hypot(real(z), imag(z))
 
 @inline _cmp(a::F, b::F) where {F<:_ExtFloat} =
     ccall(_fp(F, Val(:cmp)), Cint, (Ref{F}, Ref{F}), a, b)
+@inline _cmp(a::Float80, b::Float128) = _cmp(Float128(a), b)
+@inline _cmp(a::Float128, b::Float80) = _cmp(a, Float128(b))
 Base.:(==)(a::F, b::F) where {F<:_ExtFloat} = _cmp(a, b) == 0
 Base.:<(a::F, b::F) where {F<:_ExtFloat} = _cmp(a, b) == -1
 Base.:<=(a::F, b::F) where {F<:_ExtFloat} = (c=_cmp(a, b); c == -1 || c == 0)

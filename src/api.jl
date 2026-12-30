@@ -332,6 +332,11 @@ end
         throw(ArgumentError("trans must be 'N', 'T', or 'C'"))
     end
 end
+@inline function _zeros_matrix(::Type{T}, m, n) where {T}
+    C = Matrix{T}(undef, m, n)
+    fill!(C, zero(T))
+    return C
+end
 @inline _uplo_char(u::Symbol) = u === :U ? 'U' : 'L'
 @inline _side_char(s::Symbol) = s === :L ? 'L' : 'R'
 @inline _swap_uplo(u::Symbol) = u === :L ? :U : :L
@@ -1385,7 +1390,7 @@ function gemm(
     T = promote_type(eltype(A), eltype(B))
     A2 = eltype(A) === T ? A : Matrix{T}(A)
     B2 = eltype(B) === T ? B : Matrix{T}(B)
-    C = zeros(T, size(A, 1), size(B, 2))
+    C = _zeros_matrix(T, size(A, 1), size(B, 2))
     _gemm_impl!(C, A2, B2, alpha, zero(T), threads, ws)
     return C
 end
@@ -1399,7 +1404,7 @@ function gemm(
     T = promote_type(eltype(A), eltype(B))
     A2 = eltype(A) === T ? A : Matrix{T}(A)
     B2 = eltype(B) === T ? B : Matrix{T}(B)
-    C = zeros(T, size(A, 1), size(B, 2))
+    C = _zeros_matrix(T, size(A, 1), size(B, 2))
     _gemm_impl!(C, A2, B2, alpha, zero(T), threads, ws)
     return C
 end
@@ -1700,7 +1705,7 @@ function syrk(
     u = _parse_uplo(uplo)
     tr = _parse_trans(trans)
     n = tr == 'N' ? size(A, 1) : size(A, 2)
-    C = zeros(T, n, n)
+    C = _zeros_matrix(T, n, n)
     syrk!(C, A, T(alpha), zero(T); uplo=u, trans=tr, threads=threads, ws=ws)
     _mirror_tri!(C, u, false)
     return C
@@ -1718,7 +1723,7 @@ function herk(
     trc = _parse_trans(trans)
     tr = trc == 'N' ? 'N' : 'C'
     n = tr == 'N' ? size(A, 1) : size(A, 2)
-    C = zeros(T, n, n)
+    C = _zeros_matrix(T, n, n)
     herk!(
         C,
         A,
@@ -1745,7 +1750,7 @@ function syr2k(
     u = _parse_uplo(uplo)
     tr = _parse_trans(trans)
     n = tr == 'N' ? size(A, 1) : size(A, 2)
-    C = zeros(T, n, n)
+    C = _zeros_matrix(T, n, n)
     syr2k!(C, A, B, T(alpha), zero(T); uplo=u, trans=tr, threads=threads, ws=ws)
     _mirror_tri!(C, u, false)
     return C
@@ -1764,7 +1769,7 @@ function her2k(
     trc = _parse_trans(trans)
     tr = trc == 'N' ? 'N' : 'C'
     n = tr == 'N' ? size(A, 1) : size(A, 2)
-    C = zeros(T, n, n)
+    C = _zeros_matrix(T, n, n)
     her2k!(C, A, B, T(alpha), zero(real(T)); uplo=u, trans=trans, threads=threads, ws=ws)
     _mirror_tri!(C, u, true)
     return C
@@ -1781,7 +1786,7 @@ function symm(
     T = promote_type(eltype(A), eltype(B))
     A2 = eltype(A) === T ? A : Matrix{T}(A)
     B2 = eltype(B) === T ? B : Matrix{T}(B)
-    C = zeros(T, size(B, 1), size(B, 2))
+    C = _zeros_matrix(T, size(B, 1), size(B, 2))
     symm!(C, A2, B2, T(alpha), zero(T); side=side, uplo=uplo, threads=threads, ws=ws)
     return C
 end
@@ -1797,7 +1802,7 @@ function hemm(
     T = promote_type(eltype(A), eltype(B))
     A2 = eltype(A) === T ? A : Matrix{T}(A)
     B2 = eltype(B) === T ? B : Matrix{T}(B)
-    C = zeros(T, size(B, 1), size(B, 2))
+    C = _zeros_matrix(T, size(B, 1), size(B, 2))
     hemm!(C, A2, B2, T(alpha), zero(T); side=side, uplo=uplo, threads=threads, ws=ws)
     return C
 end

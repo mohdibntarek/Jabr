@@ -1955,7 +1955,7 @@ const _ZIG_FACTOR_LOCK = ReentrantLock()
     end
 end
 
-@inline function _factor_status!(st::Cint, what::String, info::Csize_t=0)
+@inline function _factor_status!(st::Cint, what::String, info::Csize_t=Csize_t(0))
     st == 0 && return Int(info)
     st == 1 && throw(OutOfMemoryError())
     st == 2 && throw(DimensionMismatch("Zig $what: dimension mismatch"))
@@ -2181,9 +2181,10 @@ function cholesky(
         )
     F = _dense_factor_alloc_like(A, T, n, n)
     if _is_zig_dense(A)
+        Fz = F::Zig.ColMajorMatrix{T}
         w = _dense_factor_workspace(A, T, ws, threads)
-        info = _zig_cholesky_factor!(F, P, upper, herm, check, w, threads)
-        return CholeskyFactor(F, info)
+        info = _zig_cholesky_factor!(Fz, P, upper, herm, check, w, threads)
+        return CholeskyFactor(Fz, info)
     else
         w = _dense_factor_workspace(A, T, ws, threads)
         _copy_lower_sym!(F, P, upper, herm)
@@ -2262,11 +2263,14 @@ function ldlt(
     p = collect(1:n)
     block2 = Vector{Bool}(falses(n))
     if _is_zig_dense(A)
-        D = _dense_factor_alloc_like(A, T, n, n)
+        Lz = L::Zig.ColMajorMatrix{T}
+        Dz = _dense_factor_alloc_like(A, T, n, n)::Zig.ColMajorMatrix{T}
         w = _dense_factor_workspace(A, T, ws, threads)
-        info = _zig_ldlt_factor!(L, D, P, p, block2, upper, herm, pivot, check, w, threads)
-        _ldlt_compact_from_dense!(Ddiag, Dsub, D, block2)
-        return LDLTFactor(L, Ddiag, Dsub, p, block2, info, :L, herm)
+        info = _zig_ldlt_factor!(
+            Lz, Dz, P, p, block2, upper, herm, pivot, check, w, threads
+        )
+        _ldlt_compact_from_dense!(Ddiag, Dsub, Dz, block2)
+        return LDLTFactor(Lz, Ddiag, Dsub, p, block2, info, :L, herm)
     else
         w = _dense_factor_workspace(A, T, ws, threads)
         if pivot
@@ -2346,9 +2350,10 @@ function lu(
     p = collect(1:m)
     ipiv = zeros(Int, k)
     if _is_zig_dense(A)
+        Fz = F::Zig.ColMajorMatrix{T}
         w = _dense_factor_workspace(A, T, ws, threads)
-        info = _zig_lu_factor!(F, A, p, ipiv, check, w, threads)
-        return LUFactor(F, p, ipiv, m, n, info)
+        info = _zig_lu_factor!(Fz, A, p, ipiv, check, w, threads)
+        return LUFactor(Fz, p, ipiv, m, n, info)
     else
         _copy_matrix!(F, A)
         w = _dense_factor_workspace(A, T, ws, threads)
@@ -2393,9 +2398,10 @@ function qr(
         pivot === :rank_revealing ||
         pivot === :column_pivot
     if _is_zig_dense(A)
+        Fz = F::Zig.ColMajorMatrix{T}
         w = _dense_factor_workspace(A, T, ws, threads)
-        info = _zig_qr_factor!(F, A, tau, p, pivoted, w, threads)
-        return QRFactor(F, tau, p, m, n, full, pivoted, info)
+        info = _zig_qr_factor!(Fz, A, tau, p, pivoted, w, threads)
+        return QRFactor(Fz, tau, p, m, n, full, pivoted, info)
     else
         _copy_matrix!(F, A)
         w = _dense_factor_workspace(A, T, ws, threads)

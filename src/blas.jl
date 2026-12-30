@@ -1072,7 +1072,7 @@ function gemm(
     T = promote_type(eltype(A), eltype(B), typeof(alpha))
     m = ta ? size(A, 2) : size(A, 1)
     n = tb ? size(B, 1) : size(B, 2)
-    return gemm!(transA, transB, alpha, A, B, zero(T), zeros(T, m, n))
+    return gemm!(transA, transB, alpha, A, B, zero(T), Jabr._zeros_matrix(T, m, n))
 end
 function gemm(
     transA::AbstractChar, transB::AbstractChar, A::AbstractVecOrMat, B::AbstractVecOrMat
@@ -1152,7 +1152,7 @@ function gemmt(
     ta, _ = _chktrans(transA)
     T = promote_type(eltype(A), eltype(B), typeof(alpha))
     m = ta ? size(A, 2) : size(A, 1)
-    return gemmt!(uplo, transA, transB, alpha, A, B, zero(T), zeros(T, m, m))
+    return gemmt!(uplo, transA, transB, alpha, A, B, zero(T), Jabr._zeros_matrix(T, m, m))
 end
 function gemmt(
     uplo::AbstractChar,
@@ -1214,7 +1214,15 @@ for (f, herm) in ((:symm, false), (:hemm, true))
             B::AbstractMatrix,
         )
             T = promote_type(eltype(A), eltype(B), typeof(alpha))
-            return $fb(side, uplo, alpha, A, B, zero(T), zeros(T, size(B)))
+            return $fb(
+                side,
+                uplo,
+                alpha,
+                A,
+                B,
+                zero(T),
+                Jabr._zeros_matrix(T, size(B, 1), size(B, 2)),
+            )
         end
         $f(side::AbstractChar, uplo::AbstractChar, A::AbstractMatrix, B::AbstractMatrix) =
             $f(side, uplo, one(eltype(A)), A, B)
@@ -1260,7 +1268,7 @@ end
 function syrk(uplo::AbstractChar, trans::AbstractChar, alpha::Number, A::AbstractVecOrMat)
     T = promote_type(eltype(A), typeof(alpha))
     n = trans == 'N' ? size(A, 1) : size(A, 2)
-    return syrk!(uplo, trans, alpha, A, zero(T), zeros(T, n, n))
+    return syrk!(uplo, trans, alpha, A, zero(T), Jabr._zeros_matrix(T, n, n))
 end
 function syrk(uplo::AbstractChar, trans::AbstractChar, A::AbstractVecOrMat)
     return syrk(uplo, trans, one(eltype(A)), A)
@@ -1309,7 +1317,7 @@ end
 function herk(uplo::AbstractChar, trans::AbstractChar, alpha::Real, A::AbstractVecOrMat)
     T = eltype(A)
     n = trans == 'N' ? size(A, 1) : size(A, 2)
-    return herk!(uplo, trans, alpha, A, zero(real(T)), zeros(T, n, n))
+    return herk!(uplo, trans, alpha, A, zero(real(T)), Jabr._zeros_matrix(T, n, n))
 end
 function herk(uplo::AbstractChar, trans::AbstractChar, A::AbstractVecOrMat)
     return herk(uplo, trans, one(real(eltype(A))), A)
@@ -1365,7 +1373,7 @@ function syr2k(
 )
     T = promote_type(eltype(A), eltype(B), typeof(alpha))
     n = trans == 'N' ? size(A, 1) : size(A, 2)
-    return syr2k!(uplo, trans, alpha, A, B, zero(T), zeros(T, n, n))
+    return syr2k!(uplo, trans, alpha, A, B, zero(T), Jabr._zeros_matrix(T, n, n))
 end
 function syr2k(
     uplo::AbstractChar, trans::AbstractChar, A::AbstractVecOrMat, B::AbstractVecOrMat
@@ -1423,7 +1431,7 @@ function her2k(
 )
     T = promote_type(eltype(A), eltype(B), typeof(alpha))
     n = trans == 'N' ? size(A, 1) : size(A, 2)
-    return her2k!(uplo, trans, alpha, A, B, zero(real(T)), zeros(T, n, n))
+    return her2k!(uplo, trans, alpha, A, B, zero(real(T)), Jabr._zeros_matrix(T, n, n))
 end
 function her2k(
     uplo::AbstractChar, trans::AbstractChar, A::AbstractVecOrMat, B::AbstractVecOrMat
