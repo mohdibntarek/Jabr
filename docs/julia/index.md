@@ -69,8 +69,8 @@ family, let Jabr build `libjabr` automatically at precompile/module-load time
 with Preferences.jl. Write the preference **before loading `Jabr`**: add a
 `[Jabr]` section to your active project's `LocalPreferences.toml` (next to its
 `Project.toml`; see
-[`examples/LocalPreferences.toml`](../../examples/LocalPreferences.toml) for a
-copyable, commented example):
+[`examples/LocalPreferences.toml`](https://github.com/mohdibntarek/Jabr/blob/main/examples/LocalPreferences.toml)
+for a copyable, commented example):
 
 ```toml
 [Jabr]
@@ -130,8 +130,8 @@ Start with the three core guides:
 
 1. [Matrices and views](matrices.md): learn the matrix families, zero-copy
    conversions, structured views, and packed matrices.
-2. [Operations and LinearAlgebra](operations.md): understand `*`, `\`, `/`,
-   in-place functions, and how `LinearAlgebra` wrappers are handled.
+2. [Operations and Julia `LinearAlgebra`](operations.md): understand `*`, `\`, `/`,
+   in-place functions, and how Julia `LinearAlgebra` wrappers are handled.
 3. [Dense factorizations](factorizations.md): Cholesky, LDLᵀ, LU, QR and LQ
    factors, solves, and reconstruction.
 
@@ -144,3 +144,10 @@ When you need lower-level control:
 - [Low-level kernels](low-level.md): work directly with `Jabr.JuliaBlas3`,
   `Jabr.JuliaBlas12`, and flat buffers.
 - [Full Julia example](examples.md): see every feature in one runnable file.
+
+## License and provenance
+
+Jabr is MIT-licensed. Both the Julia and Zig implementations were written from
+scratch for Jabr; the Julia API follows Julia's MIT-licensed `LinearAlgebra`
+conventions, and no GPL or copyleft library was used as API inspiration or
+consulted for the implementation.

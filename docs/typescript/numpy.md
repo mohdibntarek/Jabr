@@ -146,7 +146,7 @@ use `jabr.ldlt(jabr.symmetric(A))`.
 
 ## Julia `LinearAlgebra` API vs NumPy API
 
-The Julia-style surface lives directly on `jabr` and in `jabr.LinearAlgebra`
+The Julia `LinearAlgebra`-style surface lives directly on `jabr` and in `jabr.LinearAlgebra`
 (see [Operations](operations.md)): matrix types + views, `mul`/`mulInto`,
 `ldiv`/`rdiv`, factor objects (`jabr.cholesky(A).L`, `jabr.lu(A).solve(b)`),
 `jabr.BLAS`, `norm`, `inv`, `det`, `tr`, `diag`, `diagm`, `triu`, `tril`,

@@ -19,10 +19,9 @@ bridge and offers two syntax styles over the same kernels:
   `jabr_solve`, `jabr_slogdet`, `jabr_inner`, `jabr_trace` and
   `jabr_multi_dot`.
 
-Inputs and results are plain double or complex R matrices/vectors. All package
-code is MIT licensed; the primary API syntax follows Julia LinearAlgebra
-(MIT), with the NumPy-style compatibility namespace on top of the same
-kernels.
+Inputs and results are plain double or complex R matrices/vectors. The
+primary API syntax follows Julia `LinearAlgebra`, with the NumPy-style
+compatibility namespace on top of the same kernels.
 
 ## Requirements
 
@@ -124,7 +123,26 @@ R CMD check --no-manual r
 
 ## Next steps
 
-1. [Operations and factorizations](operations.md): the functional API,
-   factor objects, complex matrices, workspaces and threads.
-2. [BLAS calls](blas.md): explicit levels 1–3, band and packed routines.
-3. [Full R example](examples.md): one complete runnable program.
+1. [Matrices and vectors](matrices.md): base R double/complex matrices and
+   vectors, column-major storage, coercion, complex promotion and
+   structured/packed storage conventions.
+2. [Operations and workspaces](operations.md): the Julia `LinearAlgebra`-style
+   functional API, solves, norms, threads, workspaces and library information.
+3. [Dense factorizations](factorizations.md): Cholesky, LDLT, LU, QR and LQ
+   factor objects, solves, reconstruction, determinants and errors.
+4. [BLAS calls](blas.md): explicit levels 1–3, band and packed routines.
+5. [NumPy-style API](numpy.md): the `jabr_numpy` compatibility namespace,
+   top-level aliases and Julia-vs-NumPy differences.
+6. [Full R example](examples.md): one complete runnable program.
+
+## License and provenance
+
+The R package is MIT-licensed (see `LICENSE` and `inst/LICENSE.txt`). All
+implementation code in `r/` was written from scratch for Jabr; factor objects,
+accessors and solve semantics follow Jabr's own MIT-licensed Julia/Zig API and
+Julia's MIT-licensed `LinearAlgebra` conventions. The NumPy-style
+`jabr_numpy` namespace uses NumPy-style names for familiarity and
+interoperability; NumPy is permissively licensed (BSD-3-Clause, not copyleft)
+and no source code from it is copied or linked into the package. No GPL or
+copyleft library was used as API inspiration or consulted for the
+implementation.

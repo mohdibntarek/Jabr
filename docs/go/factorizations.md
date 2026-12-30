@@ -1,0 +1,162 @@
+# Dense factorizations
+
+The Go wrapper exposes dense Cholesky, LDLT (Bunch–Kaufman pivoted or
+unpivoted), LU (partial pivoting), QR (optional column pivoting) and LQ
+factorizations. Constructors and factor methods follow the Julia
+Julia `LinearAlgebra` model: factorization objects own or copy their factor data,
+expose accessors, and provide allocating solves, reconstruction and
+determinants. All returned factor matrices are row-major copies unless noted.
+
+## Entry points
+
+| Constructor | Factor | Options (defaults) |
+|---|---|---|
+| `ws.Cholesky(A)` / `CholeskyWith(A, opts)` | `CholeskyFactor[T]`: `A = L*L^H` | `CholeskyOptions{Lower, NoCheck, Threads}`: upper triangle, checked, 1 thread. |
+| `ws.LDLT(A)` / `LDLTWith(A, opts)` | `LDLTFactor[T]`: `A = P^T*L*D*L^H*P` | `LDLTOptions{Lower, Unpivoted, NoCheck, Threads}`: upper, Bunch–Kaufman, checked, 1 thread. |
+| `ws.LU(A)` / `LUWith(A, opts)` | `LUFactor[T]`: `P*L*U = A` or `A[p, :] = L*U` | `LUOptions{NoCheck, Threads}`: checked, 1 thread. |
+| `ws.QR(A)` / `QRWith(A, opts)` | `QRFactor[T]`: `A = Q*R` or `A[:, p] = Q*R` | `QROptions{Pivot, Threads}`: unpivoted, 1 thread. |
+| `ws.LQ(A)` / `LQWith(A, opts)` | `LQFactor[T]`: `A = L*Q` | `LQOptions{Threads}`: 1 thread. |
+
+`NoCheck: true` returns the partial factor with `Success() == false` and the
+1-based failing pivot in `Info()` instead of returning an error. With the
+default checked behavior, singular LU/LDLT pivots return `StatusSingular` and
+non-positive Cholesky pivots return `StatusNotPositiveDefinite`; both errors
+carry the 1-based pivot in `Info`.
+
+Inputs must be square for Cholesky and LDLT. Complex Cholesky and LDLT are
+always Hermitian. Triangular `A` is read from its upper triangle by default;
+set `Lower: true` to read the lower triangle. The matrix is not modified.
+
+```go
+ws, _ := jabr.NewWorkspaceDefault[float64]()
+defer ws.Close()
+
+SPD, _ := jabr.NewMatrixFromSlice([]float64{
+    4, 1, 0,
+    1, 4, 1,
+    0, 1, 4,
+}, 3, 3)
+
+F, err := ws.Cholesky(SPD)
+if err != nil {
+    panic(err)
+}
+det, err := F.Det()
+if err != nil {
+    panic(err)
+}
+fmt.Println("det:", det) // 56
+fmt.Println("L[0,0]:", F.L().At(0, 0))
+```
+
+## Factors and accessors
+
+| Factor | Common methods | Factor-specific methods |
+|---|---|---|
+| `CholeskyFactor[T]` | `Success() bool`, `Info() int`, `Shape() (int, int)`, `Solve`, `SolveVec`, `Reconstruct`, `Det` | `Factors() *Matrix[T]`, `L()`, `U()` (`L^H`). |
+| `LDLTFactor[T]` | `Success`, `Info`, `Shape`, `Solve`, `SolveVec`, `Reconstruct`, `Det` | `L()` (unit lower), `D()`, `P()` (0-based permutation), `Block2() []bool`, `Hermitian() bool`. |
+| `LUFactor[T]` | `Success`, `Info`, `Shape`, `Solve`, `SolveVec`, `Reconstruct`, `Det` | `Factors()`, `L()`, `U()`, `P()` (0-based row permutation), `IPiv()` (0-based row swaps). |
+| `QRFactor[T]` | `Success`, `Info`, `Shape`, `Solve`, `SolveVec`, `Reconstruct`, `Det` | `Factors()`, `Q()`, `QFull()`, `R()`, `Tau()`, `P()` (0-based column permutation), `Pivoted() bool`. |
+| `LQFactor[T]` | `Success`, `Info`, `Shape`, `Solve`, `SolveVec`, `Reconstruct`, `Det` | `Factors()`, `L()`, `Q()`, `QR() *QRFactor[T]`. |
+
+- `Shape()` returns `(n, n)` for Cholesky and LDLT, `(m, n)` for LU, QR and
+  LQ.
+- `Factors()` returns a copy of the compact factor buffer where available.
+- `L()` and `U()` return copies with the implicit unit diagonal and zeros
+  filled in; `Q()`/`QFull()` apply the saved Householder reflectors. Use
+  `Q()` for the reduced `Q` (`m × min(m, n)`) and `QFull()` for the full
+  `m × m` orthogonal matrix.
+- `P()` entries are **0-based**: for LU `A[p[i], :] ≈ L*U`, for LDLT
+  `A[p, p] ≈ L*D*L^H`, and for pivoted QR `A[:, p] ≈ Q*R`. `Block2()` marks
+  the start of each 2×2 Bunch–Kaufman pivot block.
+
+## Solves
+
+`Solve(b *Matrix[T])` accepts a matrix right-hand side and returns an
+allocated solution matrix. `SolveVec(b []T)` accepts a vector and returns a
+new slice. The factor and workspace are not mutated.
+
+| Factor | Right-hand side shape | Notes |
+|---|---|---|
+| Cholesky | `n` rows / length `n` | Solves `L*L^H X = B`. |
+| LDLT | `n` rows / length `n` | Handles 1×1 and 2×2 pivot blocks. |
+| LU | `n` rows / length `n` | Requires a square factor; rectangular LU factors can still be inspected or reconstructed. |
+| QR | `m` rows / length `m` | Requires `m >= n`; gives the least-squares solution for tall or square factors. |
+| LQ | `m` rows / length `m` | Requires `m <= n`; gives the minimum-norm solution for wide or square factors. |
+
+```go
+rhs := []float64{1, 2, 3}
+x, err := F.SolveVec(rhs)
+if err != nil {
+    panic(err)
+}
+fmt.Println(x) // A \ rhs
+
+B, _ := jabr.NewMatrixFromSlice([]float64{1, 0, 0, 1, 0, 0}, 3, 2)
+X, err := F.Solve(B) // two right-hand sides solved together
+if err != nil {
+    panic(err)
+}
+fmt.Println(X.Shape()) // 3, 2
+```
+
+Dimension mismatches return `*jabr.Error` with `StatusDimensionMismatch`; a
+non-square factor returns that error for `Det()` and `LUFactor.Solve*()`.
+Cholesky/LDLT/QR/LQ solves work on the factor copy and do not modify the
+caller's right-hand side.
+
+## Reconstruction and determinants
+
+- `Reconstruct()` materializes the original matrix, undoing permutations for
+  LDLT, LU and pivoted QR. It returns a row-major `Matrix[T]`.
+- `Det()` returns the determinant for square factors. It accounts for
+  pivoting parity (LU/LDLT/QR) and Householder reflector signs (QR/LQ).
+  Rectangular factors return `StatusDimensionMismatch`.
+- `Success()` is `Info() == 0`. With `NoCheck: true`, inspect `Info()` and
+  `Success()` before using the partial factor for solves.
+
+```go
+rec, err := F.Reconstruct()
+if err != nil {
+    panic(err)
+}
+fmt.Println(rec.At(1, 1)) // 4
+
+det, err := F.Det()
+if err != nil {
+    panic(err)
+}
+fmt.Println(det) // 56
+```
+
+## Partial factors and errors
+
+```go
+singular, _ := jabr.NewMatrixFromSlice([]float64{1, 2, 2, 4}, 2, 2)
+bad, err := ws.LU(singular)
+if err != nil {
+    panic(err) // *jabr.Error with StatusSingular and Info = 2
+}
+_ = bad
+```
+
+With `LUOptions{NoCheck: true}` (or `NoCheck: true` for Cholesky/LDLT), the
+factorization returns a factor with `Success() == false` and `Info()` set to
+the 1-based bad pivot. `jabr.IsSingular(err)` and
+`jabr.IsNotPositiveDefinite(err)` classify the checked errors; see
+[Operations and BLAS](operations.md#errors-and-status-codes) for the full
+status table.
+
+## Choosing a factorization
+
+| Need | Use |
+|---|---|
+| Symmetric/Hermitian positive-definite system | `Cholesky` (fastest, requires positive definiteness). |
+| General square system or determinant/inverse | `LU` (partial pivoting). |
+| Symmetric indefinite system | `LDLT` (Bunch–Kaufman) or `LDLTWith(..., LDLTOptions{Unpivoted: true})` without pivoting. |
+| Tall/square least-squares or orthogonal factor | `QR` (optionally `Pivot: true`). |
+| Wide/square minimum-norm system | `LQ`. |
+
+For the array-returning counterparts that build a temporary default workspace
+and return `(Q, R)`, `(P, L, U)`, etc., see the
+[NumPy-style API](numpy.md#factorizations).

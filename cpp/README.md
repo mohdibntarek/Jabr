@@ -61,7 +61,7 @@ using namespace jabr;
 int main() {
     MatrixF64 A = {{1, 2, 3}, {4, 5, 6}};
     MatrixF64 B = {{1, 0}, {0, 1}, {1, 1}};
-    MatrixF64 C = A * B;                // LinearAlgebra-style operators
+    MatrixF64 C = A * B;                // Julia LinearAlgebra-style operators
     MatrixF64 D = linalg::matmul(A, B); // NumPy-style function
     return C(0, 0) == 4 && D(1, 1) == 11 ? 0 : 1;
 }

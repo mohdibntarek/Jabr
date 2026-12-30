@@ -42,7 +42,7 @@ Python identifiers cannot contain `!`, so the Julia-style `mul!`, `ldiv!` and
 Triangular views dispatch to TRSM/TPSM, symmetric/Hermitian views to LDLT, and
 dense matrices to LU (transposed/conjugated `trans=` is supported). `lmul` and
 `rmul` live in `jabr.LinearAlgebra`; see the
-[Julia-inspired API page](linearalgebra.md).
+[Julia `LinearAlgebra`-inspired API page](linearalgebra.md).
 
 Structured and packed operands are accepted by `matmul`/`@`: `Symmetric`/
 `Hermitian` dispatch to SYMM/HEMM, triangular views to TRMM/TRSM, packed views

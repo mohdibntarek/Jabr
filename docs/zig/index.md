@@ -109,3 +109,10 @@ When you need lower-level control:
 - [Low-level kernels](low-level.md): `Blas3(T)`, `Blas12(T)`, the strided
   flag-level layer, and custom scalar types.
 - [Full Zig example](examples.md): see every feature in one runnable file.
+
+## License and provenance
+
+Jabr is MIT-licensed. Both the Julia and Zig implementations were written from
+scratch for Jabr; the Zig API follows Jabr's own MIT-licensed Julia/Zig API
+and Julia's MIT-licensed `LinearAlgebra` conventions, and no GPL or copyleft
+library was used as API inspiration or consulted for the implementation.

@@ -31,7 +31,8 @@ from scratch in both languages, so it never calls a host BLAS or LAPACK
 library.
 
 - **Julia:** matrix types with row- or column-major storage, `*`, `\`, `/`,
-  dense factorizations, `Jabr.BLAS`, and optional `LinearAlgebra` integration.
+  dense factorizations, `Jabr.BLAS`, and optional Julia `LinearAlgebra`
+  integration.
 - **Zig:** native matrices, vectors, views, packed matrices, workspace
   methods and top-level `jabr.api` calls, dense factorization objects, and
   low-level flat-buffer kernels, with a Julia `LinearAlgebra`-style API.
@@ -392,7 +393,7 @@ Run from the repository root with `julia --project=. -t4 examples/usage.jl`.
 #   julia --project=. -t4 examples/usage.jl
 # The Zig-backed sections run when libjabr is enabled via `compile_zig = true`
 # in Jabr's preferences and compiled for the element types used there. No
-# LinearAlgebra needed: Jabr defines its own `mul!`, `ldiv!`, ... and the
+# No Julia LinearAlgebra needed: Jabr defines its own `mul!`, `ldiv!`, ... and the
 # `Jabr.BLAS` module.
 using Jabr
 
@@ -408,7 +409,7 @@ C = A * B                     # GEMM on the Julia kernels; mixed layouts are fin
 @assert C == [4.0 5.0; 10.0 11.0]
 println("A * B = ", Matrix(C))
 
-# mul!(C, A, B, α, β): C = α A B + β C in place, with the usual LinearAlgebra
+# mul!(C, A, B, α, β): C = α A B + β C in place, with the usual Julia LinearAlgebra
 # semantics (strong zero for β = 0, aliasing checks, DimensionMismatch).
 Jabr.mul!(C, A, B, 2.0, 1.0)
 @assert C == 3 .* [4.0 5.0; 10.0 11.0]

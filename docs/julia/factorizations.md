@@ -3,7 +3,7 @@
 Jabr provides dense **Cholesky**, **LDLᵀ** (unpivoted and Bunch–Kaufman),
 **LU** (partial pivoting), **QR** (unpivoted blocked and column-pivoted), and
 **LQ** factorizations. They return dense factor objects with
-LinearAlgebra-like accessors and solves, and work on both matrix families:
+Julia `LinearAlgebra`-like accessors and solves, and work on both matrix families:
 
 - `Jabr.Julia` matrices run the pure-Julia algorithms on the Julia BLAS-3
   kernels.
@@ -19,7 +19,7 @@ protocol; see the Zig guide).
 ## Entry points
 
 The constructors are qualified as `Jabr.<name>` (not exported, so they never
-clash with `LinearAlgebra`):
+clash with Julia `LinearAlgebra`):
 
 | Function | Result | Notes |
 |---|---|---|
@@ -35,7 +35,7 @@ In-place variants `Jabr.cholesky!`, `Jabr.ldlt!`, `Jabr.lu!`, `Jabr.qr!` and
 `Jabr.lq!` write the compact factor back into the input matrix and return the
 factorization. `uplo` selects the triangle read from a dense matrix
 (`:U` default, or `:L`); wrapping `A` in `Jabr.symmetric`, `Jabr.hermitian`,
-or their `LinearAlgebra` counterparts (or using a packed symmetric/Hermitian
+or their Julia `LinearAlgebra` counterparts (or using a packed symmetric/Hermitian
 matrix) uses the wrapper's triangle and symmetry. A plain dense matrix is read
 as Hermitian. Cholesky needs a Hermitian matrix: a complex *symmetric*
 wrapper throws `ArgumentError` (use `Jabr.ldlt` instead).
@@ -121,14 +121,14 @@ they stay finite when the determinant itself over- or underflows.
 With `check=true` (the default), a non-positive (or NaN) Cholesky pivot
 throws `Jabr.PosDefException(info)`, and a zero LU pivot or a zero/NaN LDLT
 pivot throws `Jabr.SingularException(info)`. These exception types are not
-exported (they would clash with `LinearAlgebra`'s), so refer to them
+exported (they would clash with Julia Julia `LinearAlgebra`'s), so refer to them
 qualified. With `check=false` the factorization returns
 the partial factor and records the first bad 1-based pivot in `F.info`;
 `Jabr.issuccess(F)` is `info == 0`.
 
 ## Solving dense matrices with `\`
 
-The LinearAlgebra-style `\` and `Jabr.ldiv!` also work on dense Jabr layout
+The Julia `LinearAlgebra`-style `\` and `Jabr.ldiv!` also work on dense Jabr layout
 matrices: triangular views keep the direct TRSM path, symmetric/Hermitian
 views use pivoted LDLᵀ, and other dense (and packed) matrices use LU. The result inherits
 the usual family/layout rules, and mixed element types are promoted to an

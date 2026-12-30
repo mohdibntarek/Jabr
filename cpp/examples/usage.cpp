@@ -59,7 +59,7 @@ int main() {
     std::cout << "L^-1 B = [" << X(0, 0) << " " << X(0, 1) << "; " << X(1, 0) << " " << X(1, 1)
               << "]\n";
 
-    // LinearAlgebra-style dense factorizations.
+    // Julia LinearAlgebra-style dense factorizations.
     MatrixF64 SPD = {{4, 1, 0}, {1, 4, 1}, {0, 1, 4}};
     auto chol = SPD.cholesky();
     check(chol.success(), "cholesky success");

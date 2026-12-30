@@ -1,15 +1,15 @@
-# Operations and LinearAlgebra
+# Operations and Julia `LinearAlgebra`
 
 This page explains the operations on dense, structured, and packed operands:
 `*`, `\`, `/`, in-place updates, backend and thread selection, and optional
-`LinearAlgebra` integration. For direct BLAS calls, see
+Julia `LinearAlgebra` integration. For direct BLAS calls, see
 [Explicit BLAS calls](sugar.md).
 
 ## Operations
 
 `*`, `\` and `/` are extended for Jabr's types. The in-place functions are
-`Jabr`'s own, follow LinearAlgebra's signatures, and are not exported (so they
-never clash with LinearAlgebra's):
+`Jabr`'s own, follow Julia `LinearAlgebra`'s signatures, and are not exported (so they
+never clash with Julia `LinearAlgebra`'s):
 
 | Call | Meaning |
 |---|---|
@@ -36,13 +36,13 @@ Each call inspects the structure of its operands and issues one kernel call:
 copies, including nested combinations such as the adjoint of a conjugated
 Hermitian view. Mixed layouts and mixed families are fine.
 
-The semantics follow LinearAlgebra:
+The semantics follow Julia `LinearAlgebra`:
 
 - **Strong zero**: with `β == 0`, `C` is overwritten, so `NaN`s in `C` do not
   propagate. With `α == 0`, `C` is only scaled by `β`.
 - **Aliasing**: `mul!` throws `ArgumentError` when `C` shares memory with `A`
   or `B`.
-- **Dimensions**: mismatches throw `DimensionMismatch` with LinearAlgebra's
+- **Dimensions**: mismatches throw `DimensionMismatch` with Julia `LinearAlgebra`'s
   messages.
 - **Element types**: mixed element types are promoted. A real triangular
   factor can divide a complex right-hand side, for example. In-place
@@ -69,16 +69,16 @@ type (see [BLAS-3 sugar](sugar.md#default-workspace-and-growth-policy)). `*`,
 `\` and `/` run on the family of their result, which is the family of the
 first Jabr factor.
 
-## LinearAlgebra integration
+## Julia `LinearAlgebra` integration
 
 When `LinearAlgebra` is loaded, the `JabrLinearAlgebraExt` extension adds two
 things:
 
 - `LinearAlgebra.mul!`, `lmul!`, `rmul!`, `ldiv!` and `rdiv!` call the Jabr
   versions for Jabr operands. These are layout matrices, views and packed
-  matrices, plus LinearAlgebra wrappers around layout matrices. The extension
+  matrices, plus Julia `LinearAlgebra` wrappers around layout matrices. The extension
   does not take over plain `Matrix` arithmetic, which would be type piracy.
-- LinearAlgebra's wrappers are understood as operands, nested in any order:
+- Julia `LinearAlgebra`'s wrappers are understood as operands, nested in any order:
   `Transpose`, `Adjoint`, `LowerTriangular`, `UpperTriangular`,
   `UnitLowerTriangular`, `UnitUpperTriangular`, `Symmetric` and `Hermitian`.
   For example, `Symmetric(adjoint(A), :L)`, `transpose(LowerTriangular(A))`,
@@ -95,7 +95,7 @@ X = UpperTriangular(A)' \ B             # Zig TRSM
 mul!(C, transpose(LowerTriangular(A)), B, 2.0, 1.0)
 ```
 
-The test suite ports the BLAS-level parts of LinearAlgebra's own tests
+The test suite ports the BLAS-level parts of Julia `LinearAlgebra`'s own tests
 (`blas.jl`, `matmul.jl`, `testtriag.jl`/`triangular.jl` and `symmetric.jl`) and
 runs them for both families and layouts. Each deliberate difference is marked
 `# Jabr:`.
