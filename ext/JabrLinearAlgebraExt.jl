@@ -648,10 +648,7 @@ end
 # ---------------------------------------------------------------------------
 
 const _SparseMat = Jabr.SparseMatrixCSC
-const _SparseSym = Union{
-    LA.Symmetric{<:Any,<:_SparseMat},
-    LA.Hermitian{<:Any,<:_SparseMat},
-}
+const _SparseSym = Union{LA.Symmetric{<:Any,<:_SparseMat},LA.Hermitian{<:Any,<:_SparseMat}}
 _sparse_sym(A::LA.Symmetric{<:Any,<:_SparseMat}) = Jabr.symmetric(A.data, Symbol(A.uplo))
 _sparse_sym(A::LA.Hermitian{<:Any,<:_SparseMat}) = Jabr.hermitian(A.data, Symbol(A.uplo))
 
@@ -677,9 +674,16 @@ LA.rank(F::Jabr.LqFactor) = Jabr.rank(F)
 LA.rank(F::Jabr.WideQrFactor) = Jabr.rank(F)
 
 const _SparseFactorAll = Union{
-    Jabr.LuFactor,Jabr.KluFactor,Jabr.LdltSimplicialFactor,Jabr.LdltFactor,
-    Jabr.LdltBunchKaufmanFactor,Jabr.SimplicialFactor,Jabr.AbstractSupernodal,
-    Jabr.QrFactor,Jabr.LqFactor,Jabr.WideQrFactor,
+    Jabr.LuFactor,
+    Jabr.KluFactor,
+    Jabr.LdltSimplicialFactor,
+    Jabr.LdltFactor,
+    Jabr.LdltBunchKaufmanFactor,
+    Jabr.SimplicialFactor,
+    Jabr.AbstractSupernodal,
+    Jabr.QrFactor,
+    Jabr.LqFactor,
+    Jabr.WideQrFactor,
 }
 LA.det(F::_SparseFactorAll) = Jabr.det(F)
 LA.logabsdet(F::_SparseFactorAll) = Jabr.logabsdet(F)
@@ -691,8 +695,9 @@ LA.istriu(A::_SparseMat, k::Integer=0) = Jabr.istriu(A, k)
 LA.issymmetric(A::_SparseMat) = Jabr.issymmetric(A)
 LA.ishermitian(A::_SparseMat) = Jabr.ishermitian(A)
 
-LA.mul!(y::AbstractVector, A::_SparseMat, x::AbstractVector, α::Number, β::Number) =
-    Jabr.mul!(y, A, x, α, β)
+function LA.mul!(y::AbstractVector, A::_SparseMat, x::AbstractVector, α::Number, β::Number)
+    return Jabr.mul!(y, A, x, α, β)
+end
 LA.mul!(y::AbstractVector, A::_SparseMat, x::AbstractVector) = Jabr.mul!(y, A, x)
 
 LA.lmul!(Q::Jabr.SparseQRQ, B::AbstractVecOrMat) = Jabr.lmul!(Q, B)
@@ -700,10 +705,8 @@ LA.lmul!(A::Jabr.SparseAdjointQRQ, B::AbstractVecOrMat) = Jabr.lmul!(A, B)
 LA.rmul!(B::AbstractVecOrMat, Q::Jabr.SparseQRQ) = Jabr.rmul!(B, Q)
 LA.rmul!(B::AbstractVecOrMat, A::Jabr.SparseAdjointQRQ) = Jabr.rmul!(B, A)
 
-
 const _SparseSymView = Union{
-    Jabr.SymmetricView{<:Any,<:_SparseMat},
-    Jabr.HermitianView{<:Any,<:_SparseMat},
+    Jabr.SymmetricView{<:Any,<:_SparseMat},Jabr.HermitianView{<:Any,<:_SparseMat}
 }
 LA.cholesky(A::_SparseSymView; kwargs...) = Jabr.cholesky(A; kwargs...)
 LA.ldlt(A::_SparseSymView; kwargs...) = Jabr.ldlt(A; kwargs...)

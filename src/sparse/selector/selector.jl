@@ -11,8 +11,7 @@ using TOML: TOML
 # hook keeps the selector usable with no ForwardDiff installed and preserves
 # the dual-eltype routing when it is loaded.
 @inline _is_dual_type(::Type) = false
-@inline _selector_mode(A::AbstractMatrix) =
-    _is_dual_type(eltype(A)) ? :dual : :float
+@inline _selector_mode(A::AbstractMatrix) = _is_dual_type(eltype(A)) ? :dual : :float
 
 """
     SelectorHead
@@ -220,9 +219,7 @@ function _learned_scalar_method(
     model === nothing && return nothing
     heuristic = _auto_method(sym, parallel, false)
     nt = parallel ? Threads.nthreads() : 1
-    x = selector_features(
-        S, sym; relaxed=relaxed, nthreads=nt, heuristic=heuristic
-    )
+    x = selector_features(S, sym; relaxed=relaxed, nthreads=nt, heuristic=heuristic)
     method, _, margin, scores = selector_decide(model, x)
     method in (:simplicial, :ngpeyton, :baspacho, :mtl5) || return nothing
     margin < _selector_min_margin(parallel) && return nothing
@@ -303,7 +300,7 @@ function save_selector_model(model::SelectorModel, path::AbstractString)
     model.blocked !== nothing && (d["blocked"] = _head_to_dict(model.blocked))
     mkpath(dirname(abspath(path)))
     open(path, "w") do io
-        TOML.print(io, d)
+        return TOML.print(io, d)
     end
     return path
 end

@@ -5,7 +5,12 @@
 # gather loop. The LDLᵀ variant carries the diagonal D in the middle of the
 # descendant update (US · diag(D_d) · USᴴ) and factors with `ldl_lower!`.
 
-function ngpeyton_ldlt(Ap::SparseMatrixCSC, sym::SymbolicFactor, p::Vector{Int},
-                       enabled::Bool, blas::Symbol = :auto)
-    _ngpeyton_factorize(LdltStyle(), Ap, sym, p, enabled, nothing, blas)
+function ngpeyton_ldlt(
+    Ap::SparseMatrixCSC,
+    sym::SymbolicFactor,
+    p::Vector{Int},
+    enabled::Bool,
+    blas::Symbol=:auto,
+)
+    return _ngpeyton_factorize(LdltStyle(), Ap, sym, p, enabled, nothing, blas)
 end

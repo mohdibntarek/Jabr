@@ -17,8 +17,9 @@ Factor the column-permuted matrix `C = A[:,q]` (whose symbolic structure is
 `sym`) as `C = Q * R` with Householder reflections. `Q` is represented by the
 Householder vectors `V` and scalars `tau`; `R` is the upper-triangular factor.
 """
-function simplicial_qr(C::SparseMatrixCSC, sym::SymbolicQr, q::Vector{Int};
-                       rtol::Real = 0.0, full::Bool = false)
+function simplicial_qr(
+    C::SparseMatrixCSC, sym::SymbolicQr, q::Vector{Int}; rtol::Real=0.0, full::Bool=false
+)
     m = sym.m
     n = sym.n
     T = eltype(C)
@@ -47,8 +48,10 @@ function simplicial_qr(C::SparseMatrixCSC, sym::SymbolicQr, q::Vector{Int};
     Rv = T[]
     fill_est = sum(sym.colcount)
     est = max(length(Cp.nzval), fill_est)
-    sizehint!(Vi, est); sizehint!(Vx, est)
-    sizehint!(Rr, fill_est); sizehint!(Rc, fill_est)
+    sizehint!(Vi, est)
+    sizehint!(Vx, est)
+    sizehint!(Rr, fill_est)
+    sizehint!(Rc, fill_est)
     sizehint!(Rv, fill_est)
 
     x = fill!(Vector{T}(undef, m), zero(T))
@@ -73,7 +76,8 @@ function simplicial_qr(C::SparseMatrixCSC, sym::SymbolicQr, q::Vector{Int};
         for j in reach[k]
             τ = tau[j]
             s = zero(T)
-            p0 = Vp[j]; p1 = Vp[j + 1] - 1
+            p0 = Vp[j]
+            p1 = Vp[j + 1] - 1
             for p in p0:p1
                 r = Vi[p]
                 if mark[r] != k

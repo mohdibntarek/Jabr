@@ -29,13 +29,12 @@ completes without throwing (the factor is then meaningless for the offending
 columns); the BLAS/LAPACK path simply skips the positivity check (producing
 `NaN`/`Inf` for non-positive pivots).
 """
-function chol_lower!(A::AbstractMatrix{T}; check::Bool = true) where {T}
+function chol_lower!(A::AbstractMatrix{T}; check::Bool=true) where {T}
     n = size(A, 1)
     size(A, 2) == n || throw(DimensionMismatch("matrix must be square"))
     if _zig_blas_active(T) && _zcm(A)
         return Zig._dense_blas_chol_lower!(A, check)
-    elseif _use_host_blas(T) && n > _BLAS_MIN &&
-       _effective_blas_backend(T) === :host
+    elseif _use_host_blas(T) && n > _BLAS_MIN && _effective_blas_backend(T) === :host
         return _lapack_chol_lower!(A, check)
     elseif n > _BLAS_MIN
         return _generic_chol_lower!(A, check)
@@ -48,7 +47,7 @@ function _generic_chol_lower!(A::AbstractMatrix{T}, check::Bool) where {T}
     n = size(A, 1)
     @inbounds for j in 1:n
         d = real(A[j, j])
-        @simd for k in 1:j-1
+        @simd for k in 1:(j - 1)
             d -= abs2(A[j, k])
         end
         if d > 0
@@ -60,9 +59,9 @@ function _generic_chol_lower!(A::AbstractMatrix{T}, check::Bool) where {T}
         end
         A[j, j] = d
         dinv = inv(d)
-        for i in j+1:n
+        for i in (j + 1):n
             s = A[i, j]
-            @simd for k in 1:j-1
+            @simd for k in 1:(j - 1)
                 s -= A[i, k] * conj(A[j, k])
             end
             A[i, j] = s * dinv
@@ -76,13 +75,20 @@ end
 # ---------------------------------------------------------------------------
 
 function offdiag_solve!(Loff::AbstractMatrix{T}, Ld::AbstractMatrix) where {T}
-    if _zig_blas_active(T) && eltype(Ld) === T && _zcm(Loff) && _zcm(Ld) &&
-       size(Ld, 1) == size(Loff, 2) && size(Ld, 2) == size(Loff, 2)
+    if _zig_blas_active(T) &&
+        eltype(Ld) === T &&
+        _zcm(Loff) &&
+        _zcm(Ld) &&
+        size(Ld, 1) == size(Loff, 2) &&
+        size(Ld, 2) == size(Loff, 2)
         return Zig._dense_blas_trsm_right_lower_trans!(Loff, Ld, false)
     elseif _use_host_blas_active(T) && eltype(Ld) === T && size(Ld, 1) > _BLAS_MIN
         rdiv!(Loff, UpperTriangular(adjoint(Ld)))
-    elseif size(Ld, 1) > _BLAS_MIN && Loff isa StridedMatrix &&
-           Ld isa StridedMatrix && stride(Loff, 1) == 1 && stride(Ld, 1) == 1
+    elseif size(Ld, 1) > _BLAS_MIN &&
+        Loff isa StridedMatrix &&
+        Ld isa StridedMatrix &&
+        stride(Loff, 1) == 1 &&
+        stride(Ld, 1) == 1
         _rdiv_upper_adj!(Loff, Ld)
     else
         _generic_rdiv_upper_adjoint!(Loff, Ld)
@@ -95,7 +101,7 @@ function _generic_rdiv_upper_adjoint!(X::AbstractMatrix, Ld::AbstractMatrix)
     @inbounds for i in 1:m
         for j in 1:w
             s = conj(X[i, j])
-            @simd for k in 1:j-1
+            @simd for k in 1:(j - 1)
                 s -= Ld[j, k] * conj(X[i, k])
             end
             X[i, j] = conj(s / Ld[j, j])
@@ -112,8 +118,7 @@ function symm_rankk_update!(C::AbstractMatrix, A::AbstractMatrix, α, β)
     T = eltype(C)
     n = size(C, 1)
     k = size(A, 2)
-    if _zig_blas_active(T) && eltype(A) === T && _zcm(C) && _zcm(A) &&
-       size(A, 1) == n
+    if _zig_blas_active(T) && eltype(A) === T && _zcm(C) && _zcm(A) && size(A, 1) == n
         return Zig._dense_blas_syrk_lower!(A, C, α, β)
     elseif n > _BLAS_MIN && (T === Float32 || T === Float64)
         return _syrk!(C, A, α, β)
@@ -125,8 +130,11 @@ function symm_rankk_update!(C::AbstractMatrix, A::AbstractMatrix, α, β)
             # A * Aᴴ restricted to the lower triangle (BLAS-3 herk). herk! only
             # accepts real α/β, so reject a complex scale explicitly (the generic
             # fallback supports complex α/β).
-            (isreal(α) && isreal(β)) ||
-                throw(ArgumentError("symm_rankk_update!: α and β must be real for the Hermitian BLAS path"))
+            (isreal(α) && isreal(β)) || throw(
+                ArgumentError(
+                    "symm_rankk_update!: α and β must be real for the Hermitian BLAS path",
+                ),
+            )
             _herk!(C, A, real(α), real(β))
         end
     elseif T <: Real
@@ -159,15 +167,15 @@ function ldl_lower!(A::AbstractMatrix{T}) where {T}
     end
     @inbounds for j in 1:n
         d = real(A[j, j])
-        @simd for k in 1:j-1
+        @simd for k in 1:(j - 1)
             d -= abs2(A[j, k]) * real(A[k, k])
         end
         A[j, j] = d
         iszero(d) && throw(SingularException(j))
         dinv = inv(d)
-        for i in j+1:n
+        for i in (j + 1):n
             s = A[i, j]
-            @simd for k in 1:j-1
+            @simd for k in 1:(j - 1)
                 s -= A[i, k] * real(A[k, k]) * conj(A[j, k])
             end
             A[i, j] = s * dinv
@@ -213,8 +221,10 @@ function _blocked_ldl_lower!(A::AbstractMatrix{T}, bs::Int) where {T}
             Loff = view(A, (j2 + 1):n, j:j2)
             Lp = view(A, j:j2, j:j2)
             # Loff <- Loff / Lpᴴ (unit-lower triangular solve), then scale by 1/D
-            if Loff isa StridedMatrix && Lp isa StridedMatrix &&
-               stride(Loff, 1) == 1 && stride(Lp, 1) == 1
+            if Loff isa StridedMatrix &&
+                Lp isa StridedMatrix &&
+                stride(Loff, 1) == 1 &&
+                stride(Lp, 1) == 1
                 _rdiv_upper_adj!(Loff, Lp; unit_diag=true)
             elseif _use_host_blas_active(T)
                 rdiv!(Loff, adjoint(UnitLowerTriangular(Lp)))
@@ -252,8 +262,11 @@ end
 function offdiag_solve_ldl!(Loff::AbstractMatrix{T}, Ld::AbstractMatrix) where {T}
     if _use_host_blas_active(T) && eltype(Ld) === T && size(Ld, 1) > _BLAS_MIN
         rdiv!(Loff, adjoint(UnitLowerTriangular(Ld)))
-    elseif size(Ld, 1) > _BLAS_MIN && Loff isa StridedMatrix &&
-           Ld isa StridedMatrix && stride(Loff, 1) == 1 && stride(Ld, 1) == 1
+    elseif size(Ld, 1) > _BLAS_MIN &&
+        Loff isa StridedMatrix &&
+        Ld isa StridedMatrix &&
+        stride(Loff, 1) == 1 &&
+        stride(Ld, 1) == 1
         _rdiv_upper_adj!(Loff, Ld; unit_diag=true)
     else
         _generic_rdiv_unit_upper_adjoint!(Loff, Ld)
@@ -273,7 +286,7 @@ function _generic_rdiv_unit_upper_adjoint!(X::AbstractMatrix, Ld::AbstractMatrix
     @inbounds for i in 1:m
         for j in 1:w
             s = conj(X[i, j])
-            @simd for k in 1:j-1
+            @simd for k in 1:(j - 1)
                 s -= Ld[j, k] * conj(X[i, k])
             end
             X[i, j] = conj(s)
@@ -297,8 +310,11 @@ function rankk_d_update!(C::AbstractMatrix, A::AbstractMatrix, d::AbstractVector
         @inbounds for k in 1:length(d), i in 1:n
             W[i, k] = A[i, k] * d[k]
         end
-        if C isa StridedMatrix && W isa StridedMatrix && A isa StridedMatrix &&
-           stride(C, 1) == 1 && stride(A, 1) == 1
+        if C isa StridedMatrix &&
+            W isa StridedMatrix &&
+            A isa StridedMatrix &&
+            stride(C, 1) == 1 &&
+            stride(A, 1) == 1
             if _use_host_blas_active(T) && eltype(A) === T
                 _smul!(C, W, adjoint(A), α, β)
             else
@@ -335,8 +351,9 @@ end
     return nz
 end
 
-@inline function _dense_pack_lu!(Lnz::Vector{T}, Unz::Vector{T},
-                                 M::AbstractMatrix{T}, n::Int) where {T}
+@inline function _dense_pack_lu!(
+    Lnz::Vector{T}, Unz::Vector{T}, M::AbstractMatrix{T}, n::Int
+) where {T}
     enabled = Threads.nthreads() > 1
     _parfor_chunks(n, enabled; min_elems=64) do _, lo, hi
         @inbounds for j in lo:hi

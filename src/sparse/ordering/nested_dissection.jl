@@ -20,13 +20,17 @@ mutable struct _NDWorkspace
     stamp::Int
 end
 
-_NDWorkspace(n::Int) = _NDWorkspace(zeros(Int, n), zeros(Int, n), zeros(Int, n),
-                                    Int[], zeros(Int, n), 0)
+function _NDWorkspace(n::Int)
+    return _NDWorkspace(
+        zeros(Int, n), zeros(Int, n), zeros(Int, n), Int[], zeros(Int, n), 0
+    )
+end
 
 # Breadth-first levels (0-based) of the subgraph induced by `verts`, from `src`.
 # Returns a vector of vectors (level -> vertices).
-function _bfs_levels!(adj::Vector{Vector{Int}}, verts::Vector{Int}, src::Int,
-                      ws::_NDWorkspace)
+function _bfs_levels!(
+    adj::Vector{Vector{Int}}, verts::Vector{Int}, src::Int, ws::_NDWorkspace
+)
     n = length(adj)
     ws.stamp += 1
     st = ws.stamp
@@ -79,8 +83,11 @@ end
 
 # Recursively order `verts` (which may be disconnected) into `perm[pos...]`.
 function _nd_recurse!(
-    perm::Vector{Int}, pos::Base.RefValue{Int}, adj::Vector{Vector{Int}},
-    verts::Vector{Int}, ws::_NDWorkspace
+    perm::Vector{Int},
+    pos::Base.RefValue{Int},
+    adj::Vector{Vector{Int}},
+    verts::Vector{Int},
+    ws::_NDWorkspace,
 )
     nv = length(verts)
     if nv == 0

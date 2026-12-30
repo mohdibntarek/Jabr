@@ -19,8 +19,7 @@ function _dense_lu_factor!(M::Matrix{T}, q::Vector{Int}, blas::Symbol) where {T}
     n = size(M, 1)
     size(M, 2) == n || throw(DimensionMismatch("LU requires a square matrix"))
     ipiv = Vector{Int}(undef, n)
-    _with_blas(() -> _blocked_lu!(M, ipiv, _jul_nb_lu(T, n)),
-               _dense_blas_single(blas))
+    _with_blas(() -> _blocked_lu!(M, ipiv, _jul_nb_lu(T, n)), _dense_blas_single(blas))
     p = collect(1:n)
     @inbounds for k in 1:n
         j = ipiv[k]
@@ -54,9 +53,9 @@ function _dense_scale_cols!(M::Matrix{T}, R::Vector{T}, Cs::Vector{T}, n::Int) w
     return M
 end
 
-function _dense_permute_scale_cols!(Mq::Matrix{T}, M::Matrix{T},
-                                    R::Vector{T}, Cs::Vector{T},
-                                    q::Vector{Int}, n::Int) where {T}
+function _dense_permute_scale_cols!(
+    Mq::Matrix{T}, M::Matrix{T}, R::Vector{T}, Cs::Vector{T}, q::Vector{Int}, n::Int
+) where {T}
     enabled = Threads.nthreads() > 1
     _parfor_chunks(n, enabled; min_elems=64) do _, lo, hi
         @inbounds for k in lo:hi
@@ -72,8 +71,7 @@ function _dense_permute_scale_cols!(Mq::Matrix{T}, M::Matrix{T},
     return Mq
 end
 
-function _dense_permute_cols!(Mq::Matrix{T}, M::Matrix{T},
-                              q::Vector{Int}, n::Int) where {T}
+function _dense_permute_cols!(Mq::Matrix{T}, M::Matrix{T}, q::Vector{Int}, n::Int) where {T}
     enabled = Threads.nthreads() > 1
     _parfor_chunks(n, enabled; min_elems=64) do _, lo, hi
         @inbounds for k in lo:hi
@@ -97,8 +95,7 @@ function _dense_lu_fast(
 )
     n = size(A, 1)
     size(A, 2) == n || throw(DimensionMismatch("LU requires a square matrix"))
-    M = A isa Matrix ? copy(A) :
-        (A isa SparseMatrixCSC ? Matrix(A) : Matrix{eltype(A)}(A))
+    M = A isa Matrix ? copy(A) : (A isa SparseMatrixCSC ? Matrix(A) : Matrix{eltype(A)}(A))
     T = eltype(M)
     if shift != 0
         @inbounds for i in 1:n
@@ -158,8 +155,12 @@ function _dense_lu_fast(
     return LuFactor(F.L, F.U, F.p, F.ip, F.q, F.iq, R, Cs)
 end
 
-function dense_lu(A::SparseMatrixCSC, tol::Real = 0.0,
-                  q::Vector{Int} = collect(1:size(A, 2)), blas::Symbol = :auto)
+function dense_lu(
+    A::SparseMatrixCSC,
+    tol::Real=0.0,
+    q::Vector{Int}=collect(1:size(A, 2)),
+    blas::Symbol=:auto,
+)
     n = size(A, 1)
     size(A, 2) == n || throw(DimensionMismatch("LU requires a square matrix"))
     M = Matrix(A)                       # dense n×n

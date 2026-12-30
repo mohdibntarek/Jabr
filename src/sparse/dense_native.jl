@@ -41,8 +41,11 @@ end
 function _blocked_chol_lower!(A::AbstractMatrix{T}, bs::Int, check::Bool) where {T}
     n = size(A, 1)
     backend = _effective_dense_backend(T)
-    if backend === :lapack && _use_host_blas(T) && n > _BLAS_MIN &&
-       A isa StridedMatrix{T} && stride(A, 1) == 1
+    if backend === :lapack &&
+        _use_host_blas(T) &&
+        n > _BLAS_MIN &&
+        A isa StridedMatrix{T} &&
+        stride(A, 1) == 1
         _, info = LinearAlgebra.LAPACK.potrf!('L', A)
         if check && info > 0
             throw(PosDefException(info))
@@ -111,8 +114,16 @@ end
 
 # Apply the recorded row interchanges `ipiv[k1:k2]` (global row indices) to the
 # columns `c1:c2` of `A`.
-function _laswp_cols!(::Type{T}, base::Ptr{T}, lda::Int, ipivp::Ptr{Int},
-                      cstart::Int, cend::Int, k1::Int, k2::Int) where {T}
+function _laswp_cols!(
+    ::Type{T},
+    base::Ptr{T},
+    lda::Int,
+    ipivp::Ptr{Int},
+    cstart::Int,
+    cend::Int,
+    k1::Int,
+    k2::Int,
+) where {T}
     c = cstart
     @inbounds while c + 4 <= cend
         col0 = _padd(base, (c + 0) * lda)
@@ -165,21 +176,26 @@ end
 function _laswp_glob!(
     A::AbstractMatrix{T}, ipiv::Vector{Int}, c1::Int, c2::Int, k1::Int, k2::Int
 ) where {T}
-    if _jl_native_simd() && (T === Float64 || T === Float32) &&
-       A isa StridedMatrix{T} && stride(A, 1) == 1
+    if _jl_native_simd() &&
+        (T === Float64 || T === Float32) &&
+        A isa StridedMatrix{T} &&
+        stride(A, 1) == 1
         m = stride(A, 2)
         GC.@preserve A ipiv begin
             p0 = pointer(A)
             ncols = c2 - c1 + 1
             nthreads = _julia_blas_threads()
             nt = 1
-            if nthreads > 1 && ncols > 0 && k2 >= k1 &&
-               Int64(ncols) * (k2 - k1 + 1) >= Int64(20_000) * nthreads
+            if nthreads > 1 &&
+                ncols > 0 &&
+                k2 >= k1 &&
+                Int64(ncols) * (k2 - k1 + 1) >= Int64(20_000) * nthreads
                 nt = min(nthreads, ncols)
             end
             if nt > 1
-                _jpool_run!(_laswp_pool_entry!,
-                            (T, p0, m, pointer(ipiv), c1, c2, k1, k2), nt)
+                _jpool_run!(
+                    _laswp_pool_entry!, (T, p0, m, pointer(ipiv), c1, c2, k1, k2), nt
+                )
             else
                 _laswp_cols!(T, p0, m, pointer(ipiv), c1 - 1, c2, k1, k2)
             end

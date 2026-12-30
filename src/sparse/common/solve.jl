@@ -1,14 +1,17 @@
 # Shared solve routines and the public solve interface.
 
 # Packed dense-triangle index helpers (shared by dense-backed factor solves).
-@inline _dense_lower_pos(m::Int, i::Int, j::Int) = ((j - 1) * (2m - j + 2)) ÷ 2 + (i - j) + 1
+@inline _dense_lower_pos(m::Int, i::Int, j::Int) =
+    ((j - 1) * (2m - j + 2)) ÷ 2 + (i - j) + 1
 @inline _dense_upper_pos(i::Int, j::Int) = ((j - 1) * j) ÷ 2 + i
 
 # ---------------------------------------------------------------------------
 # Supernodal triangular solves
 # ---------------------------------------------------------------------------
 
-function _solve_supernodal!(F::AbstractSupernodal{TF}, xp::AbstractVector{TX}, enabled::Bool) where {TF,TX}
+function _solve_supernodal!(
+    F::AbstractSupernodal{TF}, xp::AbstractVector{TX}, enabled::Bool
+) where {TF,TX}
     firstcol = _firstcol(F)
     lastcol = _lastcol(F)
     extrows = _extrows(F)
@@ -37,9 +40,13 @@ function _solve_supernodal!(F::AbstractSupernodal{TF}, xp::AbstractVector{TX}, e
     return xp
 end
 
-function _fwd_supernodal!(F::AbstractSupernodal{TF}, xp::AbstractVector{TX},
-                          firstcol::Vector{Int}, lastcol::Vector{Int},
-                          extrows::PackedRows{Vector{Int}}) where {TF,TX}
+function _fwd_supernodal!(
+    F::AbstractSupernodal{TF},
+    xp::AbstractVector{TX},
+    firstcol::Vector{Int},
+    lastcol::Vector{Int},
+    extrows::PackedRows{Vector{Int}},
+) where {TF,TX}
     diag = getfield(F, :diag)::Vector{TF}
     offdiag = getfield(F, :offdiag)::Vector{TF}
     diagptr = _diagptr(F)
@@ -76,9 +83,13 @@ function _fwd_supernodal!(F::AbstractSupernodal{TF}, xp::AbstractVector{TX},
     return xp
 end
 
-function _bwd_supernodal!(F::AbstractSupernodal{TF}, xp::AbstractVector{TX},
-                          firstcol::Vector{Int}, lastcol::Vector{Int},
-                          extrows::PackedRows{Vector{Int}}) where {TF,TX}
+function _bwd_supernodal!(
+    F::AbstractSupernodal{TF},
+    xp::AbstractVector{TX},
+    firstcol::Vector{Int},
+    lastcol::Vector{Int},
+    extrows::PackedRows{Vector{Int}},
+) where {TF,TX}
     ns = length(firstcol)
     @inbounds for j in ns:-1:1
         _bwd_supernode!(F, xp, firstcol, lastcol, extrows, j)
@@ -87,9 +98,14 @@ function _bwd_supernodal!(F::AbstractSupernodal{TF}, xp::AbstractVector{TX},
 end
 
 # One supernode of the backward (L' x = y) gather solve.
-function _bwd_supernode!(F::AbstractSupernodal{TF}, xp::AbstractVector{TX},
-                         firstcol::Vector{Int}, lastcol::Vector{Int},
-                         extrows::PackedRows{Vector{Int}}, j::Int) where {TF,TX}
+function _bwd_supernode!(
+    F::AbstractSupernodal{TF},
+    xp::AbstractVector{TX},
+    firstcol::Vector{Int},
+    lastcol::Vector{Int},
+    extrows::PackedRows{Vector{Int}},
+    j::Int,
+) where {TF,TX}
     T = TX
     diag = getfield(F, :diag)::Vector{TF}
     offdiag = getfield(F, :offdiag)::Vector{TF}
@@ -202,7 +218,9 @@ function ldiv!(F::SimplicialFactor, b::AbstractVector; parallel=:auto)
     return b
 end
 
-function ldiv!(F::AbstractSupernodal{TF}, b::AbstractVector{TB}; parallel=:auto) where {TF,TB}
+function ldiv!(
+    F::AbstractSupernodal{TF}, b::AbstractVector{TB}; parallel=:auto
+) where {TF,TB}
     p = _p(F)
     bp = b[p]
     _solve_supernodal!(F, bp, _resolve_parallel(parallel))
@@ -215,7 +233,7 @@ end
 function ldiv!(F::AbstractNativeLinearAlgebra, B::AbstractMatrix; parallel=:auto)
     enabled = _resolve_parallel(parallel)
     _parfor(1:size(B, 2), enabled) do c
-        _ldiv_col!(F, view(B, :, c), enabled)
+        return _ldiv_col!(F, view(B, :, c), enabled)
     end
     return B
 end
@@ -254,7 +272,7 @@ end
 # ---------------------------------------------------------------------------
 
 function Base.Matrix(F::SimplicialFactor)
-    Matrix(F.L)
+    return Matrix(F.L)
 end
 
 function Base.Matrix(F::AbstractSupernodal)
@@ -265,7 +283,9 @@ function Base.Matrix(F::AbstractSupernodal)
     lastcol = _lastcol(F)
     extrows = _extrows(F)
     @inbounds for j in eachindex(firstcol)
-        f = firstcol[j]; l = lastcol[j]; w = l - f + 1
+        f = firstcol[j]
+        l = lastcol[j]
+        w = l - f + 1
         Dd = _diag_block(F, j)
         for jj in f:l, ii in jj:l
             L[ii, jj] = Dd[ii - f + 1, jj - f + 1]
@@ -286,7 +306,7 @@ Base.size(F::SimplicialFactor) = size(F.L)
 Base.size(F::SimplicialFactor, d::Integer) = size(F.L, d)
 
 function factor_nnz(F::SimplicialFactor)
-    nnz(F.L)
+    return nnz(F.L)
 end
 
 function factor_nnz(F::AbstractSupernodal)
@@ -316,8 +336,10 @@ function ldiv!(F::LuFactor, b::AbstractVector; parallel=:auto)
     bp = b[F.p]
     if F.L.dense
         n = size(F.L, 1)
-        if F.L.triangular === :lower && F.U.triangular === :upper &&
-           F.L.m == n && F.U.m == n
+        if F.L.triangular === :lower &&
+            F.U.triangular === :upper &&
+            F.L.m == n &&
+            F.U.m == n
             Lz = F.L.nzval
             Uz = F.U.nzval
             @inbounds for j in 1:n
@@ -343,8 +365,12 @@ function ldiv!(F::LuFactor, b::AbstractVector; parallel=:auto)
             ldiv!(upper(MU), bp)
         end
     else
-        Lp = F.L.colptr; Li = F.L.rowval; Lx = F.L.nzval
-        Up = F.U.colptr; Ui = F.U.rowval; Ux = F.U.nzval
+        Lp = F.L.colptr
+        Li = F.L.rowval
+        Lx = F.L.nzval
+        Up = F.U.colptr
+        Ui = F.U.rowval
+        Ux = F.U.nzval
 
         # forward: L y = bp (unit diagonal stored as the first entry of each column)
         @inbounds for j in 1:n
@@ -379,12 +405,14 @@ end
 function ldiv!(F::LuFactor, B::AbstractMatrix; parallel=:auto)
     enabled = _resolve_parallel(parallel)
     _parfor(1:size(B, 2), enabled) do c
-        ldiv!(F, view(B, :, c))
+        return ldiv!(F, view(B, :, c))
     end
     return B
 end
 
-Base.:\(F::LuFactor, b::AbstractVecOrMat; parallel=:auto) = ldiv!(F, _promote_rhs(F, b); parallel=parallel)
+function Base.:\(F::LuFactor, b::AbstractVecOrMat; parallel=:auto)
+    return ldiv!(F, _promote_rhs(F, b); parallel=parallel)
+end
 
 perm(F::LuFactor) = F.p
 q(F::LuFactor) = F.q
@@ -465,7 +493,7 @@ function _qr_solve!(F::QrFactor, y::AbstractVector, x::AbstractVector)
         end
         if deficient
             Rmat = Matrix(F.R)[1:n, 1:n]
-            z = _dense_pinv(Rmat; rtol = F.rtol) * y[1:n]
+            z = _dense_pinv(Rmat; rtol=F.rtol) * y[1:n]
             @inbounds for k in 1:n
                 x[F.q[k]] = z[k]
             end
@@ -505,8 +533,7 @@ end
 function _qr_solve_dense!(F::QrFactor, y::AbstractVector, x::AbstractVector)
     n = F.n
     m = F.m
-    if F.V.dense && F.V.triangular === :lower && F.R.dense &&
-       F.R.triangular === :upper
+    if F.V.dense && F.V.triangular === :lower && F.R.dense && F.R.triangular === :upper
         Vz = F.V.nzval
         Rz = F.R.nzval
         tau = F.tau
@@ -533,7 +560,7 @@ function _qr_solve_dense!(F::QrFactor, y::AbstractVector, x::AbstractVector)
             end
             if deficient
                 Rmat = Matrix(F.R)[1:n, 1:n]
-                z = _dense_pinv(Rmat; rtol = F.rtol) * y[1:n]
+                z = _dense_pinv(Rmat; rtol=F.rtol) * y[1:n]
                 @inbounds for k in 1:n
                     x[F.q[k]] = z[k]
                 end
@@ -611,12 +638,15 @@ function _qr_rthresh(F::QrFactor, rtol::Real)
             end
         end
     end
-    rtol * dmax
+    return rtol * dmax
 end
 
 function ldiv!(F::QrFactor, b::AbstractVector; parallel=:auto)
-    length(b) == F.m ||
-        throw(DimensionMismatch("RHS length $(length(b)) does not match the $(F.m) rows of the QR factor"))
+    length(b) == F.m || throw(
+        DimensionMismatch(
+            "RHS length $(length(b)) does not match the $(F.m) rows of the QR factor"
+        ),
+    )
     y = b[F.iprow]
     x = fill!(Vector{eltype(b)}(undef, F.n), zero(eltype(b)))
     return _qr_solve!(F, y, x)
@@ -631,18 +661,29 @@ function ldiv!(F::QrFactor, B::AbstractMatrix; parallel=:auto)
         # Single indexed copy: `B[inds, c]` on a Matrix is a Vector that already
         # applies the iprow row permutation (one allocation per column).
         y = B[F.iprow, c]
-        _qr_solve!(F, y, view(X, :, c))
+        return _qr_solve!(F, y, view(X, :, c))
     end
     return X
 end
 
-Base.:\(F::QrFactor, b::AbstractVector; parallel=:auto) = ldiv!(F, _promote_rhs(F, b); parallel=parallel)
-Base.:\(F::QrFactor, B::AbstractMatrix; parallel=:auto) = ldiv!(F, _promote_rhs(F, B); parallel=parallel)
+function Base.:\(F::QrFactor, b::AbstractVector; parallel=:auto)
+    return ldiv!(F, _promote_rhs(F, b); parallel=parallel)
+end
+function Base.:\(F::QrFactor, B::AbstractMatrix; parallel=:auto)
+    return ldiv!(F, _promote_rhs(F, B); parallel=parallel)
+end
 
 perm(F::QrFactor) = F.q
 colperm(F::QrFactor) = F.q
 Base.size(F::QrFactor) = (F.m, F.n)
-Base.size(F::QrFactor, d::Integer) = d == 1 ? F.m : d == 2 ? F.n : 1
+Base.size(F::QrFactor, d::Integer) =
+    if d == 1
+        F.m
+    elseif d == 2
+        F.n
+    else
+        1
+    end
 factor_nnz(F::QrFactor) = nnz(F.V) + nnz(F.R)
 
 # Dense reconstruction of the upper-triangular factor R.
@@ -739,7 +780,9 @@ function _solve_simplicial_ldl!(F::LdltSimplicialFactor, bp::AbstractVector)
     L = F.L
     D = F.D
     n = size(L, 1)
-    Lp = L.colptr; Li = L.rowval; Lx = L.nzval
+    Lp = L.colptr
+    Li = L.rowval
+    Lx = L.nzval
 
     # Forward: L y = bp (unit lower diagonal).
     @inbounds for j in 1:n
@@ -782,7 +825,7 @@ end
 function ldiv!(F::AbstractLdlt, B::AbstractMatrix; parallel=:auto)
     enabled = _resolve_parallel(parallel)
     _parfor(1:size(B, 2), enabled) do c
-        _ldlt_col!(F, view(B, :, c), enabled)
+        return _ldlt_col!(F, view(B, :, c), enabled)
     end
     return B
 end
@@ -803,7 +846,9 @@ function _ldlt_col!(F::AbstractLdlt, b, enabled)
     return b
 end
 
-Base.:\(F::AbstractLdlt, b::AbstractVecOrMat; parallel=:auto) = ldiv!(F, _promote_rhs(F, b); parallel=parallel)
+function Base.:\(F::AbstractLdlt, b::AbstractVecOrMat; parallel=:auto)
+    return ldiv!(F, _promote_rhs(F, b); parallel=parallel)
+end
 
 # Bunch–Kaufman solve: L y = bp, D z = y (1×1 / 2×2 blocks), Lᴴ x = z.
 function _solve_bk_ldlt!(F::LdltBunchKaufmanFactor, bp::AbstractVector)
@@ -875,7 +920,7 @@ function Base.Matrix(F::LdltSimplicialFactor)
     # return the assembled symmetric factor A[p,p] = L D L'.
     L = Matrix(F.L)
     D = F.D
-    L * Diagonal(D) * L'
+    return L * Diagonal(D) * L'
 end
 
 function Base.Matrix(F::LdltFactor)
@@ -883,7 +928,9 @@ function Base.Matrix(F::LdltFactor)
     T = eltype(F)
     L = fill!(Matrix{T}(undef, n, n), zero(T))
     @inbounds for j in eachindex(F.firstcol)
-        f = F.firstcol[j]; l = F.lastcol[j]; w = l - f + 1
+        f = F.firstcol[j]
+        l = F.lastcol[j]
+        w = l - f + 1
         Dd = _diag_block(F, j)
         for jj in f:l, ii in jj:l
             L[ii, jj] = Dd[ii - f + 1, jj - f + 1]
@@ -899,12 +946,17 @@ function Base.Matrix(F::LdltFactor)
     for j in 1:n
         L[j, j] = one(T)
     end
-    D = [_diag_block(F, j)[k, k] for j in eachindex(F.firstcol) for k in 1:(F.lastcol[j] - F.firstcol[j] + 1)]
-    L * Diagonal(D) * L'
+    D = [
+        _diag_block(F, j)[k, k] for j in eachindex(F.firstcol) for
+        k in 1:(F.lastcol[j] - F.firstcol[j] + 1)
+    ]
+    return L * Diagonal(D) * L'
 end
 
 factor_nnz(F::LdltSimplicialFactor) = nnz(F.L) + length(F.D)
-factor_nnz(F::LdltBunchKaufmanFactor) = nnz(F.L) + length(F.Ddiag) + count(identity, F.block2)
+function factor_nnz(F::LdltBunchKaufmanFactor)
+    return nnz(F.L) + length(F.Ddiag) + count(identity, F.block2)
+end
 
 function Base.Matrix(F::LdltBunchKaufmanFactor)
     L = Matrix(F.L)
@@ -933,6 +985,8 @@ end
 
 function _ident_matrix(::Type{T}, m::Int, n::Int) where {T}
     M = zeros(T, m, n)
-    for i in 1:min(m, n); M[i, i] = one(T); end
+    for i in 1:min(m, n)
+        M[i, i] = one(T)
+    end
     return M
 end

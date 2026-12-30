@@ -119,8 +119,15 @@ function wide_qr(
 ) where {T}
     m, n = size(A)
     m < n || throw(DimensionMismatch("wide_qr requires m < n"))
-    A.dense && return _dense_wide_qr(Matrix(A); method=method, ordering=ordering,
-        perm=perm, rtol=rtol, full=full, blas=blas)
+    A.dense && return _dense_wide_qr(
+        Matrix(A);
+        method=method,
+        ordering=ordering,
+        perm=perm,
+        rtol=rtol,
+        full=full,
+        blas=blas,
+    )
     _validate_ordering(
         ordering,
         perm,
@@ -140,8 +147,9 @@ function wide_qr(
     # ordering has already been applied to A's columns above. The `QrFactor`
     # assertion narrows the public `qr` return (which also admits `WideQrFactor`)
     # for the type-stable constructor below.
-    F = qr(adjoint(C); method=method, ordering=:natural, rtol=rtol, full=full,
-           blas=blas)::QrFactor
+    F = qr(
+        adjoint(C); method=method, ordering=:natural, rtol=rtol, full=full, blas=blas
+    )::QrFactor
     return WideQrFactor(F, q, invperm(q), m, n)
 end
 
@@ -261,7 +269,6 @@ end
 function Base.:\(F::WideQrFactor, b::AbstractVecOrMat; parallel=:auto)
     return ldiv!(F, _promote_rhs(F, b); parallel=parallel)
 end
-
 
 # Reconstruction `A` from the stored factors (un-permuting the columns):
 # C = A[:,q] = (Q_full[:,1:m] * R[1:m,:])ᵀ.

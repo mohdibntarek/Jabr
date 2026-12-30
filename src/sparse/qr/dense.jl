@@ -17,34 +17,38 @@
 
 # Factor an owned column-major dense matrix `A` in place, pack the Householder
 # vectors / R and return a `QrFactor` for the permuted matrix `A[:, q]`.
-function _dense_qr_factor!(A::Matrix{T}, q::Vector{Int}; rtol::Real = 0.0,
-                           full::Bool = false, blas::Symbol = :auto) where {T}
+function _dense_qr_factor!(
+    A::Matrix{T}, q::Vector{Int}; rtol::Real=0.0, full::Bool=false, blas::Symbol=:auto
+) where {T}
     m, n = size(A)
     m >= n || throw(DimensionMismatch("dense_qr requires m >= n"))
     tau = Vector{T}(undef, n)
     backend = _effective_dense_backend(T)
-    _with_blas(() -> begin
-        if backend === :lapack && _use_host_blas(T)
-            if n > 0
-                work = Vector{T}(undef, max(1, 32 * n))
-                _qr_lapack_geqrf!(A, tau, work)
-                # LAPACK returns tau = 0 for a zero-subdiagonal column; the
-                # shared `householder!` convention flips the pivot row with
-                # tau = 2 so all backends (and the AD pullbacks) agree.
-                @inbounds for col in 1:n
-                    if iszero(tau[col]) && !iszero(A[col, col])
-                        tau[col] = T(2)
-                        for cc in col:n
-                            A[col, cc] = -A[col, cc]
+    _with_blas(
+        () -> begin
+            if backend === :lapack && _use_host_blas(T)
+                if n > 0
+                    work = Vector{T}(undef, max(1, 32 * n))
+                    _qr_lapack_geqrf!(A, tau, work)
+                    # LAPACK returns tau = 0 for a zero-subdiagonal column; the
+                    # shared `householder!` convention flips the pivot row with
+                    # tau = 2 so all backends (and the AD pullbacks) agree.
+                    @inbounds for col in 1:n
+                        if iszero(tau[col]) && !iszero(A[col, col])
+                            tau[col] = T(2)
+                            for cc in col:n
+                                A[col, cc] = -A[col, cc]
+                            end
                         end
                     end
                 end
+            else
+                _blocked_qr!(A, tau, _jul_nb_qr(T, m, n))
             end
-        else
-            _blocked_qr!(A, tau, _jul_nb_qr(T, m, n))
-        end
-        nothing
-    end, _dense_blas_single(blas))
+            nothing
+        end,
+        _dense_blas_single(blas),
+    )
 
     Vnz = Vector{T}(undef, n * (2m - n + 1) ÷ 2)
     Rnz = Vector{T}(undef, n * (n + 1) ÷ 2)
@@ -67,12 +71,18 @@ function _dense_qr_factor!(A::Matrix{T}, q::Vector{Int}; rtol::Real = 0.0,
 
     V = SparseMatrixCSC{T}(:lower, m, n, Vnz)
     R = SparseMatrixCSC{T}(:upper, full ? m : n, n, Rnz)
-    return QrFactor(V, R, tau, q, invperm(q), collect(1:m), m, n,
-                    Float64(rtol), full, false)
+    return QrFactor(
+        V, R, tau, q, invperm(q), collect(1:m), m, n, Float64(rtol), full, false
+    )
 end
 
-function dense_qr(C::SparseMatrixCSC{T}, q::Vector{Int}; rtol::Real = 0.0,
-                  full::Bool = false, blas::Symbol = :auto) where {T}
+function dense_qr(
+    C::SparseMatrixCSC{T},
+    q::Vector{Int};
+    rtol::Real=0.0,
+    full::Bool=false,
+    blas::Symbol=:auto,
+) where {T}
     m, n = size(C)
     A = Matrix(C)                        # dense m×n working copy
     return _dense_qr_factor!(A, q; rtol=rtol, full=full, blas=blas)
@@ -111,8 +121,7 @@ end
 function _dense_qr_transpose_copy(A::AbstractMatrix{T}, q::Vector{Int}) where {T}
     m, n = size(A)
     if A isa SparseMatrixCSC
-        M = A.dense && A.triangular === :full ?
-            reshape(copy(A.nzval), m, n) : Matrix(A)
+        M = A.dense && A.triangular === :full ? reshape(copy(A.nzval), m, n) : Matrix(A)
         return _dense_qr_transpose_copy(M, q)
     end
     B = Matrix{T}(undef, n, m)

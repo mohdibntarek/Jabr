@@ -22,9 +22,9 @@ left-looking Gilbert–Peierls algorithm with partial pivoting. `L` is unit
 lower-triangular, `U` upper-triangular, and `p` the row permutation. Entries of
 `L` smaller than `tol` in magnitude (relative to the pivot) are dropped.
 """
-function gilbert_peierls_lu(A::SparseMatrixCSC, tol::Real = 0.0,
-                            q::Vector{Int} = collect(1:size(A, 2));
-                            hint::Int = 0)
+function gilbert_peierls_lu(
+    A::SparseMatrixCSC, tol::Real=0.0, q::Vector{Int}=collect(1:size(A, 2)); hint::Int=0
+)
     n = size(A, 1)
     size(A, 2) == n || throw(DimensionMismatch("LU requires a square matrix"))
     T = eltype(A)
@@ -33,11 +33,18 @@ function gilbert_peierls_lu(A::SparseMatrixCSC, tol::Real = 0.0,
     # each of L and U receives roughly half of it. Reserve up front so the
     # numeric phase does not repeatedly grow four buffers and copy them.
     cap = max(nnz(A) + n, hint > 0 ? (hint + 1) >>> 1 : 0)
-    Lp = Int[1]; Li = Int[]; Lx = T[]
-    Up = Int[1]; Ui = Int[]; Ux = T[]
-    sizehint!(Li, cap); sizehint!(Lx, cap)
-    sizehint!(Ui, cap); sizehint!(Ux, cap)
-    sizehint!(Lp, n + 1); sizehint!(Up, n + 1)
+    Lp = Int[1]
+    Li = Int[]
+    Lx = T[]
+    Up = Int[1]
+    Ui = Int[]
+    Ux = T[]
+    sizehint!(Li, cap)
+    sizehint!(Lx, cap)
+    sizehint!(Ui, cap)
+    sizehint!(Ux, cap)
+    sizehint!(Lp, n + 1)
+    sizehint!(Up, n + 1)
 
     pinv = zeros(Int, n)  # pinv[i] = pivot index of row i (1-based), or 0 if not pivotal
     p = zeros(Int, n)    # p[k] = original row of the k-th pivot

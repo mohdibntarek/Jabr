@@ -34,9 +34,14 @@ Compute a fill-reducing ordering of the symmetric structure of `A`.
   plus the non-aggressive faithful variant, and return the ordering with the
   smallest estimated fill — ~3× more expensive than a single variant).
 """
-function amd(A::SparseMatrixCSC; dense::Real = 10.0, aggressive::Bool = true,
-             variant::Symbol = :faithful, parallel = :none,
-             degrees::Union{Nothing,Vector{Int}} = nothing)
+function amd(
+    A::SparseMatrixCSC;
+    dense::Real=10.0,
+    aggressive::Bool=true,
+    variant::Symbol=:faithful,
+    parallel=:none,
+    degrees::Union{Nothing,Vector{Int}}=nothing,
+)
     n = size(A, 1)
     colptr = A.colptr
     rowval = A.rowval
@@ -72,8 +77,9 @@ function amd(A::SparseMatrixCSC; dense::Real = 10.0, aggressive::Bool = true,
         rcolptr = colptr
         rrowval = rowval
     else
-        m, rcolptr, rrowval, mapnew =
-            _amd_reduce(n, colptr, rowval, degcount, dthresh, ndense)
+        m, rcolptr, rrowval, mapnew = _amd_reduce(
+            n, colptr, rowval, degcount, dthresh, ndense
+        )
     end
 
     # ---- generate candidate permutations on the reduced matrix ----
@@ -90,12 +96,19 @@ function amd(A::SparseMatrixCSC; dense::Real = 10.0, aggressive::Bool = true,
         enabled = _resolve_parallel(parallel)
         specs = ((:faithful, true), (:faithful, false), (:classic, aggressive))
         results = Vector{Tuple{Vector{Int},Int}}(undef, 3)
-        mm = m; rc = rcolptr; rv = rrowval; dg = degred; dt = dthresh
+        mm = m
+        rc = rcolptr
+        rv = rrowval
+        dg = degred
+        dt = dthresh
         _parfor(1:3, enabled) do k
             kind, agg = specs[k]
-            pc = kind == :classic ? _amd_core(mm, rc, rv, agg) :
-                 _amd_faithful(mm, rc, rv, dg, dt, agg)
-            results[k] = (pc, _fill_of(mm, rc, rv, pc))
+            pc = if kind == :classic
+                _amd_core(mm, rc, rv, agg)
+            else
+                _amd_faithful(mm, rc, rv, dg, dt, agg)
+            end
+            return results[k] = (pc, _fill_of(mm, rc, rv, pc))
         end
         p = results[1][1]
         bestfill = results[1][2]
@@ -118,7 +131,7 @@ function amd(A::SparseMatrixCSC; dense::Real = 10.0, aggressive::Bool = true,
     @inbounds for i in 1:m
         perm[i] = mapnew[p[i]]
     end
-    dorder = sortperm(degcount; rev = true)
+    dorder = sortperm(degcount; rev=true)
     pos = m + 1
     @inbounds for i in 1:n
         if degcount[dorder[i]] > dthresh
@@ -147,13 +160,17 @@ function _amd_reduce(n::Int, colptr, rowval, degcount, dthresh::Float64, ndense:
         end
     end
     m = n - ndense
-    I = Int[]; J = Int[]; V = Float64[]
+    I = Int[]
+    J = Int[]
+    V = Float64[]
     @inbounds for j in 1:n
         mapold[j] == 0 && continue
         for c in colptr[j]:(colptr[j + 1] - 1)
             i = rowval[c]
             mapold[i] == 0 && continue
-            push!(I, mapold[i]); push!(J, mapold[j]); push!(V, 1.0)
+            push!(I, mapold[i])
+            push!(J, mapold[j])
+            push!(V, 1.0)
         end
     end
     red = _csc_from_coo(m, m, I, J, V)

@@ -18,8 +18,9 @@
 Multifrontal QR factorization of the column-permuted matrix `C = A[:,q]`.
 Produces the same `Q` (Householder) and `R` factors as `simplicial_qr`.
 """
-function multifrontal_qr(C::SparseMatrixCSC, sym::SymbolicQr, q::Vector{Int};
-                         rtol::Real = 0.0, full::Bool = false)
+function multifrontal_qr(
+    C::SparseMatrixCSC, sym::SymbolicQr, q::Vector{Int}; rtol::Real=0.0, full::Bool=false
+)
     m = sym.m
     n = sym.n
     T = eltype(C)
@@ -81,12 +82,20 @@ function multifrontal_qr(C::SparseMatrixCSC, sym::SymbolicQr, q::Vector{Int};
     Cblocks = Vector{Matrix{T}}(undef, n)
 
     # dense factor storage (assembled via COO)
-    Vr = Int[]; Vc = Int[]; Vv = T[]
-    Rr = Int[]; Rc = Int[]; Rv = T[]
+    Vr = Int[]
+    Vc = Int[]
+    Vv = T[]
+    Rr = Int[]
+    Rc = Int[]
+    Rv = T[]
     fill_est = sum(sym.colcount)
     est = max(length(C.nzval), fill_est)
-    sizehint!(Vr, est); sizehint!(Vc, est); sizehint!(Vv, est)
-    sizehint!(Rr, fill_est); sizehint!(Rc, fill_est); sizehint!(Rv, fill_est)
+    sizehint!(Vr, est)
+    sizehint!(Vc, est)
+    sizehint!(Vv, est)
+    sizehint!(Rr, fill_est)
+    sizehint!(Rc, fill_est)
+    sizehint!(Rv, fill_est)
     tau = fill!(Vector{T}(undef, n), zero(T))
 
     # Dense index maps for frontal assembly, replacing per-frontal `Dict` lookups.
@@ -239,12 +248,16 @@ function multifrontal_qr(C::SparseMatrixCSC, sym::SymbolicQr, q::Vector{Int};
         @inbounds for (ridx, r) in enumerate(rset)
             v = F[ridx, 1]
             if ridx == 1 || !iszero(v)
-                push!(Vr, r); push!(Vc, k); push!(Vv, v)
+                push!(Vr, r)
+                push!(Vc, k)
+                push!(Vv, v)
             end
         end
         @inbounds for (jidx, j) in enumerate(cols[k])
             if jidx == 1
-                push!(Rr, k); push!(Rc, k); push!(Rv, σ)
+                push!(Rr, k)
+                push!(Rc, k)
+                push!(Rv, σ)
             else
                 v = F[1, jidx]
                 !iszero(v) && (push!(Rr, k); push!(Rc, j); push!(Rv, v))

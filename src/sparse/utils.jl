@@ -105,7 +105,9 @@ function logabsdet(F::LdltBunchKaufmanFactor)
     while k <= n
         if F.block2[k]
             # 2×2 block [[a, b̄], [b, c]]
-            a = F.Ddiag[k]; c = F.Ddiag[k + 1]; b = F.Dsub[k]
+            a = F.Ddiag[k]
+            c = F.Ddiag[k + 1]
+            b = F.Dsub[k]
             dval = a * c - abs2(b)
             # A singular block contributes a zero eigenvalue: det = 0, so
             # log|det| = -Inf and the sign is zero (no NaN from 0/0).
@@ -151,8 +153,9 @@ function det(F::Union{LuFactor,AbstractLdlt,SimplicialFactor,AbstractSupernodal}
     return isfinite(l) ? s * exp(l) : s * zero(exp(l))
 end
 
-logdet(F::Union{LuFactor,AbstractLdlt,SimplicialFactor,AbstractSupernodal}) =
-    logabsdet(F)[1]
+function logdet(F::Union{LuFactor,AbstractLdlt,SimplicialFactor,AbstractSupernodal})
+    return logabsdet(F)[1]
+end
 
 # --- condition estimate ------------------------------------------------------
 
@@ -172,16 +175,16 @@ function condition(F::QrFactor)
     # Crude 2-norm condition estimate: σmax/σmin ≈ max|diag|/min|diag| of the
     # triangular factor (the diagonal ratio is a lower bound on the true value).
     d = _diag_of(F.R)
-    dmax = maximum(abs, d; init = zero(real(eltype(F.R))))
-    dmin = minimum(abs, d; init = dmax)
+    dmax = maximum(abs, d; init=zero(real(eltype(F.R))))
+    dmin = minimum(abs, d; init=dmax)
     dmin == 0 && return Inf
     return dmax / dmin # COV_EXCL_LINE
 end
 
 function condition(F::LuFactor)
     d = _diag_of(F.U)
-    dmax = maximum(abs, d; init = zero(real(eltype(F.U))))
-    dmin = minimum(abs, d; init = dmax)
+    dmax = maximum(abs, d; init=zero(real(eltype(F.U))))
+    dmin = minimum(abs, d; init=dmax)
     dmin == 0 && return Inf
     return dmax / dmin
 end
@@ -197,8 +200,8 @@ end
 
 function condition(F::SimplicialFactor)
     d = _diag_of(F.L)
-    dmax = maximum(abs, d; init = zero(real(eltype(F.L))))
-    dmin = minimum(abs, d; init = dmax)
+    dmax = maximum(abs, d; init=zero(real(eltype(F.L))))
+    dmin = minimum(abs, d; init=dmax)
     dmin == 0 && return Inf
     return (dmax / dmin)^2
 end
@@ -226,7 +229,7 @@ function condition(F::AbstractSupernodal)
     return (dmax / dmin)^2
 end
 
-condition(F::AbstractLdlt) = begin
+function condition(F::AbstractLdlt)
     (p, nz, z) = inertia(F)
     z > 0 && return Inf
     # diagonal ratio of D (crude)
@@ -244,5 +247,5 @@ condition(F::AbstractLdlt) = begin
         end
     end
     isempty(d) && return 1.0
-    maximum(d) / minimum(d)
+    return maximum(d) / minimum(d)
 end

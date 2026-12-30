@@ -1,6 +1,5 @@
 # Common factor types and supernodal setup shared by all backends.
 
-
 abstract type AbstractNativeLinearAlgebra{T} end
 abstract type AbstractSupernodal{T} <: AbstractNativeLinearAlgebra{T} end
 
@@ -51,8 +50,12 @@ end
 # Convenience: pack a `Vector{Vector{Int}}` (already built) into a flat form.
 function _pack_rows(rows::Vector{Vector{Int}})
     ns = length(rows)
-    return _pack_rows(ns, j -> length(rows[j]),
-                      (d, off, j) -> copyto!(d, off, rows[j], 1, length(rows[j])), Int[])
+    return _pack_rows(
+        ns,
+        j -> length(rows[j]),
+        (d, off, j) -> copyto!(d, off, rows[j], 1, length(rows[j])),
+        Int[],
+    )
 end
 
 # An all-empty `PackedRows` of `ns` rows.
@@ -131,9 +134,16 @@ end
 
 # Convenience constructor for the low-level backends, which factor the matrix in
 # the order they are handed (identity column permutation, no scaling).
-LuFactor(L::SparseMatrixCSC{T}, U::SparseMatrixCSC{T}, p::Vector{Int},
-          ip::Vector{Int}, q::Vector{Int}, iq::Vector{Int}) where {T} =
-    LuFactor{T}(L, U, p, ip, q, iq, ones(T, length(p)), ones(T, length(p)))
+function LuFactor(
+    L::SparseMatrixCSC{T},
+    U::SparseMatrixCSC{T},
+    p::Vector{Int},
+    ip::Vector{Int},
+    q::Vector{Int},
+    iq::Vector{Int},
+) where {T}
+    return LuFactor{T}(L, U, p, ip, q, iq, ones(T, length(p)), ones(T, length(p)))
+end
 
 # KLU-style block-triangular-form LU. `A[p, q]` is block upper-triangular; each
 # diagonal block is factored (Gilbert-Peierls) and `offB` stores the strictly
@@ -282,7 +292,7 @@ Base.eltype(::QrFactor{T}) where {T} = T
 @inline function _diag_block(F, j::Int)
     w = getfield(F, :lastcol)[j] - getfield(F, :firstcol)[j] + 1
     ptr = getfield(F, :diagptr)
-    return reshape(view(getfield(F, :diag), ptr[j]:ptr[j + 1] - 1), w, w)
+    return reshape(view(getfield(F, :diag), ptr[j]:(ptr[j + 1] - 1)), w, w)
 end
 
 @inline function _offdiag_block(F, j::Int)
@@ -291,7 +301,7 @@ end
     w = l - f + 1
     m = length(getfield(F, :extrows)[j])
     ptr = getfield(F, :offptr)
-    return reshape(view(getfield(F, :offdiag), ptr[j]:ptr[j + 1] - 1), m, w)
+    return reshape(view(getfield(F, :offdiag), ptr[j]:(ptr[j + 1] - 1)), m, w)
 end
 
 # ---------------------------------------------------------------------------
@@ -358,8 +368,9 @@ end
 
 # Sorted external rows (rows > `last`) of the supernode `first:last`, written
 # into the reused scratch buffer (no per-supernode allocation).
-function _external_rows_into!(scratch::Vector{Int}, Lp::Vector{Int}, Li::Vector{Int},
-                              first::Int, last::Int)
+function _external_rows_into!(
+    scratch::Vector{Int}, Lp::Vector{Int}, Li::Vector{Int}, first::Int, last::Int
+)
     empty!(scratch)
     @inbounds for c in first:last
         for q in Lp[c]:(Lp[c + 1] - 1)
@@ -410,14 +421,20 @@ end
 # closure is built separately by `supernodal_setup` only for the backends that
 # need it. The multifrontal backends pass the *fundamental* supernode boundaries
 # (amalgamation is only valid for the left-/right-looking backends).
-function children_setup(sym::SymbolicFactor,
-                        firstcol::Vector{Int} = sym.super_first,
-                        lastcol::Vector{Int} = sym.super_last,
-                        col2super::Vector{Int} = sym.col2super)
-    use_super = firstcol === sym.super_first && lastcol === sym.super_last &&
-                col2super === sym.col2super
-    use_fund = firstcol === sym.fund_first && lastcol === sym.fund_last &&
-               col2super === sym.fund_col2super
+function children_setup(
+    sym::SymbolicFactor,
+    firstcol::Vector{Int}=sym.super_first,
+    lastcol::Vector{Int}=sym.super_last,
+    col2super::Vector{Int}=sym.col2super,
+)
+    use_super =
+        firstcol === sym.super_first &&
+        lastcol === sym.super_last &&
+        col2super === sym.col2super
+    use_fund =
+        firstcol === sym.fund_first &&
+        lastcol === sym.fund_last &&
+        col2super === sym.fund_col2super
     if use_super || use_fund
         lock(sym.cache_lock)
         cached = use_super ? sym.setup_cache[] : sym.fund_setup_cache[]
@@ -453,8 +470,15 @@ function children_setup(sym::SymbolicFactor,
     end
     childrensuper = PackedRows(cdata, cptr)
     level_buckets = _children_levels(ns, childrensuper)
-    setup = SupernodalSetup(firstcol, lastcol, extrows, parentsuper, childrensuper,
-                            _pack_empty(ns), level_buckets)
+    setup = SupernodalSetup(
+        firstcol,
+        lastcol,
+        extrows,
+        parentsuper,
+        childrensuper,
+        _pack_empty(ns),
+        level_buckets,
+    )
     if use_super || use_fund
         lock(sym.cache_lock)
         if use_super
@@ -527,18 +551,29 @@ end
 # `extrows[d][a:b]` are exactly the rows of d lying in j's column range.
 const ContributingSetup = NamedTuple{
     (:firstcol, :lastcol, :extrows, :contrib, :level_buckets),
-    Tuple{Vector{Int}, Vector{Int}, PackedRows{Vector{Int}},
-          PackedRows{Vector{Int}}, PackedRows{Vector{Int}}},
+    Tuple{
+        Vector{Int},
+        Vector{Int},
+        PackedRows{Vector{Int}},
+        PackedRows{Vector{Int}},
+        PackedRows{Vector{Int}},
+    },
 }
 
-function contributing_setup(sym::SymbolicFactor,
-                            firstcol::Vector{Int} = sym.super_first,
-                            lastcol::Vector{Int} = sym.super_last,
-                            col2super::Vector{Int} = sym.col2super)
-    use_super = firstcol === sym.super_first && lastcol === sym.super_last &&
-                col2super === sym.col2super
-    use_fund = firstcol === sym.fund_first && lastcol === sym.fund_last &&
-               col2super === sym.fund_col2super
+function contributing_setup(
+    sym::SymbolicFactor,
+    firstcol::Vector{Int}=sym.super_first,
+    lastcol::Vector{Int}=sym.super_last,
+    col2super::Vector{Int}=sym.col2super,
+)
+    use_super =
+        firstcol === sym.super_first &&
+        lastcol === sym.super_last &&
+        col2super === sym.col2super
+    use_fund =
+        firstcol === sym.fund_first &&
+        lastcol === sym.fund_last &&
+        col2super === sym.fund_col2super
     if use_super || use_fund
         lock(sym.cache_lock)
         cached = use_super ? sym.contrib_cache[] : sym.fund_contrib_cache[]
@@ -577,8 +612,13 @@ function contributing_setup(sym::SymbolicFactor,
         end
     end
     level_buckets = _children_levels(ns, _pack_rows(childrensuper))
-    setup = (firstcol = firstcol, lastcol = lastcol, extrows = extrows,
-             contrib = contrib, level_buckets = level_buckets)::ContributingSetup
+    setup = (
+        firstcol=firstcol,
+        lastcol=lastcol,
+        extrows=extrows,
+        contrib=contrib,
+        level_buckets=level_buckets,
+    )::ContributingSetup
     if use_super || use_fund
         lock(sym.cache_lock)
         if use_super
@@ -641,15 +681,23 @@ function _sparse_scratch_arena()
     end
     return a::_SparseScratchArena
 end
-function _alloc_scratch!(arena::_SparseScratchArena, ::Type{T}, dims::Tuple{Vararg{Int}}) where {T}
+function _alloc_scratch!(
+    arena::_SparseScratchArena, ::Type{T}, dims::Tuple{Vararg{Int}}
+) where {T}
     len = prod(dims)
     len == 0 && return Array{T}(undef, dims)
     bytes = Base.checked_mul(len, sizeof(T))
     align = max(Base.datatype_alignment(T), 16)
     need = bytes + align
     if arena.active == 0 || arena.offset + need > length(arena.slabs[arena.active])
-        cap = max(need, length(arena.slabs) == 0 ? max(65536, need) :
-                  min(max(length(arena.slabs[arena.active]) * 2, need), 64 * 1024 * 1024))
+        cap = max(
+            need,
+            if length(arena.slabs) == 0
+                max(65536, need)
+            else
+                min(max(length(arena.slabs[arena.active]) * 2, need), 64 * 1024 * 1024)
+            end,
+        )
         push!(arena.slabs, Vector{UInt8}(undef, cap))
         arena.active = length(arena.slabs)
         arena.offset = 0
@@ -741,7 +789,9 @@ end
 # `add = false` assigns (D assumed zeroed); `add = true` accumulates (D already
 # holds prior contributions, e.g. the right-looking scatter). Each column is
 # scanned once (rows sorted); only i >= c is touched.
-function _diag_lower!(D::AbstractMatrix, Ap::SparseMatrixCSC, f::Int, l::Int, add::Bool = false)
+function _diag_lower!(
+    D::AbstractMatrix, Ap::SparseMatrixCSC, f::Int, l::Int, add::Bool=false
+)
     w = l - f + 1
     @inbounds for jj in 1:w
         c = f + jj - 1
@@ -757,7 +807,14 @@ end
 
 # Off-diagonal block A[E, f:l] (rows E sorted, E > l) written into `D`, with the
 # same assign/accumulate semantics as `_diag_lower!`.
-function _offdiag_block!(D::AbstractMatrix, Ap::SparseMatrixCSC, E::AbstractVector{Int}, f::Int, l::Int, add::Bool = false)
+function _offdiag_block!(
+    D::AbstractMatrix,
+    Ap::SparseMatrixCSC,
+    E::AbstractVector{Int},
+    f::Int,
+    l::Int,
+    add::Bool=false,
+)
     w = l - f + 1
     m = length(E)
     m == 0 && return D

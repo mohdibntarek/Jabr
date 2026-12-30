@@ -23,8 +23,9 @@ struct LqFactor{T} <: AbstractFactorization{T}
 end
 
 # Backward-compatible constructor for the natural ordering (q = identity).
-LqFactor(L::SparseMatrixCSC{T}, Q::SparseQRQ{T}, m::Int, n::Int) where {T} =
-    LqFactor(L, Q, m, n, collect(1:n), collect(1:n))
+function LqFactor(L::SparseMatrixCSC{T}, Q::SparseQRQ{T}, m::Int, n::Int) where {T}
+    return LqFactor(L, Q, m, n, collect(1:n), collect(1:n))
+end
 
 """
     lq(A; method = :auto, ordering = :natural, perm = nothing)
@@ -73,12 +74,20 @@ function _dense_lq_lower_from_qr(R::SparseMatrixCSC{T}) where {T}
     return SparseMatrixCSC{T}(m, m, colptr, rowval, Lnz, Val(:trusted_sorted))
 end
 
-function lq(A::Union{SparseMatrixCSC,SymmetricView{<:Any,<:SparseMatrixCSC},HermitianView{<:Any,<:SparseMatrixCSC}};
-            method::Symbol = :auto,
-            ordering = :natural,
-            perm = nothing)
+function lq(
+    A::Union{
+        SparseMatrixCSC,
+        SymmetricView{<:Any,<:SparseMatrixCSC},
+        HermitianView{<:Any,<:SparseMatrixCSC},
+    };
+    method::Symbol=:auto,
+    ordering=:natural,
+    perm=nothing,
+)
     m, n = size(A)
-    m <= n || throw(DimensionMismatch("LQ requires a matrix with at most as many rows as columns"))
+    m <= n || throw(
+        DimensionMismatch("LQ requires a matrix with at most as many rows as columns")
+    )
     _validate_ordering(
         ordering,
         perm,
@@ -110,15 +119,20 @@ function lq(A::Union{SparseMatrixCSC,SymmetricView{<:Any,<:SparseMatrixCSC},Herm
     q = _resolve_qr_perm(S, n, eff, perm)
     C = _permute_columns(S, q)
     mt = (method == :auto && dense_input) ? :dense : method
-    Fqr = qr(adjoint(C); method = mt, ordering = :natural)
+    Fqr = qr(adjoint(C); method=mt, ordering=:natural)
     L = adjoint(Fqr.R)   # m×m lower triangular
     return LqFactor(L, Fqr.Q, m, n, q, invperm(q))
 end
 
-
-
 Base.size(F::LqFactor) = (F.m, F.n)
-Base.size(F::LqFactor, d::Integer) = d == 1 ? F.m : d == 2 ? F.n : 1
+Base.size(F::LqFactor, d::Integer) =
+    if d == 1
+        F.m
+    elseif d == 2
+        F.n
+    else
+        1
+    end
 Base.eltype(::LqFactor{T}) where {T} = T
 factor_nnz(F::LqFactor) = nnz(F.L)
 perm(F::LqFactor) = F.q
@@ -180,8 +194,11 @@ end
 end
 
 function ldiv!(F::LqFactor, b::AbstractVector; parallel=:auto)
-    length(b) == F.m ||
-        throw(DimensionMismatch("RHS length $(length(b)) does not match the $(F.m) rows of the LQ factor"))
+    length(b) == F.m || throw(
+        DimensionMismatch(
+            "RHS length $(length(b)) does not match the $(F.m) rows of the LQ factor"
+        ),
+    )
     x = zeros(promote_type(eltype(F), eltype(b)), F.n)
     copyto!(x, b)
     _lq_forward_solve!(F.L, view(x, 1:F.m))
@@ -232,9 +249,9 @@ function ldiv!(F::LqFactor, B::AbstractMatrix; parallel=:auto)
     return out
 end
 
-Base.:\(F::LqFactor, b::AbstractVecOrMat; parallel=:auto) =
-    ldiv!(F, _promote_rhs(F, b); parallel=parallel)
-
+function Base.:\(F::LqFactor, b::AbstractVecOrMat; parallel=:auto)
+    return ldiv!(F, _promote_rhs(F, b); parallel=parallel)
+end
 
 # `F'` returns a lazy adjoint factor wrapper. `Aᴴ` is n×m full column rank,
 # so its solve returns the least-squares solution of min ‖Aᴴ x - b‖.
@@ -248,8 +265,11 @@ Base.adjoint(A::SparseAdjointFactor) = A.parent
 Base.adjoint(F::LqFactor) = SparseAdjointFactor(F)
 function ldiv!(A::SparseAdjointFactor{<:Any,<:LqFactor}, b::AbstractVector; parallel=:auto)
     F = A.parent
-    length(b) == F.n ||
-        throw(DimensionMismatch("RHS length $(length(b)) does not match the $(F.n) columns of the LQ factor"))
+    length(b) == F.n || throw(
+        DimensionMismatch(
+            "RHS length $(length(b)) does not match the $(F.n) columns of the LQ factor"
+        ),
+    )
     w = copy(b)
     @inbounds for k in 1:F.n
         if F.iq[k] != k
@@ -283,6 +303,8 @@ function ldiv!(A::SparseAdjointFactor{<:Any,<:LqFactor}, B::AbstractMatrix; para
     end
     return Y
 end
-Base.:\(A::SparseAdjointFactor{<:Any,<:LqFactor}, b::AbstractVecOrMat; parallel=:auto) =
-    ldiv!(A, _promote_rhs(A.parent, b); parallel=parallel)
-
+function Base.:\(
+    A::SparseAdjointFactor{<:Any,<:LqFactor}, b::AbstractVecOrMat; parallel=:auto
+)
+    return ldiv!(A, _promote_rhs(A.parent, b); parallel=parallel)
+end

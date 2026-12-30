@@ -18,14 +18,26 @@
 # kernel + off-diagonal solve + Schur update) and the returned factor type are
 # dispatched on the style.
 
-function baspacho_cholesky(Ap::SparseMatrixCSC, sym::SymbolicFactor, p::Vector{Int},
-                           enabled::Bool, check::Bool = true, blas::Symbol = :auto)
-    _baspacho_factorize(CholStyle(), Ap, sym, p, enabled, check, blas)
+function baspacho_cholesky(
+    Ap::SparseMatrixCSC,
+    sym::SymbolicFactor,
+    p::Vector{Int},
+    enabled::Bool,
+    check::Bool=true,
+    blas::Symbol=:auto,
+)
+    return _baspacho_factorize(CholStyle(), Ap, sym, p, enabled, check, blas)
 end
 
-function _baspacho_factorize(style::AbstractFactorStyle, Ap::SparseMatrixCSC,
-                             sym::SymbolicFactor, p::Vector{Int}, enabled::Bool, check,
-                             blas::Symbol = :auto)
+function _baspacho_factorize(
+    style::AbstractFactorStyle,
+    Ap::SparseMatrixCSC,
+    sym::SymbolicFactor,
+    p::Vector{Int},
+    enabled::Bool,
+    check,
+    blas::Symbol=:auto,
+)
     n = sym.n
     T = eltype(Ap)
 
@@ -41,15 +53,30 @@ function _baspacho_factorize(style::AbstractFactorStyle, Ap::SparseMatrixCSC,
     dbuf, obuf, diagptr, offptr = _supernodal_buffers(firstcol, lastcol, extrows, T)
     contrib = Vector{_contrib_eltype(T)}(nothing, ns)
 
-    _level_loop = () -> begin
-        for lev in 1:length(level_buckets)
-            _parfor(level_buckets[lev], enabled) do j
-                _baspacho_supernode!(style, j, Ap, firstcol, lastcol, extrows,
-                                     childrensuper, cextpos, dbuf, obuf, diagptr,
-                                     offptr, contrib, check, !enabled)
+    _level_loop =
+        () -> begin
+            for lev in 1:length(level_buckets)
+                _parfor(level_buckets[lev], enabled) do j
+                    return _baspacho_supernode!(
+                        style,
+                        j,
+                        Ap,
+                        firstcol,
+                        lastcol,
+                        extrows,
+                        childrensuper,
+                        cextpos,
+                        dbuf,
+                        obuf,
+                        diagptr,
+                        offptr,
+                        contrib,
+                        check,
+                        !enabled,
+                    )
+                end
             end
         end
-    end
 
     # No `try/finally` (it would block Mooncake from compiling a rule through the
     # factorization, see `_with_single_blas`): the scratch arena is released on
@@ -60,8 +87,18 @@ function _baspacho_factorize(style::AbstractFactorStyle, Ap::SparseMatrixCSC,
 
     pp = Vector{Int}(p)
     FT = _baspacho_factor_type(style)
-    return FT{T}(n, Vector{Int}(firstcol), Vector{Int}(lastcol), extrows,
-                 dbuf, obuf, diagptr, offptr, pp, invperm(pp))
+    return FT{T}(
+        n,
+        Vector{Int}(firstcol),
+        Vector{Int}(lastcol),
+        extrows,
+        dbuf,
+        obuf,
+        diagptr,
+        offptr,
+        pp,
+        invperm(pp),
+    )
 end
 
 # Extend-add a child contribution block `Cc` (over the child's external rows
@@ -69,10 +106,23 @@ end
 # `Dd`, external↔internal update `Doff`, and external↔external update `Cb`
 # (the internal↔external upper entries are never read and are skipped). The
 # child's external-row → parent positions are precomputed in `cextpos`.
-function _baspacho_supernode!(style::AbstractFactorStyle, j::Int, Ap::SparseMatrixCSC,
-                              firstcol, lastcol, extrows, childrensuper, cextpos,
-                              dbuf, obuf, diagptr, offptr, contrib, check,
-                              use_bumper::Bool = true)
+function _baspacho_supernode!(
+    style::AbstractFactorStyle,
+    j::Int,
+    Ap::SparseMatrixCSC,
+    firstcol,
+    lastcol,
+    extrows,
+    childrensuper,
+    cextpos,
+    dbuf,
+    obuf,
+    diagptr,
+    offptr,
+    contrib,
+    check,
+    use_bumper::Bool=true,
+)
     T = eltype(Ap)
     f = firstcol[j]
     l = lastcol[j]
@@ -83,9 +133,17 @@ function _baspacho_supernode!(style::AbstractFactorStyle, j::Int, Ap::SparseMatr
     Doff = _off_view(obuf, offptr, extrows, firstcol, lastcol, j)
     _diag_lower!(Dd, Ap, f, l)
     _offdiag_block!(Doff, Ap, E, f, l)
-    Cb = m == 0 ? Matrix{T}(undef, 0, 0) :
-         (use_bumper ? _bump_matrix_strided!(T, m, m) :
-          fill!(Matrix{T}(undef, m, m), zero(T)))
+    Cb = if m == 0
+        Matrix{T}(undef, 0, 0)
+    else
+        (
+            if use_bumper
+                _bump_matrix_strided!(T, m, m)
+            else
+                fill!(Matrix{T}(undef, m, m), zero(T))
+            end
+        )
+    end
 
     for c in childrensuper[j]
         Cc = contrib[c]
@@ -116,7 +174,7 @@ end
 # Cholesky numeric tail: factor Dd = Ld·Ld', solve Loff, and form the Schur
 # complement F_EE - Loff·Loffᴴ.
 function _baspacho_numeric!(::CholStyle, Dd, Doff, Cb, T, m, check, j, contrib)
-    chol_lower!(Dd; check = check)
+    chol_lower!(Dd; check=check)
     if m > 0
         offdiag_solve!(Doff, Dd)
         _smul!(Cb, Doff, adjoint(Doff), -one(T), one(T))
