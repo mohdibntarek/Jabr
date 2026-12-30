@@ -867,7 +867,11 @@ fn tridiagDC(
         const ae = ro.absVal(e[i]);
         if (ro.gtReal(ae, maxv)) maxv = ae;
     }
-    if (ro.isZero(maxv)) return;
+    if (ro.isZero(maxv)) {
+        // Zero tridiagonal: eigenvalues are all zero, eigenvectors identity.
+        fillIdentity(R, u, n, n, ldu, ro.zero(), ro.one());
+        return;
+    }
     const invm = ro.div(ro.one(), maxv);
     i = 0;
     while (i < n) : (i += 1) {
@@ -2998,7 +3002,12 @@ fn bidiagSvdFast(
     threads: usize,
 ) jabr.Error!bool {
     if (n == 0) return false;
-    const Rw = if (R == f32) f64 else R;
+    // B'B squares the condition number (error ~ eps(Rw) * cond(B)^2), so
+    // this path is only accurate in a much wider type: f16/f32 run it in f64
+    // (cond(B) < 2000 keeps the error below eps(f32)); every other type
+    // always takes Golub-Kahan QR.
+    if (comptime !(R == f16 or R == f32)) return false;
+    const Rw = f64;
     const ro = FactorOps(Rw);
     const dw = try allocator.alloc(Rw, n);
     defer allocator.free(dw);
@@ -3275,4 +3284,20 @@ test "complex eigenGeneral accepts a 0x0 input without values" {
     var info: usize = 0;
     const aref = B.MatRef{ .ptr = &dummy, .rows = 0, .cols = 0, .ld = 1, .layout = .col_major };
     try eigenGeneral(C, &ws, aref, null, null, 1, &info);
+}
+
+test "runTridiagDC writes identity eigenvectors for a zero tridiagonal" {
+    const R = f64;
+    const n = 3;
+    const ldu = 4;
+    var ws = try jabr.Blas3(R).Workspace.init(std.testing.allocator, std.testing.io, 1);
+    defer ws.deinit();
+    var d: [n]R = @splat(0);
+    var e: [n]R = @splat(0);
+    var u: [ldu * n]R = @splat(7);
+    try runTridiagDC(R, R, std.testing.allocator, &ws, &d, &e, &u, ldu, n, 1);
+    for (0..n) |j| {
+        for (0..n) |i| try std.testing.expectEqual(@as(R, if (i == j) 1 else 0), u[i + j * ldu]);
+        try std.testing.expectEqual(@as(R, 7), u[n + j * ldu]);
+    }
 }

@@ -1079,12 +1079,22 @@ end
 # eigensolver, then recover U = B V / sigma.  This is the normal-equations
 # shortcut and is only used when the bidiagonal is well conditioned; the
 # caller falls back to the Golub-Kahan QR solver otherwise.
+# The fast bidiagonal SVD goes through the eigenvalues of B'B, which squares
+# the condition number: its error is about eps(Rw) * cond(B)^2. It is only
+# accurate when run in a much wider type, so Float16/Float32 use it in Float64
+# (with cond(B) < 2000 that error stays below eps(Float32)); every other type
+# always takes Golub-Kahan QR.
+function _s_svd_fast_type(::Type{R}) where {R<:Real}
+    return (R === Float16 || R === Float32) ? Float64 : nothing
+end
+
 function _s_bidiag_svd_fast(
     d::Vector{R}, e::Vector{R}, threads::Integer, ws, A
 ) where {R<:Real}
     n = length(d)
     n == 0 && return false
-    Rw = R === Float32 ? Float64 : R
+    Rw = _s_svd_fast_type(R)
+    Rw === nothing && return false
     dw = Vector{Rw}(undef, n)
     ew = Vector{Rw}(undef, n)
     @inbounds for i in 1:n
@@ -1283,8 +1293,8 @@ function _s_svdvals(A::AbstractMatrix{T}; threads::Integer=1, ws=nothing) where 
     # Fast singular-value path through the eigenvalues of B'B (fall back to
     # Golub-Kahan QR if the bidiagonal is ill conditioned).
     used_fast = false
-    if m2 >= n2 && n2 > 0
-        Rw = R === Float32 ? Float64 : R
+    Rw = _s_svd_fast_type(R)
+    if Rw !== nothing && m2 >= n2 && n2 > 0
         dw = Vector{Rw}(undef, n2)
         ew = Vector{Rw}(undef, n2)
         @inbounds for i in 1:n2
@@ -2205,7 +2215,8 @@ function _s_inv_dense(V::Matrix{T}) where {T<:Number}
             end
         end
         d = A[k, k]
-        iszero(d) && continue
+        # Singular eigenvector matrix (defective input): no reconstruction.
+        iszero(d) && throw(SingularException(k))
         invd = inv(d)
         for j in 1:n
             A[k, j] *= invd
@@ -2224,6 +2235,9 @@ function _s_inv_dense(V::Matrix{T}) where {T<:Number}
     return invA
 end
 
+# Reconstruct V * Diagonal(values) * inv(V) (V * Diagonal * V' when Hermitian).
+# A general factorization whose eigenvector matrix is exactly singular (a
+# defective matrix) throws `Jabr.SingularException`.
 function Base.Matrix(F::EigenFactor{T}) where {T}
     n = F.n
     V = Matrix(F.vectors)
@@ -2308,8 +2322,10 @@ function eigvals(
     if _is_zig_dense(A)
         return _zig_eigvals_general(A; threads=threads, ws=ws)
     end
-    w = _dense_factor_workspace(A, T, ws, threads)
-    return _jl_eigvals_general(A; threads=threads, ws=w)
+    # Julia-family general eigenvalues run no gemm: check a caller's
+    # workspace, but do not create (and cache) one.
+    ws === nothing || _dense_factor_workspace(A, T, ws, threads)
+    return _jl_eigvals_general(A; threads=threads, ws=nothing)
 end
 
 # ---------------------------------------------------------------------------

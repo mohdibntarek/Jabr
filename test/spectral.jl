@@ -343,6 +343,34 @@ end
         @test all(isnan, Jabr.svdvals(A))
         @test all(isnan, Jabr.svd(A).S)
     end
+    # Moderately ill-conditioned input (cond = 1/6e-4) keeps U and V
+    # orthogonal: the fast B'B singular-value path squares the condition
+    # number, so it may only be taken where that stays accurate.
+    for T in (Float16, Float32, Float64, ComplexF64)
+        fam === Zig && !Zig.isavailable(T) && continue
+        n = 24
+        Q1 = Matrix(LinearAlgebra.qr(spec_data(ComplexF64, n, n, 1.0)).Q)
+        Q2 = Matrix(LinearAlgebra.qr(spec_data(ComplexF64, n, n, 2.0)).Q)
+        T <: Real && (Q1 = Matrix(LinearAlgebra.qr(real(Q1)).Q))
+        T <: Real && (Q2 = Matrix(LinearAlgebra.qr(real(Q2)).Q))
+        sv = [1.0; range(0.5, 0.01; length=n - 2); 6e-4]
+        M = T.(Q1 * LinearAlgebra.Diagonal(sv) * Q2)
+        F = Jabr.svd(spec_wrap(fam, M))
+        U = ComplexF64.(Matrix(F.U))
+        Vt = ComplexF64.(Matrix(F.Vt))
+        R = real(T)
+        tol = R === Float16 ? 2e-2 : 100 * n * eps(R)
+        @test LinearAlgebra.opnorm(U' * U - LinearAlgebra.I) < tol
+        @test LinearAlgebra.opnorm(Vt * Vt' - LinearAlgebra.I) < tol
+        ref = LinearAlgebra.svdvals(ComplexF64.(M))
+        stol = R === Float16 ? 2e-2 : 100 * n * eps(R)
+        @test maximum(abs.(Float64.(Jabr.svdvals(spec_wrap(fam, M))) .- ref)) < stol
+        @test maximum(abs.(Float64.(F.S) .- ref)) < stol
+    end
+    # Reconstruction needs an invertible eigenvector matrix.
+    Vs = spec_wrap(fam, ComplexF64[1 1; 0 0])
+    Fd = Jabr.EigenFactor(ComplexF64[1, 1], Vs, false, 2)
+    @test_throws Jabr.SingularException Matrix(Fd)
     # A workspace of the wrong type is rejected on the general path too.
     A = spec_wrap(fam, spec_data(ComplexF64, 4, 4, 0.5))
     wrong =

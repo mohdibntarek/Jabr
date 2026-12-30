@@ -417,7 +417,14 @@ function _s_tridiag_dc!(
         maxv = max(maxv, abs(d[i]))
         maxv = max(maxv, abs(e[i]))
     end
-    maxv == zero(R) && return nothing
+    if maxv == zero(R)
+        # Zero tridiagonal: eigenvalues are all zero, eigenvectors identity.
+        fill!(U, zero(R))
+        @inbounds for i in 1:n
+            U[i, i] = one(R)
+        end
+        return nothing
+    end
     invm = inv(maxv)
     @inbounds for i in 1:n
         d[i] *= invm
