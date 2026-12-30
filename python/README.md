@@ -2,8 +2,10 @@
 
 NumPy-friendly Python bindings to **Jabr**, the self-contained Zig matrix
 algebra library (`libjabr`).  It provides BLAS levels 1–3, dense Cholesky,
-LDLᵀ, LU, QR and LQ factorizations, and NumPy/SciPy-style linear algebra
-functions — all backed by Zig kernels without calling a host BLAS or LAPACK.
+LDLᵀ, LU, QR and LQ factorizations, structured/packed views, NumPy/SciPy-style
+linear algebra functions, and a Julia `LinearAlgebra`-inspired API layer
+(`jabr.LinearAlgebra`) — all backed by Zig kernels without calling a host BLAS
+or LAPACK.
 
 ## Install
 

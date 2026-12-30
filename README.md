@@ -195,7 +195,8 @@ existing library. See the [Python quick start](docs/python/index.md).
 - **Python guide:** [quick start](docs/python/index.md),
   [arrays, interop and workspaces](docs/python/arrays.md),
   [operations and BLAS](docs/python/operations.md),
-  [dense factorizations](docs/python/factorizations.md), and the
+  [dense factorizations](docs/python/factorizations.md),
+  [Julia `LinearAlgebra`-inspired API](docs/python/linearalgebra.md), and the
   [full example](docs/python/examples.md).
 - **Reference:** [C ABI](docs/capi.md),
   [repository architecture](docs/architecture.md),

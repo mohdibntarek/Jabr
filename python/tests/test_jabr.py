@@ -224,12 +224,18 @@ def test_dtype_promotion_and_noncontiguous_vectors():
 
 
 def test_floating_errors_and_missing_types():
-    if np.dtype(np.longdouble).itemsize > 8:
-        with pytest.raises(TypeError):
-            jabr.matmul(
-                np.array([1.0], dtype=np.longdouble),
-                np.array([1.0], dtype=np.longdouble),
-            )
+    ld = np.dtype(np.longdouble)
+    if ld.itemsize > 8:
+        if jabr.has_type(np.longdouble):
+            A = np.array([[4.0, 1.0], [1.0, 3.0]], dtype=ld)
+            C = jabr.matmul(A, A)
+            assert C.dtype == ld
+            assert np.allclose(C.astype(np.float64), [[17.0, 7.0], [7.0, 10.0]])
+            F = jabr.CholeskyFactor(A)
+            assert np.allclose(F.reconstruct().astype(np.float64), A.astype(np.float64))
+        else:
+            with pytest.raises((TypeError, RuntimeError)):
+                jabr.matmul(np.array([1.0], dtype=ld), np.array([1.0], dtype=ld))
     if not jabr.has_type(np.complex128):
         with pytest.raises((RuntimeError, ValueError)):
             jabr.matmul(np.eye(2, dtype=np.complex128), np.eye(2, dtype=np.complex128))
@@ -250,14 +256,9 @@ def test_floating_errors_and_missing_types():
         "c80",
         "c128",
     }
-    assert set(jabr.available_dtypes()) <= {
-        np.dtype(np.float16),
-        np.dtype(np.float32),
-        np.dtype(np.float64),
-        np.dtype(np.complex64),
-        np.dtype(np.complex128),
-    }
-    from jabr import _build
+    from jabr import _build, _lib
+
+    assert set(jabr.available_dtypes()) <= set(_lib.SUPPORTED_DTYPES)
 
     assert _build.normalize_types("f32, c64,f32") == "f32,c64"
     assert "c128" in _build.normalize_types("all")
@@ -676,6 +677,262 @@ def test_ldlt_ldl_alias_and_ldiv_shapes():
     assert np.allclose(L, L2) and np.allclose(D, D2) and np.array_equal(p, p2)
 
 
+def test_structured_views_and_packed_dispatch():
+    rng_local = np.random.default_rng(11)
+    A = rng_local.normal(size=(4, 4))
+    S = A + A.T
+    x = rng_local.normal(size=4)
+    B = rng_local.normal(size=(4, 3))
+    for uplo in ("U", "L"):
+        sym = jabr.Symmetric(S, uplo=uplo)
+        assert np.allclose(sym.to_numpy(), S)
+        assert np.allclose(sym @ x, S @ x)
+        assert np.allclose(x @ sym, x @ S)
+        assert np.allclose(sym @ B, S @ B)
+        assert np.allclose(B.T @ sym, B.T @ S)
+        assert np.allclose(jabr.matmul(sym, B, alpha=2.0), 2.0 * (S @ B))
+        out = np.zeros_like(B)
+        assert jabr.matmul(sym, B, out=out) is out
+        assert np.allclose(out, S @ B)
+        # Cholesky and LDLT accept the structured view and read only its triangle.
+        spd = S @ S.T + 4.0 * np.eye(4)
+        SPD = spd + spd.T
+        sym_spd = jabr.Symmetric(SPD, uplo=uplo)
+        assert np.allclose(jabr.CholeskyFactor(sym_spd).reconstruct(), SPD, atol=1e-10)
+        assert np.allclose(jabr.LDLTFactor(sym_spd).reconstruct(), SPD, atol=1e-10)
+        assert np.allclose(jabr.solve(sym_spd, x), np.linalg.solve(SPD, x))
+        assert jabr.LinearAlgebra.isposdef(sym_spd)
+
+    T = np.triu(rng_local.normal(size=(4, 4))) + np.diag([2.0, 3.0, 4.0, 5.0])
+    views = [
+        jabr.UpperTriangular(T),
+        jabr.LowerTriangular(T.T),
+        jabr.UpperTriangular(T, unit_diagonal=True),
+        jabr.UpperTriangular(T).T,
+        jabr.UpperTriangular(T).H,
+    ]
+    for view in views:
+        dense = view.to_numpy()
+        assert np.allclose(view @ B, dense @ B)
+        assert np.allclose(B.T @ view, B.T @ dense)
+        assert np.allclose(view @ x, dense @ x)
+        assert np.allclose(x @ view, x @ dense)
+        assert np.allclose(jabr.solve(view, dense @ x), x, atol=1e-10)
+        assert np.allclose(jabr.solve_triangular(view, dense @ x), x, atol=1e-10)
+
+    # Packed symmetric/Hermitian and triangular storage + dispatch.
+    SPD = A @ A.T + 4.0 * np.eye(4)
+    for uplo in ("U", "L"):
+        P = jabr.PackedSymmetric(SPD, uplo=uplo)
+        assert P.shape == (4, 4)
+        assert np.allclose(P.to_numpy(), SPD)
+        assert np.allclose(P @ x, SPD @ x)
+        assert np.allclose(x @ P, x @ SPD)
+        assert np.allclose(P @ B, SPD @ B)
+        assert np.allclose(B.T @ P, B.T @ SPD)
+        assert np.allclose(jabr.CholeskyFactor(P).reconstruct(), SPD, atol=1e-10)
+        assert np.allclose(jabr.solve(P, x), np.linalg.solve(SPD, x))
+        raw = np.asarray(P.to_numpy())
+        packed = jabr.PackedSymmetric(raw, n=4, uplo=uplo)
+        assert np.allclose(packed.to_numpy(), SPD)
+    U = np.triu(rng_local.normal(size=(4, 4))) + np.diag([2.0, 3.0, 4.0, 5.0])
+    for uplo in ("U", "L"):
+        base = U if uplo == "U" else np.tril(U.T) + np.diag([2.0, 3.0, 4.0, 5.0])
+        PT = jabr.PackedTriangular(base, n=4, uplo=uplo)
+        dense = PT.to_numpy()
+        assert np.allclose(PT @ B, dense @ B)
+        assert np.allclose(x @ PT, x @ dense)
+        assert np.allclose(jabr.solve(PT, dense @ x), x, atol=1e-10)
+        assert np.allclose(jabr.solve(PT, dense @ B), B, atol=1e-10)
+        PT_unit = jabr.PackedTriangular(base, n=4, uplo=uplo, unit_diagonal=True)
+        dense_unit = PT_unit.to_numpy()
+        assert np.all(np.diag(dense_unit) == 1)
+
+    # Structured outputs preserve beta and cast back safely.
+    sym = jabr.Symmetric(S)
+    out = np.ones_like(B)
+    initial = out.copy()
+    res = jabr.matmul(sym, B, out=out, alpha=2.0, beta=3.0)
+    assert res is out
+    assert np.allclose(out, 2.0 * (S @ B) + 3.0 * initial)
+    with pytest.raises(TypeError):
+        jabr.CholeskyFactor(jabr.UpperTriangular(T))
+
+
+def test_inplace_mul_ldiv_rdiv_and_right_solves():
+    rng_local = np.random.default_rng(12)
+    A = rng_local.normal(size=(4, 4))
+    B = rng_local.normal(size=(4, 3))
+    C = rng_local.normal(size=(4, 3))
+    initial = C.copy()
+    assert jabr.mul(C, A, B, alpha=2.0, beta=3.0) is C
+    assert np.allclose(C, 2.0 * (A @ B) + 3.0 * initial)
+
+    x = rng_local.normal(size=4)
+    x_orig = x.copy()
+    assert jabr.ldiv(A, x) is x
+    assert np.allclose(A @ x, x_orig)
+    x = x_orig.copy()
+    out = np.zeros_like(x)
+    assert jabr.ldiv(A, x, out=out) is out
+    assert np.allclose(A @ out, x_orig)
+    assert np.allclose(x, x_orig)
+    expected = 2.0 * np.linalg.solve(A, x_orig)
+    assert np.allclose(jabr.ldiv(A, x_orig, alpha=2.0), expected)
+
+    T = np.triu(A) + np.diag([2.0, 3.0, 4.0, 5.0])
+    x = x_orig.copy()
+    assert np.allclose(
+        jabr.ldiv(jabr.UpperTriangular(T), x), np.linalg.solve(T, x_orig)
+    )
+
+    X = rng_local.normal(size=(3, 4))
+    X_orig = X.copy()
+    assert jabr.rdiv(X, A) is X
+    assert np.allclose(X @ A, X_orig)
+    X = X_orig.copy()
+    out = np.zeros_like(X)
+    assert jabr.rdiv(X, A, out=out) is out
+    assert np.allclose(out @ A, X_orig)
+    assert np.allclose(X, X_orig)
+    X = X_orig.copy()
+    assert np.allclose(jabr.rdiv(X, A.T), X_orig @ np.linalg.inv(A.T))
+    X = X_orig.copy()
+    assert np.allclose(jabr.rdiv(X, A.conj().T), X_orig @ np.linalg.inv(A.conj().T))
+    X = X_orig.copy()
+    assert np.allclose(jabr.rdiv(X, jabr.UpperTriangular(T)), X_orig @ np.linalg.inv(T))
+    X = X_orig.copy()
+    assert np.allclose(
+        jabr.rdiv(X, jabr.UpperTriangular(T), trans="T"),
+        X_orig @ np.linalg.inv(T.T),
+    )
+    v = rng_local.normal(size=4)
+    v0 = v.copy()
+    assert np.allclose(jabr.rdiv(v, T), v0 @ np.linalg.inv(T))
+
+
+def test_factor_parity_and_transposed_solves():
+    rng_local = np.random.default_rng(13)
+    A = rng_local.normal(size=(4, 4))
+    SPD = A @ A.T + 4.0 * np.eye(4)
+    b = rng_local.normal(size=4)
+    B = rng_local.normal(size=(4, 2))
+    Fchol = jabr.CholeskyFactor(SPD)
+    Flu = jabr.LUFactor(A)
+    Flq = jabr.LQFactor(A)
+    Fqr = jabr.QRFactor(A)
+    Fldlt = jabr.bunchkaufman(SPD)
+    assert isinstance(Fldlt, jabr.LDLTFactor)
+    for F in (Fchol, Flu, Flq, Fqr, Fldlt):
+        A_dense = F.reconstruct()
+        for trans, op in (("N", A_dense), ("T", A_dense.T), ("C", A_dense.conj().T)):
+            x = F.solve(b, trans=trans)
+            assert np.allclose(op @ x, b, atol=1e-10), (type(F).__name__, trans)
+            X = F.solve(B, trans=trans)
+            assert np.allclose(op @ X, B, atol=1e-10), (type(F).__name__, trans)
+        out = np.zeros_like(b)
+        assert F.ldiv(b, out=out) is out
+        assert np.allclose(A_dense @ out, b, atol=1e-10)
+        X = b.copy()
+        assert F.ldiv(X, trans="T") is X
+        assert np.allclose(A_dense.T @ X, b, atol=1e-10)
+
+    # factorize chooses a factor object based on structure.
+    assert isinstance(jabr.factorize(A), jabr.LUFactor)
+    assert isinstance(jabr.factorize(SPD, assume_a="pos"), jabr.CholeskyFactor)
+    assert isinstance(jabr.factorize(jabr.Symmetric(SPD)), jabr.LDLTFactor)
+    tri = jabr.UpperTriangular(np.triu(A) + 4 * np.eye(4))
+    Ftri = jabr.factorize(tri)
+    assert isinstance(Ftri, jabr.TriangularFactor)
+    x = Ftri.solve(tri @ b)
+    assert np.allclose(x, b)
+    assert np.isclose(Ftri.det(), np.linalg.det(tri.to_numpy()))
+    out = np.zeros_like(b)
+    assert Ftri.ldiv(tri @ b, out=out) is out
+    assert np.allclose(out, b)
+
+    # logabsdet/logdet match Julia conventions; logdet rejects negative real det.
+    sign, logabs = jabr.slogdet(A)
+    la_logabs, la_sign = jabr.logabsdet(A)
+    assert np.isclose(la_logabs, logabs)
+    assert np.allclose(la_sign, sign)
+    spd_logabs, _ = jabr.logabsdet(SPD)
+    assert np.isclose(jabr.logdet(SPD), spd_logabs)
+    with pytest.raises(ValueError):
+        jabr.logdet(np.diag([-1.0, 2.0, 3.0, 4.0]))
+    logabs_c, sign_c = jabr.logabsdet(jabr.Symmetric(SPD))
+    assert np.isclose(logabs_c, spd_logabs)
+    assert np.isclose(sign_c, 1.0)
+
+
+def test_more_norms_and_julia_linear_algebra_api():
+    rng_local = np.random.default_rng(14)
+    v = rng_local.normal(size=5)
+    for p in (1, 2, 3, 0.5, np.inf, -np.inf, 0):
+        assert np.isclose(jabr.norm(v, p), np.linalg.norm(v, p))
+    A = rng_local.normal(size=(4, 4))
+    for p in (None, "fro", 1, -1, np.inf, -np.inf):
+        assert np.isclose(jabr.norm(A, p), np.linalg.norm(A, p))
+    with pytest.raises(NotImplementedError):
+        jabr.norm(A, 2)
+    with pytest.raises(NotImplementedError):
+        jabr.norm(A, "nuc")
+    assert np.allclose(jabr.norm(A, axis=0), np.linalg.norm(A, axis=0))
+    assert np.allclose(jabr.norm(A, ord=1, axis=1), np.linalg.norm(A, ord=1, axis=1))
+    assert np.allclose(jabr.norm(A, ord="fro", axis=(0, 1)), np.linalg.norm(A, "fro"))
+    assert np.isclose(jabr.norm(A, ord=1, axis=(0, 1)), np.linalg.norm(A, 1))
+    assert np.isclose(jabr.opnorm(A, 1), np.linalg.norm(A, 1))
+    assert np.isclose(jabr.opnorm(A, np.inf), np.linalg.norm(A, np.inf))
+    with pytest.raises(NotImplementedError):
+        jabr.opnorm(A, 2)
+    assert np.allclose(jabr.normalize(v), v / np.linalg.norm(v))
+    assert np.isclose(jabr.tr(A), np.trace(A))
+
+    LA = jabr.LinearAlgebra
+    M = LA.Matrix(A)
+    B = LA.Matrix(rng_local.normal(size=(4, 3)))
+    assert isinstance(M, jabr.ndarray)
+    assert isinstance(M * B, LA.Matrix)
+    assert np.allclose(M * B, A @ B)
+    assert np.allclose(M @ B, A @ B)
+    assert np.allclose(M * 2, 2 * A)
+    assert np.allclose(2 * M, 2 * A)
+    x = rng_local.normal(size=4)
+    assert np.allclose(M * x, A @ x)
+    assert np.allclose(x @ M, x @ A)
+    X = rng_local.normal(size=(3, 4))
+    assert np.allclose(M.T, A.T)
+    assert np.allclose(M.H, A.conj().T)
+    assert np.allclose(M / A, np.eye(4), atol=1e-10)
+    # Julia-style factor constructors return factor objects.
+    assert isinstance(
+        LA.cholesky(jabr.Symmetric(A @ A.T + 4 * np.eye(4))), jabr.CholeskyFactor
+    )
+    assert isinstance(LA.lu(A), jabr.LUFactor)
+    assert isinstance(LA.qr(A), jabr.QRFactor)
+    assert isinstance(LA.ldlt(A + 4 * np.eye(4)), jabr.LDLTFactor)
+    assert isinstance(LA.bunchkaufman(A + 4 * np.eye(4)), jabr.LDLTFactor)
+    assert isinstance(LA.lq(A), jabr.LQFactor)
+    # Julia dot conjugates its first argument.
+    z = np.array([1 + 2j, 3 - 1j])
+    w = np.array([2 - 1j, 4 + 2j])
+    if jabr.has_type(np.complex128):
+        assert np.isclose(LA.dot(z, w), np.vdot(z, w))
+    # lmul/rmul and in-place helpers.
+    B1 = B.copy()
+    out = LA.lmul(M, B1)
+    assert np.allclose(out, A @ B.to_numpy())
+    B2 = LA.Matrix(B.to_numpy() * 2)
+    assert np.allclose(LA.rmul(B2, 0.5), B.to_numpy())
+    assert LA.issymmetric(jabr.Symmetric(A + A.T))
+    assert LA.ishermitian(jabr.Hermitian(A + A.conj().T))
+    assert LA.istriu(jabr.UpperTriangular(np.triu(A)))
+    assert LA.istril(jabr.LowerTriangular(np.tril(A)))
+    assert LA.isdiag(np.diag(np.diag(A)))
+    assert LA.isposdef(LA.Matrix(A @ A.T + 4 * np.eye(4)))
+    assert not LA.isposdef(-np.eye(4))
+
+
 # ---------------------------------------------------------------------------
 # Workspaces
 # ---------------------------------------------------------------------------
@@ -714,6 +971,35 @@ def test_build_helper_with_fake_zig(tmp_path, monkeypatch):
     assert _build.library_is_fresh("f32,c64", native)
     assert not _build.library_is_fresh("f64", native)
     assert _build.find_native_dir() == native
+
+
+def test_optional_wide_dtypes():
+    ld = np.dtype(np.longdouble)
+    if ld.itemsize > 8 and jabr.has_type(np.longdouble):
+        A = np.array([[4.0, 1.0], [1.0, 3.0]], dtype=ld)
+        b = np.array([1.0, 2.0], dtype=ld)
+        C = jabr.matmul(A, A)
+        assert C.dtype == ld
+        assert np.allclose(C.astype(np.float64), [[17.0, 7.0], [7.0, 10.0]])
+        x = jabr.solve(A, b)
+        assert x.dtype == ld
+        assert np.allclose((A @ x).astype(np.float64), b.astype(np.float64))
+        F = jabr.CholeskyFactor(A)
+        assert np.allclose(F.reconstruct().astype(np.float64), A.astype(np.float64))
+        cl = np.dtype(np.clongdouble)
+        if cl != np.dtype(np.complex128) and jabr.has_type(cl):
+            H = np.array([[2.0, 1.0 + 1.0j], [1.0 - 1.0j, 3.0]], dtype=cl)
+            bc = np.array([1.0 + 2.0j, 3.0 - 1.0j], dtype=cl)
+            assert np.allclose(
+                jabr.matmul(H, H).astype(np.complex128),
+                H.astype(np.complex128) @ H.astype(np.complex128),
+            )
+            FH = jabr.CholeskyFactor(H)
+            assert np.allclose(
+                FH.reconstruct().astype(np.complex128), H.astype(np.complex128)
+            )
+            xc = FH.solve(bc)
+            assert np.allclose((H @ xc).astype(np.complex128), bc.astype(np.complex128))
 
 
 def test_workspace_lifecycle_and_threads():
@@ -793,3 +1079,59 @@ def test_complex_operations_and_factorizations():
     assert np.allclose(jabr.hemm(s, a), s @ a)
     c64 = a.astype(np.complex64)
     assert jabr.matmul(c64, c64).dtype == np.complex64
+
+    # Structured Hermitian views and packed Hermitian storage.
+    hv = jabr.Hermitian(h, uplo="U")
+    bp = b.copy()
+    assert np.allclose(hv @ bp, h @ bp)
+    assert np.allclose(bp @ hv, bp @ h)
+    assert np.allclose(jabr.CholeskyFactor(hv).reconstruct(), h, atol=1e-10)
+    assert np.allclose(jabr.solve(hv, bp), np.linalg.solve(h, bp))
+    ph = jabr.PackedHermitian(h, uplo="U")
+    assert np.allclose(ph.to_numpy(), h)
+    assert np.allclose(ph @ bp, h @ bp)
+    assert np.allclose(bp @ ph, bp @ h)
+    assert np.allclose(jabr.CholeskyFactor(ph).reconstruct(), h, atol=1e-10)
+
+    tc = np.triu(a) + 4.0 * np.eye(4)
+    tv = jabr.UpperTriangular(tc)
+    for v in (tv, tv.T, tv.H, tv.conj()):
+        dense = v.to_numpy()
+        assert np.allclose(v @ b, dense @ b)
+        assert np.allclose(b @ v, b @ dense)
+        assert np.allclose(jabr.solve(v, dense @ b), b, atol=1e-10)
+    pt = jabr.PackedTriangular(tc, n=4, uplo="U")
+    assert np.allclose(pt.H.to_numpy(), tc.conj().T)
+    assert np.allclose(jabr.solve(pt.H, tc.conj().T @ b), b, atol=1e-10)
+
+    # Transposed complex factor solves.
+    for F in (
+        jabr.CholeskyFactor(h),
+        jabr.LUFactor(a),
+        jabr.QRFactor(a),
+        jabr.LQFactor(a),
+        jabr.LDLTFactor(h),
+    ):
+        Ad = F.reconstruct()
+        x = F.solve(b, trans="C")
+        assert np.allclose(Ad.conj().T @ x, b, atol=1e-10)
+        x = F.solve(b, trans="T")
+        assert np.allclose(Ad.T @ x, b, atol=1e-10)
+        out = np.zeros_like(b)
+        assert F.ldiv(b, out=out) is out
+        assert np.allclose(Ad @ out, b, atol=1e-10)
+
+    # In-place left/right solves and Julia-style API with complex data.
+    x = b.copy()
+    assert np.allclose(jabr.ldiv(a, x), np.linalg.solve(a, b))
+    x = b.copy()
+    X = np.tile(b, (2, 1))
+    X0 = X.copy()
+    assert np.allclose(jabr.rdiv(X, a), X0 @ np.linalg.inv(a))
+    LA = jabr.LinearAlgebra
+    M = LA.Matrix(a)
+    assert np.allclose(M * bp, a @ bp)
+    assert np.allclose(LA.dot(bp, b), np.vdot(bp, b))
+    logabs, sign = jabr.logabsdet(h)
+    assert np.isclose(logabs, np.log(np.abs(np.linalg.det(h))))
+    assert np.allclose(sign, np.linalg.det(h) / np.abs(np.linalg.det(h)))

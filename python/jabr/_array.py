@@ -96,6 +96,8 @@ def to_numpy(x):
         return x
     if x is None:
         return None
+    if getattr(x, "_jabr_structured", False):
+        return x.to_numpy()
     mod = type(x).__module__ or ""
     top = mod.split(".", 1)[0]
     if top == "torch":

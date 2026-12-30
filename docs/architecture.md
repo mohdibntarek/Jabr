@@ -59,7 +59,7 @@ through its C ABI. Both families share one storage representation.
 | `src/blas.jl` | `Jabr.BLAS`: `LinearAlgebra.BLAS`-compatible levels 1–3 with backend selection |
 | `src/factorizations.jl` | Dense `CholeskyFactor`, `LDLTFactor`, `LUFactor`, `QRFactor`, `LQFactor`; public constructors/accessors, Julia BLAS-3-backed algorithms for `Jabr.Julia`, C-ABI dispatch for `Jabr.Zig`, solves and determinants |
 | `src/factorization_kernels.jl` | Low-level Julia factorization kernels: SIMD axpy/scale/dot products, Householder/panel kernels, recursive Cholesky/LU/QR panels, Bunch–Kaufman panel and explicit factor extraction |
-| `python/jabr/` | Python bindings over the C ABI: NumPy-style arrays/ops and factorization objects (`_lib.py`, `_array.py`, `_capi.py`, `linalg.py`, `blas.py`, `factorizations.py`), plus seamless Zig building (`_build.py`) |
+| `python/jabr/` | Python bindings over the C ABI: NumPy-style arrays/ops and factorization objects (`_lib.py`, `_array.py`, `_capi.py`, `linalg.py`, `blas.py`, `factorizations.py`), structured/packed views (`structured.py`), a Julia `LinearAlgebra`-inspired layer (`linearalgebra.py`), plus seamless Zig building (`_build.py`) |
 | `python/tests/`, `python/examples/usage.py` | Python test suite and the runnable Python example shown in the docs |
 | `python/pyproject.toml`, `python/setup.py`, `python/_jabr_build.py`, root `pyproject.toml`, `setup.py` | Python packaging for pip/uv/Poetry/PDM/etc.; the build hook bundles `libjabr` for the local platform and auto-builds with Zig when needed |
 | `ext/JabrLinearAlgebraExt.jl` | Routes `LinearAlgebra.mul!` & co. and LinearAlgebra's wrappers (in any nesting) to Jabr |

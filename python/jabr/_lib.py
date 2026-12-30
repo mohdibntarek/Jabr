@@ -88,6 +88,10 @@ class CComplexF128(ctypes.Structure):
     _fields_ = [("re", ctypes.c_ubyte * 16), ("im", ctypes.c_ubyte * 16)]
 
 
+class CComplexLongDouble(ctypes.Structure):
+    _fields_ = [("re", ctypes.c_longdouble), ("im", ctypes.c_longdouble)]
+
+
 class C80(ctypes.Structure):
     _fields_ = [("bytes", ctypes.c_ubyte * 16)]
 
@@ -104,6 +108,7 @@ class TypeInfo:
         real_ctype,
         is_complex=False,
         is_f16=False,
+        is_wide=False,
     ):
         self.tag = tag
         self.dtype = np.dtype(dtype)
@@ -112,12 +117,18 @@ class TypeInfo:
         self.real_ctype = real_ctype
         self.is_complex = is_complex
         self.is_f16 = is_f16
+        self.is_wide = is_wide
 
     def scalar(self, value):
         """Return a ctypes scalar object holding ``value`` as this type."""
         if self.is_f16:
             bits = int(np.asarray(value, dtype=np.float16).view(np.uint16))
             return ctypes.c_uint16(bits)
+        if self.is_wide:
+            arr = np.asarray(value, dtype=self.dtype)
+            obj = self.ctype()
+            ctypes.memmove(ctypes.addressof(obj), arr.ctypes.data, arr.dtype.itemsize)
+            return obj
         if self.is_complex:
             z = complex(value)
             return self.ctype(z.real, z.imag)
@@ -128,12 +139,20 @@ class TypeInfo:
         if self.real_dtype == np.dtype(np.float16):
             bits = int(np.asarray(value, dtype=np.float16).view(np.uint16))
             return ctypes.c_uint16(bits)
+        if self.real_dtype.itemsize > 8:
+            arr = np.asarray(value, dtype=self.real_dtype)
+            obj = self.real_ctype()
+            ctypes.memmove(ctypes.addressof(obj), arr.ctypes.data, arr.dtype.itemsize)
+            return obj
         return self.real_ctype(value)
 
     def read_scalar(self, obj):
         """Convert a ctypes scalar object back to a NumPy scalar."""
         if self.is_f16:
             return np.asarray(obj.value, dtype=np.uint16).view(np.float16)[()]
+        if self.is_wide:
+            raw = ctypes.string_at(ctypes.addressof(obj), self.dtype.itemsize)
+            return np.frombuffer(raw, dtype=self.dtype)[0]
         if self.is_complex:
             return self.dtype.type(complex(obj.re, obj.im))
         return self.dtype.type(obj.value)
@@ -142,6 +161,9 @@ class TypeInfo:
         """Convert a ctypes real scalar object back to a NumPy scalar."""
         if self.real_dtype == np.dtype(np.float16):
             return np.asarray(obj.value, dtype=np.uint16).view(np.float16)[()]
+        if self.real_dtype.itemsize > 8:
+            raw = ctypes.string_at(ctypes.addressof(obj), self.real_dtype.itemsize)
+            return np.frombuffer(raw, dtype=self.real_dtype)[0]
         return self.real_dtype.type(obj.value)
 
 
@@ -306,15 +328,6 @@ class _TypeAPI:
         self.ldlt_unpivoted_factor_1b = bind("ldlt_unpivoted_factor_1b", I, ldlt_args)
 
 
-# NumPy dtypes supported by the wrapper.  Order matters for promotion.
-SUPPORTED_DTYPES = (
-    np.dtype(np.float16),
-    np.dtype(np.float32),
-    np.dtype(np.float64),
-    np.dtype(np.complex64),
-    np.dtype(np.complex128),
-)
-
 _TYPE_INFO = {
     "f16": TypeInfo(
         "f16", np.float16, np.float16, ctypes.c_uint16, ctypes.c_uint16, is_f16=True
@@ -339,6 +352,51 @@ _TYPE_INFO = {
     ),
 }
 
+
+def _add_wide_types():
+    """Map NumPy longdouble/clongdouble to f80/f128/c80/c128 when layouts match."""
+    dt = np.dtype(np.longdouble)
+    if dt == np.dtype(np.float64) or dt.itemsize != 16:
+        return
+    try:
+        fi = np.finfo(dt)
+    except (ValueError, TypeError):
+        return
+    if fi.nmant == 63 and fi.maxexp == 16384:
+        tag, ctag = "f80", "c80"
+    elif fi.nmant == 112 and fi.maxexp == 16384:
+        tag, ctag = "f128", "c128"
+    else:
+        return
+    _TYPE_INFO[tag] = TypeInfo(
+        tag,
+        dt,
+        dt,
+        ctypes.c_longdouble,
+        ctypes.c_longdouble,
+        is_wide=True,
+    )
+    cdt = np.dtype(np.clongdouble)
+    if cdt == np.dtype(np.complex128) or cdt == np.dtype(np.complex64):
+        return
+    if cdt.itemsize != 2 * dt.itemsize:
+        return
+    _TYPE_INFO[ctag] = TypeInfo(
+        ctag,
+        cdt,
+        dt,
+        CComplexLongDouble,
+        ctypes.c_longdouble,
+        is_complex=True,
+        is_wide=True,
+    )
+
+
+_add_wide_types()
+
+# NumPy dtypes supported by the wrapper.  Order matters for promotion.
+SUPPORTED_DTYPES = tuple(info.dtype for info in _TYPE_INFO.values())
+
 _DTYPE_TO_TAG = {info.dtype: tag for tag, info in _TYPE_INFO.items()}
 
 _DEFAULT_LIB_NAMES = (
@@ -357,10 +415,8 @@ def normalize_dtype(dtype):
             return _TYPE_INFO[dtype].dtype
     dt = np.dtype(dtype)
     if dt not in _DTYPE_TO_TAG:
-        raise TypeError(
-            f"unsupported dtype {dt!r}; supported dtypes are "
-            "float16, float32, float64, complex64 and complex128"
-        )
+        names = ", ".join(sorted(info.dtype.name for info in _TYPE_INFO.values()))
+        raise TypeError(f"unsupported dtype {dt!r}; supported dtypes are {names}")
     return dt
 
 
@@ -378,14 +434,19 @@ def promote_dtype(arrays, dtype=None):
     if rt in _DTYPE_TO_TAG:
         return rt
     if rt.kind == "c":
-        return np.dtype(np.complex64) if rt.itemsize <= 8 else np.dtype(np.complex128)
+        if rt.itemsize <= 8:
+            return np.dtype(np.complex64)
+        raise TypeError(
+            f"complex dtype {rt!r} is not supported; cast to complex128/complex64 "
+            "or enable the matching libjabr complex type"
+        )
     if rt.kind == "f":
-        if rt.itemsize >= 16:
-            raise TypeError(
-                "float128/longdouble arrays are not supported; cast to "
-                "float64 or float32 explicitly"
-            )
-        return np.dtype(np.float64)
+        if rt in (np.dtype(np.float16), np.dtype(np.float32), np.dtype(np.float64)):
+            return rt
+        raise TypeError(
+            f"dtype {rt!r} is not supported; cast to float64/float32 or enable "
+            "the matching libjabr wide type"
+        )
     # Integers, bools and other non-floating inputs are computed in float64.
     return np.dtype(np.float64)
 
@@ -394,10 +455,15 @@ def promote_complex_scalar(dtype, value):
     """Promote ``dtype`` when a complex scalar is used with a real array."""
     if not isinstance(value, complex) and not np.iscomplexobj(value):
         return dtype
-    if dtype == np.dtype(np.complex64) or dtype == np.dtype(np.complex128):
+    if dtype.kind == "c":
         return dtype
     if dtype in (np.dtype(np.float16), np.dtype(np.float32)):
         return np.dtype(np.complex64)
+    if dtype == np.dtype(np.float64):
+        return np.dtype(np.complex128)
+    cdt = np.dtype(np.clongdouble)
+    if cdt in _DTYPE_TO_TAG:
+        return cdt
     return np.dtype(np.complex128)
 
 
@@ -625,10 +691,13 @@ def has_type(dtype_or_tag):
         if dtype_or_tag in _TYPE_INFO:
             return lib.has_type(dtype_or_tag)
         if dtype_or_tag in ("f80", "f128", "c16", "c80", "c128"):
-            # C ABI tags with no Python/NumPy dtype mapping.
+            # C ABI tags with no Python/NumPy dtype mapping on this platform.
             return lib.has_type(dtype_or_tag)
         return False
-    info = lib.type_info(dtype_or_tag)
+    try:
+        info = lib.type_info(dtype_or_tag)
+    except TypeError:
+        return False
     return lib.has_type(info.tag)
 
 

@@ -43,6 +43,8 @@ NumPy dtypes:
 | `float64` | `f64` | included in the default build |
 | `complex64` | `c32` | build with e.g. `JABR_TYPES=all` or `f32,f64,c32,c64` |
 | `complex128` | `c64` | build with e.g. `JABR_TYPES=all` or `f32,f64,c32,c64` |
+| `longdouble` | `f80` or `f128` | optional, when NumPy's `longdouble` layout matches the C ABI type (e.g. x87 `f80` on x86-64) and it is compiled |
+| `clongdouble` | `c80` or `c128` | optional companion of `longdouble` when its layout matches and it is compiled |
 
 The default build matches the Julia package's default (`f32,f64`). Use
 `JABR_TYPES` when installing or `jabr-build --types all --force` in a source
@@ -50,8 +52,9 @@ checkout to enable every type. `jabr.has_type(np.complex128)` (or a tag such
 as `"c64"`) checks a build, `jabr.available_tags()` lists tags, and
 `jabr.available_dtypes()` lists NumPy dtypes. Missing kernels raise a clear
 error when an operation needs them. Arrays with integer/bool dtypes are
-promoted to `float64`; mixed dtypes follow NumPy promotion. `float128` /
-`longdouble` inputs are rejected explicitly.
+promoted to `float64`; mixed dtypes follow NumPy promotion. On platforms where
+`longdouble` is just `float64` it maps to `f64`; unsupported wide layouts are
+rejected explicitly.
 
 ## Interoperability with other libraries
 
@@ -93,6 +96,38 @@ jabr.matmul(F, F, out=out)
 The output arrays are row-major (C-contiguous) by default, matching the
 row-major API convention. Pivots, permutations and index results such as
 `jabr.iamax` are 0-based.
+
+## Structured views and packed storage
+
+Structured views carry structure metadata into the Zig kernels without
+copying the underlying dense buffer (`.data`):
+
+```python
+import numpy as np
+import jabr
+
+A = np.array([[4.0, 1.0], [1.0, 3.0]])
+S = jabr.Symmetric(A, uplo="U")           # reads only the upper triangle
+Hdata = np.array([[2.0, 1.0 + 1.0j], [1.0 - 1.0j, 3.0]])
+H = jabr.Hermitian(Hdata, uplo="L")       # complex Hermitian
+T = jabr.UpperTriangular(np.triu(A))      # .T / .H / .conj() are views
+U = jabr.UnitLowerTriangular(A)           # implicit unit diagonal
+P = jabr.PackedSymmetric(A, uplo="U")     # BLAS column-packed triangle
+PH = jabr.PackedHermitian(Hdata, uplo="U")
+PT = jabr.PackedTriangular(np.triu(A), n=2, uplo="U")
+```
+
+- `Symmetric`/`Hermitian` dispatch to SYMM/HEMM, SYMV/HEMV and accept
+  `CholeskyFactor`/`LDLTFactor`/`jabr.solve` (LDLT) or `CholeskyFactor`.
+- Triangular views dispatch to TRMM/TRSM and TRMV/TRSV with `.T`/`.H`/`.conj`
+  and unit-diagonal support; `jabr.solve` and `jabr.solve_triangular` solve
+  them with TRSM.
+- Packed views dispatch to SPMM/SPMV, TPMM/TPSM and TPMV/TPMV; constructors
+  accept a dense square matrix (packing the selected triangle) or a flat
+  column-packed array plus `n`.
+- `.to_numpy()` returns a materialized dense copy; `np.asarray(view)` uses the
+  same path. `matmul`/`@` accept structured operands on either side, including
+  mixed structured/dense products, `alpha`/`beta` and `out=`.
 
 ## Workspaces and threads
 

@@ -14,7 +14,10 @@ levels 1–3 and the packed/band routines. All wrappers call the Zig kernels in
 | `jabr.dot(a, b, out=None)` | NumPy `dot` (no conjugation); vector products use Zig `dotu`, matrices use GEMM/GEMV. |
 | `jabr.vdot(a, b, out=None)` | Conjugating flattened inner product (Zig `dotc`). |
 | `jabr.outer(a, b, out=None)` | Outer product computed with Zig `ger`. |
-| `jabr.norm(x, ord=None, axis=None, keepdims=False)` | Vector 2-norm and matrix Frobenius norm via Zig `nrm2`; 1/infinity orders and axis-wise norms use NumPy reductions. Spectral/nuclear norms raise `NotImplementedError` (no SVD in Jabr). |
+| `jabr.norm(x, ord=None, axis=None, keepdims=False)` | Vector 2-norm and matrix Frobenius norm via Zig `nrm2`; 1/-1/infinity/-infinity, vector p-norms, ord=0 and axis-wise norms use NumPy elementwise reductions (no host BLAS/LAPACK). Spectral/nuclear matrix norms raise `NotImplementedError` (no SVD in Jabr). |
+| `jabr.normalize(x, ord=None, axis=None)` | `x / norm(x, ...)`. |
+| `jabr.opnorm(a, p=2)` | Operator norm for `p` in 1/-1/infinity/-infinity/'fro'; `p=2` (spectral) raises `NotImplementedError`. |
+| `jabr.tr(a)` | Trace of a square matrix. |
 | `jabr.solve(a, b, assume_a=None, lower=False, ...)` | Solve `a x = b` with LU, or Cholesky when `assume_a` is `'pos'`/`'spd'`; preserves 1-D/2-D `b`. |
 | `jabr.inv(a)`, `jabr.det(a)`, `jabr.slogdet(a)` | Derived from the LU factorization. |
 | `jabr.solve_triangular(a, b, lower=False, trans="N", unit_diagonal=False, ...)` | Triangular solve with a 1-D or 2-D RHS via Zig TRSM. |
@@ -23,6 +26,27 @@ levels 1–3 and the packed/band routines. All wrappers call the Zig kernels in
 is non-contiguous, a different dtype, or overlaps an input, the computation
 uses a safe temporary and copies back. `alpha` and `beta` accept Python or
 NumPy scalars (a complex scalar promotes real inputs to complex).
+
+### In-place operations and right solves
+
+Python identifiers cannot contain `!`, so the Julia-style `mul!`, `ldiv!` and
+`rdiv!` operations are spelled without it:
+
+| Function | Operation |
+|---|---|
+| `jabr.mul(c, a, b, alpha=1, beta=0)` | `C <- alpha*A*B + beta*C` in place on writable `c`; returns `c`. |
+| `jabr.ldiv(a, b, out=None, alpha=1, trans="N")` | Solve `op(A) X = alpha B`; `out=None` overwrites `b`, otherwise writes `out` (which may alias `b`). |
+| `jabr.rdiv(x, a, out=None, alpha=1, trans="N")` | Solve `X op(A) = alpha X` (right division); `out=None` overwrites `x`. |
+| `jabr.solve_triangular(a, b, lower=False, trans="N", unit_diagonal=False)` | Triangular solve; also accepts `Triangular`/`PackedTriangular` views. |
+
+Triangular views dispatch to TRSM/TPSM, symmetric/Hermitian views to LDLT, and
+dense matrices to LU (transposed/conjugated `trans=` is supported). `lmul` and
+`rmul` live in `jabr.LinearAlgebra`; see the
+[Julia-inspired API page](linearalgebra.md).
+
+Structured and packed operands are accepted by `matmul`/`@`: `Symmetric`/
+`Hermitian` dispatch to SYMM/HEMM, triangular views to TRMM/TRSM, packed views
+to SPMM/TPMM, with the corresponding matrix-vector kernels for 1-D operands.
 
 ```python
 import numpy as np
@@ -117,6 +141,13 @@ x = np.arange(5.0)[::-1]
 y = np.zeros(5)
 jabr.axpy(2.0, x, y)                     # in-place BLAS level 1
 assert np.allclose(y, 2.0 * x)
+
+# In-place mul/ldiv/rdiv and norm variants.
+B = np.eye(4)
+jabr.mul(B, np.eye(4), np.eye(4))
+v = np.array([1.0, 2.0, 3.0])
+assert np.isclose(jabr.norm(v, 3), (1 + 8 + 27) ** (1 / 3))
+assert np.allclose(jabr.normalize(v), v / np.linalg.norm(v))
 ```
 
 Examples with complex arrays assume `libjabr` was built with the complex

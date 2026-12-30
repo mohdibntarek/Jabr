@@ -21,6 +21,7 @@ from ._array import (
 from ._errors import DimensionMismatch
 from ._lib import (
     OP_C,
+    OP_J,
     OP_N,
     OP_T,
     check_threads,
@@ -34,6 +35,7 @@ from .factorizations import (
     LQFactor,
     LUFactor,
     QRFactor,
+    TriangularFactor,
 )
 
 
@@ -136,6 +138,301 @@ def _matmul_2d_1d(a, b, dtype, alpha=1, out=None, threads=1, workspace=None):
     return result_array(y)
 
 
+def _structured_finish(result, out, beta, dtype):
+    arr = np.asarray(result, dtype=dtype)
+    if out is None:
+        return result_array(np.ascontiguousarray(arr))
+    target = to_numpy(out)
+    if target is None or target.shape != arr.shape:
+        raise ValueError(f"out must have shape {arr.shape}")
+    if not target.flags.writeable:
+        raise ValueError("out array is read-only")
+    if beta != 0:
+        arr = arr + dtype.type(beta) * np.asarray(target, dtype=dtype)
+    np.copyto(target, arr)
+    return out if isinstance(out, np.ndarray) else result_array(np.asarray(target))
+
+
+def _structured_scale(res, alpha, dtype):
+    arr = np.asarray(res, dtype=dtype)
+    if alpha != 1:
+        arr = arr * dtype.type(alpha)
+    return arr
+
+
+def _matmul_structured(a, b, *, out, alpha, beta, threads, workspace, dtype):
+    from . import blas as B
+    from .structured import (
+        Hermitian,
+        PackedHermitian,
+        PackedSymmetric,
+        PackedTriangular,
+        Symmetric,
+        Triangular,
+        is_structured,
+    )
+
+    a_struct = a if is_structured(a) else None
+    b_struct = b if is_structured(b) else None
+    raw_a = a_struct.data if a_struct is not None else to_numpy(a)
+    raw_b = b_struct.data if b_struct is not None else to_numpy(b)
+    if raw_a is None or raw_b is None:
+        raise TypeError("matmul() cannot use None")
+    if isinstance(alpha, complex) or isinstance(beta, complex):
+        from ._lib import promote_complex_scalar
+
+        dt = prepare_operands(raw_a, raw_b, dtype=dtype)[0]
+        dt = promote_complex_scalar(dt, alpha)
+        dt = promote_complex_scalar(dt, beta)
+    else:
+        dt = prepare_operands(raw_a, raw_b, dtype=dtype)[0]
+    threads = check_threads(threads)
+
+    if a_struct is not None and b_struct is not None:
+        if isinstance(a_struct, (Triangular, PackedTriangular)):
+            b = b_struct.to_numpy()
+            b_struct = None
+        elif isinstance(b_struct, (Triangular, PackedTriangular)):
+            a = a_struct.to_numpy()
+            a_struct = None
+        elif isinstance(
+            a_struct, (Symmetric, Hermitian, PackedSymmetric, PackedHermitian)
+        ):
+            b = b_struct.to_numpy()
+            b_struct = None
+        else:
+            return matmul(
+                a_struct.to_numpy(),
+                b_struct.to_numpy(),
+                out=out,
+                alpha=alpha,
+                beta=beta,
+                threads=threads,
+                workspace=workspace,
+                dtype=dt,
+            )
+
+    if a_struct is not None and b_struct is None:
+        b_np = to_numpy(b)
+        if b_np.ndim == 1:
+            if isinstance(a_struct, (Symmetric, Hermitian)):
+                res = B.symv(
+                    a_struct.data,
+                    b_np,
+                    uplo=a_struct.uplo,
+                    hermitian=a_struct.hermitian,
+                    alpha=alpha,
+                    workspace=workspace,
+                    dtype=dt,
+                )
+            elif isinstance(a_struct, (PackedSymmetric, PackedHermitian)):
+                res = B.spmv(
+                    a_struct.data,
+                    a_struct.n,
+                    b_np,
+                    uplo=a_struct.uplo,
+                    hermitian=a_struct.hermitian,
+                    alpha=alpha,
+                    workspace=workspace,
+                    dtype=dt,
+                )
+            elif isinstance(a_struct, Triangular):
+                x = np.array(np.asarray(b_np, dtype=dt), copy=True, order="C")
+                res = B.trmv(
+                    a_struct.data,
+                    x,
+                    uplo=a_struct.uplo,
+                    trans=a_struct.op_flag,
+                    diag="U" if a_struct.unit_diagonal else "N",
+                    workspace=workspace,
+                    dtype=dt,
+                )
+                res = _structured_scale(res, alpha, dt)
+            else:
+                x = np.array(np.asarray(b_np, dtype=dt), copy=True, order="C")
+                res = B.tpmv(
+                    a_struct.data,
+                    a_struct.n,
+                    x,
+                    uplo=a_struct.uplo,
+                    trans=a_struct.op_flag,
+                    diag="U" if a_struct.unit_diagonal else "N",
+                    workspace=workspace,
+                    dtype=dt,
+                )
+                res = _structured_scale(res, alpha, dt)
+            return _structured_finish(res, out, beta, dt)
+        if b_np.ndim != 2:
+            raise ValueError("matmul operands must have at most 2 dimensions")
+        if isinstance(a_struct, (Symmetric, Hermitian)):
+            res = B.symm(
+                a_struct.data,
+                b_np,
+                side="L",
+                uplo=a_struct.uplo,
+                hermitian=a_struct.hermitian,
+                alpha=alpha,
+                beta=0,
+                threads=threads,
+                workspace=workspace,
+                dtype=dt,
+            )
+        elif isinstance(a_struct, (PackedSymmetric, PackedHermitian)):
+            res = B.spmm(
+                a_struct.data,
+                a_struct.n,
+                b_np,
+                side="L",
+                uplo=a_struct.uplo,
+                hermitian=a_struct.hermitian,
+                alpha=alpha,
+                beta=0,
+                workspace=workspace,
+                dtype=dt,
+            )
+        elif isinstance(a_struct, Triangular):
+            res = B.trmm(
+                a_struct.data,
+                b_np,
+                side="L",
+                uplo=a_struct.uplo,
+                trans_a=a_struct.op_flag,
+                diag="U" if a_struct.unit_diagonal else "N",
+                alpha=alpha,
+                out=None,
+                threads=threads,
+                workspace=workspace,
+                dtype=dt,
+            )
+        else:
+            res = B.tpmm(
+                a_struct.data,
+                a_struct.n,
+                b_np,
+                alpha=alpha,
+                uplo=a_struct.uplo,
+                trans_a=a_struct.op_flag,
+                diag="U" if a_struct.unit_diagonal else "N",
+                side="L",
+                workspace=workspace,
+                dtype=dt,
+            )
+        return _structured_finish(res, out, beta, dt)
+
+    if a_struct is None and b_struct is not None:
+        a_np = to_numpy(a)
+        if a_np.ndim == 1:
+            if isinstance(b_struct, (Symmetric, Hermitian)):
+                res = B.symv(
+                    b_struct.data,
+                    a_np,
+                    uplo=b_struct.uplo,
+                    hermitian=b_struct.hermitian,
+                    conj_a=b_struct.hermitian,
+                    alpha=alpha,
+                    workspace=workspace,
+                    dtype=dt,
+                )
+            elif isinstance(b_struct, (PackedSymmetric, PackedHermitian)):
+                res = B.spmv(
+                    b_struct.data,
+                    b_struct.n,
+                    a_np,
+                    uplo=b_struct.uplo,
+                    hermitian=b_struct.hermitian,
+                    conj_a=b_struct.hermitian,
+                    alpha=alpha,
+                    workspace=workspace,
+                    dtype=dt,
+                )
+            elif isinstance(b_struct, Triangular):
+                x = np.array(np.asarray(a_np, dtype=dt), copy=True, order="C")
+                target = b_struct.T
+                res = B.trmv(
+                    b_struct.data,
+                    x,
+                    uplo=b_struct.uplo,
+                    trans=target.op_flag,
+                    diag="U" if b_struct.unit_diagonal else "N",
+                    workspace=workspace,
+                    dtype=dt,
+                )
+                res = _structured_scale(res, alpha, dt)
+            else:
+                x = np.array(np.asarray(a_np, dtype=dt), copy=True, order="C")
+                target = b_struct.T
+                res = B.tpmv(
+                    b_struct.data,
+                    b_struct.n,
+                    x,
+                    uplo=b_struct.uplo,
+                    trans=target.op_flag,
+                    diag="U" if b_struct.unit_diagonal else "N",
+                    workspace=workspace,
+                    dtype=dt,
+                )
+                res = _structured_scale(res, alpha, dt)
+            return _structured_finish(res, out, beta, dt)
+        if a_np.ndim != 2:
+            raise ValueError("matmul operands must have at most 2 dimensions")
+        if isinstance(b_struct, (Symmetric, Hermitian)):
+            res = B.symm(
+                b_struct.data,
+                a_np,
+                side="R",
+                uplo=b_struct.uplo,
+                hermitian=b_struct.hermitian,
+                alpha=alpha,
+                beta=0,
+                threads=threads,
+                workspace=workspace,
+                dtype=dt,
+            )
+        elif isinstance(b_struct, (PackedSymmetric, PackedHermitian)):
+            res = B.spmm(
+                b_struct.data,
+                b_struct.n,
+                a_np,
+                side="R",
+                uplo=b_struct.uplo,
+                hermitian=b_struct.hermitian,
+                alpha=alpha,
+                beta=0,
+                workspace=workspace,
+                dtype=dt,
+            )
+        elif isinstance(b_struct, Triangular):
+            res = B.trmm(
+                b_struct.data,
+                a_np,
+                side="R",
+                uplo=b_struct.uplo,
+                trans_a=b_struct.op_flag,
+                diag="U" if b_struct.unit_diagonal else "N",
+                alpha=alpha,
+                out=None,
+                threads=threads,
+                workspace=workspace,
+                dtype=dt,
+            )
+        else:
+            res = B.tpmm(
+                b_struct.data,
+                b_struct.n,
+                a_np,
+                alpha=alpha,
+                uplo=b_struct.uplo,
+                trans_a=b_struct.op_flag,
+                diag="U" if b_struct.unit_diagonal else "N",
+                side="R",
+                workspace=workspace,
+                dtype=dt,
+            )
+        return _structured_finish(res, out, beta, dt)
+
+    raise AssertionError("unreachable")
+
+
 def matmul(
     a, b, out=None, *, alpha=1, beta=0, threads=None, workspace=None, dtype=None
 ):
@@ -143,8 +440,23 @@ def matmul(
 
     Supports the same 1-D/2-D shape rules as ``numpy.matmul`` plus batched
     broadcasting over leading dimensions (each 2-D slice runs on libjabr).
-    ``out``, when supplied, is updated in place and returned.
+    Structured and packed views dispatch to Zig SYMM/HEMM, TRMM, SPMM/TPMM or
+    SYMV/SPMV/TRMV/TPMV kernels.  ``out``, when supplied, is updated in place
+    and returned.
     """
+    from .structured import is_structured
+
+    if is_structured(a) or is_structured(b):
+        return _matmul_structured(
+            a,
+            b,
+            out=out,
+            alpha=alpha,
+            beta=beta,
+            threads=threads,
+            workspace=workspace,
+            dtype=dtype,
+        )
     a_dt, b_dt = to_numpy(a), to_numpy(b)
     if a_dt is None or b_dt is None:
         raise TypeError("matmul() cannot use None")
@@ -311,49 +623,89 @@ def outer(a, b, out=None):
     return result_array(c)
 
 
-def norm(x, ord=None, axis=None, keepdims=False):
-    """Vector/matrix norm using Zig ``nrm2`` where NumPy semantics agree.
+def _vector_norm_axis(arr, ord, axis, keepdims):
+    absx = np.abs(arr)
+    if ord in (None, 2):
+        value = np.sqrt(np.sum(absx * absx, axis=axis, keepdims=keepdims))
+    elif ord == 1:
+        value = np.sum(absx, axis=axis, keepdims=keepdims)
+    elif ord == np.inf:
+        value = np.max(absx, axis=axis, keepdims=keepdims)
+    elif ord == -np.inf:
+        value = np.min(absx, axis=axis, keepdims=keepdims)
+    elif ord == 0:
+        value = np.count_nonzero(arr, axis=axis, keepdims=keepdims)
+    elif isinstance(ord, (int, float, np.number)):
+        with np.errstate(divide="ignore", invalid="ignore", over="ignore"):
+            value = np.sum(absx**ord, axis=axis, keepdims=keepdims) ** (1.0 / ord)
+    else:
+        raise ValueError(f"invalid norm order {ord!r} for vectors")
+    return np.asarray(value, dtype=arr.real.dtype)
 
-    ``ord=None`` or ``2`` on vectors and ``ord='fro'`` on matrices use the
-    overflow-safe Zig Euclidean norm.  1 and infinity norms are computed with
-    NumPy's elementwise reductions; orders requiring an SVD (spectral/nuclear
-    matrix norms) are not implemented by Jabr.
+
+def _matrix_norm_axis(arr, ord, axis, keepdims):
+    if ord in (None, "fro", "f"):
+        value = np.sqrt(np.sum(np.abs(arr) ** 2, axis=axis, keepdims=keepdims))
+    elif ord == 1:
+        sums = np.sum(np.abs(arr), axis=axis[0], keepdims=True)
+        value = np.max(sums, axis=axis[1], keepdims=keepdims)
+    elif ord == -1:
+        sums = np.sum(np.abs(arr), axis=axis[0], keepdims=True)
+        value = np.min(sums, axis=axis[1], keepdims=keepdims)
+    elif ord == np.inf:
+        sums = np.sum(np.abs(arr), axis=axis[1], keepdims=True)
+        value = np.max(sums, axis=axis[0], keepdims=keepdims)
+    elif ord == -np.inf:
+        sums = np.sum(np.abs(arr), axis=axis[1], keepdims=True)
+        value = np.min(sums, axis=axis[0], keepdims=keepdims)
+    else:
+        raise NotImplementedError(
+            f"matrix norm order {ord!r} needs an SVD, which Jabr does not implement"
+        )
+    return np.asarray(value, dtype=arr.real.dtype)
+
+
+def norm(x, ord=None, axis=None, keepdims=False):
+    """Vector/matrix norms in the style of ``numpy.linalg.norm``/``opnorm``.
+
+    Vector 2-norms and matrix Frobenius norms use the overflow-safe Zig
+    ``nrm2`` kernel.  1, -1, infinity, -infinity, zero and arbitrary real
+    p-norms use NumPy elementwise reductions (no host BLAS/LAPACK).  Matrix
+    spectral (2/-2) and nuclear ('nuc') norms need an SVD, which Jabr does not
+    implement, and raise :class:`NotImplementedError`.
     """
     arr = to_numpy(x)
     if arr is None:
         raise TypeError("norm() cannot use None")
+    arr = np.asarray(arr)
     if axis is not None:
-        # Let NumPy handle axis-wise norms (uses absolute-value reductions).
-        if ord in (None, 2) and arr.dtype.kind in "fc":
-            return np.linalg.norm(
-                np.asarray(arr),
-                ord=2 if axis is not None else None,
-                axis=axis,
-                keepdims=keepdims,
-            )
-        return np.linalg.norm(np.asarray(arr), ord=ord, axis=axis, keepdims=keepdims)
-    if arr.ndim == 0:
-        return np.abs(arr).item()
-    if arr.ndim == 1:
-        if ord in (None, 2):
+        if isinstance(axis, tuple):
+            if len(axis) == 2:
+                return _matrix_norm_axis(arr, ord, axis, keepdims)
+            if len(axis) == 1:
+                return _vector_norm_axis(arr, ord, axis[0], keepdims)
+            raise ValueError(f"invalid norm axis {axis!r}")
+        if ord in (None, 2) and arr.ndim == 1:
             dt, [aa] = prepare_operands(arr)
             ws = resolve_workspace(None, dt)
             value = _capi.nrm2(ws, aa)
-        elif ord == 1:
-            value = np.sum(np.abs(arr))
-        elif ord == np.inf:
-            value = np.max(np.abs(arr)) if arr.size else 0.0
-        elif ord == -np.inf:
-            value = np.min(np.abs(arr)) if arr.size else 0.0
+            return np.asarray([value], dtype=arr.real.dtype)[0] if keepdims else value
+        return _vector_norm_axis(arr, ord, axis, keepdims)
+    if arr.ndim == 0:
+        value = np.abs(arr)
+        return value if keepdims else value.item()
+    if arr.ndim == 1:
+        if arr.size == 0:
+            value = np.asarray(0.0, dtype=arr.real.dtype)
+        elif ord in (None, 2):
+            dt, [aa] = prepare_operands(arr)
+            ws = resolve_workspace(None, dt)
+            value = _capi.nrm2(ws, aa)
         else:
-            value = np.linalg.norm(np.asarray(arr), ord=ord)
-        return (
-            np.asarray(
-                value, dtype=arr.real.dtype if np.iscomplexobj(arr) else arr.dtype
-            )[()]
-            if not keepdims
-            else np.asarray([value])
-        )
+            value = _vector_norm_axis(arr, ord, 0, False)
+        if keepdims:
+            return np.asarray(value, dtype=arr.real.dtype).reshape((1,))
+        return np.asarray(value, dtype=arr.real.dtype)[()]
     if arr.ndim == 2:
         if ord in (None, "fro", "f"):
             flat = np.ascontiguousarray(arr).reshape(-1)
@@ -362,20 +714,157 @@ def norm(x, ord=None, axis=None, keepdims=False):
             value = _capi.nrm2(ws, aa)
         elif ord == 1:
             value = np.max(np.sum(np.abs(arr), axis=0)) if arr.size else 0.0
+        elif ord == -1:
+            value = np.min(np.sum(np.abs(arr), axis=0)) if arr.size else 0.0
         elif ord == np.inf:
             value = np.max(np.sum(np.abs(arr), axis=1)) if arr.size else 0.0
-        elif ord in (-1, -np.inf):
-            value = (
-                np.min(np.sum(np.abs(arr), axis=0))
-                if ord == -1
-                else np.min(np.sum(np.abs(arr), axis=1))
-            )
-        else:
+        elif ord == -np.inf:
+            value = np.min(np.sum(np.abs(arr), axis=1)) if arr.size else 0.0
+        elif ord in (2, -2, "nuc"):
             raise NotImplementedError(
                 f"matrix norm order {ord!r} needs an SVD, which Jabr does not implement"
             )
-        return value
-    raise ValueError("norm expects a vector or a 2-D matrix")
+        else:
+            raise ValueError(f"invalid matrix norm order {ord!r}")
+        value = np.asarray(value, dtype=arr.real.dtype)
+        if keepdims:
+            return value.reshape((1, 1))
+        return value[()]
+    if ord is not None and ord not in ("fro", "f"):
+        if axis is None:
+            raise ValueError("matrix norms require axis=None or a 2-tuple axis")
+    raise ValueError("norm expects a scalar, vector or matrix")
+
+
+def normalize(x, ord=None, axis=None):
+    """Return ``x / norm(x, ord, axis)`` (Julia ``normalize`` style)."""
+    arr = np.asarray(to_numpy(x))
+    if arr is None:
+        raise TypeError("normalize() cannot use None")
+    n = norm(arr, ord=ord, axis=axis)
+    return result_array(np.ascontiguousarray(arr / n))
+
+
+def opnorm(a, p=2):
+    """Operator norm of a matrix (Julia ``opnorm``): 1, -1, inf, -inf, 'fro'.
+
+    Spectral order 2/-2 and nuclear norms need an SVD and raise
+    :class:`NotImplementedError`.
+    """
+    arr = to_numpy(a)
+    if arr is None:
+        raise TypeError("opnorm() cannot use None")
+    if arr.ndim != 2:
+        raise ValueError("opnorm expects a 2-D matrix")
+    if p == 2:
+        raise NotImplementedError(
+            "operator 2-norm needs an SVD, which Jabr does not implement"
+        )
+    return norm(arr, ord=p)
+
+
+def tr(a):
+    """Trace of a square matrix (sum of diagonal entries)."""
+    arr = to_numpy(a)
+    if arr is None:
+        raise TypeError("tr() cannot use None")
+    if arr.ndim != 2 or arr.shape[0] != arr.shape[1]:
+        raise DimensionMismatch(f"tr requires a square matrix, got {arr.shape}")
+    return np.trace(arr)
+
+
+def _structured_triangular_solve(
+    view,
+    b,
+    *,
+    trans="N",
+    threads=None,
+    workspace=None,
+    dtype=None,
+):
+    from . import blas as B
+    from .structured import PackedTriangular, Triangular
+
+    if not isinstance(view, (Triangular, PackedTriangular)):
+        raise TypeError("expected a triangular structured view")
+    b_np = to_numpy(b)
+    if b_np is None:
+        raise TypeError("right-hand side cannot be None")
+    dt, [adata, bw] = prepare_operands(view.data, b_np, dtype=dtype)
+    n = view.shape[0]
+    if bw.ndim == 1:
+        if bw.shape[0] != n:
+            raise DimensionMismatch(
+                f"right-hand side has length {bw.shape[0]}, expected {n}"
+            )
+        work = np.array(bw[:, None], dtype=dt, order="C", copy=True)
+        is_vec = True
+    elif bw.ndim == 2:
+        if bw.shape[0] != n:
+            raise DimensionMismatch(
+                f"right-hand side has {bw.shape[0]} rows, expected {n}"
+            )
+        work = np.array(bw, dtype=dt, order="C", copy=True)
+        is_vec = False
+    else:
+        raise ValueError("right-hand side must be a vector or a 2-D matrix")
+    op = view.op_flag ^ parse_op(trans)
+    if isinstance(view, PackedTriangular):
+        res = B.tpsm(
+            adata,
+            view.n,
+            work,
+            alpha=1,
+            uplo=view.uplo,
+            trans_a=op,
+            diag="U" if view.unit_diagonal else "N",
+            side="L",
+            out=None,
+            workspace=workspace,
+            dtype=dt,
+        )
+        work = np.asarray(res, dtype=dt)
+    else:
+        ws = resolve_workspace(workspace, dt)
+        threads = check_threads(threads)
+        _capi.trsm(
+            ws,
+            adata,
+            work,
+            dt.type(1),
+            upper=view.uplo == "U",
+            op_a=op,
+            unit=view.unit_diagonal,
+            side_left=True,
+            threads=threads,
+        )
+    if is_vec:
+        return result_array(np.ascontiguousarray(work[:, 0]))
+    return result_array(np.ascontiguousarray(work))
+
+
+def _structured_triangular_ldiv(
+    view,
+    x,
+    *,
+    out=None,
+    trans="N",
+    threads=None,
+    workspace=None,
+    dtype=None,
+):
+    result = _structured_triangular_solve(
+        view, x, trans=trans, threads=threads, workspace=workspace, dtype=dtype
+    )
+    target = x if out is None else out
+    src = to_numpy(x)
+    dest = to_numpy(target)
+    if dest is None or dest.shape != src.shape:
+        raise ValueError(f"out must have shape {src.shape}")
+    if not dest.flags.writeable:
+        raise ValueError("output array is read-only")
+    np.copyto(dest, np.asarray(result))
+    return target
 
 
 def solve(
@@ -383,13 +872,50 @@ def solve(
     b,
     *,
     assume_a=None,
+    trans="N",
     lower=False,
     check=True,
     threads=None,
     workspace=None,
     dtype=None,
 ):
-    """Solve ``a @ x = b`` (LU by default, Cholesky for ``assume_a='pos'``)."""
+    """Solve ``op(A) @ x = b`` (LU by default, Cholesky for ``assume_a='pos'``).
+
+    Supports dense matrices, triangular/packed-triangular views (via TRSM/
+    TPSM), and symmetric/Hermitian/packed views (via LDLT or Cholesky).
+    ``trans`` may be ``'N'``, ``'T'``, ``'C'`` or ``'J'``.
+    """
+    from .structured import is_structured, triangular_like
+
+    parse_op(trans)
+    if is_structured(a):
+        if triangular_like(a):
+            return _structured_triangular_solve(
+                a,
+                b,
+                trans=trans,
+                threads=threads,
+                workspace=workspace,
+                dtype=dtype,
+            )
+        if assume_a in ("pos", "positive definite", "positive", "cholesky", "spd"):
+            F = CholeskyFactor(
+                a,
+                check=check,
+                threads=threads,
+                workspace=workspace,
+                dtype=dtype,
+            )
+        else:
+            F = LDLTFactor(
+                a,
+                pivot=True,
+                check=check,
+                threads=threads,
+                workspace=workspace,
+                dtype=dtype,
+            )
+        return F.solve(b, trans=trans, threads=threads, workspace=workspace)
     a_np, b_np = to_numpy(a), to_numpy(b)
     if a_np is None or b_np is None:
         raise TypeError("solve() cannot use None")
@@ -399,7 +925,7 @@ def solve(
         dt, [aa, bb] = prepare_operands(a_np, b_np, dtype=dtype)
         ws = resolve_workspace(workspace, dt)
         F = LUFactor(aa, check=check, threads=threads, workspace=ws, dtype=dt)
-        return F.solve(bb, threads=threads, workspace=ws)
+        return F.solve(bb, trans=trans, threads=threads, workspace=ws)
     if assume_a in ("pos", "positive definite", "positive", "cholesky", "spd"):
         dt, [aa, bb] = prepare_operands(a_np, b_np, dtype=dtype)
         ws = resolve_workspace(workspace, dt)
@@ -407,10 +933,240 @@ def solve(
         F = CholeskyFactor(
             aa, uplo=uplo, check=check, threads=threads, workspace=ws, dtype=dt
         )
-        return F.solve(bb, threads=threads, workspace=ws)
+        return F.solve(bb, trans=trans, threads=threads, workspace=ws)
+    if assume_a in ("sym", "symmetric", "her", "hermitian", "ldlt"):
+        dt, [aa, bb] = prepare_operands(a_np, b_np, dtype=dtype)
+        ws = resolve_workspace(workspace, dt)
+        F = LDLTFactor(
+            aa,
+            uplo="L" if lower else "U",
+            hermitian=True if assume_a in ("her", "hermitian") else None,
+            check=check,
+            threads=threads,
+            workspace=ws,
+            dtype=dt,
+        )
+        return F.solve(bb, trans=trans, threads=threads, workspace=ws)
     raise ValueError(
-        f"unsupported assume_a={assume_a!r}; use None/'gen' or 'pos'/'spd'"
+        "unsupported assume_a="
+        f"{assume_a!r}; use None/'gen', 'pos'/'spd', or 'sym'/'her'"
     )
+
+
+def mul(c, a, b, *, alpha=1, beta=0, threads=None, workspace=None, dtype=None):
+    """In-place ``C <- alpha*A*B + beta*C`` (Julia ``mul!``-style)."""
+    from .structured import is_structured
+
+    if is_structured(c):
+        raise TypeError("mul output C must be a dense writable matrix")
+    result = matmul(
+        a,
+        b,
+        out=c,
+        alpha=alpha,
+        beta=beta,
+        threads=threads,
+        workspace=workspace,
+        dtype=dtype,
+    )
+    return c if isinstance(c, np.ndarray) else result
+
+
+def _write_result(target_obj, result):
+    dest = to_numpy(target_obj)
+    if dest is None:
+        raise TypeError("output cannot be None")
+    if not dest.flags.writeable:
+        raise ValueError("output array is read-only")
+    arr = np.asarray(result)
+    if arr.shape != dest.shape:
+        raise ValueError(f"out must have shape {arr.shape}, got {dest.shape}")
+    np.copyto(dest, arr)
+    return target_obj if isinstance(target_obj, np.ndarray) else result_array(dest)
+
+
+def ldiv(
+    a,
+    b,
+    *,
+    out=None,
+    alpha=1,
+    trans="N",
+    threads=None,
+    workspace=None,
+    dtype=None,
+):
+    """In-place/out-of-place left division: solve ``op(A) X = alpha B``.
+
+    With ``out=None``, ``b`` is overwritten and returned; otherwise the
+    solution is written to ``out`` (which may alias ``b``).  Triangular views
+    dispatch to TRSM/TPSM, symmetric/Hermitian views to LDLT, and dense
+    matrices to LU.  Julia spells this operation ``ldiv!(A, B)``; Python
+    cannot use ``!`` in identifiers.
+    """
+    from .structured import (
+        is_structured,
+        symmetric_like,
+        triangular_like,
+    )
+
+    parse_op(trans)
+    target = b if out is None else out
+    if is_structured(a) and triangular_like(a):
+        result = _structured_triangular_solve(
+            a,
+            b,
+            trans=trans,
+            threads=threads,
+            workspace=workspace,
+            dtype=dtype,
+        )
+        if alpha != 1:
+            result = np.asarray(result) * np.asarray(alpha)
+        return _write_result(target, result)
+    if is_structured(a) and symmetric_like(a):
+        F = LDLTFactor(
+            a,
+            pivot=True,
+            threads=threads,
+            workspace=workspace,
+            dtype=dtype,
+        )
+        result = F.solve(b, trans=trans, threads=threads, workspace=workspace)
+        if alpha != 1:
+            result = np.asarray(result) * np.asarray(alpha)
+        return _write_result(target, result)
+    a_np, b_np = to_numpy(a), to_numpy(b)
+    dt, [aa, bb] = prepare_operands(a_np, b_np, dtype=dtype)
+    ws = resolve_workspace(workspace, dt)
+    F = LUFactor(aa, threads=threads, workspace=ws, dtype=dt)
+    result = F.solve(bb, trans=trans, threads=threads, workspace=ws)
+    if alpha != 1:
+        result = np.asarray(result, dtype=dt) * dt.type(alpha)
+    return _write_result(target, result)
+
+
+def rdiv(
+    x,
+    a,
+    *,
+    out=None,
+    alpha=1,
+    trans="N",
+    threads=None,
+    workspace=None,
+    dtype=None,
+):
+    """In-place/out-of-place right division: solve ``X * op(A) = alpha B``.
+
+    ``x`` is the numerator and ``a`` the right divisor (Julia spells this
+    ``rdiv!(A, B)``).  ``out=None`` overwrites and returns ``x``; otherwise
+    writes the result to ``out``.  Triangular views dispatch to TRSM/TPSM.
+    """
+    from . import blas as B
+    from .structured import (
+        PackedTriangular,
+        Triangular,
+        is_structured,
+        symmetric_like,
+        triangular_like,
+    )
+
+    op_t = parse_op(trans)
+    target = x if out is None else out
+    x_np = to_numpy(x)
+    if x_np is None:
+        raise TypeError("rdiv() cannot use None")
+    if x_np.ndim not in (1, 2):
+        raise ValueError("x must be a vector or a 2-D matrix")
+    if is_structured(a) and triangular_like(a):
+        dt, [adata, xw] = prepare_operands(a.data, x_np, dtype=dtype)
+        n = a.shape[0]
+        is_vec = xw.ndim == 1
+        if is_vec:
+            if xw.shape[0] != n:
+                raise DimensionMismatch(
+                    f"right-hand side has length {xw.shape[0]}, expected {n}"
+                )
+            work = np.array(xw[None, :], dtype=dt, order="C", copy=True)
+        else:
+            if xw.shape[1] != n:
+                raise DimensionMismatch(
+                    f"right-hand side has {xw.shape[1]} columns, expected {n}"
+                )
+            work = np.array(xw, dtype=dt, order="C", copy=True)
+        combined = a.op_flag ^ op_t
+        if isinstance(a, PackedTriangular):
+            res = B.tpsm(
+                adata,
+                a.n,
+                work,
+                alpha=alpha,
+                uplo=a.uplo,
+                trans_a=combined,
+                diag="U" if a.unit_diagonal else "N",
+                side="R",
+                out=None,
+                workspace=workspace,
+                dtype=dt,
+            )
+            res_np = np.asarray(res, dtype=dt)
+        else:
+            ws = resolve_workspace(workspace, dt)
+            th = check_threads(threads)
+            res_np = np.array(work, dtype=dt, order="C", copy=True)
+            _capi.trsm(
+                ws,
+                adata,
+                res_np,
+                dt.type(alpha),
+                upper=a.uplo == "U",
+                op_a=combined,
+                unit=a.unit_diagonal,
+                side_left=False,
+                threads=th,
+            )
+        if is_vec:
+            res_np = res_np[0, :]
+        return _write_result(target, res_np)
+    # General solve: transpose X * op(A) = alpha B to op(A)^T X^T = alpha B^T.
+    a_np = to_numpy(a)
+    dt, [aa, xx] = prepare_operands(a_np, x_np, dtype=dtype)
+    if aa.ndim != 2 or aa.shape[0] != aa.shape[1]:
+        raise DimensionMismatch(f"a must be square, got {aa.shape}")
+    n = aa.shape[0]
+    is_vec = xx.ndim == 1
+    if is_vec:
+        if xx.shape[0] != n:
+            raise DimensionMismatch(f"x has length {xx.shape[0]}, expected {n}")
+        xt = np.ascontiguousarray(xx[:, None])
+    else:
+        if xx.shape[1] != n:
+            raise DimensionMismatch(f"x has {xx.shape[1]} columns, expected {n}")
+        xt = np.ascontiguousarray(xx.T)
+    mapped = op_t ^ OP_T
+    if is_structured(a) and symmetric_like(a):
+        F = LDLTFactor(
+            a,
+            pivot=True,
+            threads=threads,
+            workspace=workspace,
+            dtype=dt,
+        )
+    else:
+        ws = resolve_workspace(workspace, dt)
+        F = LUFactor(aa, threads=threads, workspace=ws, dtype=dt)
+    sol = np.asarray(
+        F.solve(xt, trans=mapped, threads=threads, workspace=workspace),
+        dtype=dt,
+    )
+    if alpha != 1:
+        sol = sol * dt.type(alpha)
+    if is_vec:
+        result = sol[:, 0]
+    else:
+        result = np.ascontiguousarray(sol.T)
+    return _write_result(target, result)
 
 
 def inv(a, *, check=True, threads=None, workspace=None, dtype=None):
@@ -469,6 +1225,132 @@ def slogdet(a, *, check=True, threads=None, workspace=None, dtype=None):
     else:
         sign = prod / np.abs(prod)
     return sign, np.asarray(logabs, dtype=aa.real.dtype)[()]
+
+
+def logabsdet(a, *, check=True, threads=None, workspace=None, dtype=None):
+    """Julia-style log-absolute-determinant: returns ``(logabs, sign)``.
+
+    This is the reverse tuple order of NumPy's ``slogdet`` ``(sign, logabs)``.
+    """
+    sign, logabs = slogdet(
+        a, check=check, threads=threads, workspace=workspace, dtype=dtype
+    )
+    return logabs, sign
+
+
+def logdet(a, *, check=True, threads=None, workspace=None, dtype=None):
+    """Julia-style log-determinant (``log(abs(det))`` for positive real det).
+
+    Raises ``ValueError`` when a real matrix has a negative determinant, as
+    Julia's ``logdet`` raises ``DomainError``; use ``logabsdet`` or a complex
+    dtype in that case.
+    """
+    dt, [arr] = prepare_operands(a, dtype=dtype)
+    logabs, sign = logabsdet(
+        arr, check=check, threads=threads, workspace=workspace, dtype=dt
+    )
+    if sign == 0:
+        return np.asarray(-np.inf, dtype=arr.real.dtype)[()]
+    if np.iscomplexobj(arr):
+        return np.asarray(logabs + np.log(sign), dtype=dt)[()]
+    if np.real(sign) < 0:
+        raise ValueError(
+            "logdet: determinant is negative; use logabsdet or a complex dtype"
+        )
+    return np.asarray(logabs, dtype=arr.real.dtype)[()]
+
+
+def bunchkaufman(
+    a,
+    *,
+    uplo="U",
+    hermitian=None,
+    check=True,
+    threads=None,
+    workspace=None,
+    dtype=None,
+):
+    """Bunch-Kaufman LDLT factorization (``LDLTFactor`` with pivoting)."""
+    return LDLTFactor(
+        a,
+        uplo=uplo,
+        pivot=True,
+        hermitian=hermitian,
+        check=check,
+        threads=threads,
+        workspace=workspace,
+        dtype=dtype,
+    )
+
+
+def factorize(
+    a,
+    *,
+    assume_a=None,
+    uplo="U",
+    lower=False,
+    pivot=True,
+    check=True,
+    threads=None,
+    workspace=None,
+    dtype=None,
+):
+    """Choose a factorization for ``a`` and return the factor object.
+
+    Dense matrices use LU (or Cholesky/LDLT with ``assume_a='pos'``/``'sym'``/
+    ``'her'``); triangular views return a :class:`TriangularFactor`;
+    symmetric/Hermitian and packed symmetric/Hermitian views use LDLT.
+    """
+    from .structured import (
+        is_structured,
+        packed_like,
+        symmetric_like,
+        triangular_like,
+    )
+
+    if is_structured(a):
+        if triangular_like(a):
+            return TriangularFactor(a)
+        if symmetric_like(a) or packed_like(a):
+            if assume_a in ("pos", "positive definite", "positive", "cholesky", "spd"):
+                return CholeskyFactor(
+                    a,
+                    check=check,
+                    threads=threads,
+                    workspace=workspace,
+                    dtype=dtype,
+                )
+            return LDLTFactor(
+                a,
+                pivot=pivot,
+                check=check,
+                threads=threads,
+                workspace=workspace,
+                dtype=dtype,
+            )
+    if assume_a in ("pos", "positive definite", "positive", "cholesky", "spd"):
+        return CholeskyFactor(
+            a,
+            uplo="L" if lower else uplo,
+            check=check,
+            threads=threads,
+            workspace=workspace,
+            dtype=dtype,
+        )
+    if assume_a in ("sym", "symmetric", "her", "hermitian", "ldlt"):
+        return LDLTFactor(
+            a,
+            uplo="L" if lower else uplo,
+            pivot=pivot,
+            hermitian=True if assume_a in ("her", "hermitian") else None,
+            check=check,
+            threads=threads,
+            workspace=workspace,
+            dtype=dtype,
+        )
+    if assume_a not in (None, "gen", "general", "lu"):
+        raise ValueError(f"unsupported assume_a={assume_a!r}")
+    return LUFactor(a, check=check, threads=threads, workspace=workspace, dtype=dtype)
 
 
 def cholesky(
@@ -612,7 +1494,23 @@ def solve_triangular(
 
     Accepts the same ``lower``/``trans``/``unit_diagonal`` keywords as
     ``scipy.linalg.solve_triangular`` (trans may be 0/'N', 1/'T', 2/'C').
+    Triangular/packed-triangular views dispatch with their own uplo/unit/op
+    metadata (``lower``/``unit_diagonal`` are ignored for such views).
     """
+    from .structured import is_structured, triangular_like
+
+    trans_arg = "C" if trans in (2, "C", "c") else trans
+    if is_structured(a):
+        if not triangular_like(a):
+            raise TypeError("solve_triangular requires a triangular view")
+        return _structured_triangular_solve(
+            a,
+            b,
+            trans=trans_arg,
+            threads=threads,
+            workspace=workspace,
+            dtype=dtype,
+        )
     a_np, b_np = to_numpy(a), to_numpy(b)
     if a_np is None or b_np is None:
         raise TypeError("solve_triangular() cannot use None")

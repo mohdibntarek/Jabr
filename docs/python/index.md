@@ -70,12 +70,17 @@ print(F.L, F.det(), F.solve(C[:, 0]))
 The rest of the guide covers:
 
 1. [Arrays, interop and workspaces](arrays.md): `jabr.array`/`asarray`,
-   NumPy/SciPy/PyTorch/... inputs, dtypes, layouts, the Zig build controls.
+   structured/packed views, NumPy/SciPy/PyTorch/... inputs, dtypes, layouts,
+   the Zig build controls.
 2. [Operations and BLAS](operations.md): NumPy-style functions and operators,
-   explicit BLAS levels 1–3, band and packed routines.
+   in-place `mul`/`ldiv`/`rdiv`, more norm variants, explicit BLAS levels 1–3,
+   band and packed routines.
 3. [Dense factorizations](factorizations.md): `CholeskyFactor`, `LDLTFactor`,
-   `LUFactor`, `QRFactor`, `LQFactor`, plus NumPy/SciPy-style helpers.
-4. [Full Python example](examples.md): one complete runnable program.
+   `LUFactor`, `QRFactor`, `LQFactor`, `TriangularFactor`, transposed solves,
+   `bunchkaufman`/`factorize`/`logdet`/`logabsdet`, and NumPy/SciPy helpers.
+4. [Julia `LinearAlgebra`-inspired API](linearalgebra.md): `jabr.LinearAlgebra`,
+   `Matrix`, Julia-style factor constructors and the Julia-to-Python mapping.
+5. [Full Python example](examples.md): one complete runnable program.
 
 ## License and provenance
 

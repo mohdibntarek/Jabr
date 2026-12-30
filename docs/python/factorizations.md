@@ -28,14 +28,16 @@ print(F.reconstruct())      # L @ L.H
 | `LUFactor(a, check=True)` | `A[p, :] = L @ U` | partial pivoting |
 | `QRFactor(a, pivot=False, full=False)` | `A[:, p] = Q @ R` | optional Buser–Golub column pivoting |
 | `LQFactor(a)` | `A = L @ Q` | computed from the QR of `A.H` |
+| `TriangularFactor(view)` | `A = view` | returned by `factorize` for triangular/packed-triangular views |
 
-All constructors also accept `threads=None`, `workspace=None` and
-`dtype=None`. With `check=True` (the default), a singular pivot raises
-`jabr.SingularError` and a non-positive Cholesky pivot raises
-`jabr.PosDefError`. Both subclass `jabr.LinAlgError`, which subclasses
-`numpy.linalg.LinAlgError`, and carry the 1-based failing pivot in
-`.info`. With `check=False` the partial factor is returned, `.issuccess()` is
-false and `.info` reports the pivot.
+All factor constructors accept dense arrays, `Symmetric`/`Hermitian` views
+(Cholesky/LDLT read only the stored triangle) and packed symmetric/Hermitian
+matrices, plus `threads=None`, `workspace=None` and `dtype=None`. With
+`check=True` (the default), a singular pivot raises `jabr.SingularError` and a
+non-positive Cholesky pivot raises `jabr.PosDefError`. Both subclass
+`jabr.LinAlgError`, which subclasses `numpy.linalg.LinAlgError`, and carry the
+1-based failing pivot in `.info`. With `check=False` the partial factor is
+returned, `.issuccess()` is false and `.info` reports the pivot.
 
 ### Accessors and methods
 
@@ -49,19 +51,26 @@ false and `.info` reports the pivot.
 
 Common methods:
 
-- `F.solve(b, threads=None, workspace=None)` — allocating solve. A 1-D `b`
-  returns a 1-D result; a 2-D `b` keeps its columns. LU requires a square
-  factor; QR supports tall/square least-squares solves (`m >= n`); LQ supports
-  wide/square minimum-norm solves (`m <= n`).
-- `F.ldiv(x, threads=None, workspace=None)` — solve in place, returning `x`.
-  `x` has `n` rows for Cholesky/LDLT/LU, `m` rows for QR (the solution is
-  written to the leading `n` rows) and `n` rows for LQ (the right-hand side
-  occupies the leading `m` rows).
+- `F.solve(b, trans="N", threads=None, workspace=None)` — allocating solve.
+  `trans` is `"N"`, `"T"`, `"C"` or `"J"` (transposed/conjugated solves are
+  supported by all dense factors; transposed LQ requires a square factor). A
+  1-D `b` returns a 1-D result; a 2-D `b` keeps its columns. LU requires a
+  square factor; QR supports tall/square least-squares solves (`m >= n`); LQ
+  supports wide/square minimum-norm solves (`m <= n`).
+- `F.ldiv(x, out=None, trans="N", threads=None, workspace=None)` — solve in
+  place returning `x`, or write into `out` (which may be `x` or a distinct
+  array, leaving `x` unchanged). `x` has `n` rows for Cholesky/LDLT/LU, `m`
+  rows for QR (the solution is written to the leading `n` rows) and `n` rows
+  for LQ (the right-hand side occupies the leading `m` rows).
 - `F.reconstruct()` — materialize the original matrix (unpermuting pivoted
   factors), row-major.
 - `F.det()` — determinant for square factors; rectangular LU/QR/LQ factors
   raise `DimensionMismatch`.
 - `F.issuccess()` — whether `info == 0`.
+- `jabr.bunchkaufman(a, ...)` — `LDLTFactor` with Bunch–Kaufman pivoting.
+- `jabr.factorize(a, assume_a=None, ...)` — choose a factor: LU for dense,
+  Cholesky/LDLT for `assume_a="pos"`/`"sym"`/`"her"`, LDLT for structured
+  symmetric/Hermitian/packed views, `TriangularFactor` for triangular views.
 
 `LDLTFactor` pivoted and unpivoted factors both reconstruct and solve; the
 permutation `p` satisfies `A[p, p] == L @ D @ L.H` (or `L @ D @ L.T` for
@@ -78,7 +87,9 @@ complex symmetric input with `hermitian=False`).
 | `jabr.lq(a, ...)` | `(L, Q)` with `a == L @ Q`. |
 | `jabr.lu_factor(a, ...)` / `jabr.lu_solve((lu, piv), b, trans="N")` | SciPy-style compact LU and solve; `piv` is 0-based. |
 | `jabr.cho_factor(a, lower=False, ...)` / `jabr.cho_solve((c, lower), b)` | SciPy-style Cholesky factor pair and solve. |
-| `jabr.solve(a, b, assume_a=None, ...)`, `jabr.inv(a)`, `jabr.det(a)`, `jabr.slogdet(a)` | NumPy-style derived operations (LU by default; `assume_a="pos"`/`"spd"` uses Cholesky). |
+| `jabr.solve(a, b, assume_a=None, trans="N", ...)`, `jabr.inv(a)`, `jabr.det(a)`, `jabr.slogdet(a)` | NumPy-style derived operations (LU by default; `assume_a="pos"`/`"spd"` uses Cholesky, `"sym"`/`"her"` uses LDLT; structured triangular views use TRSM). |
+| `jabr.logabsdet(a)` | Julia-order `(logabs, sign)` (reverse of `slogdet`). |
+| `jabr.logdet(a)` | Log-determinant (raises `ValueError` for negative real determinants). |
 
 ```python
 import numpy as np

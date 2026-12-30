@@ -1,7 +1,10 @@
-"""Jabr: NumPy-friendly Python bindings to the Zig ``libjabr`` kernels.
+"""Jabr: Python bindings to the Zig ``libjabr`` kernels.
 
-The public API mirrors NumPy/SciPy conventions (0-based pivots, row-major
-arrays, NumPy-style functions) while exposing the Zig factorization objects:
+The top-level API mirrors NumPy/SciPy conventions (0-based pivots, row-major
+arrays, NumPy-style functions) while exposing the Zig factorization objects.
+A Julia ``LinearAlgebra``-inspired layer is available as
+:mod:`jabr.LinearAlgebra` (``Matrix``, factor constructors, structured views).
+Examples:
 
 >>> import numpy as np, jabr
 >>> A = jabr.array([[4.0, 1.0], [1.0, 3.0]])
@@ -15,7 +18,7 @@ True
 
 from __future__ import annotations
 
-from . import blas, factorizations, linalg
+from . import blas, factorizations, linalg, linearalgebra
 from ._array import array, asarray, ndarray
 from ._build import build_library
 from ._errors import (
@@ -44,28 +47,51 @@ from .factorizations import (
     LQFactor,
     LUFactor,
     QRFactor,
+    TriangularFactor,
 )
 from .linalg import (
+    bunchkaufman,
     cho_factor,
     cho_solve,
     cholesky,
     det,
     dot,
+    factorize,
     inv,
     ldl,
+    ldiv,
     ldlt,
+    logabsdet,
+    logdet,
     lq,
     lu,
     lu_factor,
     lu_solve,
     matmul,
+    mul,
     norm,
+    normalize,
+    opnorm,
     outer,
     qr,
+    rdiv,
     slogdet,
     solve,
     solve_triangular,
+    tr,
     vdot,
+)
+from .structured import (
+    Hermitian,
+    LowerTriangular,
+    PackedHermitian,
+    PackedSymmetric,
+    PackedTriangular,
+    Symmetric,
+    Triangular,
+    UnitLowerTriangular,
+    UnitUpperTriangular,
+    UpperTriangular,
 )
 from .blas import (
     asum,
@@ -120,6 +146,7 @@ from .blas import (
     trsv,
 )
 
+LinearAlgebra = linearalgebra
 __version__ = "0.1.0"
 
 __all__ = [
@@ -140,6 +167,8 @@ __all__ = [
     "blas",
     "linalg",
     "factorizations",
+    "linearalgebra",
+    "LinearAlgebra",
     # errors
     "JabrError",
     "DimensionMismatch",
@@ -149,33 +178,55 @@ __all__ = [
     "LinAlgError",
     "SingularError",
     "PosDefError",
+    # structured and packed views
+    "Symmetric",
+    "Hermitian",
+    "Triangular",
+    "UpperTriangular",
+    "LowerTriangular",
+    "UnitUpperTriangular",
+    "UnitLowerTriangular",
+    "PackedSymmetric",
+    "PackedHermitian",
+    "PackedTriangular",
     # factor objects
     "CholeskyFactor",
     "LDLTFactor",
     "LUFactor",
     "QRFactor",
     "LQFactor",
+    "TriangularFactor",
     # NumPy-style linalg
     "matmul",
     "dot",
     "vdot",
     "outer",
     "norm",
+    "normalize",
+    "opnorm",
+    "tr",
     "solve",
     "inv",
     "det",
     "slogdet",
+    "logabsdet",
+    "logdet",
     "cholesky",
     "qr",
     "lu",
     "lq",
     "ldlt",
     "ldl",
+    "bunchkaufman",
+    "factorize",
     "solve_triangular",
     "lu_factor",
     "lu_solve",
     "cho_factor",
     "cho_solve",
+    "mul",
+    "ldiv",
+    "rdiv",
     # BLAS
     "dotu",
     "dotc",

@@ -215,14 +215,8 @@ def _call_status(ws, fn, *args, what="jabr", info=0):
 
 
 def _read_real_array(info, c_array):
-    values = []
-    for i in range(5):
-        raw = c_array[i]
-        if info.real_dtype == np.dtype(np.float16):
-            values.append(np.asarray(int(raw), dtype=np.uint16).view(np.float16)[()])
-        else:
-            values.append(info.real_dtype.type(raw))
-    return np.asarray(values, dtype=info.real_dtype)
+    raw = ctypes.string_at(ctypes.addressof(c_array), ctypes.sizeof(c_array))
+    return np.frombuffer(raw, dtype=info.real_dtype).copy()
 
 
 # ---------------------------------------------------------------------------
@@ -552,8 +546,11 @@ def rotm(ws, x, y, param):
         raise ValueError("rotm param must have 5 entries")
     arr_type = info.real_ctype * 5
     carr = arr_type()
-    for i in range(5):
-        carr[i] = info.real_scalar(vals[i]).value
+    ctypes.memmove(
+        ctypes.addressof(carr),
+        vals.ctypes.data,
+        5 * info.real_dtype.itemsize,
+    )
     _call_status(
         ws,
         ws._api.rotm,

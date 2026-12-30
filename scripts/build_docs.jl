@@ -187,6 +187,13 @@ const GUIDE_PAGES = [
         section=:core,
     ),
     (
+        slug="python/linearalgebra",
+        label="Julia LinearAlgebra API",
+        source="docs/python/linearalgebra.md",
+        lang=:python,
+        section=:reference,
+    ),
+    (
         slug="python/examples",
         label="Full example",
         source="docs/python/examples.md",

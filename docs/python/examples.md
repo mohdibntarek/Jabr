@@ -4,7 +4,8 @@ The complete runnable Python example from `python/examples/usage.py` (run it
 after installing the package with `python python/examples/usage.py`). It walks
 through NumPy-style arrays and operators, dense factorization objects,
 NumPy/SciPy-style convenience functions, explicit BLAS calls, and optional
-complex support.
+complex support. See [Julia `LinearAlgebra`-inspired API](linearalgebra.md)
+for structured views, `jabr.LinearAlgebra`, and in-place operations.
 
 ```python
 # Jabr Python usage example. From the repository root:

@@ -21,6 +21,7 @@ from ._array import prepare_operands, result_array, to_numpy
 from ._errors import DimensionMismatch, SingularError
 from ._lib import (
     OP_C,
+    OP_J,
     OP_N,
     OP_T,
     check_threads,
@@ -31,21 +32,51 @@ from ._util import (
     _copy_back_rhs,
     _extract_result,
     _normalize_rhs,
+    parse_op,
     parse_uplo,
 )
 
 
 def _prepare_factor_input(a, dtype=None):
-    dt, [arr] = prepare_operands(a, dtype=dtype)
+    from .structured import is_structured
+
+    struct = a if is_structured(a) else None
+    if struct is not None:
+        dense = to_numpy(struct)
+        dt, [arr] = prepare_operands(dense, dtype=dtype)
+    else:
+        dt, [arr] = prepare_operands(a, dtype=dtype)
     if arr.ndim != 2:
         raise ValueError("factorization input must be a 2-D matrix")
-    if not np.iscomplexobj(arr):
-        pass
-    return dt, arr
+    return dt, arr, struct
 
 
 def _check_multiply_dtype(dtype):
     return normalize_dtype(dtype)
+
+
+def _factor_trans_op(trans):
+    return parse_op(trans)
+
+
+def _conj_trick_needed(op, hermitian, complex_dtype):
+    if not complex_dtype:
+        return False
+    if hermitian:
+        # A^H = A; A^T = conj(A), and conj(A) = A^T (same as op J on A).
+        return op in (OP_T, OP_J)
+    # Complex symmetric (A^T = A); A^H = conj(A).
+    return op in (OP_C, OP_J)
+
+
+def _ldiv_target(x, out):
+    src = to_numpy(x)
+    if out is None:
+        return x
+    dest = to_numpy(out)
+    if dest is None or dest.shape != src.shape:
+        raise ValueError(f"out must have shape {src.shape}")
+    return out
 
 
 def _apply_qr_reflector(y, idx, data, tau):
@@ -111,14 +142,39 @@ class CholeskyFactor(_FactorBase):
     def __init__(
         self, a, *, uplo="U", check=True, threads=None, workspace=None, dtype=None
     ):
-        dt, arr = _prepare_factor_input(a, dtype=dtype)
+        dt, arr, struct = _prepare_factor_input(a, dtype=dtype)
         if arr.shape[0] != arr.shape[1]:
             raise DimensionMismatch(
                 f"Cholesky input must be square, got shape {arr.shape}"
             )
         ws = resolve_workspace(workspace, dt)
+        if struct is not None:
+            from .structured import (
+                Hermitian,
+                PackedHermitian,
+                PackedSymmetric,
+                Symmetric,
+            )
+
+            if not isinstance(
+                struct, (Symmetric, Hermitian, PackedSymmetric, PackedHermitian)
+            ):
+                raise TypeError(
+                    "CholeskyFactor requires a symmetric/Hermitian view or a packed "
+                    "symmetric/Hermitian matrix"
+                )
+            if not struct.is_packed:
+                _, [arr] = prepare_operands(struct.data, dtype=dt)
+            uplo = struct.uplo
+            herm = struct.hermitian
+            if np.iscomplexobj(arr) and not herm:
+                raise ValueError(
+                    "complex Cholesky requires a Hermitian input (use Hermitian(...) "
+                    "or a complex LDLT factorization for complex symmetric matrices)"
+                )
+        else:
+            herm = True
         upper = parse_uplo(uplo) == "U"
-        herm = True
         threads = check_threads(threads)
         raw, info = _capi.cholesky_factor(
             ws, arr, upper=upper, herm=herm, check=bool(check), threads=threads
@@ -146,30 +202,39 @@ class CholeskyFactor(_FactorBase):
         L = self.L
         return result_array(np.ascontiguousarray(np.conjugate(L).T))
 
-    def _solve_work(self, work, ws, threads):
+    def _solve_work(self, work, ws, threads, trans="N"):
+        op = parse_op(trans)
+        conj_hack = _conj_trick_needed(op, True, np.iscomplexobj(self._data))
+        if conj_hack:
+            np.conjugate(work, out=work)
         _tri_solve(
             ws, self._data, work, upper=False, op_a=OP_N, unit=False, threads=threads
         )
         _tri_solve(
             ws, self._data, work, upper=False, op_a=OP_C, unit=False, threads=threads
         )
+        if conj_hack:
+            np.conjugate(work, out=work)
 
-    def solve(self, b, *, threads=None, workspace=None):
+    def solve(self, b, *, trans="N", threads=None, workspace=None):
+        parse_op(trans)
         ws = resolve_workspace(workspace or self._workspace, self._dtype)
         threads = check_threads(threads)
         n = self._shape[0]
         work, is_vec, _ = _normalize_rhs(b, self._dtype, n)
-        self._solve_work(work, ws, threads)
+        self._solve_work(work, ws, threads, trans)
         return _extract_result(work, n, is_vec)
 
-    def ldiv(self, x, *, threads=None, workspace=None):
+    def ldiv(self, x, *, out=None, trans="N", threads=None, workspace=None):
+        parse_op(trans)
         ws = resolve_workspace(workspace or self._workspace, self._dtype)
         threads = check_threads(threads)
         n = self._shape[0]
         work, is_vec, _ = _normalize_rhs(x, self._dtype, n)
-        self._solve_work(work, ws, threads)
-        _copy_back_rhs(x, work, n)
-        return x
+        self._solve_work(work, ws, threads, trans)
+        target = _ldiv_target(x, out)
+        _copy_back_rhs(target, work, n)
+        return target
 
     def reconstruct(self):
         from .linalg import matmul
@@ -202,13 +267,33 @@ class LDLTFactor(_FactorBase):
         workspace=None,
         dtype=None,
     ):
-        dt, arr = _prepare_factor_input(a, dtype=dtype)
+        dt, arr, struct = _prepare_factor_input(a, dtype=dtype)
         if arr.shape[0] != arr.shape[1]:
             raise DimensionMismatch(f"LDLT input must be square, got shape {arr.shape}")
         ws = resolve_workspace(workspace, dt)
-        upper = parse_uplo(uplo) == "U"
-        if hermitian is None:
+        if struct is not None:
+            from .structured import (
+                Hermitian,
+                PackedHermitian,
+                PackedSymmetric,
+                Symmetric,
+            )
+
+            if not isinstance(
+                struct, (Symmetric, Hermitian, PackedSymmetric, PackedHermitian)
+            ):
+                raise TypeError(
+                    "LDLTFactor requires a symmetric/Hermitian view or a packed "
+                    "symmetric/Hermitian matrix"
+                )
+            if not struct.is_packed:
+                _, [arr] = prepare_operands(struct.data, dtype=dt)
+            uplo = struct.uplo
+            if hermitian is None:
+                hermitian = struct.hermitian
+        elif hermitian is None:
             hermitian = np.iscomplexobj(arr)
+        upper = parse_uplo(uplo) == "U"
         herm = bool(hermitian)
         threads = check_threads(threads)
         L, D, perm, block2, info = _capi.ldlt_factor(
@@ -298,7 +383,11 @@ class LDLTFactor(_FactorBase):
                 work[k, :] = work[k, :] / d
                 k += 1
 
-    def _solve_work(self, work, ws, threads):
+    def _solve_work(self, work, ws, threads, trans="N"):
+        op = parse_op(trans)
+        conj_hack = _conj_trick_needed(op, self._herm, np.iscomplexobj(self._Lraw))
+        if conj_hack:
+            work = np.conjugate(work)
         n = self._shape[0]
         perm = self._perm
         permuted = not np.array_equal(perm, np.arange(n))
@@ -321,24 +410,29 @@ class LDLTFactor(_FactorBase):
             out = np.empty_like(work)
             out[perm, :] = work
             work = out
+        if conj_hack:
+            work = np.conjugate(work)
         return work
 
-    def solve(self, b, *, threads=None, workspace=None):
+    def solve(self, b, *, trans="N", threads=None, workspace=None):
+        parse_op(trans)
         ws = resolve_workspace(workspace or self._workspace, self._dtype)
         threads = check_threads(threads)
         n = self._shape[0]
         work, is_vec, _ = _normalize_rhs(b, self._dtype, n)
-        work = self._solve_work(work, ws, threads)
+        work = self._solve_work(work, ws, threads, trans)
         return _extract_result(work, n, is_vec)
 
-    def ldiv(self, x, *, threads=None, workspace=None):
+    def ldiv(self, x, *, out=None, trans="N", threads=None, workspace=None):
+        parse_op(trans)
         ws = resolve_workspace(workspace or self._workspace, self._dtype)
         threads = check_threads(threads)
         n = self._shape[0]
         work, is_vec, _ = _normalize_rhs(x, self._dtype, n)
-        work = self._solve_work(work, ws, threads)
-        _copy_back_rhs(x, work, n)
-        return x
+        work = self._solve_work(work, ws, threads, trans)
+        target = _ldiv_target(x, out)
+        _copy_back_rhs(target, work, n)
+        return target
 
     def reconstruct(self):
         from .linalg import matmul
@@ -376,7 +470,7 @@ class LUFactor(_FactorBase):
     kind = "lu"
 
     def __init__(self, a, *, check=True, threads=None, workspace=None, dtype=None):
-        dt, arr = _prepare_factor_input(a, dtype=dtype)
+        dt, arr, _ = _prepare_factor_input(a, dtype=dtype)
         ws = resolve_workspace(workspace, dt)
         threads = check_threads(threads)
         raw, piv, info = _capi.lu_factor(ws, arr, check=bool(check), threads=threads)
@@ -429,24 +523,85 @@ class LUFactor(_FactorBase):
         k = min(m, n)
         return result_array(np.ascontiguousarray(np.triu(self._data[:k, :])))
 
-    def _solve_work(self, work, ws, threads):
+    def _solve_work(self, work, ws, threads, trans="N"):
         m, n = self._shape
         if m != n:
             raise DimensionMismatch(
                 f"LU solve requires a square factor, got shape {self._shape}"
             )
-        for i in range(n):
-            q = int(self._piv[i])
-            if q != i:
-                work[[i, q], :] = work[[q, i], :]
+        op = parse_op(trans)
+        if op == OP_N:
+            for i in range(n):
+                q = int(self._piv[i])
+                if q != i:
+                    work[[i, q], :] = work[[q, i], :]
+            _tri_solve(
+                ws,
+                self._data,
+                work,
+                upper=False,
+                op_a=OP_N,
+                unit=True,
+                threads=threads,
+            )
+            _tri_solve(
+                ws,
+                self._data,
+                work,
+                upper=True,
+                op_a=OP_N,
+                unit=False,
+                threads=threads,
+            )
+            return work
+        if op == OP_J:
+            for i in range(n):
+                q = int(self._piv[i])
+                if q != i:
+                    work[[i, q], :] = work[[q, i], :]
+            _tri_solve(
+                ws,
+                self._data,
+                work,
+                upper=False,
+                op_a=OP_J,
+                unit=True,
+                threads=threads,
+            )
+            _tri_solve(
+                ws,
+                self._data,
+                work,
+                upper=True,
+                op_a=OP_J,
+                unit=False,
+                threads=threads,
+            )
+            return work
         _tri_solve(
-            ws, self._data, work, upper=False, op_a=OP_N, unit=True, threads=threads
+            ws,
+            self._data,
+            work,
+            upper=True,
+            op_a=op,
+            unit=False,
+            threads=threads,
         )
         _tri_solve(
-            ws, self._data, work, upper=True, op_a=OP_N, unit=False, threads=threads
+            ws,
+            self._data,
+            work,
+            upper=False,
+            op_a=op,
+            unit=True,
+            threads=threads,
         )
+        out = np.empty_like(work)
+        out[self._p, :] = work
+        return out
 
-    def solve(self, b, *, threads=None, workspace=None):
+    def solve(self, b, *, trans="N", threads=None, workspace=None):
+        parse_op(trans)
         ws = resolve_workspace(workspace or self._workspace, self._dtype)
         threads = check_threads(threads)
         m, n = self._shape
@@ -455,10 +610,11 @@ class LUFactor(_FactorBase):
                 f"LU solve requires a square factor, got shape {self._shape}"
             )
         work, is_vec, _ = _normalize_rhs(b, self._dtype, n)
-        self._solve_work(work, ws, threads)
+        work = self._solve_work(work, ws, threads, trans)
         return _extract_result(work, n, is_vec)
 
-    def ldiv(self, x, *, threads=None, workspace=None):
+    def ldiv(self, x, *, out=None, trans="N", threads=None, workspace=None):
+        parse_op(trans)
         ws = resolve_workspace(workspace or self._workspace, self._dtype)
         threads = check_threads(threads)
         m, n = self._shape
@@ -467,9 +623,10 @@ class LUFactor(_FactorBase):
                 f"LU solve requires a square factor, got shape {self._shape}"
             )
         work, is_vec, _ = _normalize_rhs(x, self._dtype, n)
-        self._solve_work(work, ws, threads)
-        _copy_back_rhs(x, work, n)
-        return x
+        work = self._solve_work(work, ws, threads, trans)
+        target = _ldiv_target(x, out)
+        _copy_back_rhs(target, work, n)
+        return target
 
     def reconstruct(self):
         from .linalg import matmul
@@ -509,7 +666,7 @@ class QRFactor(_FactorBase):
     def __init__(
         self, a, *, pivot=False, full=False, threads=None, workspace=None, dtype=None
     ):
-        dt, arr = _prepare_factor_input(a, dtype=dtype)
+        dt, arr, _ = _prepare_factor_input(a, dtype=dtype)
         ws = resolve_workspace(workspace, dt)
         threads = check_threads(threads)
         raw, tau, piv, info = _capi.qr_factor(
@@ -604,47 +761,76 @@ class QRFactor(_FactorBase):
         for idx in range(k):
             _apply_qr_reflector(work, idx, self._data, self._tau)
 
-    def _solve_work(self, work, ws, threads):
+    def _apply_q(self, work):
+        k = min(self._m, self._n)
+        for idx in range(k - 1, -1, -1):
+            _apply_qr_reflector(work, idx, self._data, self._tau)
+
+    def _solve_work(self, work, ws, threads, trans="N"):
         m, n = self._m, self._n
-        if m < n:
+        op = parse_op(trans)
+        if op == OP_N or (op == OP_J and not np.iscomplexobj(self._data)):
+            if m < n:
+                raise DimensionMismatch(
+                    f"QR solve requires rows >= cols, got shape {self._shape}"
+                )
+            self._apply_qh(work)
+            top = work[:n, :]
+            r = self._data[:n, :n]
+            _tri_solve(ws, r, top, upper=True, op_a=OP_N, unit=False, threads=threads)
+            k = n
+            if self._pivoted:
+                tmp = np.empty((k, work.shape[1]), dtype=self._dtype, order="C")
+                tmp[self._piv[:k], :] = work[:k, :]
+                work[:k, :] = tmp
+            return work
+        if op == OP_J:
+            raise NotImplementedError("conjugate-only QR solves are not supported")
+        if m != n:
             raise DimensionMismatch(
-                f"QR solve requires rows >= cols, got shape {self._shape}"
+                f"transposed QR solves require a square factor, got shape {self._shape}"
             )
-        self._apply_qh(work)
-        top = work[:n, :]
-        r = self._data[:n, :n]
-        _tri_solve(ws, r, top, upper=True, op_a=OP_N, unit=False, threads=threads)
-        k = n
         if self._pivoted:
-            tmp = np.empty((k, work.shape[1]), dtype=self._dtype, order="C")
-            tmp[self._piv[:k], :] = work[:k, :]
-            work[:k, :] = tmp
+            raise ValueError(
+                "transposed solves of pivoted QR factors are not supported"
+            )
+        conj_hack = op == OP_T
+        if conj_hack:
+            work = np.conjugate(work)
+        r = self._data[:n, :n]
+        _tri_solve(ws, r, work, upper=True, op_a=OP_C, unit=False, threads=threads)
+        self._apply_q(work)
+        if conj_hack:
+            work = np.conjugate(work)
         return work
 
-    def solve(self, b, *, threads=None, workspace=None):
+    def solve(self, b, *, trans="N", threads=None, workspace=None):
+        parse_op(trans)
         ws = resolve_workspace(workspace or self._workspace, self._dtype)
         threads = check_threads(threads)
         m, n = self._m, self._n
-        if m < n:
+        if parse_op(trans) == OP_N and m < n:
             raise DimensionMismatch(
                 f"QR solve requires rows >= cols, got shape {self._shape}"
             )
         work, is_vec, _ = _normalize_rhs(b, self._dtype, m)
-        work = self._solve_work(work, ws, threads)
-        return _extract_result(work, n, is_vec)
+        work = self._solve_work(work, ws, threads, trans)
+        return _extract_result(work, n if parse_op(trans) == OP_N else m, is_vec)
 
-    def ldiv(self, x, *, threads=None, workspace=None):
+    def ldiv(self, x, *, out=None, trans="N", threads=None, workspace=None):
+        parse_op(trans)
         ws = resolve_workspace(workspace or self._workspace, self._dtype)
         threads = check_threads(threads)
         m, n = self._m, self._n
-        if m < n:
+        if parse_op(trans) == OP_N and m < n:
             raise DimensionMismatch(
                 f"QR solve requires rows >= cols, got shape {self._shape}"
             )
         work, is_vec, _ = _normalize_rhs(x, self._dtype, m)
-        work = self._solve_work(work, ws, threads)
-        _copy_back_rhs(x, work, n)
-        return x
+        work = self._solve_work(work, ws, threads, trans)
+        target = _ldiv_target(x, out)
+        _copy_back_rhs(target, work, n if parse_op(trans) == OP_N else m)
+        return target
 
     def reconstruct(self):
         from .linalg import matmul
@@ -694,7 +880,7 @@ class LQFactor(_FactorBase):
     kind = "lq"
 
     def __init__(self, a, *, threads=None, workspace=None, dtype=None):
-        dt, arr = _prepare_factor_input(a, dtype=dtype)
+        dt, arr, _ = _prepare_factor_input(a, dtype=dtype)
         ws = resolve_workspace(workspace, dt)
         threads = check_threads(threads)
         m, n = int(arr.shape[0]), int(arr.shape[1])
@@ -767,10 +953,32 @@ class LQFactor(_FactorBase):
             _apply_qr_reflector(work, idx, self._qr._data, self._qr._tau)
         return work
 
-    def solve(self, b, *, threads=None, workspace=None):
+    def _solve_transposed(self, op, b, ws, threads):
+        m, n = self._m, self._n
+        if m != n:
+            raise DimensionMismatch(
+                f"transposed LQ solves require a square factor, got shape {self._shape}"
+            )
+        A = self.reconstruct()
+        if op == OP_T:
+            M = np.ascontiguousarray(np.asarray(A).T)
+        elif op == OP_C:
+            M = np.ascontiguousarray(np.asarray(A).conj().T)
+        elif op == OP_J:
+            M = np.ascontiguousarray(np.asarray(A).conj())
+        else:
+            raise AssertionError("unreachable")
+        F = LUFactor(M, threads=threads, workspace=ws)
+        return F.solve(b, threads=threads, workspace=ws)
+
+    def solve(self, b, *, trans="N", threads=None, workspace=None):
+        parse_op(trans)
         ws = resolve_workspace(workspace or self._workspace, self._dtype)
         threads = check_threads(threads)
         m, n = self._m, self._n
+        op = parse_op(trans)
+        if op != OP_N:
+            return self._solve_transposed(op, b, ws, threads)
         if m > n:
             raise DimensionMismatch(
                 f"LQ solve requires rows <= cols, got shape {self._shape}"
@@ -779,18 +987,25 @@ class LQFactor(_FactorBase):
         work = self._solve_impl(work, ws, threads)
         return _extract_result(work, n, is_vec)
 
-    def ldiv(self, x, *, threads=None, workspace=None):
+    def ldiv(self, x, *, out=None, trans="N", threads=None, workspace=None):
+        parse_op(trans)
         ws = resolve_workspace(workspace or self._workspace, self._dtype)
         threads = check_threads(threads)
         m, n = self._m, self._n
+        op = parse_op(trans)
+        target = _ldiv_target(x, out)
+        if op != OP_N:
+            result = self._solve_transposed(op, x, ws, threads)
+            np.copyto(to_numpy(target), np.asarray(result))
+            return target
         if m > n:
             raise DimensionMismatch(
                 f"LQ solve requires rows <= cols, got shape {self._shape}"
             )
         work, is_vec, _ = _normalize_rhs(x, self._dtype, n)
         work = self._solve_impl(work[:m, :], ws, threads)
-        _copy_back_rhs(x, work, n)
-        return x
+        _copy_back_rhs(target, work, n)
+        return target
 
     def reconstruct(self):
         from .linalg import matmul
@@ -812,4 +1027,63 @@ class LQFactor(_FactorBase):
                 neg = not neg
         if neg:
             d = -d
+        return np.asarray(d, dtype=self._dtype)[()]
+
+
+class TriangularFactor(_FactorBase):
+    """Factor wrapper returned by :func:`factorize` for triangular views."""
+
+    kind = "triangular"
+
+    def __init__(self, view):
+        from .structured import PackedTriangular, Triangular
+
+        if not isinstance(view, (Triangular, PackedTriangular)):
+            raise TypeError("TriangularFactor requires a triangular view")
+        self.view = view
+        self._shape = view.shape
+        self._dtype = np.dtype(view.dtype)
+        self.info = 0
+        self._workspace = None
+
+    @property
+    def factors(self):
+        return result_array(self.view.to_numpy())
+
+    @property
+    def triangular(self):
+        return self.view
+
+    @property
+    def L(self):
+        arr = self.view.to_numpy()
+        return result_array(np.ascontiguousarray(np.tril(arr)))
+
+    @property
+    def U(self):
+        arr = self.view.to_numpy()
+        return result_array(np.ascontiguousarray(np.triu(arr)))
+
+    def solve(self, b, *, trans="N", threads=None, workspace=None):
+        from .linalg import _structured_triangular_solve
+
+        return _structured_triangular_solve(
+            self.view, b, trans=trans, threads=threads, workspace=workspace
+        )
+
+    def ldiv(self, x, *, out=None, trans="N", threads=None, workspace=None):
+        from .linalg import _structured_triangular_ldiv
+
+        return _structured_triangular_ldiv(
+            self.view, x, out=out, trans=trans, threads=threads, workspace=workspace
+        )
+
+    def reconstruct(self):
+        return result_array(self.view.to_numpy())
+
+    def det(self):
+        arr = self.view.to_numpy()
+        d = np.asarray(1, dtype=self._dtype)
+        for i in range(self._shape[0]):
+            d = d * arr[i, i]
         return np.asarray(d, dtype=self._dtype)[()]
