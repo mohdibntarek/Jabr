@@ -28,6 +28,13 @@ pub const LdltFactor = jabr.factors.LdltFactor;
 pub const LuFactor = jabr.factors.LuFactor;
 pub const QrFactor = jabr.factors.QrFactor;
 pub const LqFactor = jabr.factors.LqFactor;
+/// Factorization and factor-solve options re-exported for convenience.
+pub const CholeskyOptions = jabr.factors.CholeskyOptions;
+pub const LdltOptions = jabr.factors.LdltOptions;
+pub const LuOptions = jabr.factors.LuOptions;
+pub const QrOptions = jabr.factors.QrOptions;
+pub const LqOptions = jabr.factors.LqOptions;
+pub const FactorSolveOptions = jabr.factors.FactorSolveOptions;
 
 fn workspaceScalar(comptime W: type) type {
     const T = switch (@typeInfo(W)) {
@@ -238,26 +245,26 @@ pub fn rankUpdate2(p: anytype, x: anytype, y: anytype, opts: jabr.Blas3(ScalarOf
 // ---------------------------------------------------------------------------
 
 /// Dense Cholesky factorization: `A = L * L^H`.
-pub fn cholesky(ws: anytype, allocator: std.mem.Allocator, a: anytype, opts: jabr.factors.CholeskyOptions) jabr.Error!jabr.factors.CholeskyFactor(workspaceScalar(@TypeOf(ws))) {
+pub fn cholesky(ws: anytype, allocator: std.mem.Allocator, a: anytype, opts: CholeskyOptions) jabr.Error!jabr.factors.CholeskyFactor(workspaceScalar(@TypeOf(ws))) {
     return jabr.Blas3(workspaceScalar(@TypeOf(ws))).cholesky(ws, allocator, a, opts);
 }
 /// Dense LDL^T factorization.
-pub fn ldlt(ws: anytype, allocator: std.mem.Allocator, a: anytype, opts: jabr.factors.LdltOptions) jabr.Error!jabr.factors.LdltFactor(workspaceScalar(@TypeOf(ws))) {
+pub fn ldlt(ws: anytype, allocator: std.mem.Allocator, a: anytype, opts: LdltOptions) jabr.Error!jabr.factors.LdltFactor(workspaceScalar(@TypeOf(ws))) {
     return jabr.Blas3(workspaceScalar(@TypeOf(ws))).ldlt(ws, allocator, a, opts);
 }
 /// Pivoted LDL^T (Bunch-Kaufman); alias for `ldlt` with `pivot = true`.
-pub fn bunchkaufman(ws: anytype, allocator: std.mem.Allocator, a: anytype, opts: jabr.factors.LdltOptions) jabr.Error!jabr.factors.LdltFactor(workspaceScalar(@TypeOf(ws))) {
+pub fn bunchkaufman(ws: anytype, allocator: std.mem.Allocator, a: anytype, opts: LdltOptions) jabr.Error!jabr.factors.LdltFactor(workspaceScalar(@TypeOf(ws))) {
     return jabr.Blas3(workspaceScalar(@TypeOf(ws))).bunchkaufman(ws, allocator, a, opts);
 }
 /// Dense LU factorization with partial pivoting.
-pub fn lu(ws: anytype, allocator: std.mem.Allocator, a: anytype, opts: jabr.factors.LuOptions) jabr.Error!jabr.factors.LuFactor(workspaceScalar(@TypeOf(ws))) {
+pub fn lu(ws: anytype, allocator: std.mem.Allocator, a: anytype, opts: LuOptions) jabr.Error!jabr.factors.LuFactor(workspaceScalar(@TypeOf(ws))) {
     return jabr.Blas3(workspaceScalar(@TypeOf(ws))).lu(ws, allocator, a, opts);
 }
 /// Dense Householder QR factorization.
-pub fn qr(ws: anytype, allocator: std.mem.Allocator, a: anytype, opts: jabr.factors.QrOptions) jabr.Error!jabr.factors.QrFactor(workspaceScalar(@TypeOf(ws))) {
+pub fn qr(ws: anytype, allocator: std.mem.Allocator, a: anytype, opts: QrOptions) jabr.Error!jabr.factors.QrFactor(workspaceScalar(@TypeOf(ws))) {
     return jabr.Blas3(workspaceScalar(@TypeOf(ws))).qr(ws, allocator, a, opts);
 }
 /// Dense LQ factorization.
-pub fn lq(ws: anytype, allocator: std.mem.Allocator, a: anytype, opts: jabr.factors.LqOptions) jabr.Error!jabr.factors.LqFactor(workspaceScalar(@TypeOf(ws))) {
+pub fn lq(ws: anytype, allocator: std.mem.Allocator, a: anytype, opts: LqOptions) jabr.Error!jabr.factors.LqFactor(workspaceScalar(@TypeOf(ws))) {
     return jabr.Blas3(workspaceScalar(@TypeOf(ws))).lq(ws, allocator, a, opts);
 }

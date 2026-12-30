@@ -32,6 +32,11 @@ fn expectClose(comptime T: type, got: T, want: T, scale: f64) !void {
     }
 }
 
+test "ergonomic API declarations compile" {
+    testing.refAllDecls(jabr.api);
+    testing.refAllDecls(jabr.factors);
+}
+
 test "ergonomic BLAS API: constructors, workspace methods, top-level api" {
     const al = testing.allocator;
     var ws = try jabr.api.Workspace(f64).init(al, testing.io, 1);

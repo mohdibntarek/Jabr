@@ -22,7 +22,10 @@ where symmetric/Hermitian data is expected. Factor storage is allocated with
 the explicit `allocator` argument and released with `F.free(allocator)`.
 Argument order is uniform: the workspace comes first, then the allocator
 (`ws.cholesky(allocator, a, …)`, `jabr.api.cholesky(&ws, allocator, a, …)`,
-`F.solve(&ws, allocator, b, …)`, `F.ldiv(&ws, x, …)`).
+`F.solve(&ws, allocator, b, …)`, `F.ldiv(&ws, x, …)`). Calls that always
+allocate their result take the allocator as a required argument; calls that
+only sometimes need a temporary (`F.ldiv`, `ws.mul`) take an optional
+`.allocator` in their options struct instead.
 
 ```zig
 const std = @import("std");
@@ -106,6 +109,8 @@ defer Fq.free(allocator);
 const Q = try Fq.Q(allocator);
 defer Q.free(allocator);
 const R = Fq.R(); // A[:, p] = Q * R
+const x_ls = try Fq.solve(&ws, allocator, jabr.vector(&rhs), .{}); // least squares
+defer x_ls.free(allocator);
 ```
 
 ## Raw descriptor layer

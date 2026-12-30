@@ -63,8 +63,6 @@ pub const FactorSolveOptions = struct {
     /// side). Allocating `solve` takes the allocator as an explicit argument.
     allocator: ?std.mem.Allocator = null,
 };
-/// Alias for `FactorSolveOptions`.
-pub const SolveOptions = FactorSolveOptions;
 
 const FactorKind = enum { cholesky, ldlt, lu, qr, lq };
 
