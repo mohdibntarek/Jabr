@@ -526,8 +526,9 @@ end
 # Method definitions of the workspace-first layout kernels for workspace type
 # `W`, evaluated into the module that owns the kernel functions (`JuliaBlas3`
 # for Julia workspaces, `Jabr.Zig` for Zig workspaces).
-function _ws_kernel_defs(W)
-    LM = :($(@__MODULE__).AbstractLayoutMatrix)
+# `LM`: the matrices the workspace functions take (each family's own: Zig
+# workspaces never run on Julia matrices and vice versa).
+function _ws_kernel_defs(W, LM)
     J = @__MODULE__
     return quote
         """
@@ -717,6 +718,10 @@ end
 # Defines, inside a family module, the outer constructors and aliases for its
 # `LayoutMatrix{T,L}` struct (fields mem, offset, rows, cols, ld). `check(T)`
 # is the family's element-type check.
+# Constructor argument skipping the Zig element-type check (allocating a
+# matrix like an existing one).
+struct _SkipEltypeCheck end
+
 function _family_defs(fam::String)
     J = @__MODULE__
     return quote
@@ -731,7 +736,12 @@ function _family_defs(fam::String)
             rows::Int,
             cols::Int,
             ld::Int,
-        ) where {T,L} = LayoutMatrix{T,L}(mem, offset, rows, cols, ld)
+        ) where {T,L} =
+            LayoutMatrix{T,L}($J._SkipEltypeCheck(), mem, offset, rows, cols, ld)
+        # A new matrix of the same family for every element type the family
+        # has (a Zig type the library lacks throws at construction: Zig
+        # matrices never fall back to Julia kernels); others (`Bool` from
+        # `map`, `BigFloat`, ...) can only be plain `Matrix`es.
         $J._family_alloc(
             ::LayoutMatrix, ::Type{S}, ::Type{L}, rows::Int, cols::Int
         ) where {S,L} =
@@ -740,6 +750,19 @@ function _family_defs(fam::String)
             else
                 Matrix{S}(undef, rows, cols)
             end
+        # Same element type as the source: a matrix like it, so the result type
+        # is concrete and inferable (without the element-type check, which a
+        # source wrapped before the library loaded may not pass).
+        $J._family_alloc(
+            ::LayoutMatrix{S}, ::Type{S}, ::Type{L}, rows::Int, cols::Int
+        ) where {S,L} = LayoutMatrix{S,L}(
+            $J._SkipEltypeCheck(),
+            Memory{S}(undef, Base.checked_mul(max(rows, 0), max(cols, 0))),
+            0,
+            rows,
+            cols,
+            max(_inner_of(L, rows, cols), 0),
+        )
 
         LayoutMatrix{T,L}(
             mem::Memory{T}, offset::Integer, rows::Integer, cols::Integer, ld::Integer

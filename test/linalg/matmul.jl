@@ -30,6 +30,12 @@ end
 const MULS = (Jabr.mul!, LinearAlgebra.mul!)
 
 @testset "matmul port: $J" for J in CONVERTERS
+    # Zig matrices combine only with Zig arrays of their element type: plain
+    # views and vectors are converted explicitly (`zmat`, `zvec`), and the mixed
+    # cases are checked to throw.
+    isz = J <: Jabr.Zig.LayoutMatrix
+    zmat(X) = isz ? J(copy(X)) : X
+    zvec(x) = isz ? ZigVector(copy(x)) : x
     @testset "matrices with zero dimensions" begin
         for (dimsA, dimsB, dimsC) in (
             ((0, 5), (5, 3), (0, 3)),
@@ -56,13 +62,13 @@ const MULS = (Jabr.mul!, LinearAlgebra.mul!)
         BB = Float64[5 6; 7 8]
         AAi = AA + (0.5 * im) .* BB
         BBi = BB + (2.5 * im) .* AA[[2, 1], [2, 1]]
-        for A in (J(AA), view(AA, 1:2, 1:2)), B in (J(BB),)
+        for A in (J(AA), zmat(view(AA, 1:2, 1:2))), B in (J(BB),)
             @test A * B == [19 22; 43 50]
             @test *(transpose(A), B) == [26 30; 38 44]
             @test *(A, transpose(B)) == [17 23; 39 53]
             @test *(transpose(A), transpose(B)) == [23 31; 34 46]
         end
-        for Ai in (J(AAi), view(AAi, 1:2, 1:2)), Bi in (J(BBi),)
+        for Ai in (J(AAi), zmat(view(AAi, 1:2, 1:2))), Bi in (J(BBi),)
             @test Ai * Bi == [-21 + 53.5im -4.25 + 51.5im; -12 + 95.5im 13.75 + 85.5im]
             @test *(adjoint(Ai), Bi) == [68.5 - 12im 57.5 - 28im; 88 - 3im 76.5 - 25im]
             @test *(Ai, adjoint(Bi)) ==
@@ -120,12 +126,18 @@ const MULS = (Jabr.mul!, LinearAlgebra.mul!)
         Aref = A[1:2:end, 1:2:end]
         Asub = view(A, 1:2:5, 1:2:4)
         b = [1.2, -2.5]
-        @test J(Aref) * b == Asub * b
+        @test J(Aref) * zvec(b) == Asub * b
+        if isz
+            @test_throws ArgumentError J(Aref) * b
+            @test_throws ArgumentError transpose(Asub) * J(Aref)
+            @test_throws ArgumentError J(Aref) * transpose(Asub)
+            Asub = J(copy(Asub))
+        end
         @test *(transpose(Asub), J(Aref)) == *(transpose(Aref), Aref)
         @test *(J(Aref), transpose(Asub)) == *(Aref, transpose(Aref))
         Ai = A .+ im
         Aref = Ai[1:2:end, 1:2:end]
-        Asub = view(Ai, 1:2:5, 1:2:4)
+        Asub = zmat(view(Ai, 1:2:5, 1:2:4))
         @test *(adjoint(Asub), J(Aref)) == *(adjoint(Aref), Aref)
         @test *(J(Aref), adjoint(Asub)) == *(Aref, adjoint(Aref))
     end
@@ -135,14 +147,29 @@ const MULS = (Jabr.mul!, LinearAlgebra.mul!)
         N = reshape(map(Float64, 1:63), 9, 7)
         U = view(M, 7:-1:1, 11:-2:1)
         V = view(N, 7:-1:2, 7:-1:1)
-        @test U * J(Matrix(V)) ≈ Matrix(U) * Matrix(V)
-        @test J(Matrix(U)) * V ≈ Matrix(U) * Matrix(V)
-        C = J(zeros(7, 7))
-        @test Matrix(Jabr.mul!(C, U, V)) ≈ Matrix(U) * Matrix(V)
+        if isz
+            @test_throws ArgumentError U * J(Matrix(V))
+            @test_throws ArgumentError Jabr.mul!(J(zeros(7, 7)), U, V)
+        else
+            @test U * J(Matrix(V)) ≈ Matrix(U) * Matrix(V)
+            @test J(Matrix(U)) * V ≈ Matrix(U) * Matrix(V)
+            C = J(zeros(7, 7))
+            @test Matrix(Jabr.mul!(C, U, V)) ≈ Matrix(U) * Matrix(V)
+        end
     end
 
     @testset "Complex matrix x real matrix/vector (issue #29224)" for T in
                                                                       (Float32, Float64)
+        if isz
+            # Zig arrays do not mix element types.
+            A = J(randn(complex(T), 4, 4))
+            @test_throws ArgumentError A * J(randn(T, 4, 4))
+            @test_throws ArgumentError A * ZigVector(randn(T, 4))
+            @test_throws ArgumentError Jabr.mul!(
+                J(zeros(complex(T), 4, 4)), A, J(randn(T, 4, 4))
+            )
+            continue
+        end
         A0 = randn(complex(T), 10, 10)
         B0 = randn(T, 10, 10)
         for Bax1 in (1:5, 2:2:10),
@@ -171,6 +198,11 @@ const MULS = (Jabr.mul!, LinearAlgebra.mul!)
         M = J(reshape(Vector{T}(1:(n ^ 2)), n, n))
         v = convert(Vector{Complex{T}}, (1:n) .+ im .* (4 .+ (1:n)))
         ref(Mx, vx) = [mapreduce(*, +, row, vx) for row in eachrow(Matrix(Mx))]
+        if isz
+            @test_throws ArgumentError M * v
+            @test_throws ArgumentError M * ZigVector(v)
+            continue
+        end
         @test M * v ≈ ref(M, v)
         for op in (transpose, adjoint)
             @test op(M) * v ≈ ref(op(M), v)
@@ -179,16 +211,20 @@ const MULS = (Jabr.mul!, LinearAlgebra.mul!)
 
     @testset "issue #15286: strided destination" begin
         A = J(reshape(map(Float64, 1:20), 5, 4))
-        C = zeros(8, 8)
-        sC = view(C, 1:2:8, 1:2:8)
+        # Zig: a padded Zig submatrix as the destination.
+        C = isz ? J(zeros(8, 8)) : zeros(8, 8)
+        sC = isz ? view(C, 2:5, 3:6) : view(C, 1:2:8, 1:2:8)
+        isz && @test_throws ArgumentError Jabr.mul!(
+            view(zeros(8, 8), 1:2:8, 1:2:8), transpose(A), A
+        )
         B = J(reshape(map(Float64, -9:10), 5, 4))
         for mul in MULS
             @test mul(sC, transpose(A), A) == Matrix(A)' * Matrix(A)
             @test mul(sC, transpose(A), B) == Matrix(A)' * Matrix(B)
         end
         Aim = J(reshape(map(Float64, 1:20), 5, 4) .- im)
-        C = zeros(ComplexF64, 8, 8)
-        sC = view(C, 1:2:8, 1:2:8)
+        C = isz ? J(zeros(ComplexF64, 8, 8)) : zeros(ComplexF64, 8, 8)
+        sC = isz ? view(C, 2:5, 3:6) : view(C, 1:2:8, 1:2:8)
         B = J(reshape(map(Float64, -9:10), 5, 4) .+ im)
         for mul in MULS
             @test mul(sC, adjoint(Aim), Aim) == Matrix(Aim)' * Matrix(Aim)
@@ -231,8 +267,8 @@ const MULS = (Jabr.mul!, LinearAlgebra.mul!)
             A = J(fill(T(NaN), n, n))
             B = J(ones(T, n, n))
             @test Matrix(mul(copy(C), A, B, α, 1.0)) == Matrix(C)
-            x = ones(T, n)
-            @test mul(ones(T, n), A, x, α, 1.0) == ones(T, n)
+            x = zvec(ones(T, n))
+            @test mul(zvec(ones(T, n)), A, x, α, 1.0) == ones(T, n)
         end
         for α in Any[false, 0.0, 0], β in Any[false, 0.0, 0], n in 1:4, mul in MULS
             T = Float64
@@ -259,7 +295,7 @@ const MULS = (Jabr.mul!, LinearAlgebra.mul!)
     end
 
     @testset "vector-matrix multiplication" begin
-        a = [1.0, 2]
+        a = zvec([1.0, 2])
         A = J(reshape([1.0, 2], 2, 1))
         B = J([1.0 2])
         @test a * B ≈ Matrix(A) * Matrix(B)

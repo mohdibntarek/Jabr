@@ -31,8 +31,12 @@ else
     (Jabr.Julia.ColMajorMatrix, Jabr.Julia.RowMajorMatrix)
 end
 const FAMS = ZIG ? (Jabr.Julia, Jabr.Zig) : (Jabr.Julia,)
+famof(J) = J <: Jabr.Zig.LayoutMatrix ? Jabr.Zig : Jabr.Julia
+# Zig operands combine only with Zig arrays (converted explicitly here); the
+# Julia family takes plain arrays.
+tofam(fam, x::AbstractVector) = fam === Jabr.Zig ? ZigVector(copy(x)) : copy(x)
 
-# (name, herm::Bool -> (M, uplo) -> operand)
+# (name, family, herm::Bool -> (M, uplo) -> operand)
 function symmakers()
     out = Any[]
     for (k, J) in enumerate(DENSE)
@@ -40,6 +44,7 @@ function symmakers()
             out,
             (
                 "LA wrapper of $(nameof(J))",
+                famof(J),
                 (h, M, u) -> (h ? Hermitian : Symmetric)(J(M), u),
             ),
         )
@@ -47,6 +52,7 @@ function symmakers()
             out,
             (
                 "Jabr view of $(nameof(J))",
+                famof(J),
                 (h, M, u) -> (h ? Jabr.hermitian : Jabr.symmetric)(J(M), u),
             ),
         )
@@ -56,6 +62,7 @@ function symmakers()
             out,
             (
                 "$fam.Packed{$L}",
+                fam,
                 (h, M, u) ->
                     (h ? fam.PackedHermitian : fam.PackedSymmetric)(M; uplo=u, layout=L),
             ),
@@ -75,9 +82,9 @@ end
     y = convert(Vector{eltya}, randn(n))
     b = convert(Matrix{eltya}, randn(n, n) / 2)
     rt = real(eltya) == Float32 ? 1e-4 : 1e-10
-    for (mname, mk) in symmakers(),
+    for (mname, fam, mk) in symmakers(),
         uplo in (:U, :L),
-        J in DENSE[1:(length(DENSE) == 4 ? 3 : 2):end]
+        J in filter(J -> famof(J) === fam, DENSE)
 
         S = mk(false, asym, uplo)
         H = mk(true, aherm, uplo)
@@ -85,19 +92,23 @@ end
         bothLA = S isa Union{Symmetric,Hermitian}  # `S * S` is LinearAlgebra's own method then
         @testset "$mname uplo=$uplo × $(nameof(J))" begin
             @testset "mat * vec" begin
-                @test isapprox(S * x + y, asym * x + y; rtol=rt)
-                xadj = transpose(x)
-                @test isapprox(xadj * transpose(S), xadj * asym; rtol=rt)
-                @test isapprox(x' * S, x' * asym; rtol=rt)
-                @test isapprox(H * x + y, aherm * x + y; rtol=rt)
-                @test isapprox(x' * H, x' * aherm; rtol=rt)
-                @test isapprox(x' * H', x' * aherm; rtol=rt)
-                yy = copy(y)
-                @test isapprox(Jabr.mul!(yy, H, x, 2, 3), 2 * aherm * x + 3 * y; rtol=rt)
-                yy = copy(y)
+                xf, yf = tofam(fam, x), tofam(fam, y)
+                @test isapprox(S * xf + yf, asym * x + y; rtol=rt)
+                @test isapprox(transpose(xf) * transpose(S), transpose(x) * asym; rtol=rt)
+                @test isapprox(xf' * S, x' * asym; rtol=rt)
+                @test isapprox(H * xf + yf, aherm * x + y; rtol=rt)
+                @test isapprox(xf' * H, x' * aherm; rtol=rt)
+                @test isapprox(xf' * H', x' * aherm; rtol=rt)
+                yy = copy(yf)
+                @test isapprox(Jabr.mul!(yy, H, xf, 2, 3), 2 * aherm * x + 3 * y; rtol=rt)
+                yy = copy(yf)
                 @test isapprox(
-                    Jabr.mul!(yy, transpose(S), x, 2, 3), 2 * asym * x + 3 * y; rtol=rt
+                    Jabr.mul!(yy, transpose(S), xf, 2, 3), 2 * asym * x + 3 * y; rtol=rt
                 )
+                if fam === Jabr.Zig
+                    @test_throws ArgumentError S * x
+                    @test_throws ArgumentError Jabr.mul!(copy(y), H, xf)
+                end
             end
             @testset "mat * mat" begin
                 C = J(zeros(eltya, n, n))
@@ -109,7 +120,7 @@ end
                 @test isapprox(H * a2, aherm * [a a]; rtol=rt)
                 bothLA || @test isapprox(H * H, aherm * aherm; rtol=rt)
                 @test isapprox(Jabr.mul!(similar(aJ), H, H), aherm * aherm; rtol=rt)
-                @test_throws DimensionMismatch H * Vector{eltya}(undef, n + 1)
+                @test_throws DimensionMismatch H * tofam(fam, zeros(eltya, n + 1))
                 Jabr.mul!(C, aJ, H)
                 @test isapprox(Matrix(C), a * aherm; rtol=rt)
                 LinearAlgebra.mul!(C, aJ, H)
@@ -121,14 +132,14 @@ end
                 @test isapprox(aJ * S, a * asym; rtol=rt)
                 @test isapprox(S * a2, asym * [a a]; rtol=rt)
                 @test isapprox(aa * S, [a; a] * asym; rtol=rt)
-                @test_throws DimensionMismatch S * Vector{eltya}(undef, n + 1)
+                @test_throws DimensionMismatch S * tofam(fam, zeros(eltya, n + 1))
                 Jabr.mul!(C, aJ, S)
                 @test isapprox(Matrix(C), a * asym; rtol=rt)
 
                 for tri_b in (
                     UpperTriangular(J(triu(b))),
                     Jabr.upper(J(triu(b))),
-                    FAMS[end].PackedTriangular(triu(b); uplo=:U),
+                    fam.PackedTriangular(triu(b); uplo=:U),
                 )
                     tb = Matrix(tri_b)
                     @test isapprox(
@@ -153,11 +164,21 @@ end
     end
 end
 
+# Mixed element types (and plain right-hand sides): the Julia family
+# promotes; Zig arrays do not mix element types and throw.
 @testset "Multiplications symmetric/hermitian for $T and $S" for T in (Float32, Float64),
     S in (ComplexF32, ComplexF64),
     J in DENSE
 
     rt = 1e-4
+    if famof(J) === Jabr.Zig
+        A = Symmetric(J(rand(S, 3, 3)))
+        @test_throws ArgumentError A * J(rand(T, 3, 3))
+        @test_throws ArgumentError J(rand(T, 3, 3)) * A
+        @test_throws ArgumentError A * ZigVector(rand(T, 3))
+        @test_throws ArgumentError Jabr.mul!(J(zeros(S, 3, 3)), A, J(rand(T, 3, 3)))
+        continue
+    end
     let A = transpose(Symmetric(J(rand(S, 3, 3)))),
         Bv = Vector(rand(T, 3)),
         Bm = J(rand(T, 3, 3))

@@ -377,10 +377,6 @@ jobs:
         with:
           name: libjabr
           path: native/zig-out
-      # Checkout gives source files a fresh mtime; touch the shared library
-      # and its type marker so the preferences freshness check reuses it.
-      - name: Mark prebuilt libjabr fresh
-        run: touch native/zig-out/lib/libjabr.* native/zig-out/lib/.jabr-types
       - name: Configure Jabr preferences
         run: |
           cat > LocalPreferences.toml <<'EOF'

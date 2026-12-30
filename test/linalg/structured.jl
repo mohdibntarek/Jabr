@@ -13,6 +13,30 @@ using Jabr: conjview, lower, upper, unitlower, unitupper, symmetric, hermitian
 
 const ZIG = Jabr.Zig.isavailable(Float64) && Jabr.Zig.isavailable(ComplexF64)
 
+# Zig operands combine only with Zig arrays: `zig(X)` tells whether `X` is on
+# Zig, and `like(z, A)` converts a plain array `A` for operands on Zig (`z`).
+zig(X) = Jabr._any_on_zig(X)
+like(z::Bool, A::AbstractMatrix) = z ? Jabr.Zig.ColMajorMatrix(copy(A)) : copy(A)
+like(z::Bool, x::AbstractVector) = z ? ZigVector(copy(x)) : copy(x)
+# A LinearAlgebra structure wrapper around another one (e.g.
+# `Symmetric(LowerTriangular(B))`): no Zig kernel takes it, so on Zig it
+# throws instead of running a generic Julia loop.
+const _LAStruct = Union{
+    Symmetric,
+    Hermitian,
+    LowerTriangular,
+    UpperTriangular,
+    UnitLowerTriangular,
+    UnitUpperTriangular,
+}
+function nested(X)
+    return if X isa Union{Transpose,Adjoint}
+        nested(parent(X))
+    else
+        X isa _LAStruct && parent(X) isa _LAStruct
+    end
+end
+
 # Dense containers holding the same values as `M`.
 function dense_bases(M::Matrix{T}) where {T}
     big = zeros(T, size(M, 1) + 2, size(M, 2) + 3)
@@ -124,6 +148,22 @@ _misc() = !isdefined(Main, :jabr_group) || Main.jabr_group(PORT * "-real")
     @testset "products" begin
         for X in lefts, Y in rights
             R = Matrix(X) * Matrix(Y)
+            z = zig(X)
+            if z != zig(Y)
+                @test_throws ArgumentError Jabr.mul!(like(z, zeros(T, n, n)), X, Y)
+                continue
+            elseif z && (nested(X) || nested(Y))
+                # No Zig kernel takes the nesting itself; with another
+                # structured factor it may be materialized (a Zig copy).
+                # Either way, never a wrong result.
+                ok = try
+                    isapprox(Matrix(Jabr.mul!(like(z, zeros(T, n, n)), X, Y)), R; rtol=tol)
+                catch e
+                    e isa ArgumentError
+                end
+                @test ok
+                continue
+            end
             # When both factors are LinearAlgebra wrappers, `*` is
             # LinearAlgebra's own method (some odd nestings fail there even
             # for plain matrices); `mul!` below still covers the pair.
@@ -135,12 +175,13 @@ _misc() = !isdefined(Main, :jabr_group) || Main.jabr_group(PORT * "-real")
             end
             for mk in outs
                 C = mk()
+                zig(C) == z || continue
                 C0 = Matrix(C) .+ 1
                 copyto!(C, C0)
                 Jabr.mul!(C, X, Y, α, β)
                 @test isapprox(Matrix(C), α * R + β * C0; rtol=tol)
             end
-            C = zeros(T, n, n)
+            C = like(z, zeros(T, n, n))
             LinearAlgebra.mul!(C, X, Y)
             @test isapprox(C, R; rtol=tol)
         end
@@ -148,9 +189,14 @@ _misc() = !isdefined(Main, :jabr_group) || Main.jabr_group(PORT * "-real")
     @testset "matrix-vector" begin
         x = randn(T, n)
         for X in lefts
-            @test isapprox(X * x, Matrix(X) * x; rtol=tol)
-            y = zeros(T, n)
-            Jabr.mul!(y, X, x, α, false)
+            xX = like(zig(X), x)
+            if zig(X) && nested(X)
+                @test_throws ArgumentError X * xX
+                continue
+            end
+            @test isapprox(X * xX, Matrix(X) * x; rtol=tol)
+            y = like(zig(X), zeros(T, n))
+            Jabr.mul!(y, X, xX, α, false)
             @test isapprox(y, α * Matrix(X) * x; rtol=tol)
         end
     end
@@ -158,11 +204,18 @@ _misc() = !isdefined(Main, :jabr_group) || Main.jabr_group(PORT * "-real")
         dense_rhs = [randn(T, n, 3), Jabr.Julia.RowMajorMatrix(randn(T, n, 3))]
         ZIG && push!(dense_rhs, Jabr.Zig.ColMajorMatrix(randn(T, n, 3)))
         for X in filter(istri, lefts), D in dense_rhs
+            z = zig(X)
+            zig(D) == z || continue
+            if z && nested(X)
+                @test_throws ArgumentError Jabr.ldiv!(X, copy(D))
+                @test_throws ArgumentError Jabr.lmul!(X, copy(D))
+                continue
+            end
             RX = Matrix(X)
             RD = Matrix(D)
             @test isapprox(Matrix(X \ D), RX \ RD; rtol=tol)
             @test isapprox(Matrix(transpose(D) / X), transpose(RD) / RX; rtol=tol)
-            @test isapprox(X \ RD[:, 1], RX \ RD[:, 1]; rtol=tol)
+            @test isapprox(X \ like(z, RD[:, 1]), RX \ RD[:, 1]; rtol=tol)
             D2 = copy(D)
             Jabr.ldiv!(X, D2)
             @test isapprox(Matrix(D2), RX \ RD; rtol=tol)
@@ -170,10 +223,10 @@ _misc() = !isdefined(Main, :jabr_group) || Main.jabr_group(PORT * "-real")
             Jabr.lmul!(X, D2)
             @test isapprox(Matrix(D2), RX * RD; rtol=tol)
             E = Matrix(transpose(RD))
-            E2 = copy(E)
+            E2 = like(z, E)
             Jabr.rdiv!(E2, X)
             @test isapprox(E2, E / RX; rtol=tol)
-            E2 = copy(E)
+            E2 = like(z, E)
             Jabr.rmul!(E2, X)
             @test isapprox(E2, E * RX; rtol=tol)
         end
@@ -213,12 +266,14 @@ _misc() && @testset "packed types" begin
         )
             x = randn(ComplexF64, 4)
             y = randn(ComplexF64, 4)
+            z = fam === Jabr.Zig
+            fam === Jabr.Zig && @test_throws ArgumentError rankupdate!(P, x, 0.5)
             R = Matrix(P)
             herm = P isa Jabr.AbstractPackedHermitian
-            rankupdate!(P, x, 0.5)
+            rankupdate!(P, like(z, x), 0.5)
             @test Matrix(P) ≈ R + 0.5 * x * (herm ? x' : transpose(x))
             R = Matrix(P)
-            rankupdate!(P, x, y, 2 - im)
+            rankupdate!(P, like(z, x), like(z, y), 2 - im)
             @test Matrix(P) ≈
                 R +
                   (2 - im) * x * (herm ? y' : transpose(y)) +

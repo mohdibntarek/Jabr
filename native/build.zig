@@ -118,6 +118,11 @@ pub fn build(b: *std.Build) void {
     }
     const header = b.addInstallHeaderFile(b.path("include/jabr.h"), "jabr.h");
     lib_step.dependOn(&header.step);
+    // Record the `-Dtypes` spec next to the library, so hosts (Jabr's
+    // `compile_zig` freshness check) know which types every build exports,
+    // including builds run by hand.
+    const types_record = b.addWriteFiles().add("libjabr.types", types_opt);
+    lib_step.dependOn(&b.addInstallLibFile(types_record, "libjabr.types").step);
 
     // C example that links the shared library (also a smoke test of jabr.h).
     const c_example_step = b.step("c-example", "Build and run the C usage example against libjabr");

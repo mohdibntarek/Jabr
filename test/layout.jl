@@ -9,7 +9,8 @@ module TestJabrLayout
 using Test, Jabr
 using Jabr: Julia, Zig
 
-const ZIG = Zig.isavailable()
+# The Zig family tests build Float32/Float64 matrices unconditionally.
+const ZIG = Zig.isavailable(Float32) && Zig.isavailable(Float64)
 const FAMILIES = ZIG ? (Julia, Zig) : (Julia,)
 
 # Reference product without LinearAlgebra (BigFloat accumulation).
@@ -48,19 +49,23 @@ end
     # Uninitialized and similar.
     U = fam.RowMajorMatrix{Float32}(undef, 3, 2)
     @test size(U) == (3, 2) && eltype(U) == Float32 && layout(U) === RowMajor()
-    Ts = if fam === Julia
-        ComplexF64
-    else
-        (
-            if Zig.isavailable(ComplexF64)
-                ComplexF64
-            else
-                first(T for T in map(first, Zig._TYPES) if Zig.isavailable(T))
-            end
+    if fam === Zig && !Zig.isavailable(Float16)
+        # A matrix of a missing type wrapped before the library loaded:
+        # `similar` makes another like it instead of throwing.
+        H = Zig.ColMajorMatrix{Float16}(
+            Jabr._SkipEltypeCheck(), Memory{Float16}(undef, 4), 0, 2, 2, 2
         )
+        @test similar(H) isa Zig.ColMajorMatrix{Float16}
+        @test transpose(H) isa Zig.RowMajorMatrix{Float16}
+        @test view(H, 1:1, 1:2) isa Zig.ColMajorMatrix{Float16}
     end
-    S = similar(C, Ts, (4, 5))
-    @test S isa fam.ColMajorMatrix{Ts} && size(S) == (4, 5)
+    if fam === Zig && !Zig.isavailable(ComplexF64)
+        # Not compiled: Zig matrices never fall back to Julia storage.
+        @test_throws ArgumentError similar(C, ComplexF64, (4, 5))
+    else
+        S = similar(C, ComplexF64, (4, 5))
+        @test S isa fam.ColMajorMatrix{ComplexF64} && size(S) == (4, 5)
+    end
     # transpose is the same buffer in the other layout.
     Rt = transpose(R)
     @test Rt isa fam.ColMajorMatrix{Float64} && Rt == permutedims(A)
@@ -91,10 +96,13 @@ if ZIG
             ZigColMajorMatrix === Zig.ColMajorMatrix
         @test RowMajorMatrix === Julia.RowMajorMatrix &&
             ColMajorMatrix === Julia.ColMajorMatrix
-        # Products follow the family of the first Jabr factor.
-        @test (Z * transpose(J)) isa Zig.LayoutMatrix
-        @test (J * transpose(Z)) isa Julia.LayoutMatrix
-        @test (Z * transpose(J)) ≈ (J * transpose(Z))
+        # Zig matrices combine only with Zig matrices: convert explicitly.
+        @test_throws ArgumentError Z * transpose(J)
+        @test_throws ArgumentError J * transpose(Z)
+        @test (Z * transpose(Zig.ColMajorMatrix(J))) isa Zig.LayoutMatrix
+        @test (J * transpose(Julia.ColMajorMatrix(Z))) isa Julia.LayoutMatrix
+        @test (Z * transpose(Zig.ColMajorMatrix(J))) ≈
+            (J * transpose(Julia.ColMajorMatrix(Z)))
     end
 
     @testset "element types" begin
@@ -251,8 +259,10 @@ _nalloc(f::F, args...) where {F} = (f(args...); f(args...); @allocated f(args...
         M = rand(T, n, n)
         foreach(i -> M[i, i] += 4n, 1:n)
         D = fam.ColMajorMatrix(M)
-        x = rand(T, n)
-        y = zeros(T, n)
+        # Zig arrays combine only with Zig vectors.
+        vec_ = fam === Zig ? ZigVector : identity
+        x = vec_(rand(T, n))
+        y = vec_(zeros(T, n))
         P = fam.PackedSymmetric(rand(T, n, n))
         # The Julia BLAS-3 kernels make a few small, size-independent
         # allocations per call (runtime-flag dispatch in the packers); the
@@ -280,6 +290,94 @@ end
         X = M(zeros(T, 5, 4))
         @test Jabr.JuliaBlas3._use_packed(T, Jabr._buf(X))
         @test Jabr.JuliaBlas3._use_packed(T, Jabr._buf(view(X, 2:4, 1:3)))
+    end
+end
+
+if ZIG
+    # Level-1 BLAS on whole Zig matrices runs in Zig: uniformly spaced
+    # elements in one call, others (row-major, padded columns) per column.
+    @testset "level-1 BLAS on Zig matrices runs in Zig" begin
+        B = Jabr.BLAS
+        for T in (Float64, ComplexF64)
+            T === ComplexF64 && !Zig.isavailable(T) && continue
+            M = rand(T, 4, 3)
+            N = rand(T, 4, 3)
+            mats = (
+                "row-major" => (Zig.RowMajorMatrix(M), Zig.RowMajorMatrix(N)),
+                "col-major" => (Zig.ColMajorMatrix(M), Zig.ColMajorMatrix(N)),
+                "padded" => (
+                    view(Zig.ColMajorMatrix(vcat(M, rand(T, 2, 3))), 1:4, :),
+                    view(Zig.ColMajorMatrix(vcat(N, rand(T, 2, 3))), 1:4, :),
+                ),
+                "mixed" => (Zig.RowMajorMatrix(M), Zig.ColMajorMatrix(N)),
+            )
+            for (name, (X, Y)) in mats
+                @testset "$T $name" begin
+                    @test Zig._blas1(Val(:asum), vec(X)) !== Zig._NOZIG
+                    @test B.dot(X, Y) ≈ B.dot(M, N)
+                    @test B.dotu(X, Y) ≈ B.dotu(M, N)
+                    @test B.nrm2(X) ≈ B.nrm2(M)
+                    @test B.asum(X) ≈ B.asum(M)
+                    @test B.iamax(X) == B.iamax(M)
+                    @test_throws ArgumentError B.dot(X, N)   # plain: convert first
+                    Y2 = copy(Y)
+                    B.axpy!(T(2), X, Y2)
+                    @test Y2 ≈ 2M + N
+                    B.axpby!(T(2), X, T(3), Y2)
+                    @test Y2 ≈ 2M + 3 * (2M + N)
+                    X2 = copy(X)
+                    B.scal!(T(3), X2)
+                    @test X2 ≈ 3M
+                end
+            end
+            # The first maximum wins across columns, also after a NaN.
+            R = Zig.RowMajorMatrix(T[1 5; 5 2])
+            @test B.iamax(R) == 2
+            R = Zig.RowMajorMatrix(T[1 NaN; 2 7])
+            @test B.iamax(R) == B.iamax(T[1 NaN; 2 7]) == 4
+            # NaN wins over Inf in a per-column nrm2, as in a single scan;
+            # several infinities give Inf in every path.
+            @test isnan(B.nrm2(Zig.RowMajorMatrix(T[Inf 1; 2 NaN])))
+            for I in (T[Inf 1; 2 Inf], T[Inf Inf; 2 1])
+                @test B.nrm2(I) ==
+                    B.nrm2(Zig.ColMajorMatrix(I)) ==
+                    B.nrm2(Zig.RowMajorMatrix(I)) ==
+                    Inf
+            end
+            # Strided element selections (`n, X, incx`), across columns too.
+            for X in (Zig.ColMajorMatrix(M), Zig.RowMajorMatrix(M))
+                @test Zig._blas1(Val(:asum), view(vec(X), 1:2:11)) !== Zig._NOZIG
+                @test Zig._blas1(Val(:asum), view(vec(X), 12:-5:1)) !== Zig._NOZIG
+                @test B.asum(6, X, 2) ≈ B.asum(6, M, 2)
+                @test B.dot(6, X, 2, Zig.RowMajorMatrix(N), 2) ≈ B.dot(6, M, 2, N, 2)
+                @test B.iamax(4, X, 3) == B.iamax(4, M, 3)
+                Y2 = Zig.ColMajorMatrix(copy(N))
+                B.axpy!(4, T(2), X, 3, Y2, 3)
+                @test Y2 ≈ N + 2 * reshape([i % 3 == 1 ? M[i] : 0 for i in 1:12], 4, 3)
+            end
+            # Rows and columns of Zig matrices run in Zig too.
+            for X in (Zig.ColMajorMatrix(M), Zig.RowMajorMatrix(M))
+                c, r = view(X, :, 2), view(X, 3, :)
+                @test Zig._vdesc(c) !== nothing && Zig._vdesc(r) !== nothing
+                @test B.nrm2(c) ≈ B.nrm2(M[:, 2]) && B.asum(r) ≈ B.asum(M[3, :])
+                @test B.dot(c, view(vec(Zig.RowMajorMatrix(N)), 1:4)) ≈
+                    B.dot(M[:, 2], N[:, 1])
+                @test c isa Zig.LayoutVector && r isa Zig.LayoutVector
+                @test X[:, 2] isa Zig.LayoutVector && X[:, 2] == M[:, 2]
+                @test X * view(X, 1, 1:3) ≈ M * M[1, :]
+            end
+            # Results that cannot be Zig matrices are plain `Matrix`es.
+            @test map(x -> x > 0, Zig.ColMajorMatrix(real(M))) isa Matrix{Bool}
+            @test similar(Zig.ColMajorMatrix(M), Int) isa Matrix{Int}
+            # A zero-step selection is not a vector the kernels take.
+            Z0 = view(vec(Zig.RowMajorMatrix(M)), StepRangeLen(1, 0, 3))
+            @test_throws ArgumentError B.nrm2(Z0)   # Zig matrices: Zig kernels only
+            @test_throws ArgumentError B.scal!(T(2), Z0)   # zero-stride destination
+            Z1 = view(vec(Zig.RowMajorMatrix(M)), StepRangeLen(2, 0, 1))
+            @test B.nrm2(Z1) ≈ abs(M[2]) && B.iamax(Z1) == 1
+            # Packed triangles stored in a Zig matrix reach the Zig kernels.
+            @test Zig._pdesc(vec(Zig.ColMajorMatrix(rand(T, 6, 1)))) !== nothing
+        end
     end
 end
 

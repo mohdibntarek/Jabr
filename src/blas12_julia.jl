@@ -108,7 +108,9 @@ end
     if scale < a
         return (a, one(ssq) + ssq * (scale / a) * (scale / a))
     else
-        return (scale, ssq + (a / scale) * (a / scale))
+        # `a == scale` adds exactly 1, also for a second infinity.
+        r = a == scale ? one(a) : a / scale
+        return (scale, ssq + r * r)
     end
 end
 

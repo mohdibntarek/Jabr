@@ -12,7 +12,9 @@
 # If true, Jabr automatically runs
 #     zig build lib -Dtypes=<zig_types>
 # in Jabr's native/ directory when it is precompiled/loaded and libjabr is
-# missing, stale, or was built for a different type list.
+# missing, stale, or was built for a different type list. Each type list is
+# built into its own native/zig-out/prefs/<types>/ directory. A failed build
+# is logged and Jabr loads without the Zig backend.
 # If false (the default), Jabr uses an existing libjabr (or ENV["JABR_LIB"]);
 # if none is available, Zig operations throw an error.
 compile_zig = true

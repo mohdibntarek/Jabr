@@ -101,7 +101,9 @@ Preferences are compile-time settings read when `Jabr` is precompiled, so edit
 the file before `using Jabr` / `Pkg.precompile()`; changes made after `Jabr` is
 loaded require restarting Julia. With `compile_zig = true`, loading or
 precompiling `Jabr` runs `zig build lib -Dtypes=<zig_types>` in `native/` when
-the library is missing, stale, or built for different types. `zig_types`
+the library is missing, stale, or built for different types; each type set
+gets its own build under `native/zig-out/prefs/`. A failed build is reported
+as an error but does not stop `Jabr` from loading. `zig_types`
 accepts `f16`, `f32`, `f64`, `f80`, `f128`, `c16`, `c32`, `c64`, `c80`, `c128`,
 or `"all"` (default `["f32", "f64"]`). `Jabr.Zig.isavailable()` reports whether
 `libjabr` can be loaded, `Jabr.Zig.isavailable(T)` whether it was built for
@@ -265,17 +267,17 @@ M = [1.0 2.0; 3.0 4.0]
 if Jabr.Zig.isavailable(Float64)
     Az = ZigColMajorMatrix(A)                 # zero-copy: shares A's memory
     @assert storage(Az) === storage(A)
-    @assert Az * B == A * B                   # runs on the Zig kernels
-    Jabr.BLAS.with_backend(:zig) do           # Jabr.BLAS on the Zig backend
-        @assert Jabr.BLAS.dot(x, x) == 14.0
-    end
+    Bz = ZigRowMajorMatrix(B)                 # Zig takes only Zig arrays
+    @assert Az * Bz == A * B                  # runs on the Zig kernels
+    xz = ZigVector(x)                         # zero-copy Zig vector
+    @assert Jabr.BLAS.dot(xz, xz) == 14.0     # Jabr.BLAS on the Zig kernels
     if Jabr.Zig.isavailable(Float80)
         F = ZigRowMajorMatrix(Float80.([1.0 2.0; 3.0 4.0]))
         @assert Float64.(Matrix(F * F)) == [7.0 10.0; 15.0 22.0]
     end
     if Jabr.Zig.isavailable(ComplexF64)
         Pz = ZigPackedHermitian(ComplexF64[2 1 + im; 1 - im 3]; uplo=:U)
-        @assert Pz * ComplexF64[1, 0] == ComplexF64[2, 1 - im]
+        @assert Pz * ZigVector(ComplexF64[1, 0]) == ComplexF64[2, 1 - im]
     end
     println("Zig examples passed.")
 end
@@ -413,8 +415,9 @@ shown in the docs match the files.
 
 ## Project notes
 
-- **No numerical dependencies:** Julia's `Preferences` package is the only
-  runtime dependency (for the optional Zig build settings); `LinearAlgebra`
+- **No numerical dependencies:** Julia's `Preferences` package and the
+  `FileWatching` and `CRC32c` standard libraries are the only runtime
+  dependencies (all for the optional Zig build settings); `LinearAlgebra`
   is a weak dependency that activates the integration extension. Zig uses only
   `std`; the benchmark and docs scripts use only Julia `Base` and the standard
   library.

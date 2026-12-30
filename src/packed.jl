@@ -92,22 +92,31 @@ function _packed_defs(fam::String)
                     $(fields.args...)
                     function $S{T,L}($(sig.args...)) where {T,L<:$J.MemoryLayout}
                         _check_eltype(T)
+                        return $S{T,L}($J._SkipEltypeCheck(), $(args...))
+                    end
+                    function $S{T,L}(
+                        ::$J._SkipEltypeCheck, $(sig.args...)
+                    ) where {T,L<:$J.MemoryLayout}
                         $J._packed_check(mem, offset, n, $full)
                         return new{T,L}($(args...))
                     end
                 end
+                # Storage of `P` itself (or a copy): no element-type check,
+                # like `_rewrap`.
                 $J._pk_wrap(
-                    ::$S,
+                    ::$S{T},
                     ::Type{L},
                     mem::Memory{T},
                     offset::Int,
                     n::Int,
                     upper::Bool,
                     unit::Bool,
-                ) where {T,L} = $S{T,L}(mem, offset, n, upper, $(unitarg...))
+                ) where {T,L} =
+                    $S{T,L}($J._SkipEltypeCheck(), mem, offset, n, upper, $(unitarg...))
                 $J._pk_family(::$S) = $(QuoteNode(Symbol(fam)))
-                $J._pk_proto(::$S{T}) where {T} =
-                    LayoutMatrix{T,$J.ColMajor}(Memory{T}(undef, 0), 0, 0, 0, 1)
+                $J._pk_proto(::$S{T}) where {T} = LayoutMatrix{T,$J.ColMajor}(
+                    $J._SkipEltypeCheck(), Memory{T}(undef, 0), 0, 0, 0, 1
+                )
 
                 # Uninitialized storage.
                 $S{T}(

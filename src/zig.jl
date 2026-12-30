@@ -32,6 +32,8 @@ unaffected.
 module Zig
 
 using ..Jabr: Jabr, AbstractLayoutMatrix, MemoryLayout, RowMajor, ColMajor
+using FileWatching: Pidfile
+using CRC32c: crc32c
 
 const _Libdl = Base.Libc.Libdl
 
@@ -39,23 +41,101 @@ const _Libdl = Base.Libc.Libdl
 # Library loading
 # ---------------------------------------------------------------------------
 
-const _handle = Ref{Ptr{Cvoid}}(C_NULL)
-const _type_mask = Ref{UInt32}(0)
+# The loaded library and its compiled-type mask. The mask is stored before the
+# handle is published (release), and readers load the handle (acquire) before
+# the mask, so a thread that sees the library also sees its types.
+mutable struct _LibState
+    @atomic handle::Ptr{Cvoid}
+    @atomic mask::UInt32
+end
+const _LIB = _LibState(C_NULL, UInt32(0))
+@inline _handle() = @atomic :acquire _LIB.handle
+@inline _mask() = @atomic :monotonic _LIB.mask
+
 const _SYM_REFS = Ref{Ptr{Cvoid}}[]
 const _load_lock = ReentrantLock()
 const _NATIVE_DIR = normpath(joinpath(@__DIR__, "..", "native"))
-const _BUILD_MARKER = joinpath(_NATIVE_DIR, "zig-out", "lib", ".jabr-types")
+
+# Root of the automatic (`compile_zig`) builds, one install prefix per type
+# set below it, so projects with different `zig_types` sharing this checkout
+# never rebuild (or replace) each other's library: `native/zig-out/prefs` in a
+# writable checkout; otherwise (a read-only `Pkg.add` install) a scratch
+# directory in the first depot. Under a scratch directory or
+# `ENV["JABR_ZIG_BUILD_DIR"]` (which takes precedence), the builds live in a
+# subdirectory per Jabr version and source tree, so several Jabr trees sharing
+# the root do not keep rebuilding each other's libraries.
+function _find_prefs_root()
+    sub = "libjabr-$(pkgversion(Jabr))-$(string(crc32c(_NATIVE_DIR); base=16))"
+    d = get(ENV, "JABR_ZIG_BUILD_DIR", "")
+    isempty(d) || return joinpath(abspath(d), sub)
+    local_root = joinpath(_NATIVE_DIR, "zig-out", "prefs")
+    # `Pkg.add` installs are immutable even when writable (as root), and
+    # their tree is shared by every project using that version.
+    installed = any(
+        d -> startswith(
+            _NATIVE_DIR,
+            joinpath(abspath(d), "packages") * Base.Filesystem.path_separator,
+        ),
+        DEPOT_PATH,
+    )
+    if !installed
+        try
+            mkpath(local_root)
+            Base.Filesystem.iswritable(local_root) && return local_root
+        catch e
+            e isa InterruptException && rethrow()
+        end
+    end
+    return joinpath(first(DEPOT_PATH), "scratchspaces", string(Base.PkgId(Jabr).uuid), sub)
+end
+
+# Cached per session (it is consulted on every library lookup); `_init!` resets it.
+const _PREFS_ROOT = Ref{Union{Nothing,String}}(nothing)
+function _prefs_root()
+    r = _PREFS_ROOT[]
+    r === nothing || return r
+    return _PREFS_ROOT[] = _find_prefs_root()
+end
+
+# A failed load, remembered until the library file changes (or `_init!`),
+# so availability checks without a library do not retry `dlopen` and throw
+# on every call: (path, mtime, message).
+const _load_failure = Ref{Union{Nothing,Tuple{String,Float64,String}}}(nothing)
+# Why the last automatic (`compile_zig`) build failed, if it did.
+const _build_error = Ref{Union{Nothing,String}}(nothing)
+
+# Where `zig build lib` installs the shared library under `prefix` (Zig puts
+# Windows DLLs, without the `lib` name prefix, in `bin/`).
+function _lib_in(prefix::AbstractString)
+    return if Sys.iswindows()
+        joinpath(prefix, "bin", "jabr.dll")
+    else
+        joinpath(prefix, "lib", "libjabr." * _Libdl.dlext)
+    end
+end
+# Written by `zig build lib` next to the library: the `-Dtypes` spec it was built with.
+_types_record(prefix::AbstractString) = joinpath(prefix, "lib", "libjabr.types")
+# Written by Jabr after an automatic build: a checksum of the sources it was
+# built from (taken before the build started).
+_sources_record(prefix::AbstractString) = joinpath(prefix, "lib", "libjabr.sources")
+_auto_prefix(types::Vector{String}) = joinpath(_prefs_root(), join(types, "-"))
 
 function _default_libpath()
-    return normpath(joinpath(_NATIVE_DIR, "zig-out", "lib", "libjabr." * _Libdl.dlext))
+    Jabr._PREF_COMPILE_ZIG && return _lib_in(_auto_prefix(Jabr._PREF_ZIG_TYPES))
+    return _lib_in(joinpath(_NATIVE_DIR, "zig-out"))
 end
 
 """
     Zig.libpath() -> String
 
 Path of the `libjabr` shared library that `Jabr.Zig` loads:
-`ENV["JABR_LIB"]` if set, otherwise `native/zig-out/lib/libjabr.<ext>` in the
-Jabr source tree.
+`ENV["JABR_LIB"]` if set; otherwise, with the `compile_zig` preference, the
+automatic build for the `zig_types` set
+(`native/zig-out/prefs/<types>/lib/libjabr.<ext>` in a writable checkout, a
+depot scratch directory for read-only installs, or under
+`ENV["JABR_ZIG_BUILD_DIR"]`); otherwise the manual `zig build lib` output
+`native/zig-out/lib/libjabr.<ext>` in the Jabr source tree. On Windows the
+library is `bin/jabr.dll` instead of `lib/libjabr.dll`.
 """
 function libpath()
     p = get(ENV, "JABR_LIB", "")
@@ -82,32 +162,183 @@ function _build_sources()
     return paths
 end
 
-function _lib_is_fresh(types::Vector{String})
-    lib = _default_libpath()
-    isfile(lib) || return false
-    isfile(_BUILD_MARKER) || return false
-    try
-        read(_BUILD_MARKER, String) == join(types, ",") || return false
+# One line per build source: "mtime size relative-path", in path order.
+function _sources_manifest()
+    lines = String[]
+    for p in sort!(_build_sources())
+        isfile(p) || continue
+        st = stat(p)
+        push!(lines, "$(st.mtime) $(st.size) $(relpath(p, _NATIVE_DIR))")
+    end
+    return lines
+end
+
+# CRC-32C of the build sources (paths and contents). Content-based, so a
+# fresh checkout (new mtimes) still reuses a library built from the same
+# sources, and an edit made while a build runs is never mistaken for built.
+function _sources_checksum()
+    crc = UInt32(0)
+    for p in sort!(_build_sources())
+        isfile(p) || continue
+        crc = crc32c(relpath(p, _NATIVE_DIR), crc)
+        crc = crc32c(read(p), crc)
+    end
+    return string(crc; base=16)
+end
+
+# The build-time sources record: checksum, then the manifest (both taken
+# before the build started).
+_sources_stamp() = (_sources_checksum(), _sources_manifest())
+
+# The library under `prefix` exists, was built for exactly `types` (per the
+# record `zig build lib` writes beside it), from the current sources. Files
+# whose mtimes and sizes all match the record skip the checksum.
+function _lib_is_fresh(prefix::AbstractString, types::Vector{String})
+    isfile(_lib_in(prefix)) || return false
+    built = try
+        Jabr._normalize_zig_types(read(_types_record(prefix), String))
     catch
         return false
     end
-    latest = 0.0
-    for p in _build_sources()
-        isfile(p) && (latest = max(latest, mtime(p)))
+    built == types || return false
+    rec = try
+        readlines(_sources_record(prefix))
+    catch
+        return false
     end
-    return mtime(lib) >= latest
+    isempty(rec) && return false
+    manifest = _sources_manifest()
+    rec[2:end] == manifest && return true
+    rec[1] == _sources_checksum() || return false
+    # Same contents, new mtimes (a fresh checkout or a downloaded build):
+    # record them so later loads skip the checksum. Best effort.
+    try
+        write(_sources_record(prefix), join([rec[1]; manifest], "\n"))
+    catch
+    end
+    return true
+end
+
+# Identifies the `zig` a build runs (resolved path and mtime), so a recorded
+# build failure is retried once Zig is installed, upgraded or swapped.
+function _toolchain_id(zig::AbstractString)
+    w = Sys.which(zig)
+    w === nothing && return "missing $zig"
+    # The version too: `JABR_ZIG` may be a wrapper around the real `zig`.
+    v = try
+        strip(read(`$w version`, String))
+    catch e
+        e isa InterruptException && rethrow()
+        "?"
+    end
+    return "$w $(mtime(w)) $v"
+end
+
+# A failed build is recorded in its prefix with what it was attempted with;
+# for an hour, loads skip rebuilding while the sources, types and `zig` are
+# unchanged (so a compile error does not cost a full build per session, while
+# transient failures such as running out of memory are retried later).
+const _FAILURE_TTL = 3600.0
+_failure_record(prefix::AbstractString) = joinpath(prefix, "build-failed.txt")
+function _failure_key(types, zig)
+    return "$(join(types, ",")) $(_sources_checksum()) $(_toolchain_id(zig))"
+end
+
+# Throws the recorded failure of a build attempted with these same inputs
+# within the last hour, if there is one.
+function _check_failure_record(prefix, types, zig)
+    rec = _failure_record(prefix)
+    (isfile(rec) && time() - mtime(rec) < _FAILURE_TTL) || return nothing
+    lines = try
+        readlines(rec)
+    catch
+        String[]
+    end
+    if !isempty(lines) && lines[1] == _failure_key(types, zig)
+        throw(
+            ErrorException(
+                join(lines[2:end], "\n") *
+                "\n(Not retried for an hour " *
+                "unless the native sources, `zig_types` or `zig` change; delete $rec to " *
+                "retry now.)",
+            ),
+        )
+    end
+    return nothing
 end
 
 function _compile_zig_lib!(types::Vector{String})
     zig = get(ENV, "JABR_ZIG", "zig")
     spec = join(types, ",")
-    @info "Jabr.Zig: compiling libjabr ($spec)"
+    prefix = _auto_prefix(types)
+    mkpath(prefix)
+    # Outside the source tree (read-only installs, JABR_ZIG_BUILD_DIR), keep
+    # Zig's cache there too: by default it lives in the (read-only) native/.
+    inside = startswith(prefix, _NATIVE_DIR * (Sys.iswindows() ? "\\" : "/"))
+    cachearg =
+        inside ? String[] : String["--cache-dir", joinpath(dirname(prefix), ".zig-cache")]
+    # One build per prefix at a time across processes; a process that waited
+    # finds the library fresh and skips its own build.
+    Pidfile.mkpidlock(joinpath(prefix, "build.lock"); stale_age=1800) do
+        _lib_is_fresh(prefix, types) && return nothing
+        # The process holding the lock before us may have just failed.
+        _check_failure_record(prefix, types, zig)
+        stamp = _sources_stamp()
+        # A failed build must not leave the previous library looking current.
+        rm(_sources_record(prefix); force=true)
+        try
+            _run_zig_build(zig, spec, prefix, cachearg)
+        catch e
+            # Record compile failures only: a build that was killed (out of
+            # memory, interrupted) is worth retrying on the next load.
+            if e isa _ZigBuildError && e.permanent
+                try
+                    write(
+                        _failure_record(prefix),
+                        _failure_key(types, zig) * "\n" * sprint(showerror, e),
+                    )
+                catch
+                end
+            end
+            rethrow()
+        end
+        rm(_failure_record(prefix); force=true)
+        write(_sources_record(prefix), join([stamp[1]; stamp[2]], "\n"))
+        return nothing
+    end
+    return nothing
+end
+
+# A failed `zig build`; `permanent` unless it was killed by a signal (directly,
+# or a compiler process it ran), so that only reproducible failures are recorded.
+struct _ZigBuildError <: Exception
+    msg::String
+    permanent::Bool
+end
+Base.showerror(io::IO, e::_ZigBuildError) = print(io, e.msg)
+
+function _run_zig_build(zig, spec, prefix, cachearg)
+    @info "Jabr.Zig: compiling libjabr ($spec) into $prefix"
     outbuf = IOBuffer()
     errbuf = IOBuffer()
     proc = try
-        cmd = Cmd(Cmd(String[zig, "build", "lib", "-Dtypes=" * spec]); dir=_NATIVE_DIR)
+        cmd = Cmd(
+            Cmd(
+                String[
+                    zig,
+                    "build",
+                    "lib",
+                    "-Dtypes=" * spec,
+                    "--prefix",
+                    prefix,
+                    cachearg...,
+                ],
+            );
+            dir=_NATIVE_DIR,
+        )
         run(pipeline(ignorestatus(cmd); stdout=outbuf, stderr=errbuf))
     catch e
+        e isa InterruptException && rethrow()
         throw(
             ErrorException(
                 "Jabr.Zig: could not run `$zig build lib -Dtypes=$spec` in $_NATIVE_DIR. " *
@@ -118,75 +349,152 @@ function _compile_zig_lib!(types::Vector{String})
             ),
         )
     end
-    if proc.exitcode != 0
+    # `success`, not `exitcode`: a process killed by a signal reports exit code 0.
+    if !success(proc)
         out = String(take!(outbuf))
         err = String(take!(errbuf))
         detail = strip(isempty(err) ? out : err)
+        how = if proc.termsignal != 0
+            "was killed by signal $(proc.termsignal)"
+        else
+            "failed with exit code $(proc.exitcode)"
+        end
+        killed = proc.termsignal != 0 || occursin("terminated with signal", detail)
         throw(
-            ErrorException(
-                "Jabr.Zig: `zig build lib -Dtypes=$spec` failed with exit code $(proc.exitcode)." *
+            _ZigBuildError(
+                "Jabr.Zig: `$zig build lib -Dtypes=$spec` $how." *
                 (isempty(detail) ? "" : "\n" * detail),
+                !killed,
             ),
         )
     end
-    isfile(_default_libpath()) || throw(
+    lib = _lib_in(prefix)
+    (isfile(lib) && isfile(_types_record(prefix))) || throw(
         ErrorException(
-            "Jabr.Zig: `zig build lib -Dtypes=$spec` succeeded but did not produce $(_default_libpath())",
+            "Jabr.Zig: `$zig build lib -Dtypes=$spec` succeeded but did not produce $lib " *
+            "and its type record",
         ),
     )
-    mkpath(dirname(_BUILD_MARKER))
-    write(_BUILD_MARKER, spec)
     return nothing
 end
 
 function _ensure_zig_lib!()
     # An explicit JABR_LIB path takes precedence over automatic compilation.
     isempty(get(ENV, "JABR_LIB", "")) || return nothing
+    isempty(Jabr._PREF_ERRORS) || throw(
+        ErrorException(
+            "Jabr.Zig: invalid Jabr preferences: " * join(Jabr._PREF_ERRORS, "; ")
+        ),
+    )
     types = Jabr._PREF_ZIG_TYPES
-    _lib_is_fresh(types) && return nothing
+    prefix = _auto_prefix(types)
+    _lib_is_fresh(prefix, types) && return nothing
+    # Do not repeat a build that already failed with these sources and `zig`.
+    _check_failure_record(prefix, types, get(ENV, "JABR_ZIG", "zig"))
     _compile_zig_lib!(types)
     return nothing
 end
 
-function _load()
-    h = _handle[]
-    h != C_NULL && return h
-    lock(_load_lock) do
-        if _handle[] == C_NULL
-            p = libpath()
-            h2 = _Libdl.dlopen(p, _Libdl.RTLD_NOW; throw_error=false)
-            if h2 === nothing
-                throw(
-                    ErrorException(
-                        "Jabr.Zig: cannot load $p. Build it with `zig build lib` in Jabr's native/ " *
-                        "directory (Zig 0.17), point ENV[\"JABR_LIB\"] at an existing library, or " *
-                        "enable automatic compilation with the Jabr preferences " *
-                        "`compile_zig = true` and `zig_types = [\"f32\", \"f64\"]`.",
-                    ),
-                )
-            end
-            v = ccall(_Libdl.dlsym(h2, :jabr_version), Cint, ())
-            v == 3 || throw(
-                ErrorException(
-                    "Jabr.Zig: $p has ABI version $v; expected 3 (rebuild with `zig build lib`)",
-                ),
-            )
-            has = _Libdl.dlsym(h2, :jabr_has_type; throw_error=false)
-            has === nothing && throw(
-                ErrorException(
-                    "Jabr.Zig: $p does not export jabr_has_type (rebuild with `zig build lib`)",
-                ),
-            )
-            hastype = has::Ptr{Cvoid}
-            mask = UInt32(0)
-            for (i, (_, tag)) in enumerate(_TYPES)
-                ccall(hastype, Cint, (Cstring,), tag) != 0 && (mask |= UInt32(1) << (i - 1))
-            end
-            _type_mask[] = mask
-            _handle[] = h2
-        end
+# Automatic compilation that never stops Jabr from loading: a failure (no
+# `zig`, wrong version, compile error, read-only checkout, ...) is recorded in
+# `_build_error` and reported, the Zig backend stays unavailable, and the
+# pure-Julia kernels work as usual.
+function _try_ensure_zig_lib!(; report::Bool=true)
+    try
+        _ensure_zig_lib!()
+        _build_error[] = nothing
+        return true
+    catch e
+        e isa InterruptException && rethrow()
+        msg = sprint(showerror, e)
+        _build_error[] = msg
+        report &&
+            @error "Jabr.Zig: automatic compilation of libjabr (`compile_zig = true`) " *
+                "failed; the Zig backend is unavailable, the pure-Julia kernels " *
+                "are unaffected.\n" *
+                msg
+        return false
     end
-    return _handle[]
+end
+
+# Opens `p` and reads its type mask; returns `nothing` on success, else why not.
+function _open_lib!(p::String)
+    err = _build_error[]
+    # After a failed automatic build, an older library left in its prefix is
+    # out of date (or for other sources): do not load it.
+    h = if err === nothing || p != _default_libpath()
+        _Libdl.dlopen(p, _Libdl.RTLD_NOW; throw_error=false)
+    else
+        nothing
+    end
+    if h === nothing
+        if err !== nothing
+            return "Jabr.Zig: cannot load $p: the automatic `compile_zig` build failed " *
+                   "(fix the cause and restart Julia, or point ENV[\"JABR_LIB\"] at an " *
+                   "existing library):\n" *
+                   err
+        end
+        return "Jabr.Zig: cannot load $p. Build it with `zig build lib` in Jabr's native/ " *
+               "directory (Zig 0.17), point ENV[\"JABR_LIB\"] at an existing library, or " *
+               "enable automatic compilation with the Jabr preferences " *
+               "`compile_zig = true` and `zig_types = [\"f32\", \"f64\"]`."
+    end
+    ver = _Libdl.dlsym(h, :jabr_version; throw_error=false)
+    has = _Libdl.dlsym(h, :jabr_has_type; throw_error=false)
+    msg = if ver === nothing
+        "Jabr.Zig: $p does not export jabr_version; it is not a libjabr build"
+    elseif (v = ccall(ver::Ptr{Cvoid}, Cint, ())) != 3
+        "Jabr.Zig: $p has ABI version $v; expected 3 (rebuild with `zig build lib`)"
+    elseif has === nothing
+        "Jabr.Zig: $p does not export jabr_has_type (rebuild with `zig build lib`)"
+    else
+        nothing
+    end
+    if msg !== nothing
+        _Libdl.dlclose(h)
+        return msg
+    end
+    mask = UInt32(0)
+    for (i, (_, tag)) in enumerate(_TYPES)
+        ccall(has::Ptr{Cvoid}, Cint, (Cstring,), tag) != 0 && (mask |= UInt32(1) << (i - 1))
+    end
+    @atomic :monotonic _LIB.mask = mask
+    @atomic :release _LIB.handle = h
+    return nothing
+end
+
+# Loads the library if needed; `false` (with the reason in `_load_failure`)
+# when it cannot be loaded.
+function _try_load()
+    _handle() != C_NULL && return true
+    lock(_load_lock) do
+        _handle() != C_NULL && return true
+        p = libpath()
+        mt = mtime(p)   # 0.0 when missing
+        f = _load_failure[]
+        f !== nothing && f[1] == p && f[2] == mt && return false
+        msg = _open_lib!(p)
+        msg === nothing && (_load_failure[]=nothing; return true)
+        _load_failure[] = (p, mt, msg)
+        return false
+    end
+end
+
+# Like `_try_load`, but once a load failed it does not look again (no lock,
+# no `stat`): for constructors and result allocation, which run on zero-copy
+# paths. Kernel calls go through `_load`, which notices a library built since.
+@inline function _quick_load()
+    _handle() != C_NULL && return true
+    _load_failure[] !== nothing && return false
+    return _try_load()
+end
+
+function _load()
+    _try_load() && return _handle()
+    f = _load_failure[]
+    return throw(
+        ErrorException(f === nothing ? "Jabr.Zig: cannot load $(libpath())" : f[3])
+    )
 end
 
 """
@@ -198,15 +506,10 @@ Whether the `libjabr` shared library can be loaded.
 
 Whether the library is loadable and was compiled with kernels for element
 type `T` (for example `Zig.isavailable(ComplexF64)`).
+
+A failed load is not retried until the library file changes.
 """
-function isavailable()
-    try
-        _load()
-        return true
-    catch
-        return false
-    end
-end
+isavailable() = _try_load()
 
 @inline function _sym(r::Base.RefValue{Ptr{Cvoid}}, name::Symbol)
     p = r[]
@@ -502,7 +805,18 @@ Union of the element types supported by the Zig kernels: `Float16`,
 const ScalarTypes = Union{map(first, _TYPES)...}
 
 _abi_supported(::Type{T}) where {T} = T <: ScalarTypes && isconcretetype(T)
-_supported(::Type{T}) where {T} = _abi_supported(T) && _available(T)
+# Element types of Zig matrices (results of other types are plain `Matrix`es).
+_supported(::Type{T}) where {T} = _abi_supported(T)
+
+# Storage the Zig kernels take (strided or layout); other arrays (non-strided
+# views, ...) run in Julia whatever the backend, so a missing element type
+# is only an error for these.
+function _zig_shaped(a)
+    a isa AbstractArray || return true
+    a isa AbstractLayoutMatrix && return true
+    a isa AbstractVector && return _vdesc(a) !== nothing
+    return _mdesc(a) !== nothing
+end
 
 for (i, (T, t)) in enumerate(_TYPES)
     bit = UInt32(1) << (i - 1)
@@ -514,16 +828,18 @@ end
 
 @inline function _compiled(::Type{T}) where {T}
     bit = _type_bit(T)
-    return bit != 0 && (_type_mask[] & bit) != 0
+    bit == 0 && return false
+    _handle() == C_NULL && return false
+    return (_mask() & bit) != 0
 end
 
 @inline function _available(::Type{T}) where {T}
     bit = _type_bit(T)
     bit == 0 && return false
-    if _handle[] == C_NULL
-        isavailable() || return false
+    if _handle() == C_NULL
+        _try_load() || return false
     end
-    return (_type_mask[] & bit) != 0
+    return (_mask() & bit) != 0
 end
 
 function isavailable(::Type{T}) where {T}
@@ -565,20 +881,14 @@ when the library is unavailable.
 """
 function compiled_types()
     isavailable() || return String[]
-    mask = _type_mask[]
+    mask = _mask()
     return String[
         t for (i, (_, t)) in enumerate(_TYPES) if (mask & (UInt32(1) << (i - 1))) != 0
     ]
 end
 
-function _check_eltype(::Type{T}) where {T}
-    _abi_supported(T) || throw(
-        ArgumentError(
-            "Zig matrices support element types $(join(map(t -> string(t[1]), _TYPES), ", ")); got $T",
-        ),
-    )
-    _load()
-    _compiled(T) || throw(
+@noinline function _not_compiled(::Type{T}) where {T}
+    throw(
         ArgumentError(
             "Zig matrices support element type $T, but this libjabr ($(libpath())) was not " *
             "compiled with it ($(_type_tag(T))). Add \"$(_type_tag(T))\" to Jabr's `zig_types` " *
@@ -586,6 +896,20 @@ function _check_eltype(::Type{T}) where {T}
             "$(join(compiled_types(), ", ")).",
         ),
     )
+end
+
+# Element-type check of the Zig constructors. Without a loadable library,
+# wrapping still works (zero-copy conversions need no kernels); kernel calls
+# then report how to build the library. With one, `T` must be compiled in.
+function _check_eltype(::Type{T}) where {T}
+    _abi_supported(T) || throw(
+        ArgumentError(
+            "Zig matrices support element types $(join(map(t -> string(t[1]), _TYPES), ", ")); got $T",
+        ),
+    )
+    _compiled(T) && return nothing
+    _quick_load() || return nothing
+    _compiled(T) || _not_compiled(T)
     return nothing
 end
 
@@ -614,6 +938,11 @@ struct LayoutMatrix{T,L<:MemoryLayout} <: AbstractLayoutMatrix{T,L}
         mem::Memory{T}, offset::Int, rows::Int, cols::Int, ld::Int
     ) where {T,L<:MemoryLayout}
         _check_eltype(T)
+        return LayoutMatrix{T,L}(Jabr._SkipEltypeCheck(), mem, offset, rows, cols, ld)
+    end
+    function LayoutMatrix{T,L}(
+        ::Jabr._SkipEltypeCheck, mem::Memory{T}, offset::Int, rows::Int, cols::Int, ld::Int
+    ) where {T,L<:MemoryLayout}
         Jabr._layout_check(
             L,
             mem,
@@ -905,20 +1234,26 @@ function trmm! end
 function trsm! end
 function trsm_lower! end
 function trsm_upper! end
-Core.eval(@__MODULE__, Jabr._ws_kernel_defs(:Workspace))
+Core.eval(@__MODULE__, Jabr._ws_kernel_defs(:Workspace, :LayoutMatrix))
 
+include("zig_vector.jl")
 include("zig_blas12.jl")
 
+# Build at precompile time too, so `Pkg.precompile` does the slow compile up
+# front. A failure here is not reported: `__init__` retries and reports it.
 if Jabr._PREF_COMPILE_ZIG
-    _ensure_zig_lib!()
+    _try_ensure_zig_lib!(; report=false)
 end
 
 function _init!()
     for r in _SYM_REFS
         r[] = C_NULL
     end
-    _handle[] = C_NULL
-    _type_mask[] = 0
+    @atomic :release _LIB.handle = C_NULL
+    @atomic :monotonic _LIB.mask = UInt32(0)
+    _load_failure[] = nothing
+    _build_error[] = nothing
+    _PREFS_ROOT[] = nothing
     if isdefined(Jabr, :_ZIG_FACTOR_SYMS)
         lock(Jabr._ZIG_FACTOR_LOCK) do
             for r in values(Jabr._ZIG_FACTOR_SYMS)
@@ -926,7 +1261,19 @@ function _init!()
             end
         end
     end
-    Jabr._PREF_COMPILE_ZIG && _ensure_zig_lib!()
+    # Packages that depend on Jabr run this while they precompile; the build
+    # belongs to Jabr's own precompilation (above) and to real sessions.
+    if ccall(:jl_generating_output, Cint, ()) == 0
+        # (with `compile_zig` they are reported as the build failure, unless
+        # JABR_LIB skips the build)
+        if !isempty(Jabr._PREF_ERRORS) &&
+            (!Jabr._PREF_COMPILE_ZIG || !isempty(get(ENV, "JABR_LIB", "")))
+            @error "Jabr.Zig: ignoring invalid Jabr preferences: " *
+                join(Jabr._PREF_ERRORS, "; ")
+        end
+        # Open a fresh build right away, before another process can replace it.
+        Jabr._PREF_COMPILE_ZIG && _try_ensure_zig_lib!() && _try_load()
+    end
     return nothing
 end
 
