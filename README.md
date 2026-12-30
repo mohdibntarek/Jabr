@@ -43,16 +43,7 @@ using Jabr
 ```
 
 The pure-Julia kernels work out of the box. To enable the `Jabr.Zig` matrix
-family, either build `libjabr` with **Zig 0.17+**:
-
-```sh
-cd native
-zig build lib                    # f32 and f64 by default; creates zig-out/lib/libjabr.*
-zig build lib -Dtypes=all        # all scalar types, or e.g. -Dtypes=f32,f64,c64
-cd ..
-```
-
-or enable automatic compilation by writing your active project's
+family with **Zig 0.17+**, write your active project's
 `LocalPreferences.toml` **before loading `Jabr`** (see
 [`examples/LocalPreferences.toml`](examples/LocalPreferences.toml) for a
 commented, copyable example):
@@ -151,10 +142,10 @@ Run from the repository root with `julia --project=. -t4 examples/usage.jl`.
 ```julia
 # Jabr usage example (Julia). From the repository root:
 #   julia --project=. -t4 examples/usage.jl
-# The Zig-backed sections run when libjabr is built (`zig build lib` in
-# native/, or `compile_zig = true` in Jabr's preferences) and compiled for the
-# element types used there. No LinearAlgebra needed: Jabr defines its own
-# `mul!`, `ldiv!`, ... and the `Jabr.BLAS` module.
+# The Zig-backed sections run when libjabr is enabled via `compile_zig = true`
+# in Jabr's preferences and compiled for the element types used there. No
+# LinearAlgebra needed: Jabr defines its own `mul!`, `ldiv!`, ... and the
+# `Jabr.BLAS` module.
 using Jabr
 
 # ---------------------------------------------------------------------------

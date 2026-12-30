@@ -13,9 +13,8 @@
 #     zig build lib -Dtypes=<zig_types>
 # in Jabr's native/ directory when it is precompiled/loaded and libjabr is
 # missing, stale, or was built for a different type list.
-# If false (the default), Jabr uses a manually built libjabr (from native/) or
-# the library path in ENV["JABR_LIB"]; if none is available, Zig operations
-# throw an error.
+# If false (the default), Jabr uses an existing libjabr (or ENV["JABR_LIB"]);
+# if none is available, Zig operations throw an error.
 compile_zig = true
 
 # Scalar types compiled into libjabr when compile_zig = true.

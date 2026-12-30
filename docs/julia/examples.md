@@ -2,17 +2,16 @@
 
 The complete runnable Julia example from `examples/usage.jl` (run it with
 `julia --project=. -t4 examples/usage.jl` from the repository root). The
-Zig-backed sections run when `libjabr` has been built (with `zig build lib` in
-`native/`, or via the `compile_zig` / `zig_types` preferences) for the element
-types they use.
+Zig-backed sections run when `libjabr` is enabled via the `compile_zig` /
+`zig_types` preferences for the element types they use.
 
 ```julia
 # Jabr usage example (Julia). From the repository root:
 #   julia --project=. -t4 examples/usage.jl
-# The Zig-backed sections run when libjabr is built (`zig build lib` in
-# native/, or `compile_zig = true` in Jabr's preferences) and compiled for the
-# element types used there. No LinearAlgebra needed: Jabr defines its own
-# `mul!`, `ldiv!`, ... and the `Jabr.BLAS` module.
+# The Zig-backed sections run when libjabr is enabled via `compile_zig = true`
+# in Jabr's preferences and compiled for the element types used there. No
+# LinearAlgebra needed: Jabr defines its own `mul!`, `ldiv!`, ... and the
+# `Jabr.BLAS` module.
 using Jabr
 
 # ---------------------------------------------------------------------------

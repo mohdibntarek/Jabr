@@ -65,18 +65,9 @@ julia --project=. -t4 examples/usage.jl
 ### Optional: enable the Zig kernels
 
 The pure-Julia kernels need no native build. To enable the `Jabr.Zig` matrix
-family, either build the native library from `native/`:
-
-```sh
-cd native
-zig build lib                    # f32 and f64 by default
-zig build lib -Dtypes=all        # all scalar types, or a comma-separated list
-cd ..
-```
-
-or let Jabr build it automatically at precompile/module-load time with
-Preferences.jl. Write the preference **before loading `Jabr`**: add a `[Jabr]`
-section to your active project's `LocalPreferences.toml` (next to its
+family, let Jabr build `libjabr` automatically at precompile/module-load time
+with Preferences.jl. Write the preference **before loading `Jabr`**: add a
+`[Jabr]` section to your active project's `LocalPreferences.toml` (next to its
 `Project.toml`; see
 [`examples/LocalPreferences.toml`](../../examples/LocalPreferences.toml) for a
 copyable, commented example):
