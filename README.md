@@ -13,9 +13,10 @@
 [![TypeScript / JavaScript](https://img.shields.io/badge/TypeScript%20%2F%20JavaScript-3178C6?logo=typescript&logoColor=white)](docs/typescript/index.md)
 
 **Jabr** is a self-contained matrix algebra library for Julia and Zig, with
-Python and TypeScript/JavaScript bindings to the Zig implementation. It
-implements BLAS levels 1–3 and dense matrix factorizations from scratch in
-both languages, so it never calls a host BLAS or LAPACK library.
+Python, TypeScript/JavaScript, Go, Rust and C++ bindings to the Zig
+implementation. It implements BLAS levels 1–3 and dense matrix factorizations
+from scratch in both languages, so it never calls a host BLAS or LAPACK
+library.
 
 - **Julia:** matrix types with row- or column-major storage, `*`, `\`, `/`,
   dense factorizations, `Jabr.BLAS`, and optional `LinearAlgebra` integration.
@@ -31,7 +32,9 @@ both languages, so it never calls a host BLAS or LAPACK library.
   and any JavaScript runtime, or native `libjabr` through its C ABI for
   backend code. Ships ESM/CJS bundles and TypeScript declarations.
 - **C and other languages:** `libjabr` and `jabr.h` expose the Zig
-  implementation through a C ABI.
+  implementation through a C ABI. Go, Rust and header-only C++17 wrappers build
+  on it with both Julia `LinearAlgebra`-style and NumPy-style APIs and
+  automatic Zig builds on any architecture.
 
 📖 **Documentation:** https://mohdibntarek.github.io/Jabr/
 
@@ -263,6 +266,8 @@ variables mirror the other wrappers: `JABR_TYPES`, `JABR_ZIG`, `JABR_LIB`,
   [`Jabr.BLAS`](docs/typescript/blas.md),
   [dense factorizations](docs/typescript/factorizations.md), and the
   [full example](docs/typescript/examples.md).
+- **Other language bindings:** [Go](docs/go.md),
+  [Rust](docs/rust.md), and [C++](docs/cpp.md).
 - **Reference:** [C ABI](docs/capi.md),
   [repository architecture](docs/architecture.md),
   [kernel design](docs/kernel-design.md), and
@@ -293,6 +298,16 @@ python python/examples/usage.py
 npm test
 node typescript/examples/usage.mjs
 JABR_TARGET=backend node typescript/examples/usage.mjs
+
+# Go bindings (the Zig native library is built automatically on first use)
+(cd go && go test ./... && go run ./examples/usage)
+
+# Rust bindings (build.rs builds libjabr with Zig automatically)
+(cd rust && cargo test && cargo run --example usage)
+
+# C++ bindings (header-only; auto-builds libjabr, or uses JABR_LIB)
+g++ -std=c++17 -Icpp/include cpp/tests/test_jabr.cpp -o jabr_cpp_test -ldl
+./jabr_cpp_test
 ```
 
 See [Benchmarking](docs/benchmarking.md) for methodology and results.

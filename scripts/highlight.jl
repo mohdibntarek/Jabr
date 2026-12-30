@@ -3,8 +3,9 @@
 #
 # `highlight_code_blocks(html)` rewrites every
 # `<pre><code class="language-L">…</code></pre>` emitted by the Markdown stdlib
-# for a supported language L (julia, zig, python, sh/bash/shell, toml) into
-# tokens wrapped in `<span class="hl-…">`. Other blocks are left untouched.
+# for a supported language L (julia, zig, go, rust, cpp, python, sh/bash/shell,
+# toml) into tokens wrapped in `<span class="hl-…">`. Other blocks are left
+# untouched.
 
 const _JULIA_KEYWORDS = Set(split("""
     abstract baremodule begin break catch const continue do else elseif end
@@ -52,6 +53,25 @@ const _TS_BUILTINS = Set(split("""
     TypeError URL Uint8Array WebAssembly WeakMap WeakSet Bun console document
     fetch globalThis navigator process window"""))
 
+const _GO_KEYWORDS = Set(split("""
+    break case chan const continue default defer else fallthrough for func go
+    goto if import interface map package range return select struct switch type
+    var true false nil iota"""))
+
+const _RUST_KEYWORDS = Set(split("""
+    as async await break const continue crate dyn else enum extern false fn for
+    if impl in let loop match mod move mut pub ref return self Self static
+    struct super trait true type unsafe use where while"""))
+
+const _CPP_KEYWORDS = Set(split("""
+    alignas alignof and asm auto bool break case catch char class const
+    constexpr const_cast continue decltype default delete do double dynamic_cast
+    else enum explicit export extern false float for friend goto if inline int
+    long mutable namespace new noexcept nullptr operator private protected public
+    register reinterpret_cast return short signed sizeof static static_assert
+    static_cast struct switch template this throw true try typedef typeid
+    typename union unsigned using virtual void volatile while"""))
+
 const _SH_KEYWORDS = Set(split("""
     case do done elif else esac export fi for function if in then until while"""))
 
@@ -76,6 +96,32 @@ const _RULES = Dict{String,Vector{Tuple{Union{Nothing,String},Regex}}}(
         ("string", r"\"(?:\\.|[^\"\\])*\""),
         ("string", r"'(?:\\.|[^'\\])+'"),
         ("builtin", r"@[A-Za-z_][A-Za-z0-9_]*"),
+        ("number", r"\b(?:0x[0-9a-fA-F_]+|\d[\d_]*(?:\.\d+)?(?:[eE][+-]?\d+)?)\b"),
+        ("ident", r"[A-Za-z_][A-Za-z0-9_]*"),
+    ],
+    "go" => [
+        ("comment", r"//[^\n]*"),
+        ("comment", r"/\*[\s\S]*?\*/"),
+        ("string", r"`[^`]*`"),
+        ("string", r"\"(?:\\.|[^\"\\])*\""),
+        ("string", r"'(?:\\.|[^'\\])'"),
+        ("number", r"\b(?:0x[0-9a-fA-F_]+|\d[\d_]*(?:\.\d+)?(?:[eE][+-]?\d+)?)\b"),
+        ("ident", r"[A-Za-z_][A-Za-z0-9_]*"),
+    ],
+    "rust" => [
+        ("comment", r"//[^\n]*"),
+        ("comment", r"/\*[\s\S]*?\*/"),
+        ("string", r"\"(?:\\.|[^\"\\])*\""),
+        ("string", r"'(?:\\.|[^'\\])'"),
+        ("number", r"\b(?:0x[0-9a-fA-F_]+|\d[\d_]*(?:\.\d+)?(?:[eE][+-]?\d+)?)\b"),
+        ("ident", r"[A-Za-z_][A-Za-z0-9_!]*"),
+    ],
+    "cpp" => [
+        ("comment", r"//[^\n]*"),
+        ("comment", r"/\*[\s\S]*?\*/"),
+        ("macro", r"^\s*#[^\n]*"m),
+        ("string", r"\"(?:\\.|[^\"\\])*\""),
+        ("string", r"'(?:\\.|[^'\\])'"),
         ("number", r"\b(?:0x[0-9a-fA-F_]+|\d[\d_]*(?:\.\d+)?(?:[eE][+-]?\d+)?)\b"),
         ("ident", r"[A-Za-z_][A-Za-z0-9_]*"),
     ],
@@ -127,6 +173,9 @@ end
 for alias in ("ts", "javascript", "js", "mjs", "cjs", "jsx", "tsx")
     _RULES[alias] = _RULES["typescript"]
 end
+_RULES["golang"] = _RULES["go"]
+_RULES["rs"] = _RULES["rust"]
+_RULES["c++"] = _RULES["cpp"]
 
 function _escape(s::AbstractString)
     return replace(s, "&" => "&amp;", "<" => "&lt;", ">" => "&gt;", "\"" => "&quot;")
@@ -155,6 +204,18 @@ function _ident_class(lang, word, rest)
     elseif lang == "zig"
         word in _ZIG_KEYWORDS && return "keyword"
         (word in _ZIG_TYPES || _typelike(word)) && return "type"
+        startswith(rest, "(") && return "fn"
+    elseif lang == "go"
+        word in _GO_KEYWORDS && return "keyword"
+        _typelike(word) && return "type"
+        startswith(rest, "(") && return "fn"
+    elseif lang in ("rust", "rs")
+        word in _RUST_KEYWORDS && return "keyword"
+        _typelike(word) && return "type"
+        startswith(rest, "(") && return "fn"
+    elseif lang in ("cpp", "c++")
+        word in _CPP_KEYWORDS && return "keyword"
+        _typelike(word) && return "type"
         startswith(rest, "(") && return "fn"
     elseif lang in ("python", "py", "python3")
         word in _PYTHON_KEYWORDS && return "keyword"

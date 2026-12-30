@@ -82,15 +82,18 @@ through its C ABI. Both families share one storage representation.
 | `benchmark/compare/` | Comparison with other permissively licensed libraries: `compare.jl`, the faer runner, a pinned environment and raw results; run manually, never in CI |
 | `native/examples/usage.zig` | Zig usage example shown in the docs; run in CI |
 | `native/examples/usage.c` | C usage example against `libjabr`; run in CI |
+| `go/` | Go bindings (`module github.com/mohdibntarek/Jabr/go`): dynamic libjabr loader with automatic Zig build, generic `Matrix[T]`/`Workspace[T]`, LinearAlgebra-style methods/factors and NumPy-style free functions, BLAS levels 1–3, tests and `examples/usage/main.go` |
+| `rust/` | Rust crate `jabr`: `build.rs` automatic Zig build, dynamic libjabr loader, `Matrix<T>`/views/`Workspace<T>`, LinearAlgebra-style methods/factors and NumPy-style free functions, BLAS, tests and `examples/usage.rs` |
+| `cpp/` | Header-only C++17 wrapper (`include/jabr/jabr.hpp`): dynamic libjabr loader with automatic Zig build, LinearAlgebra-style and NumPy-style (`jabr::linalg`) APIs, BLAS and factorizations, CMake interface target, tests and `examples/usage.cpp` |
 | `examples/usage.jl` | Julia usage example shown in the docs; run in CI |
 | `benchmark/bench_blas3.jl` | Paired/alternating Julia + OpenBLAS reference + native Zig CLI, merges 1/4/8-thread tables and dispersion stats |
 | `benchmark/bench_dense_factorizations.jl` | Isolated-worker Julia/Zig/LAPACK dense factorization benchmark at 1 and multiple threads |
 | `test/runtests.jl` | Julia test runner: reference helpers, then `test/core.jl` (kernels, generic types, threaded equivalence, errors), `test/coverage_matrix.jl`, `test/api.jl`, `test/blas3_extended.jl`, `test/layout.jl`, `test/factorizations.jl` and `test/linalg/*.jl`. `JABR_TEST_GROUP` (`core`, `factorizations`, `blas`, `triangular-real`, `triangular-complex`, `structured-real`, `structured-complex`) runs one part, as the CI jobs do; unset, everything runs |
 | `test/linalg/` | Ports of LinearAlgebra's BLAS-level tests (`blas.jl`, `matmul.jl`, `triangular.jl`, `symmetric.jl`) and all structured operand pairings, on both backends |
-| `docs/` | Markdown documentation: overview, separate `julia/`, `zig/`, `python/` and `typescript/` guides, and shared references (`capi`, architecture, kernel design, benchmarking) |
+| `docs/` | Markdown documentation: overview, separate `julia/`, `zig/`, `python/` and `typescript/` guides, Go/Rust/C++ binding guides, and shared references (`capi`, architecture, kernel design, benchmarking) |
 | `scripts/check_docs.jl` | Dependency-free docs validation (files, fences, links) |
 | `scripts/build_docs.jl` | Dependency-free static HTML renderer using Julia stdlib `Markdown` |
-| `scripts/highlight.jl` | Build-time syntax highlighting of Julia/Zig/Python/TypeScript-JavaScript/shell/TOML code blocks (no client-side JavaScript) |
+| `scripts/highlight.jl` | Build-time syntax highlighting of Julia/Zig/Go/Rust/C++/Python/TypeScript-JavaScript/shell/TOML code blocks (no client-side JavaScript) |
 | `.github/workflows/ci.yml` | Parallel jobs, each well under 15 minutes: Zig tests per configuration (x86-64, aarch64, single-threaded, baseline x86-64), filtered Zig dense-factorization tests for dense-only changes, one cross-compile job per target (the wasm one also builds the static `libjabr`), the Zig and C examples with a compile-only check of the benchmark CLI, the Python wrapper tests on x86-64 Linux, aarch64 Linux and macOS aarch64, the TypeScript/JavaScript wrapper tests on the same three platforms (including packed-tarball installation and automatic native building), the Julia tests in seven groups (including a separate `factorizations` group) using Jabr's `compile_zig` preferences against one shared `libjabr` build, the core/dense factorization Julia groups on Linux and macOS aarch64 with `libjabr` built natively via preferences, and a default-preference (`f32`/`f64`) job testing missing compiled input types; benchmarks are not run in CI |
 | `.github/workflows/format-check.yml` | Language-agnostic format workflow checking Julia (JuliaFormatter/BlueStyle), Zig (`zig fmt`), Python (`ruff format`) and TypeScript/JavaScript (Prettier) in one workflow |
 | `.github/workflows/docs.yml` | Builds the HTML docs on every push/PR and publishes them to the `gh-pages` branch: `main` at the site root, same-repository PRs under `preview/PR<n>/` (linked from a PR comment) |
@@ -305,6 +308,9 @@ test/runtests.jl -> Pkg.test() -> Julia sugar + kernels + wrappers + generic typ
      linalg/{blas,matmul,triangular,symmetric,structured}.jl on both backends)
 native/src/*.zig ─► zig build test ─► f16/f32/f64/f80/f128 + complex + custom Dual + threads
 native/examples/usage.c ─► zig build c-example ─► C ABI smoke test
+go/ ─► go test ./... ─► Go bindings (auto-builds libjabr via Zig)
+rust/ ─► cargo test ─► Rust bindings (build.rs auto-builds libjabr)
+cpp/ ─► ctest / example ─► header-only C++ bindings (auto-builds libjabr)
 native/bench/bench_blas3.zig ─► zig build bench ─► TSV
 benchmark/bench_blas3.jl -> Julia + OpenBLAS + Zig TSV + sugar overhead -> Markdown tables
 benchmark/bench_external.jl -> optional Julia/Zig/OpenBLAS/MKL/BLIS CBLAS comparison
