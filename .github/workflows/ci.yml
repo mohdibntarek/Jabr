@@ -278,8 +278,8 @@ jobs:
       - name: Run Zig dense factorization tests
         run: cd native && zig test -OReleaseSafe --test-filter "dense factorization" src/jabr.zig
 
-  # libjabr backs the Jabr.Zig types; built once and shared with the Julia
-  # test jobs.
+  # libjabr backs the Jabr.Zig types; built once through the preferences
+  # system and shared with the Julia test jobs.
   libjabr:
     name: Build libjabr
     needs: changes
@@ -300,16 +300,43 @@ jobs:
         uses: mlugg/setup-zig@v2
         with:
           version: ${{ env.ZIG_VERSION }}
+      - name: Set up Julia
+        uses: julia-actions/setup-julia@v2
+        with:
+          version: ${{ env.JULIA_VERSION }}
+      - name: Configure Jabr preferences
+        run: |
+          cat > LocalPreferences.toml <<'EOF'
+          [Jabr]
+          compile_zig = true
+          zig_types = ["all"]
+          EOF
       # The artifact runs on other runners, which may lack this runner's
       # CPU features (e.g. AVX-512), so target x86-64-v3 (AVX2 + FMA), which
       # every GitHub x86-64 runner supports, instead of the native CPU.
-      - name: Build libjabr
-        run: cd native && zig build lib -Dcpu=x86_64_v3 -Dtypes=all
+      - name: Target portable x86-64-v3 for Zig
+        run: |
+          cat > "$RUNNER_TEMP/jabr-zig" <<'SH'
+          #!/bin/sh
+          exec zig "$@" -Dcpu=x86_64_v3
+          SH
+          chmod +x "$RUNNER_TEMP/jabr-zig"
+          echo "JABR_ZIG=$RUNNER_TEMP/jabr-zig" >> "$GITHUB_ENV"
+      - name: Build libjabr through Jabr preferences
+        run: |
+          julia --startup-file=no --project=. -e '
+            using Pkg; Pkg.instantiate()
+            using Jabr
+            types = Jabr.Zig.compiled_types()
+            @assert length(types) == 10 "expected all scalar types, got $types"
+            println("libjabr built with: ", join(types, ", "))
+          '
       - name: Upload libjabr
         uses: actions/upload-artifact@v4
         with:
           name: libjabr
           path: native/zig-out
+          include-hidden-files: true
           retention-days: 1
 
   # The Julia suite in parallel groups (test/runtests.jl, JABR_TEST_GROUP).
@@ -339,11 +366,26 @@ jobs:
         uses: julia-actions/setup-julia@v2
         with:
           version: ${{ env.JULIA_VERSION }}
+      - name: Set up Zig
+        uses: mlugg/setup-zig@v2
+        with:
+          version: ${{ env.ZIG_VERSION }}
       - name: Download libjabr
         uses: actions/download-artifact@v4
         with:
           name: libjabr
           path: native/zig-out
+      # Checkout gives source files a fresh mtime; touch the shared library
+      # and its type marker so the preferences freshness check reuses it.
+      - name: Mark prebuilt libjabr fresh
+        run: touch native/zig-out/lib/libjabr.* native/zig-out/lib/.jabr-types
+      - name: Configure Jabr preferences
+        run: |
+          cat > LocalPreferences.toml <<'EOF'
+          [Jabr]
+          compile_zig = true
+          zig_types = ["all"]
+          EOF
       - name: Instantiate
         run: julia --startup-file=no --project=. -e 'using Pkg; Pkg.instantiate()'
       - name: Run Julia tests
@@ -359,9 +401,10 @@ jobs:
           JULIA_NUM_THREADS: '4'
         run: julia --startup-file=no --project=. examples/usage.jl
 
-  # The Julia API on non-x86 platforms: libjabr built natively, core group
-  # (kernels, layout matrices, Float80/Float128, Zig on every scalar type).
-  # Exercises the non-x86 f80 layout and loading libjabr as .so/.dylib.
+  # The Julia API on non-x86 platforms: libjabr built natively via Jabr
+  # preferences, core group (kernels, layout matrices, Float80/Float128, Zig
+  # on every scalar type). Exercises the non-x86 f80 layout and loading
+  # libjabr as .so/.dylib.
   julia-platforms:
     name: Julia tests (core, ${{ matrix.name }})
     needs: changes
@@ -392,8 +435,13 @@ jobs:
         uses: julia-actions/setup-julia@v2
         with:
           version: ${{ env.JULIA_VERSION }}
-      - name: Build libjabr
-        run: cd native && zig build lib -Dtypes=all
+      - name: Configure Jabr preferences
+        run: |
+          cat > LocalPreferences.toml <<'EOF'
+          [Jabr]
+          compile_zig = true
+          zig_types = ["all"]
+          EOF
       - name: Instantiate
         run: julia --startup-file=no --project=. -e 'using Pkg; Pkg.instantiate()'
       - name: Run Julia core tests
@@ -410,3 +458,43 @@ jobs:
           JABR_REQUIRE_ZIG: '1'
           JABR_TEST_GROUP: factorizations
         run: julia --startup-file=no --project=. -e 'using Pkg; Pkg.test()'
+
+  # Preferences defaults (`compile_zig = true`, default zig_types f32+f64)
+  # and errors when a requested input type was not compiled into libjabr.
+  julia-zig-types:
+    name: Julia Zig preferences (f32/f64)
+    needs: changes
+    if: needs.changes.outputs.julia == 'true' && needs.changes.outputs.dense_only != 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      # actions/checkout initializes a SHA-1 repository and cannot fetch from
+      # this SHA-256 repository, so check out the commit manually.
+      - name: Check out (SHA-256 repository)
+        run: |
+          git init -q --object-format=sha256 .
+          git remote add origin "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY"
+          git fetch -q --no-tags --depth=1 origin "$GITHUB_SHA"
+          git checkout -q --detach FETCH_HEAD
+          git log -1 --format='%H %s'
+      - name: Set up Zig
+        uses: mlugg/setup-zig@v2
+        with:
+          version: ${{ env.ZIG_VERSION }}
+      - name: Set up Julia
+        uses: julia-actions/setup-julia@v2
+        with:
+          version: ${{ env.JULIA_VERSION }}
+      - name: Configure default Jabr preferences
+        run: |
+          cat > LocalPreferences.toml <<'EOF'
+          [Jabr]
+          compile_zig = true
+          EOF
+      - name: Instantiate
+        run: julia --startup-file=no --project=. -e 'using Pkg; Pkg.instantiate()'
+      - name: Test default types and missing compiled input types
+        env:
+          JABR_REQUIRE_MISSING_ZIG_TYPES: '1'
+          JABR_EXPECT_ZIG_TYPES: 'f32,f64'
+        run: julia --startup-file=no --project=. -e 'using Test; include("test/zig_types.jl")'

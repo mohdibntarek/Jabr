@@ -12,29 +12,6 @@ using Jabr: Julia, Zig
 const ZIG = Zig.isavailable()
 const FAMILIES = ZIG ? (Julia, Zig) : (Julia,)
 
-@testset "preferences and compiled Zig types" begin
-    @test Jabr._PREF_COMPILE_ZIG isa Bool
-    @test Jabr._PREF_ZIG_TYPES isa Vector{String}
-    @test !isempty(Jabr._PREF_ZIG_TYPES)
-    @test all(t -> t in Jabr._ZIG_TYPE_TAGS, Jabr._PREF_ZIG_TYPES)
-    @test Jabr._normalize_zig_types("all") == collect(Jabr._ZIG_TYPE_TAGS)
-    @test Jabr._normalize_zig_types("f32, f64, f32") == ["f32", "f64"]
-    @test_throws ArgumentError Jabr._normalize_zig_types(["not-a-type"])
-    @test_throws ArgumentError Jabr._normalize_zig_types(String[])
-    types = Zig.compiled_types()
-    @test types isa Vector{String}
-    if ZIG
-        @test !isempty(types)
-        @test all(t -> t in Jabr._ZIG_TYPE_TAGS, types)
-        for (T, tag) in Zig._TYPES
-            @test Zig.isavailable(T) == (tag in types)
-        end
-    else
-        @test isempty(types)
-        @test !Zig.isavailable(Float64)
-    end
-end
-
 # Reference product without LinearAlgebra (BigFloat accumulation).
 function refmul(A, B)
     W = eltype(A) <: Complex || eltype(B) <: Complex ? Complex{BigFloat} : BigFloat

@@ -49,7 +49,7 @@ for f in (
     "native/src/factorizations.zig", "native/bench/bench_blas3.zig",
     "benchmark/bench_blas3.jl", "benchmark/bench_dense_factorizations.jl",
     "test/runtests.jl", "test/coverage_matrix.jl", "test/factorizations.jl",
-    "test/api.jl", "test/blas3_extended.jl", "scripts/build_docs.jl",
+    "test/api.jl", "test/blas3_extended.jl", "test/zig_types.jl", "scripts/build_docs.jl",
     "scripts/highlight.jl", "examples/usage.jl", "examples/LocalPreferences.toml",
     "native/examples/usage.zig",
     "native/examples/usage.c", "native/include/jabr.h", "test/layout.jl",
