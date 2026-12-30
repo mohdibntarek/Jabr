@@ -1,8 +1,9 @@
 # Jabr usage example (Julia). From the repository root:
 #   julia --project=. -t4 examples/usage.jl
-# The Zig-backed sections run when libjabr is built (`zig build lib` in
-# native/). No LinearAlgebra needed: Jabr defines its own `mul!`, `ldiv!`,
-# ... and the `Jabr.BLAS` module.
+# The Zig-backed sections run when libjabr is enabled via `compile_zig = true`
+# in Jabr's preferences and compiled for the element types used there. No
+# LinearAlgebra needed: Jabr defines its own `mul!`, `ldiv!`, ... and the
+# `Jabr.BLAS` module.
 using Jabr
 
 # ---------------------------------------------------------------------------
@@ -73,19 +74,23 @@ M = [1.0 2.0; 3.0 4.0]
 
 # ---------------------------------------------------------------------------
 # Zig kernels: same API, Zig.* types (and every Zig float type, including
-# Float80/Float128 and their complex counterparts).
+# Float80/Float128 and their complex counterparts, when compiled in).
 # ---------------------------------------------------------------------------
-if Jabr.Zig.isavailable()
+if Jabr.Zig.isavailable(Float64)
     Az = ZigColMajorMatrix(A)                 # zero-copy: shares A's memory
     @assert storage(Az) === storage(A)
     @assert Az * B == A * B                   # runs on the Zig kernels
     Jabr.BLAS.with_backend(:zig) do           # Jabr.BLAS on the Zig backend
         @assert Jabr.BLAS.dot(x, x) == 14.0
     end
-    F = ZigRowMajorMatrix(Float80.([1.0 2.0; 3.0 4.0]))
-    @assert Float64.(Matrix(F * F)) == [7.0 10.0; 15.0 22.0]
-    Pz = ZigPackedHermitian(ComplexF64[2 1+im; 1-im 3]; uplo=:U)
-    @assert Pz * ComplexF64[1, 0] == ComplexF64[2, 1 - im]
+    if Jabr.Zig.isavailable(Float80)
+        F = ZigRowMajorMatrix(Float80.([1.0 2.0; 3.0 4.0]))
+        @assert Float64.(Matrix(F * F)) == [7.0 10.0; 15.0 22.0]
+    end
+    if Jabr.Zig.isavailable(ComplexF64)
+        Pz = ZigPackedHermitian(ComplexF64[2 1+im; 1-im 3]; uplo=:U)
+        @assert Pz * ComplexF64[1, 0] == ComplexF64[2, 1 - im]
+    end
     println("Zig examples passed.")
 end
 

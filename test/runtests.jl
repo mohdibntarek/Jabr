@@ -126,6 +126,7 @@ if jabr_group("core")
     include("blas3_extended.jl")
     include("api.jl")
     include("layout.jl")
+    include("zig_types.jl")
 end
 
 if jabr_group("factorizations")

@@ -73,8 +73,7 @@ function _packed_defs(fam::String)
             struct $S{T,L<:$J.MemoryLayout} <: $J.$abs{T,L}
                 $(fields.args...)
                 function $S{T,L}($(sig.args...)) where {T,L<:$J.MemoryLayout}
-                    _supported(T) || throw(ArgumentError(
-                        $(full) * " does not support element type $T"))
+                    _check_eltype(T)
                     $J._packed_check(mem, offset, n, $full)
                     return new{T,L}($(args...))
                 end

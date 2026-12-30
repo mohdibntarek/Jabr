@@ -587,7 +587,8 @@ end
     # |d|^2 under/overflows here; the diagonal reciprocal must be scaled
     # (Smith's method) so the solve scales exactly like the unscaled one.
     fams = Any[(Jabr.Julia, Jabr.JuliaBlas3)]
-    Jabr.Zig.isavailable() && push!(fams, (Jabr.Zig, Jabr.Zig))
+    (Jabr.Zig.isavailable(ComplexF64) && Jabr.Zig.isavailable(ComplexF32)) &&
+        push!(fams, (Jabr.Zig, Jabr.Zig))
     for (fam, K) in fams, T in (ComplexF64, ComplexF32), m in (7, 33, 150), n in (3, 40)
         s = T === ComplexF64 ? 2.0^-700 : 2.0f0^-80
         # Real- and imaginary-dominant diagonals take the two branches of

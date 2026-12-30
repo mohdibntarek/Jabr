@@ -2,7 +2,7 @@
 
 [![Docs](https://img.shields.io/badge/docs-online-blue)](https://mohdibntarek.github.io/Jabr/)
 
-**Jabr** is a dependency-free matrix algebra library for Julia and Zig. It
+**Jabr** is a self-contained matrix algebra library for Julia and Zig. It
 implements BLAS levels 1–3 and dense matrix factorizations from scratch in both
 languages, so it never calls a host BLAS or LAPACK library.
 
@@ -43,13 +43,29 @@ using Jabr
 ```
 
 The pure-Julia kernels work out of the box. To enable the `Jabr.Zig` matrix
-family, build `libjabr` with **Zig 0.17+**:
+family with **Zig 0.17+**, write your active project's
+`LocalPreferences.toml` **before loading `Jabr`** (see
+[`examples/LocalPreferences.toml`](examples/LocalPreferences.toml) for a
+commented, copyable example):
 
-```sh
-cd native
-zig build lib          # creates zig-out/lib/libjabr.* and zig-out/include/jabr.h
-cd ..
+```toml
+[Jabr]
+compile_zig = true
+zig_types = ["f32", "f64"]
 ```
+
+Preferences are compile-time settings read when `Jabr` is precompiled, so edit
+the file before `using Jabr` / `Pkg.precompile()`; changes made after `Jabr` is
+loaded require restarting Julia. With `compile_zig = true`, loading or
+precompiling `Jabr` runs `zig build lib -Dtypes=<zig_types>` in `native/` when
+the library is missing, stale, or built for different types. `zig_types`
+accepts `f16`, `f32`, `f64`, `f80`, `f128`, `c16`, `c32`, `c64`, `c80`, `c128`,
+or `"all"` (default `["f32", "f64"]`). `Jabr.Zig.isavailable()` reports whether
+`libjabr` can be loaded, `Jabr.Zig.isavailable(T)` whether it was built for
+element type `T`, and `Jabr.Zig.compiled_types()` lists the compiled tags.
+`ENV["JABR_LIB"]` can still point at an explicit library path. If the library
+or a requested element type was not compiled, Zig operations throw an error
+explaining how to enable it.
 
 > The repository uses Git's SHA-256 object format, so clone it with the `git`
 > CLI rather than `Pkg.add(url=...)`.
@@ -63,7 +79,8 @@ Requires **Zig 0.17+** and **git 2.29+**.
 ```sh
 git clone https://github.com/mohdibntarek/Jabr.git
 cd Jabr/native
-zig build lib          # builds libjabr and zig-out/include/jabr.h
+zig build lib          # builds libjabr (f32 + f64) + zig-out/include/jabr.h
+zig build lib -Dtypes=all   # all scalar types (or a comma-separated tag list)
 zig build test         # runs the Zig unit tests
 zig build example      # runs native/examples/usage.zig
 ```
@@ -125,9 +142,10 @@ Run from the repository root with `julia --project=. -t4 examples/usage.jl`.
 ```julia
 # Jabr usage example (Julia). From the repository root:
 #   julia --project=. -t4 examples/usage.jl
-# The Zig-backed sections run when libjabr is built (`zig build lib` in
-# native/). No LinearAlgebra needed: Jabr defines its own `mul!`, `ldiv!`,
-# ... and the `Jabr.BLAS` module.
+# The Zig-backed sections run when libjabr is enabled via `compile_zig = true`
+# in Jabr's preferences and compiled for the element types used there. No
+# LinearAlgebra needed: Jabr defines its own `mul!`, `ldiv!`, ... and the
+# `Jabr.BLAS` module.
 using Jabr
 
 # ---------------------------------------------------------------------------
@@ -198,19 +216,23 @@ M = [1.0 2.0; 3.0 4.0]
 
 # ---------------------------------------------------------------------------
 # Zig kernels: same API, Zig.* types (and every Zig float type, including
-# Float80/Float128 and their complex counterparts).
+# Float80/Float128 and their complex counterparts, when compiled in).
 # ---------------------------------------------------------------------------
-if Jabr.Zig.isavailable()
+if Jabr.Zig.isavailable(Float64)
     Az = ZigColMajorMatrix(A)                 # zero-copy: shares A's memory
     @assert storage(Az) === storage(A)
     @assert Az * B == A * B                   # runs on the Zig kernels
     Jabr.BLAS.with_backend(:zig) do           # Jabr.BLAS on the Zig backend
         @assert Jabr.BLAS.dot(x, x) == 14.0
     end
-    F = ZigRowMajorMatrix(Float80.([1.0 2.0; 3.0 4.0]))
-    @assert Float64.(Matrix(F * F)) == [7.0 10.0; 15.0 22.0]
-    Pz = ZigPackedHermitian(ComplexF64[2 1+im; 1-im 3]; uplo=:U)
-    @assert Pz * ComplexF64[1, 0] == ComplexF64[2, 1 - im]
+    if Jabr.Zig.isavailable(Float80)
+        F = ZigRowMajorMatrix(Float80.([1.0 2.0; 3.0 4.0]))
+        @assert Float64.(Matrix(F * F)) == [7.0 10.0; 15.0 22.0]
+    end
+    if Jabr.Zig.isavailable(ComplexF64)
+        Pz = ZigPackedHermitian(ComplexF64[2 1+im; 1-im 3]; uplo=:U)
+        @assert Pz * ComplexF64[1, 0] == ComplexF64[2, 1 - im]
+    end
     println("Zig examples passed.")
 end
 
@@ -331,10 +353,11 @@ shown in the docs match the files.
 
 ## Project notes
 
-- **No external dependencies:** `Project.toml` has no runtime dependencies.
-  `LinearAlgebra` is a weak dependency that activates the integration
-  extension. Zig uses only `std`; the benchmark and docs scripts use only
-  Julia `Base` and the standard library.
+- **No numerical dependencies:** Julia's `Preferences` package is the only
+  runtime dependency (for the optional Zig build settings); `LinearAlgebra`
+  is a weak dependency that activates the integration extension. Zig uses only
+  `std`; the benchmark and docs scripts use only Julia `Base` and the standard
+  library.
 - **Vibe coded:** all implementations were written from scratch using only
   permissively licensed sources and academic literature; no copyleft or
   non-permissively licensed software was consulted or copied.

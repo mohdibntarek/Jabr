@@ -13,12 +13,21 @@ families and to/from `Matrix` are zero-copy.
 
 Supported element types are those of the C ABI: `Float16`, `Float32`,
 `Float64`, [`Float80`](@ref), [`Float128`](@ref) and `Complex` of each.
-`Float80`/`Float128` mirror Zig's `f80`/`f128` bit for bit; their arithmetic
-is performed by the Zig library, so results match Zig exactly.
+A particular `libjabr` build may include only a subset of them (chosen by the
+`zig_types` preference, default `f32` and `f64`); see
+[`Zig.compiled_types`](@ref) and [`Zig.isavailable`](@ref). `Float80`/`Float128`
+mirror Zig's `f80`/`f128` bit for bit; their arithmetic is performed by the Zig
+library, so results match Zig exactly.
 
 The library is `native/zig-out/lib/libjabr.$(Base.Libc.Libdl.dlext)` (build it
-with `zig build lib` in `native/`), or the path in `ENV["JABR_LIB"]`.
+with `zig build lib` in `native/`), or the path in `ENV["JABR_LIB"]`. Setting
+the Jabr preference `compile_zig = true` builds it automatically at
+precompile/module-load time with the scalar types in `zig_types`.
 [`Zig.isavailable()`](@ref) reports whether it can be loaded.
+
+If no library (or no build of a requested element type) is available, Zig
+operations throw an error explaining how to build it; the pure-Julia backend is
+unaffected.
 """
 module Zig
 
@@ -31,7 +40,16 @@ const _Libdl = Base.Libc.Libdl
 # ---------------------------------------------------------------------------
 
 const _handle = Ref{Ptr{Cvoid}}(C_NULL)
+const _type_mask = Ref{UInt32}(0)
+const _SYM_REFS = Ref{Ptr{Cvoid}}[]
 const _load_lock = ReentrantLock()
+const _NATIVE_DIR = normpath(joinpath(@__DIR__, "..", "native"))
+const _BUILD_MARKER = joinpath(_NATIVE_DIR, "zig-out", "lib", ".jabr-types")
+
+function _default_libpath()
+    return normpath(joinpath(_NATIVE_DIR, "zig-out", "lib",
+                             "libjabr." * _Libdl.dlext))
+end
 
 """
     Zig.libpath() -> String
@@ -43,8 +61,82 @@ Jabr source tree.
 function libpath()
     p = get(ENV, "JABR_LIB", "")
     isempty(p) || return p
-    return normpath(joinpath(@__DIR__, "..", "native", "zig-out", "lib",
-                             "libjabr." * _Libdl.dlext))
+    return _default_libpath()
+end
+
+# ---------------------------------------------------------------------------
+# Optional automatic compilation (`compile_zig` / `zig_types` preferences)
+# ---------------------------------------------------------------------------
+
+function _build_sources()
+    paths = String[joinpath(_NATIVE_DIR, "build.zig"),
+                   joinpath(_NATIVE_DIR, "include", "jabr.h")]
+    srcdir = joinpath(_NATIVE_DIR, "src")
+    if isdir(srcdir)
+        for (root, _, files) in walkdir(srcdir)
+            for f in files
+                endswith(f, ".zig") && push!(paths, joinpath(root, f))
+            end
+        end
+    end
+    return paths
+end
+
+function _lib_is_fresh(types::Vector{String})
+    lib = _default_libpath()
+    isfile(lib) || return false
+    isfile(_BUILD_MARKER) || return false
+    try
+        read(_BUILD_MARKER, String) == join(types, ",") || return false
+    catch
+        return false
+    end
+    latest = 0.0
+    for p in _build_sources()
+        isfile(p) && (latest = max(latest, mtime(p)))
+    end
+    return mtime(lib) >= latest
+end
+
+function _compile_zig_lib!(types::Vector{String})
+    zig = get(ENV, "JABR_ZIG", "zig")
+    spec = join(types, ",")
+    @info "Jabr.Zig: compiling libjabr ($spec)"
+    outbuf = IOBuffer()
+    errbuf = IOBuffer()
+    proc = try
+        cmd = Cmd(Cmd(String[zig, "build", "lib", "-Dtypes=" * spec]); dir=_NATIVE_DIR)
+        run(pipeline(ignorestatus(cmd), stdout=outbuf, stderr=errbuf))
+    catch e
+        throw(ErrorException(
+            "Jabr.Zig: could not run `$zig build lib -Dtypes=$spec` in $_NATIVE_DIR. " *
+            "Install Zig 0.17+ and make sure `zig` is on PATH (or set ENV[\"JABR_ZIG\"]), " *
+            "or disable automatic compilation with the Jabr preference `compile_zig = false` " *
+            "(manual builds and ENV[\"JABR_LIB\"] still work). Underlying error: " *
+            sprint(showerror, e)))
+    end
+    if proc.exitcode != 0
+        out = String(take!(outbuf))
+        err = String(take!(errbuf))
+        detail = strip(isempty(err) ? out : err)
+        throw(ErrorException(
+            "Jabr.Zig: `zig build lib -Dtypes=$spec` failed with exit code $(proc.exitcode)." *
+            (isempty(detail) ? "" : "\n" * detail)))
+    end
+    isfile(_default_libpath()) || throw(ErrorException(
+        "Jabr.Zig: `zig build lib -Dtypes=$spec` succeeded but did not produce $(_default_libpath())"))
+    mkpath(dirname(_BUILD_MARKER))
+    write(_BUILD_MARKER, spec)
+    return nothing
+end
+
+function _ensure_zig_lib!()
+    # An explicit JABR_LIB path takes precedence over automatic compilation.
+    isempty(get(ENV, "JABR_LIB", "")) || return nothing
+    types = Jabr._PREF_ZIG_TYPES
+    _lib_is_fresh(types) && return nothing
+    _compile_zig_lib!(types)
+    return nothing
 end
 
 function _load()
@@ -54,10 +146,25 @@ function _load()
         if _handle[] == C_NULL
             p = libpath()
             h2 = _Libdl.dlopen(p, _Libdl.RTLD_NOW; throw_error=false)
-            h2 === nothing && throw(ErrorException(
-                "Jabr.Zig: cannot load $p. Build it with `zig build lib` in Jabr's native/ directory (Zig 0.17), or set ENV[\"JABR_LIB\"]."))
+            if h2 === nothing
+                throw(ErrorException(
+                    "Jabr.Zig: cannot load $p. Build it with `zig build lib` in Jabr's native/ " *
+                    "directory (Zig 0.17), point ENV[\"JABR_LIB\"] at an existing library, or " *
+                    "enable automatic compilation with the Jabr preferences " *
+                    "`compile_zig = true` and `zig_types = [\"f32\", \"f64\"]`."))
+            end
             v = ccall(_Libdl.dlsym(h2, :jabr_version), Cint, ())
-            v == 2 || throw(ErrorException("Jabr.Zig: $p has ABI version $v; expected 2 (rebuild with `zig build lib`)"))
+            v == 3 || throw(ErrorException(
+                "Jabr.Zig: $p has ABI version $v; expected 3 (rebuild with `zig build lib`)"))
+            has = _Libdl.dlsym(h2, :jabr_has_type; throw_error=false)
+            has === nothing && throw(ErrorException(
+                "Jabr.Zig: $p does not export jabr_has_type (rebuild with `zig build lib`)"))
+            hastype = has::Ptr{Cvoid}
+            mask = UInt32(0)
+            for (i, (_, tag)) in enumerate(_TYPES)
+                ccall(hastype, Cint, (Cstring,), tag) != 0 && (mask |= UInt32(1) << (i - 1))
+            end
+            _type_mask[] = mask
             _handle[] = h2
         end
     end
@@ -68,6 +175,11 @@ end
     Zig.isavailable() -> Bool
 
 Whether the `libjabr` shared library can be loaded.
+
+    Zig.isavailable(T::Type) -> Bool
+
+Whether the library is loadable and was compiled with kernels for element
+type `T` (for example `Zig.isavailable(ComplexF64)`).
 """
 function isavailable()
     try
@@ -84,9 +196,31 @@ end
     return _sym_slow(r, name)
 end
 @noinline function _sym_slow(r, name)
-    p = _Libdl.dlsym(_load(), name)
+    h = _load()
+    p = _Libdl.dlsym(h, name; throw_error=false)
+    p === nothing && _missing_symbol(name)
     r[] = p
     return p
+end
+
+@noinline function _missing_symbol(name)
+    s = String(name)
+    msg = "Jabr.Zig: symbol $s is missing from $(libpath())."
+    if startswith(s, "jabr_")
+        parts = split(s, '_'; limit=3)
+        if length(parts) == 3
+            tag = parts[2]
+            for (T, t) in _TYPES
+                if t == tag
+                    msg *= " Element type $T ($tag) is not compiled into this libjabr; " *
+                           "add \"$tag\" to Jabr's `zig_types` preference (or rebuild with " *
+                           "`zig build lib -Dtypes=...`)."
+                    break
+                end
+            end
+        end
+    end
+    throw(ErrorException(msg))
 end
 
 # ---------------------------------------------------------------------------
@@ -127,6 +261,7 @@ for (F, t) in ((Float80, "f80"), (Float128, "f128"))
         ref = Symbol(:_p_, t, :_, f)
         name = QuoteNode(Symbol("jabr_", t, "_", f))
         @eval const $ref = Ref{Ptr{Cvoid}}(C_NULL)
+        push!(_SYM_REFS, getfield(@__MODULE__, ref))
         @eval @inline _fp(::Type{$F}, ::Val{$(QuoteNode(f))}) = _sym($ref, $name)
     end
 end
@@ -276,11 +411,58 @@ Union of the element types supported by the Zig kernels: `Float16`,
 """
 const ScalarTypes = Union{map(first, _TYPES)...}
 
-_supported(::Type{T}) where {T} = T <: ScalarTypes && isconcretetype(T)
+_abi_supported(::Type{T}) where {T} = T <: ScalarTypes && isconcretetype(T)
+_supported(::Type{T}) where {T} = _abi_supported(T) && _available(T)
+
+for (i, (T, t)) in enumerate(_TYPES)
+    bit = UInt32(1) << (i - 1)
+    @eval @inline _type_bit(::Type{$T}) = $bit
+    @eval @inline _type_tag(::Type{$T}) = $t
+end
+@inline _type_bit(::Type) = UInt32(0)
+@inline _type_tag(::Type{T}) where {T} = string(T)
+
+@inline function _compiled(::Type{T}) where {T}
+    bit = _type_bit(T)
+    return bit != 0 && (_type_mask[] & bit) != 0
+end
+
+@inline function _available(::Type{T}) where {T}
+    bit = _type_bit(T)
+    bit == 0 && return false
+    if _handle[] == C_NULL
+        isavailable() || return false
+    end
+    return (_type_mask[] & bit) != 0
+end
+
+function isavailable(::Type{T}) where {T}
+    return _available(T)
+end
+
+"""
+    Zig.compiled_types() -> Vector{String}
+
+Scalar-type tags compiled into the loaded `libjabr` (a subset of `f16`, `f32`,
+`f64`, `f80`, `f128`, `c16`, `c32`, `c64`, `c80`, `c128`), or an empty vector
+when the library is unavailable.
+"""
+function compiled_types()
+    isavailable() || return String[]
+    mask = _type_mask[]
+    return String[t for (i, (_, t)) in enumerate(_TYPES)
+                  if (mask & (UInt32(1) << (i - 1))) != 0]
+end
 
 function _check_eltype(::Type{T}) where {T}
-    _supported(T) || throw(ArgumentError(
+    _abi_supported(T) || throw(ArgumentError(
         "Zig matrices support element types $(join(map(t -> string(t[1]), _TYPES), ", ")); got $T"))
+    _load()
+    _compiled(T) || throw(ArgumentError(
+        "Zig matrices support element type $T, but this libjabr ($(libpath())) was not " *
+        "compiled with it ($(_type_tag(T))). Add \"$(_type_tag(T))\" to Jabr's `zig_types` " *
+        "preference (or rebuild with `zig build lib -Dtypes=...`). Compiled types: " *
+        "$(join(compiled_types(), ", "))."))
     return nothing
 end
 
@@ -337,6 +519,7 @@ for (T, t) in _TYPES
         ref = Symbol(:_p_, t, :_, f)
         name = QuoteNode(Symbol("jabr_", t, "_", f))
         @eval const $ref = Ref{Ptr{Cvoid}}(C_NULL)
+        push!(_SYM_REFS, getfield(@__MODULE__, ref))
         @eval @inline _kp(::Type{$T}, ::Val{$(QuoteNode(f))}) = _sym($ref, $name)
     end
 end
@@ -495,5 +678,26 @@ function trsm_upper! end
 Core.eval(@__MODULE__, Jabr._ws_kernel_defs(:Workspace))
 
 include("zig_blas12.jl")
+
+if Jabr._PREF_COMPILE_ZIG
+    _ensure_zig_lib!()
+end
+
+function _init!()
+    for r in _SYM_REFS
+        r[] = C_NULL
+    end
+    _handle[] = C_NULL
+    _type_mask[] = 0
+    if isdefined(Jabr, :_ZIG_FACTOR_SYMS)
+        lock(Jabr._ZIG_FACTOR_LOCK) do
+            for r in values(Jabr._ZIG_FACTOR_SYMS)
+                r[] = C_NULL
+            end
+        end
+    end
+    Jabr._PREF_COMPILE_ZIG && _ensure_zig_lib!()
+    return nothing
+end
 
 end # module Zig

@@ -10,7 +10,8 @@ module TestJabrMatmul
 
 using Test, LinearAlgebra, Jabr
 
-const ZIG = Jabr.Zig.isavailable()
+const ZIG = Jabr.Zig.isavailable(Float32) && Jabr.Zig.isavailable(Float64) &&
+            Jabr.Zig.isavailable(ComplexF32) && Jabr.Zig.isavailable(ComplexF64)
 const CONVERTERS = ZIG ?
     (Jabr.Julia.ColMajorMatrix, Jabr.Julia.RowMajorMatrix, Jabr.Zig.ColMajorMatrix, Jabr.Zig.RowMajorMatrix) :
     (Jabr.Julia.ColMajorMatrix, Jabr.Julia.RowMajorMatrix)

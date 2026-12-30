@@ -12,7 +12,8 @@ using Test, Jabr
 import LinearAlgebra
 using Jabr: Julia, Zig
 
-const ZIG = Zig.isavailable()
+const ZIG = Zig.isavailable(Float32) && Zig.isavailable(Float64) &&
+            Zig.isavailable(ComplexF32) && Zig.isavailable(ComplexF64)
 const FAMILIES = ZIG ? (Julia, Zig) : (Julia,)
 
 function fact_data(::Type{T}, m::Int, n::Int, seed::Real=1.0) where {T}

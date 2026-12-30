@@ -4,6 +4,8 @@
  *
  * Build: `zig build lib` in native/ installs zig-out/lib/libjabr.{so,a}
  * (.dylib/.dll on other targets) and zig-out/include/jabr.h.
+ * By default only `f32` and `f64` kernels are exported; pass
+ * `-Dtypes=f16,f32,f64,...` (or `-Dtypes=all`) to select others.
  *
  * Scalar types and function prefixes
  * -----------------------------------
@@ -15,6 +17,9 @@
  *   jabr_c16_*, jabr_c32_*, jabr_c64_*, jabr_c80_*, jabr_c128_*
  *                complex {re, im} pairs of the matching real type
  *                (layout-compatible with C99 _Complex and Julia Complex{T}).
+ * Only the selected types' functions (and f80/f128 scalar helpers when the
+ * real or matching complex type is selected) exist in a given build; check
+ * `jabr_has_type(name)` before using a type.
  * All scalars (alpha, beta) are passed by pointer to the element type.
  *
  * Matrices
@@ -112,10 +117,12 @@ typedef struct jabr_c64 { double re, im; } jabr_c64;
 typedef struct jabr_c80 { jabr_f80 re, im; } jabr_c80;
 typedef struct jabr_c128 { jabr_f128 re, im; } jabr_c128;
 
-/* ABI version (currently 2). */
+/* ABI version (currently 3). */
 int jabr_version(void);
 /* Static description of a status code. */
 const char *jabr_status_string(int status);
+/* Nonzero if the scalar type has its kernel API compiled into this library. */
+int jabr_has_type(const char *name);
 /* sizeof/alignof of a scalar type by name ("f80", "c128", ...); 0 if unknown. */
 size_t jabr_scalar_size(const char *name);
 size_t jabr_scalar_align(const char *name);

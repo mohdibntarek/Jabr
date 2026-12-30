@@ -1,0 +1,26 @@
+# Example Jabr preferences.
+#
+# Copy this file to your active Julia project's LocalPreferences.toml (or merge
+# the [Jabr] section into it) BEFORE loading or precompiling Jabr. Preferences
+# are read at precompile time, so changing them after Jabr is loaded requires
+# restarting Julia (or re-running Pkg.precompile() before the next load).
+#
+#     cp examples/LocalPreferences.toml /path/to/your/project/LocalPreferences.toml
+#     julia --project=/path/to/your/project -e 'using Pkg; Pkg.precompile()'
+
+[Jabr]
+# If true, Jabr automatically runs
+#     zig build lib -Dtypes=<zig_types>
+# in Jabr's native/ directory when it is precompiled/loaded and libjabr is
+# missing, stale, or was built for a different type list.
+# If false (the default), Jabr uses an existing libjabr (or ENV["JABR_LIB"]);
+# if none is available, Zig operations throw an error.
+compile_zig = true
+
+# Scalar types compiled into libjabr when compile_zig = true.
+# Valid tags: f16, f32, f64, f80, f128, c16, c32, c64, c80, c128
+# (real and complex types of each precision), or ["all"] to build every type.
+# The default is ["f32", "f64"].
+zig_types = ["f32", "f64"]
+# zig_types = ["all"]
+# zig_types = ["f32", "f64", "c32", "c64", "f80"]
