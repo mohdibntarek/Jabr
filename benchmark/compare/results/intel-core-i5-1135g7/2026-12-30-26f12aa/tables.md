@@ -1,6 +1,10 @@
-# Benchmark results, 2026-12-30
+# Benchmark run: Intel Core i5-1135G7 (laptop), 2026-12-30, commit 26f12aa
 
-Raw data: `2026-12-30-default.tsv` (BLAS-3, `compare/compare.jl`) and `2026-12-30-factorizations.tsv` (`bench_dense_factorizations.jl`). Summary and figures: `summary.json`, `summary-light.svg`, `summary-dark.svg` (`compare/summarize.jl`). Commands: docs/benchmarking.md, *Regenerating the summary*. Ratios are relative to OpenBLAS for BLAS-3 and to LAPACK for the factorizations. Laptop timings (one run per configuration) are noisy; treat differences under ~10% as ties.
+Raw data: `blas.tsv` (`compare/compare.jl`) and `factorizations.tsv`
+(`bench_dense_factorizations.jl`); machine and commit details: `run.toml`.
+Ratios are relative to OpenBLAS for BLAS-3 and to LAPACK for the
+factorizations. Laptop timings (one run per configuration) are noisy; treat
+differences under ~10% as ties.
 
 ## BLAS-3
 
