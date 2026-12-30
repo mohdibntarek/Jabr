@@ -2269,13 +2269,16 @@ function _f_ldasyf_lower!(F::AbstractMatrix{T}, k0::Int, n::Int, nb::Int,
         end
         kp = k
         nonzero = true
-        if iszero(absakk) && iszero(colmax)
+        # As LAPACK xLASYF: a zero column or a NaN diagonal is a singular
+        # pivot.  (A NaN would otherwise fail every test below and fall
+        # through to a 2x2 pivot, even past the last column.)
+        if (iszero(absakk) && iszero(colmax)) || isnan(absakk)
             nonzero = false
             info == 0 && (info = k + 1)
             for i in k:(nsub - 1)
                 _f_lower_set!(asub, ld, i + 1, k + 1, unsafe_load(wcolk, i + 1))
             end
-        elseif absakk >= alpha * colmax
+        elseif absakk >= alpha * colmax || imax == k
             kp = k
         else
             wcol1 = _fpadd(w, (k + 1) * ldw)
@@ -2485,8 +2488,9 @@ end
 @inline function _f_sym_copy_fallback!(F::AbstractMatrix{T}, P::AbstractMatrix{T},
                                        upper::Bool, herm::Bool) where {T}
     n = size(F, 1)
+    # Fill the lower triangle (i >= j), which the factorization kernels read.
     @inbounds for j in 1:n
-        for i in 1:j
+        for i in j:n
             F[i, j] = _sym_read(P, i, j, upper, herm)
         end
     end
@@ -2845,7 +2849,9 @@ end
 function _f_ldlt_fill_dense_D!(D::AbstractMatrix{T}, Ddiag::Vector{T},
                                 Dsub::Vector{T}, block2::Vector{Bool},
                                 herm::Bool) where {T}
-    _f_zero_matrix!(D)
+    # Raw-pointer zeroing is only valid for isbits scalars (BigFloat etc.
+    # need GC write barriers).
+    isbitstype(T) ? _f_zero_matrix!(D) : fill!(D, zero(T))
     n = length(Ddiag)
     i = 1
     @inbounds while i <= n

@@ -19,6 +19,11 @@ inline fn factAbsMax(comptime T: type, x: T) FactorOps(T).RealScalar {
     return FactorOps(T).absVal(x);
 }
 
+inline fn factIsNan(comptime R: type, x: R) bool {
+    if (@typeInfo(R) != .float) return false;
+    return std.math.isNan(x);
+}
+
 inline fn factAbs1(comptime T: type, x: T) FactorOps(T).RealScalar {
     if (T == jabr.ComplexF64 or T == jabr.ComplexF32) return @abs(x.re) + @abs(x.im);
     if (@typeInfo(T) == .float) return @abs(x);
@@ -2110,7 +2115,9 @@ fn ldasyfLower(
         var kp = k;
         var nonzero = true;
         const wcol1 = wp + (k + 1) * ldw;
-        if (Rops.isZero(absakk) and Rops.isZero(colmax)) {
+        // As LAPACK xLASYF: a zero column or a NaN diagonal is a singular
+        // pivot (a NaN would otherwise be taken as a 1x1 pivot unflagged).
+        if ((Rops.isZero(absakk) and Rops.isZero(colmax)) or factIsNan(ops.RealScalar, absakk)) {
             nonzero = false;
             if (info == 0) info = k + 1;
             i = k;
