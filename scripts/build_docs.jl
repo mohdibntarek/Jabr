@@ -266,9 +266,23 @@ const GUIDE_PAGES = [
         section=:start,
     ),
     (
+        slug="r/matrices",
+        label="Matrices and vectors",
+        source="docs/r/matrices.md",
+        lang=:r,
+        section=:core,
+    ),
+    (
         slug="r/operations",
-        label="Operations and factorizations",
+        label="Operations and workspaces",
         source="docs/r/operations.md",
+        lang=:r,
+        section=:core,
+    ),
+    (
+        slug="r/factorizations",
+        label="Dense factorizations",
+        source="docs/r/factorizations.md",
         lang=:r,
         section=:core,
     ),
@@ -276,6 +290,13 @@ const GUIDE_PAGES = [
         slug="r/blas",
         label="BLAS calls",
         source="docs/r/blas.md",
+        lang=:r,
+        section=:reference,
+    ),
+    (
+        slug="r/numpy",
+        label="NumPy-style API",
+        source="docs/r/numpy.md",
         lang=:r,
         section=:reference,
     ),
@@ -488,13 +509,12 @@ const TS_TARGET_MAP = Dict(
 )
 const TS_SOURCE_MAP = Dict("numpy" => "operations")
 const R_TARGET_MAP = Dict(
-    "arrays" => "operations",
-    "matrices" => "operations",
-    "factorizations" => "operations",
+    "arrays" => "matrices",
+    "linearalgebra" => "operations",
     "sugar" => "blas",
     "low-level" => "blas",
 )
-const R_SOURCE_MAP = Dict("blas" => "sugar")
+const R_SOURCE_MAP = Dict("blas" => "sugar", "numpy" => "operations")
 
 function switch_target(page, lang::Symbol)
     page.lang === lang && return page.slug
@@ -1264,7 +1284,7 @@ $(extra)
 </div>
 <footer class="foot">
 $(render_pager(page))
-<div class="colophon"><span>Jabr — matrix algebra, implemented independently in Julia and Zig, with Python, R, TypeScript/JavaScript, Go, Rust and C++ bindings.</span><a href="$(edit_url)">View this page's source on GitHub ↗</a></div>
+<div class="colophon"><a href="$(edit_url)">View this page's source on GitHub ↗</a></div>
 </footer>
 $(RAIN_JS)
 $(RAIL_JS)

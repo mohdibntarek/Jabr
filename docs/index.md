@@ -1,11 +1,10 @@
 # Jabr documentation
 
-**Jabr** is a self-contained matrix algebra library implemented independently
-in Julia and Zig, with Python, R, TypeScript/JavaScript, Go, Rust and C++
-bindings. It provides row- and column-major matrix types, structured and packed
-matrices, linear algebra and NumPy-style APIs, BLAS levels 1–3, dense
-factorizations, and a C ABI (`libjabr`). Neither implementation calls a host
-BLAS or LAPACK library.
+Jabr covers row- and column-major matrices, structured and packed storage,
+BLAS levels 1–3, dense factorizations, and Julia `LinearAlgebra`-style and
+NumPy-style APIs. Its Julia and Zig kernels are independent of host BLAS and
+LAPACK libraries, and the [C ABI](capi.md) (`libjabr`) exposes the Zig kernels
+to other languages.
 
 > **New to Jabr?** Pick the guide for the language you plan to use —
 > [Julia](julia/index.md), [Zig](zig/index.md), [Python](python/index.md),
@@ -123,10 +122,15 @@ multiply your first matrices with the Zig kernels.
 
 Learn the core API:
 
-- [Operations and factorizations](r/operations.md): the Julia
-  `LinearAlgebra`-style functional API, the NumPy-style `jabr_numpy` API,
-  factor objects, workspaces and threads.
+- [Matrices and vectors](r/matrices.md): base R double/complex matrices,
+  vectors, column-major storage, coercion and complex promotion.
+- [Operations and workspaces](r/operations.md): the Julia `LinearAlgebra`-style
+  functional API, solves, norms, threads, workspaces and library information.
+- [Dense factorizations](r/factorizations.md): Cholesky, LDLT, LU, QR and LQ
+  factor objects, solves, reconstruction and determinants.
 - [BLAS calls](r/blas.md): explicit levels 1–3, band and packed routines.
+- [NumPy-style API](r/numpy.md): the `jabr_numpy` compatibility namespace,
+  top-level aliases and Julia-vs-NumPy differences.
 - [Full R example](r/examples.md): one complete runnable program.
 
 ## Go
