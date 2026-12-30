@@ -272,7 +272,7 @@ x = <span class="hl-fn">colmajor</span>(A) \ [<span class="hl-number">1.0</span>
 <span class="hl-macro">@assert</span> A * x ≈ [<span class="hl-number">1.0</span>, <span class="hl-number">4.0</span>]</code></pre>
 <h2 id="algorithms-and-generic-scalars">Algorithms and generic scalars</h2>
 <ul>
-<li><p><strong>Cholesky</strong>: blocked right-looking lower factorization; diagonal blocks use recursive pointer/SIMD panel kernels, trailing blocks use TRMM/TRSM and SYRK/HERK updates &#40;generic scalars use the portable scalar paths&#41;.</p>
+<li><p><strong>Cholesky</strong>: recursive lower factorization; diagonal blocks of up to 32 columns use pointer/SIMD leaf kernels, and the off-diagonal blocks are updated with TRSM and SYRK/HERK &#40;run serially when the update is too small to repay waking worker threads&#41;. Generic scalars use the portable scalar paths.</p>
 </li>
 <li><p><strong>LDLᵀ</strong>: blocked unpivoted with TRMM/GEMM updates; pivoted Bunch–Kaufman uses a blocked partial-factorization panel with 1×1/2×2 pivots and a triangular-level-3 trailing <code>gemmt</code> update, followed by explicit dense <code>L</code>/<code>D</code>/<code>p</code> extraction.</p>
 </li>
@@ -282,7 +282,7 @@ x = <span class="hl-fn">colmajor</span>(A) \ [<span class="hl-number">1.0</span>
 </li>
 <li><p><strong>LQ</strong>: QR of the adjoint, with <code>L &#61; R&#39;</code> and <code>Q &#61; Q&#39;</code>; the adjoint copy is cache-tiled and the factorization runs in place on that copy.</p>
 </li>
-<li><p><strong>Kernels and portability</strong>: factorization panels use architecture-specific SIMD widths &#40;AVX-512 / AVX2 / NEON lane widths&#41; for real and complex axpy, scale, dot-product and reflector work, with portable scalar fallbacks; the large updates use the same Julia BLAS-3 kernels as the rest of the package.</p>
+<li><p><strong>Kernels and portability</strong>: factorization panels use architecture-specific SIMD widths &#40;AVX-512 / AVX2 / NEON lane widths&#41; for real and complex axpy, scale, dot-product and reflector work, including fused multi-vector pair updates and component-wise norm reductions, with portable scalar fallbacks; the large updates use the same Julia BLAS-3 kernels as the rest of the package.</p>
 </li>
 </ul>
 <p>The Julia implementations work with generic real/complex number types such as <code>Float32</code>, <code>BigFloat</code> or a custom <code>Number</code> implementing the usual arithmetic operations. The Zig backend uses built-in floats/complex types directly and supports the Zig factorization scalar protocol for other scalar types.</p>
