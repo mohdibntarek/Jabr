@@ -114,8 +114,6 @@ hr { border:0; border-top:1px solid var(--rule); margin:2.5rem 0; }
 .rail .sections a { display:block; padding:.15rem 0 .15rem .8rem; color:var(--ink-2);
   text-decoration:none; font-size:.92rem; overflow-wrap:anywhere; }
 .rail .sections a:hover { color:var(--accent); }
-.rail .burger { display:none; }
-.rail-panel { min-width:0; }
 
 /* Footer */
 .foot { max-width:77.5rem; margin:3rem auto 0; padding:0 2rem 3rem; font-family:var(--sans); }
@@ -142,28 +140,10 @@ hr { border:0; border-top:1px solid var(--rule); margin:2.5rem 0; }
   body { font-size:.96875rem; }
   .page { grid-template-columns:1fr; gap:0; padding-top:1.5rem; }
   .pager, .colophon { margin-left:0; }
-  .rail { position:fixed; right:max(1rem, env(safe-area-inset-right));
-    top:max(1rem, env(safe-area-inset-top)); z-index:50; max-height:none;
-    overflow:visible; margin:0; padding:0; border:0; background:transparent; }
-  .rail summary { display:inline-flex; align-items:center; justify-content:center;
-    width:3.1rem; height:3.1rem; padding:0; border:1px solid var(--accent); border-radius:50%;
-    background:var(--accent); color:var(--paper); cursor:pointer; list-style:none;
-    box-shadow:0 .35rem 1rem rgba(0,0,0,.45); -webkit-tap-highlight-color:transparent; }
-  .rail summary::-webkit-details-marker { display:none; }
-  .rail summary:hover, .rail summary:focus-visible { filter:brightness(1.08); outline:2px solid var(--ink);
-    outline-offset:3px; }
-  .rail .rail-label { display:none; }
-  .rail .burger { display:inline-flex; flex-direction:column; justify-content:center; gap:.24rem;
-    width:1.15rem; height:.95rem; flex:none; }
-  .rail .burger span { display:block; width:100%; height:2px; border-radius:2px;
-    background:currentColor; transition:transform .18s ease, opacity .18s ease; }
-  .rail[open] .burger span:nth-child(1) { transform:translateY(.36rem) rotate(45deg); }
-  .rail[open] .burger span:nth-child(2) { opacity:0; }
-  .rail[open] .burger span:nth-child(3) { transform:translateY(-.36rem) rotate(-45deg); }
-  .rail-panel { position:absolute; right:0; top:calc(100% + .65rem);
-    width:min(20rem, calc(100vw - 2rem)); max-height:min(70vh, 34rem); overflow:auto;
-    overscroll-behavior:contain; padding:.9rem 1rem 1rem; border:1px solid var(--rule);
-    border-radius:.5rem; background:var(--paper); box-shadow:0 .75rem 2rem rgba(0,0,0,.45); }
+  .rail { position:static; max-height:none; order:-1; margin-bottom:1.5rem;
+    border:1px solid var(--rule); border-radius:.5rem; padding:.7rem 1rem; background:var(--paper-2); }
+  .rail summary { display:block; cursor:pointer; font-weight:600; }
+  .rail[open] summary { margin-bottom:.7rem; }
   .rail h2 { display:none; }
   .lede { font-size:.95rem; }
   .lang-row { flex-direction:column; align-items:center; gap:.5rem; }
@@ -190,8 +170,7 @@ hr { border:0; border-top:1px solid var(--rule); margin:2.5rem 0; }
 </div>
 </div></header>
 <div class="page">
-<details class="rail" open><summary aria-label="Contents"><span class="burger" aria-hidden="true"><span></span><span></span><span></span></span><span class="rail-label">Contents</span></summary>
-<div class="rail-panel">
+<details class="rail" open><summary>Contents</summary>
 <h2>Zig contents</h2><ol>
 <li><a href="overview.html"><span class="n">01</span><span>Overview</span></a></li>
 <li><a href="index.html"><span class="n">02</span><span>Quick start</span></a></li>
@@ -209,7 +188,7 @@ hr { border:0; border-top:1px solid var(--rule); margin:2.5rem 0; }
 <li><a href="architecture.html"><span class="n">B</span><span>Architecture</span></a></li>
 <li><a href="kernel-design.html"><span class="n">C</span><span>Kernel design</span></a></li>
 <li><a href="benchmarking.html"><span class="n">D</span><span>Benchmarking</span></a></li>
-</ol></div></details>
+</ol></details>
 <article>
 <div class="kicker">Zig · Appendix A</div>
 <div class="markdown"><h1 id="c-abi">C ABI</h1>
@@ -224,7 +203,7 @@ zig build c-example            <span class="hl-comment"># builds and runs exampl
 <p><strong>Scalar types and prefixes.</strong> Every function exists once per compiled scalar type, prefixed <code>jabr_&lt;t&gt;_</code>:</p>
 <table><tr><th align="right"><code>t</code></th><th align="right">C type</th><th align="right"><code>t</code></th><th align="right">C type</th></tr><tr><td align="right"><code>f16</code></td><td align="right"><code>_Float16</code></td><td align="right"><code>c16</code></td><td align="right"><code>jabr_c16 &#123;_Float16 re, im&#125;</code></td></tr><tr><td align="right"><code>f32</code></td><td align="right"><code>float</code></td><td align="right"><code>c32</code></td><td align="right"><code>jabr_c32 &#123;float re, im&#125;</code></td></tr><tr><td align="right"><code>f64</code></td><td align="right"><code>double</code></td><td align="right"><code>c64</code></td><td align="right"><code>jabr_c64 &#123;double re, im&#125;</code></td></tr><tr><td align="right"><code>f80</code></td><td align="right"><code>jabr_f80</code> &#40;16 opaque bytes&#41;</td><td align="right"><code>c80</code></td><td align="right"><code>jabr_c80</code></td></tr><tr><td align="right"><code>f128</code></td><td align="right"><code>jabr_f128</code> &#40;16 opaque bytes&#41;</td><td align="right"><code>c128</code></td><td align="right"><code>jabr_c128</code></td></tr></table>
 <p>The complex structs are layout-compatible with C99 <code>_Complex</code> and Julia&#39;s <code>Complex&#123;T&#125;</code>. Scalars &#40;<code>alpha</code>, <code>beta</code>, ...&#41; are passed by pointer. Functions whose results are real, such as <code>nrm2</code>, <code>asum</code>, the cosine of <code>rot</code>/<code>rotg</code> and the parameters of <code>rotm</code>/<code>rotmg</code>, use the real type <code>R</code> of <code>T</code>.</p>
-<p><strong>Status codes.</strong> Every routine returns <code>jabr_status</code>: <code>JABR_OK</code> &#40;0&#41;, <code>JABR_OUT_OF_MEMORY</code> &#40;1&#41;, <code>JABR_DIMENSION_MISMATCH</code> &#40;2&#41;, <code>JABR_INVALID_THREAD_COUNT</code> &#40;3&#41;, <code>JABR_INVALID_ARGUMENT</code> &#40;4&#41;, <code>JABR_SINGULAR</code> &#40;5&#41; and <code>JABR_NOT_POSITIVE_DEFINITE</code> &#40;6&#41;. <code>jabr_status_string&#40;s&#41;</code> describes a code. Null pointers and invalid flags return <code>JABR_INVALID_ARGUMENT</code>; nothing aborts.</p>
+<p><strong>Status codes.</strong> Every routine returns <code>jabr_status</code>: <code>JABR_OK</code> &#40;0&#41;, <code>JABR_OUT_OF_MEMORY</code> &#40;1&#41;, <code>JABR_DIMENSION_MISMATCH</code> &#40;2&#41;, <code>JABR_INVALID_THREAD_COUNT</code> &#40;3&#41;, <code>JABR_INVALID_ARGUMENT</code> &#40;4&#41;, <code>JABR_SINGULAR</code> &#40;5&#41;, <code>JABR_NOT_POSITIVE_DEFINITE</code> &#40;6&#41; and <code>JABR_NO_CONVERGENCE</code> &#40;7, an eigenvalue or SVD iteration hit its limit&#41;. <code>jabr_status_string&#40;s&#41;</code> describes a code. Null pointers and invalid flags return <code>JABR_INVALID_ARGUMENT</code>; nothing aborts.</p>
 <p><strong>Matrices.</strong> A <code>jabr_matrix &#123;data, rows, cols, ld, layout&#125;</code> describes a caller-owned buffer in <code>JABR_ROW_MAJOR</code> &#40;element <code>data&#91;i*ld &#43; j&#93;</code>&#41; or <code>JABR_COL_MAJOR</code> &#40;element <code>data&#91;j*ld &#43; i&#93;</code>&#41; layout. Operands of one call may use any mix of layouts, and nothing is copied. Outputs must not overlap inputs.</p>
 <p><strong>Vectors.</strong> A <code>jabr_vector &#123;data, len, inc&#125;</code> has a signed stride with BLAS semantics. <code>data</code> points at the lowest-addressed element; for <code>inc &lt; 0</code>, element <code>k</code> lives at <code>data&#91;&#40;len-1-k&#41;*|inc|&#93;</code>. <code>inc</code> must be nonzero unless <code>len &#61;&#61; 0</code>.</p>
 <p><strong>Operations.</strong> <code>op_*</code> arguments take <code>JABR_OP_N</code>, <code>JABR_OP_T</code>, <code>JABR_OP_J</code> &#40;conjugate&#41; or <code>JABR_OP_C</code> &#40;conjugate transpose&#41;. Conjugation is the identity for real types.</p>
@@ -337,20 +316,6 @@ jabr_f64_workspace_destroy(ws);</code></pre>
   }
 })();
 </script>
-<script>
-(function() {
-  const rail = document.querySelector("details.rail");
-  if (!rail) return;
-  if (matchMedia("(max-width: 67.375em)").matches) rail.open = false;
-  const close = () => { rail.open = false; };
-  document.addEventListener("click", (event) => {
-    if (rail.open && !rail.contains(event.target)) close();
-  });
-  document.addEventListener("keydown", (event) => {
-    if (event.key === "Escape" && rail.open) { close(); rail.querySelector("summary")?.focus(); }
-  });
-  rail.querySelectorAll(".rail-panel a").forEach((link) => link.addEventListener("click", close));
-})();
-</script>
+<script>if (matchMedia("(max-width: 67.375em)").matches) document.querySelector("details.rail").open = false;</script>
 </body>
 </html>

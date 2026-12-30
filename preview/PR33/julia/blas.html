@@ -114,8 +114,6 @@ hr { border:0; border-top:1px solid var(--rule); margin:2.5rem 0; }
 .rail .sections a { display:block; padding:.15rem 0 .15rem .8rem; color:var(--ink-2);
   text-decoration:none; font-size:.92rem; overflow-wrap:anywhere; }
 .rail .sections a:hover { color:var(--accent); }
-.rail .burger { display:none; }
-.rail-panel { min-width:0; }
 
 /* Footer */
 .foot { max-width:77.5rem; margin:3rem auto 0; padding:0 2rem 3rem; font-family:var(--sans); }
@@ -142,28 +140,10 @@ hr { border:0; border-top:1px solid var(--rule); margin:2.5rem 0; }
   body { font-size:.96875rem; }
   .page { grid-template-columns:1fr; gap:0; padding-top:1.5rem; }
   .pager, .colophon { margin-left:0; }
-  .rail { position:fixed; right:max(1rem, env(safe-area-inset-right));
-    top:max(1rem, env(safe-area-inset-top)); z-index:50; max-height:none;
-    overflow:visible; margin:0; padding:0; border:0; background:transparent; }
-  .rail summary { display:inline-flex; align-items:center; justify-content:center;
-    width:3.1rem; height:3.1rem; padding:0; border:1px solid var(--accent); border-radius:50%;
-    background:var(--accent); color:var(--paper); cursor:pointer; list-style:none;
-    box-shadow:0 .35rem 1rem rgba(0,0,0,.45); -webkit-tap-highlight-color:transparent; }
-  .rail summary::-webkit-details-marker { display:none; }
-  .rail summary:hover, .rail summary:focus-visible { filter:brightness(1.08); outline:2px solid var(--ink);
-    outline-offset:3px; }
-  .rail .rail-label { display:none; }
-  .rail .burger { display:inline-flex; flex-direction:column; justify-content:center; gap:.24rem;
-    width:1.15rem; height:.95rem; flex:none; }
-  .rail .burger span { display:block; width:100%; height:2px; border-radius:2px;
-    background:currentColor; transition:transform .18s ease, opacity .18s ease; }
-  .rail[open] .burger span:nth-child(1) { transform:translateY(.36rem) rotate(45deg); }
-  .rail[open] .burger span:nth-child(2) { opacity:0; }
-  .rail[open] .burger span:nth-child(3) { transform:translateY(-.36rem) rotate(-45deg); }
-  .rail-panel { position:absolute; right:0; top:calc(100% + .65rem);
-    width:min(20rem, calc(100vw - 2rem)); max-height:min(70vh, 34rem); overflow:auto;
-    overscroll-behavior:contain; padding:.9rem 1rem 1rem; border:1px solid var(--rule);
-    border-radius:.5rem; background:var(--paper); box-shadow:0 .75rem 2rem rgba(0,0,0,.45); }
+  .rail { position:static; max-height:none; order:-1; margin-bottom:1.5rem;
+    border:1px solid var(--rule); border-radius:.5rem; padding:.7rem 1rem; background:var(--paper-2); }
+  .rail summary { display:block; cursor:pointer; font-weight:600; }
+  .rail[open] summary { margin-bottom:.7rem; }
   .rail h2 { display:none; }
   .lede { font-size:.95rem; }
   .lang-row { flex-direction:column; align-items:center; gap:.5rem; }
@@ -190,8 +170,7 @@ hr { border:0; border-top:1px solid var(--rule); margin:2.5rem 0; }
 </div>
 </div></header>
 <div class="page">
-<details class="rail" open><summary aria-label="Contents"><span class="burger" aria-hidden="true"><span></span><span></span><span></span></span><span class="rail-label">Contents</span></summary>
-<div class="rail-panel">
+<details class="rail" open><summary>Contents</summary>
 <h2>Julia contents</h2><ol>
 <li><a href="overview.html"><span class="n">01</span><span>Overview</span></a></li>
 <li><a href="index.html"><span class="n">02</span><span>Quick start</span></a></li>
@@ -210,7 +189,7 @@ hr { border:0; border-top:1px solid var(--rule); margin:2.5rem 0; }
 <li><a href="architecture.html"><span class="n">B</span><span>Architecture</span></a></li>
 <li><a href="kernel-design.html"><span class="n">C</span><span>Kernel design</span></a></li>
 <li><a href="benchmarking.html"><span class="n">D</span><span>Benchmarking</span></a></li>
-</ol></div></details>
+</ol></details>
 <article>
 <div class="kicker">Julia · Chapter 07</div>
 <div class="markdown"><h1 id="jabrblas"><code>Jabr.BLAS</code></h1>
@@ -231,12 +210,12 @@ B.<span class="hl-fn">gemm</span>(<span class="hl-string">'N'</span>, <span clas
 <p><code>LinearAlgebra.BLAS</code> does not wrap <code>swap&#33;</code>, <code>rotg</code>, <code>rotm&#33;</code>, <code>rotmg</code>, <code>gerc&#33;</code>, <code>syr2&#33;</code>, <code>her2&#33;</code>, <code>hpr&#33;</code>, <code>spr2&#33;</code>, <code>hpr2&#33;</code>, <code>hbmv&#33;</code>, <code>tbmv&#33;</code>, <code>tbsv&#33;</code>, <code>tpmv&#33;</code> or <code>tpsv&#33;</code>; <code>Jabr.BLAS</code> provides them with the reference BLAS argument order.</p>
 <p>Level-1 routines accept any <code>AbstractVector</code>, including strided and reversed views, and the <code>&#40;n, x, incx&#41;</code> strided forms &#40;<code>dot&#40;n, x, incx, y, incy&#41;</code>, <code>axpy&#33;&#40;n, a, x, incx, y, incy&#41;</code>, <code>scal&#33;&#40;n, a, x, incx&#41;</code>, ...&#41;. Band storage follows BLAS: <code>A&#91;i, j&#93; &#61; AB&#91;ku &#43; 1 &#43; i - j, j&#93;</code>. Packed storage is a vector holding one triangle column by column. <code>iamax</code> returns the 1-based logical index &#40;0 for an empty vector&#41;.</p>
 <h2 id="backends">Backends</h2>
-<p>The Zig kernels run when any matrix or vector argument is a <code>Jabr.Zig.LayoutMatrix</code>, or inside <code>with_backend&#40;:zig&#41;</code>. Otherwise the pure-Julia kernels run:</p>
-<pre><code class="language-julia"><span class="hl-type">Jabr</span>.BLAS.<span class="hl-fn">with_backend</span>(:zig) <span class="hl-keyword">do</span>
-    <span class="hl-type">Jabr</span>.BLAS.<span class="hl-fn">gemv</span>(<span class="hl-string">'N'</span>, A, x)          <span class="hl-comment"># Zig GEMV on a plain Matrix</span>
-<span class="hl-keyword">end</span>
-<span class="hl-type">Jabr</span>.BLAS.<span class="hl-fn">gemv</span>(<span class="hl-string">'N'</span>, <span class="hl-type">ZigColMajorMatrix</span>(A), x)   <span class="hl-comment"># Zig because of the argument</span></code></pre>
-<p><code>Jabr.BLAS.BACKEND</code> is the <code>ScopedValue</code> that <code>with_backend</code> sets, so the choice is task-local and nests. An argument the selected backend cannot handle always falls back to the Julia kernels. Examples are an element type outside Zig&#39;s set &#40;<code>BigFloat</code>, <code>Rational</code>, integers&#41; and an array that is not strided. Matrices may be <code>Matrix</code>, strided views &#40;including padded ones&#41;, <code>transpose</code>/<code>adjoint</code> wrappers, or layout matrices of either family in either layout.</p>
+<p>Zig matrices and vectors &#40;<code>ZigColMajorMatrix</code>, <code>ZigRowMajorMatrix</code>, <code>ZigVector</code>, and their views, transposes and other wrappers&#41; run the Zig kernels, and only them. Every other array runs the pure-Julia kernels:</p>
+<pre><code class="language-julia"><span class="hl-type">Az</span>, xz = <span class="hl-type">ZigColMajorMatrix</span>(A), <span class="hl-type">ZigVector</span>(x)   <span class="hl-comment"># explicit conversion</span>
+<span class="hl-type">Jabr</span>.BLAS.<span class="hl-fn">gemv</span>(<span class="hl-string">'N'</span>, <span class="hl-type">Az</span>, xz)                    <span class="hl-comment"># Zig GEMV, returns a ZigVector</span>
+<span class="hl-type">Jabr</span>.BLAS.<span class="hl-fn">gemv</span>(<span class="hl-string">'N'</span>, A, x)                      <span class="hl-comment"># Julia kernels</span>
+<span class="hl-type">Jabr</span>.BLAS.<span class="hl-fn">gemv</span>(<span class="hl-string">'N'</span>, <span class="hl-type">Az</span>, x)                     <span class="hl-comment"># ArgumentError: convert x too</span></code></pre>
+<p>Zig arrays combine only with Zig arrays: a plain <code>Matrix</code>/<code>Vector</code> or a <code>Jabr.Julia</code> matrix next to one throws an <code>ArgumentError</code> asking for an explicit conversion. A call the Zig kernels cannot take &#40;Zig arrays of different element types, a non-strided view of a Zig matrix&#41; also throws rather than running Julia. Rows and columns of Zig matrices &#40;<code>view&#40;A, :, j&#41;</code>, <code>A&#91;i, :&#93;</code>&#41; are <code>ZigVector</code>s. Allocating functions &#40;<code>gemm</code>, <code>gemv</code>, <code>syrk</code>, …&#41; return Zig results for Zig arguments, with the arguments&#39; element type &#40;scalars are converted to it&#41;. <code>LinearAlgebra.dot</code>, <code>norm</code>, <code>axpy&#33;</code> and <code>axpby&#33;</code> on two Zig arrays run the same Zig kernels. The Julia kernels take <code>Matrix</code>, strided views &#40;including padded ones&#41;, <code>transpose</code>/<code>adjoint</code> wrappers and <code>Jabr.Julia</code> matrices in either layout, with any element type.</p>
 <h2 id="threads">Threads</h2>
 <p><code>Jabr.BLAS.set_num_threads&#40;n&#41;</code> sets the default worker count, and <code>Jabr.BLAS.get_num_threads&#40;&#41;</code> reads it. As in <code>LinearAlgebra.BLAS</code>, the setting is global. It applies to the Level-3 functions here and to every other Jabr call that does not pass <code>threads</code> explicitly: the BLAS-3 sugar, <code>*</code>, <code>\</code>, <code>/</code>, <code>Jabr.mul&#33;</code> and the rest. The default is 1. Levels 1 and 2 always run single-threaded.</p>
 <h2 id="differences-from-linearalgebrablas">Differences from <code>LinearAlgebra.BLAS</code></h2>
@@ -322,20 +301,6 @@ B.<span class="hl-fn">gemm</span>(<span class="hl-string">'N'</span>, <span clas
   }
 })();
 </script>
-<script>
-(function() {
-  const rail = document.querySelector("details.rail");
-  if (!rail) return;
-  if (matchMedia("(max-width: 67.375em)").matches) rail.open = false;
-  const close = () => { rail.open = false; };
-  document.addEventListener("click", (event) => {
-    if (rail.open && !rail.contains(event.target)) close();
-  });
-  document.addEventListener("keydown", (event) => {
-    if (event.key === "Escape" && rail.open) { close(); rail.querySelector("summary")?.focus(); }
-  });
-  rail.querySelectorAll(".rail-panel a").forEach((link) => link.addEventListener("click", close));
-})();
-</script>
+<script>if (matchMedia("(max-width: 67.375em)").matches) document.querySelector("details.rail").open = false;</script>
 </body>
 </html>

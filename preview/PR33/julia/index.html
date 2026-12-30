@@ -114,8 +114,6 @@ hr { border:0; border-top:1px solid var(--rule); margin:2.5rem 0; }
 .rail .sections a { display:block; padding:.15rem 0 .15rem .8rem; color:var(--ink-2);
   text-decoration:none; font-size:.92rem; overflow-wrap:anywhere; }
 .rail .sections a:hover { color:var(--accent); }
-.rail .burger { display:none; }
-.rail-panel { min-width:0; }
 
 /* Footer */
 .foot { max-width:77.5rem; margin:3rem auto 0; padding:0 2rem 3rem; font-family:var(--sans); }
@@ -142,28 +140,10 @@ hr { border:0; border-top:1px solid var(--rule); margin:2.5rem 0; }
   body { font-size:.96875rem; }
   .page { grid-template-columns:1fr; gap:0; padding-top:1.5rem; }
   .pager, .colophon { margin-left:0; }
-  .rail { position:fixed; right:max(1rem, env(safe-area-inset-right));
-    top:max(1rem, env(safe-area-inset-top)); z-index:50; max-height:none;
-    overflow:visible; margin:0; padding:0; border:0; background:transparent; }
-  .rail summary { display:inline-flex; align-items:center; justify-content:center;
-    width:3.1rem; height:3.1rem; padding:0; border:1px solid var(--accent); border-radius:50%;
-    background:var(--accent); color:var(--paper); cursor:pointer; list-style:none;
-    box-shadow:0 .35rem 1rem rgba(0,0,0,.45); -webkit-tap-highlight-color:transparent; }
-  .rail summary::-webkit-details-marker { display:none; }
-  .rail summary:hover, .rail summary:focus-visible { filter:brightness(1.08); outline:2px solid var(--ink);
-    outline-offset:3px; }
-  .rail .rail-label { display:none; }
-  .rail .burger { display:inline-flex; flex-direction:column; justify-content:center; gap:.24rem;
-    width:1.15rem; height:.95rem; flex:none; }
-  .rail .burger span { display:block; width:100%; height:2px; border-radius:2px;
-    background:currentColor; transition:transform .18s ease, opacity .18s ease; }
-  .rail[open] .burger span:nth-child(1) { transform:translateY(.36rem) rotate(45deg); }
-  .rail[open] .burger span:nth-child(2) { opacity:0; }
-  .rail[open] .burger span:nth-child(3) { transform:translateY(-.36rem) rotate(-45deg); }
-  .rail-panel { position:absolute; right:0; top:calc(100% + .65rem);
-    width:min(20rem, calc(100vw - 2rem)); max-height:min(70vh, 34rem); overflow:auto;
-    overscroll-behavior:contain; padding:.9rem 1rem 1rem; border:1px solid var(--rule);
-    border-radius:.5rem; background:var(--paper); box-shadow:0 .75rem 2rem rgba(0,0,0,.45); }
+  .rail { position:static; max-height:none; order:-1; margin-bottom:1.5rem;
+    border:1px solid var(--rule); border-radius:.5rem; padding:.7rem 1rem; background:var(--paper-2); }
+  .rail summary { display:block; cursor:pointer; font-weight:600; }
+  .rail[open] summary { margin-bottom:.7rem; }
   .rail h2 { display:none; }
   .lede { font-size:.95rem; }
   .lang-row { flex-direction:column; align-items:center; gap:.5rem; }
@@ -190,8 +170,7 @@ hr { border:0; border-top:1px solid var(--rule); margin:2.5rem 0; }
 </div>
 </div></header>
 <div class="page">
-<details class="rail" open><summary aria-label="Contents"><span class="burger" aria-hidden="true"><span></span><span></span><span></span></span><span class="rail-label">Contents</span></summary>
-<div class="rail-panel">
+<details class="rail" open><summary>Contents</summary>
 <h2>Julia contents</h2><ol>
 <li><a href="overview.html"><span class="n">01</span><span>Overview</span></a></li>
 <li class="active"><a href="index.html" aria-current="page"><span class="n">02</span><span>Quick start</span></a><div class="sections"><a href="#requirements">Requirements</a><a href="#1-install">1. Install</a><a href="#2-try-your-first-matrix-product">2. Try your first matrix product</a><a href="#3-run-the-tests">3. Run the tests</a><a href="#next-steps">Next steps</a></div></li>
@@ -210,7 +189,7 @@ hr { border:0; border-top:1px solid var(--rule); margin:2.5rem 0; }
 <li><a href="architecture.html"><span class="n">B</span><span>Architecture</span></a></li>
 <li><a href="kernel-design.html"><span class="n">C</span><span>Kernel design</span></a></li>
 <li><a href="benchmarking.html"><span class="n">D</span><span>Benchmarking</span></a></li>
-</ol></div></details>
+</ol></details>
 <article>
 <div class="kicker">Julia · Chapter 02</div>
 <div class="markdown"><h1 id="julia-quick-start">Julia quick start</h1>
@@ -261,10 +240,10 @@ X = <span class="hl-fn">lower</span>(L) \ [<span class="hl-number">4.0</span>, <
 <span class="hl-comment"># Scalar types to compile: f16, f32, f64, f80, f128, c16, c32, c64, c80,</span>
 <span class="hl-comment"># c128, or [&quot;all&quot;]. Default: [&quot;f32&quot;, &quot;f64&quot;].</span>
 <span class="hl-fn">zig_types</span> = [<span class="hl-string">&quot;f32&quot;</span>, <span class="hl-string">&quot;f64&quot;</span>]</code></pre>
-<table><tr><th align="right">Preference</th><th align="right">Type</th><th align="right">Default</th><th align="right">Meaning</th></tr><tr><td align="right"><code>compile_zig</code></td><td align="right"><code>Bool</code></td><td align="right"><code>false</code></td><td align="right">Run <code>zig build lib -Dtypes&#61;&lt;zig_types&gt;</code> in <code>native/</code> automatically when <code>libjabr</code> is missing, stale, or built for a different type list.</td></tr><tr><td align="right"><code>zig_types</code></td><td align="right">array of strings</td><td align="right"><code>&#91;&quot;f32&quot;, &quot;f64&quot;&#93;</code></td><td align="right">Scalar types compiled into <code>libjabr</code>: <code>f16</code>, <code>f32</code>, <code>f64</code>, <code>f80</code>, <code>f128</code>, <code>c16</code>, <code>c32</code>, <code>c64</code>, <code>c80</code>, <code>c128</code>, or <code>&quot;all&quot;</code>.</td></tr></table>
-<p>Preferences are compile-time settings read when <code>Jabr</code> is precompiled, so write the file before <code>using Jabr</code> / <code>Pkg.precompile&#40;&#41;</code>. Changing them after <code>Jabr</code> is loaded does not affect the current session; restart Julia &#40;and optionally run <code>Pkg.precompile&#40;&#41;</code>&#41; to apply the new values. When <code>compile_zig &#61; true</code>, the build uses <code>zig</code> from <code>PATH</code> &#40;or <code>ENV&#91;&quot;JABR_ZIG&quot;&#93;</code>&#41;. <code>ENV&#91;&quot;JABR_LIB&quot;&#93;</code> takes precedence and points at an explicit existing library instead.</p>
+<table><tr><th align="right">Preference</th><th align="right">Type</th><th align="right">Default</th><th align="right">Meaning</th></tr><tr><td align="right"><code>compile_zig</code></td><td align="right"><code>Bool</code></td><td align="right"><code>false</code></td><td align="right">Run <code>zig build lib -Dtypes&#61;&lt;zig_types&gt;</code> in <code>native/</code> automatically when <code>libjabr</code> is missing, stale, or built for a different type list. Each type set is built into its own directory, <code>native/zig-out/prefs/&lt;types&gt;/</code>.</td></tr><tr><td align="right"><code>zig_types</code></td><td align="right">array of strings</td><td align="right"><code>&#91;&quot;f32&quot;, &quot;f64&quot;&#93;</code></td><td align="right">Scalar types compiled into <code>libjabr</code>: <code>f16</code>, <code>f32</code>, <code>f64</code>, <code>f80</code>, <code>f128</code>, <code>c16</code>, <code>c32</code>, <code>c64</code>, <code>c80</code>, <code>c128</code>, or <code>&quot;all&quot;</code>.</td></tr></table>
+<p>Preferences are compile-time settings read when <code>Jabr</code> is precompiled, so write the file before <code>using Jabr</code> / <code>Pkg.precompile&#40;&#41;</code>. Changing them after <code>Jabr</code> is loaded does not affect the current session; restart Julia &#40;and optionally run <code>Pkg.precompile&#40;&#41;</code>&#41; to apply the new values. When <code>compile_zig &#61; true</code>, the build uses <code>zig</code> from <code>PATH</code> &#40;or <code>ENV&#91;&quot;JABR_ZIG&quot;&#93;</code>&#41;. <code>ENV&#91;&quot;JABR_LIB&quot;&#93;</code> takes precedence and points at an explicit existing library instead. If the automatic build fails &#40;no <code>zig</code>, the wrong Zig version, a compile error&#41;, loading <code>Jabr</code> logs the error and continues without the Zig backend. In a read-only install &#40;<code>Pkg.add</code>&#41;, the build goes to a scratch directory in your depot instead of <code>native/zig-out/prefs/</code>; set <code>ENV&#91;&quot;JABR_ZIG_BUILD_DIR&quot;&#93;</code> to choose the location &#40;builds go in a subdirectory per Jabr version and source tree there&#41;. A build is reused while the native sources and <code>zig_types</code> are unchanged; after upgrading Zig or changing build flags, delete that type set&#39;s directory to force a rebuild. A compile error is not retried for an hour unless the sources, <code>zig_types</code> or <code>zig</code> change.</p>
 <p><code>Jabr.Zig.configure&#40;; compile_zig&#61;true, types&#61;&#91;&quot;f32&quot;, &quot;f64&quot;&#93;&#41;</code> writes the same preferences to the active project&#39;s <code>LocalPreferences.toml</code> from Julia; restart Julia afterwards for them to take effect.</p>
-<p><code>Jabr.Zig.isavailable&#40;&#41;</code> reports whether <code>libjabr</code> was found, <code>Jabr.Zig.isavailable&#40;T&#41;</code> whether it was compiled for element type <code>T</code>, and <code>Jabr.Zig.compiled_types&#40;&#41;</code> lists the compiled tags. If the library is not built or a requested element type was not compiled, constructing or using Zig matrices throws an error explaining how to enable it; the Julia kernels are unaffected.</p>
+<p><code>Jabr.Zig.isavailable&#40;&#41;</code> reports whether <code>libjabr</code> was found, <code>Jabr.Zig.isavailable&#40;T&#41;</code> whether it was compiled for element type <code>T</code>, and <code>Jabr.Zig.compiled_types&#40;&#41;</code> lists the compiled tags. If the library is not built, Zig kernel calls throw an error explaining how to build it; if a requested element type was not compiled, constructing Zig matrices or vectors of it throws an <code>ArgumentError</code>. The Julia kernels are unaffected.</p>
 <h2 id="3-run-the-tests">3. Run the tests</h2>
 <pre><code class="language-sh">JULIA_NUM_THREADS=4 julia <span class="hl-flag">--startup-file</span>=no <span class="hl-flag">--project</span>=. <span class="hl-flag">-e</span> <span class="hl-string">'using Pkg; Pkg.test()'</span></code></pre>
 <p><code>Pkg.test&#40;&#41;</code> exercises the Julia kernels, the Julia-facing API, and the <code>Jabr.Zig</code> family when <code>libjabr</code> is available.</p>
@@ -358,20 +337,6 @@ X = <span class="hl-fn">lower</span>(L) \ [<span class="hl-number">4.0</span>, <
   }
 })();
 </script>
-<script>
-(function() {
-  const rail = document.querySelector("details.rail");
-  if (!rail) return;
-  if (matchMedia("(max-width: 67.375em)").matches) rail.open = false;
-  const close = () => { rail.open = false; };
-  document.addEventListener("click", (event) => {
-    if (rail.open && !rail.contains(event.target)) close();
-  });
-  document.addEventListener("keydown", (event) => {
-    if (event.key === "Escape" && rail.open) { close(); rail.querySelector("summary")?.focus(); }
-  });
-  rail.querySelectorAll(".rail-panel a").forEach((link) => link.addEventListener("click", close));
-})();
-</script>
+<script>if (matchMedia("(max-width: 67.375em)").matches) document.querySelector("details.rail").open = false;</script>
 </body>
 </html>
