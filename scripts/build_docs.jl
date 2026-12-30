@@ -8,11 +8,11 @@
 # Usage:
 #   julia --startup-file=no scripts/build_docs.jl
 # Output:
-#   docs/site/julia/*.html, zig/*.html and python/*.html. The shared pages
-#   (overview, C ABI, architecture, ...) are rendered once into each
-#   language's tree, so they keep that language's navigation.
-#   docs/site/index.html and the old top-level shared URLs (capi.html,
-#   benchmarking.html, ...) redirect into the Julia tree.
+#   One HTML tree per language: julia/, zig/, python/, typescript/, go/, rust/
+#   and cpp/. The shared pages (overview, C ABI, architecture, ...) are
+#   rendered once into each language's tree, so they keep that language's
+#   navigation. docs/site/index.html and the old top-level shared URLs
+#   (capi.html, benchmarking.html, ...) redirect into the Julia tree.
 
 using Markdown
 
@@ -21,9 +21,15 @@ include(joinpath(@__DIR__, "highlight.jl"))
 const ROOT = normpath(joinpath(@__DIR__, ".."))
 const OUT = joinpath(ROOT, "docs", "site")
 
-const LANGS = (:julia, :zig, :python, :typescript)
+const LANGS = (:julia, :zig, :python, :typescript, :go, :rust, :cpp)
 const LANG_NAMES = Dict(
-    :julia => "Julia", :zig => "Zig", :python => "Python", :typescript => "TypeScript"
+    :julia => "Julia",
+    :zig => "Zig",
+    :python => "Python",
+    :typescript => "TypeScript",
+    :go => "Go",
+    :rust => "Rust",
+    :cpp => "C++",
 )
 
 # Language-independent pages. `old` is the pre-split top-level URL, kept as a
@@ -31,15 +37,6 @@ const LANG_NAMES = Dict(
 const SHARED_PAGES = [
     (name="overview", label="Overview", source="docs/index.md", section=:home, old="index"),
     (name="capi", label="C ABI", source="docs/capi.md", section=:project, old="capi"),
-    (name="go", label="Go bindings", source="docs/go.md", section=:project, old="go"),
-    (
-        name="rust",
-        label="Rust bindings",
-        source="docs/rust.md",
-        section=:project,
-        old="rust",
-    ),
-    (name="cpp", label="C++ bindings", source="docs/cpp.md", section=:project, old="cpp"),
     (
         name="architecture",
         label="Architecture",
@@ -260,6 +257,47 @@ const GUIDE_PAGES = [
         lang=:typescript,
         section=:example,
     ),
+    (
+        slug="go/index",
+        label="Go bindings",
+        source="docs/go/index.md",
+        lang=:go,
+        section=:start,
+    ),
+    (
+        slug="rust/index",
+        label="Rust bindings",
+        source="docs/rust/index.md",
+        lang=:rust,
+        section=:start,
+    ),
+    (
+        slug="cpp/index",
+        label="C++ bindings",
+        source="docs/cpp/index.md",
+        lang=:cpp,
+        section=:start,
+    ),
+]
+
+# The Go, Rust and C++ guides used to be shared project pages rendered inside
+# the Julia tree; old URLs redirect to their own tabs.
+const LEGACY_REDIRECTS = [
+    ("go", "go/index"),
+    ("rust", "rust/index"),
+    ("cpp", "cpp/index"),
+    ("julia/go", "go/index"),
+    ("julia/rust", "rust/index"),
+    ("julia/cpp", "cpp/index"),
+    ("zig/go", "go/index"),
+    ("zig/rust", "rust/index"),
+    ("zig/cpp", "cpp/index"),
+    ("python/go", "go/index"),
+    ("python/rust", "rust/index"),
+    ("python/cpp", "cpp/index"),
+    ("typescript/go", "go/index"),
+    ("typescript/rust", "rust/index"),
+    ("typescript/cpp", "cpp/index"),
 ]
 
 # Every rendered page: each shared page once per language, then the guides.
@@ -400,14 +438,21 @@ a:hover { text-decoration-color:var(--accent); }
 .tab-zig { --tab:#ff7a1f; }
 .tab-python { --tab:#4b8bbe; }
 .tab-typescript { --tab:#3178c6; }
+.tab-go { --tab:#00add8; }
+.tab-rust { --tab:#dea584; }
+.tab-cpp { --tab:#659ad2; }
 
-/* Per-language theme: Julia purple, Zig orange, Python blue. Only accents
-   change (links, chapter kicker, current page in the contents, callouts); the
-   black background is shared. --rain / --rain-head colour the masthead rain. */
+/* Per-language theme: Julia purple, Zig orange, Python blue, TypeScript blue,
+   Go cyan, Rust salmon and C++ blue. Only accents change (links, chapter
+   kicker, current page in the contents, callouts); the black background is
+   shared. --rain / --rain-head colour the masthead rain. */
 body.lang-julia { --accent:#b48ad6; --accent-2:#1e1726; --rain:#8a52c4; --rain-head:#e2ccf7; }
 body.lang-zig { --accent:#ff8a3d; --accent-2:#25170e; --rain:#ff7a1f; --rain-head:#ffe3cf; }
 body.lang-python { --accent:#7fb3f0; --accent-2:#121b28; --rain:#4b8bbe; --rain-head:#dbeafe; }
 body.lang-typescript { --accent:#6aa6f0; --accent-2:#101b2b; --rain:#3178c6; --rain-head:#dbeafe; }
+body.lang-go { --accent:#4cc9f0; --accent-2:#0e2027; --rain:#00add8; --rain-head:#d7f4ff; }
+body.lang-rust { --accent:#e6a17d; --accent-2:#261813; --rain:#dea584; --rain-head:#fff0e8; }
+body.lang-cpp { --accent:#6aa9e0; --accent-2:#101c2c; --rain:#00599c; --rain-head:#dbeafe; }
 
 /* Page */
 /* Contents rail width and its gap to the text; the footer lines up with the text. */
@@ -747,7 +792,7 @@ end
 # One-line description of Jabr, shown in the masthead above the language tabs.
 const LEDE =
     "A self-contained matrix algebra library, implemented independently in " *
-    "Julia and Zig with Python and TypeScript/JavaScript bindings."
+    "Julia and Zig with Python, TypeScript/JavaScript, Go, Rust and C++ bindings."
 
 function render_mast(page)
     return """
@@ -930,7 +975,7 @@ header_level(b) = b isa Markdown.Header ? typeof(b).parameters[1] : nothing
 # docs/index.md is language-neutral (it is also read on GitHub), so it lists
 # all guides. On the site the overview lives inside one language's tab, where
 # that choice is already made: drop the other languages' sections (headings
-# named "Julia", "Zig" or "Python", at any level, up to the next heading at
+# named after any language in LANGS, at any level, up to the next heading at
 # the same or higher level). A "## Choose your language" wrapper, if present,
 # becomes "## Where to start" without its intro or the current language's own
 # sub-heading. The masthead links the repository, so a "Source code:" line goes.
@@ -1070,7 +1115,7 @@ $(extra)
 </div>
 <footer class="foot">
 $(render_pager(page))
-<div class="colophon"><span>Jabr — matrix algebra, implemented independently in Julia and Zig, with Python and TypeScript/JavaScript bindings.</span><a href="$(edit_url)">View this page's source on GitHub ↗</a></div>
+<div class="colophon"><span>Jabr — matrix algebra, implemented independently in Julia and Zig, with Python, TypeScript/JavaScript, Go, Rust and C++ bindings.</span><a href="$(edit_url)">View this page's source on GitHub ↗</a></div>
 </footer>
 $(RAIN_JS)
 $(RAIL_JS)
@@ -1090,10 +1135,13 @@ function main()
         mkpath(dirname(outpath))
         write(outpath, html)
     end
-    for sp in SHARED_PAGES
-        target = rel_href(sp.old, "julia/$(sp.name)")
+    redirects = vcat(
+        [(sp.old, "julia/$(sp.name)") for sp in SHARED_PAGES], LEGACY_REDIRECTS
+    )
+    for (old, slug) in redirects
+        target = rel_href(old, slug)
         write(
-            joinpath(OUT, sp.old * ".html"),
+            joinpath(OUT, old * ".html"),
             """
 <!doctype html>
 <html lang="en">

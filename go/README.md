@@ -81,7 +81,7 @@ func main() {
 }
 ```
 
-See the Go guide in the repository documentation (`docs/go.md`) for the full
+See the Go guide in the repository documentation (`docs/go/index.md`) for the full
 API reference and runnable example.
 
 ## License and API provenance

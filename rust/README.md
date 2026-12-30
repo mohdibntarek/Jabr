@@ -61,7 +61,7 @@ fn main() -> Result<(), jabr::Error> {
 }
 ```
 
-See the Rust guide in the repository documentation (`docs/rust.md`) for the
+See the Rust guide in the repository documentation (`docs/rust/index.md`) for the
 full API reference and runnable example.
 
 ## License and API provenance
