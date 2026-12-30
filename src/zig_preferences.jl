@@ -8,11 +8,13 @@
 #     compile_zig = true
 #     zig_types = ["f32", "f64"]
 #
-# `compile_zig = true` builds `native/zig-out/lib/libjabr.*` automatically from
-# `native/` with `zig build lib -Dtypes=<zig_types>` at precompile/module-load
-# time. `zig_types` selects the scalar types exported by the native library;
-# the ABI tags are `f16`, `f32`, `f64`, `f80`, `f128` and their complex
-# counterparts `c16`, `c32`, `c64`, `c80`, `c128` (or `"all"`).
+# `compile_zig = true` builds libjabr automatically from `native/` with
+# `zig build lib -Dtypes=<zig_types>` at precompile/module-load time, into a
+# directory per type set (`native/zig-out/prefs/<types>/lib/`), so projects
+# with different `zig_types` sharing one Jabr checkout do not rebuild each
+# other's library. `zig_types` selects the scalar types exported by the native
+# library; the ABI tags are `f16`, `f32`, `f64`, `f80`, `f128` and their
+# complex counterparts `c16`, `c32`, `c64`, `c80`, `c128` (or `"all"`).
 
 using Preferences
 
@@ -54,14 +56,28 @@ function _normalize_zig_types(raw)
             "Jabr preference `zig_types` must list at least one scalar type ($(join(_ZIG_TYPE_TAGS, ", ")) or \"all\")",
         ),
     )
-    return out
+    # Canonical order, so the same set of types always names the same build.
+    return String[t for t in _ZIG_TYPE_TAGS if t in out]
 end
+
+# Invalid preferences never stop Jabr from loading: they are collected here,
+# reported when Jabr loads (see `Zig._init!`), and only disable the automatic
+# build (an invalid `compile_zig` counts as `false`; an invalid `zig_types`
+# makes a `compile_zig` build fail with this message).
+const _PREF_ERRORS = String[]
 
 const _PREF_COMPILE_ZIG = let
     v = @load_preference("compile_zig", false)
-    v isa Bool || throw(
-        ArgumentError("Jabr preference `compile_zig` must be a Bool; got $(repr(v))"),
+    v isa Bool || push!(
+        _PREF_ERRORS,
+        "Jabr preference `compile_zig` must be a Bool; got $(repr(v)) (treated as false)",
     )
-    v
+    v === true
 end
-const _PREF_ZIG_TYPES = _normalize_zig_types(@load_preference("zig_types", ["f32", "f64"]))
+const _PREF_ZIG_TYPES = try
+    _normalize_zig_types(@load_preference("zig_types", ["f32", "f64"]))
+catch e
+    e isa ArgumentError || rethrow()
+    push!(_PREF_ERRORS, e.msg)
+    String[]
+end

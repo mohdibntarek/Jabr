@@ -72,7 +72,8 @@ Supported zero-copy operands and results are dense `Matrix` values, unit-stride
 cannot be represented by an `N`/`T`/`C` flag (for example a complex `Adjoint`
 of a column-major matrix in a rank-k call) are materialized internally. Other
 `AbstractMatrix` types fall back to generic scalar loops without copying; their
-`getindex`/`setindex!` methods must be defined.
+`getindex`/`setindex!` methods must be defined. Zig matrices never take that
+fallback: an operand the Zig kernels cannot describe throws.
 
 Dimensions are validated through `size` before any call, and failures throw
 `DimensionMismatch` naming the operands (for example `gemm!: C is ... A is ...

@@ -46,24 +46,28 @@ index (0 for an empty vector).
 
 ## Backends
 
-The Zig kernels run when any matrix or vector argument is a
-`Jabr.Zig.LayoutMatrix`, or inside `with_backend(:zig)`. Otherwise the
-pure-Julia kernels run:
+Zig matrices and vectors (`ZigColMajorMatrix`, `ZigRowMajorMatrix`,
+`ZigVector`, and their views, transposes and other wrappers) run the Zig
+kernels, and only them. Every other array runs the pure-Julia kernels:
 
 ```julia
-Jabr.BLAS.with_backend(:zig) do
-    Jabr.BLAS.gemv('N', A, x)          # Zig GEMV on a plain Matrix
-end
-Jabr.BLAS.gemv('N', ZigColMajorMatrix(A), x)   # Zig because of the argument
+Az, xz = ZigColMajorMatrix(A), ZigVector(x)   # explicit conversion
+Jabr.BLAS.gemv('N', Az, xz)                    # Zig GEMV, returns a ZigVector
+Jabr.BLAS.gemv('N', A, x)                      # Julia kernels
+Jabr.BLAS.gemv('N', Az, x)                     # ArgumentError: convert x too
 ```
 
-`Jabr.BLAS.BACKEND` is the `ScopedValue` that `with_backend` sets, so the
-choice is task-local and nests. An argument the selected backend cannot
-handle always falls back to the Julia kernels. Examples are an element type
-outside Zig's set (`BigFloat`, `Rational`, integers) and an array that is not
-strided. Matrices may be `Matrix`, strided views (including padded ones),
-`transpose`/`adjoint` wrappers, or layout matrices of either family in either
-layout.
+Zig arrays combine only with Zig arrays: a plain `Matrix`/`Vector` or a
+`Jabr.Julia` matrix next to one throws an `ArgumentError` asking for an
+explicit conversion. A call the Zig kernels cannot take (Zig arrays of
+different element types, a non-strided view of a Zig matrix) also throws
+rather than running Julia. Rows and columns of Zig matrices (`view(A, :, j)`,
+`A[i, :]`) are `ZigVector`s. Allocating functions (`gemm`, `gemv`, `syrk`,
+…) return Zig results for Zig arguments, with the arguments' element type
+(scalars are converted to it). `LinearAlgebra.dot`, `norm`, `axpy!` and
+`axpby!` on two Zig arrays run the same Zig kernels. The Julia kernels take `Matrix`, strided views
+(including padded ones), `transpose`/`adjoint` wrappers and `Jabr.Julia`
+matrices in either layout, with any element type.
 
 ## Threads
 

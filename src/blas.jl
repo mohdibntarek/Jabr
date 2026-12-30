@@ -11,17 +11,16 @@ Jabr's kernels instead of an external BLAS. It also provides the routines
 `gerc!`, `syr2!`, `her2!`, `hpr!`, `spr2!`, `hpr2!`, `tbmv!`, `tbsv!`,
 `tpmv!`, `tpsv!`, `hbmv!`).
 
-Backend: the Zig kernels run when any matrix/vector argument is a
-`Jabr.Zig.LayoutMatrix`, or inside `Jabr.BLAS.with_backend(:zig) do ... end`;
-otherwise the pure-Julia kernels run. Element types the selected backend
-cannot handle (e.g. `BigFloat` on Zig, or non-strided arrays) use the Julia
-kernels. Matrices may be `Matrix`, strided views, or layout matrices of
-either family in any layout.
+Backend: Zig matrices and vectors (`ZigColMajorMatrix`, `ZigRowMajorMatrix`,
+`ZigVector`, their views and wrappers) run only the Zig kernels, and combine
+only with each other: convert plain arrays explicitly. A call the Zig
+kernels cannot take (mixed element types, non-strided views) throws. All
+other arrays (`Matrix`, strided views, `Jabr.Julia` matrices, any element
+type) run the pure-Julia kernels.
 """
 module BLAS
 
 using ..Jabr: Jabr, AbstractLayoutMatrix, JuliaBlas12, Zig
-using Base.ScopedValues: ScopedValue, with
 
 const _J12 = JuliaBlas12
 
@@ -84,27 +83,6 @@ export rot!,
     trsm
 
 """
-    Jabr.BLAS.BACKEND :: ScopedValue{Symbol}
-
-Default backend (`:julia` or `:zig`) for arguments that do not force one.
-Set it for a dynamic scope with [`with_backend`](@ref).
-"""
-const BACKEND = ScopedValue(:julia)
-
-"""
-    with_backend(f, backend::Symbol)
-
-Run `f()` with the `Jabr.BLAS` functions (all three levels) using `backend`
-(`:julia` or `:zig`) for plain Julia arrays. The rest of the API picks the
-backend from the matrix types instead: a `Jabr.Zig` output runs the Zig
-kernels.
-"""
-function with_backend(f, backend::Symbol)
-    backend in (:julia, :zig) || throw(ArgumentError("backend must be :julia or :zig"))
-    return with(f, BACKEND => backend)
-end
-
-"""
     set_num_threads(n::Integer)
 
 Set the default number of worker threads (`n ≥ 1`) for every Jabr call that
@@ -127,12 +105,14 @@ Default number of worker threads set by [`set_num_threads`](@ref).
 """
 get_num_threads() = Jabr._default_threads()
 
-_has_zig(x) = x isa Zig.LayoutMatrix
+# Zig matrices and anything wrapping one (views, reshapes, `vec`, structured
+# views): these run only the Zig kernels.
+_has_zig(x) = Jabr._on_zig(x)
 # Inlined recursion: `any` over a long heterogeneous tuple is not unrolled and
 # boxes every argument.
 @inline _any_zig() = false
 @inline _any_zig(a, rest::Vararg{Any,N}) where {N} = _has_zig(a) || _any_zig(rest...)
-@inline _zig_wanted(args::Vararg{Any,N}) where {N} = _any_zig(args...) || BACKEND[] === :zig
+@inline _zig_wanted(args::Vararg{Any,N}) where {N} = _any_zig(args...)
 
 # ---------------------------------------------------------------------------
 # Option parsing (LinearAlgebra.BLAS conventions)
@@ -377,6 +357,9 @@ end
 
 # A destination with stride 0 aliases itself: every update would race.
 _zerostride(x) = x isa StridedVector && length(x) > 1 && stride(x, 1) == 0
+function _zerostride(x::Zig._LayoutVecView)
+    return length(x) > 1 && step(only(parentindices(x))) == 0
+end
 @noinline _zs_dest() = throw(ArgumentError("dest vector with 0 stride is not allowed"))
 const _L1_DEST = ((scal!)=2, (copy!)=1, (swap!)=0, (rot!)=0, (axpy!)=3, (axpby!)=4)
 
@@ -388,9 +371,12 @@ function _l1(::Val{op}, args::Vararg{Any,N}) where {op,N}
     elseif d == 0
         (_zerostride(args[1]) || _zerostride(args[2])) && _zs_dest()
     end
-    if _zig_wanted(args...) && Zig.isavailable()
+    Jabr._check_zig_args(args...)
+    if _any_zig(args...)
         r = Zig._blas1(Val(op), args...)
         r === Zig._NOZIG || return r
+        # Zig matrices run only the Zig kernels.
+        Zig._no_kernel(string(op), args...)
     end
     return _l1_julia(Val(op), args...)
 end
@@ -438,18 +424,20 @@ function _l2(::Val{kind}, args::Vararg{Any,N}) where {kind,N}
         nothing
     end
     dst !== nothing && _zerostride(dst) && _zs_dest()
-    if _zig_wanted(args...) && Zig.isavailable()
+    Jabr._check_zig_args(args...)
+    if _any_zig(args...)
         r = Zig._blas2(Val(kind), args...)
         r === Zig._NOZIG || return r
+        Zig._no_kernel(string(kind), args...)
     end
     return _l2_julia(Val(kind), args...)
 end
 
-# Zig kernels when they accept the arguments, otherwise Julia.
-function _l2_zig_or_julia(::Val{kind}, args::Vararg{Any,N}) where {kind,N}
+# Zig matrices (dense or packed): the Zig kernels, or an error.
+function _l2_zig(::Val{kind}, args::Vararg{Any,N}) where {kind,N}
     r = Zig._blas2(Val(kind), args...)
     r === Zig._NOZIG || return r
-    return _l2_julia(Val(kind), args...)
+    return Zig._no_kernel(string(kind), args...)
 end
 
 function _l2_julia(::Val{kind}, args::Vararg{Any,N}) where {kind,N}
@@ -550,8 +538,8 @@ end
 """
 function gemv(trans::AbstractChar, alpha::Number, A::AbstractMatrix, X::AbstractVector)
     tr, _ = _chktrans(trans)
-    T = promote_type(eltype(A), eltype(X), typeof(alpha))
-    Y = zeros(T, tr ? size(A, 2) : size(A, 1))
+    T = _restype(alpha, A, X)
+    Y = Jabr._zeros_vector(T, tr ? size(A, 2) : size(A, 1), A, X)
     return gemv!(trans, alpha, A, X, zero(T), Y)
 end
 function gemv(trans::AbstractChar, A::AbstractMatrix, X::AbstractVector)
@@ -601,8 +589,8 @@ function gbmv(
     x::AbstractVector,
 )
     tr, _ = _chktrans(trans)
-    T = promote_type(eltype(A), eltype(x), typeof(alpha))
-    y = zeros(T, tr ? size(A, 2) : m)
+    T = _restype(alpha, A, x)
+    y = Jabr._zeros_vector(T, tr ? size(A, 2) : m, A, x)
     return gbmv!(trans, m, kl, ku, alpha, A, x, zero(T), y)
 end
 function gbmv(
@@ -649,8 +637,8 @@ for (f, herm) in ((:symv, false), (:hemv, true))
             $($(string(f)))(ul, alpha, A, x) / $($(string(f)))(ul, A, x)
         """
         function $f(uplo::AbstractChar, alpha::Number, A::AbstractMatrix, x::AbstractVector)
-            T = promote_type(eltype(A), eltype(x), typeof(alpha))
-            return $fb(uplo, alpha, A, x, zero(T), zeros(T, size(A, 1)))
+            T = _restype(alpha, A, x)
+            return $fb(uplo, alpha, A, x, zero(T), Jabr._zeros_vector(T, size(A, 1), A, x))
         end
         $f(uplo::AbstractChar, A::AbstractMatrix, x::AbstractVector) =
             $f(uplo, one(eltype(A)), A, x)
@@ -717,8 +705,10 @@ for (f, herm) in ((:sbmv, false), (:hbmv, true))
             A::AbstractMatrix,
             x::AbstractVector,
         )
-            T = promote_type(eltype(A), eltype(x), typeof(alpha))
-            return $fb(uplo, k, alpha, A, x, zero(T), zeros(T, size(A, 2)))
+            T = _restype(alpha, A, x)
+            return $fb(
+                uplo, k, alpha, A, x, zero(T), Jabr._zeros_vector(T, size(A, 2), A, x)
+            )
         end
         $f(uplo::AbstractChar, k::Integer, A::AbstractMatrix, x::AbstractVector) =
             $f(uplo, k, one(eltype(A)), A, x)
@@ -804,9 +794,7 @@ function trmv(
     A::AbstractMatrix,
     x::AbstractVector,
 )
-    return trmv!(
-        uplo, trans, diag, A, copyto!(similar(x, promote_type(eltype(A), eltype(x))), x)
-    )
+    return trmv!(uplo, trans, diag, A, copyto!(similar(x, _restype(true, A, x)), x))
 end
 """
     trsv!(ul, tA, dA, A, b): solve `op(A) * x = b` in place.
@@ -837,9 +825,7 @@ function trsv(
     A::AbstractMatrix,
     x::AbstractVector,
 )
-    return trsv!(
-        uplo, trans, diag, A, copyto!(similar(x, promote_type(eltype(A), eltype(x))), x)
-    )
+    return trsv!(uplo, trans, diag, A, copyto!(similar(x, _restype(true, A, x)), x))
 end
 
 for (f, solve) in ((:tbmv!, false), (:tbsv!, true))
@@ -1015,12 +1001,20 @@ end
 # Level 3 (through the layout kernels; generic fallback for other arrays)
 # ---------------------------------------------------------------------------
 
-# Workspace for the selected backend (nothing = sugar default by output family).
+# Workspace for the call: Zig for Zig arguments (all of them, checked), else
+# `nothing` (the Julia kernels).
 function _ws3(::Type{T}, args...) where {T}
-    if _zig_wanted(args...) && Zig._available(T)
-        return Jabr._cached_ws(Zig.Workspace, T, 1)
-    end
+    Jabr._check_zig_args(args...)
+    # Zig matrices run only the Zig kernels: a Zig workspace, or an error.
+    _any_zig(args...) && return _ws3_zig(T, args...)
     return nothing
+end
+
+@noinline function _ws3_zig(::Type{T}, args...) where {T}
+    Zig._abi_supported(T) || Zig._no_kernel("level-3", args...)
+    Zig._load()
+    Zig._compiled(T) || Zig._not_compiled(T)
+    return Jabr._cached_ws(Zig.Workspace, T, 1)
 end
 
 _opchar(t::AbstractChar) = (_chktrans(t); Char(t))
@@ -1069,15 +1063,24 @@ function gemm(
 )
     ta, _ = _chktrans(transA)
     tb, _ = _chktrans(transB)
-    T = promote_type(eltype(A), eltype(B), typeof(alpha))
+    T = _restype(alpha, A, B)
     m = ta ? size(A, 2) : size(A, 1)
     n = tb ? size(B, 1) : size(B, 2)
-    return gemm!(transA, transB, alpha, A, B, zero(T), Jabr._zeros_matrix(T, m, n))
+    return gemm!(transA, transB, alpha, A, B, zero(T), Jabr._zeros_matrix(T, m, n, A, B))
 end
 function gemm(
     transA::AbstractChar, transB::AbstractChar, A::AbstractVecOrMat, B::AbstractVecOrMat
 )
     return gemm(transA, transB, one(promote_type(eltype(A), eltype(B))), A, B)
+end
+
+# Element type of a new result for the array arguments `xs` and scalar
+# `alpha`: Zig arrays (one element type, checked) fix it, and the scalar is
+# converted to it; plain arrays promote.
+function _restype(alpha, xs::Vararg{AbstractArray,N}) where {N}
+    Jabr._check_zig_args(xs...)
+    Jabr._any_on_zig(xs...) && return eltype(first(xs))
+    return promote_type(map(eltype, xs)..., typeof(alpha))
 end
 
 # op(X) as a zero-copy wrapper understood by the sugar normalization.
@@ -1150,9 +1153,11 @@ function gemmt(
     B::AbstractVecOrMat,
 )
     ta, _ = _chktrans(transA)
-    T = promote_type(eltype(A), eltype(B), typeof(alpha))
+    T = _restype(alpha, A, B)
     m = ta ? size(A, 2) : size(A, 1)
-    return gemmt!(uplo, transA, transB, alpha, A, B, zero(T), Jabr._zeros_matrix(T, m, m))
+    return gemmt!(
+        uplo, transA, transB, alpha, A, B, zero(T), Jabr._zeros_matrix(T, m, m, A, B)
+    )
 end
 function gemmt(
     uplo::AbstractChar,
@@ -1213,7 +1218,7 @@ for (f, herm) in ((:symm, false), (:hemm, true))
             A::AbstractMatrix,
             B::AbstractMatrix,
         )
-            T = promote_type(eltype(A), eltype(B), typeof(alpha))
+            T = _restype(alpha, A, B)
             return $fb(
                 side,
                 uplo,
@@ -1221,7 +1226,7 @@ for (f, herm) in ((:symm, false), (:hemm, true))
                 A,
                 B,
                 zero(T),
-                Jabr._zeros_matrix(T, size(B, 1), size(B, 2)),
+                Jabr._zeros_matrix(T, size(B, 1), size(B, 2), A, B),
             )
         end
         $f(side::AbstractChar, uplo::AbstractChar, A::AbstractMatrix, B::AbstractMatrix) =
@@ -1266,9 +1271,9 @@ end
     syrk(uplo, trans, alpha, A) / syrk(uplo, trans, A)
 """
 function syrk(uplo::AbstractChar, trans::AbstractChar, alpha::Number, A::AbstractVecOrMat)
-    T = promote_type(eltype(A), typeof(alpha))
+    T = _restype(alpha, A)
     n = trans == 'N' ? size(A, 1) : size(A, 2)
-    return syrk!(uplo, trans, alpha, A, zero(T), Jabr._zeros_matrix(T, n, n))
+    return syrk!(uplo, trans, alpha, A, zero(T), Jabr._zeros_matrix(T, n, n, A))
 end
 function syrk(uplo::AbstractChar, trans::AbstractChar, A::AbstractVecOrMat)
     return syrk(uplo, trans, one(eltype(A)), A)
@@ -1317,7 +1322,7 @@ end
 function herk(uplo::AbstractChar, trans::AbstractChar, alpha::Real, A::AbstractVecOrMat)
     T = eltype(A)
     n = trans == 'N' ? size(A, 1) : size(A, 2)
-    return herk!(uplo, trans, alpha, A, zero(real(T)), Jabr._zeros_matrix(T, n, n))
+    return herk!(uplo, trans, alpha, A, zero(real(T)), Jabr._zeros_matrix(T, n, n, A))
 end
 function herk(uplo::AbstractChar, trans::AbstractChar, A::AbstractVecOrMat)
     return herk(uplo, trans, one(real(eltype(A))), A)
@@ -1371,9 +1376,9 @@ function syr2k(
     A::AbstractVecOrMat,
     B::AbstractVecOrMat,
 )
-    T = promote_type(eltype(A), eltype(B), typeof(alpha))
+    T = _restype(alpha, A, B)
     n = trans == 'N' ? size(A, 1) : size(A, 2)
-    return syr2k!(uplo, trans, alpha, A, B, zero(T), Jabr._zeros_matrix(T, n, n))
+    return syr2k!(uplo, trans, alpha, A, B, zero(T), Jabr._zeros_matrix(T, n, n, A, B))
 end
 function syr2k(
     uplo::AbstractChar, trans::AbstractChar, A::AbstractVecOrMat, B::AbstractVecOrMat
@@ -1429,9 +1434,11 @@ function her2k(
     A::AbstractVecOrMat,
     B::AbstractVecOrMat,
 )
-    T = promote_type(eltype(A), eltype(B), typeof(alpha))
+    T = _restype(alpha, A, B)
     n = trans == 'N' ? size(A, 1) : size(A, 2)
-    return her2k!(uplo, trans, alpha, A, B, zero(real(T)), Jabr._zeros_matrix(T, n, n))
+    return her2k!(
+        uplo, trans, alpha, A, B, zero(real(T)), Jabr._zeros_matrix(T, n, n, A, B)
+    )
 end
 function her2k(
     uplo::AbstractChar, trans::AbstractChar, A::AbstractVecOrMat, B::AbstractVecOrMat
@@ -1500,7 +1507,7 @@ for (f, sugar) in ((:trmm, :trmm!), (:trsm, :trsm!))
             diag,
             alpha,
             A,
-            copyto!(similar(B, promote_type(eltype(A), eltype(B), typeof(alpha))), B),
+            copyto!(similar(B, _restype(alpha, A, B)), B),
         )
     end
 end

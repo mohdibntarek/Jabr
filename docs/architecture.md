@@ -44,7 +44,7 @@ through its C ABI. Both families share one storage representation.
 
 | Path | Role |
 |---|---|
-| `Project.toml` | Julia package `Jabr`; `Preferences` runtime dependency, `LinearAlgebra` weak dependency (extension), `LinearAlgebra`/`Random`/`Test` test extras |
+| `Project.toml` | Julia package `Jabr`; `Preferences`, `FileWatching` and `CRC32c` runtime dependencies (the optional Zig build), `LinearAlgebra` weak dependency (extension); test dependencies in `test/Project.toml` |
 | `src/Jabr.jl` | Module root; includes the files below in dependency order |
 | `src/blas3_julia.jl` | `Jabr.JuliaBlas3`: low-level full BLAS-3 kernels (GEMM/SYRK/SYR2K/HERK/HER2K/SYMM/HEMM/TRMM/TRSM) and the strided flag-level cores (`_gemm_core!`, `_rankk_core!`, `_symm_core!`, `_tri_core!`), real+complex SIMD and generic scalar paths, threading |
 | `src/blas12_julia.jl` | `Jabr.JuliaBlas12`: BLAS-1/2 kernels on dense, band and packed storage |
@@ -173,8 +173,10 @@ Above the kernels, the Julia API has three layers:
    `Jabr.mul!` & co., and `Jabr.BLAS`. When `ws === nothing`, a task-local
    workspace keyed by backend and element type is used, and its
    `max_threads` grows monotonically to the requested thread count. Each task
-   owns its buffers, so `Threads.@spawn` is safe. A `Jabr.Zig` output selects
-   the Zig backend; `Jabr.BLAS` also honors `with_backend(:zig)`.
+   owns its buffers, so `Threads.@spawn` is safe. Zig matrices and vectors
+   select the Zig backend and run only the Zig kernels: they combine only
+   with Zig arrays (others throw; convert explicitly), and a call the Zig
+   kernels cannot take throws instead of falling back to Julia.
 
 Plain column-major `Matrix` and unit-stride `SubArray` views use
 `stride(X, 2)` as the leading dimension, so they participate zero-copy as
@@ -308,8 +310,9 @@ docs/*.md ─► check_docs.jl (links/fences) ─► build_docs.jl ─► docs/s
 
 OpenBLAS is used only as a benchmark reference through Julia's standard
 library `LinearAlgebra`; neither library implementation calls host BLAS/LAPACK.
-`Project.toml` depends only on `Preferences`; `LinearAlgebra` is a weak
-dependency that loads the integration extension.
+`Project.toml` depends only on `Preferences` and the `FileWatching` and
+`CRC32c` standard libraries (all for the optional Zig build); `LinearAlgebra`
+is a weak dependency that loads the integration extension.
 
 ## Current scope and limits
 

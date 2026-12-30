@@ -548,6 +548,12 @@ test "vector sugar on native types" {
     try testing.expectEqualSlices(T, &.{ 1, 1 }, &xd);
     try testing.expectEqual(@as(T, 2), try S.dot(x, x));
     try testing.expectApproxEqAbs(@sqrt(@as(T, 2)), try S.nrm2(x), 1e-15);
+    // Two infinities: Inf (not Inf / Inf = NaN); NaN still wins.
+    var infd = [_]T{ std.math.inf(T), 1, std.math.inf(T) };
+    const xinf = jabr.Vector(T).init(&infd);
+    try testing.expect(std.math.isPositiveInf(try S.nrm2(xinf)));
+    infd[1] = std.math.nan(T);
+    try testing.expect(std.math.isNan(try S.nrm2(xinf)));
     // row/col views
     const r1 = try A.row(1);
     try testing.expectEqual(@as(T, 4), r1.get(1));

@@ -163,7 +163,9 @@ pub fn Blas12(comptime T: type) type {
                 ssq.* = 1 + ssq.* * r * r;
                 scale.* = a;
             } else {
-                const r = a / scale.*;
+                // `a == scale` adds exactly 1, also for a second infinity
+                // (Inf / Inf would make the norm NaN instead of Inf).
+                const r = if (a == scale.*) 1 else a / scale.*;
                 ssq.* += r * r;
             }
         }

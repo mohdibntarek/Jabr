@@ -46,7 +46,14 @@ The semantics follow LinearAlgebra:
   messages.
 - **Element types**: mixed element types are promoted. A real triangular
   factor can divide a complex right-hand side, for example. In-place
-  operations keep the destination's type.
+  operations keep the destination's type. Zig arrays are the exception: they
+  combine only with Zig arrays of the same element type, and anything else
+  throws `ArgumentError` (convert explicitly, e.g.
+  `ZigColMajorMatrix{ComplexF64}(A)`). Scalars (`alpha`, `beta`) are converted
+  to the Zig arrays' element type.
+- **Broadcasting**: `A .+ 1`, `A + B` and the like on Zig arrays give Zig
+  arrays; element types Zig cannot hold (`A .> 0` gives `Bool`) give plain
+  arrays.
 - **Solves**: triangular `\`, `/`, `ldiv!` and `rdiv!` use TRSM directly.
   For dense square matrices, `\` and `ldiv!` factorize internally (pivoted
   LDLᵀ for symmetric/Hermitian views, LU otherwise); `/` and `rdiv!` remain
