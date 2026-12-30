@@ -22,7 +22,7 @@ const PKG_DIR = normpath(joinpath(@__DIR__, ".."))
 function parse_list(arg, default)
     for a in ARGS
         startswith(a, "--$(arg)=") || continue
-        s = a[length("--$(arg)=") + 1:end]
+        s = a[(length("--$(arg)=") + 1):end]
         parts = [strip(x) for x in split(s, ',') if !isempty(strip(x))]
         isempty(parts) && error("empty --$(arg)= list")
         return parts
@@ -39,9 +39,14 @@ end
 function parse_type_list()
     names = parse_list("types", ["Float64", "Float32", "ComplexF64", "ComplexF32"])
     out = DataType[]
-    table = Dict("Float64" => Float64, "Float32" => Float32,
-                 "ComplexF64" => ComplexF64, "ComplexF32" => ComplexF32,
-                 "Float16" => Float16, "ComplexF16" => Complex{Float16})
+    table = Dict(
+        "Float64" => Float64,
+        "Float32" => Float32,
+        "ComplexF64" => ComplexF64,
+        "ComplexF32" => ComplexF32,
+        "Float16" => Float16,
+        "ComplexF16" => Complex{Float16},
+    )
     for n in names
         haskey(table, n) || error("unknown type $n; use one of $(join(keys(table), ", "))")
         push!(out, table[n])
@@ -51,16 +56,28 @@ end
 
 function parse_worker()
     for a in ARGS
-        startswith(a, "--worker=") && return a[length("--worker=") + 1:end]
+        startswith(a, "--worker=") && return a[(length("--worker=") + 1):end]
     end
     return nothing
 end
 
 function dense_data(::Type{T}, n::Int, seed::Real) where {T}
-    [T(sin(1.7 * (i + 3j) + 0.31 * i * j + seed) +
-       0.7 * cos(0.43 * i * i - 0.27 * j * j + 0.11 * i * j + 2seed) +
-       (T <: Complex ? im * (cos(0.9 * (i + 2j) - 1.1 * seed) +
-                             0.5 * sin(0.17 * i * j + 0.3 * i - 0.5 * j)) : 0.0)) for i in 1:n, j in 1:n]
+    return [
+        T(
+            sin(1.7 * (i + 3j) + 0.31 * i * j + seed) +
+            0.7 * cos(0.43 * i * i - 0.27 * j * j + 0.11 * i * j + 2seed) +
+            (
+                if T <: Complex
+                    im * (
+                        cos(0.9 * (i + 2j) - 1.1 * seed) +
+                        0.5 * sin(0.17 * i * j + 0.3 * i - 0.5 * j)
+                    )
+                else
+                    0.0
+                end
+            ),
+        ) for i in 1:n, j in 1:n
+    ]
 end
 
 eye_like(::Type{T}, n::Int) where {T} = T[i == j ? one(T) : zero(T) for i in 1:n, j in 1:n]
@@ -79,8 +96,13 @@ function worker_main(candidate::String, threads_list, types, sizes, reps::Int)
         end
         for T in types
             tname = string(T)
-            ws = candidate == "julia" ? Jabr.JuliaBlas3.Workspace(T, th) :
-                 candidate == "zig" ? Jabr.Zig.Workspace{T}(th) : nothing
+            ws = if candidate == "julia"
+                Jabr.JuliaBlas3.Workspace(T, th)
+            elseif candidate == "zig"
+                Jabr.Zig.Workspace{T}(th)
+            else
+                nothing
+            end
             for n in sizes
                 B = dense_data(T, n, 1.0)
                 A_spd = B * B' + T(n) * eye_like(T, n)
@@ -138,8 +160,7 @@ function worker_main(candidate::String, threads_list, types, sizes, reps::Int)
                     finally
                         GC.enable(true)
                     end
-                    @printf("ROW\t%d\t%s\t%s\t%d\t%.6f\n",
-                            th, tname, opname, n, 1e3 * best)
+                    @printf("ROW\t%d\t%s\t%s\t%d\t%.6f\n", th, tname, opname, n, 1e3 * best)
                     flush(stdout)
                 end
             end
@@ -185,16 +206,27 @@ end
 
 function run_worker(candidate, threads_list, types, sizes, reps)
     cmd = `$(Base.julia_cmd()) --startup-file=no --project=$PKG_DIR $(@__FILE__) --worker=$candidate --threads=$(join(threads_list, ",")) --types=$(join(string.(types), ",")) --sizes=$(join(sizes, ",")) --reps=$reps`
-    cmd = addenv(cmd, "JULIA_NUM_THREADS" =>
-                 candidate == "julia" ? string(maximum(threads_list)) : "1")
+    cmd = addenv(
+        cmd,
+        "JULIA_NUM_THREADS" => candidate == "julia" ? string(maximum(threads_list)) : "1",
+    )
     out = read(cmd, String)
     rows = Row[]
     for line in split(out, '\n')
         startswith(line, "ROW\t") || continue
         parts = split(line, '\t')
         length(parts) == 6 || continue
-        push!(rows, Row(parse(Int, parts[2]), candidate, parts[3], parts[4],
-                        parse(Int, parts[5]), parse(Float64, parts[6])))
+        push!(
+            rows,
+            Row(
+                parse(Int, parts[2]),
+                candidate,
+                parts[3],
+                parts[4],
+                parse(Int, parts[5]),
+                parse(Float64, parts[6]),
+            ),
+        )
     end
     isempty(rows) && error("worker $candidate produced no rows")
     return rows
@@ -217,15 +249,26 @@ for th in threads_list
         bykey[key] = min(get(bykey, key, Inf), r.ms)
     end
     println("\n### $(th) thread(s)")
-    @printf("| Type | Kernel | Size | Julia ms | Zig ms | LAPACK ms | Julia/LAPACK | Zig/LAPACK |\n")
+    @printf(
+        "| Type | Kernel | Size | Julia ms | Zig ms | LAPACK ms | Julia/LAPACK | Zig/LAPACK |\n"
+    )
     println("| --- | --- | --- | ---: | ---: | ---: | ---: | ---: |")
     for T in types, op in oporder, n in sizes
         key = string(T)
         tj = get(bykey, ("julia", key, op, n), NaN)
         tz = get(bykey, ("zig", key, op, n), NaN)
         tl = get(bykey, ("lapack", key, op, n), NaN)
-        @printf("| %s | %s | %d | %.3f | %.3f | %.3f | %.2fx | %.2fx |\n",
-                key, op, n, tj, tz, tl, tj/tl, tz/tl)
+        @printf(
+            "| %s | %s | %d | %.3f | %.3f | %.3f | %.2fx | %.2fx |\n",
+            key,
+            op,
+            n,
+            tj,
+            tz,
+            tl,
+            tj / tl,
+            tz / tl
+        )
     end
     for cand in ("julia", "zig")
         ratios = Float64[]
@@ -237,8 +280,12 @@ for th in threads_list
         end
         if !isempty(ratios)
             gm = exp(sum(log, ratios) / length(ratios))
-            @printf("\n%s geometric-mean time ratio to LAPACK at %d thread(s): %.2fx\n",
-                    cand == "julia" ? "Julia" : "Zig", th, gm)
+            @printf(
+                "\n%s geometric-mean time ratio to LAPACK at %d thread(s): %.2fx\n",
+                cand == "julia" ? "Julia" : "Zig",
+                th,
+                gm
+            )
         end
     end
 end

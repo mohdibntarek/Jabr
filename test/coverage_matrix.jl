@@ -59,8 +59,9 @@ end
 gaps_intact(x::Vector) = true
 gaps_intact(x::SubArray) = all(==(SENTINEL), parent(x)[2:2:end])
 
-padding_intact(x, rows, cols, ld) =
-    all(x[i * ld + j + 1] == SENTINEL for i in 0:(rows - 1) for j in cols:(ld - 1))
+function padding_intact(x, rows, cols, ld)
+    return all(x[i * ld + j + 1] == SENTINEL for i in 0:(rows - 1) for j in cols:(ld - 1))
+end
 
 function close_enough(got, want, ::Type{T}) where {T}
     isempty(want) && return true
@@ -68,15 +69,22 @@ function close_enough(got, want, ::Type{T}) where {T}
     return maximum(abs.(widetype(T).(got) .- want)) <= covtol(T) * scale
 end
 
-const SMALL_GEMM = ((0, 3, 2), (3, 0, 3), (3, 4, 0), (1, 1, 1), (5, 3, 2), (7, 17, 9), (13, 11, 6))
+const SMALL_GEMM = (
+    (0, 3, 2), (3, 0, 3), (3, 4, 0), (1, 1, 1), (5, 3, 2), (7, 17, 9), (13, 11, 6)
+)
 const SMALL_SYRK = ((0, 3), (3, 0), (1, 1), (5, 3), (7, 9), (13, 4))
 const SMALL_TRSM = ((0, 3), (3, 0), (1, 1), (5, 3), (9, 2))
 
 function big_shapes(::Type{T}) where {T}
     mc, nc, kc = JB._mc(T), JB._nc(T), JB._kc(T)
     # (mc + 7, nc + 9, kc + 5) crosses the MC, NC and KC boundaries in one call.
-    big_gemm = ((mc + 7, 13, 9), (13, nc + 9, 9), (13, 17, kc + 5), (128, 256, 128),
-                (mc + 7, nc + 9, kc + 5))
+    big_gemm = (
+        (mc + 7, 13, 9),
+        (13, nc + 9, 9),
+        (13, 17, kc + 5),
+        (128, 256, 128),
+        (mc + 7, nc + 9, kc + 5),
+    )
     big_syrk = ((mc + 7, 13), (nc + 9, 1), (13, kc + 3), (256, 63))
     # (NB + 5, nc + 5): left-side threaded TRSM/TRMM with nrhs > NC (multi-chunk).
     big_trsm = ((NB + 5, 13), (3 * NB + 7, 9), (3 * NB + 7, 64), (NB + 5, nc + 5))
@@ -89,7 +97,8 @@ function check_gemm(::Type{T}, transpose_b, m, n, k, alpha, beta, nt, ws, stride
     ldc, lda = n + 2, k + 1
     ldb = transpose_b ? k + 3 : n + 3
     brows, bcols = transpose_b ? (n, k) : (k, n)
-    A = padded(T, m, k, lda, 11); B = padded(T, brows, bcols, ldb, 12)
+    A = padded(T, m, k, lda, 11)
+    B = padded(T, brows, bcols, ldb, 12)
     C = padded(T, m, n, ldc, 13)
     if iszero(beta)   # beta = 0 must overwrite, even NaN
         for i in 0:(m - 1), j in 0:(n - 1)
@@ -99,21 +108,28 @@ function check_gemm(::Type{T}, transpose_b, m, n, k, alpha, beta, nt, ws, stride
     W = widetype(T)
     Cref = W.(C)
     refbeta = iszero(beta) ? 0 : W(beta)
-    (transpose_b ? ref_gemm_nt! : ref_gemm!)(Cref, ldc, W.(A), lda, W.(B), ldb, m, n, k, W(alpha), refbeta)
+    (transpose_b ? ref_gemm_nt! : ref_gemm!)(
+        Cref, ldc, W.(A), lda, W.(B), ldb, m, n, k, W(alpha), refbeta
+    )
     Cin = maybe_strided(C, strided)
-    Ain = maybe_strided(A, strided); Bin = maybe_strided(B, strided)
-    A0 = copy(parent(Ain)); B0 = copy(parent(Bin))
+    Ain = maybe_strided(A, strided)
+    Bin = maybe_strided(B, strided)
+    A0 = copy(parent(Ain))
+    B0 = copy(parent(Bin))
     f = transpose_b ? JB.gemm_nt! : JB.gemm_nn!
     f(ws, Cin, ldc, Ain, lda, Bin, ldb, m, n, k, T(alpha), T(beta); threads=nt)
     isequal(parent(Ain), A0) && isequal(parent(Bin), B0) || return false   # inputs untouched
     Cout = collect(Cin)
     idx = [i * ldc + j + 1 for i in 0:(m - 1) for j in 0:(n - 1)]
-    return close_enough(Cout[idx], Cref[idx], T) && padding_intact(Cout, m, n, ldc) && gaps_intact(Cin)
+    return close_enough(Cout[idx], Cref[idx], T) &&
+           padding_intact(Cout, m, n, ldc) &&
+           gaps_intact(Cin)
 end
 
 function check_syrk(::Type{T}, n, k, alpha, beta, nt, ws, strided) where {T}
     ldc, lda = n + 2, k + 1
-    A = padded(T, n, k, lda, 21); C = padded(T, n, n, ldc, 22)
+    A = padded(T, n, k, lda, 21)
+    C = padded(T, n, n, ldc, 22)
     if iszero(beta)
         for i in 0:(n - 1), j in 0:i
             C[i * ldc + j + 1] = T(NaN)
@@ -124,13 +140,16 @@ function check_syrk(::Type{T}, n, k, alpha, beta, nt, ws, strided) where {T}
     Cref = W.(C)
     ref_syrk_lower!(Cref, ldc, W.(A), lda, n, k, W(alpha), iszero(beta) ? 0 : W(beta))
     Cin = maybe_strided(C, strided)
-    Ain = maybe_strided(A, strided); A0 = copy(parent(Ain))
+    Ain = maybe_strided(A, strided)
+    A0 = copy(parent(Ain))
     JB.syrk_lower!(ws, Cin, ldc, Ain, lda, n, k, T(alpha), T(beta); threads=nt)
     isequal(parent(Ain), A0) || return false   # input untouched
     Cout = collect(Cin)
     lower = [i * ldc + j + 1 for i in 0:(n - 1) for j in 0:i]
     upper = [i * ldc + j + 1 for i in 0:(n - 1) for j in (i + 1):(ldc - 1)]
-    return close_enough(Cout[lower], Cref[lower], T) && isequal(Cout[upper], C0[upper]) && gaps_intact(Cin)
+    return close_enough(Cout[lower], Cref[lower], T) &&
+           isequal(Cout[upper], C0[upper]) &&
+           gaps_intact(Cin)
 end
 
 function check_trsm(::Type{T}, upper, n, nrhs, alpha, nt, ws, strided) where {T}
@@ -157,14 +176,17 @@ function check_trsm(::Type{T}, upper, n, nrhs, alpha, nt, ws, strided) where {T}
         X[i * ldx + c + 1] = iszero(alpha) ? T(NaN) : T(s / W(alpha))
     end
     Xin = maybe_strided(X, strided)
-    Lin = maybe_strided(L, strided); L0 = copy(parent(Lin))
+    Lin = maybe_strided(L, strided)
+    L0 = copy(parent(Lin))
     f = upper ? JB.trsm_upper! : JB.trsm_lower!
     f(ws, Lin, ldl, Xin, ldx, n, nrhs, T(alpha); threads=nt)
     isequal(parent(Lin), L0) || return false   # input untouched
     Xout = collect(Xin)
     idx = [i * ldx + c + 1 for i in 0:(n - 1) for c in 0:(nrhs - 1)]
     want = iszero(alpha) ? zeros(W, length(idx)) : Xt
-    ok = isempty(idx) || maximum(abs.(W.(Xout[idx]) .- want)) <= covtol(T) * (1 + maximum(abs, want))
+    ok =
+        isempty(idx) ||
+        maximum(abs.(W.(Xout[idx]) .- want)) <= covtol(T) * (1 + maximum(abs, want))
     return ok && padding_intact(Xout, n, nrhs, ldx) && gaps_intact(Xin)
 end
 
@@ -178,9 +200,17 @@ end
         @warn "Coverage matrix running with $(Threads.nthreads()) Julia thread(s); threaded paths are only partially exercised. Use `julia -t4`."
     end
 
-    variants = [(Float64, false), (Float32, false), (Float64, true), (Float32, true),
-                (ComplexF64, false), (ComplexF32, false), (ComplexF64, true),
-                (Float16, false), (BigFloat, false)]
+    variants = [
+        (Float64, false),
+        (Float32, false),
+        (Float64, true),
+        (Float32, true),
+        (ComplexF64, false),
+        (ComplexF32, false),
+        (ComplexF64, true),
+        (Float16, false),
+        (BigFloat, false),
+    ]
     for (T, strided) in variants, nt in (1, 4)
         ws = JB.Workspace(T, 4)
         big = (simd_type(T) || T === ComplexF64 || T === ComplexF32) && !strided
@@ -265,10 +295,10 @@ Base.getindex(z::ZeroBased, i::Int) = z.data[i + 1]
 Base.setindex!(z::ZeroBased, v, i::Int) = (z.data[i + 1] = v)
 
 @testset "Non-1-based buffers are rejected" begin
-
     for T in (Float64, BigFloat)
         ws = JB.Workspace(T, 1)
-        v = zeros(T, 4); z = ZeroBased(zeros(T, 4))
+        v = zeros(T, 4)
+        z = ZeroBased(zeros(T, 4))
         @test_throws ArgumentError JB.gemm_nn!(ws, z, 2, v, 2, v, 2, 2, 2, 2)
         @test_throws ArgumentError JB.gemm_nt!(ws, v, 2, z, 2, v, 2, 2, 2, 2)
         @test_throws ArgumentError JB.syrk_lower!(ws, z, 2, v, 2, 2, 2)
@@ -292,8 +322,8 @@ Base.pointer(::OpaqueDense) = error("SIMD path must not take a pointer to Opaque
         ws = JB.Workspace(T, 4)
         # TRSM divides by the diagonal: a subnormal diagonal must not overflow
         # through 1/d on the SIMD path (or the generic path).
-        d = T === Float64 ? 1e-309 : 1f-39
-        x0 = T === Float64 ? 1e-300 : 1f-30
+        d = T === Float64 ? 1e-309 : 1.0f-39
+        x0 = T === Float64 ? 1e-300 : 1.0f-30
         for f in (JB.trsm_lower!, JB.trsm_upper!)
             X = [x0]
             f(ws, [d], 1, X, 1, 1, 1)
@@ -305,18 +335,34 @@ Base.pointer(::OpaqueDense) = error("SIMD path must not take a pointer to Opaque
         # alpha scales A before the dot product on every path, so overflow
         # and Inf/NaN agree between the SIMD and generic paths.
         for (alpha, A, B) in ((T(Inf), T[1, 0], T[1, 1]), (floatmax(T), T[4, 1], T[1, 1]))
-            C1 = zeros(T, 1); C2 = maybe_strided(zeros(T, 1), true)
+            C1 = zeros(T, 1)
+            C2 = maybe_strided(zeros(T, 1), true)
             JB.gemm_nn!(ws, C1, 1, A, 2, B, 1, 1, 1, 2, alpha, zero(T))
-            JB.gemm_nn!(ws, C2, 1, maybe_strided(A, true), 2, maybe_strided(B, true), 1, 1, 1, 2, alpha, zero(T))
+            JB.gemm_nn!(
+                ws,
+                C2,
+                1,
+                maybe_strided(A, true),
+                2,
+                maybe_strided(B, true),
+                1,
+                1,
+                1,
+                2,
+                alpha,
+                zero(T),
+            )
             @test isequal(C1, collect(C2))
-            S1 = zeros(T, 1); S2 = maybe_strided(zeros(T, 1), true)
+            S1 = zeros(T, 1)
+            S2 = maybe_strided(zeros(T, 1), true)
             JB.syrk_lower!(ws, S1, 1, A, 2, 1, 2, alpha, zero(T))
             JB.syrk_lower!(ws, S2, 1, maybe_strided(A, true), 2, 1, 2, alpha, zero(T))
             @test isequal(S1, collect(S2))
         end
         # Non-host DenseVectors take the generic path and stay correct.
         m, n, k = 5, 4, 3
-        A = covdata(T, m * k, 1); B = covdata(T, k * n, 2)
+        A = covdata(T, m * k, 1)
+        B = covdata(T, k * n, 2)
         Cref = zeros(Float64, m * n)
         ref_gemm!(Cref, n, Float64.(A), k, Float64.(B), n, m, n, k, 1.0, 0)
         C = OpaqueDense(zeros(T, m * n))

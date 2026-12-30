@@ -9,23 +9,44 @@
 module TestJabrFactorizations
 
 using Test, Jabr
-import LinearAlgebra
+using LinearAlgebra: LinearAlgebra
 using Jabr: Julia, Zig
 
-const ZIG = Zig.isavailable(Float32) && Zig.isavailable(Float64) &&
-            Zig.isavailable(ComplexF32) && Zig.isavailable(ComplexF64)
+const ZIG =
+    Zig.isavailable(Float32) &&
+    Zig.isavailable(Float64) &&
+    Zig.isavailable(ComplexF32) &&
+    Zig.isavailable(ComplexF64)
 const FAMILIES = ZIG ? (Julia, Zig) : (Julia,)
 
 function fact_data(::Type{T}, m::Int, n::Int, seed::Real=1.0) where {T}
-    [T(sin(1.7 * (i + 3j) + 0.31 * i * j + seed) +
-       0.7 * cos(0.43 * i * i - 0.27 * j * j + 0.11 * i * j + 2seed) +
-       (T <: Complex ? im * (cos(0.9 * (i + 2j) - 1.1 * seed) +
-                             0.5 * sin(0.17 * i * j + 0.3 * i - 0.5 * j)) : 0.0)) for i in 1:m, j in 1:n]
+    return [
+        T(
+            sin(1.7 * (i + 3j) + 0.31 * i * j + seed) +
+            0.7 * cos(0.43 * i * i - 0.27 * j * j + 0.11 * i * j + 2seed) +
+            (
+                if T <: Complex
+                    im * (
+                        cos(0.9 * (i + 2j) - 1.1 * seed) +
+                        0.5 * sin(0.17 * i * j + 0.3 * i - 0.5 * j)
+                    )
+                else
+                    0.0
+                end
+            ),
+        ) for i in 1:m, j in 1:n
+    ]
 end
 eye_like(::Type{T}, n::Int) where {T} = T[i == j ? one(T) : zero(T) for i in 1:n, j in 1:n]
 fact_tol(::Type{T}) where {T<:BigFloat} = BigFloat(1e-40)
-fact_tol(::Type{T}) where {T} = (T === Float64 || T === ComplexF64) ? 1e-10 :
-                                (T === Float32 || T === ComplexF32) ? 5e-4 : 5e-3
+fact_tol(::Type{T}) where {T} =
+    if (T === Float64 || T === ComplexF64)
+        1e-10
+    elseif (T === Float32 || T === ComplexF32)
+        5e-4
+    else
+        5e-3
+    end
 
 function wrap(fam::Module, A::AbstractMatrix; rowmajor::Bool=false)
     if rowmajor
@@ -69,8 +90,10 @@ layouts(fam) = fam === Zig ? (false, true) : (false,)
                     for i in 1:n
                         d *= F.data[i, i]
                     end
-                    @test isapprox(Jabr.det(F), d * d; rtol=tol*200, atol=tol*200)
-                    @test isapprox(exp(Jabr.logdet(F)), d * d; rtol=tol*500, atol=tol*500)
+                    @test isapprox(Jabr.det(F), d * d; rtol=tol * 200, atol=tol * 200)
+                    @test isapprox(
+                        exp(Jabr.logdet(F)), d * d; rtol=tol * 500, atol=tol * 500
+                    )
                 end
                 # in-place variant
                 Aip = copy(A)
@@ -85,14 +108,14 @@ layouts(fam) = fam === Zig ? (false, true) : (false,)
                 Ag[i, j] = T(1e3)
             end
             Fl = Jabr.cholesky(wrap(fam, Ag); uplo=:L)
-            @test isapprox(Matrix(Fl), A; rtol=tol*100, atol=tol*100)
+            @test isapprox(Matrix(Fl), A; rtol=tol * 100, atol=tol * 100)
         end
         N = -eye_like(T, 3)
         @test_throws Jabr.PosDefException Jabr.cholesky(wrap(fam, N))
         B = fact_data(T, 4, 4, 1.5)
         A = B * B' + T(4) * eye_like(T, 4)
         Fh = Jabr.cholesky(hermitian(A))
-        @test isapprox(Matrix(Fh), A; rtol=tol*100, atol=tol*100)
+        @test isapprox(Matrix(Fh), A; rtol=tol * 100, atol=tol * 100)
     end
     if fam === Julia
         T = BigFloat
@@ -125,11 +148,11 @@ end
                     X = fact_data(T, m, 2, 4.0)
                     x = F \ b
                     @test x isa Vector{T}
-                    @test isapprox(A * x, b; rtol=r*4, atol=r*4)
+                    @test isapprox(A * x, b; rtol=r * 4, atol=r * 4)
                     Y = F \ X
                     @test size(Y) == (m, 2)
-                    @test isapprox(A * Y, X; rtol=r*4, atol=r*4)
-                    @test isapprox(Jabr.ldiv!(copy(x), F, b), x; rtol=r*4, atol=r*4)
+                    @test isapprox(A * Y, X; rtol=r * 4, atol=r * 4)
+                    @test isapprox(Jabr.ldiv!(copy(x), F, b), x; rtol=r * 4, atol=r * 4)
                     Aip = wrap(fam, copy(A); rowmajor=rowmajor)
                     Fip = Jabr.lu!(Aip)
                     @test isapprox(Matrix(Fip), A; rtol=r, atol=r)
@@ -195,7 +218,7 @@ end
             end
             Aip = wrap(fam, copy(A))
             Fip = Jabr.qr!(Aip)
-            @test isapprox(Matrix(Fip), A; rtol=tol*250, atol=tol*250)
+            @test isapprox(Matrix(Fip), A; rtol=tol * 250, atol=tol * 250)
             # LQ
             for rowmajor in layouts(fam)
                 G = Jabr.lq(wrap(fam, A; rowmajor=rowmajor))
@@ -211,12 +234,12 @@ end
                     b = fact_data(T, m, 1, 5.0)[:]
                     x = G2 \ b
                     @test size(x) == (n,)
-                    @test isapprox(A2 * x, b; rtol=tol*400, atol=tol*400)
+                    @test isapprox(A2 * x, b; rtol=tol * 400, atol=tol * 400)
                 end
             end
             Gip = wrap(fam, copy(A))
             Glp = Jabr.lq!(Gip)
-            @test isapprox(Matrix(Glp), A; rtol=tol*250, atol=tol*250)
+            @test isapprox(Matrix(Glp), A; rtol=tol * 250, atol=tol * 250)
         end
     end
     if fam === Julia
@@ -268,24 +291,26 @@ end
         H = T.(H0)
         F2 = Jabr.ldlt(wrap(fam, H); pivot=true)
         @test any(F2.block2)
-        @test isapprox(Matrix(F2), H; rtol=tol*500, atol=tol*500)
+        @test isapprox(Matrix(F2), H; rtol=tol * 500, atol=tol * 500)
         b = T[1, 2, 3]
-        @test isapprox(H * (F2 \ b), b; rtol=tol*500, atol=tol*500)
+        @test isapprox(H * (F2 \ b), b; rtol=tol * 500, atol=tol * 500)
         if T <: Complex
-            M = Complex{Float64}[4+0.1im 0.5-0.2im 0.2+0.3im;
-                                 0.5-0.2im 5+0.3im -0.4+0.1im;
-                                 0.2+0.3im -0.4+0.1im 6+0.2im]
+            M = Complex{Float64}[
+                4 + 0.1im 0.5 - 0.2im 0.2 + 0.3im;
+                0.5 - 0.2im 5 + 0.3im -0.4 + 0.1im;
+                0.2 + 0.3im -0.4 + 0.1im 6 + 0.2im
+            ]
             Ms = T.(M)
             bs = T[1.0 + 0.2im, 2.0 - 0.1im, 3.0 + 0.3im]
             for pivot in (true, false)
                 Fs = Jabr.ldlt(symmetric(wrap(fam, Ms)); pivot=pivot)
-                @test isapprox(Matrix(Fs), Ms; rtol=tol*500, atol=tol*500)
-                @test isapprox(Ms * (Fs \ bs), bs; rtol=tol*500, atol=tol*500)
+                @test isapprox(Matrix(Fs), Ms; rtol=tol * 500, atol=tol * 500)
+                @test isapprox(Ms * (Fs \ bs), bs; rtol=tol * 500, atol=tol * 500)
             end
         end
         Hip = wrap(fam, copy(H))
         Fip = Jabr.ldlt!(Hip)
-        @test isapprox(Matrix(Fip), H; rtol=tol*500, atol=tol*500)
+        @test isapprox(Matrix(Fip), H; rtol=tol * 500, atol=tol * 500)
         Z = zeros(T, 2, 2)
         @test_throws Jabr.SingularException Jabr.ldlt(wrap(fam, Z); pivot=true)
         Fz = Jabr.ldlt(wrap(fam, Z); pivot=true, check=false)
@@ -293,7 +318,8 @@ end
         # A NaN diagonal in the last column is a singular pivot (it must not
         # fall through to a 2x2 pivot past the end of the matrix).
         for n in (1, 3, 66)
-            Hn = fact_data(T, n, n, 2.0); Hn = Hn + Hn' + T(2n) * eye_like(T, n)
+            Hn = fact_data(T, n, n, 2.0)
+            Hn = Hn + Hn' + T(2n) * eye_like(T, n)
             Hn[n, n] = T(NaN)
             @test_throws Jabr.SingularException Jabr.ldlt(wrap(fam, Hn); pivot=true)
             Fn = Jabr.ldlt(wrap(fam, Hn); pivot=true, check=false)
@@ -312,8 +338,10 @@ end
         # the generic symmetric copy, which must fill the lower triangle.
         for Tv in (Float64, ComplexF64), uplo in (:U, :L)
             n = 70
-            Bv = fact_data(Tv, n, n, 3.0); Hv = Bv + Bv' + Tv(0.5) * eye_like(Tv, n)
-            Pad = zeros(Tv, n + 3, n + 3); Pad[1:n, 1:n] = Hv
+            Bv = fact_data(Tv, n, n, 3.0)
+            Hv = Bv + Bv' + Tv(0.5) * eye_like(Tv, n)
+            Pad = zeros(Tv, n + 3, n + 3)
+            Pad[1:n, 1:n] = Hv
             Fv = Jabr.ldlt(Jabr.hermitian(view(Pad, 1:n, 1:n), uplo))
             @test isapprox(Matrix(Fv), Hv; rtol=1e-9, atol=1e-9)
         end
@@ -324,8 +352,10 @@ end
     # Determinants: diagonal/permutation references for each factorization.
     for fam in FAMILIES
         D = wrap(fam, Float64[2.0 0 0; 0 -3.0 0; 0 0 4.0])
-        @test Jabr.cholesky(wrap(fam, Float64[4.0 0 0; 0 9.0 0; 0 0 16.0])).data isa fam.LayoutMatrix
-        @test Jabr.det(Jabr.cholesky(wrap(fam, Float64[4.0 0 0; 0 9.0 0; 0 0 16.0]))) ≈ 576.0
+        @test Jabr.cholesky(wrap(fam, Float64[4.0 0 0; 0 9.0 0; 0 0 16.0])).data isa
+            fam.LayoutMatrix
+        @test Jabr.det(Jabr.cholesky(wrap(fam, Float64[4.0 0 0; 0 9.0 0; 0 0 16.0]))) ≈
+            576.0
         @test Jabr.det(Jabr.lu(D)) ≈ -24.0
         @test Jabr.det(Jabr.qr(wrap(fam, Float64[2.0 1 0; 0 3.0 1; 0 0 -4.0]))) ≈ -24.0
         @test Jabr.det(Jabr.ldlt(D)) ≈ -24.0
@@ -342,18 +372,20 @@ end
             for rowmajor in layouts(fam)
                 M = wrap(fam, A; rowmajor=rowmajor)
                 x = M \ b
-                @test isapprox(A * x, b; rtol=tol*200, atol=tol*200)
+                @test isapprox(A * x, b; rtol=tol * 200, atol=tol * 200)
                 Mc = wrap(fam, A; rowmajor=rowmajor)
-                @test isapprox(A * (Jabr.ldiv!(Mc, copy(b))), b; rtol=tol*200, atol=tol*200)
+                @test isapprox(
+                    A * (Jabr.ldiv!(Mc, copy(b))), b; rtol=tol * 200, atol=tol * 200
+                )
                 @test Jabr.factorize(M) isa Jabr.LUFactor
-                @test isapprox(Jabr.factorize(M) \ b, x; rtol=tol*200, atol=tol*200)
+                @test isapprox(Jabr.factorize(M) \ b, x; rtol=tol * 200, atol=tol * 200)
             end
         end
         S = fact_data(T, 5, 5, 5.0)
         H = S + S' + T(5) * eye_like(T, 5)
-        @test isapprox(H * (hermitian(H) \ b), b; rtol=tol*200, atol=tol*200)
+        @test isapprox(H * (hermitian(H) \ b), b; rtol=tol * 200, atol=tol * 200)
         Hs = Matrix(symmetric(H))
-        @test isapprox(Hs * (symmetric(H) \ b), b; rtol=tol*200, atol=tol*200)
+        @test isapprox(Hs * (symmetric(H) \ b), b; rtol=tol * 200, atol=tol * 200)
     end
 end
 
@@ -403,13 +435,16 @@ end
     @test Jabr.logdet(Jabr.cholesky(wrap(fam, H))) isa Float64
     # In-place solves: a wide LQ solution cannot fit in B; a tall QR
     # least-squares solution fills B's leading rows.
-    @test_throws DimensionMismatch Jabr.ldiv!(Jabr.lq(wrap(fam, fact_data(Float64, 2, 4))), ones(2))
+    @test_throws DimensionMismatch Jabr.ldiv!(
+        Jabr.lq(wrap(fam, fact_data(Float64, 2, 4))), ones(2)
+    )
     Tq = fact_data(Float64, 5, 3, 8.0)
     xq = Jabr.ldiv!(Jabr.qr(wrap(fam, Tq)), ones(5))
     @test xq[1:3] ≈ Jabr.qr(wrap(fam, Tq)) \ ones(5)
     # Pivoted QR keeps unsquared column norms, so huge/tiny columns still
     # pivot correctly; LU/QR scaling survives subnormal pivots/columns.
-    for (T, sc) in ((Float64, 1e160), (Float64, 1e-165), (Float32, 1f-23), (Float32, 1f20))
+    for (T, sc) in
+        ((Float64, 1e160), (Float64, 1e-165), (Float32, 1.0f-23), (Float32, 1.0f20))
         Fp = Jabr.qr(wrap(fam, T[sc 0; 0 2sc]); pivot=true)
         @test Fp.p == [2, 1]
         @test abs(Fp.R[1, 1]) ≈ 2sc && abs(Fp.R[2, 2]) ≈ sc
@@ -420,10 +455,12 @@ end
     # A NaN diagonal is a singular Bunch-Kaufman / Cholesky pivot (it used
     # to fall through to a 2x2 pivot past the last column).
     for n in (1, 2, 3, 70)
-        An = eye_like(Float64, n); An[n, n] = NaN
+        An = eye_like(Float64, n)
+        An[n, n] = NaN
         @test Jabr.ldlt(wrap(fam, An); check=false).info != 0
     end
-    An = 4 * eye_like(Float64, 3); An[2, 2] = NaN
+    An = 4 * eye_like(Float64, 3)
+    An[2, 2] = NaN
     @test Jabr.cholesky(wrap(fam, An); check=false).info == 2
     # Non-blocked Bunch-Kaufman types flag NaN pivots too; subnormal 1x1
     # pivots divide instead of overflowing 1/d (pivoted, blocked and
@@ -435,11 +472,13 @@ end
     for Tc in (ComplexF16, ComplexF32, ComplexF64), piv in (true, false)
         Ac = Tc[NaN 1; 1 1]
         @test Jabr.ldlt(Jabr.hermitian(wrap(fam, Ac)); pivot=piv, check=false).info == 1
-        @test_throws Jabr.SingularException Jabr.ldlt(Jabr.hermitian(wrap(fam, Ac)); pivot=piv)
+        @test_throws Jabr.SingularException Jabr.ldlt(
+            Jabr.hermitian(wrap(fam, Ac)); pivot=piv
+        )
     end
     # Blocked Bunch-Kaufman 2x2 pivot with a subnormal off-diagonal d21
     # (1/d21 overflowed to Inf, giving NaN in L).
-    for (Tb, sb) in ((Float64, 1e-310), (Float32, 1f-39))
+    for (Tb, sb) in ((Float64, 1e-310), (Float32, 1.0f-39))
         Ab = Tb[0 1 1; 1 0 0; 1 0 1] .* sb
         Fb = Jabr.ldlt(wrap(fam, Ab))
         @test Fb.block2[1]
@@ -475,16 +514,18 @@ end
         @test Jabr.symmetric(wrap(fam, [3 1; 1 2])) \ [1, 4] ≈ [-0.4, 2.2]
     end
     # An Inf column has an Inf (not NaN) norm, so pivoted QR picks it first.
-    Ai = fact_data(Float64, 3, 3, 1.0); Ai[1, 2] = Inf
+    Ai = fact_data(Float64, 3, 3, 1.0)
+    Ai[1, 2] = Inf
     @test Jabr.qr(wrap(fam, Ai); pivot=true).p[1] == 2
     # Hermitian LDLT determinants with 2x2 blocks are exactly real.
-    Hd = ComplexF64[0 2+1im 0; 2-1im 0 1; 0 1 3]
+    Hd = ComplexF64[0 2 + 1im 0; 2 - 1im 0 1; 0 1 3]
     dsg = Jabr.logabsdet(Jabr.ldlt(Jabr.hermitian(wrap(fam, Hd))))[2]
     @test imag(dsg) == 0 && real(dsg) == -1
     # Generic (Float16) LU divides by a subnormal pivot instead of inv().
     Fl = Jabr.lu(wrap(fam, Float16[1e-6 1; 5e-7 1]))
     @test all(isfinite, Matrix(Fl.L)) && all(isfinite, Matrix(Fl.U))
-    @test Float64.(Matrix(Fl.L)) * Float64.(Matrix(Fl.U)) ≈ Float64.(Float16[1e-6 1; 5e-7 1])[Fl.p, :] rtol = 1e-2
+    @test Float64.(Matrix(Fl.L)) * Float64.(Matrix(Fl.U)) ≈
+        Float64.(Float16[1e-6 1; 5e-7 1])[Fl.p, :] rtol = 1e-2
     # logabsdet of 2x2 Bunch-Kaufman blocks does not square b.
     for bb in (1e200, 1e-200)
         la, sg = Jabr.logabsdet(Jabr.ldlt(wrap(fam, [0.0 bb 0; bb 0 0; 0 0 1.0])))
@@ -502,7 +543,9 @@ end
         @test isapprox(Float64.(A2) * Float64.(x2), [1, 2, 3]; rtol=2e-2)
     end
     for n in (2, 70), piv in (true, false)
-        As = eye_like(Float64, n); As[1, 1] = 1e-309; As[2, 1] = As[1, 2] = 5e-310
+        As = eye_like(Float64, n)
+        As[1, 1] = 1e-309
+        As[2, 1] = As[1, 2] = 5e-310
         Fs = Jabr.ldlt(wrap(fam, As); pivot=piv)
         @test all(isfinite, Matrix(Fs.L)) && all(isfinite, Matrix(Fs.D))
         @test Matrix(Fs.L)[2, 1] ≈ 0.5

@@ -34,12 +34,26 @@ function detect_pin_cpus()
     if Sys.iswindows()
         try
             len = Ref{UInt32}(0)
-            ccall((:GetLogicalProcessorInformationEx, "kernel32"), stdcall, Cint,
-                  (Cint, Ptr{Cvoid}, Ptr{UInt32}), 0, C_NULL, len)
+            ccall(
+                (:GetLogicalProcessorInformationEx, "kernel32"),
+                stdcall,
+                Cint,
+                (Cint, Ptr{Cvoid}, Ptr{UInt32}),
+                0,
+                C_NULL,
+                len,
+            )
             len[] > 0 || return UInt64(0xFFFF)
             buf = Vector{UInt8}(undef, len[])
-            ok = ccall((:GetLogicalProcessorInformationEx, "kernel32"), stdcall, Cint,
-                       (Cint, Ptr{Cvoid}, Ptr{UInt32}), 0, pointer(buf), len)
+            ok = ccall(
+                (:GetLogicalProcessorInformationEx, "kernel32"),
+                stdcall,
+                Cint,
+                (Cint, Ptr{Cvoid}, Ptr{UInt32}),
+                0,
+                pointer(buf),
+                len,
+            )
             ok != 0 || return UInt64(0xFFFF)
             cores = Tuple{Int,Int}[]  # (efficiency class, logical cpu)
             off = 0
@@ -88,13 +102,14 @@ function detect_pin_cpus()
                 sib = strip(read(sibpath, String))
                 freq = 0
                 fpath = "/sys/devices/system/cpu/$(name)/cpufreq/cpuinfo_max_freq"
-                isfile(fpath) && (freq = something(tryparse(Int, strip(read(fpath, String))), 0))
+                isfile(fpath) &&
+                    (freq = something(tryparse(Int, strip(read(fpath, String))), 0))
                 push!(get!(groups, sib, Tuple{Int,Int}[]), (freq, cpu))
             end
             isempty(groups) && return UInt64(0)
             picks = Int[]
             for (_, g) in groups
-                sort!(g, by = x -> -x[1])
+                sort!(g; by=x -> -x[1])
                 push!(picks, g[1][2])
             end
             sort!(picks)
@@ -114,8 +129,14 @@ function pin_to_performance_cores()
     if Sys.iswindows()
         pmask = detect_pin_cpus()
         pmask != 0 || (pmask = UInt64(0xFFFF))
-        ok = ccall((:SetProcessAffinityMask, "kernel32"), stdcall, Cint,
-                   (UInt, UInt), typemax(UInt), UInt(pmask))
+        ok = ccall(
+            (:SetProcessAffinityMask, "kernel32"),
+            stdcall,
+            Cint,
+            (UInt, UInt),
+            typemax(UInt),
+            UInt(pmask),
+        )
         if ok != 0
             cpus = String[]
             for bit in 0:63
@@ -145,15 +166,21 @@ function pin_to_performance_cores()
                     mask[div(cpu, 8) + 1] |= UInt8(1) << (cpu % 8)
                 end
             end
-            rc = ccall(:sched_setaffinity, Cint, (Cint, Csize_t, Ptr{UInt8}),
-                       0, length(mask), pointer(mask))
+            rc = ccall(
+                :sched_setaffinity,
+                Cint,
+                (Cint, Csize_t, Ptr{UInt8}),
+                0,
+                length(mask),
+                pointer(mask),
+            )
             if rc == 0
                 PIN_CPU_LIST[] = join(cpus, ",")
             else
                 @warn "sched_setaffinity failed; continuing unpinned"
             end
         catch err
-            @warn "could not pin to performance cores" exception=err
+            @warn "could not pin to performance cores" exception = err
         end
     else
         @warn "CPU pinning is not implemented on this platform; continuing unpinned"
@@ -162,8 +189,10 @@ function pin_to_performance_cores()
 end
 
 function ensure_worker_threads(need::Int)
-    Threads.nthreads() >= need && return
-    error("Julia worker needs $need threads, have $(Threads.nthreads()); run with julia -t$need")
+    Threads.nthreads() >= need && return nothing
+    return error(
+        "Julia worker needs $need threads, have $(Threads.nthreads()); run with julia -t$need",
+    )
 end
 
 # ---------------------------------------------------------------------------
@@ -194,8 +223,12 @@ function fill_structured!(::Type{T}, a::Vector{T}, n::Int, lower::Bool, seed::In
     return a
 end
 
-fill_lower!(a::Vector{T}, n::Int, seed::Int) where {T} = fill_structured!(T, a, n, true, seed)
-fill_upper!(a::Vector{T}, n::Int, seed::Int) where {T} = fill_structured!(T, a, n, false, seed)
+function fill_lower!(a::Vector{T}, n::Int, seed::Int) where {T}
+    return fill_structured!(T, a, n, true, seed)
+end
+function fill_upper!(a::Vector{T}, n::Int, seed::Int) where {T}
+    return fill_structured!(T, a, n, false, seed)
+end
 
 # Logical row-major matrix -> column-major Matrix for OpenBLAS.
 function to_col(V::Vector{T}, m::Int, n::Int) where {T}
@@ -255,20 +288,20 @@ function time_samples(f::F, reps::Int, reset!::R=nothing) where {F,R}
     return xs
 end
 
-function emit_samples(op::String, tp::String, th::Int, m::Int, n::Int, k::Int,
-                      xs::Vector{Float64})
+function emit_samples(
+    op::String, tp::String, th::Int, m::Int, n::Int, k::Int, xs::Vector{Float64}
+)
     for x in xs
         @printf("S\t%s\t%s\t%d\t%d\t%d\t%d\t%.6f\n", op, tp, th, m, n, k, x)
     end
     return nothing
 end
 
-
 function parse_threads_arg(args)
     spec = "4,8"
     for a in args
         if startswith(a, "--threads=")
-            spec = a[length("--threads=") + 1:end]
+            spec = a[(length("--threads=") + 1):end]
         end
     end
     ts = Tuple(parse(Int, strip(x)) for x in split(spec, ',') if !isempty(strip(x)))
@@ -281,7 +314,7 @@ function parse_rounds_arg(args)
     rounds = 2
     for a in args
         if startswith(a, "--rounds=")
-            rounds = parse(Int, a[length("--rounds=") + 1:end])
+            rounds = parse(Int, a[(length("--rounds=") + 1):end])
         end
     end
     rounds >= 1 || error("--rounds must be >= 1")
@@ -292,7 +325,7 @@ function parse_worker_arg(args)
     worker = nothing
     for a in args
         if startswith(a, "--worker=")
-            worker = String(a[length("--worker=") + 1:end])
+            worker = String(a[(length("--worker=") + 1):end])
         end
     end
     return worker
@@ -303,8 +336,9 @@ const ROUNDS = parse_rounds_arg(ARGS)
 const WORKER = parse_worker_arg(ARGS)
 const PIN_CORES = ("--pin" in ARGS) || (get(ENV, "JABR_EXTERNAL_PIN", "0") == "1")
 
-if WORKER === nothing && Threads.nthreads() > 1 &&
-   get(ENV, "JABR_EXTERNAL_SINGLE", "0") != "1"
+if WORKER === nothing &&
+    Threads.nthreads() > 1 &&
+    get(ENV, "JABR_EXTERNAL_SINGLE", "0") != "1"
     julia = Base.julia_cmd()
     proj = dirname(Base.active_project())
     cmd = `$julia --startup-file=no --project=$proj $(@__FILE__) $(ARGS)`
@@ -329,9 +363,13 @@ function find_mkl_lib()
                 for f in readdir(sdir)
                     low = lowercase(f)
                     if Sys.iswindows()
-                        startswith(low, "mkl_rt") && endswith(low, ".dll") && push!(found, joinpath(sdir, f))
+                        startswith(low, "mkl_rt") &&
+                            endswith(low, ".dll") &&
+                            push!(found, joinpath(sdir, f))
                     else
-                        startswith(low, "libmkl_rt") && occursin(".so", low) && push!(found, joinpath(sdir, f))
+                        startswith(low, "libmkl_rt") &&
+                            occursin(".so", low) &&
+                            push!(found, joinpath(sdir, f))
                     end
                 end
             end
@@ -373,8 +411,11 @@ function stats_from_samples(xs::Vector{Float64})
     isempty(xs) && return (0.0, 0.0, 0.0)
     ys = sort(xs)
     mn = ys[1]
-    md = isodd(length(ys)) ? ys[(length(ys) + 1) ÷ 2] :
+    md = if isodd(length(ys))
+        ys[(length(ys) + 1) ÷ 2]
+    else
         (ys[length(ys) ÷ 2] + ys[length(ys) ÷ 2 + 1]) / 2
+    end
     mean = sum(ys) / length(ys)
     var = length(ys) > 1 ? sum((y - mean)^2 for y in ys) / (length(ys) - 1) : 0.0
     cv = mean > 0 ? sqrt(var) / mean * 100.0 : 0.0
@@ -384,8 +425,10 @@ end
 function size_label(op, m, n, k)
     if startswith(op, "gemm_") || startswith(op, "symm_") || startswith(op, "hemm_")
         return "$(m)³"
-    elseif startswith(op, "syrk_") || startswith(op, "syr2k_") ||
-           startswith(op, "herk_") || startswith(op, "her2k_")
+    elseif startswith(op, "syrk_") ||
+        startswith(op, "syr2k_") ||
+        startswith(op, "herk_") ||
+        startswith(op, "her2k_")
         return "$(m)×$(k)"
     else
         return "$(m)×$(k)"
@@ -396,219 +439,983 @@ end
 # CBLAS wrappers (row-major, matching Jabr's flat row-major buffers)
 # ---------------------------------------------------------------------------
 
-@inline function cblas_gemm!(fp::Ptr{Cvoid}, ::Type{T}, ta::Cint, tb::Cint,
-                             m::Int, n::Int, k::Int, alpha::T,
-                             A::Vector{T}, lda::Int, B::Vector{T}, ldb::Int,
-                             beta::T, C::Vector{T}, ldc::Int) where {T}
+@inline function cblas_gemm!(
+    fp::Ptr{Cvoid},
+    ::Type{T},
+    ta::Cint,
+    tb::Cint,
+    m::Int,
+    n::Int,
+    k::Int,
+    alpha::T,
+    A::Vector{T},
+    lda::Int,
+    B::Vector{T},
+    ldb::Int,
+    beta::T,
+    C::Vector{T},
+    ldc::Int,
+) where {T}
     if T === Float64
         GC.@preserve A B C begin
-            ccall(fp, Cvoid,
-                  (Cint,Cint,Cint,Cint,Cint,Cint,Cdouble,Ptr{Cdouble},Cint,Ptr{Cdouble},Cint,Cdouble,Ptr{Cdouble},Cint),
-                  101, ta, tb, m, n, k, alpha, pointer(A), lda, pointer(B), ldb,
-                  beta, pointer(C), ldc)
+            ccall(
+                fp,
+                Cvoid,
+                (
+                    Cint,
+                    Cint,
+                    Cint,
+                    Cint,
+                    Cint,
+                    Cint,
+                    Cdouble,
+                    Ptr{Cdouble},
+                    Cint,
+                    Ptr{Cdouble},
+                    Cint,
+                    Cdouble,
+                    Ptr{Cdouble},
+                    Cint,
+                ),
+                101,
+                ta,
+                tb,
+                m,
+                n,
+                k,
+                alpha,
+                pointer(A),
+                lda,
+                pointer(B),
+                ldb,
+                beta,
+                pointer(C),
+                ldc,
+            )
         end
     elseif T === Float32
         GC.@preserve A B C begin
-            ccall(fp, Cvoid,
-                  (Cint,Cint,Cint,Cint,Cint,Cint,Cfloat,Ptr{Cfloat},Cint,Ptr{Cfloat},Cint,Cfloat,Ptr{Cfloat},Cint),
-                  101, ta, tb, m, n, k, alpha, pointer(A), lda, pointer(B), ldb,
-                  beta, pointer(C), ldc)
+            ccall(
+                fp,
+                Cvoid,
+                (
+                    Cint,
+                    Cint,
+                    Cint,
+                    Cint,
+                    Cint,
+                    Cint,
+                    Cfloat,
+                    Ptr{Cfloat},
+                    Cint,
+                    Ptr{Cfloat},
+                    Cint,
+                    Cfloat,
+                    Ptr{Cfloat},
+                    Cint,
+                ),
+                101,
+                ta,
+                tb,
+                m,
+                n,
+                k,
+                alpha,
+                pointer(A),
+                lda,
+                pointer(B),
+                ldb,
+                beta,
+                pointer(C),
+                ldc,
+            )
         end
     elseif T === ComplexF64
         GC.@preserve A B C begin
-            ccall(fp, Cvoid,
-                  (Cint,Cint,Cint,Cint,Cint,Cint,Ptr{ComplexF64},Ptr{ComplexF64},Cint,Ptr{ComplexF64},Cint,Ptr{ComplexF64},Ptr{ComplexF64},Cint),
-                  101, ta, tb, m, n, k, Ref(alpha), pointer(A), lda, pointer(B), ldb,
-                  Ref(beta), pointer(C), ldc)
+            ccall(
+                fp,
+                Cvoid,
+                (
+                    Cint,
+                    Cint,
+                    Cint,
+                    Cint,
+                    Cint,
+                    Cint,
+                    Ptr{ComplexF64},
+                    Ptr{ComplexF64},
+                    Cint,
+                    Ptr{ComplexF64},
+                    Cint,
+                    Ptr{ComplexF64},
+                    Ptr{ComplexF64},
+                    Cint,
+                ),
+                101,
+                ta,
+                tb,
+                m,
+                n,
+                k,
+                Ref(alpha),
+                pointer(A),
+                lda,
+                pointer(B),
+                ldb,
+                Ref(beta),
+                pointer(C),
+                ldc,
+            )
         end
     else
         GC.@preserve A B C begin
-            ccall(fp, Cvoid,
-                  (Cint,Cint,Cint,Cint,Cint,Cint,Ptr{ComplexF32},Ptr{ComplexF32},Cint,Ptr{ComplexF32},Cint,Ptr{ComplexF32},Ptr{ComplexF32},Cint),
-                  101, ta, tb, m, n, k, Ref(alpha), pointer(A), lda, pointer(B), ldb,
-                  Ref(beta), pointer(C), ldc)
+            ccall(
+                fp,
+                Cvoid,
+                (
+                    Cint,
+                    Cint,
+                    Cint,
+                    Cint,
+                    Cint,
+                    Cint,
+                    Ptr{ComplexF32},
+                    Ptr{ComplexF32},
+                    Cint,
+                    Ptr{ComplexF32},
+                    Cint,
+                    Ptr{ComplexF32},
+                    Ptr{ComplexF32},
+                    Cint,
+                ),
+                101,
+                ta,
+                tb,
+                m,
+                n,
+                k,
+                Ref(alpha),
+                pointer(A),
+                lda,
+                pointer(B),
+                ldb,
+                Ref(beta),
+                pointer(C),
+                ldc,
+            )
         end
     end
     return nothing
 end
 
-@inline function cblas_syrk!(fp::Ptr{Cvoid}, ::Type{T}, uplo::Cint, trans::Cint,
-                             n::Int, k::Int, alpha::T, A::Vector{T}, lda::Int,
-                             beta::T, C::Vector{T}, ldc::Int) where {T}
+@inline function cblas_syrk!(
+    fp::Ptr{Cvoid},
+    ::Type{T},
+    uplo::Cint,
+    trans::Cint,
+    n::Int,
+    k::Int,
+    alpha::T,
+    A::Vector{T},
+    lda::Int,
+    beta::T,
+    C::Vector{T},
+    ldc::Int,
+) where {T}
     if T === Float64
         GC.@preserve A C begin
-            ccall(fp, Cvoid,
-                  (Cint,Cint,Cint,Cint,Cint,Cdouble,Ptr{Cdouble},Cint,Cdouble,Ptr{Cdouble},Cint),
-                  101, uplo, trans, n, k, alpha, pointer(A), lda, beta, pointer(C), ldc)
+            ccall(
+                fp,
+                Cvoid,
+                (
+                    Cint,
+                    Cint,
+                    Cint,
+                    Cint,
+                    Cint,
+                    Cdouble,
+                    Ptr{Cdouble},
+                    Cint,
+                    Cdouble,
+                    Ptr{Cdouble},
+                    Cint,
+                ),
+                101,
+                uplo,
+                trans,
+                n,
+                k,
+                alpha,
+                pointer(A),
+                lda,
+                beta,
+                pointer(C),
+                ldc,
+            )
         end
     elseif T === Float32
         GC.@preserve A C begin
-            ccall(fp, Cvoid,
-                  (Cint,Cint,Cint,Cint,Cint,Cfloat,Ptr{Cfloat},Cint,Cfloat,Ptr{Cfloat},Cint),
-                  101, uplo, trans, n, k, alpha, pointer(A), lda, beta, pointer(C), ldc)
+            ccall(
+                fp,
+                Cvoid,
+                (
+                    Cint,
+                    Cint,
+                    Cint,
+                    Cint,
+                    Cint,
+                    Cfloat,
+                    Ptr{Cfloat},
+                    Cint,
+                    Cfloat,
+                    Ptr{Cfloat},
+                    Cint,
+                ),
+                101,
+                uplo,
+                trans,
+                n,
+                k,
+                alpha,
+                pointer(A),
+                lda,
+                beta,
+                pointer(C),
+                ldc,
+            )
         end
     elseif T === ComplexF64
         GC.@preserve A C begin
-            ccall(fp, Cvoid,
-                  (Cint,Cint,Cint,Cint,Cint,Ptr{ComplexF64},Ptr{ComplexF64},Cint,Ptr{ComplexF64},Ptr{ComplexF64},Cint),
-                  101, uplo, trans, n, k, Ref(alpha), pointer(A), lda, Ref(beta), pointer(C), ldc)
+            ccall(
+                fp,
+                Cvoid,
+                (
+                    Cint,
+                    Cint,
+                    Cint,
+                    Cint,
+                    Cint,
+                    Ptr{ComplexF64},
+                    Ptr{ComplexF64},
+                    Cint,
+                    Ptr{ComplexF64},
+                    Ptr{ComplexF64},
+                    Cint,
+                ),
+                101,
+                uplo,
+                trans,
+                n,
+                k,
+                Ref(alpha),
+                pointer(A),
+                lda,
+                Ref(beta),
+                pointer(C),
+                ldc,
+            )
         end
     else
         GC.@preserve A C begin
-            ccall(fp, Cvoid,
-                  (Cint,Cint,Cint,Cint,Cint,Ptr{ComplexF32},Ptr{ComplexF32},Cint,Ptr{ComplexF32},Ptr{ComplexF32},Cint),
-                  101, uplo, trans, n, k, Ref(alpha), pointer(A), lda, Ref(beta), pointer(C), ldc)
+            ccall(
+                fp,
+                Cvoid,
+                (
+                    Cint,
+                    Cint,
+                    Cint,
+                    Cint,
+                    Cint,
+                    Ptr{ComplexF32},
+                    Ptr{ComplexF32},
+                    Cint,
+                    Ptr{ComplexF32},
+                    Ptr{ComplexF32},
+                    Cint,
+                ),
+                101,
+                uplo,
+                trans,
+                n,
+                k,
+                Ref(alpha),
+                pointer(A),
+                lda,
+                Ref(beta),
+                pointer(C),
+                ldc,
+            )
         end
     end
     return nothing
 end
 
-@inline function cblas_syr2k!(fp::Ptr{Cvoid}, ::Type{T}, uplo::Cint, trans::Cint,
-                              n::Int, k::Int, alpha::T,
-                              A::Vector{T}, lda::Int, B::Vector{T}, ldb::Int,
-                              beta::T, C::Vector{T}, ldc::Int) where {T}
+@inline function cblas_syr2k!(
+    fp::Ptr{Cvoid},
+    ::Type{T},
+    uplo::Cint,
+    trans::Cint,
+    n::Int,
+    k::Int,
+    alpha::T,
+    A::Vector{T},
+    lda::Int,
+    B::Vector{T},
+    ldb::Int,
+    beta::T,
+    C::Vector{T},
+    ldc::Int,
+) where {T}
     if T === Float64
         GC.@preserve A B C begin
-            ccall(fp, Cvoid,
-                  (Cint,Cint,Cint,Cint,Cint,Cdouble,Ptr{Cdouble},Cint,Ptr{Cdouble},Cint,Cdouble,Ptr{Cdouble},Cint),
-                  101, uplo, trans, n, k, alpha, pointer(A), lda, pointer(B), ldb,
-                  beta, pointer(C), ldc)
+            ccall(
+                fp,
+                Cvoid,
+                (
+                    Cint,
+                    Cint,
+                    Cint,
+                    Cint,
+                    Cint,
+                    Cdouble,
+                    Ptr{Cdouble},
+                    Cint,
+                    Ptr{Cdouble},
+                    Cint,
+                    Cdouble,
+                    Ptr{Cdouble},
+                    Cint,
+                ),
+                101,
+                uplo,
+                trans,
+                n,
+                k,
+                alpha,
+                pointer(A),
+                lda,
+                pointer(B),
+                ldb,
+                beta,
+                pointer(C),
+                ldc,
+            )
         end
     elseif T === Float32
         GC.@preserve A B C begin
-            ccall(fp, Cvoid,
-                  (Cint,Cint,Cint,Cint,Cint,Cfloat,Ptr{Cfloat},Cint,Ptr{Cfloat},Cint,Cfloat,Ptr{Cfloat},Cint),
-                  101, uplo, trans, n, k, alpha, pointer(A), lda, pointer(B), ldb,
-                  beta, pointer(C), ldc)
+            ccall(
+                fp,
+                Cvoid,
+                (
+                    Cint,
+                    Cint,
+                    Cint,
+                    Cint,
+                    Cint,
+                    Cfloat,
+                    Ptr{Cfloat},
+                    Cint,
+                    Ptr{Cfloat},
+                    Cint,
+                    Cfloat,
+                    Ptr{Cfloat},
+                    Cint,
+                ),
+                101,
+                uplo,
+                trans,
+                n,
+                k,
+                alpha,
+                pointer(A),
+                lda,
+                pointer(B),
+                ldb,
+                beta,
+                pointer(C),
+                ldc,
+            )
         end
     elseif T === ComplexF64
         GC.@preserve A B C begin
-            ccall(fp, Cvoid,
-                  (Cint,Cint,Cint,Cint,Cint,Ptr{ComplexF64},Ptr{ComplexF64},Cint,Ptr{ComplexF64},Cint,Ptr{ComplexF64},Ptr{ComplexF64},Cint),
-                  101, uplo, trans, n, k, Ref(alpha), pointer(A), lda, pointer(B), ldb,
-                  Ref(beta), pointer(C), ldc)
+            ccall(
+                fp,
+                Cvoid,
+                (
+                    Cint,
+                    Cint,
+                    Cint,
+                    Cint,
+                    Cint,
+                    Ptr{ComplexF64},
+                    Ptr{ComplexF64},
+                    Cint,
+                    Ptr{ComplexF64},
+                    Cint,
+                    Ptr{ComplexF64},
+                    Ptr{ComplexF64},
+                    Cint,
+                ),
+                101,
+                uplo,
+                trans,
+                n,
+                k,
+                Ref(alpha),
+                pointer(A),
+                lda,
+                pointer(B),
+                ldb,
+                Ref(beta),
+                pointer(C),
+                ldc,
+            )
         end
     else
         GC.@preserve A B C begin
-            ccall(fp, Cvoid,
-                  (Cint,Cint,Cint,Cint,Cint,Ptr{ComplexF32},Ptr{ComplexF32},Cint,Ptr{ComplexF32},Cint,Ptr{ComplexF32},Ptr{ComplexF32},Cint),
-                  101, uplo, trans, n, k, Ref(alpha), pointer(A), lda, pointer(B), ldb,
-                  Ref(beta), pointer(C), ldc)
+            ccall(
+                fp,
+                Cvoid,
+                (
+                    Cint,
+                    Cint,
+                    Cint,
+                    Cint,
+                    Cint,
+                    Ptr{ComplexF32},
+                    Ptr{ComplexF32},
+                    Cint,
+                    Ptr{ComplexF32},
+                    Cint,
+                    Ptr{ComplexF32},
+                    Ptr{ComplexF32},
+                    Cint,
+                ),
+                101,
+                uplo,
+                trans,
+                n,
+                k,
+                Ref(alpha),
+                pointer(A),
+                lda,
+                pointer(B),
+                ldb,
+                Ref(beta),
+                pointer(C),
+                ldc,
+            )
         end
     end
     return nothing
 end
 
-@inline function cblas_herk!(fp::Ptr{Cvoid}, ::Type{ComplexF64}, uplo::Cint, trans::Cint,
-                             n::Int, k::Int, alpha::Float64, A::Vector{ComplexF64}, lda::Int,
-                             beta::Float64, C::Vector{ComplexF64}, ldc::Int)
+@inline function cblas_herk!(
+    fp::Ptr{Cvoid},
+    ::Type{ComplexF64},
+    uplo::Cint,
+    trans::Cint,
+    n::Int,
+    k::Int,
+    alpha::Float64,
+    A::Vector{ComplexF64},
+    lda::Int,
+    beta::Float64,
+    C::Vector{ComplexF64},
+    ldc::Int,
+)
     GC.@preserve A C begin
-        ccall(fp, Cvoid,
-              (Cint,Cint,Cint,Cint,Cint,Cdouble,Ptr{ComplexF64},Cint,Cdouble,Ptr{ComplexF64},Cint),
-              101, uplo, trans, n, k, alpha, pointer(A), lda, beta, pointer(C), ldc)
+        ccall(
+            fp,
+            Cvoid,
+            (
+                Cint,
+                Cint,
+                Cint,
+                Cint,
+                Cint,
+                Cdouble,
+                Ptr{ComplexF64},
+                Cint,
+                Cdouble,
+                Ptr{ComplexF64},
+                Cint,
+            ),
+            101,
+            uplo,
+            trans,
+            n,
+            k,
+            alpha,
+            pointer(A),
+            lda,
+            beta,
+            pointer(C),
+            ldc,
+        )
     end
     return nothing
 end
 
-@inline function cblas_herk!(fp::Ptr{Cvoid}, ::Type{ComplexF32}, uplo::Cint, trans::Cint,
-                             n::Int, k::Int, alpha::Float32, A::Vector{ComplexF32}, lda::Int,
-                             beta::Float32, C::Vector{ComplexF32}, ldc::Int)
+@inline function cblas_herk!(
+    fp::Ptr{Cvoid},
+    ::Type{ComplexF32},
+    uplo::Cint,
+    trans::Cint,
+    n::Int,
+    k::Int,
+    alpha::Float32,
+    A::Vector{ComplexF32},
+    lda::Int,
+    beta::Float32,
+    C::Vector{ComplexF32},
+    ldc::Int,
+)
     GC.@preserve A C begin
-        ccall(fp, Cvoid,
-              (Cint,Cint,Cint,Cint,Cint,Cfloat,Ptr{ComplexF32},Cint,Cfloat,Ptr{ComplexF32},Cint),
-              101, uplo, trans, n, k, alpha, pointer(A), lda, beta, pointer(C), ldc)
+        ccall(
+            fp,
+            Cvoid,
+            (
+                Cint,
+                Cint,
+                Cint,
+                Cint,
+                Cint,
+                Cfloat,
+                Ptr{ComplexF32},
+                Cint,
+                Cfloat,
+                Ptr{ComplexF32},
+                Cint,
+            ),
+            101,
+            uplo,
+            trans,
+            n,
+            k,
+            alpha,
+            pointer(A),
+            lda,
+            beta,
+            pointer(C),
+            ldc,
+        )
     end
     return nothing
 end
 
-@inline function cblas_her2k!(fp::Ptr{Cvoid}, ::Type{ComplexF64}, uplo::Cint, trans::Cint,
-                              n::Int, k::Int, alpha::ComplexF64,
-                              A::Vector{ComplexF64}, lda::Int, B::Vector{ComplexF64}, ldb::Int,
-                              beta::Float64, C::Vector{ComplexF64}, ldc::Int)
+@inline function cblas_her2k!(
+    fp::Ptr{Cvoid},
+    ::Type{ComplexF64},
+    uplo::Cint,
+    trans::Cint,
+    n::Int,
+    k::Int,
+    alpha::ComplexF64,
+    A::Vector{ComplexF64},
+    lda::Int,
+    B::Vector{ComplexF64},
+    ldb::Int,
+    beta::Float64,
+    C::Vector{ComplexF64},
+    ldc::Int,
+)
     GC.@preserve A B C begin
-        ccall(fp, Cvoid,
-              (Cint,Cint,Cint,Cint,Cint,Ptr{ComplexF64},Ptr{ComplexF64},Cint,Ptr{ComplexF64},Cint,Cdouble,Ptr{ComplexF64},Cint),
-              101, uplo, trans, n, k, Ref(alpha), pointer(A), lda, pointer(B), ldb,
-              beta, pointer(C), ldc)
+        ccall(
+            fp,
+            Cvoid,
+            (
+                Cint,
+                Cint,
+                Cint,
+                Cint,
+                Cint,
+                Ptr{ComplexF64},
+                Ptr{ComplexF64},
+                Cint,
+                Ptr{ComplexF64},
+                Cint,
+                Cdouble,
+                Ptr{ComplexF64},
+                Cint,
+            ),
+            101,
+            uplo,
+            trans,
+            n,
+            k,
+            Ref(alpha),
+            pointer(A),
+            lda,
+            pointer(B),
+            ldb,
+            beta,
+            pointer(C),
+            ldc,
+        )
     end
     return nothing
 end
 
-@inline function cblas_her2k!(fp::Ptr{Cvoid}, ::Type{ComplexF32}, uplo::Cint, trans::Cint,
-                              n::Int, k::Int, alpha::ComplexF32,
-                              A::Vector{ComplexF32}, lda::Int, B::Vector{ComplexF32}, ldb::Int,
-                              beta::Float32, C::Vector{ComplexF32}, ldc::Int)
+@inline function cblas_her2k!(
+    fp::Ptr{Cvoid},
+    ::Type{ComplexF32},
+    uplo::Cint,
+    trans::Cint,
+    n::Int,
+    k::Int,
+    alpha::ComplexF32,
+    A::Vector{ComplexF32},
+    lda::Int,
+    B::Vector{ComplexF32},
+    ldb::Int,
+    beta::Float32,
+    C::Vector{ComplexF32},
+    ldc::Int,
+)
     GC.@preserve A B C begin
-        ccall(fp, Cvoid,
-              (Cint,Cint,Cint,Cint,Cint,Ptr{ComplexF32},Ptr{ComplexF32},Cint,Ptr{ComplexF32},Cint,Cfloat,Ptr{ComplexF32},Cint),
-              101, uplo, trans, n, k, Ref(alpha), pointer(A), lda, pointer(B), ldb,
-              beta, pointer(C), ldc)
+        ccall(
+            fp,
+            Cvoid,
+            (
+                Cint,
+                Cint,
+                Cint,
+                Cint,
+                Cint,
+                Ptr{ComplexF32},
+                Ptr{ComplexF32},
+                Cint,
+                Ptr{ComplexF32},
+                Cint,
+                Cfloat,
+                Ptr{ComplexF32},
+                Cint,
+            ),
+            101,
+            uplo,
+            trans,
+            n,
+            k,
+            Ref(alpha),
+            pointer(A),
+            lda,
+            pointer(B),
+            ldb,
+            beta,
+            pointer(C),
+            ldc,
+        )
     end
     return nothing
 end
 
-@inline function cblas_symm!(fp::Ptr{Cvoid}, ::Type{T}, side::Cint, uplo::Cint,
-                             m::Int, n::Int, alpha::T,
-                             A::Vector{T}, lda::Int, B::Vector{T}, ldb::Int,
-                             beta::T, C::Vector{T}, ldc::Int) where {T}
+@inline function cblas_symm!(
+    fp::Ptr{Cvoid},
+    ::Type{T},
+    side::Cint,
+    uplo::Cint,
+    m::Int,
+    n::Int,
+    alpha::T,
+    A::Vector{T},
+    lda::Int,
+    B::Vector{T},
+    ldb::Int,
+    beta::T,
+    C::Vector{T},
+    ldc::Int,
+) where {T}
     if T === Float64
         GC.@preserve A B C begin
-            ccall(fp, Cvoid,
-                  (Cint,Cint,Cint,Cint,Cint,Cdouble,Ptr{Cdouble},Cint,Ptr{Cdouble},Cint,Cdouble,Ptr{Cdouble},Cint),
-                  101, side, uplo, m, n, alpha, pointer(A), lda, pointer(B), ldb,
-                  beta, pointer(C), ldc)
+            ccall(
+                fp,
+                Cvoid,
+                (
+                    Cint,
+                    Cint,
+                    Cint,
+                    Cint,
+                    Cint,
+                    Cdouble,
+                    Ptr{Cdouble},
+                    Cint,
+                    Ptr{Cdouble},
+                    Cint,
+                    Cdouble,
+                    Ptr{Cdouble},
+                    Cint,
+                ),
+                101,
+                side,
+                uplo,
+                m,
+                n,
+                alpha,
+                pointer(A),
+                lda,
+                pointer(B),
+                ldb,
+                beta,
+                pointer(C),
+                ldc,
+            )
         end
     elseif T === Float32
         GC.@preserve A B C begin
-            ccall(fp, Cvoid,
-                  (Cint,Cint,Cint,Cint,Cint,Cfloat,Ptr{Cfloat},Cint,Ptr{Cfloat},Cint,Cfloat,Ptr{Cfloat},Cint),
-                  101, side, uplo, m, n, alpha, pointer(A), lda, pointer(B), ldb,
-                  beta, pointer(C), ldc)
+            ccall(
+                fp,
+                Cvoid,
+                (
+                    Cint,
+                    Cint,
+                    Cint,
+                    Cint,
+                    Cint,
+                    Cfloat,
+                    Ptr{Cfloat},
+                    Cint,
+                    Ptr{Cfloat},
+                    Cint,
+                    Cfloat,
+                    Ptr{Cfloat},
+                    Cint,
+                ),
+                101,
+                side,
+                uplo,
+                m,
+                n,
+                alpha,
+                pointer(A),
+                lda,
+                pointer(B),
+                ldb,
+                beta,
+                pointer(C),
+                ldc,
+            )
         end
     elseif T === ComplexF64
         GC.@preserve A B C begin
-            ccall(fp, Cvoid,
-                  (Cint,Cint,Cint,Cint,Cint,Ptr{ComplexF64},Ptr{ComplexF64},Cint,Ptr{ComplexF64},Cint,Ptr{ComplexF64},Ptr{ComplexF64},Cint),
-                  101, side, uplo, m, n, Ref(alpha), pointer(A), lda, pointer(B), ldb,
-                  Ref(beta), pointer(C), ldc)
+            ccall(
+                fp,
+                Cvoid,
+                (
+                    Cint,
+                    Cint,
+                    Cint,
+                    Cint,
+                    Cint,
+                    Ptr{ComplexF64},
+                    Ptr{ComplexF64},
+                    Cint,
+                    Ptr{ComplexF64},
+                    Cint,
+                    Ptr{ComplexF64},
+                    Ptr{ComplexF64},
+                    Cint,
+                ),
+                101,
+                side,
+                uplo,
+                m,
+                n,
+                Ref(alpha),
+                pointer(A),
+                lda,
+                pointer(B),
+                ldb,
+                Ref(beta),
+                pointer(C),
+                ldc,
+            )
         end
     else
         GC.@preserve A B C begin
-            ccall(fp, Cvoid,
-                  (Cint,Cint,Cint,Cint,Cint,Ptr{ComplexF32},Ptr{ComplexF32},Cint,Ptr{ComplexF32},Cint,Ptr{ComplexF32},Ptr{ComplexF32},Cint),
-                  101, side, uplo, m, n, Ref(alpha), pointer(A), lda, pointer(B), ldb,
-                  Ref(beta), pointer(C), ldc)
+            ccall(
+                fp,
+                Cvoid,
+                (
+                    Cint,
+                    Cint,
+                    Cint,
+                    Cint,
+                    Cint,
+                    Ptr{ComplexF32},
+                    Ptr{ComplexF32},
+                    Cint,
+                    Ptr{ComplexF32},
+                    Cint,
+                    Ptr{ComplexF32},
+                    Ptr{ComplexF32},
+                    Cint,
+                ),
+                101,
+                side,
+                uplo,
+                m,
+                n,
+                Ref(alpha),
+                pointer(A),
+                lda,
+                pointer(B),
+                ldb,
+                Ref(beta),
+                pointer(C),
+                ldc,
+            )
         end
     end
     return nothing
 end
 
-@inline function cblas_tri!(fp::Ptr{Cvoid}, ::Type{T}, side::Cint, uplo::Cint,
-                            trans::Cint, diag::Cint, m::Int, n::Int,
-                            alpha::T, A::Vector{T}, lda::Int, B::Vector{T}, ldb::Int) where {T}
+@inline function cblas_tri!(
+    fp::Ptr{Cvoid},
+    ::Type{T},
+    side::Cint,
+    uplo::Cint,
+    trans::Cint,
+    diag::Cint,
+    m::Int,
+    n::Int,
+    alpha::T,
+    A::Vector{T},
+    lda::Int,
+    B::Vector{T},
+    ldb::Int,
+) where {T}
     if T === Float64
         GC.@preserve A B begin
-            ccall(fp, Cvoid,
-                  (Cint,Cint,Cint,Cint,Cint,Cint,Cint,Cdouble,Ptr{Cdouble},Cint,Ptr{Cdouble},Cint),
-                  101, side, uplo, trans, diag, m, n, alpha, pointer(A), lda, pointer(B), ldb)
+            ccall(
+                fp,
+                Cvoid,
+                (
+                    Cint,
+                    Cint,
+                    Cint,
+                    Cint,
+                    Cint,
+                    Cint,
+                    Cint,
+                    Cdouble,
+                    Ptr{Cdouble},
+                    Cint,
+                    Ptr{Cdouble},
+                    Cint,
+                ),
+                101,
+                side,
+                uplo,
+                trans,
+                diag,
+                m,
+                n,
+                alpha,
+                pointer(A),
+                lda,
+                pointer(B),
+                ldb,
+            )
         end
     elseif T === Float32
         GC.@preserve A B begin
-            ccall(fp, Cvoid,
-                  (Cint,Cint,Cint,Cint,Cint,Cint,Cint,Cfloat,Ptr{Cfloat},Cint,Ptr{Cfloat},Cint),
-                  101, side, uplo, trans, diag, m, n, alpha, pointer(A), lda, pointer(B), ldb)
+            ccall(
+                fp,
+                Cvoid,
+                (
+                    Cint,
+                    Cint,
+                    Cint,
+                    Cint,
+                    Cint,
+                    Cint,
+                    Cint,
+                    Cfloat,
+                    Ptr{Cfloat},
+                    Cint,
+                    Ptr{Cfloat},
+                    Cint,
+                ),
+                101,
+                side,
+                uplo,
+                trans,
+                diag,
+                m,
+                n,
+                alpha,
+                pointer(A),
+                lda,
+                pointer(B),
+                ldb,
+            )
         end
     elseif T === ComplexF64
         GC.@preserve A B begin
-            ccall(fp, Cvoid,
-                  (Cint,Cint,Cint,Cint,Cint,Cint,Cint,Ptr{ComplexF64},Ptr{ComplexF64},Cint,Ptr{ComplexF64},Cint),
-                  101, side, uplo, trans, diag, m, n, Ref(alpha), pointer(A), lda, pointer(B), ldb)
+            ccall(
+                fp,
+                Cvoid,
+                (
+                    Cint,
+                    Cint,
+                    Cint,
+                    Cint,
+                    Cint,
+                    Cint,
+                    Cint,
+                    Ptr{ComplexF64},
+                    Ptr{ComplexF64},
+                    Cint,
+                    Ptr{ComplexF64},
+                    Cint,
+                ),
+                101,
+                side,
+                uplo,
+                trans,
+                diag,
+                m,
+                n,
+                Ref(alpha),
+                pointer(A),
+                lda,
+                pointer(B),
+                ldb,
+            )
         end
     else
         GC.@preserve A B begin
-            ccall(fp, Cvoid,
-                  (Cint,Cint,Cint,Cint,Cint,Cint,Cint,Ptr{ComplexF32},Ptr{ComplexF32},Cint,Ptr{ComplexF32},Cint),
-                  101, side, uplo, trans, diag, m, n, Ref(alpha), pointer(A), lda, pointer(B), ldb)
+            ccall(
+                fp,
+                Cvoid,
+                (
+                    Cint,
+                    Cint,
+                    Cint,
+                    Cint,
+                    Cint,
+                    Cint,
+                    Cint,
+                    Ptr{ComplexF32},
+                    Ptr{ComplexF32},
+                    Cint,
+                    Ptr{ComplexF32},
+                    Cint,
+                ),
+                101,
+                side,
+                uplo,
+                trans,
+                diag,
+                m,
+                n,
+                Ref(alpha),
+                pointer(A),
+                lda,
+                pointer(B),
+                ldb,
+            )
         end
     end
     return nothing
@@ -618,10 +1425,18 @@ function cblas_symbol(h, prefix::String, op::String)
     return Libdl.dlsym(h, Symbol("cblas_", prefix, op))
 end
 
-function cblas_prefix(::Type{Float64}); "d"; end
-function cblas_prefix(::Type{Float32}); "s"; end
-function cblas_prefix(::Type{ComplexF64}); "z"; end
-function cblas_prefix(::Type{ComplexF32}); "c"; end
+function cblas_prefix(::Type{Float64})
+    return "d"
+end
+function cblas_prefix(::Type{Float32})
+    return "s"
+end
+function cblas_prefix(::Type{ComplexF64})
+    return "z"
+end
+function cblas_prefix(::Type{ComplexF32})
+    return "c"
+end
 
 # ---------------------------------------------------------------------------
 # Worker execution
@@ -629,8 +1444,13 @@ function cblas_prefix(::Type{ComplexF32}); "c"; end
 
 function run_external_worker(candidate::String)
     th = THREADS[1]
-    mode = candidate == "julia" ? :julia :
-           candidate == "openblas" ? :openblas : :cblas
+    mode = if candidate == "julia"
+        :julia
+    elseif candidate == "openblas"
+        :openblas
+    else
+        :cblas
+    end
     if mode == :julia
         Threads.nthreads() >= th || error("Julia worker needs $th threads")
     elseif mode == :openblas
@@ -694,13 +1514,24 @@ function run_external_worker(candidate::String)
 
     for T in TYPES
         tp = type_tag(T)
-        oneT = one(T); zeroT = zero(T)
-        R = real(T); real_one = one(R); real_zero = zero(R)
+        oneT = one(T)
+        zeroT = zero(T)
+        R = real(T)
+        real_one = one(R)
+        real_zero = zero(R)
         jws = mode == :julia ? JB.Workspace(T, th) : nothing
 
         function put(op::String, m::Int, n::Int, k::Int, f, resetf=nothing)
-            work = (startswith(op, "gemm_") || startswith(op, "symm_") || startswith(op, "hemm_")) ?
-                2.0 * m * n * k : Float64(m) * n * k
+            work =
+                if (
+                    startswith(op, "gemm_") ||
+                    startswith(op, "symm_") ||
+                    startswith(op, "hemm_")
+                )
+                    2.0 * m * n * k
+                else
+                    Float64(m) * n * k
+                end
             xs = time_samples(f, reps_for(work), resetf)
             emit_samples(op, tp, th, m, n, k, xs)
             return nothing
@@ -712,38 +1543,91 @@ function run_external_worker(candidate::String)
         B = rand_vec(T, n * n, 2)
         C = zeros(T, n * n)
         if mode == :openblas
-            Ao = to_col(A, n, n); Bo = to_col(B, n, n); Co = zeros(T, n, n)
+            Ao = to_col(A, n, n)
+            Bo = to_col(B, n, n)
+            Co = zeros(T, n, n)
         end
-        variants = (("gemm_nn", 'N', 'N'), ("gemm_nt", 'N', 'T'),
-                    ("gemm_tn", 'T', 'N'), ("gemm_tt", 'T', 'T'))
+        variants = (
+            ("gemm_nn", 'N', 'N'),
+            ("gemm_nt", 'N', 'T'),
+            ("gemm_tn", 'T', 'N'),
+            ("gemm_tt", 'T', 'T'),
+        )
         if T <: Complex
             variants = (variants..., ("gemm_nc", 'N', 'C'))
         end
         for (op, ta, tb) in variants
             if mode == :julia
-                f = () -> JB.gemm!(jws, C, n, A, n, B, n, n, n, n, oneT, zeroT;
-                                   transa=ta, transb=tb, threads=th)
+                f =
+                    () -> JB.gemm!(
+                        jws,
+                        C,
+                        n,
+                        A,
+                        n,
+                        B,
+                        n,
+                        n,
+                        n,
+                        n,
+                        oneT,
+                        zeroT;
+                        transa=ta,
+                        transb=tb,
+                        threads=th,
+                    )
             elseif mode == :openblas
                 f = () -> BLAS.gemm!(ta, tb, oneT, Ao, Bo, zeroT, Co)
             else
-                ta_c = ta == 'N' ? Cint(111) : ta == 'T' ? Cint(112) : Cint(113)
-                tb_c = tb == 'N' ? Cint(111) : tb == 'T' ? Cint(112) : Cint(113)
+                ta_c = if ta == 'N'
+                    Cint(111)
+                elseif ta == 'T'
+                    Cint(112)
+                else
+                    Cint(113)
+                end
+                tb_c = if tb == 'N'
+                    Cint(111)
+                elseif tb == 'T'
+                    Cint(112)
+                else
+                    Cint(113)
+                end
                 fp = f_gemm[T]
-                f = () -> cblas_gemm!(fp, T, ta_c, tb_c, n, n, n, oneT, A, n, B, n, zeroT, C, n)
+                f =
+                    () -> cblas_gemm!(
+                        fp, T, ta_c, tb_c, n, n, n, oneT, A, n, B, n, zeroT, C, n
+                    )
             end
             put(op, n, n, n, f)
         end
 
         # SYRK / SYR2K / HERK / HER2K at 512 x 256
-        n = 512; k = 256
-        A = rand_vec(T, n * k, 3); C = zeros(T, n * n)
+        n = 512
+        k = 256
+        A = rand_vec(T, n * k, 3)
+        C = zeros(T, n * n)
         if mode == :openblas
-            Ao = to_col(A, n, k); Co = zeros(T, n, n)
+            Ao = to_col(A, n, k)
+            Co = zeros(T, n, n)
         end
         for (op, uplo) in (("syrk_lower", 'L'), ("syrk_upper", 'U'))
             if mode == :julia
-                f = () -> JB.syrk!(jws, C, n, A, k, n, k, oneT, zeroT;
-                                   uplo=uplo, trans='N', threads=th)
+                f =
+                    () -> JB.syrk!(
+                        jws,
+                        C,
+                        n,
+                        A,
+                        k,
+                        n,
+                        k,
+                        oneT,
+                        zeroT;
+                        uplo=uplo,
+                        trans='N',
+                        threads=th,
+                    )
             elseif mode == :openblas
                 f = () -> BLAS.syrk!(uplo, 'N', oneT, Ao, zeroT, Co)
             else
@@ -753,20 +1637,40 @@ function run_external_worker(candidate::String)
             end
             put(op, n, n, k, f)
         end
-        B = rand_vec(T, n * k, 5); C2 = zeros(T, n * n)
+        B = rand_vec(T, n * k, 5)
+        C2 = zeros(T, n * n)
         if mode == :openblas
-            Bo = to_col(B, n, k); C2o = zeros(T, n, n)
+            Bo = to_col(B, n, k)
+            C2o = zeros(T, n, n)
         end
         for (op, uplo) in (("syr2k_lower", 'L'), ("syr2k_upper", 'U'))
             if mode == :julia
-                f = () -> JB.syr2k!(jws, C2, n, A, k, B, k, n, k, oneT, zeroT;
-                                    uplo=uplo, trans='N', threads=th)
+                f =
+                    () -> JB.syr2k!(
+                        jws,
+                        C2,
+                        n,
+                        A,
+                        k,
+                        B,
+                        k,
+                        n,
+                        k,
+                        oneT,
+                        zeroT;
+                        uplo=uplo,
+                        trans='N',
+                        threads=th,
+                    )
             elseif mode == :openblas
                 f = () -> BLAS.syr2k!(uplo, 'N', oneT, Ao, Bo, zeroT, C2o)
             else
                 uc = uplo == 'L' ? Cint(122) : Cint(121)
                 fp = f_syr2k[T]
-                f = () -> cblas_syr2k!(fp, T, uc, Cint(111), n, k, oneT, A, k, B, k, zeroT, C2, n)
+                f =
+                    () -> cblas_syr2k!(
+                        fp, T, uc, Cint(111), n, k, oneT, A, k, B, k, zeroT, C2, n
+                    )
             end
             put(op, n, n, k, f)
         end
@@ -776,23 +1680,81 @@ function run_external_worker(candidate::String)
                 Cho = zeros(T, n, n)
             end
             if mode == :julia
-                f = () -> JB.herk!(jws, Ch, n, A, k, n, k, real_one, real_zero;
-                                   uplo='L', trans='N', threads=th)
+                f =
+                    () -> JB.herk!(
+                        jws,
+                        Ch,
+                        n,
+                        A,
+                        k,
+                        n,
+                        k,
+                        real_one,
+                        real_zero;
+                        uplo='L',
+                        trans='N',
+                        threads=th,
+                    )
             elseif mode == :openblas
                 f = () -> BLAS.herk!('L', 'N', real_one, Ao, real_zero, Cho)
             else
                 fp = f_herk[T]
-                f = () -> cblas_herk!(fp, T, Cint(122), Cint(111), n, k, real_one, A, k, real_zero, Ch, n)
+                f =
+                    () -> cblas_herk!(
+                        fp,
+                        T,
+                        Cint(122),
+                        Cint(111),
+                        n,
+                        k,
+                        real_one,
+                        A,
+                        k,
+                        real_zero,
+                        Ch,
+                        n,
+                    )
             end
             put("herk_lower", n, n, k, f)
             if mode == :julia
-                f = () -> JB.her2k!(jws, Ch, n, A, k, B, k, n, k, oneT, real_zero;
-                                    uplo='U', trans='N', threads=th)
+                f =
+                    () -> JB.her2k!(
+                        jws,
+                        Ch,
+                        n,
+                        A,
+                        k,
+                        B,
+                        k,
+                        n,
+                        k,
+                        oneT,
+                        real_zero;
+                        uplo='U',
+                        trans='N',
+                        threads=th,
+                    )
             elseif mode == :openblas
                 f = () -> BLAS.her2k!('U', 'N', oneT, Ao, Bo, real_zero, Cho)
             else
                 fp = f_her2k[T]
-                f = () -> cblas_her2k!(fp, T, Cint(121), Cint(111), n, k, oneT, A, k, B, k, real_zero, Ch, n)
+                f =
+                    () -> cblas_her2k!(
+                        fp,
+                        T,
+                        Cint(121),
+                        Cint(111),
+                        n,
+                        k,
+                        oneT,
+                        A,
+                        k,
+                        B,
+                        k,
+                        real_zero,
+                        Ch,
+                        n,
+                    )
             end
             put("her2k_upper", n, n, k, f)
         end
@@ -803,7 +1765,9 @@ function run_external_worker(candidate::String)
         Bs = rand_vec(T, ns * ns, 10)
         Cs = zeros(T, ns * ns)
         if mode == :openblas
-            Aso = to_col(As, ns, ns); Bso = to_col(Bs, ns, ns); Cso = zeros(T, ns, ns)
+            Aso = to_col(As, ns, ns)
+            Bso = to_col(Bs, ns, ns)
+            Cso = zeros(T, ns, ns)
         end
         symm_cases = (("symm_left_lower", false),)
         if T <: Complex
@@ -811,29 +1775,84 @@ function run_external_worker(candidate::String)
         end
         for (op, herm) in symm_cases
             if mode == :julia
-                f = herm ?
-                    (() -> JB.hemm!(jws, Cs, ns, As, ns, Bs, ns, ns, ns, oneT, zeroT;
-                                    side='L', uplo='L', threads=th)) :
-                    (() -> JB.symm!(jws, Cs, ns, As, ns, Bs, ns, ns, ns, oneT, zeroT;
-                                    side='L', uplo='L', threads=th))
+                f = if herm
+                    (
+                        () -> JB.hemm!(
+                            jws,
+                            Cs,
+                            ns,
+                            As,
+                            ns,
+                            Bs,
+                            ns,
+                            ns,
+                            ns,
+                            oneT,
+                            zeroT;
+                            side='L',
+                            uplo='L',
+                            threads=th,
+                        )
+                    )
+                else
+                    (
+                        () -> JB.symm!(
+                            jws,
+                            Cs,
+                            ns,
+                            As,
+                            ns,
+                            Bs,
+                            ns,
+                            ns,
+                            ns,
+                            oneT,
+                            zeroT;
+                            side='L',
+                            uplo='L',
+                            threads=th,
+                        )
+                    )
+                end
             elseif mode == :openblas
-                f = herm ?
-                    (() -> BLAS.hemm!('L', 'L', oneT, Aso, Bso, zeroT, Cso)) :
+                f = if herm
+                    (() -> BLAS.hemm!('L', 'L', oneT, Aso, Bso, zeroT, Cso))
+                else
                     (() -> BLAS.symm!('L', 'L', oneT, Aso, Bso, zeroT, Cso))
+                end
             else
                 fp = herm ? f_hemm[T] : f_symm[T]
-                f = () -> cblas_symm!(fp, T, Cint(141), Cint(122), ns, ns, oneT, As, ns, Bs, ns, zeroT, Cs, ns)
+                f =
+                    () -> cblas_symm!(
+                        fp,
+                        T,
+                        Cint(141),
+                        Cint(122),
+                        ns,
+                        ns,
+                        oneT,
+                        As,
+                        ns,
+                        Bs,
+                        ns,
+                        zeroT,
+                        Cs,
+                        ns,
+                    )
             end
             put(op, ns, ns, ns, f)
         end
 
         # Triangular solves / multiplies (left and right)
-        nt = 512; nrhs = 64
+        nt = 512
+        nrhs = 64
         At = fill_lower!(rand_vec(T, nt * nt, 11), nt, 11)
         X0 = rand_vec(T, nt * nrhs, 12)
         X = copy(X0)
         if mode == :openblas
-            Ato = to_col(At, nt, nt); Xo = to_col(X0, nt, nrhs); Xo0 = copy(Xo)
+            Ato = to_col(At, nt, nt)
+            Xo = to_col(X0, nt, nrhs)
+            Xo0 = copy(Xo)
         end
         for (op, uplo, tr, unit, trmm) in (
             ("trsm_lower", 'L', 'N', 'N', false),
@@ -842,11 +1861,37 @@ function run_external_worker(candidate::String)
         )
             if mode == :julia
                 f = if trmm
-                    () -> JB.trmm!(jws, At, nt, X, nrhs, nt, nrhs, oneT;
-                                   side='L', uplo=uplo, transa=tr, diag=unit, threads=th)
+                    () -> JB.trmm!(
+                        jws,
+                        At,
+                        nt,
+                        X,
+                        nrhs,
+                        nt,
+                        nrhs,
+                        oneT;
+                        side='L',
+                        uplo=uplo,
+                        transa=tr,
+                        diag=unit,
+                        threads=th,
+                    )
                 else
-                    () -> JB.trsm!(jws, At, nt, X, nrhs, nt, nrhs, oneT;
-                                   side='L', uplo=uplo, transa=tr, diag=unit, threads=th)
+                    () -> JB.trsm!(
+                        jws,
+                        At,
+                        nt,
+                        X,
+                        nrhs,
+                        nt,
+                        nrhs,
+                        oneT;
+                        side='L',
+                        uplo=uplo,
+                        transa=tr,
+                        diag=unit,
+                        threads=th,
+                    )
                 end
                 reset! = () -> copyto!(X, X0)
             elseif mode == :openblas
@@ -858,10 +1903,19 @@ function run_external_worker(candidate::String)
                 reset! = () -> copyto!(Xo, Xo0)
             else
                 uc = uplo == 'L' ? Cint(122) : Cint(121)
-                tc = tr == 'N' ? Cint(111) : tr == 'T' ? Cint(112) : Cint(113)
+                tc = if tr == 'N'
+                    Cint(111)
+                elseif tr == 'T'
+                    Cint(112)
+                else
+                    Cint(113)
+                end
                 dc = unit == 'U' ? Cint(132) : Cint(131)
                 fp = trmm ? f_trmm[T] : f_trsm[T]
-                f = () -> cblas_tri!(fp, T, Cint(141), uc, tc, dc, nt, nrhs, oneT, At, nt, X, nrhs)
+                f =
+                    () -> cblas_tri!(
+                        fp, T, Cint(141), uc, tc, dc, nt, nrhs, oneT, At, nt, X, nrhs
+                    )
                 reset! = () -> copyto!(X, X0)
             end
             put(op, nt, nt, nrhs, f, reset!)
@@ -871,16 +1925,47 @@ function run_external_worker(candidate::String)
         Xr0 = rand_vec(T, nt * nrhs, 14)
         Xr = copy(Xr0)
         if mode == :julia
-            f = () -> JB.trsm!(jws, Ar, nrhs, Xr, nrhs, nt, nrhs, oneT;
-                               side='R', uplo='U', transa='N', diag='N', threads=th)
+            f =
+                () -> JB.trsm!(
+                    jws,
+                    Ar,
+                    nrhs,
+                    Xr,
+                    nrhs,
+                    nt,
+                    nrhs,
+                    oneT;
+                    side='R',
+                    uplo='U',
+                    transa='N',
+                    diag='N',
+                    threads=th,
+                )
             reset! = () -> copyto!(Xr, Xr0)
         elseif mode == :openblas
-            Aro = to_col(Ar, nrhs, nrhs); Xro = to_col(Xr0, nt, nrhs); Xro0 = copy(Xro)
+            Aro = to_col(Ar, nrhs, nrhs)
+            Xro = to_col(Xr0, nt, nrhs)
+            Xro0 = copy(Xro)
             f = () -> BLAS.trsm!('R', 'U', 'N', 'N', oneT, Aro, Xro)
             reset! = () -> copyto!(Xro, Xro0)
         else
             fp = f_trsm[T]
-            f = () -> cblas_tri!(fp, T, Cint(142), Cint(121), Cint(111), Cint(131), nt, nrhs, oneT, Ar, nrhs, Xr, nrhs)
+            f =
+                () -> cblas_tri!(
+                    fp,
+                    T,
+                    Cint(142),
+                    Cint(121),
+                    Cint(111),
+                    Cint(131),
+                    nt,
+                    nrhs,
+                    oneT,
+                    Ar,
+                    nrhs,
+                    Xr,
+                    nrhs,
+                )
             reset! = () -> copyto!(Xr, Xr0)
         end
         put("trsm_right_upper", nt, nrhs, nrhs, f, reset!)
@@ -900,9 +1985,12 @@ function record_samples!(raw::Dict{Any,Vector{Float64}}, out::String)
         if length(parts) != 8 || parts[1] != "S"
             error("malformed worker sample line: $(repr(line))")
         end
-        op = String(parts[2]); tp = String(parts[3])
-        th = parse(Int, parts[4]); m = parse(Int, parts[5])
-        n = parse(Int, parts[6]); k = parse(Int, parts[7])
+        op = String(parts[2])
+        tp = String(parts[3])
+        th = parse(Int, parts[4])
+        m = parse(Int, parts[5])
+        n = parse(Int, parts[6])
+        k = parse(Int, parts[7])
         ms = parse(Float64, parts[8])
         push!(get!(raw, (op, tp, th, m, n, k), Float64[]), ms)
         count += 1
@@ -916,11 +2004,13 @@ function julia_worker_cmd(candidate::String, th::Int)
     nthreads = candidate == "julia" ? th : 1
     args = String["--threads=" * string(th), "--worker=" * candidate]
     cmd = `$julia --startup-file=no --project=$proj $(@__FILE__) $(args)`
-    cmd = addenv(cmd,
-                 "JULIA_NUM_THREADS" => string(nthreads),
-                 "JULIA_THREAD_SLEEP_THRESHOLD" => "1000",
-                 "JABR_BENCH_CHILD" => "1",
-                 "JABR_EXTERNAL_PIN" => (PIN_CORES ? "1" : "0"))
+    cmd = addenv(
+        cmd,
+        "JULIA_NUM_THREADS" => string(nthreads),
+        "JULIA_THREAD_SLEEP_THRESHOLD" => "1000",
+        "JABR_BENCH_CHILD" => "1",
+        "JABR_EXTERNAL_PIN" => (PIN_CORES ? "1" : "0"),
+    )
     return cmd
 end
 
@@ -946,7 +2036,9 @@ function main()
         println(stderr, "warning: MKL library not found (set JABR_MKL_LIB); skipping MKL")
     end
     if blis === nothing
-        println(stderr, "warning: BLIS library not found (set JABR_BLIS_LIB); skipping BLIS")
+        println(
+            stderr, "warning: BLIS library not found (set JABR_BLIS_LIB); skipping BLIS"
+        )
     end
     if zbin === nothing
         println(stderr, "warning: Zig benchmark binary not found; skipping Zig")
@@ -986,12 +2078,16 @@ function main()
     end
 
     # Canonical rows come from the Julia subset.
-    jkeys = sort(collect(keys(stats["julia"])), by = k -> (k[3], k[2], k[1], k[4], k[5], k[6]))
+    jkeys = sort(
+        collect(keys(stats["julia"])); by=k -> (k[3], k[2], k[1], k[4], k[5], k[6])
+    )
     fmt(x) = @sprintf("%.4f", x)
     println("## External BLAS backend comparison")
     println()
-    println("Times are minimum milliseconds over pooled paired rounds; the summary below reports " *
-            "geometric-mean time ratios (below 1.00x is faster than the reference library).")
+    println(
+        "Times are minimum milliseconds over pooled paired rounds; the summary below reports " *
+        "geometric-mean time ratios (below 1.00x is faster than the reference library).",
+    )
     println()
     for th in THREADS, T in TYPES
         tp = type_tag(T)
@@ -1001,8 +2097,20 @@ function main()
         println()
         heads = String["Kernel", "Size"]
         for c in candidates
-            push!(heads, c == "julia" ? "Julia ms" : c == "openblas" ? "OpenBLAS ms" :
-                        c == "zig" ? "Zig ms" : c == "mkl" ? "MKL ms" : "BLIS ms")
+            push!(
+                heads,
+                if c == "julia"
+                    "Julia ms"
+                elseif c == "openblas"
+                    "OpenBLAS ms"
+                elseif c == "zig"
+                    "Zig ms"
+                elseif c == "mkl"
+                    "MKL ms"
+                else
+                    "BLIS ms"
+                end,
+            )
         end
         println("| " * join(heads, " | ") * " |")
         println("| " * join(fill("---", length(heads)), " | ") * " |")
@@ -1010,7 +2118,11 @@ function main()
             op, tp2, th2, m, n, k = key
             cells = String[op, size_label(op, m, n, k)]
             for c in candidates
-                haskey(stats[c], key) ? push!(cells, fmt(stats[c][key][1])) : push!(cells, "-")
+                if haskey(stats[c], key)
+                    push!(cells, fmt(stats[c][key][1]))
+                else
+                    push!(cells, "-")
+                end
             end
             println("| " * join(cells, " | ") * " |")
         end
@@ -1032,8 +2144,9 @@ function main()
                 if b in candidates
                     vals = Float64[]
                     for key in thkeys
-                        if haskey(stats[c], key) && haskey(stats[b], key) &&
-                           stats[b][key][1] > 0
+                        if haskey(stats[c], key) &&
+                            haskey(stats[b], key) &&
+                            stats[b][key][1] > 0
                             push!(vals, stats[c][key][1] / stats[b][key][1])
                         end
                     end

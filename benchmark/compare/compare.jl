@@ -49,26 +49,54 @@ struct Case
     k::Int       # gemm/syrk: k; trsm: 0
 end
 
-flops(c::Case) = c.op in (:gemm_nn, :gemm_nt) ? 2.0 * c.m * c.n * c.k :
-                 c.op == :syrk_lower ? 1.0 * c.n * c.n * c.k : 1.0 * c.m * c.m * c.n
+flops(c::Case) =
+    if c.op in (:gemm_nn, :gemm_nt)
+        2.0 * c.m * c.n * c.k
+    elseif c.op == :syrk_lower
+        1.0 * c.n * c.n * c.k
+    else
+        1.0 * c.m * c.m * c.n
+    end
 
-label(c::Case) = c.op in (:gemm_nn, :gemm_nt) ? (c.m == c.n == c.k ? "$(c.m)³" : "$(c.m)×$(c.n)×$(c.k)") :
-                 c.op == :syrk_lower ? "$(c.n)×$(c.k)" : "$(c.m)×$(c.n)"
+label(c::Case) =
+    if c.op in (:gemm_nn, :gemm_nt)
+        (c.m == c.n == c.k ? "$(c.m)³" : "$(c.m)×$(c.n)×$(c.k)")
+    elseif c.op == :syrk_lower
+        "$(c.n)×$(c.k)"
+    else
+        "$(c.m)×$(c.n)"
+    end
 
 function suite(name)
     gemm(ns) = [Case(op, n, n, n) for op in (:gemm_nn, :gemm_nt) for n in ns]
     if name == "small"
         return gemm((8, 16, 32, 64))
     elseif name == "default"
-        return [gemm((128, 256, 512, 1024));
-                [Case(:syrk_lower, n, n, k) for (n, k) in ((256, 128), (512, 256), (1024, 512))];
-                [Case(op, n, r, 0) for op in (:trsm_lower, :trsm_upper) for (n, r) in ((512, 64), (1024, 128))]]
+        return [
+            gemm((128, 256, 512, 1024));
+            [
+                Case(:syrk_lower, n, n, k) for
+                (n, k) in ((256, 128), (512, 256), (1024, 512))
+            ];
+            [
+                Case(op, n, r, 0) for op in (:trsm_lower, :trsm_upper) for
+                (n, r) in ((512, 64), (1024, 128))
+            ]
+        ]
     elseif name == "full"
-        return [gemm((128, 256, 512, 1024, 2048));
-                [Case(:syrk_lower, n, n, k) for (n, k) in ((256, 128), (512, 256), (1024, 512), (2048, 1024))];
-                [Case(op, n, r, 0) for op in (:trsm_lower, :trsm_upper) for (n, r) in ((512, 64), (1024, 128), (2048, 256))]]
+        return [
+            gemm((128, 256, 512, 1024, 2048));
+            [
+                Case(:syrk_lower, n, n, k) for
+                (n, k) in ((256, 128), (512, 256), (1024, 512), (2048, 1024))
+            ];
+            [
+                Case(op, n, r, 0) for op in (:trsm_lower, :trsm_upper) for
+                (n, r) in ((512, 64), (1024, 128), (2048, 256))
+            ]
+        ]
     end
-    error("unknown --suite=$name (expected small, default or full)")
+    return error("unknown --suite=$name (expected small, default or full)")
 end
 
 # ---------------------------------------------------------------------------
@@ -91,7 +119,13 @@ function triangular(::Type{T}, n, lower) where {T}
     M = zeros(T, n, n)
     for i in 1:n, j in 1:n
         keep = lower ? j <= i : j >= i
-        M[i, j] = i == j ? T(1 + next!(r)) : keep ? T((next!(r) - 0.5) / n) : zero(T)
+        M[i, j] = if i == j
+            T(1 + next!(r))
+        elseif keep
+            T((next!(r) - 0.5) / n)
+        else
+            zero(T)
+        end
     end
     return M
 end
@@ -100,13 +134,13 @@ end
 function problem(::Type{T}, c::Case) where {T}
     r = Lcg(1)
     if c.op == :gemm_nn
-        return (A = rnd(T, r, c.m, c.k), B = rnd(T, r, c.k, c.n))
+        return (A=rnd(T, r, c.m, c.k), B=rnd(T, r, c.k, c.n))
     elseif c.op == :gemm_nt
-        return (A = rnd(T, r, c.m, c.k), B = rnd(T, r, c.n, c.k))
+        return (A=rnd(T, r, c.m, c.k), B=rnd(T, r, c.n, c.k))
     elseif c.op == :syrk_lower
-        return (A = rnd(T, r, c.n, c.k),)
+        return (A=rnd(T, r, c.n, c.k),)
     else
-        return (T = triangular(T, c.m, c.op == :trsm_lower), X0 = rnd(T, Lcg(5), c.m, c.n))
+        return (T=triangular(T, c.m, c.op == :trsm_lower), X0=rnd(T, Lcg(5), c.m, c.n))
     end
 end
 
@@ -119,24 +153,30 @@ function check(c::Case, P, get)
         if c.op in (:gemm_nn, :gemm_nt)
             i, j = below!(r, c.m), below!(r, c.n)
             for p in 1:c.k
-                prod = Float64(P.A[i, p]) * Float64(c.op == :gemm_nn ? P.B[p, j] : P.B[j, p])
-                ref += prod; scale += abs(prod)
+                prod =
+                    Float64(P.A[i, p]) * Float64(c.op == :gemm_nn ? P.B[p, j] : P.B[j, p])
+                ref += prod
+                scale += abs(prod)
             end
             got = Float64(get(i, j))
         elseif c.op == :syrk_lower
-            i = below!(r, c.n); j = below!(r, i)
+            i = below!(r, c.n)
+            j = below!(r, i)
             for p in 1:c.k
                 prod = Float64(P.A[i, p]) * Float64(P.A[j, p])
-                ref += prod; scale += abs(prod)
+                ref += prod
+                scale += abs(prod)
             end
             got = Float64(get(i, j))
         else
             i, col = below!(r, c.m), below!(r, c.n)
             for j in (c.op == :trsm_lower ? (1:i) : (i:c.m))
                 prod = Float64(P.T[i, j]) * Float64(get(j, col))
-                got += prod; scale += abs(prod)
+                got += prod
+                scale += abs(prod)
             end
-            ref = Float64(P.X0[i, col]); scale += abs(ref)
+            ref = Float64(P.X0[i, col])
+            scale += abs(ref)
         end
         err = abs(got - ref) / max(scale, floatmin(Float64))
         worst = max(worst, isnan(err) ? Inf : err)
@@ -161,8 +201,9 @@ struct Runner{F,R,G,P,Q,C}
     cleanup::C
 end
 const noop = () -> nothing
-Runner(call, restore, get; prepare = noop, release = noop, cleanup = noop) =
-    Runner(call, restore, get, prepare, release, cleanup)
+function Runner(call, restore, get; prepare=noop, release=noop, cleanup=noop)
+    return Runner(call, restore, get, prepare, release, cleanup)
+end
 
 # ---------------------------------------------------------------------------
 # Adapters. Each returns a Runner, or a String saying why it can't run.
@@ -177,17 +218,32 @@ function jabr_julia(::Type{T}, c::Case, P, t) where {T}
     if c.op in (:gemm_nn, :gemm_nt)
         # Keep branch-local names distinct: reassigning `a` or `C` in another
         # branch would box the captured variables and penalize every call.
-        a_g, b_g = rowmajor(P.A), rowmajor(P.B); C_g = zeros(T, m * n)
-        call_g = c.op == :gemm_nn ? (() -> gemm_nn!(ws, C_g, n, a_g, k, b_g, n, m, n, k; threads = t)) :
-                                    (() -> gemm_nt!(ws, C_g, n, a_g, k, b_g, k, m, n, k; threads = t))
+        a_g, b_g = rowmajor(P.A), rowmajor(P.B)
+        C_g = zeros(T, m * n)
+        call_g = if c.op == :gemm_nn
+            (() -> gemm_nn!(ws, C_g, n, a_g, k, b_g, n, m, n, k; threads=t))
+        else
+            (() -> gemm_nt!(ws, C_g, n, a_g, k, b_g, k, m, n, k; threads=t))
+        end
         return Runner(call_g, noop, (i, j) -> C_g[(i - 1) * n + j])
     elseif c.op == :syrk_lower
-        a_s = rowmajor(P.A); C_s = zeros(T, n * n)
-        return Runner(() -> syrk_lower!(ws, C_s, n, a_s, k, n, k; threads = t), noop, (i, j) -> C_s[(i - 1) * n + j])
+        a_s = rowmajor(P.A)
+        C_s = zeros(T, n * n)
+        return Runner(
+            () -> syrk_lower!(ws, C_s, n, a_s, k, n, k; threads=t),
+            noop,
+            (i, j) -> C_s[(i - 1) * n + j],
+        )
     else
-        L_t = rowmajor(P.T); x0_t = rowmajor(P.X0); X_t = copy(x0_t)
+        L_t = rowmajor(P.T)
+        x0_t = rowmajor(P.X0)
+        X_t = copy(x0_t)
         f_t = c.op == :trsm_lower ? trsm_lower! : trsm_upper!
-        return Runner(() -> f_t(ws, L_t, m, X_t, n, m, n; threads = t), () -> copyto!(X_t, x0_t), (i, j) -> X_t[(i - 1) * n + j])
+        return Runner(
+            () -> f_t(ws, L_t, m, X_t, n, m, n; threads=t),
+            () -> copyto!(X_t, x0_t),
+            (i, j) -> X_t[(i - 1) * n + j],
+        )
     end
 end
 
@@ -196,37 +252,150 @@ function openblas(::Type{T}, c::Case, P, t) where {T}
     prep = () -> BLAS.set_num_threads(t)
     rel = () -> BLAS.set_num_threads(1)
     if c.op in (:gemm_nn, :gemm_nt)
-        A, B = P.A, P.B; C = zeros(T, c.m, c.n); tb = c.op == :gemm_nn ? 'N' : 'T'
-        return Runner(() -> BLAS.gemm!('N', tb, one(T), A, B, zero(T), C), noop, (i, j) -> C[i, j]; prepare = prep, release = rel)
+        A, B = P.A, P.B
+        C = zeros(T, c.m, c.n)
+        tb = c.op == :gemm_nn ? 'N' : 'T'
+        return Runner(
+            () -> BLAS.gemm!('N', tb, one(T), A, B, zero(T), C),
+            noop,
+            (i, j) -> C[i, j];
+            prepare=prep,
+            release=rel,
+        )
     elseif c.op == :syrk_lower
-        A = P.A; C = zeros(T, c.n, c.n)
-        return Runner(() -> BLAS.syrk!('L', 'N', one(T), A, zero(T), C), noop, (i, j) -> C[i, j]; prepare = prep, release = rel)
+        A = P.A
+        C = zeros(T, c.n, c.n)
+        return Runner(
+            () -> BLAS.syrk!('L', 'N', one(T), A, zero(T), C),
+            noop,
+            (i, j) -> C[i, j];
+            prepare=prep,
+            release=rel,
+        )
     else
-        Tm = P.T; X0 = P.X0; X = copy(X0); ul = c.op == :trsm_lower ? 'L' : 'U'
-        return Runner(() -> BLAS.trsm!('L', ul, 'N', 'N', one(T), Tm, X), () -> copyto!(X, X0), (i, j) -> X[i, j];
-                      prepare = prep, release = rel)
+        Tm = P.T
+        X0 = P.X0
+        X = copy(X0)
+        ul = c.op == :trsm_lower ? 'L' : 'U'
+        return Runner(
+            () -> BLAS.trsm!('L', ul, 'N', 'N', one(T), Tm, X),
+            () -> copyto!(X, X0),
+            (i, j) -> X[i, j];
+            prepare=prep,
+            release=rel,
+        )
     end
 end
 
 # --- BLIS (blis_jll, ILP64 BLAS interface): column-major --------------------
 const libblis = blis_jll.blis_path
-for (T, g, s, tr) in ((Float64, :dgemm_64_, :dsyrk_64_, :dtrsm_64_), (Float32, :sgemm_64_, :ssyrk_64_, :strsm_64_))
+for (T, g, s, tr) in (
+    (Float64, :dgemm_64_, :dsyrk_64_, :dtrsm_64_),
+    (Float32, :sgemm_64_, :ssyrk_64_, :strsm_64_),
+)
     @eval begin
-        blis_gemm!(ta, tb, m, n, k, alpha::$T, A, lda, B, ldb, beta::$T, C, ldc) =
-            ccall(($(QuoteNode(g)), libblis), Cvoid,
-                  (Ref{UInt8}, Ref{UInt8}, Ref{Int64}, Ref{Int64}, Ref{Int64}, Ref{$T}, Ptr{$T}, Ref{Int64},
-                   Ptr{$T}, Ref{Int64}, Ref{$T}, Ptr{$T}, Ref{Int64}, Clong, Clong),
-                  ta, tb, m, n, k, alpha, A, lda, B, ldb, beta, C, ldc, 1, 1)
-        blis_syrk!(uplo, tr, n, k, alpha::$T, A, lda, beta::$T, C, ldc) =
-            ccall(($(QuoteNode(s)), libblis), Cvoid,
-                  (Ref{UInt8}, Ref{UInt8}, Ref{Int64}, Ref{Int64}, Ref{$T}, Ptr{$T}, Ref{Int64}, Ref{$T},
-                   Ptr{$T}, Ref{Int64}, Clong, Clong),
-                  uplo, tr, n, k, alpha, A, lda, beta, C, ldc, 1, 1)
-        blis_trsm!(side, uplo, ta, diag, m, n, alpha::$T, A, lda, B, ldb) =
-            ccall(($(QuoteNode(tr)), libblis), Cvoid,
-                  (Ref{UInt8}, Ref{UInt8}, Ref{UInt8}, Ref{UInt8}, Ref{Int64}, Ref{Int64}, Ref{$T}, Ptr{$T},
-                   Ref{Int64}, Ptr{$T}, Ref{Int64}, Clong, Clong, Clong, Clong),
-                  side, uplo, ta, diag, m, n, alpha, A, lda, B, ldb, 1, 1, 1, 1)
+        blis_gemm!(ta, tb, m, n, k, alpha::$T, A, lda, B, ldb, beta::$T, C, ldc) = ccall(
+            ($(QuoteNode(g)), libblis),
+            Cvoid,
+            (
+                Ref{UInt8},
+                Ref{UInt8},
+                Ref{Int64},
+                Ref{Int64},
+                Ref{Int64},
+                Ref{$T},
+                Ptr{$T},
+                Ref{Int64},
+                Ptr{$T},
+                Ref{Int64},
+                Ref{$T},
+                Ptr{$T},
+                Ref{Int64},
+                Clong,
+                Clong,
+            ),
+            ta,
+            tb,
+            m,
+            n,
+            k,
+            alpha,
+            A,
+            lda,
+            B,
+            ldb,
+            beta,
+            C,
+            ldc,
+            1,
+            1,
+        )
+        blis_syrk!(uplo, tr, n, k, alpha::$T, A, lda, beta::$T, C, ldc) = ccall(
+            ($(QuoteNode(s)), libblis),
+            Cvoid,
+            (
+                Ref{UInt8},
+                Ref{UInt8},
+                Ref{Int64},
+                Ref{Int64},
+                Ref{$T},
+                Ptr{$T},
+                Ref{Int64},
+                Ref{$T},
+                Ptr{$T},
+                Ref{Int64},
+                Clong,
+                Clong,
+            ),
+            uplo,
+            tr,
+            n,
+            k,
+            alpha,
+            A,
+            lda,
+            beta,
+            C,
+            ldc,
+            1,
+            1,
+        )
+        blis_trsm!(side, uplo, ta, diag, m, n, alpha::$T, A, lda, B, ldb) = ccall(
+            ($(QuoteNode(tr)), libblis),
+            Cvoid,
+            (
+                Ref{UInt8},
+                Ref{UInt8},
+                Ref{UInt8},
+                Ref{UInt8},
+                Ref{Int64},
+                Ref{Int64},
+                Ref{$T},
+                Ptr{$T},
+                Ref{Int64},
+                Ptr{$T},
+                Ref{Int64},
+                Clong,
+                Clong,
+                Clong,
+                Clong,
+            ),
+            side,
+            uplo,
+            ta,
+            diag,
+            m,
+            n,
+            alpha,
+            A,
+            lda,
+            B,
+            ldb,
+            1,
+            1,
+            1,
+            1,
+        )
     end
 end
 blis_threads!(t) = ccall((:bli_thread_set_num_threads, libblis), Cvoid, (Int64,), t)
@@ -236,18 +405,70 @@ function blis(::Type{T}, c::Case, P, t) where {T}
     rel = () -> blis_threads!(1)
     m, n, k = c.m, c.n, c.k
     if c.op in (:gemm_nn, :gemm_nt)
-        A, B = P.A, P.B; C = zeros(T, m, n)
-        call = c.op == :gemm_nn ? (() -> blis_gemm!(UInt8('N'), UInt8('N'), m, n, k, one(T), A, m, B, k, zero(T), C, m)) :
-                                  (() -> blis_gemm!(UInt8('N'), UInt8('T'), m, n, k, one(T), A, m, B, n, zero(T), C, m))
-        return Runner(call, noop, (i, j) -> C[i, j]; prepare = prep, release = rel)
+        A, B = P.A, P.B
+        C = zeros(T, m, n)
+        call = if c.op == :gemm_nn
+            (
+                () -> blis_gemm!(
+                    UInt8('N'),
+                    UInt8('N'),
+                    m,
+                    n,
+                    k,
+                    one(T),
+                    A,
+                    m,
+                    B,
+                    k,
+                    zero(T),
+                    C,
+                    m,
+                )
+            )
+        else
+            (
+                () -> blis_gemm!(
+                    UInt8('N'),
+                    UInt8('T'),
+                    m,
+                    n,
+                    k,
+                    one(T),
+                    A,
+                    m,
+                    B,
+                    n,
+                    zero(T),
+                    C,
+                    m,
+                )
+            )
+        end
+        return Runner(call, noop, (i, j) -> C[i, j]; prepare=prep, release=rel)
     elseif c.op == :syrk_lower
-        A = P.A; C = zeros(T, n, n)
-        return Runner(() -> blis_syrk!(UInt8('L'), UInt8('N'), n, k, one(T), A, n, zero(T), C, n), noop, (i, j) -> C[i, j];
-                      prepare = prep, release = rel)
+        A = P.A
+        C = zeros(T, n, n)
+        return Runner(
+            () -> blis_syrk!(UInt8('L'), UInt8('N'), n, k, one(T), A, n, zero(T), C, n),
+            noop,
+            (i, j) -> C[i, j];
+            prepare=prep,
+            release=rel,
+        )
     else
-        Tm = P.T; X0 = P.X0; X = copy(X0); ul = UInt8(c.op == :trsm_lower ? 'L' : 'U')
-        return Runner(() -> blis_trsm!(UInt8('L'), ul, UInt8('N'), UInt8('N'), m, n, one(T), Tm, m, X, m),
-                      () -> copyto!(X, X0), (i, j) -> X[i, j]; prepare = prep, release = rel)
+        Tm = P.T
+        X0 = P.X0
+        X = copy(X0)
+        ul = UInt8(c.op == :trsm_lower ? 'L' : 'U')
+        return Runner(
+            () -> blis_trsm!(
+                UInt8('L'), ul, UInt8('N'), UInt8('N'), m, n, one(T), Tm, m, X, m
+            ),
+            () -> copyto!(X, X0),
+            (i, j) -> X[i, j];
+            prepare=prep,
+            release=rel,
+        )
     end
 end
 
@@ -270,26 +491,89 @@ const libblasfeo = blasfeo_jll.blasfeo_path
 # Allocates a panel-major matrix (64-byte aligned memory) and packs M into it.
 function blasfeo_matrix(M::Matrix{T}) where {T}
     m, n = size(M)
-    sz = T === Float64 ? ccall((:blasfeo_memsize_dmat, libblasfeo), Csize_t, (Cint, Cint), m, n) :
-                         ccall((:blasfeo_memsize_smat, libblasfeo), Csize_t, (Cint, Cint), m, n)
+    sz = if T === Float64
+        ccall((:blasfeo_memsize_dmat, libblasfeo), Csize_t, (Cint, Cint), m, n)
+    else
+        ccall((:blasfeo_memsize_smat, libblasfeo), Csize_t, (Cint, Cint), m, n)
+    end
     buf = Vector{UInt8}(undef, sz + 64)
     ptr = Ptr{Cvoid}((UInt(pointer(buf)) + 63) & ~UInt(63))
     ref = Ref{BlasfeoMat{T}}()
     if T === Float64
-        ccall((:blasfeo_create_dmat, libblasfeo), Cvoid, (Cint, Cint, Ref{BlasfeoMat{T}}, Ptr{Cvoid}), m, n, ref, ptr)
-        ccall((:blasfeo_pack_dmat, libblasfeo), Cvoid, (Cint, Cint, Ptr{T}, Cint, Ref{BlasfeoMat{T}}, Cint, Cint), m, n, M, m, ref, 0, 0)
+        ccall(
+            (:blasfeo_create_dmat, libblasfeo),
+            Cvoid,
+            (Cint, Cint, Ref{BlasfeoMat{T}}, Ptr{Cvoid}),
+            m,
+            n,
+            ref,
+            ptr,
+        )
+        ccall(
+            (:blasfeo_pack_dmat, libblasfeo),
+            Cvoid,
+            (Cint, Cint, Ptr{T}, Cint, Ref{BlasfeoMat{T}}, Cint, Cint),
+            m,
+            n,
+            M,
+            m,
+            ref,
+            0,
+            0,
+        )
     else
-        ccall((:blasfeo_create_smat, libblasfeo), Cvoid, (Cint, Cint, Ref{BlasfeoMat{T}}, Ptr{Cvoid}), m, n, ref, ptr)
-        ccall((:blasfeo_pack_smat, libblasfeo), Cvoid, (Cint, Cint, Ptr{T}, Cint, Ref{BlasfeoMat{T}}, Cint, Cint), m, n, M, m, ref, 0, 0)
+        ccall(
+            (:blasfeo_create_smat, libblasfeo),
+            Cvoid,
+            (Cint, Cint, Ref{BlasfeoMat{T}}, Ptr{Cvoid}),
+            m,
+            n,
+            ref,
+            ptr,
+        )
+        ccall(
+            (:blasfeo_pack_smat, libblasfeo),
+            Cvoid,
+            (Cint, Cint, Ptr{T}, Cint, Ref{BlasfeoMat{T}}, Cint, Cint),
+            m,
+            n,
+            M,
+            m,
+            ref,
+            0,
+            0,
+        )
     end
-    return (ref = ref, buf = buf, m = m, n = n)
+    return (ref=ref, buf=buf, m=m, n=n)
 end
 function blasfeo_unpack(x, ::Type{T}) where {T}
     M = zeros(T, x.m, x.n)
     if T === Float64
-        ccall((:blasfeo_unpack_dmat, libblasfeo), Cvoid, (Cint, Cint, Ref{BlasfeoMat{T}}, Cint, Cint, Ptr{T}, Cint), x.m, x.n, x.ref, 0, 0, M, x.m)
+        ccall(
+            (:blasfeo_unpack_dmat, libblasfeo),
+            Cvoid,
+            (Cint, Cint, Ref{BlasfeoMat{T}}, Cint, Cint, Ptr{T}, Cint),
+            x.m,
+            x.n,
+            x.ref,
+            0,
+            0,
+            M,
+            x.m,
+        )
     else
-        ccall((:blasfeo_unpack_smat, libblasfeo), Cvoid, (Cint, Cint, Ref{BlasfeoMat{T}}, Cint, Cint, Ptr{T}, Cint), x.m, x.n, x.ref, 0, 0, M, x.m)
+        ccall(
+            (:blasfeo_unpack_smat, libblasfeo),
+            Cvoid,
+            (Cint, Cint, Ref{BlasfeoMat{T}}, Cint, Cint, Ptr{T}, Cint),
+            x.m,
+            x.n,
+            x.ref,
+            0,
+            0,
+            M,
+            x.m,
+        )
     end
     return M
 end
@@ -297,28 +581,160 @@ for (T, p) in ((Float64, "d"), (Float32, "s"))
     G = BlasfeoMat{T}
     @eval begin
         # D = beta*C + alpha*A*B (nn) or alpha*A*Bᵀ (nt); C = D here.
-        blasfeo_gemm!(::Val{:nn}, m, n, k, A, B, C, ::Type{$T}) =
-            ccall(($(QuoteNode(Symbol("blasfeo_", p, "gemm_nn"))), libblasfeo), Cvoid,
-                  (Cint, Cint, Cint, $T, Ref{$G}, Cint, Cint, Ref{$G}, Cint, Cint, $T, Ref{$G}, Cint, Cint, Ref{$G}, Cint, Cint),
-                  m, n, k, one($T), A, 0, 0, B, 0, 0, zero($T), C, 0, 0, C, 0, 0)
-        blasfeo_gemm!(::Val{:nt}, m, n, k, A, B, C, ::Type{$T}) =
-            ccall(($(QuoteNode(Symbol("blasfeo_", p, "gemm_nt"))), libblasfeo), Cvoid,
-                  (Cint, Cint, Cint, $T, Ref{$G}, Cint, Cint, Ref{$G}, Cint, Cint, $T, Ref{$G}, Cint, Cint, Ref{$G}, Cint, Cint),
-                  m, n, k, one($T), A, 0, 0, B, 0, 0, zero($T), C, 0, 0, C, 0, 0)
-        blasfeo_syrk_ln!(n, k, A, C, ::Type{$T}) =
-            ccall(($(QuoteNode(Symbol("blasfeo_", p, "syrk_ln"))), libblasfeo), Cvoid,
-                  (Cint, Cint, $T, Ref{$G}, Cint, Cint, Ref{$G}, Cint, Cint, $T, Ref{$G}, Cint, Cint, Ref{$G}, Cint, Cint),
-                  n, k, one($T), A, 0, 0, A, 0, 0, zero($T), C, 0, 0, C, 0, 0)
+        blasfeo_gemm!(::Val{:nn}, m, n, k, A, B, C, ::Type{$T}) = ccall(
+            ($(QuoteNode(Symbol("blasfeo_", p, "gemm_nn"))), libblasfeo),
+            Cvoid,
+            (
+                Cint,
+                Cint,
+                Cint,
+                $T,
+                Ref{$G},
+                Cint,
+                Cint,
+                Ref{$G},
+                Cint,
+                Cint,
+                $T,
+                Ref{$G},
+                Cint,
+                Cint,
+                Ref{$G},
+                Cint,
+                Cint,
+            ),
+            m,
+            n,
+            k,
+            one($T),
+            A,
+            0,
+            0,
+            B,
+            0,
+            0,
+            zero($T),
+            C,
+            0,
+            0,
+            C,
+            0,
+            0,
+        )
+        blasfeo_gemm!(::Val{:nt}, m, n, k, A, B, C, ::Type{$T}) = ccall(
+            ($(QuoteNode(Symbol("blasfeo_", p, "gemm_nt"))), libblasfeo),
+            Cvoid,
+            (
+                Cint,
+                Cint,
+                Cint,
+                $T,
+                Ref{$G},
+                Cint,
+                Cint,
+                Ref{$G},
+                Cint,
+                Cint,
+                $T,
+                Ref{$G},
+                Cint,
+                Cint,
+                Ref{$G},
+                Cint,
+                Cint,
+            ),
+            m,
+            n,
+            k,
+            one($T),
+            A,
+            0,
+            0,
+            B,
+            0,
+            0,
+            zero($T),
+            C,
+            0,
+            0,
+            C,
+            0,
+            0,
+        )
+        blasfeo_syrk_ln!(n, k, A, C, ::Type{$T}) = ccall(
+            ($(QuoteNode(Symbol("blasfeo_", p, "syrk_ln"))), libblasfeo),
+            Cvoid,
+            (
+                Cint,
+                Cint,
+                $T,
+                Ref{$G},
+                Cint,
+                Cint,
+                Ref{$G},
+                Cint,
+                Cint,
+                $T,
+                Ref{$G},
+                Cint,
+                Cint,
+                Ref{$G},
+                Cint,
+                Cint,
+            ),
+            n,
+            k,
+            one($T),
+            A,
+            0,
+            0,
+            A,
+            0,
+            0,
+            zero($T),
+            C,
+            0,
+            0,
+            C,
+            0,
+            0,
+        )
         # D·Aᵀ = alpha·B (D, B: m×n) with A lower (rltn) / upper (rutn),
         # non-unit: the right-side kernels BLASFEO optimizes.
-        blasfeo_trsm!(::Val{:lower}, m, n, A, B, D, ::Type{$T}) =
-            ccall(($(QuoteNode(Symbol("blasfeo_", p, "trsm_rltn"))), libblasfeo), Cvoid,
-                  (Cint, Cint, $T, Ref{$G}, Cint, Cint, Ref{$G}, Cint, Cint, Ref{$G}, Cint, Cint),
-                  m, n, one($T), A, 0, 0, B, 0, 0, D, 0, 0)
-        blasfeo_trsm!(::Val{:upper}, m, n, A, B, D, ::Type{$T}) =
-            ccall(($(QuoteNode(Symbol("blasfeo_", p, "trsm_rutn"))), libblasfeo), Cvoid,
-                  (Cint, Cint, $T, Ref{$G}, Cint, Cint, Ref{$G}, Cint, Cint, Ref{$G}, Cint, Cint),
-                  m, n, one($T), A, 0, 0, B, 0, 0, D, 0, 0)
+        blasfeo_trsm!(::Val{:lower}, m, n, A, B, D, ::Type{$T}) = ccall(
+            ($(QuoteNode(Symbol("blasfeo_", p, "trsm_rltn"))), libblasfeo),
+            Cvoid,
+            (Cint, Cint, $T, Ref{$G}, Cint, Cint, Ref{$G}, Cint, Cint, Ref{$G}, Cint, Cint),
+            m,
+            n,
+            one($T),
+            A,
+            0,
+            0,
+            B,
+            0,
+            0,
+            D,
+            0,
+            0,
+        )
+        blasfeo_trsm!(::Val{:upper}, m, n, A, B, D, ::Type{$T}) = ccall(
+            ($(QuoteNode(Symbol("blasfeo_", p, "trsm_rutn"))), libblasfeo),
+            Cvoid,
+            (Cint, Cint, $T, Ref{$G}, Cint, Cint, Ref{$G}, Cint, Cint, Ref{$G}, Cint, Cint),
+            m,
+            n,
+            one($T),
+            A,
+            0,
+            0,
+            B,
+            0,
+            0,
+            D,
+            0,
+            0,
+        )
     end
 end
 
@@ -326,51 +742,108 @@ function blasfeo(::Type{T}, c::Case, P, t) where {T}
     t == 1 || return "single-threaded library"
     # The blasfeo_jll Windows DLL crashes in its Float32 GEMM_NT kernel (e.g.
     # 16x16x16); the Float64 kernels work, so keep those and skip f32 here.
-    Sys.iswindows() && T === Float32 && return "blasfeo_jll Windows Float32 kernels crash; skipped"
+    Sys.iswindows() &&
+        T === Float32 &&
+        return "blasfeo_jll Windows Float32 kernels crash; skipped"
     m, n, k = c.m, c.n, c.k
     # Operands are packed to panel-major once, outside the timer (BLASFEO's
     # intended usage); results are unpacked only for the accuracy check.
     if c.op in (:gemm_nn, :gemm_nt)
-        A = blasfeo_matrix(P.A); B = blasfeo_matrix(P.B); C = blasfeo_matrix(zeros(T, m, n))
+        A = blasfeo_matrix(P.A)
+        B = blasfeo_matrix(P.B)
+        C = blasfeo_matrix(zeros(T, m, n))
         v = Val(c.op == :gemm_nn ? :nn : :nt)
         res = Ref{Matrix{T}}()
-        return Runner(() -> blasfeo_gemm!(v, m, n, k, A.ref, B.ref, C.ref, T), noop,
-                      (i, j) -> (isassigned(res) || (res[] = blasfeo_unpack(C, T)); res[][i, j]))
+        return Runner(
+            () -> blasfeo_gemm!(v, m, n, k, A.ref, B.ref, C.ref, T),
+            noop,
+            (i, j) -> (isassigned(res) || (res[] = blasfeo_unpack(C, T)); res[][i, j]),
+        )
     elseif c.op == :syrk_lower
-        A = blasfeo_matrix(P.A); C = blasfeo_matrix(zeros(T, n, n))
+        A = blasfeo_matrix(P.A)
+        C = blasfeo_matrix(zeros(T, n, n))
         res = Ref{Matrix{T}}()
-        return Runner(() -> blasfeo_syrk_ln!(n, k, A.ref, C.ref, T), noop,
-                      (i, j) -> (isassigned(res) || (res[] = blasfeo_unpack(C, T)); res[][i, j]))
+        return Runner(
+            () -> blasfeo_syrk_ln!(n, k, A.ref, C.ref, T),
+            noop,
+            (i, j) -> (isassigned(res) || (res[] = blasfeo_unpack(C, T)); res[][i, j]),
+        )
     else
         # T·X = B is solved as Xᵀ·Tᵀ = Bᵀ with BLASFEO's optimized right-side
         # kernels (its left-side llnn/lunn variants are ~10× slower in this
         # build). Out of place (D separate from B), so nothing needs restoring.
-        A = blasfeo_matrix(P.T); B = blasfeo_matrix(Matrix(transpose(P.X0))); D = blasfeo_matrix(zeros(T, n, m))
+        A = blasfeo_matrix(P.T)
+        B = blasfeo_matrix(Matrix(transpose(P.X0)))
+        D = blasfeo_matrix(zeros(T, n, m))
         v = Val(c.op == :trsm_lower ? :lower : :upper)
         res = Ref{Matrix{T}}()
-        return Runner(() -> blasfeo_trsm!(v, n, m, A.ref, B.ref, D.ref, T), noop,
-                      (i, j) -> (isassigned(res) || (res[] = blasfeo_unpack(D, T)); res[][j, i]))
+        return Runner(
+            () -> blasfeo_trsm!(v, n, m, A.ref, B.ref, D.ref, T),
+            noop,
+            (i, j) -> (isassigned(res) || (res[] = blasfeo_unpack(D, T)); res[][j, i]),
+        )
     end
 end
 
 # --- oneDNN (dnnl_sgemm, row-major, Float32 only) ---------------------------
 const libdnnl = oneDNN_jll.libdnnl_path
-omp_threads!(t) = ccall((:omp_set_num_threads, CompilerSupportLibraries_jll.libgomp), Cvoid, (Cint,), t)
+function omp_threads!(t)
+    return ccall(
+        (:omp_set_num_threads, CompilerSupportLibraries_jll.libgomp), Cvoid, (Cint,), t
+    )
+end
 
 function onednn(::Type{T}, c::Case, P, t) where {T}
     T === Float32 || return "dnnl_sgemm is Float32-only"
     c.op in (:gemm_nn, :gemm_nt) || return "no $(c.op) primitive"
     m, n, k = c.m, c.n, c.k
-    a, b = rowmajor(P.A), rowmajor(P.B); C = zeros(T, m * n)
+    a, b = rowmajor(P.A), rowmajor(P.B)
+    C = zeros(T, m * n)
     tb, ldb = c.op == :gemm_nn ? (UInt8('N'), n) : (UInt8('T'), k)
-    call = () -> begin
-        st = ccall((:dnnl_sgemm, libdnnl), Cint,
-                   (UInt8, UInt8, Int64, Int64, Int64, Float32, Ptr{Float32}, Int64, Ptr{Float32}, Int64, Float32, Ptr{Float32}, Int64),
-                   UInt8('N'), tb, m, n, k, 1f0, a, k, b, ldb, 0f0, C, n)
-        st == 0 || error("dnnl_sgemm failed with status $st")
-        nothing
-    end
-    return Runner(call, noop, (i, j) -> C[(i - 1) * n + j]; prepare = () -> omp_threads!(t), release = () -> omp_threads!(1))
+    call =
+        () -> begin
+            st = ccall(
+                (:dnnl_sgemm, libdnnl),
+                Cint,
+                (
+                    UInt8,
+                    UInt8,
+                    Int64,
+                    Int64,
+                    Int64,
+                    Float32,
+                    Ptr{Float32},
+                    Int64,
+                    Ptr{Float32},
+                    Int64,
+                    Float32,
+                    Ptr{Float32},
+                    Int64,
+                ),
+                UInt8('N'),
+                tb,
+                m,
+                n,
+                k,
+                1.0f0,
+                a,
+                k,
+                b,
+                ldb,
+                0.0f0,
+                C,
+                n,
+            )
+            st == 0 || error("dnnl_sgemm failed with status $st")
+            nothing
+        end
+    return Runner(
+        call,
+        noop,
+        (i, j) -> C[(i - 1) * n + j];
+        prepare=() -> omp_threads!(t),
+        release=() -> omp_threads!(1),
+    )
 end
 
 # --- XNNPACK (fully-connected operator, row-major, Float32 only) ------------
@@ -390,28 +863,75 @@ function xnnpack(::Type{T}, c::Case, P, t) where {T}
     m, n, k = c.m, c.n, c.k
     # Y[m×n] = X[m×k] · Wᵀ with W stored [out=n][in=k] (gemm_nt), or W
     # stored [in=k][out=n] with XNN_FLAG_TRANSPOSE_WEIGHTS (gemm_nn).
-    x = rowmajor(P.A); w = rowmajor(P.B); y = zeros(T, m * n)
+    x = rowmajor(P.A)
+    w = rowmajor(P.B)
+    y = zeros(T, m * n)
     flags = c.op == :gemm_nn ? XNN_FLAG_TRANSPOSE_WEIGHTS : UInt32(0)
     op = Ref{Ptr{Cvoid}}(C_NULL)
-    st = ccall((:xnn_create_fully_connected_nc_f32, libxnnpack), Cint,
-               (Csize_t, Csize_t, Csize_t, Csize_t, Ptr{Float32}, Ptr{Float32}, Float32, Float32, UInt32, Ref{Ptr{Cvoid}}),
-               k, n, k, n, w, C_NULL, -Inf32, Inf32, flags, op)
+    st = ccall(
+        (:xnn_create_fully_connected_nc_f32, libxnnpack),
+        Cint,
+        (
+            Csize_t,
+            Csize_t,
+            Csize_t,
+            Csize_t,
+            Ptr{Float32},
+            Ptr{Float32},
+            Float32,
+            Float32,
+            UInt32,
+            Ref{Ptr{Cvoid}},
+        ),
+        k,
+        n,
+        k,
+        n,
+        w,
+        C_NULL,
+        -Inf32,
+        Inf32,
+        flags,
+        op,
+    )
     st == 0 || return "xnn_create_fully_connected_nc_f32 failed ($st)"
-    pool = t == 1 ? C_NULL : ccall((:pthreadpool_create, libpthreadpool), Ptr{Cvoid}, (Csize_t,), t)
-    st = ccall((:xnn_setup_fully_connected_nc_f32, libxnnpack), Cint,
-               (Ptr{Cvoid}, Csize_t, Ptr{Float32}, Ptr{Float32}, Ptr{Cvoid}), op[], m, x, y, pool)
+    pool = if t == 1
+        C_NULL
+    else
+        ccall((:pthreadpool_create, libpthreadpool), Ptr{Cvoid}, (Csize_t,), t)
+    end
+    st = ccall(
+        (:xnn_setup_fully_connected_nc_f32, libxnnpack),
+        Cint,
+        (Ptr{Cvoid}, Csize_t, Ptr{Float32}, Ptr{Float32}, Ptr{Cvoid}),
+        op[],
+        m,
+        x,
+        y,
+        pool,
+    )
     st == 0 || return "xnn_setup_fully_connected_nc_f32 failed ($st)"
-    call = () -> begin
-        s = ccall((:xnn_run_operator, libxnnpack), Cint, (Ptr{Cvoid}, Ptr{Cvoid}), op[], pool)
-        s == 0 || error("xnn_run_operator failed ($s)")
-        nothing
-    end
-    cleanup = () -> begin
-        GC.@preserve x y nothing
-        ccall((:xnn_delete_operator, libxnnpack), Cint, (Ptr{Cvoid},), op[])
-        pool == C_NULL || ccall((:pthreadpool_destroy, libpthreadpool), Cvoid, (Ptr{Cvoid},), pool)
-        nothing
-    end
+    call =
+        () -> begin
+            s = ccall(
+                (:xnn_run_operator, libxnnpack),
+                Cint,
+                (Ptr{Cvoid}, Ptr{Cvoid}),
+                op[],
+                pool,
+            )
+            s == 0 || error("xnn_run_operator failed ($s)")
+            nothing
+        end
+    cleanup =
+        () -> begin
+            GC.@preserve x y nothing
+            ccall((:xnn_delete_operator, libxnnpack), Cint, (Ptr{Cvoid},), op[])
+            pool == C_NULL || ccall(
+                (:pthreadpool_destroy, libpthreadpool), Cvoid, (Ptr{Cvoid},), pool
+            )
+            nothing
+        end
     return Runner(call, noop, (i, j) -> y[(i - 1) * n + j]; cleanup)
 end
 
@@ -431,19 +951,54 @@ function libxsmm(::Type{T}, c::Case, P, t) where {T}
     disp = Libdl.dlsym(lib, T === Float64 ? :libxsmm_dmmdispatch : :libxsmm_smmdispatch)
     flags = Ref(c.op == :gemm_nn ? Cint(0) : LIBXSMM_GEMM_FLAG_TRANS_B)
     ldb = Ref(Cint(c.op == :gemm_nn ? k : n))
-    kern = ccall(disp, Ptr{Cvoid}, (Cint, Cint, Cint, Ptr{Cint}, Ref{Cint}, Ptr{Cint}, Ref{T}, Ref{T}, Ref{Cint}, Ptr{Cint}),
-                 m, n, k, C_NULL, ldb, C_NULL, one(T), zero(T), flags, C_NULL)
+    kern = ccall(
+        disp,
+        Ptr{Cvoid},
+        (
+            Cint,
+            Cint,
+            Cint,
+            Ptr{Cint},
+            Ref{Cint},
+            Ptr{Cint},
+            Ref{T},
+            Ref{T},
+            Ref{Cint},
+            Ptr{Cint},
+        ),
+        m,
+        n,
+        k,
+        C_NULL,
+        ldb,
+        C_NULL,
+        one(T),
+        zero(T),
+        flags,
+        C_NULL,
+    )
     kern == C_NULL && return "no JIT kernel for some shapes (e.g. $(label(c)) $(c.op))"
-    A, B = P.A, P.B; C = zeros(T, m, n)
-    return Runner(() -> ccall(kern, Cvoid, (Ptr{T}, Ptr{T}, Ptr{T}), A, B, C), noop, (i, j) -> C[i, j])
+    A, B = P.A, P.B
+    C = zeros(T, m, n)
+    return Runner(
+        () -> ccall(kern, Cvoid, (Ptr{T}, Ptr{T}, Ptr{T}), A, B, C), noop, (i, j) -> C[i, j]
+    )
 end
 
 # --- Octavian (pure-Julia GEMM on Julia threads) ----------------------------
 function octavian(::Type{T}, c::Case, P, t) where {T}
     c.op in (:gemm_nn, :gemm_nt) || return "GEMM only"
-    t == 1 || t == Threads.nthreads() || return "uses all $(Threads.nthreads()) Julia threads"
-    A = P.A; B = c.op == :gemm_nn ? P.B : transpose(P.B); C = zeros(T, c.m, c.n)
-    call = t == 1 ? (() -> Octavian.matmul_serial!(C, A, B)) : (() -> Octavian.matmul!(C, A, B))
+    t == 1 ||
+        t == Threads.nthreads() ||
+        return "uses all $(Threads.nthreads()) Julia threads"
+    A = P.A
+    B = c.op == :gemm_nn ? P.B : transpose(P.B)
+    C = zeros(T, c.m, c.n)
+    call = if t == 1
+        (() -> Octavian.matmul_serial!(C, A, B))
+    else
+        (() -> Octavian.matmul!(C, A, B))
+    end
     return Runner(call, noop, (i, j) -> C[i, j])
 end
 
@@ -455,9 +1010,16 @@ tullio_nt_serial!(C, A, B) = @tullio C[i, j] = A[i, p] * B[j, p] threads = false
 
 function tullio(::Type{T}, c::Case, P, t) where {T}
     c.op in (:gemm_nn, :gemm_nt) || return "GEMM only"
-    t == 1 || t == Threads.nthreads() || return "uses all $(Threads.nthreads()) Julia threads"
-    A, B = P.A, P.B; C = zeros(T, c.m, c.n)
-    f = c.op == :gemm_nn ? (t == 1 ? tullio_nn_serial! : tullio_nn!) : (t == 1 ? tullio_nt_serial! : tullio_nt!)
+    t == 1 ||
+        t == Threads.nthreads() ||
+        return "uses all $(Threads.nthreads()) Julia threads"
+    A, B = P.A, P.B
+    C = zeros(T, c.m, c.n)
+    f = if c.op == :gemm_nn
+        (t == 1 ? tullio_nn_serial! : tullio_nn!)
+    else
+        (t == 1 ? tullio_nt_serial! : tullio_nt!)
+    end
     return Runner(() -> f(C, A, B), noop, (i, j) -> C[i, j])
 end
 
@@ -469,7 +1031,11 @@ function staticarrays(::Type{T}, c::Case, P, t) where {T}
     A = Ref(SMatrix{c.m,c.k,T}(P.A))
     B = c.op == :gemm_nn ? Ref(SMatrix{c.k,c.n,T}(P.B)) : Ref(SMatrix{c.n,c.k,T}(P.B))
     out = Ref(c.op == :gemm_nn ? A[] * B[] : A[] * transpose(B[]))
-    call = c.op == :gemm_nn ? (() -> (out[] = A[] * B[]; nothing)) : (() -> (out[] = A[] * transpose(B[]); nothing))
+    call = if c.op == :gemm_nn
+        (() -> (out[]=A[] * B[]; nothing))
+    else
+        (() -> (out[]=A[] * transpose(B[]); nothing))
+    end
     return Runner(call, noop, (i, j) -> out[][i, j])
 end
 
@@ -504,7 +1070,8 @@ end
 function measure(r::Runner, c::Case, P, ::Type{T}, min_ms, rounds) where {T}
     r.prepare()
     try
-        r.restore(); r.call()                    # warm-up on fresh inputs
+        r.restore()
+        r.call()                    # warm-up on fresh inputs
         err = check(c, P, r.get)
         # Calibration: double reps until a sample takes at least min_ms/2.
         cap = istrsm(c) ? 64 : 10^6
@@ -518,8 +1085,12 @@ function measure(r::Runner, c::Case, P, ::Type{T}, min_ms, rounds) where {T}
         GC.gc(false)
         samples = [sample(r, reps) for _ in 1:rounds]
         sort!(samples)
-        return (reps = reps, min_ms = samples[1], median_ms = samples[(rounds + 1) ÷ 2] / 2 + samples[rounds ÷ 2 + 1] / 2,
-                err = err)
+        return (
+            reps=reps,
+            min_ms=samples[1],
+            median_ms=samples[(rounds + 1) ÷ 2] / 2 + samples[rounds ÷ 2 + 1] / 2,
+            err=err,
+        )
     finally
         r.release()
         r.cleanup()
@@ -544,7 +1115,9 @@ function build_external(libs)
         if isempty(zig)
             @warn "zig not found (set JABR_ZIG); skipping Jabr (Zig)"
         else
-            run(Cmd(`$zig build bench -Doptimize=ReleaseFast`; dir = joinpath(ROOT, "native")))
+            run(
+                Cmd(`$zig build bench -Doptimize=ReleaseFast`; dir=joinpath(ROOT, "native"))
+            )
             bins["Jabr (Zig)"] = joinpath(ROOT, "native", "zig-out", "bin", "bench_cases")
         end
     end
@@ -554,7 +1127,12 @@ function build_external(libs)
             @warn "cargo not found; skipping faer"
         else
             dir = joinpath(@__DIR__, "faer_bench")
-            run(addenv(Cmd(`$cargo build --release --quiet`; dir), "RUSTFLAGS" => "-C target-cpu=native"))
+            run(
+                addenv(
+                    Cmd(`$cargo build --release --quiet`; dir),
+                    "RUSTFLAGS" => "-C target-cpu=native",
+                ),
+            )
             bins["faer"] = joinpath(dir, "target", "release", "faer_bench")
         end
     end
@@ -570,8 +1148,12 @@ function run_external(bin, cases, ::Type{T}, t, min_ms, rounds) where {T}
     rows = Dict{Tuple{Symbol,Int,Int,Int},Any}()
     for line in split(chomp(out), '\n')[2:end]
         f = split(line, '\t')
-        rows[(Symbol(f[1]), parse(Int, f[4]), parse(Int, f[5]), parse(Int, f[6]))] =
-            (reps = parse(Int, f[7]), min_ms = parse(Float64, f[8]), median_ms = parse(Float64, f[9]), err = parse(Float64, f[10]))
+        rows[(Symbol(f[1]), parse(Int, f[4]), parse(Int, f[5]), parse(Int, f[6]))] = (
+            reps=parse(Int, f[7]),
+            min_ms=parse(Float64, f[8]),
+            median_ms=parse(Float64, f[9]),
+            err=parse(Float64, f[10]),
+        )
     end
     return rows
 end
@@ -581,18 +1163,32 @@ end
 # ---------------------------------------------------------------------------
 
 function parse_args(args)
-    opts = Dict("suite" => "default", "threads" => "1,$(Threads.nthreads())", "types" => "f64,f32",
-                "libs" => join(ALL_LIBS, ","), "min-ms" => "50", "rounds" => "5", "out" => "")
+    opts = Dict(
+        "suite" => "default",
+        "threads" => "1,$(Threads.nthreads())",
+        "types" => "f64,f32",
+        "libs" => join(ALL_LIBS, ","),
+        "min-ms" => "50",
+        "rounds" => "5",
+        "out" => "",
+    )
     for a in args
         m = match(r"^--([a-z-]+)=(.*)$", a)
         (m === nothing || !haskey(opts, m[1])) && error("unknown argument: $a")
         opts[m[1]] = m[2]
     end
     threads = unique(parse.(Int, split(opts["threads"], ',')))
-    all(t -> 1 <= t <= Threads.nthreads(), threads) ||
-        error("--threads entries must be in 1..$(Threads.nthreads()) (start Julia with more threads)")
+    all(t -> 1 <= t <= Threads.nthreads(), threads) || error(
+        "--threads entries must be in 1..$(Threads.nthreads()) (start Julia with more threads)",
+    )
     types = map(split(opts["types"], ',')) do s
-        s == "f64" ? Float64 : s == "f32" ? Float32 : error("unknown type $s")
+        if s == "f64"
+            Float64
+        elseif s == "f32"
+            Float32
+        else
+            error("unknown type $s")
+        end
     end
     libs = String.(strip.(split(opts["libs"], ',')))
     for l in libs
@@ -600,36 +1196,54 @@ function parse_args(args)
     end
     rounds = parse(Int, opts["rounds"])
     1 <= rounds <= 64 || error("--rounds must be in 1..64")
-    return (suite = suite(opts["suite"]), suite_name = opts["suite"], threads, types, libs,
-            min_ms = parse(Float64, opts["min-ms"]), rounds, out = opts["out"])
+    return (
+        suite=suite(opts["suite"]),
+        suite_name=opts["suite"],
+        threads,
+        types,
+        libs,
+        min_ms=parse(Float64, opts["min-ms"]),
+        rounds,
+        out=opts["out"],
+    )
 end
 
 function openblas_version()
     lib = BLAS.get_config().loaded_libs[1].libname
-    cfg = unsafe_string(ccall(Libdl.dlsym(Libdl.dlopen(lib), BLAS.@blasfunc(openblas_get_config)), Ptr{UInt8}, ()))
+    cfg = unsafe_string(
+        ccall(
+            Libdl.dlsym(Libdl.dlopen(lib), BLAS.@blasfunc(openblas_get_config)),
+            Ptr{UInt8},
+            (),
+        ),
+    )
     m = match(r"OpenBLAS ([0-9.]+)", cfg)
     return m === nothing ? cfg : m[1]
 end
 
-versions() = Dict(
-    "Jabr (Julia)" => "this repository",
-    "Jabr (Zig)" => "this repository",
-    "OpenBLAS" => openblas_version(),
-    "BLIS" => string(pkgversion(blis_jll)),
-    "BLASFEO" => string(pkgversion(blasfeo_jll)),
-    "Octavian" => string(pkgversion(Octavian)),
-    "Tullio" => string(pkgversion(Tullio)),
-    "StaticArrays" => string(pkgversion(StaticArrays)),
-    "oneDNN" => string(pkgversion(oneDNN_jll)),
-    "XNNPACK" => string(pkgversion(XNNPACK_jll)),
-    "faer" => "0.22 (Cargo.lock)",
-    "libxsmm" => isempty(LIBXSMM) ? "not configured" : "from JABR_LIBXSMM",
-)
+function versions()
+    return Dict(
+        "Jabr (Julia)" => "this repository",
+        "Jabr (Zig)" => "this repository",
+        "OpenBLAS" => openblas_version(),
+        "BLIS" => string(pkgversion(blis_jll)),
+        "BLASFEO" => string(pkgversion(blasfeo_jll)),
+        "Octavian" => string(pkgversion(Octavian)),
+        "Tullio" => string(pkgversion(Tullio)),
+        "StaticArrays" => string(pkgversion(StaticArrays)),
+        "oneDNN" => string(pkgversion(oneDNN_jll)),
+        "XNNPACK" => string(pkgversion(XNNPACK_jll)),
+        "faer" => "0.22 (Cargo.lock)",
+        "libxsmm" => isempty(LIBXSMM) ? "not configured" : "from JABR_LIBXSMM",
+    )
+end
 
 function main(args)
     o = parse_args(args)
     bins = build_external(o.libs)
-    BLAS.set_num_threads(1); blis_threads!(1); omp_threads!(1)
+    BLAS.set_num_threads(1)
+    blis_threads!(1)
+    omp_threads!(1)
     results = []
     skipped = Dict{String,Set{String}}()
     for t in o.threads, T in o.types
@@ -644,7 +1258,7 @@ function main(args)
                     continue
                 end
                 res = measure(r, c, P, T, o.min_ms, o.rounds)
-                push!(results, (lib = name, case = c, T, t, res...))
+                push!(results, (lib=name, case=c, T, t, res...))
                 sleep(0.05)   # let idle worker threads stop spinning
             end
         end
@@ -652,7 +1266,7 @@ function main(args)
             rows = run_external(bin, o.suite, T, t, o.min_ms, o.rounds)
             for c in o.suite
                 haskey(rows, (c.op, c.m, c.n, c.k)) || error("$name produced no row for $c")
-                push!(results, (lib = name, case = c, T, t, rows[(c.op, c.m, c.n, c.k)]...))
+                push!(results, (lib=name, case=c, T, t, rows[(c.op, c.m, c.n, c.k)]...))
             end
         end
     end
@@ -662,10 +1276,27 @@ function main(args)
     end
     if !isempty(o.out)
         open(o.out, "w") do io
-            println(io, "lib\top\ttype\tthreads\tm\tn\tk\treps\tmin_ms\tmedian_ms\tgflops\tmax_rel_err")
+            println(
+                io,
+                "lib\top\ttype\tthreads\tm\tn\tk\treps\tmin_ms\tmedian_ms\tgflops\tmax_rel_err",
+            )
             for r in results
-                @printf(io, "%s\t%s\t%s\t%d\t%d\t%d\t%d\t%d\t%.6f\t%.6f\t%.2f\t%.3e\n", r.lib, r.case.op, typetag(r.T), r.t,
-                        r.case.m, r.case.n, r.case.k, r.reps, r.min_ms, r.median_ms, flops(r.case) / (r.min_ms * 1e6), r.err)
+                @printf(
+                    io,
+                    "%s\t%s\t%s\t%d\t%d\t%d\t%d\t%d\t%.6f\t%.6f\t%.2f\t%.3e\n",
+                    r.lib,
+                    r.case.op,
+                    typetag(r.T),
+                    r.t,
+                    r.case.m,
+                    r.case.n,
+                    r.case.k,
+                    r.reps,
+                    r.min_ms,
+                    r.median_ms,
+                    flops(r.case) / (r.min_ms * 1e6),
+                    r.err
+                )
             end
         end
     end
@@ -676,27 +1307,51 @@ end
 
 function print_markdown(io, o, results, skipped)
     vers = versions()
-    println(io, "Machine: ", Sys.cpu_info()[1].model, ", ", Sys.CPU_THREADS, " hardware threads; Julia ",
-            VERSION, " with ", Threads.nthreads(), " threads; suite `", o.suite_name, "`, --min-ms=",
-            o.min_ms, ", --rounds=", o.rounds, ".\n")
+    println(
+        io,
+        "Machine: ",
+        Sys.cpu_info()[1].model,
+        ", ",
+        Sys.CPU_THREADS,
+        " hardware threads; Julia ",
+        VERSION,
+        " with ",
+        Threads.nthreads(),
+        " threads; suite `",
+        o.suite_name,
+        "`, --min-ms=",
+        o.min_ms,
+        ", --rounds=",
+        o.rounds,
+        ".\n",
+    )
     libs = [l for l in ALL_LIBS if l in o.libs && any(r -> r.lib == l, results)]
     println(io, "Versions: ", join(["$l $(vers[l])" for l in libs], "; "), ".\n")
     for t in o.threads, T in o.types
         rs = filter(r -> r.t == t && r.T == T, results)
         isempty(rs) && continue
         cols = [l for l in libs if any(r -> r.lib == l, rs)]
-        println(io, "### ", t, t == 1 ? " thread " : " threads ", T, " (GFLOP/s, higher is better)\n")
+        println(
+            io,
+            "### ",
+            t,
+            t == 1 ? " thread " : " threads ",
+            T,
+            " (GFLOP/s, higher is better)\n",
+        )
         println(io, "| Kernel | Size | ", join(cols, " | "), " |")
         println(io, "|---|---|", repeat("---:|", length(cols)))
         for c in o.suite
             cell = Dict(r.lib => r for r in rs if r.case == c)
-            gf = Dict(l => flops(c) / (r.min_ms * 1e6) for (l, r) in cell if r.err <= tolerance(T))
+            gf = Dict(
+                l => flops(c) / (r.min_ms * 1e6) for (l, r) in cell if r.err <= tolerance(T)
+            )
             best = isempty(gf) ? 0.0 : maximum(values(gf))
             vals = map(cols) do l
                 haskey(cell, l) || return "—"
                 haskey(gf, l) || return "✗"
                 s = @sprintf("%.1f", gf[l])
-                gf[l] == best ? "**$s**" : s
+                return gf[l] == best ? "**$s**" : s
             end
             println(io, "| ", c.op, " | ", label(c), " | ", join(vals, " | "), " |")
         end

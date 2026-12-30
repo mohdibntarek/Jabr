@@ -60,15 +60,19 @@ struct TriangularView{T,M<:AbstractMatrix{T}} <: AbstractMatrix{T}
     parent::M
     upper::Bool
     unit::Bool
-    function TriangularView{T,M}(A::M, upper::Bool, unit::Bool) where {T,M<:AbstractMatrix{T}}
+    function TriangularView{T,M}(
+        A::M, upper::Bool, unit::Bool
+    ) where {T,M<:AbstractMatrix{T}}
         Base.require_one_based_indexing(A)
-        size(A, 1) == size(A, 2) ||
-            throw(DimensionMismatch("triangular view needs a square matrix, got $(size(A))"))
+        size(A, 1) == size(A, 2) || throw(
+            DimensionMismatch("triangular view needs a square matrix, got $(size(A))")
+        )
         return new{T,M}(A, upper, unit)
     end
 end
-TriangularView(A::AbstractMatrix{T}, uplo::Symbol, unit::Bool=false) where {T} =
-    TriangularView{T,typeof(A)}(A, _uplo_upper(uplo), unit)
+function TriangularView(A::AbstractMatrix{T}, uplo::Symbol, unit::Bool=false) where {T}
+    return TriangularView{T,typeof(A)}(A, _uplo_upper(uplo), unit)
+end
 
 @inline function _uplo_upper(u)
     (u === :U || u === :u || u === :upper || u === 'U' || u === 'u') && return true
@@ -104,19 +108,26 @@ unitupper(A::AbstractMatrix) = TriangularView(A, :U, true)
 Base.parent(A::TriangularView) = A.parent
 Base.size(A::TriangularView) = size(A.parent)
 Base.IndexStyle(::Type{<:TriangularView}) = IndexCartesian()
-Base.@propagate_inbounds function Base.getindex(A::TriangularView{T}, i::Int, j::Int) where {T}
+Base.@propagate_inbounds function Base.getindex(
+    A::TriangularView{T}, i::Int, j::Int
+) where {T}
     @boundscheck checkbounds(A, i, j)
     i == j && return A.unit ? one(T) : @inbounds A.parent[i, i]
     return (A.upper ? i < j : i > j) ? @inbounds(A.parent[i, j]) : zero(T)
 end
-Base.transpose(A::TriangularView{T}) where {T<:Number} =
-    TriangularView(transpose(A.parent), A.upper ? :L : :U, A.unit)
-Base.adjoint(A::TriangularView{T}) where {T<:Number} =
-    TriangularView(adjoint(A.parent), A.upper ? :L : :U, A.unit)
-Base.similar(A::TriangularView, ::Type{S}, dims::Dims) where {S} = similar(A.parent, S, dims)
-Base.copy(A::TriangularView) = (B = similar(A.parent); copyto!(B, A))
-conjview(A::TriangularView{T}) where {T} =
-    T <: Real ? A : TriangularView(conjview(A.parent), A.upper ? :U : :L, A.unit)
+function Base.transpose(A::TriangularView{T}) where {T<:Number}
+    return TriangularView(transpose(A.parent), A.upper ? :L : :U, A.unit)
+end
+function Base.adjoint(A::TriangularView{T}) where {T<:Number}
+    return TriangularView(adjoint(A.parent), A.upper ? :L : :U, A.unit)
+end
+function Base.similar(A::TriangularView, ::Type{S}, dims::Dims) where {S}
+    return similar(A.parent, S, dims)
+end
+Base.copy(A::TriangularView) = (B=similar(A.parent); copyto!(B, A))
+function conjview(A::TriangularView{T}) where {T}
+    return T <: Real ? A : TriangularView(conjview(A.parent), A.upper ? :U : :L, A.unit)
+end
 
 """
     SymmetricView(A, uplo::Symbol) <: AbstractMatrix
@@ -147,10 +158,12 @@ struct HermitianView{T,M<:AbstractMatrix{T}} <: AbstractMatrix{T}
         return new{T,M}(A, upper)
     end
 end
-SymmetricView(A::AbstractMatrix{T}, uplo::Symbol=:U) where {T} =
-    SymmetricView{T,typeof(A)}(A, _uplo_upper(uplo))
-HermitianView(A::AbstractMatrix{T}, uplo::Symbol=:U) where {T} =
-    HermitianView{T,typeof(A)}(A, _uplo_upper(uplo))
+function SymmetricView(A::AbstractMatrix{T}, uplo::Symbol=:U) where {T}
+    return SymmetricView{T,typeof(A)}(A, _uplo_upper(uplo))
+end
+function HermitianView(A::AbstractMatrix{T}, uplo::Symbol=:U) where {T}
+    return HermitianView{T,typeof(A)}(A, _uplo_upper(uplo))
+end
 
 """
     symmetric(A, uplo=:U) -> SymmetricView
@@ -172,12 +185,20 @@ Base.size(A::_SymLike) = size(A.parent)
 Base.IndexStyle(::Type{<:_SymLike}) = IndexCartesian()
 Base.@propagate_inbounds function Base.getindex(A::SymmetricView, i::Int, j::Int)
     @boundscheck checkbounds(A, i, j)
-    return (A.upper ? i <= j : i >= j) ? @inbounds(A.parent[i, j]) : @inbounds(A.parent[j, i])
+    return if (A.upper ? i <= j : i >= j)
+        @inbounds(A.parent[i, j])
+    else
+        @inbounds(A.parent[j, i])
+    end
 end
 Base.@propagate_inbounds function Base.getindex(A::HermitianView, i::Int, j::Int)
     @boundscheck checkbounds(A, i, j)
     i == j && return _real_part(@inbounds A.parent[i, i])
-    return (A.upper ? i < j : i > j) ? @inbounds(A.parent[i, j]) : conj(@inbounds A.parent[j, i])
+    return if (A.upper ? i < j : i > j)
+        @inbounds(A.parent[i, j])
+    else
+        conj(@inbounds A.parent[j, i])
+    end
 end
 @inline _real_part(x::Real) = x
 @inline _real_part(x::Complex) = complex(real(x), zero(real(x)))
@@ -187,7 +208,7 @@ Base.adjoint(A::SymmetricView{T}) where {T} = T <: Real ? A : conjview(A)
 Base.transpose(A::HermitianView{T}) where {T} = T <: Real ? A : conjview(A)
 Base.adjoint(A::HermitianView) = A
 Base.similar(A::_SymLike, ::Type{S}, dims::Dims) where {S} = similar(A.parent, S, dims)
-Base.copy(A::_SymLike) = (B = similar(A.parent); copyto!(B, A))
+Base.copy(A::_SymLike) = (B=similar(A.parent); copyto!(B, A))
 
 # Storage identity for aliasing checks (`Base.mightalias`).
 Base.dataids(A::Union{TriangularView,SymmetricView,HermitianView}) = Base.dataids(parent(A))
