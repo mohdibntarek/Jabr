@@ -336,6 +336,8 @@ end
 @inline function _fits(buf, rows::Int, ld::Int, cols::Int)
     # Widened arithmetic avoids overflow without the duplicate multiply LLVM
     # emitted for `mul_with_overflow` in this hot validation path.
+    # Precondition: rows, ld, cols >= 1 (every `_check_*` caller tests the
+    # dimensions positive and ld >= max(cols, 1) first).
     need = UInt128(rows - 1) * UInt128(ld) + UInt128(cols)
     return need <= UInt128(length(buf))
 end
@@ -5758,7 +5760,8 @@ function _bpack_worker!(
     MCv = _mc_bpack(T, ctx.m)
     panels = cld(nj, NRv)
     RA = _bpack_row_unit(T)
-    # The B buffer holds at least KCB * (NC_bpack + nw*NR) elements (_b_need).
+    # The B buffer holds at least _kc_bpack(T) * (_nc_bpack(T) + nw*NR)
+    # elements (_b_need); `_bpack_grid` caps the total packed panels to fit.
     ncg, nrg = _bpack_grid(nw, panels, cld(ctx.m, RA), _nc_bpack(T) ÷ NRv + nw)
     worker < ncg * nrg || return nothing
     cg = worker % ncg
@@ -6074,6 +6077,9 @@ function _gemm_update!(
             # Packed-B/direct-A updates avoid packing A. The guard keeps the
             # packed panels within a per-worker KCPT×bcols slot and selects
             # the same path for every thread partition (bitwise determinism).
+            # Threaded triangular workers pass nt == 1, so one worker packs
+            # kc * align_up(nj, NR) <= KCPT * bcols (bcols is a multiple of
+            # NR); nt > 1 callers pass the whole `_b_need`-sized buffer.
             _gemm_bpack_direct_a!(ctx, nt)
         else
             _gemm_packed_core!(ctx, nt, false)
