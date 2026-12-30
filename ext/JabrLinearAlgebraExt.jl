@@ -643,4 +643,70 @@ for (op, pos) in ((:\, 2), (:/, 1))
     end
 end
 
+# ---------------------------------------------------------------------------
+# Sparse matrix integration
+# ---------------------------------------------------------------------------
+
+const _SparseMat = Jabr.SparseMatrixCSC
+const _SparseSym = Union{
+    LA.Symmetric{<:Any,<:_SparseMat},
+    LA.Hermitian{<:Any,<:_SparseMat},
+}
+_sparse_sym(A::LA.Symmetric{<:Any,<:_SparseMat}) = Jabr.symmetric(A.data, Symbol(A.uplo))
+_sparse_sym(A::LA.Hermitian{<:Any,<:_SparseMat}) = Jabr.hermitian(A.data, Symbol(A.uplo))
+
+LA.cholesky(A::_SparseMat; kwargs...) = Jabr.cholesky(A; kwargs...)
+LA.cholesky(A::_SparseSym; kwargs...) = Jabr.cholesky(_sparse_sym(A); kwargs...)
+LA.ldlt(A::_SparseMat; kwargs...) = Jabr.ldlt(A; kwargs...)
+LA.ldlt(A::_SparseSym; kwargs...) = Jabr.ldlt(_sparse_sym(A); kwargs...)
+LA.lu(A::_SparseMat; kwargs...) = Jabr.lu(A; kwargs...)
+LA.qr(A::_SparseMat; kwargs...) = Jabr.qr(A; kwargs...)
+LA.lq(A::_SparseMat; kwargs...) = Jabr.lq(A; kwargs...)
+LA.factorize(A::_SparseMat; kwargs...) = Jabr.factorize(A; kwargs...)
+LA.factorize(A::_SparseSym; kwargs...) = Jabr.factorize(_sparse_sym(A); kwargs...)
+
+LA.rank(F::Jabr.QrFactor) = Jabr.rank(F)
+LA.rank(F::Jabr.LuFactor) = Jabr.rank(F)
+LA.rank(F::Jabr.KluFactor) = Jabr.rank(F)
+LA.rank(F::Jabr.LdltSimplicialFactor) = Jabr.rank(F)
+LA.rank(F::Jabr.LdltFactor) = Jabr.rank(F)
+LA.rank(F::Jabr.LdltBunchKaufmanFactor) = Jabr.rank(F)
+LA.rank(F::Jabr.SimplicialFactor) = Jabr.rank(F)
+LA.rank(F::Jabr.AbstractSupernodal) = Jabr.rank(F)
+LA.rank(F::Jabr.LqFactor) = Jabr.rank(F)
+LA.rank(F::Jabr.WideQrFactor) = Jabr.rank(F)
+
+const _SparseFactorAll = Union{
+    Jabr.LuFactor,Jabr.KluFactor,Jabr.LdltSimplicialFactor,Jabr.LdltFactor,
+    Jabr.LdltBunchKaufmanFactor,Jabr.SimplicialFactor,Jabr.AbstractSupernodal,
+    Jabr.QrFactor,Jabr.LqFactor,Jabr.WideQrFactor,
+}
+LA.det(F::_SparseFactorAll) = Jabr.det(F)
+LA.logabsdet(F::_SparseFactorAll) = Jabr.logabsdet(F)
+LA.logdet(F::_SparseFactorAll) = Jabr.logdet(F)
+
+LA.norm(A::_SparseMat, p::Real=2) = Jabr.norm(A, p)
+LA.istril(A::_SparseMat, k::Integer=0) = Jabr.istril(A, k)
+LA.istriu(A::_SparseMat, k::Integer=0) = Jabr.istriu(A, k)
+LA.issymmetric(A::_SparseMat) = Jabr.issymmetric(A)
+LA.ishermitian(A::_SparseMat) = Jabr.ishermitian(A)
+
+LA.mul!(y::AbstractVector, A::_SparseMat, x::AbstractVector, α::Number, β::Number) =
+    Jabr.mul!(y, A, x, α, β)
+LA.mul!(y::AbstractVector, A::_SparseMat, x::AbstractVector) = Jabr.mul!(y, A, x)
+
+LA.lmul!(Q::Jabr.SparseQRQ, B::AbstractVecOrMat) = Jabr.lmul!(Q, B)
+LA.lmul!(A::Jabr.SparseAdjointQRQ, B::AbstractVecOrMat) = Jabr.lmul!(A, B)
+LA.rmul!(B::AbstractVecOrMat, Q::Jabr.SparseQRQ) = Jabr.rmul!(B, Q)
+LA.rmul!(B::AbstractVecOrMat, A::Jabr.SparseAdjointQRQ) = Jabr.rmul!(B, A)
+
+
+const _SparseSymView = Union{
+    Jabr.SymmetricView{<:Any,<:_SparseMat},
+    Jabr.HermitianView{<:Any,<:_SparseMat},
+}
+LA.cholesky(A::_SparseSymView; kwargs...) = Jabr.cholesky(A; kwargs...)
+LA.ldlt(A::_SparseSymView; kwargs...) = Jabr.ldlt(A; kwargs...)
+LA.factorize(A::_SparseSymView; kwargs...) = Jabr.factorize(A; kwargs...)
+
 end # module JabrLinearAlgebraExt

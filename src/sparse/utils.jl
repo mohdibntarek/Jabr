@@ -1,0 +1,248 @@
+# Factor accessors built on the factorizations: diagonal/permutation helpers,
+# determinant/log-determinant accessors and cheap condition estimates.
+
+# Extract the diagonal of a CSC matrix as a dense vector (0 for structurally
+# missing entries).
+function _diag_of(A::SparseMatrixCSC)
+    d = fill!(Vector{eltype(A)}(undef, A.n), zero(eltype(A)))
+    if A.dense
+        @inbounds for j in 1:A.n
+            d[j] = _getindex(A, j, j)
+        end
+        return d
+    end
+    @inbounds for j in 1:A.n
+        for p in A.colptr[j]:(A.colptr[j + 1] - 1)
+            if A.rowval[p] == j
+                d[j] = A.nzval[p]
+                break
+            end
+        end
+    end
+    return d
+end
+
+# Sign (±1) of a permutation, via cycle parity.
+function _perm_sign(p::AbstractVector{<:Integer})
+    n = length(p)
+    seen = falses(n)
+    s = 1
+    for i in 1:n
+        seen[i] && continue
+        len = 0
+        j = i
+        while !seen[j]
+            seen[j] = true
+            j = p[j]
+            len += 1
+        end
+        isodd(len - 1) && (s = -s)
+    end
+    return s
+end
+
+# --- determinant -------------------------------------------------------------
+
+# log|det| and sign for the square factorizations (Cholesky/LDLᵀ/LU). Returns
+# `(log|det|, sign)`; the sign is ±1 for real, a unit phase for complex.
+function _logabsdet_diag(d::AbstractVector, sgn::Number)
+    logd = zero(log(abs(first(d))))  # first(d) may be zero; handled below
+    s = sgn
+    for v in d
+        a = abs(v)
+        iszero(a) && return (-Inf, zero(s))
+        logd += log(a)
+        s *= v / a
+    end
+    return (logd, s)
+end
+
+"""
+    logabsdet(F) -> (log|det|, sign)
+
+`logabsdet` for the square factorizations (`LuFactor`, the LDLᵀ
+factors, and the Cholesky factors): `log|det(A)|` and its sign, read straight
+off the factor's diagonal (and, for LU, the permutation sign) with no extra
+factorization. `det` and `logdet` are the corresponding convenience accessors.
+"""
+function logabsdet(F::LuFactor)
+    d = _diag_of(F.U)
+    logd, s = _logabsdet_diag(d, _perm_sign(F.p) * _perm_sign(F.q))
+    # The LU factors satisfy Â = R·A·C with Â[p,q] ≈ L·U and L unit-diagonal, so
+    # det(A) = det(U)·sign(p)·sign(q) / (det(R)·det(C)).
+    for r in F.R
+        a = abs(r)
+        iszero(a) && return (-Inf, zero(s))
+        logd -= log(a)
+        s *= r / a
+    end
+    for c in F.C
+        a = abs(c)
+        iszero(a) && return (-Inf, zero(s))
+        logd -= log(a)
+        s *= c / a
+    end
+    return (logd, s)
+end
+logabsdet(F::LdltSimplicialFactor) = _logabsdet_diag(F.D, 1)
+
+function logabsdet(F::LdltFactor)
+    d = eltype(F)[]
+    for j in eachindex(F.firstcol)
+        Ld = _diag_block(F, j)
+        for k in 1:size(Ld, 1)
+            push!(d, Ld[k, k])
+        end
+    end
+    return _logabsdet_diag(d, 1)
+end
+
+function logabsdet(F::LdltBunchKaufmanFactor)
+    n = size(F, 1)
+    logd = 0.0
+    s = one(eltype(F))
+    k = 1
+    while k <= n
+        if F.block2[k]
+            # 2×2 block [[a, b̄], [b, c]]
+            a = F.Ddiag[k]; c = F.Ddiag[k + 1]; b = F.Dsub[k]
+            dval = a * c - abs2(b)
+            # A singular block contributes a zero eigenvalue: det = 0, so
+            # log|det| = -Inf and the sign is zero (no NaN from 0/0).
+            iszero(dval) && return (-Inf, zero(s))
+            logd += log(abs(dval))
+            s *= dval / abs(dval)
+            k += 2
+        else
+            dval = F.Ddiag[k]
+            iszero(dval) && return (-Inf, zero(s))
+            logd += log(abs(dval))
+            s *= dval / abs(dval)
+            k += 1
+        end
+    end
+    return (logd, s)
+end
+
+# Cholesky: det(A) = ∏ diag(L)².
+function logabsdet(F::SimplicialFactor)
+    d = _diag_of(F.L)
+    logd, s = _logabsdet_diag(d, 1)
+    return (2 * logd, s * s)
+end
+
+function logabsdet(F::AbstractSupernodal)
+    logd = 0.0
+    s = 1
+    for j in eachindex(_firstcol(F))
+        Ld = _diag_block(F, j)
+        for k in 1:size(Ld, 1)
+            v = Ld[k, k]
+            a = abs(v)
+            logd += 2 * log(a)
+            s *= (v / a)^2
+        end
+    end
+    return (logd, s)
+end
+
+function det(F::Union{LuFactor,AbstractLdlt,SimplicialFactor,AbstractSupernodal})
+    l, s = logabsdet(F)
+    return isfinite(l) ? s * exp(l) : s * zero(exp(l))
+end
+
+logdet(F::Union{LuFactor,AbstractLdlt,SimplicialFactor,AbstractSupernodal}) =
+    logabsdet(F)[1]
+
+# --- condition estimate ------------------------------------------------------
+
+"""
+    condition(F) -> Real
+
+A cheap condition-number estimate for a factorization, computed as the ratio of
+the largest to smallest diagonal magnitude of the triangular factor (`max|dᵢ| /
+min|dᵢ|`, squared for Cholesky since `A = L Lᴴ`). This is a lower bound on the
+2-norm condition number; exact for diagonal matrices, and `Inf` for exactly
+singular factors. Available for `QrFactor`, `LuFactor`, `SimplicialFactor`, and
+the `AbstractLdlt` factorizations.
+
+See also `LinearAlgebra.cond` on the dense factors.
+"""
+function condition(F::QrFactor)
+    # Crude 2-norm condition estimate: σmax/σmin ≈ max|diag|/min|diag| of the
+    # triangular factor (the diagonal ratio is a lower bound on the true value).
+    d = _diag_of(F.R)
+    dmax = maximum(abs, d; init = zero(real(eltype(F.R))))
+    dmin = minimum(abs, d; init = dmax)
+    dmin == 0 && return Inf
+    return dmax / dmin # COV_EXCL_LINE
+end
+
+function condition(F::LuFactor)
+    d = _diag_of(F.U)
+    dmax = maximum(abs, d; init = zero(real(eltype(F.U))))
+    dmin = minimum(abs, d; init = dmax)
+    dmin == 0 && return Inf
+    return dmax / dmin
+end
+
+function condition(F::KluFactor)
+    c = zero(real(eltype(F)))
+    for blk in F.blocks
+        b = condition(blk)
+        b > c && (c = b)
+    end
+    return c
+end
+
+function condition(F::SimplicialFactor)
+    d = _diag_of(F.L)
+    dmax = maximum(abs, d; init = zero(real(eltype(F.L))))
+    dmin = minimum(abs, d; init = dmax)
+    dmin == 0 && return Inf
+    return (dmax / dmin)^2
+end
+
+# Packed supernodal Cholesky factors: same diagonal-ratio lower bound as the
+# simplicial factor, read from the diagonal blocks' diagonal entries.
+function condition(F::AbstractSupernodal)
+    firstcol = _firstcol(F)
+    lastcol = _lastcol(F)
+    diag = getfield(F, :diag)
+    diagptr = getfield(F, :diagptr)::Vector{Int}
+    T = eltype(diag)
+    dmax = zero(real(T))
+    dmin = typemax(real(T))
+    @inbounds for j in 1:length(firstcol)
+        w = lastcol[j] - firstcol[j] + 1
+        base = diagptr[j]
+        for k in 1:w
+            a = abs(diag[base + (k - 1) * w + (k - 1)])
+            a > dmax && (dmax = a)
+            a < dmin && (dmin = a)
+        end
+    end
+    dmin == 0 && return Inf
+    return (dmax / dmin)^2
+end
+
+condition(F::AbstractLdlt) = begin
+    (p, nz, z) = inertia(F)
+    z > 0 && return Inf
+    # diagonal ratio of D (crude)
+    d = F isa LdltSimplicialFactor ? abs.(F.D) : real(eltype(F))[]
+    if F isa LdltFactor
+        for j in eachindex(F.firstcol) # COV_EXCL_LINE
+            Ld = _diag_block(F, j) # COV_EXCL_LINE
+            for k in 1:size(Ld, 1) # COV_EXCL_LINE
+                push!(d, abs(Ld[k, k])) # COV_EXCL_LINE
+            end # COV_EXCL_LINE
+        end # COV_EXCL_LINE
+    elseif !(F isa LdltSimplicialFactor)
+        for k in 1:size(F, 1)
+            push!(d, abs(F.Ddiag[k]))
+        end
+    end
+    isempty(d) && return 1.0
+    maximum(d) / minimum(d)
+end

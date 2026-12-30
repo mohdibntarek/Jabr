@@ -1,4 +1,4 @@
-# Dense factorizations
+# Dense and sparse factorizations
 
 The native Zig implementation of dense **Cholesky**, **LDLᵀ**
 (Bunch–Kaufman and unpivoted), **LU**, **QR** and **LQ** is comptime-generic
@@ -12,7 +12,7 @@ same strided descriptors (`Blas3(T).MatRef` and `MatMut`), so inputs can be
 row- or column-major without copies.
 
 For Julia-facing usage see the Julia guide's
-[Dense factorizations](../julia/factorizations.md) (`Jabr.cholesky` etc.); the
+[Dense and sparse factorizations](../julia/factorizations.md) (`Jabr.cholesky` etc.); the
 `Jabr.Zig` family calls the same Zig raw routines through the C ABI, so the
 Zig ergonomic layer adds no overhead to Julia.
 
@@ -221,3 +221,25 @@ rank-k updates serially, where waking the worker pool would cost more than the
 update itself.
 Factorization outputs are dense column-major matrices, matching the C ABI
 contract. No host BLAS or LAPACK kernels are called.
+
+## Sparse factorizations (`jabr.sparse`)
+
+`native/src/sparse.zig` adds comptime-generic sparse direct factorizations
+over compressed sparse columns. It is independent of the dense matrix entry
+points and is available as `jabr.sparse`:
+
+- `SparseMatrixView(T)` describes a CSC matrix (column pointer, row indices,
+  values); `SparseMatrix(T)` is the owned helper.
+- `IndexBase .zero` / `.one` selects 0-based or 1-based input/output index
+  encoding at comptime (`encodeIndex`/`decodeIndex` compile away completely).
+- Numeric kernels are parameterized by `FactorOps(T)`, so built-in real and
+  complex types and custom scalar types implementing the factorization scalar
+  protocol all use the same code.
+- `choleskyFactor(T, base, allocator, matrix, check)` returns a
+  `CholeskyFactor(T, base)`; `ldltFactor`, `luFactor` + `luSolve`, and
+  `qrFactor` return the corresponding factor objects with encoded CSC
+  structure, generic solves and `deinit`.
+- Symbolic analysis computes the elimination tree and left-looking fill
+  pattern; numeric kernels use support-aware loops and reuse the scalar
+  protocol without conversions. Tests exercise both index bases, a custom
+  scalar type alongside `f64`.
