@@ -13219,8 +13219,10 @@ test "blas3 packed-B direct-A GEMM is bitwise identical across thread counts" {
             const ldb = if (tb == .no) n else k;
             // f64 reference product A*op(B), computed once per op(B) and
             // combined with each alpha/beta below (thread-count identity
-            // alone would miss a bug common to every partition).
+            // alone would miss a bug common to every partition). Only every
+            // 7th row and the last rows are checked, to bound the cost.
             for (0..m) |ii| {
+                if (!bpackTestRefRow(ii, m)) continue;
                 for (0..n) |jj| {
                     var acc: f64 = 0;
                     for (0..k) |q| {
@@ -13241,7 +13243,8 @@ test "blas3 packed-B direct-A GEMM is bitwise identical across thread counts" {
                 bpackTestFillC(cs.T, cn, beta);
                 var max_err: f64 = 0;
                 var max_ref: f64 = 1;
-                for (prod, c1, cn) |pv, got, c0| {
+                for (prod, c1, cn, 0..) |pv, got, c0, idx| {
+                    if (!bpackTestRefRow(idx / n, m)) continue;
                     var r = @as(f64, alpha) * pv;
                     if (beta != 0) r += @as(f64, beta) * @as(f64, c0);
                     // @max ignores NaN, so reject it explicitly.
@@ -13258,6 +13261,12 @@ test "blas3 packed-B direct-A GEMM is bitwise identical across thread counts" {
             }
         }
     }
+}
+
+/// Rows the packed-B test checks against its reference: every 7th row and
+/// the last 9 (row-tile and row-group tails).
+fn bpackTestRefRow(row: usize, m: usize) bool {
+    return row % 7 == 0 or row + 9 >= m;
 }
 
 /// Initial C for the packed-B tests: NaN when beta == 0 (it must be

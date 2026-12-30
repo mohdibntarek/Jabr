@@ -4349,8 +4349,12 @@ function _bpack_worker!(
     T === Float64 || T === Float32 || return nothing
     NRv = _nr(T); MRv = _mr(T); KB = _kc_bpack(T); MCv = _mc_bpack(T, ctx.m)
     panels = cld(nj, NRv)
+    # AVX-512 kernels work in 8-row blocks: keep row-group edges on them so
+    # only the last group has a partial block. The grid counts row tiles in
+    # the same unit, so no row group comes out empty.
+    RA = _HAS_AVX512[] ? lcm(MRv, 8) : MRv
     # The B buffer holds at least KB * (NC_bpack + nw*NR) elements (_b_need).
-    ncg, nrg = _bpack_grid(nw, panels, cld(ctx.m, MRv), _nc_bpack(T) ÷ NRv + nw)
+    ncg, nrg = _bpack_grid(nw, panels, cld(ctx.m, RA), _nc_bpack(T) ÷ NRv + nw)
     worker < ncg * nrg || return nothing
     cg = worker % ncg
     rg = worker ÷ ncg
@@ -4358,9 +4362,7 @@ function _bpack_worker!(
     # panel, and no two groups write the same C columns.
     c0 = min(nj, div(panels * cg, ncg) * NRv)
     c1 = min(nj, div(panels * (cg + 1), ncg) * NRv)
-    # AVX-512 kernels work in 8-row blocks: keep row-group edges on them so
-    # only the last group has a partial block.
-    rows = _align_up(cld(ctx.m, nrg), _HAS_AVX512[] ? lcm(MRv, 8) : MRv)
+    rows = _align_up(cld(ctx.m, nrg), RA)
     r0 = min(ctx.m, rg * rows)
     r1 = min(ctx.m, r0 + rows)
     (c0 >= c1 || r0 >= r1) && return nothing
@@ -12506,7 +12508,10 @@ function _direct_row_loop_expr(
     end
 end
 
-@inline @generated function _direct_colblock!(
+# Not inlined: `@inline` does not reach an `@generated` body (it would need
+# `Expr(:meta, :inline)` in the generated code), and the kernels were tuned
+# and benchmarked as out-of-line calls.
+@generated function _direct_colblock!(
     ::Type{T}, ::Val{NV}, ::Val{ATR}, ::Val{AONE},
     c::Ptr{T}, ldc::Int, a::Ptr{T}, lda::Int,
     b::Ptr{T}, ldb::Int, m::Int, k::Int, alpha::T, beta::T,
