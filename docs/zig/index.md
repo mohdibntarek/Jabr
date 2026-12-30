@@ -1,27 +1,18 @@
 # Zig quick start
 
-The Zig library (`jabr`, imported from `native/src/jabr.zig`) provides native
-matrix, vector, view, and packed types, a LinearAlgebra-style API, BLAS-named
-functions, and low-level flat-buffer kernels. It works standalone without
-Julia and follows Zig conventions:
-
-- **No hidden allocation.** Types wrap caller-owned slices. `alloc`, `zeros`
-  and `dupe` take an `std.mem.Allocator`, and `free` releases the memory.
-  Operations that need a temporary take an allocator in their options and
-  return `error.AllocatorRequired` when none was supplied.
-- **Errors, not panics.** Invalid sizes, strides and arguments return
-  `jabr.Error` (`DimensionMismatch`, `InvalidArgument`, `InvalidThreadCount`,
-  `OutOfMemory`, `AllocatorRequired`).
-- **Options structs with defaults**, so `.{}` is the common case.
-- **Comptime dispatch.** Operand kinds (dense, view, packed) and layouts are
-  resolved at compile time; unsupported combinations are compile errors.
+The Zig library (`jabr`) provides native matrix, vector, view, and packed
+types, a LinearAlgebra-style API, BLAS-named functions, and low-level
+flat-buffer kernels. It works standalone without Julia and follows Zig
+conventions: types wrap caller-owned slices, invalid input returns error
+unions rather than panicking, and options structs have defaults so `.{}` is
+the common case.
 
 ## Requirements
 
 - **Zig 0.17+**
 - **Git 2.29+** to clone the repository (it uses Git's SHA-256 object format)
 
-## Build and test from a clone
+## 1. Clone and build
 
 ```sh
 git clone https://github.com/mohdibntarek/Jabr.git
@@ -35,13 +26,7 @@ zig build example      # runs native/examples/usage.zig
 the C header in `zig-out/include/jabr.h`. `zig build c-example` builds and
 runs the C ABI example.
 
-## Use Jabr in another Zig project
-
-The Zig implementation is a source module rather than a packaged dependency.
-Add `native/src/jabr.zig` as a module named `jabr` in your `build.zig`; see
-`native/build.zig` for a minimal example.
-
-## First program
+## 2. Try your first matrix product
 
 ```zig
 const std = @import("std");
@@ -68,16 +53,27 @@ pub fn main(init: std.process.Init) !void {
 From `native/`, `zig build example` runs the complete example in
 `native/examples/usage.zig`.
 
-## What to read next
+## 3. Use Jabr in another Zig project
+
+The Zig implementation is a source module rather than a packaged dependency.
+Add `native/src/jabr.zig` as a module named `jabr` in your `build.zig`; see
+`native/build.zig` for a minimal example.
+
+## Next steps
+
+Start with the three core guides:
 
 1. [Matrices, vectors and views](matrices.md): scalar types, dense matrix
    types, zero-copy views, vectors, and packed matrices.
 2. [Operations](operations.md): `mul`, `lmul`, `ldiv`, rank updates, and the
    BLAS-named functions.
 3. [Dense factorizations](factorizations.md): native Zig Cholesky, LDLᵀ, LU,
-   QR and LQ on strided descriptors, generic scalars and 0/1-based pivot arrays.
-4. [Explicit BLAS calls](sugar.md): use the `MatrixView`-based `gemm`, `syrk`,
-   `trsm`, and `trmm` sugar.
-5. [Low-level kernels](low-level.md): `Blas3(T)`, `Blas12(T)`, the strided
-   flag-level layer, and custom scalar types.
-6. [Full Zig example](examples.md): see every feature in one runnable file.
+   QR and LQ on strided descriptors.
+
+When you need lower-level control:
+
+- [Explicit BLAS calls](sugar.md): use the `MatrixView`-based `gemm`, `syrk`,
+  `trsm`, and `trmm` sugar.
+- [Low-level kernels](low-level.md): `Blas3(T)`, `Blas12(T)`, the strided
+  flag-level layer, and custom scalar types.
+- [Full Zig example](examples.md): see every feature in one runnable file.

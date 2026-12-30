@@ -2,217 +2,125 @@
 
 [![Docs](https://img.shields.io/badge/docs-online-blue)](https://mohdibntarek.github.io/Jabr/)
 
+**Jabr** is a dependency-free matrix algebra library for Julia and Zig. It
+implements BLAS levels 1–3 and dense matrix factorizations from scratch in both
+languages, so it never calls a host BLAS or LAPACK library.
+
+- **Julia:** matrix types with row- or column-major storage, `*`, `\`, `/`,
+  dense factorizations, `Jabr.BLAS`, and optional `LinearAlgebra` integration.
+- **Zig:** native matrices, vectors, views, packed matrices, BLAS-named
+  functions, and low-level flat-buffer kernels.
+- **C and other languages:** `libjabr` and `jabr.h` expose the Zig
+  implementation through a C ABI.
+
 📖 **Documentation:** https://mohdibntarek.github.io/Jabr/
 
-> **This repository is fully vibe coded.** All implementations were written from scratch using only permissively licensed sources and academic literature; no copyleft or non-permissively licensed software was consulted or copied.
+## Quick start: Julia
 
-**Jabr** is a dependency-free matrix algebra library in Julia and Zig with
-independent implementations of BLAS levels 1, 2 and 3 in both languages:
-
-- **Matrix types:** `Jabr.Julia.RowMajorMatrix`/`ColMajorMatrix` (exported
-  as `RowMajorMatrix`/`ColMajorMatrix`) run the Julia kernels, and
-  `Jabr.Zig.RowMajorMatrix`/`ColMajorMatrix` (`ZigRowMajorMatrix`/
-  `ZigColMajorMatrix`) run the Zig kernels. Both families store a Julia
-  `Memory`, so converting between them is zero-copy. The Zig family supports
-  every Zig float type, including the `Float80`/`Float128` mirrors of `f80`/
-  `f128`. See the [Julia matrices and views](docs/julia/matrices.md).
-- **Structured operands:** triangular/symmetric/Hermitian views, packed
-  `PackedSymmetric`/`PackedHermitian`/`PackedTriangular` of both families,
-  and LinearAlgebra's wrappers in any nesting.
-- **LinearAlgebra-style API:** `*`, `\`, `/`, `Jabr.mul!`, `lmul!`, `rmul!`,
-  `ldiv!`, `rdiv!`, `gemmt!` and `rankupdate!` issue one kernel call each.
-  [`Jabr.BLAS`](docs/julia/blas.md) mirrors `LinearAlgebra.BLAS` (levels 1–3) on
-  either backend. LinearAlgebra itself is an optional extension.
-- **BLAS-3 sugar:** `gemm!`, `syrk!`, `trsm!`, `herk!`, `symm!`, `hemm!`,
-  `trmm!` and friends on any `AbstractMatrix`, with a per-task default
-  workspace. See [Explicit BLAS calls](docs/julia/sugar.md).
-- **Zig API:** native matrix, vector and packed types with the same
-  operations, in idiomatic Zig (explicit allocators, error unions, options
-  structs). See the [Zig quick start](docs/zig/index.md).
-- **C ABI:** `libjabr` and [`jabr.h`](native/include/jabr.h) expose
-  everything to C and other languages. See [C ABI](docs/capi.md).
-- **Julia kernels:** `Jabr.JuliaBlas3` — pure-Julia packed/blocked kernels with
-  `Float32`/`Float64` SIMD fast paths, packed SIMD `ComplexF32`/`ComplexF64`
-  kernels, and a generic scalar fallback.
-- **Zig library:** `jabr` (`native/src/jabr.zig`) — comptime-generic `Blas3(T)`:
-  `f32`/`f64` use `@Vector` microkernels, `ComplexF32`/`ComplexF64` use split
-  real/imaginary vector microkernels, and other types use a generic scalar
-  microkernel through `scalar_ops.ScalarOps(T)`.
-- **Independent tests:** `Pkg.test()` tests the Julia API on both backends,
-  including ports of LinearAlgebra's BLAS-level test suites (`blas.jl`,
-  `matmul.jl`, `triangular.jl`, `symmetric.jl`). `zig build test` tests the
-  Zig implementation, including `f16`, `f80`, `f128` and a custom
-  dual-number type.
-- **Benchmarks:** `benchmark/bench_blas3.jl` compares Julia and Zig at **1, 4,
-  and 8 threads** against **OpenBLAS** using isolated pinned worker processes
-  and paired, alternating-order rounds; `benchmark/bench_external.jl`
-  optionally adds **MKL** and **BLIS** via CBLAS. Results are in the
-  [docs](#benchmarks).
-- **Docs and CI:** dependency-free Markdown docs + checker, published to
-  [GitHub Pages](https://mohdibntarek.github.io/Jabr/) by a docs workflow
-  (with a per-PR docs preview), and a CI workflow for Zig and Julia tests.
-  Benchmarks are run manually, not in CI.
-
-**About the name.** *Jabr* comes from *al-jabr* (الجبر, "restoration" or
-"reunion of broken parts"), from the title of Muḥammad ibn Mūsā
-al-Khwārizmī's 9th-century treatise *al-Kitāb al-Mukhtaṣar fī Ḥisāb al-Jabr
-wa-l-Muqābala* (*The Compendious Book on Calculation by Restoration and
-Balancing*). *Al-jabr* named his method of moving terms across an equation to
-restore it to balance; through the book's Latin translations the word became
-**algebra**.
-
-**No external dependencies:** `Project.toml` has no runtime dependencies.
-`LinearAlgebra` is a weak dependency that activates the integration
-extension. Zig uses only `std`, and the benchmark and docs checker use Julia
-`Base` and the stdlib only.
-
-## Installation
-
-Requires Julia 1.12+ and/or Zig 0.17+, plus git 2.29+ to clone (the repository
-uses Git's SHA-256 object format). See the
-[Julia quick start](docs/julia/index.md) and
-[Zig quick start](docs/zig/index.md) for step-by-step instructions.
-
-## Layout
-
-```text
-Project.toml            no runtime deps; LinearAlgebra is a weak dependency
-src/
-  Jabr.jl               module entry point
-  blas3_julia.jl        pure-Julia low-level BLAS-3 kernels (SIMD + generic scalar)
-  blas12_julia.jl       pure-Julia BLAS-1/2 kernels (dense, band, packed storage)
-  layout.jl             AbstractLayoutMatrix, layouts, flag-level kernel dispatch
-  julia_matrix.jl       Jabr.Julia layout matrices (Julia kernels)
-  zig.jl                Jabr.Zig layout matrices, Float80/Float128, libjabr loading
-  zig_blas12.jl         Zig BLAS-1/2 and packed calls through the C ABI
-  views.jl              conjview, triangular/symmetric/Hermitian views
-  packed.jl             packed symmetric/Hermitian/triangular types
-  packed_ops.jl         packed indexing, products, solves, rank updates
-  api.jl                BLAS-3 sugar (gemm!/syrk!/...), zero-copy wrappers, default workspace
-  linalg.jl             *, \, /, mul!, lmul!, rmul!, ldiv!, rdiv!
-  blas.jl               Jabr.BLAS (LinearAlgebra.BLAS-compatible levels 1-3)
-  factorizations.jl     dense Cholesky, LDLT, LU, QR, LQ factors and solves
-  factorization_kernels.jl  low-level SIMD/Householder/Bunch-Kaufman panel kernels
-ext/JabrLinearAlgebraExt.jl  LinearAlgebra functions and wrappers -> Jabr
-native/
-  build.zig             Zig build (`lib`, `test`, `bench`, `example`, `c-example`)
-  include/jabr.h        C header of libjabr
-  src/jabr.zig          comptime-generic BLAS-3 kernels and strided layer
-  src/blas12.zig        BLAS-1/2 kernels (dense, band, packed storage)
-  src/matrix.zig        native matrix, vector, view and packed types
-  src/linalg.zig        LinearAlgebra-style sugar (mul, ldiv, mulVec, ...)
-  src/factorizations.zig dense Cholesky, LDLT, LU, QR, LQ on strided descriptors
-  src/factor_ops.zig    factorization scalar protocol helpers
-  src/capi.zig          C ABI exports (libjabr)
-  src/blas3_config.zig  comptime CPU geometry/blocking model
-  src/complex.zig       dependency-free complex scalar (ComplexF32/F64 SIMD path)
-  src/scalar_ops.zig    scalar-ops protocol for generic Zig types
-  src/pool.zig          persistent worker pool for threaded kernels
-  bench/bench_blas3.zig native Zig benchmark CLI (TSV output)
-  bench/bench_cases.zig case-driven Zig runner for benchmark/compare
-  examples/usage.zig    Zig usage example (`zig build example`)
-  examples/usage.c      C usage example (`zig build c-example`)
-examples/usage.jl       Julia usage example
-benchmark/bench_blas3.jl isolated paired/alternating Julia + Zig + OpenBLAS benchmark harness
-benchmark/bench_dense_factorizations.jl isolated-worker dense factorization benchmark vs LAPACK (1/multiple threads)
-benchmark/bench_external.jl optional MKL/BLIS CBLAS external comparison
-benchmark/compare/      comparison with other libraries (own environment; run manually)
-docs/                   documentation (overview, julia/ and zig/ guides, shared references)
-scripts/check_docs.jl   docs validation (files, fences, links, embedded examples)
-scripts/build_docs.jl   static HTML docs renderer
-scripts/highlight.jl    build-time syntax highlighting for the docs
-test/runtests.jl        Julia tests (includes the files below; JABR_TEST_GROUP runs one part)
-test/core.jl            BLAS-3 kernels, generic scalars, threads, argument checks
-test/coverage_matrix.jl every kernel x type x threads 1/4 x edge shapes
-test/api.jl             BLAS-3 sugar, wrappers, LinearAlgebra integration
-test/blas3_extended.jl  full BLAS-3 variant coverage (complex/conjugated, etc.)
-test/layout.jl          matrix types, conversions, Float80/Float128, Zig on every scalar type
-test/factorizations.jl  dense Cholesky, LDLT, LU, QR and LQ on both families
-test/linalg/            ports of LinearAlgebra's blas/matmul/triangular/symmetric tests,
-                        and every structured operand pairing, on both backends
-```
-
-## Build, test, benchmark
-
-From a clone of the repository, with Julia 1.12+ and Zig 0.17+ installed:
+Requires **Julia 1.12+** and **git 2.29+**.
 
 ```sh
-# Zig: libjabr (needed by the Jabr.Zig types), tests, examples, benchmark binary
-cd native
-zig build lib         # zig-out/lib/libjabr.* and zig-out/include/jabr.h
-zig build test        # ReleaseSafe by default; -Dtest-optimize=Debug (or -Doptimize=) to change
-zig build example     # run the Zig usage example
-zig build c-example   # run the C usage example against libjabr
-zig build bench -Doptimize=ReleaseFast
-cd ..
+git clone https://github.com/mohdibntarek/Jabr.git
+cd Jabr
+julia --startup-file=no --project=. -e 'using Pkg; Pkg.instantiate()'
+```
 
-# Julia tests (run with 4 threads to exercise parallel paths; the Jabr.Zig
-# tests are skipped when libjabr is not built)
+```julia
+using Jabr
+
+A = ColMajorMatrix([1.0 2.0 3.0; 4.0 5.0 6.0])   # 2×3
+B = RowMajorMatrix([1.0 0.0; 0.0 1.0; 1.0 1.0])   # 3×2
+C = A * B
+println(Matrix(C))                                # [4.0 5.0; 10.0 11.0]
+```
+
+From another Julia project, install the clone by path instead:
+
+```julia
+using Pkg
+Pkg.develop(path="/path/to/Jabr")
+using Jabr
+```
+
+The pure-Julia kernels work out of the box. To enable the `Jabr.Zig` matrix
+family, build `libjabr` with **Zig 0.17+**:
+
+```sh
+cd native
+zig build lib          # creates zig-out/lib/libjabr.* and zig-out/include/jabr.h
+cd ..
+```
+
+> The repository uses Git's SHA-256 object format, so clone it with the `git`
+> CLI rather than `Pkg.add(url=...)`.
+
+See the [Julia quick start](docs/julia/index.md) for the next steps.
+
+## Quick start: Zig
+
+Requires **Zig 0.17+** and **git 2.29+**.
+
+```sh
+git clone https://github.com/mohdibntarek/Jabr.git
+cd Jabr/native
+zig build lib          # builds libjabr and zig-out/include/jabr.h
+zig build test         # runs the Zig unit tests
+zig build example      # runs native/examples/usage.zig
+```
+
+See the [Zig quick start](docs/zig/index.md) for a first program and how to
+import Jabr into another Zig project.
+
+## Documentation
+
+- **[Documentation home](docs/index.md)** — choose a language guide and browse
+  the reference pages.
+- **Julia guide:** [quick start](docs/julia/index.md),
+  [matrices and views](docs/julia/matrices.md),
+  [operations](docs/julia/operations.md),
+  [dense factorizations](docs/julia/factorizations.md),
+  [explicit BLAS calls](docs/julia/sugar.md),
+  [`Jabr.BLAS`](docs/julia/blas.md),
+  [low-level kernels](docs/julia/low-level.md), and the
+  [full example](docs/julia/examples.md).
+- **Zig guide:** [quick start](docs/zig/index.md),
+  [matrices, vectors and views](docs/zig/matrices.md),
+  [operations](docs/zig/operations.md),
+  [dense factorizations](docs/zig/factorizations.md),
+  [explicit BLAS calls](docs/zig/sugar.md),
+  [low-level kernels](docs/zig/low-level.md), and the
+  [full example](docs/zig/examples.md).
+- **Reference:** [C ABI](docs/capi.md),
+  [repository architecture](docs/architecture.md),
+  [kernel design](docs/kernel-design.md), and
+  [benchmarks](docs/benchmarking.md).
+
+The rendered docs are published at **https://mohdibntarek.github.io/Jabr/**
+and every pull request gets a preview under `/preview/PR<n>/`. To render them
+locally, run `julia --startup-file=no scripts/build_docs.jl` and open
+`docs/site/index.html`.
+
+## Testing and benchmarks
+
+```sh
+# Julia tests (use 4 threads to exercise the parallel kernels; Zig tests are
+# skipped when libjabr is not built)
 JULIA_NUM_THREADS=4 julia --startup-file=no --project=. -e 'using Pkg; Pkg.test()'
 
-# Julia usage example
-JULIA_NUM_THREADS=4 julia --startup-file=no --project=. examples/usage.jl
-
-# Combined Julia + Zig + OpenBLAS benchmark (default 1, 4, and 8 threads)
+# Compare Julia, Zig and OpenBLAS at 1, 4 and 8 threads
 julia --startup-file=no --project=. benchmark/bench_blas3.jl --pin
 julia --startup-file=no --project=. benchmark/bench_blas3.jl --full --pin
 julia --startup-file=no --project=. benchmark/bench_dense_factorizations.jl --threads=1,4
-# Optional MKL/BLIS comparison (set JABR_MKL_LIB / JABR_BLIS_LIB)
-julia --startup-file=no --project=. benchmark/bench_external.jl --pin --threads=4,8
-
-# Docs checks and local HTML render
-julia --startup-file=no scripts/check_docs.jl
-julia --startup-file=no scripts/build_docs.jl   # -> docs/site/index.html
 ```
 
-## API
+See [Benchmarking](docs/benchmarking.md) for methodology and results.
 
-### High-level API
+## Full runnable examples
 
-- [Julia quick start](docs/julia/index.md): installation and first program.
-- [Julia matrices and views](docs/julia/matrices.md): matrix types, element
-  types, views, packed matrices.
-- [Julia dense factorizations](docs/julia/factorizations.md): Cholesky, LDLᵀ,
-  LU, QR and LQ factors, solves and reconstruction.
-- [Julia operations and LinearAlgebra](docs/julia/operations.md): `*`, `\`,
-  `/`, in-place operations, and LinearAlgebra integration.
-- [`Jabr.BLAS`](docs/julia/blas.md): `LinearAlgebra.BLAS`-compatible levels 1–3.
-- [Zig quick start](docs/zig/index.md): build, test, and first program.
-- [Zig matrices, vectors and views](docs/zig/matrices.md): native types.
-- [Zig dense factorizations](docs/zig/factorizations.md): native Cholesky,
-  LDLᵀ, LU, QR and LQ on strided descriptors.
-- [Zig operations](docs/zig/operations.md): `mul`, `ldiv`, and BLAS-named
-  functions.
-- [C ABI](docs/capi.md): `libjabr`/`jabr.h`.
-- [Explicit BLAS calls](docs/julia/sugar.md) (Julia) and
-  [Zig explicit BLAS calls](docs/zig/sugar.md): `gemm!`/`syrk!`/`trsm!` on any
-  `AbstractMatrix`, and Zig `MatrixView` options.
+<details>
+<summary><b>Julia example</b> (<code>examples/usage.jl</code>)</summary>
 
-### Low-level kernels
-
-The level-1/2 kernels and flat-buffer APIs are documented in the
-[Julia low-level kernels](docs/julia/low-level.md) and
-[Zig low-level kernels](docs/zig/low-level.md) pages. Both implementations also
-expose the original **row-major flat buffers** API
-with explicit leading dimensions in elements (`ld >= columns`) covering the
-full BLAS-3 surface; dense factorizations are layered on top of these kernels
-(see the factorization guides above):
-
-- GEMM: `gemm!` / `gemmNn`-style entry points with `N`/`T`/`C` orientations
-  (real and complex), plus `gemm_nn!`, `gemm_nt!`, `gemm_tn!`, `gemm_tt!`
-- Symmetric/Hermitian rank-k: `syrk!`, `syr2k!`, `herk!`, `her2k!` with
-  lower/upper and non-transposed/transposed/conjugated variants
-- Symmetric/Hermitian matrix multiply: `symm!`, `hemm!` (left/right, lower/upper)
-- Triangular multiply/solve: `trmm!`, `trsm!` (all side/uplo/trans/diag
-  combinations), plus `trsm_lower!` / `trsm_upper!` compatibility wrappers
-- Generic scalar semantics: Julia uses `conj` and `real` for `C`/Hermitian
-  operations; Zig extends `ScalarOps(T)` with optional `conj`/`realPart`/`Base`/
-  `fromReal`, provided by the bundled `jabr.Complex(Float)` type.
-
-### Julia
-
-[`examples/usage.jl`](examples/usage.jl) (run with
-`julia --project=. -t4 examples/usage.jl`):
+Run from the repository root with `julia --project=. -t4 examples/usage.jl`.
 
 ```julia
 # Jabr usage example (Julia). From the repository root:
@@ -309,10 +217,12 @@ end
 println("All Julia examples passed.")
 ```
 
-### Zig
+</details>
 
-[`native/examples/usage.zig`](native/examples/usage.zig) (run with
-`zig build example` in `native/`):
+<details>
+<summary><b>Zig example</b> (<code>native/examples/usage.zig</code>)</summary>
+
+Run from `native/` with `zig build example`.
 
 ```zig
 //! Jabr usage example (Zig). From `native/`:
@@ -414,71 +324,23 @@ pub fn main(init: std.process.Init) !void {
 }
 ```
 
-Both examples run in CI, and `scripts/check_docs.jl` checks that the copies
-shown here match the files.
+</details>
 
-### Custom scalar types (Zig)
+Both examples run in CI, and `scripts/check_docs.jl` verifies that the copies
+shown in the docs match the files.
 
-Any type with the scalar-ops protocol works, for example a dual number:
+## Project notes
 
-```zig
-const jabr = @import("jabr");
-const Dual = struct {
-    val: f64,
-    der: f64,
-    pub fn zero() Dual { return .{ .val = 0, .der = 0 }; }
-    pub fn one() Dual { return .{ .val = 1, .der = 0 }; }
-    pub fn add(a: Dual, b: Dual) Dual { return .{ .val = a.val + b.val, .der = a.der + b.der }; }
-    pub fn sub(a: Dual, b: Dual) Dual { return .{ .val = a.val - b.val, .der = a.der - b.der }; }
-    pub fn mul(a: Dual, b: Dual) Dual { return .{ .val = a.val * b.val, .der = a.der * b.val + a.val * b.der }; }
-    pub fn div(a: Dual, b: Dual) Dual { return .{ .val = a.val / b.val, .der = (a.der * b.val - a.val * b.der) / (b.val * b.val) }; }
-    pub fn mulAdd(a: Dual, b: Dual, c: Dual) Dual { return add(mul(a, b), c); }
-    pub fn neg(a: Dual) Dual { return .{ .val = -a.val, .der = -a.der }; }
-    pub fn isZero(a: Dual) bool { return a.val == 0 and a.der == 0; }
-    pub fn isOne(a: Dual) bool { return a.val == 1 and a.der == 0; }
-};
-
-const DB = jabr.Blas3(Dual);
-var ws = try DB.Workspace.initDefault(allocator, io);
-defer ws.deinit();
-
-// a: []const Dual (m×k), b: []const Dual (k×n), c: []Dual (m×n), row-major.
-const a_view = try jabr.ConstMatrixView(Dual).init(a, m, k);
-const b_view = try jabr.ConstMatrixView(Dual).init(b, k, n);
-const c_view = try jabr.MatrixView(Dual).init(c, m, n);
-try DB.gemm(&ws, c_view, a_view, b_view, .{ .threads = 4 }); // C = A·B
-```
-
-Built-in Zig floats (`f16`, `f32`, `f64`, `f80`, `f128`, `c_longdouble`) use
-the same `jabr.Blas3(T)` entry point; `f32`/`f64` select the SIMD microkernel,
-`jabr.ComplexF32`/`ComplexF64` select split real/imaginary SIMD microkernels,
-and all others select the scalar generic microkernel. See
-[`docs/zig/low-level.md`](docs/zig/low-level.md) for the protocol and details.
-
-## Benchmarks
-
-Benchmark results and methodology are in the docs:
-
-- [Benchmarking](https://mohdibntarek.github.io/Jabr/benchmarking.html): Jabr (Julia and Zig) against OpenBLAS at 1, 4 and 8 threads, dense factorization timings against LAPACK at 1 and 4 threads, plus an optional MKL/BLIS comparison.
-
-## Documentation
-
-- [`docs/index.md`](docs/index.md) — choose a language guide and browse project references
-- **Julia guide:** [quick start](docs/julia/index.md), [matrices and views](docs/julia/matrices.md), [operations](docs/julia/operations.md), [dense factorizations](docs/julia/factorizations.md), [explicit BLAS calls](docs/julia/sugar.md), [`Jabr.BLAS`](docs/julia/blas.md), [low-level kernels](docs/julia/low-level.md), [full example](docs/julia/examples.md)
-- **Zig guide:** [quick start](docs/zig/index.md), [matrices, vectors and views](docs/zig/matrices.md), [operations](docs/zig/operations.md), [dense factorizations](docs/zig/factorizations.md), [explicit BLAS calls](docs/zig/sugar.md), [low-level kernels](docs/zig/low-level.md), [full example](docs/zig/examples.md)
-- [`docs/capi.md`](docs/capi.md) — C ABI
-- [`docs/architecture.md`](docs/architecture.md) — layout, module structure, threading and scalar protocol
-- [`docs/kernel-design.md`](docs/kernel-design.md) — kernel algorithms, SIMD + generic scalar design, limits
-- [`docs/benchmarking.md`](docs/benchmarking.md) — full 1/4/8-thread Julia/Zig/OpenBLAS results and methodology
-
-The rendered docs are published at **https://mohdibntarek.github.io/Jabr/** (built and deployed by
-`.github/workflows/docs.yml` on every push to `main`). Each pull request from
-this repository also gets a preview at
-`https://mohdibntarek.github.io/Jabr/preview/PR<n>/`, linked from a PR comment
-and removed when the PR closes. To render them locally,
-run `julia --startup-file=no scripts/build_docs.jl` and open
-`docs/site/index.html`.
-
-## License
-
-MIT — see [`LICENSE`](LICENSE). Copyright © 2026 Mohamed Tarek.
+- **No external dependencies:** `Project.toml` has no runtime dependencies.
+  `LinearAlgebra` is a weak dependency that activates the integration
+  extension. Zig uses only `std`; the benchmark and docs scripts use only
+  Julia `Base` and the standard library.
+- **Vibe coded:** all implementations were written from scratch using only
+  permissively licensed sources and academic literature; no copyleft or
+  non-permissively licensed software was consulted or copied.
+- **About the name:** *Jabr* comes from *al-jabr* (الجبر, "restoration" or
+  "reunion of broken parts"), from the title of Muḥammad ibn Mūsā
+  al-Khwārizmī's 9th-century treatise *al-Kitāb al-Mukhtaṣar fī Ḥisāb al-Jabr
+  wa-l-Muqābala*. Through the book's Latin translations the word became
+  **algebra**.
+- **License:** MIT — see [`LICENSE`](LICENSE). Copyright © 2026 Mohamed Tarek.
