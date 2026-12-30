@@ -4,7 +4,7 @@
 # `highlight_code_blocks(html)` rewrites every
 # `<pre><code class="language-L">…</code></pre>` emitted by the Markdown stdlib
 # for a supported language L (julia, zig, go, rust, cpp, python, r, csharp, java,
-# swift, fortran, sh/bash/shell, toml) into tokens wrapped in `<span class="hl-…">`. Other
+# swift, fortran, fsharp, mojo, sh/bash/shell, toml) into tokens wrapped in `<span class="hl-…">`. Other
 # blocks are left untouched.
 
 const _JULIA_KEYWORDS = Set(split("""
@@ -112,6 +112,14 @@ const _FORTRAN_KEYWORDS = Set(split("""
     parameter pause pointer precision print private procedure program public
     pure read real recursive result return save select sequence stop
     subroutine target then type use value volatile where while write"""))
+
+const _FSHARP_KEYWORDS = Set(split("""
+    abstract and as assert base begin class default delegate do done downcast
+    downto elif else end exception extern false finally fixed for fun function
+    global if in inherit inline interface internal lazy let match member module
+    mutable namespace new not null of open or override private public rec
+    return select static struct then to true try type upcast use val void when
+    while with yield"""))
 
 const _SH_KEYWORDS = Set(split("""
     case do done elif else esac export fi for function if in then until while"""))
@@ -228,6 +236,15 @@ const _RULES = Dict{String,Vector{Tuple{Union{Nothing,String},Regex}}}(
         ("number", r"\b\d[\d_]*(?:\.\d+)?(?:_[A-Za-z0-9_]+)?(?:[eEdD][+-]?\d+)?\b"),
         ("ident", r"[A-Za-z_][A-Za-z0-9_]*"),
     ],
+    "fsharp" => [
+        ("comment", r"//[^\n]*"),
+        ("comment", r"\(\*[\s\S]*?\*\)"),
+        ("string", r"\"\"\"[\s\S]*?\"\"\""),
+        ("string", r"\"(?:\\.|[^\"\\])*\""),
+        ("string", r"'(?:\\.|[^'\\])'"),
+        ("number", r"\b(?:0x[0-9a-fA-F_]+|\d[\d_]*(?:\.\d+)?(?:[eE][+-]?\d+)?[yUL]?)\b"),
+        ("ident", r"[A-Za-z_][A-Za-z0-9_']*"),
+    ],
     "sh" => [
         ("comment", r"(?<![^\s])#[^\n]*"),
         ("string", r"\"(?:\\.|[^\"\\])*\""),
@@ -259,6 +276,8 @@ _RULES["rs"] = _RULES["rust"]
 _RULES["c++"] = _RULES["cpp"]
 _RULES["cs"] = _RULES["csharp"]
 _RULES["f90"] = _RULES["fortran"]
+_RULES["fs"] = _RULES["fsharp"]
+_RULES["mojo"] = _RULES["python"]
 
 function _escape(s::AbstractString)
     return replace(s, "&" => "&amp;", "<" => "&lt;", ">" => "&gt;", "\"" => "&quot;")
@@ -328,6 +347,14 @@ function _ident_class(lang, word, rest)
         startswith(rest, "(") && return "fn"
     elseif lang in ("fortran", "f90")
         word in _FORTRAN_KEYWORDS && return "keyword"
+        startswith(rest, "(") && return "fn"
+    elseif lang in ("fsharp", "fs")
+        word in _FSHARP_KEYWORDS && return "keyword"
+        _typelike(word) && return "type"
+        startswith(rest, "(") && return "fn"
+    elseif lang == "mojo"
+        word in _PYTHON_KEYWORDS && return "keyword"
+        _typelike(word) && return "type"
         startswith(rest, "(") && return "fn"
     elseif lang in ("sh", "bash", "shell", "console")
         word in _SH_KEYWORDS && return "keyword"

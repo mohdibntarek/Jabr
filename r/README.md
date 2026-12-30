@@ -38,9 +38,10 @@ pak::local_install("r")
 
 Building from source needs **Zig 0.17+** (Rtools provides the C compiler on
 Windows). `configure` runs `zig build lib -Dtypes=...` for the native target,
-so any architecture Zig supports works. The default scalar types are
-`f64,c64` (the types corresponding to R double/complex); set `JABR_R_TYPES` or
-`JABR_TYPES` to request more (for example `all`). `JABR_ZIG` selects a specific
+so any architecture Zig supports works. All scalar types are compiled by
+default (`-Dtypes=all`), including the types corresponding to R double and
+complex (`f64` and `c64`); set `JABR_R_TYPES` or `JABR_TYPES` to restrict the
+build. `JABR_ZIG` selects a specific
 `zig` binary, `JABR_LIB` points to a prebuilt static `libjabr.a`, and
 `JABR_REBUILD=1` forces a rebuild. A fresh `native/zig-out/lib/libjabr.a` with
 a matching `.jabr-types` marker is reused when present.

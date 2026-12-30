@@ -34,6 +34,8 @@ const LANGS = (
     :java,
     :swift,
     :fortran,
+    :fsharp,
+    :mojo,
 )
 const LANG_NAMES = Dict(
     :julia => "Julia",
@@ -48,6 +50,8 @@ const LANG_NAMES = Dict(
     :java => "Java",
     :swift => "Swift",
     :fortran => "Fortran",
+    :fsharp => "F#",
+    :mojo => "Mojo",
 )
 
 # Language-independent pages. `old` is the pre-split top-level URL, kept as a
@@ -618,6 +622,90 @@ const GUIDE_PAGES = [
         lang=:fortran,
         section=:example,
     ),
+    (
+        slug="fsharp/index",
+        label="Quick start",
+        source="docs/fsharp/index.md",
+        lang=:fsharp,
+        section=:start,
+    ),
+    (
+        slug="fsharp/matrices",
+        label="Matrices and vectors",
+        source="docs/fsharp/matrices.md",
+        lang=:fsharp,
+        section=:core,
+    ),
+    (
+        slug="fsharp/operations",
+        label="Operations and BLAS",
+        source="docs/fsharp/operations.md",
+        lang=:fsharp,
+        section=:core,
+    ),
+    (
+        slug="fsharp/factorizations",
+        label="Dense factorizations",
+        source="docs/fsharp/factorizations.md",
+        lang=:fsharp,
+        section=:core,
+    ),
+    (
+        slug="fsharp/numpy",
+        label="NumPy-style API",
+        source="docs/fsharp/numpy.md",
+        lang=:fsharp,
+        section=:reference,
+    ),
+    (
+        slug="fsharp/examples",
+        label="Full example",
+        source="docs/fsharp/examples.md",
+        lang=:fsharp,
+        section=:example,
+    ),
+    (
+        slug="mojo/index",
+        label="Quick start",
+        source="docs/mojo/index.md",
+        lang=:mojo,
+        section=:start,
+    ),
+    (
+        slug="mojo/matrices",
+        label="Matrices and vectors",
+        source="docs/mojo/matrices.md",
+        lang=:mojo,
+        section=:core,
+    ),
+    (
+        slug="mojo/operations",
+        label="Operations and BLAS",
+        source="docs/mojo/operations.md",
+        lang=:mojo,
+        section=:core,
+    ),
+    (
+        slug="mojo/factorizations",
+        label="Dense factorizations",
+        source="docs/mojo/factorizations.md",
+        lang=:mojo,
+        section=:core,
+    ),
+    (
+        slug="mojo/numpy",
+        label="NumPy-style API",
+        source="docs/mojo/numpy.md",
+        lang=:mojo,
+        section=:reference,
+    ),
+    (
+        slug="mojo/examples",
+        label="Full example",
+        source="docs/mojo/examples.md",
+        lang=:mojo,
+        section=:example,
+    ),
 ]
 
 # The Go, Rust and C++ guides used to be shared project pages rendered inside
@@ -642,6 +730,8 @@ const LEGACY_REDIRECTS = [
     ("java", "java/index"),
     ("swift", "swift/index"),
     ("fortran", "fortran/index"),
+    ("fsharp", "fsharp/index"),
+    ("mojo", "mojo/index"),
 ]
 
 # Every rendered page: each shared page once per language, then the guides.
@@ -778,9 +868,9 @@ a:hover { text-decoration-color:var(--accent); }
   text-decoration-color:color-mix(in srgb, var(--mast-ink) 45%, transparent); }
 .repo:hover { color:#fff; text-decoration-color:#fff; }
 .repo svg { width:.95em; height:.95em; fill:currentColor; vertical-align:-.1em; margin-right:.3em; }
-/* Two rows of six tabs, so all twelve language choices stay balanced. */
-.tabs { display:grid; grid-template-columns:repeat(6, minmax(0, 1fr)); gap:.4rem .35rem;
-  width:min(100%, 54rem); justify-content:center; }
+/* Two rows of seven tabs, so all fourteen language choices stay balanced. */
+.tabs { display:grid; grid-template-columns:repeat(7, minmax(0, 1fr)); gap:.4rem .35rem;
+  width:min(100%, 63rem); justify-content:center; }
 .tabs a { padding:.55rem .9rem .5rem; border-radius:.625rem; text-align:center;
   text-decoration:none; font-weight:600; font-size:.92rem; color:var(--mast-dim);
   background:#24272d; }
@@ -805,6 +895,8 @@ a:hover { text-decoration-color:var(--accent); }
 .tab-java { --tab:#ed8b00; }
 .tab-swift { --tab:#f05138; }
 .tab-fortran { --tab:#734f96; }
+.tab-fsharp { --tab:#378bba; }
+.tab-mojo { --tab:#ff4c1f; }
 
 /* Per-language theme: Julia purple, Zig orange, Python blue, TypeScript blue,
    R blue, Go cyan, Rust salmon and C++ blue. Only accents change (links,
@@ -819,6 +911,8 @@ body.lang-csharp { --accent:#9b8cff; --accent-2:#151228; --rain:#512bd4; --rain-
 body.lang-java { --accent:#f0a34b; --accent-2:#251a0c; --rain:#ed8b00; --rain-head:#ffe8c7; }
 body.lang-swift { --accent:#ff7a66; --accent-2:#261310; --rain:#f05138; --rain-head:#ffd9d1; }
 body.lang-fortran { --accent:#b18ad6; --accent-2:#1b1424; --rain:#734f96; --rain-head:#eadcf7; }
+body.lang-fsharp { --accent:#6fb7e8; --accent-2:#101b28; --rain:#378bba; --rain-head:#d9efff; }
+body.lang-mojo { --accent:#ff7a52; --accent-2:#26120c; --rain:#ff4c1f; --rain-head:#ffe0d5; }
 body.lang-go { --accent:#4cc9f0; --accent-2:#0e2027; --rain:#00add8; --rain-head:#d7f4ff; }
 body.lang-rust { --accent:#e6a17d; --accent-2:#261813; --rain:#dea584; --rain-head:#fff0e8; }
 body.lang-cpp { --accent:#6aa9e0; --accent-2:#101c2c; --rain:#00599c; --rain-head:#dbeafe; }

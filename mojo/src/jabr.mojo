@@ -1,0 +1,1272 @@
+"""Mojo bindings to Jabr's native Zig matrix algebra library (libjabr).
+
+The high-level API uses double precision (Float64 / f64). Both a Julia
+LinearAlgebra-style workspace/factor API and a NumPy-style module
+(`jabr_numpy`) are provided. Full C ABI access for all scalar types is
+available through `native/include/jabr.h`.
+"""
+
+from std.ffi import (
+    c_double,
+    c_int,
+    c_size_t,
+    external_call,
+)
+from std.memory import MutOpaquePointer
+
+
+@fieldwise_init
+struct JabrMatrixDesc:
+    """C ABI jabr_matrix descriptor (column- or row-major)."""
+
+    var data: MutOpaquePointer[MutUnsafeUntrackedOrigin]
+    var rows: UInt
+    var cols: UInt
+    var ld: UInt
+    var layout: c_int
+
+
+@fieldwise_init
+struct JabrVectorDesc:
+    """C ABI jabr_vector descriptor."""
+
+    var data: MutOpaquePointer[MutUnsafeUntrackedOrigin]
+    var len: UInt
+    var inc: Int
+
+
+def _check(op: String, status: c_int, info: Int = 0) raises:
+    if status != 0:
+        raise Error("jabr.", op, ": status ", status, " (info ", info, ")")
+
+
+def _ptr_of(data: List[Float64]) -> MutOpaquePointer[MutUnsafeUntrackedOrigin]:
+    return MutOpaquePointer[MutUnsafeUntrackedOrigin](
+        unsafe_from_address=Int(data.unsafe_ptr())
+    )
+
+
+def _mat_desc(
+    data: List[Float64], rows: Int, cols: Int, layout: c_int = c_int(0)
+) -> JabrMatrixDesc:
+    var ld = cols if layout == c_int(0) else rows
+    return JabrMatrixDesc(
+        data=_ptr_of(data),
+        rows=UInt(rows),
+        cols=UInt(cols),
+        ld=UInt(ld),
+        layout=layout,
+    )
+
+
+def _vec_desc(data: List[Float64]) -> JabrVectorDesc:
+    return JabrVectorDesc(data=_ptr_of(data), len=UInt(len(data)), inc=1)
+
+
+def _zeros(count: Int) -> List[Float64]:
+    var out = List[Float64]()
+    for _ in range(count):
+        out.append(0.0)
+    return out^
+
+
+def _copy_list(values: List[Float64]) -> List[Float64]:
+    var out = List[Float64]()
+    for v in values:
+        out.append(v)
+    return out^
+
+
+struct Matrix:
+    """Dense row-major double-precision matrix."""
+
+    var rows: Int
+    var cols: Int
+    var data: List[Float64]
+
+    def __init__(out self, rows: Int, cols: Int):
+        self.rows = rows
+        self.cols = cols
+        self.data = _zeros(rows * cols)
+
+    def __init__(out self, rows: Int, cols: Int, values: List[Float64]):
+        self.rows = rows
+        self.cols = cols
+        self.data = _copy_list(values)
+
+    def __getitem__(self, i: Int, j: Int) -> Float64:
+        return self.data[i * self.cols + j]
+
+    def __setitem__(mut self, i: Int, j: Int, value: Float64):
+        self.data[i * self.cols + j] = value
+
+    def get(self, i: Int, j: Int) -> Float64:
+        return self.data[i * self.cols + j]
+
+    def set(mut self, i: Int, j: Int, value: Float64):
+        self.data[i * self.cols + j] = value
+
+    def flat(self, i: Int) -> Float64:
+        return self.data[i]
+
+    def size(self) -> Int:
+        return self.rows * self.cols
+
+    def copy(self) -> Matrix:
+        return Matrix(self.rows, self.cols, self.data)
+
+    def transpose(self) -> Matrix:
+        var out = Matrix(self.cols, self.rows)
+        for i in range(self.rows):
+            for j in range(self.cols):
+                out[j, i] = self[i, j]
+        return out^
+
+    def adjoint(self) -> Matrix:
+        return self.transpose()
+
+    def conjugate(self) -> Matrix:
+        return self.copy()
+
+    def norm(self) raises -> Float64:
+        var ws = Workspace(1)
+        return ws.nrm2(self.data)
+
+    def trace(self) raises -> Float64:
+        if self.rows != self.cols:
+            raise Error("Trace: matrix must be square")
+        var s = 0.0
+        for i in range(self.rows):
+            s += self[i, i]
+        return s
+
+
+def zeros(rows: Int, cols: Int) raises -> Matrix:
+    return Matrix(rows, cols)
+
+
+def ones(rows: Int, cols: Int) raises -> Matrix:
+    if rows < 0 or cols < 0:
+        raise Error("ones: negative dimensions")
+    var data = List[Float64]()
+    for _ in range(rows * cols):
+        data.append(1.0)
+    return Matrix(rows, cols, data)
+
+
+def eye(n: Int) raises -> Matrix:
+    var out = Matrix(n, n)
+    for i in range(n):
+        out[i, i] = 1.0
+    return out^
+
+
+def array(rows: List[List[Float64]]) raises -> Matrix:
+    var nrows = len(rows)
+    if nrows == 0:
+        return Matrix(0, 0)
+    var ncols = len(rows[0])
+    var data = List[Float64]()
+    for row in rows:
+        if len(row) != ncols:
+            raise Error("array: ragged matrix")
+        for v in row:
+            data.append(v)
+    return Matrix(nrows, ncols, data)
+
+
+def from_flat(values: List[Float64], rows: Int, cols: Int) raises -> Matrix:
+    return Matrix(rows, cols, values)
+
+
+comptime WSHandle = Optional[MutOpaquePointer[MutUnsafeUntrackedOrigin]]
+
+
+struct Workspace:
+    """A libjabr workspace for double-precision matrices."""
+
+    var handle: WSHandle
+
+    def __init__(out self, max_threads: Int = 1) raises:
+        var threads = max_threads
+        if threads < 1:
+            threads = 1
+        self.handle = None
+        var status = external_call["jabr_f64_workspace_create", c_int](
+            c_size_t(threads), Pointer(to=self.handle)
+        )
+        _check("NewWorkspace", status)
+
+    def __deinit__(deinit self):
+        if self.handle:
+            external_call["jabr_f64_workspace_destroy", NoneType](
+                self.handle.value()
+            )
+
+    def max_threads(self) raises -> Int:
+        return Int(
+            external_call["jabr_f64_workspace_max_threads", c_size_t](
+                self.handle.value()
+            )
+        )
+
+    def gemm(
+        self,
+        a: Matrix,
+        b: Matrix,
+        alpha: Float64 = 1.0,
+        beta: Float64 = 0.0,
+        op_a: Int = 0,
+        op_b: Int = 0,
+        threads: Int = 1,
+    ) raises -> Matrix:
+        var m = a.rows if op_a == 0 else a.cols
+        var k = a.cols if op_a == 0 else a.rows
+        var k2 = b.rows if op_b == 0 else b.cols
+        var n = b.cols if op_b == 0 else b.rows
+        if k != k2:
+            raise Error("gemm: inner dimensions do not match")
+        var c = Matrix(m, n)
+        var cd = _mat_desc(c.data, m, n)
+        var ad = _mat_desc(a.data, a.rows, a.cols)
+        var bd = _mat_desc(b.data, b.rows, b.cols)
+        var al = c_double(alpha)
+        var be = c_double(beta)
+        var status = external_call["jabr_f64_gemm", c_int](
+            self.handle.value(),
+            Pointer(to=cd),
+            Pointer(to=ad),
+            c_int(op_a),
+            Pointer(to=bd),
+            c_int(op_b),
+            Pointer(to=al),
+            Pointer(to=be),
+            c_size_t(threads),
+        )
+        _ = len(a.data)
+        _ = len(b.data)
+        _check("gemm", status)
+        return c^
+
+    def mul(self, a: Matrix, b: Matrix) raises -> Matrix:
+        return self.gemm(a, b)
+
+    def dot(self, x: List[Float64], y: List[Float64]) raises -> Float64:
+        if len(x) != len(y):
+            raise Error("dot: vector lengths do not match")
+        var xd = _vec_desc(x)
+        var yd = _vec_desc(y)
+        var out = c_double(0.0)
+        var status = external_call["jabr_f64_dotu", c_int](
+            Pointer(to=xd), Pointer(to=yd), Pointer(to=out)
+        )
+        _ = len(x)
+        _ = len(y)
+        _check("dot", status)
+        return Float64(out)
+
+    def dotc(self, x: List[Float64], y: List[Float64]) raises -> Float64:
+        if len(x) != len(y):
+            raise Error("dotc: vector lengths do not match")
+        var xd = _vec_desc(x)
+        var yd = _vec_desc(y)
+        var out = c_double(0.0)
+        var status = external_call["jabr_f64_dotc", c_int](
+            Pointer(to=xd), Pointer(to=yd), Pointer(to=out)
+        )
+        _ = len(x)
+        _ = len(y)
+        _check("dotc", status)
+        return Float64(out)
+
+    def nrm2(self, x: List[Float64]) raises -> Float64:
+        var xd = _vec_desc(x)
+        var out = c_double(0.0)
+        var status = external_call["jabr_f64_nrm2", c_int](
+            Pointer(to=xd), Pointer(to=out)
+        )
+        _ = len(x)
+        _check("nrm2", status)
+        return Float64(out)
+
+    def asum(self, x: List[Float64]) raises -> Float64:
+        var xd = _vec_desc(x)
+        var out = c_double(0.0)
+        var status = external_call["jabr_f64_asum", c_int](
+            Pointer(to=xd), Pointer(to=out)
+        )
+        _ = len(x)
+        _check("asum", status)
+        return Float64(out)
+
+    def iamax(self, x: List[Float64]) raises -> Int:
+        var xd = _vec_desc(x)
+        var out = c_size_t(0)
+        var status = external_call["jabr_f64_iamax", c_int](
+            Pointer(to=xd), Pointer(to=out)
+        )
+        _ = len(x)
+        _check("iamax", status)
+        return Int(out)
+
+    def scal(self, alpha: Float64, x: List[Float64]) raises -> List[Float64]:
+        var out = _copy_list(x)
+        var xd = _vec_desc(out)
+        var al = c_double(alpha)
+        var status = external_call["jabr_f64_scal", c_int](
+            Pointer(to=al), Pointer(to=xd)
+        )
+        _ = len(out)
+        _check("scal", status)
+        return out^
+
+    def axpy(self, alpha: Float64, x: List[Float64], y: List[Float64]) raises -> List[Float64]:
+        if len(x) != len(y):
+            raise Error("axpy: vector lengths do not match")
+        var out = _copy_list(y)
+        var xd = _vec_desc(x)
+        var yd = _vec_desc(out)
+        var al = c_double(alpha)
+        var status = external_call["jabr_f64_axpy", c_int](
+            Pointer(to=al), Pointer(to=xd), Pointer(to=yd)
+        )
+        _ = len(x)
+        _ = len(out)
+        _check("axpy", status)
+        return out^
+
+    def axpby(
+        self, alpha: Float64, x: List[Float64], beta: Float64, y: List[Float64]
+    ) raises -> List[Float64]:
+        if len(x) != len(y):
+            raise Error("axpby: vector lengths do not match")
+        var out = _copy_list(y)
+        var xd = _vec_desc(x)
+        var yd = _vec_desc(out)
+        var al = c_double(alpha)
+        var be = c_double(beta)
+        var status = external_call["jabr_f64_axpby", c_int](
+            Pointer(to=al), Pointer(to=xd), Pointer(to=be), Pointer(to=yd)
+        )
+        _ = len(x)
+        _ = len(out)
+        _check("axpby", status)
+        return out^
+
+    def rotg(self, a: Float64, b: Float64) raises -> Tuple[Float64, Float64, Float64]:
+        var aa = c_double(a)
+        var bb = c_double(b)
+        var c = c_double(0.0)
+        var s = c_double(0.0)
+        var status = external_call["jabr_f64_rotg", c_int](
+            Pointer(to=aa), Pointer(to=bb), Pointer(to=c), Pointer(to=s)
+        )
+        _check("rotg", status)
+        return (Float64(aa), Float64(c), Float64(s))
+
+    def gemv(
+        self,
+        a: Matrix,
+        x: List[Float64],
+        alpha: Float64 = 1.0,
+        beta: Float64 = 0.0,
+        op_a: Int = 0,
+    ) raises -> List[Float64]:
+        var m = a.rows if op_a == 0 else a.cols
+        var n = a.cols if op_a == 0 else a.rows
+        if len(x) != n:
+            raise Error("gemv: vector length does not match matrix")
+        var y = _zeros(m)
+        var ad = _mat_desc(a.data, a.rows, a.cols)
+        var xd = _vec_desc(x)
+        var yd = _vec_desc(y)
+        var al = c_double(alpha)
+        var be = c_double(beta)
+        var status = external_call["jabr_f64_gemv", c_int](
+            Pointer(to=ad),
+            c_int(op_a),
+            Pointer(to=xd),
+            Pointer(to=yd),
+            Pointer(to=al),
+            Pointer(to=be),
+        )
+        _ = len(a.data)
+        _ = len(x)
+        _ = len(y)
+        _check("gemv", status)
+        return y^
+
+    def trsm(
+        self,
+        a: Matrix,
+        x: Matrix,
+        alpha: Float64 = 1.0,
+        upper: Bool = True,
+        op_a: Int = 0,
+        unit: Bool = False,
+        side_left: Bool = True,
+        threads: Int = 1,
+    ) raises -> Matrix:
+        var out = x.copy()
+        var ad = _mat_desc(a.data, a.rows, a.cols)
+        var xd = _mat_desc(out.data, out.rows, out.cols)
+        var al = c_double(alpha)
+        var status = external_call["jabr_f64_trsm", c_int](
+            self.handle.value(),
+            Pointer(to=ad),
+            c_int(1 if upper else 0),
+            c_int(op_a),
+            c_int(1 if unit else 0),
+            Pointer(to=xd),
+            Pointer(to=al),
+            c_int(1 if side_left else 0),
+            c_size_t(threads),
+        )
+        _ = len(a.data)
+        _ = len(out.data)
+        _check("trsm", status)
+        return out^
+
+    def trmm(
+        self,
+        a: Matrix,
+        x: Matrix,
+        alpha: Float64 = 1.0,
+        upper: Bool = True,
+        op_a: Int = 0,
+        unit: Bool = False,
+        side_left: Bool = True,
+        threads: Int = 1,
+    ) raises -> Matrix:
+        var out = x.copy()
+        var ad = _mat_desc(a.data, a.rows, a.cols)
+        var xd = _mat_desc(out.data, out.rows, out.cols)
+        var al = c_double(alpha)
+        var status = external_call["jabr_f64_trmm", c_int](
+            self.handle.value(),
+            Pointer(to=ad),
+            c_int(1 if upper else 0),
+            c_int(op_a),
+            c_int(1 if unit else 0),
+            Pointer(to=xd),
+            Pointer(to=al),
+            c_int(1 if side_left else 0),
+            c_size_t(threads),
+        )
+        _ = len(a.data)
+        _ = len(out.data)
+        _check("trmm", status)
+        return out^
+
+    def cholesky(self, a: Matrix) raises -> CholeskyFactor:
+        if a.rows != a.cols:
+            raise Error("Cholesky: input must be square")
+        var n = a.rows
+        var raw = Matrix(n, n)
+        var ad = _mat_desc(a.data, n, n)
+        var rawd = JabrMatrixDesc(
+            data=_ptr_of(raw.data), rows=UInt(n), cols=UInt(n), ld=UInt(n), layout=c_int(1)
+        )
+        var info = c_size_t(0)
+        var status = external_call["jabr_f64_cholesky_factor", c_int](
+            self.handle.value(),
+            Pointer(to=ad),
+            Pointer(to=rawd),
+            c_int(1),
+            c_int(1),
+            c_int(1),
+            c_size_t(1),
+            Pointer(to=info),
+        )
+        _ = len(a.data)
+        _ = len(raw.data)
+        _check("Cholesky", status, Int(info))
+        return CholeskyFactor(_col_to_row(raw), n, Int(info))^
+
+    def lu(self, a: Matrix) raises -> LUFactor:
+        var m = a.rows
+        var n = a.cols
+        var k = m if m < n else n
+        var raw = Matrix(m, n)
+        var ad = _mat_desc(a.data, m, n)
+        var rawd = JabrMatrixDesc(
+            data=_ptr_of(raw.data), rows=UInt(m), cols=UInt(n), ld=UInt(m), layout=c_int(1)
+        )
+        var cpiv = List[UInt]()
+        for _ in range(k if k > 0 else 1):
+            cpiv.append(0)
+        var info = c_size_t(0)
+        var status = external_call["jabr_f64_lu_factor_0b", c_int](
+            self.handle.value(),
+            Pointer(to=ad),
+            Pointer(to=rawd),
+            cpiv.unsafe_ptr(),
+            c_int(1),
+            c_size_t(1),
+            Pointer(to=info),
+        )
+        _ = len(a.data)
+        _ = len(raw.data)
+        _ = len(cpiv)
+        _check("LU", status, Int(info))
+        var pivots = List[Int]()
+        var perm = List[Int]()
+        for i in range(m):
+            perm.append(i)
+        for i in range(k):
+            var q = Int(cpiv[i])
+            pivots.append(q)
+            if q >= 0 and q < m:
+                var tmp = perm[i]
+                perm[i] = perm[q]
+                perm[q] = tmp
+        return LUFactor(_col_to_row(raw), pivots^, perm^, m, n, Int(info))^
+
+    def qr(self, a: Matrix, pivot: Bool = False) raises -> QRFactor:
+        var m = a.rows
+        var n = a.cols
+        var k = m if m < n else n
+        var raw = Matrix(m, n)
+        var ad = _mat_desc(a.data, m, n)
+        var rawd = JabrMatrixDesc(
+            data=_ptr_of(raw.data), rows=UInt(m), cols=UInt(n), ld=UInt(m), layout=c_int(1)
+        )
+        var tau = _zeros(k if k > 0 else 1)
+        var cpiv = List[UInt]()
+        for _ in range(n if n > 0 else 1):
+            cpiv.append(0)
+        var info = c_size_t(0)
+        var status = external_call["jabr_f64_qr_factor_0b", c_int](
+            self.handle.value(),
+            Pointer(to=ad),
+            Pointer(to=rawd),
+            tau.unsafe_ptr(),
+            cpiv.unsafe_ptr(),
+            c_int(1 if pivot else 0),
+            c_size_t(1),
+            Pointer(to=info),
+        )
+        _ = len(a.data)
+        _ = len(raw.data)
+        _ = len(tau)
+        _ = len(cpiv)
+        _check("QR", status, Int(info))
+        var tau_vals = List[Float64]()
+        var piv_vals = List[Int]()
+        for i in range(k):
+            tau_vals.append(tau[i])
+        for i in range(n):
+            piv_vals.append(Int(cpiv[i]))
+        return QRFactor(_col_to_row(raw), tau_vals^, piv_vals^, m, n, pivot, Int(info))^
+
+    def ldlt(self, a: Matrix, unpivoted: Bool = False) raises -> LDLTFactor:
+        if a.rows != a.cols:
+            raise Error("LDLT: input must be square")
+        var n = a.rows
+        var lraw = Matrix(n, n)
+        var draw = Matrix(n, n)
+        var ad = _mat_desc(a.data, n, n)
+        var ld = JabrMatrixDesc(
+            data=_ptr_of(lraw.data), rows=UInt(n), cols=UInt(n), ld=UInt(n), layout=c_int(1)
+        )
+        var dd = JabrMatrixDesc(
+            data=_ptr_of(draw.data), rows=UInt(n), cols=UInt(n), ld=UInt(n), layout=c_int(1)
+        )
+        var cperm = List[UInt]()
+        var cblock = List[UInt8]()
+        for _ in range(n if n > 0 else 1):
+            cperm.append(0)
+            cblock.append(0)
+        var info = c_size_t(0)
+        var status: c_int
+        if unpivoted:
+            status = external_call["jabr_f64_ldlt_unpivoted_factor_0b", c_int](
+                self.handle.value(),
+                Pointer(to=ad),
+                Pointer(to=ld),
+                Pointer(to=dd),
+                cperm.unsafe_ptr(),
+                cblock.unsafe_ptr(),
+                c_int(1),
+                c_int(0),
+                c_int(1),
+                c_size_t(1),
+                Pointer(to=info),
+            )
+        else:
+            status = external_call["jabr_f64_ldlt_factor_0b", c_int](
+                self.handle.value(),
+                Pointer(to=ad),
+                Pointer(to=ld),
+                Pointer(to=dd),
+                cperm.unsafe_ptr(),
+                cblock.unsafe_ptr(),
+                c_int(1),
+                c_int(0),
+                c_int(1),
+                c_size_t(1),
+                Pointer(to=info),
+            )
+        _ = len(a.data)
+        _ = len(lraw.data)
+        _ = len(draw.data)
+        _ = len(cperm)
+        _ = len(cblock)
+        _check("LDLT", status, Int(info))
+        var perm = List[Int]()
+        var block2 = List[Bool]()
+        for i in range(n):
+            perm.append(Int(cperm[i]))
+            block2.append(cblock[i] != 0)
+        return LDLTFactor(
+            _col_to_row(lraw), _col_to_row(draw), perm^, block2^, n, Int(info)
+        )^
+
+    def lq(self, a: Matrix) raises -> LQFactor:
+        var qr_factor = self.qr(a.transpose(), False)
+        return LQFactor(qr_factor^, a.rows, a.cols)^
+
+    def solve(self, a: Matrix, b: Matrix) raises -> Matrix:
+        if a.rows != a.cols:
+            raise Error("Solve: matrix must be square")
+        var factor = self.lu(a)
+        return factor.solve_mat(b)^
+
+    def solve_vec(self, a: Matrix, b: List[Float64]) raises -> List[Float64]:
+        if a.rows != a.cols:
+            raise Error("Solve: matrix must be square")
+        var factor = self.lu(a)
+        return factor.solve_vec(b)^
+
+    def inv(self, a: Matrix) raises -> Matrix:
+        if a.rows != a.cols:
+            raise Error("Inv: matrix must be square")
+        var factor = self.lu(a)
+        return factor.solve_mat(eye(a.rows))^
+
+    def det(self, a: Matrix) raises -> Float64:
+        if a.rows != a.cols:
+            raise Error("Det: matrix must be square")
+        var factor = self.lu(a)
+        return factor.det()
+
+    def solve_triangular(
+        self, a: Matrix, b: Matrix, lower: Bool = False
+    ) raises -> Matrix:
+        return self.trsm(a, b, 1.0, not lower, 0, False, True, 1)^
+
+    def solve_triangular_vec(
+        self, a: Matrix, b: List[Float64], lower: Bool = False
+    ) raises -> List[Float64]:
+        if a.rows != a.cols or len(b) != a.rows:
+            raise Error("solve_triangular: dimension mismatch")
+        var bm = Matrix(a.rows, 1, b)
+        var xm = self.trsm(a, bm, 1.0, not lower, 0, False, True, 1)
+        var out = _zeros(a.rows)
+        for i in range(a.rows):
+            out[i] = xm[i, 0]
+        return out^
+
+
+def _col_to_row(raw: Matrix) -> Matrix:
+    """Convert column-major C factor output stored in a flat Matrix buffer."""
+    var nrows = raw.rows
+    var ncols = raw.cols
+    var out = Matrix(nrows, ncols)
+    for j in range(ncols):
+        for i in range(nrows):
+            out[i, j] = raw.data[j * nrows + i]
+    return out^
+
+
+def _apply_reflector(
+    mut y: Matrix, idx: Int, data: Matrix, tau: List[Float64]
+):
+    var t = tau[idx]
+    if t == 0.0:
+        return
+    var nr = y.rows - idx
+    if nr <= 0:
+        return
+    var v = _zeros(nr)
+    v[0] = 1.0
+    for i in range(1, nr):
+        v[i] = data[idx + i, idx]
+    var w = _zeros(y.cols)
+    for j in range(y.cols):
+        var s = 0.0
+        for i in range(nr):
+            s += v[i] * y[idx + i, j]
+        w[j] = t * s
+    for i in range(nr):
+        for j in range(y.cols):
+            y[idx + i, j] = y[idx + i, j] - v[i] * w[j]
+
+
+struct CholeskyFactor:
+    """Cholesky factorization A = L*L^T."""
+
+    var data: Matrix
+    var n: Int
+    var info: Int
+
+    def __init__(out self, var data: Matrix, n: Int, info: Int):
+        self.data = data^
+        self.n = n
+        self.info = info
+
+    def success(self) -> Bool:
+        return self.info == 0
+
+    def factors(self) -> Matrix:
+        return self.data.copy()
+
+    def l(self) raises -> Matrix:
+        var out = Matrix(self.n, self.n)
+        for i in range(self.n):
+            for j in range(i + 1):
+                out[i, j] = self.data[i, j]
+        return out^
+
+    def u(self) raises -> Matrix:
+        return self.l()^.transpose()
+
+    def solve_mat(self, b: Matrix) raises -> Matrix:
+        if b.rows != self.n:
+            raise Error("Cholesky.solve: wrong RHS rows")
+        var ws = Workspace(1)
+        var y = ws.trsm(self.data, b, 1.0, False, 0, False, True, 1)
+        return ws.trsm(self.data, y, 1.0, False, 1, False, True, 1)^
+
+    def solve_vec(self, b: List[Float64]) raises -> List[Float64]:
+        if len(b) != self.n:
+            raise Error("Cholesky.solve: wrong RHS length")
+        var bm = Matrix(self.n, 1, b)
+        var xm = self.solve_mat(bm)
+        var out = _zeros(self.n)
+        for i in range(self.n):
+            out[i] = xm[i, 0]
+        return out^
+
+    def reconstruct(self) raises -> Matrix:
+        var lmat = self.l()
+        var ws = Workspace(1)
+        return ws.gemm(lmat, lmat.transpose())^
+
+    def det(self) -> Float64:
+        var d = 1.0
+        for i in range(self.n):
+            d *= self.data[i, i]
+        return d * d
+
+
+struct LUFactor:
+    """LU factorization with partial pivoting: A[p,:] = L*U."""
+
+    var data: Matrix
+    var pivots: List[Int]
+    var permutation: List[Int]
+    var m: Int
+    var n: Int
+    var info: Int
+
+    def __init__(
+        out self,
+        var data: Matrix,
+        var pivots: List[Int],
+        var permutation: List[Int],
+        m: Int,
+        n: Int,
+        info: Int,
+    ):
+        self.data = data^
+        self.pivots = pivots^
+        self.permutation = permutation^
+        self.m = m
+        self.n = n
+        self.info = info
+
+    def success(self) -> Bool:
+        return self.info == 0
+
+    def factors(self) -> Matrix:
+        return self.data.copy()
+
+    def p(self) -> List[Int]:
+        return _copy_ints(self.permutation)
+
+    def ipiv(self) -> List[Int]:
+        return _copy_ints(self.pivots)
+
+    def l(self) raises -> Matrix:
+        var k = self.m if self.m < self.n else self.n
+        var out = Matrix(self.m, k)
+        for i in range(self.m):
+            for j in range(k):
+                if i == j:
+                    out[i, j] = 1.0
+                elif i > j:
+                    out[i, j] = self.data[i, j]
+        return out^
+
+    def u(self) raises -> Matrix:
+        var k = self.m if self.m < self.n else self.n
+        var out = Matrix(k, self.n)
+        for i in range(k):
+            for j in range(i, self.n):
+                out[i, j] = self.data[i, j]
+        return out^
+
+    def solve_mat(self, b: Matrix) raises -> Matrix:
+        if self.m != self.n:
+            raise Error("LU.solve: factor must be square")
+        if b.rows != self.n:
+            raise Error("LU.solve: wrong RHS rows")
+        var work = b.copy()
+        for i in range(self.n):
+            var q = self.pivots[i]
+            if q != i:
+                for j in range(work.cols):
+                    var tmp = work[i, j]
+                    work[i, j] = work[q, j]
+                    work[q, j] = tmp
+        var ws = Workspace(1)
+        var y = ws.trsm(self.data, work, 1.0, False, 0, True, True, 1)
+        return ws.trsm(self.data, y, 1.0, True, 0, False, True, 1)^
+
+    def solve_vec(self, b: List[Float64]) raises -> List[Float64]:
+        if self.m != self.n or len(b) != self.n:
+            raise Error("LU.solve: dimension mismatch")
+        var bm = Matrix(self.n, 1, b)
+        var xm = self.solve_mat(bm)
+        var out = _zeros(self.n)
+        for i in range(self.n):
+            out[i] = xm[i, 0]
+        return out^
+
+    def reconstruct(self) raises -> Matrix:
+        var ws = Workspace(1)
+        var lu = ws.gemm(self.l(), self.u())
+        var out = Matrix(self.m, self.n)
+        for i in range(self.m):
+            for j in range(self.n):
+                out[self.permutation[i], j] = lu[i, j]
+        return out^
+
+    def det(self) raises -> Float64:
+        if self.m != self.n:
+            raise Error("LU.det: factor must be square")
+        var d = 1.0
+        for i in range(self.n):
+            d *= self.data[i, i]
+        var parity = 0
+        for i in range(self.m):
+            for j in range(i + 1, self.m):
+                if self.permutation[i] > self.permutation[j]:
+                    parity = 1 - parity
+        return -d if parity != 0 else d
+
+
+def _copy_ints(values: List[Int]) -> List[Int]:
+    var out = List[Int]()
+    for v in values:
+        out.append(v)
+    return out^
+
+
+struct QRFactor:
+    """Householder QR factorization A[:,p] = Q*R."""
+
+    var data: Matrix
+    var tau_values: List[Float64]
+    var pivots: List[Int]
+    var m: Int
+    var n: Int
+    var pivoted: Bool
+    var info: Int
+
+    def __init__(
+        out self,
+        var data: Matrix,
+        var tau_values: List[Float64],
+        var pivots: List[Int],
+        m: Int,
+        n: Int,
+        pivoted: Bool,
+        info: Int,
+    ):
+        self.data = data^
+        self.tau_values = tau_values^
+        self.pivots = pivots^
+        self.m = m
+        self.n = n
+        self.pivoted = pivoted
+        self.info = info
+
+    def success(self) -> Bool:
+        return self.info == 0
+
+    def factors(self) -> Matrix:
+        return self.data.copy()
+
+    def tau(self) -> List[Float64]:
+        return _copy_list(self.tau_values)
+
+    def p(self) -> List[Int]:
+        return _copy_ints(self.pivots)
+
+    def r(self) raises -> Matrix:
+        var k = self.m if self.m < self.n else self.n
+        var out = Matrix(k, self.n)
+        for i in range(k):
+            for j in range(i, self.n):
+                out[i, j] = self.data[i, j]
+        return out^
+
+    def _q_cols(self, cols: Int) raises -> Matrix:
+        var q = Matrix(self.m, cols)
+        var both = cols if cols < self.m else self.m
+        for i in range(both):
+            q[i, i] = 1.0
+        var k = self.m if self.m < self.n else self.n
+        for idx in range(k - 1, -1, -1):
+            _apply_reflector(q, idx, self.data, self.tau_values)
+        return q^
+
+    def q(self) raises -> Matrix:
+        var k = self.m if self.m < self.n else self.n
+        return self._q_cols(k)^
+
+    def q_full(self) raises -> Matrix:
+        return self._q_cols(self.m)^
+
+    def solve_mat(self, b: Matrix) raises -> Matrix:
+        if self.m < self.n:
+            raise Error("QR.solve: requires rows >= cols")
+        if b.rows != self.m:
+            raise Error("QR.solve: wrong RHS rows")
+        var work = b.copy()
+        for idx in range(self.n):
+            _apply_reflector(work, idx, self.data, self.tau_values)
+        var top = Matrix(self.n, work.cols)
+        for i in range(self.n):
+            for j in range(work.cols):
+                top[i, j] = work[i, j]
+        var rmat = Matrix(self.n, self.n)
+        for i in range(self.n):
+            for j in range(self.n):
+                rmat[i, j] = self.data[i, j]
+        var ws = Workspace(1)
+        var solved = ws.trsm(rmat, top, 1.0, True, 0, False, True, 1)
+        if self.pivoted:
+            var tmp = Matrix(self.n, work.cols)
+            for i in range(self.n):
+                var p = self.pivots[i]
+                for j in range(work.cols):
+                    tmp[p, j] = solved[i, j]
+            return tmp^
+        return solved^
+
+    def solve_vec(self, b: List[Float64]) raises -> List[Float64]:
+        if len(b) != self.m:
+            raise Error("QR.solve: wrong RHS length")
+        var bm = Matrix(self.m, 1, b)
+        var xm = self.solve_mat(bm)
+        var out = _zeros(self.n)
+        for i in range(self.n):
+            out[i] = xm[i, 0]
+        return out^
+
+    def reconstruct(self) raises -> Matrix:
+        var k = self.m if self.m < self.n else self.n
+        var q = self._q_cols(k)
+        var ws = Workspace(1)
+        var a = ws.gemm(q, self.r())
+        if not self.pivoted:
+            return a^
+        var out = Matrix(self.m, self.n)
+        for i in range(self.m):
+            for j in range(self.n):
+                out[i, self.pivots[j]] = a[i, j]
+        return out^
+
+    def det(self) raises -> Float64:
+        if self.m != self.n:
+            raise Error("QR.det: factor must be square")
+        var d = 1.0
+        var neg = False
+        for i in range(self.n):
+            d *= self.data[i, i]
+            if self.tau_values[i] != 0.0:
+                neg = not neg
+        if self.pivoted:
+            var parity = 0
+            for i in range(self.n):
+                for j in range(i + 1, self.n):
+                    if self.pivots[i] > self.pivots[j]:
+                        parity = 1 - parity
+            if parity != 0:
+                neg = not neg
+        return -d if neg else d
+
+
+struct LDLTFactor:
+    """Symmetric LDL^T factorization with optional Bunch-Kaufman pivoting."""
+
+    var lraw: Matrix
+    var d: Matrix
+    var permutation: List[Int]
+    var block_flags: List[Bool]
+    var n: Int
+    var info: Int
+
+    def __init__(
+        out self,
+        var lraw: Matrix,
+        var d: Matrix,
+        var permutation: List[Int],
+        var block_flags: List[Bool],
+        n: Int,
+        info: Int,
+    ):
+        self.lraw = lraw^
+        self.d = d^
+        self.permutation = permutation^
+        self.block_flags = block_flags^
+        self.n = n
+        self.info = info
+
+    def success(self) -> Bool:
+        return self.info == 0
+
+    def d_matrix(self) -> Matrix:
+        return self.d.copy()
+
+    def p(self) -> List[Int]:
+        return _copy_ints(self.permutation)
+
+    def block2(self) -> List[Bool]:
+        var out = List[Bool]()
+        for v in self.block_flags:
+            out.append(v)
+        return out^
+
+    def l(self) raises -> Matrix:
+        var out = Matrix(self.n, self.n)
+        for i in range(self.n):
+            out[i, i] = 1.0
+            for j in range(i):
+                out[i, j] = self.lraw[i, j]
+        return out^
+
+    def _is_permuted(self) -> Bool:
+        for i in range(self.n):
+            if self.permutation[i] != i:
+                return True
+        return False
+
+    def _solve_d(self, mut work: Matrix) raises:
+        var k = 0
+        while k < self.n:
+            if self.block_flags[k]:
+                var a = self.d[k, k]
+                var c = self.d[k + 1, k + 1]
+                var b = self.d[k + 1, k]
+                if b == 0.0:
+                    if a == 0.0 or c == 0.0:
+                        raise Error("LDLT.solve: singular 2x2 block")
+                    for j in range(work.cols):
+                        work[k, j] = work[k, j] / a
+                        work[k + 1, j] = work[k + 1, j] / c
+                else:
+                    var pp = a / b
+                    var qq = c / b
+                    var den = pp * qq - 1.0
+                    if den == 0.0:
+                        raise Error("LDLT.solve: singular 2x2 block")
+                    var t = 1.0 / den
+                    for j in range(work.cols):
+                        var y1 = work[k, j]
+                        var y2 = work[k + 1, j]
+                        work[k, j] = t * (qq * (y1 / b) - y2 / b)
+                        work[k + 1, j] = t * (pp * (y2 / b) - y1 / b)
+                k += 2
+            else:
+                var dv = self.d[k, k]
+                if dv == 0.0:
+                    raise Error("LDLT.solve: singular pivot")
+                for j in range(work.cols):
+                    work[k, j] = work[k, j] / dv
+                k += 1
+
+    def solve_mat(self, b: Matrix) raises -> Matrix:
+        if b.rows != self.n:
+            raise Error("LDLT.solve: wrong RHS rows")
+        var work = b.copy()
+        var permuted = self._is_permuted()
+        if permuted:
+            var pw = Matrix(self.n, work.cols)
+            for i in range(self.n):
+                for j in range(work.cols):
+                    pw[i, j] = work[self.permutation[i], j]
+            work = pw^
+        var ws = Workspace(1)
+        var y = ws.trsm(self.l(), work, 1.0, False, 0, True, True, 1)
+        self._solve_d(y)
+        var z = ws.trsm(self.l(), y, 1.0, False, 1, True, True, 1)
+        if permuted:
+            var out = Matrix(self.n, work.cols)
+            for i in range(self.n):
+                for j in range(work.cols):
+                    out[self.permutation[i], j] = z[i, j]
+            return out^
+        return z^
+
+    def solve_vec(self, b: List[Float64]) raises -> List[Float64]:
+        if len(b) != self.n:
+            raise Error("LDLT.solve: wrong RHS length")
+        var bm = Matrix(self.n, 1, b)
+        var xm = self.solve_mat(bm)
+        var out = _zeros(self.n)
+        for i in range(self.n):
+            out[i] = xm[i, 0]
+        return out^
+
+    def reconstruct(self) raises -> Matrix:
+        var lmat = self.l()
+        var ws = Workspace(1)
+        var ld = ws.gemm(lmat, self.d)
+        var a = ws.gemm(ld, lmat.transpose())
+        var out = Matrix(self.n, self.n)
+        for i in range(self.n):
+            for j in range(self.n):
+                out[self.permutation[i], self.permutation[j]] = a[i, j]
+        return out^
+
+    def det(self) -> Float64:
+        var res = 1.0
+        var k = 0
+        while k < self.n:
+            if self.block_flags[k]:
+                var a = self.d[k, k]
+                var c = self.d[k + 1, k + 1]
+                var b1 = self.d[k + 1, k]
+                var b2 = self.d[k, k + 1]
+                res *= a * c - b1 * b2
+                k += 2
+            else:
+                res *= self.d[k, k]
+                k += 1
+        return res
+
+
+struct LQFactor:
+    """LQ factorization A = L*Q, computed from the QR factorization of A^T."""
+
+    var qr: QRFactor
+    var m: Int
+    var n: Int
+
+    def __init__(out self, var qr: QRFactor, m: Int, n: Int):
+        self.qr = qr^
+        self.m = m
+        self.n = n
+
+    def success(self) -> Bool:
+        return self.qr.success()
+
+    def l(self) raises -> Matrix:
+        var k = self.m if self.m < self.n else self.n
+        var rmat = self.qr.r()
+        var out = Matrix(self.m, k)
+        for i in range(self.m):
+            for j in range(k):
+                if i >= j:
+                    out[i, j] = rmat[j, i]
+        return out^
+
+    def q(self) raises -> Matrix:
+        var k = self.m if self.m < self.n else self.n
+        var qt = self.qr.q_full()
+        var out = Matrix(k, self.n)
+        for i in range(k):
+            for j in range(self.n):
+                out[i, j] = qt[j, i]
+        return out^
+
+    def solve_mat(self, b: Matrix) raises -> Matrix:
+        if self.m > self.n:
+            raise Error("LQ.solve: requires rows <= cols")
+        if b.rows != self.m:
+            raise Error("LQ.solve: wrong RHS rows")
+        var k = self.m
+        var work = Matrix(self.n, b.cols)
+        for i in range(self.m):
+            for j in range(b.cols):
+                work[i, j] = b[i, j]
+        var rmat = self.qr.r()
+        var lmat = Matrix(k, k)
+        for i in range(k):
+            for j in range(i + 1):
+                lmat[i, j] = rmat[j, i]
+        var top = Matrix(k, b.cols)
+        for i in range(k):
+            for j in range(b.cols):
+                top[i, j] = work[i, j]
+        var ws = Workspace(1)
+        var solved = ws.trsm(lmat, top, 1.0, False, 0, False, True, 1)
+        for i in range(k):
+            for j in range(b.cols):
+                work[i, j] = solved[i, j]
+        for idx in range(k - 1, -1, -1):
+            _apply_reflector(work, idx, self.qr.data, self.qr.tau_values)
+        return work^
+
+    def solve_vec(self, b: List[Float64]) raises -> List[Float64]:
+        if len(b) != self.m:
+            raise Error("LQ.solve: wrong RHS length")
+        var bm = Matrix(self.m, 1, b)
+        var xm = self.solve_mat(bm)
+        var out = _zeros(self.n)
+        for i in range(self.n):
+            out[i] = xm[i, 0]
+        return out^
+
+    def reconstruct(self) raises -> Matrix:
+        var ws = Workspace(1)
+        return ws.gemm(self.l(), self.q())^
+
+    def det(self) raises -> Float64:
+        if self.m != self.n:
+            raise Error("LQ.det: factor must be square")
+        var lmat = self.l()
+        var d = 1.0
+        var neg = False
+        for i in range(self.n):
+            d *= lmat[i, i]
+            if self.qr.tau_values[i] != 0.0:
+                neg = not neg
+        return -d if neg else d
+
+
+def load() raises:
+    """Ensure libjabr is linked and its ABI version is compatible."""
+    var v = external_call["jabr_version", c_int]()
+    if v != 3:
+        raise Error("libjabr ABI version ", v, "; expected 3")
+
+
+def jabr_version() raises -> Int:
+    return Int(external_call["jabr_version", c_int]())
+
+
+def jabr_has_type(tag: StringLiteral) raises -> Bool:
+    return external_call["jabr_has_type", c_int](tag.as_c_string_span()) != 0
+
+
+def jabr_scalar_size(tag: StringLiteral) raises -> Int:
+    return Int(external_call["jabr_scalar_size", c_size_t](tag.as_c_string_span()))
+
+
+def jabr_scalar_align(tag: StringLiteral) raises -> Int:
+    return Int(external_call["jabr_scalar_align", c_size_t](tag.as_c_string_span()))

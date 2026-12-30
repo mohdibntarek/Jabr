@@ -104,7 +104,7 @@ examples and [BLAS calls](blas.md) for the explicit BLAS surface.
 ## Building the Zig library
 
 Installation runs the bundled `configure` script, which executes
-`zig build lib -Dtypes=f64,c64` with the Zig compiler found via `JABR_ZIG`,
+`zig build lib -Dtypes=all` (all scalar types) with the Zig compiler found via `JABR_ZIG`,
 `ZIG` or `PATH`. Like `Jabr.Zig` and the Python build hook, a fresh
 `native/zig-out/lib/libjabr.a` with a matching `.jabr-types` marker is reused
 when present; set `JABR_REBUILD=1` to force a rebuild. Zig's default target is

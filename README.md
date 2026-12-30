@@ -5,22 +5,11 @@
 
 ---
 
-[![Julia 1.12+](https://img.shields.io/badge/Julia-1.12%2B-9558B2?logo=julia&logoColor=white)](docs/julia/index.md)
-[![Zig 0.17+](https://img.shields.io/badge/Zig-0.17%2B-F7A41D?logo=zig&logoColor=white)](docs/zig/index.md)
-[![Python 3.9+](https://img.shields.io/badge/Python-3.9%2B-3776AB?logo=python&logoColor=white)](docs/python/index.md)
-[![TypeScript / JavaScript](https://img.shields.io/badge/TypeScript%20%2F%20JavaScript-3178C6?logo=typescript&logoColor=white)](docs/typescript/index.md)
-[![R 4.1+](https://img.shields.io/badge/R-4.1%2B-276DC3?logo=r&logoColor=white)](docs/r/index.md)
-[![Go 1.22+](https://img.shields.io/badge/Go-1.22%2B-00ADD8?logo=go&logoColor=white)](docs/go/index.md)
-[![Rust 1.70+](https://img.shields.io/badge/Rust-1.70%2B-000000?logo=rust&logoColor=white)](docs/rust/index.md)
-[![C++17](https://img.shields.io/badge/C%2B%2B-17-00599C?logo=cplusplus&logoColor=white)](docs/cpp/index.md)
-[![C# / .NET 8+](https://img.shields.io/badge/C%23%20%2F%20.NET-8%2B-512BD4?logo=dotnet&logoColor=white)](docs/csharp/index.md)
-[![Java 22+](https://img.shields.io/badge/Java-22%2B-ED8B00?logo=openjdk&logoColor=white)](docs/java/index.md)
-[![Swift 5.9+](https://img.shields.io/badge/Swift-5.9%2B-F05138?logo=swift&logoColor=white)](docs/swift/index.md)
-[![Fortran 2008 / LFortran](https://img.shields.io/badge/Fortran-2008%20%2F%20LFortran-734F96)](docs/fortran/index.md)
+[![Julia 1.12+](https://img.shields.io/badge/Julia-1.12%2B-9558B2?logo=julia&logoColor=white)](docs/julia/index.md) | [![Zig 0.17+](https://img.shields.io/badge/Zig-0.17%2B-F7A41D?logo=zig&logoColor=white)](docs/zig/index.md) | [![Python 3.9+](https://img.shields.io/badge/Python-3.9%2B-3776AB?logo=python&logoColor=white)](docs/python/index.md) | [![TypeScript / JavaScript](https://img.shields.io/badge/TypeScript%20%2F%20JavaScript-3178C6?logo=typescript&logoColor=white)](docs/typescript/index.md) | [![R 4.1+](https://img.shields.io/badge/R-4.1%2B-276DC3?logo=r&logoColor=white)](docs/r/index.md) | [![Go 1.22+](https://img.shields.io/badge/Go-1.22%2B-00ADD8?logo=go&logoColor=white)](docs/go/index.md) | [![Rust 1.70+](https://img.shields.io/badge/Rust-1.70%2B-000000?logo=rust&logoColor=white)](docs/rust/index.md) | [![C++17](https://img.shields.io/badge/C%2B%2B-17-00599C?logo=cplusplus&logoColor=white)](docs/cpp/index.md) | [![C# / .NET 8+](https://img.shields.io/badge/C%23%20%2F%20.NET-8%2B-512BD4?logo=dotnet&logoColor=white)](docs/csharp/index.md) | [![Java 22+](https://img.shields.io/badge/Java-22%2B-ED8B00?logo=openjdk&logoColor=white)](docs/java/index.md) | [![Swift 5.9+](https://img.shields.io/badge/Swift-5.9%2B-F05138?logo=swift&logoColor=white)](docs/swift/index.md) | [![Fortran 2008 / LFortran](https://img.shields.io/badge/Fortran-2008%20%2F%20LFortran-734F96)](docs/fortran/index.md) | [![F#](https://img.shields.io/badge/F%23-.NET-378BBA?logo=fsharp&logoColor=white)](docs/fsharp/index.md) | [![Mojo 1.3+](https://img.shields.io/badge/Mojo-1.3%2B-FF4C1F)](docs/mojo/index.md)
 
 **Jabr** is a self-contained matrix algebra library for Julia and Zig, with
 Python, R, TypeScript/JavaScript, Go, Rust, C++, C#/.NET, Java/Kotlin/JVM,
-Swift and Fortran bindings to the Zig implementation. It implements BLAS
+Swift, Fortran, F# and Mojo bindings to the Zig implementation. It implements BLAS
 levels 1–3 and dense matrix factorizations from scratch in both languages, so
 it never calls a host BLAS or LAPACK library.
 
@@ -44,9 +33,9 @@ it never calls a host BLAS or LAPACK library.
   the Zig kernels on plain R matrices, plus complete BLAS levels 1–3.
 - **C and other languages:** `libjabr` and `jabr.h` expose the Zig
   implementation through a C ABI. Go, Rust, header-only C++17, C#/.NET,
-  Java/Kotlin/JVM, Swift and Fortran (GNU Fortran and LFortran) wrappers build
-  on it with both Julia `LinearAlgebra`-style and NumPy-style APIs and
-  automatic Zig builds on any architecture.
+  Java/Kotlin/JVM, Swift, Fortran (GNU Fortran and LFortran), F# and Mojo
+  wrappers build on it with both Julia `LinearAlgebra`-style and NumPy-style
+  APIs and automatic Zig builds on any architecture.
 
 📖 **Documentation:** https://mohdibntarek.github.io/Jabr/
 
@@ -151,7 +140,7 @@ Requires **Zig 0.17+** and **git 2.29+**.
 ```sh
 git clone https://github.com/mohdibntarek/Jabr.git
 cd Jabr/native
-zig build lib          # builds libjabr (f32 + f64) + zig-out/include/jabr.h
+zig build lib          # Zig default: f32 + f64 + zig-out/include/jabr.h
 zig build lib -Dtypes=all   # all scalar types (or a comma-separated tag list)
 zig build test         # runs the Zig unit tests
 zig build example      # runs native/examples/usage.zig
@@ -284,7 +273,7 @@ compatibility namespace `jabr_numpy` (`matmul`, `dot`, `vdot`, `inner`,
 `outer`, `trace`, `cross`, `norm`, `solve`, `inv`, `det`, `slogdet`,
 `cholesky`, `qr`, `lu`, `lq`, `ldlt`, `matrix_power`, `multi_dot`, ...) plus
 top-level aliases such as `jabr_matmul`, `jabr_solve` and `jabr_slogdet`.
-`configure` runs `zig build lib -Dtypes=f64,c64` for the native target (or uses
+`configure` runs `zig build lib -Dtypes=all` for the native target (or uses
 `JABR_LIB` if set), so the same source package works on any architecture
 supported by Zig 0.17+. `JABR_ZIG` selects a specific Zig binary and
 `JABR_R_TYPES` / `JABR_TYPES` adds extra scalar types. See the
@@ -329,7 +318,8 @@ supported by Zig 0.17+. `JABR_ZIG` selects a specific Zig binary and
 - **Other language bindings:** [Go](docs/go/index.md),
   [Rust](docs/rust/index.md), [C++](docs/cpp/index.md),
   [C#/.NET](docs/csharp/index.md), [Java/Kotlin/JVM](docs/java/index.md),
-  [Swift](docs/swift/index.md), and [Fortran / LFortran](docs/fortran/index.md).
+  [Swift](docs/swift/index.md), [Fortran / LFortran](docs/fortran/index.md),
+  [F#](docs/fsharp/index.md), and [Mojo](docs/mojo/index.md).
 - **Reference:** [C ABI](docs/capi.md),
   [repository architecture](docs/architecture.md),
   [kernel design](docs/kernel-design.md), and
@@ -393,6 +383,14 @@ swift run --package-path swift JabrUsage
 cmake -S fortran -B fortran-build
 cmake --build fortran-build -j2
 ctest --test-dir fortran-build --output-on-failure
+
+# F# bindings (over the .NET wrapper; auto-builds libjabr with Zig)
+dotnet run --project fsharp/tests/Jabr.Tests.fsproj
+dotnet run --project fsharp/examples/Jabr.Example.fsproj
+
+# Mojo bindings (Mojo 1.3+; auto-builds libjabr with Zig)
+python3 mojo/run.py mojo/tests/test_jabr.mojo
+python3 mojo/run.py mojo/examples/usage.mojo
 ```
 
 See [Benchmarking](docs/benchmarking.md) for methodology and results.
@@ -942,7 +940,7 @@ copies shown in the docs match the files.
   format target without copying or linking NumPy code; no GPL or copyleft
   library was used as inspiration or consulted.
   non-permissively licensed software was consulted or copied. The Go, Rust,
-  C++, C#, Java, Swift and Fortran wrappers follow this repository's
+  C++, C#, Java, Swift, Fortran, F# and Mojo wrappers follow this repository's
   MIT-licensed Julia/Zig API and Julia's MIT-licensed `LinearAlgebra`
   conventions; their NumPy-style function conventions are used for familiarity
   and interoperability, and NumPy is permissively licensed (BSD-3-Clause, not
