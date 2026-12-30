@@ -140,6 +140,11 @@ also take this path.
 - Julia packed workspaces (now including `ComplexF32`/`ComplexF64`) hold tens
   of MB of packing buffers; create one and reuse it. Buffers passed to the
   inner `Workspace{T}(a, b, max_threads)` constructor must meet the new sizes.
+  For `Float32`/`Float64` the B buffer must now hold
+  `_b_need(T, max_threads)` elements, which can exceed the earlier
+  `_kcp(T) * max(_nc(T) + 2mt*_nr(T), mt*_tri_segcols(T))` because the
+  packed-B/direct-A path packs a deeper K panel. Size custom buffers with
+  `_b_need` rather than copying the formula.
 
 ## Current limits
 

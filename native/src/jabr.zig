@@ -176,6 +176,21 @@ pub inline fn fma(comptime T: type, a: T, b: T, c: T) T {
     return if (has_fma) @mulAdd(T, a, b, c) else a * b + c;
 }
 
+/// `(pr, pi)` with `1/(dr + i*di) == pr - i*pi`, by Smith's ratio method so a
+/// tiny or huge complex TRSM diagonal does not overflow/underflow `dr^2 + di^2`.
+/// Limit: for |d| within about 2x of the largest float, `den` can still
+/// overflow (giving 0), and above ~2^1022 (f64) the reciprocal is subnormal.
+inline fn complexRecipParts(dr: anytype, di: @TypeOf(dr)) [2]@TypeOf(dr) {
+    if (@abs(di) <= @abs(dr)) {
+        const r = di / dr;
+        const den = dr + di * r;
+        return .{ 1.0 / den, r / den };
+    }
+    const r = dr / di;
+    const den = di + dr * r;
+    return .{ r / den, 1.0 / den };
+}
+
 /// Shuffle mask taking the even (`odd = false`) or odd lanes of `a` followed
 /// by those of `b`: de-interleaves `n` complex values stored as re/im pairs.
 fn deinterleaveMask(comptime n: usize, comptime odd: bool) @Vector(n, i32) {
@@ -271,6 +286,13 @@ inline fn transpose4x4F64(src: [*]const f64, lds: usize, dst: [*]f64, ldd: usize
     @as(*align(1) V, @ptrCast(dst + 1 * ldd)).* = o1;
     @as(*align(1) V, @ptrCast(dst + 2 * ldd)).* = o2;
     @as(*align(1) V, @ptrCast(dst + 3 * ldd)).* = o3;
+}
+
+inline fn transpose8x8F64(src: [*]const f64, lds: usize, dst: [*]f64, ldd: usize) void {
+    transpose4x4F64(src, lds, dst, ldd);
+    transpose4x4F64(src + 4 * lds, lds, dst + 4, ldd);
+    transpose4x4F64(src + 4, lds, dst + 4 * ldd, ldd);
+    transpose4x4F64(src + 4 * lds + 4, lds, dst + 4 * ldd + 4, ldd);
 }
 
 inline fn alignUp(x: usize, a: usize) usize {
@@ -379,6 +401,23 @@ pub fn Blas3(comptime Real: type) type {
         /// Smallest problem worth threading.
         pub const MIN_PANEL: usize = cfg.min_panel;
         const KCP: usize = alignUp(KC, KUNROLL);
+        /// Row block for the packed-B/direct-A full real GEMM path. It keeps
+        /// the source-A row slices L2-resident without packing A; very tall
+        /// outputs use a smaller block to bound the A-block cache footprint.
+        fn mcBpack(m: usize) usize {
+            if (Real == f64) return if (m > 1024) 24 else 64;
+            if (Real == f32) return if (m > 1024) 48 else 144;
+            return MC;
+        }
+        /// Packed-B/direct-A full GEMM: pack a deeper K panel so C is updated
+        /// in fewer passes; the N block is about half NC, rounded up to 4*NR
+        /// (so power-of-two sizes such as 2048 fit in one block), and
+        /// Workspace.init sizes the B buffer for the deeper panel too.
+        const KCB: usize = if (use_simd) 2 * KCP else KC;
+        const NC_BPACK: usize = if (use_simd) alignUp((NC + 1) / 2, 4 * NR) else NC;
+        /// Narrow column panels fall back to the packed path (with row
+        /// splitting) consistently for every thread count.
+        const BPACK_MIN_STRIPS: usize = 4;
 
         comptime {
             if (use_simd) {
@@ -661,18 +700,26 @@ pub fn Blas3(comptime Real: type) type {
                         }
                     }
                 }
-                const zero_beta = beta == 0;
-                const one_beta = beta == 1;
-                inline for (0..RB) |r| {
-                    inline for (0..NV) |q| {
-                        const dst = c + (row0 + r) * ldc + j0 + q * vw;
-                        if (zero_beta) {
+                if (beta == 0) {
+                    inline for (0..RB) |r| {
+                        inline for (0..NV) |q| {
+                            const dst = c + (row0 + r) * ldc + j0 + q * vw;
                             @as(*align(1) VW, @ptrCast(dst)).* = acc[r][q];
-                        } else if (one_beta) {
+                        }
+                    }
+                } else if (beta == 1) {
+                    inline for (0..RB) |r| {
+                        inline for (0..NV) |q| {
+                            const dst = c + (row0 + r) * ldc + j0 + q * vw;
                             @as(*align(1) VW, @ptrCast(dst)).* =
                                 @as(*align(1) const VW, @ptrCast(dst)).* + acc[r][q];
-                        } else {
-                            const bvbeta: VW = @splat(beta);
+                        }
+                    }
+                } else {
+                    const bvbeta: VW = @splat(beta);
+                    inline for (0..RB) |r| {
+                        inline for (0..NV) |q| {
+                            const dst = c + (row0 + r) * ldc + j0 + q * vw;
                             @as(*align(1) VW, @ptrCast(dst)).* =
                                 @as(*align(1) const VW, @ptrCast(dst)).* * bvbeta + acc[r][q];
                         }
@@ -797,6 +844,19 @@ pub fn Blas3(comptime Real: type) type {
             fn transposeB(dst: [*]Real, src: [*]const Real, lds: usize, n: usize, k: usize) void {
                 if (comptime Real == f64) {
                     var p0: usize = 0;
+                    while (p0 + 8 <= k) : (p0 += 8) {
+                        var j0: usize = 0;
+                        while (j0 + 8 <= n) : (j0 += 8) {
+                            transpose8x8F64(src + j0 * lds + p0, lds, dst + p0 * n + j0, n);
+                        }
+                        while (j0 + 4 <= n) : (j0 += 4) {
+                            transpose4x4F64(src + j0 * lds + p0, lds, dst + p0 * n + j0, n);
+                            transpose4x4F64(src + j0 * lds + p0 + 4, lds, dst + (p0 + 4) * n + j0, n);
+                        }
+                        while (j0 < n) : (j0 += 1) {
+                            inline for (0..8) |p| dst[(p0 + p) * n + j0] = src[j0 * lds + p0 + p];
+                        }
+                    }
                     while (p0 + 4 <= k) : (p0 += 4) {
                         var j0: usize = 0;
                         while (j0 + 4 <= n) : (j0 += 4) {
@@ -874,8 +934,14 @@ pub fn Blas3(comptime Real: type) type {
             ) void {
                 if (ctx.btr) {
                     const bp = ctx.tmp + c0 * ctx.k;
-                    transposeB(bp, ctx.b + c0 * ctx.ldb, ctx.ldb, nc, ctx.k);
-                    kernel(atr, alpha_one, ctx.c + c0, ctx.ldc, ctx.a, ctx.lda, bp, nc, ctx.m, nc, ctx.k, ctx.alpha, ctx.beta);
+                    const panel = @max(nr, 16);
+                    var jj: usize = 0;
+                    while (jj < nc) {
+                        const pw = @min(panel, nc - jj);
+                        transposeB(bp, ctx.b + (c0 + jj) * ctx.ldb, ctx.ldb, pw, ctx.k);
+                        kernel(atr, alpha_one, ctx.c + c0 + jj, ctx.ldc, ctx.a, ctx.lda, bp, pw, ctx.m, pw, ctx.k, ctx.alpha, ctx.beta);
+                        jj += pw;
+                    }
                 } else {
                     kernel(atr, alpha_one, ctx.c + c0, ctx.ldc, ctx.a, ctx.lda, ctx.b + c0, ctx.ldb, ctx.m, nc, ctx.k, ctx.alpha, ctx.beta);
                 }
@@ -921,10 +987,18 @@ pub fn Blas3(comptime Real: type) type {
                 }
             }
 
-            /// Transposed-B staging capacity: the B buffer of a single-thread
-            /// workspace (every workspace is at least this large), so the
-            /// path taken never depends on the workspace's thread count.
+            /// Transposed-B staging capacity: the packed-A/packed-B part of a
+            /// single-thread workspace's B buffer (every workspace is at
+            /// least this large; the deeper packed-B/direct-A term is left
+            /// out), so the path taken never depends on the workspace's
+            /// thread count. Same formula as Julia's `_direct_btr_len`
+            /// (values differ where Zig's blocking is target-derived).
             const btr_len: usize = KCP * @max(NC + 2 * NR, alignUp(NB_TRSM, NR));
+            /// Largest m*n*k (multiply-adds) the direct kernels take. Julia's
+            /// `_direct_work_limit` is higher on AVX-512 hosts (2^27 / 2^28),
+            /// so there the two backends can pick different GEMM paths (and
+            /// round differently) for mid-size products.
+            const work_limit: usize = if (Real == f32) 1 << 27 else 1 << 24;
 
             fn run(
                 ws: *Workspace,
@@ -944,8 +1018,7 @@ pub fn Blas3(comptime Real: type) type {
                 req: usize,
             ) bool {
                 const work = mulCap(mulCap(m, n, sat), k, sat);
-                const limit: usize = if (Real == f32) 1 << 27 else 1 << 24;
-                if (work > limit) return false;
+                if (work > work_limit) return false;
                 if (btr and k > btr_len) return false;
                 std.debug.assert(ws.b.len >= btr_len);
                 // A transposed B is staged in column blocks that fit
@@ -1574,7 +1647,13 @@ pub fn Blas3(comptime Real: type) type {
                 const segcols = alignUp(NB_TRSM, NR);
                 const tri_cols = std.math.mul(usize, panels, segcols) catch return error.OutOfMemory;
                 const b_cols = @max(b_cols0, tri_cols);
-                const b_len = std.math.mul(usize, KCP, b_cols) catch return error.OutOfMemory;
+                var b_len = std.math.mul(usize, KCP, b_cols) catch return error.OutOfMemory;
+                if (comptime use_simd) {
+                    const bpack_extra = std.math.mul(usize, panels, NR) catch return error.OutOfMemory;
+                    const bpack_cols = std.math.add(usize, NC_BPACK, bpack_extra) catch return error.OutOfMemory;
+                    const bpack_len = std.math.mul(usize, KCB, bpack_cols) catch return error.OutOfMemory;
+                    b_len = @max(b_len, bpack_len);
+                }
                 const a = try allocator.alloc(Real, a_len);
                 errdefer allocator.free(a);
                 const b = try allocator.alloc(Real, b_len);
@@ -3498,6 +3577,211 @@ pub fn Blas3(comptime Real: type) type {
         }
 
         // ------------------------------------------------------------------
+        // Packed-B / direct-A full real GEMM
+        // ------------------------------------------------------------------
+
+        const BpackCtx = struct {
+            buf: [*]Real,
+            c: [*]Real,
+            ldc: usize,
+            a: [*]const Real,
+            lda: usize,
+            b: [*]const Real,
+            ldb: usize,
+            bo: Op,
+            m: usize,
+            n: usize,
+            k: usize,
+            alpha: Real,
+            jc: usize,
+            nj: usize,
+            pc: usize,
+            kc: usize,
+        };
+
+        inline fn bpackPackPanel(
+            bo: Op,
+            b: [*]const Real,
+            ldb: usize,
+            pc: usize,
+            kc: usize,
+            jc: usize,
+            nj: usize,
+            bp: [*]Real,
+        ) void {
+            switch (bo) {
+                .no => packBGen(false, false, b, ldb, pc, kc, jc, nj, bp, kc),
+                .transpose => packBGen(true, false, b, ldb, pc, kc, jc, nj, bp, kc),
+                .conj_only => packBGen(false, true, b, ldb, pc, kc, jc, nj, bp, kc),
+                .conjugate => packBGen(true, true, b, ldb, pc, kc, jc, nj, bp, kc),
+            }
+        }
+
+        /// Worker grid for the packed-B/direct-A path over a block of
+        /// `panels` NR column panels and `rowtiles` MR row tiles: `ncg`
+        /// column groups of whole panels times `nrg` row groups. Wide blocks
+        /// use `nworkers` column groups; narrow (tall-skinny) blocks pick the
+        /// grid with the fewest tiles per worker whose per-worker B slots
+        /// (`ceil(panels / ncg)` panels each) fit `cap` panels. Each C
+        /// element's arithmetic does not depend on the grid, so results are
+        /// identical for every thread count. Same grid choice as Julia's
+        /// `_bpack_grid`; the row unit differs (MR here; Julia uses 8-row
+        /// multiples on AVX-512 for its 8-row kernels, while Zig's direct
+        /// row tile is register-derived, see `Direct.directRows`).
+        fn bpackGrid(nworkers: usize, panels: usize, rowtiles: usize, cap: usize) [2]usize {
+            if (panels >= nworkers) return .{ nworkers, 1 };
+            const p = @max(panels, 1);
+            // ncg == panels (one panel per column group) always fits:
+            // p*nrg <= nworkers <= cap.
+            var best: [2]usize = .{ p, @min(nworkers / p, @max(rowtiles, 1)) };
+            var best_cost: usize = std.math.maxInt(usize);
+            var ncg: usize = p;
+            while (ncg >= 1) : (ncg -= 1) {
+                const nrg = @min(nworkers / ncg, @max(rowtiles, 1));
+                const per = (p + ncg - 1) / ncg;
+                if (ncg * nrg * per <= cap) {
+                    // Micro-tiles per worker, plus its `per` panels of
+                    // (duplicated) B packing, counted as about one tile each.
+                    const cost = per * ((rowtiles + nrg - 1) / nrg) + per;
+                    if (cost < best_cost) {
+                        best_cost = cost;
+                        best = .{ ncg, nrg };
+                    }
+                }
+            }
+            return best;
+        }
+
+        fn bpackWorkerImpl(
+            comptime alpha_one: bool,
+            g: *const BpackCtx,
+            worker: usize,
+            nworkers: usize,
+        ) void {
+            // Worker grid: `ncg` column groups of whole NR panels (only the
+            // last group has a short panel, and no two groups write the same
+            // C columns) times `nrg` row groups (see bpackGrid). The B buffer
+            // holds at least NC_BPACK + nworkers*NR columns (Workspace.init).
+            const panels = (g.nj + NR - 1) / NR;
+            const grid = bpackGrid(nworkers, panels, (g.m + MR - 1) / MR, NC_BPACK / NR + nworkers);
+            const ncg = grid[0];
+            const nrg = grid[1];
+            if (worker >= ncg * nrg) return;
+            const cg = worker % ncg;
+            const rg = worker / ncg;
+            const c0 = @min(g.nj, ((panels * cg) / ncg) * NR);
+            const c1 = @min(g.nj, ((panels * (cg + 1)) / ncg) * NR);
+            // Balanced row groups of whole MR-row tiles: `nrg <= rowtiles`,
+            // so every group gets at least one tile.
+            const rowtiles = (g.m + MR - 1) / MR;
+            const r0 = @min(g.m, ((rowtiles * rg) / nrg) * MR);
+            const r1 = @min(g.m, ((rowtiles * (rg + 1)) / nrg) * MR);
+            if (c0 >= c1 or r0 >= r1) return;
+            const slot_cols = ((panels + ncg - 1) / ncg) * NR;
+            const buf = g.buf + worker * KCB * slot_cols;
+            const nc = c1 - c0;
+            var jr: usize = 0;
+            var pidx: usize = 0;
+            while (jr < nc) {
+                const w = @min(NR, nc - jr);
+                const bp = buf + pidx * g.kc * NR;
+                bpackPackPanel(g.bo, g.b, g.ldb, g.pc, g.kc, g.jc + c0 + jr, w, bp);
+                jr += w;
+                pidx += 1;
+            }
+            const MCv = mcBpack(g.m);
+            var gb: usize = r0;
+            while (gb < r1) {
+                const mc = @min(MCv, r1 - gb);
+                jr = 0;
+                pidx = 0;
+                while (jr < nc) {
+                    const w = @min(NR, nc - jr);
+                    const bp = buf + pidx * g.kc * NR;
+                    const cp = g.c + gb * g.ldc + g.jc + c0 + jr;
+                    const ap = g.a + gb * g.lda + g.pc;
+                    Direct.kernel(false, alpha_one, cp, g.ldc, ap, g.lda, bp, NR, mc, w, g.kc, g.alpha, ops.one());
+                    jr += w;
+                    pidx += 1;
+                }
+                gb += mc;
+            }
+        }
+
+        fn bpackJobRun(ctx_raw: *const anyopaque, worker: usize, nworkers: usize) void {
+            const g: *const BpackCtx = @ptrCast(@alignCast(ctx_raw));
+            if (ops.isOne(g.alpha)) {
+                bpackWorkerImpl(true, g, worker, nworkers);
+            } else {
+                bpackWorkerImpl(false, g, worker, nworkers);
+            }
+        }
+
+        fn bpackDirectA(
+            ws: *Workspace,
+            c: [*]Real,
+            ldc: usize,
+            a: [*]const Real,
+            lda: usize,
+            b: [*]const Real,
+            ldb: usize,
+            bo: Op,
+            m: usize,
+            n: usize,
+            k: usize,
+            alpha: Real,
+            req: usize,
+        ) void {
+            if (comptime use_simd) {
+                const strips = (n + NR - 1) / NR;
+                if (strips == 0) return;
+                const t = effectiveThreads(ws, req, mulCap(mulCap(m, n, sat), k, sat), n);
+                // Fewer column strips than threads (tall-skinny C): the
+                // worker grid adds row groups of at least MR rows.
+                const nw = if (strips >= t) t else @min(t, strips * @max((m + MR - 1) / MR, 1));
+                var jc: usize = 0;
+                var blocks_left: usize = (n + NC_BPACK - 1) / NC_BPACK;
+                while (jc < n) {
+                    const rem = n - jc;
+                    const nj = if (blocks_left <= 1)
+                        rem
+                    else
+                        @min(NC_BPACK, alignUp((rem + blocks_left - 1) / blocks_left, NR));
+                    var pc: usize = 0;
+                    while (pc < k) {
+                        const kc = @min(KCB, k - pc);
+                        const job = BpackCtx{
+                            .buf = ws.b.ptr,
+                            .c = c,
+                            .ldc = ldc,
+                            .a = a,
+                            .lda = lda,
+                            .b = b,
+                            .ldb = ldb,
+                            .bo = bo,
+                            .m = m,
+                            .n = n,
+                            .k = k,
+                            .alpha = alpha,
+                            .jc = jc,
+                            .nj = nj,
+                            .pc = pc,
+                            .kc = kc,
+                        };
+                        if (nw <= 1) {
+                            bpackJobRun(@ptrCast(&job), 0, 1);
+                        } else {
+                            ws.pool.run(.{ .ctx = @ptrCast(&job), .runFn = bpackJobRun }, nw);
+                        }
+                        pc += KCB;
+                    }
+                    jc += nj;
+                    blocks_left -= 1;
+                }
+            }
+        }
+
+        // ------------------------------------------------------------------
         // GEMM
         // ------------------------------------------------------------------
 
@@ -3529,11 +3813,20 @@ pub fn Blas3(comptime Real: type) type {
                 scaleFull(c, ldc, m, n, beta);
                 return;
             }
+            const ao = Op.of(transa);
+            const bo = Op.of(transb);
             if (comptime use_simd) {
-                if (Direct.run(ws, c, ldc, a, lda, Op.of(transa).isTrans(), b, ldb, Op.of(transb).isTrans(), m, n, k, alpha, beta, req)) return;
+                if (Direct.run(ws, c, ldc, a, lda, ao.isTrans(), b, ldb, bo.isTrans(), m, n, k, alpha, beta, req)) return;
             }
             scaleFull(c, ldc, m, n, beta);
             const work = mulCap(mulCap(m, n, sat), k, sat);
+            if (comptime use_simd) {
+                const strips = (n + NR - 1) / NR;
+                if (ao == .no and strips >= BPACK_MIN_STRIPS) {
+                    bpackDirectA(ws, c, ldc, a, lda, b, ldb, bo, m, n, k, alpha, req);
+                    return;
+                }
+            }
             const ctx = GemmCtx{
                 .c = c,
                 .ldc = ldc,
@@ -4929,9 +5222,9 @@ pub fn Blas3(comptime Real: type) type {
                     }
                     if (diag == .non_unit) {
                         const d = triElem(trans, .non_unit, a, lda, r, r);
-                        const invden = 1.0 / (d.re * d.re + d.im * d.im);
-                        const pr = d.re * invden;
-                        const pi = d.im * invden;
+                        const rp = complexRecipParts(d.re, d.im);
+                        const pr = rp[0];
+                        const pi = rp[1];
                         const prv: Vec = @splat(pr);
                         const piv: Vec = @splat(pi);
                         inline for (0..NV) |v| {
@@ -4975,9 +5268,9 @@ pub fn Blas3(comptime Real: type) type {
                     }
                     if (diag == .non_unit) {
                         const d = triElem(trans, .non_unit, a, lda, r, r);
-                        const invden = 1.0 / (d.re * d.re + d.im * d.im);
-                        const pr = d.re * invden;
-                        const pi = d.im * invden;
+                        const rp = complexRecipParts(d.re, d.im);
+                        const pr = rp[0];
+                        const pi = rp[1];
                         const prv: Vec = @splat(pr);
                         const piv: Vec = @splat(pi);
                         inline for (0..NV) |v| {
@@ -6504,9 +6797,9 @@ pub fn Blas3(comptime Real: type) type {
                     invI[cc] = 0;
                 } else {
                     const d = triElem(trans, .non_unit, a, lda, c0 + cc, c0 + cc);
-                    const den = d.re * d.re + d.im * d.im;
-                    invR[cc] = d.re / den;
-                    invI[cc] = d.im / den;
+                    const rp = complexRecipParts(d.re, d.im);
+                    invR[cc] = rp[0];
+                    invI[cc] = rp[1];
                 }
             }
             var r: usize = 0;
@@ -11001,9 +11294,9 @@ pub fn Blas3(comptime Real: type) type {
                         if (diag == .non_unit) {
                             const dr = cbR[colbase + cc];
                             const di = cbI[colbase + cc];
-                            const invden = 1.0 / (dr * dr + di * di);
-                            const pr = dr * invden;
-                            const pi = di * invden;
+                            const rp = complexRecipParts(dr, di);
+                            const pr = rp[0];
+                            const pi = rp[1];
                             const nR = fma(VecT, @splat(pr), sR, @as(VecT, @splat(pi)) * sI);
                             const nI = @as(VecT, @splat(pr)) * sI - @as(VecT, @splat(pi)) * sR;
                             sR = nR;
@@ -11075,9 +11368,9 @@ pub fn Blas3(comptime Real: type) type {
                         if (diag == .non_unit) {
                             const dr = cbR[colbase + cc];
                             const di = cbI[colbase + cc];
-                            const invden = 1.0 / (dr * dr + di * di);
-                            const pr = dr * invden;
-                            const pi = di * invden;
+                            const rp = complexRecipParts(dr, di);
+                            const pr = rp[0];
+                            const pi = rp[1];
                             const nR = fma(VecT, @splat(pr), sR, @as(VecT, @splat(pi)) * sI);
                             const nI = @as(VecT, @splat(pr)) * sI - @as(VecT, @splat(pi)) * sR;
                             sR = nR;
@@ -11899,6 +12192,13 @@ pub fn Blas3(comptime Real: type) type {
                 if (Direct.run(ws, c, ldc, a, lda, ao.isTrans(), b, ldb, bo.isTrans(), m, n, k, alpha, beta, req)) return;
             }
             scaleFull(c, ldc, m, n, beta);
+            if (comptime use_simd) {
+                const strips = (n + NR - 1) / NR;
+                if (ao == .no and strips >= BPACK_MIN_STRIPS) {
+                    bpackDirectA(ws, c, ldc, a, lda, b, ldb, bo, m, n, k, alpha, req);
+                    return;
+                }
+            }
             const ctx = GemmCtx{
                 .c = c,
                 .ldc = ldc,
@@ -12898,6 +13198,105 @@ test "blas3 threaded GEMM matches serial" {
     try f64blas.gemmNn(&ws4, &c4, n, &a, k, &b, n, m, n, k, 1, 0, 4);
     // Workers compute whole row blocks in serial order: results are identical.
     for (c1, c4) |x, y| try std.testing.expectEqual(x, y);
+}
+
+test "blas3 packed-B direct-A GEMM is bitwise identical across thread counts" {
+    const allocator = std.testing.allocator;
+    const cases = [_]struct { T: type, m: usize, n: usize, k: usize }{
+        .{ .T = f64, .m = 512, .n = 503, .k = 600 },
+        .{ .T = f32, .m = 512, .n = 505, .k = 1100 },
+        .{ .T = f64, .m = 128, .n = 2101, .k = 600 },
+        .{ .T = f32, .m = 128, .n = 2063, .k = 1100 },
+        // Tall and narrow (n = 0 means 4*NR + 3, i.e. 5 NR panels): with
+        // more threads than panels the workers also split rows.
+        .{ .T = f64, .m = 6007, .n = 0, .k = 1100 },
+        .{ .T = f32, .m = 6007, .n = 0, .k = 1100 },
+    };
+    inline for (cases) |cs| {
+        const B = Blas3(cs.T);
+        const m = cs.m;
+        const n = if (cs.n == 0) 4 * B.NR + 3 else cs.n;
+        const k = cs.k;
+        // Every case must skip the direct kernels and reach bpackDirectA.
+        try std.testing.expect(m * n * k > B.Direct.work_limit);
+        const a = try allocator.alloc(cs.T, m * k);
+        defer allocator.free(a);
+        const b = try allocator.alloc(cs.T, n * k);
+        defer allocator.free(b);
+        const c1 = try allocator.alloc(cs.T, m * n);
+        defer allocator.free(c1);
+        const cn = try allocator.alloc(cs.T, m * n);
+        defer allocator.free(cn);
+        var ws1 = try B.Workspace.init(allocator, std.testing.io, 1);
+        defer ws1.deinit();
+        var ws8 = try B.Workspace.init(allocator, std.testing.io, 8);
+        defer ws8.deinit();
+        for (a, 0..) |*v, i| v.* = @floatCast(@sin(@as(f64, @floatFromInt(i + 1))));
+        for (b, 0..) |*v, i| v.* = @floatCast(@cos(@as(f64, @floatFromInt(i + 1))));
+        const prod = try allocator.alloc(f64, m * n);
+        defer allocator.free(prod);
+        inline for ([_]Trans{ .no, .transpose }) |tb| {
+            const ldb = if (tb == .no) n else k;
+            // f64 reference product A*op(B), computed once per op(B) and
+            // combined with each alpha/beta below (thread-count identity
+            // alone would miss a bug common to every partition). Only every
+            // 7th row and the last rows are checked, to bound the cost.
+            for (0..m) |ii| {
+                if (!bpackTestRefRow(ii, m)) continue;
+                for (0..n) |jj| {
+                    var acc: f64 = 0;
+                    for (0..k) |q| {
+                        const bv = if (tb == .no) b[q * ldb + jj] else b[jj * ldb + q];
+                        acc += @as(f64, a[ii * k + q]) * @as(f64, bv);
+                    }
+                    prod[ii * n + jj] = acc;
+                }
+            }
+            // alpha == 1 runs a separate bpackWorkerImpl specialization, and
+            // beta == 0 must overwrite C (filled with NaN) rather than scale it.
+            const alpha_beta = [_][2]cs.T{ .{ 1.3, -0.4 }, .{ 1, 0 }, .{ 0.7, 1 } };
+            for (alpha_beta) |ab| {
+                const alpha = ab[0];
+                const beta = ab[1];
+                bpackTestFillC(cs.T, c1, beta);
+                try B.gemmRaw(&ws1, .no, tb, c1.ptr, n, a.ptr, k, b.ptr, ldb, m, n, k, alpha, beta, 1);
+                bpackTestFillC(cs.T, cn, beta);
+                var max_err: f64 = 0;
+                var max_ref: f64 = 1;
+                for (prod, c1, cn, 0..) |pv, got, c0, idx| {
+                    if (!bpackTestRefRow(idx / n, m)) continue;
+                    var r = @as(f64, alpha) * pv;
+                    if (beta != 0) r += @as(f64, beta) * @as(f64, c0);
+                    // @max ignores NaN, so reject it explicitly.
+                    if (std.math.isNan(got)) return error.TestUnexpectedResult;
+                    max_err = @max(max_err, @abs(@as(f64, got) - r));
+                    max_ref = @max(max_ref, @abs(r));
+                }
+                try std.testing.expect(max_err <= @sqrt(std.math.floatEps(cs.T)) * max_ref);
+                for ([_]usize{ 2, 3, 4, 6, 8 }) |nt| {
+                    bpackTestFillC(cs.T, cn, beta);
+                    try B.gemmRaw(&ws8, .no, tb, cn.ptr, n, a.ptr, k, b.ptr, ldb, m, n, k, alpha, beta, nt);
+                    try std.testing.expectEqualSlices(cs.T, c1, cn);
+                }
+            }
+        }
+    }
+}
+
+/// Rows the packed-B test checks against its reference: every 7th row and
+/// the last 9 (row-tile and row-group tails).
+fn bpackTestRefRow(row: usize, m: usize) bool {
+    return row % 7 == 0 or row + 9 >= m;
+}
+
+/// Initial C for the packed-B tests: NaN when beta == 0 (it must be
+/// overwritten, not scaled), deterministic data otherwise.
+fn bpackTestFillC(comptime T: type, c: []T, beta: T) void {
+    if (beta == 0) {
+        @memset(c, std.math.nan(T));
+    } else {
+        xblas.fill(T, c, 283);
+    }
 }
 
 // Pull in the tests of every imported module explicitly.
