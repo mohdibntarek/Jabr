@@ -31,6 +31,9 @@ const LANG_NAMES = Dict(
 const SHARED_PAGES = [
     (name="overview", label="Overview", source="docs/index.md", section=:home, old="index"),
     (name="capi", label="C ABI", source="docs/capi.md", section=:project, old="capi"),
+    (name="go", label="Go bindings", source="docs/go.md", section=:project, old="go"),
+    (name="rust", label="Rust bindings", source="docs/rust.md", section=:project, old="rust"),
+    (name="cpp", label="C++ bindings", source="docs/cpp.md", section=:project, old="cpp"),
     (
         name="architecture",
         label="Architecture",

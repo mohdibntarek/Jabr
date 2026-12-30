@@ -1,0 +1,48 @@
+name: Go Format Check
+
+on:
+  pull_request:
+    branches:
+      - main
+    paths:
+      - 'go/**'
+      - '.github/workflows/format-go.yml'
+  push:
+    branches:
+      - main
+    paths:
+      - 'go/**'
+      - '.github/workflows/format-go.yml'
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  go-format:
+    name: "format: Check gofmt"
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      # actions/checkout initializes a SHA-1 repository and cannot fetch from
+      # this SHA-256 repository, so check out the commit manually.
+      - name: Check out (SHA-256 repository)
+        run: |
+          git init -q --object-format=sha256 .
+          git remote add origin "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY"
+          git fetch -q --no-tags --depth=1 origin "$GITHUB_SHA"
+          git checkout -q --detach FETCH_HEAD
+          git log -1 --format='%H %s'
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go/go.mod
+          cache: false
+
+      - name: Check Go formatting
+        run: test -z "$(gofmt -l go)"

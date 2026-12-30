@@ -22,3 +22,6 @@ benchmark/compare/faer_bench/target/
 node_modules/
 *.tgz
 package-lock.json
+rust/target/
+rust/Cargo.lock
+cpp/build/
