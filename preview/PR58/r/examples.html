@@ -223,8 +223,10 @@ hr { border:0; border-top:1px solid var(--rule); margin:2.5rem 0; }
 
 <span class="hl-keyword">library</span>(jabr)
 
-<span class="hl-fn">cat</span>(<span class="hl-string">&quot;Jabr libjabr ABI&quot;</span>, <span class="hl-fn">jabr_version</span>(), <span class="hl-string">&quot;; available types:&quot;</span>,
-    <span class="hl-fn">paste</span>(<span class="hl-fn">jabr_available_types</span>(), collapse = <span class="hl-string">&quot;, &quot;</span>), <span class="hl-string">&quot;\n&quot;</span>)
+<span class="hl-fn">cat</span>(
+  <span class="hl-string">&quot;Jabr libjabr ABI&quot;</span>, <span class="hl-fn">jabr_version</span>(), <span class="hl-string">&quot;; available types:&quot;</span>,
+  <span class="hl-fn">paste</span>(<span class="hl-fn">jabr_available_types</span>(), collapse = <span class="hl-string">&quot;, &quot;</span>), <span class="hl-string">&quot;\n&quot;</span>
+)
 
 <span class="hl-comment"># Two API styles share the same Zig kernels:</span>
 <span class="hl-comment">#   * Julia LinearAlgebra-style jabr_* functions (factor objects, ldiv/rdiv)</span>
@@ -240,7 +242,8 @@ A &lt;- <span class="hl-fn">matrix</span>(<span class="hl-fn">c</span>(<span cla
 B &lt;- <span class="hl-fn">matrix</span>(<span class="hl-fn">c</span>(<span class="hl-number">1.0</span>, <span class="hl-number">0.0</span>, <span class="hl-number">0.0</span>, <span class="hl-number">1.0</span>, <span class="hl-number">1.0</span>, <span class="hl-number">1.0</span>), nrow = <span class="hl-number">3</span>, byrow = <span class="hl-keyword">TRUE</span>)
 C &lt;- <span class="hl-fn">jabr_mul</span>(A, B)
 <span class="hl-fn">stopifnot</span>(<span class="hl-fn">isTRUE</span>(<span class="hl-fn">all.equal</span>(C, <span class="hl-fn">matrix</span>(<span class="hl-fn">c</span>(<span class="hl-number">4.0</span>, <span class="hl-number">5.0</span>, <span class="hl-number">10.0</span>, <span class="hl-number">11.0</span>),
-                                      nrow = <span class="hl-number">2</span>, byrow = <span class="hl-keyword">TRUE</span>))))
+  nrow = <span class="hl-number">2</span>, byrow = <span class="hl-keyword">TRUE</span>
+))))
 <span class="hl-fn">print</span>(C)
 
 <span class="hl-comment"># Functional BLAS-3 wrappers with Julia LinearAlgebra/BLAS-style options.</span>
@@ -251,16 +254,18 @@ G &lt;- <span class="hl-fn">jabr_syrk</span>(A, uplo = <span class="hl-string">&
 <span class="hl-comment"># ---------------------------------------------------------------------------</span>
 <span class="hl-comment"># Dense factorizations and solves.</span>
 <span class="hl-comment"># ---------------------------------------------------------------------------</span>
-SPD &lt;- <span class="hl-fn">matrix</span>(<span class="hl-fn">c</span>(<span class="hl-number">4.0</span>, <span class="hl-number">1.0</span>, <span class="hl-number">0.0</span>,
-                <span class="hl-number">1.0</span>, <span class="hl-number">4.0</span>, <span class="hl-number">1.0</span>,
-                <span class="hl-number">0.0</span>, <span class="hl-number">1.0</span>, <span class="hl-number">4.0</span>), nrow = <span class="hl-number">3</span>, byrow = <span class="hl-keyword">TRUE</span>)
+SPD &lt;- <span class="hl-fn">matrix</span>(<span class="hl-fn">c</span>(
+  <span class="hl-number">4.0</span>, <span class="hl-number">1.0</span>, <span class="hl-number">0.0</span>,
+  <span class="hl-number">1.0</span>, <span class="hl-number">4.0</span>, <span class="hl-number">1.0</span>,
+  <span class="hl-number">0.0</span>, <span class="hl-number">1.0</span>, <span class="hl-number">4.0</span>
+), nrow = <span class="hl-number">3</span>, byrow = <span class="hl-keyword">TRUE</span>)
 rhs &lt;- <span class="hl-fn">c</span>(<span class="hl-number">1.0</span>, <span class="hl-number">2.0</span>, <span class="hl-number">3.0</span>)
 x &lt;- <span class="hl-fn">jabr_ldiv</span>(SPD, rhs)
 <span class="hl-fn">stopifnot</span>(<span class="hl-fn">max</span>(<span class="hl-fn">abs</span>(<span class="hl-fn">jabr_mul</span>(SPD, x) - rhs)) &lt; <span class="hl-number">1e-10</span>)
 <span class="hl-fn">stopifnot</span>(<span class="hl-fn">isTRUE</span>(<span class="hl-fn">all.equal</span>(<span class="hl-fn">jabr_det</span>(SPD), <span class="hl-number">56.0</span>)))
 <span class="hl-fn">stopifnot</span>(<span class="hl-fn">isTRUE</span>(<span class="hl-fn">all.equal</span>(<span class="hl-fn">jabr_logdet</span>(<span class="hl-fn">jabr_cholesky</span>(SPD)), <span class="hl-fn">log</span>(<span class="hl-number">56.0</span>))))
 
-<span class="hl-type">Fc</span> &lt;- <span class="hl-fn">jabr_cholesky</span>(SPD)               <span class="hl-comment"># factor object</span>
+<span class="hl-type">Fc</span> &lt;- <span class="hl-fn">jabr_cholesky</span>(SPD) <span class="hl-comment"># factor object</span>
 <span class="hl-fn">stopifnot</span>(<span class="hl-fn">jabr_issuccess</span>(<span class="hl-type">Fc</span>))
 <span class="hl-fn">stopifnot</span>(<span class="hl-fn">isTRUE</span>(<span class="hl-fn">all.equal</span>(<span class="hl-fn">jabr_reconstruct</span>(<span class="hl-type">Fc</span>), SPD)))
 <span class="hl-fn">stopifnot</span>(<span class="hl-fn">max</span>(<span class="hl-fn">abs</span>(<span class="hl-fn">jabr_mul</span>(<span class="hl-type">Fc</span>$L, <span class="hl-fn">jabr_transpose</span>(<span class="hl-type">Fc</span>$L)) - SPD)) &lt; <span class="hl-number">1e-10</span>)
@@ -275,14 +280,18 @@ x &lt;- <span class="hl-fn">jabr_ldiv</span>(SPD, rhs)
 <span class="hl-fn">stopifnot</span>(<span class="hl-fn">isTRUE</span>(<span class="hl-fn">all.equal</span>(<span class="hl-fn">jabr_reconstruct</span>(<span class="hl-type">Fl</span>), A)))
 <span class="hl-fn">stopifnot</span>(<span class="hl-fn">isTRUE</span>(<span class="hl-fn">all.equal</span>(<span class="hl-fn">jabr_mul</span>(<span class="hl-type">Fl</span>$L, <span class="hl-type">Fl</span>$Q), A)))
 
-H &lt;- <span class="hl-fn">matrix</span>(<span class="hl-fn">c</span>(<span class="hl-number">0.0</span>, <span class="hl-number">1.0</span>, <span class="hl-number">0.0</span>,
-              <span class="hl-number">1.0</span>, <span class="hl-number">0.0</span>, <span class="hl-number">0.0</span>,
-              <span class="hl-number">0.0</span>, <span class="hl-number">0.0</span>, <span class="hl-number">1.0</span>), nrow = <span class="hl-number">3</span>, byrow = <span class="hl-keyword">TRUE</span>)
+H &lt;- <span class="hl-fn">matrix</span>(<span class="hl-fn">c</span>(
+  <span class="hl-number">0.0</span>, <span class="hl-number">1.0</span>, <span class="hl-number">0.0</span>,
+  <span class="hl-number">1.0</span>, <span class="hl-number">0.0</span>, <span class="hl-number">0.0</span>,
+  <span class="hl-number">0.0</span>, <span class="hl-number">0.0</span>, <span class="hl-number">1.0</span>
+), nrow = <span class="hl-number">3</span>, byrow = <span class="hl-keyword">TRUE</span>)
 <span class="hl-type">Fd</span> &lt;- <span class="hl-fn">jabr_ldlt</span>(H, pivot = <span class="hl-keyword">TRUE</span>)
 <span class="hl-fn">stopifnot</span>(<span class="hl-fn">any</span>(<span class="hl-type">Fd</span>$block2))
 <span class="hl-fn">stopifnot</span>(<span class="hl-fn">isTRUE</span>(<span class="hl-fn">all.equal</span>(<span class="hl-fn">jabr_reconstruct</span>(<span class="hl-type">Fd</span>), H)))
-<span class="hl-fn">stopifnot</span>(<span class="hl-fn">isTRUE</span>(<span class="hl-fn">all.equal</span>(<span class="hl-fn">jabr_mul</span>(<span class="hl-fn">jabr_mul</span>(<span class="hl-type">Fd</span>$L, <span class="hl-type">Fd</span>$D), <span class="hl-fn">jabr_transpose</span>(<span class="hl-type">Fd</span>$L)),
-                           H[<span class="hl-type">Fd</span>$p, <span class="hl-type">Fd</span>$p, drop = <span class="hl-keyword">FALSE</span>])))
+<span class="hl-fn">stopifnot</span>(<span class="hl-fn">isTRUE</span>(<span class="hl-fn">all.equal</span>(
+  <span class="hl-fn">jabr_mul</span>(<span class="hl-fn">jabr_mul</span>(<span class="hl-type">Fd</span>$L, <span class="hl-type">Fd</span>$D), <span class="hl-fn">jabr_transpose</span>(<span class="hl-type">Fd</span>$L)),
+  H[<span class="hl-type">Fd</span>$p, <span class="hl-type">Fd</span>$p, drop = <span class="hl-keyword">FALSE</span>]
+)))
 
 <span class="hl-comment"># ---------------------------------------------------------------------------</span>
 <span class="hl-comment"># Norms, products and triangular solves.</span>
@@ -290,15 +299,19 @@ H &lt;- <span class="hl-fn">matrix</span>(<span class="hl-fn">c</span>(<span cla
 <span class="hl-fn">stopifnot</span>(<span class="hl-fn">isTRUE</span>(<span class="hl-fn">all.equal</span>(<span class="hl-fn">jabr_dot</span>(rhs, rhs), <span class="hl-fn">sum</span>(rhs^<span class="hl-number">2</span>))))
 <span class="hl-fn">stopifnot</span>(<span class="hl-fn">isTRUE</span>(<span class="hl-fn">all.equal</span>(<span class="hl-fn">jabr_norm</span>(rhs), <span class="hl-fn">sqrt</span>(<span class="hl-fn">sum</span>(rhs^<span class="hl-number">2</span>)))))
 
-L &lt;- <span class="hl-fn">matrix</span>(<span class="hl-fn">c</span>(<span class="hl-number">2.0</span>, <span class="hl-number">0.0</span>, <span class="hl-number">0.0</span>,
-              <span class="hl-number">1.0</span>, <span class="hl-number">1.0</span>, <span class="hl-number">0.0</span>,
-              <span class="hl-number">0.0</span>, <span class="hl-number">3.0</span>, <span class="hl-number">4.0</span>), nrow = <span class="hl-number">3</span>, byrow = <span class="hl-keyword">TRUE</span>)
+L &lt;- <span class="hl-fn">matrix</span>(<span class="hl-fn">c</span>(
+  <span class="hl-number">2.0</span>, <span class="hl-number">0.0</span>, <span class="hl-number">0.0</span>,
+  <span class="hl-number">1.0</span>, <span class="hl-number">1.0</span>, <span class="hl-number">0.0</span>,
+  <span class="hl-number">0.0</span>, <span class="hl-number">3.0</span>, <span class="hl-number">4.0</span>
+), nrow = <span class="hl-number">3</span>, byrow = <span class="hl-keyword">TRUE</span>)
 Y &lt;- <span class="hl-fn">jabr_mul</span>(L, SPD)
 X &lt;- <span class="hl-fn">jabr_trsm</span>(L, Y, uplo = <span class="hl-string">&quot;L&quot;</span>)
 <span class="hl-fn">stopifnot</span>(<span class="hl-fn">isTRUE</span>(<span class="hl-fn">all.equal</span>(X, SPD, tolerance = <span class="hl-number">1e-12</span>)))
 <span class="hl-fn">stopifnot</span>(<span class="hl-fn">isTRUE</span>(<span class="hl-fn">all.equal</span>(
   <span class="hl-fn">as.numeric</span>(<span class="hl-fn">jabr_trsv</span>(L, rhs, uplo = <span class="hl-string">&quot;L&quot;</span>)),
-  <span class="hl-fn">as.numeric</span>(<span class="hl-fn">jabr_ldiv</span>(L, rhs)), tolerance = <span class="hl-number">1e-12</span>)))
+  <span class="hl-fn">as.numeric</span>(<span class="hl-fn">jabr_ldiv</span>(L, rhs)),
+  tolerance = <span class="hl-number">1e-12</span>
+)))
 
 <span class="hl-comment"># ---------------------------------------------------------------------------</span>
 <span class="hl-comment"># BLAS levels 1-2 and explicit options.</span>
@@ -313,10 +326,12 @@ w &lt;- <span class="hl-fn">c</span>(<span class="hl-number">4.0</span>, <span c
 <span class="hl-fn">stopifnot</span>(<span class="hl-fn">isTRUE</span>(<span class="hl-fn">all.equal</span>(<span class="hl-fn">jabr_scal</span>(<span class="hl-number">2.0</span>, v), <span class="hl-number">2.0</span> * v)))
 <span class="hl-fn">stopifnot</span>(<span class="hl-fn">isTRUE</span>(<span class="hl-fn">all.equal</span>(
   <span class="hl-fn">as.numeric</span>(<span class="hl-fn">jabr_gemv</span>(A, rhs)),
-  <span class="hl-fn">as.numeric</span>(<span class="hl-fn">jabr_mul</span>(A, rhs)))))
+  <span class="hl-fn">as.numeric</span>(<span class="hl-fn">jabr_mul</span>(A, rhs))
+)))
 <span class="hl-fn">stopifnot</span>(<span class="hl-fn">isTRUE</span>(<span class="hl-fn">all.equal</span>(
   <span class="hl-fn">jabr_ger</span>(<span class="hl-fn">matrix</span>(<span class="hl-number">0.0</span>, <span class="hl-number">2</span>, <span class="hl-number">2</span>), <span class="hl-fn">c</span>(<span class="hl-number">1.0</span>, <span class="hl-number">2.0</span>), <span class="hl-fn">c</span>(<span class="hl-number">3.0</span>, <span class="hl-number">4.0</span>)),
-  <span class="hl-fn">matrix</span>(<span class="hl-fn">c</span>(<span class="hl-number">3.0</span>, <span class="hl-number">6.0</span>, <span class="hl-number">4.0</span>, <span class="hl-number">8.0</span>), <span class="hl-number">2</span>, <span class="hl-number">2</span>))))
+  <span class="hl-fn">matrix</span>(<span class="hl-fn">c</span>(<span class="hl-number">3.0</span>, <span class="hl-number">6.0</span>, <span class="hl-number">4.0</span>, <span class="hl-number">8.0</span>), <span class="hl-number">2</span>, <span class="hl-number">2</span>)
+)))
 
 <span class="hl-comment"># Explicit workspaces and thread count (the default workspace supports up to</span>
 <span class="hl-comment"># 16 threads; the worker pool starts threads lazily).</span>
@@ -341,7 +356,8 @@ ws &lt;- <span class="hl-fn">jabr_workspace</span>(<span class="hl-string">&quot
 <span class="hl-fn">stopifnot</span>(<span class="hl-fn">isTRUE</span>(<span class="hl-fn">all.equal</span>(jabr_numpy$<span class="hl-fn">cholesky</span>(SPD), <span class="hl-type">Fc</span>$L)))
 <span class="hl-fn">stopifnot</span>(<span class="hl-fn">isTRUE</span>(<span class="hl-fn">all.equal</span>(
   jabr_numpy$<span class="hl-fn">solve</span>(SPD, rhs),
-  <span class="hl-fn">jabr_solve</span>(SPD, rhs))))
+  <span class="hl-fn">jabr_solve</span>(SPD, rhs)
+)))
 <span class="hl-fn">stopifnot</span>(<span class="hl-fn">isTRUE</span>(<span class="hl-fn">all.equal</span>(jabr_numpy$<span class="hl-fn">det</span>(SPD), <span class="hl-number">56.0</span>)))
 <span class="hl-fn">stopifnot</span>(<span class="hl-fn">isTRUE</span>(<span class="hl-fn">all.equal</span>(<span class="hl-fn">jabr_slogdet</span>(SPD)$logabsdet, <span class="hl-fn">log</span>(<span class="hl-number">56.0</span>))))
 LU &lt;- jabr_numpy$<span class="hl-fn">lu</span>(SPD)
