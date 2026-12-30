@@ -1025,13 +1025,15 @@ end
 # loaded library throws the "not compiled" error rather than running Julia.
 function _ws3(::Type{T}, args...) where {T}
     _zig_wanted(args...) || return nothing
-    Zig._available(T) && return Jabr._cached_ws(Zig.Workspace, T, 1)
     Zig._abi_supported(T) || return nothing
     if !Zig._quick_load()
-        # Zig operands report the missing library; plain arrays use Julia.
-        _any_zig(args...) && Zig._load()
-        return nothing
+        # Zig operands report the missing library (`_load` also picks up one
+        # built since); plain arrays use Julia.
+        _any_zig(args...) || return nothing
+        Zig._load()
     end
+    Zig._compiled(T) && return Jabr._cached_ws(Zig.Workspace, T, 1)
+    all(Zig._zig_shaped, args) || return nothing
     return Zig._not_compiled(T)
 end
 

@@ -58,28 +58,23 @@ const _NATIVE_DIR = normpath(joinpath(@__DIR__, "..", "native"))
 
 # Root of the automatic (`compile_zig`) builds, one install prefix per type
 # set below it, so projects with different `zig_types` sharing this checkout
-# never rebuild (or replace) each other's library: `ENV["JABR_ZIG_BUILD_DIR"]`
-# if set; `native/zig-out/prefs` in a writable checkout; otherwise (a
-# read-only `Pkg.add` install) a scratch directory in the first depot, per
-# Jabr version.
-# Jabr version and source tree (installs of different commits of one version
-# live in different trees).
+# never rebuild (or replace) each other's library: `native/zig-out/prefs` in a
+# writable checkout; otherwise (a read-only `Pkg.add` install) a scratch
+# directory in the first depot. Under a scratch directory or
+# `ENV["JABR_ZIG_BUILD_DIR"]` (which takes precedence), the builds live in a
+# subdirectory per Jabr version and source tree, so several Jabr trees sharing
+# the root do not keep rebuilding each other's libraries.
 function _find_prefs_root()
+    sub = "libjabr-$(pkgversion(Jabr))-$(string(crc32c(_NATIVE_DIR); base=16))"
     d = get(ENV, "JABR_ZIG_BUILD_DIR", "")
-    isempty(d) || return abspath(d)
+    isempty(d) || return joinpath(abspath(d), sub)
     local_root = joinpath(_NATIVE_DIR, "zig-out", "prefs")
     try
         mkpath(local_root)
         Base.Filesystem.iswritable(local_root) && return local_root
     catch
     end
-    tree = string(crc32c(_NATIVE_DIR); base=16)
-    return joinpath(
-        first(DEPOT_PATH),
-        "scratchspaces",
-        string(Base.PkgId(Jabr).uuid),
-        "libjabr-$(pkgversion(Jabr))-$tree",
-    )
+    return joinpath(first(DEPOT_PATH), "scratchspaces", string(Base.PkgId(Jabr).uuid), sub)
 end
 
 # Cached per session (it is consulted on every library lookup); `_init!` resets it.
@@ -250,11 +245,16 @@ function _compile_zig_lib!(types::Vector{String})
         try
             _run_zig_build(zig, spec, prefix, cachearg)
         catch e
-            e isa InterruptException && rethrow()
-            msg = sprint(showerror, e)
-            try
-                write(_failure_record(prefix), _failure_key(types, zig) * "\n" * msg)
-            catch
+            # Record compile failures only: a build that was killed (out of
+            # memory, interrupted) is worth retrying on the next load.
+            if e isa _ZigBuildError && e.permanent
+                try
+                    write(
+                        _failure_record(prefix),
+                        _failure_key(types, zig) * "\n" * sprint(showerror, e),
+                    )
+                catch
+                end
             end
             rethrow()
         end
@@ -264,6 +264,14 @@ function _compile_zig_lib!(types::Vector{String})
     end
     return nothing
 end
+
+# A failed `zig build`; `permanent` unless it was killed by a signal (directly,
+# or a compiler process it ran), so that only reproducible failures are recorded.
+struct _ZigBuildError <: Exception
+    msg::String
+    permanent::Bool
+end
+Base.showerror(io::IO, e::_ZigBuildError) = print(io, e.msg)
 
 function _run_zig_build(zig, spec, prefix, cachearg)
     @info "Jabr.Zig: compiling libjabr ($spec) into $prefix"
@@ -297,14 +305,22 @@ function _run_zig_build(zig, spec, prefix, cachearg)
             ),
         )
     end
-    if proc.exitcode != 0
+    # `success`, not `exitcode`: a process killed by a signal reports exit code 0.
+    if !success(proc)
         out = String(take!(outbuf))
         err = String(take!(errbuf))
         detail = strip(isempty(err) ? out : err)
+        how = if proc.termsignal != 0
+            "was killed by signal $(proc.termsignal)"
+        else
+            "failed with exit code $(proc.exitcode)"
+        end
+        killed = proc.termsignal != 0 || occursin("terminated with signal", detail)
         throw(
-            ErrorException(
-                "Jabr.Zig: `$zig build lib -Dtypes=$spec` failed with exit code $(proc.exitcode)." *
+            _ZigBuildError(
+                "Jabr.Zig: `$zig build lib -Dtypes=$spec` $how." *
                 (isempty(detail) ? "" : "\n" * detail),
+                !killed,
             ),
         )
     end
@@ -766,6 +782,11 @@ _abi_supported(::Type{T}) where {T} = T <: ScalarTypes && isconcretetype(T)
 # a Zig matrix for every ABI type, except one missing from the loaded library,
 # which gets a plain `Matrix` so mixed-type operations keep working.
 _supported(::Type{T}) where {T} = _abi_supported(T) && (_compiled(T) || !_quick_load())
+
+# Storage the Zig kernels take (strided or layout); other arrays (non-strided
+# views, ...) run in Julia whatever the backend, so a missing element type
+# is only an error for these.
+_zig_shaped(a) = !(a isa AbstractArray) || a isa AbstractLayoutMatrix || a isa StridedArray
 
 for (i, (T, t)) in enumerate(_TYPES)
     bit = UInt32(1) << (i - 1)

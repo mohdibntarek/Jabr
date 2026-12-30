@@ -59,6 +59,13 @@ using Jabr: Zig
                         @test_throws ArgumentError Jabr.BLAS.gemm!(
                             'N', 'N', one(T), A, A, zero(T), zeros(T, 3, 3)
                         )
+                        # Arrays the Zig kernels never take still run in Julia.
+                        v = view(x, [1, 2, 3])
+                        @test Jabr.BLAS.dot(v, v) == 3
+                        V = view(A, [1, 2, 3], :)
+                        @test Jabr.BLAS.gemm!(
+                            'N', 'N', one(T), V, V, zero(T), zeros(T, 3, 3)
+                        ) == fill(3, 3, 3)
                     end
                 end
                 for make in (
@@ -181,10 +188,31 @@ end
 
 @testset "build root" begin
     withenv("JABR_ZIG_BUILD_DIR" => "/some/root") do
-        @test Zig._find_prefs_root() == abspath("/some/root")
+        # Per Jabr version and source tree below the given root.
+        r = Zig._find_prefs_root()
+        @test dirname(r) == abspath("/some/root")
+        @test startswith(basename(r), "libjabr-$(pkgversion(Jabr))-")
     end
     withenv("JABR_ZIG_BUILD_DIR" => nothing) do
         @test isdir(Zig._find_prefs_root())
+    end
+end
+
+if !Sys.iswindows()
+    @testset "killed zig builds are not recorded as failures" begin
+        mktempdir() do root
+            fake = joinpath(root, "zig")
+            write(fake, "#!/bin/sh\nkill -9 \$\$\n")
+            chmod(fake, 0o755)
+            e = try
+                Zig._run_zig_build(fake, "f64", joinpath(root, "p"), String[])
+                nothing
+            catch err
+                err
+            end
+            @test e isa Zig._ZigBuildError && !e.permanent
+            @test occursin("killed by signal", sprint(showerror, e))
+        end
     end
 end
 
@@ -202,7 +230,15 @@ end
         # When a real library is at hand, leave a copy where the failed
         # rebuild would install: it is out of date and must not be loaded.
         types = Zig.isavailable() ? Zig.compiled_types() : ["f16"]
-        prefix = joinpath(root, join(types, "-"))
+        broot = withenv(Zig._find_prefs_root, "JABR_ZIG_BUILD_DIR" => root)
+        prefix = joinpath(broot, join(types, "-"))
+        # A `zig` whose build fails (a compile error is recorded; a missing
+        # `zig` is not, Windows has no shell script to fake one with).
+        fake = Sys.iswindows() ? nothing : joinpath(root, "zig")
+        if fake !== nothing
+            write(fake, "#!/bin/sh\necho 'error: bogus compile error' >&2\nexit 1\n")
+            chmod(fake, 0o755)
+        end
         if Zig.isavailable()
             lib = Zig._lib_in(prefix)
             mkpath(dirname(lib))
@@ -223,7 +259,7 @@ print("JABR-OK")
 """;
             prefs="compile_zig = true\nzig_types = [$(join(repr.(types), ", "))]\n",
             env=Dict(
-                "JABR_ZIG" => joinpath(tempdir(), "no-such-dir", "zig"),
+                "JABR_ZIG" => something(fake, joinpath(tempdir(), "no-such-dir", "zig")),
                 "JABR_ZIG_BUILD_DIR" => root,
             ),
         )
@@ -231,7 +267,8 @@ print("JABR-OK")
         @test ok && occursin("JABR-OK", out)
         @test occursin("automatic compilation of libjabr", err)
         # Recorded, so later loads with the same sources and `zig` skip it.
-        @test isfile(Zig._failure_record(prefix))
+        fake === nothing || @test isfile(Zig._failure_record(prefix))
+        fake === nothing || @test occursin("bogus compile error", err)
     end
 end
 

@@ -96,20 +96,24 @@ end
 
 # The common element type when the Zig kernels can take these arrays, else
 # `nothing` (the caller falls back to Julia). An ABI type missing from the
-# loaded library throws the "not compiled" error instead: the Zig backend was
-# requested, so silently running Julia would hide it.
+# loaded library throws the "not compiled" error instead when the arrays are
+# ones the kernels take: the Zig backend was requested, so silently running
+# Julia would hide it.
 function _eltype_of(arrays...)
     T = eltype(first(arrays))
     _abi_supported(T) || return nothing
     all(a -> eltype(a) === T, arrays) || return nothing
     if !_compiled(T)
-        if !_try_load()
+        if !_quick_load()
             # Without a library, Zig operands report how to build it (as
-            # their Level-3 calls do); plain arrays fall back to Julia.
-            any(a -> a isa LayoutMatrix, arrays) && _load()
-            return nothing
+            # their Level-3 calls do; `_load` also notices a library built
+            # since); plain arrays fall back to Julia.
+            any(a -> a isa LayoutMatrix, arrays) || return nothing
+            _load()
+            _compiled(T) && return T
         end
-        _compiled(T) || _not_compiled(T)
+        all(_zig_shaped, arrays) || return nothing
+        _not_compiled(T)
     end
     return T
 end

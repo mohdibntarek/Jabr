@@ -97,9 +97,12 @@ instead. If the automatic build fails (no `zig`, the wrong Zig version, a
 compile error), loading `Jabr` logs the error and continues without the Zig
 backend. In a read-only install (`Pkg.add`), the build goes to a scratch
 directory in your depot instead of `native/zig-out/prefs/`; set
-`ENV["JABR_ZIG_BUILD_DIR"]` to choose the location. A build is reused while
+`ENV["JABR_ZIG_BUILD_DIR"]` to choose the location (builds go in a
+subdirectory per Jabr version and source tree there). A build is reused while
 the native sources and `zig_types` are unchanged; after upgrading Zig or
-changing build flags, delete that type set's directory to force a rebuild.
+changing build flags, delete that type set's directory to force a rebuild. A
+compile error is not retried for an hour unless the sources, `zig_types` or
+`zig` change.
 
 `Jabr.Zig.configure(; compile_zig=true, types=["f32", "f64"])` writes the same
 preferences to the active project's `LocalPreferences.toml` from Julia; restart
