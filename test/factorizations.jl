@@ -436,6 +436,15 @@ end
         @test Jabr.ldlt(Jabr.hermitian(wrap(fam, Ac)); pivot=piv, check=false).info == 1
         @test_throws Jabr.SingularException Jabr.ldlt(Jabr.hermitian(wrap(fam, Ac)); pivot=piv)
     end
+    # Blocked Bunch-Kaufman 2x2 pivot with a subnormal off-diagonal d21
+    # (1/d21 overflowed to Inf, giving NaN in L).
+    for (Tb, sb) in ((Float64, 1e-310), (Float32, 1f-39))
+        Ab = Tb[0 1 1; 1 0 0; 1 0 1] .* sb
+        Fb = Jabr.ldlt(wrap(fam, Ab))
+        @test Fb.block2[1]
+        @test all(isfinite, Matrix(Fb.L))
+        @test Matrix(Fb.L)[3, 1:2] ≈ [0, 1] atol = 1e-6
+    end
     # QR keeps a NaN diagonal in R (it used to become 0 with tau = 0).
     for Tq in (Float64, ComplexF64), piv in (false, true)
         Rq = Matrix(Jabr.qr(wrap(fam, Tq[NaN 1; 0 1]); pivot=piv).R)

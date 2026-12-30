@@ -2192,7 +2192,21 @@ function _f_ldasyf_lower!(F::AbstractMatrix{T}, k0::Int, n::Int, nb::Int,
                     end
                 end
             else
-                if k + 2 < nsub
+                if k + 2 < nsub && _f_tiny(_f_absmax(unsafe_load(wcolk, k + 2)))
+                    # inv(d21) would overflow for a subnormal d21: use the
+                    # division form (no reciprocal).
+                    d21 = unsafe_load(wcolk, k + 2)
+                    cd21 = herm ? conj(d21) : d21
+                    d11 = unsafe_load(wcol1, k + 2) / d21
+                    d22 = unsafe_load(wcolk, k + 1) / cd21
+                    t = herm ? inv(_f_to_T(T, real(d11 * d22) - one(R))) : inv(d11 * d22 - one(T))
+                    for j in (k + 2):(nsub - 1)
+                        w1 = unsafe_load(wcolk, j + 1)
+                        w2 = unsafe_load(wcol1, j + 1)
+                        _f_lower_set!(asub, ld, j + 1, k + 1, t * ((d11 * w1 - w2) / cd21))
+                        _f_lower_set!(asub, ld, j + 1, k + 2, t * ((d22 * w2 - w1) / d21))
+                    end
+                elseif k + 2 < nsub
                     d21 = unsafe_load(wcolk, k + 2)
                     invd21 = inv(d21)
                     if herm

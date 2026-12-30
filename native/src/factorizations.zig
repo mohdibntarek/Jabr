@@ -2292,7 +2292,36 @@ fn ldasyfLower(
                     }
                 }
             } else {
-                if (k + 2 < nsub) {
+                if (k + 2 < nsub and factTiny(R, factAbsMax(T, wcol[k + 1]))) {
+                    // 1/d21 would overflow for a subnormal d21: use the
+                    // division form (no reciprocal).
+                    const d21 = wcol[k + 1];
+                    if (herm) {
+                        const d11 = ops.div(wcol1[k + 1], d21);
+                        const d22 = ops.div(wcol[k], ops.conj(d21));
+                        const tden = Rops.sub(ops.realVal(ops.mul(d11, d22)), Rops.one());
+                        const t = ops.fromReal(Rops.div(Rops.one(), tden));
+                        const cd21 = ops.conj(d21);
+                        j = k + 2;
+                        while (j < nsub) : (j += 1) {
+                            const w1 = wcol[j];
+                            const w2 = wcol1[j];
+                            lp[(k0 + j) + (k0 + k) * ld] = ops.mul(t, ops.div(ops.sub(ops.mul(d11, w1), w2), cd21));
+                            lp[(k0 + j) + (k0 + k + 1) * ld] = ops.mul(t, ops.div(ops.sub(ops.mul(d22, w2), w1), d21));
+                        }
+                    } else {
+                        const d11 = ops.div(wcol1[k + 1], d21);
+                        const d22 = ops.div(wcol[k], d21);
+                        const t = ops.div(ops.one(), ops.sub(ops.mul(d11, d22), ops.one()));
+                        j = k + 2;
+                        while (j < nsub) : (j += 1) {
+                            const w1 = wcol[j];
+                            const w2 = wcol1[j];
+                            lp[(k0 + j) + (k0 + k) * ld] = ops.mul(t, ops.div(ops.sub(ops.mul(d11, w1), w2), d21));
+                            lp[(k0 + j) + (k0 + k + 1) * ld] = ops.mul(t, ops.div(ops.sub(ops.mul(d22, w2), w1), d21));
+                        }
+                    }
+                } else if (k + 2 < nsub) {
                     const d21 = wcol[k + 1];
                     const invd21 = ops.div(ops.one(), d21);
                     if (herm) {
