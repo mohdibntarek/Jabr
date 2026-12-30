@@ -204,6 +204,10 @@ export declare class Jabr implements JabrOwner {
     private _makeLinearAlgebra;
     private _bindMethods;
     get version(): number;
+    /** True when this instance runs the standalone WASI WebAssembly module. */
+    get isWasi(): boolean;
+    /** True when this instance runs the native libjabr C ABI (regular host build). */
+    get isNative(): boolean;
     get hasTypes(): string[];
     hasType(tag: string): boolean;
     get_num_threads(): number;

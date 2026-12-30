@@ -1,20 +1,20 @@
 # TypeScript and JavaScript quick start
 
-The **jabr-wasi** package wraps Jabr for TypeScript and plain JavaScript. It
-has one high-level API and two interchangeable backends, chosen when the
-library is loaded:
+The **jabr** package wraps Jabr for TypeScript and plain JavaScript. One
+package provides one high-level API and two interchangeable backends, chosen
+when the library is loaded:
 
 | Backend | What it loads | Use it for |
 |---|---|---|
 | `frontend` | `jabr.wasm`, the standalone WASI-compiled Zig module | Browsers, web workers, Deno, Bun, Node.js, and any JavaScript runtime with WebAssembly SIMD. It has **no host imports** and works on **any CPU architecture**. |
-| `backend` | native `libjabr` (`libjabr.so`/`.dylib`/`.dll`) through the C ABI | Node.js backend/server code (and any runtime that can load the optional Koffi FFI package). It uses OS worker threads and passes typed arrays to native code without copying. |
+| `backend` | native `libjabr` (`libjabr.so`/`.dylib`/`.dll`) through the C ABI | Node.js backend/server code (and any runtime that can load the optional Koffi FFI package). This is the **regular native Zig build** (`zig build lib`, not WASI): it links libc/pthreads, owns a real OS worker-thread pool, supports multiple threads through workspaces/`threads`/`BLAS.set_num_threads`, and passes typed arrays to native code without copying. |
 | `auto` | native backend when a library is available, otherwise the bundled WASI module | Default when no target is passed. Browsers/workers always use the frontend. |
 
 The package ships TypeScript declarations, ESM and CommonJS builds, and the
 prebuilt WASI module, so it works from both TypeScript and plain JavaScript
 projects without a TypeScript compiler or build step. Plain JavaScript can
-use `import { loadJabr } from "jabr-wasi"` (ESM) or
-`const { loadJabr } = require("jabr-wasi")` (CommonJS) exactly as shown
+use `import { loadJabr } from "jabr"` (ESM) or
+`const { loadJabr } = require("jabr")` (CommonJS) exactly as shown
 below.
 
 ## Install with any package manager
@@ -30,20 +30,23 @@ npm install /path/to/Jabr
 
 # Or pack a tarball once and install it anywhere:
 npm pack
-npm install ./jabr-wasi-0.1.0.tgz
+npm install ./jabr-0.1.0.tgz
 
 # From the repository root itself:
 npm install .
 ```
 
-The package name is `jabr-wasi`:
+The package name is `jabr`. (The unscoped `jabr` name on the public npm
+registry is currently held by an unrelated package; local path/tarball
+installation works with this name, while registry publication would need a
+scope or coordination.)
 
 ```js
 // ESM (JavaScript or TypeScript)
-import { loadJabr } from "jabr-wasi";
+import { loadJabr } from "jabr";
 
 // CommonJS
-const { loadJabr } = require("jabr-wasi");
+const { loadJabr } = require("jabr");
 ```
 
 The only runtime dependency is the optional `koffi` package for the native
@@ -58,7 +61,7 @@ runtimes on x86-64, arm64, wasm and any other architecture.
 backend explicitly with `target: "frontend"` or `target: "backend"`:
 
 ```js
-import { loadJabr } from "jabr-wasi";
+import { loadJabr } from "jabr";
 
 // WASI WebAssembly: runs anywhere WebAssembly runs, including browsers.
 const web = await loadJabr({ target: "frontend" });
@@ -74,7 +77,23 @@ const native = await loadJabr({
 tries the native library in server runtimes, falling back to WASI if no
 library can be built or found. `mode` is accepted as an alias for `target`.
 
-### Backend loading, building and architectures
+### Backend: native C ABI (not WASI), multithreaded
+
+The two backends are two builds of the same Zig library:
+
+- `frontend` loads `jabr.wasm`, compiled with target `wasm32-wasi` and
+  `single_threaded = true`. It has no host imports; `threads > 1` is accepted
+  up to workspace `max_threads` but executes single-threaded.
+- `backend` loads the regular host `libjabr` shared library built by
+  `zig build lib` (native Linux/macOS/Windows target, libc/pthreads, **not**
+  `single_threaded`). Its BLAS-3 and factorization workspaces spawn a real OS
+  worker pool; request threads with `{ threads: n }`,
+  `jabr.BLAS.set_num_threads(n)`, or `new jabr.Workspace(dtype, maxThreads)`.
+  `jabr.isNative` is true and `jabr.libraryPath` reports the loaded library;
+  on the WASI frontend `jabr.isWasi` is true and `libraryPath` is undefined.
+
+One package carries both backends so the same `loadJabr({ target })` call
+selects either; there is no separate frontend/backend package to install.
 
 Backend mode searches for `libjabr` in this order:
 
@@ -147,8 +166,8 @@ In browser builds with Vite, Webpack, Rollup, Parcel or Bun, pass the WASM
 asset explicitly (bundlers copy it next to the JS chunk):
 
 ```js
-import wasmUrl from "jabr-wasi/wasm?url"; // Vite; use your bundler's asset URL
-import { loadJabr } from "jabr-wasi";
+import wasmUrl from "jabr/wasm?url"; // Vite; use your bundler's asset URL
+import { loadJabr } from "jabr";
 
 const jabr = await loadJabr({ target: "frontend", wasm: wasmUrl });
 ```
@@ -162,7 +181,7 @@ HTTP the default fetch resolves relative to the module URL.
 ## First program
 
 ```js
-import { loadJabr } from "jabr-wasi";
+import { loadJabr } from "jabr";
 
 const jabr = await loadJabr({ target: "frontend" });
 
@@ -233,7 +252,7 @@ uncompiled type throw an error explaining how to rebuild.
 
 ## License and API provenance
 
-`jabr-wasi` and Jabr are MIT-licensed (see `LICENSE`). All implementation code
+`jabr` and Jabr are MIT-licensed (see `LICENSE`). All implementation code
 in `typescript/` was written from scratch for Jabr. The Julia-style factor,
 solve and linear-algebra APIs follow Jabr's own MIT-licensed Julia/Zig API
 (which in turn follows Julia's MIT-licensed `LinearAlgebra` conventions). The

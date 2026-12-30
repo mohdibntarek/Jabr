@@ -125,10 +125,12 @@ ws.close();
 
 The frontend WASI module is compiled single-threaded (`single_threaded =
 true`): passing `threads > 1` up to the workspace's `max_threads` is accepted
-for API compatibility but still executes on one thread. In the backend
-native build, workspaces spawn real OS worker threads. A cached workspace per
-scalar type grows monotonically when a larger thread count is requested;
-passing `ws` bypasses the cache. `threads` must satisfy
+for API compatibility but still executes on one thread. The backend loads the
+regular native `libjabr` build (`zig build lib`, not WASI, libc/pthreads):
+its workspaces spawn real OS worker threads, so `threads: 4` or
+`jabr.BLAS.set_num_threads(4)` runs BLAS-3/factorization updates in parallel.
+A cached workspace per scalar type grows monotonically when a larger thread
+count is requested; passing `ws` bypasses the cache. `threads` must satisfy
 `1 <= threads <= ws.maxThreads`.
 
 ## Errors

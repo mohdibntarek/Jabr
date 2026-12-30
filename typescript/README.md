@@ -16,7 +16,7 @@ algebra library. It has two interchangeable backends selected when loading:
 npm install .                 # or: pnpm add ., yarn add ., bun add .
 # or build a tarball and install it anywhere:
 npm pack
-npm install ./jabr-wasi-0.1.0.tgz
+npm install ./jabr-0.1.0.tgz
 
 # Rebuild the WASM module and native libjabr with Zig 0.17+, and the JS/TS
 # bundles and declarations (uses the checked-in artifacts if Zig is absent):
@@ -27,7 +27,7 @@ TypeScript declarations ship with the package; plain JavaScript ESM and
 CommonJS projects import it the same way:
 
 ```js
-import { loadJabr } from "jabr-wasi";
+import { loadJabr } from "jabr";
 
 // Frontend/WASI (default in browsers): works with no Zig and no native lib.
 const jabr = await loadJabr({ target: "frontend" });
@@ -39,11 +39,15 @@ console.log(A.mul(B).toArray()); // [[4, 5], [10, 11]]
 const native = await loadJabr({ target: "backend" });
 ```
 
-`target` can be `"frontend"`, `"backend"` or `"auto"`. In `"auto"` mode,
-browsers/workers use the bundled WASI module, while server runtimes prefer
-the native library and fall back to WASI when it is unavailable. If backend
-mode cannot find libjabr and Zig is installed, it builds it automatically
-(`zig build lib`) just like Julia's `compile_zig` preference; set
+`target` can be `"frontend"`, `"backend"` or `"auto"`. One package carries both
+backends: `frontend` is the standalone single-threaded WASI module, while
+`backend` loads the regular native `libjabr` build (not WASI) with a real
+pthread worker pool for multithreaded BLAS-3/factorization work. In `"auto"`
+mode, browsers/workers use the bundled WASI module, while server runtimes
+prefer the native library and fall back to WASI when it is unavailable. If
+backend mode cannot find libjabr and Zig is installed, it builds it
+automatically (`zig build lib`) just like Julia's `compile_zig` preference;
+set
 `autoBuild: false` or `library: "/path/to/libjabr.so"` (or `JABR_LIB`) to
 control it. Environment variables mirror the other wrappers:
 `JABR_TYPES`, `JABR_ZIG`, `JABR_LIB`, `JABR_AUTO_BUILD=0`,
@@ -53,7 +57,7 @@ WASI module and native library later with
 --force`). In bundler-based frontends, pass the WASM asset explicitly:
 
 ```js
-import wasmUrl from "jabr-wasi/wasm?url";
+import wasmUrl from "jabr/wasm?url";
 const jabr = await loadJabr({ target: "frontend", wasm: wasmUrl });
 ```
 
@@ -94,7 +98,7 @@ for guides, the API overview and how to use it from plain JavaScript.
 
 ## License and API provenance
 
-Jabr and `jabr-wasi` are MIT-licensed (see `LICENSE`). All implementation code
+Jabr and `jabr` are MIT-licensed (see `LICENSE`). All implementation code
 in `typescript/` was written from scratch for Jabr. The Julia-style factor,
 solve and linear-algebra APIs follow Jabr's own MIT-licensed Julia/Zig API
 (which in turn follows Julia's MIT-licensed `LinearAlgebra` conventions). The

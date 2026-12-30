@@ -192,13 +192,13 @@ Zig and works on any architecture.
 ```sh
 # Any JavaScript package manager works; from the repository root:
 npm install .            # or: pnpm add ., yarn add ., bun add .
-# or: npm pack && npm install ./jabr-wasi-0.1.0.tgz
+# or: npm pack && npm install ./jabr-0.1.0.tgz
 npm run build            # optionally rebuild WASM + native lib + bundles (uses Zig if present)
 jabr-build --types all --force   # rebuild only Zig artifacts (installed CLI)
 ```
 
 ```js
-import { loadJabr } from "jabr-wasi"; // or: const { loadJabr } = require("jabr-wasi");
+import { loadJabr } from "jabr"; // or: const { loadJabr } = require("jabr");
 
 // Choose the backend when loading: WASI WebAssembly for frontends/any JS
 // runtime, or the native C ABI for Node.js backend code.
@@ -219,14 +219,16 @@ const N = np.array([[4, 1], [1, 3]]);
 console.log(np.linalg.det(N), np.linalg.solve(N, [1, 2]).toArray());
 ```
 
-`loadJabr({ target: "frontend" })` loads the bundled import-free `wasm32-wasi`
-module; `loadJabr({ target: "backend" })` loads `libjabr.so`/`.dylib`/`.dll`
-through Koffi and auto-runs `zig build lib` when it is missing (disable with
+`loadJabr({ target: "frontend" })` loads the bundled import-free
+single-threaded `wasm32-wasi` module; `loadJabr({ target: "backend" })` loads
+the regular native `libjabr.so`/`.dylib`/`.dll` build (not WASI: libc/pthreads
+with a real OS worker pool for multiple threads) through Koffi and auto-runs
+`zig build lib` when it is missing (disable with
 `autoBuild: false` or `JABR_AUTO_BUILD=0`, point at a library with
 `library`/`JABR_LIB`, or choose scalar types with `types`/`JABR_TYPES`).
 `target: "auto"` uses WASI in browsers/workers and prefers native on servers.
 In bundler-based frontends, pass the WASM asset (`import wasmUrl from
-"jabr-wasi/wasm?url"` in Vite, or pass bytes/URL via `{ wasm }`). Environment
+"jabr/wasm?url"` in Vite, or pass bytes/URL via `{ wasm }`). Environment
 variables mirror the other wrappers: `JABR_TYPES`, `JABR_ZIG`, `JABR_LIB`,
 `JABR_AUTO_BUILD`, `JABR_REBUILD`, `JABR_NATIVE_DIR`. See the
 [TypeScript quick start](docs/typescript/index.md).
