@@ -1218,9 +1218,13 @@ fn householderColFast(comptime T: type, x: [*]T, len: usize) struct { sigma: T, 
     const Rops = FactorOps(ops.RealScalar);
     const scale = factMaxAbsContig(T, x, len);
     if (Rops.isZero(scale)) {
-        // No reflection (tau = 0); keep the diagonal as LAPACK xLARFG does
-        // (beta = alpha), so a NaN (which never raises `scale`) survives
-        // into R instead of being replaced by 0.
+        // No reflection (tau = 0). NaN never raises `scale`, so a column of
+        // zeros and NaNs lands here: report NaN on the diagonal rather than
+        // treating it as a zero column.
+        if (comptime @typeInfo(ops.RealScalar) == .float) {
+            if (factAnyNan(T, x, len))
+                return .{ .sigma = ops.fromReal(std.math.nan(ops.RealScalar)), .tau = ops.zero() };
+        }
         return .{ .sigma = x[0], .tau = ops.zero() };
     }
     // An Inf entry makes the norm NaN (Inf/Inf in the scaled sum), so the
@@ -1434,7 +1438,8 @@ fn factColNormReal(comptime R: type, x: [*]const R, len: usize) R {
         const a = @abs(x[i]);
         if (a > scale) scale = a;
     }
-    if (scale == 0) return 0;
+    // NaN never raises `scale`: a column of zeros and NaNs has a NaN norm.
+    if (scale == 0) return if (factAnyNan(R, x, len)) std.math.nan(R) else 0;
     // An Inf entry: Inf/Inf would make the norm NaN and hide the column
     // (a NaN entry, which never raises `scale`, still makes it NaN).
     if (std.math.isInf(scale)) return if (factAnyNan(R, x, len)) std.math.nan(R) else scale;

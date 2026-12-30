@@ -2664,9 +2664,10 @@ function _f_householder_col!(x::Ptr{T}, len::Int) where {T}
     xp, cnt = _f_real_ptr(x, len)
     scale = _f_maxabs_real_parts(xp, cnt)
     if iszero(scale)
-        # No reflection (tau = 0); keep the diagonal as LAPACK xLARFG does
-        # (beta = alpha), so a NaN (which never raises `scale`) survives
-        # into R instead of being replaced by 0.
+        # No reflection (tau = 0). NaN never raises `scale`, so a column of
+        # zeros and NaNs lands here: report NaN on the diagonal rather than
+        # treating it as a zero column.
+        _f_any_nan(x, len) && return _f_to_T(T, R(NaN)), zero(T)
         return _fg(x, 0), zero(T)
     end
     # An Inf entry makes the norm NaN (Inf/Inf in the scaled sum), so the
@@ -2790,7 +2791,8 @@ function _f_col_norm(
     ptr = _fpadd(p, (col - 1) * ld + (row - 1))
     rp, cnt = _f_real_ptr(ptr, nrows)
     scale = _f_maxabs_real_parts(rp, cnt)
-    iszero(scale) && return zero(R)
+    # NaN never raises `scale`: a column of zeros and NaNs has a NaN norm.
+    iszero(scale) && return _f_any_nan(ptr, nrows) ? R(NaN) : zero(R)
     # Inf/Inf would make the norm NaN; a NaN entry (which never raises
     # `scale`) still does, as in `_f_householder_col!`.
     isinf(scale) && return _f_any_nan(ptr, nrows) ? R(NaN) : scale

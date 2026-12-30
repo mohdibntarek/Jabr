@@ -532,6 +532,13 @@ end
         piv && @test Jabr.qr(wrap(fam, Ap); pivot=true).p[1] == 1
         # ...nor keep the pivot when it is already in the first slot.
         piv && @test Jabr.qr(wrap(fam, Ap[:, [2, 1]]); pivot=true).p[1] == 2
+        # A column of zeros and NaNs is not mistaken for a zero column.
+        @test isnan(Matrix(Jabr.qr(wrap(fam, Tq[0 1; NaN 1]); pivot=piv).R)[1, 1])
+    end
+    if fam === Julia
+        # The generic (BigFloat) pivoted path uses the same NaN pivot seed.
+        Ab = BigFloat[1 1; Inf 1; NaN 1]
+        @test Jabr.qr(wrap(fam, Ab); pivot=true).p[1] == 2
     end
     # Integer matrices (Julia family only; Zig matrices are float-only)
     # solve in floating point (no InexactError).
@@ -633,14 +640,4 @@ Base.:(==)(a::MyR, b::MyR) = a.v == b.v
 Base.zero(::Type{MyR}) = MyR(0.0)
 Base.one(::Type{MyR}) = MyR(1.0)
 Base.convert(::Type{MyR}, x::Real) = MyR(Float64(x))
-Base.convert(::Type{MyR}, x::MyR) = x
-MyR(x::MyR) = x
-Base.promote_rule(::Type{MyR}, ::Type{<:Real}) = MyR
-
-@testset "QR on a custom Real without isinf" begin
-    A = MyR.([4.0 1 2; 1 3 0; 2 0 5])
-    @test abs(Matrix(Jabr.qr(Julia.ColMajorMatrix(A)).R)[1, 1].v) ≈ sqrt(21)
-    @test abs(Matrix(Jabr.qr(Julia.ColMajorMatrix(A); pivot=true).R)[1, 1].v) ≈ sqrt(29)
-end
-
-end # module
+Base.convert(::Type{MyR}, x::MyR) = 

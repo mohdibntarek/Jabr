@@ -1768,6 +1768,9 @@ function _jl_qr_unblocked_generic!(
         if pivot
             best = j
             bestn = _column_norm(F, j, m, j)
+            # A NaN norm never wins a comparison: seed below every real norm
+            # (as the fast path does) so a NaN column does not keep the pivot.
+            bestn isa AbstractFloat && isnan(bestn) && (bestn = oftype(bestn, -Inf))
             @inbounds for c in (j + 1):n
                 cn = _column_norm(F, j, m, c)
                 if cn > bestn
