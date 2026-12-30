@@ -4,15 +4,25 @@ on:
   pull_request:
     branches:
       - main
-    paths-ignore:
-      - 'docs/**'
-      - '**/*.md'
+    paths:
+      - 'src/**'
+      - 'ext/**'
+      - 'test/jet*.jl'
+      - 'test/Project.toml'
+      - 'test/Manifest.toml'
+      - 'Project.toml'
+      - 'Manifest.toml'
   push:
     branches:
       - main
-    paths-ignore:
-      - 'docs/**'
-      - '**/*.md'
+    paths:
+      - 'src/**'
+      - 'ext/**'
+      - 'test/jet*.jl'
+      - 'test/Project.toml'
+      - 'test/Manifest.toml'
+      - 'Project.toml'
+      - 'Manifest.toml'
   workflow_dispatch:
 
 concurrency:
