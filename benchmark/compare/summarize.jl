@@ -235,6 +235,29 @@ const THEMES = Dict(
 xml(s) = replace(string(s), "&" => "&amp;", "<" => "&lt;", ">" => "&gt;")
 fmtx(r) = r >= 10 ? @sprintf("%.0f×", r) : @sprintf("%.2f×", r)
 
+# Separate log2 domain and ticks per panel, fitted to that panel's data.
+function panel_axis(hs)
+    vals = Float64[s for (_, s, _) in hs]
+    push!(vals, 1.0)
+    logs = log2.(max.(vals, 1e-12))
+    lo0, hi0 = extrema(logs)
+    span = max(hi0 - lo0, 0.08)
+    margin = max(0.12 * span, 0.02)
+    lo, hi = lo0 - margin, hi0 + margin
+    raw = (hi - lo) / 5
+    steps = (0.05, 0.1, 0.2, 0.25, 0.5, 1.0)
+    step = last(steps)
+    for st in steps
+        if st >= raw
+            step = st
+            break
+        end
+    end
+    ticks = [k * step for k in ceil(Int, lo / step):floor(Int, hi / step)]
+    isempty(ticks) && (ticks = [0.0])
+    return lo, hi, ticks
+end
+
 function svg(panels, theme, meta)
     c = THEMES[theme]
     W = 880
@@ -243,28 +266,6 @@ function svg(panels, theme, meta)
     labelw = 150
     valw = 78
     rowh = 20
-    # Separate log2 domain and ticks per panel, computed from that panel's data.
-    function panel_axis(hs)
-        vals = Float64[s for (_, s, _) in hs]
-        push!(vals, 1.0)
-        logs = log2.(max.(vals, 1e-12))
-        lo0, hi0 = extrema(logs)
-        span = max(hi0 - lo0, 0.08)
-        pad = max(0.12 * span, 0.02)
-        lo, hi = lo0 - pad, hi0 + pad
-        raw = (hi - lo) / 5
-        steps = (0.05, 0.1, 0.2, 0.25, 0.5, 1.0)
-        step = last(steps)
-        for st in steps
-            if st >= raw
-                step = st
-                break
-            end
-        end
-        ticks = [k * step for k in ceil(Int, lo / step):floor(Int, hi / step)]
-        isempty(ticks) && (ticks = [0.0])
-        return lo, hi, ticks
-    end
     plotw = colw - labelw - valw
     xof(r, x0, lo, hi) =
         x0 + labelw + plotw * (clamp(log2(r), lo, hi) - lo) / (hi - lo)
