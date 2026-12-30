@@ -4016,6 +4016,8 @@ pub fn Blas3(comptime Real: type) type {
             const bo = Op.of(transb);
             if (comptime use_simd) {
                 if (req == 1 and m <= 64 and n <= 64 and k <= 64) {
+                    // Same scratch guarantee `Direct.run` asserts.
+                    std.debug.assert(!bo.isTrans() or ws.b.len >= Direct.btr_len);
                     if (ao.isTrans()) {
                         if (alpha == 1) {
                             Direct.runSerial(true, true, c, ldc, a, lda, b, ldb, bo.isTrans(), ws.b.ptr, m, n, k, alpha, beta);

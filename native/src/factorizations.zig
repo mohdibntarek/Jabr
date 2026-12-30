@@ -2734,8 +2734,7 @@ fn ldltPivotedBlocked(
     const nb: usize = @min(n, 64);
     const ipiv = try allocator.alloc(isize, n);
     defer allocator.free(ipiv);
-    // Column staging buffer for the final L pass; allocated before any
-    // work so an allocation failure leaves the input untouched.
+    // Column staging buffer for the final L pass, allocated with ipiv.
     const colbuf = try allocator.alloc(T, n);
     defer allocator.free(colbuf);
     @memset(ipiv, 0);
