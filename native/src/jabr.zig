@@ -3622,7 +3622,10 @@ pub fn Blas3(comptime Real: type) type {
         /// grid with the fewest tiles per worker whose per-worker B slots
         /// (`ceil(panels / ncg)` panels each) fit `cap` panels. Each C
         /// element's arithmetic does not depend on the grid, so results are
-        /// identical for every thread count. Mirrors Julia's `_bpack_grid`.
+        /// identical for every thread count. Same grid choice as Julia's
+        /// `_bpack_grid`; the row unit differs (MR here; Julia uses 8-row
+        /// multiples on AVX-512 for its 8-row kernels, while Zig's direct
+        /// row tile is register-derived, see `Direct.directRows`).
         fn bpackGrid(nworkers: usize, panels: usize, rowtiles: usize, cap: usize) [2]usize {
             if (panels >= nworkers) return .{ nworkers, 1 };
             const p = @max(panels, 1);
@@ -3666,9 +3669,11 @@ pub fn Blas3(comptime Real: type) type {
             const rg = worker / ncg;
             const c0 = @min(g.nj, ((panels * cg) / ncg) * NR);
             const c1 = @min(g.nj, ((panels * (cg + 1)) / ncg) * NR);
-            const rows = alignUp((g.m + nrg - 1) / nrg, MR);
-            const r0 = @min(g.m, rg * rows);
-            const r1 = @min(g.m, r0 + rows);
+            // Balanced row groups of whole MR-row tiles: `nrg <= rowtiles`,
+            // so every group gets at least one tile.
+            const rowtiles = (g.m + MR - 1) / MR;
+            const r0 = @min(g.m, ((rowtiles * rg) / nrg) * MR);
+            const r1 = @min(g.m, ((rowtiles * (rg + 1)) / nrg) * MR);
             if (c0 >= c1 or r0 >= r1) return;
             const slot_cols = ((panels + ncg - 1) / ncg) * NR;
             const buf = g.buf + worker * KCB * slot_cols;

@@ -4356,6 +4356,11 @@ end
     return best
 end
 
+# Row unit of packed-B/direct-A row groups: AVX-512 kernels work in 8-row
+# blocks, so group edges stay on them (only the last group has a partial
+# block); otherwise MR rows.
+@inline _bpack_row_unit(::Type{T}) where {T} = _HAS_AVX512[] ? lcm(_mr(T), 8) : _mr(T)
+
 function _bpack_worker!(
     ctx::_GemmCtx{T}, worker::Int, nw::Int, jc::Int, nj::Int,
     pc::Int, kc::Int,
@@ -4363,10 +4368,7 @@ function _bpack_worker!(
     T === Float64 || T === Float32 || return nothing
     NRv = _nr(T); MRv = _mr(T); KB = _kc_bpack(T); MCv = _mc_bpack(T, ctx.m)
     panels = cld(nj, NRv)
-    # AVX-512 kernels work in 8-row blocks: keep row-group edges on them so
-    # only the last group has a partial block. The grid counts row tiles in
-    # the same unit, so no row group comes out empty.
-    RA = _HAS_AVX512[] ? lcm(MRv, 8) : MRv
+    RA = _bpack_row_unit(T)
     # The B buffer holds at least KB * (NC_bpack + nw*NR) elements (_b_need).
     ncg, nrg = _bpack_grid(nw, panels, cld(ctx.m, RA), _nc_bpack(T) ÷ NRv + nw)
     worker < ncg * nrg || return nothing
@@ -4376,9 +4378,11 @@ function _bpack_worker!(
     # panel, and no two groups write the same C columns.
     c0 = min(nj, div(panels * cg, ncg) * NRv)
     c1 = min(nj, div(panels * (cg + 1), ncg) * NRv)
-    rows = _align_up(cld(ctx.m, nrg), RA)
-    r0 = min(ctx.m, rg * rows)
-    r1 = min(ctx.m, r0 + rows)
+    # Balanced row groups of whole RA-row tiles: `nrg <= rowtiles`, so every
+    # group gets at least one tile.
+    rowtiles = cld(ctx.m, RA)
+    r0 = min(ctx.m, div(rowtiles * rg, nrg) * RA)
+    r1 = min(ctx.m, div(rowtiles * (rg + 1), nrg) * RA)
     (c0 >= c1 || r0 >= r1) && return nothing
     bstride = cld(panels, ncg) * NRv
     buf = _padd(ctx.bp, worker * KB * bstride)
@@ -4433,7 +4437,7 @@ function _gemm_bpack_direct_a!(ctx::_GemmCtx{T}, nt::Int) where {T}
     # Fewer column panels than threads (tall-skinny C): the worker grid adds
     # row groups (see _bpack_grid) instead of idling threads.
     strips = max(1, cld(n, NRv))
-    cap = strips >= nt ? nt : min(nt, strips * max(1, cld(ctx.m, _mr(T))))
+    cap = strips >= nt ? nt : min(nt, strips * max(1, cld(ctx.m, _bpack_row_unit(T))))
     nw = _choose_workers(nt, cap, _thread_wake_work(T), work, cap)
     jc = 0
     blocks_left = cld(n, NCv)
