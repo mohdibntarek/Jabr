@@ -162,7 +162,9 @@ def make_cmdclasses(project_dir: Path):
             outputs = list(super().get_outputs(include_bytecode=include_bytecode))
             lib = _find_lib(project_dir)
             if lib is not None and hasattr(self, "build_lib"):
-                outputs.append(str(Path(self.build_lib) / "jabr" / "_lib" / _lib_names()[0]))
+                outputs.append(
+                    str(Path(self.build_lib) / "jabr" / "_lib" / _lib_names()[0])
+                )
             return outputs
 
     class bdist_wheel(_bdist_wheel):

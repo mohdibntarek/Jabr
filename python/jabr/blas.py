@@ -76,12 +76,15 @@ def _mutable_vec(value, dtype):
             return arr, lambda: orig
     work = np.array(arr, dtype=dtype, order="C", copy=True)
     if isinstance(orig, np.ndarray) and orig.flags.writeable:
+
         def finish():
             np.copyto(orig, work)
             return orig
     else:
+
         def finish():
             return result_array(work)
+
     return work, finish
 
 
@@ -101,12 +104,15 @@ def _mutable_mat(value, dtype):
         return arr, lambda: orig
     work = np.array(arr, dtype=dtype, order="C", copy=True)
     if isinstance(orig, np.ndarray) and orig.flags.writeable:
+
         def finish():
             np.copyto(orig, work)
             return orig
     else:
+
         def finish():
             return result_array(work)
+
     return work, finish
 
 
@@ -126,9 +132,7 @@ def _matrix_out(out, shape, dtype, *, copy_existing=True, avoid=()):
     if not orig.flags.writeable:
         raise ValueError("out array is read-only")
     arr = np.asarray(orig, dtype=dtype)
-    overlaps = any(
-        v is not None and np.shares_memory(orig, to_numpy(v)) for v in avoid
-    )
+    overlaps = any(v is not None and np.shares_memory(orig, to_numpy(v)) for v in avoid)
     same = (
         isinstance(orig, np.ndarray)
         and orig.dtype == dtype
@@ -142,12 +146,15 @@ def _matrix_out(out, shape, dtype, *, copy_existing=True, avoid=()):
     if copy_existing:
         np.copyto(work, arr)
     if isinstance(orig, np.ndarray) and orig.flags.writeable:
+
         def finish():
             np.copyto(orig, work)
             return orig
     else:
+
         def finish():
             return result_array(work)
+
     return work, finish
 
 
@@ -305,8 +312,18 @@ def rotmg(d1, d2, x1, y1, *, workspace=None, dtype=None):
 # ---------------------------------------------------------------------------
 
 
-def gemv(a, x, *, alpha=1, beta=0, y=None, trans="N", workspace=None,
-         threads=None, dtype=None):
+def gemv(
+    a,
+    x,
+    *,
+    alpha=1,
+    beta=0,
+    y=None,
+    trans="N",
+    workspace=None,
+    threads=None,
+    dtype=None,
+):
     """``y <- alpha*op(A)*x + beta*y``."""
     operands = [a, x] if y is None else [a, x, y]
     dt, converted = _prepare_arrays(
@@ -325,8 +342,9 @@ def gemv(a, x, *, alpha=1, beta=0, y=None, trans="N", workspace=None,
     return finish()
 
 
-def gbmv(ab, m, kl, ku, x, *, alpha=1, beta=0, y=None, trans="N",
-         workspace=None, dtype=None):
+def gbmv(
+    ab, m, kl, ku, x, *, alpha=1, beta=0, y=None, trans="N", workspace=None, dtype=None
+):
     """Band matrix-vector product ``y <- alpha*op(A)*x + beta*y``."""
     operands = [ab, x] if y is None else [ab, x, y]
     dt, converted = _prepare_arrays(
@@ -342,13 +360,34 @@ def gbmv(ab, m, kl, ku, x, *, alpha=1, beta=0, y=None, trans="N",
         finish = lambda: result_array(yw)
     else:
         yw, finish = _mutable_vec(y, dt)
-    _capi.gbmv(ws, abw, int(m), int(kl), int(ku), xw, yw, dt.type(alpha),
-               dt.type(beta), op_a=op)
+    _capi.gbmv(
+        ws,
+        abw,
+        int(m),
+        int(kl),
+        int(ku),
+        xw,
+        yw,
+        dt.type(alpha),
+        dt.type(beta),
+        op_a=op,
+    )
     return finish()
 
 
-def symv(a, x, *, alpha=1, beta=0, y=None, uplo="U", hermitian=None,
-         conj_a=False, workspace=None, dtype=None):
+def symv(
+    a,
+    x,
+    *,
+    alpha=1,
+    beta=0,
+    y=None,
+    uplo="U",
+    hermitian=None,
+    conj_a=False,
+    workspace=None,
+    dtype=None,
+):
     """Symmetric/Hermitian matrix-vector product."""
     operands = [a, x] if y is None else [a, x, y]
     dt, converted = _prepare_arrays(
@@ -364,8 +403,17 @@ def symv(a, x, *, alpha=1, beta=0, y=None, uplo="U", hermitian=None,
         finish = lambda: result_array(yw)
     else:
         yw, finish = _mutable_vec(y, dt)
-    _capi.symv(ws, aw, xw, yw, dt.type(alpha), dt.type(beta), upper=upper,
-               herm=bool(hermitian), conj_a=bool(conj_a))
+    _capi.symv(
+        ws,
+        aw,
+        xw,
+        yw,
+        dt.type(alpha),
+        dt.type(beta),
+        upper=upper,
+        herm=bool(hermitian),
+        conj_a=bool(conj_a),
+    )
     return finish()
 
 
@@ -375,8 +423,20 @@ def hemv(a, x, **kwargs):
     return symv(a, x, **kwargs)
 
 
-def sbmv(ab, k, x, *, alpha=1, beta=0, y=None, uplo="U", hermitian=None,
-         conj_a=False, workspace=None, dtype=None):
+def sbmv(
+    ab,
+    k,
+    x,
+    *,
+    alpha=1,
+    beta=0,
+    y=None,
+    uplo="U",
+    hermitian=None,
+    conj_a=False,
+    workspace=None,
+    dtype=None,
+):
     """Symmetric/Hermitian band matrix-vector product."""
     operands = [ab, x] if y is None else [ab, x, y]
     dt, converted = _prepare_arrays(
@@ -392,13 +452,35 @@ def sbmv(ab, k, x, *, alpha=1, beta=0, y=None, uplo="U", hermitian=None,
         finish = lambda: result_array(yw)
     else:
         yw, finish = _mutable_vec(y, dt)
-    _capi.sbmv(ws, abw, int(k), xw, yw, dt.type(alpha), dt.type(beta),
-               upper=upper, herm=bool(hermitian), conj_a=bool(conj_a))
+    _capi.sbmv(
+        ws,
+        abw,
+        int(k),
+        xw,
+        yw,
+        dt.type(alpha),
+        dt.type(beta),
+        upper=upper,
+        herm=bool(hermitian),
+        conj_a=bool(conj_a),
+    )
     return finish()
 
 
-def spmv(ap, n, x, *, alpha=1, beta=0, y=None, uplo="U", hermitian=None,
-         conj_a=False, workspace=None, dtype=None):
+def spmv(
+    ap,
+    n,
+    x,
+    *,
+    alpha=1,
+    beta=0,
+    y=None,
+    uplo="U",
+    hermitian=None,
+    conj_a=False,
+    workspace=None,
+    dtype=None,
+):
     """Packed symmetric/Hermitian matrix-vector product."""
     operands = [ap, x] if y is None else [ap, x, y]
     dt, converted = _prepare_arrays(
@@ -414,8 +496,18 @@ def spmv(ap, n, x, *, alpha=1, beta=0, y=None, uplo="U", hermitian=None,
         finish = lambda: result_array(yw)
     else:
         yw, finish = _mutable_vec(y, dt)
-    _capi.spmv(ws, apw, int(n), xw, yw, dt.type(alpha), dt.type(beta),
-               upper=upper, herm=bool(hermitian), conj_a=bool(conj_a))
+    _capi.spmv(
+        ws,
+        apw,
+        int(n),
+        xw,
+        yw,
+        dt.type(alpha),
+        dt.type(beta),
+        upper=upper,
+        herm=bool(hermitian),
+        conj_a=bool(conj_a),
+    )
     return finish()
 
 
@@ -424,8 +516,14 @@ def trmv(a, x, *, uplo="U", trans="N", diag="N", workspace=None, dtype=None):
     dt, [aw, _] = _prepare_arrays(a, x, dtype=dtype)
     xw, finish = _mutable_vec(x, dt)
     ws = _ensure_workspace(workspace, dt)
-    _capi.trmv(ws, aw, xw, upper=parse_uplo(uplo) == "U", op_a=parse_op(trans),
-               unit=parse_diag(diag))
+    _capi.trmv(
+        ws,
+        aw,
+        xw,
+        upper=parse_uplo(uplo) == "U",
+        op_a=parse_op(trans),
+        unit=parse_diag(diag),
+    )
     return finish()
 
 
@@ -434,8 +532,14 @@ def trsv(a, x, *, uplo="U", trans="N", diag="N", workspace=None, dtype=None):
     dt, [aw, _] = _prepare_arrays(a, x, dtype=dtype)
     xw, finish = _mutable_vec(x, dt)
     ws = _ensure_workspace(workspace, dt)
-    _capi.trsv(ws, aw, xw, upper=parse_uplo(uplo) == "U", op_a=parse_op(trans),
-               unit=parse_diag(diag))
+    _capi.trsv(
+        ws,
+        aw,
+        xw,
+        upper=parse_uplo(uplo) == "U",
+        op_a=parse_op(trans),
+        unit=parse_diag(diag),
+    )
     return finish()
 
 
@@ -444,8 +548,15 @@ def tbmv(ab, k, x, *, uplo="U", trans="N", diag="N", workspace=None, dtype=None)
     dt, [abw, _] = _prepare_arrays(ab, x, dtype=dtype)
     xw, finish = _mutable_vec(x, dt)
     ws = _ensure_workspace(workspace, dt)
-    _capi.tbmv(ws, abw, int(k), xw, upper=parse_uplo(uplo) == "U",
-               op_a=parse_op(trans), unit=parse_diag(diag))
+    _capi.tbmv(
+        ws,
+        abw,
+        int(k),
+        xw,
+        upper=parse_uplo(uplo) == "U",
+        op_a=parse_op(trans),
+        unit=parse_diag(diag),
+    )
     return finish()
 
 
@@ -454,8 +565,15 @@ def tbsv(ab, k, x, *, uplo="U", trans="N", diag="N", workspace=None, dtype=None)
     dt, [abw, _] = _prepare_arrays(ab, x, dtype=dtype)
     xw, finish = _mutable_vec(x, dt)
     ws = _ensure_workspace(workspace, dt)
-    _capi.tbsv(ws, abw, int(k), xw, upper=parse_uplo(uplo) == "U",
-               op_a=parse_op(trans), unit=parse_diag(diag))
+    _capi.tbsv(
+        ws,
+        abw,
+        int(k),
+        xw,
+        upper=parse_uplo(uplo) == "U",
+        op_a=parse_op(trans),
+        unit=parse_diag(diag),
+    )
     return finish()
 
 
@@ -464,8 +582,15 @@ def tpmv(ap, n, x, *, uplo="U", trans="N", diag="N", workspace=None, dtype=None)
     dt, [apw, _] = _prepare_arrays(ap, x, dtype=dtype)
     xw, finish = _mutable_vec(x, dt)
     ws = _ensure_workspace(workspace, dt)
-    _capi.tpmv(ws, apw, int(n), xw, upper=parse_uplo(uplo) == "U",
-               op_a=parse_op(trans), unit=parse_diag(diag))
+    _capi.tpmv(
+        ws,
+        apw,
+        int(n),
+        xw,
+        upper=parse_uplo(uplo) == "U",
+        op_a=parse_op(trans),
+        unit=parse_diag(diag),
+    )
     return finish()
 
 
@@ -474,16 +599,21 @@ def tpsv(ap, n, x, *, uplo="U", trans="N", diag="N", workspace=None, dtype=None)
     dt, [apw, _] = _prepare_arrays(ap, x, dtype=dtype)
     xw, finish = _mutable_vec(x, dt)
     ws = _ensure_workspace(workspace, dt)
-    _capi.tpsv(ws, apw, int(n), xw, upper=parse_uplo(uplo) == "U",
-               op_a=parse_op(trans), unit=parse_diag(diag))
+    _capi.tpsv(
+        ws,
+        apw,
+        int(n),
+        xw,
+        upper=parse_uplo(uplo) == "U",
+        op_a=parse_op(trans),
+        unit=parse_diag(diag),
+    )
     return finish()
 
 
 def ger(a, x, y, *, alpha=1, conj_y=False, workspace=None, dtype=None):
     """Rank-1 update ``A <- A + alpha*x*y.T`` (or ``y.H`` if conj_y)."""
-    dt, [aw0, xw, yw] = _prepare_arrays(
-        a, x, y, dtype=dtype, complex_scalars=(alpha,)
-    )
+    dt, [aw0, xw, yw] = _prepare_arrays(a, x, y, dtype=dtype, complex_scalars=(alpha,))
     aw, finish = _mutable_mat(a, dt)
     ws = _ensure_workspace(workspace, dt)
     _capi.ger(ws, aw, xw, yw, dt.type(alpha), conj_y=bool(conj_y))
@@ -507,8 +637,9 @@ def syr(a, x, *, alpha=1, uplo="U", hermitian=False, workspace=None, dtype=None)
     ws = _ensure_workspace(workspace, dt)
     if hermitian and _is_complex_scalar(alpha) and complex(alpha).imag != 0:
         raise ValueError("Hermitian rank-1 update requires a real alpha")
-    _capi.syr(ws, aw, xw, dt.type(alpha), upper=parse_uplo(uplo) == "U",
-              herm=bool(hermitian))
+    _capi.syr(
+        ws, aw, xw, dt.type(alpha), upper=parse_uplo(uplo) == "U", herm=bool(hermitian)
+    )
     return finish()
 
 
@@ -517,15 +648,21 @@ def her(a, x, **kwargs):
     return syr(a, x, **kwargs)
 
 
-def spr(ap, n, x, *, alpha=1, uplo="U", hermitian=False, workspace=None,
-        dtype=None):
+def spr(ap, n, x, *, alpha=1, uplo="U", hermitian=False, workspace=None, dtype=None):
     """Packed symmetric/Hermitian rank-1 update."""
     dt, [apw, xw] = _prepare_arrays(ap, x, dtype=dtype, complex_scalars=(alpha,))
     ws = _ensure_workspace(workspace, dt)
     if hermitian and _is_complex_scalar(alpha) and complex(alpha).imag != 0:
         raise ValueError("Hermitian rank-1 update requires a real alpha")
-    _capi.spr(ws, apw, int(n), xw, dt.type(alpha), upper=parse_uplo(uplo) == "U",
-              herm=bool(hermitian))
+    _capi.spr(
+        ws,
+        apw,
+        int(n),
+        xw,
+        dt.type(alpha),
+        upper=parse_uplo(uplo) == "U",
+        herm=bool(hermitian),
+    )
     return result_array(apw)
 
 
@@ -534,16 +671,20 @@ def herp(ap, n, x, **kwargs):
     return spr(ap, n, x, **kwargs)
 
 
-def syr2(a, x, y, *, alpha=1, uplo="U", hermitian=False, workspace=None,
-         dtype=None):
+def syr2(a, x, y, *, alpha=1, uplo="U", hermitian=False, workspace=None, dtype=None):
     """Rank-2 symmetric/Hermitian update of one triangle of ``a``."""
-    dt, [aw0, xw, yw] = _prepare_arrays(
-        a, x, y, dtype=dtype, complex_scalars=(alpha,)
-    )
+    dt, [aw0, xw, yw] = _prepare_arrays(a, x, y, dtype=dtype, complex_scalars=(alpha,))
     aw, finish = _mutable_mat(a, dt)
     ws = _ensure_workspace(workspace, dt)
-    _capi.syr2(ws, aw, xw, yw, dt.type(alpha),
-               upper=parse_uplo(uplo) == "U", herm=bool(hermitian))
+    _capi.syr2(
+        ws,
+        aw,
+        xw,
+        yw,
+        dt.type(alpha),
+        upper=parse_uplo(uplo) == "U",
+        herm=bool(hermitian),
+    )
     return finish()
 
 
@@ -552,15 +693,22 @@ def her2(a, x, y, **kwargs):
     return syr2(a, x, y, **kwargs)
 
 
-def spr2(ap, n, x, y, *, alpha=1, uplo="U", hermitian=False, workspace=None,
-         dtype=None):
+def spr2(
+    ap, n, x, y, *, alpha=1, uplo="U", hermitian=False, workspace=None, dtype=None
+):
     """Packed symmetric/Hermitian rank-2 update."""
-    dt, [apw, xw, yw] = _prepare_arrays(
-        ap, x, y, dtype=dtype, complex_scalars=(alpha,)
-    )
+    dt, [apw, xw, yw] = _prepare_arrays(ap, x, y, dtype=dtype, complex_scalars=(alpha,))
     ws = _ensure_workspace(workspace, dt)
-    _capi.spr2(ws, apw, int(n), xw, yw, dt.type(alpha),
-               upper=parse_uplo(uplo) == "U", herm=bool(hermitian))
+    _capi.spr2(
+        ws,
+        apw,
+        int(n),
+        xw,
+        yw,
+        dt.type(alpha),
+        upper=parse_uplo(uplo) == "U",
+        herm=bool(hermitian),
+    )
     return result_array(apw)
 
 
@@ -574,12 +722,21 @@ def her2p(ap, n, x, y, **kwargs):
 # ---------------------------------------------------------------------------
 
 
-def gemm(a, b, *, alpha=1, beta=0, trans_a="N", trans_b="N", out=None,
-         threads=None, workspace=None, dtype=None):
+def gemm(
+    a,
+    b,
+    *,
+    alpha=1,
+    beta=0,
+    trans_a="N",
+    trans_b="N",
+    out=None,
+    threads=None,
+    workspace=None,
+    dtype=None,
+):
     """``C <- alpha*op(A)*op(B) + beta*C`` (NumPy-style ``@`` with options)."""
-    dt, [aw, bw] = _prepare_arrays(
-        a, b, dtype=dtype, complex_scalars=(alpha, beta)
-    )
+    dt, [aw, bw] = _prepare_arrays(a, b, dtype=dtype, complex_scalars=(alpha, beta))
     opa, opb = parse_op(trans_a), parse_op(trans_b)
     sa, sb = op_shape(aw.shape, opa), op_shape(bw.shape, opb)
     if sa[1] != sb[0]:
@@ -587,21 +744,41 @@ def gemm(a, b, *, alpha=1, beta=0, trans_a="N", trans_b="N", out=None,
     shape = (sa[0], sb[1])
     ws = _ensure_workspace(workspace, dt)
     threads = check_threads(threads)
-    work, finish = _matrix_out(out, shape, dt, copy_existing=True,
-                               avoid=(to_numpy(a), to_numpy(b)))
+    work, finish = _matrix_out(
+        out, shape, dt, copy_existing=True, avoid=(to_numpy(a), to_numpy(b))
+    )
     if out is None and beta != 0:
         work.fill(0)
-    _capi.gemm(ws, work, aw, bw, dt.type(alpha), dt.type(beta),
-               op_a=opa, op_b=opb, threads=threads)
+    _capi.gemm(
+        ws,
+        work,
+        aw,
+        bw,
+        dt.type(alpha),
+        dt.type(beta),
+        op_a=opa,
+        op_b=opb,
+        threads=threads,
+    )
     return finish()
 
 
-def gemmt(a, b, *, alpha=1, beta=0, trans_a="N", trans_b="N", uplo="U",
-          out=None, threads=None, workspace=None, dtype=None):
+def gemmt(
+    a,
+    b,
+    *,
+    alpha=1,
+    beta=0,
+    trans_a="N",
+    trans_b="N",
+    uplo="U",
+    out=None,
+    threads=None,
+    workspace=None,
+    dtype=None,
+):
     """One triangle of ``alpha*op(A)*op(B) + beta*C``."""
-    dt, [aw, bw] = _prepare_arrays(
-        a, b, dtype=dtype, complex_scalars=(alpha, beta)
-    )
+    dt, [aw, bw] = _prepare_arrays(a, b, dtype=dtype, complex_scalars=(alpha, beta))
     opa, opb = parse_op(trans_a), parse_op(trans_b)
     sa, sb = op_shape(aw.shape, opa), op_shape(bw.shape, opb)
     if sa[1] != sb[0] or sa[0] != sb[1]:
@@ -610,19 +787,44 @@ def gemmt(a, b, *, alpha=1, beta=0, trans_a="N", trans_b="N", uplo="U",
     ws = _ensure_workspace(workspace, dt)
     threads = check_threads(threads)
     work, finish = _matrix_out(
-        out, shape, dt, copy_existing=True,
+        out,
+        shape,
+        dt,
+        copy_existing=True,
         avoid=(to_numpy(a), to_numpy(b)),
     )
     if out is None:
         work.fill(0)
-    _capi.gemmt(ws, work, aw, bw, dt.type(alpha), dt.type(beta),
-                upper=parse_uplo(uplo) == "U", op_a=opa, op_b=opb,
-                threads=threads)
+    _capi.gemmt(
+        ws,
+        work,
+        aw,
+        bw,
+        dt.type(alpha),
+        dt.type(beta),
+        upper=parse_uplo(uplo) == "U",
+        op_a=opa,
+        op_b=opb,
+        threads=threads,
+    )
     return finish()
 
 
-def _rankk_common(a, b, *, alpha, beta, trans_a, trans_b, uplo, hermitian,
-                  out, threads, workspace, dtype):
+def _rankk_common(
+    a,
+    b,
+    *,
+    alpha,
+    beta,
+    trans_a,
+    trans_b,
+    uplo,
+    hermitian,
+    out,
+    threads,
+    workspace,
+    dtype,
+):
     operands = [a] if b is None else [a, b]
     dt, converted = _prepare_arrays(
         *operands, dtype=dtype, complex_scalars=(alpha, beta)
@@ -642,72 +844,179 @@ def _rankk_common(a, b, *, alpha, beta, trans_a, trans_b, uplo, hermitian,
     n = sa[0]
     if hermitian and _is_complex_scalar(beta) and complex(beta).imag != 0:
         raise ValueError("Hermitian rank-k update requires a real beta")
-    if hermitian and b is None and _is_complex_scalar(alpha) and complex(alpha).imag != 0:
+    if (
+        hermitian
+        and b is None
+        and _is_complex_scalar(alpha)
+        and complex(alpha).imag != 0
+    ):
         raise ValueError("HERK requires a real alpha")
     ws = _ensure_workspace(workspace, dt)
     threads = check_threads(threads)
     shape = (n, n)
     work, finish = _matrix_out(
-        out, shape, dt, copy_existing=True,
+        out,
+        shape,
+        dt,
+        copy_existing=True,
         avoid=(to_numpy(a), to_numpy(b) if b is not None else None),
     )
     if out is None:
         work.fill(0)
     _capi.rankk(
-        ws, work, aw, bw, dt.type(alpha), dt.type(beta),
-        upper=parse_uplo(uplo) == "U", herm=bool(hermitian),
-        op_a=opa, op_b=opb, threads=threads,
+        ws,
+        work,
+        aw,
+        bw,
+        dt.type(alpha),
+        dt.type(beta),
+        upper=parse_uplo(uplo) == "U",
+        herm=bool(hermitian),
+        op_a=opa,
+        op_b=opb,
+        threads=threads,
     )
     return finish()
 
 
-def syrk(a, *, alpha=1, beta=0, trans="N", uplo="U", out=None, threads=None,
-         workspace=None, dtype=None):
+def syrk(
+    a,
+    *,
+    alpha=1,
+    beta=0,
+    trans="N",
+    uplo="U",
+    out=None,
+    threads=None,
+    workspace=None,
+    dtype=None,
+):
     """Symmetric rank-k update ``C <- alpha*op(A)*op(A).T + beta*C``."""
     return _rankk_common(
-        a, None, alpha=alpha, beta=beta, trans_a=trans, trans_b="N",
-        uplo=uplo, hermitian=False, out=out, threads=threads,
-        workspace=workspace, dtype=dtype,
+        a,
+        None,
+        alpha=alpha,
+        beta=beta,
+        trans_a=trans,
+        trans_b="N",
+        uplo=uplo,
+        hermitian=False,
+        out=out,
+        threads=threads,
+        workspace=workspace,
+        dtype=dtype,
     )
 
 
-def herk(a, *, alpha=1, beta=0, trans="N", uplo="U", out=None, threads=None,
-         workspace=None, dtype=None):
+def herk(
+    a,
+    *,
+    alpha=1,
+    beta=0,
+    trans="N",
+    uplo="U",
+    out=None,
+    threads=None,
+    workspace=None,
+    dtype=None,
+):
     """Hermitian rank-k update ``C <- alpha*op(A)*op(A).H + beta*C``."""
     return _rankk_common(
-        a, None, alpha=alpha, beta=beta, trans_a=trans, trans_b="N",
-        uplo=uplo, hermitian=True, out=out, threads=threads,
-        workspace=workspace, dtype=dtype,
+        a,
+        None,
+        alpha=alpha,
+        beta=beta,
+        trans_a=trans,
+        trans_b="N",
+        uplo=uplo,
+        hermitian=True,
+        out=out,
+        threads=threads,
+        workspace=workspace,
+        dtype=dtype,
     )
 
 
-def syr2k(a, b, *, alpha=1, beta=0, trans_a="N", trans_b="N", uplo="U",
-          out=None, threads=None, workspace=None, dtype=None):
+def syr2k(
+    a,
+    b,
+    *,
+    alpha=1,
+    beta=0,
+    trans_a="N",
+    trans_b="N",
+    uplo="U",
+    out=None,
+    threads=None,
+    workspace=None,
+    dtype=None,
+):
     """Symmetric rank-2k update."""
     return _rankk_common(
-        a, b, alpha=alpha, beta=beta, trans_a=trans_a, trans_b=trans_b,
-        uplo=uplo, hermitian=False, out=out, threads=threads,
-        workspace=workspace, dtype=dtype,
+        a,
+        b,
+        alpha=alpha,
+        beta=beta,
+        trans_a=trans_a,
+        trans_b=trans_b,
+        uplo=uplo,
+        hermitian=False,
+        out=out,
+        threads=threads,
+        workspace=workspace,
+        dtype=dtype,
     )
 
 
-def her2k(a, b, *, alpha=1, beta=0, trans_a="N", trans_b="N", uplo="U",
-          out=None, threads=None, workspace=None, dtype=None):
+def her2k(
+    a,
+    b,
+    *,
+    alpha=1,
+    beta=0,
+    trans_a="N",
+    trans_b="N",
+    uplo="U",
+    out=None,
+    threads=None,
+    workspace=None,
+    dtype=None,
+):
     """Hermitian rank-2k update."""
     return _rankk_common(
-        a, b, alpha=alpha, beta=beta, trans_a=trans_a, trans_b=trans_b,
-        uplo=uplo, hermitian=True, out=out, threads=threads,
-        workspace=workspace, dtype=dtype,
+        a,
+        b,
+        alpha=alpha,
+        beta=beta,
+        trans_a=trans_a,
+        trans_b=trans_b,
+        uplo=uplo,
+        hermitian=True,
+        out=out,
+        threads=threads,
+        workspace=workspace,
+        dtype=dtype,
     )
 
 
-def symm(a, b, *, side="L", uplo="U", hermitian=False, conj_a=False,
-         alpha=1, beta=0, trans_b="N", out=None, threads=None, workspace=None,
-         dtype=None):
+def symm(
+    a,
+    b,
+    *,
+    side="L",
+    uplo="U",
+    hermitian=False,
+    conj_a=False,
+    alpha=1,
+    beta=0,
+    trans_b="N",
+    out=None,
+    threads=None,
+    workspace=None,
+    dtype=None,
+):
     """Symmetric/Hermitian matrix-matrix product ``SYMM``/``HEMM``."""
-    dt, [aw, bw] = _prepare_arrays(
-        a, b, dtype=dtype, complex_scalars=(alpha, beta)
-    )
+    dt, [aw, bw] = _prepare_arrays(a, b, dtype=dtype, complex_scalars=(alpha, beta))
     opb = parse_op(trans_b)
     sb = op_shape(bw.shape, opb)
     side_left = parse_side(side) == "L"
@@ -726,15 +1035,27 @@ def symm(a, b, *, side="L", uplo="U", hermitian=False, conj_a=False,
     ws = _ensure_workspace(workspace, dt)
     threads = check_threads(threads)
     work, finish = _matrix_out(
-        out, shape, dt, copy_existing=True,
+        out,
+        shape,
+        dt,
+        copy_existing=True,
         avoid=(to_numpy(a), to_numpy(b)),
     )
     if out is None:
         work.fill(0)
     _capi.symm(
-        ws, work, aw, bw, dt.type(alpha), dt.type(beta),
-        upper=parse_uplo(uplo) == "U", herm=bool(hermitian),
-        conj_a=bool(conj_a), op_b=opb, side_left=side_left, threads=threads,
+        ws,
+        work,
+        aw,
+        bw,
+        dt.type(alpha),
+        dt.type(beta),
+        upper=parse_uplo(uplo) == "U",
+        herm=bool(hermitian),
+        conj_a=bool(conj_a),
+        op_b=opb,
+        side_left=side_left,
+        threads=threads,
     )
     return finish()
 
@@ -744,11 +1065,10 @@ def hemm(a, b, **kwargs):
     return symm(a, b, **kwargs)
 
 
-def _trmm_solve(fn_name, a, x, *, side, uplo, trans_a, diag, alpha,
-                out, threads, workspace, dtype):
-    dt, [aw, xw] = _prepare_arrays(
-        a, x, dtype=dtype, complex_scalars=(alpha,)
-    )
+def _trmm_solve(
+    fn_name, a, x, *, side, uplo, trans_a, diag, alpha, out, threads, workspace, dtype
+):
+    dt, [aw, xw] = _prepare_arrays(a, x, dtype=dtype, complex_scalars=(alpha,))
     x_np = to_numpy(x)
     if x_np is None or xw.ndim != 2:
         raise ValueError("x for trmm/trsm must be a 2-D matrix")
@@ -777,37 +1097,98 @@ def _trmm_solve(fn_name, a, x, *, side, uplo, trans_a, diag, alpha,
             np.copyto(work, xw)
     fn = getattr(_capi, fn_name)
     fn(
-        ws, aw, work, dt.type(alpha), upper=parse_uplo(uplo) == "U",
-        op_a=parse_op(trans_a), unit=parse_diag(diag), side_left=side_left,
+        ws,
+        aw,
+        work,
+        dt.type(alpha),
+        upper=parse_uplo(uplo) == "U",
+        op_a=parse_op(trans_a),
+        unit=parse_diag(diag),
+        side_left=side_left,
         threads=threads,
     )
     return finish()
 
 
-def trmm(a, x, *, side="L", uplo="U", trans_a="N", diag="N", alpha=1,
-         out=None, threads=None, workspace=None, dtype=None):
+def trmm(
+    a,
+    x,
+    *,
+    side="L",
+    uplo="U",
+    trans_a="N",
+    diag="N",
+    alpha=1,
+    out=None,
+    threads=None,
+    workspace=None,
+    dtype=None,
+):
     """Triangular matrix-matrix product; returns a new array unless ``out``."""
     return _trmm_solve(
-        "trmm", a, x, side=side, uplo=uplo, trans_a=trans_a, diag=diag,
-        alpha=alpha, out=out, threads=threads, workspace=workspace, dtype=dtype,
+        "trmm",
+        a,
+        x,
+        side=side,
+        uplo=uplo,
+        trans_a=trans_a,
+        diag=diag,
+        alpha=alpha,
+        out=out,
+        threads=threads,
+        workspace=workspace,
+        dtype=dtype,
     )
 
 
-def trsm(a, x, *, side="L", uplo="U", trans_a="N", diag="N", alpha=1,
-         out=None, threads=None, workspace=None, dtype=None):
+def trsm(
+    a,
+    x,
+    *,
+    side="L",
+    uplo="U",
+    trans_a="N",
+    diag="N",
+    alpha=1,
+    out=None,
+    threads=None,
+    workspace=None,
+    dtype=None,
+):
     """Triangular solve with a matrix RHS; returns a new array unless ``out``."""
     return _trmm_solve(
-        "trsm", a, x, side=side, uplo=uplo, trans_a=trans_a, diag=diag,
-        alpha=alpha, out=out, threads=threads, workspace=workspace, dtype=dtype,
+        "trsm",
+        a,
+        x,
+        side=side,
+        uplo=uplo,
+        trans_a=trans_a,
+        diag=diag,
+        alpha=alpha,
+        out=out,
+        threads=threads,
+        workspace=workspace,
+        dtype=dtype,
     )
 
 
-def spmm(ap, n, b, *, uplo="U", hermitian=False, conj_a=False, alpha=1,
-         beta=0, side="L", out=None, workspace=None, dtype=None):
+def spmm(
+    ap,
+    n,
+    b,
+    *,
+    uplo="U",
+    hermitian=False,
+    conj_a=False,
+    alpha=1,
+    beta=0,
+    side="L",
+    out=None,
+    workspace=None,
+    dtype=None,
+):
     """Packed symmetric/Hermitian matrix-matrix product."""
-    dt, [apw, bw] = _prepare_arrays(
-        ap, b, dtype=dtype, complex_scalars=(alpha, beta)
-    )
+    dt, [apw, bw] = _prepare_arrays(ap, b, dtype=dtype, complex_scalars=(alpha, beta))
     side_left = parse_side(side) == "L"
     n = int(n)
     if side_left:
@@ -819,24 +1200,29 @@ def spmm(ap, n, b, *, uplo="U", hermitian=False, conj_a=False, alpha=1,
             raise DimensionMismatch(f"spmm: B has {bw.shape[1]} cols, expected {n}")
         shape = (bw.shape[0], n)
     ws = _ensure_workspace(workspace, dt)
-    work, finish = _matrix_out(
-        out, shape, dt, copy_existing=True, avoid=(to_numpy(b),)
-    )
+    work, finish = _matrix_out(out, shape, dt, copy_existing=True, avoid=(to_numpy(b),))
     if out is None:
         work.fill(0)
     _capi.spmm(
-        ws, apw, n, bw, work, dt.type(alpha), dt.type(beta),
-        upper=parse_uplo(uplo) == "U", herm=bool(hermitian),
-        conj_a=bool(conj_a), side_left=side_left,
+        ws,
+        apw,
+        n,
+        bw,
+        work,
+        dt.type(alpha),
+        dt.type(beta),
+        upper=parse_uplo(uplo) == "U",
+        herm=bool(hermitian),
+        conj_a=bool(conj_a),
+        side_left=side_left,
     )
     return finish()
 
 
-def _packed_tri(fn_name, ap, n, x, *, alpha, uplo, trans_a, diag, side,
-                out, workspace, dtype):
-    dt, [apw, xw] = _prepare_arrays(
-        ap, x, dtype=dtype, complex_scalars=(alpha,)
-    )
+def _packed_tri(
+    fn_name, ap, n, x, *, alpha, uplo, trans_a, diag, side, out, workspace, dtype
+):
+    dt, [apw, xw] = _prepare_arrays(ap, x, dtype=dtype, complex_scalars=(alpha,))
     if xw.ndim != 2:
         raise ValueError("x for tpmm/tpsm must be a 2-D matrix")
     n = int(n)
@@ -855,25 +1241,76 @@ def _packed_tri(fn_name, ap, n, x, *, alpha, uplo, trans_a, diag, side,
             np.copyto(work, xw)
     fn = getattr(_capi, fn_name)
     fn(
-        ws, apw, n, work, dt.type(alpha), upper=parse_uplo(uplo) == "U",
-        op_a=parse_op(trans_a), unit=parse_diag(diag), side_left=side_left,
+        ws,
+        apw,
+        n,
+        work,
+        dt.type(alpha),
+        upper=parse_uplo(uplo) == "U",
+        op_a=parse_op(trans_a),
+        unit=parse_diag(diag),
+        side_left=side_left,
     )
     return finish()
 
 
-def tpmm(ap, n, x, *, alpha=1, uplo="U", trans_a="N", diag="N", side="L",
-         out=None, workspace=None, dtype=None):
+def tpmm(
+    ap,
+    n,
+    x,
+    *,
+    alpha=1,
+    uplo="U",
+    trans_a="N",
+    diag="N",
+    side="L",
+    out=None,
+    workspace=None,
+    dtype=None,
+):
     """Packed triangular matrix-matrix product."""
     return _packed_tri(
-        "tpmm", ap, n, x, alpha=alpha, uplo=uplo, trans_a=trans_a,
-        diag=diag, side=side, out=out, workspace=workspace, dtype=dtype,
+        "tpmm",
+        ap,
+        n,
+        x,
+        alpha=alpha,
+        uplo=uplo,
+        trans_a=trans_a,
+        diag=diag,
+        side=side,
+        out=out,
+        workspace=workspace,
+        dtype=dtype,
     )
 
 
-def tpsm(ap, n, x, *, alpha=1, uplo="U", trans_a="N", diag="N", side="L",
-         out=None, workspace=None, dtype=None):
+def tpsm(
+    ap,
+    n,
+    x,
+    *,
+    alpha=1,
+    uplo="U",
+    trans_a="N",
+    diag="N",
+    side="L",
+    out=None,
+    workspace=None,
+    dtype=None,
+):
     """Packed triangular matrix-matrix solve."""
     return _packed_tri(
-        "tpsm", ap, n, x, alpha=alpha, uplo=uplo, trans_a=trans_a,
-        diag=diag, side=side, out=out, workspace=workspace, dtype=dtype,
+        "tpsm",
+        ap,
+        n,
+        x,
+        alpha=alpha,
+        uplo=uplo,
+        trans_a=trans_a,
+        diag=diag,
+        side=side,
+        out=out,
+        workspace=workspace,
+        dtype=dtype,
     )

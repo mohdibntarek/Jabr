@@ -27,8 +27,16 @@ import sys
 from pathlib import Path
 
 TYPE_TAGS = (
-    "f16", "f32", "f64", "f80", "f128",
-    "c16", "c32", "c64", "c80", "c128",
+    "f16",
+    "f32",
+    "f64",
+    "f80",
+    "f128",
+    "c16",
+    "c32",
+    "c64",
+    "c80",
+    "c128",
 )
 DEFAULT_TYPES = "f32,f64"
 
@@ -203,9 +211,7 @@ def build_library(types=None, zig=None, force=True, verbose=True):
         )
     lib = native_lib_path(native)
     if lib is None or not lib.is_file():
-        raise RuntimeError(
-            f"`{zig_exe} build lib` succeeded but did not produce {lib}"
-        )
+        raise RuntimeError(f"`{zig_exe} build lib` succeeded but did not produce {lib}")
     marker = marker_path(native)
     marker.parent.mkdir(parents=True, exist_ok=True)
     marker.write_text(spec)

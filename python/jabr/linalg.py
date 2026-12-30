@@ -41,9 +41,7 @@ def _matmul_2d(a, b, dtype, alpha=1, beta=0, out=None, threads=1, workspace=None
     m, k = a.shape
     kb, n = b.shape
     if k != kb:
-        raise DimensionMismatch(
-            f"matmul dimension mismatch: ({m}, {k}) @ ({kb}, {n})"
-        )
+        raise DimensionMismatch(f"matmul dimension mismatch: ({m}, {k}) @ ({kb}, {n})")
     ws = resolve_workspace(workspace, dtype)
     threads = check_threads(threads)
     if out is None:
@@ -68,14 +66,18 @@ def _matmul_2d(a, b, dtype, alpha=1, beta=0, out=None, threads=1, workspace=None
         )
         if not need_temp:
             work = target
-            finish = lambda: out if isinstance(out, np.ndarray) else result_array(target)
+            finish = lambda: (
+                out if isinstance(out, np.ndarray) else result_array(target)
+            )
         else:
             work = np.empty((m, n), dtype=dtype, order="C")
             if beta != 0:
                 np.copyto(work, target)
+
             def finish():
                 np.copyto(target, work)
                 return out if isinstance(out, np.ndarray) else result_array(target)
+
     _capi.gemm(
         ws,
         work,
@@ -94,9 +96,7 @@ def _matmul_1d_2d(a, b, dtype, alpha=1, out=None, threads=1, workspace=None):
     # a is 1-D length k, b is (k, n): result_j = sum_i a_i b[i, j]
     k = a.shape[0]
     if b.shape[0] != k:
-        raise DimensionMismatch(
-            f"matmul dimension mismatch: ({k},) @ {b.shape}"
-        )
+        raise DimensionMismatch(f"matmul dimension mismatch: ({k},) @ {b.shape}")
     n = b.shape[1]
     ws = resolve_workspace(workspace, dtype)
     y = np.zeros(n, dtype=dtype, order="C")
@@ -136,8 +136,9 @@ def _matmul_2d_1d(a, b, dtype, alpha=1, out=None, threads=1, workspace=None):
     return result_array(y)
 
 
-def matmul(a, b, out=None, *, alpha=1, beta=0, threads=None, workspace=None,
-           dtype=None):
+def matmul(
+    a, b, out=None, *, alpha=1, beta=0, threads=None, workspace=None, dtype=None
+):
     """Matrix product ``alpha * a @ b + beta * out`` using Zig GEMM/GEMV.
 
     Supports the same 1-D/2-D shape rules as ``numpy.matmul`` plus batched
@@ -189,7 +190,13 @@ def matmul(a, b, out=None, *, alpha=1, beta=0, threads=None, workspace=None,
         )
     if aa.ndim == 2 and bb.ndim == 2:
         return _matmul_2d(
-            aa, bb, dt, alpha=alpha, beta=beta, out=out, threads=threads,
+            aa,
+            bb,
+            dt,
+            alpha=alpha,
+            beta=beta,
+            out=out,
+            threads=threads,
             workspace=workspace,
         )
     # Batched matmul: broadcast leading dimensions and loop over 2-D slices.
@@ -198,15 +205,15 @@ def matmul(a, b, out=None, *, alpha=1, beta=0, threads=None, workspace=None,
     try:
         batch = np.broadcast_shapes(aa.shape[:-2], bb.shape[:-2])
     except ValueError as exc:
-        raise DimensionMismatch(f"matmul batch dimensions do not broadcast: {exc}") from None
+        raise DimensionMismatch(
+            f"matmul batch dimensions do not broadcast: {exc}"
+        ) from None
     a_exp = np.broadcast_to(aa, batch + aa.shape[-2:])
     b_exp = np.broadcast_to(bb, batch + bb.shape[-2:])
     m, k = a_exp.shape[-2:]
     kb, n = b_exp.shape[-2:]
     if k != kb:
-        raise DimensionMismatch(
-            f"matmul dimension mismatch: ({m}, {k}) @ ({kb}, {n})"
-        )
+        raise DimensionMismatch(f"matmul dimension mismatch: ({m}, {k}) @ ({kb}, {n})")
     if out is None:
         result = np.empty(batch + (m, n), dtype=dt, order="C")
         if beta != 0:
@@ -226,8 +233,13 @@ def matmul(a, b, out=None, *, alpha=1, beta=0, threads=None, workspace=None,
         if not b_slice.flags.c_contiguous or not b_slice.flags.f_contiguous:
             b_slice = np.ascontiguousarray(b_slice)
         r = _matmul_2d(
-            a_slice, b_slice, dt, alpha=alpha, beta=beta if out is not None else 0,
-            out=result[idx] if out is not None else None, threads=threads,
+            a_slice,
+            b_slice,
+            dt,
+            alpha=alpha,
+            beta=beta if out is not None else 0,
+            out=result[idx] if out is not None else None,
+            threads=threads,
             workspace=workspace,
         )
         if out is None:
@@ -313,8 +325,12 @@ def norm(x, ord=None, axis=None, keepdims=False):
     if axis is not None:
         # Let NumPy handle axis-wise norms (uses absolute-value reductions).
         if ord in (None, 2) and arr.dtype.kind in "fc":
-            return np.linalg.norm(np.asarray(arr), ord=2 if axis is not None else None,
-                                  axis=axis, keepdims=keepdims)
+            return np.linalg.norm(
+                np.asarray(arr),
+                ord=2 if axis is not None else None,
+                axis=axis,
+                keepdims=keepdims,
+            )
         return np.linalg.norm(np.asarray(arr), ord=ord, axis=axis, keepdims=keepdims)
     if arr.ndim == 0:
         return np.abs(arr).item()
@@ -331,7 +347,13 @@ def norm(x, ord=None, axis=None, keepdims=False):
             value = np.min(np.abs(arr)) if arr.size else 0.0
         else:
             value = np.linalg.norm(np.asarray(arr), ord=ord)
-        return np.asarray(value, dtype=arr.real.dtype if np.iscomplexobj(arr) else arr.dtype)[()] if not keepdims else np.asarray([value])
+        return (
+            np.asarray(
+                value, dtype=arr.real.dtype if np.iscomplexobj(arr) else arr.dtype
+            )[()]
+            if not keepdims
+            else np.asarray([value])
+        )
     if arr.ndim == 2:
         if ord in (None, "fro", "f"):
             flat = np.ascontiguousarray(arr).reshape(-1)
@@ -343,7 +365,11 @@ def norm(x, ord=None, axis=None, keepdims=False):
         elif ord == np.inf:
             value = np.max(np.sum(np.abs(arr), axis=1)) if arr.size else 0.0
         elif ord in (-1, -np.inf):
-            value = np.min(np.sum(np.abs(arr), axis=0)) if ord == -1 else np.min(np.sum(np.abs(arr), axis=1))
+            value = (
+                np.min(np.sum(np.abs(arr), axis=0))
+                if ord == -1
+                else np.min(np.sum(np.abs(arr), axis=1))
+            )
         else:
             raise NotImplementedError(
                 f"matrix norm order {ord!r} needs an SVD, which Jabr does not implement"
@@ -352,8 +378,17 @@ def norm(x, ord=None, axis=None, keepdims=False):
     raise ValueError("norm expects a vector or a 2-D matrix")
 
 
-def solve(a, b, *, assume_a=None, lower=False, check=True, threads=None,
-          workspace=None, dtype=None):
+def solve(
+    a,
+    b,
+    *,
+    assume_a=None,
+    lower=False,
+    check=True,
+    threads=None,
+    workspace=None,
+    dtype=None,
+):
     """Solve ``a @ x = b`` (LU by default, Cholesky for ``assume_a='pos'``)."""
     a_np, b_np = to_numpy(a), to_numpy(b)
     if a_np is None or b_np is None:
@@ -436,18 +471,22 @@ def slogdet(a, *, check=True, threads=None, workspace=None, dtype=None):
     return sign, np.asarray(logabs, dtype=aa.real.dtype)[()]
 
 
-def cholesky(a, lower=True, *, uplo="U", check=True, threads=None,
-             workspace=None, dtype=None):
+def cholesky(
+    a, lower=True, *, uplo="U", check=True, threads=None, workspace=None, dtype=None
+):
     """Cholesky factor as an array (``L`` by default, or ``U = L.H``)."""
     F = CholeskyFactor(
-        a, uplo=uplo, check=check, threads=threads, workspace=workspace,
+        a,
+        uplo=uplo,
+        check=check,
+        threads=threads,
+        workspace=workspace,
         dtype=dtype,
     )
     return F.L if lower else F.U
 
 
-def qr(a, mode="reduced", *, pivot=False, threads=None, workspace=None,
-       dtype=None):
+def qr(a, mode="reduced", *, pivot=False, threads=None, workspace=None, dtype=None):
     """QR factorization returning ``(Q, R)`` (or ``(Q, R, p)`` if pivoted).
 
     ``mode`` is ``'reduced'``, ``'complete'``, or ``'r'``.  With
@@ -458,7 +497,11 @@ def qr(a, mode="reduced", *, pivot=False, threads=None, workspace=None,
         raise ValueError("qr mode must be 'reduced', 'complete' or 'r'")
     full = mode == "complete"
     F = QRFactor(
-        a, pivot=pivot, full=full, threads=threads, workspace=workspace,
+        a,
+        pivot=pivot,
+        full=full,
+        threads=threads,
+        workspace=workspace,
         dtype=dtype,
     )
     m, n = F._m, F._n
@@ -501,32 +544,70 @@ def lq(a, *, threads=None, workspace=None, dtype=None):
     return F.L, F.Q
 
 
-def ldlt(a, *, uplo="U", pivot=True, hermitian=None, check=True,
-         threads=None, workspace=None, dtype=None):
+def ldlt(
+    a,
+    *,
+    uplo="U",
+    pivot=True,
+    hermitian=None,
+    check=True,
+    threads=None,
+    workspace=None,
+    dtype=None,
+):
     """LDLT factorization returning ``(L, D, p)``.
 
     ``p`` is the 0-based permutation satisfying ``a[p, p] == L @ D @ L.H``
     (or ``L @ D @ L.T`` for complex symmetric input with ``hermitian=False``).
     """
     F = LDLTFactor(
-        a, uplo=uplo, pivot=pivot, hermitian=hermitian, check=check,
-        threads=threads, workspace=workspace, dtype=dtype,
+        a,
+        uplo=uplo,
+        pivot=pivot,
+        hermitian=hermitian,
+        check=check,
+        threads=threads,
+        workspace=workspace,
+        dtype=dtype,
     )
     return F.L, F.D, F.p
 
 
-def ldl(a, *, lower=True, hermitian=None, check=True, threads=None,
-        workspace=None, dtype=None):
+def ldl(
+    a,
+    *,
+    lower=True,
+    hermitian=None,
+    check=True,
+    threads=None,
+    workspace=None,
+    dtype=None,
+):
     """SciPy-style alias for :func:`ldlt` (same 0-based permutation)."""
     uplo = "L" if lower else "U"
     return ldlt(
-        a, uplo=uplo, pivot=True, hermitian=hermitian, check=check,
-        threads=threads, workspace=workspace, dtype=dtype,
+        a,
+        uplo=uplo,
+        pivot=True,
+        hermitian=hermitian,
+        check=check,
+        threads=threads,
+        workspace=workspace,
+        dtype=dtype,
     )
 
 
-def solve_triangular(a, b, lower=False, trans="N", unit_diagonal=False, *,
-                     threads=None, workspace=None, dtype=None):
+def solve_triangular(
+    a,
+    b,
+    lower=False,
+    trans="N",
+    unit_diagonal=False,
+    *,
+    threads=None,
+    workspace=None,
+    dtype=None,
+):
     """Solve a triangular system with the Zig TRSM kernel.
 
     Accepts the same ``lower``/``trans``/``unit_diagonal`` keywords as
@@ -623,12 +704,26 @@ def lu_solve(lu_and_piv, b, *, trans="N", threads=None, workspace=None):
     work, is_vec, _ = _normalize_rhs_linear(b, dt, n)
     # Apply P after solving transposed factors: P x = (LU)^-T b.
     _capi.trsm(
-        ws, F._data, work, dt.type(1), upper=True, op_a=op, unit=False,
-        side_left=True, threads=threads,
+        ws,
+        F._data,
+        work,
+        dt.type(1),
+        upper=True,
+        op_a=op,
+        unit=False,
+        side_left=True,
+        threads=threads,
     )
     _capi.trsm(
-        ws, F._data, work, dt.type(1), upper=False, op_a=op, unit=True,
-        side_left=True, threads=threads,
+        ws,
+        F._data,
+        work,
+        dt.type(1),
+        upper=False,
+        op_a=op,
+        unit=True,
+        side_left=True,
+        threads=threads,
     )
     if not np.array_equal(p, np.arange(m)):
         out = np.empty_like(work)
@@ -645,8 +740,9 @@ def _normalize_rhs_linear(b, dtype, rows):
     return _normalize_rhs(b, dtype, rows)
 
 
-def cho_factor(a, lower=False, *, uplo=None, check=True, threads=None,
-               workspace=None, dtype=None):
+def cho_factor(
+    a, lower=False, *, uplo=None, check=True, threads=None, workspace=None, dtype=None
+):
     """SciPy-style Cholesky: returns ``(c, lower)`` for :func:`cho_solve`.
 
     The default ``lower=False`` returns the upper factor ``U``; ``lower=True``
@@ -655,7 +751,11 @@ def cho_factor(a, lower=False, *, uplo=None, check=True, threads=None,
     """
     in_uplo = uplo if uplo is not None else ("L" if lower else "U")
     F = CholeskyFactor(
-        a, uplo=in_uplo, check=check, threads=threads, workspace=workspace,
+        a,
+        uplo=in_uplo,
+        check=check,
+        threads=threads,
+        workspace=workspace,
         dtype=dtype,
     )
     c = F.L if lower else F.U
@@ -678,22 +778,50 @@ def cho_solve(cho_and_lower, b, *, threads=None, workspace=None):
     if lower:
         # Solve L y = b, then L.H x = y.
         _capi.trsm(
-            ws, c_np, work, dt.type(1), upper=False, op_a=OP_N, unit=False,
-            side_left=True, threads=threads,
+            ws,
+            c_np,
+            work,
+            dt.type(1),
+            upper=False,
+            op_a=OP_N,
+            unit=False,
+            side_left=True,
+            threads=threads,
         )
         _capi.trsm(
-            ws, c_np, work, dt.type(1), upper=False, op_a=OP_C, unit=False,
-            side_left=True, threads=threads,
+            ws,
+            c_np,
+            work,
+            dt.type(1),
+            upper=False,
+            op_a=OP_C,
+            unit=False,
+            side_left=True,
+            threads=threads,
         )
     else:
         # U = L.H; solve U.H y = b, then U x = y.
         _capi.trsm(
-            ws, c_np, work, dt.type(1), upper=True, op_a=OP_C, unit=False,
-            side_left=True, threads=threads,
+            ws,
+            c_np,
+            work,
+            dt.type(1),
+            upper=True,
+            op_a=OP_C,
+            unit=False,
+            side_left=True,
+            threads=threads,
         )
         _capi.trsm(
-            ws, c_np, work, dt.type(1), upper=True, op_a=OP_N, unit=False,
-            side_left=True, threads=threads,
+            ws,
+            c_np,
+            work,
+            dt.type(1),
+            upper=True,
+            op_a=OP_N,
+            unit=False,
+            side_left=True,
+            threads=threads,
         )
     from ._util import _extract_result
 

@@ -29,10 +29,17 @@ class ndarray(np.ndarray):
 
     __array_priority__ = 20
 
-    def __new__(cls, shape, dtype=float, buffer=None, offset=0, strides=None, order=None):
+    def __new__(
+        cls, shape, dtype=float, buffer=None, offset=0, strides=None, order=None
+    ):
         return np.ndarray.__new__(
-            cls, shape, dtype=dtype, buffer=buffer, offset=offset,
-            strides=strides, order=order,
+            cls,
+            shape,
+            dtype=dtype,
+            buffer=buffer,
+            offset=offset,
+            strides=strides,
+            order=order,
         )
 
     def __matmul__(self, other):
@@ -142,9 +149,7 @@ def asarray(obj, dtype=None, order=None, copy=None):
     SciPy sparse matrices and other array-like inputs are accepted.
     """
     if copy is False and isinstance(obj, (list, tuple)):
-        raise ValueError(
-            "asarray(copy=False): a copy is required for list/tuple input"
-        )
+        raise ValueError("asarray(copy=False): a copy is required for list/tuple input")
     arr = to_numpy(obj)
     if arr is None:
         raise TypeError("asarray() does not accept None")

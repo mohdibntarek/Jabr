@@ -108,8 +108,9 @@ class CholeskyFactor(_FactorBase):
 
     kind = "cholesky"
 
-    def __init__(self, a, *, uplo="U", check=True, threads=None,
-                 workspace=None, dtype=None):
+    def __init__(
+        self, a, *, uplo="U", check=True, threads=None, workspace=None, dtype=None
+    ):
         dt, arr = _prepare_factor_input(a, dtype=dtype)
         if arr.shape[0] != arr.shape[1]:
             raise DimensionMismatch(
@@ -146,8 +147,12 @@ class CholeskyFactor(_FactorBase):
         return result_array(np.ascontiguousarray(np.conjugate(L).T))
 
     def _solve_work(self, work, ws, threads):
-        _tri_solve(ws, self._data, work, upper=False, op_a=OP_N, unit=False, threads=threads)
-        _tri_solve(ws, self._data, work, upper=False, op_a=OP_C, unit=False, threads=threads)
+        _tri_solve(
+            ws, self._data, work, upper=False, op_a=OP_N, unit=False, threads=threads
+        )
+        _tri_solve(
+            ws, self._data, work, upper=False, op_a=OP_C, unit=False, threads=threads
+        )
 
     def solve(self, b, *, threads=None, workspace=None):
         ws = resolve_workspace(workspace or self._workspace, self._dtype)
@@ -185,13 +190,21 @@ class LDLTFactor(_FactorBase):
 
     kind = "ldlt"
 
-    def __init__(self, a, *, uplo="U", pivot=True, hermitian=None,
-                 check=True, threads=None, workspace=None, dtype=None):
+    def __init__(
+        self,
+        a,
+        *,
+        uplo="U",
+        pivot=True,
+        hermitian=None,
+        check=True,
+        threads=None,
+        workspace=None,
+        dtype=None,
+    ):
         dt, arr = _prepare_factor_input(a, dtype=dtype)
         if arr.shape[0] != arr.shape[1]:
-            raise DimensionMismatch(
-                f"LDLT input must be square, got shape {arr.shape}"
-            )
+            raise DimensionMismatch(f"LDLT input must be square, got shape {arr.shape}")
         ws = resolve_workspace(workspace, dt)
         upper = parse_uplo(uplo) == "U"
         if hermitian is None:
@@ -261,7 +274,9 @@ class LDLTFactor(_FactorBase):
                 y2 = work[k + 1, :].copy()
                 if b == 0:
                     if a == 0 or c == 0:
-                        raise SingularError("LDLT solve: singular 2x2 block", info=k + 1)
+                        raise SingularError(
+                            "LDLT solve: singular 2x2 block", info=k + 1
+                        )
                     work[k, :] = y1 / a
                     work[k + 1, :] = y2 / c
                 else:
@@ -269,7 +284,9 @@ class LDLTFactor(_FactorBase):
                     qq = c / bbar
                     den = pp * qq - dtype.type(1)
                     if den == 0:
-                        raise SingularError("LDLT solve: singular 2x2 block", info=k + 1)
+                        raise SingularError(
+                            "LDLT solve: singular 2x2 block", info=k + 1
+                        )
                     t = dtype.type(1) / den
                     work[k, :] = t * (qq * (y1 / b) - y2 / b)
                     work[k + 1, :] = t * (pp * (y2 / bbar) - y1 / bbar)
@@ -287,7 +304,9 @@ class LDLTFactor(_FactorBase):
         permuted = not np.array_equal(perm, np.arange(n))
         if permuted:
             work = work[perm, :].copy(order="C")
-        _tri_solve(ws, self._Lraw, work, upper=False, op_a=OP_N, unit=True, threads=threads)
+        _tri_solve(
+            ws, self._Lraw, work, upper=False, op_a=OP_N, unit=True, threads=threads
+        )
         self._solve_d(work)
         _tri_solve(
             ws,
@@ -360,9 +379,7 @@ class LUFactor(_FactorBase):
         dt, arr = _prepare_factor_input(a, dtype=dtype)
         ws = resolve_workspace(workspace, dt)
         threads = check_threads(threads)
-        raw, piv, info = _capi.lu_factor(
-            ws, arr, check=bool(check), threads=threads
-        )
+        raw, piv, info = _capi.lu_factor(ws, arr, check=bool(check), threads=threads)
         m, n = int(arr.shape[0]), int(arr.shape[1])
         k = min(m, n)
         self._dtype = dt
@@ -422,8 +439,12 @@ class LUFactor(_FactorBase):
             q = int(self._piv[i])
             if q != i:
                 work[[i, q], :] = work[[q, i], :]
-        _tri_solve(ws, self._data, work, upper=False, op_a=OP_N, unit=True, threads=threads)
-        _tri_solve(ws, self._data, work, upper=True, op_a=OP_N, unit=False, threads=threads)
+        _tri_solve(
+            ws, self._data, work, upper=False, op_a=OP_N, unit=True, threads=threads
+        )
+        _tri_solve(
+            ws, self._data, work, upper=True, op_a=OP_N, unit=False, threads=threads
+        )
 
     def solve(self, b, *, threads=None, workspace=None):
         ws = resolve_workspace(workspace or self._workspace, self._dtype)
@@ -485,8 +506,9 @@ class QRFactor(_FactorBase):
 
     kind = "qr"
 
-    def __init__(self, a, *, pivot=False, full=False, threads=None,
-                 workspace=None, dtype=None):
+    def __init__(
+        self, a, *, pivot=False, full=False, threads=None, workspace=None, dtype=None
+    ):
         dt, arr = _prepare_factor_input(a, dtype=dtype)
         ws = resolve_workspace(workspace, dt)
         threads = check_threads(threads)
@@ -514,12 +536,20 @@ class QRFactor(_FactorBase):
             np.ascontiguousarray(data),
             np.asarray(tau, dtype=dtype),
             np.asarray(piv, dtype=np.intp),
-            m, n, pivoted, full, info, ws, dtype, (m, n),
+            m,
+            n,
+            pivoted,
+            full,
+            info,
+            ws,
+            dtype,
+            (m, n),
         )
         return obj
 
-    def _init_from_parts(self, data, tau, piv, m, n, pivoted, full, info,
-                         ws, dtype, shape):
+    def _init_from_parts(
+        self, data, tau, piv, m, n, pivoted, full, info, ws, dtype, shape
+    ):
         self._data = data
         self._tau = tau
         self._piv = piv
@@ -669,9 +699,7 @@ class LQFactor(_FactorBase):
         threads = check_threads(threads)
         m, n = int(arr.shape[0]), int(arr.shape[1])
         At = np.ascontiguousarray(np.conjugate(arr.T))
-        raw, tau, piv, info = _capi.qr_factor(
-            ws, At, pivot=False, threads=threads
-        )
+        raw, tau, piv, info = _capi.qr_factor(ws, At, pivot=False, threads=threads)
         data = np.ascontiguousarray(raw)
         k = min(m, n)
         self._dtype = dt
@@ -731,7 +759,9 @@ class LQFactor(_FactorBase):
         R = np.triu(self._qr._data[:k, :][:, :k])
         Lmat = np.conjugate(R.T)
         # Solve L y = b using L lower directly.
-        _tri_solve(ws, Lmat, work[:m, :], upper=False, op_a=OP_N, unit=False, threads=threads)
+        _tri_solve(
+            ws, Lmat, work[:m, :], upper=False, op_a=OP_N, unit=False, threads=threads
+        )
         # x = Q.H y = Q_t [y; 0], via reversed reflectors of the QR of A^H.
         for idx in range(k - 1, -1, -1):
             _apply_qr_reflector(work, idx, self._qr._data, self._qr._tau)

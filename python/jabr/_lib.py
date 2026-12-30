@@ -182,27 +182,33 @@ class _TypeAPI:
         self.workspace_max_threads = bind("workspace_max_threads", SZ, [PVoid])
 
         self.gemm = bind(
-            "gemm", I,
+            "gemm",
+            I,
             [PVoid, PM, PM, I, PM, I, PT, PT, SZ],
         )
         self.rankk = bind(
-            "rankk", I,
+            "rankk",
+            I,
             [PVoid, PM, I, I, PM, I, PM, I, PT, PT, SZ],
         )
         self.symm = bind(
-            "symm", I,
+            "symm",
+            I,
             [PVoid, PM, PM, I, I, I, PM, I, PT, PT, I, SZ],
         )
         self.trmm = bind(
-            "trmm", I,
+            "trmm",
+            I,
             [PVoid, PM, I, I, I, PM, PT, I, SZ],
         )
         self.trsm = bind(
-            "trsm", I,
+            "trsm",
+            I,
             [PVoid, PM, I, I, I, PM, PT, I, SZ],
         )
         self.gemmt = bind(
-            "gemmt", I,
+            "gemmt",
+            I,
             [PVoid, PM, I, PM, I, PM, I, PT, PT, SZ],
         )
 
@@ -228,23 +234,28 @@ class _TypeAPI:
 
         # Level 2
         self.gemv = bind(
-            "gemv", I,
+            "gemv",
+            I,
             [PM, I, PV, PV, PT, PT],
         )
         self.gbmv = bind(
-            "gbmv", I,
+            "gbmv",
+            I,
             [PM, SZ, SZ, SZ, I, PV, PV, PT, PT],
         )
         self.symv = bind(
-            "symv", I,
+            "symv",
+            I,
             [PM, I, I, I, PV, PV, PT, PT],
         )
         self.sbmv = bind(
-            "sbmv", I,
+            "sbmv",
+            I,
             [PM, SZ, I, I, I, PV, PV, PT, PT],
         )
         self.spmv = bind(
-            "spmv", I,
+            "spmv",
+            I,
             [PVoid, SZ, I, I, I, PV, PV, PT, PT],
         )
         self.trmv = bind("trmv", I, [PM, I, I, I, PV])
@@ -261,21 +272,25 @@ class _TypeAPI:
 
         # Packed matrix-matrix
         self.spmm = bind(
-            "spmm", I,
+            "spmm",
+            I,
             [PVoid, SZ, I, I, I, PM, PM, PT, PT, I],
         )
         self.tpmm = bind(
-            "tpmm", I,
+            "tpmm",
+            I,
             [PVoid, SZ, I, I, I, PM, PT, I],
         )
         self.tpsm = bind(
-            "tpsm", I,
+            "tpsm",
+            I,
             [PVoid, SZ, I, I, I, PM, PT, I],
         )
 
         # Dense factorizations (0-based pivot entry points).
         self.cholesky_factor = bind(
-            "cholesky_factor", I,
+            "cholesky_factor",
+            I,
             [PVoid, PM, PM, I, I, I, SZ, PZ],
         )
         lu_args = [PVoid, PM, PM, PZ, I, SZ, PZ]
@@ -304,12 +319,8 @@ _TYPE_INFO = {
     "f16": TypeInfo(
         "f16", np.float16, np.float16, ctypes.c_uint16, ctypes.c_uint16, is_f16=True
     ),
-    "f32": TypeInfo(
-        "f32", np.float32, np.float32, ctypes.c_float, ctypes.c_float
-    ),
-    "f64": TypeInfo(
-        "f64", np.float64, np.float64, ctypes.c_double, ctypes.c_double
-    ),
+    "f32": TypeInfo("f32", np.float32, np.float32, ctypes.c_float, ctypes.c_float),
+    "f64": TypeInfo("f64", np.float64, np.float64, ctypes.c_double, ctypes.c_double),
     "c32": TypeInfo(
         "c32",
         np.complex64,
@@ -414,7 +425,11 @@ def _find_and_load_shared(env_path=None):
 
     if env_path:
         p = Path(env_path)
-        if not p.exists() and os.sep not in env_path and (os.altsep is None or os.altsep not in env_path):
+        if (
+            not p.exists()
+            and os.sep not in env_path
+            and (os.altsep is None or os.altsep not in env_path)
+        ):
             # A bare soname passed through JABR_LIB: let the dynamic loader
             # search its standard paths.
             cdll, loaded = try_load(env_path)
@@ -428,7 +443,9 @@ def _find_and_load_shared(env_path=None):
             raise OSError(f"JABR_LIB points to {env_path!r}, which does not exist")
         cdll, loaded = try_load(p)
         if cdll is None:
-            raise OSError(f"cannot load libjabr from JABR_LIB={env_path!r}: {errors[-1]}")
+            raise OSError(
+                f"cannot load libjabr from JABR_LIB={env_path!r}: {errors[-1]}"
+            )
         return cdll, loaded
 
     # A bundled copy inside an installed wheel takes precedence.
@@ -618,9 +635,7 @@ def has_type(dtype_or_tag):
 def available_dtypes():
     """NumPy dtypes whose kernels are compiled into the loaded library."""
     lib = loaded_library()
-    return tuple(
-        _TYPE_INFO[tag].dtype for tag in _TYPE_INFO if lib.has_type(tag)
-    )
+    return tuple(_TYPE_INFO[tag].dtype for tag in _TYPE_INFO if lib.has_type(tag))
 
 
 def available_tags():

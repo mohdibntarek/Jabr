@@ -147,11 +147,16 @@ def test_matmul_out_and_layouts():
     assert np.allclose(jabr.matmul(ro, b), a @ b)
     assert np.allclose(jabr.matmul(a.T, b.T), a.T @ b.T)
     big = random_matrix(6, 6)
-    assert np.allclose(jabr.matmul(big[::2, ::2], big[::2, ::2]), big[::2, ::2] @ big[::2, ::2])
+    assert np.allclose(
+        jabr.matmul(big[::2, ::2], big[::2, ::2]), big[::2, ::2] @ big[::2, ::2]
+    )
 
 
 def test_matmul_accepts_lists_ints_and_other_libraries():
-    assert np.allclose(jabr.matmul([[1.0, 2.0], [3.0, 4.0]], [[1.0, 0.0], [0.0, 1.0]]), [[1.0, 2.0], [3.0, 4.0]])
+    assert np.allclose(
+        jabr.matmul([[1.0, 2.0], [3.0, 4.0]], [[1.0, 0.0], [0.0, 1.0]]),
+        [[1.0, 2.0], [3.0, 4.0]],
+    )
     res = jabr.matmul([[1, 2], [3, 4]], [[1, 0], [0, 1]])
     assert res.dtype == np.float64
     assert np.allclose(res, [[1, 2], [3, 4]])
@@ -165,9 +170,7 @@ def test_matmul_accepts_lists_ints_and_other_libraries():
         s = sp.csr_matrix(a)
         assert np.allclose(jabr.matmul(s, s), a @ a)
         spd = random_spd(3)
-        assert np.allclose(
-            jabr.CholeskyFactor(sp.csr_matrix(spd)).reconstruct(), spd
-        )
+        assert np.allclose(jabr.CholeskyFactor(sp.csr_matrix(spd)).reconstruct(), spd)
 
     try:
         import torch
@@ -236,12 +239,23 @@ def test_floating_errors_and_missing_types():
         jabr.asarray([1.0, 2.0], copy=False)
     assert not jabr.has_type("bogus")
     assert set(jabr.available_tags()) <= {
-        "f16", "f32", "f64", "f80", "f128",
-        "c16", "c32", "c64", "c80", "c128",
+        "f16",
+        "f32",
+        "f64",
+        "f80",
+        "f128",
+        "c16",
+        "c32",
+        "c64",
+        "c80",
+        "c128",
     }
     assert set(jabr.available_dtypes()) <= {
-        np.dtype(np.float16), np.dtype(np.float32), np.dtype(np.float64),
-        np.dtype(np.complex64), np.dtype(np.complex128),
+        np.dtype(np.float16),
+        np.dtype(np.float32),
+        np.dtype(np.float64),
+        np.dtype(np.complex64),
+        np.dtype(np.complex128),
     }
     from jabr import _build
 

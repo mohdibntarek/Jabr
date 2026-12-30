@@ -170,7 +170,9 @@ class _PackArg:
             raise ValueError("packed output array is read-only")
         need = n * (n + 1) // 2
         if arr.size < need:
-            raise ValueError(f"packed storage needs at least {need} elements, got {arr.size}")
+            raise ValueError(
+                f"packed storage needs at least {need} elements, got {arr.size}"
+            )
         self.orig = arr
         self.writable = writable
         self.temp = None
@@ -281,8 +283,9 @@ def gemmt(ws, c, a, b, alpha, beta, upper=True, op_a=OP_N, op_b=OP_N, threads=1)
     ca.sync()
 
 
-def rankk(ws, c, a, b, alpha, beta, upper=True, herm=False,
-          op_a=OP_N, op_b=OP_N, threads=1):
+def rankk(
+    ws, c, a, b, alpha, beta, upper=True, herm=False, op_a=OP_N, op_b=OP_N, threads=1
+):
     info = ws._info
     dtype = info.dtype
     threads = check_threads(threads)
@@ -310,8 +313,20 @@ def rankk(ws, c, a, b, alpha, beta, upper=True, herm=False,
     ca.sync()
 
 
-def symm(ws, c, a, b, alpha, beta, upper=True, herm=False, conj_a=False,
-         op_b=OP_N, side_left=True, threads=1):
+def symm(
+    ws,
+    c,
+    a,
+    b,
+    alpha,
+    beta,
+    upper=True,
+    herm=False,
+    conj_a=False,
+    op_b=OP_N,
+    side_left=True,
+    threads=1,
+):
     info = ws._info
     dtype = info.dtype
     threads = check_threads(threads)
@@ -365,13 +380,11 @@ def _tri_raw(ws, fn_name, a, x, alpha, upper, op_a, unit, side_left, threads):
     xa.sync()
 
 
-def trmm(ws, a, x, alpha, upper=True, op_a=OP_N, unit=False,
-         side_left=True, threads=1):
+def trmm(ws, a, x, alpha, upper=True, op_a=OP_N, unit=False, side_left=True, threads=1):
     _tri_raw(ws, "trmm", a, x, alpha, upper, op_a, unit, side_left, threads)
 
 
-def trsm(ws, a, x, alpha, upper=True, op_a=OP_N, unit=False,
-         side_left=True, threads=1):
+def trsm(ws, a, x, alpha, upper=True, op_a=OP_N, unit=False, side_left=True, threads=1):
     _tri_raw(ws, "trsm", a, x, alpha, upper, op_a, unit, side_left, threads)
 
 
@@ -388,7 +401,11 @@ def dot(ws, x, y, conjugate=False):
     out = info.ctype()
     fn = ws._api.dotc if conjugate else ws._api.dotu
     _call_status(
-        ws, fn, ctypes.byref(xa.desc), ctypes.byref(ya.desc), ctypes.byref(out),
+        ws,
+        fn,
+        ctypes.byref(xa.desc),
+        ctypes.byref(ya.desc),
+        ctypes.byref(out),
         what="dotc" if conjugate else "dotu",
     )
     return info.read_scalar(out)
@@ -398,7 +415,9 @@ def nrm2(ws, x):
     info = ws._info
     xa = _VecArg(x, info.dtype)
     out = info.real_ctype()
-    _call_status(ws, ws._api.nrm2, ctypes.byref(xa.desc), ctypes.byref(out), what="nrm2")
+    _call_status(
+        ws, ws._api.nrm2, ctypes.byref(xa.desc), ctypes.byref(out), what="nrm2"
+    )
     return info.read_real_scalar(out)
 
 
@@ -406,7 +425,9 @@ def asum(ws, x):
     info = ws._info
     xa = _VecArg(x, info.dtype)
     out = info.real_ctype()
-    _call_status(ws, ws._api.asum, ctypes.byref(xa.desc), ctypes.byref(out), what="asum")
+    _call_status(
+        ws, ws._api.asum, ctypes.byref(xa.desc), ctypes.byref(out), what="asum"
+    )
     return info.read_real_scalar(out)
 
 
@@ -414,7 +435,9 @@ def iamax(ws, x):
     info = ws._info
     xa = _VecArg(x, info.dtype)
     out = ctypes.c_size_t(0)
-    _call_status(ws, ws._api.iamax, ctypes.byref(xa.desc), ctypes.byref(out), what="iamax")
+    _call_status(
+        ws, ws._api.iamax, ctypes.byref(xa.desc), ctypes.byref(out), what="iamax"
+    )
     return int(out.value)
 
 
@@ -423,8 +446,14 @@ def axpy(ws, alpha, x, y):
     xa = _VecArg(x, info.dtype)
     ya = _VecArg(y, info.dtype, writable=True)
     al = _scalar_arg(info, alpha)
-    _call_status(ws, ws._api.axpy, ctypes.byref(al), ctypes.byref(xa.desc),
-                 ctypes.byref(ya.desc), what="axpy")
+    _call_status(
+        ws,
+        ws._api.axpy,
+        ctypes.byref(al),
+        ctypes.byref(xa.desc),
+        ctypes.byref(ya.desc),
+        what="axpy",
+    )
     ya.sync()
 
 
@@ -434,8 +463,15 @@ def axpby(ws, alpha, x, beta, y):
     ya = _VecArg(y, info.dtype, writable=True)
     al = _scalar_arg(info, alpha)
     be = _scalar_arg(info, beta)
-    _call_status(ws, ws._api.axpby, ctypes.byref(al), ctypes.byref(xa.desc),
-                 ctypes.byref(be), ctypes.byref(ya.desc), what="axpby")
+    _call_status(
+        ws,
+        ws._api.axpby,
+        ctypes.byref(al),
+        ctypes.byref(xa.desc),
+        ctypes.byref(be),
+        ctypes.byref(ya.desc),
+        what="axpby",
+    )
     ya.sync()
 
 
@@ -451,7 +487,9 @@ def copy(ws, x, y):
     info = ws._info
     xa = _VecArg(x, info.dtype)
     ya = _VecArg(y, info.dtype, writable=True)
-    _call_status(ws, ws._api.copy, ctypes.byref(xa.desc), ctypes.byref(ya.desc), what="copy")
+    _call_status(
+        ws, ws._api.copy, ctypes.byref(xa.desc), ctypes.byref(ya.desc), what="copy"
+    )
     ya.sync()
 
 
@@ -459,7 +497,9 @@ def swap(ws, x, y):
     info = ws._info
     xa = _VecArg(x, info.dtype, writable=True)
     ya = _VecArg(y, info.dtype, writable=True)
-    _call_status(ws, ws._api.swap, ctypes.byref(xa.desc), ctypes.byref(ya.desc), what="swap")
+    _call_status(
+        ws, ws._api.swap, ctypes.byref(xa.desc), ctypes.byref(ya.desc), what="swap"
+    )
     xa.sync()
     ya.sync()
 
@@ -470,8 +510,15 @@ def rot(ws, x, y, c, s):
     ya = _VecArg(y, info.dtype, writable=True)
     cc = _real_scalar_arg(info, c)
     ss = _scalar_arg(info, s)
-    _call_status(ws, ws._api.rot, ctypes.byref(xa.desc), ctypes.byref(ya.desc),
-                 ctypes.byref(cc), ctypes.byref(ss), what="rot")
+    _call_status(
+        ws,
+        ws._api.rot,
+        ctypes.byref(xa.desc),
+        ctypes.byref(ya.desc),
+        ctypes.byref(cc),
+        ctypes.byref(ss),
+        what="rot",
+    )
     xa.sync()
     ya.sync()
 
@@ -482,8 +529,15 @@ def rotg(ws, a, b):
     b_s = _scalar_arg(info, b)
     c_s = info.real_scalar(0.0)
     s_s = info.scalar(0.0)
-    _call_status(ws, ws._api.rotg, ctypes.byref(a_s), ctypes.byref(b_s),
-                 ctypes.byref(c_s), ctypes.byref(s_s), what="rotg")
+    _call_status(
+        ws,
+        ws._api.rotg,
+        ctypes.byref(a_s),
+        ctypes.byref(b_s),
+        ctypes.byref(c_s),
+        ctypes.byref(s_s),
+        what="rotg",
+    )
     return info.read_scalar(a_s), info.read_real_scalar(c_s), info.read_scalar(s_s)
 
 
@@ -500,8 +554,14 @@ def rotm(ws, x, y, param):
     carr = arr_type()
     for i in range(5):
         carr[i] = info.real_scalar(vals[i]).value
-    _call_status(ws, ws._api.rotm, ctypes.byref(xa.desc), ctypes.byref(ya.desc),
-                 carr, what="rotm")
+    _call_status(
+        ws,
+        ws._api.rotm,
+        ctypes.byref(xa.desc),
+        ctypes.byref(ya.desc),
+        carr,
+        what="rotm",
+    )
     xa.sync()
     ya.sync()
 
@@ -515,8 +575,16 @@ def rotmg(ws, d1, d2, x1, y1):
     x1_s = info.real_scalar(x1)
     y1_s = info.real_scalar(y1)
     param = (info.real_ctype * 5)()
-    _call_status(ws, ws._api.rotmg, ctypes.byref(d1_s), ctypes.byref(d2_s),
-                 ctypes.byref(x1_s), ctypes.byref(y1_s), param, what="rotmg")
+    _call_status(
+        ws,
+        ws._api.rotmg,
+        ctypes.byref(d1_s),
+        ctypes.byref(d2_s),
+        ctypes.byref(x1_s),
+        ctypes.byref(y1_s),
+        param,
+        what="rotmg",
+    )
     return (
         info.read_real_scalar(d1_s),
         info.read_real_scalar(d2_s),
@@ -537,9 +605,17 @@ def gemv(ws, a, x, y, alpha, beta, op_a=OP_N):
     ya = _VecArg(y, info.dtype, writable=True)
     al = _scalar_arg(info, alpha)
     be = _scalar_arg(info, beta)
-    _call_status(ws, ws._api.gemv, ctypes.byref(aa.desc), int(op_a),
-                 ctypes.byref(xa.desc), ctypes.byref(ya.desc),
-                 ctypes.byref(al), ctypes.byref(be), what="gemv")
+    _call_status(
+        ws,
+        ws._api.gemv,
+        ctypes.byref(aa.desc),
+        int(op_a),
+        ctypes.byref(xa.desc),
+        ctypes.byref(ya.desc),
+        ctypes.byref(al),
+        ctypes.byref(be),
+        what="gemv",
+    )
     ya.sync()
 
 
@@ -550,10 +626,20 @@ def gbmv(ws, ab, m, kl, ku, x, y, alpha, beta, op_a=OP_N):
     ya = _VecArg(y, info.dtype, writable=True)
     al = _scalar_arg(info, alpha)
     be = _scalar_arg(info, beta)
-    _call_status(ws, ws._api.gbmv, ctypes.byref(aba.desc), ctypes.c_size_t(m),
-                 ctypes.c_size_t(kl), ctypes.c_size_t(ku), int(op_a),
-                 ctypes.byref(xa.desc), ctypes.byref(ya.desc),
-                 ctypes.byref(al), ctypes.byref(be), what="gbmv")
+    _call_status(
+        ws,
+        ws._api.gbmv,
+        ctypes.byref(aba.desc),
+        ctypes.c_size_t(m),
+        ctypes.c_size_t(kl),
+        ctypes.c_size_t(ku),
+        int(op_a),
+        ctypes.byref(xa.desc),
+        ctypes.byref(ya.desc),
+        ctypes.byref(al),
+        ctypes.byref(be),
+        what="gbmv",
+    )
     ya.sync()
 
 
@@ -564,10 +650,19 @@ def symv(ws, a, x, y, alpha, beta, upper=True, herm=False, conj_a=False):
     ya = _VecArg(y, info.dtype, writable=True)
     al = _scalar_arg(info, alpha)
     be = _scalar_arg(info, beta)
-    _call_status(ws, ws._api.symv, ctypes.byref(aa.desc), int(bool(upper)),
-                 int(bool(herm)), int(bool(conj_a)), ctypes.byref(xa.desc),
-                 ctypes.byref(ya.desc), ctypes.byref(al), ctypes.byref(be),
-                 what="symv")
+    _call_status(
+        ws,
+        ws._api.symv,
+        ctypes.byref(aa.desc),
+        int(bool(upper)),
+        int(bool(herm)),
+        int(bool(conj_a)),
+        ctypes.byref(xa.desc),
+        ctypes.byref(ya.desc),
+        ctypes.byref(al),
+        ctypes.byref(be),
+        what="symv",
+    )
     ya.sync()
 
 
@@ -578,10 +673,20 @@ def sbmv(ws, ab, k, x, y, alpha, beta, upper=True, herm=False, conj_a=False):
     ya = _VecArg(y, info.dtype, writable=True)
     al = _scalar_arg(info, alpha)
     be = _scalar_arg(info, beta)
-    _call_status(ws, ws._api.sbmv, ctypes.byref(aba.desc), ctypes.c_size_t(k),
-                 int(bool(upper)), int(bool(herm)), int(bool(conj_a)),
-                 ctypes.byref(xa.desc), ctypes.byref(ya.desc),
-                 ctypes.byref(al), ctypes.byref(be), what="sbmv")
+    _call_status(
+        ws,
+        ws._api.sbmv,
+        ctypes.byref(aba.desc),
+        ctypes.c_size_t(k),
+        int(bool(upper)),
+        int(bool(herm)),
+        int(bool(conj_a)),
+        ctypes.byref(xa.desc),
+        ctypes.byref(ya.desc),
+        ctypes.byref(al),
+        ctypes.byref(be),
+        what="sbmv",
+    )
     ya.sync()
 
 
@@ -592,10 +697,20 @@ def spmv(ws, ap, n, x, y, alpha, beta, upper=True, herm=False, conj_a=False):
     ya = _VecArg(y, info.dtype, writable=True)
     al = _scalar_arg(info, alpha)
     be = _scalar_arg(info, beta)
-    _call_status(ws, ws._api.spmv, pa.ptr, ctypes.c_size_t(n), int(bool(upper)),
-                 int(bool(herm)), int(bool(conj_a)), ctypes.byref(xa.desc),
-                 ctypes.byref(ya.desc), ctypes.byref(al), ctypes.byref(be),
-                 what="spmv")
+    _call_status(
+        ws,
+        ws._api.spmv,
+        pa.ptr,
+        ctypes.c_size_t(n),
+        int(bool(upper)),
+        int(bool(herm)),
+        int(bool(conj_a)),
+        ctypes.byref(xa.desc),
+        ctypes.byref(ya.desc),
+        ctypes.byref(al),
+        ctypes.byref(be),
+        what="spmv",
+    )
     ya.sync()
 
 
@@ -604,8 +719,16 @@ def _tri_vec(ws, fn_name, a, x, upper, op_a, unit):
     aa = _MatArg(a, info.dtype)
     xa = _VecArg(x, info.dtype, writable=True)
     fn = getattr(ws._api, fn_name)
-    _call_status(ws, fn, ctypes.byref(aa.desc), int(bool(upper)), int(op_a),
-                 int(bool(unit)), ctypes.byref(xa.desc), what=fn_name)
+    _call_status(
+        ws,
+        fn,
+        ctypes.byref(aa.desc),
+        int(bool(upper)),
+        int(op_a),
+        int(bool(unit)),
+        ctypes.byref(xa.desc),
+        what=fn_name,
+    )
     xa.sync()
 
 
@@ -622,9 +745,17 @@ def _tri_vec_band(ws, fn_name, ab, k, x, upper, op_a, unit):
     aba = _MatArg(ab, info.dtype)
     xa = _VecArg(x, info.dtype, writable=True)
     fn = getattr(ws._api, fn_name)
-    _call_status(ws, fn, ctypes.byref(aba.desc), ctypes.c_size_t(k),
-                 int(bool(upper)), int(op_a), int(bool(unit)),
-                 ctypes.byref(xa.desc), what=fn_name)
+    _call_status(
+        ws,
+        fn,
+        ctypes.byref(aba.desc),
+        ctypes.c_size_t(k),
+        int(bool(upper)),
+        int(op_a),
+        int(bool(unit)),
+        ctypes.byref(xa.desc),
+        what=fn_name,
+    )
     xa.sync()
 
 
@@ -641,8 +772,17 @@ def _tri_vec_packed(ws, fn_name, ap, n, x, upper, op_a, unit):
     pa = _PackArg(ap, info.dtype, n)
     xa = _VecArg(x, info.dtype, writable=True)
     fn = getattr(ws._api, fn_name)
-    _call_status(ws, fn, pa.ptr, ctypes.c_size_t(n), int(bool(upper)),
-                 int(op_a), int(bool(unit)), ctypes.byref(xa.desc), what=fn_name)
+    _call_status(
+        ws,
+        fn,
+        pa.ptr,
+        ctypes.c_size_t(n),
+        int(bool(upper)),
+        int(op_a),
+        int(bool(unit)),
+        ctypes.byref(xa.desc),
+        what=fn_name,
+    )
     xa.sync()
 
 
@@ -660,9 +800,16 @@ def ger(ws, a, x, y, alpha, conj_y=False):
     xa = _VecArg(x, info.dtype)
     ya = _VecArg(y, info.dtype)
     al = _scalar_arg(info, alpha)
-    _call_status(ws, ws._api.ger, ctypes.byref(aa.desc), ctypes.byref(xa.desc),
-                 ctypes.byref(ya.desc), ctypes.byref(al), int(bool(conj_y)),
-                 what="ger")
+    _call_status(
+        ws,
+        ws._api.ger,
+        ctypes.byref(aa.desc),
+        ctypes.byref(xa.desc),
+        ctypes.byref(ya.desc),
+        ctypes.byref(al),
+        int(bool(conj_y)),
+        what="ger",
+    )
     aa.sync()
 
 
@@ -671,9 +818,16 @@ def syr(ws, a, x, alpha, upper=True, herm=False):
     aa = _MatArg(a, info.dtype, writable=True)
     xa = _VecArg(x, info.dtype)
     al = _scalar_arg(info, alpha)
-    _call_status(ws, ws._api.syr, ctypes.byref(aa.desc), int(bool(upper)),
-                 int(bool(herm)), ctypes.byref(xa.desc), ctypes.byref(al),
-                 what="syr")
+    _call_status(
+        ws,
+        ws._api.syr,
+        ctypes.byref(aa.desc),
+        int(bool(upper)),
+        int(bool(herm)),
+        ctypes.byref(xa.desc),
+        ctypes.byref(al),
+        what="syr",
+    )
     aa.sync()
 
 
@@ -682,9 +836,17 @@ def spr(ws, ap, n, x, alpha, upper=True, herm=False):
     pa = _PackArg(ap, info.dtype, n, writable=True)
     xa = _VecArg(x, info.dtype)
     al = _scalar_arg(info, alpha)
-    _call_status(ws, ws._api.spr, pa.ptr, ctypes.c_size_t(n), int(bool(upper)),
-                 int(bool(herm)), ctypes.byref(xa.desc), ctypes.byref(al),
-                 what="spr")
+    _call_status(
+        ws,
+        ws._api.spr,
+        pa.ptr,
+        ctypes.c_size_t(n),
+        int(bool(upper)),
+        int(bool(herm)),
+        ctypes.byref(xa.desc),
+        ctypes.byref(al),
+        what="spr",
+    )
     pa.sync()
 
 
@@ -694,9 +856,17 @@ def syr2(ws, a, x, y, alpha, upper=True, herm=False):
     xa = _VecArg(x, info.dtype)
     ya = _VecArg(y, info.dtype)
     al = _scalar_arg(info, alpha)
-    _call_status(ws, ws._api.syr2, ctypes.byref(aa.desc), int(bool(upper)),
-                 int(bool(herm)), ctypes.byref(xa.desc), ctypes.byref(ya.desc),
-                 ctypes.byref(al), what="syr2")
+    _call_status(
+        ws,
+        ws._api.syr2,
+        ctypes.byref(aa.desc),
+        int(bool(upper)),
+        int(bool(herm)),
+        ctypes.byref(xa.desc),
+        ctypes.byref(ya.desc),
+        ctypes.byref(al),
+        what="syr2",
+    )
     aa.sync()
 
 
@@ -706,9 +876,18 @@ def spr2(ws, ap, n, x, y, alpha, upper=True, herm=False):
     xa = _VecArg(x, info.dtype)
     ya = _VecArg(y, info.dtype)
     al = _scalar_arg(info, alpha)
-    _call_status(ws, ws._api.spr2, pa.ptr, ctypes.c_size_t(n), int(bool(upper)),
-                 int(bool(herm)), ctypes.byref(xa.desc), ctypes.byref(ya.desc),
-                 ctypes.byref(al), what="spr2")
+    _call_status(
+        ws,
+        ws._api.spr2,
+        pa.ptr,
+        ctypes.c_size_t(n),
+        int(bool(upper)),
+        int(bool(herm)),
+        ctypes.byref(xa.desc),
+        ctypes.byref(ya.desc),
+        ctypes.byref(al),
+        what="spr2",
+    )
     pa.sync()
 
 
@@ -717,18 +896,30 @@ def spr2(ws, ap, n, x, y, alpha, upper=True, herm=False):
 # ---------------------------------------------------------------------------
 
 
-def spmm(ws, ap, n, b, c, alpha, beta, upper=True, herm=False, conj_a=False,
-         side_left=True):
+def spmm(
+    ws, ap, n, b, c, alpha, beta, upper=True, herm=False, conj_a=False, side_left=True
+):
     info = ws._info
     pa = _PackArg(ap, info.dtype, n)
     ba = _MatArg(b, info.dtype)
     ca = _MatArg(c, info.dtype, writable=True)
     al = _scalar_arg(info, alpha)
     be = _scalar_arg(info, beta)
-    _call_status(ws, ws._api.spmm, pa.ptr, ctypes.c_size_t(n), int(bool(upper)),
-                 int(bool(herm)), int(bool(conj_a)), ctypes.byref(ba.desc),
-                 ctypes.byref(ca.desc), ctypes.byref(al), ctypes.byref(be),
-                 int(bool(side_left)), what="spmm")
+    _call_status(
+        ws,
+        ws._api.spmm,
+        pa.ptr,
+        ctypes.c_size_t(n),
+        int(bool(upper)),
+        int(bool(herm)),
+        int(bool(conj_a)),
+        ctypes.byref(ba.desc),
+        ctypes.byref(ca.desc),
+        ctypes.byref(al),
+        ctypes.byref(be),
+        int(bool(side_left)),
+        what="spmm",
+    )
     ca.sync()
 
 
@@ -738,9 +929,19 @@ def _tri_pm(ws, fn_name, ap, n, x, alpha, upper, op_a, unit, side_left):
     xa = _MatArg(x, info.dtype, writable=True)
     al = _scalar_arg(info, alpha)
     fn = getattr(ws._api, fn_name)
-    _call_status(ws, fn, pa.ptr, ctypes.c_size_t(n), int(bool(upper)),
-                 int(op_a), int(bool(unit)), ctypes.byref(xa.desc),
-                 ctypes.byref(al), int(bool(side_left)), what=fn_name)
+    _call_status(
+        ws,
+        fn,
+        pa.ptr,
+        ctypes.c_size_t(n),
+        int(bool(upper)),
+        int(op_a),
+        int(bool(unit)),
+        ctypes.byref(xa.desc),
+        ctypes.byref(al),
+        int(bool(side_left)),
+        what=fn_name,
+    )
     xa.sync()
 
 
@@ -859,9 +1060,7 @@ def ldlt_factor(ws, a, upper=True, herm=True, pivot=True, check=True, threads=1)
     perm = np.zeros(n, dtype=np.uintp)
     block2 = np.zeros(n, dtype=np.uint8)
     info_out = ctypes.c_size_t(0)
-    fn = (
-        ws._api.ldlt_factor_0b if pivot else ws._api.ldlt_unpivoted_factor_0b
-    )
+    fn = ws._api.ldlt_factor_0b if pivot else ws._api.ldlt_unpivoted_factor_0b
     status = None
     ws._check_open()
     with ws._lock:
