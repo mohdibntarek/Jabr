@@ -114,6 +114,8 @@ hr { border:0; border-top:1px solid var(--rule); margin:2.5rem 0; }
 .rail .sections a { display:block; padding:.15rem 0 .15rem .8rem; color:var(--ink-2);
   text-decoration:none; font-size:.92rem; overflow-wrap:anywhere; }
 .rail .sections a:hover { color:var(--accent); }
+.rail .burger { display:none; }
+.rail-panel { min-width:0; }
 
 /* Footer */
 .foot { max-width:77.5rem; margin:3rem auto 0; padding:0 2rem 3rem; font-family:var(--sans); }
@@ -140,10 +142,28 @@ hr { border:0; border-top:1px solid var(--rule); margin:2.5rem 0; }
   body { font-size:.96875rem; }
   .page { grid-template-columns:1fr; gap:0; padding-top:1.5rem; }
   .pager, .colophon { margin-left:0; }
-  .rail { position:static; max-height:none; order:-1; margin-bottom:1.5rem;
-    border:1px solid var(--rule); border-radius:.5rem; padding:.7rem 1rem; background:var(--paper-2); }
-  .rail summary { display:block; cursor:pointer; font-weight:600; }
-  .rail[open] summary { margin-bottom:.7rem; }
+  .rail { position:fixed; right:max(1rem, env(safe-area-inset-right));
+    top:max(1rem, env(safe-area-inset-top)); z-index:50; max-height:none;
+    overflow:visible; margin:0; padding:0; border:0; background:transparent; }
+  .rail summary { display:inline-flex; align-items:center; justify-content:center;
+    width:3.1rem; height:3.1rem; padding:0; border:1px solid var(--accent); border-radius:50%;
+    background:var(--accent); color:var(--paper); cursor:pointer; list-style:none;
+    box-shadow:0 .35rem 1rem rgba(0,0,0,.45); -webkit-tap-highlight-color:transparent; }
+  .rail summary::-webkit-details-marker { display:none; }
+  .rail summary:hover, .rail summary:focus-visible { filter:brightness(1.08); outline:2px solid var(--ink);
+    outline-offset:3px; }
+  .rail .rail-label { display:none; }
+  .rail .burger { display:inline-flex; flex-direction:column; justify-content:center; gap:.24rem;
+    width:1.15rem; height:.95rem; flex:none; }
+  .rail .burger span { display:block; width:100%; height:2px; border-radius:2px;
+    background:currentColor; transition:transform .18s ease, opacity .18s ease; }
+  .rail[open] .burger span:nth-child(1) { transform:translateY(.36rem) rotate(45deg); }
+  .rail[open] .burger span:nth-child(2) { opacity:0; }
+  .rail[open] .burger span:nth-child(3) { transform:translateY(-.36rem) rotate(-45deg); }
+  .rail-panel { position:absolute; right:0; top:calc(100% + .65rem);
+    width:min(20rem, calc(100vw - 2rem)); max-height:min(70vh, 34rem); overflow:auto;
+    overscroll-behavior:contain; padding:.9rem 1rem 1rem; border:1px solid var(--rule);
+    border-radius:.5rem; background:var(--paper); box-shadow:0 .75rem 2rem rgba(0,0,0,.45); }
   .rail h2 { display:none; }
   .lede { font-size:.95rem; }
   .lang-row { flex-direction:column; align-items:center; gap:.5rem; }
@@ -170,7 +190,8 @@ hr { border:0; border-top:1px solid var(--rule); margin:2.5rem 0; }
 </div>
 </div></header>
 <div class="page">
-<details class="rail" open><summary>Contents</summary>
+<details class="rail" open><summary aria-label="Contents"><span class="burger" aria-hidden="true"><span></span><span></span><span></span></span><span class="rail-label">Contents</span></summary>
+<div class="rail-panel">
 <h2>Zig contents</h2><ol>
 <li><a href="overview.html"><span class="n">01</span><span>Overview</span></a></li>
 <li><a href="index.html"><span class="n">02</span><span>Quick start</span></a></li>
@@ -188,11 +209,11 @@ hr { border:0; border-top:1px solid var(--rule); margin:2.5rem 0; }
 <li><a href="architecture.html"><span class="n">B</span><span>Architecture</span></a></li>
 <li><a href="kernel-design.html"><span class="n">C</span><span>Kernel design</span></a></li>
 <li><a href="benchmarking.html"><span class="n">D</span><span>Benchmarking</span></a></li>
-</ol></details>
+</ol></div></details>
 <article>
 <div class="kicker">Zig · Chapter 08</div>
 <div class="markdown"><h1 id="full-zig-example">Full Zig example</h1>
-<p>The complete runnable Zig example from <code>native/examples/usage.zig</code> &#40;run it with <code>zig build example</code> from <code>native/</code>&#41;. It walks through the low-level <code>MatrixView</code> sugar, the high-level matrix types, views, vectors, packed matrices, and rank updates.</p>
+<p>The complete runnable Zig example from <code>native/examples/usage.zig</code> &#40;run it with <code>zig build example</code> from <code>native/</code>&#41;. It walks through the ergonomic constructors, workspace methods, top-level <code>jabr.api</code> wrappers, zero-copy views, vectors, packed matrices, and dense factorization objects.</p>
 <pre><code class="language-zig"><span class="hl-comment">//! Jabr usage example (Zig). From `native/`:</span>
 <span class="hl-comment">//!   zig build example</span>
 
@@ -200,93 +221,109 @@ hr { border:0; border-top:1px solid var(--rule); margin:2.5rem 0; }
 <span class="hl-keyword">const</span> jabr = <span class="hl-builtin">@import</span>(<span class="hl-string">&quot;jabr&quot;</span>);
 
 <span class="hl-keyword">pub</span> <span class="hl-keyword">fn</span> <span class="hl-fn">main</span>(init: std.process.<span class="hl-type">Init</span>) !<span class="hl-type">void</span> {
-    <span class="hl-comment">// `Blas3(T)` instantiates the kernels for a scalar type; `f64blas`,</span>
-    <span class="hl-comment">// `f32blas`, `c64blas` and `c32blas` are predefined.</span>
-    <span class="hl-keyword">const</span> B3 = jabr.f64blas;
+    <span class="hl-keyword">const</span> al = init.gpa;
 
-    <span class="hl-comment">// A workspace holds packing buffers and a worker pool driven by `io`.</span>
-    <span class="hl-comment">// `initDefault` sizes it to the CPU count, capped at `jabr.max_workers`.</span>
-    <span class="hl-keyword">var</span> ws = <span class="hl-keyword">try</span> B3.<span class="hl-type">Workspace</span>.<span class="hl-fn">initDefault</span>(init.gpa, init.io);
+    <span class="hl-comment">// One workspace owns the packing buffers and worker pool. Its methods</span>
+    <span class="hl-comment">// read like the Julia API: ws.mul, ws.ldiv, ws.cholesky, ws.lu, ...</span>
+    <span class="hl-keyword">var</span> ws = <span class="hl-keyword">try</span> jabr.api.<span class="hl-type">Workspace</span>(<span class="hl-type">f64</span>).<span class="hl-fn">initDefault</span>(al, init.io);
     <span class="hl-keyword">defer</span> ws.<span class="hl-fn">deinit</span>();
     <span class="hl-keyword">const</span> threads = <span class="hl-builtin">@min</span>(<span class="hl-builtin">@as</span>(<span class="hl-type">usize</span>, <span class="hl-number">4</span>), ws.max_threads);
 
-    <span class="hl-comment">// Matrix views wrap row-major slices and track rows, columns and leading</span>
-    <span class="hl-comment">// dimension; `init` sets `ld = cols`.</span>
-    <span class="hl-keyword">const</span> a = [_]<span class="hl-type">f64</span>{ <span class="hl-number">1</span>, <span class="hl-number">2</span>, <span class="hl-number">3</span>, <span class="hl-number">4</span>, <span class="hl-number">5</span>, <span class="hl-number">6</span> }; <span class="hl-comment">// 2×3</span>
-    <span class="hl-keyword">const</span> b = [_]<span class="hl-type">f64</span>{ <span class="hl-number">1</span>, <span class="hl-number">0</span>, <span class="hl-number">0</span>, <span class="hl-number">1</span>, <span class="hl-number">1</span>, <span class="hl-number">1</span> }; <span class="hl-comment">// 3×2</span>
-    <span class="hl-keyword">var</span> c: [<span class="hl-number">4</span>]<span class="hl-type">f64</span> = <span class="hl-builtin">@splat</span>(<span class="hl-number">0</span>); <span class="hl-comment">// 2×2</span>
-    <span class="hl-keyword">const</span> a_view = <span class="hl-keyword">try</span> jabr.<span class="hl-type">ConstMatrixView</span>(<span class="hl-type">f64</span>).<span class="hl-fn">init</span>(&amp;a, <span class="hl-number">2</span>, <span class="hl-number">3</span>);
-    <span class="hl-keyword">const</span> b_view = <span class="hl-keyword">try</span> jabr.<span class="hl-type">ConstMatrixView</span>(<span class="hl-type">f64</span>).<span class="hl-fn">init</span>(&amp;b, <span class="hl-number">3</span>, <span class="hl-number">2</span>);
-    <span class="hl-keyword">const</span> c_view = <span class="hl-keyword">try</span> jabr.<span class="hl-type">MatrixView</span>(<span class="hl-type">f64</span>).<span class="hl-fn">init</span>(&amp;c, <span class="hl-number">2</span>, <span class="hl-number">2</span>);
+    <span class="hl-comment">// Zero-copy matrix views infer the element type and layout.</span>
+    <span class="hl-keyword">const</span> a_data = [_]<span class="hl-type">f64</span>{ <span class="hl-number">1</span>, <span class="hl-number">2</span>, <span class="hl-number">3</span>, <span class="hl-number">4</span>, <span class="hl-number">5</span>, <span class="hl-number">6</span> }; <span class="hl-comment">// 2x3 row-major</span>
+    <span class="hl-keyword">const</span> b_data = [_]<span class="hl-type">f64</span>{ <span class="hl-number">1</span>, <span class="hl-number">0</span>, <span class="hl-number">0</span>, <span class="hl-number">1</span>, <span class="hl-number">1</span>, <span class="hl-number">1</span> }; <span class="hl-comment">// 3x2 row-major</span>
+    <span class="hl-keyword">var</span> c_data = [_]<span class="hl-type">f64</span>{ <span class="hl-number">0</span>, <span class="hl-number">0</span>, <span class="hl-number">0</span>, <span class="hl-number">0</span> }; <span class="hl-comment">// 2x2 row-major</span>
+    <span class="hl-keyword">const</span> a = <span class="hl-keyword">try</span> jabr.<span class="hl-fn">rowMajor</span>(&amp;a_data, <span class="hl-number">2</span>, <span class="hl-number">3</span>);
+    <span class="hl-keyword">const</span> b = <span class="hl-keyword">try</span> jabr.<span class="hl-fn">rowMajor</span>(&amp;b_data, <span class="hl-number">3</span>, <span class="hl-number">2</span>);
+    <span class="hl-keyword">const</span> c = <span class="hl-keyword">try</span> jabr.<span class="hl-fn">rowMajor</span>(&amp;c_data, <span class="hl-number">2</span>, <span class="hl-number">2</span>);
 
-    <span class="hl-comment">// GEMM sugar: C = alpha * op(A) * op(B) + beta * C. Options have defaults,</span>
-    <span class="hl-comment">// so `.{}` is the plain single-threaded NN case.</span>
-    <span class="hl-keyword">try</span> B3.<span class="hl-fn">gemm</span>(&amp;ws, c_view, a_view, b_view, .{ .threads = threads });
-    <span class="hl-keyword">try</span> std.testing.<span class="hl-fn">expectEqualSlices</span>(<span class="hl-type">f64</span>, &amp;.{ <span class="hl-number">4</span>, <span class="hl-number">5</span>, <span class="hl-number">10</span>, <span class="hl-number">11</span> }, &amp;c);
-    std.debug.<span class="hl-fn">print</span>(<span class="hl-string">&quot;A * B = {any}\n&quot;</span>, .{c});
+    <span class="hl-comment">// C = alpha * A * B + beta * C. Options have defaults, so `.{}` is the</span>
+    <span class="hl-comment">// plain single-threaded case.</span>
+    <span class="hl-keyword">try</span> ws.<span class="hl-fn">mul</span>(c, a, b, .{ .threads = threads });
+    <span class="hl-keyword">try</span> std.testing.<span class="hl-fn">expectEqualSlices</span>(<span class="hl-type">f64</span>, &amp;.{ <span class="hl-number">4</span>, <span class="hl-number">5</span>, <span class="hl-number">10</span>, <span class="hl-number">11</span> }, &amp;c_data);
+    std.debug.<span class="hl-fn">print</span>(<span class="hl-string">&quot;A * B = {any}\n&quot;</span>, .{c_data});
 
-    <span class="hl-comment">// GEMM with B transposed: `.trans_b = true` computes A * A^T.</span>
-    <span class="hl-keyword">try</span> B3.<span class="hl-fn">gemm</span>(&amp;ws, c_view, a_view, a_view, .{ .trans_b = <span class="hl-keyword">true</span> });
-    <span class="hl-keyword">try</span> std.testing.<span class="hl-fn">expectEqualSlices</span>(<span class="hl-type">f64</span>, &amp;.{ <span class="hl-number">14</span>, <span class="hl-number">32</span>, <span class="hl-number">32</span>, <span class="hl-number">77</span> }, &amp;c);
+    <span class="hl-comment">// Views are zero-copy: transpose, adjoint/conj, lower/upper,</span>
+    <span class="hl-comment">// symmetric/hermitian.</span>
+    <span class="hl-keyword">try</span> ws.<span class="hl-fn">mul</span>(c, a, a.<span class="hl-fn">transpose</span>(), .{});
+    <span class="hl-keyword">try</span> std.testing.<span class="hl-fn">expectEqualSlices</span>(<span class="hl-type">f64</span>, &amp;.{ <span class="hl-number">14</span>, <span class="hl-number">32</span>, <span class="hl-number">32</span>, <span class="hl-number">77</span> }, &amp;c_data);
 
-    <span class="hl-comment">// SYRK: lower triangle of C = A * A^T (the strict upper triangle is untouched).</span>
-    <span class="hl-keyword">var</span> s = [_]<span class="hl-type">f64</span>{ <span class="hl-number">0</span>, -<span class="hl-number">1</span>, <span class="hl-number">0</span>, <span class="hl-number">0</span> };
-    <span class="hl-keyword">const</span> s_view = <span class="hl-keyword">try</span> jabr.<span class="hl-type">MatrixView</span>(<span class="hl-type">f64</span>).<span class="hl-fn">init</span>(&amp;s, <span class="hl-number">2</span>, <span class="hl-number">2</span>);
-    <span class="hl-keyword">try</span> B3.<span class="hl-fn">syrk</span>(&amp;ws, s_view, a_view, .{ .uplo = .lower });
-    <span class="hl-keyword">try</span> std.testing.<span class="hl-fn">expectEqualSlices</span>(<span class="hl-type">f64</span>, &amp;.{ <span class="hl-number">14</span>, -<span class="hl-number">1</span>, <span class="hl-number">32</span>, <span class="hl-number">77</span> }, &amp;s);
+    <span class="hl-comment">// Triangular solve in place: lower(L) * X = B (TRSM).</span>
+    <span class="hl-keyword">const</span> l_data = [_]<span class="hl-type">f64</span>{ <span class="hl-number">2</span>, <span class="hl-number">0</span>, <span class="hl-number">0</span>, <span class="hl-number">1</span>, <span class="hl-number">1</span>, <span class="hl-number">0</span>, <span class="hl-number">0</span>, <span class="hl-number">3</span>, <span class="hl-number">4</span> }; <span class="hl-comment">// 3x3 lower row-major</span>
+    <span class="hl-keyword">var</span> x_data = [_]<span class="hl-type">f64</span>{ <span class="hl-number">1</span>, <span class="hl-number">0</span>, <span class="hl-number">0</span>, <span class="hl-number">1</span>, <span class="hl-number">1</span>, <span class="hl-number">1</span> }; <span class="hl-comment">// 3x2 row-major</span>
+    <span class="hl-keyword">const</span> L = <span class="hl-keyword">try</span> jabr.<span class="hl-fn">rowMajor</span>(&amp;l_data, <span class="hl-number">3</span>, <span class="hl-number">3</span>);
+    <span class="hl-keyword">const</span> X = <span class="hl-keyword">try</span> jabr.<span class="hl-fn">rowMajor</span>(&amp;x_data, <span class="hl-number">3</span>, <span class="hl-number">2</span>);
+    <span class="hl-keyword">try</span> ws.<span class="hl-fn">ldiv</span>(L.<span class="hl-fn">lower</span>(), X, .{ .threads = threads });
+    <span class="hl-keyword">try</span> std.testing.<span class="hl-fn">expectEqualSlices</span>(<span class="hl-type">f64</span>, &amp;.{ <span class="hl-number">0.5</span>, <span class="hl-number">0</span>, -<span class="hl-number">0.5</span>, <span class="hl-number">1</span>, <span class="hl-number">0.625</span>, -<span class="hl-number">0.5</span> }, &amp;x_data);
 
-    <span class="hl-comment">// TRSM: solve L * X = alpha * B in place (B is overwritten with X).</span>
-    <span class="hl-keyword">const</span> l = [_]<span class="hl-type">f64</span>{ <span class="hl-number">2</span>, <span class="hl-number">0</span>, <span class="hl-number">0</span>, <span class="hl-number">1</span>, <span class="hl-number">1</span>, <span class="hl-number">0</span>, <span class="hl-number">0</span>, <span class="hl-number">3</span>, <span class="hl-number">4</span> }; <span class="hl-comment">// 3×3 lower triangular</span>
-    <span class="hl-keyword">var</span> x = b;
-    <span class="hl-keyword">const</span> l_view = <span class="hl-keyword">try</span> jabr.<span class="hl-type">ConstMatrixView</span>(<span class="hl-type">f64</span>).<span class="hl-fn">init</span>(&amp;l, <span class="hl-number">3</span>, <span class="hl-number">3</span>);
-    <span class="hl-keyword">const</span> x_view = <span class="hl-keyword">try</span> jabr.<span class="hl-type">MatrixView</span>(<span class="hl-type">f64</span>).<span class="hl-fn">init</span>(&amp;x, <span class="hl-number">3</span>, <span class="hl-number">2</span>);
-    <span class="hl-keyword">try</span> B3.<span class="hl-fn">trsm</span>(&amp;ws, l_view, x_view, .{ .uplo = .lower });
-    <span class="hl-keyword">try</span> std.testing.<span class="hl-fn">expectEqualSlices</span>(<span class="hl-type">f64</span>, &amp;.{ <span class="hl-number">0.5</span>, <span class="hl-number">0</span>, -<span class="hl-number">0.5</span>, <span class="hl-number">1</span>, <span class="hl-number">0.625</span>, -<span class="hl-number">0.5</span> }, &amp;x);
+    <span class="hl-comment">// The same operations are also available top-level as jabr.api.&lt;name&gt;.</span>
+    <span class="hl-keyword">var</span> s_data = [_]<span class="hl-type">f64</span>{ <span class="hl-number">0</span>, -<span class="hl-number">1</span>, <span class="hl-number">0</span>, <span class="hl-number">0</span> };
+    <span class="hl-keyword">const</span> s = <span class="hl-keyword">try</span> jabr.<span class="hl-fn">rowMajor</span>(&amp;s_data, <span class="hl-number">2</span>, <span class="hl-number">2</span>);
+    <span class="hl-keyword">try</span> jabr.api.<span class="hl-fn">syrk</span>(&amp;ws, s, a, .{ .uplo = .lower });
+    <span class="hl-keyword">try</span> std.testing.<span class="hl-fn">expectEqualSlices</span>(<span class="hl-type">f64</span>, &amp;.{ <span class="hl-number">14</span>, -<span class="hl-number">1</span>, <span class="hl-number">32</span>, <span class="hl-number">77</span> }, &amp;s_data);
 
-    <span class="hl-comment">// Subviews are zero-copy and keep the parent's leading dimension.</span>
-    <span class="hl-keyword">const</span> top_left = <span class="hl-keyword">try</span> c_view.<span class="hl-fn">sub</span>(<span class="hl-number">0</span>, <span class="hl-number">0</span>, <span class="hl-number">1</span>, <span class="hl-number">1</span>);
-    <span class="hl-keyword">try</span> std.testing.<span class="hl-fn">expectEqual</span>(<span class="hl-builtin">@as</span>(<span class="hl-type">f64</span>, <span class="hl-number">14</span>), <span class="hl-keyword">try</span> top_left.<span class="hl-fn">at</span>(<span class="hl-number">0</span>, <span class="hl-number">0</span>));
+    <span class="hl-comment">// -----------------------------------------------------------------------</span>
+    <span class="hl-comment">// Dense factorizations: factor objects with zero-copy accessors, solves,</span>
+    <span class="hl-comment">// reconstruction and determinants. The allocator is explicit.</span>
+    <span class="hl-comment">// -----------------------------------------------------------------------</span>
+    <span class="hl-keyword">const</span> spd_data = [_]<span class="hl-type">f64</span>{ <span class="hl-number">4</span>, <span class="hl-number">1</span>, <span class="hl-number">0</span>, <span class="hl-number">1</span>, <span class="hl-number">4</span>, <span class="hl-number">1</span>, <span class="hl-number">0</span>, <span class="hl-number">1</span>, <span class="hl-number">4</span> }; <span class="hl-comment">// 3x3 SPD, row-major</span>
+    <span class="hl-keyword">const</span> A = <span class="hl-keyword">try</span> jabr.<span class="hl-fn">rowMajor</span>(&amp;spd_data, <span class="hl-number">3</span>, <span class="hl-number">3</span>);
 
-    <span class="hl-comment">// Invalid arguments are reported as errors, not undefined behavior.</span>
-    <span class="hl-keyword">try</span> std.testing.<span class="hl-fn">expectError</span>(<span class="hl-keyword">error</span>.<span class="hl-type">DimensionMismatch</span>, B3.<span class="hl-fn">gemm</span>(&amp;ws, c_view, a_view, a_view, .{ .trans_b = <span class="hl-keyword">false</span> }));
+    <span class="hl-keyword">const</span> F = <span class="hl-keyword">try</span> ws.<span class="hl-fn">cholesky</span>(al, A, .{});
+    <span class="hl-keyword">defer</span> F.<span class="hl-fn">free</span>(al);
+    <span class="hl-keyword">try</span> std.testing.<span class="hl-fn">expect</span>(F.<span class="hl-fn">issuccess</span>());
+    <span class="hl-keyword">try</span> std.testing.<span class="hl-fn">expectApproxEqAbs</span>(<span class="hl-builtin">@as</span>(<span class="hl-type">f64</span>, <span class="hl-number">2</span>), F.<span class="hl-fn">L</span>().<span class="hl-fn">get</span>(<span class="hl-number">0</span>, <span class="hl-number">0</span>), <span class="hl-number">1e-12</span>);
+    <span class="hl-keyword">try</span> std.testing.<span class="hl-fn">expectApproxEqAbs</span>(<span class="hl-builtin">@as</span>(<span class="hl-type">f64</span>, <span class="hl-number">56</span>), <span class="hl-keyword">try</span> F.<span class="hl-fn">det</span>(), <span class="hl-number">1e-10</span>);
 
-    <span class="hl-comment">// ---------------------------------------------------------------------</span>
-    <span class="hl-comment">// Matrix types with LinearAlgebra-style sugar. `RowMajorMatrix(T)` and</span>
-    <span class="hl-comment">// `ColMajorMatrix(T)` wrap (or allocate) buffers; `transpose`, `adjoint`,</span>
-    <span class="hl-comment">// `lower`, `symmetric`, ... are zero-copy views that `mul`/`ldiv` accept.</span>
-    <span class="hl-comment">// ---------------------------------------------------------------------</span>
-    <span class="hl-keyword">const</span> al = init.gpa;
-    <span class="hl-keyword">const</span> P = <span class="hl-keyword">try</span> jabr.<span class="hl-type">ColMajorMatrix</span>(<span class="hl-type">f64</span>).<span class="hl-fn">init</span>(<span class="hl-builtin">@constCast</span>(&amp;[_]<span class="hl-type">f64</span>{ <span class="hl-number">2</span>, <span class="hl-number">1</span>, <span class="hl-number">0</span>, <span class="hl-number">1</span>, <span class="hl-number">3</span>, <span class="hl-number">0</span>, <span class="hl-number">0</span>, <span class="hl-number">1</span>, <span class="hl-number">4</span> }), <span class="hl-number">3</span>, <span class="hl-number">3</span>);
-    <span class="hl-keyword">const</span> Q = <span class="hl-keyword">try</span> jabr.<span class="hl-type">RowMajorMatrix</span>(<span class="hl-type">f64</span>).<span class="hl-fn">zeros</span>(al, <span class="hl-number">3</span>, <span class="hl-number">3</span>);
+    <span class="hl-comment">// Allocating solve: F \ b as a Vector (or ColMajorMatrix for a matrix b).</span>
+    <span class="hl-keyword">var</span> rhs_data = [_]<span class="hl-type">f64</span>{ <span class="hl-number">1</span>, <span class="hl-number">2</span>, <span class="hl-number">3</span> };
+    <span class="hl-keyword">const</span> x = <span class="hl-keyword">try</span> F.<span class="hl-fn">solve</span>(&amp;ws, al, jabr.<span class="hl-fn">vector</span>(&amp;rhs_data), .{ .threads = threads });
+    <span class="hl-keyword">defer</span> x.<span class="hl-fn">free</span>(al);
+    <span class="hl-keyword">var</span> r_data = [_]<span class="hl-type">f64</span>{ <span class="hl-number">0</span>, <span class="hl-number">0</span>, <span class="hl-number">0</span> };
+    <span class="hl-keyword">try</span> ws.<span class="hl-fn">mul</span>(<span class="hl-keyword">try</span> jabr.<span class="hl-fn">colMajor</span>(&amp;r_data, <span class="hl-number">3</span>, <span class="hl-number">1</span>), A, (<span class="hl-keyword">try</span> jabr.<span class="hl-fn">colMajor</span>(x.data, <span class="hl-number">3</span>, <span class="hl-number">1</span>)).<span class="hl-fn">asConst</span>(), .{});
+    <span class="hl-keyword">for</span> (r_data, rhs_data) |got, want| <span class="hl-keyword">try</span> std.testing.<span class="hl-fn">expectApproxEqAbs</span>(want, got, <span class="hl-number">1e-10</span>);
+
+    <span class="hl-comment">// In-place solve: X &lt;- A \ X (needs no extra allocator for this factor).</span>
+    <span class="hl-keyword">var</span> y_data = [_]<span class="hl-type">f64</span>{ <span class="hl-number">1</span>, <span class="hl-number">2</span>, <span class="hl-number">3</span> };
+    <span class="hl-keyword">try</span> F.<span class="hl-fn">ldiv</span>(&amp;ws, jabr.<span class="hl-fn">vector</span>(&amp;y_data), .{ .threads = threads });
+    <span class="hl-keyword">try</span> std.testing.<span class="hl-fn">expectApproxEqAbs</span>(x.<span class="hl-fn">get</span>(<span class="hl-number">1</span>), y_data[<span class="hl-number">1</span>], <span class="hl-number">1e-12</span>);
+
+    <span class="hl-keyword">const</span> <span class="hl-type">Ar</span> = <span class="hl-keyword">try</span> F.<span class="hl-fn">reconstruct</span>(al);
+    <span class="hl-keyword">defer</span> <span class="hl-type">Ar</span>.<span class="hl-fn">free</span>(al);
+
+    <span class="hl-comment">// LU, LDLT (Bunch-Kaufman by default), QR (optionally pivoted), and LQ.</span>
+    <span class="hl-keyword">const</span> <span class="hl-type">Flu</span> = <span class="hl-keyword">try</span> ws.<span class="hl-fn">lu</span>(al, A, .{ .threads = threads });
+    <span class="hl-keyword">defer</span> <span class="hl-type">Flu</span>.<span class="hl-fn">free</span>(al);
+    <span class="hl-keyword">const</span> <span class="hl-type">Fldlt</span> = <span class="hl-keyword">try</span> ws.<span class="hl-fn">ldlt</span>(al, A, .{ .threads = threads });
+    <span class="hl-keyword">defer</span> <span class="hl-type">Fldlt</span>.<span class="hl-fn">free</span>(al);
+    <span class="hl-keyword">const</span> <span class="hl-type">Fqr</span> = <span class="hl-keyword">try</span> ws.<span class="hl-fn">qr</span>(al, A, .{ .pivot = <span class="hl-keyword">true</span>, .threads = threads });
+    <span class="hl-keyword">defer</span> <span class="hl-type">Fqr</span>.<span class="hl-fn">free</span>(al);
+    <span class="hl-keyword">const</span> Q = <span class="hl-keyword">try</span> <span class="hl-type">Fqr</span>.<span class="hl-fn">Q</span>(al);
     <span class="hl-keyword">defer</span> Q.<span class="hl-fn">free</span>(al);
-    <span class="hl-comment">// Q = P * Pᵀ with mixed layouts.</span>
-    <span class="hl-keyword">try</span> B3.<span class="hl-fn">mul</span>(&amp;ws, Q, P.<span class="hl-fn">asConst</span>(), P.<span class="hl-fn">asConst</span>().<span class="hl-fn">transpose</span>(), .{});
-    <span class="hl-keyword">try</span> std.testing.<span class="hl-fn">expectEqual</span>(<span class="hl-builtin">@as</span>(<span class="hl-type">f64</span>, <span class="hl-number">5</span>), Q.<span class="hl-fn">get</span>(<span class="hl-number">0</span>, <span class="hl-number">0</span>));
-    <span class="hl-comment">// Q = 2 * lower(P) * Q + Q (TRMM-based, needs an allocator for beta != 0).</span>
-    <span class="hl-keyword">try</span> B3.<span class="hl-fn">mul</span>(&amp;ws, Q, P.<span class="hl-fn">asConst</span>().<span class="hl-fn">lower</span>(), Q.<span class="hl-fn">asConst</span>(), .{ .alpha = <span class="hl-number">2</span>, .beta = <span class="hl-number">1</span>, .allocator = al });
-    <span class="hl-comment">// Solve lower(P) * X = Q in place.</span>
-    <span class="hl-keyword">try</span> B3.<span class="hl-fn">ldiv</span>(&amp;ws, P.<span class="hl-fn">asConst</span>().<span class="hl-fn">lower</span>(), Q, .{});
+    <span class="hl-keyword">const</span> <span class="hl-type">Flq</span> = <span class="hl-keyword">try</span> ws.<span class="hl-fn">lq</span>(al, A, .{ .threads = threads });
+    <span class="hl-keyword">defer</span> <span class="hl-type">Flq</span>.<span class="hl-fn">free</span>(al);
+    <span class="hl-keyword">try</span> std.testing.<span class="hl-fn">expectApproxEqAbs</span>(<span class="hl-builtin">@as</span>(<span class="hl-type">f64</span>, <span class="hl-number">56</span>), <span class="hl-keyword">try</span> <span class="hl-type">Flu</span>.<span class="hl-fn">det</span>(), <span class="hl-number">1e-10</span>);
+    <span class="hl-keyword">try</span> std.testing.<span class="hl-fn">expectApproxEqAbs</span>(<span class="hl-builtin">@as</span>(<span class="hl-type">f64</span>, <span class="hl-number">56</span>), <span class="hl-keyword">try</span> <span class="hl-type">Fqr</span>.<span class="hl-fn">det</span>(), <span class="hl-number">1e-10</span>);
 
-    <span class="hl-comment">// Vectors: strided views with BLAS level-1/2 sugar.</span>
+    <span class="hl-comment">// -----------------------------------------------------------------------</span>
+    <span class="hl-comment">// Vectors, views and packed storage.</span>
+    <span class="hl-comment">// -----------------------------------------------------------------------</span>
     <span class="hl-keyword">const</span> v = <span class="hl-keyword">try</span> jabr.<span class="hl-type">Vector</span>(<span class="hl-type">f64</span>).<span class="hl-fn">zeros</span>(al, <span class="hl-number">3</span>);
     <span class="hl-keyword">defer</span> v.<span class="hl-fn">free</span>(al);
     <span class="hl-keyword">const</span> ones = jabr.<span class="hl-type">ConstVector</span>(<span class="hl-type">f64</span>).<span class="hl-fn">init</span>(&amp;[_]<span class="hl-type">f64</span>{ <span class="hl-number">1</span>, <span class="hl-number">1</span>, <span class="hl-number">1</span> });
-    <span class="hl-keyword">try</span> B3.<span class="hl-fn">mulVec</span>(v, P.<span class="hl-fn">asConst</span>().<span class="hl-fn">symmetric</span>(.lower), ones, .{}); <span class="hl-comment">// v = S * 1 (SYMV)</span>
-    <span class="hl-keyword">try</span> std.testing.<span class="hl-fn">expectEqualSlices</span>(<span class="hl-type">f64</span>, &amp;.{ <span class="hl-number">3</span>, <span class="hl-number">4</span>, <span class="hl-number">4</span> }, v.data);
-    <span class="hl-keyword">try</span> std.testing.<span class="hl-fn">expectEqual</span>(<span class="hl-builtin">@as</span>(<span class="hl-type">f64</span>, <span class="hl-number">11</span>), <span class="hl-keyword">try</span> B3.<span class="hl-fn">dot</span>(v.<span class="hl-fn">asConst</span>(), ones));
-    <span class="hl-keyword">try</span> B3.<span class="hl-fn">axpy</span>(-<span class="hl-number">1</span>, ones, v); <span class="hl-comment">// v -= 1</span>
-    <span class="hl-keyword">try</span> std.testing.<span class="hl-fn">expectEqual</span>(<span class="hl-builtin">@as</span>(<span class="hl-type">f64</span>, <span class="hl-number">2</span> + <span class="hl-number">3</span> + <span class="hl-number">3</span>), <span class="hl-keyword">try</span> B3.<span class="hl-fn">asum</span>(v.<span class="hl-fn">asConst</span>()));
+    <span class="hl-keyword">try</span> ws.<span class="hl-fn">mulVec</span>(v, A.<span class="hl-fn">symmetric</span>(.lower), ones, .{}); <span class="hl-comment">// SYMV: v = A * 1</span>
+    <span class="hl-keyword">try</span> std.testing.<span class="hl-fn">expectEqualSlices</span>(<span class="hl-type">f64</span>, &amp;.{ <span class="hl-number">5</span>, <span class="hl-number">6</span>, <span class="hl-number">5</span> }, v.data);
+    <span class="hl-keyword">try</span> std.testing.<span class="hl-fn">expectApproxEqAbs</span>(<span class="hl-builtin">@as</span>(<span class="hl-type">f64</span>, <span class="hl-number">16</span>), <span class="hl-keyword">try</span> jabr.api.<span class="hl-fn">dot</span>(v.<span class="hl-fn">asConst</span>(), ones), <span class="hl-number">1e-12</span>);
 
-    <span class="hl-comment">// Packed storage: one triangle, n(n+1)/2 elements.</span>
     <span class="hl-keyword">var</span> sp = <span class="hl-keyword">try</span> jabr.<span class="hl-type">PackedSymmetric</span>(<span class="hl-type">f64</span>, .col_major).<span class="hl-fn">zeros</span>(al, <span class="hl-number">3</span>, .upper);
     <span class="hl-keyword">defer</span> sp.<span class="hl-fn">free</span>(al);
-    <span class="hl-keyword">try</span> sp.<span class="hl-fn">packFrom</span>(P.<span class="hl-fn">asConst</span>().<span class="hl-fn">symmetric</span>(.lower)); <span class="hl-comment">// copy the lower triangle of P</span>
-    <span class="hl-keyword">try</span> B3.<span class="hl-fn">rankUpdate</span>(sp, ones, .{ .alpha = <span class="hl-number">1</span> }); <span class="hl-comment">// sp += 1 1ᵀ (SPR)</span>
-    <span class="hl-keyword">try</span> B3.<span class="hl-fn">mulVec</span>(v, sp.<span class="hl-fn">asConst</span>(), ones, .{}); <span class="hl-comment">// SPMV</span>
-    <span class="hl-keyword">try</span> std.testing.<span class="hl-fn">expectEqualSlices</span>(<span class="hl-type">f64</span>, &amp;.{ <span class="hl-number">6</span>, <span class="hl-number">7</span>, <span class="hl-number">7</span> }, v.data);
+    <span class="hl-keyword">try</span> sp.<span class="hl-fn">packFrom</span>(A.<span class="hl-fn">symmetric</span>(.lower));
+    <span class="hl-keyword">try</span> jabr.api.<span class="hl-fn">rankUpdate</span>(sp, ones, .{ .alpha = <span class="hl-number">1</span> }); <span class="hl-comment">// sp += 1 1^T (SPR)</span>
+    <span class="hl-keyword">try</span> ws.<span class="hl-fn">mulVec</span>(v, sp.<span class="hl-fn">asConst</span>(), ones, .{}); <span class="hl-comment">// SPMV</span>
+    <span class="hl-keyword">try</span> std.testing.<span class="hl-fn">expectEqualSlices</span>(<span class="hl-type">f64</span>, &amp;.{ <span class="hl-number">8</span>, <span class="hl-number">9</span>, <span class="hl-number">8</span> }, v.data);
 
-    <span class="hl-comment">// The low-level row-major kernels (gemmRaw, syrkRaw, trsmRaw, ...) remain</span>
-    <span class="hl-comment">// available for manual layouts; see the BLAS-3 kernels docs.</span>
+    <span class="hl-comment">// The low-level row-major kernels (gemmRaw, syrkRaw, trsmRaw, ...) and</span>
+    <span class="hl-comment">// strided descriptors remain available; see the Zig docs.</span>
 
     std.debug.<span class="hl-fn">print</span>(<span class="hl-string">&quot;All Zig examples passed.\n&quot;</span>, .{});
 }</code></pre>
@@ -358,6 +395,20 @@ hr { border:0; border-top:1px solid var(--rule); margin:2.5rem 0; }
   }
 })();
 </script>
-<script>if (matchMedia("(max-width: 67.375em)").matches) document.querySelector("details.rail").open = false;</script>
+<script>
+(function() {
+  const rail = document.querySelector("details.rail");
+  if (!rail) return;
+  if (matchMedia("(max-width: 67.375em)").matches) rail.open = false;
+  const close = () => { rail.open = false; };
+  document.addEventListener("click", (event) => {
+    if (rail.open && !rail.contains(event.target)) close();
+  });
+  document.addEventListener("keydown", (event) => {
+    if (event.key === "Escape" && rail.open) { close(); rail.querySelector("summary")?.focus(); }
+  });
+  rail.querySelectorAll(".rail-panel a").forEach((link) => link.addEventListener("click", close));
+})();
+</script>
 </body>
 </html>
