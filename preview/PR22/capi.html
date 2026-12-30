@@ -1,0 +1,166 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>C ABI — Jabr docs</title>
+<style>:root { color-scheme: light dark; --bg:#ffffff; --fg:#1f2328; --muted:#59636e;
+  --accent:#0969da; --border:#d0d7de; --code:#f6f8fa; --side:#f6f8fa;
+  --hl-comment:#59636e; --hl-string:#0a3069; --hl-keyword:#cf222e;
+  --hl-type:#953800; --hl-fn:#8250df; --hl-number:#0550ae;
+  --hl-macro:#116329; --hl-variable:#0550ae; }
+@media (prefers-color-scheme: dark) { :root { --bg:#0d1117; --fg:#e6edf3;
+  --muted:#8b949e; --accent:#58a6ff; --border:#30363d; --code:#161b22;
+  --side:#010409;
+  --hl-comment:#8b949e; --hl-string:#a5d6ff; --hl-keyword:#ff7b72;
+  --hl-type:#ffa657; --hl-fn:#d2a8ff; --hl-number:#79c0ff;
+  --hl-macro:#7ee787; --hl-variable:#79c0ff; } }
+* { box-sizing: border-box; }
+body { margin:0; font: 16px/1.6 -apple-system,BlinkMacSystemFont,"Segoe UI",
+  Helvetica,Arial,sans-serif; background:var(--bg); color:var(--fg); }
+.layout { display:grid; grid-template-columns: 250px minmax(0, 1fr); min-height:100vh; }
+nav.sidebar { background:var(--side); border-right:1px solid var(--border);
+  padding:1.25rem 1rem; position:sticky; top:0; align-self:start; height:100vh; overflow:auto; }
+nav.sidebar h1 { font-size:1.15rem; margin:0 0 .25rem; }
+nav.sidebar p { color:var(--muted); font-size:.82rem; margin:0 0 1rem; }
+nav.sidebar a { display:block; padding:.32rem .55rem; margin:.12rem 0;
+  border-radius:6px; color:var(--fg); text-decoration:none; font-size:.94rem; }
+nav.sidebar a:hover { background:var(--border); }
+nav.sidebar a.active { background:var(--accent); color:#fff; font-weight:600; }
+nav.sidebar a.source { margin-top:1rem; border-top:1px solid var(--border);
+  border-radius:0; padding-top:.75rem; color:var(--muted); }
+.lang-switch { display:flex; gap:.25rem; padding:.2rem; margin:0 0 .65rem;
+  background:var(--bg); border:1px solid var(--border); border-radius:8px; }
+nav.sidebar .lang-switch a { flex:1; text-align:center; margin:0; padding:.3rem .4rem;
+  font-size:.86rem; font-weight:600; border-radius:6px; color:var(--muted); }
+nav.sidebar .lang-switch a:hover { background:var(--border); color:var(--fg); }
+nav.sidebar .lang-switch a.active { background:var(--accent); color:#fff; }
+.nav-group { margin-top:.75rem; padding-top:.65rem; border-top:1px solid var(--border); }
+.nav-label { font-size:.72rem; font-weight:700; letter-spacing:.04em;
+  text-transform:uppercase; color:var(--muted); padding:0 .55rem .2rem; }
+.nav-sub { font-size:.75rem; font-weight:600; color:var(--muted); padding:.45rem .55rem .1rem; }
+.pager { display:flex; justify-content:space-between; gap:1rem; margin-top:2.5rem;
+  padding-top:1rem; border-top:1px solid var(--border); font-weight:600; }
+.pager a { text-decoration:none; }
+.pager .next { margin-left:auto; text-align:right; }
+main { padding:2rem 2.5rem 4rem; max-width:1050px; }
+h1,h2,h3 { line-height:1.25; margin-top:1.6em; }
+h1 { margin-top:0; border-bottom:1px solid var(--border); padding-bottom:.35rem; }
+h2 { border-bottom:1px solid var(--border); padding-bottom:.25rem; }
+a { color:var(--accent); }
+code { background:var(--code); padding:.12em .35em; border-radius:4px;
+  font: .9em ui-monospace,SFMono-Regular,Consolas,"Liberation Mono",monospace; }
+pre { background:var(--code); border:1px solid var(--border); border-radius:8px;
+  padding:1rem; overflow:auto; }
+pre code { background:transparent; padding:0; }
+table { border-collapse:collapse; width:100%; margin:1rem 0; font-size:.9rem; }
+th,td { border:1px solid var(--border); padding:.35rem .55rem; text-align:left; }
+th { background:var(--code); }
+blockquote { margin:1rem 0; padding:.4rem 1rem; border-left:4px solid var(--border); color:var(--muted); }
+
+.thread-controls { display:flex; gap:1rem; align-items:center; margin:1rem 0 1.25rem; flex-wrap:wrap; }
+.thread-controls label { display:flex; gap:.45rem; align-items:center; font-weight:600; font-size:.92rem; }
+.thread-controls select { font: inherit; padding:.35rem .55rem; border-radius:6px; border:1px solid var(--border);
+  background:var(--bg); color:var(--fg); }
+@media (max-width: 760px) {
+  .layout { grid-template-columns: 1fr; }
+  nav.sidebar { position:static; height:auto; border-right:0; border-bottom:1px solid var(--border); }
+  main { padding:1.25rem; }
+}
+.hl-comment { color:var(--hl-comment); font-style:italic; }
+.hl-string { color:var(--hl-string); }
+.hl-keyword { color:var(--hl-keyword); font-weight:600; }
+.hl-type { color:var(--hl-type); }
+.hl-fn { color:var(--hl-fn); }
+.hl-number { color:var(--hl-number); }
+.hl-macro, .hl-builtin { color:var(--hl-macro); }
+.hl-variable, .hl-flag { color:var(--hl-variable); }
+</style>
+</head>
+<body>
+<div class="layout">
+<nav class="sidebar">
+<h1>Jabr</h1>
+<p>Matrix algebra in Julia and Zig</p>
+<div class="lang-switch" role="group" aria-label="Language">
+  <a href="julia/index.html">Julia</a>
+  <a href="zig/index.html">Zig</a>
+</div>
+<a href="index.html">Overview</a>
+<div class="nav-group"><div class="nav-label">Language guides</div>
+<a href="julia/index.html">Julia guide →</a>
+<a href="zig/index.html">Zig guide →</a>
+</div>
+<div class="nav-group"><div class="nav-label">Project reference</div>
+<a href="capi.html" class="active">C ABI</a>
+<a href="architecture.html">Architecture</a>
+<a href="kernel-design.html">Kernel design</a>
+<a href="benchmarking.html">Benchmarking</a>
+</div>
+<a class="source" href="https://github.com/mohdibntarek/Jabr">Source on GitHub ↗</a>
+</nav>
+<main>
+<div class="markdown"><h1 id="c-abi">C ABI</h1>
+<p><code>libjabr</code> exports the whole Zig API through a C ABI, so any language with a C FFI can call it: C, C&#43;&#43;, Julia &#40;this is how <code>Jabr.Zig</code> works&#41;, Python <code>ctypes</code>, Rust and others. The header is <code>native/include/jabr.h</code>, and the ABI version is 2 &#40;<code>jabr_version&#40;&#41;</code>&#41;.</p>
+<pre><code class="language-sh">cd native
+zig build lib          <span class="hl-comment"># zig-out/lib/libjabr.{so,dylib,dll,a} and zig-out/include/jabr.h</span>
+zig build c-example    <span class="hl-comment"># builds and runs examples/usage.c against the shared library</span></code></pre>
+<p>The library links the system C library, so its worker threads are ordinary pthreads that coexist with the host&#39;s runtime. It installs no signal handlers.</p>
+<h2 id="conventions">Conventions</h2>
+<p><strong>Scalar types and prefixes.</strong> Every function exists once per scalar type, prefixed <code>jabr_&lt;t&gt;_</code>:</p>
+<table><tr><th align="right"><code>t</code></th><th align="right">C type</th><th align="right"><code>t</code></th><th align="right">C type</th></tr><tr><td align="right"><code>f16</code></td><td align="right"><code>_Float16</code></td><td align="right"><code>c16</code></td><td align="right"><code>jabr_c16 &#123;_Float16 re, im&#125;</code></td></tr><tr><td align="right"><code>f32</code></td><td align="right"><code>float</code></td><td align="right"><code>c32</code></td><td align="right"><code>jabr_c32 &#123;float re, im&#125;</code></td></tr><tr><td align="right"><code>f64</code></td><td align="right"><code>double</code></td><td align="right"><code>c64</code></td><td align="right"><code>jabr_c64 &#123;double re, im&#125;</code></td></tr><tr><td align="right"><code>f80</code></td><td align="right"><code>jabr_f80</code> &#40;16 opaque bytes&#41;</td><td align="right"><code>c80</code></td><td align="right"><code>jabr_c80</code></td></tr><tr><td align="right"><code>f128</code></td><td align="right"><code>jabr_f128</code> &#40;16 opaque bytes&#41;</td><td align="right"><code>c128</code></td><td align="right"><code>jabr_c128</code></td></tr></table>
+<p>The complex structs are layout-compatible with C99 <code>_Complex</code> and Julia&#39;s <code>Complex&#123;T&#125;</code>. Scalars &#40;<code>alpha</code>, <code>beta</code>, ...&#41; are passed by pointer. Functions whose results are real, such as <code>nrm2</code>, <code>asum</code>, the cosine of <code>rot</code>/<code>rotg</code> and the parameters of <code>rotm</code>/<code>rotmg</code>, use the real type <code>R</code> of <code>T</code>.</p>
+<p><strong>Status codes.</strong> Every routine returns <code>jabr_status</code>: <code>JABR_OK</code> &#40;0&#41;, <code>JABR_OUT_OF_MEMORY</code> &#40;1&#41;, <code>JABR_DIMENSION_MISMATCH</code> &#40;2&#41;, <code>JABR_INVALID_THREAD_COUNT</code> &#40;3&#41;, <code>JABR_INVALID_ARGUMENT</code> &#40;4&#41;, <code>JABR_SINGULAR</code> &#40;5&#41; and <code>JABR_NOT_POSITIVE_DEFINITE</code> &#40;6&#41;. <code>jabr_status_string&#40;s&#41;</code> describes a code. Null pointers and invalid flags return <code>JABR_INVALID_ARGUMENT</code>; nothing aborts.</p>
+<p><strong>Matrices.</strong> A <code>jabr_matrix &#123;data, rows, cols, ld, layout&#125;</code> describes a caller-owned buffer in <code>JABR_ROW_MAJOR</code> &#40;element <code>data&#91;i*ld &#43; j&#93;</code>&#41; or <code>JABR_COL_MAJOR</code> &#40;element <code>data&#91;j*ld &#43; i&#93;</code>&#41; layout. Operands of one call may use any mix of layouts, and nothing is copied. Outputs must not overlap inputs.</p>
+<p><strong>Vectors.</strong> A <code>jabr_vector &#123;data, len, inc&#125;</code> has a signed stride with BLAS semantics. <code>data</code> points at the lowest-addressed element; for <code>inc &lt; 0</code>, element <code>k</code> lives at <code>data&#91;&#40;len-1-k&#41;*|inc|&#93;</code>. <code>inc</code> must be nonzero unless <code>len &#61;&#61; 0</code>.</p>
+<p><strong>Operations.</strong> <code>op_*</code> arguments take <code>JABR_OP_N</code>, <code>JABR_OP_T</code>, <code>JABR_OP_J</code> &#40;conjugate&#41; or <code>JABR_OP_C</code> &#40;conjugate transpose&#41;. Conjugation is the identity for real types.</p>
+<p><strong>Band storage</strong> &#40;<code>gbmv</code>, <code>sbmv</code>, <code>tbmv</code>, <code>tbsv</code>&#41;. An <code>m × n</code> band matrix with <code>kl</code> sub- and <code>ku</code> super-diagonals is a <code>&#40;kl&#43;ku&#43;1&#41; × n</code> <code>jabr_matrix</code> <code>ab</code> &#40;either layout&#41; with <code>A&#40;i, j&#41; &#61; ab&#40;ku &#43; i - j, j&#41;</code>. The symmetric, Hermitian and triangular forms take <code>k</code> diagonals of the <code>upper</code> triangle or of the lower one.</p>
+<p><strong>Packed storage</strong> &#40;<code>spmv</code>, <code>spr</code>, <code>spr2</code>, <code>tpmv</code>, <code>tpsv</code>, <code>spmm</code>, <code>tpmm</code>, <code>tpsm</code>&#41;. One triangle of an <code>n × n</code> matrix, <code>n&#40;n&#43;1&#41;/2</code> contiguous elements, packed column by column: <code>A&#40;i, j&#41; &#61; ap&#91;i &#43; j&#40;j&#43;1&#41;/2&#93;</code> &#40;upper, <code>i ≤ j</code>&#41; or <code>ap&#91;i &#43; &#40;2n-j-1&#41;j/2&#93;</code> &#40;lower, <code>i ≥ j</code>&#41;. To use row-by-row packing, pass the opposite <code>upper</code>, toggle <code>conj_a</code> for Hermitian matrices, and toggle the transpose bit of <code>op_a</code> for triangular matrices.</p>
+<p><strong>Workspaces and threads.</strong> The level-3 routines and <code>gemmt</code> take a <code>jabr_workspace *</code> created per scalar type with <code>jabr_&lt;t&gt;_workspace_create&#40;max_threads, &amp;ws&#41;</code> and released with <code>jabr_&lt;t&gt;_workspace_destroy</code>. A workspace serves one call at a time, so use one per thread for concurrent calls. <code>threads</code> must be in <code>1..max_threads</code>. Levels 1 and 2 and the packed matrix routines need no workspace and run single-threaded.</p>
+<h2 id="functions">Functions</h2>
+<p>Level 3 &#40;workspace, multi-threaded&#41;:</p>
+<table><tr><th align="right">Function</th><th align="right">Operation</th></tr><tr><td align="right"><code>gemm&#40;ws, c, a, op_a, b, op_b, alpha, beta, threads&#41;</code></td><td align="right"><code>C &#61; α op&#40;A&#41; op&#40;B&#41; &#43; β C</code></td></tr><tr><td align="right"><code>gemmt&#40;ws, c, upper, a, op_a, b, op_b, alpha, beta, threads&#41;</code></td><td align="right">one triangle of the same</td></tr><tr><td align="right"><code>rankk&#40;ws, c, upper, herm, a, op_a, b, op_b, alpha, beta, threads&#41;</code></td><td align="right">SYRK/SYR2K/HERK/HER2K: <code>b &#61;&#61; NULL</code> selects the rank-k form</td></tr><tr><td align="right"><code>symm&#40;ws, c, a, upper, herm, conj_a, b, op_b, alpha, beta, side_left, threads&#41;</code></td><td align="right">SYMM/HEMM</td></tr><tr><td align="right"><code>trmm&#40;ws, a, upper, op_a, unit, x, alpha, side_left, threads&#41;</code>, <code>trsm&#40;...&#41;</code></td><td align="right">TRMM / TRSM in place</td></tr></table>
+<p>Levels 1 and 2:</p>
+<table><tr><th align="right">Function</th><th align="right">Operation</th></tr><tr><td align="right"><code>dotu&#40;x, y, out&#41;</code>, <code>dotc&#40;x, y, out&#41;</code></td><td align="right"><code>Σ x y</code>, <code>Σ conj&#40;x&#41; y</code></td></tr><tr><td align="right"><code>nrm2&#40;x, out&#41;</code>, <code>asum&#40;x, out&#41;</code></td><td align="right">Euclidean norm &#40;overflow-safe&#41;, <code>Σ&#40;|re| &#43; |im|&#41;</code></td></tr><tr><td align="right"><code>iamax&#40;x, out&#41;</code></td><td align="right">1-based index of max <code>|re| &#43; |im|</code>, 0 when empty</td></tr><tr><td align="right"><code>axpy&#40;alpha, x, y&#41;</code>, <code>axpby&#40;alpha, x, beta, y&#41;</code>, <code>scal&#40;alpha, x&#41;</code></td><td align="right"></td></tr><tr><td align="right"><code>copy&#40;x, y&#41;</code>, <code>swap&#40;x, y&#41;</code></td><td align="right"></td></tr><tr><td align="right"><code>rot&#40;x, y, c, s&#41;</code>, <code>rotg&#40;a, b, c, s&#41;</code></td><td align="right">plane rotation, Givens construction</td></tr><tr><td align="right"><code>rotm&#40;x, y, param&#41;</code>, <code>rotmg&#40;d1, d2, x1, y1, param&#41;</code></td><td align="right">modified Givens &#40;real types only&#41;</td></tr><tr><td align="right"><code>gemv&#40;a, op_a, x, y, alpha, beta&#41;</code>, <code>gbmv&#40;ab, m, kl, ku, op_a, ...&#41;</code></td><td align="right"><code>y &#61; α op&#40;A&#41; x &#43; β y</code></td></tr><tr><td align="right"><code>symv&#40;a, upper, herm, conj_a, x, y, alpha, beta&#41;</code>, <code>sbmv&#40;ab, k, ...&#41;</code>, <code>spmv&#40;ap, n, ...&#41;</code></td><td align="right">symmetric/Hermitian <code>y &#61; α S x &#43; β y</code></td></tr><tr><td align="right"><code>trmv&#40;a, upper, op_a, unit, x&#41;</code>, <code>trsv&#40;...&#41;</code>, <code>tbmv&#40;ab, k, ...&#41;</code>, <code>tbsv</code>, <code>tpmv&#40;ap, n, ...&#41;</code>, <code>tpsv</code></td><td align="right">triangular product/solve</td></tr><tr><td align="right"><code>ger&#40;a, x, y, alpha, conj_y&#41;</code></td><td align="right"><code>A &#43;&#61; α x yᵀ</code> &#40;<code>yᴴ</code> when <code>conj_y</code>&#41;</td></tr><tr><td align="right"><code>syr&#40;a, upper, herm, x, alpha&#41;</code>, <code>spr&#40;ap, n, ...&#41;</code></td><td align="right"><code>S &#43;&#61; α x xᵀ</code> &#40;<code>x xᴴ</code> when <code>herm</code>&#41;</td></tr><tr><td align="right"><code>syr2&#40;a, upper, herm, x, y, alpha&#41;</code>, <code>spr2&#40;ap, n, ...&#41;</code></td><td align="right">symmetric/Hermitian rank-2 update</td></tr></table>
+<p>Packed matrix-matrix:</p>
+<table><tr><th align="right">Function</th><th align="right">Operation</th></tr><tr><td align="right"><code>spmm&#40;ap, n, upper, herm, conj_a, b, c, alpha, beta, side_left&#41;</code></td><td align="right"><code>C &#61; α S B &#43; β C</code> or <code>α B S &#43; β C</code></td></tr><tr><td align="right"><code>tpmm&#40;ap, n, upper, op_a, unit, x, alpha, side_left&#41;</code>, <code>tpsm&#40;...&#41;</code></td><td align="right">packed triangular product / solve in place</td></tr></table>
+<p>Dense factorizations &#40;workspace, multi-threaded&#41;:</p>
+<table><tr><th align="right">Function</th><th align="right">Operation</th></tr><tr><td align="right"><code>cholesky_factor&#40;ws, a, l, upper, herm, check, threads, info&#41;</code></td><td align="right">lower Cholesky factor <code>L</code> of <code>A</code> &#40;triangle <code>upper</code>; Hermitian when <code>herm &#33;&#61; 0</code>&#41;</td></tr><tr><td align="right"><code>lu_factor_0b</code> / <code>lu_factor_1b&#40;ws, a, out, piv, check, threads, info&#41;</code></td><td align="right">compact LU with partial pivoting; <code>piv</code> has <code>min&#40;rows, cols&#41;</code> entries</td></tr><tr><td align="right"><code>qr_factor_0b</code> / <code>qr_factor_1b&#40;ws, a, out, tau, piv, pivot, threads, info&#41;</code></td><td align="right">Householder QR; <code>tau</code> has <code>min&#40;rows, cols&#41;</code> entries, <code>piv</code> has <code>cols</code> entries</td></tr><tr><td align="right"><code>ldlt_factor_0b</code> / <code>ldlt_factor_1b&#40;ws, a, l, d, perm, block2, upper, herm, check, threads, info&#41;</code></td><td align="right">Bunch–Kaufman LDLᵀ &#40;<code>L</code> unit lower, <code>D</code> 1×1/2×2 block diagonal, <code>block2</code> marks 2×2 starts&#41;</td></tr><tr><td align="right"><code>ldlt_unpivoted_factor_0b</code> / <code>_1b&#40;...&#41;</code></td><td align="right">unpivoted LDLᵀ with the natural permutation</td></tr></table>
+<p>Factor inputs may be row- or column-major; factor outputs <code>l</code>, <code>d</code> and <code>out</code> must be column-major and must not overlap <code>a</code>. <code>piv</code>/<code>perm</code> are 1-based in the <code>_1b</code> entry points and 0-based in <code>_0b</code>; <code>info</code> is a <code>size_t *</code> receiving the 1-based bad pivot on <code>JABR_SINGULAR</code> / <code>JABR_NOT_POSITIVE_DEFINITE</code> &#40;0 on success&#41;. <code>check &#33;&#61; 0</code> turns the first bad pivot into an error; with <code>check &#61;&#61; 0</code> the partial factor is returned and <code>info</code> reports it. The factorization routines are also exposed individually as <code>jabr_&lt;t&gt;_cholesky_factor</code> and so on, with the exact signatures declared by <code>JABR_DECLARE_FACTORIZATIONS</code> in <code>jabr.h</code>; <code>Jabr.Zig</code> calls the <code>_1b</code> forms.</p>
+<p><code>f80</code>/<code>f128</code> helpers let languages without these types reproduce Zig&#39;s arithmetic exactly. Each takes <code>t &#61; f80</code> or <code>t &#61; f128</code>:</p>
+<ul>
+<li><p>conversions: <code>jabr_&lt;t&gt;_from_f64</code>, <code>to_f64</code>, <code>from_i64</code>, <code>to_i64</code></p>
+</li>
+<li><p>arithmetic: <code>add</code>, <code>sub</code>, <code>mul</code>, <code>div</code>, <code>rem</code>, <code>fma</code>, <code>sqrt</code></p>
+</li>
+<li><p>rounding: <code>trunc</code>, <code>floor</code>, <code>ceil</code>, <code>round</code></p>
+</li>
+<li><p>comparison: <code>cmp</code></p>
+</li>
+<li><p>text: <code>parse</code>, <code>format</code> &#40;shortest round-trip decimal&#41;</p>
+</li>
+</ul>
+<p><code>jabr_scalar_size&#40;name&#41;</code> and <code>jabr_scalar_align&#40;name&#41;</code> report the size and alignment of a scalar type by name.</p>
+<h2 id="example">Example</h2>
+<pre><code class="language-c">#include &quot;jabr.h&quot;
+
+double ap[] = {1, 2, 3};                 /* S = [1 2; 2 3], upper, packed */
+double x[] = {1, 1}, y[2];
+jabr_vector X = {x, 2, 1}, Y = {y, 2, 1};
+double one = 1, zero = 0;
+jabr_f64_spmv(ap, 2, 1, 0, 0, &amp;X, &amp;Y, &amp;one, &amp;zero);   /* y = [3, 5] */
+
+jabr_workspace *ws;
+jabr_f64_workspace_create(4, &amp;ws);
+jabr_matrix A = {a, m, k, k, JABR_ROW_MAJOR}, B = {b, k, n, k, JABR_COL_MAJOR};
+jabr_matrix C = {c, m, n, m, JABR_COL_MAJOR};
+jabr_f64_gemm(ws, &amp;C, &amp;A, JABR_OP_N, &amp;B, JABR_OP_N, &amp;one, &amp;zero, 4);
+jabr_f64_workspace_destroy(ws);</code></pre>
+<p><code>native/examples/usage.c</code> is a complete program. It compiles with <code>-Wall -Wextra -Werror</code> against the header, and <code>zig build c-example</code> runs it in CI.</p>
+</div>
+
+
+</main>
+</div>
+</body>
+</html>

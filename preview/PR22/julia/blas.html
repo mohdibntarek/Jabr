@@ -1,0 +1,161 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Jabr.BLAS — Jabr docs</title>
+<style>:root { color-scheme: light dark; --bg:#ffffff; --fg:#1f2328; --muted:#59636e;
+  --accent:#0969da; --border:#d0d7de; --code:#f6f8fa; --side:#f6f8fa;
+  --hl-comment:#59636e; --hl-string:#0a3069; --hl-keyword:#cf222e;
+  --hl-type:#953800; --hl-fn:#8250df; --hl-number:#0550ae;
+  --hl-macro:#116329; --hl-variable:#0550ae; }
+@media (prefers-color-scheme: dark) { :root { --bg:#0d1117; --fg:#e6edf3;
+  --muted:#8b949e; --accent:#58a6ff; --border:#30363d; --code:#161b22;
+  --side:#010409;
+  --hl-comment:#8b949e; --hl-string:#a5d6ff; --hl-keyword:#ff7b72;
+  --hl-type:#ffa657; --hl-fn:#d2a8ff; --hl-number:#79c0ff;
+  --hl-macro:#7ee787; --hl-variable:#79c0ff; } }
+* { box-sizing: border-box; }
+body { margin:0; font: 16px/1.6 -apple-system,BlinkMacSystemFont,"Segoe UI",
+  Helvetica,Arial,sans-serif; background:var(--bg); color:var(--fg); }
+.layout { display:grid; grid-template-columns: 250px minmax(0, 1fr); min-height:100vh; }
+nav.sidebar { background:var(--side); border-right:1px solid var(--border);
+  padding:1.25rem 1rem; position:sticky; top:0; align-self:start; height:100vh; overflow:auto; }
+nav.sidebar h1 { font-size:1.15rem; margin:0 0 .25rem; }
+nav.sidebar p { color:var(--muted); font-size:.82rem; margin:0 0 1rem; }
+nav.sidebar a { display:block; padding:.32rem .55rem; margin:.12rem 0;
+  border-radius:6px; color:var(--fg); text-decoration:none; font-size:.94rem; }
+nav.sidebar a:hover { background:var(--border); }
+nav.sidebar a.active { background:var(--accent); color:#fff; font-weight:600; }
+nav.sidebar a.source { margin-top:1rem; border-top:1px solid var(--border);
+  border-radius:0; padding-top:.75rem; color:var(--muted); }
+.lang-switch { display:flex; gap:.25rem; padding:.2rem; margin:0 0 .65rem;
+  background:var(--bg); border:1px solid var(--border); border-radius:8px; }
+nav.sidebar .lang-switch a { flex:1; text-align:center; margin:0; padding:.3rem .4rem;
+  font-size:.86rem; font-weight:600; border-radius:6px; color:var(--muted); }
+nav.sidebar .lang-switch a:hover { background:var(--border); color:var(--fg); }
+nav.sidebar .lang-switch a.active { background:var(--accent); color:#fff; }
+.nav-group { margin-top:.75rem; padding-top:.65rem; border-top:1px solid var(--border); }
+.nav-label { font-size:.72rem; font-weight:700; letter-spacing:.04em;
+  text-transform:uppercase; color:var(--muted); padding:0 .55rem .2rem; }
+.nav-sub { font-size:.75rem; font-weight:600; color:var(--muted); padding:.45rem .55rem .1rem; }
+.pager { display:flex; justify-content:space-between; gap:1rem; margin-top:2.5rem;
+  padding-top:1rem; border-top:1px solid var(--border); font-weight:600; }
+.pager a { text-decoration:none; }
+.pager .next { margin-left:auto; text-align:right; }
+main { padding:2rem 2.5rem 4rem; max-width:1050px; }
+h1,h2,h3 { line-height:1.25; margin-top:1.6em; }
+h1 { margin-top:0; border-bottom:1px solid var(--border); padding-bottom:.35rem; }
+h2 { border-bottom:1px solid var(--border); padding-bottom:.25rem; }
+a { color:var(--accent); }
+code { background:var(--code); padding:.12em .35em; border-radius:4px;
+  font: .9em ui-monospace,SFMono-Regular,Consolas,"Liberation Mono",monospace; }
+pre { background:var(--code); border:1px solid var(--border); border-radius:8px;
+  padding:1rem; overflow:auto; }
+pre code { background:transparent; padding:0; }
+table { border-collapse:collapse; width:100%; margin:1rem 0; font-size:.9rem; }
+th,td { border:1px solid var(--border); padding:.35rem .55rem; text-align:left; }
+th { background:var(--code); }
+blockquote { margin:1rem 0; padding:.4rem 1rem; border-left:4px solid var(--border); color:var(--muted); }
+
+.thread-controls { display:flex; gap:1rem; align-items:center; margin:1rem 0 1.25rem; flex-wrap:wrap; }
+.thread-controls label { display:flex; gap:.45rem; align-items:center; font-weight:600; font-size:.92rem; }
+.thread-controls select { font: inherit; padding:.35rem .55rem; border-radius:6px; border:1px solid var(--border);
+  background:var(--bg); color:var(--fg); }
+@media (max-width: 760px) {
+  .layout { grid-template-columns: 1fr; }
+  nav.sidebar { position:static; height:auto; border-right:0; border-bottom:1px solid var(--border); }
+  main { padding:1.25rem; }
+}
+.hl-comment { color:var(--hl-comment); font-style:italic; }
+.hl-string { color:var(--hl-string); }
+.hl-keyword { color:var(--hl-keyword); font-weight:600; }
+.hl-type { color:var(--hl-type); }
+.hl-fn { color:var(--hl-fn); }
+.hl-number { color:var(--hl-number); }
+.hl-macro, .hl-builtin { color:var(--hl-macro); }
+.hl-variable, .hl-flag { color:var(--hl-variable); }
+</style>
+</head>
+<body>
+<div class="layout">
+<nav class="sidebar">
+<h1>Jabr</h1>
+<p>Matrix algebra in Julia and Zig</p>
+<div class="lang-switch" role="group" aria-label="Language">
+  <a href="index.html" class="active">Julia</a>
+  <a href="../zig/operations.html">Zig</a>
+</div>
+<a href="../index.html">Overview</a>
+<div class="nav-group"><div class="nav-label">Julia guide</div>
+<a href="index.html">Quick start</a>
+<div class="nav-sub">Core API</div>
+<a href="matrices.html">Matrices and views</a>
+<a href="operations.html">Operations</a>
+<a href="factorizations.html">Dense factorizations</a>
+<div class="nav-sub">Reference</div>
+<a href="sugar.html">Explicit BLAS calls</a>
+<a href="blas.html" class="active">Jabr.BLAS</a>
+<a href="low-level.html">Low-level kernels</a>
+<div class="nav-sub">Example</div>
+<a href="examples.html">Full example</a>
+</div>
+<div class="nav-group"><div class="nav-label">Project reference</div>
+<a href="../capi.html">C ABI</a>
+<a href="../architecture.html">Architecture</a>
+<a href="../kernel-design.html">Kernel design</a>
+<a href="../benchmarking.html">Benchmarking</a>
+</div>
+<a class="source" href="https://github.com/mohdibntarek/Jabr">Source on GitHub ↗</a>
+</nav>
+<main>
+<div class="markdown"><h1 id="jabrblas"><code>Jabr.BLAS</code></h1>
+<p><code>Jabr.BLAS</code> provides BLAS levels 1, 2 and 3 with the calling conventions of <code>LinearAlgebra.BLAS</code>, computed by Jabr&#39;s own kernels instead of an external BLAS. Code written against <code>LinearAlgebra.BLAS</code> usually ports by changing the module name:</p>
+<pre><code class="language-julia"><span class="hl-keyword">using</span> <span class="hl-type">Jabr</span>
+<span class="hl-keyword">const</span> B = <span class="hl-type">Jabr</span>.BLAS
+
+x = <span class="hl-fn">rand</span>(<span class="hl-number">10</span>); y = <span class="hl-fn">rand</span>(<span class="hl-number">10</span>); A = <span class="hl-fn">rand</span>(<span class="hl-number">10</span>, <span class="hl-number">10</span>)
+B.<span class="hl-fn">dot</span>(x, y)
+B.<span class="hl-fn">axpy!</span>(<span class="hl-number">2.0</span>, x, y)                     <span class="hl-comment"># y = 2x + y</span>
+B.<span class="hl-fn">gemv!</span>(<span class="hl-string">'T'</span>, <span class="hl-number">1.0</span>, A, x, <span class="hl-number">0.0</span>, y)        <span class="hl-comment"># y = Aᵀ x</span>
+B.<span class="hl-fn">trsv!</span>(<span class="hl-string">'L'</span>, <span class="hl-string">'N'</span>, <span class="hl-string">'U'</span>, A, x)           <span class="hl-comment"># unit lower triangular solve</span>
+B.<span class="hl-fn">syr!</span>(<span class="hl-string">'U'</span>, <span class="hl-number">0.5</span>, x, A)                 <span class="hl-comment"># A += 0.5 x xᵀ (upper triangle)</span>
+B.<span class="hl-fn">gemm</span>(<span class="hl-string">'N'</span>, <span class="hl-string">'C'</span>, A, A)                 <span class="hl-comment"># A Aᴴ</span></code></pre>
+<p>Options are characters as in LinearAlgebra &#40;<code>&#39;N&#39;</code>/<code>&#39;T&#39;</code>/<code>&#39;C&#39;</code>, <code>&#39;U&#39;</code>/<code>&#39;L&#39;</code>, <code>&#39;L&#39;</code>/<code>&#39;R&#39;</code> for the side, <code>&#39;N&#39;</code>/<code>&#39;U&#39;</code> for the diagonal&#41;. Invalid options throw <code>ArgumentError</code>, and size mismatches throw <code>DimensionMismatch</code>.</p>
+<h2 id="functions">Functions</h2>
+<table><tr><th align="right">Level</th><th align="right">Functions</th></tr><tr><td align="right">1</td><td align="right"><code>dot</code>, <code>dotu</code>, <code>dotc</code>, <code>nrm2</code>, <code>asum</code>, <code>iamax</code>, <code>axpy&#33;</code>, <code>axpby&#33;</code>, <code>scal&#33;</code>/<code>scal</code>, <code>blascopy&#33;</code>, <code>rot&#33;</code>, <code>swap&#33;</code>, <code>rotg</code>, <code>rotm&#33;</code>, <code>rotmg</code>, and the unexported <code>Jabr.BLAS.copyto&#33;&#40;dest, rdest, src, rsrc&#41;</code></td></tr><tr><td align="right">2, general</td><td align="right"><code>gemv&#33;</code>/<code>gemv</code>, <code>gbmv&#33;</code>/<code>gbmv</code> &#40;band&#41;, <code>ger&#33;</code>/<code>geru&#33;</code>/<code>gerc&#33;</code></td></tr><tr><td align="right">2, symmetric/Hermitian</td><td align="right"><code>symv&#33;</code>/<code>symv</code>, <code>hemv&#33;</code>/<code>hemv</code>, <code>sbmv&#33;</code>/<code>sbmv</code>, <code>hbmv&#33;</code>/<code>hbmv</code> &#40;band&#41;, <code>spmv&#33;</code>, <code>hpmv&#33;</code> &#40;packed&#41;, <code>syr&#33;</code>, <code>her&#33;</code>, <code>syr2&#33;</code>, <code>her2&#33;</code>, <code>spr&#33;</code>, <code>hpr&#33;</code>, <code>spr2&#33;</code>, <code>hpr2&#33;</code></td></tr><tr><td align="right">2, triangular</td><td align="right"><code>trmv&#33;</code>/<code>trmv</code>, <code>trsv&#33;</code>/<code>trsv</code>, <code>tbmv&#33;</code>/<code>tbsv&#33;</code> &#40;band&#41;, <code>tpmv&#33;</code>/<code>tpsv&#33;</code> &#40;packed&#41;</td></tr><tr><td align="right">3</td><td align="right"><code>gemm&#33;</code>/<code>gemm</code>, <code>gemmt&#33;</code>/<code>gemmt</code>, <code>symm&#33;</code>/<code>symm</code>, <code>hemm&#33;</code>/<code>hemm</code>, <code>syrk&#33;</code>/<code>syrk</code>, <code>herk&#33;</code>/<code>herk</code>, <code>syr2k&#33;</code>/<code>syr2k</code>, <code>her2k&#33;</code>/<code>her2k</code>, <code>trmm&#33;</code>/<code>trmm</code>, <code>trsm&#33;</code>/<code>trsm</code></td></tr></table>
+<p><code>LinearAlgebra.BLAS</code> does not wrap <code>swap&#33;</code>, <code>rotg</code>, <code>rotm&#33;</code>, <code>rotmg</code>, <code>gerc&#33;</code>, <code>syr2&#33;</code>, <code>her2&#33;</code>, <code>hpr&#33;</code>, <code>spr2&#33;</code>, <code>hpr2&#33;</code>, <code>hbmv&#33;</code>, <code>tbmv&#33;</code>, <code>tbsv&#33;</code>, <code>tpmv&#33;</code> or <code>tpsv&#33;</code>; <code>Jabr.BLAS</code> provides them with the reference BLAS argument order.</p>
+<p>Level-1 routines accept any <code>AbstractVector</code>, including strided and reversed views, and the <code>&#40;n, x, incx&#41;</code> strided forms &#40;<code>dot&#40;n, x, incx, y, incy&#41;</code>, <code>axpy&#33;&#40;n, a, x, incx, y, incy&#41;</code>, <code>scal&#33;&#40;n, a, x, incx&#41;</code>, ...&#41;. Band storage follows BLAS: <code>A&#91;i, j&#93; &#61; AB&#91;ku &#43; 1 &#43; i - j, j&#93;</code>. Packed storage is a vector holding one triangle column by column. <code>iamax</code> returns the 1-based logical index &#40;0 for an empty vector&#41;.</p>
+<h2 id="backends">Backends</h2>
+<p>The Zig kernels run when any matrix or vector argument is a <code>Jabr.Zig.LayoutMatrix</code>, or inside <code>with_backend&#40;:zig&#41;</code>. Otherwise the pure-Julia kernels run:</p>
+<pre><code class="language-julia"><span class="hl-type">Jabr</span>.BLAS.<span class="hl-fn">with_backend</span>(:zig) <span class="hl-keyword">do</span>
+    <span class="hl-type">Jabr</span>.BLAS.<span class="hl-fn">gemv</span>(<span class="hl-string">'N'</span>, A, x)          <span class="hl-comment"># Zig GEMV on a plain Matrix</span>
+<span class="hl-keyword">end</span>
+<span class="hl-type">Jabr</span>.BLAS.<span class="hl-fn">gemv</span>(<span class="hl-string">'N'</span>, <span class="hl-type">ZigColMajorMatrix</span>(A), x)   <span class="hl-comment"># Zig because of the argument</span></code></pre>
+<p><code>Jabr.BLAS.BACKEND</code> is the <code>ScopedValue</code> that <code>with_backend</code> sets, so the choice is task-local and nests. An argument the selected backend cannot handle always falls back to the Julia kernels. Examples are an element type outside Zig&#39;s set &#40;<code>BigFloat</code>, <code>Rational</code>, integers&#41; and an array that is not strided. Matrices may be <code>Matrix</code>, strided views &#40;including padded ones&#41;, <code>transpose</code>/<code>adjoint</code> wrappers, or layout matrices of either family in either layout.</p>
+<h2 id="threads">Threads</h2>
+<p><code>Jabr.BLAS.set_num_threads&#40;n&#41;</code> sets the default worker count, and <code>Jabr.BLAS.get_num_threads&#40;&#41;</code> reads it. As in <code>LinearAlgebra.BLAS</code>, the setting is global. It applies to the Level-3 functions here and to every other Jabr call that does not pass <code>threads</code> explicitly: the BLAS-3 sugar, <code>*</code>, <code>\</code>, <code>/</code>, <code>Jabr.mul&#33;</code> and the rest. The default is 1. Levels 1 and 2 always run single-threaded.</p>
+<h2 id="differences-from-linearalgebrablas">Differences from <code>LinearAlgebra.BLAS</code></h2>
+<p><code>test/linalg/blas.jl</code> ports LinearAlgebra&#39;s BLAS tests and runs them on both backends. Jabr is more permissive in a few places, each marked <code># Jabr:</code> in the port:</p>
+<ul>
+<li><p><code>asum</code>, <code>nrm2</code> and the other level-1 reductions accept non-vector-like views and read them elementwise instead of throwing.</p>
+</li>
+<li><p><code>iamax</code> on a negatively strided vector returns the logical index.</p>
+</li>
+<li><p>Packed routines accept packed vectors with non-unit stride.</p>
+</li>
+<li><p>Matrices with a non-unit row stride run on the generic kernels instead of throwing.</p>
+</li>
+<li><p>Zero-stride inputs &#40;<code>incx &#61; 0</code>&#41; are read as BLAS defines them; a zero-stride destination throws <code>ArgumentError</code>.</p>
+</li>
+</ul>
+</div>
+<nav class="pager" aria-label="Guide pages">
+<a class="prev" href="sugar.html">← Explicit BLAS calls</a>
+<a class="next" href="low-level.html">Low-level kernels →</a>
+</nav>
+
+</main>
+</div>
+</body>
+</html>
