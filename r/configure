@@ -36,7 +36,7 @@ cp "$src/include/jabr.h" "src/jabr.h"
 
 # Scalar types needed by the R bridge.  f64 (R double) and c64 (R complex)
 # are always required; JABR_R_TYPES may request more tags for jabr_has_type().
-rtypes=$(printf '%s' "${JABR_R_TYPES:-f64,c64}" | tr -d '[:space:]')
+rtypes=$(printf '%s' "${JABR_R_TYPES:-${JABR_TYPES:-f64,c64}}" | tr -d '[:space:]')
 [ -n "$rtypes" ] || rtypes="f64,c64"
 has_f64=0
 has_c64=0

@@ -15,4 +15,6 @@ Encoding: UTF-8
 Depends: R (>= 4.1.0)
 SystemRequirements: Zig (>= 0.17) for installation
 NeedsCompilation: yes
+URL: https://github.com/mohdibntarek/Jabr
+BugReports: https://github.com/mohdibntarek/Jabr/issues
 RoxygenNote: 7.0.0

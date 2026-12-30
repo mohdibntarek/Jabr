@@ -137,7 +137,7 @@ and `jabr_get_num_threads()` set the default thread count (default 1), and
 `jabr_version()` returns the C ABI version (3), `jabr_has_type(tag)` tests a
 scalar type tag such as `"f64"` or `"c64"`, and `jabr_available_types()` lists
 the compiled tags. The R package always links the `f64` and `c64` entry
-points; extra types can be compiled with `JABR_R_TYPES`.
+points; extra types can be compiled with `JABR_R_TYPES` (or `JABR_TYPES`).
 
 ## Building the Zig library
 

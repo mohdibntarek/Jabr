@@ -72,7 +72,7 @@ Build controls:
 |---|---|
 | `JABR_ZIG` | Path to the `zig` binary (default: `zig` on `PATH`) |
 | `JABR_LIB` | Use a prebuilt static `libjabr.a` instead of compiling |
-| `JABR_R_TYPES` | Scalar types to compile (default `f64,c64`; `f64` and `c64` are always included) |
+| `JABR_R_TYPES` / `JABR_TYPES` | Scalar types to compile (default `f64,c64`; `f64` and `c64` are always included; set e.g. `all` for every scalar type) |
 | `JABR_NATIVE_DIR` | Use a different Jabr `native/` source directory |
 | `JABR_REBUILD` | Set to `1` to force `zig build lib` even if a fresh `libjabr.a` exists |
 
