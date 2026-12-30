@@ -59,7 +59,8 @@ static archive may be supplied with the \code{JABR_LIB} environment
 variable). \code{jabr_workspace(dtype, max_threads)} creates an explicit
 workspace; \code{jabr_set_num_threads(n)} and \code{jabr_get_num_threads()}
 control the default thread count. All operations support double and complex
-(\code{f64}, \code{c64}) matrices.
+(\code{f64}, \code{c64}) matrices. For NumPy-style names and matrix-returning
+factorizations, see \code{\link{jabr_numpy}}.
 }
 \examples{
 A <- matrix(c(1, 2, 3, 4, 5, 6), 2, byrow = TRUE)

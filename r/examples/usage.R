@@ -8,6 +8,11 @@ library(jabr)
 cat("Jabr libjabr ABI", jabr_version(), "; available types:",
     paste(jabr_available_types(), collapse = ", "), "\n")
 
+# Two API styles share the same Zig kernels:
+#   * Julia LinearAlgebra-style jabr_* functions (factor objects, ldiv/rdiv)
+#   * NumPy-style jabr_numpy$... environment (matrix-returning linalg helpers)
+#     plus top-level aliases such as jabr_matmul, jabr_solve, jabr_slogdet
+
 # ---------------------------------------------------------------------------
 # Julia LinearAlgebra-style API on plain R matrices. The functional API is
 # original MIT code over the Zig kernels; it returns/accepts plain R matrices
@@ -103,6 +108,29 @@ stopifnot(isTRUE(all.equal(jabr_gemm(A, B, workspace = ws), C)))
 jabr_set_num_threads(2L)
 stopifnot(jabr_get_num_threads() == 2L)
 jabr_set_num_threads(1L)
+
+# ---------------------------------------------------------------------------
+# NumPy-style API: matrix-returning linalg helpers under jabr_numpy and
+# top-level aliases.
+# ---------------------------------------------------------------------------
+stopifnot(isTRUE(all.equal(jabr_numpy$matmul(A, B), C)))
+stopifnot(isTRUE(all.equal(jabr_numpy$dot(A, B), C)))
+stopifnot(isTRUE(all.equal(jabr_matmul(A, B), C)))
+stopifnot(isTRUE(all.equal(jabr_numpy$norm(rhs), sqrt(sum(rhs^2)))))
+stopifnot(isTRUE(all.equal(jabr_numpy$norm(SPD, ord = 1), 6.0)))
+Qp <- jabr_numpy$qr(A)
+stopifnot(isTRUE(all.equal(jabr_mul(Qp$Q, Qp$R), A)))
+stopifnot(isTRUE(all.equal(jabr_numpy$cholesky(SPD), Fc$L)))
+stopifnot(isTRUE(all.equal(
+  jabr_numpy$solve(SPD, rhs),
+  jabr_solve(SPD, rhs))))
+stopifnot(isTRUE(all.equal(jabr_numpy$det(SPD), 56.0)))
+stopifnot(isTRUE(all.equal(jabr_slogdet(SPD)$logabsdet, log(56.0))))
+LU <- jabr_numpy$lu(SPD)
+stopifnot(isTRUE(all.equal(jabr_mul(jabr_mul(LU$P, LU$L), LU$U), SPD)))
+stopifnot(isTRUE(all.equal(jabr_trace(SPD), 12.0)))
+I3 <- jabr_eye(3)
+stopifnot(isTRUE(all.equal(jabr_numpy$matrix_power(I3, 2L), I3)))
 
 # ---------------------------------------------------------------------------
 # Complex Hermitian matrices.

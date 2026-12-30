@@ -2,6 +2,9 @@ useDynLib(jabr, .registration = TRUE)
 
 export(
   jabr_mul, jabr_transpose, jabr_adjoint, jabr_outer, jabr_norm,
+  jabr_matmul, jabr_solve, jabr_slogdet, jabr_inner, jabr_trace, jabr_cross,
+  jabr_matrix_power, jabr_multi_dot, jabr_eye, jabr_identity,
+  jabr_array, jabr_asarray, jabr_numpy,
   jabr_ldiv, jabr_rdiv, jabr_inv, jabr_det, jabr_logabsdet, jabr_logdet,
   jabr_cholesky, jabr_cholesky_factor, jabr_ldlt, jabr_ldlt_factor,
   jabr_bunchkaufman, jabr_lu, jabr_lu_factor, jabr_qr, jabr_qr_factor,

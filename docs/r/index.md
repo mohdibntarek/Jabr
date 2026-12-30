@@ -1,19 +1,28 @@
 # R quick start
 
 The R package (`jabr`) wraps the Zig `libjabr` kernels through a small C
-bridge. Its functional API follows Julia's MIT-licensed `LinearAlgebra`
-conventions on plain R matrices and vectors:
+bridge and offers two syntax styles over the same kernels:
 
-- `jabr_mul(A, B)`, `jabr_ldiv(A, B)`, `jabr_rdiv(B, A)`
-- `jabr_cholesky`, `jabr_ldlt`, `jabr_bunchkaufman`, `jabr_lu`, `jabr_qr`,
-  `jabr_lq`, `jabr_factorize`
-- `jabr_det`, `jabr_logabsdet`, `jabr_logdet`, `jabr_inv`, `jabr_norm`
-- `jabr_dot`, `jabr_gemm`, and the full `jabr_*` BLAS levels 1–3 surface
+- **Julia `LinearAlgebra` syntax (MIT):** `jabr_mul(A, B)`,
+  `jabr_ldiv(A, B)`, `jabr_rdiv(B, A)`, `jabr_transpose`, `jabr_adjoint`,
+  `jabr_cholesky`, `jabr_ldlt`, `jabr_bunchkaufman`, `jabr_lu`, `jabr_qr`,
+  `jabr_lq`, `jabr_factorize`, `jabr_det`, `jabr_logabsdet`, `jabr_logdet`,
+  `jabr_inv`, `jabr_norm`, and the full `jabr_*` BLAS levels 1–3 surface.
+  Constructors return list-like `jabr_factor` objects with
+  `L`/`U`/`D`/`Q`/`R`/`p` fields, `info`, `issuccess`, and
+  `jabr_reconstruct()`.
+- **NumPy-style API:** the exported `jabr_numpy` environment provides
+  `matmul`, `dot`, `vdot`, `inner`, `outer`, `trace`, `cross`, `norm`,
+  `matrix_power`, `multi_dot`, `solve`, `inv`, `det`, `slogdet`, `cholesky`,
+  `qr`, `lu`, `lq`, `ldlt`, `array`, `asarray`, `eye` and `identity` with
+  matrix-returning results; top-level aliases include `jabr_matmul`,
+  `jabr_solve`, `jabr_slogdet`, `jabr_inner`, `jabr_trace` and
+  `jabr_multi_dot`.
 
-Inputs and results are plain double or complex R matrices/vectors, and
-factors are list-like `jabr_factor` objects with `L`/`U`/`D`/`Q`/`R`/`p`
-fields, `info`, `issuccess`, and `jabr_reconstruct()`. All package code is MIT
-licensed; the API syntax follows Julia LinearAlgebra (MIT).
+Inputs and results are plain double or complex R matrices/vectors. All package
+code is MIT licensed; the primary API syntax follows Julia LinearAlgebra
+(MIT), with the NumPy-style compatibility namespace on top of the same
+kernels.
 
 ## Requirements
 
@@ -88,6 +97,11 @@ print(jabr_det(M))                                        # 11
 F <- jabr_cholesky(M)
 print(F$L)                                                # lower factor
 print(jabr_ldiv(F, c(1, 2)))
+
+# NumPy-style API over the same kernels.
+print(jabr_numpy$matmul(A, B))
+print(jabr_numpy$solve(M, c(1, 2)))
+print(jabr_numpy$qr(M)$R)
 ```
 
 All `jabr_*` functions accept plain R matrices and vectors and return new

@@ -1,13 +1,24 @@
 # Operations and factorizations
 
-The R API is inspired by Julia's MIT-licensed `LinearAlgebra`: dense
-factorizations are `jabr_cholesky`, `jabr_ldlt`, `jabr_bunchkaufman`,
-`jabr_lu`, `jabr_qr`, `jabr_lq` and `jabr_factorize`; division is `jabr_ldiv`
-/ `jabr_rdiv`; multiplication is `jabr_mul`; and BLAS verbs follow the usual
-BLAS names (`gemm`, `syrk`, `trsm`, ...). Matrices are plain R double or
-complex matrices, and vector/matrix shapes follow ordinary linear algebra
-rules. All code in this package is MIT licensed; the API syntax follows Julia
-LinearAlgebra (MIT).
+The R package exposes two syntax styles over the same Zig kernels:
+
+- **Julia `LinearAlgebra` syntax (MIT):** dense factorizations are
+  `jabr_cholesky`, `jabr_ldlt`, `jabr_bunchkaufman`, `jabr_lu`, `jabr_qr`,
+  `jabr_lq` and `jabr_factorize`; division is `jabr_ldiv` / `jabr_rdiv`;
+  multiplication is `jabr_mul`; and BLAS verbs follow the usual BLAS names
+  (`gemm`, `syrk`, `trsm`, ...). Factor constructors return list-like
+  `jabr_factor` objects.
+- **NumPy-style syntax:** the exported `jabr_numpy` environment provides
+  matrix-returning helpers (`matmul`, `dot`, `vdot`, `inner`, `outer`,
+  `trace`, `cross`, `norm`, `solve`, `inv`, `det`, `slogdet`, `cholesky`,
+  `qr`, `lu`, `lq`, `ldlt`, `matrix_power`, `multi_dot`, `array`, `asarray`,
+  `eye`, `identity`), with top-level aliases such as `jabr_matmul`,
+  `jabr_solve`, `jabr_slogdet`, `jabr_inner`, `jabr_trace`,
+  `jabr_matrix_power` and `jabr_multi_dot`.
+
+Matrices are plain R double or complex matrices, and vector/matrix shapes
+follow ordinary linear algebra rules. All code in this package is MIT
+licensed.
 
 ## Functional API
 
@@ -30,6 +41,33 @@ LinearAlgebra (MIT).
 | `jabr_lq(A)` | LQ factor object (`A = L Q`) |
 | `jabr_trsm(A, X, ...)`, `jabr_trmm(A, X, ...)` | triangular solve/product via BLAS TRSM/TRMM |
 | `jabr_reconstruct(F)`, `jabr_issuccess(F)` | factor reconstruction and status |
+
+## NumPy-style API
+
+The `jabr_numpy` environment mirrors NumPy's linear algebra surface where the
+backend supports it:
+
+| `jabr_numpy` entry | Result |
+|---|---|
+| `matmul`, `dot` | vector/vector scalar, vector/matrix vector, matrix/matrix matrix; optional `out` for `matmul`/`dot` |
+| `vdot(x, y)` | flattened conjugate inner product scalar |
+| `inner`, `outer` | inner and outer products |
+| `trace(a, offset = 0)` | sum along a diagonal (offset supported) |
+| `cross(a, b)` | 3-element cross product |
+| `norm(x, ord = NULL, axis = NULL, keepdims = FALSE)` | NumPy norm orders and axis-wise norms (`jabr_norm` also accepts these arguments) |
+| `matrix_power(a, n)`, `multi_dot(list)` | matrix power (including negative `n`) and chained product |
+| `solve(a, b)`, `inv(a)` | LU solve and inverse |
+| `det(a)`, `slogdet(a)` | determinant and `list(sign, logabsdet)` |
+| `cholesky(a, upper = FALSE)` | lower `L` (or `U`) matrix |
+| `qr(a, mode = "reduced", pivot = FALSE)` | `list(Q, R)` (also `mode = "complete"`, `"r"`, `"raw"`, optional `p`) |
+| `lu(a)`, `lq(a)`, `ldlt(a)` | `list(P, L, U, p)`, `list(L, Q)`, `list(L, D, p)` |
+| `array`, `asarray`, `eye`, `identity` | basic R matrix constructors/coercion |
+
+Top-level aliases: `jabr_matmul`, `jabr_solve`, `jabr_slogdet`,
+`jabr_inner`, `jabr_trace`, `jabr_cross`, `jabr_matrix_power`,
+`jabr_multi_dot`, `jabr_eye`, `jabr_identity`, `jabr_array` and
+`jabr_asarray`. Spectral/nuclear matrix norms and SVD/eigen-dependent NumPy
+routines are not available because Jabr does not implement an SVD.
 
 ## Factor objects
 

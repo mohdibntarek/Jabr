@@ -372,6 +372,113 @@ check("complex hermitian blas", {
          as.vector(ref_mul(ref_adj(S), matrix(v, ncol = 1))))
 })
 
+# ---- NumPy-style API ------------------------------------------------------
+check("numpy matmul and dot", {
+  An <- matrix(c(1, 2, 3, 4, 5, 6), 2, byrow = TRUE)
+  Bn <- matrix(c(1, 0, 0, 1, 1, 1), 3, byrow = TRUE)
+  v <- c(2, 3, 4)
+  same(jabr_numpy$matmul(An, Bn), ref_mul(An, Bn)) &&
+    same(jabr_matmul(An, Bn), ref_mul(An, Bn)) &&
+    isTRUE(all.equal(jabr_numpy$matmul(c(1, 2), c(3, 4)), 11)) &&
+    same(jabr_numpy$matmul(v, Bn),
+         as.vector(ref_mul(matrix(v, nrow = 1L), Bn))) &&
+    same(jabr_numpy$matmul(An, v),
+         as.vector(ref_mul(An, matrix(v, ncol = 1L)))) &&
+    same(jabr_numpy$dot(An, Bn), ref_mul(An, Bn)) &&
+    same(jabr_numpy$dot(v, Bn),
+         as.vector(ref_mul(matrix(v, nrow = 1L), Bn)))
+})
+check("numpy vdot inner outer trace cross", {
+  An <- matrix(c(1, 2, 3, 4, 5, 6), 2, byrow = TRUE)
+  z1 <- matrix(c(1 + 1i, 2 + 0i), 1, 2)
+  z2 <- matrix(c(3 + 0i, 4 - 1i), 1, 2)
+  flat1 <- c(1 + 1i, 2 + 0i)
+  flat2 <- c(3 + 0i, 4 - 1i)
+  M3 <- matrix(c(1, 2, 3, 4, 5, 6, 7, 8, 9), 3, 3, byrow = TRUE)
+  Mmat <- matrix(rnorm(12), 4, 3)
+  isTRUE(all.equal(jabr_numpy$vdot(z1, z2), sum(Conj(flat1) * flat2))) &&
+    isTRUE(all.equal(jabr_numpy$inner(c(1, 2), c(3, 4)), 11)) &&
+    same(jabr_numpy$inner(An, Mmat), ref_mul(An, ref_t(Mmat))) &&
+    same(jabr_numpy$outer(c(1, 2), c(3, 4)),
+         matrix(c(3, 6, 4, 8), 2, 2)) &&
+    isTRUE(all.equal(jabr_numpy$trace(M3), 1 + 5 + 9)) &&
+    isTRUE(all.equal(jabr_numpy$trace(M3, offset = 1L), 2 + 6)) &&
+    same(jabr_numpy$cross(c(1, 0, 0), c(0, 1, 0)), c(0, 0, 1))
+})
+check("numpy norm", {
+  v <- c(3, 4)
+  Mn <- matrix(c(1, 2, 3, 4), 2, 2)
+  isTRUE(all.equal(jabr_numpy$norm(v), 5)) &&
+    isTRUE(all.equal(jabr_numpy$norm(v, ord = 1), 7)) &&
+    isTRUE(all.equal(jabr_numpy$norm(v, ord = Inf), 4)) &&
+    isTRUE(all.equal(jabr_norm(v, ord = 1), 7)) &&
+    isTRUE(all.equal(jabr_numpy$norm(Mn, ord = "fro"), sqrt(30))) &&
+    isTRUE(all.equal(jabr_numpy$norm(Mn, ord = 1), 7)) &&
+    isTRUE(all.equal(jabr_numpy$norm(Mn, ord = Inf), 6)) &&
+    same(jabr_numpy$norm(Mn, axis = 0), c(sqrt(5), 5)) &&
+    same(jabr_numpy$norm(Mn, axis = 1), c(sqrt(10), sqrt(20)))
+})
+check("numpy constructors", {
+  same(jabr_numpy$eye(2), ref_identity(2)) &&
+    same(jabr_identity(3), ref_identity(3)) &&
+    same(jabr_numpy$array(matrix(c(1, 2, 3, 4), 2)),
+         matrix(c(1, 2, 3, 4), 2)) &&
+    same(jabr_array(matrix(c(1, 2, 3, 4), 2)),
+         matrix(c(1, 2, 3, 4), 2))
+})
+check("numpy solve inv det", {
+  Mn <- matrix(c(4, 1, 1, 3), 2)
+  bn <- c(1, 2)
+  sol <- jabr_numpy$solve(Mn, bn)
+  sol2 <- jabr_solve(Mn, bn)
+  inv <- jabr_numpy$inv(Mn)
+  same(ref_mul(Mn, matrix(sol, ncol = 1)), matrix(bn, ncol = 1)) &&
+    same(sol, sol2) &&
+    same(ref_mul(Mn, inv), ref_identity(2)) &&
+    isTRUE(all.equal(jabr_numpy$det(Mn), 11)) &&
+    isTRUE(all.equal(jabr_slogdet(Mn)$logabsdet, log(11)))
+})
+check("numpy factorizations", {
+  An <- matrix(c(1, 2, 3, 4, 5, 6), 2, byrow = TRUE)
+  M2 <- matrix(c(4, 1, 1, 3), 2)
+  L <- jabr_numpy$cholesky(M2)
+  same(ref_mul(L, ref_adj(L)), M2) &&
+    {
+      Q <- jabr_numpy$qr(An)
+      same(ref_mul(Q$Q, Q$R), An)
+    } &&
+    {
+      Mrect <- matrix(rnorm(12), 4, 3)
+      Q <- jabr_numpy$qr(Mrect, mode = "complete")
+      identical(dim(Q$Q), c(4L, 4L)) &&
+        identical(dim(Q$R), c(4L, 3L)) &&
+        same(ref_mul(Q$Q, Q$R), Mrect) &&
+        same(jabr_numpy$qr(Mrect, mode = "r"), Q$R[1:3, , drop = FALSE])
+    } &&
+    {
+      LU <- jabr_numpy$lu(M2)
+      same(ref_mul(ref_mul(LU$P, LU$L), LU$U), M2)
+    } &&
+    {
+      LQ <- jabr_numpy$lq(An)
+      same(ref_mul(LQ$L, LQ$Q), An)
+    } &&
+    {
+      LD <- jabr_numpy$ldlt(M2)
+      same(ref_mul(ref_mul(LD$L, LD$D), ref_t(LD$L)),
+           M2[LD$p, LD$p, drop = FALSE])
+    }
+})
+check("numpy matrix_power multi_dot", {
+  An <- matrix(c(1, 2, 3, 4, 5, 6), 2, byrow = TRUE)
+  Bn <- matrix(c(1, 0, 0, 1, 1, 1), 3, byrow = TRUE)
+  Mn <- matrix(c(4, 1, 1, 3), 2)
+  same(jabr_numpy$matrix_power(Mn, 2L), ref_mul(Mn, Mn)) &&
+    same(jabr_numpy$matrix_power(Mn, 0L), ref_identity(2)) &&
+    same(ref_mul(Mn, jabr_numpy$matrix_power(Mn, -1L)), ref_identity(2)) &&
+    same(jabr_multi_dot(list(An, Bn)), ref_mul(An, Bn))
+})
+
 # ---- Errors and edge cases -----------------------------------------------
 check("dimension mismatch errors", {
   inherits(try(jabr_gemm(matrix(1, 2, 3), matrix(1, 4, 5)), silent = TRUE),

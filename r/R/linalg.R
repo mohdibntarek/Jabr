@@ -75,8 +75,17 @@ jabr_outer <- function(a, b) {
   out
 }
 
-jabr_norm <- function(x, type = c("F", "O", "I", "M", "2")) {
-  type <- match.arg(type)
+jabr_norm <- function(x, type = NULL, ord = NULL, axis = NULL,
+                      keepdims = FALSE) {
+  if (!is.null(ord) || !is.null(axis) || isTRUE(keepdims)) {
+    return(.np_norm(x, ord = ord, axis = axis, keepdims = keepdims))
+  }
+  if (is.null(type)) type <- "F"
+  if (!is.character(type) || length(type) != 1L ||
+      !(toupper(type) %in% c("F", "O", "I", "M", "2"))) {
+    return(.np_norm(x, ord = type))
+  }
+  type <- match.arg(toupper(type), c("F", "O", "I", "M", "2"))
   arr <- .jabr_as_matrix(x, NULL, "x", allow_vector = TRUE)
   if (is.matrix(x) && !is.null(dim(x)) && length(dim(x)) == 2L) {
     if (type == "F") {
