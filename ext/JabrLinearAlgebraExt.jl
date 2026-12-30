@@ -237,8 +237,6 @@ end
 _adjoint(A) = adjoint(A)
 _adjoint(A::_ZigSub) = Jabr.conjview(_transpose(A))
 
-# As in LinearAlgebra, wrapping a view in its own kind returns it
-# (`UpperTriangular(upper(Z)) === upper(Z)`, `Symmetric(symmetric(Z, :L))`).
 # As in LinearAlgebra, wrapping a matrix that already has the structure
 # returns it (`UpperTriangular(upper(Z)) === upper(Z)`,
 # `Symmetric(symmetric(Z, :L))`, a matching packed matrix), and
@@ -258,6 +256,10 @@ for (W, f, up, unit) in (
         return $f(A)
     end
 end
+# The stored diagonal entry (a Hermitian view reads it as real).
+_stored_diag(A::Jabr.HermitianView, i) = parent(A)[i, i]
+_stored_diag(A::Jabr.Zig.PackedHermitian, i) = Jabr._pk_load(A, i, i)
+_stored_diag(A, i) = A[i, i]
 for (W, V, PV, f, OV, POV) in (
     (
         LA.Symmetric,
@@ -292,14 +294,16 @@ for (W, V, PV, f, OV, POV) in (
             # The other kind, as LinearAlgebra's `Symmetric(::Hermitian)`.
             $W === LA.Symmetric &&
                 !(eltype(A) <: Real) &&
-                any(i -> !isreal(A[i, i]), axes(A, 1)) &&
+                any(i -> !isreal(_stored_diag(A, i)), axes(A, 1)) &&
                 throw(
                     ArgumentError(
                         "Cannot construct Symmetric(Hermitian)); diagonal contains complex values",
                     ),
                 )
             A isa $OV && return $f(parent(A), uplo)
-            return $f(A, uplo)  # a packed matrix of the other kind
+            # A packed matrix of the other kind: the same storage.
+            T, L = typeof(A).parameters
+            return $PV{T,L}(A.mem, A.offset, A.n, A.upper)
         end
     end
 end

@@ -599,6 +599,10 @@ ZIG64 &&
         @test Matrix(UpperTriangular(PU) * Z) ≈ triu(P) * P
         Pk = Jabr.Zig.PackedHermitian(P; uplo=:L)
         @test Hermitian(Pk) === Pk
+        PS = Jabr.Zig.PackedSymmetric(P; uplo=:L)
+        @test Hermitian(PS) isa Jabr.Zig.PackedHermitian
+        @test Matrix(Hermitian(PS) * Z) ≈ P * P
+        @test Matrix(Symmetric(Pk) * Z) ≈ P * P
         @test Matrix(Hermitian(Pk) * Z) ≈ P * P
         # A Zig row vector divided by a LinearAlgebra factorization.
         @test_throws ArgumentError ZigVector(randn(4))' / lu(P)
@@ -691,6 +695,19 @@ ZIG64 &&
             @test Base._which(Base.signature_type(f, map(typeof, args)); raise=false) !==
                 nothing
         end
+    end
+
+# `Symmetric` of a complex Hermitian Zig matrix checks the stored diagonal, as
+# LinearAlgebra does.
+ZIG &&
+    _misc() &&
+    @testset "complex cross-kind wrappers of Zig data" begin
+        C = ComplexF64[1 + 1im 2; 3 4]
+        Zc = Jabr.Zig.ColMajorMatrix(C)
+        @test_throws ArgumentError Symmetric(Hermitian(Zc))
+        @test_throws ArgumentError Symmetric(Jabr.Zig.PackedHermitian(C; uplo=:U))
+        Zr = Jabr.Zig.ColMajorMatrix(ComplexF64[1 2 + 1im; 3 4])
+        @test Symmetric(Hermitian(Zr)) === symmetric(Zr, :U)
     end
 
 _misc() && @testset "no method ambiguities with LinearAlgebra" begin
