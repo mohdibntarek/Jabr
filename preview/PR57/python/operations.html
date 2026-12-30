@@ -261,7 +261,7 @@ jabr.<span class="hl-fn">mul</span>(B, np.<span class="hl-fn">eye</span>(<span c
 v = np.<span class="hl-fn">array</span>([<span class="hl-number">1.0</span>, <span class="hl-number">2.0</span>, <span class="hl-number">3.0</span>])
 <span class="hl-keyword">assert</span> np.<span class="hl-fn">isclose</span>(jabr.<span class="hl-fn">norm</span>(v, <span class="hl-number">3</span>), (<span class="hl-number">1</span> + <span class="hl-number">8</span> + <span class="hl-number">27</span>) ** (<span class="hl-number">1</span> / <span class="hl-number">3</span>))
 <span class="hl-keyword">assert</span> np.<span class="hl-fn">allclose</span>(jabr.<span class="hl-fn">normalize</span>(v), v / np.linalg.<span class="hl-fn">norm</span>(v))</code></pre>
-<p>Examples with complex arrays assume <code>libjabr</code> was built with the complex types &#40;<code>JABR_TYPES&#61;all</code>, <code>JABR_TYPES&#61;f32,f64,c32,c64</code>, or <code>jabr-build --types all --force</code>&#41;.</p>
+<p>The default Python package build includes every scalar type &#40;<code>JABR_TYPES&#61;all</code>&#41;, so complex arrays work out of the box unless the build was restricted &#40;for example <code>JABR_TYPES&#61;f32,f64</code> or <code>f32,f64,c32,c64</code>&#41;.</p>
 </div>
 
 </article>
