@@ -11,8 +11,8 @@
 #                       BLAS-3, LAPACK for factorizations), per case
 #                       (consumed by the widget on the docs Benchmarking page)
 #   summary-light.svg,  the README figure for the latest run: per-library
-#   summary-dark.svg    geometric-mean speed relative to the reference,
-#                       BLAS-3 and factorizations at 1 and 4 threads
+#   summary-dark.svg    geometric-mean GEMM speed relative to OpenBLAS at
+#                       1 and 4 threads
 #
 # Usage (stdlib only):
 #   julia --startup-file=no benchmark/compare/summarize.jl
@@ -141,6 +141,13 @@ const SCOPE = Dict(
         Dict("RecursiveFactorization" => "LU only, real types only", "faer" => "no LQ"),
 )
 
+# Partial coverage specific to the GEMM-only README figure.
+const FIGURE_SCOPE = Dict(
+    "oneDNN" => "Float32 only",
+    "XNNPACK" => "Float32 only",
+    "StaticArrays" => "small sizes only",
+)
+
 # ---------------------------------------------------------------------------
 # JSON (hand-written: stdlib only)
 # ---------------------------------------------------------------------------
@@ -193,7 +200,7 @@ function suite_json(suite, title, unit, pts)
 end
 
 # ---------------------------------------------------------------------------
-# SVG (README): four panels of ranked bars on one shared log2 axis
+# SVG (README): GEMM-only panels of ranked bars on one shared log2 axis
 # ---------------------------------------------------------------------------
 
 # Fixed colour per library (follows the library, never its rank). Jabr uses the
@@ -242,33 +249,38 @@ function svg(panels, theme, meta)
     plotw = colw - labelw - valw
     xof(r, x0) = x0 + labelw + plotw * (clamp(log2(r), -R, R) + R) / (2R)
     io = IOBuffer()
-    nrows(i) = maximum(length(panels[j][3]) for j in (2i - 1, 2i))
-    ph(i) = 34 + rowh * nrows(i) + 26
+    prow(i) = maximum(
+        length(panels[j][3]) for j in (2i - 1):min(2i, length(panels))
+    )
+    ph(i) = 34 + rowh * prow(i) + 26
     top = 88
-    H = top + ph(1) + ph(2) + 60
+    npanel_rows = cld(length(panels), 2)
+    H = top + sum(ph(i) for i in 1:npanel_rows) + 60
     font = "system-ui,-apple-system,'Segoe UI',sans-serif"
     print(
         io,
         """<svg xmlns="http://www.w3.org/2000/svg" width="$W" height="$H" viewBox="0 0 $W $H" font-family="$font" role="img" aria-labelledby="t d">
-<title id="t">Jabr benchmark summary: speed relative to OpenBLAS (BLAS-3) and LAPACK (factorizations)</title>
-<desc id="d">Geometric-mean speed of each library relative to OpenBLAS for BLAS-3 kernels and to LAPACK for dense factorizations (1× = same speed, right = faster), at 1 and 4 threads. $(xml(meta))</desc>
+<title id="t">Jabr GEMM benchmark summary: speed relative to OpenBLAS</title>
+<desc id="d">Geometric-mean GEMM speed of each library relative to OpenBLAS (1× = same speed, right = faster), at 1 and 4 threads. $(xml(meta))</desc>
 <rect width="$W" height="$H" rx="8" fill="$(c.surface)"/>
-<text x="$pad" y="30" font-size="17" font-weight="600" fill="$(c.ink)">Speed relative to the reference (geometric mean over the cases each library runs)</text>
-<text x="$pad" y="50" font-size="12" fill="$(c.ink2)">Reference: OpenBLAS for BLAS-3, LAPACK (LinearAlgebra default) for factorizations. Right of 1× = faster. Log scale.</text>
+<text x="$pad" y="30" font-size="17" font-weight="600" fill="$(c.ink)">GEMM speed relative to OpenBLAS (geometric mean over the cases each library runs)</text>
+<text x="$pad" y="50" font-size="12" fill="$(c.ink2)">GEMM kernels only (NN/NT across recorded sizes and types). Right of 1× = faster. Log scale.</text>
 <text x="$pad" y="68" font-size="12" fill="$(c.ink2)">$(xml(meta))</text>
 """,
     )
     y = top
-    for row in 1:2
+    for row in 1:npanel_rows
         for col in 1:2
-            title, suite, hs = panels[2(row - 1) + col]
+            idx = 2 * (row - 1) + col
+            idx > length(panels) && break
+            title, suite, hs = panels[idx]
             x0 = pad + (col - 1) * (colw + pad)
             print(
                 io,
                 """<text x="$x0" y="$(y + 14)" font-size="13" font-weight="600" fill="$(c.ink)">$(xml(title))</text>\n""",
             )
             gy0 = y + 26
-            gy1 = gy0 + rowh * nrows(row)
+            gy1 = gy0 + rowh * prow(row)
             for e in (-R):R
                 gx = xof(2.0^e, x0)
                 stroke = e == 0 ? c.axis : c.grid
@@ -288,12 +300,12 @@ function svg(panels, theme, meta)
                 weight = lib in SUBJECTS ? "600" : "400"
                 a, b = minmax(xof(1.0, x0), xof(s, x0))
                 w = max(b - a, 1.0)
-                scope = get(SCOPE[suite], lib, "")
+                scope = get(FIGURE_SCOPE, lib, "")
                 dagger = isempty(scope) ? "" : "†"
                 note = isempty(scope) ? "" : " ($(scope))"
                 print(
                     io,
-                    """<g><title>$(xml(lib)): $(fmtx(s)) $(BASELINE[suite]) speed over $n cases$(xml(note))</title>""",
+                    """<g><title>$(xml(lib)): $(fmtx(s)) OpenBLAS speed over $n GEMM cases$(xml(note))</title>""",
                 )
                 print(
                     io,
@@ -312,17 +324,16 @@ function svg(panels, theme, meta)
         y += ph(row)
     end
     shown = Set(lib for (_, _, hs) in panels for (lib, _, _) in hs)
-    for (i, (suite, name)) in enumerate((("blas", "BLAS-3"), ("fact", "Factorizations")))
-        notes = ["$(lib): $(v)" for (lib, v) in sort(collect(SCOPE[suite])) if lib in shown]
-        isempty(notes) && continue
+    notes = ["$(lib): $(v)" for (lib, v) in sort(collect(FIGURE_SCOPE)) if lib in shown]
+    if !isempty(notes)
         print(
             io,
-            """<text x="$pad" y="$(H - 68 + 18i)" font-size="11" fill="$(c.ink2)">† $(name), partial coverage (averaged over its own cases): $(xml(join(notes, "; "))).</text>\n""",
+            """<text x="$pad" y="$(H - 50)" font-size="11" fill="$(c.ink2)">† GEMM, partial coverage (averaged over its own cases): $(xml(join(notes, "; "))).</text>\n""",
         )
     end
     print(
         io,
-        """<text x="$pad" y="$(H - 14)" font-size="11" fill="$(c.ink2)">Value · number of cases. Per-kernel breakdown: Benchmarking page of the Jabr docs.</text>
+        """<text x="$pad" y="$(H - 14)" font-size="11" fill="$(c.ink2)">Value · number of GEMM cases. Per-kernel breakdown: Benchmarking page of the Jabr docs.</text>
 </svg>
 """,
     )
@@ -448,11 +459,10 @@ function main()
     r = only(x for x in latest if x["machine"] == readme)
     bp, fp = points[readme]
     meta = "$(r["label"]); commit $(short(r["commit"])) of $(first(r["commit_date"], 10))$(get(r, "dirty", false) ? " (+ local changes)" : ""), run $(r["run_date"])."
+    gemm_bp = [p for p in bp if p.op in ("gemm_nn", "gemm_nt")]
     panels = [
-        ("BLAS-3 vs OpenBLAS, 1 thread", "blas", headline(bp, 1)),
-        ("BLAS-3 vs OpenBLAS, 4 threads", "blas", headline(bp, 4)),
-        ("Factorizations vs LAPACK, 1 thread", "fact", headline(fp, 1)),
-        ("Factorizations vs LAPACK, 4 threads", "fact", headline(fp, 4)),
+        ("GEMM vs OpenBLAS, 1 thread", "blas", headline(gemm_bp, 1)),
+        ("GEMM vs OpenBLAS, 4 threads", "blas", headline(gemm_bp, 4)),
     ]
     for theme in ("light", "dark")
         write(joinpath(RESULTS, "summary-$(theme).svg"), svg(panels, theme, meta))
