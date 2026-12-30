@@ -532,8 +532,14 @@ end
         piv && @test Jabr.qr(wrap(fam, Ap); pivot=true).p[1] == 1
         # ...nor keep the pivot when it is already in the first slot.
         piv && @test Jabr.qr(wrap(fam, Ap[:, [2, 1]]); pivot=true).p[1] == 2
-        # A column of zeros and NaNs is not mistaken for a zero column.
-        @test isnan(Matrix(Jabr.qr(wrap(fam, Tq[0 1; NaN 1]); pivot=piv).R)[1, 1])
+        # A column of zeros and NaNs is not mistaken for a zero column: it
+        # puts NaN on the diagonal, or (pivoted) yields to the finite column.
+        Fz = Jabr.qr(wrap(fam, Tq[0 1; NaN 1]); pivot=piv)
+        if piv
+            @test Fz.p[1] == 2 && any(isnan, Matrix(Fz.R))
+        else
+            @test isnan(Matrix(Fz.R)[1, 1])
+        end
     end
     if fam === Julia
         # The generic (BigFloat) pivoted path uses the same NaN pivot seed.

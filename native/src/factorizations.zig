@@ -1491,7 +1491,13 @@ fn factColNorm(comptime T: type, base: [*]const T, ld: usize, row: usize, nrows:
         const av = factAbsMax(T, x[i]);
         if (Rops.gtReal(av, scale)) scale = av;
     }
-    if (Rops.isZero(scale)) return Rops.zero();
+    if (Rops.isZero(scale)) {
+        // NaN never raises `scale`: a column of zeros and NaNs has a NaN norm.
+        if (comptime @typeInfo(ops.RealScalar) == .float) {
+            if (factAnyNan(T, x, nrows)) return std.math.nan(ops.RealScalar);
+        }
+        return Rops.zero();
+    }
     // An Inf entry: Inf/Inf would make the norm NaN and hide the column.
     if (comptime @typeInfo(ops.RealScalar) == .float) {
         if (std.math.isInf(scale))
