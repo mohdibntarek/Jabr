@@ -210,16 +210,19 @@ hr { border:0; border-top:1px solid var(--rule); margin:2.5rem 0; }
 <li><a href="examples.html"><span class="n">08</span><span>Full example</span></a></li>
 <li class="grp">Appendix: project reference</li>
 <li><a href="capi.html"><span class="n">A</span><span>C ABI</span></a></li>
-<li><a href="architecture.html"><span class="n">B</span><span>Architecture</span></a></li>
-<li><a href="kernel-design.html"><span class="n">C</span><span>Kernel design</span></a></li>
-<li><a href="benchmarking.html"><span class="n">D</span><span>Benchmarking</span></a></li>
+<li><a href="go.html"><span class="n">B</span><span>Go bindings</span></a></li>
+<li><a href="rust.html"><span class="n">C</span><span>Rust bindings</span></a></li>
+<li><a href="cpp.html"><span class="n">D</span><span>C++ bindings</span></a></li>
+<li><a href="architecture.html"><span class="n">E</span><span>Architecture</span></a></li>
+<li><a href="kernel-design.html"><span class="n">F</span><span>Kernel design</span></a></li>
+<li><a href="benchmarking.html"><span class="n">G</span><span>Benchmarking</span></a></li>
 </ol></div></details>
 <article>
 <div class="kicker">TypeScript · Chapter 01</div>
 <div class="markdown"><h1 id="jabr-documentation">Jabr documentation</h1>
-<p><strong>Jabr</strong> is a self-contained matrix algebra library implemented independently in Julia and Zig, with Python and TypeScript/JavaScript bindings. It provides row- and column-major matrix types, structured and packed matrices, linear algebra and NumPy-style APIs, BLAS levels 1–3, dense factorizations, and a C ABI &#40;<code>libjabr</code>&#41;. Neither implementation calls a host BLAS or LAPACK library.</p>
+<p><strong>Jabr</strong> is a self-contained matrix algebra library implemented independently in Julia and Zig, with Python, TypeScript/JavaScript, Go, Rust and C&#43;&#43; bindings. It provides row- and column-major matrix types, structured and packed matrices, linear algebra and NumPy-style APIs, BLAS levels 1–3, dense factorizations, and a C ABI &#40;<code>libjabr</code>&#41;. Neither implementation calls a host BLAS or LAPACK library.</p>
 <blockquote>
-<p><strong>New to Jabr?</strong> Pick the guide for the language you plan to use — <a href="../julia/index.html">Julia</a>, <a href="../zig/index.html">Zig</a>, <a href="../python/index.html">Python</a> or <a href="index.html">TypeScript/JavaScript</a>. Each starts with installation and a first working program, then introduces one topic at a time.</p>
+<p><strong>New to Jabr?</strong> Pick the guide for the language you plan to use — <a href="../julia/index.html">Julia</a>, <a href="../zig/index.html">Zig</a>, <a href="../python/index.html">Python</a> or <a href="index.html">TypeScript/JavaScript</a>, or the C ABI binding guides for <a href="go.html">Go</a>, <a href="rust.html">Rust</a> and <a href="cpp.html">C&#43;&#43;</a>. Each starts with installation and a first working program, then introduces one topic at a time.</p>
 </blockquote>
 <h2 id="typescript">TypeScript</h2>
 <p>The TypeScript/JavaScript wrapper exposes both a Julia <code>LinearAlgebra</code>-style API and a NumPy-style API &#40;<code>jabr.numpy</code>/<code>jabr.np</code>&#41;, over two backends chosen when loading: the standalone WASI-compiled WebAssembly module for frontends and any JavaScript runtime, and the native <code>libjabr</code> library through its C ABI for backend code.</p>
@@ -240,10 +243,19 @@ hr { border:0; border-top:1px solid var(--rule); margin:2.5rem 0; }
 </li>
 </ul>
 <h2 id="c-and-other-languages">C and other languages</h2>
-<p>The <a href="capi.html">C ABI</a> exposes <code>libjabr</code> through <code>jabr.h</code> for C, C&#43;&#43;, Rust, Python, TypeScript/JavaScript and any other language with a C FFI. Julia&#39;s <code>Jabr.Zig</code> family, the Python package and the TypeScript/JavaScript native backend use the same library underneath; the TypeScript/JavaScript frontend uses the standalone <code>wasm32-wasi</code> build &#40;<code>zig build wasi</code>&#41;.</p>
+<p>The <a href="capi.html">C ABI</a> exposes <code>libjabr</code> through <code>jabr.h</code> for C, C&#43;&#43;, Rust, Go, Python, TypeScript/JavaScript and any other language with a C FFI. Julia&#39;s <code>Jabr.Zig</code> family, the Python package, the Go/Rust/C&#43;&#43; wrappers and the TypeScript/JavaScript native backend use the same library underneath; the TypeScript/JavaScript frontend uses the standalone <code>wasm32-wasi</code> build &#40;<code>zig build wasi</code>&#41;.</p>
+<p>Language bindings &#40;each supports both Julia <code>LinearAlgebra</code>-style and NumPy-style APIs, with automatic Zig builds on any architecture&#41;:</p>
+<ul>
+<li><p><a href="go.html">Go bindings</a>: generic <code>Matrix&#91;T&#93;</code> and <code>Workspace&#91;T&#93;</code>, BLAS levels 1–3, factor objects, and NumPy-style free functions &#40;<code>MatMul</code>, <code>Solve</code>, <code>Cholesky</code>, <code>QR</code>, ...&#41;.</p>
+</li>
+<li><p><a href="rust.html">Rust bindings</a>: safe <code>Matrix&lt;T&gt;</code> and zero-copy views, a <code>Workspace</code> with BLAS and factorization objects, and NumPy-style free functions.</p>
+</li>
+<li><p><a href="cpp.html">C&#43;&#43; bindings</a>: a header-only C&#43;&#43;17 wrapper with LinearAlgebra-style methods/factors and a NumPy-style <code>jabr::linalg</code> namespace.</p>
+</li>
+</ul>
 <h2 id="reference">Reference</h2>
 <ul>
-<li><p><a href="architecture.html">Architecture</a>: repository layout, module structure, and how the Julia, Zig, Python and TypeScript/JavaScript pieces fit together.</p>
+<li><p><a href="architecture.html">Architecture</a>: repository layout, module structure, and how the Julia, Zig, Python, TypeScript/JavaScript, Go, Rust and C&#43;&#43; pieces fit together.</p>
 </li>
 <li><p><a href="kernel-design.html">Kernel design</a>: blocking, SIMD and generic scalar paths, threading, and compatibility notes shared by both implementations.</p>
 </li>

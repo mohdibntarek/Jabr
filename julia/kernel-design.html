@@ -211,12 +211,15 @@ hr { border:0; border-top:1px solid var(--rule); margin:2.5rem 0; }
 <li><a href="examples.html"><span class="n">09</span><span>Full example</span></a></li>
 <li class="grp">Appendix: project reference</li>
 <li><a href="capi.html"><span class="n">A</span><span>C ABI</span></a></li>
-<li><a href="architecture.html"><span class="n">B</span><span>Architecture</span></a></li>
-<li class="active"><a href="kernel-design.html" aria-current="page"><span class="n">C</span><span>Kernel design</span></a><div class="sections"><a href="#algorithm-structure">Algorithm structure</a><a href="#compatibility-notes">Compatibility notes</a><a href="#dense-factorizations">Dense factorizations</a></div></li>
-<li><a href="benchmarking.html"><span class="n">D</span><span>Benchmarking</span></a></li>
+<li><a href="go.html"><span class="n">B</span><span>Go bindings</span></a></li>
+<li><a href="rust.html"><span class="n">C</span><span>Rust bindings</span></a></li>
+<li><a href="cpp.html"><span class="n">D</span><span>C++ bindings</span></a></li>
+<li><a href="architecture.html"><span class="n">E</span><span>Architecture</span></a></li>
+<li class="active"><a href="kernel-design.html" aria-current="page"><span class="n">F</span><span>Kernel design</span></a><div class="sections"><a href="#algorithm-structure">Algorithm structure</a><a href="#compatibility-notes">Compatibility notes</a><a href="#dense-factorizations">Dense factorizations</a></div></li>
+<li><a href="benchmarking.html"><span class="n">G</span><span>Benchmarking</span></a></li>
 </ol></div></details>
 <article>
-<div class="kicker">Julia · Appendix C</div>
+<div class="kicker">Julia · Appendix F</div>
 <div class="markdown"><h1 id="kernel-design">Kernel design</h1>
 <p>This page describes the algorithms shared by the Julia and Zig BLAS-3 implementations: Goto/BLIS-style blocking, real and complex SIMD paths, generic scalar paths, and threading. For the public low-level API of each implementation, see <a href="low-level.html">Julia low-level kernels</a> and <a href="../zig/low-level.html">Zig low-level kernels</a>.</p>
 <h2 id="algorithm-structure">Algorithm structure</h2>
