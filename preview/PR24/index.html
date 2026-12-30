@@ -1,0 +1,170 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Overview — Jabr docs</title>
+<style>:root { color-scheme: light dark; --bg:#ffffff; --fg:#1f2328; --muted:#59636e;
+  --accent:#0969da; --border:#d0d7de; --code:#f6f8fa; --side:#f6f8fa;
+  --hl-comment:#59636e; --hl-string:#0a3069; --hl-keyword:#cf222e;
+  --hl-type:#953800; --hl-fn:#8250df; --hl-number:#0550ae;
+  --hl-macro:#116329; --hl-variable:#0550ae; }
+@media (prefers-color-scheme: dark) { :root { --bg:#0d1117; --fg:#e6edf3;
+  --muted:#8b949e; --accent:#58a6ff; --border:#30363d; --code:#161b22;
+  --side:#010409;
+  --hl-comment:#8b949e; --hl-string:#a5d6ff; --hl-keyword:#ff7b72;
+  --hl-type:#ffa657; --hl-fn:#d2a8ff; --hl-number:#79c0ff;
+  --hl-macro:#7ee787; --hl-variable:#79c0ff; } }
+* { box-sizing: border-box; }
+body { margin:0; font: 16px/1.6 -apple-system,BlinkMacSystemFont,"Segoe UI",
+  Helvetica,Arial,sans-serif; background:var(--bg); color:var(--fg); }
+.layout { display:grid; grid-template-columns: 250px minmax(0, 1fr); min-height:100vh; }
+nav.sidebar { background:var(--side); border-right:1px solid var(--border);
+  padding:1.25rem 1rem; position:sticky; top:0; align-self:start; height:100vh; overflow:auto; }
+nav.sidebar h1 { font-size:1.15rem; margin:0 0 .25rem; }
+nav.sidebar p { color:var(--muted); font-size:.82rem; margin:0 0 1rem; }
+nav.sidebar a { display:block; padding:.32rem .55rem; margin:.12rem 0;
+  border-radius:6px; color:var(--fg); text-decoration:none; font-size:.94rem; }
+nav.sidebar a:hover { background:var(--border); }
+nav.sidebar a.active { background:var(--accent); color:#fff; font-weight:600; }
+nav.sidebar a.source { margin-top:1rem; border-top:1px solid var(--border);
+  border-radius:0; padding-top:.75rem; color:var(--muted); }
+.lang-switch { display:flex; gap:.25rem; padding:.2rem; margin:0 0 .65rem;
+  background:var(--bg); border:1px solid var(--border); border-radius:8px; }
+nav.sidebar .lang-switch a { flex:1; text-align:center; margin:0; padding:.3rem .4rem;
+  font-size:.86rem; font-weight:600; border-radius:6px; color:var(--muted); }
+nav.sidebar .lang-switch a:hover { background:var(--border); color:var(--fg); }
+nav.sidebar .lang-switch a.active { background:var(--accent); color:#fff; }
+.nav-group { margin-top:.75rem; padding-top:.65rem; border-top:1px solid var(--border); }
+.nav-label { font-size:.72rem; font-weight:700; letter-spacing:.04em;
+  text-transform:uppercase; color:var(--muted); padding:0 .55rem .2rem; }
+.nav-sub { font-size:.75rem; font-weight:600; color:var(--muted); padding:.45rem .55rem .1rem; }
+.pager { display:flex; justify-content:space-between; gap:1rem; margin-top:2.5rem;
+  padding-top:1rem; border-top:1px solid var(--border); font-weight:600; }
+.pager a { text-decoration:none; }
+.pager .next { margin-left:auto; text-align:right; }
+main { padding:2rem 2.5rem 4rem; max-width:1050px; }
+h1,h2,h3 { line-height:1.25; margin-top:1.6em; }
+h1 { margin-top:0; border-bottom:1px solid var(--border); padding-bottom:.35rem; }
+h2 { border-bottom:1px solid var(--border); padding-bottom:.25rem; }
+a { color:var(--accent); }
+code { background:var(--code); padding:.12em .35em; border-radius:4px;
+  font: .9em ui-monospace,SFMono-Regular,Consolas,"Liberation Mono",monospace; }
+pre { background:var(--code); border:1px solid var(--border); border-radius:8px;
+  padding:1rem; overflow:auto; }
+pre code { background:transparent; padding:0; }
+table { border-collapse:collapse; width:100%; margin:1rem 0; font-size:.9rem; }
+th,td { border:1px solid var(--border); padding:.35rem .55rem; text-align:left; }
+th { background:var(--code); }
+blockquote { margin:1rem 0; padding:.4rem 1rem; border-left:4px solid var(--border); color:var(--muted); }
+
+.thread-controls { display:flex; gap:1rem; align-items:center; margin:1rem 0 1.25rem; flex-wrap:wrap; }
+.thread-controls label { display:flex; gap:.45rem; align-items:center; font-weight:600; font-size:.92rem; }
+.thread-controls select { font: inherit; padding:.35rem .55rem; border-radius:6px; border:1px solid var(--border);
+  background:var(--bg); color:var(--fg); }
+@media (max-width: 760px) {
+  .layout { grid-template-columns: 1fr; }
+  nav.sidebar { position:static; height:auto; border-right:0; border-bottom:1px solid var(--border); }
+  main { padding:1.25rem; }
+}
+.hl-comment { color:var(--hl-comment); font-style:italic; }
+.hl-string { color:var(--hl-string); }
+.hl-keyword { color:var(--hl-keyword); font-weight:600; }
+.hl-type { color:var(--hl-type); }
+.hl-fn { color:var(--hl-fn); }
+.hl-number { color:var(--hl-number); }
+.hl-macro, .hl-builtin { color:var(--hl-macro); }
+.hl-variable, .hl-flag { color:var(--hl-variable); }
+</style>
+</head>
+<body>
+<div class="layout">
+<nav class="sidebar">
+<h1>Jabr</h1>
+<p>Matrix algebra in Julia and Zig</p>
+<div class="lang-switch" role="group" aria-label="Language">
+  <a href="julia/index.html">Julia</a>
+  <a href="zig/index.html">Zig</a>
+</div>
+<a href="index.html" class="active">Overview</a>
+<div class="nav-group"><div class="nav-label">Language guides</div>
+<a href="julia/index.html">Julia guide →</a>
+<a href="zig/index.html">Zig guide →</a>
+</div>
+<div class="nav-group"><div class="nav-label">Project reference</div>
+<a href="capi.html">C ABI</a>
+<a href="architecture.html">Architecture</a>
+<a href="kernel-design.html">Kernel design</a>
+<a href="benchmarking.html">Benchmarking</a>
+</div>
+<a class="source" href="https://github.com/mohdibntarek/Jabr">Source on GitHub ↗</a>
+</nav>
+<main>
+<div class="markdown"><h1 id="jabr-documentation">Jabr documentation</h1>
+<p><strong>Jabr</strong> is a dependency-free matrix algebra library implemented independently in Julia and Zig. It provides row- and column-major matrix types, structured and packed matrices, a LinearAlgebra-style API, BLAS levels 1–3, dense factorizations, and a C ABI &#40;<code>libjabr</code>&#41;. Neither implementation calls a host BLAS or LAPACK library.</p>
+<blockquote>
+<p><strong>New to Jabr?</strong> Pick the guide for the language you plan to use — <a href="julia/index.html">Julia</a> or <a href="zig/index.html">Zig</a>. Each starts with installation and a first working program, then introduces one topic at a time.</p>
+</blockquote>
+<p>Source code: <a href="https://github.com/mohdibntarek/Jabr">github.com/mohdibntarek/Jabr</a></p>
+<h2 id="julia">Julia</h2>
+<p><a href="julia/index.html"><strong>Julia quick start →</strong></a> — install Jabr and multiply your first pair of matrices.</p>
+<p>Learn the core API:</p>
+<ul>
+<li><p><a href="julia/matrices.html">Matrices and views</a>: row- and column-major types, the pure-Julia and Zig-backed families, zero-copy views, and packed matrices.</p>
+</li>
+<li><p><a href="julia/operations.html">Operations and LinearAlgebra</a>: <code>*</code>, <code>\</code>, <code>/</code>, in-place updates, backend and thread selection, and optional <code>LinearAlgebra</code> integration.</p>
+</li>
+<li><p><a href="julia/factorizations.html">Dense factorizations</a>: Cholesky, LDLᵀ, LU, QR and LQ factors, solves, and reconstruction.</p>
+</li>
+<li><p><a href="julia/examples.html">Full Julia example</a>: one complete runnable program.</p>
+</li>
+</ul>
+<p>Reference:</p>
+<ul>
+<li><p><a href="julia/sugar.html">Explicit BLAS calls</a>: <code>gemm&#33;</code>, <code>syrk&#33;</code>, <code>trsm&#33;</code>, and friends.</p>
+</li>
+<li><p><a href="julia/blas.html"><code>Jabr.BLAS</code></a>: a <code>LinearAlgebra.BLAS</code>-compatible levels 1–3 API.</p>
+</li>
+<li><p><a href="julia/low-level.html">Low-level kernels</a>: <code>Jabr.JuliaBlas3</code> and <code>Jabr.JuliaBlas12</code> on flat buffers and BLAS storage schemes.</p>
+</li>
+</ul>
+<h2 id="zig">Zig</h2>
+<p><a href="zig/index.html"><strong>Zig quick start →</strong></a> — build <code>libjabr</code>, run the tests and example, and create your first matrix product.</p>
+<p>Learn the core API:</p>
+<ul>
+<li><p><a href="zig/matrices.html">Matrices, vectors and views</a>: scalar types, dense matrix types, zero-copy views, vectors, and packed matrices.</p>
+</li>
+<li><p><a href="zig/operations.html">Operations</a>: <code>mul</code>, <code>ldiv</code>, <code>mulVec</code>, rank updates, and the BLAS-named functions.</p>
+</li>
+<li><p><a href="zig/factorizations.html">Dense factorizations</a>: Cholesky, LDLᵀ, LU, QR and LQ on strided descriptors.</p>
+</li>
+<li><p><a href="zig/examples.html">Full Zig example</a>: one complete runnable program.</p>
+</li>
+</ul>
+<p>Reference:</p>
+<ul>
+<li><p><a href="zig/sugar.html">Explicit BLAS calls</a>: the <code>MatrixView</code>-based <code>gemm</code>, <code>syrk</code>, <code>trsm</code>, and <code>trmm</code> sugar.</p>
+</li>
+<li><p><a href="zig/low-level.html">Low-level kernels</a>: <code>Blas3&#40;T&#41;</code>, <code>Blas12&#40;T&#41;</code>, the strided layer, and the custom scalar protocol.</p>
+</li>
+</ul>
+<h2 id="c-and-other-languages">C and other languages</h2>
+<p>The <a href="capi.html">C ABI</a> exposes <code>libjabr</code> through <code>jabr.h</code> for C, C&#43;&#43;, Rust, Python, and any other language with a C FFI. Julia&#39;s <code>Jabr.Zig</code> family uses the same library underneath.</p>
+<h2 id="reference">Reference</h2>
+<ul>
+<li><p><a href="architecture.html">Architecture</a>: repository layout, module structure, and how the Julia and Zig pieces fit together.</p>
+</li>
+<li><p><a href="kernel-design.html">Kernel design</a>: blocking, SIMD and generic scalar paths, threading, and compatibility notes shared by both implementations.</p>
+</li>
+<li><p><a href="benchmarking.html">Benchmarking</a>: methodology and interactive 1/4/8-thread Julia/Zig/OpenBLAS tables.</p>
+</li>
+</ul>
+<h2 id="project-notes">Project notes</h2>
+<p>This repository is fully vibe coded. All implementations were written from scratch using only permissively licensed sources and academic literature; no copyleft or non-permissively licensed software was consulted or copied.</p>
+</div>
+
+
+</main>
+</div>
+</body>
+</html>
