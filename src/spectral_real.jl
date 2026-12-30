@@ -4,7 +4,7 @@
 # eigenvector back-substitution.  The Francis QR step follows the LAPACK
 # xLAHQR / faer-rs real_schur formulation (3x3 Householder bulge chasing).
 
-@inline function _s_real_eig22(a00::R, a01::R, a10::R, a11::R) where {R}
+@inline function _s_real_eig22(a00::R, a01::R, a10::R, a11::R) where {R<:Real}
     s = abs(a00) + abs(a01) + abs(a10) + abs(a11)
     iszero(s) && return (zero(R), zero(R)), (zero(R), zero(R))
     a00 /= s
@@ -24,7 +24,7 @@
     end
 end
 
-function _s_real_schur22(a0::R, b0::R, c0::R, d0::R) where {R}
+function _s_real_schur22(a0::R, b0::R, c0::R, d0::R) where {R<:Real}
     half = convert(R, 0.5)
     epsR = eps(R)
     safmin = floatmin(R)
@@ -124,7 +124,7 @@ end
 
 @inline function _s_real_shiftcolumn!(
     H::Matrix{R}, i0::Int, nr::Int, v::Vector{R}, s1r::R, s1i::R, s2r::R, s2i::R
-) where {R}
+) where {R<:Real}
     @inbounds if nr == 2
         h00 = H[i0, i0]
         h01 = H[i0, i0 + 1]
@@ -168,7 +168,7 @@ end
 
 @inline function _s_real_rot_right!(
     M::Matrix{R}, r0::Int, r1::Int, c1::Int, c2::Int, c::R, s::R
-) where {R}
+) where {R<:Real}
     @inbounds for i in r0:r1
         a = M[i, c1]
         b = M[i, c2]
@@ -180,7 +180,7 @@ end
 
 @inline function _s_real_rows_pair!(
     M::Matrix{R}, r1::Int, r2::Int, c0::Int, c1::Int, c::R, s::R
-) where {R}
+) where {R<:Real}
     # Apply the right-rotation pair transform to (M[r1,j], M[r2,j]).
     @inbounds for j in c0:c1
         a = M[r1, j]
@@ -191,7 +191,7 @@ end
     return nothing
 end
 
-function _s_real_schur_qr!(H::Matrix{R}, Z::Union{Nothing,Matrix{R}}) where {R}
+function _s_real_schur_qr!(H::Matrix{R}, Z::Union{Nothing,Matrix{R}}) where {R<:Real}
     n = size(H, 1)
     want_z = Z !== nothing
     if want_z
@@ -393,7 +393,7 @@ end
 
 # Convert a real quasi-upper-triangular Schur form (with orthogonal Z) to a
 # complex upper-triangular Schur form (T, Zc).
-function _s_real_to_complex_schur(H::Matrix{R}, Z::Matrix{R}) where {R}
+function _s_real_to_complex_schur(H::Matrix{R}, Z::Matrix{R}) where {R<:Real}
     n = size(H, 1)
     C = Complex{R}
     T = Matrix{C}(undef, n, n)
@@ -461,7 +461,7 @@ function _s_real_to_complex_schur(H::Matrix{R}, Z::Matrix{R}) where {R}
     return T, Zc
 end
 
-function _s_real_schur_values(H::Matrix{R}) where {R}
+function _s_real_schur_values(H::Matrix{R}) where {R<:Real}
     n = size(H, 1)
     C = Complex{R}
     vals = Vector{C}(undef, n)

@@ -6,15 +6,15 @@
 @inline _t8_idx(nt::Int, i::Int, j::Int) =
     ((i >> 3) * nt + (j >> 3)) * 64 + ((i & 7) << 3) + (j & 7) + 1
 
-@inline function _t8_get(D::Vector{R}, nt::Int, i::Int, j::Int) where {R}
+@inline function _t8_get(D::Vector{R}, nt::Int, i::Int, j::Int) where {R<:Real}
     @inbounds return D[_t8_idx(nt, i, j)]
 end
-@inline function _t8_set!(D::Vector{R}, nt::Int, i::Int, j::Int, v::R) where {R}
+@inline function _t8_set!(D::Vector{R}, nt::Int, i::Int, j::Int, v::R) where {R<:Real}
     @inbounds D[_t8_idx(nt, i, j)] = v
     return nothing
 end
 
-function _t8_from_matrix(H::Matrix{R}) where {R}
+function _t8_from_matrix(H::Matrix{R}) where {R<:Real}
     n = size(H, 1)
     nt = (n + 7) >> 3
     D = zeros(R, nt * nt * 64)
@@ -24,7 +24,7 @@ function _t8_from_matrix(H::Matrix{R}) where {R}
     return D, nt
 end
 
-function _t8_to_matrix!(H::Matrix{R}, D::Vector{R}, nt::Int) where {R}
+function _t8_to_matrix!(H::Matrix{R}, D::Vector{R}, nt::Int) where {R<:Real}
     n = size(H, 1)
     @inbounds for j in 1:n, i in 1:n
         H[i, j] = D[_t8_idx(nt, i - 1, j - 1)]
@@ -35,7 +35,7 @@ end
 # rows r0,r0+1,(r0+2) across columns cs:ce-1
 function _t8_rows3!(
     D::Vector{R}, nt::Int, r0::Int, v2::R, v3::R, t1::R, t2::R, t3::R, cs::Int, ce::Int
-) where {R}
+) where {R<:Real}
     cs >= ce && return nothing
     r1 = r0 + 1
     r2 = r0 + 2
@@ -59,7 +59,7 @@ end
 
 function _t8_rows2!(
     D::Vector{R}, nt::Int, r0::Int, v2::R, t1::R, t2::R, cs::Int, ce::Int
-) where {R}
+) where {R<:Real}
     cs >= ce && return nothing
     r1 = r0 + 1
     @inbounds for bj in (cs >> 3):((ce - 1) >> 3)
@@ -81,7 +81,7 @@ end
 # columns c0,c0+1,(c0+2) across rows rs:re-1
 function _t8_cols3!(
     D::Vector{R}, nt::Int, c0::Int, v2::R, v3::R, t1::R, t2::R, t3::R, rs::Int, re::Int
-) where {R}
+) where {R<:Real}
     rs >= re && return nothing
     if (c0 & 7) <= 5
         tc = c0 >> 3
@@ -115,7 +115,7 @@ end
 
 function _t8_cols2!(
     D::Vector{R}, nt::Int, c0::Int, v2::R, t1::R, t2::R, rs::Int, re::Int
-) where {R}
+) where {R<:Real}
     rs >= re && return nothing
     if (c0 & 7) <= 6
         tc = c0 >> 3
@@ -147,7 +147,7 @@ end
 # Pair of rows (r0,r0+1), columns cs:ce-1: [x;y] -> [c*x+s*y; c*y-s*x].
 function _t8_pair_rows!(
     D::Vector{R}, nt::Int, r0::Int, cs::Int, ce::Int, c::R, s::R
-) where {R}
+) where {R<:Real}
     cs >= ce && return nothing
     r1 = r0 + 1
     @inbounds for bj in (cs >> 3):((ce - 1) >> 3)
@@ -169,7 +169,7 @@ end
 
 function _t8_pair_cols!(
     D::Vector{R}, nt::Int, c0::Int, rs::Int, re::Int, c::R, s::R
-) where {R}
+) where {R<:Real}
     rs >= re && return nothing
     if (c0 & 7) <= 6
         tc = c0 >> 3
@@ -202,7 +202,7 @@ end
 
 @inline function _s_real_shiftcolumn_tiled!(
     D::Vector{R}, nt::Int, i0::Int, nr::Int, v::Vector{R}, s1r::R, s1i::R, s2r::R, s2i::R
-) where {R}
+) where {R<:Real}
     @inbounds if nr == 2
         h00 = _t8_get(D, nt, i0, i0)
         h01 = _t8_get(D, nt, i0, i0 + 1)
@@ -244,7 +244,7 @@ end
     return nothing
 end
 
-function _s_real_schur_qr_tiled!(H::Matrix{R}, Z::Union{Nothing,Matrix{R}}) where {R}
+function _s_real_schur_qr_tiled!(H::Matrix{R}, Z::Union{Nothing,Matrix{R}}) where {R<:Real}
     n = size(H, 1)
     want_z = Z !== nothing
     if want_z
@@ -395,9 +395,9 @@ function _s_real_schur_qr_tiled!(H::Matrix{R}, Z::Union{Nothing,Matrix{R}}) wher
             end
             v2 = v[2]
             t2 = t1 * v2
+            v3 = nr == 3 ? v[3] : zero(R)
+            t3 = t1 * v3
             if nr == 3
-                v3 = v[3]
-                t3 = t1 * v3
                 _t8_rows3!(D, nt, i, v2, v3, t1, t2, t3, i, n)
                 _t8_cols3!(D, nt, i, v2, v3, t1, t2, t3, 0, min(i + 4, istop))
             else

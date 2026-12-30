@@ -10,7 +10,7 @@
 # interpolation motivation, with a simple derivative-based safeguard).
 function _s_dc_secular_root(
     d::Vector{R}, z::Vector{R}, rho_recip::R, left::R, right::R, last::Bool, n::Int
-) where {R}
+) where {R<:Real}
     epsR = eps(R)
     width = right - left
     width <= zero(R) && return left, zero(R)
@@ -87,7 +87,7 @@ function _s_dc_merge!(
     n2::Int,
     threads::Integer,
     ws,
-) where {R}
+) where {R<:Real}
     n = n1 + n2
     rho = e[n1]
     # z = sqrt(1/2) * [last row of U0; (rho >= 0 ? +1 : -1) * first row of U1]
@@ -366,7 +366,7 @@ end
 
 function _s_tridiag_dc_rec(
     d::Vector{R}, e::Vector{R}, threads::Integer, ws; threshold::Int=64
-) where {R}
+) where {R<:Real}
     n = length(d)
     if n <= threshold
         U = Matrix{R}(undef, n, n)

@@ -11,7 +11,7 @@ function _s_dc_merge_values!(
     last1::Vector{R},
     n1::Int,
     n2::Int,
-) where {R}
+) where {R<:Real}
     n = n1 + n2
     rho = e[n1]
     z = Vector{R}(undef, n)
@@ -247,7 +247,9 @@ function _s_dc_merge_values!(
     return first_new, last_new
 end
 
-function _s_tridiag_dc_values_rec(d::Vector{R}, e::Vector{R}; threshold::Int=64) where {R}
+function _s_tridiag_dc_values_rec(
+    d::Vector{R}, e::Vector{R}; threshold::Int=64
+) where {R<:Real}
     n = length(d)
     if n <= threshold
         U = Matrix{R}(undef, n, n)

@@ -82,7 +82,7 @@ end
 issuccess(::EigenFactor) = true
 issuccess(::SVDFactor) = true
 
-@inline function _s_check_scalar(::Type{T}) where {T}
+@inline function _s_check_scalar(::Type{T}) where {T<:Number}
     R = _real_type(T)
     (isbitstype(T) && R <: AbstractFloat) || throw(
         ArgumentError(
@@ -101,7 +101,7 @@ end
 
 # Component-wise max of |re|/|im| over a contiguous vector (complex values
 # are scanned as interleaved real components).
-function _s_maxabs_parts(p::Ptr{R}, count::Int) where {R}
+function _s_maxabs_parts(p::Ptr{R}, count::Int) where {R<:Real}
     scale = zero(R)
     @inbounds @simd for i in 0:(count - 1)
         a = abs(unsafe_load(p, i + 1))
@@ -127,7 +127,7 @@ function _s_scaled_sumsq_parts(p::Ptr{R}, count::Int, scale::R) where {R<:Abstra
     return ss
 end
 
-@inline function _s_maxabs_vec(x::Ptr{T}, len::Int) where {T}
+@inline function _s_maxabs_vec(x::Ptr{T}, len::Int) where {T<:Number}
     R = _real_type(T)
     isc = T <: Complex
     rp = reinterpret(Ptr{R}, x)
@@ -144,7 +144,7 @@ end
 # Real-beta Householder reflector (LAPACK xLARFG form): H = I - tau*v*v^H
 # satisfies H^H*x = beta*e1 with beta real.  On entry x is the vector; on
 # exit x holds v (v[0] = 1, tail written) and (beta, tau) are returned.
-function _s_larfg!(x::Ptr{T}, len::Int) where {T}
+function _s_larfg!(x::Ptr{T}, len::Int) where {T<:Number}
     R = _real_type(T)
     R == T || T <: Complex || error("larfg: expected real or complex scalar")
     scale = _s_maxabs_vec(x, len)
@@ -218,7 +218,7 @@ function _s_apply_embedded_reflectors!(
     off::Int,
     threads::Integer,
     ws,
-) where {T}
+) where {T<:Number}
     m <= 0 && return nothing
     q = size(X, 2)
     nb = min(T <: Complex ? 32 : 64, m)
@@ -293,7 +293,7 @@ end
 # triangle so the upper storage is free for Householder vectors.
 function _s_hemv_lower!(
     y::Ptr{T}, A::Ptr{T}, ld::Int, base::Int, len::Int, v::Ptr{T}
-) where {T}
+) where {T<:Number}
     @inbounds for i in 0:(len - 1)
         _fs!(y, i, zero(T))
     end
@@ -444,7 +444,7 @@ end
 
 @inline function _s_rot_cols!(
     U::Matrix{R}, ld::Int, c1::Int, c2::Int, n::Int, c::R, s::R
-) where {R}
+) where {R<:Real}
     p1 = _fpadd(pointer(U), (c1 - 1) * ld)
     p2 = _fpadd(pointer(U), (c2 - 1) * ld)
     if iszero(s)
@@ -587,7 +587,7 @@ end
 
 function _s_hermitian_eigen(
     A::AbstractMatrix{T}; uplo=:U, threads::Integer=1, ws=nothing
-) where {T}
+) where {T<:Number}
     size(A, 1) == size(A, 2) ||
         throw(DimensionMismatch("eigen requires a square matrix, got $(size(A))"))
     n = size(A, 1)
@@ -667,7 +667,41 @@ function _s_hermitian_eigen(
     return d, vecs
 end
 
-function _s_copy_layout(M::Matrix{T}, A::AbstractMatrix) where {T}
+function _s_copy_into(::Type{L}, M::Matrix{T}) where {L,T<:Number}
+    out = L{T}(undef, size(M)...)
+    @inbounds for j in axes(M, 2), i in axes(M, 1)
+        out[i, j] = M[i, j]
+    end
+    return out
+end
+
+# U and Vt of an SVDFactor share one family (the family of A); branch once so
+# both copies get the same concrete layout type.
+function _s_svd_factor(
+    A::AbstractMatrix, U::Matrix{T}, S, Vt::Matrix{T}, full::Bool, m::Int, n::Int
+) where {T<:Number}
+    return if _is_zig_dense(A)
+        SVDFactor(
+            _s_copy_into(Zig.ColMajorMatrix, U),
+            S,
+            _s_copy_into(Zig.ColMajorMatrix, Vt),
+            full,
+            m,
+            n,
+        )
+    else
+        SVDFactor(
+            _s_copy_into(Julia.ColMajorMatrix, U),
+            S,
+            _s_copy_into(Julia.ColMajorMatrix, Vt),
+            full,
+            m,
+            n,
+        )
+    end
+end
+
+function _s_copy_layout(M::Matrix{T}, A::AbstractMatrix) where {T<:Number}
     n, m = size(M)
     out = _factor_alloc_like(A, T, n, m)
     @inbounds for j in 1:m, i in 1:n
@@ -718,7 +752,7 @@ function eigen(
     return _jl_eigen_general(A; threads=threads, ws=w)
 end
 
-function _s_swap_cols!(M::Matrix{R}, n::Int, c1::Int, c2::Int) where {R}
+function _s_swap_cols!(M::Matrix{R}, n::Int, c1::Int, c2::Int) where {R<:Real}
     c1 == c2 && return nothing
     p1 = _fpadd(pointer(M), (c1 - 1) * n)
     p2 = _fpadd(pointer(M), (c2 - 1) * n)
@@ -1001,7 +1035,9 @@ end
 # eigensolver, then recover U = B V / sigma.  This is the normal-equations
 # shortcut and is only used when the bidiagonal is well conditioned; the
 # caller falls back to the Golub-Kahan QR solver otherwise.
-function _s_bidiag_svd_fast(d::Vector{R}, e::Vector{R}, threads::Integer, ws, A) where {R}
+function _s_bidiag_svd_fast(
+    d::Vector{R}, e::Vector{R}, threads::Integer, ws, A
+) where {R<:Real}
     n = length(d)
     Rw = R === Float32 ? Float64 : R
     dw = Vector{Rw}(undef, n)
@@ -1046,7 +1082,9 @@ function _s_bidiag_svd_fast(d::Vector{R}, e::Vector{R}, threads::Integer, ws, A)
     return Ub, Vb
 end
 
-function _s_svd_tall(A::Matrix{T}, full::Bool; threads::Integer=1, ws=nothing) where {T}
+function _s_svd_tall(
+    A::Matrix{T}, full::Bool; threads::Integer=1, ws=nothing
+) where {T<:Number}
     m, n = size(A)
     R = _real_type(T)
     d = zeros(R, n)
@@ -1094,7 +1132,7 @@ end
 
 function _s_svd(
     A::AbstractMatrix{T}; full::Bool=false, threads::Integer=1, ws=nothing
-) where {T}
+) where {T<:Number}
     m, n = size(A)
     At, scale, iswide = _s_copy_scaled_svd(A)
     U, S, V = _s_svd_tall(At, full; threads=threads, ws=ws)
@@ -1105,26 +1143,21 @@ function _s_svd(
     end
     if !iswide
         # U is m x q, V is n x n; Vt = V^H
-        q = size(U, 2)
-        Ut = _s_copy_layout(U, A)
         Vt = Matrix{T}(undef, n, n)
         @inbounds for j in 1:n, i in 1:n
             Vt[i, j] = conj(V[j, i])
         end
-        VtL = _s_copy_layout(Vt, A)
-        return SVDFactor(Ut, S, VtL, full, m, n)
+        return _s_svd_factor(A, U, S, Vt, full, m, n)
     else
         # At = U At_S V^H => A = V * S * U^H
         # U_A = V (m x m), Vt_A = U^H (size(U,2) x size(U,1))
-        Ut = _s_copy_layout(V, A)
         nr = size(U, 2)
         nc = size(U, 1)
         Vt = Matrix{T}(undef, nr, nc)
         @inbounds for j in 1:nc, i in 1:nr
             Vt[i, j] = conj(U[j, i])
         end
-        VtL = _s_copy_layout(Vt, A)
-        return SVDFactor(Ut, S, VtL, full, m, n)
+        return _s_svd_factor(A, V, S, Vt, full, m, n)
     end
 end
 
@@ -1150,7 +1183,7 @@ function svd(
     return _s_svd(A; full=full, threads=threads, ws=w)
 end
 
-function _s_copy_scaled_svd(A::AbstractMatrix{T}) where {T}
+function _s_copy_scaled_svd(A::AbstractMatrix{T}) where {T<:Number}
     m, n = size(A)
     iswide = m < n
     R = _real_type(T)
@@ -1184,7 +1217,7 @@ function _s_copy_scaled_svd(A::AbstractMatrix{T}) where {T}
     return At, scale, iswide
 end
 
-function _s_svdvals(A::AbstractMatrix{T}; threads::Integer=1, ws=nothing) where {T}
+function _s_svdvals(A::AbstractMatrix{T}; threads::Integer=1, ws=nothing) where {T<:Number}
     At, scale, _ = _s_copy_scaled_svd(A)
     m2, n2 = size(At)
     R = _real_type(T)
@@ -1876,7 +1909,7 @@ function _s_schur_qr!(H::Matrix{C}, Z::Union{Nothing,Matrix{C}}) where {C}
                 # conceptual right rotation of H columns k,k+1, rows 1..r1
                 r1 = min(k + 2, m)
                 _s_left_rot!(HT, n, k, k + 1, 1, r1, c, conj(s))
-                if want_z
+                if Z !== nothing
                     _s_right_rotH!(Z, n, k, k + 1, 1, n, c, s)
                 end
             end
@@ -1908,9 +1941,10 @@ function _s_to_complex_scaled(A::AbstractMatrix, ::Type{C}, n::Int) where {C<:Co
     return H, scale
 end
 
-function _s_general_eigen(A::AbstractMatrix; threads::Integer=1, ws=nothing)
+function _s_general_eigen(
+    A::AbstractMatrix{T}; threads::Integer=1, ws=nothing
+) where {T<:Number}
     n = size(A, 1)
-    T = eltype(A)
     R = _real_type(T)
     T <: Real && return _s_general_eigen_real(A; threads=threads, ws=ws)
     C = T <: Complex ? T : Complex{R}
@@ -2029,7 +2063,7 @@ end
 
 function _s_hermitian_eigvals(
     A::AbstractMatrix{T}; uplo=:U, threads::Integer=1, ws=nothing
-) where {T}
+) where {T<:Number}
     size(A, 1) == size(A, 2) ||
         throw(DimensionMismatch("eigvals requires a square matrix, got $(size(A))"))
     n = size(A, 1)
@@ -2083,7 +2117,7 @@ function _s_hermitian_eigvals(
     return d
 end
 
-function _s_inv_dense(V::Matrix{T}) where {T}
+function _s_inv_dense(V::Matrix{T}) where {T<:Number}
     n = size(V, 1)
     A = copy(V)
     invA = zeros(T, n, n)
@@ -2220,7 +2254,7 @@ end
 # Zig-family dispatch through the C ABI
 # ---------------------------------------------------------------------------
 
-function _zig_spectral_input(P::AbstractMatrix, ::Type{T}) where {T}
+function _zig_spectral_input(P::AbstractMatrix, ::Type{T}) where {T<:Number}
     P isa Zig.LayoutMatrix{T} && return P
     S = Zig.ColMajorMatrix{T}(undef, size(P)...)
     _copy_matrix!(S, P)
@@ -2228,8 +2262,8 @@ function _zig_spectral_input(P::AbstractMatrix, ::Type{T}) where {T}
 end
 
 function _zig_eigen_sym_values(
-    A; uplo=:U, threads::Integer=1, ws=nothing, want_vectors::Bool=true
-)
+    A, ::Val{want_vectors}; uplo=:U, threads::Integer=1, ws=nothing
+) where {want_vectors}
     size(A, 1) == size(A, 2) ||
         throw(DimensionMismatch("eigen requires a square matrix, got $(size(A))"))
     T = eltype(A)
@@ -2246,7 +2280,7 @@ function _zig_eigen_sym_values(
     info = Ref{Csize_t}(0)
     st = GC.@preserve w Pin values vecs info begin
         da = Ref(_zig_desc(Pin))
-        dv = want_vectors ? Ref(_zig_desc(vecs)) : Ptr{Zig._Mat}(0)
+        dv = vecs === nothing ? Ptr{Zig._Mat}(0) : Ref(_zig_desc(vecs))
         @ccall gc_safe = true $fp(
             w.ptr::Ptr{Cvoid},
             da::Ptr{Zig._Mat},
@@ -2263,22 +2297,18 @@ function _zig_eigen_sym_values(
 end
 
 function _zig_eigen_sym(A; uplo=:U, threads::Integer=1, ws=nothing)
-    values, vecs = _zig_eigen_sym_values(
-        A; uplo=uplo, threads=threads, ws=ws, want_vectors=true
-    )
+    values, vecs = _zig_eigen_sym_values(A, Val(true); uplo=uplo, threads=threads, ws=ws)
     return EigenFactor(values, vecs, true, size(A, 1))
 end
 
 function _zig_eigvals_sym(A; uplo=:U, threads::Integer=1, ws=nothing)
-    values, _ = _zig_eigen_sym_values(
-        A; uplo=uplo, threads=threads, ws=ws, want_vectors=false
-    )
+    values, _ = _zig_eigen_sym_values(A, Val(false); uplo=uplo, threads=threads, ws=ws)
     return values
 end
 
 function _zig_eigen_general_values(
-    A; threads::Integer=1, ws=nothing, want_vectors::Bool=true
-)
+    A, ::Val{want_vectors}; threads::Integer=1, ws=nothing
+) where {want_vectors}
     size(A, 1) == size(A, 2) ||
         throw(DimensionMismatch("eigen requires a square matrix, got $(size(A))"))
     n = size(A, 1)
@@ -2307,7 +2337,7 @@ function _zig_eigen_general_values(
     info = Ref{Csize_t}(0)
     st = GC.@preserve w Pin values vecs info begin
         da = Ref(_zig_desc(Pin))
-        dv = want_vectors ? Ref(_zig_desc(vecs)) : Ptr{Zig._Mat}(0)
+        dv = vecs === nothing ? Ptr{Zig._Mat}(0) : Ref(_zig_desc(vecs))
         @ccall gc_safe = true $fp(
             w.ptr::Ptr{Cvoid},
             da::Ptr{Zig._Mat},
@@ -2322,18 +2352,18 @@ function _zig_eigen_general_values(
 end
 
 function _zig_eigen_general(A; threads::Integer=1, ws=nothing)
-    values, vecs = _zig_eigen_general_values(A; threads=threads, ws=ws, want_vectors=true)
+    values, vecs = _zig_eigen_general_values(A, Val(true); threads=threads, ws=ws)
     return EigenFactor(values, vecs, false, size(A, 1))
 end
 
 function _zig_eigvals_general(A; threads::Integer=1, ws=nothing)
-    values, _ = _zig_eigen_general_values(A; threads=threads, ws=ws, want_vectors=false)
+    values, _ = _zig_eigen_general_values(A, Val(false); threads=threads, ws=ws)
     return values
 end
 
 function _zig_svd_impl(
-    A; full::Bool=false, threads::Integer=1, ws=nothing, want_vectors::Bool=true
-)
+    A, ::Val{want_vectors}; full::Bool=false, threads::Integer=1, ws=nothing
+) where {want_vectors}
     T = eltype(A)
     R = _real_type(T)
     m, n = size(A)
@@ -2354,8 +2384,8 @@ function _zig_svd_impl(
     info = Ref{Csize_t}(0)
     st = GC.@preserve w Pin S U Vt info begin
         da = Ref(_zig_desc(Pin))
-        du = want_vectors ? Ref(_zig_desc(U)) : Ptr{Zig._Mat}(0)
-        dvt = want_vectors ? Ref(_zig_desc(Vt)) : Ptr{Zig._Mat}(0)
+        du = U === nothing ? Ptr{Zig._Mat}(0) : Ref(_zig_desc(U))
+        dvt = Vt === nothing ? Ptr{Zig._Mat}(0) : Ref(_zig_desc(Vt))
         @ccall gc_safe = true $fp(
             w.ptr::Ptr{Cvoid},
             da::Ptr{Zig._Mat},
@@ -2372,11 +2402,11 @@ function _zig_svd_impl(
 end
 
 function _zig_svd(A; full::Bool=false, threads::Integer=1, ws=nothing)
-    U, S, Vt = _zig_svd_impl(A; full=full, threads=threads, ws=ws, want_vectors=true)
+    U, S, Vt = _zig_svd_impl(A, Val(true); full=full, threads=threads, ws=ws)
     return SVDFactor(U, S, Vt, full, size(A, 1), size(A, 2))
 end
 
 function _zig_svdvals(A; threads::Integer=1, ws=nothing)
-    _, S, _ = _zig_svd_impl(A; full=false, threads=threads, ws=ws, want_vectors=false)
+    _, S, _ = _zig_svd_impl(A, Val(false); full=false, threads=threads, ws=ws)
     return S
 end
