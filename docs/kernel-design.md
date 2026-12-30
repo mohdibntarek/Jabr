@@ -132,11 +132,12 @@ and kernels through the C ABI. Cholesky, LU, QR and unpivoted LDLᵀ are blocked
 or recursive: diagonal/panel work uses pointer-level SIMD/scalar kernels and
 trailing updates call TRMM/TRSM, SYRK/HERK or GEMM. Bunch–Kaufman LDLᵀ uses a
 blocked partial-factorization panel with 1×1/2×2 pivots and a triangular
-`gemmt`/`gemmtStrided` trailing update, followed by dense extraction of the
-explicit `L`, `D` and permutation. Column-pivoted QR uses a blocked panel that
-maintains compact reflector coefficients `F`, downdated column norms with
-exact recomputation for difficult columns, row updates, and a compact trailing
-GEMM update. Factor panels use architecture-specific SIMD lane widths for real
+`gemmt`/`gemmtStrided` trailing update, followed by extraction of the explicit
+`L`, compact block-diagonal `D` (`Ddiag`/`Dsub`, with the `D` accessor
+materializing a dense layout matrix) and permutation. Column-pivoted QR uses a
+blocked panel that maintains compact reflector coefficients `F`, downdated
+column norms with exact recomputation for difficult columns, batched row and
+column updates, and a compact trailing GEMM update. Factor panels use architecture-specific SIMD lane widths for real
 and complex axpy/scale/dot kernels (AVX-512/AVX2/NEON), with generic scalar
 fallbacks.
 

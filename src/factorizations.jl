@@ -106,7 +106,7 @@ function _copy_lower_sym!(F::AbstractMatrix{T}, P::AbstractMatrix, upper::Bool, 
     if F isa AbstractLayoutMatrix && isbitstype(T)
         _f_zero_matrix!(F)
         if P isa AbstractMatrix{T}
-            _f_copy_sym_lower!(F, P, upper, herm)
+            _f_copy_sym_lower!(F, P, upper, herm, Val(false))
             return F
         end
     end
@@ -209,29 +209,36 @@ Base.propertynames(::CholeskyFactor, private::Bool=false) =
 
 struct LDLTFactor{T,M<:AbstractLayoutMatrix{T}} <: AbstractDenseFactorization{T}
     Lmat::M
-    Dmat::M
+    Ddiag::Vector{T}
+    Dsub::Vector{T}
     p::Vector{Int}
     block2::Vector{Bool}
     info::Int
     uplo::Symbol
     herm::Bool
 end
-LDLTFactor(L::M, D::M, p::Vector{Int}, block2::Vector{Bool}, info::Int, uplo::Symbol) where {T,M<:AbstractLayoutMatrix{T}} =
-    LDLTFactor{T,M}(L, D, p, block2, info, uplo, true)
+LDLTFactor(L::M, Ddiag::Vector{T}, Dsub::Vector{T}, p::Vector{Int},
+           block2::Vector{Bool}, info::Int, uplo::Symbol) where {T,M<:AbstractLayoutMatrix{T}} =
+    LDLTFactor{T,M}(L, Ddiag, Dsub, p, block2, info, uplo, true)
 Base.size(F::LDLTFactor) = size(F.Lmat)
 Base.size(F::LDLTFactor, d::Integer) = size(F.Lmat, d)
 Base.eltype(::LDLTFactor{T}) where {T} = T
 Base.eltype(::Type{<:LDLTFactor{T}}) where {T} = T
+function _ldlt_dense_D(F::LDLTFactor{T}) where {T}
+    n = size(F, 1)
+    D = _family_alloc(F.Lmat, T, ColMajor, n, n)
+    _f_ldlt_fill_dense_D!(D, F.Ddiag, F.Dsub, F.block2, F.herm)
+    return D
+end
 Base.getproperty(F::LDLTFactor, s::Symbol) =
     s === :L ? unitlower(getfield(F, :Lmat)) :
-    s === :D ? getfield(F, :Dmat) :
+    s === :D || s === :Dmat ? _ldlt_dense_D(F) :
     s === :Lmat ? getfield(F, :Lmat) :
-    s === :Dmat ? getfield(F, :Dmat) :
     s === :p ? getfield(F, :p) :
     s === :block2 ? getfield(F, :block2) :
     getfield(F, s)
 Base.propertynames(::LDLTFactor, private::Bool=false) =
-    private ? (:Lmat, :Dmat, :p, :block2, :info, :uplo, :herm) :
+    private ? (:Lmat, :Ddiag, :Dsub, :Dmat, :p, :block2, :info, :uplo, :herm) :
               (:L, :D, :p, :block2, :uplo, :info, :herm)
 
 struct LUFactor{T,M<:AbstractLayoutMatrix{T}} <: AbstractDenseFactorization{T}
@@ -462,7 +469,7 @@ end
 function Base.Matrix(F::LDLTFactor{T}) where {T}
     n = size(F, 1)
     L = F.Lmat
-    D = F.Dmat
+    D = _ldlt_dense_D(F)
     herm = F.herm
     LD = Matrix{T}(undef, n, n)
     @inbounds for j in 1:n, i in 1:n
@@ -613,9 +620,9 @@ function _ldlt_solve_matrix(F::LDLTFactor, Bmat::Matrix{T}, threads, ws) where {
         k = 1
         while k <= n
             if F.block2[k]
-                a = F.Dmat[k, k]
-                c = F.Dmat[k + 1, k + 1]
-                b = F.Dmat[k + 1, k]
+                a = F.Ddiag[k]
+                c = F.Ddiag[k + 1]
+                b = F.Dsub[k]
                 bbar = _adj_scalar(b, herm)
                 det = a * c - b * bbar
                 iszero(det) && throw(SingularException(k))
@@ -624,7 +631,7 @@ function _ldlt_solve_matrix(F::LDLTFactor, Bmat::Matrix{T}, threads, ws) where {
                 X[k + 1, j] = (a * y2 - b * y1) / det
                 k += 2
             else
-                d = F.Dmat[k, k]
+                d = F.Ddiag[k]
                 iszero(d) && throw(SingularException(k))
                 X[k, j] = X[k, j] / d
                 k += 1
@@ -839,11 +846,11 @@ function _factor_det(F::LDLTFactor)
     k = 1
     @inbounds while k <= n
         if F.block2[k]
-            a = F.Dmat[k, k]; c = F.Dmat[k + 1, k + 1]; b = F.Dmat[k + 1, k]
+            a = F.Ddiag[k]; c = F.Ddiag[k + 1]; b = F.Dsub[k]
             d *= a * c - b * _adj_scalar(b, F.herm)
             k += 2
         else
-            d *= F.Dmat[k, k]
+            d *= F.Ddiag[k]
             k += 1
         end
     end
@@ -1024,15 +1031,13 @@ function _jl_cholesky!(F::AbstractMatrix{T}, check::Bool, threads::Integer, ws=n
     return _jl_cholesky_generic!(F, check, threads, ws)
 end
 
-function _jl_ldlt_unpivoted!(F::AbstractMatrix{T}, D::AbstractMatrix{T},
+function _jl_ldlt_unpivoted!(F::AbstractMatrix{T}, Ddiag::Vector{T},
                              check::Bool, threads::Integer, ws=nothing,
                              herm::Bool=true) where {T}
     n = size(F, 1)
     info = 0
     n == 0 && return info
-    @inbounds for j in 1:n, i in 1:n
-        D[i, j] = zero(T)
-    end
+    fill!(Ddiag, zero(T))
     nb = n <= 32 ? n : 32
     j = 1
     while j <= n
@@ -1042,7 +1047,7 @@ function _jl_ldlt_unpivoted!(F::AbstractMatrix{T}, D::AbstractMatrix{T},
         @inbounds for k in j:j2
             d = F[k, k]
             for q in j:(k - 1)
-                d -= F[k, q] * D[q, q] * _adj_scalar(F[k, q], herm)
+                d -= F[k, q] * Ddiag[q] * _adj_scalar(F[k, q], herm)
             end
             herm && (d = convert(T, real(d)))
             if iszero(d)
@@ -1051,12 +1056,12 @@ function _jl_ldlt_unpivoted!(F::AbstractMatrix{T}, D::AbstractMatrix{T},
                     throw(SingularException(k))
                 end
             end
-            D[k, k] = d
+            Ddiag[k] = d
             if k < j2
                 for i in (k + 1):j2
                     s = F[i, k]
                     for q in j:(k - 1)
-                        s -= F[i, q] * D[q, q] * _adj_scalar(F[k, q], herm)
+                        s -= F[i, q] * Ddiag[q] * _adj_scalar(F[k, q], herm)
                     end
                     F[i, k] = iszero(d) ? zero(T) : s / d
                 end
@@ -1067,7 +1072,7 @@ function _jl_ldlt_unpivoted!(F::AbstractMatrix{T}, D::AbstractMatrix{T},
             L11 = view(F, j:j2, j:j2)
             trsm!(L11, A21; side=:R, uplo=:L, transa=herm ? :C : :T, diag=:U, threads=threads, ws=ws)
             @inbounds for k in j:j2
-                dk = D[k, k]
+                dk = Ddiag[k]
                 invd = iszero(dk) ? zero(T) : inv(dk)
                 for i in (j2 + 1):n
                     A21[i - j2, k - j + 1] *= invd
@@ -1077,7 +1082,7 @@ function _jl_ldlt_unpivoted!(F::AbstractMatrix{T}, D::AbstractMatrix{T},
             n2 = n - j2
             W = _factor_alloc_like(F, T, n2, jb)
             @inbounds for c in 1:jb
-                dk = D[j + c - 1, j + c - 1]
+                dk = Ddiag[j + c - 1]
                 for r in 1:n2
                     W[r, c] = A21[r, c] * dk
                 end
@@ -1606,10 +1611,18 @@ function _jl_qr_blocked_fast!(F::AbstractMatrix{T}, tau::Vector{T}, p::Vector{In
     m, n = size(F)
     k = min(m, n)
     p .= 1:n
+    k == 0 && return 0
     base = pointer(F)
     ld = F isa AbstractLayoutMatrix ? F.ld : stride(F, 2)
-    nb = _f_nb_qr(T, m, n)
-    GC.@preserve F base begin
+    nb = max(1, min(_f_nb_qr(T, m, n), k))
+    Vmax = _factor_alloc_like(F, T, m, nb)
+    Tmax = _factor_alloc_like(F, T, nb, nb)
+    Wmax = _factor_alloc_like(F, T, nb, n)
+    Zmax = _factor_alloc_like(F, T, nb, n)
+    d = Vector{T}(undef, max(nb - 1, 0))
+    pV = pointer(Vmax); ldV = Vmax isa AbstractLayoutMatrix ? Vmax.ld : stride(Vmax, 2)
+    pT = pointer(Tmax); ldT = Tmax isa AbstractLayoutMatrix ? Tmax.ld : stride(Tmax, 2)
+    GC.@preserve F base Vmax Tmax Wmax Zmax d begin
         j = 1
         while j <= k
             j2 = min(j + nb - 1, k)
@@ -1617,46 +1630,46 @@ function _jl_qr_blocked_fast!(F::AbstractMatrix{T}, tau::Vector{T}, p::Vector{In
             _f_qr_panel!(base, ld, j, j, m - j + 1, ib, tau)
             if j2 < n
                 pheight = m - j + 1
-                V = _factor_alloc_like(F, T, pheight, ib)
                 @inbounds for c in 1:ib
                     colptr = _fpadd(base, (j + c - 2) * ld + (j - 1))
-                    for r in 1:pheight
-                        V[r, c] = zero(T)
+                    vcol = _fpadd(pV, (c - 1) * ldV)
+                    for r in 1:(c - 1)
+                        _fs!(vcol, r - 1, zero(T))
                     end
-                    V[c, c] = one(T)
+                    _fs!(vcol, c - 1, one(T))
                     for r in (c + 1):pheight
-                        V[r, c] = unsafe_load(colptr, r)
+                        _fs!(vcol, r - 1, unsafe_load(colptr, r))
                     end
                 end
-                Tmat = _factor_alloc_like(F, T, ib, ib)
-                @inbounds for c in 1:ib, r in 1:ib
-                    Tmat[r, c] = zero(T)
+                @inbounds for c in 1:ib
+                    tcol = _fpadd(pT, (c - 1) * ldT)
+                    for r in 1:ib
+                        _fs!(tcol, r - 1, zero(T))
+                    end
                 end
-                d = Vector{T}(undef, max(ib - 1, 0))
                 @inbounds for i in 1:ib
                     ti = tau[j + i - 1]
-                    Tmat[i, i] = ti
+                    _fs!(pT, (i - 1) + (i - 1) * ldT, ti)
                     if i > 1
                         for q in 1:(i - 1)
-                            acc = zero(T)
-                            for r in q:pheight
-                                acc += conj(V[r, q]) * V[r, i]
-                            end
-                            d[q] = acc
+                            d[q] = _f_vdot_conj(_fpadd(pV, (q - 1) * ldV),
+                                                _fpadd(pV, (i - 1) * ldV), pheight)
                         end
                         for r in 1:(i - 1)
                             acc = zero(T)
                             for q in r:(i - 1)
-                                acc += Tmat[r, q] * d[q]
+                                acc += _fg(_fpadd(pT, (r - 1) + (q - 1) * ldT), 0) * d[q]
                             end
-                            Tmat[r, i] = -ti * acc
+                            _fs!(pT, (r - 1) + (i - 1) * ldT, -ti * acc)
                         end
                     end
                 end
+                V = view(Vmax, 1:pheight, 1:ib)
+                Tmat = view(Tmax, 1:ib, 1:ib)
                 C = view(F, j:m, (j2 + 1):n)
                 ncol = n - j2
-                W = _factor_alloc_like(F, T, ib, ncol)
-                Z = _factor_alloc_like(F, T, ib, ncol)
+                W = view(Wmax, 1:ib, 1:ncol)
+                Z = view(Zmax, 1:ib, 1:ncol)
                 gemm!(W, adjoint(V), C, one(T), zero(T); threads=threads, ws=ws)
                 gemm!(Z, adjoint(Tmat), W, one(T), zero(T); threads=threads, ws=ws)
                 gemm!(C, V, Z, -one(T), one(T); threads=threads, ws=ws)
@@ -1864,6 +1877,26 @@ function cholesky!(A::AbstractMatrix; uplo=:U, check::Bool=true,
     return CholeskyFactor(data, F.info)
 end
 
+function _ldlt_compact_from_dense!(Ddiag::Vector{T}, Dsub::Vector{T},
+                                   D::AbstractMatrix{T}, block2::Vector{Bool}) where {T}
+    n = length(Ddiag)
+    i = 1
+    @inbounds while i <= n
+        if i < n && block2[i]
+            Ddiag[i] = D[i, i]
+            Ddiag[i + 1] = D[i + 1, i + 1]
+            Dsub[i] = D[i + 1, i]
+            Dsub[i + 1] = zero(T)
+            i += 2
+        else
+            Ddiag[i] = D[i, i]
+            Dsub[i] = zero(T)
+            i += 1
+        end
+    end
+    return nothing
+end
+
 """
     Jabr.ldlt(A; uplo=:U, pivot=true, check=true, threads=..., ws=nothing) -> LDLTFactor
 
@@ -1880,17 +1913,27 @@ function ldlt(A::AbstractMatrix; uplo=:U, pivot::Bool=true, check::Bool=true,
     n = size(A, 1)
     P, upper, herm = _sym_source(A, uplo)
     L = _dense_factor_alloc_like(A, T, n, n)
-    D = _dense_factor_alloc_like(A, T, n, n)
+    Ddiag = Vector{T}(undef, n)
+    Dsub = Vector{T}(undef, n)
     p = collect(1:n)
     block2 = Vector{Bool}(falses(n))
     if _is_zig_dense(A)
+        D = _dense_factor_alloc_like(A, T, n, n)
         w = _dense_factor_workspace(A, T, ws, threads)
         info = _zig_ldlt_factor!(L, D, P, p, block2, upper, herm, pivot, check, w, threads)
-        return LDLTFactor(L, D, p, block2, info, :L, herm)
+        _ldlt_compact_from_dense!(Ddiag, Dsub, D, block2)
+        return LDLTFactor(L, Ddiag, Dsub, p, block2, info, :L, herm)
     else
         w = _dense_factor_workspace(A, T, ws, threads)
         if pivot
-            info = _jl_ldlt_bk!(L, D, p, block2, P, upper, herm, check, threads, w)
+            if T <: _FastFactorFloat
+                info = _f_ldlt_bk_blocked_compact!(L, Ddiag, Dsub, p, block2,
+                                                   P, upper, herm, check, threads, w)
+            else
+                D = _dense_factor_alloc_like(A, T, n, n)
+                info = _jl_ldlt_bk!(L, D, p, block2, P, upper, herm, check, threads, w)
+                _ldlt_compact_from_dense!(Ddiag, Dsub, D, block2)
+            end
         else
             # Fill strict lower L storage from the selected triangle.
             @inbounds for j in 1:n
@@ -1901,23 +1944,19 @@ function ldlt(A::AbstractMatrix; uplo=:U, pivot::Bool=true, check::Bool=true,
                     L[i, j] = _sym_read(P, i, j, upper, herm)
                 end
             end
-            info = _jl_ldlt_unpivoted!(L, D, check, threads, w, herm)
+            info = _jl_ldlt_unpivoted!(L, Ddiag, check, threads, w, herm)
             @inbounds for i in 1:n
                 L[i, i] = one(T)
+                Dsub[i] = zero(T)
+                if herm
+                    Ddiag[i] = convert(T, real(Ddiag[i]))
+                end
                 for j in (i + 1):n
                     L[i, j] = zero(T)
                 end
             end
-            # Ensure D diagonal real for Hermitian input and upper zero.
-            @inbounds for j in 1:n, i in 1:n
-                if i != j
-                    D[i, j] = zero(T)
-                elseif herm
-                    D[i, i] = convert(T, real(D[i, i]))
-                end
-            end
         end
-        return LDLTFactor(L, D, p, block2, info, :L, herm)
+        return LDLTFactor(L, Ddiag, Dsub, p, block2, info, :L, herm)
     end
 end
 
