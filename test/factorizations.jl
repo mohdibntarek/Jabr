@@ -640,4 +640,14 @@ Base.:(==)(a::MyR, b::MyR) = a.v == b.v
 Base.zero(::Type{MyR}) = MyR(0.0)
 Base.one(::Type{MyR}) = MyR(1.0)
 Base.convert(::Type{MyR}, x::Real) = MyR(Float64(x))
-Base.convert(::Type{MyR}, x::MyR) = 
+Base.convert(::Type{MyR}, x::MyR) = x
+MyR(x::MyR) = x
+Base.promote_rule(::Type{MyR}, ::Type{<:Real}) = MyR
+
+@testset "QR on a custom Real without isinf" begin
+    A = MyR.([4.0 1 2; 1 3 0; 2 0 5])
+    @test abs(Matrix(Jabr.qr(Julia.ColMajorMatrix(A)).R)[1, 1].v) ≈ sqrt(21)
+    @test abs(Matrix(Jabr.qr(Julia.ColMajorMatrix(A); pivot=true).R)[1, 1].v) ≈ sqrt(29)
+end
+
+end # module
