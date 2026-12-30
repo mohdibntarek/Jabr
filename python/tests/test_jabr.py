@@ -221,9 +221,13 @@ def test_dtype_promotion_and_noncontiguous_vectors():
 
 
 def test_floating_errors_and_missing_types():
-    with pytest.raises(TypeError):
-        jabr.matmul(np.array([1.0], dtype=np.longdouble), np.array([1.0], dtype=np.longdouble))
-    if not jabr.has_type("c128"):
+    if np.dtype(np.longdouble).itemsize > 8:
+        with pytest.raises(TypeError):
+            jabr.matmul(
+                np.array([1.0], dtype=np.longdouble),
+                np.array([1.0], dtype=np.longdouble),
+            )
+    if not jabr.has_type(np.complex128):
         with pytest.raises((RuntimeError, ValueError)):
             jabr.matmul(np.eye(2, dtype=np.complex128), np.eye(2, dtype=np.complex128))
     with pytest.raises(jabr.InvalidArgument):
@@ -722,11 +726,14 @@ def test_workspace_lifecycle_and_threads():
 
 
 # ---------------------------------------------------------------------------
-# Complex scalar types (when libjabr was built with c64/c128)
+# Complex scalar types (when libjabr was built with c32/c64)
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.skipif(not has_complex64(), reason="libjabr was built without c64/c128")
+@pytest.mark.skipif(
+    not (jabr.has_type(np.complex64) and jabr.has_type(np.complex128)),
+    reason="libjabr was built without c32/c64",
+)
 def test_complex_operations_and_factorizations():
     z = np.array([[1 + 2j, 3 - 1j], [2j, 4 + 1j]], dtype=np.complex128)
     assert np.allclose(jabr.matmul(z, z), z @ z)

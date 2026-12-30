@@ -119,5 +119,6 @@ jabr.axpy(2.0, x, y)                     # in-place BLAS level 1
 assert np.allclose(y, 2.0 * x)
 ```
 
-Examples with complex arrays assume `libjabr` was built with `c64`/`c128`
-(`JABR_TYPES=all` or `jabr-build --types all --force`).
+Examples with complex arrays assume `libjabr` was built with the complex
+types (`JABR_TYPES=all`, `JABR_TYPES=f32,f64,c32,c64`, or
+`jabr-build --types all --force`).

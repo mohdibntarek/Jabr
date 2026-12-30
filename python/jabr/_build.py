@@ -153,7 +153,7 @@ def build_library(types=None, zig=None, force=True, verbose=True):
     Parameters
     ----------
     types:
-        Scalar type tags (``"all"`` or e.g. ``"f32,f64,c64,c128"``).  Defaults
+        Scalar type tags (``"all"`` or e.g. ``"f32,f64,c32,c64"``).  Defaults
         to ``JABR_TYPES`` or ``f32,f64``.
     zig:
         Zig executable path/name.  Defaults to ``JABR_ZIG`` or ``zig``.

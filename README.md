@@ -468,7 +468,7 @@ Run after installing the package (`python -m pip install .`) with
 ```python
 # Jabr Python usage example. From the repository root:
 #   python python/examples/usage.py       (after `pip install .`)
-# The Zig-backed complex sections run when libjabr was built with c128
+# The Zig-backed complex sections run when libjabr was built with c64
 # (`zig build lib -Dtypes=all`); the default build supports f32/f64.
 import numpy as np
 
@@ -551,7 +551,7 @@ assert np.allclose(jabr.trsm(T, T @ X, uplo="L"), X, atol=1e-12)
 # ---------------------------------------------------------------------------
 # Optional complex support (compiled into libjabr with -Dtypes=all).
 # ---------------------------------------------------------------------------
-if jabr.has_type("c128"):
+if jabr.has_type(np.complex128):
     H = np.array([[2.0, 1.0 + 1.0j], [1.0 - 1.0j, 3.0]], dtype=np.complex128)
     FH = jabr.CholeskyFactor(H)
     assert np.allclose(FH.reconstruct(), H)

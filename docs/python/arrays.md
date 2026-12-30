@@ -41,13 +41,13 @@ NumPy dtypes:
 | `float16` | `f16` | only if built with `f16` |
 | `float32` | `f32` | included in the default build |
 | `float64` | `f64` | included in the default build |
-| `complex64` | `c64` | build with e.g. `JABR_TYPES=all` or `f32,f64,c64,c128` |
-| `complex128` | `c128` | build with e.g. `JABR_TYPES=all` or `f32,f64,c64,c128` |
+| `complex64` | `c32` | build with e.g. `JABR_TYPES=all` or `f32,f64,c32,c64` |
+| `complex128` | `c64` | build with e.g. `JABR_TYPES=all` or `f32,f64,c32,c64` |
 
 The default build matches the Julia package's default (`f32,f64`). Use
 `JABR_TYPES` when installing or `jabr-build --types all --force` in a source
 checkout to enable every type. `jabr.has_type(np.complex128)` (or a tag such
-as `"c128"`) checks a build, `jabr.available_tags()` lists tags, and
+as `"c64"`) checks a build, `jabr.available_tags()` lists tags, and
 `jabr.available_dtypes()` lists NumPy dtypes. Missing kernels raise a clear
 error when an operation needs them. Arrays with integer/bool dtypes are
 promoted to `float64`; mixed dtypes follow NumPy promotion. `float128` /

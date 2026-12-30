@@ -297,7 +297,7 @@ jobs:
         with:
           python-version: '3.12'
       - name: Build libjabr (f32/f64 + complex types used by Python tests)
-        run: cd native && zig build lib -Dtypes=f32,f64,c64,c128
+        run: cd native && zig build lib -Dtypes=f32,f64,c32,c64
       - name: Install Python package and test dependencies
         run: |
           python -m pip install --upgrade pip

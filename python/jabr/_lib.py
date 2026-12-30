@@ -310,16 +310,16 @@ _TYPE_INFO = {
     "f64": TypeInfo(
         "f64", np.float64, np.float64, ctypes.c_double, ctypes.c_double
     ),
-    "c64": TypeInfo(
-        "c64",
+    "c32": TypeInfo(
+        "c32",
         np.complex64,
         np.float32,
         CComplexF32,
         ctypes.c_float,
         is_complex=True,
     ),
-    "c128": TypeInfo(
-        "c128",
+    "c64": TypeInfo(
+        "c64",
         np.complex128,
         np.float64,
         CComplexF64,
@@ -523,7 +523,7 @@ class Library:
         self._has_type_cache = {}
 
     def has_type(self, tag):
-        """Whether the given C ABI scalar tag (``f64``, ``c128``, ...)."""
+        """Whether the given C ABI scalar tag (``f64``, ``c64``, ...)."""
         if tag in self._has_type_cache:
             return self._has_type_cache[tag]
         result = bool(self.cdll.jabr_has_type(tag.encode("ascii")))
@@ -607,7 +607,7 @@ def has_type(dtype_or_tag):
     if isinstance(dtype_or_tag, str):
         if dtype_or_tag in _TYPE_INFO:
             return lib.has_type(dtype_or_tag)
-        if dtype_or_tag in ("f80", "f128", "c16", "c32", "c80"):
+        if dtype_or_tag in ("f80", "f128", "c16", "c80", "c128"):
             # C ABI tags with no Python/NumPy dtype mapping.
             return lib.has_type(dtype_or_tag)
         return False

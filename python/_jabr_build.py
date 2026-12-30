@@ -90,7 +90,7 @@ def _build_lib(project_dir: Path, types: str):
 def _ensure_lib(project_dir: Path, required: bool = True):
     env_types = os.environ.get("JABR_TYPES")
     # Match the Julia preference default (f32 + f64); JABR_TYPES selects
-    # other scalar types, e.g. JABR_TYPES=all or f32,f64,c64,c128.
+    # other scalar types, e.g. JABR_TYPES=all or f32,f64,c32,c64.
     types = env_types if env_types is not None else "f32,f64"
     lib = _find_lib(project_dir)
     if lib is not None:
