@@ -49,6 +49,20 @@ const _MIN_THREAD_WORK = 1 << 17
 @inline _align_up(x::Int, a::Int) = cld(x, a) * a
 
 @inline _is_real_simd(::Type{T}) where {T} = T === Float32 || T === Float64
+
+# `(pr, pi)` with `1/(dr + im*di) == pr - im*pi`, by Smith's ratio method so a
+# tiny or huge complex TRSM diagonal does not overflow/underflow `dr^2 + di^2`.
+@inline function _crecip_parts(dr::R, di::R) where {R<:AbstractFloat}
+    if abs(di) <= abs(dr)
+        r = di / dr
+        den = dr + di * r
+        return (inv(den), r / den)
+    else
+        r = dr / di
+        den = di + dr * r
+        return (r / den, inv(den))
+    end
+end
 @inline _is_complex_fast(::Type{T}) where {T} =
     T === Complex{Float32} || T === Complex{Float64}
 @inline _use_simd(::Type{T}) where {T} = _is_real_simd(T)
@@ -6053,8 +6067,7 @@ end
             if !unit
             d = _tri_elem_ptr(ComplexF64, A, lda, r, r, tr, cj, false)
             dr = real(d); di = imag(d)
-            invden = inv(dr * dr + di * di)
-            pr = dr * invden; pi = di * invden
+            pr, pi = _crecip_parts(dr, di)
             prv = _v4splat(pr); piv = _v4splat(pi)
             nre0 = _v4add(_v4mul(prv, ar0), _v4mul(piv, ai0))
             nim0 = _v4sub(_v4mul(prv, ai0), _v4mul(piv, ar0))
@@ -6099,8 +6112,7 @@ end
             if !unit
             d = _tri_elem_ptr(ComplexF64, A, lda, r, r, tr, cj, false)
             dr = real(d); di = imag(d)
-            invden = inv(dr * dr + di * di)
-            pr = dr * invden; pi = di * invden
+            pr, pi = _crecip_parts(dr, di)
             prv = _v4splat(pr); piv = _v4splat(pi)
             nre0 = _v4add(_v4mul(prv, ar0), _v4mul(piv, ai0))
             nim0 = _v4sub(_v4mul(prv, ai0), _v4mul(piv, ar0))
@@ -6173,8 +6185,7 @@ end
             if !unit
             d = _tri_elem_ptr(ComplexF32, A, lda, r, r, tr, cj, false)
             dr = real(d); di = imag(d)
-            invden = inv(dr * dr + di * di)
-            pr = dr * invden; pi = di * invden
+            pr, pi = _crecip_parts(dr, di)
             prv = _v8splat(pr); piv = _v8splat(pi)
             nre0 = _v8add(_v8mul(prv, ar0), _v8mul(piv, ai0))
             nim0 = _v8sub(_v8mul(prv, ai0), _v8mul(piv, ar0))
@@ -6206,8 +6217,7 @@ end
             if !unit
             d = _tri_elem_ptr(ComplexF32, A, lda, r, r, tr, cj, false)
             dr = real(d); di = imag(d)
-            invden = inv(dr * dr + di * di)
-            pr = dr * invden; pi = di * invden
+            pr, pi = _crecip_parts(dr, di)
             prv = _v8splat(pr); piv = _v8splat(pi)
             nre0 = _v8add(_v8mul(prv, ar0), _v8mul(piv, ai0))
             nim0 = _v8sub(_v8mul(prv, ai0), _v8mul(piv, ar0))
@@ -6663,8 +6673,7 @@ end
             if !unit
             d = _tri_elem_ptr(ComplexF32, A, lda, r, r, tr, cj, false)
             dr = real(d); di = imag(d)
-            invden = inv(dr * dr + di * di)
-            pr = dr * invden; pi = di * invden
+            pr, pi = _crecip_parts(dr, di)
             prv = _v8splat(pr); piv = _v8splat(pi)
             nre0 = _v8add(_v8mul(prv, ar0), _v8mul(piv, ai0))
             nim0 = _v8sub(_v8mul(prv, ai0), _v8mul(piv, ar0))
@@ -6709,8 +6718,7 @@ end
             if !unit
             d = _tri_elem_ptr(ComplexF32, A, lda, r, r, tr, cj, false)
             dr = real(d); di = imag(d)
-            invden = inv(dr * dr + di * di)
-            pr = dr * invden; pi = di * invden
+            pr, pi = _crecip_parts(dr, di)
             prv = _v8splat(pr); piv = _v8splat(pi)
             nre0 = _v8add(_v8mul(prv, ar0), _v8mul(piv, ai0))
             nim0 = _v8sub(_v8mul(prv, ai0), _v8mul(piv, ar0))
@@ -7175,8 +7183,7 @@ end
             if !unit
                 d = _tri_elem_ptr(ComplexF64, A, lda, r, r, tr, cj, false)
                 dr = real(d); di = imag(d)
-                invden = inv(dr * dr + di * di)
-                pr = dr * invden; pi = di * invden
+                pr, pi = _crecip_parts(dr, di)
                 prv = _v4splat(pr); piv = _v4splat(pi)
                 nre0 = _v4add(_v4mul(prv, ar0), _v4mul(piv, ai0))
                 nim0 = _v4sub(_v4mul(prv, ai0), _v4mul(piv, ar0))
@@ -7247,8 +7254,7 @@ end
             if !unit
                 d = _tri_elem_ptr(ComplexF64, A, lda, r, r, tr, cj, false)
                 dr = real(d); di = imag(d)
-                invden = inv(dr * dr + di * di)
-                pr = dr * invden; pi = di * invden
+                pr, pi = _crecip_parts(dr, di)
                 prv = _v4splat(pr); piv = _v4splat(pi)
                 nre0 = _v4add(_v4mul(prv, ar0), _v4mul(piv, ai0))
                 nim0 = _v4sub(_v4mul(prv, ai0), _v4mul(piv, ar0))
@@ -7353,8 +7359,7 @@ end
             if !unit
                 d = _tri_elem_ptr(ComplexF32, A, lda, r, r, tr, cj, false)
                 dr = real(d); di = imag(d)
-                invden = inv(dr * dr + di * di)
-                pr = dr * invden; pi = di * invden
+                pr, pi = _crecip_parts(dr, di)
                 prv = _v8splat(pr); piv = _v8splat(pi)
                 nre0 = _v8add(_v8mul(prv, ar0), _v8mul(piv, ai0))
                 nim0 = _v8sub(_v8mul(prv, ai0), _v8mul(piv, ar0))
@@ -7425,8 +7430,7 @@ end
             if !unit
                 d = _tri_elem_ptr(ComplexF32, A, lda, r, r, tr, cj, false)
                 dr = real(d); di = imag(d)
-                invden = inv(dr * dr + di * di)
-                pr = dr * invden; pi = di * invden
+                pr, pi = _crecip_parts(dr, di)
                 prv = _v8splat(pr); piv = _v8splat(pi)
                 nre0 = _v8add(_v8mul(prv, ar0), _v8mul(piv, ai0))
                 nim0 = _v8sub(_v8mul(prv, ai0), _v8mul(piv, ar0))
@@ -7991,8 +7995,7 @@ function _trsm_right_diag_cplx!(
                 if !unit
                     dr = unsafe_load(cbR, colbase + cc + 1)
                     di = unsafe_load(cbI, colbase + cc + 1)
-                    invden = inv(dr * dr + di * di)
-                    pr = dr * invden; pi = di * invden
+                    pr, pi = _crecip_parts(dr, di)
                     nR = _v4fmadd(_v4splat(pr), sR, _v4mul(_v4splat(pi), sI))
                     nI = _v4sub(_v4mul(_v4splat(pr), sI), _v4mul(_v4splat(pi), sR))
                     sR = nR; sI = nI
@@ -8042,8 +8045,7 @@ function _trsm_right_diag_cplx!(
                 if !unit
                     dr = unsafe_load(cbR, colbase + cc + 1)
                     di = unsafe_load(cbI, colbase + cc + 1)
-                    invden = inv(dr * dr + di * di)
-                    pr = dr * invden; pi = di * invden
+                    pr, pi = _crecip_parts(dr, di)
                     nR = _v4fmadd(_v4splat(pr), sR, _v4mul(_v4splat(pi), sI))
                     nI = _v4sub(_v4mul(_v4splat(pr), sI), _v4mul(_v4splat(pi), sR))
                     sR = nR; sI = nI
@@ -8205,8 +8207,7 @@ function _trsm_right_diag_cplx!(
                 if !unit
                     dr = unsafe_load(cbR, colbase + cc + 1)
                     di = unsafe_load(cbI, colbase + cc + 1)
-                    invden = inv(dr * dr + di * di)
-                    pr = dr * invden; pi = di * invden
+                    pr, pi = _crecip_parts(dr, di)
                     nR = _v8fmadd(_v8splat(pr), sR, _v8mul(_v8splat(pi), sI))
                     nI = _v8sub(_v8mul(_v8splat(pr), sI), _v8mul(_v8splat(pi), sR))
                     sR = nR; sI = nI
@@ -8256,8 +8257,7 @@ function _trsm_right_diag_cplx!(
                 if !unit
                     dr = unsafe_load(cbR, colbase + cc + 1)
                     di = unsafe_load(cbI, colbase + cc + 1)
-                    invden = inv(dr * dr + di * di)
-                    pr = dr * invden; pi = di * invden
+                    pr, pi = _crecip_parts(dr, di)
                     nR = _v8fmadd(_v8splat(pr), sR, _v8mul(_v8splat(pi), sI))
                     nI = _v8sub(_v8mul(_v8splat(pr), sI), _v8mul(_v8splat(pi), sR))
                     sR = nR; sI = nI
@@ -9357,8 +9357,8 @@ function _trsm_right_fixed16_cplx_f64!(
             unsafe_store!(invR, one(R), cc + 1); unsafe_store!(invI, zero(R), cc + 1)
         else
             d = _tri_elem_ptr(ComplexF64, A, lda, c0 + cc, c0 + cc, tr, cj, false)
-            dr = real(d); di = imag(d); den = dr * dr + di * di
-            unsafe_store!(invR, dr / den, cc + 1); unsafe_store!(invI, di / den, cc + 1)
+            pr, pi = _crecip_parts(real(d), imag(d))
+            unsafe_store!(invR, pr, cc + 1); unsafe_store!(invI, pi, cc + 1)
         end
     end
     r = 0
@@ -10677,8 +10677,8 @@ function _trsm_right_fixed16_cplx_f32!(
             unsafe_store!(invR, one(R), cc + 1); unsafe_store!(invI, zero(R), cc + 1)
         else
             d = _tri_elem_ptr(ComplexF32, A, lda, c0 + cc, c0 + cc, tr, cj, false)
-            dr = real(d); di = imag(d); den = dr * dr + di * di
-            unsafe_store!(invR, dr / den, cc + 1); unsafe_store!(invI, di / den, cc + 1)
+            pr, pi = _crecip_parts(real(d), imag(d))
+            unsafe_store!(invR, pr, cc + 1); unsafe_store!(invI, pi, cc + 1)
         end
     end
     r = 0

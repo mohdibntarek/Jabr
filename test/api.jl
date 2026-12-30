@@ -583,6 +583,30 @@ end
                                      ws=Jabr.JuliaBlas3.Workspace(Float64, 1))
 end
 
+@testset "Complex TRSM with tiny/huge diagonals" begin
+    # |d|^2 under/overflows here; the diagonal reciprocal must be scaled
+    # (Smith's method) so the solve scales exactly like the unscaled one.
+    fams = Any[(Jabr.Julia, Jabr.JuliaBlas3)]
+    Jabr.Zig.isavailable() && push!(fams, (Jabr.Zig, Jabr.Zig))
+    for (fam, K) in fams, T in (ComplexF64, ComplexF32), m in (7, 33, 150), n in (3, 40)
+        s = T === ComplexF64 ? 2.0^-700 : 2.0f0^-80
+        for side in ('L', 'R'), uplo in ('L', 'U'), tr in ('N', 'C'), nt in (1, 4)
+            ad = side == 'L' ? m : n
+            A = rand(T, ad, ad) + 4I
+            X0 = rand(T, m, n)
+            Xr = fam.ColMajorMatrix(copy(X0))
+            K.trsm!(K.Workspace(T, nt), fam.ColMajorMatrix(copy(A)), Xr; side, uplo,
+                    transa=tr, threads=nt)
+            for sc in (s, inv(s))
+                Xs = fam.ColMajorMatrix(X0 .* sc)
+                K.trsm!(K.Workspace(T, nt), fam.ColMajorMatrix(A .* sc), Xs; side, uplo,
+                        transa=tr, threads=nt)
+                @test isapprox(Matrix(Xs), Matrix(Xr); rtol=sqrt(eps(real(T))))
+            end
+        end
+    end
+end
+
 @testset "Sugar API matches low-level kernels" begin
     for T in (Float64, ComplexF64)
         tol = 1e-9

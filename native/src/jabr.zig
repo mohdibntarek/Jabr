@@ -178,6 +178,19 @@ pub inline fn fma(comptime T: type, a: T, b: T, c: T) T {
 
 /// Shuffle mask taking the even (`odd = false`) or odd lanes of `a` followed
 /// by those of `b`: de-interleaves `n` complex values stored as re/im pairs.
+/// `(pr, pi)` with `1/(dr + i*di) == pr - i*pi`, by Smith's ratio method so a
+/// tiny or huge complex TRSM diagonal does not overflow/underflow `dr^2 + di^2`.
+inline fn complexRecipParts(dr: anytype, di: @TypeOf(dr)) [2]@TypeOf(dr) {
+    if (@abs(di) <= @abs(dr)) {
+        const r = di / dr;
+        const den = dr + di * r;
+        return .{ 1.0 / den, r / den };
+    }
+    const r = dr / di;
+    const den = di + dr * r;
+    return .{ r / den, 1.0 / den };
+}
+
 fn deinterleaveMask(comptime n: usize, comptime odd: bool) @Vector(n, i32) {
     var m: [n]i32 = undefined;
     const o: usize = @intFromBool(odd);
@@ -5147,9 +5160,9 @@ pub fn Blas3(comptime Real: type) type {
                     }
                     if (diag == .non_unit) {
                         const d = triElem(trans, .non_unit, a, lda, r, r);
-                        const invden = 1.0 / (d.re * d.re + d.im * d.im);
-                        const pr = d.re * invden;
-                        const pi = d.im * invden;
+                        const rp = complexRecipParts(d.re, d.im);
+                        const pr = rp[0];
+                        const pi = rp[1];
                         const prv: Vec = @splat(pr);
                         const piv: Vec = @splat(pi);
                         inline for (0..NV) |v| {
@@ -5193,9 +5206,9 @@ pub fn Blas3(comptime Real: type) type {
                     }
                     if (diag == .non_unit) {
                         const d = triElem(trans, .non_unit, a, lda, r, r);
-                        const invden = 1.0 / (d.re * d.re + d.im * d.im);
-                        const pr = d.re * invden;
-                        const pi = d.im * invden;
+                        const rp = complexRecipParts(d.re, d.im);
+                        const pr = rp[0];
+                        const pi = rp[1];
                         const prv: Vec = @splat(pr);
                         const piv: Vec = @splat(pi);
                         inline for (0..NV) |v| {
@@ -6722,9 +6735,9 @@ pub fn Blas3(comptime Real: type) type {
                     invI[cc] = 0;
                 } else {
                     const d = triElem(trans, .non_unit, a, lda, c0 + cc, c0 + cc);
-                    const den = d.re * d.re + d.im * d.im;
-                    invR[cc] = d.re / den;
-                    invI[cc] = d.im / den;
+                    const rp = complexRecipParts(d.re, d.im);
+                    invR[cc] = rp[0];
+                    invI[cc] = rp[1];
                 }
             }
             var r: usize = 0;
@@ -11219,9 +11232,9 @@ pub fn Blas3(comptime Real: type) type {
                         if (diag == .non_unit) {
                             const dr = cbR[colbase + cc];
                             const di = cbI[colbase + cc];
-                            const invden = 1.0 / (dr * dr + di * di);
-                            const pr = dr * invden;
-                            const pi = di * invden;
+                            const rp = complexRecipParts(dr, di);
+                            const pr = rp[0];
+                            const pi = rp[1];
                             const nR = fma(VecT, @splat(pr), sR, @as(VecT, @splat(pi)) * sI);
                             const nI = @as(VecT, @splat(pr)) * sI - @as(VecT, @splat(pi)) * sR;
                             sR = nR;
@@ -11293,9 +11306,9 @@ pub fn Blas3(comptime Real: type) type {
                         if (diag == .non_unit) {
                             const dr = cbR[colbase + cc];
                             const di = cbI[colbase + cc];
-                            const invden = 1.0 / (dr * dr + di * di);
-                            const pr = dr * invden;
-                            const pi = di * invden;
+                            const rp = complexRecipParts(dr, di);
+                            const pr = rp[0];
+                            const pi = rp[1];
                             const nR = fma(VecT, @splat(pr), sR, @as(VecT, @splat(pi)) * sI);
                             const nI = @as(VecT, @splat(pr)) * sI - @as(VecT, @splat(pi)) * sR;
                             sR = nR;
