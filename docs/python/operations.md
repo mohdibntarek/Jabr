@@ -150,6 +150,6 @@ assert np.isclose(jabr.norm(v, 3), (1 + 8 + 27) ** (1 / 3))
 assert np.allclose(jabr.normalize(v), v / np.linalg.norm(v))
 ```
 
-Examples with complex arrays assume `libjabr` was built with the complex
-types (`JABR_TYPES=all`, `JABR_TYPES=f32,f64,c32,c64`, or
-`jabr-build --types all --force`).
+The default Python package build includes every scalar type (`JABR_TYPES=all`),
+so complex arrays work out of the box unless the build was restricted (for
+example `JABR_TYPES=f32,f64` or `f32,f64,c32,c64`).

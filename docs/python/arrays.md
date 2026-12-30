@@ -46,10 +46,12 @@ NumPy dtypes:
 | `longdouble` | `f80` or `f128` | optional, when NumPy's `longdouble` layout matches the C ABI type (e.g. x87 `f80` on x86-64) and it is compiled |
 | `clongdouble` | `c80` or `c128` | optional companion of `longdouble` when its layout matches and it is compiled |
 
-The default build matches the Julia package's default (`f32,f64`). Use
-`JABR_TYPES` when installing or `jabr-build --types all --force` in a source
-checkout to enable every type. `jabr.has_type(np.complex128)` (or a tag such
-as `"c64"`) checks a build, `jabr.available_tags()` lists tags, and
+The default Python packaging build compiles **all** scalar types supported
+by Zig (`-Dtypes=all`). Use `JABR_TYPES` (for example
+`JABR_TYPES=f32,f64,c32,c64`) to restrict the build, or
+`jabr-build --types all --force` to rebuild in a source checkout.
+`jabr.has_type(np.complex128)` (or a tag such as `"c64"`) checks a build,
+`jabr.available_tags()` lists mapped tags, and
 `jabr.available_dtypes()` lists NumPy dtypes. Missing kernels raise a clear
 error when an operation needs them. Arrays with integer/bool dtypes are
 promoted to `float64`; mixed dtypes follow NumPy promotion. On platforms where
@@ -155,10 +157,10 @@ with jabr.Workspace(np.float64, max_threads=4) as ws:
 The package installation hook already builds or bundles `libjabr`, mirroring
 the Julia package's automatic Zig build workflow:
 
-- `jabr-build --types f32,f64 --force` (also `python -m jabr.build`) builds in
+- `jabr-build --types all --force` (also `python -m jabr.build`) builds in
   `native/` and records `native/zig-out/lib/.jabr-types`.
 - Environment variables: `JABR_TYPES` (comma-separated tags or `all`, default
-  `f32,f64`), `JABR_ZIG` (Zig executable), `JABR_LIB` (explicit shared
+  `all`), `JABR_ZIG` (Zig executable), `JABR_LIB` (explicit shared
   library), `JABR_AUTO_BUILD=0` (disable source-checkout auto-building),
   `JABR_REBUILD=1` (force rebuild on import), `JABR_NATIVE_DIR` (override the
   `native/` directory).

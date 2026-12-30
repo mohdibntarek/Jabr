@@ -145,7 +145,7 @@ Requires **Python 3.9+** and **NumPy**; building `libjabr` needs **Zig 0.17+**
 # Any PEP 517 package manager works (pip, uv, Poetry 2, PDM, ...).
 cd Jabr
 python -m pip install .          # or: pip install ./python
-# JABR_TYPES=all python -m pip install .   # include f16/complex/other types
+# JABR_TYPES=f32,f64 python -m pip install .   # restrict scalar types (default: all)
 ```
 
 ```python
@@ -470,7 +470,7 @@ Run after installing the package (`python -m pip install .`) with
 # Jabr Python usage example. From the repository root:
 #   python python/examples/usage.py       (after `pip install .`)
 # The Zig-backed complex sections run when libjabr was built with c64
-# (`zig build lib -Dtypes=all`); the default build supports f32/f64.
+# (`zig build lib -Dtypes=all`); the Python package defaults to all types.
 import numpy as np
 
 import jabr

@@ -32,8 +32,9 @@ Building from source needs **Zig 0.17+** unless a prebuilt
 shared library into the wheel for the local platform, so any architecture Zig
 supports works.  You can also point `JABR_LIB` at an existing `libjabr` shared
 library.  `JABR_TYPES` selects the scalar types passed to
-`zig build lib -Dtypes=...` (default `f32,f64`, matching the Julia package's
-`zig_types` preference); use `JABR_TYPES=all` for complex/other types.
+`zig build lib -Dtypes=...`; the default is `all`, matching every scalar type
+exported by the Zig C ABI (use e.g. `JABR_TYPES=f32,f64,c32,c64` to restrict
+the build).
 
 The only runtime dependency is NumPy (`scipy` and `torch` are optional and are
 detected at runtime when their arrays are passed in).  The package installs a

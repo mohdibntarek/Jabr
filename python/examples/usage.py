@@ -1,7 +1,7 @@
 # Jabr Python usage example. From the repository root:
 #   python python/examples/usage.py       (after `pip install .`)
 # The Zig-backed complex sections run when libjabr was built with c64
-# (`zig build lib -Dtypes=all`); the default build supports f32/f64.
+# (`zig build lib -Dtypes=all`); the Python package defaults to all types.
 import numpy as np
 
 import jabr

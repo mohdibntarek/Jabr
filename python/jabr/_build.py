@@ -9,8 +9,8 @@ directory and records the compiled scalar types in the same
 Environment variables
 ---------------------
 ``JABR_ZIG``       Zig executable (default: ``zig`` on PATH).
-``JABR_TYPES``     Comma-separated scalar tags or ``all`` (default: ``f32,f64``,
-                   matching the Julia preference default).
+``JABR_TYPES``     Comma-separated scalar tags or ``all`` (default: ``all``,
+                   every scalar type exported by the Zig C ABI).
 ``JABR_LIB``       Explicit prebuilt shared library path (disables auto-build).
 ``JABR_AUTO_BUILD`` Set to ``0``/``false`` to disable automatic compilation.
 ``JABR_REBUILD``   Set to ``1``/``true`` to force a rebuild when importing from
@@ -38,7 +38,7 @@ TYPE_TAGS = (
     "c80",
     "c128",
 )
-DEFAULT_TYPES = "f32,f64"
+DEFAULT_TYPES = "all"
 
 
 def lib_filenames():
@@ -162,7 +162,7 @@ def build_library(types=None, zig=None, force=True, verbose=True):
     ----------
     types:
         Scalar type tags (``"all"`` or e.g. ``"f32,f64,c32,c64"``).  Defaults
-        to ``JABR_TYPES`` or ``f32,f64``.
+        to ``JABR_TYPES`` or ``all``.
     zig:
         Zig executable path/name.  Defaults to ``JABR_ZIG`` or ``zig``.
     force:
@@ -228,7 +228,7 @@ def main(argv=None):
     parser.add_argument(
         "--types",
         default=None,
-        help="comma-separated scalar tags or 'all' (default: JABR_TYPES or f32,f64)",
+        help="comma-separated scalar tags or 'all' (default: JABR_TYPES or all)",
     )
     parser.add_argument(
         "--zig", default=None, help="Zig executable (default: JABR_ZIG or zig)"

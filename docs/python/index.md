@@ -31,11 +31,12 @@ any architecture Zig 0.17 supports (x86-64, aarch64, ...) on Linux, macOS or
 Windows works without extra setup. If no prebuilt
 `native/zig-out/lib/libjabr.*` exists, the hook runs
 `zig build lib -Dtypes=...` in `native/` using `zig` from `PATH` (or
-`JABR_ZIG`). Like the Julia preferences, the default is `f32,f64`; set
-`JABR_TYPES` to select more scalar types:
+`JABR_ZIG`). The default is `all` — every scalar type exported by the Zig C
+ABI (`f16`, `f32`, `f64`, `f80`, `f128`, `c16`, `c32`, `c64`, `c80`, `c128`).
+Set `JABR_TYPES` to restrict the build when a smaller wheel is desired:
 
 ```sh
-JABR_TYPES=all python -m pip install .
+JABR_TYPES=f32,f64 python -m pip install .
 # or build/rebuild in an existing checkout:
 jabr-build --types all --force
 ```

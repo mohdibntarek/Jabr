@@ -260,6 +260,7 @@ def test_floating_errors_and_missing_types():
 
     assert set(jabr.available_dtypes()) <= set(_lib.SUPPORTED_DTYPES)
 
+    assert _build.DEFAULT_TYPES == "all"
     assert _build.normalize_types("f32, c64,f32") == "f32,c64"
     assert "c128" in _build.normalize_types("all")
     with pytest.raises(ValueError):
