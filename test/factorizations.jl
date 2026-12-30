@@ -531,6 +531,11 @@ end
         # it does not displace the finite first column.
         Ap = Tq[1 1; 1 Inf; 1 NaN]
         piv && @test Jabr.qr(wrap(fam, Ap); pivot=true).p[1] == 1
+        # ...nor keeps the pivot when it is already in the first slot.
+        piv && @test Jabr.qr(wrap(fam, Ap[:, [2, 1]]); pivot=true).p[1] == 2
+        # An Inf on the diagonal gives an infinite (not NaN) R entry.
+        Rd = Matrix(Jabr.qr(wrap(fam, Tq[Inf 1; 2 1]); pivot=piv).R)
+        @test isinf(Rd[1, 1]) && !isnan(Rd[1, 1])
     end
     # Integer matrices (Julia family only; Zig matrices are float-only)
     # solve in floating point (no InexactError).

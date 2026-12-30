@@ -51,6 +51,26 @@ inline fn factMulReal(comptime T: type, u: T, r: FactorOps(T).RealScalar) T {
     return FactorOps(T).mul(u, FactorOps(T).fromReal(r));
 }
 
+/// alpha / |alpha|, taking the sign of each infinite component when |alpha|
+/// is Inf (Inf/Inf would be NaN), like LAPACK xLARFG's -sign(alpha) * norm.
+inline fn factUnitPhase(comptime T: type, alpha: T, aabs: FactorOps(T).RealScalar) T {
+    const ops = FactorOps(T);
+    if (comptime @typeInfo(ops.RealScalar) == .float) {
+        if (std.math.isInf(aabs)) {
+            if (T == jabr.ComplexF64 or T == jabr.ComplexF32) {
+                return .{ .re = factInfSign(alpha.re), .im = factInfSign(alpha.im) };
+            }
+            if (comptime @typeInfo(T) == .float) return if (alpha < 0) -1 else 1;
+        }
+    }
+    return ops.div(alpha, ops.fromReal(aabs));
+}
+
+inline fn factInfSign(v: anytype) @TypeOf(v) {
+    if (!std.math.isInf(v)) return 0;
+    return if (v < 0) -1 else 1;
+}
+
 fn factAnyNan(comptime T: type, x: [*]const T, len: usize) bool {
     var i: usize = 0;
     while (i < len) : (i += 1) if (factIsNanScalar(T, x[i])) return true;
@@ -1248,7 +1268,7 @@ fn householderColFast(comptime T: type, x: [*]T, len: usize) struct { sigma: T, 
     const sigma = if (Rops.isZero(aabs))
         ops.neg(ops.fromReal(nrm))
     else
-        ops.neg(factMulReal(T, ops.div(alpha, ops.fromReal(aabs)), nrm));
+        ops.neg(factMulReal(T, factUnitPhase(T, alpha, aabs), nrm));
     const beta = ops.sub(alpha, sigma);
     x[0] = ops.one();
     if (len > 1) factScaleByInv(T, x + 1, beta, len - 1);
@@ -1609,6 +1629,11 @@ fn qrPivotedFast(
             // Choose the pivot column among local columns k..N-1.
             var best = k;
             var bn = norms[offset + k];
+            // A NaN norm never wins a comparison: seed below every real norm
+            // so a NaN column in slot k does not keep the pivot.
+            if (comptime @typeInfo(@TypeOf(bn)) == .float) {
+                if (std.math.isNan(bn)) bn = -std.math.inf(@TypeOf(bn));
+            }
             var li = k + 1;
             while (li < N) : (li += 1) {
                 const ci = offset + li;

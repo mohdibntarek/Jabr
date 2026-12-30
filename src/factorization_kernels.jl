@@ -2660,6 +2660,13 @@ end
     return complex(re, im)
 end
 
+# alpha / |alpha|, taking the sign of each infinite component when |alpha| is
+# Inf (Inf/Inf would be NaN), like LAPACK xLARFG's -sign(alpha) * norm.
+@inline _f_unit_phase(alpha, aabs) = isinf(aabs) ? _f_inf_phase(alpha) : alpha / aabs
+@inline _f_inf_sign(v) = isinf(v) ? sign(v) : zero(v)
+@inline _f_inf_phase(a::Real) = sign(a)
+@inline _f_inf_phase(a::Complex) = complex(_f_inf_sign(real(a)), _f_inf_sign(imag(a)))
+
 function _f_any_nan(x::Ptr{T}, len::Int) where {T}
     @inbounds for i in 0:(len - 1)
         v = unsafe_load(x, i + 1)
@@ -2688,7 +2695,7 @@ function _f_householder_col!(x::Ptr{T}, len::Int) where {T}
     alpha = _fg(x, 0)
     aabs = abs(alpha)
     nrmT = _f_to_T(T, nrm)
-    sigma = iszero(aabs) ? -nrmT : -_f_mul_real(alpha / aabs, nrm)
+    sigma = iszero(aabs) ? -nrmT : -_f_mul_real(_f_unit_phase(alpha, aabs), nrm)
     beta = alpha - sigma
     _fs!(x, 0, one(T))
     vv = one(R)
@@ -2946,6 +2953,9 @@ function _f_qr_pivoted_blocked!(
                 # pivot search among local columns k..N-1
                 best = k
                 bn = norms[offset + k + 1]
+                # A NaN norm never wins a comparison: seed below every real
+                # norm so a NaN column in slot k does not keep the pivot.
+                isnan(bn) && (bn = R(-Inf))
                 @inbounds for li in (k + 1):(N - 1)
                     ci = offset + li + 1
                     if norms[ci] > bn
