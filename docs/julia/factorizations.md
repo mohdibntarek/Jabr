@@ -188,11 +188,13 @@ x = colmajor(A) \ [1.0, 4.0]
   share triangular eigenvector back-substitution and compact-WY
   back-transformation of the Schur vectors.
 - **SVD**: Householder bidiagonalization with a fused rank-2 trailing update
-  (and complex conjugation-aware right reflectors). Well-conditioned
-  bidiagonal factors use the eigenvalues/eigenvectors of the tridiagonal
-  `B'B` via the divide-and-conquer solver, with `U = B V / σ`; values-only
-  uses the eigenvalue path directly. Ill-conditioned factors fall back to
-  real Golub-Kahan implicit QR on the bidiagonal. Compact-WY accumulates the
+  (and complex conjugation-aware right reflectors). For `Float16`/`Float32`
+  (real or complex), a well-conditioned bidiagonal factor is solved through
+  the eigenvalues/eigenvectors of the tridiagonal `B'B`, computed in
+  `Float64` by the divide-and-conquer solver, with `U = B V / σ` (values-only
+  uses the eigenvalues directly). Forming `B'B` squares the condition number,
+  so every other type, and ill-conditioned factors, use real Golub-Kahan
+  implicit QR on the bidiagonal. Compact-WY accumulates the
   left/right singular-vector transforms. `full`
   selects full or thin `U`/`Vt` dimensions.
 - **Kernels and portability**: factorization panels use architecture-specific

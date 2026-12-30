@@ -266,10 +266,7 @@ fn tridiagQR(
     const n = d.len;
     const want_u = u != null;
     if (want_u) {
-        const up = u.?;
-        @memset(up[0 .. ldU * n], ro.zero());
-        var i: usize = 0;
-        while (i < n) : (i += 1) up[i + i * ldU] = ro.one();
+        fillIdentity(R, u.?, n, n, ldU, ro.zero(), ro.one());
     }
     if (n <= 1) return;
     var maxv = ro.zero();
@@ -305,7 +302,8 @@ fn tridiagQR(
     var start1: usize = 0;
     var converged = false;
     var iter: usize = 0;
-    while (iter < max_iters) : (iter += 1) {
+    // max_iters sweeps, plus one final convergence test after the last one.
+    while (iter <= max_iters) : (iter += 1) {
         if (end1 > start1) {
             var i = start1;
             while (i < end1) : (i += 1) {
@@ -320,6 +318,7 @@ fn tridiagQR(
             converged = true;
             break;
         }
+        if (iter == max_iters) break;
         start1 = end1 - 1;
         while (start1 > 0 and !ro.isZero(e[start1 - 1])) start1 -= 1;
         const td = ro.mul(ro.sub(d[end1 - 1], d[end1]), ro.div(ro.one(), two));
@@ -1648,11 +1647,7 @@ fn realSchurQRTiled(
     z: ?[*]R,
     ldz: usize,
 ) jabr.Error!void {
-    if (z) |zp| {
-        @memset(zp[0 .. ldz * n], 0);
-        var i: usize = 0;
-        while (i < n) : (i += 1) zp[i + i * ldz] = 1;
-    }
+    if (z) |zp| fillIdentity(R, zp, n, n, ldz, 0, 1);
     if (n <= 1) return;
     const d = try t8FromMatrix(R, allocator, h, n);
     defer allocator.free(d);
@@ -1669,7 +1664,7 @@ fn realSchurQRTiled(
     // is reported instead of returning an unconverged Schur form.
     var converged = false;
     var iter: usize = 0;
-    while (iter < maxit) : (iter += 1) {
+    while (true) : (iter += 1) {
         if (istart + 1 >= istop) {
             converged = true;
             break;
@@ -1740,6 +1735,9 @@ fn realSchurQRTiled(
                 continue;
             }
         }
+        // Budget check only before a sweep, so a deflation found after the
+        // last allowed sweep still counts as convergence.
+        if (iter >= maxit) break;
         k_defl += 1;
         var a00: R = undefined;
         var a01: R = undefined;
@@ -2279,11 +2277,7 @@ fn schurQR(
     const ops = FactorOps(C);
     const R = ops.RealScalar;
     const ro = FactorOps(R);
-    if (want_z) {
-        @memset(z.?[0 .. ldz * n], ops.zero());
-        var i: usize = 0;
-        while (i < n) : (i += 1) z.?[i + i * ldz] = ops.one();
-    }
+    if (want_z) fillIdentity(C, z.?, n, n, ldz, ops.zero(), ops.one());
     if (n <= 1) return;
     var maxv = ro.zero();
     {
@@ -2678,7 +2672,8 @@ fn bidiagQR(
     const half = ro.div(ro.one(), ro.add(ro.one(), ro.one()));
     var converged = false;
     var iter: usize = 0;
-    while (iter < max_iters) : (iter += 1) {
+    // max_iters sweeps, plus one final convergence test after the last one.
+    while (iter <= max_iters) : (iter += 1) {
         {
             var i: usize = 0;
             while (i + 1 < n) : (i += 1) {
@@ -2693,6 +2688,7 @@ fn bidiagQR(
             converged = true;
             break;
         }
+        if (iter == max_iters) break;
         var st: usize = endc - 1;
         while (st > 0 and !ro.isZero(e[st - 1])) st -= 1;
         var found_zero = false;
@@ -3300,4 +3296,17 @@ test "runTridiagDC writes identity eigenvectors for a zero tridiagonal" {
         for (0..n) |i| try std.testing.expectEqual(@as(R, if (i == j) 1 else 0), u[i + j * ldu]);
         try std.testing.expectEqual(@as(R, 7), u[n + j * ldu]);
     }
+}
+
+test "runTridiagDC leaves the eigenvector padding rows untouched" {
+    const R = f64;
+    const n = 3;
+    const ldu = 4;
+    var ws = try jabr.Blas3(R).Workspace.init(std.testing.allocator, std.testing.io, 1);
+    defer ws.deinit();
+    var d: [n]R = .{ 2, 3, 4 };
+    var e: [n]R = .{ 1, 0.5, 0 };
+    var u: [ldu * n]R = @splat(7);
+    try runTridiagDC(R, R, std.testing.allocator, &ws, &d, &e, &u, ldu, n, 1);
+    for (0..n) |j| try std.testing.expectEqual(@as(R, 7), u[n + j * ldu]);
 }

@@ -11,7 +11,8 @@ without Julia and follows Zig conventions:
   temporary take one in their options. Free with the same allocator.
 - **Errors, not panics.** Invalid sizes, strides and arguments return
   `jabr.Error` (`DimensionMismatch`, `InvalidArgument`, `InvalidThreadCount`,
-  `OutOfMemory`, `AllocatorRequired`, `Singular`, `NotPositiveDefinite`).
+  `OutOfMemory`, `AllocatorRequired`, `Singular`, `NotPositiveDefinite`,
+  `NoConvergence`).
 - **Options structs with defaults**, so `.{}` is the common case.
 - **Comptime dispatch.** Operand kinds (dense, view, packed) and layouts are
   resolved at compile time; unsupported combinations are compile errors.

@@ -274,8 +274,6 @@ function _s_real_schur_qr_tiled!(H::Matrix{R}, Z::Union{Nothing,Matrix{R}}) wher
             converged = true
             break
         end
-        its >= maxit && break
-        its += 1
         for i in (istop - 1):-1:(istart + 1)
             a_sub = _t8_get(D, nt, i, i - 1)
             if abs(a_sub) < small_num
@@ -341,6 +339,10 @@ function _s_real_schur_qr_tiled!(H::Matrix{R}, Z::Union{Nothing,Matrix{R}}) wher
                 continue
             end
         end
+        # Budget check only before a sweep, so a deflation found after the
+        # last allowed sweep still counts as convergence.
+        its >= maxit && break
+        its += 1
         k_defl += 1
         a00, a01, a10, a11 = if k_defl % 10 == 0
             s = abs(_t8_get(D, nt, istop - 1, istop - 2))

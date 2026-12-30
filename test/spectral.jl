@@ -371,6 +371,10 @@ end
     Vs = spec_wrap(fam, ComplexF64[1 1; 0 0])
     Fd = Jabr.EigenFactor(ComplexF64[1, 1], Vs, false, 2)
     @test_throws Jabr.SingularException Matrix(Fd)
+    # A Jordan block's computed eigenvectors are parallel to working precision.
+    @test_throws Jabr.SingularException Matrix(Jabr.eigen(spec_wrap(fam, [1.0 1; 0 1])))
+    # Thread counts are validated on every path.
+    @test_throws ArgumentError Jabr.eigvals(spec_wrap(fam, [1.0 2; 3 4]); threads=0)
     # A workspace of the wrong type is rejected on the general path too.
     A = spec_wrap(fam, spec_data(ComplexF64, 4, 4, 0.5))
     wrong =

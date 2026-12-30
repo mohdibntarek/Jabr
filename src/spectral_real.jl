@@ -220,8 +220,6 @@ function _s_real_schur_qr!(H::Matrix{R}, Z::Union{Nothing,Matrix{R}}) where {R<:
             converged = true
             break
         end
-        its >= maxit && break
-        its += 1
         # Deflation scan from the bottom.
         for i in (istop - 1):-1:(istart + 1)
             @inbounds if abs(H[i + 1, i]) < small_num
@@ -289,6 +287,10 @@ function _s_real_schur_qr!(H::Matrix{R}, Z::Union{Nothing,Matrix{R}}) where {R<:
                 continue
             end
         end
+        # Budget check only before a sweep, so a deflation found after the
+        # last allowed sweep still counts as convergence.
+        its >= maxit && break
+        its += 1
         k_defl += 1
         a00, a01, a10, a11 = if k_defl % 10 == 0
             s = abs(H[istop, istop - 1])

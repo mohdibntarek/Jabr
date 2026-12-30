@@ -71,6 +71,8 @@ Cholesky is rejected with `error.InvalidArgument` (use `ldlt`).
 
 With `check = true` (the default), a non-positive Cholesky pivot returns
 `error.NotPositiveDefinite` and a zero LU/LDLᵀ pivot returns `error.Singular`.
+The eigenvalue and SVD iterations return `error.NoConvergence` if they run
+out of iterations (in the C API, `JABR_NO_CONVERGENCE`).
 With `check = false` the partial factor is returned and `F.info` records the
 first bad 1-based pivot; `F.issuccess()` is `info == 0`.
 
@@ -199,9 +201,11 @@ kernels for all trailing updates and triangular solves:
   double-shift real Schur iteration and 2x2 complex Schur conversion, while
   complex inputs use shifted Hessenberg QR and triangular eigenvector
   back-substitution,
-- Householder bidiagonalization with fused trailing updates, a symmetric
-  tridiagonal `B'B` divide-and-conquer path for well-conditioned SVD factors,
-  Golub-Kahan QR fallback for ill-conditioned factors, and compact-WY
+- Householder bidiagonalization with fused trailing updates; for `f16`/`f32`
+  (real or complex) singular vectors of a well-conditioned factor, a
+  symmetric tridiagonal `B'B` divide-and-conquer path computed in `f64`
+  (forming `B'B` squares the condition number); Golub-Kahan QR for singular
+  values only, every other type and ill-conditioned factors; and compact-WY
   singular-vector accumulation.
 
 Factorization panel/level-1 helpers use the target architecture's SIMD lane

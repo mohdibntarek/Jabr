@@ -517,7 +517,8 @@ function _s_tridiag_qr!(
     end1 = n
     start1 = 1
     converged = false
-    for iter in 1:max_iters
+    # max_iters sweeps, plus one final convergence test after the last one.
+    for iter in 1:(max_iters + 1)
         @inbounds for i in start1:(end1 - 1)
             if abs(e[i]) < sml || abs(e[i]) < epsR * hypot(d[i], d[i + 1])
                 e[i] = zero(R)
@@ -530,6 +531,7 @@ function _s_tridiag_qr!(
             converged = true
             break
         end
+        iter > max_iters && break
         start1 = end1 - 1
         while start1 > 1 && e[start1 - 1] != zero(R)
             start1 -= 1
@@ -945,7 +947,8 @@ function _s_bidiag_qr!(
     sml = floatmin(R)
     max_iters = max(60, 30 * sizeof(R)) * n * n
     converged = false
-    for iter in 1:max_iters
+    # max_iters sweeps, plus one final convergence test after the last one.
+    for iter in 1:(max_iters + 1)
         @inbounds for i in 1:(n - 1)
             if abs2(e[i]) <= eps2 * abs(d[i] * d[i + 1]) + sml
                 e[i] = zero(R)
@@ -959,6 +962,7 @@ function _s_bidiag_qr!(
             converged = true
             break
         end
+        iter > max_iters && break
         start1 = endc
         while start1 > 1 && e[start1 - 1] != zero(R)
             start1 -= 1
@@ -2190,6 +2194,13 @@ end
 function _s_inv_dense(V::Matrix{T}) where {T<:Number}
     n = size(V, 1)
     A = copy(V)
+    # Pivots below this are numerically zero: V is singular to working
+    # precision (defective input), and V * D * inv(V) would be meaningless.
+    vmax = zero(real(T))
+    @inbounds for x in V
+        vmax = max(vmax, abs(x))
+    end
+    ptol = 10 * n * eps(real(T)) * vmax
     invA = zeros(T, n, n)
     for i in 1:n
         invA[i, i] = one(T)
@@ -2215,8 +2226,7 @@ function _s_inv_dense(V::Matrix{T}) where {T<:Number}
             end
         end
         d = A[k, k]
-        # Singular eigenvector matrix (defective input): no reconstruction.
-        iszero(d) && throw(SingularException(k))
+        abs(d) <= ptol && throw(SingularException(k))
         invd = inv(d)
         for j in 1:n
             A[k, j] *= invd
@@ -2236,8 +2246,9 @@ function _s_inv_dense(V::Matrix{T}) where {T<:Number}
 end
 
 # Reconstruct V * Diagonal(values) * inv(V) (V * Diagonal * V' when Hermitian).
-# A general factorization whose eigenvector matrix is exactly singular (a
-# defective matrix) throws `Jabr.SingularException`.
+# A general factorization whose eigenvector matrix is singular to working
+# precision (a defective matrix, such as a Jordan block) throws
+# `Jabr.SingularException`.
 function Base.Matrix(F::EigenFactor{T}) where {T}
     n = F.n
     V = Matrix(F.vectors)
@@ -2303,6 +2314,7 @@ function eigvals(
 )
     size(A, 1) == size(A, 2) ||
         throw(DimensionMismatch("eigvals requires a square matrix, got $(size(A))"))
+    threads >= 1 || throw(ArgumentError("threads must be >= 1"))
     T = eltype(A)
     _s_check_scalar(T)
     k = _kind(A)
