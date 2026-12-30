@@ -229,7 +229,9 @@ hr { border:0; border-top:1px solid var(--rule); margin:2.5rem 0; }
 </li>
 <li><p><strong>Dimensions</strong>: mismatches throw <code>DimensionMismatch</code> with LinearAlgebra&#39;s messages.</p>
 </li>
-<li><p><strong>Element types</strong>: mixed element types are promoted. A real triangular factor can divide a complex right-hand side, for example. In-place operations keep the destination&#39;s type.</p>
+<li><p><strong>Element types</strong>: mixed element types are promoted. A real triangular factor can divide a complex right-hand side, for example. In-place operations keep the destination&#39;s type. Zig arrays are the exception: they combine only with Zig arrays of the same element type, and anything else throws <code>ArgumentError</code> &#40;convert explicitly, e.g. <code>ZigColMajorMatrix&#123;ComplexF64&#125;&#40;A&#41;</code>&#41;. Scalars &#40;<code>alpha</code>, <code>beta</code>&#41; are converted to the Zig arrays&#39; element type.</p>
+</li>
+<li><p><strong>Broadcasting</strong>: <code>A .&#43; 1</code>, <code>A &#43; B</code> and the like on Zig arrays give Zig arrays; element types Zig cannot hold &#40;<code>A .&gt; 0</code> gives <code>Bool</code>&#41; give plain arrays.</p>
 </li>
 <li><p><strong>Solves</strong>: triangular <code>\</code>, <code>/</code>, <code>ldiv&#33;</code> and <code>rdiv&#33;</code> use TRSM directly. For dense square matrices, <code>\</code> and <code>ldiv&#33;</code> factorize internally &#40;pivoted LDLᵀ for symmetric/Hermitian views, LU otherwise&#41;; <code>/</code> and <code>rdiv&#33;</code> remain triangular. Explicit factorization objects and their solves are documented in <a href="factorizations.html">Dense factorizations</a>.</p>
 </li>
