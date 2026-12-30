@@ -3,8 +3,8 @@
 #
 # `highlight_code_blocks(html)` rewrites every
 # `<pre><code class="language-L">…</code></pre>` emitted by the Markdown stdlib
-# for a supported language L (julia, zig, go, rust, cpp, python, r,
-# sh/bash/shell, toml) into tokens wrapped in `<span class="hl-…">`. Other
+# for a supported language L (julia, zig, go, rust, cpp, python, r, csharp, java,
+# swift, fortran, sh/bash/shell, toml) into tokens wrapped in `<span class="hl-…">`. Other
 # blocks are left untouched.
 
 const _JULIA_KEYWORDS = Set(split("""
@@ -75,6 +75,43 @@ const _CPP_KEYWORDS = Set(split("""
 const _R_KEYWORDS = Set(split("""
     break else FALSE for function if in Inf NA NaN next NULL repeat return TRUE
     while library require"""))
+
+const _CSHARP_KEYWORDS = Set(split("""
+    abstract as async await base bool break byte case catch char checked class
+    const continue decimal default delegate do double else enum event explicit
+    extern false finally fixed float for foreach goto if implicit in int
+    interface internal is lock long namespace new null object operator out
+    override params private protected public readonly ref return sbyte sealed
+    short sizeof stackalloc static string struct switch this throw true try
+    typeof uint ulong unchecked unsafe ushort using var virtual void volatile
+    while yield"""))
+
+const _JAVA_KEYWORDS = Set(split("""
+    abstract assert boolean break byte case catch char class const continue
+    default do double else enum extends false final finally float for goto if
+    implements import instanceof int interface long native new null package
+    private protected public return short static strictfp super switch
+    synchronized this throw throws transient true try var void volatile while"""))
+
+const _SWIFT_KEYWORDS = Set(split("""
+    actor any as associatedtype async await break case catch class continue
+    convenience default defer deinit do else enum extension fallthrough false
+    fileprivate final for func get guard if import in init inout internal is
+    lazy let mutating nonisolated nil nonmutating open operator optional
+    override package private protocol public repeat required rethrows return
+    self Self set some static struct subscript super switch throw throws true
+    try typealias unowned var weak where while"""))
+
+const _FORTRAN_KEYWORDS = Set(split("""
+    allocate allocatable array associate backspace bind block call case
+    character class close common complex contains continue cycle data
+    deallocate default dimension do double else elseif end endif entry
+    equivalence exit external final flush format function generic goto if
+    implicit import in include inquire integer intent interface intrinsic kind
+    logical module namelist none nullify only open operator optional out
+    parameter pause pointer precision print private procedure program public
+    pure read real recursive result return save select sequence stop
+    subroutine target then type use value volatile where while write"""))
 
 const _SH_KEYWORDS = Set(split("""
     case do done elif else esac export fi for function if in then until while"""))
@@ -159,6 +196,38 @@ const _RULES = Dict{String,Vector{Tuple{Union{Nothing,String},Regex}}}(
         ("number", r"\b(?:0x[0-9a-fA-F]+|\d[\d_]*(?:\.\d+)?(?:[eE][+-]?\d+)?L?)\b"),
         ("ident", r"[A-Za-z.][A-Za-z0-9._]*"),
     ],
+    "csharp" => [
+        ("comment", r"//[^\n]*"),
+        ("comment", r"/\*[\s\S]*?\*/"),
+        ("string", r"\$?@?\"(?:\"\"|\\.|[^\"\\])*\""),
+        ("string", r"'(?:\\.|[^'\\])'"),
+        ("number", r"\b(?:0x[0-9a-fA-F_]+|\d[\d_]*(?:\.\d+)?(?:[eE][+-]?\d+)?[fFdDmM]?)\b"),
+        ("ident", r"@?[A-Za-z_][A-Za-z0-9_]*"),
+    ],
+    "java" => [
+        ("comment", r"//[^\n]*"),
+        ("comment", r"/\*[\s\S]*?\*/"),
+        ("string", r"\"\"\"[\s\S]*?\"\"\""),
+        ("string", r"\"(?:\\.|[^\"\\])*\""),
+        ("string", r"'(?:\\.|[^'\\])'"),
+        ("number", r"\b(?:0x[0-9a-fA-F_]+|\d[\d_]*(?:\.\d+)?(?:[eE][+-]?\d+)?[fFdDlL]?)\b"),
+        ("ident", r"[A-Za-z_][A-Za-z0-9_]*"),
+    ],
+    "swift" => [
+        ("comment", r"//[^\n]*"),
+        ("comment", r"/\*[\s\S]*?\*/"),
+        ("string", r"\"\"\"[\s\S]*?\"\"\""),
+        ("string", r"\"(?:\\.|[^\"\\])*\""),
+        ("number", r"\b(?:0x[0-9a-fA-F_]+|\d[\d_]*(?:\.\d+)?(?:[eE][+-]?\d+)?)\b"),
+        ("ident", r"[A-Za-z_][A-Za-z0-9_]*"),
+    ],
+    "fortran" => [
+        ("comment", r"![^\n]*"),
+        ("string", r"'(?:''|[^'\n])*'"),
+        ("string", r"\"(?:\"\"|[^\"\n])*\""),
+        ("number", r"\b\d[\d_]*(?:\.\d+)?(?:_[A-Za-z0-9_]+)?(?:[eEdD][+-]?\d+)?\b"),
+        ("ident", r"[A-Za-z_][A-Za-z0-9_]*"),
+    ],
     "sh" => [
         ("comment", r"(?<![^\s])#[^\n]*"),
         ("string", r"\"(?:\\.|[^\"\\])*\""),
@@ -188,6 +257,8 @@ end
 _RULES["golang"] = _RULES["go"]
 _RULES["rs"] = _RULES["rust"]
 _RULES["c++"] = _RULES["cpp"]
+_RULES["cs"] = _RULES["csharp"]
+_RULES["f90"] = _RULES["fortran"]
 
 function _escape(s::AbstractString)
     return replace(s, "&" => "&amp;", "<" => "&lt;", ">" => "&gt;", "\"" => "&quot;")
@@ -242,6 +313,21 @@ function _ident_class(lang, word, rest)
     elseif lang == "r"
         word in _R_KEYWORDS && return "keyword"
         _typelike(word) && return "type"
+        startswith(rest, "(") && return "fn"
+    elseif lang in ("csharp", "cs")
+        word in _CSHARP_KEYWORDS && return "keyword"
+        _typelike(word) && return "type"
+        startswith(rest, "(") && return "fn"
+    elseif lang == "java"
+        word in _JAVA_KEYWORDS && return "keyword"
+        _typelike(word) && return "type"
+        startswith(rest, "(") && return "fn"
+    elseif lang == "swift"
+        word in _SWIFT_KEYWORDS && return "keyword"
+        _typelike(word) && return "type"
+        startswith(rest, "(") && return "fn"
+    elseif lang in ("fortran", "f90")
+        word in _FORTRAN_KEYWORDS && return "keyword"
         startswith(rest, "(") && return "fn"
     elseif lang in ("sh", "bash", "shell", "console")
         word in _SH_KEYWORDS && return "keyword"

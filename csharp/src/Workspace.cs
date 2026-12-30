@@ -1,0 +1,608 @@
+namespace Jabr;
+
+public enum Op { N = 0, T = 1, J = 2, C = 3 }
+
+/// <summary>A libjabr workspace for double-precision matrices.</summary>
+public sealed unsafe class Workspace : IDisposable
+{
+    private static readonly ThreadLocal<Workspace> Default = new(() => new Workspace());
+    internal IntPtr Ptr;
+    private bool _closed;
+    public int MaxThreadsConfigured { get; }
+
+    public Workspace() : this(Math.Max(1, Environment.ProcessorCount)) {}
+    public Workspace(int maxThreads)
+    {
+        if (maxThreads <= 0) maxThreads = 1;
+        int status = Native.WsCreate((nuint)maxThreads, out IntPtr ptr);
+        Native.CheckStatus("NewWorkspace", status, 0);
+        if (ptr == IntPtr.Zero) throw new JabrException("libjabr returned a null workspace");
+        Ptr = ptr;
+        MaxThreadsConfigured = maxThreads;
+    }
+
+    internal static Workspace DefaultWorkspace => Default.Value!;
+
+    public int MaxThreads
+    {
+        get
+        {
+            EnsureOpen();
+            return (int)Native.WsMax(Ptr);
+        }
+    }
+
+    internal void EnsureOpen()
+    {
+        if (_closed || Ptr == IntPtr.Zero) throw new JabrException("jabr: workspace is closed");
+    }
+
+    public void Close()
+    {
+        if (!_closed)
+        {
+            _closed = true;
+            Native.WsDestroy(Ptr);
+            Ptr = IntPtr.Zero;
+        }
+    }
+
+    public void Dispose() => Close();
+
+    internal static Matrix FromColMajor(double[] buf, int rows, int cols, int ld)
+    {
+        var m = new Matrix(rows, cols);
+        for (int j = 0; j < cols; ++j)
+            for (int i = 0; i < rows; ++i) m[i, j] = buf[j * ld + i];
+        return m;
+    }
+
+    public void Gemm(Matrix c, Matrix a, Matrix b, double alpha = 1.0, double beta = 0.0,
+        Op opA = Op.N, Op opB = Op.N, int threads = 1)
+    {
+        EnsureOpen();
+        fixed (double* cp = c.Data)
+        fixed (double* ap = a.Data)
+        fixed (double* bp = b.Data)
+        {
+            var cd = Native.MakeMatrix(cp, c.Rows, c.Cols, c.Cols, 0);
+            var ad = Native.MakeMatrix(ap, a.Rows, a.Cols, a.Cols, 0);
+            var bd = Native.MakeMatrix(bp, b.Rows, b.Cols, b.Cols, 0);
+            double al = alpha, be = beta;
+            int status = Native.Gemm(Ptr, &cd, &ad, (int)opA, &bd, (int)opB, &al, &be,
+                (nuint)threads);
+            Native.CheckStatus("Gemm", status, 0);
+        }
+    }
+
+    public void Gemmt(Matrix c, Matrix a, Matrix b, double alpha, double beta, bool upper = true,
+        Op opA = Op.N, Op opB = Op.N, int threads = 1)
+    {
+        EnsureOpen();
+        fixed (double* cp = c.Data)
+        fixed (double* ap = a.Data)
+        fixed (double* bp = b.Data)
+        {
+            var cd = Native.MakeMatrix(cp, c.Rows, c.Cols, c.Cols, 0);
+            var ad = Native.MakeMatrix(ap, a.Rows, a.Cols, a.Cols, 0);
+            var bd = Native.MakeMatrix(bp, b.Rows, b.Cols, b.Cols, 0);
+            double al = alpha, be = beta;
+            int status = Native.Gemmt(Ptr, &cd, upper ? 1 : 0, &ad, (int)opA, &bd, (int)opB,
+                &al, &be, (nuint)threads);
+            Native.CheckStatus("Gemmt", status, 0);
+        }
+    }
+
+    public void Rankk(Matrix c, Matrix a, Matrix? b, double alpha, double beta,
+        bool upper = true, bool hermitian = false, Op opA = Op.N, Op opB = Op.N, int threads = 1)
+    {
+        EnsureOpen();
+        fixed (double* cp = c.Data)
+        fixed (double* ap = a.Data)
+        {
+            double[]? bData = b?.Data;
+            fixed (double* bp = bData)
+            {
+                var cd = Native.MakeMatrix(cp, c.Rows, c.Cols, c.Cols, 0);
+                var ad = Native.MakeMatrix(ap, a.Rows, a.Cols, a.Cols, 0);
+                var bd = b == null ? default : Native.MakeMatrix(bp, b.Rows, b.Cols, b.Cols, 0);
+                Native.JabrMatrix* bptr = b == null ? null : &bd;
+                double al = alpha, be = beta;
+                int status = Native.Rankk(Ptr, &cd, upper ? 1 : 0, hermitian ? 1 : 0,
+                    &ad, (int)opA, bptr, (int)opB, &al, &be, (nuint)threads);
+                Native.CheckStatus("RankK", status, 0);
+            }
+        }
+    }
+
+    public void Symm(Matrix c, Matrix a, Matrix b, double alpha, double beta, bool upper = true,
+        bool hermitian = false, bool conjA = false, Op opB = Op.N, bool sideLeft = true,
+        int threads = 1)
+    {
+        EnsureOpen();
+        fixed (double* cp = c.Data)
+        fixed (double* ap = a.Data)
+        fixed (double* bp = b.Data)
+        {
+            var cd = Native.MakeMatrix(cp, c.Rows, c.Cols, c.Cols, 0);
+            var ad = Native.MakeMatrix(ap, a.Rows, a.Cols, a.Cols, 0);
+            var bd = Native.MakeMatrix(bp, b.Rows, b.Cols, b.Cols, 0);
+            double al = alpha, be = beta;
+            int status = Native.Symm(Ptr, &cd, &ad, upper ? 1 : 0, hermitian ? 1 : 0,
+                conjA ? 1 : 0, &bd, (int)opB, &al, &be, sideLeft ? 1 : 0, (nuint)threads);
+            Native.CheckStatus("Symm", status, 0);
+        }
+    }
+
+    public void Trmm(Matrix a, Matrix x, double alpha = 1.0, bool upper = true, Op opA = Op.N,
+        bool unit = false, bool sideLeft = true, int threads = 1)
+    {
+        EnsureOpen();
+        fixed (double* ap = a.Data)
+        fixed (double* xp = x.Data)
+        {
+            var ad = Native.MakeMatrix(ap, a.Rows, a.Cols, a.Cols, 0);
+            var xd = Native.MakeMatrix(xp, x.Rows, x.Cols, x.Cols, 0);
+            double al = alpha;
+            int status = Native.Trmm(Ptr, &ad, upper ? 1 : 0, (int)opA, unit ? 1 : 0, &xd,
+                &al, sideLeft ? 1 : 0, (nuint)threads);
+            Native.CheckStatus("Trmm", status, 0);
+        }
+    }
+
+    public void Trsm(Matrix a, Matrix x, double alpha = 1.0, bool upper = true, Op opA = Op.N,
+        bool unit = false, bool sideLeft = true, int threads = 1)
+    {
+        EnsureOpen();
+        fixed (double* ap = a.Data)
+        fixed (double* xp = x.Data)
+        {
+            var ad = Native.MakeMatrix(ap, a.Rows, a.Cols, a.Cols, 0);
+            var xd = Native.MakeMatrix(xp, x.Rows, x.Cols, x.Cols, 0);
+            double al = alpha;
+            int status = Native.Trsm(Ptr, &ad, upper ? 1 : 0, (int)opA, unit ? 1 : 0, &xd,
+                &al, sideLeft ? 1 : 0, (nuint)threads);
+            Native.CheckStatus("Trsm", status, 0);
+        }
+    }
+
+    public double Dot(double[] x, double[] y)
+    {
+        EnsureOpen();
+        fixed (double* xp = x)
+        fixed (double* yp = y)
+        {
+            var xd = Native.MakeVector(xp, x.Length);
+            var yd = Native.MakeVector(yp, y.Length);
+            double output = 0;
+            int status = Native.Dotu(&xd, &yd, &output);
+            Native.CheckStatus("Dot", status, 0);
+            return output;
+        }
+    }
+
+    public double Dotc(double[] x, double[] y)
+    {
+        EnsureOpen();
+        fixed (double* xp = x)
+        fixed (double* yp = y)
+        {
+            var xd = Native.MakeVector(xp, x.Length);
+            var yd = Native.MakeVector(yp, y.Length);
+            double output = 0;
+            int status = Native.Dotc(&xd, &yd, &output);
+            Native.CheckStatus("Dotc", status, 0);
+            return output;
+        }
+    }
+
+    public double Nrm2(double[] x)
+    {
+        EnsureOpen();
+        fixed (double* xp = x)
+        {
+            var xd = Native.MakeVector(xp, x.Length);
+            double output = 0;
+            int status = Native.Nrm2(&xd, &output);
+            Native.CheckStatus("Nrm2", status, 0);
+            return output;
+        }
+    }
+
+    public double Asum(double[] x)
+    {
+        EnsureOpen();
+        fixed (double* xp = x)
+        {
+            var xd = Native.MakeVector(xp, x.Length);
+            double output = 0;
+            int status = Native.Asum(&xd, &output);
+            Native.CheckStatus("Asum", status, 0);
+            return output;
+        }
+    }
+
+    public int Iamax(double[] x)
+    {
+        EnsureOpen();
+        fixed (double* xp = x)
+        {
+            var xd = Native.MakeVector(xp, x.Length);
+            nuint output = 0;
+            int status = Native.Iamax(&xd, &output);
+            Native.CheckStatus("Iamax", status, 0);
+            return (int)output;
+        }
+    }
+
+    public void Axpy(double alpha, double[] x, double[] y)
+    {
+        EnsureOpen();
+        fixed (double* xp = x)
+        fixed (double* yp = y)
+        {
+            var xd = Native.MakeVector(xp, x.Length);
+            var yd = Native.MakeVector(yp, y.Length);
+            double al = alpha;
+            int status = Native.Axpy(&al, &xd, &yd);
+            Native.CheckStatus("Axpy", status, 0);
+        }
+    }
+
+    public void Axpby(double alpha, double[] x, double beta, double[] y)
+    {
+        EnsureOpen();
+        fixed (double* xp = x)
+        fixed (double* yp = y)
+        {
+            var xd = Native.MakeVector(xp, x.Length);
+            var yd = Native.MakeVector(yp, y.Length);
+            double al = alpha, be = beta;
+            int status = Native.Axpby(&al, &xd, &be, &yd);
+            Native.CheckStatus("Axpby", status, 0);
+        }
+    }
+
+    public void Scal(double alpha, double[] x)
+    {
+        EnsureOpen();
+        fixed (double* xp = x)
+        {
+            var xd = Native.MakeVector(xp, x.Length);
+            double al = alpha;
+            int status = Native.Scal(&al, &xd);
+            Native.CheckStatus("Scal", status, 0);
+        }
+    }
+
+    public void Copy(double[] x, double[] y)
+    {
+        EnsureOpen();
+        fixed (double* xp = x)
+        fixed (double* yp = y)
+        {
+            var xd = Native.MakeVector(xp, x.Length);
+            var yd = Native.MakeVector(yp, y.Length);
+            int status = Native.Copy(&xd, &yd);
+            Native.CheckStatus("Copy", status, 0);
+        }
+    }
+
+    public void Swap(double[] x, double[] y)
+    {
+        EnsureOpen();
+        fixed (double* xp = x)
+        fixed (double* yp = y)
+        {
+            var xd = Native.MakeVector(xp, x.Length);
+            var yd = Native.MakeVector(yp, y.Length);
+            int status = Native.Swap(&xd, &yd);
+            Native.CheckStatus("Swap", status, 0);
+        }
+    }
+
+    public void Rot(double[] x, double[] y, double c, double s)
+    {
+        EnsureOpen();
+        fixed (double* xp = x)
+        fixed (double* yp = y)
+        {
+            var xd = Native.MakeVector(xp, x.Length);
+            var yd = Native.MakeVector(yp, y.Length);
+            double cc = c, ss = s;
+            int status = Native.Rot(&xd, &yd, &cc, &ss);
+            Native.CheckStatus("Rot", status, 0);
+        }
+    }
+
+    public (double r, double c, double s) Rotg(double a, double b)
+    {
+        EnsureOpen();
+        double aa = a, bb = b, c = 0, s = 0;
+        int status = Native.Rotg(&aa, &bb, &c, &s);
+        Native.CheckStatus("Rotg", status, 0);
+        return (aa, c, s);
+    }
+
+    public void Gemv(Matrix a, double[] x, double[] y, double alpha = 1.0, double beta = 0.0,
+        Op opA = Op.N)
+    {
+        EnsureOpen();
+        fixed (double* ap = a.Data)
+        fixed (double* xp = x)
+        fixed (double* yp = y)
+        {
+            var ad = Native.MakeMatrix(ap, a.Rows, a.Cols, a.Cols, 0);
+            var xd = Native.MakeVector(xp, x.Length);
+            var yd = Native.MakeVector(yp, y.Length);
+            double al = alpha, be = beta;
+            int status = Native.Gemv(&ad, (int)opA, &xd, &yd, &al, &be);
+            Native.CheckStatus("Gemv", status, 0);
+        }
+    }
+
+    public void Symv(Matrix a, double[] x, double[] y, double alpha = 1.0, double beta = 0.0,
+        bool upper = true)
+    {
+        EnsureOpen();
+        fixed (double* ap = a.Data)
+        fixed (double* xp = x)
+        fixed (double* yp = y)
+        {
+            var ad = Native.MakeMatrix(ap, a.Rows, a.Cols, a.Cols, 0);
+            var xd = Native.MakeVector(xp, x.Length);
+            var yd = Native.MakeVector(yp, y.Length);
+            double al = alpha, be = beta;
+            int status = Native.Symv(&ad, upper ? 1 : 0, 0, 0, &xd, &yd, &al, &be);
+            Native.CheckStatus("Symv", status, 0);
+        }
+    }
+
+    public void Trmv(Matrix a, double[] x, bool upper = true, Op opA = Op.N, bool unit = false)
+    {
+        EnsureOpen();
+        fixed (double* ap = a.Data)
+        fixed (double* xp = x)
+        {
+            var ad = Native.MakeMatrix(ap, a.Rows, a.Cols, a.Cols, 0);
+            var xd = Native.MakeVector(xp, x.Length);
+            int status = Native.Trmv(&ad, upper ? 1 : 0, (int)opA, unit ? 1 : 0, &xd);
+            Native.CheckStatus("Trmv", status, 0);
+        }
+    }
+
+    public void Trsv(Matrix a, double[] x, bool upper = true, Op opA = Op.N, bool unit = false)
+    {
+        EnsureOpen();
+        fixed (double* ap = a.Data)
+        fixed (double* xp = x)
+        {
+            var ad = Native.MakeMatrix(ap, a.Rows, a.Cols, a.Cols, 0);
+            var xd = Native.MakeVector(xp, x.Length);
+            int status = Native.Trsv(&ad, upper ? 1 : 0, (int)opA, unit ? 1 : 0, &xd);
+            Native.CheckStatus("Trsv", status, 0);
+        }
+    }
+
+    public void Ger(Matrix a, double[] x, double[] y, double alpha = 1.0, bool conjY = false)
+    {
+        EnsureOpen();
+        fixed (double* ap = a.Data)
+        fixed (double* xp = x)
+        fixed (double* yp = y)
+        {
+            var ad = Native.MakeMatrix(ap, a.Rows, a.Cols, a.Cols, 0);
+            var xd = Native.MakeVector(xp, x.Length);
+            var yd = Native.MakeVector(yp, y.Length);
+            double al = alpha;
+            int status = Native.Ger(&ad, &xd, &yd, &al, conjY ? 1 : 0);
+            Native.CheckStatus("Ger", status, 0);
+        }
+    }
+
+    public void Syr(Matrix a, double[] x, double alpha = 1.0, bool upper = true)
+    {
+        EnsureOpen();
+        fixed (double* ap = a.Data)
+        fixed (double* xp = x)
+        {
+            var ad = Native.MakeMatrix(ap, a.Rows, a.Cols, a.Cols, 0);
+            var xd = Native.MakeVector(xp, x.Length);
+            double al = alpha;
+            int status = Native.Syr(&ad, upper ? 1 : 0, 0, &xd, &al);
+            Native.CheckStatus("Syr", status, 0);
+        }
+    }
+
+    public void Syr2(Matrix a, double[] x, double[] y, double alpha = 1.0, bool upper = true)
+    {
+        EnsureOpen();
+        fixed (double* ap = a.Data)
+        fixed (double* xp = x)
+        fixed (double* yp = y)
+        {
+            var ad = Native.MakeMatrix(ap, a.Rows, a.Cols, a.Cols, 0);
+            var xd = Native.MakeVector(xp, x.Length);
+            var yd = Native.MakeVector(yp, y.Length);
+            double al = alpha;
+            int status = Native.Syr2(&ad, upper ? 1 : 0, 0, &xd, &yd, &al);
+            Native.CheckStatus("Syr2", status, 0);
+        }
+    }
+
+    public Matrix Mul(Matrix a, Matrix b)
+    {
+        if (a.Cols != b.Rows)
+            throw new JabrException(
+                $"Mul: inner dimensions do not match ({a.Rows}x{a.Cols} * {b.Rows}x{b.Cols})", 2, 0);
+        var c = new Matrix(a.Rows, b.Cols);
+        Gemm(c, a, b);
+        return c;
+    }
+
+    public CholeskyFactor Cholesky(Matrix a)
+    {
+        EnsureOpen();
+        if (a.Rows != a.Cols) throw new JabrException("Cholesky: input must be square", 2, 0);
+        int n = a.Rows;
+        var raw = new double[n * n];
+        nuint info = 0;
+        int status;
+        fixed (double* ap = a.Data)
+        fixed (double* rp = raw)
+        {
+            var ad = Native.MakeMatrix(ap, n, n, n, 0);
+            var ld = Native.MakeMatrix(rp, n, n, n, 1);
+            status = Native.Cholesky(Ptr, &ad, &ld, 1, 1, 1, 1, &info);
+        }
+        Native.CheckStatus("Cholesky", status, info);
+        return new CholeskyFactor(this, FromColMajor(raw, n, n, n), n, (int)info);
+    }
+
+    public LUFactor Lu(Matrix a)
+    {
+        EnsureOpen();
+        int m = a.Rows, n = a.Cols, k = Math.Min(m, n);
+        var raw = new double[m * n];
+        var piv = new nuint[k];
+        nuint info = 0;
+        int status;
+        fixed (double* ap = a.Data)
+        fixed (double* rp = raw)
+        fixed (nuint* pp = piv)
+        {
+            var ad = Native.MakeMatrix(ap, m, n, n, 0);
+            var od = Native.MakeMatrix(rp, m, n, m, 1);
+            nuint* pivPtr = k == 0 ? null : pp;
+            status = Native.Lu(Ptr, &ad, &od, pivPtr, 1, 1, &info);
+        }
+        Native.CheckStatus("LU", status, info);
+        var pivots = new int[k];
+        for (int i = 0; i < k; ++i)
+        {
+            pivots[i] = (int)piv[i];
+            if (pivots[i] < 0 || pivots[i] >= m)
+                throw new JabrException("LU returned an invalid pivot");
+        }
+        var p = new int[m];
+        for (int i = 0; i < m; ++i) p[i] = i;
+        for (int i = 0; i < k; ++i)
+        {
+            int q = pivots[i];
+            (p[i], p[q]) = (p[q], p[i]);
+        }
+        return new LUFactor(this, FromColMajor(raw, m, n, m), pivots, p, m, n, (int)info);
+    }
+
+    public QRFactor Qr(Matrix a, bool pivot = false)
+    {
+        EnsureOpen();
+        int m = a.Rows, n = a.Cols, k = Math.Min(m, n);
+        var raw = new double[m * n];
+        var tau = new double[k];
+        var piv = new nuint[n];
+        nuint info = 0;
+        int status;
+        fixed (double* ap = a.Data)
+        fixed (double* rp = raw)
+        fixed (double* tp = tau)
+        fixed (nuint* pp = piv)
+        {
+            var ad = Native.MakeMatrix(ap, m, n, n, 0);
+            var od = Native.MakeMatrix(rp, m, n, m, 1);
+            double* tauPtr = k == 0 ? null : tp;
+            nuint* pivPtr = n == 0 ? null : pp;
+            status = Native.Qr(Ptr, &ad, &od, tauPtr, pivPtr, pivot ? 1 : 0, 1, &info);
+        }
+        Native.CheckStatus("QR", status, info);
+        var p = new int[n];
+        for (int i = 0; i < n; ++i) p[i] = (int)piv[i];
+        return new QRFactor(this, FromColMajor(raw, m, n, m), tau, p, m, n, pivot, (int)info);
+    }
+
+    public LDLTFactor Ldlt(Matrix a, bool unpivoted = false)
+    {
+        EnsureOpen();
+        if (a.Rows != a.Cols) throw new JabrException("LDLT: input must be square", 2, 0);
+        int n = a.Rows;
+        var lraw = new double[n * n];
+        var draw = new double[n * n];
+        var perm = new nuint[n];
+        var block2 = new byte[n];
+        nuint info = 0;
+        int status;
+        fixed (double* ap = a.Data)
+        fixed (double* lp = lraw)
+        fixed (double* dp = draw)
+        fixed (nuint* pp = perm)
+        fixed (byte* bp = block2)
+        {
+            var ad = Native.MakeMatrix(ap, n, n, n, 0);
+            var ld = Native.MakeMatrix(lp, n, n, n, 1);
+            var dd = Native.MakeMatrix(dp, n, n, n, 1);
+            nuint* permPtr = n == 0 ? null : pp;
+            byte* blockPtr = n == 0 ? null : bp;
+            var fn = unpivoted ? Native.LdltUnpivoted : Native.Ldlt;
+            status = fn(Ptr, &ad, &ld, &dd, permPtr, blockPtr, 1, 0, 1, 1, &info);
+        }
+        Native.CheckStatus("LDLT", status, info);
+        var p = new int[n];
+        var b2 = new bool[n];
+        for (int i = 0; i < n; ++i)
+        {
+            p[i] = (int)perm[i];
+            b2[i] = block2[i] != 0;
+        }
+        return new LDLTFactor(this, FromColMajor(lraw, n, n, n), FromColMajor(draw, n, n, n),
+            p, b2, n, (int)info);
+    }
+
+    public LQFactor Lq(Matrix a)
+    {
+        var qr = Qr(a.Transpose(), false);
+        return new LQFactor(this, a.Rows, a.Cols, qr);
+    }
+
+    public Matrix Solve(Matrix a, Matrix b)
+    {
+        if (a.Rows != a.Cols) throw new JabrException("Solve: matrix must be square", 2, 0);
+        return Lu(a).Solve(b);
+    }
+
+    public double[] Solve(Matrix a, double[] b)
+    {
+        if (a.Rows != a.Cols) throw new JabrException("Solve: matrix must be square", 2, 0);
+        return Lu(a).Solve(b);
+    }
+
+    public Matrix Inv(Matrix a)
+    {
+        if (a.Rows != a.Cols) throw new JabrException("Inv: matrix must be square", 2, 0);
+        return Lu(a).Solve(Matrix.Eye(a.Rows));
+    }
+
+    public double Det(Matrix a)
+    {
+        if (a.Rows != a.Cols) throw new JabrException("Det: matrix must be square", 2, 0);
+        return Lu(a).Det();
+    }
+
+    public void SolveTriangular(Matrix a, Matrix b, bool lower = false, Op op = Op.N,
+        bool unit = false)
+    {
+        Trsm(a, b, 1.0, !lower, op, unit, true, 1);
+    }
+
+    public double[] SolveTriangular(Matrix a, double[] b, bool lower = false, Op op = Op.N,
+        bool unit = false)
+    {
+        if (a.Rows != a.Cols) throw new JabrException("solve_triangular: matrix must be square", 2, 0);
+        if (b.Length != a.Rows) throw new JabrException("solve_triangular: wrong length", 2, 0);
+        var work = new Matrix(a.Rows, 1);
+        for (int i = 0; i < a.Rows; ++i) work[i, 0] = b[i];
+        Trsm(a, work, 1.0, !lower, op, unit, true, 1);
+        var output = new double[a.Rows];
+        for (int i = 0; i < a.Rows; ++i) output[i] = work[i, 0];
+        return output;
+    }
+}

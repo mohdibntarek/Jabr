@@ -1,0 +1,563 @@
+package jabr;
+
+import java.lang.foreign.Arena;
+import java.lang.foreign.MemorySegment;
+import static java.lang.foreign.ValueLayout.*;
+
+/** A libjabr workspace for double-precision matrices. */
+public final class Workspace implements AutoCloseable {
+    private static final ThreadLocal<Workspace> DEFAULT = ThreadLocal.withInitial(Workspace::new);
+    final MemorySegment ptr;
+    private boolean closed;
+    private final int maxThreads;
+
+    public Workspace() { this(Math.max(1, Runtime.getRuntime().availableProcessors())); }
+
+    public Workspace(int maxThreads) {
+        if (maxThreads <= 0) maxThreads = 1;
+        try (Arena arena = Arena.ofConfined()) {
+            MemorySegment out = arena.allocate(Native.ADDR);
+            int status = Native.callInt(Native.WS_CREATE, (long) maxThreads, out);
+            Native.checkStatus("NewWorkspace", status, 0);
+            this.ptr = out.get(Native.ADDR, 0);
+            if (this.ptr == null || this.ptr.address() == 0) {
+                throw new JabrException("libjabr returned a null workspace");
+            }
+            this.maxThreads = maxThreads;
+        }
+    }
+
+    static Workspace defaultWorkspace() { return DEFAULT.get(); }
+
+    public synchronized int maxThreads() {
+        ensureOpen();
+        return (int) Native.callLong(Native.WS_MAX_THREADS, ptr);
+    }
+
+    synchronized void ensureOpen() {
+        if (closed || ptr == null || ptr.address() == 0) {
+            throw new JabrException("jabr: workspace is closed");
+        }
+    }
+
+    @Override
+    public synchronized void close() {
+        if (!closed) {
+            closed = true;
+            Native.callVoid(Native.WS_DESTROY, ptr);
+        }
+    }
+
+    static MemorySegment allocArray(Arena arena, double[] values) {
+        if (values.length == 0) return MemorySegment.NULL;
+        MemorySegment seg = arena.allocate((long) values.length * 8L, 8);
+        for (int i = 0; i < values.length; ++i) seg.set(JAVA_DOUBLE, (long) i * 8L, values[i]);
+        return seg;
+    }
+
+    static double[] readArray(MemorySegment seg, int len) {
+        if (len == 0) return new double[0];
+        double[] out = new double[len];
+        for (int i = 0; i < len; ++i) out[i] = seg.get(JAVA_DOUBLE, (long) i * 8L);
+        return out;
+    }
+
+    static Matrix colMajorMatrix(MemorySegment seg, int rows, int cols, int ld) {
+        Matrix out = new Matrix(rows, cols);
+        for (int j = 0; j < cols; ++j)
+            for (int i = 0; i < rows; ++i)
+                out.set(i, j, seg.get(JAVA_DOUBLE, ((long) j * ld + i) * 8L));
+        return out;
+    }
+
+    private static MemorySegment colMajorBuffer(Arena arena, int rows, int cols) {
+        long bytes = (long) rows * cols * 8L;
+        return bytes == 0 ? MemorySegment.NULL : arena.allocate(bytes, 8);
+    }
+
+    // ------------------------------------------------------------------
+    // BLAS calls
+    // ------------------------------------------------------------------
+
+    public synchronized void gemm(Matrix c, Matrix a, Matrix b, double alpha, double beta,
+                                  Op opA, Op opB, int threads) {
+        ensureOpen();
+        try (Arena arena = Arena.ofConfined()) {
+            MemorySegment cd = Native.matrixDesc(arena, c.data, c.rows, c.cols, c.cols, 0);
+            MemorySegment ad = Native.matrixDesc(arena, a.data, a.rows, a.cols, a.cols, 0);
+            MemorySegment bd = Native.matrixDesc(arena, b.data, b.rows, b.cols, b.cols, 0);
+            int status = Native.callInt(Native.GEMM, ptr, cd, ad, opA.code, bd, opB.code,
+                    Native.doublePtr(arena, alpha), Native.doublePtr(arena, beta), (long) threads);
+            Native.checkStatus("Gemm", status, 0);
+        }
+    }
+
+    public synchronized void gemm(Matrix c, Matrix a, Matrix b, double alpha, double beta) {
+        gemm(c, a, b, alpha, beta, Op.N, Op.N, 1);
+    }
+
+    public synchronized void gemmt(Matrix c, Matrix a, Matrix b, double alpha, double beta,
+                                   boolean upper, Op opA, Op opB, int threads) {
+        ensureOpen();
+        try (Arena arena = Arena.ofConfined()) {
+            MemorySegment cd = Native.matrixDesc(arena, c.data, c.rows, c.cols, c.cols, 0);
+            MemorySegment ad = Native.matrixDesc(arena, a.data, a.rows, a.cols, a.cols, 0);
+            MemorySegment bd = Native.matrixDesc(arena, b.data, b.rows, b.cols, b.cols, 0);
+            int status = Native.callInt(Native.GEMMT, ptr, cd, upper ? 1 : 0, ad, opA.code,
+                    bd, opB.code, Native.doublePtr(arena, alpha), Native.doublePtr(arena, beta),
+                    (long) threads);
+            Native.checkStatus("Gemmt", status, 0);
+        }
+    }
+
+    public synchronized void rankk(Matrix c, Matrix a, Matrix b, double alpha, double beta,
+                                   boolean upper, boolean hermitian, Op opA, Op opB,
+                                   int threads) {
+        ensureOpen();
+        try (Arena arena = Arena.ofConfined()) {
+            MemorySegment cd = Native.matrixDesc(arena, c.data, c.rows, c.cols, c.cols, 0);
+            MemorySegment ad = Native.matrixDesc(arena, a.data, a.rows, a.cols, a.cols, 0);
+            MemorySegment bd = b == null ? MemorySegment.NULL
+                    : Native.matrixDesc(arena, b.data, b.rows, b.cols, b.cols, 0);
+            int status = Native.callInt(Native.RANKK, ptr, cd, upper ? 1 : 0,
+                    hermitian ? 1 : 0, ad, opA.code, bd, opB.code,
+                    Native.doublePtr(arena, alpha), Native.doublePtr(arena, beta),
+                    (long) threads);
+            Native.checkStatus("RankK", status, 0);
+        }
+    }
+
+    public synchronized void symm(Matrix c, Matrix a, Matrix b, double alpha, double beta,
+                                  boolean upper, boolean hermitian, boolean conjA, Op opB,
+                                  boolean sideLeft, int threads) {
+        ensureOpen();
+        try (Arena arena = Arena.ofConfined()) {
+            MemorySegment cd = Native.matrixDesc(arena, c.data, c.rows, c.cols, c.cols, 0);
+            MemorySegment ad = Native.matrixDesc(arena, a.data, a.rows, a.cols, a.cols, 0);
+            MemorySegment bd = Native.matrixDesc(arena, b.data, b.rows, b.cols, b.cols, 0);
+            int status = Native.callInt(Native.SYMM, ptr, cd, ad, upper ? 1 : 0,
+                    hermitian ? 1 : 0, conjA ? 1 : 0, bd, opB.code,
+                    Native.doublePtr(arena, alpha), Native.doublePtr(arena, beta),
+                    sideLeft ? 1 : 0, (long) threads);
+            Native.checkStatus("Symm", status, 0);
+        }
+    }
+
+    public synchronized void trmm(Matrix a, Matrix x, double alpha, boolean upper, Op opA,
+                                  boolean unit, boolean sideLeft, int threads) {
+        ensureOpen();
+        try (Arena arena = Arena.ofConfined()) {
+            MemorySegment ad = Native.matrixDesc(arena, a.data, a.rows, a.cols, a.cols, 0);
+            MemorySegment xd = Native.matrixDesc(arena, x.data, x.rows, x.cols, x.cols, 0);
+            int status = Native.callInt(Native.TRMM, ptr, ad, upper ? 1 : 0, opA.code,
+                    unit ? 1 : 0, xd, Native.doublePtr(arena, alpha), sideLeft ? 1 : 0,
+                    (long) threads);
+            Native.checkStatus("Trmm", status, 0);
+        }
+    }
+
+    public synchronized void trsm(Matrix a, Matrix x, double alpha, boolean upper, Op opA,
+                                  boolean unit, boolean sideLeft, int threads) {
+        ensureOpen();
+        try (Arena arena = Arena.ofConfined()) {
+            MemorySegment ad = Native.matrixDesc(arena, a.data, a.rows, a.cols, a.cols, 0);
+            MemorySegment xd = Native.matrixDesc(arena, x.data, x.rows, x.cols, x.cols, 0);
+            int status = Native.callInt(Native.TRSM, ptr, ad, upper ? 1 : 0, opA.code,
+                    unit ? 1 : 0, xd, Native.doublePtr(arena, alpha), sideLeft ? 1 : 0,
+                    (long) threads);
+            Native.checkStatus("Trsm", status, 0);
+        }
+    }
+
+    public synchronized double dot(double[] x, double[] y) {
+        ensureOpen();
+        try (Arena arena = Arena.ofConfined()) {
+            MemorySegment xd = Native.vectorDesc(arena, allocArray(arena, x), x.length, 1);
+            MemorySegment yd = Native.vectorDesc(arena, allocArray(arena, y), y.length, 1);
+            MemorySegment out = arena.allocate(JAVA_DOUBLE);
+            int status = Native.callInt(Native.DOTU, xd, yd, out);
+            Native.checkStatus("Dot", status, 0);
+            return out.get(JAVA_DOUBLE, 0);
+        }
+    }
+
+    public synchronized double dotc(double[] x, double[] y) {
+        ensureOpen();
+        try (Arena arena = Arena.ofConfined()) {
+            MemorySegment xd = Native.vectorDesc(arena, allocArray(arena, x), x.length, 1);
+            MemorySegment yd = Native.vectorDesc(arena, allocArray(arena, y), y.length, 1);
+            MemorySegment out = arena.allocate(JAVA_DOUBLE);
+            int status = Native.callInt(Native.DOTC, xd, yd, out);
+            Native.checkStatus("Dotc", status, 0);
+            return out.get(JAVA_DOUBLE, 0);
+        }
+    }
+
+    public synchronized double nrm2(double[] x) {
+        ensureOpen();
+        try (Arena arena = Arena.ofConfined()) {
+            MemorySegment xd = Native.vectorDesc(arena, allocArray(arena, x), x.length, 1);
+            MemorySegment out = arena.allocate(JAVA_DOUBLE);
+            int status = Native.callInt(Native.NRM2, xd, out);
+            Native.checkStatus("Nrm2", status, 0);
+            return out.get(JAVA_DOUBLE, 0);
+        }
+    }
+
+    public synchronized double asum(double[] x) {
+        ensureOpen();
+        try (Arena arena = Arena.ofConfined()) {
+            MemorySegment xd = Native.vectorDesc(arena, allocArray(arena, x), x.length, 1);
+            MemorySegment out = arena.allocate(JAVA_DOUBLE);
+            int status = Native.callInt(Native.ASUM, xd, out);
+            Native.checkStatus("Asum", status, 0);
+            return out.get(JAVA_DOUBLE, 0);
+        }
+    }
+
+    public synchronized int iamax(double[] x) {
+        ensureOpen();
+        try (Arena arena = Arena.ofConfined()) {
+            MemorySegment xd = Native.vectorDesc(arena, allocArray(arena, x), x.length, 1);
+            MemorySegment out = arena.allocate(JAVA_LONG);
+            int status = Native.callInt(Native.IAMAX, xd, out);
+            Native.checkStatus("Iamax", status, 0);
+            return (int) out.get(JAVA_LONG, 0);
+        }
+    }
+
+    public synchronized void axpy(double alpha, double[] x, double[] y) {
+        ensureOpen();
+        try (Arena arena = Arena.ofConfined()) {
+            MemorySegment xd = Native.vectorDesc(arena, allocArray(arena, x), x.length, 1);
+            MemorySegment yseg = allocArray(arena, y);
+            MemorySegment yd = Native.vectorDesc(arena, yseg, y.length, 1);
+            int status = Native.callInt(Native.AXPY, Native.doublePtr(arena, alpha), xd, yd);
+            Native.checkStatus("Axpy", status, 0);
+            double[] updated = readArray(yseg, y.length);
+            System.arraycopy(updated, 0, y, 0, y.length);
+        }
+    }
+
+    public synchronized void axpby(double alpha, double[] x, double beta, double[] y) {
+        ensureOpen();
+        try (Arena arena = Arena.ofConfined()) {
+            MemorySegment xd = Native.vectorDesc(arena, allocArray(arena, x), x.length, 1);
+            MemorySegment yseg = allocArray(arena, y);
+            MemorySegment yd = Native.vectorDesc(arena, yseg, y.length, 1);
+            int status = Native.callInt(Native.AXPBY, Native.doublePtr(arena, alpha), xd,
+                    Native.doublePtr(arena, beta), yd);
+            Native.checkStatus("Axpby", status, 0);
+            double[] updated = readArray(yseg, y.length);
+            System.arraycopy(updated, 0, y, 0, y.length);
+        }
+    }
+
+    public synchronized void scal(double alpha, double[] x) {
+        ensureOpen();
+        try (Arena arena = Arena.ofConfined()) {
+            MemorySegment xseg = allocArray(arena, x);
+            MemorySegment xd = Native.vectorDesc(arena, xseg, x.length, 1);
+            int status = Native.callInt(Native.SCAL, Native.doublePtr(arena, alpha), xd);
+            Native.checkStatus("Scal", status, 0);
+            double[] updated = readArray(xseg, x.length);
+            System.arraycopy(updated, 0, x, 0, x.length);
+        }
+    }
+
+    public synchronized void copy(double[] x, double[] y) {
+        ensureOpen();
+        try (Arena arena = Arena.ofConfined()) {
+            MemorySegment xd = Native.vectorDesc(arena, allocArray(arena, x), x.length, 1);
+            MemorySegment yseg = allocArray(arena, y);
+            MemorySegment yd = Native.vectorDesc(arena, yseg, y.length, 1);
+            int status = Native.callInt(Native.COPY, xd, yd);
+            Native.checkStatus("Copy", status, 0);
+            System.arraycopy(readArray(yseg, y.length), 0, y, 0, y.length);
+        }
+    }
+
+    public synchronized void swap(double[] x, double[] y) {
+        ensureOpen();
+        try (Arena arena = Arena.ofConfined()) {
+            MemorySegment xseg = allocArray(arena, x);
+            MemorySegment yseg = allocArray(arena, y);
+            MemorySegment xd = Native.vectorDesc(arena, xseg, x.length, 1);
+            MemorySegment yd = Native.vectorDesc(arena, yseg, y.length, 1);
+            int status = Native.callInt(Native.SWAP, xd, yd);
+            Native.checkStatus("Swap", status, 0);
+            System.arraycopy(readArray(xseg, x.length), 0, x, 0, x.length);
+            System.arraycopy(readArray(yseg, y.length), 0, y, 0, y.length);
+        }
+    }
+
+    public synchronized void rot(double[] x, double[] y, double c, double s) {
+        ensureOpen();
+        try (Arena arena = Arena.ofConfined()) {
+            MemorySegment xseg = allocArray(arena, x);
+            MemorySegment yseg = allocArray(arena, y);
+            MemorySegment xd = Native.vectorDesc(arena, xseg, x.length, 1);
+            MemorySegment yd = Native.vectorDesc(arena, yseg, y.length, 1);
+            int status = Native.callInt(Native.ROT, xd, yd,
+                    Native.doublePtr(arena, c), Native.doublePtr(arena, s));
+            Native.checkStatus("Rot", status, 0);
+            System.arraycopy(readArray(xseg, x.length), 0, x, 0, x.length);
+            System.arraycopy(readArray(yseg, y.length), 0, y, 0, y.length);
+        }
+    }
+
+    public synchronized double[] rotg(double a, double b) {
+        ensureOpen();
+        try (Arena arena = Arena.ofConfined()) {
+            MemorySegment ap = Native.doublePtr(arena, a);
+            MemorySegment bp = Native.doublePtr(arena, b);
+            MemorySegment cp = arena.allocate(JAVA_DOUBLE);
+            MemorySegment sp = arena.allocate(JAVA_DOUBLE);
+            int status = Native.callInt(Native.ROTG, ap, bp, cp, sp);
+            Native.checkStatus("Rotg", status, 0);
+            return new double[] {ap.get(JAVA_DOUBLE, 0), cp.get(JAVA_DOUBLE, 0), sp.get(JAVA_DOUBLE, 0)};
+        }
+    }
+
+    public synchronized void gemv(Matrix a, double[] x, double[] y, double alpha, double beta,
+                                  Op opA) {
+        ensureOpen();
+        try (Arena arena = Arena.ofConfined()) {
+            MemorySegment ad = Native.matrixDesc(arena, a.data, a.rows, a.cols, a.cols, 0);
+            MemorySegment xd = Native.vectorDesc(arena, allocArray(arena, x), x.length, 1);
+            MemorySegment yseg = allocArray(arena, y);
+            MemorySegment yd = Native.vectorDesc(arena, yseg, y.length, 1);
+            int status = Native.callInt(Native.GEMV, ad, opA.code, xd, yd,
+                    Native.doublePtr(arena, alpha), Native.doublePtr(arena, beta));
+            Native.checkStatus("Gemv", status, 0);
+            System.arraycopy(readArray(yseg, y.length), 0, y, 0, y.length);
+        }
+    }
+
+    public synchronized void symv(Matrix a, double[] x, double[] y, double alpha, double beta,
+                                  boolean upper) {
+        ensureOpen();
+        try (Arena arena = Arena.ofConfined()) {
+            MemorySegment ad = Native.matrixDesc(arena, a.data, a.rows, a.cols, a.cols, 0);
+            MemorySegment xd = Native.vectorDesc(arena, allocArray(arena, x), x.length, 1);
+            MemorySegment yseg = allocArray(arena, y);
+            MemorySegment yd = Native.vectorDesc(arena, yseg, y.length, 1);
+            int status = Native.callInt(Native.SYMV, ad, upper ? 1 : 0, 0, 0, xd, yd,
+                    Native.doublePtr(arena, alpha), Native.doublePtr(arena, beta));
+            Native.checkStatus("Symv", status, 0);
+            System.arraycopy(readArray(yseg, y.length), 0, y, 0, y.length);
+        }
+    }
+
+    public synchronized void trmv(Matrix a, double[] x, boolean upper, Op opA, boolean unit) {
+        ensureOpen();
+        try (Arena arena = Arena.ofConfined()) {
+            MemorySegment ad = Native.matrixDesc(arena, a.data, a.rows, a.cols, a.cols, 0);
+            MemorySegment xseg = allocArray(arena, x);
+            MemorySegment xd = Native.vectorDesc(arena, xseg, x.length, 1);
+            int status = Native.callInt(Native.TRMV, ad, upper ? 1 : 0, opA.code,
+                    unit ? 1 : 0, xd);
+            Native.checkStatus("Trmv", status, 0);
+            System.arraycopy(readArray(xseg, x.length), 0, x, 0, x.length);
+        }
+    }
+
+    public synchronized void trsv(Matrix a, double[] x, boolean upper, Op opA, boolean unit) {
+        ensureOpen();
+        try (Arena arena = Arena.ofConfined()) {
+            MemorySegment ad = Native.matrixDesc(arena, a.data, a.rows, a.cols, a.cols, 0);
+            MemorySegment xseg = allocArray(arena, x);
+            MemorySegment xd = Native.vectorDesc(arena, xseg, x.length, 1);
+            int status = Native.callInt(Native.TRSV, ad, upper ? 1 : 0, opA.code,
+                    unit ? 1 : 0, xd);
+            Native.checkStatus("Trsv", status, 0);
+            System.arraycopy(readArray(xseg, x.length), 0, x, 0, x.length);
+        }
+    }
+
+    public synchronized void ger(Matrix a, double[] x, double[] y, double alpha, boolean conjY) {
+        ensureOpen();
+        try (Arena arena = Arena.ofConfined()) {
+            MemorySegment ad = Native.matrixDesc(arena, a.data, a.rows, a.cols, a.cols, 0);
+            MemorySegment xd = Native.vectorDesc(arena, allocArray(arena, x), x.length, 1);
+            MemorySegment yd = Native.vectorDesc(arena, allocArray(arena, y), y.length, 1);
+            int status = Native.callInt(Native.GER, ad, xd, yd,
+                    Native.doublePtr(arena, alpha), conjY ? 1 : 0);
+            Native.checkStatus("Ger", status, 0);
+        }
+    }
+
+    public synchronized void syr(Matrix a, double[] x, double alpha, boolean upper) {
+        ensureOpen();
+        try (Arena arena = Arena.ofConfined()) {
+            MemorySegment ad = Native.matrixDesc(arena, a.data, a.rows, a.cols, a.cols, 0);
+            MemorySegment xd = Native.vectorDesc(arena, allocArray(arena, x), x.length, 1);
+            int status = Native.callInt(Native.SYR, ad, upper ? 1 : 0, 0, xd,
+                    Native.doublePtr(arena, alpha));
+            Native.checkStatus("Syr", status, 0);
+        }
+    }
+
+    public synchronized void syr2(Matrix a, double[] x, double[] y, double alpha, boolean upper) {
+        ensureOpen();
+        try (Arena arena = Arena.ofConfined()) {
+            MemorySegment ad = Native.matrixDesc(arena, a.data, a.rows, a.cols, a.cols, 0);
+            MemorySegment xd = Native.vectorDesc(arena, allocArray(arena, x), x.length, 1);
+            MemorySegment yd = Native.vectorDesc(arena, allocArray(arena, y), y.length, 1);
+            int status = Native.callInt(Native.SYR2, ad, upper ? 1 : 0, 0, xd, yd,
+                    Native.doublePtr(arena, alpha));
+            Native.checkStatus("Syr2", status, 0);
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // Julia LinearAlgebra-style API and factorization constructors
+    // ------------------------------------------------------------------
+
+    public synchronized Matrix mul(Matrix a, Matrix b) {
+        if (a.cols != b.rows) throw new JabrException(
+                "Mul: inner dimensions do not match (" + a.rows + "x" + a.cols + " * "
+                + b.rows + "x" + b.cols + ")", 2, 0);
+        Matrix c = new Matrix(a.rows, b.cols);
+        gemm(c, a, b, 1.0, 0.0, Op.N, Op.N, 1);
+        return c;
+    }
+
+    public synchronized CholeskyFactor cholesky(Matrix a) {
+        ensureOpen();
+        if (a.rows != a.cols) throw new JabrException("Cholesky: input must be square", 2, 0);
+        try (Arena arena = Arena.ofConfined()) {
+            int n = a.rows;
+            MemorySegment raw = colMajorBuffer(arena, n, n);
+            MemorySegment ad = Native.matrixDesc(arena, a.data, a.rows, a.cols, a.cols, 0);
+            MemorySegment ld = Native.matrixDesc(arena, raw, n, n, n, 1);
+            MemorySegment info = Native.longPtr(arena, 0);
+            int status = Native.callInt(Native.CHOLESKY, ptr, ad, ld, 1, 1, 1, 1L, info);
+            long inf = info.get(JAVA_LONG, 0);
+            Native.checkStatus("Cholesky", status, inf);
+            return new CholeskyFactor(this, colMajorMatrix(raw, n, n, n), n, (int) inf);
+        }
+    }
+
+    public synchronized LUFactor lu(Matrix a) {
+        ensureOpen();
+        try (Arena arena = Arena.ofConfined()) {
+            int m = a.rows, n = a.cols, k = Math.min(m, n);
+            MemorySegment raw = colMajorBuffer(arena, m, n);
+            MemorySegment ad = Native.matrixDesc(arena, a.data, a.rows, a.cols, a.cols, 0);
+            MemorySegment od = Native.matrixDesc(arena, raw, m, n, m, 1);
+            MemorySegment piv = k == 0 ? MemorySegment.NULL : arena.allocate((long) k * 8L, 8);
+            MemorySegment info = Native.longPtr(arena, 0);
+            int status = Native.callInt(Native.LU, ptr, ad, od, piv, 1, 1L, info);
+            long inf = info.get(JAVA_LONG, 0);
+            Native.checkStatus("LU", status, inf);
+            int[] pivots = new int[k];
+            for (int i = 0; i < k; ++i) {
+                pivots[i] = (int) piv.get(JAVA_LONG, (long) i * 8L);
+                if (pivots[i] < 0 || pivots[i] >= m) throw new JabrException("invalid LU pivot");
+            }
+            int[] p = new int[m];
+            for (int i = 0; i < m; ++i) p[i] = i;
+            for (int i = 0; i < k; ++i) {
+                int q = pivots[i];
+                int tmp = p[i]; p[i] = p[q]; p[q] = tmp;
+            }
+            return new LUFactor(this, colMajorMatrix(raw, m, n, m), pivots, p, m, n, (int) inf);
+        }
+    }
+
+    public synchronized QRFactor qr(Matrix a) { return qr(a, false); }
+
+    public synchronized QRFactor qr(Matrix a, boolean pivot) {
+        ensureOpen();
+        try (Arena arena = Arena.ofConfined()) {
+            int m = a.rows, n = a.cols, k = Math.min(m, n);
+            MemorySegment raw = colMajorBuffer(arena, m, n);
+            MemorySegment ad = Native.matrixDesc(arena, a.data, a.rows, a.cols, a.cols, 0);
+            MemorySegment od = Native.matrixDesc(arena, raw, m, n, m, 1);
+            MemorySegment tau = k == 0 ? MemorySegment.NULL : arena.allocate((long) k * 8L, 8);
+            MemorySegment piv = n == 0 ? MemorySegment.NULL : arena.allocate((long) n * 8L, 8);
+            MemorySegment info = Native.longPtr(arena, 0);
+            int status = Native.callInt(Native.QR, ptr, ad, od, tau, piv, pivot ? 1 : 0, 1L, info);
+            long inf = info.get(JAVA_LONG, 0);
+            Native.checkStatus("QR", status, inf);
+            double[] tauArr = new double[k];
+            for (int i = 0; i < k; ++i) tauArr[i] = tau.get(JAVA_DOUBLE, (long) i * 8L);
+            int[] p = new int[n];
+            for (int i = 0; i < n; ++i) p[i] = (int) piv.get(JAVA_LONG, (long) i * 8L);
+            return new QRFactor(this, colMajorMatrix(raw, m, n, m), tauArr, p, m, n,
+                    pivot, (int) inf);
+        }
+    }
+
+    public synchronized LDLTFactor ldlt(Matrix a) { return ldlt(a, false); }
+
+    public synchronized LDLTFactor ldlt(Matrix a, boolean unpivoted) {
+        ensureOpen();
+        if (a.rows != a.cols) throw new JabrException("LDLT: input must be square", 2, 0);
+        try (Arena arena = Arena.ofConfined()) {
+            int n = a.rows;
+            MemorySegment lraw = colMajorBuffer(arena, n, n);
+            MemorySegment draw = colMajorBuffer(arena, n, n);
+            MemorySegment ad = Native.matrixDesc(arena, a.data, a.rows, a.cols, a.cols, 0);
+            MemorySegment ld = Native.matrixDesc(arena, lraw, n, n, n, 1);
+            MemorySegment dd = Native.matrixDesc(arena, draw, n, n, n, 1);
+            MemorySegment perm = n == 0 ? MemorySegment.NULL : arena.allocate((long) n * 8L, 8);
+            MemorySegment block2 = n == 0 ? MemorySegment.NULL : arena.allocate((long) n);
+            MemorySegment info = Native.longPtr(arena, 0);
+            int status = Native.callInt(unpivoted ? Native.LDLT_UNPIVOTED : Native.LDLT,
+                    ptr, ad, ld, dd, perm, block2, 1, 0, 1, 1L, info);
+            long inf = info.get(JAVA_LONG, 0);
+            Native.checkStatus("LDLT", status, inf);
+            int[] p = new int[n];
+            for (int i = 0; i < n; ++i) p[i] = (int) perm.get(JAVA_LONG, (long) i * 8L);
+            boolean[] b2 = new boolean[n];
+            for (int i = 0; i < n; ++i) b2[i] = block2.get(JAVA_BYTE, (long) i) != 0;
+            return new LDLTFactor(this, colMajorMatrix(lraw, n, n, n),
+                    colMajorMatrix(draw, n, n, n), p, b2, n, (int) inf);
+        }
+    }
+
+    public synchronized LQFactor lq(Matrix a) {
+        Matrix at = a.transpose();
+        QRFactor qr = qr(at, false);
+        return new LQFactor(this, a.rows, a.cols, qr);
+    }
+
+    public synchronized Matrix solve(Matrix a, Matrix b) {
+        if (a.rows != a.cols) throw new JabrException("Solve: matrix must be square", 2, 0);
+        return lu(a).solve(b);
+    }
+
+    public synchronized double[] solve(Matrix a, double[] b) {
+        if (a.rows != a.cols) throw new JabrException("Solve: matrix must be square", 2, 0);
+        return lu(a).solve(b);
+    }
+
+    public synchronized Matrix inv(Matrix a) {
+        if (a.rows != a.cols) throw new JabrException("Inv: matrix must be square", 2, 0);
+        return lu(a).solve(Matrix.eye(a.rows));
+    }
+
+    public synchronized double det(Matrix a) {
+        if (a.rows != a.cols) throw new JabrException("Det: matrix must be square", 2, 0);
+        return lu(a).det();
+    }
+
+    public synchronized void solveTriangular(Matrix a, Matrix b, boolean lower, Op op,
+                                             boolean unit) {
+        trsm(a, b, 1.0, !lower, op, unit, true, 1);
+    }
+
+    public synchronized double[] solveTriangular(Matrix a, double[] b, boolean lower, Op op,
+                                                 boolean unit) {
+        if (a.rows != a.cols) throw new JabrException("solveTriangular: matrix must be square", 2, 0);
+        if (b.length != a.rows) throw new JabrException("solveTriangular: wrong length", 2, 0);
+        Matrix work = new Matrix(a.rows, 1);
+        for (int i = 0; i < a.rows; ++i) work.set(i, 0, b[i]);
+        trsm(a, work, 1.0, !lower, op, unit, true, 1);
+        double[] out = new double[a.rows];
+        for (int i = 0; i < out.length; ++i) out[i] = work.get(i, 0);
+        return out;
+    }
+}

@@ -1,0 +1,28 @@
+program jabr_usage
+  use, intrinsic :: iso_c_binding, only: c_double
+  use jabr
+  implicit none
+
+  type(workspace) :: ws
+  real(c_double), allocatable :: a(:,:), b(:,:), spd(:,:), solution(:)
+  type(cholesky_factor) :: chol
+
+  call ws%init(2)
+
+  a = reshape([1.0_c_double, 4.0_c_double, 2.0_c_double, &
+               5.0_c_double, 3.0_c_double, 6.0_c_double], [2, 3])
+  b = reshape([1.0_c_double, 0.0_c_double, 1.0_c_double, &
+               0.0_c_double, 1.0_c_double, 1.0_c_double], [3, 2])
+  print *, "A * B =", ws%mul(a, b)
+
+  spd = reshape([4.0_c_double, 1.0_c_double, 0.0_c_double, &
+                 1.0_c_double, 4.0_c_double, 1.0_c_double, &
+                 0.0_c_double, 1.0_c_double, 4.0_c_double], [3, 3])
+  chol = ws%cholesky(spd)
+  solution = chol%solve([1.0_c_double, 2.0_c_double, 3.0_c_double])
+  print *, "Cholesky solve =", solution
+  print *, "det =", chol%det()
+  print *, "f64 available:", jabr_has_type("f64")
+
+  call ws%destroy()
+end program jabr_usage
