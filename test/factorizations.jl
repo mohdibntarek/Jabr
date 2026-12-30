@@ -523,6 +523,9 @@ end
     for Tq in (Float64, ComplexF64), piv in (false, true)
         Rinf = Matrix(Jabr.qr(wrap(fam, Tq[2 1; Inf 1]); pivot=piv).R)
         @test isinf(Rinf[1, 1])
+        # ...but a NaN in the same column still poisons the norm.
+        Rnan = Matrix(Jabr.qr(wrap(fam, reshape(Tq[1, Inf, NaN], 3, 1)); pivot=piv).R)
+        @test isnan(Rnan[1, 1])
     end
     # Integer matrices (Julia family only; Zig matrices are float-only)
     # solve in floating point (no InexactError).

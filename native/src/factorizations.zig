@@ -11,12 +11,13 @@ const blas3_config = @import("blas3_config.zig");
 
 inline fn factAbsMax(comptime T: type, x: T) FactorOps(T).RealScalar {
     if (T == jabr.ComplexF64 or T == jabr.ComplexF32) {
-        // A NaN component never wins, so the other component still counts
-        // (matching the SIMD real-part reductions).
+        // NaN-propagating like Julia's `max`: tiny-pivot checks then take the
+        // same branch in both families. (Reflector/norm scales of complex
+        // values use the component-wise SIMD reductions instead.)
         const ar = @abs(x.re);
         const ai = @abs(x.im);
-        const m = if (ar > 0) ar else 0;
-        return if (ai > m) ai else m;
+        if (std.math.isNan(ar) or std.math.isNan(ai)) return std.math.nan(@TypeOf(ar));
+        return @max(ar, ai);
     }
     if (@typeInfo(T) == .float) return @abs(x);
     return FactorOps(T).absVal(x);
@@ -35,6 +36,12 @@ inline fn factIsNanScalar(comptime T: type, x: T) bool {
         const R = @TypeOf(x.re);
         if (@typeInfo(R) == .float) return std.math.isNan(x.re) or std.math.isNan(x.im);
     }
+    return false;
+}
+
+fn factAnyNan(comptime T: type, x: [*]const T, len: usize) bool {
+    var i: usize = 0;
+    while (i < len) : (i += 1) if (factIsNanScalar(T, x[i])) return true;
     return false;
 }
 
@@ -279,32 +286,6 @@ fn checkInputLd(comptime T: type, a: jabr.Blas3(T).MatRef) jabr.Error!void {
 fn checkColMajorSquare(comptime T: type, m: jabr.Blas3(T).MatMut, n: usize) jabr.Error!void {
     if (m.rows != n or m.cols != n) return error.DimensionMismatch;
     if (m.layout != .col_major or m.ld < n) return error.InvalidArgument;
-}
-
-fn columnNorm(comptime T: type, ptr: [*]const T, ld: usize, r0: usize, r1: usize, col: usize) FactorOps(T).RealScalar {
-    const ops = FactorOps(T);
-    const Rops = FactorOps(ops.RealScalar);
-    var scale = Rops.zero();
-    var sumsq = Rops.zero();
-    var i = r0;
-    while (i < r1) : (i += 1) {
-        const av = factAbsMax(T, ptr[i + col * ld]);
-        if (!Rops.isZero(av)) {
-            if (Rops.isZero(scale)) {
-                scale = av;
-                sumsq = Rops.one();
-            } else if (Rops.gtReal(av, scale)) {
-                const q = Rops.div(scale, av);
-                sumsq = Rops.add(Rops.mul(sumsq, Rops.mul(q, q)), Rops.one());
-                scale = av;
-            } else {
-                const q = Rops.div(av, scale);
-                sumsq = Rops.add(sumsq, Rops.mul(q, q));
-            }
-        }
-    }
-    if (Rops.isZero(scale)) return Rops.zero();
-    return Rops.mul(scale, Rops.sqrtVal(sumsq));
 }
 
 inline fn factCAxpy64(y: [*]jabr.ComplexF64, x: [*]const jabr.ComplexF64, a: jabr.ComplexF64, n: usize) void {
@@ -1246,7 +1227,8 @@ fn householderColFast(comptime T: type, x: [*]T, len: usize) struct { sigma: T, 
     // NaN), matching the column-norm helpers.
     const scale_inf = comptime (@typeInfo(ops.RealScalar) == .float);
     const nrm = if (scale_inf and std.math.isInf(scale))
-        scale
+        // ...unless a NaN is also present (NaN never raises `scale`).
+        (if (factAnyNan(T, x, len)) std.math.nan(ops.RealScalar) else scale)
     else
         Rops.mul(scale, Rops.sqrtVal(factScaledSumSq(T, x, len, scale)));
     const alpha = x[0];

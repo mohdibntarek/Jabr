@@ -2721,6 +2721,14 @@ end
     return ss
 end
 
+function _f_any_nan(x::Ptr{T}, len::Int) where {T}
+    @inbounds for i in 0:(len - 1)
+        v = unsafe_load(x, i + 1)
+        v != v && return true
+    end
+    return false
+end
+
 function _f_householder_col!(x::Ptr{T}, len::Int) where {T}
     R = _real_type(T)
     scale = _f_hh_maxabs(x, len)
@@ -2731,8 +2739,12 @@ function _f_householder_col!(x::Ptr{T}, len::Int) where {T}
         return _fg(x, 0), zero(T)
     end
     # An Inf entry has an Inf norm (Inf/Inf in the scaled sum would make it
-    # NaN), matching `_f_col_norm`.
-    nrm = isinf(scale) ? scale : scale * sqrt(_f_hh_scaled_sumsq(x, len, scale))
+    # NaN), unless a NaN entry (which never raises `scale`) is also present.
+    nrm = if isinf(scale)
+        _f_any_nan(x, len) ? R(NaN) : scale
+    else
+        scale * sqrt(_f_hh_scaled_sumsq(x, len, scale))
+    end
     alpha = _fg(x, 0)
     aabs = abs(alpha)
     nrmT = _f_to_T(T, nrm)
