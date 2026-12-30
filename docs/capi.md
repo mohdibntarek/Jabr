@@ -33,10 +33,12 @@ The complex structs are layout-compatible with C99 `_Complex` and Julia's
 whose results are real, such as `nrm2`, `asum`, the cosine of `rot`/`rotg` and
 the parameters of `rotm`/`rotmg`, use the real type `R` of `T`.
 
-**Status codes.** Every routine returns `jabr_status`: `JABR_OK`,
-`JABR_OUT_OF_MEMORY`, `JABR_DIMENSION_MISMATCH`, `JABR_INVALID_THREAD_COUNT`
-or `JABR_INVALID_ARGUMENT`. `jabr_status_string(s)` describes a code. Null
-pointers and invalid flags return `JABR_INVALID_ARGUMENT`; nothing aborts.
+**Status codes.** Every routine returns `jabr_status`: `JABR_OK` (0),
+`JABR_OUT_OF_MEMORY` (1), `JABR_DIMENSION_MISMATCH` (2),
+`JABR_INVALID_THREAD_COUNT` (3), `JABR_INVALID_ARGUMENT` (4),
+`JABR_SINGULAR` (5) and `JABR_NOT_POSITIVE_DEFINITE` (6).
+`jabr_status_string(s)` describes a code. Null pointers and invalid flags
+return `JABR_INVALID_ARGUMENT`; nothing aborts.
 
 **Matrices.** A `jabr_matrix {data, rows, cols, ld, layout}` describes a
 caller-owned buffer in `JABR_ROW_MAJOR` (element `data[i*ld + j]`) or
@@ -110,6 +112,26 @@ Packed matrix-matrix:
 |---|---|
 | `spmm(ap, n, upper, herm, conj_a, b, c, alpha, beta, side_left)` | `C = α S B + β C` or `α B S + β C` |
 | `tpmm(ap, n, upper, op_a, unit, x, alpha, side_left)`, `tpsm(...)` | packed triangular product / solve in place |
+
+Dense factorizations (workspace, multi-threaded):
+
+| Function | Operation |
+|---|---|
+| `cholesky_factor(ws, a, l, upper, herm, check, threads, info)` | lower Cholesky factor `L` of `A` (triangle `upper`; Hermitian when `herm != 0`) |
+| `lu_factor_0b` / `lu_factor_1b(ws, a, out, piv, check, threads, info)` | compact LU with partial pivoting; `piv` has `min(rows, cols)` entries |
+| `qr_factor_0b` / `qr_factor_1b(ws, a, out, tau, piv, pivot, threads, info)` | Householder QR; `tau` has `min(rows, cols)` entries, `piv` has `cols` entries |
+| `ldlt_factor_0b` / `ldlt_factor_1b(ws, a, l, d, perm, block2, upper, herm, check, threads, info)` | Bunch–Kaufman LDLᵀ (`L` unit lower, `D` 1×1/2×2 block diagonal, `block2` marks 2×2 starts) |
+| `ldlt_unpivoted_factor_0b` / `_1b(...)` | unpivoted LDLᵀ with the natural permutation |
+
+Factor inputs may be row- or column-major; factor outputs `l`, `d` and `out`
+must be column-major and must not overlap `a`. `piv`/`perm` are 1-based in the
+`_1b` entry points and 0-based in `_0b`; `info` is a `size_t *` receiving the
+1-based bad pivot on `JABR_SINGULAR` / `JABR_NOT_POSITIVE_DEFINITE` (0 on
+success). `check != 0` turns the first bad pivot into an error; with
+`check == 0` the partial factor is returned and `info` reports it. The
+factorization routines are also exposed individually as
+`jabr_<t>_cholesky_factor` and so on, with the exact signatures declared by
+`JABR_DECLARE_FACTORIZATIONS` in `jabr.h`; `Jabr.Zig` calls the `_1b` forms.
 
 `f80`/`f128` helpers let languages without these types reproduce Zig's
 arithmetic exactly. Each takes `t = f80` or `t = f128`:

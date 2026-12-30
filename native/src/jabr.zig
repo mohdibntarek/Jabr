@@ -93,12 +93,18 @@ pub const Error = error{
     InvalidArgument,
     /// The operation needs a temporary but no allocator was supplied.
     AllocatorRequired,
+    /// A zero pivot was encountered by a factorization with `check`.
+    Singular,
+    /// A Cholesky pivot was not positive definite and `check` was set.
+    NotPositiveDefinite,
 };
 
 /// Required element span of a row-major `rows x cols` view with row stride `ld`.
 pub const matrix = @import("matrix.zig");
 /// LinearAlgebra-style sugar (re-exported through `Blas3(T)`).
 pub const linalg = @import("linalg.zig");
+/// Dense factorizations on strided descriptors (see `factorizations.zig`).
+pub const factorizations = @import("factorizations.zig");
 /// Correctly rounded decimal parsing for `f80` (`std.fmt.parseFloat(f80, ...)`
 /// is not), see `f80.zig`.
 pub const f80_parse = @import("f80.zig");
@@ -12906,6 +12912,7 @@ test {
     _ = f80_parse;
     _ = @import("layout_test.zig");
     _ = @import("blas12_test.zig");
+    _ = @import("factorizations.zig");
 }
 
 test "blas3 wider built-in floats run every kernel" {

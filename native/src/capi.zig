@@ -16,6 +16,7 @@
 const std = @import("std");
 const builtin = @import("builtin");
 const jabr = @import("jabr.zig");
+const factorizations = @import("factorizations.zig");
 
 /// Matrix descriptor shared with C (`jabr_matrix`).
 pub const Mat = extern struct {
@@ -41,6 +42,8 @@ pub const Status = enum(c_int) {
     dimension_mismatch = 2,
     invalid_thread_count = 3,
     invalid_argument = 4,
+    singular = 5,
+    not_positive_definite = 6,
 };
 
 fn code(e: jabr.Error) c_int {
@@ -49,6 +52,8 @@ fn code(e: jabr.Error) c_int {
         error.DimensionMismatch => Status.dimension_mismatch,
         error.InvalidThreadCount => Status.invalid_thread_count,
         error.InvalidArgument, error.AllocatorRequired => Status.invalid_argument,
+        error.Singular => Status.singular,
+        error.NotPositiveDefinite => Status.not_positive_definite,
     });
 }
 
@@ -369,6 +374,89 @@ fn Api(comptime T: type) type {
             return status(V12.syr2(pack(ap, n, upper) orelse return bad, upper != 0, herm != 0, cvec(x) orelse return bad, cvec(y) orelse return bad, val(alpha) orelse return bad));
         }
 
+        // ------------------------------------------------------------------
+        // Dense factorizations
+        // ------------------------------------------------------------------
+
+        fn sliceOf(comptime P: type, p: ?[*]P, len: usize) ?[]P {
+            if (len == 0) return @constCast((&[_]P{})[0..]);
+            const ptr = p orelse return null;
+            return ptr[0..len];
+        }
+
+        fn choleskyFactor(ws: ?*anyopaque, a: ?*const Mat, l: ?*const Mat, upper: c_int, herm: c_int, check: c_int, threads: usize, info: ?*usize) callconv(.c) c_int {
+            const ip = info orelse return bad;
+            ip.* = 0;
+            const w = handle(ws) orelse return bad;
+            const am = ref(a) orelse return bad;
+            const lm = mut(l) orelse return bad;
+            if (threads == 0 or threads > w.max_threads) return @backingInt(Status.invalid_thread_count);
+            var inf: usize = 0;
+            const res = factorizations.choleskyFactor(T, w, am, lm, upper != 0, herm != 0, check != 0, threads, &inf);
+            ip.* = inf;
+            return status(res);
+        }
+
+        fn LuFactor(comptime base: factorizations.IndexBase) type {
+            return struct {
+                fn f(ws: ?*anyopaque, a: ?*const Mat, out: ?*const Mat, piv: ?[*]usize, check: c_int, threads: usize, info: ?*usize) callconv(.c) c_int {
+                    const ip = info orelse return bad;
+                    ip.* = 0;
+                    const w = handle(ws) orelse return bad;
+                    const am = ref(a) orelse return bad;
+                    const om = mut(out) orelse return bad;
+                    if (threads == 0 or threads > w.max_threads) return @backingInt(Status.invalid_thread_count);
+                    const kdim = @min(am.rows, am.cols);
+                    const pslice = sliceOf(usize, piv, kdim) orelse return bad;
+                    var inf: usize = 0;
+                    const res = factorizations.luFactor(T, base, w, am, om, pslice, check != 0, threads, &inf);
+                    ip.* = inf;
+                    return status(res);
+                }
+            };
+        }
+
+        fn QrFactor(comptime base: factorizations.IndexBase) type {
+            return struct {
+                fn f(ws: ?*anyopaque, a: ?*const Mat, out: ?*const Mat, tau: ?[*]T, piv: ?[*]usize, pivot: c_int, threads: usize, info: ?*usize) callconv(.c) c_int {
+                    const ip = info orelse return bad;
+                    ip.* = 0;
+                    const w = handle(ws) orelse return bad;
+                    const am = ref(a) orelse return bad;
+                    const om = mut(out) orelse return bad;
+                    if (threads == 0 or threads > w.max_threads) return @backingInt(Status.invalid_thread_count);
+                    const kdim = @min(am.rows, am.cols);
+                    const tslice = sliceOf(T, tau, kdim) orelse return bad;
+                    const pslice = sliceOf(usize, piv, am.cols) orelse return bad;
+                    var inf: usize = 0;
+                    const res = factorizations.qrFactor(T, base, w, am, om, tslice, pslice, pivot != 0, threads, &inf);
+                    ip.* = inf;
+                    return status(res);
+                }
+            };
+        }
+
+        fn LdltFactor(comptime base: factorizations.IndexBase, comptime pivot: bool) type {
+            return struct {
+                fn f(ws: ?*anyopaque, a: ?*const Mat, l: ?*const Mat, d: ?*const Mat, perm: ?[*]usize, block2: ?[*]u8, upper: c_int, herm: c_int, check: c_int, threads: usize, info: ?*usize) callconv(.c) c_int {
+                    const ip = info orelse return bad;
+                    ip.* = 0;
+                    const w = handle(ws) orelse return bad;
+                    const am = ref(a) orelse return bad;
+                    const lm = mut(l) orelse return bad;
+                    const dm = mut(d) orelse return bad;
+                    if (threads == 0 or threads > w.max_threads) return @backingInt(Status.invalid_thread_count);
+                    const n = am.rows;
+                    const pslice = sliceOf(usize, perm, n) orelse return bad;
+                    const bslice = sliceOf(u8, block2, n) orelse return bad;
+                    var inf: usize = 0;
+                    const res = factorizations.ldltFactor(T, base, w, am, lm, dm, pslice, bslice, upper != 0, herm != 0, pivot, check != 0, threads, &inf);
+                    ip.* = inf;
+                    return status(res);
+                }
+            };
+        }
+
         fn exportAll(comptime name: []const u8) void {
             const p = "jabr_" ++ name ++ "_";
             @export(&workspaceCreate, .{ .name = p ++ "workspace_create" });
@@ -415,6 +503,15 @@ fn Api(comptime T: type) type {
             @export(&spmm, .{ .name = p ++ "spmm" });
             @export(&triPM(false).f, .{ .name = p ++ "tpmm" });
             @export(&triPM(true).f, .{ .name = p ++ "tpsm" });
+            @export(&choleskyFactor, .{ .name = p ++ "cholesky_factor" });
+            @export(&LuFactor(.zero).f, .{ .name = p ++ "lu_factor_0b" });
+            @export(&LuFactor(.one).f, .{ .name = p ++ "lu_factor_1b" });
+            @export(&QrFactor(.zero).f, .{ .name = p ++ "qr_factor_0b" });
+            @export(&QrFactor(.one).f, .{ .name = p ++ "qr_factor_1b" });
+            @export(&LdltFactor(.zero, true).f, .{ .name = p ++ "ldlt_factor_0b" });
+            @export(&LdltFactor(.one, true).f, .{ .name = p ++ "ldlt_factor_1b" });
+            @export(&LdltFactor(.zero, false).f, .{ .name = p ++ "ldlt_unpivoted_factor_0b" });
+            @export(&LdltFactor(.one, false).f, .{ .name = p ++ "ldlt_unpivoted_factor_1b" });
         }
     };
 }
@@ -548,6 +645,8 @@ fn statusString(s: c_int) callconv(.c) [*:0]const u8 {
         2 => "dimension mismatch",
         3 => "invalid thread count",
         4 => "invalid argument",
+        5 => "singular",
+        6 => "not positive definite",
         else => "unknown status",
     };
 }

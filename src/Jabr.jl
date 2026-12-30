@@ -27,6 +27,8 @@ include("views.jl")
 include("api.jl")
 include("linalg.jl")
 include("blas.jl")
+include("factorization_kernels.jl")
+include("factorizations.jl")
 include("packed_ops.jl")
 
 end # module Jabr

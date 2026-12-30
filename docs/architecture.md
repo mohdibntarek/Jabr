@@ -56,14 +56,18 @@ through its C ABI. Both families share one storage representation.
 | `src/api.jl` | BLAS-3 sugar (`gemm!`/`syrk!`/`trsm!`/`gemmt!` and friends), column-major descriptor mapping, `rowmajor`/`colmajor`/`unbox`, per-task workspace cache, exports |
 | `src/linalg.jl` | `*`, `\`, `/`, `Jabr.mul!`/`lmul!`/`rmul!`/`ldiv!`/`rdiv!`: operand-structure dispatch onto GEMM/SYMM/TRMM/TRSM/GEMV/... with LinearAlgebra semantics |
 | `src/blas.jl` | `Jabr.BLAS`: `LinearAlgebra.BLAS`-compatible levels 1–3 with backend selection |
+| `src/factorizations.jl` | Dense `CholeskyFactor`, `LDLTFactor`, `LUFactor`, `QRFactor`, `LQFactor`; public constructors/accessors, Julia BLAS-3-backed algorithms for `Jabr.Julia`, C-ABI dispatch for `Jabr.Zig`, solves and determinants |
+| `src/factorization_kernels.jl` | Low-level Julia factorization kernels: SIMD axpy/scale/dot products, Householder/panel kernels, recursive Cholesky/LU/QR panels, Bunch–Kaufman panel and explicit factor extraction |
 | `ext/JabrLinearAlgebraExt.jl` | Routes `LinearAlgebra.mul!` & co. and LinearAlgebra's wrappers (in any nesting) to Jabr |
 | `native/build.zig` | Zig build: `zig build lib` (`libjabr` + `jabr.h`), `test`, `bench` (native benchmark CLI), `example`, `c-example` |
 | `native/src/jabr.zig` | Zig library root `jabr`: comptime-generic `Blas3(Real)` kernels, strided layer (`gemmStrided`, `gemmtStrided`, ...), `MatrixView`-based BLAS-3 sugar, low-level APIs, real/complex SIMD |
 | `native/src/blas12.zig` | `Blas12(T)`: BLAS-1/2 kernels and structured × dense routines on dense/band/packed `Storage` |
 | `native/src/matrix.zig` | Native `Matrix`/`Vector`/view/packed types |
 | `native/src/linalg.zig` | LinearAlgebra-style sugar (`mul`, `lmul`, `ldiv`, `mulVec`, `rankUpdate`, BLAS-named level-1/2 functions), re-exported through `Blas3(T)` |
-| `native/src/capi.zig`, `native/include/jabr.h` | C ABI (version 2) for every scalar type and its header |
-| `native/src/*_test.zig` | Zig unit tests (layouts, BLAS-1/2, packed, every operand pairing) |
+| `native/src/factorizations.zig` | Native Zig dense Cholesky, LU, QR, LDLᵀ (blocked/Bunch–Kaufman) on strided descriptors with comptime 0/1-based pivots and generic scalar protocol |
+| `native/src/factor_ops.zig` | Factorization scalar helpers (`absVal`, `sqrt`, real comparisons, projection/conjugation) layered on `ScalarOps(T)` |
+| `native/src/capi.zig`, `native/include/jabr.h` | C ABI (version 2) for every scalar type and its header, including dense factorization entry points and status codes |
+| `native/src/*_test.zig` | Zig unit tests (layouts, BLAS-1/2, packed, every operand pairing, factorizations and generic scalar protocol) |
 | `native/src/blas3_config.zig` | Comptime CPU architecture/cache model and blocking/tile selection |
 | `native/src/complex.zig` | Dependency-free complex scalar type implementing `ScalarOps` |
 | `native/src/scalar_ops.zig` | Comptime scalar-ops protocol (`ScalarOps(T)`) for generic types |
@@ -75,13 +79,14 @@ through its C ABI. Both families share one storage representation.
 | `native/examples/usage.c` | C usage example against `libjabr`; run in CI |
 | `examples/usage.jl` | Julia usage example shown in the docs; run in CI |
 | `benchmark/bench_blas3.jl` | Paired/alternating Julia + OpenBLAS reference + native Zig CLI, merges 1/4/8-thread tables and dispersion stats |
-| `test/runtests.jl` | Julia test runner: reference helpers, then `test/core.jl` (kernels, generic types, threaded equivalence, errors), `test/coverage_matrix.jl`, `test/api.jl`, `test/blas3_extended.jl`, `test/layout.jl` and `test/linalg/*.jl`. `JABR_TEST_GROUP` (`core`, `blas`, `triangular-real`, `triangular-complex`, `structured-real`, `structured-complex`) runs one part, as the CI jobs do; unset, everything runs |
+| `benchmark/bench_dense_factorizations.jl` | Isolated-worker Julia/Zig/LAPACK dense factorization benchmark at 1 and multiple threads |
+| `test/runtests.jl` | Julia test runner: reference helpers, then `test/core.jl` (kernels, generic types, threaded equivalence, errors), `test/coverage_matrix.jl`, `test/api.jl`, `test/blas3_extended.jl`, `test/layout.jl`, `test/factorizations.jl` and `test/linalg/*.jl`. `JABR_TEST_GROUP` (`core`, `factorizations`, `blas`, `triangular-real`, `triangular-complex`, `structured-real`, `structured-complex`) runs one part, as the CI jobs do; unset, everything runs |
 | `test/linalg/` | Ports of LinearAlgebra's BLAS-level tests (`blas.jl`, `matmul.jl`, `triangular.jl`, `symmetric.jl`) and all structured operand pairings, on both backends |
 | `docs/` | Markdown documentation: overview, separate `julia/` and `zig/` guides, and shared references (`capi`, architecture, kernel design, benchmarking) |
 | `scripts/check_docs.jl` | Dependency-free docs validation (files, fences, links) |
 | `scripts/build_docs.jl` | Dependency-free static HTML renderer using Julia stdlib `Markdown` |
 | `scripts/highlight.jl` | Build-time syntax highlighting of Julia/Zig/shell/TOML code blocks (no client-side JavaScript) |
-| `.github/workflows/ci.yml` | Parallel jobs, each well under 15 minutes: Zig tests per configuration (x86-64, aarch64, single-threaded, baseline x86-64), one cross-compile job per target (the wasm one also builds the static `libjabr`), the Zig and C examples with a compile-only check of the benchmark CLI, the Julia tests in six groups against one shared `libjabr` build, and the core Julia group on Linux and macOS aarch64 with a natively built `libjabr`; benchmarks are not run in CI |
+| `.github/workflows/ci.yml` | Parallel jobs, each well under 15 minutes: Zig tests per configuration (x86-64, aarch64, single-threaded, baseline x86-64), filtered Zig dense-factorization tests for dense-only changes, one cross-compile job per target (the wasm one also builds the static `libjabr`), the Zig and C examples with a compile-only check of the benchmark CLI, the Julia tests in seven groups (including a separate `factorizations` group) against one shared `libjabr` build, and the core/dense factorization Julia groups on Linux and macOS aarch64 with a natively built `libjabr`; benchmarks are not run in CI |
 | `.github/workflows/docs.yml` | Builds the HTML docs on every push/PR and publishes them to the `gh-pages` branch: `main` at the site root, same-repository PRs under `preview/PR<n>/` (linked from a PR comment) |
 | `.github/workflows/docs-preview-cleanup.yml` | Removes a PR's docs preview from `gh-pages` when the PR closes (or all closed PRs' previews when run manually) |
 
@@ -224,6 +229,19 @@ orientations no flag can express, an internal copy.
 - `native/build.zig` builds `libjabr` (`zig build lib`), the Zig unit tests,
   the examples and the `bench_blas3` CLI; the CLI runs the native kernels and
   emits TSV rows for the Julia benchmark orchestrator.
+- Dense factorizations (`factorizations.zig`) use the strided BLAS-3 layer for
+  trailing updates and solves. Cholesky, unpivoted LDLᵀ, LU and blocked QR use
+  blocked/recursive panels with GEMM/SYRK/HERK/TRMM/TRSM calls; Bunch–Kaufman
+  LDLᵀ uses a blocked partial-factorization panel and triangular `gemmt`
+  trailing update, and column-pivoted QR uses a blocked DLAQPS-style panel
+  with downdated norms and a compact trailing GEMM. The pivoted routines choose
+  `IndexBase.zero` or `IndexBase.one` at comptime, and the C ABI exports both
+  (`_0b`/`_1b`). `Jabr.Zig` factors use the same C ABI path as other Zig
+  kernels, while `Jabr.Julia` factors execute the Julia algorithms in
+  `src/factorizations.jl`/`src/factorization_kernels.jl` on the Julia
+  workspaces. CI classifies dense-factorization-only changes to run just the
+  dense factorization Julia job plus filtered Zig dense factorization tests,
+  skipping the BLAS suites.
 
 ## Shared data and execution conventions
 
@@ -285,6 +303,8 @@ dependency that loads the integration extension.
 - Workspaces are reusable but not safe for concurrent callers. The Julia
   sugar API's default workspace is task-local; Zig callers pass a workspace
   explicitly.
-- The APIs cover BLAS levels 1–3; LAPACK/factorizations (and therefore `\`
-  with a general matrix) are out of scope. See
-  [Julia operations](julia/operations.md) and [Zig operations](zig/operations.md).
+- The kernels cover BLAS levels 1–3, with dense Cholesky, LDLᵀ, LU, QR and LQ
+  factorizations layered on top for both backends (see
+  [Julia factorizations](julia/factorizations.md) and
+  [Zig factorizations](zig/factorizations.md)). Sparse factorizations and
+  block-sparse/BLAS-3 extensions are out of scope.

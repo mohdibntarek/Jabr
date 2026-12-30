@@ -78,7 +78,9 @@ typedef enum jabr_status {
     JABR_OUT_OF_MEMORY = 1,
     JABR_DIMENSION_MISMATCH = 2,
     JABR_INVALID_THREAD_COUNT = 3,
-    JABR_INVALID_ARGUMENT = 4
+    JABR_INVALID_ARGUMENT = 4,
+    JABR_SINGULAR = 5,
+    JABR_NOT_POSITIVE_DEFINITE = 6
 } jabr_status;
 
 typedef enum jabr_layout { JABR_ROW_MAJOR = 0, JABR_COL_MAJOR = 1 } jabr_layout;
@@ -302,6 +304,87 @@ JABR_DECLARE_ROTM(f32, float)
 JABR_DECLARE_ROTM(f64, double)
 JABR_DECLARE_ROTM(f80, jabr_f80)
 JABR_DECLARE_ROTM(f128, jabr_f128)
+
+/*
+ * Dense factorizations (workspace per scalar type; inputs may use any
+ * layout, output factors must be column-major; outputs must not overlap
+ * inputs).  The scalar `T` is the element type of the factorization.
+ * `info` receives the 1-based pivot position on JABR_SINGULAR or
+ * JABR_NOT_POSITIVE_DEFINITE (0 otherwise).
+ *
+ * Cholesky: lower factor L of A = L*L^H (upper triangle selected by `upper`;
+ * `herm` distinguishes Hermitian from symmetric).
+ * jabr_status jabr_<t>_cholesky_factor(jabr_workspace *ws,
+ *     const jabr_matrix *a, const jabr_matrix *l, int upper, int herm,
+ *     int check, size_t threads, size_t *info);
+ *
+ * LU with partial pivoting: out is the compact L\U factor; `piv` has
+ * min(rows, cols) entries and is 0-based (`_0b`) or 1-based (`_1b`).
+ * jabr_status jabr_<t>_lu_factor_0b(..., size_t *piv, int check,
+ *     size_t threads, size_t *info);
+ * jabr_status jabr_<t>_lu_factor_1b(...);
+ *
+ * Householder QR: out is the compact reflector/R factor, `tau` has
+ * min(rows, cols) entries, `piv` has cols entries (column permutation when
+ * `pivot != 0`), 0- or 1-based.
+ * jabr_status jabr_<t>_qr_factor_0b(jabr_workspace *ws,
+ *     const jabr_matrix *a, const jabr_matrix *out, T *tau, size_t *piv,
+ *     int pivot, size_t threads, size_t *info);
+ * jabr_status jabr_<t>_qr_factor_1b(...);
+ *
+ * LDLT (Hermitian/symmetric): L is unit lower triangular, D block diagonal
+ * (1x1/2x2 for Bunch-Kaufman), `perm` has rows entries and `block2` (unsigned
+ * char) marks the first position of each 2x2 block.  `_unpivoted_` omits
+ * pivoting and returns the natural permutation.
+ * jabr_status jabr_<t>_ldlt_factor_0b(jabr_workspace *ws,
+ *     const jabr_matrix *a, const jabr_matrix *l, const jabr_matrix *d,
+ *     size_t *perm, unsigned char *block2, int upper, int herm, int check,
+ *     size_t threads, size_t *info);
+ * jabr_status jabr_<t>_ldlt_factor_1b(...);
+ * jabr_status jabr_<t>_ldlt_unpivoted_factor_0b(...);
+ * jabr_status jabr_<t>_ldlt_unpivoted_factor_1b(...);
+ */
+#define JABR_DECLARE_FACTORIZATIONS(t, T)                                                  \
+    jabr_status jabr_##t##_cholesky_factor(jabr_workspace *ws, const jabr_matrix *a,       \
+        const jabr_matrix *l, int upper, int herm, int check, size_t threads,             \
+        size_t *info);                                                                     \
+    jabr_status jabr_##t##_lu_factor_0b(jabr_workspace *ws, const jabr_matrix *a,         \
+        const jabr_matrix *out, size_t *piv, int check, size_t threads, size_t *info);    \
+    jabr_status jabr_##t##_lu_factor_1b(jabr_workspace *ws, const jabr_matrix *a,         \
+        const jabr_matrix *out, size_t *piv, int check, size_t threads, size_t *info);    \
+    jabr_status jabr_##t##_qr_factor_0b(jabr_workspace *ws, const jabr_matrix *a,         \
+        const jabr_matrix *out, T *tau, size_t *piv, int pivot, size_t threads,            \
+        size_t *info);                                                                     \
+    jabr_status jabr_##t##_qr_factor_1b(jabr_workspace *ws, const jabr_matrix *a,         \
+        const jabr_matrix *out, T *tau, size_t *piv, int pivot, size_t threads,            \
+        size_t *info);                                                                     \
+    jabr_status jabr_##t##_ldlt_factor_0b(jabr_workspace *ws, const jabr_matrix *a,       \
+        const jabr_matrix *l, const jabr_matrix *d, size_t *perm,                         \
+        unsigned char *block2, int upper, int herm, int check, size_t threads,             \
+        size_t *info);                                                                     \
+    jabr_status jabr_##t##_ldlt_factor_1b(jabr_workspace *ws, const jabr_matrix *a,       \
+        const jabr_matrix *l, const jabr_matrix *d, size_t *perm,                         \
+        unsigned char *block2, int upper, int herm, int check, size_t threads,             \
+        size_t *info);                                                                     \
+    jabr_status jabr_##t##_ldlt_unpivoted_factor_0b(jabr_workspace *ws,                   \
+        const jabr_matrix *a, const jabr_matrix *l, const jabr_matrix *d,                 \
+        size_t *perm, unsigned char *block2, int upper, int herm, int check,               \
+        size_t threads, size_t *info);                                                     \
+    jabr_status jabr_##t##_ldlt_unpivoted_factor_1b(jabr_workspace *ws,                   \
+        const jabr_matrix *a, const jabr_matrix *l, const jabr_matrix *d,                 \
+        size_t *perm, unsigned char *block2, int upper, int herm, int check,               \
+        size_t threads, size_t *info);
+
+JABR_DECLARE_FACTORIZATIONS(f16, _Float16)
+JABR_DECLARE_FACTORIZATIONS(f32, float)
+JABR_DECLARE_FACTORIZATIONS(f64, double)
+JABR_DECLARE_FACTORIZATIONS(f80, jabr_f80)
+JABR_DECLARE_FACTORIZATIONS(f128, jabr_f128)
+JABR_DECLARE_FACTORIZATIONS(c16, jabr_c16)
+JABR_DECLARE_FACTORIZATIONS(c32, jabr_c32)
+JABR_DECLARE_FACTORIZATIONS(c64, jabr_c64)
+JABR_DECLARE_FACTORIZATIONS(c80, jabr_c80)
+JABR_DECLARE_FACTORIZATIONS(c128, jabr_c128)
 
 /*
  * Scalar helpers for f80 and f128 (t = f80 or f128, F = jabr_f80/jabr_f128),
