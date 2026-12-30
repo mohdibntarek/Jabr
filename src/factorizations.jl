@@ -900,9 +900,14 @@ function _factor_solve(
         size(B, 1) == n ||
             throw(DimensionMismatch("RHS has $(size(B, 1)) rows; expected $n"))
     end
+    _check_zig_args(_factor_storage(F), B)
     w = _dense_factor_workspace(_factor_storage(F), T, ws, threads)
     Bmat = _factor_rhs_matrix(F, B)
     X = _factor_solve_matrix(F, Bmat, threads, w)
+    # A Zig factorization gives Zig results (the solution buffer, no copy).
+    if _is_zig_dense(_factor_storage(F))
+        return B isa AbstractVector ? Zig.LayoutVector(vec(X)) : Zig.ColMajorMatrix(X)
+    end
     if B isa AbstractVector
         return vec(X)
     else
@@ -2564,7 +2569,13 @@ function _dense_solve(A::AbstractMatrix, B::AbstractVecOrMat)
         else
             A = eltype(A) === T ? A : _with_eltype(T, A)
         end
-        B = eltype(B) === T ? B : (B isa AbstractVector ? Vector{T}(B) : Matrix{T}(B))
+        B = if eltype(B) === T
+            B
+        elseif B isa AbstractVector
+            copyto!(similar(B, T, (length(B),)), B)   # in B's family
+        else
+            _with_eltype(T, B)
+        end
     end
     F = k === :sym ? ldlt(A; pivot=true) : lu(A)
     return F \ B

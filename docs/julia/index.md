@@ -112,9 +112,8 @@ Julia afterwards for them to take effect.
 `Jabr.Zig.isavailable(T)` whether it was compiled for element type `T`, and
 `Jabr.Zig.compiled_types()` lists the compiled tags. If the library is not
 built, Zig kernel calls throw an error explaining how to build it; if a
-requested element type was not compiled, constructing Zig matrices of it (and
-`Jabr.BLAS` calls under `with_backend(:zig)`) throws an `ArgumentError`. The
-Julia kernels are unaffected.
+requested element type was not compiled, constructing Zig matrices or vectors
+of it throws an `ArgumentError`. The Julia kernels are unaffected.
 
 ## 3. Run the tests
 

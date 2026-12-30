@@ -153,6 +153,7 @@ end
 jabr_group("core") && include("linalg/matmul.jl")
 if jabr_group("blas")
     include("linalg/blas.jl")
+    include("zig_blas.jl")
     include("linalg/symmetric.jl")
 end
 (jabr_group("triangular-real") || jabr_group("triangular-complex")) &&

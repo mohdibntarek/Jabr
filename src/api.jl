@@ -41,6 +41,7 @@ export gemm!,
     ColMajorMatrix,
     ZigRowMajorMatrix,
     ZigColMajorMatrix,
+    ZigVector,
     Float80,
     Float128,
     layout,
@@ -93,6 +94,12 @@ const ZigRowMajorMatrix = Zig.RowMajorMatrix
 Column-major layout matrix on the Zig kernels. See [`Jabr.Zig.LayoutMatrix`](@ref).
 """
 const ZigColMajorMatrix = Zig.ColMajorMatrix
+"""
+    ZigVector{T} = Jabr.Zig.LayoutVector{T}
+
+Strided vector on the Zig kernels. See [`Jabr.Zig.LayoutVector`](@ref).
+"""
+const ZigVector = Zig.LayoutVector
 """
     PackedSymmetric{T,L} = Jabr.Julia.PackedSymmetric{T,L}
 
@@ -362,25 +369,79 @@ _default_threads() = _DEFAULT_THREADS[]
 # Workspace for a sugar call: an explicit `ws` (its type selects the backend)
 # or a task-local cached workspace of the output's backend. Dispatch keeps the
 # result type concrete.
-@inline function _pick_ws(::Type{T}, ws::Nothing, oc, threads::Integer) where {T}
-    return _cached_ws(_default_backend(oc), T, threads)
+# The default backend is Zig when the output or any operand is on Zig.
+@inline function _pick_ws(
+    ::Type{T}, ws::Nothing, oc, threads::Integer, xs::Vararg{Any,N}
+) where {T,N}
+    return _cached_ws(_default_backend(oc, xs...), T, threads)
 end
 @inline function _pick_ws(
-    ::Type{T}, ws::Union{_JLB.Workspace{T},Zig.Workspace{T}}, oc, threads::Integer
-) where {T}
+    ::Type{T},
+    ws::Union{_JLB.Workspace{T},Zig.Workspace{T}},
+    oc,
+    threads::Integer,
+    xs::Vararg{Any,N},
+) where {T,N}
     threads >= 1 || throw(ArgumentError("threads must be >= 1"))
     threads <= ws.max_threads ||
         throw(ArgumentError("workspace max_threads=$(ws.max_threads) < requested $threads"))
     return ws
 end
-@noinline _pick_ws(::Type{T}, ws, oc, threads::Integer) where {T} = throw(
+@noinline _pick_ws(::Type{T}, ws, oc, threads::Integer, xs...) where {T} = throw(
     ArgumentError(
         "workspace must be a JuliaBlas3.Workspace{$T} or Jabr.Zig.Workspace{$T}, got $(typeof(ws))",
     ),
 )
 
-_default_backend(::Zig.LayoutMatrix) = Zig.Workspace
-_default_backend(::Any) = _JLB.Workspace
+@inline function _default_backend(xs::Vararg{Any,N}) where {N}
+    return _any_on_zig(xs...) ? Zig.Workspace : _JLB.Workspace
+end
+
+# Whether `x` is a Zig matrix, or a view, wrapper (`transpose`, structured
+# views, packed) or reshape of one.
+_on_zig(x) = _family_src(x) isa Zig.LayoutMatrix || Zig._zig_backed(x)
+_on_zig(x::Union{SubArray,Base.ReshapedArray}) = _on_zig(parent(x))
+@inline _any_on_zig() = false
+@inline _any_on_zig(x, xs::Vararg{Any,N}) where {N} = _on_zig(x) || _any_on_zig(xs...)
+
+# Zig functions take only Zig matrices and vectors: a Zig array next to a
+# plain or `Jabr.Julia` array throws (the user converts explicitly). Returns
+# (any Zig array, any other array); type-level, so it folds away.
+@inline _zig_mix() = (false, false)
+@inline function _zig_mix(x, xs::Vararg{Any,N}) where {N}
+    z, o = _zig_mix(xs...)
+    x isa AbstractArray || return (z, o)
+    return _on_zig(x) ? (true, o) : (z, true)
+end
+@inline function _check_zig_args(xs::Vararg{Any,N}) where {N}
+    z, o = _zig_mix(xs...)
+    (z && o) && _mixed_zig(xs...)
+    return nothing
+end
+@noinline function _mixed_zig(xs...)
+    arrays = filter(x -> x isa AbstractArray, collect(Any, xs))
+    return throw(
+        ArgumentError(
+            "Jabr.Zig: Zig matrices and vectors combine only with Zig matrices and " *
+            "vectors; got $(join(map(typeof, arrays), ", ")). Convert the others " *
+            "explicitly, e.g. `ZigColMajorMatrix(A)` or `ZigVector(x)`.",
+        ),
+    )
+end
+
+# Arguments the layout kernels cannot take (non-strided views, ...) run the
+# generic Julia loops, except on Zig: a Zig workspace, or Zig matrices among
+# the arguments, never fall back to Julia.
+@noinline function _no_zig_generic(ws, xs...)
+    (ws isa Zig.Workspace || (ws === nothing && _any_on_zig(xs...))) || return nothing
+    return throw(
+        ArgumentError(
+            "Jabr.Zig: this operation runs only on the Zig kernels for Zig matrices " *
+            "(or a Zig workspace), and an argument is not a strided or layout matrix " *
+            "they take (got $(join(map(typeof, xs), ", "))). Copy it into a Zig matrix first.",
+        ),
+    )
+end
 
 _new_ws(::Type{_JLB.Workspace}, ::Type{T}, mt::Int) where {T} = _JLB.Workspace(T, mt)
 _new_ws(::Type{Zig.Workspace}, ::Type{T}, mt::Int) where {T} = Zig.Workspace{T}(mt)
@@ -893,8 +954,12 @@ function _gemm_impl!(
     oc = _output(C)
     oa = _operand(A)
     ob = _operand(B)
+    # Zig matrices run only the Zig kernels: no generic fallback.
+    _check_zig_args(C, A, B)
+
+    (oc === nothing || oa === nothing || ob === nothing) && _no_zig_generic(ws, C, A, B)
     if oc !== nothing && oa !== nothing && ob !== nothing
-        w = _pick_ws(T, ws, oc, threads)
+        w = _pick_ws(T, ws, oc, threads, C, A, B)
         _lgemm!(
             w, oc, oa[1], false, oa[2], ob[1], false, ob[2], a, b, _ws_threads(w, threads)
         )
@@ -936,8 +1001,12 @@ function _gemmt_impl!(
     oc = _output(C)
     oa = _operand(A)
     ob = _operand(B)
+    # Zig matrices run only the Zig kernels: no generic fallback.
+    _check_zig_args(C, A, B)
+
+    (oc === nothing || oa === nothing || ob === nothing) && _no_zig_generic(ws, C, A, B)
     if oc !== nothing && oa !== nothing && ob !== nothing
-        w = _pick_ws(T, ws, oc, threads)
+        w = _pick_ws(T, ws, oc, threads, C, A, B)
         _lgemmt!(
             w,
             oc,
@@ -1011,8 +1080,12 @@ function _syrk_impl!(
     n == 0 && return C
     oc = _output(C)
     oa = _operand(A)
+    # Zig matrices run only the Zig kernels: no generic fallback.
+    _check_zig_args(C, A)
+
+    (oc === nothing || oa === nothing) && _no_zig_generic(ws, C, A)
     if oc !== nothing && oa !== nothing
-        w = _pick_ws(T, ws, oc, threads)
+        w = _pick_ws(T, ws, oc, threads, C, A)
         _lrankk!(
             w,
             oc,
@@ -1060,9 +1133,13 @@ function _herk_impl!(
     n == 0 && return C
     oc = _output(C)
     oa = _operand(A)
+    # Zig matrices run only the Zig kernels: no generic fallback.
+    _check_zig_args(C, A)
+
+    (oc === nothing || oa === nothing) && _no_zig_generic(ws, C, A)
     if oc !== nothing && oa !== nothing
         t = tr == 'C'
-        w = _pick_ws(T, ws, oc, threads)
+        w = _pick_ws(T, ws, oc, threads, C, A)
         _lrankk!(
             w,
             oc,
@@ -1117,9 +1194,13 @@ function _syr2k_impl!(
     oc = _output(C)
     oa = _operand(A)
     ob = _operand(B)
+    # Zig matrices run only the Zig kernels: no generic fallback.
+    _check_zig_args(C, A, B)
+
+    (oc === nothing || oa === nothing || ob === nothing) && _no_zig_generic(ws, C, A, B)
     if oc !== nothing && oa !== nothing && ob !== nothing
         t = tr == 'T'
-        w = _pick_ws(T, ws, oc, threads)
+        w = _pick_ws(T, ws, oc, threads, C, A, B)
         _lrankk!(
             w,
             oc,
@@ -1174,9 +1255,13 @@ function _her2k_impl!(
     oc = _output(C)
     oa = _operand(A)
     ob = _operand(B)
+    # Zig matrices run only the Zig kernels: no generic fallback.
+    _check_zig_args(C, A, B)
+
+    (oc === nothing || oa === nothing || ob === nothing) && _no_zig_generic(ws, C, A, B)
     if oc !== nothing && oa !== nothing && ob !== nothing
         t = tr == 'C'
-        w = _pick_ws(T, ws, oc, threads)
+        w = _pick_ws(T, ws, oc, threads, C, A, B)
         _lrankk!(
             w,
             oc,
@@ -1238,8 +1323,12 @@ function _symm_impl!(
     oc = _output(C)
     oa = _operand(A)
     ob = _operand(B)
+    # Zig matrices run only the Zig kernels: no generic fallback.
+    _check_zig_args(C, A, B)
+
+    (oc === nothing || oa === nothing || ob === nothing) && _no_zig_generic(ws, C, A, B)
     if oc !== nothing && oa !== nothing && ob !== nothing
-        w = _pick_ws(T, ws, oc, threads)
+        w = _pick_ws(T, ws, oc, threads, C, A, B)
         _lsymm!(
             w,
             oc,
@@ -1307,9 +1396,13 @@ function _tri_impl!(
     tr = _compose_trans(tra, tr_wrapped)
     ox = _output(B)
     oa = _operand(raw)
+    # Zig matrices run only the Zig kernels: no generic fallback.
+    _check_zig_args(B, A)
+
+    (ox === nothing || oa === nothing) && _no_zig_generic(ws, B, A)
     if ox !== nothing && oa !== nothing
         t, c = _trans_pair(tr)
-        w = _pick_ws(T, ws, ox, threads)
+        w = _pick_ws(T, ws, ox, threads, B, A)
         _ltri!(
             w,
             oa[1],

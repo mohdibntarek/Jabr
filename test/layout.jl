@@ -60,7 +60,8 @@ end
         @test view(H, 1:1, 1:2) isa Zig.ColMajorMatrix{Float16}
     end
     if fam === Zig && !Zig.isavailable(ComplexF64)
-        @test similar(C, ComplexF64, (4, 5)) isa Matrix{ComplexF64}   # not compiled
+        # Not compiled: Zig matrices never fall back to Julia storage.
+        @test_throws ArgumentError similar(C, ComplexF64, (4, 5))
     else
         S = similar(C, ComplexF64, (4, 5))
         @test S isa fam.ColMajorMatrix{ComplexF64} && size(S) == (4, 5)
@@ -313,7 +314,7 @@ if ZIG
                     @test B.nrm2(X) ≈ B.nrm2(M)
                     @test B.asum(X) ≈ B.asum(M)
                     @test B.iamax(X) == B.iamax(M)
-                    @test B.dot(X, N) ≈ B.dot(M, N)   # with a plain matrix
+                    @test_throws ArgumentError B.dot(X, N)   # plain: convert first
                     Y2 = copy(Y)
                     B.axpy!(T(2), X, Y2)
                     @test Y2 ≈ 2M + N
@@ -345,19 +346,30 @@ if ZIG
                 @test B.asum(6, X, 2) ≈ B.asum(6, M, 2)
                 @test B.dot(6, X, 2, Zig.RowMajorMatrix(N), 2) ≈ B.dot(6, M, 2, N, 2)
                 @test B.iamax(4, X, 3) == B.iamax(4, M, 3)
-                Y2 = copy(N)
+                Y2 = Zig.ColMajorMatrix(copy(N))
                 B.axpy!(4, T(2), X, 3, Y2, 3)
                 @test Y2 ≈ N + 2 * reshape([i % 3 == 1 ? M[i] : 0 for i in 1:12], 4, 3)
             end
+            # Rows and columns of Zig matrices run in Zig too.
+            for X in (Zig.ColMajorMatrix(M), Zig.RowMajorMatrix(M))
+                c, r = view(X, :, 2), view(X, 3, :)
+                @test Zig._vdesc(c) !== nothing && Zig._vdesc(r) !== nothing
+                @test B.nrm2(c) ≈ B.nrm2(M[:, 2]) && B.asum(r) ≈ B.asum(M[3, :])
+                @test B.dot(c, view(vec(Zig.RowMajorMatrix(N)), 1:4)) ≈
+                    B.dot(M[:, 2], N[:, 1])
+                @test c isa Zig.LayoutVector && r isa Zig.LayoutVector
+                @test X[:, 2] isa Zig.LayoutVector && X[:, 2] == M[:, 2]
+                @test X * view(X, 1, 1:3) ≈ M * M[1, :]
+            end
+            # Results that cannot be Zig matrices are plain `Matrix`es.
+            @test map(x -> x > 0, Zig.ColMajorMatrix(real(M))) isa Matrix{Bool}
+            @test similar(Zig.ColMajorMatrix(M), Int) isa Matrix{Int}
             # A zero-step selection is not a vector the kernels take.
             Z0 = view(vec(Zig.RowMajorMatrix(M)), StepRangeLen(1, 0, 3))
-            @test B.nrm2(Z0) ≈ sqrt(3) * abs(M[1])
+            @test_throws ArgumentError B.nrm2(Z0)   # Zig matrices: Zig kernels only
             @test_throws ArgumentError B.scal!(T(2), Z0)   # zero-stride destination
             Z1 = view(vec(Zig.RowMajorMatrix(M)), StepRangeLen(2, 0, 1))
             @test B.nrm2(Z1) ≈ abs(M[2]) && B.iamax(Z1) == 1
-            B.with_backend(:zig) do
-                @test B.nrm2(view(vec(M), StepRangeLen(2, 0, 1))) ≈ abs(M[2])
-            end
             # Packed triangles stored in a Zig matrix reach the Zig kernels.
             @test Zig._pdesc(vec(Zig.ColMajorMatrix(rand(T, 6, 1)))) !== nothing
         end

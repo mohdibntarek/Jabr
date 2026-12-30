@@ -72,6 +72,7 @@ end
 # Zig matrices, and the vectors over them the level-1 API passes (`vec(A)`
 # and range views of it).
 _zig_backed(::LayoutMatrix) = true
+_zig_backed(::LayoutVector) = true
 _zig_backed(a::Base.ReshapedArray{<:Any,1}) = _zig_backed(parent(a))
 function _zig_backed(
     a::SubArray{<:Any,1,<:Base.ReshapedArray{<:Any,1},<:Tuple{AbstractRange{Int}}}
@@ -95,6 +96,22 @@ end
 # Address of `x[1]` and the stride (in elements) when the elements of `x` are
 # uniformly spaced in memory, else `nothing`.
 _vfirst(x) = x isa StridedVector ? (pointer(x), stride(x, 1)) : nothing
+# Rows, columns and their ranges of layout matrices (`view(A, :, j)`, ...).
+const _LayoutLine{T} = SubArray{
+    T,
+    1,
+    <:AbstractLayoutMatrix{T},
+    <:Tuple{Union{Int,AbstractRange{Int}},Union{Int,AbstractRange{Int}}},
+}
+_vfirst(x::_LayoutLine) = (pointer(x), stride(x, 1))
+_vfirst(x::LayoutVector) = (pointer(x), x.inc)
+# Range views of Zig vectors (BLAS `n, x, incx` forms, negative steps too).
+const _ZigVecView{T} = SubArray{T,1,<:LayoutVector{T},<:Tuple{AbstractRange{Int}}}
+function _vfirst(x::_ZigVecView)
+    v = parent(x)
+    r = only(parentindices(x))
+    return (pointer(v) + (first(r) - 1) * v.inc * sizeof(eltype(x)), v.inc * step(r))
+end
 function _vfirst(x::_LayoutVec)
     A = parent(x)
     m, n = size(A)
@@ -154,7 +171,8 @@ function _runnable(x)
     x isa _LayoutVec && return true
     # A zero step repeats one element: not a vector the kernels take.
     x isa _LayoutVecView && return length(x) <= 1 || step(only(parentindices(x))) != 0
-    return x isa StridedVector && (length(x) <= 1 || stride(x, 1) != 0)
+    f = _vfirst(x)
+    return f !== nothing && (length(x) <= 1 || f[2] != 0)
 end
 
 function _mdesc(A)
@@ -184,11 +202,9 @@ function _conv(::Type{T}, a) where {T}
     return (a isa Number && (T <: Complex || isreal(a))) ? convert(T, a) : nothing
 end
 
-# The common element type when the Zig kernels can take these arrays, else
-# `nothing` (the caller falls back to Julia). An ABI type missing from the
-# loaded library throws the "not compiled" error instead when the arrays are
-# ones the kernels take: the Zig backend was requested, so silently running
-# Julia would hide it.
+# The common element type when the Zig kernels can take these (Zig) arrays,
+# else `nothing` (the caller raises the `_no_kernel` error). Without a
+# library, or for an element type it lacks, the load/"not compiled" error.
 @inline _eltype_of(arrays::Vararg{Any,N}) where {N} = _eltype_of(_zig_shaped, arrays...)
 # `shaped(a)`: whether the kernels of the caller take `a` (level 1 also
 # takes the vectors it splits into uniformly spaced runs).
@@ -199,21 +215,44 @@ end
     return _eltype_of_slow(shaped, arrays...)
 end
 @noinline function _eltype_of_slow(shaped::F, arrays::Vararg{Any,N}) where {F,N}
-    # Arguments the Zig kernels could never take run in Julia, with or
-    # without a library.
     T = eltype(first(arrays))
     _abi_supported(T) || return nothing
     all(a -> eltype(a) === T, arrays) || return nothing
     all(shaped, arrays) || return nothing
     if !_quick_load()
-        # Without a library, Zig operands report how to build it (as their
-        # Level-3 calls do; `_load` also notices a library built since);
-        # plain arrays fall back to Julia.
-        any(_zig_backed, arrays) || return nothing
+        # Report how to build the library (`_load` also notices one built
+        # since).
         _load()
     end
     _compiled(T) && return T
     return _not_compiled(T)
+end
+
+# Zig matrices run only the Zig kernels: the error for a call they cannot
+# take (after reporting a missing library or element type).
+@noinline function _no_kernel(name::AbstractString, args...)
+    arrays = filter(a -> a isa AbstractArray, args)
+    _quick_load() || _load()
+    Ts = unique(map(eltype, arrays))
+    why = if length(Ts) > 1
+        "the element types differ ($(join(Ts, ", "))); convert the arguments to one type"
+    elseif !isempty(Ts) && !_abi_supported(Ts[1])
+        "element type $(Ts[1]) is not a Zig type"
+    elseif !isempty(Ts) && !_compiled(Ts[1])
+        return _not_compiled(Ts[1])
+    elseif any(a -> a isa Number && !isreal(a), args) && !isempty(Ts) && !(Ts[1] <: Complex)
+        "a complex scalar cannot scale a real matrix"
+    else
+        "an argument is not a strided or layout array they take (got " *
+        join(map(typeof, arrays), ", ") *
+        "); copy it into a Zig matrix first"
+    end
+    return throw(
+        ArgumentError(
+            "Jabr.Zig: `$name` on Zig matrices runs only on the Zig kernels, which " *
+            "cannot take these arguments: $why.",
+        ),
+    )
 end
 
 # ---------------------------------------------------------------------------

@@ -88,17 +88,17 @@ M = [1.0 2.0; 3.0 4.0]
 if Jabr.Zig.isavailable(Float64)
     Az = ZigColMajorMatrix(A)                 # zero-copy: shares A's memory
     @assert storage(Az) === storage(A)
-    @assert Az * B == A * B                   # runs on the Zig kernels
-    Jabr.BLAS.with_backend(:zig) do           # Jabr.BLAS on the Zig backend
-        @assert Jabr.BLAS.dot(x, x) == 14.0
-    end
+    Bz = ZigRowMajorMatrix(B)                 # Zig takes only Zig arrays
+    @assert Az * Bz == A * B                  # runs on the Zig kernels
+    xz = ZigVector(x)                         # zero-copy Zig vector
+    @assert Jabr.BLAS.dot(xz, xz) == 14.0     # Jabr.BLAS on the Zig kernels
     if Jabr.Zig.isavailable(Float80)
         F = ZigRowMajorMatrix(Float80.([1.0 2.0; 3.0 4.0]))
         @assert Float64.(Matrix(F * F)) == [7.0 10.0; 15.0 22.0]
     end
     if Jabr.Zig.isavailable(ComplexF64)
         Pz = ZigPackedHermitian(ComplexF64[2 1 + im; 1 - im 3]; uplo=:U)
-        @assert Pz * ComplexF64[1, 0] == ComplexF64[2, 1 - im]
+        @assert Pz * ZigVector(ComplexF64[1, 0]) == ComplexF64[2, 1 - im]
     end
     println("Zig examples passed.")
 end

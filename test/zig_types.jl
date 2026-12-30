@@ -41,46 +41,14 @@ using Jabr: Zig
         if !isempty(missing)
             @testset "missing compiled input type: $tag" for (T, tag) in missing
                 @test !Zig.isavailable(T)
-                # Results of a type the library lacks fall back to `Matrix`, so
-                # mixed-type operations (e.g. complex right-hand sides) work.
+                # Results of a type the library lacks throw at construction:
+                # Zig matrices never fall back to Julia storage or kernels.
                 Tc = first(S for (S, _) in Zig._TYPES if Zig.isavailable(S))
-                @test similar(Zig.ColMajorMatrix{Tc}(undef, 2, 2), T, (3, 3)) isa Matrix{T}
-                # A requested Zig backend reports the missing type at every
-                # BLAS level instead of silently running the Julia kernels
-                # (types Julia can build without libjabr arithmetic).
-                if T in (Float16, Float32, Float64, ComplexF16, ComplexF32, ComplexF64)
-                    x = ones(T, 3)
-                    A = ones(T, 3, 3)
-                    Jabr.BLAS.with_backend(:zig) do
-                        @test_throws ArgumentError Jabr.BLAS.dot(x, x)
-                        @test_throws ArgumentError Jabr.BLAS.gemv!(
-                            'N', one(T), A, x, zero(T), zeros(T, 3)
-                        )
-                        @test_throws ArgumentError Jabr.BLAS.gemm!(
-                            'N', 'N', one(T), A, A, zero(T), zeros(T, 3, 3)
-                        )
-                        # Arrays the Zig kernels never take still run in Julia.
-                        v = view(x, [1, 2, 3])
-                        @test Jabr.BLAS.dot(v, v) == 3
-                        W = view(zeros(T, 6, 6), 1:2:5, 1:2:5)   # strided, no unit stride
-                        @test Jabr.BLAS.gemv!('N', one(T), W, x, zero(T), zeros(T, 3)) ==
-                            zeros(T, 3)
-                        # Mixed element types get the sugar's error, not "not
-                        # compiled" (C's type is missing too).
-                        S = T === Float16 ? ComplexF16 : Float16
-                        r = try
-                            Jabr.BLAS.gemm!('N', 'N', one(T), A, A, zero(T), zeros(S, 3, 3))
-                        catch e
-                            e
-                        end
-                        @test r isa ArgumentError &&
-                            occursin("same element type", sprint(showerror, r))
-                        V = view(A, [1, 2, 3], :)
-                        @test Jabr.BLAS.gemm!(
-                            'N', 'N', one(T), V, V, zero(T), zeros(T, 3, 3)
-                        ) == fill(3, 3, 3)
-                    end
-                end
+                @test_throws ArgumentError similar(
+                    Zig.ColMajorMatrix{Tc}(undef, 2, 2), T, (3, 3)
+                )
+                # Zig vectors of a missing type cannot be built either.
+                @test_throws ArgumentError Zig.LayoutVector{T}(undef, 3)
                 for make in (
                     () -> Zig.ColMajorMatrix{T}(undef, 2, 2),
                     () -> Zig.RowMajorMatrix(Matrix{T}(undef, 2, 2)),
@@ -183,19 +151,22 @@ A = Jabr.ZigColMajorMatrix(rand(2, 2))
 e = try Z.Workspace{Float64}(); nothing catch e; e end
 @test e isa ErrorException && occursin("cannot load", sprint(showerror, e))
 # Zig operands never fall back to Julia silently, at any BLAS level.
-@test_throws ErrorException A * rand(2)
+zx = Z.LayoutVector(rand(2))
+@test_throws ErrorException A * zx
 @test_throws ErrorException A * A
-@test_throws ErrorException Jabr.BLAS.gemv!('N', 1.0, A, rand(2), 0.0, zeros(2))
-@test_throws ErrorException Jabr.BLAS.gemm!('N', 'N', 1.0, A, rand(2, 2), 0.0, zeros(2, 2))
-@test_throws ErrorException Z.PackedSymmetric([2.0 1.0; 1.0 2.0]) * rand(2)
+@test_throws ErrorException Jabr.BLAS.gemv!('N', 1.0, A, zx, 0.0, Z.LayoutVector(zeros(2)))
+@test_throws ErrorException Jabr.BLAS.gemm!('N', 'N', 1.0, A, A, 0.0, similar(A))
+@test_throws ErrorException Z.PackedSymmetric([2.0 1.0; 1.0 2.0]) * zx
 @test_throws ErrorException Jabr.BLAS.dot(A, A)
+@test_throws ErrorException Jabr.BLAS.dot(zx, zx)
 @test_throws ErrorException Jabr.BLAS.nrm2(Z.RowMajorMatrix(rand(2, 2)))
-# Calls the Zig kernels could never take run in Julia, library or not.
-@test Jabr.BLAS.dot(Z.ColMajorMatrix([1.0 2.0; 3.0 4.0]), Float32[1, 1, 1, 1]) == 10
-@test Jabr.BLAS.asum(view(vec(Z.RowMajorMatrix([1.0 -2.0; 3.0 4.0])), [1, 2])) == 4
-# Plain arrays under the Zig backend use the Julia kernels instead.
+@test_throws ErrorException Jabr.BLAS.asum(view(vec(Z.RowMajorMatrix([1.0 -2.0; 3.0 4.0])), [1, 2]))
+# Zig arrays combine only with Zig arrays (checked before loading anything).
+@test_throws ArgumentError A * rand(2)
+@test_throws ArgumentError Jabr.BLAS.dot(A, rand(4))
+# Plain arrays use the Julia kernels.
 x = [1.0, 2.0]
-@test Jabr.BLAS.with_backend(() -> Jabr.BLAS.dot(x, x), :zig) == 5.0
+@test Jabr.BLAS.dot(x, x) == 5.0
 print("JABR-OK")
 """;
         env=Dict("JABR_LIB" => joinpath(tempdir(), "no-such-dir", "libjabr.so")),

@@ -172,10 +172,12 @@ function _pk_symm!(C::AbstractMatrix{T}, S, D::AbstractMatrix, a, b, left::Bool)
     herm = P isa AbstractPackedHermitian
     Dm = _pk_dense(D)
     if _pk_zig(P)
+        # Zig packed matrices run only the Zig kernels.
         Cd = _output(C)
         Cd !== nothing &&
             Zig._spmm!(Cd, AP, n, up, herm, c, Dm, T(a), T(b), left) &&
             return C
+        Zig._no_kernel("packed product", P, C, D)
     end
     S12 = JuliaBlas12._Packed(AP, n, up)
     # Right side: rows r of C: rᵀ = a * Sᵀ * dᵀ, with Sᵀ = S and Hᵀ = conj(H).
@@ -203,6 +205,7 @@ function _pk_trmm!(X::AbstractMatrix{T}, Tm, a, left::Bool, solve::Bool) where {
         Xd !== nothing &&
             Zig._tpmm!(Xd, AP, n, up, tr, c, unit, T(a), left, solve) &&
             return X
+        Zig._no_kernel(solve ? "packed solve" : "packed product", P, X)
     end
     S12 = JuliaBlas12._Packed(AP, n, up)
     t2 = left ? tr : !tr
@@ -238,6 +241,9 @@ end
 # Rank updates
 # ---------------------------------------------------------------------------
 
+# Conjugated copy in the vector's family (a Zig vector stays Zig).
+_conj_copy(x::AbstractVector) = map!(conj, similar(x), x)
+
 """
     rankupdate!(P, x, α=1) -> P
     rankupdate!(P, x, y, α=1) -> P
@@ -264,6 +270,7 @@ function rankupdate!(
 end
 
 function _pk_rank!(P::AbstractPackedMatrix{T}, x, y, α) where {T}
+    _check_zig_args(P, x, y)
     length(x) == P.n && (y === nothing || length(y) == P.n) || throw(
         DimensionMismatch("rankupdate!: P is $(size(P)), vectors must have length $(P.n)"),
     )
@@ -274,10 +281,10 @@ function _pk_rank!(P::AbstractPackedMatrix{T}, x, y, α) where {T}
         throw(DomainError(α, "α must be real for a Hermitian rank-1 update"))
     AP, n, up, _, c, _ = _pk_args(P, false)
     # Row-packed Hermitian storage holds conj(P): update it with conjugates.
-    xx = c ? conj.(x) : x
-    yy = y === nothing ? nothing : (c ? conj.(y) : y)
+    xx = c ? _conj_copy(x) : x
+    yy = y === nothing ? nothing : (c ? _conj_copy(y) : y)
     a = T(c ? conj(α) : α)
-    l2 = _pk_zig(P) ? BLAS._l2_zig_or_julia : BLAS._l2_julia
+    l2 = _pk_zig(P) ? BLAS._l2_zig : BLAS._l2_julia
     if yy === nothing
         l2(Val(:syr), AP, n, up, herm, xx, a, true)
     else

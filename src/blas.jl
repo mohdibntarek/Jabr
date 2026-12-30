@@ -11,17 +11,16 @@ Jabr's kernels instead of an external BLAS. It also provides the routines
 `gerc!`, `syr2!`, `her2!`, `hpr!`, `spr2!`, `hpr2!`, `tbmv!`, `tbsv!`,
 `tpmv!`, `tpsv!`, `hbmv!`).
 
-Backend: the Zig kernels run when any matrix/vector argument is a
-`Jabr.Zig.LayoutMatrix`, or inside `Jabr.BLAS.with_backend(:zig) do ... end`;
-otherwise the pure-Julia kernels run. Element types the selected backend
-cannot handle (e.g. `BigFloat` on Zig, or non-strided arrays) use the Julia
-kernels. Matrices may be `Matrix`, strided views, or layout matrices of
-either family in any layout.
+Backend: Zig matrices and vectors (`ZigColMajorMatrix`, `ZigRowMajorMatrix`,
+`ZigVector`, their views and wrappers) run only the Zig kernels, and combine
+only with each other: convert plain arrays explicitly. A call the Zig
+kernels cannot take (mixed element types, non-strided views) throws. All
+other arrays (`Matrix`, strided views, `Jabr.Julia` matrices, any element
+type) run the pure-Julia kernels.
 """
 module BLAS
 
 using ..Jabr: Jabr, AbstractLayoutMatrix, JuliaBlas12, Zig
-using Base.ScopedValues: ScopedValue, with
 
 const _J12 = JuliaBlas12
 
@@ -84,27 +83,6 @@ export rot!,
     trsm
 
 """
-    Jabr.BLAS.BACKEND :: ScopedValue{Symbol}
-
-Default backend (`:julia` or `:zig`) for arguments that do not force one.
-Set it for a dynamic scope with [`with_backend`](@ref).
-"""
-const BACKEND = ScopedValue(:julia)
-
-"""
-    with_backend(f, backend::Symbol)
-
-Run `f()` with the `Jabr.BLAS` functions (all three levels) using `backend`
-(`:julia` or `:zig`) for plain Julia arrays. The rest of the API picks the
-backend from the matrix types instead: a `Jabr.Zig` output runs the Zig
-kernels.
-"""
-function with_backend(f, backend::Symbol)
-    backend in (:julia, :zig) || throw(ArgumentError("backend must be :julia or :zig"))
-    return with(f, BACKEND => backend)
-end
-
-"""
     set_num_threads(n::Integer)
 
 Set the default number of worker threads (`n ≥ 1`) for every Jabr call that
@@ -127,17 +105,14 @@ Default number of worker threads set by [`set_num_threads`](@ref).
 """
 get_num_threads() = Jabr._default_threads()
 
-_has_zig(x) = Zig._zig_backed(x)
+# Zig matrices and anything wrapping one (views, reshapes, `vec`, structured
+# views): these run only the Zig kernels.
+_has_zig(x) = Jabr._on_zig(x)
 # Inlined recursion: `any` over a long heterogeneous tuple is not unrolled and
 # boxes every argument.
 @inline _any_zig() = false
 @inline _any_zig(a, rest::Vararg{Any,N}) where {N} = _has_zig(a) || _any_zig(rest...)
-@inline _zig_wanted(args::Vararg{Any,N}) where {N} = _any_zig(args...) || BACKEND[] === :zig
-# Try the Zig kernels: always for Zig operands (without a library their call
-# reports how to build it), and for plain arrays under `with_backend(:zig)`
-# when the library is loaded (otherwise they use the Julia kernels).
-@inline _zig_operands(args::Vararg{Any,N}) where {N} =
-    _any_zig(args...) || (BACKEND[] === :zig && Zig._quick_load())
+@inline _zig_wanted(args::Vararg{Any,N}) where {N} = _any_zig(args...)
 
 # ---------------------------------------------------------------------------
 # Option parsing (LinearAlgebra.BLAS conventions)
@@ -396,9 +371,12 @@ function _l1(::Val{op}, args::Vararg{Any,N}) where {op,N}
     elseif d == 0
         (_zerostride(args[1]) || _zerostride(args[2])) && _zs_dest()
     end
-    if _zig_operands(args...)
+    Jabr._check_zig_args(args...)
+    if _any_zig(args...)
         r = Zig._blas1(Val(op), args...)
         r === Zig._NOZIG || return r
+        # Zig matrices run only the Zig kernels.
+        Zig._no_kernel(string(op), args...)
     end
     return _l1_julia(Val(op), args...)
 end
@@ -446,18 +424,20 @@ function _l2(::Val{kind}, args::Vararg{Any,N}) where {kind,N}
         nothing
     end
     dst !== nothing && _zerostride(dst) && _zs_dest()
-    if _zig_operands(args...)
+    Jabr._check_zig_args(args...)
+    if _any_zig(args...)
         r = Zig._blas2(Val(kind), args...)
         r === Zig._NOZIG || return r
+        Zig._no_kernel(string(kind), args...)
     end
     return _l2_julia(Val(kind), args...)
 end
 
-# Zig kernels when they accept the arguments, otherwise Julia.
-function _l2_zig_or_julia(::Val{kind}, args::Vararg{Any,N}) where {kind,N}
+# Zig matrices (dense or packed): the Zig kernels, or an error.
+function _l2_zig(::Val{kind}, args::Vararg{Any,N}) where {kind,N}
     r = Zig._blas2(Val(kind), args...)
     r === Zig._NOZIG || return r
-    return _l2_julia(Val(kind), args...)
+    return Zig._no_kernel(string(kind), args...)
 end
 
 function _l2_julia(::Val{kind}, args::Vararg{Any,N}) where {kind,N}
@@ -1023,25 +1003,20 @@ end
 # Level 3 (through the layout kernels; generic fallback for other arrays)
 # ---------------------------------------------------------------------------
 
-# Workspace for the selected backend (nothing = sugar default by output family).
-# Like levels 1-2, a requested Zig backend with an ABI type missing from the
-# loaded library throws the "not compiled" error rather than running Julia.
+# Workspace for the call: Zig for Zig arguments (all of them, checked), else
+# `nothing` (the Julia kernels).
 function _ws3(::Type{T}, args...) where {T}
-    _zig_wanted(args...) || return nothing
-    Zig._abi_supported(T) || return nothing
-    Zig._compiled(T) && return Jabr._cached_ws(Zig.Workspace, T, 1)
-    # Mixed element types and arrays the kernels never take run in Julia,
-    # with or without a library.
-    all(a -> !(a isa AbstractArray) || eltype(a) === T, args) || return nothing
-    all(Zig._zig_shaped, args) || return nothing
-    if !Zig._quick_load()
-        # Zig operands report the missing library (`_load` also picks up one
-        # built since); plain arrays use Julia.
-        _any_zig(args...) || return nothing
-        Zig._load()
-    end
-    Zig._compiled(T) && return Jabr._cached_ws(Zig.Workspace, T, 1)
-    return Zig._not_compiled(T)
+    Jabr._check_zig_args(args...)
+    # Zig matrices run only the Zig kernels: a Zig workspace, or an error.
+    _any_zig(args...) && return _ws3_zig(T, args...)
+    return nothing
+end
+
+@noinline function _ws3_zig(::Type{T}, args...) where {T}
+    Zig._abi_supported(T) || Zig._no_kernel("level-3", args...)
+    Zig._load()
+    Zig._compiled(T) || Zig._not_compiled(T)
+    return Jabr._cached_ws(Zig.Workspace, T, 1)
 end
 
 _opchar(t::AbstractChar) = (_chktrans(t); Char(t))

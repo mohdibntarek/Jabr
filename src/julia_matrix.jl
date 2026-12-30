@@ -50,8 +50,8 @@ struct LayoutMatrix{T,L<:MemoryLayout} <: AbstractLayoutMatrix{T,L}
     end
 end
 
-_supported(::Type) = true
 _check_eltype(::Type) = nothing
+_supported(::Type) = true
 LayoutMatrix{T,L}(::Jabr._SkipEltypeCheck, args...) where {T,L} = LayoutMatrix{T,L}(args...)
 
 Core.eval(@__MODULE__, Jabr._family_defs("Julia"))
@@ -436,4 +436,4 @@ function _ltri!(
 end
 
 # Workspace-first layout kernels as methods of the `JuliaBlas3` functions.
-Core.eval(JuliaBlas3, _ws_kernel_defs(:($(JuliaBlas3).Workspace)))
+Core.eval(JuliaBlas3, _ws_kernel_defs(:($(JuliaBlas3).Workspace), :($(Julia).LayoutMatrix)))

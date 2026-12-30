@@ -805,10 +805,8 @@ Union of the element types supported by the Zig kernels: `Float16`,
 const ScalarTypes = Union{map(first, _TYPES)...}
 
 _abi_supported(::Type{T}) where {T} = T <: ScalarTypes && isconcretetype(T)
-# Result containers (`similar`, promotions, solves with other element types):
-# a Zig matrix for every ABI type, except one missing from the loaded library,
-# which gets a plain `Matrix` so mixed-type operations keep working.
-_supported(::Type{T}) where {T} = _abi_supported(T) && (_compiled(T) || !_quick_load())
+# Element types of Zig matrices (results of other types are plain `Matrix`es).
+_supported(::Type{T}) where {T} = _abi_supported(T)
 
 # Storage the Zig kernels take (strided or layout); other arrays (non-strided
 # views, ...) run in Julia whatever the backend, so a missing element type
@@ -1236,8 +1234,9 @@ function trmm! end
 function trsm! end
 function trsm_lower! end
 function trsm_upper! end
-Core.eval(@__MODULE__, Jabr._ws_kernel_defs(:Workspace))
+Core.eval(@__MODULE__, Jabr._ws_kernel_defs(:Workspace, :LayoutMatrix))
 
+include("zig_vector.jl")
 include("zig_blas12.jl")
 
 # Build at precompile time too, so `Pkg.precompile` does the slow compile up

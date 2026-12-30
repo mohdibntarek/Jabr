@@ -173,8 +173,10 @@ Above the kernels, the Julia API has three layers:
    `Jabr.mul!` & co., and `Jabr.BLAS`. When `ws === nothing`, a task-local
    workspace keyed by backend and element type is used, and its
    `max_threads` grows monotonically to the requested thread count. Each task
-   owns its buffers, so `Threads.@spawn` is safe. A `Jabr.Zig` output selects
-   the Zig backend; `Jabr.BLAS` also honors `with_backend(:zig)`.
+   owns its buffers, so `Threads.@spawn` is safe. Zig matrices and vectors
+   select the Zig backend and run only the Zig kernels: they combine only
+   with Zig arrays (others throw; convert explicitly), and a call the Zig
+   kernels cannot take throws instead of falling back to Julia.
 
 Plain column-major `Matrix` and unit-stride `SubArray` views use
 `stride(X, 2)` as the leading dimension, so they participate zero-copy as

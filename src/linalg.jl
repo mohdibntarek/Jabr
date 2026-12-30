@@ -37,6 +37,7 @@ function _sym_parts(A::ConjView)
 end
 
 @inline _asmat(x::AbstractVector) = reshape(x, length(x), 1)
+@inline _asmat(x::Zig.LayoutVector) = Zig._as_matrix(x)
 @inline _asmat(A::AbstractMatrix) = A
 
 # Symmetric operand as the raw argument of the `symm!`/`hemm!` sugar.
@@ -83,6 +84,7 @@ function mul!(
     C::AbstractVecOrMat, A::AbstractVecOrMat, B::AbstractVecOrMat, α::Number, β::Number
 )
     _check_mul_dims(C, A, B)
+    _check_zig_args(C, A, B)
     (Base.mightalias(C, A) || Base.mightalias(C, B)) &&
         throw(ArgumentError("output matrix must not be aliased with input matrix"))
     T = eltype(C)
@@ -93,10 +95,10 @@ function mul!(
         _kind(A) === :dense &&
         !iszero(α)
         Av = eltype(A) === T ? A : _with_eltype(T, A)
-        Bv = eltype(B) === T ? B : copyto!(Vector{T}(undef, length(B)), B)
+        Bv = eltype(B) === T ? B : copyto!(similar(B, T, (length(B),)), B)
         args = (C, Av, size(Av, 1), size(Av, 2), Bv, T(α), T(β), false, false, -1, -1)
-        if BLAS._has_zig(Av)
-            BLAS._l2_zig_or_julia(Val(:gemv), args...)
+        if _any_on_zig(C, Av, Bv)
+            BLAS._l2_zig(Val(:gemv), args...)
         else
             BLAS._l2_julia(Val(:gemv), args...)
         end
@@ -166,7 +168,13 @@ function _check_mul_dims(C, A, B)
     return nothing
 end
 
-_materialize(A::AbstractMatrix{T}) where {T} = copyto!(Matrix{T}(undef, size(A)), A)
+# A dense copy of a structured operand, in its family.
+function _materialize(A::AbstractMatrix{T}) where {T}
+    src = _family_src(A)
+    return copyto!(
+        src === nothing ? Matrix{T}(undef, size(A)) : similar(src, T, size(A)), A
+    )
+end
 
 # A triangular operand (any `_kind` :tri/:ptri, including transposes and
 # adjoints) with element type `T`: unchanged when it already has it,
@@ -191,6 +199,7 @@ transposes/adjoints) uses TRMM without allocating; any other `A` copies `B`
 once and calls [`Jabr.mul!`](@ref).
 """
 function lmul!(A::AbstractMatrix, B::AbstractVecOrMat)
+    _check_zig_args(A, B)
     Bm = _asmat(B)
     A = _tri_eltype_for(B, A)
     if _kind(A) === :ptri
@@ -211,6 +220,7 @@ end
 and [`Jabr.mul!`](@ref)).
 """
 function rmul!(A::AbstractMatrix, B::AbstractMatrix)
+    _check_zig_args(A, B)
     B = _tri_eltype_for(A, B)
     if _kind(B) === :ptri
         _pk_trmm!(A, B, true, false, false)
@@ -238,6 +248,7 @@ LU/LDLᵀ factorization for a general dense `A`. The 3-argument form writes the
 solution to `Y`.
 """
 function ldiv!(A::AbstractMatrix, B::AbstractVecOrMat)
+    _check_zig_args(A, B)
     A = _tri_eltype_for(B, A)
     k = _kind(A)
     if k === :ptri
@@ -259,6 +270,7 @@ ldiv!(Y::AbstractVecOrMat, A::AbstractMatrix, B::AbstractVecOrMat) = ldiv!(A, co
 Solve `X * B = A` in place (TRSM) for a triangular `B`.
 """
 function rdiv!(A::AbstractMatrix, B::AbstractMatrix)
+    _check_zig_args(A, B)
     B = _tri_eltype_for(A, B)
     k = _kind(B)
     if k === :ptri
@@ -289,6 +301,7 @@ function _family_src(A::Union{ConjView,TriangularView,SymmetricView,HermitianVie
     return _family_src(parent(A))
 end
 _family_src(P::AbstractPackedMatrix) = _pk_proto(P)
+_family_src(x::Zig.LayoutVector) = x
 _family_src(::Any) = nothing
 
 function _result(A, B, ::Type{T}, m::Int, n::Int) where {T}
@@ -296,9 +309,22 @@ function _result(A, B, ::Type{T}, m::Int, n::Int) where {T}
     src === nothing && (src = _family_src(B))
     return src === nothing ? Matrix{T}(undef, m, n) : similar(src, T, (m, n))
 end
+# A result vector of length `m` in the family of `A` or `x`.
+function _result_vec(A, x, ::Type{T}, m::Int) where {T}
+    src = _family_src(A)
+    src === nothing && (src = _family_src(x))
+    return src === nothing ? Vector{T}(undef, m) : similar(src, T, (m,))
+end
 
-@inline _with_eltype(::Type{T}, A::AbstractMatrix) where {T} =
-    eltype(A) === T ? A : copyto!(Matrix{T}(undef, size(A)), A)
+# `A` with element type `T`: unchanged, or a dense copy in `A`'s family (a
+# Zig operand stays on Zig; a Zig type the library lacks throws).
+@inline function _with_eltype(::Type{T}, A::AbstractMatrix) where {T}
+    eltype(A) === T && return A
+    src = _family_src(A)
+    return copyto!(
+        src === nothing ? Matrix{T}(undef, size(A)) : similar(src, T, size(A)), A
+    )
+end
 
 function _mul_alloc(A::AbstractMatrix, B::AbstractMatrix)
     _check_mul_dims(A, B)
@@ -321,7 +347,7 @@ Base.:*(A::AbstractMatrix, B::_JabrMat) = _mul_alloc(A, B)
 function Base.:*(A::_JabrMat, x::AbstractVector)
     _check_mul_dims(A, x)
     T = promote_type(eltype(A), eltype(x))
-    y = Vector{T}(undef, size(A, 1))
+    y = _result_vec(A, x, T, size(A, 1))
     mul!(y, A, x, true, false)
     return y
 end
@@ -343,7 +369,7 @@ function _tri_solve(A::AbstractMatrix, B::AbstractVecOrMat)
             throw(DimensionMismatch("A has size $(size(A)), B has size $(size(B))"))
         T = promote_type(eltype(A), eltype(B))
         X = if B isa AbstractVector
-            Vector{T}(undef, length(B))
+            _result_vec(A, B, T, length(B))
         else
             _result(A, B, T, size(B, 1), size(B, 2))
         end

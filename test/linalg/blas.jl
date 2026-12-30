@@ -1,6 +1,5 @@
 # Port of LinearAlgebra's test/blas.jl (Julia 1.12, MIT license) to
-# `Jabr.BLAS`, run once per backend (pure-Julia kernels, and the Zig kernels
-# when libjabr is available). `JB` replaces `BLAS`; LinearAlgebra itself is
+# `Jabr.BLAS` on plain arrays (the pure-Julia kernels). `JB` replaces `BLAS`; LinearAlgebra itself is
 # only used to build reference results.
 #
 # Deliberate differences from the original, each marked `# Jabr:` below:
@@ -36,21 +35,10 @@ Base.cconvert(::Type{Ptr{T}}, A::WrappedArray{T}) where {T} = Base.cconvert(Ptr{
 Base.strides(A::WrappedArray) = strides(A.A)
 Base.elsize(::Type{WrappedArray{T,N}}) where {T,N} = Base.elsize(Array{T,N})
 
-# help function to build packed storage
-const BACKENDS =
-    if (
-        Jabr.Zig.isavailable(Float32) &&
-        Jabr.Zig.isavailable(Float64) &&
-        Jabr.Zig.isavailable(ComplexF32) &&
-        Jabr.Zig.isavailable(ComplexF64)
-    )
-        (:julia, :zig)
-    else
-        (:julia,)
-    end
-
-@testset "Jabr.BLAS ($backend backend)" for backend in BACKENDS
-    JB.with_backend(backend) do
+# Plain arrays run the Julia kernels; the Zig kernels take only Zig arrays and
+# are checked against these results in `zig_blas.jl`.
+@testset "Jabr.BLAS (Julia kernels)" begin
+    let
         fabs(x::Real) = abs(x)
         fabs(x::Complex) = abs(real(x)) + abs(imag(x))
 
@@ -1016,7 +1004,7 @@ const BACKENDS =
                 @test_throws "dest" JB.gemv!('N', true, A, copy(a), false, b)
             end
         end
-    end # with_backend
-end # backends testset
+    end # let
+end # testset
 
 end # module TestJabrBLAS
