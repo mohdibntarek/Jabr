@@ -40,6 +40,9 @@ jobs:
       julia: ${{ steps.classify.outputs.julia }}
       python: ${{ steps.classify.outputs.python }}
       typescript: ${{ steps.classify.outputs.typescript }}
+      go: ${{ steps.classify.outputs.go }}
+      rust: ${{ steps.classify.outputs.rust }}
+      cpp: ${{ steps.classify.outputs.cpp }}
       dense_only: ${{ steps.classify.outputs.dense_only }}
     steps:
       - name: Classify changed paths
@@ -85,6 +88,9 @@ jobs:
           julia=false
           python=false
           typescript=false
+          go=false
+          rust=false
+          cpp=false
           dense=false
           other=false
           dense_only=false
@@ -93,6 +99,9 @@ jobs:
             julia=true
             python=true
             typescript=true
+            go=true
+            rust=true
+            cpp=true
             dense=true
             other=true
             echo "Running everything (tag, manual run, or no file list)."
@@ -110,12 +119,21 @@ jobs:
                   python=true ;;
                 typescript/*|package.json|package-lock.json)
                   typescript=true ;;
+                go/*)
+                  go=true ;;
+                rust/*)
+                  rust=true ;;
+                cpp/*)
+                  cpp=true ;;
                 native/src/factorizations.zig|native/src/factor_ops.zig)
                   # Dense factorization-only changes run only the dense
                   # factorization jobs, not the BLAS test suites.
                   dense=true
                   python=true
                   typescript=true
+                  go=true
+                  rust=true
+                  cpp=true
                   zig=true
                   julia=true ;;
                 src/factorizations.jl|src/factorization_kernels.jl|test/factorizations.jl)
@@ -129,6 +147,9 @@ jobs:
                   julia=true
                   python=true
                   typescript=true
+                  go=true
+                  rust=true
+                  cpp=true
                   other=true ;;
                 src/*|ext/*|test/*|examples/*|Project.toml|Manifest.toml)
                   julia=true
@@ -147,8 +168,11 @@ jobs:
           echo "julia=$julia" >> "$GITHUB_OUTPUT"
           echo "python=$python" >> "$GITHUB_OUTPUT"
           echo "typescript=$typescript" >> "$GITHUB_OUTPUT"
+          echo "go=$go" >> "$GITHUB_OUTPUT"
+          echo "rust=$rust" >> "$GITHUB_OUTPUT"
+          echo "cpp=$cpp" >> "$GITHUB_OUTPUT"
           echo "dense_only=$dense_only" >> "$GITHUB_OUTPUT"
-          echo "Selected: zig=$zig julia=$julia python=$python typescript=$typescript dense=$dense dense_only=$dense_only"
+          echo "Selected: zig=$zig julia=$julia python=$python typescript=$typescript go=$go rust=$rust cpp=$cpp dense=$dense dense_only=$dense_only"
 
   # Zig unit tests. Compiling the test binary dominates (5-7 min), so each
   # configuration is its own job. x86-64 and native aarch64 (NEON) both run:
@@ -390,6 +414,126 @@ jobs:
             if (Math.abs(F.det() - 11) > 1e-10) throw new Error("backend tarball check failed");
             console.log("tarball backend ok");
           '
+
+  # Go wrapper tests on x86-64 Linux, aarch64 Linux and Apple silicon:
+  # build libjabr natively with Zig (all scalar types), then run go test, go vet
+  # and the example. The wrapper loads libjabr dynamically on every platform.
+  go:
+    name: Go tests (${{ matrix.name }})
+    needs: changes
+    if: needs.changes.outputs.go == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: linux-x86-64, os: ubuntu-latest }
+          - { name: linux-aarch64, os: ubuntu-24.04-arm }
+          - { name: macos-aarch64, os: macos-latest }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      # actions/checkout initializes a SHA-1 repository and cannot fetch from
+      # this SHA-256 repository, so check out the commit manually.
+      - name: Check out (SHA-256 repository)
+        run: |
+          git init -q --object-format=sha256 .
+          git remote add origin "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY"
+          git fetch -q --no-tags --depth=1 origin "$GITHUB_SHA"
+          git checkout -q --detach FETCH_HEAD
+          git log -1 --format='%H %s'
+      - name: Set up Zig
+        uses: mlugg/setup-zig@v2
+        with:
+          version: ${{ env.ZIG_VERSION }}
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go/go.mod
+          cache: false
+      - name: Build libjabr (all scalar types)
+        run: cd native && zig build lib -Dtypes=all
+      - name: Run Go tests and vet
+        run: cd go && go test ./... && go vet ./...
+      - name: Run Go example
+        run: cd go && go run ./examples/usage
+
+  # Rust wrapper tests on x86-64 Linux, aarch64 Linux and Apple silicon:
+  # build libjabr natively with Zig (all scalar types), then run cargo test and
+  # the example. build.rs uses the prebuilt library and the crate loads it
+  # dynamically at runtime.
+  rust:
+    name: Rust tests (${{ matrix.name }})
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: linux-x86-64, os: ubuntu-latest }
+          - { name: linux-aarch64, os: ubuntu-24.04-arm }
+          - { name: macos-aarch64, os: macos-latest }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      # actions/checkout initializes a SHA-1 repository and cannot fetch from
+      # this SHA-256 repository, so check out the commit manually.
+      - name: Check out (SHA-256 repository)
+        run: |
+          git init -q --object-format=sha256 .
+          git remote add origin "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY"
+          git fetch -q --no-tags --depth=1 origin "$GITHUB_SHA"
+          git checkout -q --detach FETCH_HEAD
+          git log -1 --format='%H %s'
+      - name: Set up Zig
+        uses: mlugg/setup-zig@v2
+        with:
+          version: ${{ env.ZIG_VERSION }}
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@stable
+      - name: Build libjabr (all scalar types)
+        run: cd native && zig build lib -Dtypes=all
+      - name: Run Rust tests
+        run: cargo test --manifest-path rust/Cargo.toml
+      - name: Run Rust example
+        run: cargo run --manifest-path rust/Cargo.toml --example usage
+
+  # C++ wrapper tests on x86-64 Linux, aarch64 Linux and Apple silicon: build
+  # libjabr with Zig, then configure, build and run the CMake tests and example.
+  cpp:
+    name: C++ tests (${{ matrix.name }})
+    needs: changes
+    if: needs.changes.outputs.cpp == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: linux-x86-64, os: ubuntu-latest }
+          - { name: linux-aarch64, os: ubuntu-24.04-arm }
+          - { name: macos-aarch64, os: macos-latest }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      # actions/checkout initializes a SHA-1 repository and cannot fetch from
+      # this SHA-256 repository, so check out the commit manually.
+      - name: Check out (SHA-256 repository)
+        run: |
+          git init -q --object-format=sha256 .
+          git remote add origin "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY"
+          git fetch -q --no-tags --depth=1 origin "$GITHUB_SHA"
+          git checkout -q --detach FETCH_HEAD
+          git log -1 --format='%H %s'
+      - name: Set up Zig
+        uses: mlugg/setup-zig@v2
+        with:
+          version: ${{ env.ZIG_VERSION }}
+      - name: Build libjabr (all scalar types)
+        run: cd native && zig build lib -Dtypes=all
+      - name: Build and run C++ wrapper tests
+        run: |
+          cmake -S cpp -B cpp-build -DCMAKE_BUILD_TYPE=Release
+          cmake --build cpp-build -j2
+          ctest --test-dir cpp-build --output-on-failure
+          ./cpp-build/jabr_cpp_example
 
   # Dense factorization-only native changes run just the filtered Zig
   # factorization tests, skipping the BLAS test suites.

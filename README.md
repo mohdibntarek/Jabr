@@ -11,11 +11,15 @@
 [![Zig 0.17+](https://img.shields.io/badge/Zig-0.17%2B-F7A41D?logo=zig&logoColor=white)](docs/zig/index.md)
 [![Python 3.9+](https://img.shields.io/badge/Python-3.9%2B-3776AB?logo=python&logoColor=white)](docs/python/index.md)
 [![TypeScript / JavaScript](https://img.shields.io/badge/TypeScript%20%2F%20JavaScript-3178C6?logo=typescript&logoColor=white)](docs/typescript/index.md)
+[![Go 1.22+](https://img.shields.io/badge/Go-1.22%2B-00ADD8?logo=go&logoColor=white)](docs/go.md)
+[![Rust 1.70+](https://img.shields.io/badge/Rust-1.70%2B-000000?logo=rust&logoColor=white)](docs/rust.md)
+[![C++17](https://img.shields.io/badge/C%2B%2B-17-00599C?logo=cplusplus&logoColor=white)](docs/cpp.md)
 
 **Jabr** is a self-contained matrix algebra library for Julia and Zig, with
-Python and TypeScript/JavaScript bindings to the Zig implementation. It
-implements BLAS levels 1–3 and dense matrix factorizations from scratch in
-both languages, so it never calls a host BLAS or LAPACK library.
+Python, TypeScript/JavaScript, Go, Rust and C++ bindings to the Zig
+implementation. It implements BLAS levels 1–3 and dense matrix factorizations
+from scratch in both languages, so it never calls a host BLAS or LAPACK
+library.
 
 - **Julia:** matrix types with row- or column-major storage, `*`, `\`, `/`,
   dense factorizations, `Jabr.BLAS`, and optional `LinearAlgebra` integration.
@@ -31,7 +35,9 @@ both languages, so it never calls a host BLAS or LAPACK library.
   and any JavaScript runtime, or native `libjabr` through its C ABI for
   backend code. Ships ESM/CJS bundles and TypeScript declarations.
 - **C and other languages:** `libjabr` and `jabr.h` expose the Zig
-  implementation through a C ABI.
+  implementation through a C ABI. Go, Rust and header-only C++17 wrappers build
+  on it with both Julia `LinearAlgebra`-style and NumPy-style APIs and
+  automatic Zig builds on any architecture.
 
 📖 **Documentation:** https://mohdibntarek.github.io/Jabr/
 
@@ -263,6 +269,8 @@ variables mirror the other wrappers: `JABR_TYPES`, `JABR_ZIG`, `JABR_LIB`,
   [`Jabr.BLAS`](docs/typescript/blas.md),
   [dense factorizations](docs/typescript/factorizations.md), and the
   [full example](docs/typescript/examples.md).
+- **Other language bindings:** [Go](docs/go.md),
+  [Rust](docs/rust.md), and [C++](docs/cpp.md).
 - **Reference:** [C ABI](docs/capi.md),
   [repository architecture](docs/architecture.md),
   [kernel design](docs/kernel-design.md), and
@@ -293,6 +301,16 @@ python python/examples/usage.py
 npm test
 node typescript/examples/usage.mjs
 JABR_TARGET=backend node typescript/examples/usage.mjs
+
+# Go bindings (the Zig native library is built automatically on first use)
+(cd go && go test ./... && go run ./examples/usage)
+
+# Rust bindings (build.rs builds libjabr with Zig automatically)
+(cd rust && cargo test && cargo run --example usage)
+
+# C++ bindings (header-only; auto-builds libjabr, or uses JABR_LIB)
+g++ -std=c++17 -Icpp/include cpp/tests/test_jabr.cpp -o jabr_cpp_test -ldl
+./jabr_cpp_test
 ```
 
 See [Benchmarking](docs/benchmarking.md) for methodology and results.
@@ -660,6 +678,12 @@ copies shown in the docs match the files.
   BSD-3-Clause permissive array-function conventions as an optional interop/
   format target without copying or linking NumPy code; no GPL or copyleft
   library was used as inspiration or consulted.
+  non-permissively licensed software was consulted or copied. The Go, Rust and
+  C++ wrappers follow this repository's MIT-licensed Julia/Zig API and Julia's
+  MIT-licensed `LinearAlgebra` conventions; NumPy-style function conventions
+  are used for familiarity and interoperability, and NumPy is permissively
+  licensed (BSD-3-Clause, not copyleft) and an optional compatibility target,
+  not a dependency. No GPL or copyleft library was used as API inspiration.
 - **About the name:** *Jabr* comes from *al-jabr* (الجبر, "restoration" or
   "reunion of broken parts"), from the title of Muḥammad ibn Mūsā
   al-Khwārizmī's 9th-century treatise *al-Kitāb al-Mukhtaṣar fī Ḥisāb al-Jabr
