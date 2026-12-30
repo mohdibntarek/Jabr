@@ -243,11 +243,31 @@ function svg(panels, theme, meta)
     labelw = 150
     valw = 78
     rowh = 20
-    # Shared log2 domain, symmetric around parity, at least 1/2..2.
-    maxabs = maximum(abs(log2(s)) for (_, _, hs) in panels for (_, s, _) in hs; init=1.0)
-    R = clamp(ceil(Int, maxabs), 1, 4)
+    # Separate log2 domain and ticks per panel, computed from that panel's data.
+    function panel_axis(hs)
+        vals = Float64[s for (_, s, _) in hs]
+        push!(vals, 1.0)
+        logs = log2.(max.(vals, 1e-12))
+        lo0, hi0 = extrema(logs)
+        span = max(hi0 - lo0, 0.08)
+        pad = max(0.12 * span, 0.02)
+        lo, hi = lo0 - pad, hi0 + pad
+        raw = (hi - lo) / 5
+        steps = (0.05, 0.1, 0.2, 0.25, 0.5, 1.0)
+        step = last(steps)
+        for st in steps
+            if st >= raw
+                step = st
+                break
+            end
+        end
+        ticks = [k * step for k in ceil(Int, lo / step):floor(Int, hi / step)]
+        isempty(ticks) && (ticks = [0.0])
+        return lo, hi, ticks
+    end
     plotw = colw - labelw - valw
-    xof(r, x0) = x0 + labelw + plotw * (clamp(log2(r), -R, R) + R) / (2R)
+    xof(r, x0, lo, hi) =
+        x0 + labelw + plotw * (clamp(log2(r), lo, hi) - lo) / (hi - lo)
     io = IOBuffer()
     prow(i) = maximum(
         length(panels[j][3]) for j in (2i - 1):min(2i, length(panels))
@@ -261,10 +281,10 @@ function svg(panels, theme, meta)
         io,
         """<svg xmlns="http://www.w3.org/2000/svg" width="$W" height="$H" viewBox="0 0 $W $H" font-family="$font" role="img" aria-labelledby="t d">
 <title id="t">Jabr GEMM benchmark summary: speed relative to OpenBLAS</title>
-<desc id="d">Geometric-mean GEMM speed of each library relative to OpenBLAS (1× = same speed, right = faster), at 1 and 4 threads. $(xml(meta))</desc>
+<desc id="d">Geometric-mean GEMM speed of each library relative to OpenBLAS (1× = same speed, right = faster), at 1 and 4 threads with each panel on its own log scale. $(xml(meta))</desc>
 <rect width="$W" height="$H" rx="8" fill="$(c.surface)"/>
 <text x="$pad" y="30" font-size="17" font-weight="600" fill="$(c.ink)">GEMM speed relative to OpenBLAS (geometric mean over the cases each library runs)</text>
-<text x="$pad" y="50" font-size="12" fill="$(c.ink2)">GEMM kernels only (NN/NT across recorded sizes and types). Right of 1× = faster. Log scale.</text>
+<text x="$pad" y="50" font-size="12" fill="$(c.ink2)">GEMM NN/NT only; each panel has its own log scale. Right of 1× = faster.</text>
 <text x="$pad" y="68" font-size="12" fill="$(c.ink2)">$(xml(meta))</text>
 """,
     )
@@ -274,6 +294,7 @@ function svg(panels, theme, meta)
             idx = 2 * (row - 1) + col
             idx > length(panels) && break
             title, suite, hs = panels[idx]
+            lo, hi, ticks = panel_axis(hs)
             x0 = pad + (col - 1) * (colw + pad)
             print(
                 io,
@@ -281,14 +302,14 @@ function svg(panels, theme, meta)
             )
             gy0 = y + 26
             gy1 = gy0 + rowh * prow(row)
-            for e in (-R):R
-                gx = xof(2.0^e, x0)
-                stroke = e == 0 ? c.axis : c.grid
+            for e in ticks
+                gx = xof(2.0^e, x0, lo, hi)
+                stroke = abs(e) < 1e-9 ? c.axis : c.grid
                 print(
                     io,
                     """<line x1="$gx" y1="$gy0" x2="$gx" y2="$gy1" stroke="$stroke" stroke-width="1"/>\n""",
                 )
-                lbl = e >= 0 ? "$(2^e)×" : "1/$(2^(-e))×"
+                lbl = fmtx(2.0^e)
                 print(
                     io,
                     """<text x="$gx" y="$(gy1 + 14)" font-size="10" text-anchor="middle" fill="$(c.ink2)">$lbl</text>\n""",
@@ -298,7 +319,7 @@ function svg(panels, theme, meta)
                 cy = gy0 + rowh * (i - 1)
                 fill = libcolor(lib, theme)
                 weight = lib in SUBJECTS ? "600" : "400"
-                a, b = minmax(xof(1.0, x0), xof(s, x0))
+                a, b = minmax(xof(1.0, x0, lo, hi), xof(s, x0, lo, hi))
                 w = max(b - a, 1.0)
                 scope = get(FIGURE_SCOPE, lib, "")
                 dagger = isempty(scope) ? "" : "†"
