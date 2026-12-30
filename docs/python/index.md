@@ -1,0 +1,78 @@
+# Python quick start
+
+The Python package (`jabr`) wraps the Zig `libjabr` library through its C ABI
+with a NumPy-style API: NumPy arrays and other common Python array objects are
+accepted directly, results are row-major NumPy arrays, and pivots/permutations
+are 0-based.
+
+## Requirements
+
+- **Python 3.9+**
+- **NumPy** (the only runtime dependency; SciPy and PyTorch are optional)
+- **Zig 0.17+** to build `libjabr` from source (the package builds it
+  automatically when a prebuilt library is not present)
+
+Any PEP 517 Python package manager works (pip, uv, Poetry 2, PDM, ...). From
+the repository root:
+
+```sh
+python -m pip install .
+# or from the python/ directory
+python -m pip install ./python
+# editable development install
+python -m pip install -e .
+# examples with other package managers
+uv pip install .
+pdm install
+```
+
+The install hook bundles `libjabr` into the wheel for the local platform, so
+any architecture Zig 0.17 supports (x86-64, aarch64, ...) on Linux, macOS or
+Windows works without extra setup. If no prebuilt
+`native/zig-out/lib/libjabr.*` exists, the hook runs
+`zig build lib -Dtypes=...` in `native/` using `zig` from `PATH` (or
+`JABR_ZIG`). Like the Julia preferences, the default is `f32,f64`; set
+`JABR_TYPES` to select more scalar types:
+
+```sh
+JABR_TYPES=all python -m pip install .
+# or build/rebuild in an existing checkout:
+jabr-build --types all --force
+```
+
+`JABR_LIB` can point at an existing shared library instead. The same
+`native/zig-out/lib/.jabr-types` marker as the Julia package records the
+compiled types. Importing a source checkout with no library at all also builds
+it automatically when Zig is available (`JABR_AUTO_BUILD=0` disables this,
+`JABR_REBUILD=1` forces a rebuild on import). `jabr.libpath()`,
+`jabr.available_tags()`, `jabr.has_type(...)` and `jabr.available_dtypes()`
+report what was loaded.
+
+## Try your first matrix product
+
+```python
+import numpy as np
+import jabr
+
+A = np.array([[1.0, 2.0, 3.0], [4.0, 5.0, 6.0]])   # 2x3, row-major
+B = np.array([[1.0, 0.0], [0.0, 1.0], [1.0, 1.0]])   # 3x2, row-major
+C = jabr.matmul(A, B)
+print(C)                                            # [[ 4.  5.] [10. 11.]]
+
+# jabr.array returns a numpy.ndarray subclass whose @ uses Zig GEMM.
+print(jabr.array(A) @ B)
+
+# Dense factorization objects use the Zig factorization kernels.
+F = jabr.CholeskyFactor(A @ A.T + np.eye(2))
+print(F.L, F.det(), F.solve(C[:, 0]))
+```
+
+The rest of the guide covers:
+
+1. [Arrays, interop and workspaces](arrays.md): `jabr.array`/`asarray`,
+   NumPy/SciPy/PyTorch/... inputs, dtypes, layouts, the Zig build controls.
+2. [Operations and BLAS](operations.md): NumPy-style functions and operators,
+   explicit BLAS levels 1–3, band and packed routines.
+3. [Dense factorizations](factorizations.md): `CholeskyFactor`, `LDLTFactor`,
+   `LUFactor`, `QRFactor`, `LQFactor`, plus NumPy/SciPy-style helpers.
+4. [Full Python example](examples.md): one complete runnable program.

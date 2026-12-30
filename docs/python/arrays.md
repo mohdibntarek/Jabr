@@ -1,0 +1,132 @@
+# Arrays, interop and workspaces
+
+The Python layer is a thin ctypes wrapper over the C ABI of the Zig library;
+it follows Zig's 0-based indexing and row-major convention. NumPy arrays are
+the native currency, and `jabr.array` / `jabr.asarray` return
+`jabr.ndarray`, a subclass of `numpy.ndarray` whose `@` operator dispatches
+to the Zig GEMM/GEMV kernels.
+
+```python
+import numpy as np
+import jabr
+
+A = jabr.array([[1.0, 2.0], [3.0, 4.0]])   # NumPy array() semantics (copies)
+B = jabr.asarray(A)                         # shares A's memory
+C = B @ A                                   # Zig GEMM, returns jabr.ndarray
+print(C.H)                                  # conjugate transpose (row-major)
+```
+
+## NumPy-style arrays
+
+| Helper | Behavior |
+|---|---|
+| `jabr.array(obj, dtype=None, copy=True, order="K")` | Like `numpy.array`, returning `jabr.ndarray` (a `numpy.ndarray` subclass). |
+| `jabr.asarray(obj, dtype=None, order=None, copy=None)` | Like `numpy.asarray`, zero-copy when possible; supports NumPy 2's `copy=` keyword. |
+| `arr.to_numpy(copy=False)` | Return a plain `numpy.ndarray` (shares memory when possible). |
+| `arr.H` | Conjugate transpose as a row-major `jabr.ndarray`. |
+| `arr.T` | NumPy transpose view (still a `jabr.ndarray`). |
+
+`jabr.ndarray` is a real NumPy array, so it works with indexing, slicing,
+broadcasting and NumPy reductions. Elementwise `*` keeps NumPy semantics;
+`@` calls `jabr.matmul`. `jabr.matmul(A, B)` accepts plain NumPy arrays too
+and returns a `jabr.ndarray` (still `isinstance(..., numpy.ndarray)`).
+
+## Supported scalar types
+
+`libjabr` exports per-type kernels selected at build time. Python maps the
+NumPy dtypes:
+
+| NumPy dtype | C ABI tag | Notes |
+|---|---|---|
+| `float16` | `f16` | only if built with `f16` |
+| `float32` | `f32` | included in the default build |
+| `float64` | `f64` | included in the default build |
+| `complex64` | `c64` | build with e.g. `JABR_TYPES=all` or `f32,f64,c64,c128` |
+| `complex128` | `c128` | build with e.g. `JABR_TYPES=all` or `f32,f64,c64,c128` |
+
+The default build matches the Julia package's default (`f32,f64`). Use
+`JABR_TYPES` when installing or `jabr-build --types all --force` in a source
+checkout to enable every type. `jabr.has_type(np.complex128)` (or a tag such
+as `"c128"`) checks a build, `jabr.available_tags()` lists tags, and
+`jabr.available_dtypes()` lists NumPy dtypes. Missing kernels raise a clear
+error when an operation needs them. Arrays with integer/bool dtypes are
+promoted to `float64`; mixed dtypes follow NumPy promotion. `float128` /
+`longdouble` inputs are rejected explicitly.
+
+## Interoperability with other libraries
+
+Operations accept anything that can be converted to a NumPy array:
+
+- **NumPy ndarrays** (including `np.matrix`, views and non-contiguous
+  transposes/slices) — zero-copy whenever the layout has a C ABI descriptor.
+  C-contiguous arrays map to row-major, F-contiguous arrays to column-major;
+  transposes (`A.T`) and unit-inner-stride slices are handled zero-copy.
+  Other layouts are copied internally and, for outputs, copied back.
+- **PyTorch CPU tensors** (`torch.Tensor`) — read through `Tensor.numpy()`
+  (zero-copy for ordinary CPU tensors; gradient/conjugation/negation views and
+  non-CPU tensors are detached/converted). Results are NumPy arrays; use
+  `torch.from_numpy(result)` (zero-copy for CPU) to return to PyTorch.
+- **SciPy sparse matrices/arrays** — densified with `toarray()`; dense results
+  plug straight into `scipy.linalg` and the SciPy BLAS wrappers.
+- **CuPy arrays** — copied to host with `.get()`.
+- **JAX arrays, Python lists/tuples, `memoryview`, `array.array`, `bytes`** —
+  converted with `numpy.asarray`.
+
+```python
+import numpy as np
+import jabr
+
+# Fortran-order, transposed and strided views are fed to Zig without copies
+# when representable by a row/column-major descriptor or vector stride.
+F = np.asfortranarray(np.array([[1.0, 2.0], [3.0, 4.0]]))
+assert np.allclose(jabr.matmul(F, F.T), F @ F.T)
+
+# Strided vectors (including negative strides) keep BLAS semantics.
+x = np.arange(5.0)[::-1]
+assert np.isclose(jabr.dot(x, x), x @ x)
+
+# NumPy-style out= supports Fortran/strided outputs and casts back safely.
+out = np.zeros((2, 2), dtype=np.float32)
+jabr.matmul(F, F, out=out)
+```
+
+The output arrays are row-major (C-contiguous) by default, matching the
+row-major API convention. Pivots, permutations and index results such as
+`jabr.iamax` are 0-based.
+
+## Workspaces and threads
+
+Level-3 kernels and dense factorizations use a `Workspace`, which owns the
+Zig packing buffers and worker pool for one scalar type.
+
+```python
+with jabr.Workspace(np.float64, max_threads=4) as ws:
+    C = jabr.matmul(A, A, workspace=ws, threads=4)
+    F = jabr.CholeskyFactor(A @ A.T + np.eye(2), workspace=ws, threads=2)
+```
+
+- `jabr.Workspace(dtype=float64, max_threads=None)` creates a workspace;
+  `max_threads` defaults to `min(os.cpu_count(), 16)`. Use it as a context
+  manager or call `ws.close()`.
+- Level-3 functions accept `workspace=` and `threads=` (default `1`; must be
+  between `1` and `ws.max_threads`, otherwise `InvalidThreadCount`).
+- If `workspace` is omitted, a shared per-dtype default workspace is used
+  (`jabr.default_workspace(dtype)`). Calls on one workspace are serialized by
+  a lock; a workspace serves one call at a time, so use separate workspaces
+  for concurrent calls from multiple Python threads.
+
+## Building `libjabr` seamlessly
+
+The package installation hook already builds or bundles `libjabr`, mirroring
+the Julia package's automatic Zig build workflow:
+
+- `jabr-build --types f32,f64 --force` (also `python -m jabr.build`) builds in
+  `native/` and records `native/zig-out/lib/.jabr-types`.
+- Environment variables: `JABR_TYPES` (comma-separated tags or `all`, default
+  `f32,f64`), `JABR_ZIG` (Zig executable), `JABR_LIB` (explicit shared
+  library), `JABR_AUTO_BUILD=0` (disable source-checkout auto-building),
+  `JABR_REBUILD=1` (force rebuild on import), `JABR_NATIVE_DIR` (override the
+  `native/` directory).
+- Source checkouts with no library at all build automatically on first import
+  when Zig 0.17+ is on `PATH`; installed wheels carry their platform's shared
+  library in `jabr/_lib/`.

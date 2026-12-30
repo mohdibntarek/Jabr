@@ -38,6 +38,7 @@ jobs:
     outputs:
       zig: ${{ steps.classify.outputs.zig }}
       julia: ${{ steps.classify.outputs.julia }}
+      python: ${{ steps.classify.outputs.python }}
       dense_only: ${{ steps.classify.outputs.dense_only }}
     steps:
       - name: Classify changed paths
@@ -81,12 +82,14 @@ jobs:
 
           zig=false
           julia=false
+          python=false
           dense=false
           other=false
           dense_only=false
           if [ "$full" = true ]; then
             zig=true
             julia=true
+            python=true
             dense=true
             other=true
             echo "Running everything (tag, manual run, or no file list)."
@@ -102,14 +105,18 @@ jobs:
                   ;; # formatting/JET only: covered by their own workflows
                 benchmark/*)
                   ;; # benchmark harnesses: run manually, never in CI
+                python/*|pyproject.toml|setup.py|MANIFEST.in)
+                  python=true ;;
                 src/factorizations.jl|src/factorization_kernels.jl|test/factorizations.jl|native/src/factorizations.zig|native/src/factor_ops.zig)
                   # Dense factorization-only changes run only the dense
                   # factorization jobs, not the BLAS test suites.
-                  dense=true ;;
+                  dense=true
+                  python=true ;;
                 native/*)
                   # The Julia tests also exercise libjabr (Jabr.Zig).
                   zig=true
                   julia=true
+                  python=true
                   other=true ;;
                 src/*|test/*|examples/*|Project.toml|Manifest.toml)
                   julia=true
@@ -117,6 +124,7 @@ jobs:
                 *)
                   zig=true
                   julia=true
+                  python=true
                   other=true ;;
               esac
             done <<< "$files"
@@ -128,8 +136,9 @@ jobs:
           fi
           echo "zig=$zig" >> "$GITHUB_OUTPUT"
           echo "julia=$julia" >> "$GITHUB_OUTPUT"
+          echo "python=$python" >> "$GITHUB_OUTPUT"
           echo "dense_only=$dense_only" >> "$GITHUB_OUTPUT"
-          echo "Selected: zig=$zig julia=$julia dense=$dense dense_only=$dense_only"
+          echo "Selected: zig=$zig julia=$julia python=$python dense=$dense dense_only=$dense_only"
 
   # Zig unit tests. Compiling the test binary dominates (5-7 min), so each
   # configuration is its own job. x86-64 and native aarch64 (NEON) both run:
@@ -252,6 +261,56 @@ jobs:
         run: cd native && zig build c-example
       - name: Check benchmark CLI compiles
         run: cd native && zig build bench -Doptimize=ReleaseFast
+
+  # Python wrapper tests on x86-64 Linux, aarch64 Linux and Apple silicon:
+  # build libjabr natively with Zig (f32/f64 + complex scalar types), install
+  # the wheel and run the Python test suite and example.
+  python:
+    name: Python tests (${{ matrix.name }})
+    needs: changes
+    if: needs.changes.outputs.python == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: linux-x86-64, os: ubuntu-latest }
+          - { name: linux-aarch64, os: ubuntu-24.04-arm }
+          - { name: macos-aarch64, os: macos-latest }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      # actions/checkout initializes a SHA-1 repository and cannot fetch from
+      # this SHA-256 repository, so check out the commit manually.
+      - name: Check out (SHA-256 repository)
+        run: |
+          git init -q --object-format=sha256 .
+          git remote add origin "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY"
+          git fetch -q --no-tags --depth=1 origin "$GITHUB_SHA"
+          git checkout -q --detach FETCH_HEAD
+          git log -1 --format='%H %s'
+      - name: Set up Zig
+        uses: mlugg/setup-zig@v2
+        with:
+          version: ${{ env.ZIG_VERSION }}
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Build libjabr (f32/f64 + complex types used by Python tests)
+        run: cd native && zig build lib -Dtypes=f32,f64,c64,c128
+      - name: Install Python package and test dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install numpy scipy pytest
+          python -m pip install .
+      - name: Check the wheel-bundled library loads outside the checkout
+        run: |
+          cd "$RUNNER_TEMP"
+          python -c 'import jabr, numpy as np; A = np.eye(2); assert (jabr.array(A) @ A == A).all(); print(jabr.libpath())'
+      - name: Run Python tests
+        run: python -m pytest -q python/tests
+      - name: Run Python example
+        run: python python/examples/usage.py
 
   # Dense factorization-only native changes run just the filtered Zig
   # factorization tests, skipping the BLAS test suites.

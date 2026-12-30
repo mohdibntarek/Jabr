@@ -1,9 +1,9 @@
 # Zig quick start
 
 The Zig library (`jabr`) provides native matrix, vector, view, and packed
-types, a LinearAlgebra-style API, BLAS-named functions, dense factorization
-objects, and low-level flat-buffer kernels. It works standalone without Julia
-and follows Zig conventions:
+types, a Julia `LinearAlgebra`-style API, BLAS-named functions, dense
+factorization objects, and low-level flat-buffer kernels. It works standalone
+without Julia and follows Zig conventions:
 
 - **Explicit allocators and `io`.** `Workspace` is created with an allocator
   and `io`; matrix constructors that own memory take an allocator; factor

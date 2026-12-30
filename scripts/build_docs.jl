@@ -8,11 +8,11 @@
 # Usage:
 #   julia --startup-file=no scripts/build_docs.jl
 # Output:
-#   docs/site/julia/*.html and zig/*.html. The shared pages (overview, C ABI,
-#   architecture, ...) are rendered once into each language's tree, so they
-#   keep that language's navigation. docs/site/index.html and the old
-#   top-level shared URLs (capi.html, benchmarking.html, ...) redirect into
-#   the Julia tree.
+#   docs/site/julia/*.html, zig/*.html and python/*.html. The shared pages
+#   (overview, C ABI, architecture, ...) are rendered once into each
+#   language's tree, so they keep that language's navigation.
+#   docs/site/index.html and the old top-level shared URLs (capi.html,
+#   benchmarking.html, ...) redirect into the Julia tree.
 
 using Markdown
 
@@ -21,8 +21,8 @@ include(joinpath(@__DIR__, "highlight.jl"))
 const ROOT = normpath(joinpath(@__DIR__, ".."))
 const OUT = joinpath(ROOT, "docs", "site")
 
-const LANGS = (:julia, :zig)
-const LANG_NAMES = Dict(:julia => "Julia", :zig => "Zig")
+const LANGS = (:julia, :zig, :python)
+const LANG_NAMES = Dict(:julia => "Julia", :zig => "Zig", :python => "Python")
 
 # Language-independent pages. `old` is the pre-split top-level URL, kept as a
 # redirect so existing links (README, bookmarks) still work.
@@ -158,6 +158,41 @@ const GUIDE_PAGES = [
         lang=:zig,
         section=:example,
     ),
+    (
+        slug="python/index",
+        label="Quick start",
+        source="docs/python/index.md",
+        lang=:python,
+        section=:start,
+    ),
+    (
+        slug="python/arrays",
+        label="Arrays and interop",
+        source="docs/python/arrays.md",
+        lang=:python,
+        section=:core,
+    ),
+    (
+        slug="python/operations",
+        label="Operations and BLAS",
+        source="docs/python/operations.md",
+        lang=:python,
+        section=:core,
+    ),
+    (
+        slug="python/factorizations",
+        label="Dense factorizations",
+        source="docs/python/factorizations.md",
+        lang=:python,
+        section=:core,
+    ),
+    (
+        slug="python/examples",
+        label="Full example",
+        source="docs/python/examples.md",
+        lang=:python,
+        section=:example,
+    ),
 ]
 
 # Every rendered page: each shared page once per language, then the guides.
@@ -197,30 +232,28 @@ const SECTION_LABELS = Dict(
 )
 
 # When switching language, land on the closest equivalent page: the same
-# shared page, or the matching guide page.
-const COUNTERPARTS = Dict(
-    "julia/index" => "zig/index",
-    "julia/matrices" => "zig/matrices",
-    "julia/operations" => "zig/operations",
-    "julia/factorizations" => "zig/factorizations",
-    "julia/sugar" => "zig/sugar",
-    "julia/blas" => "zig/operations",
-    "julia/low-level" => "zig/low-level",
-    "julia/examples" => "zig/examples",
-    "zig/index" => "julia/index",
-    "zig/matrices" => "julia/matrices",
-    "zig/operations" => "julia/operations",
-    "zig/factorizations" => "julia/factorizations",
-    "zig/sugar" => "julia/sugar",
-    "zig/low-level" => "julia/low-level",
-    "zig/examples" => "julia/examples",
+# shared page, or the matching guide page (mapping page names that differ
+# between languages, e.g. matrices/arrays and the Julia-only reference pages).
+const PYTHON_TARGET_MAP = Dict(
+    "matrices" => "arrays",
+    "sugar" => "operations",
+    "blas" => "operations",
+    "low-level" => "operations",
+)
+const PYTHON_SOURCE_MAP = Dict(
+    "arrays" => "matrices",
 )
 
 function switch_target(page, lang::Symbol)
     page.lang === lang && return page.slug
-    haskey(COUNTERPARTS, page.slug) && return COUNTERPARTS[page.slug]
-    same = "$(lang)/$(basename(page.slug))"
-    return any(p -> p.slug == same, PAGES) ? same : "$(lang)/index"
+    base = basename(page.slug)
+    if lang === :python
+        base = get(PYTHON_TARGET_MAP, base, base)
+    elseif page.lang === :python
+        base = get(PYTHON_SOURCE_MAP, base, base)
+    end
+    candidate = "$(lang)/$(base)"
+    return any(p -> p.slug == candidate, PAGES) ? candidate : "$(lang)/index"
 end
 
 const CSS = """
@@ -281,12 +314,14 @@ a:hover { text-decoration-color:var(--accent); }
 .tabs a:not(.active):hover { background:color-mix(in srgb, var(--tab) 22%, #24272d); }
 .tab-julia { --tab:#9461c4; }
 .tab-zig { --tab:#ff7a1f; }
+.tab-python { --tab:#4b8bbe; }
 
-/* Per-language theme: Julia purple, Zig orange. Only accents change (links,
-   chapter kicker, current page in the contents, callouts); the black
-   background is shared. --rain / --rain-head colour the masthead rain. */
+/* Per-language theme: Julia purple, Zig orange, Python blue. Only accents
+   change (links, chapter kicker, current page in the contents, callouts); the
+   black background is shared. --rain / --rain-head colour the masthead rain. */
 body.lang-julia { --accent:#b48ad6; --accent-2:#1e1726; --rain:#8a52c4; --rain-head:#e2ccf7; }
 body.lang-zig { --accent:#ff8a3d; --accent-2:#25170e; --rain:#ff7a1f; --rain-head:#ffe3cf; }
+body.lang-python { --accent:#7fb3f0; --accent-2:#121b28; --rain:#4b8bbe; --rain-head:#dbeafe; }
 
 /* Page */
 /* Contents rail width and its gap to the text; the footer lines up with the text. */
@@ -626,8 +661,9 @@ end
 # One-line description of Jabr, shown in the masthead above the language tabs.
 const LEDE =
     "A self-contained matrix algebra library, implemented independently in " *
-    "Julia and Zig: row- and column-major matrices, BLAS levels 1–3, dense " *
-    "factorizations and a C&nbsp;ABI, without calling a host BLAS or LAPACK."
+    "Julia and Zig with NumPy-style Python bindings: row- and column-major " *
+    "matrices, BLAS levels 1–3, dense factorizations and a C&nbsp;ABI, " *
+    "without calling a host BLAS or LAPACK."
 
 function render_mast(page)
     return """
@@ -801,26 +837,35 @@ heading_text(h::Markdown.Header) = strip(Markdown.plain(Markdown.Paragraph(h.tex
 header_level(b) = b isa Markdown.Header ? typeof(b).parameters[1] : nothing
 
 # docs/index.md is language-neutral (it is also read on GitHub), so it lists
-# both guides. On the site the overview lives inside one language's tab, where
-# that choice is already made: drop the other language's section (a heading
-# named "Julia" or "Zig", at any level, up to the next heading at the same or a
-# higher level). A "## Choose your language" wrapper, if present, becomes
-# "## Where to start" without its intro or the current language's own
+# all guides. On the site the overview lives inside one language's tab, where
+# that choice is already made: drop the other languages' sections (headings
+# named "Julia", "Zig" or "Python", at any level, up to the next heading at
+# the same or higher level). A "## Choose your language" wrapper, if present,
+# becomes "## Where to start" without its intro or the current language's own
 # sub-heading. The masthead links the repository, so a "Source code:" line goes.
 function tailor_overview!(md::Markdown.MD, lang::Symbol)
     blocks = md.content
-    name, other = LANG_NAMES[lang], LANG_NAMES[lang === :julia ? :zig : :julia]
+    name = LANG_NAMES[lang]
+    others = [LANG_NAMES[l] for l in LANGS if l !== lang]
     named(b, text) = header_level(b) !== nothing && heading_text(b) == text
     function section_end(i)
         lvl = header_level(blocks[i])
         j = findnext(b -> (l=header_level(b); l !== nothing && l <= lvl), blocks, i + 1)
         return something(j, length(blocks) + 1)
     end
+    ranges = Tuple{Int,Int}[]
+    for other in others
+        j = findfirst(b -> named(b, other), blocks)
+        j === nothing &&
+            error("docs/index.md: expected a \"$(other)\" section heading")
+        push!(ranges, (j, section_end(j) - 1))
+    end
+    for (a, b) in sort!(ranges, by=first, rev=true)
+        deleteat!(blocks, a:b)
+    end
     i = findfirst(b -> named(b, name), blocks)
-    j = findfirst(b -> named(b, other), blocks)
-    (i === nothing || j === nothing) &&
-        error("docs/index.md: expected a \"$(name)\" and a \"$(other)\" section heading")
-    deleteat!(blocks, j:(section_end(j) - 1))
+    i === nothing &&
+        error("docs/index.md: expected a \"$(name)\" section heading")
     c = findfirst(
         b -> header_level(b) == 2 && heading_text(b) == "Choose your language", blocks
     )
@@ -936,7 +981,7 @@ $(extra)
 </div>
 <footer class="foot">
 $(render_pager(page))
-<div class="colophon"><span>Jabr — matrix algebra, implemented independently in Julia and Zig.</span><a href="$(edit_url)">View this page's source on GitHub ↗</a></div>
+<div class="colophon"><span>Jabr — matrix algebra, implemented independently in Julia and Zig, with Python bindings.</span><a href="$(edit_url)">View this page's source on GitHub ↗</a></div>
 </footer>
 $(RAIN_JS)
 $(RAIL_JS)

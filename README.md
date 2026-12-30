@@ -8,15 +8,19 @@
 [![Code Style: Blue](https://img.shields.io/badge/code%20style-Blue-4473c9.svg)](https://github.com/invenia/BlueStyle)
 [![JET](https://img.shields.io/badge/%F0%9F%9B%A9%EF%B8%8F_tested_with-JET.jl-233f9a)](https://github.com/aviatesk/JET.jl)
 
-**Jabr** is a self-contained matrix algebra library for Julia and Zig. It
-implements BLAS levels 1–3 and dense matrix factorizations from scratch in both
-languages, so it never calls a host BLAS or LAPACK library.
+**Jabr** is a self-contained matrix algebra library for Julia and Zig, with
+Python bindings to the Zig implementation. It implements BLAS levels 1–3 and
+dense matrix factorizations from scratch in both languages, so it never calls
+a host BLAS or LAPACK library.
 
 - **Julia:** matrix types with row- or column-major storage, `*`, `\`, `/`,
   dense factorizations, `Jabr.BLAS`, and optional `LinearAlgebra` integration.
 - **Zig:** native matrices, vectors, views, packed matrices, workspace
   methods and top-level `jabr.api` calls, dense factorization objects, and
-  low-level flat-buffer kernels.
+  low-level flat-buffer kernels, with a Julia `LinearAlgebra`-style API.
+- **Python:** NumPy-style bindings over the Zig kernels (`jabr.array`,
+  `@`/`matmul`, `solve`, `cholesky`, factor objects) that interoperate with
+  NumPy, SciPy and other common Python linear algebra libraries.
 - **C and other languages:** `libjabr` and `jabr.h` expose the Zig
   implementation through a C ABI.
 
@@ -132,6 +136,43 @@ zig build example      # runs native/examples/usage.zig
 See the [Zig quick start](docs/zig/index.md) for a first program and how to
 import Jabr into another Zig project.
 
+## Quick start: Python
+
+Requires **Python 3.9+** and **NumPy**; building `libjabr` needs **Zig 0.17+**
+(the package builds it automatically when missing).
+
+```sh
+# Any PEP 517 package manager works (pip, uv, Poetry 2, PDM, ...).
+cd Jabr
+python -m pip install .          # or: pip install ./python
+# JABR_TYPES=all python -m pip install .   # include f16/complex/other types
+```
+
+```python
+import numpy as np
+import jabr
+
+A = np.array([[1.0, 2.0, 3.0], [4.0, 5.0, 6.0]])   # 2×3, row-major
+B = np.array([[1.0, 0.0], [0.0, 1.0], [1.0, 1.0]])   # 3×2
+C = jabr.matmul(A, B)
+print(C)                                            # [[ 4.  5.] [10. 11.]]
+
+# jabr.array is a numpy.ndarray subclass whose @ uses Zig GEMM.
+print(jabr.array(A) @ B)
+
+# Dense factorizations: NumPy/SciPy-style functions and Zig factor objects.
+F = jabr.CholeskyFactor(A @ A.T + np.eye(2))
+print(F.L, F.det(), F.solve(C[:, 0]))
+```
+
+The Python package accepts NumPy arrays (zero-copy for representable
+row/column-major layouts and strided vectors), PyTorch CPU tensors, SciPy
+sparse matrices and other array-like inputs, and returns row-major NumPy
+arrays with 0-based pivots/permutations. The install hook bundles `libjabr`
+for the local platform or runs `zig build lib` in `native/`; `jabr-build
+--types all --force` rebuilds it later, and `JABR_LIB` can point at an
+existing library. See the [Python quick start](docs/python/index.md).
+
 ## Documentation
 
 - **[Documentation home](docs/index.md)** — choose a language guide and browse
@@ -151,6 +192,11 @@ import Jabr into another Zig project.
   [explicit BLAS calls](docs/zig/sugar.md),
   [low-level kernels](docs/zig/low-level.md), and the
   [full example](docs/zig/examples.md).
+- **Python guide:** [quick start](docs/python/index.md),
+  [arrays, interop and workspaces](docs/python/arrays.md),
+  [operations and BLAS](docs/python/operations.md),
+  [dense factorizations](docs/python/factorizations.md), and the
+  [full example](docs/python/examples.md).
 - **Reference:** [C ABI](docs/capi.md),
   [repository architecture](docs/architecture.md),
   [kernel design](docs/kernel-design.md), and
@@ -172,6 +218,10 @@ JULIA_NUM_THREADS=4 julia --startup-file=no --project=. -e 'using Pkg; Pkg.test(
 julia --startup-file=no --project=. benchmark/bench_blas3.jl --pin
 julia --startup-file=no --project=. benchmark/bench_blas3.jl --full --pin
 julia --startup-file=no --project=. benchmark/bench_dense_factorizations.jl --threads=1,4
+
+# Python tests and example (after `python -m pip install -e .`)
+python -m pytest python/tests
+python python/examples/usage.py
 ```
 
 See [Benchmarking](docs/benchmarking.md) for methodology and results.
@@ -409,8 +459,113 @@ pub fn main(init: std.process.Init) !void {
 
 </details>
 
-Both examples run in CI, and `scripts/check_docs.jl` verifies that the copies
-shown in the docs match the files.
+<details>
+<summary><b>Python example</b> (<code>python/examples/usage.py</code>)</summary>
+
+Run after installing the package (`python -m pip install .`) with
+`python python/examples/usage.py`.
+
+```python
+# Jabr Python usage example. From the repository root:
+#   python python/examples/usage.py       (after `pip install .`)
+# The Zig-backed complex sections run when libjabr was built with c128
+# (`zig build lib -Dtypes=all`); the default build supports f32/f64.
+import numpy as np
+
+import jabr
+
+print("libjabr:", jabr.libpath(), "types:", ", ".join(jabr.available_tags()))
+
+# ---------------------------------------------------------------------------
+# NumPy-style arrays and operators. jabr.array returns a numpy.ndarray
+# subclass whose @ uses Zig GEMM; all results are row-major arrays.
+# ---------------------------------------------------------------------------
+A = np.array([[1.0, 2.0, 3.0], [4.0, 5.0, 6.0]])
+B = np.array([[1.0, 0.0], [0.0, 1.0], [1.0, 1.0]])
+C = jabr.matmul(A, B)
+assert np.allclose(C, A @ B)
+assert (jabr.array(A) @ B).flags.c_contiguous
+print("A * B =", C)
+
+# In-place updates with NumPy-style out= and alpha/beta options.
+jabr.matmul(A, B, out=C, alpha=2.0, beta=1.0)
+assert np.allclose(C, 3.0 * (A @ B))
+
+# Zero-copy interop with NumPy layouts: transposes, Fortran arrays and strided
+# views are fed straight to the Zig kernels; other layouts are copied.
+G = A.T @ A
+assert np.allclose(jabr.matmul(A.T, A), G)
+
+# dot/vdot/norm and BLAS verbs accept array-like inputs.
+x = np.array([1.0, 2.0, 3.0])
+y = np.array([4.0, 5.0, 6.0])
+assert np.isclose(jabr.dot(x, y), 32.0)
+assert np.isclose(jabr.norm(x), np.linalg.norm(x))
+assert np.isclose(jabr.vdot(x, y), np.vdot(x, y))
+
+# ---------------------------------------------------------------------------
+# Dense factorizations. Factor objects expose accessors, solves, reconstruction
+# and determinants; pivots/permutations are 0-based and row-major like NumPy.
+# ---------------------------------------------------------------------------
+SPD = np.array([[4.0, 1.0, 0.0], [1.0, 4.0, 1.0], [0.0, 1.0, 4.0]])
+F = jabr.CholeskyFactor(SPD)
+assert F.issuccess()
+print("L =", F.L)
+assert np.allclose(F.L @ F.L.T, SPD)
+assert np.isclose(F.det(), 56.0)
+rhs = np.array([1.0, 2.0, 3.0])
+sol = F.solve(rhs)
+assert np.allclose(SPD @ sol, rhs)
+assert np.allclose(F.reconstruct(), SPD)
+
+# NumPy/SciPy-style convenience functions.
+assert np.allclose(jabr.solve(SPD, rhs), sol)
+assert np.isclose(jabr.det(SPD), 56.0)
+assert np.allclose(jabr.cholesky(SPD), F.L)
+Q, R = jabr.qr(A)
+assert np.allclose(Q @ R, A)
+P, L, U = jabr.lu(SPD)
+assert np.allclose(P @ L @ U, SPD)
+assert np.allclose(jabr.solve_triangular(F.L, F.L @ rhs, lower=True), rhs, atol=1e-12)
+
+# Unpivoted / Bunch-Kaufman LDLT (first/solve) and LQ (minimum norm).
+Ld, Dd, perm = jabr.ldlt(SPD)
+assert np.allclose(Ld @ Dd @ Ld.T, SPD[np.ix_(perm, perm)])
+Lq, Qq = jabr.lq(A)
+assert np.allclose(Lq @ Qq, A)
+
+# ---------------------------------------------------------------------------
+# BLAS levels 1-3 (explicit calls, row-major Python API).
+# ---------------------------------------------------------------------------
+assert np.isclose(jabr.blas.nrm2(x), np.sqrt(14.0))
+z = np.zeros(3)
+jabr.blas.axpy(2.0, x, z)
+assert np.allclose(z, 2.0 * x)
+assert np.allclose(jabr.gemv(A, B[:, 0]), A @ B[:, 0])
+c = jabr.syrk(A)
+assert np.allclose(np.triu(c), np.triu(A @ A.T))
+T = np.array([[2.0, 0.0, 0.0], [1.0, 1.0, 0.0], [0.0, 3.0, 4.0]])
+X = np.array([[1.0, 0.0], [0.0, 1.0], [1.0, 1.0]])
+assert np.allclose(jabr.trsm(T, T @ X, uplo="L"), X, atol=1e-12)
+
+# ---------------------------------------------------------------------------
+# Optional complex support (compiled into libjabr with -Dtypes=all).
+# ---------------------------------------------------------------------------
+if jabr.has_type("c128"):
+    H = np.array([[2.0, 1.0 + 1.0j], [1.0 - 1.0j, 3.0]], dtype=np.complex128)
+    FH = jabr.CholeskyFactor(H)
+    assert np.allclose(FH.reconstruct(), H)
+    b = np.array([1.0 + 2.0j, 3.0 - 1.0j], dtype=np.complex128)
+    assert np.allclose(H @ FH.solve(b), b)
+    print("Complex example passed.")
+
+print("All Python examples passed.")
+```
+
+</details>
+
+All three examples run in CI, and `scripts/check_docs.jl` verifies that the
+copies shown in the docs match the files.
 
 ## Project notes
 
@@ -418,8 +573,9 @@ shown in the docs match the files.
   `FileWatching` and `CRC32c` standard libraries are the only runtime
   dependencies (all for the optional Zig build settings); `LinearAlgebra`
   is a weak dependency that activates the integration extension. Zig uses only
-  `std`; the benchmark and docs scripts use only Julia `Base` and the standard
-  library.
+  `std`. The Python wrapper's only runtime dependency is NumPy (SciPy and
+  PyTorch arrays are accepted when those packages are installed); the
+  benchmark and docs scripts use only Julia `Base` and the standard library.
 - **Vibe coded:** all implementations were written from scratch using only
   permissively licensed sources and academic literature; no copyleft or
   non-permissively licensed software was consulted or copied.

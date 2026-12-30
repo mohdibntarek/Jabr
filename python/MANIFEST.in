@@ -1,0 +1,2 @@
+include README.md LICENSE requirements-dev.txt _jabr_build.py
+recursive-include jabr *.py py.typed
