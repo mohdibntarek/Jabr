@@ -1,0 +1,116 @@
+# R quick start
+
+The R package (`jabr`) wraps the Zig `libjabr` kernels through a small C
+bridge. Its functional API follows Julia's MIT-licensed `LinearAlgebra`
+conventions on plain R matrices and vectors:
+
+- `jabr_mul(A, B)`, `jabr_ldiv(A, B)`, `jabr_rdiv(B, A)`
+- `jabr_cholesky`, `jabr_ldlt`, `jabr_bunchkaufman`, `jabr_lu`, `jabr_qr`,
+  `jabr_lq`, `jabr_factorize`
+- `jabr_det`, `jabr_logabsdet`, `jabr_logdet`, `jabr_inv`, `jabr_norm`
+- `jabr_dot`, `jabr_gemm`, and the full `jabr_*` BLAS levels 1–3 surface
+
+Inputs and results are plain double or complex R matrices/vectors, and
+factors are list-like `jabr_factor` objects with `L`/`U`/`D`/`Q`/`R`/`p`
+fields, `info`, `issuccess`, and `jabr_reconstruct()`. All package code is MIT
+licensed; the API syntax follows Julia LinearAlgebra (MIT).
+
+## Requirements
+
+- **R 4.1+** with a C compiler (Rtools on Windows)
+- **Zig 0.17+** to build `libjabr` from source (the package builds it
+  automatically during installation)
+- On a source checkout the package uses `native/`; release tarballs carry a
+  synced copy under `r/tools/native/`, so they install standalone.
+
+## 1. Install
+
+The package is a standard R source package, so every R package manager can
+install it. From the repository root:
+
+```sh
+R CMD INSTALL r
+```
+
+Or build a tarball first and install that:
+
+```sh
+R CMD build r
+R CMD INSTALL jabr_0.1.0.tar.gz
+```
+
+The same package installs through common R package managers:
+
+```r
+# install.packages("jabr_0.1.0.tar.gz", repos = NULL, type = "source")
+
+# remotes / devtools / pak (from a local checkout)
+remotes::install_local("r")
+devtools::install("r")
+pak::local_install("r")
+```
+
+`configure` builds `libjabr` for the host architecture automatically with
+`zig build lib -Dtypes=f64,c64`, just like the Julia package's
+`compile_zig = true` preference. The build uses Zig's native target, so the
+same source package works on x86-64, aarch64 and other Zig-supported
+architectures and operating systems. The resulting static library is linked
+into the R package shared object; there is no runtime library path to manage.
+
+Build controls:
+
+| Environment variable | Meaning |
+|---|---|
+| `JABR_ZIG` | Path to the `zig` binary (default: `zig` on `PATH`) |
+| `JABR_LIB` | Use a prebuilt static `libjabr.a` instead of compiling |
+| `JABR_R_TYPES` | Scalar types to compile (default `f64,c64`; `f64` and `c64` are always included) |
+| `JABR_NATIVE_DIR` | Use a different Jabr `native/` source directory |
+| `JABR_REBUILD` | Set to `1` to force `zig build lib` even if a fresh `libjabr.a` exists |
+
+If Zig is missing or older than 0.17, `configure` stops with a message
+explaining how to set `JABR_ZIG` or `JABR_LIB`. `jabr_version()`,
+`jabr_available_types()` and `jabr_has_type("f64")` report the loaded library.
+
+## 2. Try your first matrix product
+
+```r
+library(jabr)
+
+A <- matrix(c(1, 2, 3, 4, 5, 6), nrow = 2, byrow = TRUE)  # 2 x 3
+B <- matrix(c(1, 0, 0, 1, 1, 1), nrow = 3, byrow = TRUE)  # 3 x 2
+C <- jabr_mul(A, B)
+print(C)                                                  # [4 5; 10 11]
+
+M <- matrix(c(4, 1, 1, 3), nrow = 2, byrow = TRUE)
+x <- jabr_ldiv(M, c(1, 2))                                # Zig LU solve
+print(x)
+print(jabr_det(M))                                        # 11
+F <- jabr_cholesky(M)
+print(F$L)                                                # lower factor
+print(jabr_ldiv(F, c(1, 2)))
+```
+
+All `jabr_*` functions accept plain R matrices and vectors and return new
+values rather than mutating their inputs. Complex matrices use the same
+functions.
+
+## 3. Run the tests and example
+
+```sh
+# from the repository root, after installing the package
+Rscript r/examples/usage.R
+```
+
+The package's own test suite uses no external packages (no testthat
+dependency) and is run by `R CMD check`:
+
+```sh
+R CMD check --no-manual r
+```
+
+## Next steps
+
+1. [Operations and factorizations](operations.md): the functional API,
+   factor objects, complex matrices, workspaces and threads.
+2. [BLAS calls](blas.md): explicit levels 1–3, band and packed routines.
+3. [Full R example](examples.md): one complete runnable program.

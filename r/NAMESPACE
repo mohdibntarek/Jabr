@@ -1,0 +1,21 @@
+useDynLib(jabr, .registration = TRUE)
+
+export(
+  jabr_mul, jabr_transpose, jabr_adjoint, jabr_outer, jabr_norm,
+  jabr_ldiv, jabr_rdiv, jabr_inv, jabr_det, jabr_logabsdet, jabr_logdet,
+  jabr_cholesky, jabr_cholesky_factor, jabr_ldlt, jabr_ldlt_factor,
+  jabr_bunchkaufman, jabr_lu, jabr_lu_factor, jabr_qr, jabr_qr_factor,
+  jabr_lq, jabr_factorize, jabr_issuccess, jabr_reconstruct,
+  jabr_version, jabr_has_type, jabr_available_types,
+  jabr_workspace, jabr_workspace_max_threads,
+  jabr_set_num_threads, jabr_get_num_threads,
+  jabr_dot, jabr_dotu, jabr_dotc, jabr_vdot, jabr_nrm2, jabr_asum, jabr_iamax,
+  jabr_axpy, jabr_axpby, jabr_scal, jabr_copy, jabr_swap, jabr_rot, jabr_rotg,
+  jabr_rotm, jabr_rotmg,
+  jabr_gemv, jabr_gbmv, jabr_symv, jabr_hemv, jabr_sbmv, jabr_spmv,
+  jabr_trmv, jabr_trsv, jabr_tbmv, jabr_tbsv, jabr_tpmv, jabr_tpsv,
+  jabr_ger, jabr_geru, jabr_gerc, jabr_syr, jabr_her, jabr_spr, jabr_herp,
+  jabr_syr2, jabr_her2, jabr_spr2, jabr_her2p, jabr_spmm, jabr_tpmm, jabr_tpsm,
+  jabr_gemm, jabr_gemmt, jabr_syrk, jabr_herk, jabr_syr2k, jabr_her2k,
+  jabr_symm, jabr_hemm, jabr_trmm, jabr_trsm
+)

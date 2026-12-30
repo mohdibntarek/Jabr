@@ -25,3 +25,21 @@ package-lock.json
 rust/target/
 rust/Cargo.lock
 cpp/build/
+
+# R package build artifacts
+r/src/Makevars
+r/src/Makevars.win
+r/src/jabr.h
+r/src/libjabr.a
+r/src/libjabr.lib
+r/src/libjabr.so
+r/src/libjabr.dylib
+r/src/libjabr.dll
+r/src/*.o
+r/src/*.so
+r/src/*.dll
+r/src/*.dylib
+r/tools/native/.zig-cache/
+r/tools/native/zig-out/
+r/*.Rcheck/
+/jabr_*.tar.gz
