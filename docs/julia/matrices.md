@@ -120,14 +120,15 @@ The `ld` keyword is available on both families (`RowMajorMatrix` /
 `ColMajorMatrix(data, rows, cols; ld=ld)` for padded column-major buffers.
 Related zero-copy operations keep or adjust `ld` consistently:
 
-- `view(A, i:j, k:l)` (and `A.sub`-style submatrix views) keep the parent's
-  `ld` and adjust `offset`; they do not re-pack the submatrix.
+- `view(A, i:j, k:l)` keeps the parent's `ld` and adjusts `offset`; it does
+  not re-pack the submatrix.
 - `transpose(A)` swaps the layout and keeps the same `ld`, so a row-major
   `ld` becomes a column-major `ld` (and vice versa).
 - `storage(A)` returns the flat `Memory` span including padding slots between
   rows/columns; `length(storage(A))` is the span formula above.
-- `unbox(A)` only succeeds zero-copy when `ld` matches the tight layout (no
-  padding); padded layouts stay as `AbstractLayoutMatrix` values.
+- `unbox(A)` only succeeds when `ld` matches the tight layout (no padding);
+  a padded matrix throws an `ArgumentError` because it cannot be reshaped
+  without a copy.
 
 Ordinary Julia `Matrix` values are always tightly packed column-major
 (`stride(A, 1) == 1`, `stride(A, 2) == size(A, 1)`); wrap them with

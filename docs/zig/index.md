@@ -84,6 +84,12 @@ The Zig implementation is a source module rather than a packaged dependency.
 Add `native/src/jabr.zig` as a module named `jabr` in your `build.zig`; see
 `native/build.zig` for a minimal example.
 
+Compile with the LLVM backend (`.use_llvm = true` on your artifact, or
+`-fllvm` on the command line), as `native/build.zig` does. Zig 0.17's
+self-hosted x86_64 backend, the default for Debug builds, miscompiles parts of
+the multi-threaded GEMM dispatch and can return wrong results; Release modes
+already use LLVM.
+
 ## Next steps
 
 Start with the three core guides:

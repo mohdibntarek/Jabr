@@ -24,9 +24,11 @@ any layout. Outputs must be mutable dense matrices or vectors.
 | `ws.rankUpdate2(p, x, y, .{})` | `P += α x yᵀ + α y xᵀ` (Hermitian: `α x yᴴ + conj(α) y xᴴ`), packed | `alpha` |
 
 Each method above is also available as `jabr.api.<name>(&ws, ...)` and
-`jabr.Blas3(T).<name>(&ws, ...)`. Level-1/2 operations that need no workspace
-(`dot`, `nrm2`, `axpy`, `gemv`, `rankUpdate`, ...) are available through
-`jabr.api` as well.
+`jabr.Blas3(T).<name>(&ws, ...)`, except that `mulVec`, `rankUpdate` and
+`rankUpdate2` need no workspace there (`jabr.api.mulVec(y, a, x, .{})`,
+`jabr.api.rankUpdate(p, x, .{})`). Level-1/2 operations (`dot`, `nrm2`,
+`axpy`, `gemv`, `lmulVec`, ...) are available through `jabr.api` and
+`Blas3(T)` without a workspace.
 
 For dense matrices, the rank updates are `syr`/`her`/`syr2`/`her2` below.
 
@@ -57,9 +59,9 @@ try jabr.api.mul(&ws, c, a, b, .{});
 
 ### BLAS-named functions
 
-The workspace, `jabr.api`, and `Blas3(T)` expose the BLAS operations by name,
-with options structs. Matrix arguments accept views where the operation
-allows:
+`jabr.api` and `Blas3(T)` expose the BLAS operations by name, with options
+structs; the level-3 ones are also workspace methods (`ws.gemm(...)`). Matrix
+arguments accept views where the operation allows:
 
 | Level | Functions |
 |---|---|

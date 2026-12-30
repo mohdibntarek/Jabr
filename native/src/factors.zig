@@ -59,8 +59,8 @@ pub const LqOptions = struct {
 pub const FactorSolveOptions = struct {
     threads: usize = 1,
     /// Needed by in-place `ldiv` only when a temporary is required (a
-    /// permuted LDL^T factor, pivoted QR, or a strided/wide right-hand side).
-    /// Allocating `solve` takes the allocator as an explicit argument.
+    /// permuted LDL^T factor, pivoted QR, or a strided vector right-hand
+    /// side). Allocating `solve` takes the allocator as an explicit argument.
     allocator: ?std.mem.Allocator = null,
 };
 /// Alias for `FactorSolveOptions`.
@@ -195,7 +195,7 @@ fn normalizeSym(
             temp.* = try materialize(T, allocator, a);
             return .{
                 .ref = denseRef(T, temp.*.?),
-                .upper = uplo == .upper,
+                .upper = a.uplo == .upper,
                 .herm = X.packed_kind == .hermitian,
             };
         },
@@ -304,6 +304,35 @@ fn permParity(p: []const usize) usize {
     return parity;
 }
 
+/// Apply Householder reflector `idx` of a compact column-major QR factor
+/// `qf` (`v[0] = 1` implicit, `v[1..]` below the diagonal) to rows
+/// `idx..qf.rows` of every column of `y` (`y.rows == qf.rows`).
+fn applyReflector(comptime T: type, qf: mat.ColMajorMatrix(T), idx: usize, tau: T, y: jabr.Blas3(T).MatMut) void {
+    const ops = FactorOps(T);
+    if (ops.isZero(tau)) return;
+    const m = qf.rows;
+    const len = m - idx;
+    const v_tail = qf.data.ptr + idx * qf.ld + idx + 1;
+    if (y.layout == .col_major) {
+        raw.applyHouseholderCols(T, v_tail, len, tau, y.ptr + idx, y.ld, y.cols);
+        return;
+    }
+    // Row-major target: columns are strided, so use the scalar loop.
+    var col: usize = 0;
+    while (col < y.cols) : (col += 1) {
+        var s = y.ptr[idx * y.ld + col];
+        var r: usize = 1;
+        while (r < len) : (r += 1) s = ops.add(s, ops.mul(ops.conj(v_tail[r - 1]), y.ptr[(idx + r) * y.ld + col]));
+        const w = ops.mul(tau, s);
+        y.ptr[idx * y.ld + col] = ops.sub(y.ptr[idx * y.ld + col], w);
+        r = 1;
+        while (r < len) : (r += 1) {
+            const at = (idx + r) * y.ld + col;
+            y.ptr[at] = ops.sub(y.ptr[at], ops.mul(w, v_tail[r - 1]));
+        }
+    }
+}
+
 fn solveCore(comptime F: type, self: F, ws: *jabr.Blas3(F.Scalar).Workspace, rhs: *Rhs(F.Scalar), allocator_opt: ?std.mem.Allocator, threads: usize) Error!void {
     const T = F.Scalar;
     const ops = FactorOps(T);
@@ -396,28 +425,13 @@ fn solveCore(comptime F: type, self: F, ws: *jabr.Blas3(F.Scalar).Workspace, rhs
         },
         .qr => {
             if (self.m < self.n) return error.DimensionMismatch;
+            // Check before touching `rhs` so an error leaves it unchanged.
+            if (self.pivoted and allocator_opt == null) return error.AllocatorRequired;
             const k = self.n;
-            const m = self.m;
             const nrhs = rhs.cols();
+            // rhs <- Q^H rhs = H_k ... H_1 rhs.
             var idx: usize = 0;
-            while (idx < k) : (idx += 1) {
-                const tau = self.tau[idx];
-                if (ops.isZero(tau)) continue;
-                var col: usize = 0;
-                while (col < nrhs) : (col += 1) {
-                    var s = rhs.get(idx, col);
-                    var r = idx + 1;
-                    while (r < m) : (r += 1) {
-                        s = ops.add(s, ops.mul(ops.conj(self.data.get(r, idx)), rhs.get(r, col)));
-                    }
-                    const w = ops.mul(tau, s);
-                    rhs.set(idx, col, ops.sub(rhs.get(idx, col), w));
-                    r = idx + 1;
-                    while (r < m) : (r += 1) {
-                        rhs.set(r, col, ops.sub(rhs.get(r, col), ops.mul(w, self.data.get(r, idx))));
-                    }
-                }
-            }
+            while (idx < k) : (idx += 1) applyReflector(T, self.data, idx, self.tau[idx], rhs.mat);
             const r_parent = try mat.ConstMatrix(T, .col_major).initWithLd(self.data.data, k, k, self.data.ld);
             try solveTri(T, ws, r_parent.upper(), rhs.topRows(k), threads);
             if (self.pivoted) {
@@ -441,27 +455,19 @@ fn solveCore(comptime F: type, self: F, ws: *jabr.Blas3(F.Scalar).Workspace, rhs
             const n = self.n;
             const nrhs = rhs.cols();
             try solveTri(T, ws, self.L(), rhs.topRows(self.m), threads);
-            // Apply Q = Q_t^H to [y; 0] stored in the n rows of `rhs`.
+            // Minimum-norm solution x = Q^H y = Q_t [y; 0]: clear the rows
+            // below `m` and apply the reflectors of Q_t to all n rows.
+            {
+                var r = self.m;
+                while (r < n) : (r += 1) {
+                    var col: usize = 0;
+                    while (col < nrhs) : (col += 1) rhs.set(r, col, ops.zero());
+                }
+            }
             var step: usize = self.qr.tau.len;
             while (step > 0) {
                 step -= 1;
-                const idx = step;
-                const tau = self.qr.tau[idx];
-                if (ops.isZero(tau)) continue;
-                var col: usize = 0;
-                while (col < nrhs) : (col += 1) {
-                    var s = rhs.get(idx, col);
-                    var r = idx + 1;
-                    while (r < n) : (r += 1) {
-                        s = ops.add(s, ops.mul(ops.conj(self.qr.data.get(r, idx)), rhs.get(r, col)));
-                    }
-                    const w = ops.mul(tau, s);
-                    rhs.set(idx, col, ops.sub(rhs.get(idx, col), w));
-                    r = idx + 1;
-                    while (r < n) : (r += 1) {
-                        rhs.set(r, col, ops.sub(rhs.get(r, col), ops.mul(w, self.qr.data.get(r, idx))));
-                    }
-                }
+                applyReflector(T, self.qr.data, step, self.qr.tau[step], rhs.mat);
             }
         },
     }
@@ -542,8 +548,8 @@ fn rhsDims(b: anytype) [2]usize {
 fn solveAlloc(
     comptime F: type,
     self: F,
-    allocator: std.mem.Allocator,
     ws: *jabr.Blas3(F.Scalar).Workspace,
+    allocator: std.mem.Allocator,
     b: anytype,
     opts: FactorSolveOptions,
 ) Error!SolveResult(F.Scalar, @TypeOf(b)) {
@@ -601,62 +607,40 @@ fn ldivInPlace(
     const T = F.Scalar;
     const X = @TypeOf(x);
     try validateSolveShape(F, self);
+    // Like Julia's `ldiv!`, `x` has `max(m, n)` rows: the right-hand side is
+    // read from its leading `m` rows and the solution is written to its
+    // leading `n` rows (a tall QR leaves residual data below them; a wide LQ
+    // ignores the rows below `m` on input).
+    const wr = workRows(F, self);
 
     if (comptime isVectorLike(X)) {
         checkScalar(T, X, "ldiv right-hand side");
         if (!X.is_mutable) @compileError("ldiv needs a mutable right-hand side");
-        if (x.len != rhsRows(F, self)) return error.DimensionMismatch;
-        const sr = solutionRows(F, self);
-        if (sr > x.len) return error.DimensionMismatch;
-        const wr = workRows(F, self);
-        if (wr == x.len and wr == sr and x.inc == 1) {
-            var rhs = Rhs(T){ .mat = .{ .ptr = x.data.ptr, .rows = x.len, .cols = 1, .ld = x.len, .layout = .col_major } };
+        if (x.len != wr) return error.DimensionMismatch;
+        if (x.inc == 1) {
+            var rhs = Rhs(T){ .mat = .{ .ptr = x.data.ptr, .rows = x.len, .cols = 1, .ld = @max(x.len, 1), .layout = .col_major } };
             try solveCore(F, self, ws, &rhs, opts.allocator, opts.threads);
             return;
         }
-        // Stage through a column-major work matrix (strided vector, or LQ
-        // where the work matrix has n > m rows).
+        // Stage a strided vector through a contiguous work column.
         const allocator = opts.allocator orelse return error.AllocatorRequired;
         const work = try mat.ColMajorMatrix(T).alloc(allocator, wr, 1);
         defer work.free(allocator);
         var i: usize = 0;
-        while (i < x.len) : (i += 1) work.set(i, 0, x.get(i));
-        while (i < wr) : (i += 1) work.set(i, 0, FactorOps(T).zero());
+        while (i < wr) : (i += 1) work.set(i, 0, x.get(i));
         var rhs = Rhs(T){ .mat = matMutOf(T, work) };
         try solveCore(F, self, ws, &rhs, opts.allocator, opts.threads);
         i = 0;
-        while (i < sr) : (i += 1) x.set(i, work.get(i, 0));
+        while (i < wr) : (i += 1) x.set(i, work.get(i, 0));
     } else {
         if (comptime !isMatrixLike(X)) @compileError("ldiv right-hand side must be a matrix or vector, got " ++ @typeName(X));
         if (comptime mat.kindOf(X) != .dense or !X.is_mutable)
             @compileError("ldiv right-hand side must be a mutable dense matrix or vector, got " ++ @typeName(X));
         checkScalar(T, X, "ldiv right-hand side");
         try validateMatrix(x);
-        if (x.rows != rhsRows(F, self)) return error.DimensionMismatch;
-        const sr = solutionRows(F, self);
-        if (sr > x.rows) return error.DimensionMismatch;
-        const wr = workRows(F, self);
-        if (wr == x.rows and wr == sr) {
-            var rhs = Rhs(T){ .mat = denseMut(T, x) };
-            try solveCore(F, self, ws, &rhs, opts.allocator, opts.threads);
-            return;
-        }
-        // QR tall: solve in a work matrix (m rows) and copy the leading n rows.
-        const allocator = opts.allocator orelse return error.AllocatorRequired;
-        const work = try mat.ColMajorMatrix(T).alloc(allocator, wr, x.cols);
-        defer work.free(allocator);
-        var i: usize = 0;
-        while (i < x.rows) : (i += 1) {
-            var j: usize = 0;
-            while (j < x.cols) : (j += 1) work.set(i, j, x.get(i, j));
-        }
-        var rhs = Rhs(T){ .mat = matMutOf(T, work) };
+        if (x.rows != wr) return error.DimensionMismatch;
+        var rhs = Rhs(T){ .mat = denseMut(T, x) };
         try solveCore(F, self, ws, &rhs, opts.allocator, opts.threads);
-        i = 0;
-        while (i < sr) : (i += 1) {
-            var j: usize = 0;
-            while (j < x.cols) : (j += 1) x.set(i, j, work.get(i, j));
-        }
     }
 }
 
@@ -706,8 +690,8 @@ pub fn CholeskyFactor(comptime T: type) type {
             return ldivInPlace(Self, self, ws, x, opts);
         }
         /// Allocating solve: returns `A \ b` as a vector or column-major matrix.
-        pub fn solve(self: Self, allocator: std.mem.Allocator, ws: *Workspace, b: anytype, opts: FactorSolveOptions) Error!SolveResult(T, @TypeOf(b)) {
-            return solveAlloc(Self, self, allocator, ws, b, opts);
+        pub fn solve(self: Self, ws: *Workspace, allocator: std.mem.Allocator, b: anytype, opts: FactorSolveOptions) Error!SolveResult(T, @TypeOf(b)) {
+            return solveAlloc(Self, self, ws, allocator, b, opts);
         }
         /// Reconstruct `L * L^H` (or `L * L^T`) as a column-major matrix.
         pub fn reconstruct(self: Self, allocator: std.mem.Allocator) Error!mat.ColMajorMatrix(T) {
@@ -766,8 +750,8 @@ pub fn LdltFactor(comptime T: type) type {
         pub fn ldiv(self: Self, ws: *Workspace, x: anytype, opts: FactorSolveOptions) Error!void {
             return ldivInPlace(Self, self, ws, x, opts);
         }
-        pub fn solve(self: Self, allocator: std.mem.Allocator, ws: *Workspace, b: anytype, opts: FactorSolveOptions) Error!SolveResult(T, @TypeOf(b)) {
-            return solveAlloc(Self, self, allocator, ws, b, opts);
+        pub fn solve(self: Self, ws: *Workspace, allocator: std.mem.Allocator, b: anytype, opts: FactorSolveOptions) Error!SolveResult(T, @TypeOf(b)) {
+            return solveAlloc(Self, self, ws, allocator, b, opts);
         }
         pub fn reconstruct(self: Self, allocator: std.mem.Allocator) Error!mat.ColMajorMatrix(T) {
             return reconstructFactor(Self, self, allocator);
@@ -828,8 +812,8 @@ pub fn LuFactor(comptime T: type) type {
         pub fn ldiv(self: Self, ws: *Workspace, x: anytype, opts: FactorSolveOptions) Error!void {
             return ldivInPlace(Self, self, ws, x, opts);
         }
-        pub fn solve(self: Self, allocator: std.mem.Allocator, ws: *Workspace, b: anytype, opts: FactorSolveOptions) Error!SolveResult(T, @TypeOf(b)) {
-            return solveAlloc(Self, self, allocator, ws, b, opts);
+        pub fn solve(self: Self, ws: *Workspace, allocator: std.mem.Allocator, b: anytype, opts: FactorSolveOptions) Error!SolveResult(T, @TypeOf(b)) {
+            return solveAlloc(Self, self, ws, allocator, b, opts);
         }
         pub fn reconstruct(self: Self, allocator: std.mem.Allocator) Error!mat.ColMajorMatrix(T) {
             return reconstructFactor(Self, self, allocator);
@@ -886,11 +870,13 @@ pub fn QrFactor(comptime T: type) type {
         pub fn Q(self: Self, allocator: std.mem.Allocator) Error!mat.ColMajorMatrix(T) {
             return qrQ(Self, self, allocator, self.full);
         }
+        /// Least-squares solve in place: `x` has `m` rows holding `b`; the
+        /// solution is written to its leading `n` rows.
         pub fn ldiv(self: Self, ws: *Workspace, x: anytype, opts: FactorSolveOptions) Error!void {
             return ldivInPlace(Self, self, ws, x, opts);
         }
-        pub fn solve(self: Self, allocator: std.mem.Allocator, ws: *Workspace, b: anytype, opts: FactorSolveOptions) Error!SolveResult(T, @TypeOf(b)) {
-            return solveAlloc(Self, self, allocator, ws, b, opts);
+        pub fn solve(self: Self, ws: *Workspace, allocator: std.mem.Allocator, b: anytype, opts: FactorSolveOptions) Error!SolveResult(T, @TypeOf(b)) {
+            return solveAlloc(Self, self, ws, allocator, b, opts);
         }
         pub fn reconstruct(self: Self, allocator: std.mem.Allocator) Error!mat.ColMajorMatrix(T) {
             return reconstructFactor(Self, self, allocator);
@@ -941,11 +927,13 @@ pub fn LqFactor(comptime T: type) type {
         pub fn Q(self: Self, allocator: std.mem.Allocator) Error!mat.ColMajorMatrix(T) {
             return lqQ(Self, self, allocator);
         }
+        /// Minimum-norm solve in place: `x` has `n` rows with `b` in the
+        /// leading `m`; the rows below are ignored on input and overwritten.
         pub fn ldiv(self: Self, ws: *Workspace, x: anytype, opts: FactorSolveOptions) Error!void {
             return ldivInPlace(Self, self, ws, x, opts);
         }
-        pub fn solve(self: Self, allocator: std.mem.Allocator, ws: *Workspace, b: anytype, opts: FactorSolveOptions) Error!SolveResult(T, @TypeOf(b)) {
-            return solveAlloc(Self, self, allocator, ws, b, opts);
+        pub fn solve(self: Self, ws: *Workspace, allocator: std.mem.Allocator, b: anytype, opts: FactorSolveOptions) Error!SolveResult(T, @TypeOf(b)) {
+            return solveAlloc(Self, self, ws, allocator, b, opts);
         }
         pub fn reconstruct(self: Self, allocator: std.mem.Allocator) Error!mat.ColMajorMatrix(T) {
             return reconstructFactor(Self, self, allocator);
@@ -964,7 +952,7 @@ pub fn LqFactor(comptime T: type) type {
 // ---------------------------------------------------------------------------
 
 /// Dense Cholesky factorization of `a`.
-pub fn cholesky(comptime T: type, allocator: std.mem.Allocator, ws: *jabr.Blas3(T).Workspace, a: anytype, opts: CholeskyOptions) Error!CholeskyFactor(T) {
+pub fn cholesky(comptime T: type, ws: *jabr.Blas3(T).Workspace, allocator: std.mem.Allocator, a: anytype, opts: CholeskyOptions) Error!CholeskyFactor(T) {
     var temp: ?mat.ColMajorMatrix(T) = null;
     defer if (temp) |m| m.free(allocator);
     const inp = try normalizeSym(T, allocator, a, opts.uplo, &temp);
@@ -978,7 +966,7 @@ pub fn cholesky(comptime T: type, allocator: std.mem.Allocator, ws: *jabr.Blas3(
 }
 
 /// Dense `L*D*L^H` factorization; Bunch-Kaufman pivoting when `opts.pivot`.
-pub fn ldlt(comptime T: type, allocator: std.mem.Allocator, ws: *jabr.Blas3(T).Workspace, a: anytype, opts: LdltOptions) Error!LdltFactor(T) {
+pub fn ldlt(comptime T: type, ws: *jabr.Blas3(T).Workspace, allocator: std.mem.Allocator, a: anytype, opts: LdltOptions) Error!LdltFactor(T) {
     var temp: ?mat.ColMajorMatrix(T) = null;
     defer if (temp) |m| m.free(allocator);
     const inp = try normalizeSym(T, allocator, a, opts.uplo, &temp);
@@ -1003,20 +991,20 @@ pub fn ldlt(comptime T: type, allocator: std.mem.Allocator, ws: *jabr.Blas3(T).W
         .p = perm,
         .block2 = blk,
         .info = info,
-        .uplo = opts.uplo,
+        .uplo = if (inp.upper) .upper else .lower,
         .herm = inp.herm,
     };
 }
 
 /// Alias for `ldlt` with pivoting enabled.
-pub fn bunchkaufman(comptime T: type, allocator: std.mem.Allocator, ws: *jabr.Blas3(T).Workspace, a: anytype, opts: LdltOptions) Error!LdltFactor(T) {
+pub fn bunchkaufman(comptime T: type, ws: *jabr.Blas3(T).Workspace, allocator: std.mem.Allocator, a: anytype, opts: LdltOptions) Error!LdltFactor(T) {
     var o = opts;
     o.pivot = true;
-    return ldlt(T, allocator, ws, a, o);
+    return ldlt(T, ws, allocator, a, o);
 }
 
 /// Dense LU factorization with partial pivoting.
-pub fn lu(comptime T: type, allocator: std.mem.Allocator, ws: *jabr.Blas3(T).Workspace, a: anytype, opts: LuOptions) Error!LuFactor(T) {
+pub fn lu(comptime T: type, ws: *jabr.Blas3(T).Workspace, allocator: std.mem.Allocator, a: anytype, opts: LuOptions) Error!LuFactor(T) {
     var temp: ?mat.ColMajorMatrix(T) = null;
     defer if (temp) |m| m.free(allocator);
     const ref = try normalizeDense(T, allocator, a, &temp);
@@ -1043,7 +1031,7 @@ pub fn lu(comptime T: type, allocator: std.mem.Allocator, ws: *jabr.Blas3(T).Wor
 }
 
 /// Dense Householder QR factorization.
-pub fn qr(comptime T: type, allocator: std.mem.Allocator, ws: *jabr.Blas3(T).Workspace, a: anytype, opts: QrOptions) Error!QrFactor(T) {
+pub fn qr(comptime T: type, ws: *jabr.Blas3(T).Workspace, allocator: std.mem.Allocator, a: anytype, opts: QrOptions) Error!QrFactor(T) {
     var temp: ?mat.ColMajorMatrix(T) = null;
     defer if (temp) |m| m.free(allocator);
     const ref = try normalizeDense(T, allocator, a, &temp);
@@ -1063,7 +1051,7 @@ pub fn qr(comptime T: type, allocator: std.mem.Allocator, ws: *jabr.Blas3(T).Wor
 }
 
 /// Dense LQ factorization (`A = L * Q`) from the QR of `A^H`.
-pub fn lq(comptime T: type, allocator: std.mem.Allocator, ws: *jabr.Blas3(T).Workspace, a: anytype, opts: LqOptions) Error!LqFactor(T) {
+pub fn lq(comptime T: type, ws: *jabr.Blas3(T).Workspace, allocator: std.mem.Allocator, a: anytype, opts: LqOptions) Error!LqFactor(T) {
     const ops = FactorOps(T);
     var temp: ?mat.ColMajorMatrix(T) = null;
     defer if (temp) |m| m.free(allocator);
@@ -1118,22 +1106,11 @@ fn qrQ(comptime F: type, self: F, allocator: std.mem.Allocator, full: bool) Erro
             while (j < cols) : (j += 1) Q.set(i, j, if (i == j) ops.one() else ops.zero());
         }
     }
+    // Q = H_1 ... H_k * I: apply the reflectors in reverse order.
     var step: usize = kdim;
     while (step > 0) {
         step -= 1;
-        const idx = step;
-        const tau = self.tau[idx];
-        if (ops.isZero(tau)) continue;
-        var col: usize = 0;
-        while (col < cols) : (col += 1) {
-            var s = Q.get(idx, col);
-            var r = idx + 1;
-            while (r < m) : (r += 1) s = ops.add(s, ops.mul(ops.conj(self.data.get(r, idx)), Q.get(r, col)));
-            const w = ops.mul(tau, s);
-            Q.set(idx, col, ops.sub(Q.get(idx, col), w));
-            r = idx + 1;
-            while (r < m) : (r += 1) Q.set(r, col, ops.sub(Q.get(r, col), ops.mul(w, self.data.get(r, idx))));
-        }
+        applyReflector(T, self.data, step, self.tau[step], matMutOf(T, Q));
     }
     return Q;
 }

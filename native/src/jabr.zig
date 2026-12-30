@@ -105,6 +105,8 @@ pub const matrix = @import("matrix.zig");
 pub const linalg = @import("linalg.zig");
 /// Dense factorizations on strided descriptors (see `factorizations.zig`).
 pub const factorizations = @import("factorizations.zig");
+/// Scalar operations used by the factorizations (`factor_ops.zig`).
+pub const factor_ops = @import("factor_ops.zig");
 /// High-level dense factorization objects and constructors (`factors.zig`).
 pub const factors = @import("factors.zig");
 /// Julia-style top-level BLAS and factorization wrappers (`api.zig`).
@@ -1789,27 +1791,27 @@ pub fn Blas3(comptime Real: type) type {
 
             /// Dense Cholesky factorization (see `jabr.cholesky`).
             pub fn cholesky(self: *Workspace, allocator: std.mem.Allocator, a: anytype, opts: factors.CholeskyOptions) Error!factors.CholeskyFactor(Real) {
-                return factors.cholesky(Real, allocator, self, a, opts);
+                return factors.cholesky(Real, self, allocator, a, opts);
             }
             /// Dense LDL^T factorization (see `jabr.ldlt`).
             pub fn ldlt(self: *Workspace, allocator: std.mem.Allocator, a: anytype, opts: factors.LdltOptions) Error!factors.LdltFactor(Real) {
-                return factors.ldlt(Real, allocator, self, a, opts);
+                return factors.ldlt(Real, self, allocator, a, opts);
             }
             /// Alias for pivoted `ldlt`.
             pub fn bunchkaufman(self: *Workspace, allocator: std.mem.Allocator, a: anytype, opts: factors.LdltOptions) Error!factors.LdltFactor(Real) {
-                return factors.bunchkaufman(Real, allocator, self, a, opts);
+                return factors.bunchkaufman(Real, self, allocator, a, opts);
             }
             /// Dense LU factorization (see `jabr.lu`).
             pub fn lu(self: *Workspace, allocator: std.mem.Allocator, a: anytype, opts: factors.LuOptions) Error!factors.LuFactor(Real) {
-                return factors.lu(Real, allocator, self, a, opts);
+                return factors.lu(Real, self, allocator, a, opts);
             }
             /// Dense QR factorization (see `jabr.qr`).
             pub fn qr(self: *Workspace, allocator: std.mem.Allocator, a: anytype, opts: factors.QrOptions) Error!factors.QrFactor(Real) {
-                return factors.qr(Real, allocator, self, a, opts);
+                return factors.qr(Real, self, allocator, a, opts);
             }
             /// Dense LQ factorization (see `jabr.lq`).
             pub fn lq(self: *Workspace, allocator: std.mem.Allocator, a: anytype, opts: factors.LqOptions) Error!factors.LqFactor(Real) {
-                return factors.lq(Real, allocator, self, a, opts);
+                return factors.lq(Real, self, allocator, a, opts);
             }
 
             /// Free the buffers and join the worker threads.
@@ -12978,27 +12980,27 @@ pub fn Blas3(comptime Real: type) type {
 
         /// Dense Cholesky factorization of `a` (see `jabr.cholesky`).
         pub fn cholesky(ws: *Workspace, allocator: std.mem.Allocator, a: anytype, opts: CholeskyOptions) Error!CholeskyFactor {
-            return factors.cholesky(Real, allocator, ws, a, opts);
+            return factors.cholesky(Real, ws, allocator, a, opts);
         }
         /// Dense LDL^T factorization of `a` (see `jabr.ldlt`).
         pub fn ldlt(ws: *Workspace, allocator: std.mem.Allocator, a: anytype, opts: LdltOptions) Error!LdltFactor {
-            return factors.ldlt(Real, allocator, ws, a, opts);
+            return factors.ldlt(Real, ws, allocator, a, opts);
         }
         /// Alias for pivoted `ldlt`.
         pub fn bunchkaufman(ws: *Workspace, allocator: std.mem.Allocator, a: anytype, opts: LdltOptions) Error!LdltFactor {
-            return factors.bunchkaufman(Real, allocator, ws, a, opts);
+            return factors.bunchkaufman(Real, ws, allocator, a, opts);
         }
         /// Dense LU factorization of `a` (see `jabr.lu`).
         pub fn lu(ws: *Workspace, allocator: std.mem.Allocator, a: anytype, opts: LuOptions) Error!LuFactor {
-            return factors.lu(Real, allocator, ws, a, opts);
+            return factors.lu(Real, ws, allocator, a, opts);
         }
         /// Dense QR factorization of `a` (see `jabr.qr`).
         pub fn qr(ws: *Workspace, allocator: std.mem.Allocator, a: anytype, opts: QrOptions) Error!QrFactor {
-            return factors.qr(Real, allocator, ws, a, opts);
+            return factors.qr(Real, ws, allocator, a, opts);
         }
         /// Dense LQ factorization of `a` (see `jabr.lq`).
         pub fn lq(ws: *Workspace, allocator: std.mem.Allocator, a: anytype, opts: LqOptions) Error!LqFactor {
-            return factors.lq(Real, allocator, ws, a, opts);
+            return factors.lq(Real, ws, allocator, a, opts);
         }
     };
 }

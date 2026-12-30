@@ -16,6 +16,10 @@ using Jabr: Zig
     @test Jabr._normalize_zig_types("f32, f64, f32") == ["f32", "f64"]
     @test_throws ArgumentError Jabr._normalize_zig_types(["not-a-type"])
     @test_throws ArgumentError Jabr._normalize_zig_types(String[])
+    # `Zig.configure` validates before writing any preference.
+    @test_throws ArgumentError Zig.configure()
+    @test_throws ArgumentError Zig.configure(compile_zig="yes")
+    @test_throws ArgumentError Zig.configure(types=["not-a-type"])
 
     require_missing = get(ENV, "JABR_REQUIRE_MISSING_ZIG_TYPES", "") == "1"
     require_missing && @test Zig.isavailable()

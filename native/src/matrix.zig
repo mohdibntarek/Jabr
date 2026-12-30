@@ -272,6 +272,7 @@ fn DataScalar(comptime D: type) type {
 }
 
 fn DataIsConst(comptime D: type) bool {
+    _ = DataScalar(D); // reject non-pointer data with a clear message
     return @typeInfo(D).pointer.attrs.@"const";
 }
 

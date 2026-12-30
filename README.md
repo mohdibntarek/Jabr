@@ -318,7 +318,7 @@ pub fn main(init: std.process.Init) !void {
 
     // Allocating solve: F \ b as a Vector (or ColMajorMatrix for a matrix b).
     var rhs_data = [_]f64{ 1, 2, 3 };
-    const x = try F.solve(al, &ws, jabr.vector(&rhs_data), .{ .threads = threads });
+    const x = try F.solve(&ws, al, jabr.vector(&rhs_data), .{ .threads = threads });
     defer x.free(al);
     var r_data = [_]f64{ 0, 0, 0 };
     try ws.mul(try jabr.colMajor(&r_data, 3, 1), A, (try jabr.colMajor(x.data, 3, 1)).asConst(), .{});

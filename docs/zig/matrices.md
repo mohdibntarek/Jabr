@@ -105,7 +105,8 @@ Operations preserve the leading dimension where they can:
 - `a.transpose()` returns the same buffer with the opposite layout and the
   same `ld` (a row-major stride becomes a column-major stride).
 - `a.dupe(allocator)` / `alloc` / `zeros` allocate tightly packed matrices
-  with default `ld`; use `initWithLd` or `WithLd` to wrap padded storage.
+  with default `ld`; use `initWithLd`, `rowMajorWithLd` or `colMajorWithLd` to
+  wrap padded storage.
 
 The explicit types remain available, and `MatrixView(T)` / `ConstMatrixView(T)`
 are aliases of `RowMajorMatrix(T)` / `ConstRowMajorMatrix(T)`:
@@ -179,4 +180,4 @@ const v = h.get(2, 0);                     // mirrored/conjugated as appropriate
 `transpose()` is zero-copy (it flips layout and triangle), `conj()` and
 `adjoint()` mark the value conjugated, and `set` writes the stored triangle.
 Packed symmetric/Hermitian matrices are also accepted directly by the dense
-factorizations (`ws.cholesky(p, .{})`, `ws.ldlt(p, .{})`).
+factorizations (`ws.cholesky(allocator, p, .{})`, `ws.ldlt(allocator, p, .{})`).

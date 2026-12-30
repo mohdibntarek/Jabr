@@ -55,7 +55,7 @@ try ws.trmm(l_view, x_view, .{ .side = .left, .uplo = .upper });
 The same calls without the `ws.` prefix are `jabr.api.gemm(&ws, ...)`,
 `jabr.api.syrk(&ws, ...)`, and so on; `jabr.f64blas.gemm(&ws, ...)` works too.
 
-Options structs (nested under `Blas3(T)` and available through `ws`):
+Options structs (nested under `Blas3(T)`, e.g. `jabr.f64blas.GemmOptions`):
 
 - `GemmOptions`: `alpha: T = 1`, `beta: T = 0`, `trans_a: bool = false`,
   `trans_b: bool = false`, `threads: usize = 1`.
@@ -81,7 +81,6 @@ original names and signatures.
 ## Example
 
 ```zig
-const B3 = jabr.f64blas;
 var ws = try jabr.api.Workspace(f64).initDefault(init.gpa, init.io);
 defer ws.deinit();
 

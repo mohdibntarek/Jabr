@@ -15,11 +15,14 @@ Zig ergonomic layer adds no overhead to Julia.
 ## High-level factor objects
 
 Constructors are available as workspace methods (`ws.cholesky(allocator, a,
-opts)`), top-level `jabr.api` functions (`jabr.api.cholesky(allocator, &ws,
+opts)`), top-level `jabr.api` functions (`jabr.api.cholesky(&ws, allocator,
 a, opts)`), and `jabr.Blas3(T)` methods. They accept dense matrices in either
 layout, `Symmetric`/`Hermitian` views, and packed symmetric/Hermitian inputs
 where symmetric/Hermitian data is expected. Factor storage is allocated with
 the explicit `allocator` argument and released with `F.free(allocator)`.
+Argument order is uniform: the workspace comes first, then the allocator
+(`ws.cholesky(allocator, a, …)`, `jabr.api.cholesky(&ws, allocator, a, …)`,
+`F.solve(&ws, allocator, b, …)`, `F.ldiv(&ws, x, …)`).
 
 ```zig
 const std = @import("std");
@@ -30,10 +33,11 @@ defer ws.deinit();
 
 const spd_data = [_]f64{ 4, 1, 0, 1, 4, 1, 0, 1, 4 }; // 3x3, row-major
 const A = try jabr.rowMajor(&spd_data, 3, 3);
-const F = try ws.cholesky(allocator, A, .{}); // or jabr.api.cholesky(allocator, &ws, A, .{})
+const F = try ws.cholesky(allocator, A, .{}); // or jabr.api.cholesky(&ws, allocator, A, .{})
 defer F.free(allocator);
 
-const x = try F.solve(allocator, &ws, jabr.vector(&rhs), .{}); // A \ b
+var rhs = [_]f64{ 1, 2, 3 };
+const x = try F.solve(&ws, allocator, jabr.vector(&rhs), .{}); // A \ b
 defer x.free(allocator);
 
 var y = [_]f64{ 1, 2, 3 };
@@ -80,9 +84,12 @@ All factors support:
 
 - `F.ldiv(&ws, x, .{})` — solve in place for a mutable vector or matrix `x`.
   `FactorSolveOptions` has `threads` and an optional `allocator`; supply the
-  allocator when a temporary is required (permuted LDLᵀ, pivoted QR, strided
-  vector RHS or a short QR RHS) or the call returns `error.AllocatorRequired`.
-- `F.solve(allocator, &ws, b, .{})` — allocating solve matching Julia's
+  allocator when a temporary is required (permuted LDLᵀ, pivoted QR or a
+  strided vector RHS) or the call returns `error.AllocatorRequired`. As in
+  Julia's `ldiv!`, `x` has `max(m, n)` rows: the right-hand side is read from
+  its leading `m` rows and the solution is written to its leading `n` rows
+  (least squares for a tall QR, minimum norm for a wide LQ).
+- `F.solve(&ws, allocator, b, .{})` — allocating solve matching Julia's
   `F \ b`: returns a `Vector(T)` for a vector `b` and a column-major
   `ColMajorMatrix(T)` for a matrix `b`, freed with the same allocator.
 - `F.reconstruct(allocator)` — materialize the original matrix (unpermuting
