@@ -445,6 +445,17 @@ end
         @test all(isfinite, Matrix(Fb.L))
         @test Matrix(Fb.L)[3, 1:2] ≈ [0, 1] atol = 1e-6
     end
+    # Zero diagonal with a tiny off-diagonal: the 1x1 pivot test underflows
+    # to 0 >= 0; it must take a 2x2 pivot, not a silent zero 1x1 pivot.
+    for Tz in (Float64, Float16), az in (1e-170, 1e-3)
+        Tz === Float16 && az < 1e-4 && continue
+        Az = Tz[0 az 0; az 0 1; 0 1 1]
+        Fz = Jabr.ldlt(wrap(fam, Az); check=false)
+        @test Fz.info == 0
+        Mz = Float64.(Matrix(Fz))
+        @test Mz ≈ Float64.(Az) rtol = 1e-2
+        @test Mz[1, 2] ≈ Float64(Tz(az)) rtol = 1e-2  # the tiny entry survives
+    end
     # QR keeps a NaN diagonal in R (it used to become 0 with tau = 0).
     for Tq in (Float64, ComplexF64), piv in (false, true)
         Rq = Matrix(Jabr.qr(wrap(fam, Tq[NaN 1; 0 1]); pivot=piv).R)

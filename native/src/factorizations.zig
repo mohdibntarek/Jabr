@@ -2201,7 +2201,7 @@ fn ldasyfLower(
             while (i < nsub) : (i += 1) {
                 lp[(k0 + i) + (k0 + k) * ld] = wcol[i];
             }
-        } else if (Rops.geReal(absakk, Rops.mul(alpha, colmax))) {
+        } else if (!Rops.isZero(absakk) and Rops.geReal(absakk, Rops.mul(alpha, colmax))) {
             kp = k;
         } else {
             // Copy/update column imax into W(:, k+1).
@@ -2228,7 +2228,9 @@ fn ldasyfLower(
                 const t = factAbs1(T, wcol1[i]);
                 if (Rops.gtReal(t, rowmax)) rowmax = t;
             }
-            if (Rops.geReal(absakk, Rops.mul(Rops.mul(alpha, colmax), Rops.div(colmax, rowmax)))) {
+            // A zero diagonal with a nonzero column is never a 1x1 pivot,
+            // even when the right-hand side underflows to 0.
+            if (!Rops.isZero(absakk) and Rops.geReal(absakk, Rops.mul(Rops.mul(alpha, colmax), Rops.div(colmax, rowmax)))) {
                 kp = k;
             } else if (Rops.geReal(factAbs1(T, wcol1[imax]), Rops.mul(alpha, rowmax))) {
                 kp = imax;
@@ -2285,6 +2287,8 @@ fn ldasyfLower(
                     if (herm) d = ops.realScalar(d);
                     if (!ops.isZero(d)) {
                         factScaleByInv(T, lp + (k0 + k + 1) + (k0 + k) * ld, d, nsub - k - 1);
+                    } else if (info == 0) {
+                        info = k + 1; // never silently keep a zero pivot
                     }
                     if (herm) {
                         i = k + 1;
@@ -2663,7 +2667,7 @@ fn ldltPivoted(
         var need2 = false;
         // A NaN diagonal takes the 1x1 path below, which flags it singular
         // (complex absVal can hide the NaN and look like a small pivot).
-        if (r != 0 and !factIsNanScalar(T, xkk) and Rops.ltReal(absakk, Rops.mul(alpha, rmax))) {
+        if (r != 0 and !factIsNanScalar(T, xkk) and (Rops.isZero(absakk) or Rops.ltReal(absakk, Rops.mul(alpha, rmax)))) {
             var rowmax = Rops.zero();
             i = k + 1;
             while (i < n) : (i += 1) {
@@ -2674,7 +2678,7 @@ fn ldltPivoted(
             if (Rops.gtReal(rmax, rowmax)) rowmax = rmax;
             var yrr = symGet(T, Lp, ldL, r, r, herm);
             if (herm) yrr = ops.realScalar(yrr);
-            if (!Rops.isZero(rowmax) and Rops.geReal(absakk, Rops.mul(Rops.mul(alpha, rmax), Rops.div(rmax, rowmax)))) {
+            if (!Rops.isZero(rowmax) and !Rops.isZero(absakk) and Rops.geReal(absakk, Rops.mul(Rops.mul(alpha, rmax), Rops.div(rmax, rowmax)))) {
                 need2 = false;
             } else if (Rops.geReal(ops.absVal(yrr), Rops.mul(alpha, rowmax))) {
                 symSwapLower(T, Lp, ldL, k, r, k, n, herm);

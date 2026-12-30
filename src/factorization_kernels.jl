@@ -2086,7 +2086,7 @@ function _f_ldasyf_lower!(F::AbstractMatrix{T}, k0::Int, n::Int, nb::Int,
             for i in k:(nsub - 1)
                 _f_lower_set!(asub, ld, i + 1, k + 1, unsafe_load(wcolk, i + 1))
             end
-        elseif absakk >= alpha * colmax || imax == k
+        elseif (!iszero(absakk) && absakk >= alpha * colmax) || imax == k
             kp = k
         else
             wcol1 = _fpadd(w, (k + 1) * ldw)
@@ -2119,7 +2119,9 @@ function _f_ldasyf_lower!(F::AbstractMatrix{T}, k0::Int, n::Int, nb::Int,
                 t = _f_abs1(unsafe_load(wcol1, i + 1))
                 t > rowmax && (rowmax = t)
             end
-            if absakk >= alpha * colmax * (colmax / rowmax)
+            # A zero diagonal with a nonzero column is never a 1x1 pivot,
+            # even when the right-hand side underflows to 0.
+            if !iszero(absakk) && absakk >= alpha * colmax * (colmax / rowmax)
                 kp = k
             elseif _f_abs1(unsafe_load(wcol1, imax + 1)) >= alpha * rowmax
                 kp = imax
@@ -2172,7 +2174,9 @@ function _f_ldasyf_lower!(F::AbstractMatrix{T}, k0::Int, n::Int, nb::Int,
                 if k < nsub - 1
                     d = _f_lower_get(asub, ld, k + 1, k + 1)
                     herm && (d = _f_realscalar(d))
-                    if _f_tiny(_f_absmax(d))
+                    if iszero(d)
+                        info == 0 && (info = k + 1)  # never silently keep a zero pivot
+                    elseif _f_tiny(_f_absmax(d))
                         # inv(d) would overflow for a subnormal pivot: divide.
                         for i in (k + 1):(nsub - 1)
                             v = _f_lower_get(asub, ld, i + 1, k + 1)

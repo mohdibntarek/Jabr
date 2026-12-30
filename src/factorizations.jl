@@ -1220,7 +1220,7 @@ function _jl_ldlt_bk_generic!(F::AbstractMatrix{T}, D::AbstractMatrix{T},
             end
         end
         need_2x2 = false
-        if r != 0 && absakk < alpha_bk * rmax
+        if r != 0 && (iszero(absakk) || absakk < alpha_bk * rmax)
             # Column r of the current trailing Schur complement.
             rowmax = zero(R)
             @inbounds for i in (k + 1):n
@@ -1233,7 +1233,7 @@ function _jl_ldlt_bk_generic!(F::AbstractMatrix{T}, D::AbstractMatrix{T},
             rmax > rowmax && (rowmax = rmax)
             yrr = F[r, r]
             herm && (yrr = convert(T, real(yrr)))
-            if rowmax > zero(R) && absakk >= alpha_bk * rmax * (rmax / rowmax)
+            if rowmax > zero(R) && !iszero(absakk) && absakk >= alpha_bk * rmax * (rmax / rowmax)
                 need_2x2 = false
             elseif abs(yrr) >= alpha_bk * rowmax
                 # 1x1 pivot at position r: swap positions k and r.
