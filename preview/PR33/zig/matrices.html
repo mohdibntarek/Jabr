@@ -175,7 +175,7 @@ hr { border:0; border-top:1px solid var(--rule); margin:2.5rem 0; }
 <li><a href="overview.html"><span class="n">01</span><span>Overview</span></a></li>
 <li><a href="index.html"><span class="n">02</span><span>Quick start</span></a></li>
 <li class="grp">Core API</li>
-<li class="active"><a href="matrices.html" aria-current="page"><span class="n">03</span><span>Matrices, vectors and views</span></a><div class="sections"><a href="#scalar-types">Scalar types</a><a href="#matrices">Matrices</a><a href="#views">Views</a><a href="#vectors">Vectors</a><a href="#packed-matrices">Packed matrices</a></div></li>
+<li class="active"><a href="matrices.html" aria-current="page"><span class="n">03</span><span>Matrices, vectors and views</span></a><div class="sections"><a href="#scalar-types">Scalar types</a><a href="#matrices">Matrices</a><a href="#leading-dimension-40ld41-and-padded-storage">Leading dimension &#40;<code>ld</code>&#41; and padded storage</a><a href="#views">Views</a><a href="#vectors">Vectors</a><a href="#packed-matrices">Packed matrices</a></div></li>
 <li><a href="operations.html"><span class="n">04</span><span>Operations</span></a></li>
 <li><a href="factorizations.html"><span class="n">05</span><span>Dense factorizations</span></a></li>
 <li class="grp">Reference</li>
@@ -197,12 +197,54 @@ hr { border:0; border-top:1px solid var(--rule); margin:2.5rem 0; }
 <p><code>jabr.Blas3&#40;T&#41;</code> instantiates the kernels and sugar for one scalar type: <code>f16</code>, <code>f32</code>, <code>f64</code>, <code>f80</code>, <code>f128</code>, or <code>jabr.Complex&#40;F&#41;</code> of one of these. The predefined instances are <code>jabr.f32blas</code>, <code>jabr.f64blas</code>, <code>jabr.c32blas</code> and <code>jabr.c64blas</code>. <code>f32</code>/<code>f64</code> and their complex types use SIMD micro-kernels, and the rest use the generic path. Custom scalar types that implement the scalar protocol also work &#40;see <a href="architecture.html">Architecture</a>&#41;.</p>
 <pre><code class="language-zig"><span class="hl-keyword">const</span> jabr = <span class="hl-builtin">@import</span>(<span class="hl-string">&quot;jabr&quot;</span>);
 <span class="hl-keyword">const</span> L = jabr.f64blas; <span class="hl-comment">// = jabr.Blas3(f64)</span>
-<span class="hl-keyword">var</span> ws = <span class="hl-keyword">try</span> L.<span class="hl-type">Workspace</span>.<span class="hl-fn">initDefault</span>(gpa, io);
+<span class="hl-keyword">var</span> ws = <span class="hl-keyword">try</span> jabr.api.<span class="hl-type">Workspace</span>(<span class="hl-type">f64</span>).<span class="hl-fn">initDefault</span>(gpa, io);
 <span class="hl-keyword">defer</span> ws.<span class="hl-fn">deinit</span>();</code></pre>
-<p>The level-3 operations take a <code>*Workspace</code>, which holds packing buffers and a worker pool and serves one call at a time. Levels 1 and 2 need none.</p>
+<p><code>jabr.api.Workspace&#40;f64&#41;</code> is the same type as <code>jabr.f64blas.Workspace</code>. The workspace holds packing buffers and the worker pool; it serves one call at a time. Factorization constructors and allocating solves take their own explicit allocator &#40;see <a href="factorizations.html">Dense factorizations</a>&#41;. Its methods are covered in <a href="operations.html">Operations</a>.</p>
 <h2 id="matrices">Matrices</h2>
 <table><tr><th align="right">Type</th><th align="right">Description</th></tr><tr><td align="right"><code>jabr.Matrix&#40;T, layout&#41;</code> / <code>jabr.ConstMatrix&#40;T, layout&#41;</code></td><td align="right">dense strided matrix over <code>&#91;&#93;T</code> / <code>&#91;&#93;const T</code></td></tr><tr><td align="right"><code>jabr.RowMajorMatrix&#40;T&#41;</code>, <code>jabr.ColMajorMatrix&#40;T&#41;</code></td><td align="right"><code>Matrix&#40;T, .row_major&#41;</code>, <code>Matrix&#40;T, .col_major&#41;</code></td></tr><tr><td align="right"><code>jabr.ConstRowMajorMatrix&#40;T&#41;</code>, <code>jabr.ConstColMajorMatrix&#40;T&#41;</code></td><td align="right">read-only variants</td></tr></table>
-<p>Fields: <code>data</code>, <code>rows</code>, <code>cols</code> and <code>ld</code> &#40;the row stride for row-major, the column stride for column-major&#41;.</p>
+<p>Fields: <code>data</code>, <code>rows</code>, <code>cols</code> and <code>ld</code>. The logical dimensions are <code>rows</code> and <code>cols</code>; the <strong>leading dimension</strong> <code>ld</code> is the physical stride between rows &#40;row-major&#41; or between columns &#40;column-major&#41;.</p>
+<p>The inferred constructors <code>jabr.rowMajor</code>, <code>jabr.colMajor</code>, <code>jabr.rowMajorWithLd</code>, <code>jabr.colMajorWithLd</code> take a slice or array and return a zero-copy matrix whose element type and mutability come from the buffer:</p>
+<pre><code class="language-zig"><span class="hl-keyword">var</span> buf = [_]<span class="hl-type">f64</span>{ <span class="hl-number">1</span>, <span class="hl-number">2</span>, <span class="hl-number">3</span>, <span class="hl-number">4</span>, <span class="hl-number">5</span>, <span class="hl-number">6</span> };
+<span class="hl-keyword">const</span> a = <span class="hl-keyword">try</span> jabr.<span class="hl-fn">rowMajor</span>(&amp;buf, <span class="hl-number">2</span>, <span class="hl-number">3</span>);        <span class="hl-comment">// RowMajorMatrix(f64)</span>
+<span class="hl-keyword">const</span> b = <span class="hl-keyword">try</span> jabr.<span class="hl-fn">colMajor</span>(&amp;buf, <span class="hl-number">2</span>, <span class="hl-number">3</span>);        <span class="hl-comment">// ColMajorMatrix(f64)</span>
+<span class="hl-keyword">const</span> ro = <span class="hl-keyword">try</span> jabr.<span class="hl-fn">rowMajor</span>(<span class="hl-builtin">@as</span>([]<span class="hl-keyword">const</span> <span class="hl-type">f64</span>, &amp;buf), <span class="hl-number">2</span>, <span class="hl-number">3</span>); <span class="hl-comment">// ConstRowMajorMatrix</span></code></pre>
+<h2 id="leading-dimension-40ld41-and-padded-storage">Leading dimension &#40;<code>ld</code>&#41; and padded storage</h2>
+<p><code>ld</code> is not always equal to <code>cols</code> or <code>rows</code>. When it is larger, the matrix uses <strong>padded storage</strong>: the gap between consecutive rows &#40;row-major&#41; or columns &#40;column-major&#41; is padding that belongs to the buffer but not to the logical matrix. This is useful for aligned rows/columns, wrapping external BLAS/LAPACK-style buffers, and submatrices of a larger buffer without copying.</p>
+<p>With 0-based logical indices <code>&#40;i, j&#41;</code>, element <code>&#40;i, j&#41;</code> lives at:</p>
+<ul>
+<li><p>row-major: <code>data&#91;i * ld &#43; j&#93;</code>, with <code>ld &gt;&#61; cols</code>;</p>
+</li>
+<li><p>column-major: <code>data&#91;j * ld &#43; i&#93;</code>, with <code>ld &gt;&#61; rows</code>.</p>
+</li>
+</ul>
+<p>The constructors default to tightly packed storage &#40;<code>ld &#61; cols</code> for row-major, <code>ld &#61; rows</code> for column-major&#41;. <code>rowMajorWithLd</code> and <code>colMajorWithLd</code> &#40;or the explicit <code>Matrix.initWithLd</code> / <code>ConstMatrix.initWithLd</code> methods&#41; supply <code>ld</code> directly:</p>
+<pre><code class="language-zig"><span class="hl-comment">// Row-major 2x3 with ld=4: one padding slot between rows.</span>
+<span class="hl-comment">// Row 0 is data[0..3] (values 1,2,3; slot 3 is padding),</span>
+<span class="hl-comment">// row 1 is data[4..7] (values 4,5,6).</span>
+<span class="hl-keyword">var</span> padded_buf = [_]<span class="hl-type">f64</span>{ <span class="hl-number">1</span>, <span class="hl-number">2</span>, <span class="hl-number">3</span>, <span class="hl-number">99</span>, <span class="hl-number">4</span>, <span class="hl-number">5</span>, <span class="hl-number">6</span> };
+<span class="hl-keyword">const</span> p = <span class="hl-keyword">try</span> jabr.<span class="hl-fn">rowMajorWithLd</span>(&amp;padded_buf, <span class="hl-number">2</span>, <span class="hl-number">3</span>, <span class="hl-number">4</span>);
+<span class="hl-comment">// p.ld == 4; p.get(1, 0) == 4 (index 1*4 + 0 == 4).</span>
+
+<span class="hl-comment">// Column-major 2x3 with ld=3: one padding slot between columns.</span>
+<span class="hl-comment">// Column 0 occupies data[0..3] (values 1,4; slot 2 is padding),</span>
+<span class="hl-comment">// column 1 starts at data[3], column 2 at data[6].</span>
+<span class="hl-keyword">var</span> col_buf = [_]<span class="hl-type">f64</span>{ <span class="hl-number">1</span>, <span class="hl-number">4</span>, <span class="hl-number">99</span>, <span class="hl-number">2</span>, <span class="hl-number">5</span>, <span class="hl-number">99</span>, <span class="hl-number">3</span>, <span class="hl-number">6</span> };
+<span class="hl-keyword">const</span> q = <span class="hl-keyword">try</span> jabr.<span class="hl-fn">colMajorWithLd</span>(&amp;col_buf, <span class="hl-number">2</span>, <span class="hl-number">3</span>, <span class="hl-number">3</span>);
+<span class="hl-comment">// q.ld == 3; q.get(1, 2) == 6 (index 2*3 + 1 == 7).</span></code></pre>
+<p>The padding slots are not part of the matrix: <code>rows</code> and <code>cols</code> bound them, <code>get</code>/<code>set</code> and the BLAS kernels only touch logical entries, while <code>ld</code> is used to step from one row/column to the next. The required buffer span is:</p>
+<pre><code class="language-text">row-major:     (rows - 1) * ld + cols
+column-major:  (cols - 1) * ld + rows</code></pre>
+<p>&#40;or <code>0</code> when <code>rows &#61;&#61; 0</code> or <code>cols &#61;&#61; 0</code>&#41;. Construction returns <code>error.DimensionMismatch</code> when <code>ld &lt; cols</code>/<code>ld &lt; rows</code> or when the buffer is shorter than that span. <code>jabr.matrix.requiredLen&#40;rows, cols, ld, layout&#41;</code> computes the required span directly.</p>
+<p>Operations preserve the leading dimension where they can:</p>
+<ul>
+<li><p><code>a.sub&#40;r0, c0, rows, cols&#41;</code> returns a zero-copy submatrix with the same <code>ld</code> and an adjusted start pointer.</p>
+</li>
+<li><p><code>a.transpose&#40;&#41;</code> returns the same buffer with the opposite layout and the same <code>ld</code> &#40;a row-major stride becomes a column-major stride&#41;.</p>
+</li>
+<li><p><code>a.dupe&#40;allocator&#41;</code> / <code>alloc</code> / <code>zeros</code> allocate tightly packed matrices with default <code>ld</code>; use <code>initWithLd</code>, <code>rowMajorWithLd</code> or <code>colMajorWithLd</code> to wrap padded storage.</p>
+</li>
+</ul>
+<p>The explicit types remain available, and <code>MatrixView&#40;T&#41;</code> / <code>ConstMatrixView&#40;T&#41;</code> are aliases of <code>RowMajorMatrix&#40;T&#41;</code> / <code>ConstRowMajorMatrix&#40;T&#41;</code>:</p>
 <pre><code class="language-zig"><span class="hl-keyword">const</span> M = jabr.<span class="hl-type">ColMajorMatrix</span>(<span class="hl-type">f64</span>);
 <span class="hl-keyword">const</span> a = <span class="hl-keyword">try</span> M.<span class="hl-fn">init</span>(&amp;buf, <span class="hl-number">3</span>, <span class="hl-number">4</span>);                 <span class="hl-comment">// ld = rows</span>
 <span class="hl-keyword">const</span> b = <span class="hl-keyword">try</span> M.<span class="hl-fn">initWithLd</span>(&amp;buf2, <span class="hl-number">3</span>, <span class="hl-number">4</span>, <span class="hl-number">8</span>);       <span class="hl-comment">// padded</span>
@@ -214,13 +256,16 @@ a.<span class="hl-fn">set</span>(<span class="hl-number">0</span>, <span class="
 <span class="hl-keyword">const</span> x = a.<span class="hl-fn">get</span>(<span class="hl-number">0</span>, <span class="hl-number">0</span>);                            <span class="hl-comment">// unchecked (debug-asserted)</span>
 <span class="hl-keyword">const</span> y = <span class="hl-keyword">try</span> a.<span class="hl-fn">at</span>(<span class="hl-number">0</span>, <span class="hl-number">0</span>);                         <span class="hl-comment">// checked</span>
 <span class="hl-keyword">try</span> c.<span class="hl-fn">copyFrom</span>(a.<span class="hl-fn">transpose</span>().<span class="hl-fn">sub</span>(<span class="hl-number">0</span>, <span class="hl-number">0</span>, <span class="hl-number">3</span>, <span class="hl-number">3</span>));    <span class="hl-comment">// copy any matrix value</span></code></pre>
-<p><code>transpose&#40;&#41;</code> returns the same storage in the opposite layout, so it is zero-copy. <code>asConst&#40;&#41;</code> drops mutability. <code>fill&#40;v&#41;</code> sets every element.</p>
+<p><code>transpose&#40;&#41;</code> returns the same storage in the opposite layout, so it is zero-copy. <code>asConst&#40;&#41;</code> drops mutability. <code>fill&#40;v&#41;</code> sets every element. Inputs to the sugar accept mutable or const matrices directly, so <code>asConst&#40;&#41;</code> is only needed when you explicitly want a read-only value.</p>
 <h2 id="views">Views</h2>
 <p>Views are zero-copy values that every operation accepts. Each one has <code>get&#40;i, j&#41;</code>:</p>
 <table><tr><th align="right">Call</th><th align="right">View</th></tr><tr><td align="right"><code>a.conj&#40;&#41;</code>, <code>a.adjoint&#40;&#41;</code></td><td align="right"><code>Conj&#40;T, layout&#41;</code> &#40;elementwise conjugate; adjoint &#61; conjugate transpose&#41;</td></tr><tr><td align="right"><code>a.lower&#40;&#41;</code>, <code>a.upper&#40;&#41;</code>, <code>a.unitLower&#40;&#41;</code>, <code>a.unitUpper&#40;&#41;</code></td><td align="right"><code>Triangular&#40;T, layout&#41;</code></td></tr><tr><td align="right"><code>a.symmetric&#40;.upper&#41;</code>, <code>a.hermitian&#40;.lower&#41;</code></td><td align="right"><code>Symmetric&#40;T, layout&#41;</code> &#40;one stored triangle&#41;</td></tr></table>
 <p>Views compose: <code>transpose&#40;&#41;</code>, <code>conj&#40;&#41;</code> and <code>adjoint&#40;&#41;</code> of a view return a view, so expressions such as <code>a.lower&#40;&#41;.adjoint&#40;&#41;</code> and <code>a.hermitian&#40;.upper&#41;.conj&#40;&#41;</code> map onto kernel flags without copying.</p>
 <h2 id="vectors">Vectors</h2>
-<p><code>jabr.Vector&#40;T&#41;</code> / <code>jabr.ConstVector&#40;T&#41;</code> have <code>data</code>, <code>len</code> and <code>inc</code>, a signed stride with BLAS semantics: a negative <code>inc</code> walks backwards from the end. Create them with <code>init&#40;slice&#41;</code>, <code>initStrided&#40;slice, len, inc&#41;</code>, <code>alloc</code>/<code>zeros&#40;gpa, len&#41;</code>, <code>matrix.row&#40;i&#41;</code> or <code>matrix.col&#40;j&#41;</code>. They support <code>get</code>, <code>set</code>, <code>fill</code>, <code>reverse&#40;&#41;</code> &#40;zero-copy&#41; and <code>asConst&#40;&#41;</code>. A zero <code>inc</code> is rejected with <code>error.InvalidArgument</code>.</p>
+<p><code>jabr.Vector&#40;T&#41;</code> / <code>jabr.ConstVector&#40;T&#41;</code> have <code>data</code>, <code>len</code> and <code>inc</code>, a signed stride with BLAS semantics: a negative <code>inc</code> walks backwards from the end. Create them with <code>jabr.vector&#40;&amp;buf&#41;</code> &#40;inferred type/mutability&#41;, <code>init&#40;slice&#41;</code>, <code>initStrided&#40;slice, len, inc&#41;</code>, <code>alloc</code>/<code>zeros&#40;gpa, len&#41;</code>, <code>matrix.row&#40;i&#41;</code> or <code>matrix.col&#40;j&#41;</code>. They support <code>get</code>, <code>set</code>, <code>fill</code>, <code>reverse&#40;&#41;</code> &#40;zero-copy&#41; and <code>asConst&#40;&#41;</code>. A zero <code>inc</code> is rejected with <code>error.InvalidArgument</code>.</p>
+<pre><code class="language-zig"><span class="hl-keyword">var</span> x = [_]<span class="hl-type">f64</span>{ <span class="hl-number">1</span>, <span class="hl-number">2</span>, <span class="hl-number">3</span> };
+<span class="hl-keyword">const</span> v = jabr.<span class="hl-fn">vector</span>(&amp;x);
+<span class="hl-keyword">const</span> ro = jabr.<span class="hl-fn">vector</span>(<span class="hl-builtin">@as</span>([]<span class="hl-keyword">const</span> <span class="hl-type">f64</span>, &amp;x));</code></pre>
 <h2 id="packed-matrices">Packed matrices</h2>
 <p><code>jabr.PackedSymmetric&#40;T, layout&#41;</code>, <code>jabr.PackedHermitian&#40;T, layout&#41;</code> and <code>jabr.PackedTriangular&#40;T, layout&#41;</code>, plus their <code>Const…</code> variants, store one triangle of an <code>n × n</code> matrix in <code>jabr.packedLen&#40;n&#41; &#61; n&#40;n&#43;1&#41;/2</code> elements. <code>.col_major</code> packs column by column &#40;BLAS order&#41; and <code>.row_major</code> row by row.</p>
 <pre><code class="language-zig"><span class="hl-keyword">const</span> P = jabr.<span class="hl-type">PackedHermitian</span>(jabr.<span class="hl-type">ComplexF64</span>, .col_major);
@@ -229,7 +274,7 @@ a.<span class="hl-fn">set</span>(<span class="hl-number">0</span>, <span class="
 <span class="hl-keyword">try</span> h.<span class="hl-fn">packFrom</span>(a.<span class="hl-fn">hermitian</span>(.upper));       <span class="hl-comment">// from any matrix value with get()</span>
 <span class="hl-keyword">const</span> t = <span class="hl-keyword">try</span> jabr.<span class="hl-type">PackedTriangular</span>(<span class="hl-type">f64</span>, .row_major).<span class="hl-fn">initDiag</span>(&amp;buf, n, .lower, .unit);
 <span class="hl-keyword">const</span> v = h.<span class="hl-fn">get</span>(<span class="hl-number">2</span>, <span class="hl-number">0</span>);                     <span class="hl-comment">// mirrored/conjugated as appropriate</span></code></pre>
-<p><code>transpose&#40;&#41;</code> is zero-copy &#40;it flips layout and triangle&#41;, <code>conj&#40;&#41;</code> and <code>adjoint&#40;&#41;</code> mark the value conjugated, and <code>set</code> writes the stored triangle.</p>
+<p><code>transpose&#40;&#41;</code> is zero-copy &#40;it flips layout and triangle&#41;, <code>conj&#40;&#41;</code> and <code>adjoint&#40;&#41;</code> mark the value conjugated, and <code>set</code> writes the stored triangle. Packed symmetric/Hermitian matrices are also accepted directly by the dense factorizations &#40;<code>ws.cholesky&#40;allocator, p, .&#123;&#125;&#41;</code>, <code>ws.ldlt&#40;allocator, p, .&#123;&#125;&#41;</code>&#41;.</p>
 </div>
 
 </article>

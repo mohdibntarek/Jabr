@@ -218,6 +218,51 @@ S = <span class="hl-fn">similar</span>(A, <span class="hl-type">ComplexF64</span
 <li><p><code>storage&#40;A&#41;</code> returns the stored elements as a view of the <code>Memory</code>, and <code>layout&#40;A&#41;</code> returns <code>RowMajor&#40;&#41;</code> or <code>ColMajor&#40;&#41;</code>.</p>
 </li>
 </ul>
+<h3 id="leading-dimensions-and-padded-storage-40ld41">Leading dimensions and padded storage &#40;<code>ld</code>&#41;</h3>
+<p>The logical size of a matrix is <code>rows × cols</code>, but its <strong>leading dimension</strong> <code>ld</code> is the physical stride between consecutive rows &#40;for <code>RowMajor</code>&#41; or consecutive columns &#40;for <code>ColMajor</code>&#41;. It matters when the rows or columns do not sit next to each other in memory — for example when a buffer is padded so each row starts on an aligned boundary, or when a matrix is a slice of a larger buffer.</p>
+<p>With 1-based matrix indices <code>&#40;i, j&#41;</code>, element <code>&#40;i, j&#41;</code> lives at</p>
+<ul>
+<li><p><code>RowMajor</code>: <code>mem&#91;offset &#43; &#40;i-1&#41;*ld &#43; j&#93;</code>, with <code>ld ≥ cols</code>;</p>
+</li>
+<li><p><code>ColMajor</code>: <code>mem&#91;offset &#43; &#40;j-1&#41;*ld &#43; i&#93;</code>, with <code>ld ≥ rows</code>.</p>
+</li>
+</ul>
+<p>When <code>ld &#61;&#61; cols</code> &#40;row-major&#41; or <code>ld &#61;&#61; rows</code> &#40;column-major&#41;, the matrix is tightly packed &#40;no padding&#41;. When <code>ld</code> is larger, the extra slots between rows/columns are <strong>padding</strong>: they lie inside the buffer but outside the logical matrix. Kernels step by <code>ld</code> to reach the next row/column and never read or write the padding slots as matrix entries.</p>
+<p>The number of elements the buffer must provide from the start of the matrix is:</p>
+<pre><code class="language-text">RowMajor:  (rows - 1) * ld + cols
+ColMajor:  (cols - 1) * ld + rows</code></pre>
+<p>&#40;For an empty matrix with <code>rows &#61;&#61; 0</code> or <code>cols &#61;&#61; 0</code>, the required span is <code>0</code>.&#41; <code>ld</code> must satisfy <code>ld &gt;&#61; cols</code> for row-major or <code>ld &gt;&#61; rows</code> for column-major; otherwise construction throws <code>DimensionMismatch</code>. A buffer that is shorter than the span above also throws <code>DimensionMismatch</code>.</p>
+<pre><code class="language-julia"><span class="hl-comment"># Row-major 2x3 matrix with row stride ld=4: one padding slot per row.</span>
+<span class="hl-comment"># Logical rows are [1 2 3] and [4 5 6]; the 0s are padding slots.</span>
+buf = [<span class="hl-number">1.0</span>, <span class="hl-number">2.0</span>, <span class="hl-number">3.0</span>, <span class="hl-number">0.0</span>,    <span class="hl-comment"># row 1: entries 1..3, padding at slot 4</span>
+       <span class="hl-number">4.0</span>, <span class="hl-number">5.0</span>, <span class="hl-number">6.0</span>]         <span class="hl-comment"># row 2: entries 5..7 (no trailing padding needed)</span>
+P = <span class="hl-type">RowMajorMatrix</span>(buf, <span class="hl-number">2</span>, <span class="hl-number">3</span>; ld=<span class="hl-number">4</span>)
+<span class="hl-macro">@assert</span> P.ld == <span class="hl-number">4</span>
+<span class="hl-macro">@assert</span> <span class="hl-fn">strides</span>(P) == (<span class="hl-number">4</span>, <span class="hl-number">1</span>)      <span class="hl-comment"># row stride 4, column stride 1</span>
+<span class="hl-macro">@assert</span> P[<span class="hl-number">2</span>, <span class="hl-number">1</span>] == <span class="hl-number">4.0</span>
+<span class="hl-macro">@assert</span> <span class="hl-fn">length</span>(<span class="hl-fn">storage</span>(P)) == <span class="hl-number">7</span>   <span class="hl-comment"># (2-1)*4 + 3</span>
+
+<span class="hl-comment"># Column-major 2x3 matrix with column stride ld=3: one padding slot per column.</span>
+<span class="hl-comment"># Columns are [1, 4], [2, 5], [3, 6]; the 0s are padding.</span>
+cbuf = [<span class="hl-number">1.0</span>, <span class="hl-number">4.0</span>, <span class="hl-number">0.0</span>,             <span class="hl-comment"># column 1, padding at slot 3</span>
+        <span class="hl-number">2.0</span>, <span class="hl-number">5.0</span>, <span class="hl-number">0.0</span>,             <span class="hl-comment"># column 2, padding at slot 6</span>
+        <span class="hl-number">3.0</span>, <span class="hl-number">6.0</span>]                  <span class="hl-comment"># column 3</span>
+C = <span class="hl-type">ColMajorMatrix</span>(cbuf, <span class="hl-number">2</span>, <span class="hl-number">3</span>; ld=<span class="hl-number">3</span>)
+<span class="hl-macro">@assert</span> C.ld == <span class="hl-number">3</span>
+<span class="hl-macro">@assert</span> <span class="hl-fn">strides</span>(C) == (<span class="hl-number">1</span>, <span class="hl-number">3</span>)      <span class="hl-comment"># row stride 1, column stride 3</span>
+<span class="hl-macro">@assert</span> C[<span class="hl-number">2</span>, <span class="hl-number">3</span>] == <span class="hl-number">6.0</span></code></pre>
+<p>The <code>ld</code> keyword is available on both families &#40;<code>RowMajorMatrix</code> / <code>ColMajorMatrix</code> and their <code>Zig</code> counterparts&#41;. For flat row-major buffers, <code>rowmajor&#40;data, rows, cols; ld&#61;ld&#41;</code> is a shorthand for <code>RowMajorMatrix&#40;data, rows, cols; ld&#61;ld&#41;</code>; use <code>ColMajorMatrix&#40;data, rows, cols; ld&#61;ld&#41;</code> for padded column-major buffers. Related zero-copy operations keep or adjust <code>ld</code> consistently:</p>
+<ul>
+<li><p><code>view&#40;A, i:j, k:l&#41;</code> keeps the parent&#39;s <code>ld</code> and adjusts <code>offset</code>; it does not re-pack the submatrix.</p>
+</li>
+<li><p><code>transpose&#40;A&#41;</code> swaps the layout and keeps the same <code>ld</code>, so a row-major <code>ld</code> becomes a column-major <code>ld</code> &#40;and vice versa&#41;.</p>
+</li>
+<li><p><code>storage&#40;A&#41;</code> returns the flat <code>Memory</code> span including padding slots between rows/columns; <code>length&#40;storage&#40;A&#41;&#41;</code> is the span formula above.</p>
+</li>
+<li><p><code>unbox&#40;A&#41;</code> only succeeds when <code>ld</code> matches the tight layout &#40;no padding&#41;; a padded matrix throws an <code>ArgumentError</code> because it cannot be reshaped without a copy.</p>
+</li>
+</ul>
+<p>Ordinary Julia <code>Matrix</code> values are always tightly packed column-major &#40;<code>stride&#40;A, 1&#41; &#61;&#61; 1</code>, <code>stride&#40;A, 2&#41; &#61;&#61; size&#40;A, 1&#41;</code>&#41;; wrap them with <code>ColMajorMatrix</code> &#40;zero-copy&#41; or <code>RowMajorMatrix</code> &#40;copies&#41; when you need a specific layout. To wrap already-padded storage without copying, construct a layout matrix with the explicit <code>ld</code> as shown above.</p>
 <h3 id="zero-copy-operations">Zero-copy operations</h3>
 <table><tr><th align="right">Operation</th><th align="right">Result</th></tr><tr><td align="right"><code>transpose&#40;A&#41;</code>, real <code>adjoint&#40;A&#41;</code></td><td align="right">same buffer, opposite layout</td></tr><tr><td align="right"><code>view&#40;A, i:j, k:l&#41;</code></td><td align="right">sub-matrix of the same family, same <code>ld</code></td></tr><tr><td align="right"><code>Zig.ColMajorMatrix&#40;J&#41;</code> for a <code>Julia.ColMajorMatrix</code> <code>J</code> &#40;and the reverse&#41;</td><td align="right">same buffer, other backend</td></tr><tr><td align="right"><code>unbox&#40;A&#41;</code></td><td align="right"><code>Matrix</code> or <code>transpose&#40;Matrix&#41;</code> over the same memory</td></tr><tr><td align="right"><code>conjview&#40;A&#41;</code></td><td align="right">lazy elementwise conjugate &#40;<code>ConjView</code>&#41;</td></tr></table>
 <p>Switching backends costs nothing:</p>
