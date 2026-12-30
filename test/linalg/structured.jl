@@ -266,12 +266,14 @@ _misc() && @testset "packed types" begin
         )
             x = randn(ComplexF64, 4)
             y = randn(ComplexF64, 4)
+            z = fam === Jabr.Zig
+            fam === Jabr.Zig && @test_throws ArgumentError rankupdate!(P, x, 0.5)
             R = Matrix(P)
             herm = P isa Jabr.AbstractPackedHermitian
-            rankupdate!(P, x, 0.5)
+            rankupdate!(P, like(z, x), 0.5)
             @test Matrix(P) ≈ R + 0.5 * x * (herm ? x' : transpose(x))
             R = Matrix(P)
-            rankupdate!(P, x, y, 2 - im)
+            rankupdate!(P, like(z, x), like(z, y), 2 - im)
             @test Matrix(P) ≈
                 R +
                   (2 - im) * x * (herm ? y' : transpose(y)) +
