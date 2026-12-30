@@ -142,9 +142,12 @@ x = colmajor(A) \ [1.0, 4.0]
 
 ## Algorithms and generic scalars
 
-- **Cholesky**: blocked right-looking lower factorization; diagonal blocks use
-  recursive pointer/SIMD panel kernels, trailing blocks use TRMM/TRSM and
-  SYRK/HERK updates (generic scalars use the portable scalar paths).
+- **Cholesky**: recursive/blocked right-looking lower factorization; small
+  trailing blocks use pointer/SIMD leaf kernels, larger blocks recurse through
+  TRMM/TRSM and SYRK/HERK updates (generic scalars use the portable scalar
+  paths).  Higher-level drivers cache workspace geometry and keep tiny
+  triangular/rank-k updates serial when a thread wake-up would cost more than
+  the update itself.
 - **LDLᵀ**: blocked unpivoted with TRMM/GEMM updates; pivoted Bunch–Kaufman
   uses a blocked partial-factorization panel with 1×1/2×2 pivots and a
   triangular-level-3 trailing `gemmt` update, followed by explicit dense
@@ -158,8 +161,10 @@ x = colmajor(A) \ [1.0, 4.0]
   cache-tiled and the factorization runs in place on that copy.
 - **Kernels and portability**: factorization panels use architecture-specific
   SIMD widths (AVX-512 / AVX2 / NEON lane widths) for real and complex axpy,
-  scale, dot-product and reflector work, with portable scalar fallbacks; the
-  large updates use the same Julia BLAS-3 kernels as the rest of the package.
+  scale, dot-product and reflector work, including fused multi-vector pair
+  updates and component-wise norm reductions, with portable scalar fallbacks;
+  the large updates use the same Julia BLAS-3 kernels as the rest of the
+  package.
 
 The Julia implementations work with generic real/complex number types such as
 `Float32`, `BigFloat` or a custom `Number` implementing the usual arithmetic

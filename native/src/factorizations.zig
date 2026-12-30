@@ -44,6 +44,14 @@ inline fn factTiny(comptime R: type, ax: R) bool {
 
 /// sum |x[i]/scale|^2, dividing when 1/scale would overflow.
 fn factScaledSumSq(comptime T: type, x: [*]const T, len: usize, scale: FactorOps(T).RealScalar) FactorOps(T).RealScalar {
+    if (T == f32 or T == f64) {
+        return factScaledSumSqReal(T, x, len, scale);
+    }
+    if (T == jabr.ComplexF32 or T == jabr.ComplexF64) {
+        const R = FactorOps(T).RealScalar;
+        const rp: [*]const R = @ptrCast(x);
+        return factScaledSumSqReal(R, rp, 2 * len, scale);
+    }
     const ops = FactorOps(T);
     const Rops = FactorOps(ops.RealScalar);
     var ss = Rops.zero();
@@ -56,6 +64,112 @@ fn factScaledSumSq(comptime T: type, x: [*]const T, len: usize, scale: FactorOps
         while (i < len) : (i += 1) ss = Rops.add(ss, factAbs2(T, ops.mul(x[i], invs)));
     }
     return ss;
+}
+
+/// Component-wise SIMD max of |real/imag parts| over contiguous real scalars.
+fn factMaxAbsReal(comptime R: type, x: [*]const R, count: usize) R {
+    const VW = comptime factVW(R);
+    const V = @Vector(VW, R);
+    var scale: R = 0;
+    var i: usize = 0;
+    while (i + VW <= count) : (i += VW) {
+        const p: *align(1) const V = @ptrCast(x + i);
+        const m = @reduce(.Max, @abs(p.*));
+        if (m > scale) scale = m;
+    }
+    while (i < count) : (i += 1) {
+        const a = @abs(x[i]);
+        if (a > scale) scale = a;
+    }
+    return scale;
+}
+
+/// sum (x[i] / scale)^2 over contiguous real scalars.
+fn factScaledSumSqReal(comptime R: type, x: [*]const R, count: usize, scale: R) R {
+    const VW = comptime factVW(R);
+    const V = @Vector(VW, R);
+    if (factTiny(R, scale)) {
+        if (scale == 0) return 0;
+        var ss: R = 0;
+        var i: usize = 0;
+        while (i < count) : (i += 1) {
+            const v = x[i] / scale;
+            ss += v * v;
+        }
+        return ss;
+    }
+    const invs: R = @as(R, 1) / scale;
+    const iv: V = @splat(invs);
+    var acc: V = @splat(@as(R, 0));
+    var i: usize = 0;
+    while (i + VW <= count) : (i += VW) {
+        const p: *align(1) const V = @ptrCast(x + i);
+        const v = p.* * iv;
+        acc = @mulAdd(V, v, v, acc);
+    }
+    var ss: R = @reduce(.Add, acc);
+    while (i < count) : (i += 1) {
+        const v = x[i] * invs;
+        ss += v * v;
+    }
+    return ss;
+}
+
+/// sum |x[i]|^2 over contiguous scalars (complex stored as interleaved parts).
+fn factSumAbs2Contig(comptime T: type, x: [*]const T, len: usize) FactorOps(T).RealScalar {
+    const R = FactorOps(T).RealScalar;
+    if (T == f32 or T == f64) {
+        const VW = comptime factVW(R);
+        const V = @Vector(VW, R);
+        const z: V = @splat(@as(R, 0));
+        var acc = z;
+        var i: usize = 0;
+        while (i + VW <= len) : (i += VW) {
+            const p: *align(1) const V = @ptrCast(x + i);
+            acc = @mulAdd(V, p.*, p.*, acc);
+        }
+        var ss: R = @reduce(.Add, acc);
+        while (i < len) : (i += 1) ss += x[i] * x[i];
+        return ss;
+    }
+    if (T == jabr.ComplexF32 or T == jabr.ComplexF64) {
+        const rp: [*]const R = @ptrCast(x);
+        const count = 2 * len;
+        const VW = comptime factVW(R);
+        const V = @Vector(VW, R);
+        const z: V = @splat(@as(R, 0));
+        var acc = z;
+        var i: usize = 0;
+        while (i + VW <= count) : (i += VW) {
+            const p: *align(1) const V = @ptrCast(rp + i);
+            acc = @mulAdd(V, p.*, p.*, acc);
+        }
+        var ss: R = @reduce(.Add, acc);
+        while (i < count) : (i += 1) ss += rp[i] * rp[i];
+        return ss;
+    }
+    const Rops = FactorOps(R);
+    var ss = Rops.zero();
+    var i: usize = 0;
+    while (i < len) : (i += 1) ss = Rops.add(ss, factAbs2(T, x[i]));
+    return ss;
+}
+
+fn factMaxAbsContig(comptime T: type, x: [*]const T, len: usize) FactorOps(T).RealScalar {
+    const R = FactorOps(T).RealScalar;
+    if (T == f32 or T == f64) return factMaxAbsReal(T, x, len);
+    if (T == jabr.ComplexF32 or T == jabr.ComplexF64) {
+        const rp: [*]const R = @ptrCast(x);
+        return factMaxAbsReal(R, rp, 2 * len);
+    }
+    const Rops = FactorOps(R);
+    var scale = Rops.zero();
+    var i: usize = 0;
+    while (i < len) : (i += 1) {
+        const av = factAbsMax(T, x[i]);
+        if (Rops.gtReal(av, scale)) scale = av;
+    }
+    return scale;
 }
 
 /// x[0..len] /= d, multiplying by 1/d unless that reciprocal would overflow
@@ -369,11 +483,9 @@ inline fn factAxpy2(
             y1[i] = @mulAdd(T, a1, x[i], y1[i]);
         }
     } else if (T == jabr.ComplexF64) {
-        factCAxpy64(y0, x, a0, n);
-        factCAxpy64(y1, x, a1, n);
+        factCAxpyPair(jabr.ComplexF64, f64, y0, y1, x, a0, a1, n);
     } else if (T == jabr.ComplexF32) {
-        factCAxpy32(y0, x, a0, n);
-        factCAxpy32(y1, x, a1, n);
+        factCAxpyPair(jabr.ComplexF32, f32, y0, y1, x, a0, a1, n);
     } else {
         const ops = FactorOps(T);
         var i: usize = 0;
@@ -418,12 +530,10 @@ inline fn factAxpy3(
             y2[i] = @mulAdd(T, a2, x[i], y2[i]);
         }
     } else if (T == jabr.ComplexF64) {
-        factCAxpy64(y0, x, a0, n);
-        factCAxpy64(y1, x, a1, n);
+        factCAxpyPair(jabr.ComplexF64, f64, y0, y1, x, a0, a1, n);
         factCAxpy64(y2, x, a2, n);
     } else if (T == jabr.ComplexF32) {
-        factCAxpy32(y0, x, a0, n);
-        factCAxpy32(y1, x, a1, n);
+        factCAxpyPair(jabr.ComplexF32, f32, y0, y1, x, a0, a1, n);
         factCAxpy32(y2, x, a2, n);
     } else {
         const ops = FactorOps(T);
@@ -476,15 +586,11 @@ inline fn factAxpy4(
             y3[i] = @mulAdd(T, a3, x[i], y3[i]);
         }
     } else if (T == jabr.ComplexF64) {
-        factCAxpy64(y0, x, a0, n);
-        factCAxpy64(y1, x, a1, n);
-        factCAxpy64(y2, x, a2, n);
-        factCAxpy64(y3, x, a3, n);
+        factCAxpyPair(jabr.ComplexF64, f64, y0, y1, x, a0, a1, n);
+        factCAxpyPair(jabr.ComplexF64, f64, y2, y3, x, a2, a3, n);
     } else if (T == jabr.ComplexF32) {
-        factCAxpy32(y0, x, a0, n);
-        factCAxpy32(y1, x, a1, n);
-        factCAxpy32(y2, x, a2, n);
-        factCAxpy32(y3, x, a3, n);
+        factCAxpyPair(jabr.ComplexF32, f32, y0, y1, x, a0, a1, n);
+        factCAxpyPair(jabr.ComplexF32, f32, y2, y3, x, a2, a3, n);
     } else {
         const ops = FactorOps(T);
         var i: usize = 0;
@@ -974,6 +1080,104 @@ inline fn factCDotConj32(x: [*]const jabr.ComplexF32, y: [*]const jabr.ComplexF3
     return .{ .re = sr, .im = si };
 }
 
+/// Two conjugated dots sharing each loaded vector of `x`.
+inline fn factCDotConjPair(
+    comptime C: type,
+    comptime R: type,
+    x: [*]const C,
+    y0: [*]const C,
+    y1: [*]const C,
+    len: usize,
+) [2]C {
+    const VW = comptime factVW(R);
+    const N = VW / 2;
+    const V = @Vector(VW, R);
+    const xp: [*]const R = @ptrCast(x);
+    const y0p: [*]const R = @ptrCast(y0);
+    const y1p: [*]const R = @ptrCast(y1);
+    const sign = altSigns(R, VW);
+    const mask = comptime pairSwapMask(VW);
+    const z: V = @splat(@as(R, 0));
+    var r0 = z;
+    var im0 = z;
+    var r1 = z;
+    var im1 = z;
+    var i: usize = 0;
+    while (i + N <= len) : (i += N) {
+        const off = 2 * i;
+        const xv: V = @as(*align(1) const V, @ptrCast(xp + off)).*;
+        const xs = xv * sign;
+        const yv0: V = @as(*align(1) const V, @ptrCast(y0p + off)).*;
+        const sw0: V = @shuffle(R, yv0, yv0, mask);
+        r0 = @mulAdd(V, xv, yv0, r0);
+        im0 = @mulAdd(V, xs, sw0, im0);
+        const yv1: V = @as(*align(1) const V, @ptrCast(y1p + off)).*;
+        const sw1: V = @shuffle(R, yv1, yv1, mask);
+        r1 = @mulAdd(V, xv, yv1, r1);
+        im1 = @mulAdd(V, xs, sw1, im1);
+    }
+    var sr0: R = @reduce(.Add, r0);
+    var si0: R = @reduce(.Add, im0);
+    var sr1: R = @reduce(.Add, r1);
+    var si1: R = @reduce(.Add, im1);
+    while (i < len) : (i += 1) {
+        const xr = xp[2 * i];
+        const xi = xp[2 * i + 1];
+        const a0r = y0p[2 * i];
+        const a0i = y0p[2 * i + 1];
+        sr0 += xr * a0r + xi * a0i;
+        si0 += xr * a0i - xi * a0r;
+        const a1r = y1p[2 * i];
+        const a1i = y1p[2 * i + 1];
+        sr1 += xr * a1r + xi * a1i;
+        si1 += xr * a1i - xi * a1r;
+    }
+    return .{ .{ .re = sr0, .im = si0 }, .{ .re = sr1, .im = si1 } };
+}
+
+/// Two complex axpy columns sharing each loaded vector of `x`.
+inline fn factCAxpyPair(
+    comptime C: type,
+    comptime R: type,
+    y0: [*]C,
+    y1: [*]C,
+    x: [*]const C,
+    a0: C,
+    a1: C,
+    n: usize,
+) void {
+    const VW = comptime factVW(R);
+    const N = VW / 2;
+    const V = @Vector(VW, R);
+    const xp: [*]const R = @ptrCast(x);
+    const y0p: [*]R = @ptrCast(y0);
+    const y1p: [*]R = @ptrCast(y1);
+    const sign = altSigns(R, VW);
+    const mask = comptime pairSwapMask(VW);
+    const a0r: V = @splat(a0.re);
+    const a0c: V = @as(V, @splat(-a0.im)) * sign;
+    const a1r: V = @splat(a1.re);
+    const a1c: V = @as(V, @splat(-a1.im)) * sign;
+    var i: usize = 0;
+    while (i + N <= n) : (i += N) {
+        const off = 2 * i;
+        const xv: V = @as(*align(1) const V, @ptrCast(xp + off)).*;
+        const sw: V = @shuffle(R, xv, xv, mask);
+        const p0: *align(1) V = @ptrCast(y0p + off);
+        p0.* = p0.* + @mulAdd(V, a0r, xv, sw * a0c);
+        const p1: *align(1) V = @ptrCast(y1p + off);
+        p1.* = p1.* + @mulAdd(V, a1r, xv, sw * a1c);
+    }
+    while (i < n) : (i += 1) {
+        const xr = xp[2 * i];
+        const xi = xp[2 * i + 1];
+        y0p[2 * i] += a0.re * xr - a0.im * xi;
+        y0p[2 * i + 1] += a0.re * xi + a0.im * xr;
+        y1p[2 * i] += a1.re * xr - a1.im * xi;
+        y1p[2 * i + 1] += a1.re * xi + a1.im * xr;
+    }
+}
+
 fn factDotConj(comptime T: type, x: [*]const T, y: [*]const T, len: usize) T {
     const ops = FactorOps(T);
     if (T == f32 or T == f64) {
@@ -1021,12 +1225,7 @@ fn factDotConj(comptime T: type, x: [*]const T, y: [*]const T, len: usize) T {
 fn householderColFast(comptime T: type, x: [*]T, len: usize) struct { sigma: T, tau: T } {
     const ops = FactorOps(T);
     const Rops = FactorOps(ops.RealScalar);
-    var scale = Rops.zero();
-    var i: usize = 0;
-    while (i < len) : (i += 1) {
-        const av = factAbsMax(T, x[i]);
-        if (Rops.gtReal(av, scale)) scale = av;
-    }
+    const scale = factMaxAbsContig(T, x, len);
     if (Rops.isZero(scale)) {
         // No reflection (tau = 0); keep the diagonal as LAPACK xLARFG does
         // (beta = alpha), so a NaN (which never raises `scale`) survives
@@ -1045,8 +1244,7 @@ fn householderColFast(comptime T: type, x: [*]T, len: usize) struct { sigma: T, 
     x[0] = ops.one();
     if (len > 1) factScaleByInv(T, x + 1, beta, len - 1);
     var vv = Rops.one();
-    i = 1;
-    while (i < len) : (i += 1) vv = Rops.add(vv, factAbs2(T, x[i]));
+    if (len > 1) vv = Rops.add(vv, factSumAbs2Contig(T, x + 1, len - 1));
     const two = Rops.add(Rops.one(), Rops.one());
     return .{ .sigma = sigma, .tau = ops.fromReal(Rops.div(two, vv)) };
 }
@@ -1096,9 +1294,13 @@ fn factDotConj4(
         return .{ r0, r1, r2, r3 };
     }
     if (T == jabr.ComplexF64) {
-        return .{ factCDotConj64(x, y0, len), factCDotConj64(x, y1, len), factCDotConj64(x, y2, len), factCDotConj64(x, y3, len) };
+        const a = factCDotConjPair(jabr.ComplexF64, f64, x, y0, y1, len);
+        const b = factCDotConjPair(jabr.ComplexF64, f64, x, y2, y3, len);
+        return .{ a[0], a[1], b[0], b[1] };
     } else if (T == jabr.ComplexF32) {
-        return .{ factCDotConj32(x, y0, len), factCDotConj32(x, y1, len), factCDotConj32(x, y2, len), factCDotConj32(x, y3, len) };
+        const a = factCDotConjPair(jabr.ComplexF32, f32, x, y0, y1, len);
+        const b = factCDotConjPair(jabr.ComplexF32, f32, x, y2, y3, len);
+        return .{ a[0], a[1], b[0], b[1] };
     }
     var r0 = ops.zero();
     var r1 = ops.zero();
@@ -1642,14 +1844,24 @@ fn qrBlocked(comptime T: type, ws: *jabr.Blas3(T).Workspace, p: [*]T, ld: usize,
                 const ti = tau[j + i];
                 Tbuf[i + i * ib] = ti;
                 if (i > 0) {
+                    const vi_ptr = Vbuf.ptr + i * pheight;
                     var q: usize = 0;
+                    while (q + 4 <= i) : (q += 4) {
+                        const dd = factDotConj4(
+                            T, vi_ptr,
+                            Vbuf.ptr + q * pheight,
+                            Vbuf.ptr + (q + 1) * pheight,
+                            Vbuf.ptr + (q + 2) * pheight,
+                            Vbuf.ptr + (q + 3) * pheight,
+                            pheight,
+                        );
+                        d_buf[q] = ops.conj(dd[0]);
+                        d_buf[q + 1] = ops.conj(dd[1]);
+                        d_buf[q + 2] = ops.conj(dd[2]);
+                        d_buf[q + 3] = ops.conj(dd[3]);
+                    }
                     while (q < i) : (q += 1) {
-                        var acc = ops.zero();
-                        var r: usize = q;
-                        while (r < pheight) : (r += 1) {
-                            acc = ops.mulAdd(ops.conj(Vbuf[r + q * pheight]), Vbuf[r + i * pheight], acc);
-                        }
-                        d_buf[q] = acc;
+                        d_buf[q] = factDotConj(T, Vbuf.ptr + q * pheight, vi_ptr, pheight);
                     }
                     var r: usize = 0;
                     while (r < i) : (r += 1) {

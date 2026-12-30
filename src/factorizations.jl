@@ -1150,48 +1150,61 @@ function _jl_cholesky_generic!(
     return info
 end
 
+function _jl_chol_rec!(
+    F::AbstractMatrix{T},
+    base::Ptr{T},
+    ld::Int,
+    lo::Int,
+    hi::Int,
+    herm::Bool,
+    check::Bool,
+    threads::Integer,
+    ws,
+    info::Ref{Int},
+) where {T}
+    n = hi - lo + 1
+    n <= 0 && return nothing
+    if n <= _f_chol_leaf_fast(T)
+        ppanel = _fpadd(base, (lo - 1) + (lo - 1) * ld)
+        pinfo = _f_chol_leaf!(ppanel, ld, n, check, herm)
+        if pinfo != 0
+            ginfo = lo - 1 + pinfo
+            info[] == 0 && (info[] = ginfo)
+            if check
+                throw(PosDefException(ginfo))
+            end
+        end
+        return nothing
+    end
+    mid = lo + (n >> 1) - 1
+    _jl_chol_rec!(F, base, ld, lo, mid, herm, check, threads, ws, info)
+    L11 = view(F, lo:mid, lo:mid)
+    A21 = view(F, (mid + 1):hi, lo:mid)
+    trsm!(L11, A21; side=:R, uplo=:L, transa=:C, diag=:N, threads=threads, ws=ws)
+    A22 = view(F, (mid + 1):hi, (mid + 1):hi)
+    R = _real_type(T)
+    if herm
+        herk!(A22, A21, -one(R), one(R); uplo=:L, threads=threads, ws=ws)
+    else
+        syrk!(A22, A21, -one(T), one(T); uplo=:L, threads=threads, ws=ws)
+    end
+    _jl_chol_rec!(F, base, ld, mid + 1, hi, herm, check, threads, ws, info)
+    return nothing
+end
+
 function _jl_cholesky_fast!(
     F::AbstractMatrix{T}, check::Bool, threads::Integer, ws=nothing
 ) where {T}
     n = size(F, 1)
-    info = 0
-    n == 0 && return info
+    info = Ref(0)
+    n == 0 && return 0
     p = pointer(F)
     ld = F isa AbstractLayoutMatrix ? F.ld : stride(F, 2)
-    R = _real_type(T)
     herm = T <: Complex
-    bs = _f_nb_chol(T, n)
-    leaf = min(_f_chol_leaf(T), n)
     GC.@preserve F begin
-        j = 1
-        while j <= n
-            jb = min(bs, n - j + 1)
-            j2 = j + jb - 1
-            ppanel = _fpadd(p, (j - 1) + (j - 1) * ld)
-            pinfo = _f_chol_panel!(ppanel, ld, jb, check, herm, leaf)
-            if pinfo != 0
-                info == 0 && (info = j - 1 + pinfo)
-                if check
-                    throw(PosDefException(j - 1 + pinfo))
-                end
-            end
-            if j2 < n
-                L11 = view(F, j:j2, j:j2)
-                A21 = view(F, (j2 + 1):n, j:j2)
-                trsm!(
-                    L11, A21; side=:R, uplo=:L, transa=:C, diag=:N, threads=threads, ws=ws
-                )
-                A22 = view(F, (j2 + 1):n, (j2 + 1):n)
-                if herm
-                    herk!(A22, A21, -one(R), one(R); uplo=:L, threads=threads, ws=ws)
-                else
-                    syrk!(A22, A21, -one(T), one(T); uplo=:L, threads=threads, ws=ws)
-                end
-            end
-            j = j2 + 1
-        end
+        _jl_chol_rec!(F, p, ld, 1, n, herm, check, threads, ws, info)
     end
-    return info
+    return info[]
 end
 
 function _jl_cholesky!(
@@ -1895,12 +1908,27 @@ function _jl_qr_blocked_fast!(
                     ti = tau[j + i - 1]
                     _fs!(pT, (i - 1) + (i - 1) * ldT, ti)
                     if i > 1
-                        for q in 1:(i - 1)
-                            d[q] = _f_vdot_conj(
+                        vi = _fpadd(pV, (i - 1) * ldV)
+                        q = 1
+                        while q + 3 <= i - 1
+                            r0, r1, r2, r3 = _f_vdot_conj4(
+                                T,
+                                vi,
                                 _fpadd(pV, (q - 1) * ldV),
-                                _fpadd(pV, (i - 1) * ldV),
+                                _fpadd(pV, q * ldV),
+                                _fpadd(pV, (q + 1) * ldV),
+                                _fpadd(pV, (q + 2) * ldV),
                                 pheight,
                             )
+                            d[q] = conj(r0)
+                            d[q + 1] = conj(r1)
+                            d[q + 2] = conj(r2)
+                            d[q + 3] = conj(r3)
+                            q += 4
+                        end
+                        while q <= i - 1
+                            d[q] = _f_vdot_conj(_fpadd(pV, (q - 1) * ldV), vi, pheight)
+                            q += 1
                         end
                         for r in 1:(i - 1)
                             acc = zero(T)
