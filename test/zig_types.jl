@@ -14,6 +14,8 @@ using Jabr: Zig
     @test all(t -> t in Jabr._ZIG_TYPE_TAGS, Jabr._PREF_ZIG_TYPES)
     @test Jabr._normalize_zig_types("all") == collect(Jabr._ZIG_TYPE_TAGS)
     @test Jabr._normalize_zig_types("f32, f64, f32") == ["f32", "f64"]
+    # Canonical order: the same set always names the same build.
+    @test Jabr._normalize_zig_types(["c64", "f64", "f32"]) == ["f32", "f64", "c64"]
     @test_throws ArgumentError Jabr._normalize_zig_types(["not-a-type"])
     @test_throws ArgumentError Jabr._normalize_zig_types(String[])
     # `Zig.configure` validates before writing any preference.
@@ -39,7 +41,26 @@ using Jabr: Zig
         if !isempty(missing)
             @testset "missing compiled input type: $tag" for (T, tag) in missing
                 @test !Zig.isavailable(T)
-                @test !Zig._supported(T)
+                # Results of a type the library lacks fall back to `Matrix`, so
+                # mixed-type operations (e.g. complex right-hand sides) work.
+                Tc = first(S for (S, _) in Zig._TYPES if Zig.isavailable(S))
+                @test similar(Zig.ColMajorMatrix{Tc}(undef, 2, 2), T, (3, 3)) isa Matrix{T}
+                # A requested Zig backend reports the missing type at every
+                # BLAS level instead of silently running the Julia kernels
+                # (types Julia can build without libjabr arithmetic).
+                if T in (Float16, Float32, Float64, ComplexF16, ComplexF32, ComplexF64)
+                    x = ones(T, 3)
+                    A = ones(T, 3, 3)
+                    Jabr.BLAS.with_backend(:zig) do
+                        @test_throws ArgumentError Jabr.BLAS.dot(x, x)
+                        @test_throws ArgumentError Jabr.BLAS.gemv!(
+                            'N', one(T), A, x, zero(T), zeros(T, 3)
+                        )
+                        @test_throws ArgumentError Jabr.BLAS.gemm!(
+                            'N', 'N', one(T), A, A, zero(T), zeros(T, 3, 3)
+                        )
+                    end
+                end
                 for make in (
                     () -> Zig.ColMajorMatrix{T}(undef, 2, 2),
                     () -> Zig.RowMajorMatrix(Matrix{T}(undef, 2, 2)),
@@ -75,6 +96,157 @@ using Jabr: Zig
         @test isempty(types)
         @test !Zig.isavailable(Float64)
     end
+end
+
+@testset "compile_zig type record" begin
+    # `zig build lib` writes the `-Dtypes` spec beside the library; a build is
+    # reused only for exactly the requested set (in any order).
+    mktempdir() do d
+        lib = Zig._lib_in(d)
+        mkpath(dirname(lib))
+        @test !Zig._lib_is_fresh(d, ["f64"])
+        write(lib, "")
+        @test !Zig._lib_is_fresh(d, ["f64"])            # no records
+        write(Zig._types_record(d), "f64,f32")
+        @test !Zig._lib_is_fresh(d, ["f32", "f64"])     # no source checksum
+        crc, manifest = Zig._sources_stamp()
+        write(Zig._sources_record(d), join([crc; manifest], "\n"))
+        @test Zig._lib_is_fresh(d, ["f32", "f64"])
+        @test !Zig._lib_is_fresh(d, ["f64"])
+        # Same contents, different mtimes (a fresh checkout): still fresh.
+        write(Zig._sources_record(d), join([crc; "0 0 build.zig"], "\n"))
+        @test Zig._lib_is_fresh(d, ["f32", "f64"])
+        # Other sources: stale.
+        write(Zig._sources_record(d), join(["0"; "0 0 build.zig"], "\n"))
+        @test !Zig._lib_is_fresh(d, ["f32", "f64"])
+        write(Zig._sources_record(d), join([crc; manifest], "\n"))
+        write(Zig._types_record(d), "all")
+        @test Zig._lib_is_fresh(d, collect(Jabr._ZIG_TYPE_TAGS))
+        write(Zig._types_record(d), "f64,bogus")
+        @test !Zig._lib_is_fresh(d, ["f64"])
+    end
+    @test Zig._auto_prefix(["f32", "f64"]) != Zig._auto_prefix(["f64"])
+end
+
+# Runs `code` in a fresh Julia on this test environment with extra Jabr
+# preferences (from an environment ahead of it in the load path) and `env`.
+function run_jabr(
+    code::String; prefs::String="", env::Dict{String,String}=Dict{String,String}()
+)
+    mktempdir() do d
+        write(
+            joinpath(d, "Project.toml"), "[extras]\nJabr = \"$(Base.PkgId(Jabr).uuid)\"\n"
+        )
+        write(joinpath(d, "LocalPreferences.toml"), "[Jabr]\n" * prefs)
+        cmd = `$(Base.julia_cmd()) --startup-file=no --project=$(Base.active_project()) -e $code`
+        e = copy(ENV)
+        delete!(e, "JABR_LIB")
+        e["JULIA_LOAD_PATH"] = d * (Sys.iswindows() ? ";" : ":") * "@:@stdlib"
+        merge!(e, env)
+        out, err = IOBuffer(), IOBuffer()
+        ok = success(pipeline(setenv(cmd, e); stdout=out, stderr=err))
+        return ok, String(take!(out)), String(take!(err))
+    end
+end
+
+@testset "without libjabr" begin
+    ok, out, err = run_jabr(
+        """
+using Jabr, Test
+Z = Jabr.Zig
+@test !Z.isavailable() && !Z.isavailable(Float64)
+@test Z._load_failure[] !== nothing      # remembered, not retried per call
+@test isempty(Z.compiled_types())
+# Wrapping needs no kernels; results stay in the Zig family.
+A = Jabr.ZigColMajorMatrix(rand(2, 2))
+@test similar(A, ComplexF64, (2, 2)) isa Z.ColMajorMatrix{ComplexF64}
+e = try Z.Workspace{Float64}(); nothing catch e; e end
+@test e isa ErrorException && occursin("cannot load", sprint(showerror, e))
+# Zig operands never fall back to Julia silently, at any BLAS level.
+@test_throws ErrorException A * rand(2)
+@test_throws ErrorException A * A
+@test_throws ErrorException Jabr.BLAS.gemv!('N', 1.0, A, rand(2), 0.0, zeros(2))
+@test_throws ErrorException Jabr.BLAS.gemm!('N', 'N', 1.0, A, rand(2, 2), 0.0, zeros(2, 2))
+@test_throws ErrorException Z.PackedSymmetric([2.0 1.0; 1.0 2.0]) * rand(2)
+# Plain arrays under the Zig backend use the Julia kernels instead.
+x = [1.0, 2.0]
+@test Jabr.BLAS.with_backend(() -> Jabr.BLAS.dot(x, x), :zig) == 5.0
+print("JABR-OK")
+""";
+        env=Dict("JABR_LIB" => joinpath(tempdir(), "no-such-dir", "libjabr.so")),
+    )
+    ok || println(err)
+    @test ok && occursin("JABR-OK", out)
+end
+
+@testset "build root" begin
+    withenv("JABR_ZIG_BUILD_DIR" => "/some/root") do
+        @test Zig._find_prefs_root() == abspath("/some/root")
+    end
+    withenv("JABR_ZIG_BUILD_DIR" => nothing) do
+        @test isdir(Zig._find_prefs_root())
+    end
+end
+
+if Zig.isavailable(Float64)
+    @testset "same-type results are inferable" begin
+        A = Zig.ColMajorMatrix(rand(3, 3))
+        @test @inferred(similar(A)) isa Zig.ColMajorMatrix{Float64}
+        @test @inferred(copy(A)) isa Zig.ColMajorMatrix{Float64}
+        @test @inferred(A * A) isa Zig.ColMajorMatrix{Float64}
+    end
+end
+
+@testset "compile_zig failure does not stop Jabr loading" begin
+    mktempdir() do root
+        # When a real library is at hand, leave a copy where the failed
+        # rebuild would install: it is out of date and must not be loaded.
+        types = Zig.isavailable() ? Zig.compiled_types() : ["f16"]
+        prefix = joinpath(root, join(types, "-"))
+        if Zig.isavailable()
+            lib = Zig._lib_in(prefix)
+            mkpath(dirname(lib))
+            cp(Zig.libpath(), lib)
+            write(Zig._types_record(prefix), join(types, ","))
+        end
+        ok, out, err = run_jabr(
+            """
+using Jabr, Test
+Z = Jabr.Zig
+@test !Z.isavailable()
+@test Z._build_error[] !== nothing
+B = Jabr.ColMajorMatrix([2.0 0.0; 0.0 3.0])
+@test B * B == [4.0 0.0; 0.0 9.0]           # Julia kernels unaffected
+e = try Z.Workspace{Float16}(); nothing catch e; e end
+@test e isa ErrorException && occursin("compile_zig", sprint(showerror, e))
+print("JABR-OK")
+""";
+            prefs="compile_zig = true\nzig_types = [$(join(repr.(types), ", "))]\n",
+            env=Dict(
+                "JABR_ZIG" => joinpath(tempdir(), "no-such-dir", "zig"),
+                "JABR_ZIG_BUILD_DIR" => root,
+            ),
+        )
+        ok || println(err)
+        @test ok && occursin("JABR-OK", out)
+        @test occursin("automatic compilation of libjabr", err)
+        # Recorded, so later loads with the same sources and `zig` skip it.
+        @test isfile(Zig._failure_record(prefix))
+    end
+end
+
+@testset "invalid preferences do not stop Jabr loading" begin
+    ok, out, err = run_jabr(
+        """
+using Jabr
+B = Jabr.ColMajorMatrix([1.0 2.0; 3.0 4.0])
+print(B * B == [7.0 10.0; 15.0 22.0] ? "JABR-OK" : "JABR-BAD")
+""";
+        prefs="compile_zig = false\nzig_types = [\"f63\"]\n",
+    )
+    ok || println(err)
+    @test ok && occursin("JABR-OK", out)
+    @test occursin("f63", err)
 end
 
 end

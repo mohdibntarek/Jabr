@@ -94,10 +94,23 @@ function _conv(::Type{T}, a) where {T}
     return (a isa Number && (T <: Complex || isreal(a))) ? convert(T, a) : nothing
 end
 
+# The common element type when the Zig kernels can take these arrays, else
+# `nothing` (the caller falls back to Julia). An ABI type missing from the
+# loaded library throws the "not compiled" error instead: the Zig backend was
+# requested, so silently running Julia would hide it.
 function _eltype_of(arrays...)
     T = eltype(first(arrays))
-    _available(T) || return nothing
+    _abi_supported(T) || return nothing
     all(a -> eltype(a) === T, arrays) || return nothing
+    if !_compiled(T)
+        if !_try_load()
+            # Without a library, Zig operands report how to build it (as
+            # their Level-3 calls do); plain arrays fall back to Julia.
+            any(a -> a isa LayoutMatrix, arrays) && _load()
+            return nothing
+        end
+        _compiled(T) || _not_compiled(T)
+    end
     return T
 end
 

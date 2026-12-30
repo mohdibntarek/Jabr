@@ -126,9 +126,12 @@ end
 
 # CI builds libjabr and sets JABR_REQUIRE_ZIG=1 so the Zig-backend tests
 # cannot be skipped silently.
+# CI builds `zig_types = ["all"]`, so every scalar type must be compiled
+# (the Zig factorization/BLAS suites skip types that are missing).
 if get(ENV, "JABR_REQUIRE_ZIG", "") == "1"
     @testset "libjabr is available" begin
         @test Jabr.Zig.isavailable()
+        @test Jabr.Zig.compiled_types() == collect(Jabr._ZIG_TYPE_TAGS)
     end
 end
 

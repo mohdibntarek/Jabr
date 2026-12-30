@@ -84,7 +84,7 @@ zig_types = ["f32", "f64"]
 
 | Preference | Type | Default | Meaning |
 |---|---|---|---|
-| `compile_zig` | `Bool` | `false` | Run `zig build lib -Dtypes=<zig_types>` in `native/` automatically when `libjabr` is missing, stale, or built for a different type list. |
+| `compile_zig` | `Bool` | `false` | Run `zig build lib -Dtypes=<zig_types>` in `native/` automatically when `libjabr` is missing, stale, or built for a different type list. Each type set is built into its own directory, `native/zig-out/prefs/<types>/`. |
 | `zig_types` | array of strings | `["f32", "f64"]` | Scalar types compiled into `libjabr`: `f16`, `f32`, `f64`, `f80`, `f128`, `c16`, `c32`, `c64`, `c80`, `c128`, or `"all"`. |
 
 Preferences are compile-time settings read when `Jabr` is precompiled, so
@@ -93,7 +93,13 @@ write the file before `using Jabr` / `Pkg.precompile()`. Changing them after
 optionally run `Pkg.precompile()`) to apply the new values. When
 `compile_zig = true`, the build uses `zig` from `PATH` (or `ENV["JABR_ZIG"]`).
 `ENV["JABR_LIB"]` takes precedence and points at an explicit existing library
-instead.
+instead. If the automatic build fails (no `zig`, the wrong Zig version, a
+compile error), loading `Jabr` logs the error and continues without the Zig
+backend. In a read-only install (`Pkg.add`), the build goes to a scratch
+directory in your depot instead of `native/zig-out/prefs/`; set
+`ENV["JABR_ZIG_BUILD_DIR"]` to choose the location. A build is reused while
+the native sources and `zig_types` are unchanged; after upgrading Zig or
+changing build flags, delete that type set's directory to force a rebuild.
 
 `Jabr.Zig.configure(; compile_zig=true, types=["f32", "f64"])` writes the same
 preferences to the active project's `LocalPreferences.toml` from Julia; restart
@@ -102,9 +108,10 @@ Julia afterwards for them to take effect.
 `Jabr.Zig.isavailable()` reports whether `libjabr` was found,
 `Jabr.Zig.isavailable(T)` whether it was compiled for element type `T`, and
 `Jabr.Zig.compiled_types()` lists the compiled tags. If the library is not
-built or a requested element type was not compiled, constructing or using Zig
-matrices throws an error explaining how to enable it; the Julia kernels are
-unaffected.
+built, Zig kernel calls throw an error explaining how to build it; if a
+requested element type was not compiled, constructing Zig matrices of it (and
+`Jabr.BLAS` calls under `with_backend(:zig)`) throws an `ArgumentError`. The
+Julia kernels are unaffected.
 
 ## 3. Run the tests
 

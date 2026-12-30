@@ -9,7 +9,8 @@ module TestJabrLayout
 using Test, Jabr
 using Jabr: Julia, Zig
 
-const ZIG = Zig.isavailable()
+# The Zig family tests build Float32/Float64 matrices unconditionally.
+const ZIG = Zig.isavailable(Float32) && Zig.isavailable(Float64)
 const FAMILIES = ZIG ? (Julia, Zig) : (Julia,)
 
 # Reference product without LinearAlgebra (BigFloat accumulation).
@@ -48,19 +49,12 @@ end
     # Uninitialized and similar.
     U = fam.RowMajorMatrix{Float32}(undef, 3, 2)
     @test size(U) == (3, 2) && eltype(U) == Float32 && layout(U) === RowMajor()
-    Ts = if fam === Julia
-        ComplexF64
+    if fam === Zig && !Zig.isavailable(ComplexF64)
+        @test similar(C, ComplexF64, (4, 5)) isa Matrix{ComplexF64}   # not compiled
     else
-        (
-            if Zig.isavailable(ComplexF64)
-                ComplexF64
-            else
-                first(T for T in map(first, Zig._TYPES) if Zig.isavailable(T))
-            end
-        )
+        S = similar(C, ComplexF64, (4, 5))
+        @test S isa fam.ColMajorMatrix{ComplexF64} && size(S) == (4, 5)
     end
-    S = similar(C, Ts, (4, 5))
-    @test S isa fam.ColMajorMatrix{Ts} && size(S) == (4, 5)
     # transpose is the same buffer in the other layout.
     Rt = transpose(R)
     @test Rt isa fam.ColMajorMatrix{Float64} && Rt == permutedims(A)

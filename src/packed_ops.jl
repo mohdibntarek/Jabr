@@ -137,7 +137,9 @@ function _pk_args(P::AbstractPackedMatrix{T,L}, cj::Bool) where {T,L}
     return (storage(P), P.n, up, tr, c, unit)
 end
 
-_pk_zig(P) = _pk_family(P) === :Zig && Zig.isavailable()
+# Zig packed matrices always take the Zig kernels; without a library the
+# call reports how to build it rather than running Julia silently.
+_pk_zig(P) = _pk_family(P) === :Zig && (Zig._load(); true)
 
 # One column (or row) of a matrix as a vector, for the Julia column sweeps.
 struct _Line{T,M<:AbstractMatrix{T}} <: AbstractVector{T}

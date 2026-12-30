@@ -9,3 +9,6 @@ docs/site/
 # The comparison harness pins its benchmark-only dependencies.
 !benchmark/compare/Manifest.toml
 benchmark/compare/faer_bench/target/
+# Local preferences (e.g. `compile_zig = true` for CI or development);
+# examples/LocalPreferences.toml is the tracked template.
+/LocalPreferences.toml

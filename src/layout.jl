@@ -740,6 +740,11 @@ function _family_defs(fam::String)
             else
                 Matrix{S}(undef, rows, cols)
             end
+        # Same element type as the source: the family supports it (the source
+        # exists), so the result type is concrete and inferable.
+        $J._family_alloc(
+            ::LayoutMatrix{S}, ::Type{S}, ::Type{L}, rows::Int, cols::Int
+        ) where {S,L} = LayoutMatrix{S,L}(undef, rows, cols)
 
         LayoutMatrix{T,L}(
             mem::Memory{T}, offset::Integer, rows::Integer, cols::Integer, ld::Integer

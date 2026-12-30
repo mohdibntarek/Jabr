@@ -160,7 +160,7 @@ Z * J                               # Zig GEMM (the first Jabr factor's family)
 | Family | Element types |
 |---|---|
 | `Jabr.Julia` | any `Number`. `Float32`/`Float64` and their complex types use the SIMD-packed path; everything else (`Float16`, `BigFloat`, `Rational`, `Float80`, ...) uses the generic path. |
-| `Jabr.Zig` | the compiled C ABI types: `Float16`, `Float32`, `Float64`, `Float80`, `Float128` and `Complex` of each. Constructing a Zig matrix with any other element type, or one not compiled into the loaded `libjabr` (see the `zig_types` preference), throws `ArgumentError`. |
+| `Jabr.Zig` | the compiled C ABI types: `Float16`, `Float32`, `Float64`, `Float80`, `Float128` and `Complex` of each. Constructing a Zig matrix with any other element type, or one not compiled into the loaded `libjabr` (see the `zig_types` preference), throws `ArgumentError`. Results whose element type the loaded `libjabr` lacks (for example `similar(A, ComplexF64)`, or solving with a complex right-hand side when only `f32`/`f64` are compiled) are plain `Matrix`es. Without a loadable `libjabr`, Zig matrices can still be constructed (wrapping is zero-copy); their kernel calls throw an error explaining how to build it. |
 
 `Float80` and `Float128` (exported) mirror Zig's `f80` (x87 80-bit extended
 precision, stored in 16 bytes) and `f128` (IEEE binary128) bit for bit.
@@ -176,7 +176,9 @@ C = ZigRowMajorMatrix(Float128.(rand(4, 4))) * ZigColMajorMatrix(Float128.(rand(
 
 `Jabr.Zig.isavailable()` reports whether `libjabr` can be loaded,
 `Jabr.Zig.isavailable(T)` whether it was compiled for element type `T`, and
-`Jabr.Zig.compiled_types()` lists the compiled tags. The library is built
+`Jabr.Zig.compiled_types()` lists the compiled tags, and `Jabr.Zig.libpath()`
+the library loaded (on Windows, `bin/jabr.dll` rather than
+`lib/libjabr.dll`). The library is built
 automatically by the `compile_zig` / `zig_types` preferences — see
 [the Julia quick start](index.md#optional-enable-the-zig-kernels) and
 [`examples/LocalPreferences.toml`](../../examples/LocalPreferences.toml) — or

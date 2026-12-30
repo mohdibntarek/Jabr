@@ -44,7 +44,7 @@ through its C ABI. Both families share one storage representation.
 
 | Path | Role |
 |---|---|
-| `Project.toml` | Julia package `Jabr`; `Preferences` runtime dependency, `LinearAlgebra` weak dependency (extension), `LinearAlgebra`/`Random`/`Test` test extras |
+| `Project.toml` | Julia package `Jabr`; `Preferences`, `FileWatching` and `CRC32c` runtime dependencies (the optional Zig build), `LinearAlgebra` weak dependency (extension), `LinearAlgebra`/`Random`/`Test` test extras |
 | `src/Jabr.jl` | Module root; includes the files below in dependency order |
 | `src/blas3_julia.jl` | `Jabr.JuliaBlas3`: low-level full BLAS-3 kernels (GEMM/SYRK/SYR2K/HERK/HER2K/SYMM/HEMM/TRMM/TRSM) and the strided flag-level cores (`_gemm_core!`, `_rankk_core!`, `_symm_core!`, `_tri_core!`), real+complex SIMD and generic scalar paths, threading |
 | `src/blas12_julia.jl` | `Jabr.JuliaBlas12`: BLAS-1/2 kernels on dense, band and packed storage |
@@ -308,8 +308,9 @@ docs/*.md ─► check_docs.jl (links/fences) ─► build_docs.jl ─► docs/s
 
 OpenBLAS is used only as a benchmark reference through Julia's standard
 library `LinearAlgebra`; neither library implementation calls host BLAS/LAPACK.
-`Project.toml` depends only on `Preferences`; `LinearAlgebra` is a weak
-dependency that loads the integration extension.
+`Project.toml` depends only on `Preferences` and the `FileWatching` and
+`CRC32c` standard libraries (all for the optional Zig build); `LinearAlgebra`
+is a weak dependency that loads the integration extension.
 
 ## Current scope and limits
 

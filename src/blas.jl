@@ -133,6 +133,11 @@ _has_zig(x) = x isa Zig.LayoutMatrix
 @inline _any_zig() = false
 @inline _any_zig(a, rest::Vararg{Any,N}) where {N} = _has_zig(a) || _any_zig(rest...)
 @inline _zig_wanted(args::Vararg{Any,N}) where {N} = _any_zig(args...) || BACKEND[] === :zig
+# Try the Zig kernels: always for Zig operands (without a library their call
+# reports how to build it), and for plain arrays under `with_backend(:zig)`
+# when the library is loaded (otherwise they use the Julia kernels).
+@inline _zig_operands(args::Vararg{Any,N}) where {N} =
+    _any_zig(args...) || (BACKEND[] === :zig && Zig._quick_load())
 
 # ---------------------------------------------------------------------------
 # Option parsing (LinearAlgebra.BLAS conventions)
@@ -388,7 +393,7 @@ function _l1(::Val{op}, args::Vararg{Any,N}) where {op,N}
     elseif d == 0
         (_zerostride(args[1]) || _zerostride(args[2])) && _zs_dest()
     end
-    if _zig_wanted(args...) && Zig.isavailable()
+    if _zig_operands(args...)
         r = Zig._blas1(Val(op), args...)
         r === Zig._NOZIG || return r
     end
@@ -438,7 +443,7 @@ function _l2(::Val{kind}, args::Vararg{Any,N}) where {kind,N}
         nothing
     end
     dst !== nothing && _zerostride(dst) && _zs_dest()
-    if _zig_wanted(args...) && Zig.isavailable()
+    if _zig_operands(args...)
         r = Zig._blas2(Val(kind), args...)
         r === Zig._NOZIG || return r
     end
@@ -1016,11 +1021,18 @@ end
 # ---------------------------------------------------------------------------
 
 # Workspace for the selected backend (nothing = sugar default by output family).
+# Like levels 1-2, a requested Zig backend with an ABI type missing from the
+# loaded library throws the "not compiled" error rather than running Julia.
 function _ws3(::Type{T}, args...) where {T}
-    if _zig_wanted(args...) && Zig._available(T)
-        return Jabr._cached_ws(Zig.Workspace, T, 1)
+    _zig_wanted(args...) || return nothing
+    Zig._available(T) && return Jabr._cached_ws(Zig.Workspace, T, 1)
+    Zig._abi_supported(T) || return nothing
+    if !Zig._quick_load()
+        # Zig operands report the missing library; plain arrays use Julia.
+        _any_zig(args...) && Zig._load()
+        return nothing
     end
-    return nothing
+    return Zig._not_compiled(T)
 end
 
 _opchar(t::AbstractChar) = (_chktrans(t); Char(t))
