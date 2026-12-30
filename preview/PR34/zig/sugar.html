@@ -114,6 +114,8 @@ hr { border:0; border-top:1px solid var(--rule); margin:2.5rem 0; }
 .rail .sections a { display:block; padding:.15rem 0 .15rem .8rem; color:var(--ink-2);
   text-decoration:none; font-size:.92rem; overflow-wrap:anywhere; }
 .rail .sections a:hover { color:var(--accent); }
+.rail .burger { display:none; }
+.rail-panel { min-width:0; }
 
 /* Footer */
 .foot { max-width:77.5rem; margin:3rem auto 0; padding:0 2rem 3rem; font-family:var(--sans); }
@@ -140,10 +142,28 @@ hr { border:0; border-top:1px solid var(--rule); margin:2.5rem 0; }
   body { font-size:.96875rem; }
   .page { grid-template-columns:1fr; gap:0; padding-top:1.5rem; }
   .pager, .colophon { margin-left:0; }
-  .rail { position:static; max-height:none; order:-1; margin-bottom:1.5rem;
-    border:1px solid var(--rule); border-radius:.5rem; padding:.7rem 1rem; background:var(--paper-2); }
-  .rail summary { display:block; cursor:pointer; font-weight:600; }
-  .rail[open] summary { margin-bottom:.7rem; }
+  .rail { position:fixed; right:max(1rem, env(safe-area-inset-right));
+    top:max(1rem, env(safe-area-inset-top)); z-index:50; max-height:none;
+    overflow:visible; margin:0; padding:0; border:0; background:transparent; }
+  .rail summary { display:inline-flex; align-items:center; justify-content:center;
+    width:3.1rem; height:3.1rem; padding:0; border:1px solid var(--accent); border-radius:50%;
+    background:var(--accent); color:var(--paper); cursor:pointer; list-style:none;
+    box-shadow:0 .35rem 1rem rgba(0,0,0,.45); -webkit-tap-highlight-color:transparent; }
+  .rail summary::-webkit-details-marker { display:none; }
+  .rail summary:hover, .rail summary:focus-visible { filter:brightness(1.08); outline:2px solid var(--ink);
+    outline-offset:3px; }
+  .rail .rail-label { display:none; }
+  .rail .burger { display:inline-flex; flex-direction:column; justify-content:center; gap:.24rem;
+    width:1.15rem; height:.95rem; flex:none; }
+  .rail .burger span { display:block; width:100%; height:2px; border-radius:2px;
+    background:currentColor; transition:transform .18s ease, opacity .18s ease; }
+  .rail[open] .burger span:nth-child(1) { transform:translateY(.36rem) rotate(45deg); }
+  .rail[open] .burger span:nth-child(2) { opacity:0; }
+  .rail[open] .burger span:nth-child(3) { transform:translateY(-.36rem) rotate(-45deg); }
+  .rail-panel { position:absolute; right:0; top:calc(100% + .65rem);
+    width:min(20rem, calc(100vw - 2rem)); max-height:min(70vh, 34rem); overflow:auto;
+    overscroll-behavior:contain; padding:.9rem 1rem 1rem; border:1px solid var(--rule);
+    border-radius:.5rem; background:var(--paper); box-shadow:0 .75rem 2rem rgba(0,0,0,.45); }
   .rail h2 { display:none; }
   .lede { font-size:.95rem; }
   .lang-row { flex-direction:column; align-items:center; gap:.5rem; }
@@ -170,7 +190,8 @@ hr { border:0; border-top:1px solid var(--rule); margin:2.5rem 0; }
 </div>
 </div></header>
 <div class="page">
-<details class="rail" open><summary>Contents</summary>
+<details class="rail" open><summary aria-label="Contents"><span class="burger" aria-hidden="true"><span></span><span></span><span></span></span><span class="rail-label">Contents</span></summary>
+<div class="rail-panel">
 <h2>Zig contents</h2><ol>
 <li><a href="overview.html"><span class="n">01</span><span>Overview</span></a></li>
 <li><a href="index.html"><span class="n">02</span><span>Quick start</span></a></li>
@@ -188,28 +209,38 @@ hr { border:0; border-top:1px solid var(--rule); margin:2.5rem 0; }
 <li><a href="architecture.html"><span class="n">B</span><span>Architecture</span></a></li>
 <li><a href="kernel-design.html"><span class="n">C</span><span>Kernel design</span></a></li>
 <li><a href="benchmarking.html"><span class="n">D</span><span>Benchmarking</span></a></li>
-</ol></details>
+</ol></div></details>
 <article>
 <div class="kicker">Zig · Chapter 06</div>
 <div class="markdown"><h1 id="explicit-blas-calls">Explicit BLAS calls</h1>
-<p>This page covers the <code>MatrixView</code>-based BLAS-3 sugar in Zig: direct calls to <code>gemm</code>, <code>syrk</code>, <code>trsm</code>, and <code>trmm</code> with default-valued options structs. The higher-level <code>Matrix</code>/view API is described in <a href="matrices.html">Matrices, vectors and views</a> and <a href="operations.html">Operations</a>; the raw flat-buffer kernels are in <a href="low-level.html">Low-level kernels</a>.</p>
-<p>The sugar adds negligible overhead for <code>MatrixView</code> slices. LAPACK is never called; dense factorizations live in the dedicated factorization guide.</p>
-<p><code>jabr.MatrixView&#40;T&#41;</code> and <code>jabr.ConstMatrixView&#40;T&#41;</code> wrap row-major slices with <code>data: &#91;&#93;T</code> &#40;or <code>&#91;&#93;const T</code>&#41;, <code>rows</code>, <code>cols</code>, and <code>ld</code>. Construction checks dimensions and buffer length and returns <code>error.DimensionMismatch</code>:</p>
-<pre><code class="language-zig"><span class="hl-keyword">const</span> V = jabr.<span class="hl-type">MatrixView</span>(<span class="hl-type">f64</span>);
-<span class="hl-keyword">const</span> a_view = <span class="hl-keyword">try</span> V.<span class="hl-fn">init</span>(&amp;a, <span class="hl-number">2</span>, <span class="hl-number">3</span>);            <span class="hl-comment">// ld = cols</span>
-<span class="hl-keyword">const</span> b_view = <span class="hl-keyword">try</span> V.<span class="hl-fn">initWithLd</span>(&amp;b, <span class="hl-number">3</span>, <span class="hl-number">2</span>, <span class="hl-number">4</span>);   <span class="hl-comment">// padded leading dimension</span>
-<span class="hl-keyword">const</span> block = <span class="hl-keyword">try</span> a_view.<span class="hl-fn">sub</span>(<span class="hl-number">1</span>, <span class="hl-number">0</span>, <span class="hl-number">1</span>, <span class="hl-number">3</span>);       <span class="hl-comment">// zero-copy submatrix</span>
-<span class="hl-keyword">const</span> ro = a_view.<span class="hl-fn">asConst</span>();                    <span class="hl-comment">// ConstMatrixView</span>
-<span class="hl-keyword">const</span> x = <span class="hl-keyword">try</span> block.<span class="hl-fn">at</span>(<span class="hl-number">0</span>, <span class="hl-number">1</span>);                   <span class="hl-comment">// checked element access</span></code></pre>
+<p>This page covers the BLAS-3 sugar in Zig: direct calls to <code>gemm</code>, <code>syrk</code>, <code>trsm</code>, and <code>trmm</code> with default-valued options structs. These are available on the workspace &#40;<code>ws.gemm&#40;...&#41;</code>&#41;, in <code>jabr.api</code> &#40;<code>jabr.api.gemm&#40;&amp;ws, ...&#41;</code>&#41;, and in <code>jabr.Blas3&#40;T&#41;</code> &#40;<code>jabr.f64blas.gemm&#40;&amp;ws, ...&#41;</code>&#41;. The higher-level view API is described in <a href="matrices.html">Matrices, vectors and views</a> and <a href="operations.html">Operations</a>; the raw flat-buffer kernels are in <a href="low-level.html">Low-level kernels</a>.</p>
+<p>The sugar adds negligible overhead. LAPACK is never called; dense factorizations live in the dedicated <a href="factorizations.html">factorizations guide</a>.</p>
+<p><code>jabr.rowMajor&#40;data, rows, cols&#41;</code> and <code>jabr.colMajor&#40;data, rows, cols&#41;</code> build zero-copy shared views &#40;with <code>initWithLd</code>-style variants <code>rowMajorWithLd</code> / <code>colMajorWithLd</code> for padded buffers&#41;. <code>jabr.MatrixView&#40;T&#41;</code> and <code>jabr.ConstMatrixView&#40;T&#41;</code> remain as aliases of the row-major matrix types:</p>
+<pre><code class="language-zig"><span class="hl-keyword">var</span> a = [_]<span class="hl-type">f64</span>{ <span class="hl-number">1</span>, <span class="hl-number">2</span>, <span class="hl-number">3</span>, <span class="hl-number">4</span>, <span class="hl-number">5</span>, <span class="hl-number">6</span> };
+<span class="hl-keyword">var</span> b = [_]<span class="hl-type">f64</span>{ <span class="hl-number">1</span>, <span class="hl-number">0</span>, <span class="hl-number">0</span>, <span class="hl-number">1</span>, <span class="hl-number">1</span>, <span class="hl-number">1</span> };
+<span class="hl-keyword">var</span> c: [<span class="hl-number">4</span>]<span class="hl-type">f64</span> = <span class="hl-builtin">@splat</span>(<span class="hl-number">0</span>);
+<span class="hl-keyword">const</span> a_view = <span class="hl-keyword">try</span> jabr.<span class="hl-fn">rowMajor</span>(&amp;a, <span class="hl-number">2</span>, <span class="hl-number">3</span>);          <span class="hl-comment">// ld = cols</span>
+<span class="hl-keyword">const</span> b_view = <span class="hl-keyword">try</span> jabr.<span class="hl-fn">colMajor</span>(&amp;b, <span class="hl-number">3</span>, <span class="hl-number">2</span>);          <span class="hl-comment">// ld = rows</span>
+<span class="hl-keyword">const</span> c_view = <span class="hl-keyword">try</span> jabr.<span class="hl-fn">colMajor</span>(&amp;c, <span class="hl-number">2</span>, <span class="hl-number">2</span>);
+<span class="hl-keyword">var</span> padded_buf = [_]<span class="hl-type">f64</span>{ <span class="hl-number">1</span>, <span class="hl-number">2</span>, <span class="hl-number">3</span>, <span class="hl-number">99</span>, <span class="hl-number">4</span>, <span class="hl-number">5</span>, <span class="hl-number">6</span> }; <span class="hl-comment">// 2x3 with ld=4</span>
+<span class="hl-keyword">const</span> padded = <span class="hl-keyword">try</span> jabr.<span class="hl-fn">rowMajorWithLd</span>(&amp;padded_buf, <span class="hl-number">2</span>, <span class="hl-number">3</span>, <span class="hl-number">4</span>); <span class="hl-comment">// explicit ld</span>
+<span class="hl-comment">// See &quot;Leading dimension (ld) and padded storage&quot; in matrices.md.</span>
+<span class="hl-keyword">const</span> block = <span class="hl-keyword">try</span> c_view.<span class="hl-fn">sub</span>(<span class="hl-number">0</span>, <span class="hl-number">0</span>, <span class="hl-number">1</span>, <span class="hl-number">1</span>);            <span class="hl-comment">// zero-copy submatrix</span>
+<span class="hl-keyword">const</span> ro = a_view.<span class="hl-fn">asConst</span>();
+<span class="hl-keyword">const</span> x = <span class="hl-keyword">try</span> block.<span class="hl-fn">at</span>(<span class="hl-number">0</span>, <span class="hl-number">0</span>);                        <span class="hl-comment">// checked element access</span></code></pre>
 <p><code>sub&#40;r0, c0, rows, cols&#41;</code> keeps the parent&#39;s <code>ld</code> and returns a view over the corresponding slice. Out-of-bounds submatrices and too-short buffers return <code>error.DimensionMismatch</code>.</p>
 <h2 id="sugar-entry-points-and-options">Sugar entry points and options</h2>
-<p>Inside <code>Blas3&#40;T&#41;</code> the sugar methods accept both mutable and const views for input operands and require a mutable <code>MatrixView&#40;T&#41;</code> for the output/solution. Every options struct has defaults, so <code>.&#123;&#125;</code> is the simplest call:</p>
-<pre><code class="language-zig"><span class="hl-keyword">try</span> B3.<span class="hl-fn">gemm</span>(&amp;ws, c, a, b, .{}); <span class="hl-comment">// alpha=1, beta=0, N/N, threads=1</span>
-<span class="hl-keyword">try</span> B3.<span class="hl-fn">gemm</span>(&amp;ws, c, a, b, .{ .alpha = <span class="hl-number">2</span>, .beta = -<span class="hl-number">1</span>, .trans_b = <span class="hl-keyword">true</span>, .threads = <span class="hl-number">4</span> });
-<span class="hl-keyword">try</span> B3.<span class="hl-fn">syrk</span>(&amp;ws, s, a, .{ .uplo = .lower, .trans = <span class="hl-keyword">false</span> });
-<span class="hl-keyword">try</span> B3.<span class="hl-fn">trsm</span>(&amp;ws, l, x, .{ .uplo = .lower, .transa = .no, .diag = .non_unit, .alpha = <span class="hl-number">1</span> });
-<span class="hl-keyword">try</span> B3.<span class="hl-fn">trmm</span>(&amp;ws, l, x, .{ .side = .left, .uplo = .upper });</code></pre>
-<p>Options structs &#40;nested under <code>Blas3&#40;T&#41;</code>&#41;:</p>
+<p>Every sugar call accepts mutable and const matrices/views for input operands and requires a mutable matrix for the output/solution. Every options struct has defaults, so <code>.&#123;&#125;</code> is the simplest call:</p>
+<pre><code class="language-zig"><span class="hl-keyword">var</span> ws = <span class="hl-keyword">try</span> jabr.api.<span class="hl-type">Workspace</span>(<span class="hl-type">f64</span>).<span class="hl-fn">initDefault</span>(gpa, io);
+<span class="hl-keyword">defer</span> ws.<span class="hl-fn">deinit</span>();
+
+<span class="hl-keyword">try</span> ws.<span class="hl-fn">gemm</span>(c_view, a_view, b_view, .{}); <span class="hl-comment">// alpha=1, beta=0, N/N, threads=1</span>
+<span class="hl-keyword">try</span> ws.<span class="hl-fn">gemm</span>(c_view, a_view, b_view, .{ .alpha = <span class="hl-number">2</span>, .beta = -<span class="hl-number">1</span>, .trans_b = <span class="hl-keyword">true</span>, .threads = <span class="hl-number">4</span> });
+<span class="hl-keyword">try</span> ws.<span class="hl-fn">syrk</span>(s_view, a_view, .{ .uplo = .lower, .trans = <span class="hl-keyword">false</span> });
+<span class="hl-keyword">try</span> ws.<span class="hl-fn">trsm</span>(l_view, x_view, .{ .uplo = .lower, .transa = .no, .diag = .non_unit, .alpha = <span class="hl-number">1</span> });
+<span class="hl-keyword">try</span> ws.<span class="hl-fn">trmm</span>(l_view, x_view, .{ .side = .left, .uplo = .upper });</code></pre>
+<p>The same calls without the <code>ws.</code> prefix are <code>jabr.api.gemm&#40;&amp;ws, ...&#41;</code>, <code>jabr.api.syrk&#40;&amp;ws, ...&#41;</code>, and so on; <code>jabr.f64blas.gemm&#40;&amp;ws, ...&#41;</code> works too.</p>
+<p>Options structs &#40;nested under <code>Blas3&#40;T&#41;</code>, e.g. <code>jabr.f64blas.GemmOptions</code>&#41;:</p>
 <ul>
 <li><p><code>GemmOptions</code>: <code>alpha: T &#61; 1</code>, <code>beta: T &#61; 0</code>, <code>trans_a: bool &#61; false</code>, <code>trans_b: bool &#61; false</code>, <code>threads: usize &#61; 1</code>.</p>
 </li>
@@ -221,27 +252,26 @@ hr { border:0; border-top:1px solid var(--rule); margin:2.5rem 0; }
 <p><code>trans_a</code>/<code>trans_b</code>/<code>trans</code> select the non-conjugated transpose flag; use <code>transa: Trans</code> in <code>TrsmOptions</code> for <code>.no</code>, <code>.transpose</code>, or <code>.conjugate</code>. Dimension and view validation runs before the kernel and returns <code>error.DimensionMismatch</code>; invalid thread counts return <code>error.InvalidThreadCount</code>.</p>
 <p><code>Workspace.initDefault&#40;allocator, io&#41;</code> sizes a workspace to <code>std.Thread.getCpuCount&#40;&#41;</code> capped at <code>jabr.max_workers</code>. The explicit <code>Workspace.init&#40;allocator, io, max_threads&#41;</code> remains available when you want a specific cap. The low-level row-major entry points &#40;<code>gemmRaw</code>, <code>syrkRaw</code>, <code>trsmRaw</code>, <code>gemmNn</code>, <code>syrkLower</code>, <code>trsmLower</code>, and the rest&#41; keep their original names and signatures.</p>
 <h2 id="example">Example</h2>
-<pre><code class="language-zig"><span class="hl-keyword">const</span> B3 = jabr.f64blas;
-<span class="hl-keyword">var</span> ws = <span class="hl-keyword">try</span> B3.<span class="hl-type">Workspace</span>.<span class="hl-fn">initDefault</span>(init.gpa, init.io);
+<pre><code class="language-zig"><span class="hl-keyword">var</span> ws = <span class="hl-keyword">try</span> jabr.api.<span class="hl-type">Workspace</span>(<span class="hl-type">f64</span>).<span class="hl-fn">initDefault</span>(init.gpa, init.io);
 <span class="hl-keyword">defer</span> ws.<span class="hl-fn">deinit</span>();
 
-<span class="hl-keyword">var</span> c: [<span class="hl-number">4</span>]<span class="hl-type">f64</span> = <span class="hl-builtin">@splat</span>(<span class="hl-number">0</span>);
-<span class="hl-keyword">const</span> a_data = [_]<span class="hl-type">f64</span>{ <span class="hl-number">1</span>, <span class="hl-number">2</span>, <span class="hl-number">3</span>, <span class="hl-number">4</span>, <span class="hl-number">5</span>, <span class="hl-number">6</span> };
-<span class="hl-keyword">const</span> b_data = [_]<span class="hl-type">f64</span>{ <span class="hl-number">1</span>, <span class="hl-number">0</span>, <span class="hl-number">0</span>, <span class="hl-number">1</span>, <span class="hl-number">1</span>, <span class="hl-number">1</span> };
-<span class="hl-keyword">const</span> a = <span class="hl-keyword">try</span> jabr.<span class="hl-type">ConstMatrixView</span>(<span class="hl-type">f64</span>).<span class="hl-fn">init</span>(&amp;a_data, <span class="hl-number">2</span>, <span class="hl-number">3</span>);
-<span class="hl-keyword">const</span> b = <span class="hl-keyword">try</span> jabr.<span class="hl-type">ConstMatrixView</span>(<span class="hl-type">f64</span>).<span class="hl-fn">init</span>(&amp;b_data, <span class="hl-number">3</span>, <span class="hl-number">2</span>);
-<span class="hl-keyword">const</span> c_view = <span class="hl-keyword">try</span> jabr.<span class="hl-type">MatrixView</span>(<span class="hl-type">f64</span>).<span class="hl-fn">init</span>(&amp;c, <span class="hl-number">2</span>, <span class="hl-number">2</span>);
-<span class="hl-keyword">try</span> B3.<span class="hl-fn">gemm</span>(&amp;ws, c_view, a, b, .{ .threads = <span class="hl-builtin">@min</span>(<span class="hl-number">4</span>, ws.max_threads) });
+<span class="hl-keyword">var</span> c = [_]<span class="hl-type">f64</span>{ <span class="hl-number">0</span>, <span class="hl-number">0</span>, <span class="hl-number">0</span>, <span class="hl-number">0</span> };
+<span class="hl-keyword">var</span> a_data = [_]<span class="hl-type">f64</span>{ <span class="hl-number">1</span>, <span class="hl-number">2</span>, <span class="hl-number">3</span>, <span class="hl-number">4</span>, <span class="hl-number">5</span>, <span class="hl-number">6</span> };
+<span class="hl-keyword">var</span> b_data = [_]<span class="hl-type">f64</span>{ <span class="hl-number">1</span>, <span class="hl-number">0</span>, <span class="hl-number">0</span>, <span class="hl-number">1</span>, <span class="hl-number">1</span>, <span class="hl-number">1</span> };
+<span class="hl-keyword">const</span> a = <span class="hl-keyword">try</span> jabr.<span class="hl-fn">rowMajor</span>(&amp;a_data, <span class="hl-number">2</span>, <span class="hl-number">3</span>);
+<span class="hl-keyword">const</span> b = <span class="hl-keyword">try</span> jabr.<span class="hl-fn">rowMajor</span>(&amp;b_data, <span class="hl-number">3</span>, <span class="hl-number">2</span>);
+<span class="hl-keyword">const</span> c_view = <span class="hl-keyword">try</span> jabr.<span class="hl-fn">rowMajor</span>(&amp;c, <span class="hl-number">2</span>, <span class="hl-number">2</span>);
+<span class="hl-keyword">try</span> ws.<span class="hl-fn">gemm</span>(c_view, a, b, .{ .threads = <span class="hl-builtin">@min</span>(<span class="hl-number">4</span>, ws.max_threads) });
 
 <span class="hl-keyword">var</span> s = [_]<span class="hl-type">f64</span>{ <span class="hl-number">0</span>, -<span class="hl-number">1</span>, <span class="hl-number">0</span>, <span class="hl-number">0</span> };
-<span class="hl-keyword">const</span> s_view = <span class="hl-keyword">try</span> jabr.<span class="hl-type">MatrixView</span>(<span class="hl-type">f64</span>).<span class="hl-fn">init</span>(&amp;s, <span class="hl-number">2</span>, <span class="hl-number">2</span>);
-<span class="hl-keyword">try</span> B3.<span class="hl-fn">syrk</span>(&amp;ws, s_view, a, .{ .uplo = .lower });
+<span class="hl-keyword">const</span> s_view = <span class="hl-keyword">try</span> jabr.<span class="hl-fn">rowMajor</span>(&amp;s, <span class="hl-number">2</span>, <span class="hl-number">2</span>);
+<span class="hl-keyword">try</span> ws.<span class="hl-fn">syrk</span>(s_view, a, .{ .uplo = .lower });
 
 <span class="hl-keyword">var</span> x = [_]<span class="hl-type">f64</span>{ <span class="hl-number">1</span>, <span class="hl-number">0</span>, <span class="hl-number">0</span>, <span class="hl-number">1</span>, <span class="hl-number">1</span>, <span class="hl-number">1</span> };
 <span class="hl-keyword">const</span> l = [_]<span class="hl-type">f64</span>{ <span class="hl-number">2</span>, <span class="hl-number">0</span>, <span class="hl-number">0</span>, <span class="hl-number">1</span>, <span class="hl-number">1</span>, <span class="hl-number">0</span>, <span class="hl-number">0</span>, <span class="hl-number">3</span>, <span class="hl-number">4</span> };
-<span class="hl-keyword">const</span> l_view = <span class="hl-keyword">try</span> jabr.<span class="hl-type">ConstMatrixView</span>(<span class="hl-type">f64</span>).<span class="hl-fn">init</span>(&amp;l, <span class="hl-number">3</span>, <span class="hl-number">3</span>);
-<span class="hl-keyword">const</span> x_view = <span class="hl-keyword">try</span> jabr.<span class="hl-type">MatrixView</span>(<span class="hl-type">f64</span>).<span class="hl-fn">init</span>(&amp;x, <span class="hl-number">3</span>, <span class="hl-number">2</span>);
-<span class="hl-keyword">try</span> B3.<span class="hl-fn">trsm</span>(&amp;ws, l_view, x_view, .{ .uplo = .lower });</code></pre>
+<span class="hl-keyword">const</span> l_view = <span class="hl-keyword">try</span> jabr.<span class="hl-fn">rowMajor</span>(&amp;l, <span class="hl-number">3</span>, <span class="hl-number">3</span>);
+<span class="hl-keyword">const</span> x_view = <span class="hl-keyword">try</span> jabr.<span class="hl-fn">rowMajor</span>(&amp;x, <span class="hl-number">3</span>, <span class="hl-number">2</span>);
+<span class="hl-keyword">try</span> ws.<span class="hl-fn">trsm</span>(l_view, x_view, .{ .uplo = .lower });</code></pre>
 </div>
 
 </article>
@@ -311,6 +341,20 @@ hr { border:0; border-top:1px solid var(--rule); margin:2.5rem 0; }
   }
 })();
 </script>
-<script>if (matchMedia("(max-width: 67.375em)").matches) document.querySelector("details.rail").open = false;</script>
+<script>
+(function() {
+  const rail = document.querySelector("details.rail");
+  if (!rail) return;
+  if (matchMedia("(max-width: 67.375em)").matches) rail.open = false;
+  const close = () => { rail.open = false; };
+  document.addEventListener("click", (event) => {
+    if (rail.open && !rail.contains(event.target)) close();
+  });
+  document.addEventListener("keydown", (event) => {
+    if (event.key === "Escape" && rail.open) { close(); rail.querySelector("summary")?.focus(); }
+  });
+  rail.querySelectorAll(".rail-panel a").forEach((link) => link.addEventListener("click", close));
+})();
+</script>
 </body>
 </html>
