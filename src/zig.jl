@@ -69,10 +69,22 @@ function _find_prefs_root()
     d = get(ENV, "JABR_ZIG_BUILD_DIR", "")
     isempty(d) || return joinpath(abspath(d), sub)
     local_root = joinpath(_NATIVE_DIR, "zig-out", "prefs")
-    try
-        mkpath(local_root)
-        Base.Filesystem.iswritable(local_root) && return local_root
-    catch
+    # `Pkg.add` installs are immutable even when writable (as root), and
+    # their tree is shared by every project using that version.
+    installed = any(
+        d -> startswith(
+            _NATIVE_DIR,
+            joinpath(abspath(d), "packages") * Base.Filesystem.path_separator,
+        ),
+        DEPOT_PATH,
+    )
+    if !installed
+        try
+            mkpath(local_root)
+            Base.Filesystem.iswritable(local_root) && return local_root
+        catch e
+            e isa InterruptException && rethrow()
+        end
     end
     return joinpath(first(DEPOT_PATH), "scratchspaces", string(Base.PkgId(Jabr).uuid), sub)
 end
@@ -212,7 +224,14 @@ end
 function _toolchain_id(zig::AbstractString)
     w = Sys.which(zig)
     w === nothing && return "missing $zig"
-    return "$w $(mtime(w))"
+    # The version too: `JABR_ZIG` may be a wrapper around the real `zig`.
+    v = try
+        strip(read(`$w version`, String))
+    catch e
+        e isa InterruptException && rethrow()
+        "?"
+    end
+    return "$w $(mtime(w)) $v"
 end
 
 # A failed build is recorded in its prefix with what it was attempted with;
@@ -223,6 +242,29 @@ const _FAILURE_TTL = 3600.0
 _failure_record(prefix::AbstractString) = joinpath(prefix, "build-failed.txt")
 function _failure_key(types, zig)
     return "$(join(types, ",")) $(_sources_checksum()) $(_toolchain_id(zig))"
+end
+
+# Throws the recorded failure of a build attempted with these same inputs
+# within the last hour, if there is one.
+function _check_failure_record(prefix, types, zig)
+    rec = _failure_record(prefix)
+    (isfile(rec) && time() - mtime(rec) < _FAILURE_TTL) || return nothing
+    lines = try
+        readlines(rec)
+    catch
+        String[]
+    end
+    if !isempty(lines) && lines[1] == _failure_key(types, zig)
+        throw(
+            ErrorException(
+                join(lines[2:end], "\n") *
+                "\n(Not retried for an hour " *
+                "unless the native sources, `zig_types` or `zig` change; delete $rec to " *
+                "retry now.)",
+            ),
+        )
+    end
+    return nothing
 end
 
 function _compile_zig_lib!(types::Vector{String})
@@ -239,6 +281,8 @@ function _compile_zig_lib!(types::Vector{String})
     # finds the library fresh and skips its own build.
     Pidfile.mkpidlock(joinpath(prefix, "build.lock"); stale_age=1800) do
         _lib_is_fresh(prefix, types) && return nothing
+        # The process holding the lock before us may have just failed.
+        _check_failure_record(prefix, types, zig)
         stamp = _sources_stamp()
         # A failed build must not leave the previous library looking current.
         rm(_sources_record(prefix); force=true)
@@ -346,24 +390,7 @@ function _ensure_zig_lib!()
     prefix = _auto_prefix(types)
     _lib_is_fresh(prefix, types) && return nothing
     # Do not repeat a build that already failed with these sources and `zig`.
-    rec = _failure_record(prefix)
-    if isfile(rec) && time() - mtime(rec) < _FAILURE_TTL
-        lines = try
-            readlines(rec)
-        catch
-            String[]
-        end
-        if !isempty(lines) && lines[1] == _failure_key(types, get(ENV, "JABR_ZIG", "zig"))
-            throw(
-                ErrorException(
-                    join(lines[2:end], "\n") *
-                    "\n(Not retried for an hour " *
-                    "unless the native sources, `zig_types` or `zig` change; delete $rec to " *
-                    "retry now.)",
-                ),
-            )
-        end
-    end
+    _check_failure_record(prefix, types, get(ENV, "JABR_ZIG", "zig"))
     _compile_zig_lib!(types)
     return nothing
 end
@@ -786,7 +813,12 @@ _supported(::Type{T}) where {T} = _abi_supported(T) && (_compiled(T) || !_quick_
 # Storage the Zig kernels take (strided or layout); other arrays (non-strided
 # views, ...) run in Julia whatever the backend, so a missing element type
 # is only an error for these.
-_zig_shaped(a) = !(a isa AbstractArray) || a isa AbstractLayoutMatrix || a isa StridedArray
+function _zig_shaped(a)
+    a isa AbstractArray || return true
+    a isa AbstractLayoutMatrix && return true
+    a isa AbstractVector && return _vdesc(a) !== nothing
+    return _mdesc(a) !== nothing
+end
 
 for (i, (T, t)) in enumerate(_TYPES)
     bit = UInt32(1) << (i - 1)
@@ -1228,7 +1260,10 @@ function _init!()
     # Packages that depend on Jabr run this while they precompile; the build
     # belongs to Jabr's own precompilation (above) and to real sessions.
     if ccall(:jl_generating_output, Cint, ()) == 0
-        if !isempty(Jabr._PREF_ERRORS) && !Jabr._PREF_COMPILE_ZIG
+        # (with `compile_zig` they are reported as the build failure, unless
+        # JABR_LIB skips the build)
+        if !isempty(Jabr._PREF_ERRORS) &&
+            (!Jabr._PREF_COMPILE_ZIG || !isempty(get(ENV, "JABR_LIB", "")))
             @error "Jabr.Zig: ignoring invalid Jabr preferences: " *
                 join(Jabr._PREF_ERRORS, "; ")
         end

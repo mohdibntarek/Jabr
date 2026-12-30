@@ -99,23 +99,26 @@ end
 # loaded library throws the "not compiled" error instead when the arrays are
 # ones the kernels take: the Zig backend was requested, so silently running
 # Julia would hide it.
-function _eltype_of(arrays...)
+@inline function _eltype_of(arrays::Vararg{Any,N}) where {N}
+    # Fast path, inlined so the arrays are not boxed into a call.
+    T = eltype(first(arrays))
+    _compiled(T) && all(a -> eltype(a) === T, arrays) && return T
+    return _eltype_of_slow(arrays...)
+end
+@noinline function _eltype_of_slow(arrays::Vararg{Any,N}) where {N}
+    if !_quick_load()
+        # Without a library, Zig operands report how to build it (as their
+        # Level-3 calls do; `_load` also notices a library built since);
+        # plain arrays fall back to Julia.
+        any(a -> a isa LayoutMatrix, arrays) || return nothing
+        _load()
+    end
     T = eltype(first(arrays))
     _abi_supported(T) || return nothing
     all(a -> eltype(a) === T, arrays) || return nothing
-    if !_compiled(T)
-        if !_quick_load()
-            # Without a library, Zig operands report how to build it (as
-            # their Level-3 calls do; `_load` also notices a library built
-            # since); plain arrays fall back to Julia.
-            any(a -> a isa LayoutMatrix, arrays) || return nothing
-            _load()
-            _compiled(T) && return T
-        end
-        all(_zig_shaped, arrays) || return nothing
-        _not_compiled(T)
-    end
-    return T
+    _compiled(T) && return T
+    all(_zig_shaped, arrays) || return nothing
+    return _not_compiled(T)
 end
 
 # ---------------------------------------------------------------------------

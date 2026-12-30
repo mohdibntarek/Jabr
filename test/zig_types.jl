@@ -62,6 +62,9 @@ using Jabr: Zig
                         # Arrays the Zig kernels never take still run in Julia.
                         v = view(x, [1, 2, 3])
                         @test Jabr.BLAS.dot(v, v) == 3
+                        W = view(zeros(T, 6, 6), 1:2:5, 1:2:5)   # strided, no unit stride
+                        @test Jabr.BLAS.gemv!('N', one(T), W, x, zero(T), zeros(T, 3)) ==
+                            zeros(T, 3)
                         V = view(A, [1, 2, 3], :)
                         @test Jabr.BLAS.gemm!(
                             'N', 'N', one(T), V, V, zero(T), zeros(T, 3, 3)
@@ -194,7 +197,9 @@ end
         @test startswith(basename(r), "libjabr-$(pkgversion(Jabr))-")
     end
     withenv("JABR_ZIG_BUILD_DIR" => nothing) do
-        @test isdir(Zig._find_prefs_root())
+        r = Zig._find_prefs_root()
+        local_root = joinpath(Zig._NATIVE_DIR, "zig-out", "prefs")
+        @test r == local_root || startswith(r, joinpath(first(DEPOT_PATH), "scratchspaces"))
     end
 end
 
