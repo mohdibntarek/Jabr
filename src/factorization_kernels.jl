@@ -4052,6 +4052,14 @@ function _f_ldlt_bk_blocked_compact!(
                 start_idx += 1
             end
             colp = _fpadd(p, (col - 1) * ld)
+            if start_idx > ns
+                # No row exchanges left for this column: finish it in place.
+                @inbounds @simd for r in 0:(col - 2)
+                    unsafe_store!(colp, zero(T), r + 1)
+                end
+                _fs!(colp, col - 1, one(T))
+                continue
+            end
             # Stage the column contiguously so the random row exchanges stay
             # in L1 instead of missing on scattered cache lines of F.
             @inbounds @simd for r in 0:(n - 1)

@@ -2835,6 +2835,12 @@ fn ldltPivotedBlocked(
     while (col < n) : (col += 1) {
         while (start_idx < ns and sws[start_idx] <= col) : (start_idx += 1) {}
         const colp = Lp + col * ldL;
+        if (start_idx >= ns) {
+            // No row exchanges left for this column: finish it in place.
+            @memset(colp[0..col], ops.zero());
+            colp[col] = ops.one();
+            continue;
+        }
         // Stage the column contiguously so random row exchanges stay in L1
         // instead of missing on scattered cache lines of the factor storage.
         @memcpy(colbuf, colp[0..n]);
