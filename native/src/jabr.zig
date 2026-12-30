@@ -1005,8 +1005,11 @@ pub fn Blas3(comptime Real: type) type {
                 beta: Real,
             ) void {
                 if (btr) {
-                    // Julia's `_direct_gemm_nt!` uses `lcm(_nr, 8)` (24/32 on AVX-512),
-                    // so the backends may tile transposed B differently.
+                    // Intentionally differs from Julia's `_direct_gemm_nt!`
+                    // (AVX-512: 24 f64 / 32 f32; otherwise `lcm(_nr, 8)`, i.e.
+                    // 24 f64 / 16 f32): Zig's `nr` is target-derived, and its
+                    // panel keeps whole `2*vw` direct tiles. Only the edge-tile
+                    // split can differ, so Julia/Zig parity is to rounding.
                     const panel = @max(nr, 16);
                     var jj: usize = 0;
                     while (jj < n) {

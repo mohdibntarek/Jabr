@@ -24043,9 +24043,10 @@ end
     # Panels match the widest direct tile (AVX-512: 24 f64 / 32 f32 columns)
     # so it is not split into narrower tiles; each panel needs only `w*k` of
     # scratch, within the caller's column range. Otherwise panels are whole
-    # 8x8 transpose blocks and NR tiles. Zig's `Direct.runSerial`/`runRange`
-    # use `@max(nr, 16)` instead, so the two backends may split B differently
-    # (each column's arithmetic is the same; only the tile kernel may differ).
+    # 8x8 transpose blocks and NR tiles (24 f64 / 16 f32). This intentionally
+    # differs from Zig's `Direct.runSerial`/`runRange` (`@max(nr, 16)` with a
+    # target-derived `nr`): the edge-tile split, and so the last-bit rounding
+    # of edge columns, may differ between backends.
     panel = _HAS_AVX512[] ? (T === Float64 ? 24 : 32) : lcm(_nr(T), 8)
     S = sizeof(T)
     jj = 0
