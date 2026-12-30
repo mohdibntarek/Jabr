@@ -344,7 +344,20 @@ end
 # (and which relies on `Hermitian(A) isa Hermitian` and so on), so on Zig
 # data they throw. Jabr's own factorizations run on the Zig kernels.
 
-const _JABR_FACTOR = (:cholesky, :cholesky!, :bunchkaufman, :lu, :lu!, :qr, :qr!, :lq, :lq!)
+const _JABR_FACTOR = (
+    :cholesky, :cholesky!, :bunchkaufman, :ldlt, :ldlt!, :lu, :lu!, :qr, :qr!, :lq, :lq!
+)
+
+# `F(args...)` unless an argument is Zig data (LinearAlgebra's method for
+# the arguments as plain matrices).
+_invoke_type(A::AbstractMatrix) = AbstractMatrix{eltype(A)}
+_invoke_type(x) = typeof(x)
+function _la_numeric(F, f, args...; kwargs...)
+    for A in args
+        (_zigtype(typeof(A)) || A isa Jabr.Zig.LayoutVector) && _la_numeric_error(f, A)
+    end
+    return invoke(F, Tuple{map(_invoke_type, args)...}, args...; kwargs...)
+end
 
 function _la_numeric_error(f, A)
     alt = if f in _JABR_FACTOR
@@ -446,19 +459,27 @@ for (M, fs) in (
 )
     for f in fs
         F = getfield(M, f)
-        @eval function $M.$f(A::_ZigOrView; kwargs...)
-            _zigtype(typeof(A)) && _la_numeric_error($(QuoteNode(f)), A)
-            return invoke($F, Tuple{AbstractMatrix}, A; kwargs...)
-        end
+        @eval $M.$f(A::_ZigOrView; kwargs...) =
+            _la_numeric($F, $(QuoteNode(f)), A; kwargs...)
         # LinearAlgebra's two-argument forms on any matrix (pivoting, ...).
         for m in methods(F)
             sig = Base.unwrap_unionall(m.sig)
             length(sig.parameters) == 3 || continue
             AbstractMatrix <: Base.rewrap_unionall(sig.parameters[2], m.sig) || continue
             X = Base.rewrap_unionall(sig.parameters[3], m.sig)
+            Base.isvarargtype(sig.parameters[3]) && continue
             @eval function $M.$f(A::_ZigOrView, x::$X; kwargs...)
-                _zigtype(typeof(A)) && _la_numeric_error($(QuoteNode(f)), A)
-                return invoke($F, Tuple{AbstractMatrix,$X}, A, x; kwargs...)
+                return _la_numeric($F, $(QuoteNode(f)), A, x; kwargs...)
+            end
+            # Two-matrix forms (`eigen(A, B)`): Zig data second too.
+            X <: AbstractMatrix && AbstractMatrix <: X || continue
+            @eval begin
+                function $M.$f(A::AbstractMatrix, B::_ZigOrView; kwargs...)
+                    return _la_numeric($F, $(QuoteNode(f)), A, B; kwargs...)
+                end
+                function $M.$f(A::_ZigOrView, B::_ZigOrView; kwargs...)
+                    return _la_numeric($F, $(QuoteNode(f)), A, B; kwargs...)
+                end
             end
         end
     end
@@ -466,9 +487,31 @@ end
 # Integer powers are products (Jabr's `*`); others are matrix functions.
 Base.:^(A::_ZigOrView, p::Integer) = invoke(^, Tuple{AbstractMatrix,Integer}, A, p)
 for P in (Number, Real)  # LinearAlgebra's signatures
-    @eval function Base.:^(A::_ZigOrView, p::$P)
-        _zigtype(typeof(A)) && _la_numeric_error(:^, A)
-        return invoke(^, Tuple{AbstractMatrix,typeof(p)}, A, p)
+    @eval Base.:^(A::_ZigOrView, p::$P) = _la_numeric(^, :^, A, p)
+end
+
+# LinearAlgebra's factorizations (`lu(P) \ Z`, `Z / qr(P)`) on Zig data.
+const _LAFact = Union{
+    LA.Factorization,
+    LA.Adjoint{<:Any,<:LA.Factorization},
+    LA.Transpose{<:Any,<:LA.Factorization},
+}
+for (op, pos) in ((:\, 2), (:/, 1))
+    F = getfield(Base, op)
+    sigs = Any[_LAFact]
+    for m in methods(F)
+        sig = Base.unwrap_unionall(m.sig)
+        length(sig.parameters) == 3 || continue
+        T = Base.rewrap_unionall(sig.parameters[pos == 2 ? 2 : 3], m.sig)
+        O = Base.rewrap_unionall(sig.parameters[pos + 1], m.sig)
+        T <: _LAFact && _ZigOrView <: O && push!(sigs, T)
+    end
+    for T in unique(sigs), Z in (_ZigOrView, Jabr.Zig.LayoutVector)
+        if pos == 2
+            @eval Base.$op(D::$T, B::$Z) = _la_numeric($F, $(QuoteNode(op)), D, B)
+        else
+            @eval Base.$op(B::$Z, D::$T) = _la_numeric($F, $(QuoteNode(op)), B, D)
+        end
     end
 end
 

@@ -575,7 +575,29 @@ ZIG64 &&
 
             @test_throws ArgumentError f(X)
         end
+        # Zig data second (`eigen(A, B)`), or solved with LinearAlgebra's
+        # factorizations.
+        P = Matrix(Z)
+        for f in (
+            () -> eigen(P, Z),
+            () -> eigvals(Z, Z),
+            () -> lu(P) \ Z,
+            () -> cholesky(P)' \ Z,
+            () -> qr(P) \ ZigVector(randn(4)),
+            () -> Z / lu(P),
+        )
+            @test_throws ArgumentError f()
+        end
+        @test_throws r"Jabr.ldlt" ldlt(Z)
         @test Jabr.cholesky(Z) isa Jabr.CholeskyFactor
+        # Jabr views of other data keep LinearAlgebra's methods.
+        J = Jabr.Julia.ColMajorMatrix(P)
+        @test lu(upper(J), RowMaximum()) isa LU
+        @test qr(symmetric(J), NoPivot()) isa LinearAlgebra.QR
+        @test sqrt(upper(J)) ≈ sqrt(UpperTriangular(P))
+        @test cos(upper(J)) ≈ cos(UpperTriangular(P))
+        @test det(upper(J)) ≈ det(UpperTriangular(P))
+        @test lu(P) \ upper(J) ≈ P \ UpperTriangular(P)
         @test Z^2 isa Jabr.Zig.LayoutMatrix && Matrix(Z^2) ≈ Matrix(Z)^2
         # Other data keeps LinearAlgebra's.
         @test cholesky(Matrix(Z)) isa Cholesky
@@ -583,7 +605,6 @@ ZIG64 &&
         # A Zig vector on the right of `\` (or `x' / B`) runs on Jabr: it
         # throws unless the divisor is on Zig.
         zv = ZigVector(randn(4))
-        P = Matrix(Z)
         S = sparse(P)
         for B in (P, Symmetric(P), Tridiagonal(P), UpperTriangular(P), Diagonal(P), S)
             @test_throws ArgumentError B \ zv
