@@ -25,9 +25,9 @@ Learn the core API:
 
 - [Matrices and views](julia/matrices.md): row- and column-major types, the
   pure-Julia and Zig-backed families, zero-copy views, and packed matrices.
-- [Operations and LinearAlgebra](julia/operations.md): `*`, `\`, `/`, in-place
-  updates, backend and thread selection, and optional `LinearAlgebra`
-  integration.
+- [Operations and Julia `LinearAlgebra`](julia/operations.md): `*`, `\`, `/`,
+  in-place updates, backend and thread selection, and optional Julia
+  `LinearAlgebra` integration.
 - [Dense factorizations](julia/factorizations.md): Cholesky, LDLᵀ, LU, QR and
   LQ factors, solves, and reconstruction.
 - [Full Julia example](julia/examples.md): one complete runnable program.
@@ -35,8 +35,8 @@ Learn the core API:
 Reference:
 
 - [Explicit BLAS calls](julia/sugar.md): `gemm!`, `syrk!`, `trsm!`, and friends.
-- [`Jabr.BLAS`](julia/blas.md): a `LinearAlgebra.BLAS`-compatible levels 1–3
-  API.
+- [`Jabr.BLAS`](julia/blas.md): a Julia `LinearAlgebra.BLAS`-compatible
+  levels 1–3 API.
 - [Low-level kernels](julia/low-level.md): `Jabr.JuliaBlas3` and
   `Jabr.JuliaBlas12` on flat buffers and BLAS storage schemes.
 
@@ -81,6 +81,9 @@ Learn the core API:
   operators, plus BLAS levels 1–3, band and packed routines.
 - [Dense factorizations](python/factorizations.md): factor objects and
   NumPy/SciPy-style Cholesky, LDLᵀ, LU, QR and LQ helpers.
+- [Julia `LinearAlgebra`-inspired API](python/linearalgebra.md):
+  `jabr.LinearAlgebra`, Julia `LinearAlgebra`-style matrix wrappers and factor
+  constructors.
 - [Full Python example](python/examples.md): one complete runnable program.
 
 ## TypeScript
@@ -129,20 +132,44 @@ Learn the core API:
 ## Go
 
 The Go package wraps `libjabr` through its C ABI with generic `Matrix[T]` and
-`Workspace[T]`, BLAS levels 1–3, dense factorizations, a `LinearAlgebra`-style
-surface and a NumPy-style API.
+`Workspace[T]`, BLAS levels 1–3, dense factorizations, a Julia
+`LinearAlgebra`-style surface and a NumPy-style API.
 
 [**Go quick start →**](go/index.md) — install the package, let it build
 `libjabr` automatically, and multiply your first matrices.
 
+Learn the core API:
+
+- [Matrices, vectors and layouts](go/matrices.md): generic `Matrix[T]`,
+  layouts, padded leading dimensions, zero-copy wrapping and complex scalars.
+- [Operations and BLAS](go/operations.md): workspaces, `Mul`/`Solve`/`Inv`,
+  BLAS levels 1–3, options, threads and errors.
+- [Dense factorizations](go/factorizations.md): Cholesky, LDLT, LU, QR and LQ
+  factor objects, solves, reconstruction and determinants.
+- [NumPy-style API](go/numpy.md): array creation, products, norms,
+  factorizations and triangular solves.
+- [Full Go example](go/examples.md): one complete runnable program.
+
 ## Rust
 
 The `jabr` Rust crate wraps `libjabr` through its C ABI with safe owned
-matrices, zero-copy views, BLAS levels 1–3, dense factorizations, a
+matrices, zero-copy views, BLAS levels 1–3, dense factorizations, a Julia
 `LinearAlgebra`-style surface and a NumPy-style API.
 
 [**Rust quick start →**](rust/index.md) — add the crate, let `build.rs` build
 `libjabr` automatically, and multiply your first matrices.
+
+Learn the core API:
+
+- [Matrices, views and vectors](rust/matrices.md): owned `Matrix<T>`, strided
+  views, layouts, slices and complex scalars.
+- [Operations and BLAS](rust/operations.md): workspaces, `mul`/`solve`/`inv`,
+  BLAS levels 1–3, options, threads and errors.
+- [Dense factorizations](rust/factorizations.md): Cholesky, LDLT, LU, QR and LQ
+  factor objects, solves, reconstruction and determinants.
+- [NumPy-style API](rust/numpy.md): `jabr` and `jabr::linalg` array, product,
+  norm, factorization and triangular-solve functions.
+- [Full Rust example](rust/examples.md): one complete runnable program.
 
 ## C++
 
@@ -152,6 +179,18 @@ operator-overloaded products and solves, dense factorizations, and a NumPy-style
 
 [**C++ quick start →**](cpp/index.md) — include `jabr/jabr.hpp`, let it build
 `libjabr` automatically, and multiply your first matrices.
+
+Learn the core API:
+
+- [Matrices and vectors](cpp/matrices.md): `Matrix<T>`/`Vector<T>`,
+  initializer lists, factories, arithmetic, complex scalars and aliases.
+- [Operations and BLAS](cpp/operations.md): workspaces, BLAS levels 1–3,
+  default workspaces, threads and errors.
+- [Dense factorizations](cpp/factorizations.md): Cholesky, LDLT, LU, QR and LQ
+  factor classes, solves, reconstruction and determinants.
+- [NumPy-style API](cpp/numpy.md): `jabr` and `jabr::linalg` array creation,
+  products, norms, factorizations and triangular solves.
+- [Full C++ example](cpp/examples.md): one complete runnable program.
 
 ## C and other languages
 

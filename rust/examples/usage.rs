@@ -76,7 +76,7 @@ fn main() -> Result<(), jabr::Error> {
         xmat.at(1, 1)
     );
 
-    // LinearAlgebra-style dense factorizations.
+    // Julia LinearAlgebra-style dense factorizations.
     let spd = Matrix::from_slice(&[4.0, 1.0, 0.0, 1.0, 4.0, 1.0, 0.0, 1.0, 4.0], 3, 3)?;
     let chol = ws.cholesky(&spd)?;
     println!(

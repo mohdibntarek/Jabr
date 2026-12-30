@@ -64,7 +64,7 @@ The same loaded `Jabr` instance exposes two API styles over the same kernels:
   dot/matrix product; for complex vectors use `jabr.numpy.vdot` (which
   conjugates the first argument, like `jabr.dot` and Julia `dot`).
 
-`jabr.LinearAlgebra` is a namespace object exposing the Julia-style functions
+`jabr.LinearAlgebra` is a namespace object exposing the Julia `LinearAlgebra`-style functions
 (`mul`, `mulInto`, `ldiv`, `rdiv`, `dot`, `norm`, `inv`, `det`, `tr`,
 `cholesky`, `lu`, `qr`, `lq`, `ldlt`, `factorize`, `BLAS`, ...). Matrix
 methods such as `A.mul(B)`, `A.matmul(B)`, `A.T` and `A.tolist()` are bound

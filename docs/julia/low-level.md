@@ -9,7 +9,7 @@ The low-level Julia kernels are the layer beneath the high-level API:
   strided flag-level cores.
 
 The higher-level Julia APIs are covered in [Matrices and views](matrices.md),
-[Operations and LinearAlgebra](operations.md), [Explicit BLAS calls](sugar.md),
+[Operations and Julia `LinearAlgebra`](operations.md), [Explicit BLAS calls](sugar.md),
 and the [`Jabr.BLAS`](blas.md) reference. For the Zig implementations, see the
 Zig guide's [Low-level kernels](../zig/low-level.md). Shared algorithm notes
 are in [Kernel design](../kernel-design.md).

@@ -2,7 +2,7 @@
 
 This page covers Jabr's Julia-facing matrix types, structured views, packed
 matrices, and element types. For operations on them, see
-[Operations and LinearAlgebra](operations.md).
+[Operations and Julia `LinearAlgebra`](operations.md).
 
 ## Matrix types
 
@@ -181,8 +181,8 @@ the library loaded (on Windows, `bin/jabr.dll` rather than
 `lib/libjabr.dll`). The library is built
 automatically by the `compile_zig` / `zig_types` preferences — see
 [the Julia quick start](index.md#optional-enable-the-zig-kernels) and
-[`examples/LocalPreferences.toml`](../../examples/LocalPreferences.toml) — or
-can be pointed to with `ENV["JABR_LIB"]`. `Float80`/`Float128` arithmetic also
+[`examples/LocalPreferences.toml`](https://github.com/mohdibntarek/Jabr/blob/main/examples/LocalPreferences.toml)
+— or can be pointed to with `ENV["JABR_LIB"]`. `Float80`/`Float128` arithmetic also
 needs the library (their `f80`/`f128` helpers are included when the real or
 matching complex type is compiled).
 
