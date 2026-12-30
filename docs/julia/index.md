@@ -1,17 +1,18 @@
 # Julia quick start
 
 Jabr's Julia package gives you row- and column-major matrix types, structured
-views, packed matrices, `*`/`\`/`/`, a `Jabr.BLAS` drop-in, and access to both
-the pure-Julia kernels (`Jabr.Julia.*`) and the Zig kernels (`Jabr.Zig.*`).
+views, packed matrices, `*`/`\`/`/`, dense factorizations, and a `Jabr.BLAS`
+drop-in. The pure-Julia kernels work on their own; the optional `Jabr.Zig`
+matrix family runs the native Zig kernels.
 
 ## Requirements
 
 - **Julia 1.12+**
 - **Git 2.29+** to clone the repository (it uses Git's SHA-256 object format)
-- **Optional: Zig 0.17+** only if you want to build `libjabr` and use the
-  `Jabr.Zig` matrix family or `Float80`/`Float128` arithmetic
+- **Optional: Zig 0.17+** only if you want to build `libjabr` and use
+  `Jabr.Zig` or `Float80`/`Float128` arithmetic
 
-## Installation
+## 1. Install
 
 Clone the repository once:
 
@@ -19,7 +20,14 @@ Clone the repository once:
 git clone https://github.com/mohdibntarek/Jabr.git
 ```
 
-Add the clone to your Julia environment by path:
+Then either run against the repository's project:
+
+```sh
+cd Jabr
+julia --startup-file=no --project=. -e 'using Pkg; Pkg.instantiate(); using Jabr'
+```
+
+or add the clone to another Julia environment by path:
 
 ```julia
 using Pkg
@@ -27,30 +35,11 @@ Pkg.develop(path="/path/to/Jabr")
 using Jabr
 ```
 
-Or run directly against the repository's project:
-
-```sh
-cd Jabr
-julia --startup-file=no --project=. -e 'using Pkg; Pkg.instantiate(); using Jabr'
-```
-
 > The repository uses Git's SHA-256 object format, so clone it with the `git`
 > CLI rather than `Pkg.add(url=...)`, whose libgit2 backend does not support
 > SHA-256 repositories.
 
-To enable the optional `Jabr.Zig` matrix family, build the native library from
-`native/`:
-
-```sh
-cd native
-zig build lib          # creates zig-out/lib/libjabr.* and zig-out/include/jabr.h
-cd ..
-```
-
-`Jabr.Zig.isavailable()` reports whether `libjabr` was found. It can also be
-pointed at an explicit path with the `JABR_LIB` environment variable.
-
-## First program
+## 2. Try your first matrix product
 
 ```julia
 using Jabr
@@ -73,23 +62,20 @@ From the repository root, run the complete example with:
 julia --project=. -t4 examples/usage.jl
 ```
 
-## What to read next
+### Optional: enable the Zig kernels
 
-1. [Matrices and views](matrices.md): learn the two matrix families, zero-copy
-   conversions, structured views, and packed matrices.
-2. [Operations and LinearAlgebra](operations.md): understand `*`, `\`, `/`,
-   in-place functions, and how `LinearAlgebra` wrappers are handled.
-3. [Dense factorizations](factorizations.md): Cholesky, LDLᵀ, LU, QR and LQ
-   factors, pivoting, solves, reconstruction and determinants.
-4. [Explicit BLAS calls](sugar.md): call `gemm!`, `syrk!`, `trsm!`, and other
-   routines directly.
-5. [`Jabr.BLAS` reference](blas.md): use BLAS levels 1–3 with
-   `LinearAlgebra.BLAS`-compatible signatures.
-6. [Low-level kernels](low-level.md): work directly with
-   `Jabr.JuliaBlas3`, `Jabr.JuliaBlas12`, and flat buffers.
-7. [Full Julia example](examples.md): see every feature in one runnable file.
+To use the `Jabr.Zig` matrix family, build the native library from `native/`:
 
-## Run the tests
+```sh
+cd native
+zig build lib          # creates zig-out/lib/libjabr.* and zig-out/include/jabr.h
+cd ..
+```
+
+`Jabr.Zig.isavailable()` reports whether `libjabr` was found. You can also
+point at an explicit path with the `JABR_LIB` environment variable.
+
+## 3. Run the tests
 
 ```sh
 JULIA_NUM_THREADS=4 julia --startup-file=no --project=. -e 'using Pkg; Pkg.test()'
@@ -97,3 +83,24 @@ JULIA_NUM_THREADS=4 julia --startup-file=no --project=. -e 'using Pkg; Pkg.test(
 
 `Pkg.test()` exercises the Julia kernels, the Julia-facing API, and the
 `Jabr.Zig` family when `libjabr` is available.
+
+## Next steps
+
+Start with the three core guides:
+
+1. [Matrices and views](matrices.md): learn the matrix families, zero-copy
+   conversions, structured views, and packed matrices.
+2. [Operations and LinearAlgebra](operations.md): understand `*`, `\`, `/`,
+   in-place functions, and how `LinearAlgebra` wrappers are handled.
+3. [Dense factorizations](factorizations.md): Cholesky, LDLᵀ, LU, QR and LQ
+   factors, solves, and reconstruction.
+
+When you need lower-level control:
+
+- [Explicit BLAS calls](sugar.md): call `gemm!`, `syrk!`, `trsm!`, and other
+  routines directly.
+- [`Jabr.BLAS`](blas.md): use BLAS levels 1–3 with
+  `LinearAlgebra.BLAS`-compatible signatures.
+- [Low-level kernels](low-level.md): work directly with `Jabr.JuliaBlas3`,
+  `Jabr.JuliaBlas12`, and flat buffers.
+- [Full Julia example](examples.md): see every feature in one runnable file.
