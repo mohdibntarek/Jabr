@@ -1792,7 +1792,7 @@ end
 
 @generated function _store_cplx_row!(
     ::Type{T}, crow::Ptr{T}, re::NTuple{N,R}, im::NTuple{N,R}, col_off::Int
-) where {T,R,N}
+) where {R,T<:Complex{R},N}
     ex = Expr[]
     for lane in 1:N
         push!(ex, quote
@@ -3618,7 +3618,7 @@ end
     gi::Int,
     col_base::Int,
     mode::Int,
-) where {T,R,N}
+) where {R,T<:Complex{R},N}
     ex = Expr[]
     for lane in 1:N
         joff = lane - 1
