@@ -43,3 +43,14 @@ r/tools/native/.zig-cache/
 r/tools/native/zig-out/
 r/*.Rcheck/
 /jabr_*.tar.gz
+
+# C#, Java, Swift and Fortran build artifacts
+csharp/**/bin/
+csharp/**/obj/
+java/target/
+java-build/
+swift/.build/
+swift/.swiftpm/
+.build/
+fortran-build/
+fortran-build-lf/

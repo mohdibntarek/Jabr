@@ -1,34 +1,28 @@
 # Jabr
 
-[![CI](https://github.com/mohdibntarek/Jabr/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/mohdibntarek/Jabr/actions/workflows/ci.yml)
 [![Docs](https://img.shields.io/badge/docs-online-blue)](https://mohdibntarek.github.io/Jabr/)
+[![CI](https://github.com/mohdibntarek/Jabr/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/mohdibntarek/Jabr/actions/workflows/ci.yml)
 
 ---
 
 [![Julia 1.12+](https://img.shields.io/badge/Julia-1.12%2B-9558B2?logo=julia&logoColor=white)](docs/julia/index.md)
-[![Aqua QA](https://raw.githubusercontent.com/JuliaTesting/Aqua.jl/master/badge.svg)](https://github.com/JuliaTesting/Aqua.jl)
-[![Code Style: Blue](https://img.shields.io/badge/code%20style-Blue-4473c9.svg)](https://github.com/invenia/BlueStyle)
-[![JET](https://img.shields.io/badge/%F0%9F%9B%A9%EF%B8%8F_tested_with-JET.jl-233f9a)](https://github.com/aviatesk/JET.jl) [![Julia Format Check](https://github.com/mohdibntarek/Jabr/actions/workflows/format-julia.yml/badge.svg?branch=main)](https://github.com/mohdibntarek/Jabr/actions/workflows/format-julia.yml)
-
-[![Zig 0.17+](https://img.shields.io/badge/Zig-0.17%2B-F7A41D?logo=zig&logoColor=white)](docs/zig/index.md) [![Zig Format Check](https://github.com/mohdibntarek/Jabr/actions/workflows/format-zig.yml/badge.svg?branch=main)](https://github.com/mohdibntarek/Jabr/actions/workflows/format-zig.yml)
-
-[![Python 3.9+](https://img.shields.io/badge/Python-3.9%2B-3776AB?logo=python&logoColor=white)](docs/python/index.md) [![Python Format Check](https://github.com/mohdibntarek/Jabr/actions/workflows/format-python.yml/badge.svg?branch=main)](https://github.com/mohdibntarek/Jabr/actions/workflows/format-python.yml)
-
-[![TypeScript / JavaScript](https://img.shields.io/badge/TypeScript%20%2F%20JavaScript-3178C6?logo=typescript&logoColor=white)](docs/typescript/index.md) [![TypeScript/JavaScript Format Check](https://github.com/mohdibntarek/Jabr/actions/workflows/format-typescript.yml/badge.svg?branch=main)](https://github.com/mohdibntarek/Jabr/actions/workflows/format-typescript.yml)
-
-[![R 4.1+](https://img.shields.io/badge/R-4.1%2B-276DC3?logo=r&logoColor=white)](docs/r/index.md) [![R Format Check](https://github.com/mohdibntarek/Jabr/actions/workflows/format-r.yml/badge.svg?branch=main)](https://github.com/mohdibntarek/Jabr/actions/workflows/format-r.yml)
-
-[![Go 1.22+](https://img.shields.io/badge/Go-1.22%2B-00ADD8?logo=go&logoColor=white)](docs/go/index.md) [![Go Format Check](https://github.com/mohdibntarek/Jabr/actions/workflows/format-go.yml/badge.svg?branch=main)](https://github.com/mohdibntarek/Jabr/actions/workflows/format-go.yml)
-
-[![Rust 1.70+](https://img.shields.io/badge/Rust-1.70%2B-000000?logo=rust&logoColor=white)](docs/rust/index.md) [![Rust Format Check](https://github.com/mohdibntarek/Jabr/actions/workflows/format-rust.yml/badge.svg?branch=main)](https://github.com/mohdibntarek/Jabr/actions/workflows/format-rust.yml)
-
-[![C++17](https://img.shields.io/badge/C%2B%2B-17-00599C?logo=cplusplus&logoColor=white)](docs/cpp/index.md) [![C++ Format Check](https://github.com/mohdibntarek/Jabr/actions/workflows/format-cpp.yml/badge.svg?branch=main)](https://github.com/mohdibntarek/Jabr/actions/workflows/format-cpp.yml)
+[![Zig 0.17+](https://img.shields.io/badge/Zig-0.17%2B-F7A41D?logo=zig&logoColor=white)](docs/zig/index.md)
+[![Python 3.9+](https://img.shields.io/badge/Python-3.9%2B-3776AB?logo=python&logoColor=white)](docs/python/index.md)
+[![TypeScript / JavaScript](https://img.shields.io/badge/TypeScript%20%2F%20JavaScript-3178C6?logo=typescript&logoColor=white)](docs/typescript/index.md)
+[![R 4.1+](https://img.shields.io/badge/R-4.1%2B-276DC3?logo=r&logoColor=white)](docs/r/index.md)
+[![Go 1.22+](https://img.shields.io/badge/Go-1.22%2B-00ADD8?logo=go&logoColor=white)](docs/go/index.md)
+[![Rust 1.70+](https://img.shields.io/badge/Rust-1.70%2B-000000?logo=rust&logoColor=white)](docs/rust/index.md)
+[![C++17](https://img.shields.io/badge/C%2B%2B-17-00599C?logo=cplusplus&logoColor=white)](docs/cpp/index.md)
+[![C# / .NET 8+](https://img.shields.io/badge/C%23%20%2F%20.NET-8%2B-512BD4?logo=dotnet&logoColor=white)](docs/csharp/index.md)
+[![Java 22+](https://img.shields.io/badge/Java-22%2B-ED8B00?logo=openjdk&logoColor=white)](docs/java/index.md)
+[![Swift 5.9+](https://img.shields.io/badge/Swift-5.9%2B-F05138?logo=swift&logoColor=white)](docs/swift/index.md)
+[![Fortran 2008 / LFortran](https://img.shields.io/badge/Fortran-2008%20%2F%20LFortran-734F96)](docs/fortran/index.md)
 
 **Jabr** is a self-contained matrix algebra library for Julia and Zig, with
-Python, R, TypeScript/JavaScript, Go, Rust and C++ bindings to the Zig
-implementation. It implements BLAS levels 1–3 and dense matrix factorizations
-from scratch in both languages, so it never calls a host BLAS or LAPACK
-library.
+Python, R, TypeScript/JavaScript, Go, Rust, C++, C#/.NET, Java/Kotlin/JVM,
+Swift and Fortran bindings to the Zig implementation. It implements BLAS
+levels 1–3 and dense matrix factorizations from scratch in both languages, so
+it never calls a host BLAS or LAPACK library.
 
 - **Julia:** matrix types with row- or column-major storage, `*`, `\`, `/`,
   dense factorizations, `Jabr.BLAS`, and optional Julia `LinearAlgebra`
@@ -49,7 +43,8 @@ library.
   NumPy-style API (`jabr_numpy$matmul`, `solve`, `qr`, `cholesky`, ...) over
   the Zig kernels on plain R matrices, plus complete BLAS levels 1–3.
 - **C and other languages:** `libjabr` and `jabr.h` expose the Zig
-  implementation through a C ABI. Go, Rust and header-only C++17 wrappers build
+  implementation through a C ABI. Go, Rust, header-only C++17, C#/.NET,
+  Java/Kotlin/JVM, Swift and Fortran (GNU Fortran and LFortran) wrappers build
   on it with both Julia `LinearAlgebra`-style and NumPy-style APIs and
   automatic Zig builds on any architecture.
 
@@ -332,7 +327,9 @@ supported by Zig 0.17+. `JABR_ZIG` selects a specific Zig binary and
   [BLAS calls](docs/r/blas.md), and the
   [full example](docs/r/examples.md).
 - **Other language bindings:** [Go](docs/go/index.md),
-  [Rust](docs/rust/index.md), and [C++](docs/cpp/index.md).
+  [Rust](docs/rust/index.md), [C++](docs/cpp/index.md),
+  [C#/.NET](docs/csharp/index.md), [Java/Kotlin/JVM](docs/java/index.md),
+  [Swift](docs/swift/index.md), and [Fortran / LFortran](docs/fortran/index.md).
 - **Reference:** [C ABI](docs/capi.md),
   [repository architecture](docs/architecture.md),
   [kernel design](docs/kernel-design.md), and
@@ -377,6 +374,25 @@ Rscript r/examples/usage.R
 # C++ bindings (header-only; auto-builds libjabr, or uses JABR_LIB)
 g++ -std=c++17 -Icpp/include cpp/tests/test_jabr.cpp -o jabr_cpp_test -ldl
 ./jabr_cpp_test
+
+# C#/.NET bindings (auto-builds libjabr with Zig)
+dotnet run --project csharp/tests/Jabr.Tests.csproj
+dotnet run --project csharp/examples/Jabr.Example.csproj
+
+# Java/JVM bindings (FFM; auto-builds libjabr with Zig)
+mkdir -p java-build
+javac --release 22 -d java-build $(find java/src java/examples -name '*.java')
+java --enable-native-access=ALL-UNNAMED -cp java-build jabr.TestJabr
+java --enable-native-access=ALL-UNNAMED -cp java-build jabr.examples.Usage
+
+# Swift bindings (SwiftPM; auto-builds libjabr with Zig)
+swift test --package-path swift
+swift run --package-path swift JabrUsage
+
+# Fortran bindings (GNU Fortran or LFortran; auto-builds libjabr via CMake)
+cmake -S fortran -B fortran-build
+cmake --build fortran-build -j2
+ctest --test-dir fortran-build --output-on-failure
 ```
 
 See [Benchmarking](docs/benchmarking.md) for methodology and results.
@@ -925,12 +941,15 @@ copies shown in the docs match the files.
   BSD-3-Clause permissive array-function conventions as an optional interop/
   format target without copying or linking NumPy code; no GPL or copyleft
   library was used as inspiration or consulted.
-  non-permissively licensed software was consulted or copied. The Go, Rust and
-  C++ wrappers follow this repository's MIT-licensed Julia/Zig API and Julia's
-  MIT-licensed `LinearAlgebra` conventions; NumPy-style function conventions
-  are used for familiarity and interoperability, and NumPy is permissively
-  licensed (BSD-3-Clause, not copyleft) and an optional compatibility target,
-  not a dependency. No GPL or copyleft library was used as API inspiration.
+  non-permissively licensed software was consulted or copied. The Go, Rust,
+  C++, C#, Java, Swift and Fortran wrappers follow this repository's
+  MIT-licensed Julia/Zig API and Julia's MIT-licensed `LinearAlgebra`
+  conventions; their NumPy-style function conventions are used for familiarity
+  and interoperability, and NumPy is permissively licensed (BSD-3-Clause, not
+  copyleft) and an optional compatibility target, not a dependency. No GPL or
+  copyleft library was used as API inspiration. The Fortran wrapper is tested
+  with GNU Fortran (a GPL-licensed compiler used only as a build tool) and
+  LFortran (BSD-3-Clause).
 - **About the name:** *Jabr* comes from *al-jabr* (الجبر, "restoration" or
   "reunion of broken parts"), from the title of Muḥammad ibn Mūsā
   al-Khwārizmī's 9th-century treatise *al-Kitāb al-Mukhtaṣar fī Ḥisāb al-Jabr
