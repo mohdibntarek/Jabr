@@ -1151,6 +1151,49 @@ fn applyReflectorColsFast(
     }
 }
 
+/// Apply `H = I - tau * v * v^H` to `ncols` contiguous columns of length
+/// `len` (column stride `ldy`) starting at `y`. `v[0] = 1` is implicit and
+/// `v_tail` holds `v[1..len]`, the layout of a compact QR factor column
+/// below its diagonal. Uses the same SIMD dot/axpy kernels as the QR panel.
+pub fn applyHouseholderCols(
+    comptime T: type,
+    v_tail: [*]const T,
+    len: usize,
+    tau: T,
+    y: [*]T,
+    ldy: usize,
+    ncols: usize,
+) void {
+    const ops = FactorOps(T);
+    if (len == 0 or ncols == 0 or ops.isZero(tau)) return;
+    const tl = len - 1;
+    var c: usize = 0;
+    while (c + 4 <= ncols) : (c += 4) {
+        const y0 = y + c * ldy;
+        const y1 = y0 + ldy;
+        const y2 = y1 + ldy;
+        const y3 = y2 + ldy;
+        const d = if (tl > 0) factDotConj4(T, v_tail, y0 + 1, y1 + 1, y2 + 1, y3 + 1, tl) else [4]T{ ops.zero(), ops.zero(), ops.zero(), ops.zero() };
+        const w0 = ops.mul(tau, ops.add(y0[0], d[0]));
+        const w1 = ops.mul(tau, ops.add(y1[0], d[1]));
+        const w2 = ops.mul(tau, ops.add(y2[0], d[2]));
+        const w3 = ops.mul(tau, ops.add(y3[0], d[3]));
+        y0[0] = ops.sub(y0[0], w0);
+        y1[0] = ops.sub(y1[0], w1);
+        y2[0] = ops.sub(y2[0], w2);
+        y3[0] = ops.sub(y3[0], w3);
+        if (tl > 0) factAxpy4(T, y0 + 1, y1 + 1, y2 + 1, y3 + 1, v_tail, ops.neg(w0), ops.neg(w1), ops.neg(w2), ops.neg(w3), tl);
+    }
+    while (c < ncols) : (c += 1) {
+        const yc = y + c * ldy;
+        const d = if (tl > 0) factDotConj(T, v_tail, yc + 1, tl) else ops.zero();
+        const w = ops.mul(tau, ops.add(yc[0], d));
+        if (ops.isZero(w)) continue;
+        yc[0] = ops.sub(yc[0], w);
+        if (tl > 0) factAxpy(T, yc + 1, v_tail, ops.neg(w), tl);
+    }
+}
+
 fn qrPanelFast(
     comptime T: type,
     base: [*]T,

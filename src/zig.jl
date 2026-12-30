@@ -531,6 +531,32 @@ function isavailable(::Type{T}) where {T}
 end
 
 """
+    Zig.configure(; compile_zig=nothing, types=nothing) -> nothing
+
+Write Jabr's `compile_zig` and/or `zig_types` preferences to the active
+project's `LocalPreferences.toml` using Preferences.jl. `types` accepts the
+same values as the `zig_types` preference (a vector of ABI type tags such as
+`["f32", "f64", "c64"]`, or `"all"`). The new settings take effect the next
+time `Jabr` is precompiled or reloaded, e.g. after restarting Julia or
+running `Pkg.precompile()`.
+"""
+function configure(; compile_zig=nothing, types=nothing)
+    pairs = Pair{String,Any}[]
+    if compile_zig !== nothing
+        compile_zig isa Bool ||
+            throw(ArgumentError("`compile_zig` must be a Bool; got $(repr(compile_zig))"))
+        push!(pairs, "compile_zig" => compile_zig)
+    end
+    if types !== nothing
+        push!(pairs, "zig_types" => Jabr._normalize_zig_types(types))
+    end
+    isempty(pairs) &&
+        throw(ArgumentError("specify at least one of `compile_zig` or `types`"))
+    Jabr.Preferences.set_preferences!(Jabr, pairs...; force=true)
+    return nothing
+end
+
+"""
     Zig.compiled_types() -> Vector{String}
 
 Scalar-type tags compiled into the loaded `libjabr` (a subset of `f16`, `f32`,

@@ -1,32 +1,124 @@
 # Dense factorizations
 
-The native Zig implementation of dense Cholesky, LDLᵀ (Bunch–Kaufman and
-unpivoted), LU, QR and LQ lives in `native/src/factorizations.zig` and is
-re-exported as `jabr.factorizations`. It is comptime-generic over the scalar
-type and operates on the same strided descriptors (`Blas3(T).MatRef` and
-`MatMut`) as the rest of the Zig BLAS-3 layer, so inputs can be row- or
-column-major without copies.
+The native Zig implementation of dense **Cholesky**, **LDLᵀ**
+(Bunch–Kaufman and unpivoted), **LU**, **QR** and **LQ** is comptime-generic
+over the scalar type and works on row- or column-major inputs without copies
+for dense matrices. The high-level layer lives in `native/src/factors.zig`;
+the raw descriptor kernels live in `native/src/factorizations.zig` and back
+the C ABI used by Julia.
 
 For Julia-facing usage see the Julia guide's
 [Dense factorizations](../julia/factorizations.md) (`Jabr.cholesky` etc.); the
-`Jabr.Zig` family calls the same Zig routines through the C ABI. The C ABI
-entry points are listed in the [C ABI reference](../capi.md).
+`Jabr.Zig` family calls the same Zig raw routines through the C ABI, so the
+Zig ergonomic layer adds no overhead to Julia.
 
-## Factor functions
+## High-level factor objects
 
-All factor functions need a workspace created for the scalar type, take the
-input through a `MatRef` and write the factor(s) to caller-owned mutable
-`MatMut` buffers (which must be column-major). They return `jabr.Error` and
-set `info` to `0` on success or to the first bad 1-based pivot position.
+Constructors are available as workspace methods (`ws.cholesky(allocator, a,
+opts)`), top-level `jabr.api` functions (`jabr.api.cholesky(&ws, allocator,
+a, opts)`), and `jabr.Blas3(T)` methods. They accept dense matrices in either
+layout, `Symmetric`/`Hermitian` views, and packed symmetric/Hermitian inputs
+where symmetric/Hermitian data is expected. Factor storage is allocated with
+the explicit `allocator` argument and released with `F.free(allocator)`.
+Argument order is uniform: the workspace comes first, then the allocator
+(`ws.cholesky(allocator, a, …)`, `jabr.api.cholesky(&ws, allocator, a, …)`,
+`F.solve(&ws, allocator, b, …)`, `F.ldiv(&ws, x, …)`). Calls that always
+allocate their result take the allocator as a required argument; calls that
+only sometimes need a temporary (`F.ldiv`, `ws.mul`) take an optional
+`.allocator` in their options struct instead.
 
 ```zig
+const std = @import("std");
 const jabr = @import("jabr");
-const F = jabr.factorizations;
-const B = jabr.f64blas;
 
-var ws = try B.Workspace.initDefault(allocator, io);
+var ws = try jabr.api.Workspace(f64).initDefault(allocator, io);
 defer ws.deinit();
+
+const spd_data = [_]f64{ 4, 1, 0, 1, 4, 1, 0, 1, 4 }; // 3x3, row-major
+const A = try jabr.rowMajor(&spd_data, 3, 3);
+const F = try ws.cholesky(allocator, A, .{}); // or jabr.api.cholesky(&ws, allocator, A, .{})
+defer F.free(allocator);
+
+var rhs = [_]f64{ 1, 2, 3 };
+const x = try F.solve(&ws, allocator, jabr.vector(&rhs), .{}); // A \ b
+defer x.free(allocator);
+
+var y = [_]f64{ 1, 2, 3 };
+try F.ldiv(&ws, jabr.vector(&y), .{}); // in-place, no allocation here
+const Ar = try F.reconstruct(allocator); // A ≈ L L^H
+defer Ar.free(allocator);
+const d = try F.det();
 ```
+
+| Constructor | Factor | Options (defaults) |
+|---|---|---|
+| `ws.cholesky(allocator, a, .{})` | `CholeskyFactor(T)` | `CholeskyOptions{uplo=.upper, check=true, threads=1}` |
+| `ws.ldlt(allocator, a, .{})` | `LdltFactor(T)` | `LdltOptions{uplo=.upper, pivot=true, check=true, threads=1}` |
+| `ws.bunchkaufman(allocator, a, .{})` | `LdltFactor(T)` | as `ldlt` with `pivot=true` |
+| `ws.lu(allocator, a, .{})` | `LuFactor(T)` | `LuOptions{check=true, threads=1}` |
+| `ws.qr(allocator, a, .{})` | `QrFactor(T)` | `QrOptions{full=false, pivot=false, threads=1}` |
+| `ws.lq(allocator, a, .{})` | `LqFactor(T)` | `LqOptions{threads=1}` |
+
+`uplo` selects the triangle read from a plain dense matrix or the default for
+wrappers without an explicit view. Wrapping input in `a.symmetric(.lower)` or
+`a.hermitian(.upper)` uses the view's triangle and symmetry; packed
+symmetric/Hermitian matrices use their packed triangle. A complex symmetric
+Cholesky is rejected with `error.InvalidArgument` (use `ldlt`).
+
+With `check = true` (the default), a non-positive Cholesky pivot returns
+`error.NotPositiveDefinite` and a zero LU/LDLᵀ pivot returns `error.Singular`.
+With `check = false` the partial factor is returned and `F.info` records the
+first bad 1-based pivot; `F.issuccess()` is `info == 0`.
+
+### Accessors and solves
+
+Every factor exposes zero-copy factor views (`get(i, j)`), or an explicitly
+allocated `Q` where Householder vectors must be applied:
+
+| Factor | Accessors / fields |
+|---|---|
+| `CholeskyFactor(T)` | `L()`, `U()`, `factors()`, `info`, `uplo` |
+| `LdltFactor(T)` | `L()`, `D()`, `p` (0-based), `block2`, `herm`, `uplo`, `info` |
+| `LuFactor(T)` | `L()`, `U()`, `factors()`, `p`/`ipiv` (0-based), `m`, `n`, `info` |
+| `QrFactor(T)` | `R()`, `Q(allocator)`, `factors()`, `tau`, `p` (0-based), `m`, `n`, `full`, `pivoted`, `info` |
+| `LqFactor(T)` | `L()`, `Q(allocator)`, `qr`, `m`, `n` |
+
+All factors support:
+
+- `F.ldiv(&ws, x, .{})` — solve in place for a mutable vector or matrix `x`.
+  `FactorSolveOptions` has `threads` and an optional `allocator`; supply the
+  allocator when a temporary is required (permuted LDLᵀ, pivoted QR or a
+  strided vector RHS) or the call returns `error.AllocatorRequired`. As in
+  Julia's `ldiv!`, `x` has `max(m, n)` rows: the right-hand side is read from
+  its leading `m` rows and the solution is written to its leading `n` rows
+  (least squares for a tall QR, minimum norm for a wide LQ).
+- `F.solve(&ws, allocator, b, .{})` — allocating solve matching Julia's
+  `F \ b`: returns a `Vector(T)` for a vector `b` and a column-major
+  `ColMajorMatrix(T)` for a matrix `b`, freed with the same allocator.
+- `F.reconstruct(allocator)` — materialize the original matrix (unpermuting
+  pivoted factors) as a column-major `ColMajorMatrix(T)`.
+- `F.det()` — determinant for square factors (including permutation and
+  Householder reflection signs); returns `error.DimensionMismatch` for a
+  rectangular LU/QR/LQ factor.
+- `F.free(allocator)` — release factor storage.
+
+```zig
+// QR with column pivoting and least-squares solve.
+const Fq = try ws.qr(allocator, A, .{ .pivot = true });
+defer Fq.free(allocator);
+const Q = try Fq.Q(allocator);
+defer Q.free(allocator);
+const R = Fq.R(); // A[:, p] = Q * R
+const x_ls = try Fq.solve(&ws, allocator, jabr.vector(&rhs), .{}); // least squares
+defer x_ls.free(allocator);
+```
+
+## Raw descriptor layer
+
+The lower-level functions remain in `jabr.factorizations` for manual layouts
+and C ABI callers. They take a `MatRef` input, write factor(s) to
+caller-owned mutable `MatMut` buffers (column-major), and set `info` to `0`
+on success or the first bad 1-based pivot.
 
 | Function | Outputs |
 |---|---|
@@ -35,13 +127,14 @@ defer ws.deinit();
 | `F.qrFactor(T, base, ws, a, out, tau, piv, pivot, threads, info)` | Householder reflectors/`R`, `tau`, column permutation |
 | `F.ldltFactor(T, base, ws, a, l, d, perm, block2, upper, herm, pivot, check, threads, info)` | unit-lower `L` and block-diagonal `D`, 1×1/2×2 pivoting when `pivot` is true, natural permutation otherwise |
 
-`upper` selects the stored triangle of the symmetric/Hermitian input and
-`herm` selects Hermitian (`true`) versus symmetric-transpose (`false`)
-semantics. `L` is unit lower triangular; `D` is block diagonal (1×1 and 2×2
-blocks); `block2` marks the first position of each 2×2 block. QR stores the
-Householder vectors in the lower part of `out` and the upper triangle in `R`.
-
 ```zig
+const jabr = @import("jabr");
+const F = jabr.factorizations;
+const B = jabr.f64blas;
+
+var ws = try B.Workspace.initDefault(allocator, io);
+defer ws.deinit();
+
 var a: [4]f64 = .{ 4, 1, 1, 3 };          // column-major 2x2
 var l: [4]f64 = undefined;
 const a_ref = B.MatRef{ .ptr = &a, .rows = 2, .cols = 2, .ld = 2, .layout = .col_major };
@@ -52,12 +145,12 @@ try F.choleskyFactor(f64, &ws, a_ref, l_mut, true, false, true, 1, &info);
 
 ## Index bases
 
-All pivoted routines (`luFactor`, `qrFactor`, `ldltFactor`) take a comptime
-`F.IndexBase`: `.zero` writes 0-based row/column/permutation entries and
-`.one` writes 1-based entries. The branch is resolved at comptime, so the
+All pivoted raw routines (`luFactor`, `qrFactor`, `ldltFactor`) take a
+comptime `F.IndexBase`: `.zero` writes 0-based row/column/permutation entries
+and `.one` writes 1-based entries. The branch is resolved at comptime, so the
 pivot arrays have no runtime conversion overhead. The C ABI exposes both
 conventions as `_0b` and `_1b` function suffixes; `Jabr.Zig` uses `_1b` and
-1-based Julia arrays.
+1-based Julia arrays. The high-level Zig factor objects use 0-based indices.
 
 - LU `piv[k]` is the row swapped with row `k` at step `k`.
 - QR `piv[j]` is the original column placed at position `j`.

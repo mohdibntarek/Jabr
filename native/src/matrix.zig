@@ -260,6 +260,68 @@ pub fn ConstColMajorMatrix(comptime T: type) type {
     return ConstMatrix(T, .col_major);
 }
 
+fn DataScalar(comptime D: type) type {
+    const ptr = switch (@typeInfo(D)) {
+        .pointer => |p| p,
+        else => @compileError("expected a slice or pointer to an array, got " ++ @typeName(D)),
+    };
+    return switch (@typeInfo(ptr.child)) {
+        .array => |a| a.child,
+        else => ptr.child,
+    };
+}
+
+fn DataIsConst(comptime D: type) bool {
+    _ = DataScalar(D); // reject non-pointer data with a clear message
+    return @typeInfo(D).pointer.attrs.@"const";
+}
+
+fn DataSlice(comptime D: type) type {
+    return if (DataIsConst(D)) []const DataScalar(D) else []DataScalar(D);
+}
+
+fn dataSlice(data: anytype) DataSlice(@TypeOf(data)) {
+    const D = @TypeOf(data);
+    if (@typeInfo(D).pointer.size == .slice) return data;
+    return data[0..];
+}
+
+fn MatrixForData(comptime D: type, comptime layout: Layout) type {
+    return if (DataIsConst(D)) ConstMatrix(DataScalar(D), layout) else Matrix(DataScalar(D), layout);
+}
+
+fn VectorForData(comptime D: type) type {
+    return if (DataIsConst(D)) ConstVector(DataScalar(D)) else Vector(DataScalar(D));
+}
+
+/// Zero-copy row-major matrix over a slice or array, with `ld = cols`.
+/// The scalar type and mutability are inferred from `data`.
+pub fn rowMajor(data: anytype, rows: usize, cols: usize) Error!MatrixForData(@TypeOf(data), .row_major) {
+    return MatrixForData(@TypeOf(data), .row_major).init(dataSlice(data), rows, cols);
+}
+
+/// Zero-copy row-major matrix over a slice or array with explicit `ld`.
+pub fn rowMajorWithLd(data: anytype, rows: usize, cols: usize, ld: usize) Error!MatrixForData(@TypeOf(data), .row_major) {
+    return MatrixForData(@TypeOf(data), .row_major).initWithLd(dataSlice(data), rows, cols, ld);
+}
+
+/// Zero-copy column-major matrix over a slice or array, with `ld = rows`.
+/// The scalar type and mutability are inferred from `data`.
+pub fn colMajor(data: anytype, rows: usize, cols: usize) Error!MatrixForData(@TypeOf(data), .col_major) {
+    return MatrixForData(@TypeOf(data), .col_major).init(dataSlice(data), rows, cols);
+}
+
+/// Zero-copy column-major matrix over a slice or array with explicit `ld`.
+pub fn colMajorWithLd(data: anytype, rows: usize, cols: usize, ld: usize) Error!MatrixForData(@TypeOf(data), .col_major) {
+    return MatrixForData(@TypeOf(data), .col_major).initWithLd(dataSlice(data), rows, cols, ld);
+}
+
+/// Zero-copy contiguous vector over a slice or array. The scalar type and
+/// mutability are inferred from `data`.
+pub fn vector(data: anytype) VectorForData(@TypeOf(data)) {
+    return VectorForData(@TypeOf(data)).init(dataSlice(data));
+}
+
 /// Strided vector over a slice with BLAS semantics: `data` starts at the
 /// lowest-addressed element, `inc` is the signed stride between consecutive
 /// logical elements (a negative `inc` walks the slice backwards, so logical

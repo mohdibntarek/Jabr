@@ -5,93 +5,109 @@ const std = @import("std");
 const jabr = @import("jabr");
 
 pub fn main(init: std.process.Init) !void {
-    // `Blas3(T)` instantiates the kernels for a scalar type; `f64blas`,
-    // `f32blas`, `c64blas` and `c32blas` are predefined.
-    const B3 = jabr.f64blas;
+    const al = init.gpa;
 
-    // A workspace holds packing buffers and a worker pool driven by `io`.
-    // `initDefault` sizes it to the CPU count, capped at `jabr.max_workers`.
-    var ws = try B3.Workspace.initDefault(init.gpa, init.io);
+    // One workspace owns the packing buffers and worker pool. Its methods
+    // read like the Julia API: ws.mul, ws.ldiv, ws.cholesky, ws.lu, ...
+    var ws = try jabr.api.Workspace(f64).initDefault(al, init.io);
     defer ws.deinit();
     const threads = @min(@as(usize, 4), ws.max_threads);
 
-    // Matrix views wrap row-major slices and track rows, columns and leading
-    // dimension; `init` sets `ld = cols`.
-    const a = [_]f64{ 1, 2, 3, 4, 5, 6 }; // 2×3
-    const b = [_]f64{ 1, 0, 0, 1, 1, 1 }; // 3×2
-    var c: [4]f64 = @splat(0); // 2×2
-    const a_view = try jabr.ConstMatrixView(f64).init(&a, 2, 3);
-    const b_view = try jabr.ConstMatrixView(f64).init(&b, 3, 2);
-    const c_view = try jabr.MatrixView(f64).init(&c, 2, 2);
+    // Zero-copy matrix views infer the element type and layout.
+    const a_data = [_]f64{ 1, 2, 3, 4, 5, 6 }; // 2x3 row-major
+    const b_data = [_]f64{ 1, 0, 0, 1, 1, 1 }; // 3x2 row-major
+    var c_data = [_]f64{ 0, 0, 0, 0 }; // 2x2 row-major
+    const a = try jabr.rowMajor(&a_data, 2, 3);
+    const b = try jabr.rowMajor(&b_data, 3, 2);
+    const c = try jabr.rowMajor(&c_data, 2, 2);
 
-    // GEMM sugar: C = alpha * op(A) * op(B) + beta * C. Options have defaults,
-    // so `.{}` is the plain single-threaded NN case.
-    try B3.gemm(&ws, c_view, a_view, b_view, .{ .threads = threads });
-    try std.testing.expectEqualSlices(f64, &.{ 4, 5, 10, 11 }, &c);
-    std.debug.print("A * B = {any}\n", .{c});
+    // C = alpha * A * B + beta * C. Options have defaults, so `.{}` is the
+    // plain single-threaded case.
+    try ws.mul(c, a, b, .{ .threads = threads });
+    try std.testing.expectEqualSlices(f64, &.{ 4, 5, 10, 11 }, &c_data);
+    std.debug.print("A * B = {any}\n", .{c_data});
 
-    // GEMM with B transposed: `.trans_b = true` computes A * A^T.
-    try B3.gemm(&ws, c_view, a_view, a_view, .{ .trans_b = true });
-    try std.testing.expectEqualSlices(f64, &.{ 14, 32, 32, 77 }, &c);
+    // Views are zero-copy: transpose, adjoint/conj, lower/upper,
+    // symmetric/hermitian.
+    try ws.mul(c, a, a.transpose(), .{});
+    try std.testing.expectEqualSlices(f64, &.{ 14, 32, 32, 77 }, &c_data);
 
-    // SYRK: lower triangle of C = A * A^T (the strict upper triangle is untouched).
-    var s = [_]f64{ 0, -1, 0, 0 };
-    const s_view = try jabr.MatrixView(f64).init(&s, 2, 2);
-    try B3.syrk(&ws, s_view, a_view, .{ .uplo = .lower });
-    try std.testing.expectEqualSlices(f64, &.{ 14, -1, 32, 77 }, &s);
+    // Triangular solve in place: lower(L) * X = B (TRSM).
+    const l_data = [_]f64{ 2, 0, 0, 1, 1, 0, 0, 3, 4 }; // 3x3 lower row-major
+    var x_data = [_]f64{ 1, 0, 0, 1, 1, 1 }; // 3x2 row-major
+    const L = try jabr.rowMajor(&l_data, 3, 3);
+    const X = try jabr.rowMajor(&x_data, 3, 2);
+    try ws.ldiv(L.lower(), X, .{ .threads = threads });
+    try std.testing.expectEqualSlices(f64, &.{ 0.5, 0, -0.5, 1, 0.625, -0.5 }, &x_data);
 
-    // TRSM: solve L * X = alpha * B in place (B is overwritten with X).
-    const l = [_]f64{ 2, 0, 0, 1, 1, 0, 0, 3, 4 }; // 3×3 lower triangular
-    var x = b;
-    const l_view = try jabr.ConstMatrixView(f64).init(&l, 3, 3);
-    const x_view = try jabr.MatrixView(f64).init(&x, 3, 2);
-    try B3.trsm(&ws, l_view, x_view, .{ .uplo = .lower });
-    try std.testing.expectEqualSlices(f64, &.{ 0.5, 0, -0.5, 1, 0.625, -0.5 }, &x);
+    // The same operations are also available top-level as jabr.api.<name>.
+    var s_data = [_]f64{ 0, -1, 0, 0 };
+    const s = try jabr.rowMajor(&s_data, 2, 2);
+    try jabr.api.syrk(&ws, s, a, .{ .uplo = .lower });
+    try std.testing.expectEqualSlices(f64, &.{ 14, -1, 32, 77 }, &s_data);
 
-    // Subviews are zero-copy and keep the parent's leading dimension.
-    const top_left = try c_view.sub(0, 0, 1, 1);
-    try std.testing.expectEqual(@as(f64, 14), try top_left.at(0, 0));
+    // -----------------------------------------------------------------------
+    // Dense factorizations: factor objects with zero-copy accessors, solves,
+    // reconstruction and determinants. The allocator is explicit.
+    // -----------------------------------------------------------------------
+    const spd_data = [_]f64{ 4, 1, 0, 1, 4, 1, 0, 1, 4 }; // 3x3 SPD, row-major
+    const A = try jabr.rowMajor(&spd_data, 3, 3);
 
-    // Invalid arguments are reported as errors, not undefined behavior.
-    try std.testing.expectError(error.DimensionMismatch, B3.gemm(&ws, c_view, a_view, a_view, .{ .trans_b = false }));
+    const F = try ws.cholesky(al, A, .{});
+    defer F.free(al);
+    try std.testing.expect(F.issuccess());
+    try std.testing.expectApproxEqAbs(@as(f64, 2), F.L().get(0, 0), 1e-12);
+    try std.testing.expectApproxEqAbs(@as(f64, 56), try F.det(), 1e-10);
 
-    // ---------------------------------------------------------------------
-    // Matrix types with LinearAlgebra-style sugar. `RowMajorMatrix(T)` and
-    // `ColMajorMatrix(T)` wrap (or allocate) buffers; `transpose`, `adjoint`,
-    // `lower`, `symmetric`, ... are zero-copy views that `mul`/`ldiv` accept.
-    // ---------------------------------------------------------------------
-    const al = init.gpa;
-    const P = try jabr.ColMajorMatrix(f64).init(@constCast(&[_]f64{ 2, 1, 0, 1, 3, 0, 0, 1, 4 }), 3, 3);
-    const Q = try jabr.RowMajorMatrix(f64).zeros(al, 3, 3);
+    // Allocating solve: F \ b as a Vector (or ColMajorMatrix for a matrix b).
+    var rhs_data = [_]f64{ 1, 2, 3 };
+    const x = try F.solve(&ws, al, jabr.vector(&rhs_data), .{ .threads = threads });
+    defer x.free(al);
+    var r_data = [_]f64{ 0, 0, 0 };
+    try ws.mul(try jabr.colMajor(&r_data, 3, 1), A, (try jabr.colMajor(x.data, 3, 1)).asConst(), .{});
+    for (r_data, rhs_data) |got, want| try std.testing.expectApproxEqAbs(want, got, 1e-10);
+
+    // In-place solve: X <- A \ X (needs no extra allocator for this factor).
+    var y_data = [_]f64{ 1, 2, 3 };
+    try F.ldiv(&ws, jabr.vector(&y_data), .{ .threads = threads });
+    try std.testing.expectApproxEqAbs(x.get(1), y_data[1], 1e-12);
+
+    const Ar = try F.reconstruct(al);
+    defer Ar.free(al);
+
+    // LU, LDLT (Bunch-Kaufman by default), QR (optionally pivoted), and LQ.
+    const Flu = try ws.lu(al, A, .{ .threads = threads });
+    defer Flu.free(al);
+    const Fldlt = try ws.ldlt(al, A, .{ .threads = threads });
+    defer Fldlt.free(al);
+    const Fqr = try ws.qr(al, A, .{ .pivot = true, .threads = threads });
+    defer Fqr.free(al);
+    const Q = try Fqr.Q(al);
     defer Q.free(al);
-    // Q = P * Pᵀ with mixed layouts.
-    try B3.mul(&ws, Q, P.asConst(), P.asConst().transpose(), .{});
-    try std.testing.expectEqual(@as(f64, 5), Q.get(0, 0));
-    // Q = 2 * lower(P) * Q + Q (TRMM-based, needs an allocator for beta != 0).
-    try B3.mul(&ws, Q, P.asConst().lower(), Q.asConst(), .{ .alpha = 2, .beta = 1, .allocator = al });
-    // Solve lower(P) * X = Q in place.
-    try B3.ldiv(&ws, P.asConst().lower(), Q, .{});
+    const Flq = try ws.lq(al, A, .{ .threads = threads });
+    defer Flq.free(al);
+    try std.testing.expectApproxEqAbs(@as(f64, 56), try Flu.det(), 1e-10);
+    try std.testing.expectApproxEqAbs(@as(f64, 56), try Fqr.det(), 1e-10);
 
-    // Vectors: strided views with BLAS level-1/2 sugar.
+    // -----------------------------------------------------------------------
+    // Vectors, views and packed storage.
+    // -----------------------------------------------------------------------
     const v = try jabr.Vector(f64).zeros(al, 3);
     defer v.free(al);
     const ones = jabr.ConstVector(f64).init(&[_]f64{ 1, 1, 1 });
-    try B3.mulVec(v, P.asConst().symmetric(.lower), ones, .{}); // v = S * 1 (SYMV)
-    try std.testing.expectEqualSlices(f64, &.{ 3, 4, 4 }, v.data);
-    try std.testing.expectEqual(@as(f64, 11), try B3.dot(v.asConst(), ones));
-    try B3.axpy(-1, ones, v); // v -= 1
-    try std.testing.expectEqual(@as(f64, 2 + 3 + 3), try B3.asum(v.asConst()));
+    try ws.mulVec(v, A.symmetric(.lower), ones, .{}); // SYMV: v = A * 1
+    try std.testing.expectEqualSlices(f64, &.{ 5, 6, 5 }, v.data);
+    try std.testing.expectApproxEqAbs(@as(f64, 16), try jabr.api.dot(v.asConst(), ones), 1e-12);
 
-    // Packed storage: one triangle, n(n+1)/2 elements.
     var sp = try jabr.PackedSymmetric(f64, .col_major).zeros(al, 3, .upper);
     defer sp.free(al);
-    try sp.packFrom(P.asConst().symmetric(.lower)); // copy the lower triangle of P
-    try B3.rankUpdate(sp, ones, .{ .alpha = 1 }); // sp += 1 1ᵀ (SPR)
-    try B3.mulVec(v, sp.asConst(), ones, .{}); // SPMV
-    try std.testing.expectEqualSlices(f64, &.{ 6, 7, 7 }, v.data);
+    try sp.packFrom(A.symmetric(.lower));
+    try jabr.api.rankUpdate(sp, ones, .{ .alpha = 1 }); // sp += 1 1^T (SPR)
+    try ws.mulVec(v, sp.asConst(), ones, .{}); // SPMV
+    try std.testing.expectEqualSlices(f64, &.{ 8, 9, 8 }, v.data);
 
-    // The low-level row-major kernels (gemmRaw, syrkRaw, trsmRaw, ...) remain
-    // available for manual layouts; see the BLAS-3 kernels docs.
+    // The low-level row-major kernels (gemmRaw, syrkRaw, trsmRaw, ...) and
+    // strided descriptors remain available; see the Zig docs.
 
     std.debug.print("All Zig examples passed.\n", .{});
 }
