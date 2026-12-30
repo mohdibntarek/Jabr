@@ -336,8 +336,10 @@ end
 @inline function _fits(buf, rows::Int, ld::Int, cols::Int)
     # Widened arithmetic avoids overflow without the duplicate multiply LLVM
     # emitted for `mul_with_overflow` in this hot validation path.
-    # Precondition: rows, ld, cols >= 1 (every `_check_*` caller tests the
-    # dimensions positive and ld >= max(cols, 1) first).
+    # Callers test the dimensions positive first; reject anything else
+    # explicitly rather than let the UInt128 conversion throw InexactError.
+    (rows >= 1 && ld >= 1 && cols >= 1) ||
+        throw(ArgumentError("_fits needs positive rows, ld and cols"))
     need = UInt128(rows - 1) * UInt128(ld) + UInt128(cols)
     return need <= UInt128(length(buf))
 end
@@ -6080,6 +6082,8 @@ function _gemm_update!(
             # Threaded triangular workers pass nt == 1, so one worker packs
             # kc * align_up(nj, NR) <= KCPT * bcols (bcols is a multiple of
             # NR); nt > 1 callers pass the whole `_b_need`-sized buffer.
+            # Zig's `gemmUpdate` keeps the packed core, so Julia/Zig TRSM and
+            # TRMM agree to rounding, not bitwise.
             _gemm_bpack_direct_a!(ctx, nt)
         else
             _gemm_packed_core!(ctx, nt, false)
