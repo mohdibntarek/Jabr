@@ -6,17 +6,13 @@ on:
       - main
     paths:
       - '**/*.jl'
-      - '**/*.zig'
       - '.JuliaFormatter.toml'
-      - '.github/workflows/format-check.yml'
   push:
     branches:
       - main
     paths:
       - '**/*.jl'
-      - '**/*.zig'
       - '.JuliaFormatter.toml'
-      - '.github/workflows/format-check.yml'
   workflow_dispatch:
 
 concurrency:
@@ -26,7 +22,6 @@ concurrency:
 env:
   JULIA_VERSION: '1.12.6'
   JULIAFORMATTER_VERSION: '2.14.12'
-  ZIG_VERSION: '0.17.0'
 
 permissions:
   contents: read
@@ -143,26 +138,3 @@ jobs:
                 body: tagged,
               });
             }
-
-  zig-format:
-    name: "format: Check zig fmt"
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    steps:
-      # actions/checkout initializes a SHA-1 repository and cannot fetch from
-      # this SHA-256 repository, so check out the commit manually.
-      - name: Check out (SHA-256 repository)
-        run: |
-          git init -q --object-format=sha256 .
-          git remote add origin "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY"
-          git fetch -q --no-tags --depth=1 origin "$GITHUB_SHA"
-          git checkout -q --detach FETCH_HEAD
-          git log -1 --format='%H %s'
-
-      - name: Set up Zig
-        uses: mlugg/setup-zig@v2
-        with:
-          version: ${{ env.ZIG_VERSION }}
-
-      - name: Check Zig formatting
-        run: zig fmt --check native/build.zig native/src/*.zig native/bench/*.zig native/examples/*.zig

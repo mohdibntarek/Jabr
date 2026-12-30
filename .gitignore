@@ -5,6 +5,11 @@ native/.zig-cache/
 native/zig-out/
 benchmark-results/
 __pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+build/
+dist/
 docs/site/
 # The comparison harness pins its benchmark-only dependencies.
 !benchmark/compare/Manifest.toml

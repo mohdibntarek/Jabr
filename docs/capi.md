@@ -3,7 +3,8 @@
 `libjabr` exports the whole Zig API through a C ABI, so any language with a C
 FFI can call it: C, C++, Julia (this is how `Jabr.Zig` works), Python
 `ctypes`, Rust and others. The header is `native/include/jabr.h`, and the ABI
-version is 3 (`jabr_version()`).
+version is 3 (`jabr_version()`). The Python package in `python/` wraps this
+ABI with a NumPy-style API; see the [Python guide](python/index.md).
 
 ```sh
 cd native
@@ -171,6 +172,7 @@ jabr_f64_gemm(ws, &C, &A, JABR_OP_N, &B, JABR_OP_N, &one, &zero, 4);
 jabr_f64_workspace_destroy(ws);
 ```
 
-`native/examples/usage.c` is a complete program. It compiles with
+`native/examples/usage.c` is a complete C program. It compiles with
 `-Wall -Wextra -Werror` against the header, and `zig build c-example` runs it
-in CI.
+in CI. `python/examples/usage.py` is the Python wrapper example and is tested
+in CI as well.

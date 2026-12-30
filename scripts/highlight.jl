@@ -3,8 +3,8 @@
 #
 # `highlight_code_blocks(html)` rewrites every
 # `<pre><code class="language-L">…</code></pre>` emitted by the Markdown stdlib
-# for a supported language L (julia, zig, sh/bash/shell, toml) into tokens
-# wrapped in `<span class="hl-…">`. Other blocks are left untouched.
+# for a supported language L (julia, zig, python, sh/bash/shell, toml) into
+# tokens wrapped in `<span class="hl-…">`. Other blocks are left untouched.
 
 const _JULIA_KEYWORDS = Set(split("""
     abstract baremodule begin break catch const continue do else elseif end
@@ -23,6 +23,18 @@ const _ZIG_TYPES = Set(split("""
     anyerror anyopaque bool c_int c_long c_uint c_ulong comptime_float
     comptime_int f16 f32 f64 f80 f128 i8 i16 i32 i64 i128 isize noreturn type
     u1 u8 u16 u32 u64 u128 usize void"""))
+
+const _PYTHON_KEYWORDS = Set(split("""
+    and as assert async await break class continue def del elif else except
+    False finally for from global if import in is lambda None nonlocal not or
+    pass raise return True try while with yield"""))
+
+const _PYTHON_BUILTINS = Set(split("""
+    abs all any bool bytes callable chr complex dict enumerate filter float
+    format frozenset getattr hasattr hash help hex id input int isinstance
+    issubclass iter len list map max min next object oct open ord pow print
+    property range repr reversed round set setattr slice sorted str sum super
+    tuple type vars zip"""))
 
 const _SH_KEYWORDS = Set(split("""
     case do done elif else esac export fi for function if in then until while"""))
@@ -51,6 +63,17 @@ const _RULES = Dict{String,Vector{Tuple{Union{Nothing,String},Regex}}}(
         ("number", r"\b(?:0x[0-9a-fA-F_]+|\d[\d_]*(?:\.\d+)?(?:[eE][+-]?\d+)?)\b"),
         ("ident", r"[A-Za-z_][A-Za-z0-9_]*"),
     ],
+    "python" => [
+        ("comment", r"#[^\n]*"),
+        ("string", r"(?:\"\"\"[\s\S]*?\"\"\"|'''[\s\S]*?''')"),
+        ("string", r"(?:\"(?:\\.|[^\"\\])*\"|'(?:\\.|[^'\\])*')"),
+        ("builtin", r"@[A-Za-z_][A-Za-z0-9_.]*"),
+        (
+            "number",
+            r"\b(?:0x[0-9a-fA-F_]+|0o[0-7_]+|0b[01_]+|\d[\d_]*(?:\.\d+)?(?:[eE][+-]?\d+)?[jJ]?)\b",
+        ),
+        ("ident", r"[A-Za-z_][A-Za-z0-9_]*"),
+    ],
     "sh" => [
         ("comment", r"(?<![^\s])#[^\n]*"),
         ("string", r"\"(?:\\.|[^\"\\])*\""),
@@ -70,6 +93,9 @@ const _RULES = Dict{String,Vector{Tuple{Union{Nothing,String},Regex}}}(
 )
 for alias in ("bash", "shell", "console")
     _RULES[alias] = _RULES["sh"]
+end
+for alias in ("py", "python3")
+    _RULES[alias] = _RULES["python"]
 end
 
 function _escape(s::AbstractString)
@@ -99,6 +125,11 @@ function _ident_class(lang, word, rest)
     elseif lang == "zig"
         word in _ZIG_KEYWORDS && return "keyword"
         (word in _ZIG_TYPES || _typelike(word)) && return "type"
+        startswith(rest, "(") && return "fn"
+    elseif lang in ("python", "py", "python3")
+        word in _PYTHON_KEYWORDS && return "keyword"
+        word in _PYTHON_BUILTINS && return "builtin"
+        _typelike(word) && return "type"
         startswith(rest, "(") && return "fn"
     elseif lang in ("sh", "bash", "shell", "console")
         word in _SH_KEYWORDS && return "keyword"
