@@ -5871,7 +5871,19 @@ function _bpack_worker!(
                     cp = _padd(ctx.c, gb * ctx.ldc + col0)
                     ap = _padd(ctx.a, gb * ctx.lda + pc)
                     _direct_gemm_bn!(
-                        T, cp, ctx.ldc, ap, ctx.lda, bp, NRv, mc, w, kc, alpha, one(T), Val(false)
+                        T,
+                        cp,
+                        ctx.ldc,
+                        ap,
+                        ctx.lda,
+                        bp,
+                        NRv,
+                        mc,
+                        w,
+                        kc,
+                        alpha,
+                        one(T),
+                        Val(false),
                     )
                     gb += mc
                 end
@@ -5887,7 +5899,19 @@ function _bpack_worker!(
                     cp = _padd(ctx.c, gb * ctx.ldc + col0)
                     ap = _padd(ctx.a, gb * ctx.lda + pc)
                     _direct_gemm_bn!(
-                        T, cp, ctx.ldc, ap, ctx.lda, bp, NRv, mc, w, kc, alpha, one(T), Val(false)
+                        T,
+                        cp,
+                        ctx.ldc,
+                        ap,
+                        ctx.lda,
+                        bp,
+                        NRv,
+                        mc,
+                        w,
+                        kc,
+                        alpha,
+                        one(T),
+                        Val(false),
                     )
                     gb += mc
                 end
@@ -24139,7 +24163,23 @@ end
     else
         for r in 0:7
             d = _padd(c, r * ldc)
-            v = r == 0 ? c0 : r == 1 ? c1 : r == 2 ? c2 : r == 3 ? c3 : r == 4 ? c4 : r == 5 ? c5 : r == 6 ? c6 : c7
+            v = if r == 0
+                c0
+            elseif r == 1
+                c1
+            elseif r == 2
+                c2
+            elseif r == 3
+                c3
+            elseif r == 4
+                c4
+            elseif r == 5
+                c5
+            elseif r == 6
+                c6
+            else
+                c7
+            end
             _vstore!(Val(8), d, _vadd(_vscale(beta, _vload(Val(8), d)), v))
         end
     end
@@ -24261,19 +24301,39 @@ end
         _vstore!(Val(4), _padd(cp, 3 * ldc + 4), c31)
     elseif isone(beta)
         _vstore!(Val(4), _padd(cp, 0 * ldc), _vadd(_vload(Val(4), _padd(cp, 0 * ldc)), c00))
-        _vstore!(Val(4), _padd(cp, 0 * ldc + 4), _vadd(_vload(Val(4), _padd(cp, 0 * ldc + 4)), c01))
+        _vstore!(
+            Val(4),
+            _padd(cp, 0 * ldc + 4),
+            _vadd(_vload(Val(4), _padd(cp, 0 * ldc + 4)), c01),
+        )
         _vstore!(Val(4), _padd(cp, 1 * ldc), _vadd(_vload(Val(4), _padd(cp, 1 * ldc)), c10))
-        _vstore!(Val(4), _padd(cp, 1 * ldc + 4), _vadd(_vload(Val(4), _padd(cp, 1 * ldc + 4)), c11))
+        _vstore!(
+            Val(4),
+            _padd(cp, 1 * ldc + 4),
+            _vadd(_vload(Val(4), _padd(cp, 1 * ldc + 4)), c11),
+        )
         _vstore!(Val(4), _padd(cp, 2 * ldc), _vadd(_vload(Val(4), _padd(cp, 2 * ldc)), c20))
-        _vstore!(Val(4), _padd(cp, 2 * ldc + 4), _vadd(_vload(Val(4), _padd(cp, 2 * ldc + 4)), c21))
+        _vstore!(
+            Val(4),
+            _padd(cp, 2 * ldc + 4),
+            _vadd(_vload(Val(4), _padd(cp, 2 * ldc + 4)), c21),
+        )
         _vstore!(Val(4), _padd(cp, 3 * ldc), _vadd(_vload(Val(4), _padd(cp, 3 * ldc)), c30))
-        _vstore!(Val(4), _padd(cp, 3 * ldc + 4), _vadd(_vload(Val(4), _padd(cp, 3 * ldc + 4)), c31))
+        _vstore!(
+            Val(4),
+            _padd(cp, 3 * ldc + 4),
+            _vadd(_vload(Val(4), _padd(cp, 3 * ldc + 4)), c31),
+        )
     else
         vals = ((c00, c01), (c10, c11), (c20, c21), (c30, c31))
         for r in 0:3
             d = _padd(cp, r * ldc)
             _vstore!(Val(4), d, _vadd(_vscale(beta, _vload(Val(4), d)), vals[r + 1][1]))
-            _vstore!(Val(4), _padd(d, 4), _vadd(_vscale(beta, _vload(Val(4), _padd(d, 4))), vals[r + 1][2]))
+            _vstore!(
+                Val(4),
+                _padd(d, 4),
+                _vadd(_vscale(beta, _vload(Val(4), _padd(d, 4))), vals[r + 1][2]),
+            )
         end
     end
     return nothing
@@ -24798,14 +24858,10 @@ end
         GC.@preserve C A B ws begin
             if T === Float64
                 _transpose8x8_f64!(pointer(B), lbi * 8, pointer(ws.b), 8 * 8)
-                _tiny8_nn_f64!(
-                    pointer(C), lci, pointer(A), lai, pointer(ws.b), 8, a, b
-                )
+                _tiny8_nn_f64!(pointer(C), lci, pointer(A), lai, pointer(ws.b), 8, a, b)
             else
                 _transpose8x8_f32!(pointer(B), lbi * 4, pointer(ws.b), 8 * 4)
-                _tiny8_nn_f32!(
-                    pointer(C), lci, pointer(A), lai, pointer(ws.b), 8, a, b
-                )
+                _tiny8_nn_f32!(pointer(C), lci, pointer(A), lai, pointer(ws.b), 8, a, b)
             end
         end
         return C
