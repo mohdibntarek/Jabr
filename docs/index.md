@@ -329,5 +329,5 @@ automatic Zig builds on any architecture: see the [R](r/index.md),
 ## Project notes
 
 This repository is fully vibe coded. All implementations were written from
-scratch using only permissively licensed sources and academic literature; no
-copyleft or non-permissively licensed software was consulted or copied.
+scratch using independent references and academic literature. Jabr and its
+language bindings are MIT-licensed (see [LICENSE](../LICENSE)).

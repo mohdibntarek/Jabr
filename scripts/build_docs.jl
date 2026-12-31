@@ -54,6 +54,23 @@ const LANG_NAMES = Dict(
     :mojo => "Mojo",
 )
 
+const LANG_LOGO_DIR = joinpath(ROOT, "docs", "assets", "logos")
+const LANG_LOGO_CACHE = Dict{Symbol,String}()
+
+function lang_logo(lang::Symbol)
+    return get!(LANG_LOGO_CACHE, lang) do
+        path = joinpath(LANG_LOGO_DIR, "$(lang).svg")
+        isfile(path) || error("missing language logo: $path")
+        svg = read(path, String)
+        svg = replace(svg, r"<title>.*?</title>"s => "")
+        svg = replace(
+            svg,
+            "<svg " => "<svg class=\"lang-logo\" aria-hidden=\"true\" focusable=\"false\" ",
+        )
+        return strip(svg)
+    end
+end
+
 # Language-independent pages. `old` is the pre-split top-level URL, kept as a
 # redirect so existing links (README, bookmarks) still work.
 const SHARED_PAGES = [
@@ -861,17 +878,17 @@ a:hover { text-decoration-color:var(--accent); }
 .wordmark .glyph { font:600 1.9rem/1 var(--serif); color:var(--rain, var(--accent)); }
 .wordmark .name { font:600 1.6rem/1 var(--serif); letter-spacing:.01em; }
 .lede { max-width:45rem; text-align:center; text-wrap:balance; margin:.9rem 0 0; font:1.08rem/1.6 var(--serif); color:var(--mast-ink); opacity:.88; }
-.lang-row { position:relative; display:flex; align-items:center; justify-content:center; margin-top:1.6rem; }
-.lang-label { position:absolute; right:calc(100% + .55rem); top:50%; transform:translateY(-50%);
-  white-space:nowrap; font-size:.72rem; font-weight:600; letter-spacing:.14em;
+.lang-row { display:flex; align-items:center; justify-content:center; margin-top:1.6rem; }
+.lang-label { white-space:nowrap; font-size:.72rem; font-weight:600; letter-spacing:.14em;
   text-transform:uppercase; color:var(--mast-dim); }
 .repo { color:var(--mast-ink); white-space:nowrap; font-weight:600;
   text-decoration-color:color-mix(in srgb, var(--mast-ink) 45%, transparent); }
 .repo:hover { color:#fff; text-decoration-color:#fff; }
 .repo svg { width:.95em; height:.95em; fill:currentColor; vertical-align:-.1em; margin-right:.3em; }
-/* Compact language dropdown: a floating language badge with a two-column
-   menu of language badges. */
-.lang-select { position:relative; }
+/* Floating language selector: a badge at the top right with a dropdown menu
+   of language badges and logos. */
+.lang-select { position:fixed; top:max(1rem, env(safe-area-inset-top));
+  right:max(1rem, env(safe-area-inset-right)); z-index:65; }
 .lang-select > summary { list-style:none; display:inline-flex; align-items:center; gap:.42rem;
   padding:0; border:none; background:none; color:var(--mast-ink); cursor:pointer; }
 .lang-select > summary::-webkit-details-marker { display:none; }
@@ -879,6 +896,8 @@ a:hover { text-decoration-color:var(--accent); }
 .lang-select > summary:hover .lang-badge { filter:brightness(1.08); transform:translateY(-1px); }
 .lang-select > summary:focus-visible { outline:2px solid var(--tab); outline-offset:3px;
   border-radius:999px; }
+.lang-logo { width:1.05em; height:1.05em; flex:none; display:block; fill:currentColor; }
+.lang-logo path { fill:currentColor; }
 .lang-badge { display:inline-flex; align-items:center; justify-content:center; gap:.4em;
   padding:.28rem .68rem .26rem; border-radius:999px;
   font:700 .82rem/1.15 var(--sans); letter-spacing:.01em; color:#fff; white-space:nowrap;
@@ -892,8 +911,8 @@ a:hover { text-decoration-color:var(--accent); }
   border-right:.28rem solid transparent; border-top:.38rem solid var(--mast-dim);
   transition:transform .16s ease; margin:0 .32rem 0 .05rem; }
 .lang-select[open] .lang-chevron { transform:rotate(180deg); }
-.lang-menu { position:absolute; z-index:60; top:calc(100% + .45rem); left:50%;
-  transform:translateX(-50%); width:max-content; max-width:calc(100vw - 2rem);
+.lang-menu { position:absolute; z-index:60; top:calc(100% + .45rem); right:0;
+  width:max-content; max-width:calc(100vw - 2rem);
   max-height:min(65vh, 26rem); overflow:auto; margin:0; padding:.4rem; list-style:none;
   display:grid; grid-template-columns:repeat(2, minmax(8.5rem, 1fr)); gap:.25rem .3rem;
   background:#181a1f; border:1px solid var(--rule); border-radius:.7rem;
@@ -1010,8 +1029,8 @@ hr { border:0; border-top:1px solid var(--rule); margin:2.5rem 0; }
   body { font-size:.96875rem; }
   .page { grid-template-columns:1fr; gap:0; padding-top:1.5rem; }
   .pager, .colophon { margin-left:0; }
-  .rail { position:fixed; right:max(1rem, env(safe-area-inset-right));
-    top:max(1rem, env(safe-area-inset-top)); z-index:50; max-height:none;
+  .rail { position:fixed; left:max(1rem, env(safe-area-inset-left));
+    right:auto; top:max(1rem, env(safe-area-inset-top)); z-index:50; max-height:none;
     overflow:visible; margin:0; padding:0; border:0; background:transparent; }
   .rail summary { display:inline-flex; align-items:center; justify-content:center;
     width:3.1rem; height:3.1rem; padding:0; border:1px solid var(--accent); border-radius:50%;
@@ -1028,14 +1047,13 @@ hr { border:0; border-top:1px solid var(--rule); margin:2.5rem 0; }
   .rail[open] .burger span:nth-child(1) { transform:translateY(.36rem) rotate(45deg); }
   .rail[open] .burger span:nth-child(2) { opacity:0; }
   .rail[open] .burger span:nth-child(3) { transform:translateY(-.36rem) rotate(-45deg); }
-  .rail-panel { position:absolute; right:0; top:calc(100% + .65rem);
+  .rail-panel { position:absolute; left:0; right:auto; top:calc(100% + .65rem);
     width:min(20rem, calc(100vw - 2rem)); max-height:min(70vh, 34rem); overflow:auto;
     overscroll-behavior:contain; padding:.9rem 1rem 1rem; border:1px solid var(--rule);
     border-radius:.5rem; background:var(--paper); box-shadow:0 .75rem 2rem rgba(0,0,0,.45); }
   .rail h2 { display:none; }
   .lede { font-size:.95rem; }
-  .lang-row { flex-direction:column; align-items:center; gap:.4rem; margin-top:1.25rem; }
-  .lang-label { position:static; transform:none; }
+  .lang-row { margin-top:1.25rem; }
   .lang-menu { grid-template-columns:1fr; }
   .mast-inner, .page, .foot { padding-left:1.1rem; padding-right:1.1rem; }
   h1 { font-size:2rem; }
@@ -1261,19 +1279,19 @@ function render_language_selector(page)
         if page.lang === lang
             push!(
                 items,
-                "<li><a href=\"$(href)\" class=\"lang-option tab-$(lang) active\" aria-current=\"true\"><span class=\"lang-badge\">$(name)</span></a></li>",
+                "<li><a href=\"$(href)\" class=\"lang-option tab-$(lang) active\" aria-current=\"true\"><span class=\"lang-badge\">$(lang_logo(lang))$(name)</span></a></li>",
             )
         else
             push!(
                 items,
-                "<li><a href=\"$(href)\" class=\"lang-option tab-$(lang)\" title=\"Read this in the $(name) docs\"><span class=\"lang-badge\">$(name)</span></a></li>",
+                "<li><a href=\"$(href)\" class=\"lang-option tab-$(lang)\" title=\"Read this in the $(name) docs\"><span class=\"lang-badge\">$(lang_logo(lang))$(name)</span></a></li>",
             )
         end
     end
     current = LANG_NAMES[page.lang]
     return """
 <details class="lang-select tab-$(page.lang)">
-<summary aria-label="Choose your language (current: $(current))"><span class="lang-badge">$(current)</span><span class="lang-chevron" aria-hidden="true"></span></summary>
+<summary aria-label="Choose your language (current: $(current))"><span class="lang-badge">$(lang_logo(page.lang))$(current)</span><span class="lang-chevron" aria-hidden="true"></span></summary>
 <ul class="lang-menu">
 $(join(items, "\n"))
 </ul>
@@ -1290,10 +1308,10 @@ function render_mast(page)
 <header class="mast"><canvas class="mast-bg" aria-hidden="true"></canvas><div class="mast-inner">
 <a class="wordmark" href="$(rel_href(page.slug, overview_slug(page.lang)))"><span class="glyph">جبر</span><span class="name">Jabr</span></a>
 <p class="lede">$(LEDE) <a class="repo" href="$(SOURCE_URL)">$(GITHUB_ICON)Source on GitHub</a></p>
-<div class="lang-row"><span class="lang-label">Choose your language</span>
-$(render_language_selector(page))
+<div class="lang-row"><span class="lang-label">Choose your language</span></div>
 </div>
-</div></header>"""
+$(render_language_selector(page))
+</header>"""
 end
 
 # The page's h2 headings, nested under the current chapter in the rail.

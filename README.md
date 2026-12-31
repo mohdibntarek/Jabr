@@ -302,7 +302,7 @@ print(jabr_numpy$matmul(A, B))
 print(jabr_numpy$solve(M, c(1, 2)))
 ```
 
-The functional R API follows Julia's MIT-licensed `LinearAlgebra` syntax
+The functional R API follows Julia's `LinearAlgebra` syntax
 (`jabr_mul`, `jabr_ldiv`, `jabr_rdiv`, `jabr_transpose`, `jabr_adjoint`,
 `jabr_cholesky`, `jabr_lu`, `jabr_qr`, ...) and also provides a NumPy-style
 compatibility namespace `jabr_numpy` (`matmul`, `dot`, `vdot`, `inner`,
@@ -957,33 +957,11 @@ copies shown in the docs match the files.
   package has no external R package dependencies; its C bridge links the
   automatically built static `libjabr`. The benchmark and docs scripts use
   only Julia `Base` and the standard library.
-- **Vibe coded:** all implementations were written from scratch using only
-  permissively licensed sources and academic literature; no copyleft or
-  non-permissively licensed software was consulted or copied. The Python
-  wrapper's factor/solve API follows this repository's MIT-licensed
-  Julia/Zig API and Julia's MIT-licensed `LinearAlgebra` conventions; NumPy
-  and SciPy are BSD-3-Clause permissive optional interop targets, not
-  dependencies, and no GPL or copyleft library was used as API inspiration.
-  The R package is also MIT-licensed and original; its API follows Jabr's MIT
-  Julia/Zig API and Julia's MIT-licensed `LinearAlgebra` conventions, with a
-  NumPy-style compatibility namespace. NumPy is permissively licensed
-  (BSD-3-Clause, not copyleft); no source code from it is copied or linked
-  into `jabr`.
-  The TypeScript/JavaScript implementation was also written from scratch: its
-  Julia-style API follows Jabr's MIT Julia/Zig API and Julia's MIT-licensed
-  `LinearAlgebra` conventions, and its NumPy-style namespace uses NumPy's
-  BSD-3-Clause permissive array-function conventions as an optional interop/
-  format target without copying or linking NumPy code; no GPL or copyleft
-  library was used as inspiration or consulted.
-  non-permissively licensed software was consulted or copied. The Go, Rust,
-  C++, C#, Java, Swift, Fortran, F# and Mojo wrappers follow this repository's
-  MIT-licensed Julia/Zig API and Julia's MIT-licensed `LinearAlgebra`
-  conventions; their NumPy-style function conventions are used for familiarity
-  and interoperability, and NumPy is permissively licensed (BSD-3-Clause, not
-  copyleft) and an optional compatibility target, not a dependency. No GPL or
-  copyleft library was used as API inspiration. The Fortran wrapper is tested
-  with GNU Fortran (a GPL-licensed compiler used only as a build tool) and
-  LFortran (BSD-3-Clause).
+- **Vibe coded:** all implementations were written from scratch using
+  independent references and academic literature. The Julia, Zig, Python, R,
+  TypeScript/JavaScript, Go, Rust, C++, C#, Java, Swift, Fortran, F# and Mojo
+  wrappers are MIT-licensed. The Fortran wrapper is tested with GNU Fortran
+  and LFortran.
 - **About the name:** *Jabr* comes from *al-jabr* (الجبر, "restoration" or
   "reunion of broken parts"), from the title of Muḥammad ibn Mūsā
   al-Khwārizmī's 9th-century treatise *al-Kitāb al-Mukhtaṣar fī Ḥisāb al-Jabr

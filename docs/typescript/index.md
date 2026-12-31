@@ -250,17 +250,6 @@ uncompiled type throw an error explaining how to rebuild.
 5. [Dense factorizations](factorizations.md): Cholesky, LDLᵀ, LU, QR and LQ.
 6. [Full example](examples.md): one complete runnable program.
 
-## License and API provenance
+## License
 
-`jabr` and Jabr are MIT-licensed (see `LICENSE`). All implementation code
-in `typescript/` was written from scratch for Jabr. The Julia-style factor,
-solve and linear-algebra APIs follow Jabr's own MIT-licensed Julia/Zig API
-(which in turn follows Julia's MIT-licensed `LinearAlgebra` conventions). The
-NumPy-style namespace and array-function conventions are used for user
-familiarity and array interoperability; NumPy is permissively licensed
-(BSD-3-Clause, not copyleft) and is an optional interoperability/format target
-rather than a dependency, and no source code from it is copied or linked into
-the wrapper. No GPL or copyleft library was used as API inspiration or
-consulted for the implementation. The optional native backend's runtime
-dependency Koffi is MIT-licensed; TypeScript, esbuild and Prettier are
-build-time/development tools only.
+This wrapper and Jabr are MIT-licensed (see [LICENSE](../../typescript/LICENSE)).

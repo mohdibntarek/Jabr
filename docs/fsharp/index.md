@@ -31,11 +31,6 @@ dotnet run --project fsharp/examples/Jabr.Example.fsproj
 - [NumPy-style API](numpy.md)
 - [Full example](examples.md)
 
-## License and API provenance
+## License
 
-This wrapper is MIT-licensed (see `../../fsharp/LICENSE`) and written from
-scratch for Jabr. Factor objects, accessors and solve semantics follow Jabr's
-MIT-licensed Julia/Zig API and Julia's MIT-licensed `LinearAlgebra`
-conventions. NumPy-style conventions follow permissively licensed NumPy
-(BSD-3-Clause); no NumPy source is copied or linked. No GPL or copyleft
-library was used as API inspiration or consulted.
+This wrapper and Jabr are MIT-licensed (see [LICENSE](../../fsharp/LICENSE)).
