@@ -394,6 +394,19 @@ hr { border:0; border-top:1px solid var(--rule); margin:2.5rem 0; }
     <span class="hl-type">MatrixF64</span> lqrec = lq.<span class="hl-fn">reconstruct</span>();
     <span class="hl-fn">check</span>(std::<span class="hl-fn">abs</span>(<span class="hl-fn">lqrec</span>(<span class="hl-number">0</span>, <span class="hl-number">2</span>) - <span class="hl-number">3.0</span>) &lt; <span class="hl-number">1e-10</span>, <span class="hl-string">&quot;lq reconstruct&quot;</span>);
 
+    <span class="hl-comment">// Eigen and singular value decompositions.</span>
+    <span class="hl-keyword">auto</span> es = SPD.<span class="hl-fn">eigen_sym</span>(); <span class="hl-comment">// real ascending values, orthonormal vectors</span>
+    <span class="hl-fn">check</span>(std::<span class="hl-fn">abs</span>(es.<span class="hl-fn">reconstruct</span>()(<span class="hl-number">0</span>, <span class="hl-number">1</span>) - <span class="hl-fn">SPD</span>(<span class="hl-number">0</span>, <span class="hl-number">1</span>)) &lt; <span class="hl-number">1e-10</span>, <span class="hl-string">&quot;eigen_sym reconstruct&quot;</span>);
+    <span class="hl-keyword">auto</span> eg = <span class="hl-type">MatrixF64</span>{{<span class="hl-number">0</span>, -<span class="hl-number">1</span>}, {<span class="hl-number">1</span>, <span class="hl-number">0</span>}}.<span class="hl-fn">eigen</span>(); <span class="hl-comment">// complex values +i, -i</span>
+    <span class="hl-fn">check</span>(std::<span class="hl-fn">abs</span>(eg.<span class="hl-fn">values</span>()[<span class="hl-number">0</span>].<span class="hl-fn">imag</span>() - <span class="hl-number">1.0</span>) &lt; <span class="hl-number">1e-12</span>, <span class="hl-string">&quot;general eigen&quot;</span>);
+    <span class="hl-keyword">auto</span> svd = A.<span class="hl-fn">svd</span>(); <span class="hl-comment">// thin: U is 2x2, S has 2 values, Vt is 2x3</span>
+    <span class="hl-fn">check</span>(std::<span class="hl-fn">abs</span>(svd.<span class="hl-fn">reconstruct</span>()(<span class="hl-number">1</span>, <span class="hl-number">2</span>) - <span class="hl-number">6.0</span>) &lt; <span class="hl-number">1e-10</span>, <span class="hl-string">&quot;svd reconstruct&quot;</span>);
+    <span class="hl-fn">check</span>(svd.<span class="hl-fn">S</span>()[<span class="hl-number">0</span>] &gt;= svd.<span class="hl-fn">S</span>()[<span class="hl-number">1</span>], <span class="hl-string">&quot;singular values descending&quot;</span>);
+    <span class="hl-keyword">auto</span> [w, V] = linalg::<span class="hl-fn">eigh</span>(SPD);
+    <span class="hl-keyword">auto</span> [U, S, <span class="hl-type">Vh</span>] = linalg::<span class="hl-fn">svd</span>(A, <span class="hl-comment">/*full_matrices=*/</span><span class="hl-keyword">false</span>);
+    <span class="hl-fn">check</span>(V.<span class="hl-fn">rows</span>() == <span class="hl-number">3</span> &amp;&amp; U.<span class="hl-fn">cols</span>() == <span class="hl-number">2</span> &amp;&amp; <span class="hl-type">Vh</span>.<span class="hl-fn">rows</span>() == <span class="hl-number">2</span> &amp;&amp; w[<span class="hl-number">0</span>] &lt; w[<span class="hl-number">2</span>] &amp;&amp; S[<span class="hl-number">1</span>] &gt; <span class="hl-number">0</span>,
+          <span class="hl-string">&quot;numpy-style eigh/svd&quot;</span>);
+
     std::cout &lt;&lt; <span class="hl-string">&quot;All C++ examples passed.\n&quot;</span>;
     <span class="hl-keyword">return</span> <span class="hl-number">0</span>;
 }</code></pre>

@@ -330,7 +330,7 @@ m[<span class="hl-number">0</span>, <span class="hl-number">1</span>] = <span cl
 <span class="hl-keyword">var</span> t = gram.<span class="hl-type">Transpose</span>();
 <span class="hl-type">Console</span>.<span class="hl-type">WriteLine</span>(<span class="hl-string">$&quot;t={t.Rows}x{t.Cols}, norm={gram.Norm():F6}, trace={gram.Trace()}&quot;</span>);</code></pre>
 <h2 id="errors-and-scalar-types">Errors and scalar types</h2>
-<p><code>JabrException</code> carries <code>Status</code>, <code>Info</code>, <code>IsSingular</code> and <code>IsNotPositiveDefinite</code>. ABI status codes are <code>0</code> OK through <code>6</code> not positive definite. The high-level C# API is double precision; other scalar types remain available through the C ABI in <code>native/include/jabr.h</code>.</p>
+<p><code>JabrException</code> carries <code>Status</code>, <code>Info</code>, <code>IsSingular</code>, <code>IsNotPositiveDefinite</code> and <code>IsNoConvergence</code>. ABI status codes run from <code>0</code> &#40;OK&#41; through <code>7</code> &#40;no convergence&#41;. The high-level C# API is double precision; other scalar types remain available through the C ABI in <code>native/include/jabr.h</code>.</p>
 <p>Next: <a href="operations.html">Operations and BLAS</a>.</p>
 </div>
 

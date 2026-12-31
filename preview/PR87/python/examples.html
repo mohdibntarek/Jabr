@@ -363,6 +363,16 @@ P, L, U = jabr.<span class="hl-fn">lu</span>(SPD)
 <span class="hl-type">Lq</span>, <span class="hl-type">Qq</span> = jabr.<span class="hl-fn">lq</span>(A)
 <span class="hl-keyword">assert</span> np.<span class="hl-fn">allclose</span>(<span class="hl-type">Lq</span> @ <span class="hl-type">Qq</span>, A)
 
+<span class="hl-comment"># Eigenvalues and singular values (NumPy-style and factor objects).</span>
+w, V = jabr.<span class="hl-fn">eigh</span>(SPD)
+<span class="hl-keyword">assert</span> np.<span class="hl-fn">allclose</span>(SPD @ V, V * w)
+w, V = jabr.<span class="hl-fn">eig</span>(A[:, :<span class="hl-number">2</span>])  <span class="hl-comment"># general solver: complex eigenpairs</span>
+<span class="hl-keyword">assert</span> np.<span class="hl-fn">allclose</span>(A[:, :<span class="hl-number">2</span>] @ V, V * w)
+U, s, <span class="hl-type">Vh</span> = jabr.<span class="hl-fn">svd</span>(A, full_matrices=<span class="hl-keyword">False</span>)
+<span class="hl-keyword">assert</span> np.<span class="hl-fn">allclose</span>((U * s) @ <span class="hl-type">Vh</span>, A)
+E = jabr.<span class="hl-type">LinearAlgebra</span>.<span class="hl-fn">eigen</span>(jabr.<span class="hl-type">Symmetric</span>(SPD))
+<span class="hl-keyword">assert</span> E.hermitian <span class="hl-keyword">and</span> np.<span class="hl-fn">allclose</span>(E.<span class="hl-fn">reconstruct</span>(), SPD)
+
 <span class="hl-comment"># ---------------------------------------------------------------------------</span>
 <span class="hl-comment"># BLAS levels 1-3 (explicit calls, row-major Python API).</span>
 <span class="hl-comment"># ---------------------------------------------------------------------------</span>

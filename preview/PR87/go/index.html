@@ -294,7 +294,7 @@ hr { border:0; border-top:1px solid var(--rule); margin:2.5rem 0; }
 <article>
 <div class="kicker">Go · Chapter 02</div>
 <div class="markdown"><h1 id="go-quick-start">Go quick start</h1>
-<p>The Go package wraps <strong>Jabr&#39;s Zig implementation</strong> &#40;<code>libjabr</code>&#41; through its C ABI. It provides generic dense matrices for <code>float32</code>, <code>float64</code>, <code>complex64</code> and <code>complex128</code>, BLAS levels 1–3, dense Cholesky, LDLT, LU, QR and LQ factorizations, a Julia <code>LinearAlgebra</code>-style workspace API, and a NumPy-style free-function API over the same kernels. The API follows Julia&#39;s <code>LinearAlgebra</code> conventions where they fit Go&#39;s idioms.</p>
+<p>The Go package wraps <strong>Jabr&#39;s Zig implementation</strong> &#40;<code>libjabr</code>&#41; through its C ABI. It provides generic dense matrices for <code>float32</code>, <code>float64</code>, <code>complex64</code> and <code>complex128</code>, BLAS levels 1–3, dense Cholesky, LDLT, LU, QR and LQ factorizations, eigen and singular value decompositions, a Julia <code>LinearAlgebra</code>-style workspace API, and a NumPy-style free-function API over the same kernels. The API follows Julia&#39;s <code>LinearAlgebra</code> conventions where they fit Go&#39;s idioms.</p>
 <p>The wrapper lives in <code>go/</code> and imports as <code>github.com/mohdibntarek/Jabr/go</code>.</p>
 <h2 id="requirements">Requirements</h2>
 <ul>
@@ -360,7 +360,7 @@ replace github.com/mohdibntarek/<span class="hl-type">Jabr</span>/<span class="h
 }</code></pre>
 <h2 id="scalar-types-and-availability">Scalar types and availability</h2>
 <p><code>Scalar</code> is implemented for <code>float32</code> &#40;<code>f32</code>&#41;, <code>float64</code> &#40;<code>f64</code>&#41;, <code>complex64</code> &#40;<code>c32</code>&#41; and <code>complex128</code> &#40;<code>c64</code>&#41;. Complex matrices expose conjugate and adjoint operations; real and complex types can be used through the same generic <code>Matrix&#91;T&#93;</code>, <code>Workspace&#91;T&#93;</code> and factor APIs.</p>
-<p><code>jabr.Load&#40;&#41;</code>, <code>jabr.LibPath&#40;&#41;</code>, <code>jabr.Version&#40;&#41;</code> &#40;ABI version <code>3</code>&#41;, <code>jabr.HasType&#40;tag&#41;</code>, <code>jabr.AvailableTags&#40;&#41;</code>, <code>jabr.ScalarSize&#40;tag&#41;</code> and <code>jabr.ScalarAlign&#40;tag&#41;</code> expose the C ABI metadata:</p>
+<p><code>jabr.Load&#40;&#41;</code>, <code>jabr.LibPath&#40;&#41;</code>, <code>jabr.Version&#40;&#41;</code> &#40;ABI version <code>4</code>&#41;, <code>jabr.HasType&#40;tag&#41;</code>, <code>jabr.AvailableTags&#40;&#41;</code>, <code>jabr.ScalarSize&#40;tag&#41;</code> and <code>jabr.ScalarAlign&#40;tag&#41;</code> expose the C ABI metadata:</p>
 <pre><code class="language-go"><span class="hl-keyword">if</span> err := jabr.<span class="hl-type">Load</span>(); err != <span class="hl-keyword">nil</span> {
     <span class="hl-fn">panic</span>(err)
 }
@@ -374,9 +374,9 @@ ok, _ := jabr.<span class="hl-type">HasType</span>(<span class="hl-string">&quot
 </li>
 <li><p><a href="operations.html">Operations and BLAS</a>: workspaces, <code>Mul</code>/<code>Solve</code>/<code>Inv</code>, explicit BLAS levels 1–3, options, threads and errors.</p>
 </li>
-<li><p><a href="factorizations.html">Dense factorizations</a>: Cholesky, LDLT, LU, QR and LQ factors, solves, reconstruction, determinants and status handling.</p>
+<li><p><a href="factorizations.html">Dense factorizations</a>: Cholesky, LDLT, LU, QR, LQ, eigen and SVD factors, solves, reconstruction, determinants and status handling.</p>
 </li>
-<li><p><a href="numpy.html">NumPy-style API</a>: package-level array, product, norm, factorization and triangular-solve functions.</p>
+<li><p><a href="numpy.html">NumPy-style API</a>: package-level array, product, norm, factorization, <code>Eig</code>/<code>Eigh</code>/<code>SVD</code>, <code>Cond</code>/<code>MatrixRank</code>/<code>Pinv</code> and triangular-solve functions.</p>
 </li>
 <li><p><a href="examples.html">Full Go example</a>: one complete runnable program.</p>
 </li>

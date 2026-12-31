@@ -320,6 +320,14 @@ hr { border:0; border-top:1px solid var(--rule); margin:2.5rem 0; }
 </li>
 <li><p><code>solveTriangular</code> with <code>lower:</code> for matrix or vector right-hand sides.</p>
 </li>
+<li><p><code>eig</code> returns an <code>EigenFactor</code> &#40;complex parts via <code>valuesRe&#40;&#41;</code>, <code>valuesIm&#40;&#41;</code> and so on&#41;, and <code>eigvals</code> returns <code>&#40;re:, im:&#41;</code>.</p>
+</li>
+<li><p><code>eigh&#40;a, lower: true&#41;</code> returns <code>&#40;w, v&#41;</code> with ascending <code>w</code>. It reads the lower triangle by default, like NumPy&#39;s <code>UPLO&#61;&quot;L&quot;</code>. <code>eigvalsh</code> returns <code>w</code>.</p>
+</li>
+<li><p><code>svd&#40;a, fullMatrices: true&#41;</code> returns <code>&#40;u, s, vh&#41;</code> with descending <code>s</code>, and <code>svdvals</code> returns <code>s</code>.</p>
+</li>
+<li><p><code>cond</code>, <code>matrixRank&#40;_:tol:&#41;</code> and <code>pinv&#40;_:rcond:&#41;</code> use NumPy&#39;s default tolerances when <code>tol</code>/<code>rcond</code> is negative &#40;the default&#41;.</p>
+</li>
 </ul>
 <pre><code class="language-swift"><span class="hl-keyword">let</span> spd = <span class="hl-type">NumPy</span>.<span class="hl-fn">array</span>([[<span class="hl-number">4.0</span>, <span class="hl-number">1.0</span>, <span class="hl-number">0.0</span>], [<span class="hl-number">1.0</span>, <span class="hl-number">4.0</span>, <span class="hl-number">1.0</span>], [<span class="hl-number">0.0</span>, <span class="hl-number">1.0</span>, <span class="hl-number">4.0</span>]])
 <span class="hl-keyword">let</span> qr = <span class="hl-keyword">try</span> <span class="hl-type">NumPy</span>.<span class="hl-fn">qr</span>(spd)
@@ -327,7 +335,10 @@ hr { border:0; border-top:1px solid var(--rule); margin:2.5rem 0; }
 <span class="hl-keyword">let</span> slog = <span class="hl-keyword">try</span> <span class="hl-type">NumPy</span>.<span class="hl-fn">slogdet</span>(spd)
 <span class="hl-keyword">let</span> tri = <span class="hl-keyword">try</span> <span class="hl-type">NumPy</span>.<span class="hl-fn">solveTriangular</span>(
     <span class="hl-type">NumPy</span>.<span class="hl-fn">array</span>([[<span class="hl-number">2.0</span>, <span class="hl-number">0.0</span>], [<span class="hl-number">1.0</span>, <span class="hl-number">4.0</span>]]), [<span class="hl-number">2.0</span>, <span class="hl-number">5.0</span>], lower: <span class="hl-keyword">true</span>)
-<span class="hl-fn">print</span>(qr.q.rows, qr.r.cols, lu.p.rows, slog.logabsdet, tri)</code></pre>
+<span class="hl-fn">print</span>(qr.q.rows, qr.r.cols, lu.p.rows, slog.logabsdet, tri)
+<span class="hl-keyword">let</span> (w, v) = <span class="hl-keyword">try</span> <span class="hl-type">NumPy</span>.<span class="hl-fn">eigh</span>(spd)
+<span class="hl-keyword">let</span> svd = <span class="hl-keyword">try</span> <span class="hl-type">NumPy</span>.<span class="hl-fn">svd</span>(spd, fullMatrices: <span class="hl-keyword">false</span>)
+<span class="hl-fn">print</span>(w, v.rows, svd.s, <span class="hl-keyword">try</span> <span class="hl-type">NumPy</span>.<span class="hl-fn">cond</span>(spd), <span class="hl-keyword">try</span> <span class="hl-type">NumPy</span>.<span class="hl-fn">matrixRank</span>(spd))</code></pre>
 <h2 id="library-information">Library information</h2>
 <p><code>JabrInfo</code> exposes <code>load&#40;&#41;</code>, <code>version&#40;&#41;</code>, <code>isLoaded</code>, <code>hasType&#40;_:&#41;</code>, <code>availableTags&#40;&#41;</code>, <code>scalarSize&#40;_:&#41;</code> and <code>scalarAlign&#40;_:&#41;</code>. The high-level Swift API is double precision; other scalar types are available through the C ABI in <code>native/include/jabr.h</code>.</p>
 <p>Next: <a href="examples.html">Full example</a>.</p>

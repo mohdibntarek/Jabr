@@ -299,7 +299,7 @@ hr { border:0; border-top:1px solid var(--rule); margin:2.5rem 0; }
 <ul>
 <li><p><strong>Explicit allocators and <code>io</code>.</strong> <code>Workspace</code> is created with an allocator and <code>io</code>; matrix constructors that own memory take an allocator; factor constructors and <code>solve</code> take an explicit allocator; operations that need a temporary take one in their options. Free with the same allocator.</p>
 </li>
-<li><p><strong>Errors, not panics.</strong> Invalid sizes, strides and arguments return <code>jabr.Error</code> &#40;<code>DimensionMismatch</code>, <code>InvalidArgument</code>, <code>InvalidThreadCount</code>, <code>OutOfMemory</code>, <code>AllocatorRequired</code>, <code>Singular</code>, <code>NotPositiveDefinite</code>&#41;.</p>
+<li><p><strong>Errors, not panics.</strong> Invalid sizes, strides and arguments return <code>jabr.Error</code> &#40;<code>DimensionMismatch</code>, <code>InvalidArgument</code>, <code>InvalidThreadCount</code>, <code>OutOfMemory</code>, <code>AllocatorRequired</code>, <code>Singular</code>, <code>NotPositiveDefinite</code>, <code>NoConvergence</code>&#41;.</p>
 </li>
 <li><p><strong>Options structs with defaults</strong>, so <code>.&#123;&#125;</code> is the common case.</p>
 </li>

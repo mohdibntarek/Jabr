@@ -296,10 +296,10 @@ hr { border:0; border-top:1px solid var(--rule); margin:2.5rem 0; }
 <div class="markdown"><h1 id="dense-factorizations-40kotlin41">Dense factorizations &#40;Kotlin&#41;</h1>
 <p><code>Workspace</code> constructors return factor objects with Julia-style accessors, solves, reconstruction and determinants. Pivots and permutations are <strong>0-based</strong>.</p>
 <h2 id="entry-points">Entry points</h2>
-<table><tr><th align="right">Call</th><th align="right">Result</th></tr><tr><td align="right"><code>ws.cholesky&#40;a&#41;</code></td><td align="right"><code>CholeskyFactor</code> &#40;<code>A ≈ L Lᵀ</code>/<code>L Lᴴ</code>&#41;</td></tr><tr><td align="right"><code>ws.ldlt&#40;a&#41;</code> / <code>ws.ldlt&#40;a, true&#41;</code></td><td align="right"><code>LDLTFactor</code>, Bunch–Kaufman by default; <code>true</code> selects unpivoted</td></tr><tr><td align="right"><code>ws.lu&#40;a&#41;</code></td><td align="right"><code>LUFactor</code> with partial pivoting</td></tr><tr><td align="right"><code>ws.qr&#40;a&#41;</code> / <code>ws.qr&#40;a, true&#41;</code></td><td align="right"><code>QRFactor</code>; <code>true</code> enables column pivoting</td></tr><tr><td align="right"><code>ws.lq&#40;a&#41;</code></td><td align="right"><code>LQFactor</code></td></tr></table>
+<table><tr><th align="right">Call</th><th align="right">Result</th></tr><tr><td align="right"><code>ws.cholesky&#40;a&#41;</code></td><td align="right"><code>CholeskyFactor</code> &#40;<code>A ≈ L Lᵀ</code>/<code>L Lᴴ</code>&#41;</td></tr><tr><td align="right"><code>ws.ldlt&#40;a&#41;</code> / <code>ws.ldlt&#40;a, true&#41;</code></td><td align="right"><code>LDLTFactor</code>, Bunch–Kaufman by default; <code>true</code> selects unpivoted</td></tr><tr><td align="right"><code>ws.lu&#40;a&#41;</code></td><td align="right"><code>LUFactor</code> with partial pivoting</td></tr><tr><td align="right"><code>ws.qr&#40;a&#41;</code> / <code>ws.qr&#40;a, true&#41;</code></td><td align="right"><code>QRFactor</code>; <code>true</code> enables column pivoting</td></tr><tr><td align="right"><code>ws.lq&#40;a&#41;</code></td><td align="right"><code>LQFactor</code></td></tr><tr><td align="right"><code>ws.eigenSym&#40;a&#41;</code> / <code>ws.eigenSym&#40;a, true&#41;</code></td><td align="right"><code>SymEigenFactor</code>: real ascending eigenvalues of a symmetric matrix; reads the upper triangle unless <code>true</code> &#40;lower&#41;</td></tr><tr><td align="right"><code>ws.eigen&#40;a&#41;</code></td><td align="right"><code>EigenFactor</code>: complex eigenvalues/eigenvectors of a general square matrix</td></tr><tr><td align="right"><code>ws.svd&#40;a&#41;</code> / <code>ws.svd&#40;a, true&#41;</code></td><td align="right"><code>SVDFactor</code>: thin SVD by default; <code>true</code> makes <code>U</code> and <code>Vt</code> square</td></tr></table>
 <h2 id="factor-objects">Factor objects</h2>
 <ul>
-<li><p><code>CholeskyFactor</code>: <code>L&#40;&#41;</code>, <code>U&#40;&#41;</code>, <code>factors&#40;&#41;</code>, <code>solve&#40;Matrix&#41;</code>, <code>solve&#40;double&#91;&#93;&#41;</code>, <code>reconstruct&#40;&#41;</code>, <code>det&#40;&#41;</code>, <code>success&#40;&#41;</code>, <code>info&#40;&#41;</code>.</p>
+<li><p><code>CholeskyFactor</code>: <code>L&#40;&#41;</code>, <code>U&#40;&#41;</code>, <code>factors&#40;&#41;</code>, <code>solve&#40;Matrix&#41;</code>, <code>solve&#40;DoubleArray&#41;</code>, <code>reconstruct&#40;&#41;</code>, <code>det&#40;&#41;</code>, <code>success&#40;&#41;</code>, <code>info&#40;&#41;</code>.</p>
 </li>
 <li><p><code>LUFactor</code>: <code>L&#40;&#41;</code>, <code>U&#40;&#41;</code>, <code>P&#40;&#41;</code>, <code>IPiv&#40;&#41;</code>, <code>factors&#40;&#41;</code>, <code>solve&#40;...&#41;</code>, <code>reconstruct&#40;&#41;</code>, <code>det&#40;&#41;</code>, <code>success&#40;&#41;</code>, <code>info&#40;&#41;</code>.</p>
 </li>
@@ -309,7 +309,14 @@ hr { border:0; border-top:1px solid var(--rule); margin:2.5rem 0; }
 </li>
 <li><p><code>LQFactor</code>: <code>L&#40;&#41;</code>, <code>Q&#40;&#41;</code>, <code>factors&#40;&#41;</code>, <code>qr&#40;&#41;</code>, <code>solve&#40;...&#41;</code>, <code>reconstruct&#40;&#41;</code>, <code>det&#40;&#41;</code>.</p>
 </li>
+<li><p><code>SymEigenFactor</code>: <code>values&#40;&#41;</code> &#40;<code>DoubleArray</code>&#41;, <code>vectors&#40;&#41;</code> &#40;orthonormal columns&#41;, <code>hermitian&#40;&#41;</code> &#40;<code>true</code>&#41;, <code>reconstruct&#40;&#41;</code> &#40;<code>V diag&#40;w&#41; Vᵀ</code>&#41;.</p>
+</li>
+<li><p><code>EigenFactor</code>: complex results as real and imaginary parts, <code>valuesRe&#40;&#41;</code>, <code>valuesIm&#40;&#41;</code>, <code>vectorsRe&#40;&#41;</code>, <code>vectorsIm&#40;&#41;</code> &#40;unit-norm columns&#41;. Conjugate pairs are adjacent with the positive imaginary part first. Also <code>hermitian&#40;&#41;</code> &#40;<code>false</code>&#41; and <code>reconstruct&#40;&#41;</code>, which returns <code>Array&lt;Matrix&gt;</code> <code>&#91;re, im&#93;</code> for <code>V diag&#40;w&#41; V⁻¹</code>; for a real input the imaginary part is rounding error.</p>
+</li>
+<li><p><code>SVDFactor</code>: <code>U&#40;&#41;</code>, <code>S&#40;&#41;</code> &#40;descending <code>DoubleArray</code>&#41;, <code>Vt&#40;&#41;</code>, <code>V&#40;&#41;</code>, <code>full&#40;&#41;</code>, <code>reconstruct&#40;&#41;</code> &#40;<code>U&#91;:, :k&#93; diag&#40;S&#41; Vt&#91;:k, :&#93;</code> with <code>k &#61; min&#40;m, n&#41;</code>&#41;.</p>
+</li>
 </ul>
+<p>Values-only helpers skip the vectors: <code>ws.eigvalsSym&#40;a&#91;, lower&#93;&#41;</code>, <code>ws.eigvals&#40;a&#41;</code> &#40;returns <code>Array&lt;DoubleArray&gt;</code> <code>&#91;re, im&#93;</code>&#41; and <code>ws.svdvals&#40;a&#41;</code>.</p>
 <pre><code class="language-kotlin">val a = Matrix.array(arrayOf(
     doubleArrayOf(4.0, 1.0, 0.0),
     doubleArrayOf(1.0, 4.0, 1.0),
@@ -326,9 +333,14 @@ Workspace().use { ws -&gt;
     val lu = ws.lu(a)
     println(lu.L())
     println(lu.U())
+
+    val eig = ws.eigenSym(a)
+    println(&quot;eigenvalues=${eig.values().contentToString()}&quot;)
+    val svd = ws.svd(a)
+    println(&quot;singular values=${svd.S().contentToString()}&quot;)
 }</code></pre>
 <h2 id="errors-and-singular-matrices">Errors and singular matrices</h2>
-<p><code>FactorizationException</code>-style failures are surfaced as <code>JabrException</code> with <code>isSingular&#40;&#41;</code> or <code>isNotPositiveDefinite&#40;&#41;</code> set. <code>ws.solve&#40;a, b&#41;</code> uses LU with partial pivoting and throws on dimension errors or singular input; check <code>factor.success&#40;&#41;</code>/<code>info&#40;&#41;</code> for the exact first failing pivot.</p>
+<p><code>FactorizationException</code>-style failures are surfaced as <code>JabrException</code> with <code>isSingular&#40;&#41;</code>, <code>isNotPositiveDefinite&#40;&#41;</code> or &#40;for eigen/SVD iterations&#41; <code>isNoConvergence&#40;&#41;</code> set. <code>ws.solve&#40;a, b&#41;</code> uses LU with partial pivoting and throws on dimension errors or singular input; check <code>factor.success&#40;&#41;</code>/<code>info&#40;&#41;</code> for the exact first failing pivot.</p>
 <p>Next: <a href="numpy.html">NumPy-style API</a>.</p>
 </div>
 

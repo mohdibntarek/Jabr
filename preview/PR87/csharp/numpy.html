@@ -314,6 +314,14 @@ hr { border:0; border-top:1px solid var(--rule); margin:2.5rem 0; }
 </li>
 <li><p><code>Cholesky</code>, <code>Qr</code> &#40;returns <code>&#40;Q, R&#41;</code>&#41;, <code>QrPivoted</code> &#40;returns <code>&#40;Q, R, P&#41;</code>&#41;, <code>Lu</code> &#40;returns <code>&#40;P, L, U&#41;</code>&#41;, <code>Lq</code>, <code>Ldlt</code>, <code>SolveTriangular</code>.</p>
 </li>
+<li><p><code>Eig</code> returns <code>&#40;Complex&#91;&#93; W, Complex&#91;,&#93; V&#41;</code>, and <code>Eigvals</code> returns the complex eigenvalues.</p>
+</li>
+<li><p><code>Eigh&#40;a, lower: true&#41;</code> returns <code>&#40;double&#91;&#93; W, Matrix V&#41;</code> with ascending <code>W</code>. It reads the lower triangle by default, like NumPy&#39;s <code>UPLO&#61;&quot;L&quot;</code>. <code>Eigvalsh</code> returns <code>W</code> only.</p>
+</li>
+<li><p><code>Svd&#40;a, fullMatrices: true&#41;</code> returns <code>&#40;Matrix U, double&#91;&#93; S, Matrix Vh&#41;</code> with descending <code>S</code>, and <code>Svdvals</code> returns <code>S</code> only.</p>
+</li>
+<li><p><code>Cond&#40;a&#41;</code> is the 2-norm condition number. <code>MatrixRank&#40;a, tol: -1&#41;</code> uses the default tolerance <code>S&#91;0&#93; * max&#40;m, n&#41; * eps</code> when <code>tol</code> is negative. <code>Pinv&#40;a, rcond: -1&#41;</code> is the pseudo-inverse via the thin SVD &#40;a negative <code>rcond</code> selects NumPy&#39;s default <code>1e-15</code>&#41;.</p>
+</li>
 </ul>
 <pre><code class="language-csharp"><span class="hl-keyword">var</span> spd = <span class="hl-type">NumPy</span>.<span class="hl-type">Array</span>(<span class="hl-keyword">new</span>[] {
     <span class="hl-keyword">new</span>[] { <span class="hl-number">4.0</span>, <span class="hl-number">1.0</span>, <span class="hl-number">0.0</span> },
@@ -324,7 +332,10 @@ hr { border:0; border-top:1px solid var(--rule); margin:2.5rem 0; }
 <span class="hl-keyword">var</span> (p, l, u) = <span class="hl-type">NumPy</span>.<span class="hl-type">Lu</span>(spd);
 <span class="hl-keyword">var</span> ldlt = <span class="hl-type">NumPy</span>.<span class="hl-type">Ldlt</span>(spd);
 <span class="hl-keyword">var</span> slog = <span class="hl-type">NumPy</span>.<span class="hl-type">Slogdet</span>(spd);
-<span class="hl-type">Console</span>.<span class="hl-type">WriteLine</span>(<span class="hl-string">$&quot;qr=({q.Rows}x{q.Cols}), ldlt={ldlt.Success}, logabs={slog[1]:F6}&quot;</span>);</code></pre>
+<span class="hl-type">Console</span>.<span class="hl-type">WriteLine</span>(<span class="hl-string">$&quot;qr=({q.Rows}x{q.Cols}), ldlt={ldlt.Success}, logabs={slog[1]:F6}&quot;</span>);
+<span class="hl-keyword">var</span> (w, v) = <span class="hl-type">NumPy</span>.<span class="hl-type">Eigh</span>(spd);
+<span class="hl-keyword">var</span> (uu, s, vh) = <span class="hl-type">NumPy</span>.<span class="hl-type">Svd</span>(spd, fullMatrices: <span class="hl-keyword">false</span>);
+<span class="hl-type">Console</span>.<span class="hl-type">WriteLine</span>(<span class="hl-string">$&quot;w0={w[0]:F6}, cond={NumPy.Cond(spd):F6}, rank={NumPy.MatrixRank(spd)}&quot;</span>);</code></pre>
 <h2 id="library-information">Library information</h2>
 <p><code>JabrInfo</code> exposes <code>Load&#40;&#41;</code>, <code>Version</code>, <code>LibraryPath</code>, <code>HasType&#40;tag&#41;</code>, <code>AvailableTags&#40;&#41;</code>, <code>ScalarSize&#40;tag&#41;</code> and <code>ScalarAlign&#40;tag&#41;</code>. The high-level API is double precision; other scalar types are available through the C ABI.</p>
 <p>Next: <a href="examples.html">Full example</a>.</p>

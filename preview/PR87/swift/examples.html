@@ -319,6 +319,12 @@ hr { border:0; border-top:1px solid var(--rule); margin:2.5rem 0; }
     <span class="hl-comment">// NumPy-style API.</span>
     <span class="hl-keyword">let</span> qr = <span class="hl-keyword">try</span> <span class="hl-type">NumPy</span>.<span class="hl-fn">qr</span>(a.transpose)
     <span class="hl-fn">print</span>(<span class="hl-string">&quot;QR: Q is \(qr.q.rows)x\(qr.q.cols), R is \(qr.r.rows)x\(qr.r.cols)&quot;</span>)
+
+    <span class="hl-comment">// Eigen and singular value decompositions.</span>
+    <span class="hl-keyword">let</span> eig = <span class="hl-keyword">try</span> ws.<span class="hl-fn">eigenSym</span>(spd) <span class="hl-comment">// real ascending eigenvalues</span>
+    <span class="hl-fn">print</span>(<span class="hl-string">&quot;eigenvalues = \(eig.values())&quot;</span>)
+    <span class="hl-keyword">let</span> svd = <span class="hl-keyword">try</span> ws.<span class="hl-fn">svd</span>(a) <span class="hl-comment">// thin: U 2x2, S length 2, Vt 2x3</span>
+    <span class="hl-fn">print</span>(<span class="hl-string">&quot;singular values = \(svd.S()), rank = \(try NumPy.matrixRank(a))&quot;</span>)
     <span class="hl-fn">print</span>(<span class="hl-string">&quot;f64 available:&quot;</span>, <span class="hl-keyword">try</span> <span class="hl-type">JabrInfo</span>.<span class="hl-fn">hasType</span>(<span class="hl-string">&quot;f64&quot;</span>))
 } <span class="hl-keyword">catch</span> {
     <span class="hl-fn">fatalError</span>(<span class="hl-string">&quot;Jabr Swift example failed: \(error)&quot;</span>)
