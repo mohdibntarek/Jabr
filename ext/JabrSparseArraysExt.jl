@@ -15,7 +15,7 @@ for S in (
 )
     @eval begin
         Base.:\(B::$S, A::Jabr._ZigData) = Jabr._ldiv_other(B, A)
-        Base.:\(B::$S, x::Jabr.Zig.LayoutVector) = Jabr._tri_solve(B, x)
+        Base.:\(B::$S, x::Jabr._ZigVec) = Jabr._tri_solve(B, x)
     end
 end
 

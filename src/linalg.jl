@@ -334,6 +334,10 @@ const _ZigData = let D = _ZigBase
     D
 end
 const _ZigOrView = Union{_ZigBase,_JabrView}
+# Zig vectors and 1-D views of Zig arrays.
+const _ZigVec = Union{
+    Zig.LayoutVector,SubArray{<:Any,1,<:Union{Zig.LayoutVector,Zig.LayoutMatrix}}
+}
 _zigtype(::Type) = false
 function _zigtype(
     ::Type{

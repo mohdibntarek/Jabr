@@ -91,8 +91,8 @@ When `LinearAlgebra` is loaded, the `JabrLinearAlgebraExt` extension adds:
   own functions.
 - **On Zig data, LinearAlgebra's wrapper constructors give Jabr's views**:
   `UpperTriangular(Z)` is `upper(Z)`, `Symmetric(Z, :L)` is `symmetric(Z, :L)`, `Transpose(Z)`
-  and `Adjoint(Z)` are `transpose(Z)` and `adjoint(Z)`, and so on, nested up
-  to four deep (`LowerTriangular(Symmetric(Z))` is
+  and `Adjoint(Z)` are `transpose(Z)` and `adjoint(Z)`, and so on, at any
+  nesting depth (`LowerTriangular(Symmetric(Z))` is
   `lower(symmetric(Z))`). This covers Zig matrices, Zig packed matrices,
   views of Zig matrices (`view(Z, [2, 1], :)`, whose transpose is a view of
   `transpose(Z)`) and Jabr views of these. `*`, `\` and `/` then run on the
@@ -114,7 +114,8 @@ When `LinearAlgebra` is loaded, the `JabrLinearAlgebraExt` extension adds:
   `ldiv!(F, Z)` and `rdiv!(Z, F)` with a LinearAlgebra factorization `F` are
   not intercepted, and neither is `mul!` into a view of a Zig matrix
   (`mul!(view(C, p, :), A, B)`).
-- Zig data (a matrix, or a Zig vector) as the right-hand side of `\` or the numerator of `/` with another
+- Zig data (a Zig matrix or vector, a view of one, or Jabr views of these
+  nested up to three deep) as the right-hand side of `\` or the numerator of `/` with another
   divisor (`P \ Z`, `Z / P`, including LinearAlgebra's structured matrices
   and SparseArrays' sparse matrices) also runs on Jabr; it throws unless `P`
   is on Zig too. `x \ A` with a vector `x` is LinearAlgebra's

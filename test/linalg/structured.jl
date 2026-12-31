@@ -405,7 +405,7 @@ ZIG64 &&
         @test Matrix(X) ≈ Matrix(B) / Symmetric(Matrix(Z))
     end
 
-# Zig data (and Jabr views of it, nested up to four deep) on either side of `*`, `\`
+# Zig data (and Jabr views of it, nested up to three deep) on either side of `*`, `\`
 # and `/` dispatches to Jabr, never to LinearAlgebra's generic methods, and
 # without ambiguities. (`detect_ambiguities` misses some of these.)
 ZIG64 &&
@@ -738,9 +738,20 @@ _misc() && @testset "other packages' types with Jabr views" begin
     @test OtherF(M) \ upper(J) ≈ M \ UpperTriangular(M)
     @test OtherV(randn(2)) * Jabr.Julia.ColMajorMatrix(randn(1, 3)) isa Matrix
     if ZIG64
-        # A view of a Zig matrix whose transpose isn't a view, as `B` of `/`.
-        B = view(Jabr.Zig.ColMajorMatrix(randn(4, 4)), [1, 2], :, 1)
-        @test Matrix(B / Jabr.Zig.ColMajorMatrix(M)) ≈ Matrix(B) / M
+        # Zig vectors and 1-D views of Zig data next to other data throw.
+        P = randn(4, 4) + 4I
+        zv = ZigVector(randn(4))
+        for x in (
+            zv,
+            view(zv, 1:4),
+            view(zv, [2, 1, 3, 4]),
+            view(Jabr.Zig.ColMajorMatrix(P), :, 1),
+        )
+            @test_throws ArgumentError P \ x
+            @test_throws ArgumentError Symmetric(P) \ x
+        end
+        @test_throws ArgumentError ZigVector(randn(3)) / fill(2.0, 1, 1)
+        @test_throws ArgumentError ZigVector(randn(3)) / Diagonal([2.0])
     end
 end
 

@@ -192,9 +192,6 @@ function Jabr._dense_rsolve(B::AbstractMatrix, A::AbstractMatrix)
     LA.checksquare(A)  # no least-squares `/`
     size(B, 2) == size(A, 1) ||
         throw(DimensionMismatch("B has size $(size(B)), A has size $(size(A))"))
-    # A view of a Zig matrix whose transpose isn't a view: a copy.
-    B = _transposable(B) ? B : copyto!(similar(parent(B), eltype(B), size(B)), B)
-    A = _transposable(A) ? A : copyto!(similar(parent(A), eltype(A), size(A)), A)
     Xt = Jabr._dense_solve(transpose(A), transpose(B))
     X = Jabr._result(B, A, eltype(Xt), size(B, 1), size(B, 2))
     return copyto!(X, transpose(Xt))
@@ -207,7 +204,7 @@ end
 # Zig data never sits inside a LinearAlgebra wrapper, where LinearAlgebra's
 # generic code would run on it: `UpperTriangular(Z)` is `upper(Z)`,
 # `Symmetric(Z, :L)` is `symmetric(Z, :L)`, `Transpose(Z)` is `transpose(Z)`
-# (the flipped Zig matrix), and so on, nested up to four deep
+# (the flipped Zig matrix), and so on, at any nesting depth
 # (`LowerTriangular(Symmetric(Z))` is `lower(symmetric(Z))`). Jabr's own
 # `*`, `\`, `/`, `mul!`, ... then take them: the Zig kernels, or an
 # `ArgumentError`. Wrappers of other data are LinearAlgebra's as usual.
@@ -224,8 +221,6 @@ _transpose(A) = transpose(A)
 _rowcol(I) = length(I) == 2 && all(i -> i isa AbstractVector, I)
 _big(I) = filter(i -> !(i isa Union{Integer,CartesianIndex}), I)
 _onematrix(I) = (b=_big(I); length(b) == 1 && b[1] isa AbstractMatrix)
-_transposable(A) = true
-_transposable(A::_ZigSub) = (I=parentindices(A); _rowcol(I) || _onematrix(I))
 function _transpose(A::_ZigSub)
     I = parentindices(A)
     _rowcol(I) && return view(transpose(parent(A)), reverse(I)...)
@@ -372,9 +367,19 @@ for S in _OTHER_SIDE
 end
 # A Zig vector on the right of `\` (also `x' / B`, which LinearAlgebra
 # computes as `B' \ x`).
-Base.:\(B::AbstractMatrix, x::Jabr.Zig.LayoutVector) = Jabr._tri_solve(B, x)
+Base.:\(B::AbstractMatrix, x::Jabr._ZigVec) = Jabr._tri_solve(B, x)
 for S in _OTHER_SIDE
-    @eval Base.:\(B::$S, x::Jabr.Zig.LayoutVector) = Jabr._tri_solve(B, x)
+    @eval Base.:\(B::$S, x::Jabr._ZigVec) = Jabr._tri_solve(B, x)
+end
+# A Zig vector divided by another divisor (`zv / P`): Jabr's mixing error.
+function _zigvec_rdiv(x, B)
+    Jabr._check_zig_args(x, B)
+    return invoke(/, Tuple{AbstractVector,AbstractMatrix}, x, B)
+end
+Base.:/(x::Jabr._ZigVec, B::AbstractMatrix) = _zigvec_rdiv(x, B)
+for S in _OTHER_SIDE
+    S === _JabrMat && continue
+    @eval Base.:/(x::Jabr._ZigVec, B::$S) = _zigvec_rdiv(x, B)
 end
 # Dividing by a row vector is LinearAlgebra's least-squares solve, which
 # works through Jabr's products.
@@ -391,7 +396,7 @@ function Base.:/(A::_ZigData, x::AbstractVector)
 end
 
 # Plain and Zig vectors (other packages' vectors keep their methods).
-const _ColVec = Union{Vector,Jabr.Zig.LayoutVector}
+const _ColVec = Union{Vector,Jabr._ZigVec}
 # A column vector times or divided by a Jabr matrix (as an n×1 matrix; the
 # quotient is a vector, as in LinearAlgebra).
 function Base.:*(x::_ColVec, A::_JabrMat)
@@ -406,6 +411,8 @@ function Base.:/(x::_ColVec, A::_JabrMat)
     X = Jabr._tri_rsolve(reshape(x, length(x), 1), A)
     return copyto!(Jabr._result_vec(A, x, eltype(X), length(x)), vec(X))
 end
+# Tie-breaker with the Zig-vector `/` above.
+Base.:/(x::Jabr._ZigVec, A::_JabrMat) = invoke(/, Tuple{_ColVec,_JabrMat}, x, A)
 
 # ---------------------------------------------------------------------------
 # LinearAlgebra's factorizations and matrix functions
@@ -424,9 +431,7 @@ const _JABR_FACTOR = (
 _invoke_type(A::AbstractMatrix) = AbstractMatrix{eltype(A)}
 _invoke_type(x) = typeof(x)
 const _ZigVecs = Union{
-    Jabr.Zig.LayoutVector,
-    LA.Adjoint{<:Any,<:Jabr.Zig.LayoutVector},
-    LA.Transpose{<:Any,<:Jabr.Zig.LayoutVector},
+    Jabr._ZigVec,LA.Adjoint{<:Any,<:Jabr._ZigVec},LA.Transpose{<:Any,<:Jabr._ZigVec}
 }
 function _la_numeric(F, f, args...; kwargs...)
     for A in args
@@ -622,7 +627,7 @@ for (op, pos) in ((:\, 2), (:/, 1))
         O = Base.rewrap_unionall(sig.parameters[pos + 1], m.sig)
         T <: _LAFact && _ZigOrView <: O && push!(sigs, T)
     end
-    Zs = pos == 2 ? (_ZigData, Jabr.Zig.LayoutVector) : (_ZigData, _ZigVecs)
+    Zs = pos == 2 ? (_ZigData, Jabr._ZigVec) : (_ZigData, _ZigVecs)
     for T in unique(sigs), Z in Zs
         if pos == 2
             @eval (::typeof($F))(D::$T, B::$Z) = _la_numeric($F, $(QuoteNode(op)), D, B)
