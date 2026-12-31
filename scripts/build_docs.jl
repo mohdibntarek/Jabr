@@ -878,14 +878,10 @@ a:hover { text-decoration-color:var(--accent); }
 .wordmark .glyph { font:600 1.9rem/1 var(--serif); color:var(--rain, var(--accent)); }
 .wordmark .name { font:600 1.6rem/1 var(--serif); letter-spacing:.01em; }
 .lede { max-width:45rem; text-align:center; text-wrap:balance; margin:.9rem 0 1.4rem; font:1.08rem/1.6 var(--serif); color:var(--mast-ink); opacity:.88; }
-.chapter-head { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between;
-  gap:.5rem 1rem; margin:0 0 1.5rem; }
-.chapter-head h1 { margin:0; }
-.lang-float { display:flex; align-items:center; gap:.55rem; max-width:100%; margin-left:auto;
-  min-height:1.6rem; }
+.lang-float { position:fixed; top:12rem; right:max(1rem, env(safe-area-inset-right));
+  z-index:70; display:flex; align-items:center; gap:.55rem;
+  max-width:calc(100vw - 2rem); }
 .lang-float.is-stuck .lang-label { display:none; }
-.lang-float.is-stuck .lang-select { position:fixed; top:max(1rem, env(safe-area-inset-top));
-  right:max(1rem, env(safe-area-inset-right)); z-index:70; }
 .lang-label { white-space:nowrap; font-size:.72rem; font-weight:600; letter-spacing:.14em;
   text-transform:uppercase; color:var(--mast-dim); }
 .repo { color:var(--mast-ink); white-space:nowrap; font-weight:600;
@@ -1540,12 +1536,25 @@ const LANG_JS = raw"""<script>
   const holder = document.querySelector(".lang-float");
   if (!select) return;
   if (holder) {
+    const kicker = document.querySelector(".kicker");
+    let anchorTop = 0;
+    const measure = () => {
+      if (!kicker) return;
+      const r = kicker.getBoundingClientRect();
+      anchorTop = r.top + window.scrollY + (r.height - holder.offsetHeight) / 2;
+    };
     const update = () => {
-      holder.classList.toggle("is-stuck", holder.getBoundingClientRect().top <= 16);
+      if (!anchorTop) measure();
+      const y = anchorTop - window.scrollY;
+      holder.classList.toggle("is-stuck", y <= 16);
+      holder.style.top = Math.max(16, y) + "px";
     };
     update();
     window.addEventListener("scroll", update, { passive: true });
-    window.addEventListener("resize", update);
+    window.addEventListener("resize", () => {
+      anchorTop = 0;
+      update();
+    });
   }
   document.addEventListener("click", (event) => {
     if (select.open && !select.contains(event.target)) select.open = false;
@@ -1630,17 +1639,10 @@ function render_page(page)
     page.section === :home && tailor_overview!(md, page.lang)
     body = sprint(io -> show(io, MIME("text/html"), md))
     body = add_heading_ids(highlight_code_blocks(rewrite_links(body, page)))
+    ptitle = page_title(body, page.label)
     lang_float = """<div class="lang-float"><span class="lang-label">Choose your language</span>
 $(render_language_selector(page))
 </div>"""
-    m = match(r"<h1[^>]*>.*?</h1>"s, body)
-    if m === nothing
-        body = lang_float * "\n" * body
-    else
-        block = "<div class=\"chapter-head\">" * m.match * "\n" * lang_float * "</div>"
-        body = replace(body, m.match => block; count=1)
-    end
-    ptitle = page_title(body, page.label)
     extra = basename(page.slug) == "benchmarking" ? BENCH_JS : ""
     body = embed_bench_widget(body)
     edit_url = "$(SOURCE_URL)/blob/$(SOURCE_BRANCH)/$(page.source)"
@@ -1655,6 +1657,7 @@ $(render_language_selector(page))
 </head>
 <body class="lang-$(page.lang)">
 $(render_mast(page))
+$(lang_float)
 <div class="page">
 $(render_rail(page, body))
 <article>
