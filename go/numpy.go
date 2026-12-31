@@ -1,6 +1,7 @@
 package jabr
 
 import (
+	"errors"
 	"math"
 	"math/cmplx"
 	"sync"
@@ -427,4 +428,156 @@ func SolveTriangular[T Scalar](a *Matrix[T], b []T, opts *SolveTriangularOptions
 		res[i] = out.At(i, 0)
 	}
 	return res, nil
+}
+
+// Eig returns the complex eigenvalues and unit-norm eigenvectors (columns) of
+// a general square matrix (NumPy np.linalg.eig).
+func Eig[T Scalar](a *Matrix[T]) ([]complex128, *Matrix[complex128], error) {
+	ws, err := defaultWorkspace[T]()
+	if err != nil {
+		return nil, nil, err
+	}
+	f, err := ws.Eigen(a)
+	if err != nil {
+		return nil, nil, err
+	}
+	return f.Values(), f.Vectors(), nil
+}
+
+// Eigvals returns the complex eigenvalues of a general square matrix (NumPy
+// np.linalg.eigvals).
+func Eigvals[T Scalar](a *Matrix[T]) ([]complex128, error) {
+	ws, err := defaultWorkspace[T]()
+	if err != nil {
+		return nil, err
+	}
+	return ws.Eigvals(a)
+}
+
+// Eigh returns the real ascending eigenvalues and orthonormal eigenvectors of
+// a symmetric/Hermitian matrix, reading the lower triangle (NumPy
+// np.linalg.eigh with UPLO="L").
+func Eigh[T Scalar](a *Matrix[T]) ([]float64, *Matrix[T], error) {
+	ws, err := defaultWorkspace[T]()
+	if err != nil {
+		return nil, nil, err
+	}
+	f, err := ws.EigenSymWith(a, EigenOptions{Lower: true})
+	if err != nil {
+		return nil, nil, err
+	}
+	return f.Values(), f.Vectors(), nil
+}
+
+// Eigvalsh returns the real ascending eigenvalues of a symmetric/Hermitian
+// matrix, reading the lower triangle (NumPy np.linalg.eigvalsh).
+func Eigvalsh[T Scalar](a *Matrix[T]) ([]float64, error) {
+	ws, err := defaultWorkspace[T]()
+	if err != nil {
+		return nil, err
+	}
+	return ws.EigvalsSym(a, EigenOptions{Lower: true})
+}
+
+// SVD returns (U, S, Vt) with descending S (NumPy np.linalg.svd). U and Vt
+// are square when fullMatrices is true and thin otherwise.
+func SVD[T Scalar](a *Matrix[T], fullMatrices bool) (*Matrix[T], []float64, *Matrix[T], error) {
+	ws, err := defaultWorkspace[T]()
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	f, err := ws.SVDWith(a, SVDOptions{Full: fullMatrices})
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	return f.U(), f.S(), f.Vt(), nil
+}
+
+// SVDVals returns the singular values in descending order (NumPy
+// np.linalg.svdvals).
+func SVDVals[T Scalar](a *Matrix[T]) ([]float64, error) {
+	ws, err := defaultWorkspace[T]()
+	if err != nil {
+		return nil, err
+	}
+	return ws.SVDVals(a)
+}
+
+// epsOf returns the machine epsilon of T's real precision.
+func epsOf[T Scalar]() float64 {
+	if tag, _ := tagOf[T](); tag == 0 || tag == 2 {
+		return float64(math.Nextafter32(1, 2) - 1)
+	}
+	return math.Nextafter(1, 2) - 1
+}
+
+// Cond returns the 2-norm condition number S[0]/S[k-1] (NumPy
+// np.linalg.cond); +Inf when the matrix is singular.
+func Cond[T Scalar](a *Matrix[T]) (float64, error) {
+	s, err := SVDVals(a)
+	if err != nil {
+		return 0, err
+	}
+	if len(s) == 0 {
+		return 0, &Error{Op: "Cond", Status: StatusInvalidArgument, Err: errors.New("empty matrix")}
+	}
+	if s[len(s)-1] == 0 {
+		return math.Inf(1), nil
+	}
+	return s[0] / s[len(s)-1], nil
+}
+
+// MatrixRank returns the number of singular values above tol (NumPy
+// np.linalg.matrix_rank). A negative tol selects S[0]*max(m, n)*eps.
+func MatrixRank[T Scalar](a *Matrix[T], tol float64) (int, error) {
+	s, err := SVDVals(a)
+	if err != nil {
+		return 0, err
+	}
+	if len(s) == 0 {
+		return 0, nil
+	}
+	if tol < 0 {
+		tol = s[0] * float64(max(a.Rows, a.Cols)) * epsOf[T]()
+	}
+	r := 0
+	for _, v := range s {
+		if v > tol {
+			r++
+		}
+	}
+	return r, nil
+}
+
+// Pinv returns the Moore-Penrose pseudo-inverse via the thin SVD (NumPy
+// np.linalg.pinv). Singular values at or below rcond*S[0] are dropped; a
+// negative rcond selects max(m, n)*eps.
+func Pinv[T Scalar](a *Matrix[T], rcond float64) (*Matrix[T], error) {
+	ws, err := defaultWorkspace[T]()
+	if err != nil {
+		return nil, err
+	}
+	f, err := ws.SVD(a)
+	if err != nil {
+		return nil, err
+	}
+	if rcond < 0 {
+		rcond = float64(max(a.Rows, a.Cols)) * epsOf[T]()
+	}
+	s := f.S()
+	cutoff := 0.0
+	if len(s) > 0 {
+		cutoff = rcond * s[0]
+	}
+	v := f.V()
+	for j, sj := range s {
+		scale := zeroOf[T]()
+		if sj > cutoff {
+			scale = scalarFromFloat[T](1 / sj)
+		}
+		for i := 0; i < v.Rows; i++ {
+			v.Set(i, j, v.At(i, j)*scale)
+		}
+	}
+	return ws.Mul(v, f.U().Adjoint())
 }

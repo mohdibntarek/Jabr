@@ -16,6 +16,7 @@ const (
 	StatusInvalidArgument     Status = 4
 	StatusSingular            Status = 5
 	StatusNotPositiveDefinite Status = 6
+	StatusNoConvergence       Status = 7
 )
 
 func (s Status) String() string {
@@ -34,6 +35,8 @@ func (s Status) String() string {
 		return "singular matrix"
 	case StatusNotPositiveDefinite:
 		return "matrix is not positive definite"
+	case StatusNoConvergence:
+		return "iteration did not converge"
 	default:
 		return fmt.Sprintf("unknown status %d", int(s))
 	}
@@ -96,6 +99,7 @@ var (
 	errSquare       = errors.New("matrix must be square")
 	errRowsGE       = errors.New("operation requires rows >= cols")
 	errRowsLE       = errors.New("operation requires rows <= cols")
+	errNoVectors    = errors.New("vectors were not computed")
 )
 
 // IsSingular reports whether err is a singular-matrix factorization error.
@@ -108,4 +112,10 @@ func IsSingular(err error) bool {
 func IsNotPositiveDefinite(err error) bool {
 	var e *Error
 	return errors.As(err, &e) && e.Status == StatusNotPositiveDefinite
+}
+
+// IsNoConvergence reports whether err is an eigenvalue/SVD iteration failure.
+func IsNoConvergence(err error) bool {
+	var e *Error
+	return errors.As(err, &e) && e.Status == StatusNoConvergence
 }

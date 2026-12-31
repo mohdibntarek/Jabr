@@ -243,6 +243,18 @@ static int (*p_c64_lu_factor_0b)(jabr_workspace *ws, const jabr_matrix *a, const
 static int (*p_c64_qr_factor_0b)(jabr_workspace *ws, const jabr_matrix *a, const jabr_matrix *out, jabr_c64 *tau, size_t *piv, int pivot, size_t threads, size_t *info) = NULL;
 static int (*p_c64_ldlt_factor_0b)(jabr_workspace *ws, const jabr_matrix *a, const jabr_matrix *l, const jabr_matrix *d, size_t *perm, unsigned char *block2, int upper, int herm, int check, size_t threads, size_t *info) = NULL;
 static int (*p_c64_ldlt_unpivoted_factor_0b)(jabr_workspace *ws, const jabr_matrix *a, const jabr_matrix *l, const jabr_matrix *d, size_t *perm, unsigned char *block2, int upper, int herm, int check, size_t threads, size_t *info) = NULL;
+static int (*p_f32_eigen_sym)(jabr_workspace *ws, const jabr_matrix *a, float *values, const jabr_matrix *vectors, int upper, int herm, size_t threads, size_t *info) = NULL;
+static int (*p_f32_eigen_general)(jabr_workspace *ws, const jabr_matrix *a, jabr_c32 *values, const jabr_matrix *vectors, size_t threads, size_t *info) = NULL;
+static int (*p_f32_svd_factor)(jabr_workspace *ws, const jabr_matrix *a, const jabr_matrix *u, float *s, const jabr_matrix *vt, int full, size_t threads, size_t *info) = NULL;
+static int (*p_f64_eigen_sym)(jabr_workspace *ws, const jabr_matrix *a, double *values, const jabr_matrix *vectors, int upper, int herm, size_t threads, size_t *info) = NULL;
+static int (*p_f64_eigen_general)(jabr_workspace *ws, const jabr_matrix *a, jabr_c64 *values, const jabr_matrix *vectors, size_t threads, size_t *info) = NULL;
+static int (*p_f64_svd_factor)(jabr_workspace *ws, const jabr_matrix *a, const jabr_matrix *u, double *s, const jabr_matrix *vt, int full, size_t threads, size_t *info) = NULL;
+static int (*p_c32_eigen_sym)(jabr_workspace *ws, const jabr_matrix *a, float *values, const jabr_matrix *vectors, int upper, int herm, size_t threads, size_t *info) = NULL;
+static int (*p_c32_eigen_general)(jabr_workspace *ws, const jabr_matrix *a, jabr_c32 *values, const jabr_matrix *vectors, size_t threads, size_t *info) = NULL;
+static int (*p_c32_svd_factor)(jabr_workspace *ws, const jabr_matrix *a, const jabr_matrix *u, float *s, const jabr_matrix *vt, int full, size_t threads, size_t *info) = NULL;
+static int (*p_c64_eigen_sym)(jabr_workspace *ws, const jabr_matrix *a, double *values, const jabr_matrix *vectors, int upper, int herm, size_t threads, size_t *info) = NULL;
+static int (*p_c64_eigen_general)(jabr_workspace *ws, const jabr_matrix *a, jabr_c64 *values, const jabr_matrix *vectors, size_t threads, size_t *info) = NULL;
+static int (*p_c64_svd_factor)(jabr_workspace *ws, const jabr_matrix *a, const jabr_matrix *u, double *s, const jabr_matrix *vt, int full, size_t threads, size_t *info) = NULL;
 
 static void load_symbols(void) {
     LOAD_PTR(p_jabr_version, "jabr_version");
@@ -434,6 +446,18 @@ static void load_symbols(void) {
     LOAD_PTR(p_c64_qr_factor_0b, "jabr_c64_qr_factor_0b");
     LOAD_PTR(p_c64_ldlt_factor_0b, "jabr_c64_ldlt_factor_0b");
     LOAD_PTR(p_c64_ldlt_unpivoted_factor_0b, "jabr_c64_ldlt_unpivoted_factor_0b");
+    LOAD_PTR(p_f32_eigen_sym, "jabr_f32_eigen_sym");
+    LOAD_PTR(p_f32_eigen_general, "jabr_f32_eigen_general");
+    LOAD_PTR(p_f32_svd_factor, "jabr_f32_svd_factor");
+    LOAD_PTR(p_f64_eigen_sym, "jabr_f64_eigen_sym");
+    LOAD_PTR(p_f64_eigen_general, "jabr_f64_eigen_general");
+    LOAD_PTR(p_f64_svd_factor, "jabr_f64_svd_factor");
+    LOAD_PTR(p_c32_eigen_sym, "jabr_c32_eigen_sym");
+    LOAD_PTR(p_c32_eigen_general, "jabr_c32_eigen_general");
+    LOAD_PTR(p_c32_svd_factor, "jabr_c32_svd_factor");
+    LOAD_PTR(p_c64_eigen_sym, "jabr_c64_eigen_sym");
+    LOAD_PTR(p_c64_eigen_general, "jabr_c64_eigen_general");
+    LOAD_PTR(p_c64_svd_factor, "jabr_c64_svd_factor");
 }
 
 int jabr_go_library_loaded(void) { return g_lib != NULL; }
@@ -473,6 +497,7 @@ const char *jabr_go_status_string(int status) {
         case JABR_INVALID_ARGUMENT: return "invalid argument";
         case JABR_SINGULAR: return "singular matrix";
         case JABR_NOT_POSITIVE_DEFINITE: return "matrix is not positive definite";
+        case JABR_NO_CONVERGENCE: return "iteration did not converge";
         default: return "unknown status";
     }
 }
@@ -1307,6 +1332,60 @@ int jabr_go_ldlt_unpivoted_factor_0b(int tag, jabr_workspace *ws, const jabr_mat
         case JABR_GO_C64:
             if (!p_c64_ldlt_unpivoted_factor_0b) return JABR_INVALID_ARGUMENT;
             return p_c64_ldlt_unpivoted_factor_0b(ws, a, l, d, perm, block2, upper, herm, check, threads, info);
+        default: return JABR_INVALID_ARGUMENT;
+    }
+}
+
+int jabr_go_eigen_sym(int tag, jabr_workspace *ws, const jabr_matrix *a, void *values, const jabr_matrix *vectors, int upper, int herm, size_t threads, size_t *info) {
+    switch (tag) {
+        case JABR_GO_F32:
+            if (!p_f32_eigen_sym) return JABR_INVALID_ARGUMENT;
+            return p_f32_eigen_sym(ws, a, (float *)values, vectors, upper, herm, threads, info);
+        case JABR_GO_F64:
+            if (!p_f64_eigen_sym) return JABR_INVALID_ARGUMENT;
+            return p_f64_eigen_sym(ws, a, (double *)values, vectors, upper, herm, threads, info);
+        case JABR_GO_C32:
+            if (!p_c32_eigen_sym) return JABR_INVALID_ARGUMENT;
+            return p_c32_eigen_sym(ws, a, (float *)values, vectors, upper, herm, threads, info);
+        case JABR_GO_C64:
+            if (!p_c64_eigen_sym) return JABR_INVALID_ARGUMENT;
+            return p_c64_eigen_sym(ws, a, (double *)values, vectors, upper, herm, threads, info);
+        default: return JABR_INVALID_ARGUMENT;
+    }
+}
+
+int jabr_go_eigen_general(int tag, jabr_workspace *ws, const jabr_matrix *a, void *values, const jabr_matrix *vectors, size_t threads, size_t *info) {
+    switch (tag) {
+        case JABR_GO_F32:
+            if (!p_f32_eigen_general) return JABR_INVALID_ARGUMENT;
+            return p_f32_eigen_general(ws, a, (jabr_c32 *)values, vectors, threads, info);
+        case JABR_GO_F64:
+            if (!p_f64_eigen_general) return JABR_INVALID_ARGUMENT;
+            return p_f64_eigen_general(ws, a, (jabr_c64 *)values, vectors, threads, info);
+        case JABR_GO_C32:
+            if (!p_c32_eigen_general) return JABR_INVALID_ARGUMENT;
+            return p_c32_eigen_general(ws, a, (jabr_c32 *)values, vectors, threads, info);
+        case JABR_GO_C64:
+            if (!p_c64_eigen_general) return JABR_INVALID_ARGUMENT;
+            return p_c64_eigen_general(ws, a, (jabr_c64 *)values, vectors, threads, info);
+        default: return JABR_INVALID_ARGUMENT;
+    }
+}
+
+int jabr_go_svd_factor(int tag, jabr_workspace *ws, const jabr_matrix *a, const jabr_matrix *u, void *s, const jabr_matrix *vt, int full, size_t threads, size_t *info) {
+    switch (tag) {
+        case JABR_GO_F32:
+            if (!p_f32_svd_factor) return JABR_INVALID_ARGUMENT;
+            return p_f32_svd_factor(ws, a, u, (float *)s, vt, full, threads, info);
+        case JABR_GO_F64:
+            if (!p_f64_svd_factor) return JABR_INVALID_ARGUMENT;
+            return p_f64_svd_factor(ws, a, u, (double *)s, vt, full, threads, info);
+        case JABR_GO_C32:
+            if (!p_c32_svd_factor) return JABR_INVALID_ARGUMENT;
+            return p_c32_svd_factor(ws, a, u, (float *)s, vt, full, threads, info);
+        case JABR_GO_C64:
+            if (!p_c64_svd_factor) return JABR_INVALID_ARGUMENT;
+            return p_c64_svd_factor(ws, a, u, (double *)s, vt, full, threads, info);
         default: return JABR_INVALID_ARGUMENT;
     }
 }
