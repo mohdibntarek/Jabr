@@ -864,7 +864,7 @@ a { color:var(--accent); text-decoration:underline; text-decoration-thickness:1p
 a:hover { text-decoration-color:var(--accent); }
 
 /* Masthead */
-.mast { position:relative; overflow:visible; background:var(--mast); color:var(--mast-ink); font-family:var(--sans); }
+.mast { position:relative; overflow:hidden; background:var(--mast); color:var(--mast-ink); font-family:var(--sans); }
 /* Falling "digital rain" of matrix glyphs (green mixed with the language colour) behind the masthead, with a
    dark radial glow over it so the centred title stays readable. */
 .mast-bg { position:absolute; inset:0; width:100%; height:100%; opacity:.55; pointer-events:none; }
@@ -878,9 +878,14 @@ a:hover { text-decoration-color:var(--accent); }
 .wordmark .glyph { font:600 1.9rem/1 var(--serif); color:var(--rain, var(--accent)); }
 .wordmark .name { font:600 1.6rem/1 var(--serif); letter-spacing:.01em; }
 .lede { max-width:45rem; text-align:center; text-wrap:balance; margin:.9rem 0 1.4rem; font:1.08rem/1.6 var(--serif); color:var(--mast-ink); opacity:.88; }
-.lang-float { position:absolute; top:100%; right:max(1.5rem, env(safe-area-inset-right));
-  z-index:65; display:flex; align-items:center; gap:.55rem; max-width:calc(100vw - 2rem);
-  padding-top:.75rem; }
+.chapter-head { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between;
+  gap:.5rem 1rem; margin:0 0 1.5rem; }
+.chapter-head h1 { margin:0; }
+.lang-float { display:flex; align-items:center; gap:.55rem; max-width:100%; margin-left:auto;
+  min-height:1.6rem; }
+.lang-float.is-stuck .lang-label { display:none; }
+.lang-float.is-stuck .lang-select { position:fixed; top:max(1rem, env(safe-area-inset-top));
+  right:max(1rem, env(safe-area-inset-right)); z-index:70; }
 .lang-label { white-space:nowrap; font-size:.72rem; font-weight:600; letter-spacing:.14em;
   text-transform:uppercase; color:var(--mast-dim); }
 .repo { color:var(--mast-ink); white-space:nowrap; font-weight:600;
@@ -1054,7 +1059,7 @@ hr { border:0; border-top:1px solid var(--rule); margin:2.5rem 0; }
     border-radius:.5rem; background:var(--paper); box-shadow:0 .75rem 2rem rgba(0,0,0,.45); }
   .rail h2 { display:none; }
   .lede { font-size:.95rem; }
-  .lang-float { right:max(1rem, env(safe-area-inset-right)); gap:.45rem; }
+  .lang-float { gap:.45rem; }
   .lang-label { font-size:.64rem; letter-spacing:.1em; }
   .lang-menu { grid-template-columns:1fr; }
   .mast-inner, .page, .foot { padding-left:1.1rem; padding-right:1.1rem; }
@@ -1311,9 +1316,6 @@ function render_mast(page)
 <a class="wordmark" href="$(rel_href(page.slug, overview_slug(page.lang)))"><span class="glyph">جبر</span><span class="name">Jabr</span></a>
 <p class="lede">$(LEDE) <a class="repo" href="$(SOURCE_URL)">$(GITHUB_ICON)Source on GitHub</a></p>
 </div>
-<div class="lang-float"><span class="lang-label">Choose your language</span>
-$(render_language_selector(page))
-</div>
 </header>"""
 end
 
@@ -1535,7 +1537,16 @@ const BENCH_SUMMARY = joinpath(ROOT, "benchmark", "compare", "results", "summary
 const LANG_JS = raw"""<script>
 (function() {
   const select = document.querySelector(".lang-select");
+  const holder = document.querySelector(".lang-float");
   if (!select) return;
+  if (holder) {
+    const update = () => {
+      holder.classList.toggle("is-stuck", holder.getBoundingClientRect().top <= 16);
+    };
+    update();
+    window.addEventListener("scroll", update, { passive: true });
+    window.addEventListener("resize", update);
+  }
   document.addEventListener("click", (event) => {
     if (select.open && !select.contains(event.target)) select.open = false;
   });
@@ -1619,6 +1630,16 @@ function render_page(page)
     page.section === :home && tailor_overview!(md, page.lang)
     body = sprint(io -> show(io, MIME("text/html"), md))
     body = add_heading_ids(highlight_code_blocks(rewrite_links(body, page)))
+    lang_float = """<div class="lang-float"><span class="lang-label">Choose your language</span>
+$(render_language_selector(page))
+</div>"""
+    m = match(r"<h1[^>]*>.*?</h1>"s, body)
+    if m === nothing
+        body = lang_float * "\n" * body
+    else
+        block = "<div class=\"chapter-head\">" * m.match * "\n" * lang_float * "</div>"
+        body = replace(body, m.match => block; count=1)
+    end
     ptitle = page_title(body, page.label)
     extra = basename(page.slug) == "benchmarking" ? BENCH_JS : ""
     body = embed_bench_widget(body)
