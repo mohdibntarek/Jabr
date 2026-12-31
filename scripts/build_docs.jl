@@ -968,6 +968,9 @@ body.lang-swift { --accent:#ff7a66; --accent-2:#261310; --rain:#f05138; --rain-h
 body.lang-fortran { --accent:#b18ad6; --accent-2:#1b1424; --rain:#734f96; --rain-head:#eadcf7; }
 body.lang-fsharp { --accent:#6fb7e8; --accent-2:#101b28; --rain:#378bba; --rain-head:#d9efff; }
 body.lang-mojo { --accent:#ff7a52; --accent-2:#26120c; --rain:#ff4c1f; --rain-head:#ffe0d5; }
+body.lang-javascript { --accent:#f0d84a; --accent-2:#26230c; --rain:#f7df1e; --rain-head:#fff8c7; }
+body.lang-webassembly { --accent:#8b7bf5; --accent-2:#151231; --rain:#654ff0; --rain-head:#ded9ff; }
+body.lang-kotlin { --accent:#a88cff; --accent-2:#1b1431; --rain:#7f52ff; --rain-head:#e7dcff; }
 body.lang-go { --accent:#4cc9f0; --accent-2:#0e2027; --rain:#00add8; --rain-head:#d7f4ff; }
 body.lang-rust { --accent:#e6a17d; --accent-2:#261813; --rain:#dea584; --rain-head:#fff0e8; }
 body.lang-cpp { --accent:#6aa9e0; --accent-2:#101c2c; --rain:#00599c; --rain-head:#dbeafe; }
@@ -1295,7 +1298,11 @@ function render_language_selector(page)
         entries = [(key=lang, label=LANG_NAMES[lang], anchor="")]
         append!(entries, get(LANG_ALIASES, lang, []))
         for entry in entries
-            href = rel_href(page.slug, switch_target(page, lang)) * entry.anchor
+            href = rel_href(page.slug, switch_target(page, lang))
+            if entry.key !== lang
+                href *= "?lang=$(entry.key)"
+            end
+            href *= entry.anchor
             if page.lang === lang && entry.key === lang
                 push!(
                     items,
@@ -1570,6 +1577,36 @@ const LANG_JS = raw"""<script>
       anchorTop = 0;
       update();
     });
+  }
+  const alias = new URLSearchParams(window.location.search).get("lang");
+  if (alias) {
+    const option = Array.from(document.querySelectorAll(".lang-option")).find((a) =>
+      a.classList.contains("tab-" + alias)
+    );
+    if (option) {
+      const badge = select.querySelector("summary .lang-badge");
+      const optionBadge = option.querySelector(".lang-badge");
+      if (badge && optionBadge) badge.innerHTML = optionBadge.innerHTML;
+      for (const cls of Array.from(select.classList)) {
+        if (cls.startsWith("tab-")) select.classList.remove(cls);
+      }
+      select.classList.add("tab-" + alias);
+      document.querySelectorAll(".lang-option.active").forEach((a) => {
+        a.classList.remove("active");
+        a.removeAttribute("aria-current");
+      });
+      option.classList.add("active");
+      option.setAttribute("aria-current", "true");
+      const summary = select.querySelector("summary");
+      const label = option.textContent.trim();
+      if (summary) summary.setAttribute("aria-label", "Choose your language (current: " + label + ")");
+      for (const cls of Array.from(document.body.classList)) {
+        if (cls.startsWith("lang-")) document.body.classList.remove(cls);
+      }
+      document.body.classList.add("lang-" + alias);
+      const kicker = document.querySelector(".kicker");
+      if (kicker) kicker.textContent = label + kicker.textContent.replace(/^[^·]+/, "");
+    }
   }
   document.addEventListener("click", (event) => {
     if (select.open && !select.contains(event.target)) select.open = false;
