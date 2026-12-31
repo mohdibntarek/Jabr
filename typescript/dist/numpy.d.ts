@@ -30,12 +30,9 @@ export declare class NumpyLinalgAPI {
     cho_solve(choAndLower: any, b: any, opts?: any): any;
     /** Numerical rank; `tol` may be passed positionally or as `{ tol }` (numpy.linalg.matrix_rank). */
     matrix_rank(a: any, opts?: any): number;
-    /**
-     * General eigenpairs `[w, v]`, like `numpy.linalg.eig`: complex, except that
-     * a real input whose eigenvalues are all real gives real `w` and `v`.
-     */
+    /** General eigenpairs `[w, v]` (complex, also for real input), like `numpy.linalg.eig`. */
     eig(a: any, opts?: any): [JabrVector, MatrixLike];
-    /** General eigenvalues, like `numpy.linalg.eigvals` (real when the input and all eigenvalues are real). */
+    /** General eigenvalues (complex), like `numpy.linalg.eigvals`. */
     eigvals(a: any, opts?: any): JabrVector;
     /** Symmetric/Hermitian eigenpairs `[w, v]` from the `UPLO` triangle (default `"L"`). */
     eigh(a: any, opts?: any): [JabrVector, MatrixLike];

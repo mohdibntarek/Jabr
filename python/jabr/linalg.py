@@ -1507,20 +1507,12 @@ def _as_stack(a):
     return arr if arr.ndim > 2 else None
 
 
-def _real_input(a, dtype):
-    if dtype is not None:
-        return not np.issubdtype(np.dtype(dtype), np.complexfloating)
-    arr = to_numpy(a)
-    return not np.iscomplexobj(arr)
-
-
 def eig(a, *, threads=None, workspace=None, dtype=None):
     """General eigendecomposition ``(w, v)`` with ``a @ v == v * w``.
 
-    Like ``numpy.linalg.eig``: eigenvalues ``w`` and eigenvectors as the
-    columns of ``v``. They are complex, except that for real input whose
-    eigenvalues are all real (zero imaginary parts) both are returned real,
-    as NumPy does. Stacked ``(..., M, M)`` input is decomposed per matrix.
+    Like ``numpy.linalg.eig`` (NumPy >= 2.6): complex eigenvalues ``w`` and
+    eigenvectors as the columns of ``v``, also for real input. Stacked
+    ``(..., M, M)`` input is decomposed per matrix.
     """
 
     def one(m):
@@ -1529,18 +1521,11 @@ def eig(a, *, threads=None, workspace=None, dtype=None):
         )
         return F.values, F.vectors
 
-    w, v = _stacked(one, a)
-    if _real_input(a, dtype) and np.all(np.asarray(w).imag == 0):
-        w = result_array(np.asarray(w).real.copy())
-        v = result_array(np.asarray(v).real.copy())
-    return w, v
+    return _stacked(one, a)
 
 
 def eigvals(a, *, threads=None, workspace=None, dtype=None):
-    """Eigenvalues of a general matrix, like ``numpy.linalg.eigvals``.
-
-    Complex, or real when the input is real and every eigenvalue is real.
-    """
+    """Complex eigenvalues of a general matrix, like ``numpy.linalg.eigvals``."""
 
     def one(m):
         F = EigenFactor(
@@ -1553,10 +1538,7 @@ def eigvals(a, *, threads=None, workspace=None, dtype=None):
         )
         return F.values
 
-    w = _stacked(one, a)
-    if _real_input(a, dtype) and np.all(np.asarray(w).imag == 0):
-        w = result_array(np.asarray(w).real.copy())
-    return w
+    return _stacked(one, a)
 
 
 def eigh(a, UPLO="L", *, threads=None, workspace=None, dtype=None):

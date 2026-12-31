@@ -1243,12 +1243,11 @@ def test_eigen_and_svd_types_and_errors():
 
 def test_eigen_numpy_parity_details():
     rng_local = np.random.default_rng(23)
-    # Real input with only real eigenvalues gives real outputs, as NumPy does.
+    # Real input gives complex outputs even for a real spectrum (NumPy >= 2.6).
     D = np.array([[2.0, 1.0], [0.0, 3.0]])
     w, V = jabr.eig(D)
-    nw, nV = np.linalg.eig(D)
-    assert w.dtype == nw.dtype == np.float64 and V.dtype == nV.dtype
-    assert jabr.eigvals(D).dtype == np.float64
+    assert w.dtype == V.dtype == np.complex128
+    assert jabr.eigvals(D).dtype == np.complex128
     assert np.allclose(D @ V, V * w)
     R = np.array([[0.0, -1.0], [1.0, 0.0]])
     assert jabr.eig(R)[0].dtype == np.complex128

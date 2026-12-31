@@ -621,10 +621,7 @@ export class NumpyLinalgAPI {
     return rank;
   }
 
-  /**
-   * General eigenpairs `[w, v]`, like `numpy.linalg.eig`: complex, except that
-   * a real input whose eigenvalues are all real gives real `w` and `v`.
-   */
+  /** General eigenpairs `[w, v]` (complex, also for real input), like `numpy.linalg.eig`. */
   eig(a: any, opts: any = {}): [JabrVector, MatrixLike] {
     const owner = this.owner;
     const A = this._matrixOperand(a);
@@ -633,17 +630,10 @@ export class NumpyLinalgAPI {
       threads: opts.threads,
       ws: opts.ws ?? opts.workspace,
     });
-    if (allRealValues(A.dtype, F.values)) {
-      const V = allocateMatrix(0, F.vectors.rows, F.vectors.cols, A.dtype, owner);
-      for (let i = 0; i < V.rows; i++) {
-        for (let j = 0; j < V.cols; j++) V.set(i, j, (F.vectors.get(i, j) as Complex).re);
-      }
-      return [valuesVector(owner, realParts(F.values), A.dtype), V];
-    }
     return [valuesVector(owner, F.values, F.vectors.dtype), rowMajorCopy(owner, F.vectors)];
   }
 
-  /** General eigenvalues, like `numpy.linalg.eigvals` (real when the input and all eigenvalues are real). */
+  /** General eigenvalues (complex), like `numpy.linalg.eigvals`. */
   eigvals(a: any, opts: any = {}): JabrVector {
     const owner = this.owner;
     const A = this._matrixOperand(a);
@@ -652,7 +642,6 @@ export class NumpyLinalgAPI {
       threads: opts.threads,
       ws: opts.ws ?? opts.workspace,
     });
-    if (allRealValues(A.dtype, vals)) return valuesVector(owner, realParts(vals), A.dtype);
     return valuesVector(owner, vals, complexOf(A.dtype));
   }
 
@@ -1574,25 +1563,6 @@ function boolOption(value: any, fallback: boolean, what: string): boolean {
   if (typeof value !== "boolean")
     throw new InvalidArgument(`${what} must be true or false, got ${String(value)}`);
   return value;
-}
-
-/** True for a real input dtype whose (complex) eigenvalues all have zero imaginary part. */
-function allRealValues(tag: Dtype, values: ArrayLike<any>): boolean {
-  if (tag !== "f32" && tag !== "f64") return false;
-  for (let i = 0; i < values.length; i++) {
-    const v = values[i];
-    if (typeof v === "object" && v !== null && v.im !== 0) return false;
-  }
-  return true;
-}
-
-function realParts(values: ArrayLike<any>): number[] {
-  const out: number[] = [];
-  for (let i = 0; i < values.length; i++) {
-    const v = values[i];
-    out.push(typeof v === "number" ? v : v.re);
-  }
-  return out;
 }
 
 function complexOf(tag: Dtype): Dtype {

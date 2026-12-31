@@ -432,15 +432,10 @@ np_ldlt <- function(a, uplo = "U", pivot = TRUE, hermitian = NULL) {
   list(L = F$L, D = F$D, p = F$p)
 }
 
-# Like numpy.linalg.eig/eigvals: complex results, except that a real input
-# whose eigenvalues are all real gives real values (and vectors).
-.np_real_input <- function(a) !identical(.jabr_type_of(a), "complex")
-
+# Like numpy.linalg.eig/eigvals (NumPy >= 2.6): complex results, also for
+# real input.
 np_eig <- function(a) {
   F <- jabr_eigen(a)
-  if (.np_real_input(a) && isTRUE(all(Im(F$values) == 0))) {
-    return(list(values = Re(F$values), vectors = Re(F$vectors)))
-  }
   list(values = F$values, vectors = F$vectors)
 }
 
@@ -449,10 +444,7 @@ np_eigh <- function(a, UPLO = "L") {
   list(values = F$values, vectors = F$vectors)
 }
 
-np_eigvals <- function(a) {
-  w <- jabr_eigvals(a)
-  if (.np_real_input(a) && isTRUE(all(Im(w) == 0))) Re(w) else w
-}
+np_eigvals <- function(a) jabr_eigvals(a)
 
 np_eigvalsh <- function(a, UPLO = "L") {
   jabr_eigvals(a, uplo = UPLO, hermitian = TRUE)

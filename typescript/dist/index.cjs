@@ -3835,10 +3835,7 @@ var NumpyLinalgAPI = class {
     for (const v of s) if (v > tol) rank++;
     return rank;
   }
-  /**
-   * General eigenpairs `[w, v]`, like `numpy.linalg.eig`: complex, except that
-   * a real input whose eigenvalues are all real gives real `w` and `v`.
-   */
+  /** General eigenpairs `[w, v]` (complex, also for real input), like `numpy.linalg.eig`. */
   eig(a, opts = {}) {
     const owner = this.owner;
     const A = this._matrixOperand(a);
@@ -3847,16 +3844,9 @@ var NumpyLinalgAPI = class {
       threads: opts.threads,
       ws: opts.ws ?? opts.workspace
     });
-    if (allRealValues(A.dtype, F.values)) {
-      const V = allocateMatrix(0, F.vectors.rows, F.vectors.cols, A.dtype, owner);
-      for (let i = 0; i < V.rows; i++) {
-        for (let j = 0; j < V.cols; j++) V.set(i, j, F.vectors.get(i, j).re);
-      }
-      return [valuesVector(owner, realParts(F.values), A.dtype), V];
-    }
     return [valuesVector(owner, F.values, F.vectors.dtype), rowMajorCopy(owner, F.vectors)];
   }
-  /** General eigenvalues, like `numpy.linalg.eigvals` (real when the input and all eigenvalues are real). */
+  /** General eigenvalues (complex), like `numpy.linalg.eigvals`. */
   eigvals(a, opts = {}) {
     const owner = this.owner;
     const A = this._matrixOperand(a);
@@ -3865,7 +3855,6 @@ var NumpyLinalgAPI = class {
       threads: opts.threads,
       ws: opts.ws ?? opts.workspace
     });
-    if (allRealValues(A.dtype, vals)) return valuesVector(owner, realParts(vals), A.dtype);
     return valuesVector(owner, vals, complexOf(A.dtype));
   }
   /** Symmetric/Hermitian eigenpairs `[w, v]` from the `UPLO` triangle (default `"L"`). */
@@ -4686,22 +4675,6 @@ function boolOption(value, fallback, what) {
   if (typeof value !== "boolean")
     throw new InvalidArgument(`${what} must be true or false, got ${String(value)}`);
   return value;
-}
-function allRealValues(tag, values) {
-  if (tag !== "f32" && tag !== "f64") return false;
-  for (let i = 0; i < values.length; i++) {
-    const v = values[i];
-    if (typeof v === "object" && v !== null && v.im !== 0) return false;
-  }
-  return true;
-}
-function realParts(values) {
-  const out = [];
-  for (let i = 0; i < values.length; i++) {
-    const v = values[i];
-    out.push(typeof v === "number" ? v : v.re);
-  }
-  return out;
 }
 function complexOf(tag) {
   return tag === "f32" ? "c32" : tag === "f64" ? "c64" : tag;

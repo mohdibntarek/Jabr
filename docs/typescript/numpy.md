@@ -119,7 +119,7 @@ np.matmul(A, A, { out, beta: 1 });      // writes 7,10,15,22 into out
 | `linalg.cho_factor(a, { lower = false, ... })` | `[c, lower]` for `cho_solve` |
 | `linalg.cho_solve([c, lower], b, ...)` | solve from `cho_factor` |
 | `linalg.matrix_rank(a, tol?)` or `(a, { tol, ... })` | numerical rank: singular values above `tol` (NumPy's default `S[0]*max(m, n)*eps`) |
-| `linalg.eig(a, opts?)` / `linalg.eigvals(a, opts?)` | general eigenpairs `[w, v]` / eigenvalues (complex; real, as in NumPy, when a real input has only real eigenvalues) |
+| `linalg.eig(a, opts?)` / `linalg.eigvals(a, opts?)` | general eigenpairs `[w, v]` / eigenvalues (complex, also for real input, as in NumPy >= 2.6) |
 | `linalg.eigh(a, { UPLO = "L", ... })` / `linalg.eigvalsh(a, ...)` | symmetric/Hermitian eigenpairs / eigenvalues from the `UPLO` triangle (a symmetric/Hermitian view uses its own triangle instead): real ascending `w`, orthonormal `v` |
 | `linalg.svd(a, { full_matrices = true, compute_uv = true, ... })` / `linalg.svdvals(a)` | `[U, S, Vh]` (thin with `full_matrices: false`), or the descending singular values |
 | `linalg.cond(a, p?)`, `linalg.pinv(a, rcond?)` or `(a, { rcond, ... })` | condition number (`Infinity` when the smallest singular value is exactly zero or, for other `p`, the matrix is exactly singular) and pseudo-inverse from Jabr's SVD (NumPy's default `rcond = 1e-15`) |
