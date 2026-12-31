@@ -1193,7 +1193,7 @@ SEXP c_jabr_eigen_sym(SEXP type_s, SEXP ws_s, SEXP A, SEXP values,
     int type = check_type(type_s);
     r_workspace *ws = get_workspace(ws_s, type);
     int upper = get_int_scalar(upper_s, "upper");
-    int threads = get_int_scalar(threads_s, "threads");
+    int threads = get_threads(threads_s);
     jabr_matrix am, vm;
     const jabr_matrix *vp = NULL;
     size_t info = 0;
@@ -1221,7 +1221,7 @@ SEXP c_jabr_eigen_general(SEXP type_s, SEXP ws_s, SEXP A, SEXP values,
                           SEXP vectors, SEXP threads_s) {
     int type = check_type(type_s);
     r_workspace *ws = get_workspace(ws_s, type);
-    int threads = get_int_scalar(threads_s, "threads");
+    int threads = get_threads(threads_s);
     jabr_matrix am, vm;
     const jabr_matrix *vp = NULL;
     size_t info = 0;
@@ -1252,7 +1252,7 @@ SEXP c_jabr_svd(SEXP type_s, SEXP ws_s, SEXP A, SEXP U, SEXP s, SEXP Vt,
     int type = check_type(type_s);
     r_workspace *ws = get_workspace(ws_s, type);
     int full = get_int_scalar(full_s, "full");
-    int threads = get_int_scalar(threads_s, "threads");
+    int threads = get_threads(threads_s);
     jabr_matrix am, um, vm;
     const jabr_matrix *up = NULL, *vp = NULL;
     size_t info = 0;

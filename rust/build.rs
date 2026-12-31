@@ -453,13 +453,6 @@ fn main() {
     let target = env::var("TARGET").unwrap_or_default();
     let host = env::var("HOST").unwrap_or_default();
 
-    for rel in ["build.zig", "include/jabr.h", "src"] {
-        let p = native.join(rel);
-        if p.exists() {
-            println!("cargo:rerun-if-changed={}", p.display());
-        }
-    }
-
     // A cross build gets its own install prefix so it never replaces (or is
     // mistaken for) the host library in the shared native/zig-out. An explicit
     // JABR_ZIG_TARGET/JABR_ZIG_CPU is part of the prefix, so changing either
@@ -505,8 +498,20 @@ fn main() {
     let explicit_types_raw = env_string("JABR_TYPES").unwrap_or_default();
     let explicit_types = !explicit_types_raw.trim().is_empty();
     let requested = normalize_types(explicit_types_raw.trim()).expect("invalid JABR_TYPES");
+    if explicit.is_none() {
+        // The native sources matter only when the native tree is used; an
+        // explicit JABR_LIB is tracked below instead.
+        for rel in ["build.zig", "include/jabr.h", "src"] {
+            let p = native.join(rel);
+            if p.exists() {
+                println!("cargo:rerun-if-changed={}", p.display());
+            }
+        }
+    }
     let lib = if let Some(explicit) = explicit {
         let p = explicit.clone();
+        // Rerun when the given library (or directory) is replaced.
+        println!("cargo:rerun-if-changed={}", p.display());
         if p.is_dir() {
             find_lib_in_dir(&p, &target_os).unwrap_or_else(|| {
                 panic!("JABR_LIB={explicit:?} does not contain libjabr for {target_os}")

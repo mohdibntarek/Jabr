@@ -159,11 +159,10 @@ def record_types(marker):
     return set(normalize_types(tags).split(",")) if tags else set(TYPE_TAGS)
 
 
-def library_is_fresh(types=None, native_dir=None, check_types=True, exact=False):
+def library_is_fresh(types=None, native_dir=None, exact=False):
     """Whether the source-checkout library has ``types`` and is current.
 
-    A library with extra types counts as fresh unless ``exact`` is true. With
-    ``check_types=False`` only the source modification times count.
+    A library with extra types counts as fresh unless ``exact`` is true.
     """
     native = Path(native_dir) if native_dir is not None else find_native_dir()
     if native is None:
@@ -172,12 +171,6 @@ def library_is_fresh(types=None, native_dir=None, check_types=True, exact=False)
     marker = marker_path(native)
     if lib is None or not lib.is_file():
         return False
-    if not check_types:
-        try:
-            lib_mtime = lib.stat().st_mtime
-            return all(p.stat().st_mtime <= lib_mtime for p in _build_sources(native))
-        except OSError:
-            return False
     if marker is None or not marker.is_file():
         return False
     try:

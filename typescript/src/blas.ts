@@ -773,7 +773,8 @@ export class BLAS {
       tag,
       name,
       [
-        { kind: "typedArray", tag, count: info.count, dir: "inout", value: info.storage },
+        // Read only: tpmv/tpsv write x alone.
+        { kind: "typedArray", tag, count: info.count, dir: "in", value: info.storage },
         { kind: "size", value: info.n },
         { kind: "int", value: info.upper ? 1 : 0 },
         { kind: "int", value: opCodeFrom(op) },

@@ -419,7 +419,6 @@ __all__ = [
     "EigenFactor",
     "SVDFactor",
     "TriangularFactor",
-    "BLAS",
     "cholesky",
     "ldlt",
     "bunchkaufman",
