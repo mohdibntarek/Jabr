@@ -912,6 +912,25 @@ function _s_bidiag!(
     return nothing
 end
 
+# Float16 QR sweeps lose about n eps; iterate in Float32 and round back.
+function _s_bidiag_qr!(
+    d::Vector{Float16},
+    e::Vector{Float16},
+    Ub::Union{Nothing,Matrix{Float16}},
+    Vb::Union{Nothing,Matrix{Float16}},
+)
+    dw = Float32.(d)
+    ew = Float32.(e)
+    Uw = Ub === nothing ? nothing : Matrix{Float32}(undef, size(Ub)...)
+    Vw = Vb === nothing ? nothing : Matrix{Float32}(undef, size(Vb)...)
+    _s_bidiag_qr!(dw, ew, Uw, Vw)
+    d .= Float16.(dw)
+    e .= Float16.(ew)
+    Ub === nothing || (Ub .= Float16.(Uw))
+    Vb === nothing || (Vb .= Float16.(Vw))
+    return nothing
+end
+
 function _s_bidiag_qr!(
     d::Vector{R}, e::Vector{R}, Ub::Union{Nothing,Matrix{R}}, Vb::Union{Nothing,Matrix{R}}
 ) where {R<:AbstractFloat}
@@ -2040,54 +2059,7 @@ function _s_general_eigen(
     _s_hessenberg!(H, refl, tau)
     Z = Matrix{C}(undef, n, n)
     _s_schur_qr!(H, Z)
-    # eigenvectors of the upper triangular Schur factor.  As in LAPACK
-    # ztrevc, small diagonal shifts are floored at smin and columns are
-    # rescaled if a near-defective block would overflow the substitution.
-    Y = zeros(C, n, n)
-    epsR = eps(R)
-    sml = floatmin(R)
-    big = sqrt(floatmax(R))
-    @inbounds for j in 1:n
-        lam = H[j, j]
-        smin = max(epsR * (abs(lam) + abs(real(lam))), sml)
-        Y[j, j] = one(C)
-        for i in (j - 1):-1:1
-            s = zero(C)
-            for k in (i + 1):j
-                s += H[i, k] * Y[k, j]
-            end
-            den = H[i, i] - lam
-            if abs(den) < smin
-                den = _f_to_T(C, smin)
-            end
-            yi = -s / den
-            Y[i, j] = yi
-            if abs(yi) > big
-                mx = zero(R)
-                for r in i:j
-                    a = abs(Y[r, j])
-                    a > mx && (mx = a)
-                end
-                if mx > zero(R)
-                    invm = inv(mx)
-                    for r in i:j
-                        Y[r, j] *= invm
-                    end
-                end
-            end
-        end
-        nrm = zero(R)
-        for i in 1:n
-            nrm += abs2(Y[i, j])
-        end
-        nrm = sqrt(nrm)
-        if !iszero(nrm)
-            invn = inv(nrm)
-            for i in 1:n
-                Y[i, j] *= invn
-            end
-        end
-    end
+    Y = _s_schur_eigenvectors(H)
     W = Matrix{C}(undef, n, n)
     gemm!(W, Z, Y, one(C), zero(C); threads=threads, ws=wC)
     max(n - 2, 0) > 0 &&
@@ -2255,14 +2227,21 @@ function _s_check_independent(V::Matrix{T}) where {T<:Number}
     C = T <: Complex ? Complex{W} : W
     Vw = Matrix{C}(undef, size(V)...)
     @inbounds for j in 1:n
+        # scale by the largest entry first so tiny or huge columns neither
+        # underflow nor overflow the sum of squares.
+        mx = zero(W)
+        for i in axes(V, 1)
+            mx = max(mx, abs(C(V[i, j])))
+        end
+        (iszero(mx) || !isfinite(mx)) && throw(SingularException(j))
         s = zero(W)
         for i in axes(V, 1)
-            s += abs2(C(V[i, j]))
+            Vw[i, j] = C(V[i, j]) / mx
+            s += abs2(Vw[i, j])
         end
-        iszero(s) && throw(SingularException(j))
         invn = inv(sqrt(s))
         for i in axes(V, 1)
-            Vw[i, j] = C(V[i, j]) * invn
+            Vw[i, j] *= invn
         end
     end
     tol = 8 * W(eps(R))

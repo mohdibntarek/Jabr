@@ -385,6 +385,37 @@ end
                 0.2 * LinearAlgebra.opnorm(Float64.(B))
         end
     end
+    # A well-conditioned eigenvector matrix reconstructs at any scale.
+    for s in (1e-170, 1e170)
+        Fs = Jabr.EigenFactor(
+            ComplexF64[1, 2], spec_wrap(fam, ComplexF64[s 0; 0 s]), false, 2
+        )
+        @test ComplexF64.(Matrix(Fs)) ≈ ComplexF64[1 0; 0 2]
+    end
+    # Near-defective Float16 back-substitution: the column norm and the
+    # division must not overflow (zero or NaN columns).
+    for T in (Float16, ComplexF16)
+        fam === Zig &&
+            !(Zig.isavailable(T) && Zig.isavailable(Complex{Float16})) &&
+            continue
+        for A in (T[1 0 1.2; 0 1.005 1.2; 0 0 1.01], T[0.5 1 0; 0 0.4958 1; 0 0 0.5])
+            F = Jabr.eigen(spec_wrap(fam, A))
+            V = ComplexF64.(Matrix(F.vectors))
+            @test all(isfinite, V)
+            @test all(j -> abs(LinearAlgebra.norm(V[:, j]) - 1) < 1e-2, 1:3)
+            Ad = ComplexF64.(A)
+            @test all(
+                j -> LinearAlgebra.norm(Ad * V[:, j] - F.values[j] * V[:, j]) < 2e-2, 1:3
+            )
+        end
+    end
+    # Float16 singular values iterate in Float32 (Float16 QR sweeps lose n*eps).
+    if fam === Julia || Zig.isavailable(Float16)
+        M = Float16.(spec_data(Float64, 130, 130, 5.0) ./ 4)
+        ref = LinearAlgebra.svdvals(Float64.(M))
+        @test maximum(abs.(Float64.(Jabr.svdvals(spec_wrap(fam, M))) .- ref)) <
+            5e-3 * ref[1]
+    end
     # Float16 divide-and-conquer (n > 64) keeps unit eigenvectors (its merge
     # norms would overflow Float16, so it runs in Float32).
     for T in (Float16, ComplexF16)

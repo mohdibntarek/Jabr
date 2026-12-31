@@ -500,6 +500,8 @@ function _s_real_schur_values(H::Matrix{R}) where {R<:Real}
 end
 
 # Eigenvectors of an upper triangular complex Schur factor (normalized columns).
+# As in LAPACK ztrevc, small diagonal shifts are floored at smin and columns
+# are rescaled if a near-defective block would overflow the substitution.
 function _s_schur_eigenvectors(T::Matrix{C}) where {C<:Complex}
     R = real(C)
     n = size(T, 1)
@@ -520,6 +522,16 @@ function _s_schur_eigenvectors(T::Matrix{C}) where {C<:Complex}
             if abs(den) < smin
                 den = _f_to_T(C, smin)
             end
+            # rescale the column before dividing when |s / den| would exceed
+            # big, so the division cannot overflow (as in LAPACK xLATRS).
+            as = abs(s)
+            if as > abs(den) * big
+                invs = inv(as)
+                for r in (i + 1):j
+                    Y[r, j] *= invs
+                end
+                s *= invs
+            end
             yi = -s / den
             Y[i, j] = yi
             if abs(yi) > big
@@ -536,19 +548,31 @@ function _s_schur_eigenvectors(T::Matrix{C}) where {C<:Complex}
                 end
             end
         end
-        nrm = zero(R)
-        for i in 1:n
-            nrm += abs2(Y[i, j])
+        # normalize after scaling by the largest entry so the sum of squares
+        # cannot overflow; rows below j are zero.
+        mx = zero(R)
+        for i in 1:j
+            mx = max(mx, abs(Y[i, j]))
         end
-        nrm = sqrt(nrm)
-        if !iszero(nrm)
-            invn = inv(nrm)
-            for i in 1:n
+        if mx > zero(R) && isfinite(mx)
+            nrm = zero(R)
+            for i in 1:j
+                Y[i, j] /= mx
+                nrm += abs2(Y[i, j])
+            end
+            invn = inv(sqrt(nrm))
+            for i in 1:j
                 Y[i, j] *= invn
             end
         end
     end
     return Y
+end
+
+# Float16 back-substitution sums overflow near n * sqrt(floatmax) = 256n;
+# solve in Float32 and round the unit columns back.
+function _s_schur_eigenvectors(T::Matrix{ComplexF16})
+    return ComplexF16.(_s_schur_eigenvectors(ComplexF32.(T)))
 end
 
 function _s_general_eigen_real(

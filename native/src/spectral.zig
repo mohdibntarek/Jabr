@@ -1997,13 +1997,38 @@ fn realToComplexSchur(
     }
 }
 
+// Eigenvectors of an upper triangular complex Schur factor (unit columns,
+// n x n with leading dimension n). As in LAPACK ztrevc, small diagonal shifts
+// are floored at smin and columns are rescaled so the substitution cannot
+// overflow.
 fn schurEigenvectors(
     comptime C: type,
     comptime R: type,
     allocator: std.mem.Allocator,
     tc: [*]const C,
+    ld: usize,
     n: usize,
 ) ![]C {
+    if (comptime R == f16) {
+        // f16 back-substitution sums overflow near n * sqrt(floatmax) = 256n;
+        // solve in f32 and round the unit columns back.
+        const Cw = jabr.Complex(f32);
+        const tw = try allocator.alloc(Cw, try mulSize(n, n));
+        defer allocator.free(tw);
+        var jj: usize = 0;
+        while (jj < n) : (jj += 1) {
+            var ii: usize = 0;
+            while (ii < n) : (ii += 1) {
+                const x = tc[ii + jj * ld];
+                tw[ii + jj * n] = .{ .re = x.re, .im = x.im };
+            }
+        }
+        const yw = try schurEigenvectors(Cw, f32, allocator, tw.ptr, n, n);
+        defer allocator.free(yw);
+        const y = try allocator.alloc(C, try mulSize(n, n));
+        for (yw, y) |x, *o| o.* = .{ .re = @floatCast(x.re), .im = @floatCast(x.im) };
+        return y;
+    }
     const ops = FactorOps(C);
     const ro = FactorOps(R);
     const zero = ops.zero();
@@ -2012,10 +2037,11 @@ fn schurEigenvectors(
     const sml = std.math.floatMin(R);
     const big = ro.sqrtVal(std.math.floatMax(R));
     const y = try allocator.alloc(C, try mulSize(n, n));
+    errdefer allocator.free(y);
     @memset(y, zero);
     var j: usize = 0;
     while (j < n) : (j += 1) {
-        const lam = tc[j + j * n];
+        const lam = tc[j + j * ld];
         var smin = ro.mul(epsR, ro.add(ops.absVal(lam), ro.absVal(ops.realVal(lam))));
         if (ro.gtReal(sml, smin)) smin = sml;
         y[j + j * n] = one;
@@ -2025,10 +2051,19 @@ fn schurEigenvectors(
             var sum = zero;
             var k = i + 1;
             while (k <= j) : (k += 1) {
-                sum = ops.mulAdd(tc[i + k * n], y[k + j * n], sum);
+                sum = ops.mulAdd(tc[i + k * ld], y[k + j * n], sum);
             }
-            var den = ops.sub(tc[i + i * n], lam);
+            var den = ops.sub(tc[i + i * ld], lam);
             if (ro.ltReal(ops.absVal(den), smin)) den = ops.fromReal(smin);
+            // Rescale before dividing when |sum / den| would exceed big
+            // (as in LAPACK xLATRS).
+            const as = ops.absVal(sum);
+            if (ro.gtReal(as, ro.mul(ops.absVal(den), big))) {
+                const invs = ops.fromReal(ro.div(ro.one(), as));
+                var r = i + 1;
+                while (r <= j) : (r += 1) y[r + j * n] = ops.mul(invs, y[r + j * n]);
+                sum = ops.mul(invs, sum);
+            }
             const yi = ops.neg(ops.div(sum, den));
             y[i + j * n] = yi;
             if (ro.gtReal(ops.absVal(yi), big)) {
@@ -2047,19 +2082,24 @@ fn schurEigenvectors(
                 }
             }
         }
-        var nrm2 = ro.zero();
+        // Normalize after scaling by the largest entry so the sum of squares
+        // cannot overflow; rows below j are zero.
+        var mx = ro.zero();
         var r: usize = 0;
-        while (r < n) : (r += 1) {
+        while (r <= j) : (r += 1) {
             const av = ops.absVal(y[r + j * n]);
-            nrm2 = ro.add(nrm2, ro.mul(av, av));
+            if (ro.gtReal(av, mx)) mx = av;
         }
-        const nrm = ro.sqrtVal(nrm2);
-        if (!ro.isZero(nrm)) {
-            const invn = ro.div(ro.one(), nrm);
+        if (ro.gtReal(mx, ro.zero()) and std.math.isFinite(mx)) {
+            var nrm2 = ro.zero();
             r = 0;
-            while (r < n) : (r += 1) {
-                y[r + j * n] = ops.mul(ops.fromReal(invn), y[r + j * n]);
+            while (r <= j) : (r += 1) {
+                y[r + j * n] = ops.div(y[r + j * n], ops.fromReal(mx));
+                nrm2 = ro.add(nrm2, abs2T(C, y[r + j * n]));
             }
+            const invn = ops.fromReal(ro.div(ro.one(), ro.sqrtVal(nrm2)));
+            r = 0;
+            while (r <= j) : (r += 1) y[r + j * n] = ops.mul(invn, y[r + j * n]);
         }
     }
     return y;
@@ -2144,7 +2184,7 @@ pub fn eigenGeneralReal(
     const zc = try allocator.alloc(C, try mulSize(n, n));
     defer allocator.free(zc);
     realToComplexSchur(T, C, h.ptr, z.ptr, n, tc.ptr, zc.ptr);
-    const y = try schurEigenvectors(C, T, allocator, tc.ptr, n);
+    const y = try schurEigenvectors(C, T, allocator, tc.ptr, n, n);
     defer allocator.free(y);
     var wC = try realScratchWorkspace(C, ws);
     defer freeRealScratchWorkspace(C, &wC);
@@ -2489,57 +2529,8 @@ pub fn eigenGeneral(
         while (i < n) : (i += 1) vals[i] = ops.mul(h[i + i * ld], ops.fromReal(scale));
         return;
     }
-    // Eigenvectors of the upper triangular Schur factor.
-    const y = try allocator.alloc(T, try mulSize(n, n));
+    const y = try schurEigenvectors(T, R, allocator, h.ptr, ld, n);
     defer allocator.free(y);
-    @memset(y, ops.zero());
-    const epsR = std.math.floatEps(R);
-    const sml = std.math.floatMin(R);
-    const big = ro.sqrtVal(std.math.floatMax(R));
-    {
-        var j: usize = 0;
-        while (j < n) : (j += 1) {
-            const lam = h[j + j * ld];
-            var smin = ro.mul(epsR, ro.add(ops.absVal(lam), ro.absVal(ops.realVal(lam))));
-            if (ro.gtReal(sml, smin)) smin = sml;
-            y[j + j * n] = ops.one();
-            var i: usize = j;
-            while (i > 0) {
-                i -= 1;
-                var sum = ops.zero();
-                var k = i + 1;
-                while (k <= j) : (k += 1) {
-                    sum = ops.mulAdd(h[i + k * ld], y[k + j * n], sum);
-                }
-                var den = ops.sub(h[i + i * ld], lam);
-                if (ro.ltReal(ops.absVal(den), smin)) den = ops.fromReal(smin);
-                const yi = ops.neg(ops.div(sum, den));
-                y[i + j * n] = yi;
-                if (ro.gtReal(ops.absVal(yi), big)) {
-                    var mx = ro.zero();
-                    var r = i;
-                    while (r <= j) : (r += 1) {
-                        const av = ops.absVal(y[r + j * n]);
-                        if (ro.gtReal(av, mx)) mx = av;
-                    }
-                    if (!ro.isZero(mx)) {
-                        const invm = ro.div(ro.one(), mx);
-                        r = i;
-                        while (r <= j) : (r += 1) y[r + j * n] = ops.mul(y[r + j * n], ops.fromReal(invm));
-                    }
-                }
-            }
-            var nrm2 = ro.zero();
-            var idx2: usize = 0;
-            while (idx2 < n) : (idx2 += 1) nrm2 = ro.add(nrm2, abs2T(T, y[idx2 + j * n]));
-            const nrm = ro.sqrtVal(nrm2);
-            if (!ro.isZero(nrm)) {
-                const invn = ro.div(ro.one(), nrm);
-                idx2 = 0;
-                while (idx2 < n) : (idx2 += 1) y[idx2 + j * n] = ops.mul(y[idx2 + j * n], ops.fromReal(invn));
-            }
-        }
-    }
     const w = try allocator.alloc(T, try mulSize(n, n));
     defer allocator.free(w);
     {
@@ -2659,12 +2650,39 @@ fn bidiag(
 
 fn bidiagQR(
     comptime R: type,
+    allocator: std.mem.Allocator,
     d: []R,
     e: []R,
     ub: ?[*]R,
     vb: ?[*]R,
     n: usize,
 ) jabr.Error!void {
+    if (comptime R == f16) {
+        // f16 QR sweeps lose about n eps; iterate in f32 and round back.
+        const nn = n * n;
+        const buf = allocator.alloc(f32, n + e.len + (if (ub != null) nn else 0) + (if (vb != null) nn else 0)) catch return error.OutOfMemory;
+        defer allocator.free(buf);
+        const dw = buf[0..n];
+        const ew = buf[n .. n + e.len];
+        var off = n + e.len;
+        const uw: ?[*]f32 = if (ub != null) blk: {
+            off += nn;
+            break :blk buf[off - nn .. off].ptr;
+        } else null;
+        const vw: ?[*]f32 = if (vb != null) buf[off .. off + nn].ptr else null;
+        for (d[0..n], dw) |x, *o| o.* = x;
+        for (e, ew) |x, *o| o.* = x;
+        try bidiagQR(f32, allocator, dw, ew, uw, vw, n);
+        for (dw, d[0..n]) |x, *o| o.* = @floatCast(x);
+        for (ew, e) |x, *o| o.* = @floatCast(x);
+        if (ub) |u| for (uw.?[0..nn], u[0..nn]) |x, *o| {
+            o.* = @floatCast(x);
+        };
+        if (vb) |v| for (vw.?[0..nn], v[0..nn]) |x, *o| {
+            o.* = @floatCast(x);
+        };
+        return;
+    }
     const ro = FactorOps(R);
     const want_ub = ub != null;
     const want_vb = vb != null;
@@ -3209,7 +3227,7 @@ pub fn svdFactor(
         used_fast = try bidiagSvdFast(T, R, allocator, ws, d, e, ub.ptr, vb.ptr, N, threads);
     }
     if (!used_fast) {
-        try bidiagQR(R, d, e, if (want_uv) ub.ptr else null, if (want_uv) vb.ptr else null, N);
+        try bidiagQR(R, allocator, d, e, if (want_uv) ub.ptr else null, if (want_uv) vb.ptr else null, N);
     }
     var i: usize = 0;
     while (i < N) : (i += 1) vals[i] = ro.mul(d[i], scale);
