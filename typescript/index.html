@@ -331,7 +331,7 @@ npm install .</code></pre>
   target: <span class="hl-string">&quot;backend&quot;</span>,
   <span class="hl-comment">// library: &quot;/path/to/libjabr.so&quot;, // or set JABR_LIB</span>
 });</code></pre>
-<p><code>target: &quot;auto&quot;</code> &#40;the default&#41; uses the WASI module in browsers/workers and tries the native library in server runtimes, falling back to WASI if no library can be built or found. A native library that is found but reports a different C ABI version raises a <code>JabrError</code> instead of falling back. <code>mode</code> is accepted as an alias for <code>target</code>.</p>
+<p><code>target: &quot;auto&quot;</code> &#40;the default&#41; uses the WASI module in browsers/workers and tries the native library in server runtimes, falling back to WASI if no library can be built or found, or Koffi is not installed &#40;a <code>NativeUnavailable</code> error&#41;. A native library that is found but reports a different C ABI version raises a <code>JabrError</code> instead of falling back, as does any other error, such as an invalid <code>JABR_*</code> setting or a library that fails to load. <code>mode</code> is accepted as an alias for <code>target</code>.</p>
 <h3 id="backend-native-c-abi-40not-wasi41-multithreaded">Backend: native C ABI &#40;not WASI&#41;, multithreaded</h3>
 <p>The two backends are two builds of the same Zig library:</p>
 <ul>
@@ -366,9 +366,11 @@ npm run build:zig -- <span class="hl-flag">--types</span>=f32,f64   <span class=
 JABR_TYPES=f32,f64 npm run build       <span class="hl-comment"># same, via environment</span></code></pre>
 <p>If Zig is not installed, <code>npm run build</code> keeps the checked-in WASI module and only rebuilds the JavaScript/TypeScript output. <code>JABR_ZIG</code> selects a Zig executable by path. TypeScript/JavaScript sources are formatted with Prettier &#40;<code>npm run format</code>, checked in CI by <code>npm run format:check</code>&#41;. The WASI build uses Zig&#39;s <code>wasm32-wasi</code> target with <code>single_threaded &#61; true</code>; the native build uses <code>zig build lib</code> and produces <code>libjabr.so</code>/<code>libjabr.dylib</code>/<code>libjabr.dll</code> for the host.</p>
 <p>The package also installs a <code>jabr-build</code> command &#40;also <code>npm run jabr-build -- ...</code>&#41; for rebuilding the Zig artifacts without the JS/TS build dependencies:</p>
-<pre><code class="language-sh">jabr-build <span class="hl-flag">--types</span> all <span class="hl-flag">--force</span>    <span class="hl-comment"># rebuild WASI module + native libjabr</span>
+<pre><code class="language-sh">jabr-build <span class="hl-flag">--types</span> all            <span class="hl-comment"># rebuild WASI module + native libjabr</span>
 jabr-build <span class="hl-flag">--wasi-only</span>            <span class="hl-comment"># only typescript/jabr.wasm</span>
-jabr-build <span class="hl-flag">--lib-only</span>             <span class="hl-comment"># only native/zig-out/lib/libjabr.*</span></code></pre>
+jabr-build <span class="hl-flag">--lib-only</span>             <span class="hl-comment"># only native/zig-out/lib/libjabr.*</span>
+jabr-build <span class="hl-flag">--types</span> f64 <span class="hl-flag">--force</span>    <span class="hl-comment"># libjabr with exactly f64</span></code></pre>
+<p>Without <code>--force</code>, the native library also keeps the types its existing build recorded, so a narrower <code>--types</code> never drops types other bindings sharing <code>native/zig-out</code> rely on.</p>
 <p>Environment variables mirror the Julia and Python workflows:</p>
 <ul>
 <li><p><code>JABR_TYPES</code> — comma-separated scalar tags or <code>all</code> &#40;build default: <code>all</code>; every scalar type exported by the Zig C ABI&#41;</p>
@@ -386,7 +388,7 @@ jabr-build <span class="hl-flag">--lib-only</span>             <span class="hl-c
 <li><p><code>JABR_LIB_DIR</code> — extra directory searched for <code>libjabr</code></p>
 </li>
 </ul>
-<p><code>jabr-build</code> records the compiled scalar types in <code>native/zig-out/lib/.jabr-types</code>; <code>jabr.hasTypes</code> / <code>jabr.hasType&#40;tag&#41;</code> report what the loaded library exports.</p>
+<p><code>zig build lib</code> records the compiled scalar types in <code>native/zig-out/lib/libjabr.types</code>; <code>jabr.hasTypes</code> / <code>jabr.hasType&#40;tag&#41;</code> report what the loaded library exports.</p>
 <h2 id="install-wasm-for-a-bundler-based-frontend">Install WASM for a bundler-based frontend</h2>
 <p>In browser builds with Vite, Webpack, Rollup, Parcel or Bun, pass the WASM asset explicitly &#40;bundlers copy it next to the JS chunk&#41;:</p>
 <pre><code class="language-js"><span class="hl-keyword">import</span> wasmUrl <span class="hl-keyword">from</span> <span class="hl-string">&quot;jabr/wasm?url&quot;</span>; <span class="hl-comment">// Vite; use your bundler's asset URL</span>

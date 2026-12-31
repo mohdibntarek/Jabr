@@ -314,7 +314,7 @@ dotnet run <span class="hl-flag">--project</span> fsharp/examples/Jabr.Example.f
 <ol>
 <li><p><code>JABR_LIB</code> selects an explicit shared library file or directory.</p>
 </li>
-<li><p>Otherwise <code>native/zig-out/lib/libjabr.&#123;so,dylib,dll&#125;</code> is reused when fresh relative to <code>native/build.zig</code>, <code>native/include/jabr.h</code> and <code>native/src/**/*.zig</code>; an explicit <code>JABR_TYPES</code> must match <code>.jabr-types</code>.</p>
+<li><p>Otherwise <code>native/zig-out/lib/libjabr.&#123;so,dylib&#125;</code> &#40;<code>native/zig-out/bin/jabr.dll</code> on Windows&#41; is reused when fresh relative to <code>native/build.zig</code>, <code>native/include/jabr.h</code> and <code>native/src/**/*.zig</code>; an explicit <code>JABR_TYPES</code> must match <code>libjabr.types</code>.</p>
 </li>
 <li><p>Missing or stale libraries are built with <code>zig build lib -Dtypes&#61;&lt;types&gt;</code> in <code>native/</code> using <code>JABR_ZIG</code> &#40;default <code>zig</code>&#41;. <code>JABR_TYPES</code> defaults to <code>all</code>.</p>
 </li>
