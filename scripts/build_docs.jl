@@ -877,7 +877,7 @@ a:hover { text-decoration-color:var(--accent); }
 .wordmark { display:flex; align-items:baseline; gap:.7rem; color:var(--mast-ink); text-decoration:none; }
 .wordmark .glyph { font:600 1.9rem/1 var(--serif); color:var(--rain, var(--accent)); }
 .wordmark .name { font:600 1.6rem/1 var(--serif); letter-spacing:.01em; }
-.lede { max-width:45rem; text-align:center; text-wrap:balance; margin:.9rem 0 0; font:1.08rem/1.6 var(--serif); color:var(--mast-ink); opacity:.88; }
+.lede { max-width:45rem; text-align:center; text-wrap:balance; margin:.9rem 0 1.4rem; font:1.08rem/1.6 var(--serif); color:var(--mast-ink); opacity:.88; }
 .lang-float { position:absolute; top:100%; right:max(1.5rem, env(safe-area-inset-right));
   z-index:65; display:flex; align-items:center; gap:.55rem; max-width:calc(100vw - 2rem);
   padding-top:.75rem; }
