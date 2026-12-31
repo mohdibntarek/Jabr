@@ -175,6 +175,87 @@ public enum NumPy {
         return try ws.ldlt(a)
     }
 
+    /// Complex eigenpairs (numpy.linalg.eig), with complex values and vectors
+    /// split into real and imaginary parts.
+    public static func eig(_ a: Matrix) throws -> EigenFactor {
+        let ws = try Workspace(maxThreads: 1)
+        return try ws.eigen(a)
+    }
+
+    /// Complex eigenvalues as (re, im) arrays (numpy.linalg.eigvals).
+    public static func eigvals(_ a: Matrix) throws -> (re: [Double], im: [Double]) {
+        let ws = try Workspace(maxThreads: 1)
+        return try ws.eigvals(a)
+    }
+
+    /// Symmetric eigenpairs with real ascending w; reads the lower triangle by
+    /// default (numpy.linalg.eigh, UPLO="L").
+    public static func eigh(_ a: Matrix, lower: Bool = true) throws -> (w: [Double], v: Matrix) {
+        let ws = try Workspace(maxThreads: 1)
+        let f = try ws.eigenSym(a, lower: lower)
+        return try (f.values(), f.vectors())
+    }
+
+    /// Real ascending eigenvalues (numpy.linalg.eigvalsh, UPLO="L").
+    public static func eigvalsh(_ a: Matrix, lower: Bool = true) throws -> [Double] {
+        let ws = try Workspace(maxThreads: 1)
+        return try ws.eigvalsSym(a, lower: lower)
+    }
+
+    /// SVD factors with descending s; square u and vh unless
+    /// `fullMatrices` is false (numpy.linalg.svd).
+    public static func svd(_ a: Matrix, fullMatrices: Bool = true) throws
+        -> (u: Matrix, s: [Double], vh: Matrix)
+    {
+        let ws = try Workspace(maxThreads: 1)
+        let f = try ws.svd(a, full: fullMatrices)
+        return try (f.U(), f.S(), f.Vt())
+    }
+
+    /// Singular values in descending order (numpy.linalg.svdvals).
+    public static func svdvals(_ a: Matrix) throws -> [Double] {
+        let ws = try Workspace(maxThreads: 1)
+        return try ws.svdvals(a)
+    }
+
+    /// 2-norm condition number s[0]/s[k-1]; +infinity when singular
+    /// (numpy.linalg.cond).
+    public static func cond(_ a: Matrix) throws -> Double {
+        let s = try svdvals(a)
+        guard let smax = s.first, let smin = s.last else {
+            throw JabrError(message: "cond: empty matrix")
+        }
+        return smin == 0 ? Double.infinity : smax / smin
+    }
+
+    /// Number of singular values above `tol`; a negative tol selects
+    /// s[0]*max(m, n)*eps (numpy.linalg.matrix_rank).
+    public static func matrixRank(_ a: Matrix, tol: Double = -1) throws -> Int {
+        let s = try svdvals(a)
+        guard let smax = s.first else { return 0 }
+        let t = tol < 0 ? smax * Double(max(a.rows, a.cols)) * Double.ulpOfOne : tol
+        return s.filter { $0 > t }.count
+    }
+
+    /// Moore-Penrose pseudo-inverse via the thin SVD; singular values at or
+    /// below rcond*s[0] are dropped, and a negative rcond selects
+    /// max(m, n)*eps (numpy.linalg.pinv).
+    public static func pinv(_ a: Matrix, rcond: Double = -1) throws -> Matrix {
+        let ws = try Workspace(maxThreads: 1)
+        let f = try ws.svd(a, full: false)
+        let s = f.S()
+        let rc = rcond < 0 ? Double(max(a.rows, a.cols)) * Double.ulpOfOne : rcond
+        let cutoff = (s.first ?? 0) * rc
+        var v = try f.V()
+        for j in 0..<s.count {
+            let scale = s[j] > cutoff ? 1.0 / s[j] : 0.0
+            for i in 0..<v.rows {
+                v[i, j] *= scale
+            }
+        }
+        return try ws.mul(v, try f.U().transpose)
+    }
+
     public static func solveTriangular(_ a: Matrix, _ b: Matrix,
                                        lower: Bool = false) throws -> Matrix {
         let ws = try Workspace(maxThreads: 1)

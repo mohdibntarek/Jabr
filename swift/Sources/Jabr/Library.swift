@@ -15,6 +15,7 @@ public struct JabrError: Error, CustomStringConvertible, Equatable {
 
     public var isSingular: Bool { status == 5 }
     public var isNotPositiveDefinite: Bool { status == 6 }
+    public var isNoConvergence: Bool { status == 7 }
     public var description: String { message }
 }
 

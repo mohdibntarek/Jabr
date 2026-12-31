@@ -43,9 +43,9 @@ The package also exposes `Matrix` via `NumPy.array` and factor `.L()`,
 
 ## Errors and scalar types
 
-`JabrError` carries `message`, `status`, `info`, `isSingular` and
-`isNotPositiveDefinite`; ABI statuses are `0` OK through `6` not positive
-definite. The high-level Swift API is double precision; other scalar types
+`JabrError` carries `message`, `status`, `info`, `isSingular`,
+`isNotPositiveDefinite` and `isNoConvergence`; ABI statuses run from `0` (OK)
+through `7` (no convergence). The high-level Swift API is double precision; other scalar types
 are available through the C ABI in `native/include/jabr.h`.
 
 Next: [Operations and BLAS](operations.md).

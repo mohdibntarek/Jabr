@@ -58,19 +58,24 @@ aarch64 and other Zig targets.
   `trsm`, `gemv`, `symv`, `trmv`, `trsv`, `ger`, `syr`, `syr2`, `dot`, `dotc`,
   `nrm2`, `asum`, `iamax`, `axpy`, `axpby`, `scal`, `copy`, `swap`, `rot`,
   `rotg`), plus LinearAlgebra-style `mul`, `cholesky`, `lu`, `qr`, `ldlt`,
-  `lq`, `solve`, `inv`, `det`, `solveTriangular`.
+  `lq`, `eigenSym`, `eigen`, `svd`, `eigvalsSym`, `eigvals`, `svdvals`,
+  `solve`, `inv`, `det`, `solveTriangular`.
 - **Factor structs** (`CholeskyFactor`, `LUFactor`, `QRFactor`, `LDLTFactor`,
   `LQFactor`) expose `L/U/Q/R/P/IPiv/tau/factors`, `solve(Matrix)` /
-  `solve([Double])`, `reconstruct()`, `det()`, `success`.
+  `solve([Double])`, `reconstruct()`, `det()`, `success`. `SymEigenFactor`
+  (`values`, `vectors`), `EigenFactor` (complex results as
+  `valuesRe/valuesIm/vectorsRe/vectorsIm`) and `SVDFactor` (`U/S/Vt/V`)
+  provide `reconstruct()`.
 - **NumPy-style static API** (`NumPy`): `zeros`, `ones`, `eye`, `array`,
   `matmul`, `dot`, `vdot`, `outer`, `norm`, `trace`, `solve`, `inv`, `det`,
-  `slogdet`, `cholesky`, `qr`, `qrPivoted`, `lu`, `lq`, `ldlt`,
-  `solveTriangular`.
+  `slogdet`, `cholesky`, `qr`, `qrPivoted`, `lu`, `lq`, `ldlt`, `eig`,
+  `eigvals`, `eigh`, `eigvalsh`, `svd`, `svdvals`, `cond`, `matrixRank`,
+  `pinv`, `solveTriangular`.
 - **Library information** (`JabrInfo`): `load()`, `version()`, `isLoaded`,
   `hasType(_:)`, `availableTags()`, `scalarSize(_:)`, `scalarAlign(_:)`.
 
-Errors throw `JabrError` with `message`, `status`, `info`, `isSingular` and
-`isNotPositiveDefinite`.
+Errors throw `JabrError` with `message`, `status`, `info`, `isSingular`,
+`isNotPositiveDefinite` and `isNoConvergence`.
 
 ## Full example
 
