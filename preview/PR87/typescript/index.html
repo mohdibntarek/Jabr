@@ -331,7 +331,7 @@ npm install .</code></pre>
   target: <span class="hl-string">&quot;backend&quot;</span>,
   <span class="hl-comment">// library: &quot;/path/to/libjabr.so&quot;, // or set JABR_LIB</span>
 });</code></pre>
-<p><code>target: &quot;auto&quot;</code> &#40;the default&#41; uses the WASI module in browsers/workers and tries the native library in server runtimes, falling back to WASI if no library can be built or found. <code>mode</code> is accepted as an alias for <code>target</code>.</p>
+<p><code>target: &quot;auto&quot;</code> &#40;the default&#41; uses the WASI module in browsers/workers and tries the native library in server runtimes, falling back to WASI if no library can be built or found, or Koffi is not installed &#40;a <code>NativeUnavailable</code> error&#41;. Any other error, such as an invalid <code>JABR_*</code> setting or a library that fails to load, is thrown rather than hidden by the fallback. <code>mode</code> is accepted as an alias for <code>target</code>.</p>
 <h3 id="backend-native-c-abi-40not-wasi41-multithreaded">Backend: native C ABI &#40;not WASI&#41;, multithreaded</h3>
 <p>The two backends are two builds of the same Zig library:</p>
 <ul>
