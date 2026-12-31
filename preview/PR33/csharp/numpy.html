@@ -320,7 +320,7 @@ hr { border:0; border-top:1px solid var(--rule); margin:2.5rem 0; }
 </li>
 <li><p><code>Svd&#40;a, fullMatrices: true&#41;</code> returns <code>&#40;Matrix U, double&#91;&#93; S, Matrix Vh&#41;</code> with descending <code>S</code>, and <code>Svdvals</code> returns <code>S</code> only.</p>
 </li>
-<li><p><code>Cond&#40;a&#41;</code> is the 2-norm condition number. <code>MatrixRank&#40;a, tol: -1&#41;</code> uses the default tolerance <code>S&#91;0&#93; * max&#40;m, n&#41; * eps</code> when <code>tol</code> is negative. <code>Pinv&#40;a, rcond: -1&#41;</code> is the pseudo-inverse via the thin SVD.</p>
+<li><p><code>Cond&#40;a&#41;</code> is the 2-norm condition number. <code>MatrixRank&#40;a, tol: -1&#41;</code> uses the default tolerance <code>S&#91;0&#93; * max&#40;m, n&#41; * eps</code> when <code>tol</code> is negative. <code>Pinv&#40;a, rcond: -1&#41;</code> is the pseudo-inverse via the thin SVD &#40;a negative <code>rcond</code> selects NumPy&#39;s default <code>1e-15</code>&#41;.</p>
 </li>
 </ul>
 <pre><code class="language-csharp"><span class="hl-keyword">var</span> spd = <span class="hl-type">NumPy</span>.<span class="hl-type">Array</span>(<span class="hl-keyword">new</span>[] {

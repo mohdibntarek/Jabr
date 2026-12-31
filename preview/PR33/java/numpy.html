@@ -327,7 +327,7 @@ hr { border:0; border-top:1px solid var(--rule); margin:2.5rem 0; }
 </li>
 <li><p><code>svd&#40;a&#91;, fullMatrices&#93;&#41;</code> returns an <code>SVDFactor</code> that is full by default &#40;<code>U&#40;&#41;</code>, <code>S&#40;&#41;</code>, <code>Vt&#40;&#41;</code>&#41;, and <code>svdvals&#40;a&#41;</code> returns the descending singular values.</p>
 </li>
-<li><p><code>cond&#40;a&#41;</code> is the 2-norm condition number. <code>matrixRank&#40;a&#91;, tol&#93;&#41;</code> uses the default tolerance <code>S&#91;0&#93; * max&#40;m, n&#41; * eps</code>. <code>pinv&#40;a&#91;, rcond&#93;&#41;</code> is the pseudo-inverse via the thin SVD.</p>
+<li><p><code>cond&#40;a&#41;</code> is the 2-norm condition number. <code>matrixRank&#40;a&#91;, tol&#93;&#41;</code> uses the default tolerance <code>S&#91;0&#93; * max&#40;m, n&#41; * eps</code>. <code>pinv&#40;a&#91;, rcond&#93;&#41;</code> is the pseudo-inverse via the thin SVD &#40;default <code>rcond</code> NumPy&#39;s <code>1e-15</code>&#41;.</p>
 </li>
 </ul>
 <pre><code class="language-java"><span class="hl-type">Matrix</span> spd = <span class="hl-type">NumPy</span>.<span class="hl-fn">array</span>(<span class="hl-keyword">new</span> <span class="hl-keyword">double</span>[][] {

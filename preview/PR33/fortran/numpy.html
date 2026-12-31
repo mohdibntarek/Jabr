@@ -341,7 +341,7 @@ c = <span class="hl-fn">matmul</span>(a, b)
 </li>
 <li><p><code>matrix_rank&#40;a &#91;, tol&#93;&#41;</code>: singular values above <code>tol</code>; the default is <code>s&#40;1&#41; * max&#40;m, n&#41; * epsilon</code>.</p>
 </li>
-<li><p><code>pinv&#40;a &#91;, rcond&#93;&#41;</code>: Moore–Penrose pseudo-inverse via the thin SVD; the default <code>rcond</code> is <code>max&#40;m, n&#41; * epsilon</code>.</p>
+<li><p><code>pinv&#40;a &#91;, rcond&#93;&#41;</code>: Moore–Penrose pseudo-inverse via the thin SVD; the default <code>rcond</code> is NumPy&#39;s <code>1e-15</code>.</p>
 </li>
 </ul>
 <pre><code class="language-fortran"><span class="hl-keyword">real</span>(c_double), <span class="hl-keyword">allocatable</span> :: <span class="hl-fn">w</span>(:), <span class="hl-fn">v</span>(:,:), <span class="hl-fn">u</span>(:,:), <span class="hl-fn">s</span>(:), <span class="hl-fn">vh</span>(:,:)
