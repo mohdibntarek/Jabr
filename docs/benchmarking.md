@@ -137,6 +137,7 @@ cd native && zig build bench -Doptimize=ReleaseFast && cd ..
 julia --startup-file=no --project=. benchmark/bench_blas3.jl --pin
 julia --startup-file=no --project=. benchmark/bench_blas3.jl --full --pin
 julia --startup-file=no --project=. benchmark/bench_dense_factorizations.jl --threads=1,4
+julia --startup-file=no --project=. benchmark/bench_spectral.jl --threads=1,4
 ```
 
 For an optional comparison against Intel MKL and BLIS, point `JABR_MKL_LIB`
@@ -304,6 +305,14 @@ LAPACK at 1 thread, and **0.92x** / **0.89x** at 4 threads. LAPACK
 | ComplexF32 | lq | 128 | 0.393 | 0.465 | 0.593 | 0.529 | 0.480 | 0.804 |
 | ComplexF32 | lq | 256 | 2.096 | 2.859 | 3.292 | 1.613 | 2.298 | 3.001 |
 | ComplexF32 | lq | 512 | 14.322 | 16.457 | 19.503 | 7.806 | 12.522 | 13.654 |
+
+## Spectral decomposition benchmark
+
+`benchmark/bench_spectral.jl` uses the same isolated-worker, alternating-round
+and GC-isolated timing methodology for `eigen`, `eigvals`, `svd` and `svdvals`
+on symmetric/Hermitian and general dense matrices, comparing `Jabr.Julia`,
+`Jabr.Zig` and LAPACK (`LinearAlgebra`) for `--types`, `--sizes`, `--threads`
+and `--rounds`/`--reps` selections.
 
 ## Recorded full snapshot
 

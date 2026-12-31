@@ -102,6 +102,19 @@ int main() {
     MatrixF64 lqrec = lq.reconstruct();
     check(std::abs(lqrec(0, 2) - 3.0) < 1e-10, "lq reconstruct");
 
+    // Eigen and singular value decompositions.
+    auto es = SPD.eigen_sym(); // real ascending values, orthonormal vectors
+    check(std::abs(es.reconstruct()(0, 1) - SPD(0, 1)) < 1e-10, "eigen_sym reconstruct");
+    auto eg = MatrixF64{{0, -1}, {1, 0}}.eigen(); // complex values +i, -i
+    check(std::abs(eg.values()[0].imag() - 1.0) < 1e-12, "general eigen");
+    auto svd = A.svd(); // thin: U is 2x2, S has 2 values, Vt is 2x3
+    check(std::abs(svd.reconstruct()(1, 2) - 6.0) < 1e-10, "svd reconstruct");
+    check(svd.S()[0] >= svd.S()[1], "singular values descending");
+    auto [w, V] = linalg::eigh(SPD);
+    auto [U, S, Vh] = linalg::svd(A, /*full_matrices=*/false);
+    check(V.rows() == 3 && U.cols() == 2 && Vh.rows() == 2 && w[0] < w[2] && S[1] > 0,
+          "numpy-style eigh/svd");
+
     std::cout << "All C++ examples passed.\n";
     return 0;
 }

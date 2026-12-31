@@ -318,6 +318,24 @@ func cLDLTFactor(tag int, ws unsafe.Pointer, a, l, d *matrixDesc, perm []uintptr
 	return status, uintptr(info)
 }
 
+func cEigenSym(tag int, ws unsafe.Pointer, a *matrixDesc, values unsafe.Pointer, vectors *matrixDesc, upper bool, threads int) (int, uintptr) {
+	var info C.size_t
+	status := int(C.jabr_go_eigen_sym(C.int(tag), (*C.jabr_workspace)(ws), matPtr(a), values, matPtr(vectors), boolInt(upper), 1, C.size_t(threads), &info))
+	return status, uintptr(info)
+}
+
+func cEigenGeneral(tag int, ws unsafe.Pointer, a *matrixDesc, values unsafe.Pointer, vectors *matrixDesc, threads int) (int, uintptr) {
+	var info C.size_t
+	status := int(C.jabr_go_eigen_general(C.int(tag), (*C.jabr_workspace)(ws), matPtr(a), values, matPtr(vectors), C.size_t(threads), &info))
+	return status, uintptr(info)
+}
+
+func cSVDFactor(tag int, ws unsafe.Pointer, a, u *matrixDesc, s unsafe.Pointer, vt *matrixDesc, full bool, threads int) (int, uintptr) {
+	var info C.size_t
+	status := int(C.jabr_go_svd_factor(C.int(tag), (*C.jabr_workspace)(ws), matPtr(a), matPtr(u), s, matPtr(vt), boolInt(full), C.size_t(threads), &info))
+	return status, uintptr(info)
+}
+
 func boolInt(b bool) C.int {
 	if b {
 		return 1

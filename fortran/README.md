@@ -69,11 +69,15 @@ needed for the C ABI.
   (`gemm`, `gemmt`, `rankk`, `symm`, `trmm`, `trsm`, `gemv`, `symv`, `trmv`,
   `trsv`, `ger`, `syr`, `syr2`, `dot`, `dotc`, `nrm2`, `asum`, `iamax`,
   `axpy`, `axpby`, `scal`, `copy`, `swap`, `rot`, `rotg`) and helpers `mul`,
-  `cholesky`, `lu`, `qr`, `ldlt`, `lq`, `solve`, `inv`, `det`,
+  `cholesky`, `lu`, `qr`, `ldlt`, `lq`, `eigen`, `eigen_sym`, `svd`,
+  `eigvals`, `eigvals_sym`, `svdvals`, `solve`, `inv`, `det`,
   `solve_triangular`.
 - **Factor derived types** (`cholesky_factor`, `lu_factor`, `qr_factor`,
   `ldlt_factor`, `lq_factor`) with `l/u/q/r/p/ipiv/factors`, generic `solve`
   for vectors or matrices, `reconstruct`, `det`, `success`, `info`, `status`.
+  The spectral types are `sym_eigen_factor` (real `values`/`vectors`),
+  `eigen_factor` (complex `values`/`vectors`) and `svd_factor`
+  (`u`/`s`/`vt`/`v`), each with `reconstruct`, `success`, `info` and `status`.
   Factoring a singular or non-positive-definite matrix returns a factor with
   `success() == .false.` instead of stopping; solving with a failed factor
   reports an error. `ws%qr(a, .true.)` and `ws%ldlt(a, .true.)` select
@@ -82,11 +86,13 @@ needed for the C ABI.
   (column-major flat data), generic `matmul`, `dot`, `norm`,
   `solve`, `solve_triangular`, `vdot`, `outer`, `trace`, `inv`, `det`,
   `slogdet(a, sign, logabsdet)` (subroutine), `cholesky`, `qr(a, q, r)`,
-  `qr_pivoted(a, q, r, p)`, `lu(a, p, l, u)`, `lq(a, l, q)`, `ldlt(a)`.
+  `qr_pivoted(a, q, r, p)`, `lu(a, p, l, u)`, `lq(a, l, q)`, `ldlt(a)`,
+  `eig(a, w, v)`, `eigvals`, `eigh(a, w, v)`, `eigvalsh`,
+  `svd(a, u, s, vh)`, `svdvals`, `cond`, `matrix_rank`, `pinv`.
 - **Library information**: `jabr_version()`, `jabr_has_type(tag)`,
   `jabr_scalar_size(tag)`, `jabr_scalar_align(tag)`,
   `jabr_status_string(status)` and the status/op/layout constants
-  `JABR_OK` ... `JABR_NOT_POSITIVE_DEFINITE`, `JABR_OP_N/T/J/C`,
+  `JABR_OK` ... `JABR_NO_CONVERGENCE`, `JABR_OP_N/T/J/C`,
   `JABR_ROW_MAJOR/COL_MAJOR`.
 
 Native runtime errors (invalid dimensions, failed workspace calls) print the

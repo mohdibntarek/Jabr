@@ -1,7 +1,9 @@
-# Dense factorizations
+# Dense factorizations and eigen/SVD
 
 Jabr provides dense Cholesky, LDLᵀ (unpivoted and Bunch–Kaufman), LU (partial
-pivoting), QR (optionally column-pivoted) and LQ factorizations. They work on
+pivoting), QR (optionally column-pivoted) and LQ factorizations, plus
+symmetric/Hermitian and general eigendecompositions and singular value
+decompositions. They work on
 the frontend WASI and backend native kernels identically and return factor
 objects with Julia-like accessors, solves, reconstruction and determinants.
 All pivots/permutations exposed to JavaScript are **0-based** arrays.
@@ -17,6 +19,10 @@ All pivots/permutations exposed to JavaScript are **0-based** arrays.
 | `jabr.qr(A, { full = false, pivot = false, check, threads, ws })` | `QRFactor` (`A[:,p] ≈ Q R`) |
 | `jabr.lq(A, { threads, ws })` | `LQFactor` (`A ≈ L Q`) |
 | `jabr.factorize(A, opts)` | shorthand for `lu` |
+| `jabr.eigen(A, { uplo, hermitian, threads, ws })` | `EigenFactor` (`A V ≈ V diag(values)`) |
+| `jabr.eigvals(A, { uplo, hermitian, threads, ws })` | eigenvalues only |
+| `jabr.svd(A, { full = false, threads, ws })` | `SVDFactor` (`A ≈ U diag(S) Vt`, `S` descending) |
+| `jabr.svdvals(A, { threads, ws })` | singular values only, descending |
 
 `uplo` selects the triangle read from a dense matrix (`"U"` default, `"L"`).
 Wrapping `A` in `jabr.symmetric(A, uplo)` or `jabr.hermitian(A, uplo)` uses the
@@ -94,3 +100,38 @@ H.reconstruct();                          // ≈ H matrix
 `PosDefError` (non-positive/NaN Cholesky pivot) and `SingularError` (zero LU
 or LDLT pivot) extend `LinAlgError` and `JabrError`, carry `.info`, and are
 exported from the package alongside the factor classes.
+
+## Eigenvalues and singular values
+
+`eigen` uses the Hermitian solver for `jabr.symmetric`/`jabr.hermitian`
+wrappers (and packed symmetric/Hermitian matrices) or `hermitian: true`: the
+values are real numbers in ascending order and the vectors are orthonormal.
+Other matrices use the general solver, whose values are `{ re, im }` complex
+numbers and whose vectors are a complex (`c32`/`c64`) matrix, also for real
+input. `svd` returns thin factors (`U` is `m × k`, `Vt` is `k × n`,
+`k = min(m, n)`) unless `full: true`.
+
+```js
+const S = jabr.rowMajor([
+  [2, 1],
+  [1, 2],
+]);
+const E = jabr.eigen(jabr.symmetric(S));
+console.log(E.values);                 // [1, 3]
+const [values, vectors] = E;           // destructuring
+
+const G = jabr.eigen(jabr.rowMajor([[0, -1], [1, 0]]));
+console.log(G.values);                 // [{ re: 0, im: 1 }, { re: 0, im: -1 }]
+
+const F = jabr.svd(jabr.rowMajor([[3, 0], [4, 5]]));
+console.log(F.S);                      // [6.708..., 2.236...]
+console.log(F.reconstruct().toArray());
+```
+
+| Factor | Accessors and methods |
+|---|---|
+| `EigenFactor` | `values`, `vectors` (columns), `hermitian`, `info`, `issuccess`, `reconstruct()`; iterable as `[values, vectors]` |
+| `SVDFactor` | `U`, `S`, `Vt`, `V` (`Vt` adjoint), `full`, `info`, `issuccess`, `reconstruct()`; iterable as `[U, S, Vt]` |
+
+An iteration that does not converge throws `ConvergenceError` (a
+`LinAlgError`).

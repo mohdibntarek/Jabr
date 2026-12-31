@@ -10,6 +10,8 @@ pub enum Status {
     InvalidArgument,
     Singular,
     NotPositiveDefinite,
+    /// An eigenvalue or SVD iteration did not converge.
+    NoConvergence,
     Unknown(i32),
 }
 
@@ -23,6 +25,7 @@ impl Status {
             4 => Status::InvalidArgument,
             5 => Status::Singular,
             6 => Status::NotPositiveDefinite,
+            7 => Status::NoConvergence,
             other => Status::Unknown(other),
         }
     }
@@ -38,6 +41,7 @@ impl fmt::Display for Status {
             Status::InvalidArgument => "invalid argument",
             Status::Singular => "singular matrix",
             Status::NotPositiveDefinite => "matrix is not positive definite",
+            Status::NoConvergence => "iteration did not converge",
             Status::Unknown(code) => return write!(f, "unknown status {code}"),
         };
         f.write_str(s)
@@ -79,13 +83,23 @@ impl Error {
     pub fn is_not_positive_definite(&self) -> bool {
         self.status == Status::NotPositiveDefinite
     }
+
+    /// An eigenvalue or SVD iteration did not converge.
+    pub fn is_no_convergence(&self) -> bool {
+        self.status == Status::NoConvergence
+    }
 }
 
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "jabr.{}: {}", self.op, self.status)?;
         if self.info != 0 {
-            write!(f, " at pivot {}", self.info)?;
+            // For NoConvergence the info value is not a pivot.
+            if self.status == Status::NoConvergence {
+                write!(f, " (info {})", self.info)?;
+            } else {
+                write!(f, " at pivot {}", self.info)?;
+            }
         }
         if let Some(msg) = &self.message {
             write!(f, ": {msg}")?;

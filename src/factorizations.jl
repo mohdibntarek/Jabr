@@ -2007,6 +2007,7 @@ end
     st == 3 && throw(ArgumentError("Zig $what: invalid thread count"))
     st == 5 && throw(SingularException(Int(info)))
     st == 6 && throw(PosDefException(Int(info)))
+    st == 7 && error("Zig $what: iteration did not converge")
     throw(ArgumentError("Zig $what: invalid argument (status $st)"))
 end
 

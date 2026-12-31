@@ -31,6 +31,12 @@ do {
     // NumPy-style API.
     let qr = try NumPy.qr(a.transpose)
     print("QR: Q is \(qr.q.rows)x\(qr.q.cols), R is \(qr.r.rows)x\(qr.r.cols)")
+
+    // Eigen and singular value decompositions.
+    let eig = try ws.eigenSym(spd) // real ascending eigenvalues
+    print("eigenvalues = \(eig.values())")
+    let svd = try ws.svd(a) // thin: U 2x2, S length 2, Vt 2x3
+    print("singular values = \(svd.S()), rank = \(try NumPy.matrixRank(a))")
     print("f64 available:", try JabrInfo.hasType("f64"))
 } catch {
     fatalError("Jabr Swift example failed: \(error)")

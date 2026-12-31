@@ -1,19 +1,21 @@
 ! NumPy-style free-function API for Jabr's f64 Fortran wrapper.
 !
 ! Use this module instead of `jabr` when you prefer NumPy names such as
-! `matmul`, `dot`, `outer`, `qr`, `lu`, `cholesky`, `solve`, `inv`,
-! `slogdet` and `solve_triangular`.
+! `matmul`, `dot`, `outer`, `qr`, `lu`, `cholesky`, `eig`, `eigh`, `svd`,
+! `solve`, `inv`, `slogdet` and `solve_triangular`.
 module jabr_numpy
-  use, intrinsic :: iso_c_binding, only: c_double
+  use, intrinsic :: iso_c_binding, only: c_double, c_double_complex
   use jabr
   implicit none
   private
 
   public :: workspace, cholesky_factor, lu_factor, qr_factor, ldlt_factor, lq_factor
+  public :: sym_eigen_factor, eigen_factor, svd_factor
   public :: zeros, ones, eye, array
   public :: matmul, dot, vdot, outer, norm, trace
   public :: solve, inv, det, slogdet
   public :: cholesky, qr, qr_pivoted, lu, lq, ldlt
+  public :: eig, eigvals, eigh, eigvalsh, svd, svdvals, cond, matrix_rank, pinv
   public :: solve_triangular
 
   interface matmul
@@ -376,5 +378,166 @@ contains
     x = ws%solve_triangular(a, b, lower=lower, op=op, unit=unit)
     call ws%destroy()
   end function numpy_solve_triangular_vec
+
+  ! General eigenpairs: complex eigenvalues `w` and unit-norm complex
+  ! eigenvectors in the columns of `v` (numpy.linalg.eig).
+  subroutine eig(a, w, v)
+    real(c_double), intent(in) :: a(:,:)
+    complex(c_double_complex), allocatable, intent(out) :: w(:), v(:,:)
+    type(workspace) :: ws
+    type(eigen_factor) :: f
+    call ws%init(1)
+    f = ws%eigen(a)
+    call ws%destroy()
+    w = f%values()
+    v = f%vectors()
+  end subroutine eig
+
+  ! Complex eigenvalues of a general square matrix (numpy.linalg.eigvals).
+  function eigvals(a) result(w)
+    real(c_double), intent(in) :: a(:,:)
+    complex(c_double_complex), allocatable :: w(:)
+    type(workspace) :: ws
+    call ws%init(1)
+    w = ws%eigvals(a)
+    call ws%destroy()
+  end function eigvals
+
+  ! Symmetric eigenpairs with real ascending `w`; reads the lower triangle
+  ! unless `lower = .false.` (numpy.linalg.eigh, UPLO="L").
+  subroutine eigh(a, w, v, lower)
+    real(c_double), intent(in) :: a(:,:)
+    real(c_double), allocatable, intent(out) :: w(:), v(:,:)
+    logical, intent(in), optional :: lower
+    type(workspace) :: ws
+    type(sym_eigen_factor) :: f
+    logical :: lo
+    lo = .true.; if (present(lower)) lo = lower
+    call ws%init(1)
+    f = ws%eigen_sym(a, lower=lo)
+    call ws%destroy()
+    w = f%values()
+    v = f%vectors()
+  end subroutine eigh
+
+  ! Real ascending eigenvalues of a symmetric matrix (numpy.linalg.eigvalsh).
+  function eigvalsh(a, lower) result(w)
+    real(c_double), intent(in) :: a(:,:)
+    logical, intent(in), optional :: lower
+    real(c_double), allocatable :: w(:)
+    type(workspace) :: ws
+    logical :: lo
+    lo = .true.; if (present(lower)) lo = lower
+    call ws%init(1)
+    w = ws%eigvals_sym(a, lower=lo)
+    call ws%destroy()
+  end function eigvalsh
+
+  ! SVD factors with a == u(:, 1:k) * diag(s) * vh(1:k, :); square `u` and
+  ! `vh` unless `full_matrices = .false.` (numpy.linalg.svd).
+  subroutine svd(a, u, s, vh, full_matrices)
+    real(c_double), intent(in) :: a(:,:)
+    real(c_double), allocatable, intent(out) :: u(:,:), s(:), vh(:,:)
+    logical, intent(in), optional :: full_matrices
+    type(workspace) :: ws
+    type(svd_factor) :: f
+    logical :: full
+    full = .true.; if (present(full_matrices)) full = full_matrices
+    call ws%init(1)
+    f = ws%svd(a, full=full)
+    call ws%destroy()
+    u = f%u()
+    s = f%s()
+    vh = f%vt()
+  end subroutine svd
+
+  ! Singular values in descending order (numpy.linalg.svdvals).
+  function svdvals(a) result(s)
+    real(c_double), intent(in) :: a(:,:)
+    real(c_double), allocatable :: s(:)
+    type(workspace) :: ws
+    call ws%init(1)
+    s = ws%svdvals(a)
+    call ws%destroy()
+  end function svdvals
+
+  ! 2-norm condition number s(1) / s(k); +Inf when s(k) is exactly zero (numpy.linalg.cond).
+  real(c_double) function cond(a) result(c)
+    use, intrinsic :: ieee_arithmetic, only: ieee_value, ieee_positive_inf
+    real(c_double), intent(in) :: a(:,:)
+    real(c_double), allocatable :: s(:)
+    s = svdvals(a)
+    if (size(s) == 0) then
+      print *, "jabr_numpy.cond: empty matrix"
+      error stop 1
+    end if
+    if (s(size(s)) == 0.0_c_double) then
+      c = ieee_value(c, ieee_positive_inf)
+    else
+      c = s(1) / s(size(s))
+    end if
+  end function cond
+
+  ! Number of singular values above `tol` (default s(1) * max(m, n) * eps)
+  ! (numpy.linalg.matrix_rank). An explicit `tol` must be non-negative.
+  integer function matrix_rank(a, tol) result(r)
+    real(c_double), intent(in) :: a(:,:)
+    real(c_double), intent(in), optional :: tol
+    real(c_double), allocatable :: s(:)
+    real(c_double) :: t
+    if (present(tol)) then
+      if (.not. (tol >= 0.0_c_double)) then
+        print *, "jabr_numpy.matrix_rank: tol must be non-negative"
+        error stop 1
+      end if
+    end if
+    s = svdvals(a)
+    r = 0
+    if (size(s) == 0) return
+    if (present(tol)) then
+      t = tol
+    else
+      t = s(1) * real(max(size(a, 1), size(a, 2)), c_double) * epsilon(1.0_c_double)
+    end if
+    r = count(s > t)
+  end function matrix_rank
+
+  ! Moore-Penrose pseudo-inverse via the thin SVD; singular values at or below
+  ! rcond * s(1) (default rcond = 1e-15, as in NumPy) are dropped
+  ! (numpy.linalg.pinv). An explicit `rcond` must be non-negative.
+  function pinv(a, rcond) result(x)
+    real(c_double), intent(in) :: a(:,:)
+    real(c_double), intent(in), optional :: rcond
+    real(c_double), allocatable :: x(:,:)
+    type(workspace) :: ws
+    type(svd_factor) :: f
+    real(c_double), allocatable :: v(:,:), s(:)
+    real(c_double) :: rc, cutoff
+    integer :: j
+    if (present(rcond)) then
+      if (.not. (rcond >= 0.0_c_double)) then
+        print *, "jabr_numpy.pinv: rcond must be non-negative"
+        error stop 1
+      end if
+      rc = rcond
+    else
+      rc = 1.0e-15_c_double
+    end if
+    call ws%init(1)
+    f = ws%svd(a, full=.false.)
+    s = f%s()
+    v = f%v()
+    cutoff = 0.0_c_double
+    if (size(s) > 0) cutoff = rc * s(1)
+    do j = 1, size(s)
+      if (s(j) > cutoff) then
+        v(:, j) = v(:, j) / s(j)
+      else
+        v(:, j) = 0.0_c_double
+      end if
+    end do
+    x = ws%mul(v, transpose(f%u()))
+    call ws%destroy()
+  end function pinv
 
 end module jabr_numpy

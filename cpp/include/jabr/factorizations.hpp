@@ -1,12 +1,13 @@
 #ifndef JABR_CPP_FACTORIZATIONS_HPP
 #define JABR_CPP_FACTORIZATIONS_HPP
 
-// Dense Cholesky, LDLT, LU, QR and LQ factorizations with a
-// LinearAlgebra-inspired API.
+// Dense Cholesky, LDLT, LU, QR and LQ factorizations plus eigen and singular
+// value decompositions, with a LinearAlgebra-inspired API.
 
 #include "matrix.hpp"
 
 #include <algorithm>
+#include <complex>
 #include <limits>
 #include <utility>
 
@@ -818,6 +819,205 @@ template <typename T> class LQFactor {
 };
 
 // ---------------------------------------------------------------------------
+// Spectral decompositions
+// ---------------------------------------------------------------------------
+
+/// Symmetric/Hermitian eigendecomposition `A = V * diag(values) * V^H` with
+/// real ascending eigenvalues and orthonormal eigenvectors. Only the `lower`
+/// (or upper) triangle of `A` is referenced.
+template <typename T> class SymEigenFactor {
+  public:
+    using Index = typename Matrix<T>::Index;
+    using Real = typename detail::ScalarTraits<T>::Real;
+
+    explicit SymEigenFactor(const Matrix<T>& A)
+        : SymEigenFactor(A, default_workspace<T>(), false, true, 1) {}
+    SymEigenFactor(const Matrix<T>& A, Workspace<T>& ws, bool lower = false,
+                   bool want_vectors = true, std::size_t threads = 1)
+        : has_vectors_(want_vectors) {
+        if (A.rows() != A.cols()) {
+            throw Error("Eigen", Status::DimensionMismatch, 0, "matrix must be square");
+        }
+        const std::size_t n = static_cast<std::size_t>(A.rows());
+        values_ = Vector<Real>(static_cast<Index>(n));
+        std::vector<T> raw(want_vectors ? n * n : 0, T{});
+        detail::RawMatrix ad = Workspace<T>::matrix_desc(A);
+        detail::RawMatrix vd = detail::col_major_desc(raw, n, n);
+        std::size_t info = 0;
+        int status =
+            ws.api().eigen_sym(ws.handle(), &ad, values_.data(), want_vectors ? &vd : nullptr,
+                               lower ? 0 : 1, 1, threads == 0 ? 1 : threads, &info);
+        detail::check_status(status, "Eigen", info);
+        if (want_vectors)
+            vectors_ = detail::from_col_major_buf(raw, n, n);
+    }
+
+    /// Eigenvalues in ascending order.
+    const Vector<Real>& values() const { return values_; }
+    /// Orthonormal eigenvectors (column j pairs with values()[j]).
+    const Matrix<T>& vectors() const {
+        if (!has_vectors_)
+            throw Error("Eigen", Status::InvalidArgument, 0, "eigenvectors were not computed");
+        return vectors_;
+    }
+    bool hermitian() const { return true; }
+
+    /// Rebuilds `V * diag(values) * V^H` (on the calling thread's default
+    /// workspace: the factor holds plain data, so it outlives the workspace
+    /// that computed it and may be used from any thread).
+    Matrix<T> reconstruct() const {
+        const Matrix<T>& v = vectors();
+        Matrix<T> vd = v;
+        for (Index i = 0; i < vd.rows(); ++i)
+            for (Index j = 0; j < vd.cols(); ++j)
+                vd(i, j) *= T(values_[j]);
+        return default_workspace<T>().mul(vd, v.adjoint());
+    }
+
+  private:
+    bool has_vectors_;
+    Vector<Real> values_;
+    Matrix<T> vectors_;
+};
+
+/// General (nonsymmetric) eigendecomposition `A = V * diag(values) * inv(V)`.
+/// Values and vectors are complex even for real `T`; conjugate pairs of a real
+/// input are adjacent with the positive imaginary part first.
+template <typename T> class EigenFactor {
+  public:
+    using Index = typename Matrix<T>::Index;
+    using Complex = typename detail::ScalarTraits<T>::Complex;
+
+    explicit EigenFactor(const Matrix<T>& A) : EigenFactor(A, default_workspace<T>(), true, 1) {}
+    EigenFactor(const Matrix<T>& A, Workspace<T>& ws, bool want_vectors = true,
+                std::size_t threads = 1)
+        : has_vectors_(want_vectors) {
+        if (A.rows() != A.cols()) {
+            throw Error("Eigen", Status::DimensionMismatch, 0, "matrix must be square");
+        }
+        const std::size_t n = static_cast<std::size_t>(A.rows());
+        values_ = Vector<Complex>(static_cast<Index>(n));
+        std::vector<Complex> raw(want_vectors ? n * n : 0, Complex{});
+        detail::RawMatrix ad = Workspace<T>::matrix_desc(A);
+        detail::RawMatrix vd = detail::col_major_desc(raw, n, n);
+        std::size_t info = 0;
+        int status =
+            ws.api().eigen_general(ws.handle(), &ad, static_cast<void*>(values_.data()),
+                                   want_vectors ? &vd : nullptr, threads == 0 ? 1 : threads, &info);
+        detail::check_status(status, "Eigen", info);
+        if (want_vectors)
+            vectors_ = detail::from_col_major_buf(raw, n, n);
+    }
+
+    /// Complex eigenvalues.
+    const Vector<Complex>& values() const { return values_; }
+    /// Complex eigenvectors with unit 2-norm columns.
+    const Matrix<Complex>& vectors() const {
+        if (!has_vectors_)
+            throw Error("Eigen", Status::InvalidArgument, 0, "eigenvectors were not computed");
+        return vectors_;
+    }
+    bool hermitian() const { return false; }
+
+    /// Rebuilds `V * diag(values) * inv(V)` in the complex type (requires the
+    /// complex scalar type to be compiled into libjabr).
+    Matrix<Complex> reconstruct() const {
+        const Matrix<Complex>& v = vectors();
+        Matrix<Complex> vd = v;
+        for (Index i = 0; i < vd.rows(); ++i)
+            for (Index j = 0; j < vd.cols(); ++j)
+                vd(i, j) *= values_[j];
+        // X * V = V * D  <=>  V^T * X^T = (V * D)^T, solved with one LU.
+        Matrix<Complex> xt = LUFactor<Complex>(v.transpose()).solve(vd.transpose());
+        return xt.transpose();
+    }
+
+  private:
+    bool has_vectors_;
+    Vector<Complex> values_;
+    Matrix<Complex> vectors_;
+};
+
+/// Singular value decomposition `A = U * diag(S) * Vt` with descending
+/// singular values. The thin form (default) has `k = min(m, n)` columns in
+/// `U` and rows in `Vt`; the full form makes both square.
+template <typename T> class SVDFactor {
+  public:
+    using Index = typename Matrix<T>::Index;
+    using Real = typename detail::ScalarTraits<T>::Real;
+
+    explicit SVDFactor(const Matrix<T>& A) : SVDFactor(A, default_workspace<T>(), false, true, 1) {}
+    SVDFactor(const Matrix<T>& A, Workspace<T>& ws, bool full = false, bool want_vectors = true,
+              std::size_t threads = 1)
+        : full_(full), has_vectors_(want_vectors) {
+        const std::size_t m = static_cast<std::size_t>(A.rows());
+        const std::size_t n = static_cast<std::size_t>(A.cols());
+        const std::size_t k = std::min(m, n);
+        const std::size_t ucols = full ? m : k;
+        const std::size_t vrows = full ? n : k;
+        s_ = Vector<Real>(static_cast<Index>(k));
+        std::vector<T> uraw(want_vectors ? m * ucols : 0, T{});
+        std::vector<T> vraw(want_vectors ? vrows * n : 0, T{});
+        detail::RawMatrix ad = Workspace<T>::matrix_desc(A);
+        detail::RawMatrix ud = detail::col_major_desc(uraw, m, ucols);
+        detail::RawMatrix vd = detail::col_major_desc(vraw, vrows, n);
+        std::size_t info = 0;
+        int status = ws.api().svd_factor(ws.handle(), &ad, want_vectors ? &ud : nullptr, s_.data(),
+                                         want_vectors ? &vd : nullptr, full ? 1 : 0,
+                                         threads == 0 ? 1 : threads, &info);
+        detail::check_status(status, "SVD", info);
+        if (want_vectors) {
+            u_ = detail::from_col_major_buf(uraw, m, ucols);
+            vt_ = detail::from_col_major_buf(vraw, vrows, n);
+        }
+    }
+
+    /// Left singular vectors.
+    const Matrix<T>& U() const {
+        require_vectors();
+        return u_;
+    }
+    /// Singular values in descending order.
+    const Vector<Real>& S() const { return s_; }
+    /// Conjugate-transposed right singular vectors.
+    const Matrix<T>& Vt() const {
+        require_vectors();
+        return vt_;
+    }
+    /// Right singular vectors (`Vt()` adjoint).
+    Matrix<T> V() const { return Vt().adjoint(); }
+    bool full() const { return full_; }
+
+    /// Rebuilds `U[:, :k] * diag(S) * Vt[:k, :]` (on the calling thread's
+    /// default workspace, like SymEigenFactor::reconstruct).
+    Matrix<T> reconstruct() const {
+        require_vectors();
+        const Index k = s_.size();
+        Matrix<T> us(u_.rows(), k);
+        for (Index i = 0; i < u_.rows(); ++i)
+            for (Index j = 0; j < k; ++j)
+                us(i, j) = u_(i, j) * T(s_[j]);
+        Matrix<T> vk(k, vt_.cols());
+        for (Index i = 0; i < k; ++i)
+            for (Index j = 0; j < vt_.cols(); ++j)
+                vk(i, j) = vt_(i, j);
+        return default_workspace<T>().mul(us, vk);
+    }
+
+  private:
+    void require_vectors() const {
+        if (!has_vectors_)
+            throw Error("SVD", Status::InvalidArgument, 0, "singular vectors were not computed");
+    }
+
+    bool full_;
+    bool has_vectors_;
+    Vector<Real> s_;
+    Matrix<T> u_;
+    Matrix<T> vt_;
+};
+
+// ---------------------------------------------------------------------------
 // Matrix member definitions
 // ---------------------------------------------------------------------------
 
@@ -852,6 +1052,26 @@ template <typename T> inline LQFactor<T> Matrix<T>::lq(Workspace<T>& ws) const {
     return LQFactor<T>(*this, ws);
 }
 
+template <typename T> inline EigenFactor<T> Matrix<T>::eigen() const {
+    return EigenFactor<T>(*this);
+}
+template <typename T> inline EigenFactor<T> Matrix<T>::eigen(Workspace<T>& ws) const {
+    return EigenFactor<T>(*this, ws);
+}
+template <typename T> inline SymEigenFactor<T> Matrix<T>::eigen_sym(bool lower) const {
+    return SymEigenFactor<T>(*this, default_workspace<T>(), lower);
+}
+template <typename T>
+inline SymEigenFactor<T> Matrix<T>::eigen_sym(Workspace<T>& ws, bool lower) const {
+    return SymEigenFactor<T>(*this, ws, lower);
+}
+template <typename T> inline SVDFactor<T> Matrix<T>::svd(bool full) const {
+    return SVDFactor<T>(*this, default_workspace<T>(), full);
+}
+template <typename T> inline SVDFactor<T> Matrix<T>::svd(Workspace<T>& ws, bool full) const {
+    return SVDFactor<T>(*this, ws, full);
+}
+
 template <typename T> inline Matrix<T> Matrix<T>::solve(const Matrix& b) const {
     return lu().solve(b);
 }
@@ -865,7 +1085,8 @@ template <typename T> inline Matrix<T> Matrix<T>::inv() const {
     return lu().inv();
 }
 
-// LinearAlgebra-style free functions (cholesky, ldlt, lu, qr, lq, det, inv).
+// LinearAlgebra-style free functions (cholesky, ldlt, lu, qr, lq, eigen, svd,
+// det, inv).
 
 template <typename T> inline CholeskyFactor<T> cholesky(const Matrix<T>& A) {
     return A.cholesky();
@@ -909,6 +1130,53 @@ template <typename T> inline LQFactor<T> lq(const Matrix<T>& A) {
 template <typename T>
 inline LQFactor<T> lq(const Matrix<T>& A, Workspace<T>& ws, std::size_t threads = 1) {
     return LQFactor<T>(A, ws, threads);
+}
+
+/// General eigendecomposition with complex values and vectors.
+template <typename T> inline EigenFactor<T> eigen(const Matrix<T>& A) {
+    return A.eigen();
+}
+template <typename T>
+inline EigenFactor<T> eigen(const Matrix<T>& A, Workspace<T>& ws, std::size_t threads = 1) {
+    return EigenFactor<T>(A, ws, true, threads);
+}
+
+/// Symmetric/Hermitian eigendecomposition with real ascending values.
+template <typename T> inline SymEigenFactor<T> eigen_sym(const Matrix<T>& A, bool lower = false) {
+    return A.eigen_sym(lower);
+}
+template <typename T>
+inline SymEigenFactor<T> eigen_sym(const Matrix<T>& A, Workspace<T>& ws, bool lower = false,
+                                   std::size_t threads = 1) {
+    return SymEigenFactor<T>(A, ws, lower, true, threads);
+}
+
+/// Complex eigenvalues of a general square matrix.
+template <typename T>
+inline Vector<typename detail::ScalarTraits<T>::Complex> eigvals(const Matrix<T>& A) {
+    return EigenFactor<T>(A, default_workspace<T>(), false).values();
+}
+/// Real ascending eigenvalues of a symmetric/Hermitian matrix.
+template <typename T>
+inline Vector<typename detail::ScalarTraits<T>::Real> eigvals_sym(const Matrix<T>& A,
+                                                                  bool lower = false) {
+    return SymEigenFactor<T>(A, default_workspace<T>(), lower, false).values();
+}
+
+/// Singular value decomposition (thin unless `full`).
+template <typename T> inline SVDFactor<T> svd(const Matrix<T>& A, bool full = false) {
+    return A.svd(full);
+}
+template <typename T>
+inline SVDFactor<T> svd(const Matrix<T>& A, Workspace<T>& ws, bool full = false,
+                        std::size_t threads = 1) {
+    return SVDFactor<T>(A, ws, full, true, threads);
+}
+
+/// Singular values in descending order.
+template <typename T>
+inline Vector<typename detail::ScalarTraits<T>::Real> svdvals(const Matrix<T>& A) {
+    return SVDFactor<T>(A, default_workspace<T>(), false, false).S();
 }
 
 template <typename T> inline T det(const Matrix<T>& A) {

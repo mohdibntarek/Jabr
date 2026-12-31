@@ -66,6 +66,16 @@ assert np.allclose(Ld @ Dd @ Ld.T, SPD[np.ix_(perm, perm)])
 Lq, Qq = jabr.lq(A)
 assert np.allclose(Lq @ Qq, A)
 
+# Eigenvalues and singular values (NumPy-style and factor objects).
+w, V = jabr.eigh(SPD)
+assert np.allclose(SPD @ V, V * w)
+w, V = jabr.eig(A[:, :2])  # general solver: complex eigenpairs
+assert np.allclose(A[:, :2] @ V, V * w)
+U, s, Vh = jabr.svd(A, full_matrices=False)
+assert np.allclose((U * s) @ Vh, A)
+E = jabr.LinearAlgebra.eigen(jabr.Symmetric(SPD))
+assert E.hermitian and np.allclose(E.reconstruct(), SPD)
+
 # ---------------------------------------------------------------------------
 # BLAS levels 1-3 (explicit calls, row-major Python API).
 # ---------------------------------------------------------------------------

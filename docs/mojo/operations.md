@@ -20,7 +20,8 @@ print(ws.max_threads())
 ## LinearAlgebra-style helpers
 
 `Workspace` provides `mul` (matrix-matrix), `solve`, `solve_vec`, `inv`,
-`det`, `cholesky`, `lu`, `qr`, `ldlt`, `lq`, `solve_triangular` and
+`det`, `cholesky`, `lu`, `qr`, `ldlt`, `lq`, `eigen_sym`, `eigvals_sym`,
+`eigen`, `eigvals`, `svd`, `svdvals`, `solve_triangular` and
 `solve_triangular_vec`. The module `jabr_numpy` provides free-function
 equivalents (see [NumPy-style API](numpy.md)).
 

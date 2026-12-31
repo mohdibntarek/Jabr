@@ -15,6 +15,7 @@ public struct JabrError: Error, CustomStringConvertible, Equatable {
 
     public var isSingular: Bool { status == 5 }
     public var isNotPositiveDefinite: Bool { status == 6 }
+    public var isNoConvergence: Bool { status == 7 }
     public var description: String { message }
 }
 
@@ -35,7 +36,10 @@ internal enum Native {
 
     static func check(_ op: String, _ status: Int32, info: Int = 0) throws {
         if status != ok {
-            let suffix = info != 0 ? " at pivot \(info)" : ""
+            // For JABR_NO_CONVERGENCE (7) info is not a pivot.
+            let suffix = status == 7
+                ? (info != 0 ? " (no convergence, info \(info))" : " (no convergence)")
+                : (info != 0 ? " at pivot \(info)" : "")
             throw JabrError(message: "jabr.\(op): status \(status)\(suffix)", status: status, info: info)
         }
     }
@@ -278,8 +282,8 @@ internal enum Loader {
             throw JabrError(message: "could not load \(path): \(message)")
         }
         let version = jabr_swift_version()
-        if version != 3 {
-            throw JabrError(message: "\(path) has ABI version \(version); expected 3")
+        if version != 4 {
+            throw JabrError(message: "\(path) has ABI version \(version); expected 4")
         }
     }
 }

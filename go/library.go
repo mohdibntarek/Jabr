@@ -15,7 +15,7 @@ import (
 
 const (
 	buildMarker = ".jabr-types"
-	abiVersion  = 3
+	abiVersion  = 4
 )
 
 var allTypeTags = []string{

@@ -15,4 +15,5 @@ public sealed class JabrException : Exception
 
     public bool IsSingular => Status == 5;
     public bool IsNotPositiveDefinite => Status == 6;
+    public bool IsNoConvergence => Status == 7;
 }

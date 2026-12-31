@@ -21,6 +21,8 @@ export class LinAlgError extends JabrError {
 }
 export class SingularError extends LinAlgError {}
 export class PosDefError extends LinAlgError {}
+/** An eigenvalue or SVD iteration did not converge. */
+export class ConvergenceError extends LinAlgError {}
 
 export function statusName(code: number): string {
   switch (code) {
@@ -38,6 +40,8 @@ export function statusName(code: number): string {
       return "singular";
     case 6:
       return "not positive definite";
+    case 7:
+      return "no convergence";
     default:
       return `unknown status ${code}`;
   }
@@ -58,6 +62,8 @@ export function errorFromStatus(code: number, what: string, info = 0): JabrError
       return new SingularError(msg, info);
     case 6:
       return new PosDefError(msg, info);
+    case 7:
+      return new ConvergenceError(msg, info);
     default:
       return new JabrError(msg);
   }

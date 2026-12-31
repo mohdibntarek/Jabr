@@ -20,6 +20,9 @@ template <typename T> class LDLTFactor;
 template <typename T> class LUFactor;
 template <typename T> class QRFactor;
 template <typename T> class LQFactor;
+template <typename T> class EigenFactor;
+template <typename T> class SymEigenFactor;
+template <typename T> class SVDFactor;
 
 enum class Op : int { N = 0, T = 1, J = 2, C = 3 };
 
@@ -178,6 +181,13 @@ template <typename T> class Matrix {
     QRFactor<T> qr(Workspace<T>& ws, bool pivot = false) const;
     LQFactor<T> lq() const;
     LQFactor<T> lq(Workspace<T>& ws) const;
+    // Spectral decompositions (eigen, eigen_sym, svd).
+    EigenFactor<T> eigen() const;
+    EigenFactor<T> eigen(Workspace<T>& ws) const;
+    SymEigenFactor<T> eigen_sym(bool lower = false) const;
+    SymEigenFactor<T> eigen_sym(Workspace<T>& ws, bool lower = false) const;
+    SVDFactor<T> svd(bool full = false) const;
+    SVDFactor<T> svd(Workspace<T>& ws, bool full = false) const;
 
     Matrix solve(const Matrix& b) const;
     Vector<T> solve(const Vector<T>& b) const;

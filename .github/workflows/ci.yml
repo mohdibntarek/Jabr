@@ -160,7 +160,7 @@ jobs:
                   fsharp=true ;;
                 mojo/*)
                   mojo=true ;;
-                native/src/factorizations.zig|native/src/factor_ops.zig)
+                native/src/factorizations.zig|native/src/factor_ops.zig|native/src/spectral.zig)
                   # Dense factorization-only changes run only the dense
                   # factorization jobs, not the BLAS test suites.
                   dense=true
@@ -178,7 +178,7 @@ jobs:
                   mojo=true
                   zig=true
                   julia=true ;;
-                src/factorizations.jl|src/factorization_kernels.jl|test/factorizations.jl)
+                src/factorizations.jl|src/factorization_kernels.jl|test/factorizations.jl|src/spectral*.jl|test/spectral.jl)
                   # Dense factorization-only changes run only the dense
                   # factorization jobs, not the BLAS test suites.
                   dense=true
@@ -643,7 +643,13 @@ jobs:
       - name: Run R tests
         env:
           R_LIBS: ${{ runner.temp }}/rlib
-        run: Rscript r/tests/jabr-tests.R
+        run: |
+          # Record the CPU and R's BLAS/LAPACK: the complex eigvals check
+          # compares against R's eigen() and has failed intermittently on
+          # linux-aarch64.
+          (lscpu || sysctl -n machdep.cpu.brand_string) 2>/dev/null | head -20 || true
+          Rscript -e 'sessionInfo()'
+          Rscript r/tests/jabr-tests.R
       - name: Run R example
         env:
           R_LIBS: ${{ runner.temp }}/rlib
@@ -1084,7 +1090,7 @@ jobs:
           - { name: linux-aarch64, os: ubuntu-24.04-arm }
           - { name: macos-aarch64, os: macos-latest }
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 20
+    timeout-minutes: 30
     steps:
       # actions/checkout initializes a SHA-1 repository and cannot fetch from
       # this SHA-256 repository, so check out the commit manually.

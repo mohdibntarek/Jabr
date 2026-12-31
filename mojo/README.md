@@ -58,14 +58,18 @@ If a rebuild fails while an older library exists, the older library is used.
 - **`Workspace`**: owns a libjabr workspace (`max_threads`, `gemm`/`mul`,
   `gemv`, `trsm`, `trmm`, `dot`, `dotc`, `nrm2`, `asum`, `iamax`, `axpy`,
   `axpby`, `scal`, `rotg`, `solve`, `solve_vec`, `inv`, `det`,
-  `cholesky`, `lu`, `qr`, `ldlt`, `lq`, `solve_triangular`).
+  `cholesky`, `lu`, `qr`, `ldlt`, `lq`, `eigen_sym`, `eigvals_sym`, `eigen`,
+  `eigvals`, `svd`, `svdvals`, `solve_triangular`).
 - **Factor structs** (`CholeskyFactor`, `LUFactor`, `QRFactor`, `LDLTFactor`,
   `LQFactor`) with `l`/`u`/`q`/`r`/`p`/`factors`, matrix/vector `solve`,
-  `reconstruct` and `det`.
+  `reconstruct` and `det`; spectral factors `SymEigenFactor`
+  (`values`/`vectors`), `EigenFactor` (complex results as real/imaginary
+  parts) and `SVDFactor` (`u`/`s`/`vt`/`v`), each with `reconstruct`.
 - **`jabr_numpy` module**: `zeros`, `ones`, `eye`, `array`, `array_flat`,
   `matmul`, `matmul_vec`, `dot`, `dot_mat`, `vdot`, `outer`, `norm`,
   `norm_mat`, `trace`, `solve`, `solve_vec`, `inv`, `det`, `slogdet`,
-  `cholesky`, `qr`, `qr_pivoted`, `lu`, `lq`, `ldlt`,
+  `cholesky`, `qr`, `qr_pivoted`, `lu`, `lq`, `ldlt`, `eig`, `eigvals`,
+  `eigh`, `eigvalsh`, `svd`, `svdvals`, `cond`, `matrix_rank`, `pinv`,
   `solve_triangular`, `solve_triangular_vec`.
 
 Errors raise Mojo `Error`. The Mojo package currently exposes the common

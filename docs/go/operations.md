@@ -185,8 +185,10 @@ failures (`StatusSingular`, `StatusNotPositiveDefinite`) and `0` otherwise.
 | `StatusInvalidArgument` | Invalid option, nil matrix, invalid layout, unknown or uncompiled type. |
 | `StatusSingular` | Zero pivot during a checked factorization or solve. |
 | `StatusNotPositiveDefinite` | Non-positive Cholesky pivot during a checked factorization. |
+| `StatusNoConvergence` | An eigenvalue or SVD iteration did not converge. |
 
-Use `jabr.IsSingular(err)`, `jabr.IsNotPositiveDefinite(err)` or
+Use `jabr.IsSingular(err)`, `jabr.IsNotPositiveDefinite(err)`,
+`jabr.IsNoConvergence(err)` or
 `errors.Is(err, jabr.ClosedError)`:
 
 ```go

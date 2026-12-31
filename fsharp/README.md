@@ -49,29 +49,35 @@ Environment controls: `JABR_LIB`, `JABR_TYPES`, `JABR_ZIG`,
   and operators `+`, `-`, unary `-`, `*` (matrix, vector, scalar), `/`.
 - **`Workspace`**: owns a libjabr workspace and implements `IDisposable`:
   `MaxThreads`, `Mul`, `Solve`, `Inv`, `Det`, `Cholesky`, `Lu`, `Qr(a,
-  pivot)`, `Ldlt(a, unpivoted)`, `Lq`, `SolveTriangular`, BLAS methods (`Gemm`,
+  pivot)`, `Ldlt(a, unpivoted)`, `Lq`, `EigenSym(a, lower)`, `Eigen`,
+  `Svd(a, full)`, `EigvalsSym`, `Eigvals`, `Svdvals`, `SolveTriangular`, BLAS
+  methods (`Gemm`,
   `Gemv`, `Trmm`, `Trsm`, level 1 `Dot`, `Dotc`, `Nrm2`, `Asum`, `Iamax`,
   `Axpy`, `Axpby`, `Scal`, `Copy`, `Swap`, `Rot`, `Rotg`), plus `Raw` for the
   complete C# workspace surface.
 - **Factors** (`CholeskyFactor`, `LUFactor`, `QRFactor`, `LDLTFactor`,
   `LQFactor`): `L`, `U`, `Q`, `QFull`, `R`, `P`, `IPiv`, `Tau`, `D`, `Block2`,
   `Factors`, `Solve(Matrix)` / `Solve(double[])`, `Reconstruct`, `Det`,
-  `Success`, `Info`.
+  `Success`, `Info`. `SymEigenFactor` (`Values`, `Vectors`), `EigenFactor`
+  (`System.Numerics.Complex` results) and `SVDFactor` (`U`, `S`, `Vt`, `V`)
+  provide `Reconstruct`.
 - **`LinearAlgebra` module**: free functions `zeros`, `ones`, `eye`, `array`,
   `array2D`, `transpose`, `adjoint`, `conjugate`, `mul`, `mulVec`, `solve`,
   `solveVec`, `inv`, `det`, `cholesky`, `lu`, `qr`, `qrPivoted`, `ldlt`,
-  `ldltUnpivoted`, `lq`, `solveTriangular`, `solveTriangularVec`, `norm`,
+  `ldltUnpivoted`, `lq`, `eigenSym`, `eigen`, `eigvals`, `eigvalsSym`, `svd`,
+  `svdFull`, `svdvals`, `solveTriangular`, `solveTriangularVec`, `norm`,
   `trace`.
 - **`NumPy` module**: `zeros`, `ones`, `eye`, `array`, `array2D`, `matmul`,
   `matmulVec`, `dotMat`, `dot`, `vdot`, `outer`, `normVec`, `normMat`, `trace`,
   `solve`, `solveVec`, `inv`, `det`, `slogdet`, `cholesky`, `choleskyUpper`,
-  `qr`, `qrPivoted`, `lu`, `lq`, `ldlt`, `solveTriangular`,
-  `solveTriangularVec`.
+  `qr`, `qrPivoted`, `lu`, `lq`, `ldlt`, `eig`, `eigvals`, `eigh`, `eigvalsh`,
+  `svd`, `svdThin`, `svdvals`, `cond`, `matrixRank`, `pinv`,
+  `solveTriangular`, `solveTriangularVec`.
 - **`JabrInfo` module**: `load`, `libraryPath`, `version`, `hasType`,
   `availableTags`, `scalarSize`, `scalarAlign`.
 
 Errors propagate as `Jabr.JabrException` (with `Status`, `Info`,
-`IsSingular`, `IsNotPositiveDefinite`).
+`IsSingular`, `IsNotPositiveDefinite`, `IsNoConvergence`).
 
 ## Full example
 

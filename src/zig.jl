@@ -443,8 +443,8 @@ function _open_lib!(p::String)
     has = _Libdl.dlsym(h, :jabr_has_type; throw_error=false)
     msg = if ver === nothing
         "Jabr.Zig: $p does not export jabr_version; it is not a libjabr build"
-    elseif (v = ccall(ver::Ptr{Cvoid}, Cint, ())) != 3
-        "Jabr.Zig: $p has ABI version $v; expected 3 (rebuild with `zig build lib`)"
+    elseif (v = ccall(ver::Ptr{Cvoid}, Cint, ())) != 4
+        "Jabr.Zig: $p has ABI version $v; expected 4 (rebuild with `zig build lib`)"
     elseif has === nothing
         "Jabr.Zig: $p does not export jabr_has_type (rebuild with `zig build lib`)"
     else

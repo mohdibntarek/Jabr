@@ -1,7 +1,8 @@
 // Package jabr provides Go bindings to Jabr's native Zig matrix algebra
 // library, libjabr. It exposes dense row- or column-major matrices, BLAS
-// levels 1-3, dense Cholesky/LDLT/LU/QR/LQ factorizations, and a small
-// LinearAlgebra-style surface (Mul, Solve, Inv, Det, Cholesky, QR, ...).
+// levels 1-3, dense Cholesky/LDLT/LU/QR/LQ factorizations, eigen and singular
+// value decompositions, and a small LinearAlgebra-style surface (Mul, Solve,
+// Inv, Det, Cholesky, QR, EigenSym, SVD, ...).
 //
 // The package loads libjabr dynamically at runtime. By default it builds the
 // Zig project in the repository's native/ directory automatically with
@@ -18,7 +19,7 @@ import (
 )
 
 // ABI is the C ABI version expected from libjabr.
-const ABI = 3
+const ABI = 4
 
 // Scalar is the set of element types supported by the Go bindings.
 type Scalar interface {

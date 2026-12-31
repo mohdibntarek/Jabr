@@ -40,6 +40,33 @@ Generic `matmul` (matrix-matrix and matrix-vector), generic `dot`, `vdot`,
   `lq(a, l, q)`.
 - `ldlt(a)` returns an `ldlt_factor`.
 
+## Eigenvalues and singular values
+
+- `call eig(a, w, v)`: complex eigenvalues `w` and unit-norm eigenvectors `v`
+  (`complex(c_double_complex)`); `eigvals(a)` returns `w` only.
+- `call eigh(a, w, v [, lower])`: real ascending eigenvalues and orthonormal
+  eigenvectors of a symmetric matrix. It reads the lower triangle by default,
+  like NumPy's `UPLO="L"`. `eigvalsh(a [, lower])` returns `w` only.
+- `call svd(a, u, s, vh [, full_matrices])`: `a = u(:, 1:k) * diag(s) * vh(1:k, :)`.
+  `u` and `vh` are square unless `full_matrices=.false.`. `svdvals(a)` returns
+  `s` only.
+- `cond(a)`: 2-norm condition number `s(1) / s(k)` (`+Inf` when the smallest singular value is exactly zero).
+- `matrix_rank(a [, tol])`: singular values above `tol`; the default is
+  `s(1) * max(m, n) * epsilon`.
+- `pinv(a [, rcond])`: Moore–Penrose pseudo-inverse via the thin SVD; the
+  default `rcond` is NumPy's `1e-15`.
+
+An explicit `tol` or `rcond` must be non-negative; a negative value stops
+the program with an error (Fortran has optional arguments, so there is no
+negative "use the default" sentinel as in Go or C++).
+
+```fortran
+real(c_double), allocatable :: w(:), v(:,:), u(:,:), s(:), vh(:,:)
+call eigh(array([2.0_c_double, 1.0_c_double, 1.0_c_double, 2.0_c_double], 2, 2), w, v)
+call svd(a, u, s, vh, full_matrices=.false.)
+print *, "w =", w, "s =", s, "rank =", matrix_rank(a), "cond =", cond(a)
+```
+
 ## LFortran compatibility
 
 The wrapper, tests and examples compile and pass with LFortran 0.71 using the

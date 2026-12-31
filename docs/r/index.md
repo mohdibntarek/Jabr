@@ -6,7 +6,8 @@ bridge and offers two syntax styles over the same kernels:
 - **Julia `LinearAlgebra` syntax:** `jabr_mul(A, B)`,
   `jabr_ldiv(A, B)`, `jabr_rdiv(B, A)`, `jabr_transpose`, `jabr_adjoint`,
   `jabr_cholesky`, `jabr_ldlt`, `jabr_bunchkaufman`, `jabr_lu`, `jabr_qr`,
-  `jabr_lq`, `jabr_factorize`, `jabr_det`, `jabr_logabsdet`, `jabr_logdet`,
+  `jabr_lq`, `jabr_eigen`, `jabr_eigvals`, `jabr_svd`, `jabr_svdvals`,
+  `jabr_factorize`, `jabr_det`, `jabr_logabsdet`, `jabr_logdet`,
   `jabr_inv`, `jabr_norm`, and the full `jabr_*` BLAS levels 1–3 surface.
   Constructors return list-like `jabr_factor` objects with
   `L`/`U`/`D`/`Q`/`R`/`p` fields, `info`, `issuccess`, and
@@ -14,7 +15,9 @@ bridge and offers two syntax styles over the same kernels:
 - **NumPy-style API:** the exported `jabr_numpy` environment provides
   `matmul`, `dot`, `vdot`, `inner`, `outer`, `trace`, `cross`, `norm`,
   `matrix_power`, `multi_dot`, `solve`, `inv`, `det`, `slogdet`, `cholesky`,
-  `qr`, `lu`, `lq`, `ldlt`, `array`, `asarray`, `eye` and `identity` with
+  `qr`, `lu`, `lq`, `ldlt`, `eig`, `eigh`, `eigvals`, `eigvalsh`, `svd`,
+  `svdvals`, `cond`, `matrix_rank`, `pinv`, `array`, `asarray`, `eye` and
+  `identity` with
   matrix-returning results; top-level aliases include `jabr_matmul`,
   `jabr_solve`, `jabr_slogdet`, `jabr_inner`, `jabr_trace` and
   `jabr_multi_dot`.
@@ -129,7 +132,8 @@ R CMD check --no-manual r
 2. [Operations and workspaces](operations.md): the Julia `LinearAlgebra`-style
    functional API, solves, norms, threads, workspaces and library information.
 3. [Dense factorizations](factorizations.md): Cholesky, LDLT, LU, QR and LQ
-   factor objects, solves, reconstruction, determinants and errors.
+   factor objects, eigen/SVD decompositions, solves, reconstruction,
+   determinants and errors.
 4. [BLAS calls](blas.md): explicit levels 1–3, band and packed routines.
 5. [NumPy-style API](numpy.md): the `jabr_numpy` compatibility namespace,
    top-level aliases and Julia-vs-NumPy differences.

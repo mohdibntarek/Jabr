@@ -64,7 +64,7 @@ for (const target of ["frontend", "backend"]) {
       ...(target === "backend" ? { library: lib ?? undefined, autoBuild: false } : {}),
     });
     assert.equal(jabr.target, target);
-    assert.ok(jabr.version >= 3);
+    assert.equal(jabr.version, 4);
     assert.ok(jabr.hasType("f64"));
     assert.ok(jabr.hasTypes.includes("f64"));
 
@@ -283,6 +283,89 @@ for (const target of ["frontend", "backend"]) {
     closeArray(jabr.mul(R, U.transpose()).toArray(), B.toArray());
     const Y = jabr.rdiv(B, X);
     closeArray(jabr.mul(Y, X).toArray(), B.toArray());
+  });
+
+  test(`${target}: eigen and SVD`, async () => {
+    const jabr = await loadJabr({
+      target,
+      ...(target === "backend" ? { library: lib ?? undefined, autoBuild: false } : {}),
+    });
+    const S = jabr.rowMajor([
+      [4, 1, 2],
+      [1, 3, 0],
+      [2, 0, 5],
+    ]);
+    const E = jabr.eigen(jabr.symmetric(S));
+    assert.equal(E.hermitian, true);
+    const vals = E.values;
+    assert.ok(vals[0] < vals[1] && vals[1] < vals[2]);
+    closeArray(E.reconstruct().toArray(), S.toArray(), 1e-12);
+    const [values, vectors] = E;
+    assert.equal(values.length, 3);
+    assert.equal(vectors.rows, 3);
+    closeArray(jabr.eigvals(S, { hermitian: true }), vals, 1e-12);
+    closeArray(jabr.LinearAlgebra.eigvals(jabr.symmetric(S, "L")), vals, 1e-12);
+    // A plain matrix uses the general solver (complex eigenpairs).
+    const G = jabr.eigen(
+      jabr.rowMajor([
+        [0, -1],
+        [1, 0],
+      ]),
+    );
+    assert.equal(G.hermitian, false);
+    assert.equal(G.vectors.dtype, "c64");
+    close(Math.abs(G.values[0].im), 1, 1e-12);
+    const B = jabr.rowMajor([
+      [3, 0],
+      [4, 5],
+      [0, 0],
+    ]);
+    const F = jabr.svd(B);
+    assert.equal(F.full, false);
+    assert.equal(F.U.rows, 3);
+    assert.equal(F.U.cols, 2);
+    closeArray(F.S, [Math.sqrt(45), Math.sqrt(5)], 1e-12);
+    closeArray(F.reconstruct().toArray(), B.toArray(), 1e-12);
+    closeArray(F.V.toArray(), F.Vt.transpose().toArray(), 1e-12);
+    const Ff = jabr.svd(B, { full: true });
+    assert.equal(Ff.U.cols, 3);
+    closeArray(Ff.reconstruct().toArray(), B.toArray(), 1e-12);
+    closeArray(jabr.svdvals(B), F.S, 1e-12);
+    close(jabr.norm(B, 2), Math.sqrt(45), 1e-12);
+    const C = jabr.rowMajor(
+      [
+        [
+          { re: 2, im: 0 },
+          { re: 1, im: 1 },
+        ],
+        [
+          { re: 1, im: -1 },
+          { re: 3, im: 0 },
+        ],
+      ],
+      { dtype: "c64" },
+    );
+    closeArray(jabr.eigvals(jabr.hermitian(C)), [1, 4], 1e-12);
+    // A complex symmetric (non-Hermitian) view cannot use the Hermitian solver.
+    assert.throws(() => jabr.eigen(jabr.symmetric(C), { hermitian: true }), /non-Hermitian/);
+    assert.equal(jabr.eigen(jabr.symmetric(C)).hermitian, false);
+    closeArray(jabr.svdvals(C), [4, 1], 1e-12);
+    const f32 = jabr.eigvals(
+      jabr.symmetric(
+        jabr.rowMajor(
+          [
+            [2, 1],
+            [1, 2],
+          ],
+          { dtype: "f32" },
+        ),
+      ),
+    );
+    closeArray(f32, [1, 3], 1e-5);
+    assert.throws(() => jabr.eigen(S, { hermitian: 1 }), JabrError);
+    assert.throws(() => jabr.eigen(B), DimensionMismatch);
+    assert.equal(jabr.eigvals(jabr.zeros(0, 0)).length, 0);
+    assert.equal(jabr.svdvals(jabr.zeros(0, 3)).length, 0);
   });
 
   test(`${target}: BLAS namespace and explicit BLAS-3 sugar`, async () => {
@@ -695,7 +778,93 @@ for (const target of ["frontend", "backend"]) {
       1,
     );
     assert.equal(np.linalg.matrix_rank(M), 3);
-    assert.throws(() => np.linalg.svd(A), JabrError);
+    // Eigen/SVD-backed NumPy functions.
+    const [eigW, eigV] = np.linalg.eigh([
+      [2, 1],
+      [1, 2],
+    ]);
+    closeArray(eigW.toArray(), [1, 3], 1e-12);
+    assert.equal(eigV.rows, 2);
+    closeArray(np.linalg.eigvalsh(spd).toArray(), np.linalg.eigh(spd)[0].toArray(), 1e-12);
+    const [ew] = np.linalg.eig([
+      [0, -1],
+      [1, 0],
+    ]);
+    close(Math.abs(ew.get(0).im), 1, 1e-12);
+    assert.equal(np.linalg.eigvals(M).length, 3);
+    // Real input gives complex outputs even for a real spectrum (NumPy >= 2.6).
+    const upperTri = [
+      [2, 1],
+      [0, 3],
+    ];
+    // Packed symmetric input uses the symmetric solver (real ascending values).
+    const pk = jabr.packedSymmetric(
+      [
+        [2, 1],
+        [1, 2],
+      ],
+      { uplo: "L" },
+    );
+    const pkF = jabr.eigen(pk);
+    assert.equal(pkF.hermitian, true);
+    assert.throws(() => jabr.eigen(pk, { uplo: "bogus" }));
+    assert.throws(() => np.linalg.svd(upperTri, { compute_uv: 0 }), /compute_uv/);
+    assert.throws(() => np.linalg.svd(upperTri, { full_matrices: "false" }), /full_matrices/);
+    assert.throws(() => jabr.svd(jabr.rowMajor(upperTri), { full: "no" }), /full/);
+    closeArray(Array.from(pkF.values), [1, 3], 1e-12);
+    const [rw, rv] = np.linalg.eig(upperTri);
+    assert.equal(rw.dtype, "c64");
+    assert.equal(rv.dtype, "c64");
+    assert.equal(np.linalg.eigvals(upperTri).dtype, "c64");
+    assert.throws(() => np.linalg.norm(np.zeros([0, 3]), 2), /empty/);
+    assert.throws(() => np.linalg.matrix_rank(upperTri, NaN), /NaN/);
+    assert.throws(() => np.linalg.pinv(upperTri, NaN), /NaN/);
+    const [svdU, s, svdVh] = np.linalg.svd(A);
+    assert.equal(svdU.rows, A.rows);
+    assert.equal(svdU.cols, A.rows);
+    assert.equal(svdVh.rows, A.cols);
+    const thin = np.linalg.svd(A, { full_matrices: false });
+    assert.equal(thin[0].cols, Math.min(A.rows, A.cols));
+    closeArray(np.linalg.svd(A, { compute_uv: false }).toArray(), s.toArray(), 1e-12);
+    closeArray(np.linalg.svdvals(A).toArray(), s.toArray(), 1e-12);
+    close(np.linalg.norm(A, 2), s.get(0), 1e-12);
+    close(
+      np.linalg.norm(A, "nuc"),
+      s.toArray().reduce((x, y) => x + y, 0),
+      1e-12,
+    );
+    close(
+      np.linalg.cond([
+        [2, 0],
+        [0, 1],
+      ]),
+      2,
+      1e-12,
+    );
+    const pinvA = np.linalg.pinv(A);
+    assert.equal(pinvA.rows, A.cols);
+    assert.equal(pinvA.cols, A.rows);
+    // Singular input: +Infinity like numpy.linalg.cond (0/0 and singular inv).
+    const Z = [
+      [0, 0],
+      [0, 0],
+    ];
+    const Sg = [
+      [1, 0],
+      [0, 0],
+    ];
+    assert.equal(np.linalg.cond(Z), Infinity);
+    assert.equal(np.linalg.cond(Sg, 1), Infinity);
+    // Positional tolerances, as in NumPy.
+    const D = [
+      [1, 0],
+      [0, 1e-3],
+    ];
+    assert.equal(np.linalg.matrix_rank(D, 1e-2), 1);
+    assert.equal(np.linalg.matrix_rank(D, { tol: 1e-2 }), 1);
+    close(np.linalg.pinv(D, 1e-2).get(1, 1), 0, 0);
+    close(np.linalg.pinv(D).get(1, 1), 1e3, 1e-9);
+    assert.throws(() => np.linalg.pinv(D, "x"), /expected a number or an options object/);
   });
 
   test(`${target}: backend capabilities and threaded BLAS-3`, async () => {

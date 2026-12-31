@@ -618,6 +618,112 @@ jabr_lq <- function(A, threads = NULL, workspace = NULL) {
   d
 }
 
+# ---- Eigen / SVD ---------------------------------------------------------
+
+.jabr_check_flag <- function(x, what) {
+  if (!is.logical(x) || length(x) != 1L || is.na(x)) {
+    stop(sprintf("%s must be TRUE or FALSE", what), call. = FALSE)
+  }
+  x
+}
+
+.jabr_eigen_impl <- function(A, uplo, hermitian, vectors, threads, workspace) {
+  hermitian <- .jabr_check_flag(hermitian, "hermitian")
+  # Validate uplo up front: the general path never reads it, so a typo
+  # would otherwise pass silently.
+  .jabr_parse_uplo(uplo)
+  inp <- .jabr_factor_input(A)
+  type <- inp$type
+  A <- inp$A
+  n <- nrow(A)
+  ws <- .jabr_ws(type, workspace)
+  threads <- .jabr_check_threads(threads)
+  code <- .jabr_type_code(type)
+  if (hermitian) {
+    values <- numeric(n)
+    V <- if (vectors) .jabr_zero_matrix(type, n, n) else NULL
+    info <- .jabr_call(
+      "c_jabr_eigen_sym", code, ws, A, values, V,
+      .jabr_parse_uplo(uplo), threads
+    )
+  } else {
+    values <- complex(n)
+    V <- if (vectors) .jabr_zero_matrix("complex", n, n) else NULL
+    info <- .jabr_call("c_jabr_eigen_general", code, ws, A, values, V, threads)
+  }
+  F <- list(
+    kind = "eigen", type = type, dtype = type, n = n, shape = c(n, n),
+    info = info, issuccess = (info == 0L), hermitian = hermitian,
+    values = values, vectors = V
+  )
+  class(F) <- c("jabr_eigen", "jabr_factor", "list")
+  F
+}
+
+jabr_eigen <- function(A, uplo = "U", hermitian = FALSE, threads = NULL,
+                       workspace = NULL) {
+  .jabr_eigen_impl(A, uplo, hermitian, TRUE, threads, workspace)
+}
+
+jabr_eigvals <- function(A, uplo = "U", hermitian = FALSE, threads = NULL,
+                         workspace = NULL) {
+  .jabr_eigen_impl(A, uplo, hermitian, FALSE, threads, workspace)$values
+}
+
+.jabr_svd_impl <- function(A, full, vectors, threads, workspace) {
+  full <- .jabr_check_flag(full, "full")
+  type <- .jabr_type_of(A)
+  A <- .jabr_as_matrix(A, type, "A")
+  m <- nrow(A)
+  n <- ncol(A)
+  k <- min(m, n)
+  ws <- .jabr_ws(type, workspace)
+  threads <- .jabr_check_threads(threads)
+  S <- numeric(k)
+  U <- Vt <- NULL
+  if (vectors) {
+    U <- .jabr_zero_matrix(type, m, if (full) m else k)
+    Vt <- .jabr_zero_matrix(type, if (full) n else k, n)
+  }
+  info <- .jabr_call(
+    "c_jabr_svd", .jabr_type_code(type), ws, A, U, S, Vt,
+    as.integer(full), threads
+  )
+  F <- list(
+    kind = "svd", type = type, dtype = type, m = m, n = n, shape = c(m, n),
+    info = info, issuccess = (info == 0L), full = full,
+    U = U, S = S, d = S, Vt = Vt,
+    V = if (vectors) .jabr_adjoint_matrix(Vt) else NULL
+  )
+  class(F) <- c("jabr_svd", "jabr_factor", "list")
+  F
+}
+
+jabr_svd <- function(A, full = FALSE, threads = NULL, workspace = NULL) {
+  .jabr_svd_impl(A, full, TRUE, threads, workspace)
+}
+
+jabr_svdvals <- function(A, threads = NULL, workspace = NULL) {
+  .jabr_svd_impl(A, FALSE, FALSE, threads, workspace)$S
+}
+
+.jabr_reconstruct_eigen <- function(F) {
+  V <- F$vectors
+  VD <- V * rep(F$values, each = F$n)
+  if (F$hermitian) {
+    return(jabr_mul(VD, .jabr_adjoint_matrix(V)))
+  }
+  # A = V D V^-1 (complex for real inputs too).
+  jabr_rdiv(VD, V)
+}
+
+.jabr_reconstruct_svd <- function(F) {
+  k <- length(F$S)
+  U <- F$U[, seq_len(k), drop = FALSE]
+  Vt <- F$Vt[seq_len(k), , drop = FALSE]
+  jabr_mul(U * rep(F$S, each = nrow(U)), Vt)
+}
+
 # ---- Generic factor API ---------------------------------------------------
 
 jabr_issuccess <- function(F) {
@@ -646,6 +752,8 @@ jabr_factorize <- function(A, check = TRUE, threads = NULL, workspace = NULL) {
     lu = .jabr_reconstruct_lu(F),
     qr = .jabr_reconstruct_qr(F),
     lq = .jabr_reconstruct_lq(F),
+    eigen = .jabr_reconstruct_eigen(F),
+    svd = .jabr_reconstruct_svd(F),
     stop("unknown factor kind", call. = FALSE)
   )
 }

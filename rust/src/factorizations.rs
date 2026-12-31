@@ -1,6 +1,6 @@
 use crate::error::{check_status, Error, Status};
 use crate::matrix::{AsMatrixMut, AsMatrixRef, Layout, Matrix, MatrixView, Op};
-use crate::scalar::Scalar;
+use crate::scalar::{RealScalar, Scalar};
 use crate::sys;
 use crate::workspace::{b2i, thread_count, Workspace};
 use std::ffi::c_void;
@@ -40,6 +40,22 @@ pub struct LDLTOptions {
 /// Options for LQWith.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct LQOptions {
+    pub threads: usize,
+}
+
+/// Options for the eigen calls. `lower` selects the triangle read by
+/// `eigen_sym_with`/`eigvals_sym_with` (upper by default). SVD options live in
+/// [`SVDOptions`].
+#[derive(Debug, Clone, Copy, Default)]
+pub struct EigenOptions {
+    pub lower: bool,
+    pub threads: usize,
+}
+
+/// Options for SVDWith (thin factors by default).
+#[derive(Debug, Clone, Copy, Default)]
+pub struct SVDOptions {
+    pub full: bool,
     pub threads: usize,
 }
 
@@ -1365,5 +1381,406 @@ impl<'a, T: Scalar> LQFactor<'a, T> {
             d = -d;
         }
         Ok(d)
+    }
+}
+
+// ===========================================================================
+// Eigen / SVD
+// ===========================================================================
+
+fn scale_real<T: Scalar>(x: T, r: T::Real) -> T {
+    x * T::from_f64(r.to_f64())
+}
+
+impl<T: Scalar> Workspace<T> {
+    fn eigen_sym_impl(
+        &self,
+        ad: &sys::jabr_matrix,
+        opts: EigenOptions,
+        vectors: bool,
+    ) -> Result<(Vec<T::Real>, Option<Matrix<T>>, usize, usize), Error> {
+        let n = ad.rows;
+        if ad.cols != n {
+            return Err(Error::new(
+                "Eigen",
+                Status::DimensionMismatch,
+                format!(
+                    "eigen requires a square matrix, got {}x{}",
+                    ad.rows, ad.cols
+                ),
+            ));
+        }
+        let threads = thread_count(opts.threads);
+        let mut values = vec![<T::Real as RealScalar>::zero(); n];
+        let mut raw = vec![T::zero(); if vectors { n * n } else { 0 }];
+        let vd = col_major_desc(&mut raw, n, n);
+        let mut info = 0usize;
+        let _g = self.lock.lock().unwrap_or_else(|e| e.into_inner());
+        let status = unsafe {
+            (self.api.eigen_sym)(
+                self.ptr,
+                ad,
+                values.as_mut_ptr(),
+                if vectors { &vd } else { std::ptr::null() },
+                b2i(!opts.lower),
+                1,
+                threads,
+                &mut info,
+            )
+        };
+        drop(_g);
+        check_status("Eigen", status, info)?;
+        let v = if vectors {
+            Some(from_col_major_buf(&raw, n, n))
+        } else {
+            None
+        };
+        Ok((values, v, info, threads))
+    }
+
+    fn eigen_general_impl(
+        &self,
+        ad: &sys::jabr_matrix,
+        opts: EigenOptions,
+        vectors: bool,
+    ) -> Result<(Vec<T::Complex>, Option<Matrix<T::Complex>>, usize), Error> {
+        let n = ad.rows;
+        if ad.cols != n {
+            return Err(Error::new(
+                "Eigen",
+                Status::DimensionMismatch,
+                format!(
+                    "eigen requires a square matrix, got {}x{}",
+                    ad.rows, ad.cols
+                ),
+            ));
+        }
+        let threads = thread_count(opts.threads);
+        let mut values = vec![<T::Complex as Scalar>::zero(); n];
+        let mut raw = vec![<T::Complex as Scalar>::zero(); if vectors { n * n } else { 0 }];
+        let vd = col_major_desc(&mut raw, n, n);
+        let mut info = 0usize;
+        let _g = self.lock.lock().unwrap_or_else(|e| e.into_inner());
+        let status = unsafe {
+            (self.api.eigen_general)(
+                self.ptr,
+                ad,
+                values.as_mut_ptr() as *mut c_void,
+                if vectors { &vd } else { std::ptr::null() },
+                threads,
+                &mut info,
+            )
+        };
+        drop(_g);
+        check_status("Eigen", status, info)?;
+        let v = if vectors {
+            Some(from_col_major_buf(&raw, n, n))
+        } else {
+            None
+        };
+        Ok((values, v, info))
+    }
+
+    /// Symmetric/Hermitian eigendecomposition of the upper triangle: real
+    /// ascending eigenvalues and orthonormal eigenvectors.
+    pub fn eigen_sym<A: AsMatrixRef<T>>(&self, a: A) -> Result<SymEigenFactor<'_, T>, Error> {
+        self.eigen_sym_with(a, EigenOptions::default())
+    }
+
+    pub fn eigen_sym_with<A: AsMatrixRef<T>>(
+        &self,
+        a: A,
+        opts: EigenOptions,
+    ) -> Result<SymEigenFactor<'_, T>, Error> {
+        let ad = a.matrix_desc();
+        let (values, vectors, info, _) = self.eigen_sym_impl(&ad, opts, true)?;
+        Ok(SymEigenFactor {
+            ws: self,
+            values,
+            vectors: vectors.unwrap_or_else(|| Matrix::zeros(0, 0)),
+            info,
+        })
+    }
+
+    /// Real ascending eigenvalues of a symmetric/Hermitian matrix.
+    pub fn eigvals_sym<A: AsMatrixRef<T>>(&self, a: A) -> Result<Vec<T::Real>, Error> {
+        self.eigvals_sym_with(a, EigenOptions::default())
+    }
+
+    pub fn eigvals_sym_with<A: AsMatrixRef<T>>(
+        &self,
+        a: A,
+        opts: EigenOptions,
+    ) -> Result<Vec<T::Real>, Error> {
+        let ad = a.matrix_desc();
+        Ok(self.eigen_sym_impl(&ad, opts, false)?.0)
+    }
+
+    /// General eigendecomposition: complex eigenvalues and eigenvectors
+    /// (`T::Complex`, also for real `T`).
+    pub fn eigen<A: AsMatrixRef<T>>(&self, a: A) -> Result<EigenFactor<T>, Error> {
+        self.eigen_with(a, EigenOptions::default())
+    }
+
+    pub fn eigen_with<A: AsMatrixRef<T>>(
+        &self,
+        a: A,
+        opts: EigenOptions,
+    ) -> Result<EigenFactor<T>, Error> {
+        let ad = a.matrix_desc();
+        let (values, vectors, info) = self.eigen_general_impl(&ad, opts, true)?;
+        Ok(EigenFactor {
+            values,
+            vectors: vectors.unwrap_or_else(|| Matrix::zeros(0, 0)),
+            info,
+        })
+    }
+
+    /// Complex eigenvalues of a general matrix.
+    pub fn eigvals<A: AsMatrixRef<T>>(&self, a: A) -> Result<Vec<T::Complex>, Error> {
+        self.eigvals_with(a, EigenOptions::default())
+    }
+
+    pub fn eigvals_with<A: AsMatrixRef<T>>(
+        &self,
+        a: A,
+        opts: EigenOptions,
+    ) -> Result<Vec<T::Complex>, Error> {
+        let ad = a.matrix_desc();
+        Ok(self.eigen_general_impl(&ad, opts, false)?.0)
+    }
+
+    fn svd_impl(
+        &self,
+        ad: &sys::jabr_matrix,
+        opts: SVDOptions,
+        vectors: bool,
+    ) -> Result<(Option<Matrix<T>>, Vec<T::Real>, Option<Matrix<T>>, usize), Error> {
+        let (m, n) = (ad.rows, ad.cols);
+        let k = m.min(n);
+        let threads = thread_count(opts.threads);
+        let ucols = if opts.full { m } else { k };
+        let vrows = if opts.full { n } else { k };
+        let mut s = vec![<T::Real as RealScalar>::zero(); k];
+        let mut uraw = vec![T::zero(); if vectors { m * ucols } else { 0 }];
+        let mut vraw = vec![T::zero(); if vectors { vrows * n } else { 0 }];
+        let ud = col_major_desc(&mut uraw, m, ucols);
+        let vd = col_major_desc(&mut vraw, vrows, n);
+        let mut info = 0usize;
+        let _g = self.lock.lock().unwrap_or_else(|e| e.into_inner());
+        let status = unsafe {
+            (self.api.svd_factor)(
+                self.ptr,
+                ad,
+                if vectors { &ud } else { std::ptr::null() },
+                s.as_mut_ptr(),
+                if vectors { &vd } else { std::ptr::null() },
+                b2i(opts.full),
+                threads,
+                &mut info,
+            )
+        };
+        drop(_g);
+        check_status("SVD", status, info)?;
+        if !vectors {
+            return Ok((None, s, None, info));
+        }
+        Ok((
+            Some(from_col_major_buf(&uraw, m, ucols)),
+            s,
+            Some(from_col_major_buf(&vraw, vrows, n)),
+            info,
+        ))
+    }
+
+    /// Thin singular value decomposition `A = U * diag(S) * Vt`.
+    pub fn svd<A: AsMatrixRef<T>>(&self, a: A) -> Result<SVDFactor<'_, T>, Error> {
+        self.svd_with(a, SVDOptions::default())
+    }
+
+    pub fn svd_with<A: AsMatrixRef<T>>(
+        &self,
+        a: A,
+        opts: SVDOptions,
+    ) -> Result<SVDFactor<'_, T>, Error> {
+        let ad = a.matrix_desc();
+        let (u, s, vt, info) = self.svd_impl(&ad, opts, true)?;
+        Ok(SVDFactor {
+            ws: self,
+            u: u.unwrap_or_else(|| Matrix::zeros(0, 0)),
+            s,
+            vt: vt.unwrap_or_else(|| Matrix::zeros(0, 0)),
+            m: ad.rows,
+            n: ad.cols,
+            full: opts.full,
+            info,
+        })
+    }
+
+    /// Singular values, descending.
+    pub fn svdvals<A: AsMatrixRef<T>>(&self, a: A) -> Result<Vec<T::Real>, Error> {
+        self.svdvals_with(a, SVDOptions::default())
+    }
+
+    pub fn svdvals_with<A: AsMatrixRef<T>>(
+        &self,
+        a: A,
+        opts: SVDOptions,
+    ) -> Result<Vec<T::Real>, Error> {
+        let ad = a.matrix_desc();
+        Ok(self.svd_impl(&ad, opts, false)?.1)
+    }
+}
+
+/// Symmetric/Hermitian eigendecomposition `A * V = V * diag(values)` with real
+/// ascending `values` and orthonormal eigenvector columns `V`.
+pub struct SymEigenFactor<'a, T: Scalar> {
+    ws: &'a Workspace<T>,
+    values: Vec<T::Real>,
+    vectors: Matrix<T>,
+    info: usize,
+}
+
+impl<T: Scalar> SymEigenFactor<'_, T> {
+    pub fn success(&self) -> bool {
+        self.info == 0
+    }
+
+    pub fn info(&self) -> usize {
+        self.info
+    }
+
+    /// Real eigenvalues, ascending.
+    pub fn values(&self) -> Vec<T::Real> {
+        self.values.clone()
+    }
+
+    /// Orthonormal eigenvectors as columns.
+    pub fn vectors(&self) -> Matrix<T> {
+        self.vectors.clone()
+    }
+
+    /// `V * diag(values) * V^H`.
+    pub fn reconstruct(&self) -> Result<Matrix<T>, Error> {
+        let n = self.values.len();
+        let mut vd = self.vectors.clone();
+        for j in 0..n {
+            for i in 0..n {
+                vd.set(i, j, scale_real(self.vectors.at(i, j), self.values[j]));
+            }
+        }
+        let vh = self.vectors.adjoint();
+        self.ws.mul(vd.as_view(), vh.as_view())
+    }
+}
+
+/// General eigendecomposition `A * V = V * diag(values)` with complex
+/// eigenvalues and eigenvectors (`T::Complex`, also for real `T`).
+pub struct EigenFactor<T: Scalar> {
+    values: Vec<T::Complex>,
+    vectors: Matrix<T::Complex>,
+    info: usize,
+}
+
+impl<T: Scalar> EigenFactor<T> {
+    pub fn success(&self) -> bool {
+        self.info == 0
+    }
+
+    pub fn info(&self) -> usize {
+        self.info
+    }
+
+    /// Complex eigenvalues.
+    pub fn values(&self) -> Vec<T::Complex> {
+        self.values.clone()
+    }
+
+    /// Complex eigenvectors as columns.
+    pub fn vectors(&self) -> Matrix<T::Complex> {
+        self.vectors.clone()
+    }
+
+    /// `V * diag(values) * V^-1` (complex).
+    pub fn reconstruct(&self) -> Result<Matrix<T::Complex>, Error> {
+        let n = self.values.len();
+        let v = &self.vectors;
+        let mut vd = v.clone();
+        for j in 0..n {
+            for i in 0..n {
+                vd.set(i, j, v.at(i, j) * self.values[j]);
+            }
+        }
+        // A = V D V^-1, so A^T solves V^T X = (V D)^T.
+        let w = Workspace::<T::Complex>::new(1)?;
+        let f = w.lu(v.transpose().as_view())?;
+        Ok(f.solve(&vd.transpose())?.transpose())
+    }
+}
+
+/// Singular value decomposition `A = U * diag(S) * Vt` with `S` descending;
+/// thin (`U` m x k, `Vt` k x n) unless created with `full`.
+pub struct SVDFactor<'a, T: Scalar> {
+    ws: &'a Workspace<T>,
+    u: Matrix<T>,
+    s: Vec<T::Real>,
+    vt: Matrix<T>,
+    m: usize,
+    n: usize,
+    full: bool,
+    info: usize,
+}
+
+impl<T: Scalar> SVDFactor<'_, T> {
+    pub fn success(&self) -> bool {
+        self.info == 0
+    }
+
+    pub fn info(&self) -> usize {
+        self.info
+    }
+
+    pub fn shape(&self) -> (usize, usize) {
+        (self.m, self.n)
+    }
+
+    pub fn full(&self) -> bool {
+        self.full
+    }
+
+    /// Left singular vectors.
+    pub fn u(&self) -> Matrix<T> {
+        self.u.clone()
+    }
+
+    /// Singular values, descending.
+    pub fn s(&self) -> Vec<T::Real> {
+        self.s.clone()
+    }
+
+    /// Adjoint of the right singular vectors.
+    pub fn vt(&self) -> Matrix<T> {
+        self.vt.clone()
+    }
+
+    /// Right singular vectors (`vt` adjoint).
+    pub fn v(&self) -> Matrix<T> {
+        self.vt.adjoint()
+    }
+
+    /// `U[:, :k] * diag(S) * Vt[:k, :]`.
+    pub fn reconstruct(&self) -> Result<Matrix<T>, Error> {
+        let k = self.s.len();
+        let mut us = Matrix::zeros(self.m, k);
+        let mut vk = Matrix::zeros(k, self.n);
+        for j in 0..k {
+            for i in 0..self.m {
+                us.set(i, j, scale_real(self.u.at(i, j), self.s[j]));
+            }
+            for c in 0..self.n {
+                vk.set(j, c, self.vt.at(j, c));
+            }
+        }
+        self.ws.mul(us.as_view(), vk.as_view())
     }
 }

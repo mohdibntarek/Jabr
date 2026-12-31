@@ -7,7 +7,7 @@ public final class TestJabr {
 
     public static void main(String[] args) {
         Jabr.load();
-        check(Jabr.version() == 3, "ABI version");
+        check(Jabr.version() == 4, "ABI version");
         check(Jabr.hasType("f64"), "f64 compiled");
         Workspace ws = new Workspace(2);
         try {
@@ -85,6 +85,79 @@ public final class TestJabr {
             double[] lowerSolve = NumPy.solveTriangular(Matrix.array(new double[][] {{2, 0}, {1, 4}}),
                     new double[] {2, 5}, true);
             check(Math.abs(lowerSolve[0] - 1) < 1e-12 && Math.abs(lowerSolve[1] - 1) < 1e-12, "solve_triangular");
+
+            // Eigen and singular value decompositions.
+            Matrix sym = Matrix.array(new double[][] {{2, 1, 0}, {1, 3, 1}, {0, 1, 4}});
+            SymEigenFactor es = ws.eigenSym(sym);
+            double[] w = es.values();
+            check(es.hermitian() && w[0] <= w[1] && w[1] <= w[2], "eigenSym ascending");
+            Matrix esRec = es.reconstruct();
+            for (int i = 0; i < 3; ++i)
+                for (int j = 0; j < 3; ++j)
+                    check(Math.abs(esRec.get(i, j) - sym.get(i, j)) < 1e-10, "eigenSym rec");
+            check(Math.abs(ws.eigvalsSym(sym, true)[2] - w[2]) < 1e-12, "eigvalsSym");
+            Matrix rot = Matrix.array(new double[][] {{0, -1}, {1, 0}});
+            EigenFactor eg = ws.eigen(rot);
+            check(!eg.hermitian(), "eigen hermitian flag");
+            check(Math.abs(eg.valuesIm()[0] - 1) < 1e-12 && Math.abs(eg.valuesIm()[1] + 1) < 1e-12
+                    && Math.abs(eg.valuesRe()[0]) < 1e-12, "eigen conjugate pair order");
+            Matrix[] egRec = eg.reconstruct();
+            for (int i = 0; i < 2; ++i)
+                for (int j = 0; j < 2; ++j)
+                    check(Math.abs(egRec[0].get(i, j) - rot.get(i, j)) < 1e-10
+                            && Math.abs(egRec[1].get(i, j)) < 1e-10, "eigen rec");
+            check(ws.eigvals(rot)[1].length == 2, "eigvals");
+            Matrix sa = Matrix.array(new double[][] {{3, 2, 2}, {2, 3, -2}});
+            SVDFactor sv = ws.svd(sa);
+            check(!sv.full() && sv.U().cols() == 2 && sv.Vt().rows() == 2, "thin svd shapes");
+            check(Math.abs(sv.S()[0] - 5) < 1e-12 && Math.abs(sv.S()[1] - 3) < 1e-12, "svd values");
+            Matrix svRec = sv.reconstruct();
+            for (int i = 0; i < 2; ++i)
+                for (int j = 0; j < 3; ++j)
+                    check(Math.abs(svRec.get(i, j) - sa.get(i, j)) < 1e-10, "svd rec");
+            SVDFactor svFull = ws.svd(sa, true);
+            check(svFull.full() && svFull.Vt().rows() == 3 && svFull.V().cols() == 3, "full svd");
+            check(Math.abs(ws.svdvals(sa)[0] - 5) < 1e-12, "svdvals");
+            try {
+                ws.eigen(sa);
+                check(false, "eigen non-square should throw");
+            } catch (JabrException e) {
+                check(e.status == 2, "eigen non-square status");
+            }
+            check(NumPy.eigh(sym).values()[0] == NumPy.eigvalsh(sym)[0], "numpy eigh/eigvalsh");
+            check(Math.abs(NumPy.eig(rot).valuesIm()[0] - 1) < 1e-12, "numpy eig");
+            check(NumPy.eigvals(rot)[0].length == 2, "numpy eigvals");
+            check(NumPy.svd(sa).U().rows() == 2 && NumPy.svd(sa).Vt().rows() == 3, "numpy svd full");
+            check(NumPy.svd(sa, false).Vt().rows() == 2, "numpy svd thin");
+            check(Math.abs(NumPy.svdvals(sa)[1] - 3) < 1e-12, "numpy svdvals");
+            check(Math.abs(NumPy.cond(sa) - 5.0 / 3.0) < 1e-12, "numpy cond");
+            check(NumPy.matrixRank(Matrix.array(new double[][] {{1, 2}, {2, 4}})) == 1, "matrixRank");
+            Matrix apa = NumPy.matmul(NumPy.matmul(sa, NumPy.pinv(sa)), sa);
+            for (int i = 0; i < 2; ++i)
+                for (int j = 0; j < 3; ++j)
+                    check(Math.abs(apa.get(i, j) - sa.get(i, j)) < 1e-10, "numpy pinv");
+            try {
+                NumPy.pinv(sa, -1);
+                check(false, "pinv negative rcond should throw");
+            } catch (IllegalArgumentException e) {
+                check(e.getMessage().contains("rcond"), "pinv negative rcond message");
+            }
+            try {
+                NumPy.matrixRank(sa, -1);
+                check(false, "matrixRank negative tol should throw");
+            } catch (IllegalArgumentException e) {
+                check(e.getMessage().contains("tol"), "matrixRank negative tol message");
+            }
+            SVDFactor detached;
+            SymEigenFactor detachedEig;
+            try (Workspace tmp = new Workspace()) {
+                detached = tmp.svd(sa);
+                detachedEig = tmp.eigenSym(sym);
+            }
+            Matrix detRec = detached.reconstruct();
+            check(Math.abs(detRec.get(1, 2) - sa.get(1, 2)) < 1e-10, "svd reconstruct after close");
+            check(Math.abs(detachedEig.reconstruct().get(0, 1) - sym.get(0, 1)) < 1e-10,
+                    "eigen reconstruct after close");
             System.out.println("All Java tests passed.");
         } finally {
             ws.close();

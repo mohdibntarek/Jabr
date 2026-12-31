@@ -1082,3 +1082,122 @@ def ldlt_factor(ws, a, upper=True, herm=True, pivot=True, check=True, threads=1)
         block2.astype(bool, copy=True),
         int(info_out.value),
     )
+
+
+# ---------------------------------------------------------------------------
+# Spectral decompositions
+# ---------------------------------------------------------------------------
+
+
+def eigen_sym(ws, a, upper=True, herm=True, vectors=True, threads=1):
+    """Symmetric/Hermitian eigenpairs: real ascending values and vectors."""
+    info = ws._info
+    dtype = info.dtype
+    threads = check_threads(threads)
+    if a.ndim != 2 or a.shape[0] != a.shape[1]:
+        raise ValueError("eigen input must be a square matrix")
+    n = int(a.shape[0])
+    aa = _MatArg(a, dtype)
+    values = np.zeros(n, dtype=info.real_dtype)
+    vecs = np.empty((n, n), dtype=dtype, order="F") if vectors else None
+    va = (
+        _MatArg(vecs, dtype, writable=True, force_layout=COL_MAJOR) if vectors else None
+    )
+    info_out = ctypes.c_size_t(0)
+    ws._check_open()
+    with ws._lock:
+        status = ws._api.eigen_sym(
+            ws._ptr,
+            ctypes.byref(aa.desc),
+            values.ctypes.data_as(ctypes.POINTER(info.real_ctype)),
+            ctypes.byref(va.desc) if va is not None else None,
+            int(bool(upper)),
+            int(bool(herm)),
+            threads,
+            ctypes.byref(info_out),
+        )
+    raise_status(status, "eigen", info=int(info_out.value))
+    return values, vecs, int(info_out.value)
+
+
+def eigen_general(ws, a, vectors=True, threads=1):
+    """General eigenpairs: complex values and (optionally) complex vectors."""
+    info = ws._info
+    dtype = info.dtype
+    threads = check_threads(threads)
+    if a.ndim != 2 or a.shape[0] != a.shape[1]:
+        raise ValueError("eigen input must be a square matrix")
+    if ws._api.eigen_general is None:
+        if dtype == np.longdouble:
+            hint = (
+                "convert the input explicitly with a.astype(np.clongdouble) to "
+                "use the complex long-double kernel, or use a symmetric matrix (eigh)"
+            )
+        else:
+            hint = (
+                f"NumPy has no complex {dtype.name}; convert the input to float32 "
+                "or float64, or use a symmetric matrix (eigh)"
+            )
+        raise TypeError(
+            f"general (non-symmetric) eigen of a real {dtype.name} matrix is not "
+            f"provided; {hint}"
+        )
+    n = int(a.shape[0])
+    cdtype = np.result_type(dtype, np.complex64)
+    aa = _MatArg(a, dtype)
+    values = np.zeros(n, dtype=cdtype)
+    vecs = np.empty((n, n), dtype=cdtype, order="F") if vectors else None
+    # The vectors descriptor only carries a pointer and strides, so the complex
+    # output array is described directly (real inputs write complex outputs).
+    va = (
+        _MatArg(vecs, cdtype, writable=True, force_layout=COL_MAJOR)
+        if vectors
+        else None
+    )
+    info_out = ctypes.c_size_t(0)
+    ws._check_open()
+    with ws._lock:
+        status = ws._api.eigen_general(
+            ws._ptr,
+            ctypes.byref(aa.desc),
+            ctypes.c_void_p(_data_ptr(values)) if n else None,
+            ctypes.byref(va.desc) if va is not None else None,
+            threads,
+            ctypes.byref(info_out),
+        )
+    raise_status(status, "eigen", info=int(info_out.value))
+    return values, vecs, int(info_out.value)
+
+
+def svd_factor(ws, a, full=False, vectors=True, threads=1):
+    """Singular value decomposition ``a = U @ diag(s) @ Vt`` (s descending)."""
+    info = ws._info
+    dtype = info.dtype
+    threads = check_threads(threads)
+    if a.ndim != 2:
+        raise ValueError("SVD input must be a 2-D matrix")
+    m, n = int(a.shape[0]), int(a.shape[1])
+    k = min(m, n)
+    aa = _MatArg(a, dtype)
+    s = np.zeros(k, dtype=info.real_dtype)
+    U = Vt = ua = vta = None
+    if vectors:
+        U = np.empty((m, m if full else k), dtype=dtype, order="F")
+        Vt = np.empty((n if full else k, n), dtype=dtype, order="F")
+        ua = _MatArg(U, dtype, writable=True, force_layout=COL_MAJOR)
+        vta = _MatArg(Vt, dtype, writable=True, force_layout=COL_MAJOR)
+    info_out = ctypes.c_size_t(0)
+    ws._check_open()
+    with ws._lock:
+        status = ws._api.svd_factor(
+            ws._ptr,
+            ctypes.byref(aa.desc),
+            ctypes.byref(ua.desc) if ua is not None else None,
+            s.ctypes.data_as(ctypes.POINTER(info.real_ctype)),
+            ctypes.byref(vta.desc) if vta is not None else None,
+            int(bool(full)),
+            threads,
+            ctypes.byref(info_out),
+        )
+    raise_status(status, "svd", info=int(info_out.value))
+    return U, s, Vt, int(info_out.value)

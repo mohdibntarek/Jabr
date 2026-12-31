@@ -109,8 +109,9 @@ When `LinearAlgebra` is loaded, the `JabrLinearAlgebraExt` extension adds:
   views of any data (`upper(P)`, `symmetric(J)`, ...). `cholesky`, `lu`,
   `qr`, `bunchkaufman`, `factorize`, `eigen`, `svd`, `inv`, `det`, `exp`,
   `sqrt`, `log`, `A^p` for a non-integer `p`, and so on would run Julia's
-  generic code. Use Jabr's own factorizations (`Jabr.cholesky`, `Jabr.lu`,
-  `Jabr.qr`, ...), or convert with `Matrix(A)`. Integer powers `A^n` with
+  generic code. Use Jabr's own factorizations and decompositions
+  (`Jabr.cholesky`, `Jabr.lu`, `Jabr.qr`, `Jabr.eigen`, `Jabr.svd`, ...), or
+  convert with `Matrix(A)`. Integer powers `A^n` with
   `n ≥ 0` (and integer-valued `A^2.0`) are products (Jabr's `*`); a
   negative power needs `inv` and throws. Plain matrices and LinearAlgebra's
   wrappers of them keep LinearAlgebra's methods. Solving Zig data with a LinearAlgebra

@@ -6,6 +6,8 @@ program jabr_usage
   type(workspace) :: ws
   real(c_double), allocatable :: a(:,:), b(:,:), spd(:,:), solution(:)
   type(cholesky_factor) :: chol
+  type(sym_eigen_factor) :: eig
+  type(svd_factor) :: svd
 
   call ws%init(2)
 
@@ -22,6 +24,11 @@ program jabr_usage
   solution = chol%solve([1.0_c_double, 2.0_c_double, 3.0_c_double])
   print *, "Cholesky solve =", solution
   print *, "det =", chol%det()
+
+  eig = ws%eigen_sym(spd)
+  print *, "eigenvalues =", eig%values()
+  svd = ws%svd(a)
+  print *, "singular values =", svd%s(), "U shape =", shape(svd%u())
   print *, "f64 available:", jabr_has_type("f64")
 
   call ws%destroy()

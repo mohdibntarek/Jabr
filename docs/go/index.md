@@ -3,7 +3,7 @@
 The Go package wraps **Jabr's Zig implementation** (`libjabr`) through its C
 ABI. It provides generic dense matrices for `float32`, `float64`, `complex64`
 and `complex128`, BLAS levels 1–3, dense Cholesky, LDLT, LU, QR and LQ
-factorizations, a Julia `LinearAlgebra`-style workspace API, and a NumPy-style
+factorizations, eigen and singular value decompositions, a Julia `LinearAlgebra`-style workspace API, and a NumPy-style
 free-function API over the same kernels. The API follows Julia's `LinearAlgebra` conventions where they fit Go's idioms.
 
 The wrapper lives in `go/` and imports as
@@ -114,7 +114,7 @@ func main() {
 adjoint operations; real and complex types can be used through the same
 generic `Matrix[T]`, `Workspace[T]` and factor APIs.
 
-`jabr.Load()`, `jabr.LibPath()`, `jabr.Version()` (ABI version `3`),
+`jabr.Load()`, `jabr.LibPath()`, `jabr.Version()` (ABI version `4`),
 `jabr.HasType(tag)`, `jabr.AvailableTags()`, `jabr.ScalarSize(tag)` and
 `jabr.ScalarAlign(tag)` expose the C ABI metadata:
 
@@ -135,10 +135,11 @@ ok, _ := jabr.HasType("c64")
    conjugate operations, vectors and scalar types.
 2. [Operations and BLAS](operations.md): workspaces, `Mul`/`Solve`/`Inv`,
    explicit BLAS levels 1–3, options, threads and errors.
-3. [Dense factorizations](factorizations.md): Cholesky, LDLT, LU, QR and LQ
-   factors, solves, reconstruction, determinants and status handling.
+3. [Dense factorizations](factorizations.md): Cholesky, LDLT, LU, QR, LQ,
+   eigen and SVD factors, solves, reconstruction, determinants and status handling.
 4. [NumPy-style API](numpy.md): package-level array, product, norm,
-   factorization and triangular-solve functions.
+   factorization, `Eig`/`Eigh`/`SVD`, `Cond`/`MatrixRank`/`Pinv` and
+   triangular-solve functions.
 5. [Full Go example](examples.md): one complete runnable program.
 
 ## License

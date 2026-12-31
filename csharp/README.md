@@ -59,21 +59,25 @@ Linux, macOS and Windows.
   `Trsm`, `Gemv`, `Symv`, `Trmv`, `Trsv`, `Ger`, `Syr`, `Syr2`, `Dot`, `Dotc`,
   `Nrm2`, `Asum`, `Iamax`, `Axpy`, `Axpby`, `Scal`, `Copy`, `Swap`, `Rot`,
   `Rotg`), and LinearAlgebra-style helpers `Mul`, `Cholesky`, `Lu`, `Qr`,
-  `Ldlt`, `Lq`, `Solve`, `Inv`, `Det`, `SolveTriangular`.
+  `Ldlt`, `Lq`, `EigenSym`, `Eigen`, `Svd`, `EigvalsSym`, `Eigvals`,
+  `Svdvals`, `Solve`, `Inv`, `Det`, `SolveTriangular`.
 - **Factor objects** (`CholeskyFactor`, `LUFactor`, `QRFactor`, `LDLTFactor`,
   `LQFactor`) expose `L/U/Q/R/P/IPiv/Factors`, `Solve(Matrix)`/`Solve(double[])`,
   `Reconstruct()`, `Det()`, `Success`, `Info`. `qr(a, pivot: true)` and
-  `ldlt(a, unpivoted: true)` select optional variants.
+  `ldlt(a, unpivoted: true)` select optional variants. `SymEigenFactor`
+  (`Values`, `Vectors`), `EigenFactor` (`System.Numerics.Complex` results) and
+  `SVDFactor` (`U/S/Vt/V`) provide `Reconstruct()`.
 - **NumPy-style static API** (`NumPy`): `Zeros`, `Ones`, `Eye`, `Array`,
   `Matmul`, `Dot`, `Vdot`, `Outer`, `Norm`, `Trace`, `Solve`, `Inv`, `Det`,
-  `Slogdet`, `Cholesky`, `Qr`, `QrPivoted`, `Lu`, `Lq`, `Ldlt`,
-  `SolveTriangular`.
+  `Slogdet`, `Cholesky`, `Qr`, `QrPivoted`, `Lu`, `Lq`, `Ldlt`, `Eig`,
+  `Eigvals`, `Eigh`, `Eigvalsh`, `Svd`, `Svdvals`, `Cond`, `MatrixRank`,
+  `Pinv`, `SolveTriangular`.
 - **Library information** (`JabrInfo`): `Load()`, `Version`, `HasType(tag)`,
   `AvailableTags()`, `ScalarSize(tag)`, `ScalarAlign(tag)`.
 
-Errors throw `JabrException` with `Status`, `Info`, `IsSingular` and
-`IsNotPositiveDefinite`. The C ABI status codes are `0` OK through `6` not
-positive definite.
+Errors throw `JabrException` with `Status`, `Info`, `IsSingular`,
+`IsNotPositiveDefinite` and `IsNoConvergence`. The C ABI status codes run from
+`0` (OK) through `7` (no convergence).
 
 ## Full example
 

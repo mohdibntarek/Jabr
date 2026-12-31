@@ -6,7 +6,7 @@
 //! the thread count and lifetime.
 
 use crate::error::{Error, Status};
-use crate::factorizations::{LUOptions, QROptions};
+use crate::factorizations::{EigenOptions, LUOptions, QROptions, SVDOptions};
 use crate::matrix::{Matrix, Op};
 use crate::scalar::{RealScalar, Scalar};
 use crate::workspace::{GemvOptions, TriMatrixOptions, Workspace};
@@ -17,6 +17,19 @@ fn ws<T: Scalar>() -> Result<Workspace<T>, Error> {
 
 fn dim<T>(op: &'static str, msg: impl Into<String>) -> Result<T, Error> {
     Err(Error::new(op, Status::DimensionMismatch, msg))
+}
+
+fn invalid<T>(op: &'static str, msg: impl Into<String>) -> Result<T, Error> {
+    Err(Error::new(op, Status::InvalidArgument, msg))
+}
+
+/// Machine epsilon of a real scalar type (f32 or f64).
+fn eps_of<R: RealScalar>() -> f64 {
+    if std::mem::size_of::<R>() == 4 {
+        f32::EPSILON as f64
+    } else {
+        f64::EPSILON
+    }
 }
 
 /// A rows x cols zero matrix (`numpy.zeros`).
@@ -357,4 +370,143 @@ pub fn solve_triangular_mat<T: Scalar>(
     let mut work = b.clone();
     w.trsm(a.as_view(), &mut work, T::one(), trsm_options(opts))?;
     Ok(work)
+}
+
+/// General eigenpairs `(w, v)` with complex eigenvalues and eigenvector
+/// columns (`numpy.linalg.eig`).
+pub fn eig<T: Scalar>(a: &Matrix<T>) -> Result<(Vec<T::Complex>, Matrix<T::Complex>), Error> {
+    let w = ws::<T>()?;
+    let f = w.eigen(a.as_view())?;
+    Ok((f.values(), f.vectors()))
+}
+
+/// Complex eigenvalues of a general matrix (`numpy.linalg.eigvals`).
+pub fn eigvals<T: Scalar>(a: &Matrix<T>) -> Result<Vec<T::Complex>, Error> {
+    ws::<T>()?.eigvals(a.as_view())
+}
+
+/// Symmetric/Hermitian eigenpairs from the lower triangle (`numpy.linalg.eigh`):
+/// real ascending eigenvalues and orthonormal eigenvector columns.
+pub fn eigh<T: Scalar>(a: &Matrix<T>) -> Result<(Vec<T::Real>, Matrix<T>), Error> {
+    let w = ws::<T>()?;
+    let f = w.eigen_sym_with(
+        a.as_view(),
+        EigenOptions {
+            lower: true,
+            ..Default::default()
+        },
+    )?;
+    Ok((f.values(), f.vectors()))
+}
+
+/// Real ascending eigenvalues from the lower triangle (`numpy.linalg.eigvalsh`).
+pub fn eigvalsh<T: Scalar>(a: &Matrix<T>) -> Result<Vec<T::Real>, Error> {
+    let w = ws::<T>()?;
+    w.eigvals_sym_with(
+        a.as_view(),
+        EigenOptions {
+            lower: true,
+            ..Default::default()
+        },
+    )
+}
+
+/// Full singular value decomposition `(U, S, Vh)` (`numpy.linalg.svd`);
+/// `a == U[:, :k] * diag(S) * Vh[:k, :]` with `S` descending.
+pub fn svd<T: Scalar>(a: &Matrix<T>) -> Result<(Matrix<T>, Vec<T::Real>, Matrix<T>), Error> {
+    let w = ws::<T>()?;
+    let f = w.svd_with(
+        a.as_view(),
+        SVDOptions {
+            full: true,
+            ..Default::default()
+        },
+    )?;
+    Ok((f.u(), f.s(), f.vt()))
+}
+
+/// Thin singular value decomposition (`numpy.linalg.svd(full_matrices=False)`).
+pub fn svd_thin<T: Scalar>(a: &Matrix<T>) -> Result<(Matrix<T>, Vec<T::Real>, Matrix<T>), Error> {
+    let w = ws::<T>()?;
+    let f = w.svd(a.as_view())?;
+    Ok((f.u(), f.s(), f.vt()))
+}
+
+/// Singular values, descending (`numpy.linalg.svdvals`).
+pub fn svdvals<T: Scalar>(a: &Matrix<T>) -> Result<Vec<T::Real>, Error> {
+    ws::<T>()?.svdvals(a.as_view())
+}
+
+/// Spectral norm: the largest singular value (`numpy.linalg.norm(a, 2)`).
+/// An empty matrix has no singular values and is an `InvalidArgument` error,
+/// as in NumPy.
+pub fn spectral_norm<T: Scalar>(a: &Matrix<T>) -> Result<T::Real, Error> {
+    match svdvals(a)?.first().copied() {
+        Some(top) => Ok(top),
+        None => invalid("SpectralNorm", "spectral norm of an empty matrix"),
+    }
+}
+
+/// 2-norm condition number `S[0] / S[k-1]` (`numpy.linalg.cond`); an exactly
+/// zero smallest singular value, including the 0/0 of an all-zero matrix,
+/// gives `+inf`. An empty matrix is an `InvalidArgument` error.
+pub fn cond<T: Scalar>(a: &Matrix<T>) -> Result<f64, Error> {
+    let s = svdvals(a)?;
+    match (s.first(), s.last()) {
+        (Some(hi), Some(lo)) => {
+            let (hi, lo) = (hi.to_f64(), lo.to_f64());
+            Ok(if lo == 0.0 && !hi.is_nan() {
+                f64::INFINITY
+            } else {
+                hi / lo
+            })
+        }
+        _ => invalid("Cond", "cond of an empty matrix"),
+    }
+}
+
+/// Numerical rank: the number of singular values above `tol`
+/// (`numpy.linalg.matrix_rank`). `None` uses NumPy's default
+/// `S[0] * max(m, n) * eps`; a negative or NaN `tol` is `InvalidArgument`.
+pub fn matrix_rank<T: Scalar>(a: &Matrix<T>, tol: Option<f64>) -> Result<usize, Error> {
+    if let Some(t) = tol {
+        if !(t >= 0.0) {
+            return invalid("MatrixRank", format!("tol must be non-negative, got {t}"));
+        }
+    }
+    let s = svdvals(a)?;
+    let Some(top) = s.first() else {
+        return Ok(0);
+    };
+    let tol =
+        tol.unwrap_or_else(|| top.to_f64() * a.rows().max(a.cols()) as f64 * eps_of::<T::Real>());
+    Ok(s.iter().filter(|v| v.to_f64() > tol).count())
+}
+
+/// Moore-Penrose pseudo-inverse from the thin SVD (`numpy.linalg.pinv`).
+/// Singular values at or below `rcond * S[0]` are treated as zero; `None`
+/// uses NumPy's default `rcond = 1e-15`; a negative or NaN `rcond` is
+/// `InvalidArgument`.
+pub fn pinv<T: Scalar>(a: &Matrix<T>, rcond: Option<f64>) -> Result<Matrix<T>, Error> {
+    if let Some(r) = rcond {
+        if !(r >= 0.0) {
+            return invalid("Pinv", format!("rcond must be non-negative, got {r}"));
+        }
+    }
+    let w = ws::<T>()?;
+    let f = w.svd(a.as_view())?;
+    let s = f.s();
+    if s.is_empty() {
+        return Ok(Matrix::zeros(a.cols(), a.rows()));
+    }
+    let cutoff = rcond.unwrap_or(1e-15) * s[0].to_f64();
+    let mut v = f.v();
+    for (j, sj) in s.iter().enumerate() {
+        let sj = sj.to_f64();
+        let scale = T::from_f64(if sj > cutoff { 1.0 / sj } else { 0.0 });
+        for i in 0..v.rows() {
+            v[(i, j)] = v[(i, j)] * scale;
+        }
+    }
+    w.mul(&v, &f.u().adjoint())
 }

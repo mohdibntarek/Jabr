@@ -71,6 +71,14 @@ Fl <- jabr_lq(A)
 stopifnot(isTRUE(all.equal(jabr_reconstruct(Fl), A)))
 stopifnot(isTRUE(all.equal(jabr_mul(Fl$L, Fl$Q), A)))
 
+# Eigenvalues and singular values.
+Fe <- jabr_eigen(SPD, hermitian = TRUE)
+stopifnot(isTRUE(all.equal(jabr_reconstruct(Fe), SPD)))
+stopifnot(all(diff(Fe$values) > 0))
+Fs <- jabr_svd(A)
+stopifnot(isTRUE(all.equal(jabr_reconstruct(Fs), A)))
+stopifnot(isTRUE(all.equal(jabr_svdvals(A), Fs$S)))
+
 H <- matrix(c(
   0.0, 1.0, 0.0,
   1.0, 0.0, 0.0,

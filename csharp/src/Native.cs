@@ -102,6 +102,15 @@ internal static unsafe class Native
     internal delegate int LdltFn(IntPtr ws, JabrMatrix* a, JabrMatrix* l, JabrMatrix* d,
         nuint* perm, byte* block2, int upper, int herm, int check, nuint threads,
         nuint* info);
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    internal delegate int EigenSymFn(IntPtr ws, JabrMatrix* a, double* values, JabrMatrix* vectors,
+        int upper, int herm, nuint threads, nuint* info);
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    internal delegate int EigenGeneralFn(IntPtr ws, JabrMatrix* a, double* values,
+        JabrMatrix* vectors, nuint threads, nuint* info);
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    internal delegate int SvdFn(IntPtr ws, JabrMatrix* a, JabrMatrix* u, double* s, JabrMatrix* vt,
+        int full, nuint threads, nuint* info);
 
     internal static readonly string Path;
     private static readonly IntPtr Handle;
@@ -144,14 +153,17 @@ internal static unsafe class Native
     internal static QrFn Qr = null!;
     internal static LdltFn Ldlt = null!;
     internal static LdltFn LdltUnpivoted = null!;
+    internal static EigenSymFn EigenSym = null!;
+    internal static EigenGeneralFn EigenGeneral = null!;
+    internal static SvdFn Svd = null!;
 
     static Native()
     {
         Path = Loader.EnsureLibrary();
         Handle = NativeLibrary.Load(Path);
         Version = Load<VersionFn>("jabr_version");
-        if (Version() != 3)
-            throw new JabrException($"{Path} has an incompatible ABI version (expected 3)");
+        if (Version() != 4)
+            throw new JabrException($"{Path} has an incompatible ABI version (expected 4)");
         HasType = Load<HasTypeFn>("jabr_has_type");
         StatusString = Load<StatusStringFn>("jabr_status_string");
         ScalarSize = Load<ScalarSizeFn>("jabr_scalar_size");
@@ -189,6 +201,9 @@ internal static unsafe class Native
         Qr = Load<QrFn>("jabr_f64_qr_factor_0b");
         Ldlt = Load<LdltFn>("jabr_f64_ldlt_factor_0b");
         LdltUnpivoted = Load<LdltFn>("jabr_f64_ldlt_unpivoted_factor_0b");
+        EigenSym = Load<EigenSymFn>("jabr_f64_eigen_sym");
+        EigenGeneral = Load<EigenGeneralFn>("jabr_f64_eigen_general");
+        Svd = Load<SvdFn>("jabr_f64_svd_factor");
     }
 
     private static T Load<T>(string name) where T : Delegate
@@ -202,8 +217,11 @@ internal static unsafe class Native
     internal static void CheckStatus(string op, int status, nuint info)
     {
         if (status != 0)
+            // For JABR_NO_CONVERGENCE (7) info is not a pivot.
             throw new JabrException(
-                $"jabr.{op}: status {status}" + (info != 0 ? $" at pivot {info}" : ""),
+                $"jabr.{op}: status {status}" + (status == 7
+                    ? (info != 0 ? $" (no convergence, info {info})" : " (no convergence)")
+                    : (info != 0 ? $" at pivot {info}" : "")),
                 status, (long)info);
     }
 

@@ -18,7 +18,7 @@ from ._array import (
     result_array,
     to_numpy,
 )
-from ._errors import DimensionMismatch
+from ._errors import DimensionMismatch, SingularError
 from ._lib import (
     OP_C,
     OP_J,
@@ -31,10 +31,12 @@ from ._lib import (
 from ._util import parse_op, parse_uplo
 from .factorizations import (
     CholeskyFactor,
+    EigenFactor,
     LDLTFactor,
     LQFactor,
     LUFactor,
     QRFactor,
+    SVDFactor,
     TriangularFactor,
 )
 
@@ -623,6 +625,14 @@ def outer(a, b, out=None):
     return result_array(c)
 
 
+def _as_inexact(arr):
+    """Cast integer/bool input to float64 before taking a norm, like NumPy
+    (object arrays are left as-is, as in ``numpy.linalg.norm``)."""
+    if np.issubdtype(arr.dtype, np.inexact) or arr.dtype == np.object_:
+        return arr
+    return arr.astype(np.float64)
+
+
 def _vector_norm_axis(arr, ord, axis, keepdims):
     absx = np.abs(arr)
     if ord in (None, 2):
@@ -646,23 +656,49 @@ def _vector_norm_axis(arr, ord, axis, keepdims):
 def _matrix_norm_axis(arr, ord, axis, keepdims):
     if ord in (None, "fro", "f"):
         value = np.sqrt(np.sum(np.abs(arr) ** 2, axis=axis, keepdims=keepdims))
-    elif ord == 1:
-        sums = np.sum(np.abs(arr), axis=axis[0], keepdims=True)
-        value = np.max(sums, axis=axis[1], keepdims=keepdims)
-    elif ord == -1:
-        sums = np.sum(np.abs(arr), axis=axis[0], keepdims=True)
-        value = np.min(sums, axis=axis[1], keepdims=keepdims)
-    elif ord == np.inf:
-        sums = np.sum(np.abs(arr), axis=axis[1], keepdims=True)
-        value = np.max(sums, axis=axis[0], keepdims=keepdims)
-    elif ord == -np.inf:
-        sums = np.sum(np.abs(arr), axis=axis[1], keepdims=True)
-        value = np.min(sums, axis=axis[0], keepdims=keepdims)
+    elif ord in (1, -1, np.inf, -np.inf):
+        a0, a1 = (ax % arr.ndim for ax in axis)
+        if a0 == a1:
+            raise ValueError(f"invalid matrix norm axis {axis!r}")
+        # 1-norms sum over rows (axis a0) then reduce columns; inf-norms the reverse.
+        inner, outer = (a0, a1) if ord in (1, -1) else (a1, a0)
+        reduce = np.max if ord in (1, np.inf) else np.min
+        sums = np.sum(np.abs(arr), axis=inner, keepdims=True)
+        value = reduce(sums, axis=outer, keepdims=True)
+        if not keepdims:
+            value = np.squeeze(value, axis=(a0, a1))
+    elif ord in (2, -2, "nuc"):
+        a0, a1 = (ax % arr.ndim for ax in axis)
+        if a0 == a1:
+            raise ValueError(f"invalid matrix norm axis {axis!r}")
+        moved = np.moveaxis(arr, (a0, a1), (-2, -1))
+        batch = moved.shape[:-2]
+        value = np.empty(batch, dtype=arr.real.dtype)
+        for idx in np.ndindex(*batch):
+            value[idx] = _svd_norm(moved[idx], ord)
+        if keepdims:
+            value = np.expand_dims(value, axis=tuple(sorted((a0, a1))))
     else:
-        raise NotImplementedError(
-            f"matrix norm order {ord!r} needs an SVD, which Jabr does not implement"
-        )
+        raise ValueError(f"invalid matrix norm order {ord!r}")
     return np.asarray(value, dtype=arr.real.dtype)
+
+
+def _svd_norm(mat, ord):
+    """Spectral (2/-2) or nuclear norm of one matrix from Jabr's ``svdvals``."""
+    rdt = np.asarray(mat).real.dtype
+    if mat.size == 0:
+        if ord in (2, -2):
+            # As numpy.linalg.norm: no singular values to take the max/min of.
+            raise ValueError("spectral norm (ord=2/-2) of an empty matrix")
+        return np.asarray(0.0, dtype=rdt)[()]
+    s = np.asarray(svdvals(mat))
+    if ord == 2:
+        value = s[0]
+    elif ord == -2:
+        value = s[-1]
+    else:
+        value = np.sum(s)
+    return np.asarray(value, dtype=rdt)[()]
 
 
 def norm(x, ord=None, axis=None, keepdims=False):
@@ -671,13 +707,13 @@ def norm(x, ord=None, axis=None, keepdims=False):
     Vector 2-norms and matrix Frobenius norms use the overflow-safe Zig
     ``nrm2`` kernel.  1, -1, infinity, -infinity, zero and arbitrary real
     p-norms use NumPy elementwise reductions (no host BLAS/LAPACK).  Matrix
-    spectral (2/-2) and nuclear ('nuc') norms need an SVD, which Jabr does not
-    implement, and raise :class:`NotImplementedError`.
+    spectral (2/-2) and nuclear ('nuc') norms use Jabr's singular values
+    (:func:`svdvals`).
     """
     arr = to_numpy(x)
     if arr is None:
         raise TypeError("norm() cannot use None")
-    arr = np.asarray(arr)
+    arr = _as_inexact(np.asarray(arr))
     if axis is not None:
         if isinstance(axis, tuple):
             if len(axis) == 2:
@@ -686,10 +722,12 @@ def norm(x, ord=None, axis=None, keepdims=False):
                 return _vector_norm_axis(arr, ord, axis[0], keepdims)
             raise ValueError(f"invalid norm axis {axis!r}")
         if ord in (None, 2) and arr.ndim == 1:
+            if axis not in (0, -1):
+                raise getattr(np, "exceptions", np).AxisError(axis, 1)
             dt, [aa] = prepare_operands(arr)
             ws = resolve_workspace(None, dt)
             value = _capi.nrm2(ws, aa)
-            return np.asarray([value], dtype=arr.real.dtype)[0] if keepdims else value
+            return np.asarray([value], dtype=arr.real.dtype) if keepdims else value
         return _vector_norm_axis(arr, ord, axis, keepdims)
     if arr.ndim == 0:
         value = np.abs(arr)
@@ -721,19 +759,20 @@ def norm(x, ord=None, axis=None, keepdims=False):
         elif ord == -np.inf:
             value = np.min(np.sum(np.abs(arr), axis=1)) if arr.size else 0.0
         elif ord in (2, -2, "nuc"):
-            raise NotImplementedError(
-                f"matrix norm order {ord!r} needs an SVD, which Jabr does not implement"
-            )
+            value = _svd_norm(arr, ord)
         else:
             raise ValueError(f"invalid matrix norm order {ord!r}")
         value = np.asarray(value, dtype=arr.real.dtype)
         if keepdims:
             return value.reshape((1, 1))
         return value[()]
-    if ord is not None and ord not in ("fro", "f"):
-        if axis is None:
-            raise ValueError("matrix norms require axis=None or a 2-tuple axis")
-    raise ValueError("norm expects a scalar, vector or matrix")
+    # ndim > 2 without an axis: like NumPy, only the flattened 2-norm is defined.
+    if ord is None:
+        value = norm(arr.reshape(-1))
+        return np.reshape(value, (1,) * arr.ndim) if keepdims else value
+    raise ValueError(
+        "norm with an explicit ord on an array with ndim > 2 needs a 1- or 2-tuple axis"
+    )
 
 
 def normalize(x, ord=None, axis=None):
@@ -746,20 +785,15 @@ def normalize(x, ord=None, axis=None):
 
 
 def opnorm(a, p=2):
-    """Operator norm of a matrix (Julia ``opnorm``): 1, -1, inf, -inf, 'fro'.
+    """Operator norm of a matrix (Julia ``opnorm``): 2 (default), 1, inf.
 
-    Spectral order 2/-2 and nuclear norms need an SVD and raise
-    :class:`NotImplementedError`.
+    The 2-norm is the largest singular value (Jabr's :func:`svdvals`).
     """
     arr = to_numpy(a)
     if arr is None:
         raise TypeError("opnorm() cannot use None")
     if arr.ndim != 2:
         raise ValueError("opnorm expects a 2-D matrix")
-    if p == 2:
-        raise NotImplementedError(
-            "operator 2-norm needs an SVD, which Jabr does not implement"
-        )
     return norm(arr, ord=p)
 
 
@@ -1418,6 +1452,246 @@ def lu(a, *, check=True, threads=None, workspace=None, dtype=None):
     P = np.zeros((m, m), dtype=F.dtype, order="C")
     P[F.p, np.arange(m)] = 1
     return result_array(P), F.L, F.U
+
+
+def _stacked(fn, a):
+    """Apply a per-matrix function over the leading dimensions of a NumPy stack.
+
+    ``numpy.linalg`` broadcasts its decompositions over ``(..., M, N)`` input;
+    ``fn`` handles one matrix and returns an array or a tuple of arrays, which
+    are stacked back with the batch shape in front.
+    """
+    arr = _as_stack(a)
+    if arr is None:
+        return fn(a)
+    a = arr
+    batch = a.shape[:-2]
+    core = a.shape[-2:]
+    if any(d == 0 for d in batch):
+        # No matrices to visit; run one placeholder to learn the output shapes.
+        probe = fn(np.zeros(core, dtype=a.dtype))
+        parts = probe if isinstance(probe, tuple) else (probe,)
+        out = tuple(
+            result_array(np.empty(batch + np.shape(p), dtype=np.asarray(p).dtype))
+            for p in parts
+        )
+        return out if isinstance(probe, tuple) else out[0]
+    results = [fn(a[idx]) for idx in np.ndindex(*batch)]
+    first = results[0]
+    if isinstance(first, tuple):
+        return tuple(
+            result_array(
+                np.stack([np.asarray(r[k]) for r in results]).reshape(
+                    batch + np.shape(first[k])
+                )
+            )
+            for k in range(len(first))
+        )
+    return result_array(
+        np.stack([np.asarray(r) for r in results]).reshape(batch + np.shape(first))
+    )
+
+
+def _as_stack(a):
+    """``a`` as a NumPy array when it is a stack of matrices (ndim > 2), else None.
+
+    Accepts anything ``to_numpy`` does (nested lists, array-likes), as
+    ``numpy.linalg`` and :func:`matrix_rank` do.
+    """
+    if isinstance(a, np.ndarray):
+        return a if a.ndim > 2 else None
+    arr = to_numpy(a)
+    if arr is None:
+        return None
+    arr = np.asarray(arr)
+    return arr if arr.ndim > 2 else None
+
+
+def eig(a, *, threads=None, workspace=None, dtype=None):
+    """General eigendecomposition ``(w, v)`` with ``a @ v == v * w``.
+
+    Like ``numpy.linalg.eig`` (NumPy >= 2.6): complex eigenvalues ``w`` and
+    eigenvectors as the columns of ``v``, also for real input. Stacked
+    ``(..., M, M)`` input is decomposed per matrix.
+    """
+
+    def one(m):
+        F = EigenFactor(
+            m, hermitian=False, threads=threads, workspace=workspace, dtype=dtype
+        )
+        return F.values, F.vectors
+
+    return _stacked(one, a)
+
+
+def eigvals(a, *, threads=None, workspace=None, dtype=None):
+    """Complex eigenvalues of a general matrix, like ``numpy.linalg.eigvals``."""
+
+    def one(m):
+        F = EigenFactor(
+            m,
+            hermitian=False,
+            vectors=False,
+            threads=threads,
+            workspace=workspace,
+            dtype=dtype,
+        )
+        return F.values
+
+    return _stacked(one, a)
+
+
+def eigh(a, UPLO="L", *, threads=None, workspace=None, dtype=None):
+    """Symmetric/Hermitian eigendecomposition ``(w, v)``, like ``numpy.linalg.eigh``.
+
+    Reads the ``UPLO`` triangle (``'L'`` default, as NumPy); ``w`` is real and
+    ascending and ``v`` has orthonormal columns.
+    """
+
+    def one(m):
+        F = EigenFactor(
+            m,
+            uplo=UPLO,
+            hermitian=True,
+            threads=threads,
+            workspace=workspace,
+            dtype=dtype,
+        )
+        return F.values, F.vectors
+
+    return _stacked(one, a)
+
+
+def eigvalsh(a, UPLO="L", *, threads=None, workspace=None, dtype=None):
+    """Real ascending eigenvalues of a symmetric/Hermitian matrix."""
+
+    def one(m):
+        F = EigenFactor(
+            m,
+            uplo=UPLO,
+            hermitian=True,
+            vectors=False,
+            threads=threads,
+            workspace=workspace,
+            dtype=dtype,
+        )
+        return F.values
+
+    return _stacked(one, a)
+
+
+def svd(
+    a, full_matrices=True, compute_uv=True, *, threads=None, workspace=None, dtype=None
+):
+    """Singular value decomposition, like ``numpy.linalg.svd``.
+
+    Returns ``(U, S, Vh)`` with ``a == U[:, :k] @ diag(S) @ Vh[:k, :]`` and
+    ``S`` descending (``full_matrices=False`` gives thin factors), or just
+    ``S`` when ``compute_uv=False``.
+    """
+    if not compute_uv:
+        return svdvals(a, threads=threads, workspace=workspace, dtype=dtype)
+
+    def one(m):
+        F = SVDFactor(
+            m,
+            full=bool(full_matrices),
+            threads=threads,
+            workspace=workspace,
+            dtype=dtype,
+        )
+        return F.U, F.S, F.Vt
+
+    return _stacked(one, a)
+
+
+def svdvals(a, *, threads=None, workspace=None, dtype=None):
+    """Singular values, descending (per matrix for stacked input)."""
+
+    def one(m):
+        F = SVDFactor(
+            m, vectors=False, threads=threads, workspace=workspace, dtype=dtype
+        )
+        return F.S
+
+    return _stacked(one, a)
+
+
+def cond(a, p=None):
+    """Condition number: 2-norm ratio of singular values by default.
+
+    Other ``p`` (1, -1, inf, -inf, 'fro') use ``norm(a, p) * norm(inv(a), p)``.
+    An exactly zero smallest singular value (including the 0/0 of an all-zero
+    matrix), or an exactly singular matrix for the other ``p``, gives ``inf``,
+    as in ``numpy.linalg.cond``. Stacked input gives one value per matrix.
+    """
+    if _as_stack(a) is not None:
+        return _stacked(lambda m: np.asarray(cond(m, p)), a)
+    if p is None or p in (2, -2):
+        s = np.asarray(svdvals(a))
+        if s.size == 0:
+            raise ValueError("cond of an empty matrix")
+        with np.errstate(divide="ignore", invalid="ignore"):
+            r = s[0] / s[-1] if p in (None, 2) else s[-1] / s[0]
+        if np.isnan(r) and not np.isnan(s).any():
+            r = np.asarray(np.inf, dtype=s.dtype)[()]
+        return r
+    try:
+        ainv = inv(a)
+    except SingularError:
+        return np.inf
+    return norm(a, ord=p) * norm(ainv, ord=p)
+
+
+def matrix_rank(a, tol=None):
+    """Numerical rank: singular values above ``tol`` (NumPy's default tolerance)."""
+    if tol is not None and np.any(np.isnan(np.asarray(tol, dtype=float))):
+        raise ValueError("matrix_rank: tol is NaN")
+    arr = np.asarray(to_numpy(a))
+    if arr.ndim < 2:
+        return int(not np.all(arr == 0))
+    if arr.ndim > 2:
+        # Stacked input: one rank per matrix, like numpy.linalg.matrix_rank.
+        batch = arr.shape[:-2]
+        tols = None if tol is None else np.broadcast_to(np.asarray(tol), batch)
+        out = np.empty(batch, dtype=np.intp)
+        for idx in np.ndindex(*batch):
+            out[idx] = matrix_rank(arr[idx], None if tols is None else tols[idx])
+        return out
+    s = np.asarray(svdvals(arr))
+    if s.size == 0:
+        return 0
+    if tol is None:
+        tol = s[0] * max(arr.shape) * np.finfo(s.dtype).eps
+    return int(np.count_nonzero(s > tol))
+
+
+def pinv(a, rcond=None, *, threads=None, workspace=None, dtype=None):
+    """Moore-Penrose pseudo-inverse from Jabr's SVD (NumPy's default ``rcond=1e-15``)."""
+    if rcond is None:
+        rcond = 1e-15
+    if np.any(np.isnan(np.asarray(rcond, dtype=float))):
+        raise ValueError("pinv: rcond is NaN")
+    stack = _as_stack(a)
+    if stack is not None:
+        a = stack
+        batch = a.shape[:-2]
+        rc = np.broadcast_to(np.asarray(rcond), batch)
+        it = iter(np.ndindex(*batch))
+
+        def one(m):
+            # The empty-batch probe gets no index; any rcond gives its shape.
+            idx = next(it, None)
+            r = 1e-15 if idx is None else rc[idx]
+            return pinv(m, r, threads=threads, workspace=workspace, dtype=dtype)
+
+        return _stacked(one, a)
+    F = SVDFactor(a, full=False, threads=threads, workspace=workspace, dtype=dtype)
+    s = np.asarray(F._S)
+    cutoff = rcond * (s[0] if s.size else 0)
+    inv_s = np.where(s > cutoff, 1 / np.where(s > cutoff, s, 1), 0).astype(s.dtype)
+    Vs = np.conjugate(F._Vt).T * inv_s[np.newaxis, :].astype(F.dtype)
+    return matmul(Vs, np.conjugate(F._U).T)
 
 
 def lq(a, *, threads=None, workspace=None, dtype=None):

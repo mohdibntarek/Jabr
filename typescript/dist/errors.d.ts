@@ -19,6 +19,9 @@ export declare class SingularError extends LinAlgError {
 }
 export declare class PosDefError extends LinAlgError {
 }
+/** An eigenvalue or SVD iteration did not converge. */
+export declare class ConvergenceError extends LinAlgError {
+}
 export declare function statusName(code: number): string;
 export declare function errorFromStatus(code: number, what: string, info?: number): JabrError;
 export declare function checkStatus(code: number, what: string, info?: number): void;

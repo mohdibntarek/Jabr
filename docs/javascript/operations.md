@@ -66,7 +66,8 @@ The same loaded `Jabr` instance exposes two API styles over the same kernels:
 
 `jabr.LinearAlgebra` is a namespace object exposing the Julia `LinearAlgebra`-style functions
 (`mul`, `mulInto`, `ldiv`, `rdiv`, `dot`, `norm`, `inv`, `det`, `tr`,
-`cholesky`, `lu`, `qr`, `lq`, `ldlt`, `factorize`, `BLAS`, ...). Matrix
+`cholesky`, `lu`, `qr`, `lq`, `ldlt`, `eigen`, `eigvals`, `svd`, `svdvals`,
+`factorize`, `BLAS`, ...). Matrix
 methods such as `A.mul(B)`, `A.matmul(B)`, `A.T` and `A.tolist()` are bound
 to the instance that created the matrix.
 

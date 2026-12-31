@@ -41,5 +41,9 @@ class PosDefError(LinAlgError):
     """A non-positive pivot was encountered during Cholesky factorization."""
 
 
+class ConvergenceError(LinAlgError):
+    """An eigenvalue or SVD iteration did not converge."""
+
+
 class ClosedWorkspaceError(InvalidArgument):
     """The workspace has already been closed."""

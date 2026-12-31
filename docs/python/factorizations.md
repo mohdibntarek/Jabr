@@ -1,4 +1,4 @@
-# Dense factorizations
+# Dense factorizations and eigen/SVD
 
 Factor objects mirror the Zig/Julia API while exposing row-major NumPy arrays
 and 0-based permutations/pivots. Each constructor validates its input, copies
@@ -29,6 +29,8 @@ print(F.reconstruct())      # L @ L.H
 | `QRFactor(a, pivot=False, full=False)` | `A[:, p] = Q @ R` | optional Buser–Golub column pivoting |
 | `LQFactor(a)` | `A = L @ Q` | computed from the QR of `A.H` |
 | `TriangularFactor(view)` | `A = view` | returned by `factorize` for triangular/packed-triangular views |
+| `EigenFactor(a, uplo="U", hermitian=None, vectors=True)` | `A @ V = V @ diag(w)` | Hermitian solver (real ascending `w`, orthonormal `V`) for `Symmetric`/`Hermitian`/packed views or `hermitian=True`; general solver (complex eigenpairs) otherwise |
+| `SVDFactor(a, full=False, vectors=True)` | `A = U @ diag(S) @ Vt` | thin factors by default, square orthogonal/unitary factors with `full=True`; `S` descending |
 
 All factor constructors accept dense arrays, `Symmetric`/`Hermitian` views
 (Cholesky/LDLT read only the stored triangle) and packed symmetric/Hermitian
@@ -48,6 +50,8 @@ returned, `.issuccess()` is false and `.info` reports the pivot.
 | `LUFactor` | `.L`, `.U`, `.factors`, `.p`/`.perm` (0-based), `.ipiv`/`.piv` (0-based row swaps), `.info` |
 | `QRFactor` | `.Q`, `.R`, `.factors`, `.tau`, `.p`/`.perm` (0-based column permutation), `.pivoted`, `.full`, `.info` |
 | `LQFactor` | `.L`, `.Q`, `.factors`, `.qr`, `.info` |
+| `EigenFactor` | `.values`, `.vectors` (columns), `.hermitian`, `.info`; unpacks as `w, V = F` |
+| `SVDFactor` | `.U`, `.S`, `.Vt`, `.V` (`Vt.H`), `.full`, `.info`; unpacks as `U, S, Vt = F` |
 
 Common methods:
 
@@ -63,7 +67,8 @@ Common methods:
   rows for QR (the solution is written to the leading `n` rows) and `n` rows
   for LQ (the right-hand side occupies the leading `m` rows).
 - `F.reconstruct()` — materialize the original matrix (unpermuting pivoted
-  factors), row-major.
+  factors), row-major. `EigenFactor` and `SVDFactor` need their vectors
+  (`vectors=True`, the default).
 - `F.det()` — determinant for square factors; rectangular LU/QR/LQ factors
   raise `DimensionMismatch`.
 - `F.issuccess()` — whether `info == 0`.
@@ -90,6 +95,10 @@ complex symmetric input with `hermitian=False`).
 | `jabr.solve(a, b, assume_a=None, trans="N", ...)`, `jabr.inv(a)`, `jabr.det(a)`, `jabr.slogdet(a)` | NumPy-style derived operations (LU by default; `assume_a="pos"`/`"spd"` uses Cholesky, `"sym"`/`"her"` uses LDLT; structured triangular views use TRSM). |
 | `jabr.logabsdet(a)` | Julia-order `(logabs, sign)` (reverse of `slogdet`). |
 | `jabr.logdet(a)` | Log-determinant (raises `ValueError` for negative real determinants). |
+| `jabr.eig(a)` / `jabr.eigvals(a)` | General eigenpairs `(w, v)` / eigenvalues, complex also for real input (like `numpy.linalg.eig` in NumPy >= 2.6). Stacked `(..., M, M)` input is decomposed per matrix (also for `eigh`, `svd`, `cond`, `pinv`). |
+| `jabr.eigh(a, UPLO="L")` / `jabr.eigvalsh(a, UPLO="L")` | Symmetric/Hermitian eigenpairs / eigenvalues from the `UPLO` triangle (a `jabr.Symmetric`/`Hermitian` view uses its own triangle instead): real ascending `w`, orthonormal `v`. |
+| `jabr.svd(a, full_matrices=True, compute_uv=True)` / `jabr.svdvals(a)` | `(U, S, Vh)` like `numpy.linalg.svd` (thin with `full_matrices=False`), or the descending singular values. |
+| `jabr.cond(a, p=None)`, `jabr.matrix_rank(a, tol=None)`, `jabr.pinv(a, rcond=None)` | Condition number, numerical rank and pseudo-inverse from Jabr's SVD (NumPy's default tolerances). |
 
 ```python
 import numpy as np
@@ -110,6 +119,36 @@ b = np.array([1.0, 2.0])
 x = F.solve(b)                           # least-squares solution
 assert x.shape == (3,)
 ```
+
+## Eigenvalues and singular values
+
+```python
+import numpy as np
+import jabr
+
+S = np.array([[2.0, 1.0], [1.0, 2.0]])
+w, V = jabr.eigh(S)                      # real ascending: [1.0, 3.0]
+assert np.allclose(S @ V, V * w)
+
+A = np.array([[0.0, -1.0], [1.0, 0.0]])
+w, V = jabr.eig(A)                       # complex: ±1j
+assert np.allclose(A @ V, V * w)
+
+B = np.array([[3.0, 0.0], [4.0, 5.0], [0.0, 0.0]])
+U, s, Vh = jabr.svd(B, full_matrices=False)
+assert np.allclose((U * s) @ Vh, B)
+
+F = jabr.LinearAlgebra.eigen(jabr.Symmetric(S))   # EigenFactor (Hermitian solver)
+assert F.hermitian and np.allclose(F.reconstruct(), S)
+```
+
+The Hermitian solver uses Householder tridiagonalization and a
+divide-and-conquer tridiagonal eigensolver; the general solver uses a
+Hessenberg reduction and shifted QR iterations; the SVD uses Householder
+bidiagonalization. An iteration that does not converge raises
+`jabr.ConvergenceError` (a `jabr.LinAlgError`). NumPy has no complex
+`float16`, so general (non-symmetric) eigen of a `float16` matrix raises
+`TypeError`; symmetric eigen and SVD support `float16`.
 
 Dense factorization inputs accept the same array-like objects as the rest of
 the package (NumPy arrays, Fortran/strided views, PyTorch CPU tensors, SciPy

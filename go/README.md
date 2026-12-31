@@ -3,14 +3,16 @@
 Bindings to **Jabr**, the self-contained Zig matrix algebra library (`libjabr`).
 The package provides generic row- or column-major matrices and workspaces for
 `float32`, `float64`, `complex64` and `complex128`, BLAS levels 1–3, dense
-Cholesky/LDLT/LU/QR/LQ factorizations, and two complementary APIs over the same
-kernels:
+Cholesky/LDLT/LU/QR/LQ factorizations, eigen and singular value
+decompositions, and two complementary APIs over the same kernels:
 
 - **Julia `LinearAlgebra`-style API:** `Workspace[T]` methods and factor objects
-  (`Cholesky`, `LDLT`, `LU`, `QR`, `LQ`, `Mul`, `Solve`, `Inv`, `Det`, ...).
+  (`Cholesky`, `LDLT`, `LU`, `QR`, `LQ`, `EigenSym`, `Eigen`, `SVD`, `Mul`,
+  `Solve`, `Inv`, `Det`, ...).
 - **NumPy-style API:** package-level free functions (`MatMul`, `Dot`, `Vdot`,
   `Outer`, `Norm`, `Solve`, `Inv`, `Det`, `SlogDet`, `Cholesky`, `QR`, `LU`,
-  `LQ`, `LDLT`, `SolveTriangular`, ...).
+  `LQ`, `LDLT`, `Eig`, `Eigh`, `SVD`, `SVDVals`, `Cond`, `MatrixRank`, `Pinv`,
+  `SolveTriangular`, ...).
 
 ## Install
 

@@ -26,6 +26,12 @@ public final class Usage {
             Matrix[] qr = NumPy.qr(a.transpose());
             System.out.println("QR shapes: Q=" + qr[0].rows() + "x" + qr[0].cols()
                     + ", R=" + qr[1].rows() + "x" + qr[1].cols());
+
+            var eig = ws.eigenSym(spd); // real ascending eigenvalues
+            System.out.println("eigenvalues = " + Arrays.toString(eig.values()));
+            var svd = ws.svd(a); // thin: U 2x2, S length 2, Vt 2x3
+            System.out.println("singular values = " + Arrays.toString(svd.S())
+                    + ", rank = " + NumPy.matrixRank(a));
             System.out.println("f64 available: " + Jabr.hasType("f64"));
         }
     }

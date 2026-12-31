@@ -2,7 +2,8 @@
 
 The Go wrapper exposes dense Cholesky, LDLT (Bunch–Kaufman pivoted or
 unpivoted), LU (partial pivoting), QR (optional column pivoting) and LQ
-factorizations. Constructors and factor methods follow the Julia
+factorizations, plus symmetric/Hermitian and general eigendecompositions and
+the singular value decomposition. Constructors and factor methods follow the Julia
 Julia `LinearAlgebra` model: factorization objects own or copy their factor data,
 expose accessors, and provide allocating solves, reconstruction and
 determinants. All returned factor matrices are row-major copies unless noted.
@@ -16,6 +17,9 @@ determinants. All returned factor matrices are row-major copies unless noted.
 | `ws.LU(A)` / `LUWith(A, opts)` | `LUFactor[T]`: `P*L*U = A` or `A[p, :] = L*U` | `LUOptions{NoCheck, Threads}`: checked, 1 thread. |
 | `ws.QR(A)` / `QRWith(A, opts)` | `QRFactor[T]`: `A = Q*R` or `A[:, p] = Q*R` | `QROptions{Pivot, Threads}`: unpivoted, 1 thread. |
 | `ws.LQ(A)` / `LQWith(A, opts)` | `LQFactor[T]`: `A = L*Q` | `LQOptions{Threads}`: 1 thread. |
+| `ws.EigenSym(A)` / `EigenSymWith(A, opts)` | `SymEigenFactor[T]`: `A = V*diag(w)*V^H` | `EigenOptions{Lower, Threads}`: upper triangle, 1 thread. |
+| `ws.Eigen(A)` / `EigenWith(A, threads)` | `EigenFactor` (complex128): `A = V*diag(w)*inv(V)` | 1 thread. |
+| `ws.SVD(A)` / `SVDWith(A, opts)` | `SVDFactor[T]`: `A = U*diag(S)*Vt` | `SVDOptions{Full, Threads}`: thin, 1 thread. |
 
 `NoCheck: true` returns the partial factor with `Success() == false` and the
 1-based failing pivot in `Info()` instead of returning an error. With the
@@ -58,6 +62,9 @@ fmt.Println("L[0,0]:", F.L().At(0, 0))
 | `LUFactor[T]` | `Success`, `Info`, `Shape`, `Solve`, `SolveVec`, `Reconstruct`, `Det` | `Factors()`, `L()`, `U()`, `P()` (0-based row permutation), `IPiv()` (0-based row swaps). |
 | `QRFactor[T]` | `Success`, `Info`, `Shape`, `Solve`, `SolveVec`, `Reconstruct`, `Det` | `Factors()`, `Q()`, `QFull()`, `R()`, `Tau()`, `P()` (0-based column permutation), `Pivoted() bool`. |
 | `LQFactor[T]` | `Success`, `Info`, `Shape`, `Solve`, `SolveVec`, `Reconstruct`, `Det` | `Factors()`, `L()`, `Q()`, `QR() *QRFactor[T]`. |
+| `SymEigenFactor[T]` | `Reconstruct` | `Values() []float64` (ascending), `Vectors() *Matrix[T]`, `Hermitian()` (`true`). |
+| `EigenFactor` | `Reconstruct` (`*Matrix[complex128]`) | `Values() []complex128`, `Vectors() *Matrix[complex128]`, `Hermitian()` (`false`). |
+| `SVDFactor[T]` | `Reconstruct` | `U()`, `S() []float64` (descending), `Vt()`, `V()`, `Full()`. |
 
 - `Shape()` returns `(n, n)` for Cholesky and LDLT, `(m, n)` for LU, QR and
   LQ.
@@ -129,6 +136,39 @@ if err != nil {
 fmt.Println(det) // 56
 ```
 
+## Eigen and singular value decompositions
+
+Real-valued spectral results use `float64` and complex ones use `complex128`
+for every `T`. Single-precision results are widened, which is lossless; this
+matches `Nrm2` and the other real-valued reductions. Each `EigenFactor`
+eigenvector column has unit 2-norm, and the conjugate pairs of a real input
+are adjacent with the positive imaginary part first. `EigenFactor.Reconstruct`
+solves with a `complex128` workspace, so libjabr must include `c64`. With
+`k = min(m, n)`, the thin SVD has `U` of size `m × k` and `Vt` of size
+`k × n`; `SVDOptions{Full: true}` makes them `m × m` and `n × n`.
+
+The values-only `ws.EigvalsSym(A, opts)`, `ws.Eigvals(A)` and `ws.SVDVals(A)`
+skip the vectors. Non-square eigen input returns `StatusDimensionMismatch`,
+and an iteration that fails to converge returns `StatusNoConvergence`
+(`jabr.IsNoConvergence(err)`).
+
+```go
+S, _ := jabr.NewMatrixFromSlice([]float64{2, 1, 0, 1, 3, 1, 0, 1, 4}, 3, 3)
+eig, err := ws.EigenSym(S)
+if err != nil {
+    panic(err)
+}
+fmt.Println(eig.Values(), eig.Vectors().At(0, 0))
+
+rot, _ := jabr.NewMatrixFromSlice([]float64{0, -1, 1, 0}, 2, 2)
+gen, _ := ws.Eigen(rot)
+fmt.Println(gen.Values()) // [(0+1i) (0-1i)]
+
+A, _ := jabr.NewMatrixFromSlice([]float64{3, 2, 2, 2, 3, -2}, 2, 3)
+svd, _ := ws.SVD(A)
+fmt.Println(svd.S()) // [5 3]
+```
+
 ## Partial factors and errors
 
 ```go
@@ -156,6 +196,9 @@ status table.
 | Symmetric indefinite system | `LDLT` (Bunch–Kaufman) or `LDLTWith(..., LDLTOptions{Unpivoted: true})` without pivoting. |
 | Tall/square least-squares or orthogonal factor | `QR` (optionally `Pivot: true`). |
 | Wide/square minimum-norm system | `LQ`. |
+| Eigenvalues of a symmetric/Hermitian matrix | `EigenSym` (real, ascending). |
+| Eigenvalues of a general square matrix | `Eigen` (complex). |
+| Singular values, rank, pseudo-inverse or condition number | `SVD`/`SVDVals`, or `jabr.MatrixRank`/`Pinv`/`Cond`. |
 
 For the array-returning counterparts that build a temporary default workspace
 and return `(Q, R)`, `(P, L, U)`, etc., see the

@@ -26,6 +26,8 @@ assert np.allclose(A * x, b)   # Matrix `*` is matrix multiplication
 | `A'`, `transpose(A)`, `adjoint(A)` | `A.H`, `A.T`, `LA.transpose(A)`, `LA.adjoint(A)`. |
 | `cholesky(A)` | `LA.cholesky(A)` -> `CholeskyFactor` (top-level `jabr.cholesky` returns an array). |
 | `lu(A)`, `qr(A)`, `lq(A)` | `LA.lu(A)`, `LA.qr(A)`, `LA.lq(A)` -> factor objects. |
+| `eigen(A)`, `eigvals(A)` | `LA.eigen(A)` -> `EigenFactor`, `LA.eigvals(A)`; `Symmetric`/`Hermitian` (or packed) views or `hermitian=True` use the Hermitian solver, other matrices the general one. |
+| `svd(A)`, `svdvals(A)` | `LA.svd(A)` -> thin `SVDFactor` (`full=True` for square factors), `LA.svdvals(A)`. |
 | `ldlt(A)`, `bunchkaufman(A)` | `LA.ldlt(A)`, `LA.bunchkaufman(A)` -> `LDLTFactor`. |
 | `factorize(A)` | `LA.factorize(A)` -> `CholeskyFactor`, `LDLTFactor`, `LUFactor` or `TriangularFactor`. |
 | `mul!(C, A, B, α, β)` | `jabr.mul(C, A, B, alpha=α, beta=β)` (Python identifiers cannot use `!`). |
@@ -47,8 +49,9 @@ writes into a separate output array without mutating the right-hand side when
 
 Only kernels implemented in Jabr's Zig library are exposed: dense BLAS levels
 1–3, structured/band/packed operations, Cholesky, LDLᵀ/Bunch–Kaufman, LU, QR,
-LQ and their solves. Algorithms such as SVD, eigen, Schur, `pinv`/`rank` are
-not part of Jabr and are not faked by the Python layer.
+LQ and their solves, and symmetric/Hermitian and general eigendecompositions
+and SVDs. Schur and generalized eigenproblems are not part of Jabr and are not
+faked by the Python layer.
 
 ## Structured views and packed storage
 

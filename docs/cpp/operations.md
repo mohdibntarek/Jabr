@@ -147,8 +147,8 @@ Symmetric, Hermitian and triangular dense operations are available through the
 
 Kernel and factor failures throw `jabr::Error`, derived from
 `std::runtime_error`. It exposes `op()`, `status()`, `info()` (the 1-based
-failing pivot where applicable), `is_singular()` and
-`is_not_positive_definite()`.
+failing pivot where applicable), `is_singular()`,
+`is_not_positive_definite()` and `is_no_convergence()`.
 
 | Status | Meaning |
 |---|---|
@@ -159,6 +159,7 @@ failing pivot where applicable), `is_singular()` and
 | `Status::InvalidArgument` | Invalid option, unknown or uncompiled type, unsupported operation. |
 | `Status::Singular` | Zero pivot during a checked factorization or solve. |
 | `Status::NotPositiveDefinite` | Non-positive Cholesky pivot during a checked factorization. |
+| `Status::NoConvergence` | An eigenvalue or SVD iteration did not converge. |
 
 Some local shape checks in constructors and operators throw
 `std::invalid_argument` before calling libjabr (for example ragged initializer

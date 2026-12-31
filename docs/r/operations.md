@@ -20,7 +20,7 @@ namespace in [NumPy-style API](numpy.md).
 | `jabr_det(A, check = TRUE, threads = NULL, workspace = NULL)` | Determinant of a square matrix or factor. |
 | `jabr_logabsdet(A, check = TRUE, threads = NULL, workspace = NULL)` | `list(logabsdet, sign)` for a square matrix or factor. |
 | `jabr_logdet(A, check = TRUE, threads = NULL, workspace = NULL)` | Real log-determinant; errors when the sign is negative/complex (use `jabr_logabsdet`). |
-| `jabr_norm(x, type = NULL, ord = NULL, axis = NULL, keepdims = FALSE)` | Frobenius/2-norm (`"F"`), one-norm (`"O"`), infinity-norm (`"I"`), max (`"M"`), or NumPy-style `ord`/`axis`/`keepdims`; spectral `"2"` needs an SVD and is not implemented. |
+| `jabr_norm(x, type = NULL, ord = NULL, axis = NULL, keepdims = FALSE)` | Frobenius (`"F"`), one-norm (`"O"`), infinity-norm (`"I"`), max (`"M"`), spectral (`"2"`, the largest singular value), or NumPy-style `ord`/`axis`/`keepdims`. |
 | `jabr_outer(a, b)` | Outer product via Zig GER. |
 | `jabr_dot(x, y)`, `jabr_dotc(x, y)` | Unconjugated and conjugated inner products (`jabr_vdot` aliases `jabr_dotc`). |
 | `jabr_trsm(A, X, ...)`, `jabr_trmm(A, X, ...)` | Triangular solve/product via BLAS TRSM/TRMM. |
@@ -62,7 +62,7 @@ creates an explicit workspace for concurrent or configured use.
 count (default 1), and `jabr_workspace_max_threads(ws)` reports a workspace's
 limit.
 
-`jabr_version()` returns the C ABI version (3), `jabr_has_type(tag)` tests a
+`jabr_version()` returns the C ABI version (4), `jabr_has_type(tag)` tests a
 scalar type tag such as `"f64"` or `"c64"`, and `jabr_available_types()` lists
 the compiled tags. The R package always links the `f64` and `c64` entry
 points; extra types can be compiled with `JABR_R_TYPES` (or `JABR_TYPES`).

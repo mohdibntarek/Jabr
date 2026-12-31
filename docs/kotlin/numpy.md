@@ -28,14 +28,22 @@ val a = NumPy.array(arrayOf(
 ## Linear algebra
 
 `NumPy.solve`, `inv`, `det`, `slogdet`, `cholesky`, `qr`, `qrPivoted`, `lu`,
-`lq`, `ldlt` and `solveTriangular` mirror the NumPy names and return Java
-arrays/matrices:
+`lq`, `ldlt`, `eig`, `eigvals`, `eigh`, `eigvalsh`, `svd`, `svdvals`, `cond`,
+`matrixRank`, `pinv` and `solveTriangular` mirror the NumPy names and return
+Java arrays, matrices or factor objects:
 
 - `NumPy.qr(a)` returns `Array<Matrix>` `[Q, R]`.
 - `NumPy.qrPivoted(a)` returns `[Q, R]`; `NumPy.qrPivotedPermutation(a)`
   returns the 0-based permutation as an `IntArray`.
 - `NumPy.lu(a)` returns `[P, L, U]`.
 - `NumPy.slogdet(a)` returns `doubleArrayOf(sign, logabsdet)`.
+- `NumPy.eig(a)` returns an `EigenFactor` whose complex values and vectors
+  are split into real and imaginary parts (`valuesRe()`, `valuesIm()`,
+  `vectorsRe()`, `vectorsIm()`). `NumPy.eigvals(a)` returns `[re, im]`.
+- `NumPy.eigh(a)` returns a `SymEigenFactor` read from the lower triangle,
+  and `NumPy.eigvalsh(a)` returns the ascending eigenvalues.
+- `NumPy.svd(a)` returns a full `SVDFactor` (`NumPy.svd(a, false)` is thin),
+  and `NumPy.svdvals(a)` returns the descending singular values.
 
 ```kotlin
 val spd = NumPy.array(arrayOf(
@@ -49,6 +57,8 @@ val factors = NumPy.cholesky(spd)
 println("L=${factors}")
 val (sign, logabs) = NumPy.slogdet(spd).let { it[0] to it[1] }
 println("slogdet=$sign $logabs")
+val w = NumPy.eigvalsh(spd)
+println("eigvalsh=${w.contentToString()} cond=${NumPy.cond(spd)} rank=${NumPy.matrixRank(spd)}")
 ```
 
 ## Library information
