@@ -2849,11 +2849,11 @@ function _f_qr_pivoted_blocked!(
     nbmax = min(
         n,
         if T === Float64
-            32
+            16
         elseif T === Float32
-            32
+            16
         else
-            32
+            16
         end,
     )
     nbmax = max(nbmax, 1)
@@ -2861,7 +2861,7 @@ function _f_qr_pivoted_blocked!(
     fbase = pointer(Fmat)
     ldF = Fmat isa AbstractLayoutMatrix ? Fmat.ld : stride(Fmat, 2)
     norms = Vector{R}(undef, n)
-    orig = Vector{R}(undef, n)
+    orig2 = Vector{R}(undef, n)
     lost_link = zeros(Int, n)
     auxv = Vector{T}(undef, nbmax)
     rowvals = Vector{T}(undef, nbmax + 1)
@@ -2870,10 +2870,10 @@ function _f_qr_pivoted_blocked!(
     @inbounds for c in 1:n
         v = _f_col_norm(T, base, ld, 1, m, c)
         norms[c] = v
-        orig[c] = v
+        orig2[c] = v * v
         perm[c] = c
     end
-    GC.@preserve F Fmat norms orig lost_link auxv rowvals rowacc begin
+    GC.@preserve F Fmat norms orig2 lost_link auxv rowvals rowacc begin
         offset = 0
         while offset < kdim
             N = n - offset
@@ -2900,7 +2900,7 @@ function _f_qr_pivoted_blocked!(
                     c2 = offset + best + 1
                     perm[c1], perm[c2] = perm[c2], perm[c1]
                     norms[c1], norms[c2] = norms[c2], norms[c1]
-                    orig[c1], orig[c2] = orig[c2], orig[c1]
+                    orig2[c1], orig2[c2] = orig2[c2], orig2[c1]
                     for jj in 0:(k - 1)
                         pa = _fpadd(fbase, jj * ldF)
                         v1 = _fg(pa, best)
@@ -3061,8 +3061,7 @@ function _f_qr_pivoted_blocked!(
                             vn1 = norms[ci]
                             r = abs(acc) / vn1
                             temp = max(zero(R), (one(R) + r) * (one(R) - r))
-                            q = vn1 / orig[ci]
-                            if temp * (q * q) <= tol
+                            if temp * (vn1 * vn1) <= tol * orig2[ci]
                                 lost_link[ci] = lost_head
                                 lost_head = ci
                             else
@@ -3087,7 +3086,7 @@ function _f_qr_pivoted_blocked!(
                 lost_head = lost_link[ci]
                 v = _f_col_norm(T, base, ld, kend + 1, m - kend, ci)
                 norms[ci] = v
-                orig[ci] = v
+                orig2[ci] = v * v
             end
             offset = kend
             kb == 0 && break

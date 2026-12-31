@@ -1566,12 +1566,12 @@ fn qrPivotedFast(
     const allocator = ws.allocator;
     const norms = try allocator.alloc(R, n);
     defer allocator.free(norms);
-    const orig = try allocator.alloc(R, n);
-    defer allocator.free(orig);
+    const orig2 = try allocator.alloc(R, n);
+    defer allocator.free(orig2);
     const lost_link = try allocator.alloc(usize, n);
     defer allocator.free(lost_link);
     @memset(lost_link, std.math.maxInt(usize));
-    const nbmax: usize = @min(n, 32);
+    const nbmax: usize = @min(n, 16);
     const auxv = try allocator.alloc(T, nbmax);
     defer allocator.free(auxv);
     const Fbuf = try allocator.alloc(T, n * nbmax);
@@ -1589,7 +1589,7 @@ fn qrPivotedFast(
     while (ii < n) : (ii += 1) {
         const v = factColNorm(T, base, ld, 0, m, ii);
         norms[ii] = v;
-        orig[ii] = v;
+        orig2[ii] = Rops.mul(v, v);
     }
 
     const NONE = std.math.maxInt(usize);
@@ -1624,9 +1624,9 @@ fn qrPivotedFast(
                 const tn = norms[offset + k];
                 norms[offset + k] = norms[offset + best];
                 norms[offset + best] = tn;
-                const to = orig[offset + k];
-                orig[offset + k] = orig[offset + best];
-                orig[offset + best] = to;
+                const to2 = orig2[offset + k];
+                orig2[offset + k] = orig2[offset + best];
+                orig2[offset + best] = to2;
                 var jj: usize = 0;
                 while (jj < k) : (jj += 1) {
                     const ia = best + jj * ldF;
@@ -1759,9 +1759,8 @@ fn qrPivotedFast(
                         const r = Rops.div(ops.absVal(acc), vn1);
                         var temp = Rops.mul(Rops.add(Rops.one(), r), Rops.sub(Rops.one(), r));
                         if (Rops.leReal(temp, Rops.zero())) temp = Rops.zero();
-                        const q = Rops.div(vn1, orig[cg]);
-                        const temp2 = Rops.mul(temp, Rops.mul(q, q));
-                        if (Rops.leReal(temp2, tol)) {
+                        const temp2 = Rops.mul(temp, Rops.mul(vn1, vn1));
+                        if (Rops.leReal(temp2, Rops.mul(tol, orig2[cg]))) {
                             lost_link[cg] = lost_head;
                             lost_head = cg;
                         } else {
@@ -1787,7 +1786,7 @@ fn qrPivotedFast(
             lost_head = lost_link[ci];
             const v = factColNorm(T, base, ld, kend, m - kend, ci);
             norms[ci] = v;
-            orig[ci] = v;
+            orig2[ci] = Rops.mul(v, v);
         }
         offset = kend;
         if (kb == 0) break;
