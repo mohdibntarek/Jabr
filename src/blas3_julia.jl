@@ -110,8 +110,7 @@ end
 # Host-independent upper bounds of `_bpnr`/`_upd_nr` for workspace sizing: a
 # Workspace may be built before `__init__` detects AVX-512 (e.g. at
 # precompile time), so its buffers must fit the widest panels on any host.
-@inline _bpnr_max(::Type{Float64}) = 24
-@inline _bpnr_max(::Type{Float32}) = 48
+@inline _bpnr_max(::Type{T}) where {T<:Union{Float64,Float32}} = T === Float64 ? 24 : 48
 @inline _upd_nr_max(::Type{T}) where {T<:Union{Float64,Float32}} = _bpnr_max(T)
 @inline _upd_nr_max(::Type{T}) where {T} = _nr(T)
 
