@@ -45,6 +45,27 @@ Reference:
 [Benchmarking](docs/benchmarking.md) ·
 [Project notes](docs/index.md#project-notes)
 
+## Repository structure
+
+```text
+Project.toml, src/, test/, ext/   Julia package
+native/                           Zig library, C ABI, header and build.zig
+pyproject.toml, setup.py, python/ Python package and build hook
+package.json, typescript/         TypeScript/JavaScript package and jabr.wasm
+r/                                R source package
+go/, rust/, cpp/                  Go, Rust and header-only C++ wrappers
+csharp/, fsharp/                  .NET and F# projects
+java/                             Java/Kotlin JVM wrapper (Maven)
+swift/                            SwiftPM package
+fortran/, mojo/                   Fortran CMake package and Mojo bindings
+docs/, scripts/, examples/        Markdown sources, docs tooling and examples
+benchmark/                        Benchmark harnesses, comparison runs and results
+```
+
+The root layout keeps the Julia, Python and npm entry points in place while
+each other language owns its package directory. See
+[Repository architecture](docs/architecture.md) for the full module map.
+
 ## Performance
 
 <a href="https://mohdibntarek.github.io/Jabr/julia/benchmarking.html#summary">
