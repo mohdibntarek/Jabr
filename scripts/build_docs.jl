@@ -872,18 +872,20 @@ a:hover { text-decoration-color:var(--accent); }
   background:radial-gradient(ellipse 42% 75% at 50% 45%, var(--mast) 35%, transparent 100%); }
 /* A centred title block: wordmark, description (ending in the GitHub link)
    and the language row. */
-.mast-inner { position:relative; z-index:1; max-width:77.5rem; margin:0 auto; padding:1.4rem 2rem 0;
+.mast-inner { position:relative; z-index:1; max-width:77.5rem; margin:0 auto; padding:1.4rem 2rem 1.25rem;
   display:flex; flex-direction:column; align-items:center; }
 .wordmark { display:flex; align-items:baseline; gap:.7rem; color:var(--mast-ink); text-decoration:none; }
 .wordmark .glyph { font:600 1.9rem/1 var(--serif); color:var(--rain, var(--accent)); }
 .wordmark .name { font:600 1.6rem/1 var(--serif); letter-spacing:.01em; }
-.lede { max-width:45rem; text-align:center; text-wrap:balance; margin:.9rem 0 1.4rem; font:1.08rem/1.6 var(--serif); color:var(--mast-ink); opacity:.88; }
-.lang-float { position:fixed; top:12rem; right:max(1rem, env(safe-area-inset-right));
-  z-index:70; display:flex; align-items:center; gap:.55rem;
-  max-width:calc(100vw - 2rem); }
-.lang-float.is-stuck .lang-label { display:none; }
-.lang-label { white-space:nowrap; font-size:.72rem; font-weight:600; letter-spacing:.14em;
+.lede { max-width:45rem; text-align:center; text-wrap:balance; margin:.9rem 0 1.1rem; font:1.08rem/1.6 var(--serif); color:var(--mast-ink); opacity:.88; }
+.lang-row { position:relative; display:flex; align-items:center; justify-content:center;
+  min-height:1.7rem; margin-top:.15rem; }
+.lang-label { position:absolute; right:calc(100% + .55rem); top:50%; transform:translateY(-50%);
+  white-space:nowrap; font-size:.72rem; font-weight:600; letter-spacing:.14em;
   text-transform:uppercase; color:var(--mast-dim); }
+.lang-row.is-stuck .lang-label { display:none; }
+.lang-row.is-stuck .lang-select { position:fixed; top:max(1rem, env(safe-area-inset-top));
+  left:50%; transform:translateX(-50%); z-index:70; }
 .repo { color:var(--mast-ink); white-space:nowrap; font-weight:600;
   text-decoration-color:color-mix(in srgb, var(--mast-ink) 45%, transparent); }
 .repo:hover { color:#fff; text-decoration-color:#fff; }
@@ -913,8 +915,8 @@ a:hover { text-decoration-color:var(--accent); }
   border-right:.28rem solid transparent; border-top:.38rem solid var(--mast-dim);
   transition:transform .16s ease; margin:0 .32rem 0 .05rem; }
 .lang-select[open] .lang-chevron { transform:rotate(180deg); }
-.lang-menu { position:absolute; z-index:60; top:calc(100% + .45rem); right:0;
-  width:max-content; max-width:calc(100vw - 2rem);
+.lang-menu { position:absolute; z-index:60; top:calc(100% + .45rem); left:50%;
+  transform:translateX(-50%); width:max-content; max-width:calc(100vw - 2rem);
   max-height:min(65vh, 26rem); overflow:auto; margin:0; padding:.4rem; list-style:none;
   display:grid; grid-template-columns:repeat(2, minmax(8.5rem, 1fr)); gap:.25rem .3rem;
   background:#181a1f; border:1px solid var(--rule); border-radius:.7rem;
@@ -1055,8 +1057,8 @@ hr { border:0; border-top:1px solid var(--rule); margin:2.5rem 0; }
     border-radius:.5rem; background:var(--paper); box-shadow:0 .75rem 2rem rgba(0,0,0,.45); }
   .rail h2 { display:none; }
   .lede { font-size:.95rem; }
-  .lang-float { gap:.45rem; }
-  .lang-label { font-size:.64rem; letter-spacing:.1em; }
+  .lang-row { flex-direction:column; gap:.35rem; }
+  .lang-label { position:static; transform:none; font-size:.64rem; letter-spacing:.1em; }
   .lang-menu { grid-template-columns:1fr; }
   .mast-inner, .page, .foot { padding-left:1.1rem; padding-right:1.1rem; }
   h1 { font-size:2rem; }
@@ -1311,8 +1313,10 @@ function render_mast(page)
 <header class="mast"><canvas class="mast-bg" aria-hidden="true"></canvas><div class="mast-inner">
 <a class="wordmark" href="$(rel_href(page.slug, overview_slug(page.lang)))"><span class="glyph">جبر</span><span class="name">Jabr</span></a>
 <p class="lede">$(LEDE) <a class="repo" href="$(SOURCE_URL)">$(GITHUB_ICON)Source on GitHub</a></p>
+<div class="lang-row"><span class="lang-label">Choose your language</span>
+$(render_language_selector(page))
 </div>
-</header>"""
+</div></header>"""
 end
 
 # The page's h2 headings, nested under the current chapter in the rail.
@@ -1533,21 +1537,16 @@ const BENCH_SUMMARY = joinpath(ROOT, "benchmark", "compare", "results", "summary
 const LANG_JS = raw"""<script>
 (function() {
   const select = document.querySelector(".lang-select");
-  const holder = document.querySelector(".lang-float");
+  const holder = document.querySelector(".lang-row");
   if (!select) return;
   if (holder) {
-    const kicker = document.querySelector(".kicker");
     let anchorTop = 0;
     const measure = () => {
-      if (!kicker) return;
-      const r = kicker.getBoundingClientRect();
-      anchorTop = r.top + window.scrollY + (r.height - holder.offsetHeight) / 2;
+      anchorTop = holder.getBoundingClientRect().top + window.scrollY;
     };
     const update = () => {
       if (!anchorTop) measure();
-      const y = anchorTop - window.scrollY;
-      holder.classList.toggle("is-stuck", y <= 16);
-      holder.style.top = Math.max(16, y) + "px";
+      holder.classList.toggle("is-stuck", anchorTop - window.scrollY <= 16);
     };
     update();
     window.addEventListener("scroll", update, { passive: true });
@@ -1640,9 +1639,6 @@ function render_page(page)
     body = sprint(io -> show(io, MIME("text/html"), md))
     body = add_heading_ids(highlight_code_blocks(rewrite_links(body, page)))
     ptitle = page_title(body, page.label)
-    lang_float = """<div class="lang-float"><span class="lang-label">Choose your language</span>
-$(render_language_selector(page))
-</div>"""
     extra = basename(page.slug) == "benchmarking" ? BENCH_JS : ""
     body = embed_bench_widget(body)
     edit_url = "$(SOURCE_URL)/blob/$(SOURCE_BRANCH)/$(page.source)"
@@ -1657,7 +1653,6 @@ $(render_language_selector(page))
 </head>
 <body class="lang-$(page.lang)">
 $(render_mast(page))
-$(lang_float)
 <div class="page">
 $(render_rail(page, body))
 <article>
