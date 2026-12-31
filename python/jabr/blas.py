@@ -131,6 +131,13 @@ def _matrix_out(out, shape, dtype, *, copy_existing=True, avoid=()):
         raise ValueError(f"out must have shape {shape}")
     if not orig.flags.writeable:
         raise ValueError("out array is read-only")
+    if not np.can_cast(dtype, orig.dtype, "same_kind"):
+        # Checked before the kernel runs: the result could not be written
+        # back (e.g. a complex result into a real out).
+        raise TypeError(
+            f"out has dtype {orig.dtype}, but the result has dtype {dtype}; "
+            "pass a matching out"
+        )
     if copy_existing and not np.can_cast(orig.dtype, dtype, "same_kind"):
         # The kernel reads (or keeps part of) the existing out, and the cast
         # to the working dtype would drop data (e.g. a complex out with real

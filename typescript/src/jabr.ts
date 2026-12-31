@@ -4346,7 +4346,12 @@ async function autoBuildNative(options: LoadOptions): Promise<string | null> {
     if (err instanceof RequestedZigError) throw err;
     let failure = `building libjabr in ${dir} failed: ${String(err?.message ?? err)}`;
     if (nativeDirEnv) failure = `JABR_NATIVE_DIR=${nativeDirEnv}: ${failure}`;
-    throw new JabrError(failure);
+    // A Zig that is installed but fails is reported, not hidden behind WASM;
+    // say how to choose WASM or skip the build on purpose.
+    throw new JabrError(
+      `${failure} (fix the build, load with target: "frontend" to use the bundled ` +
+        `WASM module, or set JABR_AUTO_BUILD=0 to skip building)`,
+    );
   }
 }
 

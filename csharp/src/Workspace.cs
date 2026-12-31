@@ -666,6 +666,7 @@ public sealed unsafe class Workspace : IDisposable
     /// <summary>Real ascending eigenvalues of a symmetric matrix.</summary>
     public double[] EigvalsSym(Matrix a, bool lower = false) => EigenSymImpl(a, lower, false).Values();
 
+    [MethodImpl(MethodImplOptions.Synchronized)]
     private SymEigenFactor EigenSymImpl(Matrix a, bool lower, bool vectors)
     {
         EnsureOpen();
@@ -695,6 +696,7 @@ public sealed unsafe class Workspace : IDisposable
     /// <summary>Complex eigenvalues of a general square matrix.</summary>
     public Complex[] Eigvals(Matrix a) => EigenImpl(a, false).Values();
 
+    [MethodImpl(MethodImplOptions.Synchronized)]
     private EigenFactor EigenImpl(Matrix a, bool vectors)
     {
         EnsureOpen();
@@ -734,6 +736,7 @@ public sealed unsafe class Workspace : IDisposable
     /// <summary>Singular values in descending order.</summary>
     public double[] Svdvals(Matrix a) => SvdImpl(a, false, false).S();
 
+    [MethodImpl(MethodImplOptions.Synchronized)]
     private SVDFactor SvdImpl(Matrix a, bool full, bool vectors)
     {
         EnsureOpen();

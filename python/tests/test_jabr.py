@@ -1437,6 +1437,14 @@ def test_gemm_rejects_lossy_out_when_beta_reads_it():
     assert np.allclose(c, 2 * np.eye(2))
 
 
+def test_gemm_rejects_real_out_for_complex_result_before_running():
+    a = np.ones((2, 2), dtype=complex)
+    c = np.full((2, 2), 7.0)
+    with pytest.raises(TypeError):
+        jabr.blas.gemm(a, a, out=c)
+    assert np.all(c == 7.0)
+
+
 def test_slogdet_zero_and_infinite_pivot_is_nan():
     sign, logabs = jabr.slogdet(np.array([[np.inf, 0.0], [0.0, 0.0]]))
     assert np.isnan(sign) and np.isnan(logabs)

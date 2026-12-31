@@ -1128,8 +1128,8 @@ def eigen_sym(ws, a, upper=True, herm=True, vectors=True, threads=1):
         _MatArg(vecs, dtype, writable=True, force_layout=COL_MAJOR) if vectors else None
     )
     info_out = ctypes.c_size_t(0)
-    ws._check_open()
     with ws._lock:
+        ws._check_open()
         status = ws._api.eigen_sym(
             ws._ptr,
             ctypes.byref(aa.desc),
@@ -1179,8 +1179,8 @@ def eigen_general(ws, a, vectors=True, threads=1):
         else None
     )
     info_out = ctypes.c_size_t(0)
-    ws._check_open()
     with ws._lock:
+        ws._check_open()
         status = ws._api.eigen_general(
             ws._ptr,
             ctypes.byref(aa.desc),
@@ -1211,8 +1211,8 @@ def svd_factor(ws, a, full=False, vectors=True, threads=1):
         ua = _MatArg(U, dtype, writable=True, force_layout=COL_MAJOR)
         vta = _MatArg(Vt, dtype, writable=True, force_layout=COL_MAJOR)
     info_out = ctypes.c_size_t(0)
-    ws._check_open()
     with ws._lock:
+        ws._check_open()
         status = ws._api.svd_factor(
             ws._ptr,
             ctypes.byref(aa.desc),
