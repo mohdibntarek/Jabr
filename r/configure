@@ -5,18 +5,85 @@
 # architecture/OS/ABI (see tools/native/build.zig), so the same package builds
 # on x86-64, aarch64, riscv64, macOS, Windows and so on with Zig 0.17+.
 #
-# Like the other bindings, a fresh native/zig-out/lib/libjabr.a with the
-# required scalar-type marker is reused when present; otherwise
-#   zig build lib -Dtypes=$JABR_R_TYPES   (default all)
+# Like the other bindings, a fresh libjabr.a with the required scalar-type
+# marker is reused when present; otherwise
+#   zig build lib -Dtypes=$JABR_R_TYPES -Dcpu=$JABR_ZIG_CPU   (default all, baseline)
 # runs in native/ (repository checkout) or tools/native/ (standalone tarball).
+# The archive is linked into the package, which may be installed on other
+# machines (binary packages), so it targets Zig's portable baseline CPU unless
+# JABR_ZIG_CPU says otherwise (e.g. native), and lives in its own prefix,
+# native/zig-out/r-<cpu>, apart from the other bindings' host-CPU library.
 # Set JABR_ZIG to choose a specific zig binary, JABR_LIB to use a prebuilt
-# static archive, or JABR_REBUILD=1 to force a rebuild.
+# static archive, JABR_REBUILD=1 to force a rebuild, or JABR_AUTO_BUILD=0 to
+# never run Zig (an existing library with the required types is then used).
 set -e
+
+# Boolean environment flags ($1 is the variable's name), parsed like the other
+# bindings: 1/true/yes/on and 0/false/no/off (any case); unset or blank gives
+# the default ($2). Anything else (a typo such as "flase") prints an error and
+# gives "bad", so configure stops instead of silently ignoring it.
+flag() {
+  eval "raw=\${$1:-}"
+  v=$(printf '%s' "$raw" | tr -d '[:space:]' | tr 'ABCDEFGHIJKLMNOPQRSTUVWXYZ' 'abcdefghijklmnopqrstuvwxyz')
+  case "$v" in
+    '') echo "$2" ;;
+    1|true|yes|on) echo 1 ;;
+    0|false|no|off) echo 0 ;;
+    *)
+      echo "configure: $1=\"$raw\" is not a boolean (use 1/true/yes/on or 0/false/no/off)" >&2
+      echo bad
+      ;;
+  esac
+}
+# Path and command variables drop surrounding whitespace, and a blank value
+# counts as unset, as in the other loaders.
+trim() {
+  printf '%s' "$1" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//'
+}
+JABR_NATIVE_DIR=$(trim "${JABR_NATIVE_DIR:-}")
+JABR_LIB=$(trim "${JABR_LIB:-}")
+JABR_ZIG=$(trim "${JABR_ZIG:-}")
+ZIG=$(trim "${ZIG:-}")
+JABR_ZIG_CPU=$(trim "${JABR_ZIG_CPU:-}")
+auto_build=$(flag JABR_AUTO_BUILD 1)
+force_rebuild=$(flag JABR_REBUILD 0)
+if [ "$auto_build" = bad ] || [ "$force_rebuild" = bad ]; then
+  exit 1
+fi
+
+all_types="f16,f32,f64,f80,f128,c16,c32,c64,c80,c128"
+# Sorted, comma-terminated set of the tags in a types list or libjabr.types
+# record, read like capi.zig: tags separated by commas or whitespace, and an
+# empty list or "all" means every type.
+type_set() {
+  t=$(printf '%s' "$1" | tr '[:space:]' ',' |
+    tr 'ABCDEFGHIJKLMNOPQRSTUVWXYZ' 'abcdefghijklmnopqrstuvwxyz' |
+    sed -e 's/,,*/,/g' -e 's/^,//' -e 's/,$//')
+  [ -n "$t" ] || t="$all_types"
+  case ",$t," in
+    *,all,*|*,\*,*) t="$all_types" ;;
+  esac
+  printf '%s' "$t" | tr ',' '\n' | sort -u | tr '\n' ','
+}
+# Whether every tag of set $2 is in set $1 (both from type_set).
+covers() {
+  oldifs_c=$IFS
+  IFS=','
+  for t in $2; do
+    case ",$1" in
+      *",$t,"*) ;;
+      *) IFS=$oldifs_c; return 1 ;;
+    esac
+  done
+  IFS=$oldifs_c
+  return 0
+}
 
 pkgdir=$(pwd)
 src=""
-if [ -n "${JABR_NATIVE_DIR:-}" ]; then
-  src="$JABR_NATIVE_DIR"
+native_env="$JABR_NATIVE_DIR"
+if [ -n "$native_env" ]; then
+  src="$native_env"
 elif [ -f "../native/build.zig" ]; then
   src="../native"
 elif [ -f "tools/native/build.zig" ]; then
@@ -26,20 +93,39 @@ else
   exit 1
 fi
 
-if [ ! -f "$src/include/jabr.h" ]; then
-  echo "configure: missing $src/include/jabr.h" >&2
-  exit 1
-fi
+# Only Jabr's own tree qualifies: `zig build` executes its build.zig.
+for rel in build.zig include/jabr.h src/capi.zig src/jabr.zig; do
+  if [ ! -f "$src/$rel" ]; then
+    if [ -n "$native_env" ]; then
+      echo "configure: JABR_NATIVE_DIR=$src is not Jabr's native/ directory (missing $rel)" >&2
+    else
+      echo "configure: missing $src/$rel" >&2
+    fi
+    exit 1
+  fi
+done
 
 # Copy the C ABI header next to the bridge so the C compiler can find it.
 cp "$src/include/jabr.h" "src/jabr.h"
 
 # Scalar types compiled into libjabr.  All scalar types are built by default;
 # f64 (R double) and c64 (R complex) are always included in any custom list.
-rtypes=$(printf '%s' "${JABR_R_TYPES:-${JABR_TYPES:-all}}" | tr -d '[:space:]')
+# capi.zig accepts only exact lowercase tags, so treat whitespace as a
+# separator, lowercase the list and drop empty entries before passing it to
+# `zig build -Dtypes=`.
+# A blank JABR_R_TYPES falls back to JABR_TYPES, and a blank JABR_TYPES to all.
+types_env=$(printf '%s' "${JABR_R_TYPES:-}" | tr -d '[:space:]')
+if [ -n "$types_env" ]; then
+  types_env="$JABR_R_TYPES"
+else
+  types_env="${JABR_TYPES:-}"
+fi
+rtypes=$(printf '%s' "$types_env" | tr '[:space:]' ',' |
+  tr 'ABCDEFGHIJKLMNOPQRSTUVWXYZ' 'abcdefghijklmnopqrstuvwxyz' |
+  sed -e 's/,,*/,/g' -e 's/^,//' -e 's/,$//')
 [ -n "$rtypes" ] || rtypes="all"
 case ",$rtypes," in
-  *,all,*|*,*,*) rtypes="f16,f32,f64,f80,f128,c16,c32,c64,c80,c128" ;;
+  *,all,*|*,\*,*) rtypes="$all_types" ;;
 esac
 has_f64=0
 has_c64=0
@@ -61,7 +147,7 @@ if [ -n "${JABR_LIB:-}" ]; then
     libfile="$JABR_LIB"
   elif [ -d "$JABR_LIB" ]; then
     for cand in "$JABR_LIB/libjabr.a" "$JABR_LIB/libjabr.lib" \
-                "$JABR_LIB/jabr.lib" "$JABR_LIB/libjabr.so" \
+                "$JABR_LIB/jabr_static.lib" "$JABR_LIB/libjabr.so" \
                 "$JABR_LIB/libjabr.dylib" "$JABR_LIB/jabr.dll"; do
       if [ -f "$cand" ]; then libfile="$cand"; break; fi
     done
@@ -74,12 +160,45 @@ if [ -n "${JABR_LIB:-}" ]; then
     exit 1
   fi
 else
-  native_lib="$src/zig-out/lib/libjabr.a"
-  native_marker="$src/zig-out/lib/.jabr-types"
+  # Checked only here: with JABR_LIB no Zig build runs, so it does not apply.
+  zig_cpu="${JABR_ZIG_CPU:-baseline}"
+  case "$zig_cpu" in
+    *[!A-Za-z0-9_+.-]*)
+      echo "configure: JABR_ZIG_CPU='$zig_cpu' is not a Zig CPU name (letters, digits, _ . + -)" >&2
+      exit 1
+      ;;
+  esac
+  # R's own prefix, keyed by the CPU (see the top of this file).
+  prefix="$src/zig-out/r-$zig_cpu"
+  # The static archive's name depends on the target ABI (MSVC builds name it
+  # jabr_static.lib); use whichever exists, so such a build is reused too.
+  native_lib="$prefix/lib/libjabr.a"
+  for cand in "$prefix/lib/libjabr.a" "$prefix/lib/libjabr.lib" \
+              "$prefix/lib/jabr_static.lib"; do
+    if [ -f "$cand" ]; then native_lib="$cand"; break; fi
+  done
+  # Zig records the -Dtypes selection next to the library it installs.
+  native_marker="$prefix/lib/libjabr.types"
   fresh=0
-  if [ "${JABR_REBUILD:-0}" != "1" ] && [ -f "$native_lib" ] && [ -f "$native_marker" ]; then
-    marker=$(tr -d '[:space:]' < "$native_marker")
-    if [ "$marker" = "$rtypes" ]; then
+  # An existing library whose record lists every required type is usable
+  # with JABR_AUTO_BUILD=0.
+  usable=0
+  marker=""
+  wanted=$(type_set "$rtypes")
+  # Without an explicit type list the R bridge needs only f64 and c64.
+  if [ -n "$(printf '%s' "$types_env" | tr -d '[:space:]')" ]; then
+    required="$wanted"
+  else
+    required="c64,f64,"
+  fi
+  if [ -f "$native_lib" ] && [ -f "$native_marker" ]; then
+    marker=$(type_set "$(cat "$native_marker")")
+    if covers "$marker" "$required"; then usable=1; fi
+  fi
+  if [ -n "$marker" ] && { [ "$auto_build" -eq 0 ] || [ "$force_rebuild" -eq 0 ]; }; then
+    # Extra types are fine: only a missing required type forces a rebuild, so
+    # bindings that request different sets never rebuild in turn.
+    if covers "$marker" "$required"; then
       newer=$(find "$src/src" "$src/build.zig" "$src/include/jabr.h" \
                    -newer "$native_lib" -type f -print 2>/dev/null | head -n 1)
       if [ -z "$newer" ]; then fresh=1; fi
@@ -89,56 +208,112 @@ else
   if [ "$fresh" -eq 1 ]; then
     libfile="$native_lib"
     echo "configure: reusing fresh $native_lib (types=$rtypes)"
+  elif [ "$auto_build" -eq 0 ]; then
+    if [ "$usable" -eq 1 ]; then
+      libfile="$native_lib"
+      echo "configure: JABR_AUTO_BUILD is off; using existing $native_lib"
+    else
+      echo "configure: JABR_AUTO_BUILD is off and $native_lib is missing or lacks types $rtypes (run zig build lib -Dtypes=$rtypes -Dcpu=$zig_cpu --prefix zig-out/r-$zig_cpu in $src, or set JABR_LIB)" >&2
+      exit 1
+    fi
   else
+    build_error=""
     zigbin=""
-    if [ -n "${JABR_ZIG:-}" ]; then
-      zigbin="$JABR_ZIG"
-    elif [ -n "${ZIG:-}" ]; then
-      zigbin="$ZIG"
+    # An explicitly requested Zig (a path or a command name on PATH) is used
+    # or reported, never silently swapped for the `zig` on PATH.
+    zigreq="${JABR_ZIG:-${ZIG:-}}"
+    if [ -n "$zigreq" ]; then
+      zigbin=$(command -v "$zigreq" 2>/dev/null || true)
+      if [ -z "$zigbin" ] || [ ! -x "$zigbin" ] || [ -d "$zigbin" ]; then
+        build_error="the requested Zig '$zigreq' (JABR_ZIG/ZIG) was not found or is not executable"
+      else
+        # Zig runs from inside $src, so a relative path must not be
+        # re-read from there.
+        case "$zigbin" in
+          /*) ;;
+          */*) zigbin="$(cd "$(dirname "$zigbin")" && pwd)/$(basename "$zigbin")" ;;
+        esac
+      fi
     else
       zigbin=$(command -v zig 2>/dev/null || true)
     fi
-    if [ -z "$zigbin" ] || [ ! -x "$zigbin" ]; then
-      if command -v zig >/dev/null 2>&1; then
-        zigbin=$(command -v zig)
-      else
-        echo "configure: Zig 0.17+ is required to build libjabr (install Zig or set JABR_ZIG=/path/to/zig; alternatively set JABR_LIB=/path/to/libjabr.a)" >&2
-        exit 1
+    zigver=""
+    if [ -n "$build_error" ]; then
+      :
+    elif [ -z "$zigbin" ]; then
+      build_error="Zig 0.17+ is required to build libjabr (install Zig or set JABR_ZIG=/path/to/zig; alternatively set JABR_LIB=/path/to/libjabr.a)"
+    else
+      zigver=$("$zigbin" version 2>/dev/null || true)
+      if [ -z "$zigver" ]; then
+        build_error="could not run '$zigbin version'"
       fi
     fi
-    zigver=$("$zigbin" version 2>/dev/null || true)
-    if [ -z "$zigver" ]; then
-      echo "configure: could not run '$zigbin version'" >&2
+    if [ -z "$build_error" ]; then
+      zig_major=$(printf '%s' "$zigver" | cut -d. -f1)
+      zig_minor=$(printf '%s' "$zigver" | cut -d. -f2)
+      case "$zig_minor" in ''|*[!0-9]*) zig_minor=0 ;; esac
+      case "$zig_major" in
+        ''|*[!0-9]*)
+          build_error="unexpected Zig version '$zigver'"
+          ;;
+        *)
+          if [ "$zig_major" -eq 0 ] && [ "$zig_minor" -lt 17 ]; then
+            build_error="Jabr requires Zig 0.17 or newer (found $zigver at $zigbin). Set JABR_ZIG to a newer zig binary"
+          fi
+          ;;
+      esac
+    fi
+    if [ -z "$build_error" ]; then
+      # Keep every type the existing library exports, so a rebuild never
+      # drops types another binding sharing native/ relies on.
+      buildtypes="$rtypes"
+      if [ -n "$marker" ]; then
+        buildtypes=$(type_set "$marker$rtypes" | sed -e 's/,$//')
+      fi
+      echo "configure: building libjabr with $zigbin $zigver (types=$buildtypes, cpu=$zig_cpu) from $src"
+      # Remember the build start: the library is dated to it afterwards.
+      # It lives in zig-out, which the build must be able to write anyway, and
+      # the trap removes it even if configure stops early.
+      startref="$src/zig-out/.jabr-configure-start.$$"
+      trap 'rm -f "$startref"' EXIT
+      if ! { mkdir -p "$src/zig-out" && touch "$startref"; } 2>/dev/null; then
+        startref=""
+      fi
+      if ! (cd "$src" && "$zigbin" build lib -Dtypes="$buildtypes" -Dcpu="$zig_cpu" \
+              --prefix "zig-out/r-$zig_cpu"); then
+        build_error="zig build lib failed (see output above)"
+      fi
+    fi
+    if [ -n "$build_error" ]; then
+      rm -f "${startref:-}"
+      # A needed rebuild that fails is an error, never a reason to link the
+      # existing, older archive; JABR_AUTO_BUILD=0 uses it as is.
+      if [ -f "$native_lib" ]; then
+        echo "configure: rebuilding $native_lib failed (set JABR_AUTO_BUILD=0 to use the existing library as is): $build_error" >&2
+      else
+        echo "configure: $build_error" >&2
+      fi
       exit 1
+    else
+      if [ ! -f "$native_lib" ]; then
+        for cand in "$prefix/lib/libjabr.a" "$prefix/lib/libjabr.lib" \
+                    "$prefix/lib/jabr_static.lib"; do
+          if [ -f "$cand" ]; then native_lib="$cand"; break; fi
+        done
+      fi
+      if [ ! -f "$native_lib" ]; then
+        echo "configure: zig build lib did not produce a static library under $prefix/lib" >&2
+        exit 1
+      fi
+      # Zig keeps a cached library's old mtime when sources were touched but
+      # not changed; date the library to the build start (not now), so a source
+      # saved during the build still looks newer and triggers the next rebuild.
+      if [ -n "$startref" ]; then
+        touch -r "$startref" "$native_lib" 2>/dev/null || true
+        rm -f "$startref"
+      fi
+      libfile="$native_lib"
     fi
-    zig_major=$(printf '%s' "$zigver" | cut -d. -f1)
-    zig_minor=$(printf '%s' "$zigver" | cut -d. -f2)
-    case "$zig_major" in ''|*[!0-9]*) echo "configure: unexpected Zig version '$zigver'" >&2; exit 1 ;; esac
-    case "$zig_minor" in ''|*[!0-9]*) zig_minor=0 ;; esac
-    if [ "$zig_major" -eq 0 ] && [ "$zig_minor" -lt 17 ]; then
-      echo "configure: Jabr requires Zig 0.17 or newer (found $zigver at $zigbin). Set JABR_ZIG to a newer zig binary." >&2
-      exit 1
-    fi
-
-    echo "configure: building libjabr with $zigbin $zigver (types=$rtypes) from $src"
-    if ! (cd "$src" && "$zigbin" build lib -Dtypes="$rtypes"); then
-      echo "configure: zig build lib failed (see output above)" >&2
-      exit 1
-    fi
-    if [ ! -f "$native_lib" ]; then
-      for cand in "$src/zig-out/lib/libjabr.a" "$src/zig-out/lib/libjabr.lib" \
-                  "$src/zig-out/lib/jabr.lib" "$src/zig-out/lib/libjabr.so" \
-                  "$src/zig-out/lib/libjabr.dylib" "$src/zig-out/bin/libjabr.dll"; do
-        if [ -f "$cand" ]; then native_lib="$cand"; break; fi
-      done
-    fi
-    if [ ! -f "$native_lib" ]; then
-      echo "configure: zig build lib did not produce a library under $src/zig-out" >&2
-      exit 1
-    fi
-    mkdir -p "$src/zig-out/lib"
-    printf '%s' "$rtypes" > "$native_marker"
-    libfile="$native_lib"
   fi
 fi
 
@@ -159,9 +334,15 @@ case "$libname" in
     libs="./$libname $extra_libs"
     ;;
   *)
-    # A prebuilt shared library supplied through JABR_LIB: link it directly.
-    abs=$(cd "$(dirname "$libfile")" && pwd)/"$libname"
-    libs="$abs $extra_libs"
+    # A prebuilt shared library supplied through JABR_LIB: link it directly,
+    # with an rpath to its directory, since its SONAME (libjabr.so) is what
+    # the package records and the loader must find it at load time.
+    absdir=$(cd "$(dirname "$libfile")" && pwd)
+    abs="$absdir/$libname"
+    case "$sysname" in
+      MINGW*|MSYS*|CYGWIN*|Windows*) libs="$abs $extra_libs" ;;
+      *) libs="$abs -Wl,-rpath,$absdir $extra_libs" ;;
+    esac
     ;;
 esac
 

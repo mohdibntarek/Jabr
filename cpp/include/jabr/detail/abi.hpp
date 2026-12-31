@@ -15,6 +15,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <iterator>
 #include <sstream>
 #include <stdexcept>
 #include <string>
@@ -171,10 +172,34 @@ inline std::string trim(std::string s) {
     return s;
 }
 
+inline std::string normalize_types(const std::string& raw);
+
+// Whether the normalized list `built` has every tag in `want`.
+// A library with extra types is still fresh: only a missing type forces a
+// rebuild, so bindings that request different sets (f64-only ones add f64)
+// never rebuild in turn.
+inline bool covers_types(const std::string& built, const std::string& want) {
+    auto split = [](const std::string& s) {
+        std::vector<std::string> v;
+        std::stringstream ss(s);
+        std::string part;
+        while (std::getline(ss, part, ','))
+            v.push_back(part);
+        std::sort(v.begin(), v.end());
+        return v;
+    };
+    auto have = split(built);
+    auto need = split(want);
+    return std::includes(have.begin(), have.end(), need.begin(), need.end());
+}
+
 inline std::string normalize_types(const std::string& raw) {
     const std::array<const char*, 10> all = {"f16", "f32", "f64", "f80", "f128",
                                              "c16", "c32", "c64", "c80", "c128"};
     std::string src = raw.empty() ? std::string("all") : raw;
+    // Tags are separated by commas or whitespace, as in the types record.
+    std::replace_if(
+        src.begin(), src.end(), [](unsigned char c) { return std::isspace(c) != 0; }, ',');
     std::vector<std::string> out;
     auto add = [&](const std::string& t) {
         if (std::find(out.begin(), out.end(), t) == out.end())
@@ -228,7 +253,10 @@ inline bool env_flag(const char* name, bool default_value) {
         return true;
     if (v == "0" || v == "false" || v == "no" || v == "off")
         return false;
-    return default_value;
+    // A typo such as "flase" is an error rather than silently ignored.
+    throw Error("load", Status::InvalidArgument, 0,
+                std::string(name) + "=\"" + env_string(name) +
+                    "\" is not a boolean (use 1/true/yes/on or 0/false/no/off)");
 }
 
 inline std::vector<std::string> lib_names() {
@@ -245,23 +273,38 @@ inline std::string find_lib_in_dir(const std::filesystem::path& dir) {
     std::error_code ec;
     for (const auto& name : lib_names()) {
         auto p = dir / name;
-        if (std::filesystem::is_regular_file(p, ec))
-            return p.string();
+        if (std::filesystem::is_regular_file(p, ec)) {
+            // Absolute, so the system loader never searches its own paths.
+            auto abs = std::filesystem::absolute(p, ec);
+            return ec ? p.string() : abs.string();
+        }
     }
     return "";
 }
 
+// Jabr's Zig source directory. Automatic builds run `zig build` there, which
+// executes build.zig, so an unrelated Zig project must never qualify.
 inline bool is_native_dir(const std::filesystem::path& dir) {
     std::error_code ec;
-    return std::filesystem::is_regular_file(dir / "build.zig", ec);
+    for (const char* rel : {"build.zig", "include/jabr.h", "src/capi.zig", "src/jabr.zig"}) {
+        if (!std::filesystem::is_regular_file(dir / rel, ec))
+            return false;
+    }
+    return true;
 }
 
 inline std::filesystem::path find_native_dir() {
     if (const char* env = std::getenv("JABR_NATIVE_DIR")) {
-        if (*env) {
-            std::filesystem::path p(env);
+        // A blank value counts as unset, as in the other loaders.
+        if (!trim(env).empty()) {
+            std::filesystem::path p(trim(env));
             if (is_native_dir(p))
                 return p;
+            // An explicit override is never silently replaced by another tree.
+            throw Error("load", Status::InvalidArgument, 0,
+                        "JABR_NATIVE_DIR=" + p.string() +
+                            " is not Jabr's native/ directory (it needs build.zig, include/jabr.h, "
+                            "src/capi.zig and src/jabr.zig)");
         }
     }
     std::error_code ec;
@@ -285,6 +328,8 @@ inline std::filesystem::path find_native_dir() {
             return cwd / "native";
         if (is_native_dir(cwd.parent_path() / "native"))
             return cwd.parent_path() / "native";
+        // Running from inside native/ itself (is_native_dir checks every
+        // Jabr file, so an unrelated Zig project never qualifies).
         if (is_native_dir(cwd))
             return cwd;
     }
@@ -315,21 +360,64 @@ inline std::filesystem::file_time_type newest_mtime(const std::filesystem::path&
     return newest;
 }
 
+// Where `zig build lib` installs the shared library: Zig puts Windows DLLs in
+// zig-out/bin (import libraries stay in zig-out/lib).
+inline std::filesystem::path built_lib_dir(const std::filesystem::path& native) {
+#if defined(_WIN32)
+    return native / "zig-out" / "bin";
+#else
+    return native / "zig-out" / "lib";
+#endif
+}
+
+// Zig's types record (the raw -Dtypes string), normalized the way capi.zig
+// reads it: tags separated by commas, spaces or tabs, and an empty record
+// meaning every type. "" when it is unreadable or invalid.
+inline std::string built_types(const std::filesystem::path& native) {
+    std::ifstream in(native / "zig-out" / "lib" / "libjabr.types");
+    if (!in)
+        return "";
+    std::string content((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    for (char& c : content)
+        if (c == ' ' || c == '\t' || c == '\n' || c == '\r')
+            c = ',';
+    // Only separators (or nothing) is an empty -Dtypes: every type.
+    if (content.find_first_not_of(',') == std::string::npos)
+        content.clear();
+    try {
+        return normalize_types(content);
+    } catch (const Error&) {
+        return "";
+    }
+}
+
+// Whether Zig's types record for the native build is missing, invalid, or
+// lacks a type in the normalized list `spec`.
+inline bool lacks_types(const std::filesystem::path& native, const std::string& spec) {
+    const std::string record = built_types(native);
+    if (record.empty())
+        return true;
+    const std::string built = "," + record + ",";
+    std::stringstream ss(spec);
+    std::string t;
+    while (std::getline(ss, t, ','))
+        if (built.find("," + t + ",") == std::string::npos)
+            return true;
+    return false;
+}
+
 inline bool lib_usable(const std::filesystem::path& native, const std::filesystem::path& lib,
-                       const std::string& spec, bool explicit_types) {
+                       const std::string& spec) {
     std::error_code ec;
     if (!std::filesystem::is_regular_file(lib, ec))
         return false;
-    if (explicit_types) {
-        auto marker = lib.parent_path() / ".jabr-types";
-        std::ifstream in(marker);
-        if (!in)
-            return false;
-        std::string content;
-        std::getline(in, content);
-        if (trim(content) != spec)
-            return false;
-    }
+    // Zig records the -Dtypes selection in zig-out/lib on every platform.
+    // Always checked, also with JABR_TYPES unset (spec is then every type): another
+    // binding may have built a library without types this one uses, and such a
+    // library is then rebuilt.
+    const std::string built = built_types(native);
+    if (built.empty() || !covers_types(built, spec))
+        return false;
     auto libTime = std::filesystem::last_write_time(lib, ec);
     if (ec)
         return false;
@@ -393,11 +481,44 @@ inline CommandResult run_shell(const std::string& command) {
 #endif
 }
 
+// An explicitly requested Zig (JABR_ZIG) that cannot be found or started.
+// Unlike other build failures it is never downgraded to "using the existing
+// library": the user asked for that Zig.
+class RequestedZigError : public Error {
+  public:
+    explicit RequestedZigError(const std::string& message)
+        : Error("load", Status::InvalidArgument, 0, message) {}
+};
+
 inline std::filesystem::path build_native(const std::filesystem::path& native,
                                           const std::string& spec) {
-    std::string zig = env_string("JABR_ZIG");
+    std::string zig = trim(env_string("JABR_ZIG"));
+    const bool requested = !zig.empty();
     if (zig.empty())
         zig = "zig";
+    // Zig runs after a cd into native/, so a relative path (one with a
+    // separator; a bare name is looked up on PATH) is made absolute first.
+    if (zig.find_first_of("/\\") != std::string::npos) {
+        std::error_code ec;
+        auto abs = std::filesystem::absolute(zig, ec);
+        // Run as given it would name a path inside native/ instead.
+        if (ec)
+            throw RequestedZigError("cannot resolve JABR_ZIG=" + zig +
+                                    " to an absolute path: " + ec.message());
+        zig = abs.string();
+        std::error_code fec;
+        bool found = std::filesystem::is_regular_file(zig, fec);
+#ifdef _WIN32
+        // cmd.exe also runs "C:\\path\\zig" as zig.exe.
+        if (!found && std::filesystem::is_regular_file(zig + ".exe", fec)) {
+            zig += ".exe";
+            found = true;
+        }
+#endif
+        if (!found)
+            throw RequestedZigError("the requested Zig " + zig + " (JABR_ZIG) was not found");
+    }
+    const auto start = std::filesystem::file_time_type::clock::now();
     std::string cmd;
 #ifdef _WIN32
     cmd = "cd /d " + shell_quote(native.string()) + " && " + shell_quote(zig) +
@@ -407,28 +528,42 @@ inline std::filesystem::path build_native(const std::filesystem::path& native,
           " build lib -Dtypes=" + spec + " 2>&1";
 #endif
     auto result = run_shell(cmd);
+#ifdef _WIN32
+    // cmd.exe's "is not recognized as a command" exit code.
+    const bool not_started = result.exit_code == 9009;
+#else
+    // The shell's "command not found" (127) and "not executable" (126).
+    const bool not_started = result.exit_code == 127 || result.exit_code == 126;
+#endif
+    if (requested && not_started)
+        throw RequestedZigError("could not run the requested Zig " + zig + " (JABR_ZIG)" +
+                                (result.output.empty() ? "" : ":\n" + trim(result.output)));
     if (result.exit_code != 0) {
         throw Error("load", Status::InvalidArgument, 0,
                     "`zig build lib -Dtypes=" + spec + "` failed in " + native.string() +
                         (result.output.empty() ? "" : ":\n" + trim(result.output)));
     }
-    auto libdir = native / "zig-out" / "lib";
+    auto libdir = built_lib_dir(native);
     std::string found = find_lib_in_dir(libdir);
     if (found.empty()) {
         throw Error("load", Status::InvalidArgument, 0,
                     "`zig build lib -Dtypes=" + spec +
                         "` succeeded but did not produce libjabr in " + libdir.string());
     }
-    std::ofstream marker(libdir / ".jabr-types");
-    marker << spec;
+    // Zig keeps a cached library's old mtime when sources were touched but
+    // not changed; date the library to the build start (not now), so a source
+    // saved during the build still looks newer and triggers the next rebuild.
+    std::error_code touch_ec;
+    std::filesystem::last_write_time(found, start, touch_ec);
     return found;
 }
 
 inline std::string resolve_library_path() {
     std::error_code ec;
     if (const char* env = std::getenv("JABR_LIB")) {
-        if (*env) {
-            std::filesystem::path p(env);
+        // Surrounding whitespace is dropped and a blank value counts as unset.
+        if (!trim(env).empty()) {
+            std::filesystem::path p(trim(env));
             if (std::filesystem::is_directory(p, ec)) {
                 auto found = find_lib_in_dir(p);
                 if (found.empty()) {
@@ -437,8 +572,12 @@ inline std::string resolve_library_path() {
                 }
                 return found;
             }
-            if (std::filesystem::is_regular_file(p, ec))
-                return p.string();
+            if (std::filesystem::is_regular_file(p, ec)) {
+                // An absolute path: dlopen would search the system library
+                // paths for a bare name such as "libjabr.so" instead.
+                auto abs = std::filesystem::absolute(p, ec);
+                return ec ? p.string() : abs.string();
+            }
             throw Error("load", Status::InvalidArgument, 0,
                         "JABR_LIB=" + p.string() + " does not exist");
         }
@@ -452,27 +591,50 @@ inline std::string resolve_library_path() {
     std::string raw_types = trim(env_string("JABR_TYPES"));
     const bool explicit_types = !raw_types.empty();
     auto spec = normalize_types(raw_types);
-    auto libdir = native / "zig-out" / "lib";
+    auto libdir = built_lib_dir(native);
     auto existing = find_lib_in_dir(libdir);
     const bool auto_build = env_flag("JABR_AUTO_BUILD", true);
     const bool force_rebuild = env_flag("JABR_REBUILD", false);
     bool needs_build = existing.empty();
     if (auto_build && !needs_build) {
-        if (force_rebuild || !lib_usable(native, existing, spec, explicit_types)) {
+        if (force_rebuild || !lib_usable(native, existing, spec)) {
             needs_build = true;
         }
     }
     if (auto_build && needs_build) {
         try {
-            return build_native(native, spec).string();
-        } catch (const Error&) {
-            if (!existing.empty())
-                return existing;
+            // Keep every type the existing library exports, so a rebuild never
+            // drops types another binding sharing native/zig-out relies on.
+            std::string build_spec = spec;
+            if (!existing.empty()) {
+                std::string built = built_types(native);
+                if (!built.empty())
+                    build_spec = normalize_types(built + "," + spec);
+            }
+            return build_native(native, build_spec).string();
+        } catch (const RequestedZigError&) {
             throw;
+        } catch (const Error& e) {
+            if (existing.empty())
+                throw;
+            // A needed rebuild that fails is an error, never a reason to run
+            // the existing, older library; JABR_AUTO_BUILD=0 uses it as is.
+            throw Error("load", Status::InvalidArgument, 0,
+                        "rebuilding " + existing +
+                            " failed (set JABR_AUTO_BUILD=0 to use the existing library as is): " +
+                            e.what());
         }
     }
-    if (!existing.empty())
+    if (!existing.empty()) {
+        // Also when automatic builds are off: a library lacking a type that
+        // JABR_TYPES explicitly requests is reported at load time.
+        if (explicit_types && lacks_types(native, spec))
+            throw Error("load", Status::InvalidArgument, 0,
+                        existing + " was not built for JABR_TYPES=" + spec +
+                            "; rebuild it with `zig build lib -Dtypes=" + spec +
+                            "` in native/ or enable JABR_AUTO_BUILD");
         return existing;
+    }
     throw Error("load", Status::InvalidArgument, 0,
                 "libjabr was not found in " + libdir.string() +
                     "; build `zig build lib` in native/, set JABR_LIB, or enable JABR_AUTO_BUILD");
@@ -480,7 +642,10 @@ inline std::string resolve_library_path() {
 
 inline void* open_library(const std::string& path) {
 #ifdef _WIN32
-    HMODULE h = LoadLibraryA(path.c_str());
+    // The wide-character API: std::filesystem::path converts the narrow
+    // string the way it was produced, and LoadLibraryW then needs no ANSI
+    // code page for the file name itself.
+    HMODULE h = LoadLibraryW(std::filesystem::path(path).wstring().c_str());
     if (!h) {
         throw Error("load", Status::InvalidArgument, 0,
                     "could not load " + path + " (Windows error " + std::to_string(GetLastError()) +
@@ -495,6 +660,14 @@ inline void* open_library(const std::string& path) {
                     "could not load " + path + ": " + (e ? e : "unknown loader error"));
     }
     return h;
+#endif
+}
+
+inline void close_library(void* handle) {
+#ifdef _WIN32
+    FreeLibrary(reinterpret_cast<HMODULE>(handle));
+#else
+    dlclose(handle);
 #endif
 }
 
@@ -548,6 +721,9 @@ inline Library load_library_impl() {
                             std::to_string(ABI_VERSION) + " (rebuild with `zig build lib`)");
         }
     } catch (...) {
+        // Close it, so a retry after a rebuild opens the new library instead
+        // of the loader's cached image of this one.
+        close_library(lib.handle);
         throw;
     }
     return lib;

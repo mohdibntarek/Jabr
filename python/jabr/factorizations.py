@@ -810,27 +810,35 @@ class QRFactor(_FactorBase):
         ws = resolve_workspace(workspace or self._workspace, self._dtype)
         threads = check_threads(threads)
         m, n = self._m, self._n
-        if parse_op(trans) == OP_N and m < n:
+        untransposed = self._untransposed(trans)
+        if untransposed and m < n:
             raise DimensionMismatch(
                 f"QR solve requires rows >= cols, got shape {self._shape}"
             )
         work, is_vec, _ = _normalize_rhs(b, self._dtype, m)
         work = self._solve_work(work, ws, threads, trans)
-        return _extract_result(work, n if parse_op(trans) == OP_N else m, is_vec)
+        return _extract_result(work, n if untransposed else m, is_vec)
+
+    def _untransposed(self, trans):
+        # Conjugation is the identity for real data, so real 'J' solves like 'N'
+        # (``_solve_work`` takes the same path).
+        op = parse_op(trans)
+        return op == OP_N or (op == OP_J and not np.iscomplexobj(self._data))
 
     def ldiv(self, x, *, out=None, trans="N", threads=None, workspace=None):
         parse_op(trans)
         ws = resolve_workspace(workspace or self._workspace, self._dtype)
         threads = check_threads(threads)
         m, n = self._m, self._n
-        if parse_op(trans) == OP_N and m < n:
+        untransposed = self._untransposed(trans)
+        if untransposed and m < n:
             raise DimensionMismatch(
                 f"QR solve requires rows >= cols, got shape {self._shape}"
             )
         work, is_vec, _ = _normalize_rhs(x, self._dtype, m)
         work = self._solve_work(work, ws, threads, trans)
         target = _ldiv_target(x, out)
-        _copy_back_rhs(target, work, n if parse_op(trans) == OP_N else m)
+        _copy_back_rhs(target, work, n if untransposed else m)
         return target
 
     def reconstruct(self):

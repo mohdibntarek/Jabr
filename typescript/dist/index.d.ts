@@ -5,5 +5,5 @@ export { MatrixLike, JabrMatrix, RowMajorMatrix, ColMajorMatrix, JabrVector, OpV
 export { JabrMatrix as ndarray } from "./matrix.js";
 export { PackedMatrix, PackedSymmetric, PackedHermitian, PackedTriangular, packedLength, isPacked, } from "./packed.js";
 export { BLAS } from "./blas.js";
-export { JabrError, DimensionMismatch, InvalidArgument, InvalidThreadCount, OutOfMemory, LinAlgError, SingularError, PosDefError, ConvergenceError, statusName, } from "./errors.js";
+export { JabrError, NativeUnavailable, DimensionMismatch, InvalidArgument, InvalidThreadCount, OutOfMemory, LinAlgError, SingularError, PosDefError, ConvergenceError, statusName, } from "./errors.js";
 export { SUPPORTED_DTYPES, isComplex, components, componentBytes, elementBytes, realBytes, realDtype, toComplex, promoteDtype, type Dtype, type RealDtype, type Complex, type ScalarValue, type LayoutName, type MatRef, type VecRef, } from "./types.js";

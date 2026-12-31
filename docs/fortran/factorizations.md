@@ -8,7 +8,7 @@ All factor constructors are methods on `workspace`:
 | Call | Result |
 |---|---|
 | `ws%cholesky(a)` | `cholesky_factor` |
-| `ws%lu(a)` | `lu_factor` with partial pivoting |
+| `ws%lu(a)` / `ws%lu(a, check=.false.)` | `lu_factor` with partial pivoting; `check=.false.` factors a singular matrix to completion |
 | `ws%qr(a)` / `ws%qr(a, .true.)` | `qr_factor`; `.true.` enables column pivoting |
 | `ws%ldlt(a)` / `ws%ldlt(a, .true.)` | `ldlt_factor`; `.true.` selects unpivoted |
 | `ws%lq(a)` | `lq_factor` |
@@ -45,6 +45,10 @@ Values-only helpers return arrays directly: `ws%eigvals_sym(a [, lower])`
 All factor objects also provide `success()`, `info()` and `status()`.
 
 Pivots and permutations are 0-based C indices.
+
+`ws%lu` always factors to completion. For a singular matrix a checked
+`ws%lu(a)` reports `JABR_SINGULAR` through `status()`, and `det()` is 0, or NaN
+when a pivot is NaN or a zero pivot meets an infinite one.
 
 ```fortran
 use, intrinsic :: iso_c_binding, only: c_double

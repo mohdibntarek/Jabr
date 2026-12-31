@@ -361,6 +361,8 @@ export declare class Jabr implements JabrOwner {
     herkInto(C: MatrixLike, A: MatrixLike, opts?: any): MatrixLike;
     her2k(A: MatrixLike, B: MatrixLike, opts?: any): MatrixLike;
     her2kInto(C: MatrixLike, A: MatrixLike, B: MatrixLike, opts?: any): MatrixLike;
+    /** Order of a rank-k result: rows of op(A) for the `trans` option. */
+    private _rankkOrder;
     private _rankkInto;
     symm(A: MatrixLike, B: MatrixLike, opts?: any): MatrixLike;
     symmInto(C: MatrixLike, A: MatrixLike, B: MatrixLike, opts?: any): MatrixLike;
@@ -397,7 +399,7 @@ export declare class Jabr implements JabrOwner {
     factorize(A: MatrixLike, opts?: OperationOptions): LUFactor;
     det(x: DenseFactorization | MatrixLike | any, opts?: OperationOptions): number | Complex;
     logabsdet(x: DenseFactorization | MatrixLike | any, opts?: OperationOptions): [number, number | Complex];
-    logdet(x: CholeskyFactor | DenseFactorization | MatrixLike | any, opts?: OperationOptions): number;
+    logdet(x: CholeskyFactor | DenseFactorization | MatrixLike | any, opts?: OperationOptions): number | Complex;
     issuccess(F: DenseFactorization): boolean;
     close(): void;
 }

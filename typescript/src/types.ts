@@ -1,5 +1,7 @@
 /** Shared scalar, descriptor and option types for the Jabr TS/JS wrapper. */
 
+import { InvalidArgument } from "./errors.js";
+
 export const SUPPORTED_DTYPES = ["f32", "f64", "c32", "c64"] as const;
 export type Dtype = (typeof SUPPORTED_DTYPES)[number];
 export type RealDtype = "f32" | "f64";
@@ -86,6 +88,29 @@ export function makeRealArray(tag: Dtype, count = 1): RealTypedArray {
   return new (realTypedArrayFor(tag))(count);
 }
 
+/**
+ * `z / |z|`, with infinite components treated as ±1 (and the finite components
+ * of an infinite value as 0), so an infinite pivot keeps its sign instead of
+ * giving `Inf / Inf = NaN`.
+ */
+export function unitComplex(z: Complex): Complex {
+  let { re, im } = z;
+  if (Math.abs(re) === Infinity || Math.abs(im) === Infinity) {
+    const inf = (x: number) => (Math.abs(x) === Infinity ? Math.sign(x) : Number.isNaN(x) ? x : 0);
+    re = inf(re);
+    im = inf(im);
+  }
+  // Scale by the larger component first, so a finite value whose modulus
+  // overflows (1.5e308+1.5e308i) still has a direction.
+  const big = Math.max(Math.abs(re), Math.abs(im));
+  if (big > 0 && Number.isFinite(big)) {
+    re /= big;
+    im /= big;
+  }
+  const a = Math.hypot(re, im);
+  return { re: re / a, im: im / a };
+}
+
 export function toComplex(value: ScalarValue): Complex {
   if (typeof value === "number") return { re: value, im: 0 };
   if (Array.isArray(value)) {
@@ -105,6 +130,23 @@ export function isComplexValue(value: unknown): boolean {
   );
 }
 
+/**
+ * A scalar for a real dtype. A complex value with a nonzero imaginary part
+ * (e.g. a complex alpha for a real matrix) is an error, never silently cut to
+ * its real part: the caller must use a complex dtype.
+ */
+export function realScalarValue(tag: Dtype, value: ScalarValue): number {
+  if (typeof value === "number") return value;
+  const c = toComplex(value);
+  // A NaN in either part is NaN (e.g. the sign of a NaN pivot is NaN+NaNi).
+  if (Number.isNaN(c.im)) return NaN;
+  if (c.im !== 0)
+    throw new InvalidArgument(
+      `cannot use the complex value ${c.re}${c.im < 0 ? "-" : "+"}${Math.abs(c.im)}i with real dtype ${tag}; use a complex dtype`,
+    );
+  return c.re;
+}
+
 export function writeScalarAt(
   data: RealTypedArray,
   componentOffset: number,
@@ -116,8 +158,7 @@ export function writeScalarAt(
     data[componentOffset] = c.re;
     data[componentOffset + 1] = c.im;
   } else {
-    const v = typeof value === "number" ? value : toComplex(value).re;
-    data[componentOffset] = v;
+    data[componentOffset] = realScalarValue(tag, value);
   }
 }
 
@@ -137,15 +178,15 @@ export function sameComplex(a: Complex, b: Complex): boolean {
 }
 
 export function conjValue(tag: Dtype, value: ScalarValue): ScalarValue {
-  if (!isComplex(tag)) return typeof value === "number" ? value : toComplex(value).re;
+  if (!isComplex(tag)) return realScalarValue(tag, value);
   const c = toComplex(value);
   return { re: c.re, im: -c.im };
 }
 
 export function addScalar(tag: Dtype, a: ScalarValue, b: ScalarValue): ScalarValue {
   if (!isComplex(tag)) {
-    const av = typeof a === "number" ? a : toComplex(a).re;
-    const bv = typeof b === "number" ? b : toComplex(b).re;
+    const av = realScalarValue(tag, a);
+    const bv = realScalarValue(tag, b);
     return av + bv;
   }
   const x = toComplex(a);
@@ -155,8 +196,8 @@ export function addScalar(tag: Dtype, a: ScalarValue, b: ScalarValue): ScalarVal
 
 export function subScalar(tag: Dtype, a: ScalarValue, b: ScalarValue): ScalarValue {
   if (!isComplex(tag)) {
-    const av = typeof a === "number" ? a : toComplex(a).re;
-    const bv = typeof b === "number" ? b : toComplex(b).re;
+    const av = realScalarValue(tag, a);
+    const bv = realScalarValue(tag, b);
     return av - bv;
   }
   const x = toComplex(a);
@@ -166,8 +207,8 @@ export function subScalar(tag: Dtype, a: ScalarValue, b: ScalarValue): ScalarVal
 
 export function mulScalar(tag: Dtype, a: ScalarValue, b: ScalarValue): ScalarValue {
   if (!isComplex(tag)) {
-    const av = typeof a === "number" ? a : toComplex(a).re;
-    const bv = typeof b === "number" ? b : toComplex(b).re;
+    const av = realScalarValue(tag, a);
+    const bv = realScalarValue(tag, b);
     return av * bv;
   }
   const x = toComplex(a);
@@ -177,8 +218,8 @@ export function mulScalar(tag: Dtype, a: ScalarValue, b: ScalarValue): ScalarVal
 
 export function divScalar(tag: Dtype, a: ScalarValue, b: ScalarValue): ScalarValue {
   if (!isComplex(tag)) {
-    const av = typeof a === "number" ? a : toComplex(a).re;
-    const bv = typeof b === "number" ? b : toComplex(b).re;
+    const av = realScalarValue(tag, a);
+    const bv = realScalarValue(tag, b);
     return av / bv;
   }
   const x = toComplex(a);
@@ -191,25 +232,25 @@ export function divScalar(tag: Dtype, a: ScalarValue, b: ScalarValue): ScalarVal
 }
 
 export function negScalar(tag: Dtype, a: ScalarValue): ScalarValue {
-  if (!isComplex(tag)) return -(typeof a === "number" ? a : toComplex(a).re);
+  if (!isComplex(tag)) return -realScalarValue(tag, a);
   const x = toComplex(a);
   return { re: -x.re, im: -x.im };
 }
 
 export function isZeroScalar(tag: Dtype, a: ScalarValue): boolean {
-  if (!isComplex(tag)) return (typeof a === "number" ? a : toComplex(a).re) === 0;
+  if (!isComplex(tag)) return realScalarValue(tag, a) === 0;
   const x = toComplex(a);
   return x.re === 0 && x.im === 0;
 }
 
 export function isOneScalar(tag: Dtype, a: ScalarValue): boolean {
-  if (!isComplex(tag)) return (typeof a === "number" ? a : toComplex(a).re) === 1;
+  if (!isComplex(tag)) return realScalarValue(tag, a) === 1;
   const x = toComplex(a);
   return x.re === 1 && x.im === 0;
 }
 
 export function absScalar(tag: Dtype, a: ScalarValue): number {
-  if (!isComplex(tag)) return Math.abs(typeof a === "number" ? a : toComplex(a).re);
+  if (!isComplex(tag)) return Math.abs(realScalarValue(tag, a));
   const x = toComplex(a);
   return Math.hypot(x.re, x.im);
 }

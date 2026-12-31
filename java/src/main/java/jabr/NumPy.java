@@ -50,22 +50,27 @@ public final class NumPy {
     public static double[] slogdet(Matrix a) {
         if (a.rows != a.cols) throw new JabrException("slogdet: matrix must be square", 2, 0);
         Workspace ws = Workspace.defaultWorkspace();
-        LUFactor f;
-        try {
-            f = ws.lu(a);
-        } catch (JabrException e) {
-            if (e.isSingular()) return new double[] {0.0, Double.NEGATIVE_INFINITY};
-            throw e;
-        }
+        // No singularity check: the LU runs past a zero pivot, so every pivot
+        // is inspected and a NaN pivot wins over a zero one (as in Julia).
+        LUFactor f = ws.lu(a, false);
         double sign = 1.0;
         double logabs = 0.0;
+        boolean zero = false;
         for (int i = 0; i < a.rows; ++i) {
             double d = f.data.get(i, i);
+            // A NaN pivot (NaN input) has an undefined sign and log-determinant.
+            if (Double.isNaN(d)) return new double[] {Double.NaN, Double.NaN};
             double ad = Math.abs(d);
-            if (ad == 0.0) return new double[] {0.0, Double.NEGATIVE_INFINITY};
+            if (ad == 0.0) {
+                zero = true;
+                continue;
+            }
             logabs += Math.log(ad);
             sign *= d >= 0 ? 1.0 : -1.0;
         }
+        // A zero pivot with an infinite one is NaN too (-Inf + Inf, as in Julia).
+        if (zero && logabs == Double.POSITIVE_INFINITY) return new double[] {Double.NaN, Double.NaN};
+        if (zero) return new double[] {0.0, Double.NEGATIVE_INFINITY};
         int parity = 0;
         int[] p = f.P();
         for (int i = 0; i < p.length; ++i)

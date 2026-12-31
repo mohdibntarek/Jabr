@@ -91,17 +91,17 @@ func (ws *Workspace[T]) eigenSym(a *Matrix[T], opts EigenOptions, vectors bool) 
 	n := a.Rows
 	threads := ws.threadCount(opts.Threads)
 	ws.mu.Lock()
-	defer ws.mu.Unlock()
+	defer ws.unlock()
 	if err := ws.checkLocked(); err != nil {
 		return nil, err
 	}
 	vptr, read, keep := realBuffer(ws.tag, n)
-	ad := a.desc()
+	ad := ws.mdesc(a)
 	var raw *Matrix[T]
 	var vd *matrixDesc
 	if vectors {
 		raw = NewMatrixLayout[T](n, n, ColMajorLayout)
-		d := raw.desc()
+		d := ws.mdesc(raw)
 		vd = &d
 	}
 	status, info := cEigenSym(ws.tag, ws.ptr, &ad, vptr, vd, !opts.Lower, threads)
@@ -189,7 +189,7 @@ func (ws *Workspace[T]) eigen(a *Matrix[T], threads int, vectors bool) (*EigenFa
 	n := a.Rows
 	threads = ws.threadCount(threads)
 	ws.mu.Lock()
-	defer ws.mu.Unlock()
+	defer ws.unlock()
 	if err := ws.checkLocked(); err != nil {
 		return nil, err
 	}
@@ -200,13 +200,17 @@ func (ws *Workspace[T]) eigen(a *Matrix[T], threads int, vectors bool) (*EigenFa
 	var vd *matrixDesc
 	if vectors {
 		vptr, readV, keepV = complexBuffer(ws.tag, n*n)
+		// The descriptor holds the address as a uintptr: pin it (see mdesc).
+		if vptr != nil {
+			ws.pin.Pin(vptr)
+		}
 		ld := n
 		if ld < 1 {
 			ld = 1
 		}
 		vd = &matrixDesc{data: uintptr(vptr), rows: uintptr(n), cols: uintptr(n), ld: uintptr(ld), layout: int32(ColMajorLayout)}
 	}
-	ad := a.desc()
+	ad := ws.mdesc(a)
 	status, info := cEigenGeneral(ws.tag, ws.ptr, &ad, wptr, vd, threads)
 	runtime.KeepAlive(a)
 	runtime.KeepAlive(keepW)
@@ -309,7 +313,7 @@ func (ws *Workspace[T]) svd(a *Matrix[T], opts SVDOptions, vectors bool) (*SVDFa
 	}
 	threads := ws.threadCount(opts.Threads)
 	ws.mu.Lock()
-	defer ws.mu.Unlock()
+	defer ws.unlock()
 	if err := ws.checkLocked(); err != nil {
 		return nil, err
 	}
@@ -319,10 +323,10 @@ func (ws *Workspace[T]) svd(a *Matrix[T], opts SVDOptions, vectors bool) (*SVDFa
 	if vectors {
 		u = NewMatrixLayout[T](m, ucols, ColMajorLayout)
 		vt = NewMatrixLayout[T](vrows, n, ColMajorLayout)
-		du, dv := u.desc(), vt.desc()
+		du, dv := ws.mdesc(u), ws.mdesc(vt)
 		ud, vd = &du, &dv
 	}
-	ad := a.desc()
+	ad := ws.mdesc(a)
 	status, info := cSVDFactor(ws.tag, ws.ptr, &ad, ud, sptr, vd, opts.Full, threads)
 	runtime.KeepAlive(a)
 	runtime.KeepAlive(u)

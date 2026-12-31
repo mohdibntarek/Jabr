@@ -76,9 +76,11 @@ const native = await loadJabr({
 
 `target: "auto"` (the default) uses the WASI module in browsers/workers and
 tries the native library in server runtimes, falling back to WASI if no
-library can be built or found. A native library that is found but reports a
-different C ABI version raises a `JabrError` instead of falling back. `mode`
-is accepted as an alias for `target`.
+library can be built or found, or Koffi is not installed (a `NativeUnavailable`
+error). A native library that is found but reports a different C ABI version
+raises a `JabrError` instead of falling back, as does any other error, such as
+an invalid `JABR_*` setting or a library that fails to load. `mode` is
+accepted as an alias for `target`.
 
 ### Backend: native C ABI (not WASI), multithreaded
 
@@ -143,10 +145,15 @@ The package also installs a `jabr-build` command (also
 JS/TS build dependencies:
 
 ```sh
-jabr-build --types all --force    # rebuild WASI module + native libjabr
+jabr-build --types all            # rebuild WASI module + native libjabr
 jabr-build --wasi-only            # only typescript/jabr.wasm
 jabr-build --lib-only             # only native/zig-out/lib/libjabr.*
+jabr-build --types f64 --force    # libjabr with exactly f64
 ```
+
+Without `--force`, the native library also keeps the types its existing build
+recorded, so a narrower `--types` never drops types other bindings sharing
+`native/zig-out` rely on.
 
 Environment variables mirror the Julia and Python workflows:
 
@@ -159,8 +166,8 @@ Environment variables mirror the Julia and Python workflows:
 - `JABR_NATIVE_DIR` — override the repository's `native/` directory
 - `JABR_LIB_DIR` — extra directory searched for `libjabr`
 
-`jabr-build` records the compiled scalar types in
-`native/zig-out/lib/.jabr-types`; `jabr.hasTypes` / `jabr.hasType(tag)` report
+`zig build lib` records the compiled scalar types in
+`native/zig-out/lib/libjabr.types`; `jabr.hasTypes` / `jabr.hasType(tag)` report
 what the loaded library exports.
 
 ## Install WASM for a bundler-based frontend

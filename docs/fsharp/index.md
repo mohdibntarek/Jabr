@@ -32,9 +32,9 @@ The F# project references `csharp/Jabr.csproj`, so the C# `Loader` locates or
 builds `libjabr` automatically:
 
 1. `JABR_LIB` selects an explicit shared library file or directory.
-2. Otherwise `native/zig-out/lib/libjabr.{so,dylib,dll}` is reused when fresh
+2. Otherwise `native/zig-out/lib/libjabr.{so,dylib}` (`native/zig-out/bin/jabr.dll` on Windows) is reused when fresh
    relative to `native/build.zig`, `native/include/jabr.h` and
-   `native/src/**/*.zig`; an explicit `JABR_TYPES` must match `.jabr-types`.
+   `native/src/**/*.zig`; an explicit `JABR_TYPES` must match `libjabr.types`.
 3. Missing or stale libraries are built with `zig build lib -Dtypes=<types>`
    in `native/` using `JABR_ZIG` (default `zig`). `JABR_TYPES` defaults to
    `all`.

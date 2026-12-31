@@ -2,6 +2,7 @@ package jabr
 
 import (
 	"fmt"
+	"math"
 	"unsafe"
 )
 
@@ -217,6 +218,35 @@ func (m *Matrix[T]) Adjoint() *Matrix[T] {
 		}
 	}
 	return out
+}
+
+// checkSpan verifies that the exported shape fields describe memory inside
+// m.Data: libjabr trusts the descriptor, so a short slice (or a negative or
+// too-small Ld) would make it read or write out of bounds.
+func (m *Matrix[T]) checkSpan() error {
+	if m.Rows < 0 || m.Cols < 0 || m.Ld < 0 {
+		return errNegativeSize
+	}
+	if m.Layout != RowMajorLayout && m.Layout != ColMajorLayout {
+		return fmt.Errorf("invalid layout %d", m.Layout)
+	}
+	if m.Rows == 0 || m.Cols == 0 {
+		return nil
+	}
+	inner, outer := m.Cols, m.Rows
+	if m.Layout == ColMajorLayout {
+		inner, outer = m.Rows, m.Cols
+	}
+	if m.Ld < inner {
+		return fmt.Errorf("leading dimension %d is smaller than %d", m.Ld, inner)
+	}
+	if outer > 1 && m.Ld > (math.MaxInt-inner)/(outer-1) {
+		return fmt.Errorf("a %dx%d matrix with leading dimension %d overflows the address space", m.Rows, m.Cols, m.Ld)
+	}
+	if need := (outer-1)*m.Ld + inner; len(m.Data) < need {
+		return fmt.Errorf("data has %d elements; a %dx%d matrix with leading dimension %d needs %d", len(m.Data), m.Rows, m.Cols, m.Ld, need)
+	}
+	return nil
 }
 
 func (m *Matrix[T]) desc() matrixDesc {

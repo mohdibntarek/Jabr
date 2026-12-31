@@ -44,7 +44,8 @@ backends: `frontend` is the standalone single-threaded WASI module, while
 `backend` loads the regular native `libjabr` build (not WASI) with a real
 pthread worker pool for multithreaded BLAS-3/factorization work. In `"auto"`
 mode, browsers/workers use the bundled WASI module, while server runtimes
-prefer the native library and fall back to WASI when it is unavailable. If
+prefer the native library and fall back to WASI when none is found or Koffi
+is missing (other errors, such as an invalid `JABR_*` setting, are thrown). If
 backend mode cannot find libjabr and Zig is installed, it builds it
 automatically (`zig build lib`) just like Julia's `compile_zig` preference;
 set
@@ -53,8 +54,7 @@ control it. Environment variables mirror the other wrappers:
 `JABR_TYPES`, `JABR_ZIG`, `JABR_LIB`, `JABR_AUTO_BUILD=0`,
 `JABR_REBUILD=1`, `JABR_NATIVE_DIR`, and `JABR_LIB_DIR`. Rebuild both the
 WASI module and native library later with
-`jabr-build --types all --force` (or `npm run jabr-build -- --types all
---force`). In bundler-based frontends, pass the WASM asset explicitly:
+`jabr-build --types all` (or `npm run jabr-build -- --types all`). In bundler-based frontends, pass the WASM asset explicitly:
 
 ```js
 import wasmUrl from "jabr/wasm?url";

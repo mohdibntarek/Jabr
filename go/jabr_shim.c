@@ -29,6 +29,14 @@ static void *open_library(const char *path) {
 #endif
 }
 
+static void close_library(void *lib) {
+#ifdef _WIN32
+    FreeLibrary((HMODULE)lib);
+#else
+    dlclose(lib);
+#endif
+}
+
 static void *find_symbol(void *lib, const char *name) {
 #ifdef _WIN32
     return (void *)GetProcAddress((HMODULE)lib, name);
@@ -463,6 +471,8 @@ static void load_symbols(void) {
 int jabr_go_library_loaded(void) { return g_lib != NULL; }
 const char *jabr_go_last_error(void) { return g_error; }
 
+void jabr_go_unload(void);
+
 int jabr_go_load(const char *path) {
     if (g_lib != NULL) return 0;
     if (path == NULL || path[0] == '\0') {
@@ -479,10 +489,23 @@ int jabr_go_load(const char *path) {
         p_jabr_status_string == NULL || p_jabr_scalar_size == NULL ||
         p_jabr_scalar_align == NULL) {
         set_error("loaded %s, but required Jabr C ABI symbols are missing (rebuild with Zig 0.17+)", path);
-        g_lib = NULL;
+        jabr_go_unload();
         return -1;
     }
     return 0;
+}
+
+/* Closes the library (e.g. after an ABI version mismatch), so a later load can
+   open a rebuilt or different one. The other symbol pointers are only used
+   while a library is loaded and are reassigned by the next load. */
+void jabr_go_unload(void) {
+    if (g_lib != NULL) close_library(g_lib);
+    g_lib = NULL;
+    p_jabr_version = NULL;
+    p_jabr_has_type = NULL;
+    p_jabr_status_string = NULL;
+    p_jabr_scalar_size = NULL;
+    p_jabr_scalar_align = NULL;
 }
 
 int jabr_go_version(void) { return p_jabr_version ? p_jabr_version() : 0; }

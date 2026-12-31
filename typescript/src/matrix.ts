@@ -21,6 +21,7 @@ import {
   typedArrayFor,
   validateShape,
   writeScalarAt,
+  realScalarValue,
 } from "./types.js";
 import { DimensionMismatch, InvalidArgument } from "./errors.js";
 
@@ -822,6 +823,31 @@ export function materializeMatrixLike(src: MatrixLike): JabrMatrix {
   return out;
 }
 
+/**
+ * Plain descriptor of a dense operand's logical values, for native calls that
+ * take no op flag. A transposed view is its base descriptor with rows/cols
+ * and layout swapped (no copy); conjugation is the identity for real dtypes,
+ * and a conjugated complex input is copied. A conjugated complex output
+ * cannot be written in place and is rejected.
+ */
+export function plainDenseRef(src: MatrixLike, what: string, output = false): MatRef {
+  const info = src._denseInfo();
+  if (!info.conj || !isComplex(src.dtype)) {
+    if (!info.transpose) return info.ref;
+    const r = info.ref;
+    return {
+      data: r.data,
+      offset: r.offset,
+      rows: r.cols,
+      cols: r.rows,
+      ld: r.ld,
+      layout: r.layout === 0 ? 1 : 0,
+    };
+  }
+  if (output) throw new InvalidArgument(`${what}: cannot write through a conjugated complex view`);
+  return materializeMatrixLike(src)._denseInfo().ref;
+}
+
 export interface TriInfo {
   ref: MatRef;
   upper: boolean;
@@ -982,7 +1008,9 @@ export class SymmetricView extends MatrixLike {
       ref: info.ref,
       upper: this.isUpper !== info.transpose,
       herm: this.isHermitian,
-      conjA: info.conj,
+      // The opposite triangle of the base storage holds the conjugates of a
+      // Hermitian matrix's entries, so a transposed base flips conjugation.
+      conjA: info.conj !== (this.isHermitian && info.transpose),
     };
   }
 
@@ -1289,7 +1317,7 @@ export function copyAsDtypeVector(
         ? (src as any)[i]
         : (src as JabrVector).get(i);
     if (isComplex(dtype) && !isComplexValue(v)) v = { re: Number(v), im: 0 };
-    else if (!isComplex(dtype) && isComplexValue(v)) v = toComplex(v).re;
+    else if (!isComplex(dtype) && isComplexValue(v)) v = realScalarValue(dtype, v);
     out.set(i, v);
   }
   return out;

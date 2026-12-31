@@ -112,107 +112,199 @@ internal static unsafe class Native
     internal delegate int SvdFn(IntPtr ws, JabrMatrix* a, JabrMatrix* u, double* s, JabrMatrix* vt,
         int full, nuint threads, nuint* info);
 
-    internal static readonly string Path;
-    private static readonly IntPtr Handle;
-
-    internal static VersionFn Version = null!;
-    internal static HasTypeFn HasType = null!;
-    internal static StatusStringFn StatusString = null!;
-    internal static ScalarSizeFn ScalarSize = null!;
-    internal static ScalarSizeFn ScalarAlign = null!;
-    internal static WorkspaceCreateFn WsCreate = null!;
-    internal static WorkspaceDestroyFn WsDestroy = null!;
-    internal static WorkspaceMaxFn WsMax = null!;
-    internal static GemmFn Gemm = null!;
-    internal static RankkFn Rankk = null!;
-    internal static SymmFn Symm = null!;
-    internal static TriMatrixFn Trmm = null!;
-    internal static TriMatrixFn Trsm = null!;
-    internal static GemmtFn Gemmt = null!;
-    internal static DotFn Dotu = null!;
-    internal static DotFn Dotc = null!;
-    internal static RealOutFn Nrm2 = null!;
-    internal static RealOutFn Asum = null!;
-    internal static IamaxFn Iamax = null!;
-    internal static AxpyFn Axpy = null!;
-    internal static AxpbyFn Axpby = null!;
-    internal static ScalFn Scal = null!;
-    internal static VecPairFn Copy = null!;
-    internal static VecPairFn Swap = null!;
-    internal static RotFn Rot = null!;
-    internal static RotgFn Rotg = null!;
-    internal static GemvFn Gemv = null!;
-    internal static SymvFn Symv = null!;
-    internal static TriVecFn Trmv = null!;
-    internal static TriVecFn Trsv = null!;
-    internal static GerFn Ger = null!;
-    internal static SyrFn Syr = null!;
-    internal static Syr2Fn Syr2 = null!;
-    internal static CholeskyFn Cholesky = null!;
-    internal static LuFn Lu = null!;
-    internal static QrFn Qr = null!;
-    internal static LdltFn Ldlt = null!;
-    internal static LdltFn LdltUnpivoted = null!;
-    internal static EigenSymFn EigenSym = null!;
-    internal static EigenGeneralFn EigenGeneral = null!;
-    internal static SvdFn Svd = null!;
-
-    static Native()
+    /// <summary>
+    /// The loaded library and its function delegates, loaded lazily by
+    /// <see cref="Lib"/>: a failure is a <see cref="JabrException"/> and the
+    /// next use tries again (e.g. after a rebuild). A static constructor would
+    /// instead fail every later use with TypeInitializationException.
+    /// </summary>
+    private sealed class Library
     {
-        Path = Loader.EnsureLibrary();
-        Handle = NativeLibrary.Load(Path);
-        Version = Load<VersionFn>("jabr_version");
-        if (Version() != 4)
-            throw new JabrException($"{Path} has an incompatible ABI version (expected 4)");
-        HasType = Load<HasTypeFn>("jabr_has_type");
-        StatusString = Load<StatusStringFn>("jabr_status_string");
-        ScalarSize = Load<ScalarSizeFn>("jabr_scalar_size");
-        ScalarAlign = Load<ScalarSizeFn>("jabr_scalar_align");
-        WsCreate = Load<WorkspaceCreateFn>("jabr_f64_workspace_create");
-        WsDestroy = Load<WorkspaceDestroyFn>("jabr_f64_workspace_destroy");
-        WsMax = Load<WorkspaceMaxFn>("jabr_f64_workspace_max_threads");
-        Gemm = Load<GemmFn>("jabr_f64_gemm");
-        Rankk = Load<RankkFn>("jabr_f64_rankk");
-        Symm = Load<SymmFn>("jabr_f64_symm");
-        Trmm = Load<TriMatrixFn>("jabr_f64_trmm");
-        Trsm = Load<TriMatrixFn>("jabr_f64_trsm");
-        Gemmt = Load<GemmtFn>("jabr_f64_gemmt");
-        Dotu = Load<DotFn>("jabr_f64_dotu");
-        Dotc = Load<DotFn>("jabr_f64_dotc");
-        Nrm2 = Load<RealOutFn>("jabr_f64_nrm2");
-        Asum = Load<RealOutFn>("jabr_f64_asum");
-        Iamax = Load<IamaxFn>("jabr_f64_iamax");
-        Axpy = Load<AxpyFn>("jabr_f64_axpy");
-        Axpby = Load<AxpbyFn>("jabr_f64_axpby");
-        Scal = Load<ScalFn>("jabr_f64_scal");
-        Copy = Load<VecPairFn>("jabr_f64_copy");
-        Swap = Load<VecPairFn>("jabr_f64_swap");
-        Rot = Load<RotFn>("jabr_f64_rot");
-        Rotg = Load<RotgFn>("jabr_f64_rotg");
-        Gemv = Load<GemvFn>("jabr_f64_gemv");
-        Symv = Load<SymvFn>("jabr_f64_symv");
-        Trmv = Load<TriVecFn>("jabr_f64_trmv");
-        Trsv = Load<TriVecFn>("jabr_f64_trsv");
-        Ger = Load<GerFn>("jabr_f64_ger");
-        Syr = Load<SyrFn>("jabr_f64_syr");
-        Syr2 = Load<Syr2Fn>("jabr_f64_syr2");
-        Cholesky = Load<CholeskyFn>("jabr_f64_cholesky_factor");
-        Lu = Load<LuFn>("jabr_f64_lu_factor_0b");
-        Qr = Load<QrFn>("jabr_f64_qr_factor_0b");
-        Ldlt = Load<LdltFn>("jabr_f64_ldlt_factor_0b");
-        LdltUnpivoted = Load<LdltFn>("jabr_f64_ldlt_unpivoted_factor_0b");
-        EigenSym = Load<EigenSymFn>("jabr_f64_eigen_sym");
-        EigenGeneral = Load<EigenGeneralFn>("jabr_f64_eigen_general");
-        Svd = Load<SvdFn>("jabr_f64_svd_factor");
+        internal readonly string Path;
+        private readonly IntPtr Handle;
+        internal readonly VersionFn Version;
+        internal readonly HasTypeFn HasType;
+        internal readonly StatusStringFn StatusString;
+        internal readonly ScalarSizeFn ScalarSize;
+        internal readonly ScalarSizeFn ScalarAlign;
+        internal readonly WorkspaceCreateFn WsCreate;
+        internal readonly WorkspaceDestroyFn WsDestroy;
+        internal readonly WorkspaceMaxFn WsMax;
+        internal readonly GemmFn Gemm;
+        internal readonly RankkFn Rankk;
+        internal readonly SymmFn Symm;
+        internal readonly TriMatrixFn Trmm;
+        internal readonly TriMatrixFn Trsm;
+        internal readonly GemmtFn Gemmt;
+        internal readonly DotFn Dotu;
+        internal readonly DotFn Dotc;
+        internal readonly RealOutFn Nrm2;
+        internal readonly RealOutFn Asum;
+        internal readonly IamaxFn Iamax;
+        internal readonly AxpyFn Axpy;
+        internal readonly AxpbyFn Axpby;
+        internal readonly ScalFn Scal;
+        internal readonly VecPairFn Copy;
+        internal readonly VecPairFn Swap;
+        internal readonly RotFn Rot;
+        internal readonly RotgFn Rotg;
+        internal readonly GemvFn Gemv;
+        internal readonly SymvFn Symv;
+        internal readonly TriVecFn Trmv;
+        internal readonly TriVecFn Trsv;
+        internal readonly GerFn Ger;
+        internal readonly SyrFn Syr;
+        internal readonly Syr2Fn Syr2;
+        internal readonly CholeskyFn Cholesky;
+        internal readonly LuFn Lu;
+        internal readonly QrFn Qr;
+        internal readonly LdltFn Ldlt;
+        internal readonly LdltFn LdltUnpivoted;
+        internal readonly EigenSymFn EigenSym;
+        internal readonly EigenGeneralFn EigenGeneral;
+        internal readonly SvdFn Svd;
+
+        internal Library()
+        {
+            try
+            {
+                Path = Loader.EnsureLibrary();
+            }
+            catch (Exception e) when (e is not JabrException)
+            {
+                throw new JabrException($"could not find or build libjabr: {e.Message}", inner: e);
+            }
+            try
+            {
+                Handle = NativeLibrary.Load(Path);
+            }
+            catch (Exception e)
+            {
+                // A missing file, the wrong architecture or a damaged library.
+                throw new JabrException($"could not load libjabr from {Path}: {e.Message}", inner: e);
+            }
+            try
+            {
+                Version = Load<VersionFn>("jabr_version");
+                if (Version() != 4)
+                    throw new JabrException($"{Path} has an incompatible ABI version (expected 4)");
+                HasType = Load<HasTypeFn>("jabr_has_type");
+                StatusString = Load<StatusStringFn>("jabr_status_string");
+                ScalarSize = Load<ScalarSizeFn>("jabr_scalar_size");
+                ScalarAlign = Load<ScalarSizeFn>("jabr_scalar_align");
+                WsCreate = Load<WorkspaceCreateFn>("jabr_f64_workspace_create");
+                WsDestroy = Load<WorkspaceDestroyFn>("jabr_f64_workspace_destroy");
+                WsMax = Load<WorkspaceMaxFn>("jabr_f64_workspace_max_threads");
+                Gemm = Load<GemmFn>("jabr_f64_gemm");
+                Rankk = Load<RankkFn>("jabr_f64_rankk");
+                Symm = Load<SymmFn>("jabr_f64_symm");
+                Trmm = Load<TriMatrixFn>("jabr_f64_trmm");
+                Trsm = Load<TriMatrixFn>("jabr_f64_trsm");
+                Gemmt = Load<GemmtFn>("jabr_f64_gemmt");
+                Dotu = Load<DotFn>("jabr_f64_dotu");
+                Dotc = Load<DotFn>("jabr_f64_dotc");
+                Nrm2 = Load<RealOutFn>("jabr_f64_nrm2");
+                Asum = Load<RealOutFn>("jabr_f64_asum");
+                Iamax = Load<IamaxFn>("jabr_f64_iamax");
+                Axpy = Load<AxpyFn>("jabr_f64_axpy");
+                Axpby = Load<AxpbyFn>("jabr_f64_axpby");
+                Scal = Load<ScalFn>("jabr_f64_scal");
+                Copy = Load<VecPairFn>("jabr_f64_copy");
+                Swap = Load<VecPairFn>("jabr_f64_swap");
+                Rot = Load<RotFn>("jabr_f64_rot");
+                Rotg = Load<RotgFn>("jabr_f64_rotg");
+                Gemv = Load<GemvFn>("jabr_f64_gemv");
+                Symv = Load<SymvFn>("jabr_f64_symv");
+                Trmv = Load<TriVecFn>("jabr_f64_trmv");
+                Trsv = Load<TriVecFn>("jabr_f64_trsv");
+                Ger = Load<GerFn>("jabr_f64_ger");
+                Syr = Load<SyrFn>("jabr_f64_syr");
+                Syr2 = Load<Syr2Fn>("jabr_f64_syr2");
+                Cholesky = Load<CholeskyFn>("jabr_f64_cholesky_factor");
+                Lu = Load<LuFn>("jabr_f64_lu_factor_0b");
+                Qr = Load<QrFn>("jabr_f64_qr_factor_0b");
+                Ldlt = Load<LdltFn>("jabr_f64_ldlt_factor_0b");
+                LdltUnpivoted = Load<LdltFn>("jabr_f64_ldlt_unpivoted_factor_0b");
+                EigenSym = Load<EigenSymFn>("jabr_f64_eigen_sym");
+                EigenGeneral = Load<EigenGeneralFn>("jabr_f64_eigen_general");
+                Svd = Load<SvdFn>("jabr_f64_svd_factor");
+            }
+            catch (Exception e)
+            {
+                // Unload a library that fails the checks (wrong ABI, missing
+                // symbols), so a later attempt can load a rebuilt one.
+                NativeLibrary.Free(Handle);
+                if (e is JabrException) throw;
+                throw new JabrException($"could not load libjabr from {Path}: {e.Message}", inner: e);
+            }
+        }
+
+        private T Load<T>(string name) where T : Delegate
+        {
+            IntPtr symbol;
+            if (!NativeLibrary.TryGetExport(Handle, name, out symbol))
+                throw new JabrException($"symbol {name} is missing from {Path}");
+            return (T)Marshal.GetDelegateForFunctionPointer(symbol, typeof(T));
+        }
     }
 
-    private static T Load<T>(string name) where T : Delegate
+    private static Library? _library;
+    private static readonly object Gate = new();
+
+    /// <summary>The loaded library, loading it on first use (retried after a failure).</summary>
+    private static Library Lib()
     {
-        IntPtr symbol;
-        if (!NativeLibrary.TryGetExport(Handle, name, out symbol))
-            throw new JabrException($"symbol {name} is missing from {Path}");
-        return (T)Marshal.GetDelegateForFunctionPointer(symbol, typeof(T));
+        var lib = Volatile.Read(ref _library);
+        if (lib != null) return lib;
+        lock (Gate)
+        {
+            if (_library == null) Volatile.Write(ref _library, new Library());
+            return _library!;
+        }
     }
+
+    internal static string Path => Lib().Path;
+    internal static VersionFn Version => Lib().Version;
+    internal static HasTypeFn HasType => Lib().HasType;
+    internal static StatusStringFn StatusString => Lib().StatusString;
+    internal static ScalarSizeFn ScalarSize => Lib().ScalarSize;
+    internal static ScalarSizeFn ScalarAlign => Lib().ScalarAlign;
+    internal static WorkspaceCreateFn WsCreate => Lib().WsCreate;
+    internal static WorkspaceDestroyFn WsDestroy => Lib().WsDestroy;
+    internal static WorkspaceMaxFn WsMax => Lib().WsMax;
+    internal static GemmFn Gemm => Lib().Gemm;
+    internal static RankkFn Rankk => Lib().Rankk;
+    internal static SymmFn Symm => Lib().Symm;
+    internal static TriMatrixFn Trmm => Lib().Trmm;
+    internal static TriMatrixFn Trsm => Lib().Trsm;
+    internal static GemmtFn Gemmt => Lib().Gemmt;
+    internal static DotFn Dotu => Lib().Dotu;
+    internal static DotFn Dotc => Lib().Dotc;
+    internal static RealOutFn Nrm2 => Lib().Nrm2;
+    internal static RealOutFn Asum => Lib().Asum;
+    internal static IamaxFn Iamax => Lib().Iamax;
+    internal static AxpyFn Axpy => Lib().Axpy;
+    internal static AxpbyFn Axpby => Lib().Axpby;
+    internal static ScalFn Scal => Lib().Scal;
+    internal static VecPairFn Copy => Lib().Copy;
+    internal static VecPairFn Swap => Lib().Swap;
+    internal static RotFn Rot => Lib().Rot;
+    internal static RotgFn Rotg => Lib().Rotg;
+    internal static GemvFn Gemv => Lib().Gemv;
+    internal static SymvFn Symv => Lib().Symv;
+    internal static TriVecFn Trmv => Lib().Trmv;
+    internal static TriVecFn Trsv => Lib().Trsv;
+    internal static GerFn Ger => Lib().Ger;
+    internal static SyrFn Syr => Lib().Syr;
+    internal static Syr2Fn Syr2 => Lib().Syr2;
+    internal static CholeskyFn Cholesky => Lib().Cholesky;
+    internal static LuFn Lu => Lib().Lu;
+    internal static QrFn Qr => Lib().Qr;
+    internal static LdltFn Ldlt => Lib().Ldlt;
+    internal static LdltFn LdltUnpivoted => Lib().LdltUnpivoted;
+    internal static EigenSymFn EigenSym => Lib().EigenSym;
+    internal static EigenGeneralFn EigenGeneral => Lib().EigenGeneral;
+    internal static SvdFn Svd => Lib().Svd;
 
     internal static void CheckStatus(string op, int status, nuint info)
     {

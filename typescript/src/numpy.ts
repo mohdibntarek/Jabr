@@ -18,6 +18,7 @@ import {
   realDtype,
   subScalar,
   toComplex,
+  unitComplex,
   writeScalarAt,
 } from "./types.js";
 import { DimensionMismatch, InvalidArgument, JabrError, SingularError } from "./errors.js";
@@ -256,7 +257,7 @@ export class NumpyLinalgAPI {
     if (A.rows !== A.cols)
       throw new DimensionMismatch(`det requires a square matrix, got ${A.rows}\u00d7${A.cols}`);
     return owner
-      .lu(A, { check: opts.check ?? true, threads: opts.threads, ws: opts.ws ?? opts.workspace })
+      .lu(A, { check: opts.check ?? false, threads: opts.threads, ws: opts.ws ?? opts.workspace })
       .det();
   }
 
@@ -270,16 +271,21 @@ export class NumpyLinalgAPI {
     const tag = A.dtype;
     let logabs = 0;
     let zero = false;
+    let nan = false;
     let sign: ScalarValue = isComplex(tag) ? { re: 1, im: 0 } : 1;
     for (let i = 0; i < n; i++) {
       const v = F.factors.get(i, i);
+      // Any NaN component counts: |Inf+NaN i| is +Inf, so the NaN would not
+      // reach logabs.
+      const c = toComplex(v);
+      if (Number.isNaN(c.re) || Number.isNaN(c.im)) nan = true;
       const aVal = absScalar(tag, v);
       if (aVal === 0) {
         zero = true;
       } else {
         logabs += Math.log(aVal);
         const z = toComplex(v);
-        sign = mulScalar(tag, sign, { re: z.re / aVal, im: z.im / aVal } as any);
+        sign = mulScalar(tag, sign, unitComplex(z) as any);
       }
     }
     const p = F.p;
@@ -288,6 +294,10 @@ export class NumpyLinalgAPI {
       for (let j = i + 1; j < p.length; j++) if (p[i] > p[j]) parity ^= 1;
     }
     if (parity) sign = negScalar(tag, sign);
+    // A NaN pivot makes the result undefined even when another pivot is zero.
+    // A zero pivot with an infinite one is NaN too (-Inf + Inf, as in Julia).
+    if (nan || Number.isNaN(logabs) || (zero && logabs === Infinity))
+      return [isComplex(tag) ? { re: NaN, im: NaN } : NaN, NaN];
     if (zero) return [isComplex(tag) ? { re: 0, im: 0 } : 0, -Infinity];
     return [isComplex(tag) ? sign : Number((sign as any).re ?? sign), logabs];
   }

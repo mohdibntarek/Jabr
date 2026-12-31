@@ -9,12 +9,15 @@ packages work without any extra environment variables.
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import subprocess
+import time
 import sys
 from pathlib import Path
 
 from setuptools.command.build_py import build_py as _build_py
+from setuptools.command.sdist import sdist as _sdist
 
 try:
     from setuptools.command.bdist_wheel import bdist_wheel as _bdist_wheel
@@ -40,25 +43,83 @@ def _native_dir(project_dir: Path):
     return _repo_root(project_dir) / "native"
 
 
-def _marker(native: Path):
-    return native / "zig-out" / "lib" / ".jabr-types"
+def _wheel_types() -> str:
+    # A blank JABR_TYPES means unset (every type), as in the runtime loader.
+    return (os.environ.get("JABR_TYPES") or "").strip() or "all"
 
 
-def _find_lib(project_dir: Path):
-    env = os.environ.get("JABR_LIB")
+def _wheel_cpu() -> str:
+    # A wheel is installed on other machines, so its library targets Zig's
+    # portable baseline CPU unless JABR_ZIG_CPU asks for another (e.g.
+    # "native" for a wheel used only on the build machine).
+    cpu = (os.environ.get("JABR_ZIG_CPU") or "").strip() or "baseline"
+    if not re.fullmatch(r"[A-Za-z0-9_+.-]+", cpu):
+        raise RuntimeError(f"JABR_ZIG_CPU={cpu!r} is not a Zig CPU name")
+    return cpu
+
+
+def _zig_out(native: Path, types: str) -> Path:
+    # Wheels are built under their own prefix, keyed by CPU and types, never
+    # in the shared native/zig-out: that library targets the host CPU, and
+    # building a narrower one there would drop types other bindings rely on.
+    wanted = _type_set(types)
+    tags = (
+        "all"
+        if wanted >= set(_ALL_TYPES)
+        else "-".join(t for t in _ALL_TYPES if t in wanted)
+    )
+    return native / "zig-out" / f"wheel-{_wheel_cpu()}-{tags}"
+
+
+def _record_for(lib: Path) -> Path:
+    # The types record of the build that produced `lib`: Zig writes it to
+    # zig-out/lib, also for Windows DLLs installed in zig-out/bin.
+    if lib.parent.name == "bin":
+        return lib.parent.parent / "lib" / "libjabr.types"
+    return lib.parent / "libjabr.types"
+
+
+_ALL_TYPES = ("f16", "f32", "f64", "f80", "f128", "c16", "c32", "c64", "c80", "c128")
+
+
+def _type_set(spec: str):
+    # Read like capi.zig reads -Dtypes: tags separated by commas or
+    # whitespace, and an empty list meaning every type.
+    tags = {t.lower() for t in re.split(r"[,\s]+", spec) if t}
+    if not tags or tags & {"all", "*"}:
+        tags = (tags - {"all", "*"}) | set(_ALL_TYPES)
+    return tags
+
+
+def _find_lib(project_dir: Path, types: str = None):
+    env = (os.environ.get("JABR_LIB") or "").strip()
     if env:
         p = Path(env)
+        # Build frontends may run this hook in a temporary directory (e.g. a
+        # wheel built from an unpacked sdist), where a relative path would
+        # name something else.
+        if not p.is_absolute():
+            raise RuntimeError(
+                f"JABR_LIB={env} must be an absolute path when building the Jabr "
+                "package (the build may run in a temporary directory)"
+            )
+        if p.is_dir():
+            # A directory holding libjabr, as in the runtime loaders.
+            for name in _lib_names():
+                if (p / name).is_file():
+                    return p / name
+            raise RuntimeError(f"JABR_LIB={env} does not contain libjabr")
         if p.is_file():
             return p
-        raise RuntimeError(
-            f"JABR_LIB points to {env}, which does not exist or is not a file."
-        )
+        raise RuntimeError(f"JABR_LIB points to {env}, which does not exist.")
     native = _native_dir(project_dir)
-    candidates = [
-        native / "zig-out" / "lib",
-        project_dir / "jabr" / "_lib",
-        project_dir / "native" / "zig-out" / "lib",
-    ]
+    # Zig installs Windows DLLs in zig-out/bin (import libraries stay in lib).
+    subdir = "bin" if sys.platform.startswith("win") else "lib"
+    # Only the wheel's own prefix: the shared native/zig-out library is built
+    # for the host CPU and may crash elsewhere (JABR_LIB can still name it).
+    # Nor is a copy in python/jabr/_lib, whose CPU is unknown: JABR_LIB names
+    # a prebuilt library explicitly.
+    candidates = [_zig_out(native, types or _wheel_types()) / subdir]
     for directory in candidates:
         for name in _lib_names():
             p = directory / name
@@ -67,71 +128,155 @@ def _find_lib(project_dir: Path):
     return None
 
 
+def _is_native_dir(native: Path) -> bool:
+    # `zig build` executes build.zig, so only Jabr's own Zig tree qualifies.
+    return all(
+        (native / rel).is_file()
+        for rel in ("build.zig", "include/jabr.h", "src/capi.zig", "src/jabr.zig")
+    )
+
+
+def _resolve_zig(zig: str):
+    """The absolute path of the Zig executable, or None. Zig runs from inside
+    native/, so a relative path is resolved here, against the caller's
+    directory. On Windows a path without .exe also finds zig.exe (as a shell
+    would; shutil.which only does this for paths from Python 3.12)."""
+    names = [zig]
+    if sys.platform.startswith("win") and not zig.lower().endswith(".exe"):
+        names.append(zig + ".exe")
+    for name in names:
+        found = shutil.which(name)
+        if found is not None and Path(found).is_file():
+            return os.path.abspath(found)
+    return None
+
+
 def _build_lib(project_dir: Path, types: str):
     native = _native_dir(project_dir)
-    if not (native / "build.zig").is_file():
+    if not _is_native_dir(native):
         return None
-    zig = os.environ.get("JABR_ZIG", "zig")
-    if shutil.which(zig) is None and not Path(zig).is_file():
+    unknown = _type_set(types) - set(_ALL_TYPES)
+    if unknown:
+        raise RuntimeError(
+            f"unknown scalar type(s) {', '.join(sorted(unknown))} in JABR_TYPES; "
+            f"valid tags are {', '.join(_ALL_TYPES)} or 'all'"
+        )
+    requested = (os.environ.get("JABR_ZIG") or "").strip()
+    zig = _resolve_zig(requested or "zig")
+    if zig is None:
+        # An explicitly requested Zig is used or reported, never treated as
+        # "Zig not installed" (which would bundle an existing library).
+        if requested:
+            raise RuntimeError(
+                f"the requested Zig {requested!r} (JABR_ZIG) was not found or is "
+                "not executable"
+            )
         return None
+    start = time.time()
     subprocess.run(
-        [zig, "build", "lib", f"-Dtypes={types}"],
+        # capi.zig accepts only exact lowercase tags: pass the normalized list.
+        [
+            zig,
+            "build",
+            "lib",
+            f"-Dtypes={','.join(t for t in _ALL_TYPES if t in _type_set(types))}",
+            f"-Dcpu={_wheel_cpu()}",
+            "--prefix",
+            str(_zig_out(native, types)),
+        ],
         cwd=str(native),
         check=True,
     )
-    lib = _find_lib(project_dir)
+    lib = _find_lib(project_dir, types)
+    # Zig keeps a cached library's old mtime when sources were touched but
+    # not changed; date the library to the build start (not now), so a source
+    # saved during the build still looks newer and triggers the next rebuild.
     if lib is not None:
-        marker = _marker(native)
-        marker.parent.mkdir(parents=True, exist_ok=True)
-        marker.write_text(types)
+        try:
+            os.utime(lib, (start, start))
+        except OSError:
+            pass
     return lib
 
 
+def _sources_newer(native: Path, lib: Path) -> bool:
+    """Whether any Zig source or the C header is newer than ``lib``."""
+    try:
+        built = lib.stat().st_mtime
+    except OSError:
+        return True
+    sources = [native / "build.zig", native / "include" / "jabr.h"]
+    src = native / "src"
+    if src.is_dir():
+        sources.extend(src.rglob("*.zig"))
+    for path in sources:
+        try:
+            if path.stat().st_mtime > built:
+                return True
+        except OSError:
+            continue
+    return False
+
+
 def _ensure_lib(project_dir: Path, required: bool = True):
-    env_types = os.environ.get("JABR_TYPES")
+    # A blank JABR_TYPES means unset, as in the runtime loader.
+    env_types = (os.environ.get("JABR_TYPES") or "").strip() or None
     # Default to every scalar type exported by the Zig C ABI; JABR_TYPES can
     # restrict the build, e.g. JABR_TYPES=f32,f64 or f32,f64,c32,c64.
     types = env_types if env_types is not None else "all"
-    lib = _find_lib(project_dir)
+    lib = _find_lib(project_dir, types)
     if lib is not None:
-        if env_types is None:
+        # An explicit JABR_LIB is bundled as given; JABR_TYPES only selects
+        # what a Zig build in native/ produces.
+        if (os.environ.get("JABR_LIB") or "").strip():
             return lib
         native = _native_dir(project_dir)
-        marker = _marker(native)
+        # The record of the wheel prefix's library.
+        marker = _record_for(lib)
         try:
-            matches = marker.is_file() and marker.read_text().strip() == types
+            # Unlike the runtime loaders (which accept extra types), a wheel
+            # bundles exactly the requested types (every type by default), so
+            # the match is exact.
+            matches = marker.is_file() and _type_set(marker.read_text()) == _type_set(
+                types
+            )
         except OSError:
             matches = False
-        if matches:
+        if matches and not _sources_newer(native, lib):
             return lib
-        # Explicit JABR_TYPES differs from the cached library: try a rebuild.
+        # The library is older than the Zig sources, or its recorded types
+        # differ from the wheel's: rebuild. A rebuild that cannot run or fails
+        # is an error, never a reason to bundle the existing, older library.
         try:
             built = _build_lib(project_dir, types)
-            if built is not None:
-                return built
         except (OSError, subprocess.CalledProcessError) as exc:
-            print(
-                f"Jabr: could not rebuild libjabr for JABR_TYPES={types}: {exc}; "
-                "using the existing library.",
-                file=sys.stderr,
+            raise RuntimeError(f"rebuilding {lib} for the wheel failed: {exc}") from exc
+        if built is None:
+            raise RuntimeError(
+                f"{lib} is out of date and cannot be rebuilt: Zig or Jabr's "
+                "native/ sources are not available (set JABR_LIB to bundle a "
+                "prebuilt library as is)"
             )
-        return lib
+        return built
     try:
         lib = _build_lib(project_dir, types)
     except (OSError, subprocess.CalledProcessError) as exc:
         if required:
             raise RuntimeError(
                 "Could not build libjabr for the Jabr Python package. "
-                "Install Zig 0.17+ and run `zig build lib -Dtypes=all` in the "
-                "repository's native/ directory (or set JABR_LIB to an "
-                f"existing shared library). Underlying error: {exc}"
+                "Install Zig 0.17+ (on PATH or JABR_ZIG) so the build can "
+                "produce a portable library under "
+                f"{_zig_out(_native_dir(project_dir), types)}, or set JABR_LIB "
+                f"to an existing shared library. Underlying error: {exc}"
             ) from exc
         return None
     if lib is None and required:
         raise RuntimeError(
-            f"libjabr was not found. Build it with `zig build lib -Dtypes={types}` "
-            "in the repository's native/ directory (requires Zig 0.17+), or "
-            "set JABR_LIB to an existing libjabr shared library."
+            "libjabr was not found for the wheel. The build needs Zig 0.17+ "
+            "(on PATH or JABR_ZIG) to build a portable library under "
+            f"{_zig_out(_native_dir(project_dir), types)}, or set JABR_LIB to an "
+            "existing libjabr shared library. A library in native/zig-out/lib is "
+            "built for the host CPU, so it is bundled only when JABR_LIB names it."
         )
     return lib
 
@@ -142,29 +287,29 @@ def make_cmdclasses(project_dir: Path):
     class build_py(_build_py):
         def run(self):
             super().run()
-            editable = bool(getattr(self, "editable_mode", False))
-            lib = _ensure_lib(project_dir, required=not editable)
-            if lib is None:
-                print(
-                    "Jabr: libjabr not found during editable install; build it "
-                    "or set JABR_LIB before importing jabr.",
-                    file=sys.stderr,
-                )
+            if getattr(self, "editable_mode", False):
+                # An editable install imports the source checkout, whose
+                # loader finds (or builds) native/zig-out itself; a bundled
+                # wheel library would never be used.
                 return
+            lib = _ensure_lib(project_dir)
             dest_dir = Path(self.build_lib) / "jabr" / "_lib"
             dest_dir.mkdir(parents=True, exist_ok=True)
             dest = dest_dir / _lib_names()[0]
             shutil.copy2(lib, dest)
             # Make sure wheel/sdist metadata sees the newly added data file.
             self._outputs = list(getattr(self, "_outputs", [])) + [str(dest)]
+            self._jabr_bundled = str(dest)
 
         def get_outputs(self, include_bytecode=True):
             outputs = list(super().get_outputs(include_bytecode=include_bytecode))
-            lib = _find_lib(project_dir)
-            if lib is not None and hasattr(self, "build_lib"):
-                outputs.append(
-                    str(Path(self.build_lib) / "jabr" / "_lib" / _lib_names()[0])
-                )
+            if getattr(self, "editable_mode", False):
+                return outputs  # run() bundles no library for editable installs
+            # Only what run() actually copied: looking the library up again
+            # here could fail (or build) inside a metadata query.
+            bundled = getattr(self, "_jabr_bundled", None)
+            if bundled is not None and bundled not in outputs:
+                outputs.append(bundled)
             return outputs
 
     class bdist_wheel(_bdist_wheel):
@@ -178,4 +323,19 @@ def make_cmdclasses(project_dir: Path):
             # but the Python code itself uses ctypes (not a CPython ABI).
             return "py3", "none", plat
 
-    return {"build_py": build_py, "bdist_wheel": bdist_wheel}
+    class sdist(_sdist):
+        def run(self):
+            # An sdist can only contain files under its project, so one made
+            # in python/ would lack native/ and could not build a wheel.
+            # (JABR_LIB does not help: it is read when the wheel is built,
+            # possibly elsewhere, and its library is not packed.)
+            if _repo_root(project_dir) != project_dir:
+                raise RuntimeError(
+                    "build the Jabr sdist from the repository root (its "
+                    "pyproject.toml includes the Zig sources in native/), not "
+                    "from python/ (a wheel alone can still be built there: "
+                    "python -m build --wheel python/)"
+                )
+            super().run()
+
+    return {"build_py": build_py, "bdist_wheel": bdist_wheel, "sdist": sdist}

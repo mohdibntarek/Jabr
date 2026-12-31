@@ -202,21 +202,36 @@ pub fn slogdet<T: Scalar>(a: &Matrix<T>) -> Result<(T, T::Real), Error> {
             threads: 0,
         },
     )?;
-    if f.info() != 0 {
-        return Ok((T::zero(), T::Real::from_f64(f64::NEG_INFINITY)));
-    }
+    // The LU runs to completion past a zero pivot (no check), so every pivot
+    // is inspected: a NaN pivot makes the result NaN even when another pivot
+    // is zero (as in Julia, where -Inf + NaN is NaN).
     let factors = f.factors();
     let mut sign = T::one();
     let mut logabs = 0.0f64;
+    let mut zero = false;
+    let mut nan = false;
     for i in 0..a.rows() {
         let d = factors.at(i, i);
-        let ad = d.abs_val();
-        let adf = ad.to_f64();
+        // d != d when any component is NaN; |Inf+NaN i| is +Inf, so the NaN
+        // would not reach logabs.
+        #[allow(clippy::eq_op)]
+        if d != d {
+            nan = true;
+        }
+        let adf = d.abs_f64();
         if adf == 0.0 {
-            return Ok((T::zero(), T::Real::from_f64(f64::NEG_INFINITY)));
+            zero = true;
+            continue;
         }
         logabs += adf.ln();
-        sign = sign * (d / T::from_f64(adf));
+        sign = sign * d.unit();
+    }
+    // A zero pivot with an infinite one is NaN too (-Inf + Inf, as in Julia).
+    if nan || logabs.is_nan() || (zero && logabs == f64::INFINITY) {
+        return Ok((T::from_f64(f64::NAN).unit(), T::Real::from_f64(f64::NAN)));
+    }
+    if zero {
+        return Ok((T::zero(), T::Real::from_f64(f64::NEG_INFINITY)));
     }
     let p = f.p();
     let mut parity = 0usize;

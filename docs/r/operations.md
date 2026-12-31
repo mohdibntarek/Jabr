@@ -105,9 +105,12 @@ examples and [BLAS calls](blas.md) for the explicit BLAS surface.
 
 Installation runs the bundled `configure` script, which executes
 `zig build lib -Dtypes=all` (all scalar types) with the Zig compiler found via `JABR_ZIG`,
-`ZIG` or `PATH`. Like `Jabr.Zig` and the Python build hook, a fresh
-`native/zig-out/lib/libjabr.a` with a matching `.jabr-types` marker is reused
-when present; set `JABR_REBUILD=1` to force a rebuild. Zig's default target is
+`ZIG` or `PATH`, into its own `native/zig-out/r-<cpu>` prefix. The archive
+is linked into the package, which may be installed on other machines, so it
+targets Zig's portable baseline CPU (`-Dcpu=baseline`); set
+`JABR_ZIG_CPU=native` for a faster build used only on this machine. A fresh
+library in that prefix with a matching `libjabr.types` record is reused when
+present; set `JABR_REBUILD=1` to force a rebuild. Zig's default target is
 the host architecture/OS/ABI, so the build is local and architecture
 independent; the static archive is linked into the R package. If `JABR_LIB`
 points at a prebuilt `libjabr.a`, that archive is used instead. In a

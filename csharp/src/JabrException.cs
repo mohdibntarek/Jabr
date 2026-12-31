@@ -13,6 +13,12 @@ public sealed class JabrException : Exception
         Info = info;
     }
 
+    /// <summary>
+    /// Set when an explicitly requested Zig (JABR_ZIG) could not be used. Such a
+    /// failure is never downgraded to "using the existing library".
+    /// </summary>
+    internal bool RequestedZig { get; init; }
+
     public bool IsSingular => Status == 5;
     public bool IsNotPositiveDefinite => Status == 6;
     public bool IsNoConvergence => Status == 7;

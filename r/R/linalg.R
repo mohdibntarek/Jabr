@@ -218,7 +218,7 @@ jabr_inv <- function(A, assume_a = "gen", lower = FALSE, check = TRUE,
   )
 }
 
-jabr_det <- function(A, check = TRUE, threads = NULL, workspace = NULL) {
+jabr_det <- function(A, check = FALSE, threads = NULL, workspace = NULL) {
   if (inherits(A, "jabr_factor")) {
     return(.jabr_factor_det(A))
   }
@@ -234,24 +234,52 @@ jabr_det <- function(A, check = TRUE, threads = NULL, workspace = NULL) {
   .jabr_factor_det(F)
 }
 
-.jabr_det_info <- function(d) {
-  a <- abs(d)
-  if (isTRUE(a == 0)) {
-    sign <- if (is.complex(d)) 0 + 0i else 0
-    return(list(logabsdet = -Inf, sign = sign))
-  }
-  if (is.complex(d)) {
-    sign <- d / a
-  } else {
-    sign <- if (d < 0) -1L else 1L
-  }
-  list(logabsdet = log(a), sign = sign)
+# z / |z|, with infinite parts treated as +-1 (and the finite parts of an
+# infinite value as 0), so an infinite pivot keeps its sign instead of giving
+# Inf / Inf = NaN.
+.jabr_unit <- function(z) {
+  re <- Re(z)
+  im <- Im(z)
+  inf <- is.infinite(re) | is.infinite(im)
+  re[inf] <- ifelse(is.infinite(re[inf]), sign(re[inf]), 0)
+  im[inf] <- ifelse(is.infinite(im[inf]), sign(im[inf]), 0)
+  # Scale by the larger component first, so a finite value whose modulus
+  # overflows (1.5e308+1.5e308i) still has a direction.
+  big <- pmax(abs(re), abs(im))
+  scale <- ifelse(!is.na(big) & big > 0 & is.finite(big), big, 1)
+  re <- re / scale
+  im <- im / scale
+  w <- complex(real = re, imaginary = im)
+  w / Mod(w)
 }
 
-jabr_logabsdet <- function(A, check = TRUE, threads = NULL,
+# log|det| and sign from the determinant's factors (see .jabr_factor_det_parts).
+.jabr_det_info <- function(parts) {
+  a <- abs(parts)
+  # A NaN pivot (NaN input) has an undefined sign and log-determinant.
+  # A zero pivot with an infinite one is NaN too (-Inf + Inf, as in Julia).
+  if (anyNA(parts) || (any(a == 0) && any(is.infinite(a)))) {
+    return(list(logabsdet = NaN, sign = if (is.complex(parts)) complex(real = NaN, imaginary = NaN) else NaN))
+  }
+  if (any(a == 0, na.rm = TRUE)) {
+    sign <- if (is.complex(parts)) 0 + 0i else 0
+    return(list(logabsdet = -Inf, sign = sign))
+  }
+  if (is.complex(parts)) {
+    sign <- prod(.jabr_unit(parts))
+    # Rounding over many factors drifts |sign| from 1; renormalize.
+    m <- Mod(sign)
+    if (is.finite(m) && m > 0) sign <- sign / m
+  } else {
+    sign <- if (sum(parts < 0) %% 2L == 1L) -1L else 1L
+  }
+  list(logabsdet = sum(log(a)), sign = sign)
+}
+
+jabr_logabsdet <- function(A, check = FALSE, threads = NULL,
                            workspace = NULL) {
   if (inherits(A, "jabr_factor")) {
-    d <- .jabr_factor_det(A)
+    parts <- .jabr_factor_det_parts(A)
   } else {
     type <- .jabr_type_of(A)
     A <- .jabr_as_matrix(A, type, "A")
@@ -259,12 +287,12 @@ jabr_logabsdet <- function(A, check = TRUE, threads = NULL,
       stop("logabsdet requires a square matrix", call. = FALSE)
     }
     F <- jabr_lu(A, check = check, threads = threads, workspace = workspace)
-    d <- .jabr_factor_det(F)
+    parts <- .jabr_factor_det_parts(F)
   }
-  .jabr_det_info(d)
+  .jabr_det_info(parts)
 }
 
-jabr_logdet <- function(A, check = TRUE, threads = NULL, workspace = NULL) {
+jabr_logdet <- function(A, check = FALSE, threads = NULL, workspace = NULL) {
   if (inherits(A, "jabr_factor") && identical(A$kind, "cholesky")) {
     n <- A$n
     if (n == 0L) {
@@ -277,13 +305,21 @@ jabr_logdet <- function(A, check = TRUE, threads = NULL, workspace = NULL) {
     check = check, threads = threads,
     workspace = workspace
   )
-  if (is.complex(res$sign) || res$sign < 0) {
+  if (anyNA(res$sign)) {
+    return(if (is.complex(res$sign)) complex(real = NaN, imaginary = NaN) else NaN)
+  }
+  if (res$sign == 0) {
+    return(if (is.complex(res$sign)) complex(real = -Inf, imaginary = 0) else -Inf)
+  }
+  # As in Julia: the complex log for complex input, an error for a real matrix
+  # whose determinant is negative.
+  if (is.complex(res$sign)) {
+    return(complex(real = res$logabsdet, imaginary = Arg(res$sign)))
+  }
+  if (res$sign < 0) {
     stop("logdet is real only for matrices with positive determinant; use jabr_logabsdet",
       call. = FALSE
     )
-  }
-  if (res$sign == 0) {
-    return(-Inf)
   }
   res$logabsdet
 }

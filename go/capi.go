@@ -71,6 +71,8 @@ func cLoadLibrary(path string) error {
 
 func cVersion() int { return int(C.jabr_go_version()) }
 
+func cUnloadLibrary() { C.jabr_go_unload() }
+
 func cStatusString(status int) string {
 	return C.GoString(C.jabr_go_status_string(C.int(status)))
 }

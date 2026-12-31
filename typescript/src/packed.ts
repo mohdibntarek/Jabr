@@ -32,6 +32,21 @@ function packedIndex(n: number, i: number, j: number, upper: boolean): number {
 function inferPackedDtype(source: any, opts: any): Dtype {
   if (opts.dtype) return opts.dtype;
   if (source && source.dtype) return source.dtype;
+  // A typed buffer's element width decides the precision, so the native
+  // call never reads it as a wider type.
+  const fromData =
+    source && typeof source === "object" && !ArrayBuffer.isView(source) && "data" in source;
+  const buf = fromData ? source.data : source;
+  if (buf instanceof Float32Array) return "f32";
+  if (buf instanceof Float64Array) return "f64";
+  // In `{data, n}` every entry is a scalar, so [re, im] pairs are complex too.
+  if (fromData && Array.isArray(buf) && buf.some(isComplexValue)) return "c64";
+  // Flat entries such as {re, im} (an array entry would mean nested rows).
+  if (
+    Array.isArray(buf) &&
+    buf.some((v) => !ArrayBuffer.isView(v) && !Array.isArray(v) && isComplexValue(v))
+  )
+    return "c64";
   if (source && source.length) {
     for (let i = 0; i < source.length; i++) {
       const row = source[i];
@@ -44,6 +59,50 @@ function inferPackedDtype(source: any, opts: any): Dtype {
     }
   }
   return "f64";
+}
+
+/**
+ * Copy a flat JS array into a typed buffer of `dtype`. Either every entry is
+ * a number (a component: re, im interleaved for complex dtypes) or every
+ * entry is a complex value (`{re, im}` or `[re, im]`). Anything else is an
+ * error, never a silent NaN.
+ */
+/** A complex value (`{re, im}` or `[re, im]`) whose parts are numbers. */
+function isNumericComplex(v: unknown): boolean {
+  if (Array.isArray(v)) return v.length === 2 && v.every((x) => typeof x === "number");
+  return (
+    isComplexValue(v) && typeof (v as any).re === "number" && typeof (v as any).im === "number"
+  );
+}
+
+export function packedDataFromArray(
+  raw: readonly unknown[],
+  dtype: Dtype,
+): Float32Array | Float64Array {
+  const comps = components(dtype);
+  const bad = raw.findIndex((v) => typeof v !== "number" && !isNumericComplex(v));
+  if (bad >= 0) {
+    throw new InvalidArgument(
+      `packed matrix data entry ${bad} (${String(raw[bad])}) is not a number or complex value`,
+    );
+  }
+  if (raw.some((v) => typeof v !== "number")) {
+    if (comps !== 2) {
+      throw new InvalidArgument(`packed ${dtype} data must contain only numbers`);
+    }
+    // Numbers are components and complex values are whole entries, so a mix
+    // has no single meaning.
+    if (raw.some((v) => typeof v === "number")) {
+      throw new InvalidArgument(
+        "packed matrix data mixes numbers and complex values; use only interleaved " +
+          "re, im numbers or only complex entries",
+      );
+    }
+    const data = new (typedArrayFor(dtype))(raw.length * 2);
+    raw.forEach((v, i) => writeScalarAt(data, i * 2, dtype, v as ScalarValue));
+    return data;
+  }
+  return (typedArrayFor(dtype) as Float64ArrayConstructor).from(raw as number[]);
 }
 
 export class PackedMatrix extends MatrixLike {
@@ -73,6 +132,8 @@ export class PackedMatrix extends MatrixLike {
     super();
     this._herm = kind === "herm";
     this._tri = kind === "tri";
+    // A packed source keeps its own triangle and unit diagonal by default.
+    const packedSource = source instanceof PackedMatrix ? source : null;
     const upper =
       options.upper !== undefined
         ? options.upper
@@ -80,9 +141,12 @@ export class PackedMatrix extends MatrixLike {
           ? typeof options.uplo === "boolean"
             ? options.uplo
             : String(options.uplo).toUpperCase() !== "L"
-          : true;
+          : (packedSource?.isUpper ?? true);
     this.isUpper = upper;
-    this.unit = Boolean(options.unit);
+    // Only a triangular copy of a triangular source inherits its unit diagonal.
+    this.unit = Boolean(
+      options.unit ?? (this._tri && packedSource?._tri ? packedSource.unit : false),
+    );
     const dtype = options.dtype ?? inferPackedDtype(source, options);
     if (dtype !== "f32" && dtype !== "f64" && dtype !== "c32" && dtype !== "c64") {
       throw new InvalidArgument(`unsupported dtype ${String(dtype)}`);
@@ -94,8 +158,25 @@ export class PackedMatrix extends MatrixLike {
     let data: Float32Array | Float64Array;
     let offset = options.offset ?? 0;
 
-    if (typeof source === "number") {
+    if (
+      packedSource &&
+      packedSource.isUpper === upper &&
+      packedSource.dtype === dtype &&
+      packedSource._kind() === this._kind() &&
+      packedSource.unit === this.unit
+    ) {
+      // Same kind and layout: share the source's buffer (like the typed-array
+      // and `{data}` forms), so in-place updates reach both. Otherwise (e.g.
+      // a unit triangular source, whose diagonal is implicit) copy through
+      // get().
+      n = packedSource.n;
+      data = packedSource.data;
+      offset = options.offset ?? packedSource.offset;
+    } else if (typeof source === "number") {
       n = source;
+      if (!Number.isInteger(n) || n < 0) {
+        throw new InvalidArgument(`packed matrix order must be a non-negative integer, got ${n}`);
+      }
       data = new (typedArrayFor(dtype))(packedLength(n) * comps);
     } else if (source instanceof Float32Array || source instanceof Float64Array) {
       if (typeof options.n === "number") {
@@ -109,10 +190,25 @@ export class PackedMatrix extends MatrixLike {
           throw new DimensionMismatch("packed matrix buffer length does not match n(n+1)/2");
         data = source as any;
       }
-    } else if (source && typeof source === "object" && "data" in source && "n" in source) {
+    } else if (
+      source &&
+      typeof source === "object" &&
+      !(source instanceof PackedMatrix) &&
+      "data" in source &&
+      "n" in source
+    ) {
       n = Number(source.n);
-      data = source.data;
-      if (source.dtype && !options.dtype) (this as any).dtype = source.dtype;
+      const raw = source.data;
+      if (raw instanceof Float32Array || raw instanceof Float64Array) {
+        data = raw;
+      } else if (Array.isArray(raw)) {
+        // A plain array is copied into a typed buffer of the matrix's dtype.
+        data = packedDataFromArray(raw, dtype);
+      } else {
+        throw new InvalidArgument(
+          "packed matrix data must be a Float32Array, Float64Array or array",
+        );
+      }
     } else if (
       source &&
       typeof source === "object" &&
@@ -160,11 +256,11 @@ export class PackedMatrix extends MatrixLike {
           }
         }
       } else if (Array.isArray(source)) {
-        const flat = source as any[];
-        const count = flat.length / comps;
+        data = packedDataFromArray(source, dtype);
+        const count = data.length / comps;
         n = Math.round((Math.sqrt(8 * count + 1) - 1) / 2);
-        data = new (typedArrayFor(dtype))(flat.length);
-        for (let i = 0; i < flat.length; i++) data[i] = Number(flat[i]);
+        if (packedLength(n) !== count)
+          throw new DimensionMismatch("packed matrix array length does not match n(n+1)/2");
       } else {
         throw new InvalidArgument("unsupported packed matrix source");
       }
@@ -172,14 +268,26 @@ export class PackedMatrix extends MatrixLike {
       throw new InvalidArgument("unsupported packed matrix source");
     }
 
+    if (!Number.isInteger(n) || n < 0) {
+      throw new InvalidArgument(`packed matrix order must be a non-negative integer, got ${n}`);
+    }
+    if (!Number.isInteger(offset) || offset < 0) {
+      throw new InvalidArgument(
+        `packed matrix offset must be a non-negative integer, got ${offset}`,
+      );
+    }
+    if (data.BYTES_PER_ELEMENT !== typedArrayFor(dtype).BYTES_PER_ELEMENT) {
+      throw new InvalidArgument(
+        `packed matrix dtype ${dtype} does not match a ${data.constructor.name} buffer`,
+      );
+    }
+    // A short buffer is an error, never padded: padding would copy a
+    // caller's buffer, so later in-place updates would not reach it.
     const needed = (offset + packedLength(n)) * comps;
     if (data.length < needed) {
-      if (source instanceof Float32Array || source instanceof Float64Array) {
-        throw new DimensionMismatch("packed matrix buffer is too small");
-      }
-      const grown = new (typedArrayFor(dtype))(needed);
-      grown.set(data);
-      data = grown;
+      throw new DimensionMismatch(
+        `packed matrix buffer has ${data.length} values; order ${n} needs ${needed}`,
+      );
     }
     (this as any).n = n;
     (this as any).data = data;

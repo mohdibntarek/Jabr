@@ -34,8 +34,10 @@ macro_rules! impl_complex {
                 self.re * self.re + self.im * self.im
             }
 
+            /// The modulus, computed without intermediate overflow or
+            /// underflow (unlike `norm_sqr().sqrt()`).
             pub fn norm(self) -> $real {
-                self.norm_sqr().sqrt()
+                (self.re as f64).hypot(self.im as f64) as $real
             }
         }
 

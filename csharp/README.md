@@ -34,10 +34,10 @@ prebuilt library. The project also works with `dotnet pack csharp/Jabr.csproj`.
 wrappers:
 
 1. `JABR_LIB` selects an explicit shared library file or directory.
-2. Otherwise `native/zig-out/lib/libjabr.{so,dylib,dll}` is reused when it is
+2. Otherwise `native/zig-out/lib/libjabr.{so,dylib}` (`native/zig-out/bin/jabr.dll` on Windows) is reused when it is
    at least as new as `native/build.zig`, `native/include/jabr.h` and
-   `native/src/**/*.zig`; if `JABR_TYPES` is explicit, the `.jabr-types`
-   marker must match.
+   `native/src/**/*.zig`; if `JABR_TYPES` is explicit, Zig's `libjabr.types`
+   record must match.
 3. Missing or stale libraries are built with
    `zig build lib -Dtypes=<types>` in `native/` using `JABR_ZIG` (default
    `zig`). `JABR_TYPES` defaults to `all`, matching `native/build.zig`.

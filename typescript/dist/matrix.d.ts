@@ -135,6 +135,14 @@ export declare class OpView extends MatrixLike {
     hermitian(uplo?: "U" | "L" | boolean): MatrixLike;
 }
 export declare function materializeMatrixLike(src: MatrixLike): JabrMatrix;
+/**
+ * Plain descriptor of a dense operand's logical values, for native calls that
+ * take no op flag. A transposed view is its base descriptor with rows/cols
+ * and layout swapped (no copy); conjugation is the identity for real dtypes,
+ * and a conjugated complex input is copied. A conjugated complex output
+ * cannot be written in place and is rejected.
+ */
+export declare function plainDenseRef(src: MatrixLike, what: string, output?: boolean): MatRef;
 export interface TriInfo {
     ref: MatRef;
     upper: boolean;
