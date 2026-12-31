@@ -418,40 +418,42 @@ Base.:/(x::Jabr._ZigVec, A::_JabrMat) = invoke(/, Tuple{_ColVec,_JabrMat}, x, A)
 # LinearAlgebra's factorizations and matrix functions
 # ---------------------------------------------------------------------------
 #
-# These run LinearAlgebra's generic Julia code, which Zig data never runs
-# (and which relies on `Hermitian(A) isa Hermitian` and so on), so on Zig
-# data they throw. Jabr's own factorizations run on the Zig kernels.
+# These run LinearAlgebra's generic Julia code. On Jabr matrices (Zig or
+# Julia family, packed, Jabr views of any data) they throw: Jabr matrices use
+# Jabr's methods (`Jabr.cholesky`, `Jabr.lu`, ...), and Zig data never runs
+# Julia's generic code (which also relies on `Hermitian(A) isa Hermitian`).
 
 const _JABR_FACTOR = (
     :cholesky, :cholesky!, :bunchkaufman, :ldlt, :ldlt!, :lu, :lu!, :qr, :qr!, :lq, :lq!
 )
 
-# `F(args...)` unless an argument is Zig data (LinearAlgebra's method for
-# the Jabr views as plain matrices; other arguments keep their types, so
-# that `eigen(upper(J), D::Diagonal)` keeps LinearAlgebra's `Diagonal` method).
-_invoke_type(A::_ZigOrView) = AbstractMatrix{eltype(A)}
-_invoke_type(x) = typeof(x)
+# Jabr matrices: layout and packed matrices of either family, views of Zig
+# matrices, and Jabr views of any data.
+const _JabrAny = Union{
+    Jabr.AbstractLayoutMatrix,Jabr.AbstractPackedMatrix,Jabr._ZigSub,Jabr._JabrView
+}
 const _ZigVecs = Union{
     Jabr._ZigVec,LA.Adjoint{<:Any,<:Jabr._ZigVec},LA.Transpose{<:Any,<:Jabr._ZigVec}
 }
+# Throws for the first Jabr argument (every method using this has one).
 function _la_numeric(F, f, args...; kwargs...)
     for A in args
-        (_zigtype(typeof(A)) || A isa _ZigVecs) && _la_numeric_error(f, A)
+        A isa Union{_JabrAny,_ZigVecs} && _la_numeric_error(f, A)
     end
-    return invoke(F, Tuple{map(_invoke_type, args)...}, args...; kwargs...)
+    return throw(ArgumentError("Jabr: no Jabr matrix among the arguments of `$f`"))
 end
 
 function _la_numeric_error(f, A)
     alt = if f in _JABR_FACTOR
-        "use `Jabr.$f` (Zig kernels) or "
+        "use `Jabr.$f` or "
     elseif f === :factorize
-        "use `Jabr.cholesky`, `Jabr.lu`, ... (Zig kernels) or "
+        "use `Jabr.cholesky`, `Jabr.lu`, ... or "
     else
         ""
     end
     return throw(
         ArgumentError(
-            "Jabr.Zig: LinearAlgebra's `$f` would run Julia's generic code on Zig data ($(typeof(A))); " *
+            "Jabr: LinearAlgebra's `$f` would run Julia's generic code on a Jabr matrix ($(typeof(A))); " *
             alt *
             "convert with `Matrix(A)`",
         ),
@@ -541,8 +543,7 @@ for (M, fs) in (
 )
     for f in fs
         F = getfield(M, f)
-        @eval $M.$f(A::_ZigOrView; kwargs...) =
-            _la_numeric($F, $(QuoteNode(f)), A; kwargs...)
+        @eval $M.$f(A::_JabrAny; kwargs...) = _la_numeric($F, $(QuoteNode(f)), A; kwargs...)
         # LinearAlgebra's two-argument forms on any matrix (pivoting, ...),
         # each signature once.
         seen = Set{Any}()
@@ -555,21 +556,21 @@ for (M, fs) in (
             key in seen && continue
             push!(seen, key)
             if Base.isvarargtype(sig.parameters[3])  # `lu(A, args...)`
-                @eval function $M.$f(A::_ZigOrView, x, xs...; kwargs...)
+                @eval function $M.$f(A::_JabrAny, x, xs...; kwargs...)
                     return _la_numeric($F, $(QuoteNode(f)), A, x, xs...; kwargs...)
                 end
                 continue
             end
-            @eval function $M.$f(A::_ZigOrView, x::$X; kwargs...)
+            @eval function $M.$f(A::_JabrAny, x::$X; kwargs...)
                 return _la_numeric($F, $(QuoteNode(f)), A, x; kwargs...)
             end
-            # Two-matrix forms (`eigen(A, B)`): Zig data second too.
+            # Two-matrix forms (`eigen(A, B)`): a Jabr matrix second too.
             X <: AbstractMatrix && AbstractMatrix <: X || continue
             @eval begin
-                function $M.$f(A::AbstractMatrix, B::_ZigOrView; kwargs...)
+                function $M.$f(A::AbstractMatrix, B::_JabrAny; kwargs...)
                     return _la_numeric($F, $(QuoteNode(f)), A, B; kwargs...)
                 end
-                function $M.$f(A::_ZigOrView, B::_ZigOrView; kwargs...)
+                function $M.$f(A::_JabrAny, B::_JabrAny; kwargs...)
                     return _la_numeric($F, $(QuoteNode(f)), A, B; kwargs...)
                 end
             end
@@ -577,11 +578,9 @@ for (M, fs) in (
     end
 end
 # Tie-breakers with LinearAlgebra's `svd(A::AbstractMatrix{T}, B::AbstractMatrix{T})`.
-const _ZigOrViewT{T} = Union{
-    Jabr.Zig.LayoutMatrix{T},
-    Jabr.Zig.PackedSymmetric{T},
-    Jabr.Zig.PackedHermitian{T},
-    Jabr.Zig.PackedTriangular{T},
+const _JabrAnyT{T} = Union{
+    Jabr.AbstractLayoutMatrix{T},
+    Jabr.AbstractPackedMatrix{T},
     SubArray{T,2,<:Jabr.Zig.LayoutMatrix},
     Jabr.ConjView{T},
     Jabr.TriangularView{T},
@@ -589,9 +588,9 @@ const _ZigOrViewT{T} = Union{
     Jabr.HermitianView{T},
 }
 for (TA, TB) in (
-    (:(AbstractMatrix{T}), :(_ZigOrViewT{T})),
-    (:(_ZigOrViewT{T}), :(AbstractMatrix{T})),
-    (:(_ZigOrViewT{T}), :(_ZigOrViewT{T})),
+    (:(AbstractMatrix{T}), :(_JabrAnyT{T})),
+    (:(_JabrAnyT{T}), :(AbstractMatrix{T})),
+    (:(_JabrAnyT{T}), :(_JabrAnyT{T})),
 )
     @eval function LA.svd(A::$TA, B::$TB; kwargs...) where {T<:LA.BlasFloat}
         return _la_numeric(LA.svd, :svd, A, B; kwargs...)
@@ -599,19 +598,16 @@ for (TA, TB) in (
 end
 # Non-negative integer powers are products (Jabr's `*`; negative ones need
 # `inv`, which throws); others are matrix functions.
-function Base.:^(A::_ZigOrView, p::Integer)
-    _zigtype(typeof(A)) && return invoke(^, Tuple{AbstractMatrix,Integer}, A, p)
-    return invoke(^, Tuple{AbstractMatrix{eltype(A)},typeof(p)}, A, p)
-end
-Base.:^(A::_ZigOrView, p::Number) = _la_numeric(^, :^, A, p)
-function Base.:^(A::_ZigOrView, p::Real)
+Base.:^(A::_JabrAny, p::Integer) = invoke(^, Tuple{AbstractMatrix,Integer}, A, p)
+Base.:^(A::_JabrAny, p::Number) = _la_numeric(^, :^, A, p)
+function Base.:^(A::_JabrAny, p::Real)
     # An integer-valued power is a product, as in LinearAlgebra.
-    _zigtype(typeof(A)) && isinteger(p) && return A^Integer(p)
+    isinteger(p) && return A^Integer(p)
     return _la_numeric(^, :^, A, p)
 end
 # `b^A` is a matrix function too (`ℯ^A` is `exp(A)`).
-Base.:^(b::Number, A::_ZigOrView) = _la_numeric(^, :^, b, A)
-Base.:^(::Irrational{:ℯ}, A::_ZigOrView) = exp(A)
+Base.:^(b::Number, A::_JabrAny) = _la_numeric(^, :^, b, A)
+Base.:^(::Irrational{:ℯ}, A::_JabrAny) = exp(A)
 
 # LinearAlgebra's factorizations (`lu(P) \ Z`, `Z / qr(P)`) on Zig data.
 const _LAFact = Union{
