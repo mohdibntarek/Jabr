@@ -1,12 +1,20 @@
 # F# bindings
 
-The F# binding exposes **Jabr's Zig implementation** (`libjabr`) with
-both a Julia `LinearAlgebra`-style workspace/factor API and a NumPy-style API.
-The high-level API is double precision (`Float64`/`f64`); all scalar types are
-available through the C ABI in `native/include/jabr.h`. All language bindings
-compile all scalar types by default (`zig build lib -Dtypes=all`).
+Idiomatic F# bindings to **Jabr's Zig implementation** (`libjabr`) over the
+.NET 8 C# wrapper. `Jabr.FSharp` provides a native F# `Matrix` type with Julia
+`LinearAlgebra`-style operators (`+`, `-`, unary `-`, `*`, scalar `*`/`/`,
+`.T`, `.H`), `Workspace` and factor wrappers, module-level `LinearAlgebra`
+and `NumPy` APIs, and library information wrappers. The high-level API is
+double precision (`f64`); other scalar types remain available through the C#
+binding and the C ABI in `native/include/jabr.h`.
 
-## Quick start
+## Requirements and installation
+
+- **.NET SDK 8.0+** (includes F#)
+- **Zig 0.17+** for automatic native builds (or a prebuilt `libjabr`)
+- **Git 2.29+** to clone the repository (SHA-256 object format)
+
+From the repository root:
 
 ```sh
 dotnet build fsharp/Jabr.FSharp.fsproj
@@ -14,22 +22,53 @@ dotnet run --project fsharp/tests/Jabr.Tests.fsproj
 dotnet run --project fsharp/examples/Jabr.Example.fsproj
 ```
 
-`DOTNET`/`Mojo` toolchains:
+Reference `fsharp/Jabr.FSharp.fsproj` from another project, or use the
+`Jabr.FSharp` assembly produced by `dotnet pack`. A prebuilt library can be
+selected with `JABR_LIB=/path/to/libjabr.so` (or a directory).
 
-- **F#**: .NET SDK 8.0+; the project references the C# wrapper and its
-  automatic Zig loader (`JABR_LIB`, `JABR_TYPES` default `all`, `JABR_ZIG`,
-  `JABR_NATIVE_DIR`, `JABR_AUTO_BUILD`, `JABR_REBUILD`).
-- **Mojo**: Mojo 1.3+ (or set `JABR_MOJO`) and Zig 0.17+; `mojo/run.py`
-  locates/builds `libjabr` with the same environment controls and
-  `JABR_TYPES` defaulting to `all`.
+## Automatic Zig build and environment controls
+
+The F# project references `csharp/Jabr.csproj`, so the C# `Loader` locates or
+builds `libjabr` automatically:
+
+1. `JABR_LIB` selects an explicit shared library file or directory.
+2. Otherwise `native/zig-out/lib/libjabr.{so,dylib,dll}` is reused when fresh
+   relative to `native/build.zig`, `native/include/jabr.h` and
+   `native/src/**/*.zig`; an explicit `JABR_TYPES` must match `.jabr-types`.
+3. Missing or stale libraries are built with `zig build lib -Dtypes=<types>`
+   in `native/` using `JABR_ZIG` (default `zig`). `JABR_TYPES` defaults to
+   `all`.
+
+Environment controls: `JABR_LIB`, `JABR_TYPES`, `JABR_ZIG`,
+`JABR_NATIVE_DIR`, `JABR_AUTO_BUILD` (`0`/`false` disables automatic builds)
+and `JABR_REBUILD` (`1`/`true` forces a rebuild). The same controls apply on
+Linux, macOS and Windows and on x86-64, aarch64, RISC-V and other Zig targets.
+
+## Quick start
+
+```fsharp
+open Jabr
+open Jabr.FSharp
+
+JabrInfo.load ()
+use ws = new Workspace(2)
+let a = LinearAlgebra.array [| [| 1.0; 2.0; 3.0 |]; [| 4.0; 5.0; 6.0 |] |]
+let b = LinearAlgebra.array [| [| 1.0; 0.0 |]; [| 0.0; 1.0 |]; [| 1.0; 1.0 |] |]
+let c = a * b
+printfn "A * B = %O" c
+```
 
 ## Learn the API
 
-- [Matrices and vectors](matrices.md)
-- [Operations and BLAS](operations.md)
-- [Dense factorizations](factorizations.md)
-- [NumPy-style API](numpy.md)
-- [Full example](examples.md)
+- [Matrices and vectors](matrices.md): constructors, indexing, conversions,
+  transformations, operators and errors.
+- [Operations and BLAS](operations.md): `Workspace`, BLAS levels 1–3,
+  LinearAlgebra free functions, options and threads.
+- [Dense factorizations](factorizations.md): Cholesky, LDLT, LU, QR and LQ
+  factors, solves, reconstruction and determinants.
+- [NumPy-style API](numpy.md): array creation, products, norms,
+  factorizations and triangular solves.
+- [Full example](examples.md): one complete runnable program.
 
 ## License
 

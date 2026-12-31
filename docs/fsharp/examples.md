@@ -1,6 +1,12 @@
 # Full F# example
 
-The complete runnable example is `fsharp/examples/Program.fs`.
+Build and run the complete example from the repository root:
+
+```sh
+dotnet run --project fsharp/examples/Jabr.Example.fsproj
+```
+
+It runs the contents of `fsharp/examples/Program.fs`:
 
 ```fsharp
 open System

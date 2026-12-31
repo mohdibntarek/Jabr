@@ -1,4 +1,4 @@
-# Full Java / JVM example
+# Full Java example
 
 The complete runnable example is `java/examples/jabr/examples/Usage.java`.
 

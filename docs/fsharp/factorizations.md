@@ -1,9 +1,58 @@
 # Dense factorizations (F#)
 
-- `CholeskyFactor`: `L`, `U`, `Factors`, `Solve`, `Reconstruct`, `Det`.
-- `LUFactor`: `L`, `U`, `P`, `IPiv`, `Factors`, `Solve`, `Reconstruct`, `Det`.
-- `QRFactor`: `Q`, `QFull`, `R`, `P`, `Tau`, `Factors`, `Pivoted`, `Solve`,
-  `Reconstruct`, `Det`; `ws.Qr(a, true)` selects column pivoting.
-- `LDLTFactor`: `L`, `D`, `P`, `Block2`, `Hermitian`, `Solve`, `Reconstruct`,
-  `Det`; `ws.Ldlt(a, true)` selects unpivoted.
-- `LQFactor`: `L`, `Q`, `Factors`, `Qr`, `Solve`, `Reconstruct`, `Det`.
+`Workspace` constructors return F# factor wrappers with Julia-style
+accessors, solves, reconstruction and determinants. All pivots and
+permutations are **0-based**.
+
+## Entry points
+
+- `ws.Cholesky(a)` / `LinearAlgebra.cholesky(a)` → `CholeskyFactor`.
+- `ws.Lu(a)` / `LinearAlgebra.lu(a)` → `LUFactor` (partial pivoting).
+- `ws.Qr(a, pivot)` / `LinearAlgebra.qr(a)` / `LinearAlgebra.qrPivoted(a)` →
+  `QRFactor`; `pivot = true` enables column pivoting.
+- `ws.Ldlt(a, unpivoted)` / `LinearAlgebra.ldlt(a)` or
+  `LinearAlgebra.ldltUnpivoted(a)` → `LDLTFactor`.
+- `ws.Lq(a)` / `LinearAlgebra.lq(a)` → `LQFactor`.
+
+## Factor objects
+
+| Type | Accessors and methods |
+|---|---|
+| `CholeskyFactor` | `L()`, `U()`, `Factors()`, `Solve(Matrix)`, `Solve(double[])`, `Reconstruct()`, `Det()`, `Success`, `Info` |
+| `LUFactor` | `L()`, `U()`, `P()`, `IPiv()`, `Factors()`, `Solve(...)`, `Reconstruct()`, `Det()`, `Success`, `Info` |
+| `QRFactor` | `Q()`, `QFull()`, `R()`, `P()`, `Tau()`, `Factors()`, `Pivoted`, `Solve(...)`, `Reconstruct()`, `Det()` |
+| `LDLTFactor` | `L()`, `D()`, `P()`, `Block2()`, `Hermitian`, `Solve(...)`, `Reconstruct()`, `Det()` |
+| `LQFactor` | `L()`, `Q()`, `Factors()`, `Qr`, `Solve(...)`, `Reconstruct()`, `Det()` |
+
+```fsharp
+open Jabr.FSharp
+
+let a = LinearAlgebra.array [| [| 1.0; 0.0 |]; [| 1.0; 1.0 |]; [| 1.0; 2.0 |]; [| 1.0; 3.0 |] |]
+let spd = LinearAlgebra.array [| [| 4.0; 1.0; 0.0 |]; [| 1.0; 4.0; 1.0 |]; [| 0.0; 1.0; 4.0 |] |]
+use ws = new Workspace(2)
+
+let chol = ws.Cholesky(spd)
+printfn "Cholesky success=%b det=%g" chol.Success (chol.Det())
+let x = chol.Solve([| 1.0; 2.0; 3.0 |])
+printfn "solve=%A, reconstruct=%O" x (chol.Reconstruct())
+
+let qr = ws.Qr(a, true)
+printfn "Q=%dx%d pivoted=%b" qr.Q().Rows (qr.Q().Cols) qr.Pivoted
+let lu = ws.Lu(spd)
+printfn "P=%A" (lu.P())
+let ldlt = ws.Ldlt(spd, false)
+printfn "LDLT detached=%b" (ldlt.Success)
+```
+
+## Solving, reconstruction and determinants
+
+`ws.Solve(a, b)` and `LinearAlgebra.solve` use LU with partial pivoting and
+throw `JabrException` on dimension errors or singular matrices. Factor
+`Solve` overloads accept a `Matrix` or `double[]` right-hand side.
+`Reconstruct()` rebuilds the original matrix (respecting pivoting for `P`),
+and `Det()` returns the determinant. Check `Success`/`Info` on factors when
+you need to inspect a failed factorization instead of catching an exception.
+
+Next: [NumPy-style API](numpy.md).
+
+Next: [Numpy](numpy.md).

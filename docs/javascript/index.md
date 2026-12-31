@@ -71,20 +71,45 @@ automatically with Zig 0.17+ when it is missing. Disable that with
 `autoBuild: false`, point to a library with `library`/`JABR_LIB`, or choose
 scalar types with `types`/`JABR_TYPES`.
 
+## API styles
+
+Every loaded `Jabr` instance exposes both styles over the same kernels:
+
+- **Julia `LinearAlgebra`-style:** `jabr.mul`, `mulInto`, `ldiv`, `rdiv`,
+  factor objects, `jabr.BLAS`, views and the `jabr.LinearAlgebra` namespace
+  (`jabr.dot` conjugates for complex values, `jabr.norm`, `jabr.det`, ...).
+- **NumPy-style:** `jabr.numpy` (alias `jabr.np`) with `array`, `asarray`,
+  `zeros`, `ones`, `eye`, `matmul`, `dot`, `vdot`, `outer`, `norm`,
+  `linalg` factorizations/solves and 0-based pivots.
+
+## Scalar types and availability
+
+`f64`/`c64` are the default double/complex types; `f32`/`c32` are supported
+when compiled into the loaded library or `jabr.wasm`. Requests for an
+uncompiled type throw an error explaining how to rebuild with `types` /
+`JABR_TYPES` (or `zig build lib -Dtypes=...` / `zig build wasi -Dtypes=...`).
+
+## Errors and workspaces
+
+Errors are instances of `JabrError` subclasses (`DimensionMismatch`,
+`InvalidArgument`, `InvalidThreadCount`, `OutOfMemory`, `LinAlgError`,
+`SingularError`, `PosDefError`). `Workspace` objects are explicit handles for
+threaded BLAS-3 work and should be closed with `ws.close()`; a workspace serves
+one call at a time.
+
 ## Learn the API
 
-JavaScript and TypeScript share the same API; the detailed pages live in the
-[TypeScript and JavaScript guide](../typescript/index.md):
-
-- [Matrices, views and vectors](../typescript/matrices.md): constructors,
-  layouts, views, typed-array interop and packed matrices.
-- [Operations](../typescript/operations.md): `mul`/`ldiv`/`rdiv`, in-place
-  updates, threads, workspaces and the Julia `LinearAlgebra` helpers.
-- [NumPy-style API](../typescript/numpy.md): arrays, `matmul`/`dot`,
-  `numpy.linalg`, and Julia-vs-NumPy naming.
-- [BLAS](../typescript/blas.md) and [dense factorizations](../typescript/factorizations.md):
-  explicit BLAS levels 1–3 and Cholesky, LDLᵀ, LU, QR and LQ factors.
-- [Full example](../typescript/examples.md): one complete runnable program.
+- [Matrices, views and vectors](matrices.md): constructors, layouts, views,
+  typed-array interop, packed matrices and element types.
+- [Operations](operations.md): `mul`/`ldiv`/`rdiv`, in-place updates, threads,
+  workspaces and the Julia `LinearAlgebra` helpers.
+- [NumPy-style API](numpy.md): arrays, `matmul`/`dot`, `numpy.linalg`, and
+  Julia-vs-NumPy naming.
+- [BLAS](blas.md) and [dense factorizations](factorizations.md): explicit BLAS
+  levels 1–3 and Cholesky, LDLᵀ, LU, QR and LQ factors.
+- [Full example](examples.md): one complete runnable program.
+- [TypeScript quick start](../typescript/index.md): the same API with
+  TypeScript declarations and types.
 
 ## License
 

@@ -59,19 +59,32 @@ java --enable-native-access=ALL-UNNAMED \
   -cp "java-build:kotlin-build/usage.jar" KotlinUsageKt
 ```
 
+## Automatic Zig build and environment controls
+
+The Java `Loader` resolves `libjabr` on first use: `JABR_LIB` first; otherwise
+`native/zig-out/lib/libjabr.*` when current; otherwise `zig build lib
+-Dtypes=<types>` with `JABR_ZIG`. `JABR_TYPES` defaults to `all`.
+
+| Variable | Meaning |
+|---|---|
+| `JABR_LIB` | Prebuilt shared library file or directory (disables auto-build). |
+| `JABR_TYPES` | Scalar tags or `all` (default `all`). |
+| `JABR_ZIG` | Zig executable (default `zig` on `PATH`). |
+| `JABR_NATIVE_DIR` | Override the repository's `native/` directory. |
+| `JABR_AUTO_BUILD` | `0`/`false` disables automatic compilation. |
+| `JABR_REBUILD` | `1`/`true` forces a rebuild. |
+
 ## Learn the API
 
-The Kotlin API is the [Java wrapper](../java/index.md) API:
-
-- [Matrices and vectors](../java/matrices.md): `Matrix`, indexing, conversions
-  and basic operations.
-- [Operations and BLAS](../java/operations.md): `Workspace`, BLAS levels 1–3,
-  options and threads.
-- [Dense factorizations](../java/factorizations.md): Cholesky, LDLT, LU, QR and
-  LQ factor classes.
-- [NumPy-style API](../java/numpy.md): `NumPy.zeros`, `matmul`, `solve`, `qr`,
-  `lu` and friends.
-- [Full Java example](../java/examples.md): one complete runnable program.
+- [Matrices and vectors](matrices.md): `Matrix` construction, indexing,
+  conversions, transformations and errors.
+- [Operations and BLAS](operations.md): `Workspace`, BLAS levels 1–3,
+  options, threads and linear algebra helpers.
+- [Dense factorizations](factorizations.md): Cholesky, LDLT, LU, QR and LQ
+  factor classes, solves, reconstruction and determinants.
+- [NumPy-style API](numpy.md): `NumPy.zeros`, `matmul`, `solve`, `qr`, `lu`
+  and friends.
+- [Full example](examples.md): one complete runnable Kotlin program.
 
 ## License
 

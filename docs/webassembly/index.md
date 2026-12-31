@@ -81,10 +81,22 @@ The WebAssembly and native backends expose the same JavaScript API:
   `dot`, `norm`, and `numpy.linalg` factorizations.
 - Array, typed-array, nested-array, view and packed-matrix support.
 
-See the [JS/TS page](../typescript/index.md) and the
+Detailed pages:
+
+- [Matrices and views](matrices.md): arrays, views, packed matrices and
+  element types.
+- [Operations](operations.md): products, solves, views, structured dispatch,
+  workspaces and threads.
+- [Dense factorizations](factorizations.md): Cholesky, LDLT, LU, QR and LQ
+  factors, solves and determinants.
+- [BLAS](blas.md): explicit levels 1–3 on the WASM kernels.
+- [NumPy-style API](numpy.md): array helpers and `numpy.linalg`.
+- [Full example](examples.md): one complete runnable program.
+
+See also the [JavaScript quick start](../javascript/index.md), the
+[JS/TS page](../typescript/index.md), and the
 [JS/TS wrapper README](https://github.com/mohdibntarek/Jabr/blob/main/typescript/README.md)
-for the full API, dtype rules, factor objects, BLAS calls and the
-[full example](../typescript/examples.md).
+for the shared API, dtype rules, factor objects and BLAS calls.
 
 ## Threading and types
 

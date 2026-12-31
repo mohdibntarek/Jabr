@@ -123,13 +123,16 @@ step, using the same API and frontend/backend selection as TypeScript.
 [**JavaScript quick start →**](javascript/index.md) — import `loadJabr` from
 `jabr` and multiply your first matrices.
 
-- [Matrices, views and vectors](typescript/matrices.md): constructors,
+- [Matrices, views and vectors](javascript/matrices.md): constructors,
   layouts, typed-array interop, views and packed storage.
-- [Operations](typescript/operations.md): `mul`/`ldiv`/`rdiv`, in-place
+- [Operations](javascript/operations.md): `mul`/`ldiv`/`rdiv`, in-place
   updates, threads, workspaces and the Julia `LinearAlgebra` helpers.
-- [NumPy-style API](typescript/numpy.md): arrays, `matmul`/`dot`,
+- [Dense factorizations](javascript/factorizations.md): Cholesky, LDLT, LU,
+  QR and LQ factors, solves, reconstruction and determinants.
+- [BLAS](javascript/blas.md): explicit BLAS levels 1–3 and packed/band calls.
+- [NumPy-style API](javascript/numpy.md): arrays, `matmul`/`dot`,
   `numpy.linalg`, and Julia-vs-NumPy naming.
-- [Full example](typescript/examples.md): one complete runnable program.
+- [Full example](javascript/examples.md): one complete runnable program.
 
 ## WebAssembly
 
@@ -143,6 +146,16 @@ full API.
 [**WebAssembly quick start →**](webassembly/index.md) — build `jabr.wasm` with
 Zig, load it with `loadJabr({ target: "frontend" })`, and multiply your first
 matrices.
+
+- [Matrices and views](webassembly/matrices.md): arrays, views, packed
+  matrices and element types in the WASI build.
+- [Operations](webassembly/operations.md): products, solves, views,
+  structured dispatch and workspaces.
+- [Dense factorizations](webassembly/factorizations.md): Cholesky, LDLT, LU,
+  QR and LQ factors.
+- [BLAS](webassembly/blas.md): explicit levels 1–3 on the WASM kernels.
+- [NumPy-style API](webassembly/numpy.md): array helpers and `numpy.linalg`.
+- [Full example](webassembly/examples.md): one complete runnable program.
 
 ## R
 
@@ -273,10 +286,15 @@ Kotlin/JVM projects use the Java FFM wrapper classes (`jabr.Matrix`,
 [**Kotlin quick start →**](kotlin/index.md) — compile the Java wrapper classes
 and use them from Kotlin.
 
-- [Matrices and vectors](java/matrices.md), [Operations and BLAS](java/operations.md),
-  [Dense factorizations](java/factorizations.md) and [NumPy-style API](java/numpy.md):
-  the shared Java/Kotlin API.
-- [Full Java example](java/examples.md): one complete runnable program.
+- [Matrices and vectors](kotlin/matrices.md): `Matrix` construction, indexing,
+  conversions, transformations and errors.
+- [Operations and BLAS](kotlin/operations.md): `Workspace`, BLAS levels 1–3,
+  options, threads and linear algebra helpers.
+- [Dense factorizations](kotlin/factorizations.md): Cholesky, LDLT, LU, QR and
+  LQ factor objects, solves, reconstruction and determinants.
+- [NumPy-style API](kotlin/numpy.md): `NumPy.zeros`, `matmul`, `solve`, `qr`,
+  `lu` and friends.
+- [Full example](kotlin/examples.md): one complete runnable Kotlin program.
 
 ## Swift
 
