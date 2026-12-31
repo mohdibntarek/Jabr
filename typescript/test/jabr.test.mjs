@@ -565,6 +565,10 @@ for (const target of ["frontend", "backend"]) {
     // tpmv takes alpha like the other BLAS wrappers.
     const P = jabr.packedTriangular([1, 0, 1], { uplo: "U" });
     assert.deepEqual(jabr.BLAS.tpmv(2, P, jabr.vector([1, 1])).toArray(), [2, 2]);
+    // A complex alpha is never applied to a real vector by dropping its
+    // imaginary part.
+    assert.throws(() => jabr.BLAS.tpmv({ re: 0, im: 2 }, P, jabr.vector([1, 1])), /complex/);
+    assert.deepEqual(jabr.BLAS.tpmv({ re: 3, im: 0 }, P, jabr.vector([1, 1])).toArray(), [3, 3]);
 
     if (!jabr.hasType("c64")) return;
     const c = (re, im) => ({ re, im });

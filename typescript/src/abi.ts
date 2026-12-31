@@ -33,6 +33,7 @@ import {
   toComplex,
   typedArrayFor,
   writeScalarAt,
+  realScalarValue,
 } from "./types.js";
 import { checkStatus, errorFromStatus, JabrError, NativeUnavailable } from "./errors.js";
 
@@ -208,16 +209,14 @@ export class WasmRuntime implements Runtime {
         dv.setFloat32(0, c.re, true);
         dv.setFloat32(4, c.im, true);
       } else {
-        const v = typeof value === "number" ? value : toComplex(value).re;
-        dv.setFloat32(0, v, true);
+        dv.setFloat32(0, realScalarValue(tag, value), true);
       }
     } else if (isComplex(tag)) {
       const c = toComplex(value);
       dv.setFloat64(0, c.re, true);
       dv.setFloat64(8, c.im, true);
     } else {
-      const v = typeof value === "number" ? value : toComplex(value).re;
-      dv.setFloat64(0, v, true);
+      dv.setFloat64(0, realScalarValue(tag, value), true);
     }
   }
 

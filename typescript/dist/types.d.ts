@@ -49,6 +49,12 @@ export declare function makeRealArray(tag: Dtype, count?: number): RealTypedArra
 export declare function unitComplex(z: Complex): Complex;
 export declare function toComplex(value: ScalarValue): Complex;
 export declare function isComplexValue(value: unknown): boolean;
+/**
+ * A scalar for a real dtype. A complex value with a nonzero imaginary part
+ * (e.g. a complex alpha for a real matrix) is an error, never silently cut to
+ * its real part: the caller must use a complex dtype.
+ */
+export declare function realScalarValue(tag: Dtype, value: ScalarValue): number;
 export declare function writeScalarAt(data: RealTypedArray, componentOffset: number, tag: Dtype, value: ScalarValue): void;
 export declare function readScalarAt(data: RealTypedArray, componentOffset: number, tag: Dtype): number | Complex;
 export declare function sameComplex(a: Complex, b: Complex): boolean;

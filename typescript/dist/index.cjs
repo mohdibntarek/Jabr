@@ -25,220 +25,6 @@ var __copyProps = (to, from, except, desc) => {
 };
 var __toCommonJS = (mod) => __copyProps(__defProp({}, "__esModule", { value: true }), mod);
 
-// typescript/src/types.ts
-function isComplex(tag) {
-  return tag === "c32" || tag === "c64";
-}
-function components(tag) {
-  return isComplex(tag) ? 2 : 1;
-}
-function componentBytes(tag) {
-  return tag === "f32" || tag === "c32" ? 4 : 8;
-}
-function elementBytes(tag) {
-  return componentBytes(tag) * components(tag);
-}
-function realBytes(tag) {
-  return componentBytes(tag);
-}
-function realDtype(tag) {
-  return tag === "f32" || tag === "c32" ? "f32" : "f64";
-}
-function typedArrayFor(tag) {
-  return componentBytes(tag) === 4 ? Float32Array : Float64Array;
-}
-function realTypedArrayFor(tag) {
-  return realBytes(tag) === 4 ? Float32Array : Float64Array;
-}
-function makeScalarArray(tag, count = 1) {
-  return new (typedArrayFor(tag))(count * components(tag));
-}
-function makeRealArray(tag, count = 1) {
-  return new (realTypedArrayFor(tag))(count);
-}
-function unitComplex(z) {
-  let { re, im } = z;
-  if (Math.abs(re) === Infinity || Math.abs(im) === Infinity) {
-    const inf = (x) => Math.abs(x) === Infinity ? Math.sign(x) : Number.isNaN(x) ? x : 0;
-    re = inf(re);
-    im = inf(im);
-  }
-  const big = Math.max(Math.abs(re), Math.abs(im));
-  if (big > 0 && Number.isFinite(big)) {
-    re /= big;
-    im /= big;
-  }
-  const a = Math.hypot(re, im);
-  return { re: re / a, im: im / a };
-}
-function toComplex(value) {
-  if (typeof value === "number") return { re: value, im: 0 };
-  if (Array.isArray(value)) {
-    return { re: Number(value[0] ?? 0), im: Number(value[1] ?? 0) };
-  }
-  const c = value;
-  return { re: Number(c.re ?? 0), im: Number(c.im ?? 0) };
-}
-function isComplexValue(value) {
-  if (Array.isArray(value)) return value.length === 2;
-  return typeof value === "object" && value !== null && "re" in value && "im" in value;
-}
-function writeScalarAt(data, componentOffset, tag, value) {
-  if (isComplex(tag)) {
-    const c = toComplex(value);
-    data[componentOffset] = c.re;
-    data[componentOffset + 1] = c.im;
-  } else {
-    const v = typeof value === "number" ? value : toComplex(value).re;
-    data[componentOffset] = v;
-  }
-}
-function readScalarAt(data, componentOffset, tag) {
-  if (isComplex(tag)) {
-    return { re: Number(data[componentOffset]), im: Number(data[componentOffset + 1]) };
-  }
-  return Number(data[componentOffset]);
-}
-function conjValue(tag, value) {
-  if (!isComplex(tag)) return typeof value === "number" ? value : toComplex(value).re;
-  const c = toComplex(value);
-  return { re: c.re, im: -c.im };
-}
-function addScalar(tag, a, b) {
-  if (!isComplex(tag)) {
-    const av = typeof a === "number" ? a : toComplex(a).re;
-    const bv = typeof b === "number" ? b : toComplex(b).re;
-    return av + bv;
-  }
-  const x = toComplex(a);
-  const y = toComplex(b);
-  return { re: x.re + y.re, im: x.im + y.im };
-}
-function subScalar(tag, a, b) {
-  if (!isComplex(tag)) {
-    const av = typeof a === "number" ? a : toComplex(a).re;
-    const bv = typeof b === "number" ? b : toComplex(b).re;
-    return av - bv;
-  }
-  const x = toComplex(a);
-  const y = toComplex(b);
-  return { re: x.re - y.re, im: x.im - y.im };
-}
-function mulScalar(tag, a, b) {
-  if (!isComplex(tag)) {
-    const av = typeof a === "number" ? a : toComplex(a).re;
-    const bv = typeof b === "number" ? b : toComplex(b).re;
-    return av * bv;
-  }
-  const x = toComplex(a);
-  const y = toComplex(b);
-  return { re: x.re * y.re - x.im * y.im, im: x.re * y.im + x.im * y.re };
-}
-function divScalar(tag, a, b) {
-  if (!isComplex(tag)) {
-    const av = typeof a === "number" ? a : toComplex(a).re;
-    const bv = typeof b === "number" ? b : toComplex(b).re;
-    return av / bv;
-  }
-  const x = toComplex(a);
-  const y = toComplex(b);
-  const den = y.re * y.re + y.im * y.im;
-  return {
-    re: (x.re * y.re + x.im * y.im) / den,
-    im: (x.im * y.re - x.re * y.im) / den
-  };
-}
-function negScalar(tag, a) {
-  if (!isComplex(tag)) return -(typeof a === "number" ? a : toComplex(a).re);
-  const x = toComplex(a);
-  return { re: -x.re, im: -x.im };
-}
-function isZeroScalar(tag, a) {
-  if (!isComplex(tag)) return (typeof a === "number" ? a : toComplex(a).re) === 0;
-  const x = toComplex(a);
-  return x.re === 0 && x.im === 0;
-}
-function absScalar(tag, a) {
-  if (!isComplex(tag)) return Math.abs(typeof a === "number" ? a : toComplex(a).re);
-  const x = toComplex(a);
-  return Math.hypot(x.re, x.im);
-}
-function promoteDtype(...tags) {
-  let anyComplex = false;
-  let double = false;
-  for (const tag of tags) {
-    if (isComplex(tag)) anyComplex = true;
-    if (componentBytes(tag) === 8) double = true;
-  }
-  if (anyComplex) return double ? "c64" : "c32";
-  return double ? "f64" : "f32";
-}
-function spanElements(rows, cols, ld, layout) {
-  if (rows === 0 || cols === 0) return 0;
-  return layout === 0 ? (rows - 1) * ld + cols : (cols - 1) * ld + rows;
-}
-function validateShape(rows, cols, ld, layout, what = "matrix") {
-  if (!Number.isInteger(rows) || rows < 0 || !Number.isInteger(cols) || cols < 0) {
-    throw new RangeError(`${what}: rows and cols must be non-negative integers`);
-  }
-  if (!Number.isInteger(ld)) throw new RangeError(`${what}: ld must be an integer`);
-  const minLd = layout === 0 ? cols : rows;
-  if (rows > 0 && cols > 0 && ld < minLd) {
-    throw new RangeError(
-      `${what}: ld (${ld}) must be >= ${minLd} for layout ${layout === 0 ? "row" : "col"}`
-    );
-  }
-}
-function normalizeUplo(value, fallback = "U") {
-  if (value === void 0) return fallback;
-  if (typeof value === "boolean") return value ? "U" : "L";
-  if (typeof value === "string") {
-    const v = value.trim().toUpperCase();
-    if (v === "U" || v === "UPPER" || v === "UP") return "U";
-    if (v === "L" || v === "LOWER" || v === "LOW") return "L";
-  }
-  throw new RangeError(`invalid uplo: ${String(value)}`);
-}
-function normalizeSide(value, fallback = "L") {
-  if (value === void 0) return fallback;
-  if (typeof value === "boolean") return value ? "L" : "R";
-  if (typeof value === "string") {
-    const v = value.trim().toUpperCase();
-    if (v === "L" || v === "LEFT") return "L";
-    if (v === "R" || v === "RIGHT") return "R";
-  }
-  throw new RangeError(`invalid side: ${String(value)}`);
-}
-function normalizeDiag(value, fallback = "N") {
-  if (value === void 0) return fallback;
-  if (typeof value === "boolean") return value ? "U" : "N";
-  if (typeof value === "string") {
-    const v = value.trim().toUpperCase();
-    if (v === "N" || v === "NONUNIT" || v === "NON_UNIT") return "N";
-    if (v === "U" || v === "UNIT") return "U";
-  }
-  throw new RangeError(`invalid diag: ${String(value)}`);
-}
-function normalizeOp(value, fallback = "N") {
-  if (value === void 0) return fallback;
-  if (typeof value === "boolean") return value ? "T" : "N";
-  if (typeof value === "string") {
-    const v = value.trim().toUpperCase();
-    if (v === "N" || v === "NO" || v === "NONE") return "N";
-    if (v === "T" || v === "TRANSPOSE") return "T";
-    if (v === "C" || v === "ADJOINT" || v === "CONJTRANS" || v === "HERMITIAN") return "C";
-    if (v === "J") return "T";
-  }
-  throw new RangeError(`invalid transpose option: ${String(value)}`);
-}
-var SUPPORTED_DTYPES;
-var init_types = __esm({
-  "typescript/src/types.ts"() {
-    "use strict";
-    SUPPORTED_DTYPES = ["f32", "f64", "c32", "c64"];
-  }
-});
-
 // typescript/src/errors.ts
 function statusName(code) {
   switch (code) {
@@ -320,6 +106,229 @@ var init_errors = __esm({
     };
     ConvergenceError = class extends LinAlgError {
     };
+  }
+});
+
+// typescript/src/types.ts
+function isComplex(tag) {
+  return tag === "c32" || tag === "c64";
+}
+function components(tag) {
+  return isComplex(tag) ? 2 : 1;
+}
+function componentBytes(tag) {
+  return tag === "f32" || tag === "c32" ? 4 : 8;
+}
+function elementBytes(tag) {
+  return componentBytes(tag) * components(tag);
+}
+function realBytes(tag) {
+  return componentBytes(tag);
+}
+function realDtype(tag) {
+  return tag === "f32" || tag === "c32" ? "f32" : "f64";
+}
+function typedArrayFor(tag) {
+  return componentBytes(tag) === 4 ? Float32Array : Float64Array;
+}
+function realTypedArrayFor(tag) {
+  return realBytes(tag) === 4 ? Float32Array : Float64Array;
+}
+function makeScalarArray(tag, count = 1) {
+  return new (typedArrayFor(tag))(count * components(tag));
+}
+function makeRealArray(tag, count = 1) {
+  return new (realTypedArrayFor(tag))(count);
+}
+function unitComplex(z) {
+  let { re, im } = z;
+  if (Math.abs(re) === Infinity || Math.abs(im) === Infinity) {
+    const inf = (x) => Math.abs(x) === Infinity ? Math.sign(x) : Number.isNaN(x) ? x : 0;
+    re = inf(re);
+    im = inf(im);
+  }
+  const big = Math.max(Math.abs(re), Math.abs(im));
+  if (big > 0 && Number.isFinite(big)) {
+    re /= big;
+    im /= big;
+  }
+  const a = Math.hypot(re, im);
+  return { re: re / a, im: im / a };
+}
+function toComplex(value) {
+  if (typeof value === "number") return { re: value, im: 0 };
+  if (Array.isArray(value)) {
+    return { re: Number(value[0] ?? 0), im: Number(value[1] ?? 0) };
+  }
+  const c = value;
+  return { re: Number(c.re ?? 0), im: Number(c.im ?? 0) };
+}
+function isComplexValue(value) {
+  if (Array.isArray(value)) return value.length === 2;
+  return typeof value === "object" && value !== null && "re" in value && "im" in value;
+}
+function realScalarValue(tag, value) {
+  if (typeof value === "number") return value;
+  const c = toComplex(value);
+  if (c.im !== 0)
+    throw new InvalidArgument(
+      `cannot use the complex value ${c.re}${c.im < 0 ? "-" : "+"}${Math.abs(c.im)}i with real dtype ${tag}; use a complex dtype`
+    );
+  return c.re;
+}
+function writeScalarAt(data, componentOffset, tag, value) {
+  if (isComplex(tag)) {
+    const c = toComplex(value);
+    data[componentOffset] = c.re;
+    data[componentOffset + 1] = c.im;
+  } else {
+    data[componentOffset] = realScalarValue(tag, value);
+  }
+}
+function readScalarAt(data, componentOffset, tag) {
+  if (isComplex(tag)) {
+    return { re: Number(data[componentOffset]), im: Number(data[componentOffset + 1]) };
+  }
+  return Number(data[componentOffset]);
+}
+function conjValue(tag, value) {
+  if (!isComplex(tag)) return realScalarValue(tag, value);
+  const c = toComplex(value);
+  return { re: c.re, im: -c.im };
+}
+function addScalar(tag, a, b) {
+  if (!isComplex(tag)) {
+    const av = realScalarValue(tag, a);
+    const bv = realScalarValue(tag, b);
+    return av + bv;
+  }
+  const x = toComplex(a);
+  const y = toComplex(b);
+  return { re: x.re + y.re, im: x.im + y.im };
+}
+function subScalar(tag, a, b) {
+  if (!isComplex(tag)) {
+    const av = realScalarValue(tag, a);
+    const bv = realScalarValue(tag, b);
+    return av - bv;
+  }
+  const x = toComplex(a);
+  const y = toComplex(b);
+  return { re: x.re - y.re, im: x.im - y.im };
+}
+function mulScalar(tag, a, b) {
+  if (!isComplex(tag)) {
+    const av = realScalarValue(tag, a);
+    const bv = realScalarValue(tag, b);
+    return av * bv;
+  }
+  const x = toComplex(a);
+  const y = toComplex(b);
+  return { re: x.re * y.re - x.im * y.im, im: x.re * y.im + x.im * y.re };
+}
+function divScalar(tag, a, b) {
+  if (!isComplex(tag)) {
+    const av = realScalarValue(tag, a);
+    const bv = realScalarValue(tag, b);
+    return av / bv;
+  }
+  const x = toComplex(a);
+  const y = toComplex(b);
+  const den = y.re * y.re + y.im * y.im;
+  return {
+    re: (x.re * y.re + x.im * y.im) / den,
+    im: (x.im * y.re - x.re * y.im) / den
+  };
+}
+function negScalar(tag, a) {
+  if (!isComplex(tag)) return -realScalarValue(tag, a);
+  const x = toComplex(a);
+  return { re: -x.re, im: -x.im };
+}
+function isZeroScalar(tag, a) {
+  if (!isComplex(tag)) return realScalarValue(tag, a) === 0;
+  const x = toComplex(a);
+  return x.re === 0 && x.im === 0;
+}
+function absScalar(tag, a) {
+  if (!isComplex(tag)) return Math.abs(realScalarValue(tag, a));
+  const x = toComplex(a);
+  return Math.hypot(x.re, x.im);
+}
+function promoteDtype(...tags) {
+  let anyComplex = false;
+  let double = false;
+  for (const tag of tags) {
+    if (isComplex(tag)) anyComplex = true;
+    if (componentBytes(tag) === 8) double = true;
+  }
+  if (anyComplex) return double ? "c64" : "c32";
+  return double ? "f64" : "f32";
+}
+function spanElements(rows, cols, ld, layout) {
+  if (rows === 0 || cols === 0) return 0;
+  return layout === 0 ? (rows - 1) * ld + cols : (cols - 1) * ld + rows;
+}
+function validateShape(rows, cols, ld, layout, what = "matrix") {
+  if (!Number.isInteger(rows) || rows < 0 || !Number.isInteger(cols) || cols < 0) {
+    throw new RangeError(`${what}: rows and cols must be non-negative integers`);
+  }
+  if (!Number.isInteger(ld)) throw new RangeError(`${what}: ld must be an integer`);
+  const minLd = layout === 0 ? cols : rows;
+  if (rows > 0 && cols > 0 && ld < minLd) {
+    throw new RangeError(
+      `${what}: ld (${ld}) must be >= ${minLd} for layout ${layout === 0 ? "row" : "col"}`
+    );
+  }
+}
+function normalizeUplo(value, fallback = "U") {
+  if (value === void 0) return fallback;
+  if (typeof value === "boolean") return value ? "U" : "L";
+  if (typeof value === "string") {
+    const v = value.trim().toUpperCase();
+    if (v === "U" || v === "UPPER" || v === "UP") return "U";
+    if (v === "L" || v === "LOWER" || v === "LOW") return "L";
+  }
+  throw new RangeError(`invalid uplo: ${String(value)}`);
+}
+function normalizeSide(value, fallback = "L") {
+  if (value === void 0) return fallback;
+  if (typeof value === "boolean") return value ? "L" : "R";
+  if (typeof value === "string") {
+    const v = value.trim().toUpperCase();
+    if (v === "L" || v === "LEFT") return "L";
+    if (v === "R" || v === "RIGHT") return "R";
+  }
+  throw new RangeError(`invalid side: ${String(value)}`);
+}
+function normalizeDiag(value, fallback = "N") {
+  if (value === void 0) return fallback;
+  if (typeof value === "boolean") return value ? "U" : "N";
+  if (typeof value === "string") {
+    const v = value.trim().toUpperCase();
+    if (v === "N" || v === "NONUNIT" || v === "NON_UNIT") return "N";
+    if (v === "U" || v === "UNIT") return "U";
+  }
+  throw new RangeError(`invalid diag: ${String(value)}`);
+}
+function normalizeOp(value, fallback = "N") {
+  if (value === void 0) return fallback;
+  if (typeof value === "boolean") return value ? "T" : "N";
+  if (typeof value === "string") {
+    const v = value.trim().toUpperCase();
+    if (v === "N" || v === "NO" || v === "NONE") return "N";
+    if (v === "T" || v === "TRANSPOSE") return "T";
+    if (v === "C" || v === "ADJOINT" || v === "CONJTRANS" || v === "HERMITIAN") return "C";
+    if (v === "J") return "T";
+  }
+  throw new RangeError(`invalid transpose option: ${String(value)}`);
+}
+var SUPPORTED_DTYPES;
+var init_types = __esm({
+  "typescript/src/types.ts"() {
+    "use strict";
+    init_errors();
+    SUPPORTED_DTYPES = ["f32", "f64", "c32", "c64"];
   }
 });
 
@@ -466,16 +475,14 @@ var init_abi = __esm({
             dv.setFloat32(0, c.re, true);
             dv.setFloat32(4, c.im, true);
           } else {
-            const v = typeof value === "number" ? value : toComplex(value).re;
-            dv.setFloat32(0, v, true);
+            dv.setFloat32(0, realScalarValue(tag, value), true);
           }
         } else if (isComplex(tag)) {
           const c = toComplex(value);
           dv.setFloat64(0, c.re, true);
           dv.setFloat64(8, c.im, true);
         } else {
-          const v = typeof value === "number" ? value : toComplex(value).re;
-          dv.setFloat64(0, v, true);
+          dv.setFloat64(0, realScalarValue(tag, value), true);
         }
       }
       readReal(ptr, tag) {
@@ -2461,7 +2468,7 @@ function copyAsDtypeVector(src, dtype, owner) {
   for (let i = 0; i < length; i++) {
     let v = src[i] !== void 0 && !(src instanceof JabrVector) ? src[i] : src.get(i);
     if (isComplex(dtype) && !isComplexValue(v)) v = { re: Number(v), im: 0 };
-    else if (!isComplex(dtype) && isComplexValue(v)) v = toComplex(v).re;
+    else if (!isComplex(dtype) && isComplexValue(v)) v = realScalarValue(dtype, v);
     out.set(i, v);
   }
   return out;

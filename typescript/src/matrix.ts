@@ -21,6 +21,7 @@ import {
   typedArrayFor,
   validateShape,
   writeScalarAt,
+  realScalarValue,
 } from "./types.js";
 import { DimensionMismatch, InvalidArgument } from "./errors.js";
 
@@ -1316,7 +1317,7 @@ export function copyAsDtypeVector(
         ? (src as any)[i]
         : (src as JabrVector).get(i);
     if (isComplex(dtype) && !isComplexValue(v)) v = { re: Number(v), im: 0 };
-    else if (!isComplex(dtype) && isComplexValue(v)) v = toComplex(v).re;
+    else if (!isComplex(dtype) && isComplexValue(v)) v = realScalarValue(dtype, v);
     out.set(i, v);
   }
   return out;

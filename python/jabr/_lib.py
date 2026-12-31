@@ -496,7 +496,8 @@ def _env_flag(name, default=False):
         return True
     if value in ("0", "false", "no", "off"):
         return False
-    raise ValueError(
+    # OSError, like the loader's other configuration failures.
+    raise OSError(
         f"{name}={raw!r} is not a boolean (use 1/true/yes/on or 0/false/no/off)"
     )
 
