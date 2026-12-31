@@ -946,6 +946,104 @@ pub fn Blas3(comptime Real: type) type {
                 }
             }
 
+            /// Half-width column tile for remainders narrower than one full
+            /// vector (e.g. the 8-column tail on an AVX-512 f32 host, where a
+            /// full tile is 16/32 columns). Uses the same k-ordered FMA as the
+            /// full tiles and scalar tail, so rounding is unchanged.
+            inline fn halfRowBlock(
+                comptime RB: usize,
+                comptime atr: bool,
+                comptime alpha_one: bool,
+                c: [*]Real,
+                ldc: usize,
+                a: [*]const Real,
+                lda: usize,
+                b: [*]const Real,
+                ldb: usize,
+                row0: usize,
+                j0: usize,
+                k: usize,
+                alpha: Real,
+                beta: Real,
+            ) void {
+                @setEvalBranchQuota(50_000);
+                const hv = vw / 2;
+                const HV = @Vector(hv, Real);
+                var acc: [RB]HV = undefined;
+                inline for (0..RB) |r| acc[r] = @splat(@as(Real, 0));
+                var kk: usize = 0;
+                while (kk + 4 <= k) : (kk += 4) {
+                    inline for (0..4) |u| {
+                        const ku = kk + u;
+                        const bv = @as(*align(1) const HV, @ptrCast(b + ku * ldb + j0)).*;
+                        inline for (0..RB) |r| {
+                            var av = if (atr) a[ku * lda + row0 + r] else a[(row0 + r) * lda + ku];
+                            if (!alpha_one) av *= alpha;
+                            const avv: HV = @splat(av);
+                            acc[r] = fma(HV, avv, bv, acc[r]);
+                        }
+                    }
+                }
+                while (kk < k) : (kk += 1) {
+                    const bv = @as(*align(1) const HV, @ptrCast(b + kk * ldb + j0)).*;
+                    inline for (0..RB) |r| {
+                        var av = if (atr) a[kk * lda + row0 + r] else a[(row0 + r) * lda + kk];
+                        if (!alpha_one) av *= alpha;
+                        const avv: HV = @splat(av);
+                        acc[r] = fma(HV, avv, bv, acc[r]);
+                    }
+                }
+                if (beta == 0) {
+                    inline for (0..RB) |r| {
+                        const dst = c + (row0 + r) * ldc + j0;
+                        @as(*align(1) HV, @ptrCast(dst)).* = acc[r];
+                    }
+                } else if (beta == 1) {
+                    inline for (0..RB) |r| {
+                        const dst = c + (row0 + r) * ldc + j0;
+                        @as(*align(1) HV, @ptrCast(dst)).* =
+                            @as(*align(1) const HV, @ptrCast(dst)).* + acc[r];
+                    }
+                } else {
+                    const bvbeta: HV = @splat(beta);
+                    inline for (0..RB) |r| {
+                        const dst = c + (row0 + r) * ldc + j0;
+                        @as(*align(1) HV, @ptrCast(dst)).* =
+                            @as(*align(1) const HV, @ptrCast(dst)).* * bvbeta + acc[r];
+                    }
+                }
+            }
+
+            inline fn halfColBlock(
+                comptime atr: bool,
+                comptime alpha_one: bool,
+                c: [*]Real,
+                ldc: usize,
+                a: [*]const Real,
+                lda: usize,
+                b: [*]const Real,
+                ldb: usize,
+                m: usize,
+                j0: usize,
+                k: usize,
+                alpha: Real,
+                beta: Real,
+            ) void {
+                var row0: usize = 0;
+                while (row0 + 8 <= m) : (row0 += 8) {
+                    halfRowBlock(8, atr, alpha_one, c, ldc, a, lda, b, ldb, row0, j0, k, alpha, beta);
+                }
+                while (row0 + 4 <= m) : (row0 += 4) {
+                    halfRowBlock(4, atr, alpha_one, c, ldc, a, lda, b, ldb, row0, j0, k, alpha, beta);
+                }
+                while (row0 + 2 <= m) : (row0 += 2) {
+                    halfRowBlock(2, atr, alpha_one, c, ldc, a, lda, b, ldb, row0, j0, k, alpha, beta);
+                }
+                while (row0 < m) : (row0 += 1) {
+                    halfRowBlock(1, atr, alpha_one, c, ldc, a, lda, b, ldb, row0, j0, k, alpha, beta);
+                }
+            }
+
             fn scalarCols(
                 comptime atr: bool,
                 comptime alpha_one: bool,
@@ -1012,6 +1110,9 @@ pub fn Blas3(comptime Real: type) type {
                     } else if (rem >= vw) {
                         colBlock(1, atr, alpha_one, c, ldc, a, lda, b, ldb, m, j0, k, alpha, beta);
                         j0 += vw;
+                    } else if (vw / 2 >= 2 and rem >= vw / 2) {
+                        halfColBlock(atr, alpha_one, c, ldc, a, lda, b, ldb, m, j0, k, alpha, beta);
+                        j0 += vw / 2;
                     } else {
                         scalarCols(atr, alpha_one, c, ldc, a, lda, b, ldb, m, j0, rem, k, alpha, beta);
                         j0 = n;
@@ -1213,9 +1314,10 @@ pub fn Blas3(comptime Real: type) type {
             /// (values differ where Zig's blocking is target-derived).
             const btr_len: usize = KCP * @max(NC + 2 * NR, alignUp(NB_TRSM, NR));
             /// Largest m*n*k (multiply-adds) the direct kernels take. Julia's
-            /// `_direct_work_limit` is higher on AVX-512 hosts (2^27 / 2^28),
-            /// so there the two backends can pick different GEMM paths (and
-            /// round differently) for mid-size products.
+            /// Float64 limit matches (2^24); its Float32 limit is higher on
+            /// AVX-512 hosts (2^28 vs 2^27), so there the two backends can pick
+            /// different GEMM paths (and round differently) for mid-size
+            /// products.
             const work_limit: usize = if (Real == f32) 1 << 27 else 1 << 24;
 
             fn run(

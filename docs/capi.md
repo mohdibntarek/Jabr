@@ -151,6 +151,7 @@ Dense factorizations (workspace, multi-threaded):
 | `eigen_sym(ws, a, values, vectors, upper, herm, threads, info)` | dense symmetric/Hermitian eigenpairs; `values` gets a real `n`-vector, `vectors` is an optional column-major `n×n` output |
 | `eigen_general(ws, a, values, vectors, threads, info)` | dense general eigenpairs (complex scalar types, and real `f32`/`f64` with complex `jabr_c32`/`jabr_c64` outputs); `vectors` may be NULL for eigenvalues only |
 | `svd_factor(ws, a, u, s, vt, full, threads, info)` | dense SVD; `s` gets real `min(rows, cols)` singular values, `u`/`vt` are optional column-major outputs (`full` selects full or thin factors) |
+| `ldlt_factor_compact_0b` / `_1b(ws, a, l, ddiag, dsub, perm, block2, upper, herm, check, threads, info)` | pivoted LDL^T returning compact D diagonal/subdiagonal arrays instead of a dense `d` |
 
 Factor inputs may be row- or column-major; factor outputs `l`, `d` and `out`
 must be column-major and must not overlap `a`. Spectral outputs (`vectors`,
