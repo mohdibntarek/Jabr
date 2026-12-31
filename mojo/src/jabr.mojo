@@ -35,9 +35,25 @@ struct JabrVectorDesc:
     var inc: Int
 
 
+comptime JABR_NO_CONVERGENCE = c_int(7)
+
+
 def _check(op: String, status: c_int, info: Int = 0) raises:
+    if status == JABR_NO_CONVERGENCE:
+        raise Error("jabr.", op, ": no convergence (status 7, info ", info, ")")
     if status != 0:
         raise Error("jabr.", op, ": status ", status, " (info ", info, ")")
+
+
+def is_no_convergence(e: Error) -> Bool:
+    """Return True when `e` reports that an eigen/SVD iteration did not converge."""
+    return "no convergence" in String(e)
+
+
+def _col_desc(data: List[Float64], rows: Int, cols: Int) -> JabrMatrixDesc:
+    return JabrMatrixDesc(
+        data=_ptr_of(data), rows=UInt(rows), cols=UInt(cols), ld=UInt(rows), layout=c_int(1)
+    )
 
 
 def _ptr_of(data: List[Float64]) -> MutOpaquePointer[MutUnsafeUntrackedOrigin]:
@@ -625,6 +641,145 @@ struct Workspace:
     def lq(self, a: Matrix) raises -> LQFactor:
         var qr_factor = self.qr(a.transpose(), False)
         return LQFactor(qr_factor^, a.rows, a.cols)^
+
+    def eigen_sym(self, a: Matrix, lower: Bool = False) raises -> SymEigenFactor:
+        """Symmetric eigendecomposition; reads the upper triangle unless `lower`."""
+        return self._eigen_sym(a, lower, True)
+
+    def eigvals_sym(self, a: Matrix, lower: Bool = False) raises -> List[Float64]:
+        """Ascending eigenvalues of a symmetric matrix (no eigenvectors)."""
+        return self._eigen_sym(a, lower, False).values()
+
+    def _eigen_sym(self, a: Matrix, lower: Bool, want_vectors: Bool) raises -> SymEigenFactor:
+        if a.rows != a.cols:
+            raise Error("eigen_sym: input must be square")
+        var n = a.rows
+        var ad = _mat_desc(a.data, n, n)
+        var values = _zeros(n if n > 0 else 1)
+        var vraw = Matrix(n, n)
+        var vd = _col_desc(vraw.data, n, n)
+        var vptr = 0  # optional descriptor address; 0 is passed as NULL
+        if want_vectors:
+            vptr = Int(Pointer(to=vd))
+        var info = c_size_t(0)
+        var status = external_call["jabr_f64_eigen_sym", c_int](
+            self.handle.value(),
+            Pointer(to=ad),
+            values.unsafe_ptr(),
+            vptr,
+            c_int(0 if lower else 1),
+            c_int(1),
+            c_size_t(1),
+            Pointer(to=info),
+        )
+        _ = len(a.data)
+        _ = len(values)
+        _ = len(vraw.data)
+        _ = vd.rows
+        _check("eigen_sym", status, Int(info))
+        var w = List[Float64]()
+        for i in range(n):
+            w.append(values[i])
+        return SymEigenFactor(w^, _col_to_row(vraw), n, want_vectors, Int(info))
+
+    def eigen(self, a: Matrix) raises -> EigenFactor:
+        """General (nonsymmetric) eigendecomposition with complex results."""
+        return self._eigen(a, True)
+
+    def eigvals(self, a: Matrix) raises -> Tuple[List[Float64], List[Float64]]:
+        """Complex eigenvalues of a general matrix as (real parts, imaginary parts)."""
+        var f = self._eigen(a, False)
+        return (f.values_re(), f.values_im())
+
+    def _eigen(self, a: Matrix, want_vectors: Bool) raises -> EigenFactor:
+        if a.rows != a.cols:
+            raise Error("eigen: input must be square")
+        var n = a.rows
+        var ad = _mat_desc(a.data, n, n)
+        # Complex outputs are interleaved (re, im) jabr_c64 values.
+        var values = _zeros(2 * n if n > 0 else 2)
+        var vraw = _zeros(2 * n * n if n > 0 else 2)
+        var vd = _col_desc(vraw, n, n)
+        var vptr = 0  # optional descriptor address; 0 is passed as NULL
+        if want_vectors:
+            vptr = Int(Pointer(to=vd))
+        var info = c_size_t(0)
+        var status = external_call["jabr_f64_eigen_general", c_int](
+            self.handle.value(),
+            Pointer(to=ad),
+            values.unsafe_ptr(),
+            vptr,
+            c_size_t(1),
+            Pointer(to=info),
+        )
+        _ = len(a.data)
+        _ = len(values)
+        _ = len(vraw)
+        _ = vd.rows
+        _check("eigen", status, Int(info))
+        var wre = List[Float64]()
+        var wim = List[Float64]()
+        for i in range(n):
+            wre.append(values[2 * i])
+            wim.append(values[2 * i + 1])
+        var vre = Matrix(n, n)
+        var vim = Matrix(n, n)
+        if want_vectors:
+            for j in range(n):
+                for i in range(n):
+                    vre[i, j] = vraw[2 * (j * n + i)]
+                    vim[i, j] = vraw[2 * (j * n + i) + 1]
+        return EigenFactor(wre^, wim^, vre^, vim^, n, want_vectors, Int(info))
+
+    def svd(self, a: Matrix, full: Bool = False) raises -> SVDFactor:
+        """Singular value decomposition A = U*diag(S)*Vt (thin unless `full`)."""
+        return self._svd(a, full, True)
+
+    def svdvals(self, a: Matrix) raises -> List[Float64]:
+        """Descending singular values (no singular vectors)."""
+        return self._svd(a, False, False).s()
+
+    def _svd(self, a: Matrix, full: Bool, want_vectors: Bool) raises -> SVDFactor:
+        var m = a.rows
+        var n = a.cols
+        var k = m if m < n else n
+        var ucols = m if full else k
+        var vtrows = n if full else k
+        var ad = _mat_desc(a.data, m, n)
+        var s = _zeros(k if k > 0 else 1)
+        var uraw = Matrix(m, ucols)
+        var vtraw = Matrix(vtrows, n)
+        var ud = _col_desc(uraw.data, m, ucols)
+        var vtd = _col_desc(vtraw.data, vtrows, n)
+        var uptr = 0  # optional descriptor address; 0 is passed as NULL
+        var vtptr = 0  # optional descriptor address; 0 is passed as NULL
+        if want_vectors:
+            uptr = Int(Pointer(to=ud))
+            vtptr = Int(Pointer(to=vtd))
+        var info = c_size_t(0)
+        var status = external_call["jabr_f64_svd_factor", c_int](
+            self.handle.value(),
+            Pointer(to=ad),
+            uptr,
+            s.unsafe_ptr(),
+            vtptr,
+            c_int(1 if full else 0),
+            c_size_t(1),
+            Pointer(to=info),
+        )
+        _ = len(a.data)
+        _ = len(s)
+        _ = len(uraw.data)
+        _ = len(vtraw.data)
+        _ = ud.rows
+        _ = vtd.rows
+        _check("svd", status, Int(info))
+        var sv = List[Float64]()
+        for i in range(k):
+            sv.append(s[i])
+        return SVDFactor(
+            _col_to_row(uraw), sv^, _col_to_row(vtraw), m, n, full, want_vectors, Int(info)
+        )
 
     def solve(self, a: Matrix, b: Matrix) raises -> Matrix:
         if a.rows != a.cols:
@@ -1247,6 +1402,242 @@ struct LQFactor:
             if self.qr.tau_values[i] != 0.0:
                 neg = not neg
         return -d if neg else d
+
+
+struct SymEigenFactor:
+    """Symmetric eigendecomposition A = V*diag(values)*V^T (ascending values)."""
+
+    var w: List[Float64]
+    var vecs: Matrix
+    var n: Int
+    var has_vectors: Bool
+    var info: Int
+
+    def __init__(
+        out self, var w: List[Float64], var vecs: Matrix, n: Int, has_vectors: Bool, info: Int
+    ):
+        self.w = w^
+        self.vecs = vecs^
+        self.n = n
+        self.has_vectors = has_vectors
+        self.info = info
+
+    def success(self) -> Bool:
+        return self.info == 0
+
+    def hermitian(self) -> Bool:
+        return True
+
+    def values(self) -> List[Float64]:
+        return _copy_list(self.w)
+
+    def vectors(self) raises -> Matrix:
+        if not self.has_vectors:
+            raise Error("SymEigenFactor: eigenvectors were not computed")
+        return self.vecs.copy()
+
+    def reconstruct(self) raises -> Matrix:
+        var v = self.vectors()
+        var vw = v.copy()
+        for i in range(self.n):
+            for j in range(self.n):
+                vw[i, j] = v[i, j] * self.w[j]
+        var ws = Workspace(1)
+        return ws.gemm(vw, v.transpose())
+
+
+struct EigenFactor:
+    """General eigendecomposition A = V*diag(values)*inv(V) with complex results.
+
+    Complex values and vectors are returned as separate real and imaginary parts.
+    """
+
+    var wre: List[Float64]
+    var wim: List[Float64]
+    var vre: Matrix
+    var vim: Matrix
+    var n: Int
+    var has_vectors: Bool
+    var info: Int
+
+    def __init__(
+        out self,
+        var wre: List[Float64],
+        var wim: List[Float64],
+        var vre: Matrix,
+        var vim: Matrix,
+        n: Int,
+        has_vectors: Bool,
+        info: Int,
+    ):
+        self.wre = wre^
+        self.wim = wim^
+        self.vre = vre^
+        self.vim = vim^
+        self.n = n
+        self.has_vectors = has_vectors
+        self.info = info
+
+    def success(self) -> Bool:
+        return self.info == 0
+
+    def hermitian(self) -> Bool:
+        return False
+
+    def values_re(self) -> List[Float64]:
+        return _copy_list(self.wre)
+
+    def values_im(self) -> List[Float64]:
+        return _copy_list(self.wim)
+
+    def vectors_re(self) raises -> Matrix:
+        if not self.has_vectors:
+            raise Error("EigenFactor: eigenvectors were not computed")
+        return self.vre.copy()
+
+    def vectors_im(self) raises -> Matrix:
+        if not self.has_vectors:
+            raise Error("EigenFactor: eigenvectors were not computed")
+        return self.vim.copy()
+
+    def reconstruct(self) raises -> Tuple[Matrix, Matrix]:
+        """Return (real, imaginary) parts of V*diag(values)*inv(V)."""
+        if not self.has_vectors:
+            raise Error("EigenFactor: eigenvectors were not computed")
+        var n = self.n
+        # Solve X*V = V*diag(w), i.e. V^T X^T = (V*diag(w))^T, by complex
+        # Gaussian elimination with partial pivoting on [V^T | (V*diag(w))^T].
+        var are = Matrix(n, n)
+        var aim = Matrix(n, n)
+        var bre = Matrix(n, n)
+        var bim = Matrix(n, n)
+        for i in range(n):
+            for j in range(n):
+                are[i, j] = self.vre[j, i]
+                aim[i, j] = self.vim[j, i]
+                # (V*diag(w))^T[i, j] = V[j, i] * w[i]
+                bre[i, j] = self.vre[j, i] * self.wre[i] - self.vim[j, i] * self.wim[i]
+                bim[i, j] = self.vre[j, i] * self.wim[i] + self.vim[j, i] * self.wre[i]
+        for col in range(n):
+            var piv = col
+            var best = are[col, col] * are[col, col] + aim[col, col] * aim[col, col]
+            for r in range(col + 1, n):
+                var mag = are[r, col] * are[r, col] + aim[r, col] * aim[r, col]
+                if mag > best:
+                    best = mag
+                    piv = r
+            if best == 0.0:
+                raise Error("EigenFactor.reconstruct: eigenvector matrix is singular")
+            if piv != col:
+                for j in range(n):
+                    var t = are[col, j]
+                    are[col, j] = are[piv, j]
+                    are[piv, j] = t
+                    t = aim[col, j]
+                    aim[col, j] = aim[piv, j]
+                    aim[piv, j] = t
+                    t = bre[col, j]
+                    bre[col, j] = bre[piv, j]
+                    bre[piv, j] = t
+                    t = bim[col, j]
+                    bim[col, j] = bim[piv, j]
+                    bim[piv, j] = t
+            var pr = are[col, col]
+            var pi = aim[col, col]
+            for r in range(col + 1, n):
+                # f = A[r, col] / A[col, col]
+                var fr = (are[r, col] * pr + aim[r, col] * pi) / best
+                var fi = (aim[r, col] * pr - are[r, col] * pi) / best
+                for j in range(col, n):
+                    are[r, j] -= fr * are[col, j] - fi * aim[col, j]
+                    aim[r, j] -= fr * aim[col, j] + fi * are[col, j]
+                for j in range(n):
+                    bre[r, j] -= fr * bre[col, j] - fi * bim[col, j]
+                    bim[r, j] -= fr * bim[col, j] + fi * bre[col, j]
+        for col in range(n - 1, -1, -1):
+            var pr = are[col, col]
+            var pi = aim[col, col]
+            var mag = pr * pr + pi * pi
+            for j in range(n):
+                var sr = bre[col, j]
+                var si = bim[col, j]
+                for k in range(col + 1, n):
+                    sr -= are[col, k] * bre[k, j] - aim[col, k] * bim[k, j]
+                    si -= are[col, k] * bim[k, j] + aim[col, k] * bre[k, j]
+                bre[col, j] = (sr * pr + si * pi) / mag
+                bim[col, j] = (si * pr - sr * pi) / mag
+        # B now holds X^T; transpose back.
+        return (bre.transpose(), bim.transpose())
+
+
+struct SVDFactor:
+    """Singular value decomposition A = U*diag(S)*Vt (descending S)."""
+
+    var u_data: Matrix
+    var s_data: List[Float64]
+    var vt_data: Matrix
+    var m: Int
+    var n: Int
+    var full_matrices: Bool
+    var has_vectors: Bool
+    var info: Int
+
+    def __init__(
+        out self,
+        var u_data: Matrix,
+        var s_data: List[Float64],
+        var vt_data: Matrix,
+        m: Int,
+        n: Int,
+        full_matrices: Bool,
+        has_vectors: Bool,
+        info: Int,
+    ):
+        self.u_data = u_data^
+        self.s_data = s_data^
+        self.vt_data = vt_data^
+        self.m = m
+        self.n = n
+        self.full_matrices = full_matrices
+        self.has_vectors = has_vectors
+        self.info = info
+
+    def success(self) -> Bool:
+        return self.info == 0
+
+    def full(self) -> Bool:
+        return self.full_matrices
+
+    def s(self) -> List[Float64]:
+        return _copy_list(self.s_data)
+
+    def u(self) raises -> Matrix:
+        if not self.has_vectors:
+            raise Error("SVDFactor: singular vectors were not computed")
+        return self.u_data.copy()
+
+    def vt(self) raises -> Matrix:
+        if not self.has_vectors:
+            raise Error("SVDFactor: singular vectors were not computed")
+        return self.vt_data.copy()
+
+    def v(self) raises -> Matrix:
+        return self.vt().transpose()
+
+    def reconstruct(self) raises -> Matrix:
+        var u = self.u()
+        var vt = self.vt()
+        var k = len(self.s_data)
+        var us = Matrix(self.m, k)
+        var vk = Matrix(k, self.n)
+        for i in range(self.m):
+            for j in range(k):
+                us[i, j] = u[i, j] * self.s_data[j]
+        for i in range(k):
+            for j in range(self.n):
+                vk[i, j] = vt[i, j]
+        var ws = Workspace(1)
+        return ws.gemm(us, vk)
 
 
 def load() raises:

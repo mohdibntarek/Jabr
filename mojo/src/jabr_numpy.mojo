@@ -1,10 +1,11 @@
 """NumPy-style API for Jabr's Mojo bindings."""
 
-from std.math import log
+from std.math import inf, log
 
 from jabr import (
     Matrix,
     Workspace,
+    EigenFactor,
     LDLTFactor,
     _zeros,
     array as _array,
@@ -182,3 +183,91 @@ def solve_triangular_vec(
 ) raises -> List[Float64]:
     var ws = Workspace(1)
     return ws.solve_triangular_vec(a, b, lower)
+
+
+def eig(a: Matrix) raises -> EigenFactor:
+    """General eigendecomposition with complex results (numpy.linalg.eig)."""
+    var ws = Workspace(1)
+    return ws.eigen(a)
+
+
+def eigvals(a: Matrix) raises -> Tuple[List[Float64], List[Float64]]:
+    """Complex eigenvalues as (re, im) lists (numpy.linalg.eigvals)."""
+    var ws = Workspace(1)
+    return ws.eigvals(a)
+
+
+def eigh(a: Matrix, lower: Bool = True) raises -> Tuple[List[Float64], Matrix]:
+    """Symmetric eigenpairs (w, v) with real ascending w; reads the lower
+    triangle by default (numpy.linalg.eigh, UPLO="L")."""
+    var ws = Workspace(1)
+    var f = ws.eigen_sym(a, lower)
+    return (f.values(), f.vectors())
+
+
+def eigvalsh(a: Matrix, lower: Bool = True) raises -> List[Float64]:
+    """Real ascending eigenvalues (numpy.linalg.eigvalsh, UPLO="L")."""
+    var ws = Workspace(1)
+    return ws.eigvals_sym(a, lower)
+
+
+def svd(a: Matrix, full_matrices: Bool = True) raises -> Tuple[Matrix, List[Float64], Matrix]:
+    """SVD factors (u, s, vh) with descending s; square u and vh unless
+    `full_matrices` is False (numpy.linalg.svd)."""
+    var ws = Workspace(1)
+    var f = ws.svd(a, full_matrices)
+    return (f.u(), f.s(), f.vt())
+
+
+def svdvals(a: Matrix) raises -> List[Float64]:
+    """Singular values in descending order (numpy.linalg.svdvals)."""
+    var ws = Workspace(1)
+    return ws.svdvals(a)
+
+
+def cond(a: Matrix) raises -> Float64:
+    """2-norm condition number s[0]/s[k-1]; +inf when singular (numpy.linalg.cond)."""
+    var s = svdvals(a)
+    if len(s) == 0:
+        raise Error("cond: empty matrix")
+    var smin = s[len(s) - 1]
+    if smin == 0.0:
+        return inf[DType.float64]()
+    return s[0] / smin
+
+
+def _eps_f64() -> Float64:
+    return 2.220446049250313e-16
+
+
+def matrix_rank(a: Matrix, tol: Float64 = -1.0) raises -> Int:
+    """Number of singular values above `tol`; a negative tol selects
+    s[0]*max(m, n)*eps (numpy.linalg.matrix_rank)."""
+    var s = svdvals(a)
+    if len(s) == 0:
+        return 0
+    var mn = a.rows if a.rows > a.cols else a.cols
+    var t = tol if tol >= 0.0 else s[0] * Float64(mn) * _eps_f64()
+    var r = 0
+    for v in s:
+        if v > t:
+            r += 1
+    return r
+
+
+def pinv(a: Matrix, rcond: Float64 = -1.0) raises -> Matrix:
+    """Moore-Penrose pseudo-inverse via the thin SVD; singular values at or
+    below rcond*s[0] are dropped, and a negative rcond selects max(m, n)*eps
+    (numpy.linalg.pinv)."""
+    var ws = Workspace(1)
+    var f = ws.svd(a, False)
+    var s = f.s()
+    var mn = a.rows if a.rows > a.cols else a.cols
+    var rc = rcond if rcond >= 0.0 else Float64(mn) * _eps_f64()
+    var cutoff = (s[0] if len(s) > 0 else 0.0) * rc
+    var v = f.v()
+    for j in range(len(s)):
+        var scale = 1.0 / s[j] if s[j] > cutoff else 0.0
+        for i in range(v.rows):
+            v[i, j] = v[i, j] * scale
+    return ws.gemm(v, f.u().transpose())
