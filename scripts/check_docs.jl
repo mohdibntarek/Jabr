@@ -307,6 +307,7 @@ for f in (
     "docs/typescript/blas.md",
     "docs/typescript/factorizations.md",
     "docs/typescript/examples.md",
+    "docs/javascript/index.md",
     "docs/webassembly/index.md",
     "docs/r/index.md",
     "docs/r/matrices.md",

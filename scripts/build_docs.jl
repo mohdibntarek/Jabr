@@ -26,6 +26,7 @@ const LANGS = (
     :zig,
     :python,
     :typescript,
+    :javascript,
     :webassembly,
     :r,
     :go,
@@ -44,6 +45,7 @@ const LANG_NAMES = Dict(
     :zig => "Zig",
     :python => "Python",
     :typescript => "TypeScript",
+    :javascript => "JavaScript",
     :webassembly => "WebAssembly",
     :r => "R",
     :go => "Go",
@@ -302,6 +304,13 @@ const GUIDE_PAGES = [
         source="docs/typescript/examples.md",
         lang=:typescript,
         section=:example,
+    ),
+    (
+        slug="javascript/index",
+        label="Quick start",
+        source="docs/javascript/index.md",
+        lang=:javascript,
+        section=:start,
     ),
     (
         slug="webassembly/index",
@@ -1307,25 +1316,18 @@ end
 function render_language_selector(page)
     items = String[]
     for lang in LANGS
-        entries = [(key=lang, label=LANG_NAMES[lang], anchor="")]
-        append!(entries, get(LANG_ALIASES, lang, []))
-        for entry in entries
-            href = rel_href(page.slug, switch_target(page, lang))
-            if entry.key !== lang
-                href *= "?lang=$(entry.key)"
-            end
-            href *= entry.anchor
-            if page.lang === lang && entry.key === lang
-                push!(
-                    items,
-                    "<li><a href=\"$(href)\" class=\"lang-option tab-$(entry.key) active\" aria-current=\"true\"><span class=\"lang-badge\">$(lang_logo(entry.key))$(entry.label)</span></a></li>",
-                )
-            else
-                push!(
-                    items,
-                    "<li><a href=\"$(href)\" class=\"lang-option tab-$(entry.key)\" title=\"Read this in the $(entry.label) docs\"><span class=\"lang-badge\">$(lang_logo(entry.key))$(entry.label)</span></a></li>",
-                )
-            end
+        name = LANG_NAMES[lang]
+        href = rel_href(page.slug, switch_target(page, lang))
+        if page.lang === lang
+            push!(
+                items,
+                "<li><a href=\"$(href)\" class=\"lang-option tab-$(lang) active\" aria-current=\"true\"><span class=\"lang-badge\">$(lang_logo(lang))$(name)</span></a></li>",
+            )
+        else
+            push!(
+                items,
+                "<li><a href=\"$(href)\" class=\"lang-option tab-$(lang)\" title=\"Read this in the $(name) docs\"><span class=\"lang-badge\">$(lang_logo(lang))$(name)</span></a></li>",
+            )
         end
     end
     current = LANG_NAMES[page.lang]
@@ -1589,36 +1591,6 @@ const LANG_JS = raw"""<script>
       anchorTop = 0;
       update();
     });
-  }
-  const alias = new URLSearchParams(window.location.search).get("lang");
-  if (alias) {
-    const option = Array.from(document.querySelectorAll(".lang-option")).find((a) =>
-      a.classList.contains("tab-" + alias)
-    );
-    if (option) {
-      const badge = select.querySelector("summary .lang-badge");
-      const optionBadge = option.querySelector(".lang-badge");
-      if (badge && optionBadge) badge.innerHTML = optionBadge.innerHTML;
-      for (const cls of Array.from(select.classList)) {
-        if (cls.startsWith("tab-")) select.classList.remove(cls);
-      }
-      select.classList.add("tab-" + alias);
-      document.querySelectorAll(".lang-option.active").forEach((a) => {
-        a.classList.remove("active");
-        a.removeAttribute("aria-current");
-      });
-      option.classList.add("active");
-      option.setAttribute("aria-current", "true");
-      const summary = select.querySelector("summary");
-      const label = option.textContent.trim();
-      if (summary) summary.setAttribute("aria-label", "Choose your language (current: " + label + ")");
-      for (const cls of Array.from(document.body.classList)) {
-        if (cls.startsWith("lang-")) document.body.classList.remove(cls);
-      }
-      document.body.classList.add("lang-" + alias);
-      const kicker = document.querySelector(".kicker");
-      if (kicker) kicker.textContent = label + " " + kicker.textContent.replace(/^[^·]+/, "");
-    }
   }
   document.addEventListener("click", (event) => {
     if (select.open && !select.contains(event.target)) select.open = false;

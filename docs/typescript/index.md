@@ -1,8 +1,9 @@
-# TypeScript and JavaScript quick start
+# TypeScript quick start
 
-The **jabr** package wraps Jabr for TypeScript and plain JavaScript. One
-package provides one high-level API and two interchangeable backends, chosen
-when the library is loaded:
+The **jabr** package wraps Jabr for TypeScript. Plain JavaScript projects use
+the same package; see the [JavaScript quick start](../javascript/index.md).
+One package provides one high-level API and two interchangeable backends,
+chosen when the library is loaded:
 
 | Backend | What it loads | Use it for |
 |---|---|---|

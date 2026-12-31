@@ -8,8 +8,9 @@ to other languages.
 
 > **New to Jabr?** Pick the guide for the language you plan to use —
 > [Julia](julia/index.md), [Zig](zig/index.md), [Python](python/index.md),
-> [R](r/index.md), [TypeScript/JavaScript](typescript/index.md),
-> [WebAssembly](webassembly/index.md), [Go](go/index.md), [Rust](rust/index.md), [C++](cpp/index.md),
+> [R](r/index.md), [TypeScript](typescript/index.md),
+> [JavaScript](javascript/index.md), [WebAssembly](webassembly/index.md),
+> [Go](go/index.md), [Rust](rust/index.md), [C++](cpp/index.md),
 > [C#/.NET](csharp/index.md), [Java](java/index.md),
 > [Kotlin](kotlin/index.md), [Swift](swift/index.md), [Fortran](fortran/index.md),
 > [F#](fsharp/index.md) or [Mojo](mojo/index.md). Each starts with
@@ -90,11 +91,11 @@ Learn the core API:
 
 ## TypeScript
 
-The TypeScript/JavaScript wrapper exposes both a Julia `LinearAlgebra`-style
-API and a NumPy-style API (`jabr.numpy`/`jabr.np`), over two backends chosen
-when loading: the standalone WASI-compiled WebAssembly module for frontends
-and any JavaScript runtime, and the native `libjabr` library through its C ABI
-for backend code.
+The TypeScript wrapper exposes both a Julia `LinearAlgebra`-style API and a
+NumPy-style API (`jabr.numpy`/`jabr.np`), over two backends chosen when
+loading: the standalone WASI-compiled WebAssembly module for frontends and any
+JavaScript runtime, and the native `libjabr` library through its C ABI for
+backend code.
 
 [**TypeScript quick start →**](typescript/index.md) — install with npm/pnpm/
 yarn/bun, load the WASI or native backend, and multiply your first matrices.
@@ -111,8 +112,24 @@ Learn the core API:
 - [`Jabr.BLAS`](typescript/blas.md): levels 1–3 on the Zig kernels.
 - [Dense factorizations](typescript/factorizations.md): Cholesky, LDLᵀ, LU,
   QR and LQ factors, solves, reconstruction and determinants.
-- [Full TypeScript/JavaScript example](typescript/examples.md): one complete
-  runnable program.
+- [Full TypeScript example](typescript/examples.md): one complete runnable
+  program.
+
+## JavaScript
+
+The `jabr` npm package works directly from plain JavaScript without a build
+step, using the same API and frontend/backend selection as TypeScript.
+
+[**JavaScript quick start →**](javascript/index.md) — import `loadJabr` from
+`jabr` and multiply your first matrices.
+
+- [Matrices, views and vectors](typescript/matrices.md): constructors,
+  layouts, typed-array interop, views and packed storage.
+- [Operations](typescript/operations.md): `mul`/`ldiv`/`rdiv`, in-place
+  updates, threads, workspaces and the Julia `LinearAlgebra` helpers.
+- [NumPy-style API](typescript/numpy.md): arrays, `matmul`/`dot`,
+  `numpy.linalg`, and Julia-vs-NumPy naming.
+- [Full example](typescript/examples.md): one complete runnable program.
 
 ## WebAssembly
 
