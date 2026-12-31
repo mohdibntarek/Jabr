@@ -3,7 +3,7 @@
 The `jabr` Rust crate wraps **Jabr's Zig implementation** (`libjabr`) through
 its C ABI with a safe, idiomatic API. It provides owned row-major matrices,
 zero-copy strided views, BLAS levels 1–3, dense Cholesky, LDLT, LU, QR and LQ
-factorizations, a Julia `LinearAlgebra`-style workspace API, and a NumPy-style
+factorizations, eigen and SVD decompositions, a Julia `LinearAlgebra`-style workspace API, and a NumPy-style
 free-function API over the same kernels. The API follows Julia's `LinearAlgebra` conventions where they fit Rust's idioms.
 
 The crate lives in `rust/`.
@@ -112,7 +112,7 @@ assert!(jabr::has_type("f64")?);
 2. [Operations and BLAS](operations.md): workspaces, `mul`/`solve`/`inv`,
    explicit BLAS levels 1–3, option structs, threads and errors.
 3. [Dense factorizations](factorizations.md): Cholesky, LDLT, LU, QR and LQ
-   factor objects, solves, reconstruction and determinants.
+   factor objects, eigen/SVD, solves, reconstruction and determinants.
 4. [NumPy-style API](numpy.md): root-level and `jabr::linalg` array, product,
    norm, factorization and triangular-solve functions.
 5. [Full Rust example](examples.md): one complete runnable program.

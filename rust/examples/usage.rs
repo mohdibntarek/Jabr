@@ -111,6 +111,15 @@ fn main() -> Result<(), jabr::Error> {
     let lq_rec = lq.reconstruct()?;
     assert!((lq_rec.at(0, 2) - 3.0).abs() < 1e-12);
 
+    // Eigenvalues and singular values.
+    let sym = Matrix::from_slice(&[2.0, 1.0, 1.0, 2.0], 2, 2)?;
+    let eig = ws.eigen_sym(&sym)?;
+    println!("eigenvalues = {:?}", eig.values()); // [1, 3]
+    assert!((eig.reconstruct()?.at(0, 1) - 1.0).abs() < 1e-12);
+    let svd = ws.svd(&a)?;
+    println!("singular values = {:?}", svd.s());
+    assert!((svd.reconstruct()?.at(0, 2) - 3.0).abs() < 1e-12);
+
     println!("All Rust examples passed.");
     Ok(())
 }

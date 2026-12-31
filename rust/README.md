@@ -2,14 +2,16 @@
 
 Safe Rust bindings to **Jabr**, the self-contained Zig matrix algebra library
 (`libjabr`). The crate provides owned `Matrix<T>` and zero-copy strided views,
-BLAS levels 1–3, dense Cholesky/LDLT/LU/QR/LQ factorizations, and two APIs:
+BLAS levels 1–3, dense Cholesky/LDLT/LU/QR/LQ factorizations, eigen and SVD
+decompositions, and two APIs:
 
 - **Julia `LinearAlgebra`-style API:** `Workspace<T>` methods and factor objects
-  (`cholesky`, `ldlt`, `lu`, `qr`, `lq`, `mul`, `solve`, `solve_vec`, `inv`,
-  `det`, ...).
+  (`cholesky`, `ldlt`, `lu`, `qr`, `lq`, `eigen_sym`, `eigen`, `svd`, `mul`,
+  `solve`, `solve_vec`, `inv`, `det`, ...).
 - **NumPy-style API:** root-level free functions and `jabr::linalg` (`matmul`,
   `dot`, `vdot`, `outer`, `norm`, `solve`, `inv`, `det`, `slogdet`,
-  `cholesky`, `qr`, `lu`, `lq`, `ldlt`, `solve_triangular`, ...).
+  `cholesky`, `qr`, `lu`, `lq`, `ldlt`, `eig`, `eigh`, `svd`, `svdvals`,
+  `solve_triangular`, ...).
 
 ## Install
 

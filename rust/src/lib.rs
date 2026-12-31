@@ -36,8 +36,8 @@ mod workspace;
 pub use complex::{Complex32, Complex64};
 pub use error::{Error, Status};
 pub use factorizations::{
-    CholeskyFactor, CholeskyOptions, LDLTFactor, LDLTOptions, LQFactor, LQOptions, LUFactor,
-    LUOptions, QRFactor, QROptions,
+    CholeskyFactor, CholeskyOptions, EigenFactor, EigenOptions, LDLTFactor, LDLTOptions, LQFactor,
+    LQOptions, LUFactor, LUOptions, QRFactor, QROptions, SVDFactor, SVDOptions, SymEigenFactor,
 };
 pub use matrix::{AsMatrixMut, AsMatrixRef, Layout, Matrix, MatrixView, MatrixViewMut, Op};
 pub use scalar::{RealScalar, Scalar};
@@ -48,9 +48,10 @@ pub use workspace::{
 
 // NumPy-style free-function API (also available under `jabr::linalg`).
 pub use linalg::{
-    array, cholesky, det, dot, dot_vec, eye, frobenius_norm, inner, inv, ldlt, lq, lu, matmul,
-    matmul_row_vec, matmul_vec, matrix_norm, norm, ones, outer, qr, qr_pivoted, slogdet, solve,
-    solve_triangular, solve_triangular_mat, solve_vec, trace, vdot, zeros, SolveTriangularOptions,
+    array, cholesky, cond, det, dot, dot_vec, eig, eigh, eigvals, eigvalsh, eye, frobenius_norm,
+    inner, inv, ldlt, lq, lu, matmul, matmul_row_vec, matmul_vec, matrix_norm, norm, ones, outer,
+    qr, qr_pivoted, slogdet, solve, solve_triangular, solve_triangular_mat, solve_vec,
+    spectral_norm, svd, svd_thin, svdvals, trace, vdot, zeros, SolveTriangularOptions,
 };
 
 /// C ABI version expected from libjabr.

@@ -6,7 +6,7 @@
 //! the thread count and lifetime.
 
 use crate::error::{Error, Status};
-use crate::factorizations::{LUOptions, QROptions};
+use crate::factorizations::{EigenOptions, LUOptions, QROptions, SVDOptions};
 use crate::matrix::{Matrix, Op};
 use crate::scalar::{RealScalar, Scalar};
 use crate::workspace::{GemvOptions, TriMatrixOptions, Workspace};
@@ -357,4 +357,84 @@ pub fn solve_triangular_mat<T: Scalar>(
     let mut work = b.clone();
     w.trsm(a.as_view(), &mut work, T::one(), trsm_options(opts))?;
     Ok(work)
+}
+
+/// General eigenpairs `(w, v)` with complex eigenvalues and eigenvector
+/// columns (`numpy.linalg.eig`).
+pub fn eig<T: Scalar>(a: &Matrix<T>) -> Result<(Vec<T::Complex>, Matrix<T::Complex>), Error> {
+    let w = ws::<T>()?;
+    let f = w.eigen(a.as_view())?;
+    Ok((f.values(), f.vectors()))
+}
+
+/// Complex eigenvalues of a general matrix (`numpy.linalg.eigvals`).
+pub fn eigvals<T: Scalar>(a: &Matrix<T>) -> Result<Vec<T::Complex>, Error> {
+    ws::<T>()?.eigvals(a.as_view())
+}
+
+/// Symmetric/Hermitian eigenpairs from the lower triangle (`numpy.linalg.eigh`):
+/// real ascending eigenvalues and orthonormal eigenvector columns.
+pub fn eigh<T: Scalar>(a: &Matrix<T>) -> Result<(Vec<T::Real>, Matrix<T>), Error> {
+    let w = ws::<T>()?;
+    let f = w.eigen_sym_with(
+        a.as_view(),
+        EigenOptions {
+            lower: true,
+            ..Default::default()
+        },
+    )?;
+    Ok((f.values(), f.vectors()))
+}
+
+/// Real ascending eigenvalues from the lower triangle (`numpy.linalg.eigvalsh`).
+pub fn eigvalsh<T: Scalar>(a: &Matrix<T>) -> Result<Vec<T::Real>, Error> {
+    let w = ws::<T>()?;
+    w.eigvals_sym_with(
+        a.as_view(),
+        EigenOptions {
+            lower: true,
+            ..Default::default()
+        },
+    )
+}
+
+/// Full singular value decomposition `(U, S, Vh)` (`numpy.linalg.svd`);
+/// `a == U[:, :k] * diag(S) * Vh[:k, :]` with `S` descending.
+pub fn svd<T: Scalar>(a: &Matrix<T>) -> Result<(Matrix<T>, Vec<T::Real>, Matrix<T>), Error> {
+    let w = ws::<T>()?;
+    let f = w.svd_with(
+        a.as_view(),
+        SVDOptions {
+            full: true,
+            ..Default::default()
+        },
+    )?;
+    Ok((f.u(), f.s(), f.vt()))
+}
+
+/// Thin singular value decomposition (`numpy.linalg.svd(full_matrices=False)`).
+pub fn svd_thin<T: Scalar>(a: &Matrix<T>) -> Result<(Matrix<T>, Vec<T::Real>, Matrix<T>), Error> {
+    let w = ws::<T>()?;
+    let f = w.svd(a.as_view())?;
+    Ok((f.u(), f.s(), f.vt()))
+}
+
+/// Singular values, descending (`numpy.linalg.svdvals`).
+pub fn svdvals<T: Scalar>(a: &Matrix<T>) -> Result<Vec<T::Real>, Error> {
+    ws::<T>()?.svdvals(a.as_view())
+}
+
+/// Spectral norm: the largest singular value (`numpy.linalg.norm(a, 2)`).
+pub fn spectral_norm<T: Scalar>(a: &Matrix<T>) -> Result<T::Real, Error> {
+    let top = svdvals(a)?.first().copied();
+    Ok(top.unwrap_or_else(<T::Real as RealScalar>::zero))
+}
+
+/// 2-norm condition number `S[0] / S[k-1]` (`numpy.linalg.cond`).
+pub fn cond<T: Scalar>(a: &Matrix<T>) -> Result<f64, Error> {
+    let s = svdvals(a)?;
+    match (s.first(), s.last()) {
+        (Some(hi), Some(lo)) => Ok(hi.to_f64() / lo.to_f64()),
+        _ => dim("Cond", "cond of an empty matrix"),
+    }
 }

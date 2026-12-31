@@ -1,6 +1,7 @@
 use jabr::{
-    Complex64, Error, GemmOptions, GemmtOptions, LDLTOptions, Matrix, QROptions, RankKOptions,
-    SpmmOptions, SymOptions, SymmOptions, SymvOptions, TriMatrixOptions, TriVecOptions, Workspace,
+    Complex64, EigenOptions, Error, GemmOptions, GemmtOptions, LDLTOptions, Matrix, QROptions,
+    RankKOptions, SVDOptions, SpmmOptions, SymOptions, SymmOptions, SymvOptions, TriMatrixOptions,
+    TriVecOptions, Workspace,
 };
 
 fn approx(a: f64, b: f64, tol: f64) -> bool {
@@ -555,4 +556,121 @@ fn numpy_api() {
     )
     .unwrap();
     assert!(approx(xm.at(0, 0), 1.0, 1e-12) && approx(xm.at(1, 1), 1.0, 1e-12));
+}
+
+fn max_diff(a: &Matrix<f64>, b: &Matrix<f64>) -> f64 {
+    let mut d: f64 = 0.0;
+    for i in 0..a.rows() {
+        for j in 0..a.cols() {
+            d = d.max((a.at(i, j) - b.at(i, j)).abs());
+        }
+    }
+    d
+}
+
+#[test]
+fn eigen_and_svd() {
+    let ws = ws64();
+    let s = Matrix::from_slice(&[4.0, 1.0, 2.0, 1.0, 3.0, 0.0, 2.0, 0.0, 5.0], 3, 3).unwrap();
+    let f = ws.eigen_sym(s.as_view()).unwrap();
+    let w = f.values();
+    assert!(w[0] < w[1] && w[1] < w[2]);
+    assert!(max_diff(&f.reconstruct().unwrap(), &s) < 1e-12);
+    let wl = ws
+        .eigvals_sym_with(
+            s.as_view(),
+            EigenOptions {
+                lower: true,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    for i in 0..3 {
+        assert!(approx(wl[i], w[i], 1e-12));
+    }
+    // General solver: complex eigenpairs for a real rotation.
+    let r = Matrix::from_slice(&[0.0, -1.0, 1.0, 0.0], 2, 2).unwrap();
+    let g = ws.eigen(r.as_view()).unwrap();
+    assert!(approx(g.values()[0].im.abs(), 1.0, 1e-12));
+    let back = g.reconstruct().unwrap();
+    for i in 0..2 {
+        for j in 0..2 {
+            assert!(approx(back.at(i, j).re, r.at(i, j), 1e-12));
+            assert!(back.at(i, j).im.abs() < 1e-12);
+        }
+    }
+    assert_eq!(ws.eigvals(r.as_view()).unwrap().len(), 2);
+    // SVD, thin and full.
+    let b = Matrix::from_slice(&[3.0, 0.0, 4.0, 5.0, 0.0, 0.0], 3, 2).unwrap();
+    let f = ws.svd(b.as_view()).unwrap();
+    assert_eq!((f.u().rows(), f.u().cols()), (3, 2));
+    assert!(approx(f.s()[0], 45f64.sqrt(), 1e-12));
+    assert!(approx(f.s()[1], 5f64.sqrt(), 1e-12));
+    assert!(max_diff(&f.reconstruct().unwrap(), &b) < 1e-12);
+    assert!(max_diff(&f.v(), &f.vt().transpose()) < 1e-15);
+    let ff = ws
+        .svd_with(
+            b.as_view(),
+            SVDOptions {
+                full: true,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(ff.u().cols(), 3);
+    assert!(max_diff(&ff.reconstruct().unwrap(), &b) < 1e-12);
+    assert_eq!(ws.svdvals(b.as_view()).unwrap(), f.s());
+    // Errors and empty inputs.
+    assert!(ws.eigen(b.as_view()).is_err());
+    let e = Matrix::<f64>::zeros(0, 0);
+    assert!(ws.eigvals_sym(e.as_view()).unwrap().is_empty());
+    let wide = Matrix::<f64>::zeros(0, 3);
+    assert!(ws.svdvals(wide.as_view()).unwrap().is_empty());
+}
+
+#[test]
+fn eigen_and_svd_numpy_style() {
+    let a = Matrix::from_slice(&[2.0, 1.0, 1.0, 2.0], 2, 2).unwrap();
+    let (w, v) = jabr::eigh(&a).unwrap();
+    assert!(approx(w[0], 1.0, 1e-12) && approx(w[1], 3.0, 1e-12));
+    assert_eq!(v.rows(), 2);
+    assert_eq!(jabr::eigvalsh(&a).unwrap().len(), 2);
+    let (wc, vc) = jabr::eig(&a).unwrap();
+    assert_eq!((wc.len(), vc.rows()), (2, 2));
+    assert_eq!(jabr::eigvals(&a).unwrap().len(), 2);
+    let b = Matrix::from_slice(&[3.0, 0.0, 4.0, 5.0, 0.0, 0.0], 3, 2).unwrap();
+    let (u, s, vh) = jabr::svd(&b).unwrap();
+    assert_eq!((u.rows(), u.cols(), vh.rows()), (3, 3, 2));
+    let (ut, st, _) = jabr::svd_thin(&b).unwrap();
+    assert_eq!(ut.cols(), 2);
+    assert_eq!(s, st);
+    assert_eq!(jabr::svdvals(&b).unwrap(), s);
+    assert!(approx(jabr::spectral_norm(&b).unwrap(), 45f64.sqrt(), 1e-12));
+    assert!(approx(jabr::cond(&a).unwrap(), 3.0, 1e-12));
+}
+
+#[test]
+fn eigen_and_svd_complex_and_f32() {
+    let a32 = Matrix::from_slice(&[2.0f32, 1.0, 1.0, 2.0], 2, 2).unwrap();
+    let w = jabr::eigvalsh(&a32).unwrap();
+    assert!((w[0] - 1.0).abs() < 1e-5 && (w[1] - 3.0).abs() < 1e-5);
+    assert_eq!(jabr::eigvals(&a32).unwrap().len(), 2);
+    if !jabr::has_type("c64").unwrap() {
+        return;
+    }
+    let h = Matrix::from_slice(
+        &[
+            Complex64::new(2.0, 0.0),
+            Complex64::new(1.0, 1.0),
+            Complex64::new(1.0, -1.0),
+            Complex64::new(3.0, 0.0),
+        ],
+        2,
+        2,
+    )
+    .unwrap();
+    let w = jabr::eigvalsh(&h).unwrap();
+    assert!(approx(w[0], 1.0, 1e-12) && approx(w[1], 4.0, 1e-12));
+    let s = jabr::svdvals(&h).unwrap();
+    assert!(approx(s[0], 4.0, 1e-12) && approx(s[1], 1.0, 1e-12));
 }

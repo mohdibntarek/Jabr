@@ -71,6 +71,10 @@ assert!((n - 3.0_f64.sqrt()).abs() < 1e-12);
 | `lu(a)` | `(P, L, U)` with `P * L * U == a` and `P` a dense permutation matrix. |
 | `lq(a)` | `(L, Q)` with `a == L * Q`. |
 | `ldlt(a)` | `(L, D, p)` with `a[p, p] == L * D * L^H` and 0-based `p`. |
+| `eig(a)` / `eigvals(a)` | General eigenpairs `(w, v)` / eigenvalues, complex (`numpy.linalg.eig`). |
+| `eigh(a)` / `eigvalsh(a)` | Symmetric/Hermitian eigenpairs / eigenvalues from the lower triangle: real ascending `w`, orthonormal `v` (`numpy.linalg.eigh`). |
+| `svd(a)` / `svd_thin(a)` | `(U, S, Vh)`, full or thin (`numpy.linalg.svd` with `full_matrices=True`/`False`). |
+| `svdvals(a)`, `spectral_norm(a)`, `cond(a)` | Descending singular values, largest singular value, and the 2-norm condition number. |
 | `solve_triangular(a, b, opts)` | Solve a triangular system for a vector right-hand side via TRSM. |
 | `solve_triangular_mat(a, b, opts)` | Solve a triangular system for a matrix right-hand side via TRSM. |
 
@@ -123,6 +127,8 @@ Both styles share the same `Matrix<T>` type and kernels:
 | QR | `ws.qr(a)` returns `QRFactor` | `jabr::qr(a)` returns `(Q, R)` |
 | LDLT | `ws.ldlt(a)` returns `LDLTFactor` | `jabr::ldlt(a)` returns `(L, D, p)` |
 | LQ | `ws.lq(a)` returns `LQFactor` | `jabr::lq(a)` returns `(L, Q)` |
+| Eigen | `ws.eigen_sym(a)` / `ws.eigen(a)` return factors | `jabr::eigh(a)` / `jabr::eig(a)` return `(w, v)` |
+| SVD | `ws.svd(a)` returns a thin `SVDFactor` | `jabr::svd(a)` returns full `(U, S, Vh)` |
 | Dot | `ws.dotu(x, y)` (unconjugated), `ws.dotc(x, y)` (conjugated) | `jabr::dot_vec(x, y)` (unconjugated); `jabr::vdot(x, y)` conjugates |
 | Norm | `ws.nrm2(x)`, `ws.norm(x)` | `jabr::norm(x)`, `jabr::matrix_norm(a)` |
 | Threads/lifetime | Choose `Workspace<T>` and options | Fresh default workspace per call; use `Workspace` for control |
@@ -130,9 +136,8 @@ Both styles share the same `Matrix<T>` type and kernels:
 ## Scope and limits
 
 Jabr implements dense linear algebra: matrices, BLAS levels 1–3, dense
-Cholesky/LDLT/LU/QR/LQ, solves, norms and basic array creation. There are no
-SVD, eigenvalue, Schur or QR-rank kernels, so NumPy functions such as `svd`,
-`eig`, `eigvals`, `cond` and `pinv` are intentionally not present. Structured
+Cholesky/LDLT/LU/QR/LQ, eigen and SVD, solves, norms and basic array
+creation. There are no Schur or generalized eigenvalue kernels. Structured
 and packed inputs are available through the explicit BLAS methods and the C
 ABI rather than through NumPy-style wrapper objects.
 

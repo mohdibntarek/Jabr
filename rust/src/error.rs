@@ -10,6 +10,8 @@ pub enum Status {
     InvalidArgument,
     Singular,
     NotPositiveDefinite,
+    /// An eigenvalue or SVD iteration did not converge.
+    NoConvergence,
     Unknown(i32),
 }
 
@@ -23,6 +25,7 @@ impl Status {
             4 => Status::InvalidArgument,
             5 => Status::Singular,
             6 => Status::NotPositiveDefinite,
+            7 => Status::NoConvergence,
             other => Status::Unknown(other),
         }
     }
@@ -38,6 +41,7 @@ impl fmt::Display for Status {
             Status::InvalidArgument => "invalid argument",
             Status::Singular => "singular matrix",
             Status::NotPositiveDefinite => "matrix is not positive definite",
+            Status::NoConvergence => "iteration did not converge",
             Status::Unknown(code) => return write!(f, "unknown status {code}"),
         };
         f.write_str(s)

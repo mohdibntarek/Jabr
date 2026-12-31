@@ -358,6 +358,35 @@ pub struct Api<T: Scalar> {
         usize,
         *mut usize,
     ) -> c_int,
+    pub eigen_sym: unsafe extern "C" fn(
+        *mut c_void,
+        *const jabr_matrix,
+        *mut T::Real,
+        *const jabr_matrix,
+        c_int,
+        c_int,
+        usize,
+        *mut usize,
+    ) -> c_int,
+    /// Writes complex values/vectors (`T::Complex`), also for real `T`.
+    pub eigen_general: unsafe extern "C" fn(
+        *mut c_void,
+        *const jabr_matrix,
+        *mut c_void,
+        *const jabr_matrix,
+        usize,
+        *mut usize,
+    ) -> c_int,
+    pub svd_factor: unsafe extern "C" fn(
+        *mut c_void,
+        *const jabr_matrix,
+        *const jabr_matrix,
+        *mut T::Real,
+        *const jabr_matrix,
+        c_int,
+        usize,
+        *mut usize,
+    ) -> c_int,
 }
 
 mod sealed {
@@ -383,6 +412,8 @@ pub trait Scalar:
     + Sized
 {
     type Real: RealScalar;
+    /// Complex scalar with the same real type (eigenpairs of general matrices).
+    type Complex: Scalar<Real = Self::Real>;
     const TAG: &'static str;
     const IS_COMPLEX: bool;
     fn zero() -> Self;
@@ -395,9 +426,10 @@ pub trait Scalar:
 }
 
 macro_rules! impl_scalar {
-    ($ty:ty, $real:ty, $tag:literal, $is_complex:expr, $zero:expr, $one:expr, $from_f64:expr, $conj:expr, $abs:expr) => {
+    ($ty:ty, $real:ty, $cplx:ty, $tag:literal, $is_complex:expr, $zero:expr, $one:expr, $from_f64:expr, $conj:expr, $abs:expr) => {
         impl Scalar for $ty {
             type Real = $real;
+            type Complex = $cplx;
             const TAG: &'static str = $tag;
             const IS_COMPLEX: bool = $is_complex;
 
@@ -488,6 +520,9 @@ macro_rules! impl_scalar {
                             qr_factor_0b: lib.load(concat!("jabr_", $tag, "_qr_factor_0b"))?,
                             ldlt_factor_0b: lib.load(concat!("jabr_", $tag, "_ldlt_factor_0b"))?,
                             ldlt_unpivoted_factor_0b: lib.load(concat!("jabr_", $tag, "_ldlt_unpivoted_factor_0b"))?,
+                            eigen_sym: lib.load(concat!("jabr_", $tag, "_eigen_sym"))?,
+                            eigen_general: lib.load(concat!("jabr_", $tag, "_eigen_general"))?,
+                            svd_factor: lib.load(concat!("jabr_", $tag, "_svd_factor"))?,
                         }
                     };
                     Ok(api)
@@ -504,6 +539,7 @@ macro_rules! impl_scalar {
 impl_scalar!(
     f32,
     f32,
+    Complex32,
     "f32",
     false,
     0.0f32,
@@ -515,6 +551,7 @@ impl_scalar!(
 impl_scalar!(
     f64,
     f64,
+    Complex64,
     "f64",
     false,
     0.0f64,
@@ -526,6 +563,7 @@ impl_scalar!(
 impl_scalar!(
     Complex32,
     f32,
+    Complex32,
     "c32",
     true,
     Complex32::new(0.0, 0.0),
@@ -537,6 +575,7 @@ impl_scalar!(
 impl_scalar!(
     Complex64,
     f64,
+    Complex64,
     "c64",
     true,
     Complex64::new(0.0, 0.0),
