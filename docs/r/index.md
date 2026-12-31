@@ -3,7 +3,7 @@
 The R package (`jabr`) wraps the Zig `libjabr` kernels through a small C
 bridge and offers two syntax styles over the same kernels:
 
-- **Julia `LinearAlgebra` syntax (MIT):** `jabr_mul(A, B)`,
+- **Julia `LinearAlgebra` syntax:** `jabr_mul(A, B)`,
   `jabr_ldiv(A, B)`, `jabr_rdiv(B, A)`, `jabr_transpose`, `jabr_adjoint`,
   `jabr_cholesky`, `jabr_ldlt`, `jabr_bunchkaufman`, `jabr_lu`, `jabr_qr`,
   `jabr_lq`, `jabr_factorize`, `jabr_det`, `jabr_logabsdet`, `jabr_logdet`,
