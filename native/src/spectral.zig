@@ -409,13 +409,8 @@ fn tridiagQR(
     {
         var i: usize = 0;
         while (i < n) : (i += 1) {
-            if (tiny) {
-                d[i] = ro.mul(d[i], maxv);
-                e[i] = ro.mul(e[i], maxv);
-            } else {
-                d[i] = ro.mul(d[i], maxv);
-                e[i] = ro.mul(e[i], maxv);
-            }
+            d[i] = ro.mul(d[i], maxv);
+            e[i] = ro.mul(e[i], maxv);
         }
     }
 }

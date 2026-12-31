@@ -489,7 +489,8 @@ np_matrix_rank <- function(a, tol = NULL) {
   } else if (anyNA(tol)) {
     stop("matrix_rank: tol is NaN/NA", call. = FALSE)
   }
-  sum(s > tol)
+  # NaN singular values compare as FALSE, as in NumPy.
+  sum(s > tol, na.rm = TRUE)
 }
 
 np_pinv <- function(a, rcond = NULL) {
@@ -501,7 +502,8 @@ np_pinv <- function(a, rcond = NULL) {
     stop("pinv: rcond is NaN/NA", call. = FALSE)
   }
   cutoff <- rcond * if (length(s)) s[1L] else 0
-  inv_s <- ifelse(s > cutoff, 1 / s, 0)
+  keep <- s > cutoff
+  inv_s <- ifelse(!is.na(keep) & keep, 1 / s, 0)
   jabr_mul(F$V * rep(inv_s, each = nrow(F$V)), .jabr_adjoint_matrix(F$U))
 }
 

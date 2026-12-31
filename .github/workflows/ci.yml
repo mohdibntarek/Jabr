@@ -643,7 +643,13 @@ jobs:
       - name: Run R tests
         env:
           R_LIBS: ${{ runner.temp }}/rlib
-        run: Rscript r/tests/jabr-tests.R
+        run: |
+          # Record the CPU and R's BLAS/LAPACK: the complex eigvals check
+          # compares against R's eigen() and has failed intermittently on
+          # linux-aarch64.
+          (lscpu || sysctl -n machdep.cpu.brand_string) 2>/dev/null | head -20 || true
+          Rscript -e 'sessionInfo()'
+          Rscript r/tests/jabr-tests.R
       - name: Run R example
         env:
           R_LIBS: ${{ runner.temp }}/rlib
