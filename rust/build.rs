@@ -505,8 +505,6 @@ fn main() {
     let explicit_types_raw = env_string("JABR_TYPES").unwrap_or_default();
     let explicit_types = !explicit_types_raw.trim().is_empty();
     let requested = normalize_types(explicit_types_raw.trim()).expect("invalid JABR_TYPES");
-    let auto_build = env_flag("JABR_AUTO_BUILD", true);
-    let force_rebuild = env_flag("JABR_REBUILD", false);
     let lib = if let Some(explicit) = explicit {
         let p = explicit.clone();
         if p.is_dir() {
@@ -519,6 +517,10 @@ fn main() {
             panic!("JABR_LIB={explicit:?} does not exist")
         }
     } else {
+        // Read only here: an explicit JABR_LIB is used as is, so the build
+        // settings (and typos in them) do not apply to it.
+        let auto_build = env_flag("JABR_AUTO_BUILD", true);
+        let force_rebuild = env_flag("JABR_REBUILD", false);
         // An explicit override is never silently replaced by an existing library.
         if let Some(dir) = native_override.as_ref() {
             if !is_native_dir(&native) {
