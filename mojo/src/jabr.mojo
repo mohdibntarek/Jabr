@@ -254,9 +254,9 @@ def from_flat(values: List[Float64], rows: Int, cols: Int) raises -> Matrix:
     return Matrix(rows, cols, values)
 
 
-# A plain pointer (null when absent): libjabr writes the handle through its
-# address, which an Optional's separate discriminant would not observe.
-comptime WSHandle = MutOpaquePointer[MutUnsafeUntrackedOrigin]
+# Pointers are non-nullable, so an empty Optional models the null handle that
+# libjabr overwrites through its address.
+comptime WSHandle = Optional[MutOpaquePointer[MutUnsafeUntrackedOrigin]]
 
 
 struct Workspace:
@@ -271,22 +271,24 @@ struct Workspace:
         var threads = max_threads
         if threads < 1:
             threads = 1
-        self.handle = WSHandle(unsafe_from_address=0)
+        self.handle = None
         var status = external_call["jabr_f64_workspace_create", c_int](
             c_size_t(threads), Pointer(to=self.handle)
         )
         _check("NewWorkspace", status)
-        if Int(self.handle) == 0:
+        if not self.handle:
             raise Error("jabr.NewWorkspace: libjabr returned a null workspace")
 
     def __deinit__(deinit self):
-        if Int(self.handle) != 0:
-            external_call["jabr_f64_workspace_destroy", NoneType](self.handle)
+        if self.handle:
+            external_call["jabr_f64_workspace_destroy", NoneType](
+                self.handle.value()
+            )
 
     def max_threads(self) raises -> Int:
         return Int(
             external_call["jabr_f64_workspace_max_threads", c_size_t](
-                self.handle
+                self.handle.value()
             )
         )
 
@@ -316,7 +318,7 @@ struct Workspace:
         var al = c_double(alpha)
         var be = c_double(beta)
         var status = external_call["jabr_f64_gemm", c_int](
-            self.handle,
+            self.handle.value(),
             Pointer(to=cd),
             Pointer(to=ad),
             c_int(op_a),
@@ -496,7 +498,7 @@ struct Workspace:
         var xd = _mat_desc(out.data, out.rows, out.cols)
         var al = c_double(alpha)
         var status = external_call["jabr_f64_trsm", c_int](
-            self.handle,
+            self.handle.value(),
             Pointer(to=ad),
             c_int(1 if upper else 0),
             c_int(op_a),
@@ -527,7 +529,7 @@ struct Workspace:
         var xd = _mat_desc(out.data, out.rows, out.cols)
         var al = c_double(alpha)
         var status = external_call["jabr_f64_trmm", c_int](
-            self.handle,
+            self.handle.value(),
             Pointer(to=ad),
             c_int(1 if upper else 0),
             c_int(op_a),
@@ -553,7 +555,7 @@ struct Workspace:
         )
         var info = c_size_t(0)
         var status = external_call["jabr_f64_cholesky_factor", c_int](
-            self.handle,
+            self.handle.value(),
             Pointer(to=ad),
             Pointer(to=rawd),
             c_int(1),
@@ -582,7 +584,7 @@ struct Workspace:
             cpiv.append(0)
         var info = c_size_t(0)
         var status = external_call["jabr_f64_lu_factor_0b", c_int](
-            self.handle,
+            self.handle.value(),
             Pointer(to=ad),
             Pointer(to=rawd),
             cpiv.unsafe_ptr(),
@@ -622,7 +624,7 @@ struct Workspace:
             cpiv.append(0)
         var info = c_size_t(0)
         var status = external_call["jabr_f64_qr_factor_0b", c_int](
-            self.handle,
+            self.handle.value(),
             Pointer(to=ad),
             Pointer(to=rawd),
             tau.unsafe_ptr(),
@@ -666,7 +668,7 @@ struct Workspace:
         var status: c_int
         if unpivoted:
             status = external_call["jabr_f64_ldlt_unpivoted_factor_0b", c_int](
-                self.handle,
+                self.handle.value(),
                 Pointer(to=ad),
                 Pointer(to=ld),
                 Pointer(to=dd),
@@ -680,7 +682,7 @@ struct Workspace:
             )
         else:
             status = external_call["jabr_f64_ldlt_factor_0b", c_int](
-                self.handle,
+                self.handle.value(),
                 Pointer(to=ad),
                 Pointer(to=ld),
                 Pointer(to=dd),
