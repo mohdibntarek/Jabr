@@ -114,7 +114,7 @@ final class Loader {
             Path p = Paths.get(env.trim());
             if (isNativeDir(p)) return p.toAbsolutePath().normalize();
             // An explicit override is never silently replaced by another tree.
-            throw new JabrException("JABR_NATIVE_DIR=" + env
+            throw new JabrException("JABR_NATIVE_DIR=" + p.toAbsolutePath().normalize()
                     + " is not Jabr's native/ directory (it needs build.zig, include/jabr.h, src/capi.zig and src/jabr.zig)");
         }
         List<Path> candidates = new ArrayList<>();

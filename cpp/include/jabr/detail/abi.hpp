@@ -302,7 +302,7 @@ inline std::filesystem::path find_native_dir() {
                 return p;
             // An explicit override is never silently replaced by another tree.
             throw Error("load", Status::InvalidArgument, 0,
-                        std::string("JABR_NATIVE_DIR=") + env +
+                        "JABR_NATIVE_DIR=" + p.string() +
                             " is not Jabr's native/ directory (it needs build.zig, include/jabr.h, "
                             "src/capi.zig and src/jabr.zig)");
         }

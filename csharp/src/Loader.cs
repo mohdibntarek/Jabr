@@ -105,7 +105,7 @@ internal static class Loader
             if (IsNativeDir(p)) return p;
             // An explicit override is never silently replaced by another tree.
             throw new JabrException(
-                $"JABR_NATIVE_DIR={env} is not Jabr's native/ directory (it needs build.zig, include/jabr.h, src/capi.zig and src/jabr.zig)");
+                $"JABR_NATIVE_DIR={p} is not Jabr's native/ directory (it needs build.zig, include/jabr.h, src/capi.zig and src/jabr.zig)");
         }
         var candidates = new List<string>();
         foreach (var start in new[] { AppContext.BaseDirectory, Directory.GetCurrentDirectory() })
