@@ -9,6 +9,7 @@ module jabr
                     JABR_OK, JABR_OUT_OF_MEMORY, JABR_DIMENSION_MISMATCH, &
                     JABR_INVALID_THREAD_COUNT, JABR_INVALID_ARGUMENT, &
                     JABR_SINGULAR, JABR_NOT_POSITIVE_DEFINITE, &
+                    JABR_NO_CONVERGENCE, &
                     JABR_ROW_MAJOR, JABR_COL_MAJOR, &
                     JABR_OP_N, JABR_OP_T, JABR_OP_J, JABR_OP_C, &
                     c_ws_create => jabr_f64_workspace_create, &
@@ -33,6 +34,9 @@ module jabr
                     c_qr => jabr_f64_qr_factor_0b, &
                     c_ldlt => jabr_f64_ldlt_factor_0b, &
                     c_ldlt_unpivoted => jabr_f64_ldlt_unpivoted_factor_0b, &
+                    c_eigen_sym => jabr_f64_eigen_sym, &
+                    c_eigen_general => jabr_f64_eigen_general, &
+                    c_svd => jabr_f64_svd_factor, &
                     c_version => jabr_version, c_has_type => jabr_has_type, &
                     c_scalar_size => jabr_scalar_size, &
                     c_scalar_align => jabr_scalar_align, &
@@ -41,11 +45,12 @@ module jabr
   private
 
   public :: workspace, cholesky_factor, lu_factor, qr_factor, ldlt_factor, lq_factor
+  public :: sym_eigen_factor, eigen_factor, svd_factor
   public :: jabr_version, jabr_has_type, jabr_scalar_size, jabr_scalar_align
   public :: jabr_status_string
   public :: JABR_OK, JABR_OUT_OF_MEMORY, JABR_DIMENSION_MISMATCH
   public :: JABR_INVALID_THREAD_COUNT, JABR_INVALID_ARGUMENT, JABR_SINGULAR
-  public :: JABR_NOT_POSITIVE_DEFINITE
+  public :: JABR_NOT_POSITIVE_DEFINITE, JABR_NO_CONVERGENCE
   public :: JABR_ROW_MAJOR, JABR_COL_MAJOR
   public :: JABR_OP_N, JABR_OP_T, JABR_OP_J, JABR_OP_C
 
@@ -90,6 +95,12 @@ module jabr
     procedure :: qr => ws_qr
     procedure :: ldlt => ws_ldlt
     procedure :: lq => ws_lq
+    procedure :: eigen => ws_eigen
+    procedure :: eigen_sym => ws_eigen_sym
+    procedure :: svd => ws_svd
+    procedure :: eigvals => ws_eigvals
+    procedure :: eigvals_sym => ws_eigvals_sym
+    procedure :: svdvals => ws_svdvals
     procedure :: solve_mat => ws_solve_mat
     procedure :: solve_vec => ws_solve_vec
     generic :: solve => solve_mat, solve_vec
@@ -211,6 +222,62 @@ module jabr
     procedure :: status => lq_status
   end type lq_factor
 
+  ! Symmetric eigendecomposition A = V * diag(w) * V^T (real ascending w).
+  type :: sym_eigen_factor
+    private
+    integer :: n = 0
+    integer(c_int) :: raw_status = JABR_OK
+    integer(c_size_t) :: info_count = 0
+    logical :: has_vectors = .false.
+    real(c_double), allocatable :: w(:), v(:,:)
+  contains
+    procedure :: values => seig_values
+    procedure :: vectors => seig_vectors
+    procedure :: hermitian => seig_hermitian
+    procedure :: reconstruct => seig_reconstruct
+    procedure :: success => seig_success
+    procedure :: info => seig_info
+    procedure :: status => seig_status
+  end type sym_eigen_factor
+
+  ! General eigendecomposition A = V * diag(w) * inv(V) with complex w and V.
+  type :: eigen_factor
+    private
+    integer :: n = 0
+    integer(c_int) :: raw_status = JABR_OK
+    integer(c_size_t) :: info_count = 0
+    logical :: has_vectors = .false.
+    complex(c_double_complex), allocatable :: w(:), v(:,:)
+  contains
+    procedure :: values => geig_values
+    procedure :: vectors => geig_vectors
+    procedure :: hermitian => geig_hermitian
+    procedure :: reconstruct => geig_reconstruct
+    procedure :: success => geig_success
+    procedure :: info => geig_info
+    procedure :: status => geig_status
+  end type eigen_factor
+
+  ! Singular value decomposition A = U * diag(S) * Vt (descending S).
+  type :: svd_factor
+    private
+    integer :: m = 0, n = 0
+    integer(c_int) :: raw_status = JABR_OK
+    integer(c_size_t) :: info_count = 0
+    logical :: is_full = .false., has_vectors = .false.
+    real(c_double), allocatable :: u_data(:,:), s_data(:), vt_data(:,:)
+  contains
+    procedure :: u => svd_u
+    procedure :: s => svd_s
+    procedure :: vt => svd_vt
+    procedure :: v => svd_v
+    procedure :: full => svd_full
+    procedure :: reconstruct => svd_reconstruct
+    procedure :: success => svd_success
+    procedure :: info => svd_info
+    procedure :: status => svd_status
+  end type svd_factor
+
 contains
 
   ! ------------------------------------------------------------------
@@ -254,6 +321,8 @@ contains
       msg = "singular matrix"
     case (JABR_NOT_POSITIVE_DEFINITE)
       msg = "matrix is not positive definite"
+    case (JABR_NO_CONVERGENCE)
+      msg = "iteration did not converge"
     case default
       msg = "unknown status"
     end select
@@ -1076,6 +1145,159 @@ contains
     f%info_count = f%qr%info_count
   end function ws_lq
 
+  ! ------------------------------------------------------------------
+  ! Spectral decompositions
+  ! ------------------------------------------------------------------
+
+  ! Symmetric eigendecomposition reading the upper triangle unless `lower`.
+  ! `vectors = .false.` computes eigenvalues only.
+  function ws_eigen_sym(self, a, lower, vectors) result(f)
+    class(workspace), intent(in) :: self
+    real(c_double), intent(in) :: a(:,:)
+    logical, intent(in), optional :: lower, vectors
+    type(sym_eigen_factor) :: f
+    real(c_double), allocatable, target :: at(:,:), vraw(:,:)
+    type(c_jabr_matrix), target :: ad, vd
+    type(c_ptr) :: vp
+    integer :: n
+    integer(c_size_t) :: info
+    logical :: lo
+
+    call require_open(self, "eigen_sym")
+    lo = .false.; if (present(lower)) lo = lower
+    f%has_vectors = .true.; if (present(vectors)) f%has_vectors = vectors
+    n = size(a, 1)
+    f%n = n
+    allocate(f%w(n))
+    f%w = 0.0_c_double
+    if (size(a, 1) /= size(a, 2)) then
+      f%raw_status = JABR_DIMENSION_MISMATCH
+      return
+    end if
+    call copy_target(a, at)
+    call matrix_desc(at, ad)
+    vp = c_null_ptr
+    if (f%has_vectors) then
+      allocate(vraw(n, n))
+      vraw = 0.0_c_double
+      call matrix_desc(vraw, vd)
+      vp = c_loc(vd)
+    end if
+    f%raw_status = c_eigen_sym(self%ptr, ad, f%w, vp, merge(0_c_int, 1_c_int, lo), &
+                               1_c_int, 1_c_size_t, info)
+    f%info_count = info
+    if (f%has_vectors) call move_alloc(vraw, f%v)
+  end function ws_eigen_sym
+
+  ! General eigendecomposition with complex eigenvalues and eigenvectors.
+  function ws_eigen(self, a, vectors) result(f)
+    class(workspace), intent(in) :: self
+    real(c_double), intent(in) :: a(:,:)
+    logical, intent(in), optional :: vectors
+    type(eigen_factor) :: f
+    real(c_double), allocatable, target :: at(:,:)
+    complex(c_double_complex), allocatable, target :: vraw(:,:)
+    type(c_jabr_matrix), target :: ad, vd
+    type(c_ptr) :: vp
+    integer :: n
+    integer(c_size_t) :: info
+
+    call require_open(self, "eigen")
+    f%has_vectors = .true.; if (present(vectors)) f%has_vectors = vectors
+    n = size(a, 1)
+    f%n = n
+    allocate(f%w(n))
+    f%w = (0.0_c_double, 0.0_c_double)
+    if (size(a, 1) /= size(a, 2)) then
+      f%raw_status = JABR_DIMENSION_MISMATCH
+      return
+    end if
+    call copy_target(a, at)
+    call matrix_desc(at, ad)
+    vp = c_null_ptr
+    if (f%has_vectors) then
+      allocate(vraw(n, n))
+      vraw = (0.0_c_double, 0.0_c_double)
+      vd%rows = int(n, c_size_t); vd%cols = vd%rows; vd%ld = vd%rows
+      vd%layout = JABR_COL_MAJOR
+      vd%data = c_null_ptr
+      if (n > 0) vd%data = c_loc(vraw(1, 1))
+      vp = c_loc(vd)
+    end if
+    f%raw_status = c_eigen_general(self%ptr, ad, f%w, vp, 1_c_size_t, info)
+    f%info_count = info
+    if (f%has_vectors) call move_alloc(vraw, f%v)
+  end function ws_eigen
+
+  ! Singular value decomposition; thin unless `full`, values only when
+  ! `vectors = .false.`.
+  function ws_svd(self, a, full, vectors) result(f)
+    class(workspace), intent(in) :: self
+    real(c_double), intent(in) :: a(:,:)
+    logical, intent(in), optional :: full, vectors
+    type(svd_factor) :: f
+    real(c_double), allocatable, target :: at(:,:), uraw(:,:), vraw(:,:)
+    type(c_jabr_matrix), target :: ad, ud, vd
+    type(c_ptr) :: up, vp
+    integer :: m, n, k
+    integer(c_size_t) :: info
+
+    call require_open(self, "svd")
+    f%is_full = .false.; if (present(full)) f%is_full = full
+    f%has_vectors = .true.; if (present(vectors)) f%has_vectors = vectors
+    m = size(a, 1); n = size(a, 2); k = min(m, n)
+    f%m = m; f%n = n
+    allocate(f%s_data(k))
+    f%s_data = 0.0_c_double
+    call copy_target(a, at)
+    call matrix_desc(at, ad)
+    up = c_null_ptr; vp = c_null_ptr
+    if (f%has_vectors) then
+      allocate(uraw(m, merge(m, k, f%is_full)), vraw(merge(n, k, f%is_full), n))
+      uraw = 0.0_c_double; vraw = 0.0_c_double
+      call matrix_desc(uraw, ud); call matrix_desc(vraw, vd)
+      up = c_loc(ud); vp = c_loc(vd)
+    end if
+    f%raw_status = c_svd(self%ptr, ad, up, f%s_data, vp, merge(1_c_int, 0_c_int, f%is_full), &
+                         1_c_size_t, info)
+    f%info_count = info
+    if (f%has_vectors) then
+      call move_alloc(uraw, f%u_data)
+      call move_alloc(vraw, f%vt_data)
+    end if
+  end function ws_svd
+
+  ! Complex eigenvalues of a general square matrix.
+  function ws_eigvals(self, a) result(w)
+    class(workspace), intent(in) :: self
+    real(c_double), intent(in) :: a(:,:)
+    complex(c_double_complex), allocatable :: w(:)
+    type(eigen_factor) :: f
+    f = self%eigen(a, vectors=.false.)
+    w = f%values()
+  end function ws_eigvals
+
+  ! Real ascending eigenvalues of a symmetric matrix.
+  function ws_eigvals_sym(self, a, lower) result(w)
+    class(workspace), intent(in) :: self
+    real(c_double), intent(in) :: a(:,:)
+    logical, intent(in), optional :: lower
+    real(c_double), allocatable :: w(:)
+    type(sym_eigen_factor) :: f
+    f = self%eigen_sym(a, lower=lower, vectors=.false.)
+    w = f%values()
+  end function ws_eigvals_sym
+
+  ! Singular values in descending order.
+  function ws_svdvals(self, a) result(s)
+    class(workspace), intent(in) :: self
+    real(c_double), intent(in) :: a(:,:)
+    real(c_double), allocatable :: s(:)
+    type(svd_factor) :: f
+    f = self%svd(a, vectors=.false.)
+    s = f%s()
+  end function ws_svdvals
+
   function ws_solve_mat(self, a, b) result(x)
     class(workspace), intent(in) :: self
     real(c_double), intent(in) :: a(:,:), b(:,:)
@@ -1249,6 +1471,12 @@ contains
     type is (ldlt_factor)
       if (self%raw_status /= JABR_OK) call fail(op, self%raw_status, self%info_count)
     type is (lq_factor)
+      if (self%raw_status /= JABR_OK) call fail(op, self%raw_status, self%info_count)
+    type is (sym_eigen_factor)
+      if (self%raw_status /= JABR_OK) call fail(op, self%raw_status, self%info_count)
+    type is (eigen_factor)
+      if (self%raw_status /= JABR_OK) call fail(op, self%raw_status, self%info_count)
+    type is (svd_factor)
       if (self%raw_status /= JABR_OK) call fail(op, self%raw_status, self%info_count)
     end select
   end subroutine require_success
@@ -1970,5 +2198,205 @@ contains
     end do
     if (neg) d = -d
   end function lq_det
+
+  ! ------------------------------------------------------------------
+  ! Symmetric eigen factor
+  ! ------------------------------------------------------------------
+
+  integer function seig_status(self) result(st)
+    class(sym_eigen_factor), intent(in) :: self
+    st = self%raw_status
+  end function seig_status
+
+  logical function seig_success(self) result(ok)
+    class(sym_eigen_factor), intent(in) :: self
+    ok = self%raw_status == JABR_OK
+  end function seig_success
+
+  integer function seig_info(self) result(n)
+    class(sym_eigen_factor), intent(in) :: self
+    n = int(self%info_count)
+  end function seig_info
+
+  logical function seig_hermitian(self) result(yes)
+    class(sym_eigen_factor), intent(in) :: self
+    yes = .true.
+  end function seig_hermitian
+
+  function seig_values(self) result(out)
+    class(sym_eigen_factor), intent(in) :: self
+    real(c_double), allocatable :: out(:)
+    call require_success(self, "eigen_sym.values")
+    out = self%w
+  end function seig_values
+
+  function seig_vectors(self) result(out)
+    class(sym_eigen_factor), intent(in) :: self
+    real(c_double), allocatable :: out(:,:)
+    call require_success(self, "eigen_sym.vectors")
+    if (.not. self%has_vectors) call fail("eigen_sym.vectors", JABR_INVALID_ARGUMENT)
+    out = self%v
+  end function seig_vectors
+
+  function seig_reconstruct(self) result(out)
+    class(sym_eigen_factor), intent(in) :: self
+    real(c_double), allocatable :: out(:,:)
+    real(c_double), allocatable :: v(:,:), vd(:,:)
+    type(workspace) :: ws
+    integer :: j
+    v = self%vectors()
+    vd = v
+    do j = 1, self%n
+      vd(:, j) = vd(:, j) * self%w(j)
+    end do
+    call ws%init(1)
+    out = ws%mul(vd, transpose(v))
+    call ws%destroy()
+  end function seig_reconstruct
+
+  ! ------------------------------------------------------------------
+  ! General eigen factor
+  ! ------------------------------------------------------------------
+
+  integer function geig_status(self) result(st)
+    class(eigen_factor), intent(in) :: self
+    st = self%raw_status
+  end function geig_status
+
+  logical function geig_success(self) result(ok)
+    class(eigen_factor), intent(in) :: self
+    ok = self%raw_status == JABR_OK
+  end function geig_success
+
+  integer function geig_info(self) result(n)
+    class(eigen_factor), intent(in) :: self
+    n = int(self%info_count)
+  end function geig_info
+
+  logical function geig_hermitian(self) result(yes)
+    class(eigen_factor), intent(in) :: self
+    yes = .false.
+  end function geig_hermitian
+
+  function geig_values(self) result(out)
+    class(eigen_factor), intent(in) :: self
+    complex(c_double_complex), allocatable :: out(:)
+    call require_success(self, "eigen.values")
+    out = self%w
+  end function geig_values
+
+  function geig_vectors(self) result(out)
+    class(eigen_factor), intent(in) :: self
+    complex(c_double_complex), allocatable :: out(:,:)
+    call require_success(self, "eigen.vectors")
+    if (.not. self%has_vectors) call fail("eigen.vectors", JABR_INVALID_ARGUMENT)
+    out = self%v
+  end function geig_vectors
+
+  ! Rebuilds V * diag(w) * inv(V) by solving V^T X^T = (V diag(w))^T with
+  ! partially pivoted Gaussian elimination in complex arithmetic (the f64
+  ! Fortran wrapper has no complex libjabr workspace).
+  function geig_reconstruct(self) result(out)
+    class(eigen_factor), intent(in) :: self
+    complex(c_double_complex), allocatable :: out(:,:)
+    complex(c_double_complex), allocatable :: m(:,:), rhs(:,:), row(:)
+    complex(c_double_complex) :: factor
+    integer :: n, i, j, p
+    m = transpose(self%vectors())
+    n = self%n
+    allocate(rhs(n, n))
+    do j = 1, n
+      rhs(j, :) = self%v(:, j) * self%w(j)
+    end do
+    do j = 1, n
+      p = j - 1 + maxloc(abs(m(j:n, j)), dim=1)
+      if (abs(m(p, j)) == 0.0_c_double) call fail("eigen.reconstruct", JABR_SINGULAR)
+      if (p /= j) then
+        row = m(j, :); m(j, :) = m(p, :); m(p, :) = row
+        row = rhs(j, :); rhs(j, :) = rhs(p, :); rhs(p, :) = row
+      end if
+      do i = j + 1, n
+        factor = m(i, j) / m(j, j)
+        m(i, j:n) = m(i, j:n) - factor * m(j, j:n)
+        rhs(i, :) = rhs(i, :) - factor * rhs(j, :)
+      end do
+    end do
+    do j = n, 1, -1
+      if (j < n) rhs(j, :) = rhs(j, :) - matmul(m(j, j+1:n), rhs(j+1:n, :))
+      rhs(j, :) = rhs(j, :) / m(j, j)
+    end do
+    out = transpose(rhs)
+  end function geig_reconstruct
+
+  ! ------------------------------------------------------------------
+  ! SVD factor
+  ! ------------------------------------------------------------------
+
+  integer function svd_status(self) result(st)
+    class(svd_factor), intent(in) :: self
+    st = self%raw_status
+  end function svd_status
+
+  logical function svd_success(self) result(ok)
+    class(svd_factor), intent(in) :: self
+    ok = self%raw_status == JABR_OK
+  end function svd_success
+
+  integer function svd_info(self) result(n)
+    class(svd_factor), intent(in) :: self
+    n = int(self%info_count)
+  end function svd_info
+
+  logical function svd_full(self) result(yes)
+    class(svd_factor), intent(in) :: self
+    yes = self%is_full
+  end function svd_full
+
+  function svd_s(self) result(out)
+    class(svd_factor), intent(in) :: self
+    real(c_double), allocatable :: out(:)
+    call require_success(self, "svd.s")
+    out = self%s_data
+  end function svd_s
+
+  function svd_u(self) result(out)
+    class(svd_factor), intent(in) :: self
+    real(c_double), allocatable :: out(:,:)
+    call require_success(self, "svd.u")
+    if (.not. self%has_vectors) call fail("svd.u", JABR_INVALID_ARGUMENT)
+    out = self%u_data
+  end function svd_u
+
+  function svd_vt(self) result(out)
+    class(svd_factor), intent(in) :: self
+    real(c_double), allocatable :: out(:,:)
+    call require_success(self, "svd.vt")
+    if (.not. self%has_vectors) call fail("svd.vt", JABR_INVALID_ARGUMENT)
+    out = self%vt_data
+  end function svd_vt
+
+  function svd_v(self) result(out)
+    class(svd_factor), intent(in) :: self
+    real(c_double), allocatable :: out(:,:)
+    out = transpose(self%vt())
+  end function svd_v
+
+  function svd_reconstruct(self) result(out)
+    class(svd_factor), intent(in) :: self
+    real(c_double), allocatable :: out(:,:)
+    real(c_double), allocatable :: us(:,:), vt(:,:)
+    type(workspace) :: ws
+    integer :: j, k
+    k = min(self%m, self%n)
+    us = self%u()
+    vt = self%vt()
+    us = us(:, 1:k)
+    do j = 1, k
+      us(:, j) = us(:, j) * self%s_data(j)
+    end do
+    call ws%init(1)
+    out = ws%mul(us, vt(1:k, :))
+    call ws%destroy()
+  end function svd_reconstruct
 
 end module jabr

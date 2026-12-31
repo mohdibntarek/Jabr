@@ -7,7 +7,7 @@ module jabr_c
   public :: c_jabr_matrix, c_jabr_vector
   public :: JABR_OK, JABR_OUT_OF_MEMORY, JABR_DIMENSION_MISMATCH
   public :: JABR_INVALID_THREAD_COUNT, JABR_INVALID_ARGUMENT, JABR_SINGULAR
-  public :: JABR_NOT_POSITIVE_DEFINITE
+  public :: JABR_NOT_POSITIVE_DEFINITE, JABR_NO_CONVERGENCE
   public :: JABR_ROW_MAJOR, JABR_COL_MAJOR
   public :: JABR_OP_N, JABR_OP_T, JABR_OP_J, JABR_OP_C
 
@@ -25,6 +25,7 @@ module jabr_c
   public :: jabr_f64_cholesky_factor, jabr_f64_lu_factor_0b
   public :: jabr_f64_qr_factor_0b, jabr_f64_ldlt_factor_0b
   public :: jabr_f64_ldlt_unpivoted_factor_0b
+  public :: jabr_f64_eigen_sym, jabr_f64_eigen_general, jabr_f64_svd_factor
 
   integer(c_int), parameter :: JABR_OK = 0
   integer(c_int), parameter :: JABR_OUT_OF_MEMORY = 1
@@ -33,6 +34,7 @@ module jabr_c
   integer(c_int), parameter :: JABR_INVALID_ARGUMENT = 4
   integer(c_int), parameter :: JABR_SINGULAR = 5
   integer(c_int), parameter :: JABR_NOT_POSITIVE_DEFINITE = 6
+  integer(c_int), parameter :: JABR_NO_CONVERGENCE = 7
 
   integer(c_int), parameter :: JABR_ROW_MAJOR = 0
   integer(c_int), parameter :: JABR_COL_MAJOR = 1
@@ -431,5 +433,47 @@ module jabr_c
       integer(c_size_t), intent(out) :: info
       integer(c_int) :: status
     end function jabr_f64_ldlt_unpivoted_factor_0b
+
+    ! Optional output descriptors (`vectors`, `u`, `vt`) are passed as
+    ! `c_loc(desc)` or `c_null_ptr` for values-only calls.
+    function jabr_f64_eigen_sym(ws, a, values, vectors, upper, herm, threads, info) &
+        bind(c, name="jabr_f64_eigen_sym") result(status)
+      import :: c_ptr, c_jabr_matrix, c_int, c_size_t, c_double
+      type(c_ptr), value :: ws
+      type(c_jabr_matrix), intent(in) :: a
+      real(c_double), intent(inout) :: values(*)
+      type(c_ptr), value :: vectors
+      integer(c_int), value :: upper, herm
+      integer(c_size_t), value :: threads
+      integer(c_size_t), intent(out) :: info
+      integer(c_int) :: status
+    end function jabr_f64_eigen_sym
+
+    ! Writes complex (c64) eigenvalues and eigenvectors.
+    function jabr_f64_eigen_general(ws, a, values, vectors, threads, info) &
+        bind(c, name="jabr_f64_eigen_general") result(status)
+      import :: c_ptr, c_jabr_matrix, c_int, c_size_t, c_double_complex
+      type(c_ptr), value :: ws
+      type(c_jabr_matrix), intent(in) :: a
+      complex(c_double_complex), intent(inout) :: values(*)
+      type(c_ptr), value :: vectors
+      integer(c_size_t), value :: threads
+      integer(c_size_t), intent(out) :: info
+      integer(c_int) :: status
+    end function jabr_f64_eigen_general
+
+    function jabr_f64_svd_factor(ws, a, u, s, vt, full, threads, info) &
+        bind(c, name="jabr_f64_svd_factor") result(status)
+      import :: c_ptr, c_jabr_matrix, c_int, c_size_t, c_double
+      type(c_ptr), value :: ws
+      type(c_jabr_matrix), intent(in) :: a
+      type(c_ptr), value :: u
+      real(c_double), intent(inout) :: s(*)
+      type(c_ptr), value :: vt
+      integer(c_int), value :: full
+      integer(c_size_t), value :: threads
+      integer(c_size_t), intent(out) :: info
+      integer(c_int) :: status
+    end function jabr_f64_svd_factor
   end interface
 end module jabr_c

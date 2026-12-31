@@ -1,5 +1,5 @@
 program test_numpy
-  use, intrinsic :: iso_c_binding, only: c_double
+  use, intrinsic :: iso_c_binding, only: c_double, c_double_complex
   use jabr_numpy
   implicit none
 
@@ -8,6 +8,8 @@ program test_numpy
   real(c_double), allocatable :: tri_sol(:), tri_msol(:,:)
   integer, allocatable :: perm(:)
   type(ldlt_factor) :: ldlt_f
+  real(c_double), allocatable :: w(:), v(:,:), s(:), vh(:,:), ap(:,:), sym(:,:), rot(:,:)
+  complex(c_double_complex), allocatable :: cw(:), cv(:,:)
   real(c_double) :: sgn, logdet
   integer :: i, j
 
@@ -80,6 +82,30 @@ program test_numpy
              abs(tri_sol(2) - 1.0_c_double) < 1.0e-12_c_double, "solve_triangular vec")
   tri_msol = solve_triangular(b, reshape([2.0_c_double, 5.0_c_double], [2, 1]), lower=.true.)
   call check(abs(tri_msol(1,1) - 1.0_c_double) < 1.0e-12_c_double, "solve_triangular mat")
+
+  ! Spectral functions.
+  sym = array([2.0_c_double, 1.0_c_double, 0.0_c_double, 1.0_c_double, 3.0_c_double, &
+               1.0_c_double, 0.0_c_double, 1.0_c_double, 4.0_c_double], 3, 3)
+  call eigh(sym, w, v)
+  call check(size(w) == 3 .and. w(1) <= w(3) .and. size(v, 1) == 3, "eigh")
+  call check(maxval(abs(eigvalsh(sym) - w)) < 1.0e-12_c_double, "eigvalsh")
+  rot = array([0.0_c_double, -1.0_c_double, 1.0_c_double, 0.0_c_double], 2, 2)
+  call eig(rot, cw, cv)
+  call check(abs(aimag(cw(1)) - 1.0_c_double) < 1.0e-12_c_double .and. size(cv, 2) == 2, "eig")
+  call check(size(eigvals(rot)) == 2, "eigvals")
+  a = array([3.0_c_double, 2.0_c_double, 2.0_c_double, 3.0_c_double, 2.0_c_double, &
+             -2.0_c_double], 2, 3)
+  call svd(a, u, s, vh)
+  call check(size(u, 1) == 2 .and. size(s) == 2 .and. size(vh, 1) == 3, "svd full_matrices")
+  call svd(a, u, s, vh, full_matrices=.false.)
+  call check(size(vh, 1) == 2, "thin svd")
+  call check(maxval(abs(svdvals(a) - s)) < 1.0e-12_c_double, "svdvals")
+  call check(abs(cond(a) - 5.0_c_double / 3.0_c_double) < 1.0e-12_c_double, "cond")
+  call check(matrix_rank(array([1.0_c_double, 2.0_c_double, 2.0_c_double, 4.0_c_double], &
+                               2, 2)) == 1, "matrix_rank")
+  ap = pinv(a)
+  call check(maxval(abs(matmul(matmul(a, ap), a) - a)) < 1.0e-10_c_double, "pinv")
+
   print *, "All Fortran NumPy-style tests passed."
 
 contains
