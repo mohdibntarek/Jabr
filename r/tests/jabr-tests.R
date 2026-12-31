@@ -608,10 +608,20 @@ check("svd", {
 C <- matrix(complex(real = rnorm(16), imaginary = rnorm(16)), 4)
 H <- C + Conj(t(C))
 relerr <- function(a, b) max(Mod(a - b)) / max(Mod(b))
+# On failure, report both value sets and reference-free invariants (trace and
+# Frobenius norm) so a wrong reference can be told apart from a wrong result.
+HW <- jabr_eigvals(H, hermitian = TRUE)
+HR <- sort(Re(eigen(H)$values))
 check(sprintf(
-  "complex hermitian eigvals (relerr %g)",
-  relerr(jabr_eigvals(H, hermitian = TRUE), sort(Re(eigen(H)$values)))
-), same(jabr_eigvals(H, hermitian = TRUE), sort(Re(eigen(H)$values))))
+  paste0(
+    "complex hermitian eigvals (relerr %g; jabr %s; R %s; ",
+    "trace err %g; frobenius err %g)"
+  ),
+  relerr(HW, HR), paste(signif(HW, 6), collapse = " "),
+  paste(signif(HR, 6), collapse = " "),
+  abs(sum(HW) - Re(sum(diag(H)))),
+  abs(sum(HW^2) - sum(Mod(H)^2))
+), same(HW, HR))
 check(
   sprintf("complex svdvals (relerr %g)", relerr(jabr_svdvals(C), svd(C)$d)),
   same(jabr_svdvals(C), svd(C)$d)
