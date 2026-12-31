@@ -1404,7 +1404,10 @@ impl<T: Scalar> Workspace<T> {
             return Err(Error::new(
                 "Eigen",
                 Status::DimensionMismatch,
-                format!("eigen requires a square matrix, got {}x{}", ad.rows, ad.cols),
+                format!(
+                    "eigen requires a square matrix, got {}x{}",
+                    ad.rows, ad.cols
+                ),
             ));
         }
         let threads = thread_count(opts.threads);
@@ -1446,7 +1449,10 @@ impl<T: Scalar> Workspace<T> {
             return Err(Error::new(
                 "Eigen",
                 Status::DimensionMismatch,
-                format!("eigen requires a square matrix, got {}x{}", ad.rows, ad.cols),
+                format!(
+                    "eigen requires a square matrix, got {}x{}",
+                    ad.rows, ad.cols
+                ),
             ));
         }
         let threads = thread_count(opts.threads);
