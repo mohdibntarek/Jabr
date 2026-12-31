@@ -295,7 +295,7 @@ hr { border:0; border-top:1px solid var(--rule); margin:2.5rem 0; }
 <div class="kicker">C# · Chapter 05</div>
 <div class="markdown"><h1 id="dense-factorizations-40c--net41">Dense factorizations &#40;C# / .NET&#41;</h1>
 <h2 id="entry-points">Entry points</h2>
-<table><tr><th align="right">Call</th><th align="right">Result</th></tr><tr><td align="right"><code>ws.Cholesky&#40;a&#41;</code></td><td align="right"><code>CholeskyFactor</code> &#40;<code>A ≈ L Lᵀ</code>&#41;</td></tr><tr><td align="right"><code>ws.Ldlt&#40;a, false&#41;</code> / <code>ws.Ldlt&#40;a, true&#41;</code></td><td align="right"><code>LDLTFactor</code>, Bunch–Kaufman by default; <code>true</code> selects unpivoted</td></tr><tr><td align="right"><code>ws.Lu&#40;a&#41;</code></td><td align="right"><code>LUFactor</code> with partial pivoting</td></tr><tr><td align="right"><code>ws.Qr&#40;a, false&#41;</code> / <code>ws.Qr&#40;a, true&#41;</code></td><td align="right"><code>QRFactor</code>; <code>true</code> enables column pivoting</td></tr><tr><td align="right"><code>ws.Lq&#40;a&#41;</code></td><td align="right"><code>LQFactor</code></td></tr></table>
+<table><tr><th align="right">Call</th><th align="right">Result</th></tr><tr><td align="right"><code>ws.Cholesky&#40;a&#41;</code></td><td align="right"><code>CholeskyFactor</code> &#40;<code>A ≈ L Lᵀ</code>&#41;</td></tr><tr><td align="right"><code>ws.Ldlt&#40;a, false&#41;</code> / <code>ws.Ldlt&#40;a, true&#41;</code></td><td align="right"><code>LDLTFactor</code>, Bunch–Kaufman by default; <code>true</code> selects unpivoted</td></tr><tr><td align="right"><code>ws.Lu&#40;a&#41;</code></td><td align="right"><code>LUFactor</code> with partial pivoting</td></tr><tr><td align="right"><code>ws.Qr&#40;a, false&#41;</code> / <code>ws.Qr&#40;a, true&#41;</code></td><td align="right"><code>QRFactor</code>; <code>true</code> enables column pivoting</td></tr><tr><td align="right"><code>ws.Lq&#40;a&#41;</code></td><td align="right"><code>LQFactor</code></td></tr><tr><td align="right"><code>ws.EigenSym&#40;a, lower: false&#41;</code></td><td align="right"><code>SymEigenFactor</code>: real ascending eigenvalues of a symmetric matrix &#40;upper triangle unless <code>lower: true</code>&#41;</td></tr><tr><td align="right"><code>ws.Eigen&#40;a&#41;</code></td><td align="right"><code>EigenFactor</code>: <code>System.Numerics.Complex</code> eigenvalues/eigenvectors of a general square matrix</td></tr><tr><td align="right"><code>ws.Svd&#40;a, full: false&#41;</code></td><td align="right"><code>SVDFactor</code>: thin SVD by default; <code>full: true</code> makes <code>U</code> and <code>Vt</code> square</td></tr></table>
 <h2 id="factor-objects">Factor objects</h2>
 <ul>
 <li><p><code>CholeskyFactor</code>: <code>L&#40;&#41;</code>, <code>U&#40;&#41;</code>, <code>Factors&#40;&#41;</code>, <code>Solve&#40;Matrix&#41;</code>, <code>Solve&#40;double&#91;&#93;&#41;</code>, <code>Reconstruct&#40;&#41;</code>, <code>Det&#40;&#41;</code>, <code>Success</code>, <code>Info</code>.</p>
@@ -308,7 +308,14 @@ hr { border:0; border-top:1px solid var(--rule); margin:2.5rem 0; }
 </li>
 <li><p><code>LQFactor</code>: <code>L&#40;&#41;</code>, <code>Q&#40;&#41;</code>, <code>Factors&#40;&#41;</code>, <code>Qr</code>, <code>Solve&#40;...&#41;</code>, <code>Reconstruct&#40;&#41;</code>, <code>Det&#40;&#41;</code>.</p>
 </li>
+<li><p><code>SymEigenFactor</code>: <code>Values&#40;&#41;</code> &#40;<code>double&#91;&#93;</code>&#41;, <code>Vectors&#40;&#41;</code> &#40;orthonormal columns&#41;, <code>Hermitian</code> &#40;<code>true</code>&#41;, <code>Reconstruct&#40;&#41;</code> &#40;<code>V diag&#40;w&#41; Vᵀ</code>&#41;.</p>
+</li>
+<li><p><code>EigenFactor</code>: <code>Values&#40;&#41;</code> &#40;<code>Complex&#91;&#93;</code>&#41;, <code>Vectors&#40;&#41;</code> &#40;<code>Complex&#91;,&#93;</code>, unit-norm columns&#41;, <code>Hermitian</code> &#40;<code>false</code>&#41;, <code>Reconstruct&#40;&#41;</code> &#40;<code>Complex&#91;,&#93;</code> for <code>V diag&#40;w&#41; V⁻¹</code>&#41;. Conjugate pairs of a real input are adjacent with the positive imaginary part first.</p>
+</li>
+<li><p><code>SVDFactor</code>: <code>U&#40;&#41;</code>, <code>S&#40;&#41;</code> &#40;descending <code>double&#91;&#93;</code>&#41;, <code>Vt&#40;&#41;</code>, <code>V&#40;&#41;</code>, <code>Full</code>, <code>Reconstruct&#40;&#41;</code> &#40;<code>U&#91;:, :k&#93; diag&#40;S&#41; Vt&#91;:k, :&#93;</code> with <code>k &#61; min&#40;m, n&#41;</code>&#41;.</p>
+</li>
 </ul>
+<p>Values-only helpers skip the vectors: <code>ws.EigvalsSym&#40;a, lower&#41;</code>, <code>ws.Eigvals&#40;a&#41;</code> &#40;<code>Complex&#91;&#93;</code>&#41; and <code>ws.Svdvals&#40;a&#41;</code>.</p>
 <p>Pivots and permutations are <strong>0-based</strong>.</p>
 <pre><code class="language-csharp"><span class="hl-keyword">using</span> <span class="hl-type">Jabr</span>;
 
@@ -326,9 +333,14 @@ hr { border:0; border-top:1px solid var(--rule); margin:2.5rem 0; }
 <span class="hl-keyword">var</span> qr = ws.<span class="hl-type">Qr</span>(spd, <span class="hl-keyword">true</span>);
 <span class="hl-type">Console</span>.<span class="hl-type">WriteLine</span>(<span class="hl-string">$&quot;pivoted={qr.Pivoted}, Q={qr.Q().Rows}x{qr.Q().Cols}&quot;</span>);
 <span class="hl-keyword">var</span> lu = ws.<span class="hl-type">Lu</span>(spd);
-<span class="hl-type">Console</span>.<span class="hl-type">WriteLine</span>(<span class="hl-string">$&quot;P={string.Join(&quot;</span>,<span class="hl-string">&quot;, lu.P())}, L={lu.L()}&quot;</span>);</code></pre>
+<span class="hl-type">Console</span>.<span class="hl-type">WriteLine</span>(<span class="hl-string">$&quot;P={string.Join(&quot;</span>,<span class="hl-string">&quot;, lu.P())}, L={lu.L()}&quot;</span>);
+
+<span class="hl-keyword">var</span> eig = ws.<span class="hl-type">EigenSym</span>(spd);
+<span class="hl-type">Console</span>.<span class="hl-type">WriteLine</span>(<span class="hl-string">$&quot;w=[{string.Join(&quot;</span>, <span class="hl-string">&quot;, eig.Values())}], V={eig.Vectors()}&quot;</span>);
+<span class="hl-keyword">var</span> svd = ws.<span class="hl-type">Svd</span>(spd);
+<span class="hl-type">Console</span>.<span class="hl-type">WriteLine</span>(<span class="hl-string">$&quot;S=[{string.Join(&quot;</span>, <span class="hl-string">&quot;, svd.S())}], rec={svd.Reconstruct()}&quot;</span>);</code></pre>
 <h2 id="solving-and-errors">Solving and errors</h2>
-<p><code>ws.Solve&#40;a, b&#41;</code> uses LU with partial pivoting; factor <code>Solve</code> overloads accept <code>Matrix</code> or <code>double&#91;&#93;</code>. <code>Reconstruct&#40;&#41;</code> returns the original matrix &#40;respecting permutations where applicable&#41; and <code>Det&#40;&#41;</code> returns the determinant. Invalid input or factorization failures throw <code>JabrException</code> with <code>IsSingular</code>/<code>IsNotPositiveDefinite</code>; inspect <code>Success</code>/<code>Info</code> for detailed status.</p>
+<p><code>ws.Solve&#40;a, b&#41;</code> uses LU with partial pivoting; factor <code>Solve</code> overloads accept <code>Matrix</code> or <code>double&#91;&#93;</code>. <code>Reconstruct&#40;&#41;</code> returns the original matrix &#40;respecting permutations where applicable&#41; and <code>Det&#40;&#41;</code> returns the determinant. Invalid input or factorization failures throw <code>JabrException</code> with <code>IsSingular</code>/<code>IsNotPositiveDefinite</code>; inspect <code>Success</code>/<code>Info</code> for detailed status. Eigen input must be square &#40;status 2&#41;, and a non-converging eigen or SVD iteration throws with <code>IsNoConvergence</code> &#40;status 7&#41;. Asking for vectors from a values-only result throws <code>JabrException</code>.</p>
 <p>Next: <a href="numpy.html">NumPy-style API</a>.</p>
 </div>
 

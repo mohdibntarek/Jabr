@@ -296,7 +296,7 @@ hr { border:0; border-top:1px solid var(--rule); margin:2.5rem 0; }
 <div class="markdown"><h1 id="dense-factorizations-40mojo41">Dense factorizations &#40;Mojo&#41;</h1>
 <p><code>Workspace</code> methods return factor structs with Julia-style accessors, solves, reconstruction and determinants. Pivots and permutations are <strong>0-based</strong>.</p>
 <h2 id="entry-points">Entry points</h2>
-<table><tr><th align="right">Call</th><th align="right">Result</th></tr><tr><td align="right"><code>ws.cholesky&#40;a&#41;</code></td><td align="right"><code>CholeskyFactor</code></td></tr><tr><td align="right"><code>ws.ldlt&#40;a&#41;</code> / <code>ws.ldlt&#40;a, True&#41;</code></td><td align="right"><code>LDLTFactor</code> &#40;unpivoted when <code>True</code>&#41;</td></tr><tr><td align="right"><code>ws.lu&#40;a&#41;</code></td><td align="right"><code>LUFactor</code></td></tr><tr><td align="right"><code>ws.qr&#40;a&#41;</code> / <code>ws.qr&#40;a, True&#41;</code></td><td align="right"><code>QRFactor</code> &#40;column-pivoted when <code>True</code>&#41;</td></tr><tr><td align="right"><code>ws.lq&#40;a&#41;</code></td><td align="right"><code>LQFactor</code></td></tr></table>
+<table><tr><th align="right">Call</th><th align="right">Result</th></tr><tr><td align="right"><code>ws.cholesky&#40;a&#41;</code></td><td align="right"><code>CholeskyFactor</code></td></tr><tr><td align="right"><code>ws.ldlt&#40;a&#41;</code> / <code>ws.ldlt&#40;a, True&#41;</code></td><td align="right"><code>LDLTFactor</code> &#40;unpivoted when <code>True</code>&#41;</td></tr><tr><td align="right"><code>ws.lu&#40;a&#41;</code></td><td align="right"><code>LUFactor</code></td></tr><tr><td align="right"><code>ws.qr&#40;a&#41;</code> / <code>ws.qr&#40;a, True&#41;</code></td><td align="right"><code>QRFactor</code> &#40;column-pivoted when <code>True</code>&#41;</td></tr><tr><td align="right"><code>ws.lq&#40;a&#41;</code></td><td align="right"><code>LQFactor</code></td></tr><tr><td align="right"><code>ws.eigen_sym&#40;a&#41;</code> / <code>ws.eigen_sym&#40;a, True&#41;</code></td><td align="right"><code>SymEigenFactor</code> &#40;reads the upper triangle, or the lower when <code>True</code>&#41;</td></tr><tr><td align="right"><code>ws.eigen&#40;a&#41;</code></td><td align="right"><code>EigenFactor</code> &#40;general matrix, complex results&#41;</td></tr><tr><td align="right"><code>ws.svd&#40;a&#41;</code> / <code>ws.svd&#40;a, True&#41;</code></td><td align="right"><code>SVDFactor</code> &#40;thin, or full when <code>True</code>&#41;</td></tr><tr><td align="right"><code>ws.eigvals_sym&#40;a&#41;</code>, <code>ws.eigvals&#40;a&#41;</code>, <code>ws.svdvals&#40;a&#41;</code></td><td align="right">values only &#40;no vectors computed&#41;</td></tr></table>
 <h2 id="factor-structs">Factor structs</h2>
 <ul>
 <li><p><code>CholeskyFactor</code>: <code>l&#40;&#41;</code>, <code>u&#40;&#41;</code>, <code>factors&#40;&#41;</code>, <code>solve_mat</code>, <code>solve_vec</code>, <code>reconstruct</code>, <code>det</code>, <code>success</code>.</p>
@@ -308,6 +308,12 @@ hr { border:0; border-top:1px solid var(--rule); margin:2.5rem 0; }
 <li><p><code>LDLTFactor</code>: <code>l&#40;&#41;</code>, <code>d_matrix&#40;&#41;</code>, <code>p&#40;&#41;</code>, <code>block2&#40;&#41;</code>, <code>solve_mat</code>, <code>solve_vec</code>, <code>reconstruct</code>, <code>det</code>.</p>
 </li>
 <li><p><code>LQFactor</code>: <code>l&#40;&#41;</code>, <code>q&#40;&#41;</code>, <code>solve_mat</code>, <code>solve_vec</code>, <code>reconstruct</code>, <code>det</code>.</p>
+</li>
+<li><p><code>SymEigenFactor</code>: <code>values&#40;&#41;</code> &#40;ascending&#41;, <code>vectors&#40;&#41;</code>, <code>hermitian&#40;&#41;</code> &#40;<code>True</code>&#41;, <code>reconstruct</code> &#40;<code>V*diag&#40;values&#41;*V^T</code>&#41;, <code>success</code>.</p>
+</li>
+<li><p><code>EigenFactor</code>: complex results split into real and imaginary parts: <code>values_re&#40;&#41;</code>, <code>values_im&#40;&#41;</code>, <code>vectors_re&#40;&#41;</code>, <code>vectors_im&#40;&#41;</code>, <code>hermitian&#40;&#41;</code> &#40;<code>False</code>&#41;, and <code>reconstruct&#40;&#41;</code>, which returns the <code>&#40;real, imaginary&#41;</code> parts of <code>V*diag&#40;values&#41;*inv&#40;V&#41;</code>.</p>
+</li>
+<li><p><code>SVDFactor</code>: <code>u&#40;&#41;</code>, <code>s&#40;&#41;</code> &#40;descending&#41;, <code>vt&#40;&#41;</code>, <code>v&#40;&#41;</code>, <code>full&#40;&#41;</code>, <code>reconstruct</code> &#40;<code>U*diag&#40;S&#41;*Vt</code>&#41;, <code>success</code>.</p>
 </li>
 </ul>
 <pre><code class="language-mojo"><span class="hl-keyword">from</span> jabr <span class="hl-keyword">import</span> <span class="hl-type">Workspace</span>, array
@@ -321,10 +327,17 @@ var x = chol.<span class="hl-fn">solve_vec</span>(<span class="hl-type">List</sp
 
 var wide = <span class="hl-fn">array</span>([[<span class="hl-number">1.0</span>, <span class="hl-number">2.0</span>, <span class="hl-number">3.0</span>], [<span class="hl-number">4.0</span>, <span class="hl-number">5.0</span>, <span class="hl-number">6.0</span>]])
 var qr = ws.<span class="hl-fn">qr</span>(wide, <span class="hl-keyword">True</span>)
-<span class="hl-fn">print</span>(<span class="hl-fn">len</span>(qr.<span class="hl-fn">p</span>()), qr.<span class="hl-fn">reconstruct</span>())</code></pre>
+<span class="hl-fn">print</span>(<span class="hl-fn">len</span>(qr.<span class="hl-fn">p</span>()), qr.<span class="hl-fn">reconstruct</span>())
+
+var sym = ws.<span class="hl-fn">eigen_sym</span>(spd)
+<span class="hl-fn">print</span>(sym.<span class="hl-fn">values</span>(), sym.<span class="hl-fn">reconstruct</span>())
+var gen = ws.<span class="hl-fn">eigen</span>(<span class="hl-fn">array</span>([[<span class="hl-number">0.0</span>, -<span class="hl-number">1.0</span>], [<span class="hl-number">1.0</span>, <span class="hl-number">0.0</span>]]))
+<span class="hl-fn">print</span>(gen.<span class="hl-fn">values_re</span>(), gen.<span class="hl-fn">values_im</span>())  <span class="hl-comment"># eigenvalues are +/- i</span>
+var svd = ws.<span class="hl-fn">svd</span>(wide)
+<span class="hl-fn">print</span>(svd.<span class="hl-fn">s</span>(), svd.<span class="hl-fn">u</span>(), svd.<span class="hl-fn">vt</span>())</code></pre>
 <h2 id="solving-and-errors">Solving and errors</h2>
 <p><code>ws.solve&#40;a, b&#41;</code> and <code>ws.solve_vec&#40;a, b&#41;</code> use LU with partial pivoting. <code>ws.solve_triangular</code>/<code>solve_triangular_vec</code> accept a <code>lower</code> flag. Factor methods raise Mojo <code>Error</code> on invalid dimensions or failed solves; check <code>success&#40;&#41;</code> on factor objects to detect singularity or indefiniteness.</p>
-<p>Next: <a href="numpy.html">NumPy-style API</a>.</p>
+<p>The eigen/SVD routines raise an <code>Error</code> when the iteration fails to converge; test for that case with <code>is_no_convergence&#40;e&#41;</code> &#40;exported from <code>jabr</code>&#41;. Next: <a href="numpy.html">NumPy-style API</a>.</p>
 <p>Next: <a href="numpy.html">Numpy</a>.</p>
 </div>
 

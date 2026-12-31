@@ -294,7 +294,7 @@ hr { border:0; border-top:1px solid var(--rule); margin:2.5rem 0; }
 <article>
 <div class="kicker">C++ · Chapter 02</div>
 <div class="markdown"><h1 id="c4343-quick-start">C&#43;&#43; quick start</h1>
-<p>The header-only C&#43;&#43;17 wrapper exposes <strong>Jabr&#39;s Zig implementation</strong> &#40;<code>libjabr</code>&#41; with an API inspired by Julia&#39;s <code>LinearAlgebra</code>, using standard C&#43;&#43; operator overloading: <code>Matrix&lt;T&gt;</code>/<code>Vector&lt;T&gt;</code> &#40;with <code>MatrixF64</code>, <code>MatrixF32</code>, <code>MatrixC64</code>, <code>MatrixC32</code> and matching <code>Vector*</code> aliases&#41;, initializer-list construction, <code>*</code>, <code>transpose&#40;&#41;</code>, <code>adjoint&#40;&#41;</code>, <code>norm&#40;&#41;</code>, <code>solve&#40;&#41;</code>, <code>det&#40;&#41;</code>, <code>inv&#40;&#41;</code>, and the factorization helpers <code>cholesky&#40;&#41;</code>, <code>ldlt&#40;&#41;</code>, <code>lu&#40;&#41;</code>, <code>qr&#40;&#41;</code> and <code>lq&#40;&#41;</code>. It also provides a NumPy-style free-function layer in namespace <code>jabr</code> and <code>jabr::linalg</code> over the same kernels.</p>
+<p>The header-only C&#43;&#43;17 wrapper exposes <strong>Jabr&#39;s Zig implementation</strong> &#40;<code>libjabr</code>&#41; with an API inspired by Julia&#39;s <code>LinearAlgebra</code>, using standard C&#43;&#43; operator overloading: <code>Matrix&lt;T&gt;</code>/<code>Vector&lt;T&gt;</code> &#40;with <code>MatrixF64</code>, <code>MatrixF32</code>, <code>MatrixC64</code>, <code>MatrixC32</code> and matching <code>Vector*</code> aliases&#41;, initializer-list construction, <code>*</code>, <code>transpose&#40;&#41;</code>, <code>adjoint&#40;&#41;</code>, <code>norm&#40;&#41;</code>, <code>solve&#40;&#41;</code>, <code>det&#40;&#41;</code>, <code>inv&#40;&#41;</code>, and the factorization helpers <code>cholesky&#40;&#41;</code>, <code>ldlt&#40;&#41;</code>, <code>lu&#40;&#41;</code>, <code>qr&#40;&#41;</code>, <code>lq&#40;&#41;</code>, <code>eigen&#40;&#41;</code>, <code>eigen_sym&#40;&#41;</code> and <code>svd&#40;&#41;</code>. It also provides a NumPy-style free-function layer in namespace <code>jabr</code> and <code>jabr::linalg</code> over the same kernels.</p>
 <p>The header is <code>cpp/include/jabr/jabr.hpp</code>.</p>
 <h2 id="requirements">Requirements</h2>
 <ul>
@@ -359,9 +359,9 @@ std::cout &lt;&lt; <span class="hl-fn">library_path</span>() &lt;&lt; <span clas
 </li>
 <li><p><a href="operations.html">Operations and BLAS</a>: workspaces, BLAS levels 1–3, default workspaces, threads and errors.</p>
 </li>
-<li><p><a href="factorizations.html">Dense factorizations</a>: Cholesky, LDLT, LU, QR and LQ factor classes, solves, reconstruction, determinants and inverse.</p>
+<li><p><a href="factorizations.html">Dense factorizations</a>: Cholesky, LDLT, LU, QR, LQ, eigen and SVD factor classes, solves, reconstruction, determinants and inverse.</p>
 </li>
-<li><p><a href="numpy.html">NumPy-style API</a>: <code>jabr::zeros</code>/<code>array</code>/<code>matmul</code>/<code>dot</code>, norms, <code>jabr::linalg</code> array-returning factorizations and triangular solves.</p>
+<li><p><a href="numpy.html">NumPy-style API</a>: <code>jabr::zeros</code>/<code>array</code>/<code>matmul</code>/<code>dot</code>, norms, <code>jabr::linalg</code> array-returning factorizations, <code>eig</code>/<code>eigh</code>/<code>svd</code>, <code>cond</code>/<code>matrix_rank</code>/<code>pinv</code> and triangular solves.</p>
 </li>
 <li><p><a href="examples.html">Full C&#43;&#43; example</a>: one complete runnable program.</p>
 </li>

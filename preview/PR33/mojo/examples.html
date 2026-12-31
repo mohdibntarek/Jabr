@@ -316,7 +316,14 @@ hr { border:0; border-top:1px solid var(--rule); margin:2.5rem 0; }
     <span class="hl-fn">print</span>(<span class="hl-string">&quot;f64 available:&quot;</span>, <span class="hl-fn">jabr_has_type</span>(<span class="hl-string">&quot;f64&quot;</span>))
 
     var qr = ws.<span class="hl-fn">qr</span>(a, <span class="hl-keyword">False</span>)
-    <span class="hl-fn">print</span>(<span class="hl-string">&quot;QR shapes:&quot;</span>, qr.<span class="hl-fn">q</span>().rows, qr.<span class="hl-fn">q</span>().cols, qr.<span class="hl-fn">r</span>().rows, qr.<span class="hl-fn">r</span>().cols)</code></pre>
+    <span class="hl-fn">print</span>(<span class="hl-string">&quot;QR shapes:&quot;</span>, qr.<span class="hl-fn">q</span>().rows, qr.<span class="hl-fn">q</span>().cols, qr.<span class="hl-fn">r</span>().rows, qr.<span class="hl-fn">r</span>().cols)
+
+    var eig = ws.<span class="hl-fn">eigen_sym</span>(spd)
+    var w = eig.<span class="hl-fn">values</span>()
+    <span class="hl-fn">print</span>(<span class="hl-string">&quot;Symmetric eigenvalues =&quot;</span>, w[<span class="hl-number">0</span>], w[<span class="hl-number">1</span>], w[<span class="hl-number">2</span>])
+    var svd = ws.<span class="hl-fn">svd</span>(a)
+    var s = svd.<span class="hl-fn">s</span>()
+    <span class="hl-fn">print</span>(<span class="hl-string">&quot;Singular values =&quot;</span>, s[<span class="hl-number">0</span>], s[<span class="hl-number">1</span>], <span class="hl-string">&quot;U:&quot;</span>, svd.<span class="hl-fn">u</span>().rows, <span class="hl-string">&quot;x&quot;</span>, svd.<span class="hl-fn">u</span>().cols)</code></pre>
 </div>
 
 </article>

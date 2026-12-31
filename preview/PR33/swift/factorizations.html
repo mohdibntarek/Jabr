@@ -295,7 +295,7 @@ hr { border:0; border-top:1px solid var(--rule); margin:2.5rem 0; }
 <div class="kicker">Swift · Chapter 05</div>
 <div class="markdown"><h1 id="dense-factorizations-40swift41">Dense factorizations &#40;Swift&#41;</h1>
 <h2 id="entry-points">Entry points</h2>
-<table><tr><th align="right">Call</th><th align="right">Result</th></tr><tr><td align="right"><code>try ws.cholesky&#40;a&#41;</code></td><td align="right"><code>CholeskyFactor</code> &#40;<code>A ≈ L Lᵀ</code>&#41;</td></tr><tr><td align="right"><code>try ws.ldlt&#40;a&#41;</code> / <code>try ws.ldlt&#40;a, unpivoted: true&#41;</code></td><td align="right"><code>LDLTFactor</code>, Bunch–Kaufman by default</td></tr><tr><td align="right"><code>try ws.lu&#40;a&#41;</code></td><td align="right"><code>LUFactor</code> with partial pivoting</td></tr><tr><td align="right"><code>try ws.qr&#40;a&#41;</code> / <code>try ws.qr&#40;a, pivot: true&#41;</code></td><td align="right"><code>QRFactor</code>; pivoting optional</td></tr><tr><td align="right"><code>try ws.lq&#40;a&#41;</code></td><td align="right"><code>LQFactor</code></td></tr></table>
+<table><tr><th align="right">Call</th><th align="right">Result</th></tr><tr><td align="right"><code>try ws.cholesky&#40;a&#41;</code></td><td align="right"><code>CholeskyFactor</code> &#40;<code>A ≈ L Lᵀ</code>&#41;</td></tr><tr><td align="right"><code>try ws.ldlt&#40;a&#41;</code> / <code>try ws.ldlt&#40;a, unpivoted: true&#41;</code></td><td align="right"><code>LDLTFactor</code>, Bunch–Kaufman by default</td></tr><tr><td align="right"><code>try ws.lu&#40;a&#41;</code></td><td align="right"><code>LUFactor</code> with partial pivoting</td></tr><tr><td align="right"><code>try ws.qr&#40;a&#41;</code> / <code>try ws.qr&#40;a, pivot: true&#41;</code></td><td align="right"><code>QRFactor</code>; pivoting optional</td></tr><tr><td align="right"><code>try ws.lq&#40;a&#41;</code></td><td align="right"><code>LQFactor</code></td></tr><tr><td align="right"><code>try ws.eigenSym&#40;a&#41;</code> / <code>try ws.eigenSym&#40;a, lower: true&#41;</code></td><td align="right"><code>SymEigenFactor</code>: real ascending eigenvalues of a symmetric matrix &#40;upper triangle by default&#41;</td></tr><tr><td align="right"><code>try ws.eigen&#40;a&#41;</code></td><td align="right"><code>EigenFactor</code>: complex eigenvalues/eigenvectors of a general square matrix</td></tr><tr><td align="right"><code>try ws.svd&#40;a&#41;</code> / <code>try ws.svd&#40;a, full: true&#41;</code></td><td align="right"><code>SVDFactor</code>: thin by default; <code>full</code> makes <code>U</code> and <code>Vt</code> square</td></tr></table>
 <h2 id="factor-structs">Factor structs</h2>
 <ul>
 <li><p><code>CholeskyFactor</code>: <code>L&#40;&#41;</code>, <code>U&#40;&#41;</code>, <code>factors&#40;&#41;</code>, <code>solve&#40;Matrix&#41;</code>, <code>solve&#40;&#91;Double&#93;&#41;</code>, <code>reconstruct&#40;&#41;</code>, <code>det&#40;&#41;</code>, <code>success</code>.</p>
@@ -308,7 +308,14 @@ hr { border:0; border-top:1px solid var(--rule); margin:2.5rem 0; }
 </li>
 <li><p><code>LQFactor</code>: <code>L&#40;&#41;</code>, <code>Q&#40;&#41;</code>, <code>factors&#40;&#41;</code>, <code>qrFactor&#40;&#41;</code>, <code>solve&#40;...&#41;</code>, <code>reconstruct&#40;&#41;</code>, <code>det&#40;&#41;</code>.</p>
 </li>
+<li><p><code>SymEigenFactor</code>: <code>values&#40;&#41;</code> &#40;<code>&#91;Double&#93;</code>&#41;, <code>try vectors&#40;&#41;</code> &#40;orthonormal columns&#41;, <code>hermitian</code> &#40;<code>true</code>&#41;, <code>try reconstruct&#40;&#41;</code>.</p>
+</li>
+<li><p><code>EigenFactor</code>: complex results as real and imaginary parts, <code>valuesRe&#40;&#41;</code>, <code>valuesIm&#40;&#41;</code>, <code>try vectorsRe&#40;&#41;</code>, <code>try vectorsIm&#40;&#41;</code> &#40;unit-norm columns&#41;. Conjugate pairs are adjacent with the positive imaginary part first. Also <code>hermitian</code> &#40;<code>false</code>&#41; and <code>try reconstruct&#40;&#41;</code>, which returns <code>&#40;re: Matrix, im: Matrix&#41;</code> for <code>V diag&#40;w&#41; V⁻¹</code>; for a real input the imaginary part is rounding error.</p>
+</li>
+<li><p><code>SVDFactor</code>: <code>try U&#40;&#41;</code>, <code>S&#40;&#41;</code> &#40;descending&#41;, <code>try Vt&#40;&#41;</code>, <code>try V&#40;&#41;</code>, <code>full</code>, <code>try reconstruct&#40;&#41;</code> &#40;<code>U&#91;:, :k&#93; diag&#40;S&#41; Vt&#91;:k, :&#93;</code> with <code>k &#61; min&#40;m, n&#41;</code>&#41;.</p>
+</li>
 </ul>
+<p>Values-only helpers skip the vectors: <code>try ws.eigvalsSym&#40;a&#41;</code>, <code>try ws.eigvals&#40;a&#41;</code> &#40;returns <code>&#40;re:, im:&#41;</code>&#41; and <code>try ws.svdvals&#40;a&#41;</code>.</p>
 <p>Pivots and permutations are <strong>0-based</strong>.</p>
 <pre><code class="language-swift"><span class="hl-keyword">let</span> ws = <span class="hl-keyword">try</span> <span class="hl-type">Workspace</span>(maxThreads: <span class="hl-number">2</span>)
 <span class="hl-keyword">let</span> spd = <span class="hl-type">Matrix</span>([[<span class="hl-number">4.0</span>, <span class="hl-number">1.0</span>, <span class="hl-number">0.0</span>], [<span class="hl-number">1.0</span>, <span class="hl-number">4.0</span>, <span class="hl-number">1.0</span>], [<span class="hl-number">0.0</span>, <span class="hl-number">1.0</span>, <span class="hl-number">4.0</span>]])
@@ -320,9 +327,14 @@ hr { border:0; border-top:1px solid var(--rule); margin:2.5rem 0; }
 <span class="hl-keyword">let</span> qr = <span class="hl-keyword">try</span> ws.<span class="hl-fn">qr</span>(spd, pivot: <span class="hl-keyword">true</span>)
 <span class="hl-fn">print</span>(qr.<span class="hl-fn">pivoted</span>(), qr.<span class="hl-fn">Q</span>().rows, qr.<span class="hl-fn">R</span>().cols)
 <span class="hl-keyword">let</span> ldlt = <span class="hl-keyword">try</span> ws.<span class="hl-fn">ldlt</span>(spd, unpivoted: <span class="hl-keyword">true</span>)
-<span class="hl-fn">print</span>(ldlt.success, ldlt.<span class="hl-fn">D</span>())</code></pre>
+<span class="hl-fn">print</span>(ldlt.success, ldlt.<span class="hl-fn">D</span>())
+
+<span class="hl-keyword">let</span> eig = <span class="hl-keyword">try</span> ws.<span class="hl-fn">eigenSym</span>(spd)
+<span class="hl-fn">print</span>(eig.<span class="hl-fn">values</span>(), <span class="hl-keyword">try</span> eig.<span class="hl-fn">vectors</span>())
+<span class="hl-keyword">let</span> svd = <span class="hl-keyword">try</span> ws.<span class="hl-fn">svd</span>(spd)
+<span class="hl-fn">print</span>(svd.<span class="hl-fn">S</span>(), <span class="hl-keyword">try</span> svd.<span class="hl-fn">reconstruct</span>())</code></pre>
 <h2 id="solving-and-errors">Solving and errors</h2>
-<p><code>try ws.solve&#40;a, b&#41;</code> uses LU with partial pivoting; factor <code>solve</code> overloads accept a <code>Matrix</code> or <code>&#91;Double&#93;</code>. <code>reconstruct&#40;&#41;</code> returns the original matrix &#40;respecting permutations&#41;, and <code>det&#40;&#41;</code> returns the determinant. Invalid input or factorization failures throw <code>JabrError</code>; inspect <code>success</code>/<code>info</code> when you want to detect a failed factorization explicitly.</p>
+<p><code>try ws.solve&#40;a, b&#41;</code> uses LU with partial pivoting; factor <code>solve</code> overloads accept a <code>Matrix</code> or <code>&#91;Double&#93;</code>. <code>reconstruct&#40;&#41;</code> returns the original matrix &#40;respecting permutations&#41;, and <code>det&#40;&#41;</code> returns the determinant. Invalid input or factorization failures throw <code>JabrError</code>; inspect <code>success</code>/<code>info</code> when you want to detect a failed factorization explicitly. Eigen input must be square &#40;status 2&#41;, and a non-converging eigen or SVD iteration throws with <code>isNoConvergence</code> &#40;status 7&#41;. Asking for vectors from a values-only result throws <code>JabrError</code>.</p>
 <p>Next: <a href="numpy.html">NumPy-style API</a>.</p>
 </div>
 

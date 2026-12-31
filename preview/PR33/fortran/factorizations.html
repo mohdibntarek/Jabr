@@ -296,7 +296,8 @@ hr { border:0; border-top:1px solid var(--rule); margin:2.5rem 0; }
 <div class="markdown"><h1 id="dense-factorizations-40fortran41">Dense factorizations &#40;Fortran&#41;</h1>
 <h2 id="entry-points">Entry points</h2>
 <p>The <code>jabr</code> module provides factor derived types with type-bound procedures. All factor constructors are methods on <code>workspace</code>:</p>
-<table><tr><th align="right">Call</th><th align="right">Result</th></tr><tr><td align="right"><code>ws&#37;cholesky&#40;a&#41;</code></td><td align="right"><code>cholesky_factor</code></td></tr><tr><td align="right"><code>ws&#37;lu&#40;a&#41;</code></td><td align="right"><code>lu_factor</code> with partial pivoting</td></tr><tr><td align="right"><code>ws&#37;qr&#40;a&#41;</code> / <code>ws&#37;qr&#40;a, .true.&#41;</code></td><td align="right"><code>qr_factor</code>; <code>.true.</code> enables column pivoting</td></tr><tr><td align="right"><code>ws&#37;ldlt&#40;a&#41;</code> / <code>ws&#37;ldlt&#40;a, .true.&#41;</code></td><td align="right"><code>ldlt_factor</code>; <code>.true.</code> selects unpivoted</td></tr><tr><td align="right"><code>ws&#37;lq&#40;a&#41;</code></td><td align="right"><code>lq_factor</code></td></tr></table>
+<table><tr><th align="right">Call</th><th align="right">Result</th></tr><tr><td align="right"><code>ws&#37;cholesky&#40;a&#41;</code></td><td align="right"><code>cholesky_factor</code></td></tr><tr><td align="right"><code>ws&#37;lu&#40;a&#41;</code></td><td align="right"><code>lu_factor</code> with partial pivoting</td></tr><tr><td align="right"><code>ws&#37;qr&#40;a&#41;</code> / <code>ws&#37;qr&#40;a, .true.&#41;</code></td><td align="right"><code>qr_factor</code>; <code>.true.</code> enables column pivoting</td></tr><tr><td align="right"><code>ws&#37;ldlt&#40;a&#41;</code> / <code>ws&#37;ldlt&#40;a, .true.&#41;</code></td><td align="right"><code>ldlt_factor</code>; <code>.true.</code> selects unpivoted</td></tr><tr><td align="right"><code>ws&#37;lq&#40;a&#41;</code></td><td align="right"><code>lq_factor</code></td></tr><tr><td align="right"><code>ws&#37;eigen_sym&#40;a &#91;, lower, vectors&#93;&#41;</code></td><td align="right"><code>sym_eigen_factor</code>; real ascending eigenvalues of a symmetric matrix &#40;upper triangle read unless <code>lower&#61;.true.</code>&#41;</td></tr><tr><td align="right"><code>ws&#37;eigen&#40;a &#91;, vectors&#93;&#41;</code></td><td align="right"><code>eigen_factor</code>; complex eigenvalues/eigenvectors of a general square matrix</td></tr><tr><td align="right"><code>ws&#37;svd&#40;a &#91;, full, vectors&#93;&#41;</code></td><td align="right"><code>svd_factor</code>; thin unless <code>full&#61;.true.</code></td></tr></table>
+<p>Values-only helpers return arrays directly: <code>ws&#37;eigvals_sym&#40;a &#91;, lower&#93;&#41;</code> &#40;real ascending&#41;, <code>ws&#37;eigvals&#40;a&#41;</code> &#40;<code>complex&#40;c_double_complex&#41;</code>&#41; and <code>ws&#37;svdvals&#40;a&#41;</code> &#40;descending&#41;.</p>
 <h2 id="factor-objects">Factor objects</h2>
 <ul>
 <li><p><code>cholesky_factor</code>: <code>l&#40;&#41;</code>, <code>u&#40;&#41;</code>, <code>factors&#40;&#41;</code>, generic <code>solve</code> for vectors or matrices, <code>reconstruct&#40;&#41;</code>, <code>det&#40;&#41;</code>, <code>success&#40;&#41;</code>, <code>info&#40;&#41;</code>, <code>status&#40;&#41;</code>.</p>
@@ -309,7 +310,14 @@ hr { border:0; border-top:1px solid var(--rule); margin:2.5rem 0; }
 </li>
 <li><p><code>lq_factor</code>: <code>l&#40;&#41;</code>, <code>q&#40;&#41;</code>, <code>factors&#40;&#41;</code>, <code>solve&#40;...&#41;</code>, <code>reconstruct&#40;&#41;</code>, <code>det&#40;&#41;</code>.</p>
 </li>
+<li><p><code>sym_eigen_factor</code>: <code>values&#40;&#41;</code>, <code>vectors&#40;&#41;</code> &#40;orthonormal columns&#41;, <code>hermitian&#40;&#41;</code> &#40;<code>.true.</code>&#41;, <code>reconstruct&#40;&#41;</code> &#40;<code>V * diag&#40;w&#41; * V^T</code>&#41;.</p>
+</li>
+<li><p><code>eigen_factor</code>: <code>values&#40;&#41;</code> and <code>vectors&#40;&#41;</code> as <code>complex&#40;c_double_complex&#41;</code> arrays &#40;unit-norm columns; a real matrix&#39;s conjugate pairs are adjacent with the positive imaginary part first&#41;, <code>hermitian&#40;&#41;</code> &#40;<code>.false.</code>&#41;, <code>reconstruct&#40;&#41;</code> &#40;complex <code>V * diag&#40;w&#41; * inv&#40;V&#41;</code>&#41;.</p>
+</li>
+<li><p><code>svd_factor</code>: <code>u&#40;&#41;</code>, <code>s&#40;&#41;</code>, <code>vt&#40;&#41;</code>, <code>v&#40;&#41;</code>, <code>full&#40;&#41;</code>, <code>reconstruct&#40;&#41;</code> &#40;<code>U&#40;:, 1:k&#41; * diag&#40;S&#41; * Vt&#40;1:k, :&#41;</code>&#41;. Thin factors have <code>k &#61; min&#40;m, n&#41;</code> columns in <code>u&#40;&#41;</code> and rows in <code>vt&#40;&#41;</code>; full factors make both square.</p>
+</li>
 </ul>
+<p>All factor objects also provide <code>success&#40;&#41;</code>, <code>info&#40;&#41;</code> and <code>status&#40;&#41;</code>.</p>
 <p>Pivots and permutations are 0-based C indices.</p>
 <pre><code class="language-fortran"><span class="hl-keyword">use</span>, <span class="hl-keyword">intrinsic</span> :: iso_c_binding, <span class="hl-keyword">only</span>: c_double
 <span class="hl-keyword">use</span> jabr
@@ -331,8 +339,18 @@ solution = chol%<span class="hl-fn">solve</span>([<span class="hl-number">1.0_c_
 qr = ws%<span class="hl-fn">qr</span>(spd, .true.)
 <span class="hl-keyword">print</span> *, <span class="hl-string">&quot;pivoted =&quot;</span>, qr%<span class="hl-fn">p</span>(), <span class="hl-string">&quot;R =&quot;</span>, qr%<span class="hl-fn">r</span>()
 <span class="hl-keyword">call</span> ws%<span class="hl-fn">destroy</span>()</code></pre>
+<pre><code class="language-fortran"><span class="hl-keyword">type</span>(sym_eigen_factor) :: eig
+<span class="hl-keyword">type</span>(svd_factor) :: sv
+
+<span class="hl-keyword">call</span> ws%<span class="hl-fn">init</span>(<span class="hl-number">1</span>)
+eig = ws%<span class="hl-fn">eigen_sym</span>(spd)               <span class="hl-comment">! real ascending eigenvalues</span>
+<span class="hl-keyword">print</span> *, <span class="hl-string">&quot;w =&quot;</span>, eig%<span class="hl-fn">values</span>(), <span class="hl-string">&quot;V =&quot;</span>, eig%<span class="hl-fn">vectors</span>()
+sv = ws%<span class="hl-fn">svd</span>(<span class="hl-fn">spd</span>(<span class="hl-number">1</span>:<span class="hl-number">2</span>, :))              <span class="hl-comment">! thin SVD of a 2 x 3 matrix</span>
+<span class="hl-keyword">print</span> *, <span class="hl-string">&quot;S =&quot;</span>, sv%<span class="hl-fn">s</span>(), <span class="hl-string">&quot;Vt shape =&quot;</span>, <span class="hl-fn">shape</span>(sv%<span class="hl-fn">vt</span>())
+<span class="hl-keyword">print</span> *, <span class="hl-string">&quot;complex eigenvalues =&quot;</span>, ws%<span class="hl-fn">eigvals</span>(spd)
+<span class="hl-keyword">call</span> ws%<span class="hl-fn">destroy</span>()</code></pre>
 <h2 id="solving-and-errors">Solving and errors</h2>
-<p><code>ws&#37;solve&#40;a, b&#41;</code> and <code>solve</code> on factors accept matrix or vector right-hand sides. Factoring a singular or non-positive-definite matrix returns a factor with <code>success&#40;&#41; &#61;&#61; .false.</code> and a nonzero <code>status&#40;&#41;</code>/<code>info&#40;&#41;</code> instead of stopping the program; solving with a failed factor reports an error. Check <code>success&#40;&#41;</code>/<code>status&#40;&#41;</code> after factorization to handle these cases yourself.</p>
+<p><code>ws&#37;solve&#40;a, b&#41;</code> and <code>solve</code> on factors accept matrix or vector right-hand sides. Factoring a singular or non-positive-definite matrix returns a factor with <code>success&#40;&#41; &#61;&#61; .false.</code> and a nonzero <code>status&#40;&#41;</code>/<code>info&#40;&#41;</code> instead of stopping the program; solving with a failed factor reports an error. Check <code>success&#40;&#41;</code>/<code>status&#40;&#41;</code> after factorization to handle these cases yourself. Eigen and SVD factors work the same way: a non-square eigen input gives <code>JABR_DIMENSION_MISMATCH</code> and a failed iteration gives <code>JABR_NO_CONVERGENCE</code>. Their accessors stop the program on a failed factor. <code>vectors&#40;&#41;</code>, <code>u&#40;&#41;</code> and <code>vt&#40;&#41;</code> also stop on a factor built with <code>vectors&#61;.false.</code>.</p>
 <p>Next: <a href="numpy.html">NumPy-style API</a>.</p>
 </div>
 

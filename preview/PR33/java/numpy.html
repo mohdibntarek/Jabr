@@ -321,6 +321,14 @@ hr { border:0; border-top:1px solid var(--rule); margin:2.5rem 0; }
 </li>
 <li><p><code>solveTriangular</code> handles triangular systems with an optional <code>lower</code> flag.</p>
 </li>
+<li><p><code>eig&#40;a&#41;</code> returns an <code>EigenFactor</code>, and <code>eigvals&#40;a&#41;</code> returns the complex eigenvalues as <code>double&#91;&#93;&#91;&#93; &#123;re, im&#125;</code>.</p>
+</li>
+<li><p><code>eigh&#40;a&#91;, lower&#93;&#41;</code> returns a <code>SymEigenFactor</code>. It reads the lower triangle by default, like NumPy&#39;s <code>UPLO&#61;&quot;L&quot;</code>. <code>eigvalsh&#40;a&#91;, lower&#93;&#41;</code> returns the ascending eigenvalues.</p>
+</li>
+<li><p><code>svd&#40;a&#91;, fullMatrices&#93;&#41;</code> returns an <code>SVDFactor</code> that is full by default &#40;<code>U&#40;&#41;</code>, <code>S&#40;&#41;</code>, <code>Vt&#40;&#41;</code>&#41;, and <code>svdvals&#40;a&#41;</code> returns the descending singular values.</p>
+</li>
+<li><p><code>cond&#40;a&#41;</code> is the 2-norm condition number. <code>matrixRank&#40;a&#91;, tol&#93;&#41;</code> uses the default tolerance <code>S&#91;0&#93; * max&#40;m, n&#41; * eps</code>. <code>pinv&#40;a&#91;, rcond&#93;&#41;</code> is the pseudo-inverse via the thin SVD.</p>
+</li>
 </ul>
 <pre><code class="language-java"><span class="hl-type">Matrix</span> spd = <span class="hl-type">NumPy</span>.<span class="hl-fn">array</span>(<span class="hl-keyword">new</span> <span class="hl-keyword">double</span>[][] {
     {<span class="hl-number">4</span>, <span class="hl-number">1</span>, <span class="hl-number">0</span>}, {<span class="hl-number">1</span>, <span class="hl-number">4</span>, <span class="hl-number">1</span>}, {<span class="hl-number">0</span>, <span class="hl-number">1</span>, <span class="hl-number">4</span>}
@@ -329,7 +337,11 @@ hr { border:0; border-top:1px solid var(--rule); margin:2.5rem 0; }
 <span class="hl-type">Matrix</span>[] lu = <span class="hl-type">NumPy</span>.<span class="hl-fn">lu</span>(spd);
 <span class="hl-keyword">double</span>[] slog = <span class="hl-type">NumPy</span>.<span class="hl-fn">slogdet</span>(spd);
 <span class="hl-type">System</span>.out.<span class="hl-fn">println</span>(<span class="hl-string">&quot;Q=&quot;</span> + qr[<span class="hl-number">0</span>].<span class="hl-fn">rows</span>() + <span class="hl-string">&quot;x&quot;</span> + qr[<span class="hl-number">0</span>].<span class="hl-fn">cols</span>()
-    + <span class="hl-string">&quot; logabs=&quot;</span> + slog[<span class="hl-number">1</span>]);</code></pre>
+    + <span class="hl-string">&quot; logabs=&quot;</span> + slog[<span class="hl-number">1</span>]);
+<span class="hl-keyword">double</span>[] w = <span class="hl-type">NumPy</span>.<span class="hl-fn">eigvalsh</span>(spd);
+<span class="hl-type">SVDFactor</span> svd = <span class="hl-type">NumPy</span>.<span class="hl-fn">svd</span>(spd, <span class="hl-keyword">false</span>);
+<span class="hl-type">System</span>.out.<span class="hl-fn">println</span>(<span class="hl-string">&quot;w=&quot;</span> + java.util.<span class="hl-type">Arrays</span>.<span class="hl-fn">toString</span>(w) + <span class="hl-string">&quot; cond=&quot;</span> + <span class="hl-type">NumPy</span>.<span class="hl-fn">cond</span>(spd)
+    + <span class="hl-string">&quot; rank=&quot;</span> + <span class="hl-type">NumPy</span>.<span class="hl-fn">matrixRank</span>(spd));</code></pre>
 <h2 id="library-information">Library information</h2>
 <p><code>jabr.Jabr</code> exposes <code>load&#40;&#41;</code>, <code>libraryPath&#40;&#41;</code>, <code>version&#40;&#41;</code>, <code>hasType&#40;tag&#41;</code>, <code>availableTags&#40;&#41;</code>, <code>scalarSize&#40;tag&#41;</code> and <code>scalarAlign&#40;tag&#41;</code>. The high-level API is double precision; other scalar types are available through the C ABI in <code>native/include/jabr.h</code>.</p>
 <p>Next: <a href="examples.html">Full example</a>.</p>

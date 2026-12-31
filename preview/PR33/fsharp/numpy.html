@@ -326,6 +326,14 @@ hr { border:0; border-top:1px solid var(--rule); margin:2.5rem 0; }
 </li>
 <li><p><code>solveTriangular</code> and <code>solveTriangularVec</code> with an explicit <code>lower</code> flag</p>
 </li>
+<li><p><code>eig</code> &#40;returns <code>&#40;Complex&#91;&#93;, Complex&#91;,&#93;&#41;</code>&#41; and <code>eigvals</code></p>
+</li>
+<li><p><code>eigh</code> &#40;returns <code>&#40;double&#91;&#93;, Matrix&#41;</code> with ascending eigenvalues from the lower triangle, like NumPy&#39;s <code>UPLO&#61;&quot;L&quot;</code>&#41; and <code>eigvalsh</code></p>
+</li>
+<li><p><code>svd</code> &#40;returns full <code>&#40;U, S, Vh&#41;</code>&#41;, <code>svdThin</code> and <code>svdvals</code></p>
+</li>
+<li><p><code>cond</code>, <code>matrixRank</code> and <code>pinv</code> &#40;default NumPy tolerances&#41;</p>
+</li>
 </ul>
 <pre><code class="language-fsharp"><span class="hl-keyword">let</span> spd = <span class="hl-type">NumPy</span>.array [| [| <span class="hl-number">4.0</span>; <span class="hl-number">1.0</span>; <span class="hl-number">0.0</span> |]; [| <span class="hl-number">1.0</span>; <span class="hl-number">4.0</span>; <span class="hl-number">1.0</span> |]; [| <span class="hl-number">0.0</span>; <span class="hl-number">1.0</span>; <span class="hl-number">4.0</span> |] |]
 <span class="hl-keyword">let</span> sign, logabs = <span class="hl-type">NumPy</span>.slogdet spd
@@ -333,7 +341,10 @@ hr { border:0; border-top:1px solid var(--rule); margin:2.5rem 0; }
 <span class="hl-keyword">let</span> q, r = <span class="hl-type">NumPy</span>.qr spd
 <span class="hl-keyword">let</span> p, l2, u2 = <span class="hl-type">NumPy</span>.lu spd
 <span class="hl-keyword">let</span> tri = <span class="hl-type">NumPy</span>.solveTriangularVec (<span class="hl-type">NumPy</span>.array [| [| <span class="hl-number">2.0</span>; <span class="hl-number">0.0</span> |]; [| <span class="hl-number">1.0</span>; <span class="hl-number">4.0</span> |] |]) [| <span class="hl-number">2.0</span>; <span class="hl-number">5.0</span> |] <span class="hl-keyword">true</span>
-printfn <span class="hl-string">&quot;slogdet=(%g, %g), L00=%g, tri=%A&quot;</span> sign logabs l.[<span class="hl-number">0</span>, <span class="hl-number">0</span>] tri</code></pre>
+printfn <span class="hl-string">&quot;slogdet=(%g, %g), L00=%g, tri=%A&quot;</span> sign logabs l.[<span class="hl-number">0</span>, <span class="hl-number">0</span>] tri
+<span class="hl-keyword">let</span> w, v = <span class="hl-type">NumPy</span>.eigh spd
+<span class="hl-keyword">let</span> us, s, vh = <span class="hl-type">NumPy</span>.svdThin spd
+printfn <span class="hl-string">&quot;w=%A, cond=%g, rank=%d&quot;</span> w (<span class="hl-type">NumPy</span>.cond spd) (<span class="hl-type">NumPy</span>.matrixRank spd)</code></pre>
 <h2 id="library-information">Library information</h2>
 <p><code>JabrInfo</code> module: <code>load&#40;&#41;</code>, <code>libraryPath&#40;&#41;</code>, <code>version&#40;&#41;</code>, <code>hasType&#40;tag&#41;</code>, <code>availableTags&#40;&#41;</code>, <code>scalarSize&#40;tag&#41;</code> and <code>scalarAlign&#40;tag&#41;</code>. The high-level API is double precision; other scalar types are available through the C ABI.</p>
 <p>Next: <a href="examples.html">Full example</a>.</p>

@@ -405,6 +405,21 @@ hr { border:0; border-top:1px solid var(--rule); margin:2.5rem 0; }
 		<span class="hl-fn">panic</span>(<span class="hl-string">&quot;unexpected LQ reconstruction&quot;</span>)
 	}
 
+	<span class="hl-comment">// Eigen and singular value decompositions.</span>
+	eig, err := ws.<span class="hl-type">EigenSym</span>(A3) <span class="hl-comment">// real ascending values, orthonormal vectors</span>
+	<span class="hl-fn">must</span>(err)
+	fmt.<span class="hl-type">Println</span>(<span class="hl-string">&quot;eigenvalues =&quot;</span>, eig.<span class="hl-type">Values</span>())
+	svd, err := ws.<span class="hl-fn">SVD</span>(A) <span class="hl-comment">// thin: U 2x2, S length 2, Vt 2x3</span>
+	<span class="hl-fn">must</span>(err)
+	svdRec, err := svd.<span class="hl-type">Reconstruct</span>()
+	<span class="hl-fn">must</span>(err)
+	<span class="hl-keyword">if</span> math.<span class="hl-type">Abs</span>(svdRec.<span class="hl-type">At</span>(<span class="hl-number">1</span>, <span class="hl-number">2</span>)-<span class="hl-number">6</span>) &gt; <span class="hl-number">1e-12</span> {
+		<span class="hl-fn">panic</span>(<span class="hl-string">&quot;unexpected SVD reconstruction&quot;</span>)
+	}
+	rank, err := jabr.<span class="hl-type">MatrixRank</span>(A, -<span class="hl-number">1</span>)
+	<span class="hl-fn">must</span>(err)
+	fmt.<span class="hl-type">Println</span>(<span class="hl-string">&quot;singular values =&quot;</span>, svd.<span class="hl-fn">S</span>(), <span class="hl-string">&quot;rank =&quot;</span>, rank)
+
 	fmt.<span class="hl-type">Println</span>(<span class="hl-string">&quot;All Go examples passed.&quot;</span>)
 }</code></pre>
 <p>See the <a href="index.html">quick start</a>, <a href="matrices.html">matrices</a>, <a href="operations.html">operations and BLAS</a>, <a href="factorizations.html">dense factorizations</a> and <a href="numpy.html">NumPy-style API</a> guides for walkthroughs of each section.</p>

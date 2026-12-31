@@ -325,7 +325,7 @@ m[<span class="hl-number">0</span>, <span class="hl-number">1</span>] = <span cl
 <span class="hl-fn">print</span>(t, m.<span class="hl-fn">norm</span>(), m.<span class="hl-fn">trace</span>())</code></pre>
 <p>The package also exposes <code>Matrix</code> via <code>NumPy.array</code> and factor <code>.L&#40;&#41;</code>, <code>.U&#40;&#41;</code>, <code>.Q&#40;&#41;</code>, <code>.R&#40;&#41;</code> accessors &#40;see <a href="factorizations.html">Dense factorizations</a>&#41;.</p>
 <h2 id="errors-and-scalar-types">Errors and scalar types</h2>
-<p><code>JabrError</code> carries <code>message</code>, <code>status</code>, <code>info</code>, <code>isSingular</code> and <code>isNotPositiveDefinite</code>; ABI statuses are <code>0</code> OK through <code>6</code> not positive definite. The high-level Swift API is double precision; other scalar types are available through the C ABI in <code>native/include/jabr.h</code>.</p>
+<p><code>JabrError</code> carries <code>message</code>, <code>status</code>, <code>info</code>, <code>isSingular</code>, <code>isNotPositiveDefinite</code> and <code>isNoConvergence</code>; ABI statuses run from <code>0</code> &#40;OK&#41; through <code>7</code> &#40;no convergence&#41;. The high-level Swift API is double precision; other scalar types are available through the C ABI in <code>native/include/jabr.h</code>.</p>
 <p>Next: <a href="operations.html">Operations and BLAS</a>.</p>
 </div>
 
