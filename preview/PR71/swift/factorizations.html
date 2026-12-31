@@ -34,18 +34,20 @@ a:hover { text-decoration-color:var(--accent); }
   background:radial-gradient(ellipse 42% 75% at 50% 45%, var(--mast) 35%, transparent 100%); }
 /* A centred title block: wordmark, description (ending in the GitHub link)
    and the language row. */
-.mast-inner { position:relative; z-index:1; max-width:77.5rem; margin:0 auto; padding:1.4rem 2rem 0;
+.mast-inner { position:relative; z-index:1; max-width:77.5rem; margin:0 auto; padding:1.4rem 2rem 1.25rem;
   display:flex; flex-direction:column; align-items:center; }
 .wordmark { display:flex; align-items:baseline; gap:.7rem; color:var(--mast-ink); text-decoration:none; }
 .wordmark .glyph { font:600 1.9rem/1 var(--serif); color:var(--rain, var(--accent)); }
 .wordmark .name { font:600 1.6rem/1 var(--serif); letter-spacing:.01em; }
-.lede { max-width:45rem; text-align:center; text-wrap:balance; margin:.9rem 0 1.4rem; font:1.08rem/1.6 var(--serif); color:var(--mast-ink); opacity:.88; }
-.lang-float { position:fixed; top:12rem; right:max(1rem, env(safe-area-inset-right));
-  z-index:70; display:flex; align-items:center; gap:.55rem;
-  max-width:calc(100vw - 2rem); }
-.lang-float.is-stuck .lang-label { display:none; }
-.lang-label { white-space:nowrap; font-size:.72rem; font-weight:600; letter-spacing:.14em;
+.lede { max-width:45rem; text-align:center; text-wrap:balance; margin:.9rem 0 1.1rem; font:1.08rem/1.6 var(--serif); color:var(--mast-ink); opacity:.88; }
+.lang-row { position:relative; display:flex; align-items:center; justify-content:center;
+  min-height:1.7rem; margin-top:.15rem; }
+.lang-label { position:absolute; right:calc(100% + .55rem); top:50%; transform:translateY(-50%);
+  white-space:nowrap; font-size:.72rem; font-weight:600; letter-spacing:.14em;
   text-transform:uppercase; color:var(--mast-dim); }
+.lang-row.is-stuck .lang-label { display:none; }
+.lang-row.is-stuck .lang-select { position:fixed; top:max(1rem, env(safe-area-inset-top));
+  left:50%; transform:translateX(-50%); z-index:70; }
 .repo { color:var(--mast-ink); white-space:nowrap; font-weight:600;
   text-decoration-color:color-mix(in srgb, var(--mast-ink) 45%, transparent); }
 .repo:hover { color:#fff; text-decoration-color:#fff; }
@@ -75,8 +77,8 @@ a:hover { text-decoration-color:var(--accent); }
   border-right:.28rem solid transparent; border-top:.38rem solid var(--mast-dim);
   transition:transform .16s ease; margin:0 .32rem 0 .05rem; }
 .lang-select[open] .lang-chevron { transform:rotate(180deg); }
-.lang-menu { position:absolute; z-index:60; top:calc(100% + .45rem); right:0;
-  width:max-content; max-width:calc(100vw - 2rem);
+.lang-menu { position:absolute; z-index:60; top:calc(100% + .45rem); left:50%;
+  transform:translateX(-50%); width:max-content; max-width:calc(100vw - 2rem);
   max-height:min(65vh, 26rem); overflow:auto; margin:0; padding:.4rem; list-style:none;
   display:grid; grid-template-columns:repeat(2, minmax(8.5rem, 1fr)); gap:.25rem .3rem;
   background:#181a1f; border:1px solid var(--rule); border-radius:.7rem;
@@ -217,8 +219,8 @@ hr { border:0; border-top:1px solid var(--rule); margin:2.5rem 0; }
     border-radius:.5rem; background:var(--paper); box-shadow:0 .75rem 2rem rgba(0,0,0,.45); }
   .rail h2 { display:none; }
   .lede { font-size:.95rem; }
-  .lang-float { gap:.45rem; }
-  .lang-label { font-size:.64rem; letter-spacing:.1em; }
+  .lang-row { flex-direction:column; gap:.35rem; }
+  .lang-label { position:static; transform:none; font-size:.64rem; letter-spacing:.1em; }
   .lang-menu { grid-template-columns:1fr; }
   .mast-inner, .page, .foot { padding-left:1.1rem; padding-right:1.1rem; }
   h1 { font-size:2rem; }
@@ -237,9 +239,7 @@ hr { border:0; border-top:1px solid var(--rule); margin:2.5rem 0; }
 <header class="mast"><canvas class="mast-bg" aria-hidden="true"></canvas><div class="mast-inner">
 <a class="wordmark" href="overview.html"><span class="glyph">جبر</span><span class="name">Jabr</span></a>
 <p class="lede">A self-contained matrix algebra library, implemented independently in Julia and Zig with Python, R, TypeScript/JavaScript, Go, Rust and C++ bindings. <a class="repo" href="https://github.com/mohdibntarek/Jabr"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg>Source on GitHub</a></p>
-</div>
-</header>
-<div class="lang-float"><span class="lang-label">Choose your language</span>
+<div class="lang-row"><span class="lang-label">Choose your language</span>
 <details class="lang-select tab-swift">
 <summary aria-label="Choose your language (current: Swift)"><span class="lang-badge"><svg class="lang-logo" aria-hidden="true" focusable="false" role="img" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><path d="M7.508 0c-.287 0-.573 0-.86.002-.241.002-.483.003-.724.01-.132.003-.263.009-.395.015A9.154 9.154 0 0 0 4.348.15 5.492 5.492 0 0 0 2.85.645 5.04 5.04 0 0 0 .645 2.848c-.245.48-.4.972-.495 1.5-.093.52-.122 1.05-.136 1.576a35.2 35.2 0 0 0-.012.724C0 6.935 0 7.221 0 7.508v8.984c0 .287 0 .575.002.862.002.24.005.481.012.722.014.526.043 1.057.136 1.576.095.528.25 1.02.495 1.5a5.03 5.03 0 0 0 2.205 2.203c.48.244.97.4 1.498.495.52.093 1.05.124 1.576.138.241.007.483.009.724.01.287.002.573.002.86.002h8.984c.287 0 .573 0 .86-.002.241-.001.483-.003.724-.01a10.523 10.523 0 0 0 1.578-.138 5.322 5.322 0 0 0 1.498-.495 5.035 5.035 0 0 0 2.203-2.203c.245-.48.4-.972.495-1.5.093-.52.124-1.05.138-1.576.007-.241.009-.481.01-.722.002-.287.002-.575.002-.862V7.508c0-.287 0-.573-.002-.86a33.662 33.662 0 0 0-.01-.724 10.5 10.5 0 0 0-.138-1.576 5.328 5.328 0 0 0-.495-1.5A5.039 5.039 0 0 0 21.152.645 5.32 5.32 0 0 0 19.654.15a10.493 10.493 0 0 0-1.578-.138 34.98 34.98 0 0 0-.722-.01C17.067 0 16.779 0 16.492 0H7.508zm6.035 3.41c4.114 2.47 6.545 7.162 5.549 11.131-.024.093-.05.181-.076.272l.002.001c2.062 2.538 1.5 5.258 1.236 4.745-1.072-2.086-3.066-1.568-4.088-1.043a6.803 6.803 0 0 1-.281.158l-.02.012-.002.002c-2.115 1.123-4.957 1.205-7.812-.022a12.568 12.568 0 0 1-5.64-4.838c.649.48 1.35.902 2.097 1.252 3.019 1.414 6.051 1.311 8.197-.002C9.651 12.73 7.101 9.67 5.146 7.191a10.628 10.628 0 0 1-1.005-1.384c2.34 2.142 6.038 4.83 7.365 5.576C8.69 8.408 6.208 4.743 6.324 4.86c4.436 4.47 8.528 6.996 8.528 6.996.154.085.27.154.36.213.085-.215.16-.437.224-.668.708-2.588-.09-5.548-1.893-7.992z"/></svg>Swift</span><span class="lang-chevron" aria-hidden="true"></span></summary>
 <ul class="lang-menu">
@@ -260,6 +260,7 @@ hr { border:0; border-top:1px solid var(--rule); margin:2.5rem 0; }
 </ul>
 </details>
 </div>
+</div></header>
 <div class="page">
 <details class="rail" open><summary aria-label="Contents"><span class="burger" aria-hidden="true"><span></span><span></span><span></span></span><span class="rail-label">Contents</span></summary>
 <div class="rail-panel">
@@ -392,21 +393,16 @@ hr { border:0; border-top:1px solid var(--rule); margin:2.5rem 0; }
 <script>
 (function() {
   const select = document.querySelector(".lang-select");
-  const holder = document.querySelector(".lang-float");
+  const holder = document.querySelector(".lang-row");
   if (!select) return;
   if (holder) {
-    const kicker = document.querySelector(".kicker");
     let anchorTop = 0;
     const measure = () => {
-      if (!kicker) return;
-      const r = kicker.getBoundingClientRect();
-      anchorTop = r.top + window.scrollY + (r.height - holder.offsetHeight) / 2;
+      anchorTop = holder.getBoundingClientRect().top + window.scrollY;
     };
     const update = () => {
       if (!anchorTop) measure();
-      const y = anchorTop - window.scrollY;
-      holder.classList.toggle("is-stuck", y <= 16);
-      holder.style.top = Math.max(16, y) + "px";
+      holder.classList.toggle("is-stuck", anchorTop - window.scrollY <= 16);
     };
     update();
     window.addEventListener("scroll", update, { passive: true });
