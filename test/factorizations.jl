@@ -384,6 +384,15 @@ end
     @test unbox(S.U) isa Matrix{Float64}
 end
 
+@testset "Abstract element types skip factor padding" begin
+    # Padding only applies to fixed-size scalars; abstract element types
+    # must not hit `sizeof`.
+    A = Real[4 1; 1 3]
+    @test Matrix(Jabr.lu(A)) ≈ A rtol = 1e-12
+    @test Matrix(Jabr.qr(A)) ≈ A rtol = 1e-12
+    @test Matrix(Jabr.cholesky(A)) ≈ A rtol = 1e-12
+end
+
 @testset "dense solves and helpers" begin
     # Determinants: diagonal/permutation references for each factorization.
     for fam in FAMILIES

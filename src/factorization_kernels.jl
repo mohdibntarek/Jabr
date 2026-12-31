@@ -2321,14 +2321,6 @@ end
     return k <= 768 ? 16 : 24
 end
 
-@inline function _f_nb_lu(::Type{T}, n::Int) where {T}
-    # The fully recursive Toledo-style split keeps row interchanges and
-    # triangular solves balanced across the whole matrix; on the subview of a
-    # padded factor buffer it also outperforms an outer blocked panel loop at
-    # every benchmarked size.
-    return -1
-end
-
 @inline _f_chol_leaf_fast(::Type{T}) where {T} = 32
 @inline _f_lu_cutoff() = 8
 
@@ -2497,7 +2489,6 @@ function _f_laswp_cols!(
     k1::Int,
     k2::Int,
     threads::Integer=1,
-    ws=nothing,
 ) where {T}
     c1 > c2 && return nothing
     ncols = c2 - c1 + 1
@@ -2695,7 +2686,7 @@ function _f_lu_rec!(
     n1 = n >> 1
     n2 = n - n1
     _f_lu_rec!(F, p, ld, ipiv, r0, c0, m, n1, cutoff, check, info, threads, ws)
-    _f_laswp_cols!(p, ld, ipiv, c0 + n1, c0 + n - 1, c0, c0 + n1 - 1, threads, ws)
+    _f_laswp_cols!(p, ld, ipiv, c0 + n1, c0 + n - 1, c0, c0 + n1 - 1, threads)
     L11 = view(F, r0:(r0 + n1 - 1), c0:(c0 + n1 - 1))
     U12 = view(F, r0:(r0 + n1 - 1), (c0 + n1):(c0 + n - 1))
     trsm!(L11, U12; side=:L, uplo=:L, transa=:N, diag=:U, threads=threads, ws=ws)
@@ -2707,7 +2698,7 @@ function _f_lu_rec!(
     _f_lu_rec!(
         F, p, ld, ipiv, r0 + n1, c0 + n1, m - n1, n2, cutoff, check, info, threads, ws
     )
-    _f_laswp_cols!(p, ld, ipiv, c0, c0 + n1 - 1, c0 + n1, c0 + n - 1, threads, ws)
+    _f_laswp_cols!(p, ld, ipiv, c0, c0 + n1 - 1, c0 + n1, c0 + n - 1, threads)
     return nothing
 end
 
@@ -3357,14 +3348,13 @@ function _f_qr_fcol_compute!(
     len::Int,
     tk::T,
     threads::Integer,
-    ws,
 ) where {T}
     li0 = k + 1
     nf = N - li0
     nf > 0 || return nothing
     # `threads` was validated against the workspace at the entry point
     # (`_dense_factor_workspace` throws when it exceeds `max_threads`).
-    nt = ws === nothing ? 1 : Int(threads)
+    nt = Int(threads)
     work = widemul(len, nf)
     if nt > 1 && work >= _F_QR_THREAD_WORK && nf >= 8
         # Split whole dot-block column ranges; the last worker gets the tail,
@@ -3504,9 +3494,7 @@ function _f_qr_pivoted_blocked!(
                 _fs!(x, 0, one(T))
                 fcol = _fpadd(fbase, k * ldF)
                 # F(k+1:N,k) = tau * v^H * A(g:m, g+1:n)
-                _f_qr_fcol_compute!(
-                    T, base, ld, offset, g, N, k, fcol, x, len, tk, threads, ws
-                )
+                _f_qr_fcol_compute!(T, base, ld, offset, g, N, k, fcol, x, len, tk, threads)
                 for li in 0:k
                     _fs!(fcol, li, zero(T))
                 end

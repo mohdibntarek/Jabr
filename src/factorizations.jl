@@ -77,8 +77,11 @@ _real_type(::Type{T}) where {T} = typeof(real(zero(T)))
     else
         0
     end
+    # Only the four fixed-size scalars pad; never take `sizeof` of other
+    # (possibly abstract, e.g. `Real`) element types.
+    pad == 0 && return 0
     bytes = m * sizeof(T)
-    return (pad > 0 && bytes >= 1024 && bytes % 1024 == 0) ? pad : 0
+    return (bytes >= 1024 && bytes % 1024 == 0) ? pad : 0
 end
 
 # Column-major factor storage of the same family as A, padded per
@@ -1573,7 +1576,7 @@ function _jl_ldlt_bk_generic!(
     return info
 end
 
-# Blocked LU with partial pivoting (square or rectangular, m >= n or any).
+# Recursive LU with partial pivoting (square or rectangular).
 function _jl_lu_fast!(
     F::AbstractMatrix{T},
     p::Vector{Int},
@@ -1591,42 +1594,12 @@ function _jl_lu_fast!(
     base = pointer(F)
     ld = F isa AbstractLayoutMatrix ? F.ld : stride(F, 2)
     cutoff = _f_lu_cutoff()
-    bs = _f_nb_lu(T, n)
+    # The fully recursive Toledo-style split keeps row interchanges and
+    # triangular solves balanced across the whole matrix; on the subview of a
+    # padded factor buffer it also outperforms an outer blocked panel loop at
+    # every benchmarked size.
     GC.@preserve F begin
-        if bs <= 0 || bs >= kmax
-            _f_lu_rec!(F, base, ld, ipiv, 1, 1, m, n, cutoff, check, info, threads, ws)
-        else
-            j = 1
-            while j <= kmax
-                jb = min(bs, kmax - j + 1)
-                j2 = j + jb - 1
-                _f_lu_rec!(
-                    F, base, ld, ipiv, j, j, m - j + 1, jb, cutoff, check, info, threads, ws
-                )
-                j > 1 && _f_laswp_cols!(base, ld, ipiv, 1, j - 1, j, j2, threads, ws)
-                if j2 < n
-                    _f_laswp_cols!(base, ld, ipiv, j2 + 1, n, j, j2, threads, ws)
-                    L11 = view(F, j:j2, j:j2)
-                    U12 = view(F, j:j2, (j2 + 1):n)
-                    trsm!(
-                        L11,
-                        U12;
-                        side=:L,
-                        uplo=:L,
-                        transa=:N,
-                        diag=:U,
-                        threads=threads,
-                        ws=ws,
-                    )
-                    if j2 < m
-                        L21 = view(F, (j2 + 1):m, j:j2)
-                        A22 = view(F, (j2 + 1):m, (j2 + 1):n)
-                        gemm!(A22, L21, U12, -one(T), one(T); threads=threads, ws=ws)
-                    end
-                end
-                j = j2 + 1
-            end
-        end
+        _f_lu_rec!(F, base, ld, ipiv, 1, 1, m, n, cutoff, check, info, threads, ws)
     end
     @inbounds for k in 1:kmax
         pv = ipiv[k]

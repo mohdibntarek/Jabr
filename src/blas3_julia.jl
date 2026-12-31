@@ -6018,10 +6018,18 @@ function _gemm_bpack_direct_a!(ctx::_GemmCtx{T}, nt::Int) where {T}
     NRv = _bpnr(T)
     KCv = _kc_bpack(T)
     work = (ctx.mode == 0 ? 1.0 : 0.5) * 2.0 * ctx.m * n * ctx.k
-    # Fewer column panels than threads (tall-skinny C): the worker grid adds
-    # row groups (see _bpack_grid) instead of idling threads.
+    # Fewer column panels than threads (tall-skinny C): in full GEMM mode the
+    # worker grid adds row groups (see _bpack_grid) instead of idling threads.
+    # Triangular modes split columns only (`_tri_worker_cols`), so they use
+    # at most one worker per column panel.
     strips = max(1, cld(n, NRv))
-    cap = strips >= nt ? nt : min(nt, strips * max(1, cld(ctx.m, _bpack_row_unit(T))))
+    cap = if strips >= nt
+        nt
+    elseif ctx.mode == 0
+        min(nt, strips * max(1, cld(ctx.m, _bpack_row_unit(T))))
+    else
+        strips
+    end
     nw = _choose_workers(nt, cap, _thread_wake_work(T), work, cap)
     jc = 0
     blocks_left = cld(n, NCv)
