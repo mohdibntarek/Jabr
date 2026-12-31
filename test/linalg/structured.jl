@@ -637,9 +637,15 @@ ZIG64 &&
         @test sqrt(upper(J)) ≈ sqrt(UpperTriangular(P))
         @test cos(upper(J)) ≈ cos(UpperTriangular(P))
         @test det(upper(J)) ≈ det(UpperTriangular(P))
+        # ... including the other argument's (LinearAlgebra's `Diagonal`
+        # method checks the divisor).
+        @test_throws r"diagonal matrix is singular" eigen(
+            upper(P), Diagonal([0.0, 1, 1, 1])
+        )
         @test lu(P) \ upper(J) ≈ P \ UpperTriangular(P)
         @test Z^2 isa Jabr.Zig.LayoutMatrix && Matrix(Z^2) ≈ Matrix(Z)^2
         @test Z^2.0 isa Jabr.Zig.LayoutMatrix && Matrix(Z^2.0) ≈ Matrix(Z)^2
+        @test_throws r"`inv`" Z^q
         @test_throws ArgumentError 2^Z
         @test_throws ArgumentError ℯ^Z
         # Transposes of views of Zig matrices, of any index shape.

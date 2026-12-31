@@ -109,7 +109,8 @@ When `LinearAlgebra` is loaded, the `JabrLinearAlgebraExt` extension adds:
   for a non-integer `p`, and so on would run Julia's generic code. Use
   Jabr's own factorizations (`Jabr.cholesky`, `Jabr.lu`, `Jabr.qr`, ...),
   which run on the Zig kernels, or convert with `Matrix(A)`. Integer powers
-  `A^n` (and integer-valued `A^2.0`) are products and run on Zig. Solving Zig data with a LinearAlgebra
+  `A^n` with `n ≥ 0` (and integer-valued `A^2.0`) are products and run on
+  Zig; a negative power needs `inv` and throws. Solving Zig data with a LinearAlgebra
   factorization (`lu(P) \ Z`, `Z / qr(P)`) throws too; the in-place
   `ldiv!(F, Z)` and `rdiv!(Z, F)` with a LinearAlgebra factorization `F` are
   not intercepted, and neither is `mul!` into a view of a Zig matrix

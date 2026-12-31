@@ -427,8 +427,9 @@ const _JABR_FACTOR = (
 )
 
 # `F(args...)` unless an argument is Zig data (LinearAlgebra's method for
-# the arguments as plain matrices).
-_invoke_type(A::AbstractMatrix) = AbstractMatrix{eltype(A)}
+# the Jabr views as plain matrices; other arguments keep their types, so
+# that `eigen(upper(J), D::Diagonal)` keeps LinearAlgebra's `Diagonal` method).
+_invoke_type(A::_ZigOrView) = AbstractMatrix{eltype(A)}
 _invoke_type(x) = typeof(x)
 const _ZigVecs = Union{
     Jabr._ZigVec,LA.Adjoint{<:Any,<:Jabr._ZigVec},LA.Transpose{<:Any,<:Jabr._ZigVec}
@@ -596,7 +597,8 @@ for (TA, TB) in (
         return _la_numeric(LA.svd, :svd, A, B; kwargs...)
     end
 end
-# Integer powers are products (Jabr's `*`); others are matrix functions.
+# Non-negative integer powers are products (Jabr's `*`; negative ones need
+# `inv`, which throws); others are matrix functions.
 function Base.:^(A::_ZigOrView, p::Integer)
     _zigtype(typeof(A)) && return invoke(^, Tuple{AbstractMatrix,Integer}, A, p)
     return invoke(^, Tuple{AbstractMatrix{eltype(A)},typeof(p)}, A, p)
