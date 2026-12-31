@@ -299,6 +299,32 @@ end
     if fam === Julia
         @test_throws ArgumentError Jabr.eigen(Jabr.ColMajorMatrix(BigFloat[1 0; 0 1]))
     end
+    # `hermitian` is `nothing`, `true` or `false`; anything else is an error.
+    S = spec_wrap(fam, [2.0 1.0; 1.0 2.0])
+    @test_throws TypeError Jabr.eigen(S; hermitian=1)
+    @test_throws TypeError Jabr.eigvals(S; hermitian=:U)
+    # LinearAlgebra's eigen/svd on a Jabr matrix point to Jabr's own.
+    for (f, name) in (
+        (LinearAlgebra.eigen, "eigen"),
+        (LinearAlgebra.eigvals, "eigvals"),
+        (LinearAlgebra.svd, "svd"),
+        (LinearAlgebra.svdvals, "svdvals"),
+    )
+        err = try
+            f(S)
+            nothing
+        catch e
+            e
+        end
+        @test err isa ArgumentError && occursin("Jabr.$name", err.msg)
+    end
+    err = try
+        LinearAlgebra.eigen(S, S)
+        nothing
+    catch e
+        e
+    end
+    @test err isa ArgumentError && !occursin("Jabr.eigen", err.msg)
 end
 
 @testset "Edge cases ($fam)" for fam in FAMILIES

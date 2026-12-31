@@ -783,7 +783,7 @@ $(_S_WS_DOC)
 function eigen(
     A::AbstractMatrix;
     uplo=:U,
-    hermitian=nothing,
+    hermitian::Union{Nothing,Bool}=nothing,
     threads::Integer=_default_threads(),
     ws=nothing,
 )
@@ -797,7 +797,7 @@ function eigen(
     herm_input = if hermitian === nothing
         is_sym_wrapper && (T <: Real || _sym_source(A, uplo)[3])
     else
-        hermitian === true
+        hermitian
     end
     if herm_input
         if _is_zig_dense(A)
@@ -2392,7 +2392,7 @@ $(_S_WS_DOC)
 function eigvals(
     A::AbstractMatrix;
     uplo=:U,
-    hermitian=nothing,
+    hermitian::Union{Nothing,Bool}=nothing,
     threads::Integer=_default_threads(),
     ws=nothing,
 )
@@ -2406,7 +2406,7 @@ function eigvals(
     herm_input = if hermitian === nothing
         is_sym_wrapper && (T <: Real || _sym_source(A, uplo)[3])
     else
-        hermitian === true
+        hermitian
     end
     if herm_input
         if _is_zig_dense(A)

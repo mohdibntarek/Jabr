@@ -59,6 +59,7 @@ through its C ABI. Both families share one storage representation.
 | `src/blas.jl` | `Jabr.BLAS`: `LinearAlgebra.BLAS`-compatible levels 1–3 with backend selection |
 | `src/factorizations.jl` | Dense `CholeskyFactor`, `LDLTFactor`, `LUFactor`, `QRFactor`, `LQFactor`; public constructors/accessors, Julia BLAS-3-backed algorithms for `Jabr.Julia`, C-ABI dispatch for `Jabr.Zig`, solves and determinants |
 | `src/factorization_kernels.jl` | Low-level Julia factorization kernels: SIMD axpy/scale/dot products, Householder/panel kernels, recursive Cholesky/LU/QR panels, Bunch–Kaufman panel and explicit factor extraction |
+| `src/spectral.jl`, `src/spectral_real.jl`, `src/spectral_tile.jl`, `src/spectral_dc.jl`, `src/spectral_dc_values.jl` | Dense `EigenFactor`/`SVDFactor` and `eigen`/`eigvals`/`svd`/`svdvals`: Householder tridiagonal/Hessenberg/bidiagonal reductions, divide-and-conquer and implicit-QR tridiagonal eigensolvers, real Francis double-shift and complex Schur QR, eigenvector back-substitution, Zig C-ABI dispatch |
 | `python/jabr/` | Python bindings over the C ABI: NumPy-style arrays/ops and factorization objects (`_lib.py`, `_array.py`, `_capi.py`, `linalg.py`, `blas.py`, `factorizations.py`), structured/packed views (`structured.py`), a Julia `LinearAlgebra`-inspired layer (`linearalgebra.py`), plus seamless Zig building (`_build.py`) |
 | `python/tests/`, `python/examples/usage.py` | Python test suite and the runnable Python example shown in the docs |
 | `python/pyproject.toml`, `python/setup.py`, `python/_jabr_build.py`, root `pyproject.toml`, `setup.py` | Python packaging for pip/uv/Poetry/PDM/etc.; the build hook bundles `libjabr` for the local platform and auto-builds with Zig when needed |
@@ -72,6 +73,7 @@ through its C ABI. Both families share one storage representation.
 | `native/src/matrix.zig` | Native `Matrix`/`Vector`/view/packed types |
 | `native/src/linalg.zig` | Julia `LinearAlgebra`-style sugar (`mul`, `lmul`, `ldiv`, `mulVec`, `rankUpdate`, BLAS-named level-1/2 functions), re-exported through `Blas3(T)` |
 | `native/src/factorizations.zig` | Native Zig dense Cholesky, LU, QR, LDLᵀ (blocked/Bunch–Kaufman) on strided descriptors with comptime 0/1-based pivots and generic scalar protocol |
+| `native/src/spectral.zig` | Native Zig Hermitian/general eigenvalue and singular value decompositions (`jabr.spectral`), sharing the factorization SIMD helpers |
 | `native/src/factor_ops.zig` | Factorization scalar helpers (`absVal`, `sqrt`, real comparisons, projection/conjugation) layered on `ScalarOps(T)` |
 | `native/src/capi.zig`, `native/include/jabr.h` | C ABI (version 3) for the selected scalar types and its header, including dense factorization entry points, status codes and `jabr_has_type` |
 | `native/src/*_test.zig` | Zig unit tests (layouts, BLAS-1/2, packed, every operand pairing, factorizations and generic scalar protocol) |
@@ -96,7 +98,8 @@ through its C ABI. Both families share one storage representation.
 | `examples/usage.jl` | Julia usage example shown in the docs; run in CI |
 | `benchmark/bench_blas3.jl` | Paired/alternating Julia + OpenBLAS reference + native Zig CLI, merges 1/4/8-thread tables and dispersion stats |
 | `benchmark/bench_dense_factorizations.jl` | Isolated-worker Julia/Zig/LAPACK dense factorization benchmark at 1 and multiple threads |
-| `test/runtests.jl` | Julia test runner: reference helpers, then `test/core.jl` (kernels, generic types, threaded equivalence, errors), `test/coverage_matrix.jl`, `test/api.jl`, `test/blas3_extended.jl`, `test/layout.jl`, `test/factorizations.jl` and `test/linalg/*.jl`. `JABR_TEST_GROUP` (`core`, `factorizations`, `blas`, `triangular-real`, `triangular-complex`, `structured-real`, `structured-complex`) runs one part, as the CI jobs do; unset, everything runs |
+| `benchmark/bench_spectral.jl` | Isolated-worker Julia/Zig/LAPACK eigen/SVD benchmark at 1 and multiple threads |
+| `test/runtests.jl` | Julia test runner: reference helpers, then `test/core.jl` (kernels, generic types, threaded equivalence, errors), `test/coverage_matrix.jl`, `test/api.jl`, `test/blas3_extended.jl`, `test/layout.jl`, `test/factorizations.jl`, `test/spectral.jl` (eigen/SVD, in the `factorizations` group) and `test/linalg/*.jl`. `JABR_TEST_GROUP` (`core`, `factorizations`, `blas`, `triangular-real`, `triangular-complex`, `structured-real`, `structured-complex`) runs one part, as the CI jobs do; unset, everything runs |
 | `test/linalg/` | Ports of Julia `LinearAlgebra`'s BLAS-level tests (`blas.jl`, `matmul.jl`, `triangular.jl`, `symmetric.jl`) and all structured operand pairings, on both backends |
 | `docs/` | Markdown documentation: overview, separate guides for `julia/`, `zig/`, `python/`, `r/`, `typescript/`, `javascript/`, `webassembly/`, `go/`, `rust/`, `cpp/`, `csharp/`, `java/`, `kotlin/`, `swift/`, `fortran/`, `fsharp/` and `mojo/`, shared references (`capi`, architecture, kernel design, benchmarking), and `assets/` (README badge separator and inlined language logos) |
 | `scripts/check_docs.jl` | Dependency-free docs validation (files, fences, links) |

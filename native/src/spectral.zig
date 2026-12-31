@@ -3378,7 +3378,7 @@ pub fn svdFactor(
     }
 }
 
-test "zero/NaN shortcuts write only the output matrix, not its padding" {
+test "dense factorization spectral: zero/NaN shortcuts write only the output matrix, not its padding" {
     const testing = std.testing;
     const T = f64;
     const B = jabr.Blas3(T);
@@ -3411,7 +3411,7 @@ test "zero/NaN shortcuts write only the output matrix, not its padding" {
     try testing.expectEqual(@as(T, 7), buf[4]);
 }
 
-test "complex eigenGeneral accepts a 0x0 input without values" {
+test "dense factorization spectral: complex eigenGeneral accepts a 0x0 input without values" {
     const testing = std.testing;
     const C = jabr.ComplexF64;
     const B = jabr.Blas3(C);
@@ -3423,7 +3423,7 @@ test "complex eigenGeneral accepts a 0x0 input without values" {
     try eigenGeneral(C, &ws, aref, null, null, 1, &info);
 }
 
-test "runTridiagDC writes identity eigenvectors for a zero tridiagonal" {
+test "dense factorization spectral: runTridiagDC writes identity eigenvectors for a zero tridiagonal" {
     const R = f64;
     const n = 3;
     const ldu = 4;
@@ -3439,7 +3439,7 @@ test "runTridiagDC writes identity eigenvectors for a zero tridiagonal" {
     }
 }
 
-test "runTridiagDC leaves the eigenvector padding rows untouched" {
+test "dense factorization spectral: runTridiagDC leaves the eigenvector padding rows untouched" {
     const R = f64;
     const n = 3;
     const ldu = 4;

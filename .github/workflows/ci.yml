@@ -160,7 +160,7 @@ jobs:
                   fsharp=true ;;
                 mojo/*)
                   mojo=true ;;
-                native/src/factorizations.zig|native/src/factor_ops.zig)
+                native/src/factorizations.zig|native/src/factor_ops.zig|native/src/spectral.zig)
                   # Dense factorization-only changes run only the dense
                   # factorization jobs, not the BLAS test suites.
                   dense=true
@@ -178,7 +178,7 @@ jobs:
                   mojo=true
                   zig=true
                   julia=true ;;
-                src/factorizations.jl|src/factorization_kernels.jl|test/factorizations.jl)
+                src/factorizations.jl|src/factorization_kernels.jl|test/factorizations.jl|src/spectral*.jl|test/spectral.jl)
                   # Dense factorization-only changes run only the dense
                   # factorization jobs, not the BLAS test suites.
                   dense=true
