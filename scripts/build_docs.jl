@@ -54,6 +54,15 @@ const LANG_NAMES = Dict(
     :mojo => "Mojo",
 )
 
+# Extra selector entries that share an existing language guide.
+const LANG_ALIASES = Dict(
+    :typescript => [
+        (key=:javascript, label="JavaScript", anchor=""),
+        (key=:webassembly, label="WebAssembly", anchor=""),
+    ],
+    :java => [(key=:kotlin, label="Kotlin", anchor="#kotlinjvm")],
+)
+
 const LANG_LOGO_DIR = joinpath(ROOT, "docs", "assets", "logos")
 const LANG_LOGO_CACHE = Dict{Symbol,String}()
 
@@ -940,6 +949,9 @@ a:hover { text-decoration-color:var(--accent); }
 .tab-fortran { --tab:#734f96; }
 .tab-fsharp { --tab:#378bba; }
 .tab-mojo { --tab:#ff4c1f; }
+.tab-javascript { --tab:#f7df1e; }
+.tab-webassembly { --tab:#654ff0; }
+.tab-kotlin { --tab:#7f52ff; }
 
 /* Per-language theme: Julia purple, Zig orange, Python blue, TypeScript blue,
    R blue, Go cyan, Rust salmon and C++ blue. Only accents change (links,
@@ -1280,18 +1292,21 @@ end
 function render_language_selector(page)
     items = String[]
     for lang in LANGS
-        name = LANG_NAMES[lang]
-        href = rel_href(page.slug, switch_target(page, lang))
-        if page.lang === lang
-            push!(
-                items,
-                "<li><a href=\"$(href)\" class=\"lang-option tab-$(lang) active\" aria-current=\"true\"><span class=\"lang-badge\">$(lang_logo(lang))$(name)</span></a></li>",
-            )
-        else
-            push!(
-                items,
-                "<li><a href=\"$(href)\" class=\"lang-option tab-$(lang)\" title=\"Read this in the $(name) docs\"><span class=\"lang-badge\">$(lang_logo(lang))$(name)</span></a></li>",
-            )
+        entries = [(key=lang, label=LANG_NAMES[lang], anchor="")]
+        append!(entries, get(LANG_ALIASES, lang, []))
+        for entry in entries
+            href = rel_href(page.slug, switch_target(page, lang)) * entry.anchor
+            if page.lang === lang && entry.key === lang
+                push!(
+                    items,
+                    "<li><a href=\"$(href)\" class=\"lang-option tab-$(entry.key) active\" aria-current=\"true\"><span class=\"lang-badge\">$(lang_logo(entry.key))$(entry.label)</span></a></li>",
+                )
+            else
+                push!(
+                    items,
+                    "<li><a href=\"$(href)\" class=\"lang-option tab-$(entry.key)\" title=\"Read this in the $(entry.label) docs\"><span class=\"lang-badge\">$(lang_logo(entry.key))$(entry.label)</span></a></li>",
+                )
+            end
         end
     end
     current = LANG_NAMES[page.lang]
