@@ -395,8 +395,12 @@ internal enum Loader {
                 throw JabrError(message: "libjabr was not found in \(libDir.path); build `zig build lib` in native/, set JABR_LIB, or enable JABR_AUTO_BUILD")
             }
             // Also when automatic builds are off: a library lacking a
-            // required type is reported at load time.
-            let missing = missingTypes(nativeDir, spec: required)
+            // required type is reported at load time. A library with no types
+            // record and no JABR_TYPES request is used as is (as in the C++,
+            // Go and Rust loaders): binding its f64 functions fails loudly if
+            // they are absent.
+            let missing = explicitTypes || builtTypes(nativeDir) != nil
+                ? missingTypes(nativeDir, spec: required) : []
             if !missing.isEmpty {
                 throw JabrError(message: "\(resolved.path) was not built for \(need) (missing \(missing.joined(separator: ","))); rebuild it with `zig build lib -Dtypes=\(spec)` in native/ or enable JABR_AUTO_BUILD")
             }

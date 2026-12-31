@@ -319,8 +319,11 @@ final class Loader {
         }
         if (lib != null) {
             // Also when automatic builds are off: a library lacking a
-            // required type is reported at load time.
-            if (lacksTypes(nativeDir, required)) {
+            // required type is reported at load time. A library with no types
+            // record and no JABR_TYPES request is used as is (as in the C++,
+            // Go and Rust loaders): binding its f64 functions fails loudly if
+            // they are absent.
+            if ((explicitTypes || builtTypes(nativeDir) != null) && lacksTypes(nativeDir, required)) {
                 throw new JabrException(lib + " was not built for " + need
                         + "; rebuild it with `zig build lib -Dtypes=" + spec
                         + "` in native/ or enable JABR_AUTO_BUILD");

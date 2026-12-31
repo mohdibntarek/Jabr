@@ -221,8 +221,11 @@ def resolve_library():
         return existing
     if existing is not None:
         # Also when automatic builds are off: a library lacking a required
-        # type is reported before running Mojo.
-        missing = missing_types()
+        # type is reported before running Mojo. A library with no types
+        # record and no JABR_TYPES request is used as is (as in the C++, Go
+        # and Rust loaders).
+        record = native / "zig-out" / "lib" / "libjabr.types"
+        missing = missing_types() if explicit_types or record.is_file() else []
         if missing:
             raise SystemExit(
                 f"{existing} was not built for {need} (missing "

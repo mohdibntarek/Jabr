@@ -1533,3 +1533,12 @@ def test_trmm_out_overlapping_input_view():
     big[:3] = x
     jabr.blas.trmm(a, big[:3], uplo="U", out=big[1:4])
     assert np.allclose(big[1:4], ref)
+
+
+def test_isposdef_complex_symmetric_with_real_values():
+    from jabr.linearalgebra import isposdef
+    from jabr.structured import PackedSymmetric, Symmetric
+
+    assert isposdef(Symmetric(np.eye(3, dtype=complex)))
+    assert isposdef(PackedSymmetric(np.eye(3, dtype=complex)))
+    assert not isposdef(Symmetric(np.array([[2, 1j], [1j, 3]])))

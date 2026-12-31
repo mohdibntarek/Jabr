@@ -377,12 +377,16 @@ def isposdef(A):
     # Load the library first, so load and configuration errors propagate.
     _load_library()
     if isinstance(A, (Symmetric, Hermitian, PackedSymmetric, PackedHermitian)):
-        # Symmetric/Hermitian by construction; a complex symmetric one is not
-        # Hermitian, so it is not positive definite.
+        # Symmetric/Hermitian by construction. A complex symmetric one is
+        # Hermitian (as Julia checks, by value) only when its stored values
+        # are real.
         data = A.data
-        if np.iscomplexobj(data) and not A.hermitian:
-            return False
         source = A
+        if np.iscomplexobj(data) and not A.hermitian:
+            dense = np.asarray(A)
+            if np.any(dense.imag != 0):
+                return False
+            source = dense
     else:
         # Like Julia's isposdef, any other matrix (including triangular
         # views) must be exactly Hermitian, since Cholesky reads only one

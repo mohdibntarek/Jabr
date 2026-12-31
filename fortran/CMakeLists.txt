@@ -154,7 +154,10 @@ macro(jabr_require_types why)
   endif()
   jabr_parse_types("${_jabr_record}" _jabr_built _jabr_err)
   set(_jabr_missing "")
-  if(NOT _jabr_have_record OR NOT _jabr_err STREQUAL "")
+  if(NOT _jabr_have_record AND "${types_raw}" STREQUAL "")
+    # No record and no JABR_TYPES request: used as is (as in the C++, Go and
+    # Rust loaders); a missing f64 symbol fails at link time.
+  elseif(NOT _jabr_have_record OR NOT _jabr_err STREQUAL "")
     set(_jabr_missing "${jabr_required}")
   else()
     string(REPLACE "," ";" _jabr_have "${_jabr_built}")

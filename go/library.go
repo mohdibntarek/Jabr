@@ -404,7 +404,10 @@ func resolveLibrary() (string, error) {
 	if autoBuild && needsBuild {
 		buildErr := buildNative(nativeDir, buildSpec(nativeDir, lib, spec))
 		if buildErr != nil {
-			if lib == "" {
+			// A bad JABR_ZIG is reported as is: the setting needs fixing,
+			// not the automatic build.
+			var reqErr *requestedZigError
+			if lib == "" || errors.As(buildErr, &reqErr) {
 				return "", buildErr
 			}
 			// A needed rebuild that fails is an error, never a reason to run
