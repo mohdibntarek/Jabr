@@ -38,6 +38,7 @@ enum class Status : int {
     InvalidArgument = 4,
     Singular = 5,
     NotPositiveDefinite = 6,
+    NoConvergence = 7,
 };
 
 inline const char* status_name(Status s) noexcept {
@@ -56,6 +57,8 @@ inline const char* status_name(Status s) noexcept {
         return "singular matrix";
     case Status::NotPositiveDefinite:
         return "matrix is not positive definite";
+    case Status::NoConvergence:
+        return "iteration did not converge";
     }
     return "unknown status";
 }
@@ -72,6 +75,7 @@ class Error : public std::runtime_error {
     bool is_not_positive_definite() const noexcept {
         return status_ == Status::NotPositiveDefinite;
     }
+    bool is_no_convergence() const noexcept { return status_ == Status::NoConvergence; }
 
   private:
     static std::string make_message(const char* op, Status status, std::size_t info,
@@ -117,24 +121,28 @@ template <typename T> struct ScalarTraits;
 
 template <> struct ScalarTraits<float> {
     using Real = float;
+    using Complex = std::complex<float>;
     static constexpr const char* tag = "f32";
     static constexpr bool is_complex = false;
 };
 
 template <> struct ScalarTraits<double> {
     using Real = double;
+    using Complex = std::complex<double>;
     static constexpr const char* tag = "f64";
     static constexpr bool is_complex = false;
 };
 
 template <> struct ScalarTraits<std::complex<float>> {
     using Real = float;
+    using Complex = std::complex<float>;
     static constexpr const char* tag = "c32";
     static constexpr bool is_complex = true;
 };
 
 template <> struct ScalarTraits<std::complex<double>> {
     using Real = double;
+    using Complex = std::complex<double>;
     static constexpr const char* tag = "c64";
     static constexpr bool is_complex = true;
 };
@@ -615,6 +623,13 @@ template <typename T> struct Api {
     int (*ldlt_unpivoted_factor_0b)(void*, const Mat*, const Mat*, const Mat*, std::size_t*,
                                     unsigned char*, int, int, int, std::size_t,
                                     std::size_t*) = nullptr;
+    // Spectral decompositions. `eigen_general` writes complex values/vectors
+    // (`ScalarTraits<T>::Complex`) even for real inputs.
+    int (*eigen_sym)(void*, const Mat*, typename ScalarTraits<T>::Real*, const Mat*, int, int,
+                     std::size_t, std::size_t*) = nullptr;
+    int (*eigen_general)(void*, const Mat*, void*, const Mat*, std::size_t, std::size_t*) = nullptr;
+    int (*svd_factor)(void*, const Mat*, const Mat*, typename ScalarTraits<T>::Real*, const Mat*,
+                      int, std::size_t, std::size_t*) = nullptr;
 };
 
 inline std::string symbol_prefix(const char* tag) {
@@ -687,6 +702,9 @@ template <typename T> inline const Api<T>& api() {
         a.ldlt_factor_0b = load_symbol<decltype(a.ldlt_factor_0b)>(h, p + "ldlt_factor_0b");
         a.ldlt_unpivoted_factor_0b =
             load_symbol<decltype(a.ldlt_unpivoted_factor_0b)>(h, p + "ldlt_unpivoted_factor_0b");
+        a.eigen_sym = load_symbol<decltype(a.eigen_sym)>(h, p + "eigen_sym");
+        a.eigen_general = load_symbol<decltype(a.eigen_general)>(h, p + "eigen_general");
+        a.svd_factor = load_symbol<decltype(a.svd_factor)>(h, p + "svd_factor");
         return a;
     }();
     return instance;

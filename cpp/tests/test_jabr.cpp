@@ -374,12 +374,111 @@ static void testNumpyApi() {
     check(approx(tmat(0, 0), 1.0) && approx(tmat(1, 1), 1.0), "numpy solve_triangular matrix");
 }
 
+static void testSpectral() {
+    // Symmetric eigendecomposition: real ascending values, orthonormal vectors.
+    MatrixF64 S = {{2, 1, 0}, {1, 3, 1}, {0, 1, 4}};
+    auto es = S.eigen_sym();
+    check(es.values().size() == 3, "eigen_sym size");
+    check(es.values()[0] <= es.values()[1] && es.values()[1] <= es.values()[2],
+          "eigen_sym ascending");
+    MatrixF64 rec = es.reconstruct();
+    for (int i = 0; i < 3; ++i)
+        for (int j = 0; j < 3; ++j)
+            check(approx(rec(i, j), S(i, j), 1e-10), "eigen_sym reconstruct");
+    auto evs = jabr::eigvals_sym(S);
+    check(approx(evs[0], es.values()[0], 1e-12), "eigvals_sym");
+    bool threw = false;
+    try {
+        (void)jabr::SymEigenFactor<double>(S, default_workspace<double>(), false, false).vectors();
+    } catch (const Error&) {
+        threw = true;
+    }
+    check(threw, "eigen_sym values-only vectors error");
+
+    // General eigendecomposition of a rotation: values +-i.
+    using C = std::complex<double>;
+    MatrixF64 Rot = {{0, -1}, {1, 0}};
+    auto eg = jabr::eigen(Rot);
+    check(!eg.hermitian(), "eigen hermitian flag");
+    check(std::abs(eg.values()[0] - C(0, 1)) < 1e-12 && std::abs(eg.values()[1] - C(0, -1)) < 1e-12,
+          "eigen conjugate pair order");
+    auto w = jabr::eigvals(MatrixF64{{2, 0}, {0, 5}});
+    check(std::abs(w[0] - C(2, 0)) + std::abs(w[1] - C(5, 0)) < 1e-12, "eigvals diagonal");
+    if (has_type("c64")) {
+        Matrix<C> rc = eg.reconstruct();
+        for (int i = 0; i < 2; ++i)
+            for (int j = 0; j < 2; ++j)
+                check(std::abs(rc(i, j) - C(Rot(i, j), 0)) < 1e-10, "eigen reconstruct");
+    }
+
+    // Thin and full SVD.
+    MatrixF64 A = {{3, 2, 2}, {2, 3, -2}};
+    auto f = A.svd();
+    check(f.U().rows() == 2 && f.U().cols() == 2 && f.Vt().rows() == 2 && f.Vt().cols() == 3,
+          "thin svd shapes");
+    check(approx(f.S()[0], 5.0, 1e-12) && approx(f.S()[1], 3.0, 1e-12), "svd values");
+    rec = f.reconstruct();
+    for (int i = 0; i < 2; ++i)
+        for (int j = 0; j < 3; ++j)
+            check(approx(rec(i, j), A(i, j), 1e-10), "svd reconstruct");
+    auto ff = jabr::svd(A, true);
+    check(ff.full() && ff.Vt().rows() == 3, "full svd shape");
+    rec = ff.reconstruct();
+    check(approx(rec(1, 2), -2.0, 1e-10), "full svd reconstruct");
+    auto sv = jabr::svdvals(A);
+    check(approx(sv[0], 5.0, 1e-12), "svdvals");
+
+    // NumPy-style spectral functions.
+    auto [hw, hv] = jabr::linalg::eigh(S);
+    check(approx(hw[2], es.values()[2], 1e-12) && hv.rows() == 3, "numpy eigh");
+    auto hwv = jabr::linalg::eigvalsh(S);
+    check(approx(hwv[1], es.values()[1], 1e-12), "numpy eigvalsh");
+    auto [ew, ev] = jabr::linalg::eig(Rot);
+    check(ev.rows() == 2 && std::abs(ew[0] - C(0, 1)) < 1e-12, "numpy eig");
+    check(jabr::linalg::eigvals(Rot).size() == 2, "numpy eigvals");
+    auto [U, sig, Vh] = jabr::linalg::svd(A);
+    check(U.rows() == 2 && sig.size() == 2 && Vh.rows() == 3, "numpy svd full_matrices");
+    auto [Ut, sigt, Vht] = jabr::linalg::svd(A, false);
+    check(Ut.cols() == 2 && sigt.size() == 2 && Vht.rows() == 2, "numpy thin svd");
+    check(approx(jabr::linalg::svdvals(A)[1], 3.0, 1e-12), "numpy svdvals");
+    check(approx(jabr::linalg::cond(A), 5.0 / 3.0, 1e-12), "numpy cond");
+    check(jabr::linalg::matrix_rank(MatrixF64{{1, 2}, {2, 4}}) == 1, "numpy matrix_rank");
+    MatrixF64 Ap = jabr::linalg::pinv(A);
+    MatrixF64 apa = jabr::matmul(jabr::matmul(A, Ap), A);
+    for (int i = 0; i < 2; ++i)
+        for (int j = 0; j < 3; ++j)
+            check(approx(apa(i, j), A(i, j), 1e-10), "numpy pinv");
+
+    threw = false;
+    try {
+        (void)A.eigen();
+    } catch (const Error& e) {
+        threw = e.status() == Status::DimensionMismatch;
+    }
+    check(threw, "eigen non-square error");
+
+    if (has_type("c64")) {
+        Matrix<C> H = {{C(2, 0), C(1, 1)}, {C(1, -1), C(3, 0)}};
+        auto he = H.eigen_sym();
+        Matrix<C> hr = he.reconstruct();
+        for (int i = 0; i < 2; ++i)
+            for (int j = 0; j < 2; ++j)
+                check(std::abs(hr(i, j) - H(i, j)) < 1e-10, "complex eigen_sym reconstruct");
+        auto hs = H.svd();
+        hr = hs.reconstruct();
+        for (int i = 0; i < 2; ++i)
+            for (int j = 0; j < 2; ++j)
+                check(std::abs(hr(i, j) - H(i, j)) < 1e-10, "complex svd reconstruct");
+    }
+}
+
 int main() {
     try {
         testInfo();
         testMatrixAndBlas();
         testFactorizations();
         testNumpyApi();
+        testSpectral();
         testComplex();
     } catch (const std::exception& e) {
         std::cerr << "unexpected exception: " << e.what() << "\n";

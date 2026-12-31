@@ -6,7 +6,7 @@ C++ operator overloading: `Matrix<T>`/`Vector<T>` (with `MatrixF64`,
 `MatrixF32`, `MatrixC64`, `MatrixC32` and matching `Vector*` aliases),
 initializer-list construction, `*`, `transpose()`, `adjoint()`, `norm()`,
 `solve()`, `det()`, `inv()`, and the factorization helpers `cholesky()`,
-`ldlt()`, `lu()`, `qr()` and `lq()`. It also provides a NumPy-style
+`ldlt()`, `lu()`, `qr()`, `lq()`, `eigen()`, `eigen_sym()` and `svd()`. It also provides a NumPy-style
 free-function layer in namespace `jabr` and `jabr::linalg` over the same
 kernels.
 
@@ -128,10 +128,12 @@ bool has_complex = has_type("c64");
    initializer lists, factories, element access, layout and operators.
 2. [Operations and BLAS](operations.md): workspaces, BLAS levels 1–3,
    default workspaces, threads and errors.
-3. [Dense factorizations](factorizations.md): Cholesky, LDLT, LU, QR and LQ
-   factor classes, solves, reconstruction, determinants and inverse.
+3. [Dense factorizations](factorizations.md): Cholesky, LDLT, LU, QR, LQ,
+   eigen and SVD factor classes, solves, reconstruction, determinants and
+   inverse.
 4. [NumPy-style API](numpy.md): `jabr::zeros`/`array`/`matmul`/`dot`, norms,
-   `jabr::linalg` array-returning factorizations and triangular solves.
+   `jabr::linalg` array-returning factorizations, `eig`/`eigh`/`svd`,
+   `cond`/`matrix_rank`/`pinv` and triangular solves.
 5. [Full C++ example](examples.md): one complete runnable program.
 
 ## License
