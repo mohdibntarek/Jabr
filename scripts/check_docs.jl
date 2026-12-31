@@ -340,6 +340,7 @@ for f in (
     "docs/csharp/numpy.md",
     "docs/csharp/examples.md",
     "docs/java/index.md",
+    "docs/kotlin/index.md",
     "docs/java/matrices.md",
     "docs/java/operations.md",
     "docs/java/factorizations.md",

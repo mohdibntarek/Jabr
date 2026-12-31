@@ -10,8 +10,8 @@ to other languages.
 > [Julia](julia/index.md), [Zig](zig/index.md), [Python](python/index.md),
 > [R](r/index.md), [TypeScript/JavaScript](typescript/index.md),
 > [WebAssembly](webassembly/index.md), [Go](go/index.md), [Rust](rust/index.md), [C++](cpp/index.md),
-> [C#/.NET](csharp/index.md), [Java/Kotlin/JVM](java/index.md),
-> [Swift](swift/index.md), [Fortran](fortran/index.md),
+> [C#/.NET](csharp/index.md), [Java](java/index.md),
+> [Kotlin](kotlin/index.md), [Swift](swift/index.md), [Fortran](fortran/index.md),
 > [F#](fsharp/index.md) or [Mojo](mojo/index.md). Each starts with
 > installation and a first working program, then introduces one topic at a
 > time.
@@ -233,9 +233,9 @@ with Zig and multiply your first matrices.
 ## Java
 
 The Java 22+ Foreign Function & Memory wrapper provides `Matrix`, `Workspace`,
-factor classes and a NumPy-style static API, usable from Java and Kotlin/JVM.
+factor classes and a NumPy-style static API.
 
-[**Java/JVM quick start →**](java/index.md) — compile with FFM support and
+[**Java quick start →**](java/index.md) — compile with FFM support and
 multiply your first matrices.
 
 - [Matrices and vectors](java/matrices.md): `Matrix`, indexing, conversions and
@@ -246,6 +246,19 @@ multiply your first matrices.
   factor classes.
 - [NumPy-style API](java/numpy.md): `NumPy.zeros`, `matmul`, `solve`, `qr`,
   `lu` and friends.
+- [Full Java example](java/examples.md): one complete runnable program.
+
+## Kotlin
+
+Kotlin/JVM projects use the Java FFM wrapper classes (`jabr.Matrix`,
+`jabr.Workspace`, factor classes and the NumPy-style API) directly.
+
+[**Kotlin quick start →**](kotlin/index.md) — compile the Java wrapper classes
+and use them from Kotlin.
+
+- [Matrices and vectors](java/matrices.md), [Operations and BLAS](java/operations.md),
+  [Dense factorizations](java/factorizations.md) and [NumPy-style API](java/numpy.md):
+  the shared Java/Kotlin API.
 - [Full Java example](java/examples.md): one complete runnable program.
 
 ## Swift
@@ -325,7 +338,7 @@ frontend uses the standalone `wasm32-wasi` build (`zig build wasi`).
 All bindings support Julia `LinearAlgebra`-style and NumPy-style APIs, with
 automatic Zig builds on any architecture: see the [R](r/index.md),
 [Go](go/index.md), [Rust](rust/index.md), [C++](cpp/index.md),
-[C#/.NET](csharp/index.md), [Java/Kotlin/JVM](java/index.md),
+[C#/.NET](csharp/index.md), [Java](java/index.md), [Kotlin](kotlin/index.md),
 [Swift](swift/index.md), [Fortran](fortran/index.md), [F#](fsharp/index.md) and
 [Mojo](mojo/index.md) guides.
 

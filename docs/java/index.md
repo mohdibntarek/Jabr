@@ -1,9 +1,11 @@
-# Java / Kotlin / JVM bindings
+# Java bindings
 
-Java / JVM bindings to **Jabr's Zig implementation** (`libjabr`) expose both a
-Julia `LinearAlgebra`-style workspace/factor API and a NumPy-style API. The
+Java bindings to **Jabr's Zig implementation** (`libjabr`) expose both a Julia
+`LinearAlgebra`-style workspace/factor API and a NumPy-style API. The
 high-level Java API uses double precision (`f64`); all scalar types remain
 available through the C ABI in `native/include/jabr.h`.
+
+Using Kotlin/JVM? See the [Kotlin quick start](../kotlin/index.md).
 
 ## Requirements and installation
 
@@ -45,27 +47,6 @@ fails while an older library exists, the older library is used. Platform
 filenames and Zig's host/os selection handle x86-64, aarch64, RISC-V and other
 architectures.
 
-## Kotlin/JVM
-
-Kotlin projects targeting a JDK with FFM use the same classes:
-
-```kotlin
-import jabr.Matrix
-import jabr.Workspace
-
-fun main() {
-    val ws = Workspace(2)
-    try {
-        val a = Matrix.array(arrayOf(
-            doubleArrayOf(1.0, 2.0, 3.0),
-            doubleArrayOf(4.0, 5.0, 6.0)
-        ))
-        println(ws.mul(a, a.transpose()))
-    } finally {
-        ws.close()
-    }
-}
-```
 ## Learn the API
 
 - [Matrices and vectors](matrices.md): construction, indexing, conversions and

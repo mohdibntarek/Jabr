@@ -33,6 +33,7 @@ const LANGS = (
     :cpp,
     :csharp,
     :java,
+    :kotlin,
     :swift,
     :fortran,
     :fsharp,
@@ -50,6 +51,7 @@ const LANG_NAMES = Dict(
     :cpp => "C++",
     :csharp => "C#",
     :java => "Java",
+    :kotlin => "Kotlin",
     :swift => "Swift",
     :fortran => "Fortran",
     :fsharp => "F#",
@@ -57,10 +59,7 @@ const LANG_NAMES = Dict(
 )
 
 # Extra selector entries that share an existing language guide.
-const LANG_ALIASES = Dict(
-    :typescript => [(key=:javascript, label="JavaScript", anchor="")],
-    :java => [(key=:kotlin, label="Kotlin", anchor="#kotlinjvm")],
-)
+const LANG_ALIASES = Dict(:typescript => [(key=:javascript, label="JavaScript", anchor="")])
 
 const LANG_LOGO_DIR = joinpath(ROOT, "docs", "assets", "logos")
 const LANG_LOGO_CACHE = Dict{Symbol,String}()
@@ -569,6 +568,13 @@ const GUIDE_PAGES = [
         source="docs/java/examples.md",
         lang=:java,
         section=:example,
+    ),
+    (
+        slug="kotlin/index",
+        label="Quick start",
+        source="docs/kotlin/index.md",
+        lang=:kotlin,
+        section=:start,
     ),
     (
         slug="swift/index",
