@@ -1,6 +1,12 @@
 # Full Swift example
 
-The complete runnable example is `swift/examples/Usage.swift`.
+Build and run the example from the repository root:
+
+```sh
+swift run --package-path swift JabrUsage
+```
+
+It runs `swift/examples/Usage.swift`:
 
 ```swift
 import Foundation

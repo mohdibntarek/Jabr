@@ -1,6 +1,12 @@
 # Full Mojo example
 
-The complete runnable example is `mojo/examples/usage.mojo`.
+Run the complete example from the repository root:
+
+```sh
+python3 mojo/run.py mojo/examples/usage.mojo
+```
+
+It runs the contents of `mojo/examples/usage.mojo`:
 
 ```mojo
 from jabr import Workspace, array, jabr_has_type, load

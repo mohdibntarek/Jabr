@@ -145,9 +145,6 @@ When you need lower-level control:
   `Jabr.JuliaBlas12`, and flat buffers.
 - [Full Julia example](examples.md): see every feature in one runnable file.
 
-## License and provenance
+## License
 
-Jabr is MIT-licensed. Both the Julia and Zig implementations were written from
-scratch for Jabr; the Julia API follows Julia's MIT-licensed `LinearAlgebra`
-conventions, and no GPL or copyleft library was used as API inspiration or
-consulted for the implementation.
+Jabr is MIT-licensed (see [LICENSE](../../LICENSE)).

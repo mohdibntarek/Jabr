@@ -166,10 +166,6 @@ Key naming differences to keep in mind:
 | `jabr.BLAS.*` | same kernels; `jabr.numpy` defines array-style functions |
 
 All functions from both styles are implemented from scratch over Jabr's own
-MIT-licensed Zig kernels. The Julia-style API follows Jabr's Julia/Zig API and
-Julia's MIT-licensed `LinearAlgebra` conventions; the NumPy-style namespace
-uses NumPy's array-function conventions for user familiarity and array
-interoperability. NumPy is permissively licensed (BSD-3-Clause, not copyleft)
-and is an optional interoperability/format target rather than a dependency; no
-source code from it is copied or linked, and no GPL or copyleft library was
-used as API inspiration or consulted for the implementation.
+Zig kernels. The Julia-style API follows Jabr's Julia/Zig API and Julia's
+`LinearAlgebra` conventions; the NumPy-style namespace uses NumPy's
+array-function conventions for familiarity and array interoperability.

@@ -1,6 +1,12 @@
 # Full C# / .NET example
 
-The complete runnable example is `csharp/examples/Program.cs`.
+Build and run the complete example from the repository root:
+
+```sh
+dotnet run --project csharp/examples/Jabr.Example.csproj
+```
+
+It runs `csharp/examples/Program.cs`:
 
 ```csharp
 using Jabr;

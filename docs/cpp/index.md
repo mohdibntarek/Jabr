@@ -1,7 +1,7 @@
 # C++ quick start
 
 The header-only C++17 wrapper exposes **Jabr's Zig implementation** (`libjabr`)
-with an API inspired by Julia's MIT-licensed `LinearAlgebra`, using standard
+with an API inspired by Julia's `LinearAlgebra`, using standard
 C++ operator overloading: `Matrix<T>`/`Vector<T>` (with `MatrixF64`,
 `MatrixF32`, `MatrixC64`, `MatrixC32` and matching `Vector*` aliases),
 initializer-list construction, `*`, `transpose()`, `adjoint()`, `norm()`,
@@ -134,13 +134,6 @@ bool has_complex = has_type("c64");
    `jabr::linalg` array-returning factorizations and triangular solves.
 5. [Full C++ example](examples.md): one complete runnable program.
 
-## License and provenance
+## License
 
-The C++ wrapper is MIT-licensed. Its implementation was written from scratch
-for Jabr; factor objects and solve semantics follow Jabr's own MIT-licensed
-Julia/Zig API and Julia's MIT-licensed `LinearAlgebra` conventions. NumPy-style
-function conventions are used for familiarity and interoperability; NumPy is
-permissively licensed (BSD-3-Clause, not copyleft) and is an optional
-compatibility target rather than a dependency, and no source code from it is
-copied or linked into the wrapper. No GPL or copyleft library was used as API
-inspiration or consulted.
+This wrapper and Jabr are MIT-licensed (see [LICENSE](../../cpp/LICENSE)).

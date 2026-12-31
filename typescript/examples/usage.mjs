@@ -2,7 +2,7 @@
 // From the repository root (after `npm install` and `npm run build`):
 //   node typescript/examples/usage.mjs
 // Set JABR_TARGET=backend to run the same program on the native C ABI.
-import { loadJabr } from "jabr-wasi";
+import { loadJabr } from "jabr";
 
 const target = process.env.JABR_TARGET ?? "frontend";
 const jabr = await loadJabr({ target });

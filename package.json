@@ -1,5 +1,5 @@
 {
-  "name": "jabr-wasi",
+  "name": "jabr",
   "version": "0.1.0",
   "description": "Jabr matrix algebra for TypeScript and JavaScript: standalone WASI frontend and native C ABI backend",
   "license": "MIT",

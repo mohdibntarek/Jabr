@@ -8,10 +8,11 @@ to other languages.
 
 > **New to Jabr?** Pick the guide for the language you plan to use —
 > [Julia](julia/index.md), [Zig](zig/index.md), [Python](python/index.md),
-> [R](r/index.md), [TypeScript/JavaScript](typescript/index.md),
+> [R](r/index.md), [TypeScript](typescript/index.md),
+> [JavaScript](javascript/index.md), [WebAssembly](webassembly/index.md),
 > [Go](go/index.md), [Rust](rust/index.md), [C++](cpp/index.md),
-> [C#/.NET](csharp/index.md), [Java/Kotlin/JVM](java/index.md),
-> [Swift](swift/index.md), [Fortran](fortran/index.md),
+> [C#/.NET](csharp/index.md), [Java](java/index.md),
+> [Kotlin](kotlin/index.md), [Swift](swift/index.md), [Fortran](fortran/index.md),
 > [F#](fsharp/index.md) or [Mojo](mojo/index.md). Each starts with
 > installation and a first working program, then introduces one topic at a
 > time.
@@ -90,11 +91,11 @@ Learn the core API:
 
 ## TypeScript
 
-The TypeScript/JavaScript wrapper exposes both a Julia `LinearAlgebra`-style
-API and a NumPy-style API (`jabr.numpy`/`jabr.np`), over two backends chosen
-when loading: the standalone WASI-compiled WebAssembly module for frontends
-and any JavaScript runtime, and the native `libjabr` library through its C ABI
-for backend code.
+The TypeScript wrapper exposes both a Julia `LinearAlgebra`-style API and a
+NumPy-style API (`jabr.numpy`/`jabr.np`), over two backends chosen when
+loading: the standalone WASI-compiled WebAssembly module for frontends and any
+JavaScript runtime, and the native `libjabr` library through its C ABI for
+backend code.
 
 [**TypeScript quick start →**](typescript/index.md) — install with npm/pnpm/
 yarn/bun, load the WASI or native backend, and multiply your first matrices.
@@ -111,8 +112,50 @@ Learn the core API:
 - [`Jabr.BLAS`](typescript/blas.md): levels 1–3 on the Zig kernels.
 - [Dense factorizations](typescript/factorizations.md): Cholesky, LDLᵀ, LU,
   QR and LQ factors, solves, reconstruction and determinants.
-- [Full TypeScript/JavaScript example](typescript/examples.md): one complete
-  runnable program.
+- [Full TypeScript example](typescript/examples.md): one complete runnable
+  program.
+
+## JavaScript
+
+The `jabr` npm package works directly from plain JavaScript without a build
+step, using the same API and frontend/backend selection as TypeScript.
+
+[**JavaScript quick start →**](javascript/index.md) — import `loadJabr` from
+`jabr` and multiply your first matrices.
+
+- [Matrices, views and vectors](javascript/matrices.md): constructors,
+  layouts, typed-array interop, views and packed storage.
+- [Operations](javascript/operations.md): `mul`/`ldiv`/`rdiv`, in-place
+  updates, threads, workspaces and the Julia `LinearAlgebra` helpers.
+- [Dense factorizations](javascript/factorizations.md): Cholesky, LDLT, LU,
+  QR and LQ factors, solves, reconstruction and determinants.
+- [BLAS](javascript/blas.md): explicit BLAS levels 1–3 and packed/band calls.
+- [NumPy-style API](javascript/numpy.md): arrays, `matmul`/`dot`,
+  `numpy.linalg`, and Julia-vs-NumPy naming.
+- [Full example](javascript/examples.md): one complete runnable program.
+
+## WebAssembly
+
+The standalone **jabr.wasm** module is the single-threaded, import-free
+`wasm32-wasi` build of `libjabr`, bundled and loaded by the
+[JS/TS wrapper](https://github.com/mohdibntarek/Jabr/blob/main/typescript/README.md).
+It runs in browsers, web workers, Node.js, Deno, Bun and any WebAssembly
+runtime with SIMD support; see the [JS/TS page](typescript/index.md) for the
+full API.
+
+[**WebAssembly quick start →**](webassembly/index.md) — build `jabr.wasm` with
+Zig, load it with `loadJabr({ target: "frontend" })`, and multiply your first
+matrices.
+
+- [Matrices and views](webassembly/matrices.md): arrays, views, packed
+  matrices and element types in the WASI build.
+- [Operations](webassembly/operations.md): products, solves, views,
+  structured dispatch and workspaces.
+- [Dense factorizations](webassembly/factorizations.md): Cholesky, LDLT, LU,
+  QR and LQ factors.
+- [BLAS](webassembly/blas.md): explicit levels 1–3 on the WASM kernels.
+- [NumPy-style API](webassembly/numpy.md): array helpers and `numpy.linalg`.
+- [Full example](webassembly/examples.md): one complete runnable program.
 
 ## R
 
@@ -220,9 +263,9 @@ with Zig and multiply your first matrices.
 ## Java
 
 The Java 22+ Foreign Function & Memory wrapper provides `Matrix`, `Workspace`,
-factor classes and a NumPy-style static API, usable from Java and Kotlin/JVM.
+factor classes and a NumPy-style static API.
 
-[**Java/JVM quick start →**](java/index.md) — compile with FFM support and
+[**Java quick start →**](java/index.md) — compile with FFM support and
 multiply your first matrices.
 
 - [Matrices and vectors](java/matrices.md): `Matrix`, indexing, conversions and
@@ -234,6 +277,24 @@ multiply your first matrices.
 - [NumPy-style API](java/numpy.md): `NumPy.zeros`, `matmul`, `solve`, `qr`,
   `lu` and friends.
 - [Full Java example](java/examples.md): one complete runnable program.
+
+## Kotlin
+
+Kotlin/JVM projects use the Java FFM wrapper classes (`jabr.Matrix`,
+`jabr.Workspace`, factor classes and the NumPy-style API) directly.
+
+[**Kotlin quick start →**](kotlin/index.md) — compile the Java wrapper classes
+and use them from Kotlin.
+
+- [Matrices and vectors](kotlin/matrices.md): `Matrix` construction, indexing,
+  conversions, transformations and errors.
+- [Operations and BLAS](kotlin/operations.md): `Workspace`, BLAS levels 1–3,
+  options, threads and linear algebra helpers.
+- [Dense factorizations](kotlin/factorizations.md): Cholesky, LDLT, LU, QR and
+  LQ factor objects, solves, reconstruction and determinants.
+- [NumPy-style API](kotlin/numpy.md): `NumPy.zeros`, `matmul`, `solve`, `qr`,
+  `lu` and friends.
+- [Full example](kotlin/examples.md): one complete runnable Kotlin program.
 
 ## Swift
 
@@ -312,7 +373,7 @@ frontend uses the standalone `wasm32-wasi` build (`zig build wasi`).
 All bindings support Julia `LinearAlgebra`-style and NumPy-style APIs, with
 automatic Zig builds on any architecture: see the [R](r/index.md),
 [Go](go/index.md), [Rust](rust/index.md), [C++](cpp/index.md),
-[C#/.NET](csharp/index.md), [Java/Kotlin/JVM](java/index.md),
+[C#/.NET](csharp/index.md), [Java](java/index.md), [Kotlin](kotlin/index.md),
 [Swift](swift/index.md), [Fortran](fortran/index.md), [F#](fsharp/index.md) and
 [Mojo](mojo/index.md) guides.
 
@@ -329,5 +390,5 @@ automatic Zig builds on any architecture: see the [R](r/index.md),
 ## Project notes
 
 This repository is fully vibe coded. All implementations were written from
-scratch using only permissively licensed sources and academic literature; no
-copyleft or non-permissively licensed software was consulted or copied.
+scratch using independent references and academic literature. Jabr and its
+language bindings are MIT-licensed (see [LICENSE](../LICENSE)).

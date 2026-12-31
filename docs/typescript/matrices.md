@@ -153,7 +153,7 @@ Packed matrices store one triangle of an `n × n` matrix in `n(n+1)/2`
 column-packed BLAS order:
 
 ```js
-import { packedLength } from "jabr-wasi";
+import { packedLength } from "jabr";
 
 const P = jabr.packedSymmetric([[4, 1], [1, 3]], { uplo: "L" });
 const H = jabr.packedHermitian([[2, { re: 1, im: 1 }], [{ re: 1, im: -1 }, 3]], {

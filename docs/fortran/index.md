@@ -73,13 +73,6 @@ architectures.
   and triangular solves.
 - [Full example](examples.md): one complete runnable program.
 
-## License and API provenance
+## License
 
-This wrapper is MIT-licensed (see `../../fortran/LICENSE`) and all implementation
-code in `fortran/` was written from scratch for Jabr. Factor objects, accessors
-and solve semantics follow Jabr's own MIT-licensed Julia/Zig API and Julia's
-MIT-licensed `LinearAlgebra` conventions. NumPy-style function conventions
-follow NumPy, which is permissively licensed (BSD-3-Clause, not copyleft) and
-is an optional compatibility target only; no NumPy source is copied or linked.
-No GPL or copyleft library was used as API inspiration or consulted for the
-implementation.
+This wrapper and Jabr are MIT-licensed (see [LICENSE](../../fortran/LICENSE)).
