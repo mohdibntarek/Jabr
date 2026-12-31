@@ -864,7 +864,7 @@ a { color:var(--accent); text-decoration:underline; text-decoration-thickness:1p
 a:hover { text-decoration-color:var(--accent); }
 
 /* Masthead */
-.mast { position:relative; overflow:hidden; background:var(--mast); color:var(--mast-ink); font-family:var(--sans); }
+.mast { position:relative; overflow:visible; background:var(--mast); color:var(--mast-ink); font-family:var(--sans); }
 /* Falling "digital rain" of matrix glyphs (green mixed with the language colour) behind the masthead, with a
    dark radial glow over it so the centred title stays readable. */
 .mast-bg { position:absolute; inset:0; width:100%; height:100%; opacity:.55; pointer-events:none; }
@@ -911,10 +911,6 @@ a:hover { text-decoration-color:var(--accent); }
   box-shadow:0 .32rem .85rem color-mix(in srgb, var(--tab) 38%, transparent),
     0 .12rem .28rem rgba(0,0,0,.35), inset 0 1px 0 rgba(255,255,255,.18);
   text-shadow:0 1px 1px rgba(0,0,0,.28); transition:transform .15s ease, filter .15s ease; }
-.lang-chevron { width:0; height:0; border-left:.28rem solid transparent;
-  border-right:.28rem solid transparent; border-top:.38rem solid var(--mast-dim);
-  transition:transform .16s ease; margin:0 .32rem 0 .05rem; }
-.lang-select[open] .lang-chevron { transform:rotate(180deg); }
 .lang-menu { position:absolute; z-index:60; top:calc(100% + .45rem); left:50%;
   transform:translateX(-50%); width:max-content; max-width:calc(100vw - 2rem);
   max-height:min(65vh, 26rem); overflow:auto; margin:0; padding:.4rem; list-style:none;
@@ -1296,7 +1292,7 @@ function render_language_selector(page)
     current = LANG_NAMES[page.lang]
     return """
 <details class="lang-select tab-$(page.lang)">
-<summary aria-label="Choose your language (current: $(current))"><span class="lang-badge">$(lang_logo(page.lang))$(current)</span><span class="lang-chevron" aria-hidden="true"></span></summary>
+<summary aria-label="Choose your language (current: $(current))"><span class="lang-badge">$(lang_logo(page.lang))$(current)</span></summary>
 <ul class="lang-menu">
 $(join(items, "\n"))
 </ul>
