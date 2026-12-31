@@ -326,10 +326,13 @@ end
 @testset "Direct NN GEMM stages B with a power-of-two leading dimension" begin
     # A 4 KiB row stride hits L1 set conflicts; the direct path copies B to
     # the workspace with a padded stride and must agree with the reference
-    # for serial and threaded calls.
+    # for serial and threaded calls. The shape is large enough to skip the
+    # small-matrix fast path and to make threaded calls split B into staged
+    # column panels per worker (`_direct_gemm_threaded_staged!`); m and n
+    # leave row and column tails after the 9-row / full-panel tiles.
     for T in (Float64, Float32)
         ldb = T === Float64 ? 512 : 1024
-        m, n, k = 64, 64, 16
+        m, n, k = 200, 232, 64
         A = rand_vec(T, m * k, 272)
         B = rand_vec(T, k * ldb, 273)
         C0 = rand_vec(T, m * n, 274)

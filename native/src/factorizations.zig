@@ -3604,6 +3604,11 @@ pub fn ldltFactorCompact(
     if (T == f32 or T == f64 or T == jabr.ComplexF32 or T == jabr.ComplexF64) {
         try ldltPivotedBlockedCompact(T, ws, a, Lout, ddiag, dsub, p0, block2, upper, herm, check, threads, info);
     } else {
+        // Match the fast path: D outputs read as zero if the factorization
+        // stops early (e.g. `check` on a singular matrix).
+        const ops = FactorOps(T);
+        @memset(ddiag[0..n], ops.zero());
+        @memset(dsub[0..n], ops.zero());
         const scratch = try ws.allocator.alloc(T, n * n);
         defer ws.allocator.free(scratch);
         const dm = jabr.Blas3(T).MatMut{
@@ -3614,7 +3619,6 @@ pub fn ldltFactorCompact(
             .layout = .col_major,
         };
         try ldltPivoted(T, ws, a, Lout, dm, p0, block2, upper, herm, check, threads, info);
-        const ops = FactorOps(T);
         var i: usize = 0;
         while (i < n) {
             if (i + 1 < n and block2[i] != 0) {
@@ -3940,6 +3944,108 @@ test "dense factorization: unpivoted ldlt indexes D with its own leading dimensi
             try testing.expectApproxEqAbs(A[i + j * n], s, 1e-12);
         }
     }
+}
+
+fn compactTestScalar(comptime T: type, re: f64, im: f64) T {
+    if (T == Quad) return .{ .v = re };
+    if (comptime @typeInfo(T) == .float) return @floatCast(re);
+    return .{ .re = re, .im = im };
+}
+
+fn expectScalarEq(comptime T: type, want: T, got: T) !void {
+    if (T == Quad) return testing.expectEqual(want.v, got.v);
+    if (comptime @typeInfo(T) == .float) return testing.expectEqual(want, got);
+    try testing.expectEqual(want.re, got.re);
+    try testing.expectEqual(want.im, got.im);
+}
+
+// The compact LDLT entry point must return the same L, permutation, 2x2
+// block markers and D entries as the dense one, both on the blocked fast
+// path (f64, complex) and the dense-scratch fallback (f16, generic scalars).
+fn checkLdltCompactMatchesDense(comptime T: type, herm: bool) !void {
+    const B = jabr.Blas3(T);
+    var ws = try B.Workspace.init(testing.allocator, testing.io, 1);
+    defer ws.deinit();
+    const n = 6;
+    // A small diagonal next to O(1) off-diagonals forces Bunch-Kaufman 2x2
+    // pivots.
+    var A: [n * n]T = undefined;
+    var i: usize = 0;
+    while (i < n) : (i += 1) {
+        var j: usize = 0;
+        while (j <= i) : (j += 1) {
+            const re: f64 = if (i == j) 0.0625 * @as(f64, @floatFromInt(i % 2)) else 0.5 + 0.25 * @as(f64, @floatFromInt((i * 3 + j) % 5));
+            const im: f64 = if (i == j) 0.0 else 0.125 * @as(f64, @floatFromInt((i + 2 * j) % 3)) - 0.125;
+            A[i + j * n] = compactTestScalar(T, re, im);
+            A[j + i * n] = compactTestScalar(T, re, if (herm) -im else im);
+        }
+    }
+    const aref = B.MatRef{ .ptr = &A, .rows = n, .cols = n, .ld = n, .layout = .col_major };
+    for ([_]bool{ false, true }) |upper| {
+        var L1: [n * n]T = undefined;
+        var D: [n * n]T = undefined;
+        var perm1: [n]usize = undefined;
+        var blk1: [n]u8 = undefined;
+        var info1: usize = 0;
+        try ldltFactor(T, .one, &ws, aref, .{ .ptr = &L1, .rows = n, .cols = n, .ld = n, .layout = .col_major }, .{ .ptr = &D, .rows = n, .cols = n, .ld = n, .layout = .col_major }, &perm1, &blk1, upper, herm, true, true, 1, &info1);
+        var L2: [n * n]T = undefined;
+        var dd: [n]T = undefined;
+        var ds: [n]T = undefined;
+        var perm2: [n]usize = undefined;
+        var blk2: [n]u8 = undefined;
+        var info2: usize = 0;
+        try ldltFactorCompact(T, .one, &ws, aref, .{ .ptr = &L2, .rows = n, .cols = n, .ld = n, .layout = .col_major }, &dd, &ds, &perm2, &blk2, upper, herm, true, 1, &info2);
+        try testing.expectEqual(info1, info2);
+        try testing.expectEqualSlices(usize, &perm1, &perm2);
+        try testing.expectEqualSlices(u8, &blk1, &blk2);
+        try testing.expect(std.mem.indexOfScalar(u8, &blk1, 1) != null);
+        for (L1, L2) |x, y| try expectScalarEq(T, x, y);
+        const zero = FactorOps(T).zero();
+        i = 0;
+        while (i < n) {
+            try expectScalarEq(T, D[i + i * n], dd[i]);
+            if (i + 1 < n and blk1[i] != 0) {
+                try expectScalarEq(T, D[i + 1 + (i + 1) * n], dd[i + 1]);
+                try expectScalarEq(T, D[i + 1 + i * n], ds[i]);
+                try expectScalarEq(T, zero, ds[i + 1]);
+                i += 2;
+            } else {
+                try expectScalarEq(T, zero, ds[i]);
+                i += 1;
+            }
+        }
+    }
+
+    // `check` on a singular matrix: an error, the 1-based bad pivot in
+    // `info`, and zeroed D outputs on every path.
+    var Z: [n * n]T = undefined;
+    for (&Z) |*z| z.* = compactTestScalar(T, 0.0, 0.0);
+    var L3: [n * n]T = undefined;
+    var dd3: [n]T = undefined;
+    var ds3: [n]T = undefined;
+    for (&dd3, &ds3) |*x, *y| {
+        x.* = compactTestScalar(T, 7.0, 0.0);
+        y.* = compactTestScalar(T, 7.0, 0.0);
+    }
+    var perm3: [n]usize = undefined;
+    var blk3: [n]u8 = undefined;
+    var info3: usize = 0;
+    try testing.expectError(error.Singular, ldltFactorCompact(T, .zero, &ws, .{ .ptr = &Z, .rows = n, .cols = n, .ld = n, .layout = .col_major }, .{ .ptr = &L3, .rows = n, .cols = n, .ld = n, .layout = .col_major }, &dd3, &ds3, &perm3, &blk3, false, herm, true, 1, &info3));
+    try testing.expect(info3 >= 1 and info3 <= n);
+    const zero = FactorOps(T).zero();
+    for (dd3, ds3) |x, y| {
+        try expectScalarEq(T, zero, x);
+        try expectScalarEq(T, zero, y);
+    }
+}
+
+test "dense factorization: compact ldlt matches dense ldlt" {
+    try checkLdltCompactMatchesDense(f64, false);
+    try checkLdltCompactMatchesDense(f32, false);
+    try checkLdltCompactMatchesDense(jabr.ComplexF64, true);
+    try checkLdltCompactMatchesDense(jabr.ComplexF64, false);
+    try checkLdltCompactMatchesDense(f16, false);
+    try checkLdltCompactMatchesDense(Quad, false);
 }
 
 test "dense factorization: complex symmetric cholesky is rejected" {

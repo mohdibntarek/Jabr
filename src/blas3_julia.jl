@@ -102,6 +102,11 @@ end
 # (24 f64 / 48 f32 on AVX-512) so the packed path stays full-width.
 @inline _bpnr(::Type{T}) where {T<:Union{Float64,Float32}} =
     _HAS_AVX512[] ? (T === Float64 ? 24 : 48) : _nr(T)
+# Column width of the B panels `_gemm_update!` packs: real updates go
+# through the packed-B/direct-A path (`_bpnr`), complex ones through the
+# packed core (`_nr`). Per-worker triangular B slots align to it.
+@inline _upd_nr(::Type{T}) where {T<:Union{Float64,Float32}} = _bpnr(T)
+@inline _upd_nr(::Type{T}) where {T} = _nr(T)
 
 @inline _kunroll(::Type{Float64}) = 8
 @inline _kunroll(::Type{Float32}) = 4
@@ -151,7 +156,7 @@ const _BPACK_MIN_STRIPS = 4
 
 @inline _kcp(::Type{T}) where {T} = _align_up(_kc(T), _kunroll(T))
 @inline _b_need_packed(::Type{T}, mt::Int) where {T} = Base.checked_mul(
-    _kcp(T), max(_nc(T) + 2 * mt * _nr(T), Base.checked_mul(mt, _tri_segcols(T)))
+    _kcp(T), max(_nc(T) + 2 * mt * _upd_nr(T), Base.checked_mul(mt, _tri_segcols(T)))
 )
 @inline _b_need(::Type{T}, mt::Int) where {T} =
     if _use_packed(T) && _is_real_simd(T)
@@ -6193,8 +6198,9 @@ function _gemm_update!(
             # packed panels within a per-worker KCPT×bcols slot and selects
             # the same path for every thread partition (bitwise determinism).
             # Threaded triangular workers pass nt == 1, so one worker packs
-            # kc * align_up(nj, NR) <= KCPT * bcols (bcols is a multiple of
-            # NR); nt > 1 callers pass the whole `_b_need`-sized buffer.
+            # kc * align_up(nj, _bpnr) <= KCPT * bcols (bcols is a multiple
+            # of `_upd_nr(T) == _bpnr(T)`); nt > 1 callers pass the whole
+            # `_b_need`-sized buffer.
             # Zig's `gemmUpdate` keeps the packed core, so Julia/Zig TRSM and
             # TRMM agree to rounding, not bitwise.
             _gemm_bpack_direct_a!(ctx, nt)
@@ -22838,8 +22844,8 @@ function _direct_row_loop_expr(
     end
 end
 
-# AVX-512-width row-tail kernels: after the wide 12-row (f32) or 8-row (f64)
-# loop, the remaining 1..11 / 1..7 rows must still run in multi-row register
+# AVX-512-width row-tail kernels: after the wide row loop (12/9-row f32,
+# 8/9-row f64), the remaining rows must still run in multi-row register
 # tiles instead of one row at a time (the single-row tail re-loads B for every
 # row and is many times slower per element).
 @generated function _direct_avx512_tail_f32!(
@@ -23590,32 +23596,9 @@ end
         _dgemm_store_zmm16!(_padd(cp, 8 * ldc + 32), c8_2, beta)
         i0 += 9
     end
-    while i0 < m
-        z = _v16f32splat(0.0f0)
-        d0 = z
-        d1 = z
-        d2 = z
-        kk = 0
-        while kk < k
-            b0 = _v16f32load(_padd(b, kk * ldb + 0))
-            b1 = _v16f32load(_padd(b, kk * ldb + 16))
-            b2 = _v16f32load(_padd(b, kk * ldb + 32))
-            a0 = _dgemm_a(Val(ATR), a, lda, i0, kk)
-            if !AONE
-                a0 *= alpha
-            end
-            av = _v16f32splat(a0)
-            d0 = _v16f32fmadd(av, b0, d0)
-            d1 = _v16f32fmadd(av, b1, d1)
-            d2 = _v16f32fmadd(av, b2, d2)
-            kk += 1
-        end
-        cp = _padd(c, i0 * ldc)
-        _dgemm_store_zmm16!(_padd(cp, 0), d0, beta)
-        _dgemm_store_zmm16!(_padd(cp, 16), d1, beta)
-        _dgemm_store_zmm16!(_padd(cp, 32), d2, beta)
-        i0 += 1
-    end
+    _direct_avx512_tail_f32!(
+        Val(3), Val(ATR), Val(AONE), c, ldc, a, lda, b, ldb, m, k, i0, alpha, beta
+    )
     return nothing
 end
 
@@ -26367,7 +26350,7 @@ function _tri_threaded!(
     bpbase = pointer(ws.b)
     MCv = _mc(T)
     NCv = _nc(T)
-    NRv = _nr(T)
+    NRv = _upd_nr(T)
     KCPT = _kcp(T)
     # Not worth spawning tasks for small solves (cf. Zig's MIN_PANEL).
     widemul(m, n) * (side_left ? m : n) < 2 * _MIN_THREAD_WORK && (nt = 1)
