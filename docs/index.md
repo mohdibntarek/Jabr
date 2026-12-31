@@ -364,11 +364,13 @@ The Mojo 1.3+ binding calls the C ABI through `std.ffi.external_call`, with a
 ## C and other languages
 
 The [C ABI](capi.md) exposes `libjabr` through `jabr.h` for C, C++, Rust,
-Go, Python, R, C#, Java, Swift, Fortran, F#, Mojo, TypeScript/JavaScript and any other
-language with a C FFI. Julia's `Jabr.Zig` family, the Python and R packages,
-the Go/Rust/C++/C#/Java/Swift/Fortran/F#/Mojo wrappers and the TypeScript/JavaScript
-native backend use the same library underneath; the TypeScript/JavaScript
-frontend uses the standalone `wasm32-wasi` build (`zig build wasi`).
+Go, Python, R, C#, Java, Kotlin, Swift, Fortran, F#, Mojo, TypeScript,
+JavaScript, WebAssembly and any other language with a C FFI. Julia's
+`Jabr.Zig` family, the Python and R packages, the
+Go/Rust/C++/C#/Java/Kotlin/Swift/Fortran/F#/Mojo wrappers and the
+TypeScript/JavaScript native backend use the same library underneath; the
+TypeScript/JavaScript and WebAssembly frontends use the standalone
+`wasm32-wasi` build (`zig build wasi`).
 
 All bindings support Julia `LinearAlgebra`-style and NumPy-style APIs, with
 automatic Zig builds on any architecture: see the [R](r/index.md),
@@ -380,8 +382,8 @@ automatic Zig builds on any architecture: see the [R](r/index.md),
 ## Reference
 
 - [Architecture](architecture.md): repository layout, module structure, and
-  how the Julia, Zig, Python, R, TypeScript/JavaScript, Go, Rust, C++,
-  C#/.NET, Java/Kotlin/JVM, Swift and Fortran pieces fit together.
+  how the Julia, Zig, Python, R, TypeScript, JavaScript, WebAssembly, Go, Rust,
+  C++, C#/.NET, Java, Kotlin, Swift, Fortran, F# and Mojo pieces fit together.
 - [Kernel design](kernel-design.md): blocking, SIMD and generic scalar paths,
   threading, and compatibility notes shared by both implementations.
 - [Benchmarking](benchmarking.md): methodology and interactive 1/4/8-thread

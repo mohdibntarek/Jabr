@@ -5,11 +5,11 @@
 
 ---
 
-[![Julia 1.12+](https://img.shields.io/badge/Julia-1.12%2B-9558B2?logo=julia&logoColor=white)](docs/julia/index.md) ![|](docs/assets/badge-separator.svg) [![Zig 0.17+](https://img.shields.io/badge/Zig-0.17%2B-F7A41D?logo=zig&logoColor=white)](docs/zig/index.md) ![|](docs/assets/badge-separator.svg) [![Python 3.9+](https://img.shields.io/badge/Python-3.9%2B-3776AB?logo=python&logoColor=white)](docs/python/index.md) ![|](docs/assets/badge-separator.svg) [![TypeScript / JavaScript](https://img.shields.io/badge/TypeScript%20%2F%20JavaScript-3178C6?logo=typescript&logoColor=white)](docs/typescript/index.md) ![|](docs/assets/badge-separator.svg) [![R 4.1+](https://img.shields.io/badge/R-4.1%2B-276DC3?logo=r&logoColor=white)](docs/r/index.md) ![|](docs/assets/badge-separator.svg) [![Go 1.22+](https://img.shields.io/badge/Go-1.22%2B-00ADD8?logo=go&logoColor=white)](docs/go/index.md) ![|](docs/assets/badge-separator.svg) [![Rust 1.70+](https://img.shields.io/badge/Rust-1.70%2B-000000?logo=rust&logoColor=white)](docs/rust/index.md) ![|](docs/assets/badge-separator.svg) [![C++17](https://img.shields.io/badge/C%2B%2B-17-00599C?logo=cplusplus&logoColor=white)](docs/cpp/index.md) ![|](docs/assets/badge-separator.svg) [![C# / .NET 8+](https://img.shields.io/badge/C%23%20%2F%20.NET-8%2B-512BD4?logo=dotnet&logoColor=white)](docs/csharp/index.md) ![|](docs/assets/badge-separator.svg) [![Java 22+](https://img.shields.io/badge/Java-22%2B-ED8B00?logo=openjdk&logoColor=white)](docs/java/index.md) ![|](docs/assets/badge-separator.svg) [![Swift 5.9+](https://img.shields.io/badge/Swift-5.9%2B-F05138?logo=swift&logoColor=white)](docs/swift/index.md) ![|](docs/assets/badge-separator.svg) [![Fortran 2008 / LFortran](https://img.shields.io/badge/Fortran-2008%20%2F%20LFortran-734F96)](docs/fortran/index.md) ![|](docs/assets/badge-separator.svg) [![F#](https://img.shields.io/badge/F%23-.NET-378BBA?logo=fsharp&logoColor=white)](docs/fsharp/index.md) ![|](docs/assets/badge-separator.svg) [![Mojo 1.3+](https://img.shields.io/badge/Mojo-1.3%2B-FF4C1F)](docs/mojo/index.md)
+[![Julia 1.12+](https://img.shields.io/badge/Julia-1.12%2B-9558B2?logo=julia&logoColor=white)](docs/julia/index.md) ![|](docs/assets/badge-separator.svg) [![Zig 0.17+](https://img.shields.io/badge/Zig-0.17%2B-F7A41D?logo=zig&logoColor=white)](docs/zig/index.md) ![|](docs/assets/badge-separator.svg) [![Python 3.9+](https://img.shields.io/badge/Python-3.9%2B-3776AB?logo=python&logoColor=white)](docs/python/index.md) ![|](docs/assets/badge-separator.svg) [![TypeScript](https://img.shields.io/badge/TypeScript-3178C6?logo=typescript&logoColor=white)](docs/typescript/index.md) ![|](docs/assets/badge-separator.svg) [![JavaScript](https://img.shields.io/badge/JavaScript-F7DF1E?logo=javascript&logoColor=black)](docs/javascript/index.md) ![|](docs/assets/badge-separator.svg) [![WebAssembly](https://img.shields.io/badge/WebAssembly-654FF0?logo=webassembly&logoColor=white)](docs/webassembly/index.md) ![|](docs/assets/badge-separator.svg) [![R 4.1+](https://img.shields.io/badge/R-4.1%2B-276DC3?logo=r&logoColor=white)](docs/r/index.md) ![|](docs/assets/badge-separator.svg) [![Go 1.22+](https://img.shields.io/badge/Go-1.22%2B-00ADD8?logo=go&logoColor=white)](docs/go/index.md) ![|](docs/assets/badge-separator.svg) [![Rust 1.70+](https://img.shields.io/badge/Rust-1.70%2B-000000?logo=rust&logoColor=white)](docs/rust/index.md) ![|](docs/assets/badge-separator.svg) [![C++17](https://img.shields.io/badge/C%2B%2B-17-00599C?logo=cplusplus&logoColor=white)](docs/cpp/index.md) ![|](docs/assets/badge-separator.svg) [![C# / .NET 8+](https://img.shields.io/badge/C%23%20%2F%20.NET-8%2B-512BD4?logo=dotnet&logoColor=white)](docs/csharp/index.md) ![|](docs/assets/badge-separator.svg) [![Java 22+](https://img.shields.io/badge/Java-22%2B-ED8B00?logo=openjdk&logoColor=white)](docs/java/index.md) ![|](docs/assets/badge-separator.svg) [![Kotlin 1.9+](https://img.shields.io/badge/Kotlin-1.9%2B-7F52FF?logo=kotlin&logoColor=white)](docs/kotlin/index.md) ![|](docs/assets/badge-separator.svg) [![Swift 5.9+](https://img.shields.io/badge/Swift-5.9%2B-F05138?logo=swift&logoColor=white)](docs/swift/index.md) ![|](docs/assets/badge-separator.svg) [![Fortran 2008 / LFortran](https://img.shields.io/badge/Fortran-2008%20%2F%20LFortran-734F96)](docs/fortran/index.md) ![|](docs/assets/badge-separator.svg) [![F#](https://img.shields.io/badge/F%23-.NET-378BBA?logo=fsharp&logoColor=white)](docs/fsharp/index.md) ![|](docs/assets/badge-separator.svg) [![Mojo 1.3+](https://img.shields.io/badge/Mojo-1.3%2B-FF4C1F)](docs/mojo/index.md)
 
 **Jabr** is a self-contained matrix algebra library for Julia and Zig, with
-Python, R, TypeScript/JavaScript, Go, Rust, C++, C#/.NET, Java/Kotlin/JVM,
-Swift, Fortran, F# and Mojo bindings to the Zig implementation. It implements BLAS
+Python, R, TypeScript, JavaScript, WebAssembly, Go, Rust, C++, C#/.NET, Java,
+Kotlin/JVM, Swift, Fortran, F# and Mojo bindings to the Zig implementation. It implements BLAS
 levels 1–3 and dense matrix factorizations from scratch in both languages, so
 it never calls a host BLAS or LAPACK library.
 
@@ -340,21 +340,36 @@ supported by Zig 0.17+. `JABR_ZIG` selects a specific Zig binary and
   [dense factorizations](docs/python/factorizations.md),
   [Julia `LinearAlgebra`-inspired API](docs/python/linearalgebra.md), and the
   [full example](docs/python/examples.md).
-- **TypeScript and JavaScript guide:** [quick start](docs/typescript/index.md),
+- **TypeScript guide:** [quick start](docs/typescript/index.md),
   [matrices and views](docs/typescript/matrices.md),
   [operations](docs/typescript/operations.md),
   [NumPy-style API](docs/typescript/numpy.md),
   [`Jabr.BLAS`](docs/typescript/blas.md),
   [dense factorizations](docs/typescript/factorizations.md), and the
   [full example](docs/typescript/examples.md).
+- **JavaScript guide:** [quick start](docs/javascript/index.md),
+  [matrices and views](docs/javascript/matrices.md),
+  [operations](docs/javascript/operations.md),
+  [NumPy-style API](docs/javascript/numpy.md),
+  [`Jabr.BLAS`](docs/javascript/blas.md),
+  [dense factorizations](docs/javascript/factorizations.md), and the
+  [full example](docs/javascript/examples.md).
+- **WebAssembly guide:** [quick start](docs/webassembly/index.md),
+  [matrices and views](docs/webassembly/matrices.md),
+  [operations](docs/webassembly/operations.md),
+  [NumPy-style API](docs/webassembly/numpy.md),
+  [`Jabr.BLAS`](docs/webassembly/blas.md),
+  [dense factorizations](docs/webassembly/factorizations.md), and the
+  [full example](docs/webassembly/examples.md).
 - **R guide:** [quick start](docs/r/index.md),
   [operations and factorizations](docs/r/operations.md),
   [BLAS calls](docs/r/blas.md), and the
   [full example](docs/r/examples.md).
 - **Other language bindings:** [Go](docs/go/index.md),
   [Rust](docs/rust/index.md), [C++](docs/cpp/index.md),
-  [C#/.NET](docs/csharp/index.md), [Java/Kotlin/JVM](docs/java/index.md),
-  [Swift](docs/swift/index.md), [Fortran / LFortran](docs/fortran/index.md),
+  [C#/.NET](docs/csharp/index.md), [Java](docs/java/index.md),
+  [Kotlin](docs/kotlin/index.md), [Swift](docs/swift/index.md),
+  [Fortran / LFortran](docs/fortran/index.md),
   [F#](docs/fsharp/index.md), and [Mojo](docs/mojo/index.md).
 - **Reference:** [C ABI](docs/capi.md),
   [repository architecture](docs/architecture.md),
