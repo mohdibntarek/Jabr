@@ -46,7 +46,17 @@ typedef struct jabr_vector {
     ptrdiff_t inc;
 } jabr_vector;
 
+typedef struct jabr_sparse_csc {
+    const void *data;
+    const size_t *colptr;
+    const size_t *rowval;
+    size_t rows;
+    size_t cols;
+    size_t nnz;
+} jabr_sparse_csc;
+
 typedef struct jabr_workspace jabr_workspace;
+typedef struct jabr_sparse_factor jabr_sparse_factor;
 
 typedef struct jabr_c32 { float re, im; } jabr_c32;
 typedef struct jabr_c64 { double re, im; } jabr_c64;
@@ -113,6 +123,12 @@ int jabr_go_ldlt_unpivoted_factor_0b(int tag, jabr_workspace *ws, const jabr_mat
 int jabr_go_eigen_sym(int tag, jabr_workspace *ws, const jabr_matrix *a, void *values, const jabr_matrix *vectors, int upper, int herm, size_t threads, size_t *info);
 int jabr_go_eigen_general(int tag, jabr_workspace *ws, const jabr_matrix *a, void *values, const jabr_matrix *vectors, size_t threads, size_t *info);
 int jabr_go_svd_factor(int tag, jabr_workspace *ws, const jabr_matrix *a, const jabr_matrix *u, void *s, const jabr_matrix *vt, int full, size_t threads, size_t *info);
+int jabr_go_sparse_cholesky_factor(int tag, const jabr_sparse_csc *a, int check, jabr_sparse_factor **out, size_t *info);
+int jabr_go_sparse_ldlt_factor(int tag, const jabr_sparse_csc *a, jabr_sparse_factor **out, size_t *info);
+int jabr_go_sparse_lu_factor(int tag, const jabr_sparse_csc *a, jabr_sparse_factor **out, size_t *info);
+int jabr_go_sparse_qr_factor(int tag, const jabr_sparse_csc *a, jabr_sparse_factor **out, size_t *info);
+int jabr_go_sparse_factor_solve(int tag, const void *factor, const void *b, void *x);
+void jabr_go_sparse_factor_free(int tag, void *factor);
 
 #ifdef __cplusplus
 }

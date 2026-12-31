@@ -1,0 +1,1249 @@
+//! Comptime-generic sparse direct factorizations.
+//!
+//! Matrices are compressed sparse columns with either 0-based or 1-based
+//! indices selected at comptime (`IndexBase`).  All numeric operations go
+//! through `FactorOps(T)`, so built-in floats, complex types and custom scalar
+//! types implementing the scalar protocol share the same kernels.
+
+const std = @import("std");
+const factor_ops = @import("factor_ops.zig");
+const FactorOps = factor_ops.FactorOps;
+
+pub const IndexBase = enum { zero, one };
+
+pub inline fn encodeIndex(comptime base: IndexBase, i: usize) usize {
+    return if (base == .one) i + 1 else i;
+}
+
+pub inline fn decodeIndex(comptime base: IndexBase, i: usize) usize {
+    return if (base == .one) i - 1 else i;
+}
+
+pub fn SparseMatrixView(comptime T: type) type {
+    return struct {
+        rows: usize,
+        cols: usize,
+        colptr: []const usize,
+        rowval: []const usize,
+        nzval: []const T,
+    };
+}
+
+pub fn SparseMatrix(comptime T: type) type {
+    return struct {
+        rows: usize,
+        cols: usize,
+        colptr: []usize,
+        rowval: []usize,
+        nzval: []T,
+
+        pub fn deinit(self: *@This(), allocator: std.mem.Allocator) void {
+            allocator.free(self.colptr);
+            allocator.free(self.rowval);
+            allocator.free(self.nzval);
+            self.* = undefined;
+        }
+
+        pub fn view(self: *const @This()) SparseMatrixView(T) {
+            return .{
+                .rows = self.rows,
+                .cols = self.cols,
+                .colptr = self.colptr,
+                .rowval = self.rowval,
+                .nzval = self.nzval,
+            };
+        }
+    };
+}
+
+fn realFromF64(comptime T: type, x: f64) T {
+    const ops = FactorOps(T);
+    const R = ops.RealScalar;
+    return ops.fromReal(@as(R, @floatCast(x)));
+}
+
+fn validateCsc(comptime T: type, mat: SparseMatrixView(T), comptime base: IndexBase) !void {
+    if (mat.colptr.len != mat.cols + 1) return error.DimensionMismatch;
+    if (mat.rowval.len != mat.nzval.len) return error.DimensionMismatch;
+    const zero = encodeIndex(base, 0);
+    if (mat.cols > 0 or mat.rows > 0) {
+        if (mat.colptr[0] != zero) return error.InvalidArgument;
+    }
+    var prev = mat.colptr[0];
+    var j: usize = 0;
+    while (j < mat.cols) : (j += 1) {
+        const cs = mat.colptr[j];
+        const ce = mat.colptr[j + 1];
+        if (cs != prev or ce < cs) return error.InvalidArgument;
+        prev = ce;
+        var last_row: usize = 0;
+        var first = true;
+        var p = decodeIndex(base, cs);
+        const pe = decodeIndex(base, ce);
+        while (p < pe) : (p += 1) {
+            if (p >= mat.rowval.len) return error.InvalidArgument;
+            const r = decodeIndex(base, mat.rowval[p]);
+            if (r >= mat.rows) return error.InvalidArgument;
+            if (!first and r <= last_row) return error.InvalidArgument;
+            last_row = r;
+            first = false;
+        }
+    }
+    if (mat.cols > 0 and decodeIndex(base, mat.colptr[mat.cols]) > mat.rowval.len)
+        return error.InvalidArgument;
+    if (mat.cols == 0 and decodeIndex(base, mat.colptr[0]) != 0) return error.InvalidArgument;
+}
+
+inline fn colStart(comptime base: IndexBase, cp: []const usize, j: usize) usize {
+    return decodeIndex(base, cp[j]);
+}
+inline fn colEnd(comptime base: IndexBase, cp: []const usize, j: usize) usize {
+    return decodeIndex(base, cp[j + 1]);
+}
+
+const Symbolic = struct {
+    n: usize,
+    parent: []usize,
+    Lp: []usize,
+    Li: []usize,
+
+    fn deinit(self: *@This(), allocator: std.mem.Allocator) void {
+        allocator.free(self.parent);
+        allocator.free(self.Lp);
+        allocator.free(self.Li);
+        self.* = undefined;
+    }
+};
+
+fn eliminationTree(allocator: std.mem.Allocator, n: usize, cp: []const usize, rv: []const usize, comptime base: IndexBase) ![]usize {
+    const parent = try allocator.alloc(usize, n);
+    errdefer allocator.free(parent);
+    @memset(parent, n);
+    const ancestor = try allocator.alloc(usize, n);
+    defer allocator.free(ancestor);
+    @memset(ancestor, n);
+    var k: usize = 0;
+    while (k < n) : (k += 1) {
+        const ps = colStart(base, cp, k);
+        const pe = colEnd(base, cp, k);
+        var p = ps;
+        while (p < pe) : (p += 1) {
+            var i = decodeIndex(base, rv[p]);
+            if (i >= k) continue;
+            while (i < k and ancestor[i] != k) {
+                const next = ancestor[i];
+                ancestor[i] = k;
+                if (next == n) parent[i] = k;
+                i = next;
+                if (i == n) break;
+            }
+        }
+    }
+    return parent;
+}
+
+fn symbolicFactor(comptime T: type, allocator: std.mem.Allocator, mat: SparseMatrixView(T), comptime base: IndexBase) !Symbolic {
+    const n = mat.rows;
+    if (n != mat.cols) return error.DimensionMismatch;
+    const parent = try eliminationTree(allocator, n, mat.colptr, mat.rowval, base);
+    errdefer allocator.free(parent);
+    const head = try allocator.alloc(usize, n);
+    defer allocator.free(head);
+    @memset(head, n);
+    const nextsib = try allocator.alloc(usize, n);
+    defer allocator.free(nextsib);
+    @memset(nextsib, n);
+    var c = n;
+    while (c > 0) {
+        c -= 1;
+        const par = parent[c];
+        if (par < n) {
+            nextsib[c] = head[par];
+            head[par] = c;
+        }
+    }
+    const marked = try allocator.alloc(usize, n);
+    defer allocator.free(marked);
+    @memset(marked, n);
+    var stack: std.ArrayListUnmanaged(usize) = .empty;
+    defer stack.deinit(allocator);
+    var li: std.ArrayListUnmanaged(usize) = .empty;
+    errdefer li.deinit(allocator);
+    const lp = try allocator.alloc(usize, n + 1);
+    errdefer allocator.free(lp);
+    lp[0] = 0;
+    var k: usize = 0;
+    while (k < n) : (k += 1) {
+        stack.clearRetainingCapacity();
+        marked[k] = k;
+        try stack.append(allocator, k);
+        var p = colStart(base, mat.colptr, k);
+        const pe = colEnd(base, mat.colptr, k);
+        while (p < pe) : (p += 1) {
+            const i = decodeIndex(base, mat.rowval[p]);
+            if (i > k and marked[i] != k) {
+                marked[i] = k;
+                try stack.append(allocator, i);
+            }
+        }
+        var ch = head[k];
+        while (ch < n) {
+            var q = lp[ch];
+            while (q < lp[ch + 1]) : (q += 1) {
+                const i = li.items[q];
+                if (i > k and marked[i] != k) {
+                    marked[i] = k;
+                    try stack.append(allocator, i);
+                }
+            }
+            ch = nextsib[ch];
+        }
+        std.mem.sort(usize, stack.items, {}, std.sort.asc(usize));
+        try li.appendSlice(allocator, stack.items);
+        lp[k + 1] = li.items.len;
+    }
+    const li_owned = try li.toOwnedSlice(allocator);
+    return .{ .n = n, .parent = parent, .Lp = lp, .Li = li_owned };
+}
+
+fn allocIdentityPerm(allocator: std.mem.Allocator, n: usize, comptime base: IndexBase) ![]usize {
+    const p = try allocator.alloc(usize, n);
+    for (p, 0..) |*v, i| v.* = encodeIndex(base, i);
+    return p;
+}
+
+fn checkSquareCsc(comptime T: type, mat: SparseMatrixView(T), comptime base: IndexBase) !usize {
+    try validateCsc(T, mat, base);
+    if (mat.rows != mat.cols) return error.DimensionMismatch;
+    return mat.rows;
+}
+
+// ---------------------------------------------------------------------------
+// Sparse Cholesky (simplicial left-looking)
+// ---------------------------------------------------------------------------
+
+pub fn CholeskyFactor(comptime T: type, comptime base: IndexBase) type {
+    return struct {
+        n: usize,
+        Lp: []usize,
+        Li: []usize,
+        Lx: []T,
+        p: []usize,
+
+        pub fn deinit(self: *@This(), allocator: std.mem.Allocator) void {
+            allocator.free(self.Lp);
+            allocator.free(self.Li);
+            allocator.free(self.Lx);
+            allocator.free(self.p);
+            self.* = undefined;
+        }
+
+        pub fn nnz(self: *const @This()) usize {
+            return self.Lx.len;
+        }
+
+        pub fn solve(self: *const @This(), x: []T) !void {
+            const ops = FactorOps(T);
+            if (x.len != self.n) return error.DimensionMismatch;
+            try forwardSolve(T, base, self.Lp, self.Li, self.Lx, x, false, false);
+            try backwardSolveH(T, base, self.Lp, self.Li, self.Lx, x, false);
+            _ = ops;
+        }
+    };
+}
+
+pub fn choleskyFactor(
+    comptime T: type,
+    comptime base: IndexBase,
+    allocator: std.mem.Allocator,
+    mat: SparseMatrixView(T),
+    check: bool,
+) !CholeskyFactor(T, base) {
+    const n = try checkSquareCsc(T, mat, base);
+    const ops = FactorOps(T);
+    const Rops = FactorOps(ops.RealScalar);
+    var sym = try symbolicFactor(T, allocator, mat, base);
+    defer sym.deinit(allocator);
+
+    // Row-oriented view of the symbolic factor.
+    const rowptr = try allocator.alloc(usize, n + 1);
+    defer allocator.free(rowptr);
+    @memset(rowptr, 0);
+    for (sym.Li) |r| rowptr[r + 1] += 1;
+    for (1..n + 1) |i| rowptr[i] += rowptr[i - 1];
+    const nnzL = sym.Li.len;
+    const rowcols = try allocator.alloc(usize, nnzL);
+    defer allocator.free(rowcols);
+    const rowpos = try allocator.alloc(usize, nnzL);
+    defer allocator.free(rowpos);
+    const fill = try allocator.dupe(usize, rowptr);
+    defer allocator.free(fill);
+    var j: usize = 0;
+    while (j < n) : (j += 1) {
+        var q = sym.Lp[j];
+        while (q < sym.Lp[j + 1]) : (q += 1) {
+            const r = sym.Li[q];
+            const fp = fill[r];
+            rowcols[fp] = j;
+            rowpos[fp] = q;
+            fill[r] = fp + 1;
+        }
+    }
+
+    const Lx = try allocator.alloc(T, nnzL);
+    errdefer allocator.free(Lx);
+    const x = try allocator.alloc(T, n);
+    defer allocator.free(x);
+    @memset(x, ops.zero());
+
+    var k: usize = 0;
+    while (k < n) : (k += 1) {
+        var p = colStart(base, mat.colptr, k);
+        const pe = colEnd(base, mat.colptr, k);
+        while (p < pe) : (p += 1) {
+            const i = decodeIndex(base, mat.rowval[p]);
+            if (i >= k) x[i] = mat.nzval[p];
+        }
+        var q = rowptr[k];
+        while (q < rowptr[k + 1]) : (q += 1) {
+            const jj = rowcols[q];
+            if (jj >= k) continue;
+            const pstart = rowpos[q];
+            const lkj = Lx[pstart];
+            if (ops.isZero(lkj)) continue;
+            const c = ops.mul(ops.conj(lkj), ops.one());
+            var pp = pstart;
+            while (pp < sym.Lp[jj + 1]) : (pp += 1) {
+                const r = sym.Li[pp];
+                x[r] = ops.sub(x[r], ops.mul(Lx[pp], c));
+            }
+        }
+        const r_val = ops.realVal(x[k]);
+        var d: ops.RealScalar = undefined;
+        if (Rops.ltReal(Rops.zero(), r_val)) {
+            d = Rops.sqrtVal(r_val);
+        } else if (check) {
+            return error.NotPositiveDefinite;
+        } else {
+            d = Rops.sqrtVal(Rops.absVal(r_val));
+        }
+        const df = ops.fromReal(d);
+        var qq = sym.Lp[k];
+        while (qq < sym.Lp[k + 1]) : (qq += 1) {
+            const r = sym.Li[qq];
+            if (r == k) {
+                Lx[qq] = df;
+            } else {
+                Lx[qq] = ops.div(x[r], df);
+            }
+            x[r] = ops.zero();
+        }
+    }
+
+    const Lp_out = try encodePointerArray(allocator, sym.Lp, base);
+    errdefer allocator.free(Lp_out);
+    const Li_out = try encodeIndexArray(allocator, sym.Li, base);
+    errdefer allocator.free(Li_out);
+    const p_out = try allocIdentityPerm(allocator, n, base);
+    return .{ .n = n, .Lp = Lp_out, .Li = Li_out, .Lx = Lx, .p = p_out };
+}
+
+fn encodePointerArray(allocator: std.mem.Allocator, src: []const usize, comptime base: IndexBase) ![]usize {
+    const out = try allocator.alloc(usize, src.len);
+    for (src, 0..) |v, i| out[i] = encodeIndex(base, v);
+    return out;
+}
+fn encodeIndexArray(allocator: std.mem.Allocator, src: []const usize, comptime base: IndexBase) ![]usize {
+    return encodePointerArray(allocator, src, base);
+}
+
+// ---------------------------------------------------------------------------
+// Sparse LDLT (simplicial unpivoted)
+// ---------------------------------------------------------------------------
+
+pub fn LdltFactor(comptime T: type, comptime base: IndexBase) type {
+    return struct {
+        n: usize,
+        Lp: []usize,
+        Li: []usize,
+        Lx: []T,
+        D: []T,
+        p: []usize,
+
+        pub fn deinit(self: *@This(), allocator: std.mem.Allocator) void {
+            allocator.free(self.Lp);
+            allocator.free(self.Li);
+            allocator.free(self.Lx);
+            allocator.free(self.D);
+            allocator.free(self.p);
+            self.* = undefined;
+        }
+
+        pub fn nnz(self: *const @This()) usize {
+            return self.Lx.len + self.n;
+        }
+
+        pub fn solve(self: *const @This(), x: []T) !void {
+            const ops = FactorOps(T);
+            if (x.len != self.n) return error.DimensionMismatch;
+            try forwardSolve(T, base, self.Lp, self.Li, self.Lx, x, true, false);
+            for (0..self.n) |i| {
+                if (ops.isZero(self.D[i])) return error.Singular;
+                x[i] = ops.div(x[i], self.D[i]);
+            }
+            try backwardSolveH(T, base, self.Lp, self.Li, self.Lx, x, true);
+        }
+    };
+}
+
+pub fn ldltFactor(
+    comptime T: type,
+    comptime base: IndexBase,
+    allocator: std.mem.Allocator,
+    mat: SparseMatrixView(T),
+) !LdltFactor(T, base) {
+    const n = try checkSquareCsc(T, mat, base);
+    const ops = FactorOps(T);
+    var sym = try symbolicFactor(T, allocator, mat, base);
+    defer sym.deinit(allocator);
+
+    const rowptr = try allocator.alloc(usize, n + 1);
+    defer allocator.free(rowptr);
+    @memset(rowptr, 0);
+    for (sym.Li) |r| rowptr[r + 1] += 1;
+    for (1..n + 1) |i| rowptr[i] += rowptr[i - 1];
+    const nnzL = sym.Li.len;
+    const rowcols = try allocator.alloc(usize, nnzL);
+    defer allocator.free(rowcols);
+    const rowpos = try allocator.alloc(usize, nnzL);
+    defer allocator.free(rowpos);
+    const fill = try allocator.dupe(usize, rowptr);
+    defer allocator.free(fill);
+    var j: usize = 0;
+    while (j < n) : (j += 1) {
+        var q = sym.Lp[j];
+        while (q < sym.Lp[j + 1]) : (q += 1) {
+            const r = sym.Li[q];
+            const fp = fill[r];
+            rowcols[fp] = j;
+            rowpos[fp] = q;
+            fill[r] = fp + 1;
+        }
+    }
+
+    const Lx = try allocator.alloc(T, nnzL);
+    errdefer allocator.free(Lx);
+    const D = try allocator.alloc(T, n);
+    errdefer allocator.free(D);
+    const x = try allocator.alloc(T, n);
+    defer allocator.free(x);
+    @memset(x, ops.zero());
+
+    var k: usize = 0;
+    while (k < n) : (k += 1) {
+        var p = colStart(base, mat.colptr, k);
+        const pe = colEnd(base, mat.colptr, k);
+        while (p < pe) : (p += 1) {
+            const i = decodeIndex(base, mat.rowval[p]);
+            if (i >= k) x[i] = mat.nzval[p];
+        }
+        var q = rowptr[k];
+        while (q < rowptr[k + 1]) : (q += 1) {
+            const jj = rowcols[q];
+            if (jj >= k) continue;
+            const pstart = rowpos[q];
+            const lkj = Lx[pstart];
+            if (ops.isZero(lkj)) continue;
+            const c = ops.mul(D[jj], ops.conj(lkj));
+            var pp = pstart;
+            while (pp < sym.Lp[jj + 1]) : (pp += 1) {
+                const r = sym.Li[pp];
+                x[r] = ops.sub(x[r], ops.mul(Lx[pp], c));
+            }
+        }
+        const dreal = ops.realVal(x[k]);
+        const dval = ops.fromReal(dreal);
+        if (ops.isZero(dval)) return error.Singular;
+        D[k] = dval;
+        var qq = sym.Lp[k];
+        while (qq < sym.Lp[k + 1]) : (qq += 1) {
+            const r = sym.Li[qq];
+            if (r == k) {
+                Lx[qq] = ops.one();
+            } else {
+                Lx[qq] = ops.div(x[r], dval);
+            }
+            x[r] = ops.zero();
+        }
+    }
+
+    const Lp_out = try encodePointerArray(allocator, sym.Lp, base);
+    errdefer allocator.free(Lp_out);
+    const Li_out = try encodeIndexArray(allocator, sym.Li, base);
+    errdefer allocator.free(Li_out);
+    const p_out = try allocIdentityPerm(allocator, n, base);
+    return .{ .n = n, .Lp = Lp_out, .Li = Li_out, .Lx = Lx, .D = D, .p = p_out };
+}
+
+fn forwardSolve(comptime T: type, comptime base: IndexBase, lp: []const usize, li: []const usize, lx: []const T, x: []T, unit_diag: bool, trans: bool) !void {
+    _ = trans;
+    const ops = FactorOps(T);
+    const n = x.len;
+    var j: usize = 0;
+    while (j < n) : (j += 1) {
+        const s = colStart(base, lp, j);
+        const e = colEnd(base, lp, j);
+        if (!unit_diag) {
+            var diag_pos: ?usize = null;
+            var p = s;
+            while (p < e) : (p += 1) {
+                const r = decodeIndex(base, li[p]);
+                if (r == j) {
+                    diag_pos = p;
+                    break;
+                }
+            }
+            const dp = diag_pos orelse return error.InvalidArgument;
+            if (ops.isZero(lx[dp])) return error.Singular;
+            x[j] = ops.div(x[j], lx[dp]);
+        }
+        var p = s;
+        while (p < e) : (p += 1) {
+            const r = decodeIndex(base, li[p]);
+            if (r <= j) continue;
+            x[r] = ops.sub(x[r], ops.mul(lx[p], x[j]));
+        }
+    }
+}
+
+fn backwardSolveH(comptime T: type, comptime base: IndexBase, lp: []const usize, li: []const usize, lx: []const T, x: []T, unit_diag: bool) !void {
+    const ops = FactorOps(T);
+    const n = x.len;
+    var jj: usize = n;
+    while (jj > 0) {
+        jj -= 1;
+        const j = jj;
+        const s = colStart(base, lp, j);
+        const e = colEnd(base, lp, j);
+        var acc = x[j];
+        var diag_val: ?T = null;
+        var p = s;
+        while (p < e) : (p += 1) {
+            const r = decodeIndex(base, li[p]);
+            if (r > j) {
+                acc = ops.sub(acc, ops.mul(ops.conj(lx[p]), x[r]));
+            } else if (r == j) {
+                diag_val = lx[p];
+            }
+        }
+        if (!unit_diag) {
+            const dv = diag_val orelse return error.InvalidArgument;
+            if (ops.isZero(dv)) return error.Singular;
+            acc = ops.div(acc, ops.conj(dv));
+        }
+        x[j] = acc;
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Sparse LU (Gilbert-Peierls left-looking with partial pivoting)
+// ---------------------------------------------------------------------------
+
+pub fn LuFactor(comptime T: type, comptime base: IndexBase) type {
+    _ = base;
+    return struct {
+        n: usize,
+        Lp: []usize,
+        Li: []usize,
+        Lx: []T,
+        Up: []usize,
+        Ui: []usize,
+        Ux: []T,
+        p: []usize,
+        ip: []usize,
+
+        pub fn deinit(self: *@This(), allocator: std.mem.Allocator) void {
+            allocator.free(self.Lp);
+            allocator.free(self.Li);
+            allocator.free(self.Lx);
+            allocator.free(self.Up);
+            allocator.free(self.Ui);
+            allocator.free(self.Ux);
+            allocator.free(self.p);
+            allocator.free(self.ip);
+            self.* = undefined;
+        }
+    };
+}
+
+pub fn luFactor(
+    comptime T: type,
+    comptime base: IndexBase,
+    allocator: std.mem.Allocator,
+    mat: SparseMatrixView(T),
+) !LuFactor(T, base) {
+    const n = try checkSquareCsc(T, mat, base);
+    const ops = FactorOps(T);
+    const zr = FactorOps(ops.RealScalar).zero();
+    const zT = ops.zero();
+
+    var Lp_l: std.ArrayListUnmanaged(usize) = .empty;
+    errdefer Lp_l.deinit(allocator);
+    var Li_l: std.ArrayListUnmanaged(usize) = .empty;
+    errdefer Li_l.deinit(allocator);
+    var Lx_l: std.ArrayListUnmanaged(T) = .empty;
+    errdefer Lx_l.deinit(allocator);
+    var Up_l: std.ArrayListUnmanaged(usize) = .empty;
+    errdefer Up_l.deinit(allocator);
+    var Ui_l: std.ArrayListUnmanaged(usize) = .empty;
+    errdefer Ui_l.deinit(allocator);
+    var Ux_l: std.ArrayListUnmanaged(T) = .empty;
+    errdefer Ux_l.deinit(allocator);
+
+    try Lp_l.append(allocator, 0);
+    try Up_l.append(allocator, 0);
+
+    const pinv = try allocator.alloc(usize, n);
+    defer allocator.free(pinv);
+    @memset(pinv, n);
+    const p = try allocator.alloc(usize, n);
+    defer allocator.free(p);
+    const x = try allocator.alloc(T, n);
+    defer allocator.free(x);
+    @memset(x, zT);
+    const marked = try allocator.alloc(usize, n);
+    defer allocator.free(marked);
+    @memset(marked, n);
+    const stack = try allocator.alloc(usize, n);
+    defer allocator.free(stack);
+    const xmark = try allocator.alloc(usize, n);
+    defer allocator.free(xmark);
+    @memset(xmark, n);
+    const pattern = try allocator.alloc(usize, n);
+    defer allocator.free(pattern);
+
+    var k: usize = 0;
+    while (k < n) : (k += 1) {
+        var np: usize = 0;
+        var c = colStart(base, mat.colptr, k);
+        const ce = colEnd(base, mat.colptr, k);
+        while (c < ce) : (c += 1) {
+            const i = decodeIndex(base, mat.rowval[c]);
+            x[i] = ops.add(x[i], mat.nzval[c]);
+            if (xmark[i] != k) {
+                xmark[i] = k;
+                pattern[np] = i;
+                np += 1;
+            }
+        }
+        var top: usize = n;
+        c = colStart(base, mat.colptr, k);
+        while (c < ce) : (c += 1) {
+            const i = decodeIndex(base, mat.rowval[c]);
+            if (pinv[i] != n) {
+                top = gpReach(pinv[i], Lp_l.items, Li_l.items, pinv, marked, stack, top, k);
+            }
+        }
+        var j: usize = top;
+        while (j < n) : (j += 1) {
+            const J = stack[j];
+            const pi = p[J];
+            const xj = x[pi];
+            if (ops.isZero(xj)) continue;
+            const ls = Lp_l.items[J];
+            const le = Lp_l.items[J + 1];
+            var q = ls + 1;
+            while (q < le) : (q += 1) {
+                const r = Li_l.items[q];
+                x[r] = ops.sub(x[r], ops.mul(Lx_l.items[q], xj));
+                if (xmark[r] != k) {
+                    xmark[r] = k;
+                    pattern[np] = r;
+                    np += 1;
+                }
+            }
+        }
+        var ipiv: ?usize = null;
+        var amax = zr;
+        var idx: usize = 0;
+        while (idx < np) : (idx += 1) {
+            const r = pattern[idx];
+            if (pinv[r] != n) continue;
+            const t = FactorOps(T).absVal(x[r]);
+            if (FactorOps(ops.RealScalar).ltReal(amax, t)) {
+                amax = t;
+                ipiv = r;
+            }
+        }
+        const pivrow = ipiv orelse return error.Singular;
+        const pivot = x[pivrow];
+        if (ops.isZero(pivot)) return error.Singular;
+        pinv[pivrow] = k;
+        p[k] = pivrow;
+        try Li_l.append(allocator, pivrow);
+        try Lx_l.append(allocator, ops.one());
+        idx = 0;
+        while (idx < np) : (idx += 1) {
+            const r = pattern[idx];
+            const v = x[r];
+            if (ops.isZero(v)) continue;
+            const pi = pinv[r];
+            if (pi != n) {
+                try Ui_l.append(allocator, pi);
+                try Ux_l.append(allocator, v);
+            } else {
+                try Li_l.append(allocator, r);
+                try Lx_l.append(allocator, ops.div(v, pivot));
+            }
+        }
+        try Up_l.append(allocator, Ui_l.items.len);
+        try Lp_l.append(allocator, Li_l.items.len);
+        idx = 0;
+        while (idx < np) : (idx += 1) x[pattern[idx]] = zT;
+    }
+    // convert L row indices to pivot order
+    for (Li_l.items) |*r| r.* = pinv[r.*];
+
+    const Lp_out = try encodePointerArray(allocator, Lp_l.items, base);
+    errdefer allocator.free(Lp_out);
+    const Li_out = try encodeIndexArray(allocator, Li_l.items, base);
+    errdefer allocator.free(Li_out);
+    const Lx_out = try Lx_l.toOwnedSlice(allocator);
+    errdefer allocator.free(Lx_out);
+    const Up_out = try encodePointerArray(allocator, Up_l.items, base);
+    errdefer allocator.free(Up_out);
+    const Ui_out = try encodeIndexArray(allocator, Ui_l.items, base);
+    errdefer allocator.free(Ui_out);
+    const Ux_out = try Ux_l.toOwnedSlice(allocator);
+    errdefer allocator.free(Ux_out);
+    Lp_l.deinit(allocator);
+    Li_l.deinit(allocator);
+    Up_l.deinit(allocator);
+    Ui_l.deinit(allocator);
+    const p_out = try allocator.alloc(usize, n);
+    for (p, 0..) |v, i| p_out[i] = encodeIndex(base, v);
+    const ip_out = try allocator.alloc(usize, n);
+    for (p, 0..) |v, i| ip_out[v] = encodeIndex(base, i);
+    return .{
+        .n = n,
+        .Lp = Lp_out,
+        .Li = Li_out,
+        .Lx = Lx_out,
+        .Up = Up_out,
+        .Ui = Ui_out,
+        .Ux = Ux_out,
+        .p = p_out,
+        .ip = ip_out,
+    };
+}
+
+fn gpReach(J: usize, Lp: []const usize, Li: []const usize, pinv: []const usize, marked: []usize, stack: []usize, top_in: usize, k: usize) usize {
+    if (marked[J] == k) return top_in;
+    marked[J] = k;
+    var top = top_in;
+    var q = Lp[J] + 1;
+    while (q < Lp[J + 1]) : (q += 1) {
+        const r = Li[q];
+        if (pinv[r] != pinv.len) {
+            top = gpReach(pinv[r], Lp, Li, pinv, marked, stack, top, k);
+        }
+    }
+    top -= 1;
+    stack[top] = J;
+    return top;
+}
+
+// Public solve helpers for LU factors (permuted row convention).
+pub fn luSolve(
+    comptime T: type,
+    comptime base: IndexBase,
+    f: *const LuFactor(T, base),
+    b: []const T,
+    x: []T,
+) !void {
+    const ops = FactorOps(T);
+    if (b.len != f.n or x.len != f.n) return error.DimensionMismatch;
+    // gather permuted RHS: y[i] = b[p[i]]
+    for (0..f.n) |i| {
+        const pi = decodeIndex(base, f.p[i]);
+        x[i] = b[pi];
+    }
+    try forwardSolve(T, base, f.Lp, f.Li, f.Lx, x, true, false);
+    // upper solve (column-oriented): solve x[j], then update earlier rows.
+    var jj: usize = f.n;
+    while (jj > 0) {
+        jj -= 1;
+        const j = jj;
+        const s = colStart(base, f.Up, j);
+        const e = colEnd(base, f.Up, j);
+        var diag_val: ?T = null;
+        var p = s;
+        while (p < e) : (p += 1) {
+            const r = decodeIndex(base, f.Ui[p]);
+            if (r == j) {
+                diag_val = f.Ux[p];
+                break;
+            }
+        }
+        const dv = diag_val orelse return error.InvalidArgument;
+        if (ops.isZero(dv)) return error.Singular;
+        x[j] = ops.div(x[j], dv);
+        p = s;
+        while (p < e) : (p += 1) {
+            const r = decodeIndex(base, f.Ui[p]);
+            if (r < j) x[r] = ops.sub(x[r], ops.mul(f.Ux[p], x[j]));
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Sparse Householder QR (generic scalar, natural column ordering)
+// ---------------------------------------------------------------------------
+
+pub fn QrFactor(comptime T: type, comptime base: IndexBase) type {
+    return struct {
+        m: usize,
+        n: usize,
+        Vp: []usize,
+        Vi: []usize,
+        Vx: []T,
+        tau: []T,
+        Rp: []usize,
+        Ri: []usize,
+        Rx: []T,
+
+        pub fn deinit(self: *@This(), allocator: std.mem.Allocator) void {
+            allocator.free(self.Vp);
+            allocator.free(self.Vi);
+            allocator.free(self.Vx);
+            allocator.free(self.tau);
+            allocator.free(self.Rp);
+            allocator.free(self.Ri);
+            allocator.free(self.Rx);
+            self.* = undefined;
+        }
+
+        pub fn solve(self: *const @This(), allocator: std.mem.Allocator, b: []const T, x: []T) !void {
+            const ops = FactorOps(T);
+            if (b.len != self.m or x.len != self.n) return error.DimensionMismatch;
+            const y = try allocator.alloc(T, self.m);
+            defer allocator.free(y);
+            @memcpy(y, b);
+            // Q^H b = H_0 ... H_{k-1} b? Q = H_0 H_1 ...; apply H_0 first then ...
+            var j: usize = 0;
+            while (j < self.n) : (j += 1) {
+                const s = colStart(base, self.Vp, j);
+                const e = colEnd(base, self.Vp, j);
+                var dot = ops.zero();
+                var p = s;
+                while (p < e) : (p += 1) {
+                    const r = decodeIndex(base, self.Vi[p]);
+                    dot = ops.add(dot, ops.mul(ops.conj(self.Vx[p]), y[r]));
+                }
+                dot = ops.mul(ops.conj(self.tau[j]), dot);
+                if (!ops.isZero(dot)) {
+                    p = s;
+                    while (p < e) : (p += 1) {
+                        const r = decodeIndex(base, self.Vi[p]);
+                        y[r] = ops.sub(y[r], ops.mul(self.Vx[p], dot));
+                    }
+                }
+            }
+            // back substitution R x = y[0:n], column-oriented
+            var jj: usize = self.n;
+            while (jj > 0) {
+                jj -= 1;
+                const col = jj;
+                const s = colStart(base, self.Rp, col);
+                const e = colEnd(base, self.Rp, col);
+                var diag_val: ?T = null;
+                var p = s;
+                while (p < e) : (p += 1) {
+                    const r = decodeIndex(base, self.Ri[p]);
+                    if (r == col) {
+                        diag_val = self.Rx[p];
+                        break;
+                    }
+                }
+                const dv = diag_val orelse return error.InvalidArgument;
+                if (ops.isZero(dv)) return error.Singular;
+                x[col] = ops.div(y[col], dv);
+                p = s;
+                while (p < e) : (p += 1) {
+                    const r = decodeIndex(base, self.Ri[p]);
+                    if (r < col) y[r] = ops.sub(y[r], ops.mul(self.Rx[p], x[col]));
+                }
+            }
+        }
+    };
+}
+
+pub fn qrFactor(
+    comptime T: type,
+    comptime base: IndexBase,
+    allocator: std.mem.Allocator,
+    mat: SparseMatrixView(T),
+) !QrFactor(T, base) {
+    const ops = FactorOps(T);
+    try validateCsc(T, mat, base);
+    const m = mat.rows;
+    const n = mat.cols;
+    if (m < n) return error.DimensionMismatch;
+    var Vp_l: std.ArrayListUnmanaged(usize) = .empty;
+    errdefer Vp_l.deinit(allocator);
+    var Vi_l: std.ArrayListUnmanaged(usize) = .empty;
+    errdefer Vi_l.deinit(allocator);
+    var Vx_l: std.ArrayListUnmanaged(T) = .empty;
+    errdefer Vx_l.deinit(allocator);
+    var Rp_l: std.ArrayListUnmanaged(usize) = .empty;
+    errdefer Rp_l.deinit(allocator);
+    var Ri_l: std.ArrayListUnmanaged(usize) = .empty;
+    errdefer Ri_l.deinit(allocator);
+    var Rx_l: std.ArrayListUnmanaged(T) = .empty;
+    errdefer Rx_l.deinit(allocator);
+    const tau = try allocator.alloc(T, n);
+    errdefer allocator.free(tau);
+    try Vp_l.append(allocator, 0);
+    try Rp_l.append(allocator, 0);
+    const x = try allocator.alloc(T, m);
+    defer allocator.free(x);
+
+    var k: usize = 0;
+    while (k < n) : (k += 1) {
+        @memset(x, ops.zero());
+        var p = colStart(base, mat.colptr, k);
+        const pe = colEnd(base, mat.colptr, k);
+        while (p < pe) : (p += 1) {
+            const r = decodeIndex(base, mat.rowval[p]);
+            x[r] = ops.add(x[r], mat.nzval[p]);
+        }
+        // apply previous reflectors H_j to x
+        var j: usize = 0;
+        while (j < k) : (j += 1) {
+            const vs = Vp_l.items[j];
+            const ve = Vp_l.items[j + 1];
+            var dot = ops.zero();
+            var q = vs;
+            while (q < ve) : (q += 1) {
+                const r = Vi_l.items[q];
+                dot = ops.add(dot, ops.mul(ops.conj(Vx_l.items[q]), x[r]));
+            }
+            dot = ops.mul(tau[j], dot);
+            if (!ops.isZero(dot)) {
+                q = vs;
+                while (q < ve) : (q += 1) {
+                    const r = Vi_l.items[q];
+                    x[r] = ops.sub(x[r], ops.mul(Vx_l.items[q], dot));
+                }
+            }
+        }
+        // Store the upper part of R(:,k) before modifying x for the reflector.
+        var rr: usize = 0;
+        while (rr < k) : (rr += 1) {
+            if (!ops.isZero(x[rr])) {
+                try Ri_l.append(allocator, rr);
+                try Rx_l.append(allocator, x[rr]);
+            }
+        }
+        // compute scaled norm over x[k:m]
+        const R = ops.RealScalar;
+        const Rops = FactorOps(R);
+        var scale = Rops.zero();
+        var i: usize = k;
+        while (i < m) : (i += 1) {
+            const t = ops.absVal(x[i]);
+            if (Rops.ltReal(scale, t)) scale = t;
+        }
+        var nrm = Rops.zero();
+        if (!Rops.isZero(scale)) {
+            const invs = Rops.div(Rops.one(), scale);
+            var ss = Rops.zero();
+            i = k;
+            while (i < m) : (i += 1) {
+                const yv = ops.mul(x[i], ops.fromReal(invs));
+                ss = Rops.add(ss, ops.abs2Real(yv));
+            }
+            nrm = Rops.mul(scale, Rops.sqrtVal(ss));
+        }
+        var sigma: T = ops.zero();
+        var tk: T = ops.zero();
+        if (Rops.isZero(nrm)) {
+            x[k] = ops.one();
+        } else {
+            const alpha = x[k];
+            const mag = ops.absVal(alpha);
+            if (Rops.isZero(mag)) {
+                sigma = ops.fromReal(nrm);
+            } else {
+                const sign = ops.div(alpha, ops.fromReal(mag));
+                sigma = ops.neg(ops.mul(sign, ops.fromReal(nrm)));
+            }
+            const beta = ops.sub(alpha, sigma);
+            x[k] = ops.one();
+            i = k + 1;
+            while (i < m) : (i += 1) x[i] = ops.div(x[i], beta);
+            var vv = Rops.one();
+            i = k + 1;
+            while (i < m) : (i += 1) vv = Rops.add(vv, ops.abs2Real(x[i]));
+            const two = Rops.add(Rops.one(), Rops.one());
+            const tau_r = Rops.div(two, vv);
+            tk = ops.fromReal(tau_r);
+        }
+        tau[k] = tk;
+        // R diagonal entry in column k.
+        try Ri_l.append(allocator, k);
+        try Rx_l.append(allocator, sigma);
+        try Rp_l.append(allocator, Ri_l.items.len);
+        // Store V column k (unit diagonal at row k + nonzero tail).
+        x[k] = ops.one();
+        i = k;
+        while (i < m) : (i += 1) {
+            const v = if (i == k) ops.one() else x[i];
+            if (!ops.isZero(v)) {
+                try Vi_l.append(allocator, i);
+                try Vx_l.append(allocator, v);
+            }
+        }
+        try Vp_l.append(allocator, Vi_l.items.len);
+    }
+    const Vp_out = try encodePointerArray(allocator, Vp_l.items, base);
+    const Vi_out = try encodeIndexArray(allocator, Vi_l.items, base);
+    const Rp_out = try encodePointerArray(allocator, Rp_l.items, base);
+    const Ri_out = try encodeIndexArray(allocator, Ri_l.items, base);
+    Vp_l.deinit(allocator);
+    Vi_l.deinit(allocator);
+    Rp_l.deinit(allocator);
+    Ri_l.deinit(allocator);
+    const Vx_out = try Vx_l.toOwnedSlice(allocator);
+    const Rx_out = try Rx_l.toOwnedSlice(allocator);
+    return .{
+        .m = m,
+        .n = n,
+        .Vp = Vp_out,
+        .Vi = Vi_out,
+        .Vx = Vx_out,
+        .tau = tau,
+        .Rp = Rp_out,
+        .Ri = Ri_out,
+        .Rx = Rx_out,
+    };
+}
+
+// ---------------------------------------------------------------------------
+// Tests
+// ---------------------------------------------------------------------------
+
+const testing = std.testing;
+
+const Quad = struct {
+    v: f64,
+    pub const Base = f64;
+    pub fn zero() @This() {
+        return .{ .v = 0 };
+    }
+    pub fn one() @This() {
+        return .{ .v = 1 };
+    }
+    pub fn add(a: @This(), b: @This()) @This() {
+        return .{ .v = a.v + b.v };
+    }
+    pub fn sub(a: @This(), b: @This()) @This() {
+        return .{ .v = a.v - b.v };
+    }
+    pub fn mul(a: @This(), b: @This()) @This() {
+        return .{ .v = a.v * b.v };
+    }
+    pub fn div(a: @This(), b: @This()) @This() {
+        return .{ .v = a.v / b.v };
+    }
+    pub fn mulAdd(a: @This(), b: @This(), c: @This()) @This() {
+        return .{ .v = a.v * b.v + c.v };
+    }
+    pub fn neg(a: @This()) @This() {
+        return .{ .v = -a.v };
+    }
+    pub fn isZero(a: @This()) bool {
+        return a.v == 0;
+    }
+    pub fn isOne(a: @This()) bool {
+        return a.v == 1;
+    }
+    pub fn absVal(a: @This()) f64 {
+        return @abs(a.v);
+    }
+    pub fn sqrtVal(a: f64) f64 {
+        return @sqrt(a);
+    }
+    pub fn realVal(a: @This()) f64 {
+        return a.v;
+    }
+    pub fn fromReal(a: f64) @This() {
+        return .{ .v = a };
+    }
+    pub fn conj(a: @This()) @This() {
+        return a;
+    }
+    pub fn realPart(a: @This()) @This() {
+        return a;
+    }
+    pub fn lt(a: f64, b: f64) bool {
+        return a < b;
+    }
+};
+
+fn buildLaplacian(comptime T: type, comptime base: IndexBase, allocator: std.mem.Allocator, n: usize) !SparseMatrix(T) {
+    const N = n * n;
+    var I: std.ArrayListUnmanaged(usize) = .empty;
+    defer I.deinit(allocator);
+    var J: std.ArrayListUnmanaged(usize) = .empty;
+    defer J.deinit(allocator);
+    var V: std.ArrayListUnmanaged(T) = .empty;
+    defer V.deinit(allocator);
+    const ops = FactorOps(T);
+    var jj0: usize = 0;
+    while (jj0 < n) : (jj0 += 1) {
+        var ii0: usize = 0;
+        while (ii0 < n) : (ii0 += 1) {
+            const k = jj0 * n + ii0;
+            try I.append(allocator, k);
+            try J.append(allocator, k);
+            try V.append(allocator, realFromF64(T, 4));
+            if (ii0 > 0) {
+                try I.append(allocator, k);
+                try J.append(allocator, k - 1);
+                try V.append(allocator, ops.neg(ops.one()));
+            }
+            if (ii0 + 1 < n) {
+                try I.append(allocator, k);
+                try J.append(allocator, k + 1);
+                try V.append(allocator, ops.neg(ops.one()));
+            }
+            if (jj0 > 0) {
+                try I.append(allocator, k);
+                try J.append(allocator, k - n);
+                try V.append(allocator, ops.neg(ops.one()));
+            }
+            if (jj0 + 1 < n) {
+                try I.append(allocator, k);
+                try J.append(allocator, k + n);
+                try V.append(allocator, ops.neg(ops.one()));
+            }
+        }
+    }
+    // sort triplets by (col, row) with simple insertion/counting via std.sort
+    const Trip = struct { r: usize, c: usize, v: T };
+    var trips = try allocator.alloc(Trip, I.items.len);
+    defer allocator.free(trips);
+    for (I.items, J.items, V.items, 0..) |r, c, v, idx| trips[idx] = .{ .r = r, .c = c, .v = v };
+    std.mem.sort(Trip, trips, {}, struct {
+        fn less(_: void, a: Trip, b: Trip) bool {
+            if (a.c != b.c) return a.c < b.c;
+            return a.r < b.r;
+        }
+    }.less);
+    const cp = try allocator.alloc(usize, N + 1);
+    errdefer allocator.free(cp);
+    @memset(cp, 0);
+    for (trips) |t| cp[t.c + 1] += 1;
+    for (1..N + 1) |i| cp[i] += cp[i - 1];
+    const rv = try allocator.alloc(usize, trips.len);
+    errdefer allocator.free(rv);
+    const xv = try allocator.alloc(T, trips.len);
+    errdefer allocator.free(xv);
+    // encode colptr/rowval in selected base
+    for (0..N + 1) |i| cp[i] = encodeIndex(base, cp[i]);
+    for (trips, 0..) |t, idx| {
+        rv[idx] = encodeIndex(base, t.r);
+        xv[idx] = t.v;
+    }
+    return .{ .rows = N, .cols = N, .colptr = cp, .rowval = rv, .nzval = xv };
+}
+
+test "sparse cholesky generic scalar and index bases" {
+    if (@typeInfo(f64) != .float) return;
+    const types = .{ f64, Quad };
+    inline for (types) |T| {
+        inline for (.{ IndexBase.zero, IndexBase.one }) |base| {
+            const allocator = testing.allocator;
+            var A = try buildLaplacian(T, base, allocator, 3);
+            defer A.deinit(allocator);
+            var F = try choleskyFactor(T, base, allocator, A.view(), true);
+            defer F.deinit(allocator);
+            const n = A.rows;
+            var b = try allocator.alloc(T, n);
+            defer allocator.free(b);
+            var x = try allocator.alloc(T, n);
+            defer allocator.free(x);
+            const ops = FactorOps(T);
+            for (0..n) |i| {
+                b[i] = realFromF64(T, @floatFromInt(i + 1));
+                x[i] = b[i];
+            }
+            try F.solve(x);
+            // residual A*x - b via sparse matvec
+            var maxerr: f64 = 0;
+            for (0..n) |row| {
+                var s = ops.zero();
+                for (0..n) |col| {
+                    const cs = decodeIndex(base, A.colptr[col]);
+                    const ce = decodeIndex(base, A.colptr[col + 1]);
+                    var p = cs;
+                    while (p < ce) : (p += 1) {
+                        if (decodeIndex(base, A.rowval[p]) == row) s = ops.add(s, ops.mul(A.nzval[p], x[col]));
+                    }
+                }
+                const r = ops.absVal(ops.sub(s, b[row]));
+                if (r > maxerr) maxerr = r;
+            }
+            try testing.expect(maxerr < 1e-10);
+        }
+    }
+}
+
+test "sparse ldlt lu qr f64 index bases" {
+    if (@typeInfo(f64) != .float) return;
+    inline for (.{ IndexBase.zero, IndexBase.one }) |base| {
+        const allocator = testing.allocator;
+        var A = try buildLaplacian(f64, base, allocator, 3);
+        defer A.deinit(allocator);
+        const n = 9;
+        const b = [_]f64{ 1, 2, 3, 4, 5, 6, 7, 8, 9 };
+        // LDLT
+        var Fl = try ldltFactor(f64, base, allocator, A.view());
+        defer Fl.deinit(allocator);
+        var x: [9]f64 = undefined;
+        @memcpy(&x, &b);
+        try Fl.solve(&x);
+        var err: f64 = 0;
+        for (0..n) |row| {
+            var s: f64 = 4 * x[row];
+            if (row >= 3) s -= x[row - 3];
+            if (row + 3 < n) s -= x[row + 3];
+            if (row % 3 > 0) s -= x[row - 1];
+            if (row % 3 < 2) s -= x[row + 1];
+            err = @max(err, @abs(s - b[row]));
+        }
+        try testing.expect(err < 1e-10);
+        // LU
+        var Flu = try luFactor(f64, base, allocator, A.view());
+        defer Flu.deinit(allocator);
+        var y: [9]f64 = undefined;
+        try luSolve(f64, base, &Flu, &b, &y);
+        try testing.expectApproxEqAbs(@as(f64, 0), y[0] - x[0], 1e-10);
+        // QR
+        var Fq = try qrFactor(f64, base, allocator, A.view());
+        defer Fq.deinit(allocator);
+        var z: [9]f64 = undefined;
+        try Fq.solve(allocator, &b, &z);
+        var qerr: f64 = 0;
+        for (0..n) |row| {
+            var s: f64 = 4 * z[row];
+            if (row >= 3) s -= z[row - 3];
+            if (row + 3 < n) s -= z[row + 3];
+            if (row % 3 > 0) s -= z[row - 1];
+            if (row % 3 < 2) s -= z[row + 1];
+            qerr = @max(qerr, @abs(s - b[row]));
+        }
+        try testing.expect(qerr < 1e-10);
+    }
+}

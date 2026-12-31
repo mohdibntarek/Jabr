@@ -25,6 +25,30 @@ function supernodal_lu(
     pivot::Symbol=:full,
     q::Vector{Int}=collect(1:size(A, 2));
     supernode_min::Int=16,
+    max_width::Int=_lu_supernode_cap(size(A, 1)),
+    enabled::Bool=false,
+)
+    n = size(A, 1)
+    size(A, 2) == n || throw(DimensionMismatch("LU requires a square matrix"))
+    full = pivot === :full
+    full ||
+        pivot === :within ||
+        throw(ArgumentError("unknown pivoting strategy :$pivot (use :full or :within)"))
+    full && return _supernodal_lu_faer(
+        A, tol, q; supernode_min=supernode_min, max_width=max_width, enabled=enabled
+    )
+    return _supernodal_lu_legacy(
+        A, tol, pivot, q; supernode_min=supernode_min, max_width=max_width
+    )
+end
+
+function _supernodal_lu_legacy(
+    A::SparseMatrixCSC,
+    tol::Real=0.0,
+    pivot::Symbol=:full,
+    q::Vector{Int}=collect(1:size(A, 2));
+    supernode_min::Int=16,
+    max_width::Int=_lu_supernode_cap(size(A, 1)),
 )
     n = size(A, 1)
     size(A, 2) == n || throw(DimensionMismatch("LU requires a square matrix"))
@@ -36,7 +60,9 @@ function supernodal_lu(
 
     parent = etree_ata(A)
     pos, subsize = _etree_pos(parent)
-    sup_first, sup_last, col2sup = _lu_supernodes(parent, supernode_min)
+    sup_first, sup_last, col2sup = _lu_supernodes(
+        parent, supernode_min; max_width=max_width
+    )
     ns = length(sup_first)
 
     # supernodal assembly tree (children have smaller first columns)
@@ -76,7 +102,7 @@ function supernodal_lu(
             push!(rows_by_pos[pos[lm]], r)
         end
     end
-    At = transpose(A)
+    At = _transpose_cached(A)
 
     # per-supernode dense factors and frontal geometry
     Ld = Vector{Matrix{T}}(undef, ns)
@@ -117,7 +143,7 @@ function supernodal_lu(
     cidx_d = Int[]
 
     # No `try/finally` (it would block Mooncake from compiling a rule through the
-    # factorization, see `_with_single_blas`): the scratch arena is released on
+    # factorization, see `_with_single_blas`): the Bumper scratch is released on
     # the normal path. An unexpected exception leaves the task-local buffer
     # un-reset; the next factorization call reuses and resets it.
     @inbounds for s in 1:ns
@@ -196,7 +222,7 @@ function supernodal_lu(
             wd = sup_last[d] - sup_first[d] + 1
             # update: F[ridx, cidx] -= Ld[ridx_in_d, 1:wd] * Ud[1:wd, cidx_in_d]
             G = _bump_matrix_raw_strided!(T, length(ridx), length(cidx))
-            _smul!(G, view(Ldd, ridx_d, 1:wd), view(Udd, 1:wd, cidx_d))
+            mul!(G, view(Ldd, ridx_d, 1:wd), view(Udd, 1:wd, cidx_d))
             for (ii, ri) in enumerate(ridx), (jj, ci) in enumerate(cidx)
                 F[ri, ci] -= G[ii, jj]
             end

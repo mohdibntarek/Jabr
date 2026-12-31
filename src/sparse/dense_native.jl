@@ -28,31 +28,11 @@ the effective dense (or BLAS, for dense-front diagonal blocks) backend selects
 host LAPACK.
 """
 function _lapack_chol_lower!(A::AbstractMatrix{T}, check::Bool) where {T}
-    if _use_host_blas(T) && A isa StridedMatrix{T} && stride(A, 1) == 1
-        _, info = LinearAlgebra.LAPACK.potrf!('L', A)
-        if check && info > 0
-            throw(PosDefException(info))
-        end
-        return A
-    end
-    return _generic_chol_lower!(A, check)
+    return _jul_chol_lower!(A, check)
 end
 
 function _blocked_chol_lower!(A::AbstractMatrix{T}, bs::Int, check::Bool) where {T}
-    n = size(A, 1)
-    backend = _effective_dense_backend(T)
-    if backend === :lapack &&
-        _use_host_blas(T) &&
-        n > _BLAS_MIN &&
-        A isa StridedMatrix{T} &&
-        stride(A, 1) == 1
-        _, info = LinearAlgebra.LAPACK.potrf!('L', A)
-        if check && info > 0
-            throw(PosDefException(info))
-        end
-        return A
-    end
-    return _generic_chol_lower!(A, check)
+    return _jul_chol_lower!(A, check)
 end
 
 # ---------------------------------------------------------------------------
@@ -340,11 +320,12 @@ function _larfb!(
 end
 
 function _blocked_qr!(A::AbstractMatrix{T}, tau::Vector{T}, bs::Int) where {T}
-    m, n = size(A)
+    m = Int(size(A, 1))
+    n = Int(size(A, 2))
     k = min(m, n)
     i = 1
     @inbounds while i <= k
-        ib = min(bs, k - i + 1)
+        ib = min(bs, k - i + 1)::Int
         # factor the panel A[i:m, i:i+ib-1] (elementary reflectors within the panel)
         _unblocked_qr!(view(A, i:m, i:(i + ib - 1)), view(tau, i:(i + ib - 1)))
         if i + ib <= n
@@ -353,7 +334,8 @@ function _blocked_qr!(A::AbstractMatrix{T}, tau::Vector{T}, bs::Int) where {T}
             # below it. The block reflector H = I - V T Vᴴ needs the unit-diagonal,
             # unit-lower-trapezoidal V: diagonal = 1, subdiagonal = the reflectors,
             # and a *zero* strictly-upper triangle (which would otherwise hold R).
-            Vunit = zeros(T, m - i + 1, ib)
+            Vunit = Matrix{T}(undef, m - i + 1, ib)
+            fill!(Vunit, zero(T))
             @inbounds for j in 1:ib
                 Vunit[j, j] = one(T)
                 for r in (j + 1):(m - i + 1)

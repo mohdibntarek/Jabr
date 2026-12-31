@@ -107,6 +107,21 @@ typedef struct jabr_vector {
     ptrdiff_t inc; /* signed stride in elements */
 } jabr_vector;
 
+/*
+ * Sparse matrix descriptor (compressed sparse columns, 0-based).
+ * `colptr` has `cols + 1` entries with `colptr[0] == 0`; `rowval` has `nnz`
+ * row indices sorted ascending inside each column; `data` points at `nnz`
+ * values of the scalar type. The descriptor borrows all arrays for the call.
+ */
+typedef struct jabr_sparse_csc {
+    const void *data;
+    const size_t *colptr;
+    const size_t *rowval;
+    size_t rows;
+    size_t cols;
+    size_t nnz;
+} jabr_sparse_csc;
+
 typedef struct jabr_workspace jabr_workspace;
 
 /* Opaque storage for the scalar types C lacks (16 bytes, 16-byte aligned). */
@@ -414,6 +429,51 @@ JABR_DECLARE_FACTORIZATIONS(c32, jabr_c32)
 JABR_DECLARE_FACTORIZATIONS(c64, jabr_c64)
 JABR_DECLARE_FACTORIZATIONS(c80, jabr_c80)
 JABR_DECLARE_FACTORIZATIONS(c128, jabr_c128)
+
+/*
+ * Sparse direct factorizations (0-based CSC input, opaque factor handles).
+ * Each factor constructor allocates an opaque handle in `*out`; the factor
+ * can be used for repeated solves with `jabr_<t>_sparse_factor_solve` and must
+ * be released with `jabr_<t>_sparse_factor_free`.
+ *
+ *   jabr_<t>_sparse_cholesky_factor(a, check, &out, &info);
+ *   jabr_<t>_sparse_ldlt_factor(a, &out, &info);
+ *   jabr_<t>_sparse_lu_factor(a, &out, &info);
+ *   jabr_<t>_sparse_qr_factor(a, &out, &info);
+ *   jabr_<t>_sparse_factor_solve(handle, b, x);
+ *   jabr_<t>_sparse_factor_free(handle);
+ *
+ * `b` and `x` are column vectors of T: length rows for QR input and length
+ * cols for the solution (square factors have rows == cols). For QR, b has
+ * `rows` entries and x has `cols` entries (least-squares solve when tall).
+ * `info` receives 0 on success (nonzero pivot position is reserved for future
+ * detailed diagnostics). Invalid or unsorted CSC data returns
+ * JABR_INVALID_ARGUMENT; non-positive Cholesky pivots return
+ * JABR_NOT_POSITIVE_DEFINITE when `check` is nonzero, zero pivots return
+ * JABR_SINGULAR.
+ */
+#define JABR_DECLARE_SPARSE_FACTORIZATIONS(t, T)                                           \
+    jabr_status jabr_##t##_sparse_cholesky_factor(const jabr_sparse_csc *a, int check,     \
+        void **out, size_t *info);                                                         \
+    jabr_status jabr_##t##_sparse_ldlt_factor(const jabr_sparse_csc *a, void **out,        \
+        size_t *info);                                                                     \
+    jabr_status jabr_##t##_sparse_lu_factor(const jabr_sparse_csc *a, void **out,          \
+        size_t *info);                                                                     \
+    jabr_status jabr_##t##_sparse_qr_factor(const jabr_sparse_csc *a, void **out,          \
+        size_t *info);                                                                     \
+    jabr_status jabr_##t##_sparse_factor_solve(const void *factor, const T *b, T *x);      \
+    void jabr_##t##_sparse_factor_free(void *factor);
+
+JABR_DECLARE_SPARSE_FACTORIZATIONS(f16, _Float16)
+JABR_DECLARE_SPARSE_FACTORIZATIONS(f32, float)
+JABR_DECLARE_SPARSE_FACTORIZATIONS(f64, double)
+JABR_DECLARE_SPARSE_FACTORIZATIONS(f80, jabr_f80)
+JABR_DECLARE_SPARSE_FACTORIZATIONS(f128, jabr_f128)
+JABR_DECLARE_SPARSE_FACTORIZATIONS(c16, jabr_c16)
+JABR_DECLARE_SPARSE_FACTORIZATIONS(c32, jabr_c32)
+JABR_DECLARE_SPARSE_FACTORIZATIONS(c64, jabr_c64)
+JABR_DECLARE_SPARSE_FACTORIZATIONS(c80, jabr_c80)
+JABR_DECLARE_SPARSE_FACTORIZATIONS(c128, jabr_c128)
 
 /*
  * Dense spectral decompositions (same workspace/layout conventions as the

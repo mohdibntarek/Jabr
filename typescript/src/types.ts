@@ -46,6 +46,17 @@ export interface VecRef {
   inc: number;
 }
 
+/** Borrowed 0-based CSC descriptor matching the C ABI `jabr_sparse_csc`. */
+export interface SparseCscRef {
+  /** Interleaved scalar values (`nnz * components(dtype)` components). */
+  data: RealTypedArray;
+  colptr: ArrayLike<number>;
+  rowval: ArrayLike<number>;
+  rows: number;
+  cols: number;
+  nnz: number;
+}
+
 export function isComplex(tag: Dtype): boolean {
   return tag === "c32" || tag === "c64";
 }

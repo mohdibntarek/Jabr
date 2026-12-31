@@ -641,6 +641,42 @@ public sealed unsafe class Workspace : IDisposable
         return new LQFactor(this, a.Rows, a.Cols, qr);
     }
 
+    // ------------------------------------------------------------------
+    // Sparse direct factorizations
+    // ------------------------------------------------------------------
+
+    /// <summary>Sparse Cholesky factorization of a 0-based CSC matrix.</summary>
+    [MethodImpl(MethodImplOptions.Synchronized)]
+    public SparseCholeskyFactor SparseCholesky(SparseMatrix a, bool check = true)
+    {
+        EnsureOpen();
+        return new SparseCholeskyFactor(a, check);
+    }
+
+    /// <summary>Sparse LDL^T factorization of a symmetric 0-based CSC matrix.</summary>
+    [MethodImpl(MethodImplOptions.Synchronized)]
+    public SparseLDLTFactor SparseLdlt(SparseMatrix a)
+    {
+        EnsureOpen();
+        return new SparseLDLTFactor(a);
+    }
+
+    /// <summary>Sparse LU factorization with partial pivoting.</summary>
+    [MethodImpl(MethodImplOptions.Synchronized)]
+    public SparseLUFactor SparseLu(SparseMatrix a)
+    {
+        EnsureOpen();
+        return new SparseLUFactor(a);
+    }
+
+    /// <summary>Sparse Householder QR factorization (requires rows >= cols).</summary>
+    [MethodImpl(MethodImplOptions.Synchronized)]
+    public SparseQRFactor SparseQr(SparseMatrix a)
+    {
+        EnsureOpen();
+        return new SparseQRFactor(a);
+    }
+
     [MethodImpl(MethodImplOptions.Synchronized)]
     public Matrix Solve(Matrix a, Matrix b)
     {

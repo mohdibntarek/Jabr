@@ -16,7 +16,7 @@
 #   Nv[i]    <  0   : i is in the current pivot element (negated)
 
 const AMD_EMPTY = -1
-@inline _flip(i::Int) = -i - 2
+@inline _amd_flip(i::Int) = -i - 2
 @inline _unflip(i::Int) = -i - 2   # FLIP is an involution
 
 function _amd_faithful(
@@ -63,7 +63,7 @@ function _amd_faithful(
     @inbounds for i in 0:(n - 1)
         d = deg[i + 1]
         if d == 0
-            elen[i + 1] = _flip(1)
+            elen[i + 1] = _amd_flip(1)
             nel += 1
             pe[i + 1] = AMD_EMPTY
             w[i + 1] = 0
@@ -164,7 +164,7 @@ function _amd_faithful(
                 end
             end
             # absorb element e into me
-            pe[e + 1] = _flip(me)
+            pe[e + 1] = _amd_flip(me)
             w[e + 1] = 0
         end
         # scan supervariables in me's list
@@ -197,7 +197,7 @@ function _amd_faithful(
         degree[me + 1] = degme
         pe[me + 1] = pme1
         len[me + 1] = pme2 - pme1 + 1
-        elen[me + 1] = _flip(nvpiv + degme)
+        elen[me + 1] = _amd_flip(nvpiv + degme)
 
         # ---- Scan 1: compute W[e] - wflg = |Le \ Lme| ----
         wflg = _clear_flag(w, wflg, n)
@@ -236,7 +236,7 @@ function _amd_faithful(
                 we == 0 && continue
                 dext = we - wflg
                 if aggressive && dext <= 0
-                    pe[e + 1] = _flip(me)
+                    pe[e + 1] = _amd_flip(me)
                     w[e + 1] = 0
                 else
                     dg += dext
@@ -258,7 +258,7 @@ function _amd_faithful(
 
             if nke == 0 && nks == 0
                 # mass elimination: absorb i into me
-                pe[i + 1] = _flip(me)
+                pe[i + 1] = _amd_flip(me)
                 nvi = -nv[i + 1]
                 degme -= nvi
                 nvpiv += nvi
@@ -281,8 +281,8 @@ function _amd_faithful(
                     h = mod(hash, n)
                     j = head[h + 1]
                     if j <= AMD_EMPTY
-                        next[i + 1] = _flip(j)
-                        head[h + 1] = _flip(i)
+                        next[i + 1] = _amd_flip(j)
+                        head[h + 1] = _amd_flip(i)
                     else
                         next[i + 1] = last[j + 1]
                         last[j + 1] = i
@@ -329,7 +329,7 @@ function _amd_faithful(
                             p3 += 1
                         end
                         if ok
-                            pe[jj + 1] = _flip(ii)
+                            pe[jj + 1] = _amd_flip(ii)
                             nv[ii + 1] += nv[jj + 1]
                             nv[jj + 1] = 0
                             elen[jj + 1] = AMD_EMPTY
@@ -380,8 +380,8 @@ function _amd_faithful(
 
     # ---- restore Pe and Elen (FLIP both) ----
     @inbounds for i in 0:(n - 1)
-        pe[i + 1] = _flip(pe[i + 1])
-        elen[i + 1] = _flip(elen[i + 1])
+        pe[i + 1] = _amd_flip(pe[i + 1])
+        elen[i + 1] = _amd_flip(elen[i + 1])
     end
 
     # ---- path compression: non-principal variables point to their element ----

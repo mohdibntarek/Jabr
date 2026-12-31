@@ -723,3 +723,228 @@ check("numpy eig complex output, NaN input and NaN tolerances", {
     inherits(try(jabr_eigen(RT, uplo = "X"), silent = TRUE), "try-error") &&
     inherits(try(jabr_numpy$svd(RT, full_matrices = 1), silent = TRUE), "try-error")
 })
+
+# ---- Sparse direct factorizations -----------------------------------------
+dense_to_csc <- function(A, base = 0L) {
+  nr <- nrow(A)
+  nc <- ncol(A)
+  values <- if (is.complex(A)) complex(0) else numeric(0)
+  rowval <- integer(0)
+  colptr <- numeric(nc + 1L)
+  count <- 0L
+  for (j in seq_len(nc)) {
+    colptr[j] <- count + base
+    for (i in seq_len(nr)) {
+      v <- A[i, j]
+      if (v != 0) {
+        rowval <- c(rowval, as.integer(i - 1L + base))
+        values <- c(values, v)
+        count <- count + 1L
+      }
+    }
+  }
+  colptr[nc + 1L] <- count + base
+  list(colptr = colptr, rowval = rowval, values = values, nrow = nr, ncol = nc)
+}
+
+A_sp <- matrix(c(4, 1, 0, 1, 4, 1, 0, 1, 4), 3, 3)
+b_sp <- c(1, -2, 3.5)
+B_sp <- cbind(b_sp, c(2, 0.5, -1))
+for (base in c(0L, 1L)) {
+  csc <- dense_to_csc(A_sp, base)
+  F <- jabr_sparse_cholesky(csc)
+  check(paste("sparse cholesky object", base), {
+    inherits(F, "jabr_sparse_factor") && F$issuccess && F$info == 0L &&
+      jabr_issuccess(F) && identical(F$shape, c(3L, 3L))
+  })
+  check(paste("sparse cholesky residual", base), {
+    max(abs(A_sp %*% solve(F, b_sp) - b_sp)) < 1e-9
+  })
+  check(paste("sparse cholesky repeated", base), {
+    same(solve(F, b_sp), solve(F, b_sp))
+  })
+  check(paste("sparse cholesky matrix rhs", base), {
+    X <- solve(F, B_sp)
+    all(dim(X) == c(3L, 2L)) && max(abs(A_sp %*% X - B_sp)) < 1e-9
+  })
+  check(paste("sparse cholesky closure and ldiv", base), {
+    max(abs(A_sp %*% F$solve(b_sp) - b_sp)) < 1e-9 &&
+      max(abs(A_sp %*% jabr_ldiv(F, b_sp) - b_sp)) < 1e-9
+  })
+  F$free()
+  F$free()
+  check(paste("sparse cholesky freed", base), {
+    inherits(try(solve(F, b_sp), silent = TRUE), "try-error")
+  })
+
+  FL <- jabr_sparse_ldlt(csc)
+  check(paste("sparse ldlt residual", base), {
+    max(abs(A_sp %*% solve(FL, b_sp) - b_sp)) < 1e-9
+  })
+  check(paste("sparse ldlt matrix rhs", base), {
+    max(abs(A_sp %*% solve(FL, B_sp) - B_sp)) < 1e-9
+  })
+  check(paste("sparse ldlt repeated", base), {
+    same(solve(FL, b_sp), solve(FL, b_sp))
+  })
+  free(FL)
+  check(paste("sparse ldlt freed", base), {
+    inherits(try(solve(FL, b_sp), silent = TRUE), "try-error")
+  })
+}
+
+M_sp <- matrix(c(4, 1, 2, 0, 3, 1, 2, 1, 5), 3, 3, byrow = TRUE)
+for (base in c(0L, 1L)) {
+  Flu <- jabr_sparse_lu(dense_to_csc(M_sp, base))
+  check(paste("sparse lu residual", base), {
+    max(abs(M_sp %*% solve(Flu, b_sp) - b_sp)) < 1e-9
+  })
+  check(paste("sparse lu matrix rhs", base), {
+    max(abs(M_sp %*% solve(Flu, B_sp) - B_sp)) < 1e-9
+  })
+  check(paste("sparse lu repeated", base), {
+    same(solve(Flu, b_sp), solve(Flu, b_sp))
+  })
+  jfree <- jabr_sparse_free(Flu)
+  check(paste("sparse lu freed", base), {
+    inherits(try(solve(Flu, b_sp), silent = TRUE), "try-error")
+  })
+}
+
+Q_sp <- matrix(
+  c(
+    1, 2, 0,
+    3, 4, 1,
+    5, 6, 0,
+    7, 8, 1,
+    9, 10, 0
+  ),
+  5, 3,
+  byrow = TRUE
+)
+b_q <- c(1, -2, 3, 0.5, -1)
+B_q <- cbind(b_q, c(0, 1, -1, 2, 0.5))
+for (base in c(0L, 1L)) {
+  Fq <- jabr_sparse_qr(dense_to_csc(Q_sp, base))
+  x_q <- solve(Fq, b_q)
+  check(paste("sparse qr least squares", base), {
+    length(x_q) == 3L &&
+      max(abs(t(Q_sp) %*% (Q_sp %*% x_q - b_q))) < 1e-8
+  })
+  check(paste("sparse qr repeated", base), {
+    same(solve(Fq, b_q), x_q)
+  })
+  check(paste("sparse qr matrix rhs", base), {
+    X <- solve(Fq, B_q)
+    all(dim(X) == c(3L, 2L)) &&
+      max(abs(t(Q_sp) %*% (Q_sp %*% X - B_q))) < 1e-8
+  })
+  check(paste("sparse qr closure and ldiv", base), {
+    max(abs(t(Q_sp) %*% (Q_sp %*% Fq$solve(b_q) - b_q))) < 1e-8 &&
+      max(abs(t(Q_sp) %*% (Q_sp %*% jabr_ldiv(Fq, b_q) - b_q))) < 1e-8
+  })
+  Fq$free()
+  check(paste("sparse qr freed", base), {
+    inherits(try(solve(Fq, b_q), silent = TRUE), "try-error")
+  })
+}
+
+check("sparse Matrix package input", {
+  if (!requireNamespace("Matrix", quietly = TRUE)) {
+    TRUE
+  } else {
+    S <- Matrix::sparseMatrix(
+      i = c(1, 2, 1, 2, 3, 2, 3),
+      j = c(1, 1, 2, 2, 2, 3, 3),
+      x = c(4, 1, 1, 4, 1, 1, 4),
+      dims = c(3L, 3L)
+    )
+    ok <- TRUE
+    if (inherits(S, "dgCMatrix")) {
+      Fc <- jabr_sparse_cholesky(S)
+      ok <- ok && max(abs(A_sp %*% solve(Fc, b_sp) - b_sp)) < 1e-9
+      free(Fc)
+    }
+    Sr <- tryCatch(as(S, "RsparseMatrix"), error = function(e) NULL)
+    if (!is.null(Sr) && inherits(Sr, "dgRMatrix")) {
+      Fr <- jabr_sparse_cholesky(Sr)
+      ok <- ok && max(abs(A_sp %*% solve(Fr, b_sp) - b_sp)) < 1e-9
+      free(Fr)
+    }
+    ok
+  }
+})
+
+check("sparse complex factorizations", {
+  if (!jabr_has_type("c64")) {
+    TRUE
+  } else {
+    H <- matrix(
+      c(
+        4 + 0i, 1 + 1i, 0 + 0i,
+        1 - 1i, 4 + 0i, 1 + 0.5i,
+        0 + 0i, 1 - 0.5i, 4 + 0i
+      ),
+      3, 3
+    )
+    bz <- c(1 + 1i, 2 - 1i, -1 + 0.5i)
+    cscz <- dense_to_csc(H, 0L)
+    Fz <- jabr_sparse_cholesky(cscz)
+    ok <- max(Mod(H %*% solve(Fz, bz) - bz)) < 1e-9
+    Fz$free()
+    FLz <- jabr_sparse_ldlt(cscz)
+    ok <- ok && max(Mod(H %*% solve(FLz, bz) - bz)) < 1e-9
+    FLz$free()
+
+    G <- matrix(
+      c(
+        2 + 1i, 1, 0,
+        1i, 3 - 1i, 1,
+        0, 1 + 2i, 4
+      ),
+      3, 3,
+      byrow = TRUE
+    )
+    Flu <- jabr_sparse_lu(dense_to_csc(G, 0L))
+    ok <- ok && max(Mod(G %*% solve(Flu, bz) - bz)) < 1e-9
+    Flu$free()
+    Fq <- jabr_sparse_qr(dense_to_csc(G, 0L))
+    xq <- solve(Fq, bz)
+    ok <- ok && max(Mod(t(Conj(G)) %*% (G %*% xq - bz))) < 1e-8
+    Fq$free()
+    ok
+  }
+})
+
+check("sparse invalid inputs and finalizer cleanup", {
+  bad_row <- list(
+    colptr = c(0, 1, 2), rowval = c(0, 2),
+    values = c(1, 1), nrow = 2L, ncol = 2L
+  )
+  bad_cp <- list(
+    colptr = c(0, 1, 1), rowval = c(0),
+    values = c(1, 2), nrow = 2L, ncol = 2L
+  )
+  bad_list <- list(
+    colptr = c(0), rowval = 1, values = 1, nrow = 2, ncol = 2
+  )
+  non_spd <- matrix(c(1, 2, 2, 1), 2)
+  singular <- matrix(c(1, 2, 2, 4), 2)
+  ok <- inherits(try(jabr_sparse_cholesky(bad_row), silent = TRUE), "try-error") &&
+    inherits(try(jabr_sparse_cholesky(bad_cp), silent = TRUE), "try-error") &&
+    inherits(try(jabr_sparse_cholesky(bad_list), silent = TRUE), "try-error") &&
+    inherits(try(jabr_sparse_cholesky(non_spd), silent = TRUE), "try-error") &&
+    inherits(try(jabr_sparse_cholesky(dense_to_csc(non_spd)), silent = TRUE), "try-error") &&
+    inherits(try(jabr_sparse_lu(dense_to_csc(singular)), silent = TRUE), "try-error") &&
+    inherits(try(jabr_sparse_qr(matrix(1, 2, 3)), silent = TRUE), "try-error") &&
+    inherits(try(jabr_sparse_cholesky(matrix(1, 2, 3)), silent = TRUE), "try-error")
+  for (i in seq_len(3L)) {
+    Ft <- jabr_sparse_lu(dense_to_csc(M_sp))
+    ok <- ok && max(abs(M_sp %*% solve(Ft, b_sp) - b_sp)) < 1e-9
+    Ft$free()
+    Ft$free()
+    rm(Ft)
+  }
+  gc()
+  ok
+})

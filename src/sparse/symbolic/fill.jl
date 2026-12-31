@@ -64,6 +64,9 @@ struct SymbolicFactor
     simplicial_cache::Base.RefValue{Any}
     contrib_cache::Base.RefValue{Any}
     fund_contrib_cache::Base.RefValue{Any}
+    contributing_cache::Base.RefValue{Any}
+    blocked_setup_cache::Base.RefValue{Any}
+    extpos_cache::Base.RefValue{Any}
     cache_lock::Base.Threads.SpinLock
 end
 
@@ -88,6 +91,21 @@ blocks that FEM/block matrices need, while `:auto` still selects the simplicial
 backend for grids/bands (whose relaxed blocks fall below the fill threshold).
 """
 function symbolic(
+    A::SparseMatrixCSC; supernode_min::Int=16, relax::Bool=false, relax_fill::Real=0.5
+)
+    n = size(A, 1)
+    size(A, 2) == n || throw(DimensionMismatch("symbolic requires a square matrix"))
+    tag = (supernode_min, relax, Float64(relax_fill))
+    hit = _cache_get(_SYMBOLIC_CACHE, A, tag)
+    hit !== nothing && return hit::SymbolicFactor
+    val = _symbolic_uncached(
+        A; supernode_min=supernode_min, relax=relax, relax_fill=relax_fill
+    )
+    _cache_put!(_SYMBOLIC_CACHE, A, tag, val)
+    return val
+end
+
+function _symbolic_uncached(
     A::SparseMatrixCSC; supernode_min::Int=16, relax::Bool=false, relax_fill::Real=0.5
 )
     n = size(A, 1)
@@ -264,6 +282,9 @@ function symbolic(
         fund_first,
         fund_last,
         fund_col2super,
+        Ref{Any}(nothing),
+        Ref{Any}(nothing),
+        Ref{Any}(nothing),
         Ref{Any}(nothing),
         Ref{Any}(nothing),
         Ref{Any}(nothing),

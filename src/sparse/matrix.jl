@@ -409,6 +409,12 @@ function _csc_from_coo(
     return SparseMatrixCSC(m, n, newcolptr, newrow, newval)
 end
 
+@inline function _csc_sorted(
+    m::Int, n::Int, colptr::Vector{Int}, rowval::Vector{Int}, nzval::Vector{T}
+) where {T}
+    return SparseMatrixCSC{T}(m, n, colptr, rowval, nzval, Val(:trusted_sorted))
+end
+
 # Zig COO -> CSC for triplets whose (row, column) pairs are already unique
 # (factor output columns). Sorts each column in place and skips the duplicate
 # combine / second copying pass of `_csc_from_coo`.
@@ -611,10 +617,12 @@ end
 
 # --- Densification ----------------------------------------------------------
 
-function Base.Matrix(A::SparseMatrixCSC{T}; parallel=:none) where {T}
+function Base.Matrix(A::SparseMatrixCSC{T}; parallel=:none)::Matrix{T} where {T}
     if A.dense
         if A.triangular === :full
-            return reshape(copy(A.nzval), A.m, A.n) # COV_EXCL_LINE
+            M = Matrix{T}(undef, A.m, A.n) # COV_EXCL_LINE
+            copyto!(M, A.nzval) # COV_EXCL_LINE
+            return M # COV_EXCL_LINE
         else
             Md = fill!(Matrix{T}(undef, A.m, A.n), zero(T))
             if A.triangular === :lower
@@ -636,7 +644,9 @@ function Base.Matrix(A::SparseMatrixCSC{T}; parallel=:none) where {T}
         end
     end
     if A.m * A.n == length(A.nzval)  # fully-dense CSC: nzval is already column-major
-        return reshape(copy(A.nzval), A.m, A.n)
+        M = Matrix{T}(undef, A.m, A.n)
+        copyto!(M, A.nzval)
+        return M
     end
     M = fill!(Matrix{T}(undef, A.m, A.n), zero(T))
     enabled = _resolve_parallel(parallel)
@@ -653,7 +663,10 @@ Base.Array(A::SparseMatrixCSC; parallel=:none) = Matrix(A; parallel=parallel)
 # --- Triangle extraction ----------------------------------------------------
 
 function _tril(A::SparseMatrixCSC{T}, k::Int) where {T}
-    A.dense && return SparseMatrixCSC(_dense_tril(Matrix(A), k))
+    if A.dense
+        M = Matrix(A)::Matrix{T}
+        return SparseMatrixCSC(_dense_tril(M, k)::Matrix{T})
+    end
     I = Int[]
     J = Int[]
     V = T[]
@@ -668,7 +681,10 @@ function _tril(A::SparseMatrixCSC{T}, k::Int) where {T}
 end
 
 function _triu(A::SparseMatrixCSC{T}, k::Int) where {T}
-    A.dense && return SparseMatrixCSC(_dense_triu(Matrix(A), k))
+    if A.dense
+        M = Matrix(A)::Matrix{T}
+        return SparseMatrixCSC(_dense_triu(M, k)::Matrix{T})
+    end
     I = Int[]
     J = Int[]
     V = T[]

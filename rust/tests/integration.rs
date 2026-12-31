@@ -1,7 +1,7 @@
 use jabr::{
     Complex64, EigenOptions, Error, GemmOptions, GemmtOptions, LDLTOptions, Matrix, QROptions,
-    RankKOptions, SVDOptions, SpmmOptions, SymOptions, SymmOptions, SymvOptions, TriMatrixOptions,
-    TriVecOptions, Workspace,
+    RankKOptions, SVDOptions, SparseCholeskyOptions, SparseMatrix, SpmmOptions, SymOptions,
+    SymmOptions, SymvOptions, TriMatrixOptions, TriVecOptions, Workspace,
 };
 
 fn approx(a: f64, b: f64, tol: f64) -> bool {
@@ -767,4 +767,332 @@ fn slogdet_overflowing_complex_pivot_keeps_direction() {
     let h = std::f64::consts::FRAC_1_SQRT_2;
     assert!((sign - Complex64::new(h, h)).norm() < 1e-12, "{sign:?}");
     assert!(logabs.is_infinite() && logabs > 0.0);
+}
+
+fn sparse_tridiag(n: usize) -> SparseMatrix<f64> {
+    let mut triplets = Vec::new();
+    for i in 0..n {
+        triplets.push((i, i, 4.0));
+        if i + 1 < n {
+            triplets.push((i, i + 1, 1.0));
+            triplets.push((i + 1, i, 1.0));
+        }
+    }
+    SparseMatrix::from_triplets(n, n, &triplets).unwrap()
+}
+
+fn check_sparse_residual(a: &SparseMatrix<f64>, x: &[f64], b: &[f64]) {
+    let ax = a.mul_vec(x).unwrap();
+    assert_eq!(ax.len(), b.len());
+    for (i, (&got, &want)) in ax.iter().zip(b.iter()).enumerate() {
+        assert!(
+            approx(got, want, 1e-9),
+            "sparse residual row {i}: got {got}, want {want}"
+        );
+    }
+}
+
+#[test]
+fn sparse_cholesky_and_ldlt() {
+    let ws = ws64();
+    let n = 5usize;
+    let a = sparse_tridiag(n);
+    assert_eq!(a.shape(), (n, n));
+    assert_eq!(a.nnz(), 3 * n - 2);
+    let b: Vec<f64> = (1..=n).map(|i| i as f64).collect();
+
+    // Cholesky.
+    let chol = ws.sparse_cholesky(&a).unwrap();
+    assert!(chol.success());
+    assert_eq!(chol.info(), 0);
+    assert_eq!(chol.shape(), (n, n));
+    let x = chol.solve_vec(&b).unwrap();
+    assert_eq!(x.len(), n);
+    check_sparse_residual(&a, &x, &b);
+    // Repeated solve on the same factor.
+    let x_rep = chol.solve_vec(&b).unwrap();
+    for i in 0..n {
+        assert!(approx(x[i], x_rep[i], 1e-12));
+    }
+    // Matrix right-hand side with two columns.
+    let mut rhs_data = Vec::with_capacity(2 * n);
+    for &bi in &b {
+        rhs_data.push(bi);
+        rhs_data.push(2.0 * bi);
+    }
+    let rhs = Matrix::from_slice(&rhs_data, n, 2).unwrap();
+    let sol = chol.solve(&rhs).unwrap();
+    assert_eq!(sol.shape(), (n, 2));
+    for i in 0..n {
+        assert!(approx(sol.at(i, 0), x[i], 1e-9));
+        assert!(approx(sol.at(i, 1), 2.0 * x[i], 1e-9));
+    }
+
+    // LDLT.
+    let ldlt = ws.sparse_ldlt(&a).unwrap();
+    assert!(ldlt.success());
+    assert_eq!(ldlt.info(), 0);
+    assert_eq!(ldlt.shape(), (n, n));
+    let lx = ldlt.solve_vec(&b).unwrap();
+    check_sparse_residual(&a, &lx, &b);
+    let lx_rep = ldlt.solve_vec(&b).unwrap();
+    for i in 0..n {
+        assert!(approx(lx[i], lx_rep[i], 1e-12));
+    }
+    let lsol = ldlt.solve(&rhs).unwrap();
+    assert_eq!(lsol.shape(), (n, 2));
+    for i in 0..n {
+        assert!(approx(lsol.at(i, 0), lx[i], 1e-9));
+        assert!(approx(lsol.at(i, 1), 2.0 * lx[i], 1e-9));
+    }
+
+    // Non-SPD input is rejected by Cholesky when checking is enabled; with
+    // no_check the native factorization proceeds.
+    let indef = SparseMatrix::from_triplets(2, 2, &[(0, 0, 1.0), (1, 1, -1.0)]).unwrap();
+    let err = ws.sparse_cholesky(&indef).unwrap_err();
+    assert!(err.is_not_positive_definite());
+    let unchecked = ws
+        .sparse_cholesky_with(&indef, SparseCholeskyOptions { no_check: true })
+        .unwrap();
+    assert!(unchecked.success());
+}
+
+#[test]
+fn sparse_lu_nonsymmetric() {
+    let ws = ws64();
+    let triplets = [
+        (0, 0, 4.0),
+        (0, 1, 1.0),
+        (1, 0, 2.0),
+        (1, 1, 5.0),
+        (1, 2, 1.0),
+        (2, 1, -1.0),
+        (2, 2, 6.0),
+        (2, 3, 1.0),
+        (3, 2, 2.0),
+        (3, 3, 7.0),
+    ];
+    let a = SparseMatrix::from_triplets(4, 4, &triplets).unwrap();
+    let b = [1.0, -2.0, 3.0, 4.5];
+    let lu = ws.sparse_lu(&a).unwrap();
+    assert!(lu.success());
+    assert_eq!(lu.info(), 0);
+    assert_eq!(lu.shape(), (4, 4));
+    let x = lu.solve_vec(&b).unwrap();
+    check_sparse_residual(&a, &x, &b);
+    let x_rep = lu.solve_vec(&b).unwrap();
+    for i in 0..4 {
+        assert!(approx(x[i], x_rep[i], 1e-12));
+    }
+    // Matrix RHS with two columns.
+    let rhs_data = [1.0, 5.0, 2.0, 6.0, 3.0, 7.0, 4.0, 8.0];
+    let rhs = Matrix::from_slice(&rhs_data, 4, 2).unwrap();
+    let sol = lu.solve(&rhs).unwrap();
+    assert_eq!(sol.shape(), (4, 2));
+    for col in 0..2 {
+        let bc: Vec<f64> = (0..4).map(|i| rhs.at(i, col)).collect();
+        let xc: Vec<f64> = (0..4).map(|i| sol.at(i, col)).collect();
+        check_sparse_residual(&a, &xc, &bc);
+    }
+}
+
+#[test]
+fn sparse_qr_tall_least_squares() {
+    let ws = ws64();
+    let triplets = [
+        (0, 0, 1.0),
+        (1, 0, 1.0),
+        (2, 0, 1.0),
+        (3, 0, 1.0),
+        (0, 1, 1.0),
+        (2, 1, 1.0),
+        (4, 1, 1.0),
+        (1, 2, 1.0),
+        (3, 2, 1.0),
+        (5, 2, 1.0),
+    ];
+    let a = SparseMatrix::from_triplets(6, 3, &triplets).unwrap();
+    let qr = ws.sparse_qr(&a).unwrap();
+    assert!(qr.success());
+    assert_eq!(qr.info(), 0);
+    assert_eq!(qr.shape(), (6, 3));
+
+    // Exact RHS lying in the column space recovers the known solution.
+    let x0 = [1.0, 2.0, 3.0];
+    let b = a.mul_vec(&x0).unwrap();
+    let x = qr.solve_vec(&b).unwrap();
+    assert_eq!(x.len(), 3);
+    for i in 0..3 {
+        assert!(
+            approx(x[i], x0[i], 1e-9),
+            "QR solution[{i}] = {} want {}",
+            x[i],
+            x0[i]
+        );
+    }
+    check_sparse_residual(&a, &x, &b);
+
+    // Arbitrary RHS: the least-squares solution satisfies A^T (A x - b) ~ 0.
+    let b2 = [1.0, -1.0, 2.0, 0.5, 3.0, -2.0];
+    let x2 = qr.solve_vec(&b2).unwrap();
+    let ax2 = a.mul_vec(&x2).unwrap();
+    let rvec: Vec<f64> = (0..6).map(|i| ax2[i] - b2[i]).collect();
+    let mut atr = [0.0f64; 3];
+    for j in 0..3 {
+        for p in a.colptr()[j]..a.colptr()[j + 1] {
+            atr[j] += a.values()[p] * rvec[a.rowval()[p]];
+        }
+    }
+    for (j, v) in atr.iter().enumerate() {
+        assert!(v.abs() < 1e-9, "normal equation residual[{j}] = {v}");
+    }
+
+    // Matrix RHS with two columns.
+    let mut rhs_data = Vec::with_capacity(12);
+    for i in 0..6 {
+        rhs_data.push(b[i]);
+        rhs_data.push(b2[i]);
+    }
+    let rhs = Matrix::from_slice(&rhs_data, 6, 2).unwrap();
+    let sol = qr.solve(&rhs).unwrap();
+    assert_eq!(sol.shape(), (3, 2));
+    for i in 0..3 {
+        assert!(approx(sol.at(i, 0), x[i], 1e-9));
+        assert!(approx(sol.at(i, 1), x2[i], 1e-9));
+    }
+
+    // Repeated solve.
+    let x2_rep = qr.solve_vec(&b2).unwrap();
+    for i in 0..3 {
+        assert!(approx(x2[i], x2_rep[i], 1e-9));
+    }
+}
+
+#[test]
+fn sparse_invalid_inputs_and_errors() {
+    let ws = ws64();
+    let a = SparseMatrix::from_csc(
+        2,
+        2,
+        vec![0, 2, 4],
+        vec![0, 1, 0, 1],
+        vec![4.0, 1.0, 1.0, 4.0],
+    )
+    .unwrap();
+    assert_eq!(a.nnz(), 4);
+
+    // Malformed CSC inputs.
+    assert!(
+        SparseMatrix::from_csc(2, 2, vec![0, 2], vec![0, 1, 0, 1], vec![4.0, 1.0, 1.0, 4.0])
+            .is_err()
+    );
+    assert!(SparseMatrix::from_csc(
+        2,
+        2,
+        vec![1, 2, 4],
+        vec![0, 1, 0, 1],
+        vec![4.0, 1.0, 1.0, 4.0]
+    )
+    .is_err());
+    let err = SparseMatrix::from_csc(
+        2,
+        2,
+        vec![0, 2, 4],
+        vec![1, 0, 0, 1],
+        vec![4.0, 1.0, 1.0, 4.0],
+    )
+    .unwrap_err();
+    assert_eq!(err.status, jabr::Status::InvalidArgument);
+    // Duplicate row index in a column.
+    assert!(SparseMatrix::from_csc(
+        2,
+        2,
+        vec![0, 2, 4],
+        vec![0, 0, 0, 1],
+        vec![4.0, 1.0, 1.0, 4.0]
+    )
+    .is_err());
+    // Row index out of range.
+    assert!(SparseMatrix::from_csc(
+        2,
+        2,
+        vec![0, 2, 4],
+        vec![0, 2, 0, 1],
+        vec![4.0, 1.0, 1.0, 4.0]
+    )
+    .is_err());
+    // rowval/values length mismatch.
+    assert!(
+        SparseMatrix::from_csc(2, 2, vec![0, 2, 4], vec![0, 1, 0, 1], vec![4.0, 1.0, 1.0]).is_err()
+    );
+    // colptr[cols] does not cover nnz.
+    assert!(SparseMatrix::from_csc(
+        2,
+        2,
+        vec![0, 2, 3],
+        vec![0, 1, 0, 1],
+        vec![4.0, 1.0, 1.0, 4.0]
+    )
+    .is_err());
+
+    // Triplet validation and duplicate summing.
+    assert!(SparseMatrix::from_triplets(2, 2, &[(2, 0, 1.0)]).is_err());
+    assert!(SparseMatrix::from_triplets(2, 2, &[(0, 2, 1.0)]).is_err());
+    let dup = SparseMatrix::from_triplets(2, 2, &[(0, 0, 1.0), (0, 0, 1.0), (1, 1, 3.0)]).unwrap();
+    assert_eq!(dup.nnz(), 2);
+    assert_eq!(dup.values(), &[2.0, 3.0]);
+
+    // Singular LDLT/LU.
+    let sing =
+        SparseMatrix::from_triplets(2, 2, &[(0, 0, 1.0), (0, 1, 1.0), (1, 0, 1.0), (1, 1, 1.0)])
+            .unwrap();
+    assert!(ws.sparse_ldlt(&sing).unwrap_err().is_singular());
+    assert!(ws.sparse_lu(&sing).unwrap_err().is_singular());
+
+    // Non-square / wide inputs.
+    let rect = SparseMatrix::from_triplets(3, 2, &[(0, 0, 1.0), (1, 1, 1.0)]).unwrap();
+    assert_eq!(
+        ws.sparse_cholesky(&rect).unwrap_err().status,
+        jabr::Status::DimensionMismatch
+    );
+    let wide = SparseMatrix::from_triplets(2, 3, &[(0, 0, 1.0), (1, 1, 1.0)]).unwrap();
+    assert_eq!(
+        ws.sparse_qr(&wide).unwrap_err().status,
+        jabr::Status::DimensionMismatch
+    );
+
+    // Wrong right-hand side dimensions.
+    let chol = ws.sparse_cholesky(&a).unwrap();
+    assert_eq!(
+        chol.solve_vec(&[1.0]).unwrap_err().status,
+        jabr::Status::DimensionMismatch
+    );
+    let bad_rhs = Matrix::from_slice(&[1.0, 2.0, 3.0], 3, 1).unwrap();
+    assert_eq!(
+        chol.solve(&bad_rhs).unwrap_err().status,
+        jabr::Status::DimensionMismatch
+    );
+    // Tall QR expects a RHS of length rows (4), not cols (2).
+    let tall =
+        SparseMatrix::from_triplets(4, 2, &[(0, 0, 1.0), (1, 0, 1.0), (2, 0, 1.0), (3, 1, 1.0)])
+            .unwrap();
+    let qr = ws.sparse_qr(&tall).unwrap();
+    assert_eq!(
+        qr.solve_vec(&[1.0, 2.0]).unwrap_err().status,
+        jabr::Status::DimensionMismatch
+    );
+    assert!(qr.solve_vec(&[1.0, 2.0, 3.0, 4.0]).is_ok());
+}
+
+#[test]
+fn sparse_f32_if_available() {
+    if !jabr::has_type("f32").unwrap() {
+        return;
+    }
+    let ws = Workspace::<f32>::new(1).unwrap();
+    let a = SparseMatrix::from_triplets(2, 2, &[(0, 0, 4.0f32), (1, 1, 4.0f32)]).unwrap();
+    let f = ws.sparse_cholesky(&a).unwrap();
+    let x = f.solve_vec(&[2.0f32, 8.0]).unwrap();
+    assert!(approx(x[0] as f64, 0.5, 1e-5));
+    assert!(approx(x[1] as f64, 2.0, 1e-5));
 }

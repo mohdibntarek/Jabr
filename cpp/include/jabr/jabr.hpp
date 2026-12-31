@@ -17,6 +17,7 @@
 #include "factorizations.hpp"
 #include "matrix.hpp"
 #include "numpy.hpp"
+#include "sparse.hpp"
 
 #include <string>
 #include <vector>

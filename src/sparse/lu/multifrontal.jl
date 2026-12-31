@@ -69,6 +69,7 @@ function _tall_lu!(
     nr, nc = size(F)
     npiv == 0 && return rows
     nr < npiv && throw(SingularException(npiv))
+    # Native blocked LU on the tall leading block (no host LAPACK calls).
     npivblock = full ? nr : npiv
     Mfront = view(F, 1:npivblock, 1:npiv)
     ipiv = Vector{Int}(undef, npiv)
@@ -79,24 +80,20 @@ function _tall_lu!(
     @inbounds for k in 1:npiv
         p = Int(ipiv[k])
         if p != k
-            for j in 1:nc
+            for j in (npiv + 1):nc
                 F[k, j], F[p, j] = F[p, j], F[k, j]
             end
             rows[k], rows[p] = rows[p], rows[k]
         end
     end
     if nc > npiv
-        # U top = Ld⁻¹ · (permuted upper block)
         ldiv!(unitlower(view(F, 1:npiv, 1:npiv)), view(F, 1:npiv, (npiv + 1):nc))
     end
     if nr > npiv
         if !full
-            # external rows: L = F / U (not needed with full pivoting, where
-            # the native blocked LU already produced the external L entries)
             _rdiv_upper!(view(F, (npiv + 1):nr, 1:npiv), view(F, 1:npiv, 1:npiv))
         end
         if nc > npiv
-            # trailing Schur complement: F -= L_ext * U_top
             _smul!(
                 view(F, (npiv + 1):nr, (npiv + 1):nc),
                 view(F, (npiv + 1):nr, 1:npiv),
@@ -104,6 +101,48 @@ function _tall_lu!(
                 -one(T),
                 one(T),
             )
+        end
+    end
+    return rows
+    # Native column-oriented SIMD panel LU for small fronts.
+    @inbounds for k in 1:npiv
+        piv = k
+        amax = abs(F[k, k])
+        for i in (k + 1):hi
+            t = abs(F[i, k])
+            t > amax && (amax=t; piv=i)
+        end
+        (isfinite(amax) && !iszero(amax)) || throw(SingularException(k))
+        if piv != k
+            for j in 1:nc
+                F[k, j], F[piv, j] = F[piv, j], F[k, j]
+            end
+            rows[k], rows[piv] = rows[piv], rows[k]
+        end
+        pivk = F[k, k]
+        invp = inv(pivk)
+        if T <: Real
+            @simd for i in (k + 1):nr
+                F[i, k] *= invp
+            end
+            for j in (k + 1):nc
+                u = F[k, j]
+                iszero(u) && continue
+                @simd for i in (k + 1):nr
+                    F[i, j] = muladd(-F[i, k], u, F[i, j])
+                end
+            end
+        else
+            for i in (k + 1):nr
+                F[i, k] /= pivk
+            end
+            for j in (k + 1):nc
+                u = F[k, j]
+                iszero(u) && continue
+                @simd for i in (k + 1):nr
+                    F[i, j] -= F[i, k] * u
+                end
+            end
         end
     end
     return rows
@@ -169,16 +208,38 @@ end
 # *internal* etree break — the parent of a chain's last column must stay within
 # the amalgamated range (parent[cl[i]] <= cl[i+1]) — otherwise the dynamic
 # frontal assembly would miss the break column's entries.
-function _lu_supernodes(parent::Vector{Int}, supernode_min::Int)
+# Zig `supernodeCap(n) = n >= 1024 ? 48 : 0`: long etree chains on 2D/3D grids
+# otherwise become one 100-400-column dense supernode whose padded frontal /
+# dense update blocks dominate the factorization.
+_lu_supernode_cap(n::Int) = n >= 1024 ? 48 : 0
+
+function _lu_supernodes(
+    parent::Vector{Int},
+    supernode_min::Int;
+    max_width::Int=_lu_supernode_cap(length(parent)),
+)
     n = length(parent)
     colcount = _lu_colcounts(parent)
+    # Fundamental supernode rule (faer/Zig): a chain continues only while the
+    # parent is the next column, the parent has a single child, and the exact
+    # AᴴA column count decreases by exactly one. Without the column-count test
+    # every etree chain (length 300+ on 2D grids) becomes one dense supernode.
+    childcount = zeros(Int, n)
+    @inbounds for j in 1:n
+        p = parent[j]
+        p != 0 && (childcount[p] += 1)
+    end
     cf = Int[]
     cl = Int[]
     k = 1
     while k <= n
         push!(cf, k)
         l = k
-        while l < n && parent[l] == l + 1
+        while l < n &&
+              parent[l] == l + 1 &&
+              childcount[l + 1] == 1 &&
+              colcount[l + 1] == colcount[l] + 1 &&
+              (max_width <= 0 || l + 1 - k < max_width)
             l += 1
         end
         push!(cl, l)
@@ -193,9 +254,10 @@ function _lu_supernodes(parent::Vector{Int}, supernode_min::Int)
         l = cl[i]
         while i < nc &&
               l - sup_first[end] + 1 < supernode_min &&
+              (max_width <= 0 || cl[i + 1] - sup_first[end] + 1 <= max_width) &&
               parent[cl[i]] != 0 &&
               parent[cl[i]] <= cl[i + 1] &&
-              colcount[cl[i]] >= colcount[cl[i + 1]]
+              colcount[cl[i]] <= colcount[cl[i + 1]]
             i += 1
             l = cl[i]
         end
@@ -378,6 +440,7 @@ function multifrontal_lu(
     q::Vector{Int}=collect(1:size(A, 2));
     supernode_min::Int=16,
     parallel=false,
+    max_width::Int=_lu_supernode_cap(size(A, 1)),
 )
     n = size(A, 1)
     size(A, 2) == n || throw(DimensionMismatch("LU requires a square matrix"))
@@ -386,11 +449,25 @@ function multifrontal_lu(
     full ||
         pivot === :within ||
         throw(ArgumentError("unknown pivoting strategy :$pivot (use :full or :within)"))
+    # Full-pivot multifrontal shares the compressed supernodal engine (as in
+    # Zig): the legacy dense-front multifrontal materialized full rectangular
+    # fronts and their transitive contributions. `:within` keeps the legacy
+    # within-block dense-front kernel.
+    full && return _supernodal_lu_faer(
+        A,
+        tol,
+        q;
+        supernode_min=supernode_min,
+        max_width=max_width,
+        enabled=_resolve_parallel(parallel),
+    )
 
     parent = etree_ata(A)          # column etree of AᴴA
     pos, subsize = _etree_pos(parent)
 
-    sup_first, sup_last, col2sup = _lu_supernodes(parent, supernode_min)
+    sup_first, sup_last, col2sup = _lu_supernodes(
+        parent, supernode_min; max_width=max_width
+    )
     ns = length(sup_first)
 
     # supernodal assembly tree (children have smaller first columns)
@@ -467,7 +544,8 @@ function multifrontal_lu(
     for lev in 1:length(level_buckets)
         maxwidth = max(maxwidth, length(level_buckets[lev]))
     end
-    enabled = _resolve_parallel(parallel) && Threads.nthreads() > 1 && maxwidth > 1
+    enabled =
+        _resolve_parallel(parallel) && Threads.nthreads() > 1 && maxwidth > 1 && n >= 2048
     ntmax = enabled ? min(Threads.nthreads(), maxwidth) : 1
     cpos_s = [zeros(Int, n) for _ in 1:ntmax]
     rpos_s = [zeros(Int, n) for _ in 1:ntmax]
@@ -530,7 +608,13 @@ function multifrontal_lu(
                 end
             end
         else
-            nt = min(Threads.nthreads(), nlev)
+            lwork = 0
+            @inbounds for idx in 1:nlev
+                s = level[idx]
+                ws = sup_last[s] - sup_first[s] + 1
+                lwork += ws * ws * ws
+            end
+            nt = lwork >= (1 << 18) ? min(Threads.nthreads(), nlev) : 1
             if nt <= 1
                 s = level[1]
                 empty!(piv_rows)
@@ -656,6 +740,21 @@ end
 function _is_symmetric_roundoff(A::SparseMatrixCSC{T}) where {T}
     m, n = size(A)
     m == n || return false
+    tag = (:sym_roundoff, T)
+    nz = A.nzval
+    hit = _cache_get(_SYM_ROUNDOFF_CACHE, A, tag)
+    if hit !== nothing
+        rec = hit::Tuple{Bool,Vector}
+        _cache_vec_equal(rec[2]::Vector{eltype(nz)}, nz) && return rec[1]
+    end
+    val = _is_symmetric_roundoff_uncached(A)
+    _cache_put!(_SYM_ROUNDOFF_CACHE, A, tag, (val, copy(nz)))
+    return val
+end
+
+function _is_symmetric_roundoff_uncached(A::SparseMatrixCSC{T}) where {T}
+    m, n = size(A)
+    m == n || return false
     cp = A.colptr
     rv = A.rowval
     nz = A.nzval
@@ -698,7 +797,7 @@ function _scale_matrix_symmetric(A::SparseMatrixCSC, R)
             nzval[p] = A.nzval[p] * (R[A.rowval[p]] * rj)
         end
     end
-    return SparseMatrixCSC(A.m, A.n, copy(A.colptr), copy(A.rowval), nzval)
+    return _csc_sorted(A.m, A.n, A.colptr, A.rowval, nzval)
 end
 
 # Convert a packed supernodal Cholesky factor Lc (lower) into an inner
@@ -714,6 +813,50 @@ function _chol_supernodal_to_lu(Fc::AbstractSupernodal{T}, n::Int) where {T}
     edata = er.data
     eptr = er.ptr
     ns = length(firstcol)
+    # Fully dense single-supernode factor (the common dense SPD auto path):
+    # fill packed triangular L/U arrays directly in one pass instead of the
+    # generic count + scatter pass.
+    if ns == 1 && n > 0 && firstcol[1] == 1 && lastcol[1] == n && eptr[2] == eptr[1]
+        ntri = n * (n + 1) ÷ 2
+        Lp = Vector{Int}(undef, n + 1)
+        Up = Vector{Int}(undef, n + 1)
+        Li = Vector{Int}(undef, ntri)
+        Ui = Vector{Int}(undef, ntri)
+        Lx = Vector{T}(undef, ntri)
+        Ux = Vector{T}(undef, ntri)
+        dbase = diagptr[1] - 1
+        @inbounds for j in 1:n
+            lp = ((j - 1) * (2n - j + 2)) >> 1
+            up = ((j - 1) * j) >> 1
+            Lp[j] = lp + 1
+            Up[j] = up + 1
+            cb = dbase + (j - 1) * n
+            dj = diag[cb + j]
+            invd = one(T) / dj
+            Li[lp + 1] = j
+            Lx[lp + 1] = one(T)
+            for i in (j + 1):n
+                v = diag[cb + i]
+                k = lp + (i - j) + 1
+                Li[k] = i
+                Lx[k] = v * invd
+                upi = ((i - 1) * i) >> 1
+                Ui[upi + j] = j
+                Ux[upi + j] = dj * v
+            end
+            Ui[up + j] = j
+            Ux[up + j] = dj * dj
+        end
+        Lp[n + 1] = ntri + 1
+        Up[n + 1] = ntri + 1
+        L = _csc_sorted(n, n, Lp, Li, Lx)
+        U = _csc_sorted(n, n, Up, Ui, Ux)
+        p = Fc.p
+        ip = Fc.ip
+        q = copy(p)
+        iq = invperm(q)
+        return LuFactor(L, U, p, ip, q, iq)
+    end
     lcnt = zeros(Int, n)
     ucnt = zeros(Int, n)
     @inbounds for j in 1:ns

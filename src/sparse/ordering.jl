@@ -97,6 +97,11 @@ end
 
 _has_explicit_perm(ordering, perm) = perm !== nothing || ordering isa AbstractVector
 
+function _normalized_perm_vec(ordering, perm, n::Int)
+    _, p = _normalize_order(ordering, perm, n)
+    return (p === nothing ? collect(1:n) : p)::Vector{Int}
+end
+
 function _resolve_perm(
     S::SparseMatrixCSC, ordering, perm; grid=nothing, grid_checked::Bool=false
 )
@@ -105,12 +110,18 @@ function _resolve_perm(
     p !== nothing && return p
     if ord == :natural
         return collect(1:n)
-    elseif ord == :amd || ord == :auto
-        return _sym_amd_or_natural(S, grid, grid_checked)
-    elseif ord == :nd || ord == :nested_dissection
-        return nested_dissection(S)
-    elseif ord == :geo || ord == :geometric_nested_dissection
-        return geometric_nested_dissection(S)
+    elseif ord == :amd ||
+        ord == :auto ||
+        ord == :nd ||
+        ord == :nested_dissection ||
+        ord == :geo ||
+        ord == :geometric_nested_dissection
+        tag = (:resolve_perm, ord)
+        hit = _cache_get(_ORDER_CACHE, S, tag)
+        hit !== nothing && return copy(hit::Vector{Int})
+        val = _resolve_perm_uncached(S, ord, grid, grid_checked)
+        _cache_put!(_ORDER_CACHE, S, tag, val)
+        return val
     else
         throw(
             ArgumentError(
@@ -118,6 +129,21 @@ function _resolve_perm(
             ),
         )
     end
+end
+
+function _resolve_perm_uncached(S::SparseMatrixCSC, ord::Symbol, grid, grid_checked::Bool)
+    if ord == :amd || ord == :auto
+        return _sym_amd_or_natural(S, grid, grid_checked)
+    elseif ord == :nd || ord == :nested_dissection
+        return nested_dissection(S)
+    elseif ord == :geo || ord == :geometric_nested_dissection
+        return geometric_nested_dissection(S)
+    end
+    return throw(
+        ArgumentError(
+            "unknown ordering :$ord; use :natural, :amd, :nd, :geo, or pass `perm`"
+        ),
+    )
 end
 
 # Entry-point validation for the `ordering`/`perm` keyword pair, without
@@ -161,6 +187,18 @@ const _GEO_FILL_MARGIN_PCT = 98
 # `nothing` for any pattern that does not satisfy the balanced-pair structure
 # (the normal AMD path is then used unchanged).
 function _kkt_paired_perm(S::SparseMatrixCSC)
+    tag = (:kkt_paired, :kkt)
+    hit = _cache_get(_ORDER_CACHE, S, tag)
+    hit !== nothing && return copy(hit::Vector{Int})
+    val = _kkt_paired_perm_uncached(S)
+    if val !== nothing
+        _cache_put!(_ORDER_CACHE, S, tag, val)
+        return copy(val)
+    end
+    return nothing
+end
+
+function _kkt_paired_perm_uncached(S::SparseMatrixCSC)
     n = S.n
     (n >= 2 && iseven(n)) || return nothing
     cp = S.colptr
@@ -275,7 +313,7 @@ function _ldlt_perm(S::SparseMatrixCSC, ordering, perm)
         q = _kkt_paired_perm(S)
         q === nothing || return q
     end
-    return _cached_sym_perm(S, ordering, perm)
+    return _resolve_perm(S, ordering, perm)
 end
 
 function _sym_amd_or_natural(S::SparseMatrixCSC, grid=nothing, grid_checked::Bool=false)
@@ -312,6 +350,14 @@ end
 # have nothing to gain. Cheap O(nnz); used by `_sym_amd_or_natural` and by the
 # `:auto` block-detection gate.
 function _is_banded(S::SparseMatrixCSC)
+    hit = _cache_get(_BANDED_CACHE, S, :banded)
+    hit !== nothing && return hit::Bool
+    val = _is_banded_uncached(S)
+    _cache_put!(_BANDED_CACHE, S, :banded, val)
+    return val
+end
+
+function _is_banded_uncached(S::SparseMatrixCSC)
     return _natural_envelope(S) <= 2 * nnz(S) + S.n
 end
 

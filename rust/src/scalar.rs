@@ -1,6 +1,6 @@
 use crate::complex::{Complex32, Complex64};
 use crate::error::Error;
-use crate::sys::{self, jabr_matrix, jabr_vector};
+use crate::sys::{self, jabr_matrix, jabr_sparse_csc, jabr_vector};
 use std::ffi::{c_int, c_void};
 use std::fmt::Debug;
 use std::ops::{Add, Div, Mul, Neg, Sub};
@@ -387,6 +387,16 @@ pub struct Api<T: Scalar> {
         usize,
         *mut usize,
     ) -> c_int,
+    pub sparse_cholesky_factor:
+        unsafe extern "C" fn(*const jabr_sparse_csc, c_int, *mut *mut c_void, *mut usize) -> c_int,
+    pub sparse_ldlt_factor:
+        unsafe extern "C" fn(*const jabr_sparse_csc, *mut *mut c_void, *mut usize) -> c_int,
+    pub sparse_lu_factor:
+        unsafe extern "C" fn(*const jabr_sparse_csc, *mut *mut c_void, *mut usize) -> c_int,
+    pub sparse_qr_factor:
+        unsafe extern "C" fn(*const jabr_sparse_csc, *mut *mut c_void, *mut usize) -> c_int,
+    pub sparse_factor_solve: unsafe extern "C" fn(*const c_void, *const T, *mut T) -> c_int,
+    pub sparse_factor_free: unsafe extern "C" fn(*mut c_void),
 }
 
 mod sealed {
@@ -541,6 +551,18 @@ macro_rules! impl_scalar {
                             eigen_sym: lib.load(concat!("jabr_", $tag, "_eigen_sym"))?,
                             eigen_general: lib.load(concat!("jabr_", $tag, "_eigen_general"))?,
                             svd_factor: lib.load(concat!("jabr_", $tag, "_svd_factor"))?,
+                            sparse_cholesky_factor: lib
+                                .load(concat!("jabr_", $tag, "_sparse_cholesky_factor"))?,
+                            sparse_ldlt_factor: lib
+                                .load(concat!("jabr_", $tag, "_sparse_ldlt_factor"))?,
+                            sparse_lu_factor: lib
+                                .load(concat!("jabr_", $tag, "_sparse_lu_factor"))?,
+                            sparse_qr_factor: lib
+                                .load(concat!("jabr_", $tag, "_sparse_qr_factor"))?,
+                            sparse_factor_solve: lib
+                                .load(concat!("jabr_", $tag, "_sparse_factor_solve"))?,
+                            sparse_factor_free: lib
+                                .load(concat!("jabr_", $tag, "_sparse_factor_free"))?,
                         }
                     };
                     Ok(api)

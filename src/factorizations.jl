@@ -2542,7 +2542,7 @@ function qr(
 end
 
 function qr!(A::AbstractMatrix; kwargs...)
-    F = qr(A; kwargs...)
+    F = qr(A; kwargs...)::QRFactor
     m, n = size(A)
     @inbounds for j in 1:n, i in 1:m
         A[i, j] = F.factors[i, j]
@@ -2643,7 +2643,7 @@ function lq(A::AbstractMatrix; threads::Integer=_default_threads(), ws=nothing)
 end
 
 function lq!(A::AbstractMatrix; kwargs...)
-    F = lq(A; kwargs...)
+    F = lq(A; kwargs...)::LQFactor
     m, n = size(A)
     L = _lq_L_matrix(F)
     T = eltype(A)

@@ -1,6 +1,7 @@
 # Sparse direct factorization solver core.
 const _ZIG_CHOLESKY = Ref{Any}(nothing)
 include("matrix.jl")
+include("cache.jl")
 include("threading.jl")
 include("parallel.jl")
 include("blas.jl")
@@ -28,6 +29,7 @@ include("lu/right_looking.jl")
 include("lu/multifrontal.jl")
 include("lu/symmetric_pattern.jl")
 include("lu/supernodal.jl")
+include("lu/supernodal_compressed.jl")
 include("lu/btf.jl")
 include("qr/householder.jl")
 include("qr/qoperator.jl")
@@ -85,6 +87,19 @@ _normalize(A::HermitianView) = _normalize_sym(parent(A), A.upper, true)
 # copy and allocation. Falls back on the first missing/mismatched mirror.
 function _is_hermitian_full(S::SparseMatrixCSC)
     S.dense && return false
+    tag = (:herm_full, eltype(S))
+    nz = S.nzval
+    hit = _cache_get(_HERM_FULL_CACHE, S, tag)
+    if hit !== nothing
+        rec = hit::Tuple{Bool,Vector}
+        _cache_vec_equal(rec[2]::Vector{eltype(nz)}, nz) && return rec[1]
+    end
+    val = _is_hermitian_full_uncached(S)
+    _cache_put!(_HERM_FULL_CACHE, S, tag, (val, copy(nz)))
+    return val
+end
+
+function _is_hermitian_full_uncached(S::SparseMatrixCSC)
     n = S.n
     cp = S.colptr
     rv = S.rowval
@@ -847,7 +862,11 @@ function cholesky(
             end
         end
         if M !== nothing
-            shift != 0 && (M = M + shift * I)
+            if shift != 0
+                for i in 1:n
+                    M[i, i] += shift
+                end
+            end
             @static if _DENSE_BACKEND_ZIG_COMPILED
                 if _effective_dense_backend(eltype(M)) === :zig
                     Fz = _zig_dense_cholesky(M, check, blas)
@@ -891,6 +910,7 @@ function cholesky(
     grid_checked = false
     grid = nothing
     prefer_mtl5 = false
+    auto_tag = nothing
     if mth == :blocked
         b = _grid_block_size(S)
         if b > 1
@@ -900,6 +920,51 @@ function cholesky(
         end
         mth = :simplicial # COV_EXCL_LINE
     elseif mth == :auto && !explicit_perm
+        sel_env = hash((
+            get(ENV, "JABR_CHOLESKY_SELECTOR", ""),
+            get(ENV, "JABR_CHOLESKY_SELECTOR_DISABLE", ""),
+        ),)
+        auto_tag = (
+            :auto_chol,
+            ordering isa Symbol ? ordering : :auto,
+            Int(supernode_min),
+            Float64(relax_fill),
+            model_parallel,
+            dense_input,
+            enabled,
+            blas == :auto,
+            sel_env,
+        )
+        hit = _cache_get(_AUTO_CHOL_CACHE, S, auto_tag)
+        if hit !== nothing
+            rec = hit::Tuple{Symbol,Any,Bool,Bool,Int,Bool,Bool}
+            chosen_c = rec[1]::Symbol
+            grid_c = rec[2]::Union{Nothing,GeometricGrid}
+            checked_c = rec[3]::Bool
+            bb_c = rec[5]::Int
+            relax_c = rec[7]::Bool
+            if chosen_c === :blocked
+                an = _blocked_analyze(S, bb_c)
+                return blocked_cholesky(an; check=check, enabled=enabled, blas=blas)
+            end
+            p_c = _resolve_perm(S, ordering, perm; grid=grid_c, grid_checked=checked_c)
+            ip_c = invperm(p_c)
+            Ap_c = _permute_sym_cached(S, p_c, ip_c)
+            sym_c = symbolic(
+                Ap_c; supernode_min=supernode_min, relax=relax_c, relax_fill=relax_fill
+            )
+            return _cholesky_method(
+                Ap_c,
+                sym_c,
+                p_c,
+                chosen_c,
+                enabled,
+                check,
+                tol,
+                blas;
+                dense_input=dense_input,
+            )
+        end
         dense_pattern = S.n >= 64 && nnz(S) * 2 >= S.n * S.n
         if dense_pattern
             # Sparse-backed dense patterns: prefer the blocked sparse Cholesky
@@ -907,6 +972,12 @@ function cholesky(
             # do not let the banded shortcut route them to simplicial.
             bd = _grid_block_size(S)
             if bd > 1
+                _cache_put!(
+                    _AUTO_CHOL_CACHE,
+                    S,
+                    auto_tag,
+                    (:blocked, nothing, false, false, Int(bd), false, false),
+                )
                 return blocked_cholesky(
                     S, bd; check=check, enabled=enabled, blas=blas, perm=explicit_p
                 )
@@ -941,6 +1012,12 @@ function cholesky(
                         _learned_blocked_decision(S, an.symn, b, model_parallel) === true
                 end
                 if use_blocked # COV_EXCL_LINE
+                    _cache_put!(
+                        _AUTO_CHOL_CACHE,
+                        S,
+                        auto_tag,
+                        (:blocked, nothing, false, false, Int(b), false, false),
+                    )
                     return blocked_cholesky( # COV_EXCL_LINE
                         an;
                         check=check,
@@ -951,9 +1028,9 @@ function cholesky(
             end
         end
     end
-    p = _cached_sym_perm(S, ordering, perm; grid=grid, grid_checked=grid_checked)
+    p = _resolve_perm(S, ordering, perm; grid=grid, grid_checked=grid_checked)
     ip = invperm(p)
-    Ap = _permute_sym(S, p, ip)
+    Ap = _permute_sym_cached(S, p, ip)
     # `:auto` relaxes supernodes (Ashcraft & Grimes, 1989) so the supernodal
     # decision sees the merged blocks a BLAS-3 backend would actually operate on,
     # rather than the width-1 fundamental supernodes a 3D-grid etree produces.
@@ -961,12 +1038,8 @@ function cholesky(
     # `:auto` chooses the serial right-looking mtl5 backend, where merging
     # supernodes adds dense padding and is measurably slower than the
     # fundamental supernodes.
-    sym = _cached_symbolic(
-        Ap;
-        supernode_min=supernode_min,
-        relax=(mth == :auto ? !scalar_grid : relax),
-        relax_fill=relax_fill,
-    )
+    relax_auto = (mth == :auto ? !scalar_grid : relax)
+    sym = symbolic(Ap; supernode_min=supernode_min, relax=relax_auto, relax_fill=relax_fill)
     chosen = mth
     if prefer_mtl5
         chosen = :mtl5
@@ -989,13 +1062,19 @@ function cholesky(
         # the dense backend honor `p`).
         chosen = if explicit_perm
             _auto_method(sym, enabled, dense_input)
-        elseif (scalar_grid && grid !== nothing && grid.nz > 1 && size(S, 1) >= 1000)
-            _auto_method(sym, false, dense_input)
-        elseif (scalar_grid && grid !== nothing && grid.nz == 1 && size(S, 1) >= 10000)
+        elseif scalar_grid && grid !== nothing && size(S, 1) >= 1000
             (model_parallel ? :baspacho : :mtl5)
         else
             :simplicial
         end
+    end
+    if auto_tag !== nothing
+        _cache_put!(
+            _AUTO_CHOL_CACHE,
+            S,
+            auto_tag,
+            (chosen, grid, grid_checked, banded, 0, scalar_grid, relax_auto),
+        )
     end
     return _cholesky_method(
         Ap, sym, p, chosen, enabled, check, tol, blas; dense_input=dense_input
@@ -1028,10 +1107,8 @@ function analyze(
     S = _normalize(A)
     p = _ldlt_perm(S, ordering, perm)
     ip = invperm(p)
-    Ap = _permute_sym(S, p, ip)
-    sym = _cached_symbolic(
-        Ap; supernode_min=supernode_min, relax=relax, relax_fill=relax_fill
-    )
+    Ap = _permute_sym_cached(S, p, ip)
+    sym = symbolic(Ap; supernode_min=supernode_min, relax=relax, relax_fill=relax_fill)
     return CholeskyAnalysis(sym, p, ip, relax, Float64(relax_fill), supernode_min)
 end
 
@@ -1088,7 +1165,7 @@ function factorize(
             ),
         )
     end
-    Ap = _permute_sym(S, an.p, an.ip)
+    Ap = _permute_sym_cached(S, an.p, an.ip)
     _validate_analysis_pattern(an.sym, Ap)
     chosen = mth
     if selector_ok
@@ -1184,10 +1261,8 @@ function ldlt(
     S = _shift_diag(S, shift)
     p = _ldlt_perm(S, ordering, perm)
     ip = invperm(p)
-    Ap = _permute_sym(S, p, ip)
-    sym = _cached_symbolic(
-        Ap; supernode_min=supernode_min, relax=relax, relax_fill=relax_fill
-    )
+    Ap = _permute_sym_cached(S, p, ip)
+    sym = symbolic(Ap; supernode_min=supernode_min, relax=relax, relax_fill=relax_fill)
     return _ldlt_method(
         Ap, sym, p, _canonical_method(method), _resolve_parallel(parallel), blas
     )
@@ -1205,7 +1280,7 @@ function ldlt(
     blas = _resolve_blas(blas)
     S = _normalize(A)
     S = _shift_diag(S, shift)
-    Ap = _permute_sym(S, an.p, an.ip)
+    Ap = _permute_sym_cached(S, an.p, an.ip)
     _validate_analysis_pattern(an.sym, Ap)
     return _ldlt_method(
         Ap, an.sym, an.p, _canonical_method(method), _resolve_parallel(parallel), blas
@@ -1380,7 +1455,7 @@ function lu(
             perm !== nothing && ordering in (:amd, :auto, :colamd, :natural)
         )
         n = size(A, 1)
-        p = perm === nothing ? collect(1:n) : _normalize_order(ordering, perm, n)[2]
+        p = _normalized_perm_vec(ordering, perm, n)
         LuAnalysis(p, invperm(p), 1.0)
     else
         lu_analyze(A; ordering=ordering, perm=perm)
@@ -1460,18 +1535,28 @@ function lu_analyze(A::AbstractMatrix; ordering=:amd, perm=nothing)
                 (:amd, :auto, :natural),
                 "unknown LU column ordering :$ordering; use :amd, :colamd, :natural, :auto, or pass `perm`",
             )
-            _, p = _normalize_order(ordering, perm, n)
-            q = p === nothing ? collect(1:n) : p
+            q = _normalized_perm_vec(ordering, perm, n)
             return LuAnalysis(q, invperm(q), n == 0 ? 0.0 : 1.0)
         end
     end
     S = A isa SparseMatrixCSC ? A : SparseMatrixCSC(A)
     S.dense && (S = SparseMatrixCSC(Matrix(S)))
-    if perm === nothing &&
-        ordering isa Symbol &&
-        ordering in (:amd, :auto, :colamd, :natural)
-        q, nfill = _cached_lu_order(S, ordering)
-    elseif perm === nothing && ordering == :amd
+    if perm === nothing && ordering isa Symbol
+        tag = (:lu_analyze, ordering)
+        hit = _cache_get(_LU_ANALYSIS_CACHE, S, tag)
+        if hit !== nothing
+            an = hit::LuAnalysis
+            return LuAnalysis(copy(an.q), copy(an.iq), an.fill)
+        end
+        an = _lu_analyze_uncached(S, ordering, perm)
+        _cache_put!(_LU_ANALYSIS_CACHE, S, tag, an)
+        return LuAnalysis(copy(an.q), copy(an.iq), an.fill)
+    end
+    return _lu_analyze_uncached(S, ordering, perm)
+end
+
+function _lu_analyze_uncached(S::SparseMatrixCSC, ordering, perm)
+    if perm === nothing && (ordering == :amd || ordering == :auto)
         q, nfill = _lu_order_and_natfill(S)
     else
         nfill = _lu_natfill(S)
@@ -1535,13 +1620,19 @@ function lu_factorize(
     # matrices fall back to the selected LU backend.
     T = eltype(S)
     zero_diag_lu = method == :auto && _has_zero_or_missing_diag(S)
+    # `_is_banded` is also true for a fully stored dense pattern (its envelope
+    # is below 2A-nnz), but a dense SPD pattern is exactly where the sparse
+    # Cholesky-based symmetric path is fastest; only banded *low-fill* patterns
+    # should skip it.
+    n_lu = size(S, 1)
+    sym_banded_skip = _is_banded(S) && nnz(S) * 2 < n_lu * n_lu
     sym_candidate =
         (T === Float64 || T === Float32) &&
         !dense_input &&
         tol == 0 &&
         method == :auto &&
         !zero_diag_lu &&
-        !_is_banded(S) &&
+        !sym_banded_skip &&
         _all_diag_positive(S) &&
         _is_symmetric_roundoff(S)
     # Sum scaling (KLU's default; Davis & Natarajan 2010): factor Â = R·A·C with
@@ -1585,7 +1676,7 @@ function lu_factorize(
     if sym_candidate
         try
             ipq = invperm(q)
-            Sq = _permute_sym(S, q, ipq)
+            Sq = _permute_sym_cached(S, q, ipq)
             symq = symbolic(Sq; supernode_min=16, relax=true, relax_fill=0.5)
             Fc = baspacho_cholesky(Sq, symq, q, _resolve_parallel(parallel), true, blas)
             Lf = _chol_supernodal_to_lu(Fc, size(S, 1))
@@ -1602,9 +1693,9 @@ function lu_factorize(
     # into a single sparse pass (S is still unscaled unless the symmetric
     # Cholesky attempt above already scaled it).
     Aq = if scale && !sym_candidate
-        _scale_permute_columns(S, R, Cs, q)
+        _scale_permute_columns_cached(S, R, Cs, q)
     else
-        _permute_columns(S, q)
+        _permute_columns_cached(S, q)
     end
     if method == :auto
         method = if zero_diag_lu
@@ -1628,7 +1719,17 @@ function lu_factorize(
             _super_blas_single(blas),
         )
     elseif method == :supernodal
-        F = supernodal_lu(Aq, tol, pivot, q; supernode_min=supernode_min)
+        F = _with_blas(
+            () -> supernodal_lu(
+                Aq,
+                tol,
+                pivot,
+                q;
+                supernode_min=supernode_min,
+                enabled=_resolve_parallel(parallel),
+            ),
+            _super_blas_single(blas),
+        )
     else
         throw(ArgumentError("unknown LU method :$method"))
     end
@@ -1719,8 +1820,10 @@ function qr(
     full::Bool=false,
     pivot::Symbol=:none,
     blas=:auto,
+    parallel=:none,
 )
     blas = _resolve_blas(blas)
+    parallel_enabled = _resolve_parallel(parallel)
     m, n = size(A)
     dense_input = !(A isa SparseMatrixCSC) || A.dense
     pivot in (:none, :rank_revealing) ||
@@ -1747,7 +1850,14 @@ function qr(
         end
         S = A isa SparseMatrixCSC ? A : SparseMatrixCSC(A)
         return wide_qr(
-            S; method=wm, ordering=ordering, perm=perm, rtol=rtol, full=full, blas=blas
+            S;
+            method=wm,
+            ordering=ordering,
+            perm=perm,
+            rtol=rtol,
+            full=full,
+            blas=blas,
+            parallel=parallel,
         )
     end
     if pivot === :rank_revealing
@@ -1821,17 +1931,42 @@ function qr(
         return dense_qr(S, collect(1:n); rtol=rtol, full=full, blas=blas)
     end
     q = _resolve_qr_perm(S, n, ordering, perm)
-    C = _permute_columns(S, q)
+    C = _permute_columns_cached(S, q)
     if mth == :dense
         return dense_qr(C, q; rtol=rtol, full=full, blas=blas)
     end
-    sym = _cached_qr_symbolic(C; counts_only=(mth != :simplicial))
-    if mth == :simplicial
-        return simplicial_qr(C, sym, q; rtol=rtol, full=full)
-    elseif mth == :multifrontal
-        return multifrontal_qr(C, sym, q; rtol=rtol, full=full)
+    rect_mf = mth == :multifrontal && C.m != C.n
+    sym = qr_symbolic(C; counts_only=(mth != :simplicial && !rect_mf))
+    single_blas = _super_blas_single(blas)
+    if mth == :multifrontal
+        # Rectangular fronts are tall/narrow (or wide via transpose); the
+        # simplicial Householder reach kernel is faster there. Square patterns
+        # share the compressed supernodal frontal engine.
+        rect_mf && return _with_blas(
+            () -> simplicial_qr(C, sym, q; rtol=rtol, full=full), single_blas
+        )
+        return _with_blas(
+            () -> supernodal_qr(C, sym, q; rtol=rtol, full=full, enabled=parallel_enabled),
+            single_blas,
+        )
+    elseif mth == :simplicial
+        # Large square sparse patterns (2-D/3-D grids, dense square) benefit
+        # from the compact-WY supernodal engine; tall/rectangular, banded and
+        # small patterns keep the simplicial kernel.
+        can_route =
+            (eltype(C) === Float32 || eltype(C) === Float64) &&
+            C.m == C.n &&
+            ((C.n >= 128 && nnz(C) >= 4 * C.n) || (C.n >= 96 && nnz(C) * 2 >= C.m * C.n))
+        can_route && return _with_blas(
+            () -> supernodal_qr(C, sym, q; rtol=rtol, full=full, enabled=parallel_enabled),
+            single_blas,
+        )
+        return _with_blas(() -> simplicial_qr(C, sym, q; rtol=rtol, full=full), single_blas)
     elseif mth == :supernodal
-        return supernodal_qr(C, sym, q; rtol=rtol, full=full)
+        return _with_blas(
+            () -> supernodal_qr(C, sym, q; rtol=rtol, full=full, enabled=parallel_enabled),
+            single_blas,
+        )
     else
         throw(ArgumentError("unknown QR method :$mth"))
     end
@@ -1841,7 +1976,7 @@ function _resolve_qr_perm(S::SparseMatrixCSC, n::Int, ordering, perm)
     ord, p = _normalize_order(ordering, perm, n)
     p !== nothing && return p
     ord === :natural && return collect(1:n)
-    (ord === :colamd || ord === :auto) && return _cached_qr_perm(S, ord)
+    (ord === :colamd || ord === :auto) && return colamd(S)
     return throw(
         ArgumentError(
             "unknown QR column ordering :$ord; use :colamd, :natural, :auto, or pass `perm`"
@@ -1987,7 +2122,7 @@ function _resolve_lu_perm(
     if ord === :natural
         return collect(1:n)
     elseif ord === :colamd
-        return _cached_qr_perm(S, :colamd)
+        return colamd(S)
     elseif ord === :amd || ord === :auto
         return _lu_order(S, nfill)
     else

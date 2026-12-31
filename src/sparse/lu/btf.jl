@@ -33,6 +33,46 @@ function _try!(rowlist, jmatch, imatch, u, visited)
     return false
 end
 
+# Iterative augmenting-path DFS (same traversal/marking order as the recursive
+# Kuhn step, without deep recursion on large grid graphs).
+function _try_iter!(rowlist, jmatch, imatch, start::Int, visited)
+    ustack = Int[start]
+    istack = Int[1]
+    p_row = Int[]
+    p_col = Int[]
+    while !isempty(ustack)
+        u = ustack[end]
+        i = istack[end]
+        if i <= length(rowlist[u])
+            v = rowlist[u][i]
+            istack[end] = i + 1
+            visited[v] && continue
+            visited[v] = true
+            push!(p_row, u)
+            push!(p_col, v)
+            nu = jmatch[v]
+            if nu == 0
+                for t in 1:length(p_row)
+                    jmatch[p_col[t]] = p_row[t]
+                    imatch[p_row[t]] = p_col[t]
+                end
+                return true
+            else
+                push!(ustack, nu)
+                push!(istack, 1)
+            end
+        else
+            pop!(ustack)
+            pop!(istack)
+            if !isempty(p_col) && length(p_col) >= length(ustack)
+                pop!(p_row)
+                pop!(p_col)
+            end
+        end
+    end
+    return false
+end
+
 function _max_matching(S::SparseMatrixCSC)
     n = size(S, 1)
     m = size(S, 2)
@@ -58,7 +98,7 @@ function _max_matching(S::SparseMatrixCSC)
     for i in 1:n
         if imatch[i] == 0
             visited = falses(m)
-            _try!(rowlist, jmatch, imatch, i, visited)
+            _try_iter!(rowlist, jmatch, imatch, i, visited)
         end
     end
     return imatch, jmatch
@@ -95,6 +135,58 @@ function _visit!(index, lowlink, onstack, stack, comps, counter::Base.RefValue{I
     end
 end
 
+function _visit_iter!(
+    index, lowlink, onstack, stack, comps, counter::Base.RefValue{Int}, adj, v0::Int
+)
+    frame_v = Int[v0]
+    frame_i = Int[0]
+    index[v0] = counter[]
+    lowlink[v0] = counter[]
+    counter[] += 1
+    push!(stack, v0)
+    onstack[v0] = true
+    while !isempty(frame_v)
+        v = frame_v[end]
+        i = frame_i[end]
+        nbrs = adj[v]
+        if i < length(nbrs)
+            w = nbrs[i + 1]
+            frame_i[end] = i + 1
+            if index[w] == 0
+                index[w] = counter[]
+                lowlink[w] = counter[]
+                counter[] += 1
+                push!(stack, w)
+                onstack[w] = true
+                push!(frame_v, w)
+                push!(frame_i, 0)
+            elseif onstack[w] && index[w] < lowlink[v]
+                lowlink[v] = index[w]
+            end
+        else
+            pop!(frame_v)
+            pop!(frame_i)
+            if lowlink[v] == index[v]
+                comp = Int[]
+                while true
+                    w = pop!(stack)
+                    onstack[w] = false
+                    push!(comp, w)
+                    w == v && break
+                end
+                push!(comps, comp)
+            end
+            if !isempty(frame_v)
+                p = frame_v[end]
+                if lowlink[v] < lowlink[p]
+                    lowlink[p] = lowlink[v]
+                end
+            end
+        end
+    end
+    return nothing
+end
+
 function _strong_components(n::Int, adj::Vector{Vector{Int}})
     index = fill!(Vector{Int}(undef, n), zero(Int))
     lowlink = fill!(Vector{Int}(undef, n), zero(Int))
@@ -103,7 +195,8 @@ function _strong_components(n::Int, adj::Vector{Vector{Int}})
     comps = Vector{Vector{Int}}()
     counter = Ref(1)
     for v in 1:n
-        index[v] == 0 && _visit!(index, lowlink, onstack, stack, comps, counter, adj, v)
+        index[v] == 0 &&
+            _visit_iter!(index, lowlink, onstack, stack, comps, counter, adj, v)
     end
     return comps
 end
@@ -324,7 +417,7 @@ function _scale_matrix(A::SparseMatrixCSC, R, C)
             nzval[p] = A.nzval[p] * R[A.rowval[p]] * cj
         end
     end
-    return SparseMatrixCSC(A.m, A.n, copy(A.colptr), copy(A.rowval), nzval)
+    return _csc_sorted(A.m, A.n, copy(A.colptr), copy(A.rowval), nzval)
 end
 
 # Fused Â[:, q] = (R·A·C)[:, q] in one pass (values + column permutation),
@@ -363,7 +456,7 @@ function _scale_permute_columns(A::SparseMatrixCSC, R, C, q::Vector{Int})
             dst += 1
         end
     end
-    return SparseMatrixCSC(A.m, n, colptr, rowval, nzval)
+    return _csc_sorted(A.m, n, colptr, rowval, nzval)
 end
 
 # --- KLU factorization --------------------------------------------------------
@@ -375,6 +468,44 @@ end
 # left-looking Gilbert–Peierls kernel is ~100× faster. Small blocks (and incomplete
 # LU, `tol > 0`) keep the reference Gilbert–Peierls kernel.
 const _KLU_BLOCK_FRONTAL_MIN = 64
+
+# Small dense BTF blocks (e.g. circuit/FEM node blocks) are factored with the
+# native dense partial-pivoting kernel directly, skipping symbolic/ordering and
+# sparse-factor conversion overhead. Columns are taken in `qb` order, matching
+# `Bk[:, qb]`; the returned factor has identity q/iq like the sparse block path.
+function _klu_dense_block_lu(Bk::SparseMatrixCSC{T}, qb::Vector{Int}) where {T}
+    n = size(Bk, 1)
+    M = fill!(Matrix{T}(undef, n, n), zero(T))
+    @inbounds for j in 1:n
+        src = qb[j]
+        for p in Bk.colptr[src]:(Bk.colptr[src + 1] - 1)
+            M[Bk.rowval[p], j] = Bk.nzval[p]
+        end
+    end
+    rows = collect(1:n)
+    _tall_lu!(M, rows, n, true)
+    ntri = n * (n + 1) ÷ 2
+    Lnz = Vector{T}(undef, ntri)
+    Unz = Vector{T}(undef, ntri)
+    kL = 0
+    kU = 0
+    @inbounds for j in 1:n
+        Lnz[kL + 1] = one(T)
+        kL += 1
+        for i in (j + 1):n
+            Lnz[kL + 1] = M[i, j]
+            kL += 1
+        end
+        for i in 1:j
+            Unz[kU + 1] = M[i, j]
+            kU += 1
+        end
+    end
+    L = SparseMatrixCSC{T}(:lower, n, n, Lnz)
+    U = SparseMatrixCSC{T}(:upper, n, n, Unz)
+    id = collect(1:n)
+    return LuFactor(L, U, rows, invperm(rows), id, id)
+end
 
 function _klu_block_lu(
     Bkp::SparseMatrixCSC{T},
@@ -394,7 +525,7 @@ function _klu_block_lu(
         # factors of the already-column-permuted block `Bkp = Bk[:, qb]`.
         try
             ipb = invperm(qb)
-            Bq = _permute_sym(Bk, qb, ipb)
+            Bq = _permute_sym_cached(Bk, qb, ipb)
             symb = symbolic(Bq; supernode_min=16, relax=true, relax_fill=0.5)
             Fc = baspacho_cholesky(Bq, symb, qb, false, true, :auto)
             Lf = _chol_supernodal_to_lu(Fc, n)
@@ -443,10 +574,35 @@ function klu_factor(
     A.dense && (A = SparseMatrixCSC(Matrix(A)))
     n = size(A, 1)
     size(A, 2) == n || throw(DimensionMismatch("LU requires a square matrix"))
+    if perm === nothing && ordering isa Symbol
+        an = _klu_analyze_cached(A; ordering=ordering, perm=nothing)
+        B = _permute_rows_cols(A, an.p, an.q)
+        blkiq = Vector{Vector{Int}}(undef, length(an.blkiq))
+        @inbounds for k in eachindex(an.blkiq)
+            blkiq[k] = copy(an.blkiq[k])
+        end
+        return _klu_factorize(
+            B, copy(an.p), copy(an.q), an.blkrows, blkiq, tol, enabled, R, C
+        )
+    end
     p, q, blkrows = _btf(A)
     B = _permute_rows_cols(A, p, q)   # permuted once, shared by the two phases
     blkiq = _klu_block_orders(B, blkrows, q, ordering, perm)
     return _klu_factorize(B, p, q, blkrows, blkiq, tol, enabled, R, C)
+end
+
+# Internal pattern-keyed cached KLU analysis (read-only cached vectors; callers
+# that expose them in a factor must copy first).
+function _klu_analyze_cached(A::SparseMatrixCSC; ordering=:amd, perm=nothing)
+    if perm === nothing && ordering isa Symbol
+        tag = (:klu_analyze, ordering)
+        hit = _cache_get(_KLU_ANALYSIS_CACHE, A, tag)
+        hit !== nothing && return hit::KluAnalysis
+        an = klu_analyze(A; ordering=ordering, perm=perm)
+        _cache_put!(_KLU_ANALYSIS_CACHE, A, tag, an)
+        return an
+    end
+    return klu_analyze(A; ordering=ordering, perm=perm)
 end
 
 # Per-block AMD orderings of the BTF (pattern-only, reusable across values).
@@ -529,14 +685,57 @@ function _klu_factorize(B::SparseMatrixCSC, p, q, blkrows, blkiq, tol, enabled, 
     end
     offB = _csc_from_coo(n, n, oI, oJ, oV)
 
-    # The BTF diagonal blocks are mutually independent; factor them in parallel.
+    # The BTF diagonal blocks are mutually independent; factor them in parallel
+    # only when there is enough multi-block work to amortize dispatch (matches
+    # Zig's KLU block-work gate; tiny block-diagonal matrices stay serial).
     blocks = Vector{LuFactor{T}}(undef, length(blkrows))
-    _parfor(1:length(blkrows), enabled) do k
-        r = blkrows[k]
-        Bk = _block_submatrix(B, r)
-        qb = invperm(blkiq[k])
-        Bkp = _permute_columns(Bk, qb)
-        return blocks[k] = _klu_block_lu(Bkp, tol, Bk, qb)
+    nb = length(blkrows)
+    use_parallel = false
+    if enabled && nb > 1
+        total_work = 0
+        max_work = 0
+        @inbounds for k in 1:nb
+            r = blkrows[k]
+            w = length(r)
+            f = first(r)
+            l = last(r)
+            nnzd = 0
+            for j in r
+                for t in B.colptr[j]:(B.colptr[j + 1] - 1)
+                    i = B.rowval[t]
+                    (f <= i <= l) && (nnzd += 1)
+                end
+            end
+            wk = w * nnzd
+            total_work += wk
+            wk > max_work && (max_work = wk)
+        end
+        use_parallel = total_work >= 131072 && max_work >= 32768
+    end
+    if use_parallel
+        _parfor(1:nb, true) do k
+            r = blkrows[k]
+            Bk = _block_submatrix(B, r)
+            qb = invperm(blkiq[k])
+            if tol <= 0 && length(r) <= 32 && nnz(Bk) == length(r) * length(r)
+                blocks[k] = _klu_dense_block_lu(Bk, qb)
+            else
+                Bkp = _permute_columns_cached(Bk, qb)
+                blocks[k] = _klu_block_lu(Bkp, tol, Bk, qb)
+            end
+        end
+    else
+        for k in 1:nb
+            r = blkrows[k]
+            Bk = _block_submatrix(B, r)
+            qb = invperm(blkiq[k])
+            if tol <= 0 && length(r) <= 32 && nnz(Bk) == length(r) * length(r)
+                blocks[k] = _klu_dense_block_lu(Bk, qb)
+            else
+                Bkp = _permute_columns_cached(Bk, qb)
+                blocks[k] = _klu_block_lu(Bkp, tol, Bk, qb)
+            end
+        end
     end
 
     return KluFactor{T}(n, blocks, p, q, invperm(q), blkrows, offB, blkiq, R, C)
@@ -615,39 +814,181 @@ end
 
 # --- KLU solves ---------------------------------------------------------------
 
+# In-place block solve for a KLU diagonal block (a LuFactor over `len` columns):
+# `rhs[1:len]` enters as the right-hand side and leaves as the block solution.
+# Mirrors `ldiv!(::LuFactor, ...)` without per-block vector allocations.
+function _klu_block_solve_inplace!(rhs, work, blk::LuFactor, len::Int)
+    T = eltype(rhs)
+    R = blk.R
+    C = blk.C
+    @inbounds for i in 1:len
+        rhs[i] *= R[i]
+    end
+    p = blk.p
+    @inbounds for i in 1:len
+        work[i] = rhs[p[i]]
+    end
+    L = blk.L
+    U = blk.U
+    if L.dense
+        if L.triangular === :lower && U.triangular === :upper && L.m == len && U.m == len
+            Lz = L.nzval
+            Uz = U.nzval
+            @inbounds for j in 1:len
+                yj = work[j]
+                jb = ((j - 1) * (2len - j + 2)) >> 1
+                lr = len - j
+                @simd for t in 1:lr
+                    i = j + t
+                    work[i] = muladd(-Lz[jb + t + 1], yj, work[i])
+                end
+            end
+            @inbounds for j in len:-1:1
+                jb = ((j - 1) * j) >> 1
+                diag = Uz[jb + j]
+                iszero(diag) && throw(SingularException(j))
+                xj = work[j] / diag
+                work[j] = xj
+                lr = j - 1
+                @simd for i in 1:lr
+                    work[i] = muladd(-Uz[jb + i], xj, work[i])
+                end
+            end
+        else
+            ML = Matrix(L)
+            MU = Matrix(U)
+            ldiv!(lower(ML), view(work, 1:len))
+            ldiv!(upper(MU), view(work, 1:len))
+        end
+    else
+        Lp = L.colptr
+        Li = L.rowval
+        Lx = L.nzval
+        Up = U.colptr
+        Ui = U.rowval
+        Ux = U.nzval
+        @inbounds for j in 1:len
+            yj = work[j]
+            q = Lp[j] + 1
+            q1 = Lp[j + 1] - 1
+            while q + 3 <= q1
+                r0 = Li[q]
+                r1 = Li[q + 1]
+                r2 = Li[q + 2]
+                r3 = Li[q + 3]
+                work[r0] = muladd(-Lx[q], yj, work[r0])
+                work[r1] = muladd(-Lx[q + 1], yj, work[r1])
+                work[r2] = muladd(-Lx[q + 2], yj, work[r2])
+                work[r3] = muladd(-Lx[q + 3], yj, work[r3])
+                q += 4
+            end
+            while q <= q1
+                work[Li[q]] = muladd(-Lx[q], yj, work[Li[q]])
+                q += 1
+            end
+        end
+        @inbounds for j in len:-1:1
+            qlast = Up[j + 1] - 1
+            xj = work[j] / Ux[qlast]
+            work[j] = xj
+            q = Up[j]
+            q1 = qlast - 1
+            while q + 3 <= q1
+                r0 = Ui[q]
+                r1 = Ui[q + 1]
+                r2 = Ui[q + 2]
+                r3 = Ui[q + 3]
+                work[r0] = muladd(-Ux[q], xj, work[r0])
+                work[r1] = muladd(-Ux[q + 1], xj, work[r1])
+                work[r2] = muladd(-Ux[q + 2], xj, work[r2])
+                work[r3] = muladd(-Ux[q + 3], xj, work[r3])
+                q += 4
+            end
+            while q <= q1
+                work[Ui[q]] = muladd(-Ux[q], xj, work[Ui[q]])
+                q += 1
+            end
+        end
+    end
+    qp = blk.q
+    @inbounds for k in 1:len
+        rhs[qp[k]] = work[k]
+    end
+    @inbounds for i in 1:len
+        rhs[i] *= C[i]
+    end
+    return nothing
+end
+
 function ldiv!(F::KluFactor, b::AbstractVector; parallel=:auto)
     n = F.n
     T = eltype(b)
     R = F.R
     C = F.C
-    # row scaling: b̃ = R·b
-    @inbounds for i in 1:n
-        b[i] *= R[i]
+    maxblk = 1
+    for r in F.blkrows
+        length(r) > maxblk && (maxblk = length(r))
     end
-    bp = b[F.p]
-    z = fill!(Vector{T}(undef, n), zero(T))
-    w = fill!(Vector{T}(undef, n), zero(T))
-    for k in length(F.blkrows):-1:1
+    sbuf = _acquire_scratch(T, :klu_solve, 3 * n + 2 * maxblk)
+    bp = view(sbuf, 1:n)
+    z = view(sbuf, (n + 1):(2n))
+    w = view(sbuf, (2n + 1):(3n))
+    tmp = view(sbuf, (3n + 1):(3n + maxblk))
+    work = view(sbuf, (3n + maxblk + 1):(3n + 2maxblk))
+    @inbounds for i in 1:n
+        w[i] = zero(T)
+    end
+    p = F.p
+    # Fuse row scaling into the permutation gather: bp[i] = R[p[i]]·b[p[i]].
+    @inbounds for i in 1:n
+        row = p[i]
+        bp[i] = b[row] * R[row]
+    end
+    offp = F.offB.colptr
+    offi = F.offB.rowval
+    offv = F.offB.nzval
+    @inbounds for k in length(F.blkrows):-1:1
         r = F.blkrows[k]
-        x = F.blocks[k] \ (bp[r] - w[r])
+        r0 = first(r)
+        len = length(r)
+        @simd for i in 1:len
+            pos = r0 + i - 1
+            tmp[i] = bp[pos] - w[pos]
+        end
+        _klu_block_solve_inplace!(tmp, work, F.blocks[k], len)
         iq = F.blkiq[k]
-        @inbounds for jj in 1:length(r)
-            z[r[jj]] = x[iq[jj]]
+        for jj in 1:len
+            z[r0 + jj - 1] = tmp[iq[jj]]
         end
         # propagate this block's solution into the coupling of earlier blocks
-        @inbounds for j in r
+        for j in r
             zj = z[j]
             iszero(zj) && continue
-            for t in F.offB.colptr[j]:(F.offB.colptr[j + 1] - 1)
-                w[F.offB.rowval[t]] += F.offB.nzval[t] * zj
+            t = offp[j]
+            t1 = offp[j + 1] - 1
+            while t + 3 <= t1
+                o0 = offi[t]
+                o1 = offi[t + 1]
+                o2 = offi[t + 2]
+                o3 = offi[t + 3]
+                w[o0] = muladd(offv[t], zj, w[o0])
+                w[o1] = muladd(offv[t + 1], zj, w[o1])
+                w[o2] = muladd(offv[t + 2], zj, w[o2])
+                w[o3] = muladd(offv[t + 3], zj, w[o3])
+                t += 4
+            end
+            while t <= t1
+                o0 = offi[t]
+                w[o0] = muladd(offv[t], zj, w[o0])
+                t += 1
             end
         end
     end
-    b .= z[F.iq]
-    # column scaling: x = C·y
+    iqperm = F.iq
     @inbounds for i in 1:n
-        b[i] *= C[i]
+        b[i] = z[iqperm[i]] * C[i]
     end
+    _release_scratch!(T, :klu_solve, sbuf)
     return b
 end
 

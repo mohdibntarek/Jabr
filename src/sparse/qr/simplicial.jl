@@ -7,8 +7,63 @@
 # (Davis 2011, §6), which matches every pivot column with a row whose leftmost
 # column lies in its subtree; this makes the structural reach the standard
 # elimination-tree reach of AᴴA (no spurious fill from unmatched pivot rows).
-# The numeric loop tracks the touched row support of the current column so the
-# Householder is built only over its support instead of scanning all rows.
+#
+# The row permutation and the permuted CSC pattern are cached by matrix pattern
+# (values are refreshed through a source-index map), avoiding a per-call COO
+# sort of the row-permuted matrix.
+
+struct _QrSimGeom
+    pinv::Vector{Int}
+    iprow::Vector{Int}
+    rowval::Vector{Int}
+    src::Vector{Int}
+end
+
+function _qr_sim_geom(C::SparseMatrixCSC, parent::Vector{Int})
+    tag = (:qr_sim_geom,)
+    hit = _cache_get(_QR_SIM_CACHE, C, tag)
+    hit !== nothing && return hit::_QrSimGeom
+    m, n = size(C)
+    leftmost = fill(n + 1, m)
+    cp = C.colptr
+    rv = C.rowval
+    @inbounds for k in 1:n
+        for p in cp[k]:(cp[k + 1] - 1)
+            r = rv[p]
+            k < leftmost[r] && (leftmost[r] = k)
+        end
+    end
+    pinv, _ = qr_pinv(leftmost, parent)
+    iprow = invperm(pinv)
+    nnzC = length(C.nzval)
+    rowval = Vector{Int}(undef, nnzC)
+    src = Vector{Int}(undef, nnzC)
+    @inbounds for j in 1:n
+        s = cp[j]
+        e = cp[j + 1] - 1
+        len = e - s + 1
+        len <= 0 && continue
+        if len == 1
+            p = s
+            rowval[s] = pinv[rv[p]]
+            src[s] = p
+            continue
+        end
+        idx = Vector{Int}(undef, len)
+        for t in 1:len
+            idx[t] = s + t - 1
+        end
+        sort!(idx; by=p -> pinv[rv[p]])
+        for t in 1:len
+            p = idx[t]
+            rowval[s + t - 1] = pinv[rv[p]]
+            src[s + t - 1] = p
+        end
+    end
+    geom = _QrSimGeom(pinv, iprow, rowval, src)
+    _cache_put!(_QR_SIM_CACHE, C, tag, geom)
+    return geom
+end
 
 """
     simplicial_qr(C, sym, q) -> QrFactor
@@ -24,18 +79,14 @@ function simplicial_qr(
     n = sym.n
     T = eltype(C)
     reach = sym.reach                 # ascending prior Householders per column
-
-    # Row permutation: every row's leftmost column lies in its own subtree, so
-    # each column's pivot row is a genuine row of its subtree and the R/V
-    # patterns are the standard symbolic patterns of AᴴA.
-    leftmost = fill(n + 1, m)
-    @inbounds for k in 1:n, p in C.colptr[k]:(C.colptr[k + 1] - 1)
-        r = C.rowval[p]
-        k < leftmost[r] && (leftmost[r] = k)
+    geom = _qr_sim_geom(C, sym.parent)
+    iprow = geom.iprow
+    cp_colptr = C.colptr
+    cp_rowval = geom.rowval
+    cp_nzval = _acquire_scratch(T, :qr_sim_vals, length(geom.src))
+    @inbounds for t in 1:length(geom.src)
+        cp_nzval[t] = C.nzval[geom.src[t]]
     end
-    pinv, _ = qr_pinv(leftmost, sym.parent)
-    Cp = _permute_rows(C, pinv)
-    iprow = invperm(pinv)
 
     Vp = zeros(Int, n + 1)
     Vp[1] = 1
@@ -47,7 +98,7 @@ function simplicial_qr(
     Rc = Int[]
     Rv = T[]
     fill_est = sum(sym.colcount)
-    est = max(length(Cp.nzval), fill_est)
+    est = max(length(C.nzval), fill_est)
     sizehint!(Vi, est)
     sizehint!(Vx, est)
     sizehint!(Rr, fill_est)
@@ -61,13 +112,13 @@ function simplicial_qr(
 
     @inbounds for k in 1:n
         empty!(touched)
-        for p in Cp.colptr[k]:(Cp.colptr[k + 1] - 1)
-            r = Cp.rowval[p]
+        for p in cp_colptr[k]:(cp_colptr[k + 1] - 1)
+            r = cp_rowval[p]
             if mark[r] != k
                 mark[r] = k
                 push!(touched, r)
             end
-            x[r] = Cp.nzval[p]
+            x[r] = cp_nzval[p]
         end
 
         # Apply every Householder whose reflection reaches column k, in the
@@ -114,8 +165,6 @@ function simplicial_qr(
         if mark[k] != k
             mark[k] = k
             push!(touched, k)
-        else
-            # k was touched; it is already in `touched` and will be reset below.
         end
 
         σ, τk = householder_support!(x, k, sup)
@@ -144,6 +193,7 @@ function simplicial_qr(
             x[r] = zero(T)
         end
     end
+    _release_scratch!(T, :qr_sim_vals, cp_nzval)
 
     V = SparseMatrixCSC(m, n, Vp, Vi, Vx)
     R = _csc_from_coo_nodup(full ? m : n, n, Rr, Rc, Rv)

@@ -94,14 +94,15 @@ function _simplicial_factorize_idx(
     T = eltype(Ap)
     Lx = Vector{T}(undef, length(Li))
     D = style isa CholStyle ? T[] : Vector{T}(undef, n)
-    x = fill!(Vector{T}(undef, n), zero(T))
+    x = _acquire_scratch(T, :simplicial_x, n)
+    @inbounds for i in 1:n
+        x[i] = zero(T)
+    end
 
     # Transpose of the symbolic structure: rowptr/rowcols give, for each row k,
     # the columns j <= k with L[k, j] != 0. This depends only on `sym` and is
     # cached there so repeated refactorizations skip the O(nnz(L)) rebuild.
-    lock(sym.cache_lock)
     cache = sym.simplicial_cache[]
-    unlock(sym.cache_lock)
     if cache !== nothing && cache[1] === Idx
         rowptr = cache[2]::Vector{Idx}
         rowcols = cache[3]::Vector{Idx}
@@ -127,18 +128,7 @@ function _simplicial_factorize_idx(
             rowpos[fi] = q
             fillptr[i] = fi + one(Idx)
         end
-        built = (Idx, rowptr, rowcols, rowpos)
-        lock(sym.cache_lock)
-        existing = sym.simplicial_cache[]
-        if existing === nothing || existing[1] !== Idx
-            sym.simplicial_cache[] = built
-        else
-            built = existing::typeof(built)
-        end
-        unlock(sym.cache_lock)
-        rowptr = built[2]::Vector{Idx}
-        rowcols = built[3]::Vector{Idx}
-        rowpos = built[4]::Vector{Idx}
+        sym.simplicial_cache[] = (Idx, rowptr, rowcols, rowpos)
     end
 
     colptr = Ap.colptr
@@ -170,8 +160,22 @@ function _simplicial_factorize_idx(
                         x[Li[p]] = muladd(-l, c, x[Li[p]])
                     end
                 else
-                    for p in pstart:(pend - one(Idx))
-                        x[Li[p]] = muladd(-Lx[p], c, x[Li[p]])
+                    pp = pstart
+                    p1 = pend - one(Idx)
+                    while pp + 3 <= p1
+                        i0 = Li[pp]
+                        i1 = Li[pp + 1]
+                        i2 = Li[pp + 2]
+                        i3 = Li[pp + 3]
+                        x[i0] = muladd(-Lx[pp], c, x[i0])
+                        x[i1] = muladd(-Lx[pp + 1], c, x[i1])
+                        x[i2] = muladd(-Lx[pp + 2], c, x[i2])
+                        x[i3] = muladd(-Lx[pp + 3], c, x[i3])
+                        pp += 4
+                    end
+                    while pp <= p1
+                        x[Li[pp]] = muladd(-Lx[pp], c, x[Li[pp]])
+                        pp += 1
                     end
                 end
             else
@@ -194,6 +198,7 @@ function _simplicial_factorize_idx(
 
     Lpi = Idx === Int ? Lp : convert(Vector{Int}, Lp)
     Lii = Idx === Int ? Li : convert(Vector{Int}, Li)
+    _release_scratch!(T, :simplicial_x, x)
     return _simplicial_factor(style, n, Lpi, Lii, Lx, D, p, sym)
 end
 
@@ -214,15 +219,25 @@ function _simplicial_finalize!(::CholStyle, x, Lx, D, k, check, tol, Lp, Li)
     else
         d = sqrt(abs(r))
     end
-    for q in Lp[k]:(Lp[k + 1] - 1)
-        i = Li[q]
-        if i == k
-            Lx[q] = d
-        else
-            v = x[i] / d
-            Lx[q] = (tol > 0 && abs(v) < tol) ? zero(T) : v
+    q0 = Lp[k]
+    q1 = Lp[k + 1] - 1
+    # Diagonal row k is the first entry of column k (lower-triangular CSC).
+    Lx[q0] = d
+    x[k] = zero(T)
+    invd = one(T) / d
+    if tol > 0
+        for q in (q0 + 1):q1
+            i = Li[q]
+            v = x[i] * invd
+            Lx[q] = abs(v) < tol ? zero(T) : v
+            x[i] = zero(T)
         end
-        x[i] = zero(T)
+    else
+        for q in (q0 + 1):q1
+            i = Li[q]
+            Lx[q] = x[i] * invd
+            x[i] = zero(T)
+        end
     end
 end
 
@@ -230,23 +245,26 @@ end
 # pivot throws (as in the other LDLᵀ backends and dense.jl) instead of silently
 # producing Inf off-diagonals.
 function _simplicial_finalize!(::LdltStyle, x, Lx, D, k, check, tol, Lp, Li)
-    D[k] = real(x[k])
-    iszero(D[k]) && throw(SingularException(k))
-    for q in Lp[k]:(Lp[k + 1] - 1)
+    T = eltype(x)
+    d = real(x[k])
+    D[k] = d
+    iszero(d) && throw(SingularException(k))
+    q0 = Lp[k]
+    q1 = Lp[k + 1] - 1
+    Lx[q0] = one(T)
+    x[k] = zero(T)
+    invd = one(T) / D[k]
+    for q in (q0 + 1):q1
         i = Li[q]
-        if i == k
-            Lx[q] = one(eltype(x))
-        else
-            Lx[q] = x[i] / D[k]
-        end
-        x[i] = zero(eltype(x))
+        Lx[q] = x[i] * invd
+        x[i] = zero(T)
     end
 end
 
 function _simplicial_factor(::CholStyle, n, Lp, Li, Lx, D, p, sym)
-    return SimplicialFactor(SparseMatrixCSC(n, n, Lp, Li, Lx), p, invperm(p), sym.colcount)
+    return SimplicialFactor(_csc_sorted(n, n, Lp, Li, Lx), p, invperm(p), sym.colcount)
 end
 
 function _simplicial_factor(::LdltStyle, n, Lp, Li, Lx, D, p, sym)
-    return LdltSimplicialFactor(SparseMatrixCSC(n, n, Lp, Li, Lx), D, p, invperm(p))
+    return LdltSimplicialFactor(_csc_sorted(n, n, Lp, Li, Lx), D, p, invperm(p))
 end

@@ -11,9 +11,11 @@ import ctypes
 
 import numpy as np
 
+from ._errors import JabrError
 from ._lib import (
     COL_MAJOR,
     CMatrix,
+    CSparseCSC,
     CVector,
     OP_C,
     OP_J,
@@ -114,6 +116,41 @@ class _MatArg:
     def sync(self):
         if self.writable and self._sync:
             np.copyto(self.orig, self.work)
+
+
+class _SparseArg:
+    """CSC descriptor over a canonical sparse matrix (borrowing its buffers)."""
+
+    def __init__(self, csc, dtype):
+        if csc.dtype != dtype:
+            raise TypeError(f"expected sparse dtype {dtype}, got {csc.dtype}")
+        data = csc.data
+        if not data.dtype.isnative:
+            data = data.astype(data.dtype.newbyteorder("="))
+        data = np.ascontiguousarray(data)
+        colptr = np.ascontiguousarray(csc.colptr, dtype=np.uintp)
+        rowval = np.ascontiguousarray(csc.rowval, dtype=np.uintp)
+        self._data = data
+        self._colptr = colptr
+        self._rowval = rowval
+        self.rows = int(csc.rows)
+        self.cols = int(csc.cols)
+        self.nnz = int(data.size)
+        self.desc = CSparseCSC(
+            int(data.ctypes.data) if self.nnz else None,
+            colptr.ctypes.data_as(ctypes.POINTER(ctypes.c_size_t)),
+            rowval.ctypes.data_as(ctypes.POINTER(ctypes.c_size_t)),
+            self.rows,
+            self.cols,
+            self.nnz,
+        )
+
+
+def _typed_ptr(arr, info):
+    if arr.size:
+        return arr.ctypes.data_as(ctypes.POINTER(info.ctype))
+    dummy = info.ctype()
+    return ctypes.cast(ctypes.pointer(dummy), ctypes.POINTER(info.ctype))
 
 
 class _VecArg:
@@ -1106,6 +1143,70 @@ def ldlt_factor(ws, a, upper=True, herm=True, pivot=True, check=True, threads=1)
         block2.astype(bool, copy=True),
         int(info_out.value),
     )
+
+
+# ---------------------------------------------------------------------------
+# Sparse direct factorizations
+# ---------------------------------------------------------------------------
+
+
+def _sparse_factor(typ, name, csc, extra=()):
+    info = typ.info
+    sa = _SparseArg(csc, info.dtype)
+    out = ctypes.c_void_p()
+    info_out = ctypes.c_size_t(0)
+    fn = getattr(typ.api, name)
+    status = fn(
+        ctypes.byref(sa.desc),
+        *extra,
+        ctypes.byref(out),
+        ctypes.byref(info_out),
+    )
+    raise_status(status, name, info=int(info_out.value))
+    if not out.value:
+        raise JabrError(f"{name} returned a null factor handle")
+    return int(out.value), int(info_out.value)
+
+
+def sparse_cholesky_factor(typ, csc, check=True):
+    return _sparse_factor(typ, "sparse_cholesky_factor", csc, (int(bool(check)),))
+
+
+def sparse_ldlt_factor(typ, csc):
+    return _sparse_factor(typ, "sparse_ldlt_factor", csc)
+
+
+def sparse_lu_factor(typ, csc):
+    return _sparse_factor(typ, "sparse_lu_factor", csc)
+
+
+def sparse_qr_factor(typ, csc):
+    return _sparse_factor(typ, "sparse_qr_factor", csc)
+
+
+def sparse_factor_solve(typ, handle, b, x):
+    info = typ.info
+    if not handle:
+        raise JabrError("the sparse factor handle is closed")
+    if not isinstance(b, np.ndarray) or not isinstance(x, np.ndarray):
+        raise TypeError("sparse solve buffers must be NumPy arrays")
+    if b.ndim != 1 or x.ndim != 1:
+        raise ValueError("sparse solve buffers must be 1-D")
+    if b.dtype != info.dtype or x.dtype != info.dtype:
+        raise TypeError(f"sparse solve buffers must have dtype {info.dtype}")
+    if not b.flags.c_contiguous or not x.flags.c_contiguous:
+        raise ValueError("sparse solve buffers must be contiguous")
+    status = typ.api.sparse_factor_solve(
+        ctypes.c_void_p(int(handle)),
+        _typed_ptr(b, info),
+        _typed_ptr(x, info),
+    )
+    raise_status(status, "sparse_factor_solve")
+
+
+def sparse_factor_free(typ, handle):
+    if handle:
+        typ.api.sparse_factor_free(ctypes.c_void_p(int(handle)))
 
 
 # ---------------------------------------------------------------------------

@@ -98,8 +98,7 @@ function lq(
     dense_input = !(A isa SparseMatrixCSC) || A.dense
     if method == :dense || (method == :auto && dense_input)
         q = if perm !== nothing || ordering isa AbstractVector
-            _, p = _normalize_order(ordering, perm, n)
-            p
+            _normalized_perm_vec(ordering, perm, n)
         else
             collect(1:n)
         end

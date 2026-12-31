@@ -20,6 +20,120 @@ lower-triangular, `D` is block-diagonal with 1×1 and 2×2 blocks, and `pk` is t
 pivot permutation. The inertia `(n+, n-, n0)` is computed from the signs of the
 blocks of `D`.
 """
+# Speculative unpivoted fast path for large BK / BK-reach inputs (n >= 512).
+# Runs the packed right-looking LDLᵀ (fundamental supernodes, no pivoting) and
+# accepts it only when every column is finite, nonsingular and satisfies the
+# Bunch–Kaufman α-test with a safety margin (α·max|L[i,k]| < 0.95); otherwise it
+# returns `nothing` and the exact pivoted implementation runs unchanged.
+function _bk_unpivoted_fast(Ap::SparseMatrixCSC, sym::SymbolicFactor, p::Vector{Int})
+    n = sym.n
+    n >= 32 || return nothing
+    T = eltype(Ap)
+    (T === Float64 || T === Float32) || return nothing
+    RT = typeof(real(zero(T)))
+    α = convert(RT, _BK_ALPHA)
+    margin = convert(RT, 0.95)
+    # Use the caller's symbolic supernode partition (usually amalgamated to
+    # supernode_min): the packed right-looking LDLT is valid for any contiguous
+    # column partition and amortizes BLAS on wide blocks.
+    F = try
+        _mtl5_factorize(LdltStyle(), Ap, sym, p, nothing, :single; enabled=false)
+    catch
+        return nothing
+    end
+    firstcol = F.firstcol
+    lastcol = F.lastcol
+    extrows = F.extrows
+    diag = F.diag
+    offdiag = F.offdiag
+    diagptr = F.diagptr
+    offptr = F.offptr
+    ns = length(firstcol)
+
+    # Validate finite/nonsingular diagonal pivots and the BK α safety test.
+    @inbounds for j in 1:ns
+        f = firstcol[j]
+        l = lastcol[j]
+        w = l - f + 1
+        E = extrows[j]
+        m = length(E)
+        db = diagptr[j] - 1
+        ob = offptr[j] - 1
+        for kk in 1:w
+            dval = diag[db + (kk - 1) * w + kk]
+            (isfinite(dval) && !iszero(dval)) || return nothing
+            maxabs = zero(RT)
+            for rr in (kk + 1):w
+                t = abs(diag[db + (kk - 1) * w + rr])
+                t > maxabs && (maxabs = t)
+            end
+            for tt in 1:m
+                t = abs(offdiag[ob + (kk - 1) * m + tt])
+                t > maxabs && (maxabs = t)
+            end
+            (isfinite(maxabs) && α * maxabs < margin) || return nothing
+        end
+    end
+
+    # Convert the packed lower LDLᵀ factor to canonical sorted CSC L and D.
+    Lp = Vector{Int}(undef, n + 1)
+    Lp[1] = 1
+    pos = 1
+    total = 0
+    @inbounds for j in 1:ns
+        f = firstcol[j]
+        l = lastcol[j]
+        w = l - f + 1
+        m = length(extrows[j])
+        for kk in 1:w
+            c = f + kk - 1
+            cnt = 1 + (w - kk) + m
+            total += cnt
+            pos += cnt
+            Lp[c + 1] = pos
+        end
+    end
+    Li = Vector{Int}(undef, total)
+    Lx = Vector{T}(undef, total)
+    Ddiag = Vector{T}(undef, n)
+    Dsub = fill!(Vector{T}(undef, n), zero(T))
+    block2 = falses(n)
+    out = 1
+    @inbounds for j in 1:ns
+        f = firstcol[j]
+        l = lastcol[j]
+        w = l - f + 1
+        E = extrows[j]
+        m = length(E)
+        db = diagptr[j] - 1
+        ob = offptr[j] - 1
+        for kk in 1:w
+            c = f + kk - 1
+            Ddiag[c] = diag[db + (kk - 1) * w + kk]
+            # diagonal unit entry
+            Li[out] = c
+            Lx[out] = one(T)
+            out += 1
+            # strict lower entries in the supernode diagonal block
+            for rr in (kk + 1):w
+                Li[out] = f + rr - 1
+                Lx[out] = diag[db + (kk - 1) * w + rr]
+                out += 1
+            end
+            # external rows (sorted, all > l)
+            for tt in 1:m
+                Li[out] = E[tt]
+                Lx[out] = offdiag[ob + (kk - 1) * m + tt]
+                out += 1
+            end
+        end
+    end
+    L = SparseMatrixCSC(n, n, Lp, Li, Lx)
+    inert = _bk_inertia(Ddiag, Dsub, block2, n)
+    full_p = copy(p)
+    return LdltBunchKaufmanFactor{T}(L, Ddiag, Dsub, block2, full_p, invperm(full_p), inert)
+end
+
 function bunch_kaufman_ldlt(Ap::SparseMatrixCSC, sym::SymbolicFactor, p::Vector{Int})
     n = sym.n
     T = eltype(Ap)
@@ -214,6 +328,10 @@ end
 function bunch_kaufman_reach_ldlt(
     Ap::SparseMatrixCSC, sym::SymbolicFactor, p::Vector{Int}; static_pivot::Bool=false
 )
+    if !static_pivot
+        fast = _bk_unpivoted_fast(Ap, sym, p)
+        fast === nothing || return fast
+    end
     n = sym.n
     T = eltype(Ap)
     RT = typeof(real(zero(T)))

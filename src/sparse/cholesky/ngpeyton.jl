@@ -17,12 +17,8 @@
 #
 # Blocks are written directly into the preallocated flat `diag`/`offdiag`
 # buffers (no per-supernode allocation, no final packing pass), and descendant
-# updates use BLAS-3 (syrk/gemm) whenever the rows map contiguously.
-#
-# The Cholesky and LDLᵀ variants share the level-scheduled driver (parameterized
-# by `AbstractFactorStyle`); their gather loops differ (the LDLᵀ update carries
-# the diagonal D in the middle) and are kept as separate `_ngpeyton_*_supernode!`
-# bodies dispatched by the style.
+# updates use BLAS-3 (syrk/gemm) whenever the rows map contiguously; small /
+# non-contiguous updates use column-oriented SIMD kernels.
 
 function ngpeyton_cholesky(
     Ap::SparseMatrixCSC,
@@ -33,6 +29,77 @@ function ngpeyton_cholesky(
     blas::Symbol=:auto,
 )
     return _ngpeyton_factorize(CholStyle(), Ap, sym, p, enabled, check, blas)
+end
+
+# Work gates mirroring the native level-scheduled backend on this host
+# (cache-aware whole-problem gate + per-level minimum).
+const _NGPEYTON_MIN_PARALLEL_WORK = 5_242_880.0
+const _NGPEYTON_MIN_LEVEL_WORK = 65_536.0
+
+function _ngpeyton_ldlt_parallel_levels!(
+    Ap::SparseMatrixCSC{T},
+    firstcol::Vector{Int},
+    lastcol::Vector{Int},
+    extrows,
+    plan,
+    dbuf,
+    obuf,
+    diagptr::Vector{Int},
+    offptr::Vector{Int},
+    level_buckets,
+    level_work::Vector{Float64},
+    maxm::Int,
+    maxw::Int,
+) where {T}
+    nt = Threads.nthreads()
+    dworks = [Vector{T}(undef, maxw) for _ in 1:nt]
+    works = [Matrix{T}(undef, maxm, maxw) for _ in 1:nt]
+    for lev in 1:length(level_buckets)
+        buckets = level_buckets[lev]
+        if length(buckets) > 1 && level_work[lev] >= _NGPEYTON_MIN_LEVEL_WORK
+            _parfor_chunks(length(buckets), true) do t, lo, hi
+                local dw, wk, j
+                dw = dworks[t]
+                wk = works[t]
+                @inbounds for idx in lo:hi
+                    j = buckets[idx]
+                    _ngpeyton_ldlt_supernode!(
+                        j,
+                        Ap,
+                        firstcol,
+                        lastcol,
+                        extrows,
+                        plan,
+                        dbuf,
+                        obuf,
+                        diagptr,
+                        offptr,
+                        dw,
+                        wk,
+                    )
+                end
+            end
+        else
+            @inbounds for idx in 1:length(buckets)
+                j = buckets[idx]
+                _ngpeyton_ldlt_supernode!(
+                    j,
+                    Ap,
+                    firstcol,
+                    lastcol,
+                    extrows,
+                    plan,
+                    dbuf,
+                    obuf,
+                    diagptr,
+                    offptr,
+                    dworks[1],
+                    works[1],
+                )
+            end
+        end
+    end
+    return nothing
 end
 
 function _ngpeyton_factorize(
@@ -47,37 +114,100 @@ function _ngpeyton_factorize(
     n = sym.n
     T = eltype(Ap)
 
-    setup = contributing_setup(sym, sym.fund_first, sym.fund_last, sym.fund_col2super)
+    # Use the amalgamated supernode partition (`super_first/last`, width >=
+    # supernode_min) like the Zig supernodal backend.
+    setup = contributing_setup(sym)
     firstcol = setup.firstcol
     lastcol = setup.lastcol
     extrows = setup.extrows
-    contrib = setup.contrib
+    plan = setup.plan
     level_buckets = setup.level_buckets
+    level_work = setup.level_work
+    ns = length(firstcol)
+    use_threads =
+        enabled &&
+        Threads.nthreads() > 1 &&
+        ns >= 4 &&
+        length(level_buckets) >= 2 &&
+        setup.parallel_work >= _NGPEYTON_MIN_PARALLEL_WORK
 
     dbuf, obuf, diagptr, offptr = _supernodal_buffers(firstcol, lastcol, extrows, T)
 
-    _level_loop =
-        () -> begin
-            for lev in 1:length(level_buckets)
-                _parfor(level_buckets[lev], enabled) do j
-                    return _ngpeyton_step!(
-                        style,
-                        j,
-                        Ap,
-                        firstcol,
-                        lastcol,
-                        extrows,
-                        contrib,
-                        dbuf,
-                        obuf,
-                        diagptr,
-                        offptr,
-                        check,
-                    )
+    is_ldlt = style isa LdltStyle
+    maxm = 0
+    maxw = 0
+    if is_ldlt
+        @inbounds for j in 1:ns
+            mj = length(extrows[j])
+            mj > maxm && (maxm = mj)
+            wj = lastcol[j] - firstcol[j] + 1
+            wj > maxw && (maxw = wj)
+        end
+    end
+    dwork = is_ldlt ? Vector{T}(undef, maxw) : T[]
+    ser_ldlt = is_ldlt && !use_threads
+    workbuf = ser_ldlt ? _acquire_scratch(T, :chol_work, maxm * maxw) : T[]
+    work = if (ser_ldlt && maxm > 0 && maxw > 0)
+        unsafe_wrap(Array, pointer(workbuf), (maxm, maxw))
+    else
+        Matrix{T}(undef, 0, 0)
+    end
+
+    if is_ldlt && use_threads
+        # LDLᵀ updates use dense panel scratch (`dwork`/`work`); give every
+        # chunk its own buffers so level-parallel supernodes never race.
+        _with_blas(
+            () -> _ngpeyton_ldlt_parallel_levels!(
+                Ap,
+                firstcol,
+                lastcol,
+                extrows,
+                plan,
+                dbuf,
+                obuf,
+                diagptr,
+                offptr,
+                level_buckets,
+                level_work,
+                maxm,
+                maxw,
+            ),
+            _super_blas_single(blas),
+        )
+    else
+        _level_loop =
+            () -> begin
+                for lev in 1:length(level_buckets)
+                    buckets = level_buckets[lev]
+                    plev =
+                        use_threads &&
+                        length(buckets) > 1 &&
+                        level_work[lev] >= _NGPEYTON_MIN_LEVEL_WORK
+                    _parfor(buckets, plev) do j
+                        return _ngpeyton_step!(
+                            style,
+                            j,
+                            Ap,
+                            firstcol,
+                            lastcol,
+                            extrows,
+                            plan,
+                            dbuf,
+                            obuf,
+                            diagptr,
+                            offptr,
+                            check,
+                            dwork,
+                            work,
+                        )
+                    end
                 end
             end
+        GC.@preserve workbuf begin
+            _with_blas(_level_loop, _super_blas_single(blas))
         end
-    _with_blas(_level_loop, _super_blas_single(blas))
+    end
+    ser_ldlt && _release_scratch!(T, :chol_work, workbuf)
 
     pp = Vector{Int}(p)
     FT = _ngpeyton_factor_type(style)
@@ -102,15 +232,17 @@ function _ngpeyton_step!(
     firstcol,
     lastcol,
     extrows,
-    contrib,
+    plan,
     dbuf,
     obuf,
     diagptr,
     offptr,
     check,
+    dwork,
+    work,
 )
     return _ngpeyton_supernode!(
-        j, Ap, firstcol, lastcol, extrows, contrib, dbuf, obuf, diagptr, offptr, check
+        j, Ap, firstcol, lastcol, extrows, plan, dbuf, obuf, diagptr, offptr, check
     )
 end
 
@@ -121,29 +253,176 @@ function _ngpeyton_step!(
     firstcol,
     lastcol,
     extrows,
-    contrib,
+    plan,
     dbuf,
     obuf,
     diagptr,
     offptr,
     check,
+    dwork,
+    work,
 )
     return _ngpeyton_ldlt_supernode!(
-        j, Ap, firstcol, lastcol, extrows, contrib, dbuf, obuf, diagptr, offptr
+        j, Ap, firstcol, lastcol, extrows, plan, dbuf, obuf, diagptr, offptr, dwork, work
     )
+end
+
+# Flat-buffer update kernels for the left-looking gather. All destination and
+# source blocks live in the packed diag/offdiag buffers; working directly on
+# flat offsets avoids SubArray wrappers and lets the inner loops vectorize.
+@inline _ngp_dw(::Val{false}, dbuf, ddoff, wd, k) = one(eltype(dbuf))
+@inline _ngp_dw(::Val{true}, dbuf, ddoff, wd, k) = real(dbuf[ddoff + (k - 1) * (wd + 1)])
+@inline _ngp_conjw(::Val{false}, v, dk) = conj(v)
+@inline _ngp_conjw(::Val{true}, v, dk) = conj(v) * dk
+
+function _ngp_diag_update_contig!(
+    ldl::Val,
+    dbuf::Vector{T},
+    doff::Int,
+    w::Int,
+    pos_first::Int,
+    len::Int,
+    obuf::Vector{T},
+    uoff::Int,
+    md::Int,
+    a::Int,
+    wd::Int,
+    ddoff::Int,
+) where {T}
+    @inbounds for jj in 1:len
+        pcol = pos_first + jj - 1
+        db = doff + (pcol - 1) * w - 1
+        aj = a + jj - 1
+        for k in 1:wd
+            ub = uoff + (k - 1) * md - 1
+            dk = _ngp_dw(ldl, dbuf, ddoff, wd, k)
+            c = _ngp_conjw(ldl, obuf[ub + aj], dk)
+            # lower-triangle rows: parent positions pos_first+ii-1 for ii >= jj
+            @simd for ii in jj:len
+                prow = pos_first + ii - 1
+                dbuf[db + prow] = muladd(-obuf[ub + a + ii - 1], c, dbuf[db + prow])
+            end
+        end
+    end
+    return nothing
+end
+
+function _ngp_diag_update_scatter!(
+    ldl::Val,
+    dbuf::Vector{T},
+    doff::Int,
+    w::Int,
+    f::Int,
+    Ed,
+    a::Int,
+    b::Int,
+    obuf::Vector{T},
+    uoff::Int,
+    md::Int,
+    wd::Int,
+    ddoff::Int,
+) where {T}
+    @inbounds for r2 in a:b
+        pcol = Ed[r2] - f + 1
+        db = doff + (pcol - 1) * w - 1
+        for r1 in r2:b
+            prow = Ed[r1] - f + 1
+            s = zero(T)
+            for k in 1:wd
+                ub = uoff + (k - 1) * md
+                dk = _ngp_dw(ldl, dbuf, ddoff, wd, k)
+                s = muladd(obuf[ub + r1 - 1], _ngp_conjw(ldl, obuf[ub + r2 - 1], dk), s)
+            end
+            dbuf[db + prow] -= s
+        end
+    end
+    return nothing
+end
+
+function _ngp_off_update_contig!(
+    ldl::Val,
+    dbuf::Vector{T},
+    obuf::Vector{T},
+    ooff::Int,
+    m::Int,
+    p_off::Int,
+    nrows::Int,
+    pos_first::Int,
+    len::Int,
+    uoff::Int,
+    md::Int,
+    a::Int,
+    b::Int,
+    wd::Int,
+    ddoff::Int,
+) where {T}
+    @inbounds for jj in 1:len
+        pcol = pos_first + jj - 1
+        db = ooff + (pcol - 1) * m - 1 + p_off - 1
+        aj = a + jj - 1
+        for k in 1:wd
+            ub = uoff + (k - 1) * md - 1
+            dk = _ngp_dw(ldl, dbuf, ddoff, wd, k)
+            c = _ngp_conjw(ldl, obuf[ub + aj], dk)
+            @simd for ii in 1:nrows
+                obuf[db + ii] = muladd(-obuf[ub + b + ii], c, obuf[db + ii])
+            end
+        end
+    end
+    return nothing
+end
+
+function _ngp_off_update_scatter!(
+    ldl::Val,
+    dbuf::Vector{T},
+    obuf::Vector{T},
+    ooff::Int,
+    m::Int,
+    E,
+    f::Int,
+    Ed,
+    a::Int,
+    b::Int,
+    uoff::Int,
+    md::Int,
+    wd::Int,
+    ddoff::Int,
+) where {T}
+    @inbounds begin
+        epos = searchsortedfirst(E, Ed[b + 1])
+        for ii in (b + 1):md
+            r = Ed[ii]
+            while epos <= m && E[epos] < r
+                epos += 1
+            end
+            (epos <= m && E[epos] == r) || continue
+            p_i = epos
+            for jj in a:b
+                pcol = Ed[jj] - f + 1
+                s = zero(T)
+                for k in 1:wd
+                    ub = uoff + (k - 1) * md
+                    dk = _ngp_dw(ldl, dbuf, ddoff, wd, k)
+                    s = muladd(obuf[ub + ii - 1], _ngp_conjw(ldl, obuf[ub + jj - 1], dk), s)
+                end
+                obuf[ooff + (pcol - 1) * m + p_i - 1] -= s
+            end
+        end
+    end
+    return nothing
 end
 
 function _ngpeyton_supernode!(
     j::Int,
     Ap::SparseMatrixCSC,
-    firstcol,
-    lastcol,
+    firstcol::Vector{Int},
+    lastcol::Vector{Int},
     extrows,
-    contrib,
+    plan,
     dbuf,
     obuf,
-    diagptr,
-    offptr,
+    diagptr::Vector{Int},
+    offptr::Vector{Int},
     check::Bool,
 )
     T = eltype(Ap)
@@ -151,85 +430,119 @@ function _ngpeyton_supernode!(
     l = lastcol[j]
     E = extrows[j]
     m = length(E)
+    w = l - f + 1
+    doff = diagptr[j]
+    ooff = offptr[j]
+    ldl = Val(false)
 
-    Dd = _diag_view(dbuf, diagptr, firstcol, lastcol, j)
-    Doff = _off_view(obuf, offptr, extrows, firstcol, lastcol, j)
-    _diag_lower!(Dd, Ap, f, l)
-    _offdiag_block!(Doff, Ap, E, f, l)
+    _mtl5_diag_lower_flat!(dbuf, doff, Ap, f, l, w)
+    _mtl5_offdiag_block_flat!(obuf, ooff, Ap, E, f, l, m, w)
 
-    cj = contrib[j]
-    for q in 1:3:length(cj)
-        d = cj[q]
-        a = cj[q + 1]
-        b = cj[q + 2]
+    pj = plan[j]
+    @inbounds for q in 1:8:length(pj)
+        d = pj[q]
+        a = pj[q + 1]
+        b = pj[q + 2]
+        pos_first = pj[q + 3]
+        len = pj[q + 4]
+        p_off = pj[q + 5]
+        p_end = pj[q + 6]
+        flags = pj[q + 7]
         Ed = extrows[d]
-        Ud = _off_view(obuf, offptr, extrows, firstcol, lastcol, d)
+        md = length(Ed)
+        uoff = offptr[d]
         wd = lastcol[d] - firstcol[d] + 1
-        len = b - a + 1
-        pos_first = Ed[a] - f + 1
-        pos_last = Ed[b] - f + 1
-        cols_contig = (len == pos_last - pos_first + 1)
+        ddoff = diagptr[d]
+        cols_contig = (flags & 1) != 0
 
-        # Diagonal-block update: Dd -= US * USᴴ.
         if cols_contig
-            symm_rankk_update!(
-                view(Dd, pos_first:pos_last, pos_first:pos_last),
-                view(Ud, a:b, :),
-                -one(T),
-                one(T),
-            )
-        else
-            for r2 in a:b, r1 in r2:b
-                s = zero(T)
-                @simd for k in 1:wd
-                    s += Ud[r1, k] * conj(Ud[r2, k])
+            if _use_host_blas(T) && len * len * wd >= _RANKK_HOST_MIN_WORK
+                Dd = unsafe_wrap(Array, pointer(dbuf, doff), (w, w))
+                Ud = unsafe_wrap(Array, pointer(obuf, uoff), (md, wd))
+                GC.@preserve dbuf obuf Dd Ud begin
+                    symm_rankk_update!(
+                        view(
+                            Dd,
+                            pos_first:(pos_first + len - 1),
+                            pos_first:(pos_first + len - 1),
+                        ),
+                        view(Ud, a:(a + len - 1), :),
+                        -one(T),
+                        one(T),
+                    )
                 end
-                Dd[Ed[r1] - f + 1, Ed[r2] - f + 1] -= s
+            else
+                _ngp_diag_update_contig!(
+                    ldl, dbuf, doff, w, pos_first, len, obuf, uoff, md, a, wd, ddoff
+                )
             end
+        else
+            _ngp_diag_update_scatter!(
+                ldl, dbuf, doff, w, f, Ed, a, b, obuf, uoff, md, wd, ddoff
+            )
         end
 
-        # Off-diagonal-block update: Doff -= UT * USᴴ, where UT are the
-        # descendant rows that also lie in this supernode's external rows E.
-        # (Ed[b+1:end] need not all be in E once supernodes are amalgamated, so
-        # the scalar path filters by membership and BLAS-3 requires a full
-        # contiguous range.)
-        b < length(Ed) || continue
-        p_off = searchsortedfirst(E, Ed[b + 1])
-        p_end = searchsortedfirst(E, Ed[length(Ed)])
-        rows_contig = (
-            p_off <= m &&
-            E[p_off] == Ed[b + 1] &&
-            p_end <= m &&
-            E[p_end] == Ed[length(Ed)] &&
-            p_end - p_off + 1 == length(Ed) - b
-        )
+        p_off == 0 && continue
+        rows_contig = (flags & 2) != 0
         if cols_contig && rows_contig
-            _smul!(
-                view(Doff, p_off:p_end, pos_first:pos_last),
-                view(Ud, (b + 1):length(Ed), :),
-                adjoint(view(Ud, a:b, :)),
-                -one(T),
-                one(T),
-            )
-        else
-            for ii in (b + 1):length(Ed)
-                r = Ed[ii]
-                p_i = searchsortedfirst(E, r)
-                (p_i <= m && E[p_i] == r) || continue
-                for jj in a:b
-                    s = zero(T)
-                    @simd for k in 1:wd
-                        s += Ud[ii, k] * conj(Ud[jj, k])
-                    end
-                    Doff[p_i, Ed[jj] - f + 1] -= s
+            nrows = p_end - p_off + 1
+            if _use_host_blas(T) && nrows * len * wd >= _GEMM_NT_HOST_MIN_WORK
+                Dd = unsafe_wrap(Array, pointer(dbuf, doff), (w, w))
+                Doff = unsafe_wrap(Array, pointer(obuf, ooff), (m, w))
+                Ud = unsafe_wrap(Array, pointer(obuf, uoff), (md, wd))
+                GC.@preserve dbuf obuf Dd Doff Ud begin
+                    gemm_conjtrans_update!(
+                        view(Doff, p_off:p_end, pos_first:(pos_first + len - 1)),
+                        view(Ud, (b + 1):(b + nrows), :),
+                        view(Ud, a:(a + len - 1), :),
+                        -one(T),
+                        one(T),
+                    )
                 end
+            else
+                _ngp_off_update_contig!(
+                    ldl,
+                    dbuf,
+                    obuf,
+                    ooff,
+                    m,
+                    p_off,
+                    nrows,
+                    pos_first,
+                    len,
+                    uoff,
+                    md,
+                    a,
+                    b,
+                    wd,
+                    ddoff,
+                )
             end
+        else
+            _ngp_off_update_scatter!(
+                ldl, dbuf, obuf, ooff, m, E, f, Ed, a, b, uoff, md, wd, ddoff
+            )
         end
     end
 
-    chol_lower!(Dd; check=check)
+    if _use_host_blas(T) && w >= _CHOL_HOST_MIN
+        Dd = unsafe_wrap(Array, pointer(dbuf, doff), (w, w))
+        GC.@preserve dbuf begin
+            chol_lower!(Dd; check=check)
+        end
+    else
+        _mtl5_chol_lower_flat!(dbuf, doff, w, check)
+    end
     if m > 0
-        offdiag_solve!(Doff, Dd)
+        if _offdiag_host_gate(T, m, w)
+            Dd = unsafe_wrap(Array, pointer(dbuf, doff), (w, w))
+            Doff = unsafe_wrap(Array, pointer(obuf, ooff), (m, w))
+            GC.@preserve dbuf obuf begin
+                offdiag_solve!(Doff, Dd)
+            end
+        else
+            _mtl5_offdiag_solve_flat!(obuf, ooff, dbuf, doff, m, w)
+        end
     end
     return nothing
 end
@@ -237,100 +550,146 @@ end
 function _ngpeyton_ldlt_supernode!(
     j::Int,
     Ap::SparseMatrixCSC,
-    firstcol,
-    lastcol,
+    firstcol::Vector{Int},
+    lastcol::Vector{Int},
     extrows,
-    contrib,
+    plan,
     dbuf,
     obuf,
-    diagptr,
-    offptr,
+    diagptr::Vector{Int},
+    offptr::Vector{Int},
+    dwork::Vector,
+    work::Matrix,
 )
     T = eltype(Ap)
     f = firstcol[j]
     l = lastcol[j]
     E = extrows[j]
     m = length(E)
+    w = l - f + 1
+    doff = diagptr[j]
+    ooff = offptr[j]
+    ldl = Val(true)
 
-    Dd = _diag_view(dbuf, diagptr, firstcol, lastcol, j)
-    Doff = _off_view(obuf, offptr, extrows, firstcol, lastcol, j)
-    _diag_lower!(Dd, Ap, f, l)
-    _offdiag_block!(Doff, Ap, E, f, l)
+    _mtl5_diag_lower_flat!(dbuf, doff, Ap, f, l, w)
+    _mtl5_offdiag_block_flat!(obuf, ooff, Ap, E, f, l, m, w)
 
-    cj = contrib[j]
-    for q in 1:3:length(cj)
-        d = cj[q]
-        a = cj[q + 1]
-        b = cj[q + 2]
+    pj = plan[j]
+    @inbounds for q in 1:8:length(pj)
+        d = pj[q]
+        a = pj[q + 1]
+        b = pj[q + 2]
+        pos_first = pj[q + 3]
+        len = pj[q + 4]
+        p_off = pj[q + 5]
+        p_end = pj[q + 6]
+        flags = pj[q + 7]
         Ed = extrows[d]
-        Ud = _off_view(obuf, offptr, extrows, firstcol, lastcol, d)
+        md = length(Ed)
+        uoff = offptr[d]
         wd = lastcol[d] - firstcol[d] + 1
-        len = b - a + 1
-        pos_first = Ed[a] - f + 1
-        pos_last = Ed[b] - f + 1
-        dblk = _diag_view(dbuf, diagptr, firstcol, lastcol, d)  # wd×wd; D on diag
-        cols_contig = (len == pos_last - pos_first + 1)
+        ddoff = diagptr[d]
+        cols_contig = (flags & 1) != 0
 
-        # diagonal-block update: Dd -= US · diag(D_d) · USᴴ
-        if cols_contig && len * wd >= 1024
-            USd = view(Ud, a:b, :) * Diagonal(dblk)
-            _smul!(
-                view(Dd, pos_first:pos_last, pos_first:pos_last),
-                USd,
-                adjoint(view(Ud, a:b, :)),
-                -one(T),
-                one(T),
-            )
-        else
-            for r2 in a:b, r1 in r2:b
-                s = zero(T)
-                @simd for k in 1:wd
-                    s += Ud[r1, k] * dblk[k, k] * conj(Ud[r2, k])
+        if cols_contig
+            if _use_host_blas(T) && len * wd >= 1024
+                for k in 1:wd
+                    dwork[k] = real(dbuf[ddoff + (k - 1) * (wd + 1)])
                 end
-                Dd[Ed[r1] - f + 1, Ed[r2] - f + 1] -= s
+                Dd = unsafe_wrap(Array, pointer(dbuf, doff), (w, w))
+                Ud = unsafe_wrap(Array, pointer(obuf, uoff), (md, wd))
+                dview = view(dwork, 1:wd)
+                GC.@preserve dbuf obuf dwork Dd Ud dview begin
+                    rankk_d_update!(
+                        view(
+                            Dd,
+                            pos_first:(pos_first + len - 1),
+                            pos_first:(pos_first + len - 1),
+                        ),
+                        view(Ud, a:(a + len - 1), :),
+                        dview,
+                        -one(T),
+                        one(T);
+                        work=work,
+                    )
+                end
+            else
+                _ngp_diag_update_contig!(
+                    ldl, dbuf, doff, w, pos_first, len, obuf, uoff, md, a, wd, ddoff
+                )
             end
+        else
+            _ngp_diag_update_scatter!(
+                ldl, dbuf, doff, w, f, Ed, a, b, obuf, uoff, md, wd, ddoff
+            )
         end
 
-        # off-diagonal-block update: Doff -= UT · diag(D_d) · USᴴ (only the
-        # descendant rows that lie in this supernode's external rows E).
-        b < length(Ed) || continue
-        p_off = searchsortedfirst(E, Ed[b + 1])
-        p_end = searchsortedfirst(E, Ed[length(Ed)])
-        rows_contig = (
-            p_off <= m &&
-            E[p_off] == Ed[b + 1] &&
-            p_end <= m &&
-            E[p_end] == Ed[length(Ed)] &&
-            p_end - p_off + 1 == length(Ed) - b
-        )
-        if cols_contig && rows_contig && (length(Ed) - b) * wd >= 1024
-            UTd = view(Ud, (b + 1):length(Ed), :) * Diagonal(dblk)
-            _smul!(
-                view(Doff, p_off:p_end, pos_first:pos_last),
-                UTd,
-                adjoint(view(Ud, a:b, :)),
-                -one(T),
-                one(T),
-            )
-        else
-            for ii in (b + 1):length(Ed)
-                r = Ed[ii]
-                p_i = searchsortedfirst(E, r)
-                (p_i <= m && E[p_i] == r) || continue
-                for jj in a:b
-                    s = zero(T)
-                    @simd for k in 1:wd
-                        s += Ud[ii, k] * dblk[k, k] * conj(Ud[jj, k])
-                    end
-                    Doff[p_i, Ed[jj] - f + 1] -= s
+        p_off == 0 && continue
+        rows_contig = (flags & 2) != 0
+        if cols_contig && rows_contig
+            nrows = p_end - p_off + 1
+            if _use_host_blas(T) && nrows * wd >= 1024
+                for k in 1:wd
+                    dwork[k] = real(dbuf[ddoff + (k - 1) * (wd + 1)])
                 end
+                Doff = unsafe_wrap(Array, pointer(obuf, ooff), (m, w))
+                Ud = unsafe_wrap(Array, pointer(obuf, uoff), (md, wd))
+                dview = view(dwork, 1:wd)
+                GC.@preserve dbuf obuf dwork Doff Ud dview begin
+                    gemm_weighted_conjtrans_update!(
+                        view(Doff, p_off:p_end, pos_first:(pos_first + len - 1)),
+                        view(Ud, (b + 1):(b + nrows), :),
+                        view(Ud, a:(a + len - 1), :),
+                        dview,
+                        -one(T),
+                        one(T);
+                        work=work,
+                    )
+                end
+            else
+                _ngp_off_update_contig!(
+                    ldl,
+                    dbuf,
+                    obuf,
+                    ooff,
+                    m,
+                    p_off,
+                    nrows,
+                    pos_first,
+                    len,
+                    uoff,
+                    md,
+                    a,
+                    b,
+                    wd,
+                    ddoff,
+                )
             end
+        else
+            _ngp_off_update_scatter!(
+                ldl, dbuf, obuf, ooff, m, E, f, Ed, a, b, uoff, md, wd, ddoff
+            )
         end
     end
 
-    ldl_lower!(Dd)
+    if _use_host_blas(T) && w >= _CHOL_HOST_MIN
+        Dd = unsafe_wrap(Array, pointer(dbuf, doff), (w, w))
+        GC.@preserve dbuf begin
+            ldl_lower!(Dd)
+        end
+    else
+        _mtl5_ldl_lower_flat!(dbuf, doff, w)
+    end
     if m > 0
-        offdiag_solve_ldl!(Doff, Dd)
+        if _offdiag_host_gate(T, m, w)
+            Dd = unsafe_wrap(Array, pointer(dbuf, doff), (w, w))
+            Doff = unsafe_wrap(Array, pointer(obuf, ooff), (m, w))
+            GC.@preserve dbuf obuf begin
+                offdiag_solve_ldl!(Doff, Dd)
+            end
+        else
+            _mtl5_offdiag_solve_ldl_flat!(obuf, ooff, dbuf, doff, m, w)
+        end
     end
     return nothing
 end

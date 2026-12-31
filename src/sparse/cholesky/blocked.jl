@@ -22,7 +22,7 @@ struct BlockedFactor{T} <: AbstractSupernodal{T}
     n::Int
     firstcol::Vector{Int}
     lastcol::Vector{Int}
-    extrows::PackedRows
+    extrows::PackedRows{Vector{Int}}
     diag::Vector{T}
     offdiag::Vector{T}
     diagptr::Vector{Int}
@@ -44,6 +44,15 @@ end
 const _OFFDIAG_FILL_MIN = 0.5
 
 function _detect_block_size(S::SparseMatrixCSC; maxb::Int=8)
+    tag = (:blocksize, Int(maxb))
+    hit = _cache_get(_BLOCK_SIZE_CACHE, S, tag)
+    hit !== nothing && return hit::Int
+    val = _detect_block_size_uncached(S; maxb=maxb)
+    _cache_put!(_BLOCK_SIZE_CACHE, S, tag, val)
+    return val
+end
+
+function _detect_block_size_uncached(S::SparseMatrixCSC; maxb::Int=8)
     n = S.n
     n == 0 && return 1
     for b in min(maxb, n):-1:2
@@ -82,6 +91,15 @@ end
 # nested-dissection node ordering. Without a grid this is the unconstrained
 # `_detect_block_size` (largest dense-block multiple).
 function _grid_block_size(S::SparseMatrixCSC; maxb::Int=8)
+    tag = (:gridblocksize, Int(maxb))
+    hit = _cache_get(_GRID_BLOCK_CACHE, S, tag)
+    hit !== nothing && return hit::Int
+    val = _grid_block_size_uncached(S; maxb=maxb)
+    _cache_put!(_GRID_BLOCK_CACHE, S, tag, val)
+    return val
+end
+
+function _grid_block_size_uncached(S::SparseMatrixCSC; maxb::Int=8)
     g = _detect_grid(S)
     (g !== nothing && g.dof > 1) && return g.dof
     return _detect_block_size(S; maxb=maxb)
@@ -138,7 +156,16 @@ end
 # node-level symbolic (the `_blocked_worthwhile` width check) is skipped for them.
 const _BLOCK_MIN_AVG_DEGREE = 9.0
 
-function _block_avg_degree(S::SparseMatrixCSC, b::Int) # COV_EXCL_LINE
+function _block_avg_degree(S::SparseMatrixCSC, b::Int)
+    tag = (:blockavgdeg, Int(b))
+    hit = _cache_get(_BLOCK_AVG_CACHE, S, tag)
+    hit !== nothing && return hit::Float64
+    val = _block_avg_degree_uncached(S, b)
+    _cache_put!(_BLOCK_AVG_CACHE, S, tag, val)
+    return val
+end
+
+function _block_avg_degree_uncached(S::SparseMatrixCSC, b::Int) # COV_EXCL_LINE
     n = S.n # COV_EXCL_LINE
     nb = n ÷ b # COV_EXCL_LINE
     colptr = S.colptr # COV_EXCL_LINE
@@ -287,6 +314,11 @@ end
 # first/last columns (fundamental node supernodes expanded by b), DOF external
 # rows, and the (identical) supernodal assembly tree.
 function _blocked_setup(symn::SymbolicFactor, b::Int)
+    cached = symn.blocked_setup_cache[]
+    if cached !== nothing
+        cb, csetup = cached
+        cb == b && return csetup::SupernodalSetup
+    end
     ns = length(symn.fund_first)
     firstcol = [(symn.fund_first[k] - 1) * b + 1 for k in 1:ns]
     lastcol = [symn.fund_last[k] * b for k in 1:ns]
@@ -305,7 +337,10 @@ function _blocked_setup(symn::SymbolicFactor, b::Int)
     end
     childrensuper = _pack_rows(childrensuper)
     level_buckets = _children_levels(ns, childrensuper)
-    return SupernodalSetup(
+    widest_level, max_front_work = _supernodal_parallel_metrics(
+        firstcol, lastcol, extrows, level_buckets
+    )
+    setup = SupernodalSetup(
         firstcol,
         lastcol,
         extrows,
@@ -313,7 +348,11 @@ function _blocked_setup(symn::SymbolicFactor, b::Int)
         childrensuper,
         _pack_empty(ns),
         level_buckets,
+        widest_level,
+        max_front_work,
     )
+    symn.blocked_setup_cache[] = (b, setup)
+    return setup
 end
 
 # ---------------------------------------------------------------------------
@@ -330,6 +369,24 @@ struct BlockedAnalysis{T}
 end
 
 function _blocked_analyze(S::SparseMatrixCSC, b::Int; perm=nothing)
+    if perm === nothing
+        tag = (:blocked_analyze, b)
+        hit = _cache_get(_BLOCKED_ANALYSIS_CACHE, S, tag)
+        if hit !== nothing
+            cached = hit::Tuple{Vector{Int},SymbolicFactor}
+            p = cached[1]
+            ip = invperm(p)
+            Ap = _permute_sym_cached(S, p, ip)
+            return BlockedAnalysis(Ap, cached[2], p, b)
+        end
+        an = _blocked_analyze_uncached(S, b; perm=perm)
+        _cache_put!(_BLOCKED_ANALYSIS_CACHE, S, tag, (an.p, an.symn))
+        return an
+    end
+    return _blocked_analyze_uncached(S, b; perm=perm)
+end
+
+function _blocked_analyze_uncached(S::SparseMatrixCSC, b::Int; perm=nothing)
     G = _block_pattern(S, b)
     if perm !== nothing
         # Explicit custom ordering: honor it exactly when it is block-aligned
@@ -350,8 +407,8 @@ function _blocked_analyze(S::SparseMatrixCSC, b::Int; perm=nothing)
         end
         p = _expand_block_perm(pbn, b)
     end
-    Ap = _permute_sym(S, p, invperm(p))
-    Gp = _permute_sym(G, pbn, invperm(pbn))
+    Ap = _permute_sym_cached(S, p, invperm(p))
+    Gp = _permute_sym_cached(G, pbn, invperm(pbn))
     # Relaxed supernode amalgamation (Ashcraft & Grimes 1989): merge dense
     # etree-chain blocks once the block fill fraction is >= 0.5. This gives the
     # blocked backend wide BLAS-3 fronts on FEM node graphs while keeping the
@@ -403,19 +460,24 @@ function blocked_cholesky(
     extrows = setup.extrows
     childrensuper = setup.childrensuper
     level_buckets = setup.level_buckets
-    cextpos = _baspacho_extpos(setup)
+    cextpos = _baspacho_extpos_cached(setup, symn)
     ns = length(firstcol)
 
     dbuf, obuf, diagptr, offptr = _supernodal_buffers(firstcol, lastcol, extrows, T)
     contrib = Vector{_contrib_eltype(T)}(nothing, ns)
 
+    # The native blocked entry point keeps its inner kernels serial from the
+    # C API (`min_elems = maxInt`): level dispatch overhead dominates here, so
+    # use the serial fast path regardless of `parallel`.
+    use_threads = false
+
     # No `try/finally` (it would block Mooncake from compiling a rule through the
-    # factorization, see `_with_single_blas`): the scratch arena is released on
+    # factorization, see `_with_single_blas`): the Bumper scratch is released on
     # the normal path. An unexpected exception leaves the task-local buffer
     # un-reset; the next factorization call reuses and resets it.
     _with_blas(_super_blas_single(blas)) do
         for lev in 1:length(level_buckets)
-            _parfor(level_buckets[lev], enabled) do j
+            _parfor(level_buckets[lev], use_threads) do j
                 return _baspacho_supernode!(
                     CholStyle(),
                     j,
@@ -431,7 +493,7 @@ function blocked_cholesky(
                     offptr,
                     contrib,
                     check,
-                    !enabled,
+                    true,
                 )
             end
         end

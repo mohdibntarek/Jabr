@@ -23,6 +23,17 @@ factor of the QR factorization.
 function colamd(
     A::SparseMatrixCSC; dense::Real=10.0, aggressive::Bool=true, variant::Symbol=:faithful
 )
+    tag = (:colamd, Float64(dense), aggressive, variant)
+    hit = _cache_get(_COLAMD_CACHE, A, tag)
+    hit !== nothing && return copy(hit::Vector{Int})
+    val = _colamd_uncached(A; dense=dense, aggressive=aggressive, variant=variant)
+    _cache_put!(_COLAMD_CACHE, A, tag, val)
+    return val
+end
+
+function _colamd_uncached(
+    A::SparseMatrixCSC; dense::Real=10.0, aggressive::Bool=true, variant::Symbol=:faithful
+)
     n = A.n
     nat = collect(1:n)
 

@@ -575,6 +575,23 @@ function selector_features(
     nthreads::Integer=Threads.nthreads(),
     heuristic::Symbol=:simplicial,
 )
+    tag = (:selector_scalar, relaxed, Int(nthreads), heuristic, 0)
+    hit = _cache_get(_SELECTOR_CACHE, S, tag)
+    hit !== nothing && return copy(hit::Vector{Float64})
+    val = _selector_features_uncached(
+        S, sym; relaxed=relaxed, nthreads=nthreads, heuristic=heuristic
+    )
+    _cache_put!(_SELECTOR_CACHE, S, tag, val)
+    return val
+end
+
+function _selector_features_uncached(
+    S::SparseMatrixCSC,
+    sym::SymbolicFactor;
+    relaxed::Bool=false,
+    nthreads::Integer=Threads.nthreads(),
+    heuristic::Symbol=:simplicial,
+)
     m = _matrix_stats(S)
     s = _symbolic_stats(sym)
     n = max(S.n, 1)
@@ -627,6 +644,20 @@ Node-level feature vector for the binary `:blocked` head. `symn` is the symbolic
 factor of the compressed `n/b` node graph.
 """
 function selector_blocked_features(
+    S::SparseMatrixCSC,
+    symn::SymbolicFactor,
+    b::Integer;
+    nthreads::Integer=Threads.nthreads(),
+)
+    tag = (:selector_blocked, false, Int(b), :blocked, Int(nthreads))
+    hit = _cache_get(_SELECTOR_CACHE, S, tag)
+    hit !== nothing && return copy(hit::Vector{Float64})
+    val = _selector_blocked_features_uncached(S, symn, b; nthreads=nthreads)
+    _cache_put!(_SELECTOR_CACHE, S, tag, val)
+    return val
+end
+
+function _selector_blocked_features_uncached(
     S::SparseMatrixCSC,
     symn::SymbolicFactor,
     b::Integer;

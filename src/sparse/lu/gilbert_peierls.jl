@@ -56,6 +56,8 @@ function gilbert_peierls_lu(
     stack = zeros(Int, n)   # reach columns in topological order
     xmark = zeros(Int, n)   # xmark[i] = k: row i is in the current nonzero pattern
     pattern = zeros(Int, n) # rows with x[i] != 0
+    dfs_node = zeros(Int, n) # iterative reach DFS frame stacks
+    dfs_edge = zeros(Int, n)
 
     @inbounds for k in 1:n
         # scatter column k of A into x, recording the nonzero pattern
@@ -70,11 +72,43 @@ function gilbert_peierls_lu(
             end
         end
 
-        # depth-first search of the reach of column k (collects the reach set)
+        # Iterative depth-first search of the reach of column k, preserving
+        # the recursive postorder (mark on push, emit after all descendants).
         top = n
         for c in A.colptr[k]:(A.colptr[k + 1] - 1)
             i = A.rowval[c]
-            pinv[i] != 0 && (top = _gp_reach!(pinv[i], Lp, Li, pinv, marked, stack, top, k))
+            J0 = pinv[i]
+            J0 == 0 && continue
+            marked[J0] == k && continue
+            marked[J0] = k
+            sp = 1
+            dfs_node[1] = J0
+            dfs_edge[1] = Lp[J0] + 1
+            while sp > 0
+                u = dfs_node[sp]
+                eq = dfs_edge[sp]
+                qend = Lp[u + 1] - 1
+                descended = false
+                while eq <= qend
+                    r = Li[eq]
+                    eq += 1
+                    pj = pinv[r]
+                    if pj != 0 && marked[pj] != k
+                        marked[pj] = k
+                        dfs_edge[sp] = eq
+                        sp += 1
+                        dfs_node[sp] = pj
+                        dfs_edge[sp] = Lp[pj] + 1
+                        descended = true
+                        break
+                    end
+                end
+                if !descended
+                    stack[top] = u
+                    top -= 1
+                    sp -= 1
+                end
+            end
         end
 
         # forward substitution over the reach, in topological order

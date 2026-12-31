@@ -118,7 +118,7 @@ function _apply_reflectors_dense!(Q::SparseQRQ, y::AbstractVector, rev::Bool)
     @inbounds for k in rng
         v = view(Vmat, k:Q.m, k)
         yk = view(y, k:Q.m)
-        s = (rev ? Q.tau[k] : conj(Q.tau[k])) * dot(v, yk)
+        s = (rev ? Q.tau[k] : conj(Q.tau[k])) * _sdot(v, yk)
         yk .-= s .* v
     end
     return y
@@ -152,7 +152,7 @@ function _apply_reflectors_dense!(Q::SparseQRQ, Y::AbstractMatrix, rev::Bool)
         τ = rev ? Q.tau[k] : conj(Q.tau[k])
         for c in axes(Y, 2)
             yc = view(Y, k:Q.m, c)
-            s = τ * dot(v, yc)
+            s = τ * _sdot(v, yc)
             yc .-= s .* v
         end
     end

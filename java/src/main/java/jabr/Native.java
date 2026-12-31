@@ -65,6 +65,12 @@ final class Native {
         final MethodHandle EIGEN_SYM;
         final MethodHandle EIGEN_GENERAL;
         final MethodHandle SVD;
+        final MethodHandle SPARSE_CHOLESKY;
+        final MethodHandle SPARSE_LDLT;
+        final MethodHandle SPARSE_LU;
+        final MethodHandle SPARSE_QR;
+        final MethodHandle SPARSE_SOLVE;
+        final MethodHandle SPARSE_FREE;
 
         Lib() {
             String path;
@@ -168,6 +174,18 @@ final class Native {
                         ADDR, ADDR, ADDR, ADDR, JAVA_LONG, ADDR));
                 SVD = bind("jabr_f64_svd_factor", FunctionDescriptor.of(JAVA_INT,
                         ADDR, ADDR, ADDR, ADDR, ADDR, JAVA_INT, JAVA_LONG, ADDR));
+                SPARSE_CHOLESKY = bind("jabr_f64_sparse_cholesky_factor",
+                        FunctionDescriptor.of(JAVA_INT, ADDR, JAVA_INT, ADDR, ADDR));
+                SPARSE_LDLT = bind("jabr_f64_sparse_ldlt_factor",
+                        FunctionDescriptor.of(JAVA_INT, ADDR, ADDR, ADDR));
+                SPARSE_LU = bind("jabr_f64_sparse_lu_factor",
+                        FunctionDescriptor.of(JAVA_INT, ADDR, ADDR, ADDR));
+                SPARSE_QR = bind("jabr_f64_sparse_qr_factor",
+                        FunctionDescriptor.of(JAVA_INT, ADDR, ADDR, ADDR));
+                SPARSE_SOLVE = bind("jabr_f64_sparse_factor_solve",
+                        FunctionDescriptor.of(JAVA_INT, ADDR, ADDR, ADDR));
+                SPARSE_FREE = bind("jabr_f64_sparse_factor_free",
+                        FunctionDescriptor.ofVoid(ADDR));
             } catch (JabrException e) {
                 arena.close();
                 throw e;
@@ -175,7 +193,6 @@ final class Native {
                 arena.close();
                 throw new JabrException("could not load libjabr from " + PATH + ": " + t, t);
             }
-    
         }
 
         private MethodHandle bind(String name, FunctionDescriptor fd) {
@@ -276,5 +293,36 @@ final class Native {
         MemorySegment p = arena.allocate(JAVA_LONG);
         p.set(JAVA_LONG, 0, v);
         return p;
+    }
+
+    /** Builds a temporary 0-based CSC descriptor borrowing arrays copied into {@code arena}. */
+    static MemorySegment sparseCsc(Arena arena, SparseMatrix a) {
+        int nnz = a.values.length;
+        MemorySegment data = MemorySegment.NULL;
+        MemorySegment rowval = MemorySegment.NULL;
+        if (nnz != 0) {
+            data = arena.allocate((long) nnz * 8L, 8);
+            rowval = arena.allocate((long) nnz * 8L, 8);
+            for (int k = 0; k < nnz; ++k) {
+                data.set(JAVA_DOUBLE, (long) k * 8L, a.values[k]);
+                rowval.set(JAVA_LONG, (long) k * 8L, a.rowval[k]);
+            }
+        }
+        long cpLen = (long) a.cols + 1L;
+        MemorySegment colptr = arena.allocate(cpLen * 8L, 8);
+        for (int j = 0; j <= a.cols; ++j) {
+            colptr.set(JAVA_LONG, (long) j * 8L, a.colptr[j]);
+        }
+        keepAlive(arena, data);
+        keepAlive(arena, colptr);
+        keepAlive(arena, rowval);
+        MemorySegment desc = arena.allocate(48, 8);
+        desc.set(ADDR, 0, data);
+        desc.set(ADDR, 8, colptr);
+        desc.set(ADDR, 16, rowval);
+        desc.set(JAVA_LONG, 24, (long) a.rows);
+        desc.set(JAVA_LONG, 32, (long) a.cols);
+        desc.set(JAVA_LONG, 40, (long) nnz);
+        return desc;
     }
 }

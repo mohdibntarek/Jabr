@@ -559,6 +559,24 @@ public final class Workspace {
         return LQFactor(workspace: self, m: a.rows, n: a.cols, qr: qrFactor)
     }
 
+    // MARK: Sparse direct factorizations
+
+    public func sparseCholesky(_ a: SparseMatrix, check: Bool = true) throws -> SparseCholeskyFactor {
+        try SparseCholeskyFactor(a, check: check)
+    }
+
+    public func sparseLdlt(_ a: SparseMatrix) throws -> SparseLDLTFactor {
+        try SparseLDLTFactor(a)
+    }
+
+    public func sparseLu(_ a: SparseMatrix) throws -> SparseLUFactor {
+        try SparseLUFactor(a)
+    }
+
+    public func sparseQr(_ a: SparseMatrix) throws -> SparseQRFactor {
+        try SparseQRFactor(a)
+    }
+
     public func solve(_ a: Matrix, _ b: Matrix) throws -> Matrix {
         guard a.rows == a.cols else {
             throw JabrError(message: "Solve: matrix must be square", status: 2)

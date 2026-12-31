@@ -12,13 +12,16 @@
  * Both expose the same `invoke(tag, name, args, ret)` interface, so all
  * higher-level matrix, BLAS and factorization code is shared.
  */
-import { type Dtype, type MatRef, type RealTypedArray, type ScalarValue, type VecRef, type WsHandle } from "./types.js";
+import { type Dtype, type MatRef, type RealTypedArray, type ScalarValue, type SparseCscRef, type VecRef, type WsHandle } from "./types.js";
 import { JabrError } from "./errors.js";
 export type Dir = "in" | "out" | "inout";
 export type RetKind = "i32" | "void" | "usize" | "ptr";
 export type Arg = {
     kind: "ws";
     value: WsHandle;
+} | {
+    kind: "ptr";
+    value: any;
 } | {
     kind: "mat";
     value: MatRef | null;
@@ -28,6 +31,10 @@ export type Arg = {
     kind: "vec";
     value: VecRef | null;
     dir?: Dir;
+    _tag?: Dtype;
+} | {
+    kind: "sparse";
+    value: SparseCscRef | null;
     _tag?: Dtype;
 } | {
     kind: "scalar";
@@ -138,8 +145,10 @@ interface KoffiState {
     koffi: any;
     matName: string;
     vecName: string;
+    sparseName: string;
     Mat: any;
     Vec: any;
+    SparseCsc: any;
 }
 export declare function getKoffi(): Promise<KoffiState>;
 export declare class NativeRuntime implements Runtime {

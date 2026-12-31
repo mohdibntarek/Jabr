@@ -982,11 +982,11 @@ pub fn qrFactor(
             x[k] = ops.one();
             i = k + 1;
             while (i < m) : (i += 1) x[i] = ops.div(x[i], beta);
-            var vv = ops.one();
+            var vv = Rops.one();
             i = k + 1;
-            while (i < m) : (i += 1) vv = ops.add(vv, ops.abs2Real(x[i]));
+            while (i < m) : (i += 1) vv = Rops.add(vv, ops.abs2Real(x[i]));
             const two = Rops.add(Rops.one(), Rops.one());
-            const tau_r = Rops.div(two, ops.realVal(vv));
+            const tau_r = Rops.div(two, vv);
             tk = ops.fromReal(tau_r);
         }
         tau[k] = tk;

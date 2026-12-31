@@ -126,6 +126,18 @@ factors).
 """
 factor_nnz(F::SparseTriangular) = nnz(F.data)
 
+# In-place dense factorizations do not apply to the native sparse matrix types
+# (the sparse factors change sparsity structure). Dispatch them here so the
+# dense `AbstractMatrix` methods are never selected for a sparse operand.
+for f in (:cholesky!, :ldlt!, :bunchkaufman!, :lu!, :qr!, :lq!)
+    name = String(f)
+    out = name[1:(end - 1)]
+    msg = "in-place `$(name)` is not supported for Jabr.SparseMatrixCSC; use the out-of-place `$(out)(A)` factorization"
+    @eval function $f(A::SparseMatrixCSC; kwargs...)
+        return throw(ArgumentError($msg))
+    end
+end
+
 # --- factorization dispatch --------------------------------------------------
 
 function factorize(A::SparseMatrixCSC)

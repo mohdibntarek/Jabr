@@ -42,6 +42,39 @@ function amd(
     parallel=:none,
     degrees::Union{Nothing,Vector{Int}}=nothing,
 )
+    if degrees === nothing && variant in (:faithful, :classic, :hybrid)
+        tag = (:amd, Float64(dense), aggressive, variant)
+        hit = _cache_get(_AMD_CACHE, A, tag)
+        hit !== nothing && return copy(hit::Vector{Int})
+        val = _amd_uncached(
+            A;
+            dense=dense,
+            aggressive=aggressive,
+            variant=variant,
+            parallel=parallel,
+            degrees=degrees,
+        )
+        _cache_put!(_AMD_CACHE, A, tag, val)
+        return val
+    end
+    return _amd_uncached(
+        A;
+        dense=dense,
+        aggressive=aggressive,
+        variant=variant,
+        parallel=parallel,
+        degrees=degrees,
+    )
+end
+
+function _amd_uncached(
+    A::SparseMatrixCSC;
+    dense::Real=10.0,
+    aggressive::Bool=true,
+    variant::Symbol=:faithful,
+    parallel=:none,
+    degrees::Union{Nothing,Vector{Int}}=nothing,
+)
     n = size(A, 1)
     colptr = A.colptr
     rowval = A.rowval

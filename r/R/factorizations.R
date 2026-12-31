@@ -721,7 +721,10 @@ jabr_svdvals <- function(A, threads = NULL, workspace = NULL) {
 # ---- Generic factor API ---------------------------------------------------
 
 jabr_issuccess <- function(F) {
-  isTRUE(inherits(F, "jabr_factor") && isTRUE(F$issuccess))
+  isTRUE(
+    (inherits(F, "jabr_factor") || inherits(F, "jabr_sparse_factor")) &&
+      isTRUE(F$issuccess)
+  )
 }
 
 jabr_factorize <- function(A, check = TRUE, threads = NULL, workspace = NULL) {

@@ -30,6 +30,7 @@ mod factorizations;
 pub mod linalg;
 mod matrix;
 mod scalar;
+mod sparse;
 mod sys;
 mod workspace;
 
@@ -41,6 +42,10 @@ pub use factorizations::{
 };
 pub use matrix::{AsMatrixMut, AsMatrixRef, Layout, Matrix, MatrixView, MatrixViewMut, Op};
 pub use scalar::{RealScalar, Scalar};
+pub use sparse::{
+    SparseCholeskyFactor, SparseCholeskyOptions, SparseCsc, SparseLDLTFactor, SparseLUFactor,
+    SparseMatrix, SparseQRFactor,
+};
 pub use workspace::{
     GemmOptions, GemmtOptions, GemvOptions, RankKOptions, SpmmOptions, SymOptions, SymmOptions,
     SymvOptions, TriMatrixOptions, TriVecOptions, Workspace,

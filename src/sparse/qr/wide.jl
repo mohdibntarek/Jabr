@@ -98,8 +98,7 @@ function _dense_wide_qr(
         "unknown QR column ordering :$ordering; use :colamd, :natural, :auto, or pass `perm`",
     )
     q = if perm !== nothing || ordering isa AbstractVector
-        _, p = _normalize_order(ordering, perm, n)
-        p
+        _normalized_perm_vec(ordering, perm, n)
     else
         collect(1:n)
     end
@@ -116,6 +115,7 @@ function wide_qr(
     rtol::Real=0.0,
     full::Bool=false,
     blas=:auto,
+    parallel=:none,
 ) where {T}
     m, n = size(A)
     m < n || throw(DimensionMismatch("wide_qr requires m < n"))
@@ -147,10 +147,18 @@ function wide_qr(
     # ordering has already been applied to A's columns above. The `QrFactor`
     # assertion narrows the public `qr` return (which also admits `WideQrFactor`)
     # for the type-stable constructor below.
-    F = qr(
-        adjoint(C); method=method, ordering=:natural, rtol=rtol, full=full, blas=blas
-    )::QrFactor
-    return WideQrFactor(F, q, invperm(q), m, n)
+    Fraw = qr(
+        adjoint(C);
+        method=method,
+        ordering=:natural,
+        rtol=rtol,
+        full=full,
+        blas=blas,
+        parallel=parallel,
+    )
+    Fraw isa QrFactor ||
+        throw(ArgumentError("wide_qr internal error: expected a tall QR factor"))
+    return WideQrFactor(Fraw, q, invperm(q), m, n)
 end
 
 # --- solves ------------------------------------------------------------------

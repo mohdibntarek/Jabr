@@ -11,6 +11,14 @@
 # entry, workspace checks). Supernodes of width 1-2 dominate grid/FEM matrices,
 # so this threshold is hit on nearly every supernode there.
 const _BLAS_MIN = 4
+const _CHOL_HOST_MIN = 32
+const _RANKK_HOST_MIN_WORK = 32768
+const _GEMM_NT_HOST_MIN_WORK = 8192
+const _OFFDIAG_SOLVE_MIN_WORK = 4096
+
+@inline function _offdiag_host_gate(::Type{T}, m::Int, w::Int) where {T}
+    return _use_host_blas(T) && w > _BLAS_MIN && m * w * w >= _OFFDIAG_SOLVE_MIN_WORK
+end
 
 # ---------------------------------------------------------------------------
 # Dense Cholesky of a diagonal block (in place, lower triangle -> L)
@@ -32,12 +40,8 @@ columns); the BLAS/LAPACK path simply skips the positivity check (producing
 function chol_lower!(A::AbstractMatrix{T}; check::Bool=true) where {T}
     n = size(A, 1)
     size(A, 2) == n || throw(DimensionMismatch("matrix must be square"))
-    if _zig_blas_active(T) && _zcm(A)
-        return Zig._dense_blas_chol_lower!(A, check)
-    elseif _use_host_blas(T) && n > _BLAS_MIN && _effective_blas_backend(T) === :host
-        return _lapack_chol_lower!(A, check)
-    elseif n > _BLAS_MIN
-        return _generic_chol_lower!(A, check)
+    if n > _BLAS_MIN
+        return _jul_chol_lower!(A, check)
     else
         return _generic_chol_lower!(A, check)
     end
@@ -46,10 +50,16 @@ end
 function _generic_chol_lower!(A::AbstractMatrix{T}, check::Bool) where {T}
     n = size(A, 1)
     @inbounds for j in 1:n
-        d = real(A[j, j])
-        @simd for k in 1:(j - 1)
-            d -= abs2(A[j, k])
+        if j > 1
+            for k in 1:(j - 1)
+                ljk = conj(A[j, k])
+                iszero(ljk) && continue
+                @simd for i in j:n
+                    A[i, j] -= A[i, k] * ljk
+                end
+            end
         end
+        d = real(A[j, j])
         if d > 0
             d = sqrt(d)
         elseif check
@@ -59,12 +69,8 @@ function _generic_chol_lower!(A::AbstractMatrix{T}, check::Bool) where {T}
         end
         A[j, j] = d
         dinv = inv(d)
-        for i in (j + 1):n
-            s = A[i, j]
-            @simd for k in 1:(j - 1)
-                s -= A[i, k] * conj(A[j, k])
-            end
-            A[i, j] = s * dinv
+        @simd for i in (j + 1):n
+            A[i, j] *= dinv
         end
     end
     return A
@@ -82,14 +88,12 @@ function offdiag_solve!(Loff::AbstractMatrix{T}, Ld::AbstractMatrix) where {T}
         size(Ld, 1) == size(Loff, 2) &&
         size(Ld, 2) == size(Loff, 2)
         return Zig._dense_blas_trsm_right_lower_trans!(Loff, Ld, false)
-    elseif _use_host_blas_active(T) && eltype(Ld) === T && size(Ld, 1) > _BLAS_MIN
-        rdiv!(Loff, UpperTriangular(adjoint(Ld)))
     elseif size(Ld, 1) > _BLAS_MIN &&
         Loff isa StridedMatrix &&
         Ld isa StridedMatrix &&
         stride(Loff, 1) == 1 &&
         stride(Ld, 1) == 1
-        _rdiv_upper_adj!(Loff, Ld)
+        _jul_trsm_right_lower_trans!(Loff, Ld)
     else
         _generic_rdiv_upper_adjoint!(Loff, Ld)
     end
@@ -98,13 +102,17 @@ end
 
 function _generic_rdiv_upper_adjoint!(X::AbstractMatrix, Ld::AbstractMatrix)
     m, w = size(X)
-    @inbounds for i in 1:m
-        for j in 1:w
-            s = conj(X[i, j])
-            @simd for k in 1:(j - 1)
-                s -= Ld[j, k] * conj(X[i, k])
+    @inbounds for j in 1:w
+        for k in 1:(j - 1)
+            ljk = conj(Ld[j, k])
+            iszero(ljk) && continue
+            @simd for i in 1:m
+                X[i, j] -= X[i, k] * ljk
             end
-            X[i, j] = conj(s / Ld[j, j])
+        end
+        dinv = inv(conj(Ld[j, j]))
+        @simd for i in 1:m
+            X[i, j] *= dinv
         end
     end
     return X
@@ -120,23 +128,12 @@ function symm_rankk_update!(C::AbstractMatrix, A::AbstractMatrix, α, β)
     k = size(A, 2)
     if _zig_blas_active(T) && eltype(A) === T && _zcm(C) && _zcm(A) && size(A, 1) == n
         return Zig._dense_blas_syrk_lower!(A, C, α, β)
-    elseif n > _BLAS_MIN && (T === Float32 || T === Float64)
-        return _syrk!(C, A, α, β)
-    elseif _use_host_blas_active(T) && n > _BLAS_MIN
+    elseif n > _BLAS_MIN && T <: BlasFloat
         if T <: Real
-            # A * A' restricted to the lower triangle (BLAS-3 syrk)
-            _syrk!(C, A, α, β)
-        else
-            # A * Aᴴ restricted to the lower triangle (BLAS-3 herk). herk! only
-            # accepts real α/β, so reject a complex scale explicitly (the generic
-            # fallback supports complex α/β).
-            (isreal(α) && isreal(β)) || throw(
-                ArgumentError(
-                    "symm_rankk_update!: α and β must be real for the Hermitian BLAS path",
-                ),
-            )
-            _herk!(C, A, real(α), real(β))
+            return _syrk!(C, A, α, β)
         end
+        (isreal(α) && isreal(β)) || return _generic_herk!(C, A, α, β)
+        return _herk!(C, A, real(α), real(β))
     elseif T <: Real
         _generic_syrk!(C, A, α, β)
     else
@@ -226,8 +223,6 @@ function _blocked_ldl_lower!(A::AbstractMatrix{T}, bs::Int) where {T}
                 stride(Loff, 1) == 1 &&
                 stride(Lp, 1) == 1
                 _rdiv_upper_adj!(Loff, Lp; unit_diag=true)
-            elseif _use_host_blas_active(T)
-                rdiv!(Loff, adjoint(UnitLowerTriangular(Lp)))
             else
                 _generic_rdiv_unit_upper_adjoint!(Loff, Lp)
             end
@@ -260,14 +255,12 @@ end
 
 # Off-diagonal block solve: Loff <- Loff / (D Ldᴴ)  == (Loff / Ldᴴ) scaled by D⁻¹.
 function offdiag_solve_ldl!(Loff::AbstractMatrix{T}, Ld::AbstractMatrix) where {T}
-    if _use_host_blas_active(T) && eltype(Ld) === T && size(Ld, 1) > _BLAS_MIN
-        rdiv!(Loff, adjoint(UnitLowerTriangular(Ld)))
-    elseif size(Ld, 1) > _BLAS_MIN &&
+    if size(Ld, 1) > _BLAS_MIN &&
         Loff isa StridedMatrix &&
         Ld isa StridedMatrix &&
         stride(Loff, 1) == 1 &&
         stride(Ld, 1) == 1
-        _rdiv_upper_adj!(Loff, Ld; unit_diag=true)
+        _jul_trsm_right_lower_trans!(Loff, Ld; unit_diag=true)
     else
         _generic_rdiv_unit_upper_adjoint!(Loff, Ld)
     end
@@ -283,13 +276,13 @@ end
 
 function _generic_rdiv_unit_upper_adjoint!(X::AbstractMatrix, Ld::AbstractMatrix)
     m, w = size(X)
-    @inbounds for i in 1:m
-        for j in 1:w
-            s = conj(X[i, j])
-            @simd for k in 1:(j - 1)
-                s -= Ld[j, k] * conj(X[i, k])
+    @inbounds for j in 1:w
+        for k in 1:(j - 1)
+            ljk = conj(Ld[j, k])
+            iszero(ljk) && continue
+            @simd for i in 1:m
+                X[i, j] -= X[i, k] * ljk
             end
-            X[i, j] = conj(s)
         end
     end
     return X
@@ -302,12 +295,19 @@ end
 # for an *indefinite* `d` (no √d needed). The full triangle is written, but the
 # supernodal callers only read the lower one. `α`/`β` must be real for the BLAS
 # path (the generic fallback supports complex scales).
-function rankk_d_update!(C::AbstractMatrix, A::AbstractMatrix, d::AbstractVector, α, β)
+function rankk_d_update!(
+    C::AbstractMatrix, A::AbstractMatrix, d::AbstractVector, α, β; work=nothing
+)
     T = eltype(C)
     n = size(A, 1)
+    kd = length(d)
     if n > _BLAS_MIN && isreal(α) && isreal(β) && T !== Bool
-        W = Matrix{T}(undef, n, length(d))
-        @inbounds for k in 1:length(d), i in 1:n
+        if work !== nothing && size(work, 1) >= n && size(work, 2) >= kd
+            W = view(work, 1:n, 1:kd)
+        else
+            W = Matrix{T}(undef, n, kd)
+        end
+        @inbounds for k in 1:kd, i in 1:n
             W[i, k] = A[i, k] * d[k]
         end
         if C isa StridedMatrix &&
@@ -315,22 +315,114 @@ function rankk_d_update!(C::AbstractMatrix, A::AbstractMatrix, d::AbstractVector
             A isa StridedMatrix &&
             stride(C, 1) == 1 &&
             stride(A, 1) == 1
-            if _use_host_blas_active(T) && eltype(A) === T
-                _smul!(C, W, adjoint(A), α, β)
-            else
-                _jul_gemm_nt!(α, W, A, β, C)
-            end
+            _jul_gemm_nt!(α, W, A, β, C)
         else
             _smul!(C, W, adjoint(A), α, β)
         end
     else
-        @inbounds for j in 1:n, i in j:n # COV_EXCL_LINE
-            s = zero(T) # COV_EXCL_LINE
-            @simd for k in 1:length(d) # COV_EXCL_LINE
-                s += A[i, k] * d[k] * conj(A[j, k]) # COV_EXCL_LINE
+        @inbounds for j in 1:n
+            if iszero(β)
+                @simd for i in j:n
+                    C[i, j] = zero(T)
+                end
+            elseif !isone(β)
+                @simd for i in j:n
+                    C[i, j] *= β
+                end
             end
-            C[i, j] = iszero(β) ? α * s : α * s + β * C[i, j] # COV_EXCL_LINE
-        end # COV_EXCL_LINE
+            for k in 1:kd
+                coeff = d[k] * conj(A[j, k])
+                iszero(coeff) && continue
+                @simd for i in j:n
+                    C[i, j] = muladd(α * A[i, k], coeff, C[i, j])
+                end
+            end
+        end
+    end
+    return C
+end
+
+function gemm_conjtrans_update!(
+    C::AbstractMatrix, A::AbstractMatrix, B::AbstractMatrix, α, β
+)
+    T = eltype(C)
+    nrow, ncol = size(C)
+    k = size(A, 2)
+    if nrow * ncol * k >= _GEMM_NT_HOST_MIN_WORK && eltype(A) == T && eltype(B) == T
+        try
+            gemm!(C, A, adjoint(B), α, β)
+            return C
+        catch
+        end
+    end
+    @inbounds for j in 1:ncol
+        if iszero(β)
+            @simd for i in 1:nrow
+                C[i, j] = zero(T)
+            end
+        elseif !isone(β)
+            @simd for i in 1:nrow
+                C[i, j] *= β
+            end
+        end
+        for l in 1:k
+            coeff = conj(B[j, l])
+            iszero(coeff) && continue
+            @simd for i in 1:nrow
+                C[i, j] = muladd(α * A[i, l], coeff, C[i, j])
+            end
+        end
+    end
+    return C
+end
+
+function gemm_weighted_conjtrans_update!(
+    C::AbstractMatrix,
+    A::AbstractMatrix,
+    B::AbstractMatrix,
+    d::AbstractVector,
+    α,
+    β;
+    work=nothing,
+)
+    T = eltype(C)
+    nrow, ncol = size(C)
+    k = size(A, 2)
+    if nrow * k >= 1024 && eltype(A) == T && eltype(B) == T
+        if work !== nothing && size(work, 1) >= nrow && size(work, 2) >= k
+            Wv = view(work, 1:nrow, 1:k)
+        else
+            Wv = Matrix{T}(undef, nrow, k)
+        end
+        @inbounds for l in 1:k
+            dl = d[l]
+            for i in 1:nrow
+                Wv[i, l] = A[i, l] * dl
+            end
+        end
+        try
+            gemm!(C, Wv, adjoint(B), α, β)
+            return C
+        catch
+        end
+    end
+    @inbounds for j in 1:ncol
+        if iszero(β)
+            @simd for i in 1:nrow
+                C[i, j] = zero(T)
+            end
+        elseif !isone(β)
+            @simd for i in 1:nrow
+                C[i, j] *= β
+            end
+        end
+        for l in 1:k
+            coeff = d[l] * conj(B[j, l])
+            iszero(coeff) && continue
+            @simd for i in 1:nrow
+                C[i, j] = muladd(α * A[i, l], coeff, C[i, j])
+            end
+        end
     end
     return C
 end

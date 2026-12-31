@@ -95,6 +95,9 @@ func unknownTypeError(name string) error {
 // ClosedError reports that a Workspace has been closed.
 var ClosedError = errors.New("jabr: workspace is closed")
 
+// ClosedFactorError reports that a sparse factorization has been closed.
+var ClosedFactorError = errors.New("jabr: factor is closed")
+
 var (
 	errNilMatrix    = errors.New("matrix is nil")
 	errNegativeSize = errors.New("negative size")

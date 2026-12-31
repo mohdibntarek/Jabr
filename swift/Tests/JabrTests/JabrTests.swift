@@ -254,4 +254,120 @@ final class JabrTests: XCTestCase {
             }
         }
     }
+
+    func testSparse() throws {
+        try JabrInfo.load()
+        let spd = SparseMatrix(rows: 3, cols: 3,
+                               colptr: [0, 2, 5, 7],
+                               rowval: [0, 1, 0, 1, 2, 1, 2],
+                               values: [4.0, 1.0, 1.0, 4.0, 1.0, 1.0, 4.0])
+        XCTAssertEqual(spd.rows, 3)
+        XCTAssertEqual(spd.cols, 3)
+        XCTAssertEqual(spd.nnz, 7)
+        XCTAssertEqual(spd[1, 2], 1.0)
+        XCTAssertEqual(spd[2, 0], 0.0)
+        let dense = spd.toDense()
+        XCTAssertEqual(dense[0, 0], 4.0)
+        XCTAssertEqual(dense[1, 1], 4.0)
+        XCTAssertEqual(SparseMatrix.fromDense(dense).nnz, 7)
+
+        let rhs = [1.0, 2.0, 3.0]
+        let rhsMulti = Matrix([[1.0, 2.0], [2.0, 4.0], [3.0, 6.0]])
+        let chol = try SparseCholeskyFactor(spd)
+        XCTAssertTrue(chol.success)
+        XCTAssertEqual(chol.info, 0)
+        let cholSol = try chol.solve(rhs)
+        XCTAssertEqual(cholSol.count, 3)
+        XCTAssertEqual(4.0 * cholSol[0] + cholSol[1], 1.0, accuracy: 1e-10)
+        XCTAssertEqual(cholSol[0] + 4.0 * cholSol[1] + cholSol[2], 2.0, accuracy: 1e-10)
+        XCTAssertEqual(cholSol[1] + 4.0 * cholSol[2], 3.0, accuracy: 1e-10)
+        let cholMat = try chol.solve(rhsMulti)
+        XCTAssertEqual(cholMat.rows, 3)
+        XCTAssertEqual(cholMat.cols, 2)
+        for i in 0..<3 {
+            XCTAssertEqual(cholMat[i, 0], cholSol[i], accuracy: 1e-10)
+            XCTAssertEqual(cholMat[i, 1], 2.0 * cholSol[i], accuracy: 1e-10)
+        }
+        let cholArr = try chol.solve([[1.0, 2.0], [2.0, 4.0], [3.0, 6.0]])
+        XCTAssertEqual(cholArr.count, 3)
+        XCTAssertEqual(cholArr[0].count, 2)
+        XCTAssertEqual(cholArr[1][1], 2.0 * cholSol[1], accuracy: 1e-10)
+
+        let ldlt = try SparseLDLTFactor(spd)
+        XCTAssertTrue(ldlt.success)
+        XCTAssertEqual(ldlt.info, 0)
+        let ldltSol = try ldlt.solve(rhs)
+        for i in 0..<3 {
+            XCTAssertEqual(ldltSol[i], cholSol[i], accuracy: 1e-10)
+        }
+        let ldltMat = try ldlt.solve(rhsMulti)
+        for i in 0..<3 {
+            XCTAssertEqual(ldltMat[i, 1], 2.0 * ldltSol[i], accuracy: 1e-10)
+        }
+
+        let lu = try SparseLUFactor(spd)
+        XCTAssertTrue(lu.success)
+        XCTAssertEqual(lu.info, 0)
+        let luSol = try lu.solve(rhs)
+        for i in 0..<3 {
+            XCTAssertEqual(luSol[i], cholSol[i], accuracy: 1e-10)
+        }
+        let luMat = try lu.solve(rhsMulti)
+        for i in 0..<3 {
+            XCTAssertEqual(luMat[i, 0], luSol[i], accuracy: 1e-10)
+        }
+
+        let tall = SparseMatrix(rows: 4, cols: 2,
+                                colptr: [0, 4, 7],
+                                rowval: [0, 1, 2, 3, 1, 2, 3],
+                                values: [1.0, 1.0, 1.0, 1.0, 1.0, 2.0, 3.0])
+        let qr = try SparseQRFactor(tall)
+        XCTAssertTrue(qr.success)
+        XCTAssertEqual(qr.rows, 4)
+        XCTAssertEqual(qr.cols, 2)
+        let qrSol = try qr.solve([1.0, 2.0, 3.0, 4.0])
+        XCTAssertEqual(qrSol.count, 2)
+        XCTAssertEqual(qrSol[0], 1.0, accuracy: 1e-10)
+        XCTAssertEqual(qrSol[1], 1.0, accuracy: 1e-10)
+        let qrMat = try qr.solve(Matrix([[1.0, 2.0], [2.0, 4.0], [3.0, 6.0], [4.0, 8.0]]))
+        XCTAssertEqual(qrMat.rows, 2)
+        XCTAssertEqual(qrMat.cols, 2)
+        XCTAssertEqual(qrMat[0, 1], 2.0, accuracy: 1e-10)
+        XCTAssertEqual(qrMat[1, 1], 2.0, accuracy: 1e-10)
+
+        let ws = try Workspace(maxThreads: 1)
+        let wsChol = try ws.sparseCholesky(spd)
+        XCTAssertEqual(try wsChol.solve(rhs)[0], cholSol[0], accuracy: 1e-10)
+        let wsLdlt = try ws.sparseLdlt(spd)
+        XCTAssertEqual(try wsLdlt.solve(rhs)[1], cholSol[1], accuracy: 1e-10)
+        let wsLu = try ws.sparseLu(spd)
+        XCTAssertEqual(try wsLu.solve(rhs)[2], cholSol[2], accuracy: 1e-10)
+        let wsQr = try ws.sparseQr(tall)
+        XCTAssertEqual(try wsQr.solve([1.0, 2.0, 3.0, 4.0])[0], 1.0, accuracy: 1e-10)
+
+        let indefinite = SparseMatrix(rows: 2, cols: 2,
+                                      colptr: [0, 2, 4],
+                                      rowval: [0, 1, 0, 1],
+                                      values: [1.0, 2.0, 2.0, 1.0])
+        XCTAssertThrowsError(try SparseCholeskyFactor(indefinite)) { error in
+            XCTAssertEqual((error as? JabrError)?.status, 6)
+        }
+        let wide = SparseMatrix(rows: 2, cols: 3,
+                                colptr: [0, 1, 2, 3],
+                                rowval: [0, 1, 0],
+                                values: [1.0, 1.0, 1.0])
+        XCTAssertThrowsError(try SparseQRFactor(wide)) { error in
+            XCTAssertEqual((error as? JabrError)?.status, 2)
+        }
+
+        chol.destroy()
+        XCTAssertThrowsError(try chol.solve(rhs))
+        ldlt.destroy()
+        lu.destroy()
+        qr.destroy()
+        wsChol.destroy()
+        wsLdlt.destroy()
+        wsLu.destroy()
+        wsQr.destroy()
+    }
 }

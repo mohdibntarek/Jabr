@@ -30,11 +30,17 @@ function _scaled_norm_range(x::AbstractVector, a::Int, b::Int)
     iszero(scale) && return scale
     isfinite(scale) || return scale
     invs = inv(scale)
-    use_div = !isfinite(invs)
     s = zero(RT)
-    @inbounds for i in a:b
-        y = use_div ? x[i] / scale : x[i] * invs
-        s += abs2(y)
+    if !isfinite(invs)
+        @inbounds for i in a:b
+            y = x[i] / scale
+            s += abs2(y)
+        end
+    else
+        @inbounds @simd for i in a:b
+            y = x[i] * invs
+            s += abs2(y)
+        end
     end
     return scale * sqrt(s)
 end
@@ -70,11 +76,11 @@ function householder!(x::AbstractVector, a::Int, b::Int)
     σ = iszero(α) ? T(nrm) : -(α / abs(α)) * nrm
     β = α - σ
     x[a] = one(T)
-    @inbounds for i in (a + 1):b
+    @inbounds @simd for i in (a + 1):b
         x[i] /= β
     end
     vv = one(T)
-    @inbounds for i in (a + 1):b
+    @inbounds @simd for i in (a + 1):b
         vv += abs2(x[i])
     end
     τ = 2 / vv
@@ -114,14 +120,88 @@ function householder_support!(x::AbstractVector, k::Int, sup::Vector{Int})
 end
 
 # Apply H = I - τ v vᴴ to x, where v is stored in column j of a CSC structure.
-function _happly!(colptr, rowval, nzval, j, τ, x::AbstractVector)
-    s = zero(eltype(x))
-    @inbounds for p in colptr[j]:(colptr[j + 1] - 1)
-        s += conj(nzval[p]) * x[rowval[p]]
+@inline function _happly!(colptr, rowval, nzval, j, τ, x::AbstractVector)
+    iszero(τ) && return x
+    p0 = Int(colptr[j])
+    p1 = Int(colptr[j + 1]) - 1
+    p0 > p1 && return x
+    len = p1 - p0 + 1
+    rfirst = Int(rowval[p0])
+    # Dense/contiguous row support: vectorize the dot and AXPY passes (mirrors
+    # the native sparseApply fast path; sorted unique rows make the endpoint
+    # span check sufficient).
+    if Int(rowval[p1]) - rfirst == len - 1
+        r0 = rfirst - 1
+        s = zero(eltype(x))
+        @inbounds @simd for t in 1:len
+            s += conj(nzval[p0 + t - 1]) * x[r0 + t]
+        end
+        s *= τ
+        if !iszero(s)
+            @inbounds @simd for t in 1:len
+                x[r0 + t] -= nzval[p0 + t - 1] * s
+            end
+        end
+        return x
     end
-    s *= τ
-    @inbounds for p in colptr[j]:(colptr[j + 1] - 1)
-        x[rowval[p]] -= nzval[p] * s
+    if len == 1
+        @inbounds begin
+            s = conj(nzval[p0]) * x[rfirst] * τ
+            iszero(s) || (x[rfirst] -= nzval[p0] * s)
+        end
+        return x
+    end
+    if len <= 4
+        s = zero(eltype(x))
+        @inbounds for p in p0:p1
+            s += conj(nzval[p]) * x[rowval[p]]
+        end
+        s *= τ
+        if !iszero(s)
+            @inbounds for p in p0:p1
+                x[rowval[p]] -= nzval[p] * s
+            end
+        end
+        return x
+    end
+    T = eltype(x)
+    @inbounds begin
+        s0 = zero(T)
+        s1 = zero(T)
+        s2 = zero(T)
+        s3 = zero(T)
+        p = p0
+        while p + 3 <= p1
+            s0 = muladd(conj(nzval[p]), x[rowval[p]], s0)
+            s1 = muladd(conj(nzval[p + 1]), x[rowval[p + 1]], s1)
+            s2 = muladd(conj(nzval[p + 2]), x[rowval[p + 2]], s2)
+            s3 = muladd(conj(nzval[p + 3]), x[rowval[p + 3]], s3)
+            p += 4
+        end
+        while p <= p1
+            s0 = muladd(conj(nzval[p]), x[rowval[p]], s0)
+            p += 1
+        end
+        s = ((s0 + s1) + (s2 + s3)) * τ
+        if !iszero(s)
+            p = p0
+            while p + 3 <= p1
+                r0 = rowval[p]
+                r1 = rowval[p + 1]
+                r2 = rowval[p + 2]
+                r3 = rowval[p + 3]
+                x[r0] = muladd(-nzval[p], s, x[r0])
+                x[r1] = muladd(-nzval[p + 1], s, x[r1])
+                x[r2] = muladd(-nzval[p + 2], s, x[r2])
+                x[r3] = muladd(-nzval[p + 3], s, x[r3])
+                p += 4
+            end
+            while p <= p1
+                r0 = rowval[p]
+                x[r0] = muladd(-nzval[p], s, x[r0])
+                p += 1
+            end
+        end
     end
     return x
 end
@@ -166,7 +246,7 @@ function etree_ata(A::SparseMatrixCSC)
 end
 
 # ---------------------------------------------------------------------------
-# Zig elimination-tree symbolic reach of AᴴA (George & Heath 1980; Davis 2006)
+# Fast elimination-tree symbolic reach of AᴴA (George & Heath 1980; Davis 2006)
 # ---------------------------------------------------------------------------
 
 """
@@ -279,6 +359,17 @@ postordering. The structure of `R` is discovered during the numeric phase
 rather than precomputed, so this is exact for rank-deficient matrices too.
 """
 function qr_symbolic(A::SparseMatrixCSC; counts_only::Bool=false)
+    m, n = size(A)
+    m >= n || throw(DimensionMismatch("QR requires at least as many rows as columns"))
+    tag = (:qr_symbolic, counts_only)
+    hit = _cache_get(_QR_SYMBOLIC_CACHE, A, tag)
+    hit !== nothing && return hit::SymbolicQr
+    val = _qr_symbolic_uncached(A; counts_only=counts_only)
+    _cache_put!(_QR_SYMBOLIC_CACHE, A, tag, val)
+    return val
+end
+
+function _qr_symbolic_uncached(A::SparseMatrixCSC; counts_only::Bool=false)
     m, n = size(A)
     m >= n || throw(DimensionMismatch("QR requires at least as many rows as columns"))
     if counts_only

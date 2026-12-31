@@ -46,6 +46,16 @@ typedef struct jabr_vector {
     ptrdiff_t inc;
 } jabr_vector;
 
+/* 0-based compressed sparse column descriptor (borrowed arrays). */
+typedef struct jabr_sparse_csc {
+    const void *data;
+    const size_t *colptr;
+    const size_t *rowval;
+    size_t rows;
+    size_t cols;
+    size_t nnz;
+} jabr_sparse_csc;
+
 typedef struct jabr_workspace jabr_workspace;
 
 typedef struct jabr_c32 { float re, im; } jabr_c32;
@@ -114,6 +124,14 @@ int jabr_swift_eigen_sym(int tag, jabr_workspace *ws, const jabr_matrix *a, void
 int jabr_swift_eigen_general(int tag, jabr_workspace *ws, const jabr_matrix *a, void *values, const jabr_matrix *vectors, size_t threads, size_t *info);
 int jabr_swift_svd_factor(int tag, jabr_workspace *ws, const jabr_matrix *a, const jabr_matrix *u, void *s, const jabr_matrix *vt, int full, size_t threads, size_t *info);
 
+/* Sparse direct factorizations (0-based CSC, opaque factor handles). */
+int jabr_swift_sparse_cholesky_factor(int tag, const jabr_sparse_csc *a, int check, void **out, size_t *info);
+int jabr_swift_sparse_ldlt_factor(int tag, const jabr_sparse_csc *a, void **out, size_t *info);
+int jabr_swift_sparse_lu_factor(int tag, const jabr_sparse_csc *a, void **out, size_t *info);
+int jabr_swift_sparse_qr_factor(int tag, const jabr_sparse_csc *a, void **out, size_t *info);
+int jabr_swift_sparse_factor_solve(int tag, const void *factor, const void *b, void *x);
+void jabr_swift_sparse_factor_free(int tag, void *factor);
+
 /* Swift-friendly double-precision convenience wrappers. */
 int jabr_swift_f64_workspace_create(size_t max_threads, jabr_workspace **out);
 void jabr_swift_f64_workspace_destroy(jabr_workspace *ws);
@@ -152,6 +170,12 @@ int jabr_swift_f64_eigen_sym(jabr_workspace *ws, const jabr_matrix *a, double *v
 /* values: 2n doubles (re, im pairs); vectors: complex (re, im) column-major buffer. */
 int jabr_swift_f64_eigen_general(jabr_workspace *ws, const jabr_matrix *a, double *values, const jabr_matrix *vectors, size_t threads, size_t *info);
 int jabr_swift_f64_svd_factor(jabr_workspace *ws, const jabr_matrix *a, const jabr_matrix *u, double *s, const jabr_matrix *vt, int full, size_t threads, size_t *info);
+int jabr_swift_f64_sparse_cholesky_factor(const jabr_sparse_csc *a, int check, void **out, size_t *info);
+int jabr_swift_f64_sparse_ldlt_factor(const jabr_sparse_csc *a, void **out, size_t *info);
+int jabr_swift_f64_sparse_lu_factor(const jabr_sparse_csc *a, void **out, size_t *info);
+int jabr_swift_f64_sparse_qr_factor(const jabr_sparse_csc *a, void **out, size_t *info);
+int jabr_swift_f64_sparse_factor_solve(const void *factor, const void *b, void *x);
+void jabr_swift_f64_sparse_factor_free(void *factor);
 
 #ifdef __cplusplus
 }

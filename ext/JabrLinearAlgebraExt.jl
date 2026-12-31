@@ -648,6 +648,10 @@ end
 # ---------------------------------------------------------------------------
 
 const _SparseMat = Jabr.SparseMatrixCSC
+# Disambiguate the dense Zig-data `\` methods above against the sparse `\`
+# method in Jabr's sparse autodetect layer.
+Base.:\(B::_SparseMat, x::Jabr._ZigVec) = Jabr._tri_solve(B, x)
+Base.:\(B::_SparseMat, A::_ZigData) = _ldiv_other(B, A)
 const _SparseSym = Union{LA.Symmetric{<:Any,<:_SparseMat},LA.Hermitian{<:Any,<:_SparseMat}}
 _sparse_sym(A::LA.Symmetric{<:Any,<:_SparseMat}) = Jabr.symmetric(A.data, Symbol(A.uplo))
 _sparse_sym(A::LA.Hermitian{<:Any,<:_SparseMat}) = Jabr.hermitian(A.data, Symbol(A.uplo))

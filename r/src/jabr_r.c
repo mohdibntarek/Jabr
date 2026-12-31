@@ -14,6 +14,7 @@
 #include <R.h>
 #include <Rinternals.h>
 #include <R_ext/Rdynload.h>
+#include <math.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <stdlib.h>
@@ -41,6 +42,13 @@ static int is_workspace_ptr(SEXP ptr) {
     return TYPEOF(ptr) == EXTPTRSXP && R_ExternalPtrTag(ptr) == workspace_tag();
 }
 
+typedef struct {
+    int type;
+    void *handle;
+    size_t rows;
+    size_t cols;
+} r_sparse_factor;
+
 static r_workspace *get_workspace(SEXP ptr, int type) {
     r_workspace *w;
     if (!is_workspace_ptr(ptr)) Rf_error("expected a Jabr workspace");
@@ -63,6 +71,28 @@ static void workspace_finalizer(SEXP ptr) {
         jabr_c64_workspace_destroy(w->ws);
     }
     free(w);
+    R_ClearExternalPtr(ptr);
+}
+
+static SEXP sparse_factor_tag(void) {
+    static SEXP tag = NULL;
+    if (tag == NULL) tag = Rf_install("jabr_sparse_factor");
+    return tag;
+}
+
+static int is_sparse_factor_ptr(SEXP ptr) {
+    return TYPEOF(ptr) == EXTPTRSXP && R_ExternalPtrTag(ptr) == sparse_factor_tag();
+}
+
+static void sparse_factor_finalizer(SEXP ptr) {
+    r_sparse_factor *f = (r_sparse_factor *)R_ExternalPtrAddr(ptr);
+    if (!f) return;
+    if (f->type == JABR_TYPE_F64) {
+        jabr_f64_sparse_factor_free(f->handle);
+    } else {
+        jabr_c64_sparse_factor_free(f->handle);
+    }
+    free(f);
     R_ClearExternalPtr(ptr);
 }
 
@@ -1342,6 +1372,216 @@ SEXP c_jabr_ldlt(SEXP type_s, SEXP ws_s, SEXP A, SEXP L, SEXP D,
 }
 
 /* ------------------------------------------------------------------------- */
+/* Sparse direct factorizations                                              */
+/* ------------------------------------------------------------------------- */
+
+static size_t *sparse_index_array(SEXP x, R_xlen_t n, const char *what) {
+    size_t *out;
+    R_xlen_t i;
+    if (XLENGTH(x) != n) {
+        Rf_error("%s must have length %lld, got %lld", what,
+                 (long long)n, (long long)XLENGTH(x));
+    }
+    out = (size_t *)R_alloc((size_t)(n > 0 ? n : 1), sizeof(size_t));
+    if (TYPEOF(x) == INTSXP) {
+        const int *p = INTEGER(x);
+        for (i = 0; i < n; i++) {
+            if (p[i] < 0) Rf_error("%s must contain non-negative indices", what);
+            out[i] = (size_t)p[i];
+        }
+    } else if (TYPEOF(x) == REALSXP) {
+        const double *p = REAL(x);
+        for (i = 0; i < n; i++) {
+            double v = p[i];
+            if (!R_FINITE(v) || v < 0 || v != floor(v)) {
+                Rf_error("%s must contain non-negative integer indices", what);
+            }
+            out[i] = (size_t)v;
+        }
+    } else {
+        Rf_error("%s must be an integer or numeric vector", what);
+    }
+    return out;
+}
+
+SEXP c_jabr_sparse_factor(SEXP type_s, SEXP kind_s, SEXP colptr, SEXP rowval,
+                          SEXP values, SEXP nrow_s, SEXP ncol_s,
+                          SEXP check_s) {
+    int type = check_type(type_s);
+    int kind = get_int_scalar(kind_s, "kind");
+    size_t rows = get_size_scalar(nrow_s, "nrow");
+    size_t cols = get_size_scalar(ncol_s, "ncol");
+    int check = get_int_scalar(check_s, "check");
+    R_xlen_t nnz, j;
+    size_t *cp, *rv;
+    jabr_sparse_csc desc;
+    void *handle = NULL;
+    size_t info = 0;
+    int status;
+    const char *what = "sparse_factor";
+    r_sparse_factor *f;
+    SEXP out, ptr;
+
+    if (kind < 0 || kind > 3) Rf_error("unknown sparse factor kind %d", kind);
+    check_real_or_complex(values, type, "values");
+    if (Rf_isMatrix(values)) Rf_error("values must be a vector");
+    nnz = XLENGTH(values);
+    if (XLENGTH(rowval) != nnz) {
+        Rf_error("rowval must have the same length as values");
+    }
+    if ((size_t)XLENGTH(colptr) != cols + 1) {
+        Rf_error("colptr must have ncol + 1 entries");
+    }
+    cp = sparse_index_array(colptr, (R_xlen_t)(cols + 1), "colptr");
+    rv = sparse_index_array(rowval, nnz, "rowval");
+    if (cp[0] != 0) {
+        Rf_error("colptr must be 0-based and start at 0");
+    }
+    if (cp[cols] != (size_t)nnz) {
+        Rf_error("colptr must end at nnz");
+    }
+    for (j = 0; j < (R_xlen_t)cols; j++) {
+        size_t p, last = 0;
+        int first = 1;
+        if (cp[j + 1] < cp[j] || cp[j + 1] > (size_t)nnz) {
+            Rf_error("colptr must be non-decreasing and bounded by nnz");
+        }
+        for (p = cp[j]; p < cp[j + 1]; p++) {
+            if (rv[p] >= rows) {
+                Rf_error("rowval contains an out-of-range row index");
+            }
+            if (!first && rv[p] <= last) {
+                Rf_error("rowval must be strictly sorted within each column");
+            }
+            last = rv[p];
+            first = 0;
+        }
+    }
+
+    desc.data = (nnz > 0)
+                    ? ((type == JABR_TYPE_F64) ? (const void *)REAL(values)
+                                               : (const void *)COMPLEX(values))
+                    : NULL;
+    desc.colptr = cp;
+    desc.rowval = rv;
+    desc.rows = rows;
+    desc.cols = cols;
+    desc.nnz = (size_t)nnz;
+
+    if (type == JABR_TYPE_F64) {
+        switch (kind) {
+        case 0:
+            what = "sparse_cholesky_factor";
+            status = jabr_f64_sparse_cholesky_factor(&desc, check, &handle, &info);
+            break;
+        case 1:
+            what = "sparse_ldlt_factor";
+            status = jabr_f64_sparse_ldlt_factor(&desc, &handle, &info);
+            break;
+        case 2:
+            what = "sparse_lu_factor";
+            status = jabr_f64_sparse_lu_factor(&desc, &handle, &info);
+            break;
+        default:
+            what = "sparse_qr_factor";
+            status = jabr_f64_sparse_qr_factor(&desc, &handle, &info);
+            break;
+        }
+    } else {
+        switch (kind) {
+        case 0:
+            what = "sparse_cholesky_factor";
+            status = jabr_c64_sparse_cholesky_factor(&desc, check, &handle, &info);
+            break;
+        case 1:
+            what = "sparse_ldlt_factor";
+            status = jabr_c64_sparse_ldlt_factor(&desc, &handle, &info);
+            break;
+        case 2:
+            what = "sparse_lu_factor";
+            status = jabr_c64_sparse_lu_factor(&desc, &handle, &info);
+            break;
+        default:
+            what = "sparse_qr_factor";
+            status = jabr_c64_sparse_qr_factor(&desc, &handle, &info);
+            break;
+        }
+    }
+    check_status(status, what, info);
+    if (!handle) Rf_error("%s returned a null factor handle", what);
+
+    f = (r_sparse_factor *)calloc(1, sizeof(r_sparse_factor));
+    if (!f) {
+        if (type == JABR_TYPE_F64) {
+            jabr_f64_sparse_factor_free(handle);
+        } else {
+            jabr_c64_sparse_factor_free(handle);
+        }
+        Rf_error("out of memory creating Jabr sparse factor");
+    }
+    f->type = type;
+    f->handle = handle;
+    f->rows = rows;
+    f->cols = cols;
+
+    out = PROTECT(Rf_allocVector(VECSXP, 2));
+    ptr = PROTECT(R_MakeExternalPtr(f, sparse_factor_tag(), R_NilValue));
+    R_RegisterCFinalizerEx(ptr, sparse_factor_finalizer, TRUE);
+    SET_VECTOR_ELT(out, 0, ptr);
+    SET_VECTOR_ELT(out, 1, Rf_ScalarInteger((int)info));
+    UNPROTECT(2);
+    return out;
+}
+
+SEXP c_jabr_sparse_solve(SEXP ptr_s, SEXP b, SEXP x) {
+    r_sparse_factor *f;
+    if (!is_sparse_factor_ptr(ptr_s) || !R_ExternalPtrAddr(ptr_s)) {
+        Rf_error("jabr sparse factor has been freed");
+    }
+    f = (r_sparse_factor *)R_ExternalPtrAddr(ptr_s);
+    if (TYPEOF(b) != (f->type == JABR_TYPE_F64 ? REALSXP : CPLXSXP)) {
+        Rf_error("right-hand side has the wrong scalar type for this factor");
+    }
+    if (TYPEOF(x) != (f->type == JABR_TYPE_F64 ? REALSXP : CPLXSXP)) {
+        Rf_error("solution buffer has the wrong scalar type for this factor");
+    }
+    if ((size_t)XLENGTH(b) != f->rows) {
+        Rf_error("right-hand side has length %lld, expected %llu",
+                 (long long)XLENGTH(b), (unsigned long long)f->rows);
+    }
+    if ((size_t)XLENGTH(x) != f->cols) {
+        Rf_error("solution buffer has length %lld, expected %llu",
+                 (long long)XLENGTH(x), (unsigned long long)f->cols);
+    }
+    if (f->type == JABR_TYPE_F64) {
+        double bdummy = 0, xdummy = 0;
+        const double *bp = f->rows > 0 ? (const double *)REAL(b) : &bdummy;
+        double *xp = f->cols > 0 ? REAL(x) : &xdummy;
+        check_status(jabr_f64_sparse_factor_solve(f->handle, bp, xp),
+                     "sparse_factor_solve", 0);
+    } else {
+        jabr_c64 bdummy, xdummy;
+        const jabr_c64 *bp;
+        jabr_c64 *xp;
+        memset(&bdummy, 0, sizeof(bdummy));
+        memset(&xdummy, 0, sizeof(xdummy));
+        bp = f->rows > 0 ? (const jabr_c64 *)(const void *)COMPLEX(b) : &bdummy;
+        xp = f->cols > 0 ? (jabr_c64 *)(void *)COMPLEX(x) : &xdummy;
+        check_status(jabr_c64_sparse_factor_solve(f->handle, bp, xp),
+                     "sparse_factor_solve", 0);
+    }
+    return x;
+}
+
+SEXP c_jabr_sparse_factor_free(SEXP ptr_s) {
+    if (!is_sparse_factor_ptr(ptr_s)) {
+        Rf_error("expected a Jabr sparse factor");
+    }
+    sparse_factor_finalizer(ptr_s);
+    return R_NilValue;
+}
+
+/* ------------------------------------------------------------------------- */
 /* Registration                                                              */
 /* ------------------------------------------------------------------------- */
 
@@ -1398,6 +1638,9 @@ static const R_CallMethodDef CallEntries[] = {
     {"c_jabr_eigen_sym", (DL_FUNC)&c_jabr_eigen_sym, 7},
     {"c_jabr_eigen_general", (DL_FUNC)&c_jabr_eigen_general, 6},
     {"c_jabr_svd", (DL_FUNC)&c_jabr_svd, 8},
+    {"c_jabr_sparse_factor", (DL_FUNC)&c_jabr_sparse_factor, 8},
+    {"c_jabr_sparse_solve", (DL_FUNC)&c_jabr_sparse_solve, 3},
+    {"c_jabr_sparse_factor_free", (DL_FUNC)&c_jabr_sparse_factor_free, 1},
     {NULL, NULL, 0}
 };
 

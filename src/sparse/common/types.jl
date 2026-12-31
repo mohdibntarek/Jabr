@@ -308,26 +308,64 @@ end
 # Shared supernodal setup
 # ---------------------------------------------------------------------------
 
-"""
-    SupernodalSetup(firstcol, lastcol, extrows, parentsuper, childrensuper,
-                    descendants, level_buckets)
-
-Precomputed supernode geometry for the supernodal backends, including the
-supernodal assembly-tree metadata needed for level-scheduled parallelism.
-"""
 struct SupernodalSetup
     firstcol::Vector{Int}
     lastcol::Vector{Int}
-    extrows::PackedRows
+    extrows::PackedRows{Vector{Int}}
     parentsuper::Vector{Int}
-    childrensuper::PackedRows
-    descendants::PackedRows
-    level_buckets::PackedRows
+    childrensuper::PackedRows{Vector{Int}}
+    descendants::PackedRows{Vector{Int}}
+    level_buckets::PackedRows{Vector{Int}}
+    widest_level::Int
+    max_front_work::Float64
+end
+
+# Gate metrics cached once per symbolic setup: widest level bucket and the
+# largest single-front work `w^3 + m·w^2 + m^2·w` (same proxy as the native
+# multifrontal ThreadGate).
+function _supernodal_parallel_metrics(firstcol, lastcol, extrows, level_buckets)
+    ns = length(firstcol)
+    maxfw = 0.0
+    @inbounds for j in 1:ns
+        w = lastcol[j] - firstcol[j] + 1
+        m = length(extrows[j])
+        wf = Float64(w)
+        mf = Float64(m)
+        fw = wf * wf * wf + mf * wf * wf + mf * mf * wf
+        fw > maxfw && (maxfw = fw)
+    end
+    widest = 0
+    maxlev = length(level_buckets)
+    @inbounds for lev in 1:maxlev
+        l = length(level_buckets[lev])
+        l > widest && (widest = l)
+    end
+    return widest, maxfw
+end
+
+# Thread gate for the multifrontal / blocked supernodal backends, mirroring
+# the native `ThreadGate` defaults: enough concurrent fronts and per-front
+# work; Cholesky keeps very large supernode trees serial because the shared
+# front workspace serializes them. Disabled below the gate so small/medium
+# factorizations execute the untouched serial path.
+const _MF_MIN_LEVEL_WIDTH = 100
+const _MF_MIN_FRONT_WORK = 4_000_000.0
+const _MF_MAX_CHOL_SUPERNODES = 16_384
+
+@inline function _mf_thread_gate(setup::SupernodalSetup, enabled::Bool, is_chol::Bool)
+    enabled || return false
+    Threads.nthreads() > 1 || return false
+    setup.widest_level >= _MF_MIN_LEVEL_WIDTH || return false
+    setup.max_front_work >= _MF_MIN_FRONT_WORK || return false
+    if is_chol && length(setup.firstcol) > _MF_MAX_CHOL_SUPERNODES
+        return false
+    end
+    return true
 end
 
 # Level buckets (leaves = 1) from the direct-children lists only — O(ns), no
 # transitive closure.
-function _children_levels(ns::Int, childrensuper::PackedRows)
+function _children_levels(ns::Int, childrensuper::PackedRows{Vector{Int}})
     level = ones(Int, ns)
     cptr = childrensuper.ptr
     cdata = childrensuper.data
@@ -427,18 +465,19 @@ function children_setup(
     lastcol::Vector{Int}=sym.super_last,
     col2super::Vector{Int}=sym.col2super,
 )
-    use_super =
+    use_cache =
         firstcol === sym.super_first &&
         lastcol === sym.super_last &&
         col2super === sym.col2super
-    use_fund =
+    use_fund_cache =
         firstcol === sym.fund_first &&
         lastcol === sym.fund_last &&
         col2super === sym.fund_col2super
-    if use_super || use_fund
-        lock(sym.cache_lock)
-        cached = use_super ? sym.setup_cache[] : sym.fund_setup_cache[]
-        unlock(sym.cache_lock)
+    if use_cache
+        cached = sym.setup_cache[]
+        cached === nothing || return cached::SupernodalSetup
+    elseif use_fund_cache
+        cached = sym.fund_setup_cache[]
         cached === nothing || return cached::SupernodalSetup
     end
     ns = length(firstcol)
@@ -470,6 +509,9 @@ function children_setup(
     end
     childrensuper = PackedRows(cdata, cptr)
     level_buckets = _children_levels(ns, childrensuper)
+    widest_level, max_front_work = _supernodal_parallel_metrics(
+        firstcol, lastcol, extrows, level_buckets
+    )
     setup = SupernodalSetup(
         firstcol,
         lastcol,
@@ -478,26 +520,11 @@ function children_setup(
         childrensuper,
         _pack_empty(ns),
         level_buckets,
+        widest_level,
+        max_front_work,
     )
-    if use_super || use_fund
-        lock(sym.cache_lock)
-        if use_super
-            existing = sym.setup_cache[]
-            if existing === nothing
-                sym.setup_cache[] = setup
-            else
-                setup = existing::SupernodalSetup
-            end
-        else
-            existing = sym.fund_setup_cache[]
-            if existing === nothing
-                sym.fund_setup_cache[] = setup
-            else
-                setup = existing::SupernodalSetup
-            end
-        end
-        unlock(sym.cache_lock)
-    end
+    use_cache && (sym.setup_cache[] = setup)
+    use_fund_cache && (sym.fund_setup_cache[] = setup)
     return setup
 end
 
@@ -511,6 +538,17 @@ end
 # position in the parent's extrows list — computed once by a single merge, so
 # the extend-add needs no per-entry binary search (Davis, §4.9 "relative
 # indices").
+function _baspacho_extpos_cached(setup::SupernodalSetup, sym::SymbolicFactor)
+    cached = sym.extpos_cache[]
+    if cached !== nothing
+        csetup, cval = cached
+        csetup === setup && return cval::PackedRows{Vector{Int}}
+    end
+    val = _baspacho_extpos(setup)::PackedRows{Vector{Int}}
+    sym.extpos_cache[] = (setup, val)
+    return val
+end
+
 function _baspacho_extpos(setup::SupernodalSetup)
     ns = length(setup.firstcol)
     extrows = setup.extrows
@@ -549,16 +587,19 @@ end
 # each supernode d, its external rows are grouped by the ancestor supernode that
 # owns them; `contrib[j]` holds the (d, a, b) triples such that
 # `extrows[d][a:b]` are exactly the rows of d lying in j's column range.
-const ContributingSetup = NamedTuple{
-    (:firstcol, :lastcol, :extrows, :contrib, :level_buckets),
-    Tuple{
-        Vector{Int},
-        Vector{Int},
-        PackedRows{Vector{Int}},
-        PackedRows{Vector{Int}},
-        PackedRows{Vector{Int}},
-    },
-}
+struct ContributingSetup
+    firstcol::Vector{Int}
+    lastcol::Vector{Int}
+    extrows::PackedRows{Vector{Int}}
+    contrib::PackedRows{Vector{Int}}
+    plan::PackedRows{Vector{Int}}
+    level_buckets::PackedRows{Vector{Int}}
+    # Cached parallel work gate metrics: estimated multiply-adds per level
+    # (same supernodeWork proxy as the native level-scheduled backend) and the
+    # sum over multi-panel levels (the only levels threading can split).
+    level_work::Vector{Float64}
+    parallel_work::Float64
+end
 
 function contributing_setup(
     sym::SymbolicFactor,
@@ -566,19 +607,12 @@ function contributing_setup(
     lastcol::Vector{Int}=sym.super_last,
     col2super::Vector{Int}=sym.col2super,
 )
-    use_super =
-        firstcol === sym.super_first &&
-        lastcol === sym.super_last &&
-        col2super === sym.col2super
-    use_fund =
-        firstcol === sym.fund_first &&
-        lastcol === sym.fund_last &&
-        col2super === sym.fund_col2super
-    if use_super || use_fund
-        lock(sym.cache_lock)
-        cached = use_super ? sym.contrib_cache[] : sym.fund_contrib_cache[]
-        unlock(sym.cache_lock)
-        cached === nothing || return cached::ContributingSetup
+    cached = sym.contributing_cache[]
+    if cached !== nothing
+        cfirst, clast, ccol2super, cresult = cached
+        if cfirst === firstcol && clast === lastcol && ccol2super === col2super
+            return cresult::ContributingSetup
+        end
     end
     ns = length(firstcol)
     extrows = _extrows_packed(sym, firstcol, lastcol)
@@ -603,6 +637,49 @@ function contributing_setup(
     end
     contrib = _pack_rows(contrib)
 
+    # Precompute per-triple geometry used by the left-looking updates:
+    #   [d, a, b, pos_first, len, p_off, p_end, flags]
+    # flags bit0 = cols_contig, bit1 = rows_contig; p_off == 0 means no
+    # off-diagonal part (b == length(extrows[d])).
+    plan_rows = [Int[] for _ in 1:ns]
+    @inbounds for j in 1:ns
+        cj = contrib[j]
+        isempty(cj) && continue
+        f = firstcol[j]
+        E = extrows[j]
+        m = length(E)
+        pj = plan_rows[j]
+        sizehint!(pj, (length(cj) ÷ 3) * 8)
+        for q in 1:3:length(cj)
+            d = cj[q]
+            a = cj[q + 1]
+            b = cj[q + 2]
+            Ed = extrows[d]
+            len = b - a + 1
+            pos_first = Ed[a] - f + 1
+            pos_last = Ed[b] - f + 1
+            cols_contig = (len == pos_last - pos_first + 1) ? 1 : 0
+            p_off = 0
+            p_end = 0
+            rows_contig = 0
+            if b < length(Ed)
+                p_off = searchsortedfirst(E, Ed[b + 1])
+                p_end = searchsortedfirst(E, Ed[length(Ed)])
+                if p_off <= m &&
+                    E[p_off] == Ed[b + 1] &&
+                    p_end <= m &&
+                    E[p_end] == Ed[length(Ed)] &&
+                    p_end - p_off + 1 == length(Ed) - b
+                    rows_contig = 1
+                end
+            end
+            push!(
+                pj, d, a, b, pos_first, len, p_off, p_end, cols_contig | (rows_contig << 1)
+            )
+        end
+    end
+    plan = _pack_rows(plan_rows)
+
     childrensuper = [Int[] for _ in 1:ns]
     for j in 1:ns
         pcol = sym.parent[lastcol[j]]
@@ -612,33 +689,49 @@ function contributing_setup(
         end
     end
     level_buckets = _children_levels(ns, _pack_rows(childrensuper))
-    setup = (
-        firstcol=firstcol,
-        lastcol=lastcol,
-        extrows=extrows,
-        contrib=contrib,
-        level_buckets=level_buckets,
-    )::ContributingSetup
-    if use_super || use_fund
-        lock(sym.cache_lock)
-        if use_super
-            existing = sym.contrib_cache[]
-            if existing === nothing
-                sym.contrib_cache[] = setup
-            else
-                setup = existing::ContributingSetup
-            end
-        else
-            existing = sym.fund_contrib_cache[]
-            if existing === nothing
-                sym.fund_contrib_cache[] = setup
-            else
-                setup = existing::ContributingSetup
-            end
+
+    # Level-parallel work gate metadata (computed once per symbolic setup).
+    super_work = Vector{Float64}(undef, ns)
+    @inbounds for j in 1:ns
+        f = firstcol[j]
+        l = lastcol[j]
+        w = l - f + 1
+        m = length(extrows[j])
+        wf = Float64(w)
+        wk = wf * wf * wf / 6.0 + Float64(m) * wf * wf / 2.0
+        pj = plan_rows[j]
+        q = 1
+        while q <= length(pj)
+            d = pj[q]
+            a = pj[q + 1]
+            b = pj[q + 2]
+            len = Float64(pj[q + 4])
+            md = length(extrows[d])
+            wd = Float64(lastcol[d] - firstcol[d] + 1)
+            wk += len * len * wd
+            b < md && (wk += Float64(md - b) * len * wd)
+            q += 8
         end
-        unlock(sym.cache_lock)
+        super_work[j] = wk
     end
-    return setup
+    level_work = zeros(Float64, length(level_buckets))
+    parallel_work = 0.0
+    @inbounds for lev in 1:length(level_buckets)
+        buckets = level_buckets[lev]
+        if length(buckets) >= 2
+            acc = 0.0
+            for j in buckets
+                acc += super_work[j]
+            end
+            level_work[lev] = acc
+            parallel_work += acc
+        end
+    end
+    result = ContributingSetup(
+        firstcol, lastcol, extrows, contrib, plan, level_buckets, level_work, parallel_work
+    )
+    sym.contributing_cache[] = (firstcol, lastcol, col2super, result)
+    return result
 end
 
 # ---------------------------------------------------------------------------
@@ -682,10 +775,10 @@ function _sparse_scratch_arena()
     return a::_SparseScratchArena
 end
 function _alloc_scratch!(
-    arena::_SparseScratchArena, ::Type{T}, dims::Tuple{Vararg{Int}}
-) where {T}
+    arena::_SparseScratchArena, ::Type{T}, dims::NTuple{N,Int}
+) where {T,N}
     len = prod(dims)
-    len == 0 && return Array{T}(undef, dims)
+    len == 0 && return Array{T}(undef, dims)::Array{T,N}
     bytes = Base.checked_mul(len, sizeof(T))
     align = max(Base.datatype_alignment(T), 16)
     need = bytes + align
@@ -706,11 +799,11 @@ function _alloc_scratch!(
     addr = base + UInt(arena.offset)
     aligned = (addr + UInt(align - 1)) & ~UInt(align - 1)
     arena.offset = Int(aligned - base) + bytes
-    return unsafe_wrap(Array, Ptr{T}(aligned), dims)
+    return unsafe_wrap(Array, Ptr{T}(aligned), dims)::Array{T,N}
 end
 @inline function _bump_matrix!(buf, ::Type{T}, m::Int, n::Int) where {T}
     if isbitstype(T) && buf isa _SparseScratchArena
-        return fill!(_alloc_scratch!(buf, T, (m, n)), zero(T))
+        return fill!(_alloc_scratch!(buf, T, (m, n)), zero(T))::Matrix{T}
     end
     return fill!(Matrix{T}(undef, m, n), zero(T))
 end
@@ -719,17 +812,22 @@ end
 end
 @inline function _bump_matrix_strided!(::Type{T}, m::Int, n::Int) where {T}
     F = _alloc_scratch!(_sparse_scratch_arena(), T, (m, n))
-    return fill!(F, zero(T))
+    return fill!(F, zero(T))::Matrix{T}
+end
+@inline function _bump_matrix_strided!(
+    buf::_SparseScratchArena, ::Type{T}, m::Int, n::Int
+) where {T}
+    return fill!(_alloc_scratch!(buf, T, (m, n)), zero(T))::Matrix{T}
 end
 @inline function _bump_matrix_raw_strided!(::Type{T}, m::Int, n::Int) where {T}
-    return _alloc_scratch!(_sparse_scratch_arena(), T, (m, n))
+    return _alloc_scratch!(_sparse_scratch_arena(), T, (m, n))::Matrix{T}
 end
 @inline function _bump_vector_raw_strided!(::Type{T}, len::Int) where {T}
-    return _alloc_scratch!(_sparse_scratch_arena(), T, (len,))
+    return _alloc_scratch!(_sparse_scratch_arena(), T, (len,))::Vector{T}
 end
 @inline function _bump_matrix_raw!(buf, ::Type{T}, m::Int, n::Int) where {T}
     if isbitstype(T) && buf isa _SparseScratchArena
-        return _alloc_scratch!(buf, T, (m, n))
+        return _alloc_scratch!(buf, T, (m, n))::Matrix{T}
     end
     return Matrix{T}(undef, m, n)
 end

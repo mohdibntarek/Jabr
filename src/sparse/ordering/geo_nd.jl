@@ -60,6 +60,14 @@ Base.hash(g::GeometricGrid, h::UInt) = hash((g.nx, g.ny, g.nz, g.dof), h)
 # lap2d9_N   -> N×N×1,     dof 1,  9-point stencil
 # lap2d_N    -> N×N×1,     dof 1,  5-point axis stencil
 function _detect_grid(S::SparseMatrixCSC)
+    hit = _cache_get(_GRID_CACHE, S, :grid)
+    hit !== nothing && return hit
+    val = _detect_grid_uncached(S)
+    _cache_put!(_GRID_CACHE, S, :grid, val)
+    return val
+end
+
+function _detect_grid_uncached(S::SparseMatrixCSC)
     n = S.n
     size(S, 2) == n || return nothing
     n <= 0 && return nothing
