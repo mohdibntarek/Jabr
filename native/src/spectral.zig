@@ -431,11 +431,13 @@ fn dcSecularRoot(comptime R: type, d: []const R, z: []const R, rho_recip: R, lef
     const halfw = ro.mul(width, ro.div(ro.one(), ro.add(ro.one(), ro.one())));
     var fmid = rho_recip;
     var dfmid = ro.zero();
+    var emid = ro.absVal(rho_recip);
     var i: usize = 0;
     while (i < n) : (i += 1) {
         const w = ro.div(z[i], ro.sub(ro.sub(d[i], left), halfw));
         fmid = ro.add(fmid, ro.mul(z[i], w));
         dfmid = ro.add(dfmid, ro.mul(w, w));
+        emid = ro.add(emid, ro.absVal(ro.mul(z[i], w)));
     }
     const use_right = !last and ro.leReal(fmid, ro.zero());
     var lo = ro.zero();
@@ -445,6 +447,9 @@ fn dcSecularRoot(comptime R: type, d: []const R, z: []const R, rho_recip: R, lef
     var x = halfw;
     var f = fmid;
     var df = dfmid;
+    var erretm = emid;
+    const two = ro.add(ro.one(), ro.one());
+    const eight_eps = ro.mul(ro.mul(ro.add(two, two), two), epsR);
     // Newton converges in a handful of steps; the cap leaves room for a long
     // run of bisection fallbacks in wide types (f128 has 113 bits).
     const maxit: usize = @max(100, 4 * (std.math.floatFractionalBits(R) + 1));
@@ -454,12 +459,14 @@ fn dcSecularRoot(comptime R: type, d: []const R, z: []const R, rho_recip: R, lef
         if (iter > 0) {
             f = rho_recip;
             df = ro.zero();
+            erretm = ro.absVal(rho_recip);
             if (use_right) {
                 var k: usize = 0;
                 while (k < n) : (k += 1) {
                     const w = ro.div(z[k], ro.add(ro.sub(d[k], right), x));
                     f = ro.add(f, ro.mul(z[k], w));
                     df = ro.sub(df, ro.mul(w, w));
+                    erretm = ro.add(erretm, ro.absVal(ro.mul(z[k], w)));
                 }
             } else {
                 var k: usize = 0;
@@ -467,8 +474,15 @@ fn dcSecularRoot(comptime R: type, d: []const R, z: []const R, rho_recip: R, lef
                     const w = ro.div(z[k], ro.sub(ro.sub(d[k], left), x));
                     f = ro.add(f, ro.mul(z[k], w));
                     df = ro.add(df, ro.mul(w, w));
+                    erretm = ro.add(erretm, ro.absVal(ro.mul(z[k], w)));
                 }
             }
+        }
+        // f is at its rounding floor (LAPACK dlaed4: |f| <= eps * erretm):
+        // Newton steps are noise from here on.
+        if (ro.leReal(ro.absVal(f), ro.mul(eight_eps, erretm))) {
+            converged = true;
+            break;
         }
         if (use_right) {
             if (ro.gtReal(f, ro.zero())) lo = x else hi = x;
@@ -2343,6 +2357,35 @@ fn hessenbergWs(
     }
 }
 
+// Ahues-Tisseur deflation test (LAPACK zlahqr) for the subdiagonal H(i, i-1)
+// of the transposed Hessenberg matrix ht (H(r,c) = ht[c + r*ld]). Relative to
+// the neighbouring entries, so small eigenvalues are not lost to an absolute
+// max|H| tolerance.
+fn cDeflatable(comptime C: type, ht: []const C, ld: usize, i: usize, n: usize, ulp: FactorOps(C).RealScalar, smlnum: FactorOps(C).RealScalar) bool {
+    const ops = FactorOps(C);
+    const ro = FactorOps(ops.RealScalar);
+    const s21 = ops.absVal(ht[(i - 1) + i * ld]);
+    if (ro.leReal(s21, smlnum)) return true;
+    const a = ht[(i - 1) + (i - 1) * ld];
+    const b = ht[i + i * ld];
+    var tst = ro.add(ops.absVal(a), ops.absVal(b));
+    if (ro.isZero(tst)) {
+        if (i >= 2) tst = ro.add(tst, ops.absVal(ht[(i - 2) + (i - 1) * ld]));
+        if (i + 1 < n) tst = ro.add(tst, ops.absVal(ht[i + (i + 1) * ld]));
+    }
+    if (ro.gtReal(s21, ro.mul(ulp, tst))) return false;
+    const s12 = ops.absVal(ht[i + (i - 1) * ld]);
+    const ab = if (ro.gtReal(s21, s12)) s21 else s12;
+    const ba = if (ro.gtReal(s21, s12)) s12 else s21;
+    const bv = ops.absVal(b);
+    const dv = ops.absVal(ops.sub(a, b));
+    const aa = if (ro.gtReal(bv, dv)) bv else dv;
+    const bb = if (ro.gtReal(bv, dv)) dv else bv;
+    const sc = ro.add(aa, ab);
+    const rhs = ro.mul(ulp, ro.mul(bb, ro.div(aa, sc)));
+    return ro.leReal(ro.mul(ba, ro.div(ab, sc)), if (ro.gtReal(smlnum, rhs)) smlnum else rhs);
+}
+
 fn schurQR(
     comptime C: type,
     allocator: std.mem.Allocator,
@@ -2371,7 +2414,11 @@ fn schurQR(
     }
     if (ro.isZero(maxv)) return;
     const epsR = std.math.floatEps(R);
-    const tol = ro.mul(epsR, maxv);
+    // Underflow floor of the deflation test (LAPACK's floatmin/eps), kept far
+    // below the matrix scale: in f16 floatmin/eps is about 0.06.
+    const sml_a = ro.div(std.math.floatMin(R), epsR);
+    const sml_b = ro.mul(ro.mul(epsR, epsR), maxv);
+    const smlnum = if (ro.ltReal(sml_b, sml_a)) sml_b else sml_a;
     const two = ro.add(ro.one(), ro.one());
     const three_four = ro.div(ro.add(ro.add(ro.one(), ro.one()), ro.one()), ro.add(ro.add(ro.one(), ro.one()), ro.add(ro.one(), ro.one())));
     // Work on the transpose HT (H(r,c) = HT[c + r*ld]) so the dominant
@@ -2392,8 +2439,7 @@ fn schurQR(
     while (m > 1) {
         while (m > 1) {
             const i = m - 1;
-            const d1 = ro.add(ops.absVal(ht[(i - 1) + (i - 1) * ld]), ops.absVal(ht[i + i * ld]));
-            if (!ro.gtReal(ops.absVal(ht[(i - 1) + i * ld]), ro.add(ro.mul(epsR, d1), tol))) {
+            if (cDeflatable(C, ht, ld, i, n, epsR, smlnum)) {
                 ht[(i - 1) + i * ld] = ops.zero();
                 m -= 1;
                 kdefl = 0;
@@ -2402,8 +2448,7 @@ fn schurQR(
         if (m <= 1) break;
         var l = m - 1;
         while (l > 0) {
-            const d1 = ro.add(ops.absVal(ht[(l - 1) + (l - 1) * ld]), ops.absVal(ht[l + l * ld]));
-            if (!ro.gtReal(ops.absVal(ht[(l - 1) + l * ld]), ro.add(ro.mul(epsR, d1), tol))) {
+            if (cDeflatable(C, ht, ld, l, n, epsR, smlnum)) {
                 ht[(l - 1) + l * ld] = ops.zero();
                 break;
             }
@@ -2657,22 +2702,24 @@ fn bidiagQR(
     vb: ?[*]R,
     n: usize,
 ) jabr.Error!void {
-    if (comptime R == f16) {
-        // f16 QR sweeps lose about n eps; iterate in f32 and round back.
+    if (comptime R == f16 or R == f32) {
+        // Low-precision QR sweeps lose about n eps; iterate f16 in f32 and
+        // f32 in f64 (as the Julia family does), then round back.
+        const Rw = if (R == f16) f32 else f64;
         const nn = n * n;
-        const buf = allocator.alloc(f32, n + e.len + (if (ub != null) nn else 0) + (if (vb != null) nn else 0)) catch return error.OutOfMemory;
+        const buf = allocator.alloc(Rw, n + e.len + (if (ub != null) nn else 0) + (if (vb != null) nn else 0)) catch return error.OutOfMemory;
         defer allocator.free(buf);
         const dw = buf[0..n];
         const ew = buf[n .. n + e.len];
         var off = n + e.len;
-        const uw: ?[*]f32 = if (ub != null) blk: {
+        const uw: ?[*]Rw = if (ub != null) blk: {
             off += nn;
             break :blk buf[off - nn .. off].ptr;
         } else null;
-        const vw: ?[*]f32 = if (vb != null) buf[off .. off + nn].ptr else null;
+        const vw: ?[*]Rw = if (vb != null) buf[off .. off + nn].ptr else null;
         for (d[0..n], dw) |x, *o| o.* = x;
         for (e, ew) |x, *o| o.* = x;
-        try bidiagQR(f32, allocator, dw, ew, uw, vw, n);
+        try bidiagQR(Rw, allocator, dw, ew, uw, vw, n);
         for (dw, d[0..n]) |x, *o| o.* = @floatCast(x);
         for (ew, e) |x, *o| o.* = @floatCast(x);
         if (ub) |u| for (uw.?[0..nn], u[0..nn]) |x, *o| {

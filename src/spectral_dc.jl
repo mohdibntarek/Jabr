@@ -18,10 +18,12 @@ function _s_dc_secular_root(
     # Evaluate f and f' at the midpoint (origin left) to pick the nearer pole.
     fmid = rho_recip
     dfmid = zero(R)
+    emid = abs(rho_recip)
     @inbounds @simd for i in 1:n
         w = z[i] / ((d[i] - left) - halfw)
         fmid += z[i] * w
         dfmid += w * w
+        emid += abs(z[i] * w)
     end
     # Solve in the coordinate measured away from the nearer pole: x > 0 for
     # the left origin, s > 0 for the right origin.  This keeps tiny relative
@@ -34,6 +36,7 @@ function _s_dc_secular_root(
     x = halfw
     f = fmid
     df = dfmid
+    erretm = emid
     # Newton converges in a handful of steps; the cap leaves room for a long
     # run of bisection fallbacks in wide types (Float128 has 113 bits).
     maxit = max(100, 4 * (1 - exponent(epsR)))
@@ -42,19 +45,28 @@ function _s_dc_secular_root(
         if iter > 1
             f = rho_recip
             df = zero(R)
+            erretm = abs(rho_recip)
             if use_right
                 @inbounds @simd for i in 1:n
                     w = z[i] / ((d[i] - right) + x)
                     f += z[i] * w
                     df -= w * w
+                    erretm += abs(z[i] * w)
                 end
             else
                 @inbounds @simd for i in 1:n
                     w = z[i] / ((d[i] - left) - x)
                     f += z[i] * w
                     df += w * w
+                    erretm += abs(z[i] * w)
                 end
             end
+        end
+        # f is at its rounding floor (LAPACK dlaed4: |f| <= eps * erretm):
+        # Newton steps are noise from here on.
+        if abs(f) <= convert(R, 8) * epsR * erretm
+            converged = true
+            break
         end
         if use_right
             if f > zero(R)
@@ -447,11 +459,7 @@ function _s_tridiag_dc!(
         end
         return nothing
     end
-    invm = inv(maxv)
-    @inbounds for i in 1:n
-        d[i] *= invm
-        e[i] *= invm
-    end
+    _s_rescale_tridiag!(d, e, maxv)
     d2 = copy(d)
     e2 = copy(e)
     U2 = _s_tridiag_dc_rec(d2, e2, threads, ws)

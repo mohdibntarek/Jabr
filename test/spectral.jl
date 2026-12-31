@@ -385,6 +385,50 @@ end
                 0.2 * LinearAlgebra.opnorm(Float64.(B))
         end
     end
+    # Subnormal trailing vectors and tridiagonal maxima (inv overflows).
+    if fam === Julia || Zig.isavailable(Float16)
+        v = spec_data(Float64, 20, 2, 6.0)
+        L = Float16.(v * v')
+        F = Jabr.svd(spec_wrap(fam, L))
+        @test all(isfinite, Float64.(F.S))
+        @test maximum(abs.(Float64.(F.S) .- LinearAlgebra.svdvals(Float64.(L)))) <
+            2e-2 * LinearAlgebra.opnorm(Float64.(L))
+    end
+    let D = Float32.(LinearAlgebra.Diagonal(vcat(ones(65), fill(1e-39, 65))))
+        vals = Float64.(Jabr.eigen(spec_wrap(fam, Matrix(D)); hermitian=true).values)
+        @test extrema(vals) == (Float64(Float32(1e-39)), 1.0)
+    end
+    # Divide-and-conquer secular roots whose residual reaches its rounding
+    # floor before the step does (Wilkinson W+, exactly paired eigenvalues).
+    let n = 65
+        W = Float32.(
+            LinearAlgebra.SymTridiagonal(abs.((-(n ÷ 2)):(n ÷ 2)) .* 1.0, ones(n - 1))
+        )
+        Wm = Matrix(W)
+        @test maximum(
+            abs.(
+                Float64.(Jabr.svdvals(spec_wrap(fam, Wm))) .-
+                LinearAlgebra.svdvals(Float64.(Wm)),
+            ),
+        ) < 1e-4 * n
+    end
+    let n = 67
+        Q = Matrix(LinearAlgebra.qr(spec_data(Float64, n, n, 7.0)).Q)
+        Pm = Q * LinearAlgebra.Diagonal(vcat(1.0:33, 1.0:34)) * Q'
+        Pm = (Pm + Pm') / 2
+        F = Jabr.eigen(spec_wrap(fam, Pm); hermitian=true)
+        @test Float64.(F.values) ≈ sort(vcat(1.0:33, 1.0:34)) atol = 1e-10
+        V = Matrix(F.vectors)
+        @test LinearAlgebra.norm(Pm * V - V * LinearAlgebra.Diagonal(F.values)) < 1e-10 * n
+    end
+    # Complex Schur deflation is relative (Ahues-Tisseur), so tiny eigenvalues
+    # agree with the real path.
+    let A = [1 1 0; 1e-17 1e-20 0; 0 0 2]
+        vr = sort(Jabr.eigvals(spec_wrap(fam, A)); by=real)
+        vc = sort(Jabr.eigvals(spec_wrap(fam, ComplexF64.(A))); by=real)
+        @test real(vc[1]) ≈ 1e-20 - 1e-17 rtol = 1e-6
+        @test vc ≈ vr
+    end
     # A well-conditioned eigenvector matrix reconstructs at any scale.
     for s in (1e-170, 1e170)
         Fs = Jabr.EigenFactor(
@@ -415,6 +459,13 @@ end
         ref = LinearAlgebra.svdvals(Float64.(M))
         @test maximum(abs.(Float64.(Jabr.svdvals(spec_wrap(fam, M))) .- ref)) <
             5e-3 * ref[1]
+    end
+    # Float32 singular values iterate in Float64.
+    if fam === Julia || Zig.isavailable(Float32)
+        M = Float32.(spec_data(Float64, 130, 130, 8.0))
+        ref = LinearAlgebra.svdvals(Float64.(M))
+        @test maximum(abs.(Float64.(Jabr.svdvals(spec_wrap(fam, M))) .- ref)) <
+            1e-5 * ref[1]
     end
     # Float16 divide-and-conquer (n > 64) keeps unit eigenvectors (its merge
     # norms would overflow Float16, so it runs in Float32).

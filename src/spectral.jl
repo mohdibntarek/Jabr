@@ -163,6 +163,27 @@ end
     return scale * sqrt(ss)
 end
 
+# Scale d and e by 1/maxv; a subnormal maxv has no finite inverse, so divide.
+function _s_rescale_tridiag!(d::Vector{R}, e::Vector{R}, maxv::R) where {R<:AbstractFloat}
+    if maxv < floatmin(R)
+        @inbounds for i in eachindex(d)
+            d[i] /= maxv
+        end
+        @inbounds for i in eachindex(e)
+            e[i] /= maxv
+        end
+    else
+        invm = inv(maxv)
+        @inbounds for i in eachindex(d)
+            d[i] *= invm
+        end
+        @inbounds for i in eachindex(e)
+            e[i] *= invm
+        end
+    end
+    return nothing
+end
+
 # Real-beta Householder reflector (LAPACK xLARFG form): H = I - tau*v*v^H
 # satisfies H^H*x = beta*e1 with beta real.  On entry x is the vector; on
 # exit x holds v (v[0] = 1, tail written) and (beta, tau) are returned.
@@ -177,15 +198,19 @@ function _s_larfg!(x::Ptr{T}, len::Int) where {T<:Number}
     rp = reinterpret(Ptr{R}, x)
     cnt = isc ? 2 * len : len
     invs = inv(scale)
+    # inv(scale) overflows for a subnormal scale; divide instead.
+    tiny = scale < floatmin(R)
     alpha = unsafe_load(x, 1)
-    alpha_n = if isc
+    alpha_n = if tiny
+        isc ? Complex(real(alpha) / scale, imag(alpha) / scale) : T(alpha / scale)
+    elseif isc
         Complex(real(alpha) * invs, imag(alpha) * invs)
     else
         T(alpha * invs)
     end
     # norm of the normalized vector
     ss = zero(R)
-    if scale < floatmin(R)
+    if tiny
         for i in 0:(cnt - 1)
             v = unsafe_load(rp, i + 1) / scale
             ss += v * v
@@ -208,7 +233,7 @@ function _s_larfg!(x::Ptr{T}, len::Int) where {T<:Number}
         # v_tail = (x_tail / scale) / d
         for i in 1:(len - 1)
             xi = unsafe_load(x, i + 1)
-            xi_n = if scale < floatmin(R)
+            xi_n = if tiny
                 if isc
                     Complex(real(xi) / scale, imag(xi) / scale)
                 else
@@ -506,11 +531,7 @@ function _s_tridiag_qr!(
         maxv = max(maxv, abs(e[i]))
     end
     maxv == zero(R) && return nothing
-    invm = inv(maxv)
-    @inbounds for i in 1:n
-        d[i] *= invm
-        e[i] *= invm
-    end
+    _s_rescale_tridiag!(d, e, maxv)
     epsR = eps(R)
     sml = floatmin(R)
     max_iters = max(60, 30 * sizeof(R)) * n * n
@@ -912,23 +933,26 @@ function _s_bidiag!(
     return nothing
 end
 
-# Float16 QR sweeps lose about n eps; iterate in Float32 and round back.
-function _s_bidiag_qr!(
-    d::Vector{Float16},
-    e::Vector{Float16},
-    Ub::Union{Nothing,Matrix{Float16}},
-    Vb::Union{Nothing,Matrix{Float16}},
-)
-    dw = Float32.(d)
-    ew = Float32.(e)
-    Uw = Ub === nothing ? nothing : Matrix{Float32}(undef, size(Ub)...)
-    Vw = Vb === nothing ? nothing : Matrix{Float32}(undef, size(Vb)...)
-    _s_bidiag_qr!(dw, ew, Uw, Vw)
-    d .= Float16.(dw)
-    e .= Float16.(ew)
-    Ub === nothing || (Ub .= Float16.(Uw))
-    Vb === nothing || (Vb .= Float16.(Vw))
-    return nothing
+# Low-precision QR sweeps lose about n eps; iterate Float16 in Float32 and
+# Float32 in Float64 (as the values-only B'B path does), then round back.
+for (R, W) in ((Float16, Float32), (Float32, Float64))
+    @eval function _s_bidiag_qr!(
+        d::Vector{$R},
+        e::Vector{$R},
+        Ub::Union{Nothing,Matrix{$R}},
+        Vb::Union{Nothing,Matrix{$R}},
+    )
+        dw = Vector{$W}(d)
+        ew = Vector{$W}(e)
+        Uw = Ub === nothing ? nothing : Matrix{$W}(undef, size(Ub)...)
+        Vw = Vb === nothing ? nothing : Matrix{$W}(undef, size(Vb)...)
+        _s_bidiag_qr!(dw, ew, Uw, Vw)
+        copyto!(d, dw)
+        copyto!(e, ew)
+        Ub === nothing || copyto!(Ub, Uw)
+        Vb === nothing || copyto!(Vb, Vw)
+        return nothing
+    end
 end
 
 function _s_bidiag_qr!(
@@ -956,11 +980,7 @@ function _s_bidiag_qr!(
         maxv = max(maxv, abs(e[i]))
     end
     maxv == zero(R) && return nothing
-    invm = inv(maxv)
-    @inbounds for i in 1:n
-        d[i] *= invm
-        e[i] *= invm
-    end
+    _s_rescale_tridiag!(d, e, maxv)
     epsR = eps(R)
     eps2 = epsR * epsR
     sml = floatmin(R)
@@ -1901,6 +1921,32 @@ function _s_hessenberg!(H::Matrix{C}, refl::Matrix{C}, tau::Vector{C}) where {C}
     return nothing
 end
 
+# Ahues-Tisseur deflation test (LAPACK zlahqr) for the subdiagonal H[i, i-1]
+# of the transposed Hessenberg matrix HT (HT[c, r] = H[r, c]). Relative to the
+# neighbouring entries, so small eigenvalues are not lost to an absolute
+# max|H| tolerance.
+@inline function _s_cdeflatable(HT::Matrix{C}, i::Int, n::Int, ulp, smlnum) where {C}
+    @inbounds begin
+        s21 = abs(HT[i - 1, i])
+        s21 <= smlnum && return true
+        a = HT[i - 1, i - 1]
+        b = HT[i, i]
+        tst = abs(a) + abs(b)
+        if iszero(tst)
+            i > 2 && (tst += abs(HT[i - 2, i - 1]))
+            i < n && (tst += abs(HT[i, i + 1]))
+        end
+        s21 <= ulp * tst || return false
+        s12 = abs(HT[i, i - 1])
+        ab = max(s21, s12)
+        ba = min(s21, s12)
+        aa = max(abs(b), abs(a - b))
+        bb = min(abs(b), abs(a - b))
+        sc = aa + ab
+        return ba * (ab / sc) <= max(smlnum, ulp * (bb * (aa / sc)))
+    end
+end
+
 function _s_schur_qr!(H::Matrix{C}, Z::Union{Nothing,Matrix{C}}) where {C}
     R = real(C)
     n = size(H, 1)
@@ -1919,7 +1965,9 @@ function _s_schur_qr!(H::Matrix{C}, Z::Union{Nothing,Matrix{C}}) where {C}
         a > maxv && (maxv = a)
     end
     maxv == zero(R) && return nothing
-    tol = epsR * maxv
+    # Underflow floor of the deflation test (LAPACK's floatmin/eps), kept far
+    # below the matrix scale: in Float16 floatmin/eps is about 0.06.
+    smlnum = min(floatmin(R) / epsR, epsR * epsR * maxv)
     # Run the sweep on the transposed matrix HT (HT[j,i] = H[i,j]).  A left
     # rotation of H then updates two contiguous columns of HT, while the
     # shorter right rotation stays strided.  This makes the dominant rank-2
@@ -1938,8 +1986,7 @@ function _s_schur_qr!(H::Matrix{C}, Z::Union{Nothing,Matrix{C}}) where {C}
             # deflate converged small subdiagonals from the bottom
             while m > 1
                 i = m
-                d1 = abs(HT[i - 1, i - 1]) + abs(HT[i, i])
-                if abs(HT[i - 1, i]) <= epsR * d1 + tol
+                if _s_cdeflatable(HT, i, n, epsR, smlnum)
                     HT[i - 1, i] = zero(C)
                     m -= 1
                     kdefl = 0
@@ -1950,8 +1997,7 @@ function _s_schur_qr!(H::Matrix{C}, Z::Union{Nothing,Matrix{C}}) where {C}
             m <= 1 && break
             l = m
             while l > 1
-                d1 = abs(HT[l - 1, l - 1]) + abs(HT[l, l])
-                if abs(HT[l - 1, l]) <= epsR * d1 + tol
+                if _s_cdeflatable(HT, l, n, epsR, smlnum)
                     HT[l - 1, l] = zero(C)
                     break
                 end
