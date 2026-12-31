@@ -315,11 +315,11 @@ hr { border:0; border-top:1px solid var(--rule); margin:2.5rem 0; }
 </li>
 </ul>
 <h2 id="c-and-other-languages">C and other languages</h2>
-<p>The <a href="capi.html">C ABI</a> exposes <code>libjabr</code> through <code>jabr.h</code> for C, C&#43;&#43;, Rust, Go, Python, R, C#, Java, Swift, Fortran, F#, Mojo, TypeScript/JavaScript and any other language with a C FFI. Julia&#39;s <code>Jabr.Zig</code> family, the Python and R packages, the Go/Rust/C&#43;&#43;/C#/Java/Swift/Fortran/F#/Mojo wrappers and the TypeScript/JavaScript native backend use the same library underneath; the TypeScript/JavaScript frontend uses the standalone <code>wasm32-wasi</code> build &#40;<code>zig build wasi</code>&#41;.</p>
+<p>The <a href="capi.html">C ABI</a> exposes <code>libjabr</code> through <code>jabr.h</code> for C, C&#43;&#43;, Rust, Go, Python, R, C#, Java, Kotlin, Swift, Fortran, F#, Mojo, TypeScript, JavaScript, WebAssembly and any other language with a C FFI. Julia&#39;s <code>Jabr.Zig</code> family, the Python and R packages, the Go/Rust/C&#43;&#43;/C#/Java/Kotlin/Swift/Fortran/F#/Mojo wrappers and the TypeScript/JavaScript native backend use the same library underneath; the TypeScript/JavaScript and WebAssembly frontends use the standalone <code>wasm32-wasi</code> build &#40;<code>zig build wasi</code>&#41;.</p>
 <p>All bindings support Julia <code>LinearAlgebra</code>-style and NumPy-style APIs, with automatic Zig builds on any architecture: see the <a href="../r/index.html">R</a>, <a href="index.html">Go</a>, <a href="../rust/index.html">Rust</a>, <a href="../cpp/index.html">C&#43;&#43;</a>, <a href="../csharp/index.html">C#/.NET</a>, <a href="../java/index.html">Java</a>, <a href="../kotlin/index.html">Kotlin</a>, <a href="../swift/index.html">Swift</a>, <a href="../fortran/index.html">Fortran</a>, <a href="../fsharp/index.html">F#</a> and <a href="../mojo/index.html">Mojo</a> guides.</p>
 <h2 id="reference">Reference</h2>
 <ul>
-<li><p><a href="architecture.html">Architecture</a>: repository layout, module structure, and how the Julia, Zig, Python, R, TypeScript/JavaScript, Go, Rust, C&#43;&#43;, C#/.NET, Java/Kotlin/JVM, Swift and Fortran pieces fit together.</p>
+<li><p><a href="architecture.html">Architecture</a>: repository layout, module structure, and how the Julia, Zig, Python, R, TypeScript, JavaScript, WebAssembly, Go, Rust, C&#43;&#43;, C#/.NET, Java, Kotlin, Swift, Fortran, F# and Mojo pieces fit together.</p>
 </li>
 <li><p><a href="kernel-design.html">Kernel design</a>: blocking, SIMD and generic scalar paths, threading, and compatibility notes shared by both implementations.</p>
 </li>
