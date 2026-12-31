@@ -121,10 +121,12 @@ defer x_ls.free(allocator);
 
 ## Raw descriptor layer
 
-The lower-level functions remain in `jabr.factorizations` for manual layouts
-and C ABI callers. They take a `MatRef` input, write factor(s) to
-caller-owned mutable `MatMut` buffers (column-major), and set `info` to `0`
-on success or the first bad 1-based pivot.
+The lower-level functions remain in `jabr.factorizations` (`F` below) and,
+for eigen/SVD, `jabr.spectral` (`S`) for manual layouts and C ABI callers.
+They take a `MatRef` input, write factor(s) to caller-owned mutable `MatMut`
+buffers (column-major), and set `info` to `0` on success or the first bad
+1-based pivot. The spectral functions always leave `info` at `0`; a failed
+iteration returns `error.NoConvergence`.
 
 | Function | Outputs |
 |---|---|

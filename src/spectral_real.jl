@@ -406,6 +406,19 @@ end
 
 # Convert a real quasi-upper-triangular Schur form (with orthogonal Z) to a
 # complex upper-triangular Schur form (T, Zc).
+# Imaginary part of a 2x2 real Schur block's eigenvalue pair. A standardized
+# block has diff = 0 and b*c < 0; there sqrt(|b|)*sqrt(|c|) keeps the pair
+# complex even when the product b*c underflows to zero (as in LAPACK dlanv2
+# and schurBlockIm in the Zig kernels).
+@inline function _s_schur_block_im(diff::R, b::R, c::R) where {R}
+    if iszero(diff)
+        opposite = (b < zero(R) && c > zero(R)) || (b > zero(R) && c < zero(R))
+        return opposite ? sqrt(abs(b)) * sqrt(abs(c)) : zero(R)
+    end
+    disc = diff * diff + b * c
+    return disc < zero(R) ? sqrt(-disc) : zero(R)
+end
+
 function _s_real_to_complex_schur(H::Matrix{R}, Z::Matrix{R}) where {R<:Real}
     n = size(H, 1)
     C = Complex{R}
@@ -423,8 +436,7 @@ function _s_real_to_complex_schur(H::Matrix{R}, Z::Matrix{R}) where {R<:Real}
             cc = H[i + 1, i]
             d = H[i + 1, i + 1]
             tr = (a + d) * convert(R, 0.5)
-            disc = (a - tr) * (a - tr) + b * cc
-            im = disc < zero(R) ? sqrt(-disc) : zero(R)
+            im = _s_schur_block_im(a - tr, b, cc)
             lam = Complex(tr, im)
             # Eigenvector of [[a,b],[c,d]] for lam.
             v0 = Complex(-b, zero(R))
@@ -460,6 +472,11 @@ function _s_real_to_complex_schur(H::Matrix{R}, Z::Matrix{R}) where {R<:Real}
                 T[r, i + 1] = -x * cv1 + y * cv0
             end
             T[i + 1, i] = zero(C)
+            # In exact arithmetic the rotation leaves lam and conj(lam) on the
+            # diagonal; store them exactly so the pair is conjugate to the bit
+            # and matches the values-only path (_s_real_schur_values).
+            T[i, i] = lam
+            T[i + 1, i + 1] = conj(lam)
             for r in 1:n
                 x = Zc[r, i]
                 y = Zc[r, i + 1]
@@ -486,8 +503,7 @@ function _s_real_schur_values(H::Matrix{R}) where {R<:Real}
             cc = H[i + 1, i]
             d = H[i + 1, i + 1]
             tr = (a + d) * convert(R, 0.5)
-            disc = (a - tr) * (a - tr) + b * cc
-            im = disc < zero(R) ? sqrt(-disc) : zero(R)
+            im = _s_schur_block_im(a - tr, b, cc)
             vals[i] = Complex(tr, im)
             vals[i + 1] = Complex(tr, -im)
             i += 2
@@ -601,6 +617,7 @@ function _s_general_eigen_real(
         end
         return EigenFactor(vals, vecs, false, n)
     end
+    scale = _s_pow2floor(scale)
     invs = inv(scale)
     tiny = scale < floatmin(R)
     H = Matrix{R}(undef, n, n)
@@ -655,6 +672,7 @@ function _s_general_eigvals_real(
     end
     isnan(scale) && return fill(_s_nan(C), n)
     iszero(scale) && return zeros(C, n)
+    scale = _s_pow2floor(scale)
     invs = inv(scale)
     tiny = scale < floatmin(R)
     H = Matrix{R}(undef, n, n)

@@ -365,6 +365,11 @@ function symmetrySource(
     const s = (A as any)._resolveSym() as SymInfo;
     upper = s.upper;
     herm = s.herm;
+  } else if (A._kind() === "packed-sym" || A._kind() === "packed-herm") {
+    // Materialization below mirrors the packed triangle (conjugated when
+    // Hermitian) into a full matrix, so either triangle can be read.
+    upper = true;
+    herm = (A as any)._herm === true;
   } else {
     upper = normalizeUplo(uploOption ?? "U") === "U";
     herm = true;
@@ -3510,7 +3515,12 @@ export class Jabr implements JabrOwner {
     const hopt = opts.hermitian;
     if (hopt !== undefined && typeof hopt !== "boolean")
       throw new InvalidArgument(`eigen: hermitian must be true or false, got ${String(hopt)}`);
-    const symView = A instanceof SymmetricView || A._kind() === "sym";
+    const kind = A._kind();
+    const symView =
+      A instanceof SymmetricView ||
+      kind === "sym" ||
+      kind === "packed-sym" ||
+      kind === "packed-herm";
     const src = symmetrySource(A, opts.uplo);
     const symHerm = !isComplex(tag) || src.herm;
     // A complex Symmetric view mirrors its triangle without conjugation; the

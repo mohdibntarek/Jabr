@@ -114,6 +114,13 @@ function _s_nan_like(A::AbstractMatrix, ::Type{T}, m::Int, n::Int) where {T<:Num
     return M
 end
 
+# Largest power of two not above a finite positive scale. Scaling by it (and
+# by its reciprocal) is exact, so normalising a matrix and multiplying results
+# back adds no rounding error (as pow2Floor in the Zig kernels).
+@inline _s_pow2floor(s::AbstractFloat) =
+    isfinite(s) && s > zero(s) ? ldexp(one(s), exponent(s)) : s
+@inline _s_pow2floor(s) = s
+
 # x / scale for the scaling passes: multiply by a precomputed inverse unless
 # scale is subnormal (inv(scale) would overflow to Inf).
 @inline _s_unscale(x, scale, invs, tiny::Bool) = tiny ? x / scale : x * invs
@@ -197,6 +204,7 @@ function _s_larfg!(x::Ptr{T}, len::Int) where {T<:Number}
     isc = T <: Complex
     rp = reinterpret(Ptr{R}, x)
     cnt = isc ? 2 * len : len
+    scale = _s_pow2floor(scale)
     invs = inv(scale)
     # inv(scale) overflows for a subnormal scale; divide instead.
     tiny = scale < floatmin(R)
@@ -667,6 +675,7 @@ function _s_hermitian_eigen(
         return zeros(R, n), vecs
     end
     Awork = Matrix{T}(undef, n, n)
+    scale = _s_pow2floor(scale)
     if scale < floatmin(R)
         @inbounds for j in 1:n
             for i in 1:j
@@ -789,6 +798,9 @@ function eigen(
 )
     size(A, 1) == size(A, 2) ||
         throw(DimensionMismatch("eigen requires a square matrix, got $(size(A))"))
+    # Validate uplo up front: the general path never reads it, so a typo
+    # would otherwise pass silently.
+    _parse_uplo(uplo)
     T = eltype(A)
     _s_check_scalar(T)
     n = size(A, 1)
@@ -1308,6 +1320,7 @@ function _s_copy_scaled_svd(A::AbstractMatrix{T}) where {T<:Number}
         scale = _s_maxabs_step(scale, a)
     end
     if !iszero(scale)
+        scale = _s_pow2floor(scale)
         if scale < floatmin(R)
             @inbounds for j in 1:size(At, 2), i in 1:size(At, 1)
                 At[i, j] /= scale
@@ -2077,6 +2090,7 @@ function _s_to_complex_scaled(A::AbstractMatrix, ::Type{C}, n::Int) where {C<:Co
         fill!(H, zero(C))
         return H, scale
     end
+    scale = _s_pow2floor(scale)
     invs = inv(scale)
     tiny = scale < floatmin(R)
     @inbounds for j in 1:n, i in 1:n
@@ -2185,6 +2199,7 @@ function _s_hermitian_eigvals(
     isnan(scale) && return fill(_s_nan(R), n)
     scale == zero(R) && return zeros(R, n)
     Awork = Matrix{T}(undef, n, n)
+    scale = _s_pow2floor(scale)
     if scale < floatmin(R)
         @inbounds for j in 1:n
             for i in 1:j
@@ -2398,6 +2413,9 @@ function eigvals(
 )
     size(A, 1) == size(A, 2) ||
         throw(DimensionMismatch("eigvals requires a square matrix, got $(size(A))"))
+    # Validate uplo up front: the general path never reads it, so a typo
+    # would otherwise pass silently.
+    _parse_uplo(uplo)
     threads >= 1 || throw(ArgumentError("threads must be >= 1"))
     T = eltype(A)
     _s_check_scalar(T)

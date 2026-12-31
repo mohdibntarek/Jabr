@@ -579,3 +579,24 @@ if ZIG
 end
 
 end # module
+
+@testset "Review regressions (Jabr.Julia)" begin
+    # A complex pair whose 2x2 Schur block product b*c underflows stays complex.
+    A = Julia.ColMajorMatrix([1.0 0 0; 0 0 1e-170; 0 -1e-170 0])
+    F = Jabr.eigen(A)
+    @test sort(imag.(F.values)) == [-1e-170, 0.0, 1e-170]
+    @test Jabr.eigvals(A) == F.values
+    @test Matrix(F) ≈ [1.0 0 0; 0 0 1e-170; 0 -1e-170 0]
+    # eig and eigvals agree bit for bit and complex pairs are exact conjugates.
+    B = Julia.ColMajorMatrix([0.3 -1.2 0.5; 0.9 0.1 -0.7; -0.4 0.8 0.2])
+    w = Jabr.eigen(B).values
+    @test w == Jabr.eigvals(B)
+    c = w[imag.(w) .!= 0]
+    @test c[1:2:end] == conj.(c[2:2:end])
+    # Power-of-two scaling keeps huge diagonal entries exact.
+    D = Julia.ColMajorMatrix(Float16[30000 0; 0 15000])
+    @test Jabr.svdvals(D) == Float16[30000, 15000]
+    # uplo is validated even on the general path.
+    @test_throws ArgumentError Jabr.eigen(B; uplo=:X)
+    @test_throws ArgumentError Jabr.eigvals(B; uplo=:X)
+end

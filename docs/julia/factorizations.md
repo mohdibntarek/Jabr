@@ -38,6 +38,9 @@ clash with Julia `LinearAlgebra`):
 | `Jabr.svd(A; full=false, threads=1, ws=nothing)` | `SVDFactor` | `A ≈ U*Diagonal(S)*Vt`; thin factors by default, full orthogonal factors with `full=true` |
 | `Jabr.svdvals(A; threads=1, ws=nothing)` | `Vector` | singular values only, descending |
 
+`threads=1` above is the default thread count, `Jabr.BLAS.get_num_threads()`:
+1 unless changed with `Jabr.BLAS.set_num_threads`.
+
 In-place variants `Jabr.cholesky!`, `Jabr.ldlt!`, `Jabr.lu!`, `Jabr.qr!` and
 `Jabr.lq!` write the compact factor back into the input matrix and return the
 factorization. `uplo` selects the triangle read from a dense matrix
@@ -111,7 +114,7 @@ Fd = Jabr.ldlt(colmajor(H); pivot=true)
 | `LUFactor` | `L`, `U`, `p`, `ipiv`, `factors`, `info` |
 | `QRFactor` | `Q`, `R`, `p`/`perm`, `tau`, `factors`, `full`, `pivoted`, `info` |
 | `LQFactor` | `L`, `Q`, `p`/`perm`, `tau`, `qr`, `info` |
-| `EigenFactor` | `values`, `vectors` (plus `hermitian`, `size`) |
+| `EigenFactor` | `values`, `vectors`, `hermitian` (and the function `size(F)`) |
 | `SVDFactor` | `U`, `S`, `Vt`, `V` (`adjoint(Vt)`), `full` |
 
 For QR, `full=false` (default) gives a thin `Q` (`m×min(m,n)`) and `R`

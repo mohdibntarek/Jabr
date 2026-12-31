@@ -5154,6 +5154,9 @@ function symmetrySource(A, uploOption) {
     const s = A._resolveSym();
     upper = s.upper;
     herm = s.herm;
+  } else if (A._kind() === "packed-sym" || A._kind() === "packed-herm") {
+    upper = true;
+    herm = A._herm === true;
   } else {
     upper = normalizeUplo(uploOption ?? "U") === "U";
     herm = true;
@@ -7962,7 +7965,8 @@ var Jabr = class {
     const hopt = opts.hermitian;
     if (hopt !== void 0 && typeof hopt !== "boolean")
       throw new InvalidArgument(`eigen: hermitian must be true or false, got ${String(hopt)}`);
-    const symView = A instanceof SymmetricView || A._kind() === "sym";
+    const kind = A._kind();
+    const symView = A instanceof SymmetricView || kind === "sym" || kind === "packed-sym" || kind === "packed-herm";
     const src = symmetrySource(A, opts.uplo);
     const symHerm = !isComplex(tag) || src.herm;
     if (hopt === true && symView && !symHerm)

@@ -797,6 +797,17 @@ for (const target of ["frontend", "backend"]) {
       [2, 1],
       [0, 3],
     ];
+    // Packed symmetric input uses the symmetric solver (real ascending values).
+    const pk = jabr.packedSymmetric(
+      [
+        [2, 1],
+        [1, 2],
+      ],
+      { uplo: "L" },
+    );
+    const pkF = jabr.eigen(pk);
+    assert.equal(pkF.hermitian, true);
+    closeArray(Array.from(pkF.values), [1, 3], 1e-12);
     const [rw, rv] = np.linalg.eig(upperTri);
     assert.equal(rw.dtype, "f64");
     assert.equal(rv.dtype, "f64");
