@@ -55,8 +55,8 @@ backend on Node.js; frontend/WASI mode needs no native dependency at all.
 
 Installing needs nothing beyond Node.js and its package manager. When Koffi is
 installed, the package's `postinstall` step builds the native `libjabr` with
-the Zig release Jabr pins (about 55 MB, or 100 MB on Windows; downloaded once into the user cache
-and checked against its SHA-256 in `native/tools/zig-pins.txt`), so the
+the Zig release Jabr pins (about 55 MB, or 100 MB on Windows; downloaded once into the user cache (or `JABR_CACHE_DIR`, a directory
+only you can write to) and checked against its SHA-256 in `native/tools/zig-pins.txt`), so the
 backend is ready on first use. Set `JABR_ZIG` to use your own Zig 0.17+,
 `JABR_ZIG_DOWNLOAD=0` to use the `zig` on `PATH`, or `JABR_AUTO_BUILD=0` to
 skip the build. Package managers that do not run dependency install scripts

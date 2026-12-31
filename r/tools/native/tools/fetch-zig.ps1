@@ -60,12 +60,29 @@ if (-not $cache) {
 $cache = [IO.Path]::GetFullPath($cache)
 $dest = Join-Path $cache "zig-$version-$platform"
 $zig = Join-Path $dest 'zig.exe'
+
+# A cached Zig is run without re-verifying it, so only a cache owned by this
+# user, the Administrators group or SYSTEM is used: in a shared directory
+# another user could plant a different zig.exe. (SIDs, not names, which are
+# localized.)
+$trustedOwners = @([Security.Principal.WindowsIdentity]::GetCurrent().User.Value, 'S-1-5-32-544', 'S-1-5-18')
+function Assert-Trusted([string]$path) {
+    $owner = (Get-Acl -LiteralPath $path).GetOwner([Security.Principal.SecurityIdentifier]).Value
+    if ($owner -notin $trustedOwners) {
+        Fail "not using ${path}: it is owned by another user ($owner), so a Zig there could be replaced by someone else; set JABR_CACHE_DIR to a directory only you can write to"
+    }
+}
+
 if (Test-Path -LiteralPath $zig -PathType Leaf) {
+    Assert-Trusted $cache
+    Assert-Trusted $dest
+    Assert-Trusted $zig
     Write-Output $zig
     exit 0
 }
 
 New-Item -ItemType Directory -Force -Path $cache | Out-Null
+Assert-Trusted $cache
 $work = Join-Path $cache (".fetch." + [Guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Path $work | Out-Null
 try {

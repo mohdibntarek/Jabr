@@ -4518,6 +4518,20 @@ async function zigTooOld(zig: string): Promise<string> {
 class RequestedZigError extends JabrError {}
 
 /**
+ * Windows PowerShell by its full path: a bare `powershell` is also looked up
+ * in the current directory, which may hold a planted one.
+ */
+function powershellPath(env: Record<string, string | undefined>): string {
+  const root = env.SystemRoot ?? env.SYSTEMROOT ?? env.windir;
+  if (!root) {
+    throw new JabrError(
+      "SystemRoot is not set, so PowerShell (which runs fetch-zig.ps1) cannot be found; set JABR_ZIG to a Zig 0.17+ binary",
+    );
+  }
+  return `${root}\\System32\\WindowsPowerShell\\v1.0\\powershell.exe`;
+}
+
+/**
  * The Zig release pinned in native/tools/zig-pins.txt: fetch-zig.sh (or
  * fetch-zig.ps1 on Windows) reuses the per-user cached copy or downloads it,
  * verified against the pinned SHA-256, and prints its path. Undefined when
@@ -4539,7 +4553,7 @@ async function pinnedZig(nativeDir: string): Promise<string | undefined> {
   const { spawnSync } = await import(/* @vite-ignore */ spec);
   const res = win
     ? spawnSync(
-        "powershell",
+        powershellPath((globalThis as any).process?.env ?? {}),
         ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", script],
         { stdio: ["ignore", "pipe", "inherit"], encoding: "utf8" },
       )

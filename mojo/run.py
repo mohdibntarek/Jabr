@@ -68,6 +68,18 @@ def find_lib(directory):
     return None
 
 
+def powershell():
+    """Windows PowerShell by its full path: a bare ``powershell`` would also
+    be looked up in the current directory, which may hold a planted one."""
+    root = os.environ.get("SystemRoot") or os.environ.get("windir")
+    if not root:
+        raise SystemExit(
+            "SystemRoot is not set, so PowerShell (which runs fetch-zig.ps1) "
+            "cannot be found; set JABR_ZIG to a Zig 0.17+ binary"
+        )
+    return os.path.join(root, "System32", "WindowsPowerShell", "v1.0", "powershell.exe")
+
+
 def pinned_zig(native):
     """The Zig release pinned in native/tools/zig-pins.txt: fetch-zig.sh
     (fetch-zig.ps1 on Windows) reuses the per-user cached copy or downloads
@@ -77,7 +89,7 @@ def pinned_zig(native):
     tools = Path(native) / "tools"
     if sys.platform.startswith("win"):
         script = tools / "fetch-zig.ps1"
-        cmd = ["powershell", "-NoProfile", "-NonInteractive"]
+        cmd = [powershell(), "-NoProfile", "-NonInteractive"]
         cmd += ["-ExecutionPolicy", "Bypass", "-File", str(script)]
     else:
         script = tools / "fetch-zig.sh"

@@ -9581,6 +9581,15 @@ async function zigTooOld(zig) {
 }
 var RequestedZigError = class extends JabrError {
 };
+function powershellPath(env) {
+  const root = env.SystemRoot ?? env.SYSTEMROOT ?? env.windir;
+  if (!root) {
+    throw new JabrError(
+      "SystemRoot is not set, so PowerShell (which runs fetch-zig.ps1) cannot be found; set JABR_ZIG to a Zig 0.17+ binary"
+    );
+  }
+  return `${root}\\System32\\WindowsPowerShell\\v1.0\\powershell.exe`;
+}
 async function pinnedZig(nativeDir) {
   const fs = await importNodeFs();
   const pm = await importNodePath();
@@ -9597,7 +9606,7 @@ async function pinnedZig(nativeDir) {
     spec
   );
   const res = win ? spawnSync(
-    "powershell",
+    powershellPath(globalThis.process?.env ?? {}),
     ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", script],
     { stdio: ["ignore", "pipe", "inherit"], encoding: "utf8" }
   ) : spawnSync("sh", [script], { stdio: ["ignore", "pipe", "inherit"], encoding: "utf8" });

@@ -329,7 +329,13 @@ else()
       # JABR_ZIG_DOWNLOAD=0 (exit status 3) uses zig on PATH instead.
       if(WIN32)
         set(_jabr_fetch "${native_dir}/tools/fetch-zig.ps1")
-        set(_jabr_fetch_cmd powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "${_jabr_fetch}")
+        # By its full path: a bare powershell is also looked up in the
+        # current directory, which may hold a planted one.
+        if("$ENV{SystemRoot}" STREQUAL "")
+          message(FATAL_ERROR "SystemRoot is not set, so PowerShell (which runs fetch-zig.ps1) cannot be found; set JABR_ZIG to a Zig 0.17+ binary")
+        endif()
+        file(TO_CMAKE_PATH "$ENV{SystemRoot}/System32/WindowsPowerShell/v1.0/powershell.exe" _jabr_powershell)
+        set(_jabr_fetch_cmd "${_jabr_powershell}" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "${_jabr_fetch}")
       else()
         set(_jabr_fetch "${native_dir}/tools/fetch-zig.sh")
         set(_jabr_fetch_cmd sh "${_jabr_fetch}")

@@ -260,7 +260,15 @@ function _zig_executable()
         "to a Zig 0.17+ binary",
     )
     cmd = if Sys.iswindows()
-        `powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $script`
+        # By its full path: a bare `powershell` is also looked up in the
+        # current directory, which may hold a planted one.
+        root = get(ENV, "SystemRoot", "")
+        isempty(root) && error(
+            "Jabr.Zig: SystemRoot is not set, so PowerShell (which runs fetch-zig.ps1) " *
+            "cannot be found; set ENV[\"JABR_ZIG\"] to a Zig 0.17+ binary",
+        )
+        ps = joinpath(root, "System32", "WindowsPowerShell", "v1.0", "powershell.exe")
+        `$ps -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $script`
     else
         `sh $script`
     end

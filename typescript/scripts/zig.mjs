@@ -23,6 +23,18 @@ function supported(version) {
   return major > 0 || (major === 0 && minor >= 17);
 }
 
+// Windows PowerShell by its full path: a bare `powershell` is also looked up
+// in the current directory, which may hold a planted one.
+function powershellPath() {
+  const root = process.env.SystemRoot ?? process.env.windir;
+  if (!root) {
+    throw new Error(
+      "SystemRoot is not set, so PowerShell (which runs fetch-zig.ps1) cannot be found; set JABR_ZIG to a Zig 0.17+ binary",
+    );
+  }
+  return path.join(root, "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
+}
+
 /** The pinned Zig's path, or null when JABR_ZIG_DOWNLOAD=0. Throws on failure. */
 export function pinnedZig(nativeDir) {
   const win = process.platform === "win32";
@@ -35,7 +47,7 @@ export function pinnedZig(nativeDir) {
   // The script's progress and error messages go straight to stderr.
   const res = win
     ? spawnSync(
-        "powershell",
+        powershellPath(),
         ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", script],
         {
           stdio: ["ignore", "pipe", "inherit"],

@@ -279,7 +279,13 @@ func pinnedZig(nativeDir string) (string, error) {
 	var cmd *exec.Cmd
 	if runtime.GOOS == "windows" {
 		script = filepath.Join(tools, "fetch-zig.ps1")
-		cmd = exec.Command("powershell", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", script)
+		// By its full path: a bare name could resolve to a planted
+		// powershell.exe in the current directory.
+		root := os.Getenv("SystemRoot")
+		if root == "" {
+			return "", fmt.Errorf("SystemRoot is not set, so PowerShell (which runs fetch-zig.ps1) cannot be found; set JABR_ZIG to a Zig 0.17+ binary")
+		}
+		cmd = exec.Command(filepath.Join(root, "System32", "WindowsPowerShell", "v1.0", "powershell.exe"), "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", script)
 	} else {
 		script = filepath.Join(tools, "fetch-zig.sh")
 		cmd = exec.Command("sh", script)

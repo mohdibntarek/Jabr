@@ -356,7 +356,14 @@ fn pinned_zig(native: &Path) -> Result<Option<PathBuf>, String> {
     let tools = native.join("tools");
     let (script, mut cmd) = if cfg!(windows) {
         let script = tools.join("fetch-zig.ps1");
-        let mut cmd = Command::new("powershell");
+        // By its full path: a bare `powershell` is also looked up in the
+        // current directory, which may hold a planted one.
+        let root = env::var_os("SystemRoot")
+            .or_else(|| env::var_os("windir"))
+            .ok_or("SystemRoot is not set, so PowerShell (which runs fetch-zig.ps1) cannot be found; set JABR_ZIG to a Zig 0.17+ binary")?;
+        let mut cmd = Command::new(
+            PathBuf::from(root).join(r"System32\WindowsPowerShell\v1.0\powershell.exe"),
+        );
         cmd.args([
             "-NoProfile",
             "-NonInteractive",

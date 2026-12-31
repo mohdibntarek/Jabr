@@ -76,7 +76,34 @@ case "$cache" in
 esac
 dest="$cache/zig-$version-$platform"
 zig="$dest/zig"
+
+# A cached Zig is run without re-verifying it, so only a cache that this user
+# (or root) owns and other users cannot write to is used: in a shared directory (e.g.
+# JABR_CACHE_DIR=/tmp/jabr) another user could plant a different `zig`.
+me=$(id -u)
+unsafe() { # path: prints why it cannot be trusted, if it cannot
+  # Owned by this user or root (a system-wide cache root installed).
+  if [ -n "$(find "$1" -maxdepth 0 ! -user "$me" ! -user 0 2>/dev/null)" ]; then
+    echo "it is owned by another user"
+  elif [ -n "$(find "$1" -maxdepth 0 -perm -002 2>/dev/null)" ]; then
+    echo "other users can write to it"
+  fi
+}
+check_trusted() { # path
+  why=$(unsafe "$1")
+  [ -z "$why" ] || fail "not using $1: $why, so a Zig there could be replaced by someone else; set JABR_CACHE_DIR to a directory only you can write to"
+}
+# The cache's parent too, unless it is a sticky directory such as /tmp
+# (where other users cannot rename or replace the cache).
+parent=$(dirname -- "$cache")
+if [ -e "$parent" ] && [ -z "$(find "$parent" -maxdepth 0 -perm -1000 2>/dev/null)" ]; then
+  check_trusted "$parent"
+fi
+
 if [ -x "$zig" ]; then
+  check_trusted "$cache"
+  check_trusted "$dest"
+  check_trusted "$zig"
   printf '%s\n' "$zig"
   exit 0
 fi
@@ -99,7 +126,8 @@ for tool in sha256sum shasum sha256 openssl; do
 done
 [ -n "$hasher" ] || fail "no SHA-256 tool (sha256sum, shasum, sha256 or openssl) to verify the Zig download"
 
-mkdir -p "$cache" || fail "cannot create $cache"
+(umask 077 && mkdir -p "$cache") || fail "cannot create $cache"
+check_trusted "$cache"
 work=$(mktemp -d "$cache/.fetch.XXXXXX") || fail "cannot create a temporary directory in $cache"
 lock="$dest.lock"
 locked=0

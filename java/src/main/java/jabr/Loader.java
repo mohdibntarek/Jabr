@@ -215,6 +215,18 @@ final class Loader {
      * prints its path. Null when JABR_ZIG_DOWNLOAD=0 turns downloading off ({@code zig} on PATH is
      * used instead). The script's messages go straight to stderr.
      */
+    /**
+     * Windows PowerShell by its full path: a bare {@code powershell} is also
+     * looked up in the current directory, which may hold a planted one.
+     */
+    private static String powershell() {
+        String root = System.getenv("SystemRoot");
+        if (root == null || root.isBlank()) {
+            throw new JabrException("SystemRoot is not set, so PowerShell (which runs fetch-zig.ps1) cannot be found; set JABR_ZIG to a Zig 0.17+ binary");
+        }
+        return Path.of(root, "System32", "WindowsPowerShell", "v1.0", "powershell.exe").toString();
+    }
+
     private static String pinnedZig(Path nativeDir) {
         boolean windows = System.getProperty("os.name", "").toLowerCase(Locale.ROOT).startsWith("windows");
         Path script = nativeDir.resolve("tools").resolve(windows ? "fetch-zig.ps1" : "fetch-zig.sh");
@@ -222,7 +234,7 @@ final class Loader {
             throw new JabrException(script + ", which provides the pinned Zig, is missing; set JABR_ZIG to a Zig 0.17+ binary");
         }
         ProcessBuilder pb = windows
-                ? new ProcessBuilder("powershell", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
+                ? new ProcessBuilder(powershell(), "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
                         "-File", script.toString())
                 : new ProcessBuilder("sh", script.toString());
         pb.redirectError(ProcessBuilder.Redirect.INHERIT);

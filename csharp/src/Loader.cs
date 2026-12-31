@@ -178,6 +178,16 @@ internal static class Loader
     // it, verified against the pinned SHA-256, and prints its path. Null when
     // JABR_ZIG_DOWNLOAD=0 turns downloading off (zig on PATH is used instead).
     // The script's messages go straight to stderr.
+    // Windows PowerShell by its full path: a bare "powershell" is also looked
+    // up in the current directory, which may hold a planted one.
+    private static string PowerShell()
+    {
+        var root = Environment.GetEnvironmentVariable("SystemRoot");
+        if (string.IsNullOrWhiteSpace(root))
+            throw new JabrException("SystemRoot is not set, so PowerShell (which runs fetch-zig.ps1) cannot be found; set JABR_ZIG to a Zig 0.17+ binary");
+        return System.IO.Path.Combine(root, "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
+    }
+
     private static string? PinnedZig(string nativeDir)
     {
         var windows = OperatingSystem.IsWindows();
@@ -186,7 +196,7 @@ internal static class Loader
             throw new JabrException($"{script}, which provides the pinned Zig, is missing; set JABR_ZIG to a Zig 0.17+ binary");
         var psi = new ProcessStartInfo
         {
-            FileName = windows ? "powershell" : "sh",
+            FileName = windows ? PowerShell() : "sh",
             RedirectStandardOutput = true,
             // fetch-zig prints the path as UTF-8.
             StandardOutputEncoding = System.Text.Encoding.UTF8,

@@ -296,13 +296,12 @@ internal enum Loader {
         let process = Process()
         #if os(Windows)
         let script = tools.appendingPathComponent("fetch-zig.ps1")
-        do {
-            // The same PATH lookup as for zig; failing here means PowerShell,
-            // which runs fetch-zig.ps1, is missing.
-            process.executableURL = try zigExecutable("powershell")
-        } catch {
-            throw JabrError(message: "PowerShell, which runs \(script.path) to get the pinned Zig, was not found on PATH; set JABR_ZIG to a Zig 0.17+ binary")
+        // By its full path: a bare name could resolve to a planted
+        // powershell.exe in the current directory.
+        guard let root = ProcessInfo.processInfo.environment["SystemRoot"], !root.isEmpty else {
+            throw JabrError(message: "SystemRoot is not set, so PowerShell (which runs \(script.path)) cannot be found; set JABR_ZIG to a Zig 0.17+ binary")
         }
+        process.executableURL = URL(fileURLWithPath: root + "\\System32\\WindowsPowerShell\\v1.0\\powershell.exe")
         process.arguments = ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", script.path]
         #else
         let script = tools.appendingPathComponent("fetch-zig.sh")

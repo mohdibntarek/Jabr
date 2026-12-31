@@ -433,16 +433,20 @@ inline bool lib_usable(const std::filesystem::path& native, const std::filesyste
     return !(libTime < newest_mtime(native));
 }
 
+// Quotes one argument for the shell popen runs (sh, or cmd.exe on Windows).
 inline std::string shell_quote(const std::string& s) {
 #ifdef _WIN32
-    std::string out = "\"";
+    // cmd.exe has no escape for '"' inside quotes, still expands %VAR% there,
+    // and ends the command at a line break, so such an argument could run
+    // other commands; it is refused instead ('"' and line breaks cannot be
+    // in a Windows path; a directory with '%' needs JABR_LIB or JABR_ZIG).
     for (char c : s) {
-        if (c == '"')
-            out += '\\';
-        out += c;
+        if (c == '"' || c == '%' || c == '\n' || c == '\r')
+            throw Error("load", Status::InvalidArgument, 0,
+                        "cannot pass " + s +
+                            " to cmd.exe safely (it contains '\"', '%' or a line break)");
     }
-    out += '"';
-    return out;
+    return "\"" + s + "\"";
 #else
     std::string out = "'";
     for (char c : s) {
@@ -508,8 +512,19 @@ inline std::string pinned_zig(const std::filesystem::path& native) {
     const auto tools = native / "tools";
 #ifdef _WIN32
     const auto script = tools / "fetch-zig.ps1";
-    const std::string cmd = "powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File " +
-                            shell_quote(script.string());
+    // By its full path: cmd.exe looks a bare name up in the current
+    // directory first, which may hold a planted powershell.exe.
+    const std::string root = env_string("SystemRoot");
+    if (root.empty())
+        throw Error("load", Status::InvalidArgument, 0,
+                    "SystemRoot is not set, so PowerShell (which runs fetch-zig.ps1) cannot be "
+                    "found; set JABR_ZIG to a Zig 0.17+ binary");
+    // The outer quotes are for cmd.exe, which strips the first and last quote
+    // of a command that starts with one.
+    const std::string cmd =
+        "\"" + shell_quote(root + "\\System32\\WindowsPowerShell\\v1.0\\powershell.exe") +
+        " -NoProfile -NonInteractive -ExecutionPolicy Bypass -File " +
+        shell_quote(script.string()) + "\"";
 #else
     const auto script = tools / "fetch-zig.sh";
     const std::string cmd = "sh " + shell_quote(script.string());
@@ -574,7 +589,7 @@ inline std::filesystem::path build_native(const std::filesystem::path& native,
           " build lib -Dtypes=" + shell_quote(spec) + " 2>&1";
 #else
     cmd = "cd " + shell_quote(native.string()) + " && " + shell_quote(zig) +
-          " build lib -Dtypes=" + spec + " 2>&1";
+          " build lib -Dtypes=" + shell_quote(spec) + " 2>&1";
 #endif
     auto result = run_shell(cmd);
 #ifdef _WIN32
