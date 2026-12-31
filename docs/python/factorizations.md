@@ -96,7 +96,7 @@ complex symmetric input with `hermitian=False`).
 | `jabr.logabsdet(a)` | Julia-order `(logabs, sign)` (reverse of `slogdet`). |
 | `jabr.logdet(a)` | Log-determinant (raises `ValueError` for negative real determinants). |
 | `jabr.eig(a)` / `jabr.eigvals(a)` | General eigenpairs `(w, v)` / eigenvalues like `numpy.linalg.eig`: complex, or real when a real input has only real eigenvalues. Stacked `(..., M, M)` input is decomposed per matrix (also for `eigh`, `svd`, `cond`, `pinv`). |
-| `jabr.eigh(a, UPLO="L")` / `jabr.eigvalsh(a, UPLO="L")` | Symmetric/Hermitian eigenpairs / eigenvalues from the `UPLO` triangle: real ascending `w`, orthonormal `v`. |
+| `jabr.eigh(a, UPLO="L")` / `jabr.eigvalsh(a, UPLO="L")` | Symmetric/Hermitian eigenpairs / eigenvalues from the `UPLO` triangle (a `jabr.Symmetric`/`Hermitian` view uses its own triangle instead): real ascending `w`, orthonormal `v`. |
 | `jabr.svd(a, full_matrices=True, compute_uv=True)` / `jabr.svdvals(a)` | `(U, S, Vh)` like `numpy.linalg.svd` (thin with `full_matrices=False`), or the descending singular values. |
 | `jabr.cond(a, p=None)`, `jabr.matrix_rank(a, tol=None)`, `jabr.pinv(a, rcond=None)` | Condition number, numerical rank and pseudo-inverse from Jabr's SVD (NumPy's default tolerances). |
 

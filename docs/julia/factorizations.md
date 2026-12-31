@@ -33,7 +33,7 @@ clash with Julia `LinearAlgebra`):
 | `Jabr.qr(A; full=false, pivot=false, threads=1, ws=nothing)` | `QRFactor` | `A[:,p] ≈ Q*R`; `pivot=true` uses column pivoting |
 | `Jabr.lq(A; threads=1, ws=nothing)` | `LQFactor` | `A ≈ L*Q` |
 | `Jabr.factorize(A; kwargs...)` | `LUFactor` | shorthand for `Jabr.lu(A; kwargs...)` |
-| `Jabr.eigen(A; uplo=:U, hermitian=nothing, threads=1, ws=nothing)` | `EigenFactor` | `values`/`vectors`; symmetric/Hermitian inputs give real ascending eigenvalues and orthonormal vectors; general inputs give complex eigenpairs |
+| `Jabr.eigen(A; uplo=:U, hermitian=nothing, threads=1, ws=nothing)` | `EigenFactor` | `values`/`vectors`; symmetric/Hermitian inputs give real ascending eigenvalues and orthonormal vectors (`uplo` picks the triangle of a plain matrix; `Jabr.symmetric`/`hermitian` wrappers use their own triangle); general inputs give complex eigenpairs |
 | `Jabr.eigvals(A; uplo=:U, hermitian=nothing, threads=1, ws=nothing)` | `Vector` | eigenvalues only (skips eigenvector accumulation) |
 | `Jabr.svd(A; full=false, threads=1, ws=nothing)` | `SVDFactor` | `A ≈ U*Diagonal(S)*Vt`; thin factors by default, full orthogonal factors with `full=true` |
 | `Jabr.svdvals(A; threads=1, ws=nothing)` | `Vector` | singular values only, descending |

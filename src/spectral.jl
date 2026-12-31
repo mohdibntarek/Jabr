@@ -784,6 +784,19 @@ complex workspace; on the Zig family, real types other than `Float32`/`Float64`
 run entirely in complex arithmetic with an internal cached complex workspace;
 and Julia-family general `eigvals` needs no workspace at all."""
 
+# Spectral entry points accept Julia- and Zig-family matrices. A reshaped Zig
+# vector has Zig memory but no Zig matrix descriptor; refuse it rather than
+# silently run the generic Julia kernels on Zig data.
+function _s_check_family(A)
+    _family_src(A) isa Zig.LayoutVector && throw(
+        ArgumentError(
+            "eigen/SVD of a reshaped Zig vector is not supported; copy it into a " *
+            "Zig matrix (e.g. Zig.ColMajorMatrix) first",
+        ),
+    )
+    return nothing
+end
+
 """
     Jabr.eigen(A; uplo=:U, hermitian=nothing, threads=..., ws=nothing) -> EigenFactor
 
@@ -808,6 +821,7 @@ function eigen(
     _parse_uplo(uplo)
     T = eltype(A)
     _s_check_scalar(T)
+    _s_check_family(A)
     n = size(A, 1)
     k = _kind(A)
     is_sym_wrapper = k === :sym || k === :psym
@@ -1299,6 +1313,7 @@ function svd(
 )
     T = eltype(A)
     _s_check_scalar(T)
+    _s_check_family(A)
     threads >= 1 || throw(ArgumentError("threads must be >= 1"))
     if _is_zig_dense(A)
         return _zig_svd(A; full=full, threads=threads, ws=ws)
@@ -1400,6 +1415,7 @@ vectors.
 function svdvals(A::AbstractMatrix; threads::Integer=_default_threads(), ws=nothing)
     T = eltype(A)
     _s_check_scalar(T)
+    _s_check_family(A)
     threads >= 1 || throw(ArgumentError("threads must be >= 1"))
     if _is_zig_dense(A)
         return _zig_svdvals(A; threads=threads, ws=ws)
@@ -2429,6 +2445,7 @@ function eigvals(
     threads >= 1 || throw(ArgumentError("threads must be >= 1"))
     T = eltype(A)
     _s_check_scalar(T)
+    _s_check_family(A)
     k = _kind(A)
     is_sym_wrapper = k === :sym || k === :psym
     herm_input = if hermitian === nothing

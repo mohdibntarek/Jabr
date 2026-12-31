@@ -597,6 +597,10 @@ end
     # uplo is validated even on the general path.
     @test_throws ArgumentError Jabr.eigen(B; uplo=:X)
     @test_throws ArgumentError Jabr.eigvals(B; uplo=:X)
+    # A reshaped view of a Zig vector has no Zig matrix descriptor: refused.
+    zr = reshape(view(Zig.LayoutVector([1.0, 2, 3, 4]), 1:4), 2, 2)
+    @test_throws ArgumentError Jabr.svd(zr)
+    @test_throws ArgumentError Jabr.eigvals(zr)
 end
 
 end # module

@@ -163,8 +163,10 @@ success). `check != 0` turns the first bad pivot into an error; with
 factorization routines are also exposed individually as
 `jabr_<t>_cholesky_factor` and so on, with the exact signatures declared by
 `JABR_DECLARE_FACTORIZATIONS` and `JABR_DECLARE_SPECTRAL_*` in `jabr.h`;
-`Jabr.Zig` calls the `_1b` forms. For complex scalars the spectral `values`
-and `s` arrays hold the corresponding real type.
+`Jabr.Zig` calls the `_1b` forms. The `eigen_sym` `values` and `svd_factor`
+`s` arrays hold the real type (`double` for `c64`, `float` for `c32`), while
+`eigen_general` always writes complex `values` (and vectors): complex `T`
+for complex inputs, and `c32`/`c64` for real `f32`/`f64` inputs.
 
 `f80`/`f128` helpers let languages without these types reproduce Zig's
 arithmetic exactly. Each takes `t = f80` or `t = f128`:

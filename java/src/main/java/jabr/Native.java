@@ -187,8 +187,11 @@ final class Native {
 
     static void checkStatus(String op, int status, long info) {
         if (status != 0) {
-            throw new JabrException("jabr." + op + ": status " + status
-                    + (info != 0 ? " at pivot " + info : ""), status, info);
+            // For JABR_NO_CONVERGENCE (7) info is not a pivot.
+            String where = status == 7
+                    ? (info != 0 ? " (no convergence, info " + info + ")" : " (no convergence)")
+                    : (info != 0 ? " at pivot " + info : "");
+            throw new JabrException("jabr." + op + ": status " + status + where, status, info);
         }
     }
 

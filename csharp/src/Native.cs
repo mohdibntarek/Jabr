@@ -217,8 +217,11 @@ internal static unsafe class Native
     internal static void CheckStatus(string op, int status, nuint info)
     {
         if (status != 0)
+            // For JABR_NO_CONVERGENCE (7) info is not a pivot.
             throw new JabrException(
-                $"jabr.{op}: status {status}" + (info != 0 ? $" at pivot {info}" : ""),
+                $"jabr.{op}: status {status}" + (status == 7
+                    ? (info != 0 ? $" (no convergence, info {info})" : " (no convergence)")
+                    : (info != 0 ? $" at pivot {info}" : "")),
                 status, (long)info);
     }
 
