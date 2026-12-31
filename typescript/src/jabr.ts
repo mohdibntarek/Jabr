@@ -3575,7 +3575,10 @@ export class Jabr implements JabrOwner {
 
   /** Singular value decomposition (thin by default, `full: true` for square factors). */
   svd(A: MatrixLike, opts: OperationOptions = {}): SVDFactor {
-    return this._svd(A, Boolean(opts.full), true, opts);
+    const full: unknown = opts.full;
+    if (full !== undefined && typeof full !== "boolean")
+      throw new InvalidArgument(`svd: full must be true or false, got ${String(full)}`);
+    return this._svd(A, full === true, true, opts);
   }
 
   /** Singular values only, descending. */

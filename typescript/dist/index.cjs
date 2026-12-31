@@ -3900,10 +3900,12 @@ var NumpyLinalgAPI = class {
     const owner = this.owner;
     const A = this._matrixOperand(a);
     const common = { threads: opts.threads, ws: opts.ws ?? opts.workspace };
-    if (opts.compute_uv === false) {
+    const computeUv = boolOption(opts.compute_uv, true, "svd: compute_uv");
+    const fullMatrices = boolOption(opts.full_matrices, true, "svd: full_matrices");
+    if (!computeUv) {
       return valuesVector(owner, owner.svdvals(A, common), realDtype(A.dtype));
     }
-    const F = owner.svd(A, { ...common, full: opts.full_matrices ?? true });
+    const F = owner.svd(A, { ...common, full: fullMatrices });
     return [
       rowMajorCopy(owner, F.U),
       valuesVector(owner, F.S, realDtype(A.dtype)),
@@ -4678,6 +4680,12 @@ function computeNorm(owner, x, ord = null, axis = null, keepdims = false) {
     return s.reduce((acc, x2) => acc + x2, 0);
   }
   throw new InvalidArgument(`invalid matrix norm order ${String(ord)}`);
+}
+function boolOption(value, fallback, what) {
+  if (value === void 0) return fallback;
+  if (typeof value !== "boolean")
+    throw new InvalidArgument(`${what} must be true or false, got ${String(value)}`);
+  return value;
 }
 function allRealValues(tag, values) {
   if (tag !== "f32" && tag !== "f64") return false;
@@ -8095,7 +8103,10 @@ var Jabr = class {
   }
   /** Singular value decomposition (thin by default, `full: true` for square factors). */
   svd(A, opts = {}) {
-    return this._svd(A, Boolean(opts.full), true, opts);
+    const full = opts.full;
+    if (full !== void 0 && typeof full !== "boolean")
+      throw new InvalidArgument(`svd: full must be true or false, got ${String(full)}`);
+    return this._svd(A, full === true, true, opts);
   }
   /** Singular values only, descending. */
   svdvals(A, opts = {}) {

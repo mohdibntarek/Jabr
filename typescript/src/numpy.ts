@@ -690,10 +690,12 @@ export class NumpyLinalgAPI {
     const owner = this.owner;
     const A = this._matrixOperand(a);
     const common = { threads: opts.threads, ws: opts.ws ?? opts.workspace };
-    if (opts.compute_uv === false) {
+    const computeUv = boolOption(opts.compute_uv, true, "svd: compute_uv");
+    const fullMatrices = boolOption(opts.full_matrices, true, "svd: full_matrices");
+    if (!computeUv) {
       return valuesVector(owner, owner.svdvals(A, common), realDtype(A.dtype));
     }
-    const F = owner.svd(A, { ...common, full: opts.full_matrices ?? true });
+    const F = owner.svd(A, { ...common, full: fullMatrices });
     return [
       rowMajorCopy(owner, F.U),
       valuesVector(owner, F.S, realDtype(A.dtype)),
@@ -1564,6 +1566,14 @@ export function computeNorm(
     return s.reduce((acc, x) => acc + x, 0);
   }
   throw new InvalidArgument(`invalid matrix norm order ${String(ord)}`);
+}
+
+/** A boolean option: `undefined` gives the default; anything but a boolean is an error. */
+function boolOption(value: any, fallback: boolean, what: string): boolean {
+  if (value === undefined) return fallback;
+  if (typeof value !== "boolean")
+    throw new InvalidArgument(`${what} must be true or false, got ${String(value)}`);
+  return value;
 }
 
 /** True for a real input dtype whose (complex) eigenvalues all have zero imaginary part. */

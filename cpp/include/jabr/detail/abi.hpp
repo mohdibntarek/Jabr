@@ -82,8 +82,13 @@ class Error : public std::runtime_error {
                                     const std::string& msg) {
         std::ostringstream os;
         os << "jabr." << (op ? op : "?") << ": " << status_name(status);
-        if (info != 0)
-            os << " at pivot " << info;
+        if (info != 0) {
+            // For NoConvergence the info value is not a pivot.
+            if (status == Status::NoConvergence)
+                os << " (info " << info << ")";
+            else
+                os << " at pivot " << info;
+        }
         if (!msg.empty())
             os << ": " << msg;
         return os.str();

@@ -808,6 +808,9 @@ for (const target of ["frontend", "backend"]) {
     const pkF = jabr.eigen(pk);
     assert.equal(pkF.hermitian, true);
     assert.throws(() => jabr.eigen(pk, { uplo: "bogus" }));
+    assert.throws(() => np.linalg.svd(upperTri, { compute_uv: 0 }), /compute_uv/);
+    assert.throws(() => np.linalg.svd(upperTri, { full_matrices: "false" }), /full_matrices/);
+    assert.throws(() => jabr.svd(jabr.rowMajor(upperTri), { full: "no" }), /full/);
     closeArray(Array.from(pkF.values), [1, 3], 1e-12);
     const [rw, rv] = np.linalg.eig(upperTri);
     assert.equal(rw.dtype, "f64");

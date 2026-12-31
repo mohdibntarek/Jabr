@@ -94,7 +94,12 @@ impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "jabr.{}: {}", self.op, self.status)?;
         if self.info != 0 {
-            write!(f, " at pivot {}", self.info)?;
+            // For NoConvergence the info value is not a pivot.
+            if self.status == Status::NoConvergence {
+                write!(f, " (info {})", self.info)?;
+            } else {
+                write!(f, " at pivot {}", self.info)?;
+            }
         }
         if let Some(msg) = &self.message {
             write!(f, ": {msg}")?;

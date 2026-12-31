@@ -59,7 +59,12 @@ func (e *Error) Error() string {
 	}
 	msg += ": " + e.Status.String()
 	if e.Info != 0 {
-		msg += fmt.Sprintf(" at pivot %d", e.Info)
+		// For StatusNoConvergence the info value is not a pivot.
+		if e.Status == StatusNoConvergence {
+			msg += fmt.Sprintf(" (info %d)", e.Info)
+		} else {
+			msg += fmt.Sprintf(" at pivot %d", e.Info)
+		}
 	}
 	if e.Err != nil {
 		msg += ": " + e.Err.Error()
