@@ -368,7 +368,9 @@ JABR_TYPES=f32,f64 npm run build       <span class="hl-comment"># same, via envi
 <p>The package also installs a <code>jabr-build</code> command &#40;also <code>npm run jabr-build -- ...</code>&#41; for rebuilding the Zig artifacts without the JS/TS build dependencies:</p>
 <pre><code class="language-sh">jabr-build <span class="hl-flag">--types</span> all            <span class="hl-comment"># rebuild WASI module + native libjabr</span>
 jabr-build <span class="hl-flag">--wasi-only</span>            <span class="hl-comment"># only typescript/jabr.wasm</span>
-jabr-build <span class="hl-flag">--lib-only</span>             <span class="hl-comment"># only native/zig-out/lib/libjabr.*</span></code></pre>
+jabr-build <span class="hl-flag">--lib-only</span>             <span class="hl-comment"># only native/zig-out/lib/libjabr.*</span>
+jabr-build <span class="hl-flag">--types</span> f64 <span class="hl-flag">--force</span>    <span class="hl-comment"># libjabr with exactly f64</span></code></pre>
+<p>Without <code>--force</code>, the native library also keeps the types its existing build recorded, so a narrower <code>--types</code> never drops types other bindings sharing <code>native/zig-out</code> rely on.</p>
 <p>Environment variables mirror the Julia and Python workflows:</p>
 <ul>
 <li><p><code>JABR_TYPES</code> — comma-separated scalar tags or <code>all</code> &#40;build default: <code>all</code>; every scalar type exported by the Zig C ABI&#41;</p>
