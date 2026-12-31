@@ -346,6 +346,9 @@ for (const target of ["frontend", "backend"]) {
       { dtype: "c64" },
     );
     closeArray(jabr.eigvals(jabr.hermitian(C)), [1, 4], 1e-12);
+    // A complex symmetric (non-Hermitian) view cannot use the Hermitian solver.
+    assert.throws(() => jabr.eigen(jabr.symmetric(C), { hermitian: true }), /non-Hermitian/);
+    assert.equal(jabr.eigen(jabr.symmetric(C)).hermitian, false);
     closeArray(jabr.svdvals(C), [4, 1], 1e-12);
     const f32 = jabr.eigvals(
       jabr.symmetric(

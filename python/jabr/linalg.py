@@ -626,8 +626,11 @@ def outer(a, b, out=None):
 
 
 def _as_inexact(arr):
-    """Cast integer/bool input to float64 before taking a norm, like NumPy."""
-    return arr if np.issubdtype(arr.dtype, np.inexact) else arr.astype(np.float64)
+    """Cast integer/bool input to float64 before taking a norm, like NumPy
+    (object arrays are left as-is, as in ``numpy.linalg.norm``)."""
+    if np.issubdtype(arr.dtype, np.inexact) or arr.dtype == np.object_:
+        return arr
+    return arr.astype(np.float64)
 
 
 def _vector_norm_axis(arr, ord, axis, keepdims):
@@ -653,18 +656,17 @@ def _vector_norm_axis(arr, ord, axis, keepdims):
 def _matrix_norm_axis(arr, ord, axis, keepdims):
     if ord in (None, "fro", "f"):
         value = np.sqrt(np.sum(np.abs(arr) ** 2, axis=axis, keepdims=keepdims))
-    elif ord == 1:
-        sums = np.sum(np.abs(arr), axis=axis[0], keepdims=True)
-        value = np.max(sums, axis=axis[1], keepdims=keepdims)
-    elif ord == -1:
-        sums = np.sum(np.abs(arr), axis=axis[0], keepdims=True)
-        value = np.min(sums, axis=axis[1], keepdims=keepdims)
-    elif ord == np.inf:
-        sums = np.sum(np.abs(arr), axis=axis[1], keepdims=True)
-        value = np.max(sums, axis=axis[0], keepdims=keepdims)
-    elif ord == -np.inf:
-        sums = np.sum(np.abs(arr), axis=axis[1], keepdims=True)
-        value = np.min(sums, axis=axis[0], keepdims=keepdims)
+    elif ord in (1, -1, np.inf, -np.inf):
+        a0, a1 = (ax % arr.ndim for ax in axis)
+        if a0 == a1:
+            raise ValueError(f"invalid matrix norm axis {axis!r}")
+        # 1-norms sum over rows (axis a0) then reduce columns; inf-norms the reverse.
+        inner, outer = (a0, a1) if ord in (1, -1) else (a1, a0)
+        reduce = np.max if ord in (1, np.inf) else np.min
+        sums = np.sum(np.abs(arr), axis=inner, keepdims=True)
+        value = reduce(sums, axis=outer, keepdims=True)
+        if not keepdims:
+            value = np.squeeze(value, axis=(a0, a1))
     elif ord in (2, -2, "nuc"):
         a0, a1 = (ax % arr.ndim for ax in axis)
         if a0 == a1:
@@ -717,6 +719,8 @@ def norm(x, ord=None, axis=None, keepdims=False):
                 return _vector_norm_axis(arr, ord, axis[0], keepdims)
             raise ValueError(f"invalid norm axis {axis!r}")
         if ord in (None, 2) and arr.ndim == 1:
+            if axis not in (0, -1):
+                raise getattr(np, "exceptions", np).AxisError(axis, 1)
             dt, [aa] = prepare_operands(arr)
             ws = resolve_workspace(None, dt)
             value = _capi.nrm2(ws, aa)

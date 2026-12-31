@@ -3512,7 +3512,15 @@ export class Jabr implements JabrOwner {
       throw new InvalidArgument(`eigen: hermitian must be true or false, got ${String(hopt)}`);
     const symView = A instanceof SymmetricView || A._kind() === "sym";
     const src = symmetrySource(A, opts.uplo);
-    const herm = hopt ?? (symView && (!isComplex(tag) || src.herm));
+    const symHerm = !isComplex(tag) || src.herm;
+    // A complex Symmetric view mirrors its triangle without conjugation; the
+    // Hermitian solver would read it as conj-mirrored, so refuse rather than
+    // silently return a wrong decomposition.
+    if (hopt === true && symView && !symHerm)
+      throw new InvalidArgument(
+        "eigen: hermitian=true on a complex Symmetric (non-Hermitian) view; use hermitian=false or a Hermitian view",
+      );
+    const herm = hopt ?? (symView && symHerm);
     const n = A.rows;
     const threads = this._resolveThreads(opts.threads);
     const ws = this._workspaceHandle(tag, threads, opts.ws);
@@ -3662,15 +3670,24 @@ export async function loadJabr(options: LoadOptions = {}): Promise<Jabr> {
     );
   // Auto: browsers and workers use the standalone WASI module; server runtimes
   // prefer the native C ABI when a library can be found, otherwise fall back
-  // to the bundled WASM module.
+  // to the bundled WASM module. A native library that loads but is unusable
+  // (e.g. an ABI version mismatch) is an error, not a silent fallback.
   const isBrowser =
     typeof window !== "undefined" || typeof (globalThis as any).WorkerGlobalScope !== "undefined";
   if (!isBrowser) {
+    let native: Runtime | undefined;
     try {
-      const runtime = await loadNativeRuntime(options);
-      return new Jabr(runtime, options);
+      native = await loadNativeRuntime(options);
     } catch (err) {
       if (options.library) throw err;
+    }
+    if (native) {
+      try {
+        return new Jabr(native, options);
+      } catch (err) {
+        native.destroy();
+        throw err;
+      }
     }
   }
   const runtime = await loadWasmRuntime(options);

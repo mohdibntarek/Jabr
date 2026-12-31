@@ -76,7 +76,9 @@ const native = await loadJabr({
 
 `target: "auto"` (the default) uses the WASI module in browsers/workers and
 tries the native library in server runtimes, falling back to WASI if no
-library can be built or found. `mode` is accepted as an alias for `target`.
+library can be built or found. A native library that is found but reports a
+different C ABI version raises a `JabrError` instead of falling back. `mode`
+is accepted as an alias for `target`.
 
 ### Backend: native C ABI (not WASI), multithreaded
 

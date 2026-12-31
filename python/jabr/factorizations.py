@@ -1049,6 +1049,14 @@ def _eigen_input(a, uplo, hermitian, dtype):
             )
             if hermitian is None:
                 hermitian = sym_view
+            elif hermitian and not sym_view:
+                # A complex Symmetric view mirrors its triangle without
+                # conjugation; the Hermitian solver would silently read it
+                # as conj-mirrored and return a wrong decomposition.
+                raise ValueError(
+                    "hermitian=True on a complex Symmetric (non-Hermitian) view; "
+                    "use hermitian=False or a Hermitian view"
+                )
     return dt, arr, upper, bool(hermitian)
 
 

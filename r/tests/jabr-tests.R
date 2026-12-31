@@ -605,13 +605,21 @@ check("svd", {
     same(jabr_reconstruct(Ff), EB) && same(F$V, t(F$Vt)) &&
     same(jabr_svdvals(t(EB)), svd(EB)$d)
 })
-check("complex eigen and svd", {
-  C <- matrix(complex(real = rnorm(16), imaginary = rnorm(16)), 4)
-  H <- C + Conj(t(C))
-  same(jabr_eigvals(H, hermitian = TRUE), sort(Re(eigen(H)$values))) &&
-    same(jabr_svdvals(C), svd(C)$d) &&
-    same(jabr_reconstruct(jabr_eigen(C)), C)
-})
+C <- matrix(complex(real = rnorm(16), imaginary = rnorm(16)), 4)
+H <- C + Conj(t(C))
+relerr <- function(a, b) max(Mod(a - b)) / max(Mod(b))
+check(sprintf(
+  "complex hermitian eigvals (relerr %g)",
+  relerr(jabr_eigvals(H, hermitian = TRUE), sort(Re(eigen(H)$values)))
+), same(jabr_eigvals(H, hermitian = TRUE), sort(Re(eigen(H)$values))))
+check(
+  sprintf("complex svdvals (relerr %g)", relerr(jabr_svdvals(C), svd(C)$d)),
+  same(jabr_svdvals(C), svd(C)$d)
+)
+check(
+  sprintf("complex eigen reconstruct (relerr %g)", relerr(jabr_reconstruct(jabr_eigen(C)), C)),
+  same(jabr_reconstruct(jabr_eigen(C)), C)
+)
 check("numpy-style eigen and svd", {
   e <- jabr_numpy$eigh(ES)
   g <- jabr_numpy$eig(EA)

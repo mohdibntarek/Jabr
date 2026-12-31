@@ -7993,7 +7993,12 @@ var Jabr = class {
       throw new InvalidArgument(`eigen: hermitian must be true or false, got ${String(hopt)}`);
     const symView = A instanceof SymmetricView || A._kind() === "sym";
     const src = symmetrySource(A, opts.uplo);
-    const herm = hopt ?? (symView && (!isComplex(tag) || src.herm));
+    const symHerm = !isComplex(tag) || src.herm;
+    if (hopt === true && symView && !symHerm)
+      throw new InvalidArgument(
+        "eigen: hermitian=true on a complex Symmetric (non-Hermitian) view; use hermitian=false or a Hermitian view"
+      );
+    const herm = hopt ?? (symView && symHerm);
     const n = A.rows;
     const threads = this._resolveThreads(opts.threads);
     const ws = this._workspaceHandle(tag, threads, opts.ws);
@@ -8121,11 +8126,19 @@ async function loadJabr(options = {}) {
     );
   const isBrowser = typeof window !== "undefined" || typeof globalThis.WorkerGlobalScope !== "undefined";
   if (!isBrowser) {
+    let native;
     try {
-      const runtime2 = await loadNativeRuntime(options);
-      return new Jabr(runtime2, options);
+      native = await loadNativeRuntime(options);
     } catch (err) {
       if (options.library) throw err;
+    }
+    if (native) {
+      try {
+        return new Jabr(native, options);
+      } catch (err) {
+        native.destroy();
+        throw err;
+      }
     }
   }
   const runtime = await loadWasmRuntime(options);

@@ -899,6 +899,18 @@ def test_more_norms_and_julia_linear_algebra_api():
     )
     assert jabr.norm(np.array([[-128]], dtype=np.int8), 1) == 128.0
     assert isinstance(jabr.norm(np.int64(-3)), float) and jabr.norm(np.int64(-3)) == 3.0
+    B3 = rng_local.normal(size=(2, 3, 4))
+    for p in (1, -1, np.inf, -np.inf):
+        for ax in ((1, 2), (2, 1), (0, 2)):
+            for kd in (False, True):
+                got = jabr.norm(B3, p, axis=ax, keepdims=kd)
+                want = np.linalg.norm(B3, p, axis=ax, keepdims=kd)
+                assert got.shape == want.shape and np.allclose(got, want)
+        assert np.ndim(jabr.norm(A, p, axis=(0, 1))) == 0
+    with pytest.raises(np.exceptions.AxisError):
+        jabr.norm(np.array([3.0, 4.0]), axis=1)
+    obj = np.array([1 + 1j, 2], dtype=object)
+    assert np.isclose(jabr.norm(obj, 1), np.linalg.norm(obj, 1))
     kd = jabr.norm(np.array([3.0, 4.0]), axis=0, keepdims=True)
     assert kd.shape == (1,) and np.isclose(kd[0], 5.0)
     assert np.allclose(jabr.normalize(v), v / np.linalg.norm(v))
@@ -1235,6 +1247,16 @@ def test_eigen_and_svd_julia_style():
     assert LA.eigen(S, hermitian=True).hermitian
     assert np.allclose(LA.eigen(A).reconstruct(), A)
     assert np.allclose(LA.eigvals(LA.Symmetric(S)), np.linalg.eigvalsh(S))
+    # A complex Symmetric (non-Hermitian) view cannot use the Hermitian solver.
+    Cs = A + 1j * rng_local.normal(size=(4, 4))
+    Cs = Cs + Cs.T
+    CV = LA.Symmetric(Cs)
+    assert not LA.eigen(CV).hermitian
+    assert np.allclose(LA.eigen(CV).reconstruct(), Cs)
+    with pytest.raises(ValueError, match="non-Hermitian"):
+        LA.eigen(CV, hermitian=True)
+    with pytest.raises(ValueError, match="non-Hermitian"):
+        jabr.eigh(CV)
     for uplo in ("U", "L"):
         P = jabr.PackedSymmetric(S, uplo=uplo)
         assert np.allclose(LA.eigvals(P), np.linalg.eigvalsh(S))
