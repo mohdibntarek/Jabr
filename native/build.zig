@@ -112,6 +112,10 @@ pub fn build(b: *std.Build) void {
                 .root_module = capi_mod,
                 .use_llvm = use_llvm,
             });
+            // Static archives do not bundle compiler_rt by default. Include it
+            // so C hosts linking libjabr.a with wide float types (f80/f128)
+            // resolve their compiler-rt helpers without extra link flags.
+            lib.bundle_compiler_rt = true;
             const install = b.addInstallArtifact(lib, .{});
             lib_step.dependOn(&install.step);
         }
@@ -176,6 +180,7 @@ pub fn build(b: *std.Build) void {
     c_lib_options.addOption([]const u8, "types", "all");
     c_lib_mod.addOptions("build_options", c_lib_options);
     const c_lib = b.addLibrary(.{ .name = "jabr", .linkage = .static, .root_module = c_lib_mod, .use_llvm = use_llvm });
+    c_lib.bundle_compiler_rt = true;
     c_mod.linkLibrary(c_lib);
     const c_exe = b.addExecutable(.{ .name = "usage_c", .root_module = c_mod, .use_llvm = use_llvm });
     c_example_step.dependOn(&b.addRunArtifact(c_exe).step);
