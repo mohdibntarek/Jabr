@@ -1605,7 +1605,7 @@ const LANG_JS = raw"""<script>
       }
       document.body.classList.add("lang-" + alias);
       const kicker = document.querySelector(".kicker");
-      if (kicker) kicker.textContent = label + kicker.textContent.replace(/^[^·]+/, "");
+      if (kicker) kicker.textContent = label + " " + kicker.textContent.replace(/^[^·]+/, "");
     }
   }
   document.addEventListener("click", (event) => {
