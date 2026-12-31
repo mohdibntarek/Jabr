@@ -134,6 +134,7 @@ on success or the first bad 1-based pivot.
 | `F.ldltFactor(T, base, ws, a, l, d, perm, block2, upper, herm, pivot, check, threads, info)` | unit-lower `L` and block-diagonal `D`, 1×1/2×2 pivoting when `pivot` is true, natural permutation otherwise |
 | `S.eigenSym(T, ws, a, values, vectors, upper, herm, threads, info)` | real `values` and column-major `vectors` for a symmetric/Hermitian input (`vectors` may be `null` for eigenvalues only) |
 | `S.eigenGeneral(T, ws, a, values, vectors, threads, info)` | general complex-scalar eigenpairs (values/vectors are complex `T`; `vectors` may be `null`) |
+| `S.eigenGeneralReal(T, C, ws, a, values, vectors, threads, info)` | general eigenpairs of a real `f32`/`f64` input (values/vectors are complex `C`; `vectors` may be `null`) |
 | `S.svdFactor(T, ws, a, u, s, vt, full, threads, info)` | real singular values `s` and column-major `u`/`vt` (`u`/`vt` may be `null` for values only) |
 
 ```zig

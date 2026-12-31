@@ -2197,14 +2197,14 @@ pub fn eigenGeneralReal(
         try Bc.gemmStrided(&wC, Wmut, Zref, false, false, Yref, false, false, opsC.one(), opsC.zero(), threads);
     }
     if (n > 2) {
-        const reflC = try allocator.alloc(C, try mulSize(n, n));
+        // hessenbergWs writes only the first n-2 reflectors and taus.
+        const nr = n - 2;
+        const reflC = try allocator.alloc(C, try mulSize(n, nr));
         defer allocator.free(reflC);
-        const tauC = try allocator.alloc(C, n);
+        const tauC = try allocator.alloc(C, nr);
         defer allocator.free(tauC);
-        var idx: usize = 0;
-        while (idx < n * n) : (idx += 1) reflC[idx] = opsC.fromReal(refl[idx]);
-        idx = 0;
-        while (idx < n) : (idx += 1) tauC[idx] = opsC.fromReal(tau[idx]);
+        for (refl[0 .. n * nr], reflC) |x, *o| o.* = opsC.fromReal(x);
+        for (tau[0..nr], tauC) |x, *o| o.* = opsC.fromReal(x);
         try applyEmbeddedReflectors(C, &wC, w.ptr, n, n, n, reflC.ptr, n, tauC, n - 2, 1, threads);
     }
     const vv = vectors.?;
