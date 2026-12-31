@@ -167,6 +167,10 @@ factorization routines are also exposed individually as
 `s` arrays hold the real type (`double` for `c64`, `float` for `c32`), while
 `eigen_general` always writes complex `values` (and vectors): complex `T`
 for complex inputs, and `c32`/`c64` for real `f32`/`f64` inputs.
+`eigen_general` does not balance the matrix first (LAPACK's `xGEBAL`, which
+`numpy.linalg.eig` applies), so eigenvalues of strongly non-normal inputs,
+such as triangular matrices with a wide range of entries, can be less
+accurate than NumPy's even though the backward error is small.
 
 `f80`/`f128` helpers let languages without these types reproduce Zig's
 arithmetic exactly. Each takes `t = f80` or `t = f128`:
