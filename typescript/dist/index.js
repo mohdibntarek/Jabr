@@ -9495,10 +9495,42 @@ async function zigTooOld(zig) {
 }
 var RequestedZigError = class extends JabrError {
 };
+async function pinnedZig(nativeDir) {
+  const fs = await importNodeFs();
+  const pm = await importNodePath();
+  const win = detectOs() === "win32";
+  const script = pm.join(nativeDir, "tools", win ? "fetch-zig.ps1" : "fetch-zig.sh");
+  if (!fs?.existsSync(script)) {
+    throw new JabrError(
+      `${script}, which provides the pinned Zig, is missing; set JABR_ZIG to a Zig 0.17+ binary`
+    );
+  }
+  const spec = "node:child_process";
+  const { spawnSync } = await import(
+    /* @vite-ignore */
+    spec
+  );
+  const res = win ? spawnSync(
+    "powershell",
+    ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", script],
+    { stdio: ["ignore", "pipe", "inherit"], encoding: "utf8" }
+  ) : spawnSync("sh", [script], { stdio: ["ignore", "pipe", "inherit"], encoding: "utf8" });
+  if (res.error) throw new JabrError(`could not run ${script}: ${String(res.error.message)}`);
+  if (res.status === 3) return void 0;
+  const lines = String(res.stdout ?? "").trim().split(/\r?\n/);
+  const found = lines[lines.length - 1]?.trim();
+  if (res.status !== 0 || !found) {
+    throw new JabrError(
+      "getting the pinned Zig failed (see the fetch-zig messages above); set JABR_ZIG to an installed Zig 0.17+, or JABR_ZIG_DOWNLOAD=0 to use `zig` on PATH"
+    );
+  }
+  return found;
+}
 async function runZigBuild(requestedZig, nativeDir, types) {
   const g = globalThis;
   const explicitZig = requestedZig !== void 0;
-  let zig = requestedZig ?? "zig";
+  let zig = requestedZig ?? await pinnedZig(nativeDir) ?? "zig";
+  const pathZig = !explicitZig && zig === "zig";
   if (/[\\/]/.test(zig)) {
     const pm = await importNodePath();
     if (pm?.resolve) zig = pm.resolve(zig);
@@ -9525,7 +9557,7 @@ async function runZigBuild(requestedZig, nativeDir, types) {
   let detail = "";
   const notInstalled = (err) => {
     const absent = err?.code === "ENOENT" || err?.name === "NotFound";
-    if (!explicitZig && absent)
+    if (pathZig && absent)
       throw new NativeUnavailable(`Zig is not installed (${String(err?.message ?? err)})`);
     const message = `could not run Zig '${zig}': ${String(err?.message ?? err)}`;
     throw explicitZig ? new RequestedZigError(message) : new JabrError(message);

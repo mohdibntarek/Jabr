@@ -11,7 +11,8 @@ remain available through the C ABI in `native/include/jabr.h`.
 ## Requirements and quick start
 
 - **Mojo 1.3+** (`mojo` in `PATH`, or set `JABR_MOJO`)
-- **Zig 0.17+** for automatic native builds (or a prebuilt `libjabr`)
+- No Zig install needed: the first build downloads the pinned Zig release
+  (once, into the user cache, SHA-256 checked); `JABR_ZIG` uses your own
 - **Git 2.29+** to clone the repository (SHA-256 object format)
 
 From the repository root:

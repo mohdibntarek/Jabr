@@ -164,7 +164,10 @@ export interface LoadOptions {
   maxThreads?: number;
   /** Build libjabr with Zig automatically in backend mode if it is missing (default true). */
   autoBuild?: boolean;
-  /** Zig executable for automatic native/WASM builds (default `zig` or JABR_ZIG). */
+  /**
+   * Zig executable for automatic native builds (default JABR_ZIG, else the
+   * pinned Zig release, downloaded once; `zig` on PATH with JABR_ZIG_DOWNLOAD=0).
+   */
   zig?: string;
   /** Comma-separated scalar type list passed to `zig build` (default `all`). */
   types?: string;
@@ -4514,6 +4517,48 @@ async function zigTooOld(zig: string): Promise<string> {
  */
 class RequestedZigError extends JabrError {}
 
+/**
+ * The Zig release pinned in native/tools/zig-pins.txt: fetch-zig.sh (or
+ * fetch-zig.ps1 on Windows) reuses the per-user cached copy or downloads it,
+ * verified against the pinned SHA-256, and prints its path. Undefined when
+ * JABR_ZIG_DOWNLOAD=0 turns downloading off (the caller then uses `zig` on
+ * PATH); any other failure is an error. The script's messages go straight to
+ * stderr.
+ */
+async function pinnedZig(nativeDir: string): Promise<string | undefined> {
+  const fs = await importNodeFs();
+  const pm = await importNodePath();
+  const win = detectOs() === "win32";
+  const script = pm.join(nativeDir, "tools", win ? "fetch-zig.ps1" : "fetch-zig.sh");
+  if (!fs?.existsSync(script)) {
+    throw new JabrError(
+      `${script}, which provides the pinned Zig, is missing; set JABR_ZIG to a Zig 0.17+ binary`,
+    );
+  }
+  const spec = "node:child_process";
+  const { spawnSync } = await import(/* @vite-ignore */ spec);
+  const res = win
+    ? spawnSync(
+        "powershell",
+        ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", script],
+        { stdio: ["ignore", "pipe", "inherit"], encoding: "utf8" },
+      )
+    : spawnSync("sh", [script], { stdio: ["ignore", "pipe", "inherit"], encoding: "utf8" });
+  if (res.error) throw new JabrError(`could not run ${script}: ${String(res.error.message)}`);
+  if (res.status === 3) return undefined;
+  const lines = String(res.stdout ?? "")
+    .trim()
+    .split(/\r?\n/);
+  const found = lines[lines.length - 1]?.trim();
+  if (res.status !== 0 || !found) {
+    throw new JabrError(
+      "getting the pinned Zig failed (see the fetch-zig messages above); set JABR_ZIG to an " +
+        "installed Zig 0.17+, or JABR_ZIG_DOWNLOAD=0 to use `zig` on PATH",
+    );
+  }
+  return found;
+}
+
 async function runZigBuild(
   requestedZig: string | undefined,
   nativeDir: string,
@@ -4523,7 +4568,10 @@ async function runZigBuild(
   // undefined means the default `zig`; any chosen value (even "zig") is
   // explicit, so its absence is an error rather than "Zig not installed".
   const explicitZig = requestedZig !== undefined;
-  let zig = requestedZig ?? "zig";
+  // By default the pinned Zig release, so every build uses the Zig version
+  // Jabr is tested with; JABR_ZIG_DOWNLOAD=0 uses `zig` on PATH.
+  let zig = requestedZig ?? (await pinnedZig(nativeDir)) ?? "zig";
+  const pathZig = !explicitZig && zig === "zig";
   // Zig runs with nativeDir as its working directory, so a relative path
   // (one with a separator; a bare name is looked up on PATH) is resolved
   // against ours first.
@@ -4569,7 +4617,7 @@ async function runZigBuild(
     // NotFound) means "not installed"; a zig that exists but cannot run
     // (EACCES, ...) is a broken setup and is reported.
     const absent = err?.code === "ENOENT" || err?.name === "NotFound";
-    if (!explicitZig && absent)
+    if (pathZig && absent)
       throw new NativeUnavailable(`Zig is not installed (${String(err?.message ?? err)})`);
     const message = `could not run Zig '${zig}': ${String(err?.message ?? err)}`;
     throw explicitZig ? new RequestedZigError(message) : new JabrError(message);

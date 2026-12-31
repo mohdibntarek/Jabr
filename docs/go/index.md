@@ -11,9 +11,15 @@ The wrapper lives in `go/` and imports as
 
 ## Requirements
 
-- **Go 1.22+** and a C compiler (the package uses cgo; on Linux its directives
-  link `-ldl`)
-- **Zig 0.17+** for the automatic native build (or a prebuilt `libjabr`)
+- **Go 1.22+** and a C compiler for cgo (on Linux its directives link `-ldl`).
+  Without one, the pinned Zig doubles as the C compiler:
+  `export CC="$(sh native/tools/fetch-zig.sh) cc"` (it downloads Zig on first
+  use).
+- **Nothing else for the library**: the first `Load` builds `libjabr` with the
+  Zig release Jabr pins (about 55 MB, downloaded once into the user cache and
+  checked against its SHA-256 in `native/tools/zig-pins.txt`); set `JABR_ZIG` to
+  use your own Zig 0.17+, or `JABR_ZIG_DOWNLOAD=0` to use the `zig` on `PATH`. A
+  prebuilt library can be selected with `JABR_LIB`.
 - **Git 2.29+** to clone the repository (it uses Git's SHA-256 object format)
 
 ## Install and build

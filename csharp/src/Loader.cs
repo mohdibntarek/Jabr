@@ -173,14 +173,60 @@ internal static class Loader
         return File.GetLastWriteTimeUtc(lib) >= NewestSourceMtime(nativeDir);
     }
 
+    // The Zig release pinned in native/tools/zig-pins.txt: fetch-zig.sh
+    // (fetch-zig.ps1 on Windows) reuses the per-user cached copy or downloads
+    // it, verified against the pinned SHA-256, and prints its path. Null when
+    // JABR_ZIG_DOWNLOAD=0 turns downloading off (zig on PATH is used instead).
+    // The script's messages go straight to stderr.
+    private static string? PinnedZig(string nativeDir)
+    {
+        var windows = OperatingSystem.IsWindows();
+        var script = System.IO.Path.Combine(nativeDir, "tools", windows ? "fetch-zig.ps1" : "fetch-zig.sh");
+        if (!File.Exists(script))
+            throw new JabrException($"{script}, which provides the pinned Zig, is missing; set JABR_ZIG to a Zig 0.17+ binary");
+        var psi = new ProcessStartInfo
+        {
+            FileName = windows ? "powershell" : "sh",
+            RedirectStandardOutput = true,
+            UseShellExecute = false,
+        };
+        if (windows)
+            foreach (var a in new[] { "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File" })
+                psi.ArgumentList.Add(a);
+        psi.ArgumentList.Add(script);
+        Process? proc;
+        try
+        {
+            proc = Process.Start(psi);
+        }
+        catch (Exception e)
+        {
+            throw new JabrException($"could not run {script}: {e.Message}", inner: e);
+        }
+        if (proc == null)
+            throw new JabrException($"could not run {script}");
+        var output = proc.StandardOutput.ReadToEnd().Trim();
+        proc.WaitForExit();
+        if (proc.ExitCode == 3)
+            return null;
+        var lines = output.Split('\n');
+        var path = lines[^1].Trim();
+        if (proc.ExitCode != 0 || path.Length == 0)
+            throw new JabrException(
+                "getting the pinned Zig failed (see the fetch-zig messages above); set JABR_ZIG to an installed Zig 0.17+, or JABR_ZIG_DOWNLOAD=0 to use zig on PATH");
+        return path;
+    }
+
     private static string BuildNative(string nativeDir, string spec)
     {
         var zig = Environment.GetEnvironmentVariable("JABR_ZIG");
         var requested = !string.IsNullOrWhiteSpace(zig);
-        zig = string.IsNullOrWhiteSpace(zig) ? "zig" : zig.Trim();
+        // By default the pinned Zig release, so the build uses the Zig version
+        // Jabr is tested with; JABR_ZIG_DOWNLOAD=0 uses zig on PATH.
+        zig = requested ? zig!.Trim() : PinnedZig(nativeDir) ?? "zig";
         // Zig runs inside native/, so a relative path (one with a separator; a
         // bare name is looked up on PATH) is made absolute here first.
-        if (zig.IndexOfAny(new[] { '/', '\\' }) >= 0)
+        if (requested && zig.IndexOfAny(new[] { '/', '\\' }) >= 0)
         {
             try
             {

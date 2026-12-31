@@ -21,8 +21,9 @@ and `SparseQRFactor<T>`), eigen and singular value decompositions, and two APIs:
 
 ## Install and build
 
-The wrapper is header-only (`include/jabr/jabr.hpp`) and needs **C++17** and
-**Zig 0.17+** for the automatic native build:
+The wrapper is header-only (`include/jabr/jabr.hpp`) and needs only **C++17**:
+the first use builds `libjabr` with the pinned Zig release, downloaded once
+into the user cache (`JABR_ZIG` uses your own Zig):
 
 ```sh
 g++ -std=c++17 -Icpp/include cpp/examples/usage.cpp -o usage -ldl

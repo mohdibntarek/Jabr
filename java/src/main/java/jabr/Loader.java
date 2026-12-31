@@ -209,14 +209,56 @@ final class Loader {
         }
     }
 
+    /**
+     * The Zig release pinned in native/tools/zig-pins.txt: fetch-zig.sh (fetch-zig.ps1 on Windows)
+     * reuses the per-user cached copy or downloads it, verified against the pinned SHA-256, and
+     * prints its path. Null when JABR_ZIG_DOWNLOAD=0 turns downloading off ({@code zig} on PATH is
+     * used instead). The script's messages go straight to stderr.
+     */
+    private static String pinnedZig(Path nativeDir) {
+        boolean windows = System.getProperty("os.name", "").toLowerCase(Locale.ROOT).startsWith("windows");
+        Path script = nativeDir.resolve("tools").resolve(windows ? "fetch-zig.ps1" : "fetch-zig.sh");
+        if (!Files.isRegularFile(script)) {
+            throw new JabrException(script + ", which provides the pinned Zig, is missing; set JABR_ZIG to a Zig 0.17+ binary");
+        }
+        ProcessBuilder pb = windows
+                ? new ProcessBuilder("powershell", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
+                        "-File", script.toString())
+                : new ProcessBuilder("sh", script.toString());
+        pb.redirectError(ProcessBuilder.Redirect.INHERIT);
+        try {
+            Process proc = pb.start();
+            String out = new String(proc.getInputStream().readAllBytes(), StandardCharsets.UTF_8).trim();
+            int code = proc.waitFor();
+            if (code == 3) return null;
+            String[] lines = out.split("\\R");
+            String path = lines[lines.length - 1].trim();
+            if (code != 0 || path.isEmpty()) {
+                throw new JabrException("getting the pinned Zig failed (see the fetch-zig messages above); set "
+                        + "JABR_ZIG to an installed Zig 0.17+, or JABR_ZIG_DOWNLOAD=0 to use zig on PATH");
+            }
+            return path;
+        } catch (IOException e) {
+            throw new JabrException("could not run " + script + ": " + e.getMessage(), e);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new JabrException("interrupted while getting the pinned Zig", e);
+        }
+    }
+
     private static String buildNative(Path nativeDir, String spec) {
         String zig = System.getenv("JABR_ZIG");
         zig = zig == null ? "" : zig.trim();
         final boolean requested = !zig.isEmpty();
-        if (zig.isEmpty()) zig = "zig";
+        if (!requested) {
+            // By default the pinned Zig release, so the build uses the Zig version Jabr is
+            // tested with; JABR_ZIG_DOWNLOAD=0 uses zig on PATH.
+            String pinned = pinnedZig(nativeDir);
+            zig = pinned != null ? pinned : "zig";
+        }
         // Zig runs inside native/, so a relative path (one with a separator; a
         // bare name is looked up on PATH) is made absolute here first.
-        if (zig.indexOf('/') >= 0 || zig.indexOf('\\') >= 0) {
+        if (requested && (zig.indexOf('/') >= 0 || zig.indexOf('\\') >= 0)) {
             try {
                 zig = Paths.get(zig).toAbsolutePath().toString();
             } catch (java.nio.file.InvalidPathException e) {

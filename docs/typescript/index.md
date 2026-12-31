@@ -52,6 +52,17 @@ const { loadJabr } = require("jabr");
 
 The only runtime dependency is the optional `koffi` package for the native
 backend on Node.js; frontend/WASI mode needs no native dependency at all.
+
+Installing needs nothing beyond Node.js and its package manager. When Koffi is
+installed, the package's `postinstall` step builds the native `libjabr` with
+the Zig release Jabr pins (about 55 MB, downloaded once into the user cache
+and checked against its SHA-256 in `native/tools/zig-pins.txt`), so the
+backend is ready on first use. Set `JABR_ZIG` to use your own Zig 0.17+,
+`JABR_ZIG_DOWNLOAD=0` to use the `zig` on `PATH`, or `JABR_AUTO_BUILD=0` to
+skip the build. Package managers that do not run dependency install scripts
+by default (pnpm, Bun, Yarn Berry, or npm with `allowScripts`) need the `jabr`
+package's scripts allowed (for example `pnpm approve-builds`); otherwise the
+first backend load builds the library instead.
 The prebuilt `jabr.wasm` targets `wasm32-wasi` with SIMD, links no libc and
 has no imports, so the same module runs in browsers, workers and server
 runtimes on x86-64, arm64, wasm and any other architecture.
@@ -107,9 +118,10 @@ Backend mode searches for `libjabr` in this order:
 3. `native/zig-out/lib/` beside the package (and `JABR_LIB_DIR`)
 4. the system loader paths
 
-If the library is missing and Zig 0.17+ is installed, `loadJabr` runs
-`zig build lib` automatically in the repository's `native/` directory, just
-like Julia's `compile_zig` preference. The build targets the host architecture
+If the library is missing or older than its sources, `loadJabr` runs
+`zig build lib` automatically in the repository's `native/` directory (with the
+pinned Zig, downloaded on first use), just like Julia's `compile_zig`
+preference. The build targets the host architecture
 automatically, so the same command works on x86-64, arm64, macOS, Linux and
 Windows. Disable this with `autoBuild: false`, choose a Zig binary with
 `zig`/`JABR_ZIG`, and choose scalar types with

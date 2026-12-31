@@ -66,8 +66,10 @@ import { loadJabr } from "jabr";
 const jabr = await loadJabr({ target: "frontend", wasm: wasmUrl });
 ```
 
-The backend loads the native library through Koffi and can build `libjabr`
-automatically with Zig 0.17+ when it is missing. Disable that with
+The backend loads the native library through Koffi. Installing the package
+builds `libjabr` (when Koffi is installed) with the Zig release Jabr pins,
+downloaded once into the user cache, and a backend load rebuilds it when it is
+missing or stale. Disable that with
 `autoBuild: false`, point to a library with `library`/`JABR_LIB`, or choose
 scalar types with `types`/`JABR_TYPES`.
 

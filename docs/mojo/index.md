@@ -10,7 +10,11 @@ C ABI in `native/include/jabr.h`.
 ## Requirements and installation
 
 - **Mojo 1.3+** (`mojo` in `PATH`, or set `JABR_MOJO`)
-- **Zig 0.17+** for automatic native builds (or a prebuilt `libjabr`)
+- **Nothing else**: `mojo/run.py` builds `libjabr` with the Zig release Jabr
+  pins (about 55 MB, downloaded once into the user cache and checked against its
+  SHA-256 in `native/tools/zig-pins.txt`); set `JABR_ZIG` to use your own Zig
+  0.17+, or `JABR_ZIG_DOWNLOAD=0` to use the `zig` on `PATH`. A prebuilt library
+  can be selected with `JABR_LIB`.
 - **Git 2.29+** to clone the repository (SHA-256 object format)
 
 From the repository root:

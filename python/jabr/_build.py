@@ -9,7 +9,11 @@ whether an existing build matches ``JABR_TYPES``.
 
 Environment variables
 ---------------------
-``JABR_ZIG``       Zig executable (default: ``zig`` on PATH).
+``JABR_ZIG``       Zig executable (default: the Zig release pinned in
+                   ``native/tools/zig-pins.txt``, downloaded once into the
+                   user cache and verified against its SHA-256).
+``JABR_ZIG_DOWNLOAD`` Set to ``0`` to use ``zig`` on PATH instead of the
+                   pinned download.
 ``JABR_TYPES``     Comma-separated scalar tags or ``all`` (default: ``all``,
                    every scalar type exported by the Zig C ABI).
 ``JABR_LIB``       Explicit prebuilt shared library path (disables auto-build).
@@ -227,6 +231,47 @@ def find_zig(zig=None):
     return None
 
 
+def fetch_zig(native, verbose=True):
+    """The Zig release pinned in ``native/tools/zig-pins.txt``.
+
+    Runs ``native/tools/fetch-zig.sh`` (``fetch-zig.ps1`` on Windows), which
+    reuses the per-user cached copy or downloads the archive, verifies it
+    against the pinned SHA-256, and prints the Zig path. Returns None when
+    ``JABR_ZIG_DOWNLOAD=0`` turns downloading off (the caller then uses
+    ``zig`` on PATH); any other failure is an error. The script's progress
+    and error messages go straight to stderr.
+    """
+    tools = Path(native) / "tools"
+    if sys.platform.startswith("win"):
+        script = tools / "fetch-zig.ps1"
+        cmd = ["powershell", "-NoProfile", "-NonInteractive"]
+        cmd += ["-ExecutionPolicy", "Bypass", "-File", str(script)]
+    else:
+        script = tools / "fetch-zig.sh"
+        cmd = ["sh", str(script)]
+    if not script.is_file():
+        raise RuntimeError(
+            f"cannot build libjabr: {script}, which provides the pinned Zig, is "
+            "missing; set JABR_ZIG to a Zig 0.17+ binary"
+        )
+    try:
+        proc = subprocess.run(cmd, stdout=subprocess.PIPE, text=True)
+    except OSError as exc:
+        raise RuntimeError(
+            f"cannot build libjabr: could not run {script}: {exc}"
+        ) from exc
+    if proc.returncode == 3:
+        return None
+    lines = proc.stdout.strip().splitlines()
+    if proc.returncode != 0 or not lines:
+        raise RuntimeError(
+            "cannot build libjabr: getting the pinned Zig failed (see the "
+            "fetch-zig messages above); set JABR_ZIG to an installed Zig 0.17+, "
+            "or JABR_ZIG_DOWNLOAD=0 to use `zig` on PATH"
+        )
+    return lines[-1].strip()
+
+
 def build_library(types=None, zig=None, force=True, verbose=True):
     """Build ``libjabr`` in ``native/`` with Zig and return its path.
 
@@ -267,7 +312,15 @@ def build_library(types=None, zig=None, force=True, verbose=True):
         if library_is_fresh(spec, native, exact=True):
             return native_lib_path(native)
     requested = zig or (os.environ.get("JABR_ZIG") or "").strip() or None
-    zig_exe = find_zig(zig)
+    if requested:
+        zig_exe = find_zig(zig)
+    else:
+        # The pinned Zig release (downloaded once), so every build uses the
+        # Zig version Jabr is tested with; JABR_ZIG_DOWNLOAD=0 uses `zig` on
+        # PATH instead.
+        zig_exe = fetch_zig(native, verbose=verbose)
+        if zig_exe is None:
+            zig_exe = find_zig("zig")
     if zig_exe is None:
         if requested:
             raise RequestedZigError(
@@ -275,9 +328,9 @@ def build_library(types=None, zig=None, force=True, verbose=True):
                 "(zig= or JABR_ZIG) was not found or is not executable"
             )
         raise RuntimeError(
-            "cannot build libjabr: Zig (0.17+) was not found. Install Zig and "
-            "make sure `zig` is on PATH (or set JABR_ZIG), or set JABR_LIB to "
-            "an existing libjabr shared library."
+            "cannot build libjabr: JABR_ZIG_DOWNLOAD=0 turns off downloading "
+            "Zig, and no `zig` is on PATH. Install Zig 0.17+ (or set JABR_ZIG), "
+            "or set JABR_LIB to an existing libjabr shared library."
         )
     # Parsed like every boolean setting: a typo is an error, not ignored.
     raw_verbose = os.environ.get("JABR_VERBOSE") or ""

@@ -2,7 +2,8 @@
 // Build/rebuild Jabr's Zig artifacts for the TypeScript/JavaScript package:
 //   - standalone WASI module: typescript/jabr.wasm (copy of zig-out/lib/jabr.wasm)
 //   - native shared library: native/zig-out/lib/libjabr.* (host architecture)
-// Works from an installed package too (needs only Node.js and Zig 0.17+).
+// Works from an installed package too (needs only Node.js: the pinned Zig
+// release is downloaded once into the user cache when JABR_ZIG is unset).
 //
 // Usage:
 //   jabr-build [--types all|f32,f64,...] [--zig PATH] [--wasi-only | --lib-only] [--force]
@@ -12,12 +13,14 @@
 // like the runtime loaders and the Python jabr-build; --force builds exactly
 // the requested types. jabr.wasm always has exactly the requested types.
 //
-// Environment: JABR_TYPES, JABR_ZIG, JABR_NATIVE_DIR, JABR_VERBOSE.
+// Environment: JABR_TYPES, JABR_ZIG, JABR_ZIG_DOWNLOAD, JABR_NATIVE_DIR,
+// JABR_VERBOSE.
 
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { findZig } from "./zig.mjs";
 
 const scriptDir = path.dirname(fileURLToPath(import.meta.url));
 const pkgRoot = path.resolve(scriptDir, "..", "..");
@@ -75,31 +78,6 @@ function findNativeDir() {
   return null;
 }
 
-function findZig(requested) {
-  // An explicitly requested Zig is used or reported, never silently swapped
-  // for the `zig` on PATH.
-  const explicit = requested || process.env.JABR_ZIG?.trim();
-  // Zig later runs inside native/, so a relative path (one with a
-  // separator; a bare name is looked up on PATH) is made absolute here.
-  const zig = explicit ? (/[\\/]/.test(explicit) ? path.resolve(explicit) : explicit) : "zig";
-  const res = spawnSync(zig, ["version"], { encoding: "utf8" });
-  if (res.error || res.status !== 0) {
-    if (explicit) {
-      throw new Error(
-        `the requested Zig '${explicit}' (--zig/JABR_ZIG) could not be run: ${res.error ? res.error.message : `exit code ${res.status}`}`,
-      );
-    }
-    return null;
-  }
-  const version = String(res.stdout || "").trim();
-  const [major, minor] = version.split(".").map(Number);
-  if (major > 0 || (major === 0 && minor >= 17)) return { zig, version };
-  const msg = `found ${zig} version ${version}, but Zig 0.17+ is required; set JABR_ZIG to a suitable Zig binary`;
-  if (explicit) throw new Error(msg);
-  process.stderr.write(`[jabr] ${msg}.\n`);
-  return null;
-}
-
 function libNames() {
   if (process.platform === "win32") return ["jabr.dll", "libjabr.dll"];
   if (process.platform === "darwin") return ["libjabr.dylib", "libjabr.so"];
@@ -151,10 +129,11 @@ function main() {
     );
   }
   const types = normalizeTypes(opts.types);
-  const zigInfo = findZig(opts.zig);
+  const zigInfo = findZig(opts.zig, nativeDir);
   if (!zigInfo) {
     throw new Error(
-      "cannot build Jabr artifacts: Zig 0.17+ was not found. Install Zig and make sure `zig` is on PATH (or set JABR_ZIG), " +
+      "cannot build Jabr artifacts: JABR_ZIG_DOWNLOAD=0 turns off downloading the pinned Zig, and no Zig 0.17+ is on PATH. " +
+        "Install Zig (or set JABR_ZIG), " +
         "or set JABR_LIB to an existing libjabr shared library.",
     );
   }

@@ -17,8 +17,10 @@ decompositions, and two complementary APIs over the same kernels:
 ## Install
 
 From a checkout of this repository, the `go/` directory is a Go module
-(`github.com/mohdibntarek/Jabr/go`) and needs **Go 1.22+** and **Zig 0.17+** for
-the automatic native build:
+(`github.com/mohdibntarek/Jabr/go`) and needs only **Go 1.22+** with a C compiler
+for cgo (or `export CC="$(sh native/tools/fetch-zig.sh) cc"` to use the pinned
+Zig as one); the first `Load` builds `libjabr` with the pinned Zig release,
+downloaded once into the user cache:
 
 ```sh
 cd Jabr/go

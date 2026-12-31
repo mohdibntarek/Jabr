@@ -15,8 +15,9 @@ decompositions, and two APIs:
 
 ## Install
 
-The crate lives in `rust/` and needs **Rust 1.70+** and **Zig 0.17+** for the
-automatic native build:
+The crate lives in `rust/` and needs only **Rust 1.70+**: `cargo build` builds
+`libjabr` with the pinned Zig release, downloaded once into the user cache
+(`JABR_ZIG` uses your own Zig):
 
 ```sh
 cd Jabr/rust

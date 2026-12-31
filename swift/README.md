@@ -12,7 +12,8 @@ available through the C ABI in `native/include/jabr.h`.
 ## Requirements and quick start
 
 - Swift 5.9+ (SwiftPM; macOS 13+ platform declared in `Package.swift`)
-- Zig 0.17+ for automatic native builds (or a prebuilt `libjabr`)
+- No Zig install needed: the first build downloads the pinned Zig release
+  (once, into the user cache, SHA-256 checked); `JABR_ZIG` uses your own
 - Git 2.29+ to clone the repository (SHA-256 object format)
 
 From the repository root:

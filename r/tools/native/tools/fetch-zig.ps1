@@ -1,0 +1,105 @@
+# Print the path of a Zig that can build libjabr, downloading the release
+# pinned in zig-pins.txt into a per-user cache when needed (Windows version
+# of fetch-zig.sh; Windows PowerShell 5.1 or PowerShell 7).
+#
+# The archive is verified against the SHA-256 in zig-pins.txt (never against
+# the server) before it is unpacked. Messages go to stderr; the only stdout
+# line is the Zig path.
+#
+# Settings:
+#   JABR_ZIG_DOWNLOAD=0   never download: exit status 3, and callers use
+#                         zig on PATH instead
+#   JABR_CACHE_DIR        cache directory (default: %LOCALAPPDATA%\jabr)
+$ErrorActionPreference = 'Stop'
+$ProgressPreference = 'SilentlyContinue'
+
+function Fail([string]$message, [int]$code = 1) {
+    [Console]::Error.WriteLine("fetch-zig: $message")
+    exit $code
+}
+
+$pins = Join-Path $PSScriptRoot 'zig-pins.txt'
+if (-not (Test-Path -LiteralPath $pins)) { Fail "missing $pins" }
+$lines = Get-Content -LiteralPath $pins | Where-Object { $_ -and -not $_.StartsWith('#') }
+$version = ($lines | Where-Object { $_ -match '^version\s' } | ForEach-Object { ($_ -split '\s+')[1] }) | Select-Object -First 1
+if (-not $version) { Fail "no version in $pins" }
+
+$flag = "$env:JABR_ZIG_DOWNLOAD".Trim().ToLowerInvariant()
+if ($flag -in @('0', 'false', 'no', 'off')) {
+    # Callers then use zig on PATH.
+    exit 3
+} elseif ($flag -notin @('', '1', 'true', 'yes', 'on')) {
+    Fail "JABR_ZIG_DOWNLOAD=$env:JABR_ZIG_DOWNLOAD is not a boolean (use 1/true/yes/on or 0/false/no/off)"
+}
+
+$machine = $env:PROCESSOR_ARCHITEW6432
+if (-not $machine) { $machine = $env:PROCESSOR_ARCHITECTURE }
+switch ($machine) {
+    'AMD64' { $arch = 'x86_64' }
+    'ARM64' { $arch = 'aarch64' }
+    'x86' { $arch = 'x86' }
+    default { Fail "no Zig $version download is pinned for Windows on $machine; install Zig $version and set JABR_ZIG" }
+}
+$platform = "$arch-windows"
+$entry = $lines | Where-Object { ($_ -split '\s+')[0] -eq $platform } | Select-Object -First 1
+if (-not $entry) { Fail "no Zig $version download is pinned for $platform; install Zig $version and set JABR_ZIG" }
+$parts = $entry -split '\s+'
+$archive = $parts[1]
+$sha = $parts[2].ToLowerInvariant()
+
+$cache = $env:JABR_CACHE_DIR
+if (-not $cache) { $cache = Join-Path $env:LOCALAPPDATA 'jabr' }
+$dest = Join-Path $cache "zig-$version-$platform"
+$zig = Join-Path $dest 'zig.exe'
+if (Test-Path -LiteralPath $zig -PathType Leaf) {
+    Write-Output $zig
+    exit 0
+}
+
+New-Item -ItemType Directory -Force -Path $cache | Out-Null
+$work = Join-Path $cache (".fetch." + [Guid]::NewGuid().ToString('N'))
+New-Item -ItemType Directory -Path $work | Out-Null
+try {
+    # TLS 1.2 for Windows PowerShell 5.1.
+    [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+
+    # The Zig project asks automated downloaders to prefer its community
+    # mirrors (in random order), with ziglang.org as the last resort. The
+    # pinned hash makes every source equally trustworthy.
+    $sources = @()
+    try {
+        $list = (Invoke-WebRequest -UseBasicParsing -Uri 'https://ziglang.org/download/community-mirrors.txt').Content
+        if ($list -is [byte[]]) { $list = [Text.Encoding]::UTF8.GetString($list) }
+        $sources = @($list -split "`n" | ForEach-Object { $_.Trim() } | Where-Object { $_ -like 'https://*' } | Get-Random -Count ([int]::MaxValue) | ForEach-Object { "$_/$archive" + '?source=jabr' })
+    } catch { }
+    $sources += "https://ziglang.org/download/$version/$archive"
+
+    [Console]::Error.WriteLine("fetch-zig: downloading Zig $version for $platform (about 100 MB) into $cache")
+    $file = Join-Path $work $archive
+    $ok = $false
+    foreach ($url in $sources) {
+        try {
+            Invoke-WebRequest -UseBasicParsing -Uri $url -OutFile $file
+        } catch { continue }
+        $got = (Get-FileHash -Algorithm SHA256 -LiteralPath $file).Hash.ToLowerInvariant()
+        if ($got -eq $sha) { $ok = $true; break }
+        [Console]::Error.WriteLine("fetch-zig: $url has the wrong SHA-256 ($got); trying the next source")
+    }
+    if (-not $ok) { Fail "could not download a verified $archive; check the network, or install Zig $version and set JABR_ZIG" }
+
+    $x = Join-Path $work 'x'
+    Expand-Archive -LiteralPath $file -DestinationPath $x
+    $top = Join-Path $x ([IO.Path]::GetFileNameWithoutExtension($archive))
+    if (-not (Test-Path -LiteralPath (Join-Path $top 'zig.exe') -PathType Leaf)) {
+        Fail "$archive did not contain zig.exe"
+    }
+    # Another process may have finished first; either copy is the same release.
+    if (-not (Test-Path -LiteralPath $zig -PathType Leaf)) {
+        try { Move-Item -LiteralPath $top -Destination $dest } catch {
+            if (-not (Test-Path -LiteralPath $zig -PathType Leaf)) { Fail "could not move Zig into ${dest}: $_" }
+        }
+    }
+} finally {
+    Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue
+}
+Write-Output $zig

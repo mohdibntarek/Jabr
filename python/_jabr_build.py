@@ -151,6 +151,35 @@ def _resolve_zig(zig: str):
     return None
 
 
+def _fetch_zig(native: Path):
+    """The Zig release pinned in native/tools/zig-pins.txt: fetch-zig.sh (or
+    fetch-zig.ps1) reuses the per-user cached copy or downloads it, verified
+    against the pinned SHA-256. None when JABR_ZIG_DOWNLOAD=0 turns
+    downloading off; other failures are errors. The script's messages go
+    straight to stderr."""
+    tools = native / "tools"
+    if sys.platform.startswith("win"):
+        script = tools / "fetch-zig.ps1"
+        cmd = ["powershell", "-NoProfile", "-NonInteractive"]
+        cmd += ["-ExecutionPolicy", "Bypass", "-File", str(script)]
+    else:
+        script = tools / "fetch-zig.sh"
+        cmd = ["sh", str(script)]
+    if not script.is_file():
+        raise RuntimeError(f"{script}, which provides the pinned Zig, is missing")
+    proc = subprocess.run(cmd, stdout=subprocess.PIPE, text=True)
+    if proc.returncode == 3:
+        return None
+    lines = proc.stdout.strip().splitlines()
+    if proc.returncode != 0 or not lines:
+        raise RuntimeError(
+            "getting the pinned Zig failed (see the fetch-zig messages above); "
+            "set JABR_ZIG to an installed Zig 0.17+, or JABR_ZIG_DOWNLOAD=0 to "
+            "use `zig` on PATH"
+        )
+    return lines[-1].strip()
+
+
 def _build_lib(project_dir: Path, types: str):
     native = _native_dir(project_dir)
     if not _is_native_dir(native):
@@ -162,16 +191,21 @@ def _build_lib(project_dir: Path, types: str):
             f"valid tags are {', '.join(_ALL_TYPES)} or 'all'"
         )
     requested = (os.environ.get("JABR_ZIG") or "").strip()
-    zig = _resolve_zig(requested or "zig")
-    if zig is None:
+    if requested:
         # An explicitly requested Zig is used or reported, never treated as
         # "Zig not installed" (which would bundle an existing library).
-        if requested:
+        zig = _resolve_zig(requested)
+        if zig is None:
             raise RuntimeError(
                 f"the requested Zig {requested!r} (JABR_ZIG) was not found or is "
                 "not executable"
             )
-        return None
+    else:
+        # The pinned Zig release (downloaded once), so the build uses the Zig
+        # version Jabr is tested with; JABR_ZIG_DOWNLOAD=0 uses `zig` on PATH.
+        zig = _fetch_zig(native) or _resolve_zig("zig")
+        if zig is None:
+            return None
     start = time.time()
     subprocess.run(
         # capi.zig accepts only exact lowercase tags: pass the normalized list.
@@ -263,20 +297,21 @@ def _ensure_lib(project_dir: Path, required: bool = True):
     except (OSError, subprocess.CalledProcessError) as exc:
         if required:
             raise RuntimeError(
-                "Could not build libjabr for the Jabr Python package. "
-                "Install Zig 0.17+ (on PATH or JABR_ZIG) so the build can "
-                "produce a portable library under "
-                f"{_zig_out(_native_dir(project_dir), types)}, or set JABR_LIB "
-                f"to an existing shared library. Underlying error: {exc}"
+                "Could not build libjabr for the Jabr Python package under "
+                f"{_zig_out(_native_dir(project_dir), types)}. Set JABR_LIB to "
+                f"an existing shared library to bundle it instead. Underlying "
+                f"error: {exc}"
             ) from exc
         return None
     if lib is None and required:
         raise RuntimeError(
-            "libjabr was not found for the wheel. The build needs Zig 0.17+ "
-            "(on PATH or JABR_ZIG) to build a portable library under "
-            f"{_zig_out(_native_dir(project_dir), types)}, or set JABR_LIB to an "
-            "existing libjabr shared library. A library in native/zig-out/lib is "
-            "built for the host CPU, so it is bundled only when JABR_LIB names it."
+            "libjabr was not found for the wheel. The build needs Jabr's "
+            "native/ sources and Zig (the pinned release is downloaded unless "
+            "JABR_ZIG_DOWNLOAD=0; then Zig 0.17+ on PATH or JABR_ZIG) to build a "
+            f"portable library under {_zig_out(_native_dir(project_dir), types)}, "
+            "or set JABR_LIB to an existing libjabr shared library. A library in "
+            "native/zig-out/lib is built for the host CPU, so it is bundled only "
+            "when JABR_LIB names it."
         )
     return lib
 

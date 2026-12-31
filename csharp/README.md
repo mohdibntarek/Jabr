@@ -11,7 +11,8 @@ scalar types) remains available directly through `native/include/jabr.h`.
 ## Requirements and quick start
 
 - .NET SDK 8.0+
-- Zig 0.17+ for automatic native builds (or a prebuilt `libjabr`)
+- No Zig install needed: the first build downloads the pinned Zig release
+  (once, into the user cache, SHA-256 checked); `JABR_ZIG` uses your own
 - Git 2.29+ to clone the repository (SHA-256 object format)
 
 From the repository root:

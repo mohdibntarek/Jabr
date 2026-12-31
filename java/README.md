@@ -12,7 +12,8 @@ available through the C ABI in `native/include/jabr.h`.
 
 - JDK 22+ (tested with JDK 25; Kotlin/JVM works with any Kotlin version that
   targets a JDK with the FFM API)
-- Zig 0.17+ for automatic native builds (or a prebuilt `libjabr`)
+- No Zig install needed: the first build downloads the pinned Zig release
+  (once, into the user cache, SHA-256 checked); `JABR_ZIG` uses your own
 - Git 2.29+ to clone the repository (SHA-256 object format)
 
 From the repository root:

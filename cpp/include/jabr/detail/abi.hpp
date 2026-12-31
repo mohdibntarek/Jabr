@@ -499,15 +499,55 @@ class RequestedZigError : public Error {
         : Error("load", Status::InvalidArgument, 0, message) {}
 };
 
+// The Zig release pinned in native/tools/zig-pins.txt: fetch-zig.sh
+// (fetch-zig.ps1 on Windows) reuses the per-user cached copy or downloads it,
+// verified against the pinned SHA-256, and prints its path. Empty when
+// JABR_ZIG_DOWNLOAD=0 turns downloading off (`zig` on PATH is used instead).
+// The script's messages go straight to stderr.
+inline std::string pinned_zig(const std::filesystem::path& native) {
+    const auto tools = native / "tools";
+#ifdef _WIN32
+    const auto script = tools / "fetch-zig.ps1";
+    const std::string cmd = "powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File " +
+                            shell_quote(script.string());
+#else
+    const auto script = tools / "fetch-zig.sh";
+    const std::string cmd = "sh " + shell_quote(script.string());
+#endif
+    std::error_code ec;
+    if (!std::filesystem::is_regular_file(script, ec))
+        throw Error("load", Status::InvalidArgument, 0,
+                    script.string() +
+                        ", which provides the pinned Zig, is missing; set JABR_ZIG to a "
+                        "Zig 0.17+ binary");
+    const auto result = run_shell(cmd);
+    if (result.exit_code == 3)
+        return "";
+    const std::string out = trim(result.output);
+    const auto nl = out.find_last_of('\n');
+    const std::string path = trim(nl == std::string::npos ? out : out.substr(nl + 1));
+    if (result.exit_code != 0 || path.empty())
+        throw Error("load", Status::InvalidArgument, 0,
+                    "getting the pinned Zig failed (see the fetch-zig messages above); set "
+                    "JABR_ZIG to an installed Zig 0.17+, or JABR_ZIG_DOWNLOAD=0 to use zig "
+                    "on PATH");
+    return path;
+}
+
 inline std::filesystem::path build_native(const std::filesystem::path& native,
                                           const std::string& spec) {
     std::string zig = trim(env_string("JABR_ZIG"));
     const bool requested = !zig.empty();
-    if (zig.empty())
-        zig = "zig";
+    if (!requested) {
+        // By default the pinned Zig release, so the build uses the Zig
+        // version Jabr is tested with; JABR_ZIG_DOWNLOAD=0 uses zig on PATH.
+        zig = pinned_zig(native);
+        if (zig.empty())
+            zig = "zig";
+    }
     // Zig runs after a cd into native/, so a relative path (one with a
     // separator; a bare name is looked up on PATH) is made absolute first.
-    if (zig.find_first_of("/\\") != std::string::npos) {
+    if (requested && zig.find_first_of("/\\") != std::string::npos) {
         std::error_code ec;
         auto abs = std::filesystem::absolute(zig, ec);
         // Run as given it would name a path inside native/ instead.

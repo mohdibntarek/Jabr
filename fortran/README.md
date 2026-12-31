@@ -13,7 +13,8 @@ types remain available through the C ABI in `native/include/jabr.h`.
 - A Fortran 2008 compiler: GNU Fortran 9+ or LFortran 0.71+ (tested with
   gfortran 16 and LFortran 0.71)
 - CMake 3.16+
-- Zig 0.17+ for automatic native builds (or a prebuilt `libjabr`)
+- No Zig install needed: the first build downloads the pinned Zig release
+  (once, into the user cache, SHA-256 checked); `JABR_ZIG` uses your own
 - Git 2.29+ to clone the repository (SHA-256 object format)
 
 From the repository root:

@@ -319,19 +319,47 @@ else()
       endif()
     endif()
     if(zig_exe STREQUAL "")
-      # A separate result variable: find_program skips a variable that is
-      # already set, and zig_exe is set (to "") above.
-      unset(_jabr_zig_program CACHE)
-      find_program(_jabr_zig_program zig)
-      if(_jabr_zig_program)
-        set(zig_exe "${_jabr_zig_program}")
+      # By default the Zig release pinned in native/tools/zig-pins.txt:
+      # fetch-zig.sh (fetch-zig.ps1 on Windows) reuses the per-user cached
+      # copy or downloads it, verified against the pinned SHA-256, so the
+      # build uses the Zig version Jabr is tested with and needs nothing
+      # beyond CMake and the compilers. Its messages go straight to stderr.
+      # JABR_ZIG_DOWNLOAD=0 (exit status 3) uses zig on PATH instead.
+      if(WIN32)
+        set(_jabr_fetch "${native_dir}/tools/fetch-zig.ps1")
+        set(_jabr_fetch_cmd powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "${_jabr_fetch}")
+      else()
+        set(_jabr_fetch "${native_dir}/tools/fetch-zig.sh")
+        set(_jabr_fetch_cmd sh "${_jabr_fetch}")
+      endif()
+      if(NOT EXISTS "${_jabr_fetch}")
+        message(FATAL_ERROR "${_jabr_fetch}, which provides the pinned Zig, is missing; set JABR_ZIG to a Zig 0.17+ binary")
+      endif()
+      execute_process(COMMAND ${_jabr_fetch_cmd}
+        OUTPUT_VARIABLE _jabr_fetch_out
+        RESULT_VARIABLE _jabr_fetch_rc
+        OUTPUT_STRIP_TRAILING_WHITESPACE)
+      if(_jabr_fetch_rc EQUAL 3)
+        # A separate result variable: find_program skips a variable that is
+        # already set, and zig_exe is set (to "") above.
+        unset(_jabr_zig_program CACHE)
+        find_program(_jabr_zig_program zig)
+        if(_jabr_zig_program)
+          set(zig_exe "${_jabr_zig_program}")
+        endif()
+      elseif(_jabr_fetch_rc EQUAL 0 AND NOT _jabr_fetch_out STREQUAL "")
+        string(REGEX REPLACE "^.*[\r\n]" "" zig_exe "${_jabr_fetch_out}")
+        string(STRIP "${zig_exe}" zig_exe)
+        file(TO_CMAKE_PATH "${zig_exe}" zig_exe)
+      else()
+        message(FATAL_ERROR "getting the pinned Zig failed (see the fetch-zig messages above); set JABR_ZIG to an installed Zig 0.17+, or JABR_ZIG_DOWNLOAD=0 to use zig on PATH")
       endif()
     endif()
     if(NOT zig_exe)
       if(NOT jabr_lib STREQUAL "")
-        message(FATAL_ERROR "${jabr_lib} needs rebuilding, but Zig was not found; install Zig 0.17+ or set JABR_ZIG (or set JABR_AUTO_BUILD=OFF to use the existing library as is)")
+        message(FATAL_ERROR "${jabr_lib} needs rebuilding, but JABR_ZIG_DOWNLOAD=0 turns off downloading Zig and no zig is on PATH; install Zig 0.17+ or set JABR_ZIG (or set JABR_AUTO_BUILD=OFF to use the existing library as is)")
       else()
-        message(FATAL_ERROR "libjabr was not found and Zig was not found; install Zig 0.17+ or set JABR_LIB/JABR_ZIG")
+        message(FATAL_ERROR "libjabr was not found, JABR_ZIG_DOWNLOAD=0 turns off downloading Zig, and no zig is on PATH; install Zig 0.17+ or set JABR_LIB/JABR_ZIG")
       endif()
     else()
       # Keep every type the existing library exports, so a rebuild never

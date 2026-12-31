@@ -15,6 +15,7 @@ import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { findZig } from "./zig.mjs";
 
 const scriptDir = path.dirname(fileURLToPath(import.meta.url));
 const pkgRoot = path.resolve(scriptDir, "..", "..");
@@ -64,31 +65,6 @@ const wasiOnly = flags.has("--wasi-only");
 const libOnly = flags.has("--lib-only");
 const skipZig = flags.has("--skip-zig");
 
-function findZig() {
-  // An explicitly requested Zig is used or reported, never silently swapped
-  // for the `zig` on PATH.
-  const explicit = process.env.JABR_ZIG?.trim();
-  // Zig later runs inside native/, so a relative path (one with a
-  // separator; a bare name is looked up on PATH) is made absolute here.
-  const zig = explicit ? (/[\\/]/.test(explicit) ? path.resolve(explicit) : explicit) : "zig";
-  const res = spawnSync(zig, ["version"], { encoding: "utf8" });
-  if (res.error || res.status !== 0) {
-    if (explicit) {
-      throw new Error(
-        `the requested Zig '${explicit}' (JABR_ZIG) could not be run: ${res.error ? res.error.message : `exit code ${res.status}`}`,
-      );
-    }
-    return null;
-  }
-  const version = String(res.stdout || "").trim();
-  const [major, minor] = version.split(".").map(Number);
-  if (major > 0 || (major === 0 && minor >= 17)) return { zig, version };
-  const msg = `found ${zig} version ${version}, but Zig 0.17+ is required; set JABR_ZIG to a suitable Zig binary`;
-  if (explicit) throw new Error(msg);
-  process.stderr.write(`[jabr] ${msg}.\n`);
-  return null;
-}
-
 function runZig(zig, args, what) {
   process.stderr.write(`[jabr] ${zig} ${args.join(" ")} (${what})\n`);
   const res = spawnSync(zig, args, { cwd: nativeDir, stdio: "inherit" });
@@ -115,14 +91,14 @@ function nativeLibPath() {
 
 async function buildZig() {
   const types = requestedTypes();
-  const zigInfo = findZig();
+  const zigInfo = findZig(undefined, nativeDir);
   if (!zigInfo) {
     // Keep existing artifacts only if the ones these flags ask for exist.
     // The default build needs only jabr.wasm (the native backend is optional).
     const have = libOnly ? nativeLibPath() !== null : fs.existsSync(wasmTarget);
     if (have) {
       process.stderr.write(
-        `[jabr] Zig was not found; keeping the existing ${libOnly ? "native libjabr" : "typescript/jabr.wasm"}` +
+        `[jabr] JABR_ZIG_DOWNLOAD=0 and no Zig 0.17+ is on PATH; keeping the existing ${libOnly ? "native libjabr" : "typescript/jabr.wasm"}` +
           `${libOnly || wasiOnly ? "" : " and any existing native/zig-out/lib/libjabr.*"}. ` +
           "Install Zig 0.17+ and run `npm run build:zig` to rebuild.\n",
       );

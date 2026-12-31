@@ -219,6 +219,47 @@ function _lib_is_fresh(prefix::AbstractString, types::Vector{String})
     return true
 end
 
+# The Zig release pinned in native/tools/zig-pins.txt, kept for the session.
+const _PINNED_ZIG = Ref{Union{Nothing,String}}(nothing)
+
+# The `zig` builds run: `ENV["JABR_ZIG"]` when set, else the Zig release pinned
+# in native/tools/zig-pins.txt, which fetch-zig.sh (fetch-zig.ps1 on Windows)
+# reuses from the per-user cache or downloads, verified against the pinned
+# SHA-256, so every build uses the Zig version Jabr is tested with and
+# installing Jabr needs nothing beyond Julia. `ENV["JABR_ZIG_DOWNLOAD"] = "0"`
+# (exit status 3) uses `zig` on PATH instead. The script's messages go to stderr.
+function _zig_executable()
+    requested = strip(get(ENV, "JABR_ZIG", ""))
+    isempty(requested) || return String(requested)
+    _PINNED_ZIG[] === nothing || return _PINNED_ZIG[]
+    script = joinpath(
+        _NATIVE_DIR, "tools", Sys.iswindows() ? "fetch-zig.ps1" : "fetch-zig.sh"
+    )
+    isfile(script) || error(
+        "Jabr.Zig: $script, which provides the pinned Zig, is missing; set ENV[\"JABR_ZIG\"] " *
+        "to a Zig 0.17+ binary",
+    )
+    cmd = if Sys.iswindows()
+        `powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $script`
+    else
+        `sh $script`
+    end
+    out = IOBuffer()
+    proc = run(pipeline(ignorestatus(cmd); stdout=out, stderr=stderr))
+    proc.exitcode == 3 && return "zig"
+    lines = split(strip(String(take!(out))), r"\r?\n"; keepempty=false)
+    path = isempty(lines) ? "" : String(strip(last(lines)))
+    if proc.exitcode != 0 || isempty(path)
+        error(
+            "Jabr.Zig: getting the pinned Zig failed (see the fetch-zig messages above); set " *
+            "ENV[\"JABR_ZIG\"] to an installed Zig 0.17+, or ENV[\"JABR_ZIG_DOWNLOAD\"] = \"0\" " *
+            "to use `zig` on PATH",
+        )
+    end
+    _PINNED_ZIG[] = path
+    return path
+end
+
 # Identifies the `zig` a build runs (resolved path and mtime), so a recorded
 # build failure is retried once Zig is installed, upgraded or swapped.
 function _toolchain_id(zig::AbstractString)
@@ -268,7 +309,7 @@ function _check_failure_record(prefix, types, zig)
 end
 
 function _compile_zig_lib!(types::Vector{String})
-    zig = get(ENV, "JABR_ZIG", "zig")
+    zig = _zig_executable()
     spec = join(types, ",")
     prefix = _auto_prefix(types)
     mkpath(prefix)
@@ -342,7 +383,8 @@ function _run_zig_build(zig, spec, prefix, cachearg)
         throw(
             ErrorException(
                 "Jabr.Zig: could not run `$zig build lib -Dtypes=$spec` in $_NATIVE_DIR. " *
-                "Install Zig 0.17+ and make sure `zig` is on PATH (or set ENV[\"JABR_ZIG\"]), " *
+                "Set ENV[\"JABR_ZIG\"] to a Zig 0.17+ binary (by default the pinned Zig is " *
+                "downloaded; with ENV[\"JABR_ZIG_DOWNLOAD\"] = \"0\" `zig` on PATH is used), " *
                 "or disable automatic compilation with the Jabr preference `compile_zig = false` " *
                 "(manual builds and ENV[\"JABR_LIB\"] still work). Underlying error: " *
                 sprint(showerror, e),
@@ -390,7 +432,7 @@ function _ensure_zig_lib!()
     prefix = _auto_prefix(types)
     _lib_is_fresh(prefix, types) && return nothing
     # Do not repeat a build that already failed with these sources and `zig`.
-    _check_failure_record(prefix, types, get(ENV, "JABR_ZIG", "zig"))
+    _check_failure_record(prefix, types, _zig_executable())
     _compile_zig_lib!(types)
     return nothing
 end

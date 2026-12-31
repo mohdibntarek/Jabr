@@ -346,6 +346,56 @@ fn zig_target_args(target: &str, host: &str) -> ZigTarget {
     }
 }
 
+/// The Zig release pinned in native/tools/zig-pins.txt: fetch-zig.sh
+/// (fetch-zig.ps1 on Windows) reuses the per-user cached copy or downloads
+/// it, verified against the pinned SHA-256, and prints its path. `Ok(None)`
+/// when JABR_ZIG_DOWNLOAD=0 turns downloading off (`zig` on PATH is used
+/// instead). The script's messages go to stderr, which cargo shows when the
+/// build fails.
+fn pinned_zig(native: &Path) -> Result<Option<PathBuf>, String> {
+    let tools = native.join("tools");
+    let (script, mut cmd) = if cfg!(windows) {
+        let script = tools.join("fetch-zig.ps1");
+        let mut cmd = Command::new("powershell");
+        cmd.args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-File",
+        ]);
+        cmd.arg(&script);
+        (script, cmd)
+    } else {
+        let script = tools.join("fetch-zig.sh");
+        let mut cmd = Command::new("sh");
+        cmd.arg(&script);
+        (script, cmd)
+    };
+    if !script.is_file() {
+        return Err(format!(
+            "{}, which provides the pinned Zig, is missing; set JABR_ZIG to a Zig 0.17+ binary",
+            script.display()
+        ));
+    }
+    cmd.stderr(std::process::Stdio::inherit());
+    let out = cmd
+        .output()
+        .map_err(|e| format!("could not run {}: {e}", script.display()))?;
+    if out.status.code() == Some(3) {
+        return Ok(None);
+    }
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let path = stdout.lines().last().unwrap_or("").trim().to_string();
+    if !out.status.success() || path.is_empty() {
+        return Err(
+            "getting the pinned Zig failed (see the fetch-zig messages above); set JABR_ZIG to an installed Zig 0.17+, or JABR_ZIG_DOWNLOAD=0 to use `zig` on PATH"
+                .to_string(),
+        );
+    }
+    Ok(Some(PathBuf::from(path)))
+}
+
 fn build_lib(
     native: &Path,
     prefix: &Path,
@@ -354,7 +404,12 @@ fn build_lib(
     zig_target: &ZigTarget,
 ) -> Result<(), String> {
     let requested = env_path("JABR_ZIG");
-    let zig_path = requested.clone().unwrap_or_else(|| PathBuf::from("zig"));
+    // By default the pinned Zig release, so the build uses the Zig version
+    // Jabr is tested with; JABR_ZIG_DOWNLOAD=0 uses `zig` on PATH.
+    let zig_path = match requested.clone() {
+        Some(p) => p,
+        None => pinned_zig(native)?.unwrap_or_else(|| PathBuf::from("zig")),
+    };
     // Zig runs inside native/, and a build script cannot know the directory
     // cargo was started in (it runs in the crate directory, which for a
     // registry dependency is somewhere in cargo's cache), so a relative path
@@ -393,7 +448,7 @@ fn build_lib(
         }
         Err(e) => {
             return Err(format!(
-                "could not run `{zig} build lib -Dtypes={spec}` in {}: {e}. Install Zig 0.17+ or set JABR_ZIG, or set JABR_LIB to an existing libjabr library.",
+                "could not run `{zig} build lib -Dtypes={spec}` in {}: {e}. Install Zig 0.17+ or set JABR_ZIG (JABR_ZIG_DOWNLOAD=0 turns off the pinned Zig download), or set JABR_LIB to an existing libjabr library.",
                 native.display()
             ))
         }
@@ -424,6 +479,8 @@ fn main() {
         "JABR_LIB",
         "JABR_TYPES",
         "JABR_ZIG",
+        "JABR_ZIG_DOWNLOAD",
+        "JABR_CACHE_DIR",
         "JABR_NATIVE_DIR",
         "JABR_ZIG_TARGET",
         "JABR_ZIG_CPU",

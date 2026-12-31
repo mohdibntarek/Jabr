@@ -286,9 +286,50 @@ internal enum Loader {
         let error: JabrError
     }
 
+    /// The Zig release pinned in native/tools/zig-pins.txt: fetch-zig.sh
+    /// (fetch-zig.ps1 on Windows) reuses the per-user cached copy or downloads
+    /// it, verified against the pinned SHA-256, and prints its path. Nil when
+    /// JABR_ZIG_DOWNLOAD=0 turns downloading off (zig on PATH is used
+    /// instead). The script's messages go straight to stderr.
+    static func pinnedZig(_ nativeDir: URL) throws -> String? {
+        let tools = nativeDir.appendingPathComponent("tools")
+        let process = Process()
+        #if os(Windows)
+        let script = tools.appendingPathComponent("fetch-zig.ps1")
+        process.executableURL = try zigExecutable("powershell")
+        process.arguments = ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", script.path]
+        #else
+        let script = tools.appendingPathComponent("fetch-zig.sh")
+        process.executableURL = URL(fileURLWithPath: "/bin/sh")
+        process.arguments = [script.path]
+        #endif
+        guard FileManager.default.fileExists(atPath: script.path) else {
+            throw JabrError(message: "\(script.path), which provides the pinned Zig, is missing; set JABR_ZIG to a Zig 0.17+ binary")
+        }
+        let pipe = Pipe()
+        process.standardOutput = pipe
+        do {
+            try process.run()
+        } catch {
+            throw JabrError(message: "could not run \(script.path): \(error.localizedDescription)")
+        }
+        let data = pipe.fileHandleForReading.readDataToEndOfFile()
+        process.waitUntilExit()
+        if process.terminationStatus == 3 { return nil }
+        let out = (String(data: data, encoding: .utf8) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let path = (out.split(whereSeparator: { $0 == "\n" || $0 == "\r" }).last.map(String.init) ?? "")
+            .trimmingCharacters(in: .whitespaces)
+        if process.terminationStatus != 0 || path.isEmpty {
+            throw JabrError(message: "getting the pinned Zig failed (see the fetch-zig messages above); set JABR_ZIG to an installed Zig 0.17+, or JABR_ZIG_DOWNLOAD=0 to use zig on PATH")
+        }
+        return path
+    }
+
     static func buildNative(_ nativeDir: URL, spec: String) throws -> URL {
         let requested = env("JABR_ZIG") != nil
-        let zig = env("JABR_ZIG") ?? "zig"
+        // By default the pinned Zig release, so the build uses the Zig version
+        // Jabr is tested with; JABR_ZIG_DOWNLOAD=0 uses zig on PATH.
+        let zig = try env("JABR_ZIG") ?? pinnedZig(nativeDir) ?? "zig"
         let buildStart = Date()
         let process = Process()
         do {

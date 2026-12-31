@@ -29,8 +29,11 @@ compatibility namespace on top of the same kernels.
 ## Requirements
 
 - **R 4.1+** with a C compiler (Rtools on Windows)
-- **Zig 0.17+** to build `libjabr` from source (the package builds it
-  automatically during installation)
+- **Nothing else**: installing the package builds `libjabr` with the Zig release
+  Jabr pins (about 55 MB, downloaded once into the user cache and checked
+  against its SHA-256 in `native/tools/zig-pins.txt`); set `JABR_ZIG` to use
+  your own Zig 0.17+, or `JABR_ZIG_DOWNLOAD=0` to use the `zig` on `PATH`. A
+  prebuilt library can be selected with `JABR_LIB`.
 - On a source checkout the package uses `native/`; release tarballs carry a
   synced copy under `r/tools/native/`, so they install standalone.
 
