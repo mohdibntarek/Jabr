@@ -4061,7 +4061,8 @@ async function resolveNativeLibrary(options: LoadOptions): Promise<string> {
             tree,
             explicitTypes ?? "all",
           );
-          why = "zig build lib failed";
+          // Reached only when the build succeeded but installed no library.
+          why = `zig build lib succeeded but installed no libjabr in ${tree}/zig-out`;
         } catch (e: any) {
           if (e instanceof RequestedZigError) throw e;
           rebuilt = null;

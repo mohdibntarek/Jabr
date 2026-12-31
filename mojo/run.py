@@ -166,7 +166,8 @@ def resolve_library():
         )
 
     if auto_build and not usable(existing):
-        zig = os.environ.get("JABR_ZIG", "").strip() or "zig"
+        requested_zig = os.environ.get("JABR_ZIG", "").strip()
+        zig = requested_zig or "zig"
         # Zig runs inside native/, so a relative path (one with a separator;
         # a bare name is looked up on PATH) is made absolute here first.
         if os.sep in zig or (os.altsep and os.altsep in zig):
@@ -189,6 +190,11 @@ def resolve_library():
                 text=True,
             )
         except OSError as exc:
+            if requested_zig:
+                # The JABR_ZIG setting is what needs fixing.
+                raise SystemExit(
+                    f"could not run the requested Zig {zig} (JABR_ZIG): {exc}"
+                )
             if existing is not None:
                 rebuild_failed(f"could not run Zig ({zig}): {exc}")
             raise SystemExit(f"could not run Zig ({zig}): {exc}")

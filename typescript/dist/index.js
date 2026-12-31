@@ -158,6 +158,7 @@ function isComplexValue(value) {
 function realScalarValue(tag, value) {
   if (typeof value === "number") return value;
   const c = toComplex(value);
+  if (Number.isNaN(c.im)) return NaN;
   if (c.im !== 0)
     throw new InvalidArgument(
       `cannot use the complex value ${c.re}${c.im < 0 ? "-" : "+"}${Math.abs(c.im)}i with real dtype ${tag}; use a complex dtype`

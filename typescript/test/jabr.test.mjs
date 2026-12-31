@@ -568,6 +568,14 @@ for (const target of ["frontend", "backend"]) {
     // A complex alpha is never applied to a real vector by dropping its
     // imaginary part.
     assert.throws(() => jabr.BLAS.tpmv({ re: 0, im: 2 }, P, jabr.vector([1, 1])), /complex/);
+    // A NaN pivot gives NaN, not a complex-value error.
+    const nanDet = jabr.logabsdet(
+      jabr.rowMajor([
+        [NaN, 1],
+        [1, 1],
+      ]),
+    );
+    assert.ok(nanDet.every(Number.isNaN), String(nanDet));
     assert.deepEqual(jabr.BLAS.tpmv({ re: 3, im: 0 }, P, jabr.vector([1, 1])).toArray(), [3, 3]);
 
     if (!jabr.hasType("c64")) return;

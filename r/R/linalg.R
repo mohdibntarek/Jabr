@@ -267,6 +267,9 @@ jabr_det <- function(A, check = FALSE, threads = NULL, workspace = NULL) {
   }
   if (is.complex(parts)) {
     sign <- prod(.jabr_unit(parts))
+    # Rounding over many factors drifts |sign| from 1; renormalize.
+    m <- Mod(sign)
+    if (is.finite(m) && m > 0) sign <- sign / m
   } else {
     sign <- if (sum(parts < 0) %% 2L == 1L) -1L else 1L
   }
