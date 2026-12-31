@@ -18,7 +18,7 @@ from ._array import (
     result_array,
     to_numpy,
 )
-from ._errors import DimensionMismatch, SingularError
+from ._errors import DimensionMismatch, InvalidArgument, SingularError
 from ._lib import (
     OP_C,
     OP_J,
@@ -1217,8 +1217,12 @@ def inv(a, *, check=True, threads=None, workspace=None, dtype=None):
     return F.solve(eye, threads=threads, workspace=workspace)
 
 
-def det(a, *, check=True, threads=None, workspace=None, dtype=None):
-    """Determinant via LU factorization."""
+def det(a, *, check=False, threads=None, workspace=None, dtype=None):
+    """Determinant via LU factorization.
+
+    A singular matrix has determinant zero (as in Julia and NumPy), so the LU
+    singularity check is off by default.
+    """
     arr = to_numpy(a)
     if arr is None:
         raise TypeError("det() cannot use None")
@@ -1229,7 +1233,30 @@ def det(a, *, check=True, threads=None, workspace=None, dtype=None):
     return F.det()
 
 
-def slogdet(a, *, check=True, threads=None, workspace=None, dtype=None):
+def _unit(z):
+    """``z / |z|`` elementwise, with infinite components treated as +-1 (and the
+    finite components of an infinite value as 0), so an infinite pivot keeps
+    its sign instead of giving ``inf / inf = nan``."""
+    if not np.iscomplexobj(z):
+        return np.sign(z)
+    re, im = z.real, z.imag
+    inf = np.isinf(re) | np.isinf(im)
+
+    def _inf_unit(x):
+        return np.where(np.isinf(x), np.sign(x), np.where(np.isnan(x), x, 0))
+
+    re = np.where(inf, _inf_unit(re), re)
+    im = np.where(inf, _inf_unit(im), im)
+    # Scale by the larger component first, so a finite pivot whose modulus
+    # overflows (1.5e308+1.5e308j) still has a direction.
+    big = np.maximum(np.abs(re), np.abs(im))
+    scale = np.where((big > 0) & np.isfinite(big), big, 1)
+    re, im = re / scale, im / scale
+    w = re + 1j * im
+    return (w / np.abs(w)).astype(z.dtype)
+
+
+def slogdet(a, *, check=False, threads=None, workspace=None, dtype=None):
     """Sign and log-absolute-determinant via LU factorization."""
     arr = to_numpy(a)
     if arr is None:
@@ -1239,29 +1266,46 @@ def slogdet(a, *, check=True, threads=None, workspace=None, dtype=None):
     dt, [aa] = prepare_operands(arr, dtype=dtype)
     F = LUFactor(aa, check=check, threads=threads, workspace=workspace, dtype=dt)
     diag = np.diag(F.factors)
+    # A NaN pivot (NaN input) makes the result undefined, even when another
+    # pivot is zero (as in Julia, where -Inf + NaN is NaN).
+    # A zero pivot with an infinite one is NaN too (-Inf + Inf, as in Julia).
+    # "Infinite" means an infinite modulus, which finite complex parts can
+    # reach (1e308+1e308j); complex64 is widened as for log|det| below.
+    wide = diag.astype(np.complex128) if diag.dtype == np.complex64 else diag
+    infinite = np.isinf(np.abs(wide))
+    if np.any(np.isnan(diag)) or (np.any(diag == 0) and np.any(infinite)):
+        nan = complex(np.nan, np.nan) if np.iscomplexobj(diag) else np.nan
+        return dt.type(nan), np.asarray(np.nan, dtype=aa.real.dtype)[()]
     if np.any(diag == 0):
         sign = dt.type(0)
         return sign, np.asarray(-np.inf, dtype=aa.real.dtype)[()]
-    logabs = np.sum(np.log(np.abs(diag)))
-    prod = np.asarray(1, dtype=dt)
-    for value in diag:
-        prod = prod * value
-    p = F.p
-    parity = 0
-    for i in range(p.size):
-        for j in range(i + 1, p.size):
-            if p[i] > p[j]:
-                parity ^= 1
-    if parity:
-        prod = -prod
-    if prod == 0:
-        sign = dt.type(0)
-    else:
-        sign = prod / np.abs(prod)
-    return sign, np.asarray(logabs, dtype=aa.real.dtype)[()]
+    # Widen complex64 so a finite pivot's modulus cannot overflow float32.
+    if diag.dtype == np.complex64:
+        diag = diag.astype(np.complex128)
+    absdiag = np.abs(diag)
+    logabs = np.sum(np.log(absdiag))
+    # Multiply unit-modulus pivot signs rather than the pivots themselves: the
+    # product of the pivots over- or underflows long before log|det| does.
+    sign = np.prod(_unit(diag))
+    if np.iscomplexobj(sign):
+        sign = sign / np.abs(sign)
+    # Permutation parity from its cycle decomposition.
+    p = np.asarray(F.p)
+    seen = np.zeros(p.size, dtype=bool)
+    cycles = 0
+    for start in range(p.size):
+        if not seen[start]:
+            cycles += 1
+            k = start
+            while not seen[k]:
+                seen[k] = True
+                k = int(p[k])
+    if (p.size - cycles) % 2:
+        sign = -sign
+    return dt.type(sign), np.asarray(logabs, dtype=aa.real.dtype)[()]
 
 
-def logabsdet(a, *, check=True, threads=None, workspace=None, dtype=None):
+def logabsdet(a, *, check=False, threads=None, workspace=None, dtype=None):
     """Julia-style log-absolute-determinant: returns ``(logabs, sign)``.
 
     This is the reverse tuple order of NumPy's ``slogdet`` ``(sign, logabs)``.
@@ -1272,7 +1316,7 @@ def logabsdet(a, *, check=True, threads=None, workspace=None, dtype=None):
     return logabs, sign
 
 
-def logdet(a, *, check=True, threads=None, workspace=None, dtype=None):
+def logdet(a, *, check=False, threads=None, workspace=None, dtype=None):
     """Julia-style log-determinant (``log(abs(det))`` for positive real det).
 
     Raises ``ValueError`` when a real matrix has a negative determinant, as
@@ -1284,6 +1328,9 @@ def logdet(a, *, check=True, threads=None, workspace=None, dtype=None):
         arr, check=check, threads=threads, workspace=workspace, dtype=dt
     )
     if sign == 0:
+        # As in Julia, a complex matrix's logdet is complex even when singular.
+        if np.iscomplexobj(arr):
+            return np.asarray(complex(-np.inf, 0.0), dtype=dt)[()]
         return np.asarray(-np.inf, dtype=arr.real.dtype)[()]
     if np.iscomplexobj(arr):
         return np.asarray(logabs + np.log(sign), dtype=dt)[()]
@@ -1847,12 +1894,37 @@ def lu_solve(lu_and_piv, b, *, trans="N", threads=None, workspace=None):
     """Solve from the ``(lu, piv)`` pair returned by :func:`lu_factor`."""
     lu_arr, piv = lu_and_piv
     lu_np = to_numpy(lu_arr)
-    piv_np = np.asarray(piv, dtype=np.intp)
+    piv_raw = np.asarray(piv)
+    # An empty list (dtype float64) is the pivots of a 0x0 matrix.
+    if piv_raw.size and piv_raw.dtype.kind not in "iu":
+        raise TypeError(f"piv must hold integers, got dtype {piv_raw.dtype}")
+    piv_np = piv_raw.astype(np.intp)
     if lu_np is None or lu_np.ndim != 2:
         raise TypeError("lu must be a 2-D array")
     m, n = lu_np.shape
     if m != n:
         raise DimensionMismatch("lu_solve requires a square compact LU matrix")
+    if trans in ("N", "n", 0, None):
+        op = None
+    elif trans in ("T", "t", 1):
+        op = OP_T
+    elif trans in ("C", "c", "H", "h", 2):
+        op = OP_C
+    else:
+        raise InvalidArgument(
+            f"trans must be 'N', 'T' or 'C' (or 0, 1, 2), got {trans!r}"
+        )
+    # NumPy would wrap a negative pivot to the last rows and silently solve a
+    # different system, so the pivots are checked like lu_factor's output.
+    if piv_np.ndim != 1 or piv_np.shape[0] != min(m, n):
+        raise DimensionMismatch(
+            f"piv must be a 1-D array of {min(m, n)} pivots, got shape {piv_np.shape}"
+        )
+    for i, q in enumerate(piv_np):
+        if not i <= q < m:
+            raise InvalidArgument(
+                f"piv[{i}] = {int(q)} is not a valid 0-based pivot (it must be in [{i}, {m}))"
+            )
     dt = normalize_dtype(lu_np.dtype)
     ws = resolve_workspace(workspace, dt)
     threads = check_threads(threads)
@@ -1869,10 +1941,9 @@ def lu_solve(lu_and_piv, b, *, trans="N", threads=None, workspace=None):
     F._p = p
     F.info = 0
     F._workspace = ws
-    if trans in ("N", "n", 0, None):
+    if op is None:
         return F.solve(b, threads=threads, workspace=ws)
     # Transposed solves: solve U^T L^T P x = b or U^H L^H P x = b.
-    op = OP_C if trans in ("C", "c", "H", "h", 2) else OP_T
     work, is_vec, _ = _normalize_rhs_linear(b, dt, n)
     # Apply P after solving transposed factors: P x = (LU)^-T b.
     _capi.trsm(

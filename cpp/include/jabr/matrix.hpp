@@ -5,6 +5,8 @@
 
 #include <cassert>
 #include <initializer_list>
+#include <limits>
+#include <stdexcept>
 #include <thread>
 #include <type_traits>
 #include <utility>
@@ -39,11 +41,7 @@ template <typename T> class Matrix {
 
     Matrix() = default;
     Matrix(Index rows, Index cols)
-        : rows_(rows), cols_(cols), data_(static_cast<std::size_t>(rows * cols), T{}) {
-        if (rows < 0 || cols < 0) {
-            throw std::invalid_argument("jabr: negative matrix dimensions");
-        }
-    }
+        : rows_(rows), cols_(cols), data_(checked_size(rows, cols), T{}) {}
 
     Matrix(std::initializer_list<std::initializer_list<T>> rows) {
         if (rows.size() == 0)
@@ -61,7 +59,7 @@ template <typename T> class Matrix {
     }
 
     template <typename U>
-    Matrix(const Matrix<U>& other)
+    explicit Matrix(const Matrix<U>& other)
         : rows_(other.rows()), cols_(other.cols()), data_(static_cast<std::size_t>(other.size())) {
         for (Index i = 0; i < size(); ++i)
             data_[static_cast<std::size_t>(i)] = static_cast<T>(other.data()[i]);
@@ -108,11 +106,9 @@ template <typename T> class Matrix {
     }
 
     void resize(Index rows, Index cols) {
-        if (rows < 0 || cols < 0)
-            throw std::invalid_argument("jabr: negative matrix dimensions");
+        data_.assign(checked_size(rows, cols), T{});
         rows_ = rows;
         cols_ = cols;
-        data_.assign(static_cast<std::size_t>(rows * cols), T{});
     }
     void fill(T value) { std::fill(data_.begin(), data_.end(), value); }
     void fillZero() { fill(T{}); }
@@ -195,6 +191,16 @@ template <typename T> class Matrix {
     Matrix inv() const;
 
   private:
+    // Validates dimensions before any allocation (a negative or overflowing
+    // product would otherwise turn into a huge size_t).
+    static std::size_t checked_size(Index rows, Index cols) {
+        if (rows < 0 || cols < 0)
+            throw std::invalid_argument("jabr: negative matrix dimensions");
+        if (cols != 0 && rows > std::numeric_limits<Index>::max() / cols)
+            throw std::length_error("jabr: matrix dimensions overflow");
+        return static_cast<std::size_t>(rows * cols);
+    }
+
     Index rows_ = 0;
     Index cols_ = 0;
     std::vector<T> data_;
@@ -208,10 +214,7 @@ template <typename T> class Vector {
     using Index = std::ptrdiff_t;
 
     Vector() = default;
-    explicit Vector(Index n) : data_(static_cast<std::size_t>(n), T{}) {
-        if (n < 0)
-            throw std::invalid_argument("jabr: negative vector size");
-    }
+    explicit Vector(Index n) : data_(checked_size(n), T{}) {}
     Vector(std::initializer_list<T> values) : data_(values) {}
     explicit Vector(const std::vector<T>& values) : data_(values) {}
     Vector(const Matrix<T>& m) {
@@ -282,6 +285,12 @@ template <typename T> class Vector {
     }
 
   private:
+    static std::size_t checked_size(Index n) {
+        if (n < 0)
+            throw std::invalid_argument("jabr: negative vector size");
+        return static_cast<std::size_t>(n);
+    }
+
     std::vector<T> data_;
 };
 
@@ -380,8 +389,19 @@ template <typename T> class Workspace {
     // Raw-ish BLAS calls on Matrix/Vector
     // ------------------------------------------------------------------
 
+    // libjabr requires outputs not to alias inputs (aliasing silently corrupts
+    // the result). Matrix and Vector own their storage, so aliasing means
+    // passing the same object twice.
+    static void require_distinct(const char* op, const void* out,
+                                 std::initializer_list<const void*> ins) {
+        for (const void* in : ins)
+            if (in == out)
+                throw Error(op, Status::InvalidArgument, 0, "output must not alias an input");
+    }
+
     void gemm(Matrix<T>& C, const Matrix<T>& A, const Matrix<T>& B, T alpha = T(1), T beta = T(0),
               Op opA = Op::N, Op opB = Op::N, std::size_t threads = 1) const {
+        require_distinct("Gemm", &C, {&A, &B});
         detail::RawMatrix c = matrix_desc(C);
         const detail::RawMatrix a = matrix_desc(A);
         const detail::RawMatrix b = matrix_desc(B);
@@ -392,6 +412,7 @@ template <typename T> class Workspace {
 
     void gemmt(Matrix<T>& C, const Matrix<T>& A, const Matrix<T>& B, T alpha = T(1), T beta = T(0),
                bool upper = true, Op opA = Op::N, Op opB = Op::N, std::size_t threads = 1) const {
+        require_distinct("Gemmt", &C, {&A, &B});
         detail::RawMatrix c = matrix_desc(C);
         const detail::RawMatrix a = matrix_desc(A);
         const detail::RawMatrix b = matrix_desc(B);
@@ -403,6 +424,7 @@ template <typename T> class Workspace {
     void rankk(Matrix<T>& C, const Matrix<T>& A, const Matrix<T>* B = nullptr, T alpha = T(1),
                T beta = T(0), bool upper = true, bool hermitian = false, Op opA = Op::N,
                Op opB = Op::N, std::size_t threads = 1) const {
+        require_distinct("RankK", &C, {&A, B});
         detail::RawMatrix c = matrix_desc(C);
         const detail::RawMatrix a = matrix_desc(A);
         detail::RawMatrix b{};
@@ -419,6 +441,7 @@ template <typename T> class Workspace {
     void symm(Matrix<T>& C, const Matrix<T>& A, const Matrix<T>& B, T alpha = T(1), T beta = T(0),
               bool upper = true, bool hermitian = false, bool conjA = false, Op opB = Op::N,
               bool sideLeft = true, std::size_t threads = 1) const {
+        require_distinct("Symm", &C, {&A, &B});
         detail::RawMatrix c = matrix_desc(C);
         const detail::RawMatrix a = matrix_desc(A);
         const detail::RawMatrix b = matrix_desc(B);
@@ -430,6 +453,7 @@ template <typename T> class Workspace {
 
     void trmm(const Matrix<T>& A, Matrix<T>& X, T alpha = T(1), bool upper = true, Op opA = Op::N,
               bool unit = false, bool sideLeft = true, std::size_t threads = 1) const {
+        require_distinct("Trmm", &X, {&A});
         const detail::RawMatrix a = matrix_desc(A);
         detail::RawMatrix x = matrix_desc(X);
         int status = api().trmm(ptr_, &a, upper ? 1 : 0, op_code(opA), unit ? 1 : 0, &x, &alpha,
@@ -439,6 +463,7 @@ template <typename T> class Workspace {
 
     void trsm(const Matrix<T>& A, Matrix<T>& X, T alpha = T(1), bool upper = true, Op opA = Op::N,
               bool unit = false, bool sideLeft = true, std::size_t threads = 1) const {
+        require_distinct("Trsm", &X, {&A});
         const detail::RawMatrix a = matrix_desc(A);
         detail::RawMatrix x = matrix_desc(X);
         int status = api().trsm(ptr_, &a, upper ? 1 : 0, op_code(opA), unit ? 1 : 0, &x, &alpha,
@@ -484,12 +509,14 @@ template <typename T> class Workspace {
         return out;
     }
     void axpy(T alpha, const Vector<T>& x, Vector<T>& y) const {
+        require_distinct("Axpy", &y, {&x});
         detail::RawVector xd = vector_desc(x);
         detail::RawVector yd = vector_desc(y);
         int status = api().axpy(&alpha, &xd, &yd);
         detail::check_status(status, "Axpy");
     }
     void axpby(T alpha, const Vector<T>& x, T beta, Vector<T>& y) const {
+        require_distinct("Axpby", &y, {&x});
         detail::RawVector xd = vector_desc(x);
         detail::RawVector yd = vector_desc(y);
         int status = api().axpby(&alpha, &xd, &beta, &yd);
@@ -501,18 +528,21 @@ template <typename T> class Workspace {
         detail::check_status(status, "Scal");
     }
     void copy(const Vector<T>& x, Vector<T>& y) const {
+        require_distinct("Copy", &y, {&x});
         detail::RawVector xd = vector_desc(x);
         detail::RawVector yd = vector_desc(y);
         int status = api().copy(&xd, &yd);
         detail::check_status(status, "Copy");
     }
     void swap(Vector<T>& x, Vector<T>& y) const {
+        require_distinct("Swap", &x, {&y});
         detail::RawVector xd = vector_desc(x);
         detail::RawVector yd = vector_desc(y);
         int status = api().swap(&xd, &yd);
         detail::check_status(status, "Swap");
     }
     void rot(Vector<T>& x, Vector<T>& y, Real c, T s) const {
+        require_distinct("Rot", &x, {&y});
         detail::RawVector xd = vector_desc(x);
         detail::RawVector yd = vector_desc(y);
         int status = api().rot(&xd, &yd, &c, &s);
@@ -523,6 +553,7 @@ template <typename T> class Workspace {
         detail::check_status(status, "Rotg");
     }
     void rotm(Vector<T>& x, Vector<T>& y, const std::array<Real, 5>& param) const {
+        require_distinct("Rotm", &x, {&y});
         if constexpr (detail::ScalarTraits<T>::is_complex) {
             throw Error("Rotm", Status::InvalidArgument, 0,
                         "operation is only defined for real scalar types");
@@ -547,6 +578,7 @@ template <typename T> class Workspace {
 
     void gemv(Vector<T>& y, const Matrix<T>& A, const Vector<T>& x, T alpha = T(1), T beta = T(0),
               Op opA = Op::N) const {
+        require_distinct("Gemv", &y, {&x});
         const detail::RawMatrix a = matrix_desc(A);
         detail::RawVector xd = vector_desc(x);
         detail::RawVector yd = vector_desc(y);
@@ -556,6 +588,7 @@ template <typename T> class Workspace {
 
     void symv(Vector<T>& y, const Matrix<T>& A, const Vector<T>& x, T alpha = T(1), T beta = T(0),
               bool upper = true, bool hermitian = false, bool conjA = false) const {
+        require_distinct("Symv", &y, {&x});
         const detail::RawMatrix a = matrix_desc(A);
         detail::RawVector xd = vector_desc(x);
         detail::RawVector yd = vector_desc(y);
@@ -676,9 +709,10 @@ template <typename T> inline T Matrix<T>::dot(const Matrix& other) const {
     if (rows_ != other.rows_ || cols_ != other.cols_) {
         throw std::invalid_argument("jabr: matrix dot dimension mismatch");
     }
-    detail::RawVector x{static_cast<void*>(data()), static_cast<std::size_t>(size()), 1};
-    detail::RawVector y{static_cast<void*>(other.data()), static_cast<std::size_t>(other.size()),
-                        1};
+    detail::RawVector x{const_cast<void*>(static_cast<const void*>(data())),
+                        static_cast<std::size_t>(size()), 1};
+    detail::RawVector y{const_cast<void*>(static_cast<const void*>(other.data())),
+                        static_cast<std::size_t>(other.size()), 1};
     T out{};
     const auto& api = detail::api<T>();
     int status = api.dotc(&x, &y, &out);

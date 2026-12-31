@@ -5,7 +5,7 @@
 use crate::error::Error;
 use std::ffi::{c_char, c_int, c_void, CStr, CString};
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock};
 
 /// C `jabr_matrix`.
 #[repr(C)]
@@ -52,13 +52,18 @@ mod platform {
         fn dlopen(filename: *const c_char, flags: c_int) -> *mut c_void;
         fn dlsym(handle: *mut c_void, symbol: *const c_char) -> *mut c_void;
         fn dlerror() -> *const c_char;
+        fn dlclose(handle: *mut c_void) -> c_int;
+    }
+
+    pub unsafe fn close(handle: *mut c_void) {
+        dlclose(handle);
     }
 
     pub fn open(path: &Path) -> Result<*mut c_void, String> {
-        let s = path
-            .to_str()
-            .ok_or_else(|| format!("non-UTF-8 library path: {}", path.display()))?;
-        let c = CString::new(s).map_err(|_| "library path contains NUL".to_string())?;
+        use std::os::unix::ffi::OsStrExt;
+        // The path's raw bytes, so a non-UTF-8 path loads too.
+        let c = CString::new(path.as_os_str().as_bytes())
+            .map_err(|_| "library path contains NUL".to_string())?;
         let handle = unsafe { dlopen(c.as_ptr(), 2) }; // RTLD_NOW
         if handle.is_null() {
             let e = unsafe { dlerror() };
@@ -88,19 +93,27 @@ mod platform {
     use super::*;
 
     extern "system" {
-        fn LoadLibraryA(filename: *const c_char) -> *mut c_void;
+        fn LoadLibraryW(filename: *const u16) -> *mut c_void;
         fn GetProcAddress(handle: *mut c_void, name: *const c_char) -> *mut c_void;
         fn GetLastError() -> u32;
+        fn FreeLibrary(handle: *mut c_void) -> c_int;
+    }
+
+    pub unsafe fn close(handle: *mut c_void) {
+        FreeLibrary(handle);
     }
 
     pub fn open(path: &Path) -> Result<*mut c_void, String> {
-        let s = path
-            .to_str()
-            .ok_or_else(|| format!("non-UTF-8 library path: {}", path.display()))?;
-        let c = CString::new(s).map_err(|_| "library path contains NUL".to_string())?;
-        let handle = unsafe { LoadLibraryA(c.as_ptr()) };
+        use std::os::windows::ffi::OsStrExt;
+        // UTF-16, so paths outside the ANSI code page load too.
+        let wide: Vec<u16> = path.as_os_str().encode_wide().collect();
+        if wide.contains(&0) {
+            return Err("library path contains NUL".to_string());
+        }
+        let wide: Vec<u16> = wide.into_iter().chain(std::iter::once(0)).collect();
+        let handle = unsafe { LoadLibraryW(wide.as_ptr()) };
         if handle.is_null() {
-            return Err(format!("LoadLibraryA failed (Windows error {})", unsafe {
+            return Err(format!("LoadLibraryW failed (Windows error {})", unsafe {
                 GetLastError()
             }));
         }
@@ -129,6 +142,8 @@ mod platform {
     pub unsafe fn symbol(_handle: *mut c_void, _name: &str) -> Option<*mut c_void> {
         None
     }
+
+    pub unsafe fn close(_handle: *mut c_void) {}
 }
 
 unsafe fn transmute_sym<F: Copy>(ptr: *mut c_void) -> F {
@@ -226,43 +241,72 @@ fn lib_names() -> &'static [&'static str] {
     }
 }
 
+/// `p` made absolute: the system loader searches its own paths for a bare
+/// name such as "libjabr.so" instead of using the file found here.
+fn absolute(p: PathBuf) -> PathBuf {
+    if p.is_relative() {
+        if let Ok(cwd) = std::env::current_dir() {
+            return cwd.join(p);
+        }
+    }
+    p
+}
+
 fn find_lib_in(dir: &Path) -> Option<PathBuf> {
     for name in lib_names() {
         let p = dir.join(name);
         if p.is_file() {
-            return Some(p);
+            return Some(absolute(p));
         }
     }
     None
 }
 
-fn resolve_path() -> Result<PathBuf, Error> {
-    if let Ok(explicit) = std::env::var("JABR_LIB") {
-        if !explicit.trim().is_empty() {
-            let p = PathBuf::from(explicit);
-            if p.is_dir() {
-                return find_lib_in(&p).ok_or_else(|| {
-                    Error::new(
-                        "load",
-                        crate::error::Status::InvalidArgument,
-                        format!("JABR_LIB={} does not contain libjabr", p.display()),
-                    )
-                });
+/// A path from the environment: surrounding whitespace is dropped (for a
+/// UTF-8 value) and a blank value counts as unset. A non-UTF-8 value is used
+/// as given, so any valid path works.
+fn env_path(name: &str) -> Option<PathBuf> {
+    let raw = std::env::var_os(name)?;
+    match raw.to_str() {
+        Some(s) => {
+            let t = s.trim();
+            if t.is_empty() {
+                None
+            } else {
+                Some(PathBuf::from(t))
             }
-            if p.is_file() {
-                return Ok(p);
-            }
-            return Err(Error::new(
-                "load",
-                crate::error::Status::InvalidArgument,
-                format!("JABR_LIB={} does not exist", p.display()),
-            ));
         }
+        None => Some(PathBuf::from(raw)),
+    }
+}
+
+fn resolve_path() -> Result<PathBuf, Error> {
+    if let Some(p) = env_path("JABR_LIB") {
+        if p.is_dir() {
+            return find_lib_in(&p).ok_or_else(|| {
+                Error::new(
+                    "load",
+                    crate::error::Status::InvalidArgument,
+                    format!("JABR_LIB={} does not contain libjabr", p.display()),
+                )
+            });
+        }
+        if p.is_file() {
+            return Ok(absolute(p));
+        }
+        return Err(Error::new(
+            "load",
+            crate::error::Status::InvalidArgument,
+            format!("JABR_LIB={} does not exist", p.display()),
+        ));
     }
     let default = PathBuf::from(env!("JABR_DEFAULT_LIB"));
     if default.is_file() {
         return Ok(default);
     }
+    // A deployed program may ship libjabr next to itself (or in lib/ there).
+    // No other tree is searched: another checkout's library may have other
+    // types or an older ABI than the one this crate was built against.
     if let Ok(exe) = std::env::current_exe() {
         if let Some(dir) = exe.parent() {
             if let Some(p) = find_lib_in(&dir.join("lib")) {
@@ -273,21 +317,13 @@ fn resolve_path() -> Result<PathBuf, Error> {
             }
         }
     }
-    let native = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("..")
-        .join("native")
-        .join("zig-out")
-        .join("lib");
-    if let Some(p) = find_lib_in(&native) {
-        return Ok(p);
-    }
     Err(Error::new(
         "load",
         crate::error::Status::InvalidArgument,
         format!(
-            "could not find libjabr (expected {}{}; build `zig build lib` in native/ or set JABR_LIB)",
-            native.display(),
-            if native.as_os_str().is_empty() { "" } else { "/" }
+            "could not find libjabr: {} (found when this crate was built) no longer exists \
+             and none ships next to the executable; rebuild the crate, or set JABR_LIB",
+            default.display()
         ),
     ))
 }
@@ -301,7 +337,17 @@ fn load_library() -> Result<Library, Error> {
             format!("{}: {e}", path.display()),
         )
     })?;
-    unsafe {
+    // A library that fails the checks below (wrong ABI, missing symbols) is
+    // unloaded rather than leaked.
+    let bound = unsafe { bind_library(handle, &path) };
+    if bound.is_err() {
+        unsafe { platform::close(handle) };
+    }
+    bound
+}
+
+unsafe fn bind_library(handle: *mut c_void, path: &Path) -> Result<Library, Error> {
+    {
         let load_err = |e: Error| e;
         let version: unsafe extern "C" fn() -> c_int =
             transmute_sym(platform::symbol(handle, "jabr_version").ok_or_else(|| {
@@ -352,15 +398,33 @@ fn load_library() -> Result<Library, Error> {
     }
 }
 
-static LIBRARY: OnceLock<Result<Library, Error>> = OnceLock::new();
-
-/// Loads libjabr once and returns the process-wide library handle.
-pub fn library() -> Result<&'static Library, Error> {
-    let res = LIBRARY.get_or_init(load_library);
-    match res {
-        Ok(lib) => Ok(lib),
-        Err(e) => Err(e.clone()),
+/// The value in `cell`, initialized by `init` on first use. Only a success is
+/// cached: after a failure the next call tries again (e.g. once a stale or
+/// wrong-ABI library has been rebuilt), as the other bindings do. `lock`
+/// keeps concurrent first calls from initializing twice.
+pub(crate) fn get_or_try_init<T>(
+    cell: &'static OnceLock<T>,
+    lock: &Mutex<()>,
+    init: impl FnOnce() -> Result<T, Error>,
+) -> Result<&'static T, Error> {
+    if let Some(v) = cell.get() {
+        return Ok(v);
     }
+    let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(v) = cell.get() {
+        return Ok(v);
+    }
+    let v = init()?;
+    Ok(cell.get_or_init(|| v))
+}
+
+static LIBRARY: OnceLock<Library> = OnceLock::new();
+static LIBRARY_LOCK: Mutex<()> = Mutex::new(());
+
+/// Loads libjabr on first use and returns the process-wide library handle.
+/// A failed load is not cached; the next call tries again.
+pub fn library() -> Result<&'static Library, Error> {
+    get_or_try_init(&LIBRARY, &LIBRARY_LOCK, load_library)
 }
 
 /// Returns the status string reported by libjabr for a status code.

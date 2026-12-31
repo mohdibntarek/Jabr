@@ -74,7 +74,8 @@ internal enum Loader {
             input = "all"
         }
         var output = [String]()
-        for part in input.split(separator: ",", omittingEmptySubsequences: false) {
+        // Tags are separated by commas or whitespace, as in the types record.
+        for part in input.split(whereSeparator: { $0 == "," || $0.isWhitespace }) {
             let token = part.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
             if token.isEmpty { continue }
             if token == "all" || token == "*" {
@@ -97,18 +98,19 @@ internal enum Loader {
     }
 
     static func env(_ name: String) -> String? {
-        guard let value = ProcessInfo.processInfo.environment[name], !value.isEmpty else {
-            return nil
-        }
-        return value
+        // Surrounding whitespace is dropped and a blank value counts as unset.
+        guard let raw = ProcessInfo.processInfo.environment[name] else { return nil }
+        let value = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        return value.isEmpty ? nil : value
     }
 
-    static func envFlag(_ name: String, defaultValue: Bool) -> Bool {
+    static func envFlag(_ name: String, defaultValue: Bool) throws -> Bool {
         guard let raw = env(name) else { return defaultValue }
-        switch raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+        switch raw.lowercased() {
         case "1", "true", "yes", "on": return true
         case "0", "false", "no", "off": return false
-        default: return defaultValue
+        // A typo such as "flase" is an error rather than silently ignored.
+        default: throw JabrError(message: "\(name)=\"\(raw)\" is not a boolean (use 1/true/yes/on or 0/false/no/off)")
         }
     }
 
@@ -122,9 +124,20 @@ internal enum Loader {
         #endif
     }
 
+    /// Whether `url` is Jabr's Zig source directory. Automatic builds run
+    /// `zig build` there, which executes build.zig, so an unrelated Zig project
+    /// must never qualify.
     static func isNativeDir(_ url: URL) -> Bool {
-        let buildZig = url.appendingPathComponent("build.zig")
-        return FileManager.default.fileExists(atPath: buildZig.path)
+        ["build.zig", "include/jabr.h", "src/capi.zig", "src/jabr.zig"].allSatisfy {
+            FileManager.default.fileExists(atPath: url.appendingPathComponent($0).path)
+        }
+    }
+
+    // Whether the normalized list built has every tag in want. A library with extra types is still fresh: only a missing type forces a
+    // rebuild, so bindings that request different sets (f64-only ones add f64)
+    // never rebuild in turn.
+    static func coversTypes(_ built: String, _ want: String) -> Bool {
+        Set(want.split(separator: ",")).isSubset(of: Set(built.split(separator: ",")))
     }
 
     static func findLib(in dir: URL) -> URL? {
@@ -138,10 +151,12 @@ internal enum Loader {
         return nil
     }
 
-    static func findNativeDir() -> URL? {
+    static func findNativeDir() throws -> URL? {
         if let explicit = env("JABR_NATIVE_DIR") {
             let url = URL(fileURLWithPath: explicit).standardizedFileURL
             if isNativeDir(url) { return url }
+            // An explicit override is never silently replaced by another tree.
+            throw JabrError(message: "JABR_NATIVE_DIR=\(explicit) is not Jabr's native/ directory (it needs build.zig, include/jabr.h, src/capi.zig and src/jabr.zig)")
         }
         let fm = FileManager.default
         func ascend(from start: URL) -> URL? {
@@ -184,22 +199,104 @@ internal enum Loader {
         return newest
     }
 
-    static func usable(nativeDir: URL, lib: URL, spec: String, explicitTypes: Bool) -> Bool {
+    // Where `zig build lib` installs the shared library: Zig puts Windows DLLs
+    // in zig-out/bin (import libraries stay in zig-out/lib).
+    static func builtLibDir(_ nativeDir: URL) -> URL {
+        #if os(Windows)
+        return nativeDir.appendingPathComponent("zig-out").appendingPathComponent("bin")
+        #else
+        return nativeDir.appendingPathComponent("zig-out").appendingPathComponent("lib")
+        #endif
+    }
+
+    /// Zig's types record (always in zig-out/lib; the raw -Dtypes string),
+    /// normalized the way capi.zig reads it: tags separated by commas, spaces or
+    /// tabs, and an empty record meaning every type. nil when it is unreadable or
+    /// invalid.
+    static func builtTypes(_ nativeDir: URL) -> String? {
+        let marker = nativeDir.appendingPathComponent("zig-out").appendingPathComponent("lib")
+            .appendingPathComponent("libjabr.types")
+        guard let text = try? String(contentsOf: marker, encoding: .utf8) else { return nil }
+        let tags = text.split(whereSeparator: { $0 == "," || $0.isWhitespace }).map(String.init)
+        return try? normalizeTypes(tags.joined(separator: ","))
+    }
+
+    /// Requested types that the native build's types record lacks.
+    static func missingTypes(_ nativeDir: URL, spec: String) -> [String] {
+        let built = Set((builtTypes(nativeDir) ?? "").split(separator: ",").map(String.init))
+        return spec.split(separator: ",").map(String.init).filter { !built.contains($0) }
+    }
+
+    static func usable(nativeDir: URL, lib: URL, required: String) -> Bool {
         let fm = FileManager.default
         guard fm.fileExists(atPath: lib.path) else { return false }
-        if explicitTypes {
-            let marker = lib.deletingLastPathComponent().appendingPathComponent(".jabr-types")
-            guard let text = try? String(contentsOf: marker, encoding: .utf8) else { return false }
-            if text.trimmingCharacters(in: .whitespacesAndNewlines) != spec { return false }
-        }
+        guard let built = builtTypes(nativeDir), coversTypes(built, required) else { return false }
         return mtime(lib) >= newestSourceMtime(nativeDir)
     }
 
+    /// The Zig executable: a path is used as given, a bare name is looked up
+    /// on PATH (no /usr/bin/env, which Windows lacks).
+    static func zigExecutable(_ zig: String) throws -> URL {
+        if zig.contains("/") || zig.contains("\\") {
+            #if os(Windows)
+            // As the shell does, C:\tools\zig\zig names zig.exe.
+            if !zig.lowercased().hasSuffix(".exe"), !FileManager.default.fileExists(atPath: zig),
+                FileManager.default.fileExists(atPath: zig + ".exe")
+            {
+                return URL(fileURLWithPath: zig + ".exe")
+            }
+            #endif
+            return URL(fileURLWithPath: zig)
+        }
+        #if os(Windows)
+        let separator: Character = ";"
+        let names = zig.lowercased().hasSuffix(".exe") ? [zig] : [zig + ".exe", zig]
+        #else
+        let separator: Character = ":"
+        let names = [zig]
+        #endif
+        let path = ProcessInfo.processInfo.environment["PATH"] ?? ""
+        // Like the shell: an empty entry is the current directory, and Windows
+        // entries may be quoted ("C:\\Program Files\\zig").
+        for entry in path.split(separator: separator, omittingEmptySubsequences: false) {
+            var dir = String(entry)
+            #if os(Windows)
+            dir = dir.trimmingCharacters(in: CharacterSet(charactersIn: "\""))
+            #endif
+            if dir.isEmpty { dir = "." }
+            for name in names {
+                let candidate = URL(fileURLWithPath: dir).appendingPathComponent(name)
+                // isExecutableFile is also true for a searchable directory
+                // (e.g. /usr/lib/zig, Zig's std library): require a file.
+                var isDir: ObjCBool = false
+                if FileManager.default.fileExists(atPath: candidate.path, isDirectory: &isDir),
+                   !isDir.boolValue,
+                   FileManager.default.isExecutableFile(atPath: candidate.path) {
+                    return candidate
+                }
+            }
+        }
+        throw JabrError(message: "could not run Zig (\(zig)): not found on PATH; install Zig 0.17+ or set JABR_ZIG")
+    }
+
+    /// An explicitly requested Zig (JABR_ZIG) that cannot be found or started.
+    /// The loader rethrows its JabrError even when an older library exists,
+    /// rather than downgrading it to "using the existing library".
+    struct RequestedZigFailure: Error {
+        let error: JabrError
+    }
+
     static func buildNative(_ nativeDir: URL, spec: String) throws -> URL {
+        let requested = env("JABR_ZIG") != nil
         let zig = env("JABR_ZIG") ?? "zig"
+        let buildStart = Date()
         let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/usr/bin/env")
-        process.arguments = [zig, "build", "lib", "-Dtypes=\(spec)"]
+        do {
+            process.executableURL = try zigExecutable(zig)
+        } catch let error as JabrError where requested {
+            throw RequestedZigFailure(error: error)
+        }
+        process.arguments = ["build", "lib", "-Dtypes=\(spec)"]
         process.currentDirectoryURL = nativeDir
         let pipe = Pipe()
         process.standardOutput = pipe
@@ -207,7 +304,10 @@ internal enum Loader {
         do {
             try process.run()
         } catch {
-            throw JabrError(message: "could not run Zig (\(zig)): \(error.localizedDescription)")
+            // Zig did not start at all (as opposed to a failed build).
+            let failure = JabrError(message: "could not run Zig (\(zig)): \(error.localizedDescription)")
+            if requested { throw RequestedZigFailure(error: failure) }
+            throw failure
         }
         let outputData = pipe.fileHandleForReading.readDataToEndOfFile()
         process.waitUntilExit()
@@ -215,12 +315,14 @@ internal enum Loader {
         if process.terminationStatus != 0 {
             throw JabrError(message: "`zig build lib -Dtypes=\(spec)` failed in \(nativeDir.path) (exit \(process.terminationStatus)):\n\(output.trimmingCharacters(in: .whitespacesAndNewlines))")
         }
-        let outDir = nativeDir.appendingPathComponent("zig-out").appendingPathComponent("lib")
+        let outDir = builtLibDir(nativeDir)
         guard let lib = findLib(in: outDir) else {
             throw JabrError(message: "`zig build lib -Dtypes=\(spec)` succeeded but did not produce libjabr in \(outDir.path)")
         }
-        let marker = lib.deletingLastPathComponent().appendingPathComponent(".jabr-types")
-        try? (spec + "\n").write(to: marker, atomically: true, encoding: .utf8)
+        // Zig keeps a cached library's old mtime when sources were touched but
+        // not changed; date the library to the build start (not now), so a source
+        // saved during the build still looks newer and triggers the next rebuild.
+        try? FileManager.default.setAttributes([.modificationDate: buildStart], ofItemAtPath: lib.path)
         return lib
     }
 
@@ -247,31 +349,56 @@ internal enum Loader {
                 throw JabrError(message: "JABR_LIB=\(explicitLib) does not exist")
             }
         } else {
-            guard let nativeDir = findNativeDir() else {
+            guard let nativeDir = try findNativeDir() else {
                 throw JabrError(message: "could not locate Jabr's native/ directory; clone the Jabr repository, build `zig build lib` in native/ and set JABR_LIB, or set JABR_NATIVE_DIR")
             }
             let rawTypes = env("JABR_TYPES")
-            let explicitTypes = rawTypes != nil
-            let spec = try normalizeTypes(rawTypes)
-            let libDir = nativeDir.appendingPathComponent("zig-out").appendingPathComponent("lib")
+            // A blank JABR_TYPES counts as unset (all types), as in the other bindings.
+            let explicitTypes = !(rawTypes?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
+            var spec = try normalizeTypes(rawTypes)
+            // These bindings call only jabr_f64_*, so f64 is always built (as R adds f64 and c64).
+            if !spec.split(separator: ",").contains("f64") { spec += ",f64" }
+            // The types the existing library must export: the explicit request,
+            // or f64 alone (another binding may have built it without f64).
+            let required = explicitTypes ? spec : "f64"
+            let need = explicitTypes ? "JABR_TYPES=\(spec)" : "f64 (the only type the Swift bindings use)"
+            let libDir = builtLibDir(nativeDir)
             var lib = findLib(in: libDir)
-            let autoBuild = envFlag("JABR_AUTO_BUILD", defaultValue: true)
-            let force = envFlag("JABR_REBUILD", defaultValue: false)
+            let autoBuild = try envFlag("JABR_AUTO_BUILD", defaultValue: true)
+            let force = try envFlag("JABR_REBUILD", defaultValue: false)
             var needsBuild = lib == nil
             if autoBuild && !needsBuild {
-                if force || !usable(nativeDir: nativeDir, lib: lib!, spec: spec, explicitTypes: explicitTypes) {
+                if force || !usable(nativeDir: nativeDir, lib: lib!, required: required) {
                     needsBuild = true
                 }
             }
             if autoBuild && needsBuild {
+                // Keep every type the existing library exports, so a rebuild
+                // never drops types another binding sharing native/ relies on.
+                var buildSpec = spec
+                if lib != nil, let built = builtTypes(nativeDir) {
+                    buildSpec = try normalizeTypes(built + "," + spec)
+                }
                 do {
-                    lib = try buildNative(nativeDir, spec: spec)
+                    lib = try buildNative(nativeDir, spec: buildSpec)
+                } catch let failure as RequestedZigFailure {
+                    throw failure.error
                 } catch {
-                    if lib == nil { throw error }
+                    guard let existing = lib else { throw error }
+                    // A needed rebuild that fails is an error, never a reason to
+                    // run the existing, older library; JABR_AUTO_BUILD=0 uses it
+                    // as is.
+                    throw JabrError(message: "rebuilding \(existing.path) failed (set JABR_AUTO_BUILD=0 to use the existing library as is): \(error)")
                 }
             }
             guard let resolved = lib else {
                 throw JabrError(message: "libjabr was not found in \(libDir.path); build `zig build lib` in native/, set JABR_LIB, or enable JABR_AUTO_BUILD")
+            }
+            // Also when automatic builds are off: a library lacking a
+            // required type is reported at load time.
+            let missing = missingTypes(nativeDir, spec: required)
+            if !missing.isEmpty {
+                throw JabrError(message: "\(resolved.path) was not built for \(need) (missing \(missing.joined(separator: ","))); rebuild it with `zig build lib -Dtypes=\(spec)` in native/ or enable JABR_AUTO_BUILD")
             }
             path = resolved.path
         }
@@ -283,6 +410,9 @@ internal enum Loader {
         }
         let version = jabr_swift_version()
         if version != 4 {
+            // Close it, so later calls do not use it and a retry after a
+            // rebuild opens the new library.
+            jabr_swift_unload()
             throw JabrError(message: "\(path) has ABI version \(version); expected 4")
         }
     }

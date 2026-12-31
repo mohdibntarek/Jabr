@@ -35,16 +35,15 @@ mojo run -I mojo/src \
 `mojo/run.py` resolves `libjabr` before invoking `mojo run`:
 
 1. `JABR_LIB` selects an explicit shared library file or directory.
-2. Otherwise `native/zig-out/lib/libjabr.{so,dylib,dll}` is reused when
+2. Otherwise `native/zig-out/lib/libjabr.{so,dylib}` (`native/zig-out/bin/jabr.dll` on Windows) is reused when
    current relative to `native/build.zig`, `native/include/jabr.h` and
-   `native/src/**/*.zig`; an explicit `JABR_TYPES` must match `.jabr-types`.
+   `native/src/**/*.zig`; an explicit `JABR_TYPES` must match `libjabr.types`.
 3. Missing or stale libraries are built with
    `zig build lib -Dtypes=<types>` using `JABR_ZIG` (default `zig`).
    `JABR_TYPES` defaults to `all`.
 
 Environment controls: `JABR_LIB`, `JABR_TYPES`, `JABR_ZIG`,
-`JABR_NATIVE_DIR`, `JABR_AUTO_BUILD`, `JABR_REBUILD` and `JABR_MOJO`. If a
-rebuild fails while an older library exists, the older library is used.
+`JABR_NATIVE_DIR`, `JABR_AUTO_BUILD`, `JABR_REBUILD` and `JABR_MOJO`. If a needed rebuild fails (including when Zig is missing), loading stops with an error rather than using the existing, older library; with automatic builds disabled an existing library is used as is, unless it lacks a scalar type that an explicit `JABR_TYPES` requests.
 
 ## Quick start
 

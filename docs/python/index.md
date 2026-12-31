@@ -28,10 +28,16 @@ pdm install
 
 The install hook bundles `libjabr` into the wheel for the local platform, so
 any architecture Zig 0.17 supports (x86-64, aarch64, ...) on Linux, macOS or
-Windows works without extra setup. If no prebuilt
-`native/zig-out/lib/libjabr.*` exists, the hook runs
-`zig build lib -Dtypes=...` in `native/` using `zig` from `PATH` (or
-`JABR_ZIG`). The default is `all` — every scalar type exported by the Zig C
+Windows works without extra setup. The hook runs
+`zig build lib -Dtypes=... -Dcpu=baseline` in `native/` using `zig` from
+`PATH` (or `JABR_ZIG`), into its own `native/zig-out/wheel-<cpu>-<types>`
+prefix. A wheel can be installed on other machines, so the library targets
+Zig's portable baseline CPU; set `JABR_ZIG_CPU=native` for a faster wheel
+used only on the build machine. The host-CPU library in `native/zig-out/lib`
+is bundled only when `JABR_LIB` names it; for package builds `JABR_LIB` must
+be an absolute path, since the build may run in a temporary directory. Build
+an sdist from the repository root, not from `python/`, so it includes the Zig
+sources (`python -m build --wheel python/` still builds a wheel there). The default is `all` — every scalar type exported by the Zig C
 ABI (`f16`, `f32`, `f64`, `f80`, `f128`, `c16`, `c32`, `c64`, `c80`, `c128`).
 Set `JABR_TYPES` to restrict the build when a smaller wheel is desired:
 
@@ -41,9 +47,9 @@ JABR_TYPES=f32,f64 python -m pip install .
 jabr-build --types all --force
 ```
 
-`JABR_LIB` can point at an existing shared library instead. The same
-`native/zig-out/lib/.jabr-types` marker as the Julia package records the
-compiled types. Importing a source checkout with no library at all also builds
+`JABR_LIB` can point at an existing shared library instead. Zig records the
+compiled types in `native/zig-out/lib/libjabr.types`, the same record the Julia
+package reads. Importing a source checkout with no library at all also builds
 it automatically when Zig is available (`JABR_AUTO_BUILD=0` disables this,
 `JABR_REBUILD=1` forces a rebuild on import). `jabr.libpath()`,
 `jabr.available_tags()`, `jabr.has_type(...)` and `jabr.available_dtypes()`

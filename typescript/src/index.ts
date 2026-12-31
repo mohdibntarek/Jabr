@@ -59,6 +59,7 @@ export { BLAS } from "./blas.js";
 
 export {
   JabrError,
+  NativeUnavailable,
   DimensionMismatch,
   InvalidArgument,
   InvalidThreadCount,

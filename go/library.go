@@ -2,6 +2,7 @@ package jabr
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -11,10 +12,12 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 )
 
 const (
-	buildMarker = ".jabr-types"
+	// Zig records the -Dtypes selection next to the library it installs.
+	buildMarker = "libjabr.types"
 	abiVersion  = 4
 )
 
@@ -41,11 +44,14 @@ func libFileNames() []string {
 	}
 }
 
-func findNativeDir() string {
-	if d := os.Getenv("JABR_NATIVE_DIR"); d != "" {
+func findNativeDir() (string, error) {
+	// A blank value counts as unset, as in the other loaders.
+	if d := strings.TrimSpace(os.Getenv("JABR_NATIVE_DIR")); d != "" {
 		if isNativeDir(d) {
-			return d
+			return d, nil
 		}
+		// An explicit override is never silently replaced by another tree.
+		return "", fmt.Errorf("JABR_NATIVE_DIR=%q is not Jabr's native/ directory (it needs build.zig, include/jabr.h, src/capi.zig and src/jabr.zig)", d)
 	}
 	var candidates []string
 	if _, file, _, ok := runtime.Caller(0); ok {
@@ -63,15 +69,23 @@ func findNativeDir() string {
 	for _, c := range candidates {
 		c = filepath.Clean(c)
 		if isNativeDir(c) {
-			return c
+			return c, nil
 		}
 	}
-	return ""
+	return "", nil
 }
 
+// isNativeDir reports whether dir is Jabr's Zig source directory. Automatic
+// builds run `zig build` there, which executes build.zig, so an unrelated Zig
+// project's native/build.zig must never qualify.
 func isNativeDir(dir string) bool {
-	_, err := os.Stat(filepath.Join(dir, "build.zig"))
-	return err == nil
+	for _, rel := range []string{"build.zig", "include/jabr.h", "src/capi.zig", "src/jabr.zig"} {
+		st, err := os.Stat(filepath.Join(dir, filepath.FromSlash(rel)))
+		if err != nil || st.IsDir() {
+			return false
+		}
+	}
+	return true
 }
 
 func normalizeTypes(raw string) (string, error) {
@@ -90,7 +104,9 @@ func normalizeTypes(raw string) (string, error) {
 			out = append(out, t)
 		}
 	}
-	for _, part := range strings.Split(raw, ",") {
+	// Tags are separated by commas or whitespace, as in the types record.
+	parts := strings.FieldsFunc(raw, func(r rune) bool { return r == ',' || unicode.IsSpace(r) })
+	for _, part := range parts {
 		s := strings.ToLower(strings.TrimSpace(part))
 		if s == "" {
 			continue
@@ -131,55 +147,138 @@ func newestSourceMtime(nativeDir string) time.Time {
 	return newest
 }
 
-func envFlag(name string, def bool) bool {
-	raw := strings.ToLower(strings.TrimSpace(os.Getenv(name)))
-	if raw == "" {
-		return def
-	}
-	switch raw {
+// envFlag parses a boolean environment variable. Unset or blank means def;
+// an unrecognized value (a typo such as "flase") is an error.
+func envFlag(name string, def bool) (bool, error) {
+	raw := os.Getenv(name)
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "":
+		return def, nil
 	case "1", "true", "yes", "on":
-		return true
+		return true, nil
 	case "0", "false", "no", "off":
-		return false
+		return false, nil
 	default:
-		return def
+		return def, fmt.Errorf("%s=%q is not a boolean (use 1/true/yes/on or 0/false/no/off)", name, raw)
 	}
 }
 
-func libUsable(nativeDir, lib, spec string, explicitTypes bool) bool {
+func libUsable(nativeDir, lib, spec string) bool {
 	st, err := os.Stat(lib)
 	if err != nil {
 		return false
 	}
-	if explicitTypes {
-		markerPath := filepath.Join(filepath.Dir(lib), buildMarker)
-		marker, err := os.ReadFile(markerPath)
-		if err != nil || strings.TrimSpace(string(marker)) != spec {
-			return false
-		}
+	// Always checked, also with JABR_TYPES unset (spec is then every type): another
+	// binding may have built a library without types this one uses. A failed
+	// rebuild still keeps such a library unless JABR_TYPES asked for the type.
+	built, ok := builtTypes(nativeDir)
+	if !ok || !coversTypes(built, spec) {
+		return false
 	}
 	return !st.ModTime().Before(newestSourceMtime(nativeDir))
 }
 
-func zigExecutable() string {
-	if z := os.Getenv("JABR_ZIG"); z != "" {
-		return z
+// builtTypes reads Zig's types record (the raw -Dtypes string) for the native
+// build and normalizes it the way capi.zig reads it: tags separated by commas,
+// spaces or tabs, with an empty record meaning every type. An unreadable or
+// invalid record is reported as not ok.
+func builtTypes(nativeDir string) (string, bool) {
+	marker, err := os.ReadFile(filepath.Join(nativeDir, "zig-out", "lib", buildMarker))
+	if err != nil {
+		return "", false
 	}
-	return "zig"
+	fields := strings.FieldsFunc(string(marker), func(r rune) bool {
+		return r == ',' || r == ' ' || r == '\t' || r == '\n' || r == '\r'
+	})
+	built, err := normalizeTypes(strings.Join(fields, ","))
+	if err != nil {
+		return "", false
+	}
+	return built, true
 }
 
-func zigAvailable(zig string) bool {
-	if strings.ContainsAny(zig, `/\`) {
-		_, err := os.Stat(zig)
-		return err == nil
+// lacksTypes reports whether Zig's types record for the native build is
+// missing (or unreadable) or does not include every type in spec.
+func lacksTypes(nativeDir, spec string) bool {
+	built, ok := builtTypes(nativeDir)
+	if !ok {
+		return true
 	}
+	have := map[string]bool{}
+	for _, t := range strings.Split(built, ",") {
+		have[t] = true
+	}
+	for _, t := range strings.Split(spec, ",") {
+		if !have[t] {
+			return true
+		}
+	}
+	return false
+}
+
+// buildSpec is the -Dtypes for an automatic rebuild: the requested types plus
+// every type the existing library already exports, so a rebuild never drops
+// types another binding sharing native/zig-out relies on.
+func buildSpec(nativeDir, lib, spec string) string {
+	if lib == "" {
+		return spec
+	}
+	built, ok := builtTypes(nativeDir)
+	if !ok {
+		return spec
+	}
+	union, err := normalizeTypes(built + "," + spec)
+	if err != nil {
+		return spec
+	}
+	return union
+}
+
+// zigExecutable is JABR_ZIG (or zig). Zig runs with its working directory in
+// native/, so a relative path is made absolute against ours first; if that
+// fails it is an error, since run as given it would name a path in native/.
+func zigExecutable() (string, error) {
+	z := strings.TrimSpace(os.Getenv("JABR_ZIG"))
+	if z == "" {
+		return "zig", nil
+	}
+	if strings.ContainsAny(z, `/\`) && !filepath.IsAbs(z) {
+		abs, err := filepath.Abs(z)
+		if err != nil {
+			return "", &requestedZigError{fmt.Errorf("cannot resolve JABR_ZIG=%s to an absolute path: %w", z, err)}
+		}
+		return abs, nil
+	}
+	return z, nil
+}
+
+// zigAvailable reports whether zig names an executable. LookPath checks a
+// path as given (on Windows also with the PATHEXT suffixes, so C:\zig\zig
+// finds zig.exe) and searches PATH for a bare name.
+func zigAvailable(zig string) bool {
 	_, err := exec.LookPath(zig)
 	return err == nil
 }
 
+// requestedZigError reports that the Zig JABR_ZIG names cannot be run. It is
+// always an error: an explicit choice is never treated as "Zig is not
+// installed", which would quietly keep an older library.
+type requestedZigError struct{ err error }
+
+func (e *requestedZigError) Error() string { return e.err.Error() }
+func (e *requestedZigError) Unwrap() error { return e.err }
+
 func buildNative(nativeDir, spec string) error {
-	zig := zigExecutable()
+	zig, err := zigExecutable()
+	if err != nil {
+		return err
+	}
+	requested := strings.TrimSpace(os.Getenv("JABR_ZIG")) != ""
+	start := time.Now()
 	if !zigAvailable(zig) {
+		if requested {
+			return &requestedZigError{fmt.Errorf("the requested Zig %s (JABR_ZIG) was not found or is not executable", zig)}
+		}
 		return fmt.Errorf("Zig (%s) is not installed; install Zig 0.17+ or set JABR_ZIG", zig)
 	}
 	cmd := exec.Command(zig, "build", "lib", "-Dtypes="+spec)
@@ -188,26 +287,57 @@ func buildNative(nativeDir, spec string) error {
 	cmd.Stdout = &out
 	cmd.Stderr = &out
 	if err := cmd.Run(); err != nil {
+		var exitErr *exec.ExitError
+		if requested && !errors.As(err, &exitErr) {
+			// It did not start at all (as opposed to a failed build).
+			return &requestedZigError{fmt.Errorf("could not run the requested Zig %s (JABR_ZIG): %w", zig, err)}
+		}
 		detail := strings.TrimSpace(out.String())
 		if detail == "" {
 			return fmt.Errorf("`zig build lib -Dtypes=%s` failed in %s: %w", spec, nativeDir, err)
 		}
 		return fmt.Errorf("`zig build lib -Dtypes=%s` failed in %s: %w\n%s", spec, nativeDir, err, detail)
 	}
-	lib := filepath.Join(nativeDir, "zig-out", "lib", libFileNames()[0])
+	lib := filepath.Join(builtLibDir(nativeDir), libFileNames()[0])
 	if _, err := os.Stat(lib); err != nil {
 		return fmt.Errorf("`zig build lib -Dtypes=%s` succeeded but did not produce %s", spec, lib)
 	}
-	markerPath := filepath.Join(nativeDir, "zig-out", "lib", buildMarker)
-	if err := os.WriteFile(markerPath, []byte(spec), 0o644); err != nil {
-		return fmt.Errorf("could not write %s: %w", markerPath, err)
-	}
+	// Zig keeps a cached library's old mtime when sources were touched but
+	// not changed; date the library to the build start (not now), so a source
+	// saved during the build still looks newer and triggers the next rebuild.
+	_ = os.Chtimes(lib, start, start)
 	return nil
+}
+
+// coversTypes reports whether the normalized type list built has every tag in
+// want. A library with extra types is still fresh: only a missing type forces a
+// rebuild, so bindings that request different sets (f64-only ones add f64)
+// never rebuild in turn.
+func coversTypes(built, want string) bool {
+	have := map[string]bool{}
+	for _, t := range strings.Split(built, ",") {
+		have[t] = true
+	}
+	for _, t := range strings.Split(want, ",") {
+		if !have[t] {
+			return false
+		}
+	}
+	return true
+}
+
+// builtLibDir is where `zig build lib` installs the shared library: Zig puts
+// Windows DLLs in zig-out/bin (import libraries stay in zig-out/lib).
+func builtLibDir(nativeDir string) string {
+	if runtime.GOOS == "windows" {
+		return filepath.Join(nativeDir, "zig-out", "bin")
+	}
+	return filepath.Join(nativeDir, "zig-out", "lib")
 }
 
 func findBuiltLib(nativeDir string) string {
 	for _, name := range libFileNames() {
-		p := filepath.Join(nativeDir, "zig-out", "lib", name)
+		p := filepath.Join(builtLibDir(nativeDir), name)
 		if st, err := os.Stat(p); err == nil && !st.IsDir() {
 			return p
 		}
@@ -216,7 +346,7 @@ func findBuiltLib(nativeDir string) string {
 }
 
 func resolveLibrary() (string, error) {
-	if p := os.Getenv("JABR_LIB"); p != "" {
+	if p := strings.TrimSpace(os.Getenv("JABR_LIB")); p != "" {
 		st, err := os.Stat(p)
 		if err != nil {
 			return "", fmt.Errorf("JABR_LIB=%q: %w", p, err)
@@ -225,15 +355,28 @@ func resolveLibrary() (string, error) {
 			for _, name := range libFileNames() {
 				cand := filepath.Join(p, name)
 				if _, err := os.Stat(cand); err == nil {
+					// Absolute, like the file case: Join(".", name) is a bare
+					// name, which dlopen would look up in the system paths.
+					if abs, err := filepath.Abs(cand); err == nil {
+						return abs, nil
+					}
 					return cand, nil
 				}
 			}
 			return "", fmt.Errorf("JABR_LIB=%q does not contain libjabr", p)
 		}
+		// An absolute path: dlopen would search the system library paths for
+		// a bare name such as "libjabr.so" instead of using this file.
+		if abs, err := filepath.Abs(p); err == nil {
+			return abs, nil
+		}
 		return p, nil
 	}
 
-	nativeDir := findNativeDir()
+	nativeDir, err := findNativeDir()
+	if err != nil {
+		return "", err
+	}
 	if nativeDir == "" {
 		return "", fmt.Errorf("could not locate Jabr's native/ directory; clone the Jabr repository, build `zig build lib` in native/, and set JABR_LIB to the library, or set JABR_NATIVE_DIR")
 	}
@@ -244,29 +387,45 @@ func resolveLibrary() (string, error) {
 		return "", err
 	}
 	lib := findBuiltLib(nativeDir)
-	autoBuild := envFlag("JABR_AUTO_BUILD", true)
-	forceRebuild := envFlag("JABR_REBUILD", false)
+	autoBuild, err := envFlag("JABR_AUTO_BUILD", true)
+	if err != nil {
+		return "", err
+	}
+	forceRebuild, err := envFlag("JABR_REBUILD", false)
+	if err != nil {
+		return "", err
+	}
 	needsBuild := lib == ""
 	if autoBuild && !needsBuild {
-		if forceRebuild || !libUsable(nativeDir, lib, spec, explicitTypes) {
+		if forceRebuild || !libUsable(nativeDir, lib, spec) {
 			needsBuild = true
 		}
 	}
 	if autoBuild && needsBuild {
-		buildErr := buildNative(nativeDir, spec)
+		buildErr := buildNative(nativeDir, buildSpec(nativeDir, lib, spec))
 		if buildErr != nil {
 			if lib == "" {
 				return "", buildErr
 			}
-			// Keep a usable existing build if rebuilding fails.
+			// A needed rebuild that fails is an error, never a reason to run
+			// the existing, older library; JABR_AUTO_BUILD=0 uses it as is.
+			return "", fmt.Errorf("rebuilding %s failed (set JABR_AUTO_BUILD=0 to use the existing library as is): %w", lib, buildErr)
 		} else {
 			lib = findBuiltLib(nativeDir)
 		}
 	}
 	if lib != "" {
+		// Also when automatic builds are off: a library lacking a type that
+		// JABR_TYPES explicitly requests is reported here, not at first use.
+		if explicitTypes && lacksTypes(nativeDir, spec) {
+			return "", fmt.Errorf("%s was not built for JABR_TYPES=%s; rebuild it with `zig build lib -Dtypes=%s` in %s or enable JABR_AUTO_BUILD", lib, spec, spec, nativeDir)
+		}
 		return lib, nil
 	}
-	zig := zigExecutable()
+	zig, err := zigExecutable()
+	if err != nil {
+		return "", err
+	}
 	return "", fmt.Errorf("libjabr was not found in %s and Zig 0.17+ (%s) is not available; install Zig, build with `zig build lib -Dtypes=%s`, or set JABR_LIB (automatic builds: JABR_AUTO_BUILD, JABR_REBUILD)", nativeDir, zig, spec)
 }
 
@@ -293,6 +452,8 @@ func Load() error {
 		return libErr
 	}
 	if v := cVersion(); v != abiVersion {
+		// Close it, so a retry after a rebuild opens the new library.
+		cUnloadLibrary()
 		libErr = &Error{Op: "Load", Status: StatusInvalidArgument, Err: fmt.Errorf("%s has ABI version %d; expected %d (rebuild with `zig build lib`)", path, v, abiVersion)}
 		return libErr
 	}
@@ -325,7 +486,8 @@ func HasType(tag string) (bool, error) {
 	return cHasType(tag), nil
 }
 
-// AvailableTags lists the scalar type tags compiled into libjabr.
+// AvailableTags lists the scalar type tags compiled into libjabr, sorted
+// lexicographically.
 func AvailableTags() ([]string, error) {
 	if err := Load(); err != nil {
 		return nil, err
@@ -336,7 +498,7 @@ func AvailableTags() ([]string, error) {
 			tags = append(tags, t)
 		}
 	}
-	sort.Strings(tags) // deterministic, though already in ABI order
+	sort.Strings(tags) // lexicographic order (c128, c16, ..., f64, f80), not ABI order
 	return tags, nil
 }
 

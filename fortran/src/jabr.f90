@@ -1010,10 +1010,16 @@ contains
     f%factor(1:n, 1:n) = raw
   end function ws_cholesky
 
-  function ws_lu(self, a) result(f)
+  function ws_lu(self, a, check) result(f)
     class(workspace), intent(in) :: self
     real(c_double), intent(in) :: a(:,:)
+    !> With check = .false. a singular matrix is factored to completion and
+    !> reported through info() instead of status JABR_SINGULAR. Either way the
+    !> factor is complete, so det() of a singular matrix is 0 (or NaN when a
+    !> pivot is NaN, or a zero pivot meets an infinite one).
+    logical, intent(in), optional :: check
     type(lu_factor) :: f
+    integer(c_int) :: check_flag
     real(c_double), allocatable, target :: at(:,:), raw(:,:)
     integer(c_size_t), allocatable :: cpiv(:)
     type(c_jabr_matrix) :: ad, od
@@ -1036,7 +1042,15 @@ contains
     raw = 0.0_c_double
     cpiv = 0
     call matrix_desc(at, ad); call matrix_desc(raw, od)
-    st = c_lu(self%ptr, ad, od, cpiv, 1_c_int, 1_c_size_t, info)
+    check_flag = 1_c_int
+    if (present(check)) then
+      if (.not. check) check_flag = 0_c_int
+    end if
+    ! Always factor to completion (libjabr's checked LU stops at the first
+    ! zero pivot); a requested check reports that pivot as JABR_SINGULAR, as
+    ! libjabr would, but det() still reads the full factor.
+    st = c_lu(self%ptr, ad, od, cpiv, 0_c_int, 1_c_size_t, info)
+    if (st == JABR_OK .and. check_flag /= 0_c_int .and. info /= 0_c_size_t) st = JABR_SINGULAR
     f%raw_status = st
     f%info_count = info
     f%factor(1:m, 1:n) = raw
@@ -1335,7 +1349,9 @@ contains
     real(c_double), intent(in) :: a(:,:)
     real(c_double) :: d
     type(lu_factor) :: f
-    f = self%lu(a)
+    ! Unchecked, so a singular matrix is factored to completion (a NaN in a
+    ! later pivot still gives NaN) and its determinant is read from the result.
+    f = self%lu(a, check=.false.)
     d = f%det()
   end function ws_det
 
@@ -1687,6 +1703,12 @@ contains
     class(lu_factor), intent(in) :: self
     integer :: i, j, parity
     if (self%m /= self%n) call fail("lu.det", JABR_DIMENSION_MISMATCH)
+    ! ws%lu always factors to completion, so a JABR_SINGULAR factor (a zero
+    ! pivot found by a requested check) is complete too and its pivots give
+    ! the determinant: 0, or NaN with a NaN pivot. Any other failure leaves
+    ! no factor to read.
+    if (self%raw_status /= JABR_OK .and. self%raw_status /= JABR_SINGULAR) &
+      call fail("lu.det", self%raw_status, self%info_count)
     d = 1.0_c_double
     do i = 1, self%n
       d = d * self%factor(i, i)

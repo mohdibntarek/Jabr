@@ -1,10 +1,15 @@
 using System.Numerics;
+using System.Runtime.CompilerServices;
 
 namespace Jabr;
 
 public enum Op { N = 0, T = 1, J = 2, C = 3 }
 
-/// <summary>A libjabr workspace for double-precision matrices.</summary>
+/// <summary>
+/// A libjabr workspace for double-precision matrices. Calls (and
+/// <see cref="Close"/>) are serialized on the instance, so a workspace may be
+/// shared between threads, although it runs one kernel at a time.
+/// </summary>
 public sealed unsafe class Workspace : IDisposable
 {
     private static readonly ThreadLocal<Workspace> Default = new(() => new Workspace());
@@ -15,7 +20,8 @@ public sealed unsafe class Workspace : IDisposable
     public Workspace() : this(Math.Max(1, Environment.ProcessorCount)) {}
     public Workspace(int maxThreads)
     {
-        if (maxThreads <= 0) maxThreads = 1;
+        if (maxThreads < 0) throw new ArgumentOutOfRangeException(nameof(maxThreads), "maxThreads must be non-negative");
+        if (maxThreads == 0) maxThreads = 1;
         int status = Native.WsCreate((nuint)maxThreads, out IntPtr ptr);
         Native.CheckStatus("NewWorkspace", status, 0);
         if (ptr == IntPtr.Zero) throw new JabrException("libjabr returned a null workspace");
@@ -27,6 +33,7 @@ public sealed unsafe class Workspace : IDisposable
 
     public int MaxThreads
     {
+        [MethodImpl(MethodImplOptions.Synchronized)]
         get
         {
             EnsureOpen();
@@ -39,17 +46,36 @@ public sealed unsafe class Workspace : IDisposable
         if (_closed || Ptr == IntPtr.Zero) throw new JabrException("jabr: workspace is closed");
     }
 
+    [MethodImpl(MethodImplOptions.Synchronized)]
     public void Close()
     {
-        if (!_closed)
-        {
-            _closed = true;
-            Native.WsDestroy(Ptr);
-            Ptr = IntPtr.Zero;
-        }
+        if (_closed) return;
+        _closed = true;
+        // A constructor that threw (e.g. libjabr failed to load) leaves Ptr
+        // null; never touch Native from the finalizer in that case.
+        if (Ptr == IntPtr.Zero) return;
+        Native.WsDestroy(Ptr);
+        Ptr = IntPtr.Zero;
     }
 
-    public void Dispose() => Close();
+    public void Dispose()
+    {
+        Close();
+        GC.SuppressFinalize(this);
+    }
+
+    // Workspaces held only by factors (or by threads that have exited) are
+    // released when they are collected.
+    ~Workspace() => Close();
+
+    // libjabr requires outputs not to overlap inputs; aliasing would silently
+    // corrupt the result.
+    private static void RequireDistinct(string op, object output, params object?[] inputs)
+    {
+        foreach (var input in inputs)
+            if (ReferenceEquals(input, output))
+                throw new ArgumentException($"{op}: output must not alias an input");
+    }
 
     internal static Matrix FromColMajor(double[] buf, int rows, int cols, int ld)
     {
@@ -59,10 +85,12 @@ public sealed unsafe class Workspace : IDisposable
         return m;
     }
 
+    [MethodImpl(MethodImplOptions.Synchronized)]
     public void Gemm(Matrix c, Matrix a, Matrix b, double alpha = 1.0, double beta = 0.0,
         Op opA = Op.N, Op opB = Op.N, int threads = 1)
     {
         EnsureOpen();
+        RequireDistinct("Gemm", c, a, b);
         fixed (double* cp = c.Data)
         fixed (double* ap = a.Data)
         fixed (double* bp = b.Data)
@@ -77,10 +105,12 @@ public sealed unsafe class Workspace : IDisposable
         }
     }
 
+    [MethodImpl(MethodImplOptions.Synchronized)]
     public void Gemmt(Matrix c, Matrix a, Matrix b, double alpha, double beta, bool upper = true,
         Op opA = Op.N, Op opB = Op.N, int threads = 1)
     {
         EnsureOpen();
+        RequireDistinct("Gemmt", c, a, b);
         fixed (double* cp = c.Data)
         fixed (double* ap = a.Data)
         fixed (double* bp = b.Data)
@@ -95,10 +125,12 @@ public sealed unsafe class Workspace : IDisposable
         }
     }
 
+    [MethodImpl(MethodImplOptions.Synchronized)]
     public void Rankk(Matrix c, Matrix a, Matrix? b, double alpha, double beta,
         bool upper = true, bool hermitian = false, Op opA = Op.N, Op opB = Op.N, int threads = 1)
     {
         EnsureOpen();
+        RequireDistinct("Rankk", c, a, b);
         fixed (double* cp = c.Data)
         fixed (double* ap = a.Data)
         {
@@ -117,11 +149,13 @@ public sealed unsafe class Workspace : IDisposable
         }
     }
 
+    [MethodImpl(MethodImplOptions.Synchronized)]
     public void Symm(Matrix c, Matrix a, Matrix b, double alpha, double beta, bool upper = true,
         bool hermitian = false, bool conjA = false, Op opB = Op.N, bool sideLeft = true,
         int threads = 1)
     {
         EnsureOpen();
+        RequireDistinct("Symm", c, a, b);
         fixed (double* cp = c.Data)
         fixed (double* ap = a.Data)
         fixed (double* bp = b.Data)
@@ -136,10 +170,12 @@ public sealed unsafe class Workspace : IDisposable
         }
     }
 
+    [MethodImpl(MethodImplOptions.Synchronized)]
     public void Trmm(Matrix a, Matrix x, double alpha = 1.0, bool upper = true, Op opA = Op.N,
         bool unit = false, bool sideLeft = true, int threads = 1)
     {
         EnsureOpen();
+        RequireDistinct("Trmm", x, a);
         fixed (double* ap = a.Data)
         fixed (double* xp = x.Data)
         {
@@ -152,10 +188,12 @@ public sealed unsafe class Workspace : IDisposable
         }
     }
 
+    [MethodImpl(MethodImplOptions.Synchronized)]
     public void Trsm(Matrix a, Matrix x, double alpha = 1.0, bool upper = true, Op opA = Op.N,
         bool unit = false, bool sideLeft = true, int threads = 1)
     {
         EnsureOpen();
+        RequireDistinct("Trsm", x, a);
         fixed (double* ap = a.Data)
         fixed (double* xp = x.Data)
         {
@@ -168,6 +206,7 @@ public sealed unsafe class Workspace : IDisposable
         }
     }
 
+    [MethodImpl(MethodImplOptions.Synchronized)]
     public double Dot(double[] x, double[] y)
     {
         EnsureOpen();
@@ -183,6 +222,7 @@ public sealed unsafe class Workspace : IDisposable
         }
     }
 
+    [MethodImpl(MethodImplOptions.Synchronized)]
     public double Dotc(double[] x, double[] y)
     {
         EnsureOpen();
@@ -198,6 +238,7 @@ public sealed unsafe class Workspace : IDisposable
         }
     }
 
+    [MethodImpl(MethodImplOptions.Synchronized)]
     public double Nrm2(double[] x)
     {
         EnsureOpen();
@@ -211,6 +252,7 @@ public sealed unsafe class Workspace : IDisposable
         }
     }
 
+    [MethodImpl(MethodImplOptions.Synchronized)]
     public double Asum(double[] x)
     {
         EnsureOpen();
@@ -224,6 +266,7 @@ public sealed unsafe class Workspace : IDisposable
         }
     }
 
+    [MethodImpl(MethodImplOptions.Synchronized)]
     public int Iamax(double[] x)
     {
         EnsureOpen();
@@ -237,9 +280,11 @@ public sealed unsafe class Workspace : IDisposable
         }
     }
 
+    [MethodImpl(MethodImplOptions.Synchronized)]
     public void Axpy(double alpha, double[] x, double[] y)
     {
         EnsureOpen();
+        RequireDistinct("Axpy", y, x);
         fixed (double* xp = x)
         fixed (double* yp = y)
         {
@@ -251,9 +296,11 @@ public sealed unsafe class Workspace : IDisposable
         }
     }
 
+    [MethodImpl(MethodImplOptions.Synchronized)]
     public void Axpby(double alpha, double[] x, double beta, double[] y)
     {
         EnsureOpen();
+        RequireDistinct("Axpby", y, x);
         fixed (double* xp = x)
         fixed (double* yp = y)
         {
@@ -265,6 +312,7 @@ public sealed unsafe class Workspace : IDisposable
         }
     }
 
+    [MethodImpl(MethodImplOptions.Synchronized)]
     public void Scal(double alpha, double[] x)
     {
         EnsureOpen();
@@ -277,9 +325,11 @@ public sealed unsafe class Workspace : IDisposable
         }
     }
 
+    [MethodImpl(MethodImplOptions.Synchronized)]
     public void Copy(double[] x, double[] y)
     {
         EnsureOpen();
+        RequireDistinct("Copy", y, x);
         fixed (double* xp = x)
         fixed (double* yp = y)
         {
@@ -290,9 +340,11 @@ public sealed unsafe class Workspace : IDisposable
         }
     }
 
+    [MethodImpl(MethodImplOptions.Synchronized)]
     public void Swap(double[] x, double[] y)
     {
         EnsureOpen();
+        RequireDistinct("Swap", x, y);
         fixed (double* xp = x)
         fixed (double* yp = y)
         {
@@ -303,9 +355,11 @@ public sealed unsafe class Workspace : IDisposable
         }
     }
 
+    [MethodImpl(MethodImplOptions.Synchronized)]
     public void Rot(double[] x, double[] y, double c, double s)
     {
         EnsureOpen();
+        RequireDistinct("Rot", x, y);
         fixed (double* xp = x)
         fixed (double* yp = y)
         {
@@ -317,6 +371,7 @@ public sealed unsafe class Workspace : IDisposable
         }
     }
 
+    [MethodImpl(MethodImplOptions.Synchronized)]
     public (double r, double c, double s) Rotg(double a, double b)
     {
         EnsureOpen();
@@ -326,10 +381,12 @@ public sealed unsafe class Workspace : IDisposable
         return (aa, c, s);
     }
 
+    [MethodImpl(MethodImplOptions.Synchronized)]
     public void Gemv(Matrix a, double[] x, double[] y, double alpha = 1.0, double beta = 0.0,
         Op opA = Op.N)
     {
         EnsureOpen();
+        RequireDistinct("Gemv", y, x);
         fixed (double* ap = a.Data)
         fixed (double* xp = x)
         fixed (double* yp = y)
@@ -343,10 +400,12 @@ public sealed unsafe class Workspace : IDisposable
         }
     }
 
+    [MethodImpl(MethodImplOptions.Synchronized)]
     public void Symv(Matrix a, double[] x, double[] y, double alpha = 1.0, double beta = 0.0,
         bool upper = true)
     {
         EnsureOpen();
+        RequireDistinct("Symv", y, x);
         fixed (double* ap = a.Data)
         fixed (double* xp = x)
         fixed (double* yp = y)
@@ -360,6 +419,7 @@ public sealed unsafe class Workspace : IDisposable
         }
     }
 
+    [MethodImpl(MethodImplOptions.Synchronized)]
     public void Trmv(Matrix a, double[] x, bool upper = true, Op opA = Op.N, bool unit = false)
     {
         EnsureOpen();
@@ -373,6 +433,7 @@ public sealed unsafe class Workspace : IDisposable
         }
     }
 
+    [MethodImpl(MethodImplOptions.Synchronized)]
     public void Trsv(Matrix a, double[] x, bool upper = true, Op opA = Op.N, bool unit = false)
     {
         EnsureOpen();
@@ -386,6 +447,7 @@ public sealed unsafe class Workspace : IDisposable
         }
     }
 
+    [MethodImpl(MethodImplOptions.Synchronized)]
     public void Ger(Matrix a, double[] x, double[] y, double alpha = 1.0, bool conjY = false)
     {
         EnsureOpen();
@@ -402,6 +464,7 @@ public sealed unsafe class Workspace : IDisposable
         }
     }
 
+    [MethodImpl(MethodImplOptions.Synchronized)]
     public void Syr(Matrix a, double[] x, double alpha = 1.0, bool upper = true)
     {
         EnsureOpen();
@@ -416,6 +479,7 @@ public sealed unsafe class Workspace : IDisposable
         }
     }
 
+    [MethodImpl(MethodImplOptions.Synchronized)]
     public void Syr2(Matrix a, double[] x, double[] y, double alpha = 1.0, bool upper = true)
     {
         EnsureOpen();
@@ -432,6 +496,7 @@ public sealed unsafe class Workspace : IDisposable
         }
     }
 
+    [MethodImpl(MethodImplOptions.Synchronized)]
     public Matrix Mul(Matrix a, Matrix b)
     {
         if (a.Cols != b.Rows)
@@ -442,6 +507,7 @@ public sealed unsafe class Workspace : IDisposable
         return c;
     }
 
+    [MethodImpl(MethodImplOptions.Synchronized)]
     public CholeskyFactor Cholesky(Matrix a)
     {
         EnsureOpen();
@@ -461,7 +527,14 @@ public sealed unsafe class Workspace : IDisposable
         return new CholeskyFactor(this, FromColMajor(raw, n, n, n), n, (int)info);
     }
 
-    public LUFactor Lu(Matrix a)
+    /// <summary>LU factorization; a singular matrix is an error.</summary>
+    // A separate overload (not a default argument) keeps the original
+    // Lu(Matrix) method in the compiled assembly for existing callers.
+    public LUFactor Lu(Matrix a) => Lu(a, true);
+
+    /// <summary>LU factorization; with <paramref name="check"/> false a singular matrix is not an error.</summary>
+    [MethodImpl(MethodImplOptions.Synchronized)]
+    public LUFactor Lu(Matrix a, bool check)
     {
         EnsureOpen();
         int m = a.Rows, n = a.Cols, k = Math.Min(m, n);
@@ -476,7 +549,7 @@ public sealed unsafe class Workspace : IDisposable
             var ad = Native.MakeMatrix(ap, m, n, n, 0);
             var od = Native.MakeMatrix(rp, m, n, m, 1);
             nuint* pivPtr = k == 0 ? null : pp;
-            status = Native.Lu(Ptr, &ad, &od, pivPtr, 1, 1, &info);
+            status = Native.Lu(Ptr, &ad, &od, pivPtr, check ? 1 : 0, 1, &info);
         }
         Native.CheckStatus("LU", status, info);
         var pivots = new int[k];
@@ -496,6 +569,7 @@ public sealed unsafe class Workspace : IDisposable
         return new LUFactor(this, FromColMajor(raw, m, n, m), pivots, p, m, n, (int)info);
     }
 
+    [MethodImpl(MethodImplOptions.Synchronized)]
     public QRFactor Qr(Matrix a, bool pivot = false)
     {
         EnsureOpen();
@@ -522,6 +596,7 @@ public sealed unsafe class Workspace : IDisposable
         return new QRFactor(this, FromColMajor(raw, m, n, m), tau, p, m, n, pivot, (int)info);
     }
 
+    [MethodImpl(MethodImplOptions.Synchronized)]
     public LDLTFactor Ldlt(Matrix a, bool unpivoted = false)
     {
         EnsureOpen();
@@ -559,18 +634,21 @@ public sealed unsafe class Workspace : IDisposable
             p, b2, n, (int)info);
     }
 
+    [MethodImpl(MethodImplOptions.Synchronized)]
     public LQFactor Lq(Matrix a)
     {
         var qr = Qr(a.Transpose(), false);
         return new LQFactor(this, a.Rows, a.Cols, qr);
     }
 
+    [MethodImpl(MethodImplOptions.Synchronized)]
     public Matrix Solve(Matrix a, Matrix b)
     {
         if (a.Rows != a.Cols) throw new JabrException("Solve: matrix must be square", 2, 0);
         return Lu(a).Solve(b);
     }
 
+    [MethodImpl(MethodImplOptions.Synchronized)]
     public double[] Solve(Matrix a, double[] b)
     {
         if (a.Rows != a.Cols) throw new JabrException("Solve: matrix must be square", 2, 0);
@@ -682,24 +760,29 @@ public sealed unsafe class Workspace : IDisposable
             vectors ? FromColMajor(vraw, vrows, n, vrows) : null, full);
     }
 
+    [MethodImpl(MethodImplOptions.Synchronized)]
     public Matrix Inv(Matrix a)
     {
         if (a.Rows != a.Cols) throw new JabrException("Inv: matrix must be square", 2, 0);
         return Lu(a).Solve(Matrix.Eye(a.Rows));
     }
 
+    [MethodImpl(MethodImplOptions.Synchronized)]
     public double Det(Matrix a)
     {
         if (a.Rows != a.Cols) throw new JabrException("Det: matrix must be square", 2, 0);
-        return Lu(a).Det();
+        // A singular matrix has determinant zero (LinearAlgebra.det).
+        return Lu(a, check: false).Det();
     }
 
+    [MethodImpl(MethodImplOptions.Synchronized)]
     public void SolveTriangular(Matrix a, Matrix b, bool lower = false, Op op = Op.N,
         bool unit = false)
     {
         Trsm(a, b, 1.0, !lower, op, unit, true, 1);
     }
 
+    [MethodImpl(MethodImplOptions.Synchronized)]
     public double[] SolveTriangular(Matrix a, double[] b, bool lower = false, Op op = Op.N,
         bool unit = false)
     {

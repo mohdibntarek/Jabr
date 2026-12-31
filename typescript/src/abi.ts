@@ -34,7 +34,7 @@ import {
   typedArrayFor,
   writeScalarAt,
 } from "./types.js";
-import { checkStatus, errorFromStatus, JabrError } from "./errors.js";
+import { checkStatus, errorFromStatus, JabrError, NativeUnavailable } from "./errors.js";
 
 export type Dir = "in" | "out" | "inout";
 export type RetKind = "i32" | "void" | "usize" | "ptr";
@@ -614,7 +614,7 @@ interface KoffiState {
 
 let koffiState: KoffiState | null = null;
 
-async function getKoffi(): Promise<KoffiState> {
+export async function getKoffi(): Promise<KoffiState> {
   if (koffiState) return koffiState;
   let imported: any;
   try {
@@ -623,7 +623,7 @@ async function getKoffi(): Promise<KoffiState> {
     const specifier = "koffi";
     imported = await import(/* @vite-ignore */ specifier);
   } catch (err) {
-    throw new JabrError(
+    throw new NativeUnavailable(
       "Backend mode needs Koffi to call the native libjabr C ABI. " +
         "Install it with your package manager (npm/pnpm/yarn/bun add koffi), " +
         "or use { target: 'frontend' } to load the standalone WASI module.",

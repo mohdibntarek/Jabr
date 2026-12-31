@@ -98,6 +98,7 @@ var ClosedError = errors.New("jabr: workspace is closed")
 var (
 	errNilMatrix    = errors.New("matrix is nil")
 	errNegativeSize = errors.New("negative size")
+	errAliased      = errors.New("output overlaps an input")
 	errPackedShort  = errors.New("packed storage slice is too short")
 	errRealOnly     = errors.New("operation is only defined for real scalar types")
 	errDimension    = errors.New("dimension mismatch")

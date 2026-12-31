@@ -988,16 +988,27 @@ def test_build_helper_with_fake_zig(tmp_path, monkeypatch):
     (native / "build.zig").write_text("// fake\n")
     (native / "include" / "jabr.h").write_text("// fake\n")
     (native / "src" / "jabr.zig").write_text("// fake\n")
+    # Any Zig project with a build.zig is not Jabr's native/ directory.
+    assert not _build.is_native_dir(native)
+    (native / "src" / "capi.zig").write_text("// fake\n")
+    assert _build.is_native_dir(native)
     fake = tmp_path / "fake-zig.py"
+    # Like `zig build lib`: the library goes to zig-out/lib (Windows DLLs to
+    # zig-out/bin) and the -Dtypes record always to zig-out/lib.
     fake.write_text(
         f"#!{sys.executable}\n"
         "import pathlib, sys\n"
         "root = pathlib.Path.cwd()\n"
         "out = root / 'zig-out' / 'lib'\n"
         "out.mkdir(parents=True, exist_ok=True)\n"
+        "win = sys.platform.startswith('win')\n"
+        "libdir = root / 'zig-out' / ('bin' if win else 'lib')\n"
+        "libdir.mkdir(parents=True, exist_ok=True)\n"
         "name = 'libjabr.dylib' if sys.platform == 'darwin' else "
-        "('jabr.dll' if sys.platform.startswith('win') else 'libjabr.so')\n"
-        "(out / name).write_bytes(b'fake')\n"
+        "('jabr.dll' if win else 'libjabr.so')\n"
+        "(libdir / name).write_bytes(b'fake')\n"
+        "types = [a[len('-Dtypes='):] for a in sys.argv if a.startswith('-Dtypes=')]\n"
+        "(out / 'libjabr.types').write_text(types[0] if types else 'f32,f64')\n"
     )
     fake.chmod(0o755)
     monkeypatch.setenv("JABR_NATIVE_DIR", str(native))
@@ -1010,6 +1021,24 @@ def test_build_helper_with_fake_zig(tmp_path, monkeypatch):
     assert _build.library_is_fresh("f32,c64", native)
     assert not _build.library_is_fresh("f64", native)
     assert _build.find_native_dir() == native
+    # A manual build changes Zig's record, and freshness follows it.
+    _build.marker_path(native).write_text("all")
+    assert _build.library_is_fresh("all", native)
+    # A library with extra types is still fresh; a missing type is not.
+    assert _build.library_is_fresh("f32,c64", native)
+    _build.marker_path(native).write_text("f32")
+    assert not _build.library_is_fresh("f32,c64", native)
+    # The same set in another order is the same build.
+    _build.marker_path(native).write_text("c64,f32")
+    assert _build.library_is_fresh("f32,c64", native)
+    # Without force, a narrower build keeps the recorded types (here a
+    # fresh superset is reused); force builds exactly the requested set.
+    _build.build_library(types="f32", zig=str(fake), force=False, verbose=False)
+    assert _build.record_types(_build.marker_path(native)) == {"f32", "c64"}
+    _build.build_library(types="f64", zig=str(fake), force=False, verbose=False)
+    assert _build.record_types(_build.marker_path(native)) == {"f32", "c64", "f64"}
+    _build.build_library(types="f64", zig=str(fake), force=True, verbose=False)
+    assert _build.record_types(_build.marker_path(native)) == {"f64"}
 
 
 def test_optional_wide_dtypes():
@@ -1340,3 +1369,145 @@ def test_eigen_and_svd_julia_style():
     assert np.allclose((U * s) @ Vt, B)
     assert LA.svd(B, full=True).U.shape == (5, 5)
     assert np.allclose(LA.svdvals(B), np.linalg.svd(B, compute_uv=False))
+
+
+def test_singular_det_and_real_conjugate_qr_solve():
+    S = np.array([[1.0, 2.0], [2.0, 4.0]])
+    assert jabr.det(S) == 0
+    sign, logabs = jabr.slogdet(S)
+    assert sign == 0 and logabs == -np.inf
+    # trans="J" on a real tall QR factor is the least-squares solve.
+    rng = np.random.default_rng(0)
+    A = rng.standard_normal((4, 2))
+    b = rng.standard_normal(4)
+    F = jabr.factorizations.QRFactor(A)
+    x = F.solve(b, trans="J")
+    assert x.shape == (2,)
+    np.testing.assert_allclose(x, F.solve(b))
+
+
+def test_slogdet_does_not_overflow_or_underflow():
+    for scale in (1e-3, 10.0):
+        a = scale * np.eye(400)
+        sign, logabs = jabr.linalg.slogdet(a)
+        assert sign == 1.0
+        assert np.isclose(logabs, 400 * np.log(scale))
+    a = np.diag(np.r_[-10.0, np.full(399, 10.0)])
+    sign, logabs = jabr.linalg.slogdet(a)
+    assert sign == -1.0 and np.isclose(logabs, 400 * np.log(10.0))
+
+
+def test_complex_singular_logdet_is_complex():
+    out = jabr.linalg.logdet(np.zeros((2, 2), dtype=complex))
+    assert np.iscomplexobj(out) and np.real(out) == -np.inf
+
+
+def test_slogdet_infinite_pivot_keeps_sign():
+    sign, logabs = jabr.slogdet(np.array([[-np.inf, 0.0], [0.0, 1.0]]))
+    assert sign == -1.0 and logabs == np.inf
+    sign, logabs = jabr.slogdet(np.array([[complex(np.inf, np.inf), 0], [0, 1]]))
+    assert np.isclose(sign, (1 + 1j) / np.sqrt(2)) and logabs == np.inf
+
+
+def test_slogdet_nan_pivot_wins_over_zero_pivot():
+    sign, logabs = jabr.slogdet(np.array([[0.0, 1.0], [0.0, np.nan]]))
+    assert np.isnan(sign) and np.isnan(logabs)
+
+
+def test_slogdet_complex64_large_modulus_does_not_overflow():
+    sign, logabs = jabr.slogdet(np.array([[3e38 + 3e38j]], dtype=np.complex64))
+    assert np.isclose(sign, (1 + 1j) / np.sqrt(2)) and np.isclose(logabs, 88.94342)
+
+
+def test_gemm_packed_record_field_strides():
+    rec = np.zeros(4, dtype=[("i", "i4"), ("v", "f8", (3,))])
+    rec["v"] = np.arange(12.0).reshape(4, 3)
+    out = np.zeros(4, dtype=[("i", "i4"), ("v", "f8", (4,))])
+    out["i"] = 7
+    jabr.blas.gemm(rec["v"], rec["v"].T, out=out["v"])
+    assert np.allclose(out["v"], rec["v"] @ rec["v"].T)
+    assert (out["i"] == 7).all()
+
+
+def test_gemm_rejects_lossy_out_when_beta_reads_it():
+    c = np.full((2, 2), 1 + 1j)
+    with pytest.raises(TypeError):
+        jabr.blas.gemm(np.eye(2), np.eye(2), beta=1, out=c)
+    jabr.blas.gemm(np.eye(2), 2 * np.eye(2), out=c)
+    assert np.allclose(c, 2 * np.eye(2))
+
+
+def test_slogdet_zero_and_infinite_pivot_is_nan():
+    sign, logabs = jabr.slogdet(np.array([[np.inf, 0.0], [0.0, 0.0]]))
+    assert np.isnan(sign) and np.isnan(logabs)
+
+
+def test_slogdet_zero_and_overflowing_complex_pivot_is_nan():
+    # |1.5e308 + 1.5e308j| overflows to Inf although both parts are finite.
+    a = np.array([[1.5e308 + 1.5e308j, 0], [0, 0]], dtype=np.complex128)
+    sign, logabs = jabr.slogdet(a)
+    assert np.isnan(sign) and np.isnan(logabs)
+
+
+def test_slogdet_overflowing_complex_pivot_keeps_direction():
+    # The modulus overflows, but the sign is still (1+1j)/sqrt(2).
+    a = np.array([[1.5e308 + 1.5e308j]], dtype=np.complex128)
+    sign, logabs = jabr.slogdet(a)
+    assert np.isclose(sign, (1 + 1j) / np.sqrt(2))
+    assert np.isinf(logabs) and logabs > 0
+
+
+def test_packed_conj_and_adjoint():
+    from jabr.structured import PackedHermitian, PackedSymmetric
+
+    P = PackedSymmetric(np.array([1 + 1j, 2 + 3j, 4 - 1j]), 2)
+    dense = np.asarray(P)
+    assert np.allclose(np.asarray(P.H), dense.conj().T)
+    assert np.allclose(np.asarray(P.conj()), dense.conj())
+    Q = PackedHermitian(np.array([1, 2 + 3j, 4 + 0j]), 2)
+    assert np.allclose(np.asarray(Q.conj()), np.asarray(Q).conj())
+    assert np.allclose(np.asarray(Q.H), np.asarray(Q))
+    assert np.allclose(np.asarray(Q.T), np.asarray(Q).T)
+
+
+def test_dense_symmetric_hermitian_conj():
+    A = np.array([[1 + 1j, 2 + 3j], [5, 4 - 1j]])
+    S = jabr.Symmetric(A)
+    assert isinstance(S.conj(), jabr.Symmetric)
+    assert np.allclose(np.asarray(S.conj()), np.asarray(S).conj())
+    assert np.allclose(np.asarray(S.H), np.asarray(S).conj().T)
+    H = jabr.Hermitian(A)
+    assert isinstance(H.T, jabr.Hermitian)
+    assert np.allclose(np.asarray(H.conj()), np.asarray(H).conj())
+    assert np.allclose(np.asarray(H.T), np.asarray(H).T)
+    R = jabr.Symmetric(np.eye(2))
+    assert R.conj() is R
+
+
+def test_lu_solve_rejects_bad_pivots():
+    A = np.array([[4.0, 1, 2], [1, 3, 0], [2, 0, 5]])
+    b = np.array([1.0, 2, 3])
+    lu, piv = jabr.lu_factor(A)
+    assert np.allclose(jabr.lu_solve((lu, piv), b), np.linalg.solve(A, b))
+    assert np.allclose(jabr.lu_solve((lu, piv), b, trans="T"), np.linalg.solve(A.T, b))
+    for bad in ([-1, 1, 2], [0, 1, 3], [1, 0, 2]):
+        with pytest.raises(jabr.InvalidArgument):
+            jabr.lu_solve((lu, np.array(bad)), b)
+    with pytest.raises(jabr.DimensionMismatch):
+        jabr.lu_solve((lu, piv[:2]), b)
+    with pytest.raises(TypeError):
+        jabr.lu_solve((lu, piv.astype(float)), b)
+    with pytest.raises(jabr.InvalidArgument):
+        jabr.lu_solve((lu, piv), b, trans="X")
+
+
+def test_lu_solve_empty_and_packed_n():
+    from jabr.structured import PackedSymmetric
+
+    x = jabr.lu_solve((np.zeros((0, 0)), []), np.zeros(0))
+    assert np.asarray(x).shape == (0,)
+    with pytest.raises(TypeError):
+        PackedSymmetric(np.arange(6.0), n=2.9)
+    assert PackedSymmetric(np.arange(6.0), n=np.int64(3)).n == 3
+    with pytest.raises(TypeError):
+        PackedSymmetric(np.eye(2), n=2.5)

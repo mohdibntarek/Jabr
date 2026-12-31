@@ -21,7 +21,8 @@ import numpy as np
 
 from . import blas, factorizations, linalg
 from ._array import asarray, ndarray, result_array, to_numpy
-from ._errors import DimensionMismatch
+from ._errors import DimensionMismatch, LinAlgError
+from ._lib import _load_library
 from .factorizations import (
     CholeskyFactor,
     EigenFactor,
@@ -373,9 +374,28 @@ def isdiag(A, atol=1e-8, rtol=1e-5):
 
 
 def isposdef(A):
+    # Load the library first, so load and configuration errors propagate.
+    _load_library()
+    if isinstance(A, (Symmetric, Hermitian, PackedSymmetric, PackedHermitian)):
+        # Symmetric/Hermitian by construction; a complex symmetric one is not
+        # Hermitian, so it is not positive definite.
+        data = A.data
+        if np.iscomplexobj(data) and not A.hermitian:
+            return False
+        source = A
+    else:
+        # Like Julia's isposdef, any other matrix (including triangular
+        # views) must be exactly Hermitian, since Cholesky reads only one
+        # triangle; a NaN is never equal to itself.
+        arr = to_numpy(A)
+        if arr is None or arr.ndim != 2 or arr.shape[0] != arr.shape[1]:
+            return False
+        if not np.array_equal(arr, arr.conj().T):
+            return False
+        source = arr
     try:
-        F = CholeskyFactor(A)
-    except Exception:
+        F = CholeskyFactor(source)
+    except LinAlgError:
         return False
     return F.issuccess()
 

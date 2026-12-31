@@ -104,26 +104,28 @@ public enum NumPy {
             throw JabrError(message: "slogdet: matrix must be square", status: 2)
         }
         let ws = try Workspace(maxThreads: 1)
-        let f: LUFactor
-        do {
-            f = try ws.lu(a)
-        } catch let e as JabrError where e.isSingular {
-            return (0.0, -Double.infinity)
-        } catch {
-            throw error
-        }
+        // No singularity check: the LU runs past a zero pivot, so every pivot
+        // is inspected and a NaN pivot wins over a zero one (as in Julia).
+        let f = try ws.lu(a, check: false)
         var sign = 1.0
         var logabs = 0.0
+        var zero = false
         let factors = f.factors()
         for i in 0..<a.rows {
             let d = factors[i, i]
+            // A NaN pivot (NaN input) has an undefined sign and log-determinant.
+            if d.isNaN { return (Double.nan, Double.nan) }
             let ad = abs(d)
             if ad == 0.0 {
-                return (0.0, -Double.infinity)
+                zero = true
+                continue
             }
             logabs += log(ad)
             if d < 0.0 { sign = -sign }
         }
+        // A zero pivot with an infinite one is NaN too (-Inf + Inf, as in Julia).
+        if zero && logabs == Double.infinity { return (Double.nan, Double.nan) }
+        if zero { return (0.0, -Double.infinity) }
         let p = f.P()
         var parity = 0
         for i in 0..<p.count {

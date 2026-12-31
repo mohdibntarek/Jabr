@@ -158,7 +158,7 @@ The package installation hook already builds or bundles `libjabr`, mirroring
 the Julia package's automatic Zig build workflow:
 
 - `jabr-build --types all --force` (also `python -m jabr.build`) builds in
-  `native/` and records `native/zig-out/lib/.jabr-types`.
+  `native/`, where Zig records the types in `native/zig-out/lib/libjabr.types`.
 - Environment variables: `JABR_TYPES` (comma-separated tags or `all`, default
   `all`), `JABR_ZIG` (Zig executable), `JABR_LIB` (explicit shared
   library), `JABR_AUTO_BUILD=0` (disable source-checkout auto-building),

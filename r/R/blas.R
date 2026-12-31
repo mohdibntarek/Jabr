@@ -523,9 +523,9 @@ jabr_spmv <- function(ap, n, x, alpha = 1, beta = 0, y = NULL, uplo = "U",
                       hermitian = NULL, conj_a = FALSE, workspace = NULL) {
   type <- .jabr_type_of(ap, x, alpha, beta, y)
   upper <- .jabr_parse_uplo(uplo)
-  n <- as.integer(n)
+  n <- .jabr_order(n)
   ap <- .jabr_as_vector(ap, type, "ap")
-  if (length(ap) < n * (n + 1L) / 2L) stop("spmv: packed vector is too short", call. = FALSE)
+  if (length(ap) < .jabr_packed_len(n)) stop("spmv: packed vector is too short", call. = FALSE)
   if (is.null(hermitian)) hermitian <- .jabr_herm_default(ap)
   x <- .jabr_as_vector(x, type, "x")
   if (length(x) != n) stop("spmv: x has the wrong length", call. = FALSE)
@@ -616,9 +616,9 @@ jabr_tbsv <- function(ab, k, x, uplo = "U", trans = "N", diag = "N",
 jabr_tpmv <- function(ap, n, x, uplo = "U", trans = "N", diag = "N",
                       workspace = NULL) {
   type <- .jabr_type_of(ap, x)
-  n <- as.integer(n)
+  n <- .jabr_order(n)
   ap <- .jabr_as_vector(ap, type, "ap")
-  if (length(ap) < n * (n + 1L) / 2L) stop("tpmv: packed vector is too short", call. = FALSE)
+  if (length(ap) < .jabr_packed_len(n)) stop("tpmv: packed vector is too short", call. = FALSE)
   x <- .jabr_as_vector(x, type, "x")
   if (length(x) != n) stop("tpmv: x has the wrong length", call. = FALSE)
   out <- .jabr_working_vector(x, type, "x")
@@ -633,9 +633,9 @@ jabr_tpmv <- function(ap, n, x, uplo = "U", trans = "N", diag = "N",
 jabr_tpsv <- function(ap, n, x, uplo = "U", trans = "N", diag = "N",
                       workspace = NULL) {
   type <- .jabr_type_of(ap, x)
-  n <- as.integer(n)
+  n <- .jabr_order(n)
   ap <- .jabr_as_vector(ap, type, "ap")
-  if (length(ap) < n * (n + 1L) / 2L) stop("tpsv: packed vector is too short", call. = FALSE)
+  if (length(ap) < .jabr_packed_len(n)) stop("tpsv: packed vector is too short", call. = FALSE)
   x <- .jabr_as_vector(x, type, "x")
   if (length(x) != n) stop("tpsv: x has the wrong length", call. = FALSE)
   out <- .jabr_working_vector(x, type, "x")
@@ -703,9 +703,9 @@ jabr_spr <- function(ap, n, x, alpha = 1, uplo = "U", hermitian = FALSE,
   if (isTRUE(hermitian) && Im(as.complex(alpha)) != 0) {
     stop("Hermitian rank-1 updates require a real alpha", call. = FALSE)
   }
-  n <- as.integer(n)
+  n <- .jabr_order(n)
   ap <- .jabr_as_vector(ap, type, "ap")
-  if (length(ap) < n * (n + 1L) / 2L) stop("spr: packed vector is too short", call. = FALSE)
+  if (length(ap) < .jabr_packed_len(n)) stop("spr: packed vector is too short", call. = FALSE)
   x <- .jabr_as_vector(x, type, "x")
   if (length(x) != n) stop("spr: x has the wrong length", call. = FALSE)
   out <- .jabr_working_vector(ap, type, "ap")
@@ -751,9 +751,9 @@ jabr_her2 <- function(A, x, y, alpha = 1, uplo = "U", workspace = NULL) {
 jabr_spr2 <- function(ap, n, x, y, alpha = 1, uplo = "U",
                       hermitian = FALSE, workspace = NULL) {
   type <- .jabr_type_of(ap, x, y, alpha)
-  n <- as.integer(n)
+  n <- .jabr_order(n)
   ap <- .jabr_as_vector(ap, type, "ap")
-  if (length(ap) < n * (n + 1L) / 2L) stop("spr2: packed vector is too short", call. = FALSE)
+  if (length(ap) < .jabr_packed_len(n)) stop("spr2: packed vector is too short", call. = FALSE)
   x <- .jabr_as_vector(x, type, "x")
   y <- .jabr_as_vector(y, type, "y")
   if (length(x) != n || length(y) != n) stop("spr2: x/y have the wrong length", call. = FALSE)
@@ -777,9 +777,9 @@ jabr_spmm <- function(ap, n, B, alpha = 1, beta = 0, uplo = "U",
                       hermitian = FALSE, conj_a = FALSE, side = "L",
                       C = NULL, workspace = NULL) {
   type <- .jabr_type_of(ap, B, alpha, beta, C)
-  n <- as.integer(n)
+  n <- .jabr_order(n)
   ap <- .jabr_as_vector(ap, type, "ap")
-  if (length(ap) < n * (n + 1L) / 2L) stop("spmm: packed vector is too short", call. = FALSE)
+  if (length(ap) < .jabr_packed_len(n)) stop("spmm: packed vector is too short", call. = FALSE)
   B <- .jabr_as_matrix(B, type, "B")
   side_left <- .jabr_parse_side(side, "L")
   if (isTRUE(as.logical(side_left))) {
@@ -805,9 +805,9 @@ jabr_spmm <- function(ap, n, B, alpha = 1, beta = 0, uplo = "U",
 .jabr_packed_tri_matrix <- function(fn, ap, n, X, alpha, uplo, trans_a,
                                     diag, side) {
   type <- .jabr_type_of(ap, X, alpha)
-  n <- as.integer(n)
+  n <- .jabr_order(n)
   ap <- .jabr_as_vector(ap, type, "ap")
-  if (length(ap) < n * (n + 1L) / 2L) stop(sprintf("%s: packed vector is too short", fn), call. = FALSE)
+  if (length(ap) < .jabr_packed_len(n)) stop(sprintf("%s: packed vector is too short", fn), call. = FALSE)
   X <- .jabr_as_matrix(X, type, "X")
   side_left <- .jabr_parse_side(side, "L")
   if (isTRUE(as.logical(side_left))) {

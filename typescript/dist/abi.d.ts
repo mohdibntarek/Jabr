@@ -134,6 +134,14 @@ export declare class WasmRuntime implements Runtime {
     scalarAlign(tag: string): number;
     destroy(): void;
 }
+interface KoffiState {
+    koffi: any;
+    matName: string;
+    vecName: string;
+    Mat: any;
+    Vec: any;
+}
+export declare function getKoffi(): Promise<KoffiState>;
 export declare class NativeRuntime implements Runtime {
     readonly target: "backend";
     readonly isWasm = false;
@@ -184,3 +192,4 @@ export declare class ABI {
 }
 export declare function toDtype(tag: string): Dtype;
 export declare function statusError(code: number, what: string, info?: number): JabrError;
+export {};

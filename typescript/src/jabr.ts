@@ -11,6 +11,7 @@ import {
 } from "./abi.js";
 import {
   JabrError,
+  NativeUnavailable,
   InvalidArgument,
   InvalidThreadCount,
   DimensionMismatch,
@@ -54,6 +55,7 @@ import {
   spanElements,
   subScalar,
   toComplex,
+  unitComplex,
   typedArrayFor,
   validateShape,
   writeScalarAt,
@@ -260,6 +262,11 @@ function denseOpCode(info: DenseInfo): number {
   return opCode(info.transpose, info.conj);
 }
 
+/** C ABI op code of a BLAS trans flag (bit 0 transposes, bit 1 conjugates). */
+function transCode(op: "N" | "T" | "C"): number {
+  return op === "N" ? 0 : op === "T" ? 1 : 3;
+}
+
 function triOpCode(tri: TriInfo): number {
   return opCode(tri.transpose, tri.conj);
 }
@@ -267,6 +274,36 @@ function triOpCode(tri: TriInfo): number {
 function scalarOne(dtype: Dtype): ScalarValue {
   return isComplex(dtype) ? { re: 1, im: 0 } : 1;
 }
+// log|det| and sign; a zero pivot (log|det| = -Infinity) means a singular
+// matrix, whose sign is 0 as in LinearAlgebra.logabsdet. A NaN pivot (any NaN
+// component, which leaves a NaN sign), or a zero pivot alongside an infinite
+// one (-Inf + Inf), makes both NaN, as in numpy.slogdet and Julia.
+function signedLogabs(dtype: Dtype, logabs: number, sign: ScalarValue): [number, number | Complex] {
+  const sc = toComplex(sign);
+  if (Number.isNaN(logabs) || Number.isNaN(sc.re) || Number.isNaN(sc.im)) {
+    return [NaN, isComplex(dtype) ? { re: NaN, im: NaN } : NaN];
+  }
+  if (logabs === -Infinity) return [-Infinity, isComplex(dtype) ? { re: 0, im: 0 } : 0];
+  return [logabs, isComplex(dtype) ? (sign as Complex) : (sign as number)];
+}
+
+// log(det) from logabsdet's parts: complex for complex sign, -Infinity for a
+// singular matrix, and an error for a negative real determinant (whose
+// logarithm is not real).
+function logdetFromParts(la: number, s: number | Complex): number | Complex {
+  if (typeof s === "number") {
+    if (s === 0) return -Infinity;
+    if (s < 0) {
+      throw new InvalidArgument(
+        "logdet: the determinant is negative, so its logarithm is not real; use logabsdet",
+      );
+    }
+    return la;
+  }
+  if (s.re === 0 && s.im === 0) return { re: -Infinity, im: 0 };
+  return { re: la, im: Math.atan2(s.im, s.re) };
+}
+
 function scalarZero(dtype: Dtype): ScalarValue {
   return isComplex(dtype) ? { re: 0, im: 0 } : 0;
 }
@@ -366,10 +403,10 @@ function symmetrySource(
     upper = s.upper;
     herm = s.herm;
   } else if (A._kind() === "packed-sym" || A._kind() === "packed-herm") {
-    // Materialization below mirrors the packed triangle (conjugated when
-    // Hermitian) into a full matrix, so either triangle can be read.
-    upper = true;
-    herm = (A as any)._herm === true;
+    // Packed symmetric/Hermitian matrices carry their own symmetry: a complex
+    // packed-sym matrix is complex symmetric, not Hermitian.
+    upper = (A as any).isUpper;
+    herm = A._kind() === "packed-herm";
   } else {
     upper = normalizeUplo(uploOption ?? "U") === "U";
     herm = true;
@@ -555,16 +592,16 @@ export class CholeskyFactor extends DenseFactorization {
       logabs += Math.log(a);
       const z = toComplex(v);
       if (a !== 0) {
-        sign = mulScalar(this.dtype, sign, { re: z.re / a, im: z.im / a } as any);
+        sign = mulScalar(this.dtype, sign, unitComplex(z) as any);
       }
     }
-    return [logabs, isComplex(this.dtype) ? (sign as Complex) : (sign as number)];
+    return signedLogabs(this.dtype, logabs, sign);
   }
 
   logdet(): number {
-    const [la, s] = this.logabsdet();
-    const realSign = typeof s === "number" ? s : s.re;
-    return la + Math.log(realSign);
+    // det(A) = |prod(diag L)|^2 is real and non-negative even for complex
+    // Hermitian A, so the log is real (-Infinity for a singular factor).
+    return this.logabsdet()[0];
   }
 }
 
@@ -820,10 +857,10 @@ export class LDLTFactor extends DenseFactorization {
       logabs += Math.log(a);
       if (a !== 0) {
         const z = toComplex(v);
-        sign = mulScalar(this.dtype, sign, { re: z.re / a, im: z.im / a } as any);
+        sign = mulScalar(this.dtype, sign, unitComplex(z) as any);
       }
     }
-    return [logabs, isComplex(this.dtype) ? (sign as Complex) : (sign as number)];
+    return signedLogabs(this.dtype, logabs, sign);
   }
 
   private detParts(): ScalarValue[] {
@@ -1035,10 +1072,10 @@ export class LUFactor extends DenseFactorization {
       logabs += Math.log(a);
       if (a !== 0) {
         const z = toComplex(v);
-        sign = mulScalar(this.dtype, sign, { re: z.re / a, im: z.im / a } as any);
+        sign = mulScalar(this.dtype, sign, unitComplex(z) as any);
       }
     }
-    return [logabs, isComplex(this.dtype) ? (sign as Complex) : (sign as number)];
+    return signedLogabs(this.dtype, logabs, sign);
   }
 }
 
@@ -1270,11 +1307,11 @@ export class QRFactor extends DenseFactorization {
       const a = absScalar(this.dtype, v);
       if (a !== 0) {
         const z = toComplex(v);
-        sign = mulScalar(this.dtype, sign, { re: z.re / a, im: z.im / a } as any);
+        sign = mulScalar(this.dtype, sign, unitComplex(z) as any);
       }
     }
     if (neg) sign = negScalar(this.dtype, sign);
-    return [logabs, isComplex(this.dtype) ? (sign as Complex) : (sign as number)];
+    return signedLogabs(this.dtype, logabs, sign);
   }
 }
 
@@ -1456,13 +1493,13 @@ export class LQFactor extends DenseFactorization {
       logabs += Math.log(a);
       if (a !== 0) {
         const z = toComplex(v);
-        sign = mulScalar(this.dtype, sign, { re: z.re / a, im: z.im / a } as any);
+        sign = mulScalar(this.dtype, sign, unitComplex(z) as any);
       }
     }
     let neg = false;
     for (const t of this._qr.tau) if (!isZeroScalar(this.dtype, t)) neg = !neg;
     if (neg) sign = negScalar(this.dtype, sign);
-    return [logabs, isComplex(this.dtype) ? (sign as Complex) : (sign as number)];
+    return signedLogabs(this.dtype, logabs, sign);
   }
 }
 
@@ -2259,6 +2296,9 @@ export class Jabr implements JabrOwner {
       for (let j = 0; j < i; j++) {
         if (!this._scalarEq(M.dtype, M.get(i, j), M.get(j, i))) return false;
       }
+      // As in Julia, a NaN diagonal entry is not equal to its transpose.
+      const d = toComplex(M.get(i, i));
+      if (Number.isNaN(d.re) || Number.isNaN(d.im)) return false;
     }
     return true;
   }
@@ -2272,7 +2312,10 @@ export class Jabr implements JabrOwner {
         const conj = isComplex(M.dtype) ? conjValue(M.dtype, v) : v;
         if (!this._scalarEq(M.dtype, M.get(i, j), conj)) return false;
       }
-      if (isComplex(M.dtype) && toComplex(M.get(i, i)).im !== 0) return false;
+      // As in Julia, a NaN diagonal entry is not equal to its conjugate.
+      const d = toComplex(M.get(i, i));
+      if (Number.isNaN(d.re) || Number.isNaN(d.im)) return false;
+      if (isComplex(M.dtype) && d.im !== 0) return false;
     }
     return true;
   }
@@ -2308,12 +2351,28 @@ export class Jabr implements JabrOwner {
   }
 
   isposdef(A: any, opts: OperationOptions = {}): boolean {
+    const M = isMatrixLike(A) ? A : this._toMatrix(A, undefined);
+    // Inputs that cannot be positive definite (not square, complex symmetric)
+    // are false up front; setup errors (a type libjabr lacks, a bad thread
+    // count or workspace) propagate from cholesky.
+    if (M.rows !== M.cols) return false;
+    // Like Julia's isposdef, a plain matrix must be Hermitian (Cholesky reads
+    // only one triangle); symmetric/Hermitian views and packed matrices are by
+    // construction, but a complex symmetric one is not Hermitian.
+    const kind = M._kind();
+    const structured =
+      M instanceof SymmetricView ||
+      kind === "sym" ||
+      kind === "packed-sym" ||
+      kind === "packed-herm";
+    if (!structured && !this.ishermitian(M)) return false;
+    if (isComplex(M.dtype) && !symmetrySource(M, opts.uplo).herm) return false;
     try {
-      const M = isMatrixLike(A) ? A : this._toMatrix(A, undefined);
       this.cholesky(M, { ...opts, check: true });
       return true;
-    } catch {
-      return false;
+    } catch (err) {
+      if (err instanceof PosDefError) return false;
+      throw err;
     }
   }
 
@@ -2962,7 +3021,8 @@ export class Jabr implements JabrOwner {
   }
 
   gemmt(A: MatrixLike, B: MatrixLike, opts: any = {}): MatrixLike {
-    const C = this.zeros(A.rows, A.rows, {
+    const n = this._parseTrans(opts.transa) === "N" ? A.rows : A.cols;
+    const C = this.zeros(n, n, {
       dtype: promoteDtype(A.dtype, B.dtype),
       layout: A.layout === 0 ? "row" : "col",
     });
@@ -2982,15 +3042,16 @@ export class Jabr implements JabrOwner {
     if (ra.kind !== "dense" || rb.kind !== "dense")
       throw new InvalidArgument("gemmt requires dense operands");
     const cOut = this._outputRef(C, tag);
+    // Op bits compose by XOR: the view's own transpose/conjugation and transa/transb.
     this._abi.gemmt(
       tag,
       ws,
       cOut,
       upper,
       ra.info.ref,
-      denseOpCode(ra.info),
+      denseOpCode(ra.info) ^ transCode(this._parseTrans(opts.transa)),
       rb.info.ref,
-      denseOpCode(rb.info),
+      denseOpCode(rb.info) ^ transCode(this._parseTrans(opts.transb)),
       alpha,
       beta,
       threads,
@@ -2999,7 +3060,8 @@ export class Jabr implements JabrOwner {
   }
 
   syrk(A: MatrixLike, opts: any = {}): MatrixLike {
-    const C = this.zeros(A.rows, A.rows, { dtype: A.dtype, layout: "row" });
+    const n = this._rankkOrder(A, opts);
+    const C = this.zeros(n, n, { dtype: A.dtype, layout: "row" });
     this.syrkInto(C, A, opts);
     return C;
   }
@@ -3009,7 +3071,8 @@ export class Jabr implements JabrOwner {
   }
 
   syr2k(A: MatrixLike, B: MatrixLike, opts: any = {}): MatrixLike {
-    const C = this.zeros(A.rows, A.rows, { dtype: promoteDtype(A.dtype, B.dtype), layout: "row" });
+    const n = this._rankkOrder(A, opts);
+    const C = this.zeros(n, n, { dtype: promoteDtype(A.dtype, B.dtype), layout: "row" });
     this.syr2kInto(C, A, B, opts);
     return C;
   }
@@ -3019,7 +3082,8 @@ export class Jabr implements JabrOwner {
   }
 
   herk(A: MatrixLike, opts: any = {}): MatrixLike {
-    const C = this.zeros(A.rows, A.rows, { dtype: A.dtype, layout: "row" });
+    const n = this._rankkOrder(A, opts);
+    const C = this.zeros(n, n, { dtype: A.dtype, layout: "row" });
     this.herkInto(C, A, opts);
     return C;
   }
@@ -3029,13 +3093,19 @@ export class Jabr implements JabrOwner {
   }
 
   her2k(A: MatrixLike, B: MatrixLike, opts: any = {}): MatrixLike {
-    const C = this.zeros(A.rows, A.rows, { dtype: promoteDtype(A.dtype, B.dtype), layout: "row" });
+    const n = this._rankkOrder(A, opts);
+    const C = this.zeros(n, n, { dtype: promoteDtype(A.dtype, B.dtype), layout: "row" });
     this.her2kInto(C, A, B, opts);
     return C;
   }
 
   her2kInto(C: MatrixLike, A: MatrixLike, B: MatrixLike, opts: any = {}): MatrixLike {
     return this._rankkInto(C, A, B, true, opts, "her2k");
+  }
+
+  /** Order of a rank-k result: rows of op(A) for the `trans` option. */
+  private _rankkOrder(A: MatrixLike, opts: any): number {
+    return this._parseTrans(opts.trans ?? opts.transa) === "N" ? A.rows : A.cols;
   }
 
   private _rankkInto(
@@ -3050,13 +3120,21 @@ export class Jabr implements JabrOwner {
     const upper = this._parseUploDefault(opts.uplo, "L") === "U";
     const trans = opts.trans ?? opts.transa ?? "N";
     const opA = this._parseTrans(trans);
-    let opCodeA = opA === "N" ? 0 : opA === "T" ? 1 : 3;
-    if (herm && opA === "T") opCodeA = 3; // accepted alias for Hermitian variants
+    // Hermitian updates use the conjugate transpose; a plain transpose is only
+    // the same operation for real data, so 'T' on complex data is an error.
+    const hermCode = (t: string, flag: string): number => {
+      if (t === "N") return 0;
+      if (t === "T" && isComplex(tag))
+        throw new InvalidArgument(
+          `${what}: ${flag}='T' is not supported for complex data; use 'C'`,
+        );
+      return 3;
+    };
+    const opCodeA = herm ? hermCode(opA, "trans") : opA === "N" ? 0 : opA === "T" ? 1 : 3;
     let opCodeB = 0;
     if (B) {
       const tb = this._parseTrans(opts.transb ?? trans);
-      opCodeB = tb === "N" ? 0 : tb === "T" ? 1 : 3;
-      if (herm && tb === "T") opCodeB = 3;
+      opCodeB = herm ? hermCode(tb, "transb") : tb === "N" ? 0 : tb === "T" ? 1 : 3;
     }
     const alpha = opts.alpha ?? scalarOne(tag);
     const beta = opts.beta ?? scalarZero(tag);
@@ -3074,9 +3152,10 @@ export class Jabr implements JabrOwner {
       upper,
       herm,
       ra.info.ref,
-      opCodeA,
+      // Op bits compose by XOR with the view's own transpose/conjugation.
+      opCodeA ^ denseOpCode(ra.info),
       rb ? rb.info.ref : null,
-      opCodeB,
+      rb ? opCodeB ^ denseOpCode(rb.info) : opCodeB,
       alpha,
       beta,
       threads,
@@ -3129,18 +3208,34 @@ export class Jabr implements JabrOwner {
     const ra = this._resolve(A);
     const rb = this._coerceResolved(this._resolve(B), tag);
     if (rb.kind !== "dense") throw new InvalidArgument("symm/hemm requires a dense B");
-    const aMat =
-      ra.kind === "dense"
-        ? ra
-        : (this._coerceResolved(this._resolve(materializeMatrixLike(A)), tag) as ResolvedDense);
-    const aRef = aMat.kind === "dense" ? aMat.info.ref : (aMat as any).sym.ref;
+    let aRef: MatRef;
     let upperFlag = upper;
     let conjA = false;
-    if (ra.kind === "sym") {
+    let hermFlag = herm;
+    if (ra.kind === "sym" && ra.dtype === tag) {
+      // Symmetric/Hermitian view: the descriptor, triangle and conjugation of
+      // its base storage.
+      aRef = ra.sym.ref;
       upperFlag = ra.sym.upper;
       conjA = ra.sym.conjA;
+      hermFlag = herm || ra.herm;
     } else if (ra.kind === "dense") {
-      // plain dense, read triangle from opts
+      // A dense view reads the requested triangle of its logical values: a
+      // transposed view reads the opposite triangle of the base storage,
+      // which for a Hermitian matrix also conjugates it.
+      const da = this._coerceResolved(ra, tag) as ResolvedDense;
+      aRef = da.info.ref;
+      upperFlag = upper !== da.info.transpose;
+      conjA = da.info.conj !== (herm && da.info.transpose);
+    } else {
+      // Other structured operands (or a dtype change): copy the full logical
+      // matrix, whose every triangle is valid.
+      const da = this._coerceResolved(
+        this._resolve(materializeMatrixLike(A)),
+        tag,
+      ) as ResolvedDense;
+      aRef = da.info.ref;
+      hermFlag = herm || (ra.kind === "sym" && ra.herm);
     }
     const cOut = this._outputRef(C, tag);
     this._abi.symm(
@@ -3149,7 +3244,7 @@ export class Jabr implements JabrOwner {
       cOut,
       aRef,
       upperFlag,
-      herm || (ra.kind === "sym" ? ra.herm : false),
+      hermFlag,
       conjA,
       rb.info.ref,
       opCodeB,
@@ -3627,7 +3722,8 @@ export class Jabr implements JabrOwner {
   det(x: DenseFactorization | MatrixLike | any, opts: OperationOptions = {}): number | Complex {
     if (x instanceof DenseFactorization) return x.det();
     const M = isMatrixLike(x) ? x : this._toMatrix(x, undefined);
-    return this.lu(M, opts).det();
+    // A singular matrix has determinant zero (LinearAlgebra.det): no LU check.
+    return this.lu(M, { ...opts, check: opts?.check ?? false }).det();
   }
   logabsdet(
     x: DenseFactorization | MatrixLike | any,
@@ -3635,20 +3731,22 @@ export class Jabr implements JabrOwner {
   ): [number, number | Complex] {
     if (x instanceof DenseFactorization) return x.logabsdet();
     const M = isMatrixLike(x) ? x : this._toMatrix(x, undefined);
-    return this.lu(M, opts).logabsdet();
+    return this.lu(M, { ...opts, check: opts?.check ?? false }).logabsdet();
   }
   logdet(
     x: CholeskyFactor | DenseFactorization | MatrixLike | any,
     opts: OperationOptions = {},
-  ): number {
+  ): number | Complex {
     if (typeof (x as any).logdet === "function") return (x as any).logdet();
     const F =
       x instanceof DenseFactorization
         ? x
-        : this.lu(isMatrixLike(x) ? x : this._toMatrix(x, undefined), opts);
+        : this.lu(isMatrixLike(x) ? x : this._toMatrix(x, undefined), {
+            ...opts,
+            check: opts?.check ?? false,
+          });
     const [la, s] = F.logabsdet();
-    const re = typeof s === "number" ? s : (s as Complex).re;
-    return la + Math.log(re);
+    return logdetFromParts(la, s);
   }
   issuccess(F: DenseFactorization): boolean {
     return F.issuccess;
@@ -3679,9 +3777,10 @@ export async function loadJabr(options: LoadOptions = {}): Promise<Jabr> {
       `unknown target ${String(target)} (use "frontend", "backend" or "auto")`,
     );
   // Auto: browsers and workers use the standalone WASI module; server runtimes
-  // prefer the native C ABI when a library can be found, otherwise fall back
-  // to the bundled WASM module. A native library that loads but is unusable
-  // (e.g. an ABI version mismatch) is an error, not a silent fallback.
+  // prefer the native C ABI when a library can be found, otherwise (no library,
+  // or no Koffi) fall back to the bundled WASM module. A native library that
+  // loads but is unusable (e.g. an ABI version mismatch) is an error, not a
+  // silent fallback.
   const isBrowser =
     typeof window !== "undefined" || typeof (globalThis as any).WorkerGlobalScope !== "undefined";
   if (!isBrowser) {
@@ -3689,7 +3788,16 @@ export async function loadJabr(options: LoadOptions = {}): Promise<Jabr> {
     try {
       native = await loadNativeRuntime(options);
     } catch (err) {
-      if (options.library) throw err;
+      // Fall back to WASM only when no native backend exists and none was
+      // asked for; a rejected setting, an explicit native setting (even
+      // without Koffi) or a library that fails to load is an error.
+      const env = (globalThis as any).process?.env ?? {};
+      const explicitNative =
+        options.library ||
+        envValue(env.JABR_LIB) ||
+        envValue(env.JABR_NATIVE_DIR) ||
+        envValue(env.JABR_LIB_DIR);
+      if (explicitNative || !(err instanceof NativeUnavailable)) throw err;
     }
     if (native) return jabrOrDestroy(native, options);
   }
@@ -3791,95 +3899,269 @@ function pathJoin(...parts: string[]): string {
   return parts.join("/").replace(/\/+/g, "/");
 }
 
-function envFlag(value: any): boolean {
-  const s = String(value ?? "")
+/**
+ * A boolean environment variable: unset or blank gives `fallback`, and an
+ * unrecognized value (a typo such as "flase") is an error rather than
+ * silently ignored, as in the other bindings.
+ */
+function envFlag(env: any, name: string, fallback: boolean): boolean {
+  const raw = env[name];
+  const s = String(raw ?? "")
     .trim()
     .toLowerCase();
-  return s === "1" || s === "true" || s === "yes";
-}
-
-function envOff(value: any): boolean {
-  const s = String(value ?? "")
-    .trim()
-    .toLowerCase();
-  return s === "0" || s === "false" || s === "no";
+  if (s === "") return fallback;
+  if (s === "1" || s === "true" || s === "yes" || s === "on") return true;
+  if (s === "0" || s === "false" || s === "no" || s === "off") return false;
+  throw new JabrError(
+    `${name}=${JSON.stringify(String(raw))} is not a boolean (use 1/true/yes/on or 0/false/no/off)`,
+  );
 }
 
 async function resolveNativeLibrary(options: LoadOptions): Promise<string> {
   const env = (globalThis as any).process?.env ?? {};
-  let candidate = options.library ?? env.JABR_LIB;
-  if (candidate) return candidate;
+  // A blank JABR_NATIVE_DIR counts as unset, as in the other loaders.
+  const nativeDirEnv: string | undefined = String(env.JABR_NATIVE_DIR ?? "").trim() || undefined;
+  const candidate = options.library ?? envValue(env.JABR_LIB);
+  if (candidate) return resolveExplicitLibrary(candidate, options.library ? "library" : "JABR_LIB");
+  if (nativeDirEnv) {
+    // An explicit override is never silently replaced by another tree.
+    const fs = await importNodeFs();
+    if (fs && !isJabrNativeDir(fs, await importNodePath(), nativeDirEnv)) {
+      throw new JabrError(
+        `JABR_NATIVE_DIR=${nativeDirEnv} is not Jabr's native/ directory (it needs build.zig, include/jabr.h, src/capi.zig and src/jabr.zig)`,
+      );
+    }
+  }
   const autoBuildEnabled =
-    options.autoBuild !== undefined ? Boolean(options.autoBuild) : !envOff(env.JABR_AUTO_BUILD);
-  if (autoBuildEnabled && envFlag(env.JABR_REBUILD)) {
-    const rebuilt = await autoBuildNative(options);
-    if (rebuilt) return rebuilt;
+    options.autoBuild !== undefined
+      ? Boolean(options.autoBuild)
+      : envFlag(env, "JABR_AUTO_BUILD", true);
+  // Parsed even when automatic builds are off, so a typo is always reported.
+  const forceRebuild = envFlag(env, "JABR_REBUILD", false);
+  const libDirEnv = envValue(env.JABR_LIB_DIR);
+  // JABR_REBUILD rebuilds the source tree once, up front. JABR_LIB_DIR names
+  // a prebuilt library: no tree is built for it, and it is still searched
+  // first, so a rebuilt JABR_NATIVE_DIR never wins over it. A failed forced
+  // rebuild (including no Zig) is an error, as in the other loaders.
+  let forcedTried = false;
+  let forcedFailure: string | null = null;
+  if (autoBuildEnabled && forceRebuild) {
+    if (libDirEnv && !nativeDirEnv) {
+      (globalThis as any).console?.warn?.(
+        "jabr: JABR_REBUILD has no effect with JABR_LIB_DIR alone (a prebuilt library)",
+      );
+    } else {
+      forcedTried = true;
+      try {
+        const rebuilt = await autoBuildNative(options);
+        if (rebuilt && !libDirEnv) return rebuilt;
+        if (!rebuilt) forcedFailure = "Zig is not installed or no Jabr native/ tree was found";
+      } catch (err: any) {
+        if (err instanceof RequestedZigError) throw err;
+        forcedFailure = String(err?.message ?? err);
+      }
+      // A requested rebuild that fails is an error, never a reason to load
+      // an existing, older library.
+      if (forcedFailure) throw new JabrError(`JABR_REBUILD: ${forcedFailure}`);
+    }
   }
 
-  const os = detectOs();
-  const names =
-    os === "win32"
-      ? ["jabr.dll", "libjabr.dll"]
-      : os === "darwin"
-        ? ["libjabr.dylib", "libjabr.so"]
-        : ["libjabr.so", "libjabr.dylib"];
+  const names = nativeLibNames();
   const dirs: string[] = [];
-  if (env.JABR_LIB_DIR) dirs.push(env.JABR_LIB_DIR);
-  if (env.JABR_NATIVE_DIR) {
-    dirs.push(pathJoin(env.JABR_NATIVE_DIR, "zig-out", "lib"));
-    dirs.push(pathJoin(env.JABR_NATIVE_DIR, "zig-out", "bin"));
+  if (libDirEnv) dirs.push(libDirEnv);
+  if (nativeDirEnv) {
+    dirs.push(pathJoin(nativeDirEnv, "zig-out", "lib"));
+    dirs.push(pathJoin(nativeDirEnv, "zig-out", "bin"));
   }
-  // Look next to the package and in the repository's native/zig-out/lib.
-  const base = moduleBaseUrl();
-  if (base) {
-    for (const rel of [
-      "../native/zig-out/lib/",
-      "../native/zig-out/bin/",
-      "../../native/zig-out/lib/",
-      "../../native/zig-out/bin/",
-    ]) {
-      try {
-        const p = await fileUrlToPath(new URL(rel, base));
-        if (!dirs.includes(p)) dirs.push(p);
-      } catch {
-        // ignore
+  // The trees the automatic build may build (see defaultNativeTrees), unless
+  // JABR_NATIVE_DIR names the tree to use or JABR_LIB_DIR the only directory
+  // to search.
+  if (!nativeDirEnv && !libDirEnv) {
+    const fsMod = await importNodeFs();
+    const pm = await importNodePath();
+    if (fsMod) {
+      for (const tree of await defaultNativeTrees(fsMod, pm)) {
+        for (const sub of ["lib", "bin"]) {
+          const p = pathJoin(tree, "zig-out", sub);
+          if (!dirs.includes(p)) dirs.push(p);
+        }
       }
     }
   }
   const pathMod = await importNodePath();
-  const proc = (globalThis as any).process;
-  const cwd = env.PWD || (proc ? proc.cwd?.() : undefined);
-  if (cwd) {
-    dirs.push(
-      pathMod?.join ? pathMod.join(cwd, "native", "zig-out", "lib") : `${cwd}/native/zig-out/lib`,
-    );
-    dirs.push(
-      pathMod?.join ? pathMod.join(cwd, "native", "zig-out", "bin") : `${cwd}/native/zig-out/bin`,
+  const fs = await importNodeFs();
+  const rawTypes = options.types ?? env.JABR_TYPES;
+  const explicitTypes = rawTypes && String(rawTypes).trim() ? String(rawTypes) : undefined;
+  if (explicitTypes && !typeSet(explicitTypes)) {
+    throw new InvalidArgument(
+      `unknown scalar type in ${JSON.stringify(explicitTypes)}; valid tags are ` +
+        `${ALL_TYPE_TAGS.join(", ")} or 'all'`,
     );
   }
-  const fs = await importNodeFs();
   for (const dir of dirs) {
     for (const name of names) {
-      const p = pathMod?.join ? pathMod.join(dir, name) : `${dir}/${name}`;
+      // Absolute: join(".", name) is a bare name, which dlopen would look up
+      // in the system library paths instead.
+      const p = pathMod?.resolve ? pathMod.resolve(dir, name) : `${dir}/${name}`;
+      let exists = false;
       try {
-        if (fs.existsSync(p)) return p;
+        exists = fs.existsSync(p);
       } catch {
         // ignore
       }
+      if (!exists) continue;
+      // Like the other bindings: rebuild a source-tree library that is older
+      // than its sources or lacks the requested scalar types.
+      // Types are always checked (every type when JABR_TYPES is unset: another
+      // binding may have built a library without types this one uses), but
+      // only an explicit request makes a library lacking them an error.
+      const state = checkBuiltLib(fs, pathMod, p, explicitTypes ?? "all");
+      const lacksRequested = state === "types" && explicitTypes !== undefined;
+      if (state === "ok") return p;
+      // No rebuild when automatic builds are off or for a prebuilt
+      // JABR_LIB_DIR library.
+      const prebuilt = libDirEnv !== undefined && dir === libDirEnv;
+      if (!autoBuildEnabled || prebuilt) {
+        if (lacksRequested) {
+          throw new JabrError(
+            prebuilt
+              ? `${p} (JABR_LIB_DIR) was not built for the requested scalar types ` +
+                  `(${explicitTypes}); replace it with a build that has them, or unset JABR_LIB_DIR.`
+              : `${p} was not built for the requested scalar types (${explicitTypes}); run ` +
+                  "`zig build lib -Dtypes=...` in native/" +
+                  (autoBuildEnabled ? "." : " or enable automatic builds."),
+          );
+        }
+        // A prebuilt JABR_LIB_DIR library that is older than its sources, or
+        // whose scalar types are unknown, is an error rather than a guess.
+        // Automatic builds off is the user's explicit choice to use a
+        // library as is.
+        if (autoBuildEnabled) {
+          throw new JabrError(
+            state === "stale"
+              ? `${p} (JABR_LIB_DIR) is older than its sources; replace it with a current ` +
+                  "build, set JABR_AUTO_BUILD=0 to use it as is, or unset JABR_LIB_DIR."
+              : `${p} (JABR_LIB_DIR) does not record every scalar type (no complete ` +
+                  "libjabr.types next to it); replace it with a build that has the record, " +
+                  "set JABR_AUTO_BUILD=0 to use it as is, or unset JABR_LIB_DIR.",
+          );
+        }
+        return p;
+      }
+      // Rebuild the tree the library came from, not some other checkout.
+      const tree = pathMod.dirname(pathMod.dirname(pathMod.dirname(p)));
+      let rebuilt: string | null = null;
+      let why = `${tree} is not Jabr's native/ tree`;
+      if (isJabrNativeDir(fs, pathMod, tree)) {
+        try {
+          rebuilt = await runZigBuild(
+            options.zig ?? envValue(env.JABR_ZIG),
+            tree,
+            explicitTypes ?? "all",
+          );
+          why = "zig build lib failed";
+        } catch (e: any) {
+          if (e instanceof RequestedZigError) throw e;
+          rebuilt = null;
+          why = String(e?.message ?? e);
+        }
+      }
+      if (rebuilt) return rebuilt;
+      // A needed rebuild that fails is an error, never a reason to load the
+      // existing, older library; JABR_AUTO_BUILD=0 uses it as is.
+      throw new JabrError(
+        `rebuilding ${p} failed (set JABR_AUTO_BUILD=0 to use the existing library as is): ${why}`,
+      );
     }
   }
-  if (autoBuildEnabled) {
+  // JABR_LIB_DIR (alone) names a prebuilt library: no tree is built for it.
+  if (autoBuildEnabled && !forcedTried && !(libDirEnv && !nativeDirEnv)) {
     const built = await autoBuildNative(options);
     if (built) return built;
   }
-  throw new JabrError(
+  // An explicit native setting that yields no library is an error (never a
+  // silent WASM fallback); without one, no native backend is available.
+  if (nativeDirEnv || libDirEnv) {
+    throw new JabrError(
+      `no libjabr was found in ${
+        nativeDirEnv ? `JABR_NATIVE_DIR=${nativeDirEnv}` : `JABR_LIB_DIR=${libDirEnv}`
+      }` + (autoBuildEnabled ? "" : " and automatic builds are off"),
+    );
+  }
+  throw new NativeUnavailable(
     "Backend mode could not find libjabr. Build it with `zig build lib -Dtypes=all` " +
       "in native/ (Zig 0.17+), or pass { library: '/path/to/libjabr.so' } / set JABR_LIB.",
   );
 }
 
+function nativeLibNames(): string[] {
+  const os = detectOs();
+  return os === "win32"
+    ? ["jabr.dll", "libjabr.dll"]
+    : os === "darwin"
+      ? ["libjabr.dylib", "libjabr.so"]
+      : ["libjabr.so", "libjabr.dylib"];
+}
+
+/**
+ * An explicit library (`{ library }` or JABR_LIB): a file, or a directory
+ * holding libjabr, as in the other loaders. A missing path is an error; a
+ * bare name without a directory goes to the dynamic loader's search.
+ */
+async function resolveExplicitLibrary(candidate: string, label: string): Promise<string> {
+  const fs = await importNodeFs();
+  const pathMod = await importNodePath();
+  if (!fs || !pathMod?.join) return candidate;
+  let stat: any = null;
+  try {
+    stat = fs.statSync(candidate);
+  } catch {
+    stat = null;
+  }
+  if (stat?.isDirectory()) {
+    for (const name of nativeLibNames()) {
+      const p = pathMod.join(candidate, name);
+      if (fs.existsSync(p)) return pathMod.resolve ? pathMod.resolve(p) : p;
+    }
+    throw new JabrError(`${label}=${candidate} does not contain libjabr`);
+  }
+  if (!stat && /[\\/]/.test(candidate)) {
+    throw new JabrError(`${label}=${candidate} does not exist`);
+  }
+  // An existing file is passed as an absolute path: dlopen would search the
+  // system library paths for a bare name such as "libjabr.so" instead.
+  return stat && pathMod.resolve ? pathMod.resolve(candidate) : candidate;
+}
+
+/** Parse the boolean and type-list settings, throwing on an invalid value. */
+function validateNativeSettings(options: LoadOptions): void {
+  const env = (globalThis as any).process?.env ?? {};
+  // An explicit library (options.library or JABR_LIB) is loaded as given and
+  // never built, so the build settings in the environment do not apply and
+  // a bad one there must not stop it; an explicit options.types is still
+  // checked.
+  const explicitLibrary = Boolean(options.library ?? envValue(env.JABR_LIB));
+  if (!explicitLibrary) {
+    if (options.autoBuild === undefined) envFlag(env, "JABR_AUTO_BUILD", true);
+    envFlag(env, "JABR_REBUILD", false);
+  }
+  const rawTypes = explicitLibrary ? options.types : (options.types ?? env.JABR_TYPES);
+  if (rawTypes && String(rawTypes).trim() && !typeSet(String(rawTypes))) {
+    throw new InvalidArgument(
+      `unknown scalar type in ${JSON.stringify(String(rawTypes))}; valid tags are ` +
+        `${ALL_TYPE_TAGS.join(", ")} or 'all'`,
+    );
+  }
+}
+
 async function loadNativeRuntime(options: LoadOptions): Promise<Runtime> {
-  const { NativeRuntime } = await import("./abi.js");
+  const { NativeRuntime, getKoffi } = await import("./abi.js");
+  // Invalid settings are reported first, even where Koffi is missing (which
+  // auto mode turns into a WASM fallback).
+  validateNativeSettings(options);
+  // Without Koffi no native library can be used: report that (NativeUnavailable)
+  // before resolving, which may run a long Zig build.
+  await getKoffi();
   const libraryPath = await resolveNativeLibrary(options);
   return NativeRuntime.load(libraryPath);
 }
@@ -3914,19 +4196,102 @@ async function importNodeFs(): Promise<any> {
   }
 }
 
-async function autoBuildNative(options: LoadOptions): Promise<string | null> {
-  const g: any = globalThis as any;
-  const env = g.process?.env ?? {};
-  const zig = options.zig ?? env.JABR_ZIG ?? "zig";
-  const types = options.types ?? env.JABR_TYPES ?? "all";
-  const fs = await importNodeFs();
-  if (!fs) return null;
-  const pathMod = await importNodePath();
-  const candidates: string[] = [];
-  const addCandidate = (p: string) => {
-    if (!candidates.includes(p)) candidates.push(p);
+// Only Jabr's own Zig sources qualify for `zig build`, which executes build.zig.
+function isJabrNativeDir(fs: any, pathMod: any, dir: string): boolean {
+  return ["build.zig", "include/jabr.h", "src/capi.zig", "src/jabr.zig"].every((rel) =>
+    fs.existsSync(pathMod?.join ? pathMod.join(dir, ...rel.split("/")) : `${dir}/${rel}`),
+  );
+}
+
+const ALL_TYPE_TAGS = ["f16", "f32", "f64", "f80", "f128", "c16", "c32", "c64", "c80", "c128"];
+
+/** The scalar types in a `-Dtypes` list, or null for an invalid list. */
+function typeSet(spec: string): Set<string> | null {
+  const out = new Set<string>();
+  for (const item of spec.split(/[,\s]+/)) {
+    const t = item.trim().toLowerCase();
+    if (!t) continue;
+    if (t === "all" || t === "*") ALL_TYPE_TAGS.forEach((x) => out.add(x));
+    else if (ALL_TYPE_TAGS.includes(t)) out.add(t);
+    else return null;
+  }
+  return out.size ? out : null;
+}
+
+/**
+ * Whether a library found in a Jabr `native/zig-out` tree can be used: "types"
+ * when Zig's `libjabr.types` record lacks a requested type (extra types are
+ * fine), "stale" when it is older than the Zig sources, otherwise "ok".
+ * Libraries outside a `zig-out` tree are not checked.
+ */
+function checkBuiltLib(
+  fs: any,
+  pathMod: any,
+  libPath: string,
+  wantedTypes: string | undefined,
+): "ok" | "stale" | "types" {
+  if (!fs?.statSync || !pathMod?.dirname) return "ok";
+  const zigOut = pathMod.dirname(pathMod.dirname(libPath));
+  if (pathMod.basename(zigOut) !== "zig-out") return "ok";
+  if (wantedTypes) {
+    let record = "";
+    try {
+      record = String(fs.readFileSync(pathMod.join(zigOut, "lib", "libjabr.types"))).trim();
+    } catch {
+      return "types";
+    }
+    // The record is the raw -Dtypes string; like capi.zig, an empty one means
+    // every type.
+    const built = record ? typeSet(record) : new Set(ALL_TYPE_TAGS);
+    const wanted = typeSet(wantedTypes);
+    // Extra types are fine: only a missing type forces a rebuild, so bindings
+    // that request different sets never rebuild in turn.
+    if (!built || !wanted || [...wanted].some((t) => !built.has(t))) return "types";
+  }
+  const native = pathMod.dirname(zigOut);
+  const sources = [pathMod.join(native, "build.zig"), pathMod.join(native, "include", "jabr.h")];
+  if (!sources.every((f: string) => fs.existsSync(f))) return "ok";
+  const walk = (dir: string) => {
+    let entries: any[] = [];
+    try {
+      entries = fs.readdirSync(dir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const e of entries) {
+      const full = pathMod.join(dir, e.name);
+      if (e.isDirectory()) walk(full);
+      else if (e.name.endsWith(".zig")) sources.push(full);
+    }
   };
-  if (env.JABR_NATIVE_DIR) addCandidate(env.JABR_NATIVE_DIR);
+  walk(pathMod.join(native, "src"));
+  try {
+    const libTime = fs.statSync(libPath).mtimeMs;
+    if (sources.some((f: string) => fs.statSync(f).mtimeMs > libTime)) return "stale";
+  } catch {
+    return "stale";
+  }
+  return "ok";
+}
+
+/** An environment value with surrounding whitespace dropped; blank counts as unset. */
+function envValue(value: unknown): string | undefined {
+  return String(value ?? "").trim() || undefined;
+}
+
+/**
+ * The Jabr native/ trees to search and build, in priority order: next to the
+ * package (repository root, then the package's parent, then the package
+ * itself), then the working directory. The library search and the automatic
+ * build use this one list, so a library just built is the one found next
+ * time. Only Jabr's own Zig trees qualify (`zig build` executes build.zig).
+ */
+async function defaultNativeTrees(fs: any, pathMod: any): Promise<string[]> {
+  const trees: string[] = [];
+  const add = (dir: string) => {
+    if (!trees.includes(dir) && isJabrNativeDir(fs, pathMod, dir)) trees.push(dir);
+  };
+  const join = (a: string, b: string) => (pathMod?.join ? pathMod.join(a, b) : `${a}/${b}`);
   const base = moduleBaseUrl();
   if (base) {
     for (const rel of ["../../", "../", "./"]) {
@@ -3934,8 +4299,8 @@ async function autoBuildNative(options: LoadOptions): Promise<string | null> {
         const rootUrl = new URL(rel, base);
         if (rootUrl.protocol === "file:") {
           const root = await fileUrlToPath(rootUrl);
-          addCandidate(pathMod?.join ? pathMod.join(root, "native") : `${root}/native`);
-          addCandidate(root);
+          add(join(root, "native"));
+          add(root);
         }
       } catch {
         // ignore
@@ -3943,46 +4308,156 @@ async function autoBuildNative(options: LoadOptions): Promise<string | null> {
     }
   }
   const proc = (globalThis as any).process;
-  if (proc && proc.cwd) {
-    const cwdNative = pathMod?.join ? pathMod.join(proc.cwd(), "native") : `${proc.cwd()}/native`;
-    addCandidate(cwdNative);
-    addCandidate(proc.cwd());
+  const cwd = proc?.cwd?.();
+  if (cwd) {
+    add(join(cwd, "native"));
+    add(cwd);
   }
-  for (const dir of candidates) {
-    const buildFile = pathMod?.join ? pathMod.join(dir, "build.zig") : `${dir}/build.zig`;
-    if (!fs.existsSync(buildFile)) continue;
-    try {
-      const built = await runZigBuild(zig, dir, types);
-      if (built) return built;
-    } catch {
-      // try next candidate
-    }
-  }
-  return null;
+  return trees;
 }
 
-async function runZigBuild(zig: string, nativeDir: string, types: string): Promise<string | null> {
+async function autoBuildNative(options: LoadOptions): Promise<string | null> {
   const g: any = globalThis as any;
-  const args = ["build", "lib", `-Dtypes=${types}`];
+  const env = g.process?.env ?? {};
+  // A blank JABR_NATIVE_DIR counts as unset, as in the other loaders.
+  const nativeDirEnv: string | undefined = String(env.JABR_NATIVE_DIR ?? "").trim() || undefined;
+  const zig = options.zig ?? envValue(env.JABR_ZIG);
+  const rawTypes = options.types ?? env.JABR_TYPES;
+  // A blank selection means all types, as in capi.zig and the other bindings.
+  const types = rawTypes && String(rawTypes).trim() ? String(rawTypes) : "all";
+  const fs = await importNodeFs();
+  if (!fs) return null;
+  const pathMod = await importNodePath();
+  // JABR_NATIVE_DIR names the only tree that may be built.
+  const candidates = nativeDirEnv ? [nativeDirEnv] : await defaultNativeTrees(fs, pathMod);
+  const isNativeDir = (dir: string) => isJabrNativeDir(fs, pathMod, dir);
+  // Only the first Jabr tree is built: if it fails, the error is reported
+  // rather than silently building (and loading) another checkout instead,
+  // and never a silent WASM fallback either.
+  const dir = candidates.find(isNativeDir);
+  if (dir === undefined) return null;
+  try {
+    return await runZigBuild(zig, dir, types);
+  } catch (err: any) {
+    if (err instanceof NativeUnavailable) return null; // no Zig: nothing can build
+    if (err instanceof RequestedZigError) throw err;
+    let failure = `building libjabr in ${dir} failed: ${String(err?.message ?? err)}`;
+    if (nativeDirEnv) failure = `JABR_NATIVE_DIR=${nativeDirEnv}: ${failure}`;
+    throw new JabrError(failure);
+  }
+}
+
+/**
+ * An explicitly chosen Zig (`options.zig` or JABR_ZIG) that cannot be found
+ * or started. Unlike other build failures it is never downgraded to "using
+ * the existing library": the user asked for that Zig.
+ */
+class RequestedZigError extends JabrError {}
+
+async function runZigBuild(
+  requestedZig: string | undefined,
+  nativeDir: string,
+  types: string,
+): Promise<string> {
+  const g: any = globalThis as any;
+  // undefined means the default `zig`; any chosen value (even "zig") is
+  // explicit, so its absence is an error rather than "Zig not installed".
+  const explicitZig = requestedZig !== undefined;
+  let zig = requestedZig ?? "zig";
+  // Zig runs with nativeDir as its working directory, so a relative path
+  // (one with a separator; a bare name is looked up on PATH) is resolved
+  // against ours first.
+  if (/[\\/]/.test(zig)) {
+    const pm = await importNodePath();
+    if (pm?.resolve) zig = pm.resolve(zig);
+  }
+  // capi.zig accepts only exact lowercase tags (or the word "all"), so pass
+  // the normalized list rather than the user's spelling ("F64", "*", ...).
+  const set = typeSet(types);
+  if (!set) throw new InvalidArgument(`invalid scalar type list ${JSON.stringify(types)}`);
+  // Keep every type the existing library exports (Zig's record of the last
+  // build), so a rebuild never drops types another binding sharing native/
+  // relies on.
+  try {
+    const fsMod = await importNodeFs();
+    const pm = await importNodePath();
+    // Only a record that still describes an installed library counts.
+    const sub = detectOs() === "win32" ? "bin" : "lib";
+    const installed =
+      fsMod &&
+      pm?.join &&
+      nativeLibNames().some((n) => fsMod.existsSync(pm.join(nativeDir, "zig-out", sub, n)));
+    if (installed) {
+      const record = String(
+        fsMod.readFileSync(pm.join(nativeDir, "zig-out", "lib", "libjabr.types")),
+      ).trim();
+      const have = record ? typeSet(record) : new Set(ALL_TYPE_TAGS);
+      have?.forEach((t) => set.add(t));
+    }
+  } catch {
+    // No record (no earlier build): build just the requested types.
+  }
+  const args = ["build", "lib", `-Dtypes=${ALL_TYPE_TAGS.filter((t) => set.has(t)).join(",")}`];
+  const buildStart = new Date();
   let status = 1;
+  let detail = "";
+  // The default `zig` not being installed means no native build is possible
+  // (auto mode then uses WASM); an explicitly chosen Zig that cannot run is
+  // an error.
+  const notInstalled = (err: any): never => {
+    // Only a default `zig` that does not exist at all (ENOENT / Deno's
+    // NotFound) means "not installed"; a zig that exists but cannot run
+    // (EACCES, ...) is a broken setup and is reported.
+    const absent = err?.code === "ENOENT" || err?.name === "NotFound";
+    if (!explicitZig && absent)
+      throw new NativeUnavailable(`Zig is not installed (${String(err?.message ?? err)})`);
+    const message = `could not run Zig '${zig}': ${String(err?.message ?? err)}`;
+    throw explicitZig ? new RequestedZigError(message) : new JabrError(message);
+  };
   if (g.Bun?.spawn) {
-    const proc = g.Bun.spawn([zig, ...args], {
-      cwd: nativeDir,
-      stdout: "ignore",
-      stderr: "ignore",
-    });
+    let proc: any;
+    try {
+      proc = g.Bun.spawn([zig, ...args], {
+        cwd: nativeDir,
+        stdout: "ignore",
+        stderr: "ignore",
+      });
+    } catch (err) {
+      notInstalled(err);
+    }
     status = await proc.exited;
   } else if (g.Deno?.Command) {
     const cmd = new g.Deno.Command(zig, { args, cwd: nativeDir, stdout: "null", stderr: "null" });
-    const out = await cmd.output();
+    let out: any;
+    try {
+      out = await cmd.output();
+    } catch (err) {
+      notInstalled(err);
+    }
     status = out.code;
   } else {
     const spec = "node:child_process";
     const { spawnSync } = await import(/* @vite-ignore */ spec);
-    const res = spawnSync(zig, args, { cwd: nativeDir, stdio: "ignore" });
+    const res = spawnSync(zig, args, {
+      cwd: nativeDir,
+      stdio: ["ignore", "ignore", "pipe"],
+      encoding: "utf8",
+      // Large enough for a long compile log; it is cut to its tail below.
+      maxBuffer: 64 * 1024 * 1024,
+    });
+    if (res.error) notInstalled(res.error);
     status = res.status ?? 1;
+    detail = String(res.stderr ?? "")
+      .trim()
+      .slice(-2000);
   }
-  if (status !== 0) return null;
+  // Callers report why a build failed, so a failure is an error, not null.
+  if (status !== 0) {
+    throw new JabrError(
+      `\`${zig} ${args.join(" ")}\` failed in ${nativeDir} (exit code ${status})` +
+        (detail ? `: ${detail}` : ""),
+    );
+  }
   const os = detectOs();
   const names =
     os === "win32"
@@ -3992,25 +4467,23 @@ async function runZigBuild(zig: string, nativeDir: string, types: string): Promi
         : ["libjabr.so"];
   const fs = await importNodeFs();
   const pathMod = await importNodePath();
+  // Zig installs Windows DLLs in zig-out/bin (import libraries stay in lib).
+  const sub = os === "win32" ? "bin" : "lib";
   for (const name of names) {
     const p = pathMod?.join
-      ? pathMod.join(nativeDir, "zig-out", "lib", name)
-      : `${nativeDir}/zig-out/lib/${name}`;
+      ? pathMod.join(nativeDir, "zig-out", sub, name)
+      : `${nativeDir}/zig-out/${sub}/${name}`;
     if (fs.existsSync(p)) {
+      // Zig keeps a cached library's old mtime when sources were touched but
+      // not changed; date the library to the build start (not now), so a source
+      // saved during the build still looks newer and triggers the next rebuild.
       try {
-        const markerDir = pathMod?.join
-          ? pathMod.join(nativeDir, "zig-out", "lib")
-          : `${nativeDir}/zig-out/lib`;
-        if (fs.mkdirSync) fs.mkdirSync(markerDir, { recursive: true });
-        const marker = pathMod?.join
-          ? pathMod.join(markerDir, ".jabr-types")
-          : `${markerDir}/.jabr-types`;
-        if (fs.writeFileSync) fs.writeFileSync(marker, types);
+        fs.utimesSync(p, buildStart, buildStart);
       } catch {
-        // best effort marker
+        // Best effort: at worst the next load rebuilds (a Zig cache hit).
       }
       return p;
     }
   }
-  return null;
+  throw new JabrError(`\`${zig} build lib\` succeeded but produced no libjabr in ${nativeDir}`);
 }

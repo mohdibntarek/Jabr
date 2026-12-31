@@ -11,6 +11,7 @@
 #include <cmath>
 #include <limits>
 #include <tuple>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -115,6 +116,50 @@ template <typename T> inline T trace(const Matrix<T>& A) {
     return sum;
 }
 
+namespace detail {
+/// d / |d|, with infinite components treated as +-1 (and the finite components
+/// of an infinite value as 0), so an infinite pivot keeps its sign instead of
+/// giving Inf / Inf = NaN.
+template <typename R> inline R inf_unit(R x) {
+    if (std::isinf(x))
+        return std::copysign(R(1), x);
+    return std::isnan(x) ? x : R(0);
+}
+/// At least double precision, so a float complex modulus cannot overflow.
+template <typename R> using wide_t = std::conditional_t<(sizeof(R) < sizeof(double)), double, R>;
+/// |d| in wide_t precision.
+template <typename T> inline auto modulus(T d) {
+    if constexpr (ScalarTraits<T>::is_complex) {
+        using W = wide_t<typename T::value_type>;
+        return std::hypot(W(d.real()), W(d.imag()));
+    } else {
+        return std::abs(wide_t<T>(d));
+    }
+}
+template <typename T> inline T unit_of(T d) {
+    if constexpr (ScalarTraits<T>::is_complex) {
+        using R = typename T::value_type;
+        using W = wide_t<R>;
+        W re = d.real(), im = d.imag();
+        if (std::isinf(re) || std::isinf(im)) {
+            re = inf_unit(re);
+            im = inf_unit(im);
+        }
+        // Scale by the larger component first, so a finite value whose
+        // modulus overflows (1.5e308+1.5e308i) still has a direction.
+        const W big = std::max(std::abs(re), std::abs(im));
+        if (big > W(0) && std::isfinite(big)) {
+            re /= big;
+            im /= big;
+        }
+        const W a = std::hypot(re, im);
+        return T(R(re / a), R(im / a));
+    } else {
+        return std::isnan(d) ? d : std::copysign(T(1), d);
+    }
+}
+} // namespace detail
+
 /// Returns (sign, log|det|) (numpy.linalg.slogdet).
 template <typename T> inline std::pair<T, typename Matrix<T>::Real> slogdet(const Matrix<T>& A) {
     using Real = typename Matrix<T>::Real;
@@ -124,19 +169,37 @@ template <typename T> inline std::pair<T, typename Matrix<T>::Real> slogdet(cons
     }
     LUFactor<T> f(A, default_workspace<T>(), /*check=*/false, 1);
     const Real neg_inf = -std::numeric_limits<Real>::infinity();
-    if (f.info() != 0)
-        return {T{}, neg_inf};
+    // The LU runs to completion past a zero pivot (no check), so every pivot
+    // is inspected: a NaN pivot makes the result NaN even when another pivot
+    // is zero (as in Julia, where -Inf + NaN is NaN).
     Matrix<T> factors = f.factors();
     T sign(1);
     Real logabs(0);
+    bool zero = false, nan = false;
     for (Index i = 0; i < A.rows(); ++i) {
         T d = factors(i, i);
-        Real ad = std::abs(d);
-        if (ad == Real(0))
-            return {T{}, neg_inf};
-        logabs += std::log(ad);
-        sign *= d / static_cast<T>(ad);
+        // d != d when any component is NaN; |Inf+NaN i| is +Inf, so the NaN
+        // would not reach logabs.
+        if (d != d)
+            nan = true;
+        const auto ad = detail::modulus(d);
+        if (ad == 0) {
+            zero = true;
+            continue;
+        }
+        logabs += static_cast<Real>(std::log(ad));
+        sign *= detail::unit_of(d);
     }
+    // A zero pivot with an infinite one is NaN too (-Inf + Inf, as in Julia).
+    if (nan || std::isnan(logabs) || (zero && logabs == std::numeric_limits<Real>::infinity())) {
+        const Real qnan = std::numeric_limits<Real>::quiet_NaN();
+        if constexpr (detail::ScalarTraits<T>::is_complex)
+            return {T(qnan, qnan), qnan};
+        else
+            return {T(qnan), qnan};
+    }
+    if (zero)
+        return {T{}, neg_inf};
     std::vector<std::size_t> p = f.P();
     std::size_t parity = 0;
     for (std::size_t i = 0; i < p.size(); ++i)

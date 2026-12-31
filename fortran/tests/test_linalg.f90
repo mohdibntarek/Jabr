@@ -175,6 +175,12 @@ program test_linalg
   rec = ws%mul(spd, inva)
   call check(abs(rec(1,1) - 1.0_c_double) < 1.0e-10_c_double, "inv")
   call check(abs(ws%det(spd) - 56.0_c_double) < 1.0e-10_c_double, "det")
+  ! Singular: the unchecked LU runs to completion, so the determinant is 0.
+  call check(ws%det(reshape([1.0_c_double, 2.0_c_double, 2.0_c_double, 4.0_c_double], [2, 2])) &
+             == 0.0_c_double, "det singular")
+  ! A checked LU of a singular matrix stops at the zero pivot; its det is 0.
+  lu = ws%lu(reshape([1.0_c_double, 2.0_c_double, 2.0_c_double, 4.0_c_double], [2, 2]))
+  call check(lu%det() == 0.0_c_double, "checked lu det singular")
   deallocate(a)
   allocate(a(2, 2))
   a = reshape([2.0_c_double, 1.0_c_double, 0.0_c_double, 4.0_c_double], [2, 2])

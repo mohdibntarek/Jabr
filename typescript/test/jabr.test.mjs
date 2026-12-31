@@ -488,6 +488,125 @@ for (const target of ["frontend", "backend"]) {
     assert.equal(jabr.BLAS.get_num_threads(), 2);
     jabr.BLAS.set_num_threads(1);
   });
+
+  test(`${target}: views, BLAS trans flags and singular determinants`, async () => {
+    const jabr = await loadJabr({
+      target,
+      ...(target === "backend" ? { library: lib ?? undefined, autoBuild: false } : {}),
+    });
+    const near = (P, Q) => {
+      const a = P.toArray().flat();
+      const b = Q.toArray().flat();
+      assert.equal(a.length, b.length);
+      a.forEach((z, i) => {
+        const w = b[i];
+        const d = typeof z === "number" ? Math.abs(z - w) : Math.hypot(z.re - w.re, z.im - w.im);
+        assert.ok(d < 1e-9, `${JSON.stringify(z)} != ${JSON.stringify(w)}`);
+      });
+    };
+    // A singular matrix has determinant zero rather than an error.
+    const S = jabr.rowMajor([
+      [1, 2],
+      [2, 4],
+    ]);
+    assert.equal(Math.abs(jabr.det(S)), 0);
+    assert.equal(Math.abs(jabr.numpy.linalg.det(S)), 0);
+    assert.equal(jabr.logabsdet(S)[0], -Infinity);
+    assert.equal(jabr.logabsdet(S)[1], 0);
+    assert.equal(jabr.logdet(S), -Infinity);
+    // An odd row exchange on a singular matrix still has sign 0.
+    assert.equal(
+      jabr.logabsdet(
+        jabr.rowMajor([
+          [0, 1],
+          [0, 1],
+        ]),
+      )[1],
+      0,
+    );
+    assert.equal(
+      jabr.logdet(
+        jabr.rowMajor([
+          [0, 1],
+          [0, 1],
+        ]),
+      ),
+      -Infinity,
+    );
+    // The logarithm of a negative real determinant is not real.
+    assert.throws(() => jabr.logdet(jabr.rowMajor([[-2]])), /negative/);
+
+    // Op flags and transposed views compose for gemmt and rank-k updates.
+    const A = jabr.rowMajor([
+      [1, 2],
+      [3, 4],
+      [5, 6],
+    ]);
+    const B = jabr.rowMajor([
+      [1, 0],
+      [2, 1],
+      [0, 3],
+    ]);
+    const AtB = jabr.mul(A.transpose(), B);
+    const G = jabr.BLAS.gemmt("T", "N", 1, A, B, 0, { uplo: "U" });
+    assert.equal(G.rows, 2);
+    for (const [i, j] of [
+      [0, 0],
+      [0, 1],
+      [1, 1],
+    ])
+      assert.equal(G.get(i, j), AtB.get(i, j));
+    const AtA = jabr.mul(A.transpose(), A);
+    for (const K of [jabr.syrk(A.transpose(), { uplo: "U" }), jabr.BLAS.syrk("U", "T", 1, A)]) {
+      assert.equal(K.rows, 2);
+      assert.equal(K.get(0, 1), AtA.get(0, 1));
+      assert.equal(K.get(1, 1), AtA.get(1, 1));
+    }
+    // tpmv takes alpha like the other BLAS wrappers.
+    const P = jabr.packedTriangular([1, 0, 1], { uplo: "U" });
+    assert.deepEqual(jabr.BLAS.tpmv(2, P, jabr.vector([1, 1])).toArray(), [2, 2]);
+
+    if (!jabr.hasType("c64")) return;
+    const c = (re, im) => ({ re, im });
+    const M = jabr.rowMajor(
+      [
+        [c(1, 0), c(9, 9), c(8, 7)],
+        [c(2, 1), c(3, 0), c(6, 5)],
+        [c(4, -1), c(5, 2), c(6, 0)],
+      ],
+      { dtype: "c64" },
+    );
+    const X = jabr.rowMajor(
+      [
+        [c(1, 0), c(0, 2)],
+        [c(0, 1), c(1, 1)],
+        [c(2, -1), c(3, 0)],
+      ],
+      { dtype: "c64" },
+    );
+    for (const V of [M, M.transpose(), M.adjoint()]) {
+      for (const uplo of ["U", "L"]) {
+        near(jabr.hemm(V, X, { uplo }), jabr.mul(V.hermitian(uplo).copy(), X));
+        near(jabr.symm(V, X, { uplo }), jabr.mul(V.symmetric(uplo).copy(), X));
+        near(jabr.hemm(V.hermitian(uplo), X), jabr.mul(V.hermitian(uplo).copy(), X));
+      }
+    }
+    // trans "T" is a plain transpose for complex data (not the adjoint).
+    const T = jabr.rowMajor(
+      [
+        [c(1, 1), c(2, 3)],
+        [c(0, 0), c(3, 0)],
+      ],
+      { dtype: "c64" },
+    );
+    const y = jabr.BLAS.trmv(T, jabr.vector([c(1, 0), c(1, 0)], { dtype: "c64" }), { trans: "T" });
+    assert.deepEqual(y.toArray(), [c(1, 1), c(5, 3)]);
+    // Complex logdet keeps the phase of det = i.
+    const ld = jabr.logdet(jabr.rowMajor([[c(0, 1)]], { dtype: "c64" }));
+    assert.ok(Math.abs(ld.re) < 1e-12 && Math.abs(ld.im - Math.PI / 2) < 1e-12);
+    // Hermitian rank-k updates reject a plain transpose of complex data.
+    assert.throws(() => jabr.herk(X, { trans: "T" }), /not supported/);
+  });
 }
 
 function resetViewTest(S, jabr) {

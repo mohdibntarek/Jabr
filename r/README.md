@@ -43,8 +43,10 @@ default (`-Dtypes=all`), including the types corresponding to R double and
 complex (`f64` and `c64`); set `JABR_R_TYPES` or `JABR_TYPES` to restrict the
 build. `JABR_ZIG` selects a specific
 `zig` binary, `JABR_LIB` points to a prebuilt static `libjabr.a`, and
-`JABR_REBUILD=1` forces a rebuild. A fresh `native/zig-out/lib/libjabr.a` with
-a matching `.jabr-types` marker is reused when present.
+`JABR_REBUILD=1` forces a rebuild. The archive targets Zig's portable
+baseline CPU (`JABR_ZIG_CPU=native` builds for this machine only) and is built
+in `native/zig-out/r-<cpu>`; a fresh one there with a matching
+`libjabr.types` record is reused.
 
 ## Quick start
 

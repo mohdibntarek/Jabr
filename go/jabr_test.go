@@ -4,6 +4,7 @@ import (
 	"errors"
 	"math"
 	"math/cmplx"
+	"math/rand"
 	"testing"
 )
 
@@ -796,6 +797,19 @@ func TestNumPyAPI(t *testing.T) {
 	if sign, logabs, err := SlogDet(SPD); err != nil || !almostEq(sign, 1, 1e-10) || !almostEq(logabs, math.Log(56), 1e-10) {
 		t.Fatalf("SlogDet = %v %v %v", sign, logabs, err)
 	}
+	// An infinite pivot keeps its sign (not Inf / Inf = NaN).
+	ninf := NewMatrix[float64](2, 2)
+	ninf.Set(0, 0, math.Inf(-1))
+	ninf.Set(1, 1, 1)
+	if sign, logabs, err := SlogDet(ninf); err != nil || sign != -1 || !math.IsInf(logabs, 1) {
+		t.Fatalf("SlogDet(-Inf pivot) = %v %v %v", sign, logabs, err)
+	}
+	// A pivot with an infinite and a NaN part is a NaN pivot.
+	infNaN := NewMatrix[complex128](2, 2)
+	infNaN.Set(0, 0, complex(math.Inf(1), math.NaN()))
+	if sign, logabs, err := SlogDet(infNaN); err != nil || !math.IsNaN(real(sign)) || !math.IsNaN(imag(sign)) || !math.IsNaN(logabs) {
+		t.Fatalf("SlogDet(Inf+NaN i pivot) = %v %v %v", sign, logabs, err)
+	}
 
 	lower := NewMatrixFromSliceMust([]float64{2, 0, 1, 4}, 2, 2)
 	sol, err := SolveTriangular(lower, []float64{2, 5}, &SolveTriangularOptions{Lower: true})
@@ -805,5 +819,173 @@ func TestNumPyAPI(t *testing.T) {
 	solm, err := SolveTriangularMat(lower, NewMatrixFromSliceMust([]float64{2, 4, 5, 6}, 2, 2), &SolveTriangularOptions{Lower: true})
 	if err != nil || !almostEq(solm.At(0, 0), 1, 1e-12) || !almostEq(solm.At(1, 1), 1, 1e-12) {
 		t.Fatalf("SolveTriangularMat = %v, %v", solm, err)
+	}
+}
+
+func TestValidationAndSingularDet(t *testing.T) {
+	if _, err := NewWorkspace[float64](-1); err == nil {
+		t.Fatal("NewWorkspace(-1) should fail")
+	}
+	ws, err := NewWorkspace[float64](1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ws.Close()
+	// A singular matrix has determinant zero rather than an error.
+	if d, err := Det(NewMatrixFromSliceMust([]float64{1, 2, 2, 4}, 2, 2)); err != nil || d != 0 {
+		t.Fatalf("Det(singular) = %v, %v", d, err)
+	}
+	// Exported shape fields that overrun Data are rejected before any native call.
+	short := &Matrix[float64]{Data: make([]float64, 3), Rows: 2, Cols: 2, Ld: 2, Layout: RowMajorLayout}
+	c := NewMatrix[float64](2, 2)
+	if err := ws.Gemm(c, short, IdentityMatrix[float64](2), 1, 0, nil); err == nil {
+		t.Fatal("Gemm with a short Data slice should fail")
+	}
+	badLd := &Matrix[float64]{Data: make([]float64, 4), Rows: 2, Cols: 2, Ld: 1, Layout: RowMajorLayout}
+	if err := ws.Gemm(c, badLd, IdentityMatrix[float64](2), 1, 0, nil); err == nil {
+		t.Fatal("Gemm with Ld < cols should fail")
+	}
+	// Stack-allocatable operands stay valid across the call.
+	x := []float64{1, 2, 3}
+	if err := ws.Scal(2, x); err != nil || x[2] != 6 {
+		t.Fatalf("Scal = %v, %v", x, err)
+	}
+	// A leading dimension whose span overflows int is rejected.
+	huge := &Matrix[float64]{Data: make([]float64, 4), Rows: 3, Cols: 2, Ld: math.MaxInt / 2, Layout: RowMajorLayout}
+	if err := ws.Gemm(NewMatrix[float64](3, 2), huge, IdentityMatrix[float64](2), 1, 0, nil); err == nil {
+		t.Fatal("Gemm with an overflowing Ld should fail")
+	}
+	// The optional rank-2k operand is validated too.
+	shortB := &Matrix[float64]{Data: make([]float64, 1), Rows: 2, Cols: 2, Ld: 2, Layout: RowMajorLayout}
+	if err := ws.RankK(NewMatrix[float64](2, 2), IdentityMatrix[float64](2), shortB, 1, 0, nil); err == nil {
+		t.Fatal("RankK with a short b should fail")
+	}
+	// Outputs may not alias inputs.
+	sq := IdentityMatrix[float64](2)
+	if err := ws.Gemm(sq, sq, IdentityMatrix[float64](2), 1, 0, nil); err == nil {
+		t.Fatal("Gemm with C aliasing A should fail")
+	}
+	if err := ws.Axpy(1, x, x); err == nil {
+		t.Fatal("Axpy with y aliasing x should fail")
+	}
+	// Disjoint column blocks of one buffer are not aliases.
+	buf := make([]float64, 8)
+	left, _ := ColMajor(buf, 2, 2, 2)
+	right, _ := ColMajor(buf[4:], 2, 2, 2)
+	right.Set(0, 0, 1)
+	right.Set(1, 1, 1)
+	if err := ws.Gemm(left, right, right, 1, 0, nil); err != nil || left.At(1, 1) != 1 {
+		t.Fatalf("Gemm on disjoint blocks = %v", err)
+	}
+	// Interleaved but disjoint blocks (left/right halves of a row-major 4x4)
+	// are not aliases; overlapping blocks are.
+	buf4 := make([]float64, 16)
+	lh, _ := RowMajor(buf4, 4, 2, 4)
+	rh, _ := RowMajor(buf4[2:], 4, 2, 4)
+	if err := ws.Gemm(rh, lh, IdentityMatrix[float64](2), 1, 0, nil); err != nil {
+		t.Fatalf("Gemm on interleaved disjoint blocks = %v", err)
+	}
+	shifted, _ := RowMajor(buf4[1:], 4, 2, 4)
+	if err := ws.Gemm(shifted, lh, IdentityMatrix[float64](2), 1, 0, nil); err == nil {
+		t.Fatal("Gemm on overlapping blocks should fail")
+	}
+	// A row segment beside a block is not an alias of it.
+	if err := ws.Gemv(lh, buf4[2:4], make([]float64, 4), 1, 0, nil); err != nil {
+		t.Fatalf("Gemv with x beside A = %v", err)
+	}
+	if err := ws.Gemv(lh, make([]float64, 2), buf4[4:8], 1, 0, nil); err == nil {
+		t.Fatal("Gemv with y overlapping A should fail")
+	}
+	if err := ws.Spmv(make([]float64, 10), math.MaxInt/2+1, x, x, 1, 0, nil); err == nil {
+		t.Fatal("Spmv with an overflowing order should fail")
+	}
+	// Negative sizes and thread counts are errors.
+	if err := ws.Gbmv(NewMatrix[float64](1, 3), 3, -1, 0, x, make([]float64, 3), 1, 0, nil); err == nil {
+		t.Fatal("Gbmv with negative kl should fail")
+	}
+	if err := ws.Gemm(c, IdentityMatrix[float64](2), IdentityMatrix[float64](2), 1, 0, &GemmOptions{Threads: -4}); err == nil {
+		t.Fatal("Gemm with negative threads should fail")
+	}
+}
+
+// overlaps must agree with an element-by-element check on random sub-blocks
+// of one buffer.
+func TestOverlapsMatchesBruteForce(t *testing.T) {
+	buf := make([]float64, 64)
+	rng := rand.New(rand.NewSource(1))
+	mk := func() (*Matrix[float64], map[int]bool) {
+		layout := RowMajorLayout
+		if rng.Intn(2) == 0 {
+			layout = ColMajorLayout
+		}
+		rows, cols := 1+rng.Intn(4), 1+rng.Intn(4)
+		inner, outer := cols, rows
+		if layout == ColMajorLayout {
+			inner, outer = rows, cols
+		}
+		ld := inner + rng.Intn(4)
+		need := (outer-1)*ld + inner
+		off := rng.Intn(len(buf) - need + 1)
+		m, err := WrapMatrix(buf[off:], rows, cols, ld, layout)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cells := map[int]bool{}
+		for o := 0; o < outer; o++ {
+			for i := 0; i < inner; i++ {
+				cells[off+o*ld+i] = true
+			}
+		}
+		return m, cells
+	}
+	for trial := 0; trial < 5000; trial++ {
+		a, ca := mk()
+		b, cb := mk()
+		want := false
+		for k := range ca {
+			if cb[k] {
+				want = true
+				break
+			}
+		}
+		if got := overlaps(matRegion(a), matRegion(b)); got != want {
+			t.Fatalf("trial %d: overlaps = %v, want %v (%+v vs %+v)", trial, got, want, matRegion(a), matRegion(b))
+		}
+	}
+}
+
+func TestPackedOrderOverflowIsAnError(t *testing.T) {
+	ws, err := NewWorkspace[float64](1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ws.Close()
+	for _, n := range []int{math.MaxInt, math.MaxInt / 2} {
+		if err := ws.Tpsv([]float64{1}, n, []float64{1}, nil); err == nil {
+			t.Fatalf("Tpsv with order %d: expected an error", n)
+		}
+	}
+}
+
+func TestSlogDetZeroAndInfinitePivotIsNaN(t *testing.T) {
+	a := NewMatrixFromSliceMust([]float64{math.Inf(1), 0, 0, 0}, 2, 2)
+	sign, logabs, err := SlogDet(a)
+	if err != nil || !math.IsNaN(sign) || !math.IsNaN(logabs) {
+		t.Fatalf("SlogDet = %v, %v, %v; want NaN, NaN", sign, logabs, err)
+	}
+}
+
+func TestSlogDetOverflowingComplexPivotKeepsDirection(t *testing.T) {
+	if ok, err := HasType("c64"); err != nil || !ok {
+		t.Skip("libjabr was not compiled with c64")
+	}
+	a, err := NewMatrixFromSlice([]complex128{complex(1.5e308, 1.5e308)}, 1, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sign, logabs, err := SlogDet(a)
+	want := complex(1/math.Sqrt2, 1/math.Sqrt2)
+	if err != nil || cmplx.Abs(sign-want) > 1e-12 || !math.IsInf(logabs, 1) {
+		t.Fatalf("SlogDet = %v, %v, %v; want %v, +Inf", sign, logabs, err, want)
 	}
 }

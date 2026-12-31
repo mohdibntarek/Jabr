@@ -10,6 +10,7 @@
  * here.
  */
 
+#include <math.h>
 #include <R.h>
 #include <Rinternals.h>
 #include <R_ext/Rdynload.h>
@@ -28,8 +29,21 @@ typedef struct {
     jabr_workspace *ws;
 } r_workspace;
 
+/* Jabr workspaces carry this tag, so foreign external pointers are rejected
+ * before being cast to r_workspace. */
+static SEXP workspace_tag(void) {
+    static SEXP tag = NULL;
+    if (tag == NULL) tag = Rf_install("jabr_workspace");
+    return tag;
+}
+
+static int is_workspace_ptr(SEXP ptr) {
+    return TYPEOF(ptr) == EXTPTRSXP && R_ExternalPtrTag(ptr) == workspace_tag();
+}
+
 static r_workspace *get_workspace(SEXP ptr, int type) {
     r_workspace *w;
+    if (!is_workspace_ptr(ptr)) Rf_error("expected a Jabr workspace");
     if (!R_ExternalPtrAddr(ptr)) {
         Rf_error("jabr workspace has been destroyed");
     }
@@ -98,7 +112,15 @@ static void make_vec(jabr_vector *v, SEXP x, int type, const char *what) {
 }
 
 static void *packed_ptr(SEXP ap, int type, size_t n, int writable, const char *what) {
-    R_xlen_t need = (R_xlen_t)(n * (n + 1) / 2);
+    R_xlen_t need;
+    /* n * (n + 1) / 2 without overflow: halve the even factor first. */
+    size_t half = (n % 2 == 0) ? n / 2 : n;
+    size_t other = (n % 2 == 0) ? n + 1 : n / 2 + 1;
+    if (half != 0 && other > (size_t)R_XLEN_T_MAX / half) {
+        Rf_error("%s: packed storage size overflows for order %llu", what,
+                 (unsigned long long)n);
+    }
+    need = (R_xlen_t)(half * other);
     check_real_or_complex(ap, type, what);
     if (Rf_isMatrix(ap)) Rf_error("%s must be a flat vector", what);
     if (XLENGTH(ap) < need) {
@@ -138,11 +160,20 @@ static int get_int_scalar(SEXP x, const char *what) {
     return Rf_asInteger(x);
 }
 
+static int get_threads(SEXP x) {
+    int t = get_int_scalar(x, "threads");
+    if (t == NA_INTEGER || t < 1) Rf_error("threads must be >= 1");
+    return t;
+}
+
 static size_t get_size_scalar(SEXP x, const char *what) {
     double d;
     if (XLENGTH(x) != 1) Rf_error("%s must be a scalar", what);
     d = Rf_asReal(x);
     if (!R_FINITE(d) || d < 0) Rf_error("%s must be a non-negative number", what);
+    if (d != floor(d)) Rf_error("%s must be a whole number", what);
+    /* Larger values cannot index any R vector; also avoids an undefined cast. */
+    if (d > (double)R_XLEN_T_MAX) Rf_error("%s is too large", what);
     return (size_t)d;
 }
 
@@ -202,21 +233,21 @@ SEXP c_jabr_workspace_create(SEXP type_sexp, SEXP max_threads_sexp) {
         free(w);
         check_status(status, "workspace_create", 0);
     }
-    out = PROTECT(R_MakeExternalPtr(w, Rf_ScalarInteger(type), R_NilValue));
+    out = PROTECT(R_MakeExternalPtr(w, workspace_tag(), R_NilValue));
     R_RegisterCFinalizerEx(out, workspace_finalizer, TRUE);
     UNPROTECT(1);
     return out;
 }
 
 SEXP c_jabr_workspace_destroy(SEXP ptr) {
-    if (TYPEOF(ptr) != EXTPTRSXP) Rf_error("expected a Jabr workspace");
+    if (!is_workspace_ptr(ptr)) Rf_error("expected a Jabr workspace");
     workspace_finalizer(ptr);
     return R_NilValue;
 }
 
 SEXP c_jabr_workspace_type(SEXP ptr) {
     r_workspace *w;
-    if (TYPEOF(ptr) != EXTPTRSXP || !R_ExternalPtrAddr(ptr)) {
+    if (!is_workspace_ptr(ptr) || !R_ExternalPtrAddr(ptr)) {
         Rf_error("expected an active Jabr workspace");
     }
     w = (r_workspace *)R_ExternalPtrAddr(ptr);
@@ -226,7 +257,7 @@ SEXP c_jabr_workspace_type(SEXP ptr) {
 SEXP c_jabr_workspace_max_threads(SEXP ptr) {
     r_workspace *w;
     size_t n;
-    if (TYPEOF(ptr) != EXTPTRSXP || !R_ExternalPtrAddr(ptr)) {
+    if (!is_workspace_ptr(ptr) || !R_ExternalPtrAddr(ptr)) {
         Rf_error("expected an active Jabr workspace");
     }
     w = (r_workspace *)R_ExternalPtrAddr(ptr);
@@ -249,12 +280,11 @@ SEXP c_jabr_gemm(SEXP type_s, SEXP ws_s, SEXP C, SEXP A, SEXP B,
     r_workspace *ws = get_workspace(ws_s, type);
     int opA = get_int_scalar(opA_s, "opA");
     int opB = get_int_scalar(opB_s, "opB");
-    int threads = get_int_scalar(threads_s, "threads");
+    int threads = get_threads(threads_s);
     jabr_matrix cm, am, bm;
     make_mat(&cm, C, type, "C");
     make_mat(&am, A, type, "A");
     make_mat(&bm, B, type, "B");
-    if (threads < 1) Rf_error("threads must be >= 1");
     if (type == JABR_TYPE_F64) {
         double al = get_double_scalar(alpha_s, "alpha");
         double be = get_double_scalar(beta_s, "beta");
@@ -277,7 +307,7 @@ SEXP c_jabr_gemmt(SEXP type_s, SEXP ws_s, SEXP C, SEXP A, SEXP B,
     int opA = get_int_scalar(opA_s, "opA");
     int opB = get_int_scalar(opB_s, "opB");
     int upper = get_int_scalar(upper_s, "upper");
-    int threads = get_int_scalar(threads_s, "threads");
+    int threads = get_threads(threads_s);
     jabr_matrix cm, am, bm;
     make_mat(&cm, C, type, "C");
     make_mat(&am, A, type, "A");
@@ -305,7 +335,7 @@ SEXP c_jabr_rankk(SEXP type_s, SEXP ws_s, SEXP C, SEXP A, SEXP B,
     int opB = get_int_scalar(opB_s, "opB");
     int upper = get_int_scalar(upper_s, "upper");
     int herm = get_int_scalar(herm_s, "herm");
-    int threads = get_int_scalar(threads_s, "threads");
+    int threads = get_threads(threads_s);
     jabr_matrix cm, am, bm;
     int has_b = !Rf_isNull(B);
     const jabr_matrix *bp = NULL;
@@ -342,7 +372,7 @@ SEXP c_jabr_symm(SEXP type_s, SEXP ws_s, SEXP C, SEXP A, SEXP B,
     int herm = get_int_scalar(herm_s, "herm");
     int conj_a = get_int_scalar(conjA_s, "conj_a");
     int side_left = get_int_scalar(side_left_s, "side_left");
-    int threads = get_int_scalar(threads_s, "threads");
+    int threads = get_threads(threads_s);
     jabr_matrix cm, am, bm;
     make_mat(&cm, C, type, "C");
     make_mat(&am, A, type, "A");
@@ -372,7 +402,7 @@ SEXP c_jabr_trmm(SEXP type_s, SEXP ws_s, SEXP A, SEXP X, SEXP alpha_s,
     int opA = get_int_scalar(opA_s, "opA");
     int unit = get_int_scalar(unit_s, "unit");
     int side_left = get_int_scalar(side_left_s, "side_left");
-    int threads = get_int_scalar(threads_s, "threads");
+    int threads = get_threads(threads_s);
     jabr_matrix am, xm;
     make_mat(&am, A, type, "A");
     make_mat(&xm, X, type, "X");
@@ -399,7 +429,7 @@ SEXP c_jabr_trsm(SEXP type_s, SEXP ws_s, SEXP A, SEXP X, SEXP alpha_s,
     int opA = get_int_scalar(opA_s, "opA");
     int unit = get_int_scalar(unit_s, "unit");
     int side_left = get_int_scalar(side_left_s, "side_left");
-    int threads = get_int_scalar(threads_s, "threads");
+    int threads = get_threads(threads_s);
     jabr_matrix am, xm;
     make_mat(&am, A, type, "A");
     make_mat(&xm, X, type, "X");
@@ -1070,7 +1100,7 @@ SEXP c_jabr_cholesky(SEXP type_s, SEXP ws_s, SEXP A, SEXP L,
     int upper = get_int_scalar(upper_s, "upper");
     int herm = get_int_scalar(herm_s, "herm");
     int check = get_int_scalar(check_s, "check");
-    int threads = get_int_scalar(threads_s, "threads");
+    int threads = get_threads(threads_s);
     jabr_matrix am, lm;
     size_t info = 0;
     int status;
@@ -1092,7 +1122,7 @@ SEXP c_jabr_lu(SEXP type_s, SEXP ws_s, SEXP A, SEXP out, SEXP piv,
     int type = check_type(type_s);
     r_workspace *ws = get_workspace(ws_s, type);
     int check = get_int_scalar(check_s, "check");
-    int threads = get_int_scalar(threads_s, "threads");
+    int threads = get_threads(threads_s);
     jabr_matrix am, om;
     size_t info = 0;
     int status, k, i;
@@ -1122,7 +1152,7 @@ SEXP c_jabr_qr(SEXP type_s, SEXP ws_s, SEXP A, SEXP out, SEXP tau,
     int type = check_type(type_s);
     r_workspace *ws = get_workspace(ws_s, type);
     int pivot = get_int_scalar(pivot_s, "pivot");
-    int threads = get_int_scalar(threads_s, "threads");
+    int threads = get_threads(threads_s);
     jabr_matrix am, om;
     size_t info = 0;
     int status, k, n, i;
@@ -1260,7 +1290,7 @@ SEXP c_jabr_ldlt(SEXP type_s, SEXP ws_s, SEXP A, SEXP L, SEXP D,
     int herm = get_int_scalar(herm_s, "herm");
     int pivot = get_int_scalar(pivot_s, "pivot");
     int check = get_int_scalar(check_s, "check");
-    int threads = get_int_scalar(threads_s, "threads");
+    int threads = get_threads(threads_s);
     jabr_matrix am, lm, dm;
     size_t info = 0;
     int status, n, i;

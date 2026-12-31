@@ -476,16 +476,29 @@ def promote_complex_scalar(dtype, value):
     if dtype == np.dtype(np.float64):
         return np.dtype(np.complex128)
     cdt = np.dtype(np.clongdouble)
-    if cdt in _DTYPE_TO_TAG:
+    if dtype == np.dtype(np.longdouble) and cdt in _DTYPE_TO_TAG:
         return cdt
-    return np.dtype(np.complex128)
+    # Never drop to complex128 silently: that would lose the array's precision.
+    raise TypeError(
+        f"a complex scalar needs the complex counterpart of {dtype}, which this "
+        "libjabr does not provide; convert the array explicitly"
+    )
 
 
 def _env_flag(name, default=False):
-    value = os.environ.get(name)
-    if value is None:
+    # Unset or blank means the default; an unrecognized value (a typo such as
+    # "flase") is an error rather than silently ignored, as in every binding.
+    raw = os.environ.get(name) or ""
+    value = raw.strip().lower()
+    if not value:
         return default
-    return value.strip().lower() not in ("0", "false", "no", "off", "")
+    if value in ("1", "true", "yes", "on"):
+        return True
+    if value in ("0", "false", "no", "off"):
+        return False
+    raise ValueError(
+        f"{name}={raw!r} is not a boolean (use 1/true/yes/on or 0/false/no/off)"
+    )
 
 
 def _find_and_load_shared(env_path=None):
@@ -519,24 +532,41 @@ def _find_and_load_shared(env_path=None):
                 f"cannot load libjabr from JABR_LIB={env_path!r}: "
                 + (errors[-1] if errors else "unknown error")
             )
+        if p.is_dir():
+            # A directory holding libjabr, as in the other loaders.
+            found = next(
+                (p / n for n in _build.lib_filenames() if (p / n).is_file()), None
+            )
+            if found is None:
+                raise OSError(f"JABR_LIB={env_path!r} does not contain libjabr")
+            p = found
         if not p.is_file():
             raise OSError(f"JABR_LIB points to {env_path!r}, which does not exist")
-        cdll, loaded = try_load(p)
+        # An absolute path: dlopen would search the system library paths for
+        # a bare name such as "libjabr.so" instead of using this file.
+        cdll, loaded = try_load(p.absolute())
         if cdll is None:
             raise OSError(
                 f"cannot load libjabr from JABR_LIB={env_path!r}: {errors[-1]}"
             )
         return cdll, loaded
 
-    # A bundled copy inside an installed wheel takes precedence.
+    # A bundled copy inside an installed wheel takes precedence, unless
+    # JABR_NATIVE_DIR names the tree to use (find_native_dir validates it).
     pkg_dir = Path(__file__).resolve().parent
     bundled = pkg_dir / "_lib"
-    for name in _DEFAULT_LIB_NAMES:
+    names = (
+        () if (os.environ.get("JABR_NATIVE_DIR") or "").strip() else _DEFAULT_LIB_NAMES
+    )
+    for name in names:
         p = bundled / name
         if p.is_file():
             cdll, loaded = try_load(p)
             if cdll is not None:
                 return cdll, loaded
+            # The wheel's own library is the one to use: never silently fall
+            # back to an unrelated system libjabr when it cannot load.
+            raise OSError(f"cannot load the bundled libjabr: {errors[-1]}")
 
     # Source checkout: python/jabr/_lib.py -> repo/native/zig-out/lib.
     native = _build.find_native_dir()
@@ -544,28 +574,86 @@ def _find_and_load_shared(env_path=None):
         lib = _build.native_lib_path(native)
         auto_build = _env_flag("JABR_AUTO_BUILD", True)
         force_rebuild = _env_flag("JABR_REBUILD", False)
-        explicit_types = os.environ.get("JABR_TYPES")
+        # A blank JABR_TYPES counts as unset (all types), as in the other bindings.
+        explicit_types = (os.environ.get("JABR_TYPES") or "").strip() or None
         needs_build = not lib.is_file()
         if auto_build and force_rebuild:
             needs_build = True
-        if auto_build and explicit_types and not needs_build:
+        if auto_build and not needs_build:
+            # Rebuild when the Zig sources are newer or the recorded types lack
+            # a requested one (every type when JABR_TYPES is unset: another
+            # binding may have built a library without types this one uses).
             try:
                 needs_build = not _build.library_is_fresh(explicit_types, native)
             except ValueError as exc:
                 raise OSError(str(exc)) from exc
         if auto_build and needs_build:
+            # Keep every type the existing library exports, so a rebuild never
+            # drops types another binding sharing native/ relies on.
+            build_types = explicit_types
+            if explicit_types and lib.is_file():
+                try:
+                    have = _build.record_types(_build.marker_path(native))
+                    want = set(_build.normalize_types(explicit_types).split(","))
+                    build_types = _build.normalize_types(",".join(sorted(have | want)))
+                except (OSError, ValueError):
+                    build_types = explicit_types
             try:
                 built = _build.build_library(
-                    types=explicit_types,
+                    types=build_types,
                     force=force_rebuild or not lib.is_file(),
                 )
                 lib = Path(built)
+            except _build.RequestedZigError as exc:
+                raise OSError(str(exc)) from exc
             except Exception as exc:
                 build_error = exc
+                # A needed rebuild that fails is an error, never a reason to
+                # run the existing, older library; JABR_AUTO_BUILD=0 uses it
+                # as is.
+                if lib.is_file():
+                    raise OSError(
+                        f"rebuilding {lib} failed (set JABR_AUTO_BUILD=0 to use "
+                        f"the existing library as is): {exc}"
+                    ) from exc
         if lib.is_file():
+            # Also when automatic builds are off: a library lacking a type that
+            # JABR_TYPES explicitly requests is reported at load time.
+            if explicit_types and build_error is None:
+                try:
+                    missing = _build.missing_types(explicit_types, native)
+                except ValueError as exc:
+                    raise OSError(str(exc)) from exc
+                if missing:
+                    raise OSError(
+                        f"{lib} was not built for JABR_TYPES={explicit_types} "
+                        f"(missing {','.join(missing)}); rebuild it with "
+                        f"`jabr-build --types {explicit_types}` or enable "
+                        "JABR_AUTO_BUILD"
+                    )
             cdll, loaded = try_load(lib)
             if cdll is not None:
                 return cdll, loaded
+            # Do not silently fall back to an unrelated system libjabr.
+            detail = (
+                f"\nAutomatic Zig build failed: {build_error}" if build_error else ""
+            )
+            raise OSError(
+                f"could not load {lib}:\n  " + "\n  ".join(errors) + detail
+            ) from build_error
+        elif build_error is not None:
+            # Do not silently fall back to an unrelated system libjabr.
+            raise OSError(
+                f"automatic Zig build of libjabr failed: {build_error}\nFix the Zig "
+                "installation (0.17+), build manually, or set JABR_LIB."
+            ) from build_error
+        else:
+            # Jabr's native/ tree is here but not built (automatic builds are
+            # off): never silently load an unrelated system libjabr instead.
+            raise OSError(
+                f"libjabr has not been built in {native}; run `zig build lib` there, "
+                "enable JABR_AUTO_BUILD, or set JABR_LIB"
+            )
 
     # System loader (e.g. libjabr installed in /usr/local/lib).
     found = ctypes.util.find_library("jabr")
@@ -595,15 +683,37 @@ def _find_and_load_shared(env_path=None):
     )
 
 
+def _close_library(cdll) -> None:
+    handle = getattr(cdll, "_handle", None)
+    if not handle:
+        return
+    try:
+        if os.name == "nt":
+            ctypes.windll.kernel32.FreeLibrary(ctypes.c_void_p(handle))
+        else:
+            import _ctypes
+
+            _ctypes.dlclose(handle)
+    except (AttributeError, OSError):
+        pass
+
+
 class Library:
     """Loaded ``libjabr`` shared library."""
 
     def __init__(self):
-        self.cdll, self.path = _find_and_load_shared(os.environ.get("JABR_LIB"))
+        # A blank JABR_LIB counts as unset; surrounding whitespace is dropped.
+        self.cdll, self.path = _find_and_load_shared(
+            (os.environ.get("JABR_LIB") or "").strip() or None
+        )
         self.cdll.jabr_version.argtypes = []
         self.cdll.jabr_version.restype = ctypes.c_int
         version = int(self.cdll.jabr_version())
         if version != ABI_VERSION:
+            # Unload it, so a later attempt (after a rebuild) loads the new
+            # library rather than this cached image.
+            _close_library(self.cdll)
+            self.cdll = None
             raise RuntimeError(
                 f"libjabr at {self.path} has ABI version {version}; "
                 f"Jabr's Python wrapper expects version {ABI_VERSION}. "

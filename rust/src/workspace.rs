@@ -1084,7 +1084,15 @@ impl<T: Scalar> Workspace<T> {
                 format!("matrix must be square, got {}x{}", a.rows(), a.cols()),
             ));
         }
-        let f = self.lu(a.as_view())?;
+        // A singular matrix has determinant zero (LinearAlgebra.det), so factor
+        // without the singularity check.
+        let f = self.lu_with(
+            a.as_view(),
+            crate::factorizations::LUOptions {
+                no_check: true,
+                threads: 0,
+            },
+        )?;
         f.det()
     }
 

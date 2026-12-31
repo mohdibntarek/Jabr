@@ -61,8 +61,24 @@ class _MatArg:
             return
         itemsize = work.dtype.itemsize
         st0, st1 = work.strides
-        row_ok = st1 == itemsize and st0 >= cols * itemsize and st0 > 0
-        col_ok = st0 == itemsize and st1 >= rows * itemsize and st1 > 0
+        # libjabr takes a leading dimension in elements and an aligned base,
+        # so a stride that is not a whole number of elements (e.g. a field of
+        # a packed structured array) or a misaligned base needs a copy.
+        aligned = _data_ptr(work) % work.dtype.alignment == 0
+        row_ok = (
+            aligned
+            and st1 == itemsize
+            and st0 >= cols * itemsize
+            and st0 > 0
+            and st0 % itemsize == 0
+        )
+        col_ok = (
+            aligned
+            and st0 == itemsize
+            and st1 >= rows * itemsize
+            and st1 > 0
+            and st1 % itemsize == 0
+        )
         layout = None
         if force_layout == COL_MAJOR:
             if col_ok:
@@ -128,10 +144,11 @@ class _VecArg:
             return
         itemsize = work.dtype.itemsize
         stride = int(work.strides[0])
-        if n == 1:
+        aligned = _data_ptr(work) % work.dtype.alignment == 0
+        if n == 1 and aligned:
             inc = 1
             data = _data_ptr(work)
-        elif stride == 0 or stride % itemsize != 0:
+        elif not aligned or stride == 0 or stride % itemsize != 0:
             temp = np.empty(n, dtype=work.dtype)
             np.copyto(temp, work)
             work = temp
@@ -182,7 +199,8 @@ class _PackArg:
             work = arr.astype(arr.dtype.newbyteorder("="))
             if writable:
                 self._sync = True
-        if work.strides[0] != work.dtype.itemsize and work.size > 1:
+        contiguous = work.strides[0] == work.dtype.itemsize or work.size <= 1
+        if not contiguous or _data_ptr(work) % work.dtype.alignment != 0:
             temp = np.empty(need, dtype=work.dtype)
             np.copyto(temp, work[:need])
             work = temp
@@ -207,10 +225,16 @@ def _real_scalar_arg(info, value):
     return info.real_scalar(value)
 
 
+# Placeholder for the workspace handle in ``_call_status`` arguments.  The real
+# pointer is read under the workspace lock, after checking it is still open,
+# so a concurrent ``Workspace.close()`` cannot hand a freed handle to libjabr.
+_WS = object()
+
+
 def _call_status(ws, fn, *args, what="jabr", info=0):
-    ws._check_open()
     with ws._lock:
-        status = fn(*args)
+        ws._check_open()
+        status = fn(*(ws._ptr if a is _WS else a for a in args))
     raise_status(status, what, info=info)
 
 
@@ -236,7 +260,7 @@ def gemm(ws, c, a, b, alpha, beta, op_a=OP_N, op_b=OP_N, threads=1):
     _call_status(
         ws,
         ws._api.gemm,
-        ws._ptr,
+        _WS,
         ctypes.byref(ca.desc),
         ctypes.byref(aa.desc),
         int(op_a),
@@ -262,7 +286,7 @@ def gemmt(ws, c, a, b, alpha, beta, upper=True, op_a=OP_N, op_b=OP_N, threads=1)
     _call_status(
         ws,
         ws._api.gemmt,
-        ws._ptr,
+        _WS,
         ctypes.byref(ca.desc),
         int(bool(upper)),
         ctypes.byref(aa.desc),
@@ -291,7 +315,7 @@ def rankk(
     _call_status(
         ws,
         ws._api.rankk,
-        ws._ptr,
+        _WS,
         ctypes.byref(ca.desc),
         int(bool(upper)),
         int(bool(herm)),
@@ -332,7 +356,7 @@ def symm(
     _call_status(
         ws,
         ws._api.symm,
-        ws._ptr,
+        _WS,
         ctypes.byref(ca.desc),
         ctypes.byref(aa.desc),
         int(bool(upper)),
@@ -360,7 +384,7 @@ def _tri_raw(ws, fn_name, a, x, alpha, upper, op_a, unit, side_left, threads):
     _call_status(
         ws,
         fn,
-        ws._ptr,
+        _WS,
         ctypes.byref(aa.desc),
         int(bool(upper)),
         int(op_a),
@@ -966,8 +990,8 @@ def cholesky_factor(ws, a, upper=True, herm=True, check=True, threads=1):
     out = np.empty((n, n), dtype=dtype, order="F")
     la = _MatArg(out, dtype, writable=True, force_layout=COL_MAJOR)
     info_out = ctypes.c_size_t(0)
-    ws._check_open()
     with ws._lock:
+        ws._check_open()
         status = ws._api.cholesky_factor(
             ws._ptr,
             ctypes.byref(aa.desc),
@@ -996,8 +1020,8 @@ def lu_factor(ws, a, check=True, threads=1):
     piv = np.zeros(k, dtype=np.uintp)
     info_out = ctypes.c_size_t(0)
     status = None
-    ws._check_open()
     with ws._lock:
+        ws._check_open()
         status = ws._api.lu_factor_0b(
             ws._ptr,
             ctypes.byref(aa.desc),
@@ -1026,8 +1050,8 @@ def qr_factor(ws, a, pivot=False, threads=1):
     piv = np.zeros(n, dtype=np.uintp)
     info_out = ctypes.c_size_t(0)
     status = None
-    ws._check_open()
     with ws._lock:
+        ws._check_open()
         status = ws._api.qr_factor_0b(
             ws._ptr,
             ctypes.byref(aa.desc),
@@ -1059,8 +1083,8 @@ def ldlt_factor(ws, a, upper=True, herm=True, pivot=True, check=True, threads=1)
     info_out = ctypes.c_size_t(0)
     fn = ws._api.ldlt_factor_0b if pivot else ws._api.ldlt_unpivoted_factor_0b
     status = None
-    ws._check_open()
     with ws._lock:
+        ws._check_open()
         status = fn(
             ws._ptr,
             ctypes.byref(aa.desc),

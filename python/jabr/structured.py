@@ -12,10 +12,24 @@ row-major array; the underlying ``data`` buffer is kept zero-copy.
 
 from __future__ import annotations
 
+import operator
+
 import numpy as np
 
 from ._lib import OP_C, OP_J, OP_N, OP_T
 from ._util import parse_uplo
+
+
+def _conjugated_view(view):
+    """The same dense symmetric/Hermitian view over conjugated storage; a real
+    matrix is its own conjugate.
+
+    For complex data the result views a conjugated copy, so later writes to
+    the original array do not show through it (for real data it is the view
+    itself, which does share storage)."""
+    if not np.iscomplexobj(view.data):
+        return view
+    return type(view)(np.conjugate(view.data), view.uplo)
 
 
 def _base_matrix(data, *, copy=False):
@@ -106,6 +120,15 @@ def _structured_array_base(data, copy=False):
     return arr
 
 
+def _dimension(n):
+    # operator.index accepts Python and NumPy integers but not 2.5 (which
+    # int() would silently truncate).
+    try:
+        return operator.index(n)
+    except TypeError:
+        raise TypeError(f"matrix dimension n must be an integer, got {n!r}") from None
+
+
 def _packed_data(data, n, uplo, *, copy=False):
     from ._array import to_numpy
 
@@ -115,7 +138,7 @@ def _packed_data(data, n, uplo, *, copy=False):
             raise ValueError(
                 f"packed matrix input from a dense array must be square, got {arr.shape}"
             )
-        if n is not None and int(n) != arr.shape[0]:
+        if n is not None and _dimension(n) != arr.shape[0]:
             raise ValueError(f"n={n} does not match dense matrix shape {arr.shape}")
         n = int(arr.shape[0])
         packed = _pack_from_dense(arr, uplo)
@@ -133,7 +156,7 @@ def _packed_data(data, n, uplo, *, copy=False):
             raise ValueError(
                 f"cannot infer n from packed length {length}; pass n explicitly"
             )
-    n = int(n)
+    n = _dimension(n)
     if n < 0:
         raise ValueError("matrix dimension n must be >= 0")
     need = n * (n + 1) // 2
@@ -209,11 +232,13 @@ class Symmetric(_StructuredBase):
     def T(self):
         return self
 
+    def conj(self):
+        return _conjugated_view(self)
+
     @property
     def H(self):
-        from ._array import result_array
-
-        return result_array(np.ascontiguousarray(np.conjugate(self.to_numpy())))
+        # Symmetric: A^H = conj(A^T) = conj(A).
+        return _conjugated_view(self)
 
     def to_numpy(self, copy=False):
         return _mirror(self.data, self.uplo, False)
@@ -243,9 +268,11 @@ class Hermitian(_StructuredBase):
 
     @property
     def T(self):
-        from ._array import result_array
+        # Hermitian: A^T = conj(A), again Hermitian.
+        return _conjugated_view(self)
 
-        return result_array(np.ascontiguousarray(self.to_numpy().T))
+    def conj(self):
+        return _conjugated_view(self)
 
     @property
     def H(self):
@@ -406,16 +433,14 @@ class _PackedBase(_StructuredBase):
     def shape(self):
         return (self.n, self.n)
 
-    @property
-    def T(self):
-        return self
-
-    def conj(self):
-        return self
-
-    @property
-    def H(self):
-        return self
+    def _conjugated(self):
+        # Same kind and triangle, with conjugated storage; a real matrix is
+        # its own conjugate. Complex data is copied, so later writes to the
+        # original storage do not show through the result (see
+        # _conjugated_view).
+        if not np.iscomplexobj(self.data):
+            return self
+        return type(self)(np.conjugate(self.data), self.n, self.uplo)
 
 
 class PackedSymmetric(_PackedBase):
@@ -430,6 +455,18 @@ class PackedSymmetric(_PackedBase):
     def __init__(self, data, n=None, uplo="U", *, copy=False):
         self.uplo = parse_uplo(uplo)
         self.data, self.n = _packed_data(data, n, self.uplo, copy=copy)
+
+    @property
+    def T(self):
+        return self
+
+    def conj(self):
+        return self._conjugated()
+
+    @property
+    def H(self):
+        # Symmetric: A^H = conj(A^T) = conj(A).
+        return self._conjugated()
 
     def to_numpy(self, copy=False):
         return _unpack_to_dense(self.data, self.n, self.uplo, False)
@@ -450,9 +487,15 @@ class PackedHermitian(_PackedBase):
 
     @property
     def T(self):
-        from ._array import result_array
+        # Hermitian: A^T = conj(A), again Hermitian.
+        return self._conjugated()
 
-        return result_array(np.ascontiguousarray(self.to_numpy().T))
+    def conj(self):
+        return self._conjugated()
+
+    @property
+    def H(self):
+        return self
 
     def to_numpy(self, copy=False):
         return _unpack_to_dense(self.data, self.n, self.uplo, True)

@@ -35,6 +35,76 @@ func defaultWorkspace[T Scalar]() (*Workspace[T], error) {
 	return ws, nil
 }
 
+// unitOf returns x/|x|, treating infinite components as ±1 (and finite
+// components of an infinite value as 0) so an infinite pivot keeps its sign
+// instead of producing Inf/Inf = NaN.
+func unitOf[T Scalar](x T) T {
+	var z complex128
+	switch v := any(x).(type) {
+	case float32:
+		z = complex(float64(v), 0)
+	case float64:
+		z = complex(v, 0)
+	case complex64:
+		z = complex128(v)
+	case complex128:
+		z = v
+	}
+	re, im := real(z), imag(z)
+	if math.IsInf(re, 0) || math.IsInf(im, 0) {
+		re, im = infUnit(re), infUnit(im)
+	}
+	// Scale by the larger component first, so a finite value whose modulus
+	// overflows (1.5e308+1.5e308i) still has a direction.
+	if big := math.Max(math.Abs(re), math.Abs(im)); big > 0 && !math.IsInf(big, 0) {
+		re, im = re/big, im/big
+	}
+	a := math.Hypot(re, im)
+	u := complex(re/a, im/a)
+	var out T
+	switch p := any(&out).(type) {
+	case *float32:
+		*p = float32(real(u))
+	case *float64:
+		*p = real(u)
+	case *complex64:
+		*p = complex64(u)
+	case *complex128:
+		*p = u
+	}
+	return out
+}
+
+// nanOf returns NaN (NaN+NaN i for complex types).
+func nanOf[T Scalar]() T {
+	n := math.NaN()
+	var out T
+	switch p := any(&out).(type) {
+	case *float32:
+		*p = float32(n)
+	case *float64:
+		*p = n
+	case *complex64:
+		*p = complex(float32(n), float32(n))
+	case *complex128:
+		*p = complex(n, n)
+	}
+	return out
+}
+
+// infUnit maps ±Inf to ±1 and finite values to 0 (NaN stays NaN).
+func infUnit(x float64) float64 {
+	switch {
+	case math.IsInf(x, 1):
+		return 1
+	case math.IsInf(x, -1):
+		return -1
+	case math.IsNaN(x):
+		return x
+	}
+	return 0
+}
+
 func absScalar[T Scalar](x T) float64 {
 	tag, _ := tagOf[T]()
 	switch tag {
@@ -245,19 +315,33 @@ func SlogDet[T Scalar](a *Matrix[T]) (T, float64, error) {
 	if err != nil {
 		return zeroOf[T](), 0, err
 	}
-	if f.info != 0 {
-		return zeroOf[T](), math.Inf(-1), nil
-	}
+	// The LU runs to completion past a zero pivot (NoCheck), so every pivot
+	// is inspected: a NaN pivot makes the result NaN even when another pivot
+	// is zero (as in Julia, where -Inf + NaN is NaN).
 	sign := oneOf[T]()
 	logabs := 0.0
+	zero, nan := false, false
 	for i := 0; i < f.n; i++ {
 		d := f.data.At(i, i)
+		// d != d when any component is NaN; |Inf+NaN i| is +Inf, so the NaN
+		// would not reach logabs.
+		if d != d {
+			nan = true
+		}
 		ad := absScalar(d)
 		if ad == 0 {
-			return zeroOf[T](), math.Inf(-1), nil
+			zero = true
+			continue
 		}
 		logabs += math.Log(ad)
-		sign *= d / scalarFromFloat[T](ad)
+		sign *= unitOf(d)
+	}
+	// A zero pivot with an infinite one is NaN too (-Inf + Inf, as in Julia).
+	if nan || math.IsNaN(logabs) || (zero && math.IsInf(logabs, 1)) {
+		return nanOf[T](), math.NaN(), nil
+	}
+	if zero {
+		return zeroOf[T](), math.Inf(-1), nil
 	}
 	parity := 0
 	for i := 0; i < len(f.p); i++ {

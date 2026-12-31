@@ -11,6 +11,7 @@ import {
   promoteDtype,
   realDtype,
   toComplex,
+  typedArrayFor,
 } from "./types.js";
 import { DimensionMismatch, InvalidArgument } from "./errors.js";
 import {
@@ -20,7 +21,9 @@ import {
   isJabrVector,
   type JabrVector,
   allocateVector,
+  plainDenseRef,
 } from "./matrix.js";
+import { packedDataFromArray } from "./packed.js";
 
 type JabrInternal = any;
 
@@ -58,10 +61,19 @@ function parseDiag(value: unknown, fallback: "N" | "U" = "N"): "N" | "U" {
   throw new InvalidArgument(`invalid diag ${String(value)}`);
 }
 
-function opCodeFrom(v: "N" | "T" | "C", conjForT = false): number {
+function opCodeFrom(v: "N" | "T" | "C"): number {
   if (v === "N") return 0;
-  if (v === "T") return conjForT ? 3 : 1;
+  if (v === "T") return 1;
   return 3;
+}
+
+function applyOp(M: MatrixLike, op: "N" | "T" | "C"): MatrixLike {
+  return op === "N" ? M : op === "T" ? M.transpose() : M.adjoint();
+}
+
+/** Rows of op(A) for a BLAS trans flag (the order of the rank-k result). */
+function opRows(M: MatrixLike, trans: unknown): number {
+  return parseOp(trans, "N") === "N" ? M.rows : M.cols;
 }
 
 function scalarZero(dtype: Dtype): ScalarValue {
@@ -411,8 +423,7 @@ export class BLAS {
       yv = this.vec(y, tag);
       if (yv.length !== m) throw new DimensionMismatch(`gemv: y length ${yv.length} != ${m}`);
     }
-    const ref = Am2._denseInfo().ref;
-    // gemv has no op flag for conjugation? C ABI op_a supports N/T/J/C.
+    const ref = plainDenseRef(Am2, "gemv");
     const opc = opChar === "N" ? 0 : opChar === "T" ? 1 : 3;
     this.owner._abi.callStatus(
       tag,
@@ -453,7 +464,7 @@ export class BLAS {
       tag,
       "ger",
       [
-        { kind: "mat", value: M._denseInfo().ref, dir: "inout" },
+        { kind: "mat", value: plainDenseRef(M, "blas", true), dir: "inout" },
         { kind: "vec", value: xv._vecRef() },
         { kind: "vec", value: yv._vecRef() },
         { kind: "scalar", value: alpha, tag },
@@ -503,7 +514,7 @@ export class BLAS {
       M.dtype,
       "symv",
       [
-        { kind: "mat", value: M._denseInfo().ref },
+        { kind: "mat", value: plainDenseRef(M, "blas") },
         { kind: "int", value: upper ? 1 : 0 },
         { kind: "int", value: herm ? 1 : 0 },
         { kind: "int", value: conjA ? 1 : 0 },
@@ -532,12 +543,12 @@ export class BLAS {
     const xv = this.vec(x, M.dtype);
     if (M.rows !== M.cols || xv.length !== M.rows)
       throw new DimensionMismatch(`${name}: dimension mismatch`);
-    const opCode = opCodeFrom(op, true);
+    const opCode = opCodeFrom(op);
     this.owner._abi.callStatus(
       M.dtype,
       name,
       [
-        { kind: "mat", value: M._denseInfo().ref },
+        { kind: "mat", value: plainDenseRef(M, "blas") },
         { kind: "int", value: upper ? 1 : 0 },
         { kind: "int", value: opCode },
         { kind: "int", value: unit ? 1 : 0 },
@@ -565,7 +576,7 @@ export class BLAS {
       M.dtype,
       "syr",
       [
-        { kind: "mat", value: M._denseInfo().ref, dir: "inout" },
+        { kind: "mat", value: plainDenseRef(M, "blas", true), dir: "inout" },
         { kind: "int", value: upper ? 1 : 0 },
         { kind: "int", value: herm ? 1 : 0 },
         { kind: "vec", value: xv._vecRef() },
@@ -594,7 +605,7 @@ export class BLAS {
       M.dtype,
       "syr2",
       [
-        { kind: "mat", value: M._denseInfo().ref, dir: "inout" },
+        { kind: "mat", value: plainDenseRef(M, "blas", true), dir: "inout" },
         { kind: "int", value: upper ? 1 : 0 },
         { kind: "int", value: herm ? 1 : 0 },
         { kind: "vec", value: xv._vecRef() },
@@ -632,7 +643,7 @@ export class BLAS {
       tag,
       "gbmv",
       [
-        { kind: "mat", value: ABm._denseInfo().ref },
+        { kind: "mat", value: plainDenseRef(ABm, "blas") },
         { kind: "size", value: m },
         { kind: "size", value: kl },
         { kind: "size", value: ku },
@@ -662,7 +673,7 @@ export class BLAS {
       AB.dtype,
       "sbmv",
       [
-        { kind: "mat", value: AB._denseInfo().ref },
+        { kind: "mat", value: plainDenseRef(AB, "blas") },
         { kind: "size", value: k },
         { kind: "int", value: upper ? 1 : 0 },
         { kind: "int", value: herm ? 1 : 0 },
@@ -708,10 +719,18 @@ export class BLAS {
   }
 
   tbmv(alpha: ScalarValue, ab: any, k: number, x: any, opts: any = {}): JabrVector {
-    return this._tbm("tbmv", ab, k, x, opts);
+    return this._scaleResult(alpha, this._tbm("tbmv", ab, k, x, opts));
   }
   tbsv(alpha: ScalarValue, ab: any, k: number, x: any, opts: any = {}): JabrVector {
-    return this._tbm("tbsv", ab, k, x, opts);
+    return this._scaleResult(alpha, this._tbm("tbsv", ab, k, x, opts));
+  }
+
+  /** x = alpha*x after a triangular product/solve (op(A)^{-1}(alpha x) = alpha op(A)^{-1} x). */
+  private _scaleResult(alpha: ScalarValue, xv: JabrVector): JabrVector {
+    const z = toComplex(alpha);
+    const one = z.re === 1 && z.im === 0;
+    if (!one) this.scal(alpha, xv);
+    return xv;
   }
   private _tbm(name: "tbmv" | "tbsv", ab: any, k: number, x: any, opts: any): JabrVector {
     const upper = parseUplo(opts.uplo ?? opts.upper, "U") === "U";
@@ -723,10 +742,10 @@ export class BLAS {
       AB.dtype,
       name,
       [
-        { kind: "mat", value: AB._denseInfo().ref },
+        { kind: "mat", value: plainDenseRef(AB, "blas") },
         { kind: "size", value: k },
         { kind: "int", value: upper ? 1 : 0 },
-        { kind: "int", value: opCodeFrom(op, true) },
+        { kind: "int", value: opCodeFrom(op) },
         { kind: "int", value: unit ? 1 : 0 },
         { kind: "vec", value: xv._vecRef(), dir: "inout" },
       ],
@@ -737,10 +756,10 @@ export class BLAS {
   }
 
   tpmv(alpha: ScalarValue, P: any, x: any, opts: any = {}): JabrVector {
-    return this._tpm("tpmv", P, x, opts);
+    return this._scaleResult(alpha, this._tpm("tpmv", P, x, opts));
   }
   tpsv(alpha: ScalarValue, P: any, x: any, opts: any = {}): JabrVector {
-    return this._tpm("tpsv", P, x, opts);
+    return this._scaleResult(alpha, this._tpm("tpsv", P, x, opts));
   }
   private _tpm(name: "tpmv" | "tpsv", P: any, x: any, opts: any): JabrVector {
     const info = packedStorageInfo(P, opts);
@@ -757,7 +776,7 @@ export class BLAS {
         { kind: "typedArray", tag, count: info.count, dir: "inout", value: info.storage },
         { kind: "size", value: info.n },
         { kind: "int", value: info.upper ? 1 : 0 },
-        { kind: "int", value: opCodeFrom(op, true) },
+        { kind: "int", value: opCodeFrom(op) },
         { kind: "int", value: unit ? 1 : 0 },
         { kind: "vec", value: xv._vecRef(), dir: "inout" },
       ],
@@ -794,8 +813,8 @@ export class BLAS {
         { kind: "int", value: info.upper ? 1 : 0 },
         { kind: "int", value: info.herm ? 1 : 0 },
         { kind: "int", value: opts.conj_a ? 1 : 0 },
-        { kind: "mat", value: Bm._denseInfo().ref },
-        { kind: "mat", value: C._denseInfo().ref, dir: "inout" },
+        { kind: "mat", value: plainDenseRef(Bm, "blas") },
+        { kind: "mat", value: plainDenseRef(C, "blas", true), dir: "inout" },
         { kind: "scalar", value: alpha, tag },
         { kind: "scalar", value: beta, tag },
         { kind: "int", value: left ? 1 : 0 },
@@ -825,9 +844,9 @@ export class BLAS {
         { kind: "typedArray", tag, count: info.count, value: info.storage },
         { kind: "size", value: info.n },
         { kind: "int", value: info.upper ? 1 : 0 },
-        { kind: "int", value: opCodeFrom(parseOp(opts.transa ?? opts.trans, "N"), true) },
+        { kind: "int", value: opCodeFrom(parseOp(opts.transa ?? opts.trans, "N")) },
         { kind: "int", value: unit ? 1 : 0 },
-        { kind: "mat", value: Xm._denseInfo().ref, dir: "inout" },
+        { kind: "mat", value: plainDenseRef(Xm, "blas", true), dir: "inout" },
         { kind: "scalar", value: alpha, tag },
         { kind: "int", value: left ? 1 : 0 },
       ],
@@ -846,15 +865,13 @@ export class BLAS {
     beta: ScalarValue = 0,
     opts: any = {},
   ): any {
-    const Am = this.mat(A);
-    const Bm = this.mat(B);
+    const Am = applyOp(this.mat(A), parseOp(opA, "N"));
+    const Bm = applyOp(this.mat(B), parseOp(opB, "N"));
     const C = this.owner.zeros(Am.rows, Am.rows, { dtype: promoteDtype(Am.dtype, Bm.dtype) });
     this.owner.gemmtInto(C, Am, Bm, {
       alpha,
       beta,
       uplo: parseUplo(opts.uplo ?? opts.upper, "U"),
-      transa: parseOp(opA, "N"),
-      transb: parseOp(opB, "N"),
     });
     return C;
   }
@@ -874,8 +891,8 @@ export class BLAS {
     const Bm = this.mat(B);
     const opa = parseOp(opA, "N");
     const opb = parseOp(opB, "N");
-    const Aview = opa === "N" ? Am : opa === "T" ? Am.transpose() : Am.adjoint();
-    const Bview = opb === "N" ? Bm : opb === "T" ? Bm.transpose() : Bm.adjoint();
+    const Aview = applyOp(Am, opa);
+    const Bview = applyOp(Bm, opb);
     const C = this.owner.mul(Aview, Bview, { alpha });
     return C;
   }
@@ -943,7 +960,8 @@ export class BLAS {
 
   syrk(uplo: unknown, trans: unknown, alpha: ScalarValue, A: any, beta: ScalarValue = 0): any {
     const Am = this.mat(A);
-    const C = this.owner.zeros(Am.rows, Am.rows, { dtype: Am.dtype, layout: "row" });
+    const n = opRows(Am, trans);
+    const C = this.owner.zeros(n, n, { dtype: Am.dtype, layout: "row" });
     this.owner.syrkInto(C, Am, {
       uplo: parseUplo(uplo, "U") === "U" ? "U" : "L",
       trans: parseOp(trans, "N"),
@@ -955,7 +973,8 @@ export class BLAS {
 
   herk(uplo: unknown, trans: unknown, alpha: ScalarValue, A: any, beta: ScalarValue = 0): any {
     const Am = this.mat(A);
-    const C = this.owner.zeros(Am.rows, Am.rows, { dtype: Am.dtype, layout: "row" });
+    const n = opRows(Am, trans);
+    const C = this.owner.zeros(n, n, { dtype: Am.dtype, layout: "row" });
     this.owner.herkInto(C, Am, {
       uplo: parseUplo(uplo, "U") === "U" ? "U" : "L",
       trans: parseOp(trans, "N"),
@@ -975,7 +994,8 @@ export class BLAS {
   ): any {
     const Am = this.mat(A);
     const Bm = this.mat(B);
-    const C = this.owner.zeros(Am.rows, Am.rows, {
+    const n = opRows(Am, trans);
+    const C = this.owner.zeros(n, n, {
       dtype: promoteDtype(Am.dtype, Bm.dtype),
       layout: "row",
     });
@@ -998,7 +1018,8 @@ export class BLAS {
   ): any {
     const Am = this.mat(A);
     const Bm = this.mat(B);
-    const C = this.owner.zeros(Am.rows, Am.rows, {
+    const n = opRows(Am, trans);
+    const C = this.owner.zeros(n, n, {
       dtype: promoteDtype(Am.dtype, Bm.dtype),
       layout: "row",
     });
@@ -1083,11 +1104,36 @@ function packedStorageInfo(P: any, opts: any = {}) {
   }
   // Flat packed buffer with explicit options.
   if (P instanceof Float32Array || P instanceof Float64Array || Array.isArray(P)) {
-    const tag: Dtype = opts.dtype ?? (P instanceof Float32Array ? "f32" : "f64");
+    const tag: Dtype =
+      opts.dtype ??
+      (P instanceof Float32Array
+        ? "f32"
+        : Array.isArray(P) && P.some((v) => typeof v !== "number")
+          ? "c64"
+          : "f64");
+    // A plain array is validated and copied like a PackedMatrix's data, so
+    // a non-numeric entry is an error rather than a NaN.
+    if (Array.isArray(P)) P = packedDataFromArray(P, tag);
     const n = opts.n ?? opts.size;
     if (!Number.isInteger(n) || n < 0)
       throw new InvalidArgument("packed BLAS call requires { n } with a flat buffer");
     const count = (n * (n + 1)) / 2;
+    // libjabr reads (and may write) count * components values through this
+    // buffer, so it must be long enough and of the dtype's element width.
+    if (
+      (P instanceof Float32Array || P instanceof Float64Array) &&
+      P.BYTES_PER_ELEMENT !== typedArrayFor(tag).BYTES_PER_ELEMENT
+    ) {
+      throw new InvalidArgument(
+        `packed buffer is a ${P.constructor.name}, which does not match dtype ${tag}`,
+      );
+    }
+    const needed = count * components(tag);
+    if (P.length < needed) {
+      throw new DimensionMismatch(
+        `packed buffer has ${P.length} values; order ${n} (${tag}) needs ${needed}`,
+      );
+    }
     return {
       tag,
       storage: P,

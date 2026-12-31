@@ -41,6 +41,12 @@ export declare function typedArrayFor(tag: Dtype): Float32ArrayConstructor | Flo
 export declare function realTypedArrayFor(tag: Dtype): Float32ArrayConstructor | Float64ArrayConstructor;
 export declare function makeScalarArray(tag: Dtype, count?: number): RealTypedArray;
 export declare function makeRealArray(tag: Dtype, count?: number): RealTypedArray;
+/**
+ * `z / |z|`, with infinite components treated as ±1 (and the finite components
+ * of an infinite value as 0), so an infinite pivot keeps its sign instead of
+ * giving `Inf / Inf = NaN`.
+ */
+export declare function unitComplex(z: Complex): Complex;
 export declare function toComplex(value: ScalarValue): Complex;
 export declare function isComplexValue(value: unknown): boolean;
 export declare function writeScalarAt(data: RealTypedArray, componentOffset: number, tag: Dtype, value: ScalarValue): void;

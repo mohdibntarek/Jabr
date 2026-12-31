@@ -1,6 +1,8 @@
 package jabr
 
 import (
+	"fmt"
+	"math"
 	"runtime"
 	"unsafe"
 )
@@ -89,8 +91,109 @@ func requireMatrix[T Scalar](op string, ms ...*Matrix[T]) error {
 		if m == nil {
 			return &Error{Op: op, Status: StatusInvalidArgument, Err: errNilMatrix}
 		}
+		// checkSpan first: it also rejects shapes whose span overflows int,
+		// which validate's size arithmetic assumes cannot happen.
+		if err := m.checkSpan(); err != nil {
+			return &Error{Op: op, Status: StatusInvalidArgument, Err: err}
+		}
 		if err := m.validate(op); err != nil {
 			return err
+		}
+	}
+	return nil
+}
+
+func requireNonNegative(op string, sizes ...int) error {
+	for _, n := range sizes {
+		if n < 0 {
+			return &Error{Op: op, Status: StatusInvalidArgument, Err: errNegativeSize}
+		}
+	}
+	return nil
+}
+
+// region is the set of elements a strided operand addresses: `outer` runs of
+// `inner` contiguous elements, `ld` elements apart, starting at `base`.
+type region struct {
+	base             uintptr
+	size             uintptr
+	outer, inner, ld int
+}
+
+func (r region) empty() bool { return r.outer == 0 || r.inner == 0 }
+
+func vecRegion[T Scalar](x []T) region {
+	if len(x) == 0 {
+		return region{}
+	}
+	return region{base: uintptr(unsafe.Pointer(&x[0])), size: unsafe.Sizeof(x[0]), outer: 1, inner: len(x), ld: len(x)}
+}
+
+func packedRegion[T Scalar](ap []T, n int) region { return vecRegion(ap[:packedLen(n)]) }
+
+// matRegion describes a validated matrix (nil for an absent operand).
+func matRegion[T Scalar](m *Matrix[T]) region {
+	if m == nil || m.Rows == 0 || m.Cols == 0 {
+		return region{}
+	}
+	inner, outer := m.Cols, m.Rows
+	if m.Layout == ColMajorLayout {
+		inner, outer = m.Rows, m.Cols
+	}
+	return region{base: uintptr(unsafe.Pointer(&m.Data[0])), size: unsafe.Sizeof(m.Data[0]), outer: outer, inner: inner, ld: m.Ld}
+}
+
+func floorDiv(a, b int) int {
+	q := a / b
+	if (a%b != 0) && ((a < 0) != (b < 0)) {
+		q--
+	}
+	return q
+}
+
+// overlaps reports whether two regions share an element. Disjoint sub-blocks
+// of one buffer (whose address ranges interleave) do not overlap.
+func overlaps(a, b region) bool {
+	if a.empty() || b.empty() {
+		return false
+	}
+	aEnd := a.base + uintptr((a.outer-1)*a.ld+a.inner)*a.size
+	bEnd := b.base + uintptr((b.outer-1)*b.ld+b.inner)*b.size
+	if a.base >= bEnd || b.base >= aEnd {
+		return false
+	}
+	if a.outer > b.outer {
+		a, b = b, a
+	}
+	// Element offsets relative to b's base; both regions hold the same type.
+	off := int(a.base-b.base) / int(a.size)
+	if a.base < b.base {
+		off = -(int(b.base-a.base) / int(a.size))
+	}
+	for i := 0; i < a.outer; i++ {
+		s := off + i*a.ld // run [s, s+a.inner) against b's runs [j*ld, j*ld+inner)
+		lo := floorDiv(s-b.inner, b.ld) + 1
+		hi := floorDiv(s+a.inner-1, b.ld)
+		if lo < 0 {
+			lo = 0
+		}
+		if hi > b.outer-1 {
+			hi = b.outer - 1
+		}
+		if lo <= hi {
+			return true
+		}
+	}
+	return false
+}
+
+// requireDistinct rejects an output that shares elements with any input:
+// libjabr requires outputs not to alias inputs, and aliasing silently
+// corrupts the result.
+func requireDistinct(op string, out region, ins ...region) error {
+	for _, in := range ins {
+		if overlaps(out, in) {
+			return &Error{Op: op, Status: StatusInvalidArgument, Err: errAliased}
 		}
 	}
 	return nil
@@ -99,6 +202,10 @@ func requireMatrix[T Scalar](op string, ms ...*Matrix[T]) error {
 func requirePacked[T Scalar](op string, ap []T, n int) error {
 	if n < 0 {
 		return &Error{Op: op, Status: StatusInvalidArgument, Err: errNegativeSize}
+	}
+	// n == math.MaxInt is tested first: n+1 would wrap negative.
+	if n > 0 && (n == math.MaxInt || n+1 > math.MaxInt/n) {
+		return &Error{Op: op, Status: StatusInvalidArgument, Err: fmt.Errorf("packed order %d overflows int", n)}
 	}
 	if len(ap) < packedLen(n) {
 		return &Error{Op: op, Status: StatusInvalidArgument, Err: errPackedShort}
@@ -111,15 +218,18 @@ func (ws *Workspace[T]) Gemm(c, a, b *Matrix[T], alpha, beta T, opts *GemmOption
 	if err := requireMatrix("Gemm", c, a, b); err != nil {
 		return err
 	}
+	if err := requireDistinct("Gemm", matRegion(c), matRegion(a), matRegion(b)); err != nil {
+		return err
+	}
 	if opts == nil {
 		opts = &GemmOptions{}
 	}
 	ws.mu.Lock()
-	defer ws.mu.Unlock()
+	defer ws.unlock()
 	if err := ws.checkLocked(); err != nil {
 		return err
 	}
-	cd, ad, bd := c.desc(), a.desc(), b.desc()
+	cd, ad, bd := ws.mdesc(c), ws.mdesc(a), ws.mdesc(b)
 	status := cGemm(ws.tag, ws.ptr, &cd, &ad, int(opts.OpA), &bd, int(opts.OpB),
 		unsafe.Pointer(&alpha), unsafe.Pointer(&beta), ws.threadCount(opts.Threads))
 	runtime.KeepAlive(c)
@@ -133,15 +243,18 @@ func (ws *Workspace[T]) Gemmt(c, a, b *Matrix[T], alpha, beta T, opts *GemmtOpti
 	if err := requireMatrix("Gemmt", c, a, b); err != nil {
 		return err
 	}
+	if err := requireDistinct("Gemmt", matRegion(c), matRegion(a), matRegion(b)); err != nil {
+		return err
+	}
 	if opts == nil {
 		opts = &GemmtOptions{}
 	}
 	ws.mu.Lock()
-	defer ws.mu.Unlock()
+	defer ws.unlock()
 	if err := ws.checkLocked(); err != nil {
 		return err
 	}
-	cd, ad, bd := c.desc(), a.desc(), b.desc()
+	cd, ad, bd := ws.mdesc(c), ws.mdesc(a), ws.mdesc(b)
 	status := cGemmt(ws.tag, ws.ptr, &cd, !opts.Lower, &ad, int(opts.OpA), &bd, int(opts.OpB),
 		unsafe.Pointer(&alpha), unsafe.Pointer(&beta), ws.threadCount(opts.Threads))
 	runtime.KeepAlive(c)
@@ -157,18 +270,26 @@ func (ws *Workspace[T]) RankK(c, a, b *Matrix[T], alpha, beta T, opts *RankKOpti
 	if err := requireMatrix("RankK", c, a); err != nil {
 		return err
 	}
+	if b != nil {
+		if err := requireMatrix("RankK", b); err != nil {
+			return err
+		}
+	}
+	if err := requireDistinct("RankK", matRegion(c), matRegion(a), matRegion(b)); err != nil {
+		return err
+	}
 	if opts == nil {
 		opts = &RankKOptions{}
 	}
 	ws.mu.Lock()
-	defer ws.mu.Unlock()
+	defer ws.unlock()
 	if err := ws.checkLocked(); err != nil {
 		return err
 	}
-	cd, ad := c.desc(), a.desc()
+	cd, ad := ws.mdesc(c), ws.mdesc(a)
 	var bd *matrixDesc
 	if b != nil {
-		d := b.desc()
+		d := ws.mdesc(b)
 		bd = &d
 	}
 	status := cRankK(ws.tag, ws.ptr, &cd, !opts.Lower, opts.Hermitian, &ad, int(opts.OpA),
@@ -185,15 +306,18 @@ func (ws *Workspace[T]) Symm(c, a, b *Matrix[T], alpha, beta T, opts *SymmOption
 	if err := requireMatrix("Symm", c, a, b); err != nil {
 		return err
 	}
+	if err := requireDistinct("Symm", matRegion(c), matRegion(a), matRegion(b)); err != nil {
+		return err
+	}
 	if opts == nil {
 		opts = &SymmOptions{}
 	}
 	ws.mu.Lock()
-	defer ws.mu.Unlock()
+	defer ws.unlock()
 	if err := ws.checkLocked(); err != nil {
 		return err
 	}
-	cd, ad, bd := c.desc(), a.desc(), b.desc()
+	cd, ad, bd := ws.mdesc(c), ws.mdesc(a), ws.mdesc(b)
 	status := cSymm(ws.tag, ws.ptr, &cd, &ad, !opts.Lower, opts.Hermitian, opts.ConjA,
 		&bd, int(opts.OpB), unsafe.Pointer(&alpha), unsafe.Pointer(&beta), !opts.SideRight, ws.threadCount(opts.Threads))
 	runtime.KeepAlive(c)
@@ -207,15 +331,18 @@ func (ws *Workspace[T]) Trmm(a, x *Matrix[T], alpha T, opts *TriMatrixOptions) e
 	if err := requireMatrix("Trmm", a, x); err != nil {
 		return err
 	}
+	if err := requireDistinct("Trmm", matRegion(x), matRegion(a)); err != nil {
+		return err
+	}
 	if opts == nil {
 		opts = &TriMatrixOptions{}
 	}
 	ws.mu.Lock()
-	defer ws.mu.Unlock()
+	defer ws.unlock()
 	if err := ws.checkLocked(); err != nil {
 		return err
 	}
-	ad, xd := a.desc(), x.desc()
+	ad, xd := ws.mdesc(a), ws.mdesc(x)
 	status := cTrmm(ws.tag, ws.ptr, &ad, !opts.Lower, int(opts.Op), opts.Unit, &xd,
 		unsafe.Pointer(&alpha), !opts.SideRight, ws.threadCount(opts.Threads))
 	runtime.KeepAlive(a)
@@ -228,15 +355,18 @@ func (ws *Workspace[T]) Trsm(a, x *Matrix[T], alpha T, opts *TriMatrixOptions) e
 	if err := requireMatrix("Trsm", a, x); err != nil {
 		return err
 	}
+	if err := requireDistinct("Trsm", matRegion(x), matRegion(a)); err != nil {
+		return err
+	}
 	if opts == nil {
 		opts = &TriMatrixOptions{}
 	}
 	ws.mu.Lock()
-	defer ws.mu.Unlock()
+	defer ws.unlock()
 	if err := ws.checkLocked(); err != nil {
 		return err
 	}
-	ad, xd := a.desc(), x.desc()
+	ad, xd := ws.mdesc(a), ws.mdesc(x)
 	status := cTrsm(ws.tag, ws.ptr, &ad, !opts.Lower, int(opts.Op), opts.Unit, &xd,
 		unsafe.Pointer(&alpha), !opts.SideRight, ws.threadCount(opts.Threads))
 	runtime.KeepAlive(a)
@@ -248,11 +378,11 @@ func (ws *Workspace[T]) Trsm(a, x *Matrix[T], alpha T, opts *TriMatrixOptions) e
 func (ws *Workspace[T]) Dot(x, y []T) (T, error) {
 	var out T
 	ws.mu.Lock()
-	defer ws.mu.Unlock()
+	defer ws.unlock()
 	if err := ws.checkLocked(); err != nil {
 		return out, err
 	}
-	xd, yd := vectorDescOf(x), vectorDescOf(y)
+	xd, yd := ws.vdesc(x), ws.vdesc(y)
 	status := cDotu(ws.tag, &xd, &yd, unsafe.Pointer(&out))
 	runtime.KeepAlive(x)
 	runtime.KeepAlive(y)
@@ -263,11 +393,11 @@ func (ws *Workspace[T]) Dot(x, y []T) (T, error) {
 func (ws *Workspace[T]) Dotc(x, y []T) (T, error) {
 	var out T
 	ws.mu.Lock()
-	defer ws.mu.Unlock()
+	defer ws.unlock()
 	if err := ws.checkLocked(); err != nil {
 		return out, err
 	}
-	xd, yd := vectorDescOf(x), vectorDescOf(y)
+	xd, yd := ws.vdesc(x), ws.vdesc(y)
 	status := cDotc(ws.tag, &xd, &yd, unsafe.Pointer(&out))
 	runtime.KeepAlive(x)
 	runtime.KeepAlive(y)
@@ -288,11 +418,11 @@ func (ws *Workspace[T]) nrm2Locked(xd *vectorDesc) (float64, int) {
 // Nrm2 returns the Euclidean norm of x.
 func (ws *Workspace[T]) Nrm2(x []T) (float64, error) {
 	ws.mu.Lock()
-	defer ws.mu.Unlock()
+	defer ws.unlock()
 	if err := ws.checkLocked(); err != nil {
 		return 0, err
 	}
-	xd := vectorDescOf(x)
+	xd := ws.vdesc(x)
 	out, status := ws.nrm2Locked(&xd)
 	runtime.KeepAlive(x)
 	return out, statusError("Nrm2", status, 0)
@@ -301,11 +431,11 @@ func (ws *Workspace[T]) Nrm2(x []T) (float64, error) {
 // Asum returns sum(|re|+|im|) of x.
 func (ws *Workspace[T]) Asum(x []T) (float64, error) {
 	ws.mu.Lock()
-	defer ws.mu.Unlock()
+	defer ws.unlock()
 	if err := ws.checkLocked(); err != nil {
 		return 0, err
 	}
-	xd := vectorDescOf(x)
+	xd := ws.vdesc(x)
 	var out float64
 	var status int
 	if ws.tag == 0 || ws.tag == 2 {
@@ -323,11 +453,11 @@ func (ws *Workspace[T]) Asum(x []T) (float64, error) {
 // for an empty vector.
 func (ws *Workspace[T]) Iamax(x []T) (int, error) {
 	ws.mu.Lock()
-	defer ws.mu.Unlock()
+	defer ws.unlock()
 	if err := ws.checkLocked(); err != nil {
 		return 0, err
 	}
-	xd := vectorDescOf(x)
+	xd := ws.vdesc(x)
 	out, status := cIamax(ws.tag, &xd)
 	runtime.KeepAlive(x)
 	return out, statusError("Iamax", status, 0)
@@ -335,12 +465,15 @@ func (ws *Workspace[T]) Iamax(x []T) (int, error) {
 
 // Axpy computes y = alpha*x + y.
 func (ws *Workspace[T]) Axpy(alpha T, x, y []T) error {
+	if err := requireDistinct("Axpy", vecRegion(y), vecRegion(x)); err != nil {
+		return err
+	}
 	ws.mu.Lock()
-	defer ws.mu.Unlock()
+	defer ws.unlock()
 	if err := ws.checkLocked(); err != nil {
 		return err
 	}
-	xd, yd := vectorDescOf(x), vectorDescOf(y)
+	xd, yd := ws.vdesc(x), ws.vdesc(y)
 	status := cAxpy(ws.tag, unsafe.Pointer(&alpha), &xd, &yd)
 	runtime.KeepAlive(x)
 	runtime.KeepAlive(y)
@@ -349,12 +482,15 @@ func (ws *Workspace[T]) Axpy(alpha T, x, y []T) error {
 
 // Axpby computes y = alpha*x + beta*y.
 func (ws *Workspace[T]) Axpby(alpha T, x []T, beta T, y []T) error {
+	if err := requireDistinct("Axpby", vecRegion(y), vecRegion(x)); err != nil {
+		return err
+	}
 	ws.mu.Lock()
-	defer ws.mu.Unlock()
+	defer ws.unlock()
 	if err := ws.checkLocked(); err != nil {
 		return err
 	}
-	xd, yd := vectorDescOf(x), vectorDescOf(y)
+	xd, yd := ws.vdesc(x), ws.vdesc(y)
 	status := cAxpby(ws.tag, unsafe.Pointer(&alpha), &xd, unsafe.Pointer(&beta), &yd)
 	runtime.KeepAlive(x)
 	runtime.KeepAlive(y)
@@ -364,11 +500,11 @@ func (ws *Workspace[T]) Axpby(alpha T, x []T, beta T, y []T) error {
 // Scal scales x by alpha in place.
 func (ws *Workspace[T]) Scal(alpha T, x []T) error {
 	ws.mu.Lock()
-	defer ws.mu.Unlock()
+	defer ws.unlock()
 	if err := ws.checkLocked(); err != nil {
 		return err
 	}
-	xd := vectorDescOf(x)
+	xd := ws.vdesc(x)
 	status := cScal(ws.tag, unsafe.Pointer(&alpha), &xd)
 	runtime.KeepAlive(x)
 	return statusError("Scal", status, 0)
@@ -376,12 +512,15 @@ func (ws *Workspace[T]) Scal(alpha T, x []T) error {
 
 // Copy copies x into y.
 func (ws *Workspace[T]) Copy(x, y []T) error {
+	if err := requireDistinct("Copy", vecRegion(y), vecRegion(x)); err != nil {
+		return err
+	}
 	ws.mu.Lock()
-	defer ws.mu.Unlock()
+	defer ws.unlock()
 	if err := ws.checkLocked(); err != nil {
 		return err
 	}
-	xd, yd := vectorDescOf(x), vectorDescOf(y)
+	xd, yd := ws.vdesc(x), ws.vdesc(y)
 	status := cCopy(ws.tag, &xd, &yd)
 	runtime.KeepAlive(x)
 	runtime.KeepAlive(y)
@@ -390,12 +529,15 @@ func (ws *Workspace[T]) Copy(x, y []T) error {
 
 // Swap exchanges x and y.
 func (ws *Workspace[T]) Swap(x, y []T) error {
+	if err := requireDistinct("Swap", vecRegion(x), vecRegion(y)); err != nil {
+		return err
+	}
 	ws.mu.Lock()
-	defer ws.mu.Unlock()
+	defer ws.unlock()
 	if err := ws.checkLocked(); err != nil {
 		return err
 	}
-	xd, yd := vectorDescOf(x), vectorDescOf(y)
+	xd, yd := ws.vdesc(x), ws.vdesc(y)
 	status := cSwap(ws.tag, &xd, &yd)
 	runtime.KeepAlive(x)
 	runtime.KeepAlive(y)
@@ -404,12 +546,15 @@ func (ws *Workspace[T]) Swap(x, y []T) error {
 
 // Rot applies a plane rotation to x and y: (x, y) <- (c*x + s*y, c*y - conj(s)*x).
 func (ws *Workspace[T]) Rot(x, y []T, c float64, s T) error {
+	if err := requireDistinct("Rot", vecRegion(x), vecRegion(y)); err != nil {
+		return err
+	}
 	ws.mu.Lock()
-	defer ws.mu.Unlock()
+	defer ws.unlock()
 	if err := ws.checkLocked(); err != nil {
 		return err
 	}
-	xd, yd := vectorDescOf(x), vectorDescOf(y)
+	xd, yd := ws.vdesc(x), ws.vdesc(y)
 	var status int
 	if ws.tag == 0 || ws.tag == 2 {
 		cr := float32(c)
@@ -428,7 +573,7 @@ func (ws *Workspace[T]) Rotg(a, b T) (T, float64, T, error) {
 	var cOut float64
 	var sOut T
 	ws.mu.Lock()
-	defer ws.mu.Unlock()
+	defer ws.unlock()
 	if err := ws.checkLocked(); err != nil {
 		return a, 0, sOut, err
 	}
@@ -448,12 +593,15 @@ func (ws *Workspace[T]) Rotm(x, y []T, param [5]float64) error {
 	if isComplex[T]() {
 		return &Error{Op: "Rotm", Status: StatusInvalidArgument, Err: errRealOnly}
 	}
+	if err := requireDistinct("Rotm", vecRegion(x), vecRegion(y)); err != nil {
+		return err
+	}
 	ws.mu.Lock()
-	defer ws.mu.Unlock()
+	defer ws.unlock()
 	if err := ws.checkLocked(); err != nil {
 		return err
 	}
-	xd, yd := vectorDescOf(x), vectorDescOf(y)
+	xd, yd := ws.vdesc(x), ws.vdesc(y)
 	var status int
 	if ws.tag == 0 {
 		var p [5]float32
@@ -476,7 +624,7 @@ func (ws *Workspace[T]) Rotmg(d1, d2, x1, y1 float64) (float64, float64, float64
 		return d1, d2, x1, param, &Error{Op: "Rotmg", Status: StatusInvalidArgument, Err: errRealOnly}
 	}
 	ws.mu.Lock()
-	defer ws.mu.Unlock()
+	defer ws.unlock()
 	if err := ws.checkLocked(); err != nil {
 		return d1, d2, x1, param, err
 	}
@@ -501,16 +649,19 @@ func (ws *Workspace[T]) Gemv(a *Matrix[T], x, y []T, alpha, beta T, opts *GemvOp
 	if err := requireMatrix("Gemv", a); err != nil {
 		return err
 	}
+	if err := requireDistinct("Gemv", vecRegion(y), matRegion(a), vecRegion(x)); err != nil {
+		return err
+	}
 	if opts == nil {
 		opts = &GemvOptions{}
 	}
 	ws.mu.Lock()
-	defer ws.mu.Unlock()
+	defer ws.unlock()
 	if err := ws.checkLocked(); err != nil {
 		return err
 	}
-	ad := a.desc()
-	xd, yd := vectorDescOf(x), vectorDescOf(y)
+	ad := ws.mdesc(a)
+	xd, yd := ws.vdesc(x), ws.vdesc(y)
 	status := cGemv(ws.tag, &ad, int(opts.Op), &xd, &yd, unsafe.Pointer(&alpha), unsafe.Pointer(&beta))
 	runtime.KeepAlive(a)
 	runtime.KeepAlive(x)
@@ -523,16 +674,22 @@ func (ws *Workspace[T]) Gbmv(ab *Matrix[T], m, kl, ku int, x, y []T, alpha, beta
 	if err := requireMatrix("Gbmv", ab); err != nil {
 		return err
 	}
+	if err := requireNonNegative("Gbmv", m, kl, ku); err != nil {
+		return err
+	}
+	if err := requireDistinct("Gbmv", vecRegion(y), matRegion(ab), vecRegion(x)); err != nil {
+		return err
+	}
 	if opts == nil {
 		opts = &GemvOptions{}
 	}
 	ws.mu.Lock()
-	defer ws.mu.Unlock()
+	defer ws.unlock()
 	if err := ws.checkLocked(); err != nil {
 		return err
 	}
-	abd := ab.desc()
-	xd, yd := vectorDescOf(x), vectorDescOf(y)
+	abd := ws.mdesc(ab)
+	xd, yd := ws.vdesc(x), ws.vdesc(y)
 	status := cGbmv(ws.tag, &abd, m, kl, ku, int(opts.Op), &xd, &yd, unsafe.Pointer(&alpha), unsafe.Pointer(&beta))
 	runtime.KeepAlive(ab)
 	runtime.KeepAlive(x)
@@ -545,16 +702,19 @@ func (ws *Workspace[T]) Symv(a *Matrix[T], x, y []T, alpha, beta T, opts *SymvOp
 	if err := requireMatrix("Symv", a); err != nil {
 		return err
 	}
+	if err := requireDistinct("Symv", vecRegion(y), matRegion(a), vecRegion(x)); err != nil {
+		return err
+	}
 	if opts == nil {
 		opts = &SymvOptions{}
 	}
 	ws.mu.Lock()
-	defer ws.mu.Unlock()
+	defer ws.unlock()
 	if err := ws.checkLocked(); err != nil {
 		return err
 	}
-	ad := a.desc()
-	xd, yd := vectorDescOf(x), vectorDescOf(y)
+	ad := ws.mdesc(a)
+	xd, yd := ws.vdesc(x), ws.vdesc(y)
 	status := cSymv(ws.tag, &ad, !opts.Lower, opts.Hermitian, opts.ConjA, &xd, &yd, unsafe.Pointer(&alpha), unsafe.Pointer(&beta))
 	runtime.KeepAlive(a)
 	runtime.KeepAlive(x)
@@ -567,16 +727,22 @@ func (ws *Workspace[T]) Sbmv(ab *Matrix[T], k int, x, y []T, alpha, beta T, opts
 	if err := requireMatrix("Sbmv", ab); err != nil {
 		return err
 	}
+	if err := requireNonNegative("Sbmv", k); err != nil {
+		return err
+	}
+	if err := requireDistinct("Sbmv", vecRegion(y), matRegion(ab), vecRegion(x)); err != nil {
+		return err
+	}
 	if opts == nil {
 		opts = &SymvOptions{}
 	}
 	ws.mu.Lock()
-	defer ws.mu.Unlock()
+	defer ws.unlock()
 	if err := ws.checkLocked(); err != nil {
 		return err
 	}
-	abd := ab.desc()
-	xd, yd := vectorDescOf(x), vectorDescOf(y)
+	abd := ws.mdesc(ab)
+	xd, yd := ws.vdesc(x), ws.vdesc(y)
 	status := cSbmv(ws.tag, &abd, k, !opts.Lower, opts.Hermitian, opts.ConjA, &xd, &yd, unsafe.Pointer(&alpha), unsafe.Pointer(&beta))
 	runtime.KeepAlive(ab)
 	runtime.KeepAlive(x)
@@ -589,15 +755,18 @@ func (ws *Workspace[T]) Spmv(ap []T, n int, x, y []T, alpha, beta T, opts *SymvO
 	if err := requirePacked("Spmv", ap, n); err != nil {
 		return err
 	}
+	if err := requireDistinct("Spmv", vecRegion(y), packedRegion(ap, n), vecRegion(x)); err != nil {
+		return err
+	}
 	if opts == nil {
 		opts = &SymvOptions{}
 	}
 	ws.mu.Lock()
-	defer ws.mu.Unlock()
+	defer ws.unlock()
 	if err := ws.checkLocked(); err != nil {
 		return err
 	}
-	xd, yd := vectorDescOf(x), vectorDescOf(y)
+	xd, yd := ws.vdesc(x), ws.vdesc(y)
 	status := cSpmv(ws.tag, slicePointer(ap), n, !opts.Lower, opts.Hermitian, opts.ConjA, &xd, &yd, unsafe.Pointer(&alpha), unsafe.Pointer(&beta))
 	runtime.KeepAlive(ap)
 	runtime.KeepAlive(x)
@@ -610,16 +779,19 @@ func (ws *Workspace[T]) Trmv(a *Matrix[T], x []T, opts *TriVecOptions) error {
 	if err := requireMatrix("Trmv", a); err != nil {
 		return err
 	}
+	if err := requireDistinct("Trmv", vecRegion(x), matRegion(a)); err != nil {
+		return err
+	}
 	if opts == nil {
 		opts = &TriVecOptions{}
 	}
 	ws.mu.Lock()
-	defer ws.mu.Unlock()
+	defer ws.unlock()
 	if err := ws.checkLocked(); err != nil {
 		return err
 	}
-	ad := a.desc()
-	xd := vectorDescOf(x)
+	ad := ws.mdesc(a)
+	xd := ws.vdesc(x)
 	status := cTrmv(ws.tag, &ad, !opts.Lower, int(opts.Op), opts.Unit, &xd)
 	runtime.KeepAlive(a)
 	runtime.KeepAlive(x)
@@ -631,16 +803,19 @@ func (ws *Workspace[T]) Trsv(a *Matrix[T], x []T, opts *TriVecOptions) error {
 	if err := requireMatrix("Trsv", a); err != nil {
 		return err
 	}
+	if err := requireDistinct("Trsv", vecRegion(x), matRegion(a)); err != nil {
+		return err
+	}
 	if opts == nil {
 		opts = &TriVecOptions{}
 	}
 	ws.mu.Lock()
-	defer ws.mu.Unlock()
+	defer ws.unlock()
 	if err := ws.checkLocked(); err != nil {
 		return err
 	}
-	ad := a.desc()
-	xd := vectorDescOf(x)
+	ad := ws.mdesc(a)
+	xd := ws.vdesc(x)
 	status := cTrsv(ws.tag, &ad, !opts.Lower, int(opts.Op), opts.Unit, &xd)
 	runtime.KeepAlive(a)
 	runtime.KeepAlive(x)
@@ -652,16 +827,22 @@ func (ws *Workspace[T]) Tbmv(ab *Matrix[T], k int, x []T, opts *TriVecOptions) e
 	if err := requireMatrix("Tbmv", ab); err != nil {
 		return err
 	}
+	if err := requireNonNegative("Tbmv", k); err != nil {
+		return err
+	}
+	if err := requireDistinct("Tbmv", vecRegion(x), matRegion(ab)); err != nil {
+		return err
+	}
 	if opts == nil {
 		opts = &TriVecOptions{}
 	}
 	ws.mu.Lock()
-	defer ws.mu.Unlock()
+	defer ws.unlock()
 	if err := ws.checkLocked(); err != nil {
 		return err
 	}
-	abd := ab.desc()
-	xd := vectorDescOf(x)
+	abd := ws.mdesc(ab)
+	xd := ws.vdesc(x)
 	status := cTbmv(ws.tag, &abd, k, !opts.Lower, int(opts.Op), opts.Unit, &xd)
 	runtime.KeepAlive(ab)
 	runtime.KeepAlive(x)
@@ -673,16 +854,22 @@ func (ws *Workspace[T]) Tbsv(ab *Matrix[T], k int, x []T, opts *TriVecOptions) e
 	if err := requireMatrix("Tbsv", ab); err != nil {
 		return err
 	}
+	if err := requireNonNegative("Tbsv", k); err != nil {
+		return err
+	}
+	if err := requireDistinct("Tbsv", vecRegion(x), matRegion(ab)); err != nil {
+		return err
+	}
 	if opts == nil {
 		opts = &TriVecOptions{}
 	}
 	ws.mu.Lock()
-	defer ws.mu.Unlock()
+	defer ws.unlock()
 	if err := ws.checkLocked(); err != nil {
 		return err
 	}
-	abd := ab.desc()
-	xd := vectorDescOf(x)
+	abd := ws.mdesc(ab)
+	xd := ws.vdesc(x)
 	status := cTbsv(ws.tag, &abd, k, !opts.Lower, int(opts.Op), opts.Unit, &xd)
 	runtime.KeepAlive(ab)
 	runtime.KeepAlive(x)
@@ -694,15 +881,18 @@ func (ws *Workspace[T]) Tpmv(ap []T, n int, x []T, opts *TriVecOptions) error {
 	if err := requirePacked("Tpmv", ap, n); err != nil {
 		return err
 	}
+	if err := requireDistinct("Tpmv", vecRegion(x), packedRegion(ap, n)); err != nil {
+		return err
+	}
 	if opts == nil {
 		opts = &TriVecOptions{}
 	}
 	ws.mu.Lock()
-	defer ws.mu.Unlock()
+	defer ws.unlock()
 	if err := ws.checkLocked(); err != nil {
 		return err
 	}
-	xd := vectorDescOf(x)
+	xd := ws.vdesc(x)
 	status := cTpmv(ws.tag, slicePointer(ap), n, !opts.Lower, int(opts.Op), opts.Unit, &xd)
 	runtime.KeepAlive(ap)
 	runtime.KeepAlive(x)
@@ -714,15 +904,18 @@ func (ws *Workspace[T]) Tpsv(ap []T, n int, x []T, opts *TriVecOptions) error {
 	if err := requirePacked("Tpsv", ap, n); err != nil {
 		return err
 	}
+	if err := requireDistinct("Tpsv", vecRegion(x), packedRegion(ap, n)); err != nil {
+		return err
+	}
 	if opts == nil {
 		opts = &TriVecOptions{}
 	}
 	ws.mu.Lock()
-	defer ws.mu.Unlock()
+	defer ws.unlock()
 	if err := ws.checkLocked(); err != nil {
 		return err
 	}
-	xd := vectorDescOf(x)
+	xd := ws.vdesc(x)
 	status := cTpsv(ws.tag, slicePointer(ap), n, !opts.Lower, int(opts.Op), opts.Unit, &xd)
 	runtime.KeepAlive(ap)
 	runtime.KeepAlive(x)
@@ -734,13 +927,16 @@ func (ws *Workspace[T]) Ger(a *Matrix[T], x, y []T, alpha T, conjY bool) error {
 	if err := requireMatrix("Ger", a); err != nil {
 		return err
 	}
+	if err := requireDistinct("Ger", matRegion(a), vecRegion(x), vecRegion(y)); err != nil {
+		return err
+	}
 	ws.mu.Lock()
-	defer ws.mu.Unlock()
+	defer ws.unlock()
 	if err := ws.checkLocked(); err != nil {
 		return err
 	}
-	ad := a.desc()
-	xd, yd := vectorDescOf(x), vectorDescOf(y)
+	ad := ws.mdesc(a)
+	xd, yd := ws.vdesc(x), ws.vdesc(y)
 	status := cGer(ws.tag, &ad, &xd, &yd, unsafe.Pointer(&alpha), conjY)
 	runtime.KeepAlive(a)
 	runtime.KeepAlive(x)
@@ -753,16 +949,19 @@ func (ws *Workspace[T]) Syr(a *Matrix[T], x []T, alpha T, opts *SymOptions) erro
 	if err := requireMatrix("Syr", a); err != nil {
 		return err
 	}
+	if err := requireDistinct("Syr", matRegion(a), vecRegion(x)); err != nil {
+		return err
+	}
 	if opts == nil {
 		opts = &SymOptions{}
 	}
 	ws.mu.Lock()
-	defer ws.mu.Unlock()
+	defer ws.unlock()
 	if err := ws.checkLocked(); err != nil {
 		return err
 	}
-	ad := a.desc()
-	xd := vectorDescOf(x)
+	ad := ws.mdesc(a)
+	xd := ws.vdesc(x)
 	status := cSyr(ws.tag, &ad, !opts.Lower, opts.Hermitian, &xd, unsafe.Pointer(&alpha))
 	runtime.KeepAlive(a)
 	runtime.KeepAlive(x)
@@ -774,15 +973,18 @@ func (ws *Workspace[T]) Spr(ap []T, n int, x []T, alpha T, opts *SymOptions) err
 	if err := requirePacked("Spr", ap, n); err != nil {
 		return err
 	}
+	if err := requireDistinct("Spr", packedRegion(ap, n), vecRegion(x)); err != nil {
+		return err
+	}
 	if opts == nil {
 		opts = &SymOptions{}
 	}
 	ws.mu.Lock()
-	defer ws.mu.Unlock()
+	defer ws.unlock()
 	if err := ws.checkLocked(); err != nil {
 		return err
 	}
-	xd := vectorDescOf(x)
+	xd := ws.vdesc(x)
 	status := cSpr(ws.tag, slicePointer(ap), n, !opts.Lower, opts.Hermitian, &xd, unsafe.Pointer(&alpha))
 	runtime.KeepAlive(ap)
 	runtime.KeepAlive(x)
@@ -795,16 +997,19 @@ func (ws *Workspace[T]) Syr2(a *Matrix[T], x, y []T, alpha T, opts *SymOptions) 
 	if err := requireMatrix("Syr2", a); err != nil {
 		return err
 	}
+	if err := requireDistinct("Syr2", matRegion(a), vecRegion(x), vecRegion(y)); err != nil {
+		return err
+	}
 	if opts == nil {
 		opts = &SymOptions{}
 	}
 	ws.mu.Lock()
-	defer ws.mu.Unlock()
+	defer ws.unlock()
 	if err := ws.checkLocked(); err != nil {
 		return err
 	}
-	ad := a.desc()
-	xd, yd := vectorDescOf(x), vectorDescOf(y)
+	ad := ws.mdesc(a)
+	xd, yd := ws.vdesc(x), ws.vdesc(y)
 	status := cSyr2(ws.tag, &ad, !opts.Lower, opts.Hermitian, &xd, &yd, unsafe.Pointer(&alpha))
 	runtime.KeepAlive(a)
 	runtime.KeepAlive(x)
@@ -817,15 +1022,18 @@ func (ws *Workspace[T]) Spr2(ap []T, n int, x, y []T, alpha T, opts *SymOptions)
 	if err := requirePacked("Spr2", ap, n); err != nil {
 		return err
 	}
+	if err := requireDistinct("Spr2", packedRegion(ap, n), vecRegion(x), vecRegion(y)); err != nil {
+		return err
+	}
 	if opts == nil {
 		opts = &SymOptions{}
 	}
 	ws.mu.Lock()
-	defer ws.mu.Unlock()
+	defer ws.unlock()
 	if err := ws.checkLocked(); err != nil {
 		return err
 	}
-	xd, yd := vectorDescOf(x), vectorDescOf(y)
+	xd, yd := ws.vdesc(x), ws.vdesc(y)
 	status := cSpr2(ws.tag, slicePointer(ap), n, !opts.Lower, opts.Hermitian, &xd, &yd, unsafe.Pointer(&alpha))
 	runtime.KeepAlive(ap)
 	runtime.KeepAlive(x)
@@ -841,15 +1049,18 @@ func (ws *Workspace[T]) Spmm(ap []T, n int, b, c *Matrix[T], alpha, beta T, opts
 	if err := requireMatrix("Spmm", b, c); err != nil {
 		return err
 	}
+	if err := requireDistinct("Spmm", matRegion(c), packedRegion(ap, n), matRegion(b)); err != nil {
+		return err
+	}
 	if opts == nil {
 		opts = &SpmmOptions{}
 	}
 	ws.mu.Lock()
-	defer ws.mu.Unlock()
+	defer ws.unlock()
 	if err := ws.checkLocked(); err != nil {
 		return err
 	}
-	bd, cd := b.desc(), c.desc()
+	bd, cd := ws.mdesc(b), ws.mdesc(c)
 	status := cSpmm(ws.tag, slicePointer(ap), n, !opts.Lower, opts.Hermitian, opts.ConjA,
 		&bd, &cd, unsafe.Pointer(&alpha), unsafe.Pointer(&beta), !opts.SideRight)
 	runtime.KeepAlive(ap)
@@ -866,15 +1077,18 @@ func (ws *Workspace[T]) Tpmm(ap []T, n int, x *Matrix[T], alpha T, opts *TriMatr
 	if err := requireMatrix("Tpmm", x); err != nil {
 		return err
 	}
+	if err := requireDistinct("Tpmm", matRegion(x), packedRegion(ap, n)); err != nil {
+		return err
+	}
 	if opts == nil {
 		opts = &TriMatrixOptions{}
 	}
 	ws.mu.Lock()
-	defer ws.mu.Unlock()
+	defer ws.unlock()
 	if err := ws.checkLocked(); err != nil {
 		return err
 	}
-	xd := x.desc()
+	xd := ws.mdesc(x)
 	status := cTpmm(ws.tag, slicePointer(ap), n, !opts.Lower, int(opts.Op), opts.Unit, &xd,
 		unsafe.Pointer(&alpha), !opts.SideRight)
 	runtime.KeepAlive(ap)
@@ -891,15 +1105,18 @@ func (ws *Workspace[T]) Tpsm(ap []T, n int, x *Matrix[T], alpha T, opts *TriMatr
 	if err := requireMatrix("Tpsm", x); err != nil {
 		return err
 	}
+	if err := requireDistinct("Tpsm", matRegion(x), packedRegion(ap, n)); err != nil {
+		return err
+	}
 	if opts == nil {
 		opts = &TriMatrixOptions{}
 	}
 	ws.mu.Lock()
-	defer ws.mu.Unlock()
+	defer ws.unlock()
 	if err := ws.checkLocked(); err != nil {
 		return err
 	}
-	xd := x.desc()
+	xd := ws.mdesc(x)
 	status := cTpsm(ws.tag, slicePointer(ap), n, !opts.Lower, int(opts.Op), opts.Unit, &xd,
 		unsafe.Pointer(&alpha), !opts.SideRight)
 	runtime.KeepAlive(ap)

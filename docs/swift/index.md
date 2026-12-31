@@ -29,18 +29,17 @@ prebuilt library.
 `Sources/Jabr/Library.swift` resolves the native library on first use:
 
 1. `JABR_LIB` selects an explicit shared library file or directory.
-2. Otherwise `native/zig-out/lib/libjabr.{so,dylib,dll}` is reused when it
+2. Otherwise `native/zig-out/lib/libjabr.{so,dylib}` (`native/zig-out/bin/jabr.dll` on Windows) is reused when it
    is current relative to `native/build.zig`, `native/include/jabr.h` and
-   `native/src/**/*.zig`; when `JABR_TYPES` is explicit, the `.jabr-types`
-   marker must match.
+   `native/src/**/*.zig`; when `JABR_TYPES` is explicit, Zig's `libjabr.types`
+   record must match.
 3. Missing or stale libraries are built with
    `zig build lib -Dtypes=<types>` in `native/` using `JABR_ZIG` (default
    `zig`). `JABR_TYPES` defaults to `all`.
 
 Environment controls: `JABR_LIB`, `JABR_TYPES`, `JABR_ZIG`,
 `JABR_NATIVE_DIR`, `JABR_AUTO_BUILD` (`0`/`false` disables automatic
-compilation), and `JABR_REBUILD` (`1`/`true` forces a rebuild). If a rebuild
-fails while an older library exists, the older library is used. Platform
+compilation), and `JABR_REBUILD` (`1`/`true` forces a rebuild). If a needed rebuild fails (including when Zig is missing), loading stops with an error rather than using the existing, older library; with automatic builds disabled an existing library is used as is, unless it lacks a scalar type that an explicit `JABR_TYPES` requests. Platform
 filenames and Zig's host/os selection handle x86-64, aarch64, RISC-V and other
 architectures.
 

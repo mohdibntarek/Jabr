@@ -12,7 +12,7 @@ public sealed class Matrix
         if (rows < 0 || cols < 0) throw new ArgumentException("negative matrix dimensions");
         Rows = rows;
         Cols = cols;
-        Data = new double[rows * cols];
+        Data = new double[checked(rows * cols)];
     }
 
     public Matrix(double[][] rows)
@@ -20,7 +20,7 @@ public sealed class Matrix
         Rows = rows.Length;
         Cols = rows.Length == 0 ? 0 : rows[0].Length;
         if (rows.Any(r => r.Length != Cols)) throw new ArgumentException("ragged matrix");
-        Data = new double[Rows * Cols];
+        Data = new double[checked(Rows * Cols)];
         for (int i = 0; i < Rows; ++i)
             for (int j = 0; j < Cols; ++j) Data[i * Cols + j] = rows[i][j];
     }
@@ -29,7 +29,7 @@ public sealed class Matrix
     {
         Rows = values.GetLength(0);
         Cols = values.GetLength(1);
-        Data = new double[Rows * Cols];
+        Data = new double[checked(Rows * Cols)];
         for (int i = 0; i < Rows; ++i)
             for (int j = 0; j < Cols; ++j) Data[i * Cols + j] = values[i, j];
     }

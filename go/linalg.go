@@ -74,7 +74,9 @@ func (ws *Workspace[T]) Det(a *Matrix[T]) (T, error) {
 	if a.Rows != a.Cols {
 		return zeroOf[T](), dimError("Det", "matrix must be square, got %dx%d", a.Rows, a.Cols)
 	}
-	f, err := ws.LU(a)
+	// A singular matrix has determinant zero (LinearAlgebra.det), so factor
+	// without the singularity check.
+	f, err := ws.LUWith(a, LUOptions{NoCheck: true})
 	if err != nil {
 		return zeroOf[T](), err
 	}

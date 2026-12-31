@@ -86,6 +86,29 @@ export function makeRealArray(tag: Dtype, count = 1): RealTypedArray {
   return new (realTypedArrayFor(tag))(count);
 }
 
+/**
+ * `z / |z|`, with infinite components treated as ±1 (and the finite components
+ * of an infinite value as 0), so an infinite pivot keeps its sign instead of
+ * giving `Inf / Inf = NaN`.
+ */
+export function unitComplex(z: Complex): Complex {
+  let { re, im } = z;
+  if (Math.abs(re) === Infinity || Math.abs(im) === Infinity) {
+    const inf = (x: number) => (Math.abs(x) === Infinity ? Math.sign(x) : Number.isNaN(x) ? x : 0);
+    re = inf(re);
+    im = inf(im);
+  }
+  // Scale by the larger component first, so a finite value whose modulus
+  // overflows (1.5e308+1.5e308i) still has a direction.
+  const big = Math.max(Math.abs(re), Math.abs(im));
+  if (big > 0 && Number.isFinite(big)) {
+    re /= big;
+    im /= big;
+  }
+  const a = Math.hypot(re, im);
+  return { re: re / a, im: im / a };
+}
+
 export function toComplex(value: ScalarValue): Complex {
   if (typeof value === "number") return { re: value, im: 0 };
   if (Array.isArray(value)) {

@@ -71,9 +71,9 @@ Environment controls parallel the Julia and Python wrappers:
 | `JABR_ZIG` | Zig executable (default `zig` on `PATH`). |
 | `JABR_NATIVE_DIR` | Override the repository's `native/` directory. |
 
-Builds record the compiled scalar types in `native/zig-out/lib/.jabr-types`.
-If automatic rebuilding fails while an older library exists, the older library
-is used. Requesting a type that was not compiled into `libjabr` throws
+`zig build lib` records the compiled scalar types in
+`native/zig-out/lib/libjabr.types`.
+If a needed rebuild fails (including when Zig is missing), loading stops with an error rather than using the existing, older library; with automatic builds disabled an existing library is used as is, unless it lacks a scalar type that an explicit `JABR_TYPES` requests. Requesting a type that was not compiled into `libjabr` throws
 `jabr::Error`; use `jabr::has_type(tag)` or `jabr::available_tags()` to inspect
 the loaded library.
 

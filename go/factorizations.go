@@ -54,7 +54,7 @@ func singularError(op string, info int) error {
 
 func (ws *Workspace[T]) trsmLocked(a, work *Matrix[T], alpha T, upper bool, op Op, unit bool, threads int) error {
 	// Caller must hold ws.mu.
-	ad, wd := a.desc(), work.desc()
+	ad, wd := ws.mdesc(a), ws.mdesc(work)
 	status := cTrsm(ws.tag, ws.ptr, &ad, upper, int(op), unit, &wd, unsafe.Pointer(&alpha), true, ws.threadCount(threads))
 	runtime.KeepAlive(a)
 	runtime.KeepAlive(work)
@@ -63,7 +63,7 @@ func (ws *Workspace[T]) trsmLocked(a, work *Matrix[T], alpha T, upper bool, op O
 
 func (ws *Workspace[T]) trsmCall(a, work *Matrix[T], alpha T, upper bool, op Op, unit bool, threads int) error {
 	ws.mu.Lock()
-	defer ws.mu.Unlock()
+	defer ws.unlock()
 	if err := ws.checkLocked(); err != nil {
 		return err
 	}
@@ -92,12 +92,12 @@ func (ws *Workspace[T]) CholeskyWith(a *Matrix[T], opts CholeskyOptions) (*Chole
 	upper := !opts.Lower
 	threads := ws.threadCount(opts.Threads)
 	ws.mu.Lock()
-	defer ws.mu.Unlock()
+	defer ws.unlock()
 	if err := ws.checkLocked(); err != nil {
 		return nil, err
 	}
 	raw := NewMatrixLayout[T](n, n, ColMajorLayout)
-	ad, ld := a.desc(), raw.desc()
+	ad, ld := ws.mdesc(a), ws.mdesc(raw)
 	status, info := cCholeskyFactor(ws.tag, ws.ptr, &ad, &ld, upper, true, !opts.NoCheck, threads)
 	runtime.KeepAlive(a)
 	runtime.KeepAlive(raw)
@@ -239,7 +239,7 @@ func (ws *Workspace[T]) LDLTWith(a *Matrix[T], opts LDLTOptions) (*LDLTFactor[T]
 	herm := isComplex[T]()
 	threads := ws.threadCount(opts.Threads)
 	ws.mu.Lock()
-	defer ws.mu.Unlock()
+	defer ws.unlock()
 	if err := ws.checkLocked(); err != nil {
 		return nil, err
 	}
@@ -247,7 +247,7 @@ func (ws *Workspace[T]) LDLTWith(a *Matrix[T], opts LDLTOptions) (*LDLTFactor[T]
 	dRaw := NewMatrixLayout[T](n, n, ColMajorLayout)
 	permU := make([]uintptr, n)
 	block2 := make([]uint8, n)
-	ad, ld, dd := a.desc(), lraw.desc(), dRaw.desc()
+	ad, ld, dd := ws.mdesc(a), ws.mdesc(lraw), ws.mdesc(dRaw)
 	status, info := cLDLTFactor(ws.tag, ws.ptr, &ad, &ld, &dd, permU, block2,
 		upper, herm, !opts.Unpivoted, !opts.NoCheck, threads)
 	runtime.KeepAlive(a)
@@ -528,13 +528,13 @@ func (ws *Workspace[T]) LUWith(a *Matrix[T], opts LUOptions) (*LUFactor[T], erro
 	}
 	threads := ws.threadCount(opts.Threads)
 	ws.mu.Lock()
-	defer ws.mu.Unlock()
+	defer ws.unlock()
 	if err := ws.checkLocked(); err != nil {
 		return nil, err
 	}
 	raw := NewMatrixLayout[T](m, n, ColMajorLayout)
 	pivU := make([]uintptr, k)
-	ad, od := a.desc(), raw.desc()
+	ad, od := ws.mdesc(a), ws.mdesc(raw)
 	status, info := cLUFactor(ws.tag, ws.ptr, &ad, &od, pivU, !opts.NoCheck, threads)
 	runtime.KeepAlive(a)
 	runtime.KeepAlive(raw)
@@ -759,14 +759,14 @@ func (ws *Workspace[T]) QRWith(a *Matrix[T], opts QROptions) (*QRFactor[T], erro
 	}
 	threads := ws.threadCount(opts.Threads)
 	ws.mu.Lock()
-	defer ws.mu.Unlock()
+	defer ws.unlock()
 	if err := ws.checkLocked(); err != nil {
 		return nil, err
 	}
 	raw := NewMatrixLayout[T](m, n, ColMajorLayout)
 	tau := make([]T, k)
 	pivU := make([]uintptr, n)
-	ad, od := a.desc(), raw.desc()
+	ad, od := ws.mdesc(a), ws.mdesc(raw)
 	var status int
 	var info uintptr
 	if k > 0 {

@@ -292,6 +292,45 @@ check("det and logabsdet", {
     isTRUE(all.equal(jabr_logabsdet(M)$logabsdet, log(11))) &&
     isTRUE(all.equal(jabr_logabsdet(M)$sign, 1))
 })
+check("logabsdet keeps the sign of an infinite pivot", {
+  r <- jabr_logabsdet(diag(c(-Inf, 1)))
+  z <- jabr_logabsdet(diag(complex(real = c(Inf, 1), imaginary = c(Inf, 0))))
+  identical(r$sign, -1L) && r$logabsdet == Inf &&
+    isTRUE(all.equal(z$sign, complex(real = sqrt(0.5), imaginary = sqrt(0.5)))) &&
+    z$logabsdet == Inf
+})
+check("logabsdet does not overflow or underflow", {
+  big <- jabr_logabsdet(diag(10, 400))
+  small <- jabr_logabsdet(diag(0.1, 400))
+  neg <- jabr_logabsdet(diag(c(-10, rep(10, 399))))
+  sing <- jabr_logabsdet(matrix(c(1, 2, 2, 4), 2))
+  isTRUE(all.equal(big$logabsdet, 400 * log(10))) && big$sign == 1 &&
+    isTRUE(all.equal(small$logabsdet, 400 * log(0.1))) && small$sign == 1 &&
+    isTRUE(all.equal(neg$logabsdet, 400 * log(10))) && neg$sign == -1 &&
+    sing$logabsdet == -Inf && sing$sign == 0 &&
+    isTRUE(all.equal(jabr_logabsdet(jabr_qr(M))$logabsdet, log(11))) &&
+    isTRUE(all.equal(jabr_logabsdet(jabr_ldlt(M))$logabsdet, log(11))) &&
+    isTRUE(all.equal(jabr_det(jabr_qr(M)), 11)) &&
+    isTRUE(all.equal(jabr_det(jabr_ldlt(M)), 11)) &&
+    isTRUE(all.equal(jabr_det(jabr_cholesky(M)), 11))
+})
+check("complex logdet", {
+  isTRUE(all.equal(jabr_logdet(diag(c(2 + 0i, 3 + 0i))), complex(real = log(6), imaginary = 0))) &&
+    isTRUE(all.equal(jabr_logdet(matrix(1i, 1, 1)), complex(real = 0, imaginary = pi / 2))) &&
+    Re(jabr_logdet(matrix(0 + 0i, 2, 2))) == -Inf
+})
+check("foreign external pointers are not workspaces", {
+  fake <- structure(new("externalptr"), class = "jabr_workspace")
+  inherits(try(jabr_gemm(M, M, workspace = fake), silent = TRUE), "try-error")
+})
+check("NaN input gives a NaN log-determinant", {
+  res <- jabr_logabsdet(matrix(c(NaN, 1, 1, 1), 2))
+  is.nan(res$logabsdet) && is.nan(jabr_logdet(matrix(c(NaN, 1, 1, 1), 2)))
+})
+check("a zero pivot with an infinite one gives NaN", {
+  res <- jabr_logabsdet(matrix(c(Inf, 0, 0, 0), 2))
+  is.nan(res$logabsdet) && is.nan(res$sign)
+})
 check("factor solve", {
   F <- jabr_lu(M)
   same(jabr_ldiv(F, b), jabr_ldiv(M, b))

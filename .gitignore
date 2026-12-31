@@ -32,6 +32,7 @@ r/src/Makevars.win
 r/src/jabr.h
 r/src/libjabr.a
 r/src/libjabr.lib
+r/src/jabr_static.lib
 r/src/libjabr.so
 r/src/libjabr.dylib
 r/src/libjabr.dll

@@ -86,6 +86,12 @@ explicit `unit_diagonal=True` or the `UnitUpperTriangular`/
 square matrix (from which the selected triangle is packed) or a flat
 column-packed array plus `n`.
 
+`Symmetric`, `Hermitian` and their packed forms also support `.T`, `.H` and
+`.conj()`, returning the same kind of view (`Hermitian(A).T` is
+`Hermitian(conj(A))`). For complex data that view is over a conjugated copy,
+so later writes to `A` do not show through it; for real data it is the
+original view.
+
 ## In-place operations and workspaces
 
 - `jabr.mul(C, A, B, alpha=1, beta=0)` performs `C <- alpha*A*B + beta*C` in

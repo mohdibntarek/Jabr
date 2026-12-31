@@ -96,7 +96,11 @@ template <typename T> class CholeskyFactor {
     using Real = typename detail::ScalarTraits<T>::Real;
     using Index = typename Matrix<T>::Index;
 
-    explicit CholeskyFactor(const Matrix<T>& A) : CholeskyFactor(A, default_workspace<T>()) {}
+    /// Factors on the calling thread's default workspace; later solves use the
+    /// default workspace of whichever thread calls them.
+    explicit CholeskyFactor(const Matrix<T>& A) : CholeskyFactor(A, default_workspace<T>()) {
+        ws_ = nullptr;
+    }
     CholeskyFactor(const Matrix<T>& A, Workspace<T>& ws, bool lower = false, bool check = true,
                    std::size_t threads = 1)
         : ws_(&ws), n_(static_cast<std::size_t>(A.rows())), threads_(threads == 0 ? 1 : threads) {
@@ -108,8 +112,8 @@ template <typename T> class CholeskyFactor {
         detail::RawMatrix ad = Workspace<T>::matrix_desc(A);
         detail::RawMatrix ld = detail::col_major_desc(raw, n, n);
         std::size_t info = 0;
-        int status = ws_->api().cholesky_factor(ws_->handle(), &ad, &ld, lower ? 0 : 1, 1,
-                                                check ? 1 : 0, threads_, &info);
+        int status = wsref().api().cholesky_factor(wsref().handle(), &ad, &ld, lower ? 0 : 1, 1,
+                                                   check ? 1 : 0, threads_, &info);
         detail::check_status(status, "Cholesky", info);
         data_ = detail::from_col_major_buf(raw, n, n);
         info_ = info;
@@ -159,7 +163,7 @@ template <typename T> class CholeskyFactor {
 
     Matrix<T> reconstruct() const {
         Matrix<T> l = L();
-        return ws_->mul(l, l.adjoint());
+        return wsref().mul(l, l.adjoint());
     }
 
     T det() const {
@@ -172,11 +176,14 @@ template <typename T> class CholeskyFactor {
   private:
     void solveWork(Matrix<T>& work) const {
         const detail::RawMatrix ad = Workspace<T>::matrix_desc(data_);
-        detail::trsm_desc(*ws_, ad, work, T(1), false, Op::N, false, threads_);
+        detail::trsm_desc(wsref(), ad, work, T(1), false, Op::N, false, threads_);
         constexpr Op op = detail::ScalarTraits<T>::is_complex ? Op::C : Op::T;
-        detail::trsm_desc(*ws_, ad, work, T(1), false, op, false, threads_);
+        detail::trsm_desc(wsref(), ad, work, T(1), false, op, false, threads_);
     }
 
+    // Null when created on a default workspace: never keep another thread's
+    // thread_local workspace (it is not thread-safe and dies with its thread).
+    Workspace<T>& wsref() const { return ws_ ? *ws_ : default_workspace<T>(); }
     Workspace<T>* ws_;
     std::size_t n_;
     std::size_t info_ = 0;
@@ -192,7 +199,11 @@ template <typename T> class LDLTFactor {
   public:
     using Index = typename Matrix<T>::Index;
 
-    explicit LDLTFactor(const Matrix<T>& A) : LDLTFactor(A, default_workspace<T>()) {}
+    /// Factors on the calling thread's default workspace; later solves use the
+    /// default workspace of whichever thread calls them.
+    explicit LDLTFactor(const Matrix<T>& A) : LDLTFactor(A, default_workspace<T>()) {
+        ws_ = nullptr;
+    }
     LDLTFactor(const Matrix<T>& A, Workspace<T>& ws, bool lower = false, bool unpivoted = false,
                bool check = true, std::size_t threads = 1)
         : ws_(&ws), n_(static_cast<std::size_t>(A.rows())), threads_(threads == 0 ? 1 : threads) {
@@ -214,13 +225,13 @@ template <typename T> class LDLTFactor {
         std::size_t info = 0;
         int status;
         if (unpivoted) {
-            status = ws_->api().ldlt_unpivoted_factor_0b(
-                ws_->handle(), &ad, &ld, &dd, perm.data(), block2.data(), lower ? 0 : 1,
+            status = wsref().api().ldlt_unpivoted_factor_0b(
+                wsref().handle(), &ad, &ld, &dd, perm.data(), block2.data(), lower ? 0 : 1,
                 herm_ ? 1 : 0, check ? 1 : 0, threads_, &info);
         } else {
-            status = ws_->api().ldlt_factor_0b(ws_->handle(), &ad, &ld, &dd, perm.data(),
-                                               block2.data(), lower ? 0 : 1, herm_ ? 1 : 0,
-                                               check ? 1 : 0, threads_, &info);
+            status = wsref().api().ldlt_factor_0b(wsref().handle(), &ad, &ld, &dd, perm.data(),
+                                                  block2.data(), lower ? 0 : 1, herm_ ? 1 : 0,
+                                                  check ? 1 : 0, threads_, &info);
         }
         detail::check_status(status, "LDLT", info);
         lraw_ = detail::from_col_major_buf(lraw, n, n);
@@ -272,9 +283,9 @@ template <typename T> class LDLTFactor {
 
     Matrix<T> reconstruct() const {
         Matrix<T> l = L();
-        Matrix<T> ld = ws_->mul(l, d_);
+        Matrix<T> ld = wsref().mul(l, d_);
         Matrix<T> rhs = herm_ ? l.adjoint() : l.transpose();
-        Matrix<T> a = ws_->mul(ld, rhs);
+        Matrix<T> a = wsref().mul(ld, rhs);
         Matrix<T> out(static_cast<Index>(n_), static_cast<Index>(n_));
         for (std::size_t i = 0; i < n_; ++i)
             for (std::size_t j = 0; j < n_; ++j)
@@ -358,9 +369,9 @@ template <typename T> class LDLTFactor {
             work = pw;
         }
         const detail::RawMatrix ldesc = Workspace<T>::matrix_desc(lraw_);
-        detail::trsm_desc(*ws_, ldesc, work, T(1), false, Op::N, true, threads_);
+        detail::trsm_desc(wsref(), ldesc, work, T(1), false, Op::N, true, threads_);
         solveD(work);
-        detail::trsm_desc(*ws_, ldesc, work, T(1), false, herm_ ? Op::C : Op::T, true, threads_);
+        detail::trsm_desc(wsref(), ldesc, work, T(1), false, herm_ ? Op::C : Op::T, true, threads_);
         if (permuted) {
             Matrix<T> out(static_cast<Index>(n_), work.cols());
             for (std::size_t i = 0; i < n_; ++i)
@@ -371,6 +382,9 @@ template <typename T> class LDLTFactor {
         return work;
     }
 
+    // Null when created on a default workspace: never keep another thread's
+    // thread_local workspace (it is not thread-safe and dies with its thread).
+    Workspace<T>& wsref() const { return ws_ ? *ws_ : default_workspace<T>(); }
     Workspace<T>* ws_;
     std::size_t n_;
     bool herm_ = false;
@@ -390,7 +404,9 @@ template <typename T> class LUFactor {
   public:
     using Index = typename Matrix<T>::Index;
 
-    explicit LUFactor(const Matrix<T>& A) : LUFactor(A, default_workspace<T>()) {}
+    /// Factors on the calling thread's default workspace; later solves use the
+    /// default workspace of whichever thread calls them.
+    explicit LUFactor(const Matrix<T>& A) : LUFactor(A, default_workspace<T>()) { ws_ = nullptr; }
     LUFactor(const Matrix<T>& A, Workspace<T>& ws, bool check = true, std::size_t threads = 1)
         : ws_(&ws), m_(static_cast<std::size_t>(A.rows())), n_(static_cast<std::size_t>(A.cols())),
           threads_(threads == 0 ? 1 : threads) {
@@ -400,8 +416,8 @@ template <typename T> class LUFactor {
         detail::RawMatrix od = detail::col_major_desc(raw, m, n);
         std::vector<std::size_t> piv(k, 0);
         std::size_t info = 0;
-        int status = ws_->api().lu_factor_0b(ws_->handle(), &ad, &od, piv.data(), check ? 1 : 0,
-                                             threads_, &info);
+        int status = wsref().api().lu_factor_0b(wsref().handle(), &ad, &od, piv.data(),
+                                                check ? 1 : 0, threads_, &info);
         detail::check_status(status, "LU", info);
         data_ = detail::from_col_major_buf(raw, m, n);
         piv_ = piv;
@@ -476,7 +492,7 @@ template <typename T> class LUFactor {
     Matrix<T> inv() const { return solve(Matrix<T>::identity(static_cast<Index>(n_))); }
 
     Matrix<T> reconstruct() const {
-        Matrix<T> lu = ws_->mul(L(), U());
+        Matrix<T> lu = wsref().mul(L(), U());
         Matrix<T> out(static_cast<Index>(m_), static_cast<Index>(n_));
         for (std::size_t i = 0; i < m_; ++i)
             for (std::size_t j = 0; j < n_; ++j)
@@ -514,10 +530,13 @@ template <typename T> class LUFactor {
             }
         }
         const detail::RawMatrix ad = Workspace<T>::matrix_desc(data_);
-        detail::trsm_desc(*ws_, ad, work, T(1), false, Op::N, true, threads_);
-        detail::trsm_desc(*ws_, ad, work, T(1), true, Op::N, false, threads_);
+        detail::trsm_desc(wsref(), ad, work, T(1), false, Op::N, true, threads_);
+        detail::trsm_desc(wsref(), ad, work, T(1), true, Op::N, false, threads_);
     }
 
+    // Null when created on a default workspace: never keep another thread's
+    // thread_local workspace (it is not thread-safe and dies with its thread).
+    Workspace<T>& wsref() const { return ws_ ? *ws_ : default_workspace<T>(); }
     Workspace<T>* ws_;
     std::size_t m_;
     std::size_t n_;
@@ -536,7 +555,12 @@ template <typename T> class QRFactor {
   public:
     using Index = typename Matrix<T>::Index;
 
-    explicit QRFactor(const Matrix<T>& A) : QRFactor(A, default_workspace<T>(), false, 1) {}
+    /// Factors on the calling thread's default workspace; later solves use the
+    /// default workspace of whichever thread calls them.
+    explicit QRFactor(const Matrix<T>& A, bool pivot = false)
+        : QRFactor(A, default_workspace<T>(), pivot, 1) {
+        ws_ = nullptr;
+    }
     QRFactor(const Matrix<T>& A, Workspace<T>& ws, bool pivot = false, std::size_t threads = 1)
         : ws_(&ws), m_(static_cast<std::size_t>(A.rows())), n_(static_cast<std::size_t>(A.cols())),
           pivoted_(pivot), threads_(threads == 0 ? 1 : threads) {
@@ -547,8 +571,8 @@ template <typename T> class QRFactor {
         tau_.assign(k, T{});
         piv_.assign(n, 0);
         std::size_t info = 0;
-        int status = ws_->api().qr_factor_0b(ws_->handle(), &ad, &od, tau_.data(), piv_.data(),
-                                             pivot ? 1 : 0, threads_, &info);
+        int status = wsref().api().qr_factor_0b(wsref().handle(), &ad, &od, tau_.data(),
+                                                piv_.data(), pivot ? 1 : 0, threads_, &info);
         detail::check_status(status, "QR", info);
         data_ = detail::from_col_major_buf(raw, m, n);
         info_ = info;
@@ -607,7 +631,7 @@ template <typename T> class QRFactor {
         const std::size_t k = std::min(m_, n_);
         Matrix<T> q = qCols(k);
         Matrix<T> r = R();
-        Matrix<T> a = ws_->mul(q, r);
+        Matrix<T> a = wsref().mul(q, r);
         if (!pivoted_)
             return a;
         Matrix<T> out(static_cast<Index>(m_), static_cast<Index>(n_));
@@ -672,7 +696,7 @@ template <typename T> class QRFactor {
                 r(static_cast<Index>(i), static_cast<Index>(j)) =
                     data_(static_cast<Index>(i), static_cast<Index>(j));
         const detail::RawMatrix rdesc = Workspace<T>::matrix_desc(r);
-        detail::trsm_desc(*ws_, rdesc, top, T(1), true, Op::N, false, threads_);
+        detail::trsm_desc(wsref(), rdesc, top, T(1), true, Op::N, false, threads_);
         if (pivoted_) {
             Matrix<T> tmp(static_cast<Index>(n_), work.cols());
             for (std::size_t i = 0; i < n_; ++i) {
@@ -687,6 +711,9 @@ template <typename T> class QRFactor {
     }
 
     friend class LQFactor<T>;
+    // Null when created on a default workspace: never keep another thread's
+    // thread_local workspace (it is not thread-safe and dies with its thread).
+    Workspace<T>& wsref() const { return ws_ ? *ws_ : default_workspace<T>(); }
     Workspace<T>* ws_;
     std::size_t m_;
     std::size_t n_;
@@ -706,7 +733,12 @@ template <typename T> class LQFactor {
   public:
     using Index = typename Matrix<T>::Index;
 
-    explicit LQFactor(const Matrix<T>& A) : LQFactor(A, default_workspace<T>()) {}
+    /// Factors on the calling thread's default workspace; later solves use the
+    /// default workspace of whichever thread calls them.
+    explicit LQFactor(const Matrix<T>& A) : LQFactor(A, default_workspace<T>()) {
+        ws_ = nullptr;
+        qr_.ws_ = nullptr;
+    }
     LQFactor(const Matrix<T>& A, Workspace<T>& ws, std::size_t threads = 1)
         : ws_(&ws), m_(static_cast<std::size_t>(A.rows())), n_(static_cast<std::size_t>(A.cols())),
           threads_(threads == 0 ? 1 : threads), qr_(A.adjoint(), ws, false, threads_) {
@@ -764,7 +796,7 @@ template <typename T> class LQFactor {
         return v;
     }
 
-    Matrix<T> reconstruct() const { return ws_->mul(L(), Q()); }
+    Matrix<T> reconstruct() const { return wsref().mul(L(), Q()); }
 
     T det() const {
         if (m_ != n_)
@@ -801,7 +833,7 @@ template <typename T> class LQFactor {
         for (std::size_t i = 0; i < k; ++i)
             for (Index j = 0; j < nrhs; ++j)
                 top(static_cast<Index>(i), j) = work(static_cast<Index>(i), j);
-        detail::trsm_desc(*ws_, ldesc, top, T(1), false, Op::N, false, threads_);
+        detail::trsm_desc(wsref(), ldesc, top, T(1), false, Op::N, false, threads_);
         for (std::size_t i = 0; i < k; ++i)
             for (Index j = 0; j < nrhs; ++j)
                 work(static_cast<Index>(i), j) = top(static_cast<Index>(i), j);
@@ -810,6 +842,9 @@ template <typename T> class LQFactor {
         return work;
     }
 
+    // Null when created on a default workspace: never keep another thread's
+    // thread_local workspace (it is not thread-safe and dies with its thread).
+    Workspace<T>& wsref() const { return ws_ ? *ws_ : default_workspace<T>(); }
     Workspace<T>* ws_;
     std::size_t m_;
     std::size_t n_;
@@ -1040,7 +1075,7 @@ template <typename T> inline LUFactor<T> Matrix<T>::lu(Workspace<T>& ws) const {
     return LUFactor<T>(*this, ws);
 }
 template <typename T> inline QRFactor<T> Matrix<T>::qr(bool pivot) const {
-    return QRFactor<T>(*this, default_workspace<T>(), pivot, 1);
+    return QRFactor<T>(*this, pivot);
 }
 template <typename T> inline QRFactor<T> Matrix<T>::qr(Workspace<T>& ws, bool pivot) const {
     return QRFactor<T>(*this, ws, pivot, 1);
@@ -1079,7 +1114,9 @@ template <typename T> inline Vector<T> Matrix<T>::solve(const Vector<T>& b) cons
     return lu().solve(b);
 }
 template <typename T> inline T Matrix<T>::det() const {
-    return lu().det();
+    // A singular matrix has determinant zero (LinearAlgebra.det), so factor
+    // without the singularity check.
+    return LUFactor<T>(*this, default_workspace<T>(), /*check=*/false, 1).det();
 }
 template <typename T> inline Matrix<T> Matrix<T>::inv() const {
     return lu().inv();
@@ -1116,7 +1153,7 @@ inline LUFactor<T> lu(const Matrix<T>& A, Workspace<T>& ws, bool check = true,
 }
 
 template <typename T> inline QRFactor<T> qr(const Matrix<T>& A, bool pivot = false) {
-    return QRFactor<T>(A, default_workspace<T>(), pivot, 1);
+    return QRFactor<T>(A, pivot);
 }
 template <typename T>
 inline QRFactor<T> qr(const Matrix<T>& A, Workspace<T>& ws, bool pivot = false,

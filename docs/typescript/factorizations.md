@@ -74,7 +74,10 @@ with the thin/full convention for QR (`full = true` gives an `m × m` `Q` and
 2×2 pivot block. The top-level `jabr.det(F)`, `jabr.logabsdet(F)` and
 `jabr.logdet(F)` functions mirror the factor methods; `jabr.det(A)`,
 `jabr.logabsdet(A)` and `jabr.logdet(A)` also accept a square dense matrix
-and factorize with LU internally. Array-returning NumPy-style variants
+and factorize with LU internally. As in Julia, a singular matrix has
+`det` 0, `logabsdet` `[-Infinity, 0]` and `logdet` `-Infinity`; `logdet` of a
+complex matrix is complex, and `logdet` of a real matrix with a negative
+determinant throws `InvalidArgument`. Array-returning NumPy-style variants
 (`jabr.numpy.linalg.cholesky`, `qr`, `lu`, `lq`, `ldlt`, `solve`, `inv`,
 `det`, `slogdet`, plus SciPy-style `lu_factor`/`lu_solve` and
 `cho_factor`/`cho_solve`) are documented in the

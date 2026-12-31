@@ -2,6 +2,7 @@
 """Locate/build libjabr with Zig and run a Mojo file against it."""
 
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -17,7 +18,8 @@ def normalize_types(raw):
     if not raw:
         raw = "all"
     out = []
-    for part in raw.split(","):
+    # Tags are separated by commas or whitespace, as in the types record.
+    for part in re.split(r"[,\s]+", raw):
         s = part.strip().lower()
         if not s:
             continue
@@ -38,12 +40,21 @@ def flag(name, default):
     raw = os.environ.get(name)
     if raw is None or not raw.strip():
         return default
-    return raw.strip().lower() in ("1", "true", "yes", "on")
+    value = raw.strip().lower()
+    if value in ("1", "true", "yes", "on"):
+        return True
+    if value in ("0", "false", "no", "off"):
+        return False
+    # A typo such as "flase" is an error rather than silently ignored.
+    raise SystemExit(
+        f"{name}={raw!r} is not a boolean (use 1/true/yes/on or 0/false/no/off)"
+    )
 
 
 def lib_names():
     if sys.platform == "darwin":
-        return ["libjabr.dylib", "libjabr.so"]
+        # Mojo links with -ljabr, which ld64 resolves to .dylib, never .so.
+        return ["libjabr.dylib"]
     if os.name == "nt":
         return ["jabr.dll", "libjabr.dll"]
     return ["libjabr.so"]
@@ -60,27 +71,57 @@ def find_lib(directory):
 def resolve_library():
     explicit = os.environ.get("JABR_LIB", "").strip()
     if explicit:
-        p = Path(explicit).expanduser().resolve()
+        # Not resolved: a symlink named libjabr.so must stay that name, since
+        # Mojo links -L<its dir> -ljabr.
+        p = Path(explicit).expanduser().absolute()
         if p.is_dir():
             found = find_lib(p)
             if found is None:
                 raise SystemExit(f"JABR_LIB={explicit} does not contain libjabr")
             return found
         if p.is_file():
+            # Mojo links with -L<dir> -ljabr, which picks the file by its
+            # standard name; any other name would link a different library.
+            if p.name not in lib_names():
+                raise SystemExit(
+                    f"JABR_LIB={explicit} must be named {' or '.join(lib_names())} "
+                    "(Mojo links libjabr by name); point JABR_LIB at its directory "
+                    "or rename it"
+                )
             return p
         raise SystemExit(f"JABR_LIB={explicit} does not exist")
 
-    native = Path(os.environ.get("JABR_NATIVE_DIR", ROOT / "native")).expanduser().resolve()
-    if not (native / "build.zig").is_file():
+    native = (
+        # A blank JABR_NATIVE_DIR counts as unset, as in the other loaders.
+        Path(os.environ.get("JABR_NATIVE_DIR", "").strip() or ROOT / "native")
+        .expanduser()
+        .resolve()
+    )
+    if not all(
+        (native / rel).is_file()
+        for rel in ("build.zig", "include/jabr.h", "src/capi.zig", "src/jabr.zig")
+    ):
         raise SystemExit(
             "could not locate Jabr's native/ directory; set JABR_NATIVE_DIR, "
             "set JABR_LIB, or run from a Jabr checkout"
         )
-    libdir = native / "zig-out" / "lib"
+    # Zig installs Windows DLLs in zig-out/bin (import libraries stay in lib).
+    libdir = native / "zig-out" / ("bin" if sys.platform.startswith("win") else "lib")
     existing = find_lib(libdir)
     raw_types = os.environ.get("JABR_TYPES", "").strip()
     explicit_types = bool(raw_types)
     spec = normalize_types(raw_types)
+    # The Mojo bindings call only jabr_f64_*, so f64 is always built (as R adds f64 and c64).
+    if "f64" not in spec.split(","):
+        spec += ",f64"
+    # The types the existing library must export: the explicit request, or
+    # f64 alone (another binding may have built it without f64).
+    required = spec if explicit_types else "f64"
+    need = (
+        f"JABR_TYPES={spec}"
+        if explicit_types
+        else "f64 (the only type the Mojo bindings use)"
+    )
     auto_build = flag("JABR_AUTO_BUILD", True)
     force = flag("JABR_REBUILD", False)
 
@@ -91,22 +132,57 @@ def resolve_library():
             paths.extend(src.rglob("*.zig"))
         return max((p.stat().st_mtime for p in paths if p.is_file()), default=0.0)
 
+    def built_types():
+        # Zig's types record (always in zig-out/lib; the raw -Dtypes string),
+        # read like capi.zig: tags separated by commas or whitespace, and an
+        # empty record meaning every type. Unreadable or invalid: no types.
+        try:
+            text = (native / "zig-out" / "lib" / "libjabr.types").read_text()
+            tags = ",".join(re.split(r"[,\s]+", text.strip()))
+            return set(normalize_types(tags).split(","))
+        except (OSError, SystemExit, ValueError):
+            return set()
+
+    def missing_types():
+        return sorted(set(required.split(",")) - built_types())
+
     def usable(lib):
         if lib is None:
             return False
         if force:
             return False
-        if explicit_types:
-            marker = lib.parent / ".jabr-types"
-            if not marker.is_file() or marker.read_text().strip() != spec:
-                return False
+        # Extra types are fine: only a missing one forces a rebuild, so
+        # bindings that request different sets never rebuild in turn.
+        if missing_types():
+            return False
         return lib.stat().st_mtime >= newest_source()
 
+    def rebuild_failed(why):
+        # A needed rebuild that fails is an error, never a reason to run the
+        # existing, older library; JABR_AUTO_BUILD=0 uses it as is.
+        raise SystemExit(
+            f"rebuilding {existing} failed (set JABR_AUTO_BUILD=0 to use the "
+            f"existing library as is): {why}"
+        )
+
     if auto_build and not usable(existing):
-        zig = os.environ.get("JABR_ZIG", "zig")
+        zig = os.environ.get("JABR_ZIG", "").strip() or "zig"
+        # Zig runs inside native/, so a relative path (one with a separator;
+        # a bare name is looked up on PATH) is made absolute here first.
+        if os.sep in zig or (os.altsep and os.altsep in zig):
+            zig = os.path.abspath(zig)
+        # Keep every type the existing library exports, so a rebuild never
+        # drops types another binding sharing native/ relies on.
+        built = built_types() if existing is not None else set()
+        build_spec = (
+            normalize_types(",".join(sorted(built | set(spec.split(",")))))
+            if built
+            else spec
+        )
+        start = time.time()
         try:
             proc = subprocess.run(
-                [zig, "build", "lib", f"-Dtypes={spec}"],
+                [zig, "build", "lib", f"-Dtypes={build_spec}"],
                 cwd=native,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.STDOUT,
@@ -114,21 +190,39 @@ def resolve_library():
             )
         except OSError as exc:
             if existing is not None:
-                return existing
+                rebuild_failed(f"could not run Zig ({zig}): {exc}")
             raise SystemExit(f"could not run Zig ({zig}): {exc}")
         if proc.returncode != 0:
             if existing is not None:
-                return existing
+                rebuild_failed(
+                    f"`{zig} build lib -Dtypes={build_spec}` failed (exit {proc.returncode}):\n"
+                    f"{proc.stdout.strip()}"
+                )
             raise SystemExit(
-                f"`{zig} build lib -Dtypes={spec}` failed in {native} "
+                f"`{zig} build lib -Dtypes={build_spec}` failed in {native} "
                 f"(exit {proc.returncode}):\n{proc.stdout.strip()}"
             )
         existing = find_lib(libdir)
         if existing is None:
             raise SystemExit(f"Zig build did not produce libjabr in {libdir}")
-        (libdir / ".jabr-types").write_text(spec + "\n")
+        # Zig keeps a cached library's old mtime when sources were touched but
+        # not changed; date the library to the build start (not now), so a source
+        # saved during the build still looks newer and triggers the next rebuild.
+        try:
+            os.utime(existing, (start, start))
+        except OSError:
+            pass
         return existing
     if existing is not None:
+        # Also when automatic builds are off: a library lacking a required
+        # type is reported before running Mojo.
+        missing = missing_types()
+        if missing:
+            raise SystemExit(
+                f"{existing} was not built for {need} (missing "
+                f"{','.join(missing)}); rebuild it with `zig build lib -Dtypes={spec}` "
+                "in native/ or enable JABR_AUTO_BUILD"
+            )
         return existing
     raise SystemExit(
         f"libjabr was not found in {libdir}; build `zig build lib` in native/, "
@@ -145,7 +239,9 @@ def main():
     lib = resolve_library()
     mojo = os.environ.get("JABR_MOJO") or shutil.which("mojo")
     if not mojo:
-        raise SystemExit("Mojo compiler not found in PATH; set JABR_MOJO or install Mojo 1.3+")
+        raise SystemExit(
+            "Mojo compiler not found in PATH; set JABR_MOJO or install Mojo 1.3+"
+        )
     link_name = "jabr"
     cmd = [
         mojo,

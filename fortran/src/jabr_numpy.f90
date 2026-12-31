@@ -5,6 +5,8 @@
 ! `solve`, `inv`, `slogdet` and `solve_triangular`.
 module jabr_numpy
   use, intrinsic :: iso_c_binding, only: c_double, c_double_complex
+  use, intrinsic :: ieee_arithmetic, only: ieee_value, ieee_negative_inf, ieee_is_nan, &
+    ieee_is_finite, ieee_quiet_nan
   use jabr
   implicit none
   private
@@ -216,32 +218,51 @@ contains
     integer, allocatable :: perm(:)
     integer :: i, j, parity, n
     real(c_double) :: d
+    logical :: zero
     if (size(a, 1) /= size(a, 2)) then
       print *, "jabr_numpy.slogdet: matrix must be square"
       error stop 1
     end if
     n = size(a, 1)
     call ws%init(1)
-    f = ws%lu(a)
+    ! No singularity check: the LU runs past a zero pivot, so every pivot is
+    ! inspected and a NaN pivot wins over a zero one (as in Julia).
+    f = ws%lu(a, check=.false.)
     call ws%destroy()
     if (.not. f%success()) then
-      sign = 0.0_c_double
-      logabsdet = -huge(1.0_c_double)
-      return
+      print *, "jabr_numpy.slogdet: ", trim(jabr_status_string(f%status()))
+      error stop 1
     end if
     factors = f%factors()
     sign = 1.0_c_double
     logabsdet = 0.0_c_double
+    zero = .false.
     do i = 1, n
       d = factors(i, i)
-      if (d == 0.0_c_double) then
-        sign = 0.0_c_double
-        logabsdet = -huge(1.0_c_double)
+      ! A NaN pivot (NaN input) has an undefined sign and log-determinant.
+      if (ieee_is_nan(d)) then
+        sign = d
+        logabsdet = d
         return
+      end if
+      if (d == 0.0_c_double) then
+        zero = .true.
+        cycle
       end if
       logabsdet = logabsdet + log(abs(d))
       if (d < 0.0_c_double) sign = -sign
     end do
+    if (zero) then
+      ! A zero pivot with an infinite one is NaN too (-Inf + Inf, as in Julia).
+      if (.not. ieee_is_finite(logabsdet)) then
+        sign = ieee_value(1.0_c_double, ieee_quiet_nan)
+        logabsdet = sign
+        return
+      end if
+      sign = 0.0_c_double
+      logabsdet = ieee_value(1.0_c_double, ieee_negative_inf)
+      return
+    end if
     parity = 0
     perm = f%p()
     do i = 1, n

@@ -34,8 +34,8 @@ prebuilt library.
 1. `JABR_LIB` selects an explicit shared library file or directory.
 2. Otherwise `native/zig-out/lib/libjabr.{dylib,so,dll}` is reused when it is
    current relative to `native/build.zig`, `native/include/jabr.h` and
-   `native/src/**/*.zig`; with explicit `JABR_TYPES`, the `.jabr-types`
-   marker must match. The `native/` directory is found from
+   `native/src/**/*.zig`; with explicit `JABR_TYPES`, Zig's `libjabr.types`
+   record must match. The `native/` directory is found from
    `JABR_NATIVE_DIR`, the source location of the package, or the current
    directory and its parents.
 3. Missing or stale libraries are built with

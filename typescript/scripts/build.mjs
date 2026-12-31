@@ -26,9 +26,38 @@ const wasmTarget = path.join(tsDir, "jabr.wasm");
 const argv = process.argv.slice(2);
 const flags = new Set(argv.filter((a) => a.startsWith("--") && !a.includes("=")));
 const typesArg = argv.find((a) => a.startsWith("--types="));
-const types = typesArg
-  ? typesArg.slice("--types=".length)
-  : process.env.JABR_TYPES || process.env.JABR_ZIG_TYPES || "all";
+const TYPE_TAGS = ["f16", "f32", "f64", "f80", "f128", "c16", "c32", "c64", "c80", "c128"];
+
+// capi.zig accepts only exact lowercase tags (or "all"): normalize the user's
+// list. Tags are separated by commas or whitespace; a blank list means all.
+function normalizeTypes(raw) {
+  const out = [];
+  for (const item of String(raw ?? "").split(/[,\s]+/)) {
+    const s = item.toLowerCase();
+    if (!s) continue;
+    if (s === "all" || s === "*") {
+      for (const tag of TYPE_TAGS) if (!out.includes(tag)) out.push(tag);
+      continue;
+    }
+    if (!TYPE_TAGS.includes(s)) {
+      throw new Error(
+        `unknown scalar type '${s}'; valid tags are ${TYPE_TAGS.join(", ")} or 'all'`,
+      );
+    }
+    if (!out.includes(s)) out.push(s);
+  }
+  return out.length ? TYPE_TAGS.filter((t) => out.includes(t)).join(",") : TYPE_TAGS.join(",");
+}
+
+const blankToUndefined = (s) => (s && s.trim() ? s : undefined);
+// Normalized inside buildZig(), so a bad selection is reported through
+// main()'s error handler and never blocks a --skip-zig build.
+const requestedTypes = () =>
+  normalizeTypes(
+    typesArg
+      ? typesArg.slice("--types=".length)
+      : (blankToUndefined(process.env.JABR_TYPES) ?? blankToUndefined(process.env.JABR_ZIG_TYPES)),
+  );
 
 const zigOnly = flags.has("--zig-only");
 const wasiOnly = flags.has("--wasi-only");
@@ -36,22 +65,27 @@ const libOnly = flags.has("--lib-only");
 const skipZig = flags.has("--skip-zig");
 
 function findZig() {
-  const candidates = [process.env.JABR_ZIG, "zig"].filter(Boolean);
-  let rejected = null;
-  for (const zig of candidates) {
-    const res = spawnSync(zig, ["version"], { encoding: "utf8" });
-    if (res.status !== 0) continue;
-    const version = String(res.stdout || "").trim();
-    const [major, minor] = version.split(".").map(Number);
-    if (major > 0 || (major === 0 && minor >= 17)) return { zig, version };
-    rejected = { zig, version };
+  // An explicitly requested Zig is used or reported, never silently swapped
+  // for the `zig` on PATH.
+  const explicit = process.env.JABR_ZIG?.trim();
+  // Zig later runs inside native/, so a relative path (one with a
+  // separator; a bare name is looked up on PATH) is made absolute here.
+  const zig = explicit ? (/[\\/]/.test(explicit) ? path.resolve(explicit) : explicit) : "zig";
+  const res = spawnSync(zig, ["version"], { encoding: "utf8" });
+  if (res.error || res.status !== 0) {
+    if (explicit) {
+      throw new Error(
+        `the requested Zig '${explicit}' (JABR_ZIG) could not be run: ${res.error ? res.error.message : `exit code ${res.status}`}`,
+      );
+    }
+    return null;
   }
-  if (rejected) {
-    process.stderr.write(
-      `[jabr] found ${rejected.zig} version ${rejected.version}, but Zig 0.17+ is required; ` +
-        "set JABR_ZIG to a suitable Zig binary.\n",
-    );
-  }
+  const version = String(res.stdout || "").trim();
+  const [major, minor] = version.split(".").map(Number);
+  if (major > 0 || (major === 0 && minor >= 17)) return { zig, version };
+  const msg = `found ${zig} version ${version}, but Zig 0.17+ is required; set JABR_ZIG to a suitable Zig binary`;
+  if (explicit) throw new Error(msg);
+  process.stderr.write(`[jabr] ${msg}.\n`);
   return null;
 }
 
@@ -72,32 +106,34 @@ function nativeLibPath() {
         ? ["libjabr.dylib", "libjabr.so"]
         : ["libjabr.so"];
   for (const name of names) {
-    const p = path.join(nativeDir, "zig-out", "lib", name);
+    // Zig installs Windows DLLs in zig-out/bin (import libraries stay in lib).
+    const p = path.join(nativeDir, "zig-out", process.platform === "win32" ? "bin" : "lib", name);
     if (fs.existsSync(p)) return p;
   }
   return null;
 }
 
 async function buildZig() {
+  const types = requestedTypes();
   const zigInfo = findZig();
   if (!zigInfo) {
-    if (fs.existsSync(wasmTarget) && (libOnly || nativeLibPath() || skipZig || !wasiOnly)) {
+    // Keep existing artifacts only if the ones these flags ask for exist.
+    // The default build needs only jabr.wasm (the native backend is optional).
+    const have = libOnly ? nativeLibPath() !== null : fs.existsSync(wasmTarget);
+    if (have) {
       process.stderr.write(
-        "[jabr] Zig was not found on PATH; keeping the checked-in/typescript/jabr.wasm " +
-          "and any existing native/zig-out/lib/libjabr.*. Install Zig 0.17+ and run `npm run build:zig` " +
-          "to rebuild them.\n",
+        `[jabr] Zig was not found; keeping the existing ${libOnly ? "native libjabr" : "typescript/jabr.wasm"}` +
+          `${libOnly || wasiOnly ? "" : " and any existing native/zig-out/lib/libjabr.*"}. ` +
+          "Install Zig 0.17+ and run `npm run build:zig` to rebuild.\n",
       );
       return;
     }
     throw new Error(
-      "Zig 0.17+ is required to build Jabr's WASM/native artifacts. " +
-        "Install Zig (or set JABR_ZIG), or provide a prebuilt typescript/jabr.wasm.",
-    );
-  }
-  const [major, minor] = zigInfo.version.split(".").map(Number);
-  if (!(major > 0 || (major === 0 && minor >= 17))) {
-    process.stderr.write(
-      `[jabr] warning: Zig ${zigInfo.version} found; Jabr is developed with Zig 0.17+\n`,
+      libOnly
+        ? "Zig 0.17+ is required to build the native libjabr (--lib-only), and no built library exists. " +
+            "Install Zig (or set JABR_ZIG)."
+        : "Zig 0.17+ is required to build Jabr's WASM/native artifacts. " +
+            "Install Zig (or set JABR_ZIG), or provide a prebuilt typescript/jabr.wasm.",
     );
   }
   if (!libOnly) {
@@ -111,9 +147,32 @@ async function buildZig() {
     );
   }
   if (!wasiOnly) {
-    runZig(zigInfo.zig, ["build", "lib", `-Dtypes=${types}`], "zig build lib");
+    const buildStart = new Date();
+    // Keep the types the installed library records, so a narrower build never
+    // drops types other bindings sharing native/zig-out rely on (as the
+    // runtime loaders and jabr-build do).
+    let libTypes = types;
+    const record = path.join(nativeDir, "zig-out", "lib", "libjabr.types");
+    if (nativeLibPath() !== null && fs.existsSync(record)) {
+      try {
+        libTypes = normalizeTypes(`${types},${fs.readFileSync(record, "utf8").trim() || "all"}`);
+      } catch {
+        libTypes = types; // an unreadable or invalid record adds nothing
+      }
+    }
+    runZig(zigInfo.zig, ["build", "lib", `-Dtypes=${libTypes}`], "zig build lib");
     const lib = nativeLibPath();
-    if (!lib) throw new Error("Zig did not produce a shared libjabr library in native/zig-out/lib");
+    if (!lib)
+      throw new Error(
+        "Zig did not produce a shared libjabr library in native/zig-out/lib (bin on Windows)",
+      );
+    // Zig keeps a cached library's old mtime when sources were touched but not
+    // changed; date it to the build start so the loaders' freshness check holds.
+    try {
+      fs.utimesSync(lib, buildStart, buildStart);
+    } catch {
+      // Best effort: at worst the next load rebuilds (a Zig cache hit).
+    }
     process.stderr.write(`[jabr] built ${path.relative(pkgRoot, lib)}\n`);
   }
 }

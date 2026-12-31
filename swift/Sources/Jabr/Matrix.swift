@@ -4,7 +4,10 @@ import Foundation
 public struct Matrix: Equatable, CustomStringConvertible {
     public let rows: Int
     public let cols: Int
-    public var data: [Double]
+    /// Row-major elements. Read-only outside the module: native calls trust
+    /// `rows`/`cols`, so the buffer length must always match the shape (use
+    /// the subscript to modify elements).
+    public internal(set) var data: [Double]
 
     public init(rows: Int, cols: Int) {
         precondition(rows >= 0 && cols >= 0, "negative matrix dimensions")
@@ -122,7 +125,8 @@ public struct Matrix: Equatable, CustomStringConvertible {
     }
 
     internal func withRawData<R>(_ body: (UnsafeMutableRawPointer?, Int, Int) throws -> R) rethrows -> R {
-        try data.withUnsafeBufferPointer { buf in
+        precondition(data.count == rows * cols, "matrix data length does not match its shape")
+        return try data.withUnsafeBufferPointer { buf in
             let ptr: UnsafeMutableRawPointer? = buf.baseAddress.map {
                 UnsafeMutableRawPointer(mutating: UnsafeRawPointer($0))
             }
@@ -131,7 +135,8 @@ public struct Matrix: Equatable, CustomStringConvertible {
     }
 
     internal mutating func withRawMutableData<R>(_ body: (UnsafeMutableRawPointer?, Int, Int) throws -> R) rethrows -> R {
-        try data.withUnsafeMutableBufferPointer { buf in
+        precondition(data.count == rows * cols, "matrix data length does not match its shape")
+        return try data.withUnsafeMutableBufferPointer { buf in
             let ptr: UnsafeMutableRawPointer? = buf.baseAddress.map {
                 UnsafeMutableRawPointer($0)
             }
