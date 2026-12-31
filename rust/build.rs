@@ -176,7 +176,7 @@ fn built_types_from(record: &str) -> Option<String> {
 
 /// Panics when an existing library that cannot be rebuilt lacks a type that
 /// JABR_TYPES explicitly requests: it would only fail later, far from the
-/// cause. A merely stale library is still used (with a warning).
+/// cause.
 fn require_types(lib: &Path, marker: &Path, spec: &str, explicit_types: bool, why: &str) {
     if !explicit_types {
         return;
@@ -212,8 +212,8 @@ fn lib_usable(native: &Path, lib: &Path, marker: &Path, spec: &str) -> bool {
         Err(_) => return false,
     };
     // Always checked, also with JABR_TYPES unset (spec is then every type): another
-    // binding may have built a library without types this one uses. A failed
-    // rebuild still keeps such a library unless JABR_TYPES asked for the type.
+    // binding may have built a library without types this one uses, and such a
+    // library is then rebuilt.
     let covered = fs::read_to_string(marker)
         .ok()
         .and_then(|s| built_types_from(&s))

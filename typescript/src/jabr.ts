@@ -4016,7 +4016,8 @@ async function resolveNativeLibrary(options: LoadOptions): Promise<string> {
       // binding may have built a library without types this one uses), but
       // only an explicit request makes a library lacking them an error.
       const state = checkBuiltLib(fs, pathMod, p, explicitTypes ?? "all");
-      const lacksRequested = state === "types" && explicitTypes !== undefined;
+      const lacksRequested =
+        (state === "types" || state === "norecord") && explicitTypes !== undefined;
       if (state === "ok") return p;
       // No rebuild when automatic builds are off or for a prebuilt
       // JABR_LIB_DIR library.
@@ -4033,17 +4034,18 @@ async function resolveNativeLibrary(options: LoadOptions): Promise<string> {
           );
         }
         // A prebuilt JABR_LIB_DIR library that is older than its sources, or
-        // whose scalar types are unknown, is an error rather than a guess.
-        // Automatic builds off is the user's explicit choice to use a
-        // library as is.
-        if (autoBuildEnabled) {
+        // that has no types record, is an error rather than a guess. One that
+        // records fewer than every type is fine (types used later that it
+        // lacks are reported then). Automatic builds off is the user's
+        // explicit choice to use a library as is.
+        if (autoBuildEnabled && (state === "stale" || state === "norecord")) {
           throw new JabrError(
             state === "stale"
               ? `${p} (JABR_LIB_DIR) is older than its sources; replace it with a current ` +
                   "build, set JABR_AUTO_BUILD=0 to use it as is, or unset JABR_LIB_DIR."
-              : `${p} (JABR_LIB_DIR) does not record every scalar type (no complete ` +
-                  "libjabr.types next to it); replace it with a build that has the record, " +
-                  "set JABR_AUTO_BUILD=0 to use it as is, or unset JABR_LIB_DIR.",
+              : `${p} (JABR_LIB_DIR) has no libjabr.types record next to it, so its scalar ` +
+                  "types are unknown; replace it with a build that has the record, set " +
+                  "JABR_AUTO_BUILD=0 to use it as is, or unset JABR_LIB_DIR.",
           );
         }
         return p;
@@ -4229,7 +4231,7 @@ function checkBuiltLib(
   pathMod: any,
   libPath: string,
   wantedTypes: string | undefined,
-): "ok" | "stale" | "types" {
+): "ok" | "stale" | "types" | "norecord" {
   if (!fs?.statSync || !pathMod?.dirname) return "ok";
   const zigOut = pathMod.dirname(pathMod.dirname(libPath));
   if (pathMod.basename(zigOut) !== "zig-out") return "ok";
@@ -4238,7 +4240,8 @@ function checkBuiltLib(
     try {
       record = String(fs.readFileSync(pathMod.join(zigOut, "lib", "libjabr.types"))).trim();
     } catch {
-      return "types";
+      // No (readable) record: the library's types are unknown.
+      return "norecord";
     }
     // The record is the raw -Dtypes string; like capi.zig, an empty one means
     // every type.
@@ -4420,14 +4423,19 @@ async function runZigBuild(
       proc = g.Bun.spawn([zig, ...args], {
         cwd: nativeDir,
         stdout: "ignore",
-        stderr: "ignore",
+        stderr: "pipe",
       });
     } catch (err) {
       notInstalled(err);
     }
-    status = await proc.exited;
+    // Read stderr while waiting, so a long log cannot fill the pipe.
+    const [errText, code] = await Promise.all([new Response(proc.stderr).text(), proc.exited]);
+    status = code;
+    detail = String(errText ?? "")
+      .trim()
+      .slice(-2000);
   } else if (g.Deno?.Command) {
-    const cmd = new g.Deno.Command(zig, { args, cwd: nativeDir, stdout: "null", stderr: "null" });
+    const cmd = new g.Deno.Command(zig, { args, cwd: nativeDir, stdout: "null", stderr: "piped" });
     let out: any;
     try {
       out = await cmd.output();
@@ -4435,6 +4443,10 @@ async function runZigBuild(
       notInstalled(err);
     }
     status = out.code;
+    detail = new TextDecoder()
+      .decode(out.stderr ?? new Uint8Array())
+      .trim()
+      .slice(-2000);
   } else {
     const spec = "node:child_process";
     const { spawnSync } = await import(/* @vite-ignore */ spec);

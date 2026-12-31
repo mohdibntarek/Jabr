@@ -180,8 +180,8 @@ else
   # Zig records the -Dtypes selection next to the library it installs.
   native_marker="$prefix/lib/libjabr.types"
   fresh=0
-  # An existing library whose record lists every required type stays usable
-  # when Zig cannot (or may not) rebuild it.
+  # An existing library whose record lists every required type is usable
+  # with JABR_AUTO_BUILD=0.
   usable=0
   marker=""
   wanted=$(type_set "$rtypes")
@@ -286,8 +286,6 @@ else
     fi
     if [ -n "$build_error" ]; then
       rm -f "${startref:-}"
-      # Zig writes libjabr.types only after a successful install, so the
-      # record still describes the existing library.
       # A needed rebuild that fails is an error, never a reason to link the
       # existing, older archive; JABR_AUTO_BUILD=0 uses it as is.
       if [ -f "$native_lib" ]; then

@@ -138,7 +138,7 @@ function(jabr_find_lib dir out_var)
   set(${out_var} "" PARENT_SCOPE)
 endfunction()
 
-# An existing library that cannot be rebuilt is only used when it has every
+# An existing library that is not rebuilt (JABR_AUTO_BUILD=OFF) is only used when it has every
 # required type (jabr_required: an explicit JABR_TYPES, or f64); otherwise
 # later calls would fail far from the cause.
 macro(jabr_require_types why)
@@ -292,10 +292,14 @@ else()
   elseif(auto_build AND needs_build)
     if(jabr_zig_explicit)
       # An explicitly requested Zig is used or reported, never treated as
-      # "Zig not found" (which would keep an older library).
+      # "Zig not found".
       if(zig_exe MATCHES "[/\\\\]")
         if(NOT IS_ABSOLUTE "${zig_exe}")
           message(FATAL_ERROR "JABR_ZIG=${zig_exe} is a relative path; give an absolute path or a command name on PATH (CMake cannot reliably know the directory it was started in)")
+        endif()
+        if(WIN32 AND (NOT EXISTS "${zig_exe}" OR IS_DIRECTORY "${zig_exe}") AND EXISTS "${zig_exe}.exe" AND NOT IS_DIRECTORY "${zig_exe}.exe")
+          # Windows runs C:/path/zig as zig.exe.
+          set(zig_exe "${zig_exe}.exe")
         endif()
         if(NOT EXISTS "${zig_exe}" OR IS_DIRECTORY "${zig_exe}")
           message(FATAL_ERROR "the requested Zig ${zig_exe} (JABR_ZIG) was not found")

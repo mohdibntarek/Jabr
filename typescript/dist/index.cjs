@@ -56,6 +56,21 @@ function makeScalarArray(tag, count = 1) {
 function makeRealArray(tag, count = 1) {
   return new (realTypedArrayFor(tag))(count);
 }
+function unitComplex(z) {
+  let { re, im } = z;
+  if (Math.abs(re) === Infinity || Math.abs(im) === Infinity) {
+    const inf = (x) => Math.abs(x) === Infinity ? Math.sign(x) : Number.isNaN(x) ? x : 0;
+    re = inf(re);
+    im = inf(im);
+  }
+  const big = Math.max(Math.abs(re), Math.abs(im));
+  if (big > 0 && Number.isFinite(big)) {
+    re /= big;
+    im /= big;
+  }
+  const a = Math.hypot(re, im);
+  return { re: re / a, im: im / a };
+}
 function toComplex(value) {
   if (typeof value === "number") return { re: value, im: 0 };
   if (Array.isArray(value)) {
@@ -271,7 +286,7 @@ function errorFromStatus(code, what, info = 0) {
 function checkStatus(code, what, info = 0) {
   if (code !== 0) throw errorFromStatus(code, what, info);
 }
-var JabrError, DimensionMismatch, InvalidArgument, InvalidThreadCount, OutOfMemory, LinAlgError, SingularError, PosDefError, ConvergenceError;
+var JabrError, NativeUnavailable, DimensionMismatch, InvalidArgument, InvalidThreadCount, OutOfMemory, LinAlgError, SingularError, PosDefError, ConvergenceError;
 var init_errors = __esm({
   "typescript/src/errors.ts"() {
     "use strict";
@@ -280,6 +295,8 @@ var init_errors = __esm({
         super(message);
         this.name = new.target.name;
       }
+    };
+    NativeUnavailable = class extends JabrError {
     };
     DimensionMismatch = class extends JabrError {
     };
@@ -313,6 +330,7 @@ __export(abi_exports, {
   ABI_VERSION: () => ABI_VERSION,
   NativeRuntime: () => NativeRuntime,
   WasmRuntime: () => WasmRuntime,
+  getKoffi: () => getKoffi,
   statusError: () => statusError,
   toDtype: () => toDtype
 });
@@ -335,7 +353,7 @@ async function getKoffi() {
       specifier
     );
   } catch (err) {
-    throw new JabrError(
+    throw new NativeUnavailable(
       "Backend mode needs Koffi to call the native libjabr C ABI. Install it with your package manager (npm/pnpm/yarn/bun add koffi), or use { target: 'frontend' } to load the standalone WASI module."
     );
   }
@@ -1396,6 +1414,7 @@ __export(index_exports, {
   LUFactor: () => LUFactor,
   LinAlgError: () => LinAlgError,
   MatrixLike: () => MatrixLike,
+  NativeUnavailable: () => NativeUnavailable,
   NumpyAPI: () => NumpyAPI,
   NumpyLinalgAPI: () => NumpyLinalgAPI,
   OpView: () => OpView,
@@ -2056,6 +2075,23 @@ function materializeMatrixLike(src) {
   }
   return out;
 }
+function plainDenseRef(src, what, output = false) {
+  const info = src._denseInfo();
+  if (!info.conj || !isComplex(src.dtype)) {
+    if (!info.transpose) return info.ref;
+    const r = info.ref;
+    return {
+      data: r.data,
+      offset: r.offset,
+      rows: r.cols,
+      cols: r.rows,
+      ld: r.ld,
+      layout: r.layout === 0 ? 1 : 0
+    };
+  }
+  if (output) throw new InvalidArgument(`${what}: cannot write through a conjugated complex view`);
+  return materializeMatrixLike(src)._denseInfo().ref;
+}
 var TriangularView = class _TriangularView extends MatrixLike {
   _base;
   isUpper;
@@ -2177,7 +2213,9 @@ var SymmetricView = class _SymmetricView extends MatrixLike {
       ref: info.ref,
       upper: this.isUpper !== info.transpose,
       herm: this.isHermitian,
-      conjA: info.conj
+      // The opposite triangle of the base storage holds the conjugates of a
+      // Hermitian matrix's entries, so a transposed base flips conjugation.
+      conjA: info.conj !== (this.isHermitian && info.transpose)
     };
   }
   _inTriangle(i, j) {
@@ -2432,6 +2470,368 @@ function copyAsDtypeVector(src, dtype, owner) {
 // typescript/src/blas.ts
 init_types();
 init_errors();
+
+// typescript/src/packed.ts
+init_types();
+init_errors();
+function packedLength(n) {
+  return n * (n + 1) / 2;
+}
+function packedIndex(n, i, j, upper) {
+  if (upper) {
+    return i + j * (j + 1) / 2;
+  }
+  return i + (2 * n - j - 1) * j / 2;
+}
+function inferPackedDtype(source, opts) {
+  if (opts.dtype) return opts.dtype;
+  if (source && source.dtype) return source.dtype;
+  const fromData = source && typeof source === "object" && !ArrayBuffer.isView(source) && "data" in source;
+  const buf = fromData ? source.data : source;
+  if (buf instanceof Float32Array) return "f32";
+  if (buf instanceof Float64Array) return "f64";
+  if (fromData && Array.isArray(buf) && buf.some(isComplexValue)) return "c64";
+  if (Array.isArray(buf) && buf.some((v) => !ArrayBuffer.isView(v) && !Array.isArray(v) && isComplexValue(v)))
+    return "c64";
+  if (source && source.length) {
+    for (let i = 0; i < source.length; i++) {
+      const row = source[i];
+      if (Array.isArray(row) || ArrayBuffer.isView(row)) {
+        for (let j = 0; j < row.length; j++) {
+          const v = row[j];
+          if (isComplexValue(v)) return "c64";
+        }
+      }
+    }
+  }
+  return "f64";
+}
+function isNumericComplex(v) {
+  if (Array.isArray(v)) return v.length === 2 && v.every((x) => typeof x === "number");
+  return isComplexValue(v) && typeof v.re === "number" && typeof v.im === "number";
+}
+function packedDataFromArray(raw, dtype) {
+  const comps = components(dtype);
+  const bad = raw.findIndex((v) => typeof v !== "number" && !isNumericComplex(v));
+  if (bad >= 0) {
+    throw new InvalidArgument(
+      `packed matrix data entry ${bad} (${String(raw[bad])}) is not a number or complex value`
+    );
+  }
+  if (raw.some((v) => typeof v !== "number")) {
+    if (comps !== 2) {
+      throw new InvalidArgument(`packed ${dtype} data must contain only numbers`);
+    }
+    if (raw.some((v) => typeof v === "number")) {
+      throw new InvalidArgument(
+        "packed matrix data mixes numbers and complex values; use only interleaved re, im numbers or only complex entries"
+      );
+    }
+    const data = new (typedArrayFor(dtype))(raw.length * 2);
+    raw.forEach((v, i) => writeScalarAt(data, i * 2, dtype, v));
+    return data;
+  }
+  return typedArrayFor(dtype).from(raw);
+}
+var PackedMatrix = class _PackedMatrix extends MatrixLike {
+  n;
+  dtype;
+  isUpper;
+  unit;
+  _herm;
+  _tri;
+  data;
+  offset;
+  layout = 0;
+  constructor(kind, source, options = {}) {
+    super();
+    this._herm = kind === "herm";
+    this._tri = kind === "tri";
+    const packedSource = source instanceof _PackedMatrix ? source : null;
+    const upper = options.upper !== void 0 ? options.upper : options.uplo !== void 0 ? typeof options.uplo === "boolean" ? options.uplo : String(options.uplo).toUpperCase() !== "L" : packedSource?.isUpper ?? true;
+    this.isUpper = upper;
+    this.unit = Boolean(
+      options.unit ?? (this._tri && packedSource?._tri ? packedSource.unit : false)
+    );
+    const dtype = options.dtype ?? inferPackedDtype(source, options);
+    if (dtype !== "f32" && dtype !== "f64" && dtype !== "c32" && dtype !== "c64") {
+      throw new InvalidArgument(`unsupported dtype ${String(dtype)}`);
+    }
+    this.dtype = dtype;
+    const comps = components(dtype);
+    let n;
+    let data;
+    let offset = options.offset ?? 0;
+    if (packedSource && packedSource.isUpper === upper && packedSource.dtype === dtype && packedSource._kind() === this._kind() && packedSource.unit === this.unit) {
+      n = packedSource.n;
+      data = packedSource.data;
+      offset = options.offset ?? packedSource.offset;
+    } else if (typeof source === "number") {
+      n = source;
+      if (!Number.isInteger(n) || n < 0) {
+        throw new InvalidArgument(`packed matrix order must be a non-negative integer, got ${n}`);
+      }
+      data = new (typedArrayFor(dtype))(packedLength(n) * comps);
+    } else if (source instanceof Float32Array || source instanceof Float64Array) {
+      if (typeof options.n === "number") {
+        n = options.n;
+        data = source;
+      } else {
+        const count = source.length / comps;
+        n = Math.round((Math.sqrt(8 * count + 1) - 1) / 2);
+        if (packedLength(n) !== count)
+          throw new DimensionMismatch("packed matrix buffer length does not match n(n+1)/2");
+        data = source;
+      }
+    } else if (source && typeof source === "object" && !(source instanceof _PackedMatrix) && "data" in source && "n" in source) {
+      n = Number(source.n);
+      const raw = source.data;
+      if (raw instanceof Float32Array || raw instanceof Float64Array) {
+        data = raw;
+      } else if (Array.isArray(raw)) {
+        data = packedDataFromArray(raw, dtype);
+      } else {
+        throw new InvalidArgument(
+          "packed matrix data must be a Float32Array, Float64Array or array"
+        );
+      }
+    } else if (source && typeof source === "object" && typeof source.get === "function" && typeof source.rows === "number" && typeof source.cols === "number") {
+      if (source.rows !== source.cols) {
+        throw new DimensionMismatch(
+          `packed matrix source must be square, got ${source.rows}\xD7${source.cols}`
+        );
+      }
+      n = source.rows;
+      data = new (typedArrayFor(dtype))(packedLength(n) * comps);
+      for (let j = 0; j < n; j++) {
+        const i0 = upper ? 0 : j;
+        const i1 = upper ? j + 1 : n;
+        for (let i = i0; i < i1; i++) {
+          const idx = packedIndex(n, i, j, upper);
+          writeScalarAt(data, idx * comps, dtype, source.get(i, j));
+        }
+      }
+    } else if (Array.isArray(source) || source instanceof Float32Array || source instanceof Float64Array) {
+      if (Array.isArray(source) && source.length > 0 && (Array.isArray(source[0]) || ArrayBuffer.isView(source[0]))) {
+        n = source.length;
+        for (let i = 0; i < n; i++) {
+          if (source[i].length !== n)
+            throw new DimensionMismatch("packed matrix source must be square");
+        }
+        const len = packedLength(n) * comps;
+        data = new (typedArrayFor(dtype))(len);
+        for (let j = 0; j < n; j++) {
+          for (let i = upper ? 0 : j; i < (upper ? j + 1 : n); i++) {
+            const idx = packedIndex(n, i, j, upper);
+            writeScalarAt(data, idx * comps, dtype, source[i][j]);
+          }
+        }
+      } else if (Array.isArray(source)) {
+        data = packedDataFromArray(source, dtype);
+        const count = data.length / comps;
+        n = Math.round((Math.sqrt(8 * count + 1) - 1) / 2);
+        if (packedLength(n) !== count)
+          throw new DimensionMismatch("packed matrix array length does not match n(n+1)/2");
+      } else {
+        throw new InvalidArgument("unsupported packed matrix source");
+      }
+    } else {
+      throw new InvalidArgument("unsupported packed matrix source");
+    }
+    if (!Number.isInteger(n) || n < 0) {
+      throw new InvalidArgument(`packed matrix order must be a non-negative integer, got ${n}`);
+    }
+    if (!Number.isInteger(offset) || offset < 0) {
+      throw new InvalidArgument(
+        `packed matrix offset must be a non-negative integer, got ${offset}`
+      );
+    }
+    if (data.BYTES_PER_ELEMENT !== typedArrayFor(dtype).BYTES_PER_ELEMENT) {
+      throw new InvalidArgument(
+        `packed matrix dtype ${dtype} does not match a ${data.constructor.name} buffer`
+      );
+    }
+    const needed = (offset + packedLength(n)) * comps;
+    if (data.length < needed) {
+      throw new DimensionMismatch(
+        `packed matrix buffer has ${data.length} values; order ${n} needs ${needed}`
+      );
+    }
+    this.n = n;
+    this.data = data;
+    this.offset = offset;
+  }
+  get rows() {
+    return this.n;
+  }
+  get cols() {
+    return this.n;
+  }
+  _kind() {
+    if (this._tri) return "packed-tri";
+    return this._herm ? "packed-herm" : "packed-sym";
+  }
+  _denseInfo() {
+    throw new InvalidArgument(
+      "packed matrices have no dense descriptor; materialize with toMatrix()"
+    );
+  }
+  _inStoredTriangle(i, j) {
+    return this.isUpper ? i <= j : i >= j;
+  }
+  get(i, j) {
+    if (!Number.isInteger(i) || !Number.isInteger(j) || i < 0 || j < 0 || i >= this.n || j >= this.n) {
+      throw new RangeError(
+        `packed matrix index (${i}, ${j}) out of bounds for ${this.n}\xD7${this.n}`
+      );
+    }
+    if (this.unit && i === j && this._tri) return isComplex(this.dtype) ? { re: 1, im: 0 } : 1;
+    let ii = i;
+    let jj = j;
+    let mirrored = false;
+    if (!this._inStoredTriangle(i, j)) {
+      if (this._tri) return isComplex(this.dtype) ? { re: 0, im: 0 } : 0;
+      ii = j;
+      jj = i;
+      mirrored = true;
+    }
+    const idx = packedIndex(this.n, ii, jj, this.isUpper);
+    let v = readScalarAt(this.data, (this.offset + idx) * components(this.dtype), this.dtype);
+    if (mirrored && this._herm && isComplex(this.dtype)) v = conjValue(this.dtype, v);
+    if (this._herm && i === j) v = isComplex(this.dtype) ? v.re : v;
+    return v;
+  }
+  set(i, j, value) {
+    if (!this._inStoredTriangle(i, j)) {
+      throw new InvalidArgument("cannot write outside the stored triangle of a packed matrix");
+    }
+    if (this.unit && i === j && this._tri)
+      throw new InvalidArgument("cannot write the diagonal of a unit packed triangular matrix");
+    let v = value;
+    if (this._herm && i === j && isComplex(this.dtype)) v = { re: toComplex(value).re, im: 0 };
+    const idx = packedIndex(this.n, i, j, this.isUpper);
+    writeScalarAt(this.data, (this.offset + idx) * components(this.dtype), this.dtype, v);
+    return this;
+  }
+  storage() {
+    const comps = components(this.dtype);
+    return this.data.subarray(this.offset * comps, (this.offset + packedLength(this.n)) * comps);
+  }
+  toMatrix() {
+    const out = allocateMatrix(1, this.n, this.n, this.dtype, this._jabr);
+    for (let i = 0; i < this.n; i++) {
+      for (let j = 0; j < this.n; j++) out.set(i, j, this.get(i, j));
+    }
+    return out;
+  }
+  copy() {
+    return this.toMatrix();
+  }
+  toArray() {
+    const out = new Array(this.n);
+    for (let i = 0; i < this.n; i++) {
+      const row = new Array(this.n);
+      for (let j = 0; j < this.n; j++) row[j] = this.get(i, j);
+      out[i] = row;
+    }
+    return out;
+  }
+  transpose() {
+    const M = this.toMatrix().transpose();
+    return M;
+  }
+  adjoint() {
+    const M = this.toMatrix().adjoint();
+    return M;
+  }
+  conj() {
+    return this.toMatrix().conj();
+  }
+};
+var PackedSymmetric = class extends PackedMatrix {
+  constructor(source, options = {}) {
+    super("sym", source, options);
+  }
+};
+var PackedHermitian = class extends PackedMatrix {
+  constructor(source, options = {}) {
+    super("herm", source, options);
+  }
+};
+var PackedTriangular = class extends PackedMatrix {
+  constructor(source, options = {}) {
+    super("tri", source, options);
+  }
+};
+function isPacked(value) {
+  return value instanceof PackedMatrix;
+}
+function rankUpdate(owner, P, x, yOrOptions, maybeOptions) {
+  if (!isPacked(P)) throw new InvalidArgument("rankUpdate expects a packed matrix");
+  let y = null;
+  let opts = {};
+  const isScalarArg = (v) => typeof v === "number" || v && typeof v === "object" && !Array.isArray(v) && !ArrayBuffer.isView(v) && !("get" in v) && "re" in v && "im" in v;
+  if (yOrOptions === void 0 || yOrOptions === null) {
+    opts = maybeOptions ?? {};
+  } else if (isScalarArg(yOrOptions)) {
+    opts = { ...maybeOptions ?? {}, alpha: yOrOptions };
+  } else if (yOrOptions && typeof yOrOptions === "object" && !Array.isArray(yOrOptions) && !ArrayBuffer.isView(yOrOptions) && !("get" in yOrOptions)) {
+    opts = yOrOptions;
+  } else {
+    y = yOrOptions;
+    opts = maybeOptions ?? {};
+  }
+  const dtype = P.dtype;
+  const tag = dtype;
+  const xv = owner._toVector(x, dtype);
+  if (xv.length !== P.n)
+    throw new DimensionMismatch(
+      `rankUpdate: vector length ${xv.length} != packed matrix size ${P.n}`
+    );
+  let yv = null;
+  if (y !== null && y !== void 0) {
+    yv = owner._toVector(y, dtype);
+    if (yv.length !== P.n)
+      throw new DimensionMismatch(`rankUpdate: second vector length ${yv.length} != ${P.n}`);
+  }
+  const alpha = opts.alpha ?? (isComplex(dtype) ? { re: 1, im: 0 } : 1);
+  const tagArg = tag;
+  if (yv) {
+    owner._abi.callStatus(
+      tagArg,
+      "spr2",
+      [
+        { kind: "typedArray", tag, count: packedLength(P.n), dir: "inout", value: P.storage() },
+        { kind: "size", value: P.n },
+        { kind: "int", value: P.isUpper ? 1 : 0 },
+        { kind: "int", value: P._herm ? 1 : 0 },
+        { kind: "vec", value: xv._vecRef() },
+        { kind: "vec", value: yv._vecRef() },
+        { kind: "scalar", value: alpha, tag }
+      ],
+      "i32",
+      "spr2"
+    );
+  } else {
+    owner._abi.callStatus(
+      tagArg,
+      "spr",
+      [
+        { kind: "typedArray", tag, count: packedLength(P.n), dir: "inout", value: P.storage() },
+        { kind: "size", value: P.n },
+        { kind: "int", value: P.isUpper ? 1 : 0 },
+        { kind: "int", value: P._herm ? 1 : 0 },
+        { kind: "vec", value: xv._vecRef() },
+        { kind: "scalar", value: alpha, tag }
+      ],
+      "i32",
+      "spr"
+    );
+  }
+  return P;
+}
+
+// typescript/src/blas.ts
 function parseOp(value, fallback = "N") {
   if (value === void 0) return fallback;
   if (typeof value === "boolean") return value ? "T" : "N";
@@ -2463,10 +2863,16 @@ function parseDiag(value, fallback = "N") {
   }
   throw new InvalidArgument(`invalid diag ${String(value)}`);
 }
-function opCodeFrom(v, conjForT = false) {
+function opCodeFrom(v) {
   if (v === "N") return 0;
-  if (v === "T") return conjForT ? 3 : 1;
+  if (v === "T") return 1;
   return 3;
+}
+function applyOp(M, op) {
+  return op === "N" ? M : op === "T" ? M.transpose() : M.adjoint();
+}
+function opRows(M, trans) {
+  return parseOp(trans, "N") === "N" ? M.rows : M.cols;
 }
 var BLAS = class {
   owner;
@@ -2764,7 +3170,7 @@ var BLAS = class {
       yv = this.vec(y, tag);
       if (yv.length !== m) throw new DimensionMismatch(`gemv: y length ${yv.length} != ${m}`);
     }
-    const ref = Am2._denseInfo().ref;
+    const ref = plainDenseRef(Am2, "gemv");
     const opc = opChar === "N" ? 0 : opChar === "T" ? 1 : 3;
     this.owner._abi.callStatus(
       tag,
@@ -2804,7 +3210,7 @@ var BLAS = class {
       tag,
       "ger",
       [
-        { kind: "mat", value: M._denseInfo().ref, dir: "inout" },
+        { kind: "mat", value: plainDenseRef(M, "blas", true), dir: "inout" },
         { kind: "vec", value: xv._vecRef() },
         { kind: "vec", value: yv._vecRef() },
         { kind: "scalar", value: alpha, tag },
@@ -2842,7 +3248,7 @@ var BLAS = class {
       M.dtype,
       "symv",
       [
-        { kind: "mat", value: M._denseInfo().ref },
+        { kind: "mat", value: plainDenseRef(M, "blas") },
         { kind: "int", value: upper ? 1 : 0 },
         { kind: "int", value: herm ? 1 : 0 },
         { kind: "int", value: conjA ? 1 : 0 },
@@ -2870,12 +3276,12 @@ var BLAS = class {
     const xv = this.vec(x, M.dtype);
     if (M.rows !== M.cols || xv.length !== M.rows)
       throw new DimensionMismatch(`${name}: dimension mismatch`);
-    const opCode2 = opCodeFrom(op, true);
+    const opCode2 = opCodeFrom(op);
     this.owner._abi.callStatus(
       M.dtype,
       name,
       [
-        { kind: "mat", value: M._denseInfo().ref },
+        { kind: "mat", value: plainDenseRef(M, "blas") },
         { kind: "int", value: upper ? 1 : 0 },
         { kind: "int", value: opCode2 },
         { kind: "int", value: unit ? 1 : 0 },
@@ -2902,7 +3308,7 @@ var BLAS = class {
       M.dtype,
       "syr",
       [
-        { kind: "mat", value: M._denseInfo().ref, dir: "inout" },
+        { kind: "mat", value: plainDenseRef(M, "blas", true), dir: "inout" },
         { kind: "int", value: upper ? 1 : 0 },
         { kind: "int", value: herm ? 1 : 0 },
         { kind: "vec", value: xv._vecRef() },
@@ -2930,7 +3336,7 @@ var BLAS = class {
       M.dtype,
       "syr2",
       [
-        { kind: "mat", value: M._denseInfo().ref, dir: "inout" },
+        { kind: "mat", value: plainDenseRef(M, "blas", true), dir: "inout" },
         { kind: "int", value: upper ? 1 : 0 },
         { kind: "int", value: herm ? 1 : 0 },
         { kind: "vec", value: xv._vecRef() },
@@ -2957,7 +3363,7 @@ var BLAS = class {
       tag,
       "gbmv",
       [
-        { kind: "mat", value: ABm._denseInfo().ref },
+        { kind: "mat", value: plainDenseRef(ABm, "blas") },
         { kind: "size", value: m },
         { kind: "size", value: kl },
         { kind: "size", value: ku },
@@ -2985,7 +3391,7 @@ var BLAS = class {
       AB.dtype,
       "sbmv",
       [
-        { kind: "mat", value: AB._denseInfo().ref },
+        { kind: "mat", value: plainDenseRef(AB, "blas") },
         { kind: "size", value: k },
         { kind: "int", value: upper ? 1 : 0 },
         { kind: "int", value: herm ? 1 : 0 },
@@ -3028,10 +3434,17 @@ var BLAS = class {
     return yv;
   }
   tbmv(alpha, ab, k, x, opts = {}) {
-    return this._tbm("tbmv", ab, k, x, opts);
+    return this._scaleResult(alpha, this._tbm("tbmv", ab, k, x, opts));
   }
   tbsv(alpha, ab, k, x, opts = {}) {
-    return this._tbm("tbsv", ab, k, x, opts);
+    return this._scaleResult(alpha, this._tbm("tbsv", ab, k, x, opts));
+  }
+  /** x = alpha*x after a triangular product/solve (op(A)^{-1}(alpha x) = alpha op(A)^{-1} x). */
+  _scaleResult(alpha, xv) {
+    const z = toComplex(alpha);
+    const one = z.re === 1 && z.im === 0;
+    if (!one) this.scal(alpha, xv);
+    return xv;
   }
   _tbm(name, ab, k, x, opts) {
     const upper = parseUplo(opts.uplo ?? opts.upper, "U") === "U";
@@ -3043,10 +3456,10 @@ var BLAS = class {
       AB.dtype,
       name,
       [
-        { kind: "mat", value: AB._denseInfo().ref },
+        { kind: "mat", value: plainDenseRef(AB, "blas") },
         { kind: "size", value: k },
         { kind: "int", value: upper ? 1 : 0 },
-        { kind: "int", value: opCodeFrom(op, true) },
+        { kind: "int", value: opCodeFrom(op) },
         { kind: "int", value: unit ? 1 : 0 },
         { kind: "vec", value: xv._vecRef(), dir: "inout" }
       ],
@@ -3056,10 +3469,10 @@ var BLAS = class {
     return xv;
   }
   tpmv(alpha, P, x, opts = {}) {
-    return this._tpm("tpmv", P, x, opts);
+    return this._scaleResult(alpha, this._tpm("tpmv", P, x, opts));
   }
   tpsv(alpha, P, x, opts = {}) {
-    return this._tpm("tpsv", P, x, opts);
+    return this._scaleResult(alpha, this._tpm("tpsv", P, x, opts));
   }
   _tpm(name, P, x, opts) {
     const info = packedStorageInfo(P, opts);
@@ -3076,7 +3489,7 @@ var BLAS = class {
         { kind: "typedArray", tag, count: info.count, dir: "inout", value: info.storage },
         { kind: "size", value: info.n },
         { kind: "int", value: info.upper ? 1 : 0 },
-        { kind: "int", value: opCodeFrom(op, true) },
+        { kind: "int", value: opCodeFrom(op) },
         { kind: "int", value: unit ? 1 : 0 },
         { kind: "vec", value: xv._vecRef(), dir: "inout" }
       ],
@@ -3111,8 +3524,8 @@ var BLAS = class {
         { kind: "int", value: info.upper ? 1 : 0 },
         { kind: "int", value: info.herm ? 1 : 0 },
         { kind: "int", value: opts.conj_a ? 1 : 0 },
-        { kind: "mat", value: Bm._denseInfo().ref },
-        { kind: "mat", value: C._denseInfo().ref, dir: "inout" },
+        { kind: "mat", value: plainDenseRef(Bm, "blas") },
+        { kind: "mat", value: plainDenseRef(C, "blas", true), dir: "inout" },
         { kind: "scalar", value: alpha, tag },
         { kind: "scalar", value: beta, tag },
         { kind: "int", value: left ? 1 : 0 }
@@ -3141,9 +3554,9 @@ var BLAS = class {
         { kind: "typedArray", tag, count: info.count, value: info.storage },
         { kind: "size", value: info.n },
         { kind: "int", value: info.upper ? 1 : 0 },
-        { kind: "int", value: opCodeFrom(parseOp(opts.transa ?? opts.trans, "N"), true) },
+        { kind: "int", value: opCodeFrom(parseOp(opts.transa ?? opts.trans, "N")) },
         { kind: "int", value: unit ? 1 : 0 },
-        { kind: "mat", value: Xm._denseInfo().ref, dir: "inout" },
+        { kind: "mat", value: plainDenseRef(Xm, "blas", true), dir: "inout" },
         { kind: "scalar", value: alpha, tag },
         { kind: "int", value: left ? 1 : 0 }
       ],
@@ -3153,15 +3566,13 @@ var BLAS = class {
     return Xm;
   }
   gemmt(opA, opB, alpha, A, B, beta = 0, opts = {}) {
-    const Am = this.mat(A);
-    const Bm = this.mat(B);
+    const Am = applyOp(this.mat(A), parseOp(opA, "N"));
+    const Bm = applyOp(this.mat(B), parseOp(opB, "N"));
     const C = this.owner.zeros(Am.rows, Am.rows, { dtype: promoteDtype(Am.dtype, Bm.dtype) });
     this.owner.gemmtInto(C, Am, Bm, {
       alpha,
       beta,
-      uplo: parseUplo(opts.uplo ?? opts.upper, "U"),
-      transa: parseOp(opA, "N"),
-      transb: parseOp(opB, "N")
+      uplo: parseUplo(opts.uplo ?? opts.upper, "U")
     });
     return C;
   }
@@ -3171,8 +3582,8 @@ var BLAS = class {
     const Bm = this.mat(B);
     const opa = parseOp(opA, "N");
     const opb = parseOp(opB, "N");
-    const Aview = opa === "N" ? Am : opa === "T" ? Am.transpose() : Am.adjoint();
-    const Bview = opb === "N" ? Bm : opb === "T" ? Bm.transpose() : Bm.adjoint();
+    const Aview = applyOp(Am, opa);
+    const Bview = applyOp(Bm, opb);
     const C = this.owner.mul(Aview, Bview, { alpha });
     return C;
   }
@@ -3211,7 +3622,8 @@ var BLAS = class {
   }
   syrk(uplo, trans, alpha, A, beta = 0) {
     const Am = this.mat(A);
-    const C = this.owner.zeros(Am.rows, Am.rows, { dtype: Am.dtype, layout: "row" });
+    const n = opRows(Am, trans);
+    const C = this.owner.zeros(n, n, { dtype: Am.dtype, layout: "row" });
     this.owner.syrkInto(C, Am, {
       uplo: parseUplo(uplo, "U") === "U" ? "U" : "L",
       trans: parseOp(trans, "N"),
@@ -3222,7 +3634,8 @@ var BLAS = class {
   }
   herk(uplo, trans, alpha, A, beta = 0) {
     const Am = this.mat(A);
-    const C = this.owner.zeros(Am.rows, Am.rows, { dtype: Am.dtype, layout: "row" });
+    const n = opRows(Am, trans);
+    const C = this.owner.zeros(n, n, { dtype: Am.dtype, layout: "row" });
     this.owner.herkInto(C, Am, {
       uplo: parseUplo(uplo, "U") === "U" ? "U" : "L",
       trans: parseOp(trans, "N"),
@@ -3234,7 +3647,8 @@ var BLAS = class {
   syr2k(uplo, trans, alpha, A, B, beta = 0) {
     const Am = this.mat(A);
     const Bm = this.mat(B);
-    const C = this.owner.zeros(Am.rows, Am.rows, {
+    const n = opRows(Am, trans);
+    const C = this.owner.zeros(n, n, {
       dtype: promoteDtype(Am.dtype, Bm.dtype),
       layout: "row"
     });
@@ -3249,7 +3663,8 @@ var BLAS = class {
   her2k(uplo, trans, alpha, A, B, beta = 0) {
     const Am = this.mat(A);
     const Bm = this.mat(B);
-    const C = this.owner.zeros(Am.rows, Am.rows, {
+    const n = opRows(Am, trans);
+    const C = this.owner.zeros(n, n, {
       dtype: promoteDtype(Am.dtype, Bm.dtype),
       layout: "row"
     });
@@ -3310,11 +3725,23 @@ function packedStorageInfo(P, opts = {}) {
     };
   }
   if (P instanceof Float32Array || P instanceof Float64Array || Array.isArray(P)) {
-    const tag = opts.dtype ?? (P instanceof Float32Array ? "f32" : "f64");
+    const tag = opts.dtype ?? (P instanceof Float32Array ? "f32" : Array.isArray(P) && P.some((v) => typeof v !== "number") ? "c64" : "f64");
+    if (Array.isArray(P)) P = packedDataFromArray(P, tag);
     const n = opts.n ?? opts.size;
     if (!Number.isInteger(n) || n < 0)
       throw new InvalidArgument("packed BLAS call requires { n } with a flat buffer");
     const count = n * (n + 1) / 2;
+    if ((P instanceof Float32Array || P instanceof Float64Array) && P.BYTES_PER_ELEMENT !== typedArrayFor(tag).BYTES_PER_ELEMENT) {
+      throw new InvalidArgument(
+        `packed buffer is a ${P.constructor.name}, which does not match dtype ${tag}`
+      );
+    }
+    const needed = count * components(tag);
+    if (P.length < needed) {
+      throw new DimensionMismatch(
+        `packed buffer has ${P.length} values; order ${n} (${tag}) needs ${needed}`
+      );
+    }
     return {
       tag,
       storage: P,
@@ -3488,7 +3915,7 @@ var NumpyLinalgAPI = class {
     const A = this._matrixOperand(a);
     if (A.rows !== A.cols)
       throw new DimensionMismatch(`det requires a square matrix, got ${A.rows}\xD7${A.cols}`);
-    return owner.lu(A, { check: opts.check ?? true, threads: opts.threads, ws: opts.ws ?? opts.workspace }).det();
+    return owner.lu(A, { check: opts.check ?? false, threads: opts.threads, ws: opts.ws ?? opts.workspace }).det();
   }
   slogdet(a, opts = {}) {
     const owner = this.owner;
@@ -3500,16 +3927,19 @@ var NumpyLinalgAPI = class {
     const tag = A.dtype;
     let logabs = 0;
     let zero = false;
+    let nan = false;
     let sign = isComplex(tag) ? { re: 1, im: 0 } : 1;
     for (let i = 0; i < n; i++) {
       const v = F.factors.get(i, i);
+      const c = toComplex(v);
+      if (Number.isNaN(c.re) || Number.isNaN(c.im)) nan = true;
       const aVal = absScalar(tag, v);
       if (aVal === 0) {
         zero = true;
       } else {
         logabs += Math.log(aVal);
         const z = toComplex(v);
-        sign = mulScalar(tag, sign, { re: z.re / aVal, im: z.im / aVal });
+        sign = mulScalar(tag, sign, unitComplex(z));
       }
     }
     const p = F.p;
@@ -3518,6 +3948,8 @@ var NumpyLinalgAPI = class {
       for (let j = i + 1; j < p.length; j++) if (p[i] > p[j]) parity ^= 1;
     }
     if (parity) sign = negScalar(tag, sign);
+    if (nan || Number.isNaN(logabs) || zero && logabs === Infinity)
+      return [isComplex(tag) ? { re: NaN, im: NaN } : NaN, NaN];
     if (zero) return [isComplex(tag) ? { re: 0, im: 0 } : 0, -Infinity];
     return [isComplex(tag) ? sign : Number(sign.re ?? sign), logabs];
   }
@@ -4754,304 +5186,6 @@ function createNumpy(owner) {
   return new NumpyAPI(owner);
 }
 
-// typescript/src/packed.ts
-init_types();
-init_errors();
-function packedLength(n) {
-  return n * (n + 1) / 2;
-}
-function packedIndex(n, i, j, upper) {
-  if (upper) {
-    return i + j * (j + 1) / 2;
-  }
-  return i + (2 * n - j - 1) * j / 2;
-}
-function inferPackedDtype(source, opts) {
-  if (opts.dtype) return opts.dtype;
-  if (source && source.dtype) return source.dtype;
-  if (source && source.length) {
-    for (let i = 0; i < source.length; i++) {
-      const row = source[i];
-      if (Array.isArray(row) || ArrayBuffer.isView(row)) {
-        for (let j = 0; j < row.length; j++) {
-          const v = row[j];
-          if (isComplexValue(v)) return "c64";
-        }
-      }
-    }
-  }
-  return "f64";
-}
-var PackedMatrix = class extends MatrixLike {
-  n;
-  dtype;
-  isUpper;
-  unit;
-  _herm;
-  _tri;
-  data;
-  offset;
-  layout = 0;
-  constructor(kind, source, options = {}) {
-    super();
-    this._herm = kind === "herm";
-    this._tri = kind === "tri";
-    const upper = options.upper !== void 0 ? options.upper : options.uplo !== void 0 ? typeof options.uplo === "boolean" ? options.uplo : String(options.uplo).toUpperCase() !== "L" : true;
-    this.isUpper = upper;
-    this.unit = Boolean(options.unit);
-    const dtype = options.dtype ?? inferPackedDtype(source, options);
-    if (dtype !== "f32" && dtype !== "f64" && dtype !== "c32" && dtype !== "c64") {
-      throw new InvalidArgument(`unsupported dtype ${String(dtype)}`);
-    }
-    this.dtype = dtype;
-    const comps = components(dtype);
-    let n;
-    let data;
-    let offset = options.offset ?? 0;
-    if (typeof source === "number") {
-      n = source;
-      data = new (typedArrayFor(dtype))(packedLength(n) * comps);
-    } else if (source instanceof Float32Array || source instanceof Float64Array) {
-      if (typeof options.n === "number") {
-        n = options.n;
-        data = source;
-      } else {
-        const count = source.length / comps;
-        n = Math.round((Math.sqrt(8 * count + 1) - 1) / 2);
-        if (packedLength(n) !== count)
-          throw new DimensionMismatch("packed matrix buffer length does not match n(n+1)/2");
-        data = source;
-      }
-    } else if (source && typeof source === "object" && "data" in source && "n" in source) {
-      n = Number(source.n);
-      data = source.data;
-      if (source.dtype && !options.dtype) this.dtype = source.dtype;
-    } else if (source && typeof source === "object" && typeof source.get === "function" && typeof source.rows === "number" && typeof source.cols === "number") {
-      if (source.rows !== source.cols) {
-        throw new DimensionMismatch(
-          `packed matrix source must be square, got ${source.rows}\xD7${source.cols}`
-        );
-      }
-      n = source.rows;
-      data = new (typedArrayFor(dtype))(packedLength(n) * comps);
-      for (let j = 0; j < n; j++) {
-        const i0 = upper ? 0 : j;
-        const i1 = upper ? j + 1 : n;
-        for (let i = i0; i < i1; i++) {
-          const idx = packedIndex(n, i, j, upper);
-          writeScalarAt(data, idx * comps, dtype, source.get(i, j));
-        }
-      }
-    } else if (Array.isArray(source) || source instanceof Float32Array || source instanceof Float64Array) {
-      if (Array.isArray(source) && source.length > 0 && (Array.isArray(source[0]) || ArrayBuffer.isView(source[0]))) {
-        n = source.length;
-        for (let i = 0; i < n; i++) {
-          if (source[i].length !== n)
-            throw new DimensionMismatch("packed matrix source must be square");
-        }
-        const len = packedLength(n) * comps;
-        data = new (typedArrayFor(dtype))(len);
-        for (let j = 0; j < n; j++) {
-          for (let i = upper ? 0 : j; i < (upper ? j + 1 : n); i++) {
-            const idx = packedIndex(n, i, j, upper);
-            writeScalarAt(data, idx * comps, dtype, source[i][j]);
-          }
-        }
-      } else if (Array.isArray(source)) {
-        const flat = source;
-        const count = flat.length / comps;
-        n = Math.round((Math.sqrt(8 * count + 1) - 1) / 2);
-        data = new (typedArrayFor(dtype))(flat.length);
-        for (let i = 0; i < flat.length; i++) data[i] = Number(flat[i]);
-      } else {
-        throw new InvalidArgument("unsupported packed matrix source");
-      }
-    } else {
-      throw new InvalidArgument("unsupported packed matrix source");
-    }
-    const needed = (offset + packedLength(n)) * comps;
-    if (data.length < needed) {
-      if (source instanceof Float32Array || source instanceof Float64Array) {
-        throw new DimensionMismatch("packed matrix buffer is too small");
-      }
-      const grown = new (typedArrayFor(dtype))(needed);
-      grown.set(data);
-      data = grown;
-    }
-    this.n = n;
-    this.data = data;
-    this.offset = offset;
-  }
-  get rows() {
-    return this.n;
-  }
-  get cols() {
-    return this.n;
-  }
-  _kind() {
-    if (this._tri) return "packed-tri";
-    return this._herm ? "packed-herm" : "packed-sym";
-  }
-  _denseInfo() {
-    throw new InvalidArgument(
-      "packed matrices have no dense descriptor; materialize with toMatrix()"
-    );
-  }
-  _inStoredTriangle(i, j) {
-    return this.isUpper ? i <= j : i >= j;
-  }
-  get(i, j) {
-    if (!Number.isInteger(i) || !Number.isInteger(j) || i < 0 || j < 0 || i >= this.n || j >= this.n) {
-      throw new RangeError(
-        `packed matrix index (${i}, ${j}) out of bounds for ${this.n}\xD7${this.n}`
-      );
-    }
-    if (this.unit && i === j && this._tri) return isComplex(this.dtype) ? { re: 1, im: 0 } : 1;
-    let ii = i;
-    let jj = j;
-    let mirrored = false;
-    if (!this._inStoredTriangle(i, j)) {
-      if (this._tri) return isComplex(this.dtype) ? { re: 0, im: 0 } : 0;
-      ii = j;
-      jj = i;
-      mirrored = true;
-    }
-    const idx = packedIndex(this.n, ii, jj, this.isUpper);
-    let v = readScalarAt(this.data, (this.offset + idx) * components(this.dtype), this.dtype);
-    if (mirrored && this._herm && isComplex(this.dtype)) v = conjValue(this.dtype, v);
-    if (this._herm && i === j) v = isComplex(this.dtype) ? v.re : v;
-    return v;
-  }
-  set(i, j, value) {
-    if (!this._inStoredTriangle(i, j)) {
-      throw new InvalidArgument("cannot write outside the stored triangle of a packed matrix");
-    }
-    if (this.unit && i === j && this._tri)
-      throw new InvalidArgument("cannot write the diagonal of a unit packed triangular matrix");
-    let v = value;
-    if (this._herm && i === j && isComplex(this.dtype)) v = { re: toComplex(value).re, im: 0 };
-    const idx = packedIndex(this.n, i, j, this.isUpper);
-    writeScalarAt(this.data, (this.offset + idx) * components(this.dtype), this.dtype, v);
-    return this;
-  }
-  storage() {
-    const comps = components(this.dtype);
-    return this.data.subarray(this.offset * comps, (this.offset + packedLength(this.n)) * comps);
-  }
-  toMatrix() {
-    const out = allocateMatrix(1, this.n, this.n, this.dtype, this._jabr);
-    for (let i = 0; i < this.n; i++) {
-      for (let j = 0; j < this.n; j++) out.set(i, j, this.get(i, j));
-    }
-    return out;
-  }
-  copy() {
-    return this.toMatrix();
-  }
-  toArray() {
-    const out = new Array(this.n);
-    for (let i = 0; i < this.n; i++) {
-      const row = new Array(this.n);
-      for (let j = 0; j < this.n; j++) row[j] = this.get(i, j);
-      out[i] = row;
-    }
-    return out;
-  }
-  transpose() {
-    const M = this.toMatrix().transpose();
-    return M;
-  }
-  adjoint() {
-    const M = this.toMatrix().adjoint();
-    return M;
-  }
-  conj() {
-    return this.toMatrix().conj();
-  }
-};
-var PackedSymmetric = class extends PackedMatrix {
-  constructor(source, options = {}) {
-    super("sym", source, options);
-  }
-};
-var PackedHermitian = class extends PackedMatrix {
-  constructor(source, options = {}) {
-    super("herm", source, options);
-  }
-};
-var PackedTriangular = class extends PackedMatrix {
-  constructor(source, options = {}) {
-    super("tri", source, options);
-  }
-};
-function isPacked(value) {
-  return value instanceof PackedMatrix;
-}
-function rankUpdate(owner, P, x, yOrOptions, maybeOptions) {
-  if (!isPacked(P)) throw new InvalidArgument("rankUpdate expects a packed matrix");
-  let y = null;
-  let opts = {};
-  const isScalarArg = (v) => typeof v === "number" || v && typeof v === "object" && !Array.isArray(v) && !ArrayBuffer.isView(v) && !("get" in v) && "re" in v && "im" in v;
-  if (yOrOptions === void 0 || yOrOptions === null) {
-    opts = maybeOptions ?? {};
-  } else if (isScalarArg(yOrOptions)) {
-    opts = { ...maybeOptions ?? {}, alpha: yOrOptions };
-  } else if (yOrOptions && typeof yOrOptions === "object" && !Array.isArray(yOrOptions) && !ArrayBuffer.isView(yOrOptions) && !("get" in yOrOptions)) {
-    opts = yOrOptions;
-  } else {
-    y = yOrOptions;
-    opts = maybeOptions ?? {};
-  }
-  const dtype = P.dtype;
-  const tag = dtype;
-  const xv = owner._toVector(x, dtype);
-  if (xv.length !== P.n)
-    throw new DimensionMismatch(
-      `rankUpdate: vector length ${xv.length} != packed matrix size ${P.n}`
-    );
-  let yv = null;
-  if (y !== null && y !== void 0) {
-    yv = owner._toVector(y, dtype);
-    if (yv.length !== P.n)
-      throw new DimensionMismatch(`rankUpdate: second vector length ${yv.length} != ${P.n}`);
-  }
-  const alpha = opts.alpha ?? (isComplex(dtype) ? { re: 1, im: 0 } : 1);
-  const tagArg = tag;
-  if (yv) {
-    owner._abi.callStatus(
-      tagArg,
-      "spr2",
-      [
-        { kind: "typedArray", tag, count: packedLength(P.n), dir: "inout", value: P.storage() },
-        { kind: "size", value: P.n },
-        { kind: "int", value: P.isUpper ? 1 : 0 },
-        { kind: "int", value: P._herm ? 1 : 0 },
-        { kind: "vec", value: xv._vecRef() },
-        { kind: "vec", value: yv._vecRef() },
-        { kind: "scalar", value: alpha, tag }
-      ],
-      "i32",
-      "spr2"
-    );
-  } else {
-    owner._abi.callStatus(
-      tagArg,
-      "spr",
-      [
-        { kind: "typedArray", tag, count: packedLength(P.n), dir: "inout", value: P.storage() },
-        { kind: "size", value: P.n },
-        { kind: "int", value: P.isUpper ? 1 : 0 },
-        { kind: "int", value: P._herm ? 1 : 0 },
-        { kind: "vec", value: xv._vecRef() },
-        { kind: "scalar", value: alpha, tag }
-      ],
-      "i32",
-      "spr"
-    );
-  }
-  return P;
-}
-
 // typescript/src/jabr.ts
 var import_meta = {};
 function moduleBaseUrl() {
@@ -5131,11 +5265,35 @@ function opCode(transpose, conj) {
 function denseOpCode(info) {
   return opCode(info.transpose, info.conj);
 }
+function transCode(op) {
+  return op === "N" ? 0 : op === "T" ? 1 : 3;
+}
 function triOpCode(tri) {
   return opCode(tri.transpose, tri.conj);
 }
 function scalarOne(dtype) {
   return isComplex(dtype) ? { re: 1, im: 0 } : 1;
+}
+function signedLogabs(dtype, logabs, sign) {
+  const sc = toComplex(sign);
+  if (Number.isNaN(logabs) || Number.isNaN(sc.re) || Number.isNaN(sc.im)) {
+    return [NaN, isComplex(dtype) ? { re: NaN, im: NaN } : NaN];
+  }
+  if (logabs === -Infinity) return [-Infinity, isComplex(dtype) ? { re: 0, im: 0 } : 0];
+  return [logabs, isComplex(dtype) ? sign : sign];
+}
+function logdetFromParts(la, s) {
+  if (typeof s === "number") {
+    if (s === 0) return -Infinity;
+    if (s < 0) {
+      throw new InvalidArgument(
+        "logdet: the determinant is negative, so its logarithm is not real; use logabsdet"
+      );
+    }
+    return la;
+  }
+  if (s.re === 0 && s.im === 0) return { re: -Infinity, im: 0 };
+  return { re: la, im: Math.atan2(s.im, s.re) };
 }
 function scalarZero(dtype) {
   return isComplex(dtype) ? { re: 0, im: 0 } : 0;
@@ -5216,8 +5374,8 @@ function symmetrySource(A, uploOption) {
     upper = s.upper;
     herm = s.herm;
   } else if (A._kind() === "packed-sym" || A._kind() === "packed-herm") {
-    upper = true;
-    herm = A._herm === true;
+    upper = A.isUpper;
+    herm = A._kind() === "packed-herm";
   } else {
     upper = normalizeUplo(uploOption ?? "U") === "U";
     herm = true;
@@ -5376,15 +5534,13 @@ var CholeskyFactor = class extends DenseFactorization {
       logabs += Math.log(a);
       const z = toComplex(v);
       if (a !== 0) {
-        sign = mulScalar(this.dtype, sign, { re: z.re / a, im: z.im / a });
+        sign = mulScalar(this.dtype, sign, unitComplex(z));
       }
     }
-    return [logabs, isComplex(this.dtype) ? sign : sign];
+    return signedLogabs(this.dtype, logabs, sign);
   }
   logdet() {
-    const [la, s] = this.logabsdet();
-    const realSign = typeof s === "number" ? s : s.re;
-    return la + Math.log(realSign);
+    return this.logabsdet()[0];
   }
 };
 var LDLTFactor = class extends DenseFactorization {
@@ -5618,10 +5774,10 @@ var LDLTFactor = class extends DenseFactorization {
       logabs += Math.log(a);
       if (a !== 0) {
         const z = toComplex(v);
-        sign = mulScalar(this.dtype, sign, { re: z.re / a, im: z.im / a });
+        sign = mulScalar(this.dtype, sign, unitComplex(z));
       }
     }
-    return [logabs, isComplex(this.dtype) ? sign : sign];
+    return signedLogabs(this.dtype, logabs, sign);
   }
   detParts() {
     const n = this._n;
@@ -5813,10 +5969,10 @@ var LUFactor = class extends DenseFactorization {
       logabs += Math.log(a);
       if (a !== 0) {
         const z = toComplex(v);
-        sign = mulScalar(this.dtype, sign, { re: z.re / a, im: z.im / a });
+        sign = mulScalar(this.dtype, sign, unitComplex(z));
       }
     }
-    return [logabs, isComplex(this.dtype) ? sign : sign];
+    return signedLogabs(this.dtype, logabs, sign);
   }
 };
 var QRFactor = class extends DenseFactorization {
@@ -6027,11 +6183,11 @@ var QRFactor = class extends DenseFactorization {
       const a = absScalar(this.dtype, v);
       if (a !== 0) {
         const z = toComplex(v);
-        sign = mulScalar(this.dtype, sign, { re: z.re / a, im: z.im / a });
+        sign = mulScalar(this.dtype, sign, unitComplex(z));
       }
     }
     if (neg) sign = negScalar(this.dtype, sign);
-    return [logabs, isComplex(this.dtype) ? sign : sign];
+    return signedLogabs(this.dtype, logabs, sign);
   }
 };
 var LQFactor = class extends DenseFactorization {
@@ -6202,13 +6358,13 @@ var LQFactor = class extends DenseFactorization {
       logabs += Math.log(a);
       if (a !== 0) {
         const z = toComplex(v);
-        sign = mulScalar(this.dtype, sign, { re: z.re / a, im: z.im / a });
+        sign = mulScalar(this.dtype, sign, unitComplex(z));
       }
     }
     let neg = false;
     for (const t of this._qr.tau) if (!isZeroScalar(this.dtype, t)) neg = !neg;
     if (neg) sign = negScalar(this.dtype, sign);
-    return [logabs, isComplex(this.dtype) ? sign : sign];
+    return signedLogabs(this.dtype, logabs, sign);
   }
 };
 function complexDtypeOf(tag) {
@@ -6902,6 +7058,8 @@ var Jabr = class {
       for (let j = 0; j < i; j++) {
         if (!this._scalarEq(M.dtype, M.get(i, j), M.get(j, i))) return false;
       }
+      const d = toComplex(M.get(i, i));
+      if (Number.isNaN(d.re) || Number.isNaN(d.im)) return false;
     }
     return true;
   }
@@ -6914,7 +7072,9 @@ var Jabr = class {
         const conj = isComplex(M.dtype) ? conjValue(M.dtype, v) : v;
         if (!this._scalarEq(M.dtype, M.get(i, j), conj)) return false;
       }
-      if (isComplex(M.dtype) && toComplex(M.get(i, i)).im !== 0) return false;
+      const d = toComplex(M.get(i, i));
+      if (Number.isNaN(d.re) || Number.isNaN(d.im)) return false;
+      if (isComplex(M.dtype) && d.im !== 0) return false;
     }
     return true;
   }
@@ -6946,12 +7106,18 @@ var Jabr = class {
     return true;
   }
   isposdef(A, opts = {}) {
+    const M = isMatrixLike(A) ? A : this._toMatrix(A, void 0);
+    if (M.rows !== M.cols) return false;
+    const kind = M._kind();
+    const structured = M instanceof SymmetricView || kind === "sym" || kind === "packed-sym" || kind === "packed-herm";
+    if (!structured && !this.ishermitian(M)) return false;
+    if (isComplex(M.dtype) && !symmetrySource(M, opts.uplo).herm) return false;
     try {
-      const M = isMatrixLike(A) ? A : this._toMatrix(A, void 0);
       this.cholesky(M, { ...opts, check: true });
       return true;
-    } catch {
-      return false;
+    } catch (err) {
+      if (err instanceof PosDefError) return false;
+      throw err;
     }
   }
   // Packed constructors are wired in packed.ts through the owner interface.
@@ -7525,7 +7691,8 @@ var Jabr = class {
     return C;
   }
   gemmt(A, B, opts = {}) {
-    const C = this.zeros(A.rows, A.rows, {
+    const n = this._parseTrans(opts.transa) === "N" ? A.rows : A.cols;
+    const C = this.zeros(n, n, {
       dtype: promoteDtype(A.dtype, B.dtype),
       layout: A.layout === 0 ? "row" : "col"
     });
@@ -7550,9 +7717,9 @@ var Jabr = class {
       cOut,
       upper,
       ra.info.ref,
-      denseOpCode(ra.info),
+      denseOpCode(ra.info) ^ transCode(this._parseTrans(opts.transa)),
       rb.info.ref,
-      denseOpCode(rb.info),
+      denseOpCode(rb.info) ^ transCode(this._parseTrans(opts.transb)),
       alpha,
       beta,
       threads
@@ -7560,7 +7727,8 @@ var Jabr = class {
     return C;
   }
   syrk(A, opts = {}) {
-    const C = this.zeros(A.rows, A.rows, { dtype: A.dtype, layout: "row" });
+    const n = this._rankkOrder(A, opts);
+    const C = this.zeros(n, n, { dtype: A.dtype, layout: "row" });
     this.syrkInto(C, A, opts);
     return C;
   }
@@ -7568,7 +7736,8 @@ var Jabr = class {
     return this._rankkInto(C, A, null, false, opts, "syrk");
   }
   syr2k(A, B, opts = {}) {
-    const C = this.zeros(A.rows, A.rows, { dtype: promoteDtype(A.dtype, B.dtype), layout: "row" });
+    const n = this._rankkOrder(A, opts);
+    const C = this.zeros(n, n, { dtype: promoteDtype(A.dtype, B.dtype), layout: "row" });
     this.syr2kInto(C, A, B, opts);
     return C;
   }
@@ -7576,7 +7745,8 @@ var Jabr = class {
     return this._rankkInto(C, A, B, false, opts, "syr2k");
   }
   herk(A, opts = {}) {
-    const C = this.zeros(A.rows, A.rows, { dtype: A.dtype, layout: "row" });
+    const n = this._rankkOrder(A, opts);
+    const C = this.zeros(n, n, { dtype: A.dtype, layout: "row" });
     this.herkInto(C, A, opts);
     return C;
   }
@@ -7584,25 +7754,36 @@ var Jabr = class {
     return this._rankkInto(C, A, null, true, opts, "herk");
   }
   her2k(A, B, opts = {}) {
-    const C = this.zeros(A.rows, A.rows, { dtype: promoteDtype(A.dtype, B.dtype), layout: "row" });
+    const n = this._rankkOrder(A, opts);
+    const C = this.zeros(n, n, { dtype: promoteDtype(A.dtype, B.dtype), layout: "row" });
     this.her2kInto(C, A, B, opts);
     return C;
   }
   her2kInto(C, A, B, opts = {}) {
     return this._rankkInto(C, A, B, true, opts, "her2k");
   }
+  /** Order of a rank-k result: rows of op(A) for the `trans` option. */
+  _rankkOrder(A, opts) {
+    return this._parseTrans(opts.trans ?? opts.transa) === "N" ? A.rows : A.cols;
+  }
   _rankkInto(C, A, B, herm, opts, what) {
     const tag = promoteDtype(C.dtype, A.dtype, ...B ? [B.dtype] : []);
     const upper = this._parseUploDefault(opts.uplo, "L") === "U";
     const trans = opts.trans ?? opts.transa ?? "N";
     const opA = this._parseTrans(trans);
-    let opCodeA = opA === "N" ? 0 : opA === "T" ? 1 : 3;
-    if (herm && opA === "T") opCodeA = 3;
+    const hermCode = (t, flag) => {
+      if (t === "N") return 0;
+      if (t === "T" && isComplex(tag))
+        throw new InvalidArgument(
+          `${what}: ${flag}='T' is not supported for complex data; use 'C'`
+        );
+      return 3;
+    };
+    const opCodeA = herm ? hermCode(opA, "trans") : opA === "N" ? 0 : opA === "T" ? 1 : 3;
     let opCodeB = 0;
     if (B) {
       const tb = this._parseTrans(opts.transb ?? trans);
-      opCodeB = tb === "N" ? 0 : tb === "T" ? 1 : 3;
-      if (herm && tb === "T") opCodeB = 3;
+      opCodeB = herm ? hermCode(tb, "transb") : tb === "N" ? 0 : tb === "T" ? 1 : 3;
     }
     const alpha = opts.alpha ?? scalarOne(tag);
     const beta = opts.beta ?? scalarZero(tag);
@@ -7620,9 +7801,10 @@ var Jabr = class {
       upper,
       herm,
       ra.info.ref,
-      opCodeA,
+      // Op bits compose by XOR with the view's own transpose/conjugation.
+      opCodeA ^ denseOpCode(ra.info),
       rb ? rb.info.ref : null,
-      opCodeB,
+      rb ? opCodeB ^ denseOpCode(rb.info) : opCodeB,
       alpha,
       beta,
       threads
@@ -7664,14 +7846,27 @@ var Jabr = class {
     const ra = this._resolve(A);
     const rb = this._coerceResolved(this._resolve(B), tag);
     if (rb.kind !== "dense") throw new InvalidArgument("symm/hemm requires a dense B");
-    const aMat = ra.kind === "dense" ? ra : this._coerceResolved(this._resolve(materializeMatrixLike(A)), tag);
-    const aRef = aMat.kind === "dense" ? aMat.info.ref : aMat.sym.ref;
+    let aRef;
     let upperFlag = upper;
     let conjA = false;
-    if (ra.kind === "sym") {
+    let hermFlag = herm;
+    if (ra.kind === "sym" && ra.dtype === tag) {
+      aRef = ra.sym.ref;
       upperFlag = ra.sym.upper;
       conjA = ra.sym.conjA;
+      hermFlag = herm || ra.herm;
     } else if (ra.kind === "dense") {
+      const da = this._coerceResolved(ra, tag);
+      aRef = da.info.ref;
+      upperFlag = upper !== da.info.transpose;
+      conjA = da.info.conj !== (herm && da.info.transpose);
+    } else {
+      const da = this._coerceResolved(
+        this._resolve(materializeMatrixLike(A)),
+        tag
+      );
+      aRef = da.info.ref;
+      hermFlag = herm || ra.kind === "sym" && ra.herm;
     }
     const cOut = this._outputRef(C, tag);
     this._abi.symm(
@@ -7680,7 +7875,7 @@ var Jabr = class {
       cOut,
       aRef,
       upperFlag,
-      herm || (ra.kind === "sym" ? ra.herm : false),
+      hermFlag,
       conjA,
       rb.info.ref,
       opCodeB,
@@ -8119,19 +8314,21 @@ var Jabr = class {
   det(x, opts = {}) {
     if (x instanceof DenseFactorization) return x.det();
     const M = isMatrixLike(x) ? x : this._toMatrix(x, void 0);
-    return this.lu(M, opts).det();
+    return this.lu(M, { ...opts, check: opts?.check ?? false }).det();
   }
   logabsdet(x, opts = {}) {
     if (x instanceof DenseFactorization) return x.logabsdet();
     const M = isMatrixLike(x) ? x : this._toMatrix(x, void 0);
-    return this.lu(M, opts).logabsdet();
+    return this.lu(M, { ...opts, check: opts?.check ?? false }).logabsdet();
   }
   logdet(x, opts = {}) {
     if (typeof x.logdet === "function") return x.logdet();
-    const F = x instanceof DenseFactorization ? x : this.lu(isMatrixLike(x) ? x : this._toMatrix(x, void 0), opts);
+    const F = x instanceof DenseFactorization ? x : this.lu(isMatrixLike(x) ? x : this._toMatrix(x, void 0), {
+      ...opts,
+      check: opts?.check ?? false
+    });
     const [la, s] = F.logabsdet();
-    const re = typeof s === "number" ? s : s.re;
-    return la + Math.log(re);
+    return logdetFromParts(la, s);
   }
   issuccess(F) {
     return F.issuccess;
@@ -8164,7 +8361,9 @@ async function loadJabr(options = {}) {
     try {
       native = await loadNativeRuntime(options);
     } catch (err) {
-      if (options.library) throw err;
+      const env = globalThis.process?.env ?? {};
+      const explicitNative = options.library || envValue(env.JABR_LIB) || envValue(env.JABR_NATIVE_DIR) || envValue(env.JABR_LIB_DIR);
+      if (explicitNative || !(err instanceof NativeUnavailable)) throw err;
     }
     if (native) return jabrOrDestroy(native, options);
   }
@@ -8257,77 +8456,186 @@ async function readFileBytes(path) {
 function pathJoin(...parts) {
   return parts.join("/").replace(/\/+/g, "/");
 }
-function envFlag(value) {
-  const s = String(value ?? "").trim().toLowerCase();
-  return s === "1" || s === "true" || s === "yes";
-}
-function envOff(value) {
-  const s = String(value ?? "").trim().toLowerCase();
-  return s === "0" || s === "false" || s === "no";
+function envFlag(env, name, fallback) {
+  const raw = env[name];
+  const s = String(raw ?? "").trim().toLowerCase();
+  if (s === "") return fallback;
+  if (s === "1" || s === "true" || s === "yes" || s === "on") return true;
+  if (s === "0" || s === "false" || s === "no" || s === "off") return false;
+  throw new JabrError(
+    `${name}=${JSON.stringify(String(raw))} is not a boolean (use 1/true/yes/on or 0/false/no/off)`
+  );
 }
 async function resolveNativeLibrary(options) {
   const env = globalThis.process?.env ?? {};
-  let candidate = options.library ?? env.JABR_LIB;
-  if (candidate) return candidate;
-  const autoBuildEnabled = options.autoBuild !== void 0 ? Boolean(options.autoBuild) : !envOff(env.JABR_AUTO_BUILD);
-  if (autoBuildEnabled && envFlag(env.JABR_REBUILD)) {
-    const rebuilt = await autoBuildNative(options);
-    if (rebuilt) return rebuilt;
+  const nativeDirEnv = String(env.JABR_NATIVE_DIR ?? "").trim() || void 0;
+  const candidate = options.library ?? envValue(env.JABR_LIB);
+  if (candidate) return resolveExplicitLibrary(candidate, options.library ? "library" : "JABR_LIB");
+  if (nativeDirEnv) {
+    const fs2 = await importNodeFs();
+    if (fs2 && !isJabrNativeDir(fs2, await importNodePath(), nativeDirEnv)) {
+      throw new JabrError(
+        `JABR_NATIVE_DIR=${nativeDirEnv} is not Jabr's native/ directory (it needs build.zig, include/jabr.h, src/capi.zig and src/jabr.zig)`
+      );
+    }
   }
-  const os = detectOs();
-  const names = os === "win32" ? ["jabr.dll", "libjabr.dll"] : os === "darwin" ? ["libjabr.dylib", "libjabr.so"] : ["libjabr.so", "libjabr.dylib"];
-  const dirs = [];
-  if (env.JABR_LIB_DIR) dirs.push(env.JABR_LIB_DIR);
-  if (env.JABR_NATIVE_DIR) {
-    dirs.push(pathJoin(env.JABR_NATIVE_DIR, "zig-out", "lib"));
-    dirs.push(pathJoin(env.JABR_NATIVE_DIR, "zig-out", "bin"));
-  }
-  const base = moduleBaseUrl();
-  if (base) {
-    for (const rel of [
-      "../native/zig-out/lib/",
-      "../native/zig-out/bin/",
-      "../../native/zig-out/lib/",
-      "../../native/zig-out/bin/"
-    ]) {
+  const autoBuildEnabled = options.autoBuild !== void 0 ? Boolean(options.autoBuild) : envFlag(env, "JABR_AUTO_BUILD", true);
+  const forceRebuild = envFlag(env, "JABR_REBUILD", false);
+  const libDirEnv = envValue(env.JABR_LIB_DIR);
+  let forcedTried = false;
+  let forcedFailure = null;
+  if (autoBuildEnabled && forceRebuild) {
+    if (libDirEnv && !nativeDirEnv) {
+      globalThis.console?.warn?.(
+        "jabr: JABR_REBUILD has no effect with JABR_LIB_DIR alone (a prebuilt library)"
+      );
+    } else {
+      forcedTried = true;
       try {
-        const p = await fileUrlToPath(new URL(rel, base));
-        if (!dirs.includes(p)) dirs.push(p);
-      } catch {
+        const rebuilt = await autoBuildNative(options);
+        if (rebuilt && !libDirEnv) return rebuilt;
+        if (!rebuilt) forcedFailure = "Zig is not installed or no Jabr native/ tree was found";
+      } catch (err) {
+        if (err instanceof RequestedZigError) throw err;
+        forcedFailure = String(err?.message ?? err);
+      }
+      if (forcedFailure) throw new JabrError(`JABR_REBUILD: ${forcedFailure}`);
+    }
+  }
+  const names = nativeLibNames();
+  const dirs = [];
+  if (libDirEnv) dirs.push(libDirEnv);
+  if (nativeDirEnv) {
+    dirs.push(pathJoin(nativeDirEnv, "zig-out", "lib"));
+    dirs.push(pathJoin(nativeDirEnv, "zig-out", "bin"));
+  }
+  if (!nativeDirEnv && !libDirEnv) {
+    const fsMod = await importNodeFs();
+    const pm = await importNodePath();
+    if (fsMod) {
+      for (const tree of await defaultNativeTrees(fsMod, pm)) {
+        for (const sub of ["lib", "bin"]) {
+          const p = pathJoin(tree, "zig-out", sub);
+          if (!dirs.includes(p)) dirs.push(p);
+        }
       }
     }
   }
   const pathMod = await importNodePath();
-  const proc = globalThis.process;
-  const cwd = env.PWD || (proc ? proc.cwd?.() : void 0);
-  if (cwd) {
-    dirs.push(
-      pathMod?.join ? pathMod.join(cwd, "native", "zig-out", "lib") : `${cwd}/native/zig-out/lib`
-    );
-    dirs.push(
-      pathMod?.join ? pathMod.join(cwd, "native", "zig-out", "bin") : `${cwd}/native/zig-out/bin`
+  const fs = await importNodeFs();
+  const rawTypes = options.types ?? env.JABR_TYPES;
+  const explicitTypes = rawTypes && String(rawTypes).trim() ? String(rawTypes) : void 0;
+  if (explicitTypes && !typeSet(explicitTypes)) {
+    throw new InvalidArgument(
+      `unknown scalar type in ${JSON.stringify(explicitTypes)}; valid tags are ${ALL_TYPE_TAGS.join(", ")} or 'all'`
     );
   }
-  const fs = await importNodeFs();
   for (const dir of dirs) {
     for (const name of names) {
-      const p = pathMod?.join ? pathMod.join(dir, name) : `${dir}/${name}`;
+      const p = pathMod?.resolve ? pathMod.resolve(dir, name) : `${dir}/${name}`;
+      let exists = false;
       try {
-        if (fs.existsSync(p)) return p;
+        exists = fs.existsSync(p);
       } catch {
       }
+      if (!exists) continue;
+      const state = checkBuiltLib(fs, pathMod, p, explicitTypes ?? "all");
+      const lacksRequested = (state === "types" || state === "norecord") && explicitTypes !== void 0;
+      if (state === "ok") return p;
+      const prebuilt = libDirEnv !== void 0 && dir === libDirEnv;
+      if (!autoBuildEnabled || prebuilt) {
+        if (lacksRequested) {
+          throw new JabrError(
+            prebuilt ? `${p} (JABR_LIB_DIR) was not built for the requested scalar types (${explicitTypes}); replace it with a build that has them, or unset JABR_LIB_DIR.` : `${p} was not built for the requested scalar types (${explicitTypes}); run \`zig build lib -Dtypes=...\` in native/` + (autoBuildEnabled ? "." : " or enable automatic builds.")
+          );
+        }
+        if (autoBuildEnabled && (state === "stale" || state === "norecord")) {
+          throw new JabrError(
+            state === "stale" ? `${p} (JABR_LIB_DIR) is older than its sources; replace it with a current build, set JABR_AUTO_BUILD=0 to use it as is, or unset JABR_LIB_DIR.` : `${p} (JABR_LIB_DIR) has no libjabr.types record next to it, so its scalar types are unknown; replace it with a build that has the record, set JABR_AUTO_BUILD=0 to use it as is, or unset JABR_LIB_DIR.`
+          );
+        }
+        return p;
+      }
+      const tree = pathMod.dirname(pathMod.dirname(pathMod.dirname(p)));
+      let rebuilt = null;
+      let why = `${tree} is not Jabr's native/ tree`;
+      if (isJabrNativeDir(fs, pathMod, tree)) {
+        try {
+          rebuilt = await runZigBuild(
+            options.zig ?? envValue(env.JABR_ZIG),
+            tree,
+            explicitTypes ?? "all"
+          );
+          why = "zig build lib failed";
+        } catch (e) {
+          if (e instanceof RequestedZigError) throw e;
+          rebuilt = null;
+          why = String(e?.message ?? e);
+        }
+      }
+      if (rebuilt) return rebuilt;
+      throw new JabrError(
+        `rebuilding ${p} failed (set JABR_AUTO_BUILD=0 to use the existing library as is): ${why}`
+      );
     }
   }
-  if (autoBuildEnabled) {
+  if (autoBuildEnabled && !forcedTried && !(libDirEnv && !nativeDirEnv)) {
     const built = await autoBuildNative(options);
     if (built) return built;
   }
-  throw new JabrError(
+  if (nativeDirEnv || libDirEnv) {
+    throw new JabrError(
+      `no libjabr was found in ${nativeDirEnv ? `JABR_NATIVE_DIR=${nativeDirEnv}` : `JABR_LIB_DIR=${libDirEnv}`}` + (autoBuildEnabled ? "" : " and automatic builds are off")
+    );
+  }
+  throw new NativeUnavailable(
     "Backend mode could not find libjabr. Build it with `zig build lib -Dtypes=all` in native/ (Zig 0.17+), or pass { library: '/path/to/libjabr.so' } / set JABR_LIB."
   );
 }
+function nativeLibNames() {
+  const os = detectOs();
+  return os === "win32" ? ["jabr.dll", "libjabr.dll"] : os === "darwin" ? ["libjabr.dylib", "libjabr.so"] : ["libjabr.so", "libjabr.dylib"];
+}
+async function resolveExplicitLibrary(candidate, label) {
+  const fs = await importNodeFs();
+  const pathMod = await importNodePath();
+  if (!fs || !pathMod?.join) return candidate;
+  let stat = null;
+  try {
+    stat = fs.statSync(candidate);
+  } catch {
+    stat = null;
+  }
+  if (stat?.isDirectory()) {
+    for (const name of nativeLibNames()) {
+      const p = pathMod.join(candidate, name);
+      if (fs.existsSync(p)) return pathMod.resolve ? pathMod.resolve(p) : p;
+    }
+    throw new JabrError(`${label}=${candidate} does not contain libjabr`);
+  }
+  if (!stat && /[\\/]/.test(candidate)) {
+    throw new JabrError(`${label}=${candidate} does not exist`);
+  }
+  return stat && pathMod.resolve ? pathMod.resolve(candidate) : candidate;
+}
+function validateNativeSettings(options) {
+  const env = globalThis.process?.env ?? {};
+  const explicitLibrary = Boolean(options.library ?? envValue(env.JABR_LIB));
+  if (!explicitLibrary) {
+    if (options.autoBuild === void 0) envFlag(env, "JABR_AUTO_BUILD", true);
+    envFlag(env, "JABR_REBUILD", false);
+  }
+  const rawTypes = explicitLibrary ? options.types : options.types ?? env.JABR_TYPES;
+  if (rawTypes && String(rawTypes).trim() && !typeSet(String(rawTypes))) {
+    throw new InvalidArgument(
+      `unknown scalar type in ${JSON.stringify(String(rawTypes))}; valid tags are ${ALL_TYPE_TAGS.join(", ")} or 'all'`
+    );
+  }
+}
 async function loadNativeRuntime(options) {
-  const { NativeRuntime: NativeRuntime2 } = await Promise.resolve().then(() => (init_abi(), abi_exports));
+  const { NativeRuntime: NativeRuntime2, getKoffi: getKoffi2 } = await Promise.resolve().then(() => (init_abi(), abi_exports));
+  validateNativeSettings(options);
+  await getKoffi2();
   const libraryPath = await resolveNativeLibrary(options);
   return NativeRuntime2.load(libraryPath);
 }
@@ -8364,19 +8672,72 @@ async function importNodeFs() {
     return null;
   }
 }
-async function autoBuildNative(options) {
-  const g = globalThis;
-  const env = g.process?.env ?? {};
-  const zig = options.zig ?? env.JABR_ZIG ?? "zig";
-  const types = options.types ?? env.JABR_TYPES ?? "all";
-  const fs = await importNodeFs();
-  if (!fs) return null;
-  const pathMod = await importNodePath();
-  const candidates = [];
-  const addCandidate = (p) => {
-    if (!candidates.includes(p)) candidates.push(p);
+function isJabrNativeDir(fs, pathMod, dir) {
+  return ["build.zig", "include/jabr.h", "src/capi.zig", "src/jabr.zig"].every(
+    (rel) => fs.existsSync(pathMod?.join ? pathMod.join(dir, ...rel.split("/")) : `${dir}/${rel}`)
+  );
+}
+var ALL_TYPE_TAGS = ["f16", "f32", "f64", "f80", "f128", "c16", "c32", "c64", "c80", "c128"];
+function typeSet(spec) {
+  const out = /* @__PURE__ */ new Set();
+  for (const item of spec.split(/[,\s]+/)) {
+    const t = item.trim().toLowerCase();
+    if (!t) continue;
+    if (t === "all" || t === "*") ALL_TYPE_TAGS.forEach((x) => out.add(x));
+    else if (ALL_TYPE_TAGS.includes(t)) out.add(t);
+    else return null;
+  }
+  return out.size ? out : null;
+}
+function checkBuiltLib(fs, pathMod, libPath, wantedTypes) {
+  if (!fs?.statSync || !pathMod?.dirname) return "ok";
+  const zigOut = pathMod.dirname(pathMod.dirname(libPath));
+  if (pathMod.basename(zigOut) !== "zig-out") return "ok";
+  if (wantedTypes) {
+    let record = "";
+    try {
+      record = String(fs.readFileSync(pathMod.join(zigOut, "lib", "libjabr.types"))).trim();
+    } catch {
+      return "norecord";
+    }
+    const built = record ? typeSet(record) : new Set(ALL_TYPE_TAGS);
+    const wanted = typeSet(wantedTypes);
+    if (!built || !wanted || [...wanted].some((t) => !built.has(t))) return "types";
+  }
+  const native = pathMod.dirname(zigOut);
+  const sources = [pathMod.join(native, "build.zig"), pathMod.join(native, "include", "jabr.h")];
+  if (!sources.every((f) => fs.existsSync(f))) return "ok";
+  const walk = (dir) => {
+    let entries = [];
+    try {
+      entries = fs.readdirSync(dir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const e of entries) {
+      const full = pathMod.join(dir, e.name);
+      if (e.isDirectory()) walk(full);
+      else if (e.name.endsWith(".zig")) sources.push(full);
+    }
   };
-  if (env.JABR_NATIVE_DIR) addCandidate(env.JABR_NATIVE_DIR);
+  walk(pathMod.join(native, "src"));
+  try {
+    const libTime = fs.statSync(libPath).mtimeMs;
+    if (sources.some((f) => fs.statSync(f).mtimeMs > libTime)) return "stale";
+  } catch {
+    return "stale";
+  }
+  return "ok";
+}
+function envValue(value) {
+  return String(value ?? "").trim() || void 0;
+}
+async function defaultNativeTrees(fs, pathMod) {
+  const trees = [];
+  const add = (dir) => {
+    if (!trees.includes(dir) && isJabrNativeDir(fs, pathMod, dir)) trees.push(dir);
+  };
+  const join = (a, b) => pathMod?.join ? pathMod.join(a, b) : `${a}/${b}`;
   const base = moduleBaseUrl();
   if (base) {
     for (const rel of ["../../", "../", "./"]) {
@@ -8384,73 +8745,144 @@ async function autoBuildNative(options) {
         const rootUrl = new URL(rel, base);
         if (rootUrl.protocol === "file:") {
           const root = await fileUrlToPath(rootUrl);
-          addCandidate(pathMod?.join ? pathMod.join(root, "native") : `${root}/native`);
-          addCandidate(root);
+          add(join(root, "native"));
+          add(root);
         }
       } catch {
       }
     }
   }
   const proc = globalThis.process;
-  if (proc && proc.cwd) {
-    const cwdNative = pathMod?.join ? pathMod.join(proc.cwd(), "native") : `${proc.cwd()}/native`;
-    addCandidate(cwdNative);
-    addCandidate(proc.cwd());
+  const cwd = proc?.cwd?.();
+  if (cwd) {
+    add(join(cwd, "native"));
+    add(cwd);
   }
-  for (const dir of candidates) {
-    const buildFile = pathMod?.join ? pathMod.join(dir, "build.zig") : `${dir}/build.zig`;
-    if (!fs.existsSync(buildFile)) continue;
-    try {
-      const built = await runZigBuild(zig, dir, types);
-      if (built) return built;
-    } catch {
-    }
-  }
-  return null;
+  return trees;
 }
-async function runZigBuild(zig, nativeDir, types) {
+async function autoBuildNative(options) {
   const g = globalThis;
-  const args = ["build", "lib", `-Dtypes=${types}`];
+  const env = g.process?.env ?? {};
+  const nativeDirEnv = String(env.JABR_NATIVE_DIR ?? "").trim() || void 0;
+  const zig = options.zig ?? envValue(env.JABR_ZIG);
+  const rawTypes = options.types ?? env.JABR_TYPES;
+  const types = rawTypes && String(rawTypes).trim() ? String(rawTypes) : "all";
+  const fs = await importNodeFs();
+  if (!fs) return null;
+  const pathMod = await importNodePath();
+  const candidates = nativeDirEnv ? [nativeDirEnv] : await defaultNativeTrees(fs, pathMod);
+  const isNativeDir = (dir2) => isJabrNativeDir(fs, pathMod, dir2);
+  const dir = candidates.find(isNativeDir);
+  if (dir === void 0) return null;
+  try {
+    return await runZigBuild(zig, dir, types);
+  } catch (err) {
+    if (err instanceof NativeUnavailable) return null;
+    if (err instanceof RequestedZigError) throw err;
+    let failure = `building libjabr in ${dir} failed: ${String(err?.message ?? err)}`;
+    if (nativeDirEnv) failure = `JABR_NATIVE_DIR=${nativeDirEnv}: ${failure}`;
+    throw new JabrError(failure);
+  }
+}
+var RequestedZigError = class extends JabrError {
+};
+async function runZigBuild(requestedZig, nativeDir, types) {
+  const g = globalThis;
+  const explicitZig = requestedZig !== void 0;
+  let zig = requestedZig ?? "zig";
+  if (/[\\/]/.test(zig)) {
+    const pm = await importNodePath();
+    if (pm?.resolve) zig = pm.resolve(zig);
+  }
+  const set = typeSet(types);
+  if (!set) throw new InvalidArgument(`invalid scalar type list ${JSON.stringify(types)}`);
+  try {
+    const fsMod = await importNodeFs();
+    const pm = await importNodePath();
+    const sub2 = detectOs() === "win32" ? "bin" : "lib";
+    const installed = fsMod && pm?.join && nativeLibNames().some((n) => fsMod.existsSync(pm.join(nativeDir, "zig-out", sub2, n)));
+    if (installed) {
+      const record = String(
+        fsMod.readFileSync(pm.join(nativeDir, "zig-out", "lib", "libjabr.types"))
+      ).trim();
+      const have = record ? typeSet(record) : new Set(ALL_TYPE_TAGS);
+      have?.forEach((t) => set.add(t));
+    }
+  } catch {
+  }
+  const args = ["build", "lib", `-Dtypes=${ALL_TYPE_TAGS.filter((t) => set.has(t)).join(",")}`];
+  const buildStart = /* @__PURE__ */ new Date();
   let status = 1;
+  let detail = "";
+  const notInstalled = (err) => {
+    const absent = err?.code === "ENOENT" || err?.name === "NotFound";
+    if (!explicitZig && absent)
+      throw new NativeUnavailable(`Zig is not installed (${String(err?.message ?? err)})`);
+    const message = `could not run Zig '${zig}': ${String(err?.message ?? err)}`;
+    throw explicitZig ? new RequestedZigError(message) : new JabrError(message);
+  };
   if (g.Bun?.spawn) {
-    const proc = g.Bun.spawn([zig, ...args], {
-      cwd: nativeDir,
-      stdout: "ignore",
-      stderr: "ignore"
-    });
-    status = await proc.exited;
+    let proc;
+    try {
+      proc = g.Bun.spawn([zig, ...args], {
+        cwd: nativeDir,
+        stdout: "ignore",
+        stderr: "pipe"
+      });
+    } catch (err) {
+      notInstalled(err);
+    }
+    const [errText, code] = await Promise.all([new Response(proc.stderr).text(), proc.exited]);
+    status = code;
+    detail = String(errText ?? "").trim().slice(-2e3);
   } else if (g.Deno?.Command) {
-    const cmd = new g.Deno.Command(zig, { args, cwd: nativeDir, stdout: "null", stderr: "null" });
-    const out = await cmd.output();
+    const cmd = new g.Deno.Command(zig, { args, cwd: nativeDir, stdout: "null", stderr: "piped" });
+    let out;
+    try {
+      out = await cmd.output();
+    } catch (err) {
+      notInstalled(err);
+    }
     status = out.code;
+    detail = new TextDecoder().decode(out.stderr ?? new Uint8Array()).trim().slice(-2e3);
   } else {
     const spec = "node:child_process";
     const { spawnSync } = await import(
       /* @vite-ignore */
       spec
     );
-    const res = spawnSync(zig, args, { cwd: nativeDir, stdio: "ignore" });
+    const res = spawnSync(zig, args, {
+      cwd: nativeDir,
+      stdio: ["ignore", "ignore", "pipe"],
+      encoding: "utf8",
+      // Large enough for a long compile log; it is cut to its tail below.
+      maxBuffer: 64 * 1024 * 1024
+    });
+    if (res.error) notInstalled(res.error);
     status = res.status ?? 1;
+    detail = String(res.stderr ?? "").trim().slice(-2e3);
   }
-  if (status !== 0) return null;
+  if (status !== 0) {
+    throw new JabrError(
+      `\`${zig} ${args.join(" ")}\` failed in ${nativeDir} (exit code ${status})` + (detail ? `: ${detail}` : "")
+    );
+  }
   const os = detectOs();
   const names = os === "win32" ? ["jabr.dll", "libjabr.dll"] : os === "darwin" ? ["libjabr.dylib", "libjabr.so"] : ["libjabr.so"];
   const fs = await importNodeFs();
   const pathMod = await importNodePath();
+  const sub = os === "win32" ? "bin" : "lib";
   for (const name of names) {
-    const p = pathMod?.join ? pathMod.join(nativeDir, "zig-out", "lib", name) : `${nativeDir}/zig-out/lib/${name}`;
+    const p = pathMod?.join ? pathMod.join(nativeDir, "zig-out", sub, name) : `${nativeDir}/zig-out/${sub}/${name}`;
     if (fs.existsSync(p)) {
       try {
-        const markerDir = pathMod?.join ? pathMod.join(nativeDir, "zig-out", "lib") : `${nativeDir}/zig-out/lib`;
-        if (fs.mkdirSync) fs.mkdirSync(markerDir, { recursive: true });
-        const marker = pathMod?.join ? pathMod.join(markerDir, ".jabr-types") : `${markerDir}/.jabr-types`;
-        if (fs.writeFileSync) fs.writeFileSync(marker, types);
+        fs.utimesSync(p, buildStart, buildStart);
       } catch {
       }
       return p;
     }
   }
-  return null;
+  throw new JabrError(`\`${zig} build lib\` succeeded but produced no libjabr in ${nativeDir}`);
 }
 
 // typescript/src/index.ts
@@ -8476,6 +8908,7 @@ init_types();
   LUFactor,
   LinAlgError,
   MatrixLike,
+  NativeUnavailable,
   NumpyAPI,
   NumpyLinalgAPI,
   OpView,

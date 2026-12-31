@@ -413,8 +413,8 @@ inline bool lib_usable(const std::filesystem::path& native, const std::filesyste
         return false;
     // Zig records the -Dtypes selection in zig-out/lib on every platform.
     // Always checked, also with JABR_TYPES unset (spec is then every type): another
-    // binding may have built a library without types this one uses. A failed
-    // rebuild still keeps such a library unless JABR_TYPES asked for the type.
+    // binding may have built a library without types this one uses, and such a
+    // library is then rebuilt.
     const std::string built = built_types(native);
     if (built.empty() || !covers_types(built, spec))
         return false;
@@ -507,7 +507,15 @@ inline std::filesystem::path build_native(const std::filesystem::path& native,
                                     " to an absolute path: " + ec.message());
         zig = abs.string();
         std::error_code fec;
-        if (!std::filesystem::is_regular_file(zig, fec))
+        bool found = std::filesystem::is_regular_file(zig, fec);
+#ifdef _WIN32
+        // cmd.exe also runs "C:\\path\\zig" as zig.exe.
+        if (!found && std::filesystem::is_regular_file(zig + ".exe", fec)) {
+            zig += ".exe";
+            found = true;
+        }
+#endif
+        if (!found)
             throw RequestedZigError("the requested Zig " + zig + " (JABR_ZIG) was not found");
     }
     const auto start = std::filesystem::file_time_type::clock::now();

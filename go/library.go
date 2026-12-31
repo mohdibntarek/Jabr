@@ -169,8 +169,8 @@ func libUsable(nativeDir, lib, spec string) bool {
 		return false
 	}
 	// Always checked, also with JABR_TYPES unset (spec is then every type): another
-	// binding may have built a library without types this one uses. A failed
-	// rebuild still keeps such a library unless JABR_TYPES asked for the type.
+	// binding may have built a library without types this one uses, and such a
+	// library is then rebuilt.
 	built, ok := builtTypes(nativeDir)
 	if !ok || !coversTypes(built, spec) {
 		return false
@@ -261,8 +261,8 @@ func zigAvailable(zig string) bool {
 }
 
 // requestedZigError reports that the Zig JABR_ZIG names cannot be run. It is
-// always an error: an explicit choice is never treated as "Zig is not
-// installed", which would quietly keep an older library.
+// reported as is: an explicit choice is never treated as "Zig is not
+// installed".
 type requestedZigError struct{ err error }
 
 func (e *requestedZigError) Error() string { return e.err.Error() }
