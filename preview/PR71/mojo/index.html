@@ -276,7 +276,7 @@ hr { border:0; border-top:1px solid var(--rule); margin:2.5rem 0; }
 <div class="rail-panel">
 <h2>Mojo contents</h2><ol>
 <li><a href="overview.html"><span class="n">01</span><span>Overview</span></a></li>
-<li class="active"><a href="index.html" aria-current="page"><span class="n">02</span><span>Quick start</span></a><div class="sections"><a href="#quick-start">Quick start</a><a href="#learn-the-api">Learn the API</a><a href="#license">License</a></div></li>
+<li class="active"><a href="index.html" aria-current="page"><span class="n">02</span><span>Quick start</span></a><div class="sections"><a href="#requirements-and-installation">Requirements and installation</a><a href="#automatic-zig-build-and-environment-controls">Automatic Zig build and environment controls</a><a href="#quick-start">Quick start</a><a href="#learn-the-api">Learn the API</a><a href="#license">License</a></div></li>
 <li class="grp">Core API</li>
 <li><a href="matrices.html"><span class="n">03</span><span>Matrices and vectors</span></a></li>
 <li><a href="operations.html"><span class="n">04</span><span>Operations and BLAS</span></a></li>
@@ -294,28 +294,57 @@ hr { border:0; border-top:1px solid var(--rule); margin:2.5rem 0; }
 <article>
 <div class="kicker">Mojo · Chapter 02</div>
 <div class="markdown"><h1 id="mojo-bindings">Mojo bindings</h1>
-<p>The Mojo binding exposes <strong>Jabr&#39;s Zig implementation</strong> &#40;<code>libjabr</code>&#41; with both a Julia <code>LinearAlgebra</code>-style workspace/factor API and a NumPy-style API. The high-level API is double precision &#40;<code>Float64</code>/<code>f64</code>&#41;; all scalar types are available through the C ABI in <code>native/include/jabr.h</code>. All language bindings compile all scalar types by default &#40;<code>zig build lib -Dtypes&#61;all</code>&#41;.</p>
-<h2 id="quick-start">Quick start</h2>
-<pre><code class="language-sh">python3 mojo/run.py mojo/tests/test_jabr.mojo
-python3 mojo/run.py mojo/examples/usage.mojo</code></pre>
-<p><code>DOTNET</code>/<code>Mojo</code> toolchains:</p>
+<p>Mojo 1.3&#43; bindings to <strong>Jabr&#39;s Zig implementation</strong> &#40;<code>libjabr</code>&#41; with both a Julia <code>LinearAlgebra</code>-style workspace/factor API and a NumPy-style <code>jabr_numpy</code> module. Calls go through Mojo&#39;s C FFI &#40;<code>std.ffi.external_call</code>&#41; and <code>libjabr</code> is linked at build/run time. The high-level API is double precision &#40;<code>Float64</code>/<code>f64</code>&#41;; other scalar types remain available through the C ABI in <code>native/include/jabr.h</code>.</p>
+<h2 id="requirements-and-installation">Requirements and installation</h2>
 <ul>
-<li><p><strong>F#</strong>: .NET SDK 8.0&#43;; the project references the C# wrapper and its automatic Zig loader &#40;<code>JABR_LIB</code>, <code>JABR_TYPES</code> default <code>all</code>, <code>JABR_ZIG</code>, <code>JABR_NATIVE_DIR</code>, <code>JABR_AUTO_BUILD</code>, <code>JABR_REBUILD</code>&#41;.</p>
+<li><p><strong>Mojo 1.3&#43;</strong> &#40;<code>mojo</code> in <code>PATH</code>, or set <code>JABR_MOJO</code>&#41;</p>
 </li>
-<li><p><strong>Mojo</strong>: Mojo 1.3&#43; &#40;or set <code>JABR_MOJO</code>&#41; and Zig 0.17&#43;; <code>mojo/run.py</code> locates/builds <code>libjabr</code> with the same environment controls and <code>JABR_TYPES</code> defaulting to <code>all</code>.</p>
+<li><p><strong>Zig 0.17&#43;</strong> for automatic native builds &#40;or a prebuilt <code>libjabr</code>&#41;</p>
+</li>
+<li><p><strong>Git 2.29&#43;</strong> to clone the repository &#40;SHA-256 object format&#41;</p>
 </li>
 </ul>
+<p>From the repository root:</p>
+<pre><code class="language-sh">python3 mojo/run.py mojo/tests/test_jabr.mojo
+python3 mojo/run.py mojo/examples/usage.mojo</code></pre>
+<p>To run Mojo directly after building <code>libjabr</code> yourself:</p>
+<pre><code class="language-sh">cd native &amp;&amp; zig build lib <span class="hl-flag">-Dtypes</span>=all &amp;&amp; cd ..
+mojo run <span class="hl-flag">-I</span> mojo/src \
+  <span class="hl-flag">-Xlinker</span> <span class="hl-flag">-Lnative</span>/zig-out/lib <span class="hl-flag">-Xlinker</span> <span class="hl-flag">-ljabr</span> \
+  <span class="hl-flag">-Xlinker</span> <span class="hl-flag">-rpath</span> <span class="hl-flag">-Xlinker</span> native/zig-out/lib \
+  mojo/examples/usage.mojo</code></pre>
+<h2 id="automatic-zig-build-and-environment-controls">Automatic Zig build and environment controls</h2>
+<p><code>mojo/run.py</code> resolves <code>libjabr</code> before invoking <code>mojo run</code>:</p>
+<ol>
+<li><p><code>JABR_LIB</code> selects an explicit shared library file or directory.</p>
+</li>
+<li><p>Otherwise <code>native/zig-out/lib/libjabr.&#123;so,dylib,dll&#125;</code> is reused when current relative to <code>native/build.zig</code>, <code>native/include/jabr.h</code> and <code>native/src/**/*.zig</code>; an explicit <code>JABR_TYPES</code> must match <code>.jabr-types</code>.</p>
+</li>
+<li><p>Missing or stale libraries are built with <code>zig build lib -Dtypes&#61;&lt;types&gt;</code> using <code>JABR_ZIG</code> &#40;default <code>zig</code>&#41;. <code>JABR_TYPES</code> defaults to <code>all</code>.</p>
+</li>
+</ol>
+<p>Environment controls: <code>JABR_LIB</code>, <code>JABR_TYPES</code>, <code>JABR_ZIG</code>, <code>JABR_NATIVE_DIR</code>, <code>JABR_AUTO_BUILD</code>, <code>JABR_REBUILD</code> and <code>JABR_MOJO</code>. If a rebuild fails while an older library exists, the older library is used.</p>
+<h2 id="quick-start">Quick start</h2>
+<pre><code class="language-mojo"><span class="hl-keyword">from</span> jabr <span class="hl-keyword">import</span> <span class="hl-type">Workspace</span>, array, jabr_has_type, load
+
+<span class="hl-keyword">def</span> <span class="hl-fn">main</span>() raises:
+    <span class="hl-fn">load</span>()
+    var ws = <span class="hl-type">Workspace</span>(<span class="hl-number">2</span>)
+    var a = <span class="hl-fn">array</span>([[<span class="hl-number">1.0</span>, <span class="hl-number">2.0</span>, <span class="hl-number">3.0</span>], [<span class="hl-number">4.0</span>, <span class="hl-number">5.0</span>, <span class="hl-number">6.0</span>]])
+    var b = <span class="hl-fn">array</span>([[<span class="hl-number">1.0</span>, <span class="hl-number">0.0</span>], [<span class="hl-number">0.0</span>, <span class="hl-number">1.0</span>], [<span class="hl-number">1.0</span>, <span class="hl-number">1.0</span>]])
+    <span class="hl-fn">print</span>(ws.<span class="hl-fn">mul</span>(a, b))
+    <span class="hl-fn">print</span>(<span class="hl-string">&quot;f64 available:&quot;</span>, <span class="hl-fn">jabr_has_type</span>(<span class="hl-string">&quot;f64&quot;</span>))</code></pre>
 <h2 id="learn-the-api">Learn the API</h2>
 <ul>
-<li><p><a href="matrices.html">Matrices and vectors</a></p>
+<li><p><a href="matrices.html">Matrices and vectors</a>: <code>Matrix</code>, factories, indexing, conversions, transformations and library helpers.</p>
 </li>
-<li><p><a href="operations.html">Operations and BLAS</a></p>
+<li><p><a href="operations.html">Operations and BLAS</a>: <code>Workspace</code>, BLAS routines, LinearAlgebra-style helpers, threads and errors.</p>
 </li>
-<li><p><a href="factorizations.html">Dense factorizations</a></p>
+<li><p><a href="factorizations.html">Dense factorizations</a>: Cholesky, LDLT, LU, QR and LQ factor structs, solves, reconstruction and determinants.</p>
 </li>
-<li><p><a href="numpy.html">NumPy-style API</a></p>
+<li><p><a href="numpy.html">NumPy-style API</a>: creation, products, norms, factorizations and triangular solves in <code>jabr_numpy</code>.</p>
 </li>
-<li><p><a href="examples.html">Full example</a></p>
+<li><p><a href="examples.html">Full example</a>: one complete runnable program.</p>
 </li>
 </ul>
 <h2 id="license">License</h2>

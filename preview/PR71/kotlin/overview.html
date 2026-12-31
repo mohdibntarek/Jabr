@@ -277,6 +277,14 @@ hr { border:0; border-top:1px solid var(--rule); margin:2.5rem 0; }
 <h2>Kotlin contents</h2><ol>
 <li class="active"><a href="overview.html" aria-current="page"><span class="n">01</span><span>Overview</span></a><div class="sections"><a href="#kotlin">Kotlin</a><a href="#c-and-other-languages">C and other languages</a><a href="#reference">Reference</a><a href="#project-notes">Project notes</a></div></li>
 <li><a href="index.html"><span class="n">02</span><span>Quick start</span></a></li>
+<li class="grp">Core API</li>
+<li><a href="matrices.html"><span class="n">03</span><span>Matrices and vectors</span></a></li>
+<li><a href="operations.html"><span class="n">04</span><span>Operations and BLAS</span></a></li>
+<li><a href="factorizations.html"><span class="n">05</span><span>Dense factorizations</span></a></li>
+<li class="grp">Reference</li>
+<li><a href="numpy.html"><span class="n">06</span><span>NumPy-style API</span></a></li>
+<li class="grp">Example</li>
+<li><a href="examples.html"><span class="n">07</span><span>Full example</span></a></li>
 <li class="grp">Appendix: project reference</li>
 <li><a href="capi.html"><span class="n">A</span><span>C ABI</span></a></li>
 <li><a href="architecture.html"><span class="n">B</span><span>Architecture</span></a></li>
@@ -294,9 +302,15 @@ hr { border:0; border-top:1px solid var(--rule); margin:2.5rem 0; }
 <p>Kotlin/JVM projects use the Java FFM wrapper classes &#40;<code>jabr.Matrix</code>, <code>jabr.Workspace</code>, factor classes and the NumPy-style API&#41; directly.</p>
 <p><a href="index.html"><strong>Kotlin quick start →</strong></a> — compile the Java wrapper classes and use them from Kotlin.</p>
 <ul>
-<li><p><a href="../java/matrices.html">Matrices and vectors</a>, <a href="../java/operations.html">Operations and BLAS</a>, <a href="../java/factorizations.html">Dense factorizations</a> and <a href="../java/numpy.html">NumPy-style API</a>: the shared Java/Kotlin API.</p>
+<li><p><a href="matrices.html">Matrices and vectors</a>: <code>Matrix</code> construction, indexing, conversions, transformations and errors.</p>
 </li>
-<li><p><a href="../java/examples.html">Full Java example</a>: one complete runnable program.</p>
+<li><p><a href="operations.html">Operations and BLAS</a>: <code>Workspace</code>, BLAS levels 1–3, options, threads and linear algebra helpers.</p>
+</li>
+<li><p><a href="factorizations.html">Dense factorizations</a>: Cholesky, LDLT, LU, QR and LQ factor objects, solves, reconstruction and determinants.</p>
+</li>
+<li><p><a href="numpy.html">NumPy-style API</a>: <code>NumPy.zeros</code>, <code>matmul</code>, <code>solve</code>, <code>qr</code>, <code>lu</code> and friends.</p>
+</li>
+<li><p><a href="examples.html">Full example</a>: one complete runnable Kotlin program.</p>
 </li>
 </ul>
 <h2 id="c-and-other-languages">C and other languages</h2>

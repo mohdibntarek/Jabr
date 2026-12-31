@@ -276,7 +276,15 @@ hr { border:0; border-top:1px solid var(--rule); margin:2.5rem 0; }
 <div class="rail-panel">
 <h2>Kotlin contents</h2><ol>
 <li><a href="overview.html"><span class="n">01</span><span>Overview</span></a></li>
-<li class="active"><a href="index.html" aria-current="page"><span class="n">02</span><span>Quick start</span></a><div class="sections"><a href="#requirements">Requirements</a><a href="#build-the-java-wrapper-classes">Build the Java wrapper classes</a><a href="#use-from-kotlin">Use from Kotlin</a><a href="#learn-the-api">Learn the API</a><a href="#license">License</a></div></li>
+<li class="active"><a href="index.html" aria-current="page"><span class="n">02</span><span>Quick start</span></a><div class="sections"><a href="#requirements">Requirements</a><a href="#build-the-java-wrapper-classes">Build the Java wrapper classes</a><a href="#use-from-kotlin">Use from Kotlin</a><a href="#automatic-zig-build-and-environment-controls">Automatic Zig build and environment controls</a><a href="#learn-the-api">Learn the API</a><a href="#license">License</a></div></li>
+<li class="grp">Core API</li>
+<li><a href="matrices.html"><span class="n">03</span><span>Matrices and vectors</span></a></li>
+<li><a href="operations.html"><span class="n">04</span><span>Operations and BLAS</span></a></li>
+<li><a href="factorizations.html"><span class="n">05</span><span>Dense factorizations</span></a></li>
+<li class="grp">Reference</li>
+<li><a href="numpy.html"><span class="n">06</span><span>NumPy-style API</span></a></li>
+<li class="grp">Example</li>
+<li><a href="examples.html"><span class="n">07</span><span>Full example</span></a></li>
 <li class="grp">Appendix: project reference</li>
 <li><a href="capi.html"><span class="n">A</span><span>C ABI</span></a></li>
 <li><a href="architecture.html"><span class="n">B</span><span>Architecture</span></a></li>
@@ -325,18 +333,20 @@ fun main() {
 kotlinc <span class="hl-flag">-cp</span> java-build KotlinUsage.kt <span class="hl-flag">-include-runtime</span> <span class="hl-flag">-d</span> kotlin-build/usage.jar
 java <span class="hl-flag">--enable-native-access</span>=ALL-UNNAMED \
   <span class="hl-flag">-cp</span> <span class="hl-string">&quot;java-build:kotlin-build/usage.jar&quot;</span> KotlinUsageKt</code></pre>
+<h2 id="automatic-zig-build-and-environment-controls">Automatic Zig build and environment controls</h2>
+<p>The Java <code>Loader</code> resolves <code>libjabr</code> on first use: <code>JABR_LIB</code> first; otherwise <code>native/zig-out/lib/libjabr.*</code> when current; otherwise <code>zig build lib -Dtypes&#61;&lt;types&gt;</code> with <code>JABR_ZIG</code>. <code>JABR_TYPES</code> defaults to <code>all</code>.</p>
+<table><tr><th align="right">Variable</th><th align="right">Meaning</th></tr><tr><td align="right"><code>JABR_LIB</code></td><td align="right">Prebuilt shared library file or directory &#40;disables auto-build&#41;.</td></tr><tr><td align="right"><code>JABR_TYPES</code></td><td align="right">Scalar tags or <code>all</code> &#40;default <code>all</code>&#41;.</td></tr><tr><td align="right"><code>JABR_ZIG</code></td><td align="right">Zig executable &#40;default <code>zig</code> on <code>PATH</code>&#41;.</td></tr><tr><td align="right"><code>JABR_NATIVE_DIR</code></td><td align="right">Override the repository&#39;s <code>native/</code> directory.</td></tr><tr><td align="right"><code>JABR_AUTO_BUILD</code></td><td align="right"><code>0</code>/<code>false</code> disables automatic compilation.</td></tr><tr><td align="right"><code>JABR_REBUILD</code></td><td align="right"><code>1</code>/<code>true</code> forces a rebuild.</td></tr></table>
 <h2 id="learn-the-api">Learn the API</h2>
-<p>The Kotlin API is the <a href="../java/index.html">Java wrapper</a> API:</p>
 <ul>
-<li><p><a href="../java/matrices.html">Matrices and vectors</a>: <code>Matrix</code>, indexing, conversions and basic operations.</p>
+<li><p><a href="matrices.html">Matrices and vectors</a>: <code>Matrix</code> construction, indexing, conversions, transformations and errors.</p>
 </li>
-<li><p><a href="../java/operations.html">Operations and BLAS</a>: <code>Workspace</code>, BLAS levels 1–3, options and threads.</p>
+<li><p><a href="operations.html">Operations and BLAS</a>: <code>Workspace</code>, BLAS levels 1–3, options, threads and linear algebra helpers.</p>
 </li>
-<li><p><a href="../java/factorizations.html">Dense factorizations</a>: Cholesky, LDLT, LU, QR and LQ factor classes.</p>
+<li><p><a href="factorizations.html">Dense factorizations</a>: Cholesky, LDLT, LU, QR and LQ factor classes, solves, reconstruction and determinants.</p>
 </li>
-<li><p><a href="../java/numpy.html">NumPy-style API</a>: <code>NumPy.zeros</code>, <code>matmul</code>, <code>solve</code>, <code>qr</code>, <code>lu</code> and friends.</p>
+<li><p><a href="numpy.html">NumPy-style API</a>: <code>NumPy.zeros</code>, <code>matmul</code>, <code>solve</code>, <code>qr</code>, <code>lu</code> and friends.</p>
 </li>
-<li><p><a href="../java/examples.html">Full Java example</a>: one complete runnable program.</p>
+<li><p><a href="examples.html">Full example</a>: one complete runnable Kotlin program.</p>
 </li>
 </ul>
 <h2 id="license">License</h2>
@@ -348,6 +358,7 @@ java <span class="hl-flag">--enable-native-access</span>=ALL-UNNAMED \
 <footer class="foot">
 <nav class="pager" aria-label="Chapters">
 <a class="prev" href="overview.html"><small>← Previous · 01</small><span>Overview</span></a>
+<a class="next" href="matrices.html"><small>Next · 03 →</small><span>Matrices and vectors</span></a>
 </nav>
 <div class="colophon"><a href="https://github.com/mohdibntarek/Jabr/blob/main/docs/kotlin/index.md">View this page's source on GitHub ↗</a></div>
 </footer>
