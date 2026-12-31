@@ -357,6 +357,7 @@ const _OTHER_SIDE = (
     # Jabr's own and the `_Wrapped` methods above.
     _JabrMat,
     _LATri{<:AbstractLayoutMatrix},
+    _LASym{<:AbstractLayoutMatrix},
 )
 const _RowVec = Union{
     LA.Adjoint{<:Any,<:AbstractVector},LA.Transpose{<:Any,<:AbstractVector}
