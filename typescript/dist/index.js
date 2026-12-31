@@ -7969,6 +7969,7 @@ var Jabr = class {
       throw new InvalidArgument(`eigen: hermitian must be true or false, got ${String(hopt)}`);
     const kind = A._kind();
     const symView = A instanceof SymmetricView || kind === "sym" || kind === "packed-sym" || kind === "packed-herm";
+    if (opts.uplo !== void 0) normalizeUplo(opts.uplo);
     const src = symmetrySource(A, opts.uplo);
     const symHerm = !isComplex(tag) || src.herm;
     if (hopt === true && symView && !symHerm)

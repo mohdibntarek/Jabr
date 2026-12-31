@@ -459,10 +459,12 @@ np_eigvalsh <- function(a, UPLO = "L") {
 }
 
 np_svd <- function(a, full_matrices = TRUE, compute_uv = TRUE) {
-  if (!isTRUE(compute_uv)) {
+  compute_uv <- .jabr_check_flag(compute_uv, "compute_uv")
+  full_matrices <- .jabr_check_flag(full_matrices, "full_matrices")
+  if (!compute_uv) {
     return(jabr_svdvals(a))
   }
-  F <- jabr_svd(a, full = isTRUE(full_matrices))
+  F <- jabr_svd(a, full = full_matrices)
   list(U = F$U, S = F$S, Vh = F$Vt)
 }
 

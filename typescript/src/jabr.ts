@@ -3521,6 +3521,9 @@ export class Jabr implements JabrOwner {
       kind === "sym" ||
       kind === "packed-sym" ||
       kind === "packed-herm";
+    // Validate uplo up front: views use their own triangle and the general
+    // path never reads it, so a typo would otherwise pass silently.
+    if (opts.uplo !== undefined) normalizeUplo(opts.uplo);
     const src = symmetrySource(A, opts.uplo);
     const symHerm = !isComplex(tag) || src.herm;
     // A complex Symmetric view mirrors its triangle without conjugation; the

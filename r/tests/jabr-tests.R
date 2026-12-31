@@ -655,5 +655,7 @@ check("numpy eig real output, NaN input and NaN tolerances", {
     all(is.nan(Re(jabr_numpy$eigvals(matrix(c(NaN, 1, 2, 3), 2))))) &&
     inherits(try(jabr_numpy$matrix_rank(RT, NaN), silent = TRUE), "try-error") &&
     inherits(try(jabr_numpy$pinv(RT, NaN), silent = TRUE), "try-error") &&
-    inherits(try(jabr_numpy$norm(matrix(0, 0, 3), 2), silent = TRUE), "try-error")
+    inherits(try(jabr_numpy$norm(matrix(0, 0, 3), 2), silent = TRUE), "try-error") &&
+    inherits(try(jabr_eigen(RT, uplo = "X"), silent = TRUE), "try-error") &&
+    inherits(try(jabr_numpy$svd(RT, full_matrices = 1), silent = TRUE), "try-error")
 })

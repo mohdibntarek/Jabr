@@ -629,6 +629,9 @@ jabr_lq <- function(A, threads = NULL, workspace = NULL) {
 
 .jabr_eigen_impl <- function(A, uplo, hermitian, vectors, threads, workspace) {
   hermitian <- .jabr_check_flag(hermitian, "hermitian")
+  # Validate uplo up front: the general path never reads it, so a typo
+  # would otherwise pass silently.
+  .jabr_parse_uplo(uplo)
   inp <- .jabr_factor_input(A)
   type <- inp$type
   A <- inp$A
