@@ -35,7 +35,7 @@ static MatrixF64 tridiag(int n) {
 
 static void testInfo() {
     load();
-    check(version() == 3, "ABI version");
+    check(version() == 4, "ABI version");
     check(!library_path().empty(), "library path");
     check(has_type("f64"), "f64 compiled");
     check(!available_tags().empty(), "available tags");

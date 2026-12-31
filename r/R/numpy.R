@@ -449,10 +449,11 @@ np_svd <- function(a, full_matrices = TRUE, compute_uv = TRUE) {
 }
 
 np_cond <- function(a, p = NULL) {
-  if (is.null(p) || identical(p, 2) || identical(p, -2)) {
+  spectral <- is.null(p) || (is.numeric(p) && length(p) == 1L && p %in% c(2, -2))
+  if (spectral) {
     s <- jabr_svdvals(a)
     if (!length(s)) stop("cond of an empty matrix", call. = FALSE)
-    return(if (identical(p, -2)) s[length(s)] / s[1L] else s[1L] / s[length(s)])
+    return(if (!is.null(p) && p == -2) s[length(s)] / s[1L] else s[1L] / s[length(s)])
   }
   .np_norm(a, ord = p) * .np_norm(np_inv(a), ord = p)
 }

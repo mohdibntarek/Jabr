@@ -23,7 +23,7 @@ program test_linalg
   real(c_double) :: r, co, so
 
   call ws%init(2)
-  call check(jabr_version() == 3, "ABI version")
+  call check(jabr_version() == 4, "ABI version")
   call check(jabr_has_type("f64"), "f64 compiled")
   call check(ws%is_initialized(), "workspace initialized")
   call check(ws%max_threads() == 2, "max_threads")

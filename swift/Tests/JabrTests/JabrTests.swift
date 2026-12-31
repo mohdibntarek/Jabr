@@ -4,7 +4,7 @@ import Jabr
 final class JabrTests: XCTestCase {
     func testLinearAlgebra() throws {
         try JabrInfo.load()
-        XCTAssertEqual(try JabrInfo.version(), 3)
+        XCTAssertEqual(try JabrInfo.version(), 4)
         XCTAssertTrue(try JabrInfo.hasType("f64"))
         XCTAssertEqual(try JabrInfo.scalarSize("f64"), 8)
 

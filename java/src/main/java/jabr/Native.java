@@ -65,8 +65,8 @@ final class Native {
             LOOKUP = SymbolLookup.libraryLookup(Path.of(PATH), Arena.global());
             VERSION = bind("jabr_version", FunctionDescriptor.of(JAVA_INT));
             int v = (Integer) VERSION.invokeWithArguments();
-            if (v != 3) {
-                throw new JabrException(PATH + " has ABI version " + v + "; expected 3");
+            if (v != 4) {
+                throw new JabrException(PATH + " has ABI version " + v + "; expected 4");
             }
             HAS_TYPE = bind("jabr_has_type", FunctionDescriptor.of(JAVA_INT, ADDR));
             STATUS_STRING = bind("jabr_status_string", FunctionDescriptor.of(ADDR, JAVA_INT));

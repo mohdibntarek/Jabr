@@ -43,9 +43,9 @@ pub struct LQOptions {
     pub threads: usize,
 }
 
-/// Options for the eigen and SVD calls. `lower` selects the triangle read by
-/// `eigen_sym_with`/`eigvals_sym_with` (upper by default); `full` requests
-/// square singular-vector factors from `svd_with`.
+/// Options for the eigen calls. `lower` selects the triangle read by
+/// `eigen_sym_with`/`eigvals_sym_with` (upper by default). SVD options live in
+/// [`SVDOptions`].
 #[derive(Debug, Clone, Copy, Default)]
 pub struct EigenOptions {
     pub lower: bool,

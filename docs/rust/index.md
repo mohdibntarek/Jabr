@@ -92,7 +92,7 @@ with public `re`/`im` fields, `new`, `conj`, `norm`, arithmetic operators and
 conversions from the corresponding real type. `RealScalar` exposes the real
 companion type (`T::Real`) used by norms and determinants.
 
-`jabr::load()`, `jabr::library_path()`, `jabr::version()` (ABI version `3`),
+`jabr::load()`, `jabr::library_path()`, `jabr::version()` (ABI version `4`),
 `jabr::has_type(tag)`, `jabr::available_tags()`, `jabr::scalar_size(tag)`,
 `jabr::scalar_align(tag)` and `jabr::status_string(code)` expose the C ABI
 metadata:

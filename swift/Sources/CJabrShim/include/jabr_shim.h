@@ -1,4 +1,4 @@
-/* Generated wrapper shim for the Jabr C ABI (version 3).
+/* Generated wrapper shim for the Jabr C ABI (version 4).
  * Only the f32, f64, c32 and c64 scalar types are exposed here; the C
  * wrapper loads libjabr at runtime with dlopen/LoadLibrary. */
 #ifndef JABR_SHIM_H

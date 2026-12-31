@@ -2,7 +2,7 @@
 #define JABR_CPP_DETAIL_ABI_HPP
 
 // Low-level C ABI declarations, dynamic loading and automatic Zig build for
-// the header-only C++ wrapper. Mirrors native/include/jabr.h (ABI version 3).
+// the header-only C++ wrapper. Mirrors native/include/jabr.h (ABI version 4).
 
 #include <algorithm>
 #include <array>
@@ -95,7 +95,7 @@ class Error : public std::runtime_error {
 
 namespace detail {
 
-constexpr int ABI_VERSION = 3;
+constexpr int ABI_VERSION = 4;
 constexpr int ROW_MAJOR = 0;
 constexpr int COL_MAJOR = 1;
 constexpr int OP_N = 0;

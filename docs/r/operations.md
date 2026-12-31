@@ -62,7 +62,7 @@ creates an explicit workspace for concurrent or configured use.
 count (default 1), and `jabr_workspace_max_threads(ws)` reports a workspace's
 limit.
 
-`jabr_version()` returns the C ABI version (3), `jabr_has_type(tag)` tests a
+`jabr_version()` returns the C ABI version (4), `jabr_has_type(tag)` tests a
 scalar type tag such as `"f64"` or `"c64"`, and `jabr_available_types()` lists
 the compiled tags. The R package always links the `f64` and `c64` entry
 points; extra types can be compiled with `JABR_R_TYPES` (or `JABR_TYPES`).

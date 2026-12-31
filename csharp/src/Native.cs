@@ -162,8 +162,8 @@ internal static unsafe class Native
         Path = Loader.EnsureLibrary();
         Handle = NativeLibrary.Load(Path);
         Version = Load<VersionFn>("jabr_version");
-        if (Version() != 3)
-            throw new JabrException($"{Path} has an incompatible ABI version (expected 3)");
+        if (Version() != 4)
+            throw new JabrException($"{Path} has an incompatible ABI version (expected 4)");
         HasType = Load<HasTypeFn>("jabr_has_type");
         StatusString = Load<StatusStringFn>("jabr_status_string");
         ScalarSize = Load<ScalarSizeFn>("jabr_scalar_size");

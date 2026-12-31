@@ -740,7 +740,7 @@ fn wasmFree(ptr: ?[*]u8, size: usize) callconv(.c) void {
 
 /// ABI version; bumped on incompatible changes.
 fn version() callconv(.c) c_int {
-    return 3;
+    return 4;
 }
 
 /// Nonzero when the scalar type `name` ("f32", "c64", ...) has its kernel API

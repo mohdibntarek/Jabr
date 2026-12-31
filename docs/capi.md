@@ -4,7 +4,7 @@
 FFI can call it: C, C++, Julia (this is how `Jabr.Zig` works), Python
 `ctypes`, R (through a small C bridge), Go, Rust, C#, Java/Kotlin, Swift,
 Fortran, F#, Mojo, TypeScript/JavaScript and others. The header is
-`native/include/jabr.h`, and the ABI version is 3 (`jabr_version()`). The
+`native/include/jabr.h`, and the ABI version is 4 (`jabr_version()`). The
 Python package in `python/` wraps this ABI with a NumPy-style API, and the R
 package in `r/` wraps it with Julia `LinearAlgebra`-style and NumPy-style APIs;
 see the [Python guide](python/index.md) and [R guide](r/index.md). The
@@ -38,7 +38,7 @@ handlers.
 `wasm32-wasi` module (`jabr.wasm`) for the TypeScript/JavaScript frontend. It
 exports the same `jabr_<t>_*` functions plus `jabr_wasm_alloc(size)` and
 `jabr_wasm_free(ptr, size)` for allocating caller buffers in the module's
-linear memory. The native shared library keeps the same ABI version 3.
+linear memory. The native shared library keeps the same ABI version 4.
 
 ## Conventions
 

@@ -10,7 +10,7 @@ let near (a: double) (b: double) (tol: double) = abs (a - b) <= tol
 [<EntryPoint>]
 let main _ =
     JabrInfo.load ()
-    check (JabrInfo.version () = 3) "ABI version"
+    check (JabrInfo.version () = 4) "ABI version"
     check (JabrInfo.hasType "f64") "f64 compiled"
 
     use ws = new Workspace(2)

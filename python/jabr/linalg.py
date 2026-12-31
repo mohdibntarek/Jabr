@@ -625,6 +625,12 @@ def outer(a, b, out=None):
     return result_array(c)
 
 
+def _norm_dtype(arr):
+    """Real floating result dtype of a norm (float64 for integer/bool input, like NumPy)."""
+    rdt = arr.real.dtype
+    return rdt if np.issubdtype(rdt, np.floating) else np.dtype(np.float64)
+
+
 def _vector_norm_axis(arr, ord, axis, keepdims):
     absx = np.abs(arr)
     if ord in (None, 2):
@@ -642,7 +648,7 @@ def _vector_norm_axis(arr, ord, axis, keepdims):
             value = np.sum(absx**ord, axis=axis, keepdims=keepdims) ** (1.0 / ord)
     else:
         raise ValueError(f"invalid norm order {ord!r} for vectors")
-    return np.asarray(value, dtype=arr.real.dtype)
+    return np.asarray(value, dtype=_norm_dtype(arr))
 
 
 def _matrix_norm_axis(arr, ord, axis, keepdims):
@@ -666,19 +672,19 @@ def _matrix_norm_axis(arr, ord, axis, keepdims):
             raise ValueError(f"invalid matrix norm axis {axis!r}")
         moved = np.moveaxis(arr, (a0, a1), (-2, -1))
         batch = moved.shape[:-2]
-        value = np.empty(batch, dtype=arr.real.dtype)
+        value = np.empty(batch, dtype=_norm_dtype(arr))
         for idx in np.ndindex(*batch):
             value[idx] = _svd_norm(moved[idx], ord)
         if keepdims:
             value = np.expand_dims(value, axis=tuple(sorted((a0, a1))))
     else:
         raise ValueError(f"invalid matrix norm order {ord!r}")
-    return np.asarray(value, dtype=arr.real.dtype)
+    return np.asarray(value, dtype=_norm_dtype(arr))
 
 
 def _svd_norm(mat, ord):
     """Spectral (2/-2) or nuclear norm of one matrix from Jabr's ``svdvals``."""
-    rdt = np.asarray(mat).real.dtype
+    rdt = _norm_dtype(np.asarray(mat))
     if mat.size == 0:
         return np.asarray(0.0, dtype=rdt)[()]
     s = np.asarray(svdvals(mat))
@@ -715,14 +721,14 @@ def norm(x, ord=None, axis=None, keepdims=False):
             dt, [aa] = prepare_operands(arr)
             ws = resolve_workspace(None, dt)
             value = _capi.nrm2(ws, aa)
-            return np.asarray([value], dtype=arr.real.dtype)[0] if keepdims else value
+            return np.asarray([value], dtype=_norm_dtype(arr))[0] if keepdims else value
         return _vector_norm_axis(arr, ord, axis, keepdims)
     if arr.ndim == 0:
         value = np.abs(arr)
         return value if keepdims else value.item()
     if arr.ndim == 1:
         if arr.size == 0:
-            value = np.asarray(0.0, dtype=arr.real.dtype)
+            value = np.asarray(0.0, dtype=_norm_dtype(arr))
         elif ord in (None, 2):
             dt, [aa] = prepare_operands(arr)
             ws = resolve_workspace(None, dt)
@@ -730,8 +736,8 @@ def norm(x, ord=None, axis=None, keepdims=False):
         else:
             value = _vector_norm_axis(arr, ord, 0, False)
         if keepdims:
-            return np.asarray(value, dtype=arr.real.dtype).reshape((1,))
-        return np.asarray(value, dtype=arr.real.dtype)[()]
+            return np.asarray(value, dtype=_norm_dtype(arr)).reshape((1,))
+        return np.asarray(value, dtype=_norm_dtype(arr))[()]
     if arr.ndim == 2:
         if ord in (None, "fro", "f"):
             flat = np.ascontiguousarray(arr).reshape(-1)
@@ -750,7 +756,7 @@ def norm(x, ord=None, axis=None, keepdims=False):
             value = _svd_norm(arr, ord)
         else:
             raise ValueError(f"invalid matrix norm order {ord!r}")
-        value = np.asarray(value, dtype=arr.real.dtype)
+        value = np.asarray(value, dtype=_norm_dtype(arr))
         if keepdims:
             return value.reshape((1, 1))
         return value[()]

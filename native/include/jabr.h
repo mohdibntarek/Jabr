@@ -118,7 +118,7 @@ typedef struct jabr_c64 { double re, im; } jabr_c64;
 typedef struct jabr_c80 { jabr_f80 re, im; } jabr_c80;
 typedef struct jabr_c128 { jabr_f128 re, im; } jabr_c128;
 
-/* ABI version (currently 3). */
+/* ABI version (currently 4). */
 int jabr_version(void);
 /* Static description of a status code. */
 const char *jabr_status_string(int status);

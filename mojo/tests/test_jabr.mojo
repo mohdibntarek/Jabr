@@ -59,7 +59,7 @@ def near(a: Float64, b: Float64, tol: Float64 = 1.0e-10) -> Bool:
 
 def main() raises:
     load()
-    check(jabr_version() == 3, "ABI version")
+    check(jabr_version() == 4, "ABI version")
     check(jabr_has_type("f64"), "f64 compiled")
     check(jabr_scalar_size("f64") == 8, "scalar size")
 

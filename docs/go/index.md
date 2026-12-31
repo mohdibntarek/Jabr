@@ -114,7 +114,7 @@ func main() {
 adjoint operations; real and complex types can be used through the same
 generic `Matrix[T]`, `Workspace[T]` and factor APIs.
 
-`jabr.Load()`, `jabr.LibPath()`, `jabr.Version()` (ABI version `3`),
+`jabr.Load()`, `jabr.LibPath()`, `jabr.Version()` (ABI version `4`),
 `jabr.HasType(tag)`, `jabr.AvailableTags()`, `jabr.ScalarSize(tag)` and
 `jabr.ScalarAlign(tag)` expose the C ABI metadata:
 

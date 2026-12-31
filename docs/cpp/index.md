@@ -111,7 +111,7 @@ int main() {
 Kernels and the wrapper are specialized for those four scalar families.
 Requesting a type that was not compiled into `libjabr` throws `jabr::Error`.
 
-`jabr::load()`, `jabr::library_path()`, `jabr::version()` (ABI `3`),
+`jabr::load()`, `jabr::library_path()`, `jabr::version()` (ABI `4`),
 `jabr::has_type(tag)`, `jabr::available_tags()`, `jabr::scalar_size(tag)` and
 `jabr::scalar_align(tag)` are free functions in namespace `jabr`:
 

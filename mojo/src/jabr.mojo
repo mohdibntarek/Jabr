@@ -1643,8 +1643,8 @@ struct SVDFactor:
 def load() raises:
     """Ensure libjabr is linked and its ABI version is compatible."""
     var v = external_call["jabr_version", c_int]()
-    if v != 3:
-        raise Error("libjabr ABI version ", v, "; expected 3")
+    if v != 4:
+        raise Error("libjabr ABI version ", v, "; expected 4")
 
 
 def jabr_version() raises -> Int:

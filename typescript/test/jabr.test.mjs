@@ -64,7 +64,7 @@ for (const target of ["frontend", "backend"]) {
       ...(target === "backend" ? { library: lib ?? undefined, autoBuild: false } : {}),
     });
     assert.equal(jabr.target, target);
-    assert.ok(jabr.version >= 3);
+    assert.equal(jabr.version, 4);
     assert.ok(jabr.hasType("f64"));
     assert.ok(jabr.hasTypes.includes("f64"));
 

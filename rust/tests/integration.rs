@@ -15,7 +15,7 @@ fn ws64() -> Workspace<f64> {
 #[test]
 fn info_and_types() {
     jabr::load().unwrap();
-    assert_eq!(jabr::version().unwrap(), 3);
+    assert_eq!(jabr::version().unwrap(), 4);
     assert!(!jabr::library_path().unwrap().is_empty());
     assert!(jabr::has_type("f64").unwrap());
     assert!(!jabr::available_tags().unwrap().is_empty());

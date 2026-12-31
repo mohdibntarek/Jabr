@@ -133,5 +133,5 @@ matrices, the structure flags tell the kernels which triangle to read.
 The package links `f64` and `c64` entry points by default. Additional scalar
 tags can be compiled into `libjabr` with `JABR_R_TYPES`/`JABR_TYPES`, though the
 R API itself exposes double and complex matrices. `jabr_version()` reports
-the ABI version (`3`), `jabr_has_type(tag)` tests a tag such as `"f64"` or
+the ABI version (`4`), `jabr_has_type(tag)` tests a tag such as `"f64"` or
 `"c64"`, and `jabr_available_types()` lists compiled tags.

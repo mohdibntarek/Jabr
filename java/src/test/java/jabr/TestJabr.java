@@ -7,7 +7,7 @@ public final class TestJabr {
 
     public static void main(String[] args) {
         Jabr.load();
-        check(Jabr.version() == 3, "ABI version");
+        check(Jabr.version() == 4, "ABI version");
         check(Jabr.hasType("f64"), "f64 compiled");
         Workspace ws = new Workspace(2);
         try {

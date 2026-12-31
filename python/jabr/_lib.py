@@ -1,4 +1,4 @@
-"""ctypes bindings to the Zig ``libjabr`` C ABI (version 3).
+"""ctypes bindings to the Zig ``libjabr`` C ABI (version 4).
 
 The module locates ``libjabr`` (``JABR_LIB``, an installed package copy, the
 repository's ``native/zig-out/lib`` directory, or the system loader), loads the
@@ -29,7 +29,7 @@ from ._errors import (
     SingularError,
 )
 
-ABI_VERSION = 3
+ABI_VERSION = 4
 
 # jabr_layout
 ROW_MAJOR = 0

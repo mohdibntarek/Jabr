@@ -9,7 +9,7 @@ static void Check(bool ok, string message)
 static bool Near(double a, double b, double tol = 1e-10) => Math.Abs(a - b) <= tol;
 
 JabrInfo.Load();
-Check(JabrInfo.Version == 3, "ABI version");
+Check(JabrInfo.Version == 4, "ABI version");
 Check(JabrInfo.HasType("f64"), "f64 compiled");
 
 using var ws = new Workspace(2);

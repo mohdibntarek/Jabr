@@ -1,4 +1,4 @@
-/* Generated wrapper shim for the Jabr C ABI (version 3). See jabr_shim.h. */
+/* Generated wrapper shim for the Jabr C ABI (version 4). See jabr_shim.h. */
 #include "jabr_shim.h"
 
 #include <stdarg.h>

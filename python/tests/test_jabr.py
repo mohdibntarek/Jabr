@@ -883,6 +883,15 @@ def test_more_norms_and_julia_linear_algebra_api():
     assert np.isclose(jabr.opnorm(A, 1), np.linalg.norm(A, 1))
     assert np.isclose(jabr.opnorm(A, np.inf), np.linalg.norm(A, np.inf))
     assert np.isclose(jabr.opnorm(A), np.linalg.norm(A, 2))
+    # Integer inputs give floating norms (no truncation), like NumPy.
+    Ai = np.array([[1, 2], [3, 4]])
+    for p in (None, 2, -2, "nuc"):
+        assert np.isclose(jabr.norm(Ai, p), np.linalg.norm(Ai, p))
+    assert np.isclose(jabr.opnorm(Ai), np.linalg.norm(Ai, 2))
+    assert np.allclose(
+        jabr.norm(Ai[None], 2, axis=(1, 2)), np.linalg.norm(Ai[None], 2, axis=(1, 2))
+    )
+    assert np.isclose(jabr.norm(np.array([3, 4]), 2), 5.0)
     assert np.allclose(jabr.normalize(v), v / np.linalg.norm(v))
     assert np.isclose(jabr.tr(A), np.trace(A))
 

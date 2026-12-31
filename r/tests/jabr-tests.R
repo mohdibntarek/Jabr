@@ -58,7 +58,7 @@ check <- function(name, condition) {
   }
 }
 
-check("abi version", jabr_version() == 3L)
+check("abi version", jabr_version() == 4L)
 check("types available", jabr_has_type("f64") && jabr_has_type("c64"))
 check("workspace", {
   ws <- jabr_workspace("double", max_threads = 2L)
@@ -624,6 +624,8 @@ check("numpy-style eigen and svd", {
     same(jabr_numpy$svd(EB, compute_uv = FALSE), svd(EB)$d) &&
     same(jabr_numpy$eigvalsh(ES), sort(eigen(ES)$values)) &&
     same(jabr_numpy$cond(EA), kappa(EA, exact = TRUE)) &&
+    same(jabr_numpy$cond(EB, 2L), jabr_numpy$cond(EB, 2)) &&
+    same(jabr_numpy$cond(EB, -2L), 1 / jabr_numpy$cond(EB)) &&
     jabr_numpy$matrix_rank(EB) == 4L &&
     same(jabr_numpy$pinv(EB) %*% EB, diag(4))
 })

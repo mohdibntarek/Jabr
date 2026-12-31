@@ -19,7 +19,7 @@ import (
 )
 
 // ABI is the C ABI version expected from libjabr.
-const ABI = 3
+const ABI = 4
 
 // Scalar is the set of element types supported by the Go bindings.
 type Scalar interface {

@@ -55,7 +55,7 @@ pub use linalg::{
 };
 
 /// C ABI version expected from libjabr.
-pub const ABI_VERSION: i32 = 3;
+pub const ABI_VERSION: i32 = 4;
 
 const ALL_TAGS: [&str; 10] = [
     "f16", "f32", "f64", "f80", "f128", "c16", "c32", "c64", "c80", "c128",

@@ -312,13 +312,14 @@ fn load_library() -> Result<Library, Error> {
                 ))
             })?);
         let v = version();
-        if v != 3 {
+        if v != crate::ABI_VERSION {
             return Err(Error::new(
                 "load",
                 crate::error::Status::InvalidArgument,
                 format!(
-                    "{} has ABI version {v}; expected 3 (rebuild with `zig build lib`)",
-                    path.display()
+                    "{} has ABI version {v}; expected {} (rebuild with `zig build lib`)",
+                    path.display(),
+                    crate::ABI_VERSION
                 ),
             ));
         }

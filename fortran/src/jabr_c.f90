@@ -1,4 +1,4 @@
-! C ABI bindings to libjabr's f64 kernels (ABI version 3).
+! C ABI bindings to libjabr's f64 kernels (ABI version 4).
 module jabr_c
   use, intrinsic :: iso_c_binding
   implicit none

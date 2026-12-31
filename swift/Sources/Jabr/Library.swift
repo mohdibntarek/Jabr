@@ -279,8 +279,8 @@ internal enum Loader {
             throw JabrError(message: "could not load \(path): \(message)")
         }
         let version = jabr_swift_version()
-        if version != 3 {
-            throw JabrError(message: "\(path) has ABI version \(version); expected 3")
+        if version != 4 {
+            throw JabrError(message: "\(path) has ABI version \(version); expected 4")
         }
     }
 }

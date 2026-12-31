@@ -75,7 +75,7 @@ through its C ABI. Both families share one storage representation.
 | `native/src/factorizations.zig` | Native Zig dense Cholesky, LU, QR, LDLᵀ (blocked/Bunch–Kaufman) on strided descriptors with comptime 0/1-based pivots and generic scalar protocol |
 | `native/src/spectral.zig` | Native Zig Hermitian/general eigenvalue and singular value decompositions (`jabr.spectral`), sharing the factorization SIMD helpers |
 | `native/src/factor_ops.zig` | Factorization scalar helpers (`absVal`, `sqrt`, real comparisons, projection/conjugation) layered on `ScalarOps(T)` |
-| `native/src/capi.zig`, `native/include/jabr.h` | C ABI (version 3) for the selected scalar types and its header, including dense factorization entry points, status codes and `jabr_has_type` |
+| `native/src/capi.zig`, `native/include/jabr.h` | C ABI (version 4) for the selected scalar types and its header, including dense factorization entry points, status codes and `jabr_has_type` |
 | `native/src/*_test.zig` | Zig unit tests (layouts, BLAS-1/2, packed, every operand pairing, factorizations and generic scalar protocol) |
 | `native/src/blas3_config.zig` | Comptime CPU architecture/cache model and blocking/tile selection |
 | `native/src/complex.zig` | Dependency-free complex scalar type implementing `ScalarOps` |
