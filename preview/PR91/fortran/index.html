@@ -301,7 +301,7 @@ hr { border:0; border-top:1px solid var(--rule); margin:2.5rem 0; }
 </li>
 <li><p><strong>CMake 3.16&#43;</strong></p>
 </li>
-<li><p><strong>Nothing else</strong>: the CMake configure step builds <code>libjabr</code> with the Zig release Jabr pins &#40;about 55 MB, or 100 MB on Windows; downloaded once into the user cache and checked against its SHA-256 in <code>native/tools/zig-pins.txt</code>&#41;; set <code>JABR_ZIG</code> to use your own Zig 0.17&#43;, or <code>JABR_ZIG_DOWNLOAD&#61;0</code> to use the <code>zig</code> on <code>PATH</code>. A prebuilt library can be selected with <code>JABR_LIB</code>.</p>
+<li><p><strong>Nothing else</strong>: the CMake configure step builds <code>libjabr</code> with the Zig release Jabr pins &#40;about 55 MB, or 100 MB on Windows; downloaded once into the user cache &#40;or <code>JABR_CACHE_DIR</code>, a directory only you can write to&#41; and checked against its SHA-256 in <code>native/tools/zig-pins.txt</code>&#41;; set <code>JABR_ZIG</code> to use your own Zig 0.17&#43;, or <code>JABR_ZIG_DOWNLOAD&#61;0</code> to use the <code>zig</code> on <code>PATH</code>. A prebuilt library can be selected with <code>JABR_LIB</code>.</p>
 </li>
 <li><p><strong>Git 2.29&#43;</strong> to clone the repository &#40;SHA-256 object format&#41;</p>
 </li>

@@ -300,7 +300,7 @@ hr { border:0; border-top:1px solid var(--rule); margin:2.5rem 0; }
 <ul>
 <li><p><strong>JDK 22&#43;</strong> &#40;tested with JDK 25&#41;; FFM is a restricted API, so run with <code>--enable-native-access&#61;ALL-UNNAMED</code> &#40;or declare the module in <code>module-info.java</code>&#41;</p>
 </li>
-<li><p><strong>Nothing else</strong>: the first use builds <code>libjabr</code> with the Zig release Jabr pins &#40;about 55 MB, or 100 MB on Windows; downloaded once into the user cache and checked against its SHA-256 in <code>native/tools/zig-pins.txt</code>&#41;; set <code>JABR_ZIG</code> to use your own Zig 0.17&#43;, or <code>JABR_ZIG_DOWNLOAD&#61;0</code> to use the <code>zig</code> on <code>PATH</code>. A prebuilt library can be selected with <code>JABR_LIB</code>.</p>
+<li><p><strong>Nothing else</strong>: the first use builds <code>libjabr</code> with the Zig release Jabr pins &#40;about 55 MB, or 100 MB on Windows; downloaded once into the user cache &#40;or <code>JABR_CACHE_DIR</code>, a directory only you can write to&#41; and checked against its SHA-256 in <code>native/tools/zig-pins.txt</code>&#41;; set <code>JABR_ZIG</code> to use your own Zig 0.17&#43;, or <code>JABR_ZIG_DOWNLOAD&#61;0</code> to use the <code>zig</code> on <code>PATH</code>. A prebuilt library can be selected with <code>JABR_LIB</code>.</p>
 </li>
 <li><p><strong>Git 2.29&#43;</strong> to clone the repository &#40;SHA-256 object format&#41;</p>
 </li>
