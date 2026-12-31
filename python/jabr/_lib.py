@@ -711,14 +711,22 @@ class Library:
         self.cdll, self.path = _find_and_load_shared(
             (os.environ.get("JABR_LIB") or "").strip() or None
         )
+        try:
+            self._init_loaded()
+        except BaseException:
+            # Unload it on any failure (a missing symbol, a wrong ABI), so a
+            # later attempt (after a rebuild) loads the new library rather
+            # than this cached image.
+            if self.cdll is not None:
+                _close_library(self.cdll)
+                self.cdll = None
+            raise
+
+    def _init_loaded(self):
         self.cdll.jabr_version.argtypes = []
         self.cdll.jabr_version.restype = ctypes.c_int
         version = int(self.cdll.jabr_version())
         if version != ABI_VERSION:
-            # Unload it, so a later attempt (after a rebuild) loads the new
-            # library rather than this cached image.
-            _close_library(self.cdll)
-            self.cdll = None
             raise RuntimeError(
                 f"libjabr at {self.path} has ABI version {version}; "
                 f"Jabr's Python wrapper expects version {ABI_VERSION}. "

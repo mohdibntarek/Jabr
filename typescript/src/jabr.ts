@@ -284,7 +284,11 @@ function signedLogabs(dtype: Dtype, logabs: number, sign: ScalarValue): [number,
     return [NaN, isComplex(dtype) ? { re: NaN, im: NaN } : NaN];
   }
   if (logabs === -Infinity) return [-Infinity, isComplex(dtype) ? { re: 0, im: 0 } : 0];
-  return [logabs, isComplex(dtype) ? (sign as Complex) : (sign as number)];
+  if (!isComplex(dtype)) return [logabs, sign as number];
+  // Rounding over many unit factors drifts |sign| from 1; renormalize, as
+  // the Python and R bindings do.
+  const m = Math.hypot(sc.re, sc.im);
+  return [logabs, m > 0 && Number.isFinite(m) ? { re: sc.re / m, im: sc.im / m } : sc];
 }
 
 // log(det) from logabsdet's parts: complex for complex sign, -Infinity for a

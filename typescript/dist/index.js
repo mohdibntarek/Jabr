@@ -5210,7 +5210,9 @@ function signedLogabs(dtype, logabs, sign) {
     return [NaN, isComplex(dtype) ? { re: NaN, im: NaN } : NaN];
   }
   if (logabs === -Infinity) return [-Infinity, isComplex(dtype) ? { re: 0, im: 0 } : 0];
-  return [logabs, isComplex(dtype) ? sign : sign];
+  if (!isComplex(dtype)) return [logabs, sign];
+  const m = Math.hypot(sc.re, sc.im);
+  return [logabs, m > 0 && Number.isFinite(m) ? { re: sc.re / m, im: sc.im / m } : sc];
 }
 function logdetFromParts(la, s) {
   if (typeof s === "number") {
