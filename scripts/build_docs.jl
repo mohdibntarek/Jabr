@@ -893,7 +893,7 @@ a:hover { text-decoration-color:var(--accent); }
 /* Floating language selector: a badge under the masthead at the top right
    with a dropdown menu of language badges and logos. */
 .lang-select { position:relative; }
-.lang-select > summary { list-style:none; display:inline-flex; align-items:center; gap:.42rem;
+.lang-select > summary { position:relative; list-style:none; display:inline-flex; align-items:center;
   padding:0; border:none; background:none; color:var(--mast-ink); cursor:pointer; }
 .lang-select > summary::-webkit-details-marker { display:none; }
 .lang-select > summary::marker { content:""; }
@@ -902,6 +902,11 @@ a:hover { text-decoration-color:var(--accent); }
   border-radius:999px; }
 .lang-logo { width:1.05em; height:1.05em; flex:none; display:block; fill:currentColor; }
 .lang-logo path { fill:currentColor; }
+.lang-chevron { position:absolute; left:calc(100% + .35rem); top:50%; width:0; height:0;
+  margin-top:-.19rem; border-left:.28rem solid transparent;
+  border-right:.28rem solid transparent; border-top:.38rem solid var(--mast-dim);
+  transition:transform .16s ease; }
+.lang-select[open] .lang-chevron { transform:rotate(180deg); }
 .lang-badge { display:inline-flex; align-items:center; justify-content:center; gap:.4em;
   padding:.28rem .68rem .26rem; border-radius:999px;
   font:700 .82rem/1.15 var(--sans); letter-spacing:.01em; color:#fff; white-space:nowrap;
@@ -1292,7 +1297,7 @@ function render_language_selector(page)
     current = LANG_NAMES[page.lang]
     return """
 <details class="lang-select tab-$(page.lang)">
-<summary aria-label="Choose your language (current: $(current))"><span class="lang-badge">$(lang_logo(page.lang))$(current)</span></summary>
+<summary aria-label="Choose your language (current: $(current))"><span class="lang-badge">$(lang_logo(page.lang))$(current)</span><span class="lang-chevron" aria-hidden="true"></span></summary>
 <ul class="lang-menu">
 $(join(items, "\n"))
 </ul>
