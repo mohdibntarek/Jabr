@@ -22,18 +22,19 @@ it never calls a host BLAS or LAPACK library.
 - **Python:** NumPy-style bindings over the Zig kernels (`jabr.array`,
   `@`/`matmul`, `solve`, `cholesky`, factor objects) that interoperate with
   NumPy, SciPy and other common Python linear algebra libraries.
-- **TypeScript and JavaScript:** one high-level API with both Julia
-  `LinearAlgebra`-style and NumPy-style interfaces, over two backends chosen
-  when loading: the standalone WASI-compiled `jabr.wasm` module for frontends
-  and any JavaScript runtime, or native `libjabr` through its C ABI for
-  backend code. Ships ESM/CJS bundles and TypeScript declarations.
+- **TypeScript, JavaScript and WebAssembly:** one high-level API with both
+  Julia `LinearAlgebra`-style and NumPy-style interfaces, over two backends
+  chosen when loading: the standalone WASI-compiled `jabr.wasm` module
+  (WebAssembly frontend) for browsers and any JavaScript runtime, or native
+  `libjabr` through its C ABI for backend code. Ships ESM/CJS bundles and
+  TypeScript declarations.
 - **R:** Julia `LinearAlgebra`-style functional bindings (`jabr_mul`,
   `jabr_ldiv`, `jabr_rdiv`, factor objects, norms and determinants) and a
   NumPy-style API (`jabr_numpy$matmul`, `solve`, `qr`, `cholesky`, ...) over
   the Zig kernels on plain R matrices, plus complete BLAS levels 1–3.
 - **C and other languages:** `libjabr` and `jabr.h` expose the Zig
   implementation through a C ABI. Go, Rust, header-only C++17, C#/.NET,
-  Java/Kotlin/JVM, Swift, Fortran (GNU Fortran and LFortran), F# and Mojo
+  Java, Kotlin/JVM, Swift, Fortran (GNU Fortran and LFortran), F# and Mojo
   wrappers build on it with both Julia `LinearAlgebra`-style and NumPy-style
   APIs and automatic Zig builds on any architecture.
 
@@ -52,12 +53,12 @@ pyproject.toml, setup.py  # Python root install entry point
 package.json              # npm/TypeScript root install entry point
 python/                   # Python package and build hook
 r/                        # R package root (DESCRIPTION, NAMESPACE, R/, src/)
-typescript/               # TypeScript/JavaScript sources, bundles and builds
+typescript/               # TypeScript/JavaScript package, bundles and jabr.wasm
 go/                       # Go module (go.mod)
 rust/                     # Rust crate (Cargo.toml)
 cpp/                      # C++ CMake package
 csharp/, fsharp/          # .NET projects
-java/                     # Maven project (pom.xml)
+java/                     # Maven project (pom.xml); also used from Kotlin/JVM
 swift/                    # SwiftPM package (Package.swift)
 fortran/                  # Fortran CMake package
 mojo/                     # Mojo package and automatic Zig runner
@@ -269,7 +270,10 @@ pass the WASM asset (`import wasmUrl from "jabr/wasm?url"` in Vite, or pass
 bytes/URL via `{ wasm }`). Environment
 variables mirror the other wrappers: `JABR_TYPES`, `JABR_ZIG`, `JABR_LIB`,
 `JABR_AUTO_BUILD`, `JABR_REBUILD`, `JABR_NATIVE_DIR`. See the
-[TypeScript quick start](docs/typescript/index.md).
+[TypeScript quick start](docs/typescript/index.md), the
+[JavaScript quick start](docs/javascript/index.md), or the
+[WebAssembly quick start](docs/webassembly/index.md) for the standalone
+`jabr.wasm` frontend.
 
 ## Quick start: R
 
@@ -362,8 +366,11 @@ supported by Zig 0.17+. `JABR_ZIG` selects a specific Zig binary and
   [dense factorizations](docs/webassembly/factorizations.md), and the
   [full example](docs/webassembly/examples.md).
 - **R guide:** [quick start](docs/r/index.md),
-  [operations and factorizations](docs/r/operations.md),
-  [BLAS calls](docs/r/blas.md), and the
+  [matrices and vectors](docs/r/matrices.md),
+  [operations and workspaces](docs/r/operations.md),
+  [dense factorizations](docs/r/factorizations.md),
+  [BLAS calls](docs/r/blas.md),
+  [NumPy-style API](docs/r/numpy.md), and the
   [full example](docs/r/examples.md).
 - **Other language bindings:** [Go](docs/go/index.md),
   [Rust](docs/rust/index.md), [C++](docs/cpp/index.md),
@@ -420,7 +427,7 @@ g++ -std=c++17 -Icpp/include cpp/tests/test_jabr.cpp -o jabr_cpp_test -ldl
 dotnet run --project csharp/tests/Jabr.Tests.csproj
 dotnet run --project csharp/examples/Jabr.Example.csproj
 
-# Java/JVM bindings (FFM; auto-builds libjabr with Zig)
+# Java bindings (FFM; auto-builds libjabr with Zig); Kotlin/JVM uses the same classes
 mkdir -p java-build
 javac --release 22 -d java-build $(find java/src java/examples -name '*.java')
 java --enable-native-access=ALL-UNNAMED -cp java-build jabr.TestJabr
@@ -958,8 +965,10 @@ cat("All R examples passed.\n")
 
 </details>
 
-All four examples run in CI, and `scripts/check_docs.jl` verifies that the
-copies shown in the docs match the files.
+All four embedded examples and every language's runnable example run in CI;
+`scripts/check_docs.jl` verifies that the copies shown in the docs match the
+source files. The other languages' full examples are on their guide pages
+(`docs/<language>/examples.md`).
 
 ## Project notes
 
@@ -970,13 +979,16 @@ copies shown in the docs match the files.
   `std`. The Python wrapper's only runtime dependency is NumPy (SciPy and
   PyTorch arrays are accepted when those packages are installed). The R
   package has no external R package dependencies; its C bridge links the
-  automatically built static `libjabr`. The benchmark and docs scripts use
-  only Julia `Base` and the standard library.
+  automatically built static `libjabr`. The TypeScript/JavaScript package has
+  no required runtime dependencies beyond its bundled `jabr.wasm` and the
+  optional Koffi native-backend bridge; the WebAssembly module has no host
+  imports. The benchmark and docs scripts use only Julia `Base` and the
+  standard library.
 - **Vibe coded:** all implementations were written from scratch using
   independent references and academic literature. The Julia, Zig, Python, R,
-  TypeScript/JavaScript, Go, Rust, C++, C#, Java, Swift, Fortran, F# and Mojo
-  wrappers are MIT-licensed. The Fortran wrapper is tested with GNU Fortran
-  and LFortran.
+  TypeScript, JavaScript, WebAssembly, Go, Rust, C++, C#/.NET, Java,
+  Kotlin/JVM, Swift, Fortran, F# and Mojo wrappers are MIT-licensed. The
+  Fortran wrapper is tested with GNU Fortran and LFortran.
 - **About the name:** *Jabr* comes from *al-jabr* (الجبر, "restoration" or
   "reunion of broken parts"), from the title of Muḥammad ibn Mūsā
   al-Khwārizmī's 9th-century treatise *al-Kitāb al-Mukhtaṣar fī Ḥisāb al-Jabr
