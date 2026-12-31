@@ -55,7 +55,7 @@ a:hover { text-decoration-color:var(--accent); }
 /* Floating language selector: a badge under the masthead at the top right
    with a dropdown menu of language badges and logos. */
 .lang-select { position:relative; }
-.lang-select > summary { list-style:none; display:inline-flex; align-items:center; gap:.42rem;
+.lang-select > summary { position:relative; list-style:none; display:inline-flex; align-items:center;
   padding:0; border:none; background:none; color:var(--mast-ink); cursor:pointer; }
 .lang-select > summary::-webkit-details-marker { display:none; }
 .lang-select > summary::marker { content:""; }
@@ -64,6 +64,11 @@ a:hover { text-decoration-color:var(--accent); }
   border-radius:999px; }
 .lang-logo { width:1.05em; height:1.05em; flex:none; display:block; fill:currentColor; }
 .lang-logo path { fill:currentColor; }
+.lang-chevron { position:absolute; left:calc(100% + .35rem); top:50%; width:0; height:0;
+  margin-top:-.19rem; border-left:.28rem solid transparent;
+  border-right:.28rem solid transparent; border-top:.38rem solid var(--mast-dim);
+  transition:transform .16s ease; }
+.lang-select[open] .lang-chevron { transform:rotate(180deg); }
 .lang-badge { display:inline-flex; align-items:center; justify-content:center; gap:.4em;
   padding:.28rem .68rem .26rem; border-radius:999px;
   font:700 .82rem/1.15 var(--sans); letter-spacing:.01em; color:#fff; white-space:nowrap;
@@ -237,7 +242,7 @@ hr { border:0; border-top:1px solid var(--rule); margin:2.5rem 0; }
 <p class="lede">A self-contained matrix algebra library, implemented independently in Julia and Zig with Python, R, TypeScript/JavaScript, Go, Rust and C++ bindings. <a class="repo" href="https://github.com/mohdibntarek/Jabr"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg>Source on GitHub</a></p>
 <div class="lang-row"><span class="lang-label">Choose your language</span>
 <details class="lang-select tab-fsharp">
-<summary aria-label="Choose your language (current: F#)"><span class="lang-badge"><svg class="lang-logo" aria-hidden="true" focusable="false" role="img" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><path d="M0 12 11.39.61v5.695L5.695 12l5.695 5.695v5.695L0 12zm7.322 0 4.068-4.068v8.136L7.322 12zM24 12 12.203.61v5.695L17.898 12l-5.695 5.695v5.695L24 12z"/></svg>F#</span></summary>
+<summary aria-label="Choose your language (current: F#)"><span class="lang-badge"><svg class="lang-logo" aria-hidden="true" focusable="false" role="img" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><path d="M0 12 11.39.61v5.695L5.695 12l5.695 5.695v5.695L0 12zm7.322 0 4.068-4.068v8.136L7.322 12zM24 12 12.203.61v5.695L17.898 12l-5.695 5.695v5.695L24 12z"/></svg>F#</span><span class="lang-chevron" aria-hidden="true"></span></summary>
 <ul class="lang-menu">
 <li><a href="../julia/kernel-design.html" class="lang-option tab-julia" title="Read this in the Julia docs"><span class="lang-badge"><svg class="lang-logo" aria-hidden="true" focusable="false" role="img" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><path d="M11.138 17.569a5.569 5.569 0 1 1-11.138 0 5.569 5.569 0 1 1 11.138 0zm6.431-11.138a5.569 5.569 0 1 1-11.138 0 5.569 5.569 0 1 1 11.138 0zM24 17.569a5.569 5.569 0 1 1-11.138 0 5.569 5.569 0 1 1 11.138 0z"/></svg>Julia</span></a></li>
 <li><a href="../zig/kernel-design.html" class="lang-option tab-zig" title="Read this in the Zig docs"><span class="lang-badge"><svg class="lang-logo" aria-hidden="true" focusable="false" role="img" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><path d="m23.53 1.02-7.686 3.45h-7.06l-2.98 3.452h7.173L.47 22.98l7.681-3.607h7.065v-.002l2.978-3.45-7.148-.001 12.482-14.9zM0 4.47v14.901h1.883l2.98-3.45H3.451v-8h.942l2.824-3.45H0zm22.117 0-2.98 3.608h1.412v7.844h-.942l-2.98 3.45H24V4.47h-1.883z"/></svg>Zig</span></a></li>
