@@ -107,6 +107,13 @@ end
 # packed core (`_nr`). Per-worker triangular B slots align to it.
 @inline _upd_nr(::Type{T}) where {T<:Union{Float64,Float32}} = _bpnr(T)
 @inline _upd_nr(::Type{T}) where {T} = _nr(T)
+# Host-independent upper bounds of `_bpnr`/`_upd_nr` for workspace sizing: a
+# Workspace may be built before `__init__` detects AVX-512 (e.g. at
+# precompile time), so its buffers must fit the widest panels on any host.
+@inline _bpnr_max(::Type{Float64}) = 24
+@inline _bpnr_max(::Type{Float32}) = 48
+@inline _upd_nr_max(::Type{T}) where {T<:Union{Float64,Float32}} = _bpnr_max(T)
+@inline _upd_nr_max(::Type{T}) where {T} = _nr(T)
 
 @inline _kunroll(::Type{Float64}) = 8
 @inline _kunroll(::Type{Float32}) = 4
@@ -152,18 +159,29 @@ end
 @inline _kc_bpack(::Type{T}) where {T<:Union{Float64,Float32}} = _kc(T)
 @inline _nc_bpack(::Type{T}) where {T<:Union{Float64,Float32}} =
     _align_up(cld(_nc(T), 2), 4 * _bpnr(T))
+# Bounds `_nc_bpack` on every host (`_bpnr` divides `_bpnr_max`).
+@inline _nc_bpack_max(::Type{T}) where {T<:Union{Float64,Float32}} =
+    _align_up(cld(_nc(T), 2), 4 * _bpnr_max(T))
 const _BPACK_MIN_STRIPS = 4
 
 @inline _kcp(::Type{T}) where {T} = _align_up(_kc(T), _kunroll(T))
+# Buffer sizes use the `_max` panel widths, so they do not depend on the
+# host flags read at run time (`_tri_segcols` and `_nc_bpack` are bounded by
+# their `_max` counterparts because the narrower widths divide the wider).
 @inline _b_need_packed(::Type{T}, mt::Int) where {T} = Base.checked_mul(
-    _kcp(T), max(_nc(T) + 2 * mt * _upd_nr(T), Base.checked_mul(mt, _tri_segcols(T)))
+    _kcp(T),
+    max(
+        _nc(T) + 2 * mt * _upd_nr_max(T),
+        Base.checked_mul(mt, _align_up(NB_TRSM, _upd_nr_max(T))),
+    ),
 )
 @inline _b_need(::Type{T}, mt::Int) where {T} =
     if _use_packed(T) && _is_real_simd(T)
         max(
             _b_need_packed(T, mt),
             Base.checked_mul(
-                _kc_bpack(T), Base.checked_add(_nc_bpack(T), Base.checked_mul(mt, _bpnr(T)))
+                _kc_bpack(T),
+                Base.checked_add(_nc_bpack_max(T), Base.checked_mul(mt, _bpnr_max(T))),
             ),
         )
     else
@@ -301,8 +319,8 @@ Reusable packing buffers for kernels on element type `T`, sized for calls with
 up to `max_threads` threads. For `Float32`/`Float64`/`ComplexF32`/`ComplexF64`
 this allocates one packed-A block per thread (`_mc(T) * _kc(T)` elements,
 about 2.4 MB for `Float64`) plus a shared packed-B buffer of
-`_b_need(T, max_threads)` elements (the packed-B/direct-A path needs a
-slightly larger buffer for its deeper K panel), so create it once and reuse it. Generic element types allocate
+`_b_need(T, max_threads)` elements (sized for the widest packed-B/direct-A
+and triangular panels on any host), so create it once and reuse it. Generic element types allocate
 nothing. A workspace serves one kernel call at a time.
 """
 function Workspace(::Type{T}, max_threads::Integer=1) where {T}
@@ -5766,25 +5784,20 @@ end
     return best
 end
 
-# Row unit of packed-B/direct-A row groups: AVX-512 kernels work in 8-row
-# blocks, so group edges stay on them (only the last group has a partial
-# block); otherwise MR rows.
+# Row unit of packed-B/direct-A row groups: on AVX-512, group edges stay on
+# multiples of 8 rows (and of MR); the 9-row direct tiles leave a short row
+# tail per group that the multi-row vector tail kernels handle. Per-element
+# arithmetic does not depend on the tiling, so results stay bitwise
+# identical across partitions. Otherwise MR rows.
 @inline _bpack_row_unit(::Type{T}) where {T} = _HAS_AVX512[] ? lcm(_mr(T), 8) : _mr(T)
 
-@inline function _bpack_ap(::Val{ATR}, ctx::_GemmCtx, row::Int, pc::Int) where {ATR}
-    return ATR ? _padd(ctx.a, pc * ctx.lda + row) : _padd(ctx.a, row * ctx.lda + pc)
-end
+# Row-major (non-transposed) A: every `_gemm_bpack_direct_a!` caller
+# requires `!ctx.atr`.
+@inline _bpack_ap(ctx::_GemmCtx, row::Int, pc::Int) = _padd(ctx.a, row * ctx.lda + pc)
 
 function _bpack_worker!(
-    atrv::Val{ATR},
-    ctx::_GemmCtx{T},
-    worker::Int,
-    nw::Int,
-    jc::Int,
-    nj::Int,
-    pc::Int,
-    kc::Int,
-) where {ATR,T}
+    ctx::_GemmCtx{T}, worker::Int, nw::Int, jc::Int, nj::Int, pc::Int, kc::Int
+) where {T}
     T === Float64 || T === Float32 || return nothing
     NRv = _bpnr(T)
     MRv = _mr(T)
@@ -5850,9 +5863,21 @@ function _bpack_worker!(
                     w = min(NRv, c1 - c0 - jr)
                     bp = _padd(buf, pidx * kc * NRv)
                     cp = _padd(ctx.c, gb * ctx.ldc + jc + c0 + jr)
-                    ap = _bpack_ap(atrv, ctx, gb, pc)
+                    ap = _bpack_ap(ctx, gb, pc)
                     _direct_gemm_bn!(
-                        T, cp, ctx.ldc, ap, ctx.lda, bp, NRv, mc, w, kc, alpha, one(T), atrv
+                        T,
+                        cp,
+                        ctx.ldc,
+                        ap,
+                        ctx.lda,
+                        bp,
+                        NRv,
+                        mc,
+                        w,
+                        kc,
+                        alpha,
+                        one(T),
+                        Val(false),
                     )
                     jr += w
                     pidx += 1
@@ -5901,9 +5926,21 @@ function _bpack_worker!(
                 while gb < r1
                     mc = min(MCv, r1 - gb)
                     cp = _padd(ctx.c, gb * ctx.ldc + col0)
-                    ap = _bpack_ap(atrv, ctx, gb, pc)
+                    ap = _bpack_ap(ctx, gb, pc)
                     _direct_gemm_bn!(
-                        T, cp, ctx.ldc, ap, ctx.lda, bp, NRv, mc, w, kc, alpha, one(T), atrv
+                        T,
+                        cp,
+                        ctx.ldc,
+                        ap,
+                        ctx.lda,
+                        bp,
+                        NRv,
+                        mc,
+                        w,
+                        kc,
+                        alpha,
+                        one(T),
+                        Val(false),
                     )
                     gb += mc
                 end
@@ -5917,9 +5954,21 @@ function _bpack_worker!(
                 while gb < g1
                     mc = min(MCv, g1 - gb)
                     cp = _padd(ctx.c, gb * ctx.ldc + col0)
-                    ap = _bpack_ap(atrv, ctx, gb, pc)
+                    ap = _bpack_ap(ctx, gb, pc)
                     _direct_gemm_bn!(
-                        T, cp, ctx.ldc, ap, ctx.lda, bp, NRv, mc, w, kc, alpha, one(T), atrv
+                        T,
+                        cp,
+                        ctx.ldc,
+                        ap,
+                        ctx.lda,
+                        bp,
+                        NRv,
+                        mc,
+                        w,
+                        kc,
+                        alpha,
+                        one(T),
+                        Val(false),
                     )
                     gb += mc
                 end
@@ -5929,9 +5978,9 @@ function _bpack_worker!(
             end
             if d0 < d1
                 mc = d1 - d0
-                ap = _bpack_ap(atrv, ctx, d0, pc)
+                ap = _bpack_ap(ctx, d0, pc)
                 _direct_gemm_bn!(
-                    T, dp, NRv, ap, ctx.lda, bp, NRv, mc, w, kc, alpha, zero(T), atrv
+                    T, dp, NRv, ap, ctx.lda, bp, NRv, mc, w, kc, alpha, zero(T), Val(false)
                 )
                 for r in 0:(mc - 1)
                     g = d0 + r
@@ -5953,12 +6002,12 @@ function _bpack_worker!(
 end
 
 @inline function _bpack_run!(
-    atrv::Val{ATR}, ctx::_GemmCtx{T}, nw::Int, jc::Int, nj::Int, pc::Int, kc::Int
-) where {ATR,T}
+    ctx::_GemmCtx{T}, nw::Int, jc::Int, nj::Int, pc::Int, kc::Int
+) where {T}
     if nw <= 1
-        _bpack_worker!(atrv, ctx, 0, 1, jc, nj, pc, kc)
+        _bpack_worker!(ctx, 0, 1, jc, nj, pc, kc)
     else
-        _run_parallel_workers(nw, t -> _bpack_worker!(atrv, ctx, t, nw, jc, nj, pc, kc))
+        _run_parallel_workers(nw, t -> _bpack_worker!(ctx, t, nw, jc, nj, pc, kc))
     end
     return nothing
 end
@@ -5983,7 +6032,7 @@ function _gemm_bpack_direct_a!(ctx::_GemmCtx{T}, nt::Int) where {T}
         pc = 0
         while pc < ctx.k
             kc = min(KCv, ctx.k - pc)
-            _bpack_run!(Val(ctx.atr), ctx, nw, jc, nj, pc, kc)
+            _bpack_run!(ctx, nw, jc, nj, pc, kc)
             pc += KCv
         end
         jc += nj
@@ -24647,7 +24696,7 @@ end
     # other shapes use the out-of-line `_transpose_panel!` (8x8/4x4 blocks
     # plus scalar edges), which also stages the whole narrow B for the
     # threaded row split.
-    # Panels match the widest direct tile (AVX-512: 24 f64 / 32 f32 columns)
+    # Panels match the widest direct tile (AVX-512: 24 f64 / 48 f32 columns)
     # so it is not split into narrower tiles; each panel needs only `w*k` of
     # scratch, within the caller's column range. Otherwise panels are whole
     # 8x8 transpose blocks and NR tiles (24 f64 / 16 f32). This intentionally

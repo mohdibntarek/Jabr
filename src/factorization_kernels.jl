@@ -2510,15 +2510,17 @@ function _f_laswp_cols!(
     # across workers once the serial pass is long enough to pay for a wakeup.
     work = widemul(ncols, npiv)
     if nt > 1 && work >= _F_LASWP_THREAD_WORK && ncols >= 8
-        nw = min(nt, cld(ncols, 8))
+        nblk = cld(ncols, 8)
+        nw = min(nt, nblk)
         if nw > 1
             JuliaBlas3._run_parallel_workers(
                 nw, t -> begin
-                    # Blocks of 4 columns keep the serial kernel's batching;
-                    # each worker owns disjoint columns, so the result does not
+                    # Worker ranges start on 8-column blocks, so each keeps the
+                    # serial kernel's 8-column batches; workers own disjoint
+                    # columns and swaps are exact, so the result does not
                     # depend on the thread count.
-                    lo = c1 + div(ncols * t, nw)
-                    hi = c1 + div(ncols * (t + 1), nw) - 1
+                    lo = c1 + 8 * div(nblk * t, nw)
+                    hi = min(c2, c1 + 8 * div(nblk * (t + 1), nw) - 1)
                     _f_laswp_cols_range!(p, ld, ipiv, lo, hi, k1, k2)
                 end
             )

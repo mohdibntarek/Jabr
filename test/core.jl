@@ -323,6 +323,28 @@ end
     end
 end
 
+@testset "Workspace sizes do not depend on the runtime AVX-512 flag" begin
+    # A Workspace can be built before `__init__` sets `_HAS_AVX512` (e.g. at
+    # precompile time) and then used on an AVX-512 host, so its sizes must
+    # already fit the widest packed panels.
+    old = JB._HAS_AVX512[]
+    sizes(flag) =
+        try
+            JB._HAS_AVX512[] = flag
+            [
+                JB._b_need(T, mt) for T in (Float64, Float32, ComplexF64, ComplexF32) for
+                mt in (1, 3, 8)
+            ]
+        finally
+            JB._HAS_AVX512[] = old
+        end
+    @test sizes(false) == sizes(true)
+    for T in (Float64, Float32), mt in (1, 8)
+        @test JB._b_need(T, mt) >= JB._kc_bpack(T) * (JB._nc_bpack(T) + mt * JB._bpnr(T))
+        @test JB._b_need(T, mt) >= JB._kcp(T) * mt * JB._tri_segcols(T)
+    end
+end
+
 @testset "Direct NN GEMM stages B with a power-of-two leading dimension" begin
     # A 4 KiB row stride hits L1 set conflicts; the direct path copies B to
     # the workspace with a padded stride and must agree with the reference
