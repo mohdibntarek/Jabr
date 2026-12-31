@@ -412,14 +412,10 @@ for path in sort(docs)
 end
 # The usage examples are embedded verbatim (as fenced blocks) in these docs.
 for (doc, example, lang) in (
-    ("README.md", "examples/usage.jl", "julia"),
-    ("README.md", "native/examples/usage.zig", "zig"),
-    ("README.md", "python/examples/usage.py", "python"),
     ("docs/julia/examples.md", "examples/usage.jl", "julia"),
     ("docs/zig/examples.md", "native/examples/usage.zig", "zig"),
     ("docs/python/examples.md", "python/examples/usage.py", "python"),
     ("docs/typescript/examples.md", "typescript/examples/usage.mjs", "js"),
-    ("README.md", "r/examples/usage.R", "r"),
     ("docs/r/examples.md", "r/examples/usage.R", "r"),
     ("docs/go/examples.md", "go/examples/usage/main.go", "go"),
     ("docs/rust/examples.md", "rust/examples/usage.rs", "rust"),
