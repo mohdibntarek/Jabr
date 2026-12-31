@@ -6197,6 +6197,14 @@ var Jabr = class {
   get version() {
     return this._abi.version;
   }
+  /** True when this instance runs the standalone WASI WebAssembly module. */
+  get isWasi() {
+    return this._abi.runtime.isWasm;
+  }
+  /** True when this instance runs the native libjabr C ABI (regular host build). */
+  get isNative() {
+    return !this._abi.runtime.isWasm;
+  }
   get hasTypes() {
     return ["f32", "f64", "c32", "c64"].filter((t) => this._abi.hasType(t));
   }

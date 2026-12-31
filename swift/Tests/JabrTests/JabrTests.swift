@@ -143,7 +143,7 @@ final class JabrTests: XCTestCase {
         XCTAssertEqual(c[1, 1], 11.0)
         let x = [1.0, 2.0, 3.0]
         let yb = Matrix([[1.0, 0.0], [0.0, 1.0], [1.0, 1.0]])
-        XCTAssertEqual(try NumPy.matmul(yb, x), [1.0, 2.0, 3.0])
+        XCTAssertEqual(try NumPy.matmul(yb, [1.0, 2.0]), [1.0, 2.0, 3.0])
         XCTAssertEqual(try NumPy.dot(x, [4.0, 5.0, 6.0]), 32.0)
         XCTAssertEqual(try NumPy.dot(a, b)[1, 1], 11.0)
         XCTAssertEqual(try NumPy.vdot(x, x), 14.0)

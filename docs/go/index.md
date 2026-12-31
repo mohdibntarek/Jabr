@@ -4,8 +4,7 @@ The Go package wraps **Jabr's Zig implementation** (`libjabr`) through its C
 ABI. It provides generic dense matrices for `float32`, `float64`, `complex64`
 and `complex128`, BLAS levels 1–3, dense Cholesky, LDLT, LU, QR and LQ
 factorizations, a Julia `LinearAlgebra`-style workspace API, and a NumPy-style
-free-function API over the same kernels. The API follows Julia's MIT-licensed
-`LinearAlgebra` conventions where they fit Go's idioms.
+free-function API over the same kernels. The API follows Julia's `LinearAlgebra` conventions where they fit Go's idioms.
 
 The wrapper lives in `go/` and imports as
 `github.com/mohdibntarek/Jabr/go`.
@@ -142,13 +141,6 @@ ok, _ := jabr.HasType("c64")
    factorization and triangular-solve functions.
 5. [Full Go example](examples.md): one complete runnable program.
 
-## License and provenance
+## License
 
-The Go wrapper is MIT-licensed. Its implementation was written from scratch for
-Jabr; factor objects and solve semantics follow Jabr's own MIT-licensed
-Julia/Zig API and Julia's MIT-licensed `LinearAlgebra` conventions. NumPy-style
-function conventions are used for familiarity and interoperability; NumPy is
-permissively licensed (BSD-3-Clause, not copyleft) and is an optional
-compatibility target rather than a dependency, and no source code from it is
-copied or linked into the wrapper. No GPL or copyleft library was used as API
-inspiration or consulted.
+This wrapper and Jabr are MIT-licensed (see [LICENSE](../../go/LICENSE)).

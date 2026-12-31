@@ -1,6 +1,14 @@
 # Full Fortran example
 
-The complete runnable example is `fortran/examples/usage.f90`.
+Build and run the complete example from the repository root:
+
+```sh
+cmake -S fortran -B fortran-build
+cmake --build fortran-build -j2
+./fortran-build/jabr_fortran_example
+```
+
+It runs `fortran/examples/usage.f90`:
 
 ```fortran
 program jabr_usage

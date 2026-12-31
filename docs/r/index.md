@@ -3,7 +3,7 @@
 The R package (`jabr`) wraps the Zig `libjabr` kernels through a small C
 bridge and offers two syntax styles over the same kernels:
 
-- **Julia `LinearAlgebra` syntax (MIT):** `jabr_mul(A, B)`,
+- **Julia `LinearAlgebra` syntax:** `jabr_mul(A, B)`,
   `jabr_ldiv(A, B)`, `jabr_rdiv(B, A)`, `jabr_transpose`, `jabr_adjoint`,
   `jabr_cholesky`, `jabr_ldlt`, `jabr_bunchkaufman`, `jabr_lu`, `jabr_qr`,
   `jabr_lq`, `jabr_factorize`, `jabr_det`, `jabr_logabsdet`, `jabr_logdet`,
@@ -135,14 +135,6 @@ R CMD check --no-manual r
    top-level aliases and Julia-vs-NumPy differences.
 6. [Full R example](examples.md): one complete runnable program.
 
-## License and provenance
+## License
 
-The R package is MIT-licensed (see `LICENSE` and `inst/LICENSE.txt`). All
-implementation code in `r/` was written from scratch for Jabr; factor objects,
-accessors and solve semantics follow Jabr's own MIT-licensed Julia/Zig API and
-Julia's MIT-licensed `LinearAlgebra` conventions. The NumPy-style
-`jabr_numpy` namespace uses NumPy-style names for familiarity and
-interoperability; NumPy is permissively licensed (BSD-3-Clause, not copyleft)
-and no source code from it is copied or linked into the package. No GPL or
-copyleft library was used as API inspiration or consulted for the
-implementation.
+This wrapper and Jabr are MIT-licensed (see [LICENSE](../../r/LICENSE)).

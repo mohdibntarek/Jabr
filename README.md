@@ -5,7 +5,7 @@
 
 ---
 
-[![Julia 1.12+](https://img.shields.io/badge/Julia-1.12%2B-9558B2?logo=julia&logoColor=white)](docs/julia/index.md) | [![Zig 0.17+](https://img.shields.io/badge/Zig-0.17%2B-F7A41D?logo=zig&logoColor=white)](docs/zig/index.md) | [![Python 3.9+](https://img.shields.io/badge/Python-3.9%2B-3776AB?logo=python&logoColor=white)](docs/python/index.md) | [![TypeScript / JavaScript](https://img.shields.io/badge/TypeScript%20%2F%20JavaScript-3178C6?logo=typescript&logoColor=white)](docs/typescript/index.md) | [![R 4.1+](https://img.shields.io/badge/R-4.1%2B-276DC3?logo=r&logoColor=white)](docs/r/index.md) | [![Go 1.22+](https://img.shields.io/badge/Go-1.22%2B-00ADD8?logo=go&logoColor=white)](docs/go/index.md) | [![Rust 1.70+](https://img.shields.io/badge/Rust-1.70%2B-000000?logo=rust&logoColor=white)](docs/rust/index.md) | [![C++17](https://img.shields.io/badge/C%2B%2B-17-00599C?logo=cplusplus&logoColor=white)](docs/cpp/index.md) | [![C# / .NET 8+](https://img.shields.io/badge/C%23%20%2F%20.NET-8%2B-512BD4?logo=dotnet&logoColor=white)](docs/csharp/index.md) | [![Java 22+](https://img.shields.io/badge/Java-22%2B-ED8B00?logo=openjdk&logoColor=white)](docs/java/index.md) | [![Swift 5.9+](https://img.shields.io/badge/Swift-5.9%2B-F05138?logo=swift&logoColor=white)](docs/swift/index.md) | [![Fortran 2008 / LFortran](https://img.shields.io/badge/Fortran-2008%20%2F%20LFortran-734F96)](docs/fortran/index.md) | [![F#](https://img.shields.io/badge/F%23-.NET-378BBA?logo=fsharp&logoColor=white)](docs/fsharp/index.md) | [![Mojo 1.3+](https://img.shields.io/badge/Mojo-1.3%2B-FF4C1F)](docs/mojo/index.md)
+[![Julia 1.12+](https://img.shields.io/badge/Julia-1.12%2B-9558B2?logo=julia&logoColor=white)](docs/julia/index.md) ![|](docs/assets/badge-separator.svg) [![Zig 0.17+](https://img.shields.io/badge/Zig-0.17%2B-F7A41D?logo=zig&logoColor=white)](docs/zig/index.md) ![|](docs/assets/badge-separator.svg) [![Python 3.9+](https://img.shields.io/badge/Python-3.9%2B-3776AB?logo=python&logoColor=white)](docs/python/index.md) ![|](docs/assets/badge-separator.svg) [![TypeScript / JavaScript](https://img.shields.io/badge/TypeScript%20%2F%20JavaScript-3178C6?logo=typescript&logoColor=white)](docs/typescript/index.md) ![|](docs/assets/badge-separator.svg) [![R 4.1+](https://img.shields.io/badge/R-4.1%2B-276DC3?logo=r&logoColor=white)](docs/r/index.md) ![|](docs/assets/badge-separator.svg) [![Go 1.22+](https://img.shields.io/badge/Go-1.22%2B-00ADD8?logo=go&logoColor=white)](docs/go/index.md) ![|](docs/assets/badge-separator.svg) [![Rust 1.70+](https://img.shields.io/badge/Rust-1.70%2B-000000?logo=rust&logoColor=white)](docs/rust/index.md) ![|](docs/assets/badge-separator.svg) [![C++17](https://img.shields.io/badge/C%2B%2B-17-00599C?logo=cplusplus&logoColor=white)](docs/cpp/index.md) ![|](docs/assets/badge-separator.svg) [![C# / .NET 8+](https://img.shields.io/badge/C%23%20%2F%20.NET-8%2B-512BD4?logo=dotnet&logoColor=white)](docs/csharp/index.md) ![|](docs/assets/badge-separator.svg) [![Java 22+](https://img.shields.io/badge/Java-22%2B-ED8B00?logo=openjdk&logoColor=white)](docs/java/index.md) ![|](docs/assets/badge-separator.svg) [![Swift 5.9+](https://img.shields.io/badge/Swift-5.9%2B-F05138?logo=swift&logoColor=white)](docs/swift/index.md) ![|](docs/assets/badge-separator.svg) [![Fortran 2008 / LFortran](https://img.shields.io/badge/Fortran-2008%20%2F%20LFortran-734F96)](docs/fortran/index.md) ![|](docs/assets/badge-separator.svg) [![F#](https://img.shields.io/badge/F%23-.NET-378BBA?logo=fsharp&logoColor=white)](docs/fsharp/index.md) ![|](docs/assets/badge-separator.svg) [![Mojo 1.3+](https://img.shields.io/badge/Mojo-1.3%2B-FF4C1F)](docs/mojo/index.md)
 
 **Jabr** is a self-contained matrix algebra library for Julia and Zig, with
 Python, R, TypeScript/JavaScript, Go, Rust, C++, C#/.NET, Java/Kotlin/JVM,
@@ -230,13 +230,13 @@ Zig and works on any architecture.
 ```sh
 # Any JavaScript package manager works; from the repository root:
 npm install .            # or: pnpm add ., yarn add ., bun add .
-# or: npm pack && npm install ./jabr-wasi-0.1.0.tgz
+# or: npm pack && npm install ./jabr-0.1.0.tgz
 npm run build            # optionally rebuild WASM + native lib + bundles (uses Zig if present)
 jabr-build --types all --force   # rebuild only Zig artifacts (installed CLI)
 ```
 
 ```js
-import { loadJabr } from "jabr-wasi"; // or: const { loadJabr } = require("jabr-wasi");
+import { loadJabr } from "jabr"; // or: const { loadJabr } = require("jabr");
 
 // Choose the backend when loading: WASI WebAssembly for frontends/any JS
 // runtime, or the native C ABI for Node.js backend code.
@@ -257,14 +257,16 @@ const N = np.array([[4, 1], [1, 3]]);
 console.log(np.linalg.det(N), np.linalg.solve(N, [1, 2]).toArray());
 ```
 
-`loadJabr({ target: "frontend" })` loads the bundled import-free `wasm32-wasi`
-module; `loadJabr({ target: "backend" })` loads `libjabr.so`/`.dylib`/`.dll`
-through Koffi and auto-runs `zig build lib` when it is missing (disable with
-`autoBuild: false` or `JABR_AUTO_BUILD=0`, point at a library with
-`library`/`JABR_LIB`, or choose scalar types with `types`/`JABR_TYPES`).
-`target: "auto"` uses WASI in browsers/workers and prefers native on servers.
-In bundler-based frontends, pass the WASM asset (`import wasmUrl from
-"jabr-wasi/wasm?url"` in Vite, or pass bytes/URL via `{ wasm }`). Environment
+`loadJabr({ target: "frontend" })` loads the bundled import-free
+single-threaded `wasm32-wasi` module; `loadJabr({ target: "backend" })` loads
+the regular native `libjabr.so`/`.dylib`/`.dll` build (not WASI: libc/pthreads
+with a real OS worker pool for multiple threads) through Koffi and auto-runs
+`zig build lib` when it is missing (disable with `autoBuild: false` or
+`JABR_AUTO_BUILD=0`, point at a library with `library`/`JABR_LIB`, or choose
+scalar types with `types`/`JABR_TYPES`). `target: "auto"` uses WASI in
+browsers/workers and prefers native on servers. In bundler-based frontends,
+pass the WASM asset (`import wasmUrl from "jabr/wasm?url"` in Vite, or pass
+bytes/URL via `{ wasm }`). Environment
 variables mirror the other wrappers: `JABR_TYPES`, `JABR_ZIG`, `JABR_LIB`,
 `JABR_AUTO_BUILD`, `JABR_REBUILD`, `JABR_NATIVE_DIR`. See the
 [TypeScript quick start](docs/typescript/index.md).
@@ -300,7 +302,7 @@ print(jabr_numpy$matmul(A, B))
 print(jabr_numpy$solve(M, c(1, 2)))
 ```
 
-The functional R API follows Julia's MIT-licensed `LinearAlgebra` syntax
+The functional R API follows Julia's `LinearAlgebra` syntax
 (`jabr_mul`, `jabr_ldiv`, `jabr_rdiv`, `jabr_transpose`, `jabr_adjoint`,
 `jabr_cholesky`, `jabr_lu`, `jabr_qr`, ...) and also provides a NumPy-style
 compatibility namespace `jabr_numpy` (`matmul`, `dot`, `vdot`, `inner`,
@@ -955,33 +957,11 @@ copies shown in the docs match the files.
   package has no external R package dependencies; its C bridge links the
   automatically built static `libjabr`. The benchmark and docs scripts use
   only Julia `Base` and the standard library.
-- **Vibe coded:** all implementations were written from scratch using only
-  permissively licensed sources and academic literature; no copyleft or
-  non-permissively licensed software was consulted or copied. The Python
-  wrapper's factor/solve API follows this repository's MIT-licensed
-  Julia/Zig API and Julia's MIT-licensed `LinearAlgebra` conventions; NumPy
-  and SciPy are BSD-3-Clause permissive optional interop targets, not
-  dependencies, and no GPL or copyleft library was used as API inspiration.
-  The R package is also MIT-licensed and original; its API follows Jabr's MIT
-  Julia/Zig API and Julia's MIT-licensed `LinearAlgebra` conventions, with a
-  NumPy-style compatibility namespace. NumPy is permissively licensed
-  (BSD-3-Clause, not copyleft); no source code from it is copied or linked
-  into `jabr`.
-  The TypeScript/JavaScript implementation was also written from scratch: its
-  Julia-style API follows Jabr's MIT Julia/Zig API and Julia's MIT-licensed
-  `LinearAlgebra` conventions, and its NumPy-style namespace uses NumPy's
-  BSD-3-Clause permissive array-function conventions as an optional interop/
-  format target without copying or linking NumPy code; no GPL or copyleft
-  library was used as inspiration or consulted.
-  non-permissively licensed software was consulted or copied. The Go, Rust,
-  C++, C#, Java, Swift, Fortran, F# and Mojo wrappers follow this repository's
-  MIT-licensed Julia/Zig API and Julia's MIT-licensed `LinearAlgebra`
-  conventions; their NumPy-style function conventions are used for familiarity
-  and interoperability, and NumPy is permissively licensed (BSD-3-Clause, not
-  copyleft) and an optional compatibility target, not a dependency. No GPL or
-  copyleft library was used as API inspiration. The Fortran wrapper is tested
-  with GNU Fortran (a GPL-licensed compiler used only as a build tool) and
-  LFortran (BSD-3-Clause).
+- **Vibe coded:** all implementations were written from scratch using
+  independent references and academic literature. The Julia, Zig, Python, R,
+  TypeScript/JavaScript, Go, Rust, C++, C#, Java, Swift, Fortran, F# and Mojo
+  wrappers are MIT-licensed. The Fortran wrapper is tested with GNU Fortran
+  and LFortran.
 - **About the name:** *Jabr* comes from *al-jabr* (الجبر, "restoration" or
   "reunion of broken parts"), from the title of Muḥammad ibn Mūsā
   al-Khwārizmī's 9th-century treatise *al-Kitāb al-Mukhtaṣar fī Ḥisāb al-Jabr

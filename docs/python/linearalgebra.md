@@ -95,6 +95,5 @@ column-packed array plus `n`.
 - All accept `threads=`/`workspace=`; `jabr.blas` exposes the explicit BLAS
   level 1–3 routines.
 
-The Julia-inspired layer is original MIT-licensed code following Julia's
-MIT-licensed `LinearAlgebra` conventions and Jabr's own MIT Julia/Zig API;
-no GPL or copyleft library was consulted or used as API inspiration.
+The Julia-inspired layer follows Julia's `LinearAlgebra` conventions and
+Jabr's own Julia/Zig API.

@@ -77,13 +77,6 @@ Errors throw `JabrError` with `message`, `status`, `info`, `isSingular` and
 The complete example is `swift/examples/Usage.swift`; see `docs/swift.md` for
 the embedded copy and API notes.
 
-## License and API provenance
+## License
 
-This wrapper is MIT-licensed (see `LICENSE`) and all implementation code in
-`swift/` was written from scratch for Jabr. Factor objects, accessors and solve
-semantics follow Jabr's own MIT-licensed Julia/Zig API and Julia's MIT-licensed
-`LinearAlgebra` conventions. NumPy-style function conventions follow NumPy,
-which is permissively licensed (BSD-3-Clause, not copyleft) and is an optional
-compatibility target only; no NumPy source is copied or linked. No GPL or
-copyleft library was used as API inspiration or consulted for the
-implementation.
+This wrapper and Jabr are MIT-licensed (see [LICENSE](LICENSE)).

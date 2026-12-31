@@ -70,14 +70,6 @@ int main() {
 See the C++ guide in the repository documentation (`docs/cpp/index.md`) for the full
 API reference and runnable example.
 
-## License and API provenance
+## License
 
-This wrapper is MIT-licensed (see `LICENSE`) and all implementation code in
-`cpp/` was written from scratch for Jabr. Factor objects, accessors and solve
-semantics follow Jabr's own MIT-licensed Julia/Zig API and Julia's MIT-licensed
-`LinearAlgebra` conventions. NumPy-style function conventions are used for
-familiarity and interoperability; NumPy is permissively licensed
-(BSD-3-Clause, not copyleft) and is an optional compatibility target rather
-than a dependency, and no source code from it is copied or linked into the
-wrapper. No GPL or copyleft library was used as API inspiration or consulted
-for the implementation.
+This wrapper and Jabr are MIT-licensed (see [LICENSE](LICENSE)).

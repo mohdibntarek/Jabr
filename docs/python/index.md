@@ -83,12 +83,6 @@ The rest of the guide covers:
    `Matrix`, Julia-style factor constructors and the Julia-to-Python mapping.
 5. [Full Python example](examples.md): one complete runnable program.
 
-## License and provenance
+## License
 
-The Python package is MIT-licensed. Its implementation was written from
-scratch; factor objects and solve semantics follow Jabr's own MIT-licensed
-Julia/Zig API (matching Julia's MIT-licensed `LinearAlgebra` conventions), and
-NumPy-style function conventions are used for array interoperability. NumPy
-and SciPy are permissively licensed (BSD-3-Clause, not copyleft) and are
-optional interop/compatibility targets, not dependencies; no GPL or copyleft
-library was used as inspiration or consulted.
+This wrapper and Jabr are MIT-licensed (see [LICENSE](../../python/LICENSE)).

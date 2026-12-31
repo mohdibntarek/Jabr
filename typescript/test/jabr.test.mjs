@@ -16,7 +16,7 @@ import {
   PosDefError,
   SingularError,
   packedLength,
-} from "jabr-wasi";
+} from "jabr";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(here, "..", "..");
@@ -429,7 +429,7 @@ test("frontend can be configured with explicit WASM bytes", async () => {
 
 test("CommonJS require works", async () => {
   const require = createRequire(import.meta.url);
-  const mod = require("jabr-wasi");
+  const mod = require("jabr");
   assert.equal(typeof mod.loadJabr, "function");
   const jabr = await mod.loadJabr({ target: "frontend" });
   assert.deepEqual(
@@ -696,6 +696,48 @@ for (const target of ["frontend", "backend"]) {
     );
     assert.equal(np.linalg.matrix_rank(M), 3);
     assert.throws(() => np.linalg.svd(A), JabrError);
+  });
+
+  test(`${target}: backend capabilities and threaded BLAS-3`, async () => {
+    const jabr = await loadJabr({
+      target,
+      ...(target === "backend" ? { library: lib ?? undefined, autoBuild: false } : {}),
+    });
+    if (target === "frontend") {
+      assert.equal(jabr.isWasi, true);
+      assert.equal(jabr.isNative, false);
+      assert.equal(jabr.libraryPath, undefined);
+    } else {
+      assert.equal(jabr.isNative, true);
+      assert.equal(jabr.isWasi, false);
+      assert.equal(typeof jabr.libraryPath, "string");
+      assert.match(jabr.libraryPath, /libjabr\.(so|dylib|dll)/);
+    }
+    const n = 96;
+    const data = new Float64Array(n * n);
+    for (let i = 0; i < n; i++) {
+      for (let j = 0; j < n; j++) data[i * n + j] = ((i * 7 + j * 3) % 11) - 5;
+    }
+    const A = jabr.rowMajor(data, n, n);
+    const ws = new jabr.Workspace("f64", 4);
+    const C = jabr.zeros(n, n);
+    jabr.gemmInto(C, A, A, { ws, threads: 4 });
+    for (const [i, j] of [
+      [0, 0],
+      [10, 20],
+      [n - 1, n - 1],
+    ]) {
+      let expected = 0;
+      for (let k = 0; k < n; k++) expected += A.get(i, k) * A.get(k, j);
+      close(C.get(i, j), expected, 1e-8);
+    }
+    assert.equal(ws.maxThreads, 4);
+    ws.close();
+    jabr.BLAS.set_num_threads(4);
+    assert.equal(jabr.BLAS.get_num_threads(), 4);
+    const D = jabr.mul(A, A);
+    close(D.get(0, 0), C.get(0, 0), 1e-8);
+    jabr.BLAS.set_num_threads(1);
   });
 
   test(`${target}: Julia LinearAlgebra API namespace and helpers`, async () => {

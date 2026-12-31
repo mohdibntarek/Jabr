@@ -1,40 +1,77 @@
 # Mojo bindings
 
-The Mojo binding exposes **Jabr's Zig implementation** (`libjabr`) with
-both a Julia `LinearAlgebra`-style workspace/factor API and a NumPy-style API.
-The high-level API is double precision (`Float64`/`f64`); all scalar types are
-available through the C ABI in `native/include/jabr.h`. All language bindings
-compile all scalar types by default (`zig build lib -Dtypes=all`).
+Mojo 1.3+ bindings to **Jabr's Zig implementation** (`libjabr`) with both a
+Julia `LinearAlgebra`-style workspace/factor API and a NumPy-style
+`jabr_numpy` module. Calls go through Mojo's C FFI (`std.ffi.external_call`)
+and `libjabr` is linked at build/run time. The high-level API is double
+precision (`Float64`/`f64`); other scalar types remain available through the
+C ABI in `native/include/jabr.h`.
 
-## Quick start
+## Requirements and installation
+
+- **Mojo 1.3+** (`mojo` in `PATH`, or set `JABR_MOJO`)
+- **Zig 0.17+** for automatic native builds (or a prebuilt `libjabr`)
+- **Git 2.29+** to clone the repository (SHA-256 object format)
+
+From the repository root:
 
 ```sh
 python3 mojo/run.py mojo/tests/test_jabr.mojo
 python3 mojo/run.py mojo/examples/usage.mojo
 ```
 
-`DOTNET`/`Mojo` toolchains:
+To run Mojo directly after building `libjabr` yourself:
 
-- **F#**: .NET SDK 8.0+; the project references the C# wrapper and its
-  automatic Zig loader (`JABR_LIB`, `JABR_TYPES` default `all`, `JABR_ZIG`,
-  `JABR_NATIVE_DIR`, `JABR_AUTO_BUILD`, `JABR_REBUILD`).
-- **Mojo**: Mojo 1.3+ (or set `JABR_MOJO`) and Zig 0.17+; `mojo/run.py`
-  locates/builds `libjabr` with the same environment controls and
-  `JABR_TYPES` defaulting to `all`.
+```sh
+cd native && zig build lib -Dtypes=all && cd ..
+mojo run -I mojo/src \
+  -Xlinker -Lnative/zig-out/lib -Xlinker -ljabr \
+  -Xlinker -rpath -Xlinker native/zig-out/lib \
+  mojo/examples/usage.mojo
+```
+
+## Automatic Zig build and environment controls
+
+`mojo/run.py` resolves `libjabr` before invoking `mojo run`:
+
+1. `JABR_LIB` selects an explicit shared library file or directory.
+2. Otherwise `native/zig-out/lib/libjabr.{so,dylib,dll}` is reused when
+   current relative to `native/build.zig`, `native/include/jabr.h` and
+   `native/src/**/*.zig`; an explicit `JABR_TYPES` must match `.jabr-types`.
+3. Missing or stale libraries are built with
+   `zig build lib -Dtypes=<types>` using `JABR_ZIG` (default `zig`).
+   `JABR_TYPES` defaults to `all`.
+
+Environment controls: `JABR_LIB`, `JABR_TYPES`, `JABR_ZIG`,
+`JABR_NATIVE_DIR`, `JABR_AUTO_BUILD`, `JABR_REBUILD` and `JABR_MOJO`. If a
+rebuild fails while an older library exists, the older library is used.
+
+## Quick start
+
+```mojo
+from jabr import Workspace, array, jabr_has_type, load
+
+def main() raises:
+    load()
+    var ws = Workspace(2)
+    var a = array([[1.0, 2.0, 3.0], [4.0, 5.0, 6.0]])
+    var b = array([[1.0, 0.0], [0.0, 1.0], [1.0, 1.0]])
+    print(ws.mul(a, b))
+    print("f64 available:", jabr_has_type("f64"))
+```
 
 ## Learn the API
 
-- [Matrices and vectors](matrices.md)
-- [Operations and BLAS](operations.md)
-- [Dense factorizations](factorizations.md)
-- [NumPy-style API](numpy.md)
-- [Full example](examples.md)
+- [Matrices and vectors](matrices.md): `Matrix`, factories, indexing,
+  conversions, transformations and library helpers.
+- [Operations and BLAS](operations.md): `Workspace`, BLAS routines,
+  LinearAlgebra-style helpers, threads and errors.
+- [Dense factorizations](factorizations.md): Cholesky, LDLT, LU, QR and LQ
+  factor structs, solves, reconstruction and determinants.
+- [NumPy-style API](numpy.md): creation, products, norms, factorizations and
+  triangular solves in `jabr_numpy`.
+- [Full example](examples.md): one complete runnable program.
 
-## License and API provenance
+## License
 
-This wrapper is MIT-licensed (see `../../mojo/LICENSE`) and written from
-scratch for Jabr. Factor objects, accessors and solve semantics follow Jabr's
-MIT-licensed Julia/Zig API and Julia's MIT-licensed `LinearAlgebra`
-conventions. NumPy-style conventions follow permissively licensed NumPy
-(BSD-3-Clause); no NumPy source is copied or linked. No GPL or copyleft
-library was used as API inspiration or consulted.
+This wrapper and Jabr are MIT-licensed (see [LICENSE](../../mojo/LICENSE)).

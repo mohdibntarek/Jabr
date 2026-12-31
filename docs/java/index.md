@@ -1,9 +1,11 @@
-# Java / Kotlin / JVM bindings
+# Java bindings
 
-Java / JVM bindings to **Jabr's Zig implementation** (`libjabr`) expose both a
-Julia `LinearAlgebra`-style workspace/factor API and a NumPy-style API. The
+Java bindings to **Jabr's Zig implementation** (`libjabr`) expose both a Julia
+`LinearAlgebra`-style workspace/factor API and a NumPy-style API. The
 high-level Java API uses double precision (`f64`); all scalar types remain
 available through the C ABI in `native/include/jabr.h`.
+
+Using Kotlin/JVM? See the [Kotlin quick start](../kotlin/index.md).
 
 ## Requirements and installation
 
@@ -45,27 +47,6 @@ fails while an older library exists, the older library is used. Platform
 filenames and Zig's host/os selection handle x86-64, aarch64, RISC-V and other
 architectures.
 
-## Kotlin/JVM
-
-Kotlin projects targeting a JDK with FFM use the same classes:
-
-```kotlin
-import jabr.Matrix
-import jabr.Workspace
-
-fun main() {
-    val ws = Workspace(2)
-    try {
-        val a = Matrix.array(arrayOf(
-            doubleArrayOf(1.0, 2.0, 3.0),
-            doubleArrayOf(4.0, 5.0, 6.0)
-        ))
-        println(ws.mul(a, a.transpose()))
-    } finally {
-        ws.close()
-    }
-}
-```
 ## Learn the API
 
 - [Matrices and vectors](matrices.md): construction, indexing, conversions and
@@ -78,13 +59,6 @@ fun main() {
   and triangular solves.
 - [Full example](examples.md): one complete runnable program.
 
-## License and API provenance
+## License
 
-This wrapper is MIT-licensed (see `../../java/LICENSE`) and all implementation
-code in `java/` was written from scratch for Jabr. Factor objects, accessors
-and solve semantics follow Jabr's own MIT-licensed Julia/Zig API and Julia's
-MIT-licensed `LinearAlgebra` conventions. NumPy-style function conventions
-follow NumPy, which is permissively licensed (BSD-3-Clause, not copyleft) and
-is an optional compatibility target only; no NumPy source is copied or linked.
-No GPL or copyleft library was used as API inspiration or consulted for the
-implementation.
+This wrapper and Jabr are MIT-licensed (see [LICENSE](../../java/LICENSE)).

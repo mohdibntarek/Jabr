@@ -69,14 +69,6 @@ print(jabr_numpy$qr(A)$R)
 See the R guide in the repository documentation (`docs/r/`) for operations
 and factorizations, BLAS calls, and a complete example.
 
-## License and API provenance
+## License
 
-This package is MIT-licensed (see `LICENSE` and the full text in
-`inst/LICENSE.txt`) and all implementation code in `r/` was written from
-scratch for Jabr. Factor objects, accessors and solve semantics follow Jabr's
-own Julia/Zig API in this MIT repository (which in turn follows Julia's
-MIT-licensed `LinearAlgebra` conventions). The `jabr_numpy` compatibility
-namespace uses NumPy-style names for user familiarity and interoperability;
-NumPy is permissively licensed (BSD-3-Clause, not copyleft) and no source code
-from it is copied or linked into `jabr`. No GPL or copyleft library was used
-as API inspiration or consulted for the implementation.
+This wrapper and Jabr are MIT-licensed (see [LICENSE](LICENSE)).
