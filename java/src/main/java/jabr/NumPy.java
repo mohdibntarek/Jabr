@@ -154,13 +154,17 @@ public final class NumPy {
     public static int matrixRank(Matrix a) {
         double[] s = svdvals(a);
         if (s.length == 0) return 0;
-        return matrixRank(a, s[0] * Math.max(a.rows, a.cols) * Math.ulp(1.0));
+        return countAbove(s, s[0] * Math.max(a.rows, a.cols) * Math.ulp(1.0));
     }
 
     /** Number of singular values above {@code tol}. */
     public static int matrixRank(Matrix a, double tol) {
+        return countAbove(svdvals(a), tol);
+    }
+
+    private static int countAbove(double[] s, double tol) {
         int r = 0;
-        for (double v : svdvals(a)) if (v > tol) ++r;
+        for (double v : s) if (v > tol) ++r;
         return r;
     }
 
