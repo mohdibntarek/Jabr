@@ -892,6 +892,15 @@ def test_more_norms_and_julia_linear_algebra_api():
         jabr.norm(Ai[None], 2, axis=(1, 2)), np.linalg.norm(Ai[None], 2, axis=(1, 2))
     )
     assert np.isclose(jabr.norm(np.array([3, 4]), 2), 5.0)
+    i8 = np.array([[12, 1]], dtype=np.int8)[None]
+    assert np.allclose(jabr.norm(i8, axis=(1, 2)), np.linalg.norm(i8, axis=(1, 2)))
+    assert np.isclose(
+        jabr.norm(np.array([1, 2]), -1), np.linalg.norm(np.array([1, 2]), -1)
+    )
+    assert jabr.norm(np.array([[-128]], dtype=np.int8), 1) == 128.0
+    assert isinstance(jabr.norm(np.int64(-3)), float) and jabr.norm(np.int64(-3)) == 3.0
+    kd = jabr.norm(np.array([3.0, 4.0]), axis=0, keepdims=True)
+    assert kd.shape == (1,) and np.isclose(kd[0], 5.0)
     assert np.allclose(jabr.normalize(v), v / np.linalg.norm(v))
     assert np.isclose(jabr.tr(A), np.trace(A))
 

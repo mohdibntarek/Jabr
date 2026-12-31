@@ -159,6 +159,8 @@ export interface CallOptions {
     ws?: WsHandle;
     threads?: number;
 }
+/** C ABI version of libjabr / jabr.wasm that these bindings require. */
+export declare const ABI_VERSION = 4;
 export declare class ABI {
     readonly runtime: Runtime;
     readonly version: number;

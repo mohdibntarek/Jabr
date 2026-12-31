@@ -298,6 +298,7 @@ var init_errors = __esm({
 var abi_exports = {};
 __export(abi_exports, {
   ABI: () => ABI,
+  ABI_VERSION: () => ABI_VERSION,
   NativeRuntime: () => NativeRuntime,
   WasmRuntime: () => WasmRuntime,
   statusError: () => statusError,
@@ -355,7 +356,7 @@ function toDtype(tag) {
 function statusError(code, what, info = 0) {
   return errorFromStatus(code, what, info);
 }
-var WasmRuntime, koffiState, NativeRuntime, ABI;
+var WasmRuntime, koffiState, NativeRuntime, ABI_VERSION, ABI;
 var init_abi = __esm({
   "typescript/src/abi.ts"() {
     "use strict";
@@ -1176,6 +1177,7 @@ var init_abi = __esm({
         }
       }
     };
+    ABI_VERSION = 4;
     ABI = class {
       runtime;
       version;
@@ -1183,6 +1185,12 @@ var init_abi = __esm({
         this.runtime = runtime;
         const res = runtime.invokeGlobal("jabr_version", [], "i32");
         this.version = Number(res.value);
+        if (this.version !== ABI_VERSION) {
+          const rebuild = runtime.target === "frontend" ? "zig build wasi" : "zig build lib";
+          throw new JabrError(
+            `${runtime.target} library has ABI version ${this.version}; expected ${ABI_VERSION} (rebuild with \`${rebuild}\`)`
+          );
+        }
       }
       get target() {
         return this.runtime.target;

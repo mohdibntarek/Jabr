@@ -154,7 +154,9 @@ static const char *status_string(int status) {
 static void check_status(int status, const char *what, size_t info) {
     if (status == JABR_OK) return;
     if (info > 0) {
-        Rf_error("%s: %s (pivot %llu)", what, status_string(status),
+        /* For JABR_NO_CONVERGENCE info is an iteration diagnostic, not a pivot. */
+        Rf_error(status == JABR_NO_CONVERGENCE ? "%s: %s (info %llu)" : "%s: %s (pivot %llu)",
+                 what, status_string(status),
                  (unsigned long long)info);
     }
     Rf_error("%s: %s", what, status_string(status));
