@@ -296,7 +296,7 @@ hr { border:0; border-top:1px solid var(--rule); margin:2.5rem 0; }
 <div class="markdown"><h1 id="dense-factorizations-40fortran41">Dense factorizations &#40;Fortran&#41;</h1>
 <h2 id="entry-points">Entry points</h2>
 <p>The <code>jabr</code> module provides factor derived types with type-bound procedures. All factor constructors are methods on <code>workspace</code>:</p>
-<table><tr><th align="right">Call</th><th align="right">Result</th></tr><tr><td align="right"><code>ws&#37;cholesky&#40;a&#41;</code></td><td align="right"><code>cholesky_factor</code></td></tr><tr><td align="right"><code>ws&#37;lu&#40;a&#41;</code></td><td align="right"><code>lu_factor</code> with partial pivoting</td></tr><tr><td align="right"><code>ws&#37;qr&#40;a&#41;</code> / <code>ws&#37;qr&#40;a, .true.&#41;</code></td><td align="right"><code>qr_factor</code>; <code>.true.</code> enables column pivoting</td></tr><tr><td align="right"><code>ws&#37;ldlt&#40;a&#41;</code> / <code>ws&#37;ldlt&#40;a, .true.&#41;</code></td><td align="right"><code>ldlt_factor</code>; <code>.true.</code> selects unpivoted</td></tr><tr><td align="right"><code>ws&#37;lq&#40;a&#41;</code></td><td align="right"><code>lq_factor</code></td></tr></table>
+<table><tr><th align="right">Call</th><th align="right">Result</th></tr><tr><td align="right"><code>ws&#37;cholesky&#40;a&#41;</code></td><td align="right"><code>cholesky_factor</code></td></tr><tr><td align="right"><code>ws&#37;lu&#40;a&#41;</code> / <code>ws&#37;lu&#40;a, check&#61;.false.&#41;</code></td><td align="right"><code>lu_factor</code> with partial pivoting; <code>check&#61;.false.</code> factors a singular matrix to completion</td></tr><tr><td align="right"><code>ws&#37;qr&#40;a&#41;</code> / <code>ws&#37;qr&#40;a, .true.&#41;</code></td><td align="right"><code>qr_factor</code>; <code>.true.</code> enables column pivoting</td></tr><tr><td align="right"><code>ws&#37;ldlt&#40;a&#41;</code> / <code>ws&#37;ldlt&#40;a, .true.&#41;</code></td><td align="right"><code>ldlt_factor</code>; <code>.true.</code> selects unpivoted</td></tr><tr><td align="right"><code>ws&#37;lq&#40;a&#41;</code></td><td align="right"><code>lq_factor</code></td></tr></table>
 <h2 id="factor-objects">Factor objects</h2>
 <ul>
 <li><p><code>cholesky_factor</code>: <code>l&#40;&#41;</code>, <code>u&#40;&#41;</code>, <code>factors&#40;&#41;</code>, generic <code>solve</code> for vectors or matrices, <code>reconstruct&#40;&#41;</code>, <code>det&#40;&#41;</code>, <code>success&#40;&#41;</code>, <code>info&#40;&#41;</code>, <code>status&#40;&#41;</code>.</p>
@@ -311,6 +311,7 @@ hr { border:0; border-top:1px solid var(--rule); margin:2.5rem 0; }
 </li>
 </ul>
 <p>Pivots and permutations are 0-based C indices.</p>
+<p>A checked <code>ws&#37;lu&#40;a&#41;</code> stops at the first zero pivot of a singular matrix, so calling <code>det&#40;&#41;</code> on that factor stops the program with an error. Use <code>ws&#37;lu&#40;a, check&#61;.false.&#41;</code>, or <code>ws&#37;det&#40;a&#41;</code>, which gives 0 for a singular matrix.</p>
 <pre><code class="language-fortran"><span class="hl-keyword">use</span>, <span class="hl-keyword">intrinsic</span> :: iso_c_binding, <span class="hl-keyword">only</span>: c_double
 <span class="hl-keyword">use</span> jabr
 <span class="hl-keyword">implicit</span> <span class="hl-keyword">none</span>
