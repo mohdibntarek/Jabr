@@ -74,7 +74,8 @@ assert!((n - 3.0_f64.sqrt()).abs() < 1e-12);
 | `eig(a)` / `eigvals(a)` | General eigenpairs `(w, v)` / eigenvalues, complex (`numpy.linalg.eig`). |
 | `eigh(a)` / `eigvalsh(a)` | Symmetric/Hermitian eigenpairs / eigenvalues from the lower triangle: real ascending `w`, orthonormal `v` (`numpy.linalg.eigh`). |
 | `svd(a)` / `svd_thin(a)` | `(U, S, Vh)`, full or thin (`numpy.linalg.svd` with `full_matrices=True`/`False`). |
-| `svdvals(a)`, `spectral_norm(a)`, `cond(a)` | Descending singular values, largest singular value, and the 2-norm condition number. |
+| `svdvals(a)`, `spectral_norm(a)`, `cond(a)` | Descending singular values, largest singular value, and the 2-norm condition number (`+inf` when the smallest singular value is exactly zero). An empty matrix is an `InvalidArgument` error for `spectral_norm` and `cond`. |
+| `matrix_rank(a, tol)`, `pinv(a, rcond)` | Numerical rank (singular values above `tol`; `None` uses NumPy's `S[0] * max(m, n) * eps`) and the Moore-Penrose pseudo-inverse from the thin SVD (`None` uses NumPy's `rcond = 1e-15`). |
 | `solve_triangular(a, b, opts)` | Solve a triangular system for a vector right-hand side via TRSM. |
 | `solve_triangular_mat(a, b, opts)` | Solve a triangular system for a matrix right-hand side via TRSM. |
 
@@ -144,7 +145,8 @@ ABI rather than through NumPy-style wrapper objects.
 ## Errors
 
 All functions return `Result<_, Error>` with the same status codes as the
-workspace API. Check `err.is_singular()` and `err.is_not_positive_definite()`,
+workspace API. Check `err.is_singular()`, `err.is_not_positive_definite()` and
+`err.is_no_convergence()`,
 and inspect `err.info` for the 1-based failing pivot. See
 [Operations and BLAS](operations.md#errors-and-status-codes) for the complete
 status table.

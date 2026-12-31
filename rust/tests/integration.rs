@@ -653,6 +653,32 @@ fn eigen_and_svd_numpy_style() {
     assert!(approx(jabr::cond(&a).unwrap(), 3.0, 1e-12));
     let z = Matrix::from_slice(&[0.0, 0.0, 0.0, 0.0], 2, 2).unwrap();
     assert_eq!(jabr::cond(&z).unwrap(), f64::INFINITY);
+    let empty = Matrix::<f64>::zeros(0, 3);
+    assert_eq!(
+        jabr::cond(&empty).unwrap_err().status,
+        jabr::Status::InvalidArgument
+    );
+    assert!(jabr::spectral_norm(&empty).is_err());
+    // Rank-1 matrix: default tolerance drops the zero singular value.
+    let r1 = Matrix::from_slice(&[1.0, 2.0, 2.0, 4.0], 2, 2).unwrap();
+    assert_eq!(jabr::matrix_rank(&r1, None).unwrap(), 1);
+    assert_eq!(jabr::matrix_rank(&a, None).unwrap(), 2);
+    assert_eq!(jabr::matrix_rank(&a, Some(2.0)).unwrap(), 1);
+    assert_eq!(jabr::matrix_rank(&empty, None).unwrap(), 0);
+    // pinv(B) * B == I for full-column-rank B; pinv of a rank-1 matrix is finite.
+    let pb = jabr::pinv(&b, None).unwrap();
+    assert_eq!((pb.rows(), pb.cols()), (2, 3));
+    let pbb = jabr::matmul(&pb, &b).unwrap();
+    for i in 0..2 {
+        for j in 0..2 {
+            let want = if i == j { 1.0 } else { 0.0 };
+            assert!(approx(pbb[(i, j)], want, 1e-12));
+        }
+    }
+    let pr1 = jabr::pinv(&r1, None).unwrap();
+    assert!(approx(pr1[(0, 0)], 1.0 / 25.0, 1e-12));
+    let pe = jabr::pinv(&empty, None).unwrap();
+    assert_eq!((pe.rows(), pe.cols()), (3, 0));
 }
 
 #[test]

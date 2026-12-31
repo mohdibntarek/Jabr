@@ -142,7 +142,7 @@ public final class NumPy {
     /** Singular values in descending order (numpy.linalg.svdvals). */
     public static double[] svdvals(Matrix a) { return Workspace.defaultWorkspace().svdvals(a); }
 
-    /** 2-norm condition number S[0] / S[k-1]; +Inf when singular (numpy.linalg.cond). */
+    /** 2-norm condition number S[0] / S[k-1]; +Inf when S[k-1] is exactly zero (numpy.linalg.cond). */
     public static double cond(Matrix a) {
         double[] s = svdvals(a);
         if (s.length == 0) throw new JabrException("cond: empty matrix");
@@ -157,8 +157,9 @@ public final class NumPy {
         return countAbove(s, s[0] * Math.max(a.rows, a.cols) * Math.ulp(1.0));
     }
 
-    /** Number of singular values above {@code tol}. */
+    /** Number of singular values above {@code tol} (non-negative). */
     public static int matrixRank(Matrix a, double tol) {
+        if (!(tol >= 0)) throw new IllegalArgumentException("matrixRank: tol must be non-negative, got " + tol);
         return countAbove(svdvals(a), tol);
     }
 
@@ -171,8 +172,9 @@ public final class NumPy {
     /** Pseudo-inverse with NumPy's default rcond = 1e-15 (numpy.linalg.pinv). */
     public static Matrix pinv(Matrix a) { return pinv(a, 1e-15); }
 
-    /** Pseudo-inverse dropping singular values at or below rcond * S[0]. */
+    /** Pseudo-inverse dropping singular values at or below rcond * S[0] (rcond non-negative). */
     public static Matrix pinv(Matrix a, double rcond) {
+        if (!(rcond >= 0)) throw new IllegalArgumentException("pinv: rcond must be non-negative, got " + rcond);
         Workspace ws = Workspace.defaultWorkspace();
         SVDFactor f = ws.svd(a, false);
         double[] s = f.S();

@@ -461,7 +461,7 @@ contains
     call ws%destroy()
   end function svdvals
 
-  ! 2-norm condition number s(1) / s(k); +Inf when singular (numpy.linalg.cond).
+  ! 2-norm condition number s(1) / s(k); +Inf when s(k) is exactly zero (numpy.linalg.cond).
   real(c_double) function cond(a) result(c)
     use, intrinsic :: ieee_arithmetic, only: ieee_value, ieee_positive_inf
     real(c_double), intent(in) :: a(:,:)
@@ -479,12 +479,18 @@ contains
   end function cond
 
   ! Number of singular values above `tol` (default s(1) * max(m, n) * eps)
-  ! (numpy.linalg.matrix_rank).
+  ! (numpy.linalg.matrix_rank). An explicit `tol` must be non-negative.
   integer function matrix_rank(a, tol) result(r)
     real(c_double), intent(in) :: a(:,:)
     real(c_double), intent(in), optional :: tol
     real(c_double), allocatable :: s(:)
     real(c_double) :: t
+    if (present(tol)) then
+      if (.not. (tol >= 0.0_c_double)) then
+        print *, "jabr_numpy.matrix_rank: tol must be non-negative"
+        error stop 1
+      end if
+    end if
     s = svdvals(a)
     r = 0
     if (size(s) == 0) return
@@ -498,7 +504,7 @@ contains
 
   ! Moore-Penrose pseudo-inverse via the thin SVD; singular values at or below
   ! rcond * s(1) (default rcond = 1e-15, as in NumPy) are dropped
-  ! (numpy.linalg.pinv).
+  ! (numpy.linalg.pinv). An explicit `rcond` must be non-negative.
   function pinv(a, rcond) result(x)
     real(c_double), intent(in) :: a(:,:)
     real(c_double), intent(in), optional :: rcond
@@ -509,6 +515,10 @@ contains
     real(c_double) :: rc, cutoff
     integer :: j
     if (present(rcond)) then
+      if (.not. (rcond >= 0.0_c_double)) then
+        print *, "jabr_numpy.pinv: rcond must be non-negative"
+        error stop 1
+      end if
       rc = rcond
     else
       rc = 1.0e-15_c_double

@@ -44,9 +44,11 @@ System.out.println("C11=" + c.get(1, 1) + " x=" + java.util.Arrays.toString(x));
 - `svd(a[, fullMatrices])` returns an `SVDFactor` that is full by default
   (`U()`, `S()`, `Vt()`), and `svdvals(a)` returns the descending singular
   values.
-- `cond(a)` is the 2-norm condition number. `matrixRank(a[, tol])` uses the
-  default tolerance `S[0] * max(m, n) * eps`. `pinv(a[, rcond])` is the
-  pseudo-inverse via the thin SVD (default `rcond` NumPy's `1e-15`).
+- `cond(a)` is the 2-norm condition number (`+Inf` when the smallest singular
+  value is exactly zero). `matrixRank(a[, tol])` uses the default tolerance
+  `S[0] * max(m, n) * eps`. `pinv(a[, rcond])` is the pseudo-inverse via the
+  thin SVD (default `rcond` NumPy's `1e-15`). An explicit `tol` or `rcond`
+  must be non-negative (`IllegalArgumentException` otherwise).
 
 ```java
 Matrix spd = NumPy.array(new double[][] {

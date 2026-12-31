@@ -40,6 +40,6 @@ public final class SVDFactor {
         Matrix vk = new Matrix(k, vt.cols);
         for (int i = 0; i < k; ++i)
             for (int j = 0; j < vt.cols; ++j) vk.set(i, j, vt.get(i, j));
-        return ws.mul(us, vk);
+        return ws.openOrDefault().mul(us, vk);
     }
 }

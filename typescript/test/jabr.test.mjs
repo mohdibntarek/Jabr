@@ -792,6 +792,16 @@ for (const target of ["frontend", "backend"]) {
     ]);
     close(Math.abs(ew.get(0).im), 1, 1e-12);
     assert.equal(np.linalg.eigvals(M).length, 3);
+    // Real input with only real eigenvalues gives real outputs, as in NumPy.
+    const upperTri = [
+      [2, 1],
+      [0, 3],
+    ];
+    const [rw, rv] = np.linalg.eig(upperTri);
+    assert.equal(rw.dtype, "f64");
+    assert.equal(rv.dtype, "f64");
+    closeArray(np.linalg.eigvals(upperTri).toArray(), rw.toArray(), 0);
+    assert.throws(() => np.linalg.norm(np.zeros([0, 3]), 2), /empty/);
     const [svdU, s, svdVh] = np.linalg.svd(A);
     assert.equal(svdU.rows, A.rows);
     assert.equal(svdU.cols, A.rows);

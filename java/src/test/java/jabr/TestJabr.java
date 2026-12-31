@@ -136,6 +136,28 @@ public final class TestJabr {
             for (int i = 0; i < 2; ++i)
                 for (int j = 0; j < 3; ++j)
                     check(Math.abs(apa.get(i, j) - sa.get(i, j)) < 1e-10, "numpy pinv");
+            try {
+                NumPy.pinv(sa, -1);
+                check(false, "pinv negative rcond should throw");
+            } catch (IllegalArgumentException e) {
+                check(e.getMessage().contains("rcond"), "pinv negative rcond message");
+            }
+            try {
+                NumPy.matrixRank(sa, -1);
+                check(false, "matrixRank negative tol should throw");
+            } catch (IllegalArgumentException e) {
+                check(e.getMessage().contains("tol"), "matrixRank negative tol message");
+            }
+            SVDFactor detached;
+            SymEigenFactor detachedEig;
+            try (Workspace tmp = new Workspace()) {
+                detached = tmp.svd(sa);
+                detachedEig = tmp.eigenSym(sym);
+            }
+            Matrix detRec = detached.reconstruct();
+            check(Math.abs(detRec.get(1, 2) - sa.get(1, 2)) < 1e-10, "svd reconstruct after close");
+            check(Math.abs(detachedEig.reconstruct().get(0, 1) - sym.get(0, 1)) < 1e-10,
+                    "eigen reconstruct after close");
             System.out.println("All Java tests passed.");
         } finally {
             ws.close();

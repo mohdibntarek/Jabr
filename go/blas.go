@@ -89,6 +89,9 @@ func requireMatrix[T Scalar](op string, ms ...*Matrix[T]) error {
 		if m == nil {
 			return &Error{Op: op, Status: StatusInvalidArgument, Err: errNilMatrix}
 		}
+		if err := m.validate(op); err != nil {
+			return err
+		}
 	}
 	return nil
 }

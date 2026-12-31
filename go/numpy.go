@@ -512,7 +512,7 @@ func epsOf[T Scalar]() float64 {
 }
 
 // Cond returns the 2-norm condition number S[0]/S[k-1] (NumPy
-// np.linalg.cond); +Inf when the matrix is singular.
+// np.linalg.cond); +Inf when S[k-1] is exactly zero.
 func Cond[T Scalar](a *Matrix[T]) (float64, error) {
 	s, err := SVDVals(a)
 	if err != nil {

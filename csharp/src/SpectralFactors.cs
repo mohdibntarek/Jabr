@@ -31,7 +31,7 @@ public sealed class SymEigenFactor
         var vd = v.CloneMatrix();
         for (int i = 0; i < vd.Rows; ++i)
             for (int j = 0; j < vd.Cols; ++j) vd[i, j] *= _values[j];
-        return _ws.Mul(vd, v.Transpose());
+        return _ws.OpenOrDefault().Mul(vd, v.Transpose());
     }
 }
 
@@ -146,6 +146,6 @@ public sealed class SVDFactor
         var vk = new Matrix(k, vt.Cols);
         for (int i = 0; i < k; ++i)
             for (int j = 0; j < vt.Cols; ++j) vk[i, j] = vt[i, j];
-        return _ws.Mul(us, vk);
+        return _ws.OpenOrDefault().Mul(us, vk);
     }
 }

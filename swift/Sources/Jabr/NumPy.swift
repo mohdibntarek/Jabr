@@ -218,7 +218,7 @@ public enum NumPy {
         return try ws.svdvals(a)
     }
 
-    /// 2-norm condition number s[0]/s[k-1]; +infinity when singular
+    /// 2-norm condition number s[0]/s[k-1]; +infinity when s[k-1] is exactly zero
     /// (numpy.linalg.cond).
     public static func cond(_ a: Matrix) throws -> Double {
         let s = try svdvals(a)

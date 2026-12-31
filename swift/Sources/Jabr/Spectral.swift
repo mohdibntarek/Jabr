@@ -197,7 +197,8 @@ extension Workspace {
         }
         let n = a.rows
         var w = [Double](repeating: 0.0, count: max(1, n))
-        var vraw = [Double](repeating: 0.0, count: max(1, n * n))
+        // Values-only calls pass nil vectors, so skip the n*n buffer.
+        var vraw = [Double](repeating: 0.0, count: vectors ? max(1, n * n) : 1)
         var info = 0
         var st: Int32 = 0
         a.withRawData { ap, ar, ac in
@@ -239,7 +240,7 @@ extension Workspace {
         }
         let n = a.rows
         var w = [Double](repeating: 0.0, count: max(1, 2 * n))
-        var vraw = [Double](repeating: 0.0, count: max(1, 2 * n * n))
+        var vraw = [Double](repeating: 0.0, count: vectors ? max(1, 2 * n * n) : 1)
         var info = 0
         var st: Int32 = 0
         a.withRawData { ap, ar, ac in
@@ -286,8 +287,9 @@ extension Workspace {
         let m = a.rows, n = a.cols, k = min(m, n)
         let ucols = full ? m : k, vrows = full ? n : k
         var s = [Double](repeating: 0.0, count: max(1, k))
-        var uraw = [Double](repeating: 0.0, count: max(1, m * ucols))
-        var vraw = [Double](repeating: 0.0, count: max(1, vrows * n))
+        // Values-only calls pass nil U/Vt, so skip those buffers.
+        var uraw = [Double](repeating: 0.0, count: vectors ? max(1, m * ucols) : 1)
+        var vraw = [Double](repeating: 0.0, count: vectors ? max(1, vrows * n) : 1)
         var info = 0
         var st: Int32 = 0
         a.withRawData { ap, ar, ac in

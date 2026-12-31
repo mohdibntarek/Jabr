@@ -27,6 +27,6 @@ public final class SymEigenFactor {
         Matrix vd = v.cloneMatrix();
         for (int i = 0; i < vd.rows; ++i)
             for (int j = 0; j < vd.cols; ++j) vd.set(i, j, vd.get(i, j) * values[j]);
-        return ws.mul(vd, v.transpose());
+        return ws.openOrDefault().mul(vd, v.transpose());
     }
 }

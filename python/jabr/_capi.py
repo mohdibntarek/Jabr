@@ -1128,10 +1128,19 @@ def eigen_general(ws, a, vectors=True, threads=1):
     if a.ndim != 2 or a.shape[0] != a.shape[1]:
         raise ValueError("eigen input must be a square matrix")
     if ws._api.eigen_general is None:
+        if dtype == np.longdouble:
+            hint = (
+                "convert the input explicitly with a.astype(np.clongdouble) to "
+                "use the complex long-double kernel, or use a symmetric matrix (eigh)"
+            )
+        else:
+            hint = (
+                f"NumPy has no complex {dtype.name}; convert the input to float32 "
+                "or float64, or use a symmetric matrix (eigh)"
+            )
         raise TypeError(
-            f"general (non-symmetric) eigen of a {dtype.name} matrix needs complex "
-            f"{dtype.name} outputs, which NumPy does not provide; convert the input "
-            "to float32 or float64, or use a symmetric matrix (eigh)"
+            f"general (non-symmetric) eigen of a real {dtype.name} matrix is not "
+            f"provided; {hint}"
         )
     n = int(a.shape[0])
     cdtype = np.result_type(dtype, np.complex64)

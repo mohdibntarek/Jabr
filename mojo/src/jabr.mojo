@@ -38,16 +38,25 @@ struct JabrVectorDesc:
 comptime JABR_NO_CONVERGENCE = c_int(7)
 
 
+# Every status error ends with this marker, so `is_no_convergence` checks the
+# numeric code rather than the wording of the message.
+comptime _NO_CONVERGENCE_TAG = "[jabr status 7]"
+
+
 def _check(op: String, status: c_int, info: Int = 0) raises:
     if status == JABR_NO_CONVERGENCE:
-        raise Error("jabr.", op, ": no convergence (status 7, info ", info, ")")
+        raise Error(
+            "jabr.", op, ": no convergence (info ", info, ") ", _NO_CONVERGENCE_TAG
+        )
     if status != 0:
-        raise Error("jabr.", op, ": status ", status, " (info ", info, ")")
+        raise Error(
+            "jabr.", op, ": status ", status, " (info ", info, ") [jabr status ", status, "]"
+        )
 
 
 def is_no_convergence(e: Error) -> Bool:
     """Return True when `e` reports that an eigen/SVD iteration did not converge."""
-    return "no convergence" in String(e)
+    return String(e).endswith(_NO_CONVERGENCE_TAG)
 
 
 def _col_desc(data: List[Float64], rows: Int, cols: Int) -> JabrMatrixDesc:
@@ -656,8 +665,10 @@ struct Workspace:
         var n = a.rows
         var ad = _mat_desc(a.data, n, n)
         var values = _zeros(n if n > 0 else 1)
-        var vraw = Matrix(n, n)
-        var vd = _col_desc(vraw.data, n, n)
+        # Values-only calls pass NULL vectors, so skip the n*n buffer.
+        var vn = n if want_vectors else 0
+        var vraw = Matrix(vn, vn)
+        var vd = _col_desc(vraw.data, vn, vn)
         var vptr = 0  # optional descriptor address; 0 is passed as NULL
         if want_vectors:
             vptr = Int(Pointer(to=vd))
@@ -698,8 +709,10 @@ struct Workspace:
         var ad = _mat_desc(a.data, n, n)
         # Complex outputs are interleaved (re, im) jabr_c64 values.
         var values = _zeros(2 * n if n > 0 else 2)
-        var vraw = _zeros(2 * n * n if n > 0 else 2)
-        var vd = _col_desc(vraw, n, n)
+        # Values-only calls pass NULL vectors, so skip the 2*n*n buffer.
+        var vn = n if want_vectors else 0
+        var vraw = _zeros(2 * vn * vn if vn > 0 else 2)
+        var vd = _col_desc(vraw, vn, vn)
         var vptr = 0  # optional descriptor address; 0 is passed as NULL
         if want_vectors:
             vptr = Int(Pointer(to=vd))
@@ -722,8 +735,8 @@ struct Workspace:
         for i in range(n):
             wre.append(values[2 * i])
             wim.append(values[2 * i + 1])
-        var vre = Matrix(n, n)
-        var vim = Matrix(n, n)
+        var vre = Matrix(vn, vn)
+        var vim = Matrix(vn, vn)
         if want_vectors:
             for j in range(n):
                 for i in range(n):
@@ -747,10 +760,15 @@ struct Workspace:
         var vtrows = n if full else k
         var ad = _mat_desc(a.data, m, n)
         var s = _zeros(k if k > 0 else 1)
-        var uraw = Matrix(m, ucols)
-        var vtraw = Matrix(vtrows, n)
-        var ud = _col_desc(uraw.data, m, ucols)
-        var vtd = _col_desc(vtraw.data, vtrows, n)
+        # Values-only calls pass NULL U/Vt, so skip those buffers.
+        var um = m if want_vectors else 0
+        var uc = ucols if want_vectors else 0
+        var vr = vtrows if want_vectors else 0
+        var vc = n if want_vectors else 0
+        var uraw = Matrix(um, uc)
+        var vtraw = Matrix(vr, vc)
+        var ud = _col_desc(uraw.data, um, uc)
+        var vtd = _col_desc(vtraw.data, vr, vc)
         var uptr = 0  # optional descriptor address; 0 is passed as NULL
         var vtptr = 0  # optional descriptor address; 0 is passed as NULL
         if want_vectors:

@@ -184,3 +184,18 @@ func TestSpectralNumPy(t *testing.T) {
 		t.Fatal("Pinv")
 	}
 }
+
+func TestHandBuiltMatrixSpanChecked(t *testing.T) {
+	ws := newWS(t)
+	short := &Matrix[float64]{Data: make([]float64, 4), Rows: 3, Cols: 3, Ld: 3}
+	if _, err := ws.EigenSym(short); err == nil {
+		t.Fatal("EigenSym accepted a matrix whose Data is shorter than its span")
+	}
+	neg := &Matrix[float64]{Data: make([]float64, 4), Rows: -1, Cols: 2, Ld: 2}
+	if _, err := ws.SVD(neg); err == nil {
+		t.Fatal("SVD accepted a negative row count")
+	}
+	if _, err := Cond(short); err == nil {
+		t.Fatal("Cond accepted a matrix whose Data is shorter than its span")
+	}
+}

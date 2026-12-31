@@ -19,6 +19,19 @@ fn dim<T>(op: &'static str, msg: impl Into<String>) -> Result<T, Error> {
     Err(Error::new(op, Status::DimensionMismatch, msg))
 }
 
+fn invalid<T>(op: &'static str, msg: impl Into<String>) -> Result<T, Error> {
+    Err(Error::new(op, Status::InvalidArgument, msg))
+}
+
+/// Machine epsilon of a real scalar type (f32 or f64).
+fn eps_of<R: RealScalar>() -> f64 {
+    if std::mem::size_of::<R>() == 4 {
+        f32::EPSILON as f64
+    } else {
+        f64::EPSILON
+    }
+}
+
 /// A rows x cols zero matrix (`numpy.zeros`).
 pub fn zeros<T: Scalar>(rows: usize, cols: usize) -> Matrix<T> {
     Matrix::zeros(rows, cols)
@@ -425,13 +438,18 @@ pub fn svdvals<T: Scalar>(a: &Matrix<T>) -> Result<Vec<T::Real>, Error> {
 }
 
 /// Spectral norm: the largest singular value (`numpy.linalg.norm(a, 2)`).
+/// An empty matrix has no singular values and is an `InvalidArgument` error,
+/// as in NumPy.
 pub fn spectral_norm<T: Scalar>(a: &Matrix<T>) -> Result<T::Real, Error> {
-    let top = svdvals(a)?.first().copied();
-    Ok(top.unwrap_or_else(<T::Real as RealScalar>::zero))
+    match svdvals(a)?.first().copied() {
+        Some(top) => Ok(top),
+        None => invalid("SpectralNorm", "spectral norm of an empty matrix"),
+    }
 }
 
-/// 2-norm condition number `S[0] / S[k-1]` (`numpy.linalg.cond`); singular
-/// input, including the 0/0 of an all-zero matrix, gives `+inf`.
+/// 2-norm condition number `S[0] / S[k-1]` (`numpy.linalg.cond`); an exactly
+/// zero smallest singular value, including the 0/0 of an all-zero matrix,
+/// gives `+inf`. An empty matrix is an `InvalidArgument` error.
 pub fn cond<T: Scalar>(a: &Matrix<T>) -> Result<f64, Error> {
     let s = svdvals(a)?;
     match (s.first(), s.last()) {
@@ -443,6 +461,41 @@ pub fn cond<T: Scalar>(a: &Matrix<T>) -> Result<f64, Error> {
                 hi / lo
             })
         }
-        _ => dim("Cond", "cond of an empty matrix"),
+        _ => invalid("Cond", "cond of an empty matrix"),
     }
+}
+
+/// Numerical rank: the number of singular values above `tol`
+/// (`numpy.linalg.matrix_rank`). `None` uses NumPy's default
+/// `S[0] * max(m, n) * eps`.
+pub fn matrix_rank<T: Scalar>(a: &Matrix<T>, tol: Option<f64>) -> Result<usize, Error> {
+    let s = svdvals(a)?;
+    let Some(top) = s.first() else {
+        return Ok(0);
+    };
+    let tol =
+        tol.unwrap_or_else(|| top.to_f64() * a.rows().max(a.cols()) as f64 * eps_of::<T::Real>());
+    Ok(s.iter().filter(|v| v.to_f64() > tol).count())
+}
+
+/// Moore-Penrose pseudo-inverse from the thin SVD (`numpy.linalg.pinv`).
+/// Singular values at or below `rcond * S[0]` are treated as zero; `None`
+/// uses NumPy's default `rcond = 1e-15`.
+pub fn pinv<T: Scalar>(a: &Matrix<T>, rcond: Option<f64>) -> Result<Matrix<T>, Error> {
+    let w = ws::<T>()?;
+    let f = w.svd(a.as_view())?;
+    let s = f.s();
+    if s.is_empty() {
+        return Ok(Matrix::zeros(a.cols(), a.rows()));
+    }
+    let cutoff = rcond.unwrap_or(1e-15) * s[0].to_f64();
+    let mut v = f.v();
+    for (j, sj) in s.iter().enumerate() {
+        let sj = sj.to_f64();
+        let scale = T::from_f64(if sj > cutoff { 1.0 / sj } else { 0.0 });
+        for i in 0..v.rows() {
+            v[(i, j)] = v[(i, j)] * scale;
+        }
+    }
+    w.mul(&v, &f.u().adjoint())
 }

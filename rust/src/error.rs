@@ -83,6 +83,11 @@ impl Error {
     pub fn is_not_positive_definite(&self) -> bool {
         self.status == Status::NotPositiveDefinite
     }
+
+    /// An eigenvalue or SVD iteration did not converge.
+    pub fn is_no_convergence(&self) -> bool {
+        self.status == Status::NoConvergence
+    }
 }
 
 impl fmt::Display for Error {

@@ -147,7 +147,7 @@ public static class NumPy
     /// <summary>Singular values in descending order (numpy.linalg.svdvals).</summary>
     public static double[] Svdvals(Matrix a) => Workspace.DefaultWorkspace.Svdvals(a);
 
-    /// <summary>2-norm condition number S[0]/S[k-1]; +Inf when singular
+    /// <summary>2-norm condition number S[0]/S[k-1]; +Inf when S[k-1] is exactly zero
     /// (numpy.linalg.cond).</summary>
     public static double Cond(Matrix a)
     {

@@ -87,6 +87,15 @@ fn hypotR(comptime R: type, a: R, b: R) R {
     return ro.mul(hi, ro.sqrtVal(ro.add(ro.one(), ro.mul(q, q))));
 }
 
+// Largest power of two not above a finite positive scale. Scaling by a power of
+// two (and by its reciprocal) is exact, so normalising a matrix by it and
+// multiplying results back adds no rounding error.
+inline fn pow2Floor(comptime R: type, s: R) R {
+    if (@typeInfo(R) != .float) return s;
+    if (!std.math.isFinite(s) or !(s > 0)) return s;
+    return std.math.ldexp(@as(R, 1.0), std.math.frexp(s).exponent - 1);
+}
+
 inline fn realTiny(comptime R: type, a: R) bool {
     if (@typeInfo(R) != .float) return false;
     return FactorOps(R).ltReal(a, std.math.floatMin(R));
@@ -160,6 +169,7 @@ fn larfg(comptime T: type, x: [*]T, len: usize) struct { beta: FactorOps(T).Real
     if (ro.isZero(scale)) {
         return .{ .beta = ro.zero(), .tau = ops.zero() };
     }
+    scale = pow2Floor(R, scale);
     const tiny = realTiny(R, scale);
     const invs = ro.div(ro.one(), scale);
     const alpha_n = if (tiny)
@@ -280,6 +290,7 @@ fn tridiagQR(
         }
     }
     if (ro.isZero(maxv)) return;
+    maxv = pow2Floor(R, maxv);
     const tiny = realTiny(R, maxv);
     const invm = ro.div(ro.one(), maxv);
     {
@@ -297,7 +308,9 @@ fn tridiagQR(
     const epsR = std.math.floatEps(R);
     const sml = std.math.floatMin(R);
     const two = ro.add(ro.one(), ro.one());
-    const max_iters = @max(60, 30 * @sizeOf(R)) * n * n;
+    // Generous per-eigenvalue sweep budget (LAPACK's dsteqr allows 30 per
+    // eigenvalue); a stalled case then fails with NoConvergence in O(n) sweeps.
+    const max_iters = @max(60, 30 * @sizeOf(R)) * @max(n, 10);
     var end1: usize = n - 1;
     var start1: usize = 0;
     var converged = false;
@@ -913,6 +926,7 @@ fn tridiagDC(
         return;
     }
     // 1/maxv overflows for a subnormal maximum; divide instead.
+    maxv = pow2Floor(R, maxv);
     const tiny = realTiny(R, maxv);
     const invm = ro.div(ro.one(), maxv);
     i = 0;
@@ -1233,6 +1247,7 @@ pub fn eigenSym(
         }
         return;
     }
+    scale = pow2Floor(R, scale);
     const tiny = realTiny(R, scale);
     const invs = ro.div(ro.one(), scale);
     {
@@ -2004,6 +2019,11 @@ fn realToComplexSchur(
                 tc[r + (i + 1) * n] = ops.add(ops.mul(ops.neg(x), cv1), ops.mul(y, cv0));
             }
             tc[(i + 1) + i * n] = zero;
+            // In exact arithmetic the rotation leaves lam and conj(lam) on the
+            // diagonal; store them exactly so the pair is conjugate to the bit
+            // and matches the values-only path (realSchurWriteValues).
+            tc[i + i * n] = lam;
+            tc[(i + 1) + (i + 1) * n] = ops.conj(lam);
             r = 0;
             while (r < n) : (r += 1) {
                 const x = zc[r + i * n];
@@ -2175,6 +2195,7 @@ pub fn eigenGeneralReal(
     }
     const h = try allocator.alloc(T, try mulSize(n, n));
     defer allocator.free(h);
+    scale = pow2Floor(T, scale);
     const tiny = realTiny(T, scale);
     const invs = ro.div(ro.one(), scale);
     {
@@ -2472,7 +2493,8 @@ fn schurQR(
     var m = n;
     var iter: usize = 0;
     var kdefl: usize = 0;
-    const max_iters = 200 * n * n;
+    // As in LAPACK's zlahqr, bound the iterations spent on each deflation.
+    const max_iters = 30 * @max(10, n);
     while (m > 1) {
         while (m > 1) {
             const i = m - 1;
@@ -2480,6 +2502,7 @@ fn schurQR(
                 ht[(i - 1) + i * ld] = ops.zero();
                 m -= 1;
                 kdefl = 0;
+                iter = 0;
             } else break;
         }
         if (m <= 1) break;
@@ -2584,6 +2607,7 @@ pub fn eigenGeneral(
         }
         return;
     }
+    scale = pow2Floor(R, scale);
     const tiny = realTiny(R, scale);
     const invs = ro.div(ro.one(), scale);
     {
@@ -2792,6 +2816,7 @@ fn bidiagQR(
         }
     }
     if (ro.isZero(maxv)) return;
+    maxv = pow2Floor(R, maxv);
     const tiny = realTiny(R, maxv);
     const invm = ro.div(ro.one(), maxv);
     {
@@ -2809,7 +2834,9 @@ fn bidiagQR(
     const epsR = std.math.floatEps(R);
     const eps2 = ro.mul(epsR, epsR);
     const sml = std.math.floatMin(R);
-    const max_iters = @max(60, 30 * @sizeOf(R)) * n * n;
+    // Generous per-eigenvalue sweep budget (LAPACK's dsteqr allows 30 per
+    // eigenvalue); a stalled case then fails with NoConvergence in O(n) sweeps.
+    const max_iters = @max(60, 30 * @sizeOf(R)) * @max(n, 10);
     const half = ro.div(ro.one(), ro.add(ro.one(), ro.one()));
     var converged = false;
     var iter: usize = 0;
@@ -3267,6 +3294,7 @@ pub fn svdFactor(
         }
         return;
     }
+    scale = pow2Floor(R, scale);
     const tiny = realTiny(R, scale);
     const invs = ro.div(ro.one(), scale);
     const at = try allocator.alloc(T, try mulSize(M, N));

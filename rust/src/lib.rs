@@ -49,9 +49,9 @@ pub use workspace::{
 // NumPy-style free-function API (also available under `jabr::linalg`).
 pub use linalg::{
     array, cholesky, cond, det, dot, dot_vec, eig, eigh, eigvals, eigvalsh, eye, frobenius_norm,
-    inner, inv, ldlt, lq, lu, matmul, matmul_row_vec, matmul_vec, matrix_norm, norm, ones, outer,
-    qr, qr_pivoted, slogdet, solve, solve_triangular, solve_triangular_mat, solve_vec,
-    spectral_norm, svd, svd_thin, svdvals, trace, vdot, zeros, SolveTriangularOptions,
+    inner, inv, ldlt, lq, lu, matmul, matmul_row_vec, matmul_vec, matrix_norm, matrix_rank, norm,
+    ones, outer, pinv, qr, qr_pivoted, slogdet, solve, solve_triangular, solve_triangular_mat,
+    solve_vec, spectral_norm, svd, svd_thin, svdvals, trace, vdot, zeros, SolveTriangularOptions,
 };
 
 /// C ABI version expected from libjabr.

@@ -8,6 +8,8 @@ from jabr import (
     jabr_scalar_size,
     jabr_version,
     is_no_convergence,
+    JABR_NO_CONVERGENCE,
+    _check,
     load,
     ones,
     zeros,
@@ -265,3 +267,9 @@ def test_spectral() raises:
     check(pa.rows == 3 and pa.cols == 2, "numpy pinv shape")
     check(near(ident[0, 0], 1.0, 1.0e-12) and near(ident[0, 1], 0.0, 1.0e-12), "numpy pinv")
     check(not is_no_convergence(Error("jabr.svd: status 3 (info 0)")), "is_no_convergence")
+    check(not is_no_convergence(Error("user: no convergence")), "is_no_convergence wording")
+    try:
+        _check("svd", JABR_NO_CONVERGENCE, 2)
+        check(False, "_check status 7 raises")
+    except e:
+        check(is_no_convergence(e), "is_no_convergence status 7")

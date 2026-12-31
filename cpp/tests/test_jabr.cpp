@@ -3,8 +3,10 @@
 #include <cmath>
 #include <complex>
 #include <iostream>
+#include <optional>
 #include <stdexcept>
 #include <string>
+#include <thread>
 
 using namespace jabr;
 
@@ -425,6 +427,18 @@ static void testSpectral() {
     check(ff.full() && ff.Vt().rows() == 3, "full svd shape");
     rec = ff.reconstruct();
     check(approx(rec(1, 2), -2.0, 1e-10), "full svd reconstruct");
+    {
+        // Factors hold plain data: reconstruct after the workspace is gone
+        // and from another thread.
+        std::optional<SVDFactor<double>> detached;
+        {
+            Workspace<double> tmp;
+            detached.emplace(A, tmp);
+        }
+        MatrixF64 drec;
+        std::thread([&] { drec = detached->reconstruct(); }).join();
+        check(approx(drec(1, 2), -2.0, 1e-10), "svd reconstruct after workspace destroyed");
+    }
     auto sv = jabr::svdvals(A);
     check(approx(sv[0], 5.0, 1e-12), "svdvals");
 

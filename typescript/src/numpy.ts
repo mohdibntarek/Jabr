@@ -620,18 +620,29 @@ export class NumpyLinalgAPI {
     return rank;
   }
 
-  /** General eigenpairs `[w, v]` (complex), like `numpy.linalg.eig`. */
+  /**
+   * General eigenpairs `[w, v]`, like `numpy.linalg.eig`: complex, except that
+   * a real input whose eigenvalues are all real gives real `w` and `v`.
+   */
   eig(a: any, opts: any = {}): [JabrVector, MatrixLike] {
     const owner = this.owner;
-    const F = owner.eigen(this._matrixOperand(a), {
+    const A = this._matrixOperand(a);
+    const F = owner.eigen(A, {
       hermitian: false,
       threads: opts.threads,
       ws: opts.ws ?? opts.workspace,
     });
+    if (allRealValues(A.dtype, F.values)) {
+      const V = allocateMatrix(0, F.vectors.rows, F.vectors.cols, A.dtype, owner);
+      for (let i = 0; i < V.rows; i++) {
+        for (let j = 0; j < V.cols; j++) V.set(i, j, (F.vectors.get(i, j) as Complex).re);
+      }
+      return [valuesVector(owner, realParts(F.values), A.dtype), V];
+    }
     return [valuesVector(owner, F.values, F.vectors.dtype), rowMajorCopy(owner, F.vectors)];
   }
 
-  /** General eigenvalues (complex), like `numpy.linalg.eigvals`. */
+  /** General eigenvalues, like `numpy.linalg.eigvals` (real when the input and all eigenvalues are real). */
   eigvals(a: any, opts: any = {}): JabrVector {
     const owner = this.owner;
     const A = this._matrixOperand(a);
@@ -640,6 +651,7 @@ export class NumpyLinalgAPI {
       threads: opts.threads,
       ws: opts.ws ?? opts.workspace,
     });
+    if (allRealValues(A.dtype, vals)) return valuesVector(owner, realParts(vals), A.dtype);
     return valuesVector(owner, vals, complexOf(A.dtype));
   }
 
@@ -1539,13 +1551,36 @@ export function computeNorm(
     return Number.isFinite(best) ? best : 0;
   }
   if (order === 2 || order === -2 || order === "nuc") {
-    if (m.rows === 0 || m.cols === 0) return 0;
+    if (m.rows === 0 || m.cols === 0) {
+      // As numpy.linalg.norm: no singular values to take the max/min of.
+      if (order !== "nuc") throw new InvalidArgument("spectral norm (ord 2/-2) of an empty matrix");
+      return 0;
+    }
     const s: number[] = owner.svdvals(m);
     if (order === 2) return s[0];
     if (order === -2) return s[s.length - 1];
     return s.reduce((acc, x) => acc + x, 0);
   }
   throw new InvalidArgument(`invalid matrix norm order ${String(ord)}`);
+}
+
+/** True for a real input dtype whose (complex) eigenvalues all have zero imaginary part. */
+function allRealValues(tag: Dtype, values: ArrayLike<any>): boolean {
+  if (tag !== "f32" && tag !== "f64") return false;
+  for (let i = 0; i < values.length; i++) {
+    const v = values[i];
+    if (typeof v === "object" && v !== null && v.im !== 0) return false;
+  }
+  return true;
+}
+
+function realParts(values: ArrayLike<any>): number[] {
+  const out: number[] = [];
+  for (let i = 0; i < values.length; i++) {
+    const v = values[i];
+    out.push(typeof v === "number" ? v : v.re);
+  }
+  return out;
 }
 
 function complexOf(tag: Dtype): Dtype {

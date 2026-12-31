@@ -687,6 +687,9 @@ def _svd_norm(mat, ord):
     """Spectral (2/-2) or nuclear norm of one matrix from Jabr's ``svdvals``."""
     rdt = np.asarray(mat).real.dtype
     if mat.size == 0:
+        if ord in (2, -2):
+            # As numpy.linalg.norm: no singular values to take the max/min of.
+            raise ValueError("spectral norm (ord=2/-2) of an empty matrix")
         return np.asarray(0.0, dtype=rdt)[()]
     s = np.asarray(svdvals(mat))
     if ord == 2:
@@ -1451,29 +1454,92 @@ def lu(a, *, check=True, threads=None, workspace=None, dtype=None):
     return result_array(P), F.L, F.U
 
 
+def _stacked(fn, a):
+    """Apply a per-matrix function over the leading dimensions of a NumPy stack.
+
+    ``numpy.linalg`` broadcasts its decompositions over ``(..., M, N)`` input;
+    ``fn`` handles one matrix and returns an array or a tuple of arrays, which
+    are stacked back with the batch shape in front.
+    """
+    if not isinstance(a, np.ndarray) or a.ndim <= 2:
+        return fn(a)
+    batch = a.shape[:-2]
+    core = a.shape[-2:]
+    if any(d == 0 for d in batch):
+        # No matrices to visit; run one placeholder to learn the output shapes.
+        probe = fn(np.zeros(core, dtype=a.dtype))
+        parts = probe if isinstance(probe, tuple) else (probe,)
+        out = tuple(
+            result_array(np.empty(batch + np.shape(p), dtype=np.asarray(p).dtype))
+            for p in parts
+        )
+        return out if isinstance(probe, tuple) else out[0]
+    results = [fn(a[idx]) for idx in np.ndindex(*batch)]
+    first = results[0]
+    if isinstance(first, tuple):
+        return tuple(
+            result_array(
+                np.stack([np.asarray(r[k]) for r in results]).reshape(
+                    batch + np.shape(first[k])
+                )
+            )
+            for k in range(len(first))
+        )
+    return result_array(
+        np.stack([np.asarray(r) for r in results]).reshape(batch + np.shape(first))
+    )
+
+
+def _real_input(a, dtype):
+    if dtype is not None:
+        return not np.issubdtype(np.dtype(dtype), np.complexfloating)
+    arr = to_numpy(a)
+    return not np.iscomplexobj(arr)
+
+
 def eig(a, *, threads=None, workspace=None, dtype=None):
     """General eigendecomposition ``(w, v)`` with ``a @ v == v * w``.
 
-    Like ``numpy.linalg.eig``: complex eigenvalues ``w`` and eigenvectors as
-    the columns of ``v`` (complex dtype for real inputs too).
+    Like ``numpy.linalg.eig``: eigenvalues ``w`` and eigenvectors as the
+    columns of ``v``. They are complex, except that for real input whose
+    eigenvalues are all real (zero imaginary parts) both are returned real,
+    as NumPy does. Stacked ``(..., M, M)`` input is decomposed per matrix.
     """
-    F = EigenFactor(
-        a, hermitian=False, threads=threads, workspace=workspace, dtype=dtype
-    )
-    return F.values, F.vectors
+
+    def one(m):
+        F = EigenFactor(
+            m, hermitian=False, threads=threads, workspace=workspace, dtype=dtype
+        )
+        return F.values, F.vectors
+
+    w, v = _stacked(one, a)
+    if _real_input(a, dtype) and np.all(np.asarray(w).imag == 0):
+        w = result_array(np.asarray(w).real.copy())
+        v = result_array(np.asarray(v).real.copy())
+    return w, v
 
 
 def eigvals(a, *, threads=None, workspace=None, dtype=None):
-    """Eigenvalues of a general matrix (complex), like ``numpy.linalg.eigvals``."""
-    F = EigenFactor(
-        a,
-        hermitian=False,
-        vectors=False,
-        threads=threads,
-        workspace=workspace,
-        dtype=dtype,
-    )
-    return F.values
+    """Eigenvalues of a general matrix, like ``numpy.linalg.eigvals``.
+
+    Complex, or real when the input is real and every eigenvalue is real.
+    """
+
+    def one(m):
+        F = EigenFactor(
+            m,
+            hermitian=False,
+            vectors=False,
+            threads=threads,
+            workspace=workspace,
+            dtype=dtype,
+        )
+        return F.values
+
+    w = _stacked(one, a)
+    if _real_input(a, dtype) and np.all(np.asarray(w).imag == 0):
+        w = result_array(np.asarray(w).real.copy())
+    return w
 
 
 def eigh(a, UPLO="L", *, threads=None, workspace=None, dtype=None):
@@ -1482,24 +1548,37 @@ def eigh(a, UPLO="L", *, threads=None, workspace=None, dtype=None):
     Reads the ``UPLO`` triangle (``'L'`` default, as NumPy); ``w`` is real and
     ascending and ``v`` has orthonormal columns.
     """
-    F = EigenFactor(
-        a, uplo=UPLO, hermitian=True, threads=threads, workspace=workspace, dtype=dtype
-    )
-    return F.values, F.vectors
+
+    def one(m):
+        F = EigenFactor(
+            m,
+            uplo=UPLO,
+            hermitian=True,
+            threads=threads,
+            workspace=workspace,
+            dtype=dtype,
+        )
+        return F.values, F.vectors
+
+    return _stacked(one, a)
 
 
 def eigvalsh(a, UPLO="L", *, threads=None, workspace=None, dtype=None):
     """Real ascending eigenvalues of a symmetric/Hermitian matrix."""
-    F = EigenFactor(
-        a,
-        uplo=UPLO,
-        hermitian=True,
-        vectors=False,
-        threads=threads,
-        workspace=workspace,
-        dtype=dtype,
-    )
-    return F.values
+
+    def one(m):
+        F = EigenFactor(
+            m,
+            uplo=UPLO,
+            hermitian=True,
+            vectors=False,
+            threads=threads,
+            workspace=workspace,
+            dtype=dtype,
+        )
+        return F.values
+
+    return _stacked(one, a)
 
 
 def svd(
@@ -1513,25 +1592,42 @@ def svd(
     """
     if not compute_uv:
         return svdvals(a, threads=threads, workspace=workspace, dtype=dtype)
-    F = SVDFactor(
-        a, full=bool(full_matrices), threads=threads, workspace=workspace, dtype=dtype
-    )
-    return F.U, F.S, F.Vt
+
+    def one(m):
+        F = SVDFactor(
+            m,
+            full=bool(full_matrices),
+            threads=threads,
+            workspace=workspace,
+            dtype=dtype,
+        )
+        return F.U, F.S, F.Vt
+
+    return _stacked(one, a)
 
 
 def svdvals(a, *, threads=None, workspace=None, dtype=None):
-    """Singular values, descending."""
-    F = SVDFactor(a, vectors=False, threads=threads, workspace=workspace, dtype=dtype)
-    return F.S
+    """Singular values, descending (per matrix for stacked input)."""
+
+    def one(m):
+        F = SVDFactor(
+            m, vectors=False, threads=threads, workspace=workspace, dtype=dtype
+        )
+        return F.S
+
+    return _stacked(one, a)
 
 
 def cond(a, p=None):
     """Condition number: 2-norm ratio of singular values by default.
 
     Other ``p`` (1, -1, inf, -inf, 'fro') use ``norm(a, p) * norm(inv(a), p)``.
-    Singular input gives ``inf`` (including the 0/0 of an all-zero matrix),
-    as in ``numpy.linalg.cond``.
+    An exactly zero smallest singular value (including the 0/0 of an all-zero
+    matrix), or an exactly singular matrix for the other ``p``, gives ``inf``,
+    as in ``numpy.linalg.cond``. Stacked input gives one value per matrix.
     """
+    if isinstance(a, np.ndarray) and a.ndim > 2:
+        return _stacked(lambda m: np.asarray(cond(m, p)), a)
     if p is None or p in (2, -2):
         s = np.asarray(svdvals(a))
         if s.size == 0:
@@ -1556,9 +1652,10 @@ def matrix_rank(a, tol=None):
     if arr.ndim > 2:
         # Stacked input: one rank per matrix, like numpy.linalg.matrix_rank.
         batch = arr.shape[:-2]
+        tols = None if tol is None else np.broadcast_to(np.asarray(tol), batch)
         out = np.empty(batch, dtype=np.intp)
         for idx in np.ndindex(*batch):
-            out[idx] = matrix_rank(arr[idx], tol)
+            out[idx] = matrix_rank(arr[idx], None if tols is None else tols[idx])
         return out
     s = np.asarray(svdvals(arr))
     if s.size == 0:
@@ -1570,10 +1667,22 @@ def matrix_rank(a, tol=None):
 
 def pinv(a, rcond=None, *, threads=None, workspace=None, dtype=None):
     """Moore-Penrose pseudo-inverse from Jabr's SVD (NumPy's default ``rcond=1e-15``)."""
-    F = SVDFactor(a, full=False, threads=threads, workspace=workspace, dtype=dtype)
-    s = np.asarray(F._S)
     if rcond is None:
         rcond = 1e-15
+    if isinstance(a, np.ndarray) and a.ndim > 2:
+        batch = a.shape[:-2]
+        rc = np.broadcast_to(np.asarray(rcond), batch)
+        it = iter(np.ndindex(*batch))
+
+        def one(m):
+            # The empty-batch probe gets no index; any rcond gives its shape.
+            idx = next(it, None)
+            r = 1e-15 if idx is None else rc[idx]
+            return pinv(m, r, threads=threads, workspace=workspace, dtype=dtype)
+
+        return _stacked(one, a)
+    F = SVDFactor(a, full=False, threads=threads, workspace=workspace, dtype=dtype)
+    s = np.asarray(F._S)
     cutoff = rcond * (s[0] if s.size else 0)
     inv_s = np.where(s > cutoff, 1 / np.where(s > cutoff, s, 1), 0).astype(s.dtype)
     Vs = np.conjugate(F._Vt).T * inv_s[np.newaxis, :].astype(F.dtype)

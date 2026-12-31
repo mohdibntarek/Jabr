@@ -78,7 +78,7 @@ fmt.Println(C.At(0, 0), Av[0], dot, nrm) // 4 6 3 1.732...
 | `Eigvalsh(a)` | Real ascending eigenvalues only (lower triangle). |
 | `SVD(a, fullMatrices)` | `(U, S, Vt)` with descending `S` (`numpy.linalg.svd`); thin when `fullMatrices` is false. |
 | `SVDVals(a)` | Singular values only. |
-| `Cond(a)` | 2-norm condition number `S[0]/S[k-1]` (`+Inf` when singular). |
+| `Cond(a)` | 2-norm condition number `S[0]/S[k-1]` (`+Inf` when the smallest singular value is exactly zero). |
 | `MatrixRank(a, tol)` | Singular values above `tol`; a negative `tol` selects `S[0]*max(m, n)*eps`. |
 | `Pinv(a, rcond)` | Moore–Penrose pseudo-inverse via the thin SVD; a negative `rcond` selects NumPy's default `1e-15`. |
 | `SolveTriangular(a, b, opts)` | Solve a triangular system for a vector right-hand side via TRSM. |

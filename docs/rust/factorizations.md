@@ -51,7 +51,7 @@ assert!((rec.at(1, 1) - 4.0).abs() < 1e-12);
 | `QRFactor<'a, T>` | `success`, `info`, `shape`, `solve`, `solve_vec`, `reconstruct`, `det` | `factors()`, `q()`, `q_full()`, `r()`, `tau()`, `p()` (0-based column permutation), `pivoted()`. |
 | `LQFactor<'a, T>` | `success`, `info`, `shape`, `solve`, `solve_vec`, `reconstruct`, `det` | `factors()`, `l()`, `q()`, `qr() -> &QRFactor<'a, T>`. |
 | `SymEigenFactor<'a, T>` | `success`, `info`, `reconstruct` | `values() -> Vec<T::Real>` (ascending), `vectors() -> Matrix<T>` (orthonormal columns). |
-| `EigenFactor<T>` | `success`, `info`, `reconstruct` (complex) | `values() -> Vec<T::Complex>`, `vectors() -> Matrix<T::Complex>`. |
+| `EigenFactor<T>` | `success`, `info`, `reconstruct` (complex; needs libjabr built with `T::Complex`, e.g. `c64` for `f64`) | `values() -> Vec<T::Complex>`, `vectors() -> Matrix<T::Complex>`. |
 | `SVDFactor<'a, T>` | `success`, `info`, `shape`, `reconstruct` | `u()`, `s() -> Vec<T::Real>` (descending), `vt()`, `v()`, `full()`. |
 
 - `shape()` returns `(n, n)` for Cholesky and LDLT, `(m, n)` for LU, QR and LQ.

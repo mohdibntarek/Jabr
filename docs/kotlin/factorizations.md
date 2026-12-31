@@ -20,7 +20,7 @@ solves, reconstruction and determinants. Pivots and permutations are
 ## Factor objects
 
 - `CholeskyFactor`: `L()`, `U()`, `factors()`, `solve(Matrix)`,
-  `solve(double[])`, `reconstruct()`, `det()`, `success()`, `info()`.
+  `solve(DoubleArray)`, `reconstruct()`, `det()`, `success()`, `info()`.
 - `LUFactor`: `L()`, `U()`, `P()`, `IPiv()`, `factors()`, `solve(...)`,
   `reconstruct()`, `det()`, `success()`, `info()`.
 - `QRFactor`: `Q()`, `QFull()`, `R()`, `P()`, `tau()`, `factors()`,
@@ -29,19 +29,19 @@ solves, reconstruction and determinants. Pivots and permutations are
   `reconstruct()`, `det()`.
 - `LQFactor`: `L()`, `Q()`, `factors()`, `qr()`, `solve(...)`,
   `reconstruct()`, `det()`.
-- `SymEigenFactor`: `values()` (`double[]`), `vectors()` (orthonormal
+- `SymEigenFactor`: `values()` (`DoubleArray`), `vectors()` (orthonormal
   columns), `hermitian()` (`true`), `reconstruct()` (`V diag(w) Vᵀ`).
 - `EigenFactor`: complex results as real and imaginary parts, `valuesRe()`,
   `valuesIm()`, `vectorsRe()`, `vectorsIm()` (unit-norm columns). Conjugate
   pairs are adjacent with the positive imaginary part first. Also
   `hermitian()` (`false`) and `reconstruct()`, which returns
-  `Matrix[] {re, im}` for `V diag(w) V⁻¹`; for a real input the imaginary
+  `Array<Matrix>` `[re, im]` for `V diag(w) V⁻¹`; for a real input the imaginary
   part is rounding error.
-- `SVDFactor`: `U()`, `S()` (descending `double[]`), `Vt()`, `V()`, `full()`,
+- `SVDFactor`: `U()`, `S()` (descending `DoubleArray`), `Vt()`, `V()`, `full()`,
   `reconstruct()` (`U[:, :k] diag(S) Vt[:k, :]` with `k = min(m, n)`).
 
 Values-only helpers skip the vectors: `ws.eigvalsSym(a[, lower])`,
-`ws.eigvals(a)` (returns `double[][] {re, im}`) and `ws.svdvals(a)`.
+`ws.eigvals(a)` (returns `Array<DoubleArray>` `[re, im]`) and `ws.svdvals(a)`.
 
 ```kotlin
 val a = Matrix.array(arrayOf(

@@ -165,7 +165,7 @@ ws.trsm(&l, &mut x, 1.0, TriMatrixOptions {
 
 Errors are returned as `Result<_, Error>`. `Error` has public `op: &'static str`,
 `status: Status`, `info: usize` and `message: Option<String>` fields, plus
-`is_singular()` and `is_not_positive_definite()` helpers. `Info` is the 1-based
+`is_singular()`, `is_not_positive_definite()` and `is_no_convergence()` helpers. `Info` is the 1-based
 failing pivot for factorization failures and `0` otherwise.
 
 | Status | Meaning |
@@ -177,6 +177,7 @@ failing pivot for factorization failures and `0` otherwise.
 | `Status::InvalidArgument` | Invalid option, invalid layout, unknown or uncompiled type. |
 | `Status::Singular` | Zero pivot during a checked factorization or solve. |
 | `Status::NotPositiveDefinite` | Non-positive Cholesky pivot during a checked factorization. |
+| `Status::NoConvergence` | An eigenvalue or SVD iteration did not converge (`err.is_no_convergence()`). |
 | `Status::Unknown(code)` | An unrecognized C ABI status code. |
 
 ```rust

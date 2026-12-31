@@ -226,7 +226,7 @@ def svdvals(a: Matrix) raises -> List[Float64]:
 
 
 def cond(a: Matrix) raises -> Float64:
-    """2-norm condition number s[0]/s[k-1]; +inf when singular (numpy.linalg.cond)."""
+    """2-norm condition number s[0]/s[k-1]; +inf when s[k-1] is exactly zero (numpy.linalg.cond)."""
     var s = svdvals(a)
     if len(s) == 0:
         raise Error("cond: empty matrix")

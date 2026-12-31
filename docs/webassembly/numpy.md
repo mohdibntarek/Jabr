@@ -125,7 +125,7 @@ np.matmul(A, A, { out, beta: 1 });      // writes 7,10,15,22 into out
 | `linalg.eig(a, opts?)` / `linalg.eigvals(a, opts?)` | general eigenpairs `[w, v]` / eigenvalues (complex, also for real input) |
 | `linalg.eigh(a, { UPLO = "L", ... })` / `linalg.eigvalsh(a, ...)` | symmetric/Hermitian eigenpairs / eigenvalues from the `UPLO` triangle: real ascending `w`, orthonormal `v` |
 | `linalg.svd(a, { full_matrices = true, compute_uv = true, ... })` / `linalg.svdvals(a)` | `[U, S, Vh]` (thin with `full_matrices: false`), or the descending singular values |
-| `linalg.cond(a, p?)`, `linalg.pinv(a, rcond?)` or `(a, { rcond, ... })` | condition number (`Infinity` when singular) and pseudo-inverse from Jabr's SVD (NumPy's default `rcond = 1e-15`) |
+| `linalg.cond(a, p?)`, `linalg.pinv(a, rcond?)` or `(a, { rcond, ... })` | condition number (`Infinity` when the smallest singular value is exactly zero or, for other `p`, the matrix is exactly singular) and pseudo-inverse from Jabr's SVD (NumPy's default `rcond = 1e-15`) |
 
 `linalg.norm` is also available here and behaves like top-level `np.norm`.
 `eig`/`eigh`/`svd` and the functions built on them (`cond`, `pinv`,

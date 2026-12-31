@@ -67,7 +67,7 @@ default workspace.
 | `eigvalsh(A, lower = true)` | Real ascending eigenvalues only. |
 | `svd(A, full_matrices = true)` | `std::tuple<Matrix<T>, Vector<Real>, Matrix<T>>` containing `(U, S, Vh)` with descending `S`. |
 | `svdvals(A)` | Singular values only; also `jabr::svdvals`. |
-| `cond(A)` | 2-norm condition number `S[0] / S[k-1]` (`+inf` when singular). |
+| `cond(A)` | 2-norm condition number `S[0] / S[k-1]` (`+inf` when the smallest singular value is exactly zero). |
 | `matrix_rank(A, tol = -1)` | Count of singular values above `tol`; a negative `tol` selects `S[0] * max(m, n) * eps`. |
 | `pinv(A, rcond = -1)` | Moore–Penrose pseudo-inverse via the thin SVD; a negative `rcond` selects NumPy's default `1e-15`. |
 | `solve_triangular(A, b, lower = false, Op op = Op::N, bool unit = false)` | Solve a triangular system for a `Vector<T>` RHS via TRSM. |

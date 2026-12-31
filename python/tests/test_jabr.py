@@ -1241,6 +1241,56 @@ def test_eigen_and_svd_types_and_errors():
         assert np.allclose(jabr.svdvals(C), np.linalg.svd(C, compute_uv=False))
 
 
+def test_eigen_numpy_parity_details():
+    rng_local = np.random.default_rng(23)
+    # Real input with only real eigenvalues gives real outputs, as NumPy does.
+    D = np.array([[2.0, 1.0], [0.0, 3.0]])
+    w, V = jabr.eig(D)
+    nw, nV = np.linalg.eig(D)
+    assert w.dtype == nw.dtype == np.float64 and V.dtype == nV.dtype
+    assert jabr.eigvals(D).dtype == np.float64
+    assert np.allclose(D @ V, V * w)
+    R = np.array([[0.0, -1.0], [1.0, 0.0]])
+    assert jabr.eig(R)[0].dtype == np.complex128
+    # Exact conjugate pairs, identical between eig and eigvals.
+    for _ in range(5):
+        A = rng_local.normal(size=(9, 9))
+        w = np.asarray(jabr.eig(A)[0])
+        assert np.array_equal(w, np.asarray(jabr.eigvals(A)))
+        cplx = w[w.imag != 0]
+        assert np.array_equal(cplx[0::2], np.conj(cplx[1::2]))
+    # Stacked input is decomposed per matrix.
+    stack = rng_local.normal(size=(2, 3, 4, 4))
+    sym = stack + np.swapaxes(stack, -1, -2)
+    w, V = jabr.eigh(sym)
+    assert w.shape == (2, 3, 4) and V.shape == (2, 3, 4, 4)
+    assert np.allclose(w, np.linalg.eigvalsh(sym))
+    assert jabr.eigvalsh(sym).shape == (2, 3, 4)
+    U, s, Vh = jabr.svd(stack)
+    assert np.allclose(s, np.linalg.svd(stack, compute_uv=False))
+    assert np.allclose(U @ (s[..., None] * Vh), stack)
+    assert np.allclose(jabr.svdvals(stack), np.linalg.svd(stack, compute_uv=False))
+    assert np.allclose(jabr.pinv(stack), np.linalg.pinv(stack))
+    assert np.allclose(jabr.cond(stack), np.linalg.cond(stack))
+    w = jabr.eigvals(stack)
+    assert w.shape == (2, 3, 4)
+    assert jabr.pinv(np.zeros((0, 3, 2))).shape == (0, 2, 3)
+    # Per-matrix tolerances broadcast against the stack.
+    eyes = np.stack([np.eye(3), np.eye(3)])
+    assert list(jabr.matrix_rank(eyes, tol=np.array([0.5, 2.0]))) == [3, 0]
+    # Spectral norms of an empty matrix are undefined, as in NumPy.
+    with pytest.raises(ValueError):
+        jabr.norm(np.zeros((0, 3)), 2)
+    assert jabr.norm(np.zeros((0, 3)), "nuc") == 0
+    # Exact scaling: huge diagonal entries come back exactly.
+    d16 = np.diag(np.array([60000.0, 30000.0], dtype=np.float16))
+    assert list(jabr.eigvalsh(d16)) == [30000, 60000]
+    assert list(jabr.svdvals(np.diag([3e38, 1e38]).astype(np.float32))) == [
+        np.float32(3e38),
+        np.float32(1e38),
+    ]
+
+
 def test_eigen_and_svd_julia_style():
     LA = jabr.LinearAlgebra
     rng_local = np.random.default_rng(23)

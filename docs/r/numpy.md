@@ -66,7 +66,7 @@ matrix norms use Jabr's singular values. All functions accept vectors or
 | `lu(a)` | `list(P, L, U, p)` with `P L U = A` and 1-based `p`. |
 | `lq(a)` | `list(L, Q)` with `A = L Q`. |
 | `ldlt(a, uplo = "U", pivot = TRUE, hermitian = NULL)` | `list(L, D, p)` with `A[p, p] = L D Lᴴ` and 1-based `p`. |
-| `eig(a)` / `eigvals(a)` | General eigenpairs `list(values, vectors)` / eigenvalues, complex. |
+| `eig(a)` / `eigvals(a)` | General eigenpairs `list(values, vectors)` / eigenvalues: complex, or real (as in NumPy) when a real input has only real eigenvalues. |
 | `eigh(a, UPLO = "L")` / `eigvalsh(a, UPLO = "L")` | Symmetric/Hermitian eigenpairs / eigenvalues from the `UPLO` triangle: real ascending values, orthonormal vectors. |
 | `svd(a, full_matrices = TRUE, compute_uv = TRUE)` / `svdvals(a)` | `list(U, S, Vh)` (thin with `full_matrices = FALSE`) or the descending singular values. |
 | `cond(a, p = NULL)`, `matrix_rank(a, tol = NULL)`, `pinv(a, rcond = NULL)` | Condition number, numerical rank and pseudo-inverse from Jabr's SVD. |

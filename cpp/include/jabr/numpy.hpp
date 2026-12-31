@@ -290,7 +290,7 @@ svd(const Matrix<T>& A, bool full_matrices = true) {
 }
 
 /// 2-norm condition number sigma_max / sigma_min (numpy.linalg.cond); +inf
-/// for a singular matrix.
+/// when sigma_min is exactly zero.
 template <typename T> inline typename Matrix<T>::Real cond(const Matrix<T>& A) {
     using Real = typename Matrix<T>::Real;
     const auto s = jabr::svdvals(A);

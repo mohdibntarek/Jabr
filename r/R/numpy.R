@@ -71,6 +71,14 @@
     }
     a <- .jabr_as_matrix(x, NULL, "x")
     if (length(a) == 0L) {
+      if (identical(ord, "nuc")) {
+        return(0)
+      }
+      # As numpy.linalg.norm: no singular values to take the max/min of.
+      if (identical(ord, 2) || identical(ord, 2L) || identical(ord, -2) ||
+        identical(ord, -2L)) {
+        stop("spectral norm (ord = 2/-2) of an empty matrix", call. = FALSE)
+      }
       return(0)
     }
     if (identical(ord, "nuc")) {
@@ -424,8 +432,15 @@ np_ldlt <- function(a, uplo = "U", pivot = TRUE, hermitian = NULL) {
   list(L = F$L, D = F$D, p = F$p)
 }
 
+# Like numpy.linalg.eig/eigvals: complex results, except that a real input
+# whose eigenvalues are all real gives real values (and vectors).
+.np_real_input <- function(a) !identical(.jabr_type_of(a), "complex")
+
 np_eig <- function(a) {
   F <- jabr_eigen(a)
+  if (.np_real_input(a) && all(Im(F$values) == 0)) {
+    return(list(values = Re(F$values), vectors = Re(F$vectors)))
+  }
   list(values = F$values, vectors = F$vectors)
 }
 
@@ -434,7 +449,10 @@ np_eigh <- function(a, UPLO = "L") {
   list(values = F$values, vectors = F$vectors)
 }
 
-np_eigvals <- function(a) jabr_eigvals(a)
+np_eigvals <- function(a) {
+  w <- jabr_eigvals(a)
+  if (.np_real_input(a) && all(Im(w) == 0)) Re(w) else w
+}
 
 np_eigvalsh <- function(a, UPLO = "L") {
   jabr_eigvals(a, uplo = UPLO, hermitian = TRUE)

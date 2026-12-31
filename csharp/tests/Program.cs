@@ -153,4 +153,13 @@ var apa = Matmul(Matmul(sa, Pinv(sa)), sa);
 for (int i = 0; i < 2; ++i)
     for (int j = 0; j < 3; ++j) Check(Near(apa[i, j], sa[i, j]), "numpy Pinv");
 
+SVDFactor detached;
+SymEigenFactor detachedEig;
+using (var tmp = new Workspace())
+{
+    detached = tmp.Svd(sa);
+    detachedEig = tmp.EigenSym(sym);
+}
+Check(Near(detached.Reconstruct()[1, 2], sa[1, 2]), "svd reconstruct after dispose");
+Check(Near(detachedEig.Reconstruct()[0, 1], sym[0, 1]), "eigen reconstruct after dispose");
 Console.WriteLine("All C# tests passed.");

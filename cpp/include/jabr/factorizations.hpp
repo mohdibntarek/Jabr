@@ -834,7 +834,7 @@ template <typename T> class SymEigenFactor {
         : SymEigenFactor(A, default_workspace<T>(), false, true, 1) {}
     SymEigenFactor(const Matrix<T>& A, Workspace<T>& ws, bool lower = false,
                    bool want_vectors = true, std::size_t threads = 1)
-        : ws_(&ws), has_vectors_(want_vectors) {
+        : has_vectors_(want_vectors) {
         if (A.rows() != A.cols()) {
             throw Error("Eigen", Status::DimensionMismatch, 0, "matrix must be square");
         }
@@ -845,8 +845,8 @@ template <typename T> class SymEigenFactor {
         detail::RawMatrix vd = detail::col_major_desc(raw, n, n);
         std::size_t info = 0;
         int status =
-            ws_->api().eigen_sym(ws_->handle(), &ad, values_.data(), want_vectors ? &vd : nullptr,
-                                 lower ? 0 : 1, 1, threads == 0 ? 1 : threads, &info);
+            ws.api().eigen_sym(ws.handle(), &ad, values_.data(), want_vectors ? &vd : nullptr,
+                               lower ? 0 : 1, 1, threads == 0 ? 1 : threads, &info);
         detail::check_status(status, "Eigen", info);
         if (want_vectors)
             vectors_ = detail::from_col_major_buf(raw, n, n);
@@ -862,18 +862,19 @@ template <typename T> class SymEigenFactor {
     }
     bool hermitian() const { return true; }
 
-    /// Rebuilds `V * diag(values) * V^H`.
+    /// Rebuilds `V * diag(values) * V^H` (on the calling thread's default
+    /// workspace: the factor holds plain data, so it outlives the workspace
+    /// that computed it and may be used from any thread).
     Matrix<T> reconstruct() const {
         const Matrix<T>& v = vectors();
         Matrix<T> vd = v;
         for (Index i = 0; i < vd.rows(); ++i)
             for (Index j = 0; j < vd.cols(); ++j)
                 vd(i, j) *= T(values_[j]);
-        return ws_->mul(vd, v.adjoint());
+        return default_workspace<T>().mul(vd, v.adjoint());
     }
 
   private:
-    Workspace<T>* ws_;
     bool has_vectors_;
     Vector<Real> values_;
     Matrix<T> vectors_;
@@ -948,7 +949,7 @@ template <typename T> class SVDFactor {
     explicit SVDFactor(const Matrix<T>& A) : SVDFactor(A, default_workspace<T>(), false, true, 1) {}
     SVDFactor(const Matrix<T>& A, Workspace<T>& ws, bool full = false, bool want_vectors = true,
               std::size_t threads = 1)
-        : ws_(&ws), full_(full), has_vectors_(want_vectors) {
+        : full_(full), has_vectors_(want_vectors) {
         const std::size_t m = static_cast<std::size_t>(A.rows());
         const std::size_t n = static_cast<std::size_t>(A.cols());
         const std::size_t k = std::min(m, n);
@@ -961,9 +962,9 @@ template <typename T> class SVDFactor {
         detail::RawMatrix ud = detail::col_major_desc(uraw, m, ucols);
         detail::RawMatrix vd = detail::col_major_desc(vraw, vrows, n);
         std::size_t info = 0;
-        int status = ws_->api().svd_factor(ws_->handle(), &ad, want_vectors ? &ud : nullptr,
-                                           s_.data(), want_vectors ? &vd : nullptr, full ? 1 : 0,
-                                           threads == 0 ? 1 : threads, &info);
+        int status = ws.api().svd_factor(ws.handle(), &ad, want_vectors ? &ud : nullptr, s_.data(),
+                                         want_vectors ? &vd : nullptr, full ? 1 : 0,
+                                         threads == 0 ? 1 : threads, &info);
         detail::check_status(status, "SVD", info);
         if (want_vectors) {
             u_ = detail::from_col_major_buf(uraw, m, ucols);
@@ -987,7 +988,8 @@ template <typename T> class SVDFactor {
     Matrix<T> V() const { return Vt().adjoint(); }
     bool full() const { return full_; }
 
-    /// Rebuilds `U[:, :k] * diag(S) * Vt[:k, :]`.
+    /// Rebuilds `U[:, :k] * diag(S) * Vt[:k, :]` (on the calling thread's
+    /// default workspace, like SymEigenFactor::reconstruct).
     Matrix<T> reconstruct() const {
         require_vectors();
         const Index k = s_.size();
@@ -999,7 +1001,7 @@ template <typename T> class SVDFactor {
         for (Index i = 0; i < k; ++i)
             for (Index j = 0; j < vt_.cols(); ++j)
                 vk(i, j) = vt_(i, j);
-        return ws_->mul(us, vk);
+        return default_workspace<T>().mul(us, vk);
     }
 
   private:
@@ -1008,7 +1010,6 @@ template <typename T> class SVDFactor {
             throw Error("SVD", Status::InvalidArgument, 0, "singular vectors were not computed");
     }
 
-    Workspace<T>* ws_;
     bool full_;
     bool has_vectors_;
     Vector<Real> s_;
