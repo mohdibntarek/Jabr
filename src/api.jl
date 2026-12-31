@@ -746,14 +746,29 @@ end
 # asked for a unit diagonal. The LinearAlgebra extension adds methods for its
 # wrappers.
 _tri_expr(A, sel::Symbol) = (A, sel, 'N', false)
-function _tri_expr(A::TriangularView, ::Symbol)
-    return _tri_unit(_tri_expr(parent(A), A.upper ? :U : :L), A.unit)
-end
+_tri_expr(A::TriangularView, ::Symbol) = _tri_wrap(parent(A), A.upper ? :U : :L, A.unit)
 function _tri_expr(A::ConjView, sel::Symbol)
     raw, u, t, un = _tri_expr(parent(A), sel)
     return (raw, u, _compose_trans('J', t), un)
 end
 @inline _tri_unit(r, unit::Bool) = (r[1], r[2], r[3], r[4] | unit)
+
+# A triangular wrapper selecting triangle `sel` of `P`. When `P` is itself a
+# triangular wrapper of the opposite triangle the matrix is diagonal, which is
+# not a triangular operand of the kernels: throw rather than use either one.
+function _tri_wrap(P, sel::Symbol, unit::Bool)
+    r = _tri_expr(P, sel)
+    eff = r[3] in ('T', 'C') ? (r[2] === :U ? :L : :U) : r[2]
+    eff === sel || throw(
+        ArgumentError(
+            "Jabr: a triangular wrapper around the opposite triangle (such as " *
+            "`UpperTriangular(LowerTriangular(A))`) is diagonal, not a triangular " *
+            "operand; got $(typeof(P)) under a $(sel === :U ? "upper" : "lower") " *
+            "wrapper. Materialize it first.",
+        ),
+    )
+    return _tri_unit(r, unit)
+end
 
 function _tri_dense(
     ::Type{T}, raw::AbstractMatrix, uplo::Symbol, tr::Char, unit::Bool

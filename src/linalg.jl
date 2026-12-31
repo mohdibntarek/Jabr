@@ -303,7 +303,68 @@ const _JabrMat = Union{
     SymmetricView,
     HermitianView,
     AbstractPackedMatrix,
+    # Views of Zig matrices that aren't Zig matrices themselves (e.g.
+    # `view(Z, :, [2, 1])`): Jabr's methods run them on Zig or throw.
+    SubArray{<:Any,2,<:Zig.LayoutMatrix},
 }
+
+# Zig data: Zig matrices and Jabr views of them, nested up to three deep
+# (deeper nestings take no kernel). The extensions use it for Zig data on
+# the other side of LinearAlgebra's `\` and `/`, so that views of other data
+# keep their dispatch. `_ZigOrView` also has views of other data (at any
+# depth; `_zigtype` tells from the type whether the data is Zig's), for
+# LinearAlgebra's wrapper constructors and matrix functions.
+const _ZigSub = SubArray{<:Any,2,<:Zig.LayoutMatrix}
+const _JabrView = Union{ConjView,TriangularView,SymmetricView,HermitianView}
+const _ZigBase = Union{
+    Zig.LayoutMatrix,Zig.PackedSymmetric,Zig.PackedHermitian,Zig.PackedTriangular,_ZigSub
+}
+function _views_of(M)
+    return Union{
+        ConjView{<:Any,<:M},
+        TriangularView{<:Any,<:M},
+        SymmetricView{<:Any,<:M},
+        HermitianView{<:Any,<:M},
+    }
+end
+const _ZigData = let D = _ZigBase
+    for _ in 1:3
+        D = Union{D,_views_of(D)}
+    end
+    D
+end
+const _ZigOrView = Union{_ZigBase,_JabrView}
+# Zig vectors and 1-D views of Zig arrays.
+const _ZigVec = Union{
+    Zig.LayoutVector,SubArray{<:Any,1,<:Union{Zig.LayoutVector,Zig.LayoutMatrix}}
+}
+_zigtype(::Type) = false
+function _zigtype(
+    ::Type{
+        <:Union{
+            Zig.LayoutMatrix,
+            Zig.PackedSymmetric,
+            Zig.PackedHermitian,
+            Zig.PackedTriangular,
+            _ZigSub,
+        },
+    },
+)
+    return true
+end
+_zigtype(::Type{V}) where {V<:_JabrView} = _zigtype(fieldtype(V, :parent))
+
+# `B \ A` and `A / B` with Zig data `A` on the other side of a divisor `B`
+# Jabr doesn't own: Jabr's solve (Zig kernels or an `ArgumentError`) for Zig
+# data, else the method that applies without these (`invoke`).
+function _ldiv_other(B, A)
+    _zigtype(typeof(A)) && return _tri_solve(B, A)
+    return invoke(\, Tuple{typeof(B),AbstractMatrix}, B, A)
+end
+function _rdiv_other(A, B)
+    _zigtype(typeof(A)) && return _tri_rsolve(A, B)
+    return invoke(/, Tuple{AbstractMatrix,typeof(B)}, A, B)
+end
 
 # The layout matrix whose family (and layout) a result inherits, if any.
 _family_src(A::AbstractLayoutMatrix) = A
@@ -361,7 +422,9 @@ views of plain arrays are involved).
 Base.:*(A::_JabrMat, B::_JabrMat) = _mul_alloc(A, B)
 Base.:*(A::_JabrMat, B::AbstractMatrix) = _mul_alloc(A, B)
 Base.:*(A::AbstractMatrix, B::_JabrMat) = _mul_alloc(A, B)
-function Base.:*(A::_JabrMat, x::AbstractVector)
+Base.:*(A::_JabrMat, x::AbstractVector) = _mul_vec(A, x)
+
+function _mul_vec(A::AbstractMatrix, x::AbstractVector)
     _check_mul_dims(A, x)
     _check_zig_args(A, x)
     T = promote_type(eltype(A), eltype(x))
@@ -402,12 +465,19 @@ end
     B / A
 
 `B * inv(A)` by a right triangular solve (TRSM) for a triangular Jabr view `A`.
+With LinearAlgebra loaded, any other square `A` is solved densely as
+`(Aᵀ \\ Bᵀ)ᵀ` (see `A \\ B`); the result has `B`'s family and layout (`A`'s
+when `B` is a plain matrix).
 """
 Base.:/(B::AbstractMatrix, A::_JabrMat) = _tri_rsolve(B, A)
 
+# Dense right division; the LinearAlgebra extension, which has `transpose`,
+# adds the method for matrices.
+_dense_rsolve(B, A) = _need_tri("/")
+
 function _tri_rsolve(B::AbstractMatrix, A::AbstractMatrix)
     _check_zig_args(B, A)
-    _kind(A) in (:tri, :ptri) || _need_tri("/")
+    _kind(A) in (:tri, :ptri) || return _dense_rsolve(B, A)
     size(B, 2) == size(A, 1) ||
         throw(DimensionMismatch("B has size $(size(B)), A has size $(size(A))"))
     T = promote_type(eltype(A), eltype(B))
