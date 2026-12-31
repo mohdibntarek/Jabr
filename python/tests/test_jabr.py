@@ -911,6 +911,17 @@ def test_more_norms_and_julia_linear_algebra_api():
         jabr.norm(np.array([3.0, 4.0]), axis=1)
     obj = np.array([1 + 1j, 2], dtype=object)
     assert np.isclose(jabr.norm(obj, 1), np.linalg.norm(obj, 1))
+    T3 = rng_local.normal(size=(2, 2, 3))
+    assert np.isclose(jabr.norm(T3), np.linalg.norm(T3))
+    assert jabr.norm(T3, keepdims=True).shape == np.linalg.norm(T3, keepdims=True).shape
+    with pytest.raises(ValueError):
+        jabr.norm(T3, 1)
+    assert np.array_equal(jabr.matrix_rank(np.ones((2, 2, 2))), [1, 1])
+    assert jabr.cond(np.zeros((2, 2))) == np.inf
+    assert jabr.cond(np.array([[1.0, 0.0], [0.0, 0.0]]), 1) == np.inf
+    assert jabr.cond(np.zeros((2, 2)), -2) == np.inf
+    tiny = np.diag([1.0, 1e-13])
+    assert np.allclose(jabr.pinv(tiny), np.linalg.pinv(tiny))
     kd = jabr.norm(np.array([3.0, 4.0]), axis=0, keepdims=True)
     assert kd.shape == (1,) and np.isclose(kd[0], 5.0)
     assert np.allclose(jabr.normalize(v), v / np.linalg.norm(v))

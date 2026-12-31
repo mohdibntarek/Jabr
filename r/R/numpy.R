@@ -453,9 +453,17 @@ np_cond <- function(a, p = NULL) {
   if (spectral) {
     s <- jabr_svdvals(a)
     if (!length(s)) stop("cond of an empty matrix", call. = FALSE)
-    return(if (!is.null(p) && p == -2) s[length(s)] / s[1L] else s[1L] / s[length(s)])
+    r <- if (!is.null(p) && p == -2) s[length(s)] / s[1L] else s[1L] / s[length(s)]
+    # 0/0 (all-zero input) is singular: Inf, as in numpy.linalg.cond.
+    return(if (is.nan(r) && !anyNA(s)) Inf else r)
   }
-  .np_norm(a, ord = p) * .np_norm(np_inv(a), ord = p)
+  ainv <- tryCatch(np_inv(a), error = function(e) {
+    if (grepl("singular", conditionMessage(e), fixed = TRUE)) NULL else stop(e)
+  })
+  if (is.null(ainv)) {
+    return(Inf)
+  }
+  .np_norm(a, ord = p) * .np_norm(ainv, ord = p)
 }
 
 np_matrix_rank <- function(a, tol = NULL) {
@@ -471,7 +479,7 @@ np_matrix_rank <- function(a, tol = NULL) {
 np_pinv <- function(a, rcond = NULL) {
   F <- jabr_svd(a)
   s <- F$S
-  if (is.null(rcond)) rcond <- max(F$m, F$n) * .Machine$double.eps
+  if (is.null(rcond)) rcond <- 1e-15
   cutoff <- rcond * if (length(s)) s[1L] else 0
   inv_s <- ifelse(s > cutoff, 1 / s, 0)
   jabr_mul(F$V * rep(inv_s, each = nrow(F$V)), .jabr_adjoint_matrix(F$U))

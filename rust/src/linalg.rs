@@ -430,11 +430,19 @@ pub fn spectral_norm<T: Scalar>(a: &Matrix<T>) -> Result<T::Real, Error> {
     Ok(top.unwrap_or_else(<T::Real as RealScalar>::zero))
 }
 
-/// 2-norm condition number `S[0] / S[k-1]` (`numpy.linalg.cond`).
+/// 2-norm condition number `S[0] / S[k-1]` (`numpy.linalg.cond`); singular
+/// input, including the 0/0 of an all-zero matrix, gives `+inf`.
 pub fn cond<T: Scalar>(a: &Matrix<T>) -> Result<f64, Error> {
     let s = svdvals(a)?;
     match (s.first(), s.last()) {
-        (Some(hi), Some(lo)) => Ok(hi.to_f64() / lo.to_f64()),
+        (Some(hi), Some(lo)) => {
+            let (hi, lo) = (hi.to_f64(), lo.to_f64());
+            Ok(if lo == 0.0 && !hi.is_nan() {
+                f64::INFINITY
+            } else {
+                hi / lo
+            })
+        }
         _ => dim("Cond", "cond of an empty matrix"),
     }
 }

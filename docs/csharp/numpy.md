@@ -40,7 +40,8 @@ Console.WriteLine($"C11={c[1, 1]}, x={string.Join(", ", x)}");
   with descending `S`, and `Svdvals` returns `S` only.
 - `Cond(a)` is the 2-norm condition number. `MatrixRank(a, tol: -1)` uses the
   default tolerance `S[0] * max(m, n) * eps` when `tol` is negative.
-  `Pinv(a, rcond: -1)` is the pseudo-inverse via the thin SVD.
+  `Pinv(a, rcond: -1)` is the pseudo-inverse via the thin SVD (a negative
+  `rcond` selects NumPy's default `1e-15`).
 
 ```csharp
 var spd = NumPy.Array(new[] {

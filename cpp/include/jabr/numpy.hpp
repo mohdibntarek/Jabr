@@ -319,7 +319,8 @@ inline std::size_t matrix_rank(const Matrix<T>& A, typename Matrix<T>::Real tol 
 }
 
 /// Moore-Penrose pseudo-inverse via the thin SVD; singular values at or below
-/// rcond * S.max() are treated as zero (numpy.linalg.pinv).
+/// rcond * S.max() are treated as zero; a negative rcond selects NumPy's default
+/// 1e-15 (numpy.linalg.pinv).
 template <typename T>
 inline Matrix<T> pinv(const Matrix<T>& A, typename Matrix<T>::Real rcond = -1) {
     using Real = typename Matrix<T>::Real;
@@ -327,8 +328,7 @@ inline Matrix<T> pinv(const Matrix<T>& A, typename Matrix<T>::Real rcond = -1) {
     auto f = A.svd(false);
     const auto& s = f.S();
     if (rcond < Real(0))
-        rcond =
-            static_cast<Real>(std::max(A.rows(), A.cols())) * std::numeric_limits<Real>::epsilon();
+        rcond = static_cast<Real>(1e-15);
     const Real cutoff = s.size() == 0 ? Real(0) : rcond * s[0];
     // pinv(A) = V * diag(1/S) * U^H
     Matrix<T> v = f.V();

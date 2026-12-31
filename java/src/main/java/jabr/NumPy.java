@@ -164,8 +164,8 @@ public final class NumPy {
         return r;
     }
 
-    /** Pseudo-inverse with rcond = max(m, n) * eps (numpy.linalg.pinv). */
-    public static Matrix pinv(Matrix a) { return pinv(a, Math.max(a.rows, a.cols) * Math.ulp(1.0)); }
+    /** Pseudo-inverse with NumPy's default rcond = 1e-15 (numpy.linalg.pinv). */
+    public static Matrix pinv(Matrix a) { return pinv(a, 1e-15); }
 
     /** Pseudo-inverse dropping singular values at or below rcond * S[0]. */
     public static Matrix pinv(Matrix a, double rcond) {

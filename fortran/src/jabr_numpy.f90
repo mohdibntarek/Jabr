@@ -497,7 +497,7 @@ contains
   end function matrix_rank
 
   ! Moore-Penrose pseudo-inverse via the thin SVD; singular values at or below
-  ! rcond * s(1) (default rcond = max(m, n) * eps) are dropped
+  ! rcond * s(1) (default rcond = 1e-15, as in NumPy) are dropped
   ! (numpy.linalg.pinv).
   function pinv(a, rcond) result(x)
     real(c_double), intent(in) :: a(:,:)
@@ -511,7 +511,7 @@ contains
     if (present(rcond)) then
       rc = rcond
     else
-      rc = real(max(size(a, 1), size(a, 2)), c_double) * epsilon(1.0_c_double)
+      rc = 1.0e-15_c_double
     end if
     call ws%init(1)
     f = ws%svd(a, full=.false.)

@@ -3746,7 +3746,9 @@ var NumpyLinalgAPI = class {
     }
     return rowMajorCopy(owner, X);
   }
+  /** Numerical rank; `tol` may be passed positionally or as `{ tol }` (numpy.linalg.matrix_rank). */
   matrix_rank(a, opts = {}) {
+    opts = numberOrOptions(opts, "tol", "matrix_rank");
     const A = this._matrixOperand(a);
     const s = this.owner.svdvals(A, { threads: opts.threads, ws: opts.ws ?? opts.workspace });
     if (s.length === 0) return 0;
@@ -3832,17 +3834,26 @@ var NumpyLinalgAPI = class {
     if (p === null || p === void 0 || p === 2 || p === -2) {
       const s = owner.svdvals(A);
       if (s.length === 0) throw new InvalidArgument("cond of an empty matrix");
-      return p === -2 ? s[s.length - 1] / s[0] : s[0] / s[s.length - 1];
+      const r = p === -2 ? s[s.length - 1] / s[0] : s[0] / s[s.length - 1];
+      return Number.isNaN(r) && !s.some(Number.isNaN) ? Infinity : r;
     }
-    return Number(owner.norm(A, p)) * Number(owner.norm(this.inv(A), p));
+    let inv;
+    try {
+      inv = this.inv(A);
+    } catch (err) {
+      if (err instanceof SingularError) return Infinity;
+      throw err;
+    }
+    return Number(owner.norm(A, p)) * Number(owner.norm(inv, p));
   }
-  /** Moore-Penrose pseudo-inverse from Jabr's SVD (NumPy's default `rcond`). */
+  /** Moore-Penrose pseudo-inverse from Jabr's SVD (NumPy's default `rcond` = 1e-15). */
   pinv(a, opts = {}) {
+    opts = numberOrOptions(opts, "rcond", "pinv");
     const owner = this.owner;
     const A = this._matrixOperand(a);
     const F = owner.svd(A, { full: false, threads: opts.threads, ws: opts.ws ?? opts.workspace });
     const s = F.S;
-    const rcond = opts.rcond ?? Math.max(A.rows, A.cols) * epsOf(A.dtype);
+    const rcond = opts.rcond ?? 1e-15;
     const cutoff = rcond * (s.length ? s[0] : 0);
     const V = F.V;
     const k = s.length;
@@ -4576,6 +4587,13 @@ function computeNorm(owner, x, ord = null, axis = null, keepdims = false) {
 }
 function complexOf(tag) {
   return tag === "f32" ? "c32" : tag === "f64" ? "c64" : tag;
+}
+function numberOrOptions(opts, key, fn) {
+  if (typeof opts === "number") return { [key]: opts };
+  if (opts === null || opts === void 0) return {};
+  if (typeof opts !== "object")
+    throw new InvalidArgument(`${fn}: expected a number or an options object, got ${typeof opts}`);
+  return opts;
 }
 function epsOf(tag) {
   return tag === "f32" || tag === "c32" ? 2 ** -23 : Number.EPSILON;
@@ -8034,14 +8052,8 @@ var Jabr = class {
 };
 async function loadJabr(options = {}) {
   const target = options.target ?? options.mode ?? "auto";
-  if (target === "frontend") {
-    const runtime2 = await loadWasmRuntime(options);
-    return new Jabr(runtime2, options);
-  }
-  if (target === "backend") {
-    const runtime2 = await loadNativeRuntime(options);
-    return new Jabr(runtime2, options);
-  }
+  if (target === "frontend") return jabrOrDestroy(await loadWasmRuntime(options), options);
+  if (target === "backend") return jabrOrDestroy(await loadNativeRuntime(options), options);
   if (target !== "auto")
     throw new InvalidArgument(
       `unknown target ${String(target)} (use "frontend", "backend" or "auto")`
@@ -8054,17 +8066,17 @@ async function loadJabr(options = {}) {
     } catch (err) {
       if (options.library) throw err;
     }
-    if (native) {
-      try {
-        return new Jabr(native, options);
-      } catch (err) {
-        native.destroy();
-        throw err;
-      }
-    }
+    if (native) return jabrOrDestroy(native, options);
   }
-  const runtime = await loadWasmRuntime(options);
-  return new Jabr(runtime, options);
+  return jabrOrDestroy(await loadWasmRuntime(options), options);
+}
+function jabrOrDestroy(runtime, options) {
+  try {
+    return new Jabr(runtime, options);
+  } catch (err) {
+    runtime.destroy();
+    throw err;
+  }
 }
 var createJabr = loadJabr;
 var initJabr = loadJabr;

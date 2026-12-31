@@ -257,13 +257,12 @@ def matrix_rank(a: Matrix, tol: Float64 = -1.0) raises -> Int:
 
 def pinv(a: Matrix, rcond: Float64 = -1.0) raises -> Matrix:
     """Moore-Penrose pseudo-inverse via the thin SVD; singular values at or
-    below rcond*s[0] are dropped, and a negative rcond selects max(m, n)*eps
-    (numpy.linalg.pinv)."""
+    below rcond*s[0] are dropped, and a negative rcond selects NumPy's default
+    1e-15 (numpy.linalg.pinv)."""
     var ws = Workspace(1)
     var f = ws.svd(a, False)
     var s = f.s()
-    var mn = a.rows if a.rows > a.cols else a.cols
-    var rc = rcond if rcond >= 0.0 else Float64(mn) * _eps_f64()
+    var rc = rcond if rcond >= 0.0 else 1.0e-15
     var cutoff = (s[0] if len(s) > 0 else 0.0) * rc
     var v = f.v()
     for j in range(len(s)):

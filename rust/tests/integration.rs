@@ -647,6 +647,8 @@ fn eigen_and_svd_numpy_style() {
     assert_eq!(jabr::svdvals(&b).unwrap(), s);
     assert!(approx(jabr::spectral_norm(&b).unwrap(), 45f64.sqrt(), 1e-12));
     assert!(approx(jabr::cond(&a).unwrap(), 3.0, 1e-12));
+    let z = Matrix::from_slice(&[0.0, 0.0, 0.0, 0.0], 2, 2).unwrap();
+    assert_eq!(jabr::cond(&z).unwrap(), f64::INFINITY);
 }
 
 #[test]

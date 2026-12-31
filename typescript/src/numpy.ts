@@ -20,7 +20,7 @@ import {
   toComplex,
   writeScalarAt,
 } from "./types.js";
-import { DimensionMismatch, InvalidArgument, JabrError } from "./errors.js";
+import { DimensionMismatch, InvalidArgument, JabrError, SingularError } from "./errors.js";
 import {
   type JabrOwner,
   type MatrixLike,
@@ -608,7 +608,9 @@ export class NumpyLinalgAPI {
     return rowMajorCopy(owner, X);
   }
 
+  /** Numerical rank; `tol` may be passed positionally or as `{ tol }` (numpy.linalg.matrix_rank). */
   matrix_rank(a: any, opts: any = {}): number {
+    opts = numberOrOptions(opts, "tol", "matrix_rank");
     const A = this._matrixOperand(a);
     const s = this.owner.svdvals(A, { threads: opts.threads, ws: opts.ws ?? opts.workspace });
     if (s.length === 0) return 0;
@@ -701,18 +703,28 @@ export class NumpyLinalgAPI {
     if (p === null || p === undefined || p === 2 || p === -2) {
       const s: number[] = owner.svdvals(A);
       if (s.length === 0) throw new InvalidArgument("cond of an empty matrix");
-      return p === -2 ? s[s.length - 1] / s[0] : s[0] / s[s.length - 1];
+      const r = p === -2 ? s[s.length - 1] / s[0] : s[0] / s[s.length - 1];
+      // 0/0 (all-zero input) is singular: +Infinity, as in numpy.linalg.cond.
+      return Number.isNaN(r) && !s.some(Number.isNaN) ? Infinity : r;
     }
-    return Number(owner.norm(A, p)) * Number(owner.norm(this.inv(A), p));
+    let inv: MatrixLike;
+    try {
+      inv = this.inv(A);
+    } catch (err) {
+      if (err instanceof SingularError) return Infinity;
+      throw err;
+    }
+    return Number(owner.norm(A, p)) * Number(owner.norm(inv, p));
   }
 
-  /** Moore-Penrose pseudo-inverse from Jabr's SVD (NumPy's default `rcond`). */
+  /** Moore-Penrose pseudo-inverse from Jabr's SVD (NumPy's default `rcond` = 1e-15). */
   pinv(a: any, opts: any = {}): MatrixLike {
+    opts = numberOrOptions(opts, "rcond", "pinv");
     const owner = this.owner;
     const A = this._matrixOperand(a);
     const F = owner.svd(A, { full: false, threads: opts.threads, ws: opts.ws ?? opts.workspace });
     const s: number[] = F.S;
-    const rcond = opts.rcond ?? Math.max(A.rows, A.cols) * epsOf(A.dtype);
+    const rcond = opts.rcond ?? 1e-15;
     const cutoff = rcond * (s.length ? s[0] : 0);
     const V = F.V;
     const k = s.length;
@@ -1538,6 +1550,15 @@ export function computeNorm(
 
 function complexOf(tag: Dtype): Dtype {
   return tag === "f32" ? "c32" : tag === "f64" ? "c64" : tag;
+}
+
+/** Accept NumPy's positional tolerance (`f(a, 1e-3)`) or an options object. */
+function numberOrOptions(opts: any, key: string, fn: string): any {
+  if (typeof opts === "number") return { [key]: opts };
+  if (opts === null || opts === undefined) return {};
+  if (typeof opts !== "object")
+    throw new InvalidArgument(`${fn}: expected a number or an options object, got ${typeof opts}`);
+  return opts;
 }
 
 function epsOf(tag: Dtype): number {

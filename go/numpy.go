@@ -551,7 +551,7 @@ func MatrixRank[T Scalar](a *Matrix[T], tol float64) (int, error) {
 
 // Pinv returns the Moore-Penrose pseudo-inverse via the thin SVD (NumPy
 // np.linalg.pinv). Singular values at or below rcond*S[0] are dropped; a
-// negative rcond selects max(m, n)*eps.
+// negative rcond selects NumPy's default 1e-15.
 func Pinv[T Scalar](a *Matrix[T], rcond float64) (*Matrix[T], error) {
 	ws, err := defaultWorkspace[T]()
 	if err != nil {
@@ -562,7 +562,7 @@ func Pinv[T Scalar](a *Matrix[T], rcond float64) (*Matrix[T], error) {
 		return nil, err
 	}
 	if rcond < 0 {
-		rcond = float64(max(a.Rows, a.Cols)) * epsOf[T]()
+		rcond = 1e-15
 	}
 	s := f.S()
 	cutoff := 0.0

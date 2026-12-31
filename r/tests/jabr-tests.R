@@ -634,6 +634,9 @@ check("numpy-style eigen and svd", {
     same(jabr_numpy$cond(EA), kappa(EA, exact = TRUE)) &&
     same(jabr_numpy$cond(EB, 2L), jabr_numpy$cond(EB, 2)) &&
     same(jabr_numpy$cond(EB, -2L), 1 / jabr_numpy$cond(EB)) &&
+    identical(jabr_numpy$cond(matrix(0, 2, 2)), Inf) &&
+    identical(jabr_numpy$cond(diag(c(1, 0)), 1), Inf) &&
+    same(jabr_numpy$pinv(diag(c(1, 1e-13))), diag(c(1, 1e13))) &&
     jabr_numpy$matrix_rank(EB) == 4L &&
     same(jabr_numpy$pinv(EB) %*% EB, diag(4))
 })

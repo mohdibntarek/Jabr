@@ -238,13 +238,13 @@ public enum NumPy {
     }
 
     /// Moore-Penrose pseudo-inverse via the thin SVD; singular values at or
-    /// below rcond*s[0] are dropped, and a negative rcond selects
-    /// max(m, n)*eps (numpy.linalg.pinv).
+    /// below rcond*s[0] are dropped, and a negative rcond selects NumPy's
+    /// default 1e-15 (numpy.linalg.pinv).
     public static func pinv(_ a: Matrix, rcond: Double = -1) throws -> Matrix {
         let ws = try Workspace(maxThreads: 1)
         let f = try ws.svd(a, full: false)
         let s = f.S()
-        let rc = rcond < 0 ? Double(max(a.rows, a.cols)) * Double.ulpOfOne : rcond
+        let rc = rcond < 0 ? 1e-15 : rcond
         let cutoff = (s.first ?? 0) * rc
         var v = try f.V()
         for j in 0..<s.count {

@@ -817,6 +817,27 @@ for (const target of ["frontend", "backend"]) {
     const pinvA = np.linalg.pinv(A);
     assert.equal(pinvA.rows, A.cols);
     assert.equal(pinvA.cols, A.rows);
+    // Singular input: +Infinity like numpy.linalg.cond (0/0 and singular inv).
+    const Z = [
+      [0, 0],
+      [0, 0],
+    ];
+    const Sg = [
+      [1, 0],
+      [0, 0],
+    ];
+    assert.equal(np.linalg.cond(Z), Infinity);
+    assert.equal(np.linalg.cond(Sg, 1), Infinity);
+    // Positional tolerances, as in NumPy.
+    const D = [
+      [1, 0],
+      [0, 1e-3],
+    ];
+    assert.equal(np.linalg.matrix_rank(D, 1e-2), 1);
+    assert.equal(np.linalg.matrix_rank(D, { tol: 1e-2 }), 1);
+    close(np.linalg.pinv(D, 1e-2).get(1, 1), 0, 0);
+    close(np.linalg.pinv(D).get(1, 1), 1e3, 1e-9);
+    assert.throws(() => np.linalg.pinv(D, "x"), /expected a number or an options object/);
   });
 
   test(`${target}: backend capabilities and threaded BLAS-3`, async () => {

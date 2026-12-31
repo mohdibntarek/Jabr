@@ -18,7 +18,7 @@ from ._array import (
     result_array,
     to_numpy,
 )
-from ._errors import DimensionMismatch
+from ._errors import DimensionMismatch, SingularError
 from ._lib import (
     OP_C,
     OP_J,
@@ -763,10 +763,13 @@ def norm(x, ord=None, axis=None, keepdims=False):
         if keepdims:
             return value.reshape((1, 1))
         return value[()]
-    if ord is not None and ord not in ("fro", "f"):
-        if axis is None:
-            raise ValueError("matrix norms require axis=None or a 2-tuple axis")
-    raise ValueError("norm expects a scalar, vector or matrix")
+    # ndim > 2 without an axis: like NumPy, only the flattened 2-norm is defined.
+    if ord is None:
+        value = norm(arr.reshape(-1))
+        return np.reshape(value, (1,) * arr.ndim) if keepdims else value
+    raise ValueError(
+        "norm with an explicit ord on an array with ndim > 2 needs a 1- or 2-tuple axis"
+    )
 
 
 def normalize(x, ord=None, axis=None):
@@ -1526,6 +1529,8 @@ def cond(a, p=None):
     """Condition number: 2-norm ratio of singular values by default.
 
     Other ``p`` (1, -1, inf, -inf, 'fro') use ``norm(a, p) * norm(inv(a), p)``.
+    Singular input gives ``inf`` (including the 0/0 of an all-zero matrix),
+    as in ``numpy.linalg.cond``.
     """
     if p is None or p in (2, -2):
         s = np.asarray(svdvals(a))
@@ -1533,8 +1538,14 @@ def cond(a, p=None):
             raise ValueError("cond of an empty matrix")
         with np.errstate(divide="ignore", invalid="ignore"):
             r = s[0] / s[-1] if p in (None, 2) else s[-1] / s[0]
+        if np.isnan(r) and not np.isnan(s).any():
+            r = np.asarray(np.inf, dtype=s.dtype)[()]
         return r
-    return norm(a, ord=p) * norm(inv(a), ord=p)
+    try:
+        ainv = inv(a)
+    except SingularError:
+        return np.inf
+    return norm(a, ord=p) * norm(ainv, ord=p)
 
 
 def matrix_rank(a, tol=None):
@@ -1542,6 +1553,13 @@ def matrix_rank(a, tol=None):
     arr = np.asarray(to_numpy(a))
     if arr.ndim < 2:
         return int(not np.all(arr == 0))
+    if arr.ndim > 2:
+        # Stacked input: one rank per matrix, like numpy.linalg.matrix_rank.
+        batch = arr.shape[:-2]
+        out = np.empty(batch, dtype=np.intp)
+        for idx in np.ndindex(*batch):
+            out[idx] = matrix_rank(arr[idx], tol)
+        return out
     s = np.asarray(svdvals(arr))
     if s.size == 0:
         return 0
@@ -1551,12 +1569,11 @@ def matrix_rank(a, tol=None):
 
 
 def pinv(a, rcond=None, *, threads=None, workspace=None, dtype=None):
-    """Moore-Penrose pseudo-inverse from Jabr's SVD (NumPy's default ``rcond``)."""
+    """Moore-Penrose pseudo-inverse from Jabr's SVD (NumPy's default ``rcond=1e-15``)."""
     F = SVDFactor(a, full=False, threads=threads, workspace=workspace, dtype=dtype)
     s = np.asarray(F._S)
-    m, n = F.shape
     if rcond is None:
-        rcond = max(m, n) * np.finfo(s.dtype).eps
+        rcond = 1e-15
     cutoff = rcond * (s[0] if s.size else 0)
     inv_s = np.where(s > cutoff, 1 / np.where(s > cutoff, s, 1), 0).astype(s.dtype)
     Vs = np.conjugate(F._Vt).T * inv_s[np.newaxis, :].astype(F.dtype)

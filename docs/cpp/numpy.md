@@ -69,7 +69,7 @@ default workspace.
 | `svdvals(A)` | Singular values only; also `jabr::svdvals`. |
 | `cond(A)` | 2-norm condition number `S[0] / S[k-1]` (`+inf` when singular). |
 | `matrix_rank(A, tol = -1)` | Count of singular values above `tol`; a negative `tol` selects `S[0] * max(m, n) * eps`. |
-| `pinv(A, rcond = -1)` | Moore–Penrose pseudo-inverse via the thin SVD; a negative `rcond` selects `max(m, n) * eps`. |
+| `pinv(A, rcond = -1)` | Moore–Penrose pseudo-inverse via the thin SVD; a negative `rcond` selects NumPy's default `1e-15`. |
 | `solve_triangular(A, b, lower = false, Op op = Op::N, bool unit = false)` | Solve a triangular system for a `Vector<T>` RHS via TRSM. |
 | `solve_triangular(A, B, lower = false, Op op = Op::N, bool unit = false)` | Solve a triangular system for a matrix RHS via TRSM. |
 

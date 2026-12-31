@@ -46,7 +46,7 @@ System.out.println("C11=" + c.get(1, 1) + " x=" + java.util.Arrays.toString(x));
   values.
 - `cond(a)` is the 2-norm condition number. `matrixRank(a[, tol])` uses the
   default tolerance `S[0] * max(m, n) * eps`. `pinv(a[, rcond])` is the
-  pseudo-inverse via the thin SVD.
+  pseudo-inverse via the thin SVD (default `rcond` NumPy's `1e-15`).
 
 ```java
 Matrix spd = NumPy.array(new double[][] {

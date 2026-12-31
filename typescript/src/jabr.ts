@@ -3656,14 +3656,8 @@ export class Jabr implements JabrOwner {
 
 export async function loadJabr(options: LoadOptions = {}): Promise<Jabr> {
   const target = options.target ?? options.mode ?? "auto";
-  if (target === "frontend") {
-    const runtime = await loadWasmRuntime(options);
-    return new Jabr(runtime, options);
-  }
-  if (target === "backend") {
-    const runtime = await loadNativeRuntime(options);
-    return new Jabr(runtime, options);
-  }
+  if (target === "frontend") return jabrOrDestroy(await loadWasmRuntime(options), options);
+  if (target === "backend") return jabrOrDestroy(await loadNativeRuntime(options), options);
   if (target !== "auto")
     throw new InvalidArgument(
       `unknown target ${String(target)} (use "frontend", "backend" or "auto")`,
@@ -3681,17 +3675,19 @@ export async function loadJabr(options: LoadOptions = {}): Promise<Jabr> {
     } catch (err) {
       if (options.library) throw err;
     }
-    if (native) {
-      try {
-        return new Jabr(native, options);
-      } catch (err) {
-        native.destroy();
-        throw err;
-      }
-    }
+    if (native) return jabrOrDestroy(native, options);
   }
-  const runtime = await loadWasmRuntime(options);
-  return new Jabr(runtime, options);
+  return jabrOrDestroy(await loadWasmRuntime(options), options);
+}
+
+/** Wrap a loaded runtime, releasing it if the Jabr setup (e.g. the ABI check) fails. */
+function jabrOrDestroy(runtime: Runtime, options: LoadOptions): Jabr {
+  try {
+    return new Jabr(runtime, options);
+  } catch (err) {
+    runtime.destroy();
+    throw err;
+  }
 }
 
 export const createJabr = loadJabr;

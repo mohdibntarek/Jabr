@@ -172,14 +172,14 @@ public static class NumPy
     private const double Eps = 2.220446049250313e-16;
 
     /// <summary>Moore-Penrose pseudo-inverse via the thin SVD; singular values at or below
-    /// rcond*S[0] are dropped, and a negative rcond selects max(m, n)*eps
+    /// rcond*S[0] are dropped, and a negative rcond selects NumPy's default 1e-15
     /// (numpy.linalg.pinv).</summary>
     public static Matrix Pinv(Matrix a, double rcond = -1)
     {
         var ws = Workspace.DefaultWorkspace;
         var f = ws.Svd(a, false);
         var s = f.S();
-        if (rcond < 0) rcond = Math.Max(a.Rows, a.Cols) * Eps;
+        if (rcond < 0) rcond = 1e-15;
         double cutoff = s.Length == 0 ? 0.0 : rcond * s[0];
         var v = f.V();
         for (int j = 0; j < s.Length; ++j)

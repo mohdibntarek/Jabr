@@ -80,7 +80,7 @@ fmt.Println(C.At(0, 0), Av[0], dot, nrm) // 4 6 3 1.732...
 | `SVDVals(a)` | Singular values only. |
 | `Cond(a)` | 2-norm condition number `S[0]/S[k-1]` (`+Inf` when singular). |
 | `MatrixRank(a, tol)` | Singular values above `tol`; a negative `tol` selects `S[0]*max(m, n)*eps`. |
-| `Pinv(a, rcond)` | Moore–Penrose pseudo-inverse via the thin SVD; a negative `rcond` selects `max(m, n)*eps`. |
+| `Pinv(a, rcond)` | Moore–Penrose pseudo-inverse via the thin SVD; a negative `rcond` selects NumPy's default `1e-15`. |
 | `SolveTriangular(a, b, opts)` | Solve a triangular system for a vector right-hand side via TRSM. |
 | `SolveTriangularMat(a, b, opts)` | Solve a triangular system for a matrix right-hand side via TRSM. |
 

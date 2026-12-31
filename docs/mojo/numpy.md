@@ -35,7 +35,7 @@ print(matmul(a, b))
   `svd(a, False)` is the thin SVD. `svdvals(a)` returns the descending `s`
 - `cond(a)` (2-norm, `+inf` when singular), `matrix_rank(a, tol=-1.0)`
   (a negative `tol` selects `s[0]*max(m, n)*eps`) and `pinv(a, rcond=-1.0)`
-  (a negative `rcond` selects `max(m, n)*eps`)
+  (a negative `rcond` selects NumPy's default `1e-15`)
 
 ```mojo
 from jabr_numpy import *

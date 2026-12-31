@@ -54,7 +54,7 @@ Generic `matmul` (matrix-matrix and matrix-vector), generic `dot`, `vdot`,
 - `matrix_rank(a [, tol])`: singular values above `tol`; the default is
   `s(1) * max(m, n) * epsilon`.
 - `pinv(a [, rcond])`: Moore–Penrose pseudo-inverse via the thin SVD; the
-  default `rcond` is `max(m, n) * epsilon`.
+  default `rcond` is NumPy's `1e-15`.
 
 ```fortran
 real(c_double), allocatable :: w(:), v(:,:), u(:,:), s(:), vh(:,:)
