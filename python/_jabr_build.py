@@ -299,16 +299,17 @@ def make_cmdclasses(project_dir: Path):
             shutil.copy2(lib, dest)
             # Make sure wheel/sdist metadata sees the newly added data file.
             self._outputs = list(getattr(self, "_outputs", [])) + [str(dest)]
+            self._jabr_bundled = str(dest)
 
         def get_outputs(self, include_bytecode=True):
             outputs = list(super().get_outputs(include_bytecode=include_bytecode))
             if getattr(self, "editable_mode", False):
                 return outputs  # run() bundles no library for editable installs
-            lib = _find_lib(project_dir)
-            if lib is not None and hasattr(self, "build_lib"):
-                outputs.append(
-                    str(Path(self.build_lib) / "jabr" / "_lib" / _lib_names()[0])
-                )
+            # Only what run() actually copied: looking the library up again
+            # here could fail (or build) inside a metadata query.
+            bundled = getattr(self, "_jabr_bundled", None)
+            if bundled is not None and bundled not in outputs:
+                outputs.append(bundled)
             return outputs
 
     class bdist_wheel(_bdist_wheel):

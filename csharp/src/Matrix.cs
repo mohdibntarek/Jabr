@@ -55,7 +55,8 @@ public sealed class Matrix
 
     public static Matrix FromFlat(double[] values, int rows, int cols)
     {
-        if (values.Length != rows * cols) throw new ArgumentException("data length mismatch");
+        if (rows < 0 || cols < 0) throw new ArgumentException("dimensions must be non-negative");
+        if ((long)values.Length != (long)rows * cols) throw new ArgumentException("data length mismatch");
         var m = new Matrix(rows, cols);
         System.Array.Copy(values, m.Data, values.Length);
         return m;

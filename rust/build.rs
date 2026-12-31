@@ -608,7 +608,11 @@ fn main() {
                 &types_record,
                 &requested,
                 explicit_types,
-                "automatic builds are disabled (JABR_AUTO_BUILD=0)",
+                if auto_build {
+                    "the existing library is up to date, so it was not rebuilt"
+                } else {
+                    "automatic builds are disabled (JABR_AUTO_BUILD=0)"
+                },
             );
             existing
         } else {

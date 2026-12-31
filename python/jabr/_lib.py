@@ -569,7 +569,11 @@ def _find_and_load_shared(env_path=None):
             raise OSError(f"cannot load the bundled libjabr: {errors[-1]}")
 
     # Source checkout: python/jabr/_lib.py -> repo/native/zig-out/lib.
-    native = _build.find_native_dir()
+    try:
+        native = _build.find_native_dir()
+    except RuntimeError as exc:
+        # Reported like the loader's other failures (OSError).
+        raise OSError(str(exc)) from exc
     if native is not None:
         lib = _build.native_lib_path(native)
         auto_build = _env_flag("JABR_AUTO_BUILD", True)
