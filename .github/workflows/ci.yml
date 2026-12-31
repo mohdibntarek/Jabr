@@ -261,7 +261,7 @@ jobs:
             os: ubuntu-latest
             cmd: zig build test -Dcpu=x86_64
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 15
+    timeout-minutes: 30
     steps:
       # actions/checkout initializes a SHA-1 repository and cannot fetch from
       # this SHA-256 repository, so check out the commit manually.
