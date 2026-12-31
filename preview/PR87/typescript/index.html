@@ -366,7 +366,7 @@ npm run build:zig -- <span class="hl-flag">--types</span>=f32,f64   <span class=
 JABR_TYPES=f32,f64 npm run build       <span class="hl-comment"># same, via environment</span></code></pre>
 <p>If Zig is not installed, <code>npm run build</code> keeps the checked-in WASI module and only rebuilds the JavaScript/TypeScript output. <code>JABR_ZIG</code> selects a Zig executable by path. TypeScript/JavaScript sources are formatted with Prettier &#40;<code>npm run format</code>, checked in CI by <code>npm run format:check</code>&#41;. The WASI build uses Zig&#39;s <code>wasm32-wasi</code> target with <code>single_threaded &#61; true</code>; the native build uses <code>zig build lib</code> and produces <code>libjabr.so</code>/<code>libjabr.dylib</code>/<code>libjabr.dll</code> for the host.</p>
 <p>The package also installs a <code>jabr-build</code> command &#40;also <code>npm run jabr-build -- ...</code>&#41; for rebuilding the Zig artifacts without the JS/TS build dependencies:</p>
-<pre><code class="language-sh">jabr-build <span class="hl-flag">--types</span> all <span class="hl-flag">--force</span>    <span class="hl-comment"># rebuild WASI module + native libjabr</span>
+<pre><code class="language-sh">jabr-build <span class="hl-flag">--types</span> all            <span class="hl-comment"># rebuild WASI module + native libjabr</span>
 jabr-build <span class="hl-flag">--wasi-only</span>            <span class="hl-comment"># only typescript/jabr.wasm</span>
 jabr-build <span class="hl-flag">--lib-only</span>             <span class="hl-comment"># only native/zig-out/lib/libjabr.*</span></code></pre>
 <p>Environment variables mirror the Julia and Python workflows:</p>

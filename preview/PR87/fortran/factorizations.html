@@ -311,7 +311,7 @@ hr { border:0; border-top:1px solid var(--rule); margin:2.5rem 0; }
 </li>
 </ul>
 <p>Pivots and permutations are 0-based C indices.</p>
-<p>A checked <code>ws&#37;lu&#40;a&#41;</code> stops at the first zero pivot of a singular matrix; its <code>det&#40;&#41;</code> is 0. <code>ws&#37;lu&#40;a, check&#61;.false.&#41;</code> &#40;used by <code>ws&#37;det&#40;a&#41;</code>&#41; factors to completion, so a NaN in a later pivot still gives NaN.</p>
+<p><code>ws&#37;lu</code> always factors to completion. For a singular matrix a checked <code>ws&#37;lu&#40;a&#41;</code> reports <code>JABR_SINGULAR</code> through <code>status&#40;&#41;</code>, and <code>det&#40;&#41;</code> is 0, or NaN when a pivot is NaN or a zero pivot meets an infinite one.</p>
 <pre><code class="language-fortran"><span class="hl-keyword">use</span>, <span class="hl-keyword">intrinsic</span> :: iso_c_binding, <span class="hl-keyword">only</span>: c_double
 <span class="hl-keyword">use</span> jabr
 <span class="hl-keyword">implicit</span> <span class="hl-keyword">none</span>
