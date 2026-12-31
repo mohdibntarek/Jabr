@@ -317,6 +317,10 @@ hr { border:0; border-top:1px solid var(--rule); margin:2.5rem 0; }
 
     <span class="hl-keyword">let</span> q, r = <span class="hl-type">NumPy</span>.qr a
     printfn <span class="hl-string">&quot;QR shapes: Q=%dx%d, R=%dx%d&quot;</span> q.<span class="hl-type">Rows</span> q.<span class="hl-type">Cols</span> r.<span class="hl-type">Rows</span> r.<span class="hl-type">Cols</span>
+    <span class="hl-keyword">let</span> eig = ws.<span class="hl-type">EigenSym</span>(spd, <span class="hl-keyword">false</span>) <span class="hl-comment">// real ascending eigenvalues</span>
+    printfn <span class="hl-string">&quot;eigenvalues = %A&quot;</span> (eig.<span class="hl-type">Values</span>())
+    <span class="hl-keyword">let</span> svd = ws.<span class="hl-type">Svd</span>(a, <span class="hl-keyword">false</span>) <span class="hl-comment">// thin: U 2x2, S length 2, Vt 2x3</span>
+    printfn <span class="hl-string">&quot;singular values = %A, rank = %d&quot;</span> (svd.<span class="hl-fn">S</span>()) (<span class="hl-type">NumPy</span>.matrixRank a)
     printfn <span class="hl-string">&quot;f64 available: %b&quot;</span> (<span class="hl-type">JabrInfo</span>.hasType <span class="hl-string">&quot;f64&quot;</span>)
     <span class="hl-number">0</span></code></pre>
 </div>

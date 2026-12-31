@@ -318,7 +318,7 @@ val a = NumPy.array(arrayOf(
 </li>
 </ul>
 <h2 id="linear-algebra">Linear algebra</h2>
-<p><code>NumPy.solve</code>, <code>inv</code>, <code>det</code>, <code>slogdet</code>, <code>cholesky</code>, <code>qr</code>, <code>qrPivoted</code>, <code>lu</code>, <code>lq</code>, <code>ldlt</code> and <code>solveTriangular</code> mirror the NumPy names and return Java arrays/matrices:</p>
+<p><code>NumPy.solve</code>, <code>inv</code>, <code>det</code>, <code>slogdet</code>, <code>cholesky</code>, <code>qr</code>, <code>qrPivoted</code>, <code>lu</code>, <code>lq</code>, <code>ldlt</code>, <code>eig</code>, <code>eigvals</code>, <code>eigh</code>, <code>eigvalsh</code>, <code>svd</code>, <code>svdvals</code>, <code>cond</code>, <code>matrixRank</code>, <code>pinv</code> and <code>solveTriangular</code> mirror the NumPy names and return Java arrays, matrices or factor objects:</p>
 <ul>
 <li><p><code>NumPy.qr&#40;a&#41;</code> returns <code>Array&lt;Matrix&gt;</code> <code>&#91;Q, R&#93;</code>.</p>
 </li>
@@ -327,6 +327,12 @@ val a = NumPy.array(arrayOf(
 <li><p><code>NumPy.lu&#40;a&#41;</code> returns <code>&#91;P, L, U&#93;</code>.</p>
 </li>
 <li><p><code>NumPy.slogdet&#40;a&#41;</code> returns <code>doubleArrayOf&#40;sign, logabsdet&#41;</code>.</p>
+</li>
+<li><p><code>NumPy.eig&#40;a&#41;</code> returns an <code>EigenFactor</code> whose complex values and vectors are split into real and imaginary parts &#40;<code>valuesRe&#40;&#41;</code>, <code>valuesIm&#40;&#41;</code>, <code>vectorsRe&#40;&#41;</code>, <code>vectorsIm&#40;&#41;</code>&#41;. <code>NumPy.eigvals&#40;a&#41;</code> returns <code>&#91;re, im&#93;</code>.</p>
+</li>
+<li><p><code>NumPy.eigh&#40;a&#41;</code> returns a <code>SymEigenFactor</code> read from the lower triangle, and <code>NumPy.eigvalsh&#40;a&#41;</code> returns the ascending eigenvalues.</p>
+</li>
+<li><p><code>NumPy.svd&#40;a&#41;</code> returns a full <code>SVDFactor</code> &#40;<code>NumPy.svd&#40;a, false&#41;</code> is thin&#41;, and <code>NumPy.svdvals&#40;a&#41;</code> returns the descending singular values.</p>
 </li>
 </ul>
 <pre><code class="language-kotlin">val spd = NumPy.array(arrayOf(
@@ -339,7 +345,9 @@ println(&quot;x=${x.contentToString()} det=${NumPy.det(spd)}&quot;)
 val factors = NumPy.cholesky(spd)
 println(&quot;L=${factors}&quot;)
 val (sign, logabs) = NumPy.slogdet(spd).let { it[0] to it[1] }
-println(&quot;slogdet=$sign $logabs&quot;)</code></pre>
+println(&quot;slogdet=$sign $logabs&quot;)
+val w = NumPy.eigvalsh(spd)
+println(&quot;eigvalsh=${w.contentToString()} cond=${NumPy.cond(spd)} rank=${NumPy.matrixRank(spd)}&quot;)</code></pre>
 <h2 id="library-information">Library information</h2>
 <p><code>jabr.Jabr</code> exposes <code>load&#40;&#41;</code>, <code>libraryPath&#40;&#41;</code>, <code>version&#40;&#41;</code>, <code>hasType&#40;tag&#41;</code>, <code>availableTags&#40;&#41;</code>, <code>scalarSize&#40;tag&#41;</code> and <code>scalarAlign&#40;tag&#41;</code>. The high-level API is double precision; other scalar types are available through the C ABI in <code>native/include/jabr.h</code>.</p>
 <p>Next: <a href="examples.html">Full example</a>.</p>

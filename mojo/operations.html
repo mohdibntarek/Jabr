@@ -304,7 +304,7 @@ var b = <span class="hl-fn">array</span>([[<span class="hl-number">1.0</span>, <
 <span class="hl-fn">print</span>(ws.<span class="hl-fn">mul</span>(a, b))
 <span class="hl-fn">print</span>(ws.<span class="hl-fn">max_threads</span>())</code></pre>
 <h2 id="linearalgebra-style-helpers">LinearAlgebra-style helpers</h2>
-<p><code>Workspace</code> provides <code>mul</code> &#40;matrix-matrix&#41;, <code>solve</code>, <code>solve_vec</code>, <code>inv</code>, <code>det</code>, <code>cholesky</code>, <code>lu</code>, <code>qr</code>, <code>ldlt</code>, <code>lq</code>, <code>solve_triangular</code> and <code>solve_triangular_vec</code>. The module <code>jabr_numpy</code> provides free-function equivalents &#40;see <a href="numpy.html">NumPy-style API</a>&#41;.</p>
+<p><code>Workspace</code> provides <code>mul</code> &#40;matrix-matrix&#41;, <code>solve</code>, <code>solve_vec</code>, <code>inv</code>, <code>det</code>, <code>cholesky</code>, <code>lu</code>, <code>qr</code>, <code>ldlt</code>, <code>lq</code>, <code>eigen_sym</code>, <code>eigvals_sym</code>, <code>eigen</code>, <code>eigvals</code>, <code>svd</code>, <code>svdvals</code>, <code>solve_triangular</code> and <code>solve_triangular_vec</code>. The module <code>jabr_numpy</code> provides free-function equivalents &#40;see <a href="numpy.html">NumPy-style API</a>&#41;.</p>
 <h2 id="blas-routines">BLAS routines</h2>
 <ul>
 <li><p><strong>Level 3:</strong> <code>gemm</code>/<code>mul</code>, <code>trmm</code>, <code>trsm</code> &#40;and workspace helpers for the same kernels&#41;.</p>

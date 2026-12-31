@@ -324,7 +324,7 @@ hr { border:0; border-top:1px solid var(--rule); margin:2.5rem 0; }
 <span class="hl-fn">print</span>(<span class="hl-string">&quot;dot=\(d) nrm2=\(n) axpy0=\(yy[0])&quot;</span>)</code></pre>
 <p>Options are default-valued arguments: <code>alpha</code>, <code>beta</code>, <code>Op.N</code>/<code>T</code>/<code>J</code>/<code>C</code>, triangle/side/unit flags and <code>threads</code>. The package uses the <code>CJabrShim</code> C target to load <code>libjabr</code> with <code>dlopen</code> and expose Swift-friendly f64 wrappers.</p>
 <h2 id="errors">Errors</h2>
-<p>Invalid dimensions or native failures throw <code>JabrError</code>; inspect <code>status</code>, <code>info</code>, <code>isSingular</code> and <code>isNotPositiveDefinite</code>.</p>
+<p>Invalid dimensions or native failures throw <code>JabrError</code>; inspect <code>status</code>, <code>info</code>, <code>isSingular</code>, <code>isNotPositiveDefinite</code> and <code>isNoConvergence</code>.</p>
 <p>Next: <a href="factorizations.html">Dense factorizations</a>.</p>
 </div>
 

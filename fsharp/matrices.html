@@ -343,7 +343,7 @@ printfn <span class="hl-string">&quot;%d x %d, first = %g&quot;</span> m.<span c
 <span class="hl-keyword">let</span> scaled = (-a) / <span class="hl-number">2.0</span>
 printfn <span class="hl-string">&quot;norm = %g, trace = %g&quot;</span> gram.<span class="hl-type">Norm</span>() gram.<span class="hl-type">Trace</span>()</code></pre>
 <h2 id="errors-and-scalar-types">Errors and scalar types</h2>
-<p>Invalid dimensions and native status failures raise <code>Jabr.JabrException</code> with <code>Status</code>, <code>Info</code>, <code>IsSingular</code> and <code>IsNotPositiveDefinite</code>. The high-level F# API is double precision; other scalar types are available through the C# binding and C ABI.</p>
+<p>Invalid dimensions and native status failures raise <code>Jabr.JabrException</code> with <code>Status</code>, <code>Info</code>, <code>IsSingular</code>, <code>IsNotPositiveDefinite</code> and <code>IsNoConvergence</code>. The high-level F# API is double precision; other scalar types are available through the C# binding and C ABI.</p>
 <p>Next: <a href="operations.html">Operations and BLAS</a>.</p>
 <p>Next: <a href="operations.html">Operations</a>.</p>
 </div>

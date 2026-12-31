@@ -307,6 +307,8 @@ cmake <span class="hl-flag">--build</span> fortran-build <span class="hl-flag">-
   <span class="hl-keyword">type</span>(workspace) :: ws
   <span class="hl-keyword">real</span>(c_double), <span class="hl-keyword">allocatable</span> :: <span class="hl-fn">a</span>(:,:), <span class="hl-fn">b</span>(:,:), <span class="hl-fn">spd</span>(:,:), <span class="hl-fn">solution</span>(:)
   <span class="hl-keyword">type</span>(cholesky_factor) :: chol
+  <span class="hl-keyword">type</span>(sym_eigen_factor) :: eig
+  <span class="hl-keyword">type</span>(svd_factor) :: svd
 
   <span class="hl-keyword">call</span> ws%<span class="hl-fn">init</span>(<span class="hl-number">2</span>)
 
@@ -323,6 +325,11 @@ cmake <span class="hl-flag">--build</span> fortran-build <span class="hl-flag">-
   solution = chol%<span class="hl-fn">solve</span>([<span class="hl-number">1.0_c_double</span>, <span class="hl-number">2.0_c_double</span>, <span class="hl-number">3.0_c_double</span>])
   <span class="hl-keyword">print</span> *, <span class="hl-string">&quot;Cholesky solve =&quot;</span>, solution
   <span class="hl-keyword">print</span> *, <span class="hl-string">&quot;det =&quot;</span>, chol%<span class="hl-fn">det</span>()
+
+  eig = ws%<span class="hl-fn">eigen_sym</span>(spd)
+  <span class="hl-keyword">print</span> *, <span class="hl-string">&quot;eigenvalues =&quot;</span>, eig%<span class="hl-fn">values</span>()
+  svd = ws%<span class="hl-fn">svd</span>(a)
+  <span class="hl-keyword">print</span> *, <span class="hl-string">&quot;singular values =&quot;</span>, svd%<span class="hl-fn">s</span>(), <span class="hl-string">&quot;U shape =&quot;</span>, <span class="hl-fn">shape</span>(svd%<span class="hl-fn">u</span>())
   <span class="hl-keyword">print</span> *, <span class="hl-string">&quot;f64 available:&quot;</span>, <span class="hl-fn">jabr_has_type</span>(<span class="hl-string">&quot;f64&quot;</span>)
 
   <span class="hl-keyword">call</span> ws%<span class="hl-fn">destroy</span>()

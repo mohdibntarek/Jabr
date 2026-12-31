@@ -352,7 +352,7 @@ jabr.<span class="hl-fn">mulInto</span>(C, A, B, <span class="hl-number">2</span
 );
 <span class="hl-builtin">console</span>.<span class="hl-fn">log</span>(<span class="hl-string">&quot;L \\ B =&quot;</span>, X.<span class="hl-fn">toArray</span>());
 
-<span class="hl-comment">// Dense factorizations: Cholesky, LDL^T, LU, QR and LQ.</span>
+<span class="hl-comment">// Dense factorizations: Cholesky, LDL^T, LU, QR and LQ; eigen and SVD below.</span>
 <span class="hl-keyword">const</span> M = jabr.<span class="hl-fn">rowMajor</span>([
   [<span class="hl-number">4</span>, <span class="hl-number">1</span>],
   [<span class="hl-number">1</span>, <span class="hl-number">3</span>],
@@ -370,6 +370,17 @@ jabr.<span class="hl-fn">mulInto</span>(C, A, B, <span class="hl-number">2</span
   ]),
 );
 <span class="hl-builtin">console</span>.<span class="hl-fn">log</span>(<span class="hl-string">&quot;QR reconstruct =&quot;</span>, <span class="hl-type">Fqr</span>.<span class="hl-fn">reconstruct</span>().<span class="hl-fn">toArray</span>());
+
+<span class="hl-comment">// Eigenvalues and singular values.</span>
+<span class="hl-keyword">const</span> <span class="hl-type">Fe</span> = jabr.<span class="hl-fn">eigen</span>(jabr.<span class="hl-fn">symmetric</span>(M));
+<span class="hl-builtin">console</span>.<span class="hl-fn">log</span>(<span class="hl-string">&quot;eigvals =&quot;</span>, <span class="hl-type">Fe</span>.values, <span class="hl-string">&quot;eigen reconstruct =&quot;</span>, <span class="hl-type">Fe</span>.<span class="hl-fn">reconstruct</span>().<span class="hl-fn">toArray</span>());
+<span class="hl-keyword">const</span> <span class="hl-type">Fs</span> = jabr.<span class="hl-fn">svd</span>(
+  jabr.<span class="hl-fn">rowMajor</span>([
+    [<span class="hl-number">3</span>, <span class="hl-number">0</span>],
+    [<span class="hl-number">4</span>, <span class="hl-number">5</span>],
+  ]),
+);
+<span class="hl-builtin">console</span>.<span class="hl-fn">log</span>(<span class="hl-string">&quot;singular values =&quot;</span>, <span class="hl-type">Fs</span>.S, <span class="hl-string">&quot;SVD reconstruct =&quot;</span>, <span class="hl-type">Fs</span>.<span class="hl-fn">reconstruct</span>().<span class="hl-fn">toArray</span>());
 
 <span class="hl-comment">// Jabr.BLAS mirrors BLAS levels 1-3.</span>
 <span class="hl-keyword">const</span> x = [<span class="hl-number">1</span>, <span class="hl-number">2</span>, <span class="hl-number">3</span>];

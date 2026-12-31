@@ -360,6 +360,14 @@ x &lt;- <span class="hl-fn">jabr_ldiv</span>(SPD, rhs)
 <span class="hl-fn">stopifnot</span>(<span class="hl-fn">isTRUE</span>(<span class="hl-fn">all.equal</span>(<span class="hl-fn">jabr_reconstruct</span>(<span class="hl-type">Fl</span>), A)))
 <span class="hl-fn">stopifnot</span>(<span class="hl-fn">isTRUE</span>(<span class="hl-fn">all.equal</span>(<span class="hl-fn">jabr_mul</span>(<span class="hl-type">Fl</span>$L, <span class="hl-type">Fl</span>$Q), A)))
 
+<span class="hl-comment"># Eigenvalues and singular values.</span>
+<span class="hl-type">Fe</span> &lt;- <span class="hl-fn">jabr_eigen</span>(SPD, hermitian = <span class="hl-keyword">TRUE</span>)
+<span class="hl-fn">stopifnot</span>(<span class="hl-fn">isTRUE</span>(<span class="hl-fn">all.equal</span>(<span class="hl-fn">jabr_reconstruct</span>(<span class="hl-type">Fe</span>), SPD)))
+<span class="hl-fn">stopifnot</span>(<span class="hl-fn">all</span>(<span class="hl-fn">diff</span>(<span class="hl-type">Fe</span>$values) &gt; <span class="hl-number">0</span>))
+<span class="hl-type">Fs</span> &lt;- <span class="hl-fn">jabr_svd</span>(A)
+<span class="hl-fn">stopifnot</span>(<span class="hl-fn">isTRUE</span>(<span class="hl-fn">all.equal</span>(<span class="hl-fn">jabr_reconstruct</span>(<span class="hl-type">Fs</span>), A)))
+<span class="hl-fn">stopifnot</span>(<span class="hl-fn">isTRUE</span>(<span class="hl-fn">all.equal</span>(<span class="hl-fn">jabr_svdvals</span>(A), <span class="hl-type">Fs</span>$S)))
+
 H &lt;- <span class="hl-fn">matrix</span>(<span class="hl-fn">c</span>(
   <span class="hl-number">0.0</span>, <span class="hl-number">1.0</span>, <span class="hl-number">0.0</span>,
   <span class="hl-number">1.0</span>, <span class="hl-number">0.0</span>, <span class="hl-number">0.0</span>,

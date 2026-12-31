@@ -313,6 +313,10 @@ hr { border:0; border-top:1px solid var(--rule); margin:2.5rem 0; }
 
 <span class="hl-keyword">var</span> (q, r) = <span class="hl-type">NumPy</span>.<span class="hl-type">Qr</span>(a.<span class="hl-type">Transpose</span>());
 <span class="hl-type">Console</span>.<span class="hl-type">WriteLine</span>(<span class="hl-string">$&quot;QR shapes: Q={q.Rows}x{q.Cols}, R={r.Rows}x{r.Cols}&quot;</span>);
+<span class="hl-keyword">var</span> eig = ws.<span class="hl-type">EigenSym</span>(spd); <span class="hl-comment">// real ascending eigenvalues</span>
+<span class="hl-type">Console</span>.<span class="hl-type">WriteLine</span>(<span class="hl-string">$&quot;eigenvalues = [{string.Join(&quot;</span>, <span class="hl-string">&quot;, eig.Values())}]&quot;</span>);
+<span class="hl-keyword">var</span> svd = ws.<span class="hl-type">Svd</span>(a); <span class="hl-comment">// thin: U 2x2, S length 2, Vt 2x3</span>
+<span class="hl-type">Console</span>.<span class="hl-type">WriteLine</span>(<span class="hl-string">$&quot;singular values = [{string.Join(&quot;</span>, <span class="hl-string">&quot;, svd.S())}], rank = {NumPy.MatrixRank(a)}&quot;</span>);
 <span class="hl-type">Console</span>.<span class="hl-type">WriteLine</span>(<span class="hl-string">$&quot;f64 available: {JabrInfo.HasType(&quot;</span>f64<span class="hl-string">&quot;)}&quot;</span>);</code></pre>
 </div>
 

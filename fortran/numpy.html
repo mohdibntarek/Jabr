@@ -282,7 +282,7 @@ hr { border:0; border-top:1px solid var(--rule); margin:2.5rem 0; }
 <li><a href="operations.html"><span class="n">04</span><span>Operations and BLAS</span></a></li>
 <li><a href="factorizations.html"><span class="n">05</span><span>Dense factorizations</span></a></li>
 <li class="grp">Reference</li>
-<li class="active"><a href="numpy.html" aria-current="page"><span class="n">06</span><span>NumPy-style API</span></a><div class="sections"><a href="#creation">Creation</a><a href="#products-and-reductions">Products and reductions</a><a href="#factorizations">Factorizations</a><a href="#lfortran-compatibility">LFortran compatibility</a></div></li>
+<li class="active"><a href="numpy.html" aria-current="page"><span class="n">06</span><span>NumPy-style API</span></a><div class="sections"><a href="#creation">Creation</a><a href="#products-and-reductions">Products and reductions</a><a href="#factorizations">Factorizations</a><a href="#eigenvalues-and-singular-values">Eigenvalues and singular values</a><a href="#lfortran-compatibility">LFortran compatibility</a></div></li>
 <li class="grp">Example</li>
 <li><a href="examples.html"><span class="n">07</span><span>Full example</span></a></li>
 <li class="grp">Appendix: project reference</li>
@@ -329,6 +329,26 @@ c = <span class="hl-fn">matmul</span>(a, b)
 <li><p><code>ldlt&#40;a&#41;</code> returns an <code>ldlt_factor</code>.</p>
 </li>
 </ul>
+<h2 id="eigenvalues-and-singular-values">Eigenvalues and singular values</h2>
+<ul>
+<li><p><code>call eig&#40;a, w, v&#41;</code>: complex eigenvalues <code>w</code> and unit-norm eigenvectors <code>v</code> &#40;<code>complex&#40;c_double_complex&#41;</code>&#41;; <code>eigvals&#40;a&#41;</code> returns <code>w</code> only.</p>
+</li>
+<li><p><code>call eigh&#40;a, w, v &#91;, lower&#93;&#41;</code>: real ascending eigenvalues and orthonormal eigenvectors of a symmetric matrix. It reads the lower triangle by default, like NumPy&#39;s <code>UPLO&#61;&quot;L&quot;</code>. <code>eigvalsh&#40;a &#91;, lower&#93;&#41;</code> returns <code>w</code> only.</p>
+</li>
+<li><p><code>call svd&#40;a, u, s, vh &#91;, full_matrices&#93;&#41;</code>: <code>a &#61; u&#40;:, 1:k&#41; * diag&#40;s&#41; * vh&#40;1:k, :&#41;</code>. <code>u</code> and <code>vh</code> are square unless <code>full_matrices&#61;.false.</code>. <code>svdvals&#40;a&#41;</code> returns <code>s</code> only.</p>
+</li>
+<li><p><code>cond&#40;a&#41;</code>: 2-norm condition number <code>s&#40;1&#41; / s&#40;k&#41;</code> &#40;<code>&#43;Inf</code> when the smallest singular value is exactly zero&#41;.</p>
+</li>
+<li><p><code>matrix_rank&#40;a &#91;, tol&#93;&#41;</code>: singular values above <code>tol</code>; the default is <code>s&#40;1&#41; * max&#40;m, n&#41; * epsilon</code>.</p>
+</li>
+<li><p><code>pinv&#40;a &#91;, rcond&#93;&#41;</code>: Moore–Penrose pseudo-inverse via the thin SVD; the default <code>rcond</code> is NumPy&#39;s <code>1e-15</code>.</p>
+</li>
+</ul>
+<p>An explicit <code>tol</code> or <code>rcond</code> must be non-negative; a negative value stops the program with an error &#40;Fortran has optional arguments, so there is no negative &quot;use the default&quot; sentinel as in Go or C&#43;&#43;&#41;.</p>
+<pre><code class="language-fortran"><span class="hl-keyword">real</span>(c_double), <span class="hl-keyword">allocatable</span> :: <span class="hl-fn">w</span>(:), <span class="hl-fn">v</span>(:,:), <span class="hl-fn">u</span>(:,:), <span class="hl-fn">s</span>(:), <span class="hl-fn">vh</span>(:,:)
+<span class="hl-keyword">call</span> <span class="hl-fn">eigh</span>(<span class="hl-keyword">array</span>([<span class="hl-number">2.0_c_double</span>, <span class="hl-number">1.0_c_double</span>, <span class="hl-number">1.0_c_double</span>, <span class="hl-number">2.0_c_double</span>], <span class="hl-number">2</span>, <span class="hl-number">2</span>), w, v)
+<span class="hl-keyword">call</span> <span class="hl-fn">svd</span>(a, u, s, vh, full_matrices=.false.)
+<span class="hl-keyword">print</span> *, <span class="hl-string">&quot;w =&quot;</span>, w, <span class="hl-string">&quot;s =&quot;</span>, s, <span class="hl-string">&quot;rank =&quot;</span>, <span class="hl-fn">matrix_rank</span>(a), <span class="hl-string">&quot;cond =&quot;</span>, <span class="hl-fn">cond</span>(a)</code></pre>
 <h2 id="lfortran-compatibility">LFortran compatibility</h2>
 <p>The wrapper, tests and examples compile and pass with LFortran 0.71 using the CMake target &#40;which enables <code>--realloc-lhs-arrays</code>&#41;. LFortran is actively maintained; GNU Fortran remains the primary compiler for older environments. Runtime code in <code>fortran/src/</code> uses only standard Fortran 2008 and <code>iso_c_binding</code>, with no GNU extensions.</p>
 <p>Next: <a href="examples.html">Full example</a>.</p>
