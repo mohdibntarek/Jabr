@@ -438,7 +438,7 @@ np_ldlt <- function(a, uplo = "U", pivot = TRUE, hermitian = NULL) {
 
 np_eig <- function(a) {
   F <- jabr_eigen(a)
-  if (.np_real_input(a) && all(Im(F$values) == 0)) {
+  if (.np_real_input(a) && isTRUE(all(Im(F$values) == 0))) {
     return(list(values = Re(F$values), vectors = Re(F$vectors)))
   }
   list(values = F$values, vectors = F$vectors)
@@ -451,7 +451,7 @@ np_eigh <- function(a, UPLO = "L") {
 
 np_eigvals <- function(a) {
   w <- jabr_eigvals(a)
-  if (.np_real_input(a) && all(Im(w) == 0)) Re(w) else w
+  if (.np_real_input(a) && isTRUE(all(Im(w) == 0))) Re(w) else w
 }
 
 np_eigvalsh <- function(a, UPLO = "L") {
@@ -490,14 +490,22 @@ np_matrix_rank <- function(a, tol = NULL) {
   if (!length(s)) {
     return(0L)
   }
-  if (is.null(tol)) tol <- s[1L] * max(dim(a)) * .Machine$double.eps
+  if (is.null(tol)) {
+    tol <- s[1L] * max(dim(a)) * .Machine$double.eps
+  } else if (anyNA(tol)) {
+    stop("matrix_rank: tol is NaN/NA", call. = FALSE)
+  }
   sum(s > tol)
 }
 
 np_pinv <- function(a, rcond = NULL) {
   F <- jabr_svd(a)
   s <- F$S
-  if (is.null(rcond)) rcond <- 1e-15
+  if (is.null(rcond)) {
+    rcond <- 1e-15
+  } else if (anyNA(rcond)) {
+    stop("pinv: rcond is NaN/NA", call. = FALSE)
+  }
   cutoff <- rcond * if (length(s)) s[1L] else 0
   inv_s <- ifelse(s > cutoff, 1 / s, 0)
   jabr_mul(F$V * rep(inv_s, each = nrow(F$V)), .jabr_adjoint_matrix(F$U))

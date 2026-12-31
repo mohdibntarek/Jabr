@@ -306,7 +306,7 @@ function _s_tridiag_dc_values!(d::Vector{R}, e::Vector{R}) where {R<:AbstractFlo
         maxv = max(maxv, abs(e[i]))
     end
     maxv == zero(R) && return nothing
-    _s_rescale_tridiag!(d, e, maxv)
+    maxv = _s_rescale_tridiag!(d, e, maxv)
     d2 = copy(d)
     e2 = copy(e)
     _s_tridiag_dc_values_rec(d2, e2)

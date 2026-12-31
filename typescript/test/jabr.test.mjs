@@ -813,6 +813,8 @@ for (const target of ["frontend", "backend"]) {
     assert.equal(rv.dtype, "f64");
     closeArray(np.linalg.eigvals(upperTri).toArray(), rw.toArray(), 0);
     assert.throws(() => np.linalg.norm(np.zeros([0, 3]), 2), /empty/);
+    assert.throws(() => np.linalg.matrix_rank(upperTri, NaN), /NaN/);
+    assert.throws(() => np.linalg.pinv(upperTri, NaN), /NaN/);
     const [svdU, s, svdVh] = np.linalg.svd(A);
     assert.equal(svdU.rows, A.rows);
     assert.equal(svdU.cols, A.rows);

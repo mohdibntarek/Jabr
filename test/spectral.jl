@@ -578,8 +578,6 @@ if ZIG
     end
 end
 
-end # module
-
 @testset "Review regressions (Jabr.Julia)" begin
     # A complex pair whose 2x2 Schur block product b*c underflows stays complex.
     A = Julia.ColMajorMatrix([1.0 0 0; 0 0 1e-170; 0 -1e-170 0])
@@ -600,3 +598,5 @@ end # module
     @test_throws ArgumentError Jabr.eigen(B; uplo=:X)
     @test_throws ArgumentError Jabr.eigvals(B; uplo=:X)
 end
+
+end # module

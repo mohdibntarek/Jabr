@@ -611,6 +611,7 @@ export class NumpyLinalgAPI {
   /** Numerical rank; `tol` may be passed positionally or as `{ tol }` (numpy.linalg.matrix_rank). */
   matrix_rank(a: any, opts: any = {}): number {
     opts = numberOrOptions(opts, "tol", "matrix_rank");
+    if (Number.isNaN(opts.tol)) throw new InvalidArgument("matrix_rank: tol is NaN");
     const A = this._matrixOperand(a);
     const s = this.owner.svdvals(A, { threads: opts.threads, ws: opts.ws ?? opts.workspace });
     if (s.length === 0) return 0;
@@ -732,6 +733,7 @@ export class NumpyLinalgAPI {
   /** Moore-Penrose pseudo-inverse from Jabr's SVD (NumPy's default `rcond` = 1e-15). */
   pinv(a: any, opts: any = {}): MatrixLike {
     opts = numberOrOptions(opts, "rcond", "pinv");
+    if (Number.isNaN(opts.rcond)) throw new InvalidArgument("pinv: rcond is NaN");
     const owner = this.owner;
     const A = this._matrixOperand(a);
     const F = owner.svd(A, { full: false, threads: opts.threads, ws: opts.ws ?? opts.workspace });

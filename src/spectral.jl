@@ -170,8 +170,11 @@ end
     return scale * sqrt(ss)
 end
 
-# Scale d and e by 1/maxv; a subnormal maxv has no finite inverse, so divide.
+# Scale d and e by 1/maxv rounded down to a power of two (exact, as pow2Floor
+# in the Zig kernels); returns that power of two, which callers multiply the
+# results back by. A subnormal maxv has no finite inverse, so divide.
 function _s_rescale_tridiag!(d::Vector{R}, e::Vector{R}, maxv::R) where {R<:AbstractFloat}
+    maxv = _s_pow2floor(maxv)
     if maxv < floatmin(R)
         @inbounds for i in eachindex(d)
             d[i] /= maxv
@@ -188,7 +191,7 @@ function _s_rescale_tridiag!(d::Vector{R}, e::Vector{R}, maxv::R) where {R<:Abst
             e[i] *= invm
         end
     end
-    return nothing
+    return maxv
 end
 
 # Real-beta Householder reflector (LAPACK xLARFG form): H = I - tau*v*v^H
@@ -539,10 +542,12 @@ function _s_tridiag_qr!(
         maxv = max(maxv, abs(e[i]))
     end
     maxv == zero(R) && return nothing
-    _s_rescale_tridiag!(d, e, maxv)
+    maxv = _s_rescale_tridiag!(d, e, maxv)
     epsR = eps(R)
     sml = floatmin(R)
-    max_iters = max(60, 30 * sizeof(R)) * n * n
+    # Generous per-eigenvalue sweep budget (LAPACK's dsteqr allows 30 per
+    # eigenvalue), as in the Zig kernels.
+    max_iters = max(60, 30 * sizeof(R)) * max(n, 10)
     end1 = n
     start1 = 1
     converged = false
@@ -992,11 +997,13 @@ function _s_bidiag_qr!(
         maxv = max(maxv, abs(e[i]))
     end
     maxv == zero(R) && return nothing
-    _s_rescale_tridiag!(d, e, maxv)
+    maxv = _s_rescale_tridiag!(d, e, maxv)
     epsR = eps(R)
     eps2 = epsR * epsR
     sml = floatmin(R)
-    max_iters = max(60, 30 * sizeof(R)) * n * n
+    # Generous per-eigenvalue sweep budget (LAPACK's dsteqr allows 30 per
+    # eigenvalue), as in the Zig kernels.
+    max_iters = max(60, 30 * sizeof(R)) * max(n, 10)
     converged = false
     # max_iters sweeps, plus one final convergence test after the last one.
     for iter in 1:(max_iters + 1)
@@ -2005,7 +2012,9 @@ function _s_schur_qr!(H::Matrix{C}, Z::Union{Nothing,Matrix{C}}) where {C}
         m = n
         iter = 0
         kdefl = 0
-        max_iters = 200 * n * n
+        # As in LAPACK's zlahqr (and the Zig kernel), bound the iterations
+        # spent on each deflation.
+        max_iters = 30 * max(10, n)
         while m > 1
             # deflate converged small subdiagonals from the bottom
             while m > 1
@@ -2014,6 +2023,7 @@ function _s_schur_qr!(H::Matrix{C}, Z::Union{Nothing,Matrix{C}}) where {C}
                     HT[i - 1, i] = zero(C)
                     m -= 1
                     kdefl = 0
+                    iter = 0
                 else
                     break
                 end

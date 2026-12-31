@@ -1663,6 +1663,8 @@ def cond(a, p=None):
 
 def matrix_rank(a, tol=None):
     """Numerical rank: singular values above ``tol`` (NumPy's default tolerance)."""
+    if tol is not None and np.any(np.isnan(np.asarray(tol, dtype=float))):
+        raise ValueError("matrix_rank: tol is NaN")
     arr = np.asarray(to_numpy(a))
     if arr.ndim < 2:
         return int(not np.all(arr == 0))
@@ -1686,6 +1688,8 @@ def pinv(a, rcond=None, *, threads=None, workspace=None, dtype=None):
     """Moore-Penrose pseudo-inverse from Jabr's SVD (NumPy's default ``rcond=1e-15``)."""
     if rcond is None:
         rcond = 1e-15
+    if np.any(np.isnan(np.asarray(rcond, dtype=float))):
+        raise ValueError("pinv: rcond is NaN")
     stack = _as_stack(a)
     if stack is not None:
         a = stack

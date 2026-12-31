@@ -647,3 +647,13 @@ check("eigen and svd errors and empty inputs", {
     length(jabr_eigvals(matrix(0, 0, 0))) == 0L &&
     length(jabr_svdvals(matrix(0, 0, 3))) == 0L
 })
+check("numpy eig real output, NaN input and NaN tolerances", {
+  RT <- matrix(c(2, 0, 1, 3), 2)
+  is.double(jabr_numpy$eig(RT)$values) &&
+    is.double(jabr_numpy$eigvals(RT)) &&
+    is.complex(jabr_numpy$eigvals(matrix(c(0, 1, -1, 0), 2))) &&
+    all(is.nan(Re(jabr_numpy$eigvals(matrix(c(NaN, 1, 2, 3), 2))))) &&
+    inherits(try(jabr_numpy$matrix_rank(RT, NaN), silent = TRUE), "try-error") &&
+    inherits(try(jabr_numpy$pinv(RT, NaN), silent = TRUE), "try-error") &&
+    inherits(try(jabr_numpy$norm(matrix(0, 0, 3), 2), silent = TRUE), "try-error")
+})

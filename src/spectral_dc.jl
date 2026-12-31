@@ -459,7 +459,7 @@ function _s_tridiag_dc!(
         end
         return nothing
     end
-    _s_rescale_tridiag!(d, e, maxv)
+    maxv = _s_rescale_tridiag!(d, e, maxv)
     d2 = copy(d)
     e2 = copy(e)
     U2 = _s_tridiag_dc_rec(d2, e2, threads, ws)

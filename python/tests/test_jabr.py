@@ -1282,6 +1282,10 @@ def test_eigen_numpy_parity_details():
     # Per-matrix tolerances broadcast against the stack.
     eyes = np.stack([np.eye(3), np.eye(3)])
     assert list(jabr.matrix_rank(eyes, tol=np.array([0.5, 2.0]))) == [3, 0]
+    with pytest.raises(ValueError):
+        jabr.matrix_rank(np.eye(2), tol=np.nan)
+    with pytest.raises(ValueError):
+        jabr.pinv(np.eye(2), rcond=np.nan)
     # Spectral norms of an empty matrix are undefined, as in NumPy.
     with pytest.raises(ValueError):
         jabr.norm(np.zeros((0, 3)), 2)
