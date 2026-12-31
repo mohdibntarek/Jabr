@@ -1,0 +1,479 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>C ABI — Jabr docs</title>
+<style>/* A technical-book look on a black page: serif prose, a masthead with the
+   language tabs and matrix rain, and a numbered contents rail. The page is
+   dark for both languages; only the accent colours follow the language. */
+:root { color-scheme: dark;
+  --paper:#0b0b0d; --paper-2:#151619; --ink:#e9e4d8; --ink-2:#a39d90; --rule:#26282d;
+  --accent:#f08a5d; --accent-2:#1d1713; --mast:#121317; --mast-ink:#efe9dc; --mast-dim:#8a8478;
+  --code:#151619; --serif:"Iowan Old Style","Charter","Bitstream Charter","Source Serif 4",
+  "Source Serif Pro",Georgia,serif; --sans:-apple-system,BlinkMacSystemFont,"Segoe UI",
+  "Inter",Helvetica,Arial,sans-serif; --mono:ui-monospace,"JetBrains Mono",SFMono-Regular,
+  Consolas,"Liberation Mono",monospace;
+  --hl-comment:#8a8478; --hl-string:#9fd39a; --hl-keyword:#f08a5d;
+  --hl-type:#e5b567; --hl-fn:#c3a6ff; --hl-number:#7cc4f0;
+  --hl-macro:#9fd39a; --hl-variable:#7cc4f0; }
+* { box-sizing:border-box; }
+html { font-size:110%; scroll-padding-top:1.5rem; }
+body { margin:0; background:var(--paper); color:var(--ink);
+  font:1.03125rem/1.7 var(--serif); -webkit-font-smoothing:antialiased; }
+a { color:var(--accent); text-decoration:underline; text-decoration-thickness:1px;
+  text-underline-offset:.18em; text-decoration-color:color-mix(in srgb, var(--accent) 40%, transparent); }
+a:hover { text-decoration-color:var(--accent); }
+
+/* Masthead */
+.mast { position:relative; overflow:visible; background:var(--mast); color:var(--mast-ink); font-family:var(--sans); }
+/* Falling "digital rain" of matrix glyphs (green mixed with the language colour) behind the masthead, with a
+   dark radial glow over it so the centred title stays readable. */
+.mast-bg { position:absolute; inset:0; width:100%; height:100%; opacity:.55; pointer-events:none; }
+.mast::after { content:""; position:absolute; inset:0; pointer-events:none;
+  background:radial-gradient(ellipse 42% 75% at 50% 45%, var(--mast) 35%, transparent 100%); }
+/* A centred title block: wordmark, description (ending in the GitHub link)
+   and the language row. */
+.mast-inner { position:relative; z-index:1; max-width:77.5rem; margin:0 auto; padding:1.4rem 2rem 1.25rem;
+  display:flex; flex-direction:column; align-items:center; }
+.wordmark { display:flex; align-items:baseline; gap:.7rem; color:var(--mast-ink); text-decoration:none; }
+.wordmark .glyph { font:600 1.9rem/1 var(--serif); color:var(--rain, var(--accent)); }
+.wordmark .name { font:600 1.6rem/1 var(--serif); letter-spacing:.01em; }
+.lede { max-width:45rem; text-align:center; text-wrap:balance; margin:.9rem 0 1.1rem; font:1.08rem/1.6 var(--serif); color:var(--mast-ink); opacity:.88; }
+.lang-row { position:relative; display:flex; align-items:center; justify-content:center;
+  min-height:1.7rem; margin-top:.15rem; }
+.lang-label { position:absolute; right:calc(100% + .55rem); top:50%; transform:translateY(-50%);
+  white-space:nowrap; font-size:.72rem; font-weight:600; letter-spacing:.14em;
+  text-transform:uppercase; color:var(--mast-dim); }
+.lang-row.is-stuck .lang-label { display:none; }
+.lang-row.is-stuck .lang-select { position:fixed; top:max(1rem, env(safe-area-inset-top));
+  left:50%; transform:translateX(-50%); z-index:70; }
+.repo { color:var(--mast-ink); white-space:nowrap; font-weight:600;
+  text-decoration-color:color-mix(in srgb, var(--mast-ink) 45%, transparent); }
+.repo:hover { color:#fff; text-decoration-color:#fff; }
+.repo svg { width:.95em; height:.95em; fill:currentColor; vertical-align:-.1em; margin-right:.3em; }
+/* Floating language selector: a badge under the masthead at the top right
+   with a dropdown menu of language badges and logos. */
+.lang-select { position:relative; }
+.lang-select > summary { position:relative; list-style:none; display:inline-flex; align-items:center;
+  padding:0; border:none; background:none; color:var(--mast-ink); cursor:pointer; }
+.lang-select > summary::-webkit-details-marker { display:none; }
+.lang-select > summary::marker { content:""; }
+.lang-select > summary:hover .lang-badge { filter:brightness(1.08); transform:translateY(-1px); }
+.lang-select > summary:focus-visible { outline:2px solid var(--tab); outline-offset:3px;
+  border-radius:999px; }
+.lang-logo { width:1.05em; height:1.05em; flex:none; display:block; fill:currentColor; }
+.lang-logo path { fill:currentColor; }
+.lang-chevron { position:absolute; left:calc(100% + .35rem); top:50%; width:0; height:0;
+  margin-top:-.19rem; border-left:.28rem solid transparent;
+  border-right:.28rem solid transparent; border-top:.38rem solid var(--mast-dim);
+  transition:transform .16s ease; }
+.lang-select[open] .lang-chevron { transform:rotate(180deg); }
+.lang-badge { display:inline-flex; align-items:center; justify-content:center; gap:.4em;
+  padding:.28rem .68rem .26rem; border-radius:999px;
+  font:700 .82rem/1.15 var(--sans); letter-spacing:.01em; color:#fff; white-space:nowrap;
+  background:linear-gradient(180deg, color-mix(in srgb, var(--tab) 84%, #fff 8%),
+    color-mix(in srgb, var(--tab) 78%, #000 18%));
+  border:1px solid rgba(255,255,255,.16);
+  box-shadow:0 .32rem .85rem color-mix(in srgb, var(--tab) 38%, transparent),
+    0 .12rem .28rem rgba(0,0,0,.35), inset 0 1px 0 rgba(255,255,255,.18);
+  text-shadow:0 1px 1px rgba(0,0,0,.28); transition:transform .15s ease, filter .15s ease; }
+.lang-menu { position:absolute; z-index:60; top:calc(100% + .45rem); left:50%;
+  transform:translateX(-50%); width:max-content; max-width:calc(100vw - 2rem);
+  max-height:min(65vh, 26rem); overflow:auto; margin:0; padding:.4rem; list-style:none;
+  display:grid; grid-template-columns:repeat(2, minmax(8.5rem, 1fr)); gap:.25rem .3rem;
+  background:#181a1f; border:1px solid var(--rule); border-radius:.7rem;
+  box-shadow:0 .75rem 2rem rgba(0,0,0,.55); }
+.lang-option { display:flex; text-decoration:none; border-radius:.5rem; padding:.18rem; }
+.lang-option:hover { background:#24272d; }
+.lang-option.active { background:color-mix(in srgb, var(--tab) 20%, #24272d); }
+.lang-option .lang-badge { width:100%; }
+.tab-julia { --tab:#9461c4; }
+.tab-zig { --tab:#ff7a1f; }
+.tab-python { --tab:#4b8bbe; }
+.tab-r { --tab:#276dc3; }
+.tab-typescript { --tab:#3178c6; }
+.tab-go { --tab:#00add8; }
+.tab-rust { --tab:#dea584; }
+.tab-cpp { --tab:#659ad2; }
+.tab-csharp { --tab:#512bd4; }
+.tab-java { --tab:#ed8b00; }
+.tab-swift { --tab:#f05138; }
+.tab-fortran { --tab:#734f96; }
+.tab-fsharp { --tab:#378bba; }
+.tab-mojo { --tab:#ff4c1f; }
+.tab-javascript { --tab:#f7df1e; }
+.tab-webassembly { --tab:#654ff0; }
+.tab-kotlin { --tab:#7f52ff; }
+
+/* Per-language theme: Julia purple, Zig orange, Python blue, TypeScript blue,
+   R blue, Go cyan, Rust salmon and C++ blue. Only accents change (links,
+   chapter kicker, current page in the contents, callouts); the black
+   background is shared. --rain / --rain-head colour the masthead rain. */
+body.lang-julia { --accent:#b48ad6; --accent-2:#1e1726; --rain:#8a52c4; --rain-head:#e2ccf7; }
+body.lang-zig { --accent:#ff8a3d; --accent-2:#25170e; --rain:#ff7a1f; --rain-head:#ffe3cf; }
+body.lang-python { --accent:#7fb3f0; --accent-2:#121b28; --rain:#4b8bbe; --rain-head:#dbeafe; }
+body.lang-r { --accent:#7fb0e8; --accent-2:#111a26; --rain:#276dc3; --rain-head:#d9e8fb; }
+body.lang-typescript { --accent:#6aa6f0; --accent-2:#101b2b; --rain:#3178c6; --rain-head:#dbeafe; }
+body.lang-csharp { --accent:#9b8cff; --accent-2:#151228; --rain:#512bd4; --rain-head:#e4ddff; }
+body.lang-java { --accent:#f0a34b; --accent-2:#251a0c; --rain:#ed8b00; --rain-head:#ffe8c7; }
+body.lang-swift { --accent:#ff7a66; --accent-2:#261310; --rain:#f05138; --rain-head:#ffd9d1; }
+body.lang-fortran { --accent:#b18ad6; --accent-2:#1b1424; --rain:#734f96; --rain-head:#eadcf7; }
+body.lang-fsharp { --accent:#6fb7e8; --accent-2:#101b28; --rain:#378bba; --rain-head:#d9efff; }
+body.lang-mojo { --accent:#ff7a52; --accent-2:#26120c; --rain:#ff4c1f; --rain-head:#ffe0d5; }
+body.lang-javascript { --accent:#f0d84a; --accent-2:#26230c; --rain:#f7df1e; --rain-head:#fff8c7; }
+body.lang-webassembly { --accent:#8b7bf5; --accent-2:#151231; --rain:#654ff0; --rain-head:#ded9ff; }
+body.lang-kotlin { --accent:#a88cff; --accent-2:#1b1431; --rain:#7f52ff; --rain-head:#e7dcff; }
+body.lang-go { --accent:#4cc9f0; --accent-2:#0e2027; --rain:#00add8; --rain-head:#d7f4ff; }
+body.lang-rust { --accent:#e6a17d; --accent-2:#261813; --rain:#dea584; --rain-head:#fff0e8; }
+body.lang-cpp { --accent:#6aa9e0; --accent-2:#101c2c; --rain:#00599c; --rain-head:#dbeafe; }
+
+/* Page */
+/* Contents rail width and its gap to the text; the footer lines up with the text. */
+:root { --rail-w:15.625rem; --rail-gap:2rem; }
+.page { max-width:77.5rem; margin:0 auto; padding:3rem 2rem 2rem;
+  display:grid; grid-template-columns:var(--rail-w) minmax(0,1fr); gap:var(--rail-gap); }
+article { min-width:0; max-width:48.75rem; }
+.kicker { font:600 .75rem/1 var(--sans); letter-spacing:.14em; text-transform:uppercase;
+  color:var(--accent); margin-bottom:.8rem; }
+h1,h2,h3,h4 { font-family:var(--serif); font-weight:600; line-height:1.25; color:var(--ink); }
+h1 { font-size:2.6rem; margin:0 0 1.5rem; letter-spacing:-.015em; }
+h2 { font-size:1.65rem; margin:2.6rem 0 .8rem; padding-top:1.4rem; border-top:1px solid var(--rule); }
+h3 { font-size:1.25rem; margin:2rem 0 .5rem; }
+h4 { font-size:1.05rem; margin:1.6rem 0 .4rem; }
+p, li { hyphens:auto; }
+code { font:.82em var(--mono); background:var(--code); padding:.1em .32em; border-radius:.25rem; }
+pre { background:var(--code); border-left:3px solid var(--accent); border-radius:0 .375rem .375rem 0;
+  padding:1rem 1.2rem; overflow:auto; font-size:.95rem; line-height:1.55; margin:1.4rem 0; }
+pre code { background:transparent; padding:0; font-size:.82em; }
+table { border-collapse:collapse; width:100%; margin:1.6rem 0; font:.88rem/1.5 var(--sans); }
+th, td { text-align:left; }
+th { font-weight:600; padding:.5rem .7rem; border-bottom:2px solid var(--ink); }
+td { padding:.45rem .7rem; border-bottom:1px solid var(--rule); vertical-align:top; }
+blockquote { margin:1.6rem 0; padding:1rem 1.3rem; background:var(--accent-2);
+  border-radius:.375rem; font-size:.95rem; }
+blockquote p { margin:.25rem 0; }
+hr { border:0; border-top:1px solid var(--rule); margin:2.5rem 0; }
+
+/* Contents rail */
+.rail { position:sticky; top:1.5rem; align-self:start; max-height:calc(100vh - 3rem);
+  overflow:auto; font-family:var(--sans); font-size:1rem; }
+.rail summary { display:none; }
+.rail h2 { all:unset; display:block; font:600 .78rem/1 var(--sans); letter-spacing:.14em;
+  text-transform:uppercase; color:var(--ink-2); margin:0 0 .9rem; }
+.rail ol { list-style:none; margin:0; padding:0; }
+.rail .grp { font-size:.75rem; letter-spacing:.1em; text-transform:uppercase; color:var(--ink-2);
+  margin:1.1rem 0 .35rem; opacity:.8; }
+.rail li > a { display:flex; gap:.7rem; padding:.28rem 0; color:var(--ink); text-decoration:none; }
+.rail li > a .n { font:500 .85rem/1.75 var(--mono); color:var(--ink-2); min-width:1.6rem; }
+.rail li > a:hover { color:var(--accent); }
+.rail li.active > a { color:var(--accent); font-weight:600; }
+.rail li.active > a .n { color:var(--accent); }
+.rail .sections { margin:.15rem 0 .5rem 2.3rem; border-left:1px solid var(--rule);
+  padding-right:.75rem; }
+.rail .sections a { display:block; padding:.15rem 0 .15rem .8rem; color:var(--ink-2);
+  text-decoration:none; font-size:.92rem; overflow-wrap:anywhere; }
+.rail .sections a:hover { color:var(--accent); }
+.rail .burger { display:none; }
+.rail-panel { min-width:0; }
+
+/* Footer */
+.foot { max-width:77.5rem; margin:3rem auto 0; padding:0 2rem 3rem; font-family:var(--sans); }
+.pager { display:flex; justify-content:space-between; flex-wrap:wrap; gap:1rem; max-width:48.75rem; margin-left:calc(var(--rail-w) + var(--rail-gap)); }
+.pager a { display:block; width:fit-content; min-width:11.15rem; max-width:100%; padding:1rem 1.2rem; border:1px solid var(--rule); border-radius:.5rem;
+  text-decoration:none; color:var(--ink); background:var(--paper-2); }
+.pager a:hover { border-color:var(--accent); }
+.pager a small { display:block; font-size:.72rem; letter-spacing:.1em; text-transform:uppercase;
+  color:var(--ink-2); margin-bottom:.2rem; }
+.pager a span { font:600 1.05rem var(--serif); }
+.pager .next { margin-left:auto; text-align:right; }
+.colophon { max-width:48.75rem; margin-left:calc(var(--rail-w) + var(--rail-gap)); margin-top:2rem; padding-top:1rem; border-top:1px solid var(--rule);
+  display:flex; justify-content:space-between; gap:1rem; flex-wrap:wrap;
+  font-size:.8rem; color:var(--ink-2); }
+.colophon a { color:var(--ink-2); }
+
+.thread-controls { display:flex; gap:1rem; align-items:center; margin:1rem 0 1.25rem; flex-wrap:wrap;
+  font-family:var(--sans); }
+.thread-controls label { display:flex; gap:.45rem; align-items:center; font-weight:600; font-size:.88rem; }
+.thread-controls select { font:inherit; padding:.35rem .55rem; border-radius:6px; border:1px solid var(--rule);
+  background:var(--paper); color:var(--ink); }
+
+@media (max-width: 67.375em) {
+  body { font-size:.96875rem; }
+  .page { grid-template-columns:1fr; gap:0; padding-top:1.5rem; }
+  .pager, .colophon { margin-left:0; }
+  .rail { position:fixed; left:max(1rem, env(safe-area-inset-left));
+    right:auto; top:max(1rem, env(safe-area-inset-top)); z-index:50; max-height:none;
+    overflow:visible; margin:0; padding:0; border:0; background:transparent; }
+  .rail summary { display:inline-flex; align-items:center; justify-content:center;
+    width:3.1rem; height:3.1rem; padding:0; border:1px solid var(--accent); border-radius:50%;
+    background:var(--accent); color:var(--paper); cursor:pointer; list-style:none;
+    box-shadow:0 .35rem 1rem rgba(0,0,0,.45); -webkit-tap-highlight-color:transparent; }
+  .rail summary::-webkit-details-marker { display:none; }
+  .rail summary:hover, .rail summary:focus-visible { filter:brightness(1.08); outline:2px solid var(--ink);
+    outline-offset:3px; }
+  .rail .rail-label { display:none; }
+  .rail .burger { display:inline-flex; flex-direction:column; justify-content:center; gap:.24rem;
+    width:1.15rem; height:.95rem; flex:none; }
+  .rail .burger span { display:block; width:100%; height:2px; border-radius:2px;
+    background:currentColor; transition:transform .18s ease, opacity .18s ease; }
+  .rail[open] .burger span:nth-child(1) { transform:translateY(.36rem) rotate(45deg); }
+  .rail[open] .burger span:nth-child(2) { opacity:0; }
+  .rail[open] .burger span:nth-child(3) { transform:translateY(-.36rem) rotate(-45deg); }
+  .rail-panel { position:absolute; left:0; right:auto; top:calc(100% + .65rem);
+    width:min(20rem, calc(100vw - 2rem)); max-height:min(70vh, 34rem); overflow:auto;
+    overscroll-behavior:contain; padding:.9rem 1rem 1rem; border:1px solid var(--rule);
+    border-radius:.5rem; background:var(--paper); box-shadow:0 .75rem 2rem rgba(0,0,0,.45); }
+  .rail h2 { display:none; }
+  .lede { font-size:.95rem; }
+  .lang-row { flex-direction:column; gap:.35rem; }
+  .lang-label { position:static; transform:none; font-size:.64rem; letter-spacing:.1em; }
+  .lang-menu { grid-template-columns:1fr; }
+  .mast-inner, .page, .foot { padding-left:1.1rem; padding-right:1.1rem; }
+  h1 { font-size:2rem; }
+}
+.hl-comment { color:var(--hl-comment); font-style:italic; }
+.hl-string { color:var(--hl-string); }
+.hl-keyword { color:var(--hl-keyword); font-weight:600; }
+.hl-type { color:var(--hl-type); }
+.hl-fn { color:var(--hl-fn); }
+.hl-number { color:var(--hl-number); }
+.hl-macro, .hl-builtin { color:var(--hl-macro); }
+.hl-variable, .hl-flag { color:var(--hl-variable); }
+</style>
+</head>
+<body class="lang-fsharp">
+<header class="mast"><canvas class="mast-bg" aria-hidden="true"></canvas><div class="mast-inner">
+<a class="wordmark" href="overview.html"><span class="glyph">جبر</span><span class="name">Jabr</span></a>
+<p class="lede">A self-contained matrix algebra library, implemented independently in Julia and Zig with Python, R, TypeScript/JavaScript, Go, Rust and C++ bindings. <a class="repo" href="https://github.com/mohdibntarek/Jabr"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg>Source on GitHub</a></p>
+<div class="lang-row"><span class="lang-label">Choose your language</span>
+<details class="lang-select tab-fsharp">
+<summary aria-label="Choose your language (current: F#)"><span class="lang-badge"><svg class="lang-logo" aria-hidden="true" focusable="false" role="img" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><path d="M0 12 11.39.61v5.695L5.695 12l5.695 5.695v5.695L0 12zm7.322 0 4.068-4.068v8.136L7.322 12zM24 12 12.203.61v5.695L17.898 12l-5.695 5.695v5.695L24 12z"/></svg>F#</span><span class="lang-chevron" aria-hidden="true"></span></summary>
+<ul class="lang-menu">
+<li><a href="../julia/capi.html" class="lang-option tab-julia" title="Read this in the Julia docs"><span class="lang-badge"><svg class="lang-logo" aria-hidden="true" focusable="false" role="img" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><path d="M11.138 17.569a5.569 5.569 0 1 1-11.138 0 5.569 5.569 0 1 1 11.138 0zm6.431-11.138a5.569 5.569 0 1 1-11.138 0 5.569 5.569 0 1 1 11.138 0zM24 17.569a5.569 5.569 0 1 1-11.138 0 5.569 5.569 0 1 1 11.138 0z"/></svg>Julia</span></a></li>
+<li><a href="../zig/capi.html" class="lang-option tab-zig" title="Read this in the Zig docs"><span class="lang-badge"><svg class="lang-logo" aria-hidden="true" focusable="false" role="img" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><path d="m23.53 1.02-7.686 3.45h-7.06l-2.98 3.452h7.173L.47 22.98l7.681-3.607h7.065v-.002l2.978-3.45-7.148-.001 12.482-14.9zM0 4.47v14.901h1.883l2.98-3.45H3.451v-8h.942l2.824-3.45H0zm22.117 0-2.98 3.608h1.412v7.844h-.942l-2.98 3.45H24V4.47h-1.883z"/></svg>Zig</span></a></li>
+<li><a href="../python/capi.html" class="lang-option tab-python" title="Read this in the Python docs"><span class="lang-badge"><svg class="lang-logo" aria-hidden="true" focusable="false" role="img" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><path d="M11.858 0c-.978.005-1.913.088-2.736.234C6.7.662 6.26 1.558 6.26 3.21v2.182h5.725v.727H4.111c-1.664 0-3.121 1-3.577 2.903-.526 2.181-.549 3.542 0 5.82.407 1.694 1.379 2.902 3.043 2.902h1.969v-2.616c0-1.89 1.635-3.557 3.576-3.557h5.72c1.591 0 2.862-1.31 2.862-2.91v-5.45c0-1.553-1.309-2.718-2.863-2.977A18 18 0 0 0 11.858 0M8.762 1.755c.591 0 1.074.491 1.074 1.095 0 .601-.483 1.087-1.074 1.087A1.08 1.08 0 0 1 7.688 2.85c0-.604.48-1.095 1.074-1.095m9.656 4.364v2.543c0 1.971-1.671 3.63-3.577 3.63H9.122c-1.566 0-2.862 1.34-2.862 2.91v5.452c0 1.551 1.349 2.464 2.862 2.91 1.813.532 3.55.628 5.72 0 1.44-.418 2.862-1.258 2.862-2.91V18.47h-5.719v-.727h8.582c1.664 0 2.284-1.16 2.862-2.903.598-1.793.573-3.518 0-5.819-.41-1.656-1.196-2.903-2.862-2.903zm-3.216 13.807a1.08 1.08 0 0 1 1.074 1.088c0 .604-.48 1.094-1.074 1.094-.592 0-1.075-.49-1.075-1.094 0-.601.483-1.088 1.075-1.088"/></svg>Python</span></a></li>
+<li><a href="../typescript/capi.html" class="lang-option tab-typescript" title="Read this in the TypeScript docs"><span class="lang-badge"><svg class="lang-logo" aria-hidden="true" focusable="false" role="img" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><path d="M1.125 0C.502 0 0 .502 0 1.125v21.75C0 23.498.502 24 1.125 24h21.75c.623 0 1.125-.502 1.125-1.125V1.125C24 .502 23.498 0 22.875 0zm17.363 9.75c.612 0 1.154.037 1.627.111a6.38 6.38 0 0 1 1.306.34v2.458a3.95 3.95 0 0 0-.643-.361 5.093 5.093 0 0 0-.717-.26 5.453 5.453 0 0 0-1.426-.2c-.3 0-.573.028-.819.086a2.1 2.1 0 0 0-.623.242c-.17.104-.3.229-.393.374a.888.888 0 0 0-.14.49c0 .196.053.373.156.529.104.156.252.304.443.444s.423.276.696.41c.273.135.582.274.926.416.47.197.892.407 1.266.628.374.222.695.473.963.753.268.279.472.598.614.957.142.359.214.776.214 1.253 0 .657-.125 1.21-.373 1.656a3.033 3.033 0 0 1-1.012 1.085 4.38 4.38 0 0 1-1.487.596c-.566.12-1.163.18-1.79.18a9.916 9.916 0 0 1-1.84-.164 5.544 5.544 0 0 1-1.512-.493v-2.63a5.033 5.033 0 0 0 3.237 1.2c.333 0 .624-.03.872-.09.249-.06.456-.144.623-.25.166-.108.29-.234.373-.38a1.023 1.023 0 0 0-.074-1.089 2.12 2.12 0 0 0-.537-.5 5.597 5.597 0 0 0-.807-.444 27.72 27.72 0 0 0-1.007-.436c-.918-.383-1.602-.852-2.053-1.405-.45-.553-.676-1.222-.676-2.005 0-.614.123-1.141.369-1.582.246-.441.58-.804 1.004-1.089a4.494 4.494 0 0 1 1.47-.629 7.536 7.536 0 0 1 1.77-.201zm-15.113.188h9.563v2.166H9.506v9.646H6.789v-9.646H3.375z"/></svg>TypeScript</span></a></li>
+<li><a href="../javascript/capi.html" class="lang-option tab-javascript" title="Read this in the JavaScript docs"><span class="lang-badge"><svg class="lang-logo" aria-hidden="true" focusable="false" role="img" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><path d="M0 0h24v24H0V0zm22.034 18.276c-.175-1.095-.888-2.015-3.003-2.873-.736-.345-1.554-.585-1.797-1.14-.091-.33-.105-.51-.046-.705.15-.646.915-.84 1.515-.66.39.12.75.42.976.9 1.034-.676 1.034-.676 1.755-1.125-.27-.42-.404-.601-.586-.78-.63-.705-1.469-1.065-2.834-1.034l-.705.089c-.676.165-1.32.525-1.71 1.005-1.14 1.291-.811 3.541.569 4.471 1.365 1.02 3.361 1.244 3.616 2.205.24 1.17-.87 1.545-1.966 1.41-.811-.18-1.26-.586-1.755-1.336l-1.83 1.051c.21.48.45.689.81 1.109 1.74 1.756 6.09 1.666 6.871-1.004.029-.09.24-.705.074-1.65l.046.067zm-8.983-7.245h-2.248c0 1.938-.009 3.864-.009 5.805 0 1.232.063 2.363-.138 2.711-.33.689-1.18.601-1.566.48-.396-.196-.597-.466-.83-.855-.063-.105-.11-.196-.127-.196l-1.825 1.125c.305.63.75 1.172 1.324 1.517.855.51 2.004.675 3.207.405.783-.226 1.458-.691 1.811-1.411.51-.93.402-2.07.397-3.346.012-2.054 0-4.109 0-6.179l.004-.056z"/></svg>JavaScript</span></a></li>
+<li><a href="../webassembly/capi.html" class="lang-option tab-webassembly" title="Read this in the WebAssembly docs"><span class="lang-badge"><svg class="lang-logo" aria-hidden="true" focusable="false" role="img" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><path d="M14.745,0c0,0.042,0,0.085,0,0.129c0,1.52-1.232,2.752-2.752,2.752c-1.52,0-2.752-1.232-2.752-2.752 c0-0.045,0-0.087,0-0.129H0v24h24V0H14.745z M11.454,21.431l-1.169-5.783h-0.02l-1.264,5.783H7.39l-1.824-8.497h1.59l1.088,5.783 h0.02l1.311-5.783h1.487l1.177,5.854h0.02l1.242-5.854h1.561l-2.027,8.497H11.454z M20.209,21.431l-0.542-1.891h-2.861l-0.417,1.891 h-1.59l2.056-8.497h2.509l2.5,8.497H20.209z M17.812,15.028l-0.694,3.118h2.159l-0.796-3.118H17.812z"/></svg>WebAssembly</span></a></li>
+<li><a href="../r/capi.html" class="lang-option tab-r" title="Read this in the R docs"><span class="lang-badge"><svg class="lang-logo" aria-hidden="true" focusable="false" role="img" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><path d="M12 2.746c-6.627 0-12 3.599-12 8.037 0 3.897 4.144 7.144 9.64 7.88V16.26c-2.924-.915-4.925-2.755-4.925-4.877 0-3.035 4.084-5.494 9.12-5.494 5.038 0 8.757 1.683 8.757 5.494 0 1.976-.999 3.379-2.662 4.272.09.066.174.128.258.216.169.149.25.363.372.544 2.128-1.45 3.44-3.437 3.44-5.631 0-4.44-5.373-8.038-12-8.038zm-2.111 4.99v13.516l4.093-.002-.002-5.291h1.1c.225 0 .321.066.549.25.272.22.715.982.715.982l2.164 4.063 4.627-.002-2.864-4.826s-.086-.193-.265-.383a2.22 2.22 0 00-.582-.416c-.422-.214-1.149-.434-1.149-.434s3.578-.264 3.578-3.826c0-3.562-3.744-3.63-3.744-3.63zm4.127 2.93l2.478.002s1.149-.062 1.149 1.127c0 1.165-1.149 1.17-1.149 1.17h-2.478zm1.754 6.119c-.494.049-1.012.079-1.54.088v1.807a16.622 16.622 0 002.37-.473l-.471-.891s-.108-.183-.248-.394c-.039-.054-.08-.098-.111-.137z"/></svg>R</span></a></li>
+<li><a href="../go/capi.html" class="lang-option tab-go" title="Read this in the Go docs"><span class="lang-badge"><svg class="lang-logo" aria-hidden="true" focusable="false" role="img" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><path d="M1.811 10.231c-.047 0-.058-.023-.035-.059l.246-.315c.023-.035.081-.058.128-.058h4.172c.046 0 .058.035.035.07l-.199.303c-.023.036-.082.07-.117.07zM.047 11.306c-.047 0-.059-.023-.035-.058l.245-.316c.023-.035.082-.058.129-.058h5.328c.047 0 .07.035.058.07l-.093.28c-.012.047-.058.07-.105.07zm2.828 1.075c-.047 0-.059-.035-.035-.07l.163-.292c.023-.035.07-.07.117-.07h2.337c.047 0 .07.035.07.082l-.023.28c0 .047-.047.082-.082.082zm12.129-2.36c-.736.187-1.239.327-1.963.514-.176.046-.187.058-.34-.117-.174-.199-.303-.327-.548-.444-.737-.362-1.45-.257-2.115.175-.795.514-1.204 1.274-1.192 2.22.011.935.654 1.706 1.577 1.835.795.105 1.46-.175 1.987-.77.105-.13.198-.27.315-.434H10.47c-.245 0-.304-.152-.222-.35.152-.362.432-.97.596-1.274a.315.315 0 01.292-.187h4.253c-.023.316-.023.631-.07.947a4.983 4.983 0 01-.958 2.29c-.841 1.11-1.94 1.8-3.33 1.986-1.145.152-2.209-.07-3.143-.77-.865-.655-1.356-1.52-1.484-2.595-.152-1.274.222-2.419.993-3.424.83-1.086 1.928-1.776 3.272-2.02 1.098-.2 2.15-.07 3.096.571.62.41 1.063.97 1.356 1.648.07.105.023.164-.117.2m3.868 6.461c-1.064-.024-2.034-.328-2.852-1.029a3.665 3.665 0 01-1.262-2.255c-.21-1.32.152-2.489.947-3.529.853-1.122 1.881-1.706 3.272-1.95 1.192-.21 2.314-.095 3.33.595.923.63 1.496 1.484 1.648 2.605.198 1.578-.257 2.863-1.344 3.962-.771.783-1.718 1.273-2.805 1.495-.315.06-.63.07-.934.106zm2.78-4.72c-.011-.153-.011-.27-.034-.387-.21-1.157-1.274-1.81-2.384-1.554-1.087.245-1.788.935-2.045 2.033-.21.912.234 1.835 1.075 2.21.643.28 1.285.244 1.905-.07.923-.48 1.425-1.228 1.484-2.233z"/></svg>Go</span></a></li>
+<li><a href="../rust/capi.html" class="lang-option tab-rust" title="Read this in the Rust docs"><span class="lang-badge"><svg class="lang-logo" aria-hidden="true" focusable="false" role="img" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><path d="M23.8346 11.7033l-1.0073-.6236a13.7268 13.7268 0 00-.0283-.2936l.8656-.8069a.3483.3483 0 00-.1154-.578l-1.1066-.414a8.4958 8.4958 0 00-.087-.2856l.6904-.9587a.3462.3462 0 00-.2257-.5446l-1.1663-.1894a9.3574 9.3574 0 00-.1407-.2622l.49-1.0761a.3437.3437 0 00-.0274-.3361.3486.3486 0 00-.3006-.154l-1.1845.0416a6.7444 6.7444 0 00-.1873-.2268l.2723-1.153a.3472.3472 0 00-.417-.4172l-1.1532.2724a14.0183 14.0183 0 00-.2278-.1873l.0415-1.1845a.3442.3442 0 00-.49-.328l-1.076.491c-.0872-.0476-.1742-.0952-.2623-.1407l-.1903-1.1673A.3483.3483 0 0016.256.955l-.9597.6905a8.4867 8.4867 0 00-.2855-.086l-.414-1.1066a.3483.3483 0 00-.5781-.1154l-.8069.8666a9.2936 9.2936 0 00-.2936-.0284L12.2946.1683a.3462.3462 0 00-.5892 0l-.6236 1.0073a13.7383 13.7383 0 00-.2936.0284L9.9803.3374a.3462.3462 0 00-.578.1154l-.4141 1.1065c-.0962.0274-.1903.0567-.2855.086L7.744.955a.3483.3483 0 00-.5447.2258L7.009 2.348a9.3574 9.3574 0 00-.2622.1407l-1.0762-.491a.3462.3462 0 00-.49.328l.0416 1.1845a7.9826 7.9826 0 00-.2278.1873L3.8413 3.425a.3472.3472 0 00-.4171.4171l.2713 1.1531c-.0628.075-.1255.1509-.1863.2268l-1.1845-.0415a.3462.3462 0 00-.328.49l.491 1.0761a9.167 9.167 0 00-.1407.2622l-1.1662.1894a.3483.3483 0 00-.2258.5446l.6904.9587a13.303 13.303 0 00-.087.2855l-1.1065.414a.3483.3483 0 00-.1155.5781l.8656.807a9.2936 9.2936 0 00-.0283.2935l-1.0073.6236a.3442.3442 0 000 .5892l1.0073.6236c.008.0982.0182.1964.0283.2936l-.8656.8079a.3462.3462 0 00.1155.578l1.1065.4141c.0273.0962.0567.1914.087.2855l-.6904.9587a.3452.3452 0 00.2268.5447l1.1662.1893c.0456.088.0922.1751.1408.2622l-.491 1.0762a.3462.3462 0 00.328.49l1.1834-.0415c.0618.0769.1235.1528.1873.2277l-.2713 1.1541a.3462.3462 0 00.4171.4161l1.153-.2713c.075.0638.151.1255.2279.1863l-.0415 1.1845a.3442.3442 0 00.49.327l1.0761-.49c.087.0486.1741.0951.2622.1407l.1903 1.1662a.3483.3483 0 00.5447.2268l.9587-.6904a9.299 9.299 0 00.2855.087l.414 1.1066a.3452.3452 0 00.5781.1154l.8079-.8656c.0972.0111.1954.0203.2936.0294l.6236 1.0073a.3472.3472 0 00.5892 0l.6236-1.0073c.0982-.0091.1964-.0183.2936-.0294l.8069.8656a.3483.3483 0 00.578-.1154l.4141-1.1066a8.4626 8.4626 0 00.2855-.087l.9587.6904a.3452.3452 0 00.5447-.2268l.1903-1.1662c.088-.0456.1751-.0931.2622-.1407l1.0762.49a.3472.3472 0 00.49-.327l-.0415-1.1845a6.7267 6.7267 0 00.2267-.1863l1.1531.2713a.3472.3472 0 00.4171-.416l-.2713-1.1542c.0628-.0749.1255-.1508.1863-.2278l1.1845.0415a.3442.3442 0 00.328-.49l-.49-1.076c.0475-.0872.0951-.1742.1407-.2623l1.1662-.1893a.3483.3483 0 00.2258-.5447l-.6904-.9587.087-.2855 1.1066-.414a.3462.3462 0 00.1154-.5781l-.8656-.8079c.0101-.0972.0202-.1954.0283-.2936l1.0073-.6236a.3442.3442 0 000-.5892zm-6.7413 8.3551a.7138.7138 0 01.2986-1.396.714.714 0 11-.2997 1.396zm-.3422-2.3142a.649.649 0 00-.7715.5l-.3573 1.6685c-1.1035.501-2.3285.7795-3.6193.7795a8.7368 8.7368 0 01-3.6951-.814l-.3574-1.6684a.648.648 0 00-.7714-.499l-1.473.3158a8.7216 8.7216 0 01-.7613-.898h7.1676c.081 0 .1356-.0141.1356-.088v-2.536c0-.074-.0536-.0881-.1356-.0881h-2.0966v-1.6077h2.2677c.2065 0 1.1065.0587 1.394 1.2088.0901.3533.2875 1.5044.4232 1.8729.1346.413.6833 1.2381 1.2685 1.2381h3.5716a.7492.7492 0 00.1296-.0131 8.7874 8.7874 0 01-.8119.9526zM6.8369 20.024a.714.714 0 11-.2997-1.396.714.714 0 01.2997 1.396zM4.1177 8.9972a.7137.7137 0 11-1.304.5791.7137.7137 0 011.304-.579zm-.8352 1.9813l1.5347-.6824a.65.65 0 00.33-.8585l-.3158-.7147h1.2432v5.6025H3.5669a8.7753 8.7753 0 01-.2834-3.348zm6.7343-.5437V8.7836h2.9601c.153 0 1.0792.1772 1.0792.8697 0 .575-.7107.7815-1.2948.7815zm10.7574 1.4862c0 .2187-.008.4363-.0243.651h-.9c-.09 0-.1265.0586-.1265.1477v.413c0 .973-.5487 1.1846-1.0296 1.2382-.4576.0517-.9648-.1913-1.0275-.4717-.2704-1.5186-.7198-1.8436-1.4305-2.4034.8817-.5599 1.799-1.386 1.799-2.4915 0-1.1936-.819-1.9458-1.3769-2.3153-.7825-.5163-1.6491-.6195-1.883-.6195H5.4682a8.7651 8.7651 0 014.907-2.7699l1.0974 1.151a.648.648 0 00.9182.0213l1.227-1.1743a8.7753 8.7753 0 016.0044 4.2762l-.8403 1.8982a.652.652 0 00.33.8585l1.6178.7188c.0283.2875.0425.577.0425.8717zm-9.3006-9.5993a.7128.7128 0 11.984 1.0316.7137.7137 0 01-.984-1.0316zm8.3389 6.71a.7107.7107 0 01.9395-.3625.7137.7137 0 11-.9405.3635z"/></svg>Rust</span></a></li>
+<li><a href="../cpp/capi.html" class="lang-option tab-cpp" title="Read this in the C++ docs"><span class="lang-badge"><svg class="lang-logo" aria-hidden="true" focusable="false" role="img" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><path d="M22.394 6c-.167-.29-.398-.543-.652-.69L12.926.22c-.509-.294-1.34-.294-1.848 0L2.26 5.31c-.508.293-.923 1.013-.923 1.6v10.18c0 .294.104.62.271.91.167.29.398.543.652.69l8.816 5.09c.508.293 1.34.293 1.848 0l8.816-5.09c.254-.147.485-.4.652-.69.167-.29.27-.616.27-.91V6.91c.003-.294-.1-.62-.268-.91zM12 19.11c-3.92 0-7.109-3.19-7.109-7.11 0-3.92 3.19-7.11 7.11-7.11a7.133 7.133 0 016.156 3.553l-3.076 1.78a3.567 3.567 0 00-3.08-1.78A3.56 3.56 0 008.444 12 3.56 3.56 0 0012 15.555a3.57 3.57 0 003.08-1.778l3.078 1.78A7.135 7.135 0 0112 19.11zm7.11-6.715h-.79v.79h-.79v-.79h-.79v-.79h.79v-.79h.79v.79h.79zm2.962 0h-.79v.79h-.79v-.79h-.79v-.79h.79v-.79h.79v.79h.79z"/></svg>C++</span></a></li>
+<li><a href="../csharp/capi.html" class="lang-option tab-csharp" title="Read this in the C# docs"><span class="lang-badge"><svg class="lang-logo" aria-hidden="true" focusable="false" role="img" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><path d="M24 8.77h-2.468v7.565h-1.425V8.77h-2.462V7.53H24zm-6.852 7.565h-4.821V7.53h4.63v1.24h-3.205v2.494h2.953v1.234h-2.953v2.604h3.396zm-6.708 0H8.882L4.78 9.863a2.896 2.896 0 0 1-.258-.51h-.036c.032.189.048.592.048 1.21v5.772H3.157V7.53h1.659l3.965 6.32c.167.261.275.442.323.54h.024c-.04-.233-.06-.629-.06-1.185V7.529h1.372zm-8.703-.693a.868.829 0 0 1-.869.829.868.829 0 0 1-.868-.83.868.829 0 0 1 .868-.828.868.829 0 0 1 .869.829Z"/></svg>C#</span></a></li>
+<li><a href="../java/capi.html" class="lang-option tab-java" title="Read this in the Java docs"><span class="lang-badge"><svg class="lang-logo" aria-hidden="true" focusable="false" role="img" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><path d="M11.915 0 11.7.215C9.515 2.4 7.47 6.39 6.046 10.483c-1.064 1.024-3.633 2.81-3.711 3.551-.093.87 1.746 2.611 1.55 3.235-.198.625-1.304 1.408-1.014 1.939.1.188.823.011 1.277-.491a13.389 13.389 0 0 0-.017 2.14c.076.906.27 1.668.643 2.232.372.563.956.911 1.667.911.397 0 .727-.114 1.024-.264.298-.149.571-.33.91-.5.68-.34 1.634-.666 3.53-.604 1.903.062 2.872.39 3.559.704.687.314 1.15.664 1.925.664.767 0 1.395-.336 1.807-.9.412-.563.631-1.33.72-2.24.06-.623.055-1.32 0-2.066.454.45 1.117.604 1.213.424.29-.53-.816-1.314-1.013-1.937-.198-.624 1.642-2.366 1.549-3.236-.08-.748-2.707-2.568-3.748-3.586C16.428 6.374 14.308 2.394 12.13.215zm.175 6.038a2.95 2.95 0 0 1 2.943 2.942 2.95 2.95 0 0 1-2.943 2.943A2.95 2.95 0 0 1 9.148 8.98a2.95 2.95 0 0 1 2.942-2.942zM8.685 7.983a3.515 3.515 0 0 0-.145.997c0 1.951 1.6 3.55 3.55 3.55 1.95 0 3.55-1.598 3.55-3.55 0-.329-.046-.648-.132-.951.334.095.64.208.915.336a42.699 42.699 0 0 1 2.042 5.829c.678 2.545 1.01 4.92.846 6.607-.082.844-.29 1.51-.606 1.94-.315.431-.713.651-1.315.651-.593 0-.932-.27-1.673-.61-.741-.338-1.825-.694-3.792-.758-1.974-.064-3.073.293-3.821.669-.375.188-.659.373-.911.5s-.466.2-.752.2c-.53 0-.876-.209-1.16-.64-.285-.43-.474-1.101-.545-1.948-.141-1.693.176-4.069.823-6.614a43.155 43.155 0 0 1 1.934-5.783c.348-.167.749-.31 1.192-.425zm-3.382 4.362a.216.216 0 0 1 .13.031c-.166.56-.323 1.116-.463 1.665a33.849 33.849 0 0 0-.547 2.555 3.9 3.9 0 0 0-.2-.39c-.58-1.012-.914-1.642-1.16-2.08.315-.24 1.679-1.755 2.24-1.781zm13.394.01c.562.027 1.926 1.543 2.24 1.783-.246.438-.58 1.068-1.16 2.08a4.428 4.428 0 0 0-.163.309 32.354 32.354 0 0 0-.562-2.49 40.579 40.579 0 0 0-.482-1.652.216.216 0 0 1 .127-.03z"/></svg>Java</span></a></li>
+<li><a href="../kotlin/capi.html" class="lang-option tab-kotlin" title="Read this in the Kotlin docs"><span class="lang-badge"><svg class="lang-logo" aria-hidden="true" focusable="false" role="img" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><path d="M24 24H0V0h24L12 12Z"/></svg>Kotlin</span></a></li>
+<li><a href="../swift/capi.html" class="lang-option tab-swift" title="Read this in the Swift docs"><span class="lang-badge"><svg class="lang-logo" aria-hidden="true" focusable="false" role="img" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><path d="M7.508 0c-.287 0-.573 0-.86.002-.241.002-.483.003-.724.01-.132.003-.263.009-.395.015A9.154 9.154 0 0 0 4.348.15 5.492 5.492 0 0 0 2.85.645 5.04 5.04 0 0 0 .645 2.848c-.245.48-.4.972-.495 1.5-.093.52-.122 1.05-.136 1.576a35.2 35.2 0 0 0-.012.724C0 6.935 0 7.221 0 7.508v8.984c0 .287 0 .575.002.862.002.24.005.481.012.722.014.526.043 1.057.136 1.576.095.528.25 1.02.495 1.5a5.03 5.03 0 0 0 2.205 2.203c.48.244.97.4 1.498.495.52.093 1.05.124 1.576.138.241.007.483.009.724.01.287.002.573.002.86.002h8.984c.287 0 .573 0 .86-.002.241-.001.483-.003.724-.01a10.523 10.523 0 0 0 1.578-.138 5.322 5.322 0 0 0 1.498-.495 5.035 5.035 0 0 0 2.203-2.203c.245-.48.4-.972.495-1.5.093-.52.124-1.05.138-1.576.007-.241.009-.481.01-.722.002-.287.002-.575.002-.862V7.508c0-.287 0-.573-.002-.86a33.662 33.662 0 0 0-.01-.724 10.5 10.5 0 0 0-.138-1.576 5.328 5.328 0 0 0-.495-1.5A5.039 5.039 0 0 0 21.152.645 5.32 5.32 0 0 0 19.654.15a10.493 10.493 0 0 0-1.578-.138 34.98 34.98 0 0 0-.722-.01C17.067 0 16.779 0 16.492 0H7.508zm6.035 3.41c4.114 2.47 6.545 7.162 5.549 11.131-.024.093-.05.181-.076.272l.002.001c2.062 2.538 1.5 5.258 1.236 4.745-1.072-2.086-3.066-1.568-4.088-1.043a6.803 6.803 0 0 1-.281.158l-.02.012-.002.002c-2.115 1.123-4.957 1.205-7.812-.022a12.568 12.568 0 0 1-5.64-4.838c.649.48 1.35.902 2.097 1.252 3.019 1.414 6.051 1.311 8.197-.002C9.651 12.73 7.101 9.67 5.146 7.191a10.628 10.628 0 0 1-1.005-1.384c2.34 2.142 6.038 4.83 7.365 5.576C8.69 8.408 6.208 4.743 6.324 4.86c4.436 4.47 8.528 6.996 8.528 6.996.154.085.27.154.36.213.085-.215.16-.437.224-.668.708-2.588-.09-5.548-1.893-7.992z"/></svg>Swift</span></a></li>
+<li><a href="../fortran/capi.html" class="lang-option tab-fortran" title="Read this in the Fortran docs"><span class="lang-badge"><svg class="lang-logo" aria-hidden="true" focusable="false" role="img" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><path d="M19.536 0H4.464A4.463 4.463 0 0 0 0 4.464v15.073A4.463 4.463 0 0 0 4.464 24h15.073A4.463 4.463 0 0 0 24 19.536V4.464A4.463 4.463 0 0 0 19.536 0zm1.193 6.493v3.871l-.922-.005c-.507-.003-.981-.021-1.052-.041-.128-.036-.131-.05-.192-.839-.079-1.013-.143-1.462-.306-2.136-.352-1.457-1.096-2.25-2.309-2.463-.509-.089-2.731-.176-4.558-.177L10.13 4.7v5.82l.662-.033c.757-.038 1.353-.129 1.64-.252.306-.131.629-.462.781-.799.158-.352.262-.815.345-1.542.033-.286.07-.572.083-.636.024-.116.028-.117 1.036-.117h1.012v9.3h-2.062l-.035-.536c-.063-.971-.252-1.891-.479-2.331-.311-.601-.922-.871-2.151-.95a11.422 11.422 0 0 1-.666-.059l-.172-.027.02 2.926c.021 3.086.03 3.206.265 3.465.241.266.381.284 2.827.368.05.002.065.246.065 1.041v1.039H3.271v-1.039c0-.954.007-1.039.091-1.041.05-.001.543-.023 1.097-.049.891-.042 1.033-.061 1.244-.167a.712.712 0 0 0 .345-.328c.106-.206.107-.254.107-6.78 0-6.133-.006-6.584-.09-6.737a.938.938 0 0 0-.553-.436c-.104-.032-.65-.07-1.215-.086l-1.026-.027V2.622h17.458v3.871z"/></svg>Fortran</span></a></li>
+<li><a href="capi.html" class="lang-option tab-fsharp active" aria-current="true"><span class="lang-badge"><svg class="lang-logo" aria-hidden="true" focusable="false" role="img" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><path d="M0 12 11.39.61v5.695L5.695 12l5.695 5.695v5.695L0 12zm7.322 0 4.068-4.068v8.136L7.322 12zM24 12 12.203.61v5.695L17.898 12l-5.695 5.695v5.695L24 12z"/></svg>F#</span></a></li>
+<li><a href="../mojo/capi.html" class="lang-option tab-mojo" title="Read this in the Mojo docs"><span class="lang-badge"><svg class="lang-logo" aria-hidden="true" focusable="false" role="img" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><path d="M2 21 5 3h4.3L12 8.2 14.7 3H19l3 18h-4.2l-1.6-9.4L12 17l-4.2-5.4L6.2 21H2z"/></svg>Mojo</span></a></li>
+</ul>
+</details>
+</div>
+</div></header>
+<div class="page">
+<details class="rail" open><summary aria-label="Contents"><span class="burger" aria-hidden="true"><span></span><span></span><span></span></span><span class="rail-label">Contents</span></summary>
+<div class="rail-panel">
+<h2>F# contents</h2><ol>
+<li><a href="overview.html"><span class="n">01</span><span>Overview</span></a></li>
+<li><a href="index.html"><span class="n">02</span><span>Quick start</span></a></li>
+<li class="grp">Core API</li>
+<li><a href="matrices.html"><span class="n">03</span><span>Matrices and vectors</span></a></li>
+<li><a href="operations.html"><span class="n">04</span><span>Operations and BLAS</span></a></li>
+<li><a href="factorizations.html"><span class="n">05</span><span>Dense factorizations</span></a></li>
+<li class="grp">Reference</li>
+<li><a href="numpy.html"><span class="n">06</span><span>NumPy-style API</span></a></li>
+<li class="grp">Example</li>
+<li><a href="examples.html"><span class="n">07</span><span>Full example</span></a></li>
+<li class="grp">Appendix: project reference</li>
+<li class="active"><a href="capi.html" aria-current="page"><span class="n">A</span><span>C ABI</span></a><div class="sections"><a href="#conventions">Conventions</a><a href="#functions">Functions</a><a href="#example">Example</a></div></li>
+<li><a href="architecture.html"><span class="n">B</span><span>Architecture</span></a></li>
+<li><a href="kernel-design.html"><span class="n">C</span><span>Kernel design</span></a></li>
+<li><a href="benchmarking.html"><span class="n">D</span><span>Benchmarking</span></a></li>
+</ol></div></details>
+<article>
+<div class="kicker">F# · Appendix A</div>
+<div class="markdown"><h1 id="c-abi">C ABI</h1>
+<p><code>libjabr</code> exports the whole Zig API through a C ABI, so any language with a C FFI can call it: C, C&#43;&#43;, Julia &#40;this is how <code>Jabr.Zig</code> works&#41;, Python <code>ctypes</code>, R &#40;through a small C bridge&#41;, Go, Rust, C#, Java/Kotlin, Swift, Fortran, F#, Mojo, TypeScript/JavaScript and others. The header is <code>native/include/jabr.h</code>, and the ABI version is 3 &#40;<code>jabr_version&#40;&#41;</code>&#41;. The Python package in <code>python/</code> wraps this ABI with a NumPy-style API, and the R package in <code>r/</code> wraps it with Julia <code>LinearAlgebra</code>-style and NumPy-style APIs; see the <a href="../python/index.html">Python guide</a> and <a href="../r/index.html">R guide</a>. The TypeScript/JavaScript wrapper also uses this ABI for its native backend and ships a standalone WASI build for frontend code; see the <a href="../typescript/index.html">TypeScript guide</a>. Ready-made wrappers are documented for <a href="../go/index.html">Go</a>, <a href="../rust/index.html">Rust</a>, <a href="../cpp/index.html">C&#43;&#43;</a>, <a href="../csharp/index.html">C#/.NET</a>, <a href="../java/index.html">Java/Kotlin/JVM</a>, <a href="../swift/index.html">Swift</a>, <a href="../fortran/index.html">Fortran</a>, <a href="index.html">F#</a> and <a href="../mojo/index.html">Mojo</a>.</p>
+<pre><code class="language-sh">cd native
+zig build lib                  <span class="hl-comment"># f32 and f64 only; zig-out/lib/libjabr.* and zig-out/include/jabr.h</span>
+zig build lib <span class="hl-flag">-Dtypes</span>=all      <span class="hl-comment"># all scalar types (or a comma-separated tag list)</span>
+zig build wasi                 <span class="hl-comment"># standalone wasm32-wasi module: zig-out/lib/jabr.wasm</span>
+zig build c-example            <span class="hl-comment"># builds and runs examples/usage.c against the shared library</span></code></pre>
+<p><code>-Dtypes&#61;</code> selects which scalar type APIs are exported &#40;<code>f16</code>, <code>f32</code>, <code>f64</code>, <code>f80</code>, <code>f128</code>, <code>c16</code>, <code>c32</code>, <code>c64</code>, <code>c80</code>, <code>c128</code>, or <code>all</code>&#41;; the default is <code>f32,f64</code>. Language bindings request <code>all</code> scalar types by default when they automatically build <code>libjabr</code>. <code>jabr_has_type&#40;name&#41;</code> reports whether a type is available in a given build.</p>
+<p>The library links the system C library, so its worker threads are ordinary pthreads that coexist with the host&#39;s runtime. It installs no signal handlers.</p>
+<p><code>zig build wasi</code> compiles the same C ABI to a single-threaded, import-free <code>wasm32-wasi</code> module &#40;<code>jabr.wasm</code>&#41; for the TypeScript/JavaScript frontend. It exports the same <code>jabr_&lt;t&gt;_*</code> functions plus <code>jabr_wasm_alloc&#40;size&#41;</code> and <code>jabr_wasm_free&#40;ptr, size&#41;</code> for allocating caller buffers in the module&#39;s linear memory. The native shared library keeps the same ABI version 3.</p>
+<h2 id="conventions">Conventions</h2>
+<p><strong>Scalar types and prefixes.</strong> Every function exists once per compiled scalar type, prefixed <code>jabr_&lt;t&gt;_</code>:</p>
+<table><tr><th align="right"><code>t</code></th><th align="right">C type</th><th align="right"><code>t</code></th><th align="right">C type</th></tr><tr><td align="right"><code>f16</code></td><td align="right"><code>_Float16</code></td><td align="right"><code>c16</code></td><td align="right"><code>jabr_c16 &#123;_Float16 re, im&#125;</code></td></tr><tr><td align="right"><code>f32</code></td><td align="right"><code>float</code></td><td align="right"><code>c32</code></td><td align="right"><code>jabr_c32 &#123;float re, im&#125;</code></td></tr><tr><td align="right"><code>f64</code></td><td align="right"><code>double</code></td><td align="right"><code>c64</code></td><td align="right"><code>jabr_c64 &#123;double re, im&#125;</code></td></tr><tr><td align="right"><code>f80</code></td><td align="right"><code>jabr_f80</code> &#40;16 opaque bytes&#41;</td><td align="right"><code>c80</code></td><td align="right"><code>jabr_c80</code></td></tr><tr><td align="right"><code>f128</code></td><td align="right"><code>jabr_f128</code> &#40;16 opaque bytes&#41;</td><td align="right"><code>c128</code></td><td align="right"><code>jabr_c128</code></td></tr></table>
+<p>The complex structs are layout-compatible with C99 <code>_Complex</code> and Julia&#39;s <code>Complex&#123;T&#125;</code>. Scalars &#40;<code>alpha</code>, <code>beta</code>, ...&#41; are passed by pointer. Functions whose results are real, such as <code>nrm2</code>, <code>asum</code>, the cosine of <code>rot</code>/<code>rotg</code> and the parameters of <code>rotm</code>/<code>rotmg</code>, use the real type <code>R</code> of <code>T</code>.</p>
+<p><strong>Status codes.</strong> Every routine returns <code>jabr_status</code>: <code>JABR_OK</code> &#40;0&#41;, <code>JABR_OUT_OF_MEMORY</code> &#40;1&#41;, <code>JABR_DIMENSION_MISMATCH</code> &#40;2&#41;, <code>JABR_INVALID_THREAD_COUNT</code> &#40;3&#41;, <code>JABR_INVALID_ARGUMENT</code> &#40;4&#41;, <code>JABR_SINGULAR</code> &#40;5&#41; and <code>JABR_NOT_POSITIVE_DEFINITE</code> &#40;6&#41;. <code>jabr_status_string&#40;s&#41;</code> describes a code. Null pointers and invalid flags return <code>JABR_INVALID_ARGUMENT</code>; nothing aborts.</p>
+<p><strong>Matrices.</strong> A <code>jabr_matrix &#123;data, rows, cols, ld, layout&#125;</code> describes a caller-owned buffer in <code>JABR_ROW_MAJOR</code> &#40;element <code>data&#91;i*ld &#43; j&#93;</code>&#41; or <code>JABR_COL_MAJOR</code> &#40;element <code>data&#91;j*ld &#43; i&#93;</code>&#41; layout. Operands of one call may use any mix of layouts, and nothing is copied. Outputs must not overlap inputs.</p>
+<p><strong>Vectors.</strong> A <code>jabr_vector &#123;data, len, inc&#125;</code> has a signed stride with BLAS semantics. <code>data</code> points at the lowest-addressed element; for <code>inc &lt; 0</code>, element <code>k</code> lives at <code>data&#91;&#40;len-1-k&#41;*|inc|&#93;</code>. <code>inc</code> must be nonzero unless <code>len &#61;&#61; 0</code>.</p>
+<p><strong>Operations.</strong> <code>op_*</code> arguments take <code>JABR_OP_N</code>, <code>JABR_OP_T</code>, <code>JABR_OP_J</code> &#40;conjugate&#41; or <code>JABR_OP_C</code> &#40;conjugate transpose&#41;. Conjugation is the identity for real types.</p>
+<p><strong>Band storage</strong> &#40;<code>gbmv</code>, <code>sbmv</code>, <code>tbmv</code>, <code>tbsv</code>&#41;. An <code>m × n</code> band matrix with <code>kl</code> sub- and <code>ku</code> super-diagonals is a <code>&#40;kl&#43;ku&#43;1&#41; × n</code> <code>jabr_matrix</code> <code>ab</code> &#40;either layout&#41; with <code>A&#40;i, j&#41; &#61; ab&#40;ku &#43; i - j, j&#41;</code>. The symmetric, Hermitian and triangular forms take <code>k</code> diagonals of the <code>upper</code> triangle or of the lower one.</p>
+<p><strong>Packed storage</strong> &#40;<code>spmv</code>, <code>spr</code>, <code>spr2</code>, <code>tpmv</code>, <code>tpsv</code>, <code>spmm</code>, <code>tpmm</code>, <code>tpsm</code>&#41;. One triangle of an <code>n × n</code> matrix, <code>n&#40;n&#43;1&#41;/2</code> contiguous elements, packed column by column: <code>A&#40;i, j&#41; &#61; ap&#91;i &#43; j&#40;j&#43;1&#41;/2&#93;</code> &#40;upper, <code>i ≤ j</code>&#41; or <code>ap&#91;i &#43; &#40;2n-j-1&#41;j/2&#93;</code> &#40;lower, <code>i ≥ j</code>&#41;. To use row-by-row packing, pass the opposite <code>upper</code>, toggle <code>conj_a</code> for Hermitian matrices, and toggle the transpose bit of <code>op_a</code> for triangular matrices.</p>
+<p><strong>Workspaces and threads.</strong> The level-3 routines and <code>gemmt</code> take a <code>jabr_workspace *</code> created per scalar type with <code>jabr_&lt;t&gt;_workspace_create&#40;max_threads, &amp;ws&#41;</code> and released with <code>jabr_&lt;t&gt;_workspace_destroy</code>. A workspace serves one call at a time, so use one per thread for concurrent calls. <code>threads</code> must be in <code>1..max_threads</code>. Levels 1 and 2 and the packed matrix routines need no workspace and run single-threaded.</p>
+<h2 id="functions">Functions</h2>
+<p>Level 3 &#40;workspace, multi-threaded&#41;:</p>
+<table><tr><th align="right">Function</th><th align="right">Operation</th></tr><tr><td align="right"><code>gemm&#40;ws, c, a, op_a, b, op_b, alpha, beta, threads&#41;</code></td><td align="right"><code>C &#61; α op&#40;A&#41; op&#40;B&#41; &#43; β C</code></td></tr><tr><td align="right"><code>gemmt&#40;ws, c, upper, a, op_a, b, op_b, alpha, beta, threads&#41;</code></td><td align="right">one triangle of the same</td></tr><tr><td align="right"><code>rankk&#40;ws, c, upper, herm, a, op_a, b, op_b, alpha, beta, threads&#41;</code></td><td align="right">SYRK/SYR2K/HERK/HER2K: <code>b &#61;&#61; NULL</code> selects the rank-k form</td></tr><tr><td align="right"><code>symm&#40;ws, c, a, upper, herm, conj_a, b, op_b, alpha, beta, side_left, threads&#41;</code></td><td align="right">SYMM/HEMM</td></tr><tr><td align="right"><code>trmm&#40;ws, a, upper, op_a, unit, x, alpha, side_left, threads&#41;</code>, <code>trsm&#40;...&#41;</code></td><td align="right">TRMM / TRSM in place</td></tr></table>
+<p>Levels 1 and 2:</p>
+<table><tr><th align="right">Function</th><th align="right">Operation</th></tr><tr><td align="right"><code>dotu&#40;x, y, out&#41;</code>, <code>dotc&#40;x, y, out&#41;</code></td><td align="right"><code>Σ x y</code>, <code>Σ conj&#40;x&#41; y</code></td></tr><tr><td align="right"><code>nrm2&#40;x, out&#41;</code>, <code>asum&#40;x, out&#41;</code></td><td align="right">Euclidean norm &#40;overflow-safe&#41;, <code>Σ&#40;|re| &#43; |im|&#41;</code></td></tr><tr><td align="right"><code>iamax&#40;x, out&#41;</code></td><td align="right">1-based index of max <code>|re| &#43; |im|</code>, 0 when empty</td></tr><tr><td align="right"><code>axpy&#40;alpha, x, y&#41;</code>, <code>axpby&#40;alpha, x, beta, y&#41;</code>, <code>scal&#40;alpha, x&#41;</code></td><td align="right"></td></tr><tr><td align="right"><code>copy&#40;x, y&#41;</code>, <code>swap&#40;x, y&#41;</code></td><td align="right"></td></tr><tr><td align="right"><code>rot&#40;x, y, c, s&#41;</code>, <code>rotg&#40;a, b, c, s&#41;</code></td><td align="right">plane rotation, Givens construction</td></tr><tr><td align="right"><code>rotm&#40;x, y, param&#41;</code>, <code>rotmg&#40;d1, d2, x1, y1, param&#41;</code></td><td align="right">modified Givens &#40;real types only&#41;</td></tr><tr><td align="right"><code>gemv&#40;a, op_a, x, y, alpha, beta&#41;</code>, <code>gbmv&#40;ab, m, kl, ku, op_a, ...&#41;</code></td><td align="right"><code>y &#61; α op&#40;A&#41; x &#43; β y</code></td></tr><tr><td align="right"><code>symv&#40;a, upper, herm, conj_a, x, y, alpha, beta&#41;</code>, <code>sbmv&#40;ab, k, ...&#41;</code>, <code>spmv&#40;ap, n, ...&#41;</code></td><td align="right">symmetric/Hermitian <code>y &#61; α S x &#43; β y</code></td></tr><tr><td align="right"><code>trmv&#40;a, upper, op_a, unit, x&#41;</code>, <code>trsv&#40;...&#41;</code>, <code>tbmv&#40;ab, k, ...&#41;</code>, <code>tbsv</code>, <code>tpmv&#40;ap, n, ...&#41;</code>, <code>tpsv</code></td><td align="right">triangular product/solve</td></tr><tr><td align="right"><code>ger&#40;a, x, y, alpha, conj_y&#41;</code></td><td align="right"><code>A &#43;&#61; α x yᵀ</code> &#40;<code>yᴴ</code> when <code>conj_y</code>&#41;</td></tr><tr><td align="right"><code>syr&#40;a, upper, herm, x, alpha&#41;</code>, <code>spr&#40;ap, n, ...&#41;</code></td><td align="right"><code>S &#43;&#61; α x xᵀ</code> &#40;<code>x xᴴ</code> when <code>herm</code>&#41;</td></tr><tr><td align="right"><code>syr2&#40;a, upper, herm, x, y, alpha&#41;</code>, <code>spr2&#40;ap, n, ...&#41;</code></td><td align="right">symmetric/Hermitian rank-2 update</td></tr></table>
+<p>Packed matrix-matrix:</p>
+<table><tr><th align="right">Function</th><th align="right">Operation</th></tr><tr><td align="right"><code>spmm&#40;ap, n, upper, herm, conj_a, b, c, alpha, beta, side_left&#41;</code></td><td align="right"><code>C &#61; α S B &#43; β C</code> or <code>α B S &#43; β C</code></td></tr><tr><td align="right"><code>tpmm&#40;ap, n, upper, op_a, unit, x, alpha, side_left&#41;</code>, <code>tpsm&#40;...&#41;</code></td><td align="right">packed triangular product / solve in place</td></tr></table>
+<p>Dense factorizations &#40;workspace, multi-threaded&#41;:</p>
+<table><tr><th align="right">Function</th><th align="right">Operation</th></tr><tr><td align="right"><code>cholesky_factor&#40;ws, a, l, upper, herm, check, threads, info&#41;</code></td><td align="right">lower Cholesky factor <code>L</code> of <code>A</code> &#40;triangle <code>upper</code>; Hermitian when <code>herm &#33;&#61; 0</code>&#41;</td></tr><tr><td align="right"><code>lu_factor_0b</code> / <code>lu_factor_1b&#40;ws, a, out, piv, check, threads, info&#41;</code></td><td align="right">compact LU with partial pivoting; <code>piv</code> has <code>min&#40;rows, cols&#41;</code> entries</td></tr><tr><td align="right"><code>qr_factor_0b</code> / <code>qr_factor_1b&#40;ws, a, out, tau, piv, pivot, threads, info&#41;</code></td><td align="right">Householder QR; <code>tau</code> has <code>min&#40;rows, cols&#41;</code> entries, <code>piv</code> has <code>cols</code> entries</td></tr><tr><td align="right"><code>ldlt_factor_0b</code> / <code>ldlt_factor_1b&#40;ws, a, l, d, perm, block2, upper, herm, check, threads, info&#41;</code></td><td align="right">Bunch–Kaufman LDLᵀ &#40;<code>L</code> unit lower, <code>D</code> 1×1/2×2 block diagonal, <code>block2</code> marks 2×2 starts&#41;</td></tr><tr><td align="right"><code>ldlt_unpivoted_factor_0b</code> / <code>_1b&#40;...&#41;</code></td><td align="right">unpivoted LDLᵀ with the natural permutation</td></tr></table>
+<p>Factor inputs may be row- or column-major; factor outputs <code>l</code>, <code>d</code> and <code>out</code> must be column-major and must not overlap <code>a</code>. <code>piv</code>/<code>perm</code> are 1-based in the <code>_1b</code> entry points and 0-based in <code>_0b</code>; <code>info</code> is a <code>size_t *</code> receiving the 1-based bad pivot on <code>JABR_SINGULAR</code> / <code>JABR_NOT_POSITIVE_DEFINITE</code> &#40;0 on success&#41;. <code>check &#33;&#61; 0</code> turns the first bad pivot into an error; with <code>check &#61;&#61; 0</code> the partial factor is returned and <code>info</code> reports it. The factorization routines are also exposed individually as <code>jabr_&lt;t&gt;_cholesky_factor</code> and so on, with the exact signatures declared by <code>JABR_DECLARE_FACTORIZATIONS</code> in <code>jabr.h</code>; <code>Jabr.Zig</code> calls the <code>_1b</code> forms.</p>
+<p><code>f80</code>/<code>f128</code> helpers let languages without these types reproduce Zig&#39;s arithmetic exactly. Each takes <code>t &#61; f80</code> or <code>t &#61; f128</code>:</p>
+<ul>
+<li><p>conversions: <code>jabr_&lt;t&gt;_from_f64</code>, <code>to_f64</code>, <code>from_i64</code>, <code>to_i64</code></p>
+</li>
+<li><p>arithmetic: <code>add</code>, <code>sub</code>, <code>mul</code>, <code>div</code>, <code>rem</code>, <code>fma</code>, <code>sqrt</code></p>
+</li>
+<li><p>rounding: <code>trunc</code>, <code>floor</code>, <code>ceil</code>, <code>round</code></p>
+</li>
+<li><p>comparison: <code>cmp</code></p>
+</li>
+<li><p>text: <code>parse</code>, <code>format</code> &#40;shortest round-trip decimal&#41;</p>
+</li>
+</ul>
+<p><code>jabr_scalar_size&#40;name&#41;</code> and <code>jabr_scalar_align&#40;name&#41;</code> report the size and alignment of a scalar type by name. <code>jabr_has_type&#40;name&#41;</code> returns nonzero if the scalar type&#39;s kernel API is compiled into the library.</p>
+<h2 id="example">Example</h2>
+<pre><code class="language-c">#include &quot;jabr.h&quot;
+
+double ap[] = {1, 2, 3};                 /* S = [1 2; 2 3], upper, packed */
+double x[] = {1, 1}, y[2];
+jabr_vector X = {x, 2, 1}, Y = {y, 2, 1};
+double one = 1, zero = 0;
+jabr_f64_spmv(ap, 2, 1, 0, 0, &amp;X, &amp;Y, &amp;one, &amp;zero);   /* y = [3, 5] */
+
+jabr_workspace *ws;
+jabr_f64_workspace_create(4, &amp;ws);
+jabr_matrix A = {a, m, k, k, JABR_ROW_MAJOR}, B = {b, k, n, k, JABR_COL_MAJOR};
+jabr_matrix C = {c, m, n, m, JABR_COL_MAJOR};
+jabr_f64_gemm(ws, &amp;C, &amp;A, JABR_OP_N, &amp;B, JABR_OP_N, &amp;one, &amp;zero, 4);
+jabr_f64_workspace_destroy(ws);</code></pre>
+<p><code>native/examples/usage.c</code> is a complete C program. It compiles with <code>-Wall -Wextra -Werror</code> against the header, and <code>zig build c-example</code> runs it in CI. <code>python/examples/usage.py</code> is the Python wrapper example and is tested in CI as well.</p>
+</div>
+
+</article>
+</div>
+<footer class="foot">
+
+<div class="colophon"><a href="https://github.com/mohdibntarek/Jabr/blob/main/docs/capi.md">View this page's source on GitHub ↗</a></div>
+</footer>
+<script>
+(function () {
+  const c = document.querySelector(".mast-bg");
+  if (!c || !c.getContext) return;
+  const ctx = c.getContext("2d");
+  const glyphs = "0123456789012345678901234567890.+-×=λΣ∂√[]()";
+  const bg = getComputedStyle(document.documentElement).getPropertyValue("--mast").trim() || "#17191d";
+  const css = getComputedStyle(document.body);
+  // Each column falls in either the classic Matrix green or the language colour.
+  const palette = ["#22e36b", css.getPropertyValue("--rain").trim() || "#22e36b"];
+  const head = css.getPropertyValue("--rain-head").trim() || "#d8ffe4";
+  const fs = 16.5;
+  let w = 0, h = 0, drops = [], speeds = [], colors = [], last = 0;
+  const pick = () => glyphs[Math.floor(Math.random() * glyphs.length)];
+  function resize() {
+    const dpr = window.devicePixelRatio || 1;
+    w = c.clientWidth; h = c.clientHeight;
+    c.width = w * dpr; c.height = h * dpr;
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.font = fs + "px ui-monospace, monospace";
+    ctx.textBaseline = "top";
+    const n = Math.ceil(w / fs);
+    drops = Array.from({ length: n }, () => Math.random() * -h / fs);
+    speeds = Array.from({ length: n }, () => 0.35 + Math.random() * 0.65);
+    colors = Array.from({ length: n }, () => palette[Math.random() < 0.5 ? 0 : 1]);
+    ctx.fillStyle = bg; ctx.fillRect(0, 0, w, h);
+  }
+  function step() {
+    ctx.globalAlpha = 0.09; ctx.fillStyle = bg; ctx.fillRect(0, 0, w, h);
+    ctx.globalAlpha = 1;
+    for (let i = 0; i < drops.length; i++) {
+      const prev = Math.floor(drops[i]);
+      drops[i] += speeds[i];
+      const row = Math.floor(drops[i]);
+      if (row === prev) continue;
+      const x = i * fs;
+      if (prev >= 0) {            // settle the old head into the green trail
+        ctx.fillStyle = bg; ctx.fillRect(x, prev * fs, fs, fs);
+        ctx.fillStyle = colors[i]; ctx.fillText(pick(), x, prev * fs);
+      }
+      if (row >= 0) { ctx.fillStyle = head; ctx.fillText(pick(), x, row * fs); }
+      if (row * fs > h && Math.random() > 0.95) drops[i] = Math.random() * -8;
+    }
+  }
+  function frame(t) {
+    if (t - last > 50) { step(); last = t; }
+    requestAnimationFrame(frame);
+  }
+  resize();
+  let timer;
+  addEventListener("resize", () => { clearTimeout(timer); timer = setTimeout(resize, 150); });
+  if (matchMedia("(prefers-reduced-motion: reduce)").matches) {
+    for (let k = 0; k < 120; k++) step();
+  } else {
+    requestAnimationFrame(frame);
+  }
+})();
+</script>
+<script>
+(function() {
+  const rail = document.querySelector("details.rail");
+  if (!rail) return;
+  const mobile = matchMedia("(max-width: 67.375em)");
+  if (mobile.matches) rail.open = false;
+  // Only collapse the rail on narrow screens, where it is a floating menu.
+  // On desktop it is the always-visible sidebar; clicks in the article or TOC
+  // must not set details.open=false (which hides the sidebar entirely).
+  const close = () => { if (mobile.matches) rail.open = false; };
+  document.addEventListener("click", (event) => {
+    if (rail.open && !rail.contains(event.target)) close();
+  });
+  document.addEventListener("keydown", (event) => {
+    if (event.key === "Escape" && rail.open) { close(); rail.querySelector("summary")?.focus(); }
+  });
+  rail.querySelectorAll(".rail-panel a").forEach((link) => link.addEventListener("click", close));
+  const sync = () => { rail.open = !mobile.matches; };
+  if (mobile.addEventListener) mobile.addEventListener("change", sync);
+  else if (mobile.addListener) mobile.addListener(sync);
+})();
+</script>
+<script>
+(function() {
+  const select = document.querySelector(".lang-select");
+  const holder = document.querySelector(".lang-row");
+  if (!select) return;
+  if (holder) {
+    let anchorTop = 0;
+    const measure = () => {
+      anchorTop = holder.getBoundingClientRect().top + window.scrollY;
+    };
+    const update = () => {
+      if (!anchorTop) measure();
+      holder.classList.toggle("is-stuck", anchorTop - window.scrollY <= 16);
+    };
+    update();
+    window.addEventListener("scroll", update, { passive: true });
+    window.addEventListener("resize", () => {
+      anchorTop = 0;
+      update();
+    });
+  }
+  document.addEventListener("click", (event) => {
+    if (select.open && !select.contains(event.target)) select.open = false;
+  });
+  document.addEventListener("keydown", (event) => {
+    if (event.key === "Escape" && select.open) {
+      select.open = false;
+      const summary = select.querySelector("summary");
+      if (summary) summary.focus();
+    }
+  });
+})();
+</script>
+</body>
+</html>
