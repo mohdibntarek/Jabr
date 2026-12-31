@@ -533,6 +533,32 @@ fn numpy_api() {
     let (sign, logabs) = jabr::slogdet(&spd).unwrap();
     assert!(approx(sign, 1.0, 1e-10));
     assert!(approx(logabs, 56.0f64.ln(), 1e-10));
+    // An infinite pivot keeps its sign (not Inf / Inf = NaN).
+    let ninf = Matrix::from_slice(&[f64::NEG_INFINITY, 0.0, 0.0, 1.0], 2, 2).unwrap();
+    let (sign, logabs) = jabr::slogdet(&ninf).unwrap();
+    assert_eq!(sign, -1.0);
+    assert_eq!(logabs, f64::INFINITY);
+    // A NaN pivot wins over a zero pivot (as in Julia).
+    let zn = Matrix::from_slice(&[0.0, 0.0, 1.0, f64::NAN], 2, 2).unwrap();
+    let (sign, logabs) = jabr::slogdet(&zn).unwrap();
+    assert!(sign.is_nan() && logabs.is_nan());
+    // A zero pivot with an infinite one is NaN (-Inf + Inf, as in Julia).
+    let zi = Matrix::from_slice(&[f64::INFINITY, 0.0, 0.0, 0.0], 2, 2).unwrap();
+    let (sign, logabs) = jabr::slogdet(&zi).unwrap();
+    assert!(sign.is_nan() && logabs.is_nan());
+    // Complex moduli neither overflow nor underflow.
+    let big = Matrix::from_slice(&[jabr::Complex64::new(1e200, 0.0)], 1, 1).unwrap();
+    assert!(approx(
+        jabr::slogdet(&big).unwrap().1,
+        200.0 * 10f64.ln(),
+        1e-9
+    ));
+    let tiny = Matrix::from_slice(&[jabr::Complex64::new(1e-200, 0.0)], 1, 1).unwrap();
+    assert!(approx(
+        jabr::slogdet(&tiny).unwrap().1,
+        -200.0 * 10f64.ln(),
+        1e-9
+    ));
 
     let lower = Matrix::from_slice(&[2.0, 0.0, 1.0, 4.0], 2, 2).unwrap();
     let x = jabr::solve_triangular(
@@ -707,4 +733,38 @@ fn eigen_and_svd_complex_and_f32() {
     assert!(approx(w[0], 1.0, 1e-12) && approx(w[1], 4.0, 1e-12));
     let s = jabr::svdvals(&h).unwrap();
     assert!(approx(s[0], 4.0, 1e-12) && approx(s[1], 1.0, 1e-12));
+}
+
+#[test]
+fn singular_det_is_zero() {
+    let s = Matrix::from_slice(&[1.0, 2.0, 2.0, 4.0], 2, 2).unwrap();
+    assert_eq!(jabr::det(&s).unwrap(), 0.0);
+    assert_eq!(ws64().det(&s).unwrap(), 0.0);
+}
+
+#[test]
+#[should_panic(expected = "out of bounds")]
+fn index_past_last_column_panics() {
+    let m = Matrix::<f64>::zeros(3, 3);
+    let _ = m[(0, 4)];
+}
+
+#[test]
+fn overflowing_shapes_are_rejected() {
+    // rows * cols wraps to 2 in release builds; it must not be accepted.
+    assert!(jabr::Matrix::<f64>::from_vec(vec![0.0; 2], (usize::MAX / 2) + 2, 2).is_err());
+    assert!(jabr::Matrix::<f64>::from_slice(&[0.0; 2], (usize::MAX / 2) + 2, 2).is_err());
+}
+
+#[test]
+fn slogdet_overflowing_complex_pivot_keeps_direction() {
+    if !jabr::has_type("c64").unwrap() {
+        return;
+    }
+    // |1.5e308 + 1.5e308i| overflows, but the sign is still (1+i)/sqrt(2).
+    let a = Matrix::from_slice(&[Complex64::new(1.5e308, 1.5e308)], 1, 1).unwrap();
+    let (sign, logabs) = jabr::slogdet(&a).unwrap();
+    let h = std::f64::consts::FRAC_1_SQRT_2;
+    assert!((sign - Complex64::new(h, h)).norm() < 1e-12, "{sign:?}");
+    assert!(logabs.is_infinite() && logabs > 0.0);
 }

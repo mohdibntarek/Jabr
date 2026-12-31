@@ -158,6 +158,17 @@ public final class TestJabr {
             check(Math.abs(detRec.get(1, 2) - sa.get(1, 2)) < 1e-10, "svd reconstruct after close");
             check(Math.abs(detachedEig.reconstruct().get(0, 1) - sym.get(0, 1)) < 1e-10,
                     "eigen reconstruct after close");
+            // A singular matrix has determinant zero rather than an error.
+            Matrix singular = Matrix.array(new double[][] {{1, 2}, {2, 4}});
+            check(ws.det(singular) == 0.0 && NumPy.det(singular) == 0.0, "singular det");
+            check(!ws.lu(singular, false).success(), "lu(check=false) reports failure");
+            boolean aliasRejected = false;
+            try {
+                ws.gemm(singular, singular, singular, 1.0, 0.0);
+            } catch (IllegalArgumentException e) {
+                aliasRejected = true;
+            }
+            check(aliasRejected, "gemm rejects an output aliasing an input");
             System.out.println("All Java tests passed.");
         } finally {
             ws.close();

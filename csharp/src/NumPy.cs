@@ -53,21 +53,29 @@ public static class NumPy
     {
         if (a.Rows != a.Cols) throw new JabrException("slogdet: matrix must be square", 2, 0);
         var ws = Workspace.DefaultWorkspace;
-        LUFactor f;
-        try { f = ws.Lu(a); }
-        catch (JabrException e) when (e.IsSingular)
-        {
-            return new[] { 0.0, double.NegativeInfinity };
-        }
+        // No singularity check: the LU runs past a zero pivot, so every pivot
+        // is inspected and a NaN pivot wins over a zero one (as in Julia).
+        LUFactor f = ws.Lu(a, check: false);
         double sign = 1.0, logabs = 0.0;
+        bool zero = false;
+        var factors = f.Factors();
         for (int i = 0; i < a.Rows; ++i)
         {
-            double d = f.Factors()[i, i];
+            double d = factors[i, i];
+            // A NaN pivot (NaN input) has an undefined sign and log-determinant.
+            if (double.IsNaN(d)) return new[] { double.NaN, double.NaN };
             double ad = Math.Abs(d);
-            if (ad == 0.0) return new[] { 0.0, double.NegativeInfinity };
+            if (ad == 0.0)
+            {
+                zero = true;
+                continue;
+            }
             logabs += Math.Log(ad);
             sign *= d >= 0 ? 1.0 : -1.0;
         }
+        // A zero pivot with an infinite one is NaN too (-Inf + Inf, as in Julia).
+        if (zero && double.IsPositiveInfinity(logabs)) return new[] { double.NaN, double.NaN };
+        if (zero) return new[] { 0.0, double.NegativeInfinity };
         int parity = 0;
         var p = f.P();
         for (int i = 0; i < p.Length; ++i)

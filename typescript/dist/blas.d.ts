@@ -57,6 +57,8 @@ export declare class BLAS {
     spmv(alpha: ScalarValue, P: any, x: any, opts?: any): JabrVector;
     tbmv(alpha: ScalarValue, ab: any, k: number, x: any, opts?: any): JabrVector;
     tbsv(alpha: ScalarValue, ab: any, k: number, x: any, opts?: any): JabrVector;
+    /** x = alpha*x after a triangular product/solve (op(A)^{-1}(alpha x) = alpha op(A)^{-1} x). */
+    private _scaleResult;
     private _tbm;
     tpmv(alpha: ScalarValue, P: any, x: any, opts?: any): JabrVector;
     tpsv(alpha: ScalarValue, P: any, x: any, opts?: any): JabrVector;

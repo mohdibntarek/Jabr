@@ -33,8 +33,9 @@ import {
   toComplex,
   typedArrayFor,
   writeScalarAt,
+  realScalarValue,
 } from "./types.js";
-import { checkStatus, errorFromStatus, JabrError } from "./errors.js";
+import { checkStatus, errorFromStatus, JabrError, NativeUnavailable } from "./errors.js";
 
 export type Dir = "in" | "out" | "inout";
 export type RetKind = "i32" | "void" | "usize" | "ptr";
@@ -208,16 +209,14 @@ export class WasmRuntime implements Runtime {
         dv.setFloat32(0, c.re, true);
         dv.setFloat32(4, c.im, true);
       } else {
-        const v = typeof value === "number" ? value : toComplex(value).re;
-        dv.setFloat32(0, v, true);
+        dv.setFloat32(0, realScalarValue(tag, value), true);
       }
     } else if (isComplex(tag)) {
       const c = toComplex(value);
       dv.setFloat64(0, c.re, true);
       dv.setFloat64(8, c.im, true);
     } else {
-      const v = typeof value === "number" ? value : toComplex(value).re;
-      dv.setFloat64(0, v, true);
+      dv.setFloat64(0, realScalarValue(tag, value), true);
     }
   }
 
@@ -614,7 +613,7 @@ interface KoffiState {
 
 let koffiState: KoffiState | null = null;
 
-async function getKoffi(): Promise<KoffiState> {
+export async function getKoffi(): Promise<KoffiState> {
   if (koffiState) return koffiState;
   let imported: any;
   try {
@@ -623,7 +622,7 @@ async function getKoffi(): Promise<KoffiState> {
     const specifier = "koffi";
     imported = await import(/* @vite-ignore */ specifier);
   } catch (err) {
-    throw new JabrError(
+    throw new NativeUnavailable(
       "Backend mode needs Koffi to call the native libjabr C ABI. " +
         "Install it with your package manager (npm/pnpm/yarn/bun add koffi), " +
         "or use { target: 'frontend' } to load the standalone WASI module.",

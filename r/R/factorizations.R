@@ -81,12 +81,12 @@ jabr_cholesky <- function(A, uplo = "U", check = TRUE, threads = NULL,
   jabr_gemm(L, LH)
 }
 
-.jabr_det_cholesky <- function(F) {
+.jabr_det_parts_cholesky <- function(F) {
   if (F$n == 0L) {
     return(.jabr_one(F$type))
   }
-  d <- prod(.jabr_diag_vector(F$.Lraw))
-  d * d
+  g <- .jabr_diag_vector(F$.Lraw)
+  c(g, g)
 }
 
 # ---- LDLT -----------------------------------------------------------------
@@ -224,14 +224,14 @@ jabr_bunchkaufman <- function(A, uplo = "U", hermitian = NULL,
   out
 }
 
-.jabr_det_ldlt <- function(F) {
+.jabr_det_parts_ldlt <- function(F) {
   if (F$n == 0L) {
     return(.jabr_one(F$type))
   }
   D <- F$.D
   block2 <- F$.block2
   n <- F$n
-  d <- .jabr_one(F$type)
+  parts <- .jabr_one(F$type)
   k <- 1L
   while (k <= n) {
     if (block2[k] && k < n) {
@@ -239,14 +239,14 @@ jabr_bunchkaufman <- function(A, uplo = "U", hermitian = NULL,
       cc <- D[k + 1L, k + 1L]
       b1 <- D[k + 1L, k]
       b2 <- D[k, k + 1L]
-      d <- d * (a * cc - b1 * b2)
+      parts <- c(parts, a * cc - b1 * b2)
       k <- k + 2L
     } else {
-      d <- d * D[k, k]
+      parts <- c(parts, D[k, k])
       k <- k + 1L
     }
   }
-  d
+  parts
 }
 
 # ---- LU -------------------------------------------------------------------
@@ -346,13 +346,12 @@ jabr_lu <- function(A, check = TRUE, threads = NULL, workspace = NULL) {
   out
 }
 
-.jabr_det_lu <- function(F) {
+.jabr_det_parts_lu <- function(F) {
   if (F$m != F$n) stop("LU determinant requires a square factor", call. = FALSE)
   if (F$n == 0L) {
     return(.jabr_one(F$type))
   }
-  d <- prod(.jabr_diag_vector(F$.factors)) * .jabr_perm_sign(F$.p)
-  d
+  c(.jabr_diag_vector(F$.factors), .jabr_perm_sign(F$.p))
 }
 
 # ---- QR -------------------------------------------------------------------
@@ -506,20 +505,18 @@ jabr_qr <- function(A, pivot = FALSE, full = FALSE, threads = NULL,
   A
 }
 
-.jabr_det_qr <- function(F) {
+.jabr_det_parts_qr <- function(F) {
   if (F$m != F$n) stop("QR determinant requires a square factor", call. = FALSE)
   n <- F$n
   if (n == 0L) {
     return(.jabr_one(F$type))
   }
-  d <- prod(.jabr_diag_vector(F$.factors))
   neg <- FALSE
   for (i in seq_len(n)) {
     if (!.jabr_qr_is_zero(F$.tau[i])) neg <- !neg
   }
   if (isTRUE(F$pivoted) && .jabr_perm_sign(F$.p) < 0) neg <- !neg
-  if (neg) d <- -d
-  d
+  c(.jabr_diag_vector(F$.factors), if (neg) -1 else 1)
 }
 
 # ---- LQ -------------------------------------------------------------------
@@ -602,20 +599,17 @@ jabr_lq <- function(A, threads = NULL, workspace = NULL) {
   jabr_gemm(F$L, F$Q)
 }
 
-.jabr_det_lq <- function(F) {
+.jabr_det_parts_lq <- function(F) {
   if (F$m != F$n) stop("LQ determinant requires a square factor", call. = FALSE)
   n <- F$n
   if (n == 0L) {
     return(.jabr_one(F$type))
   }
-  L <- F$L
-  d <- prod(.jabr_diag_vector(L))
   neg <- FALSE
   for (i in seq_len(n)) {
     if (!.jabr_qr_is_zero(F$.tau[i])) neg <- !neg
   }
-  if (neg) d <- -d
-  d
+  c(.jabr_diag_vector(F$L), if (neg) -1 else 1)
 }
 
 # ---- Eigen / SVD ---------------------------------------------------------
@@ -734,15 +728,21 @@ jabr_factorize <- function(A, check = TRUE, threads = NULL, workspace = NULL) {
   jabr_lu(A, check = check, threads = threads, workspace = workspace)
 }
 
-.jabr_factor_det <- function(F) {
+# Scalars whose product is the determinant. logabsdet sums their logs, so it
+# neither overflows nor underflows where the determinant itself would.
+.jabr_factor_det_parts <- function(F) {
   switch(F$kind,
-    cholesky = .jabr_det_cholesky(F),
-    ldlt = .jabr_det_ldlt(F),
-    lu = .jabr_det_lu(F),
-    qr = .jabr_det_qr(F),
-    lq = .jabr_det_lq(F),
+    cholesky = .jabr_det_parts_cholesky(F),
+    ldlt = .jabr_det_parts_ldlt(F),
+    lu = .jabr_det_parts_lu(F),
+    qr = .jabr_det_parts_qr(F),
+    lq = .jabr_det_parts_lq(F),
     stop("unknown factor kind", call. = FALSE)
   )
+}
+
+.jabr_factor_det <- function(F) {
+  prod(.jabr_factor_det_parts(F))
 }
 
 .jabr_reconstruct_factor <- function(F) {

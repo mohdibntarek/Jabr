@@ -2,6 +2,13 @@
 export declare class JabrError extends Error {
     constructor(message: string);
 }
+/**
+ * No native backend is available (no libjabr was found, or Koffi is not
+ * installed). The "auto" target falls back to WASM only on this error; any
+ * other error (a bad setting, a library that fails to load) is reported.
+ */
+export declare class NativeUnavailable extends JabrError {
+}
 export declare class DimensionMismatch extends JabrError {
 }
 export declare class InvalidArgument extends JabrError {

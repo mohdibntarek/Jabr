@@ -111,17 +111,30 @@ def slogdet(a: Matrix) raises -> Tuple[Float64, Float64]:
     if a.rows != a.cols:
         raise Error("slogdet: matrix must be square")
     var ws = Workspace(1)
-    var factor = ws.lu(a)
+    # A singular matrix has sign 0 and log|det| = -inf rather than an error.
+    var factor = ws.lu(a, check=False)
     var sign = 1.0
     var logabs = 0.0
+    var zero = False
     for i in range(a.rows):
         var d = factor.data[i, i]
+        # A NaN pivot (NaN input) has an undefined sign and log-determinant,
+        # even when another pivot is zero (as in Julia).
+        if d != d:
+            return (d, d)
         if d == 0.0:
-            return (0.0, -1.0e308)
+            zero = True
+            continue
         var ad = d if d >= 0.0 else -d
         logabs += log(ad)
         if d < 0.0:
             sign = -sign
+    if zero:
+        # A zero pivot with an infinite one is NaN too (-Inf + Inf, as in Julia).
+        if logabs > 0.0 and logabs * 0.0 != 0.0:  # logabs is +inf
+            var nan = logabs - logabs
+            return (nan, nan)
+        return (0.0, log(Float64(0.0)))  # -inf
     var parity = 0
     for i in range(a.rows):
         for j in range(i + 1, a.rows):

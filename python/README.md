@@ -27,10 +27,11 @@ pdm install
 poetry install            # Poetry 2+ (PEP 621)
 ```
 
-Building from source needs **Zig 0.17+** unless a prebuilt
-`native/zig-out/lib/libjabr.*` already exists; the build hook bundles the
-shared library into the wheel for the local platform, so any architecture Zig
-supports works.  You can also point `JABR_LIB` at an existing `libjabr` shared
+Building from source needs **Zig 0.17+** (or `JABR_LIB`); the build hook
+builds the shared library for Zig's portable baseline CPU (set
+`JABR_ZIG_CPU=native` for a wheel used only on the build machine) and bundles
+it into the wheel for the local platform, so any architecture Zig supports
+works.  You can also point `JABR_LIB` at an existing `libjabr` shared
 library.  `JABR_TYPES` selects the scalar types passed to
 `zig build lib -Dtypes=...`; the default is `all`, matching every scalar type
 exported by the Zig C ABI (use e.g. `JABR_TYPES=f32,f64,c32,c64` to restrict
@@ -52,8 +53,8 @@ import jabr
 A = np.array([[4.0, 1.0], [1.0, 3.0]])
 b = np.array([1.0, 2.0])
 
-x = jabr.solve(A, b)              # NumPy-style function
-F = jabr.CholeskyFactor(A)        # Zig factor object
+x = jabr.solve(A, b)  # NumPy-style function
+F = jabr.CholeskyFactor(A)  # Zig factor object
 print(F.L, F.det(), F.solve(b))
 
 # jabr.array returns a numpy.ndarray subclass whose @ uses Zig GEMM.

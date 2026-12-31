@@ -438,7 +438,8 @@ public final class Workspace {
                               n: n, info: info)
     }
 
-    public func lu(_ a: Matrix) throws -> LUFactor {
+    /// LU factorization; with `check: false` a singular matrix is not an error.
+    public func lu(_ a: Matrix, check: Bool = true) throws -> LUFactor {
         let m = a.rows
         let n = a.cols
         let k = min(m, n)
@@ -453,7 +454,7 @@ public final class Workspace {
                     var od = Native.matrixDesc(rb.baseAddress.map { UnsafeMutableRawPointer($0) },
                                                rows: m, cols: n, layout: 1)
                     st = jabr_swift_f64_lu_factor_0b(ptr, &ad, &od, pb.baseAddress!,
-                                                     1, 1, &info)
+                                                     check ? 1 : 0, 1, &info)
                 }
             }
         }
@@ -583,7 +584,8 @@ public final class Workspace {
         guard a.rows == a.cols else {
             throw JabrError(message: "Det: matrix must be square", status: 2)
         }
-        return try lu(a).det()
+        // A singular matrix has determinant zero (LinearAlgebra.det).
+        return try lu(a, check: false).det()
     }
 
     public func solveTriangular(_ a: Matrix, _ b: Matrix,

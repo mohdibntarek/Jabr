@@ -21,7 +21,8 @@ fn normalize_types(raw: &str) -> Result<String, String> {
         return normalize_types("all");
     }
     let mut out: Vec<&str> = Vec::new();
-    for part in raw.split(',') {
+    // Tags are separated by commas or whitespace, as in the types record.
+    for part in raw.split(|c: char| c == ',' || c.is_whitespace()) {
         let s = part.trim().to_ascii_lowercase();
         if s.is_empty() {
             continue;
@@ -47,6 +48,15 @@ fn normalize_types(raw: &str) -> Result<String, String> {
         return Err("JABR_TYPES must list at least one scalar type".to_string());
     }
     Ok(out.join(","))
+}
+
+/// Whether the normalized list `built` has every tag in `want`.
+/// A library with extra types is still fresh: only a missing type forces a
+/// rebuild, so bindings that request different sets (f64-only ones add f64)
+/// never rebuild in turn.
+fn covers_types(built: &str, want: &str) -> bool {
+    let have: Vec<&str> = built.split(',').collect();
+    want.split(',').all(|t| have.contains(&t))
 }
 
 fn lib_names_for_os(os: &str) -> Vec<String> {
@@ -102,7 +112,33 @@ fn newest_source_mtime(native: &Path) -> SystemTime {
     newest
 }
 
+/// A path from the environment, read with var_os so a non-UTF-8 path is used
+/// rather than mistaken for "unset". Surrounding whitespace is dropped (for a
+/// UTF-8 value) and a blank value counts as unset.
+fn env_path(name: &str) -> Option<PathBuf> {
+    let raw = env::var_os(name)?;
+    match raw.to_str() {
+        Some(s) if s.trim().is_empty() => None,
+        Some(s) => Some(PathBuf::from(s.trim())),
+        None => Some(PathBuf::from(raw)),
+    }
+}
+
+/// A text setting (trimmed; blank counts as unset). A non-UTF-8 value is an
+/// error, never silently replaced by the default.
+fn env_string(name: &str) -> Option<String> {
+    match env::var(name) {
+        Ok(s) if s.trim().is_empty() => None,
+        Ok(s) => Some(s.trim().to_string()),
+        Err(env::VarError::NotPresent) => None,
+        Err(env::VarError::NotUnicode(v)) => panic!("{name}={v:?} is not valid UTF-8"),
+    }
+}
+
 fn env_flag(name: &str, default: bool) -> bool {
+    if let Err(env::VarError::NotUnicode(v)) = env::var(name) {
+        panic!("{name}={v:?} is not valid UTF-8");
+    }
     match env::var(name) {
         Ok(raw) => {
             let v = raw.trim().to_ascii_lowercase();
@@ -113,84 +149,248 @@ fn env_flag(name: &str, default: bool) -> bool {
             } else if matches!(v.as_str(), "0" | "false" | "no" | "off") {
                 false
             } else {
-                default
+                // A typo such as "flase" is an error rather than silently ignored.
+                panic!("{name}={raw:?} is not a boolean (use 1/true/yes/on or 0/false/no/off)")
             }
         }
         Err(_) => default,
     }
 }
 
-fn lib_usable(native: &Path, lib: &Path, spec: &str, explicit_types: bool) -> bool {
+/// Zig's types record (the raw -Dtypes string), normalized the way capi.zig
+/// reads it: tags separated by commas, spaces or tabs, and an empty record
+/// meaning every type. `None` when it is unreadable or invalid.
+fn built_types(marker: &Path) -> Option<String> {
+    fs::read_to_string(marker)
+        .ok()
+        .and_then(|s| built_types_from(&s))
+}
+
+fn built_types_from(record: &str) -> Option<String> {
+    let tags: Vec<&str> = record
+        .split(|c: char| c == ',' || c.is_ascii_whitespace())
+        .filter(|t| !t.is_empty())
+        .collect();
+    normalize_types(&tags.join(",")).ok()
+}
+
+/// Panics when an existing library that cannot be rebuilt lacks a type that
+/// JABR_TYPES explicitly requests: it would only fail later, far from the
+/// cause.
+fn require_types(lib: &Path, marker: &Path, spec: &str, explicit_types: bool, why: &str) {
+    if !explicit_types {
+        return;
+    }
+    let built = built_types(marker);
+    let has_all = built.is_some_and(|b| {
+        let have: Vec<&str> = b.split(',').collect();
+        spec.split(',').all(|t| have.contains(&t))
+    });
+    if !has_all {
+        panic!(
+            "{} was not built for JABR_TYPES={spec} and cannot be rebuilt: {why}",
+            lib.display()
+        );
+    }
+}
+
+/// Whether `dir` is Jabr's Zig source tree (not merely some Zig project).
+fn is_native_dir(dir: &Path) -> bool {
+    [
+        "build.zig",
+        "include/jabr.h",
+        "src/capi.zig",
+        "src/jabr.zig",
+    ]
+    .iter()
+    .all(|rel| dir.join(rel).is_file())
+}
+
+fn lib_usable(native: &Path, lib: &Path, marker: &Path, spec: &str) -> bool {
     let meta = match fs::metadata(lib) {
         Ok(m) => m,
         Err(_) => return false,
     };
-    if explicit_types {
-        let marker = lib.with_file_name(".jabr-types");
-        match fs::read_to_string(&marker) {
-            Ok(s) if s.trim() == spec => {}
-            _ => return false,
-        }
+    // Always checked, also with JABR_TYPES unset (spec is then every type): another
+    // binding may have built a library without types this one uses, and such a
+    // library is then rebuilt.
+    let covered = fs::read_to_string(marker)
+        .ok()
+        .and_then(|s| built_types_from(&s))
+        .is_some_and(|built| covers_types(&built, spec));
+    if !covered {
+        return false;
     }
+    // The stamp written after this script's own builds also counts: Zig keeps
+    // a cached library's old mtime when sources were touched but not changed.
+    let stamp = fs::metadata(build_stamp(marker))
+        .and_then(|m| m.modified())
+        .ok();
     match meta.modified() {
-        Ok(t) => t >= newest_source_mtime(native),
+        Ok(t) => t.max(stamp.unwrap_or(t)) >= newest_source_mtime(native),
         Err(_) => false,
     }
 }
 
-fn zig_target(target: &str) -> Option<String> {
-    if let Ok(t) = env::var("JABR_ZIG_TARGET") {
-        if !t.trim().is_empty() {
-            return Some(t.trim().to_string());
-        }
-    }
-    let mut parts = target.split('-');
-    let arch = parts.next()?;
-    let _vendor = parts.next()?;
-    let os = parts.next()?;
-    let env_part = parts.next();
-    let zig_arch = match arch {
-        "x86_64" => "x86_64",
-        "aarch64" => "aarch64",
-        "arm" => "arm",
-        "riscv64gc" | "riscv64" => "riscv64",
-        "wasm32" => "wasm32",
-        "i686" => "x86",
-        other => other,
+/// Written after a successful build (next to the types record).
+fn build_stamp(marker: &Path) -> PathBuf {
+    marker.with_file_name("libjabr.rust-stamp")
+}
+
+/// The Zig target and default CPU for a Rust target triple, or None when no
+/// mapping is known (the caller then asks for JABR_ZIG_TARGET).
+fn zig_target(target: &str) -> Option<(String, Option<&'static str>)> {
+    // Rust triples are arch-vendor-os[-env], except Android's arch-linux-env.
+    // WASM targets never get here (main rejects them: no dynamic loading).
+    let parts: Vec<&str> = target.split('-').collect();
+    let (arch, os, env_part) = match parts.as_slice() {
+        [arch, "linux", env @ ("android" | "androideabi")] => (*arch, "linux", Some(*env)),
+        [arch, _vendor, os] => (*arch, *os, None),
+        [arch, _vendor, os, env] => (*arch, *os, Some(*env)),
+        _ => return None,
+    };
+    // FreeBSD's ARM targets (armv6/armv7-unknown-freebsd) name no ABI but
+    // are hard-float, as is Zig's default ABI for arm-freebsd.
+    let hard_float = matches!(env_part, Some("gnueabihf" | "musleabihf"))
+        || (env_part.is_none() && os == "freebsd");
+    // Rust's arm-linux-androideabi is ARMv5TE (Android armeabi).
+    let android_armeabi = env_part == Some("androideabi");
+    // An unknown arch, OS or ABI gives None, so the caller asks for
+    // JABR_ZIG_TARGET instead of passing Zig a name it rejects (or dropping
+    // an ABI and building for the wrong one). Zig's default CPU for 32-bit
+    // x86 is pentium4 and for arm ARMv7-A, so older sub-architectures name
+    // the CPU Rust targets; otherwise the library would use instructions
+    // those CPUs lack.
+    let (zig_arch, cpu) = match arch {
+        "x86_64" => ("x86_64", None),
+        "aarch64" => ("aarch64", None),
+        "arm" if android_armeabi => ("arm", Some("arm926ej_s")),
+        "arm" | "armv6" => (
+            "arm",
+            Some(if hard_float {
+                "arm1176jzf_s"
+            } else {
+                "arm1176jz_s"
+            }),
+        ),
+        "armv5te" => ("arm", Some("arm926ej_s")),
+        "armv4t" => ("arm", Some("arm7tdmi")),
+        a if a.starts_with("armv7") => ("arm", None),
+        a if a.starts_with("thumbv7") => ("thumb", None),
+        "riscv64gc" | "riscv64" => ("riscv64", None),
+        "i686" => ("x86", None),
+        "i586" => ("x86", Some("pentium")),
+        "powerpc64le" => ("powerpc64le", None),
+        "s390x" => ("s390x", None),
+        "loongarch64" => ("loongarch64", None),
+        _ => return None,
     };
     let os_part = match os {
         "linux" => "linux",
         "darwin" => "macos",
         "windows" => "windows",
         "freebsd" => "freebsd",
-        other => other,
+        "netbsd" => "netbsd",
+        "openbsd" => "openbsd",
+        _ => return None,
     };
     let abi = match env_part {
-        Some("gnu") => "gnu",
-        Some("musl") => "musl",
-        Some("msvc") => "msvc",
-        Some("gnueabihf") => "gnueabihf",
-        _ => "",
+        None => "",
+        Some(
+            e @ ("gnu" | "musl" | "msvc" | "gnueabi" | "gnueabihf" | "musleabi" | "musleabihf"
+            | "android" | "androideabi"),
+        ) => e,
+        Some(_) => return None,
     };
-    if abi.is_empty() {
-        Some(format!("{zig_arch}-{os_part}"))
+    let triple = if abi.is_empty() {
+        format!("{zig_arch}-{os_part}")
     } else {
-        Some(format!("{zig_arch}-{os_part}-{abi}"))
+        format!("{zig_arch}-{os_part}-{abi}")
+    };
+    Some((triple, cpu))
+}
+
+/// The `-Dtarget`/`-Dcpu` passed to Zig. JABR_ZIG_TARGET and JABR_ZIG_CPU
+/// win (also for a host build); a cross build without them maps the Rust
+/// target, and an unmapped one is an error when a build is needed.
+struct ZigTarget {
+    target: Option<String>,
+    cpu: Option<String>,
+    unmapped: bool,
+    explicit: bool,
+}
+
+fn zig_target_args(target: &str, host: &str) -> ZigTarget {
+    let explicit_target = env_string("JABR_ZIG_TARGET").filter(|t| !t.trim().is_empty());
+    let explicit_cpu = env_string("JABR_ZIG_CPU").filter(|c| !c.trim().is_empty());
+    let explicit = explicit_target.is_some() || explicit_cpu.is_some();
+    let cross = target != host;
+    let mapped = if cross && explicit_target.is_none() {
+        zig_target(target)
+    } else {
+        None
+    };
+    let unmapped = cross && explicit_target.is_none() && mapped.is_none();
+    let target_arg = explicit_target
+        .map(|t| t.trim().to_string())
+        .or_else(|| mapped.as_ref().map(|(t, _)| t.clone()));
+    // A CPU chosen for the mapped target does not apply to an explicit one.
+    let cpu = explicit_cpu
+        .map(|c| c.trim().to_string())
+        .or_else(|| mapped.and_then(|(_, c)| c.map(str::to_string)));
+    ZigTarget {
+        target: target_arg,
+        cpu,
+        unmapped,
+        explicit,
     }
 }
 
-fn build_lib(native: &Path, spec: &str, target: &str, host: &str) -> Result<(), String> {
-    let zig = env::var("JABR_ZIG").unwrap_or_else(|_| "zig".to_string());
-    let mut cmd = Command::new(&zig);
+fn build_lib(
+    native: &Path,
+    prefix: &Path,
+    spec: &str,
+    target: &str,
+    zig_target: &ZigTarget,
+) -> Result<(), String> {
+    let requested = env_path("JABR_ZIG");
+    let zig_path = requested.clone().unwrap_or_else(|| PathBuf::from("zig"));
+    // Zig runs inside native/, and a build script cannot know the directory
+    // cargo was started in (it runs in the crate directory, which for a
+    // registry dependency is somewhere in cargo's cache), so a relative path
+    // (one with a separator; a bare name is looked up on PATH) cannot be
+    // resolved as meant. Checked only here, when Zig is about to run.
+    // Problems with an explicit JABR_ZIG panic rather than return Err, so
+    // they are never downgraded to "using the existing library".
+    if zig_path.is_relative() && zig_path.components().count() > 1 {
+        panic!(
+            "JABR_ZIG={} is a relative path; give an absolute path or a command name on PATH (cargo runs build scripts in the crate directory, not where it was started)",
+            zig_path.display()
+        );
+    }
+    let zig = zig_path.display().to_string();
+    let mut cmd = Command::new(&zig_path);
     cmd.current_dir(native);
     cmd.arg("build").arg("lib").arg(format!("-Dtypes={spec}"));
-    if target != host {
-        if let Some(zt) = zig_target(target) {
-            cmd.arg(format!("-Dtarget={zt}"));
-        }
+    cmd.arg("--prefix").arg(prefix);
+    // Without -Dtarget a cross build would put a host library in the cross
+    // prefix, which then fails to link far from the cause.
+    if zig_target.unmapped {
+        return Err(format!(
+            "no Zig target is known for the Rust target {target}; set JABR_ZIG_TARGET to the Zig target triple (and JABR_ZIG_CPU if needed), or JABR_LIB to a libjabr built for {target}"
+        ));
+    }
+    if let Some(zt) = zig_target.target.as_ref() {
+        cmd.arg(format!("-Dtarget={zt}"));
+    }
+    if let Some(cpu) = zig_target.cpu.as_ref() {
+        cmd.arg(format!("-Dcpu={cpu}"));
     }
     let output = match cmd.output() {
         Ok(o) => o,
+        Err(e) if requested.is_some() => {
+            panic!("could not run the requested Zig {zig} (JABR_ZIG): {e}")
+        }
         Err(e) => {
             return Err(format!(
                 "could not run `{zig} build lib -Dtypes={spec}` in {}: {e}. Install Zig 0.17+ or set JABR_ZIG, or set JABR_LIB to an existing libjabr library.",
@@ -226,37 +426,92 @@ fn main() {
         "JABR_ZIG",
         "JABR_NATIVE_DIR",
         "JABR_ZIG_TARGET",
+        "JABR_ZIG_CPU",
         "JABR_AUTO_BUILD",
         "JABR_REBUILD",
     ] {
         println!("cargo:rerun-if-env-changed={var}");
     }
     let manifest_dir = PathBuf::from(env::var("CARGO_MANIFEST_DIR").unwrap());
-    let native = env::var("JABR_NATIVE_DIR")
-        .map(PathBuf::from)
-        .unwrap_or_else(|_| manifest_dir.join("..").join("native"));
+    // Surrounding whitespace is dropped and a blank value counts as unset.
+    let native_override = env_path("JABR_NATIVE_DIR");
+    let native = native_override
+        .clone()
+        .unwrap_or_else(|| manifest_dir.join("..").join("native"));
     let native = native.canonicalize().unwrap_or(native);
     let target_os = env::var("CARGO_CFG_TARGET_OS").unwrap_or_else(|_| enum_os());
+    // The crate loads libjabr with dlopen/LoadLibrary at runtime, which WASM
+    // targets lack (and Zig builds only a static libjabr for them).
+    if env::var("CARGO_CFG_TARGET_FAMILY")
+        .map(|f| f.split(',').any(|x| x == "wasm"))
+        .unwrap_or(false)
+    {
+        panic!(
+            "the jabr crate loads libjabr dynamically at runtime, which WASM targets do not support; use the TypeScript package's jabr.wasm for WebAssembly"
+        );
+    }
     let target = env::var("TARGET").unwrap_or_default();
     let host = env::var("HOST").unwrap_or_default();
 
-    for rel in ["build.zig", "include/jabr.h", "src"] {
-        let p = native.join(rel);
-        if p.exists() {
-            println!("cargo:rerun-if-changed={}", p.display());
-        }
+    // A cross build gets its own install prefix so it never replaces (or is
+    // mistaken for) the host library in the shared native/zig-out. An explicit
+    // JABR_ZIG_TARGET/JABR_ZIG_CPU is part of the prefix, so changing either
+    // builds a new library instead of reusing one built for another target.
+    let zig_args = zig_target_args(&target, &host);
+    let mut prefix_name = String::new();
+    if !target.is_empty() && target != host {
+        prefix_name = format!("rust-{target}");
     }
+    if zig_args.explicit {
+        let spec = format!(
+            "{}+{}",
+            zig_args.target.as_deref().unwrap_or("native"),
+            zig_args.cpu.as_deref().unwrap_or("default")
+        );
+        let clean: String = spec
+            .chars()
+            .map(|c| {
+                if c.is_ascii_alphanumeric() || "-_.+".contains(c) {
+                    c
+                } else {
+                    '_'
+                }
+            })
+            .collect();
+        if prefix_name.is_empty() {
+            prefix_name = format!("rust-{host}");
+        }
+        prefix_name = format!("{prefix_name}-zig-{clean}");
+    }
+    let prefix = if prefix_name.is_empty() {
+        native.join("zig-out")
+    } else {
+        native.join("zig-out").join(prefix_name)
+    };
+    // Zig installs Windows DLLs in bin/ (import libraries stay in lib/).
+    let lib_dir = prefix.join(if target_os == "windows" { "bin" } else { "lib" });
+    // Zig records the -Dtypes selection in lib/ on every platform.
+    let types_record = prefix.join("lib").join("libjabr.types");
 
-    let explicit = env::var("JABR_LIB").ok().filter(|s| !s.trim().is_empty());
-    let explicit_set = explicit.is_some();
-    let explicit_types_raw = env::var("JABR_TYPES").unwrap_or_default();
+    let explicit = env_path("JABR_LIB");
+    let uses_native_tree = explicit.is_none();
+    let explicit_types_raw = env_string("JABR_TYPES").unwrap_or_default();
     let explicit_types = !explicit_types_raw.trim().is_empty();
     let requested = normalize_types(explicit_types_raw.trim()).expect("invalid JABR_TYPES");
-    let auto_build = env_flag("JABR_AUTO_BUILD", true);
-    let force_rebuild = env_flag("JABR_REBUILD", false);
-    let mut ran_build = false;
+    if explicit.is_none() {
+        // The native sources matter only when the native tree is used; an
+        // explicit JABR_LIB is tracked below instead.
+        for rel in ["build.zig", "include/jabr.h", "src"] {
+            let p = native.join(rel);
+            if p.exists() {
+                println!("cargo:rerun-if-changed={}", p.display());
+            }
+        }
+    }
     let lib = if let Some(explicit) = explicit {
-        let p = PathBuf::from(&explicit);
+        let p = explicit.clone();
+        // Rerun when the given library (or directory) is replaced.
+        println!("cargo:rerun-if-changed={}", p.display());
         if p.is_dir() {
             find_lib_in_dir(&p, &target_os).unwrap_or_else(|| {
                 panic!("JABR_LIB={explicit:?} does not contain libjabr for {target_os}")
@@ -267,19 +522,37 @@ fn main() {
             panic!("JABR_LIB={explicit:?} does not exist")
         }
     } else {
-        let built = find_lib_in_dir(&native.join("zig-out").join("lib"), &target_os);
+        // Read only here: an explicit JABR_LIB is used as is, so the build
+        // settings (and typos in them) do not apply to it.
+        let auto_build = env_flag("JABR_AUTO_BUILD", true);
+        let force_rebuild = env_flag("JABR_REBUILD", false);
+        // An explicit override is never silently replaced by an existing library.
+        if let Some(dir) = native_override.as_ref() {
+            if !is_native_dir(&native) {
+                panic!(
+                    "JABR_NATIVE_DIR={dir:?} is not Jabr's native/ directory (it needs build.zig, include/jabr.h, src/capi.zig and src/jabr.zig)"
+                );
+            }
+        }
+        let built = find_lib_in_dir(&lib_dir, &target_os);
         let mut needs_build = built.is_none();
         if auto_build && !needs_build {
             let existing = built.as_ref().unwrap();
-            if force_rebuild || !lib_usable(&native, existing, &requested, explicit_types) {
+            if force_rebuild || !lib_usable(&native, existing, &types_record, &requested) {
                 needs_build = true;
             }
         }
         if auto_build && needs_build {
-            if !native.join("build.zig").is_file() {
+            if !is_native_dir(&native) {
+                // A needed rebuild that cannot run is an error, never a reason
+                // to link the existing, older library; JABR_AUTO_BUILD=0 uses
+                // it as is.
                 if let Some(existing) = built.as_ref() {
-                    println!("cargo:warning=Jabr: cannot rebuild libjabr: {}/build.zig is missing; using existing library", native.display());
-                    existing.clone()
+                    panic!(
+                        "{} needs rebuilding, but {} is not Jabr's native/ directory (set JABR_AUTO_BUILD=0 to use the existing library as is)",
+                        existing.display(),
+                        native.display()
+                    );
                 } else {
                     panic!(
                         "could not find libjabr or {}/build.zig; build `zig build lib` in Jabr's native/ directory and set JABR_LIB, or set JABR_NATIVE_DIR",
@@ -287,21 +560,47 @@ fn main() {
                     )
                 }
             } else {
-                match build_lib(&native, &requested, &target, &host) {
+                // Written now and renamed over the stamp only after a
+                // successful build, so the stamp is dated to the build start
+                // (a source saved during the build still triggers the next
+                // one). The contents change every time, so the mtime does too.
+                let stamp_tmp = build_stamp(&types_record).with_extension("rust-stamp.tmp");
+                let _ = fs::create_dir_all(prefix.join("lib"));
+                let started = SystemTime::now()
+                    .duration_since(SystemTime::UNIX_EPOCH)
+                    .map(|d| d.as_nanos())
+                    .unwrap_or(0);
+                let _ = fs::write(&stamp_tmp, started.to_string());
+                // Keep every type the existing library exports, so a rebuild
+                // never drops types another binding sharing native/ relies on.
+                let build_spec = built
+                    .as_ref()
+                    .and(built_types(&types_record))
+                    .and_then(|b| normalize_types(&format!("{b},{requested}")).ok())
+                    .unwrap_or_else(|| requested.clone());
+                match build_lib(&native, &prefix, &build_spec, &target, &zig_args) {
                     Ok(()) => {
-                        ran_build = true;
-                        find_lib_in_dir(&native.join("zig-out").join("lib"), &target_os)
-                            .unwrap_or_else(|| {
-                                panic!(
-                                    "zig build lib succeeded but did not produce libjabr in {}/zig-out/lib",
-                                    native.display()
-                                )
-                            })
+                        let lib = find_lib_in_dir(&lib_dir, &target_os).unwrap_or_else(|| {
+                            panic!(
+                                "zig build lib succeeded but did not produce libjabr in {}",
+                                lib_dir.display()
+                            )
+                        });
+                        // Zig keeps a cached library's old mtime when sources
+                        // were touched but not changed; record the build (see
+                        // lib_usable).
+                        let _ = fs::rename(&stamp_tmp, build_stamp(&types_record));
+                        lib
                     }
                     Err(e) => {
+                        let _ = fs::remove_file(&stamp_tmp);
+                        // A needed rebuild that fails is an error, never a
+                        // reason to link the existing, older library.
                         if let Some(existing) = built.as_ref() {
-                            println!("cargo:warning=Jabr: using existing libjabr without rebuilding ({e})");
-                            existing.clone()
+                            panic!(
+                                "rebuilding {} failed (set JABR_AUTO_BUILD=0 to use the existing library as is): {e}",
+                                existing.display()
+                            );
                         } else {
                             panic!("{e}");
                         }
@@ -309,22 +608,46 @@ fn main() {
                 }
             }
         } else if let Some(existing) = built {
+            // Also when automatic builds are off: a library lacking a type
+            // that JABR_TYPES explicitly requests is reported at build time.
+            require_types(
+                &existing,
+                &types_record,
+                &requested,
+                explicit_types,
+                if auto_build {
+                    "the existing library is up to date, so it was not rebuilt"
+                } else {
+                    "automatic builds are disabled (JABR_AUTO_BUILD=0)"
+                },
+            );
             existing
         } else {
             panic!(
-                "libjabr was not found in {}/zig-out/lib; build `zig build lib` in Jabr's native/ directory, set JABR_LIB, or enable JABR_AUTO_BUILD",
-                native.display()
+                "libjabr was not found in {}; build `zig build lib` in Jabr's native/ directory, set JABR_LIB, or enable JABR_AUTO_BUILD",
+                lib_dir.display()
             );
         }
     };
-    let lib = lib.canonicalize().unwrap_or(lib);
-    if ran_build && !explicit_set {
-        let marker = lib.with_file_name(".jabr-types");
-        let _ = fs::write(marker, &requested);
+    // A manual `zig build lib` changes the record (and the library). Watch it
+    // once it exists, including when this script's own build just wrote it,
+    // and only when it is used: Cargo treats a missing path as changed.
+    if uses_native_tree && types_record.is_file() {
+        println!("cargo:rerun-if-changed={}", types_record.display());
     }
-    println!("cargo:rustc-env=JABR_DEFAULT_LIB={}", lib.display());
+    let lib = lib.canonicalize().unwrap_or(lib);
+    // cargo:rustc-env carries UTF-8 only: a lossy path would make the runtime
+    // look for a file that does not exist.
+    let lib_str = lib.to_str().unwrap_or_else(|| {
+        panic!(
+            "the libjabr path {lib:?} is not valid UTF-8, so it cannot be recorded for the \
+             runtime; move the library (or native/ tree) to a UTF-8 path"
+        )
+    });
+    println!("cargo:rustc-env=JABR_DEFAULT_LIB={lib_str}");
     match target_os.as_str() {
-        "linux" | "freebsd" | "openbsd" | "netbsd" | "dragonfly" | "android" => {
+        // OpenBSD, NetBSD and DragonFly have dlopen in libc and no libdl.
+        "linux" | "freebsd" | "android" => {
             println!("cargo:rustc-link-lib=dylib=dl");
         }
         "windows" => {

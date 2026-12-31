@@ -421,12 +421,20 @@ pub trait Scalar:
     fn from_f64(x: f64) -> Self;
     fn conj(self) -> Self;
     fn abs_val(self) -> Self::Real;
+    /// `self / |self|`, with infinite components treated as ±1 (and the
+    /// finite components of an infinite value as 0), so an infinite value
+    /// keeps its direction instead of giving `Inf / Inf = NaN`.
+    #[doc(hidden)]
+    fn unit(self) -> Self;
+    /// `|self|` in f64, so a `Complex32` modulus above `f32::MAX` stays finite.
+    #[doc(hidden)]
+    fn abs_f64(self) -> f64;
     #[doc(hidden)]
     fn api() -> Result<&'static Api<Self>, Error>;
 }
 
 macro_rules! impl_scalar {
-    ($ty:ty, $real:ty, $cplx:ty, $tag:literal, $is_complex:expr, $zero:expr, $one:expr, $from_f64:expr, $conj:expr, $abs:expr) => {
+    ($ty:ty, $real:ty, $cplx:ty, $tag:literal, $is_complex:expr, $zero:expr, $one:expr, $from_f64:expr, $conj:expr, $abs:expr, $unit:expr, $abs_f64:expr) => {
         impl Scalar for $ty {
             type Real = $real;
             type Complex = $cplx;
@@ -448,10 +456,20 @@ macro_rules! impl_scalar {
             fn abs_val(self) -> Self::Real {
                 $abs(self)
             }
+            fn unit(self) -> Self {
+                $unit(self)
+            }
+            fn abs_f64(self) -> f64 {
+                $abs_f64(self)
+            }
 
             fn api() -> Result<&'static Api<Self>, Error> {
-                static CELL: OnceLock<Result<Api<$ty>, Error>> = OnceLock::new();
-                let res = CELL.get_or_init(|| {
+                static CELL: OnceLock<Api<$ty>> = OnceLock::new();
+                static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+                // Retrying matters when loading the library itself failed; a
+                // type missing from a loaded library stays missing, since the
+                // process keeps that library.
+                sys::get_or_try_init(&CELL, &LOCK, || {
                     let lib = sys::library()?;
                     if !lib.has_type_name(Self::TAG)? {
                         return Err(Error::new(
@@ -526,14 +544,37 @@ macro_rules! impl_scalar {
                         }
                     };
                     Ok(api)
-                });
-                match res {
-                    Ok(api) => Ok(api),
-                    Err(e) => Err(e.clone()),
-                }
+                })
             }
         }
     };
+}
+
+/// Unit-modulus direction of `re + im*i` (see [`Scalar::unit`]).
+fn complex_unit(re: f64, im: f64) -> (f64, f64) {
+    let inf_unit = |x: f64| {
+        if x.is_infinite() {
+            x.signum()
+        } else if x.is_nan() {
+            x
+        } else {
+            0.0
+        }
+    };
+    let (mut re, mut im) = if re.is_infinite() || im.is_infinite() {
+        (inf_unit(re), inf_unit(im))
+    } else {
+        (re, im)
+    };
+    // Scale by the larger component first, so a finite value whose modulus
+    // overflows (1.5e308+1.5e308i) still has a direction.
+    let big = re.abs().max(im.abs());
+    if big > 0.0 && big.is_finite() {
+        re /= big;
+        im /= big;
+    }
+    let a = re.hypot(im);
+    (re / a, im / a)
 }
 
 impl_scalar!(
@@ -546,7 +587,9 @@ impl_scalar!(
     1.0f32,
     |x| x as f32,
     |x| x,
-    |x: f32| x.abs()
+    |x: f32| x.abs(),
+    |x: f32| x.signum(),
+    |x: f32| (x as f64).abs()
 );
 impl_scalar!(
     f64,
@@ -558,6 +601,8 @@ impl_scalar!(
     1.0f64,
     |x| x,
     |x| x,
+    |x: f64| x.abs(),
+    |x: f64| x.signum(),
     |x: f64| x.abs()
 );
 impl_scalar!(
@@ -570,7 +615,12 @@ impl_scalar!(
     Complex32::new(1.0, 0.0),
     |x| Complex32::new(x as f32, 0.0),
     |z: Complex32| z.conj(),
-    |z: Complex32| z.norm()
+    |z: Complex32| z.norm(),
+    |z: Complex32| {
+        let (re, im) = complex_unit(z.re as f64, z.im as f64);
+        Complex32::new(re as f32, im as f32)
+    },
+    |z: Complex32| (z.re as f64).hypot(z.im as f64)
 );
 impl_scalar!(
     Complex64,
@@ -582,5 +632,10 @@ impl_scalar!(
     Complex64::new(1.0, 0.0),
     |x| Complex64::new(x, 0.0),
     |z: Complex64| z.conj(),
-    |z: Complex64| z.norm()
+    |z: Complex64| z.norm(),
+    |z: Complex64| {
+        let (re, im) = complex_unit(z.re, z.im);
+        Complex64::new(re, im)
+    },
+    |z: Complex64| z.re.hypot(z.im)
 );

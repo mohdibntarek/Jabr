@@ -1,3 +1,9 @@
 include python/README.md python/LICENSE python/_jabr_build.py
 recursive-include python/jabr *.py py.typed
-recursive-include native/build.zig native/src native/include native/examples
+# The Zig sources, so a wheel can be built from the sdist (build.zig also
+# declares the bench and example targets, so their sources come along).
+include native/build.zig
+recursive-include native/src *.zig
+recursive-include native/include *.h
+recursive-include native/examples *.c *.zig
+recursive-include native/bench *.zig

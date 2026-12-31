@@ -486,8 +486,33 @@ static void testSpectral() {
     }
 }
 
+// A factor built on a thread's default workspace must not keep using that
+// thread_local workspace after the thread exits (including LQ's inner QR).
+static void testFactorOutlivesThread() {
+    MatrixF64 A = {{4, 1, 0}, {1, 3, 1}};
+    jabr::LQFactor<double>* f = nullptr;
+    std::thread t([&] { f = new jabr::LQFactor<double>(A.lq()); });
+    t.join();
+    MatrixF64 b = {{1}, {2}, {3}};
+    MatrixF64 x = f->qr().solve(b);
+    check(x.rows() == 2 && x.cols() == 1, "LQ factor's QR usable after its thread exits");
+    delete f;
+}
+
 int main() {
     try {
+        testFactorOutlivesThread();
+        {
+            jabr::Workspace<double> ws(1);
+            MatrixF64 C = {{1, 2}, {3, 4}};
+            bool threw = false;
+            try {
+                ws.gemm(C, C, MatrixF64{{1, 0}, {0, 1}});
+            } catch (const jabr::Error&) {
+                threw = true;
+            }
+            check(threw, "gemm rejects an output aliasing an input");
+        }
         testInfo();
         testMatrixAndBlas();
         testFactorizations();

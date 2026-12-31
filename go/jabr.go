@@ -128,12 +128,44 @@ type Workspace[T Scalar] struct {
 	tag  int
 	mu   sync.Mutex
 	dead bool
+	// pin holds the operand buffers of the call in progress (guarded by mu).
+	pin runtime.Pinner
+}
+
+// mdesc and vdesc build C descriptors for a call made under ws.mu, pinning
+// the data until ws.unlock. Descriptors carry addresses as uintptr (cgo
+// rejects Go pointers stored in memory passed to C), and a uintptr does not
+// follow its object: without pinning, which also moves the buffer to the
+// heap, a stack-allocated slice could be relocated by stack growth between
+// building the descriptor and the C call.
+func (ws *Workspace[T]) mdesc(m *Matrix[T]) matrixDesc {
+	if len(m.Data) > 0 {
+		ws.pin.Pin(&m.Data[0])
+	}
+	return m.desc()
+}
+
+func (ws *Workspace[T]) vdesc(x []T) vectorDesc {
+	if len(x) > 0 {
+		ws.pin.Pin(&x[0])
+	}
+	return vectorDescOf(x)
+}
+
+// unlock releases the call's pins and the workspace lock.
+func (ws *Workspace[T]) unlock() {
+	ws.pin.Unpin()
+	ws.mu.Unlock()
 }
 
 // NewWorkspace creates a workspace for T with at most maxThreads workers
-// (values below 1 are clamped to 1 by libjabr). It loads libjabr, building the
+// (0 is clamped to 1 by libjabr; negative values are an error). It loads libjabr, building the
 // Zig native library first when needed.
 func NewWorkspace[T Scalar](maxThreads int) (*Workspace[T], error) {
+	if maxThreads < 0 {
+		// A negative count would wrap to a huge size_t.
+		return nil, &Error{Op: "NewWorkspace", Status: StatusInvalidArgument, Err: errNegativeSize}
+	}
 	tag, ok := tagOf[T]()
 	if !ok {
 		return nil, &Error{Op: "NewWorkspace", Status: StatusInvalidArgument, Err: unknownTypeError(typeName[T]())}
@@ -170,7 +202,7 @@ func (ws *Workspace[T]) Close() {
 		return
 	}
 	ws.mu.Lock()
-	defer ws.mu.Unlock()
+	defer ws.unlock()
 	if ws.dead {
 		return
 	}
@@ -185,7 +217,7 @@ func (ws *Workspace[T]) MaxThreads() int {
 		return 0
 	}
 	ws.mu.Lock()
-	defer ws.mu.Unlock()
+	defer ws.unlock()
 	if ws.dead {
 		return 0
 	}
@@ -200,7 +232,12 @@ func (ws *Workspace[T]) checkLocked() error {
 }
 
 func (ws *Workspace[T]) threadCount(threads int) int {
-	if threads <= 0 {
+	if threads < 0 {
+		// libjabr rejects a zero count with StatusInvalidThreadCount, so a
+		// negative request surfaces as an error instead of running on 1 thread.
+		return 0
+	}
+	if threads == 0 {
 		return 1
 	}
 	return threads

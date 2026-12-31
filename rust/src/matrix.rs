@@ -40,14 +40,14 @@ pub struct Matrix<T: Scalar> {
 impl<T: Scalar> Matrix<T> {
     pub fn zeros(rows: usize, cols: usize) -> Self {
         Self {
-            data: vec![T::zero(); rows * cols],
+            data: vec![T::zero(); checked_len(rows, cols)],
             rows,
             cols,
         }
     }
 
     pub fn from_vec(data: Vec<T>, rows: usize, cols: usize) -> Result<Self, Error> {
-        if data.len() != rows * cols {
+        if rows.checked_mul(cols) != Some(data.len()) {
             return Err(Error::new(
                 "Matrix::from_vec",
                 Status::InvalidArgument,
@@ -58,7 +58,7 @@ impl<T: Scalar> Matrix<T> {
     }
 
     pub fn from_slice(data: &[T], rows: usize, cols: usize) -> Result<Self, Error> {
-        if data.len() != rows * cols {
+        if rows.checked_mul(cols) != Some(data.len()) {
             return Err(Error::new(
                 "Matrix::from_slice",
                 Status::InvalidArgument,
@@ -196,24 +196,47 @@ impl<T: Scalar> Matrix<T> {
 impl<T: Scalar> Index<(usize, usize)> for Matrix<T> {
     type Output = T;
     fn index(&self, (i, j): (usize, usize)) -> &T {
+        // Without this check a column index past `cols` would silently
+        // address the next row.
+        assert!(
+            i < self.rows && j < self.cols,
+            "matrix index ({i}, {j}) out of bounds for {}x{}",
+            self.rows,
+            self.cols
+        );
         &self.data[i * self.cols + j]
     }
 }
 
 impl<T: Scalar> IndexMut<(usize, usize)> for Matrix<T> {
     fn index_mut(&mut self, (i, j): (usize, usize)) -> &mut T {
+        assert!(
+            i < self.rows && j < self.cols,
+            "matrix index ({i}, {j}) out of bounds for {}x{}",
+            self.rows,
+            self.cols
+        );
         &mut self.data[i * self.cols + j]
     }
 }
 
-fn span_len(rows: usize, cols: usize, ld: usize, layout: Layout) -> usize {
+/// Element count of a `rows x cols` matrix; panics (like `Vec` capacity
+/// overflow) instead of wrapping to a buffer smaller than the shape.
+fn checked_len(rows: usize, cols: usize) -> usize {
+    rows.checked_mul(cols)
+        .unwrap_or_else(|| panic!("matrix size {rows}x{cols} overflows usize"))
+}
+
+/// Elements spanned by a strided matrix, or `None` if that overflows.
+fn span_len(rows: usize, cols: usize, ld: usize, layout: Layout) -> Option<usize> {
     if rows == 0 || cols == 0 {
-        0
+        Some(0)
     } else {
-        match layout {
-            Layout::RowMajor => (rows - 1) * ld + cols,
-            Layout::ColMajor => (cols - 1) * ld + rows,
-        }
+        let (outer, inner) = match layout {
+            Layout::RowMajor => (rows, cols),
+            Layout::ColMajor => (cols, rows),
+        };
+        (outer - 1).checked_mul(ld)?.checked_add(inner)
     }
 }
 
@@ -236,7 +259,13 @@ fn validate_view(
             format!("leading dimension {ld} is too small (need at least {need_ld})"),
         ));
     }
-    let need = span_len(rows, cols, ld, layout);
+    let Some(need) = span_len(rows, cols, ld, layout) else {
+        return Err(Error::new(
+            op,
+            Status::InvalidArgument,
+            format!("a {rows}x{cols} matrix with leading dimension {ld} overflows usize"),
+        ));
+    };
     if len < need {
         return Err(Error::new(
             op,
@@ -460,18 +489,29 @@ pub(crate) fn write_vec<T: Scalar>(x: &mut [T]) -> sys::jabr_vector {
     }
 }
 
-pub(crate) fn packed_len(n: usize) -> usize {
-    n * (n + 1) / 2
+/// `n * (n + 1) / 2`, or `None` if it overflows `usize` (32-bit targets).
+pub(crate) fn packed_len(n: usize) -> Option<usize> {
+    if n % 2 == 0 {
+        (n / 2).checked_mul(n + 1)
+    } else {
+        n.checked_mul(n / 2 + 1)
+    }
 }
 
 pub(crate) fn check_packed<T: Scalar>(op: &'static str, ap: &[T], n: usize) -> Result<(), Error> {
-    if ap.len() < packed_len(n) {
+    let Some(need) = packed_len(n) else {
+        return Err(Error::new(
+            op,
+            Status::InvalidArgument,
+            format!("packed storage size overflows for order {n}"),
+        ));
+    };
+    if ap.len() < need {
         return Err(Error::new(
             op,
             Status::InvalidArgument,
             format!(
-                "packed storage needs {} elements for order {n}, got {}",
-                packed_len(n),
+                "packed storage needs {need} elements for order {n}, got {}",
                 ap.len()
             ),
         ));

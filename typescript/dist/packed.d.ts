@@ -2,6 +2,7 @@
 import { type Complex, type Dtype, type ScalarValue } from "./types.js";
 import { MatrixLike } from "./matrix.js";
 export declare function packedLength(n: number): number;
+export declare function packedDataFromArray(raw: readonly unknown[], dtype: Dtype): Float32Array | Float64Array;
 export declare class PackedMatrix extends MatrixLike {
     readonly n: number;
     readonly dtype: Dtype;

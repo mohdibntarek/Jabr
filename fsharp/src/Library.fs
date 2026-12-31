@@ -11,6 +11,13 @@ module internal Internal =
         finally
             ws.Dispose()
 
+    /// Factor objects keep using the workspace they were created on (for
+    /// Solve/Reconstruct), so it must outlive the call. They use the calling
+    /// thread's default workspace (its methods are synchronized, and it is never
+    /// disposed) instead of each owning a native workspace that only the
+    /// finalizer would free.
+    let withFactorWorkspace (f: Jabr.Workspace -> 'T) = f Jabr.Workspace.DefaultWorkspace
+
 /// Dense row-major double-precision matrix wrapping Jabr.Matrix.
 type Matrix(inner: Jabr.Matrix) =
     new(rows: int, cols: int) = Matrix(new Jabr.Matrix(rows, cols))
@@ -322,22 +329,22 @@ module LinearAlgebra =
     let solveVec (a: Matrix) (b: double[]) = Internal.withWorkspace (fun ws -> ws.Solve(a.Raw, b))
     let inv (a: Matrix) = Internal.withWorkspace (fun ws -> Matrix(ws.Inv(a.Raw)))
     let det (a: Matrix) = Internal.withWorkspace (fun ws -> ws.Det(a.Raw))
-    let cholesky (a: Matrix) = Internal.withWorkspace (fun ws -> CholeskyFactor(ws.Cholesky(a.Raw)))
-    let lu (a: Matrix) = Internal.withWorkspace (fun ws -> LUFactor(ws.Lu(a.Raw)))
+    let cholesky (a: Matrix) = Internal.withFactorWorkspace (fun ws -> CholeskyFactor(ws.Cholesky(a.Raw)))
+    let lu (a: Matrix) = Internal.withFactorWorkspace (fun ws -> LUFactor(ws.Lu(a.Raw)))
 
     let qr (a: Matrix) =
-        Internal.withWorkspace (fun ws -> QRFactor(ws.Qr(a.Raw, false)))
+        Internal.withFactorWorkspace (fun ws -> QRFactor(ws.Qr(a.Raw, false)))
 
     let qrPivoted (a: Matrix) =
-        Internal.withWorkspace (fun ws -> QRFactor(ws.Qr(a.Raw, true)))
+        Internal.withFactorWorkspace (fun ws -> QRFactor(ws.Qr(a.Raw, true)))
 
     let ldlt (a: Matrix) =
-        Internal.withWorkspace (fun ws -> LDLTFactor(ws.Ldlt(a.Raw, false)))
+        Internal.withFactorWorkspace (fun ws -> LDLTFactor(ws.Ldlt(a.Raw, false)))
 
     let ldltUnpivoted (a: Matrix) =
-        Internal.withWorkspace (fun ws -> LDLTFactor(ws.Ldlt(a.Raw, true)))
+        Internal.withFactorWorkspace (fun ws -> LDLTFactor(ws.Ldlt(a.Raw, true)))
 
-    let lq (a: Matrix) = Internal.withWorkspace (fun ws -> LQFactor(ws.Lq(a.Raw)))
+    let lq (a: Matrix) = Internal.withFactorWorkspace (fun ws -> LQFactor(ws.Lq(a.Raw)))
 
     /// Symmetric eigendecomposition reading the upper triangle.
     let eigenSym (a: Matrix) =

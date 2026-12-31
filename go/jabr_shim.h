@@ -52,6 +52,7 @@ typedef struct jabr_c32 { float re, im; } jabr_c32;
 typedef struct jabr_c64 { double re, im; } jabr_c64;
 
 int jabr_go_load(const char *path);
+void jabr_go_unload(void);
 const char *jabr_go_last_error(void);
 int jabr_go_library_loaded(void);
 

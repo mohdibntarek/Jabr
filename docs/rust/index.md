@@ -47,9 +47,16 @@ with Zig, mirroring Jabr's Julia backend:
    using `JABR_ZIG` (default `zig`) and `JABR_TYPES` (default `all`, matching
    the Zig C ABI). `JABR_NATIVE_DIR` overrides the native directory. For
    cross-compilation the Rust target triple is mapped to a Zig `-Dtarget=`
-   value (override with `JABR_ZIG_TARGET`).
+   value, plus a `-Dcpu=` for older 32-bit CPUs (i586, ARMv4T to ARMv6).
+   Override them with `JABR_ZIG_TARGET` and `JABR_ZIG_CPU`; a target with no
+   known mapping needs `JABR_ZIG_TARGET`. Each cross target, and each explicit
+   Zig target or CPU, gets its own prefix under `native/zig-out`. WASM
+   targets are not supported, because the crate loads libjabr dynamically;
+   use the TypeScript package's `jabr.wasm` there.
 
-Environment controls parallel the Julia and Python wrappers:
+Environment controls parallel the Julia and Python wrappers. Cargo runs
+`build.rs` in the crate directory (`rust/`), so a relative `JABR_LIB` or
+`JABR_NATIVE_DIR` is relative to it at build time:
 
 | Variable | Meaning |
 |---|---|
@@ -57,14 +64,18 @@ Environment controls parallel the Julia and Python wrappers:
 | `JABR_LIB` | Explicit prebuilt shared library file or directory; disables auto-build. |
 | `JABR_AUTO_BUILD` | `0`/`false` disables automatic compilation. |
 | `JABR_REBUILD` | `1`/`true` forces a rebuild in a source checkout. |
-| `JABR_ZIG` | Zig executable (default `zig` on `PATH`). |
-| `JABR_ZIG_TARGET` | Override the Zig target used for cross-compilation. |
+| `JABR_ZIG` | Zig executable: an absolute path or a name on `PATH` (default `zig`). A relative path is an error when Zig needs to run, since the build script cannot know where cargo was started. |
+| `JABR_ZIG_TARGET` | Override the Zig target (`-Dtarget`) used to build libjabr. |
+| `JABR_ZIG_CPU` | Override the Zig CPU (`-Dcpu`) used to build libjabr. |
 | `JABR_NATIVE_DIR` | Override the repository's `native/` directory. |
 
-Builds record the compiled scalar types in `native/zig-out/lib/.jabr-types`.
+`zig build lib` records the compiled scalar types in
+`native/zig-out/lib/libjabr.types`.
 The crate loads the shared library dynamically at runtime (`dlopen` on Unix,
 `LoadLibrary` on Windows), so it does not bake in a platform library name or
-assume an architecture. Only `dl`/`kernel32` are linked. Requesting an
+assume an architecture. At runtime it uses `JABR_LIB` if set, else the library
+`build.rs` found, else a `libjabr` next to the executable (or in `lib/` there);
+otherwise loading is an error. Only `dl`/`kernel32` are linked. Requesting an
 uncompiled scalar type returns a clear error when constructing a workspace.
 
 ## Quick start

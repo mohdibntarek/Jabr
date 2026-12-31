@@ -7,7 +7,6 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.util.ArrayList;
-import java.util.Comparator;
 import java.util.List;
 import java.util.Locale;
 import java.util.stream.Stream;
@@ -24,7 +23,8 @@ final class Loader {
     static String normalizeTypes(String raw) {
         if (raw == null || raw.trim().isEmpty()) raw = "all";
         List<String> out = new ArrayList<>();
-        for (String part : raw.split(",")) {
+        // Tags are separated by commas or whitespace, as in the types record.
+        for (String part : raw.split("[,\\s]+")) {
             String s = part.trim().toLowerCase(Locale.ROOT);
             if (s.isEmpty()) continue;
             if (s.equals("all") || s.equals("*")) {
@@ -47,7 +47,8 @@ final class Loader {
         if (v.isEmpty()) return def;
         if (v.equals("1") || v.equals("true") || v.equals("yes") || v.equals("on")) return true;
         if (v.equals("0") || v.equals("false") || v.equals("no") || v.equals("off")) return false;
-        return def;
+        // A typo such as "flase" is an error rather than silently ignored.
+        throw new JabrException(name + "=\"" + raw + "\" is not a boolean (use 1/true/yes/on or 0/false/no/off)");
     }
 
     private static List<String> libNames() {
@@ -65,15 +66,56 @@ final class Loader {
         return names;
     }
 
+    /**
+     * Whether {@code dir} is Jabr's Zig source directory. Automatic builds run
+     * {@code zig build} there, which executes build.zig, so an unrelated Zig
+     * project must never qualify.
+     */
     private static boolean isNativeDir(Path dir) {
-        return Files.isRegularFile(dir.resolve("build.zig"));
+        return Files.isRegularFile(dir.resolve("build.zig"))
+                && Files.isRegularFile(dir.resolve("include").resolve("jabr.h"))
+                && Files.isRegularFile(dir.resolve("src").resolve("capi.zig"))
+                && Files.isRegularFile(dir.resolve("src").resolve("jabr.zig"));
+    }
+
+    // Zig's types record (the raw -Dtypes string), normalized the way capi.zig
+    // reads it: tags separated by commas, spaces or tabs, and an empty record
+    // meaning every type. null when it is unreadable or invalid.
+    private static String builtTypes(Path nativeDir) {
+        try {
+            String record = Files.readString(nativeDir.resolve("zig-out").resolve("lib").resolve("libjabr.types"));
+            String tags = String.join(",", record.trim().split("[,\\s]+"));
+            return normalizeTypes(tags);
+        } catch (IOException | JabrException e) {
+            return null;
+        }
+    }
+
+    // Whether Zig's types record is missing, invalid, or lacks a type in spec.
+    private static boolean lacksTypes(Path nativeDir, String spec) {
+        String record = builtTypes(nativeDir);
+        if (record == null) return true;
+        List<String> built = List.of(record.split(","));
+        for (String t : spec.split(",")) if (!built.contains(t)) return true;
+        return false;
+    }
+
+    // Whether the normalized list built has every tag in want. A library with extra types is still fresh: only a missing type forces a
+    // rebuild, so bindings that request different sets (f64-only ones add f64)
+    // never rebuild in turn.
+    private static boolean coversTypes(String built, String want) {
+        return List.of(built.split(",")).containsAll(List.of(want.split(",")));
     }
 
     private static Path findNativeDir() {
         String env = System.getenv("JABR_NATIVE_DIR");
-        if (env != null && !env.isEmpty()) {
-            Path p = Paths.get(env);
+        // A blank value counts as unset, as in the other loaders.
+        if (env != null && !env.trim().isEmpty()) {
+            Path p = Paths.get(env.trim());
             if (isNativeDir(p)) return p.toAbsolutePath().normalize();
+            // An explicit override is never silently replaced by another tree.
+            throw new JabrException("JABR_NATIVE_DIR=" + p.toAbsolutePath().normalize()
+                    + " is not Jabr's native/ directory (it needs build.zig, include/jabr.h, src/capi.zig and src/jabr.zig)");
         }
         List<Path> candidates = new ArrayList<>();
         try {
@@ -95,6 +137,8 @@ final class Loader {
         Path cwd = Paths.get("").toAbsolutePath();
         candidates.add(cwd.resolve("native"));
         candidates.add(cwd.resolve("..").resolve("native"));
+        // Running from inside native/ itself (isNativeDir checks every Jabr
+        // file, so an unrelated Zig project never qualifies).
         candidates.add(cwd);
         for (Path c : candidates) {
             Path n = c.toAbsolutePath().normalize();
@@ -135,43 +179,86 @@ final class Loader {
         return newest;
     }
 
-    private static boolean usable(Path nativeDir, String lib, String spec, boolean explicitTypes) {
+    // Where `zig build lib` installs the shared library: Zig puts Windows DLLs
+    // in zig-out/bin (import libraries stay in zig-out/lib).
+    private static Path builtLibDir(Path nativeDir) {
+        boolean windows = System.getProperty("os.name", "").toLowerCase(Locale.ROOT).contains("win");
+        return nativeDir.resolve("zig-out").resolve(windows ? "bin" : "lib");
+    }
+
+    private static boolean usable(Path nativeDir, String lib, String required) {
         try {
             Path libPath = Paths.get(lib);
             if (!Files.isRegularFile(libPath)) return false;
-            if (explicitTypes) {
-                Path marker = libPath.getParent().resolve(".jabr-types");
-                if (!Files.isRegularFile(marker)) return false;
-                if (!Files.readString(marker).trim().equals(spec)) return false;
-            }
+            // Zig records the -Dtypes selection in zig-out/lib on every platform.
+            String built = builtTypes(nativeDir);
+            if (built == null || !coversTypes(built, required)) return false;
             return Files.getLastModifiedTime(libPath).toMillis() >= newestSourceMtime(nativeDir);
         } catch (IOException e) {
             return false;
         }
     }
 
+    /**
+     * An explicitly requested Zig (JABR_ZIG) that cannot be used. Unlike other build failures it is
+     * never downgraded to "using the existing library": the user asked for that Zig.
+     */
+    static final class RequestedZigException extends JabrException {
+        RequestedZigException(String message, Throwable cause) {
+            super(message, cause);
+        }
+    }
+
     private static String buildNative(Path nativeDir, String spec) {
         String zig = System.getenv("JABR_ZIG");
-        if (zig == null || zig.isEmpty()) zig = "zig";
+        zig = zig == null ? "" : zig.trim();
+        final boolean requested = !zig.isEmpty();
+        if (zig.isEmpty()) zig = "zig";
+        // Zig runs inside native/, so a relative path (one with a separator; a
+        // bare name is looked up on PATH) is made absolute here first.
+        if (zig.indexOf('/') >= 0 || zig.indexOf('\\') >= 0) {
+            try {
+                zig = Paths.get(zig).toAbsolutePath().toString();
+            } catch (java.nio.file.InvalidPathException e) {
+                throw new RequestedZigException("JABR_ZIG=" + zig + " is not a valid path: " + e.getMessage(), e);
+            }
+        }
         try {
+            long buildStart = System.currentTimeMillis();
             ProcessBuilder pb = new ProcessBuilder(zig, "build", "lib", "-Dtypes=" + spec);
             pb.directory(nativeDir.toFile());
             pb.redirectErrorStream(true);
-            Process proc = pb.start();
+            Process proc;
+            try {
+                proc = pb.start();
+            } catch (IOException e) {
+                // Zig did not start at all (as opposed to a failed build).
+                if (requested) {
+                    throw new RequestedZigException(
+                            "could not run the requested Zig " + zig + " (JABR_ZIG): " + e.getMessage(), e);
+                }
+                throw e;
+            }
             String output = new String(proc.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
             int code = proc.waitFor();
             if (code != 0) {
                 throw new JabrException("`zig build lib -Dtypes=" + spec + "` failed in " + nativeDir
                         + " (exit " + code + "):\n" + output.trim());
             }
-            String lib = findLib(nativeDir.resolve("zig-out").resolve("lib"));
+            String lib = findLib(builtLibDir(nativeDir));
             if (lib == null) {
                 throw new JabrException("`zig build lib -Dtypes=" + spec
                         + "` succeeded but did not produce libjabr in "
-                        + nativeDir.resolve("zig-out").resolve("lib"));
+                        + builtLibDir(nativeDir));
             }
-            Path marker = Paths.get(lib).getParent().resolve(".jabr-types");
-            Files.writeString(marker, spec);
+            // Zig keeps a cached library's old mtime when sources were touched but
+            // not changed; date the library to the build start (not now), so a source
+            // saved during the build still looks newer and triggers the next rebuild.
+            try {
+                Files.setLastModifiedTime(Path.of(lib), java.nio.file.attribute.FileTime.fromMillis(buildStart));
+            } catch (IOException | SecurityException ignored) {
+                // Best effort: at worst the next load rebuilds (a Zig cache hit).
+            }
             return lib;
         } catch (IOException e) {
             throw new JabrException("could not run Zig (" + zig + "): " + e.getMessage(), e);
@@ -202,23 +289,48 @@ final class Loader {
         String rawTypes = System.getenv("JABR_TYPES");
         boolean explicitTypes = rawTypes != null && !rawTypes.trim().isEmpty();
         String spec = normalizeTypes(rawTypes);
-        String lib = findLib(nativeDir.resolve("zig-out").resolve("lib"));
+        // These bindings call only jabr_f64_*, so f64 is always built (as R adds f64 and c64).
+        if (!List.of(spec.split(",")).contains("f64")) spec += ",f64";
+        // The types the existing library must export: the explicit request,
+        // or f64 alone (another binding may have built it without f64).
+        String required = explicitTypes ? spec : "f64";
+        String need = explicitTypes ? "JABR_TYPES=" + spec : "f64 (the only type the Java bindings use)";
+        String lib = findLib(builtLibDir(nativeDir));
         boolean autoBuild = envFlag("JABR_AUTO_BUILD", true);
         boolean force = envFlag("JABR_REBUILD", false);
         boolean needsBuild = lib == null;
         if (autoBuild && !needsBuild) {
-            if (force || !usable(nativeDir, lib, spec, explicitTypes)) needsBuild = true;
+            if (force || !usable(nativeDir, lib, required)) needsBuild = true;
         }
         if (autoBuild && needsBuild) {
             try {
-                return buildNative(nativeDir, spec);
+                // Keep every type the existing library exports, so a rebuild
+                // never drops types another binding sharing native/ relies on.
+                String built = lib == null ? null : builtTypes(nativeDir);
+                return buildNative(nativeDir, built == null ? spec : normalizeTypes(built + "," + spec));
             } catch (JabrException e) {
-                if (lib != null) return lib;
-                throw e;
+                if (lib == null || e instanceof RequestedZigException) throw e;
+                // A needed rebuild that fails is an error, never a reason to run
+                // the existing, older library; JABR_AUTO_BUILD=0 uses it as is.
+                throw new JabrException("rebuilding " + lib
+                        + " failed (set JABR_AUTO_BUILD=0 to use the existing library as is): "
+                        + e.getMessage(), e);
             }
         }
-        if (lib != null) return lib;
-        throw new JabrException("libjabr was not found in " + nativeDir.resolve("zig-out").resolve("lib")
+        if (lib != null) {
+            // Also when automatic builds are off: a library lacking a
+            // required type is reported at load time. A library with no types
+            // record and no JABR_TYPES request is used as is (as in the C++,
+            // Go and Rust loaders): binding its f64 functions fails loudly if
+            // they are absent.
+            if ((explicitTypes || builtTypes(nativeDir) != null) && lacksTypes(nativeDir, required)) {
+                throw new JabrException(lib + " was not built for " + need
+                        + "; rebuild it with `zig build lib -Dtypes=" + spec
+                        + "` in native/ or enable JABR_AUTO_BUILD");
+            }
+            return lib;
+        }
+        throw new JabrException("libjabr was not found in " + builtLibDir(nativeDir)
                 + "; build `zig build lib` in native/, set JABR_LIB, or enable JABR_AUTO_BUILD");
     }
 }

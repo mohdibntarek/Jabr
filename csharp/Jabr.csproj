@@ -22,5 +22,7 @@
     <Compile Remove="examples/**" />
     <None Include="README.md" Pack="true" PackagePath="/" />
     <None Include="LICENSE" Pack="true" PackagePath="/" />
+    <!-- The F# wrapper shares Workspace.DefaultWorkspace for its factors. -->
+    <InternalsVisibleTo Include="Jabr.FSharp" />
   </ItemGroup>
 </Project>

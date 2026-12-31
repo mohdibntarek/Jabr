@@ -3,8 +3,9 @@
 Mirrors the Julia package's automatic Zig build workflow: when importing a
 source checkout without a prebuilt ``libjabr``, or when explicitly requested,
 this module runs ``zig build lib -Dtypes=...`` in the repository's ``native/``
-directory and records the compiled scalar types in the same
-``zig-out/lib/.jabr-types`` marker Julia uses.
+directory.  Zig records the compiled scalar types next to the library in
+``zig-out/lib/libjabr.types`` (the record Julia reads too), which decides
+whether an existing build matches ``JABR_TYPES``.
 
 Environment variables
 ---------------------
@@ -21,8 +22,10 @@ Environment variables
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import subprocess
+import time
 import sys
 from pathlib import Path
 
@@ -53,9 +56,10 @@ def lib_filenames():
 def normalize_types(types=None):
     """Validate and join a scalar type selection (tags or ``'all'``)."""
     if types is None:
-        types = os.environ.get("JABR_TYPES") or DEFAULT_TYPES
+        types = (os.environ.get("JABR_TYPES") or "").strip() or DEFAULT_TYPES
     if isinstance(types, str):
-        raw = types.split(",")
+        # Tags are separated by commas or whitespace, as in the types record.
+        raw = re.split(r"[,\s]+", types)
     else:
         raw = list(types)
     out = []
@@ -82,13 +86,32 @@ def normalize_types(types=None):
     return ",".join(out)
 
 
+def is_native_dir(path):
+    """Whether ``path`` is Jabr's Zig source directory (not just any Zig project).
+
+    Automatic builds run ``zig build`` there, which executes ``build.zig``, so
+    an unrelated ``native/build.zig`` must never be picked up.
+    """
+    p = Path(path)
+    return all(
+        (p / rel).is_file()
+        for rel in ("build.zig", "include/jabr.h", "src/capi.zig", "src/jabr.zig")
+    )
+
+
 def find_native_dir():
     """Locate the repository's ``native/`` directory, if available."""
-    env = os.environ.get("JABR_NATIVE_DIR")
+    # A blank value counts as unset, as in the other loaders.
+    env = (os.environ.get("JABR_NATIVE_DIR") or "").strip()
     if env:
-        p = Path(env)
-        if (p / "build.zig").is_file():
+        p = Path(env).expanduser()
+        if is_native_dir(p):
             return p
+        # An explicit override is never silently replaced by another tree.
+        raise RuntimeError(
+            f"JABR_NATIVE_DIR={env!r} is not Jabr's native/ directory "
+            "(it needs build.zig, include/jabr.h, src/capi.zig and src/jabr.zig)"
+        )
     here = Path(__file__).resolve()
     candidates = []
     # Source checkout: python/jabr/_build.py -> repo/native
@@ -96,7 +119,7 @@ def find_native_dir():
         candidates.append(parent / "native")
     candidates.append(Path.cwd() / "native")
     for p in candidates:
-        if (p / "build.zig").is_file():
+        if is_native_dir(p):
             return p
     return None
 
@@ -105,14 +128,16 @@ def native_lib_path(native_dir=None):
     native = Path(native_dir) if native_dir is not None else find_native_dir()
     if native is None:
         return None
-    return native / "zig-out" / "lib" / lib_filenames()[0]
+    # Zig installs Windows DLLs in zig-out/bin (import libraries stay in lib).
+    subdir = "bin" if sys.platform.startswith("win") else "lib"
+    return native / "zig-out" / subdir / lib_filenames()[0]
 
 
 def marker_path(native_dir=None):
     native = Path(native_dir) if native_dir is not None else find_native_dir()
     if native is None:
         return None
-    return native / "zig-out" / "lib" / ".jabr-types"
+    return native / "zig-out" / "lib" / "libjabr.types"
 
 
 def _build_sources(native_dir):
@@ -123,40 +148,92 @@ def _build_sources(native_dir):
     return [p for p in paths if p.is_file()]
 
 
-def library_is_fresh(types=None, native_dir=None):
-    """Whether the source-checkout library matches ``types`` and is current."""
+def record_types(marker):
+    """Scalar types listed in Zig's ``libjabr.types`` record, as a set.
+
+    The record is the raw ``-Dtypes`` string, read the way capi.zig reads it:
+    tags separated by commas or whitespace, and an empty record meaning every
+    type. Raises OSError/ValueError for an unreadable or invalid record.
+    """
+    tags = [t for t in re.split(r"[,\s]+", Path(marker).read_text()) if t]
+    return set(normalize_types(tags).split(",")) if tags else set(TYPE_TAGS)
+
+
+def library_is_fresh(types=None, native_dir=None, exact=False):
+    """Whether the source-checkout library has ``types`` and is current.
+
+    A library with extra types counts as fresh unless ``exact`` is true.
+    """
     native = Path(native_dir) if native_dir is not None else find_native_dir()
     if native is None:
         return False
     lib = native_lib_path(native)
     marker = marker_path(native)
-    if lib is None or not lib.is_file() or marker is None or not marker.is_file():
+    if lib is None or not lib.is_file():
+        return False
+    if marker is None or not marker.is_file():
         return False
     try:
         spec = normalize_types(types)
-        marker_text = marker.read_text().strip()
-        if marker_text != spec:
-            try:
-                if normalize_types(marker_text) != spec:
-                    return False
-            except ValueError:
-                return False
+        try:
+            built = record_types(marker)
+        except ValueError:
+            return False
+        # Extra types are fine: only a missing type forces a rebuild, so
+        # bindings that request different sets never rebuild in turn.
+        wanted = set(spec.split(","))
+        if (built != wanted) if exact else not wanted <= built:
+            return False
         lib_mtime = lib.stat().st_mtime
         return all(p.stat().st_mtime <= lib_mtime for p in _build_sources(native))
     except OSError:
         return False
 
 
+def missing_types(types, native_dir=None):
+    """Requested scalar types that Zig's ``libjabr.types`` record lacks.
+
+    An unreadable or invalid record lacks every requested type.
+    """
+    wanted = normalize_types(types).split(",")
+    native = Path(native_dir) if native_dir is not None else find_native_dir()
+    marker = marker_path(native) if native is not None else None
+    try:
+        built = record_types(marker)
+    except (TypeError, OSError, ValueError):
+        built = set()
+    return [t for t in wanted if t not in built]
+
+
+class RequestedZigError(RuntimeError):
+    """An explicitly requested Zig (``zig=`` or ``JABR_ZIG``) that cannot be
+    found or started. Unlike other build failures, the loader never turns it
+    into "using the existing library": the user asked for that Zig."""
+
+
 def find_zig(zig=None):
-    exe = zig or os.environ.get("JABR_ZIG") or "zig"
-    if os.sep in exe or (os.altsep and os.altsep in exe):
-        p = Path(exe)
-        return str(p) if p.is_file() else None
-    return shutil.which(exe)
+    exe = zig or (os.environ.get("JABR_ZIG") or "").strip() or "zig"
+    # Zig runs from inside native/, so the result is absolute (a relative
+    # path is resolved against the caller's directory here). On Windows a
+    # path without .exe also finds zig.exe, as a shell would (shutil.which
+    # only does this for paths from Python 3.12).
+    names = [exe]
+    if sys.platform.startswith("win") and not exe.lower().endswith(".exe"):
+        names.append(exe + ".exe")
+    for name in names:
+        found = shutil.which(name)
+        if found is not None and Path(found).is_file():
+            return os.path.abspath(found)
+    return None
 
 
 def build_library(types=None, zig=None, force=True, verbose=True):
     """Build ``libjabr`` in ``native/`` with Zig and return its path.
+
+    Without ``force``, the types the existing library records are kept as
+    well, so building a narrower set never drops types other bindings sharing
+    ``native/`` rely on (a library that already has them all is reused). With
+    ``force``, the build has exactly ``types``.
 
     Parameters
     ----------
@@ -166,31 +243,55 @@ def build_library(types=None, zig=None, force=True, verbose=True):
     zig:
         Zig executable path/name.  Defaults to ``JABR_ZIG`` or ``zig``.
     force:
-        Rebuild even when the marker/sources look fresh.
+        Rebuild even when the marker/sources look fresh, with exactly
+        ``types`` (dropping any other recorded types).
     verbose:
         Print a short progress line.
     """
     native = find_native_dir()
     if native is None:
         raise RuntimeError(
-            "cannot build libjabr: no native/ directory with build.zig was "
-            "found. Install from a source checkout or point JABR_LIB at an "
+            "cannot build libjabr: Jabr's native/ directory (build.zig, "
+            "include/jabr.h, src/) was not found. Install from a source checkout or point JABR_LIB at an "
             "existing libjabr shared library."
         )
     spec = normalize_types(types)
-    if not force and library_is_fresh(spec, native):
-        return native_lib_path(native)
+    if not force:
+        lib = native_lib_path(native)
+        if lib is not None and lib.is_file():
+            try:
+                have = record_types(marker_path(native))
+            except (OSError, ValueError):
+                have = set()
+            spec = normalize_types(",".join(sorted(have | set(spec.split(",")))))
+        if library_is_fresh(spec, native, exact=True):
+            return native_lib_path(native)
+    requested = zig or (os.environ.get("JABR_ZIG") or "").strip() or None
     zig_exe = find_zig(zig)
     if zig_exe is None:
+        if requested:
+            raise RequestedZigError(
+                f"cannot build libjabr: the requested Zig {requested!r} "
+                "(zig= or JABR_ZIG) was not found or is not executable"
+            )
         raise RuntimeError(
             "cannot build libjabr: Zig (0.17+) was not found. Install Zig and "
             "make sure `zig` is on PATH (or set JABR_ZIG), or set JABR_LIB to "
             "an existing libjabr shared library."
         )
-    if os.environ.get("JABR_VERBOSE", "").strip().lower() in ("0", "false", "no"):
+    # Parsed like every boolean setting: a typo is an error, not ignored.
+    raw_verbose = os.environ.get("JABR_VERBOSE") or ""
+    flag = raw_verbose.strip().lower()
+    if flag in ("0", "false", "no", "off"):
         verbose = False
+    elif flag not in ("", "1", "true", "yes", "on"):
+        raise ValueError(
+            f"JABR_VERBOSE={raw_verbose!r} is not a boolean "
+            "(use 1/true/yes/on or 0/false/no/off)"
+        )
     if verbose:
         print(f"Jabr: building libjabr ({spec}) in {native}", file=sys.stderr)
+    start = time.time()
     try:
         proc = subprocess.run(
             [zig_exe, "build", "lib", f"-Dtypes={spec}"],
@@ -200,7 +301,9 @@ def build_library(types=None, zig=None, force=True, verbose=True):
             text=True,
         )
     except OSError as exc:
-        raise RuntimeError(
+        # Zig did not start at all (as opposed to a failed build).
+        error = RequestedZigError if requested else RuntimeError
+        raise error(
             f"could not run `{zig_exe} build lib -Dtypes={spec}` in {native}: {exc}"
         ) from exc
     if proc.returncode != 0:
@@ -212,9 +315,13 @@ def build_library(types=None, zig=None, force=True, verbose=True):
     lib = native_lib_path(native)
     if lib is None or not lib.is_file():
         raise RuntimeError(f"`{zig_exe} build lib` succeeded but did not produce {lib}")
-    marker = marker_path(native)
-    marker.parent.mkdir(parents=True, exist_ok=True)
-    marker.write_text(spec)
+    # Zig keeps a cached library's old mtime when sources were touched but
+    # not changed; date the library to the build start (not now), so a source
+    # saved during the build still looks newer and triggers the next rebuild.
+    try:
+        os.utime(lib, (start, start))
+    except OSError:
+        pass
     return lib
 
 
@@ -234,7 +341,10 @@ def main(argv=None):
         "--zig", default=None, help="Zig executable (default: JABR_ZIG or zig)"
     )
     parser.add_argument(
-        "--force", action="store_true", help="rebuild even if the library looks fresh"
+        "--force",
+        action="store_true",
+        help="rebuild even if the library looks fresh, with exactly --types "
+        "(otherwise the library's recorded types are kept too)",
     )
     args = parser.parse_args(argv)
     path = build_library(types=args.types, zig=args.zig, force=args.force)

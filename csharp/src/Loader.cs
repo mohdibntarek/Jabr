@@ -14,7 +14,8 @@ internal static class Loader
     {
         if (string.IsNullOrWhiteSpace(raw)) raw = "all";
         var output = new List<string>();
-        foreach (var part in raw.Split(','))
+        // Tags are separated by commas or whitespace, as in the types record.
+        foreach (var part in raw.Split(new[] { ',', ' ', '\t', '\r', '\n' }))
         {
             var s = part.Trim().ToLowerInvariant();
             if (s.Length == 0) continue;
@@ -41,7 +42,8 @@ internal static class Loader
         {
             "1" or "true" or "yes" or "on" => true,
             "0" or "false" or "no" or "off" => false,
-            _ => defaultValue,
+            // A typo such as "flase" is an error rather than silently ignored.
+            _ => throw new JabrException($"{name}=\"{raw}\" is not a boolean (use 1/true/yes/on or 0/false/no/off)"),
         };
     }
 
@@ -52,18 +54,58 @@ internal static class Loader
         return new[] { "libjabr.so" };
     }
 
+    // Jabr's Zig source directory. Automatic builds run `zig build` there, which
+    // executes build.zig, so an unrelated Zig project must never qualify.
     private static bool IsNativeDir(string dir)
     {
-        return File.Exists(Path.Combine(dir, "build.zig"));
+        return File.Exists(Path.Combine(dir, "build.zig"))
+            && File.Exists(Path.Combine(dir, "include", "jabr.h"))
+            && File.Exists(Path.Combine(dir, "src", "capi.zig"))
+            && File.Exists(Path.Combine(dir, "src", "jabr.zig"));
     }
+
+    // Zig's types record (the raw -Dtypes string), normalized the way capi.zig
+    // reads it: tags separated by commas, spaces or tabs, and an empty record
+    // meaning every type. null when it is unreadable or invalid.
+    private static string? BuiltTypes(string nativeDir)
+    {
+        try
+        {
+            var record = File.ReadAllText(Path.Combine(nativeDir, "zig-out", "lib", "libjabr.types"));
+            var tags = record.Split(new[] { ',', ' ', '\t', '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries);
+            return NormalizeTypes(string.Join(",", tags));
+        }
+        catch (Exception e) when (e is IOException or JabrException or UnauthorizedAccessException)
+        {
+            return null;
+        }
+    }
+
+    // Whether Zig's types record is missing, invalid, or lacks a type in spec.
+    private static bool LacksTypes(string nativeDir, string spec)
+    {
+        var record = BuiltTypes(nativeDir);
+        if (record == null) return true;
+        var built = record.Split(',');
+        return spec.Split(',').Any(t => !built.Contains(t));
+    }
+
+    // Whether the normalized list built has every tag in want. A library with extra types is still fresh: only a missing type forces a
+    // rebuild, so bindings that request different sets (f64-only ones add f64)
+    // never rebuild in turn.
+    private static bool CoversTypes(string built, string want) =>
+        !want.Split(',').Except(built.Split(','), StringComparer.Ordinal).Any();
 
     private static string? FindNativeDir()
     {
         var env = Environment.GetEnvironmentVariable("JABR_NATIVE_DIR");
         if (!string.IsNullOrWhiteSpace(env))
         {
-            var p = Path.GetFullPath(env);
+            var p = Path.GetFullPath(env.Trim());
             if (IsNativeDir(p)) return p;
+            // An explicit override is never silently replaced by another tree.
+            throw new JabrException(
+                $"JABR_NATIVE_DIR={p} is not Jabr's native/ directory (it needs build.zig, include/jabr.h, src/capi.zig and src/jabr.zig)");
         }
         var candidates = new List<string>();
         foreach (var start in new[] { AppContext.BaseDirectory, Directory.GetCurrentDirectory() })
@@ -79,6 +121,8 @@ internal static class Loader
         var cwd = Directory.GetCurrentDirectory();
         candidates.Add(Path.Combine(cwd, "native"));
         candidates.Add(Path.Combine(cwd, "..", "native"));
+        // Running from inside native/ itself (IsNativeDir checks every Jabr
+        // file, so an unrelated Zig project never qualifies).
         candidates.Add(cwd);
         foreach (var c in candidates)
             if (IsNativeDir(c)) return Path.GetFullPath(c);
@@ -115,22 +159,41 @@ internal static class Loader
         return newest;
     }
 
-    private static bool Usable(string nativeDir, string lib, string spec, bool explicitTypes)
+    // Where `zig build lib` installs the shared library: Zig puts Windows DLLs
+    // in zig-out/bin (import libraries stay in zig-out/lib).
+    private static string BuiltLibDir(string nativeDir) =>
+        Path.Combine(nativeDir, "zig-out", OperatingSystem.IsWindows() ? "bin" : "lib");
+
+    private static bool Usable(string nativeDir, string lib, string required)
     {
         if (!File.Exists(lib)) return false;
-        if (explicitTypes)
-        {
-            var marker = Path.Combine(Path.GetDirectoryName(lib)!, ".jabr-types");
-            if (!File.Exists(marker)) return false;
-            if (File.ReadAllText(marker).Trim() != spec) return false;
-        }
+        // Zig records the -Dtypes selection in zig-out/lib on every platform.
+        var built = BuiltTypes(nativeDir);
+        if (built == null || !CoversTypes(built, required)) return false;
         return File.GetLastWriteTimeUtc(lib) >= NewestSourceMtime(nativeDir);
     }
 
     private static string BuildNative(string nativeDir, string spec)
     {
         var zig = Environment.GetEnvironmentVariable("JABR_ZIG");
-        if (string.IsNullOrWhiteSpace(zig)) zig = "zig";
+        var requested = !string.IsNullOrWhiteSpace(zig);
+        zig = string.IsNullOrWhiteSpace(zig) ? "zig" : zig.Trim();
+        // Zig runs inside native/, so a relative path (one with a separator; a
+        // bare name is looked up on PATH) is made absolute here first.
+        if (zig.IndexOfAny(new[] { '/', '\\' }) >= 0)
+        {
+            try
+            {
+                zig = System.IO.Path.GetFullPath(zig);
+            }
+            catch (Exception e)
+            {
+                throw new JabrException($"JABR_ZIG={zig} is not a valid path: {e.Message}", inner: e)
+                {
+                    RequestedZig = true,
+                };
+            }
+        }
         var psi = new ProcessStartInfo
         {
             FileName = zig,
@@ -141,6 +204,7 @@ internal static class Loader
         };
         psi.ArgumentList.Add("build");
         psi.ArgumentList.Add("lib");
+        var buildStart = DateTime.UtcNow;
         psi.ArgumentList.Add("-Dtypes=" + spec);
         Process? proc;
         try
@@ -149,11 +213,19 @@ internal static class Loader
         }
         catch (Exception e)
         {
-            throw new JabrException($"could not run Zig ({zig}): {e.Message}", inner: e);
+            // Zig did not start at all (as opposed to a failed build).
+            throw new JabrException($"could not run Zig ({zig}): {e.Message}", inner: e)
+            {
+                RequestedZig = requested,
+            };
         }
-        if (proc == null) throw new JabrException($"could not start Zig ({zig})");
+        if (proc == null)
+            throw new JabrException($"could not start Zig ({zig})") { RequestedZig = requested };
+        // Drain both pipes concurrently: reading them one after the other
+        // deadlocks once Zig fills the other pipe's buffer.
+        var stderrTask = proc.StandardError.ReadToEndAsync();
         var stdout = proc.StandardOutput.ReadToEnd();
-        var stderr = proc.StandardError.ReadToEnd();
+        var stderr = stderrTask.GetAwaiter().GetResult();
         proc.WaitForExit();
         if (proc.ExitCode != 0)
         {
@@ -161,11 +233,16 @@ internal static class Loader
             throw new JabrException(
                 $"`zig build lib -Dtypes={spec}` failed in {nativeDir} (exit {proc.ExitCode}):\n{detail.Trim()}");
         }
-        var lib = FindLib(Path.Combine(nativeDir, "zig-out", "lib"));
+        var lib = FindLib(BuiltLibDir(nativeDir));
         if (lib == null)
             throw new JabrException(
-                $"`zig build lib -Dtypes={spec}` succeeded but did not produce libjabr in {Path.Combine(nativeDir, "zig-out", "lib")}");
-        File.WriteAllText(Path.Combine(Path.GetDirectoryName(lib)!, ".jabr-types"), spec);
+                $"`zig build lib -Dtypes={spec}` succeeded but did not produce libjabr in {BuiltLibDir(nativeDir)}");
+        // Zig keeps a cached library's old mtime when sources were touched but
+        // not changed; date the library to the build start (not now), so a source
+        // saved during the build still looks newer and triggers the next rebuild.
+        try { File.SetLastWriteTimeUtc(lib, buildStart); }
+        catch (IOException) { }
+        catch (UnauthorizedAccessException) { }
         return lib;
     }
 
@@ -192,20 +269,47 @@ internal static class Loader
         var rawTypes = Environment.GetEnvironmentVariable("JABR_TYPES");
         var explicitTypes = !string.IsNullOrWhiteSpace(rawTypes);
         var spec = NormalizeTypes(rawTypes);
-        var lib = FindLib(Path.Combine(nativeDir, "zig-out", "lib"));
+        // These bindings call only jabr_f64_*, so f64 is always built (as R adds f64 and c64).
+        if (!spec.Split(',').Contains("f64")) spec += ",f64";
+        // The types the existing library must export: the explicit request,
+        // or f64 alone (another binding may have built it without f64).
+        var required = explicitTypes ? spec : "f64";
+        var need = explicitTypes ? $"JABR_TYPES={spec}" : "f64 (the only type the .NET bindings use)";
+        var lib = FindLib(BuiltLibDir(nativeDir));
         var autoBuild = EnvFlag("JABR_AUTO_BUILD", true);
         var force = EnvFlag("JABR_REBUILD", false);
         var needsBuild = lib == null;
         if (autoBuild && !needsBuild)
-            if (force || !Usable(nativeDir, lib!, spec, explicitTypes)) needsBuild = true;
+            if (force || !Usable(nativeDir, lib!, required)) needsBuild = true;
         if (autoBuild && needsBuild)
         {
-            try { return BuildNative(nativeDir, spec); }
-            catch (JabrException) when (lib != null) { return lib; }
+            // Keep every type the existing library exports, so a rebuild never
+            // drops types another binding sharing native/ relies on.
+            var built = lib == null ? null : BuiltTypes(nativeDir);
+            try { return BuildNative(nativeDir, built == null ? spec : NormalizeTypes(built + "," + spec)); }
+            catch (JabrException e) when (lib != null && !e.RequestedZig)
+            {
+                // A needed rebuild that fails is an error, never a reason to run
+                // the existing, older library; JABR_AUTO_BUILD=0 uses it as is.
+                throw new JabrException(
+                    $"rebuilding {lib} failed (set JABR_AUTO_BUILD=0 to use the existing library as is): {e.Message}",
+                    inner: e);
+            }
         }
-        if (lib != null) return lib;
+        if (lib != null)
+        {
+            // Also when automatic builds are off: a library lacking a required
+            // type is reported at load time. A library with no types record
+            // and no JABR_TYPES request is used as is (as in the C++, Go and
+            // Rust loaders): binding its f64 functions fails loudly if absent.
+            if ((explicitTypes || BuiltTypes(nativeDir) != null) && LacksTypes(nativeDir, required))
+                throw new JabrException(
+                    $"{lib} was not built for {need}; rebuild it with "
+                    + $"`zig build lib -Dtypes={spec}` in native/ or enable JABR_AUTO_BUILD");
+            return lib;
+        }
         throw new JabrException(
-            $"libjabr was not found in {Path.Combine(nativeDir, "zig-out", "lib")}; "
+            $"libjabr was not found in {BuiltLibDir(nativeDir)}; "
             + "build `zig build lib` in native/, set JABR_LIB, or enable JABR_AUTO_BUILD");
     }
 }

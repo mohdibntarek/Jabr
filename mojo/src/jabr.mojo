@@ -13,6 +13,7 @@ from std.ffi import (
     external_call,
 )
 from std.memory import MutOpaquePointer
+from std.os import abort
 
 
 @fieldwise_init
@@ -71,9 +72,24 @@ def _ptr_of(data: List[Float64]) -> MutOpaquePointer[MutUnsafeUntrackedOrigin]:
     )
 
 
+def _shape_matches(n: Int, rows: Int, cols: Int) -> Bool:
+    # n == rows * cols without computing the product, which could wrap.
+    if cols == 0 or rows == 0:
+        return n == 0
+    return n % cols == 0 and n // cols == rows
+
+
 def _mat_desc(
     data: List[Float64], rows: Int, cols: Int, layout: c_int = c_int(0)
-) -> JabrMatrixDesc:
+) raises -> JabrMatrixDesc:
+    # `rows`, `cols` and `data` are public fields, so re-check that the shape
+    # describes memory the list actually owns before handing it to libjabr.
+    if rows < 0 or cols < 0:
+        raise Error("Matrix: negative dimensions")
+    if not _shape_matches(len(data), rows, cols):
+        raise Error(
+            "Matrix: ", len(data), " values for a ", rows, "x", cols, " matrix"
+        )
     var ld = cols if layout == c_int(0) else rows
     return JabrMatrixDesc(
         data=_ptr_of(data),
@@ -110,26 +126,54 @@ struct Matrix:
     var data: List[Float64]
 
     def __init__(out self, rows: Int, cols: Int):
+        # Aborts on negative sizes; `zeros`, `eye` and the 3-argument
+        # constructor raise a catchable Error instead.
+        if rows < 0 or cols < 0:
+            abort("Matrix: negative dimensions")
         self.rows = rows
         self.cols = cols
         self.data = _zeros(rows * cols)
 
-    def __init__(out self, rows: Int, cols: Int, values: List[Float64]):
+    def __init__(
+        out self, rows: Int, cols: Int, values: List[Float64]
+    ) raises:
+        # Native calls trust rows/cols, so the buffer must match the shape.
+        if rows < 0 or cols < 0:
+            raise Error("Matrix: negative dimensions")
+        if not _shape_matches(len(values), rows, cols):
+            raise Error(
+                "Matrix: ", len(values), " values for a ", rows, "x", cols, " matrix"
+            )
         self.rows = rows
         self.cols = cols
         self.data = _copy_list(values)
 
+    def _index(self, i: Int, j: Int) -> Int:
+        # A column index past `cols` would silently address the next row.
+        if i < 0 or i >= self.rows or j < 0 or j >= self.cols:
+            abort("Matrix index out of bounds")
+        return i * self.cols + j
+
     def __getitem__(self, i: Int, j: Int) -> Float64:
-        return self.data[i * self.cols + j]
+        return self.data[self._index(i, j)]
 
     def __setitem__(mut self, i: Int, j: Int, value: Float64):
-        self.data[i * self.cols + j] = value
+        self.data[self._index(i, j)] = value
 
-    def get(self, i: Int, j: Int) -> Float64:
-        return self.data[i * self.cols + j]
+    def _checked(self, i: Int, j: Int) raises -> Int:
+        if i < 0 or i >= self.rows or j < 0 or j >= self.cols:
+            raise Error(
+                "Matrix: index (", i, ", ", j, ") out of bounds for ",
+                self.rows, "x", self.cols,
+            )
+        return i * self.cols + j
 
-    def set(mut self, i: Int, j: Int, value: Float64):
-        self.data[i * self.cols + j] = value
+    # `m[i, j]` aborts on a bad index like `List`; `get`/`set` raise instead.
+    def get(self, i: Int, j: Int) raises -> Float64:
+        return self.data[self._checked(i, j)]
+
+    def set(mut self, i: Int, j: Int, value: Float64) raises:
+        self.data[self._checked(i, j)] = value
 
     def flat(self, i: Int) -> Float64:
         return self.data[i]
@@ -138,7 +182,9 @@ struct Matrix:
         return self.rows * self.cols
 
     def copy(self) -> Matrix:
-        return Matrix(self.rows, self.cols, self.data)
+        var out = Matrix(self.rows, self.cols)
+        out.data = _copy_list(self.data)
+        return out^
 
     def transpose(self) -> Matrix:
         var out = Matrix(self.cols, self.rows)
@@ -167,6 +213,8 @@ struct Matrix:
 
 
 def zeros(rows: Int, cols: Int) raises -> Matrix:
+    if rows < 0 or cols < 0:
+        raise Error("zeros: negative dimensions")
     return Matrix(rows, cols)
 
 
@@ -180,6 +228,8 @@ def ones(rows: Int, cols: Int) raises -> Matrix:
 
 
 def eye(n: Int) raises -> Matrix:
+    if n < 0:
+        raise Error("eye: negative dimension")
     var out = Matrix(n, n)
     for i in range(n):
         out[i, i] = 1.0
@@ -204,6 +254,8 @@ def from_flat(values: List[Float64], rows: Int, cols: Int) raises -> Matrix:
     return Matrix(rows, cols, values)
 
 
+# Pointers are non-nullable, so an empty Optional models the null handle that
+# libjabr overwrites through its address.
 comptime WSHandle = Optional[MutOpaquePointer[MutUnsafeUntrackedOrigin]]
 
 
@@ -213,6 +265,9 @@ struct Workspace:
     var handle: WSHandle
 
     def __init__(out self, max_threads: Int = 1) raises:
+        # A negative count is an error, as in the other bindings; 0 means 1.
+        if max_threads < 0:
+            raise Error("Workspace: max_threads must be >= 0, got ", max_threads)
         var threads = max_threads
         if threads < 1:
             threads = 1
@@ -221,6 +276,8 @@ struct Workspace:
             c_size_t(threads), Pointer(to=self.handle)
         )
         _check("NewWorkspace", status)
+        if not self.handle:
+            raise Error("jabr.NewWorkspace: libjabr returned a null workspace")
 
     def __deinit__(deinit self):
         if self.handle:
@@ -245,10 +302,13 @@ struct Workspace:
         op_b: Int = 0,
         threads: Int = 1,
     ) raises -> Matrix:
-        var m = a.rows if op_a == 0 else a.cols
-        var k = a.cols if op_a == 0 else a.rows
-        var k2 = b.rows if op_b == 0 else b.cols
-        var n = b.cols if op_b == 0 else b.rows
+        # Bit 0 of an op code transposes (OP_T, OP_C); bit 1 only conjugates.
+        var ta = (op_a & 1) != 0
+        var tb = (op_b & 1) != 0
+        var m = a.cols if ta else a.rows
+        var k = a.rows if ta else a.cols
+        var k2 = b.cols if tb else b.rows
+        var n = b.rows if tb else b.cols
         if k != k2:
             raise Error("gemm: inner dimensions do not match")
         var c = Matrix(m, n)
@@ -397,8 +457,9 @@ struct Workspace:
         beta: Float64 = 0.0,
         op_a: Int = 0,
     ) raises -> List[Float64]:
-        var m = a.rows if op_a == 0 else a.cols
-        var n = a.cols if op_a == 0 else a.rows
+        var ta = (op_a & 1) != 0
+        var m = a.cols if ta else a.rows
+        var n = a.rows if ta else a.cols
         if len(x) != n:
             raise Error("gemv: vector length does not match matrix")
         var y = _zeros(m)
@@ -508,7 +569,8 @@ struct Workspace:
         _check("Cholesky", status, Int(info))
         return CholeskyFactor(_col_to_row(raw), n, Int(info))^
 
-    def lu(self, a: Matrix) raises -> LUFactor:
+    def lu(self, a: Matrix, check: Bool = True) raises -> LUFactor:
+        """LU factorization; with `check=False` a singular matrix is not an error."""
         var m = a.rows
         var n = a.cols
         var k = m if m < n else n
@@ -526,7 +588,7 @@ struct Workspace:
             Pointer(to=ad),
             Pointer(to=rawd),
             cpiv.unsafe_ptr(),
-            c_int(1),
+            c_int(1) if check else c_int(0),
             c_size_t(1),
             Pointer(to=info),
         )
@@ -820,7 +882,8 @@ struct Workspace:
     def det(self, a: Matrix) raises -> Float64:
         if a.rows != a.cols:
             raise Error("Det: matrix must be square")
-        var factor = self.lu(a)
+        # A singular matrix has determinant zero (LinearAlgebra.det).
+        var factor = self.lu(a, check=False)
         return factor.det()
 
     def solve_triangular(

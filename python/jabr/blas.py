@@ -116,6 +116,19 @@ def _mutable_mat(value, dtype):
     return work, finish
 
 
+def _same_view(a, b):
+    """Whether two arrays are exactly the same elements (same start, shape,
+    strides and dtype), so copying one into the other is a no-op. Merely
+    overlapping views (``x.T``, a shifted slice) need the copy, which NumPy
+    makes overlap-safe."""
+    return (
+        a.dtype == b.dtype
+        and a.shape == b.shape
+        and a.strides == b.strides
+        and a.__array_interface__["data"][0] == b.__array_interface__["data"][0]
+    )
+
+
 def _matrix_out(out, shape, dtype, *, copy_existing=True, avoid=()):
     """Return ``(work, finish)`` for a 2-D output array.
 
@@ -131,11 +144,28 @@ def _matrix_out(out, shape, dtype, *, copy_existing=True, avoid=()):
         raise ValueError(f"out must have shape {shape}")
     if not orig.flags.writeable:
         raise ValueError("out array is read-only")
-    arr = np.asarray(orig, dtype=dtype)
+    if not np.can_cast(dtype, orig.dtype, "same_kind"):
+        # Checked before the kernel runs: the result could not be written
+        # back (e.g. a complex result into a real out).
+        raise TypeError(
+            f"out has dtype {orig.dtype}, but the result has dtype {dtype}; "
+            "pass a matching out"
+        )
+    if copy_existing and not np.can_cast(orig.dtype, dtype, "same_kind"):
+        # The kernel reads (or keeps part of) the existing out, and the cast
+        # to the working dtype would drop data (e.g. a complex out with real
+        # inputs loses its imaginary part).
+        raise TypeError(
+            f"out has dtype {orig.dtype}, but the operation works in {dtype} and "
+            "reads out's existing values; pass a matching out or dtype="
+        )
+    # Convert only when the values are needed, so an out that is fully
+    # overwritten is never cast (no spurious ComplexWarning).
+    arr = np.asarray(orig) if orig.dtype == dtype else None
     overlaps = any(v is not None and np.shares_memory(orig, to_numpy(v)) for v in avoid)
     same = (
-        isinstance(orig, np.ndarray)
-        and orig.dtype == dtype
+        arr is not None
+        and isinstance(orig, np.ndarray)
         and orig.dtype.isnative
         and np.shares_memory(arr, orig)
         and not overlaps
@@ -144,7 +174,7 @@ def _matrix_out(out, shape, dtype, *, copy_existing=True, avoid=()):
         return arr, lambda: orig if isinstance(out, np.ndarray) else result_array(arr)
     work = np.empty(shape, dtype=dtype, order="C")
     if copy_existing:
-        np.copyto(work, arr)
+        np.copyto(work, orig, casting="same_kind")
     if isinstance(orig, np.ndarray) and orig.flags.writeable:
 
         def finish():
@@ -156,17 +186,6 @@ def _matrix_out(out, shape, dtype, *, copy_existing=True, avoid=()):
             return result_array(work)
 
     return work, finish
-
-
-def _allocate_out_matrix(out, shape, dtype, beta):
-    if out is None:
-        if beta != 0:
-            return np.zeros(shape, dtype=dtype, order="C")
-        return np.empty(shape, dtype=dtype, order="C")
-    work, _ = _matrix_out(out, shape, dtype)
-    if beta != 0 and not np.shares_memory(work, to_numpy(out)):
-        np.copyto(work, to_numpy(out))
-    return work
 
 
 # ---------------------------------------------------------------------------
@@ -744,8 +763,9 @@ def gemm(
     shape = (sa[0], sb[1])
     ws = _ensure_workspace(workspace, dt)
     threads = check_threads(threads)
+    # C is not read when beta == 0, so out need not be copied in.
     work, finish = _matrix_out(
-        out, shape, dt, copy_existing=True, avoid=(to_numpy(a), to_numpy(b))
+        out, shape, dt, copy_existing=beta != 0, avoid=(to_numpy(a), to_numpy(b))
     )
     if out is None and beta != 0:
         work.fill(0)
@@ -1038,7 +1058,7 @@ def symm(
         out,
         shape,
         dt,
-        copy_existing=True,
+        copy_existing=beta != 0,
         avoid=(to_numpy(a), to_numpy(b)),
     )
     if out is None:
@@ -1093,7 +1113,7 @@ def _trmm_solve(
         work, finish = _matrix_out(
             out, xw.shape, dt, copy_existing=False, avoid=(to_numpy(a),)
         )
-        if not np.shares_memory(work, x_np):
+        if not _same_view(work, xw):
             np.copyto(work, xw)
     fn = getattr(_capi, fn_name)
     fn(
@@ -1200,7 +1220,9 @@ def spmm(
             raise DimensionMismatch(f"spmm: B has {bw.shape[1]} cols, expected {n}")
         shape = (bw.shape[0], n)
     ws = _ensure_workspace(workspace, dt)
-    work, finish = _matrix_out(out, shape, dt, copy_existing=True, avoid=(to_numpy(b),))
+    work, finish = _matrix_out(
+        out, shape, dt, copy_existing=beta != 0, avoid=(to_numpy(b),)
+    )
     if out is None:
         work.fill(0)
     _capi.spmm(
@@ -1236,8 +1258,8 @@ def _packed_tri(
         work = np.array(xw, dtype=dt, order="C", copy=True)
         finish = lambda: result_array(work)
     else:
-        work, finish = _matrix_out(out, xw.shape, dt, copy_existing=False)
-        if not np.shares_memory(work, to_numpy(x)):
+        work, finish = _matrix_out(out, xw.shape, dt, copy_existing=False, avoid=(ap,))
+        if not _same_view(work, xw):
             np.copyto(work, xw)
     fn = getattr(_capi, fn_name)
     fn(

@@ -91,6 +91,23 @@
   .jabr_coerce_matrix(x, type, what)
 }
 
+# A matrix order: one finite, whole, non-negative number that fits an R
+# integer. as.integer() alone would truncate 2.5 or turn 1e300 into NA.
+.jabr_order <- function(n, what = "n") {
+  if (!is.numeric(n) || length(n) != 1L || !is.finite(n) || n < 0 ||
+    n != floor(n) || n > .Machine$integer.max) {
+    stop(sprintf("%s must be a non-negative whole number", what), call. = FALSE)
+  }
+  as.integer(n)
+}
+
+# Length of packed triangular storage of order n, in double precision so it
+# cannot overflow R's integers.
+.jabr_packed_len <- function(n) {
+  n <- as.numeric(n)
+  n * (n + 1) / 2
+}
+
 .jabr_as_vector <- function(x, type = NULL, what = "x") {
   if (is.null(x)) stop(sprintf("%s must not be NULL", what), call. = FALSE)
   if (is.data.frame(x)) x <- as.matrix(x)
