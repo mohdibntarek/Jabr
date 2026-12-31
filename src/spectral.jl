@@ -1947,6 +1947,17 @@ end
     end
 end
 
+# Float16 has too little exponent range below the matrix scale for the
+# relative deflation test (its products underflow); iterate in ComplexF32.
+function _s_schur_qr!(H::Matrix{ComplexF16}, Z::Union{Nothing,Matrix{ComplexF16}})
+    Hw = Matrix{ComplexF32}(H)
+    Zw = Z === nothing ? nothing : Matrix{ComplexF32}(undef, size(Z)...)
+    _s_schur_qr!(Hw, Zw)
+    copyto!(H, Hw)
+    Z === nothing || copyto!(Z, Zw)
+    return nothing
+end
+
 function _s_schur_qr!(H::Matrix{C}, Z::Union{Nothing,Matrix{C}}) where {C}
     R = real(C)
     n = size(H, 1)
@@ -1965,9 +1976,9 @@ function _s_schur_qr!(H::Matrix{C}, Z::Union{Nothing,Matrix{C}}) where {C}
         a > maxv && (maxv = a)
     end
     maxv == zero(R) && return nothing
-    # Underflow floor of the deflation test (LAPACK's floatmin/eps), kept far
-    # below the matrix scale: in Float16 floatmin/eps is about 0.06.
-    smlnum = min(floatmin(R) / epsR, epsR * epsR * maxv)
+    # Underflow floor of the deflation test, as in the real path (ComplexF16
+    # runs in ComplexF32, where floatmin/eps is far below any matrix scale).
+    smlnum = floatmin(R) / epsR
     # Run the sweep on the transposed matrix HT (HT[j,i] = H[i,j]).  A left
     # rotation of H then updates two contiguous columns of HT, while the
     # shorter right rotation stays strided.  This makes the dominant rank-2

@@ -480,7 +480,7 @@ fn dcSecularRoot(comptime R: type, d: []const R, z: []const R, rho_recip: R, lef
         }
         // f is at its rounding floor (LAPACK dlaed4: |f| <= eps * erretm):
         // Newton steps are noise from here on.
-        if (ro.leReal(ro.absVal(f), ro.mul(eight_eps, erretm))) {
+        if (!std.math.isInf(f) and ro.leReal(ro.absVal(f), ro.mul(eight_eps, erretm))) {
             converged = true;
             break;
         }
@@ -912,11 +912,18 @@ fn tridiagDC(
         fillIdentity(R, u, n, n, ldu, ro.zero(), ro.one());
         return;
     }
+    // 1/maxv overflows for a subnormal maximum; divide instead.
+    const tiny = realTiny(R, maxv);
     const invm = ro.div(ro.one(), maxv);
     i = 0;
     while (i < n) : (i += 1) {
-        d[i] = ro.mul(d[i], invm);
-        e[i] = ro.mul(e[i], invm);
+        if (tiny) {
+            d[i] = ro.div(d[i], maxv);
+            e[i] = ro.div(e[i], maxv);
+        } else {
+            d[i] = ro.mul(d[i], invm);
+            e[i] = ro.mul(e[i], invm);
+        }
     }
     try dcRec(R, allocator, wsr, d, e, u, ldu, n, threads);
     i = 0;
@@ -2399,6 +2406,38 @@ fn schurQR(
     const ops = FactorOps(C);
     const R = ops.RealScalar;
     const ro = FactorOps(R);
+    if (comptime R == f16) {
+        // f16 has too little exponent range below the matrix scale for the
+        // relative deflation test (its products underflow); iterate in f32.
+        const Cw = jabr.Complex(f32);
+        const nn = try mulSize(n, n);
+        const hw = try allocator.alloc(Cw, nn);
+        defer allocator.free(hw);
+        const zw = try allocator.alloc(Cw, if (want_z) nn else 0);
+        defer allocator.free(zw);
+        var j: usize = 0;
+        while (j < n) : (j += 1) {
+            var i: usize = 0;
+            while (i < n) : (i += 1) {
+                const x = h[i + j * ld];
+                hw[i + j * n] = .{ .re = x.re, .im = x.im };
+            }
+        }
+        try schurQR(Cw, allocator, hw.ptr, n, n, if (want_z) zw.ptr else null, n, want_z);
+        j = 0;
+        while (j < n) : (j += 1) {
+            var i: usize = 0;
+            while (i < n) : (i += 1) {
+                const x = hw[i + j * n];
+                h[i + j * ld] = .{ .re = @floatCast(x.re), .im = @floatCast(x.im) };
+                if (want_z) {
+                    const y = zw[i + j * n];
+                    z.?[i + j * ldz] = .{ .re = @floatCast(y.re), .im = @floatCast(y.im) };
+                }
+            }
+        }
+        return;
+    }
     if (want_z) fillIdentity(C, z.?, n, n, ldz, ops.zero(), ops.one());
     if (n <= 1) return;
     var maxv = ro.zero();
@@ -2414,11 +2453,9 @@ fn schurQR(
     }
     if (ro.isZero(maxv)) return;
     const epsR = std.math.floatEps(R);
-    // Underflow floor of the deflation test (LAPACK's floatmin/eps), kept far
-    // below the matrix scale: in f16 floatmin/eps is about 0.06.
-    const sml_a = ro.div(std.math.floatMin(R), epsR);
-    const sml_b = ro.mul(ro.mul(epsR, epsR), maxv);
-    const smlnum = if (ro.ltReal(sml_b, sml_a)) sml_b else sml_a;
+    // Underflow floor of the deflation test, as in the real path (f16 runs
+    // in f32 above, where floatmin/eps is far below any matrix scale).
+    const smlnum = ro.div(std.math.floatMin(R), epsR);
     const two = ro.add(ro.one(), ro.one());
     const three_four = ro.div(ro.add(ro.add(ro.one(), ro.one()), ro.one()), ro.add(ro.add(ro.one(), ro.one()), ro.add(ro.one(), ro.one())));
     // Work on the transpose HT (H(r,c) = HT[c + r*ld]) so the dominant
@@ -2706,7 +2743,7 @@ fn bidiagQR(
         // Low-precision QR sweeps lose about n eps; iterate f16 in f32 and
         // f32 in f64 (as the Julia family does), then round back.
         const Rw = if (R == f16) f32 else f64;
-        const nn = n * n;
+        const nn = try mulSize(n, n);
         const buf = allocator.alloc(Rw, n + e.len + (if (ub != null) nn else 0) + (if (vb != null) nn else 0)) catch return error.OutOfMemory;
         defer allocator.free(buf);
         const dw = buf[0..n];

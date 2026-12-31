@@ -64,7 +64,7 @@ function _s_dc_secular_root(
         end
         # f is at its rounding floor (LAPACK dlaed4: |f| <= eps * erretm):
         # Newton steps are noise from here on.
-        if abs(f) <= convert(R, 8) * epsR * erretm
+        if isfinite(f) && abs(f) <= convert(R, 8) * epsR * erretm
             converged = true
             break
         end

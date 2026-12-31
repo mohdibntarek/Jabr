@@ -429,6 +429,15 @@ end
         @test real(vc[1]) ≈ 1e-20 - 1e-17 rtol = 1e-6
         @test vc ≈ vr
     end
+    # Graded low-precision input: Float16 Schur QR runs in Float32 (its relative
+    # deflation products would underflow in Float16).
+    for T in (Float16, ComplexF16)
+        fam === Zig && !(Zig.isavailable(T) && Zig.isavailable(ComplexF16)) && continue
+        G = LinearAlgebra.Diagonal([1, 1e-3, 1e-5]) * [1 2 3; 4 5 6; 7 8 10.0]
+        ref = sort(LinearAlgebra.eigvals(G); by=real)
+        vals = sort(ComplexF64.(Jabr.eigvals(spec_wrap(fam, T.(G)))); by=real)
+        @test maximum(abs.(vals .- ref)) < 1e-2
+    end
     # A well-conditioned eigenvector matrix reconstructs at any scale.
     for s in (1e-170, 1e170)
         Fs = Jabr.EigenFactor(
