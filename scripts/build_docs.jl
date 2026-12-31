@@ -8,8 +8,8 @@
 # Usage:
 #   julia --startup-file=no scripts/build_docs.jl
 # Output:
-#   One HTML tree per language: julia/, zig/, python/, typescript/, r/, go/,
-#   rust/ and cpp/. The shared pages (overview, C ABI, architecture, ...) are
+#   One HTML tree per language: julia/, zig/, python/, typescript/, webassembly/,
+#   r/, go/, rust/, cpp/ and more. The shared pages (overview, C ABI, ...) are
 #   rendered once into each language's tree, so they keep that language's
 #   navigation. docs/site/index.html and the old top-level shared URLs
 #   (capi.html, benchmarking.html, ...) redirect into the Julia tree.
@@ -26,6 +26,7 @@ const LANGS = (
     :zig,
     :python,
     :typescript,
+    :webassembly,
     :r,
     :go,
     :rust,
@@ -42,6 +43,7 @@ const LANG_NAMES = Dict(
     :zig => "Zig",
     :python => "Python",
     :typescript => "TypeScript",
+    :webassembly => "WebAssembly",
     :r => "R",
     :go => "Go",
     :rust => "Rust",
@@ -56,10 +58,7 @@ const LANG_NAMES = Dict(
 
 # Extra selector entries that share an existing language guide.
 const LANG_ALIASES = Dict(
-    :typescript => [
-        (key=:javascript, label="JavaScript", anchor=""),
-        (key=:webassembly, label="WebAssembly", anchor=""),
-    ],
+    :typescript => [(key=:javascript, label="JavaScript", anchor="")],
     :java => [(key=:kotlin, label="Kotlin", anchor="#kotlinjvm")],
 )
 
@@ -304,6 +303,13 @@ const GUIDE_PAGES = [
         source="docs/typescript/examples.md",
         lang=:typescript,
         section=:example,
+    ),
+    (
+        slug="webassembly/index",
+        label="Quick start",
+        source="docs/webassembly/index.md",
+        lang=:webassembly,
+        section=:start,
     ),
     (
         slug="r/index",

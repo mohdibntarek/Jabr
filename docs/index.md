@@ -9,7 +9,7 @@ to other languages.
 > **New to Jabr?** Pick the guide for the language you plan to use —
 > [Julia](julia/index.md), [Zig](zig/index.md), [Python](python/index.md),
 > [R](r/index.md), [TypeScript/JavaScript](typescript/index.md),
-> [Go](go/index.md), [Rust](rust/index.md), [C++](cpp/index.md),
+> [WebAssembly](webassembly/index.md), [Go](go/index.md), [Rust](rust/index.md), [C++](cpp/index.md),
 > [C#/.NET](csharp/index.md), [Java/Kotlin/JVM](java/index.md),
 > [Swift](swift/index.md), [Fortran](fortran/index.md),
 > [F#](fsharp/index.md) or [Mojo](mojo/index.md). Each starts with
@@ -113,6 +113,19 @@ Learn the core API:
   QR and LQ factors, solves, reconstruction and determinants.
 - [Full TypeScript/JavaScript example](typescript/examples.md): one complete
   runnable program.
+
+## WebAssembly
+
+The standalone **jabr.wasm** module is the single-threaded, import-free
+`wasm32-wasi` build of `libjabr`, bundled and loaded by the
+[JS/TS wrapper](https://github.com/mohdibntarek/Jabr/blob/main/typescript/README.md).
+It runs in browsers, web workers, Node.js, Deno, Bun and any WebAssembly
+runtime with SIMD support; see the [JS/TS page](typescript/index.md) for the
+full API.
+
+[**WebAssembly quick start →**](webassembly/index.md) — build `jabr.wasm` with
+Zig, load it with `loadJabr({ target: "frontend" })`, and multiply your first
+matrices.
 
 ## R
 
