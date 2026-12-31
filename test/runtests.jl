@@ -146,6 +146,7 @@ end
 
 if jabr_group("factorizations")
     include("factorizations.jl")
+    include("spectral.jl")
 end
 
 # Ports of LinearAlgebra's BLAS-level test suites, run against both Jabr

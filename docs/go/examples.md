@@ -113,6 +113,21 @@ func main() {
 		panic("unexpected LQ reconstruction")
 	}
 
+	// Eigen and singular value decompositions.
+	eig, err := ws.EigenSym(A3) // real ascending values, orthonormal vectors
+	must(err)
+	fmt.Println("eigenvalues =", eig.Values())
+	svd, err := ws.SVD(A) // thin: U 2x2, S length 2, Vt 2x3
+	must(err)
+	svdRec, err := svd.Reconstruct()
+	must(err)
+	if math.Abs(svdRec.At(1, 2)-6) > 1e-12 {
+		panic("unexpected SVD reconstruction")
+	}
+	rank, err := jabr.MatrixRank(A, -1)
+	must(err)
+	fmt.Println("singular values =", svd.S(), "rank =", rank)
+
 	fmt.Println("All Go examples passed.")
 }
 ```

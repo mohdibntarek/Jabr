@@ -29,6 +29,10 @@ let main _ =
 
     let q, r = NumPy.qr a
     printfn "QR shapes: Q=%dx%d, R=%dx%d" q.Rows q.Cols r.Rows r.Cols
+    let eig = ws.EigenSym(spd, false) // real ascending eigenvalues
+    printfn "eigenvalues = %A" (eig.Values())
+    let svd = ws.Svd(a, false) // thin: U 2x2, S length 2, Vt 2x3
+    printfn "singular values = %A, rank = %d" (svd.S()) (NumPy.matrixRank a)
     printfn "f64 available: %b" (JabrInfo.hasType "f64")
     0
 ```

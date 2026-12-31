@@ -72,6 +72,15 @@ fmt.Println(C.At(0, 0), Av[0], dot, nrm) // 4 6 3 1.732...
 | `LU(a)` | `(P, L, U)` with `P * L * U == a` and `P` a dense permutation matrix. |
 | `LQ(a)` | `(L, Q)` with `a == L * Q`. |
 | `LDLT(a)` | `(L, D, p)` with `a[p, p] == L * D * L^H` and 0-based `p`. |
+| `Eig(a)` | `(w, v)` with `[]complex128` eigenvalues and `*Matrix[complex128]` unit-norm eigenvectors (`numpy.linalg.eig`). |
+| `Eigvals(a)` | Complex eigenvalues only. |
+| `Eigh(a)` | `(w, v)` with real ascending `w` and orthonormal `v`, reading the lower triangle (`numpy.linalg.eigh`, `UPLO="L"`). |
+| `Eigvalsh(a)` | Real ascending eigenvalues only (lower triangle). |
+| `SVD(a, fullMatrices)` | `(U, S, Vt)` with descending `S` (`numpy.linalg.svd`); thin when `fullMatrices` is false. |
+| `SVDVals(a)` | Singular values only. |
+| `Cond(a)` | 2-norm condition number `S[0]/S[k-1]` (`+Inf` when the smallest singular value is exactly zero). |
+| `MatrixRank(a, tol)` | Singular values above `tol`; a negative `tol` selects `S[0]*max(m, n)*eps`. |
+| `Pinv(a, rcond)` | Moore–Penrose pseudo-inverse via the thin SVD; a negative `rcond` selects NumPy's default `1e-15`. |
 | `SolveTriangular(a, b, opts)` | Solve a triangular system for a vector right-hand side via TRSM. |
 | `SolveTriangularMat(a, b, opts)` | Solve a triangular system for a matrix right-hand side via TRSM. |
 
@@ -97,6 +106,13 @@ T, _ := jabr.Array([]float64{2, 0, 1, 4}, 2, 2)
 B, _ := jabr.Array([]float64{2, 4, 5, 6}, 2, 2)
 X, _ := jabr.SolveTriangularMat(T, B, &jabr.SolveTriangularOptions{Lower: true})
 fmt.Println(X.At(0, 0)) // 1
+
+w, V, _ := jabr.Eigh(A)               // real ascending eigenvalues
+lambda, _ := jabr.Eigvals(A)          // complex eigenvalues
+U2, S, Vt, _ := jabr.SVD(A, false)    // thin SVD
+kappa, _ := jabr.Cond(A)
+Ap, _ := jabr.Pinv(A, -1)
+fmt.Println(w, V.Rows, lambda, U2.Rows, S, Vt.Cols, kappa, Ap.At(0, 0))
 ```
 
 These convenience functions create or reuse the shared default workspace and
@@ -119,6 +135,8 @@ Both styles share the same `Matrix[T]` type and kernels:
 | QR | `ws.QR(a)` returns `*QRFactor[T]` | `jabr.QR(a)` returns `(Q, R)` |
 | LDLT | `ws.LDLT(a)` returns `*LDLTFactor[T]` | `jabr.LDLT(a)` returns `(L, D, p)` |
 | LQ | `ws.LQ(a)` returns `*LQFactor[T]` | `jabr.LQ(a)` returns `(L, Q)` |
+| Eigen | `ws.Eigen(a)` / `ws.EigenSym(a)` return factor objects | `jabr.Eig(a)` / `jabr.Eigh(a)` return `(w, v)` |
+| SVD | `ws.SVD(a)` returns a thin `*SVDFactor[T]` | `jabr.SVD(a, true)` returns full `(U, S, Vt)` |
 | Dot | `ws.Dot(x, y)` (unconjugated) | `jabr.DotVec(x, y)` (unconjugated); `jabr.Vdot` conjugates |
 | Norm | `ws.Nrm2(x)`, `ws.Norm(x)` | `jabr.Norm(x)`, `jabr.MatrixNorm(a)` |
 | Threads/lifetime | Choose `Workspace[T]` and options | Shared per-type default workspace; use `Workspace` for control |
@@ -126,9 +144,10 @@ Both styles share the same `Matrix[T]` type and kernels:
 ## Scope and limits
 
 Jabr implements dense linear algebra: matrices, BLAS levels 1–3, dense
-Cholesky/LDLT/LU/QR/LQ, solves, norms and basic array creation. There are no
-SVD, eigenvalue, Schur or QR-rank kernels, so NumPy functions such as `svd`,
-`eig`, `eigvals`, `cond` and `pinv` are intentionally not present. Structured
+Cholesky/LDLT/LU/QR/LQ, symmetric/Hermitian and general eigendecompositions,
+the SVD, solves, norms and basic array creation. `MatrixNorm` is the Frobenius
+norm; the spectral norm is `SVDVals(a)[0]`. There are no Schur, generalized
+eigenvalue or QR-rank kernels. Structured
 and packed inputs are available through the explicit BLAS methods and the C
 ABI rather than through NumPy-style wrapper objects.
 
@@ -136,6 +155,6 @@ ABI rather than through NumPy-style wrapper objects.
 
 All functions return errors as `*jabr.Error` (or `error`) with the same status
 codes as the workspace API. Check `jabr.IsSingular(err)` and
-`jabr.IsNotPositiveDefinite(err)`, and inspect `err.Info` for the 1-based
+`jabr.IsNotPositiveDefinite(err)` or `jabr.IsNoConvergence(err)`, and inspect `err.Info` for the 1-based
 failing pivot. See [Operations and BLAS](operations.md#errors-and-status-codes)
 for the complete status table.

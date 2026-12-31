@@ -66,10 +66,11 @@ def main() raises:
   conversions, transformations and library helpers.
 - [Operations and BLAS](operations.md): `Workspace`, BLAS routines,
   LinearAlgebra-style helpers, threads and errors.
-- [Dense factorizations](factorizations.md): Cholesky, LDLT, LU, QR and LQ
-  factor structs, solves, reconstruction and determinants.
-- [NumPy-style API](numpy.md): creation, products, norms, factorizations and
-  triangular solves in `jabr_numpy`.
+- [Dense factorizations](factorizations.md): Cholesky, LDLT, LU, QR, LQ,
+  symmetric/general eigen and SVD factor structs, solves, reconstruction and
+  determinants.
+- [NumPy-style API](numpy.md): creation, products, norms, factorizations,
+  eigen/SVD helpers and triangular solves in `jabr_numpy`.
 - [Full example](examples.md): one complete runnable program.
 
 ## License

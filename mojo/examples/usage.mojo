@@ -18,3 +18,10 @@ def main() raises:
 
     var qr = ws.qr(a, False)
     print("QR shapes:", qr.q().rows, qr.q().cols, qr.r().rows, qr.r().cols)
+
+    var eig = ws.eigen_sym(spd)
+    var w = eig.values()
+    print("Symmetric eigenvalues =", w[0], w[1], w[2])
+    var svd = ws.svd(a)
+    var s = svd.s()
+    print("Singular values =", s[0], s[1], "U:", svd.u().rows, "x", svd.u().cols)

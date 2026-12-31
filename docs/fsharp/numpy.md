@@ -31,6 +31,11 @@ let b = NumPy.array2D (array2D [ [ 1.0; 2.0 ]; [ 3.0; 4.0 ] ])
   permutation)
 - `lu` (returns `(P, L, U)`), `lq` (returns `(L, Q)`), `ldlt`
 - `solveTriangular` and `solveTriangularVec` with an explicit `lower` flag
+- `eig` (returns `(Complex[], Complex[,])`) and `eigvals`
+- `eigh` (returns `(double[], Matrix)` with ascending eigenvalues from the
+  lower triangle, like NumPy's `UPLO="L"`) and `eigvalsh`
+- `svd` (returns full `(U, S, Vh)`), `svdThin` and `svdvals`
+- `cond`, `matrixRank` and `pinv` (default NumPy tolerances)
 
 ```fsharp
 let spd = NumPy.array [| [| 4.0; 1.0; 0.0 |]; [| 1.0; 4.0; 1.0 |]; [| 0.0; 1.0; 4.0 |] |]
@@ -40,6 +45,9 @@ let q, r = NumPy.qr spd
 let p, l2, u2 = NumPy.lu spd
 let tri = NumPy.solveTriangularVec (NumPy.array [| [| 2.0; 0.0 |]; [| 1.0; 4.0 |] |]) [| 2.0; 5.0 |] true
 printfn "slogdet=(%g, %g), L00=%g, tri=%A" sign logabs l.[0, 0] tri
+let w, v = NumPy.eigh spd
+let us, s, vh = NumPy.svdThin spd
+printfn "w=%A, cond=%g, rank=%d" w (NumPy.cond spd) (NumPy.matrixRank spd)
 ```
 
 ## Library information

@@ -4,7 +4,7 @@ import Jabr
 final class JabrTests: XCTestCase {
     func testLinearAlgebra() throws {
         try JabrInfo.load()
-        XCTAssertEqual(try JabrInfo.version(), 3)
+        XCTAssertEqual(try JabrInfo.version(), 4)
         XCTAssertTrue(try JabrInfo.hasType("f64"))
         XCTAssertEqual(try JabrInfo.scalarSize("f64"), 8)
 
@@ -184,5 +184,74 @@ final class JabrTests: XCTestCase {
                                             [2.0, 5.0], lower: true)
         XCTAssertEqual(tri[0], 1.0, accuracy: 1e-12)
         XCTAssertEqual(tri[1], 1.0, accuracy: 1e-12)
+    }
+
+    func testSpectral() throws {
+        let ws = try Workspace(maxThreads: 1)
+        let sym = Matrix([[2.0, 1.0, 0.0], [1.0, 3.0, 1.0], [0.0, 1.0, 4.0]])
+        let es = try ws.eigenSym(sym)
+        let w = es.values()
+        XCTAssertTrue(es.hermitian && w[0] <= w[1] && w[1] <= w[2])
+        let esRec = try es.reconstruct()
+        for i in 0..<3 {
+            for j in 0..<3 {
+                XCTAssertEqual(esRec[i, j], sym[i, j], accuracy: 1e-10)
+            }
+        }
+        XCTAssertEqual(try ws.eigvalsSym(sym, lower: true)[2], w[2], accuracy: 1e-12)
+
+        let rot = Matrix([[0.0, -1.0], [1.0, 0.0]])
+        let eg = try ws.eigen(rot)
+        XCTAssertFalse(eg.hermitian)
+        XCTAssertEqual(eg.valuesIm()[0], 1.0, accuracy: 1e-12)
+        XCTAssertEqual(eg.valuesIm()[1], -1.0, accuracy: 1e-12)
+        let egRec = try eg.reconstruct()
+        for i in 0..<2 {
+            for j in 0..<2 {
+                XCTAssertEqual(egRec.re[i, j], rot[i, j], accuracy: 1e-10)
+                XCTAssertEqual(egRec.im[i, j], 0.0, accuracy: 1e-10)
+            }
+        }
+        XCTAssertEqual(try ws.eigvals(rot).re.count, 2)
+
+        let a = Matrix([[3.0, 2.0, 2.0], [2.0, 3.0, -2.0]])
+        let sv = try ws.svd(a)
+        XCTAssertFalse(sv.full)
+        XCTAssertEqual(try sv.U().cols, 2)
+        XCTAssertEqual(try sv.Vt().rows, 2)
+        XCTAssertEqual(sv.S()[0], 5.0, accuracy: 1e-12)
+        XCTAssertEqual(sv.S()[1], 3.0, accuracy: 1e-12)
+        let svRec = try sv.reconstruct()
+        for i in 0..<2 {
+            for j in 0..<3 {
+                XCTAssertEqual(svRec[i, j], a[i, j], accuracy: 1e-10)
+            }
+        }
+        let svFull = try ws.svd(a, full: true)
+        XCTAssertEqual(try svFull.Vt().rows, 3)
+        XCTAssertEqual(try svFull.V().cols, 3)
+        XCTAssertEqual(try ws.svdvals(a)[0], 5.0, accuracy: 1e-12)
+        XCTAssertThrowsError(try ws.eigen(a)) { error in
+            XCTAssertEqual((error as? JabrError)?.status, 2)
+        }
+
+        let (hw, hv) = try NumPy.eigh(sym)
+        XCTAssertEqual(hw[0], try NumPy.eigvalsh(sym)[0])
+        XCTAssertEqual(hv.rows, 3)
+        XCTAssertEqual(try NumPy.eig(rot).valuesIm()[0], 1.0, accuracy: 1e-12)
+        XCTAssertEqual(try NumPy.eigvals(rot).im.count, 2)
+        let full = try NumPy.svd(a)
+        XCTAssertEqual(full.u.rows, 2)
+        XCTAssertEqual(full.vh.rows, 3)
+        XCTAssertEqual(try NumPy.svd(a, fullMatrices: false).vh.rows, 2)
+        XCTAssertEqual(try NumPy.svdvals(a)[1], 3.0, accuracy: 1e-12)
+        XCTAssertEqual(try NumPy.cond(a), 5.0 / 3.0, accuracy: 1e-12)
+        XCTAssertEqual(try NumPy.matrixRank(Matrix([[1.0, 2.0], [2.0, 4.0]])), 1)
+        let apa = try NumPy.matmul(try NumPy.matmul(a, try NumPy.pinv(a)), a)
+        for i in 0..<2 {
+            for j in 0..<3 {
+                XCTAssertEqual(apa[i, j], a[i, j], accuracy: 1e-10)
+            }
+        }
     }
 }

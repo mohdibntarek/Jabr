@@ -10,8 +10,9 @@
 **Jabr** is a self-contained matrix algebra library implemented independently in
 Julia and Zig, with Python, R, TypeScript, JavaScript, WebAssembly, Go, Rust,
 C++, C#/.NET, Java, Kotlin/JVM, Swift, Fortran, F#, and Mojo bindings to the
-Zig implementation. BLAS levels 1–3 and dense factorizations are implemented
-from scratch; no host BLAS or LAPACK library is called.
+Zig implementation. BLAS levels 1–3, dense factorizations and eigen/SVD
+decompositions are implemented from scratch; no host BLAS or LAPACK library is
+called.
 
 ## Documentation
 

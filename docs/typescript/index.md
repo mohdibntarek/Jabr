@@ -76,7 +76,9 @@ const native = await loadJabr({
 
 `target: "auto"` (the default) uses the WASI module in browsers/workers and
 tries the native library in server runtimes, falling back to WASI if no
-library can be built or found. `mode` is accepted as an alias for `target`.
+library can be built or found. A native library that is found but reports a
+different C ABI version raises a `JabrError` instead of falling back. `mode`
+is accepted as an alias for `target`.
 
 ### Backend: native C ABI (not WASI), multithreaded
 
@@ -248,7 +250,8 @@ uncompiled type throw an error explaining how to rebuild.
 3. [BLAS](blas.md): the `Jabr.BLAS` namespace and the explicit BLAS-3 sugar.
 4. [NumPy-style API](numpy.md): arrays, `matmul`/`dot`, `numpy.linalg`, and
    Julia vs NumPy differences.
-5. [Dense factorizations](factorizations.md): Cholesky, LDLᵀ, LU, QR and LQ.
+5. [Dense factorizations](factorizations.md): Cholesky, LDLᵀ, LU, QR and LQ,
+   eigen and SVD.
 6. [Full example](examples.md): one complete runnable program.
 
 ## License

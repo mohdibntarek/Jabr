@@ -1,3 +1,5 @@
+using System.Numerics;
+
 namespace Jabr;
 
 /// <summary>NumPy-style static API for double-precision matrices.</summary>
@@ -111,6 +113,84 @@ public static class NumPy
     }
 
     public static LDLTFactor Ldlt(Matrix a) => Workspace.DefaultWorkspace.Ldlt(a);
+
+    /// <summary>Complex eigenpairs (numpy.linalg.eig).</summary>
+    public static (Complex[] W, Complex[,] V) Eig(Matrix a)
+    {
+        var f = Workspace.DefaultWorkspace.Eigen(a);
+        return (f.Values(), f.Vectors());
+    }
+
+    /// <summary>Complex eigenvalues (numpy.linalg.eigvals).</summary>
+    public static Complex[] Eigvals(Matrix a) => Workspace.DefaultWorkspace.Eigvals(a);
+
+    /// <summary>Symmetric eigenpairs with real ascending W; reads the lower triangle by
+    /// default (numpy.linalg.eigh, UPLO="L").</summary>
+    public static (double[] W, Matrix V) Eigh(Matrix a, bool lower = true)
+    {
+        var f = Workspace.DefaultWorkspace.EigenSym(a, lower);
+        return (f.Values(), f.Vectors());
+    }
+
+    /// <summary>Real ascending eigenvalues (numpy.linalg.eigvalsh, UPLO="L").</summary>
+    public static double[] Eigvalsh(Matrix a, bool lower = true)
+        => Workspace.DefaultWorkspace.EigvalsSym(a, lower);
+
+    /// <summary>SVD factors with descending S (numpy.linalg.svd); square U and Vh unless
+    /// <paramref name="fullMatrices"/> is false.</summary>
+    public static (Matrix U, double[] S, Matrix Vh) Svd(Matrix a, bool fullMatrices = true)
+    {
+        var f = Workspace.DefaultWorkspace.Svd(a, fullMatrices);
+        return (f.U(), f.S(), f.Vt());
+    }
+
+    /// <summary>Singular values in descending order (numpy.linalg.svdvals).</summary>
+    public static double[] Svdvals(Matrix a) => Workspace.DefaultWorkspace.Svdvals(a);
+
+    /// <summary>2-norm condition number S[0]/S[k-1]; +Inf when S[k-1] is exactly zero
+    /// (numpy.linalg.cond).</summary>
+    public static double Cond(Matrix a)
+    {
+        var s = Svdvals(a);
+        if (s.Length == 0) throw new JabrException("cond: empty matrix");
+        double smin = s[^1];
+        return smin == 0.0 ? double.PositiveInfinity : s[0] / smin;
+    }
+
+    /// <summary>Number of singular values above <paramref name="tol"/>; a negative tol
+    /// selects S[0]*max(m, n)*eps (numpy.linalg.matrix_rank).</summary>
+    public static int MatrixRank(Matrix a, double tol = -1)
+    {
+        if (double.IsNaN(tol)) throw new ArgumentException("MatrixRank: tol is NaN", nameof(tol));
+        var s = Svdvals(a);
+        if (s.Length == 0) return 0;
+        if (tol < 0) tol = s[0] * Math.Max(a.Rows, a.Cols) * Eps;
+        int r = 0;
+        foreach (var v in s) if (v > tol) ++r;
+        return r;
+    }
+
+    private const double Eps = 2.220446049250313e-16;
+
+    /// <summary>Moore-Penrose pseudo-inverse via the thin SVD; singular values at or below
+    /// rcond*S[0] are dropped, and a negative rcond selects NumPy's default 1e-15
+    /// (numpy.linalg.pinv).</summary>
+    public static Matrix Pinv(Matrix a, double rcond = -1)
+    {
+        if (double.IsNaN(rcond)) throw new ArgumentException("Pinv: rcond is NaN", nameof(rcond));
+        var ws = Workspace.DefaultWorkspace;
+        var f = ws.Svd(a, false);
+        var s = f.S();
+        if (rcond < 0) rcond = 1e-15;
+        double cutoff = s.Length == 0 ? 0.0 : rcond * s[0];
+        var v = f.V();
+        for (int j = 0; j < s.Length; ++j)
+        {
+            double scale = s[j] > cutoff ? 1.0 / s[j] : 0.0;
+            for (int i = 0; i < v.Rows; ++i) v[i, j] *= scale;
+        }
+        return ws.Mul(v, f.U().Transpose());
+    }
 
     public static double[] SolveTriangular(Matrix a, double[] b, bool lower = false)
         => Workspace.DefaultWorkspace.SolveTriangular(a, b, lower);

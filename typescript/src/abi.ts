@@ -1058,6 +1058,9 @@ export interface CallOptions {
   threads?: number;
 }
 
+/** C ABI version of libjabr / jabr.wasm that these bindings require. */
+export const ABI_VERSION = 4;
+
 export class ABI {
   readonly runtime: Runtime;
   readonly version: number;
@@ -1066,6 +1069,12 @@ export class ABI {
     this.runtime = runtime;
     const res = runtime.invokeGlobal("jabr_version", [], "i32");
     this.version = Number(res.value);
+    if (this.version !== ABI_VERSION) {
+      const rebuild = runtime.target === "frontend" ? "zig build wasi" : "zig build lib";
+      throw new JabrError(
+        `${runtime.target} library has ABI version ${this.version}; expected ${ABI_VERSION} (rebuild with \`${rebuild}\`)`,
+      );
+    }
   }
 
   get target(): "frontend" | "backend" {

@@ -27,6 +27,15 @@ print(matmul(a, b))
 - `solve`, `solve_vec`, `inv`, `det`, `slogdet` (returns `(sign, logabsdet)`)
 - `cholesky`, `qr`, `qr_pivoted`, `lu`, `lq`, `ldlt`
 - `solve_triangular`, `solve_triangular_vec`
+- `eig(a)` returns an `EigenFactor`; `eigvals(a)` returns `(re, im)` lists
+- `eigh(a)` returns `(w, v)` with ascending `w`; `eigvalsh(a)` returns `w`.
+  Both read the **lower** triangle by default like NumPy (`UPLO="L"`); pass
+  `False` to read the upper triangle
+- `svd(a)` returns `(u, s, vh)` with square `u`/`vh` (`full_matrices=True`);
+  `svd(a, False)` is the thin SVD. `svdvals(a)` returns the descending `s`
+- `cond(a)` (2-norm, `+inf` when the smallest singular value is exactly zero), `matrix_rank(a, tol=-1.0)`
+  (a negative `tol` selects `s[0]*max(m, n)*eps`) and `pinv(a, rcond=-1.0)`
+  (a negative `rcond` selects NumPy's default `1e-15`)
 
 ```mojo
 from jabr_numpy import *
@@ -41,6 +50,10 @@ var q, r = qr(spd)
 var p, l, u = lu(spd)
 var ld = ldlt(spd)
 print(ld.success())
+var wv = eigh(spd)
+print(wv[0], svdvals(spd), cond(spd), matrix_rank(spd))
+var usv = svd(spd)
+print(usv[1], pinv(spd))
 ```
 
 The high-level Mojo API uses `Float64`; other scalar types are available

@@ -4,15 +4,18 @@ Header-only C++17 bindings to **Jabr**, the self-contained Zig matrix algebra
 library (`libjabr`). The wrapper provides dynamic row-major `Matrix<T>` and
 `Vector<T>` (with `MatrixF32`, `MatrixF64`, `MatrixC32`, `MatrixC64` and
 matching `Vector*` aliases), BLAS levels 1–3, dense Cholesky/LDLT/LU/QR/LQ
-factorizations, and two APIs:
+factorizations, eigen and singular value decompositions, and two APIs:
 
 - **Julia `LinearAlgebra`-style API:** `A.cholesky()`, `A.ldlt()`, `A.lu()`,
-  `A.qr()`, `A.lq()`, factor objects (`L()`, `U()`, `D()`, `Q()`, `R()`, `P()`,
-  `solve`, `reconstruct`, `det`), and `solve`, `det`, `inv`.
+  `A.qr()`, `A.lq()`, `A.eigen()`, `A.eigen_sym()`, `A.svd()`, factor objects
+  (`L()`, `U()`, `D()`, `Q()`, `R()`, `P()`, `values()`, `vectors()`, `S()`,
+  `Vt()`, `solve`, `reconstruct`, `det`), and `solve`, `det`, `inv`,
+  `eigvals`, `svdvals`.
 - **NumPy-style API:** top-level `jabr::matmul`, `dot`, `vdot`, `outer`,
   `norm`, `slogdet`, `zeros<T>`, `ones<T>`, `eye<T>`, `array<T>`, and the
   array-returning `jabr::linalg::cholesky`, `qr`, `lu`, `lq`, `ldlt`,
-  `solve_triangular`, `solve`, `inv`, `det`.
+  `eig`, `eigh`, `eigvals`, `eigvalsh`, `svd`, `svdvals`, `cond`,
+  `matrix_rank`, `pinv`, `solve_triangular`, `solve`, `inv`, `det`.
 
 ## Install and build
 

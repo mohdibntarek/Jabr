@@ -62,16 +62,28 @@ func NewMatrixFromSlice[T Scalar](data []T, rows, cols int) (*Matrix[T], error) 
 
 // WrapMatrix wraps a caller-owned slice as a strided matrix without copying.
 func WrapMatrix[T Scalar](data []T, rows, cols, ld int, layout Layout) (*Matrix[T], error) {
+	m := &Matrix[T]{Data: data, Rows: rows, Cols: cols, Ld: ld, Layout: layout}
+	if err := m.validate("WrapMatrix"); err != nil {
+		return nil, err
+	}
+	return m, nil
+}
+
+// validate checks that the shape, layout and leading dimension are consistent
+// and that Data covers the whole span, so a hand-built Matrix can never make
+// libjabr read or write past the Go slice.
+func (m *Matrix[T]) validate(op string) error {
+	rows, cols, ld, layout := m.Rows, m.Cols, m.Ld, m.Layout
 	if rows < 0 || cols < 0 || (layout != RowMajorLayout && layout != ColMajorLayout) {
-		return nil, &Error{Op: "WrapMatrix", Status: StatusInvalidArgument}
+		return &Error{Op: op, Status: StatusInvalidArgument}
 	}
 	needLd := cols
 	if layout == ColMajorLayout {
 		needLd = rows
 	}
 	if ld < needLd || (rows > 0 && cols > 0 && ld < 1) {
-		return nil, &Error{
-			Op:     "WrapMatrix",
+		return &Error{
+			Op:     op,
 			Status: StatusInvalidArgument,
 			Err:    fmt.Errorf("leading dimension %d is too small (need at least %d)", ld, needLd),
 		}
@@ -84,14 +96,14 @@ func WrapMatrix[T Scalar](data []T, rows, cols, ld int, layout Layout) (*Matrix[
 			need = (cols-1)*ld + rows
 		}
 	}
-	if len(data) < need {
-		return nil, &Error{
-			Op:     "WrapMatrix",
+	if len(m.Data) < need {
+		return &Error{
+			Op:     op,
 			Status: StatusInvalidArgument,
-			Err:    fmt.Errorf("data length %d is smaller than required span %d", len(data), need),
+			Err:    fmt.Errorf("data length %d is smaller than required span %d", len(m.Data), need),
 		}
 	}
-	return &Matrix[T]{Data: data, Rows: rows, Cols: cols, Ld: ld, Layout: layout}, nil
+	return nil
 }
 
 // RowMajor wraps a row-major slice without copying.

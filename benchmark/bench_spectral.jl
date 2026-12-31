@@ -1,0 +1,286 @@
+# Dense spectral benchmark: Jabr.Julia and Jabr.Zig against LAPACK
+# (LinearAlgebra's standard-library reference).
+#
+# Benchmarks symmetric/Hermitian and general eigenvalue decompositions, their
+# values-only entry points, and SVD / singular values on dense matrices at
+# 1 and multiple threads.  Every candidate runs in its own Julia worker
+# process for each thread count, like bench_dense_factorizations.jl.
+#
+# Usage:
+#   julia --startup-file=no --project=. benchmark/bench_spectral.jl
+#   julia --startup-file=no --project=. benchmark/bench_spectral.jl --full
+#   julia --startup-file=no --project=. benchmark/bench_spectral.jl --threads=1 --sizes=128,256 --reps=1 --rounds=1
+
+using Jabr
+using Printf
+using LinearAlgebra
+
+const PKG_DIR = normpath(joinpath(@__DIR__, ".."))
+
+function parse_list(arg, default)
+    for a in ARGS
+        startswith(a, "--$(arg)=") || continue
+        s = a[(length("--$(arg)=") + 1):end]
+        parts = [strip(x) for x in split(s, ',') if !isempty(strip(x))]
+        isempty(parts) && error("empty --$(arg)= list")
+        return parts
+    end
+    return default
+end
+
+function parse_int_list(arg, default)
+    vals = parse_list(arg, nothing)
+    vals === nothing && return default
+    return Tuple(parse(Int, v) for v in vals)
+end
+
+function parse_type_list()
+    names = parse_list("types", ["Float64", "Float32", "ComplexF64", "ComplexF32"])
+    out = DataType[]
+    table = Dict(
+        "Float64" => Float64,
+        "Float32" => Float32,
+        "ComplexF64" => ComplexF64,
+        "ComplexF32" => ComplexF32,
+        "Float16" => Float16,
+        "ComplexF16" => Complex{Float16},
+    )
+    for n in names
+        haskey(table, n) || error("unknown type $n; use one of $(join(keys(table), ", "))")
+        push!(out, table[n])
+    end
+    return Tuple(out)
+end
+
+function parse_worker()
+    for a in ARGS
+        startswith(a, "--worker=") && return a[(length("--worker=") + 1):end]
+    end
+    return nothing
+end
+
+function dense_data(::Type{T}, n::Int, seed::Real) where {T}
+    return [
+        T(
+            sin(1.7 * (i + 3j) + 0.31 * i * j + seed) +
+            0.7 * cos(0.43 * i * i - 0.27 * j * j + 0.11 * i * j + 2seed) +
+            (
+                if T <: Complex
+                    im * (
+                        cos(0.9 * (i + 2j) - 1.1 * seed) +
+                        0.5 * sin(0.17 * i * j + 0.3 * i - 0.5 * j)
+                    )
+                else
+                    0.0
+                end
+            ),
+        ) for i in 1:n, j in 1:n
+    ]
+end
+
+eye_like(::Type{T}, n::Int) where {T} = T[i == j ? one(T) : zero(T) for i in 1:n, j in 1:n]
+
+function worker_main(candidate::String, threads_list, types, sizes, reps::Int)
+    if candidate == "lapack"
+        LinearAlgebra.BLAS.set_num_threads(1)
+    end
+    for th in threads_list
+        candidate == "lapack" && LinearAlgebra.BLAS.set_num_threads(th)
+        for T in types
+            tname = string(T)
+            ws = if candidate == "julia"
+                Jabr.JuliaBlas3.Workspace(T, th)
+            elseif candidate == "zig"
+                Jabr.Zig.Workspace{T}(th)
+            else
+                nothing
+            end
+            for n in sizes
+                A = dense_data(T, n, 3.0)
+                Ag = dense_data(T, n, 5.0) + T(2) * eye_like(T, n)
+                H = dense_data(T, n, 6.0)
+                H = H + H' + T(0.5) * eye_like(T, n)
+                if candidate == "lapack"
+                    ops = (
+                        ("eigen_sym", () -> eigen(Hermitian(copy(H)))),
+                        ("eigvals_sym", () -> eigvals(Hermitian(copy(H)))),
+                        ("eigen_gen", () -> eigen(copy(Ag))),
+                        ("eigvals_gen", () -> eigvals(copy(Ag))),
+                        ("svd", () -> svd(copy(A))),
+                        ("svdvals", () -> svdvals(copy(A))),
+                    )
+                elseif candidate == "julia"
+                    Hm = Jabr.ColMajorMatrix(H)
+                    Agm = Jabr.ColMajorMatrix(Ag)
+                    Am = Jabr.ColMajorMatrix(A)
+                    ops = (
+                        (
+                            "eigen_sym",
+                            () -> Jabr.eigen(Hm; hermitian=true, threads=th, ws=ws),
+                        ),
+                        (
+                            "eigvals_sym",
+                            () -> Jabr.eigvals(Hm; hermitian=true, threads=th, ws=ws),
+                        ),
+                        ("eigen_gen", () -> Jabr.eigen(Agm; threads=th, ws=ws)),
+                        ("eigvals_gen", () -> Jabr.eigvals(Agm; threads=th, ws=ws)),
+                        ("svd", () -> Jabr.svd(Am; threads=th, ws=ws)),
+                        ("svdvals", () -> Jabr.svdvals(Am; threads=th, ws=ws)),
+                    )
+                else
+                    Hm = Jabr.Zig.ColMajorMatrix{T}(H)
+                    Agm = Jabr.Zig.ColMajorMatrix{T}(Ag)
+                    Am = Jabr.Zig.ColMajorMatrix{T}(A)
+                    ops = (
+                        (
+                            "eigen_sym",
+                            () -> Jabr.eigen(Hm; hermitian=true, threads=th, ws=ws),
+                        ),
+                        (
+                            "eigvals_sym",
+                            () -> Jabr.eigvals(Hm; hermitian=true, threads=th, ws=ws),
+                        ),
+                        ("eigen_gen", () -> Jabr.eigen(Agm; threads=th, ws=ws)),
+                        ("eigvals_gen", () -> Jabr.eigvals(Agm; threads=th, ws=ws)),
+                        ("svd", () -> Jabr.svd(Am; threads=th, ws=ws)),
+                        ("svdvals", () -> Jabr.svdvals(Am; threads=th, ws=ws)),
+                    )
+                end
+                for (opname, f) in ops
+                    f()
+                    GC.gc()
+                    GC.enable(false)
+                    best = Inf
+                    try
+                        for _ in 1:reps
+                            t = @elapsed f()
+                            best = min(best, t)
+                        end
+                    finally
+                        GC.enable(true)
+                    end
+                    @printf("ROW\t%d\t%s\t%s\t%d\t%.6f\n", th, tname, opname, n, 1e3 * best)
+                    flush(stdout)
+                end
+            end
+            if candidate == "zig"
+                close(ws)
+                GC.gc()
+            end
+        end
+    end
+    return nothing
+end
+
+worker = parse_worker()
+if worker !== nothing
+    types = parse_type_list()
+    sizes = parse_int_list("sizes", (64, 128, 256))
+    reps = only(parse_int_list("reps", (2,)))
+    threads_list = parse_int_list("threads", (1,))
+    worker_main(worker, threads_list, types, sizes, reps)
+    exit()
+end
+
+types = parse_type_list()
+sizes = parse_int_list("sizes", "--full" in ARGS ? (128, 256, 512) : (64, 128, 256))
+threads_list = parse_int_list("threads", (1, 4))
+reps = only(parse_int_list("reps", (2,)))
+rounds = only(parse_int_list("rounds", (2,)))
+rounds >= 1 || error("--rounds must be >= 1")
+candidates = ("julia", "zig", "lapack")
+
+struct Row
+    threads::Int
+    candidate::String
+    type::String
+    op::String
+    n::Int
+    ms::Float64
+end
+
+function run_worker(candidate, threads_list, types, sizes, reps)
+    cmd = `$(Base.julia_cmd()) --startup-file=no --project=$PKG_DIR $(@__FILE__) --worker=$candidate --threads=$(join(threads_list, ",")) --types=$(join(string.(types), ",")) --sizes=$(join(sizes, ",")) --reps=$reps`
+    cmd = addenv(
+        cmd,
+        "JULIA_NUM_THREADS" => candidate == "julia" ? string(maximum(threads_list)) : "1",
+    )
+    out = read(cmd, String)
+    rows = Row[]
+    for line in split(out, '\n')
+        startswith(line, "ROW\t") || continue
+        parts = split(line, '\t')
+        length(parts) == 6 || continue
+        push!(
+            rows,
+            Row(
+                parse(Int, parts[2]),
+                candidate,
+                parts[3],
+                parts[4],
+                parse(Int, parts[5]),
+                parse(Float64, parts[6]),
+            ),
+        )
+    end
+    isempty(rows) && error("worker $candidate produced no rows")
+    return rows
+end
+
+allrows = Row[]
+for round in 1:rounds
+    order = isodd(round) ? candidates : reverse(candidates)
+    for cand in order
+        append!(allrows, run_worker(cand, threads_list, types, sizes, reps))
+    end
+end
+
+oporder = ["eigen_sym", "eigvals_sym", "eigen_gen", "eigvals_gen", "svd", "svdvals"]
+for th in threads_list
+    rows = filter(r -> r.threads == th, allrows)
+    bykey = Dict{Tuple{String,String,String,Int},Float64}()
+    for r in rows
+        key = (r.candidate, r.type, r.op, r.n)
+        bykey[key] = min(get(bykey, key, Inf), r.ms)
+    end
+    println("\n### $(th) thread(s)")
+    @printf(
+        "| Type | Kernel | Size | Julia ms | Zig ms | LAPACK ms | Julia/LAPACK | Zig/LAPACK |\n"
+    )
+    println("| --- | --- | --- | ---: | ---: | ---: | ---: | ---: |")
+    for T in types, op in oporder, n in sizes
+        key = string(T)
+        tj = get(bykey, ("julia", key, op, n), NaN)
+        tz = get(bykey, ("zig", key, op, n), NaN)
+        tl = get(bykey, ("lapack", key, op, n), NaN)
+        @printf(
+            "| %s | %s | %d | %.3f | %.3f | %.3f | %.2fx | %.2fx |\n",
+            key,
+            op,
+            n,
+            tj,
+            tz,
+            tl,
+            tj / tl,
+            tz / tl
+        )
+    end
+    for cand in ("julia", "zig")
+        ratios = Float64[]
+        for T in types, op in oporder, n in sizes
+            key = string(T)
+            t = get(bykey, (cand, key, op, n), NaN)
+            l = get(bykey, ("lapack", key, op, n), NaN)
+            isfinite(t) && isfinite(l) && l > 0 && push!(ratios, t / l)
+        end
+        if !isempty(ratios)
+            gm = exp(sum(log, ratios) / length(ratios))
+            @printf(
+                "\n%s geometric-mean time ratio to LAPACK at %d thread(s): %.2fx\n",
+                cand == "julia" ? "Julia" : "Zig",
+                th,
+                gm
+            )
+        end
+    end
+end

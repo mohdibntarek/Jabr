@@ -83,15 +83,14 @@ const [Q, R] = np.linalg.qr(N);
 `rowMajor`/`colMajor` matrices, zero-copy views (`transpose`, `adjoint`,
 `lower`, `upper`, `symmetric`, `hermitian`), vectors, packed matrices,
 `mul`/`ldiv`/`rdiv` and in-place variants, `Jabr.BLAS` levels 1–3,
-`gemm`/`syrk`/`trsm` & co. sugar, and Cholesky, LDLᵀ, LU, QR and LQ
-factorizations with solves, determinants and reconstruction are available in
-the Julia-style API. The NumPy-style namespace adds `array`/`asarray`,
+`gemm`/`syrk`/`trsm` & co. sugar, Cholesky, LDLᵀ, LU, QR and LQ
+factorizations with solves, determinants and reconstruction, and
+`eigen`/`eigvals`/`svd`/`svdvals` are available in the Julia-style API. The NumPy-style namespace adds `array`/`asarray`,
 `matmul`/`dot`/`vdot`/`outer`, `norm`, `diag`/`trace`/`triu`/`tril`,
 `reshape`/`ravel` and `numpy.linalg` (`solve`, `inv`, `det`, `slogdet`,
 `cholesky`, `qr`, `lu`, `lq`, `ldlt`/`ldl`, `solve_triangular`,
-`matrix_rank`, `lu_factor`/`lu_solve`, `cho_factor`/`cho_solve`). Spectral
-operations (`svd`, `eig`, `eigvals`, `cond`, `pinv`) are not implemented
-because Jabr has no SVD/eigenvalue kernels; they throw a clear `JabrError`.
+`matrix_rank`, `lu_factor`/`lu_solve`, `cho_factor`/`cho_solve`, `eig`/`eigh`,
+`eigvals`/`eigvalsh`, `svd`/`svdvals`, `cond`, `pinv`).
 
 See the [TypeScript docs](https://mohdibntarek.github.io/Jabr/typescript/index.html)
 for guides, the API overview and how to use it from plain JavaScript.

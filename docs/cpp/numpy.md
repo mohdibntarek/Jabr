@@ -61,6 +61,15 @@ default workspace.
 | `lu(A)` | `std::tuple<Matrix<T>, Matrix<T>, Matrix<T>>` containing `(P, L, U)` with `P * L * U == A`; `P` is a dense permutation matrix. |
 | `lq(A)` | `std::pair<Matrix<T>, Matrix<T>>` containing `(L, Q)` with `A == L * Q`. |
 | `ldlt(A)` | `std::tuple<Matrix<T>, Matrix<T>, std::vector<std::size_t>>` containing `(L, D, p)` with `A[p, p] == L * D * L^H` and 0-based `p`. |
+| `eig(A)` | `(w, v)` with complex `Vector<Complex>` eigenvalues and `Matrix<Complex>` unit-norm eigenvectors (`numpy.linalg.eig`). |
+| `eigvals(A)` | Complex eigenvalues only; also `jabr::eigvals`. |
+| `eigh(A, lower = true)` | `(w, v)` with real ascending `w` and orthonormal `v` from one triangle (`numpy.linalg.eigh`, default `UPLO="L"`). |
+| `eigvalsh(A, lower = true)` | Real ascending eigenvalues only. |
+| `svd(A, full_matrices = true)` | `std::tuple<Matrix<T>, Vector<Real>, Matrix<T>>` containing `(U, S, Vh)` with descending `S`. |
+| `svdvals(A)` | Singular values only; also `jabr::svdvals`. |
+| `cond(A)` | 2-norm condition number `S[0] / S[k-1]` (`+inf` when the smallest singular value is exactly zero). |
+| `matrix_rank(A, tol = -1)` | Count of singular values above `tol`; a negative `tol` selects `S[0] * max(m, n) * eps`. |
+| `pinv(A, rcond = -1)` | Moore–Penrose pseudo-inverse via the thin SVD; a negative `rcond` selects NumPy's default `1e-15`. |
 | `solve_triangular(A, b, lower = false, Op op = Op::N, bool unit = false)` | Solve a triangular system for a `Vector<T>` RHS via TRSM. |
 | `solve_triangular(A, B, lower = false, Op op = Op::N, bool unit = false)` | Solve a triangular system for a matrix RHS via TRSM. |
 
@@ -86,6 +95,12 @@ std::cout << x(0) << " " << det << " " << L(0, 0) << "\n";
 auto T = jabr::array<double>({2, 0, 1, 4}, 2, 2);
 VectorF64 rhs = {2, 5};
 VectorF64 sol = jabr::linalg::solve_triangular(T, rhs, /*lower=*/true);
+
+auto [w, V] = jabr::linalg::eigh(A);            // real ascending eigenvalues
+auto [lambda, X] = jabr::linalg::eig(A);        // complex eigenpairs
+auto [U2, S, Vh] = jabr::linalg::svd(A, false); // thin SVD
+double kappa = jabr::linalg::cond(A);
+MatrixF64 Ap = jabr::linalg::pinv(A);
 ```
 
 ## Julia `LinearAlgebra`-style vs NumPy-style
@@ -99,18 +114,23 @@ VectorF64 sol = jabr::linalg::solve_triangular(T, rhs, /*lower=*/true);
 | QR | `jabr::qr(A, pivot)` returns `QRFactor<T>` | `jabr::linalg::qr(A)` returns `(Q, R)`; `qr_pivoted` returns `(Q, R, p)` |
 | LDLT | `jabr::ldlt(A)` returns `LDLTFactor<T>` | `jabr::linalg::ldlt(A)` returns `(L, D, p)` |
 | LQ | `jabr::lq(A)` returns `LQFactor<T>` | `jabr::linalg::lq(A)` returns `(L, Q)` |
+| Eigen | `jabr::eigen(A)` / `jabr::eigen_sym(A)` return `EigenFactor<T>` / `SymEigenFactor<T>` | `jabr::linalg::eig(A)` / `eigh(A)` return `(w, v)` |
+| SVD | `jabr::svd(A, full = false)` returns `SVDFactor<T>` (thin by default) | `jabr::linalg::svd(A, full_matrices = true)` returns `(U, S, Vh)` (full by default) |
 | Dot | `A.dot(B)`, `x.dot(y)` conjugate first argument | `jabr::dot(x, y)` is unconjugated; `jabr::vdot(x, y)` conjugates |
 | Norm | `A.norm()`, `x.norm()` | `jabr::norm(x)`, `jabr::norm(A)`, `jabr::frobenius_norm(A)` |
 
 Careful with the two namespaces: `jabr::cholesky` and `jabr::linalg::cholesky`
-have different return types, as do the LU, QR, LQ and LDLT helpers.
+have different return types, as do the LU, QR, LQ, LDLT, eigen and SVD
+helpers. `jabr::eigen_sym` reads the upper triangle by default, while
+`jabr::linalg::eigh` follows NumPy and reads the lower one.
 
 ## Scope and limits
 
 Jabr implements dense linear algebra: matrices, BLAS levels 1–3, dense
-Cholesky/LDLT/LU/QR/LQ, solves, norms and basic array creation. There are no
-SVD, eigenvalue, Schur or QR-rank kernels, so NumPy functions such as `svd`,
-`eig`, `eigvals`, `cond` and `pinv` are intentionally absent. Structured and
+Cholesky/LDLT/LU/QR/LQ, symmetric/Hermitian and general eigendecompositions,
+the SVD, solves, norms and basic array creation. `jabr::norm(A)` on a matrix is
+the Frobenius norm; use `jabr::linalg::svdvals(A)[0]` for the spectral norm.
+There are no Schur, generalized eigenvalue or QR-rank kernels. Structured and
 packed operands are available through the explicit BLAS flags and the C ABI,
 not as separate C++ wrapper types.
 
@@ -118,7 +138,7 @@ not as separate C++ wrapper types.
 
 Kernel and factorization errors throw `jabr::Error` (derived from
 `std::runtime_error`) with `op()`, `status()`, `info()` (1-based pivot),
-`is_singular()` and `is_not_positive_definite()`. Some local shape checks
+`is_singular()`, `is_not_positive_definite()` and `is_no_convergence()`. Some local shape checks
 (`array` length mismatch, `trace` on a non-square matrix via `Error`) throw
 before or without calling libjabr. See
 [Operations and BLAS](operations.md#errors-and-status-codes) for the status

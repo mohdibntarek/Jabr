@@ -69,20 +69,25 @@ and other Zig targets. FFM is a restricted API, so pass
   `trsv`, `ger`, `syr`, `syr2`, `dot`, `dotc`, `nrm2`, `asum`, `iamax`,
   `axpy`, `axpby`, `scal`, `copy`, `swap`, `rot`, `rotg`), and
   LinearAlgebra-style helpers `mul`, `cholesky`, `lu`, `qr`, `ldlt`, `lq`,
-  `solve`, `inv`, `det`, `solveTriangular`.
+  `eigenSym`, `eigen`, `svd`, `eigvalsSym`, `eigvals`, `svdvals`, `solve`,
+  `inv`, `det`, `solveTriangular`.
 - **Factor objects** (`CholeskyFactor`, `LUFactor`, `QRFactor`, `LDLTFactor`,
   `LQFactor`) expose `L/U/Q/R/P/IPiv/factors`, `solve(Matrix)` /
   `solve(double[])`, `reconstruct()`, `det()`, `success()`, `info()`.
   `qr(a, true)` and `ldlt(a, true)` select pivoted/unpivoted variants.
+  `SymEigenFactor` (`values`, `vectors`), `EigenFactor` (complex results as
+  `valuesRe/valuesIm/vectorsRe/vectorsIm`) and `SVDFactor` (`U/S/Vt/V`) each
+  provide `reconstruct()`.
 - **NumPy-style static API** (`NumPy`): `zeros`, `ones`, `eye`, `array`,
   `matmul`, `dot`, `vdot`, `outer`, `norm`, `trace`, `solve`, `inv`, `det`,
-  `slogdet`, `cholesky`, `qr`, `qrPivoted`, `lu`, `lq`, `ldlt`,
-  `solveTriangular`.
+  `slogdet`, `cholesky`, `qr`, `qrPivoted`, `lu`, `lq`, `ldlt`, `eig`,
+  `eigvals`, `eigh`, `eigvalsh`, `svd`, `svdvals`, `cond`, `matrixRank`,
+  `pinv`, `solveTriangular`.
 - **Library information** (`Jabr`): `load()`, `version()`, `libraryPath()`,
   `hasType(tag)`, `availableTags()`, `scalarSize(tag)`, `scalarAlign(tag)`.
 
-Errors throw `JabrException` with `status`, `info`, `isSingular()` and
-`isNotPositiveDefinite()`.
+Errors throw `JabrException` with `status`, `info`, `isSingular()`,
+`isNotPositiveDefinite()` and `isNoConvergence()`.
 
 ## Full example
 

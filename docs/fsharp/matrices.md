@@ -58,8 +58,8 @@ printfn "norm = %g, trace = %g" gram.Norm() gram.Trace()
 ## Errors and scalar types
 
 Invalid dimensions and native status failures raise
-`Jabr.JabrException` with `Status`, `Info`, `IsSingular` and
-`IsNotPositiveDefinite`. The high-level F# API is double precision; other
+`Jabr.JabrException` with `Status`, `Info`, `IsSingular`,
+`IsNotPositiveDefinite` and `IsNoConvergence`. The high-level F# API is double precision; other
 scalar types are available through the C# binding and C ABI.
 
 Next: [Operations and BLAS](operations.md).

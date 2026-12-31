@@ -8,8 +8,11 @@ instead of NumPy's elementwise ``*``) and ``/`` (right solve).  Python has no
 ``\\`` operator syntax, so use ``solve(A, b)``, ``A.solve(b)`` or
 ``F.solve(b)`` instead.
 
-Only algorithms implemented by Jabr's Zig kernels are exposed; SVD/eigen/Schur
-are not part of the library.
+``eigen``/``eigvals``/``svd``/``svdvals`` follow Julia: ``eigen`` returns an
+:class:`EigenFactor` (Hermitian solver for ``Symmetric``/``Hermitian`` views or
+``hermitian=True``, general solver otherwise) and ``svd`` a thin
+:class:`SVDFactor` unless ``full=True``.  Only algorithms implemented by
+Jabr's Zig kernels are exposed (no Schur or generalized eigenproblems).
 """
 
 from __future__ import annotations
@@ -21,10 +24,12 @@ from ._array import asarray, ndarray, result_array, to_numpy
 from ._errors import DimensionMismatch
 from .factorizations import (
     CholeskyFactor,
+    EigenFactor,
     LDLTFactor,
     LQFactor,
     LUFactor,
     QRFactor,
+    SVDFactor,
     TriangularFactor,
 )
 from .linalg import (
@@ -215,6 +220,48 @@ def lq(A, *, threads=None, workspace=None, dtype=None):
     return LQFactor(A, threads=threads, workspace=workspace, dtype=dtype)
 
 
+def eigen(A, *, uplo="U", hermitian=None, threads=None, workspace=None, dtype=None):
+    """Eigendecomposition (returns an :class:`EigenFactor`).
+
+    ``Symmetric``/``Hermitian`` views (and packed ones) or ``hermitian=True``
+    use the Hermitian solver (real ascending values, orthonormal vectors);
+    other matrices use the general solver (complex eigenpairs).
+    """
+    return EigenFactor(
+        A,
+        uplo=uplo,
+        hermitian=hermitian,
+        threads=threads,
+        workspace=workspace,
+        dtype=dtype,
+    )
+
+
+def eigvals(A, *, uplo="U", hermitian=None, threads=None, workspace=None, dtype=None):
+    """Eigenvalues only (same solver choice as :func:`eigen`)."""
+    return EigenFactor(
+        A,
+        uplo=uplo,
+        hermitian=hermitian,
+        vectors=False,
+        threads=threads,
+        workspace=workspace,
+        dtype=dtype,
+    ).values
+
+
+def svd(A, *, full=False, threads=None, workspace=None, dtype=None):
+    """Singular value decomposition (returns an :class:`SVDFactor`, thin by default)."""
+    return SVDFactor(A, full=full, threads=threads, workspace=workspace, dtype=dtype)
+
+
+def svdvals(A, *, threads=None, workspace=None, dtype=None):
+    """Singular values only, descending."""
+    return SVDFactor(
+        A, vectors=False, threads=threads, workspace=workspace, dtype=dtype
+    ).S
+
+
 def factorize(
     A,
     *,
@@ -349,6 +396,8 @@ __all__ = [
     "LUFactor",
     "QRFactor",
     "LQFactor",
+    "EigenFactor",
+    "SVDFactor",
     "TriangularFactor",
     "BLAS",
     "cholesky",
@@ -357,6 +406,10 @@ __all__ = [
     "lu",
     "qr",
     "lq",
+    "eigen",
+    "eigvals",
+    "svd",
+    "svdvals",
     "factorize",
     "solve",
     "solve_triangular",

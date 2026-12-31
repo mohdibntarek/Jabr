@@ -174,6 +174,9 @@ func (f *CholeskyFactor[T]) Solve(b *Matrix[T]) (*Matrix[T], error) {
 	if b == nil {
 		return nil, &Error{Op: "Cholesky.Solve", Status: StatusInvalidArgument, Err: errNilMatrix}
 	}
+	if err := b.validate("Cholesky.Solve"); err != nil {
+		return nil, err
+	}
 	if b.Rows != f.n {
 		return nil, dimError("Cholesky.Solve", "right-hand side has %d rows, expected %d", b.Rows, f.n)
 	}
@@ -435,6 +438,9 @@ func (f *LDLTFactor[T]) Solve(b *Matrix[T]) (*Matrix[T], error) {
 	if b == nil {
 		return nil, &Error{Op: "LDLT.Solve", Status: StatusInvalidArgument, Err: errNilMatrix}
 	}
+	if err := b.validate("LDLT.Solve"); err != nil {
+		return nil, err
+	}
 	if b.Rows != f.n {
 		return nil, dimError("LDLT.Solve", "right-hand side has %d rows, expected %d", b.Rows, f.n)
 	}
@@ -659,6 +665,9 @@ func (f *LUFactor[T]) solveWork(work *Matrix[T]) error {
 func (f *LUFactor[T]) Solve(b *Matrix[T]) (*Matrix[T], error) {
 	if b == nil {
 		return nil, &Error{Op: "LU.Solve", Status: StatusInvalidArgument, Err: errNilMatrix}
+	}
+	if err := b.validate("LU.Solve"); err != nil {
+		return nil, err
 	}
 	if f.m != f.n {
 		return nil, dimError("LU.Solve", "LU solve requires a square factor, got %dx%d", f.m, f.n)
@@ -942,6 +951,9 @@ func (f *QRFactor[T]) Solve(b *Matrix[T]) (*Matrix[T], error) {
 	if b == nil {
 		return nil, &Error{Op: "QR.Solve", Status: StatusInvalidArgument, Err: errNilMatrix}
 	}
+	if err := b.validate("QR.Solve"); err != nil {
+		return nil, err
+	}
 	if f.m < f.n {
 		return nil, dimError("QR.Solve", "QR solve requires rows >= cols, got %dx%d", f.m, f.n)
 	}
@@ -1168,6 +1180,9 @@ func (f *LQFactor[T]) solveImpl(b *Matrix[T]) (*Matrix[T], error) {
 func (f *LQFactor[T]) Solve(b *Matrix[T]) (*Matrix[T], error) {
 	if b == nil {
 		return nil, &Error{Op: "LQ.Solve", Status: StatusInvalidArgument, Err: errNilMatrix}
+	}
+	if err := b.validate("LQ.Solve"); err != nil {
+		return nil, err
 	}
 	if f.m > f.n {
 		return nil, dimError("LQ.Solve", "LQ solve requires rows <= cols, got %dx%d", f.m, f.n)

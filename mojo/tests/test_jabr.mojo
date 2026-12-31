@@ -7,29 +7,41 @@ from jabr import (
     jabr_has_type,
     jabr_scalar_size,
     jabr_version,
+    is_no_convergence,
+    JABR_NO_CONVERGENCE,
+    _check,
     load,
     ones,
     zeros,
 )
 from jabr_numpy import (
     cholesky,
+    cond,
     det,
     dot,
     dot_mat,
+    eig,
+    eigh,
+    eigvals,
+    eigvalsh,
     inv,
     ldlt,
     lq,
     lu,
     matmul,
     matmul_vec,
+    matrix_rank,
     norm,
     norm_mat,
     outer,
+    pinv,
     qr,
     slogdet,
     solve,
     solve_triangular_vec,
     solve_vec,
+    svd,
+    svdvals,
     trace,
     vdot,
 )
@@ -49,7 +61,7 @@ def near(a: Float64, b: Float64, tol: Float64 = 1.0e-10) -> Bool:
 
 def main() raises:
     load()
-    check(jabr_version() == 3, "ABI version")
+    check(jabr_version() == 4, "ABI version")
     check(jabr_has_type("f64"), "f64 compiled")
     check(jabr_scalar_size("f64") == 8, "scalar size")
 
@@ -163,4 +175,101 @@ def main() raises:
     )
     check(near(np_tri[0], 1.0, 1.0e-12) and near(np_tri[1], 1.0, 1.0e-12), "numpy solve_triangular")
 
+    test_spectral()
+
     print("All Mojo tests passed.")
+
+
+def test_spectral() raises:
+    var ws = Workspace(1)
+    var sym = array([[2.0, 1.0, 0.0], [1.0, 3.0, 1.0], [0.0, 1.0, 4.0]])
+    var se = ws.eigen_sym(sym)
+    check(se.success() and se.hermitian(), "eigen_sym success")
+    var w = se.values()
+    check(w[0] <= w[1] and w[1] <= w[2], "eigen_sym ascending")
+    check(near(w[0] + w[1] + w[2], 9.0), "eigen_sym trace")
+    var srec = se.reconstruct()
+    for i in range(3):
+        for j in range(3):
+            check(near(srec[i, j], sym[i, j], 1.0e-12), "eigen_sym reconstruct")
+    var wv = ws.eigvals_sym(sym)
+    check(near(wv[2], w[2], 1.0e-12), "eigvals_sym")
+    # Upper vs lower triangle selection.
+    var tri = array([[1.0, 5.0], [0.0, 1.0]])
+    var wu = ws.eigvals_sym(tri)
+    check(near(wu[0], -4.0) and near(wu[1], 6.0), "eigen_sym upper")
+    var wl = ws.eigvals_sym(tri, True)
+    check(near(wl[0], 1.0) and near(wl[1], 1.0), "eigen_sym lower")
+    var values_only = ws._eigen_sym(sym, False, False)
+    var raised = False
+    try:
+        _ = values_only.vectors()
+    except:
+        raised = True
+    check(raised, "eigen_sym values-only vectors raise")
+
+    var rot = array([[0.0, -1.0], [1.0, 0.0]])
+    var ge = ws.eigen(rot)
+    check(ge.success() and not ge.hermitian(), "eigen success")
+    var gre = ge.values_re()
+    var gim = ge.values_im()
+    check(near(gre[0], 0.0) and near(gre[1], 0.0), "eigen real parts")
+    check(near(gim[0] * gim[1], -1.0) and near(gim[0] + gim[1], 0.0), "eigen imag parts")
+    var grec = ge.reconstruct()
+    for i in range(2):
+        for j in range(2):
+            check(near(grec[0][i, j], rot[i, j], 1.0e-12), "eigen reconstruct re")
+            check(near(grec[1][i, j], 0.0, 1.0e-12), "eigen reconstruct im")
+    var gen = array([[4.0, 1.0, 2.0], [0.5, 3.0, 1.0], [1.0, 2.0, 5.0]])
+    var grec2 = ws.eigen(gen).reconstruct()
+    for i in range(3):
+        for j in range(3):
+            check(near(grec2[0][i, j], gen[i, j], 1.0e-10), "eigen general reconstruct")
+    var ev = ws.eigvals(rot)
+    check(near(ev[1][0] * ev[1][1], -1.0), "eigvals")
+
+    var a = array([[3.0, 2.0, 2.0], [2.0, 3.0, -2.0]])
+    var f = ws.svd(a)
+    check(f.success() and not f.full(), "svd success")
+    var s = f.s()
+    check(near(s[0], 5.0) and near(s[1], 3.0), "svd values")
+    check(f.u().rows == 2 and f.u().cols == 2 and f.vt().rows == 2 and f.vt().cols == 3, "svd thin shapes")
+    check(f.v().rows == 3 and f.v().cols == 2, "svd v")
+    var rec = f.reconstruct()
+    for i in range(2):
+        for j in range(3):
+            check(near(rec[i, j], a[i, j], 1.0e-12), "svd reconstruct")
+    var ff = ws.svd(a, True)
+    check(ff.full() and ff.vt().rows == 3 and ff.vt().cols == 3, "svd full shapes")
+    check(near(ff.reconstruct()[1, 2], -2.0, 1.0e-12), "svd full reconstruct")
+    var sv = ws.svdvals(a)
+    check(len(sv) == 2 and near(sv[0], 5.0), "svdvals")
+
+    # NumPy-style API.
+    var np_e = eig(rot)
+    check(near(np_e.values_im()[0] * np_e.values_im()[1], -1.0), "numpy eig")
+    check(near(eigvals(rot)[0][0], 0.0), "numpy eigvals")
+    var np_h = eigh(tri)
+    check(near(np_h[0][0], 1.0) and np_h[1].rows == 2, "numpy eigh lower default")
+    check(near(eigvalsh(tri, False)[1], 6.0), "numpy eigvalsh upper")
+    var np_s = svd(a)
+    check(np_s[0].rows == 2 and np_s[2].rows == 3 and near(np_s[1][1], 3.0), "numpy svd full")
+    var np_thin = svd(a, False)
+    check(np_thin[2].rows == 2, "numpy svd thin")
+    check(near(svdvals(a)[0], 5.0), "numpy svdvals")
+    check(near(cond(a), 5.0 / 3.0), "numpy cond")
+    var sing = array([[1.0, 2.0], [2.0, 4.0]])
+    check(cond(sing) > 1.0e15, "numpy cond singular")
+    check(matrix_rank(sing) == 1 and matrix_rank(a) == 2, "numpy matrix_rank")
+    check(matrix_rank(a, 4.0) == 1, "numpy matrix_rank tol")
+    var pa = pinv(a)
+    var ident = matmul(a, pa)
+    check(pa.rows == 3 and pa.cols == 2, "numpy pinv shape")
+    check(near(ident[0, 0], 1.0, 1.0e-12) and near(ident[0, 1], 0.0, 1.0e-12), "numpy pinv")
+    check(not is_no_convergence(Error("jabr.svd: status 3 (info 0)")), "is_no_convergence")
+    check(not is_no_convergence(Error("user: no convergence")), "is_no_convergence wording")
+    try:
+        _check("svd", JABR_NO_CONVERGENCE, 2)
+        check(False, "_check status 7 raises")
+    except e:
+        check(is_no_convergence(e), "is_no_convergence status 7")

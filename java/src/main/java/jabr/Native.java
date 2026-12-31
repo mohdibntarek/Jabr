@@ -53,6 +53,9 @@ final class Native {
     static final MethodHandle CHOLESKY;
     static final MethodHandle LU;
     static final MethodHandle QR;
+    static final MethodHandle EIGEN_SYM;
+    static final MethodHandle EIGEN_GENERAL;
+    static final MethodHandle SVD;
     static final MethodHandle LDLT;
     static final MethodHandle LDLT_UNPIVOTED;
 
@@ -62,8 +65,8 @@ final class Native {
             LOOKUP = SymbolLookup.libraryLookup(Path.of(PATH), Arena.global());
             VERSION = bind("jabr_version", FunctionDescriptor.of(JAVA_INT));
             int v = (Integer) VERSION.invokeWithArguments();
-            if (v != 3) {
-                throw new JabrException(PATH + " has ABI version " + v + "; expected 3");
+            if (v != 4) {
+                throw new JabrException(PATH + " has ABI version " + v + "; expected 4");
             }
             HAS_TYPE = bind("jabr_has_type", FunctionDescriptor.of(JAVA_INT, ADDR));
             STATUS_STRING = bind("jabr_status_string", FunctionDescriptor.of(ADDR, JAVA_INT));
@@ -139,6 +142,12 @@ final class Native {
                     FunctionDescriptor.of(JAVA_INT,
                     ADDR, ADDR, ADDR, ADDR, ADDR, ADDR, JAVA_INT, JAVA_INT, JAVA_INT,
                     JAVA_LONG, ADDR));
+            EIGEN_SYM = bind("jabr_f64_eigen_sym", FunctionDescriptor.of(JAVA_INT,
+                    ADDR, ADDR, ADDR, ADDR, JAVA_INT, JAVA_INT, JAVA_LONG, ADDR));
+            EIGEN_GENERAL = bind("jabr_f64_eigen_general", FunctionDescriptor.of(JAVA_INT,
+                    ADDR, ADDR, ADDR, ADDR, JAVA_LONG, ADDR));
+            SVD = bind("jabr_f64_svd_factor", FunctionDescriptor.of(JAVA_INT,
+                    ADDR, ADDR, ADDR, ADDR, ADDR, JAVA_INT, JAVA_LONG, ADDR));
         } catch (JabrException e) {
             throw e;
         } catch (Throwable t) {
@@ -178,8 +187,11 @@ final class Native {
 
     static void checkStatus(String op, int status, long info) {
         if (status != 0) {
-            throw new JabrException("jabr." + op + ": status " + status
-                    + (info != 0 ? " at pivot " + info : ""), status, info);
+            // For JABR_NO_CONVERGENCE (7) info is not a pivot.
+            String where = status == 7
+                    ? (info != 0 ? " (no convergence, info " + info + ")" : " (no convergence)")
+                    : (info != 0 ? " at pivot " + info : "");
+            throw new JabrException("jabr." + op + ": status " + status + where, status, info);
         }
     }
 

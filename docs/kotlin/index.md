@@ -80,10 +80,10 @@ The Java `Loader` resolves `libjabr` on first use: `JABR_LIB` first; otherwise
   conversions, transformations and errors.
 - [Operations and BLAS](operations.md): `Workspace`, BLAS levels 1–3,
   options, threads and linear algebra helpers.
-- [Dense factorizations](factorizations.md): Cholesky, LDLT, LU, QR and LQ
-  factor classes, solves, reconstruction and determinants.
-- [NumPy-style API](numpy.md): `NumPy.zeros`, `matmul`, `solve`, `qr`, `lu`
-  and friends.
+- [Dense factorizations](factorizations.md): Cholesky, LDLT, LU, QR, LQ,
+  eigen and SVD factor classes, solves, reconstruction and determinants.
+- [NumPy-style API](numpy.md): `NumPy.zeros`, `matmul`, `solve`, `qr`, `lu`,
+  `eigh`, `svd` and friends.
 - [Full example](examples.md): one complete runnable Kotlin program.
 
 ## License

@@ -69,15 +69,27 @@
       identical(ord, "F")) {
       return(jabr_nrm2(x))
     }
-    if (identical(ord, "nuc") || identical(ord, 2) || identical(ord, 2L) ||
-      identical(ord, -2) || identical(ord, -2L)) {
-      stop("matrix spectral/nuclear norms require an SVD, which Jabr does not implement",
-        call. = FALSE
-      )
-    }
     a <- .jabr_as_matrix(x, NULL, "x")
     if (length(a) == 0L) {
+      if (identical(ord, "nuc")) {
+        return(0)
+      }
+      # As numpy.linalg.norm: no singular values to take the max/min of.
+      if (identical(ord, 2) || identical(ord, 2L) || identical(ord, -2) ||
+        identical(ord, -2L)) {
+        stop("spectral norm (ord = 2/-2) of an empty matrix", call. = FALSE)
+      }
       return(0)
+    }
+    if (identical(ord, "nuc")) {
+      return(sum(jabr_svdvals(a)))
+    }
+    if (identical(ord, 2) || identical(ord, 2L)) {
+      return(jabr_svdvals(a)[1L])
+    }
+    if (identical(ord, -2) || identical(ord, -2L)) {
+      s <- jabr_svdvals(a)
+      return(s[length(s)])
     }
     if (identical(ord, 1) || identical(ord, 1L)) {
       return(max(colSums(abs(a))))
@@ -420,6 +432,81 @@ np_ldlt <- function(a, uplo = "U", pivot = TRUE, hermitian = NULL) {
   list(L = F$L, D = F$D, p = F$p)
 }
 
+# Like numpy.linalg.eig/eigvals (NumPy >= 2.6): complex results, also for
+# real input.
+np_eig <- function(a) {
+  F <- jabr_eigen(a)
+  list(values = F$values, vectors = F$vectors)
+}
+
+np_eigh <- function(a, UPLO = "L") {
+  F <- jabr_eigen(a, uplo = UPLO, hermitian = TRUE)
+  list(values = F$values, vectors = F$vectors)
+}
+
+np_eigvals <- function(a) jabr_eigvals(a)
+
+np_eigvalsh <- function(a, UPLO = "L") {
+  jabr_eigvals(a, uplo = UPLO, hermitian = TRUE)
+}
+
+np_svd <- function(a, full_matrices = TRUE, compute_uv = TRUE) {
+  compute_uv <- .jabr_check_flag(compute_uv, "compute_uv")
+  full_matrices <- .jabr_check_flag(full_matrices, "full_matrices")
+  if (!compute_uv) {
+    return(jabr_svdvals(a))
+  }
+  F <- jabr_svd(a, full = full_matrices)
+  list(U = F$U, S = F$S, Vh = F$Vt)
+}
+
+np_cond <- function(a, p = NULL) {
+  spectral <- is.null(p) || (is.numeric(p) && length(p) == 1L && p %in% c(2, -2))
+  if (spectral) {
+    s <- jabr_svdvals(a)
+    if (!length(s)) stop("cond of an empty matrix", call. = FALSE)
+    r <- if (!is.null(p) && p == -2) s[length(s)] / s[1L] else s[1L] / s[length(s)]
+    # 0/0 (all-zero input) is singular: Inf, as in numpy.linalg.cond.
+    return(if (is.nan(r) && !anyNA(s)) Inf else r)
+  }
+  ainv <- tryCatch(np_inv(a), error = function(e) {
+    if (grepl("singular", conditionMessage(e), fixed = TRUE)) NULL else stop(e)
+  })
+  if (is.null(ainv)) {
+    return(Inf)
+  }
+  .np_norm(a, ord = p) * .np_norm(ainv, ord = p)
+}
+
+np_matrix_rank <- function(a, tol = NULL) {
+  a <- .jabr_as_matrix(a, NULL, "a")
+  s <- jabr_svdvals(a)
+  if (!length(s)) {
+    return(0L)
+  }
+  if (is.null(tol)) {
+    tol <- s[1L] * max(dim(a)) * .Machine$double.eps
+  } else if (anyNA(tol)) {
+    stop("matrix_rank: tol is NaN/NA", call. = FALSE)
+  }
+  # NaN singular values compare as FALSE, as in NumPy.
+  sum(s > tol, na.rm = TRUE)
+}
+
+np_pinv <- function(a, rcond = NULL) {
+  F <- jabr_svd(a)
+  s <- F$S
+  if (is.null(rcond)) {
+    rcond <- 1e-15
+  } else if (anyNA(rcond)) {
+    stop("pinv: rcond is NaN/NA", call. = FALSE)
+  }
+  cutoff <- rcond * if (length(s)) s[1L] else 0
+  keep <- s > cutoff
+  inv_s <- ifelse(!is.na(keep) & keep, 1 / s, 0)
+  jabr_mul(F$V * rep(inv_s, each = nrow(F$V)), .jabr_adjoint_matrix(F$U))
+}
+
 np_inv_sqrt <- function(a) {
   F <- np_cholesky(a)
   np_inv(F)
@@ -450,7 +537,16 @@ jabr_numpy <- list(
   qr = np_qr,
   lu = np_lu,
   lq = np_lq,
-  ldlt = np_ldlt
+  ldlt = np_ldlt,
+  eig = np_eig,
+  eigh = np_eigh,
+  eigvals = np_eigvals,
+  eigvalsh = np_eigvalsh,
+  svd = np_svd,
+  svdvals = jabr_svdvals,
+  cond = np_cond,
+  matrix_rank = np_matrix_rank,
+  pinv = np_pinv
 )
 
 # Top-level NumPy-style entry points whose names do not conflict with the

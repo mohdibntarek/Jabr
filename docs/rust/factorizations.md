@@ -1,8 +1,9 @@
-# Dense factorizations
+# Dense factorizations and eigen/SVD
 
 The Rust wrapper exposes dense Cholesky, LDLT (Bunch–Kaufman pivoted or
 unpivoted), LU (partial pivoting), QR (optional column pivoting) and LQ
-factorizations. Constructors are methods on `Workspace<T>` and return factor
+factorizations, plus symmetric/Hermitian and general eigendecompositions and
+singular value decompositions. Constructors are methods on `Workspace<T>` and return factor
 objects that borrow the workspace (`'a` lifetime); the factor data itself is
 owned by the factor. All returned factor matrices are row-major copies.
 
@@ -15,6 +16,10 @@ owned by the factor. All returned factor matrices are row-major copies.
 | `ws.lu(a)` / `lu_with(a, opts)` | `LUFactor<'_, T>`: `P * L * U = A` or `A[p, :] = L * U` | `LUOptions{no_check, threads}`: checked, 1 thread. |
 | `ws.qr(a)` / `qr_with(a, opts)` | `QRFactor<'_, T>`: `A = Q * R` or `A[:, p] = Q * R` | `QROptions{pivot, threads}`: unpivoted, 1 thread. |
 | `ws.lq(a)` / `lq_with(a, opts)` | `LQFactor<'_, T>`: `A = L * Q` | `LQOptions{threads}`: 1 thread. |
+| `ws.eigen_sym(a)` / `eigen_sym_with(a, opts)` | `SymEigenFactor<'_, T>`: `A * V = V * diag(values)` | `EigenOptions{lower, threads}`: upper triangle, 1 thread. |
+| `ws.eigen(a)` / `eigen_with(a, opts)` | `EigenFactor<T>`: complex `A * V = V * diag(values)` | `EigenOptions{threads}` (`lower` is unused). |
+| `ws.svd(a)` / `svd_with(a, opts)` | `SVDFactor<'_, T>`: `A = U * diag(S) * Vt` | `SVDOptions{full, threads}`: thin factors, 1 thread. |
+| `ws.eigvals_sym(a)`, `ws.eigvals(a)`, `ws.svdvals(a)` (and `_with`) | values only | Same options. |
 
 All constructors accept any `AsMatrixRef<T>` (owned matrices, `&Matrix`, or
 `MatrixView`). Cholesky and LDLT require square input; complex inputs are
@@ -45,6 +50,9 @@ assert!((rec.at(1, 1) - 4.0).abs() < 1e-12);
 | `LUFactor<'a, T>` | `success`, `info`, `shape`, `solve`, `solve_vec`, `reconstruct`, `det` | `factors()`, `l()`, `u()`, `p()` (0-based row permutation), `ipiv()` (0-based row swaps). |
 | `QRFactor<'a, T>` | `success`, `info`, `shape`, `solve`, `solve_vec`, `reconstruct`, `det` | `factors()`, `q()`, `q_full()`, `r()`, `tau()`, `p()` (0-based column permutation), `pivoted()`. |
 | `LQFactor<'a, T>` | `success`, `info`, `shape`, `solve`, `solve_vec`, `reconstruct`, `det` | `factors()`, `l()`, `q()`, `qr() -> &QRFactor<'a, T>`. |
+| `SymEigenFactor<'a, T>` | `success`, `info`, `reconstruct` | `values() -> Vec<T::Real>` (ascending), `vectors() -> Matrix<T>` (orthonormal columns). |
+| `EigenFactor<T>` | `success`, `info`, `reconstruct` (complex; needs libjabr built with `T::Complex`, e.g. `c64` for `f64`) | `values() -> Vec<T::Complex>`, `vectors() -> Matrix<T::Complex>`. |
+| `SVDFactor<'a, T>` | `success`, `info`, `shape`, `reconstruct` | `u()`, `s() -> Vec<T::Real>` (descending), `vt()`, `v()`, `full()`. |
 
 - `shape()` returns `(n, n)` for Cholesky and LDLT, `(m, n)` for LU, QR and LQ.
 - `factors()` returns a copy of the compact factor buffer where available.
@@ -128,3 +136,28 @@ and they cannot be moved out of that scope while still borrowed.
 
 For array-returning counterparts that use a fresh default workspace and return
 `(Q, R)`, `(P, L, U)`, etc., see the [NumPy-style API](numpy.md#factorizations).
+
+## Eigenvalues and singular values
+
+Rust matrices carry no symmetry, so the solver is chosen by the method:
+`eigen_sym` reads one triangle (upper by default, `EigenOptions{lower: true}`
+for the lower one) as a symmetric/Hermitian matrix and returns real ascending
+eigenvalues with orthonormal eigenvectors; `eigen` is the general solver and
+returns `T::Complex` eigenvalues and eigenvectors (`Complex64` for `f64`
+input). `svd` returns thin factors unless `SVDOptions{full: true}`.
+
+```rust
+let s = Matrix::from_slice(&[2.0, 1.0, 1.0, 2.0], 2, 2)?;
+let e = ws.eigen_sym(&s)?;
+println!("{:?}", e.values()); // [1.0, 3.0]
+
+let r = Matrix::from_slice(&[0.0, -1.0, 1.0, 0.0], 2, 2)?;
+let g = ws.eigen(&r)?; // values ±1i as Complex64
+
+let b = Matrix::from_slice(&[3.0, 0.0, 4.0, 5.0, 0.0, 0.0], 3, 2)?;
+let f = ws.svd(&b)?;
+println!("{:?}", f.s()); // [6.708..., 2.236...]
+let back = f.reconstruct()?;
+```
+
+An iteration that does not converge returns `Status::NoConvergence`.

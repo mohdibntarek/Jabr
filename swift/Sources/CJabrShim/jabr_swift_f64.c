@@ -102,3 +102,12 @@ int jabr_swift_f64_ldlt_factor_0b(jabr_workspace *ws, const jabr_matrix *a, cons
 int jabr_swift_f64_ldlt_unpivoted_factor_0b(jabr_workspace *ws, const jabr_matrix *a, const jabr_matrix *l, const jabr_matrix *d, size_t *perm, unsigned char *block2, int upper, int herm, int check, size_t threads, size_t *info) {
     return jabr_swift_ldlt_unpivoted_factor_0b(F64, ws, a, l, d, perm, block2, upper, herm, check, threads, info);
 }
+int jabr_swift_f64_eigen_sym(jabr_workspace *ws, const jabr_matrix *a, double *values, const jabr_matrix *vectors, int upper, size_t threads, size_t *info) {
+    return jabr_swift_eigen_sym(F64, ws, a, values, vectors, upper, 1, threads, info);
+}
+int jabr_swift_f64_eigen_general(jabr_workspace *ws, const jabr_matrix *a, double *values, const jabr_matrix *vectors, size_t threads, size_t *info) {
+    return jabr_swift_eigen_general(F64, ws, a, values, vectors, threads, info);
+}
+int jabr_swift_f64_svd_factor(jabr_workspace *ws, const jabr_matrix *a, const jabr_matrix *u, double *s, const jabr_matrix *vt, int full, size_t threads, size_t *info) {
+    return jabr_swift_svd_factor(F64, ws, a, u, s, vt, full, threads, info);
+}

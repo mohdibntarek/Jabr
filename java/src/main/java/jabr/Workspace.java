@@ -524,6 +524,121 @@ public final class Workspace implements AutoCloseable {
         return new LQFactor(this, a.rows, a.cols, qr);
     }
 
+    // ------------------------------------------------------------------
+    // Spectral decompositions
+    // ------------------------------------------------------------------
+
+    /** Symmetric eigendecomposition reading the upper triangle. */
+    public synchronized SymEigenFactor eigenSym(Matrix a) { return eigenSym(a, false, true); }
+
+    /** Symmetric eigendecomposition reading the lower triangle when {@code lower}. */
+    public synchronized SymEigenFactor eigenSym(Matrix a, boolean lower) {
+        return eigenSym(a, lower, true);
+    }
+
+    synchronized SymEigenFactor eigenSym(Matrix a, boolean lower, boolean vectors) {
+        ensureOpen();
+        if (a.rows != a.cols) throw new JabrException("Eigen: input must be square", 2, 0);
+        try (Arena arena = Arena.ofConfined()) {
+            int n = a.rows;
+            MemorySegment ad = Native.matrixDesc(arena, a.data, a.rows, a.cols, a.cols, 0);
+            MemorySegment w = n == 0 ? MemorySegment.NULL : arena.allocate((long) n * 8L, 8);
+            MemorySegment vraw = vectors ? colMajorBuffer(arena, n, n) : MemorySegment.NULL;
+            MemorySegment vd = vectors ? Native.matrixDesc(arena, vraw, n, n, n, 1)
+                    : MemorySegment.NULL;
+            MemorySegment info = Native.longPtr(arena, 0);
+            int status = Native.callInt(Native.EIGEN_SYM, ptr, ad, w, vd, lower ? 0 : 1, 1, 1L,
+                    info);
+            Native.checkStatus("Eigen", status, info.get(JAVA_LONG, 0));
+            return new SymEigenFactor(this, readArray(w, n),
+                    vectors ? colMajorMatrix(vraw, n, n, n) : null);
+        }
+    }
+
+    /** General eigendecomposition with complex eigenvalues and eigenvectors. */
+    public synchronized EigenFactor eigen(Matrix a) { return eigen(a, true); }
+
+    synchronized EigenFactor eigen(Matrix a, boolean vectors) {
+        ensureOpen();
+        if (a.rows != a.cols) throw new JabrException("Eigen: input must be square", 2, 0);
+        try (Arena arena = Arena.ofConfined()) {
+            int n = a.rows;
+            MemorySegment ad = Native.matrixDesc(arena, a.data, a.rows, a.cols, a.cols, 0);
+            // Complex (re, im) pairs.
+            MemorySegment w = n == 0 ? MemorySegment.NULL : arena.allocate((long) n * 16L, 8);
+            MemorySegment vraw = vectors && n > 0 ? arena.allocate((long) n * n * 16L, 8)
+                    : MemorySegment.NULL;
+            MemorySegment vd = vectors ? Native.matrixDesc(arena, vraw, n, n, n, 1)
+                    : MemorySegment.NULL;
+            MemorySegment info = Native.longPtr(arena, 0);
+            int status = Native.callInt(Native.EIGEN_GENERAL, ptr, ad, w, vd, 1L, info);
+            Native.checkStatus("Eigen", status, info.get(JAVA_LONG, 0));
+            double[] wr = new double[n], wi = new double[n];
+            for (int i = 0; i < n; ++i) {
+                wr[i] = w.get(JAVA_DOUBLE, (long) i * 16L);
+                wi[i] = w.get(JAVA_DOUBLE, (long) i * 16L + 8L);
+            }
+            Matrix vr = null, vi = null;
+            if (vectors) {
+                vr = new Matrix(n, n);
+                vi = new Matrix(n, n);
+                for (int j = 0; j < n; ++j)
+                    for (int i = 0; i < n; ++i) {
+                        long off = ((long) j * n + i) * 16L;
+                        vr.set(i, j, vraw.get(JAVA_DOUBLE, off));
+                        vi.set(i, j, vraw.get(JAVA_DOUBLE, off + 8L));
+                    }
+            }
+            return new EigenFactor(wr, wi, vr, vi);
+        }
+    }
+
+    /** Thin singular value decomposition. */
+    public synchronized SVDFactor svd(Matrix a) { return svd(a, false, true); }
+
+    /** Singular value decomposition; square U and Vt when {@code full}. */
+    public synchronized SVDFactor svd(Matrix a, boolean full) { return svd(a, full, true); }
+
+    synchronized SVDFactor svd(Matrix a, boolean full, boolean vectors) {
+        ensureOpen();
+        try (Arena arena = Arena.ofConfined()) {
+            int m = a.rows, n = a.cols, k = Math.min(m, n);
+            int ucols = full ? m : k, vrows = full ? n : k;
+            MemorySegment ad = Native.matrixDesc(arena, a.data, a.rows, a.cols, a.cols, 0);
+            MemorySegment s = k == 0 ? MemorySegment.NULL : arena.allocate((long) k * 8L, 8);
+            MemorySegment uraw = vectors ? colMajorBuffer(arena, m, ucols) : MemorySegment.NULL;
+            MemorySegment vraw = vectors ? colMajorBuffer(arena, vrows, n) : MemorySegment.NULL;
+            MemorySegment ud = vectors ? Native.matrixDesc(arena, uraw, m, ucols, Math.max(1, m), 1)
+                    : MemorySegment.NULL;
+            MemorySegment vd = vectors
+                    ? Native.matrixDesc(arena, vraw, vrows, n, Math.max(1, vrows), 1)
+                    : MemorySegment.NULL;
+            MemorySegment info = Native.longPtr(arena, 0);
+            int status = Native.callInt(Native.SVD, ptr, ad, ud, s, vd, full ? 1 : 0, 1L, info);
+            Native.checkStatus("SVD", status, info.get(JAVA_LONG, 0));
+            return new SVDFactor(this, vectors ? colMajorMatrix(uraw, m, ucols, m) : null,
+                    readArray(s, k), vectors ? colMajorMatrix(vraw, vrows, n, vrows) : null,
+                    full);
+        }
+    }
+
+    /** Real ascending eigenvalues of a symmetric matrix (upper triangle). */
+    public synchronized double[] eigvalsSym(Matrix a) { return eigenSym(a, false, false).values(); }
+
+    /** Real ascending eigenvalues of a symmetric matrix. */
+    public synchronized double[] eigvalsSym(Matrix a, boolean lower) {
+        return eigenSym(a, lower, false).values();
+    }
+
+    /** Complex eigenvalues as {@code {re, im}}. */
+    public synchronized double[][] eigvals(Matrix a) {
+        EigenFactor f = eigen(a, false);
+        return new double[][] {f.valuesRe(), f.valuesIm()};
+    }
+
+    /** Singular values in descending order. */
+    public synchronized double[] svdvals(Matrix a) { return svd(a, false, false).S(); }
+
     public synchronized Matrix solve(Matrix a, Matrix b) {
         if (a.rows != a.cols) throw new JabrException("Solve: matrix must be square", 2, 0);
         return lu(a).solve(b);

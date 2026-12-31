@@ -160,6 +160,7 @@ namespace linalg {
 
 using jabr::det;
 using jabr::dot;
+using jabr::eigvals;
 using jabr::inner;
 using jabr::inv;
 using jabr::matmul;
@@ -167,6 +168,7 @@ using jabr::norm;
 using jabr::outer;
 using jabr::slogdet;
 using jabr::solve;
+using jabr::svdvals;
 using jabr::trace;
 using jabr::vdot;
 
@@ -250,6 +252,96 @@ inline Matrix<T> solve_triangular(const Matrix<T>& A, const Matrix<T>& B, bool l
     Matrix<T> work = B;
     default_workspace<T>().trsm(A, work, T(1), !lower, op, unit, true, 1);
     return work;
+}
+
+/// General eigenpairs (w, v) with complex values and unit-norm complex
+/// eigenvectors in the columns of v (numpy.linalg.eig).
+template <typename T>
+inline std::pair<Vector<typename detail::ScalarTraits<T>::Complex>,
+                 Matrix<typename detail::ScalarTraits<T>::Complex>>
+eig(const Matrix<T>& A) {
+    auto f = A.eigen();
+    return {f.values(), f.vectors()};
+}
+
+/// Symmetric/Hermitian eigenpairs (w, v) with real ascending w; reads the
+/// lower triangle unless `lower == false` (numpy.linalg.eigh, UPLO="L").
+template <typename T>
+inline std::pair<Vector<typename Matrix<T>::Real>, Matrix<T>> eigh(const Matrix<T>& A,
+                                                                   bool lower = true) {
+    auto f = A.eigen_sym(lower);
+    return {f.values(), f.vectors()};
+}
+
+/// Real ascending eigenvalues of a symmetric/Hermitian matrix
+/// (numpy.linalg.eigvalsh, UPLO="L").
+template <typename T>
+inline Vector<typename Matrix<T>::Real> eigvalsh(const Matrix<T>& A, bool lower = true) {
+    return jabr::eigvals_sym(A, lower);
+}
+
+/// SVD factors (U, S, Vh) with A == U[:, :k] * diag(S) * Vh[:k, :]; square U
+/// and Vh unless `full_matrices == false` (numpy.linalg.svd).
+template <typename T>
+inline std::tuple<Matrix<T>, Vector<typename Matrix<T>::Real>, Matrix<T>>
+svd(const Matrix<T>& A, bool full_matrices = true) {
+    auto f = A.svd(full_matrices);
+    return {f.U(), f.S(), f.Vt()};
+}
+
+/// 2-norm condition number sigma_max / sigma_min (numpy.linalg.cond); +inf
+/// when sigma_min is exactly zero.
+template <typename T> inline typename Matrix<T>::Real cond(const Matrix<T>& A) {
+    using Real = typename Matrix<T>::Real;
+    const auto s = jabr::svdvals(A);
+    if (s.size() == 0)
+        throw Error("cond", Status::InvalidArgument, 0, "cond of an empty matrix");
+    const Real smin = s[s.size() - 1];
+    return smin == Real(0) ? std::numeric_limits<Real>::infinity() : s[0] / smin;
+}
+
+/// Number of singular values above `tol` (numpy.linalg.matrix_rank). A
+/// negative `tol` selects S.max() * max(m, n) * eps.
+template <typename T>
+inline std::size_t matrix_rank(const Matrix<T>& A, typename Matrix<T>::Real tol = -1) {
+    using Real = typename Matrix<T>::Real;
+    if (std::isnan(static_cast<double>(tol)))
+        throw Error("matrix_rank", Status::InvalidArgument, 0, "tol is NaN");
+    const auto s = jabr::svdvals(A);
+    if (s.size() == 0)
+        return 0;
+    if (tol < Real(0))
+        tol = s[0] * static_cast<Real>(std::max(A.rows(), A.cols())) *
+              std::numeric_limits<Real>::epsilon();
+    std::size_t r = 0;
+    for (typename Matrix<T>::Index i = 0; i < s.size(); ++i)
+        if (s[i] > tol)
+            ++r;
+    return r;
+}
+
+/// Moore-Penrose pseudo-inverse via the thin SVD; singular values at or below
+/// rcond * S.max() are treated as zero; a negative rcond selects NumPy's default
+/// 1e-15 (numpy.linalg.pinv).
+template <typename T>
+inline Matrix<T> pinv(const Matrix<T>& A, typename Matrix<T>::Real rcond = -1) {
+    if (std::isnan(static_cast<double>(rcond)))
+        throw Error("pinv", Status::InvalidArgument, 0, "rcond is NaN");
+    using Real = typename Matrix<T>::Real;
+    using Index = typename Matrix<T>::Index;
+    auto f = A.svd(false);
+    const auto& s = f.S();
+    if (rcond < Real(0))
+        rcond = static_cast<Real>(1e-15);
+    const Real cutoff = s.size() == 0 ? Real(0) : rcond * s[0];
+    // pinv(A) = V * diag(1/S) * U^H
+    Matrix<T> v = f.V();
+    for (Index j = 0; j < s.size(); ++j) {
+        const T scale = s[j] > cutoff ? T(Real(1) / s[j]) : T{};
+        for (Index i = 0; i < v.rows(); ++i)
+            v(i, j) *= scale;
+    }
+    return default_workspace<T>().mul(v, f.U().adjoint());
 }
 
 } // namespace linalg

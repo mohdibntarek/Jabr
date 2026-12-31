@@ -58,7 +58,7 @@ check <- function(name, condition) {
   }
 }
 
-check("abi version", jabr_version() == 3L)
+check("abi version", jabr_version() == 4L)
 check("types available", jabr_has_type("f64") && jabr_has_type("c64"))
 check("workspace", {
   ws <- jabr_workspace("double", max_threads = 2L)
@@ -93,7 +93,10 @@ check("norms", {
     isTRUE(all.equal(jabr_norm(M, "F"), sqrt(30))) &&
     isTRUE(all.equal(jabr_norm(M, "O"), 7)) &&
     isTRUE(all.equal(jabr_norm(M, "I"), 6)) &&
-    isTRUE(all.equal(jabr_norm(M, "M"), 4))
+    isTRUE(all.equal(jabr_norm(M, "M"), 4)) &&
+    isTRUE(all.equal(jabr_norm(M, "2"), max(svd(M)$d))) &&
+    isTRUE(all.equal(jabr_numpy$norm(M, "nuc"), sum(svd(M)$d))) &&
+    isTRUE(all.equal(jabr_numpy$norm(M, -2), min(svd(M)$d)))
 })
 
 # ---- BLAS level 3 ---------------------------------------------------------
@@ -571,4 +574,97 @@ check("rotg and rotmg", {
     isTRUE(all.equal(rg$c, 3 / 5)) &&
     isTRUE(all.equal(rg$s, 4 / 5)) &&
     length(jabr_rotmg(1, 1, 1, 1)$param) == 5L
+})
+
+# ---- Eigen and SVD ---------------------------------------------------------
+set.seed(7)
+EA <- matrix(rnorm(25), 5)
+ES <- EA + t(EA)
+EB <- matrix(rnorm(24), 6)
+check("hermitian eigen", {
+  F <- jabr_eigen(ES, hermitian = TRUE)
+  F$hermitian && is.double(F$values) &&
+    same(F$values, sort(eigen(ES, symmetric = TRUE)$values)) &&
+    same(ref_mul(ES, F$vectors), ref_mul(F$vectors, diag(F$values))) &&
+    same(jabr_reconstruct(F), ES) &&
+    same(jabr_eigvals(ES, uplo = "L", hermitian = TRUE), F$values)
+})
+check("general eigen", {
+  F <- jabr_eigen(EA)
+  !F$hermitian && is.complex(F$values) && is.complex(F$vectors) &&
+    same(EA %*% F$vectors, F$vectors %*% diag(F$values)) &&
+    same(Re(jabr_reconstruct(F)), EA) &&
+    same(sort(Mod(jabr_eigvals(EA))), sort(Mod(eigen(EA)$values)))
+})
+check("svd", {
+  F <- jabr_svd(EB)
+  Ff <- jabr_svd(EB, full = TRUE)
+  all(dim(F$U) == c(6, 4)) && all(dim(F$Vt) == c(4, 4)) &&
+    all(dim(Ff$U) == c(6, 6)) &&
+    same(F$S, svd(EB)$d) && same(jabr_reconstruct(F), EB) &&
+    same(jabr_reconstruct(Ff), EB) && same(F$V, t(F$Vt)) &&
+    same(jabr_svdvals(t(EB)), svd(EB)$d)
+})
+C <- matrix(complex(real = rnorm(16), imaginary = rnorm(16)), 4)
+H <- C + Conj(t(C))
+relerr <- function(a, b) max(Mod(a - b)) / max(Mod(b))
+# On failure, report both value sets and reference-free invariants (trace and
+# Frobenius norm) so a wrong reference can be told apart from a wrong result.
+HW <- jabr_eigvals(H, hermitian = TRUE)
+HR <- sort(Re(eigen(H)$values))
+check(sprintf(
+  paste0(
+    "complex hermitian eigvals (relerr %g; jabr %s; R %s; ",
+    "trace err %g; frobenius err %g)"
+  ),
+  relerr(HW, HR), paste(signif(HW, 6), collapse = " "),
+  paste(signif(HR, 6), collapse = " "),
+  abs(sum(HW) - Re(sum(diag(H)))),
+  abs(sum(HW^2) - sum(Mod(H)^2))
+), same(HW, HR))
+check(
+  sprintf("complex svdvals (relerr %g)", relerr(jabr_svdvals(C), svd(C)$d)),
+  same(jabr_svdvals(C), svd(C)$d)
+)
+check(
+  sprintf("complex eigen reconstruct (relerr %g)", relerr(jabr_reconstruct(jabr_eigen(C)), C)),
+  same(jabr_reconstruct(jabr_eigen(C)), C)
+)
+check("numpy-style eigen and svd", {
+  e <- jabr_numpy$eigh(ES)
+  g <- jabr_numpy$eig(EA)
+  s <- jabr_numpy$svd(EB)
+  t <- jabr_numpy$svd(EB, full_matrices = FALSE)
+  same(ES %*% e$vectors, e$vectors %*% diag(e$values)) &&
+    same(EA %*% g$vectors, g$vectors %*% diag(g$values)) &&
+    all(dim(s$U) == c(6, 6)) && all(dim(t$U) == c(6, 4)) &&
+    same(t$U %*% diag(t$S) %*% t$Vh, EB) &&
+    same(jabr_numpy$svd(EB, compute_uv = FALSE), svd(EB)$d) &&
+    same(jabr_numpy$eigvalsh(ES), sort(eigen(ES)$values)) &&
+    same(jabr_numpy$cond(EA), kappa(EA, exact = TRUE)) &&
+    same(jabr_numpy$cond(EB, 2L), jabr_numpy$cond(EB, 2)) &&
+    same(jabr_numpy$cond(EB, -2L), 1 / jabr_numpy$cond(EB)) &&
+    identical(jabr_numpy$cond(matrix(0, 2, 2)), Inf) &&
+    identical(jabr_numpy$cond(diag(c(1, 0)), 1), Inf) &&
+    same(jabr_numpy$pinv(diag(c(1, 1e-13))), diag(c(1, 1e13))) &&
+    jabr_numpy$matrix_rank(EB) == 4L &&
+    same(jabr_numpy$pinv(EB) %*% EB, diag(4))
+})
+check("eigen and svd errors and empty inputs", {
+  inherits(try(jabr_eigen(ES, hermitian = 1), silent = TRUE), "try-error") &&
+    inherits(try(jabr_eigen(EB), silent = TRUE), "try-error") &&
+    inherits(try(jabr_svd(EB, full = NA), silent = TRUE), "try-error") &&
+    length(jabr_eigvals(matrix(0, 0, 0))) == 0L &&
+    length(jabr_svdvals(matrix(0, 0, 3))) == 0L
+})
+check("numpy eig complex output, NaN input and NaN tolerances", {
+  RT <- matrix(c(2, 0, 1, 3), 2)
+  is.complex(jabr_numpy$eig(RT)$values) &&
+    is.complex(jabr_numpy$eigvals(RT)) &&
+    all(is.nan(Re(jabr_numpy$eigvals(matrix(c(NaN, 1, 2, 3), 2))))) &&
+    inherits(try(jabr_numpy$matrix_rank(RT, NaN), silent = TRUE), "try-error") &&
+    inherits(try(jabr_numpy$pinv(RT, NaN), silent = TRUE), "try-error") &&
+    inherits(try(jabr_numpy$norm(matrix(0, 0, 3), 2), silent = TRUE), "try-error") &&
+    inherits(try(jabr_eigen(RT, uplo = "X"), silent = TRUE), "try-error") &&
+    inherits(try(jabr_numpy$svd(RT, full_matrices = 1), silent = TRUE), "try-error")
 })

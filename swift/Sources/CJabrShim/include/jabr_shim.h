@@ -1,4 +1,4 @@
-/* Generated wrapper shim for the Jabr C ABI (version 3).
+/* Generated wrapper shim for the Jabr C ABI (version 4).
  * Only the f32, f64, c32 and c64 scalar types are exposed here; the C
  * wrapper loads libjabr at runtime with dlopen/LoadLibrary. */
 #ifndef JABR_SHIM_H
@@ -25,7 +25,8 @@ enum {
     JABR_INVALID_THREAD_COUNT = 3,
     JABR_INVALID_ARGUMENT = 4,
     JABR_SINGULAR = 5,
-    JABR_NOT_POSITIVE_DEFINITE = 6
+    JABR_NOT_POSITIVE_DEFINITE = 6,
+    JABR_NO_CONVERGENCE = 7
 };
 
 enum { JABR_ROW_MAJOR = 0, JABR_COL_MAJOR = 1 };
@@ -107,6 +108,10 @@ int jabr_swift_lu_factor_0b(int tag, jabr_workspace *ws, const jabr_matrix *a, c
 int jabr_swift_qr_factor_0b(int tag, jabr_workspace *ws, const jabr_matrix *a, const jabr_matrix *out, void *tau, size_t *piv, int pivot, size_t threads, size_t *info);
 int jabr_swift_ldlt_factor_0b(int tag, jabr_workspace *ws, const jabr_matrix *a, const jabr_matrix *l, const jabr_matrix *d, size_t *perm, unsigned char *block2, int upper, int herm, int check, size_t threads, size_t *info);
 int jabr_swift_ldlt_unpivoted_factor_0b(int tag, jabr_workspace *ws, const jabr_matrix *a, const jabr_matrix *l, const jabr_matrix *d, size_t *perm, unsigned char *block2, int upper, int herm, int check, size_t threads, size_t *info);
+/* values: real (eigen_sym) or complex (eigen_general) arrays; vectors/u/vt may be NULL. */
+int jabr_swift_eigen_sym(int tag, jabr_workspace *ws, const jabr_matrix *a, void *values, const jabr_matrix *vectors, int upper, int herm, size_t threads, size_t *info);
+int jabr_swift_eigen_general(int tag, jabr_workspace *ws, const jabr_matrix *a, void *values, const jabr_matrix *vectors, size_t threads, size_t *info);
+int jabr_swift_svd_factor(int tag, jabr_workspace *ws, const jabr_matrix *a, const jabr_matrix *u, void *s, const jabr_matrix *vt, int full, size_t threads, size_t *info);
 
 /* Swift-friendly double-precision convenience wrappers. */
 int jabr_swift_f64_workspace_create(size_t max_threads, jabr_workspace **out);
@@ -142,6 +147,10 @@ int jabr_swift_f64_lu_factor_0b(jabr_workspace *ws, const jabr_matrix *a, const 
 int jabr_swift_f64_qr_factor_0b(jabr_workspace *ws, const jabr_matrix *a, const jabr_matrix *out, double *tau, size_t *piv, int pivot, size_t threads, size_t *info);
 int jabr_swift_f64_ldlt_factor_0b(jabr_workspace *ws, const jabr_matrix *a, const jabr_matrix *l, const jabr_matrix *d, size_t *perm, unsigned char *block2, int upper, int herm, int check, size_t threads, size_t *info);
 int jabr_swift_f64_ldlt_unpivoted_factor_0b(jabr_workspace *ws, const jabr_matrix *a, const jabr_matrix *l, const jabr_matrix *d, size_t *perm, unsigned char *block2, int upper, int herm, int check, size_t threads, size_t *info);
+int jabr_swift_f64_eigen_sym(jabr_workspace *ws, const jabr_matrix *a, double *values, const jabr_matrix *vectors, int upper, size_t threads, size_t *info);
+/* values: 2n doubles (re, im pairs); vectors: complex (re, im) column-major buffer. */
+int jabr_swift_f64_eigen_general(jabr_workspace *ws, const jabr_matrix *a, double *values, const jabr_matrix *vectors, size_t threads, size_t *info);
+int jabr_swift_f64_svd_factor(jabr_workspace *ws, const jabr_matrix *a, const jabr_matrix *u, double *s, const jabr_matrix *vt, int full, size_t threads, size_t *info);
 
 #ifdef __cplusplus
 }

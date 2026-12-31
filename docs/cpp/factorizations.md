@@ -2,7 +2,8 @@
 
 The C++ wrapper provides dense Cholesky, LDLT (Bunch–Kaufman pivoted or
 unpivoted), LU (partial pivoting), QR (optional column pivoting) and LQ
-factorizations as RAII factor classes. Constructors validate input, copy the
+factorizations, plus symmetric/Hermitian and general eigendecompositions and
+the singular value decomposition, as RAII factor classes. Constructors validate input, copy the
 factor data into row-major `Matrix<T>` results, and borrow either an explicit
 `Workspace<T>` or the per-thread default workspace. All permutations and
 pivots exposed to C++ are **0-based** `std::size_t` vectors.
@@ -16,10 +17,14 @@ pivots exposed to C++ are **0-based** `std::size_t` vectors.
 | `LUFactor<T>` | `LUFactor(A)`, `LUFactor(A, ws, check = true, threads = 1)` | Checked, 1 thread. |
 | `QRFactor<T>` | `QRFactor(A)`, `QRFactor(A, ws, pivot = false, threads = 1)` | Unpivoted, 1 thread. |
 | `LQFactor<T>` | `LQFactor(A)`, `LQFactor(A, ws, threads = 1)` | Computed via QR of `A^H`, 1 thread. |
+| `SymEigenFactor<T>` | `SymEigenFactor(A)`, `SymEigenFactor(A, ws, lower = false, want_vectors = true, threads = 1)` | Upper triangle read, vectors, 1 thread. |
+| `EigenFactor<T>` | `EigenFactor(A)`, `EigenFactor(A, ws, want_vectors = true, threads = 1)` | Complex values/vectors, 1 thread. |
+| `SVDFactor<T>` | `SVDFactor(A)`, `SVDFactor(A, ws, full = false, want_vectors = true, threads = 1)` | Thin, vectors, 1 thread. |
 
 Equivalent helpers are available as `Matrix` methods (`A.cholesky()`,
-`A.cholesky(ws)`, `A.ldlt()`, `A.lu()`, `A.qr(pivot)`, `A.lq()`) and free
-functions in namespace `jabr`:
+`A.cholesky(ws)`, `A.ldlt()`, `A.lu()`, `A.qr(pivot)`, `A.lq()`,
+`A.eigen()`, `A.eigen_sym(lower)`, `A.svd(full)`) and free functions in
+namespace `jabr`:
 
 ```cpp
 CholeskyFactor<T> cholesky(const Matrix<T>& A);
@@ -36,6 +41,17 @@ QRFactor<T> qr(const Matrix<T>& A, Workspace<T>& ws, bool pivot = false,
                std::size_t threads = 1);
 LQFactor<T> lq(const Matrix<T>& A);
 LQFactor<T> lq(const Matrix<T>& A, Workspace<T>& ws, std::size_t threads = 1);
+EigenFactor<T> eigen(const Matrix<T>& A);
+EigenFactor<T> eigen(const Matrix<T>& A, Workspace<T>& ws, std::size_t threads = 1);
+SymEigenFactor<T> eigen_sym(const Matrix<T>& A, bool lower = false);
+SymEigenFactor<T> eigen_sym(const Matrix<T>& A, Workspace<T>& ws, bool lower = false,
+                            std::size_t threads = 1);
+Vector<Complex> eigvals(const Matrix<T>& A);
+Vector<Real> eigvals_sym(const Matrix<T>& A, bool lower = false);
+SVDFactor<T> svd(const Matrix<T>& A, bool full = false);
+SVDFactor<T> svd(const Matrix<T>& A, Workspace<T>& ws, bool full = false,
+                 std::size_t threads = 1);
+Vector<Real> svdvals(const Matrix<T>& A);
 ```
 
 Factor classes and their helpers operate on dense `Matrix<T>`. For
@@ -73,6 +89,9 @@ auto lq = A.lq();
 | `LUFactor<T>` | `success`, `info`, `rows`, `cols`, `solve(Matrix)`, `solve(Vector)`, `inv()`, `reconstruct`, `det` | `L()`, `U()`, `P()`, `ipiv()`, `factors()`. |
 | `QRFactor<T>` | `success`, `info`, `rows`, `cols`, `solve(Matrix)`, `solve(Vector)`, `reconstruct`, `det` | `Q()`, `QFull()`, `R()`, `P()`, `tau()`, `factors()`, `pivoted()`. |
 | `LQFactor<T>` | `success`, `info`, `solve(Matrix)`, `solve(Vector)`, `reconstruct`, `det` | `L()`, `Q()`, `factors()`, `qr()`. |
+| `SymEigenFactor<T>` | `reconstruct` | `values()` (`Vector<Real>`), `vectors()` (`Matrix<T>`), `hermitian()` (`true`). |
+| `EigenFactor<T>` | `reconstruct` (returns `Matrix<Complex>`) | `values()` (`Vector<Complex>`), `vectors()` (`Matrix<Complex>`), `hermitian()` (`false`). |
+| `SVDFactor<T>` | `reconstruct` | `U()`, `S()` (`Vector<Real>`), `Vt()`, `V()`, `full()`. |
 
 - `L()`, `U()`, `D()`, `Q()`, `QFull()`, `R()`, `factors()` return
   row-major `Matrix<T>` copies with implicit unit diagonals, zeros and
@@ -131,11 +150,48 @@ MatrixF64 original = qr.reconstruct();
 double qrDet = qr.det(); // valid when A is square
 ```
 
+## Eigen and singular value decompositions
+
+`SymEigenFactor` reads one triangle of a real symmetric or complex Hermitian
+matrix (the upper one unless `lower = true`) and returns real eigenvalues in
+ascending order with orthonormal eigenvectors in the columns of `vectors()`,
+so `A ≈ V * diag(values) * V^H`. `EigenFactor` handles any square matrix: its
+values and vectors use `Complex = std::complex<Real>` even for real `T`, a real
+input's conjugate pairs are adjacent with the positive imaginary part first,
+and each eigenvector column has unit 2-norm. `EigenFactor::reconstruct()`
+computes `V * diag(values) * inv(V)` in the complex type, so it requires the
+complex scalar type to be compiled into libjabr.
+
+`SVDFactor` computes `A = U * diag(S) * Vt` with descending, non-negative
+singular values. With `k = min(m, n)`, the thin form (default) has `U` of size
+`m × k` and `Vt` of size `k × n`; `full = true` makes `U` `m × m` and `Vt`
+`n × n`. `Vt()` is the conjugate transpose of `V()`. Passing
+`want_vectors = false` computes values only, and then `vectors()`, `U()` and
+`Vt()` throw `Status::InvalidArgument`. `jabr::eigvals`, `eigvals_sym` and
+`svdvals` use that values-only path. Non-square eigen input throws
+`DimensionMismatch`. If an iteration fails to converge, the constructor throws
+`Status::NoConvergence`.
+
+```cpp
+MatrixF64 S = {{2, 1, 0}, {1, 3, 1}, {0, 1, 4}};
+auto es = S.eigen_sym();             // real ascending values
+VectorF64 w = es.values();
+MatrixF64 V = es.vectors();
+
+auto eg = MatrixF64{{0, -1}, {1, 0}}.eigen();
+VectorC64 lambda = eg.values();      // (0, 1), (0, -1)
+
+MatrixF64 A = {{3, 2, 2}, {2, 3, -2}};
+auto f = jabr::svd(A);               // thin: U 2x2, S {5, 3}, Vt 2x3
+MatrixF64 rec = f.reconstruct();
+auto s = jabr::svdvals(A);
+```
+
 ## Errors
 
 `jabr::Error` (derived from `std::runtime_error`) carries `op()`, `status()`,
-`info()` (1-based pivot), `is_singular()` and `is_not_positive_definite()`.
-Checked factorization failures throw this error; dimensions are validated
+`info()` (1-based pivot), `is_singular()`, `is_not_positive_definite()` and
+`is_no_convergence()`. Checked factorization failures throw this error; dimensions are validated
 before calling libjabr and throw `Error` with `Status::DimensionMismatch` or
 `std::invalid_argument` for local constructor/operator checks.
 
@@ -149,7 +205,8 @@ try {
 ```
 
 For array-returning NumPy-style variants (`jabr::linalg::cholesky`, `qr`,
-`qr_pivoted`, `lu`, `lq`, `ldlt`, `solve_triangular`), see the
+`qr_pivoted`, `lu`, `lq`, `ldlt`, `eig`, `eigh`, `svd`, `solve_triangular`),
+see the
 [NumPy-style API](numpy.md#factorizations). Those functions use a fresh
 per-thread default workspace and the default checked behavior.
 
@@ -162,3 +219,6 @@ per-thread default workspace and the default checked behavior.
 | Symmetric indefinite system | `ldlt` (Bunch–Kaufman) or `ldlt(A, ws, false, /*unpivoted=*/true)`. |
 | Tall/square least-squares or orthogonal factor | `qr` (optionally `pivot = true`). |
 | Wide/square minimum-norm system | `lq`. |
+| Eigenvalues of a symmetric/Hermitian matrix | `eigen_sym` (real, ascending). |
+| Eigenvalues of a general square matrix | `eigen` (complex). |
+| Singular values, rank, pseudo-inverse or 2-norm condition number | `svd`/`svdvals`, or `jabr::linalg::matrix_rank`/`pinv`/`cond`. |

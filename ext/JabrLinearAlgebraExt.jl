@@ -432,6 +432,8 @@ Base.:/(x::Jabr._ZigVec, A::_JabrMat) = invoke(/, Tuple{_ColVec,_JabrMat}, x, A)
 const _JABR_FACTOR = (
     :cholesky, :cholesky!, :bunchkaufman, :ldlt, :ldlt!, :lu, :lu!, :qr, :qr!, :lq, :lq!
 )
+# Jabr's eigen/SVD take one matrix (no generalized problems, no in-place forms).
+const _JABR_SPECTRAL = (:eigen, :eigvals, :svd, :svdvals)
 
 # Jabr matrices: layout and packed matrices of either family, views of Zig
 # matrices, and Jabr views of any data.
@@ -444,13 +446,13 @@ const _ZigVecs = Union{
 # Throws for the first Jabr argument (every method using this has one).
 function _la_numeric(F, f, args...; kwargs...)
     for A in args
-        A isa Union{_JabrAny,_ZigVecs} && _la_numeric_error(f, A)
+        A isa Union{_JabrAny,_ZigVecs} && _la_numeric_error(f, A, length(args))
     end
     return throw(ArgumentError("Jabr: no Jabr matrix among the arguments of `$f`"))
 end
 
-function _la_numeric_error(f, A)
-    alt = if f in _JABR_FACTOR
+function _la_numeric_error(f, A, nargs=1)
+    alt = if f in _JABR_FACTOR || (f in _JABR_SPECTRAL && nargs == 1)
         "use `Jabr.$f` or "
     elseif f === :factorize
         "use `Jabr.cholesky`, `Jabr.lu`, ... or "

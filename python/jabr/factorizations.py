@@ -4,6 +4,7 @@ Factor constructors mirror the Zig/Julia API::
 
     F = jabr.CholeskyFactor(A)       # or LDLTFactor, LUFactor, QRFactor, LQFactor
     x = F.solve(b)
+    E = jabr.EigenFactor(A)           # or SVDFactor: eigen/singular values and vectors
     F.ldiv(x)                         # in-place solve
     A2 = F.reconstruct()
     d = F.det()
@@ -1028,6 +1029,186 @@ class LQFactor(_FactorBase):
         if neg:
             d = -d
         return np.asarray(d, dtype=self._dtype)[()]
+
+
+def _eigen_input(a, uplo, hermitian, dtype):
+    """Prepare an eigen input and decide between the Hermitian and general paths."""
+    if hermitian is not None and not isinstance(hermitian, (bool, np.bool_)):
+        raise TypeError(f"hermitian must be None, True or False, got {hermitian!r}")
+    dt, arr, struct = _prepare_factor_input(a, dtype=dtype)
+    if arr.shape[0] != arr.shape[1]:
+        raise DimensionMismatch(f"eigen input must be square, got shape {arr.shape}")
+    upper = parse_uplo(uplo) == "U"
+    if struct is not None:
+        from .structured import symmetric_like
+
+        if symmetric_like(struct):
+            upper = struct.uplo == "U"
+            sym_view = bool(getattr(struct, "hermitian", False)) or not np.iscomplexobj(
+                arr
+            )
+            if hermitian is None:
+                hermitian = sym_view
+            elif hermitian and not sym_view:
+                # A complex Symmetric view mirrors its triangle without
+                # conjugation; the Hermitian solver would silently read it
+                # as conj-mirrored and return a wrong decomposition.
+                raise ValueError(
+                    "hermitian=True on a complex Symmetric (non-Hermitian) view; "
+                    "use hermitian=False or a Hermitian view"
+                )
+    return dt, arr, upper, bool(hermitian)
+
+
+class EigenFactor(_FactorBase):
+    """Eigendecomposition ``A @ vectors == vectors @ diag(values)``.
+
+    Symmetric/Hermitian inputs (``Symmetric``/``Hermitian`` views, packed
+    symmetric/Hermitian matrices, or ``hermitian=True``) give real ascending
+    eigenvalues and orthonormal eigenvectors; other inputs use the general
+    solver and give complex eigenpairs.
+    """
+
+    kind = "eigen"
+
+    def __init__(
+        self,
+        a,
+        *,
+        uplo="U",
+        hermitian=None,
+        vectors=True,
+        threads=None,
+        workspace=None,
+        dtype=None,
+    ):
+        dt, arr, upper, herm = _eigen_input(a, uplo, hermitian, dtype)
+        ws = resolve_workspace(workspace, dt)
+        threads = check_threads(threads)
+        if herm:
+            values, vecs, info = _capi.eigen_sym(
+                ws,
+                arr,
+                upper=upper,
+                herm=True,
+                vectors=bool(vectors),
+                threads=threads,
+            )
+        else:
+            values, vecs, info = _capi.eigen_general(
+                ws, arr, vectors=bool(vectors), threads=threads
+            )
+        self._values = values
+        self._vectors = None if vecs is None else np.ascontiguousarray(vecs)
+        self._hermitian = herm
+        self.info = int(info)
+        self._workspace = ws
+        self._dtype = dt
+        self._shape = (int(arr.shape[0]), int(arr.shape[1]))
+
+    @property
+    def values(self):
+        """Eigenvalues (real ascending if Hermitian, complex otherwise)."""
+        return result_array(self._values.copy())
+
+    @property
+    def vectors(self):
+        """Eigenvectors as columns, row-major."""
+        if self._vectors is None:
+            raise ValueError("eigenvectors were not computed (vectors=False)")
+        return result_array(self._vectors.copy())
+
+    @property
+    def hermitian(self):
+        return self._hermitian
+
+    def __iter__(self):
+        """Unpack as ``values, vectors = F``."""
+        yield self.values
+        yield self.vectors
+
+    def reconstruct(self):
+        from .linalg import matmul, solve
+
+        V = self._vectors
+        if V is None:
+            raise ValueError("eigenvectors were not computed (vectors=False)")
+        VD = V * self._values[np.newaxis, :]
+        if self._hermitian:
+            return matmul(VD, np.conjugate(V).T)
+        # A = V D V^-1, so A^T solves V^T X = (V D)^T.
+        return result_array(np.ascontiguousarray(np.asarray(solve(V.T, VD.T)).T))
+
+
+class SVDFactor(_FactorBase):
+    """Singular value decomposition ``A == U @ diag(S) @ Vt`` (``S`` descending).
+
+    Thin factors by default (``U`` is ``m x k``, ``Vt`` is ``k x n`` with
+    ``k = min(m, n)``); ``full=True`` gives square orthogonal/unitary factors.
+    """
+
+    kind = "svd"
+
+    def __init__(
+        self, a, *, full=False, vectors=True, threads=None, workspace=None, dtype=None
+    ):
+        dt, arr, _ = _prepare_factor_input(a, dtype=dtype)
+        ws = resolve_workspace(workspace, dt)
+        threads = check_threads(threads)
+        U, S, Vt, info = _capi.svd_factor(
+            ws, arr, full=bool(full), vectors=bool(vectors), threads=threads
+        )
+        self._U = None if U is None else np.ascontiguousarray(U)
+        self._S = S
+        self._Vt = None if Vt is None else np.ascontiguousarray(Vt)
+        self._full = bool(full)
+        self.info = int(info)
+        self._workspace = ws
+        self._dtype = dt
+        self._shape = (int(arr.shape[0]), int(arr.shape[1]))
+
+    def _need(self, x):
+        if x is None:
+            raise ValueError("singular vectors were not computed (vectors=False)")
+        return x
+
+    @property
+    def U(self):
+        """Left singular vectors, row-major."""
+        return result_array(self._need(self._U).copy())
+
+    @property
+    def S(self):
+        """Singular values, descending."""
+        return result_array(self._S.copy())
+
+    @property
+    def Vt(self):
+        """Adjoint of the right singular vectors, row-major."""
+        return result_array(self._need(self._Vt).copy())
+
+    @property
+    def V(self):
+        """Right singular vectors (``Vt.conj().T``), row-major."""
+        return result_array(np.ascontiguousarray(np.conjugate(self._need(self._Vt)).T))
+
+    @property
+    def full(self):
+        return self._full
+
+    def __iter__(self):
+        """Unpack as ``U, S, Vt = F``."""
+        yield self.U
+        yield self.S
+        yield self.Vt
+
+    def reconstruct(self):
+        from .linalg import matmul
+
+        U = self._need(self._U)
+        Vt = self._need(self._Vt)
+        k = self._S.shape[0]
+        return matmul(U[:, :k] * self._S[np.newaxis, :].astype(self._dtype), Vt[:k, :])
 
 
 class TriangularFactor(_FactorBase):

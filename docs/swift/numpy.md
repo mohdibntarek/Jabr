@@ -33,6 +33,14 @@ print(c[1, 1], v, try NumPy.norm(a), try NumPy.trace(c))
 - `qr` returning `(q, r)`; `qrPivoted` returning `(q, r, p)`.
 - `lu` returning `(p, l, u)`; `lq` returning `(l, q)`; `ldlt`.
 - `solveTriangular` with `lower:` for matrix or vector right-hand sides.
+- `eig` returns an `EigenFactor` (complex parts via `valuesRe()`,
+  `valuesIm()` and so on), and `eigvals` returns `(re:, im:)`.
+- `eigh(a, lower: true)` returns `(w, v)` with ascending `w`. It reads the
+  lower triangle by default, like NumPy's `UPLO="L"`. `eigvalsh` returns `w`.
+- `svd(a, fullMatrices: true)` returns `(u, s, vh)` with descending `s`, and
+  `svdvals` returns `s`.
+- `cond`, `matrixRank(_:tol:)` and `pinv(_:rcond:)` use NumPy's default
+  tolerances when `tol`/`rcond` is negative (the default).
 
 ```swift
 let spd = NumPy.array([[4.0, 1.0, 0.0], [1.0, 4.0, 1.0], [0.0, 1.0, 4.0]])
@@ -42,6 +50,9 @@ let slog = try NumPy.slogdet(spd)
 let tri = try NumPy.solveTriangular(
     NumPy.array([[2.0, 0.0], [1.0, 4.0]]), [2.0, 5.0], lower: true)
 print(qr.q.rows, qr.r.cols, lu.p.rows, slog.logabsdet, tri)
+let (w, v) = try NumPy.eigh(spd)
+let svd = try NumPy.svd(spd, fullMatrices: false)
+print(w, v.rows, svd.s, try NumPy.cond(spd), try NumPy.matrixRank(spd))
 ```
 
 ## Library information

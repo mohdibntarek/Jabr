@@ -4,7 +4,7 @@
 FFI can call it: C, C++, Julia (this is how `Jabr.Zig` works), Python
 `ctypes`, R (through a small C bridge), Go, Rust, C#, Java/Kotlin, Swift,
 Fortran, F#, Mojo, TypeScript/JavaScript and others. The header is
-`native/include/jabr.h`, and the ABI version is 3 (`jabr_version()`). The
+`native/include/jabr.h`, and the ABI version is 4 (`jabr_version()`). The
 Python package in `python/` wraps this ABI with a NumPy-style API, and the R
 package in `r/` wraps it with Julia `LinearAlgebra`-style and NumPy-style APIs;
 see the [Python guide](python/index.md) and [R guide](r/index.md). The
@@ -38,7 +38,7 @@ handlers.
 `wasm32-wasi` module (`jabr.wasm`) for the TypeScript/JavaScript frontend. It
 exports the same `jabr_<t>_*` functions plus `jabr_wasm_alloc(size)` and
 `jabr_wasm_free(ptr, size)` for allocating caller buffers in the module's
-linear memory. The native shared library keeps the same ABI version 3.
+linear memory. The native shared library keeps the same ABI version 4.
 
 ## Conventions
 
@@ -61,7 +61,8 @@ the parameters of `rotm`/`rotmg`, use the real type `R` of `T`.
 **Status codes.** Every routine returns `jabr_status`: `JABR_OK` (0),
 `JABR_OUT_OF_MEMORY` (1), `JABR_DIMENSION_MISMATCH` (2),
 `JABR_INVALID_THREAD_COUNT` (3), `JABR_INVALID_ARGUMENT` (4),
-`JABR_SINGULAR` (5) and `JABR_NOT_POSITIVE_DEFINITE` (6).
+`JABR_SINGULAR` (5), `JABR_NOT_POSITIVE_DEFINITE` (6) and `JABR_NO_CONVERGENCE` (7, an
+eigenvalue or SVD iteration hit its limit).
 `jabr_status_string(s)` describes a code. Null pointers and invalid flags
 return `JABR_INVALID_ARGUMENT`; nothing aborts.
 
@@ -147,16 +148,29 @@ Dense factorizations (workspace, multi-threaded):
 | `qr_factor_0b` / `qr_factor_1b(ws, a, out, tau, piv, pivot, threads, info)` | Householder QR; `tau` has `min(rows, cols)` entries, `piv` has `cols` entries |
 | `ldlt_factor_0b` / `ldlt_factor_1b(ws, a, l, d, perm, block2, upper, herm, check, threads, info)` | Bunch–Kaufman LDLᵀ (`L` unit lower, `D` 1×1/2×2 block diagonal, `block2` marks 2×2 starts) |
 | `ldlt_unpivoted_factor_0b` / `_1b(...)` | unpivoted LDLᵀ with the natural permutation |
+| `eigen_sym(ws, a, values, vectors, upper, herm, threads, info)` | dense symmetric/Hermitian eigenpairs; `values` gets a real `n`-vector, `vectors` is an optional column-major `n×n` output |
+| `eigen_general(ws, a, values, vectors, threads, info)` | dense general eigenpairs (complex scalar types, and real `f32`/`f64` with complex `jabr_c32`/`jabr_c64` outputs); `vectors` may be NULL for eigenvalues only |
+| `svd_factor(ws, a, u, s, vt, full, threads, info)` | dense SVD; `s` gets real `min(rows, cols)` singular values, `u`/`vt` are optional column-major outputs (`full` selects full or thin factors) |
 
 Factor inputs may be row- or column-major; factor outputs `l`, `d` and `out`
-must be column-major and must not overlap `a`. `piv`/`perm` are 1-based in the
+must be column-major and must not overlap `a`. Spectral outputs (`vectors`,
+`u`, `vt`) are column-major; passing NULL for `vectors` (or both `u` and
+`vt`) computes only eigenvalues/singular values. `piv`/`perm` are 1-based in the
 `_1b` entry points and 0-based in `_0b`; `info` is a `size_t *` receiving the
 1-based bad pivot on `JABR_SINGULAR` / `JABR_NOT_POSITIVE_DEFINITE` (0 on
 success). `check != 0` turns the first bad pivot into an error; with
 `check == 0` the partial factor is returned and `info` reports it. The
 factorization routines are also exposed individually as
 `jabr_<t>_cholesky_factor` and so on, with the exact signatures declared by
-`JABR_DECLARE_FACTORIZATIONS` in `jabr.h`; `Jabr.Zig` calls the `_1b` forms.
+`JABR_DECLARE_FACTORIZATIONS` and `JABR_DECLARE_SPECTRAL_*` in `jabr.h`;
+`Jabr.Zig` calls the `_1b` forms. The `eigen_sym` `values` and `svd_factor`
+`s` arrays hold the real type (`double` for `c64`, `float` for `c32`), while
+`eigen_general` always writes complex `values` (and vectors): complex `T`
+for complex inputs, and `c32`/`c64` for real `f32`/`f64` inputs.
+`eigen_general` does not balance the matrix first (LAPACK's `xGEBAL`, which
+`numpy.linalg.eig` applies), so eigenvalues of strongly non-normal inputs,
+such as triangular matrices with a wide range of entries, can be less
+accurate than NumPy's even though the backward error is small.
 
 `f80`/`f128` helpers let languages without these types reproduce Zig's
 arithmetic exactly. Each takes `t = f80` or `t = f128`:

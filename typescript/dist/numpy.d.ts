@@ -28,12 +28,27 @@ export declare class NumpyLinalgAPI {
     lu_solve(luAndPiv: any, b: any, opts?: any): any;
     cho_factor(a: any, opts?: any): [MatrixLike, boolean];
     cho_solve(choAndLower: any, b: any, opts?: any): any;
+    /** Numerical rank; `tol` may be passed positionally or as `{ tol }` (numpy.linalg.matrix_rank). */
     matrix_rank(a: any, opts?: any): number;
-    svd(): never;
-    eig(): never;
-    eigvals(): never;
-    cond(): never;
-    pinv(): never;
+    /** General eigenpairs `[w, v]` (complex, also for real input), like `numpy.linalg.eig`. */
+    eig(a: any, opts?: any): [JabrVector, MatrixLike];
+    /** General eigenvalues (complex), like `numpy.linalg.eigvals`. */
+    eigvals(a: any, opts?: any): JabrVector;
+    /** Symmetric/Hermitian eigenpairs `[w, v]` from the `UPLO` triangle (default `"L"`). */
+    eigh(a: any, opts?: any): [JabrVector, MatrixLike];
+    /** Real ascending eigenvalues of a symmetric/Hermitian matrix. */
+    eigvalsh(a: any, opts?: any): JabrVector;
+    /**
+     * Singular value decomposition like `numpy.linalg.svd`: `[U, S, Vh]`
+     * (`full_matrices: false` for thin factors), or `S` with `compute_uv: false`.
+     */
+    svd(a: any, opts?: any): any;
+    /** Singular values, descending. */
+    svdvals(a: any, opts?: any): JabrVector;
+    /** Condition number: singular value ratio for `p` 2/-2 (default), else `norm(a) * norm(inv(a))`. */
+    cond(a: any, p?: any): number;
+    /** Moore-Penrose pseudo-inverse from Jabr's SVD (NumPy's default `rcond` = 1e-15). */
+    pinv(a: any, opts?: any): MatrixLike;
     private _matrixOperand;
 }
 export declare class NumpyAPI {

@@ -1,4 +1,4 @@
-"""ctypes bindings to the Zig ``libjabr`` C ABI (version 3).
+"""ctypes bindings to the Zig ``libjabr`` C ABI (version 4).
 
 The module locates ``libjabr`` (``JABR_LIB``, an installed package copy, the
 repository's ``native/zig-out/lib`` directory, or the system loader), loads the
@@ -19,6 +19,7 @@ import numpy as np
 from . import _build
 from ._errors import (
     ClosedWorkspaceError,
+    ConvergenceError,
     DimensionMismatch,
     InvalidArgument,
     InvalidThreadCount,
@@ -28,7 +29,7 @@ from ._errors import (
     SingularError,
 )
 
-ABI_VERSION = 3
+ABI_VERSION = 4
 
 # jabr_layout
 ROW_MAJOR = 0
@@ -48,6 +49,7 @@ STATUS_INVALID_THREAD_COUNT = 3
 STATUS_INVALID_ARGUMENT = 4
 STATUS_SINGULAR = 5
 STATUS_NOT_POSITIVE_DEFINITE = 6
+STATUS_NO_CONVERGENCE = 7
 
 
 class CMatrix(ctypes.Structure):
@@ -326,6 +328,18 @@ class _TypeAPI:
         self.ldlt_factor_1b = bind("ldlt_factor_1b", I, ldlt_args)
         self.ldlt_unpivoted_factor_0b = bind("ldlt_unpivoted_factor_0b", I, ldlt_args)
         self.ldlt_unpivoted_factor_1b = bind("ldlt_unpivoted_factor_1b", I, ldlt_args)
+
+        # Dense spectral decompositions.  ``values``/``s`` are real (R) for
+        # eigen_sym and svd_factor; eigen_general writes complex values, and
+        # is exported only for complex types and real f32/f64.
+        self.eigen_sym = bind("eigen_sym", I, [PVoid, PM, PR, PM, I, I, SZ, PZ])
+        self.svd_factor = bind("svd_factor", I, [PVoid, PM, PM, PR, PM, I, SZ, PZ])
+        if info.is_complex or info.tag in ("f32", "f64"):
+            self.eigen_general = bind(
+                "eigen_general", I, [PVoid, PM, PVoid, PM, SZ, PZ]
+            )
+        else:
+            self.eigen_general = None
 
 
 _TYPE_INFO = {
@@ -731,6 +745,8 @@ def raise_status(status, what="jabr", info=0):
         raise SingularError(f"{what}: {message}", info=info)
     if status == STATUS_NOT_POSITIVE_DEFINITE:
         raise PosDefError(f"{what}: {message}", info=info)
+    if status == STATUS_NO_CONVERGENCE:
+        raise ConvergenceError(f"{what}: {message}", info=info)
     raise JabrError(f"{what}: unknown status {status} ({message})")
 
 
