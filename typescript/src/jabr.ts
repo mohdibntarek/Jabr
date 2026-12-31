@@ -4356,6 +4356,26 @@ async function autoBuildNative(options: LoadOptions): Promise<string | null> {
 }
 
 /**
+ * After a failed build: a note naming the Zig version when it is older than
+ * 0.17 (Jabr's minimum), so an old Zig on PATH is not reported only as an
+ * opaque compile error. Empty when the version is fine or unknown.
+ */
+async function zigTooOld(zig: string): Promise<string> {
+  try {
+    const spec = "node:child_process";
+    const { spawnSync } = await import(/* @vite-ignore */ spec);
+    const res = spawnSync(zig, ["version"], { encoding: "utf8", timeout: 10000 });
+    const version = String(res.stdout ?? "").trim();
+    const m = /^(\d+)\.(\d+)/.exec(version);
+    if (m && Number(m[1]) === 0 && Number(m[2]) < 17)
+      return ` (Jabr requires Zig 0.17 or newer, but ${zig} is version ${version}; set JABR_ZIG to a newer Zig)`;
+  } catch {
+    // unknown version: report the build failure alone
+  }
+  return "";
+}
+
+/**
  * An explicitly chosen Zig (`options.zig` or JABR_ZIG) that cannot be found
  * or started. Unlike other build failures it is never downgraded to "using
  * the existing library": the user asked for that Zig.
@@ -4472,6 +4492,7 @@ async function runZigBuild(
   if (status !== 0) {
     throw new JabrError(
       `\`${zig} ${args.join(" ")}\` failed in ${nativeDir} (exit code ${status})` +
+        (await zigTooOld(zig)) +
         (detail ? `: ${detail}` : ""),
     );
   }

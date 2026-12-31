@@ -8707,6 +8707,22 @@ async function autoBuildNative(options) {
     );
   }
 }
+async function zigTooOld(zig) {
+  try {
+    const spec = "node:child_process";
+    const { spawnSync } = await import(
+      /* @vite-ignore */
+      spec
+    );
+    const res = spawnSync(zig, ["version"], { encoding: "utf8", timeout: 1e4 });
+    const version = String(res.stdout ?? "").trim();
+    const m = /^(\d+)\.(\d+)/.exec(version);
+    if (m && Number(m[1]) === 0 && Number(m[2]) < 17)
+      return ` (Jabr requires Zig 0.17 or newer, but ${zig} is version ${version}; set JABR_ZIG to a newer Zig)`;
+  } catch {
+  }
+  return "";
+}
 var RequestedZigError = class extends JabrError {
 };
 async function runZigBuild(requestedZig, nativeDir, types) {
@@ -8787,7 +8803,7 @@ async function runZigBuild(requestedZig, nativeDir, types) {
   }
   if (status !== 0) {
     throw new JabrError(
-      `\`${zig} ${args.join(" ")}\` failed in ${nativeDir} (exit code ${status})` + (detail ? `: ${detail}` : "")
+      `\`${zig} ${args.join(" ")}\` failed in ${nativeDir} (exit code ${status})` + await zigTooOld(zig) + (detail ? `: ${detail}` : "")
     );
   }
   const os = detectOs();
