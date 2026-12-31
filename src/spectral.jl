@@ -2235,10 +2235,49 @@ function _s_inv_dense(V::Matrix{T}) where {T<:Number}
             end
         end
     end
-    # V singular to working precision (defective input, e.g. a Jordan block):
-    # cond1(V) * eps >= 1 means V * D * inv(V) carries no correct digits.
-    _s_norm1(V) * _s_norm1(invA) * eps(real(T)) >= 1 && throw(SingularException(n))
+    # V singular to working precision: cond1(V) * eps not clearly below 1
+    # (NaN included) means V * D * inv(V) carries no correct digits.
+    c = _s_norm1(V) * _s_norm1(invA) * eps(real(T))
+    c < 1 || throw(SingularException(n))
     return invA
+end
+
+# Defective input (a Jordan block [λ c; 0 λ]) yields eigenvector columns whose
+# angle satisfies sin θ ≈ 2 eps |λ| / |c|. Columns closer than 8 eps in sin θ
+# (measured in Float64 for Float16/Float32) are treated as parallel, so V is
+# singular to working precision. A defective block with |c| much smaller than
+# |λ| cannot be told apart from an ill-conditioned diagonalizable one; there
+# the reconstruction has an error of about |c|, as with LAPACK eigenvectors.
+function _s_check_independent(V::Matrix{T}) where {T<:Number}
+    n = size(V, 2)
+    R = real(T)
+    W = R <: Union{Float16,Float32} ? Float64 : R
+    C = T <: Complex ? Complex{W} : W
+    Vw = Matrix{C}(undef, size(V)...)
+    @inbounds for j in 1:n
+        s = zero(W)
+        for i in axes(V, 1)
+            s += abs2(C(V[i, j]))
+        end
+        iszero(s) && throw(SingularException(j))
+        invn = inv(sqrt(s))
+        for i in axes(V, 1)
+            Vw[i, j] = C(V[i, j]) * invn
+        end
+    end
+    tol = 8 * W(eps(R))
+    @inbounds for j in 2:n, k in 1:(j - 1)
+        s = zero(C)
+        for i in axes(Vw, 1)
+            s += conj(Vw[i, k]) * Vw[i, j]
+        end
+        r = zero(W)
+        for i in axes(Vw, 1)
+            r += abs2(Vw[i, j] - s * Vw[i, k])
+        end
+        sqrt(r) <= tol && throw(SingularException(j))
+    end
+    return nothing
 end
 
 function _s_norm1(M::Matrix)
@@ -2271,6 +2310,7 @@ function Base.Matrix(F::EigenFactor{T}) where {T}
             out[i, j] = s
         end
     else
+        _s_check_independent(V)
         invV = _s_inv_dense(V)
         @inbounds for j in 1:n, i in 1:n
             s = zero(T)

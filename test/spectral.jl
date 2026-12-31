@@ -372,7 +372,9 @@ end
     Fd = Jabr.EigenFactor(ComplexF64[1, 1], Vs, false, 2)
     @test_throws Jabr.SingularException Matrix(Fd)
     # A Jordan block's computed eigenvectors are parallel to working precision.
-    @test_throws Jabr.SingularException Matrix(Jabr.eigen(spec_wrap(fam, [1.0 1; 0 1])))
+    for J in ([1.0 1; 0 1], [2.0 1; 0 2], [1.0 0.5; 0 1], [3.0 1 0; 0 3 1; 0 0 3])
+        @test_throws Jabr.SingularException Matrix(Jabr.eigen(spec_wrap(fam, J)))
+    end
     # Diagonalizable low-precision input still reconstructs (the singularity
     # test is a condition estimate, not a pivot threshold growing with n*eps).
     if fam === Julia || (Zig.isavailable(Float16) && Zig.isavailable(ComplexF16))
@@ -382,6 +384,23 @@ end
             @test maximum(abs.(ComplexF64.(Rc) .- B)) <
                 0.2 * LinearAlgebra.opnorm(Float64.(B))
         end
+    end
+    # Float16 divide-and-conquer (n > 64) keeps unit eigenvectors (its merge
+    # norms would overflow Float16, so it runs in Float32).
+    for T in (Float16, ComplexF16)
+        fam === Zig && !Zig.isavailable(T) && continue
+        n = 130
+        G = T.(spec_data(Float64, n, n, 4.0) ./ 4)
+        H = G + G'
+        F = Jabr.eigen(spec_wrap(fam, H); hermitian=true)
+        V = ComplexF64.(Matrix(F.vectors))
+        @test LinearAlgebra.opnorm(V' * V - LinearAlgebra.I) < 0.05
+        ref = LinearAlgebra.eigvals(LinearAlgebra.Hermitian(ComplexF64.(H)))
+        nh = LinearAlgebra.opnorm(ComplexF64.(H))
+        @test maximum(abs.(Float64.(F.values) .- ref)) < 1e-2 * nh
+        @test maximum(
+            abs.(Float64.(Jabr.eigvals(spec_wrap(fam, H); hermitian=true)) .- ref)
+        ) < 1e-2 * nh
     end
     # Divide-and-conquer merge whose largest secular root lies past the
     # midpoint of the last interval (a large coupling in the middle).

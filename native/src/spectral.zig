@@ -860,6 +860,31 @@ fn tridiagDC(
         if (n == 1) u[0] = ro.one();
         return;
     }
+    if (comptime R == f16) {
+        // f16 runs divide-and-conquer in f32: the merge's secular vector
+        // entries z / (d - lambda) reach a few hundred, and squaring them for
+        // the column norms overflows f16 (zeroing whole eigenvector columns).
+        const W = f32;
+        const dw = try allocator.alloc(W, n);
+        defer allocator.free(dw);
+        const ew = try allocator.alloc(W, e.len);
+        defer allocator.free(ew);
+        const uw = try allocator.alloc(W, try mulSize(n, n));
+        defer allocator.free(uw);
+        for (d[0..n], dw) |x, *y| y.* = x;
+        for (e, ew) |x, *y| y.* = x;
+        var w = try realScratchWorkspace(W, wsr);
+        defer freeRealScratchWorkspace(W, &w);
+        try tridiagDC(W, allocator, &w, dw, ew, uw.ptr, n, n, threads);
+        for (dw, d[0..n]) |x, *y| y.* = @floatCast(x);
+        for (ew, e) |x, *y| y.* = @floatCast(x);
+        var j: usize = 0;
+        while (j < n) : (j += 1) {
+            var r: usize = 0;
+            while (r < n) : (r += 1) u[r + j * ldu] = @floatCast(uw[r + j * n]);
+        }
+        return;
+    }
     var maxv = ro.zero();
     var i: usize = 0;
     while (i < n) : (i += 1) {
@@ -1237,6 +1262,17 @@ pub fn eigenSym(
                 v.ptr[i + j * v.ld] = xbuf.ptr[i + j * n];
             }
         }
+    } else if (comptime R == f16) {
+        // Like the f16 divide-and-conquer path, f16 eigenvalues are iterated
+        // in f32 (f16 QR sweeps lose about n*eps of accuracy).
+        const dw = try allocator.alloc(f32, n);
+        defer allocator.free(dw);
+        const ew = try allocator.alloc(f32, e.len);
+        defer allocator.free(ew);
+        for (d[0..n], dw) |x, *y| y.* = x;
+        for (e, ew) |x, *y| y.* = x;
+        try tridiagQR(f32, dw, ew, null, 0, threads);
+        for (dw, d[0..n]) |x, *y| y.* = @floatCast(x);
     } else {
         try tridiagQR(R, d, e, null, 0, threads);
     }

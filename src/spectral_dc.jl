@@ -405,6 +405,26 @@ function _s_tridiag_dc_rec(
     return _s_dc_merge!(d, e, U0, U1, n1, n2, threads, ws)
 end
 
+# Float16 runs divide-and-conquer in Float32: the merge's secular vector
+# entries z / (d - lambda) reach a few hundred, and squaring them for the
+# column norms overflows Float16 (zeroing whole eigenvector columns).
+function _s_tridiag_dc!(
+    d::Vector{Float16},
+    e::Vector{Float16},
+    U::Matrix{Float16};
+    threads::Integer=1,
+    ws=nothing,
+)
+    dw = Float32.(d)
+    ew = Float32.(e)
+    Uw = Matrix{Float32}(undef, size(U)...)
+    _s_tridiag_dc!(dw, ew, Uw; threads=threads, ws=nothing)
+    d .= Float16.(dw)
+    e .= Float16.(ew)
+    U .= Float16.(Uw)
+    return nothing
+end
+
 function _s_tridiag_dc!(
     d::Vector{R}, e::Vector{R}, U::Matrix{R}; threads::Integer=1, ws=nothing
 ) where {R<:AbstractFloat}

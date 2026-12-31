@@ -287,6 +287,16 @@ function _s_tridiag_dc_values_rec(
     return first_new, last_new
 end
 
+# Float16 runs in Float32 (see `_s_tridiag_dc!`: Float16 merges overflow).
+function _s_tridiag_dc_values!(d::Vector{Float16}, e::Vector{Float16})
+    dw = Float32.(d)
+    ew = Float32.(e)
+    _s_tridiag_dc_values!(dw, ew)
+    d .= Float16.(dw)
+    e .= Float16.(ew)
+    return nothing
+end
+
 function _s_tridiag_dc_values!(d::Vector{R}, e::Vector{R}) where {R<:AbstractFloat}
     n = length(d)
     n <= 1 && return nothing
