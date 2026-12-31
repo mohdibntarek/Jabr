@@ -337,13 +337,14 @@ c = <span class="hl-fn">matmul</span>(a, b)
 </li>
 <li><p><code>call svd&#40;a, u, s, vh &#91;, full_matrices&#93;&#41;</code>: <code>a &#61; u&#40;:, 1:k&#41; * diag&#40;s&#41; * vh&#40;1:k, :&#41;</code>. <code>u</code> and <code>vh</code> are square unless <code>full_matrices&#61;.false.</code>. <code>svdvals&#40;a&#41;</code> returns <code>s</code> only.</p>
 </li>
-<li><p><code>cond&#40;a&#41;</code>: 2-norm condition number <code>s&#40;1&#41; / s&#40;k&#41;</code> &#40;<code>&#43;Inf</code> when singular&#41;.</p>
+<li><p><code>cond&#40;a&#41;</code>: 2-norm condition number <code>s&#40;1&#41; / s&#40;k&#41;</code> &#40;<code>&#43;Inf</code> when the smallest singular value is exactly zero&#41;.</p>
 </li>
 <li><p><code>matrix_rank&#40;a &#91;, tol&#93;&#41;</code>: singular values above <code>tol</code>; the default is <code>s&#40;1&#41; * max&#40;m, n&#41; * epsilon</code>.</p>
 </li>
 <li><p><code>pinv&#40;a &#91;, rcond&#93;&#41;</code>: Moore–Penrose pseudo-inverse via the thin SVD; the default <code>rcond</code> is NumPy&#39;s <code>1e-15</code>.</p>
 </li>
 </ul>
+<p>An explicit <code>tol</code> or <code>rcond</code> must be non-negative; a negative value stops the program with an error &#40;Fortran has optional arguments, so there is no negative &quot;use the default&quot; sentinel as in Go or C&#43;&#43;&#41;.</p>
 <pre><code class="language-fortran"><span class="hl-keyword">real</span>(c_double), <span class="hl-keyword">allocatable</span> :: <span class="hl-fn">w</span>(:), <span class="hl-fn">v</span>(:,:), <span class="hl-fn">u</span>(:,:), <span class="hl-fn">s</span>(:), <span class="hl-fn">vh</span>(:,:)
 <span class="hl-keyword">call</span> <span class="hl-fn">eigh</span>(<span class="hl-keyword">array</span>([<span class="hl-number">2.0_c_double</span>, <span class="hl-number">1.0_c_double</span>, <span class="hl-number">1.0_c_double</span>, <span class="hl-number">2.0_c_double</span>], <span class="hl-number">2</span>, <span class="hl-number">2</span>), w, v)
 <span class="hl-keyword">call</span> <span class="hl-fn">svd</span>(a, u, s, vh, full_matrices=.false.)

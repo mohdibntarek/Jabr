@@ -366,7 +366,7 @@ P, L, U = jabr.<span class="hl-fn">lu</span>(SPD)
 <span class="hl-comment"># Eigenvalues and singular values (NumPy-style and factor objects).</span>
 w, V = jabr.<span class="hl-fn">eigh</span>(SPD)
 <span class="hl-keyword">assert</span> np.<span class="hl-fn">allclose</span>(SPD @ V, V * w)
-w, V = jabr.<span class="hl-fn">eig</span>(A[:, :<span class="hl-number">2</span>])  <span class="hl-comment"># general solver: complex eigenpairs</span>
+w, V = jabr.<span class="hl-fn">eig</span>(A[:, :<span class="hl-number">2</span>])  <span class="hl-comment"># general solver: complex unless all real</span>
 <span class="hl-keyword">assert</span> np.<span class="hl-fn">allclose</span>(A[:, :<span class="hl-number">2</span>] @ V, V * w)
 U, s, <span class="hl-type">Vh</span> = jabr.<span class="hl-fn">svd</span>(A, full_matrices=<span class="hl-keyword">False</span>)
 <span class="hl-keyword">assert</span> np.<span class="hl-fn">allclose</span>((U * s) @ <span class="hl-type">Vh</span>, A)

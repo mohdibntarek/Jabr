@@ -327,7 +327,7 @@ var b = <span class="hl-fn">array_flat</span>(<span class="hl-type">List</span>[
 </li>
 <li><p><code>svd&#40;a&#41;</code> returns <code>&#40;u, s, vh&#41;</code> with square <code>u</code>/<code>vh</code> &#40;<code>full_matrices&#61;True</code>&#41;; <code>svd&#40;a, False&#41;</code> is the thin SVD. <code>svdvals&#40;a&#41;</code> returns the descending <code>s</code></p>
 </li>
-<li><p><code>cond&#40;a&#41;</code> &#40;2-norm, <code>&#43;inf</code> when singular&#41;, <code>matrix_rank&#40;a, tol&#61;-1.0&#41;</code> &#40;a negative <code>tol</code> selects <code>s&#91;0&#93;*max&#40;m, n&#41;*eps</code>&#41; and <code>pinv&#40;a, rcond&#61;-1.0&#41;</code> &#40;a negative <code>rcond</code> selects NumPy&#39;s default <code>1e-15</code>&#41;</p>
+<li><p><code>cond&#40;a&#41;</code> &#40;2-norm, <code>&#43;inf</code> when the smallest singular value is exactly zero&#41;, <code>matrix_rank&#40;a, tol&#61;-1.0&#41;</code> &#40;a negative <code>tol</code> selects <code>s&#91;0&#93;*max&#40;m, n&#41;*eps</code>&#41; and <code>pinv&#40;a, rcond&#61;-1.0&#41;</code> &#40;a negative <code>rcond</code> selects NumPy&#39;s default <code>1e-15</code>&#41;</p>
 </li>
 </ul>
 <pre><code class="language-mojo"><span class="hl-keyword">from</span> jabr_numpy <span class="hl-keyword">import</span> *
