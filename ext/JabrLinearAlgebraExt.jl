@@ -169,6 +169,11 @@ Base.:*(A::_Wrapped, B::AbstractLayoutMatrix) = Jabr._mul_alloc(A, B)
 Base.:*(A::AbstractLayoutMatrix, B::_Wrapped) = Jabr._mul_alloc(A, B)
 Base.:\(A::_LATri{<:AbstractLayoutMatrix}, B::AbstractLayoutMatrix) = Jabr._tri_solve(A, B)
 Base.:/(B::AbstractLayoutMatrix, A::_LATri{<:AbstractLayoutMatrix}) = Jabr._tri_rsolve(B, A)
+# LinearAlgebra's `Symmetric`/`Hermitian` of a Jabr matrix: Jabr's dense solve
+# (LinearAlgebra's would factor a copy with its generic `lu!`, which throws on
+# Jabr matrices).
+Base.:\(A::_LASym{<:AbstractLayoutMatrix}, B::AbstractLayoutMatrix) = Jabr._tri_solve(A, B)
+Base.:/(B::AbstractLayoutMatrix, A::_LASym{<:AbstractLayoutMatrix}) = Jabr._tri_rsolve(B, A)
 
 # Row vectors times / divided by Jabr matrices (tie-breakers with
 # LinearAlgebra's `AdjOrTransAbsVec` methods).

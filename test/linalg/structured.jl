@@ -521,11 +521,9 @@ _misc() && @testset "dense right division" begin
         )
             Y = B / X
             @test Matrix(Y) ≈ Bm / Matrix(R)
-            # LinearAlgebra's wrappers of Julia matrices keep LinearAlgebra's
-            # own `/`.
-            if fam === Jabr.Zig || !(X isa Union{Symmetric,Hermitian})
-                @test typeof(Y) == typeof(B)
-            end
+            @test typeof(Y) == typeof(B)
+            Bt = Bmk(Matrix(transpose(Bm)))
+            @test Matrix(X \ Bt) ≈ Matrix(R) \ Matrix(Bt)
         end
         @test_throws DimensionMismatch Bmk(randn(3, 5)) / A
         # No least-squares `/`.

@@ -88,7 +88,8 @@ When `LinearAlgebra` is loaded, the `JabrLinearAlgebraExt` extension adds:
   matrices and throws an `ArgumentError` for Zig matrices. A triangular
   wrapper around the opposite triangle, such as
   `UpperTriangular(LowerTriangular(A))` (a diagonal matrix), throws in Jabr's
-  own functions.
+  own functions. `\` and `/` with a `Symmetric` or `Hermitian` wrapper of a
+  `Jabr.Julia` layout matrix (`B / Symmetric(J)`) use Jabr's dense solve.
 - **On Zig data, LinearAlgebra's wrapper constructors give Jabr's views**:
   `UpperTriangular(Z)` is `upper(Z)`, `Symmetric(Z, :L)` is `symmetric(Z, :L)`, `Transpose(Z)`
   and `Adjoint(Z)` are `transpose(Z)` and `adjoint(Z)`, and so on, at any
