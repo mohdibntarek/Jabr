@@ -521,11 +521,9 @@ _misc() && @testset "dense right division" begin
         )
             Y = B / X
             @test Matrix(Y) ≈ Bm / Matrix(R)
-            # LinearAlgebra's wrappers of Julia matrices keep LinearAlgebra's
-            # own `/`.
-            if fam === Jabr.Zig || !(X isa Union{Symmetric,Hermitian})
-                @test typeof(Y) == typeof(B)
-            end
+            @test typeof(Y) == typeof(B)
+            Bt = Bmk(Matrix(transpose(Bm)))
+            @test Matrix(X \ Bt) ≈ Matrix(R) \ Matrix(Bt)
         end
         @test_throws DimensionMismatch Bmk(randn(3, 5)) / A
         # No least-squares `/`.
@@ -607,11 +605,6 @@ ZIG64 &&
         # A Zig row vector divided by a LinearAlgebra factorization.
         @test_throws ArgumentError ZigVector(randn(4))' / lu(P)
         @test_throws ArgumentError transpose(ZigVector(randn(4))) / cholesky(P)
-        # Integer powers of views of other data keep LinearAlgebra's methods.
-        Ji = Jabr.Julia.ColMajorMatrix([1 1; 1 0])
-        @test eltype(symmetric(Ji)^big(3)) == BigInt
-        q = -1
-        @test_throws DomainError symmetric(Ji)^q
         @test_throws r"`lu`" lu(Z, RowMaximum())
         @test_throws r"`qr`" qr(Z, NoPivot())
         # Least squares by a vector would run LinearAlgebra's generic QR.
@@ -630,16 +623,12 @@ ZIG64 &&
                 @test_throws ArgumentError f(a, b)
         end
         @test Jabr.cholesky(Z) isa Jabr.CholeskyFactor
-        # Jabr views of other data keep LinearAlgebra's methods.
+        # A LinearAlgebra factorization solving a Jabr view of other data.
         J = Jabr.Julia.ColMajorMatrix(P)
-        @test lu(upper(J), RowMaximum()) isa LU
-        @test qr(symmetric(J), NoPivot()) isa LinearAlgebra.QR
-        @test sqrt(upper(J)) ≈ sqrt(UpperTriangular(P))
-        @test cos(upper(J)) ≈ cos(UpperTriangular(P))
-        @test det(upper(J)) ≈ det(UpperTriangular(P))
         @test lu(P) \ upper(J) ≈ P \ UpperTriangular(P)
         @test Z^2 isa Jabr.Zig.LayoutMatrix && Matrix(Z^2) ≈ Matrix(Z)^2
         @test Z^2.0 isa Jabr.Zig.LayoutMatrix && Matrix(Z^2.0) ≈ Matrix(Z)^2
+        @test_throws r"`inv`" Z^(-1)
         @test_throws ArgumentError 2^Z
         @test_throws ArgumentError ℯ^Z
         # Transposes of views of Zig matrices, of any index shape.
@@ -667,7 +656,6 @@ ZIG64 &&
         @test Symmetric(hermitian(Jc, :L)).uplo == 'U'
         # Other data keeps LinearAlgebra's.
         @test cholesky(Matrix(Z)) isa Cholesky
-        @test inv(Jabr.Julia.ColMajorMatrix(Matrix(Z))) ≈ inv(Matrix(Z))
         # A Zig vector on the right of `\` (or `x' / B`) runs on Jabr: it
         # throws unless the divisor is on Zig.
         zv = ZigVector(randn(4))
@@ -709,6 +697,69 @@ ZIG &&
         Zr = Jabr.Zig.ColMajorMatrix(ComplexF64[1 2 + 1im; 3 4])
         @test Symmetric(Hermitian(Zr)) === symmetric(Zr, :U)
     end
+
+# LinearAlgebra's factorizations and matrix functions throw on every Jabr
+# matrix (either family, packed, Jabr views of any data): Jabr matrices use
+# Jabr's methods. Plain matrices keep LinearAlgebra's.
+_misc() && @testset "LinearAlgebra numerics on Jabr matrices" begin
+    M = randn(4, 4)
+    P = M * M' + 4I
+    J = Jabr.Julia.ColMajorMatrix(P)
+    for X in (
+            J,
+            Jabr.Julia.RowMajorMatrix(P),
+            PackedSymmetric(P; uplo=:L),
+            upper(J),
+            symmetric(J),
+            hermitian(J, :L),
+            conjview(J),
+            upper(P),
+            symmetric(P),
+        ),
+        f in (
+            cholesky,
+            lu,
+            qr,
+            ldlt,
+            bunchkaufman,
+            factorize,
+            eigen,
+            eigvals,
+            svd,
+            inv,
+            det,
+            logdet,
+            isposdef,
+            opnorm,
+            cond,
+            exp,
+            sqrt,
+            cos,
+            A -> A^0.5,
+            A -> A^(-1),
+            A -> lu(A, RowMaximum()),
+            A -> qr(A, NoPivot()),
+            A -> eigen(A, Diagonal(P)),
+            A -> eigen(Diagonal(P), A),
+            A -> svd(P, A),
+        )
+
+        @test_throws ArgumentError f(X)
+    end
+    @test_throws r"Jabr.cholesky" cholesky(J)
+    @test_throws r"Jabr.lu" lu(upper(J))
+    # Jabr's own factorizations.
+    @test Jabr.cholesky(J) isa Jabr.CholeskyFactor
+    @test Jabr.lu(J) isa Jabr.LUFactor
+    # Non-negative integer powers are products (Jabr's `*`).
+    Ji = Jabr.Julia.ColMajorMatrix([1 1; 1 0])
+    @test Matrix(symmetric(Ji)^3) == [1 1; 1 0]^3
+    @test Matrix(J^2.0) ≈ P^2
+    # Plain matrices keep LinearAlgebra's.
+    @test cholesky(P) isa Cholesky
+    @test inv(Symmetric(P)) ≈ inv(P)
+    @test eigen(UpperTriangular(P), Diagonal(P)) isa GeneralizedEigen
+end
 
 # Other packages' matrices, vectors and factorizations keep their methods
 # with Jabr views of other data (the Zig-data methods don't cover these).
