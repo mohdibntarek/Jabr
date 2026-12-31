@@ -61,6 +61,8 @@ sha=${line#* }
 
 if [ -n "${JABR_CACHE_DIR:-}" ]; then
   cache=$JABR_CACHE_DIR
+elif [ -z "${HOME:-}" ] && { [ "$os" = macos ] || [ -z "${XDG_CACHE_HOME:-}" ]; }; then
+  fail "HOME is not set, so there is no user cache for Zig; set JABR_CACHE_DIR to a writable directory"
 elif [ "$os" = macos ]; then
   cache="$HOME/Library/Caches/jabr"
 else
@@ -99,7 +101,9 @@ done
 
 mkdir -p "$cache" || fail "cannot create $cache"
 work=$(mktemp -d "$cache/.fetch.XXXXXX") || fail "cannot create a temporary directory in $cache"
-trap 'rm -rf "$work"' EXIT
+lock="$dest.lock"
+locked=0
+trap 'rm -rf "$work"; [ "$locked" = 0 ] || rmdir "$lock" 2>/dev/null' EXIT
 trap 'exit 130' INT TERM
 
 download() { # url file
@@ -153,16 +157,23 @@ if ! (cd "$work/x" && tar -xJf "../$archive") 2>/dev/null; then
 fi
 top="$work/x/${archive%.tar.xz}"
 [ -x "$top/zig" ] || fail "$archive did not contain ${archive%.tar.xz}/zig"
+# Install under a lock (mkdir is atomic), so concurrent fetches never
+# remove a copy another process has just installed and may be running.
 # Another process may have finished first; either copy is the same release.
-# The rename is atomic, so a $dest without an executable zig is a leftover
-# (e.g. a hand-edited cache) and is replaced.
+waited=0
+until mkdir "$lock" 2>/dev/null; do
+  [ "$waited" -lt 120 ] || fail "$lock has been held for two minutes; if no other Jabr build is fetching Zig, delete it and retry"
+  sleep 1
+  waited=$((waited + 1))
+done
+locked=1
 if [ ! -x "$zig" ]; then
-  [ -e "$dest" ] && rm -rf "$dest"
-  mv "$top" "$dest" 2>/dev/null || [ -x "$zig" ] || fail "could not move Zig into $dest"
-  # If another process created $dest in between, mv nested this copy
-  # inside it; drop the duplicate.
-  nested="$dest/${archive%.tar.xz}"
-  [ -d "$nested" ] && rm -rf "$nested"
+  # A $dest without an executable zig is a leftover (an interrupted
+  # removal, a hand-edited cache) and is replaced.
+  if [ -e "$dest" ]; then rm -rf "$dest" || fail "could not remove the incomplete $dest"; fi
+  mv "$top" "$dest" || fail "could not move Zig into $dest"
 fi
+rmdir "$lock" 2>/dev/null
+locked=0
 [ -x "$zig" ] || fail "could not install Zig into $dest"
 printf '%s\n' "$zig"

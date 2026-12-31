@@ -6,9 +6,20 @@
 // its SHA-256) unless JABR_ZIG names another Zig. Nothing beyond Node.js is
 // needed.
 //
-// Skipped when JABR_AUTO_BUILD=0 or when Koffi (the optional native FFI
-// dependency) is not installed; the WASM module needs no build. A build that
-// fails fails the install.
+// Skipped in Jabr's own checkout, when JABR_AUTO_BUILD=0, or when Koffi (the
+// optional native FFI dependency) is not installed; the WASM module needs no
+// build. A build that fails fails the install.
+
+import { dirname, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+
+// npm also runs a package's own postinstall for `npm install` in its
+// checkout; developers build there with `npm run build`, so only installs as
+// a dependency build the library.
+const root = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
+if (process.env.INIT_CWD && resolve(process.env.INIT_CWD) === root) {
+  process.exit(0);
+}
 
 const raw = String(process.env.JABR_AUTO_BUILD ?? "")
   .trim()

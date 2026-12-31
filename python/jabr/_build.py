@@ -261,6 +261,7 @@ def fetch_zig(native, verbose=True):
             stdout=subprocess.PIPE,
             stderr=None if verbose else subprocess.PIPE,
             text=True,
+            encoding="utf-8",
         )
     except OSError as exc:
         raise RuntimeError(

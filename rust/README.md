@@ -44,7 +44,7 @@ types (`-Dtypes=all`); set `JABR_TYPES` to restrict it. Environment controls:
 - `JABR_LIB`: explicit prebuilt shared library path (disables auto-build)
 - `JABR_AUTO_BUILD`: `0`/`false` disables automatic compilation
 - `JABR_REBUILD`: `1`/`true` forces a rebuild in a source checkout
-- `JABR_ZIG`: Zig executable (default `zig`)
+- `JABR_ZIG`: Zig executable (default: the pinned Zig, downloaded once; `zig` on `PATH` with `JABR_ZIG_DOWNLOAD=0`)
 - `JABR_ZIG_TARGET`: override the Zig target (`-Dtarget`) used to build libjabr
 - `JABR_ZIG_CPU`: override the Zig CPU (`-Dcpu`) used to build libjabr
 - `JABR_NATIVE_DIR`: override the `native/` directory location

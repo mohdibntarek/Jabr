@@ -40,8 +40,8 @@ wrappers:
    `native/src/**/*.zig`; if `JABR_TYPES` is explicit, Zig's `libjabr.types`
    record must match.
 3. Missing or stale libraries are built with
-   `zig build lib -Dtypes=<types>` in `native/` using `JABR_ZIG` (default
-   `zig`). `JABR_TYPES` defaults to `all`, matching `native/build.zig`.
+   `zig build lib -Dtypes=<types>` in `native/` using `JABR_ZIG` (default: the pinned Zig, downloaded once;
+   `zig` on `PATH` with `JABR_ZIG_DOWNLOAD=0`). `JABR_TYPES` defaults to `all`, matching `native/build.zig`.
 
 Environment controls: `JABR_LIB`, `JABR_TYPES`, `JABR_ZIG`,
 `JABR_NATIVE_DIR`, `JABR_AUTO_BUILD` (`0`/`false` disables the automatic

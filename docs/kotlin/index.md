@@ -73,7 +73,7 @@ The Java `Loader` resolves `libjabr` on first use: `JABR_LIB` first; otherwise
 |---|---|
 | `JABR_LIB` | Prebuilt shared library file or directory (disables auto-build). |
 | `JABR_TYPES` | Scalar tags or `all` (default `all`). |
-| `JABR_ZIG` | Zig executable (default `zig` on `PATH`). |
+| `JABR_ZIG` | Zig executable (default: the pinned Zig, downloaded once; `zig` on `PATH` with `JABR_ZIG_DOWNLOAD=0`). |
 | `JABR_NATIVE_DIR` | Override the repository's `native/` directory. |
 | `JABR_AUTO_BUILD` | `0`/`false` disables automatic compilation. |
 | `JABR_REBUILD` | `1`/`true` forces a rebuild. |

@@ -32,8 +32,8 @@ pdm install
 The install hook bundles `libjabr` into the wheel for the local platform, so
 any architecture Zig 0.17 supports (x86-64, aarch64, ...) on Linux, macOS or
 Windows works without extra setup. The hook runs
-`zig build lib -Dtypes=... -Dcpu=baseline` in `native/` using `zig` from
-`PATH` (or `JABR_ZIG`), into its own `native/zig-out/wheel-<cpu>-<types>`
+`zig build lib -Dtypes=... -Dcpu=baseline` in `native/` using the pinned Zig
+(or `JABR_ZIG`; `zig` on `PATH` with `JABR_ZIG_DOWNLOAD=0`), into its own `native/zig-out/wheel-<cpu>-<types>`
 prefix. A wheel can be installed on other machines, so the library targets
 Zig's portable baseline CPU; set `JABR_ZIG_CPU=native` for a faster wheel
 used only on the build machine. The host-CPU library in `native/zig-out/lib`

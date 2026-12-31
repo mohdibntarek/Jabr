@@ -40,8 +40,8 @@ prebuilt library.
    `JABR_NATIVE_DIR`, the source location of the package, or the current
    directory and its parents.
 3. Missing or stale libraries are built with
-   `zig build lib -Dtypes=<types>` in `native/` using `JABR_ZIG` (default
-   `zig`). `JABR_TYPES` defaults to `all`.
+   `zig build lib -Dtypes=<types>` in `native/` using `JABR_ZIG` (default: the pinned Zig, downloaded once;
+   `zig` on `PATH` with `JABR_ZIG_DOWNLOAD=0`). `JABR_TYPES` defaults to `all`.
 
 Environment controls: `JABR_LIB`, `JABR_TYPES`, `JABR_ZIG`,
 `JABR_NATIVE_DIR`, `JABR_AUTO_BUILD` and `JABR_REBUILD`. Platform filenames

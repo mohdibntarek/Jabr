@@ -12,6 +12,9 @@
 #   JABR_CACHE_DIR        cache directory (default: %LOCALAPPDATA%\jabr)
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
+# Callers decode the printed path as UTF-8 (a user profile path may not be
+# ASCII); no byte-order mark, which would become part of the path.
+[Console]::OutputEncoding = New-Object Text.UTF8Encoding $false
 
 function Fail([string]$message, [int]$code = 1) {
     [Console]::Error.WriteLine("fetch-zig: $message")
@@ -48,7 +51,10 @@ $archive = $parts[1]
 $sha = $parts[2].ToLowerInvariant()
 
 $cache = $env:JABR_CACHE_DIR
-if (-not $cache) { $cache = Join-Path $env:LOCALAPPDATA 'jabr' }
+if (-not $cache) {
+    if (-not $env:LOCALAPPDATA) { Fail "LOCALAPPDATA is not set, so there is no user cache for Zig; set JABR_CACHE_DIR to a writable directory" }
+    $cache = Join-Path $env:LOCALAPPDATA 'jabr'
+}
 # Callers run the printed path from another directory, so it must be
 # absolute.
 $cache = [IO.Path]::GetFullPath($cache)
@@ -97,18 +103,28 @@ try {
     if (-not (Test-Path -LiteralPath (Join-Path $top 'zig.exe') -PathType Leaf)) {
         Fail "$archive did not contain zig.exe"
     }
-    # Another process may have finished first; either copy is the same release.
-    # The rename is atomic, so a $dest without zig.exe is a leftover and is
-    # replaced.
-    if (-not (Test-Path -LiteralPath $zig -PathType Leaf)) {
-        if (Test-Path -LiteralPath $dest) { Remove-Item -LiteralPath $dest -Recurse -Force }
-        try { Move-Item -LiteralPath $top -Destination $dest } catch {
-            if (-not (Test-Path -LiteralPath $zig -PathType Leaf)) { Fail "could not move Zig into ${dest}: $_" }
+    # Install under a lock (creating a directory is atomic), so concurrent
+    # fetches never remove a copy another process has just installed and may
+    # be running. Another process may have finished first; either copy is the
+    # same release.
+    $lock = "$dest.lock"
+    $waited = 0
+    while ($true) {
+        try { [void][IO.Directory]::CreateDirectory($cache); New-Item -ItemType Directory -Path $lock -ErrorAction Stop | Out-Null; break } catch {
+            if ($waited -ge 120) { Fail "$lock has been held for two minutes; if no other Jabr build is fetching Zig, delete it and retry" }
+            Start-Sleep -Seconds 1
+            $waited++
         }
-        # If another process created $dest in between, Move-Item nested this
-        # copy inside it; drop the duplicate.
-        $nested = Join-Path $dest ([IO.Path]::GetFileName($top))
-        if (Test-Path -LiteralPath $nested) { Remove-Item -LiteralPath $nested -Recurse -Force -ErrorAction SilentlyContinue }
+    }
+    try {
+        if (-not (Test-Path -LiteralPath $zig -PathType Leaf)) {
+            # A $dest without zig.exe is a leftover (an interrupted removal, a
+            # hand-edited cache) and is replaced.
+            if (Test-Path -LiteralPath $dest) { Remove-Item -LiteralPath $dest -Recurse -Force }
+            try { Move-Item -LiteralPath $top -Destination $dest } catch { Fail "could not move Zig into ${dest}: $_" }
+        }
+    } finally {
+        Remove-Item -LiteralPath $lock -Force -ErrorAction SilentlyContinue
     }
 } finally {
     Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue

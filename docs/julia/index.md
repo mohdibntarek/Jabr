@@ -95,9 +95,10 @@ Preferences are compile-time settings read when `Jabr` is precompiled, so
 write the file before `using Jabr` / `Pkg.precompile()`. Changing them after
 `Jabr` is loaded does not affect the current session; restart Julia (and
 optionally run `Pkg.precompile()`) to apply the new values. When
-`compile_zig = true`, the build uses `zig` from `PATH` (or `ENV["JABR_ZIG"]`).
+`compile_zig = true`, the build uses the pinned Zig (or `ENV["JABR_ZIG"]`;
+`zig` on `PATH` with `ENV["JABR_ZIG_DOWNLOAD"] = "0"`).
 `ENV["JABR_LIB"]` takes precedence and points at an explicit existing library
-instead. If the automatic build fails (no `zig`, the wrong Zig version, a
+instead. If the automatic build fails (no `zig`, a failed Zig download, the wrong Zig version, a
 compile error), loading `Jabr` logs the error and continues without the Zig
 backend. In a read-only install (`Pkg.add`), the build goes to a scratch
 directory in your depot instead of `native/zig-out/prefs/`; set

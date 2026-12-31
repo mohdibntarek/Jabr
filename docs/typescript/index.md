@@ -176,7 +176,7 @@ Environment variables mirror the Julia and Python workflows:
 
 - `JABR_TYPES` — comma-separated scalar tags or `all` (build default: `all`;
   every scalar type exported by the Zig C ABI)
-- `JABR_ZIG` — Zig executable (default `zig` on `PATH`)
+- `JABR_ZIG` — Zig executable (default: the pinned Zig, downloaded once; `zig` on `PATH` with `JABR_ZIG_DOWNLOAD=0`)
 - `JABR_LIB` — explicit prebuilt shared library path
 - `JABR_AUTO_BUILD=0` — disable automatic backend building at load time
 - `JABR_REBUILD=1` — force a rebuild on load from a source checkout

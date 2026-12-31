@@ -13,7 +13,9 @@ project(jabr_fortran VERSION 0.1.0 LANGUAGES Fortran)
 #   JABR_NATIVE_DIR  path to native/ (default: ../native)
 #   JABR_TYPES       scalar types passed to `zig build lib -Dtypes=...`
 #                    (default: all)
-#   JABR_ZIG         Zig executable (default: zig)
+#   JABR_ZIG         Zig executable (default: the pinned Zig from
+#                    native/tools/fetch-zig, or zig on PATH with
+#                    JABR_ZIG_DOWNLOAD=0)
 #   JABR_AUTO_BUILD  build libjabr automatically (default: ON)
 #   JABR_REBUILD     force a rebuild even when the library is current (default: OFF)
 
@@ -351,6 +353,9 @@ else()
         string(REGEX REPLACE "^.*[\r\n]" "" zig_exe "${_jabr_fetch_out}")
         string(STRIP "${zig_exe}" zig_exe)
         file(TO_CMAKE_PATH "${zig_exe}" zig_exe)
+      elseif(NOT _jabr_fetch_rc MATCHES "^[0-9]+$")
+        # It did not start at all (no sh or powershell), so it printed nothing.
+        message(FATAL_ERROR "could not run ${_jabr_fetch_cmd}: ${_jabr_fetch_rc}; set JABR_ZIG to an installed Zig 0.17+")
       else()
         message(FATAL_ERROR "getting the pinned Zig failed (see the fetch-zig messages above); set JABR_ZIG to an installed Zig 0.17+, or JABR_ZIG_DOWNLOAD=0 to use zig on PATH")
       endif()

@@ -167,7 +167,7 @@ def _fetch_zig(native: Path):
         cmd = ["sh", str(script)]
     if not script.is_file():
         raise RuntimeError(f"{script}, which provides the pinned Zig, is missing")
-    proc = subprocess.run(cmd, stdout=subprocess.PIPE, text=True)
+    proc = subprocess.run(cmd, stdout=subprocess.PIPE, text=True, encoding="utf-8")
     if proc.returncode == 3:
         return None
     lines = proc.stdout.strip().splitlines()

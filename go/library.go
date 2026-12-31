@@ -293,6 +293,10 @@ func pinnedZig(nativeDir string) (string, error) {
 	if errors.As(err, &exitErr) && exitErr.ExitCode() == 3 {
 		return "", nil
 	}
+	if err != nil && !errors.As(err, &exitErr) {
+		// It did not start at all, so it printed nothing.
+		return "", fmt.Errorf("could not run %s: %w", script, err)
+	}
 	lines := strings.Split(strings.TrimSpace(string(out)), "\n")
 	path := strings.TrimSpace(lines[len(lines)-1])
 	if err != nil || path == "" {

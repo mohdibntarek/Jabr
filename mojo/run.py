@@ -88,7 +88,7 @@ def pinned_zig(native):
             "to a Zig 0.17+ binary"
         )
     try:
-        proc = subprocess.run(cmd, stdout=subprocess.PIPE, text=True)
+        proc = subprocess.run(cmd, stdout=subprocess.PIPE, text=True, encoding="utf-8")
     except OSError as exc:
         raise SystemExit(f"could not run {script}: {exc}")
     if proc.returncode == 3:

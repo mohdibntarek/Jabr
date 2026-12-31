@@ -60,7 +60,7 @@ flag is baked in. On first use:
    reused even if it was built manually without a marker; if `JABR_TYPES` is
    set explicitly, the marker must match.
 3. If missing or stale it runs `zig build lib -Dtypes=<types>` in `native/`
-   with `JABR_ZIG` (default `zig`) and `JABR_TYPES` (default `all`, matching
+   with `JABR_ZIG` (default: the pinned Zig, downloaded once; `zig` on `PATH` with `JABR_ZIG_DOWNLOAD=0`) and `JABR_TYPES` (default `all`, matching
    the Zig C ABI), then writes the marker. Zig builds for the host OS/CPU, so
    the same header works on x86-64, aarch64, RISC-V and other Zig targets.
 
@@ -72,7 +72,7 @@ Environment controls parallel the Julia and Python wrappers:
 | `JABR_LIB` | Explicit prebuilt shared library file or directory; disables auto-build. |
 | `JABR_AUTO_BUILD` | `0`/`false` disables automatic compilation. |
 | `JABR_REBUILD` | `1`/`true` forces a rebuild in a source checkout. |
-| `JABR_ZIG` | Zig executable (default `zig` on `PATH`). |
+| `JABR_ZIG` | Zig executable (default: the pinned Zig, downloaded once; `zig` on `PATH` with `JABR_ZIG_DOWNLOAD=0`). |
 | `JABR_NATIVE_DIR` | Override the repository's `native/` directory. |
 
 `zig build lib` records the compiled scalar types in

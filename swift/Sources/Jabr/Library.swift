@@ -296,7 +296,13 @@ internal enum Loader {
         let process = Process()
         #if os(Windows)
         let script = tools.appendingPathComponent("fetch-zig.ps1")
-        process.executableURL = try zigExecutable("powershell")
+        do {
+            // The same PATH lookup as for zig; failing here means PowerShell,
+            // which runs fetch-zig.ps1, is missing.
+            process.executableURL = try zigExecutable("powershell")
+        } catch {
+            throw JabrError(message: "PowerShell, which runs \(script.path) to get the pinned Zig, was not found on PATH; set JABR_ZIG to a Zig 0.17+ binary")
+        }
         process.arguments = ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", script.path]
         #else
         let script = tools.appendingPathComponent("fetch-zig.sh")

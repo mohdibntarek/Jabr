@@ -188,6 +188,8 @@ internal static class Loader
         {
             FileName = windows ? "powershell" : "sh",
             RedirectStandardOutput = true,
+            // fetch-zig prints the path as UTF-8.
+            StandardOutputEncoding = System.Text.Encoding.UTF8,
             UseShellExecute = false,
         };
         if (windows)

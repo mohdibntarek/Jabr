@@ -219,9 +219,15 @@ function _lib_is_fresh(prefix::AbstractString, types::Vector{String})
     return true
 end
 
-# The Zig release pinned in native/tools/zig-pins.txt, kept for the session
+# The Zig release pinned in native/tools/zig-pins.txt with the download
+# settings it was found with, kept for the session while they are unchanged
 # (reset by `_init!`, so a path found while precompiling is not reused).
-const _PINNED_ZIG = Ref{Union{Nothing,String}}(nothing)
+const _PINNED_ZIG = Ref{Union{Nothing,Tuple{String,String}}}(nothing)
+
+# The settings that decide what fetch-zig.sh / fetch-zig.ps1 provides.
+function _zig_download_settings()
+    return join((get(ENV, k, "") for k in ("JABR_ZIG_DOWNLOAD", "JABR_CACHE_DIR")), " ")
+end
 
 # fetch-zig.sh / fetch-zig.ps1 could not provide the pinned Zig.
 struct _ZigFetchError <: Exception
@@ -238,9 +244,13 @@ Base.showerror(io::IO, e::_ZigFetchError) = print(io, e.msg)
 function _zig_executable()
     requested = strip(get(ENV, "JABR_ZIG", ""))
     isempty(requested) || return String(requested)
+    settings = _zig_download_settings()
     cached = _PINNED_ZIG[]
-    # A cached path that has since been deleted (cleared cache) is fetched again.
-    cached === nothing || !isfile(cached) || return cached
+    # Fetched again after the settings change, or when the cached path has
+    # since been deleted (cleared cache).
+    if cached !== nothing && cached[1] == settings && isfile(cached[2])
+        return cached[2]
+    end
     _PINNED_ZIG[] = nothing
     script = joinpath(
         _NATIVE_DIR, "tools", Sys.iswindows() ? "fetch-zig.ps1" : "fetch-zig.sh"
@@ -268,7 +278,7 @@ function _zig_executable()
             ),
         )
     end
-    _PINNED_ZIG[] = path
+    _PINNED_ZIG[] = (settings, path)
     return path
 end
 
@@ -299,8 +309,7 @@ end
 # A failed download of the pinned Zig, recorded like a failed build so that an
 # offline machine does not wait for the download on every load.
 function _fetch_failure_key(types)
-    settings = join((get(ENV, k, "") for k in ("JABR_ZIG_DOWNLOAD", "JABR_CACHE_DIR")), " ")
-    return "$(join(types, ",")) $(_sources_checksum()) fetch-zig $settings"
+    return "$(join(types, ",")) $(_sources_checksum()) fetch-zig $(_zig_download_settings())"
 end
 
 # Throws the recorded failure of an attempt with this same key within the last
