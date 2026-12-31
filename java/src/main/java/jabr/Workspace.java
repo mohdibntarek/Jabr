@@ -590,7 +590,7 @@ public final class Workspace implements AutoCloseable {
             MemorySegment vd = vectors ? Native.matrixDesc(arena, vraw, n, n, n, 1)
                     : MemorySegment.NULL;
             MemorySegment info = Native.longPtr(arena, 0);
-            int status = Native.callInt(Native.lib().EIGEN_SYM, ptr, ad, w, vd, lower ? 0 : 1, 1, 1L,
+            int status = callWs(Native.lib().EIGEN_SYM, ptr, ad, w, vd, lower ? 0 : 1, 1, 1L,
                     info);
             Native.checkStatus("Eigen", status, info.get(JAVA_LONG, 0));
             return new SymEigenFactor(this, readArray(w, n),
@@ -614,7 +614,7 @@ public final class Workspace implements AutoCloseable {
             MemorySegment vd = vectors ? Native.matrixDesc(arena, vraw, n, n, n, 1)
                     : MemorySegment.NULL;
             MemorySegment info = Native.longPtr(arena, 0);
-            int status = Native.callInt(Native.lib().EIGEN_GENERAL, ptr, ad, w, vd, 1L, info);
+            int status = callWs(Native.lib().EIGEN_GENERAL, ptr, ad, w, vd, 1L, info);
             Native.checkStatus("Eigen", status, info.get(JAVA_LONG, 0));
             double[] wr = new double[n], wi = new double[n];
             for (int i = 0; i < n; ++i) {
@@ -657,7 +657,7 @@ public final class Workspace implements AutoCloseable {
                     ? Native.matrixDesc(arena, vraw, vrows, n, Math.max(1, vrows), 1)
                     : MemorySegment.NULL;
             MemorySegment info = Native.longPtr(arena, 0);
-            int status = Native.callInt(Native.lib().SVD, ptr, ad, ud, s, vd, full ? 1 : 0, 1L, info);
+            int status = callWs(Native.lib().SVD, ptr, ad, ud, s, vd, full ? 1 : 0, 1L, info);
             Native.checkStatus("SVD", status, info.get(JAVA_LONG, 0));
             return new SVDFactor(this, vectors ? colMajorMatrix(uraw, m, ucols, m) : null,
                     readArray(s, k), vectors ? colMajorMatrix(vraw, vrows, n, vrows) : null,
