@@ -461,6 +461,28 @@ fn Api(comptime T: type) type {
             };
         }
 
+        fn LdltFactorCompact(comptime base: factorizations.IndexBase) type {
+            return struct {
+                fn f(ws: ?*anyopaque, a: ?*const Mat, l: ?*const Mat, ddiag: ?[*]T, dsub: ?[*]T, perm: ?[*]usize, block2: ?[*]u8, upper: c_int, herm: c_int, check: c_int, threads: usize, info: ?*usize) callconv(.c) c_int {
+                    const ip = info orelse return bad;
+                    ip.* = 0;
+                    const w = handle(ws) orelse return bad;
+                    const am = ref(a) orelse return bad;
+                    const lm = mut(l) orelse return bad;
+                    if (threads == 0 or threads > w.max_threads) return @backingInt(Status.invalid_thread_count);
+                    const n = am.rows;
+                    const dd = sliceOf(T, ddiag, n) orelse return bad;
+                    const ds = sliceOf(T, dsub, n) orelse return bad;
+                    const pslice = sliceOf(usize, perm, n) orelse return bad;
+                    const bslice = sliceOf(u8, block2, n) orelse return bad;
+                    var inf: usize = 0;
+                    const res = factorizations.ldltFactorCompact(T, base, w, am, lm, dd, ds, pslice, bslice, upper != 0, herm != 0, check != 0, threads, &inf);
+                    ip.* = inf;
+                    return status(res);
+                }
+            };
+        }
+
         fn exportAll(comptime name: []const u8) void {
             const p = "jabr_" ++ name ++ "_";
             @export(&workspaceCreate, .{ .name = p ++ "workspace_create" });
@@ -516,6 +538,8 @@ fn Api(comptime T: type) type {
             @export(&LdltFactor(.one, true).f, .{ .name = p ++ "ldlt_factor_1b" });
             @export(&LdltFactor(.zero, false).f, .{ .name = p ++ "ldlt_unpivoted_factor_0b" });
             @export(&LdltFactor(.one, false).f, .{ .name = p ++ "ldlt_unpivoted_factor_1b" });
+            @export(&LdltFactorCompact(.zero).f, .{ .name = p ++ "ldlt_factor_compact_0b" });
+            @export(&LdltFactorCompact(.one).f, .{ .name = p ++ "ldlt_factor_compact_1b" });
         }
     };
 }

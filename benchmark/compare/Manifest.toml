@@ -93,6 +93,10 @@ git-tree-sha1 = "f3a21d7fc84ba618a779d1ed2fcca2e682865bab"
 uuid = "2a0fbf3d-bb9c-48f3-b0a9-814d99fd7ab9"
 version = "0.2.7"
 
+[[deps.CRC32c]]
+uuid = "8bf52ea8-c179-5cab-976a-9e18b702a9bc"
+version = "1.11.0"
+
 [[deps.CloseOpenIntervals]]
 deps = ["Static", "StaticArrayInterface"]
 git-tree-sha1 = "05ba0d07cd4fd8b7a39541e31a7b0254704ea581"
@@ -184,14 +188,18 @@ uuid = "692b3bcd-3c85-4b1f-b108-f13ce0eb3210"
 version = "1.8.0"
 
 [[deps.Jabr]]
-deps = ["Preferences"]
+deps = ["CRC32c", "FileWatching", "Preferences"]
 path = "../.."
 uuid = "f021cb1d-1b3b-4216-93ba-bc8e7d56f58a"
 version = "0.1.0"
-weakdeps = ["LinearAlgebra"]
 
     [deps.Jabr.extensions]
     JabrLinearAlgebraExt = "LinearAlgebra"
+    JabrSparseArraysExt = ["LinearAlgebra", "SparseArrays"]
+
+    [deps.Jabr.weakdeps]
+    LinearAlgebra = "37e2e46d-f89d-539d-b4ee-838fcccc9c8e"
+    SparseArrays = "2f01184e-e22b-5df5-ae63-d93ebab69eaf"
 
 [[deps.JuliaSyntaxHighlighting]]
 deps = ["StyledStrings"]

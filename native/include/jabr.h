@@ -351,6 +351,15 @@ JABR_DECLARE_ROTM(f128, jabr_f128)
  * jabr_status jabr_<t>_ldlt_factor_1b(...);
  * jabr_status jabr_<t>_ldlt_unpivoted_factor_0b(...);
  * jabr_status jabr_<t>_ldlt_unpivoted_factor_1b(...);
+ *
+ * Compact pivoted LDLT returns the 1x1/2x2 D blocks as `ddiag` and `dsub`
+ * arrays of `rows` entries (`Dsub[i]` is the off-diagonal of a 2x2 block
+ * starting at i, zero otherwise) instead of a dense n x n D matrix.
+ * jabr_status jabr_<t>_ldlt_factor_compact_0b(jabr_workspace *ws,
+ *     const jabr_matrix *a, const jabr_matrix *l, T *ddiag, T *dsub,
+ *     size_t *perm, unsigned char *block2, int upper, int herm, int check,
+ *     size_t threads, size_t *info);
+ * jabr_status jabr_<t>_ldlt_factor_compact_1b(...);
  */
 #define JABR_DECLARE_FACTORIZATIONS(t, T)                                                  \
     jabr_status jabr_##t##_cholesky_factor(jabr_workspace *ws, const jabr_matrix *a,       \
@@ -381,7 +390,15 @@ JABR_DECLARE_ROTM(f128, jabr_f128)
     jabr_status jabr_##t##_ldlt_unpivoted_factor_1b(jabr_workspace *ws,                   \
         const jabr_matrix *a, const jabr_matrix *l, const jabr_matrix *d,                 \
         size_t *perm, unsigned char *block2, int upper, int herm, int check,               \
-        size_t threads, size_t *info);
+        size_t threads, size_t *info);                                                     \
+    jabr_status jabr_##t##_ldlt_factor_compact_0b(jabr_workspace *ws,                     \
+        const jabr_matrix *a, const jabr_matrix *l, T *ddiag, T *dsub, size_t *perm,       \
+        unsigned char *block2, int upper, int herm, int check, size_t threads,             \
+        size_t *info);                                                                     \
+    jabr_status jabr_##t##_ldlt_factor_compact_1b(jabr_workspace *ws,                     \
+        const jabr_matrix *a, const jabr_matrix *l, T *ddiag, T *dsub, size_t *perm,       \
+        unsigned char *block2, int upper, int herm, int check, size_t threads,             \
+        size_t *info);
 
 JABR_DECLARE_FACTORIZATIONS(f16, _Float16)
 JABR_DECLARE_FACTORIZATIONS(f32, float)

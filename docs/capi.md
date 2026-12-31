@@ -147,6 +147,7 @@ Dense factorizations (workspace, multi-threaded):
 | `qr_factor_0b` / `qr_factor_1b(ws, a, out, tau, piv, pivot, threads, info)` | Householder QR; `tau` has `min(rows, cols)` entries, `piv` has `cols` entries |
 | `ldlt_factor_0b` / `ldlt_factor_1b(ws, a, l, d, perm, block2, upper, herm, check, threads, info)` | Bunch–Kaufman LDLᵀ (`L` unit lower, `D` 1×1/2×2 block diagonal, `block2` marks 2×2 starts) |
 | `ldlt_unpivoted_factor_0b` / `_1b(...)` | unpivoted LDLᵀ with the natural permutation |
+| `ldlt_factor_compact_0b` / `_1b(ws, a, l, ddiag, dsub, perm, block2, upper, herm, check, threads, info)` | pivoted LDL^T returning compact D diagonal/subdiagonal arrays instead of a dense `d` |
 
 Factor inputs may be row- or column-major; factor outputs `l`, `d` and `out`
 must be column-major and must not overlap `a`. `piv`/`perm` are 1-based in the

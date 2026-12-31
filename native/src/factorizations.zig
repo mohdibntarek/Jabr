@@ -590,6 +590,26 @@ inline fn factAxpy4(
 fn factSwapRowsPanel(comptime T: type, a: [*]T, ld: usize, r1: usize, r2: usize, c0: usize, c1: usize) void {
     if (r1 == r2) return;
     var c = c0;
+    if (T == f32 or T == f64 or T == jabr.ComplexF32 or T == jabr.ComplexF64) {
+        while (c + 7 < c1) : (c += 8) {
+            inline for (0..8) |u| {
+                const idx1 = r1 + (c + u) * ld;
+                const idx2 = r2 + (c + u) * ld;
+                const tmp = a[idx1];
+                a[idx1] = a[idx2];
+                a[idx2] = tmp;
+            }
+        }
+        while (c + 3 < c1) : (c += 4) {
+            inline for (0..4) |u| {
+                const idx1 = r1 + (c + u) * ld;
+                const idx2 = r2 + (c + u) * ld;
+                const tmp = a[idx1];
+                a[idx1] = a[idx2];
+                a[idx2] = tmp;
+            }
+        }
+    }
     while (c < c1) : (c += 1) {
         const p1 = a[r1 + c * ld];
         a[r1 + c * ld] = a[r2 + c * ld];
@@ -733,7 +753,7 @@ pub fn choleskyFactor(
 // LU with partial pivoting
 // ---------------------------------------------------------------------------
 
-fn luLaswpCols(
+fn luLaswpRange(
     comptime T: type,
     p: [*]T,
     ld: usize,
@@ -745,6 +765,72 @@ fn luLaswpCols(
 ) void {
     if (c1 >= c2) return;
     var c = c1;
+    if (T == f32 or T == f64 or T == jabr.ComplexF32 or T == jabr.ComplexF64) {
+        while (c + 7 < c2) : (c += 8) {
+            const col0 = p + (c + 0) * ld;
+            const col1 = p + (c + 1) * ld;
+            const col2 = p + (c + 2) * ld;
+            const col3 = p + (c + 3) * ld;
+            const col4 = p + (c + 4) * ld;
+            const col5 = p + (c + 5) * ld;
+            const col6 = p + (c + 6) * ld;
+            const col7 = p + (c + 7) * ld;
+            var k = k1;
+            while (k < k2) : (k += 1) {
+                const q = ipiv[k];
+                if (q != k) {
+                    const t0 = col0[k];
+                    col0[k] = col0[q];
+                    col0[q] = t0;
+                    const t1 = col1[k];
+                    col1[k] = col1[q];
+                    col1[q] = t1;
+                    const t2 = col2[k];
+                    col2[k] = col2[q];
+                    col2[q] = t2;
+                    const t3 = col3[k];
+                    col3[k] = col3[q];
+                    col3[q] = t3;
+                    const t4 = col4[k];
+                    col4[k] = col4[q];
+                    col4[q] = t4;
+                    const t5 = col5[k];
+                    col5[k] = col5[q];
+                    col5[q] = t5;
+                    const t6 = col6[k];
+                    col6[k] = col6[q];
+                    col6[q] = t6;
+                    const t7 = col7[k];
+                    col7[k] = col7[q];
+                    col7[q] = t7;
+                }
+            }
+        }
+        while (c + 3 < c2) : (c += 4) {
+            const col0 = p + (c + 0) * ld;
+            const col1 = p + (c + 1) * ld;
+            const col2 = p + (c + 2) * ld;
+            const col3 = p + (c + 3) * ld;
+            var k = k1;
+            while (k < k2) : (k += 1) {
+                const q = ipiv[k];
+                if (q != k) {
+                    const t0 = col0[k];
+                    col0[k] = col0[q];
+                    col0[q] = t0;
+                    const t1 = col1[k];
+                    col1[k] = col1[q];
+                    col1[q] = t1;
+                    const t2 = col2[k];
+                    col2[k] = col2[q];
+                    col2[q] = t2;
+                    const t3 = col3[k];
+                    col3[k] = col3[q];
+                    col3[q] = t3;
+                }
+            }
+        }
+    }
     while (c < c2) : (c += 1) {
         const col = p + c * ld;
         var k = k1;
@@ -757,6 +843,62 @@ fn luLaswpCols(
             }
         }
     }
+}
+
+fn LuLaswpJob(comptime T: type) type {
+    return struct {
+        p: [*]T,
+        ld: usize,
+        ipiv: []const usize,
+        c1: usize,
+        c2: usize,
+        k1: usize,
+        k2: usize,
+
+        fn run(ctx: *const anyopaque, worker: usize, nworkers: usize) void {
+            const self: *const @This() = @ptrCast(@alignCast(ctx));
+            const ncols = self.c2 - self.c1;
+            const lo = self.c1 + (ncols * worker) / nworkers;
+            const hi = self.c1 + (ncols * (worker + 1)) / nworkers;
+            luLaswpRange(T, self.p, self.ld, self.ipiv, lo, hi, self.k1, self.k2);
+        }
+    };
+}
+
+const lu_laswp_thread_work: usize = 1 << 12;
+
+fn luLaswpCols(
+    comptime T: type,
+    ws: *jabr.Blas3(T).Workspace,
+    p: [*]T,
+    ld: usize,
+    ipiv: []const usize,
+    c1: usize,
+    c2: usize,
+    k1: usize,
+    k2: usize,
+    threads: usize,
+) void {
+    if (c1 >= c2) return;
+    const ncols = c2 - c1;
+    const npiv = if (k2 > k1) k2 - k1 else 0;
+    if (threads > 1 and ncols >= 8 and ncols * npiv >= lu_laswp_thread_work) {
+        const nw = @min(threads, (ncols + 7) / 8);
+        if (nw > 1) {
+            const job = LuLaswpJob(T){
+                .p = p,
+                .ld = ld,
+                .ipiv = ipiv,
+                .c1 = c1,
+                .c2 = c2,
+                .k1 = k1,
+                .k2 = k2,
+            };
+            ws.pool.run(.{ .ctx = @ptrCast(&job), .runFn = LuLaswpJob(T).run }, nw);
+            return;
+        }
+    }
+    luLaswpRange(T, p, ld, ipiv, c1, c2, k1, k2);
 }
 
 fn copyMatrixInput(comptime T: type, p: [*]T, ld: usize, a: jabr.Blas3(T).MatRef) void {
@@ -811,7 +953,30 @@ fn luBase(
         var pvt = row0;
         var amax = factAbs1(T, colj[row0]);
         var i = row0 + 1;
-        while (i < r0 + m) : (i += 1) {
+        const row_end = r0 + m;
+        while (i + 3 < row_end) : (i += 4) {
+            const a0 = factAbs1(T, colj[i]);
+            const a1 = factAbs1(T, colj[i + 1]);
+            const a2 = factAbs1(T, colj[i + 2]);
+            const a3 = factAbs1(T, colj[i + 3]);
+            if (Rops.gtReal(a0, amax)) {
+                amax = a0;
+                pvt = i;
+            }
+            if (Rops.gtReal(a1, amax)) {
+                amax = a1;
+                pvt = i + 1;
+            }
+            if (Rops.gtReal(a2, amax)) {
+                amax = a2;
+                pvt = i + 2;
+            }
+            if (Rops.gtReal(a3, amax)) {
+                amax = a3;
+                pvt = i + 3;
+            }
+        }
+        while (i < row_end) : (i += 1) {
             const av = factAbs1(T, colj[i]);
             if (Rops.gtReal(av, amax)) {
                 amax = av;
@@ -832,6 +997,36 @@ fn luBase(
         if (len > 0) {
             factScaleByInv(T, colj + row0 + 1, colj[row0], len);
             var cc = j + 1;
+            while (cc + 3 < mn) : (cc += 4) {
+                const col0 = p + (c0 + cc) * ld;
+                const col1 = p + (c0 + cc + 1) * ld;
+                const col2 = p + (c0 + cc + 2) * ld;
+                const col3 = p + (c0 + cc + 3) * ld;
+                const uv0 = col0[row0];
+                const uv1 = col1[row0];
+                const uv2 = col2[row0];
+                const uv3 = col3[row0];
+                if (!ops.isZero(uv0) and !ops.isZero(uv1) and !ops.isZero(uv2) and !ops.isZero(uv3)) {
+                    factAxpy4(
+                        T,
+                        col0 + row0 + 1,
+                        col1 + row0 + 1,
+                        col2 + row0 + 1,
+                        col3 + row0 + 1,
+                        colj + row0 + 1,
+                        ops.neg(uv0),
+                        ops.neg(uv1),
+                        ops.neg(uv2),
+                        ops.neg(uv3),
+                        len,
+                    );
+                } else {
+                    if (!ops.isZero(uv0)) factAxpy(T, col0 + row0 + 1, colj + row0 + 1, ops.neg(uv0), len);
+                    if (!ops.isZero(uv1)) factAxpy(T, col1 + row0 + 1, colj + row0 + 1, ops.neg(uv1), len);
+                    if (!ops.isZero(uv2)) factAxpy(T, col2 + row0 + 1, colj + row0 + 1, ops.neg(uv2), len);
+                    if (!ops.isZero(uv3)) factAxpy(T, col3 + row0 + 1, colj + row0 + 1, ops.neg(uv3), len);
+                }
+            }
             while (cc < mn) : (cc += 1) {
                 const colc = p + (c0 + cc) * ld;
                 const uk = colc[row0];
@@ -867,7 +1062,7 @@ fn luRec(
     const n1 = n >> 1;
     const n2 = n - n1;
     try luRec(T, ws, p, ld, ipiv, r0, c0, m, n1, cutoff, check, info, threads);
-    luLaswpCols(T, p, ld, ipiv, c0 + n1, c0 + n, c0, c0 + n1);
+    luLaswpCols(T, ws, p, ld, ipiv, c0 + n1, c0 + n, c0, c0 + n1, threads);
     const l11 = B.MatRef{ .ptr = p + r0 + c0 * ld, .rows = n1, .cols = n1, .ld = ld, .layout = .col_major };
     const u12m = B.MatMut{ .ptr = p + r0 + (c0 + n1) * ld, .rows = n1, .cols = n2, .ld = ld, .layout = .col_major };
     try B.triStrided(ws, l11, false, false, false, true, u12m, ops.one(), true, false, threads);
@@ -877,7 +1072,7 @@ fn luRec(
         try B.gemmStrided(ws, a22, l21, false, false, u12m.asRef(), false, false, ops.neg(ops.one()), ops.one(), threads);
     }
     try luRec(T, ws, p, ld, ipiv, r0 + n1, c0 + n1, m - n1, n2, cutoff, check, info, threads);
-    luLaswpCols(T, p, ld, ipiv, c0, c0 + n1, c0 + n1, c0 + n);
+    luLaswpCols(T, ws, p, ld, ipiv, c0, c0 + n1, c0 + n1, c0 + n, threads);
 }
 
 pub fn luFactor(
@@ -913,7 +1108,7 @@ pub fn luFactor(
         return;
     }
     if (m >= n) {
-        const cutoff: usize = 16;
+        const cutoff: usize = 8;
         try luRec(T, ws, p, ld, piv, 0, 0, m, n, cutoff, check, info, threads);
         var idx: usize = 0;
         while (idx < kdim) : (idx += 1) {
@@ -1542,6 +1737,177 @@ fn factSwapCols(comptime T: type, base: [*]T, ld: usize, m: usize, c1: usize, c2
     }
 }
 
+/// Eight conjugated column dots sharing each load of `x`, with column
+/// stride `ldy` (in elements). Eight streaming accumulators keep the memory
+/// pipeline full on AVX2 hosts.
+fn factDotConj8(
+    comptime T: type,
+    x: [*]const T,
+    y: [*]const T,
+    ldy: usize,
+    len: usize,
+) [8]T {
+    if (T == f32 or T == f64) {
+        const vw: usize = comptime factVW(T);
+        const V = @Vector(vw, T);
+        const z: V = @splat(@as(T, 0));
+        var s0 = z;
+        var s1 = z;
+        var s2 = z;
+        var s3 = z;
+        var s4 = z;
+        var s5 = z;
+        var s6 = z;
+        var s7 = z;
+        var i: usize = 0;
+        while (i + vw <= len) : (i += vw) {
+            const xv: V = @as(*align(1) const V, @ptrCast(x + i)).*;
+            var yp = y + i;
+            s0 = @mulAdd(V, xv, @as(*align(1) const V, @ptrCast(yp)).*, s0);
+            yp += ldy;
+            s1 = @mulAdd(V, xv, @as(*align(1) const V, @ptrCast(yp)).*, s1);
+            yp += ldy;
+            s2 = @mulAdd(V, xv, @as(*align(1) const V, @ptrCast(yp)).*, s2);
+            yp += ldy;
+            s3 = @mulAdd(V, xv, @as(*align(1) const V, @ptrCast(yp)).*, s3);
+            yp += ldy;
+            s4 = @mulAdd(V, xv, @as(*align(1) const V, @ptrCast(yp)).*, s4);
+            yp += ldy;
+            s5 = @mulAdd(V, xv, @as(*align(1) const V, @ptrCast(yp)).*, s5);
+            yp += ldy;
+            s6 = @mulAdd(V, xv, @as(*align(1) const V, @ptrCast(yp)).*, s6);
+            yp += ldy;
+            s7 = @mulAdd(V, xv, @as(*align(1) const V, @ptrCast(yp)).*, s7);
+        }
+        var r: [8]T = .{
+            @reduce(.Add, s0), @reduce(.Add, s1), @reduce(.Add, s2), @reduce(.Add, s3),
+            @reduce(.Add, s4), @reduce(.Add, s5), @reduce(.Add, s6), @reduce(.Add, s7),
+        };
+        while (i < len) : (i += 1) {
+            const xv = x[i];
+            var yp = y + i;
+            inline for (0..8) |j| {
+                r[j] += xv * yp[0];
+                yp += ldy;
+            }
+        }
+        return r;
+    }
+    const a = factDotConj4(T, x, y, y + ldy, y + 2 * ldy, y + 3 * ldy, len);
+    const b = factDotConj4(T, x, y + 4 * ldy, y + 5 * ldy, y + 6 * ldy, y + 7 * ldy, len);
+    return .{ a[0], a[1], a[2], a[3], b[0], b[1], b[2], b[3] };
+}
+
+fn qrFcolRange(
+    comptime T: type,
+    base: [*]const T,
+    ld: usize,
+    offset: usize,
+    g: usize,
+    li0: usize,
+    li1: usize,
+    fcol: [*]T,
+    x: [*]const T,
+    len: usize,
+    tk: T,
+) void {
+    const ops = FactorOps(T);
+    var li = li0;
+    if (!ops.isZero(tk)) {
+        while (li + 8 <= li1) : (li += 8) {
+            const y = base + g + (offset + li) * ld;
+            const d = factDotConj8(T, x, y, ld, len);
+            inline for (0..8) |r| fcol[li + r] = ops.mul(tk, d[r]);
+        }
+        while (li + 4 <= li1) : (li += 4) {
+            const y = base + g + (offset + li) * ld;
+            const d = factDotConj4(T, x, y, y + ld, y + 2 * ld, y + 3 * ld, len);
+            inline for (0..4) |r| fcol[li + r] = ops.mul(tk, d[r]);
+        }
+        while (li < li1) : (li += 1) {
+            const cg = offset + li;
+            const dot = factDotConj(T, x, base + g + cg * ld, len);
+            fcol[li] = ops.mul(tk, dot);
+        }
+    } else {
+        while (li < li1) : (li += 1) fcol[li] = ops.zero();
+    }
+}
+
+fn QrFcolJob(comptime T: type) type {
+    return struct {
+        base: [*]const T,
+        ld: usize,
+        offset: usize,
+        g: usize,
+        N: usize,
+        k: usize,
+        fcol: [*]T,
+        x: [*]const T,
+        len: usize,
+        tk: T,
+
+        fn run(ctx: *const anyopaque, worker: usize, nworkers: usize) void {
+            const self: *const @This() = @ptrCast(@alignCast(ctx));
+            const li0 = self.k + 1;
+            const nf = self.N - li0;
+            const bw: usize = if (T == f32 or T == f64) 8 else 4;
+            const blocks = (nf + bw - 1) / bw;
+            const b0 = (blocks * worker) / nworkers;
+            const b1 = (blocks * (worker + 1)) / nworkers;
+            const l0 = li0 + bw * b0;
+            const l1 = @min(self.N, li0 + bw * b1);
+            if (l0 < l1) {
+                qrFcolRange(T, self.base, self.ld, self.offset, self.g, l0, l1, self.fcol, self.x, self.len, self.tk);
+            }
+        }
+    };
+}
+
+const qr_fcol_thread_work: usize = 1 << 15;
+
+fn qrFcolCompute(
+    comptime T: type,
+    ws: *jabr.Blas3(T).Workspace,
+    base: [*]const T,
+    ld: usize,
+    offset: usize,
+    g: usize,
+    N: usize,
+    k: usize,
+    fcol: [*]T,
+    x: [*]const T,
+    len: usize,
+    tk: T,
+    threads: usize,
+) void {
+    const li0 = k + 1;
+    const nf = N - li0;
+    if (nf == 0) return;
+    if (threads > 1 and nf >= 8 and len * nf >= qr_fcol_thread_work) {
+        const bw: usize = if (T == f32 or T == f64) 8 else 4;
+        const blocks = (nf + bw - 1) / bw;
+        const nw = @min(threads, blocks);
+        if (nw > 1) {
+            const job = QrFcolJob(T){
+                .base = base,
+                .ld = ld,
+                .offset = offset,
+                .g = g,
+                .N = N,
+                .k = k,
+                .fcol = fcol,
+                .x = x,
+                .len = len,
+                .tk = tk,
+            };
+            ws.pool.run(.{ .ctx = @ptrCast(&job), .runFn = QrFcolJob(T).run }, nw);
+            return;
+        }
+    }
+    qrFcolRange(T, base, ld, offset, g, li0, N, fcol, x, len, tk);
+}
+
 fn qrPivotedFast(
     comptime T: type,
     ws: *jabr.Blas3(T).Workspace,
@@ -1666,24 +2032,7 @@ fn qrPivotedFast(
             const fcol = fbase + k * ldF;
 
             // F(k+1:N,k) = tau * v^H * A(g:m, g+1:n).
-            li = k + 1;
-            if (!ops.isZero(tk)) {
-                while (li + 4 <= N) : (li += 4) {
-                    const cg = offset + li;
-                    const d = factDotConj4(T, x, base + g + cg * ld, base + g + (cg + 1) * ld, base + g + (cg + 2) * ld, base + g + (cg + 3) * ld, len);
-                    fcol[li] = ops.mul(tk, d[0]);
-                    fcol[li + 1] = ops.mul(tk, d[1]);
-                    fcol[li + 2] = ops.mul(tk, d[2]);
-                    fcol[li + 3] = ops.mul(tk, d[3]);
-                }
-                while (li < N) : (li += 1) {
-                    const cg = offset + li;
-                    const dot = factDotConj(T, x, base + g + cg * ld, len);
-                    fcol[li] = ops.mul(tk, dot);
-                }
-            } else {
-                while (li < N) : (li += 1) fcol[li] = ops.zero();
-            }
+            qrFcolCompute(T, ws, base, ld, offset, g, N, k, fcol, x, len, tk, threads);
             li = 0;
             while (li <= k) : (li += 1) fcol[li] = ops.zero();
 
@@ -1812,7 +2161,7 @@ fn qrBlocked(comptime T: type, ws: *jabr.Blas3(T).Workspace, p: [*]T, ld: usize,
     const nb: usize = if (T == f64)
         (if (kk <= 384) 16 else if (kk <= 768) 24 else 32)
     else if (T == f32)
-        (if (kk <= 768) 16 else 24)
+        (if (kk <= 768) 16 else 32)
     else if (T == jabr.ComplexF64)
         (if (kk <= 256) 16 else if (kk <= 768) 24 else 32)
     else
@@ -2691,12 +3040,15 @@ fn ldasyfUndoLower(
     }
 }
 
-fn ldltPivotedBlocked(
+fn ldltPivotedBlockedCore(
     comptime T: type,
+    comptime compact: bool,
     ws: *jabr.Blas3(T).Workspace,
     a: jabr.Blas3(T).MatRef,
     Lout: jabr.Blas3(T).MatMut,
-    Dout: jabr.Blas3(T).MatMut,
+    Dout: ?jabr.Blas3(T).MatMut,
+    ddiag_in: ?[*]T,
+    dsub_in: ?[*]T,
     perm_out: []usize,
     block2: []u8,
     upper: bool,
@@ -2709,14 +3061,20 @@ fn ldltPivotedBlocked(
     const ops = FactorOps(T);
     const n = a.rows;
     try checkColMajorSquare(T, Lout, n);
-    try checkColMajorSquare(T, Dout, n);
+    if (!compact) try checkColMajorSquare(T, Dout.?, n);
     if (perm_out.len < n or block2.len < n) return error.DimensionMismatch;
     const ldL = Lout.ld;
-    const ldD = Dout.ld;
+    const ldD: usize = if (compact) 0 else Dout.?.ld;
     const Lp = Lout.ptr;
-    const Dp = Dout.ptr;
+    const Dp: [*]T = if (compact) undefined else Dout.?.ptr;
+    const ddiag: [*]T = if (compact) ddiag_in.? else undefined;
+    const dsub: [*]T = if (compact) dsub_in.? else undefined;
     info.* = 0;
     @memset(block2[0..n], 0);
+    if (compact) {
+        @memset(ddiag[0..n], ops.zero());
+        @memset(dsub[0..n], ops.zero());
+    }
     {
         const acol = a.layout == .col_major;
         const contiguous = (upper and !acol) or ((!upper) and acol);
@@ -2730,23 +3088,35 @@ fn ldltPivotedBlocked(
     if (n == 0) return;
 
     const allocator = ws.allocator;
-    const nb: usize = @min(n, 64);
+    const nb: usize = @min(n, 32);
     const ipiv = try allocator.alloc(isize, n);
     defer allocator.free(ipiv);
-    // Column staging buffer for the final L pass, allocated with ipiv.
-    const colbuf = try allocator.alloc(T, n);
-    defer allocator.free(colbuf);
     @memset(ipiv, 0);
-    // D is not needed until extraction, so reuse it as the panel-update
-    // workspace.  ldasyfLower can touch W column k+1 for k up to the panel
-    // width (e.g. a NaN diagonal in the last column), so W needs nb+1
-    // columns: D (n columns) only has them when nb < n; otherwise (n <= 64)
-    // allocate a small separate buffer.
-    const borrow_d = nb < n;
-    const wbuf: []T = if (borrow_d) &.{} else try allocator.alloc(T, n * (nb + 1));
-    defer if (!borrow_d) allocator.free(wbuf);
-    const wp: [*]T = if (borrow_d) Dout.ptr else wbuf.ptr;
-    const ldw: usize = if (borrow_d) ldD else n;
+    // Dense mode reuses D as the panel-update workspace (D is zeroed again
+    // before extraction) when the panel fits inside its n columns; compact
+    // mode has no dense D and allocates a small cache-line-padded workspace.
+    // ldasyfLower can touch W column k+1 for k up to the panel width (e.g. a
+    // NaN diagonal in the last column), so W needs nb+1 columns.
+    const pad: usize = if (T == f64)
+        8
+    else if (T == f32)
+        16
+    else if (T == jabr.ComplexF64)
+        4
+    else if (T == jabr.ComplexF32)
+        8
+    else
+        0;
+    var wbuf: []T = &.{};
+    defer if (wbuf.len > 0) allocator.free(wbuf);
+    const wp: [*]T = if (compact) blk: {
+        wbuf = try allocator.alloc(T, (n + pad) * (nb + 1));
+        break :blk wbuf.ptr;
+    } else if (nb < n) Dout.?.ptr else blk: {
+        wbuf = try allocator.alloc(T, n * (nb + 1));
+        break :blk wbuf.ptr;
+    };
+    const ldw: usize = if (compact) n + pad else if (nb < n) ldD else n;
     var k0: usize = 0;
     while (k0 < n) {
         const pr = ldasyfLower(T, Lp, ldL, k0, n, nb, wp, ldw, ipiv, herm);
@@ -2754,7 +3124,7 @@ fn ldltPivotedBlocked(
         if (info.* == 0 and pr.info != 0) {
             info.* = k0 + pr.info;
             if (check) {
-                @memset(Dout.ptr[0..colMajorSpan(n, n, ldD)], ops.zero());
+                if (!compact) @memset(Dp[0..colMajorSpan(n, n, ldD)], ops.zero());
                 return error.Singular;
             }
         }
@@ -2769,7 +3139,7 @@ fn ldltPivotedBlocked(
         ldasyfUndoLower(T, Lp, ldL, k0, kb, ipiv);
         k0 = kend;
     }
-    @memset(Dout.ptr[0..colMajorSpan(n, n, ldD)], ops.zero());
+    if (!compact) @memset(Dp[0..colMajorSpan(n, n, ldD)], ops.zero());
 
     // Extract D from the raw lower storage.
     var i: usize = 0;
@@ -2783,16 +3153,28 @@ fn ldltPivotedBlocked(
                 av = ops.realScalar(av);
                 cv = ops.realScalar(cv);
             }
-            Dp[i + i * ldD] = av;
-            Dp[(i + 1) + (i + 1) * ldD] = cv;
-            Dp[(i + 1) + i * ldD] = ev;
-            Dp[i + (i + 1) * ldD] = if (herm) ops.conj(ev) else ev;
+            if (compact) {
+                ddiag[i] = av;
+                ddiag[i + 1] = cv;
+                dsub[i] = ev;
+                dsub[i + 1] = ops.zero();
+            } else {
+                Dp[i + i * ldD] = av;
+                Dp[(i + 1) + (i + 1) * ldD] = cv;
+                Dp[(i + 1) + i * ldD] = ev;
+                Dp[i + (i + 1) * ldD] = if (herm) ops.conj(ev) else ev;
+            }
             Lp[(i + 1) + i * ldL] = ops.zero();
             i += 2;
         } else {
             var v = Lp[i + i * ldL];
             if (herm) v = ops.realScalar(v);
-            Dp[i + i * ldD] = v;
+            if (compact) {
+                ddiag[i] = v;
+                dsub[i] = ops.zero();
+            } else {
+                Dp[i + i * ldD] = v;
+            }
             i += 1;
         }
     }
@@ -2835,26 +3217,19 @@ fn ldltPivotedBlocked(
     while (col < n) : (col += 1) {
         while (start_idx < ns and sws[start_idx] <= col) : (start_idx += 1) {}
         const colp = Lp + col * ldL;
-        if (start_idx >= ns) {
-            // No row exchanges left for this column: finish it in place.
-            @memset(colp[0..col], ops.zero());
-            colp[col] = ops.one();
-            continue;
-        }
-        // Stage the column contiguously so random row exchanges stay in L1
-        // instead of missing on scattered cache lines of the factor storage.
-        @memcpy(colbuf, colp[0..n]);
+        // Interchanges with pivot column after `col` only touch rows
+        // strictly below the diagonal, so the swaps can run in place on the
+        // cache-resident column after finishing the upper part and diagonal.
+        @memset(colp[0..col], ops.zero());
+        colp[col] = ops.one();
         var t = start_idx;
         while (t < ns) : (t += 1) {
             const r1 = sw1[t];
             const r2 = sw2[t];
-            const tmp = colbuf[r1];
-            colbuf[r1] = colbuf[r2];
-            colbuf[r2] = tmp;
+            const tmp = colp[r1];
+            colp[r1] = colp[r2];
+            colp[r2] = tmp;
         }
-        @memset(colbuf[0..col], ops.zero());
-        colbuf[col] = ops.one();
-        @memcpy(colp[0..n], colbuf);
     }
 
     // Permutation (A[perm, perm] = L D L^H).
@@ -2877,6 +3252,75 @@ fn ldltPivotedBlocked(
             i += 2;
         }
     }
+}
+
+fn ldltPivotedBlocked(
+    comptime T: type,
+    ws: *jabr.Blas3(T).Workspace,
+    a: jabr.Blas3(T).MatRef,
+    Lout: jabr.Blas3(T).MatMut,
+    Dout: jabr.Blas3(T).MatMut,
+    perm_out: []usize,
+    block2: []u8,
+    upper: bool,
+    herm: bool,
+    check: bool,
+    threads: usize,
+    info: *usize,
+) jabr.Error!void {
+    return ldltPivotedBlockedCore(
+        T,
+        false,
+        ws,
+        a,
+        Lout,
+        Dout,
+        null,
+        null,
+        perm_out,
+        block2,
+        upper,
+        herm,
+        check,
+        threads,
+        info,
+    );
+}
+
+fn ldltPivotedBlockedCompact(
+    comptime T: type,
+    ws: *jabr.Blas3(T).Workspace,
+    a: jabr.Blas3(T).MatRef,
+    Lout: jabr.Blas3(T).MatMut,
+    ddiag: []T,
+    dsub: []T,
+    perm_out: []usize,
+    block2: []u8,
+    upper: bool,
+    herm: bool,
+    check: bool,
+    threads: usize,
+    info: *usize,
+) jabr.Error!void {
+    const n = a.rows;
+    if (ddiag.len < n or dsub.len < n) return error.DimensionMismatch;
+    return ldltPivotedBlockedCore(
+        T,
+        true,
+        ws,
+        a,
+        Lout,
+        null,
+        ddiag.ptr,
+        dsub.ptr,
+        perm_out,
+        block2,
+        upper,
+        herm,
+        check,
+        threads,
+        info,
+    );
 }
 
 fn ldltPivoted(
@@ -3128,6 +3572,66 @@ pub fn ldltFactor(
             block2[i] = 0;
         }
     }
+}
+
+/// Pivoted Bunch-Kaufman LDL^T returning the diagonal/block D compactly
+/// (`ddiag`, `dsub`) instead of a dense n x n D factor.
+pub fn ldltFactorCompact(
+    comptime T: type,
+    comptime base: IndexBase,
+    ws: *jabr.Blas3(T).Workspace,
+    a: jabr.Blas3(T).MatRef,
+    Lout: jabr.Blas3(T).MatMut,
+    ddiag: []T,
+    dsub: []T,
+    perm: []usize,
+    block2: []u8,
+    upper: bool,
+    herm: bool,
+    check: bool,
+    threads: usize,
+    info: *usize,
+) jabr.Error!void {
+    info.* = 0;
+    try checkThreads(T, ws, threads);
+    try checkInputLd(T, a);
+    if (a.rows != a.cols) return error.DimensionMismatch;
+    const n = a.rows;
+    try checkColMajorSquare(T, Lout, n);
+    if (perm.len < n or block2.len < n or ddiag.len < n or dsub.len < n) return error.DimensionMismatch;
+    const p0 = try ws.allocator.alloc(usize, n);
+    defer ws.allocator.free(p0);
+    if (T == f32 or T == f64 or T == jabr.ComplexF32 or T == jabr.ComplexF64) {
+        try ldltPivotedBlockedCompact(T, ws, a, Lout, ddiag, dsub, p0, block2, upper, herm, check, threads, info);
+    } else {
+        const scratch = try ws.allocator.alloc(T, n * n);
+        defer ws.allocator.free(scratch);
+        const dm = jabr.Blas3(T).MatMut{
+            .ptr = scratch.ptr,
+            .rows = n,
+            .cols = n,
+            .ld = n,
+            .layout = .col_major,
+        };
+        try ldltPivoted(T, ws, a, Lout, dm, p0, block2, upper, herm, check, threads, info);
+        const ops = FactorOps(T);
+        var i: usize = 0;
+        while (i < n) {
+            if (i + 1 < n and block2[i] != 0) {
+                ddiag[i] = scratch[i + i * n];
+                ddiag[i + 1] = scratch[(i + 1) + (i + 1) * n];
+                dsub[i] = scratch[(i + 1) + i * n];
+                dsub[i + 1] = ops.zero();
+                i += 2;
+            } else {
+                ddiag[i] = scratch[i + i * n];
+                dsub[i] = ops.zero();
+                i += 1;
+            }
+        }
+    }
+    var i: usize = 0;
+    while (i < n) : (i += 1) perm[i] = encodeIndex(base, p0[i]);
 }
 
 // ---------------------------------------------------------------------------
