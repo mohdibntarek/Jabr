@@ -405,7 +405,7 @@ ZIG64 &&
         @test Matrix(X) ≈ Matrix(B) / Symmetric(Matrix(Z))
     end
 
-# Zig data (and Jabr views of it, of any depth) on either side of `*`, `\`
+# Zig data (and Jabr views of it, nested up to four deep) on either side of `*`, `\`
 # and `/` dispatches to Jabr, never to LinearAlgebra's generic methods, and
 # without ambiguities. (`detect_ambiguities` misses some of these.)
 ZIG64 &&
@@ -710,8 +710,44 @@ ZIG &&
         @test Symmetric(Hermitian(Zr)) === symmetric(Zr, :U)
     end
 
+# Other packages' matrices, vectors and factorizations keep their methods
+# with Jabr views of other data (the Zig-data methods don't cover these).
+struct OtherM <: AbstractMatrix{Float64}
+    a::Matrix{Float64}
+end
+Base.size(m::OtherM) = size(m.a)
+Base.getindex(m::OtherM, i::Int, j::Int) = m.a[i, j]
+Base.:\(A::OtherM, B::AbstractMatrix) = A.a \ Matrix(B)
+Base.:/(B::AbstractMatrix, A::OtherM) = Matrix(B) / A.a
+struct OtherV <: AbstractVector{Float64}
+    a::Vector{Float64}
+end
+Base.size(v::OtherV) = size(v.a)
+Base.getindex(v::OtherV, i::Int) = v.a[i]
+Base.:*(x::OtherV, B::AbstractMatrix) = reshape(x.a, :, 1) * Matrix(B)
+struct OtherF <: LinearAlgebra.Factorization{Float64}
+    a::Matrix{Float64}
+end
+Base.:\(F::OtherF, B::AbstractMatrix) = F.a \ Matrix(B)
+
+_misc() && @testset "other packages' types with Jabr views" begin
+    M = randn(4, 4) + 4I
+    J = Jabr.Julia.ColMajorMatrix(M)
+    @test OtherM(M) \ symmetric(J) ≈ M \ Symmetric(M)
+    @test symmetric(J) / OtherM(M) ≈ Symmetric(M) / M
+    @test OtherF(M) \ upper(J) ≈ M \ UpperTriangular(M)
+    @test OtherV(randn(2)) * Jabr.Julia.ColMajorMatrix(randn(1, 3)) isa Matrix
+    if ZIG64
+        # A view of a Zig matrix whose transpose isn't a view, as `B` of `/`.
+        B = view(Jabr.Zig.ColMajorMatrix(randn(4, 4)), [1, 2], :, 1)
+        @test Matrix(B / Jabr.Zig.ColMajorMatrix(M)) ≈ Matrix(B) / M
+    end
+end
+
 _misc() && @testset "no method ambiguities with LinearAlgebra" begin
-    @test isempty(Test.detect_ambiguities(Jabr, LinearAlgebra, SparseArrays; recursive=true))
+    amb = Test.detect_ambiguities(Jabr, LinearAlgebra, SparseArrays; recursive=true)
+    # The stand-in types above are ambiguous with LinearAlgebra on their own.
+    @test isempty(filter(p -> all(m -> m.module !== @__MODULE__, p), amb))
 end
 
 end # module

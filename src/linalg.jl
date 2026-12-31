@@ -308,20 +308,32 @@ const _JabrMat = Union{
     SubArray{<:Any,2,<:Zig.LayoutMatrix},
 }
 
-# Zig data and Jabr views (of Zig data or not, at any depth). `_zigtype`
-# tells from the type whether the data underneath is Zig's. The extensions
-# use these for LinearAlgebra's wrapper constructors and for Zig data on the
-# other side of LinearAlgebra's `\` and `/`.
+# Zig data: Zig matrices and Jabr views of them, nested up to three deep
+# (deeper nestings take no kernel). The extensions use it for Zig data on
+# the other side of LinearAlgebra's `\` and `/`, so that views of other data
+# keep their dispatch. `_ZigOrView` also has views of other data (at any
+# depth; `_zigtype` tells from the type whether the data is Zig's), for
+# LinearAlgebra's wrapper constructors and matrix functions.
 const _ZigSub = SubArray{<:Any,2,<:Zig.LayoutMatrix}
 const _JabrView = Union{ConjView,TriangularView,SymmetricView,HermitianView}
-const _ZigData = Union{
-    Zig.LayoutMatrix,
-    Zig.PackedSymmetric,
-    Zig.PackedHermitian,
-    Zig.PackedTriangular,
-    _ZigSub,
-    _JabrView,
+const _ZigBase = Union{
+    Zig.LayoutMatrix,Zig.PackedSymmetric,Zig.PackedHermitian,Zig.PackedTriangular,_ZigSub
 }
+function _views_of(M)
+    return Union{
+        ConjView{<:Any,<:M},
+        TriangularView{<:Any,<:M},
+        SymmetricView{<:Any,<:M},
+        HermitianView{<:Any,<:M},
+    }
+end
+const _ZigData = let D = _ZigBase
+    for _ in 1:3
+        D = Union{D,_views_of(D)}
+    end
+    D
+end
+const _ZigOrView = Union{_ZigBase,_JabrView}
 _zigtype(::Type) = false
 function _zigtype(
     ::Type{

@@ -192,6 +192,9 @@ function Jabr._dense_rsolve(B::AbstractMatrix, A::AbstractMatrix)
     LA.checksquare(A)  # no least-squares `/`
     size(B, 2) == size(A, 1) ||
         throw(DimensionMismatch("B has size $(size(B)), A has size $(size(A))"))
+    # A view of a Zig matrix whose transpose isn't a view: a copy.
+    B = _transposable(B) ? B : copyto!(similar(parent(B), eltype(B), size(B)), B)
+    A = _transposable(A) ? A : copyto!(similar(parent(A), eltype(A), size(A)), A)
     Xt = Jabr._dense_solve(transpose(A), transpose(B))
     X = Jabr._result(B, A, eltype(Xt), size(B, 1), size(B, 2))
     return copyto!(X, transpose(Xt))
@@ -204,28 +207,29 @@ end
 # Zig data never sits inside a LinearAlgebra wrapper, where LinearAlgebra's
 # generic code would run on it: `UpperTriangular(Z)` is `upper(Z)`,
 # `Symmetric(Z, :L)` is `symmetric(Z, :L)`, `Transpose(Z)` is `transpose(Z)`
-# (the flipped Zig matrix), and so on, at any nesting depth
+# (the flipped Zig matrix), and so on, nested up to four deep
 # (`LowerTriangular(Symmetric(Z))` is `lower(symmetric(Z))`). Jabr's own
 # `*`, `\`, `/`, `mul!`, ... then take them: the Zig kernels, or an
 # `ArgumentError`. Wrappers of other data are LinearAlgebra's as usual.
 
 const _ZigM = Jabr.Zig.LayoutMatrix
 const _ZigSub = Jabr._ZigSub
-const _ZigOrView = Jabr._ZigData
+const _ZigOrView = Jabr._ZigOrView
 const _zigtype = Jabr._zigtype
 
 # The transpose of a view of a Zig matrix is a view of its (flipped) transpose.
 _transpose(A) = transpose(A)
+# Row and column index vectors (a view of the flipped transpose), or one
+# matrix-shaped index (`view(Z, 1, M)`, `view(Z, M)`; permuted).
+_rowcol(I) = length(I) == 2 && all(i -> i isa AbstractVector, I)
+_big(I) = filter(i -> !(i isa Union{Integer,CartesianIndex}), I)
+_onematrix(I) = (b=_big(I); length(b) == 1 && b[1] isa AbstractMatrix)
+_transposable(A) = true
+_transposable(A::_ZigSub) = (I=parentindices(A); _rowcol(I) || _onematrix(I))
 function _transpose(A::_ZigSub)
     I = parentindices(A)
-    big = filter(i -> !(i isa Union{Integer,CartesianIndex}), I)
-    # Row and column index vectors: a view of the (flipped) transpose.
-    length(I) == 2 &&
-        length(big) == 2 &&
-        all(i -> i isa AbstractVector, I) &&
-        return view(transpose(parent(A)), reverse(I)...)
-    # One matrix-shaped index (`view(Z, 1, M)`, `view(Z, M)`): permute it.
-    if length(big) == 1 && big[1] isa AbstractMatrix
+    _rowcol(I) && return view(transpose(parent(A)), reverse(I)...)
+    if _onematrix(I)
         return view(parent(A), map(i -> i isa AbstractMatrix ? permutedims(i) : i, I)...)
     end
     return throw(
@@ -386,9 +390,11 @@ function Base.:/(A::_ZigData, x::AbstractVector)
     return invoke(/, Tuple{AbstractMatrix,typeof(x)}, A, x)
 end
 
+# Plain and Zig vectors (other packages' vectors keep their methods).
+const _ColVec = Union{Vector,Jabr.Zig.LayoutVector}
 # A column vector times or divided by a Jabr matrix (as an n×1 matrix; the
 # quotient is a vector, as in LinearAlgebra).
-function Base.:*(x::AbstractVector, A::_JabrMat)
+function Base.:*(x::_ColVec, A::_JabrMat)
     X = reshape(x, length(x), 1)
     Jabr._check_mul_dims(X, A)
     Jabr._check_zig_args(X, A)
@@ -396,7 +402,7 @@ function Base.:*(x::AbstractVector, A::_JabrMat)
     C = Jabr._result(A, X, T, length(x), size(A, 2))  # `A`'s family and layout
     return mul!(C, Jabr._with_eltype(T, X), Jabr._with_eltype(T, A), true, false)
 end
-function Base.:/(x::AbstractVector, A::_JabrMat)
+function Base.:/(x::_ColVec, A::_JabrMat)
     X = Jabr._tri_rsolve(reshape(x, length(x), 1), A)
     return copyto!(Jabr._result_vec(A, x, eltype(X), length(x)), vec(X))
 end
@@ -531,12 +537,17 @@ for (M, fs) in (
         F = getfield(M, f)
         @eval $M.$f(A::_ZigOrView; kwargs...) =
             _la_numeric($F, $(QuoteNode(f)), A; kwargs...)
-        # LinearAlgebra's two-argument forms on any matrix (pivoting, ...).
+        # LinearAlgebra's two-argument forms on any matrix (pivoting, ...),
+        # each signature once.
+        seen = Set{Any}()
         for m in methods(F)
             sig = Base.unwrap_unionall(m.sig)
             length(sig.parameters) == 3 || continue
             AbstractMatrix <: Base.rewrap_unionall(sig.parameters[2], m.sig) || continue
             X = Base.rewrap_unionall(sig.parameters[3], m.sig)
+            key = Base.isvarargtype(sig.parameters[3]) ? :vararg : X
+            key in seen && continue
+            push!(seen, key)
             if Base.isvarargtype(sig.parameters[3])  # `lu(A, args...)`
                 @eval function $M.$f(A::_ZigOrView, x, xs...; kwargs...)
                     return _la_numeric($F, $(QuoteNode(f)), A, x, xs...; kwargs...)
@@ -611,7 +622,7 @@ for (op, pos) in ((:\, 2), (:/, 1))
         O = Base.rewrap_unionall(sig.parameters[pos + 1], m.sig)
         T <: _LAFact && _ZigOrView <: O && push!(sigs, T)
     end
-    Zs = pos == 2 ? (_ZigOrView, Jabr.Zig.LayoutVector) : (_ZigOrView, _ZigVecs)
+    Zs = pos == 2 ? (_ZigData, Jabr.Zig.LayoutVector) : (_ZigData, _ZigVecs)
     for T in unique(sigs), Z in Zs
         if pos == 2
             @eval (::typeof($F))(D::$T, B::$Z) = _la_numeric($F, $(QuoteNode(op)), D, B)

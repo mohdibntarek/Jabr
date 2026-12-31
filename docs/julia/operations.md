@@ -91,8 +91,8 @@ When `LinearAlgebra` is loaded, the `JabrLinearAlgebraExt` extension adds:
   own functions.
 - **On Zig data, LinearAlgebra's wrapper constructors give Jabr's views**:
   `UpperTriangular(Z)` is `upper(Z)`, `Symmetric(Z, :L)` is `symmetric(Z, :L)`, `Transpose(Z)`
-  and `Adjoint(Z)` are `transpose(Z)` and `adjoint(Z)`, and so on, at any
-  nesting depth (`LowerTriangular(Symmetric(Z))` is
+  and `Adjoint(Z)` are `transpose(Z)` and `adjoint(Z)`, and so on, nested up
+  to four deep (`LowerTriangular(Symmetric(Z))` is
   `lower(symmetric(Z))`). This covers Zig matrices, Zig packed matrices,
   views of Zig matrices (`view(Z, [2, 1], :)`, whose transpose is a view of
   `transpose(Z)`) and Jabr views of these. `*`, `\` and `/` then run on the
@@ -121,6 +121,9 @@ When `LinearAlgebra` is loaded, the `JabrLinearAlgebraExt` extension adds:
   least-squares solve, which runs through Jabr's products; `A / x` (and
   `x' \ A`) would run LinearAlgebra's generic QR, so it throws for Zig `A`.
   `x / A` gives a vector, as in LinearAlgebra.
+  A package with its own `\(::TheirMatrix, ::AbstractMatrix)` needs a
+  tie-breaker for Zig data on the right, as `JabrSparseArraysExt` has for
+  SparseArrays.
 
 ```julia
 using Jabr, LinearAlgebra
