@@ -1519,3 +1519,17 @@ def test_lu_solve_empty_and_packed_n():
     assert PackedSymmetric(np.arange(6.0), n=np.int64(3)).n == 3
     with pytest.raises(TypeError):
         PackedSymmetric(np.eye(2), n=2.5)
+
+
+def test_trmm_out_overlapping_input_view():
+    rng = np.random.default_rng(0)
+    a = np.triu(rng.standard_normal((3, 3))) + 3 * np.eye(3)
+    x = rng.standard_normal((3, 3))
+    ref = a @ x
+    y = x.copy()
+    jabr.blas.trmm(a, y, uplo="U", out=y.T)
+    assert np.allclose(y.T, ref)
+    big = np.zeros((4, 3))
+    big[:3] = x
+    jabr.blas.trmm(a, big[:3], uplo="U", out=big[1:4])
+    assert np.allclose(big[1:4], ref)

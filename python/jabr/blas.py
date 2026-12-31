@@ -116,6 +116,19 @@ def _mutable_mat(value, dtype):
     return work, finish
 
 
+def _same_view(a, b):
+    """Whether two arrays are exactly the same elements (same start, shape,
+    strides and dtype), so copying one into the other is a no-op. Merely
+    overlapping views (``x.T``, a shifted slice) need the copy, which NumPy
+    makes overlap-safe."""
+    return (
+        a.dtype == b.dtype
+        and a.shape == b.shape
+        and a.strides == b.strides
+        and a.__array_interface__["data"][0] == b.__array_interface__["data"][0]
+    )
+
+
 def _matrix_out(out, shape, dtype, *, copy_existing=True, avoid=()):
     """Return ``(work, finish)`` for a 2-D output array.
 
@@ -1100,7 +1113,7 @@ def _trmm_solve(
         work, finish = _matrix_out(
             out, xw.shape, dt, copy_existing=False, avoid=(to_numpy(a),)
         )
-        if not np.shares_memory(work, x_np):
+        if not _same_view(work, xw):
             np.copyto(work, xw)
     fn = getattr(_capi, fn_name)
     fn(
@@ -1245,8 +1258,8 @@ def _packed_tri(
         work = np.array(xw, dtype=dt, order="C", copy=True)
         finish = lambda: result_array(work)
     else:
-        work, finish = _matrix_out(out, xw.shape, dt, copy_existing=False)
-        if not np.shares_memory(work, to_numpy(x)):
+        work, finish = _matrix_out(out, xw.shape, dt, copy_existing=False, avoid=(ap,))
+        if not _same_view(work, xw):
             np.copyto(work, xw)
     fn = getattr(_capi, fn_name)
     fn(
