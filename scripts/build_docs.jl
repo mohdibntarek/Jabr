@@ -878,17 +878,18 @@ a:hover { text-decoration-color:var(--accent); }
 .wordmark .glyph { font:600 1.9rem/1 var(--serif); color:var(--rain, var(--accent)); }
 .wordmark .name { font:600 1.6rem/1 var(--serif); letter-spacing:.01em; }
 .lede { max-width:45rem; text-align:center; text-wrap:balance; margin:.9rem 0 0; font:1.08rem/1.6 var(--serif); color:var(--mast-ink); opacity:.88; }
-.lang-row { display:flex; align-items:center; justify-content:center; margin-top:1.6rem; }
+.lang-float { position:absolute; top:100%; right:max(1.5rem, env(safe-area-inset-right));
+  z-index:65; display:flex; align-items:center; gap:.55rem; max-width:calc(100vw - 2rem);
+  padding-top:.75rem; }
 .lang-label { white-space:nowrap; font-size:.72rem; font-weight:600; letter-spacing:.14em;
   text-transform:uppercase; color:var(--mast-dim); }
 .repo { color:var(--mast-ink); white-space:nowrap; font-weight:600;
   text-decoration-color:color-mix(in srgb, var(--mast-ink) 45%, transparent); }
 .repo:hover { color:#fff; text-decoration-color:#fff; }
 .repo svg { width:.95em; height:.95em; fill:currentColor; vertical-align:-.1em; margin-right:.3em; }
-/* Floating language selector: a badge at the top right with a dropdown menu
-   of language badges and logos. */
-.lang-select { position:fixed; top:max(1rem, env(safe-area-inset-top));
-  right:max(1rem, env(safe-area-inset-right)); z-index:65; }
+/* Floating language selector: a badge under the masthead at the top right
+   with a dropdown menu of language badges and logos. */
+.lang-select { position:relative; }
 .lang-select > summary { list-style:none; display:inline-flex; align-items:center; gap:.42rem;
   padding:0; border:none; background:none; color:var(--mast-ink); cursor:pointer; }
 .lang-select > summary::-webkit-details-marker { display:none; }
@@ -1053,7 +1054,8 @@ hr { border:0; border-top:1px solid var(--rule); margin:2.5rem 0; }
     border-radius:.5rem; background:var(--paper); box-shadow:0 .75rem 2rem rgba(0,0,0,.45); }
   .rail h2 { display:none; }
   .lede { font-size:.95rem; }
-  .lang-row { margin-top:1.25rem; }
+  .lang-float { right:max(1rem, env(safe-area-inset-right)); gap:.45rem; }
+  .lang-label { font-size:.64rem; letter-spacing:.1em; }
   .lang-menu { grid-template-columns:1fr; }
   .mast-inner, .page, .foot { padding-left:1.1rem; padding-right:1.1rem; }
   h1 { font-size:2rem; }
@@ -1308,9 +1310,10 @@ function render_mast(page)
 <header class="mast"><canvas class="mast-bg" aria-hidden="true"></canvas><div class="mast-inner">
 <a class="wordmark" href="$(rel_href(page.slug, overview_slug(page.lang)))"><span class="glyph">جبر</span><span class="name">Jabr</span></a>
 <p class="lede">$(LEDE) <a class="repo" href="$(SOURCE_URL)">$(GITHUB_ICON)Source on GitHub</a></p>
-<div class="lang-row"><span class="lang-label">Choose your language</span></div>
 </div>
+<div class="lang-float"><span class="lang-label">Choose your language</span>
 $(render_language_selector(page))
+</div>
 </header>"""
 end
 
