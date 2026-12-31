@@ -45,6 +45,12 @@ fun main() {
         // NumPy-style API.
         val qr = NumPy.qr(a.transpose())
         println("QR shapes: Q=${qr[0].rows()}x${qr[0].cols()}, R=${qr[1].rows()}x${qr[1].cols()}")
+
+        // Eigen and singular value decompositions.
+        val eig = ws.eigenSym(spd)
+        println("eigenvalues = ${eig.values().contentToString()}")
+        val svd = ws.svd(a)
+        println("singular values = ${svd.S().contentToString()}, rank = ${NumPy.matrixRank(a)}")
         println("f64 available: ${Jabr.hasType("f64")}")
     }
 }

@@ -53,6 +53,9 @@ final class Native {
     static final MethodHandle CHOLESKY;
     static final MethodHandle LU;
     static final MethodHandle QR;
+    static final MethodHandle EIGEN_SYM;
+    static final MethodHandle EIGEN_GENERAL;
+    static final MethodHandle SVD;
     static final MethodHandle LDLT;
     static final MethodHandle LDLT_UNPIVOTED;
 
@@ -139,6 +142,12 @@ final class Native {
                     FunctionDescriptor.of(JAVA_INT,
                     ADDR, ADDR, ADDR, ADDR, ADDR, ADDR, JAVA_INT, JAVA_INT, JAVA_INT,
                     JAVA_LONG, ADDR));
+            EIGEN_SYM = bind("jabr_f64_eigen_sym", FunctionDescriptor.of(JAVA_INT,
+                    ADDR, ADDR, ADDR, ADDR, JAVA_INT, JAVA_INT, JAVA_LONG, ADDR));
+            EIGEN_GENERAL = bind("jabr_f64_eigen_general", FunctionDescriptor.of(JAVA_INT,
+                    ADDR, ADDR, ADDR, ADDR, JAVA_LONG, ADDR));
+            SVD = bind("jabr_f64_svd_factor", FunctionDescriptor.of(JAVA_INT,
+                    ADDR, ADDR, ADDR, ADDR, ADDR, JAVA_INT, JAVA_LONG, ADDR));
         } catch (JabrException e) {
             throw e;
         } catch (Throwable t) {

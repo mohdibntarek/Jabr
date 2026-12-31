@@ -110,6 +110,77 @@ public final class NumPy {
 
     public static LDLTFactor ldlt(Matrix a) { return Workspace.defaultWorkspace().ldlt(a); }
 
+    /** General eigenpairs (numpy.linalg.eig); complex parts via valuesRe/valuesIm etc. */
+    public static EigenFactor eig(Matrix a) { return Workspace.defaultWorkspace().eigen(a); }
+
+    /** Complex eigenvalues as {@code {re, im}} (numpy.linalg.eigvals). */
+    public static double[][] eigvals(Matrix a) { return Workspace.defaultWorkspace().eigvals(a); }
+
+    /** Symmetric eigenpairs reading the lower triangle (numpy.linalg.eigh, UPLO="L"). */
+    public static SymEigenFactor eigh(Matrix a) { return eigh(a, true); }
+
+    /** Symmetric eigenpairs reading the lower triangle when {@code lower}, else the upper. */
+    public static SymEigenFactor eigh(Matrix a, boolean lower) {
+        return Workspace.defaultWorkspace().eigenSym(a, lower);
+    }
+
+    /** Real ascending eigenvalues, lower triangle (numpy.linalg.eigvalsh). */
+    public static double[] eigvalsh(Matrix a) { return eigvalsh(a, true); }
+
+    public static double[] eigvalsh(Matrix a, boolean lower) {
+        return Workspace.defaultWorkspace().eigvalsSym(a, lower);
+    }
+
+    /** Full SVD with square U and Vt (numpy.linalg.svd, full_matrices=True). */
+    public static SVDFactor svd(Matrix a) { return svd(a, true); }
+
+    /** SVD; thin when {@code fullMatrices} is false. */
+    public static SVDFactor svd(Matrix a, boolean fullMatrices) {
+        return Workspace.defaultWorkspace().svd(a, fullMatrices);
+    }
+
+    /** Singular values in descending order (numpy.linalg.svdvals). */
+    public static double[] svdvals(Matrix a) { return Workspace.defaultWorkspace().svdvals(a); }
+
+    /** 2-norm condition number S[0] / S[k-1]; +Inf when singular (numpy.linalg.cond). */
+    public static double cond(Matrix a) {
+        double[] s = svdvals(a);
+        if (s.length == 0) throw new JabrException("cond: empty matrix");
+        double smin = s[s.length - 1];
+        return smin == 0.0 ? Double.POSITIVE_INFINITY : s[0] / smin;
+    }
+
+    /** Rank with tolerance S[0] * max(m, n) * eps (numpy.linalg.matrix_rank). */
+    public static int matrixRank(Matrix a) {
+        double[] s = svdvals(a);
+        if (s.length == 0) return 0;
+        return matrixRank(a, s[0] * Math.max(a.rows, a.cols) * Math.ulp(1.0));
+    }
+
+    /** Number of singular values above {@code tol}. */
+    public static int matrixRank(Matrix a, double tol) {
+        int r = 0;
+        for (double v : svdvals(a)) if (v > tol) ++r;
+        return r;
+    }
+
+    /** Pseudo-inverse with rcond = max(m, n) * eps (numpy.linalg.pinv). */
+    public static Matrix pinv(Matrix a) { return pinv(a, Math.max(a.rows, a.cols) * Math.ulp(1.0)); }
+
+    /** Pseudo-inverse dropping singular values at or below rcond * S[0]. */
+    public static Matrix pinv(Matrix a, double rcond) {
+        Workspace ws = Workspace.defaultWorkspace();
+        SVDFactor f = ws.svd(a, false);
+        double[] s = f.S();
+        double cutoff = s.length == 0 ? 0.0 : rcond * s[0];
+        Matrix v = f.V();
+        for (int j = 0; j < s.length; ++j) {
+            double scale = s[j] > cutoff ? 1.0 / s[j] : 0.0;
+            for (int i = 0; i < v.rows; ++i) v.set(i, j, v.get(i, j) * scale);
+        }
+        return ws.mul(v, f.U().transpose());
+    }
+
     public static double[] solveTriangular(Matrix a, double[] b) {
         return solveTriangular(a, b, false);
     }

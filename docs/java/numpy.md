@@ -36,6 +36,17 @@ System.out.println("C11=" + c.get(1, 1) + " x=" + java.util.Arrays.toString(x));
 - `lu` returns `Matrix[] {P, L, U}`; `lq` returns `{L, Q}`; `ldlt` returns an
   `LDLTFactor`.
 - `solveTriangular` handles triangular systems with an optional `lower` flag.
+- `eig(a)` returns an `EigenFactor`, and `eigvals(a)` returns the complex
+  eigenvalues as `double[][] {re, im}`.
+- `eigh(a[, lower])` returns a `SymEigenFactor`. It reads the lower triangle
+  by default, like NumPy's `UPLO="L"`. `eigvalsh(a[, lower])` returns the
+  ascending eigenvalues.
+- `svd(a[, fullMatrices])` returns an `SVDFactor` that is full by default
+  (`U()`, `S()`, `Vt()`), and `svdvals(a)` returns the descending singular
+  values.
+- `cond(a)` is the 2-norm condition number. `matrixRank(a[, tol])` uses the
+  default tolerance `S[0] * max(m, n) * eps`. `pinv(a[, rcond])` is the
+  pseudo-inverse via the thin SVD.
 
 ```java
 Matrix spd = NumPy.array(new double[][] {
@@ -46,6 +57,10 @@ Matrix[] lu = NumPy.lu(spd);
 double[] slog = NumPy.slogdet(spd);
 System.out.println("Q=" + qr[0].rows() + "x" + qr[0].cols()
     + " logabs=" + slog[1]);
+double[] w = NumPy.eigvalsh(spd);
+SVDFactor svd = NumPy.svd(spd, false);
+System.out.println("w=" + java.util.Arrays.toString(w) + " cond=" + NumPy.cond(spd)
+    + " rank=" + NumPy.matrixRank(spd));
 ```
 
 ## Library information

@@ -13,6 +13,9 @@ solves, reconstruction and determinants. Pivots and permutations are
 | `ws.lu(a)` | `LUFactor` with partial pivoting |
 | `ws.qr(a)` / `ws.qr(a, true)` | `QRFactor`; `true` enables column pivoting |
 | `ws.lq(a)` | `LQFactor` |
+| `ws.eigenSym(a)` / `ws.eigenSym(a, true)` | `SymEigenFactor`: real ascending eigenvalues of a symmetric matrix; reads the upper triangle unless `true` (lower) |
+| `ws.eigen(a)` | `EigenFactor`: complex eigenvalues/eigenvectors of a general square matrix |
+| `ws.svd(a)` / `ws.svd(a, true)` | `SVDFactor`: thin SVD by default; `true` makes `U` and `Vt` square |
 
 ## Factor objects
 
@@ -26,6 +29,19 @@ solves, reconstruction and determinants. Pivots and permutations are
   `reconstruct()`, `det()`.
 - `LQFactor`: `L()`, `Q()`, `factors()`, `qr()`, `solve(...)`,
   `reconstruct()`, `det()`.
+- `SymEigenFactor`: `values()` (`double[]`), `vectors()` (orthonormal
+  columns), `hermitian()` (`true`), `reconstruct()` (`V diag(w) Vᵀ`).
+- `EigenFactor`: complex results as real and imaginary parts, `valuesRe()`,
+  `valuesIm()`, `vectorsRe()`, `vectorsIm()` (unit-norm columns). Conjugate
+  pairs are adjacent with the positive imaginary part first. Also
+  `hermitian()` (`false`) and `reconstruct()`, which returns
+  `Matrix[] {re, im}` for `V diag(w) V⁻¹`; for a real input the imaginary
+  part is rounding error.
+- `SVDFactor`: `U()`, `S()` (descending `double[]`), `Vt()`, `V()`, `full()`,
+  `reconstruct()` (`U[:, :k] diag(S) Vt[:k, :]` with `k = min(m, n)`).
+
+Values-only helpers skip the vectors: `ws.eigvalsSym(a[, lower])`,
+`ws.eigvals(a)` (returns `double[][] {re, im}`) and `ws.svdvals(a)`.
 
 ```kotlin
 val a = Matrix.array(arrayOf(
@@ -44,13 +60,19 @@ Workspace().use { ws ->
     val lu = ws.lu(a)
     println(lu.L())
     println(lu.U())
+
+    val eig = ws.eigenSym(a)
+    println("eigenvalues=${eig.values().contentToString()}")
+    val svd = ws.svd(a)
+    println("singular values=${svd.S().contentToString()}")
 }
 ```
 
 ## Errors and singular matrices
 
 `FactorizationException`-style failures are surfaced as `JabrException` with
-`isSingular()` or `isNotPositiveDefinite()` set. `ws.solve(a, b)` uses LU with
+`isSingular()`, `isNotPositiveDefinite()` or (for eigen/SVD iterations)
+`isNoConvergence()` set. `ws.solve(a, b)` uses LU with
 partial pivoting and throws on dimension errors or singular input; check
 `factor.success()`/`info()` for the exact first failing pivot.
 

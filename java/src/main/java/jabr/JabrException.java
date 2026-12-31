@@ -28,4 +28,8 @@ public class JabrException extends RuntimeException {
     public boolean isNotPositiveDefinite() {
         return status == 6;
     }
+
+    public boolean isNoConvergence() {
+        return status == 7;
+    }
 }
