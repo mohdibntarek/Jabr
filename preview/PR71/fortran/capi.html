@@ -40,17 +40,18 @@ a:hover { text-decoration-color:var(--accent); }
 .wordmark .glyph { font:600 1.9rem/1 var(--serif); color:var(--rain, var(--accent)); }
 .wordmark .name { font:600 1.6rem/1 var(--serif); letter-spacing:.01em; }
 .lede { max-width:45rem; text-align:center; text-wrap:balance; margin:.9rem 0 0; font:1.08rem/1.6 var(--serif); color:var(--mast-ink); opacity:.88; }
-.lang-row { display:flex; align-items:center; justify-content:center; margin-top:1.6rem; }
+.lang-float { position:absolute; top:100%; right:max(1.5rem, env(safe-area-inset-right));
+  z-index:65; display:flex; align-items:center; gap:.55rem; max-width:calc(100vw - 2rem);
+  padding-top:.75rem; }
 .lang-label { white-space:nowrap; font-size:.72rem; font-weight:600; letter-spacing:.14em;
   text-transform:uppercase; color:var(--mast-dim); }
 .repo { color:var(--mast-ink); white-space:nowrap; font-weight:600;
   text-decoration-color:color-mix(in srgb, var(--mast-ink) 45%, transparent); }
 .repo:hover { color:#fff; text-decoration-color:#fff; }
 .repo svg { width:.95em; height:.95em; fill:currentColor; vertical-align:-.1em; margin-right:.3em; }
-/* Floating language selector: a badge at the top right with a dropdown menu
-   of language badges and logos. */
-.lang-select { position:fixed; top:max(1rem, env(safe-area-inset-top));
-  right:max(1rem, env(safe-area-inset-right)); z-index:65; }
+/* Floating language selector: a badge under the masthead at the top right
+   with a dropdown menu of language badges and logos. */
+.lang-select { position:relative; }
 .lang-select > summary { list-style:none; display:inline-flex; align-items:center; gap:.42rem;
   padding:0; border:none; background:none; color:var(--mast-ink); cursor:pointer; }
 .lang-select > summary::-webkit-details-marker { display:none; }
@@ -215,7 +216,8 @@ hr { border:0; border-top:1px solid var(--rule); margin:2.5rem 0; }
     border-radius:.5rem; background:var(--paper); box-shadow:0 .75rem 2rem rgba(0,0,0,.45); }
   .rail h2 { display:none; }
   .lede { font-size:.95rem; }
-  .lang-row { margin-top:1.25rem; }
+  .lang-float { right:max(1rem, env(safe-area-inset-right)); gap:.45rem; }
+  .lang-label { font-size:.64rem; letter-spacing:.1em; }
   .lang-menu { grid-template-columns:1fr; }
   .mast-inner, .page, .foot { padding-left:1.1rem; padding-right:1.1rem; }
   h1 { font-size:2rem; }
@@ -234,8 +236,8 @@ hr { border:0; border-top:1px solid var(--rule); margin:2.5rem 0; }
 <header class="mast"><canvas class="mast-bg" aria-hidden="true"></canvas><div class="mast-inner">
 <a class="wordmark" href="overview.html"><span class="glyph">جبر</span><span class="name">Jabr</span></a>
 <p class="lede">A self-contained matrix algebra library, implemented independently in Julia and Zig with Python, R, TypeScript/JavaScript, Go, Rust and C++ bindings. <a class="repo" href="https://github.com/mohdibntarek/Jabr"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg>Source on GitHub</a></p>
-<div class="lang-row"><span class="lang-label">Choose your language</span></div>
 </div>
+<div class="lang-float"><span class="lang-label">Choose your language</span>
 <details class="lang-select tab-fortran">
 <summary aria-label="Choose your language (current: Fortran)"><span class="lang-badge"><svg class="lang-logo" aria-hidden="true" focusable="false" role="img" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><path d="M19.536 0H4.464A4.463 4.463 0 0 0 0 4.464v15.073A4.463 4.463 0 0 0 4.464 24h15.073A4.463 4.463 0 0 0 24 19.536V4.464A4.463 4.463 0 0 0 19.536 0zm1.193 6.493v3.871l-.922-.005c-.507-.003-.981-.021-1.052-.041-.128-.036-.131-.05-.192-.839-.079-1.013-.143-1.462-.306-2.136-.352-1.457-1.096-2.25-2.309-2.463-.509-.089-2.731-.176-4.558-.177L10.13 4.7v5.82l.662-.033c.757-.038 1.353-.129 1.64-.252.306-.131.629-.462.781-.799.158-.352.262-.815.345-1.542.033-.286.07-.572.083-.636.024-.116.028-.117 1.036-.117h1.012v9.3h-2.062l-.035-.536c-.063-.971-.252-1.891-.479-2.331-.311-.601-.922-.871-2.151-.95a11.422 11.422 0 0 1-.666-.059l-.172-.027.02 2.926c.021 3.086.03 3.206.265 3.465.241.266.381.284 2.827.368.05.002.065.246.065 1.041v1.039H3.271v-1.039c0-.954.007-1.039.091-1.041.05-.001.543-.023 1.097-.049.891-.042 1.033-.061 1.244-.167a.712.712 0 0 0 .345-.328c.106-.206.107-.254.107-6.78 0-6.133-.006-6.584-.09-6.737a.938.938 0 0 0-.553-.436c-.104-.032-.65-.07-1.215-.086l-1.026-.027V2.622h17.458v3.871z"/></svg>Fortran</span><span class="lang-chevron" aria-hidden="true"></span></summary>
 <ul class="lang-menu">
@@ -255,6 +257,7 @@ hr { border:0; border-top:1px solid var(--rule); margin:2.5rem 0; }
 <li><a href="../mojo/capi.html" class="lang-option tab-mojo" title="Read this in the Mojo docs"><span class="lang-badge"><svg class="lang-logo" aria-hidden="true" focusable="false" role="img" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><path d="M2 21 5 3h4.3L12 8.2 14.7 3H19l3 18h-4.2l-1.6-9.4L12 17l-4.2-5.4L6.2 21H2z"/></svg>Mojo</span></a></li>
 </ul>
 </details>
+</div>
 </header>
 <div class="page">
 <details class="rail" open><summary aria-label="Contents"><span class="burger" aria-hidden="true"><span></span><span></span><span></span></span><span class="rail-label">Contents</span></summary>
