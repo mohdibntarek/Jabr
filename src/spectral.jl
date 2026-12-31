@@ -107,7 +107,7 @@ end
 # NaN (results for NaN input: the iterations would never converge on NaN).
 _s_nan(::Type{T}) where {T<:Number} = T <: Complex ? T(NaN, NaN) : T(NaN)
 function _s_nan_like(A::AbstractMatrix, ::Type{T}, m::Int, n::Int) where {T<:Number}
-    M = _factor_alloc_like(A, T, m, n)
+    M = _tight_alloc_like(A, T, m, n)
     @inbounds for j in 1:n, i in 1:m
         M[i, j] = _s_nan(T)
     end
@@ -657,7 +657,7 @@ function _s_hermitian_eigen(
     R = _real_type(T)
     if n == 0
         vals = R[]
-        vecs = _factor_alloc_like(A, T, 0, 0)
+        vecs = _tight_alloc_like(A, T, 0, 0)
         return vals, vecs
     end
     P, upper, herm = _sym_source(A, uplo)
@@ -672,7 +672,7 @@ function _s_hermitian_eigen(
         end
     end
     isnan(scale) && return fill(_s_nan(R), n), _s_nan_like(A, T, n, n)
-    vecs = _factor_alloc_like(A, T, n, n)
+    vecs = _tight_alloc_like(A, T, n, n)
     if iszero(scale)
         @inbounds for j in 1:n, i in 1:n
             vecs[i, j] = i == j ? one(T) : zero(T)
@@ -768,7 +768,7 @@ end
 
 function _s_copy_layout(M::Matrix{T}, A::AbstractMatrix) where {T<:Number}
     n, m = size(M)
-    out = _factor_alloc_like(A, T, n, m)
+    out = _tight_alloc_like(A, T, n, m)
     @inbounds for j in 1:m, i in 1:n
         out[i, j] = M[i, j]
     end
@@ -2136,7 +2136,7 @@ function _s_general_eigen(
     wC = ws === nothing ? _dense_factor_workspace(A, C, nothing, threads) : ws
     if n == 0
         vals = C[]
-        vecs = _factor_alloc_like(A, C, 0, 0)
+        vecs = _tight_alloc_like(A, C, 0, 0)
         return EigenFactor(vals, vecs, false, 0)
     end
     H, scale = _s_to_complex_scaled(A, C, n)
@@ -2145,7 +2145,7 @@ function _s_general_eigen(
     end
     if iszero(scale)
         vals = zeros(C, n)
-        vecs = _factor_alloc_like(A, C, n, n)
+        vecs = _tight_alloc_like(A, C, n, n)
         @inbounds for j in 1:n, i in 1:n
             vecs[i, j] = i == j ? one(C) : zero(C)
         end

@@ -354,8 +354,11 @@ JABR_DECLARE_ROTM(f128, jabr_f128)
  * jabr_status jabr_<t>_ldlt_unpivoted_factor_1b(...);
  *
  * Compact pivoted LDLT returns the 1x1/2x2 D blocks as `ddiag` and `dsub`
- * arrays of `rows` entries (`Dsub[i]` is the off-diagonal of a 2x2 block
- * starting at i, zero otherwise) instead of a dense n x n D matrix.
+ * arrays of `rows` entries instead of a dense n x n D matrix: `ddiag[i]` is
+ * D(i,i), and for a 2x2 block starting at i (`block2[i] != 0`) `dsub[i]` is
+ * its lower off-diagonal D(i+1,i) (the upper entry is D(i+1,i), or its
+ * conjugate when `herm != 0`); `dsub` is zero elsewhere. With `check != 0`
+ * on a singular matrix, `ddiag` and `dsub` are zero.
  * jabr_status jabr_<t>_ldlt_factor_compact_0b(jabr_workspace *ws,
  *     const jabr_matrix *a, const jabr_matrix *l, T *ddiag, T *dsub,
  *     size_t *perm, unsigned char *block2, int upper, int herm, int check,

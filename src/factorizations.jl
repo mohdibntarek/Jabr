@@ -58,58 +58,49 @@ _real_type(::Type{T}) where {T} = typeof(real(zero(T)))
 
 # A leading-dimension pad of one cache line (64 bytes) for the factor storage.
 # Factorization updates operate on subviews of a single column-major matrix;
-# with an unpadded power-of-two leading dimension, every row of the transposed
-# (row-major) kernel view maps to the same cache set and the strided large
-# leading dimensions exceed the first-level TLB. Padding the leading dimension
-# breaks that aliasing while keeping every public factor layout-typed and
-# zero-copy (the factor is a view with ld = m + pad).
-@inline function _factor_ld_pad(::Type{T}) where {T}
-    if T === Float64
-        return 8
+# when the column stride is a multiple of 1 KiB (e.g. power-of-two sizes from
+# 128 Float64 rows), every row of the transposed (row-major) kernel view maps
+# to the same few cache sets. Padding the leading dimension breaks that
+# aliasing while keeping every factor layout-typed and zero-copy (the factor
+# is a view with ld = m + pad, so `unbox` of such a factor throws). Other
+# heights are left tight, which bounds the extra memory to 64 bytes per KiB
+# of column.
+@inline function _factor_ld_pad(::Type{T}, m::Int) where {T}
+    pad = if T === Float64
+        8
     elseif T === Float32
-        return 16
+        16
     elseif T === ComplexF64
-        return 4
+        4
     elseif T === ComplexF32
-        return 8
+        8
+    else
+        0
     end
-    return 0
+    bytes = m * sizeof(T)
+    return (pad > 0 && bytes >= 1024 && bytes % 1024 == 0) ? pad : 0
 end
 
+# Column-major factor storage of the same family as A, padded per
+# `_factor_ld_pad` when `padded` (factorization outputs and their scratch).
+function _factor_alloc_like(A, ::Type{T}, m::Int, n::Int, padded::Bool=true) where {T}
+    pad = padded && n > 0 ? _factor_ld_pad(T, m) : 0
+    if _is_zig_dense(A)
+        pad == 0 && return Zig.ColMajorMatrix{T}(undef, m, n)
+        return view(Zig.ColMajorMatrix{T}(undef, m + pad, n), 1:m, 1:n)
+    else
+        pad == 0 && return Julia.ColMajorMatrix{T}(undef, m, n)
+        return view(Julia.ColMajorMatrix{T}(undef, m + pad, n), 1:m, 1:n)
+    end
+end
 function _dense_factor_alloc_like(A, ::Type{T}, m::Int, n::Int) where {T}
-    pad = _factor_ld_pad(T)
-    if _is_zig_dense(A)
-        if pad == 0 || m == 0 || n == 0
-            return Zig.ColMajorMatrix{T}(undef, m, n)
-        end
-        raw = Zig.ColMajorMatrix{T}(undef, m + pad, n)
-        return view(raw, 1:m, 1:n)
-    else
-        if pad == 0 || m == 0 || n == 0
-            return Julia.ColMajorMatrix{T}(undef, m, n)
-        end
-        raw = Julia.ColMajorMatrix{T}(undef, m + pad, n)
-        return view(raw, 1:m, 1:n)
-    end
+    return _factor_alloc_like(A, T, m, n)
 end
 
-# Allocate a scratch matrix of the same family as A (column-major; factor
-# scratch blocks are always column-major regardless of A's layout).
-function _factor_alloc_like(A::AbstractMatrix, ::Type{T}, m::Int, n::Int) where {T}
-    pad = _factor_ld_pad(T)
-    if _is_zig_dense(A)
-        if pad == 0 || m == 0 || n == 0
-            return Zig.ColMajorMatrix{T}(undef, m, n)
-        end
-        raw = Zig.ColMajorMatrix{T}(undef, m + pad, n)
-        return view(raw, 1:m, 1:n)
-    else
-        if pad == 0 || m == 0 || n == 0
-            return Julia.ColMajorMatrix{T}(undef, m, n)
-        end
-        raw = Julia.ColMajorMatrix{T}(undef, m + pad, n)
-        return view(raw, 1:m, 1:n)
-    end
+# Tight (unpadded) column-major output of the same family as A, for results
+# such as eigenvectors and singular vectors that callers expect to `unbox`.
+function _tight_alloc_like(A, ::Type{T}, m::Int, n::Int) where {T}
+    return _factor_alloc_like(A, T, m, n, false)
 end
 
 function _dense_factor_workspace(A, ::Type{T}, ws, threads::Integer) where {T}

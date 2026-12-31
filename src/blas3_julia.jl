@@ -24969,21 +24969,23 @@ end
 @inline _direct_work_limit(::Type{Float32}) = _HAS_AVX512[] ? (1 << 28) : (1 << 27)
 # Transposed-B staging capacity of the direct path: the packed-A/packed-B part
 # of a single-thread workspace's B buffer (every workspace is at least this
-# large). It excludes the deeper packed-B/direct-A term of `_b_need` so it
-# matches Zig's `Direct.btr_len`.
-@inline _direct_btr_len(::Type{T}) where {T} = _b_need_packed(T, 1)
+# large). It uses the register-tile `_nr` (not the wider `_upd_nr`/`_bpnr`
+# panels of `_b_need_packed`) so it matches Zig's `Direct.btr_len` and both
+# backends split a transposed B into the same column blocks.
+@inline _direct_btr_len(::Type{T}) where {T} =
+    _kcp(T) * max(_nc(T) + 2 * _nr(T), _align_up(NB_TRSM, _nr(T)))
 
 # When a direct NN GEMM reads B directly with a leading dimension that is a
 # multiple of the L1 set period (4 KiB), power-of-two strides thrash L1 sets.
 # Stage such B into the workspace with a padded row stride; only take the
 # path when the whole B fits the workspace scratch and the copy is small
-# relative to the product.
+# relative to the product (at least 8 output rows reuse each staged entry).
 @inline function _direct_stage_b_ld(
-    ::Type{T}, ldb::Int, k::Int, n::Int, tlen::Int
+    ::Type{T}, ldb::Int, m::Int, k::Int, n::Int, tlen::Int
 ) where {T}
     (T === Float64 || T === Float32) || return 0
     ((ldb * sizeof(T)) & 4095) == 0 || return 0
-    (k >= 16 && n >= 32) || return 0
+    (m >= 8 && k >= 16 && n >= 32) || return 0
     lds = n
     if ((lds * sizeof(T)) & 4095) == 0
         lds += 64 ÷ sizeof(T)
@@ -25109,7 +25111,7 @@ end
                 nr2 = 2 * _vw(T)
                 bw >= nr2 && (bw -= bw % nr2)
             end
-            stage_ld = btr ? 0 : _direct_stage_b_ld(T, lbi, ki, ni, tlen)
+            stage_ld = btr ? 0 : _direct_stage_b_ld(T, lbi, mi, ki, ni, tlen)
             stage_b = stage_ld != 0
             GC.@preserve C A B ws begin
                 cptr = pointer(C)

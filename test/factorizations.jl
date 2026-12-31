@@ -355,6 +355,35 @@ end
     end
 end
 
+@testset "Factor storage padding ($fam)" for fam in FAMILIES
+    # Column strides that are a multiple of 1 KiB get a one-cache-line pad
+    # (power-of-two cache-set aliasing); other heights stay tight, so short
+    # wide factors do not grow by the pad per column.
+    for (T, n) in ((Float64, 128), (Float32, 256), (ComplexF64, 64), (ComplexF32, 128))
+        A = fact_data(T, n, n, 3.0) + T(2n) * eye_like(T, n)
+        r = fact_tol(T) * 400
+        F = Jabr.lu(wrap(fam, A))
+        @test F.data.ld == n + 64 ÷ sizeof(T)
+        @test isapprox(Matrix(F.L) * Matrix(F.U), A[F.p, :]; rtol=r, atol=r)
+        @test_throws ArgumentError unbox(F.data)
+        Q = Jabr.qr(wrap(fam, A))
+        @test isapprox(Matrix(Q), A; rtol=r, atol=r)
+        H = A + A'
+        L = Jabr.ldlt(wrap(fam, H); pivot=true)
+        @test isapprox(Matrix(L), H; rtol=r, atol=r)
+        C = Jabr.cholesky(wrap(fam, H))
+        @test C.data.ld == n + 64 ÷ sizeof(T)
+        @test isapprox(Matrix(C), H; rtol=r, atol=r)
+    end
+    W = Jabr.qr(wrap(fam, fact_data(Float32, 1, 300)))
+    @test W.data.ld == 1
+    E = Jabr.eigen(wrap(fam, fact_data(Float64, 128, 128) |> M -> M + M'); hermitian=true)
+    @test E.vectors.ld == 128
+    @test unbox(E.vectors) isa Matrix{Float64}
+    S = Jabr.svd(wrap(fam, fact_data(Float64, 128, 64)))
+    @test unbox(S.U) isa Matrix{Float64}
+end
+
 @testset "dense solves and helpers" begin
     # Determinants: diagonal/permutation references for each factorization.
     for fam in FAMILIES
