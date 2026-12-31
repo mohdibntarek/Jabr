@@ -847,7 +847,7 @@ a { color:var(--accent); text-decoration:underline; text-decoration-thickness:1p
 a:hover { text-decoration-color:var(--accent); }
 
 /* Masthead */
-.mast { position:relative; overflow:hidden; background:var(--mast); color:var(--mast-ink); font-family:var(--sans); }
+.mast { position:relative; overflow:visible; background:var(--mast); color:var(--mast-ink); font-family:var(--sans); }
 /* Falling "digital rain" of matrix glyphs (green mixed with the language colour) behind the masthead, with a
    dark radial glow over it so the centred title stays readable. */
 .mast-bg { position:absolute; inset:0; width:100%; height:100%; opacity:.55; pointer-events:none; }
@@ -861,28 +861,47 @@ a:hover { text-decoration-color:var(--accent); }
 .wordmark .glyph { font:600 1.9rem/1 var(--serif); color:var(--rain, var(--accent)); }
 .wordmark .name { font:600 1.6rem/1 var(--serif); letter-spacing:.01em; }
 .lede { max-width:45rem; text-align:center; text-wrap:balance; margin:.9rem 0 0; font:1.08rem/1.6 var(--serif); color:var(--mast-ink); opacity:.88; }
-.lang-row { display:flex; align-items:center; justify-content:center; gap:1.1rem; margin-top:1.6rem; }
-.lang-label { font-size:.72rem; font-weight:600; letter-spacing:.14em; text-transform:uppercase;
-  color:var(--mast-dim); }
+.lang-row { position:relative; display:flex; align-items:center; justify-content:center; margin-top:1.6rem; }
+.lang-label { position:absolute; right:calc(100% + .55rem); top:50%; transform:translateY(-50%);
+  white-space:nowrap; font-size:.72rem; font-weight:600; letter-spacing:.14em;
+  text-transform:uppercase; color:var(--mast-dim); }
 .repo { color:var(--mast-ink); white-space:nowrap; font-weight:600;
   text-decoration-color:color-mix(in srgb, var(--mast-ink) 45%, transparent); }
 .repo:hover { color:#fff; text-decoration-color:#fff; }
 .repo svg { width:.95em; height:.95em; fill:currentColor; vertical-align:-.1em; margin-right:.3em; }
-/* Two rows of seven tabs, so all fourteen language choices stay balanced. */
-.tabs { display:grid; grid-template-columns:repeat(7, minmax(0, 1fr)); gap:.4rem .35rem;
-  width:min(100%, 63rem); justify-content:center; }
-.tabs a { padding:.55rem .9rem .5rem; border-radius:.625rem; text-align:center;
-  text-decoration:none; font-weight:600; font-size:.92rem; color:var(--mast-dim);
-  background:#24272d; }
-.tabs a:hover { color:var(--mast-ink); }
-.tabs a.active { background:var(--paper); color:var(--ink); box-shadow:inset 0 .1875rem 0 var(--tab); }
-.tabs a small { font-weight:400; opacity:.7; margin-left:.35rem; }
-/* Each tab carries its language's colour as a dot; the active tab also gets a
-   coloured top edge. */
-.tabs a::before { content:""; display:inline-block; width:.55em; height:.55em; border-radius:50%;
-  background:var(--tab); margin-right:.5em; vertical-align:.05em; opacity:.75; }
-.tabs a.active::before { opacity:1; }
-.tabs a:not(.active):hover { background:color-mix(in srgb, var(--tab) 22%, #24272d); }
+/* Compact language dropdown: a floating language badge with a two-column
+   menu of language badges. */
+.lang-select { position:relative; }
+.lang-select > summary { list-style:none; display:inline-flex; align-items:center; gap:.42rem;
+  padding:0; border:none; background:none; color:var(--mast-ink); cursor:pointer; }
+.lang-select > summary::-webkit-details-marker { display:none; }
+.lang-select > summary::marker { content:""; }
+.lang-select > summary:hover .lang-badge { filter:brightness(1.08); transform:translateY(-1px); }
+.lang-select > summary:focus-visible { outline:2px solid var(--tab); outline-offset:3px;
+  border-radius:999px; }
+.lang-badge { display:inline-flex; align-items:center; justify-content:center; gap:.4em;
+  padding:.28rem .68rem .26rem; border-radius:999px;
+  font:700 .82rem/1.15 var(--sans); letter-spacing:.01em; color:#fff; white-space:nowrap;
+  background:linear-gradient(180deg, color-mix(in srgb, var(--tab) 84%, #fff 8%),
+    color-mix(in srgb, var(--tab) 78%, #000 18%));
+  border:1px solid rgba(255,255,255,.16);
+  box-shadow:0 .32rem .85rem color-mix(in srgb, var(--tab) 38%, transparent),
+    0 .12rem .28rem rgba(0,0,0,.35), inset 0 1px 0 rgba(255,255,255,.18);
+  text-shadow:0 1px 1px rgba(0,0,0,.28); transition:transform .15s ease, filter .15s ease; }
+.lang-chevron { width:0; height:0; border-left:.28rem solid transparent;
+  border-right:.28rem solid transparent; border-top:.38rem solid var(--mast-dim);
+  transition:transform .16s ease; margin:0 .32rem 0 .05rem; }
+.lang-select[open] .lang-chevron { transform:rotate(180deg); }
+.lang-menu { position:absolute; z-index:60; top:calc(100% + .45rem); left:50%;
+  transform:translateX(-50%); width:max-content; max-width:calc(100vw - 2rem);
+  max-height:min(65vh, 26rem); overflow:auto; margin:0; padding:.4rem; list-style:none;
+  display:grid; grid-template-columns:repeat(2, minmax(8.5rem, 1fr)); gap:.25rem .3rem;
+  background:#181a1f; border:1px solid var(--rule); border-radius:.7rem;
+  box-shadow:0 .75rem 2rem rgba(0,0,0,.55); }
+.lang-option { display:flex; text-decoration:none; border-radius:.5rem; padding:.18rem; }
+.lang-option:hover { background:#24272d; }
+.lang-option.active { background:color-mix(in srgb, var(--tab) 20%, #24272d); }
+.lang-option .lang-badge { width:100%; }
 .tab-julia { --tab:#9461c4; }
 .tab-zig { --tab:#ff7a1f; }
 .tab-python { --tab:#4b8bbe; }
@@ -1015,8 +1034,9 @@ hr { border:0; border-top:1px solid var(--rule); margin:2.5rem 0; }
     border-radius:.5rem; background:var(--paper); box-shadow:0 .75rem 2rem rgba(0,0,0,.45); }
   .rail h2 { display:none; }
   .lede { font-size:.95rem; }
-  .lang-row { flex-direction:column; align-items:center; gap:.5rem; }
-  .tabs { grid-template-columns:repeat(2, minmax(0, 1fr)); width:100%; }
+  .lang-row { flex-direction:column; align-items:center; gap:.4rem; margin-top:1.25rem; }
+  .lang-label { position:static; transform:none; }
+  .lang-menu { grid-template-columns:1fr; }
   .mast-inner, .page, .foot { padding-left:1.1rem; padding-right:1.1rem; }
   h1 { font-size:2rem; }
 }
@@ -1230,26 +1250,34 @@ function chapter_of(page)
     return ""
 end
 
-# The single language switch: masthead tabs. Each jumps to the counterpart of
-# the current page in that language.
-function render_tabs(page)
-    links = String[]
+# The single language switch: masthead dropdown. Each option jumps to the
+# counterpart of the current page in that language and carries its language
+# badge.
+function render_language_selector(page)
+    items = String[]
     for lang in LANGS
         name = LANG_NAMES[lang]
         href = rel_href(page.slug, switch_target(page, lang))
         if page.lang === lang
             push!(
-                links,
-                "<a href=\"$(href)\" class=\"tab-$(lang) active\" aria-current=\"true\">$(name)</a>",
+                items,
+                "<li><a href=\"$(href)\" class=\"lang-option tab-$(lang) active\" aria-current=\"true\"><span class=\"lang-badge\">$(name)</span></a></li>",
             )
         else
             push!(
-                links,
-                "<a href=\"$(href)\" class=\"tab-$(lang)\" title=\"Read this in the $(name) docs\">$(name)</a>",
+                items,
+                "<li><a href=\"$(href)\" class=\"lang-option tab-$(lang)\" title=\"Read this in the $(name) docs\"><span class=\"lang-badge\">$(name)</span></a></li>",
             )
         end
     end
-    return "<nav class=\"tabs\" aria-label=\"Language\">$(join(links))</nav>"
+    current = LANG_NAMES[page.lang]
+    return """
+<details class="lang-select tab-$(page.lang)">
+<summary aria-label="Choose your language (current: $(current))"><span class="lang-badge">$(current)</span><span class="lang-chevron" aria-hidden="true"></span></summary>
+<ul class="lang-menu">
+$(join(items, "\n"))
+</ul>
+</details>"""
 end
 
 # One-line description of Jabr, shown in the masthead above the language tabs.
@@ -1263,7 +1291,7 @@ function render_mast(page)
 <a class="wordmark" href="$(rel_href(page.slug, overview_slug(page.lang)))"><span class="glyph">جبر</span><span class="name">Jabr</span></a>
 <p class="lede">$(LEDE) <a class="repo" href="$(SOURCE_URL)">$(GITHUB_ICON)Source on GitHub</a></p>
 <div class="lang-row"><span class="lang-label">Choose your language</span>
-$(render_tabs(page))
+$(render_language_selector(page))
 </div>
 </div></header>"""
 end
@@ -1483,6 +1511,23 @@ function tailor_overview!(md::Markdown.MD, lang::Symbol)
 end
 
 const BENCH_SUMMARY = joinpath(ROOT, "benchmark", "compare", "results", "summary.json")
+const LANG_JS = raw"""<script>
+(function() {
+  const select = document.querySelector(".lang-select");
+  if (!select) return;
+  document.addEventListener("click", (event) => {
+    if (select.open && !select.contains(event.target)) select.open = false;
+  });
+  document.addEventListener("keydown", (event) => {
+    if (event.key === "Escape" && select.open) {
+      select.open = false;
+      const summary = select.querySelector("summary");
+      if (summary) summary.focus();
+    }
+  });
+})();
+</script>"""
+
 const BENCH_WIDGET_JS = joinpath(@__DIR__, "bench_widget.js")
 const BENCH_WIDGET_CSS = """
 #bench-widget { position:relative; margin:1.4rem 0 2rem; padding:1rem 1.1rem 0.6rem; background:var(--paper-2);
@@ -1582,6 +1627,7 @@ $(render_pager(page))
 </footer>
 $(RAIN_JS)
 $(RAIL_JS)
+$(LANG_JS)
 </body>
 </html>
 """

@@ -5,7 +5,7 @@
 
 ---
 
-[![Julia 1.12+](https://img.shields.io/badge/Julia-1.12%2B-9558B2?logo=julia&logoColor=white)](docs/julia/index.md) | [![Zig 0.17+](https://img.shields.io/badge/Zig-0.17%2B-F7A41D?logo=zig&logoColor=white)](docs/zig/index.md) | [![Python 3.9+](https://img.shields.io/badge/Python-3.9%2B-3776AB?logo=python&logoColor=white)](docs/python/index.md) | [![TypeScript / JavaScript](https://img.shields.io/badge/TypeScript%20%2F%20JavaScript-3178C6?logo=typescript&logoColor=white)](docs/typescript/index.md) | [![R 4.1+](https://img.shields.io/badge/R-4.1%2B-276DC3?logo=r&logoColor=white)](docs/r/index.md) | [![Go 1.22+](https://img.shields.io/badge/Go-1.22%2B-00ADD8?logo=go&logoColor=white)](docs/go/index.md) | [![Rust 1.70+](https://img.shields.io/badge/Rust-1.70%2B-000000?logo=rust&logoColor=white)](docs/rust/index.md) | [![C++17](https://img.shields.io/badge/C%2B%2B-17-00599C?logo=cplusplus&logoColor=white)](docs/cpp/index.md) | [![C# / .NET 8+](https://img.shields.io/badge/C%23%20%2F%20.NET-8%2B-512BD4?logo=dotnet&logoColor=white)](docs/csharp/index.md) | [![Java 22+](https://img.shields.io/badge/Java-22%2B-ED8B00?logo=openjdk&logoColor=white)](docs/java/index.md) | [![Swift 5.9+](https://img.shields.io/badge/Swift-5.9%2B-F05138?logo=swift&logoColor=white)](docs/swift/index.md) | [![Fortran 2008 / LFortran](https://img.shields.io/badge/Fortran-2008%20%2F%20LFortran-734F96)](docs/fortran/index.md) | [![F#](https://img.shields.io/badge/F%23-.NET-378BBA?logo=fsharp&logoColor=white)](docs/fsharp/index.md) | [![Mojo 1.3+](https://img.shields.io/badge/Mojo-1.3%2B-FF4C1F)](docs/mojo/index.md)
+[![Julia 1.12+](https://img.shields.io/badge/Julia-1.12%2B-9558B2?logo=julia&logoColor=white)](docs/julia/index.md) ![|](docs/assets/badge-separator.svg) [![Zig 0.17+](https://img.shields.io/badge/Zig-0.17%2B-F7A41D?logo=zig&logoColor=white)](docs/zig/index.md) ![|](docs/assets/badge-separator.svg) [![Python 3.9+](https://img.shields.io/badge/Python-3.9%2B-3776AB?logo=python&logoColor=white)](docs/python/index.md) ![|](docs/assets/badge-separator.svg) [![TypeScript / JavaScript](https://img.shields.io/badge/TypeScript%20%2F%20JavaScript-3178C6?logo=typescript&logoColor=white)](docs/typescript/index.md) ![|](docs/assets/badge-separator.svg) [![R 4.1+](https://img.shields.io/badge/R-4.1%2B-276DC3?logo=r&logoColor=white)](docs/r/index.md) ![|](docs/assets/badge-separator.svg) [![Go 1.22+](https://img.shields.io/badge/Go-1.22%2B-00ADD8?logo=go&logoColor=white)](docs/go/index.md) ![|](docs/assets/badge-separator.svg) [![Rust 1.70+](https://img.shields.io/badge/Rust-1.70%2B-000000?logo=rust&logoColor=white)](docs/rust/index.md) ![|](docs/assets/badge-separator.svg) [![C++17](https://img.shields.io/badge/C%2B%2B-17-00599C?logo=cplusplus&logoColor=white)](docs/cpp/index.md) ![|](docs/assets/badge-separator.svg) [![C# / .NET 8+](https://img.shields.io/badge/C%23%20%2F%20.NET-8%2B-512BD4?logo=dotnet&logoColor=white)](docs/csharp/index.md) ![|](docs/assets/badge-separator.svg) [![Java 22+](https://img.shields.io/badge/Java-22%2B-ED8B00?logo=openjdk&logoColor=white)](docs/java/index.md) ![|](docs/assets/badge-separator.svg) [![Swift 5.9+](https://img.shields.io/badge/Swift-5.9%2B-F05138?logo=swift&logoColor=white)](docs/swift/index.md) ![|](docs/assets/badge-separator.svg) [![Fortran 2008 / LFortran](https://img.shields.io/badge/Fortran-2008%20%2F%20LFortran-734F96)](docs/fortran/index.md) ![|](docs/assets/badge-separator.svg) [![F#](https://img.shields.io/badge/F%23-.NET-378BBA?logo=fsharp&logoColor=white)](docs/fsharp/index.md) ![|](docs/assets/badge-separator.svg) [![Mojo 1.3+](https://img.shields.io/badge/Mojo-1.3%2B-FF4C1F)](docs/mojo/index.md)
 
 **Jabr** is a self-contained matrix algebra library for Julia and Zig, with
 Python, R, TypeScript/JavaScript, Go, Rust, C++, C#/.NET, Java/Kotlin/JVM,
@@ -230,13 +230,13 @@ Zig and works on any architecture.
 ```sh
 # Any JavaScript package manager works; from the repository root:
 npm install .            # or: pnpm add ., yarn add ., bun add .
-# or: npm pack && npm install ./jabr-wasi-0.1.0.tgz
+# or: npm pack && npm install ./jabr-0.1.0.tgz
 npm run build            # optionally rebuild WASM + native lib + bundles (uses Zig if present)
 jabr-build --types all --force   # rebuild only Zig artifacts (installed CLI)
 ```
 
 ```js
-import { loadJabr } from "jabr-wasi"; // or: const { loadJabr } = require("jabr-wasi");
+import { loadJabr } from "jabr"; // or: const { loadJabr } = require("jabr");
 
 // Choose the backend when loading: WASI WebAssembly for frontends/any JS
 // runtime, or the native C ABI for Node.js backend code.
@@ -257,14 +257,16 @@ const N = np.array([[4, 1], [1, 3]]);
 console.log(np.linalg.det(N), np.linalg.solve(N, [1, 2]).toArray());
 ```
 
-`loadJabr({ target: "frontend" })` loads the bundled import-free `wasm32-wasi`
-module; `loadJabr({ target: "backend" })` loads `libjabr.so`/`.dylib`/`.dll`
-through Koffi and auto-runs `zig build lib` when it is missing (disable with
-`autoBuild: false` or `JABR_AUTO_BUILD=0`, point at a library with
-`library`/`JABR_LIB`, or choose scalar types with `types`/`JABR_TYPES`).
-`target: "auto"` uses WASI in browsers/workers and prefers native on servers.
-In bundler-based frontends, pass the WASM asset (`import wasmUrl from
-"jabr-wasi/wasm?url"` in Vite, or pass bytes/URL via `{ wasm }`). Environment
+`loadJabr({ target: "frontend" })` loads the bundled import-free
+single-threaded `wasm32-wasi` module; `loadJabr({ target: "backend" })` loads
+the regular native `libjabr.so`/`.dylib`/`.dll` build (not WASI: libc/pthreads
+with a real OS worker pool for multiple threads) through Koffi and auto-runs
+`zig build lib` when it is missing (disable with `autoBuild: false` or
+`JABR_AUTO_BUILD=0`, point at a library with `library`/`JABR_LIB`, or choose
+scalar types with `types`/`JABR_TYPES`). `target: "auto"` uses WASI in
+browsers/workers and prefers native on servers. In bundler-based frontends,
+pass the WASM asset (`import wasmUrl from "jabr/wasm?url"` in Vite, or pass
+bytes/URL via `{ wasm }`). Environment
 variables mirror the other wrappers: `JABR_TYPES`, `JABR_ZIG`, `JABR_LIB`,
 `JABR_AUTO_BUILD`, `JABR_REBUILD`, `JABR_NATIVE_DIR`. See the
 [TypeScript quick start](docs/typescript/index.md).
