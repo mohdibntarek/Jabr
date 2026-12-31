@@ -2502,10 +2502,9 @@ function _f_laswp_cols!(
     c1 > c2 && return nothing
     ncols = c2 - c1 + 1
     npiv = max(0, k2 - k1 + 1)
+    # `threads` was validated against the workspace at the entry point
+    # (`_dense_factor_workspace` throws when it exceeds `max_threads`).
     nt = Int(threads)
-    if nt > 1 && ws !== nothing
-        nt = min(nt, Int(ws.max_threads))
-    end
     # Each (column, pivot) swap touches two elements; only split columns
     # across workers once the serial pass is long enough to pay for a wakeup.
     work = widemul(ncols, npiv)
@@ -3363,10 +3362,9 @@ function _f_qr_fcol_compute!(
     li0 = k + 1
     nf = N - li0
     nf > 0 || return nothing
-    nt = 1
-    if Int(threads) > 1 && ws !== nothing && hasproperty(ws, :max_threads)
-        nt = min(Int(threads), Int(ws.max_threads))
-    end
+    # `threads` was validated against the workspace at the entry point
+    # (`_dense_factor_workspace` throws when it exceeds `max_threads`).
+    nt = ws === nothing ? 1 : Int(threads)
     work = widemul(len, nf)
     if nt > 1 && work >= _F_QR_THREAD_WORK && nf >= 8
         # Split whole dot-block column ranges; the last worker gets the tail,

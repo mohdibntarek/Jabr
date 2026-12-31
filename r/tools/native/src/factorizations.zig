@@ -1787,7 +1787,7 @@ fn factDotConj8(
             const xv = x[i];
             var yp = y + i;
             inline for (0..8) |j| {
-                r[j] += xv * yp[0];
+                r[j] = @mulAdd(T, xv, yp[0], r[j]);
                 yp += ldy;
             }
         }
