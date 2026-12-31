@@ -56,8 +56,9 @@ The semantics follow Julia `LinearAlgebra`:
   arrays.
 - **Solves**: triangular `\`, `/`, `ldiv!` and `rdiv!` use TRSM directly.
   For dense square matrices, `\` and `ldiv!` factorize internally (pivoted
-  LDLᵀ for symmetric/Hermitian views, LU otherwise); `/` and `rdiv!` remain
-  triangular. Explicit factorization objects and their solves are documented
+  LDLᵀ for symmetric/Hermitian views, LU otherwise). With LinearAlgebra
+  loaded, `/` does the same as `(Aᵀ \ Bᵀ)ᵀ`, with the result in `B`'s family
+  and layout; `rdiv!` remains triangular. Explicit factorization objects and their solves are documented
   in [Dense factorizations](factorizations.md).
 
 The worker count is `Jabr.BLAS.get_num_threads()`, which defaults to 1; change
@@ -71,8 +72,7 @@ first Jabr factor.
 
 ## Julia `LinearAlgebra` integration
 
-When `LinearAlgebra` is loaded, the `JabrLinearAlgebraExt` extension adds two
-things:
+When `LinearAlgebra` is loaded, the `JabrLinearAlgebraExt` extension adds:
 
 - `LinearAlgebra.mul!`, `lmul!`, `rmul!`, `ldiv!` and `rdiv!` call the Jabr
   versions for Jabr operands. These are layout matrices, views and packed
@@ -82,9 +82,49 @@ things:
   `Transpose`, `Adjoint`, `LowerTriangular`, `UpperTriangular`,
   `UnitLowerTriangular`, `UnitUpperTriangular`, `Symmetric` and `Hermitian`.
   For example, `Symmetric(adjoint(A), :L)`, `transpose(LowerTriangular(A))`,
-  `LowerTriangular(Symmetric(A))` (the lower triangle of the symmetric
-  matrix), `Hermitian(transpose(A))` and `Adjoint(PackedHermitian(...))` all
-  map onto the same kernel calls as Jabr's own views.
+  `Hermitian(transpose(A))` and `Adjoint(PackedHermitian(...))` all map onto
+  the same kernel calls as Jabr's own views. A nesting no kernel takes, such
+  as `LowerTriangular(Symmetric(A))`, runs the generic Julia loops for Julia
+  matrices and throws an `ArgumentError` for Zig matrices. A triangular
+  wrapper around the opposite triangle, such as
+  `UpperTriangular(LowerTriangular(A))` (a diagonal matrix), throws in Jabr's
+  own functions.
+- **On Zig data, LinearAlgebra's wrapper constructors give Jabr's views**:
+  `UpperTriangular(Z)` is `upper(Z)`, `Symmetric(Z, :L)` is `symmetric(Z, :L)`, `Transpose(Z)`
+  and `Adjoint(Z)` are `transpose(Z)` and `adjoint(Z)`, and so on, at any
+  nesting depth (`LowerTriangular(Symmetric(Z))` is
+  `lower(symmetric(Z))`). This covers Zig matrices, Zig packed matrices,
+  views of Zig matrices (`view(Z, [2, 1], :)`, whose transpose is a view of
+  `transpose(Z)`) and Jabr views of these. `*`, `\` and `/` then run on the
+  Zig kernels or throw an `ArgumentError`. Note that
+  `UpperTriangular(Z) isa UpperTriangular` is `false`. As in LinearAlgebra,
+  wrapping a view in its own kind returns it (`Symmetric(symmetric(Z))`).
+  This applies to the one-argument (and `uplo`) constructors; other
+  LinearAlgebra wrappers, such as `UpperHessenberg(Z)` or the parametric
+  constructors (`Symmetric{T,typeof(Z)}(Z, 'U')`), are not converted, and
+  neither are wrappers of reshapes of Zig matrices (`reshape(Z, 4, 4)`).
+- **LinearAlgebra's factorizations and matrix functions throw on Zig data**
+  (and Jabr views of it): `cholesky`, `lu`, `qr`, `bunchkaufman`,
+  `factorize`, `eigen`, `svd`, `inv`, `det`, `exp`, `sqrt`, `log`, `A^p`
+  for a non-integer `p`, and so on would run Julia's generic code. Use
+  Jabr's own factorizations (`Jabr.cholesky`, `Jabr.lu`, `Jabr.qr`, ...),
+  which run on the Zig kernels, or convert with `Matrix(A)`. Integer powers
+  `A^n` (and integer-valued `A^2.0`) are products and run on Zig. Solving Zig data with a LinearAlgebra
+  factorization (`lu(P) \ Z`, `Z / qr(P)`) throws too; the in-place
+  `ldiv!(F, Z)` and `rdiv!(Z, F)` with a LinearAlgebra factorization `F` are
+  not intercepted, and neither is `mul!` into a view of a Zig matrix
+  (`mul!(view(C, p, :), A, B)`).
+- Zig data (a Zig matrix or vector, a view of one, or Jabr views of these
+  nested up to three deep) as the right-hand side of `\` or the numerator of `/` with another
+  divisor (`P \ Z`, `Z / P`, including LinearAlgebra's structured matrices
+  and SparseArrays' sparse matrices) also runs on Jabr; it throws unless `P`
+  is on Zig too. `x \ A` with a vector `x` is LinearAlgebra's
+  least-squares solve, which runs through Jabr's products; `A / x` (and
+  `x' \ A`) would run LinearAlgebra's generic QR, so it throws for Zig `A`.
+  `x / A` gives a vector, as in LinearAlgebra.
+  A package with its own `\(::TheirMatrix, ::AbstractMatrix)` needs a
+  tie-breaker for Zig data on the right, as `JabrSparseArraysExt` has for
+  SparseArrays.
 
 ```julia
 using Jabr, LinearAlgebra
