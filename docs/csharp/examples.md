@@ -25,5 +25,9 @@ Console.WriteLine($"Cholesky solve = [{string.Join(", ", solution)}], det = {cho
 
 var (q, r) = NumPy.Qr(a.Transpose());
 Console.WriteLine($"QR shapes: Q={q.Rows}x{q.Cols}, R={r.Rows}x{r.Cols}");
+var eig = ws.EigenSym(spd); // real ascending eigenvalues
+Console.WriteLine($"eigenvalues = [{string.Join(", ", eig.Values())}]");
+var svd = ws.Svd(a); // thin: U 2x2, S length 2, Vt 2x3
+Console.WriteLine($"singular values = [{string.Join(", ", svd.S())}], rank = {NumPy.MatrixRank(a)}");
 Console.WriteLine($"f64 available: {JabrInfo.HasType("f64")}");
 ```

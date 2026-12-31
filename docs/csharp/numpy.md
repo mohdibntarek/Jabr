@@ -31,6 +31,16 @@ Console.WriteLine($"C11={c[1, 1]}, x={string.Join(", ", x)}");
 - `Solve`, `Inv`, `Det`, `Slogdet` (returns `[sign, logabsdet]`).
 - `Cholesky`, `Qr` (returns `(Q, R)`), `QrPivoted` (returns `(Q, R, P)`),
   `Lu` (returns `(P, L, U)`), `Lq`, `Ldlt`, `SolveTriangular`.
+- `Eig` returns `(Complex[] W, Complex[,] V)`, and `Eigvals` returns the
+  complex eigenvalues.
+- `Eigh(a, lower: true)` returns `(double[] W, Matrix V)` with ascending `W`.
+  It reads the lower triangle by default, like NumPy's `UPLO="L"`. `Eigvalsh`
+  returns `W` only.
+- `Svd(a, fullMatrices: true)` returns `(Matrix U, double[] S, Matrix Vh)`
+  with descending `S`, and `Svdvals` returns `S` only.
+- `Cond(a)` is the 2-norm condition number. `MatrixRank(a, tol: -1)` uses the
+  default tolerance `S[0] * max(m, n) * eps` when `tol` is negative.
+  `Pinv(a, rcond: -1)` is the pseudo-inverse via the thin SVD.
 
 ```csharp
 var spd = NumPy.Array(new[] {
@@ -43,6 +53,9 @@ var (p, l, u) = NumPy.Lu(spd);
 var ldlt = NumPy.Ldlt(spd);
 var slog = NumPy.Slogdet(spd);
 Console.WriteLine($"qr=({q.Rows}x{q.Cols}), ldlt={ldlt.Success}, logabs={slog[1]:F6}");
+var (w, v) = NumPy.Eigh(spd);
+var (uu, s, vh) = NumPy.Svd(spd, fullMatrices: false);
+Console.WriteLine($"w0={w[0]:F6}, cond={NumPy.Cond(spd):F6}, rank={NumPy.MatrixRank(spd)}");
 ```
 
 ## Library information

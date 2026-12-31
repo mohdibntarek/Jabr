@@ -175,6 +175,58 @@ type LQFactor(inner: Jabr.LQFactor) =
     member _.Reconstruct() = Matrix(inner.Reconstruct())
     member _.Det() = inner.Det()
 
+/// Symmetric eigendecomposition A = V*diag(w)*V^T with real ascending eigenvalues.
+type SymEigenFactor(inner: Jabr.SymEigenFactor) =
+    member _.Raw = inner
+    member _.Hermitian = inner.Hermitian
+    member _.Values() = inner.Values()
+    member _.Vectors() = Matrix(inner.Vectors())
+
+    /// Rebuilds V*diag(w)*V^T with a temporary workspace, so the factor stays usable
+    /// after the workspace that produced it is disposed.
+    member _.Reconstruct() =
+        let v = inner.Vectors()
+        let w = inner.Values()
+        let vd = v.CloneMatrix()
+        for i in 0 .. vd.Rows - 1 do
+            for j in 0 .. vd.Cols - 1 do
+                vd.[i, j] <- vd.[i, j] * w.[j]
+        Matrix(Internal.withWorkspace (fun ws -> ws.Mul(vd, v.Transpose())))
+
+/// General eigendecomposition A = V*diag(w)*inv(V) with complex eigenvalues/eigenvectors.
+type EigenFactor(inner: Jabr.EigenFactor) =
+    member _.Raw = inner
+    member _.Hermitian = inner.Hermitian
+    member _.Values() = inner.Values()
+    member _.Vectors() = inner.Vectors()
+    member _.Reconstruct() = inner.Reconstruct()
+
+/// Singular value decomposition A = U*diag(S)*Vt with descending singular values.
+type SVDFactor(inner: Jabr.SVDFactor) =
+    member _.Raw = inner
+    member _.Full = inner.Full
+    member _.U() = Matrix(inner.U())
+    member _.S() = inner.S()
+    member _.Vt() = Matrix(inner.Vt())
+    member _.V() = Matrix(inner.V())
+
+    /// Rebuilds U[:, :k]*diag(S)*Vt[:k, :] with a temporary workspace, so the factor
+    /// stays usable after the workspace that produced it is disposed.
+    member _.Reconstruct() =
+        let u = inner.U()
+        let s = inner.S()
+        let vt = inner.Vt()
+        let k = s.Length
+        let us = Jabr.Matrix(u.Rows, k)
+        for i in 0 .. u.Rows - 1 do
+            for j in 0 .. k - 1 do
+                us.[i, j] <- u.[i, j] * s.[j]
+        let vk = Jabr.Matrix(k, vt.Cols)
+        for i in 0 .. k - 1 do
+            for j in 0 .. vt.Cols - 1 do
+                vk.[i, j] <- vt.[i, j]
+        Matrix(Internal.withWorkspace (fun ws -> ws.Mul(us, vk)))
+
 /// A libjabr workspace for double-precision matrices.
 type Workspace(maxThreads: int) =
     let inner = new Jabr.Workspace(maxThreads)
@@ -204,6 +256,12 @@ type Workspace(maxThreads: int) =
         LDLTFactor(inner.Ldlt(a.Raw, unpivoted))
 
     member _.Lq(a: Matrix) = LQFactor(inner.Lq(a.Raw))
+    member _.EigenSym(a: Matrix, lower: bool) = SymEigenFactor(inner.EigenSym(a.Raw, lower))
+    member _.Eigen(a: Matrix) = EigenFactor(inner.Eigen(a.Raw))
+    member _.Svd(a: Matrix, full: bool) = SVDFactor(inner.Svd(a.Raw, full))
+    member _.EigvalsSym(a: Matrix, lower: bool) = inner.EigvalsSym(a.Raw, lower)
+    member _.Eigvals(a: Matrix) = inner.Eigvals(a.Raw)
+    member _.Svdvals(a: Matrix) = inner.Svdvals(a.Raw)
 
     member _.SolveTriangular(a: Matrix, b: Matrix, lower: bool) =
         let work = b.Clone()
@@ -281,6 +339,29 @@ module LinearAlgebra =
 
     let lq (a: Matrix) = Internal.withWorkspace (fun ws -> LQFactor(ws.Lq(a.Raw)))
 
+    /// Symmetric eigendecomposition reading the upper triangle.
+    let eigenSym (a: Matrix) =
+        Internal.withWorkspace (fun ws -> SymEigenFactor(ws.EigenSym(a.Raw, false)))
+
+    /// General eigendecomposition with complex eigenvalues and eigenvectors.
+    let eigen (a: Matrix) = Internal.withWorkspace (fun ws -> EigenFactor(ws.Eigen(a.Raw)))
+
+    /// Complex eigenvalues of a general square matrix.
+    let eigvals (a: Matrix) = Internal.withWorkspace (fun ws -> ws.Eigvals(a.Raw))
+
+    /// Real ascending eigenvalues of a symmetric matrix (upper triangle).
+    let eigvalsSym (a: Matrix) =
+        Internal.withWorkspace (fun ws -> ws.EigvalsSym(a.Raw, false))
+
+    /// Thin singular value decomposition.
+    let svd (a: Matrix) = Internal.withWorkspace (fun ws -> SVDFactor(ws.Svd(a.Raw, false)))
+
+    /// Full singular value decomposition (square U and Vt).
+    let svdFull (a: Matrix) = Internal.withWorkspace (fun ws -> SVDFactor(ws.Svd(a.Raw, true)))
+
+    /// Singular values in descending order.
+    let svdvals (a: Matrix) = Internal.withWorkspace (fun ws -> ws.Svdvals(a.Raw))
+
     let solveTriangular (a: Matrix) (b: Matrix) (lower: bool) =
         Internal.withWorkspace (fun ws ->
             let work = b.Clone()
@@ -346,6 +427,44 @@ module NumPy =
         (Matrix(l), Matrix(q))
 
     let ldlt (a: Matrix) = LDLTFactor(Jabr.NumPy.Ldlt(a.Raw))
+
+    /// Complex eigenpairs (numpy.linalg.eig).
+    let eig (a: Matrix) =
+        let struct (w, v) = Jabr.NumPy.Eig(a.Raw)
+        (w, v)
+
+    /// Complex eigenvalues (numpy.linalg.eigvals).
+    let eigvals (a: Matrix) = Jabr.NumPy.Eigvals(a.Raw)
+
+    /// Symmetric eigenpairs reading the lower triangle (numpy.linalg.eigh, UPLO="L").
+    let eigh (a: Matrix) =
+        let struct (w, v) = Jabr.NumPy.Eigh(a.Raw, true)
+        (w, Matrix(v))
+
+    /// Real ascending eigenvalues reading the lower triangle (numpy.linalg.eigvalsh).
+    let eigvalsh (a: Matrix) = Jabr.NumPy.Eigvalsh(a.Raw, true)
+
+    /// SVD factors (U, S, Vh) with square U and Vh (numpy.linalg.svd).
+    let svd (a: Matrix) =
+        let struct (u, s, vh) = Jabr.NumPy.Svd(a.Raw, true)
+        (Matrix(u), s, Matrix(vh))
+
+    /// Thin SVD factors (numpy.linalg.svd with full_matrices=False).
+    let svdThin (a: Matrix) =
+        let struct (u, s, vh) = Jabr.NumPy.Svd(a.Raw, false)
+        (Matrix(u), s, Matrix(vh))
+
+    /// Singular values in descending order (numpy.linalg.svdvals).
+    let svdvals (a: Matrix) = Jabr.NumPy.Svdvals(a.Raw)
+
+    /// 2-norm condition number (numpy.linalg.cond).
+    let cond (a: Matrix) = Jabr.NumPy.Cond(a.Raw)
+
+    /// Rank with the default tolerance S[0]*max(m, n)*eps (numpy.linalg.matrix_rank).
+    let matrixRank (a: Matrix) = Jabr.NumPy.MatrixRank(a.Raw, -1.0)
+
+    /// Moore-Penrose pseudo-inverse with the default rcond (numpy.linalg.pinv).
+    let pinv (a: Matrix) = Matrix(Jabr.NumPy.Pinv(a.Raw, -1.0))
 
     let solveTriangular (a: Matrix) (b: Matrix) (lower: bool) =
         Internal.withWorkspace (fun ws ->

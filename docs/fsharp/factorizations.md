@@ -13,6 +13,15 @@ permutations are **0-based**.
 - `ws.Ldlt(a, unpivoted)` / `LinearAlgebra.ldlt(a)` or
   `LinearAlgebra.ldltUnpivoted(a)` → `LDLTFactor`.
 - `ws.Lq(a)` / `LinearAlgebra.lq(a)` → `LQFactor`.
+- `ws.EigenSym(a, lower)` / `LinearAlgebra.eigenSym(a)` (upper triangle) →
+  `SymEigenFactor` with real ascending eigenvalues.
+- `ws.Eigen(a)` / `LinearAlgebra.eigen(a)` → `EigenFactor` with
+  `System.Numerics.Complex` eigenvalues and eigenvectors.
+- `ws.Svd(a, full)` / `LinearAlgebra.svd(a)` (thin) or
+  `LinearAlgebra.svdFull(a)` → `SVDFactor`.
+- Values only: `ws.EigvalsSym(a, lower)` / `LinearAlgebra.eigvalsSym`,
+  `ws.Eigvals(a)` / `LinearAlgebra.eigvals`, `ws.Svdvals(a)` /
+  `LinearAlgebra.svdvals`.
 
 ## Factor objects
 
@@ -23,6 +32,9 @@ permutations are **0-based**.
 | `QRFactor` | `Q()`, `QFull()`, `R()`, `P()`, `Tau()`, `Factors()`, `Pivoted`, `Solve(...)`, `Reconstruct()`, `Det()` |
 | `LDLTFactor` | `L()`, `D()`, `P()`, `Block2()`, `Hermitian`, `Solve(...)`, `Reconstruct()`, `Det()` |
 | `LQFactor` | `L()`, `Q()`, `Factors()`, `Qr`, `Solve(...)`, `Reconstruct()`, `Det()` |
+| `SymEigenFactor` | `Values()` (ascending `double[]`), `Vectors()` (orthonormal columns), `Hermitian`, `Reconstruct()` |
+| `EigenFactor` | `Values()` (`Complex[]`), `Vectors()` (`Complex[,]`, unit-norm columns), `Hermitian`, `Reconstruct()` (`Complex[,]`) |
+| `SVDFactor` | `U()`, `S()` (descending `double[]`), `Vt()`, `V()`, `Full`, `Reconstruct()` |
 
 ```fsharp
 open Jabr.FSharp
@@ -42,6 +54,11 @@ let lu = ws.Lu(spd)
 printfn "P=%A" (lu.P())
 let ldlt = ws.Ldlt(spd, false)
 printfn "LDLT detached=%b" (ldlt.Success)
+
+let eig = ws.EigenSym(spd, false)
+printfn "eigenvalues=%A" (eig.Values())
+let svd = LinearAlgebra.svd a
+printfn "singular values=%A, Vt=%dx%d" (svd.S()) (svd.Vt().Rows) (svd.Vt().Cols)
 ```
 
 ## Solving, reconstruction and determinants
@@ -52,6 +69,11 @@ throw `JabrException` on dimension errors or singular matrices. Factor
 `Reconstruct()` rebuilds the original matrix (respecting pivoting for `P`),
 and `Det()` returns the determinant. Check `Success`/`Info` on factors when
 you need to inspect a failed factorization instead of catching an exception.
+Eigen input must be square (status 2), and a non-converging eigen or SVD
+iteration throws with `IsNoConvergence` (status 7). Conjugate pairs of a real
+input are adjacent with the positive imaginary part first. With
+`k = min(m, n)`, the thin SVD has `U` of size `m × k` and `Vt` of size
+`k × n`.
 
 Next: [NumPy-style API](numpy.md).
 

@@ -98,5 +98,47 @@ let main _ =
     let tri = NumPy.solveTriangularVec (NumPy.array [| [| 2.0; 0.0 |]; [| 1.0; 4.0 |] |]) [| 2.0; 5.0 |] true
     check (near tri.[0] 1.0 1e-12 && near tri.[1] 1.0 1e-12) "numpy solve_triangular"
 
+    // Eigen and singular value decompositions.
+    let sym = LinearAlgebra.array [| [| 2.0; 1.0; 0.0 |]; [| 1.0; 3.0; 1.0 |]; [| 0.0; 1.0; 4.0 |] |]
+    let es = LinearAlgebra.eigenSym sym
+    let w = es.Values()
+    check (es.Hermitian && w.[0] <= w.[1] && w.[1] <= w.[2]) "eigenSym ascending"
+    let esRec = es.Reconstruct()
+    for i in 0 .. 2 do
+        for j in 0 .. 2 do
+            check (near esRec.[i, j] sym.[i, j] 1e-10) "eigenSym reconstruct"
+    check (near (LinearAlgebra.eigvalsSym sym).[2] w.[2] 1e-12) "eigvalsSym"
+    let rot = LinearAlgebra.array [| [| 0.0; -1.0 |]; [| 1.0; 0.0 |] |]
+    let eg = LinearAlgebra.eigen rot
+    let ev = eg.Values()
+    check (not eg.Hermitian && near ev.[0].Imaginary 1.0 1e-12 && near ev.[1].Imaginary -1.0 1e-12) "eigen pair order"
+    let egRec = eg.Reconstruct()
+    check (System.Numerics.Complex.Abs(egRec.[1, 0] - System.Numerics.Complex(1.0, 0.0)) < 1e-10) "eigen reconstruct"
+    check ((LinearAlgebra.eigvals rot).Length = 2) "eigvals"
+    let sa = LinearAlgebra.array [| [| 3.0; 2.0; 2.0 |]; [| 2.0; 3.0; -2.0 |] |]
+    let sv = LinearAlgebra.svd sa
+    check (not sv.Full && sv.U().Cols = 2 && sv.Vt().Rows = 2) "thin svd shapes"
+    check (near (sv.S()).[0] 5.0 1e-12 && near (sv.S()).[1] 3.0 1e-12) "svd values"
+    let svRec = sv.Reconstruct()
+    for i in 0 .. 1 do
+        for j in 0 .. 2 do
+            check (near svRec.[i, j] sa.[i, j] 1e-10) "svd reconstruct"
+    check ((LinearAlgebra.svdFull sa).Vt().Rows = 3) "full svd"
+    check (near (LinearAlgebra.svdvals sa).[0] 5.0 1e-12) "svdvals"
+    let hw, hv = NumPy.eigh sym
+    check (hw.[0] = (NumPy.eigvalsh sym).[0] && hv.Rows = 3) "numpy eigh/eigvalsh"
+    let cw, cv = NumPy.eig rot
+    check (near cw.[0].Imaginary 1.0 1e-12 && cv.GetLength(0) = 2) "numpy eig"
+    check ((NumPy.eigvals rot).Length = 2) "numpy eigvals"
+    let su, ss, svh = NumPy.svd sa
+    check (su.Rows = 2 && ss.Length = 2 && svh.Rows = 3) "numpy svd"
+    let _, _, tvh = NumPy.svdThin sa
+    check (tvh.Rows = 2) "numpy svd thin"
+    check (near (NumPy.svdvals sa).[1] 3.0 1e-12) "numpy svdvals"
+    check (near (NumPy.cond sa) (5.0 / 3.0) 1e-12) "numpy cond"
+    check (NumPy.matrixRank (NumPy.array [| [| 1.0; 2.0 |]; [| 2.0; 4.0 |] |]) = 1) "numpy matrixRank"
+    let apa = NumPy.matmul (NumPy.matmul sa (NumPy.pinv sa)) sa
+    check (near apa.[1, 2] -2.0 1e-10) "numpy pinv"
+
     Console.WriteLine("All F# tests passed.")
     0

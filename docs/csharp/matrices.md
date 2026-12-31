@@ -52,9 +52,9 @@ Console.WriteLine($"t={t.Rows}x{t.Cols}, norm={gram.Norm():F6}, trace={gram.Trac
 
 ## Errors and scalar types
 
-`JabrException` carries `Status`, `Info`, `IsSingular` and
-`IsNotPositiveDefinite`. ABI status codes are `0` OK through `6` not positive
-definite. The high-level C# API is double precision; other scalar types
+`JabrException` carries `Status`, `Info`, `IsSingular`,
+`IsNotPositiveDefinite` and `IsNoConvergence`. ABI status codes run from `0`
+(OK) through `7` (no convergence). The high-level C# API is double precision; other scalar types
 remain available through the C ABI in `native/include/jabr.h`.
 
 Next: [Operations and BLAS](operations.md).

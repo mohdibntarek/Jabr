@@ -1,3 +1,5 @@
+using System.Numerics;
+
 namespace Jabr;
 
 public enum Op { N = 0, T = 1, J = 2, C = 3 }
@@ -573,6 +575,111 @@ public sealed unsafe class Workspace : IDisposable
     {
         if (a.Rows != a.Cols) throw new JabrException("Solve: matrix must be square", 2, 0);
         return Lu(a).Solve(b);
+    }
+
+    // ------------------------------------------------------------------
+    // Spectral decompositions
+    // ------------------------------------------------------------------
+
+    /// <summary>Symmetric eigendecomposition A = V*diag(w)*V^T with real ascending
+    /// eigenvalues; reads the upper triangle unless <paramref name="lower"/>.</summary>
+    public SymEigenFactor EigenSym(Matrix a, bool lower = false) => EigenSymImpl(a, lower, true);
+
+    /// <summary>Real ascending eigenvalues of a symmetric matrix.</summary>
+    public double[] EigvalsSym(Matrix a, bool lower = false) => EigenSymImpl(a, lower, false).Values();
+
+    private SymEigenFactor EigenSymImpl(Matrix a, bool lower, bool vectors)
+    {
+        EnsureOpen();
+        if (a.Rows != a.Cols) throw new JabrException("Eigen: input must be square", 2, 0);
+        int n = a.Rows;
+        var w = new double[n];
+        var vraw = new double[vectors ? n * n : 0];
+        nuint info = 0;
+        int status;
+        fixed (double* ap = a.Data)
+        fixed (double* wp = w)
+        fixed (double* vp = vraw)
+        {
+            var ad = Native.MakeMatrix(ap, n, n, n, 0);
+            var vd = Native.MakeMatrix(vp, n, n, Math.Max(1, n), 1);
+            status = Native.EigenSym(Ptr, &ad, n == 0 ? null : wp, vectors ? &vd : null,
+                lower ? 0 : 1, 1, 1, &info);
+        }
+        Native.CheckStatus("Eigen", status, info);
+        return new SymEigenFactor(this, w, vectors ? FromColMajor(vraw, n, n, n) : null);
+    }
+
+    /// <summary>General eigendecomposition A = V*diag(w)*inv(V) with complex eigenvalues
+    /// and eigenvectors.</summary>
+    public EigenFactor Eigen(Matrix a) => EigenImpl(a, true);
+
+    /// <summary>Complex eigenvalues of a general square matrix.</summary>
+    public Complex[] Eigvals(Matrix a) => EigenImpl(a, false).Values();
+
+    private EigenFactor EigenImpl(Matrix a, bool vectors)
+    {
+        EnsureOpen();
+        if (a.Rows != a.Cols) throw new JabrException("Eigen: input must be square", 2, 0);
+        int n = a.Rows;
+        var w = new double[2 * n];
+        var vraw = new double[vectors ? 2 * n * n : 0];
+        nuint info = 0;
+        int status;
+        fixed (double* ap = a.Data)
+        fixed (double* wp = w)
+        fixed (double* vp = vraw)
+        {
+            var ad = Native.MakeMatrix(ap, n, n, n, 0);
+            var vd = Native.MakeMatrix(vp, n, n, Math.Max(1, n), 1);
+            status = Native.EigenGeneral(Ptr, &ad, n == 0 ? null : wp, vectors ? &vd : null, 1,
+                &info);
+        }
+        Native.CheckStatus("Eigen", status, info);
+        var values = new Complex[n];
+        for (int i = 0; i < n; ++i) values[i] = new Complex(w[2 * i], w[2 * i + 1]);
+        Complex[,]? vecs = null;
+        if (vectors)
+        {
+            vecs = new Complex[n, n];
+            for (int j = 0; j < n; ++j)
+                for (int i = 0; i < n; ++i)
+                    vecs[i, j] = new Complex(vraw[2 * (j * n + i)], vraw[2 * (j * n + i) + 1]);
+        }
+        return new EigenFactor(values, vecs);
+    }
+
+    /// <summary>Singular value decomposition A = U*diag(S)*Vt; thin unless
+    /// <paramref name="full"/>.</summary>
+    public SVDFactor Svd(Matrix a, bool full = false) => SvdImpl(a, full, true);
+
+    /// <summary>Singular values in descending order.</summary>
+    public double[] Svdvals(Matrix a) => SvdImpl(a, false, false).S();
+
+    private SVDFactor SvdImpl(Matrix a, bool full, bool vectors)
+    {
+        EnsureOpen();
+        int m = a.Rows, n = a.Cols, k = Math.Min(m, n);
+        int ucols = full ? m : k, vrows = full ? n : k;
+        var s = new double[k];
+        var uraw = new double[vectors ? m * ucols : 0];
+        var vraw = new double[vectors ? vrows * n : 0];
+        nuint info = 0;
+        int status;
+        fixed (double* ap = a.Data)
+        fixed (double* sp = s)
+        fixed (double* up = uraw)
+        fixed (double* vp = vraw)
+        {
+            var ad = Native.MakeMatrix(ap, m, n, n, 0);
+            var ud = Native.MakeMatrix(up, m, ucols, Math.Max(1, m), 1);
+            var vd = Native.MakeMatrix(vp, vrows, n, Math.Max(1, vrows), 1);
+            status = Native.Svd(Ptr, &ad, vectors ? &ud : null, k == 0 ? null : sp,
+                vectors ? &vd : null, full ? 1 : 0, 1, &info);
+        }
+        Native.CheckStatus("SVD", status, info);
+        return new SVDFactor(this, vectors ? FromColMajor(uraw, m, ucols, m) : null, s,
+            vectors ? FromColMajor(vraw, vrows, n, vrows) : null, full);
     }
 
     public Matrix Inv(Matrix a)
