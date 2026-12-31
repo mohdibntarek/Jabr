@@ -1274,6 +1274,10 @@ def test_eigen_numpy_parity_details():
     assert np.allclose(jabr.cond(stack), np.linalg.cond(stack))
     w = jabr.eigvals(stack)
     assert w.shape == (2, 3, 4)
+    nested = [[[2.0, 0.0], [0.0, 3.0]], [[1.0, 1.0], [0.0, 1.0]]]
+    assert np.allclose(jabr.eigvals(nested), np.linalg.eigvals(nested))
+    assert np.allclose(jabr.pinv(nested), np.linalg.pinv(nested))
+    assert np.allclose(jabr.cond(nested), np.linalg.cond(nested))
     assert jabr.pinv(np.zeros((0, 3, 2))).shape == (0, 2, 3)
     # Per-matrix tolerances broadcast against the stack.
     eyes = np.stack([np.eye(3), np.eye(3)])

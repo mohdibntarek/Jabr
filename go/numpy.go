@@ -530,6 +530,9 @@ func Cond[T Scalar](a *Matrix[T]) (float64, error) {
 // MatrixRank returns the number of singular values above tol (NumPy
 // np.linalg.matrix_rank). A negative tol selects S[0]*max(m, n)*eps.
 func MatrixRank[T Scalar](a *Matrix[T], tol float64) (int, error) {
+	if math.IsNaN(tol) {
+		return 0, &Error{Op: "MatrixRank", Status: StatusInvalidArgument, Err: errors.New("tol is NaN")}
+	}
 	s, err := SVDVals(a)
 	if err != nil {
 		return 0, err
@@ -553,6 +556,9 @@ func MatrixRank[T Scalar](a *Matrix[T], tol float64) (int, error) {
 // np.linalg.pinv). Singular values at or below rcond*S[0] are dropped; a
 // negative rcond selects NumPy's default 1e-15.
 func Pinv[T Scalar](a *Matrix[T], rcond float64) (*Matrix[T], error) {
+	if math.IsNaN(rcond) {
+		return nil, &Error{Op: "Pinv", Status: StatusInvalidArgument, Err: errors.New("rcond is NaN")}
+	}
 	ws, err := defaultWorkspace[T]()
 	if err != nil {
 		return nil, err

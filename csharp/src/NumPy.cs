@@ -161,6 +161,7 @@ public static class NumPy
     /// selects S[0]*max(m, n)*eps (numpy.linalg.matrix_rank).</summary>
     public static int MatrixRank(Matrix a, double tol = -1)
     {
+        if (double.IsNaN(tol)) throw new ArgumentException("MatrixRank: tol is NaN", nameof(tol));
         var s = Svdvals(a);
         if (s.Length == 0) return 0;
         if (tol < 0) tol = s[0] * Math.Max(a.Rows, a.Cols) * Eps;
@@ -176,6 +177,7 @@ public static class NumPy
     /// (numpy.linalg.pinv).</summary>
     public static Matrix Pinv(Matrix a, double rcond = -1)
     {
+        if (double.IsNaN(rcond)) throw new ArgumentException("Pinv: rcond is NaN", nameof(rcond));
         var ws = Workspace.DefaultWorkspace;
         var f = ws.Svd(a, false);
         var s = f.S();

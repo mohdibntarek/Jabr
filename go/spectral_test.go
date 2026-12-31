@@ -199,3 +199,29 @@ func TestHandBuiltMatrixSpanChecked(t *testing.T) {
 		t.Fatal("Cond accepted a matrix whose Data is shorter than its span")
 	}
 }
+
+func TestReconstructAfterClose(t *testing.T) {
+	ws, err := NewWorkspace[float64](1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a, _ := WrapMatrix([]float64{3, 2, 2, 2, 3, -2}, 2, 3, 3, RowMajorLayout)
+	f, err := ws.SVD(a)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ws.Close()
+	rec, err := f.Reconstruct()
+	if err != nil {
+		t.Fatalf("Reconstruct after Close: %v", err)
+	}
+	if !almostEq(rec.At(1, 2), -2, 1e-10) {
+		t.Fatalf("reconstruct mismatch: %v", rec.At(1, 2))
+	}
+	if _, err := MatrixRank(a, math.NaN()); err == nil {
+		t.Fatal("MatrixRank accepted a NaN tol")
+	}
+	if _, err := Pinv(a, math.NaN()); err == nil {
+		t.Fatal("Pinv accepted a NaN rcond")
+	}
+}

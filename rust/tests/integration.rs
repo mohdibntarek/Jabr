@@ -677,6 +677,8 @@ fn eigen_and_svd_numpy_style() {
     }
     let pr1 = jabr::pinv(&r1, None).unwrap();
     assert!(approx(pr1[(0, 0)], 1.0 / 25.0, 1e-12));
+    assert!(jabr::pinv(&r1, Some(f64::NAN)).is_err());
+    assert!(jabr::matrix_rank(&r1, Some(-1.0)).is_err());
     let pe = jabr::pinv(&empty, None).unwrap();
     assert_eq!((pe.rows(), pe.cols()), (3, 0));
 }

@@ -29,13 +29,6 @@ public final class Workspace implements AutoCloseable {
 
     static Workspace defaultWorkspace() { return DEFAULT.get(); }
 
-    /**
-     * This workspace while it is open, else the calling thread's default one.
-     * Factors that keep only plain data (eigen, SVD) use it so that
-     * {@code reconstruct()} still works after the producing workspace closed.
-     */
-    synchronized Workspace openOrDefault() { return closed ? DEFAULT.get() : this; }
-
     public synchronized int maxThreads() {
         ensureOpen();
         return (int) Native.callLong(Native.WS_MAX_THREADS, ptr);

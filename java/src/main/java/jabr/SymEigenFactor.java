@@ -2,12 +2,11 @@ package jabr;
 
 /** Symmetric eigendecomposition A = V * diag(values) * V^T with ascending values. */
 public final class SymEigenFactor {
-    final Workspace ws;
     final double[] values;
     final Matrix vectors;
 
     SymEigenFactor(Workspace ws, double[] values, Matrix vectors) {
-        this.ws = ws; this.values = values; this.vectors = vectors;
+        this.values = values; this.vectors = vectors;
     }
 
     /** Real eigenvalues in ascending order. */
@@ -21,12 +20,12 @@ public final class SymEigenFactor {
 
     public boolean hermitian() { return true; }
 
-    /** Rebuilds V * diag(values) * V^T. */
+    /** Rebuilds V * diag(values) * V^T on the calling thread's default workspace (works after the producing workspace closed). */
     public Matrix reconstruct() {
         Matrix v = vectors();
         Matrix vd = v.cloneMatrix();
         for (int i = 0; i < vd.rows; ++i)
             for (int j = 0; j < vd.cols; ++j) vd.set(i, j, vd.get(i, j) * values[j]);
-        return ws.openOrDefault().mul(vd, v.transpose());
+        return Workspace.defaultWorkspace().mul(vd, v.transpose());
     }
 }

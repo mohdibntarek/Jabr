@@ -111,7 +111,7 @@ func (ws *Workspace[T]) eigenSym(a *Matrix[T], opts EigenOptions, vectors bool) 
 	if err := statusError("Eigen", status, int(info)); err != nil {
 		return nil, err
 	}
-	f := &SymEigenFactor[T]{ws: ws, values: read()}
+	f := &SymEigenFactor[T]{values: read()}
 	if vectors {
 		f.vectors = rowMajorCopy(raw)
 	}
@@ -120,7 +120,6 @@ func (ws *Workspace[T]) eigenSym(a *Matrix[T], opts EigenOptions, vectors bool) 
 
 // SymEigenFactor holds A = V*diag(values)*V^H for a symmetric/Hermitian A.
 type SymEigenFactor[T Scalar] struct {
-	ws      *Workspace[T]
 	values  []float64
 	vectors *Matrix[T]
 }
@@ -151,7 +150,13 @@ func (f *SymEigenFactor[T]) Reconstruct() (*Matrix[T], error) {
 			vd.Set(i, j, vd.At(i, j)*scalarFromFloat[T](f.values[j]))
 		}
 	}
-	return f.ws.Mul(vd, f.vectors.Adjoint())
+	// The factor holds plain data; rebuild on the default workspace so this
+	// works after f's workspace is closed (as in C++, C# and Java).
+	dws, err := defaultWorkspace[T]()
+	if err != nil {
+		return nil, err
+	}
+	return dws.Mul(vd, f.vectors.Adjoint())
 }
 
 // Eigen computes the general eigendecomposition A = V*diag(values)*inv(V).
@@ -326,7 +331,7 @@ func (ws *Workspace[T]) svd(a *Matrix[T], opts SVDOptions, vectors bool) (*SVDFa
 	if err := statusError("SVD", status, int(info)); err != nil {
 		return nil, err
 	}
-	f := &SVDFactor[T]{ws: ws, s: readS(), full: opts.Full}
+	f := &SVDFactor[T]{s: readS(), full: opts.Full}
 	if vectors {
 		f.u = rowMajorCopy(u)
 		f.vt = rowMajorCopy(vt)
@@ -338,7 +343,6 @@ func (ws *Workspace[T]) svd(a *Matrix[T], opts SVDOptions, vectors bool) (*SVDFa
 // form has k = min(m, n) columns in U and rows in Vt; the full form makes
 // both square.
 type SVDFactor[T Scalar] struct {
-	ws    *Workspace[T]
 	u, vt *Matrix[T]
 	s     []float64
 	full  bool
@@ -394,5 +398,9 @@ func (f *SVDFactor[T]) Reconstruct() (*Matrix[T], error) {
 			vk.Set(i, j, f.vt.At(i, j))
 		}
 	}
-	return f.ws.Mul(us, vk)
+	dws, err := defaultWorkspace[T]()
+	if err != nil {
+		return nil, err
+	}
+	return dws.Mul(us, vk)
 }

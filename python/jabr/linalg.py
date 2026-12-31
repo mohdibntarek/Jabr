@@ -1461,8 +1461,10 @@ def _stacked(fn, a):
     ``fn`` handles one matrix and returns an array or a tuple of arrays, which
     are stacked back with the batch shape in front.
     """
-    if not isinstance(a, np.ndarray) or a.ndim <= 2:
+    arr = _as_stack(a)
+    if arr is None:
         return fn(a)
+    a = arr
     batch = a.shape[:-2]
     core = a.shape[-2:]
     if any(d == 0 for d in batch):
@@ -1488,6 +1490,21 @@ def _stacked(fn, a):
     return result_array(
         np.stack([np.asarray(r) for r in results]).reshape(batch + np.shape(first))
     )
+
+
+def _as_stack(a):
+    """``a`` as a NumPy array when it is a stack of matrices (ndim > 2), else None.
+
+    Accepts anything ``to_numpy`` does (nested lists, array-likes), as
+    ``numpy.linalg`` and :func:`matrix_rank` do.
+    """
+    if isinstance(a, np.ndarray):
+        return a if a.ndim > 2 else None
+    arr = to_numpy(a)
+    if arr is None:
+        return None
+    arr = np.asarray(arr)
+    return arr if arr.ndim > 2 else None
 
 
 def _real_input(a, dtype):
@@ -1626,7 +1643,7 @@ def cond(a, p=None):
     matrix), or an exactly singular matrix for the other ``p``, gives ``inf``,
     as in ``numpy.linalg.cond``. Stacked input gives one value per matrix.
     """
-    if isinstance(a, np.ndarray) and a.ndim > 2:
+    if _as_stack(a) is not None:
         return _stacked(lambda m: np.asarray(cond(m, p)), a)
     if p is None or p in (2, -2):
         s = np.asarray(svdvals(a))
@@ -1669,7 +1686,9 @@ def pinv(a, rcond=None, *, threads=None, workspace=None, dtype=None):
     """Moore-Penrose pseudo-inverse from Jabr's SVD (NumPy's default ``rcond=1e-15``)."""
     if rcond is None:
         rcond = 1e-15
-    if isinstance(a, np.ndarray) and a.ndim > 2:
+    stack = _as_stack(a)
+    if stack is not None:
+        a = stack
         batch = a.shape[:-2]
         rc = np.broadcast_to(np.asarray(rcond), batch)
         it = iter(np.ndindex(*batch))

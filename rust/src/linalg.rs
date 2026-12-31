@@ -467,8 +467,13 @@ pub fn cond<T: Scalar>(a: &Matrix<T>) -> Result<f64, Error> {
 
 /// Numerical rank: the number of singular values above `tol`
 /// (`numpy.linalg.matrix_rank`). `None` uses NumPy's default
-/// `S[0] * max(m, n) * eps`.
+/// `S[0] * max(m, n) * eps`; a negative or NaN `tol` is `InvalidArgument`.
 pub fn matrix_rank<T: Scalar>(a: &Matrix<T>, tol: Option<f64>) -> Result<usize, Error> {
+    if let Some(t) = tol {
+        if !(t >= 0.0) {
+            return invalid("MatrixRank", format!("tol must be non-negative, got {t}"));
+        }
+    }
     let s = svdvals(a)?;
     let Some(top) = s.first() else {
         return Ok(0);
@@ -480,8 +485,14 @@ pub fn matrix_rank<T: Scalar>(a: &Matrix<T>, tol: Option<f64>) -> Result<usize, 
 
 /// Moore-Penrose pseudo-inverse from the thin SVD (`numpy.linalg.pinv`).
 /// Singular values at or below `rcond * S[0]` are treated as zero; `None`
-/// uses NumPy's default `rcond = 1e-15`.
+/// uses NumPy's default `rcond = 1e-15`; a negative or NaN `rcond` is
+/// `InvalidArgument`.
 pub fn pinv<T: Scalar>(a: &Matrix<T>, rcond: Option<f64>) -> Result<Matrix<T>, Error> {
+    if let Some(r) = rcond {
+        if !(r >= 0.0) {
+            return invalid("Pinv", format!("rcond must be non-negative, got {r}"));
+        }
+    }
     let w = ws::<T>()?;
     let f = w.svd(a.as_view())?;
     let s = f.s();

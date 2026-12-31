@@ -6,13 +6,12 @@ namespace Jabr;
 /// eigenvalues and orthonormal eigenvectors.</summary>
 public sealed class SymEigenFactor
 {
-    private readonly Workspace _ws;
     private readonly double[] _values;
     private readonly Matrix? _vectors;
 
     internal SymEigenFactor(Workspace ws, double[] values, Matrix? vectors)
     {
-        _ws = ws; _values = values; _vectors = vectors;
+        _values = values; _vectors = vectors;
     }
 
     public bool Hermitian => true;
@@ -24,14 +23,15 @@ public sealed class SymEigenFactor
     public Matrix Vectors() =>
         (_vectors ?? throw new JabrException("Eigen: eigenvectors were not computed")).CloneMatrix();
 
-    /// <summary>Rebuilds V*diag(w)*V^T.</summary>
+    /// <summary>Rebuilds V*diag(w)*V^T on the calling thread's default workspace
+    /// (works after the producing workspace is disposed).</summary>
     public Matrix Reconstruct()
     {
         var v = Vectors();
         var vd = v.CloneMatrix();
         for (int i = 0; i < vd.Rows; ++i)
             for (int j = 0; j < vd.Cols; ++j) vd[i, j] *= _values[j];
-        return _ws.OpenOrDefault().Mul(vd, v.Transpose());
+        return Workspace.DefaultWorkspace.Mul(vd, v.Transpose());
     }
 }
 
@@ -110,13 +110,12 @@ public sealed class EigenFactor
 /// square.</summary>
 public sealed class SVDFactor
 {
-    private readonly Workspace _ws;
     private readonly Matrix? _u, _vt;
     private readonly double[] _s;
 
     internal SVDFactor(Workspace ws, Matrix? u, double[] s, Matrix? vt, bool full)
     {
-        _ws = ws; _u = u; _s = s; _vt = vt; Full = full;
+        _u = u; _s = s; _vt = vt; Full = full;
     }
 
     public bool Full { get; }
@@ -134,7 +133,8 @@ public sealed class SVDFactor
     private static Matrix Require(Matrix? m) =>
         m ?? throw new JabrException("SVD: singular vectors were not computed");
 
-    /// <summary>Rebuilds U[:, :k]*diag(S)*Vt[:k, :].</summary>
+    /// <summary>Rebuilds U[:, :k]*diag(S)*Vt[:k, :] on the calling thread's default
+    /// workspace.</summary>
     public Matrix Reconstruct()
     {
         var u = Require(_u);
@@ -146,6 +146,6 @@ public sealed class SVDFactor
         var vk = new Matrix(k, vt.Cols);
         for (int i = 0; i < k; ++i)
             for (int j = 0; j < vt.Cols; ++j) vk[i, j] = vt[i, j];
-        return _ws.OpenOrDefault().Mul(us, vk);
+        return Workspace.DefaultWorkspace.Mul(us, vk);
     }
 }

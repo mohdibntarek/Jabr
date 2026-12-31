@@ -25,13 +25,6 @@ public sealed unsafe class Workspace : IDisposable
 
     internal static Workspace DefaultWorkspace => Default.Value!;
 
-    /// <summary>
-    /// This workspace while it is open, else the calling thread's default one.
-    /// Eigen and SVD factors hold only plain data, so their Reconstruct() keeps
-    /// working after the producing workspace has been disposed.
-    /// </summary>
-    internal Workspace OpenOrDefault() => _closed || Ptr == IntPtr.Zero ? DefaultWorkspace : this;
-
     public int MaxThreads
     {
         get

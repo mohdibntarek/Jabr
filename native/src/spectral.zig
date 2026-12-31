@@ -1916,6 +1916,21 @@ fn realSchurQRTiled(
     t8ToMatrix(R, h, d.ptr, nt, n);
 }
 
+// Imaginary part of a 2x2 real Schur block's eigenvalue pair. A standardized
+// block has diff = 0 and b*c < 0; there sqrt(|b|)*sqrt(|c|) keeps the pair
+// complex even when the product b*c underflows to zero (as in LAPACK dlanv2).
+inline fn schurBlockIm(comptime T: type, diff: T, b: T, c: T) T {
+    const ro = FactorOps(T);
+    if (ro.isZero(diff)) {
+        const opposite = (ro.ltReal(b, ro.zero()) and ro.gtReal(c, ro.zero())) or
+            (ro.gtReal(b, ro.zero()) and ro.ltReal(c, ro.zero()));
+        if (!opposite) return ro.zero();
+        return ro.mul(ro.sqrtVal(ro.absVal(b)), ro.sqrtVal(ro.absVal(c)));
+    }
+    const disc = ro.add(ro.mul(diff, diff), ro.mul(b, c));
+    return if (ro.ltReal(disc, ro.zero())) ro.sqrtVal(ro.neg(disc)) else ro.zero();
+}
+
 fn realSchurWriteValues(
     comptime T: type,
     comptime C: type,
@@ -1936,8 +1951,7 @@ fn realSchurWriteValues(
             const d = h[(i + 1) + (i + 1) * ld];
             const tr = ro.mul(ro.add(a, d), half);
             const diff = ro.sub(a, tr);
-            const disc = ro.add(ro.mul(diff, diff), ro.mul(b, cc));
-            const im = if (ro.ltReal(disc, ro.zero())) ro.sqrtVal(ro.neg(disc)) else ro.zero();
+            const im = schurBlockIm(T, diff, b, cc);
             out[i] = .{ .re = ro.mul(tr, scale), .im = ro.mul(im, scale) };
             out[i + 1] = .{ .re = ro.mul(tr, scale), .im = ro.neg(ro.mul(im, scale)) };
             i += 2;
@@ -1980,8 +1994,7 @@ fn realToComplexSchur(
             const d = h[(i + 1) + (i + 1) * n];
             const tr = ro.mul(ro.add(a, d), half);
             const diff = ro.sub(a, tr);
-            const disc = ro.add(ro.mul(diff, diff), ro.mul(b, cc));
-            const im = if (ro.ltReal(disc, ro.zero())) ro.sqrtVal(ro.neg(disc)) else ro.zero();
+            const im = schurBlockIm(T, diff, b, cc);
             const lam: C = .{ .re = tr, .im = im };
             var v0: C = .{ .re = ro.neg(b), .im = ro.zero() };
             var v1: C = ops.sub(ops.fromReal(a), lam);

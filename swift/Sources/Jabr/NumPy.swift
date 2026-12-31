@@ -231,6 +231,7 @@ public enum NumPy {
     /// Number of singular values above `tol`; a negative tol selects
     /// s[0]*max(m, n)*eps (numpy.linalg.matrix_rank).
     public static func matrixRank(_ a: Matrix, tol: Double = -1) throws -> Int {
+        guard !tol.isNaN else { throw JabrError(message: "matrixRank: tol is NaN", status: 4) }
         let s = try svdvals(a)
         guard let smax = s.first else { return 0 }
         let t = tol < 0 ? smax * Double(max(a.rows, a.cols)) * Double.ulpOfOne : tol
@@ -241,6 +242,7 @@ public enum NumPy {
     /// below rcond*s[0] are dropped, and a negative rcond selects NumPy's
     /// default 1e-15 (numpy.linalg.pinv).
     public static func pinv(_ a: Matrix, rcond: Double = -1) throws -> Matrix {
+        guard !rcond.isNaN else { throw JabrError(message: "pinv: rcond is NaN", status: 4) }
         let ws = try Workspace(maxThreads: 1)
         let f = try ws.svd(a, full: false)
         let s = f.S()

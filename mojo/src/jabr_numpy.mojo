@@ -242,7 +242,9 @@ def _eps_f64() -> Float64:
 
 def matrix_rank(a: Matrix, tol: Float64 = -1.0) raises -> Int:
     """Number of singular values above `tol`; a negative tol selects
-    s[0]*max(m, n)*eps (numpy.linalg.matrix_rank)."""
+    s[0]*max(m, n)*eps (numpy.linalg.matrix_rank). A NaN tol raises."""
+    if tol != tol:
+        raise Error("matrix_rank: tol is NaN")
     var s = svdvals(a)
     if len(s) == 0:
         return 0
@@ -258,7 +260,9 @@ def matrix_rank(a: Matrix, tol: Float64 = -1.0) raises -> Int:
 def pinv(a: Matrix, rcond: Float64 = -1.0) raises -> Matrix:
     """Moore-Penrose pseudo-inverse via the thin SVD; singular values at or
     below rcond*s[0] are dropped, and a negative rcond selects NumPy's default
-    1e-15 (numpy.linalg.pinv)."""
+    1e-15 (numpy.linalg.pinv). A NaN rcond raises."""
+    if rcond != rcond:
+        raise Error("pinv: rcond is NaN")
     var ws = Workspace(1)
     var f = ws.svd(a, False)
     var s = f.s()

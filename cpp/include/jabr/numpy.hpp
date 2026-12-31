@@ -305,6 +305,8 @@ template <typename T> inline typename Matrix<T>::Real cond(const Matrix<T>& A) {
 template <typename T>
 inline std::size_t matrix_rank(const Matrix<T>& A, typename Matrix<T>::Real tol = -1) {
     using Real = typename Matrix<T>::Real;
+    if (std::isnan(static_cast<double>(tol)))
+        throw Error("matrix_rank", Status::InvalidArgument, 0, "tol is NaN");
     const auto s = jabr::svdvals(A);
     if (s.size() == 0)
         return 0;
@@ -323,6 +325,8 @@ inline std::size_t matrix_rank(const Matrix<T>& A, typename Matrix<T>::Real tol 
 /// 1e-15 (numpy.linalg.pinv).
 template <typename T>
 inline Matrix<T> pinv(const Matrix<T>& A, typename Matrix<T>::Real rcond = -1) {
+    if (std::isnan(static_cast<double>(rcond)))
+        throw Error("pinv", Status::InvalidArgument, 0, "rcond is NaN");
     using Real = typename Matrix<T>::Real;
     using Index = typename Matrix<T>::Index;
     auto f = A.svd(false);
