@@ -360,7 +360,7 @@ replace github.com/mohdibntarek/<span class="hl-type">Jabr</span>/<span class="h
 }</code></pre>
 <h2 id="scalar-types-and-availability">Scalar types and availability</h2>
 <p><code>Scalar</code> is implemented for <code>float32</code> &#40;<code>f32</code>&#41;, <code>float64</code> &#40;<code>f64</code>&#41;, <code>complex64</code> &#40;<code>c32</code>&#41; and <code>complex128</code> &#40;<code>c64</code>&#41;. Complex matrices expose conjugate and adjoint operations; real and complex types can be used through the same generic <code>Matrix&#91;T&#93;</code>, <code>Workspace&#91;T&#93;</code> and factor APIs.</p>
-<p><code>jabr.Load&#40;&#41;</code>, <code>jabr.LibPath&#40;&#41;</code>, <code>jabr.Version&#40;&#41;</code> &#40;ABI version <code>3</code>&#41;, <code>jabr.HasType&#40;tag&#41;</code>, <code>jabr.AvailableTags&#40;&#41;</code>, <code>jabr.ScalarSize&#40;tag&#41;</code> and <code>jabr.ScalarAlign&#40;tag&#41;</code> expose the C ABI metadata:</p>
+<p><code>jabr.Load&#40;&#41;</code>, <code>jabr.LibPath&#40;&#41;</code>, <code>jabr.Version&#40;&#41;</code> &#40;ABI version <code>4</code>&#41;, <code>jabr.HasType&#40;tag&#41;</code>, <code>jabr.AvailableTags&#40;&#41;</code>, <code>jabr.ScalarSize&#40;tag&#41;</code> and <code>jabr.ScalarAlign&#40;tag&#41;</code> expose the C ABI metadata:</p>
 <pre><code class="language-go"><span class="hl-keyword">if</span> err := jabr.<span class="hl-type">Load</span>(); err != <span class="hl-keyword">nil</span> {
     <span class="hl-fn">panic</span>(err)
 }
