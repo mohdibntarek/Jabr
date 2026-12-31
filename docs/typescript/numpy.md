@@ -89,18 +89,16 @@ np.matmul(A, A, { out, beta: 1 });      // writes 7,10,15,22 into out
 
 ### Norms
 
-`norm` follows NumPy's `linalg.norm` for the vector and matrix orders that
-Jabr can compute without an SVD:
+`norm` follows NumPy's `linalg.norm`:
 
 - Vector `ord`: `null`/`2` (Zig `nrm2`, overflow-safe), `1`, `Infinity`,
   `-Infinity`, `0`, or finite `p` (`(Σ |xᵢ|^p)^(1/p)`).
 - Matrix `ord`: `null`/`"fro"`/`"f"` (Frobenius via `nrm2`), `1` (max column
   sum), `-1` (min column sum), `Infinity` (max row sum), `-Infinity` (min row
-  sum).
+  sum), `2`/`-2` (largest/smallest singular value), `"nuc"` (sum of singular
+  values).
 - `axis: 0` or `1` computes column/row vector norms; `keepdims = true`
   returns a 1×n or m×1 matrix for a matrix input.
-- Matrix spectral/nuclear orders (`2`, `-2`, `"nuc"`) require an SVD and throw
-  a `JabrError`.
 
 ## `jabr.numpy.linalg`
 
@@ -120,11 +118,15 @@ Jabr can compute without an SVD:
 | `linalg.lu_solve([lu, piv], b, { trans = "N", ... })` | solve from `lu_factor`, with `trans` `"N"`, `"T"` or `"C"` |
 | `linalg.cho_factor(a, { lower = false, ... })` | `[c, lower]` for `cho_solve` |
 | `linalg.cho_solve([c, lower], b, ...)` | solve from `cho_factor` |
-| `linalg.matrix_rank(a, { tol, ... })` | numerical rank from pivoted-QR diagonal threshold |
+| `linalg.matrix_rank(a, { tol, ... })` | numerical rank: singular values above `tol` (NumPy's default) |
+| `linalg.eig(a, opts?)` / `linalg.eigvals(a, opts?)` | general eigenpairs `[w, v]` / eigenvalues (complex, also for real input) |
+| `linalg.eigh(a, { UPLO = "L", ... })` / `linalg.eigvalsh(a, ...)` | symmetric/Hermitian eigenpairs / eigenvalues from the `UPLO` triangle: real ascending `w`, orthonormal `v` |
+| `linalg.svd(a, { full_matrices = true, compute_uv = true, ... })` / `linalg.svdvals(a)` | `[U, S, Vh]` (thin with `full_matrices: false`), or the descending singular values |
+| `linalg.cond(a, p?)`, `linalg.pinv(a, { rcond, ... })` | condition number and pseudo-inverse from Jabr's SVD |
 
 `linalg.norm` is also available here and behaves like top-level `np.norm`.
-`svd`, `eig`, `eigvals`, `cond` and `pinv` are present with clear
-`JabrError` messages explaining that Jabr has no SVD/eigenvalue kernels.
+`eig`/`eigh`/`svd` and the functions built on them (`cond`, `pinv`,
+`matrix_rank`, spectral norms) call Jabr's own eigen/SVD kernels.
 
 ```js
 const A = np.array([[2, 1, 3], [4, 2, 1], [3, 5, 2]]);

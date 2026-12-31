@@ -1153,6 +1153,102 @@ SEXP c_jabr_qr(SEXP type_s, SEXP ws_s, SEXP A, SEXP out, SEXP tau,
     return Rf_ScalarInteger((int)info);
 }
 
+/* Spectral decompositions.  `values`/`s` are real numeric vectors except for
+ * eigen_general (complex values and vectors for both input types); a NULL
+ * vectors/U/Vt argument computes values only. */
+SEXP c_jabr_eigen_sym(SEXP type_s, SEXP ws_s, SEXP A, SEXP values,
+                      SEXP vectors, SEXP upper_s, SEXP threads_s) {
+    int type = check_type(type_s);
+    r_workspace *ws = get_workspace(ws_s, type);
+    int upper = get_int_scalar(upper_s, "upper");
+    int threads = get_int_scalar(threads_s, "threads");
+    jabr_matrix am, vm;
+    const jabr_matrix *vp = NULL;
+    size_t info = 0;
+    int status;
+    make_mat(&am, A, type, "A");
+    if (TYPEOF(values) != REALSXP || XLENGTH(values) < Rf_nrows(A)) {
+        Rf_error("internal error: eigen values vector is too short");
+    }
+    if (vectors != R_NilValue) {
+        make_mat(&vm, vectors, type, "vectors");
+        vp = &vm;
+    }
+    if (type == JABR_TYPE_F64) {
+        status = jabr_f64_eigen_sym(ws->ws, &am, REAL(values), vp, upper, 1,
+                                    (size_t)threads, &info);
+    } else {
+        status = jabr_c64_eigen_sym(ws->ws, &am, REAL(values), vp, upper, 1,
+                                    (size_t)threads, &info);
+    }
+    check_status(status, "eigen", info);
+    return Rf_ScalarInteger((int)info);
+}
+
+SEXP c_jabr_eigen_general(SEXP type_s, SEXP ws_s, SEXP A, SEXP values,
+                          SEXP vectors, SEXP threads_s) {
+    int type = check_type(type_s);
+    r_workspace *ws = get_workspace(ws_s, type);
+    int threads = get_int_scalar(threads_s, "threads");
+    jabr_matrix am, vm;
+    const jabr_matrix *vp = NULL;
+    size_t info = 0;
+    int status;
+    make_mat(&am, A, type, "A");
+    if (TYPEOF(values) != CPLXSXP || XLENGTH(values) < Rf_nrows(A)) {
+        Rf_error("internal error: eigen values vector is too short");
+    }
+    if (vectors != R_NilValue) {
+        make_mat(&vm, vectors, JABR_TYPE_C64, "vectors");
+        vp = &vm;
+    }
+    if (type == JABR_TYPE_F64) {
+        status = jabr_f64_eigen_general(ws->ws, &am,
+                                        (jabr_c64 *)(void *)COMPLEX(values), vp,
+                                        (size_t)threads, &info);
+    } else {
+        status = jabr_c64_eigen_general(ws->ws, &am,
+                                        (jabr_c64 *)(void *)COMPLEX(values), vp,
+                                        (size_t)threads, &info);
+    }
+    check_status(status, "eigen", info);
+    return Rf_ScalarInteger((int)info);
+}
+
+SEXP c_jabr_svd(SEXP type_s, SEXP ws_s, SEXP A, SEXP U, SEXP s, SEXP Vt,
+                SEXP full_s, SEXP threads_s) {
+    int type = check_type(type_s);
+    r_workspace *ws = get_workspace(ws_s, type);
+    int full = get_int_scalar(full_s, "full");
+    int threads = get_int_scalar(threads_s, "threads");
+    jabr_matrix am, um, vm;
+    const jabr_matrix *up = NULL, *vp = NULL;
+    size_t info = 0;
+    int status, k;
+    make_mat(&am, A, type, "A");
+    k = Rf_nrows(A) < Rf_ncols(A) ? Rf_nrows(A) : Rf_ncols(A);
+    if (TYPEOF(s) != REALSXP || XLENGTH(s) < k) {
+        Rf_error("internal error: singular value vector is too short");
+    }
+    if (U != R_NilValue) {
+        make_mat(&um, U, type, "U");
+        up = &um;
+    }
+    if (Vt != R_NilValue) {
+        make_mat(&vm, Vt, type, "Vt");
+        vp = &vm;
+    }
+    if (type == JABR_TYPE_F64) {
+        status = jabr_f64_svd_factor(ws->ws, &am, up, REAL(s), vp, full,
+                                     (size_t)threads, &info);
+    } else {
+        status = jabr_c64_svd_factor(ws->ws, &am, up, REAL(s), vp, full,
+                                     (size_t)threads, &info);
+    }
+    check_status(status, "svd", info);
+    return Rf_ScalarInteger((int)info);
+}
+
 SEXP c_jabr_ldlt(SEXP type_s, SEXP ws_s, SEXP A, SEXP L, SEXP D,
                  SEXP perm, SEXP block2, SEXP upper_s, SEXP herm_s,
                  SEXP pivot_s, SEXP check_s, SEXP threads_s) {
@@ -1267,6 +1363,9 @@ static const R_CallMethodDef CallEntries[] = {
     {"c_jabr_lu", (DL_FUNC)&c_jabr_lu, 7},
     {"c_jabr_qr", (DL_FUNC)&c_jabr_qr, 8},
     {"c_jabr_ldlt", (DL_FUNC)&c_jabr_ldlt, 12},
+    {"c_jabr_eigen_sym", (DL_FUNC)&c_jabr_eigen_sym, 7},
+    {"c_jabr_eigen_general", (DL_FUNC)&c_jabr_eigen_general, 6},
+    {"c_jabr_svd", (DL_FUNC)&c_jabr_svd, 8},
     {NULL, NULL, 0}
 };
 

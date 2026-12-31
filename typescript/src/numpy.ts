@@ -609,43 +609,118 @@ export class NumpyLinalgAPI {
   }
 
   matrix_rank(a: any, opts: any = {}): number {
-    const owner = this.owner;
     const A = this._matrixOperand(a);
-    const F = owner.qr(A, {
-      pivot: true,
-      full: false,
-      threads: opts.threads,
-      ws: opts.ws ?? opts.workspace,
-    });
-    const R = F.R;
-    const k = Math.min(R.rows, R.cols);
-    let scale = 0;
-    const diag: number[] = [];
-    for (let i = 0; i < k; i++) {
-      const v = absScalar(R.dtype, R.get(i, i));
-      diag.push(v);
-      if (v > scale) scale = v;
-    }
-    const tol = opts.tol ?? Math.max(R.rows, R.cols) * Number.EPSILON * scale;
+    const s = this.owner.svdvals(A, { threads: opts.threads, ws: opts.ws ?? opts.workspace });
+    if (s.length === 0) return 0;
+    const tol = opts.tol ?? Math.max(A.rows, A.cols) * epsOf(A.dtype) * s[0];
     let rank = 0;
-    for (const v of diag) if (v > tol) rank++;
+    for (const v of s) if (v > tol) rank++;
     return rank;
   }
 
-  svd(): never {
-    throw new JabrError("svd is not implemented: Jabr has no SVD kernel");
+  /** General eigenpairs `[w, v]` (complex), like `numpy.linalg.eig`. */
+  eig(a: any, opts: any = {}): [JabrVector, MatrixLike] {
+    const owner = this.owner;
+    const F = owner.eigen(this._matrixOperand(a), {
+      hermitian: false,
+      threads: opts.threads,
+      ws: opts.ws ?? opts.workspace,
+    });
+    return [valuesVector(owner, F.values, F.vectors.dtype), rowMajorCopy(owner, F.vectors)];
   }
-  eig(): never {
-    throw new JabrError("eig is not implemented: Jabr has no eigenvalue kernel");
+
+  /** General eigenvalues (complex), like `numpy.linalg.eigvals`. */
+  eigvals(a: any, opts: any = {}): JabrVector {
+    const owner = this.owner;
+    const A = this._matrixOperand(a);
+    const vals = owner.eigvals(A, {
+      hermitian: false,
+      threads: opts.threads,
+      ws: opts.ws ?? opts.workspace,
+    });
+    return valuesVector(owner, vals, complexOf(A.dtype));
   }
-  eigvals(): never {
-    throw new JabrError("eigvals is not implemented: Jabr has no eigenvalue kernel");
+
+  /** Symmetric/Hermitian eigenpairs `[w, v]` from the `UPLO` triangle (default `"L"`). */
+  eigh(a: any, opts: any = {}): [JabrVector, MatrixLike] {
+    const owner = this.owner;
+    const A = this._matrixOperand(a);
+    const F = owner.eigen(A, {
+      hermitian: true,
+      uplo: opts.UPLO ?? opts.uplo ?? "L",
+      threads: opts.threads,
+      ws: opts.ws ?? opts.workspace,
+    });
+    return [valuesVector(owner, F.values, realDtype(A.dtype)), rowMajorCopy(owner, F.vectors)];
   }
-  cond(): never {
-    throw new JabrError("cond is not implemented: spectral norms need an SVD kernel");
+
+  /** Real ascending eigenvalues of a symmetric/Hermitian matrix. */
+  eigvalsh(a: any, opts: any = {}): JabrVector {
+    const owner = this.owner;
+    const A = this._matrixOperand(a);
+    const vals = owner.eigvals(A, {
+      hermitian: true,
+      uplo: opts.UPLO ?? opts.uplo ?? "L",
+      threads: opts.threads,
+      ws: opts.ws ?? opts.workspace,
+    });
+    return valuesVector(owner, vals, realDtype(A.dtype));
   }
-  pinv(): never {
-    throw new JabrError("pinv is not implemented: it needs an SVD kernel");
+
+  /**
+   * Singular value decomposition like `numpy.linalg.svd`: `[U, S, Vh]`
+   * (`full_matrices: false` for thin factors), or `S` with `compute_uv: false`.
+   */
+  svd(a: any, opts: any = {}): any {
+    const owner = this.owner;
+    const A = this._matrixOperand(a);
+    const common = { threads: opts.threads, ws: opts.ws ?? opts.workspace };
+    if (opts.compute_uv === false) {
+      return valuesVector(owner, owner.svdvals(A, common), realDtype(A.dtype));
+    }
+    const F = owner.svd(A, { ...common, full: opts.full_matrices ?? true });
+    return [
+      rowMajorCopy(owner, F.U),
+      valuesVector(owner, F.S, realDtype(A.dtype)),
+      rowMajorCopy(owner, F.Vt),
+    ];
+  }
+
+  /** Singular values, descending. */
+  svdvals(a: any, opts: any = {}): JabrVector {
+    const owner = this.owner;
+    const A = this._matrixOperand(a);
+    const s = owner.svdvals(A, { threads: opts.threads, ws: opts.ws ?? opts.workspace });
+    return valuesVector(owner, s, realDtype(A.dtype));
+  }
+
+  /** Condition number: singular value ratio for `p` 2/-2 (default), else `norm(a) * norm(inv(a))`. */
+  cond(a: any, p: any = null): number {
+    const owner = this.owner;
+    const A = this._matrixOperand(a);
+    if (p === null || p === undefined || p === 2 || p === -2) {
+      const s: number[] = owner.svdvals(A);
+      if (s.length === 0) throw new InvalidArgument("cond of an empty matrix");
+      return p === -2 ? s[s.length - 1] / s[0] : s[0] / s[s.length - 1];
+    }
+    return Number(owner.norm(A, p)) * Number(owner.norm(this.inv(A), p));
+  }
+
+  /** Moore-Penrose pseudo-inverse from Jabr's SVD (NumPy's default `rcond`). */
+  pinv(a: any, opts: any = {}): MatrixLike {
+    const owner = this.owner;
+    const A = this._matrixOperand(a);
+    const F = owner.svd(A, { full: false, threads: opts.threads, ws: opts.ws ?? opts.workspace });
+    const s: number[] = F.S;
+    const rcond = opts.rcond ?? Math.max(A.rows, A.cols) * epsOf(A.dtype);
+    const cutoff = rcond * (s.length ? s[0] : 0);
+    const V = F.V;
+    const k = s.length;
+    for (let j = 0; j < k; j++) {
+      const inv = s[j] > cutoff ? 1 / s[j] : 0;
+      for (let i = 0; i < V.rows; i++) V.set(i, j, mulScalar(A.dtype, V.get(i, j), inv));
+    }
+    return rowMajorCopy(owner, owner.gemm(V, F.U.adjoint()));
   }
 
   private _matrixOperand(x: any): MatrixLike {
@@ -1451,9 +1526,29 @@ export function computeNorm(
     }
     return Number.isFinite(best) ? best : 0;
   }
-  throw new JabrError(
-    `matrix norm order ${String(ord)} requires an SVD, which Jabr does not implement`,
-  );
+  if (order === 2 || order === -2 || order === "nuc") {
+    if (m.rows === 0 || m.cols === 0) return 0;
+    const s: number[] = owner.svdvals(m);
+    if (order === 2) return s[0];
+    if (order === -2) return s[s.length - 1];
+    return s.reduce((acc, x) => acc + x, 0);
+  }
+  throw new InvalidArgument(`invalid matrix norm order ${String(ord)}`);
+}
+
+function complexOf(tag: Dtype): Dtype {
+  return tag === "f32" ? "c32" : tag === "f64" ? "c64" : tag;
+}
+
+function epsOf(tag: Dtype): number {
+  return tag === "f32" || tag === "c32" ? 2 ** -23 : Number.EPSILON;
+}
+
+/** A Jabr vector of `dtype` holding `values` (numbers or complex values). */
+function valuesVector(owner: any, values: ArrayLike<any>, dtype: Dtype): JabrVector {
+  const v = allocateVector(values.length, dtype, owner);
+  for (let i = 0; i < values.length; i++) v.set(i, values[i]);
+  return v;
 }
 
 function frobeniusNorm(owner: any, m: MatrixLike): number {

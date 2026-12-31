@@ -874,18 +874,15 @@ def test_more_norms_and_julia_linear_algebra_api():
     A = rng_local.normal(size=(4, 4))
     for p in (None, "fro", 1, -1, np.inf, -np.inf):
         assert np.isclose(jabr.norm(A, p), np.linalg.norm(A, p))
-    with pytest.raises(NotImplementedError):
-        jabr.norm(A, 2)
-    with pytest.raises(NotImplementedError):
-        jabr.norm(A, "nuc")
+    for p in (2, -2, "nuc"):
+        assert np.isclose(jabr.norm(A, p), np.linalg.norm(A, p))
     assert np.allclose(jabr.norm(A, axis=0), np.linalg.norm(A, axis=0))
     assert np.allclose(jabr.norm(A, ord=1, axis=1), np.linalg.norm(A, ord=1, axis=1))
     assert np.allclose(jabr.norm(A, ord="fro", axis=(0, 1)), np.linalg.norm(A, "fro"))
     assert np.isclose(jabr.norm(A, ord=1, axis=(0, 1)), np.linalg.norm(A, 1))
     assert np.isclose(jabr.opnorm(A, 1), np.linalg.norm(A, 1))
     assert np.isclose(jabr.opnorm(A, np.inf), np.linalg.norm(A, np.inf))
-    with pytest.raises(NotImplementedError):
-        jabr.opnorm(A, 2)
+    assert np.isclose(jabr.opnorm(A), np.linalg.norm(A, 2))
     assert np.allclose(jabr.normalize(v), v / np.linalg.norm(v))
     assert np.isclose(jabr.tr(A), np.trace(A))
 
@@ -1136,3 +1133,102 @@ def test_complex_operations_and_factorizations():
     logabs, sign = jabr.logabsdet(h)
     assert np.isclose(logabs, np.log(np.abs(np.linalg.det(h))))
     assert np.allclose(sign, np.linalg.det(h) / np.abs(np.linalg.det(h)))
+
+
+def test_eigen_and_svd_numpy_style():
+    rng_local = np.random.default_rng(21)
+    A = rng_local.normal(size=(5, 5))
+    S = A + A.T
+    w, V = jabr.eigh(S)
+    assert np.allclose(w, np.linalg.eigvalsh(S))
+    assert np.allclose(S @ V, V * w)
+    assert np.allclose(V.T @ V, np.eye(5))
+    assert np.allclose(jabr.eigvalsh(S), np.linalg.eigvalsh(S))
+    w, V = jabr.eig(A)
+    assert w.dtype == np.complex128 and V.dtype == np.complex128
+    assert np.allclose(A @ V, V * w)
+    assert np.allclose(
+        np.sort_complex(jabr.eigvals(A)), np.sort_complex(np.linalg.eigvals(A))
+    )
+    B = rng_local.normal(size=(6, 4))
+    U, s, Vh = jabr.svd(B)
+    assert U.shape == (6, 6) and Vh.shape == (4, 4)
+    assert np.allclose(U[:, :4] * s @ Vh, B)
+    assert np.allclose(U.T @ U, np.eye(6))
+    U, s, Vh = jabr.svd(B, full_matrices=False)
+    assert U.shape == (6, 4) and Vh.shape == (4, 4)
+    assert np.allclose((U * s) @ Vh, B)
+    assert np.allclose(
+        jabr.svd(B, compute_uv=False), np.linalg.svd(B, compute_uv=False)
+    )
+    assert np.allclose(jabr.svdvals(B.T), np.linalg.svd(B, compute_uv=False))
+    assert np.isclose(jabr.cond(A), np.linalg.cond(A))
+    assert jabr.matrix_rank(B) == 4
+    assert np.allclose(jabr.pinv(B), np.linalg.pinv(B))
+    stack = np.stack([B, 2 * B])
+    assert np.allclose(
+        jabr.norm(stack, 2, axis=(1, 2)), np.linalg.norm(stack, 2, axis=(1, 2))
+    )
+    # Empty inputs.
+    assert jabr.eigh(np.zeros((0, 0)))[0].shape == (0,)
+    assert jabr.eigvals(np.zeros((0, 0))).shape == (0,)
+    assert jabr.svd(np.zeros((0, 3)))[0].shape == (0, 0)
+
+
+def test_eigen_and_svd_types_and_errors():
+    rng_local = np.random.default_rng(22)
+    A = rng_local.normal(size=(4, 4))
+    S = A + A.T
+    assert jabr.eig(A.astype(np.float32))[0].dtype == np.complex64
+    assert jabr.eigh(S.astype(np.float32))[0].dtype == np.float32
+    assert jabr.eigvalsh(S.astype(np.float16)).dtype == np.float16
+    assert jabr.svdvals(A.astype(np.float16)).dtype == np.float16
+    # NumPy has no complex float16, so general float16 eigen is an error.
+    with pytest.raises(TypeError):
+        jabr.eig(A.astype(np.float16))
+    with pytest.raises(jabr.DimensionMismatch):
+        jabr.eig(rng_local.normal(size=(3, 4)))
+    with pytest.raises(TypeError):
+        jabr.LinearAlgebra.eigen(S, hermitian=1)
+    assert issubclass(jabr.ConvergenceError, jabr.LinAlgError)
+    if has_complex64():
+        C = random_matrix(4, 4, np.complex128)
+        H = C + C.conj().T
+        assert np.allclose(jabr.eigvalsh(H), np.linalg.eigvalsh(H))
+        w, V = jabr.eig(C)
+        assert np.allclose(C @ V, V * w)
+        assert np.allclose(jabr.svdvals(C), np.linalg.svd(C, compute_uv=False))
+
+
+def test_eigen_and_svd_julia_style():
+    LA = jabr.LinearAlgebra
+    rng_local = np.random.default_rng(23)
+    A = rng_local.normal(size=(4, 4))
+    S = A + A.T
+    F = LA.eigen(LA.Symmetric(S))
+    assert isinstance(F, jabr.EigenFactor) and F.hermitian
+    assert np.allclose(F.values, np.linalg.eigvalsh(S))
+    assert np.allclose(F.reconstruct(), S)
+    values, vectors = F
+    assert np.allclose(S @ vectors, vectors * values)
+    # A plain matrix uses the general solver unless hermitian=True.
+    G = LA.eigen(S)
+    assert not G.hermitian and G.values.dtype == np.complex128
+    assert LA.eigen(S, hermitian=True).hermitian
+    assert np.allclose(LA.eigen(A).reconstruct(), A)
+    assert np.allclose(LA.eigvals(LA.Symmetric(S)), np.linalg.eigvalsh(S))
+    for uplo in ("U", "L"):
+        P = jabr.PackedSymmetric(S, uplo=uplo)
+        assert np.allclose(LA.eigvals(P), np.linalg.eigvalsh(S))
+    with pytest.raises(ValueError):
+        jabr.EigenFactor(S, hermitian=True, vectors=False).vectors
+    B = rng_local.normal(size=(5, 3))
+    F = LA.svd(B)
+    assert isinstance(F, jabr.SVDFactor) and not F.full
+    assert F.U.shape == (5, 3) and F.Vt.shape == (3, 3)
+    assert np.allclose(F.reconstruct(), B)
+    assert np.allclose(F.V, F.Vt.conj().T)
+    U, s, Vt = F
+    assert np.allclose((U * s) @ Vt, B)
+    assert LA.svd(B, full=True).U.shape == (5, 5)
+    assert np.allclose(LA.svdvals(B), np.linalg.svd(B, compute_uv=False))

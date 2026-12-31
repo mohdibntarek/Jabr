@@ -20,7 +20,7 @@ namespace in [NumPy-style API](numpy.md).
 | `jabr_det(A, check = TRUE, threads = NULL, workspace = NULL)` | Determinant of a square matrix or factor. |
 | `jabr_logabsdet(A, check = TRUE, threads = NULL, workspace = NULL)` | `list(logabsdet, sign)` for a square matrix or factor. |
 | `jabr_logdet(A, check = TRUE, threads = NULL, workspace = NULL)` | Real log-determinant; errors when the sign is negative/complex (use `jabr_logabsdet`). |
-| `jabr_norm(x, type = NULL, ord = NULL, axis = NULL, keepdims = FALSE)` | Frobenius/2-norm (`"F"`), one-norm (`"O"`), infinity-norm (`"I"`), max (`"M"`), or NumPy-style `ord`/`axis`/`keepdims`; spectral `"2"` needs an SVD and is not implemented. |
+| `jabr_norm(x, type = NULL, ord = NULL, axis = NULL, keepdims = FALSE)` | Frobenius (`"F"`), one-norm (`"O"`), infinity-norm (`"I"`), max (`"M"`), spectral (`"2"`, the largest singular value), or NumPy-style `ord`/`axis`/`keepdims`. |
 | `jabr_outer(a, b)` | Outer product via Zig GER. |
 | `jabr_dot(x, y)`, `jabr_dotc(x, y)` | Unconjugated and conjugated inner products (`jabr_vdot` aliases `jabr_dotc`). |
 | `jabr_trsm(A, X, ...)`, `jabr_trmm(A, X, ...)` | Triangular solve/product via BLAS TRSM/TRMM. |

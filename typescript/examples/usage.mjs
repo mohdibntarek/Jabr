@@ -50,7 +50,7 @@ const X = jabr.ldiv(
 );
 console.log("L \\ B =", X.toArray());
 
-// Dense factorizations: Cholesky, LDL^T, LU, QR and LQ.
+// Dense factorizations: Cholesky, LDL^T, LU, QR and LQ; eigen and SVD below.
 const M = jabr.rowMajor([
   [4, 1],
   [1, 3],
@@ -68,6 +68,17 @@ const Fqr = jabr.qr(
   ]),
 );
 console.log("QR reconstruct =", Fqr.reconstruct().toArray());
+
+// Eigenvalues and singular values.
+const Fe = jabr.eigen(jabr.symmetric(M));
+console.log("eigvals =", Fe.values, "eigen reconstruct =", Fe.reconstruct().toArray());
+const Fs = jabr.svd(
+  jabr.rowMajor([
+    [3, 0],
+    [4, 5],
+  ]),
+);
+console.log("singular values =", Fs.S, "SVD reconstruct =", Fs.reconstruct().toArray());
 
 // Jabr.BLAS mirrors BLAS levels 1-3.
 const x = [1, 2, 3];

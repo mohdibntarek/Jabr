@@ -14,9 +14,9 @@ levels 1–3 and the packed/band routines. All wrappers call the Zig kernels in
 | `jabr.dot(a, b, out=None)` | NumPy `dot` (no conjugation); vector products use Zig `dotu`, matrices use GEMM/GEMV. |
 | `jabr.vdot(a, b, out=None)` | Conjugating flattened inner product (Zig `dotc`). |
 | `jabr.outer(a, b, out=None)` | Outer product computed with Zig `ger`. |
-| `jabr.norm(x, ord=None, axis=None, keepdims=False)` | Vector 2-norm and matrix Frobenius norm via Zig `nrm2`; 1/-1/infinity/-infinity, vector p-norms, ord=0 and axis-wise norms use NumPy elementwise reductions (no host BLAS/LAPACK). Spectral/nuclear matrix norms raise `NotImplementedError` (no SVD in Jabr). |
+| `jabr.norm(x, ord=None, axis=None, keepdims=False)` | Vector 2-norm and matrix Frobenius norm via Zig `nrm2`; 1/-1/infinity/-infinity, vector p-norms, ord=0 and axis-wise norms use NumPy elementwise reductions (no host BLAS/LAPACK). Spectral (`2`/`-2`) and nuclear (`'nuc'`) matrix norms use Jabr's singular values. |
 | `jabr.normalize(x, ord=None, axis=None)` | `x / norm(x, ...)`. |
-| `jabr.opnorm(a, p=2)` | Operator norm for `p` in 1/-1/infinity/-infinity/'fro'; `p=2` (spectral) raises `NotImplementedError`. |
+| `jabr.opnorm(a, p=2)` | Operator norm for `p` in 2 (largest singular value)/1/-1/infinity/-infinity/'fro'. |
 | `jabr.tr(a)` | Trace of a square matrix. |
 | `jabr.solve(a, b, assume_a=None, lower=False, ...)` | Solve `a x = b` with LU, or Cholesky when `assume_a` is `'pos'`/`'spd'`; preserves 1-D/2-D `b`. |
 | `jabr.inv(a)`, `jabr.det(a)`, `jabr.slogdet(a)` | Derived from the LU factorization. |

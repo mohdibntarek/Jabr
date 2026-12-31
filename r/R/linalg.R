@@ -102,9 +102,7 @@ jabr_norm <- function(x, type = NULL, ord = NULL, axis = NULL,
       return(jabr_nrm2(arr))
     }
     if (type == "2") {
-      stop("the spectral norm requires an SVD, which Jabr does not implement",
-        call. = FALSE
-      )
+      return(if (length(arr)) jabr_svdvals(arr)[1L] else 0)
     }
     a <- abs(arr)
     if (type == "O") {

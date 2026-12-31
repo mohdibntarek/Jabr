@@ -16,6 +16,7 @@ import {
   DimensionMismatch,
   SingularError,
   PosDefError,
+  ConvergenceError,
   checkStatus,
   errorFromStatus,
 } from "./errors.js";
@@ -169,6 +170,8 @@ export interface OperationOptions {
   pivot?: boolean;
   full?: boolean;
   herm?: boolean;
+  /** eigen/eigvals: `true` for the Hermitian solver, `false` for the general one. */
+  hermitian?: boolean;
 }
 
 export interface WorkspaceLike {
@@ -1462,6 +1465,179 @@ export class LQFactor extends DenseFactorization {
 // Jabr runtime and high-level API
 // ---------------------------------------------------------------------------
 
+/** Complex dtype holding the eigenpairs of a general `tag` matrix. */
+function complexDtypeOf(tag: Dtype): Dtype {
+  return tag === "f32" ? "c32" : tag === "f64" ? "c64" : tag;
+}
+
+/**
+ * Eigendecomposition `A * vectors = vectors * diag(values)`. Hermitian
+ * factors have real ascending `values` and orthonormal `vectors`; general
+ * factors have complex eigenpairs.
+ */
+export class EigenFactor {
+  readonly dtype: Dtype;
+  readonly info: number;
+  readonly hermitian: boolean;
+  private owner: Jabr;
+  private _values: RealTypedArray;
+  private _vectors: JabrMatrix | null;
+  private _n: number;
+
+  constructor(
+    owner: Jabr,
+    dtype: Dtype,
+    values: RealTypedArray,
+    vectors: JabrMatrix | null,
+    hermitian: boolean,
+    n: number,
+    info: number,
+  ) {
+    this.owner = owner;
+    this.dtype = dtype;
+    this._values = values;
+    this._vectors = vectors;
+    this.hermitian = hermitian;
+    this._n = n;
+    this.info = info;
+  }
+
+  get rows(): number {
+    return this._n;
+  }
+  get cols(): number {
+    return this._n;
+  }
+  get issuccess(): boolean {
+    return this.info === 0;
+  }
+  /** Eigenvalues: real numbers (Hermitian) or `Complex` values (general). */
+  get values(): Array<number | Complex> {
+    const out: Array<number | Complex> = [];
+    if (this.hermitian) {
+      for (let i = 0; i < this._n; i++) out.push(this._values[i]);
+    } else {
+      const ctag = complexDtypeOf(this.dtype);
+      for (let i = 0; i < this._n; i++) out.push(readScalarAt(this._values, 2 * i, ctag));
+    }
+    return out;
+  }
+  /** Eigenvectors as columns (complex for the general solver). */
+  get vectors(): JabrMatrix {
+    if (!this._vectors) throw new InvalidArgument("eigen: eigenvectors were not computed");
+    return this._vectors;
+  }
+  /** `[values, vectors]`, for destructuring. */
+  [Symbol.iterator](): Iterator<any> {
+    return [this.values, this.vectors][Symbol.iterator]();
+  }
+  /** Rebuild `A` (`V diag(values) V^H`, or `V diag(values) V^-1` for general factors). */
+  reconstruct(): JabrMatrix {
+    const V = this.vectors;
+    const tag = V.dtype;
+    const n = this._n;
+    const values = this.values;
+    const VD = allocateMatrix("col", n, n, tag, this.owner);
+    for (let j = 0; j < n; j++) {
+      for (let i = 0; i < n; i++) VD.set(i, j, mulScalar(tag, V.get(i, j), values[j] as any));
+    }
+    if (this.hermitian) return this.owner.gemm(VD, V.adjoint()) as JabrMatrix;
+    return this.owner.rdiv(VD, V) as JabrMatrix;
+  }
+}
+
+/**
+ * Singular value decomposition `A = U * diag(S) * Vt` with `S` descending.
+ * Thin by default (`U` is m x k, `Vt` is k x n, k = min(m, n)); `full: true`
+ * gives square orthogonal/unitary factors.
+ */
+export class SVDFactor {
+  readonly dtype: Dtype;
+  readonly info: number;
+  readonly full: boolean;
+  private owner: Jabr;
+  private _U: JabrMatrix | null;
+  private _S: RealTypedArray;
+  private _Vt: JabrMatrix | null;
+  private _m: number;
+  private _n: number;
+
+  constructor(
+    owner: Jabr,
+    dtype: Dtype,
+    U: JabrMatrix | null,
+    S: RealTypedArray,
+    Vt: JabrMatrix | null,
+    full: boolean,
+    m: number,
+    n: number,
+    info: number,
+  ) {
+    this.owner = owner;
+    this.dtype = dtype;
+    this._U = U;
+    this._S = S;
+    this._Vt = Vt;
+    this.full = full;
+    this._m = m;
+    this._n = n;
+    this.info = info;
+  }
+
+  get rows(): number {
+    return this._m;
+  }
+  get cols(): number {
+    return this._n;
+  }
+  get issuccess(): boolean {
+    return this.info === 0;
+  }
+  private need(x: JabrMatrix | null): JabrMatrix {
+    if (!x) throw new InvalidArgument("svd: singular vectors were not computed");
+    return x;
+  }
+  /** Left singular vectors. */
+  get U(): JabrMatrix {
+    return this.need(this._U);
+  }
+  /** Singular values, descending. */
+  get S(): number[] {
+    return Array.from(this._S);
+  }
+  /** Adjoint of the right singular vectors. */
+  get Vt(): JabrMatrix {
+    return this.need(this._Vt);
+  }
+  /** Right singular vectors (`Vt` adjoint). */
+  get V(): JabrMatrix {
+    const Vt = this.Vt;
+    const V = allocateMatrix("col", Vt.cols, Vt.rows, this.dtype, this.owner);
+    for (let i = 0; i < Vt.rows; i++) {
+      for (let j = 0; j < Vt.cols; j++) V.set(j, i, conjValue(this.dtype, Vt.get(i, j)) as any);
+    }
+    return V;
+  }
+  /** `[U, S, Vt]`, for destructuring. */
+  [Symbol.iterator](): Iterator<any> {
+    return [this.U, this.S, this.Vt][Symbol.iterator]();
+  }
+  /** Rebuild `A = U[:, 1:k] * diag(S) * Vt[1:k, :]`. */
+  reconstruct(): JabrMatrix {
+    const U = this.U;
+    const Vt = this.Vt;
+    const k = this._S.length;
+    const US = allocateMatrix("col", this._m, k, this.dtype, this.owner);
+    const Vk = allocateMatrix("col", k, this._n, this.dtype, this.owner);
+    for (let j = 0; j < k; j++) {
+      for (let i = 0; i < this._m; i++)
+        US.set(i, j, mulScalar(this.dtype, U.get(i, j), this._S[j]));
+      for (let c = 0; c < this._n; c++) Vk.set(j, c, Vt.get(j, c));
+    }
+    return this.owner.gemm(US, Vk) as JabrMatrix;
+  }
+}
+
 export class Jabr implements JabrOwner {
   readonly _abi: ABI;
   readonly target: "frontend" | "backend";
@@ -1533,6 +1709,10 @@ export class Jabr implements JabrOwner {
       lu: this.lu,
       qr: this.qr,
       lq: this.lq,
+      eigen: this.eigen,
+      eigvals: this.eigvals,
+      svd: this.svd,
+      svdvals: this.svdvals,
       factorize: this.factorize,
       issuccess: this.issuccess,
       gemm: this.gemm,
@@ -1646,6 +1826,10 @@ export class Jabr implements JabrOwner {
       "lu",
       "qr",
       "lq",
+      "eigen",
+      "eigvals",
+      "svd",
+      "svdvals",
       "factorize",
       "det",
       "logabsdet",
@@ -3301,6 +3485,115 @@ export class Jabr implements JabrOwner {
     const qr = this.qr(At, { ...opts, full: false, pivot: false });
     // QRFactor internals: constructor threads default; keep solve threads from opts via owner default
     return new LQFactor(this, qr, m, n);
+  }
+
+  /**
+   * Eigendecomposition. Symmetric/Hermitian views (`symmetric`/`hermitian`,
+   * packed ones) or `hermitian: true` use the Hermitian solver (real ascending
+   * values, orthonormal vectors); other matrices use the general solver.
+   */
+  eigen(A: MatrixLike, opts: OperationOptions = {}): EigenFactor {
+    return this._eigen(A, true, opts);
+  }
+
+  /** Eigenvalues only (same solver choice as `eigen`). */
+  eigvals(A: MatrixLike, opts: OperationOptions = {}): Array<number | Complex> {
+    return this._eigen(A, false, opts).values;
+  }
+
+  private _eigen(A: MatrixLike, wantVectors: boolean, opts: OperationOptions): EigenFactor {
+    if (!isMatrixLike(A)) throw new InvalidArgument("eigen: expected a matrix");
+    if (A.rows !== A.cols)
+      throw new DimensionMismatch(`eigen requires a square matrix, got ${A.rows}\u00d7${A.cols}`);
+    const tag = A.dtype;
+    this._requireType(tag);
+    const hopt = opts.hermitian;
+    if (hopt !== undefined && typeof hopt !== "boolean")
+      throw new InvalidArgument(`eigen: hermitian must be true or false, got ${String(hopt)}`);
+    const symView = A instanceof SymmetricView || A._kind() === "sym";
+    const src = symmetrySource(A, opts.uplo);
+    const herm = hopt ?? (symView && (!isComplex(tag) || src.herm));
+    const n = A.rows;
+    const threads = this._resolveThreads(opts.threads);
+    const ws = this._workspaceHandle(tag, threads, opts.ws);
+    if (herm) {
+      const V = wantVectors ? allocateMatrix("col", n, n, tag, this) : null;
+      const res = this._abi.raw(tag, "eigen_sym", [
+        { kind: "ws", value: ws },
+        { kind: "mat", value: src.input._denseInfo().ref },
+        { kind: "realArray", tag, count: n, dir: "out" },
+        { kind: "mat", value: V ? V._denseInfo().ref : null, dir: "out" },
+        { kind: "int", value: src.upper ? 1 : 0 },
+        { kind: "int", value: 1 },
+        { kind: "size", value: threads },
+        { kind: "sizeOut" },
+      ]);
+      const values = res.outs[0] as RealTypedArray;
+      const info = Number(res.outs[1] ?? 0);
+      const st = Number(res.value);
+      if (st !== 0) throw errorFromStatus(st, "eigen", info);
+      return new EigenFactor(this, tag, values, V, true, n, info);
+    }
+    const ctag = complexDtypeOf(tag);
+    const input = factorDenseInput(A, this);
+    const V = wantVectors ? allocateMatrix("col", n, n, ctag, this) : null;
+    const res = this._abi.raw(tag, "eigen_general", [
+      { kind: "ws", value: ws },
+      { kind: "mat", value: input._denseInfo().ref },
+      { kind: "typedArray", tag: ctag, count: n, dir: "out" },
+      { kind: "mat", value: V ? V._denseInfo().ref : null, dir: "out", _tag: ctag },
+      { kind: "size", value: threads },
+      { kind: "sizeOut" },
+    ]);
+    const values = res.outs[0] as RealTypedArray;
+    const info = Number(res.outs[1] ?? 0);
+    const st = Number(res.value);
+    if (st !== 0) throw errorFromStatus(st, "eigen", info);
+    return new EigenFactor(this, tag, values, V, false, n, info);
+  }
+
+  /** Singular value decomposition (thin by default, `full: true` for square factors). */
+  svd(A: MatrixLike, opts: OperationOptions = {}): SVDFactor {
+    return this._svd(A, Boolean(opts.full), true, opts);
+  }
+
+  /** Singular values only, descending. */
+  svdvals(A: MatrixLike, opts: OperationOptions = {}): number[] {
+    return this._svd(A, false, false, opts).S;
+  }
+
+  private _svd(
+    A: MatrixLike,
+    full: boolean,
+    wantVectors: boolean,
+    opts: OperationOptions,
+  ): SVDFactor {
+    if (!isMatrixLike(A)) throw new InvalidArgument("svd: expected a matrix");
+    const tag = A.dtype;
+    this._requireType(tag);
+    const input = factorDenseInput(A, this);
+    const m = input.rows;
+    const n = input.cols;
+    const k = Math.min(m, n);
+    const threads = this._resolveThreads(opts.threads);
+    const ws = this._workspaceHandle(tag, threads, opts.ws);
+    const U = wantVectors ? allocateMatrix("col", m, full ? m : k, tag, this) : null;
+    const Vt = wantVectors ? allocateMatrix("col", full ? n : k, n, tag, this) : null;
+    const res = this._abi.raw(tag, "svd_factor", [
+      { kind: "ws", value: ws },
+      { kind: "mat", value: input._denseInfo().ref },
+      { kind: "mat", value: U ? U._denseInfo().ref : null, dir: "out" },
+      { kind: "realArray", tag, count: k, dir: "out" },
+      { kind: "mat", value: Vt ? Vt._denseInfo().ref : null, dir: "out" },
+      { kind: "int", value: full ? 1 : 0 },
+      { kind: "size", value: threads },
+      { kind: "sizeOut" },
+    ]);
+    const S = res.outs[0] as RealTypedArray;
+    const info = Number(res.outs[1] ?? 0);
+    const st = Number(res.value);
+    if (st !== 0) throw errorFromStatus(st, "svd", info);
+    return new SVDFactor(this, tag, U, S, Vt, full, m, n, info);
   }
 
   factorize(A: MatrixLike, opts: OperationOptions = {}): LUFactor {

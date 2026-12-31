@@ -1,8 +1,9 @@
-# Dense factorizations
+# Dense factorizations and eigen/SVD
 
 The R wrapper exposes dense Cholesky, LDLT (Bunch–Kaufman pivoted or
 unpivoted), LU (partial pivoting), QR (optional column pivoting) and LQ
-factorizations. Constructors return list-like factor objects with class
+factorizations, plus symmetric/Hermitian and general eigendecompositions and
+singular value decompositions. Constructors return list-like factor objects with class
 `<kind>`, `"jabr_factor"`, `"list"`. Factor matrices are plain R matrices and
 all pivots/permutations are **1-based**, matching R indexing. Factor solves
 use the Zig TRSM kernels.
@@ -17,6 +18,10 @@ use the Zig TRSM kernels.
 | `jabr_lu(A, check = TRUE, threads = NULL, workspace = NULL)` | `A[p, ] = L U` | Partial pivoting; `jabr_factorize` and `jabr_lu_factor` are aliases. |
 | `jabr_qr(A, pivot = FALSE, full = FALSE, threads = NULL, workspace = NULL)` | `A[, p] = Q R` | Optional Buser–Golub column pivoting and full `Q`; `jabr_qr_factor` alias. |
 | `jabr_lq(A, threads = NULL, workspace = NULL)` | `A = L Q` | Computed from the QR of `Aᴴ`. |
+| `jabr_eigen(A, uplo = "U", hermitian = FALSE, threads = NULL, workspace = NULL)` | `A V = V diag(values)` | `hermitian = TRUE` reads the `uplo` triangle as symmetric/Hermitian (real ascending values, orthonormal vectors); otherwise the general solver gives complex eigenpairs. |
+| `jabr_eigvals(A, uplo = "U", hermitian = FALSE, threads = NULL, workspace = NULL)` | eigenvalues | Same solver choice; skips the eigenvectors. |
+| `jabr_svd(A, full = FALSE, threads = NULL, workspace = NULL)` | `A = U diag(S) Vt` | Thin factors by default, square orthogonal/unitary factors with `full = TRUE`; `S` descending. |
+| `jabr_svdvals(A, threads = NULL, workspace = NULL)` | singular values | Descending, values only. |
 
 Cholesky and LDLT require a square matrix. `uplo = "U"` (the default) reads the
 upper triangle; `"L"` reads the lower triangle. Complex Cholesky is always
@@ -49,6 +54,8 @@ stopifnot(isTRUE(all.equal(jabr_mul(Q$Q, Q$R), M[, Q$p, drop = FALSE])))
 | `jabr_lu` | `L`, `U`, `factors`, `p`/`perm` (1-based), `ipiv` (1-based row swaps), `info`, `issuccess` |
 | `jabr_qr` | `Q`, `R`, `factors`, `tau`, `p`/`perm` (1-based column permutation), `pivoted`, `full`, `info`, `issuccess` |
 | `jabr_lq` | `L`, `Q`, `factors`, `qr`, `tau`, `info`, `issuccess` |
+| `jabr_eigen` | `values`, `vectors` (columns; complex for the general solver), `hermitian`, `info`, `issuccess` |
+| `jabr_svd` | `U`, `S` (also `d`), `Vt`, `V` (`Vtᴴ`), `full`, `info`, `issuccess` |
 
 - `p` entries are **1-based**: for LU `A[p, ] = L U`; for pivoted QR
   `A[, p] = Q R`; for LDLT `A[p, p] = L D Lᴴ`. `block2` marks the start of
@@ -63,7 +70,7 @@ stopifnot(isTRUE(all.equal(jabr_mul(Q$Q, Q$R), M[, Q$p, drop = FALSE])))
 | Function | Result |
 |---|---|
 | `jabr_ldiv(F, b, threads = NULL, workspace = NULL)` | Solve with a factor; accepts a vector or matrix `b`. |
-| `jabr_reconstruct(F)` | Reconstruct the original matrix, undoing pivots/permutations. |
+| `jabr_reconstruct(F)` | Reconstruct the original matrix, undoing pivots/permutations (eigen and SVD factors included). |
 | `jabr_det(F)` | Determinant of a square factor. |
 | `jabr_logabsdet(F)` | `list(logabsdet, sign)` for a square factor. |
 | `jabr_logdet(F)` | Real log-determinant (requires positive determinant; use `jabr_logabsdet` otherwise). |
@@ -115,3 +122,26 @@ For the product/solve convenience functions on plain matrices, see
 | Symmetric indefinite system | `jabr_ldlt` (Bunch–Kaufman) or `jabr_ldlt(..., pivot = FALSE)` for unpivoted. |
 | Tall/square least-squares or orthogonal factor | `jabr_qr` (optionally `pivot = TRUE`, `full = TRUE`). |
 | Wide/square minimum-norm system | `jabr_lq`. |
+
+## Eigenvalues and singular values
+
+```r
+S <- matrix(c(2, 1, 1, 2), 2)
+E <- jabr_eigen(S, hermitian = TRUE)
+print(E$values)                      # 1 3 (real, ascending)
+
+G <- jabr_eigen(matrix(c(0, 1, -1, 0), 2))
+print(G$values)                      # 0+1i 0-1i (general solver: complex)
+
+M <- matrix(c(3, 4, 0, 0, 5, 0), 3)
+F <- jabr_svd(M)
+stopifnot(isTRUE(all.equal(jabr_reconstruct(F), M)))
+print(jabr_svdvals(M))
+```
+
+The Hermitian solver uses Householder tridiagonalization and a
+divide-and-conquer tridiagonal eigensolver; the general solver uses a
+Hessenberg reduction and shifted QR iterations; the SVD uses Householder
+bidiagonalization. An iteration that does not converge raises an R error.
+Plain R matrices carry no symmetry, so pass `hermitian = TRUE` for the
+symmetric/Hermitian solver.

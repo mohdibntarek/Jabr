@@ -49,8 +49,8 @@ print(jabr_numpy$trace(matrix(c(4, 1, 1, 3), 2)))
 
 `norm` accepts vector orders (`NULL`/`2`, `1`, `Inf`, `-Inf`, `0`, finite
 `p`), matrix Frobenius (`NULL`/`"fro"`), `1`/-`1`/`Inf`/-`Inf`, and
-`axis = 0`/`1` with `keepdims`; spectral (`"2"`, `-2`) and nuclear (`"nuc"`)
-matrix norms error because Jabr has no SVD. All functions accept vectors or
+`axis = 0`/`1` with `keepdims`; spectral (`2`, `-2`) and nuclear (`"nuc"`)
+matrix norms use Jabr's singular values. All functions accept vectors or
 2-D matrices and reject higher-dimensional arrays.
 
 ## Factorizations
@@ -66,6 +66,10 @@ matrix norms error because Jabr has no SVD. All functions accept vectors or
 | `lu(a)` | `list(P, L, U, p)` with `P L U = A` and 1-based `p`. |
 | `lq(a)` | `list(L, Q)` with `A = L Q`. |
 | `ldlt(a, uplo = "U", pivot = TRUE, hermitian = NULL)` | `list(L, D, p)` with `A[p, p] = L D Lᴴ` and 1-based `p`. |
+| `eig(a)` / `eigvals(a)` | General eigenpairs `list(values, vectors)` / eigenvalues, complex. |
+| `eigh(a, UPLO = "L")` / `eigvalsh(a, UPLO = "L")` | Symmetric/Hermitian eigenpairs / eigenvalues from the `UPLO` triangle: real ascending values, orthonormal vectors. |
+| `svd(a, full_matrices = TRUE, compute_uv = TRUE)` / `svdvals(a)` | `list(U, S, Vh)` (thin with `full_matrices = FALSE`) or the descending singular values. |
+| `cond(a, p = NULL)`, `matrix_rank(a, tol = NULL)`, `pinv(a, rcond = NULL)` | Condition number, numerical rank and pseudo-inverse from Jabr's SVD. |
 
 Top-level aliases include `jabr_matmul`, `jabr_solve`, `jabr_slogdet`,
 `jabr_inner`, `jabr_trace`, `jabr_cross`, `jabr_matrix_power`,
@@ -98,6 +102,8 @@ appropriate symmetry in mind, or use the Julia-style constructors in
 | Solve | `jabr_ldiv(A, b)` / `jabr_rdiv(B, A)` | `solve(A, b)` |
 | Cholesky | `jabr_cholesky(A)` returns a factor object | `cholesky(A)` returns `L` (or `U`) matrix |
 | LU | `jabr_lu(A)` returns `LUFactor`-like list | `lu(A)` returns `list(P, L, U, p)` |
+| Eigen | `jabr_eigen(A, hermitian = TRUE)` returns a factor object | `eigh(A)` / `eig(A)` return `list(values, vectors)` |
+| SVD | `jabr_svd(A)` returns a thin factor object | `svd(A)` returns full `list(U, S, Vh)` |
 | QR | `jabr_qr(A)` returns factor object | `qr(A)` returns `list(Q, R)` (plus `p` when pivoted) |
 | LDLT | `jabr_ldlt(A)` returns factor object | `ldlt(A)` returns `list(L, D, p)` |
 | LQ | `jabr_lq(A)` returns factor object | `lq(A)` returns `list(L, Q)` |

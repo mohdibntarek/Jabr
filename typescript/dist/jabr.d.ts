@@ -38,6 +38,8 @@ export interface OperationOptions {
     pivot?: boolean;
     full?: boolean;
     herm?: boolean;
+    /** eigen/eigvals: `true` for the Hermitian solver, `false` for the general one. */
+    hermitian?: boolean;
 }
 export interface WorkspaceLike {
     dtype: Dtype;
@@ -188,6 +190,65 @@ export declare class LQFactor extends DenseFactorization {
     det(): number | Complex;
     logabsdet(): [number, number | Complex];
 }
+/**
+ * Eigendecomposition `A * vectors = vectors * diag(values)`. Hermitian
+ * factors have real ascending `values` and orthonormal `vectors`; general
+ * factors have complex eigenpairs.
+ */
+export declare class EigenFactor {
+    readonly dtype: Dtype;
+    readonly info: number;
+    readonly hermitian: boolean;
+    private owner;
+    private _values;
+    private _vectors;
+    private _n;
+    constructor(owner: Jabr, dtype: Dtype, values: RealTypedArray, vectors: JabrMatrix | null, hermitian: boolean, n: number, info: number);
+    get rows(): number;
+    get cols(): number;
+    get issuccess(): boolean;
+    /** Eigenvalues: real numbers (Hermitian) or `Complex` values (general). */
+    get values(): Array<number | Complex>;
+    /** Eigenvectors as columns (complex for the general solver). */
+    get vectors(): JabrMatrix;
+    /** `[values, vectors]`, for destructuring. */
+    [Symbol.iterator](): Iterator<any>;
+    /** Rebuild `A` (`V diag(values) V^H`, or `V diag(values) V^-1` for general factors). */
+    reconstruct(): JabrMatrix;
+}
+/**
+ * Singular value decomposition `A = U * diag(S) * Vt` with `S` descending.
+ * Thin by default (`U` is m x k, `Vt` is k x n, k = min(m, n)); `full: true`
+ * gives square orthogonal/unitary factors.
+ */
+export declare class SVDFactor {
+    readonly dtype: Dtype;
+    readonly info: number;
+    readonly full: boolean;
+    private owner;
+    private _U;
+    private _S;
+    private _Vt;
+    private _m;
+    private _n;
+    constructor(owner: Jabr, dtype: Dtype, U: JabrMatrix | null, S: RealTypedArray, Vt: JabrMatrix | null, full: boolean, m: number, n: number, info: number);
+    get rows(): number;
+    get cols(): number;
+    get issuccess(): boolean;
+    private need;
+    /** Left singular vectors. */
+    get U(): JabrMatrix;
+    /** Singular values, descending. */
+    get S(): number[];
+    /** Adjoint of the right singular vectors. */
+    get Vt(): JabrMatrix;
+    /** Right singular vectors (`Vt` adjoint). */
+    get V(): JabrMatrix;
+    /** `[U, S, Vt]`, for destructuring. */
+    [Symbol.iterator](): Iterator<any>;
+    /** Rebuild `A = U[:, 1:k] * diag(S) * Vt[1:k, :]`. */
+    reconstruct(): JabrMatrix;
+}
 export declare class Jabr implements JabrOwner {
     readonly _abi: ABI;
     readonly target: "frontend" | "backend";
@@ -319,6 +380,20 @@ export declare class Jabr implements JabrOwner {
     lu(A: MatrixLike, opts?: OperationOptions): LUFactor;
     qr(A: MatrixLike, opts?: OperationOptions): QRFactor;
     lq(A: MatrixLike, opts?: OperationOptions): LQFactor;
+    /**
+     * Eigendecomposition. Symmetric/Hermitian views (`symmetric`/`hermitian`,
+     * packed ones) or `hermitian: true` use the Hermitian solver (real ascending
+     * values, orthonormal vectors); other matrices use the general solver.
+     */
+    eigen(A: MatrixLike, opts?: OperationOptions): EigenFactor;
+    /** Eigenvalues only (same solver choice as `eigen`). */
+    eigvals(A: MatrixLike, opts?: OperationOptions): Array<number | Complex>;
+    private _eigen;
+    /** Singular value decomposition (thin by default, `full: true` for square factors). */
+    svd(A: MatrixLike, opts?: OperationOptions): SVDFactor;
+    /** Singular values only, descending. */
+    svdvals(A: MatrixLike, opts?: OperationOptions): number[];
+    private _svd;
     factorize(A: MatrixLike, opts?: OperationOptions): LUFactor;
     det(x: DenseFactorization | MatrixLike | any, opts?: OperationOptions): number | Complex;
     logabsdet(x: DenseFactorization | MatrixLike | any, opts?: OperationOptions): [number, number | Complex];

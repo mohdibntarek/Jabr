@@ -21,6 +21,10 @@
 \alias{jabr_qr}
 \alias{jabr_qr_factor}
 \alias{jabr_lq}
+\alias{jabr_eigen}
+\alias{jabr_eigvals}
+\alias{jabr_svd}
+\alias{jabr_svdvals}
 \alias{jabr_factorize}
 \alias{jabr_issuccess}
 \alias{jabr_reconstruct}
@@ -38,6 +42,7 @@ follows Julia's MIT-licensed \code{LinearAlgebra} conventions on plain R
 double or complex matrices and vectors: \code{jabr_mul}, \code{jabr_ldiv},
 \code{jabr_rdiv}, \code{jabr_cholesky}, \code{jabr_ldlt},
 \code{jabr_bunchkaufman}, \code{jabr_lu}, \code{jabr_qr}, \code{jabr_lq},
+\code{jabr_eigen}, \code{jabr_eigvals}, \code{jabr_svd}, \code{jabr_svdvals},
 \code{jabr_factorize}, \code{jabr_det}, \code{jabr_logabsdet},
 \code{jabr_logdet}, \code{jabr_inv}, \code{jabr_norm}, and the
 \code{jabr_*} BLAS calls. The API follows Julia LinearAlgebra syntax.
@@ -52,6 +57,16 @@ objects with \code{L}, \code{U}, \code{D}, \code{Q}, \code{R}, \code{p},
 solve with a factor, \code{jabr_reconstruct(F)} to reconstruct the input,
 \code{jabr_det(F)} for its determinant, and \code{jabr_issuccess(F)} to check
 \code{info == 0}.
+
+\code{jabr_eigen(A, uplo = "U", hermitian = FALSE)} returns a factor with
+\code{values} and \code{vectors} (columns): with \code{hermitian = TRUE} the
+\code{uplo} triangle is read as a symmetric/Hermitian matrix and the values
+are real and ascending with orthonormal vectors; otherwise the general solver
+returns complex eigenpairs. \code{jabr_svd(A, full = FALSE)} returns
+\code{U}, \code{S} (also \code{d}, descending), \code{Vt} and \code{V} with
+\code{A = U diag(S) Vt} (thin by default, square factors with
+\code{full = TRUE}). \code{jabr_eigvals} and \code{jabr_svdvals} compute the
+values only. \code{jabr_reconstruct} rebuilds the input from either factor.
 
 The Zig library \code{libjabr} is built automatically for the host
 architecture during package installation using Zig 0.17+ (or a prebuilt
@@ -73,6 +88,10 @@ jabr_det(M)
 jabr_cholesky(M)$L
 F <- jabr_lu(M)
 jabr_reconstruct(F)
+
+S <- matrix(c(2, 1, 1, 2), 2)
+jabr_eigen(S, hermitian = TRUE)$values
+jabr_svdvals(matrix(c(3, 4, 0, 5), 2))
 }
 \keyword{array}
 \keyword{algebra}

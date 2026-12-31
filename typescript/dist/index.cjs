@@ -241,6 +241,8 @@ function statusName(code) {
       return "singular";
     case 6:
       return "not positive definite";
+    case 7:
+      return "no convergence";
     default:
       return `unknown status ${code}`;
   }
@@ -260,6 +262,8 @@ function errorFromStatus(code, what, info = 0) {
       return new SingularError(msg, info);
     case 6:
       return new PosDefError(msg, info);
+    case 7:
+      return new ConvergenceError(msg, info);
     default:
       return new JabrError(msg);
   }
@@ -267,7 +271,7 @@ function errorFromStatus(code, what, info = 0) {
 function checkStatus(code, what, info = 0) {
   if (code !== 0) throw errorFromStatus(code, what, info);
 }
-var JabrError, DimensionMismatch, InvalidArgument, InvalidThreadCount, OutOfMemory, LinAlgError, SingularError, PosDefError;
+var JabrError, DimensionMismatch, InvalidArgument, InvalidThreadCount, OutOfMemory, LinAlgError, SingularError, PosDefError, ConvergenceError;
 var init_errors = __esm({
   "typescript/src/errors.ts"() {
     "use strict";
@@ -296,6 +300,8 @@ var init_errors = __esm({
     SingularError = class extends LinAlgError {
     };
     PosDefError = class extends LinAlgError {
+    };
+    ConvergenceError = class extends LinAlgError {
     };
   }
 });
@@ -1367,8 +1373,10 @@ __export(index_exports, {
   BLAS: () => BLAS,
   CholeskyFactor: () => CholeskyFactor,
   ColMajorMatrix: () => ColMajorMatrix,
+  ConvergenceError: () => ConvergenceError,
   DenseFactorization: () => DenseFactorization,
   DimensionMismatch: () => DimensionMismatch,
+  EigenFactor: () => EigenFactor,
   InvalidArgument: () => InvalidArgument,
   InvalidThreadCount: () => InvalidThreadCount,
   Jabr: () => Jabr,
@@ -1392,6 +1400,7 @@ __export(index_exports, {
   QRFactor: () => QRFactor,
   RowMajorMatrix: () => RowMajorMatrix,
   SUPPORTED_DTYPES: () => SUPPORTED_DTYPES,
+  SVDFactor: () => SVDFactor,
   SingularError: () => SingularError,
   SymmetricView: () => SymmetricView,
   TriangularView: () => TriangularView,
@@ -3807,42 +3816,110 @@ var NumpyLinalgAPI = class {
     return rowMajorCopy(owner, X);
   }
   matrix_rank(a, opts = {}) {
-    const owner = this.owner;
     const A = this._matrixOperand(a);
-    const F = owner.qr(A, {
-      pivot: true,
-      full: false,
+    const s = this.owner.svdvals(A, { threads: opts.threads, ws: opts.ws ?? opts.workspace });
+    if (s.length === 0) return 0;
+    const tol = opts.tol ?? Math.max(A.rows, A.cols) * epsOf(A.dtype) * s[0];
+    let rank = 0;
+    for (const v of s) if (v > tol) rank++;
+    return rank;
+  }
+  /** General eigenpairs `[w, v]` (complex), like `numpy.linalg.eig`. */
+  eig(a, opts = {}) {
+    const owner = this.owner;
+    const F = owner.eigen(this._matrixOperand(a), {
+      hermitian: false,
       threads: opts.threads,
       ws: opts.ws ?? opts.workspace
     });
-    const R = F.R;
-    const k = Math.min(R.rows, R.cols);
-    let scale = 0;
-    const diag = [];
-    for (let i = 0; i < k; i++) {
-      const v = absScalar(R.dtype, R.get(i, i));
-      diag.push(v);
-      if (v > scale) scale = v;
+    return [valuesVector(owner, F.values, F.vectors.dtype), rowMajorCopy(owner, F.vectors)];
+  }
+  /** General eigenvalues (complex), like `numpy.linalg.eigvals`. */
+  eigvals(a, opts = {}) {
+    const owner = this.owner;
+    const A = this._matrixOperand(a);
+    const vals = owner.eigvals(A, {
+      hermitian: false,
+      threads: opts.threads,
+      ws: opts.ws ?? opts.workspace
+    });
+    return valuesVector(owner, vals, complexOf(A.dtype));
+  }
+  /** Symmetric/Hermitian eigenpairs `[w, v]` from the `UPLO` triangle (default `"L"`). */
+  eigh(a, opts = {}) {
+    const owner = this.owner;
+    const A = this._matrixOperand(a);
+    const F = owner.eigen(A, {
+      hermitian: true,
+      uplo: opts.UPLO ?? opts.uplo ?? "L",
+      threads: opts.threads,
+      ws: opts.ws ?? opts.workspace
+    });
+    return [valuesVector(owner, F.values, realDtype(A.dtype)), rowMajorCopy(owner, F.vectors)];
+  }
+  /** Real ascending eigenvalues of a symmetric/Hermitian matrix. */
+  eigvalsh(a, opts = {}) {
+    const owner = this.owner;
+    const A = this._matrixOperand(a);
+    const vals = owner.eigvals(A, {
+      hermitian: true,
+      uplo: opts.UPLO ?? opts.uplo ?? "L",
+      threads: opts.threads,
+      ws: opts.ws ?? opts.workspace
+    });
+    return valuesVector(owner, vals, realDtype(A.dtype));
+  }
+  /**
+   * Singular value decomposition like `numpy.linalg.svd`: `[U, S, Vh]`
+   * (`full_matrices: false` for thin factors), or `S` with `compute_uv: false`.
+   */
+  svd(a, opts = {}) {
+    const owner = this.owner;
+    const A = this._matrixOperand(a);
+    const common = { threads: opts.threads, ws: opts.ws ?? opts.workspace };
+    if (opts.compute_uv === false) {
+      return valuesVector(owner, owner.svdvals(A, common), realDtype(A.dtype));
     }
-    const tol = opts.tol ?? Math.max(R.rows, R.cols) * Number.EPSILON * scale;
-    let rank = 0;
-    for (const v of diag) if (v > tol) rank++;
-    return rank;
+    const F = owner.svd(A, { ...common, full: opts.full_matrices ?? true });
+    return [
+      rowMajorCopy(owner, F.U),
+      valuesVector(owner, F.S, realDtype(A.dtype)),
+      rowMajorCopy(owner, F.Vt)
+    ];
   }
-  svd() {
-    throw new JabrError("svd is not implemented: Jabr has no SVD kernel");
+  /** Singular values, descending. */
+  svdvals(a, opts = {}) {
+    const owner = this.owner;
+    const A = this._matrixOperand(a);
+    const s = owner.svdvals(A, { threads: opts.threads, ws: opts.ws ?? opts.workspace });
+    return valuesVector(owner, s, realDtype(A.dtype));
   }
-  eig() {
-    throw new JabrError("eig is not implemented: Jabr has no eigenvalue kernel");
+  /** Condition number: singular value ratio for `p` 2/-2 (default), else `norm(a) * norm(inv(a))`. */
+  cond(a, p = null) {
+    const owner = this.owner;
+    const A = this._matrixOperand(a);
+    if (p === null || p === void 0 || p === 2 || p === -2) {
+      const s = owner.svdvals(A);
+      if (s.length === 0) throw new InvalidArgument("cond of an empty matrix");
+      return p === -2 ? s[s.length - 1] / s[0] : s[0] / s[s.length - 1];
+    }
+    return Number(owner.norm(A, p)) * Number(owner.norm(this.inv(A), p));
   }
-  eigvals() {
-    throw new JabrError("eigvals is not implemented: Jabr has no eigenvalue kernel");
-  }
-  cond() {
-    throw new JabrError("cond is not implemented: spectral norms need an SVD kernel");
-  }
-  pinv() {
-    throw new JabrError("pinv is not implemented: it needs an SVD kernel");
+  /** Moore-Penrose pseudo-inverse from Jabr's SVD (NumPy's default `rcond`). */
+  pinv(a, opts = {}) {
+    const owner = this.owner;
+    const A = this._matrixOperand(a);
+    const F = owner.svd(A, { full: false, threads: opts.threads, ws: opts.ws ?? opts.workspace });
+    const s = F.S;
+    const rcond = opts.rcond ?? Math.max(A.rows, A.cols) * epsOf(A.dtype);
+    const cutoff = rcond * (s.length ? s[0] : 0);
+    const V = F.V;
+    const k = s.length;
+    for (let j = 0; j < k; j++) {
+      const inv = s[j] > cutoff ? 1 / s[j] : 0;
+      for (let i = 0; i < V.rows; i++) V.set(i, j, mulScalar(A.dtype, V.get(i, j), inv));
+    }
+    return rowMajorCopy(owner, owner.gemm(V, F.U.adjoint()));
   }
   _matrixOperand(x) {
     const owner = this.owner;
@@ -4557,9 +4634,25 @@ function computeNorm(owner, x, ord = null, axis = null, keepdims = false) {
     }
     return Number.isFinite(best) ? best : 0;
   }
-  throw new JabrError(
-    `matrix norm order ${String(ord)} requires an SVD, which Jabr does not implement`
-  );
+  if (order === 2 || order === -2 || order === "nuc") {
+    if (m.rows === 0 || m.cols === 0) return 0;
+    const s = owner.svdvals(m);
+    if (order === 2) return s[0];
+    if (order === -2) return s[s.length - 1];
+    return s.reduce((acc, x2) => acc + x2, 0);
+  }
+  throw new InvalidArgument(`invalid matrix norm order ${String(ord)}`);
+}
+function complexOf(tag) {
+  return tag === "f32" ? "c32" : tag === "f64" ? "c64" : tag;
+}
+function epsOf(tag) {
+  return tag === "f32" || tag === "c32" ? 2 ** -23 : Number.EPSILON;
+}
+function valuesVector(owner, values, dtype) {
+  const v = allocateVector(values.length, dtype, owner);
+  for (let i = 0; i < values.length; i++) v.set(i, values[i]);
+  return v;
 }
 function frobeniusNorm(owner, m) {
   const v = m.ravel();
@@ -6075,6 +6168,143 @@ var LQFactor = class extends DenseFactorization {
     return [logabs, isComplex(this.dtype) ? sign : sign];
   }
 };
+function complexDtypeOf(tag) {
+  return tag === "f32" ? "c32" : tag === "f64" ? "c64" : tag;
+}
+var EigenFactor = class {
+  dtype;
+  info;
+  hermitian;
+  owner;
+  _values;
+  _vectors;
+  _n;
+  constructor(owner, dtype, values, vectors, hermitian, n, info) {
+    this.owner = owner;
+    this.dtype = dtype;
+    this._values = values;
+    this._vectors = vectors;
+    this.hermitian = hermitian;
+    this._n = n;
+    this.info = info;
+  }
+  get rows() {
+    return this._n;
+  }
+  get cols() {
+    return this._n;
+  }
+  get issuccess() {
+    return this.info === 0;
+  }
+  /** Eigenvalues: real numbers (Hermitian) or `Complex` values (general). */
+  get values() {
+    const out = [];
+    if (this.hermitian) {
+      for (let i = 0; i < this._n; i++) out.push(this._values[i]);
+    } else {
+      const ctag = complexDtypeOf(this.dtype);
+      for (let i = 0; i < this._n; i++) out.push(readScalarAt(this._values, 2 * i, ctag));
+    }
+    return out;
+  }
+  /** Eigenvectors as columns (complex for the general solver). */
+  get vectors() {
+    if (!this._vectors) throw new InvalidArgument("eigen: eigenvectors were not computed");
+    return this._vectors;
+  }
+  /** `[values, vectors]`, for destructuring. */
+  [Symbol.iterator]() {
+    return [this.values, this.vectors][Symbol.iterator]();
+  }
+  /** Rebuild `A` (`V diag(values) V^H`, or `V diag(values) V^-1` for general factors). */
+  reconstruct() {
+    const V = this.vectors;
+    const tag = V.dtype;
+    const n = this._n;
+    const values = this.values;
+    const VD = allocateMatrix("col", n, n, tag, this.owner);
+    for (let j = 0; j < n; j++) {
+      for (let i = 0; i < n; i++) VD.set(i, j, mulScalar(tag, V.get(i, j), values[j]));
+    }
+    if (this.hermitian) return this.owner.gemm(VD, V.adjoint());
+    return this.owner.rdiv(VD, V);
+  }
+};
+var SVDFactor = class {
+  dtype;
+  info;
+  full;
+  owner;
+  _U;
+  _S;
+  _Vt;
+  _m;
+  _n;
+  constructor(owner, dtype, U, S, Vt, full, m, n, info) {
+    this.owner = owner;
+    this.dtype = dtype;
+    this._U = U;
+    this._S = S;
+    this._Vt = Vt;
+    this.full = full;
+    this._m = m;
+    this._n = n;
+    this.info = info;
+  }
+  get rows() {
+    return this._m;
+  }
+  get cols() {
+    return this._n;
+  }
+  get issuccess() {
+    return this.info === 0;
+  }
+  need(x) {
+    if (!x) throw new InvalidArgument("svd: singular vectors were not computed");
+    return x;
+  }
+  /** Left singular vectors. */
+  get U() {
+    return this.need(this._U);
+  }
+  /** Singular values, descending. */
+  get S() {
+    return Array.from(this._S);
+  }
+  /** Adjoint of the right singular vectors. */
+  get Vt() {
+    return this.need(this._Vt);
+  }
+  /** Right singular vectors (`Vt` adjoint). */
+  get V() {
+    const Vt = this.Vt;
+    const V = allocateMatrix("col", Vt.cols, Vt.rows, this.dtype, this.owner);
+    for (let i = 0; i < Vt.rows; i++) {
+      for (let j = 0; j < Vt.cols; j++) V.set(j, i, conjValue(this.dtype, Vt.get(i, j)));
+    }
+    return V;
+  }
+  /** `[U, S, Vt]`, for destructuring. */
+  [Symbol.iterator]() {
+    return [this.U, this.S, this.Vt][Symbol.iterator]();
+  }
+  /** Rebuild `A = U[:, 1:k] * diag(S) * Vt[1:k, :]`. */
+  reconstruct() {
+    const U = this.U;
+    const Vt = this.Vt;
+    const k = this._S.length;
+    const US = allocateMatrix("col", this._m, k, this.dtype, this.owner);
+    const Vk = allocateMatrix("col", k, this._n, this.dtype, this.owner);
+    for (let j = 0; j < k; j++) {
+      for (let i = 0; i < this._m; i++)
+        US.set(i, j, mulScalar(this.dtype, U.get(i, j), this._S[j]));
+      for (let c = 0; c < this._n; c++) Vk.set(j, c, Vt.get(j, c));
+    }
+    return this.owner.gemm(US, Vk);
+  }
+};
 var Jabr = class {
   _abi;
   target;
@@ -6144,6 +6374,10 @@ var Jabr = class {
       lu: this.lu,
       qr: this.qr,
       lq: this.lq,
+      eigen: this.eigen,
+      eigvals: this.eigvals,
+      svd: this.svd,
+      svdvals: this.svdvals,
       factorize: this.factorize,
       issuccess: this.issuccess,
       gemm: this.gemm,
@@ -6256,6 +6490,10 @@ var Jabr = class {
       "lu",
       "qr",
       "lq",
+      "eigen",
+      "eigvals",
+      "svd",
+      "svdvals",
       "factorize",
       "det",
       "logabsdet",
@@ -7724,6 +7962,104 @@ var Jabr = class {
     const qr = this.qr(At, { ...opts, full: false, pivot: false });
     return new LQFactor(this, qr, m, n);
   }
+  /**
+   * Eigendecomposition. Symmetric/Hermitian views (`symmetric`/`hermitian`,
+   * packed ones) or `hermitian: true` use the Hermitian solver (real ascending
+   * values, orthonormal vectors); other matrices use the general solver.
+   */
+  eigen(A, opts = {}) {
+    return this._eigen(A, true, opts);
+  }
+  /** Eigenvalues only (same solver choice as `eigen`). */
+  eigvals(A, opts = {}) {
+    return this._eigen(A, false, opts).values;
+  }
+  _eigen(A, wantVectors, opts) {
+    if (!isMatrixLike(A)) throw new InvalidArgument("eigen: expected a matrix");
+    if (A.rows !== A.cols)
+      throw new DimensionMismatch(`eigen requires a square matrix, got ${A.rows}\xD7${A.cols}`);
+    const tag = A.dtype;
+    this._requireType(tag);
+    const hopt = opts.hermitian;
+    if (hopt !== void 0 && typeof hopt !== "boolean")
+      throw new InvalidArgument(`eigen: hermitian must be true or false, got ${String(hopt)}`);
+    const symView = A instanceof SymmetricView || A._kind() === "sym";
+    const src = symmetrySource(A, opts.uplo);
+    const herm = hopt ?? (symView && (!isComplex(tag) || src.herm));
+    const n = A.rows;
+    const threads = this._resolveThreads(opts.threads);
+    const ws = this._workspaceHandle(tag, threads, opts.ws);
+    if (herm) {
+      const V2 = wantVectors ? allocateMatrix("col", n, n, tag, this) : null;
+      const res2 = this._abi.raw(tag, "eigen_sym", [
+        { kind: "ws", value: ws },
+        { kind: "mat", value: src.input._denseInfo().ref },
+        { kind: "realArray", tag, count: n, dir: "out" },
+        { kind: "mat", value: V2 ? V2._denseInfo().ref : null, dir: "out" },
+        { kind: "int", value: src.upper ? 1 : 0 },
+        { kind: "int", value: 1 },
+        { kind: "size", value: threads },
+        { kind: "sizeOut" }
+      ]);
+      const values2 = res2.outs[0];
+      const info2 = Number(res2.outs[1] ?? 0);
+      const st2 = Number(res2.value);
+      if (st2 !== 0) throw errorFromStatus(st2, "eigen", info2);
+      return new EigenFactor(this, tag, values2, V2, true, n, info2);
+    }
+    const ctag = complexDtypeOf(tag);
+    const input = factorDenseInput(A, this);
+    const V = wantVectors ? allocateMatrix("col", n, n, ctag, this) : null;
+    const res = this._abi.raw(tag, "eigen_general", [
+      { kind: "ws", value: ws },
+      { kind: "mat", value: input._denseInfo().ref },
+      { kind: "typedArray", tag: ctag, count: n, dir: "out" },
+      { kind: "mat", value: V ? V._denseInfo().ref : null, dir: "out", _tag: ctag },
+      { kind: "size", value: threads },
+      { kind: "sizeOut" }
+    ]);
+    const values = res.outs[0];
+    const info = Number(res.outs[1] ?? 0);
+    const st = Number(res.value);
+    if (st !== 0) throw errorFromStatus(st, "eigen", info);
+    return new EigenFactor(this, tag, values, V, false, n, info);
+  }
+  /** Singular value decomposition (thin by default, `full: true` for square factors). */
+  svd(A, opts = {}) {
+    return this._svd(A, Boolean(opts.full), true, opts);
+  }
+  /** Singular values only, descending. */
+  svdvals(A, opts = {}) {
+    return this._svd(A, false, false, opts).S;
+  }
+  _svd(A, full, wantVectors, opts) {
+    if (!isMatrixLike(A)) throw new InvalidArgument("svd: expected a matrix");
+    const tag = A.dtype;
+    this._requireType(tag);
+    const input = factorDenseInput(A, this);
+    const m = input.rows;
+    const n = input.cols;
+    const k = Math.min(m, n);
+    const threads = this._resolveThreads(opts.threads);
+    const ws = this._workspaceHandle(tag, threads, opts.ws);
+    const U = wantVectors ? allocateMatrix("col", m, full ? m : k, tag, this) : null;
+    const Vt = wantVectors ? allocateMatrix("col", full ? n : k, n, tag, this) : null;
+    const res = this._abi.raw(tag, "svd_factor", [
+      { kind: "ws", value: ws },
+      { kind: "mat", value: input._denseInfo().ref },
+      { kind: "mat", value: U ? U._denseInfo().ref : null, dir: "out" },
+      { kind: "realArray", tag, count: k, dir: "out" },
+      { kind: "mat", value: Vt ? Vt._denseInfo().ref : null, dir: "out" },
+      { kind: "int", value: full ? 1 : 0 },
+      { kind: "size", value: threads },
+      { kind: "sizeOut" }
+    ]);
+    const S = res.outs[0];
+    const info = Number(res.outs[1] ?? 0);
+    const st = Number(res.value);
+    if (st !== 0) throw errorFromStatus(st, "svd", info);
+    return new SVDFactor(this, tag, U, S, Vt, full, m, n, info);
+  }
   factorize(A, opts = {}) {
     return this.lu(A, opts);
   }
@@ -8070,8 +8406,10 @@ init_types();
   BLAS,
   CholeskyFactor,
   ColMajorMatrix,
+  ConvergenceError,
   DenseFactorization,
   DimensionMismatch,
+  EigenFactor,
   InvalidArgument,
   InvalidThreadCount,
   Jabr,
@@ -8095,6 +8433,7 @@ init_types();
   QRFactor,
   RowMajorMatrix,
   SUPPORTED_DTYPES,
+  SVDFactor,
   SingularError,
   SymmetricView,
   TriangularView,

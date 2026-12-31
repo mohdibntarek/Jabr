@@ -18,6 +18,7 @@ const builtin = @import("builtin");
 const build_options = @import("build_options");
 const jabr = @import("jabr.zig");
 const factorizations = @import("factorizations.zig");
+const spectral = @import("spectral.zig");
 
 /// Matrix descriptor shared with C (`jabr_matrix`).
 pub const Mat = extern struct {
@@ -45,6 +46,7 @@ pub const Status = enum(c_int) {
     invalid_argument = 4,
     singular = 5,
     not_positive_definite = 6,
+    no_convergence = 7,
 };
 
 fn code(e: jabr.Error) c_int {
@@ -55,6 +57,7 @@ fn code(e: jabr.Error) c_int {
         error.InvalidArgument, error.AllocatorRequired => Status.invalid_argument,
         error.Singular => Status.singular,
         error.NotPositiveDefinite => Status.not_positive_definite,
+        error.NoConvergence => Status.no_convergence,
     });
 }
 
@@ -461,6 +464,96 @@ fn Api(comptime T: type) type {
             };
         }
 
+        fn eigenSym(ws: ?*anyopaque, a: ?*const Mat, values: ?[*]B.RealScalar, vectors: ?*const Mat, upper: c_int, herm: c_int, threads: usize, info: ?*usize) callconv(.c) c_int {
+            const ip = info orelse return bad;
+            ip.* = 0;
+            const w = handle(ws) orelse return bad;
+            const am = ref(a) orelse return bad;
+            const n = am.rows;
+            if (n != am.cols) return code(error.DimensionMismatch);
+            if (threads == 0 or threads > w.max_threads) return @backingInt(Status.invalid_thread_count);
+            var vmat: ?B.MatMut = null;
+            if (vectors) |vp| vmat = mut(vp) orelse return bad;
+            var empty: [0]B.RealScalar = .{};
+            var vslice: []B.RealScalar = empty[0..];
+            if (n > 0) {
+                const vp = values orelse return bad;
+                vslice = vp[0..n];
+            }
+            var inf: usize = 0;
+            const res = spectral.eigenSym(T, w, am, vslice, vmat, upper != 0, herm != 0, threads, &inf);
+            ip.* = inf;
+            return status(res);
+        }
+
+        fn eigenGeneral(ws: ?*anyopaque, a: ?*const Mat, values: ?[*]T, vectors: ?*const Mat, threads: usize, info: ?*usize) callconv(.c) c_int {
+            const ip = info orelse return bad;
+            ip.* = 0;
+            const w = handle(ws) orelse return bad;
+            const am = ref(a) orelse return bad;
+            const n = am.rows;
+            if (n != am.cols) return code(error.DimensionMismatch);
+            if (threads == 0 or threads > w.max_threads) return @backingInt(Status.invalid_thread_count);
+            var vmat: ?B.MatMut = null;
+            if (vectors) |vp| vmat = mut(vp) orelse return bad;
+            var vslice: ?[*]T = null;
+            if (n > 0) vslice = values orelse return bad;
+            var inf: usize = 0;
+            const res = spectral.eigenGeneral(T, w, am, vslice, vmat, threads, &inf);
+            ip.* = inf;
+            return status(res);
+        }
+
+        const RealC = if (T == f32) jabr.ComplexF32 else jabr.ComplexF64;
+
+        fn eigenGeneralReal(ws: ?*anyopaque, a: ?*const Mat, values: ?*anyopaque, vectors: ?*const Mat, threads: usize, info: ?*usize) callconv(.c) c_int {
+            if (T != f32 and T != f64) return bad;
+            const ip = info orelse return bad;
+            ip.* = 0;
+            const w = handle(ws) orelse return bad;
+            const am = ref(a) orelse return bad;
+            const n = am.rows;
+            if (n != am.cols) return code(error.DimensionMismatch);
+            if (threads == 0 or threads > w.max_threads) return @backingInt(Status.invalid_thread_count);
+            const BC = jabr.Blas3(RealC);
+            var vmat: ?BC.MatMut = null;
+            if (vectors) |vp| {
+                const lay = layoutOf(vp.layout) orelse return bad;
+                if (vp.data == null and vp.rows != 0 and vp.cols != 0) return bad;
+                const p: [*]RealC = if (vp.data) |q| @ptrCast(@alignCast(q)) else @ptrFromInt(@alignOf(RealC));
+                vmat = .{ .ptr = p, .rows = vp.rows, .cols = vp.cols, .ld = vp.ld, .layout = lay };
+            }
+            var vslice: ?[*]RealC = null;
+            if (n > 0) vslice = @ptrCast(@alignCast(values orelse return bad));
+            var inf: usize = 0;
+            const res = spectral.eigenGeneralReal(T, RealC, w, am, vslice, vmat, threads, &inf);
+            ip.* = inf;
+            return status(res);
+        }
+
+        fn svdFactor(ws: ?*anyopaque, a: ?*const Mat, u: ?*const Mat, s: ?[*]B.RealScalar, vt: ?*const Mat, full: c_int, threads: usize, info: ?*usize) callconv(.c) c_int {
+            const ip = info orelse return bad;
+            ip.* = 0;
+            const w = handle(ws) orelse return bad;
+            const am = ref(a) orelse return bad;
+            if (threads == 0 or threads > w.max_threads) return @backingInt(Status.invalid_thread_count);
+            var umat: ?B.MatMut = null;
+            if (u) |up| umat = mut(up) orelse return bad;
+            var vmat: ?B.MatMut = null;
+            if (vt) |vp| vmat = mut(vp) orelse return bad;
+            const rdim = @min(am.rows, am.cols);
+            var empty: [0]B.RealScalar = .{};
+            var sslice: []B.RealScalar = empty[0..];
+            if (rdim > 0) {
+                const sp = s orelse return bad;
+                sslice = sp[0..rdim];
+            }
+            var inf: usize = 0;
+            const res = spectral.svdFactor(T, w, am, umat, sslice, vmat, full != 0, threads, &inf);
+            ip.* = inf;
+            return status(res);
+        }
+
         fn exportAll(comptime name: []const u8) void {
             const p = "jabr_" ++ name ++ "_";
             @export(&workspaceCreate, .{ .name = p ++ "workspace_create" });
@@ -516,6 +609,13 @@ fn Api(comptime T: type) type {
             @export(&LdltFactor(.one, true).f, .{ .name = p ++ "ldlt_factor_1b" });
             @export(&LdltFactor(.zero, false).f, .{ .name = p ++ "ldlt_unpivoted_factor_0b" });
             @export(&LdltFactor(.one, false).f, .{ .name = p ++ "ldlt_unpivoted_factor_1b" });
+            @export(&eigenSym, .{ .name = p ++ "eigen_sym" });
+            if (B.RealScalar != T) {
+                @export(&eigenGeneral, .{ .name = p ++ "eigen_general" });
+            } else if (T == f32 or T == f64) {
+                @export(&eigenGeneralReal, .{ .name = p ++ "eigen_general" });
+            }
+            @export(&svdFactor, .{ .name = p ++ "svd_factor" });
         }
     };
 }
@@ -680,6 +780,7 @@ fn statusString(s: c_int) callconv(.c) [*:0]const u8 {
         4 => "invalid argument",
         5 => "singular",
         6 => "not positive definite",
+        7 => "no convergence",
         else => "unknown status",
     };
 }

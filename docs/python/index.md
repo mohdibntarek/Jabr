@@ -78,7 +78,9 @@ The rest of the guide covers:
    band and packed routines.
 3. [Dense factorizations](factorizations.md): `CholeskyFactor`, `LDLTFactor`,
    `LUFactor`, `QRFactor`, `LQFactor`, `TriangularFactor`, transposed solves,
-   `bunchkaufman`/`factorize`/`logdet`/`logabsdet`, and NumPy/SciPy helpers.
+   `bunchkaufman`/`factorize`/`logdet`/`logabsdet`, eigen/SVD decompositions
+   (`EigenFactor`, `SVDFactor`, `eig`/`eigh`/`svd`, ...), and NumPy/SciPy
+   helpers.
 4. [Julia `LinearAlgebra`-inspired API](linearalgebra.md): `jabr.LinearAlgebra`,
    `Matrix`, Julia-style factor constructors and the Julia-to-Python mapping.
 5. [Full Python example](examples.md): one complete runnable program.

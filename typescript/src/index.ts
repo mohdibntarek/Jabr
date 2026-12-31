@@ -12,6 +12,8 @@ export {
   LUFactor,
   QRFactor,
   LQFactor,
+  EigenFactor,
+  SVDFactor,
   type LoadOptions,
   type OperationOptions,
   type WorkspaceLike,
@@ -64,6 +66,7 @@ export {
   LinAlgError,
   SingularError,
   PosDefError,
+  ConvergenceError,
   statusName,
 } from "./errors.js";
 
