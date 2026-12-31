@@ -244,18 +244,26 @@ else
       # JABR_ZIG_DOWNLOAD=0 uses `zig` on PATH instead. The fetch script's
       # messages go straight to stderr.
       fetch_status=0
+      fetch_missing=""
+      zigbin=""
       case "$(uname -s)" in
-        MINGW* | MSYS* | CYGWIN*)
-          zigbin=$(powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$src/tools/fetch-zig.ps1") || fetch_status=$?
-          ;;
-        *)
-          zigbin=$(sh "$src/tools/fetch-zig.sh") || fetch_status=$?
-          ;;
+        MINGW* | MSYS* | CYGWIN*) fetch_script="$src/tools/fetch-zig.ps1" ;;
+        *) fetch_script="$src/tools/fetch-zig.sh" ;;
       esac
+      if [ ! -f "$fetch_script" ]; then
+        fetch_missing="$fetch_script, which provides the pinned Zig, is missing; set JABR_ZIG to a Zig 0.17+ binary"
+      else
+        case "$fetch_script" in
+          *.ps1) zigbin=$(powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$fetch_script") || fetch_status=$? ;;
+          *) zigbin=$(sh "$fetch_script") || fetch_status=$? ;;
+        esac
+      fi
       zigbin=$(printf '%s\n' "$zigbin" | tail -n 1 | tr -d '\r')
       if [ "$fetch_status" -eq 3 ]; then
         zigbin=$(command -v zig 2>/dev/null || true)
         no_zig="JABR_ZIG_DOWNLOAD=0 turns off downloading Zig, and no zig is on PATH (install Zig 0.17+ or set JABR_ZIG=/path/to/zig; alternatively set JABR_LIB=/path/to/libjabr.a)"
+      elif [ -n "$fetch_missing" ]; then
+        build_error=$fetch_missing
       elif [ "$fetch_status" -ne 0 ] || [ -z "$zigbin" ]; then
         build_error="getting the pinned Zig failed (see the fetch-zig messages above); set JABR_ZIG to an installed Zig 0.17+, or JABR_ZIG_DOWNLOAD=0 to use zig on PATH"
       elif command -v cygpath >/dev/null 2>&1; then

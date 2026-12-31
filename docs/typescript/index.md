@@ -55,14 +55,16 @@ backend on Node.js; frontend/WASI mode needs no native dependency at all.
 
 Installing needs nothing beyond Node.js and its package manager. When Koffi is
 installed, the package's `postinstall` step builds the native `libjabr` with
-the Zig release Jabr pins (about 55 MB, downloaded once into the user cache
+the Zig release Jabr pins (about 55 MB, or 100 MB on Windows; downloaded once into the user cache
 and checked against its SHA-256 in `native/tools/zig-pins.txt`), so the
 backend is ready on first use. Set `JABR_ZIG` to use your own Zig 0.17+,
 `JABR_ZIG_DOWNLOAD=0` to use the `zig` on `PATH`, or `JABR_AUTO_BUILD=0` to
 skip the build. Package managers that do not run dependency install scripts
 by default (pnpm, Bun, Yarn Berry, or npm with `allowScripts`) need the `jabr`
 package's scripts allowed (for example `pnpm approve-builds`); otherwise the
-first backend load builds the library instead.
+first backend load builds the library instead. When Koffi is installed, a
+build that cannot run (offline, or `JABR_ZIG_DOWNLOAD=0` without a `zig` on
+`PATH`) fails the install; set `JABR_AUTO_BUILD=0` to install for WASI only.
 The prebuilt `jabr.wasm` targets `wasm32-wasi` with SIMD, links no libc and
 has no imports, so the same module runs in browsers, workers and server
 runtimes on x86-64, arm64, wasm and any other architecture.
@@ -86,11 +88,14 @@ const native = await loadJabr({
 ```
 
 `target: "auto"` (the default) uses the WASI module in browsers/workers and
-tries the native library in server runtimes, falling back to WASI if no
-library can be built or found, or Koffi is not installed (a `NativeUnavailable`
-error). A native library that is found but reports a different C ABI version
-raises a `JabrError` instead of falling back, as does any other error, such as
-an invalid `JABR_*` setting or a library that fails to load. `mode` is
+tries the native library in server runtimes, falling back to WASI only when
+no library exists and none can be built because there is no Zig (with
+`JABR_ZIG_DOWNLOAD=0` and no `zig` on `PATH`) or Koffi is not installed (a
+`NativeUnavailable` error). A native library that is found but reports a
+different C ABI version raises a `JabrError` instead of falling back, as does
+any other error, such as an invalid `JABR_*` setting, a library that fails to
+load, a failed build, or a failed download of the pinned Zig (for example
+offline; load with `target: "frontend"` to use WASI there). `mode` is
 accepted as an alias for `target`.
 
 ### Backend: native C ABI (not WASI), multithreaded

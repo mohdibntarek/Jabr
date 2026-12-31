@@ -219,8 +219,15 @@ function _lib_is_fresh(prefix::AbstractString, types::Vector{String})
     return true
 end
 
-# The Zig release pinned in native/tools/zig-pins.txt, kept for the session.
+# The Zig release pinned in native/tools/zig-pins.txt, kept for the session
+# (reset by `_init!`, so a path found while precompiling is not reused).
 const _PINNED_ZIG = Ref{Union{Nothing,String}}(nothing)
+
+# fetch-zig.sh / fetch-zig.ps1 could not provide the pinned Zig.
+struct _ZigFetchError <: Exception
+    msg::String
+end
+Base.showerror(io::IO, e::_ZigFetchError) = print(io, e.msg)
 
 # The `zig` builds run: `ENV["JABR_ZIG"]` when set, else the Zig release pinned
 # in native/tools/zig-pins.txt, which fetch-zig.sh (fetch-zig.ps1 on Windows)
@@ -231,7 +238,10 @@ const _PINNED_ZIG = Ref{Union{Nothing,String}}(nothing)
 function _zig_executable()
     requested = strip(get(ENV, "JABR_ZIG", ""))
     isempty(requested) || return String(requested)
-    _PINNED_ZIG[] === nothing || return _PINNED_ZIG[]
+    cached = _PINNED_ZIG[]
+    # A cached path that has since been deleted (cleared cache) is fetched again.
+    cached === nothing || !isfile(cached) || return cached
+    _PINNED_ZIG[] = nothing
     script = joinpath(
         _NATIVE_DIR, "tools", Sys.iswindows() ? "fetch-zig.ps1" : "fetch-zig.sh"
     )
@@ -250,10 +260,12 @@ function _zig_executable()
     lines = split(strip(String(take!(out))), r"\r?\n"; keepempty=false)
     path = isempty(lines) ? "" : String(strip(last(lines)))
     if proc.exitcode != 0 || isempty(path)
-        error(
-            "Jabr.Zig: getting the pinned Zig failed (see the fetch-zig messages above); set " *
-            "ENV[\"JABR_ZIG\"] to an installed Zig 0.17+, or ENV[\"JABR_ZIG_DOWNLOAD\"] = \"0\" " *
-            "to use `zig` on PATH",
+        throw(
+            _ZigFetchError(
+                "Jabr.Zig: getting the pinned Zig failed (see the fetch-zig messages above); " *
+                "set ENV[\"JABR_ZIG\"] to an installed Zig 0.17+, or " *
+                "ENV[\"JABR_ZIG_DOWNLOAD\"] = \"0\" to use `zig` on PATH",
+            ),
         )
     end
     _PINNED_ZIG[] = path
@@ -284,10 +296,16 @@ _failure_record(prefix::AbstractString) = joinpath(prefix, "build-failed.txt")
 function _failure_key(types, zig)
     return "$(join(types, ",")) $(_sources_checksum()) $(_toolchain_id(zig))"
 end
+# A failed download of the pinned Zig, recorded like a failed build so that an
+# offline machine does not wait for the download on every load.
+function _fetch_failure_key(types)
+    settings = join((get(ENV, k, "") for k in ("JABR_ZIG_DOWNLOAD", "JABR_CACHE_DIR")), " ")
+    return "$(join(types, ",")) $(_sources_checksum()) fetch-zig $settings"
+end
 
-# Throws the recorded failure of a build attempted with these same inputs
-# within the last hour, if there is one.
-function _check_failure_record(prefix, types, zig)
+# Throws the recorded failure of an attempt with this same key within the last
+# hour, if there is one.
+function _check_failure_record(prefix, key::AbstractString)
     rec = _failure_record(prefix)
     (isfile(rec) && time() - mtime(rec) < _FAILURE_TTL) || return nothing
     lines = try
@@ -295,12 +313,13 @@ function _check_failure_record(prefix, types, zig)
     catch
         String[]
     end
-    if !isempty(lines) && lines[1] == _failure_key(types, zig)
+    if !isempty(lines) && lines[1] == key
         throw(
             ErrorException(
                 join(lines[2:end], "\n") *
                 "\n(Not retried for an hour " *
-                "unless the native sources, `zig_types` or `zig` change; delete $rec to " *
+                "unless the native sources, `zig_types`, `zig` or the Zig download settings " *
+                "change; delete $rec to " *
                 "retry now.)",
             ),
         )
@@ -308,8 +327,7 @@ function _check_failure_record(prefix, types, zig)
     return nothing
 end
 
-function _compile_zig_lib!(types::Vector{String})
-    zig = _zig_executable()
+function _compile_zig_lib!(types::Vector{String}, zig::AbstractString)
     spec = join(types, ",")
     prefix = _auto_prefix(types)
     mkpath(prefix)
@@ -323,7 +341,7 @@ function _compile_zig_lib!(types::Vector{String})
     Pidfile.mkpidlock(joinpath(prefix, "build.lock"); stale_age=1800) do
         _lib_is_fresh(prefix, types) && return nothing
         # The process holding the lock before us may have just failed.
-        _check_failure_record(prefix, types, zig)
+        _check_failure_record(prefix, _failure_key(types, zig))
         stamp = _sources_stamp()
         # A failed build must not leave the previous library looking current.
         rm(_sources_record(prefix); force=true)
@@ -431,10 +449,32 @@ function _ensure_zig_lib!()
     types = Jabr._PREF_ZIG_TYPES
     prefix = _auto_prefix(types)
     _lib_is_fresh(prefix, types) && return nothing
+    zig = _resolve_zig(prefix, types)
     # Do not repeat a build that already failed with these sources and `zig`.
-    _check_failure_record(prefix, types, _zig_executable())
-    _compile_zig_lib!(types)
+    _check_failure_record(prefix, _failure_key(types, zig))
+    _compile_zig_lib!(types, zig)
     return nothing
+end
+
+# `_zig_executable()`, recording a failed download of the pinned Zig (and
+# throwing a recorded one) as `_check_failure_record` does for builds.
+function _resolve_zig(prefix, types)
+    # An explicit JABR_ZIG downloads nothing.
+    isempty(strip(get(ENV, "JABR_ZIG", ""))) || return _zig_executable()
+    key = _fetch_failure_key(types)
+    _check_failure_record(prefix, key)
+    try
+        return _zig_executable()
+    catch e
+        if e isa _ZigFetchError
+            try
+                mkpath(prefix)
+                write(_failure_record(prefix), key * "\n" * sprint(showerror, e))
+            catch
+            end
+        end
+        rethrow()
+    end
 end
 
 # Automatic compilation that never stops Jabr from loading: a failure (no
@@ -1296,6 +1336,7 @@ function _init!()
     _load_failure[] = nothing
     _build_error[] = nothing
     _PREFS_ROOT[] = nothing
+    _PINNED_ZIG[] = nothing
     if isdefined(Jabr, :_ZIG_FACTOR_SYMS)
         lock(Jabr._ZIG_FACTOR_LOCK) do
             for r in values(Jabr._ZIG_FACTOR_SYMS)

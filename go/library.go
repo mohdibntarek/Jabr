@@ -307,6 +307,7 @@ func buildNative(nativeDir, spec string) error {
 		return err
 	}
 	requested := strings.TrimSpace(os.Getenv("JABR_ZIG")) != ""
+	fromPin := false
 	if !requested {
 		// By default the pinned Zig release, so the build uses the Zig
 		// version Jabr is tested with; JABR_ZIG_DOWNLOAD=0 uses zig on PATH.
@@ -316,12 +317,16 @@ func buildNative(nativeDir, spec string) error {
 		}
 		if pinned != "" {
 			zig = pinned
+			fromPin = true
 		}
 	}
 	start := time.Now()
 	if !zigAvailable(zig) {
 		if requested {
 			return &requestedZigError{fmt.Errorf("the requested Zig %s (JABR_ZIG) was not found or is not executable", zig)}
+		}
+		if fromPin {
+			return fmt.Errorf("the pinned Zig %s from native/tools/fetch-zig is not executable; delete it to download it again, or set JABR_ZIG", zig)
 		}
 		return fmt.Errorf("JABR_ZIG_DOWNLOAD=0 turns off downloading Zig, and %s is not installed; install Zig 0.17+ or set JABR_ZIG", zig)
 	}

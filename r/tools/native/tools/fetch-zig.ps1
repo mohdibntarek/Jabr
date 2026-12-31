@@ -18,12 +18,6 @@ function Fail([string]$message, [int]$code = 1) {
     exit $code
 }
 
-$pins = Join-Path $PSScriptRoot 'zig-pins.txt'
-if (-not (Test-Path -LiteralPath $pins)) { Fail "missing $pins" }
-$lines = Get-Content -LiteralPath $pins | Where-Object { $_ -and -not $_.StartsWith('#') }
-$version = ($lines | Where-Object { $_ -match '^version\s' } | ForEach-Object { ($_ -split '\s+')[1] }) | Select-Object -First 1
-if (-not $version) { Fail "no version in $pins" }
-
 $flag = "$env:JABR_ZIG_DOWNLOAD".Trim().ToLowerInvariant()
 if ($flag -in @('0', 'false', 'no', 'off')) {
     # Callers then use zig on PATH.
@@ -31,6 +25,12 @@ if ($flag -in @('0', 'false', 'no', 'off')) {
 } elseif ($flag -notin @('', '1', 'true', 'yes', 'on')) {
     Fail "JABR_ZIG_DOWNLOAD=$env:JABR_ZIG_DOWNLOAD is not a boolean (use 1/true/yes/on or 0/false/no/off)"
 }
+
+$pins = Join-Path $PSScriptRoot 'zig-pins.txt'
+if (-not (Test-Path -LiteralPath $pins)) { Fail "missing $pins" }
+$lines = Get-Content -LiteralPath $pins | Where-Object { $_ -and -not $_.StartsWith('#') }
+$version = ($lines | Where-Object { $_ -match '^version\s' } | ForEach-Object { ($_ -split '\s+')[1] }) | Select-Object -First 1
+if (-not $version) { Fail "no version in $pins" }
 
 $machine = $env:PROCESSOR_ARCHITEW6432
 if (-not $machine) { $machine = $env:PROCESSOR_ARCHITECTURE }
@@ -49,6 +49,9 @@ $sha = $parts[2].ToLowerInvariant()
 
 $cache = $env:JABR_CACHE_DIR
 if (-not $cache) { $cache = Join-Path $env:LOCALAPPDATA 'jabr' }
+# Callers run the printed path from another directory, so it must be
+# absolute.
+$cache = [IO.Path]::GetFullPath($cache)
 $dest = Join-Path $cache "zig-$version-$platform"
 $zig = Join-Path $dest 'zig.exe'
 if (Test-Path -LiteralPath $zig -PathType Leaf) {
@@ -68,7 +71,7 @@ try {
     # pinned hash makes every source equally trustworthy.
     $sources = @()
     try {
-        $list = (Invoke-WebRequest -UseBasicParsing -Uri 'https://ziglang.org/download/community-mirrors.txt').Content
+        $list = (Invoke-WebRequest -UseBasicParsing -TimeoutSec 60 -Uri 'https://ziglang.org/download/community-mirrors.txt').Content
         if ($list -is [byte[]]) { $list = [Text.Encoding]::UTF8.GetString($list) }
         $sources = @($list -split "`n" | ForEach-Object { $_.Trim() } | Where-Object { $_ -like 'https://*' } | Get-Random -Count ([int]::MaxValue) | ForEach-Object { "$_/$archive" + '?source=jabr' })
     } catch { }
@@ -79,7 +82,8 @@ try {
     $ok = $false
     foreach ($url in $sources) {
         try {
-            Invoke-WebRequest -UseBasicParsing -Uri $url -OutFile $file
+            # A source that stalls is abandoned after 30 minutes.
+            Invoke-WebRequest -UseBasicParsing -TimeoutSec 1800 -Uri $url -OutFile $file
         } catch { continue }
         $got = (Get-FileHash -Algorithm SHA256 -LiteralPath $file).Hash.ToLowerInvariant()
         if ($got -eq $sha) { $ok = $true; break }
@@ -94,10 +98,17 @@ try {
         Fail "$archive did not contain zig.exe"
     }
     # Another process may have finished first; either copy is the same release.
+    # The rename is atomic, so a $dest without zig.exe is a leftover and is
+    # replaced.
     if (-not (Test-Path -LiteralPath $zig -PathType Leaf)) {
+        if (Test-Path -LiteralPath $dest) { Remove-Item -LiteralPath $dest -Recurse -Force }
         try { Move-Item -LiteralPath $top -Destination $dest } catch {
             if (-not (Test-Path -LiteralPath $zig -PathType Leaf)) { Fail "could not move Zig into ${dest}: $_" }
         }
+        # If another process created $dest in between, Move-Item nested this
+        # copy inside it; drop the duplicate.
+        $nested = Join-Path $dest ([IO.Path]::GetFileName($top))
+        if (Test-Path -LiteralPath $nested) { Remove-Item -LiteralPath $nested -Recurse -Force -ErrorAction SilentlyContinue }
     }
 } finally {
     Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue

@@ -10,7 +10,7 @@ matrix family runs the native Zig kernels.
 - **Julia 1.12+**
 - **Git 2.29+** to clone the repository (it uses Git's SHA-256 object format)
 - **Nothing else**: `Jabr.Zig` and `Float80`/`Float128` arithmetic build
-  `libjabr` with the Zig release Jabr pins (about 55 MB, downloaded once into
+  `libjabr` with the Zig release Jabr pins (about 55 MB, or 100 MB on Windows; downloaded once into
   the user cache and checked against its SHA-256 in
   `native/tools/zig-pins.txt`); set `ENV["JABR_ZIG"]` to use your own Zig 0.17+,
   or `ENV["JABR_ZIG_DOWNLOAD"] = "0"` to use the `zig` on `PATH`. A prebuilt

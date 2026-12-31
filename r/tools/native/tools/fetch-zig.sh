@@ -13,7 +13,7 @@
 #   JABR_CACHE_DIR        cache directory (default: the user cache dir/jabr)
 set -u
 
-here=$(cd "$(dirname "$0")" && pwd)
+here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 pins="$here/zig-pins.txt"
 
 fail() {
@@ -66,6 +66,12 @@ elif [ "$os" = macos ]; then
 else
   cache="${XDG_CACHE_HOME:-$HOME/.cache}/jabr"
 fi
+# Callers run the printed path from another directory, so it must be
+# absolute.
+case "$cache" in
+  /*) ;;
+  *) cache="$(pwd)/$cache" ;;
+esac
 dest="$cache/zig-$version-$platform"
 zig="$dest/zig"
 if [ -x "$zig" ]; then
@@ -73,32 +79,44 @@ if [ -x "$zig" ]; then
   exit 0
 fi
 
+# Check the tools up front, so a missing one is reported before anything
+# is downloaded.
+if command -v curl >/dev/null 2>&1; then
+  fetcher=curl
+elif command -v wget >/dev/null 2>&1; then
+  fetcher=wget
+else
+  fail "neither curl nor wget is installed, so Zig cannot be downloaded; install Zig $version and set JABR_ZIG"
+fi
+hasher=""
+for tool in sha256sum shasum sha256 openssl; do
+  if command -v "$tool" >/dev/null 2>&1; then
+    hasher=$tool
+    break
+  fi
+done
+[ -n "$hasher" ] || fail "no SHA-256 tool (sha256sum, shasum, sha256 or openssl) to verify the Zig download"
+
 mkdir -p "$cache" || fail "cannot create $cache"
 work=$(mktemp -d "$cache/.fetch.XXXXXX") || fail "cannot create a temporary directory in $cache"
-trap 'rm -rf "$work"' EXIT INT TERM
+trap 'rm -rf "$work"' EXIT
+trap 'exit 130' INT TERM
 
 download() { # url file
-  if command -v curl >/dev/null 2>&1; then
-    curl -fsSL --retry 2 --connect-timeout 20 -o "$2" "$1"
-  elif command -v wget >/dev/null 2>&1; then
-    wget -q -T 20 -O "$2" "$1"
-  else
-    fail "neither curl nor wget is installed, so Zig cannot be downloaded; install Zig $version and set JABR_ZIG"
-  fi
+  # A source that stalls (under 1 KB/s for a minute) is abandoned.
+  case "$fetcher" in
+    curl) curl -fsSL --retry 2 --connect-timeout 20 --speed-limit 1024 --speed-time 60 -o "$2" "$1" ;;
+    wget) wget -q -T 60 -O "$2" "$1" ;;
+  esac
 }
 
 sha256() { # file
-  if command -v sha256sum >/dev/null 2>&1; then
-    sha256sum "$1" | awk '{ print $1 }'
-  elif command -v shasum >/dev/null 2>&1; then
-    shasum -a 256 "$1" | awk '{ print $1 }'
-  elif command -v sha256 >/dev/null 2>&1; then
-    sha256 -q "$1"
-  elif command -v openssl >/dev/null 2>&1; then
-    openssl dgst -sha256 -r "$1" | awk '{ print $1 }'
-  else
-    fail "no SHA-256 tool (sha256sum, shasum, sha256 or openssl) to verify the Zig download"
-  fi
+  case "$hasher" in
+    sha256sum) sha256sum "$1" | awk '{ print $1 }' ;;
+    shasum) shasum -a 256 "$1" | awk '{ print $1 }' ;;
+    sha256) sha256 -q "$1" ;;
+    openssl) openssl dgst -sha256 -r "$1" | awk '{ print $1 }' ;;
+  esac
 }
 
 # The Zig project asks automated downloaders to prefer its community
@@ -136,8 +154,15 @@ fi
 top="$work/x/${archive%.tar.xz}"
 [ -x "$top/zig" ] || fail "$archive did not contain ${archive%.tar.xz}/zig"
 # Another process may have finished first; either copy is the same release.
+# The rename is atomic, so a $dest without an executable zig is a leftover
+# (e.g. a hand-edited cache) and is replaced.
 if [ ! -x "$zig" ]; then
+  [ -e "$dest" ] && rm -rf "$dest"
   mv "$top" "$dest" 2>/dev/null || [ -x "$zig" ] || fail "could not move Zig into $dest"
+  # If another process created $dest in between, mv nested this copy
+  # inside it; drop the duplicate.
+  nested="$dest/${archive%.tar.xz}"
+  [ -d "$nested" ] && rm -rf "$nested"
 fi
 [ -x "$zig" ] || fail "could not install Zig into $dest"
 printf '%s\n' "$zig"

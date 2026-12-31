@@ -11,7 +11,7 @@ the C ABI in `native/include/jabr.h`.
   `module-info.java`)
 - **Kotlin compiler 1.9+** (`kotlinc`)
 - **Nothing else**: the first use builds `libjabr` with the Zig release Jabr
-  pins (about 55 MB, downloaded once into the user cache and checked against its
+  pins (about 55 MB, or 100 MB on Windows; downloaded once into the user cache and checked against its
   SHA-256 in `native/tools/zig-pins.txt`); set `JABR_ZIG` to use your own Zig
   0.17+, or `JABR_ZIG_DOWNLOAD=0` to use the `zig` on `PATH`. A prebuilt library
   can be selected with `JABR_LIB`.

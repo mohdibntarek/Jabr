@@ -238,8 +238,9 @@ def fetch_zig(native, verbose=True):
     reuses the per-user cached copy or downloads the archive, verifies it
     against the pinned SHA-256, and prints the Zig path. Returns None when
     ``JABR_ZIG_DOWNLOAD=0`` turns downloading off (the caller then uses
-    ``zig`` on PATH); any other failure is an error. The script's progress
-    and error messages go straight to stderr.
+    ``zig`` on PATH); any other failure is an error. With ``verbose`` the
+    script's progress messages go straight to stderr; otherwise they are
+    shown only in the error when fetching fails.
     """
     tools = Path(native) / "tools"
     if sys.platform.startswith("win"):
@@ -255,7 +256,12 @@ def fetch_zig(native, verbose=True):
             "missing; set JABR_ZIG to a Zig 0.17+ binary"
         )
     try:
-        proc = subprocess.run(cmd, stdout=subprocess.PIPE, text=True)
+        proc = subprocess.run(
+            cmd,
+            stdout=subprocess.PIPE,
+            stderr=None if verbose else subprocess.PIPE,
+            text=True,
+        )
     except OSError as exc:
         raise RuntimeError(
             f"cannot build libjabr: could not run {script}: {exc}"
@@ -264,10 +270,14 @@ def fetch_zig(native, verbose=True):
         return None
     lines = proc.stdout.strip().splitlines()
     if proc.returncode != 0 or not lines:
+        if verbose:
+            detail = " (see the fetch-zig messages above)"
+        else:
+            detail = ": " + (proc.stderr or "").strip()
         raise RuntimeError(
-            "cannot build libjabr: getting the pinned Zig failed (see the "
-            "fetch-zig messages above); set JABR_ZIG to an installed Zig 0.17+, "
-            "or JABR_ZIG_DOWNLOAD=0 to use `zig` on PATH"
+            f"cannot build libjabr: getting the pinned Zig failed{detail}; set "
+            "JABR_ZIG to an installed Zig 0.17+, or JABR_ZIG_DOWNLOAD=0 to use "
+            "`zig` on PATH"
         )
     return lines[-1].strip()
 
@@ -311,6 +321,16 @@ def build_library(types=None, zig=None, force=True, verbose=True):
             spec = normalize_types(",".join(sorted(have | set(spec.split(",")))))
         if library_is_fresh(spec, native, exact=True):
             return native_lib_path(native)
+    # Parsed like every boolean setting: a typo is an error, not ignored.
+    raw_verbose = os.environ.get("JABR_VERBOSE") or ""
+    flag = raw_verbose.strip().lower()
+    if flag in ("0", "false", "no", "off"):
+        verbose = False
+    elif flag not in ("", "1", "true", "yes", "on"):
+        raise ValueError(
+            f"JABR_VERBOSE={raw_verbose!r} is not a boolean "
+            "(use 1/true/yes/on or 0/false/no/off)"
+        )
     requested = zig or (os.environ.get("JABR_ZIG") or "").strip() or None
     if requested:
         zig_exe = find_zig(zig)
@@ -331,16 +351,6 @@ def build_library(types=None, zig=None, force=True, verbose=True):
             "cannot build libjabr: JABR_ZIG_DOWNLOAD=0 turns off downloading "
             "Zig, and no `zig` is on PATH. Install Zig 0.17+ (or set JABR_ZIG), "
             "or set JABR_LIB to an existing libjabr shared library."
-        )
-    # Parsed like every boolean setting: a typo is an error, not ignored.
-    raw_verbose = os.environ.get("JABR_VERBOSE") or ""
-    flag = raw_verbose.strip().lower()
-    if flag in ("0", "false", "no", "off"):
-        verbose = False
-    elif flag not in ("", "1", "true", "yes", "on"):
-        raise ValueError(
-            f"JABR_VERBOSE={raw_verbose!r} is not a boolean "
-            "(use 1/true/yes/on or 0/false/no/off)"
         )
     if verbose:
         print(f"Jabr: building libjabr ({spec}) in {native}", file=sys.stderr)
