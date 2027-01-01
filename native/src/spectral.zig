@@ -12,43 +12,6 @@
 //!     reflector accumulation for the singular vector factors.
 
 const std = @import("std");
-const builtin = @import("builtin");
-
-/// Scoped flush-to-zero/denormals-are-zero for the iterative spectral
-/// kernels (x86-64 SSE; no-op elsewhere). Their inputs are pre-scaled to a
-/// unit-order norm, so subnormal intermediates (~1e-38 relative in f32)
-/// lie far below every deflation threshold, yet x86 computes with them
-/// ~100x slower: converging f32 Schur/QR sweeps spent most of their time
-/// on subnormal operands. The previous MXCSR is restored on exit.
-const FlushSubnormals = struct {
-    saved: u32,
-
-    inline fn enter() FlushSubnormals {
-        var g = FlushSubnormals{ .saved = 0 };
-        if (comptime builtin.cpu.arch == .x86_64) {
-            asm volatile ("stmxcsr (%[p])"
-                :
-                : [p] "r" (&g.saved),
-                : .{ .memory = true });
-            var flushed: u32 = g.saved | 0x8040; // FTZ | DAZ
-            asm volatile ("ldmxcsr (%[p])"
-                :
-                : [p] "r" (&flushed),
-                : .{ .memory = true });
-        }
-        return g;
-    }
-
-    inline fn leave(self: FlushSubnormals) void {
-        if (comptime builtin.cpu.arch == .x86_64) {
-            var v = self.saved;
-            asm volatile ("ldmxcsr (%[p])"
-                :
-                : [p] "r" (&v),
-                : .{ .memory = true });
-        }
-    }
-};
 const jabr = @import("jabr.zig");
 const FactorOps = @import("factor_ops.zig").FactorOps;
 const fact = @import("factorizations.zig");
@@ -308,8 +271,6 @@ fn tridiagQR(
     ldU: usize,
     threads_ignored: usize,
 ) jabr.Error!void {
-    const ftz = FlushSubnormals.enter();
-    defer ftz.leave();
     _ = threads_ignored;
     const ro = FactorOps(R);
     const n = d.len;
@@ -916,8 +877,6 @@ fn tridiagDC(
     n: usize,
     threads: usize,
 ) jabr.Error!void {
-    const ftz = FlushSubnormals.enter();
-    defer ftz.leave();
     const ro = FactorOps(R);
     if (n <= 1) {
         if (n == 1) u[0] = ro.one();
@@ -1759,13 +1718,6 @@ fn realSchurQRTiled(
 ) jabr.Error!void {
     if (z) |zp| fillIdentity(R, zp, n, n, ldz, 0, 1);
     if (n <= 1) return;
-    const ftz = FlushSubnormals.enter();
-    defer ftz.leave();
-    // Without Z only the eigenvalues are wanted: as LAPACK dlahqr with
-    // wantt = false, transformations touch only the active window
-    // [istart, istop); entries coupling it to other windows never affect
-    // the eigenvalues of the block-triangular H.
-    const wantt = z != null;
     const d = try t8FromMatrix(R, allocator, h, n);
     defer allocator.free(d);
     const nt = (n + 7) >> 3;
@@ -1834,10 +1786,8 @@ fn realSchurQRTiled(
                 d[t8Idx(nt, i - 1, i)] = res.b;
                 d[t8Idx(nt, i, i - 1)] = res.c;
                 d[t8Idx(nt, i, i)] = res.d;
-                if (wantt) {
-                    if (i + 2 <= n) t8PairRows(R, d.ptr, nt, i - 1, i + 1, n, res.cs, res.sn);
-                    if (i > 1) t8PairCols(R, d.ptr, nt, i - 1, 0, i - 1, res.cs, res.sn);
-                }
+                if (i + 2 <= n) t8PairRows(R, d.ptr, nt, i - 1, i + 1, n, res.cs, res.sn);
+                if (i > 1) t8PairCols(R, d.ptr, nt, i - 1, 0, i - 1, res.cs, res.sn);
                 if (z) |zp| {
                     var r: usize = 0;
                     while (r < n) : (r += 1) {
@@ -1904,8 +1854,6 @@ fn realSchurQRTiled(
                 }
             }
         }
-        const row_end = if (wantt) n else istop;
-        const col_start = if (wantt) 0 else istart;
         i = istart2;
         while (i + 2 <= istop) : (i += 1) {
             const nr = @min(@as(usize, 3), istop - i);
@@ -1932,11 +1880,11 @@ fn realSchurQRTiled(
             if (nr == 3) {
                 const v3 = v[2];
                 const t3 = t1 * v3;
-                t8Rows3(R, d.ptr, nt, i, v2, v3, t1, t2, t3, i, row_end);
-                t8Cols3(R, d.ptr, nt, i, v2, v3, t1, t2, t3, col_start, @min(i + 4, istop));
+                t8Rows3(R, d.ptr, nt, i, v2, v3, t1, t2, t3, i, n);
+                t8Cols3(R, d.ptr, nt, i, v2, v3, t1, t2, t3, 0, @min(i + 4, istop));
             } else {
-                t8Rows2(R, d.ptr, nt, i, v2, t1, t2, i, row_end);
-                t8Cols2(R, d.ptr, nt, i, v2, t1, t2, col_start, @min(i + 3, istop));
+                t8Rows2(R, d.ptr, nt, i, v2, t1, t2, i, n);
+                t8Cols2(R, d.ptr, nt, i, v2, t1, t2, 0, @min(i + 3, istop));
             }
             if (z) |zp| {
                 var r: usize = 0;
@@ -2130,10 +2078,6 @@ fn schurEigenvectors(
         for (yw, y) |x, *o| o.* = .{ .re = @floatCast(x.re), .im = @floatCast(x.im) };
         return y;
     }
-    // Back-substitution components decay geometrically; against unit-norm
-    // columns subnormal parts are irrelevant but slow (see FlushSubnormals).
-    const ftz = FlushSubnormals.enter();
-    defer ftz.leave();
     const ops = FactorOps(C);
     const ro = FactorOps(R);
     const zero = ops.zero();
@@ -2488,8 +2432,6 @@ fn schurQR(
     ldz: usize,
     want_z: bool,
 ) !void {
-    const ftz = FlushSubnormals.enter();
-    defer ftz.leave();
     const ops = FactorOps(C);
     const R = ops.RealScalar;
     const ro = FactorOps(R);
@@ -2607,13 +2549,9 @@ fn schurQR(
             const y = if (k == l) ht[k + (k + 1) * ld] else ht[(k - 1) + (k + 1) * ld];
             const gs = givensC(C, x, y);
             const c0 = if (k > 0) k - 1 else 0;
-            // Eigenvalues only (no Z): as zlahqr with wantt = false, keep
-            // the rotations inside the active window [l, m).
-            const c_end = if (want_z) n else m;
-            rotColsC(C, ht.ptr + k * ld + c0, ht.ptr + (k + 1) * ld + c0, c_end - c0, gs.c, ops.conj(gs.s));
+            rotColsC(C, ht.ptr + k * ld + c0, ht.ptr + (k + 1) * ld + c0, n - c0, gs.c, ops.conj(gs.s));
             const r1 = @min(k + 3, m);
-            const r0 = if (want_z) 0 else l;
-            rightRotStridedC(C, ht.ptr + r0 * ld, ld, k, k + 1, r1 - r0, gs.c, gs.s);
+            rightRotStridedC(C, ht.ptr, ld, k, k + 1, r1, gs.c, gs.s);
             if (want_z) rotColsC(C, z.? + k * ldz, z.? + (k + 1) * ldz, n, gs.c, gs.s);
         }
     }
@@ -2833,8 +2771,6 @@ fn bidiagQR(
     vb: ?[*]R,
     n: usize,
 ) jabr.Error!void {
-    const ftz = FlushSubnormals.enter();
-    defer ftz.leave();
     if (comptime R == f16 or R == f32) {
         // Low-precision QR sweeps lose about n eps; iterate f16 in f32 and
         // f32 in f64 (as the Julia family does), then round back.
