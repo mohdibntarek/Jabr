@@ -108,7 +108,10 @@ type Matrix(inner: Jabr.Matrix) =
             raise (Jabr.JabrException("Matrix division: division by zero", 4, 0L, null))
         a * (1.0 / s)
 
-/// Compressed sparse column (CSC, 0-based) double-precision matrix.
+/// Compressed sparse column (CSC, 0-based) double-precision matrix. The
+/// constructor copies its arrays and sorts unsorted row indices within each
+/// column (values permuted along); a duplicate row index within a column throws
+/// (only FromTriplets sums duplicates).
 type SparseMatrix(inner: Jabr.SparseMatrix) =
     new(rows: int, cols: int, colPtr: int[], rowVal: int[], nzVal: double[]) =
         SparseMatrix(new Jabr.SparseMatrix(rows, cols, colPtr, rowVal, nzVal))

@@ -59,7 +59,7 @@ fmt.Println(C.At(0, 0), C.At(1, 1)) // 4 11
 `ws.Mul` accepts row- or column-major matrices and zero-copy transposes. It
 uses the Zig GEMM kernel for dense operands; structured and packed kernels are
 available through the explicit BLAS methods below. Factorizations are
-documented on the [Dense factorizations](factorizations.md) page.
+documented on the [Factorizations](factorizations.md) page.
 
 ```go
 A, _ := jabr.NewMatrixFromSlice([]float64{4, 1, 1, 3}, 2, 2)
@@ -204,7 +204,7 @@ if jabr.IsNotPositiveDefinite(err) {
 
 Factorization options with checks disabled (`NoCheck: true`) return a partial
 factor and record the first bad pivot in `Info()` instead of returning an
-error; see [Dense factorizations](factorizations.md).
+error; see [Factorizations](factorizations.md).
 
 ## Why no separate BLAS module?
 

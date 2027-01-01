@@ -1,4 +1,4 @@
-# Dense factorizations and eigen/SVD
+# Factorizations and eigen/SVD
 
 This page documents the WebAssembly frontend (`loadJabr({ target: "frontend" })`). The API is identical to the JavaScript wrapper; see the [WebAssembly quick start](index.md) for building and loading `jabr.wasm`.
 
@@ -138,3 +138,58 @@ console.log(F.reconstruct().toArray());
 
 An iteration that does not converge throws `ConvergenceError` (a
 `LinAlgError`).
+
+## Sparse factorizations
+
+`jabr.sparseCholesky(S, { check })`, `jabr.sparseLdlt(S)`, `jabr.sparseLU(S)`
+and `jabr.sparseQR(S)` (aliases `sparseLDLT`, `sparseLu`, `sparseQr`) factor a
+sparse matrix once into an opaque native handle and then solve any number of
+right-hand sides, on the frontend WASI and backend native targets alike.
+
+**Input.** Build a `SparseMatrixCSC` (exported as `SparseCSC` too) with
+`jabr.sparse(rows, cols, colptr, rowval, values, options)`, the Julia-style
+`jabr.sparse(colptr, rowval, values, rows, cols)`, an object
+`{ rows, cols, colptr, rowval, values }`, or `jabr.sparse(denseMatrix)` (its
+nonzeros). The factor functions also accept these inputs directly. Indices are
+**0-based**; pass `{ oneBased: true }` (or `{ indexBase: 1 }`) for 1-based
+`colptr`/`rowval`. `colptr` has `cols + 1` entries ending at `nnz` and every
+row index must be in range. Row indices may be unsorted within a column: the
+matrix stores its own sorted copy (values permuted along), so the input arrays
+are never modified. A duplicate row index within a column throws
+`InvalidArgument`; entries are never summed. `options.dtype` is `"f32"`,
+`"f64"`, `"c32"` or `"c64"` (complex values are `{ re, im }`; inferred from the
+values otherwise).
+
+| Call | Factorization | Input |
+|---|---|---|
+| `jabr.sparseCholesky(S, { check = true })` | `A = L Lᴴ` | square Hermitian positive definite; reads only the lower triangle (diagonal included), so the full matrix or its lower triangle may be passed; upper-triangle-only storage throws `InvalidArgument` |
+| `jabr.sparseLdlt(S)` | `A = L D Lᴴ`, unpivoted | square symmetric/Hermitian, lower triangle as for Cholesky; no 2×2 or symmetric pivoting, so a zero pivot throws `SingularError` even for a nonsingular indefinite matrix |
+| `jabr.sparseLU(S)` | `A = P L U` | square, partial pivoting |
+| `jabr.sparseQR(S)` | Householder QR | `rows >= cols`; tall systems are solved in the least-squares sense (not rank revealing) |
+
+`F.solve(b)` takes a vector (array, typed array or `JabrVector`) or a matrix
+(solved column by column). `F.free()` (aliases `delete()`, `dispose()`,
+`Symbol.dispose`) releases the handle; closing the owning `Jabr` instance
+releases all its factors, and solving a freed factor throws `InvalidArgument`.
+Failures throw `PosDefError` (checked Cholesky), `SingularError`,
+`DimensionMismatch` or `InvalidArgument`. With `{ check: false }`, Cholesky
+replaces non-positive pivots instead of failing: `F.info` is the 1-based column
+of the first such pivot and `F.issuccess` is `false`; such a factor does not
+represent `A` and its solves are meaningless.
+
+```js
+// Lower triangle of [[4, 1, 0], [1, 4, 1], [0, 1, 4]], 0-based CSC.
+const S = jabr.sparse(3, 3, [0, 2, 4, 5], [0, 1, 1, 2, 2], [4, 1, 4, 1, 4]);
+const F = jabr.sparseCholesky(S);
+console.log(F.solve([1, 2, 3]).toArray()); // [0.1786, 0.2857, 0.6786]
+F.free();
+
+const T = jabr.sparse(4, 2, [0, 4, 7], [0, 1, 2, 3, 1, 2, 3], [1, 1, 1, 1, 1, 2, 3]);
+const Q = jabr.sparseQR(T);
+console.log(Q.solve([1, 2, 2, 4]).toArray()); // least squares: [0.9, 0.9]
+Q.free();
+
+const U = jabr.sparseCholesky(jabr.sparse(2, 2, [0, 1, 2], [0, 1], [1, -1]), { check: false });
+console.log(U.info, U.issuccess); // 2, false
+U.free();
+```

@@ -1,4 +1,4 @@
-# Dense factorizations (C# / .NET)
+# Factorizations (C# / .NET)
 
 ## Entry points
 
@@ -74,5 +74,59 @@ with `IsSingular`/`IsNotPositiveDefinite`; inspect `Success`/`Info` for
 detailed status. Eigen input must be square (status 2), and a non-converging
 eigen or SVD iteration throws with `IsNoConvergence` (status 7). Asking for
 vectors from a values-only result throws `JabrException`.
+
+## Sparse factorizations
+
+`SparseCholeskyFactor`, `SparseLDLTFactor`, `SparseLUFactor` and
+`SparseQRFactor` (also `ws.SparseCholesky(a, check)`, `ws.SparseLdlt(a)`,
+`ws.SparseLu(a)`, `ws.SparseQr(a)`) factor a double-precision `SparseMatrix`
+once into an opaque native handle and then solve any number of right-hand
+sides.
+
+**Input.** `new SparseMatrix(rows, cols, colPtr, rowVal, nzVal)` copies and
+validates 0-based CSC arrays: `colPtr` has `cols + 1` entries starting at 0 and
+ending at `nzVal.Length`, and every row index is in `[0, rows)`. Row indices
+may be unsorted within a column; the copies are sorted (values permuted along),
+so the caller's arrays are never modified. A duplicate row index within a
+column throws `JabrException` (status 4): entries are never summed.
+`SparseMatrix.FromTriplets(rows, cols, rowIdx, colIdx, values)` (or an array of
+`(Row, Col, Value)` tuples) accepts entries in any order and does sum
+duplicates; `SparseMatrix.FromDense(a)` keeps the nonzeros of a `Matrix`.
+
+| Call | Factorization | Input |
+|---|---|---|
+| `new SparseCholeskyFactor(a, check: true)` | `A = L Lᵀ` | square symmetric positive definite; reads only the lower triangle (diagonal included), so the full matrix or its lower triangle may be passed; upper-triangle-only storage throws (status 4) |
+| `new SparseLDLTFactor(a)` | `A = L D Lᵀ`, unpivoted | square symmetric, lower triangle as for Cholesky; no 2×2 or symmetric pivoting, so a zero pivot throws with `IsSingular` even for a nonsingular indefinite matrix |
+| `new SparseLUFactor(a)` | `A = P L U` | square, partial pivoting |
+| `new SparseQRFactor(a)` | Householder QR | `Rows >= Cols`; tall systems are solved in the least-squares sense (not rank revealing) |
+
+Factors implement `IDisposable`: `Dispose()`/`Close()` free the handle (a
+finalizer frees it otherwise), and solving a disposed factor throws.
+`Solve(double[])`, `Solve(Matrix)` and `Solve(double[,])` (column by column)
+support repeated solves; `Success`, `Info`, `Rows` and `Cols` describe the
+factor. Failures throw `JabrException` (`IsNotPositiveDefinite`, `IsSingular`,
+status 2 for dimension errors, 4 for invalid input). With `check: false`,
+Cholesky replaces non-positive pivots instead of failing: `Info` is the 1-based
+column of the first such pivot and `Success` is `false`; such a factor does not
+represent `A` and its solves are meaningless.
+
+```csharp
+using Jabr;
+
+// Lower triangle of [[4, 1, 0], [1, 4, 1], [0, 1, 4]], 0-based CSC.
+var a = new SparseMatrix(3, 3, new[] { 0, 2, 4, 5 }, new[] { 0, 1, 1, 2, 2 },
+    new[] { 4.0, 1.0, 4.0, 1.0, 4.0 });
+using (var chol = new SparseCholeskyFactor(a))
+    Console.WriteLine(string.Join(", ", chol.Solve(new[] { 1.0, 2.0, 3.0 }))); // 0.1786, 0.2857, 0.6786
+
+var t = new SparseMatrix(4, 2, new[] { 0, 4, 7 }, new[] { 0, 1, 2, 3, 1, 2, 3 },
+    new[] { 1.0, 1.0, 1.0, 1.0, 1.0, 2.0, 3.0 });
+using (var qr = new SparseQRFactor(t))
+    Console.WriteLine(string.Join(", ", qr.Solve(new[] { 1.0, 2.0, 2.0, 4.0 }))); // least squares: 0.9, 0.9
+
+var d = new SparseMatrix(2, 2, new[] { 0, 1, 2 }, new[] { 0, 1 }, new[] { 1.0, -1.0 });
+using (var u = new SparseCholeskyFactor(d, check: false))
+    Console.WriteLine($"{u.Info} {u.Success}"); // 2 False
+```
 
 Next: [NumPy-style API](numpy.md).

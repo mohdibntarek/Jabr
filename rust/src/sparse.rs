@@ -26,7 +26,8 @@ fn dim_error(op: &'static str, msg: impl Into<String>) -> Error {
 /// A validated 0-based compressed sparse column (CSC) matrix.
 ///
 /// Column `j` occupies `colptr[j]..colptr[j+1]` in `rowval` and `values`, and
-/// row indices are strictly ascending inside every column.
+/// row indices are strictly ascending inside every column (constructors sort
+/// unsorted columns and reject duplicate row indices).
 #[derive(Clone, Debug, PartialEq)]
 pub struct SparseMatrix<T: Scalar> {
     rows: usize,
@@ -38,6 +39,10 @@ pub struct SparseMatrix<T: Scalar> {
 
 impl<T: Scalar> SparseMatrix<T> {
     /// Builds a validated CSC matrix from its arrays, taking ownership.
+    /// Row indices may be unsorted inside a column; each column is sorted
+    /// (values permuted along). Duplicate row indices in a column are
+    /// rejected with `InvalidArgument`, never summed (use
+    /// [`SparseMatrix::from_triplets`] to sum duplicates).
     pub fn from_csc(
         rows: usize,
         cols: usize,
@@ -45,15 +50,47 @@ impl<T: Scalar> SparseMatrix<T> {
         rowval: Vec<usize>,
         values: Vec<T>,
     ) -> Result<Self, Error> {
-        let mat = Self {
+        let mut mat = Self {
             rows,
             cols,
             colptr,
             rowval,
             values,
         };
+        mat.sort_columns();
         mat.validate("SparseMatrix::from_csc")?;
         Ok(mat)
+    }
+
+    /// Sorts each column's row indices (permuting values along) when the
+    /// column structure is well formed; malformed input is left for
+    /// `validate` to report.
+    fn sort_columns(&mut self) {
+        let nnz = self.rowval.len();
+        if self.cols == usize::MAX
+            || self.colptr.len() != self.cols + 1
+            || self.values.len() != nnz
+        {
+            return;
+        }
+        let mut perm: Vec<usize> = Vec::new();
+        for j in 0..self.cols {
+            let (start, end) = (self.colptr[j], self.colptr[j + 1]);
+            if end < start || end > nnz {
+                return;
+            }
+            let seg = &self.rowval[start..end];
+            if seg.windows(2).all(|w| w[0] < w[1]) {
+                continue;
+            }
+            perm.clear();
+            perm.extend(start..end);
+            perm.sort_by_key(|&p| self.rowval[p]);
+            let rows: Vec<usize> = perm.iter().map(|&p| self.rowval[p]).collect();
+            let vals: Vec<T> = perm.iter().map(|&p| self.values[p]).collect();
+            self.rowval[start..end].copy_from_slice(&rows);
+            self.values[start..end].copy_from_slice(&vals);
+        }
     }
 
     /// Alias for [`SparseMatrix::from_csc`].
@@ -183,7 +220,14 @@ impl<T: Scalar> SparseMatrix<T> {
                         ),
                     ));
                 }
-                if !first && r <= last {
+                if !first && r == last {
+                    return Err(Error::new(
+                        op,
+                        Status::InvalidArgument,
+                        format!("duplicate row index {r} in column {j}"),
+                    ));
+                }
+                if !first && r < last {
                     return Err(Error::new(
                         op,
                         Status::InvalidArgument,

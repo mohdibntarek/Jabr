@@ -70,44 +70,26 @@
     }
   }
   if (need_fix) {
-    new_values <- if (type == "complex") complex(0) else numeric(0)
-    new_rowval <- integer(0)
-    new_colptr <- numeric(ncol + 1L)
-    new_colptr[1L] <- 0
-    total <- 0
+    # Sort each column's rows (values permuted along); duplicates are errors.
+    rowval <- as.numeric(rowval)
     for (j in seq_len(ncol)) {
       start <- colptr[j] + 1
       end <- colptr[j + 1L]
-      if (end >= start) {
-        seg_i <- rowval[start:end]
-        seg_v <- values[start:end]
+      if (end > start) {
+        idx <- start:end
+        seg_i <- rowval[idx]
         ord <- order(seg_i)
         sr <- seg_i[ord]
-        sv <- seg_v[ord]
-        keep <- c(TRUE, sr[-1L] != sr[-length(sr)])
-        starts <- which(keep)
-        if (length(starts) == length(sr)) {
-          ur <- sr
-          uv <- sv
-        } else {
-          ur <- sr[starts]
-          ends <- c(starts[-1L] - 1L, length(sr))
-          uv <- if (type == "complex") {
-            complex(length(starts))
-          } else {
-            numeric(length(starts))
-          }
-          for (k in seq_along(starts)) uv[k] <- sum(sv[starts[k]:ends[k]])
+        if (any(diff(sr) == 0)) {
+          stop(sprintf(
+            "column %d has a duplicate row index (duplicates are not summed)",
+            j
+          ), call. = FALSE)
         }
-        new_rowval <- c(new_rowval, as.integer(ur))
-        new_values <- c(new_values, uv)
-        total <- total + length(ur)
+        rowval[idx] <- sr
+        values[idx] <- values[idx][ord]
       }
-      new_colptr[j + 1L] <- total
     }
-    rowval <- new_rowval
-    values <- new_values
-    colptr <- new_colptr
   }
   list(
     values = values, rowval = rowval, colptr = colptr,

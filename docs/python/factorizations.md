@@ -1,4 +1,4 @@
-# Dense factorizations and eigen/SVD
+# Factorizations and eigen/SVD
 
 Factor objects mirror the Zig/Julia API while exposing row-major NumPy arrays
 and 0-based permutations/pivots. Each constructor validates its input, copies
@@ -154,3 +154,64 @@ Dense factorization inputs accept the same array-like objects as the rest of
 the package (NumPy arrays, Fortran/strided views, PyTorch CPU tensors, SciPy
 sparse matrices, ...). Complex Cholesky requires a complex build of `libjabr`;
 see [Arrays and interop](arrays.md#supported-scalar-types).
+
+## Sparse factorizations
+
+`SparseCholeskyFactor`, `SparseLDLTFactor`, `SparseLUFactor` and
+`SparseQRFactor` factor a sparse matrix once into an opaque native handle and
+then solve any number of right-hand sides.
+
+**Input.** Each constructor accepts a SciPy sparse matrix/array (converted with
+`tocsc()`), a `jabr.SparseCSC`, or a dense 2-D array (its nonzeros are used).
+`jabr.SparseCSC(data, indices, indptr, shape)` (aliases `values`, `rowval`,
+`colptr`) and `jabr.as_sparse_csc(a)` build the 0-based CSC container
+directly. The CSC rules are the same for every input:
+
+- indices are **0-based**; `indptr` has `cols + 1` entries, starts at 0 and
+  ends at `nnz`, and every row index lies in `[0, rows)`;
+- row indices may be unsorted within a column: they are sorted (values permuted
+  along) on a copy, so the caller's arrays are never modified;
+- a duplicate row index within a column raises `jabr.InvalidArgument`; entries
+  are never summed. This includes SciPy CSC/CSR matrices in non-canonical form
+  (call `sum_duplicates()` first). A SciPy COO matrix is converted by SciPy,
+  which sums its duplicates.
+
+Values use the usual dtype promotion (`float32`, `float64`, `complex64`,
+`complex128`, as built into `libjabr`); `dtype=` forces one.
+
+| Constructor | Factorization | Input |
+|---|---|---|
+| `SparseCholeskyFactor(a, check=True)` | `A = L Lᴴ` | square Hermitian positive definite; reads only the lower triangle (diagonal included), so the full matrix or its lower triangle may be passed; upper-triangle-only storage raises `InvalidArgument` |
+| `SparseLDLTFactor(a)` | `A = L D Lᴴ`, unpivoted | square symmetric/Hermitian, lower triangle as for Cholesky; no 2×2 or symmetric pivoting, so a zero pivot raises `SingularError` even for a nonsingular indefinite matrix |
+| `SparseLUFactor(a)` | `A = P L U` | square, partial pivoting |
+| `SparseQRFactor(a)` | Householder QR | `rows >= cols`; tall systems are solved in the least-squares sense (not rank revealing) |
+
+All constructors also take `workspace=None`, `threads=None` and `dtype=None`.
+`F.solve(b)` accepts a vector or a matrix (solved column by column) and
+`F.ldiv(b)` solves in place; only `trans="N"` is supported. `F.close()` (or a
+`with` block) frees the handle early; otherwise it is freed when the factor is
+garbage collected, and solving a closed factor raises `InvalidArgument`.
+
+Failures raise `PosDefError` (checked Cholesky), `SingularError`,
+`DimensionMismatch` or `InvalidArgument`. With `check=False`, Cholesky replaces
+non-positive pivots instead of failing: the factor is returned, `F.info` is the
+1-based column of the first such pivot and `F.issuccess()` is false. Such a
+factor does not represent `a` and its solves are meaningless.
+
+```python
+import numpy as np
+import jabr
+
+# Lower triangle of [[4, 1, 0], [1, 4, 1], [0, 1, 4]], 0-based CSC.
+A = jabr.SparseCSC([4.0, 1.0, 4.0, 1.0, 4.0], [0, 1, 1, 2, 2], [0, 2, 4, 5], (3, 3))
+with jabr.SparseCholeskyFactor(A) as F:
+    print(F.solve(np.array([1.0, 2.0, 3.0])))   # [0.1786 0.2857 0.6786]
+
+T = np.array([[1.0, 0.0], [1.0, 1.0], [1.0, 2.0], [1.0, 3.0]])
+with jabr.SparseQRFactor(T) as Q:
+    print(Q.solve(np.array([1.0, 2.0, 2.0, 4.0])))   # least squares: [0.9 0.9]
+
+F = jabr.SparseCholeskyFactor(np.diag([1.0, -1.0]), check=False)
+print(F.info, F.issuccess())   # 2 False
+F.close()
+```

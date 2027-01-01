@@ -51,4 +51,4 @@ target to load `libjabr` with `dlopen` and expose Swift-friendly f64 wrappers.
 Invalid dimensions or native failures throw `JabrError`; inspect `status`,
 `info`, `isSingular`, `isNotPositiveDefinite` and `isNoConvergence`.
 
-Next: [Dense factorizations](factorizations.md).
+Next: [Factorizations](factorizations.md).

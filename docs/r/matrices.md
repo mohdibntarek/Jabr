@@ -20,7 +20,7 @@ copy-on-modify semantics.
   raise an R error.
 - **Return values:** every `jabr_*` function returns a new R object. Factor
   constructors return list-like factor objects (see
-  [Dense factorizations](factorizations.md)). Explicit output arguments such
+  [Factorizations](factorizations.md)). Explicit output arguments such
   as `C` in `jabr_gemm` or `out` in `jabr_numpy$matmul` are still returned as
   new matrices/vectors.
 
@@ -92,7 +92,7 @@ stopifnot(jabr_dotc(c(1i, 2), c(3, 4)) == 8 - 3i)
 
 Solves, norms, determinants, inverses and factorization objects are covered
 in [Operations and workspaces](operations.md) and
-[Dense factorizations](factorizations.md). Explicit BLAS operations, including
+[Factorizations](factorizations.md). Explicit BLAS operations, including
 band and packed storage, are covered in [BLAS calls](blas.md).
 
 ## Complex matrices

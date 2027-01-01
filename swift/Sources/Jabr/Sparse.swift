@@ -2,6 +2,9 @@ import Foundation
 import CJabrShim
 
 /// Compressed sparse column matrix with 0-based indices and Double values.
+/// Row indices may be unsorted within a column: the initializer stores each
+/// column sorted (values permuted along). A duplicate row index within a
+/// column is a precondition failure; duplicates are never summed.
 public struct SparseMatrix: Equatable {
     public let rows: Int
     public let cols: Int
@@ -16,25 +19,37 @@ public struct SparseMatrix: Equatable {
         precondition(rowval.count == values.count, "rowval and values length mismatch")
         precondition(colptr[cols] == values.count, "colptr[cols] must equal nnz")
         var prev = 0
+        var rv = rowval
+        var vx = values
         for j in 0..<cols {
             let start = colptr[j]
             let end = colptr[j + 1]
             precondition(start == prev && end >= start && end <= rowval.count,
                          "colptr must be nondecreasing and bounded by nnz")
             prev = end
-            var last = -1
+            var sorted = true
             for p in start..<end {
                 let r = rowval[p]
                 precondition(r >= 0 && r < rows, "row index out of range")
-                precondition(r > last, "row indices must be sorted ascending in each column")
-                last = r
+                if p > start && r <= rowval[p - 1] { sorted = false }
+            }
+            if sorted { continue }
+            // Sort this column of the copies by row, permuting values along.
+            let order = (start..<end).sorted { rowval[$0] < rowval[$1] }
+            for (k, p) in order.enumerated() {
+                rv[start + k] = rowval[p]
+                vx[start + k] = values[p]
+            }
+            for p in (start + 1)..<end {
+                precondition(rv[p] != rv[p - 1],
+                             "duplicate row index in a column (duplicates are not summed)")
             }
         }
         self.rows = rows
         self.cols = cols
         self.colptr = colptr
-        self.rowval = rowval
-        self.values = values
+        self.rowval = rv
+        self.values = vx
     }
 
     /// Builds a sparse CSC matrix from a dense matrix, dropping explicit zeros.

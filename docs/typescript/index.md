@@ -275,7 +275,7 @@ uncompiled type throw an error explaining how to rebuild.
 3. [BLAS](blas.md): the `Jabr.BLAS` namespace and the explicit BLAS-3 sugar.
 4. [NumPy-style API](numpy.md): arrays, `matmul`/`dot`, `numpy.linalg`, and
    Julia vs NumPy differences.
-5. [Dense factorizations](factorizations.md): Cholesky, LDLᵀ, LU, QR and LQ,
+5. [Factorizations](factorizations.md): Cholesky, LDLᵀ, LU, QR and LQ,
    eigen and SVD.
 6. [Full example](examples.md): one complete runnable program.
 

@@ -68,7 +68,7 @@ printfn "A * B = %O" c
   transformations, operators and errors.
 - [Operations and BLAS](operations.md): `Workspace`, BLAS levels 1–3,
   LinearAlgebra free functions, options and threads.
-- [Dense factorizations](factorizations.md): Cholesky, LDLT, LU, QR, LQ,
+- [Factorizations](factorizations.md): Cholesky, LDLT, LU, QR, LQ,
   eigen and SVD factors, solves, reconstruction and determinants.
 - [NumPy-style API](numpy.md): array creation, products, norms,
   factorizations, `eig`/`eigh`/`svd`, `cond`/`matrixRank`/`pinv` and

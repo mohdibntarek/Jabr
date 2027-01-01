@@ -11,7 +11,8 @@ import (
 
 // SparseCSC is a validated 0-based compressed sparse column (CSC) matrix.
 // Column j occupies ColPtr[j]:ColPtr[j+1] in RowVal and Values, with row
-// indices strictly ascending inside each column.
+// indices strictly ascending inside each column (NewSparseCSC sorts unsorted
+// columns; duplicate row indices are always rejected).
 type SparseCSC[T Scalar] struct {
 	Rows   int
 	Cols   int
@@ -28,6 +29,10 @@ type SparseTriplet[T Scalar] struct {
 }
 
 // NewSparseCSC validates and copies the CSC arrays into a new SparseCSC.
+// Row indices may be unsorted inside a column: the copies are sorted per
+// column (values permuted along); the caller's slices are not modified.
+// Duplicate row indices within a column are an error (never summed; use
+// NewSparseCSCFromTriplets to sum duplicates).
 func NewSparseCSC[T Scalar](rows, cols int, colPtr, rowVal []int, values []T) (*SparseCSC[T], error) {
 	m := &SparseCSC[T]{
 		Rows:   rows,
@@ -36,13 +41,47 @@ func NewSparseCSC[T Scalar](rows, cols int, colPtr, rowVal []int, values []T) (*
 		RowVal: append([]int(nil), rowVal...),
 		Values: append([]T(nil), values...),
 	}
+	m.sortColumns()
 	if err := m.validate("NewSparseCSC"); err != nil {
 		return nil, err
 	}
 	return m, nil
 }
 
+// sortColumns sorts each column's row indices (permuting values along) when
+// the column structure is well formed; malformed input is left to validate.
+func (s *SparseCSC[T]) sortColumns() {
+	nnz := len(s.RowVal)
+	if s.Cols < 0 || len(s.ColPtr) != s.Cols+1 || len(s.Values) != nnz {
+		return
+	}
+	for j := 0; j < s.Cols; j++ {
+		start, end := s.ColPtr[j], s.ColPtr[j+1]
+		if start < 0 || end < start || end > nnz {
+			return
+		}
+		if sort.IntsAreSorted(s.RowVal[start:end]) {
+			continue
+		}
+		sort.Sort(cscColumn[T]{s.RowVal[start:end], s.Values[start:end]})
+	}
+}
+
+type cscColumn[T Scalar] struct {
+	rows []int
+	vals []T
+}
+
+func (c cscColumn[T]) Len() int           { return len(c.rows) }
+func (c cscColumn[T]) Less(i, j int) bool { return c.rows[i] < c.rows[j] }
+func (c cscColumn[T]) Swap(i, j int) {
+	c.rows[i], c.rows[j] = c.rows[j], c.rows[i]
+	c.vals[i], c.vals[j] = c.vals[j], c.vals[i]
+}
+
 // WrapSparseCSC validates the caller-owned CSC arrays without copying them.
+// Because it never modifies the caller's slices, row indices must already be
+// strictly ascending inside each column (use NewSparseCSC for unsorted input).
 func WrapSparseCSC[T Scalar](rows, cols int, colPtr, rowVal []int, values []T) (*SparseCSC[T], error) {
 	m := &SparseCSC[T]{Rows: rows, Cols: cols, ColPtr: colPtr, RowVal: rowVal, Values: values}
 	if err := m.validate("WrapSparseCSC"); err != nil {
@@ -134,7 +173,10 @@ func (s *SparseCSC[T]) validate(op string) error {
 			if r < 0 || r >= s.Rows {
 				return &Error{Op: op, Status: StatusInvalidArgument, Err: fmt.Errorf("row index %d at position %d is out of range for %d rows", r, p, s.Rows)}
 			}
-			if p > start && r <= last {
+			if p > start && r == last {
+				return &Error{Op: op, Status: StatusInvalidArgument, Err: fmt.Errorf("duplicate row index %d in column %d", r, j)}
+			}
+			if p > start && r < last {
 				return &Error{
 					Op:     op,
 					Status: StatusInvalidArgument,
