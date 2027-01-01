@@ -767,7 +767,7 @@ test "C ABI descriptor checks bound the byte span by the signed address space" {
     try testing.expect(V.spanFits(2, -1));
     try testing.expect(V.spanFits(0, 0));
     try testing.expect(!V.spanFits(2, 0));
-    try testing.expect(!V.spanFits(2, -(@as(isize, 1) << 60)));
+    try testing.expect(!V.spanFits(2, -(@as(isize, 1) << (@bitSizeOf(isize) - 4))));
     try testing.expect(!V.spanFits(2, std.math.minInt(isize)));
     try testing.expect(V.spanFits(1, std.math.minInt(isize)));
     try testing.expect(jabr.Vector(u8).spanFits(2, std.math.maxInt(isize) - 1));
