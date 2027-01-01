@@ -217,7 +217,8 @@ size_t jabr_scalar_align(const char *name);
  *   tpmv/tpsv(ap, n, upper, op_a, unit, x)    packed triangular
  *   ger(a, x, y, alpha, conj_y)   A += alpha x y^T (y^H when conj_y != 0)
  *   syr(a, upper, herm, x, alpha), spr(ap, n, upper, herm, x, alpha)
- *       S += alpha x x^T (x x^H when herm != 0; alpha must be real then)
+ *       S += alpha x x^T (x x^H when herm != 0; alpha must be real then,
+ *       a nonzero imaginary part returns JABR_INVALID_ARGUMENT)
  *   syr2(a, upper, herm, x, y, alpha), spr2(ap, n, upper, herm, x, y, alpha)
  *       S += alpha x y^T + alpha y x^T (Hermitian: alpha x y^H + conj(alpha) y x^H)
  *

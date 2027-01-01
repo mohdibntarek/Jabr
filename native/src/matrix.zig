@@ -28,6 +28,32 @@ const Uplo = jabr.Uplo;
 const Diag = jabr.Diag;
 const Error = jabr.Error;
 
+/// Whether `elems` elements of `E` fit the signed address space: every
+/// pointer offset into a buffer must stay within `maxInt(isize)` bytes. The
+/// C ABI validates foreign descriptors with this before forming slices.
+pub fn fitsAddressSpace(comptime E: type, elems: usize) bool {
+    const bytes = std.math.mul(usize, elems, @sizeOf(E)) catch return false;
+    return bytes <= std.math.maxInt(isize);
+}
+
+/// Whether a `rows × cols` descriptor with leading dimension `ld` spans an
+/// addressable byte range. Zero-extent descriptors still bound `ld`: a
+/// kernel may form `j * ld` offsets for `j < outer` even when no element is
+/// read. A nonzero extent with `ld` below the inner extent is reported by
+/// the kernels as a dimension mismatch, so it passes here.
+pub fn descriptorFits(comptime E: type, rows: usize, cols: usize, ld: usize, layout: Layout) bool {
+    const outer = if (layout == .row_major) rows else cols;
+    const inner = if (layout == .row_major) cols else rows;
+    if (outer == 0) return true;
+    if (inner == 0) {
+        const off = std.math.mul(usize, outer - 1, ld) catch return false;
+        return fitsAddressSpace(E, off);
+    }
+    if (ld < inner) return true;
+    const len = requiredLen(rows, cols, ld, layout) catch return false;
+    return fitsAddressSpace(E, len);
+}
+
 /// Elements a strided `rows × cols` matrix spans in its buffer.
 pub fn requiredLen(rows: usize, cols: usize, ld: usize, layout: Layout) Error!usize {
     if (rows == 0 or cols == 0) return 0;
@@ -357,6 +383,13 @@ fn VectorImpl(comptime T: type, comptime is_const: bool) type {
             return .{ .data = data, .len = data.len, .inc = 1 };
         }
 
+        /// Whether a `len`-element vector with stride `inc` spans an
+        /// addressable byte range (`inc == 0` with `len > 0` does not).
+        pub fn spanFits(len: usize, inc: isize) bool {
+            const span = spanLen(len, inc) catch return false;
+            return fitsAddressSpace(T, span);
+        }
+
         /// `len` elements with stride `inc` (validated against `data`).
         pub fn initStrided(data: Data, len: usize, inc: isize) Error!Self {
             if (data.len < try spanLen(len, inc)) return error.DimensionMismatch;
@@ -555,6 +588,13 @@ pub fn packedLen(n: usize) Error!usize {
     const np1 = std.math.add(usize, n, 1) catch return error.DimensionMismatch;
     const twice = std.math.mul(usize, n, np1) catch return error.DimensionMismatch;
     return twice / 2;
+}
+
+/// Whether packed `n × n` storage of `E` (`n(n+1)/2` elements) spans an
+/// addressable byte range.
+pub fn packedFits(comptime E: type, n: usize) bool {
+    const len = packedLen(n) catch return false;
+    return fitsAddressSpace(E, len);
 }
 
 /// Packed matrix storing one triangle of an `n × n` matrix contiguously:

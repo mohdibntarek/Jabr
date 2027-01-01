@@ -71,15 +71,18 @@ return `JABR_INVALID_ARGUMENT`; nothing aborts.
 caller-owned buffer in `JABR_ROW_MAJOR` (element `data[i*ld + j]`) or
 `JABR_COL_MAJOR` (element `data[j*ld + i]`) layout. Operands of one call may
 use any mix of layouts, and nothing is copied. Outputs must not overlap
-inputs. A descriptor whose span (`(rows-1)*ld + cols` elements for row-major,
-`(cols-1)*ld + rows` for column-major) overflows the address space returns
-`JABR_INVALID_ARGUMENT`; the same holds for packed storage whose
-`n*(n+1)/2` elements overflow.
+inputs. A descriptor whose byte span (`(rows-1)*ld + cols` elements for row-major,
+`(cols-1)*ld + rows` for column-major) exceeds `PTRDIFF_MAX` returns
+`JABR_INVALID_ARGUMENT`. Zero-extent descriptors are checked too: with
+`rows == 0` (column-major) or `cols == 0` (row-major) the offset
+`(outer-1)*ld` must still be addressable. The same holds for packed storage
+whose `n*(n+1)/2` elements exceed `PTRDIFF_MAX` bytes.
 
 **Vectors.** A `jabr_vector {data, len, inc}` has a signed stride with BLAS
 semantics. `data` points at the lowest-addressed element; for `inc < 0`,
 element `k` lives at `data[(len-1-k)*|inc|]`. `inc` must be nonzero unless
-`len == 0`.
+`len == 0`, and the byte span `((len-1)*|inc| + 1)` elements must not exceed
+`PTRDIFF_MAX`; otherwise the call returns `JABR_INVALID_ARGUMENT`.
 
 **Operations.** `op_*` arguments take `JABR_OP_N`, `JABR_OP_T`, `JABR_OP_J`
 (conjugate) or `JABR_OP_C` (conjugate transpose). Conjugation is the identity
@@ -133,7 +136,7 @@ Levels 1 and 2:
 | `symv(a, upper, herm, conj_a, x, y, alpha, beta)`, `sbmv(ab, k, ...)`, `spmv(ap, n, ...)` | symmetric/Hermitian `y = α S x + β y` |
 | `trmv(a, upper, op_a, unit, x)`, `trsv(...)`, `tbmv(ab, k, ...)`, `tbsv`, `tpmv(ap, n, ...)`, `tpsv` | triangular product/solve |
 | `ger(a, x, y, alpha, conj_y)` | `A += α x yᵀ` (`yᴴ` when `conj_y`) |
-| `syr(a, upper, herm, x, alpha)`, `spr(ap, n, ...)` | `S += α x xᵀ` (`x xᴴ` when `herm`) |
+| `syr(a, upper, herm, x, alpha)`, `spr(ap, n, ...)` | `S += α x xᵀ` (`x xᴴ` when `herm`; `α` must then be real, a nonzero imaginary part returns `JABR_INVALID_ARGUMENT`) |
 | `syr2(a, upper, herm, x, y, alpha)`, `spr2(ap, n, ...)` | symmetric/Hermitian rank-2 update |
 
 Packed matrix-matrix:
@@ -141,7 +144,7 @@ Packed matrix-matrix:
 | Function | Operation |
 |---|---|
 | `spmm(ap, n, upper, herm, conj_a, b, c, alpha, beta, side_left)` | `C = α S B + β C` or `α B S + β C` |
-| `tpmm(ap, n, upper, op_a, unit, x, alpha, side_left)`, `tpsm(...)` | packed triangular product / solve in place |
+| `tpmm(ap, n, upper, op_a, unit, x, alpha, side_left)`, `tpsm(...)` | packed triangular product / solve in place; `α = 0` zero-fills `X` without reading `ap` or `X` |
 
 Dense factorizations (workspace, multi-threaded):
 

@@ -448,8 +448,12 @@ fn level2(comptime T: type) !void {
                 for (0..n) |i| for (0..n) |j| {
                     before[i * n + j] = if ((upper and i <= j) or (!upper and i >= j)) store_get(st, i, j, n) else o.zero();
                 };
-                try V.syr(st, upper, herm, x.asConst(), alpha);
                 const ar1 = if (herm) o.realPart(alpha) else alpha;
+                // A Hermitian rank-1 update takes a real alpha; a nonzero
+                // imaginary part is rejected, not dropped.
+                if (comptime isC(T)) if (herm and alpha.im != 0)
+                    try testing.expectError(error.InvalidArgument, V.syr(st, upper, herm, x.asConst(), alpha));
+                try V.syr(st, upper, herm, x.asConst(), ar1);
                 for (0..n) |i| for (0..n) |j| {
                     if (!((upper and i <= j) or (!upper and i >= j))) continue;
                     var want = o.add(before[i * n + j], o.mul(ar1, o.mul(x.get(i), cjIf(T, x.get(j), herm))));
@@ -820,4 +824,66 @@ test "view get and packFrom from views" {
     var q = try jabr.PackedTriangular(T, .col_major).zeros(al, 2, .upper);
     defer q.free(al);
     try testing.expectError(error.DimensionMismatch, q.packFrom(try M.sub(0, 0, 1, 2)));
+}
+
+test "packed tpsm/tpmm with alpha = 0 zero-fill X without reading T or X" {
+    const V = jabr.Blas12(f64);
+    // 2x2 upper packed triangle with a zero diagonal: a solve would divide by 0.
+    var ap = [_]f64{ 0, 0, 0 };
+    const st: V.Storage = .{ .pack = .{ .data = &ap, .n = 2, .upper = true } };
+    for ([_]bool{ true, false }) |left| {
+        var x = [_]f64{ 1, 1, 1, 1 };
+        const xm: V.MatMut = .{ .ptr = &x, .rows = 2, .cols = 2, .ld = 2, .layout = .row_major };
+        try V.trsm(st, true, false, false, false, xm, 0, left);
+        for (x) |v| try testing.expectEqual(@as(f64, 0), v);
+        var y = [_]f64{ 1, std.math.nan(f64), std.math.inf(f64), 1 };
+        const ym: V.MatMut = .{ .ptr = &y, .rows = 2, .cols = 2, .ld = 2, .layout = .col_major };
+        try V.trmm(st, true, false, false, false, ym, 0, left);
+        for (y) |v| try testing.expectEqual(@as(f64, 0), v);
+    }
+    // Validation still runs first: a triangle mismatch is reported.
+    var z = [_]f64{ 1, 1, 1, 1 };
+    const zm: V.MatMut = .{ .ptr = &z, .rows = 2, .cols = 2, .ld = 2, .layout = .row_major };
+    try testing.expectError(error.InvalidArgument, V.trsm(st, false, false, false, false, zm, 0, true));
+    try testing.expectEqual(@as(f64, 1), z[0]);
+    var w = [_]f64{ 1, 1, 1 };
+    const wm: V.MatMut = .{ .ptr = &w, .rows = 3, .cols = 1, .ld = 1, .layout = .row_major };
+    try testing.expectError(error.DimensionMismatch, V.trmm(st, true, false, false, false, wm, 0, true));
+}
+
+test "Hermitian syr/spr/her/rankUpdate reject a non-real alpha and leave A unchanged" {
+    const C = jabr.ComplexF64;
+    const V = jabr.Blas12(C);
+    const z: C = .{ .re = 0, .im = 0 };
+    const bad: C = .{ .re = 1, .im = 2 };
+    var xd = [_]C{ .{ .re = 1, .im = 0 }, .{ .re = 1, .im = 0 } };
+    const x = jabr.vector(@as([]const C, &xd));
+    var a = [_]C{ z, z, z, z };
+    const am: V.MatMut = .{ .ptr = &a, .rows = 2, .cols = 2, .ld = 2, .layout = .row_major };
+    try testing.expectError(error.InvalidArgument, V.syr(.{ .dense = am }, true, true, x, bad));
+    var ap = [_]C{ z, z, z };
+    const pst: V.Storage = .{ .pack = .{ .data = &ap, .n = 2, .upper = true } };
+    try testing.expectError(error.InvalidArgument, V.syr(pst, true, true, x, bad));
+    for (a) |v| try testing.expectEqual(z, v);
+    for (ap) |v| try testing.expectEqual(z, v);
+    // Symmetric (non-Hermitian) updates accept any complex alpha.
+    try V.syr(pst, true, false, x, bad);
+    try testing.expectEqual(bad, ap[0]);
+    // Real alpha still works for the Hermitian form.
+    const one: C = .{ .re = 1, .im = 0 };
+    try V.syr(.{ .dense = am }, true, true, x, one);
+    try testing.expectEqual(one, a[0]);
+
+    // Sugar: dense her and packed Hermitian rankUpdate.
+    const S = jabr.Blas3(C);
+    var bd = [_]C{ z, z, z, z };
+    const bm = try jabr.rowMajor(&bd, 2, 2);
+    try testing.expectError(error.InvalidArgument, S.her(bm, x, .{ .alpha = bad }));
+    for (bd) |v| try testing.expectEqual(z, v);
+    var pd = [_]C{ z, z, z };
+    const p = try jabr.PackedHermitian(C, .col_major).init(&pd, 2, .upper);
+    try testing.expectError(error.InvalidArgument, S.rankUpdate(p, x, .{ .alpha = bad }));
+    for (pd) |v| try testing.expectEqual(z, v);
+    try S.rankUpdate(p, x, .{ .alpha = one });
+    try testing.expectEqual(one, pd[0]);
 }

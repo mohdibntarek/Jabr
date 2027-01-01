@@ -1003,6 +1003,24 @@ Base.elsize(::Type{WrappedArray{T,N}}) where {T,N} = Base.elsize(Array{T,N})
                 @test JB.gemv!('N', true, A, a, false, copy(b)) ≈ A * collect(a)
                 @test_throws "dest" JB.gemv!('N', true, A, copy(a), false, b)
             end
+            # Jabr: the explicit (n, X, incx) forms follow the same rule (#150).
+            @testset "explicit incx = 0" begin
+                x1 = [a[1]]
+                y = randn(elty, 10)
+                @test JB.dotu(10, x1, 0, y, 1) ≈ a[1] * sum(y)
+                @test JB.dotc(10, x1, 0, y, 1) ≈ conj(a[1]) * sum(y)
+                @test JB.nrm2(10, x1, 0) ≈ sqrt(10) * abs(a[1])
+                @test JB.asum(10, x1, 0) ≈ 10 * (abs(real(a[1])) + abs(imag(a[1])))
+                @test JB.iamax(10, x1, 0) == 1
+                @test JB.axpy!(10, α, x1, 0, copy(y), 1) ≈ α * a[1] .+ y
+                @test JB.blascopy!(10, x1, 0, copy(y), 1) == fill(a[1], 10)
+                @test_throws "dest" JB.scal!(10, α, copy(x1), 0)
+                @test_throws "dest" JB.axpy!(10, α, y, 1, copy(x1), 0)
+                @test_throws "dest" JB.blascopy!(10, y, 1, copy(x1), 0)
+                @test_throws "dest" JB.swap!(10, copy(y), 1, copy(x1), 0)
+                @test JB.scal!(1, α, copy(x1), 0) ≈ [α * a[1]]
+                @test_throws BoundsError JB.nrm2(2, elty[], 0)
+            end
         end
     end # let
 end # testset

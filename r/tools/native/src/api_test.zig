@@ -756,3 +756,39 @@ test "ergonomic factorizations: failed LU/LDLT factors refuse solve and undefine
     try testing.expectError(error.Singular, Fu.det());
     try testing.expectError(error.Singular, Fu.solve(&ws, al, jabr.vector(&b_buf), .{}));
 }
+
+test "C ABI descriptor checks bound the byte span by the signed address space" {
+    const M = jabr.matrix;
+    const max = std.math.maxInt(usize);
+    const imax: usize = std.math.maxInt(isize);
+    // Vectors: the byte span, not just the element count, must be addressable.
+    const V = jabr.Vector(f64);
+    try testing.expect(V.spanFits(2, 1));
+    try testing.expect(V.spanFits(2, -1));
+    try testing.expect(V.spanFits(0, 0));
+    try testing.expect(!V.spanFits(2, 0));
+    try testing.expect(!V.spanFits(2, -(@as(isize, 1) << 60)));
+    try testing.expect(!V.spanFits(2, std.math.minInt(isize)));
+    try testing.expect(V.spanFits(1, std.math.minInt(isize)));
+    try testing.expect(jabr.Vector(u8).spanFits(2, std.math.maxInt(isize) - 1));
+    try testing.expect(!jabr.Vector(u8).spanFits(2, std.math.maxInt(isize)));
+    // Packed: n(n+1)/2 may fit usize while its bytes exceed maxInt(isize).
+    try testing.expect(M.packedFits(f64, 3));
+    try testing.expect(M.packedFits(f64, 0));
+    try testing.expect(!M.packedFits(f64, 2147483647));
+    try testing.expect(!M.packedFits(f64, max));
+    // Matrices, zero extents included: a 0 x 2 column-major descriptor with
+    // ld = SIZE_MAX would form a wrapping j * ld offset.
+    try testing.expect(!M.descriptorFits(f64, 0, 2, max, .col_major));
+    try testing.expect(!M.descriptorFits(f64, 2, 0, max, .row_major));
+    try testing.expect(M.descriptorFits(f64, 0, 2, 0, .col_major));
+    try testing.expect(M.descriptorFits(f64, 0, 2, 5, .col_major));
+    try testing.expect(M.descriptorFits(f64, 2, 0, max, .col_major));
+    try testing.expect(M.descriptorFits(f64, 0, 0, max, .row_major));
+    try testing.expect(M.descriptorFits(f64, 0, 1, max, .col_major));
+    try testing.expect(M.descriptorFits(f64, 2, 3, 3, .row_major));
+    try testing.expect(!M.descriptorFits(f64, 2, 3, imax / 8, .row_major));
+    try testing.expect(!M.descriptorFits(f64, 3, 2, max, .col_major));
+    // A too-small ld is left to the kernels (dimension mismatch).
+    try testing.expect(M.descriptorFits(f64, 2, 3, 1, .row_major));
+}

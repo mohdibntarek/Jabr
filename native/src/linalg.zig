@@ -779,8 +779,9 @@ pub fn VecSugar(comptime Real: type) type {
         pub const RankUpdateOptions = struct { alpha: Real = ops.one() };
 
         /// Rank-1 update `P = alpha*x*xᵀ + P` (symmetric) or
-        /// `P = re(alpha)*x*xᴴ + P` (Hermitian) of a mutable packed matrix
-        /// (SPR/HPR); only its stored triangle is touched.
+        /// `P = alpha*x*xᴴ + P` (Hermitian, real `alpha` only: a nonzero
+        /// imaginary part is `error.InvalidArgument`) of a mutable packed
+        /// matrix (SPR/HPR); only its stored triangle is touched.
         pub fn rankUpdate(p: anytype, x: anytype, options: RankUpdateOptions) Error!void {
             return rankUpd(p, cv(x), null, options.alpha);
         }
@@ -799,7 +800,7 @@ pub fn VecSugar(comptime Real: type) type {
             // Row packing of a Hermitian matrix stores conj(P): update it with
             // conjugated vectors and scale.
             const a = if (pa.cj) ops.conj(alpha) else alpha;
-            return V.rankUpdate(pa.s, pa.upper, herm, x, y, if (herm and y == null) ops.realPart(a) else a, pa.cj);
+            return V.rankUpdate(pa.s, pa.upper, herm, x, y, a, pa.cj);
         }
 
         // --------------------------------------------------------------
@@ -875,7 +876,8 @@ pub fn VecSugar(comptime Real: type) type {
         pub fn syr(a: anytype, x: anytype, options: SyrOptions) Error!void {
             return V.syr(.{ .dense = try mutOf(a, "syr a") }, options.uplo == .upper, false, cv(x), options.alpha);
         }
-        /// Triangle `uplo` of `A = re(alpha) * x * xᴴ + A`.
+        /// Triangle `uplo` of `A = alpha * x * xᴴ + A`; `alpha` must be
+        /// real (a nonzero imaginary part is `error.InvalidArgument`).
         pub fn her(a: anytype, x: anytype, options: SyrOptions) Error!void {
             return V.syr(.{ .dense = try mutOf(a, "her a") }, options.uplo == .upper, true, cv(x), options.alpha);
         }
