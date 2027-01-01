@@ -11,8 +11,14 @@
 #                       BLAS-3, LAPACK for factorizations), per case
 #                       (consumed by the widget on the docs Benchmarking page)
 #   summary-light.svg,  the README figure for the latest run: per-library
-#   summary-dark.svg    geometric-mean GEMM speed relative to OpenBLAS at
-#                       1 and 4 threads
+#   summary-dark.svg    geometric-mean Float64 GEMM speed relative to OpenBLAS
+#                       at 1 and 4 threads
+#   cholesky-light.svg, the README Cholesky figure: Float64 dense Cholesky
+#   cholesky-dark.svg   relative to LAPACK (1 and 4 threads) and sparse
+#                       Cholesky relative to SuiteSparse (CHOLMOD, 1 thread)
+#
+# Sparse factorization results (../sparse_factorizations/results) are folded
+# in as the "sparse" suite of the machine named in their run.toml.
 #
 # Usage (stdlib only):
 #   julia --startup-file=no benchmark/compare/summarize.jl
@@ -26,7 +32,18 @@ using TOML
 
 const RESULTS = joinpath(@__DIR__, "results")
 # Reference library per suite: speeds are relative to it on the same case.
-const BASELINE = Dict("blas" => "OpenBLAS", "fact" => "LAPACK")
+const BASELINE = Dict("blas" => "OpenBLAS", "fact" => "LAPACK", "sparse" => "SuiteSparse")
+const SPARSE_RESULTS = joinpath(@__DIR__, "..", "sparse_factorizations", "results")
+# Engine result file => library name in the widget (the reference is SuiteSparse).
+const SPARSE_ENGINES = (
+    "julia_auto" => "Jabr (Julia)",
+    "zig_auto" => "Jabr (Zig)",
+    "mumps" => "MUMPS",
+    "eigen" => "Eigen",
+    "faer" => "faer",
+    "smf" => "SMF",
+)
+const SPARSE_OPS = Dict("chol" => "cholesky", "ldlt" => "ldlt", "lu" => "lu", "qr" => "qr")
 const SUBJECTS = ("Jabr (Julia)", "Jabr (Zig)")
 const TYPENAMES = Dict(
     "f64" => "Float64", "f32" => "Float32", "c64" => "ComplexF64", "c32" => "ComplexF32"
@@ -53,7 +70,7 @@ end
 short(commit) = first(commit, 7)
 
 function read_tsv(path)
-    lines = filter(!isempty, readlines(path))
+    lines = filter(l -> !isempty(l) && !startswith(l, '#'), readlines(path))
     header = split(lines[1], '\t')
     return [Dict(zip(header, split(l, '\t'))) for l in lines[2:end]]
 end
@@ -111,6 +128,43 @@ function fact_points(path)
     return pts
 end
 
+# Sparse suite: single-thread Float64 factorization time of each engine relative
+# to SuiteSparse (CHOLMOD/UMFPACK/SPQR) on the same case. Only verified ("ok")
+# rows count; conv2d Cholesky/LDLT are excluded because the matrix is not
+# symmetric (see ../sparse_factorizations/README.md).
+function sparse_points(dir)
+    ok(r) = startswith(lowercase(get(r, "status", "")), "ok")
+    key(r) = (r["label"], r["factor"])
+    valid(r) = !(startswith(r["label"], "conv2d") && r["factor"] in ("chol", "ldlt"))
+    base = Dict(
+        key(r) => parse(Float64, r["ms"]) for
+        r in read_tsv(joinpath(dir, "suitesparse.tsv")) if ok(r) && valid(r)
+    )
+    pts = Point[]
+    for (file, lib) in SPARSE_ENGINES
+        path = joinpath(dir, "$(file).tsv")
+        isfile(path) || continue
+        for r in read_tsv(path)
+            (ok(r) && valid(r)) || continue
+            b = get(base, key(r), NaN)
+            t = parse(Float64, r["ms"])
+            (isfinite(b) && b > 0 && t > 0) || continue
+            push!(
+                pts,
+                Point(
+                    lib,
+                    parse(Int, r["threads"]),
+                    "Float64",
+                    SPARSE_OPS[r["factor"]],
+                    r["label"],
+                    b / t,
+                ),
+            )
+        end
+    end
+    return pts
+end
+
 geomean(xs) = exp(sum(log, xs) / length(xs))
 
 # Per-library geometric mean over every case it shares with the reference.
@@ -139,14 +193,16 @@ const SCOPE = Dict(
     ),
     "fact" =>
         Dict("RecursiveFactorization" => "LU only, real types only", "faer" => "no LQ"),
+    "sparse" => Dict(
+        "MUMPS" => "no QR",
+        "SMF" => "Cholesky and LDLᵀ only",
+        "Eigen" => "QR on 7 of 11 cases",
+        "faer" => "QR on 10 of 11 cases",
+    ),
 )
 
-# Partial coverage specific to the GEMM-only README figure.
-const FIGURE_SCOPE = Dict(
-    "oneDNN" => "Float32 only",
-    "XNNPACK" => "Float32 only",
-    "StaticArrays" => "small sizes only",
-)
+# Partial coverage specific to the Float64 GEMM README figure.
+const FIGURE_SCOPE = Dict("StaticArrays" => "small sizes only")
 
 # ---------------------------------------------------------------------------
 # JSON (hand-written: stdlib only)
@@ -155,7 +211,7 @@ const FIGURE_SCOPE = Dict(
 jstr(s) = "\"" * replace(string(s), "\\" => "\\\\", "\"" => "\\\"") * "\""
 jarr(xs) = "[" * join(xs, ",") * "]"
 
-function suite_json(suite, title, unit, pts)
+function suite_json(suite, title, unit, pts; note="")
     libs = unique(p.lib for p in pts)
     types = unique(p.type for p in pts)
     ops = unique(p.op for p in pts)
@@ -192,6 +248,7 @@ function suite_json(suite, title, unit, pts)
                        ",",
                    ) *
                    "}",
+                   "\"note\":" * jstr(note),
                    "\"rows\":" * jarr(rows),
                ],
                ",",
@@ -200,7 +257,7 @@ function suite_json(suite, title, unit, pts)
 end
 
 # ---------------------------------------------------------------------------
-# SVG (README): GEMM-only panels of ranked bars on one shared log2 axis
+# SVG (README): panels of ranked bars, each on its own log2 axis
 # ---------------------------------------------------------------------------
 
 # Fixed colour per library (follows the library, never its rank). Jabr uses the
@@ -220,6 +277,9 @@ const LIBCOLORS = Dict(
     "XNNPACK" => "#c7c7c7",
     "libxsmm" => "#00897b",
     "RecursiveFactorization" => "#81c784",
+    "MUMPS" => "#ef6c00",
+    "Eigen" => "#5c6bc0",
+    "SMF" => "#8d6e63",
 )
 function libcolor(lib, theme)
     return theme == "light" && lib == "XNNPACK" ? "#9e9e9e" : get(LIBCOLORS, lib, "#8b949e")
@@ -258,7 +318,11 @@ function panel_axis(hs)
     return lo, hi, ticks
 end
 
-function svg(panels, theme, meta)
+# `panels` are (title, suite, headline) tuples; each bar is relative to that
+# suite's reference library. `what` names the cases counted ("GEMM").
+function svg(
+    panels, theme, metas; title, heading, subtitle, what, figscope=Dict{String,String}()
+)
     c = THEMES[theme]
     W = 880
     pad = 24
@@ -271,32 +335,38 @@ function svg(panels, theme, meta)
     io = IOBuffer()
     prow(i) = maximum(length(panels[j][3]) for j in (2i - 1):min(2i, length(panels)))
     ph(i) = 34 + rowh * prow(i) + 26
-    top = 88
+    top = 70 + 18 * length(metas)
     npanel_rows = cld(length(panels), 2)
     H = top + sum(ph(i) for i in 1:npanel_rows) + 60
     font = "system-ui,-apple-system,'Segoe UI',sans-serif"
     print(
         io,
         """<svg xmlns="http://www.w3.org/2000/svg" width="$W" height="$H" viewBox="0 0 $W $H" font-family="$font" role="img" aria-labelledby="t d">
-<title id="t">Jabr GEMM benchmark summary: speed relative to OpenBLAS</title>
-<desc id="d">Geometric-mean GEMM speed of each library relative to OpenBLAS (1× = same speed, right = faster), at 1 and 4 threads with each panel on its own log scale. $(xml(meta))</desc>
+<title id="t">$(xml(title))</title>
+<desc id="d">$(xml(heading)) (1× = same speed as the reference, right = faster), each panel on its own log scale. $(xml(join(metas, " ")))</desc>
 <rect width="$W" height="$H" rx="8" fill="$(c.surface)"/>
-<text x="$pad" y="30" font-size="17" font-weight="600" fill="$(c.ink)">GEMM speed relative to OpenBLAS (geometric mean over the cases each library runs)</text>
-<text x="$pad" y="50" font-size="12" fill="$(c.ink2)">GEMM NN/NT only; each panel has its own log scale. Right of 1× = faster.</text>
-<text x="$pad" y="68" font-size="12" fill="$(c.ink2)">$(xml(meta))</text>
+<text x="$pad" y="30" font-size="17" font-weight="600" fill="$(c.ink)">$(xml(heading))</text>
+<text x="$pad" y="50" font-size="12" fill="$(c.ink2)">$(xml(subtitle))</text>
 """,
     )
+    for (i, m) in enumerate(metas)
+        print(
+            io,
+            """<text x="$pad" y="$(50 + 18i)" font-size="12" fill="$(c.ink2)">$(xml(m))</text>\n""",
+        )
+    end
     y = top
     for row in 1:npanel_rows
         for col in 1:2
             idx = 2 * (row - 1) + col
             idx > length(panels) && break
-            title, suite, hs = panels[idx]
+            ptitle, suite, hs = panels[idx]
+            base = BASELINE[suite]
             lo, hi, ticks = panel_axis(hs)
             x0 = pad + (col - 1) * (colw + pad)
             print(
                 io,
-                """<text x="$x0" y="$(y + 14)" font-size="13" font-weight="600" fill="$(c.ink)">$(xml(title))</text>\n""",
+                """<text x="$x0" y="$(y + 14)" font-size="13" font-weight="600" fill="$(c.ink)">$(xml(ptitle))</text>\n""",
             )
             gy0 = y + 26
             gy1 = gy0 + rowh * prow(row)
@@ -319,12 +389,12 @@ function svg(panels, theme, meta)
                 weight = lib in SUBJECTS ? "600" : "400"
                 a, b = minmax(xof(1.0, x0, lo, hi), xof(s, x0, lo, hi))
                 w = max(b - a, 1.0)
-                scope = get(FIGURE_SCOPE, lib, "")
+                scope = get(figscope, lib, "")
                 dagger = isempty(scope) ? "" : "†"
                 note = isempty(scope) ? "" : " ($(scope))"
                 print(
                     io,
-                    """<g><title>$(xml(lib)): $(fmtx(s)) OpenBLAS speed over $n GEMM cases$(xml(note))</title>""",
+                    """<g><title>$(xml(lib)): $(fmtx(s)) $(xml(base)) speed over $n $(xml(what)) cases$(xml(note))</title>""",
                 )
                 print(
                     io,
@@ -343,16 +413,16 @@ function svg(panels, theme, meta)
         y += ph(row)
     end
     shown = Set(lib for (_, _, hs) in panels for (lib, _, _) in hs)
-    notes = ["$(lib): $(v)" for (lib, v) in sort(collect(FIGURE_SCOPE)) if lib in shown]
+    notes = ["$(lib): $(v)" for (lib, v) in sort(collect(figscope)) if lib in shown]
     if !isempty(notes)
         print(
             io,
-            """<text x="$pad" y="$(H - 50)" font-size="11" fill="$(c.ink2)">† GEMM, partial coverage (averaged over its own cases): $(xml(join(notes, "; "))).</text>\n""",
+            """<text x="$pad" y="$(H - 50)" font-size="11" fill="$(c.ink2)">† Partial coverage (averaged over its own cases): $(xml(join(notes, "; "))).</text>\n""",
         )
     end
     print(
         io,
-        """<text x="$pad" y="$(H - 14)" font-size="11" fill="$(c.ink2)">Value · number of GEMM cases. Per-kernel breakdown: Benchmarking page of the Jabr docs.</text>
+        """<text x="$pad" y="$(H - 14)" font-size="11" fill="$(c.ink2)">Value · number of $(xml(what)) cases. Per-kernel breakdown: Benchmarking page of the Jabr docs.</text>
 </svg>
 """,
     )
@@ -444,6 +514,13 @@ function main()
     end
     isempty(latest) && error("no full (non --quick) runs to summarize")
     sort!(latest; by=r -> (r["run_date"], r["commit_date"]), rev=true)
+    # Sparse results (single machine, see ../sparse_factorizations/results/run.toml).
+    sparse_toml = joinpath(SPARSE_RESULTS, "run.toml")
+    sparse_meta = isfile(sparse_toml) ? TOML.parsefile(sparse_toml) : Dict{String,Any}()
+    sparse_pts = isempty(sparse_meta) ? Point[] : sparse_points(SPARSE_RESULTS)
+    if !isempty(sparse_meta) && !any(r -> r["machine"] == sparse_meta["machine"], latest)
+        error("$(sparse_toml): machine $(sparse_meta["machine"]) has no recorded run")
+    end
     entries = String[]
     points = Dict{String,Any}()
     for r in latest
@@ -458,6 +535,18 @@ function main()
         isempty(fp) || push!(
             suites, "\"fact\":" * suite_json("fact", "Dense factorizations", "ms", fp)
         )
+        if r["machine"] == get(sparse_meta, "machine", "") && !isempty(sparse_pts)
+            push!(
+                suites,
+                "\"sparse\":" * suite_json(
+                    "sparse",
+                    "Sparse factorizations",
+                    "ms",
+                    sparse_pts;
+                    note=get(sparse_meta, "notes", ""),
+                ),
+            )
+        end
         push!(entries, "{" * meta_json(r) * ",\"suites\":{" * join(suites, ",") * "}}")
     end
     readme = first(latest)["machine"]
@@ -478,23 +567,72 @@ function main()
     r = only(x for x in latest if x["machine"] == readme)
     bp, fp = points[readme]
     meta = "$(r["label"]); commit $(short(r["commit"])) of $(first(r["commit_date"], 10))$(get(r, "dirty", false) ? " (+ local changes)" : ""), run $(r["run_date"])."
-    gemm_bp = [p for p in bp if p.op in ("gemm_nn", "gemm_nt")]
+    f64(pts) = [p for p in pts if p.type == "Float64"]
+    gemm_bp = [p for p in f64(bp) if p.op in ("gemm_nn", "gemm_nt")]
     panels = [
         ("GEMM vs OpenBLAS, 1 thread", "blas", headline(gemm_bp, 1)),
         ("GEMM vs OpenBLAS, 4 threads", "blas", headline(gemm_bp, 4)),
     ]
     for theme in ("light", "dark")
-        write(joinpath(RESULTS, "summary-$(theme).svg"), svg(panels, theme, meta))
+        write(
+            joinpath(RESULTS, "summary-$(theme).svg"),
+            svg(
+                panels,
+                theme,
+                [meta];
+                title="Jabr Float64 GEMM benchmark summary: speed relative to OpenBLAS",
+                heading="Float64 GEMM speed relative to OpenBLAS (geometric mean over sizes)",
+                subtitle="GEMM NN/NT, Float64 only; each panel has its own log scale. Right of 1× = faster.",
+                what="GEMM",
+                figscope=FIGURE_SCOPE,
+            ),
+        )
     end
-    println("latest run (README figure, widget default): ", first(latest)["dir"])
-    for (title, _, hs) in panels
+    chol_fp = [p for p in f64(fp) if p.op == "cholesky"]
+    chol_panels = Any[
+        ("Dense Cholesky vs LAPACK, 1 thread", "fact", headline(chol_fp, 1)),
+        ("Dense Cholesky vs LAPACK, 4 threads", "fact", headline(chol_fp, 4)),
+    ]
+    chol_metas = ["Dense: $(meta)"]
+    chol_sp = [p for p in sparse_pts if p.op == "cholesky"]
+    if !isempty(chol_sp)
+        push!(
+            chol_panels,
+            (
+                "Sparse Cholesky vs SuiteSparse (CHOLMOD), 1 thread",
+                "sparse",
+                headline(chol_sp, 1),
+            ),
+        )
+        sm = only(x for x in latest if x["machine"] == sparse_meta["machine"])
+        push!(
+            chol_metas,
+            "Sparse: $(sm["label"]); single thread; Jabr commit $(short(sm["commit"])); external engines recorded on the same host.",
+        )
+    end
+    for theme in ("light", "dark")
+        write(
+            joinpath(RESULTS, "cholesky-$(theme).svg"),
+            svg(
+                chol_panels,
+                theme,
+                chol_metas;
+                title="Jabr Float64 Cholesky benchmark summary: dense vs LAPACK, sparse vs SuiteSparse",
+                heading="Float64 Cholesky speed: dense vs LAPACK, sparse vs SuiteSparse (geometric mean)",
+                subtitle="Float64 only; each panel has its own log scale. Right of 1× = faster than the reference.",
+                what="Cholesky",
+            ),
+        )
+    end
+    println("latest run (README figures, widget default): ", first(latest)["dir"])
+    for (title, _, hs) in vcat(panels, chol_panels)
         println(title)
         for (lib, s, n) in hs
             @printf("  %-24s %6.2f×  (%d cases)\n", lib, s, n)
         end
     end
     println(
-        "$(length(runs)) run(s) on $(length(machines)) machine(s); wrote index.json, summary.json, summary-light.svg, summary-dark.svg in ",
+        "$(length(runs)) run(s) on $(length(machines)) machine(s), $(length(sparse_pts)) sparse case(s); wrote index.json, summary.json, summary-*.svg, cholesky-*.svg in ",
         RESULTS,
     )
     return nothing

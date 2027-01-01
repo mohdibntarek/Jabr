@@ -2,7 +2,8 @@
 // Data: window.JABR_BENCH (benchmark/compare/results/summary.json, inlined by
 // scripts/build_docs.jl): the latest run of every machine that recorded one. Every value is speed relative to the suite's
 // reference library on the same case (OpenBLAS for BLAS-3, LAPACK for the
-// factorizations; > 1 = faster than the reference).
+// dense factorizations, SuiteSparse for the sparse factorizations; > 1 =
+// faster than the reference).
 (function () {
   const D = window.JABR_BENCH;
   const root = document.getElementById('bench-widget');
@@ -130,7 +131,7 @@
   function render() {
     const m = M();
     const S = m.suites[state.suite];
-    const SUITES = { blas: 'BLAS-3', fact: 'Factorizations' };
+    const SUITES = { blas: 'BLAS-3', fact: 'Dense factorizations', sparse: 'Sparse factorizations' };
     const ti = state.type === 'all' ? -1 : S.types.indexOf(state.type);
     const rowsAll = S.rows.filter((r) => r[1] === state.threads && (ti < 0 || r[2] === ti));
     const groups = kernelGroups(S, rowsAll);
@@ -208,9 +209,10 @@
 
     // heatmap: library × selected kernel family (or all families), geometric mean over variants, sizes (and types)
     const heatGroups = selectedGroup ? [selectedGroup] : groups;
+    const over = (state.suite === 'sparse' ? 'matrices' : 'sizes') + (ti < 0 && S.types.length > 1 ? ' and types' : '');
     heatTitle.textContent = selectedGroup
-      ? `${groupname(selectedGroup.id)} by library (geometric mean over variants and sizes' + (ti < 0 ? ' and types' : '') + ')`
-      : 'Per kernel family (variants combined; geometric mean over sizes' + (ti < 0 ? ' and types' : '') + ')';
+      ? `${groupname(selectedGroup.id)} by library (geometric mean over variants and ${over})`
+      : `Per kernel family (variants combined; geometric mean over ${over})`;
     const table = el('table', { class: 'bw-heat' });
     table.append(el('thead', {}, el('tr', {}, el('th', {}, ''), ...heatGroups.map((g) => el('th', { scope: 'col' }, groupname(g.id))))));
     const tb = el('tbody');
@@ -231,7 +233,12 @@
     table.append(tb);
     heat.replaceChildren(table);
     const partial = ranked.filter((d) => scope(d.lib)).map((d) => `${d.lib}: ${scope(d.lib)}`);
-    note.textContent = (partial.length ? `† Partial coverage, averaged over its own cases only: ${partial.join('; ')}. ` : '') + `Speed relative to ${S.baseline === 'LAPACK' ? "LAPACK (LinearAlgebra's default, bundled with OpenBLAS)" : S.baseline} on the same case (higher is better; ${S.unit === 'ms' ? 'from wall time' : 'from GFLOP/s'}). ` +
+    const BASENAMES = {
+      LAPACK: "LAPACK (LinearAlgebra's default, bundled with OpenBLAS)",
+      SuiteSparse: 'SuiteSparse (CHOLMOD for Cholesky and LDLᵀ, UMFPACK for LU, SPQR for QR)',
+    };
+    note.textContent = (partial.length ? `† Partial coverage, averaged over its own cases only: ${partial.join('; ')}. ` : '') + `Speed relative to ${BASENAMES[S.baseline] || S.baseline} on the same case (higher is better; ${S.unit === 'ms' ? 'from wall time' : 'from GFLOP/s'}). ` +
+      (S.note ? `${S.note} ` : '') +
       `The number after each value is how many cases the library ran; libraries that support only a few kernels or types are averaged over those alone. ` +
       `Hover a bar or cell for details.`;
   }

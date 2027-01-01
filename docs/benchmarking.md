@@ -5,8 +5,13 @@
 Speed of Jabr and every compared library relative to a reference on the same
 case: OpenBLAS for the BLAS-3 kernels (`gemm`, `syrk`, `trsm`), and LAPACK
 (Julia `LinearAlgebra`'s default, the one bundled with OpenBLAS) for the dense
-factorizations (Cholesky, LDLᵀ, LU, QR, pivoted QR, LQ). Bars to the right of
-1× are faster than the reference. Pick the suite, thread count, element type
+factorizations (Cholesky, LDLᵀ, LU, QR, pivoted QR, LQ). The **Sparse
+factorizations** suite compares single-thread `Float64` sparse Cholesky, LDLᵀ,
+LU and QR against SuiteSparse (CHOLMOD, UMFPACK and SPQR) on the same matrices,
+alongside MUMPS, Eigen, faer and SMF; see
+[`benchmark/sparse_factorizations/`](https://github.com/mohdibntarek/Jabr/tree/main/benchmark/sparse_factorizations)
+for the protocol and per-matrix tables. Bars to the right of 1× are faster than
+the reference. Pick the suite, thread count, element type
 and kernel above the chart (GEMM is selected by default; kernel variants such
 as GEMM NN/NT or SYRK lower/upper are combined by geometric mean). Hover a bar
 or cell for the per-case numbers.
@@ -72,7 +77,7 @@ submitted as a pull request.
    optionally build the docs (`julia --startup-file=no scripts/build_docs.jl`)
    to see your machine in the chart.
 6. Commit the new run directory together with `results/index.json`,
-   `results/summary.json` and `results/summary-*.svg`, and open a pull request.
+   `results/summary.json`, `results/summary-*.svg` and `results/cholesky-*.svg`, and open a pull request.
    Mention anything unusual about the machine (e.g. a laptop on battery, or a
    cloud VM).
 
@@ -115,7 +120,11 @@ rejects the run if either remains or the host name appears.
 `summarize.jl` then regenerates three things from every recorded run:
 `results/index.json` (every run on every machine, with its files),
 `results/summary.json` (this page's chart: the latest full run of each machine)
-and the README figure (GEMM only, from the latest run overall). Re-running on a machine at a
+and the README figures (`Float64` only, from the latest run overall):
+`summary-*.svg` for GEMM against OpenBLAS and `cholesky-*.svg` for dense
+Cholesky against LAPACK and sparse Cholesky against SuiteSparse. Sparse results
+in `benchmark/sparse_factorizations/results/` are folded in as the sparse suite
+of the machine named in that directory's `run.toml`. Re-running on a machine at a
 newer commit adds a new run directory; the chart shows that machine's latest
 run, and older runs stay listed in `index.json`. Don't edit or remove other
 people's runs. To regenerate the summary files at any time, run

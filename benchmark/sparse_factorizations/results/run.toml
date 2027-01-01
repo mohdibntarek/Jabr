@@ -1,0 +1,5 @@
+# Links these sparse results to a machine in benchmark/compare/results so that
+# benchmark/compare/summarize.jl folds them into the docs widget (suite
+# "sparse", speed relative to SuiteSparse) and the README Cholesky figure.
+machine = "intel-core-i9-12900k"
+notes = "Sparse suite: single thread, Float64, WSL2 Linux on the same host; Jabr timings refreshed at commit f646abc, external engines recorded earlier on the same case list."
