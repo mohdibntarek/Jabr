@@ -939,6 +939,11 @@ fn luNatfill(allocator: Allocator, m: *const matrices.Mat, n: usize) !usize {
     return symbolic.fillCount(allocator, &g);
 }
 
+/// Natural-order symbolic fill estimate used by auto method selection.
+pub fn naturalFill(allocator: Allocator, m: *const matrices.Mat) !usize {
+    return luNatfill(allocator, m, try toUsize(m.n));
+}
+
 /// Symmetric permutation `Ap = A[p,p]` (port of `_permute_sym`), 1-based `p`.
 pub fn permuteSym(
     allocator: Allocator,
@@ -1054,19 +1059,25 @@ fn fillOf(allocator: Allocator, g: *const matrices.Mat, p: []const Idx) !usize {
     return total;
 }
 
-/// Fill-reducing column ordering for LU (`_lu_order`): natural when already
-/// good, AMD on `A ∪ Aᵀ` otherwise, with the natural-fill heuristic.
-pub fn luOrder(allocator: Allocator, m: *const matrices.Mat) ![]Idx {
+pub const LuOrderFill = struct {
+    q: []Idx,
+    natfill: usize,
+};
+
+/// Fill-reducing column ordering plus the natural-order symbolic fill
+/// estimate. The natural fill is computed once here and reused by automatic
+/// method selection and the sparse numeric kernel's capacity hint.
+pub fn luOrderWithFill(allocator: Allocator, m: *const matrices.Mat) !LuOrderFill {
     const n = try toUsize(m.n);
     const p = try allocator.alloc(Idx, n + 1);
     errdefer allocator.free(p);
     @memset(p, 0);
     var j: usize = 1;
     while (j <= n) : (j += 1) p[j] = @intCast(j);
-    if (n == 0) return p;
-    if (m.nnz >= (m.n * m.n) / 2) return p;
+    if (n == 0) return .{ .q = p, .natfill = 0 };
+    if (m.nnz >= (m.n * m.n) / 2) return .{ .q = p, .natfill = n * n };
     const nfill = try luNatfill(allocator, m, n);
-    if (nfill <= 2 * try toUsize(m.nnz) + n) return p;
+    if (nfill <= 2 * try toUsize(m.nnz) + n) return .{ .q = p, .natfill = nfill };
     var g = try structuralSym(allocator, m);
     defer g.deinit(allocator);
     var amd_perm = try ord_extra.amdFaithful(allocator, &g, true);
@@ -1079,7 +1090,13 @@ pub fn luOrder(allocator: Allocator, m: *const matrices.Mat) ![]Idx {
     if (try fillOf(allocator, &g, pa) < nfill) {
         @memcpy(p, pa);
     }
-    return p;
+    return .{ .q = p, .natfill = nfill };
+}
+
+/// Fill-reducing column ordering for LU (`_lu_order`): natural when already
+/// good, AMD on `A ∪ Aᵀ` otherwise, with the natural-fill heuristic.
+pub fn luOrder(allocator: Allocator, m: *const matrices.Mat) ![]Idx {
+    return (try luOrderWithFill(allocator, m)).q;
 }
 
 /// Apply a column permutation (`_permute_columns`): result[r,k] = S[r,q[k]].
@@ -2052,30 +2069,59 @@ fn denseGemmSubImpl(
 // Gilbert–Peierls left-looking sparse LU (port of gilbert_peierls.jl)
 // ---------------------------------------------------------------------------
 
-const GpReach = struct {
+const GpFrame = struct { node: usize, q: usize, end: usize };
+
+fn gpReachIter(
+    j0: usize,
     lp: []const Idx,
     li: []const Idx,
     pinv: []const Idx,
     marked: []usize,
     stack: []usize,
+    frames: []GpFrame,
+    top_in: usize,
     k: usize,
-};
-
-fn gpReach(ctx: *GpReach, j: usize, top_in: usize) usize {
-    if (ctx.marked[j] == ctx.k) return top_in;
-    ctx.marked[j] = ctx.k;
+) usize {
+    const j = j0;
+    if (marked[j] == k) return top_in;
+    marked[j] = k;
     var top = top_in;
-    const lp = ctx.lp;
-    const li = ctx.li;
-    // 0-based lp: column J (1-based) spans [lp[J-1], lp[J]) in li.
-    var q = ix(lp[j - 1]) + 1; // entries after the unit diagonal
-    const end = ix(lp[j]);
-    while (q < end) : (q += 1) {
-        const r = ix(li[q - 1]);
-        if (ctx.pinv[r] != 0) top = gpReach(ctx, ix(ctx.pinv[r]), top);
+    var depth: usize = 0;
+    var node: usize = j0;
+    var jj: usize = j;
+    var q: usize = ix(lp[jj - 1]) + 1;
+    var end: usize = ix(lp[jj]);
+    while (true) {
+        var descended = false;
+        while (q < end) : (q += 1) {
+            const r = ix(li[q - 1]);
+            const pj = pinv[r];
+            if (pj != 0) {
+                const j2: usize = @intCast(pj);
+                if (marked[j2] != k) {
+                    frames[depth] = .{ .node = node, .q = q + 1, .end = end };
+                    depth += 1;
+                    node = j2;
+                    jj = j2;
+                    marked[jj] = k;
+                    q = ix(lp[jj - 1]) + 1;
+                    end = ix(lp[jj]);
+                    descended = true;
+                    break;
+                }
+            }
+        }
+        if (descended) continue;
+        stack[top] = node;
+        top -= 1;
+        if (depth == 0) break;
+        depth -= 1;
+        const fr = frames[depth];
+        node = fr.node;
+        jj = node;
+        q = fr.q;
+        end = fr.end;
     }
-    ctx.stack[top] = j;
-    top -= 1;
     return top;
 }
 
@@ -2093,16 +2139,264 @@ fn growLuArrays(
     cap.* = newcap;
 }
 
-/// Gilbert–Peierls LU with partial pivoting. Input must already be scaled and
-/// column-permuted; `q` is stored unchanged in the result.
-pub fn gilbertPeierlsLu(
+fn shiftedAlloc(comptime T: type, sa: std.mem.Allocator, len: usize, sets: usize) ![]T {
+    const per_line = 64 / @sizeOf(T);
+    const shift = sets * per_line;
+    const raw = try sa.alloc(T, len + shift);
+    return raw[shift .. shift + len];
+}
+
+const CoreLu = struct {
+    L: Csc,
+    U: Csc,
+    p: []Idx,
+};
+
+fn finishCoreLu(
+    allocator: Allocator,
+    fac_alloc: Allocator,
+    n: usize,
+    core: CoreLu,
+    attach_placeholders: bool,
+    fa: *LuFactorArena,
+) !LuFactor {
+    var cleanup = true;
+    defer if (cleanup) {
+        var l = core.L;
+        l.deinit(fac_alloc);
+        var u = core.U;
+        u.deinit(fac_alloc);
+        fac_alloc.free(core.p);
+    };
+    const ip = try invPerm1(fac_alloc, core.p, n);
+    errdefer fac_alloc.free(ip);
+    var rones: []Real = @constCast(&[_]Real{});
+    var cones: []Real = @constCast(&[_]Real{});
+    var qperm: []Idx = @constCast(&[_]Idx{});
+    var iqperm: []Idx = @constCast(&[_]Idx{});
+    if (attach_placeholders) {
+        rones = try allocator.alloc(Real, n + 1);
+        errdefer allocator.free(rones);
+        @memset(rones, 1.0);
+        cones = try allocator.alloc(Real, n + 1);
+        errdefer allocator.free(cones);
+        @memset(cones, 1.0);
+        qperm = try identityPerm(allocator, n);
+        errdefer allocator.free(qperm);
+        iqperm = try identityPerm(allocator, n);
+    }
+    const arena = fa.take();
+    cleanup = false;
+    return .{
+        .n = n,
+        .L = core.L,
+        .U = core.U,
+        .p = core.p,
+        .ip = ip,
+        .q = qperm,
+        .iq = iqperm,
+        .R = rones,
+        .C = cones,
+        .arena = arena,
+    };
+}
+
+const BlockDiagInfo = struct { max_block: usize, cap_l: usize };
+
+fn detectBlockDiagonal(m: *const matrices.Mat, n: usize) ?BlockDiagInfo {
+    const max_block: usize = 64;
+    var b0: usize = 0;
+    var blocks: usize = 0;
+    var cap_l: usize = 1;
+    var max_m: usize = 0;
+    while (b0 < n) {
+        var end = b0;
+        var nnzb: usize = 0;
+        var j = b0;
+        while (j <= end and j < n) : (j += 1) {
+            const c0: usize = @intCast(m.colptr[j] - 1);
+            const c1: usize = @intCast(m.colptr[j + 1] - 1);
+            nnzb += c1 - c0;
+            var p = c0;
+            while (p < c1) : (p += 1) {
+                const r: usize = @intCast(m.rowval[p] - 1);
+                if (r < b0 or r >= n) return null;
+                if (r > end) {
+                    end = r;
+                    if (end - b0 + 1 > max_block) return null;
+                }
+            }
+        }
+        const bm = end - b0 + 1;
+        if (bm == 0) return null;
+        if (nnzb * 2 < bm * bm) return null;
+        if (bm > max_m) max_m = bm;
+        blocks += 1;
+        cap_l += bm * (bm + 1) / 2;
+        b0 = end + 1;
+    }
+    if (blocks < 2) return null;
+    return .{ .max_block = max_m, .cap_l = cap_l };
+}
+
+fn blockDiagonalLu(allocator: Allocator, m: *const matrices.Mat, tol: Real) !?CoreLu {
+    if (tol > 0) return null;
+    const n = try toUsize(m.n);
+    const nnz = try toUsize(m.nnz);
+    if (m.colptr.len != n + 1 or m.rowval.len != nnz) return error.BadMatrix;
+    const info = detectBlockDiagonal(m, n) orelse return null;
+
+    const sa = luTempArena();
+    const fmax = try sa.alloc(Real, info.max_block * info.max_block);
+    const row_id = try sa.alloc(Idx, info.max_block);
+
+    const Lp = try allocator.alloc(Idx, n + 1);
+    errdefer allocator.free(Lp);
+    const Up = try allocator.alloc(Idx, n + 1);
+    errdefer allocator.free(Up);
+    const p = try allocator.alloc(Idx, n + 1);
+    errdefer allocator.free(p);
+    var Li = try allocator.alloc(Idx, info.cap_l);
+    errdefer allocator.free(Li);
+    var Lx = try allocator.alloc(Real, info.cap_l);
+    errdefer allocator.free(Lx);
+    var Ui = try allocator.alloc(Idx, info.cap_l);
+    errdefer allocator.free(Ui);
+    var Ux = try allocator.alloc(Real, info.cap_l);
+    errdefer allocator.free(Ux);
+    Lp[0] = 1;
+    Up[0] = 1;
+    p[0] = 0;
+    var li_len: usize = 0;
+    var ui_len: usize = 0;
+    const Vec = @Vector(4, Real);
+
+    var b0: usize = 0;
+    while (b0 < n) {
+        var end = b0;
+        var j = b0;
+        while (j <= end and j < n) : (j += 1) {
+            const c0: usize = @intCast(m.colptr[j] - 1);
+            const c1: usize = @intCast(m.colptr[j + 1] - 1);
+            var q = c0;
+            while (q < c1) : (q += 1) {
+                const r: usize = @intCast(m.rowval[q] - 1);
+                if (r > end) end = r;
+            }
+        }
+        const bm = end - b0 + 1;
+        const f = fmax[0 .. bm * bm];
+        @memset(f, 0);
+        j = b0;
+        while (j <= end) : (j += 1) {
+            const c0: usize = @intCast(m.colptr[j] - 1);
+            const c1: usize = @intCast(m.colptr[j + 1] - 1);
+            const lc = j - b0;
+            var q = c0;
+            while (q < c1) : (q += 1) {
+                const r: usize = @intCast(m.rowval[q] - 1);
+                f[(r - b0) + lc * bm] = m.nzval[q];
+            }
+        }
+        var rq: usize = 0;
+        while (rq < bm) : (rq += 1) row_id[rq] = @intCast(b0 + rq + 1);
+
+        var k: usize = 0;
+        while (k < bm) : (k += 1) {
+            var piv = k;
+            var amax = @abs(f[k * bm + k]);
+            var ii: usize = k + 1;
+            while (ii < bm) : (ii += 1) {
+                const a = @abs(f[k * bm + ii]);
+                if (a > amax) {
+                    amax = a;
+                    piv = ii;
+                }
+            }
+            if (amax == 0 or !std.math.isFinite(amax)) return error.SingularPivot;
+            if (piv != k) {
+                var jj: usize = 0;
+                while (jj < bm) : (jj += 1) {
+                    const tmp = f[jj * bm + k];
+                    f[jj * bm + k] = f[jj * bm + piv];
+                    f[jj * bm + piv] = tmp;
+                }
+                const tr = row_id[k];
+                row_id[k] = row_id[piv];
+                row_id[piv] = tr;
+            }
+            const pivot = f[k * bm + k];
+            if (pivot == 0 or !std.math.isFinite(pivot)) return error.SingularPivot;
+            const inv = 1.0 / pivot;
+            ii = k + 1;
+            while (ii < bm) : (ii += 1) f[k * bm + ii] *= inv;
+            var jc: usize = k + 1;
+            while (jc < bm) : (jc += 1) {
+                const u = f[jc * bm + k];
+                if (u == 0) continue;
+                const dst = f[jc * bm + k + 1 .. jc * bm + bm];
+                const src = f[k * bm + k + 1 .. k * bm + bm];
+                const av: Vec = @splat(u);
+                var t: usize = 0;
+                while (t + 4 <= dst.len) : (t += 4) {
+                    const dv: Vec = dst[t..][0..4].*;
+                    const sv: Vec = src[t..][0..4].*;
+                    dst[t..][0..4].* = dv - sv * av;
+                }
+                while (t < dst.len) : (t += 1) dst[t] -= src[t] * u;
+            }
+        }
+        k = 0;
+        while (k < bm) : (k += 1) {
+            const col1: usize = b0 + k + 1;
+            p[col1] = row_id[k];
+            Li[li_len] = @intCast(col1);
+            Lx[li_len] = 1.0;
+            li_len += 1;
+            var ir: usize = k + 1;
+            while (ir < bm) : (ir += 1) {
+                const lv = f[k * bm + ir];
+                if (lv != 0) {
+                    Li[li_len] = @intCast(b0 + ir + 1);
+                    Lx[li_len] = lv;
+                    li_len += 1;
+                }
+            }
+            Lp[col1] = @intCast(li_len + 1);
+            ir = 0;
+            while (ir <= k) : (ir += 1) {
+                const uv = f[k * bm + ir];
+                if (uv != 0) {
+                    Ui[ui_len] = @intCast(b0 + ir + 1);
+                    Ux[ui_len] = uv;
+                    ui_len += 1;
+                }
+            }
+            Up[col1] = @intCast(ui_len + 1);
+        }
+        b0 = end + 1;
+    }
+    Li = try allocator.realloc(Li, li_len);
+    Lx = try allocator.realloc(Lx, li_len);
+    Ui = try allocator.realloc(Ui, ui_len);
+    Ux = try allocator.realloc(Ux, ui_len);
+    return .{
+        .L = Csc{ .n = n, .colptr = Lp, .rowval = Li, .nzval = Lx },
+        .U = Csc{ .n = n, .colptr = Up, .rowval = Ui, .nzval = Ux },
+        .p = p,
+    };
+}
+
+fn gilbertPeierlsCore(
     allocator: Allocator,
     m: *const matrices.Mat,
     tol: Real,
-) !LuFactor {
+    hint: usize,
+) !CoreLu {
     const n = try toUsize(m.n);
     const nnz = try toUsize(m.nnz);
-    const init_cap = @max(nnz + n + 8, 2 * n + 8);
+    const hint_cap = if (hint > 0) (hint + 1) >> 1 else 0;
+    const init_cap = @max(nnz + n + 8, @max(2 * n + 8, hint_cap + 2));
     const lp = try allocator.alloc(Idx, n + 1);
     errdefer allocator.free(lp);
     const up = try allocator.alloc(Idx, n + 1);
@@ -2122,23 +2416,21 @@ pub fn gilbertPeierlsLu(
     var li_len: usize = 0;
     var ui_len: usize = 0;
 
-    var scratch_arena = std.heap.ArenaAllocator.init(allocator);
-    defer scratch_arena.deinit();
-    const sa = scratch_arena.allocator();
-    const pinv = try sa.alloc(Idx, n + 1);
+    const sa = luTempArena();
+    const pinv = try shiftedAlloc(Idx, sa, n + 1, 1);
     @memset(pinv, 0);
     const p = try allocator.alloc(Idx, n + 1);
     errdefer allocator.free(p);
     @memset(p, 0);
-
-    const x = try sa.alloc(Real, n + 1);
+    const x = try shiftedAlloc(Real, sa, n + 1, 2);
     @memset(x, 0);
-    const marked = try sa.alloc(usize, n + 1);
+    const marked = try shiftedAlloc(usize, sa, n + 1, 3);
     @memset(marked, 0);
-    const stack = try sa.alloc(usize, n + 1);
-    const xmark = try sa.alloc(usize, n + 1);
+    const xmark = try shiftedAlloc(usize, sa, n + 1, 4);
     @memset(xmark, 0);
-    const pattern = try sa.alloc(usize, n + 1);
+    const stack = try shiftedAlloc(usize, sa, n + 1, 5);
+    const pattern = try shiftedAlloc(usize, sa, n + 1, 6);
+    const frames = try sa.alloc(GpFrame, n + 1);
 
     var k: usize = 1;
     while (k <= n) : (k += 1) {
@@ -2154,19 +2446,16 @@ pub fn gilbertPeierlsLu(
                 pattern[np] = i;
             }
         }
-        var ctx = GpReach{
-            .lp = lp,
-            .li = li[0..li_len],
-            .pinv = pinv,
-            .marked = marked,
-            .stack = stack,
-            .k = k,
-        };
         var top: usize = n;
         c = se[0];
         while (c < se[1]) : (c += 1) {
             const i: usize = @intCast(m.rowval[c]);
-            if (pinv[i] != 0) top = gpReach(&ctx, ix(pinv[i]), top);
+            if (pinv[i] != 0) {
+                const pj = ix(pinv[i]);
+                if (marked[pj] != k) {
+                    top = gpReachIter(pj, lp, li, pinv, marked, stack, frames, top, k);
+                }
+            }
         }
         var j = top + 1;
         while (j <= n) : (j += 1) {
@@ -2250,30 +2539,44 @@ pub fn gilbertPeierlsLu(
     lx = try allocator.realloc(lx, li_len);
     ui = try allocator.realloc(ui, ui_len);
     ux = try allocator.realloc(ux, ui_len);
-    const L = Csc{ .n = n, .colptr = lp, .rowval = li, .nzval = lx };
-    const U = Csc{ .n = n, .colptr = up, .rowval = ui, .nzval = ux };
-    const ip = try invPerm1(allocator, p, n);
-    errdefer allocator.free(ip);
-    const rones = try allocator.alloc(Real, n + 1);
-    errdefer allocator.free(rones);
-    @memset(rones, 1.0);
-    const cones = try allocator.alloc(Real, n + 1);
-    errdefer allocator.free(cones);
-    @memset(cones, 1.0);
-    const qperm = try identityPerm(allocator, n);
-    errdefer allocator.free(qperm);
-    const iqperm = try identityPerm(allocator, n);
     return .{
-        .n = n,
-        .L = L,
-        .U = U,
+        .L = Csc{ .n = n, .colptr = lp, .rowval = li, .nzval = lx },
+        .U = Csc{ .n = n, .colptr = up, .rowval = ui, .nzval = ux },
         .p = p,
-        .ip = ip,
-        .q = qperm,
-        .iq = iqperm,
-        .R = rones,
-        .C = cones,
     };
+}
+
+/// Gilbert-Peierls LU with partial pivoting. Input must already be scaled and
+/// column-permuted; `q` is stored unchanged in the result.
+pub fn gilbertPeierlsLu(
+    allocator: Allocator,
+    m: *const matrices.Mat,
+    tol: Real,
+) !LuFactor {
+    return gilbertPeierlsLuEx(allocator, m, tol, true, true, 0);
+}
+
+/// Gilbert-Peierls LU variant that can omit placeholder `q`/`iq`/`R`/`C`
+/// allocations when the caller attaches the resolved ordering and scaling.
+pub fn gilbertPeierlsLuEx(
+    allocator: Allocator,
+    m: *const matrices.Mat,
+    tol: Real,
+    attach_placeholders: bool,
+    pool_factor: bool,
+    hint: usize,
+) !LuFactor {
+    const n = try toUsize(m.n);
+    if (m.colptr.len != n + 1) return error.BadMatrix;
+    if (m.rowval.len != try toUsize(m.nnz)) return error.BadMatrix;
+    var fa = LuFactorArena.init(allocator, pool_factor);
+    defer fa.releaseOnError();
+    const fac_alloc = fa.alloc();
+    const core = if (try blockDiagonalLu(fac_alloc, m, tol)) |b|
+        b
+    else
+        try gilbertPeierlsCore(fac_alloc, m, tol, hint);
+    return finishCoreLu(allocator, fac_alloc, n, core, attach_placeholders, &fa);
 }
 
 fn identityPerm(allocator: Allocator, n: usize) ![]Idx {
@@ -2287,7 +2590,7 @@ fn identityPerm(allocator: Allocator, n: usize) ![]Idx {
 // Factor types and options
 // ---------------------------------------------------------------------------
 
-pub const Method = enum { multifrontal, supernodal, klu };
+pub const Method = enum { multifrontal, supernodal, gilbert_peierls, klu };
 pub const Pivot = enum { full, within };
 pub const Ordering = enum { natural, amd };
 
@@ -6749,8 +7052,47 @@ pub fn kluFactorize(
     };
 }
 
+/// Numeric KLU factorization from a reusable pattern analysis (BTF ordering
+/// and per-block column orders), with sum scaling and the caller-owned
+/// scaling arrays attached to the factor.
+pub fn kluFactorizeScaled(
+    allocator: Allocator,
+    mat: *const matrices.Mat,
+    bt: *const Btf,
+    blkiq_src: []const []Idx,
+) !KluFactor {
+    const sc = try luScale(allocator, mat);
+    const R = sc.R;
+    errdefer allocator.free(R);
+    const C = sc.C;
+    errdefer allocator.free(C);
+    var scaled = try scaleMatrix(allocator, mat, R, C);
+    defer scaled.deinit(allocator);
+    var bperm = try permuteRowsCols(allocator, &scaled, bt.p, bt.q);
+    defer bperm.deinit(allocator);
+    const blkiq = try allocator.alloc([]Idx, blkiq_src.len);
+    var built: usize = 0;
+    errdefer {
+        for (blkiq[0..built]) |x| allocator.free(x);
+        allocator.free(blkiq);
+    }
+    while (built < blkiq_src.len) : (built += 1) {
+        blkiq[built] = try allocator.dupe(Idx, blkiq_src[built]);
+    }
+    var kf = try kluFactorize(allocator, &bperm, bt, blkiq, .{
+        .tol = 0,
+        .scale = false,
+        .threads = 1,
+    });
+    allocator.free(kf.R);
+    allocator.free(kf.C);
+    kf.R = R;
+    kf.C = C;
+    return kf;
+}
+
 // ---------------------------------------------------------------------------
-// Sum scaling (Curtis–Reid; KLU default) — `_lu_scale`/`_scale_matrix`
+// Sum scaling (Curtis-Reid; KLU default) - `_lu_scale`/`_scale_matrix`
 // ---------------------------------------------------------------------------
 
 pub const Scaling = struct { R: []Real, C: []Real };
@@ -6771,8 +7113,7 @@ pub fn luScale(allocator: Allocator, m: *const matrices.Mat) !Scaling {
         while (p < se[1]) : (p += 1) s += @abs(m.nzval[p]);
         if (s != 0) C[j] = 1.0 / s;
     }
-    const rowsum = try allocator.alloc(Real, n + 1);
-    defer allocator.free(rowsum);
+    const rowsum = try luTempArena().alloc(Real, n + 1);
     @memset(rowsum, 0);
     j = 1;
     while (j <= n) : (j += 1) {
@@ -6881,17 +7222,21 @@ pub fn factorize(
         aq_owned = try permuteColumns(allocator, mat, q);
         aq = &aq_owned.?;
     }
+    var fopts = options;
+    fopts.attach_placeholders = false;
     var lu = switch (options.method) {
-        .multifrontal => try multifrontalLu(allocator, aq, options),
-        .supernodal => try supernodalLu(allocator, aq, options),
+        .multifrontal => try multifrontalLu(allocator, aq, fopts),
+        .supernodal => try supernodalLu(allocator, aq, fopts),
+        .gilbert_peierls => try gilbertPeierlsLuEx(allocator, aq, options.tol, false, options.pool_factor, 0),
         .klu => unreachable,
     };
-    allocator.free(lu.q);
-    allocator.free(lu.iq);
-    allocator.free(lu.R);
-    allocator.free(lu.C);
+    errdefer {
+        var tmp = lu;
+        tmp.deinit(allocator);
+    }
+    const iq = try invPerm1(allocator, q, n);
     lu.q = q;
-    lu.iq = try invPerm1(allocator, q, n);
+    lu.iq = iq;
     lu.R = R;
     lu.C = C;
     return .{ .lu = lu };
@@ -7134,6 +7479,24 @@ test "Gilbert–Peierls: LU residual and solve" {
         2, 4, 1, 0,
         0, 2, 4, 1,
         1, 0, 2, 4,
+    });
+    defer a.deinit(allocator);
+    var fac = Factor{ .lu = try gilbertPeierlsLu(allocator, &a, 0.0) };
+    defer fac.deinit(allocator);
+    try expectResidual(allocator, &a, &fac, resTol(1e-12));
+}
+
+test "Gilbert–Peierls: block-diagonal dense fast path and pivoting" {
+    const allocator = std.testing.allocator;
+    var a = try matFromDense(allocator, 8, &[_]Real{
+        0, 3, 1, 0, 0, 0, 0, 0,
+        2, 1, 0, 1, 0, 0, 0, 0,
+        1, 0, 4, 2, 0, 0, 0, 0,
+        0, 1, 2, 5, 0, 0, 0, 0,
+        0, 0, 0, 0, 5, 1, 0, 2,
+        0, 0, 0, 0, 1, 6, 2, 0,
+        0, 0, 0, 0, 0, 2, 7, 1,
+        0, 0, 0, 0, 2, 0, 1, 8,
     });
     defer a.deinit(allocator);
     var fac = Factor{ .lu = try gilbertPeierlsLu(allocator, &a, 0.0) };

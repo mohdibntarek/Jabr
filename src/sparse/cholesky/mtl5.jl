@@ -1387,6 +1387,8 @@ function _mtl5_factorize(
         wj > maxw && (maxw = wj)
     end
     isldl = style isa LdltStyle
+    ldl_convert = isldl && maxw > 8 && (T === Float64 || T === Float32)
+    ldl_backup = ldl_convert ? _bump_matrix_raw_strided!(T, maxw, maxw) : nothing
     dwork = isldl ? Vector{T}(undef, maxw) : T[]
     workbuf = isldl ? _acquire_scratch(T, :chol_work, maxm * maxw) : T[]
     work = if (isldl && maxm > 0 && maxw > 0)
@@ -1433,13 +1435,10 @@ function _mtl5_factorize(
                         _mtl5_chol_lower_flat!(dbuf, doff, w, check)
                     end
                 else
-                    if _use_host_blas(T) && w >= _CHOL_HOST_MIN
-                        Dd = unsafe_wrap(Array, pointer(dbuf, doff), (w, w))
-                        GC.@preserve dbuf begin
-                            ldl_lower!(Dd)
-                        end
+                    if ldl_backup === nothing
+                        _mtl5_ldlt_diag_factor!(dbuf, doff, w)
                     else
-                        _mtl5_ldl_lower_flat!(dbuf, doff, w)
+                        _mtl5_ldlt_diag_convert!(dbuf, doff, w, ldl_backup::Matrix{T})
                     end
                 end
 
@@ -1599,6 +1598,67 @@ function _mtl5_factorize(
         pp,
         invperm(pp),
     )
+end
+
+function _mtl5_ldlt_diag_factor!(dbuf::Vector{T}, doff::Int, w::Int) where {T}
+    if _use_host_blas(T) && w >= _CHOL_HOST_MIN
+        Dd = unsafe_wrap(Array, pointer(dbuf, doff), (w, w))
+        GC.@preserve dbuf begin
+            ldl_lower!(Dd)
+        end
+    else
+        _mtl5_ldl_lower_flat!(dbuf, doff, w)
+    end
+    return nothing
+end
+
+function _mtl5_ldlt_diag_convert!(
+    dbuf::Vector{T}, doff::Int, w::Int, backup::Matrix{T}
+) where {T}
+    if w > 8
+        Dd = unsafe_wrap(Array, pointer(dbuf, doff), (w, w))
+        pos = true
+        @inbounds for j in 1:w
+            dj = Dd[j, j]
+            if !(dj > 0) || !isfinite(dj)
+                pos = false
+                break
+            end
+        end
+        if pos
+            @inbounds for j in 1:w
+                for i in j:w
+                    backup[i, j] = Dd[i, j]
+                end
+            end
+            ok = true
+            GC.@preserve dbuf begin
+                try
+                    chol_lower!(Dd; check=true)
+                catch err
+                    err isa PosDefException || rethrow()
+                    ok = false
+                end
+            end
+            if ok
+                @inbounds for j in 1:w
+                    dj = Dd[j, j]
+                    Dd[j, j] = dj * dj
+                    invd = inv(dj)
+                    for i in (j + 1):w
+                        Dd[i, j] *= invd
+                    end
+                end
+                return nothing
+            end
+            @inbounds for j in 1:w
+                for i in j:w
+                    Dd[i, j] = backup[i, j]
+                end
+            end
+        end
+    end
+    return _mtl5_ldlt_diag_factor!(dbuf, doff, w)
 end
 
 _mtl5_diag_factor!(::CholStyle, Dd, check) = chol_lower!(Dd; check=check)
