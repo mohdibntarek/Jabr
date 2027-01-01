@@ -14,6 +14,9 @@
 # compare/compare.jl), `faer` runs compare/faer_bench's `faer_fact` binary
 # (built on demand with cargo). Select candidates with --candidates=...
 # (default: julia,zig,lapack). --out=file.tsv also writes every row.
+# Candidates alternate per (thread count, type) group, each worker starting
+# after a thermal cooldown (--cool=auto|off|<°C>, default auto; see
+# cooldown.jl).
 #
 # Usage:
 #   julia --startup-file=no --project=. benchmark/bench_dense_factorizations.jl
@@ -24,6 +27,7 @@
 using Jabr
 using Printf
 using LinearAlgebra
+include(joinpath(@__DIR__, "cooldown.jl"))
 
 const PKG_DIR = normpath(joinpath(@__DIR__, ".."))
 
@@ -234,6 +238,9 @@ const COMPARE_DIR = joinpath(@__DIR__, "compare")
 out_path = let a = findfirst(x -> startswith(x, "--out="), ARGS)
     a === nothing ? nothing : ARGS[a][(length("--out=") + 1):end]
 end
+cool_spec = let a = findfirst(x -> startswith(x, "--cool="), ARGS)
+    a === nothing ? "auto" : ARGS[a][(length("--cool=") + 1):end]
+end
 
 struct Row
     threads::Int
@@ -294,11 +301,22 @@ function run_worker(candidate, threads_list, types, sizes, reps)
     return rows
 end
 
+# One worker per (round, thread count, type, candidate): candidates measure
+# each group back to back, in an order that rotates per group and reverses
+# per round, each after a thermal cooldown (running one candidate's whole
+# sweep before the next let throttling favor whichever ran first).
+cool = cool_config(cool_spec)
+println("cooldown: ", cool.description)
 allrows = Row[]
-for round in 1:rounds
-    order = isodd(round) ? candidates : reverse(candidates)
-    for cand in order
-        append!(allrows, run_worker(cand, threads_list, types, sizes, reps))
+let gi = 0
+    for round in 1:rounds, th in threads_list, T in types
+        gi += 1
+        base = isodd(round) ? collect(candidates) : reverse(collect(candidates))
+        order = circshift(base, gi - 1)
+        for cand in order
+            cooldown(cool)
+            append!(allrows, run_worker(cand, (th,), (T,), sizes, reps))
+        end
     end
 end
 

@@ -3,7 +3,7 @@
 
 Usage:
   python3 benchmark/sparse_factorizations/summarize.py \
-      benchmark/sparse_factorizations/results
+      benchmark/sparse_factorizations/results/<machine>
 """
 
 from __future__ import annotations

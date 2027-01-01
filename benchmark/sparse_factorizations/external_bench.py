@@ -12,7 +12,7 @@ Environment:
 Usage:
   python3 benchmark/sparse_factorizations/external_bench.py \
       --engine=faer --cases=benchmark/sparse_factorizations/cases.tsv \
-      --out=benchmark/sparse_factorizations/results/faer.tsv
+      --out=benchmark/sparse_factorizations/results/<machine>/faer.tsv
 """
 
 from __future__ import annotations

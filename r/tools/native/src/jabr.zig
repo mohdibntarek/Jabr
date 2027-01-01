@@ -443,17 +443,17 @@ pub fn Blas3(comptime Real: type) type {
         /// rank-NB_TRSM_R (16) trailing updates that each stream the whole
         /// right-hand side, so it only pays off for narrow triangles.
         const TRSM_REC_MIN_R: usize = 128;
-        /// Smallest problem worth threading.
+        /// Blocking-model work size (multiply-adds) from `blas3_config`; the
+        /// BLAS-3 threading gate is `workThreads`, not this.
         pub const MIN_PANEL: usize = cfg.min_panel;
-        /// Triangular-solve multiply-adds needed to amortize a pool wakeup.
-        /// `runTri` applies it to every TRSM/TRMM call (public API included),
-        /// mainly so factorization recursion leaves its small diagonal solves
-        /// serial. For f32/f64/ComplexF32/ComplexF64 the values equal Julia's
-        /// per-worker `_thread_wake_work` (in multiply-adds), but this is a
-        /// single cutoff while Julia's `_choose_workers` scales the gate by
-        /// worker count, so the two backends can thread near-threshold
-        /// solves differently. Other element types use a Zig-only default.
-        const TRSM_WAKE_WORK: usize = if (Real == f64)
+        /// Multiply-adds needed to amortize waking one pool worker. For
+        /// f32/f64/ComplexF32/ComplexF64 the values equal Julia's per-worker
+        /// `_thread_wake_work` (in multiply-adds). `workThreads` scales it by
+        /// worker count like Julia's `_choose_workers`; `runTri` also applies
+        /// it as a single cutoff to every TRSM/TRMM call (public API
+        /// included), mainly so factorization recursion leaves its small
+        /// diagonal solves serial. Other element types use a Zig-only default.
+        const WAKE_WORK: usize = if (Real == f64)
             350_000
         else if (Real == f32)
             700_000
@@ -884,9 +884,13 @@ pub fn Blas3(comptime Real: type) type {
                 inline for (0..RB) |r| {
                     inline for (0..NV) |q| acc[r][q] = @splat(@as(Real, 0));
                 }
+                // The 27-accumulator AVX-512 tile (`wide3`) runs its k loop
+                // without unrolling, like Julia's: unrolled copies let LLVM
+                // hoist B loads of later k steps and spill accumulators.
+                const U: usize = if (RB * NV + NV + 1 > 28) 1 else 4;
                 var kk: usize = 0;
-                while (kk + 4 <= k) : (kk += 4) {
-                    inline for (0..4) |u| {
+                while (kk + U <= k) : (kk += U) {
+                    inline for (0..U) |u| {
                         const ku = kk + u;
                         var bv: [NV]VW = undefined;
                         inline for (0..NV) |q| {
@@ -1145,6 +1149,14 @@ pub fn Blas3(comptime Real: type) type {
                 }
             }
 
+            /// AVX-512 f32: lead with 3-vector (48-column) direct tiles,
+            /// 9 rows x 3 ZMM = 27 accumulators (Julia's
+            /// `_direct_bn_float32_avx512_v3!`). The packed 14x32 register
+            /// tile reads 14 A rows per k step; the wider, shorter tile
+            /// measured ~10% faster on direct-path sizes. Every element is
+            /// still a k-ordered FMA chain, so results do not change.
+            const wide3 = Real == f32 and config.arch == .x86_avx512 and nrv == 2;
+
             inline fn kernelMode(
                 comptime atr: bool,
                 comptime amode: AlphaMode,
@@ -1163,6 +1175,13 @@ pub fn Blas3(comptime Real: type) type {
                 var j0: usize = 0;
                 while (j0 < n) {
                     const rem = n - j0;
+                    if (comptime wide3) {
+                        if (rem >= 3 * vw) {
+                            colBlock(3, atr, amode, c, ldc, a, lda, b, ldb, m, j0, k, alpha, beta);
+                            j0 += 3 * vw;
+                            continue;
+                        }
+                    }
                     if (rem >= nr and (nrv != 3 or rem != 4 * vw)) {
                         colBlock(nrv, atr, amode, c, ldc, a, lda, b, ldb, m, j0, k, alpha, beta);
                         j0 += nr;
@@ -1266,7 +1285,7 @@ pub fn Blas3(comptime Real: type) type {
                 kernelMode(atr, amode, ctx.c + r0 * ctx.ldc, ctx.ldc, ap, ctx.lda, bp, ldb, nr_, ctx.n, ctx.k, ctx.alpha, ctx.beta);
             }
 
-            const direct_panel: usize = @max(16, std.math.lcm(nr, 8));
+            const direct_panel: usize = if (wide3) 3 * vw else @max(16, std.math.lcm(nr, 8));
 
             fn runRangeMode(
                 comptime atr: bool,
@@ -1439,7 +1458,7 @@ pub fn Blas3(comptime Real: type) type {
                 const tiles = (n + cpt - 1) / cpt;
                 var nw: usize = 1;
                 var row_split = false;
-                if (req > 1 and work >= MIN_PANEL) {
+                if (req > 1) {
                     const req_w = workThreads(req, work);
                     // Too few column tiles for the requested threads (narrow
                     // n): split rows when that yields more workers.
@@ -3936,17 +3955,23 @@ pub fn Blas3(comptime Real: type) type {
 
         fn effectiveThreads(ws: *const Workspace, requested: usize, work: usize, ncols: usize) usize {
             if (requested <= 1 or ncols == 0) return 1;
-            if (work < MIN_PANEL) return 1;
             if (ncols / nr < 2) return 1;
             return @min(workThreads(requested, work), ws.max_threads);
         }
 
-        /// Caps a requested thread count so each worker gets at least
-        /// MIN_PANEL multiply-adds. Waking every requested worker for a
-        /// barely-threaded product made e.g. a 4-thread 128^3 GEMM slower
-        /// than 2 threads (and SYRK slower than serial).
+        /// Caps a requested thread count by the work (`work` multiply-adds)
+        /// available to amortize waking the extra workers: the largest
+        /// `nw <= requested` with `work * (nw - 1) >= WAKE_WORK * nw`.
+        /// Same rule and per-type constants as Julia's `_choose_workers` /
+        /// `_thread_wake_work`, so both backends thread the same products
+        /// (a per-worker MIN_PANEL gate left e.g. a 4-thread 128^3 GEMM on
+        /// 2 workers in f64 and serial in f32).
         inline fn workThreads(requested: usize, work: usize) usize {
-            return @max(@as(usize, 1), @min(requested, work / MIN_PANEL));
+            var nw: usize = @max(requested, 1);
+            while (nw > 1) : (nw -= 1) {
+                if (mulCap(work, nw - 1, sat) >= mulCap(WAKE_WORK, nw, sat)) break;
+            }
+            return nw;
         }
 
         /// Saturation value for work estimates (`mulCap(.., sat)`): an
@@ -4015,7 +4040,7 @@ pub fn Blas3(comptime Real: type) type {
         /// Row partition for a plain GEMM whose output is too narrow to split
         /// by columns. Each worker packs its own copy of the (narrow) B panel.
         fn rowSplit(ws: *const Workspace, requested: usize, work: usize, g: *const GemmCtx) ?RowJob {
-            if (requested <= 1 or work < MIN_PANEL) return null;
+            if (requested <= 1) return null;
             // Triangular stores and symmetric A reads use absolute row indices.
             if (g.mode != .full or g.a_sym != .none) return null;
             const want = @min(workThreads(requested, work), ws.max_threads, g.m / MR);
@@ -4966,7 +4991,7 @@ pub fn Blas3(comptime Real: type) type {
                 .bp_base = ws.b.ptr,
             };
             const job = Rank2Job{ .ctx1 = ctx1, .ctx2 = ctx2 };
-            const work2 = mulCap(work, 2, MIN_PANEL);
+            const work2 = mulCap(work, 2, sat);
             const t = effectiveThreads(ws, req, work2, n);
             if (t <= 1) {
                 gemmStrip(&job.ctx1, 0, 1);
@@ -5117,7 +5142,7 @@ pub fn Blas3(comptime Real: type) type {
                 .bp_base = ws.b.ptr,
             };
             const job = Rank2Job{ .ctx1 = ctx1, .ctx2 = ctx2 };
-            const work2 = mulCap(work, 2, MIN_PANEL);
+            const work2 = mulCap(work, 2, sat);
             const t = effectiveThreads(ws, req, work2, n);
             if (t <= 1) {
                 gemmStrip(&job.ctx1, 0, 1);
@@ -13173,7 +13198,7 @@ pub fn Blas3(comptime Real: type) type {
             const side_left = side == .left;
             const split_dim = if (side_left) n else m;
             const work = mulCap(mulCap(m, n, sat), if (side_left) m else n, sat) / 2;
-            var t: usize = if (req <= 1 or split_dim < 8 or work < TRSM_WAKE_WORK)
+            var t: usize = if (req <= 1 or split_dim < 8 or work < WAKE_WORK)
                 1
             else
                 @min(req, ws.max_threads);

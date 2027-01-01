@@ -10,6 +10,7 @@
 #   julia -t4 --project=benchmark/compare benchmark/compare/compare.jl \
 #       [--suite=default|full|small] [--threads=1,4] [--types=f64,f32] \
 #       [--libs=name,...] [--min-ms=50] [--rounds=5] [--out=results.tsv]
+#       [--cool=auto|off|<°C>]   (cooldown before each measurement, see ../cooldown.jl)
 #
 # External runners are built on demand: Jabr Zig (`zig build bench` in
 # native/, needs `zig` 0.17+ or $JABR_ZIG) and faer (`cargo build --release`
@@ -23,8 +24,10 @@
 # about `min-ms`
 # (capped at 64 for TRSM, whose in-place right-hand side is restored before
 # each sample, outside the timer). Reported time = the fastest sample; the
-# median is in the TSV. Libraries run one after another with a short pause
-# between them so idle-spinning worker threads don't overlap.
+# median is in the TSV. For each case the libraries run one after another
+# (starting from a rotating library, external runners one case per process),
+# each after a thermal cooldown and a short pause so idle-spinning worker
+# threads don't overlap.
 
 using LinearAlgebra
 using Libdl
@@ -37,6 +40,7 @@ using LoopVectorization, Tullio
 using StaticArrays
 
 const ROOT = normpath(joinpath(@__DIR__, "..", ".."))
+include(joinpath(@__DIR__, "..", "cooldown.jl"))
 
 # ---------------------------------------------------------------------------
 # Cases
@@ -1150,6 +1154,7 @@ function parse_args(args)
         "min-ms" => "50",
         "rounds" => "5",
         "out" => "",
+        "cool" => "auto",
     )
     for a in args
         m = match(r"^--([a-z-]+)=(.*)$", a)
@@ -1184,6 +1189,7 @@ function parse_args(args)
         min_ms=parse(Float64, opts["min-ms"]),
         rounds,
         out=opts["out"],
+        cool=opts["cool"],
     )
 end
 
@@ -1226,27 +1232,41 @@ function main(args)
     omp_threads!(1)
     results = []
     skipped = Dict{String,Set{String}}()
+    cool = cool_config(o.cool)
+    @info "cooldown: $(cool.description)"
+    # Every library measures a case back to back with the others (external
+    # runners get one case per process), starting from a rotating library,
+    # after cooling down: measuring one library's whole suite and then the
+    # next one's let thermal throttling favor whichever ran first.
+    libs = vcat(
+        [(name, adapter) for (name, adapter) in INPROCESS if name in o.libs],
+        [(name, bin) for (name, bin) in bins],
+    )
+    ci = 0
     for t in o.threads, T in o.types
         @info "threads=$t $(T)"
         for c in o.suite
             P = problem(T, c)
-            for (name, adapter) in INPROCESS
-                name in o.libs || continue
-                r = adapter(T, c, P, t)
+            ci += 1
+            for li in 0:(length(libs) - 1)
+                name, runner = libs[mod(ci + li, length(libs)) + 1]
+                if runner isa String
+                    cooldown(cool)
+                    rows = run_external(runner, [c], T, t, o.min_ms, o.rounds)
+                    haskey(rows, (c.op, c.m, c.n, c.k)) ||
+                        error("$name produced no row for $c")
+                    push!(results, (lib=name, case=c, T, t, rows[(c.op, c.m, c.n, c.k)]...))
+                    continue
+                end
+                r = runner(T, c, P, t)
                 if r isa String
                     push!(get!(skipped, name, Set{String}()), r)
                     continue
                 end
+                cooldown(cool)
                 res = measure(r, c, P, T, o.min_ms, o.rounds)
                 push!(results, (lib=name, case=c, T, t, res...))
                 sleep(0.05)   # let idle worker threads stop spinning
-            end
-        end
-        for (name, bin) in bins
-            rows = run_external(bin, o.suite, T, t, o.min_ms, o.rounds)
-            for c in o.suite
-                haskey(rows, (c.op, c.m, c.n, c.k)) || error("$name produced no row for $c")
-                push!(results, (lib=name, case=c, T, t, rows[(c.op, c.m, c.n, c.k)]...))
             end
         end
     end
@@ -1303,6 +1323,8 @@ function print_markdown(io, o, results, skipped)
         o.min_ms,
         ", --rounds=",
         o.rounds,
+        ", --cool=",
+        o.cool,
         ".\n",
     )
     libs = [l for l in ALL_LIBS if l in o.libs && any(r -> r.lib == l, results)]

@@ -16,11 +16,11 @@
 #   summary-*.svg          Float64 GEMM relative to OpenBLAS, 4 threads
 #   cholesky-*.svg         Float64 dense Cholesky relative to LAPACK, 4 threads
 #   sparse-cholesky-*.svg  Float64 sparse Cholesky relative to SuiteSparse
-#                          (CHOLMOD), 1 thread, for the machine with sparse
-#                          results
+#                          (CHOLMOD), 1 thread, for the two most recently
+#                          recorded machines with sparse results
 #
-# Sparse factorization results (../sparse_factorizations/results) are folded
-# in as the "sparse" suite of the machine named in their run.toml.
+# Sparse factorization results (../sparse_factorizations/results/<machine>/)
+# are folded in as the "sparse" suite of the machine named in each run.toml.
 #
 # Usage (stdlib only):
 #   julia --startup-file=no benchmark/compare/summarize.jl
@@ -550,13 +550,24 @@ function main()
     end
     isempty(latest) && error("no full (non --quick) runs to summarize")
     sort!(latest; by=r -> (r["run_date"], commit_utc(r["commit_date"])), rev=true)
-    # Sparse results (single machine, see ../sparse_factorizations/results/run.toml).
-    sparse_toml = joinpath(SPARSE_RESULTS, "run.toml")
-    sparse_meta = isfile(sparse_toml) ? TOML.parsefile(sparse_toml) : Dict{String,Any}()
-    sparse_pts = isempty(sparse_meta) ? Point[] : sparse_points(SPARSE_RESULTS)
-    if !isempty(sparse_meta) && !any(r -> r["machine"] == sparse_meta["machine"], latest)
-        error("$(sparse_toml): machine $(sparse_meta["machine"]) has no recorded run")
+    # Sparse results: one directory per machine under
+    # ../sparse_factorizations/results/<machine>/, each with a run.toml naming
+    # the machine (which must also have a recorded BLAS/factorization run).
+    sparse = Dict{String,Any}()
+    if isdir(SPARSE_RESULTS)
+        for d in sort(readdir(SPARSE_RESULTS; join=true))
+            toml = joinpath(d, "run.toml")
+            isfile(toml) || continue
+            meta = TOML.parsefile(toml)
+            m = meta["machine"]
+            basename(d) == m ||
+                error("$(toml): machine $(m) does not match its directory $(basename(d))")
+            any(r -> r["machine"] == m, latest) ||
+                error("$(toml): machine $(m) has no recorded run")
+            sparse[m] = (meta, sparse_points(d))
+        end
     end
+    nsparse = sum(length(last(v)) for v in values(sparse); init=0)
     entries = String[]
     points = Dict{String,Any}()
     for r in latest
@@ -571,15 +582,16 @@ function main()
         isempty(fp) || push!(
             suites, "\"fact\":" * suite_json("fact", "Dense factorizations", "ms", fp)
         )
-        if r["machine"] == get(sparse_meta, "machine", "") && !isempty(sparse_pts)
+        if haskey(sparse, r["machine"]) && !isempty(last(sparse[r["machine"]]))
+            smeta, spts = sparse[r["machine"]]
             push!(
                 suites,
                 "\"sparse\":" * suite_json(
                     "sparse",
                     "Sparse factorizations",
                     "ms",
-                    sparse_pts;
-                    note=get(sparse_meta, "notes", ""),
+                    spts;
+                    note=get(smeta, "notes", ""),
                 ),
             )
         end
@@ -622,18 +634,22 @@ function main()
     chol_panels = machine_panels(
         r -> [p for p in f64(points[r["machine"]][2]) if p.op == "cholesky"], "fact", 4
     )
-    # Sparse results exist for one machine (../sparse_factorizations/results).
-    chol_sp = [p for p in sparse_pts if p.op == "cholesky"]
+    # Sparse Cholesky: the two most recently recorded machines with sparse
+    # results.
     sparse_panels = Any[]
-    if !isempty(chol_sp)
-        sm = only(x for x in latest if x["machine"] == sparse_meta["machine"])
+    for r in latest
+        length(sparse_panels) == 2 && break
+        haskey(sparse, r["machine"]) || continue
+        smeta, spts = sparse[r["machine"]]
+        hs = headline([p for p in spts if p.op == "cholesky"], 1)
+        isempty(hs) && continue
         push!(
             sparse_panels,
             (
-                sm["label"],
+                r["label"],
                 "sparse",
-                headline(chol_sp, 1),
-                "single thread; Jabr commit $(short(sparse_meta["commit"])); external engines on the same host",
+                hs,
+                "single thread; Jabr commit $(short(smeta["commit"])); external engines on the same host",
             ),
         )
     end
@@ -698,7 +714,7 @@ function main()
         end
     end
     println(
-        "$(length(runs)) run(s) on $(length(machines)) machine(s), $(length(sparse_pts)) sparse case(s); wrote index.json, summary.json, summary-*.svg, cholesky-*.svg, sparse-cholesky-*.svg in ",
+        "$(length(runs)) run(s) on $(length(machines)) machine(s), $(nsparse) sparse case(s); wrote index.json, summary.json, summary-*.svg, cholesky-*.svg, sparse-cholesky-*.svg in ",
         RESULTS,
     )
     return nothing
