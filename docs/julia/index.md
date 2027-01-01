@@ -9,8 +9,12 @@ matrix family runs the native Zig kernels.
 
 - **Julia 1.12+**
 - **Git 2.29+** to clone the repository (it uses Git's SHA-256 object format)
-- **Optional: Zig 0.17+** only if you want to build `libjabr` and use
-  `Jabr.Zig` or `Float80`/`Float128` arithmetic
+- **Nothing else**: `Jabr.Zig` and `Float80`/`Float128` arithmetic build
+  `libjabr` with the Zig release Jabr pins (about 55 MB, or 100 MB on Windows; downloaded once into
+  the user cache (or `ENV["JABR_CACHE_DIR"]`, a directory only you can write to) and checked against its SHA-256 in
+  `native/tools/zig-pins.txt`); set `ENV["JABR_ZIG"]` to use your own Zig 0.17+,
+  or `ENV["JABR_ZIG_DOWNLOAD"] = "0"` to use the `zig` on `PATH`. A prebuilt
+  library can be selected with `JABR_LIB`.
 
 ## 1. Install
 
@@ -91,9 +95,10 @@ Preferences are compile-time settings read when `Jabr` is precompiled, so
 write the file before `using Jabr` / `Pkg.precompile()`. Changing them after
 `Jabr` is loaded does not affect the current session; restart Julia (and
 optionally run `Pkg.precompile()`) to apply the new values. When
-`compile_zig = true`, the build uses `zig` from `PATH` (or `ENV["JABR_ZIG"]`).
+`compile_zig = true`, the build uses the pinned Zig (or `ENV["JABR_ZIG"]`;
+`zig` on `PATH` with `ENV["JABR_ZIG_DOWNLOAD"] = "0"`).
 `ENV["JABR_LIB"]` takes precedence and points at an explicit existing library
-instead. If the automatic build fails (no `zig`, the wrong Zig version, a
+instead. If the automatic build fails (no `zig`, a failed Zig download, the wrong Zig version, a
 compile error), loading `Jabr` logs the error and continues without the Zig
 backend. In a read-only install (`Pkg.add`), the build goes to a scratch
 directory in your depot instead of `native/zig-out/prefs/`; set
@@ -102,7 +107,9 @@ subdirectory per Jabr version and source tree there). A build is reused while
 the native sources and `zig_types` are unchanged; after upgrading Zig or
 changing build flags, delete that type set's directory to force a rebuild. A
 compile error is not retried for an hour unless the sources, `zig_types` or
-`zig` change.
+`zig` change; neither is a failed download of the pinned Zig, unless the
+sources, `zig_types` or the download settings (`JABR_ZIG_DOWNLOAD`,
+`JABR_CACHE_DIR`, the pin) change.
 
 `Jabr.Zig.configure(; compile_zig=true, types=["f32", "f64"])` writes the same
 preferences to the active project's `LocalPreferences.toml` from Julia; restart

@@ -68,6 +68,83 @@ def find_lib(directory):
     return None
 
 
+def powershell():
+    """Windows PowerShell by its full path: a bare ``powershell`` would also
+    be looked up in the current directory, which may hold a planted one."""
+    root = os.environ.get("SystemRoot") or os.environ.get("windir")
+    if not root:
+        raise SystemExit(
+            "SystemRoot is not set, so PowerShell (which runs fetch-zig.ps1) "
+            "cannot be found; set JABR_ZIG to a Zig 0.17+ binary"
+        )
+    return os.path.join(root, "System32", "WindowsPowerShell", "v1.0", "powershell.exe")
+
+
+def pinned_zig(native):
+    """The Zig release pinned in native/tools/zig-pins.txt: fetch-zig.sh
+    (fetch-zig.ps1 on Windows) reuses the per-user cached copy or downloads
+    it, verified against the pinned SHA-256. None when JABR_ZIG_DOWNLOAD=0
+    turns downloading off (zig on PATH is used instead). The script's
+    messages go straight to stderr."""
+    tools = Path(native) / "tools"
+    if sys.platform.startswith("win"):
+        script = tools / "fetch-zig.ps1"
+        cmd = [powershell(), "-NoProfile", "-NonInteractive"]
+        cmd += ["-ExecutionPolicy", "Bypass", "-File", str(script)]
+    else:
+        script = tools / "fetch-zig.sh"
+        cmd = ["sh", str(script)]
+    if not script.is_file():
+        raise SystemExit(
+            f"{script}, which provides the pinned Zig, is missing; set JABR_ZIG "
+            "to a Zig 0.17+ binary"
+        )
+    try:
+        proc = subprocess.run(cmd, stdout=subprocess.PIPE)
+    except OSError as exc:
+        raise SystemExit(f"could not run {script}: {exc}")
+    if proc.returncode == 3:
+        return None
+    # fetch-zig.ps1 writes UTF-8; fetch-zig.sh prints the path's raw bytes,
+    # which os.fsdecode maps back to the same path even if not valid UTF-8.
+    out = proc.stdout
+    out = out.decode("utf-8") if sys.platform.startswith("win") else os.fsdecode(out)
+    lines = out.strip().splitlines()
+    if proc.returncode != 0 or not lines:
+        raise SystemExit(
+            "getting the pinned Zig failed (see the fetch-zig messages above); "
+            "set JABR_ZIG to an installed Zig 0.17+, or JABR_ZIG_DOWNLOAD=0 to "
+            "use zig on PATH"
+        )
+    path = lines[-1].strip()
+    # fetch-zig always prints an absolute path; anything else is not run
+    # (from inside native/).
+    if not os.path.isabs(path):
+        raise SystemExit(f"{script} printed {path!r}, not an absolute Zig path")
+    return path
+
+
+def path_lookup(name):
+    """A bare command name looked up in the absolute PATH entries only: never
+    the current directory (which Windows searches first) or a relative PATH
+    entry, where a planted zig could hide. On Windows a name without a
+    runnable extension also finds .exe/.com."""
+    win = sys.platform.startswith("win")
+    # A versioned name such as zig-0.17 still means zig-0.17.exe: only a
+    # runnable extension is taken as given.
+    runnable = os.path.splitext(name)[1].lower() in (".exe", ".com", ".bat", ".cmd")
+    exts = (".exe", ".com") if win and not runnable else ("",)
+    for entry in (os.environ.get("PATH") or "").split(os.pathsep):
+        entry = entry.strip('"') if win else entry
+        if not entry or not os.path.isabs(entry):
+            continue
+        for ext in exts:
+            p = os.path.join(entry, name + ext)
+            if os.path.isfile(p) and os.access(p, os.X_OK):
+                return p
+    return None
+
+
 def resolve_library():
     explicit = os.environ.get("JABR_LIB", "").strip()
     if explicit:
@@ -167,11 +244,31 @@ def resolve_library():
 
     if auto_build and not usable(existing):
         requested_zig = os.environ.get("JABR_ZIG", "").strip()
-        zig = requested_zig or "zig"
-        # Zig runs inside native/, so a relative path (one with a separator;
-        # a bare name is looked up on PATH) is made absolute here first.
+        if requested_zig:
+            zig = requested_zig
+        else:
+            # The pinned Zig release, so the build uses the Zig version Jabr
+            # is tested with; JABR_ZIG_DOWNLOAD=0 uses zig on PATH.
+            zig = pinned_zig(native) or "zig"
         if os.sep in zig or (os.altsep and os.altsep in zig):
+            # Zig runs inside native/, so a relative path is made absolute
+            # here first.
             zig = os.path.abspath(zig)
+        else:
+            found = path_lookup(zig)
+            if found is None:
+                if requested_zig:
+                    raise SystemExit(
+                        f"the requested Zig {zig} (JABR_ZIG) was not found on PATH"
+                    )
+                why = (
+                    "JABR_ZIG_DOWNLOAD=0 turns off downloading Zig, and no zig "
+                    "is on PATH; install Zig 0.17+ or set JABR_ZIG"
+                )
+                if existing is not None:
+                    rebuild_failed(why)
+                raise SystemExit(f"cannot build libjabr: {why}")
+            zig = found
         # Keep every type the existing library exports, so a rebuild never
         # drops types another binding sharing native/ relies on.
         built = built_types() if existing is not None else set()

@@ -7,3 +7,5 @@ recursive-include native/src *.zig
 recursive-include native/include *.h
 recursive-include native/examples *.c *.zig
 recursive-include native/bench *.zig
+# Downloads the pinned Zig when none is installed.
+include native/tools/fetch-zig.sh native/tools/fetch-zig.ps1 native/tools/zig-pins.txt

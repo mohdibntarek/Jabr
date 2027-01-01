@@ -164,7 +164,10 @@ export interface LoadOptions {
   maxThreads?: number;
   /** Build libjabr with Zig automatically in backend mode if it is missing (default true). */
   autoBuild?: boolean;
-  /** Zig executable for automatic native/WASM builds (default `zig` or JABR_ZIG). */
+  /**
+   * Zig executable for automatic native builds (default JABR_ZIG, else the
+   * pinned Zig release, downloaded once; `zig` on PATH with JABR_ZIG_DOWNLOAD=0).
+   */
   zig?: string;
   /** Comma-separated scalar type list passed to `zig build` (default `all`). */
   types?: string;
@@ -4514,6 +4517,130 @@ async function zigTooOld(zig: string): Promise<string> {
  */
 class RequestedZigError extends JabrError {}
 
+/**
+ * Windows PowerShell by its full path: a bare `powershell` is also looked up
+ * in the current directory, which may hold a planted one.
+ */
+function powershellPath(env: Record<string, string | undefined>): string {
+  const root = env.SystemRoot ?? env.SYSTEMROOT ?? env.windir;
+  if (!root) {
+    throw new JabrError(
+      "SystemRoot is not set, so PowerShell (which runs fetch-zig.ps1) cannot be found; set JABR_ZIG to a Zig 0.17+ binary",
+    );
+  }
+  return `${root}\\System32\\WindowsPowerShell\\v1.0\\powershell.exe`;
+}
+
+/**
+ * The Zig release pinned in native/tools/zig-pins.txt: fetch-zig.sh (or
+ * fetch-zig.ps1 on Windows) reuses the per-user cached copy or downloads it,
+ * verified against the pinned SHA-256, and prints its path. Undefined when
+ * JABR_ZIG_DOWNLOAD=0 turns downloading off (the caller then uses `zig` on
+ * PATH); any other failure is an error. The script's messages go straight to
+ * stderr.
+ */
+async function pinnedZig(nativeDir: string): Promise<string | undefined> {
+  const fs = await importNodeFs();
+  const pm = await importNodePath();
+  const win = detectOs() === "win32";
+  const script = pm.join(nativeDir, "tools", win ? "fetch-zig.ps1" : "fetch-zig.sh");
+  if (!fs?.existsSync(script)) {
+    throw new JabrError(
+      `${script}, which provides the pinned Zig, is missing; set JABR_ZIG to a Zig 0.17+ binary`,
+    );
+  }
+  const spec = "node:child_process";
+  const { spawn } = await import(/* @vite-ignore */ spec);
+  // Asynchronous: the download can take minutes, and loadJabr must not block
+  // the event loop meanwhile.
+  const [cmd, args] = win
+    ? [
+        powershellPath((globalThis as any).process?.env ?? {}),
+        ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", script],
+      ]
+    : // /bin/sh, not `sh` looked up on a PATH that may hold "." or an empty entry.
+      ["/bin/sh", [script]];
+  const res = await new Promise<{ status: number | null; stdout: string }>((resolve, reject) => {
+    let child: any;
+    try {
+      child = spawn(cmd, args, { stdio: ["ignore", "pipe", "inherit"] });
+    } catch (err: any) {
+      reject(new JabrError(`could not run ${script}: ${String(err?.message ?? err)}`));
+      return;
+    }
+    const chunks: string[] = [];
+    // Decoded by the stream, so a character split across chunks stays whole.
+    // A spawn that fails early (e.g. EMFILE) may leave no stdout stream; the
+    // 'error' event then reports it.
+    child.stdout?.setEncoding("utf8");
+    child.stdout?.on("data", (c: string) => chunks.push(c));
+    child.on("error", (err: any) =>
+      reject(new JabrError(`could not run ${script}: ${String(err?.message ?? err)}`)),
+    );
+    child.on("close", (status: number | null) => resolve({ status, stdout: chunks.join("") }));
+  });
+  if (res.status === 3) return undefined;
+  const lines = String(res.stdout ?? "")
+    .trim()
+    .split(/\r?\n/);
+  const found = lines[lines.length - 1]?.trim();
+  if (res.status !== 0 || !found) {
+    throw new JabrError(
+      "getting the pinned Zig failed (see the fetch-zig messages above); set JABR_ZIG to an " +
+        "installed Zig 0.17+, or JABR_ZIG_DOWNLOAD=0 to use `zig` on PATH",
+    );
+  }
+  // fetch-zig always prints an absolute path to a file; anything else is not
+  // run (Zig runs inside native/, where a relative path names another file).
+  let isFile = false;
+  try {
+    isFile = pm.isAbsolute(found) && fs.statSync(found).isFile();
+  } catch {
+    isFile = false;
+  }
+  if (!isFile) {
+    throw new JabrError(
+      `${script} printed ${JSON.stringify(found)}, which is not an absolute path to a file`,
+    );
+  }
+  return found;
+}
+
+/**
+ * A bare command name looked up in the absolute PATH entries only, or
+ * undefined when none has it. Left to the runtime, an empty or relative entry
+ * (and on Windows the current directory itself, as Node's libuv does) could
+ * find a planted zig in the current directory. On Windows a name without an
+ * extension also finds name.exe / name.com, and entries may be quoted.
+ */
+async function pathLookup(name: string): Promise<string | undefined> {
+  const fs = await importNodeFs();
+  const pm = await importNodePath();
+  if (!fs || !pm?.win32 || !pm?.posix) return undefined;
+  const win = detectOs() === "win32";
+  const env = (globalThis as any).process?.env ?? {};
+  // On Windows a versioned name such as zig-0.17 still means zig-0.17.exe:
+  // only a runnable extension is taken as given.
+  const exts = win && !/\.(exe|com|bat|cmd)$/i.test(name) ? [".exe", ".com"] : [""];
+  const raw = String(env.PATH ?? (win ? env.Path : undefined) ?? "");
+  for (const entry of raw.split(win ? ";" : ":")) {
+    const dir = win ? entry.trim().replace(/^"(.*)"$/, "$1") : entry;
+    const paths = win ? pm.win32 : pm.posix;
+    if (!dir || !paths.isAbsolute(dir)) continue;
+    for (const ext of exts) {
+      const p = paths.join(dir, name + ext);
+      try {
+        if (!fs.statSync(p).isFile()) continue;
+        if (!win) fs.accessSync(p, fs.constants.X_OK);
+        return p;
+      } catch {
+        // not here
+      }
+    }
+  }
+  return undefined;
+}
+
 async function runZigBuild(
   requestedZig: string | undefined,
   nativeDir: string,
@@ -4523,7 +4650,10 @@ async function runZigBuild(
   // undefined means the default `zig`; any chosen value (even "zig") is
   // explicit, so its absence is an error rather than "Zig not installed".
   const explicitZig = requestedZig !== undefined;
-  let zig = requestedZig ?? "zig";
+  // By default the pinned Zig release, so every build uses the Zig version
+  // Jabr is tested with; JABR_ZIG_DOWNLOAD=0 uses `zig` on PATH.
+  let zig = requestedZig ?? (await pinnedZig(nativeDir)) ?? "zig";
+  const pathZig = !explicitZig && zig === "zig";
   // Zig runs with nativeDir as its working directory, so a relative path
   // (one with a separator; a bare name is looked up on PATH) is resolved
   // against ours first.
@@ -4569,11 +4699,20 @@ async function runZigBuild(
     // NotFound) means "not installed"; a zig that exists but cannot run
     // (EACCES, ...) is a broken setup and is reported.
     const absent = err?.code === "ENOENT" || err?.name === "NotFound";
-    if (!explicitZig && absent)
+    if (pathZig && absent)
       throw new NativeUnavailable(`Zig is not installed (${String(err?.message ?? err)})`);
     const message = `could not run Zig '${zig}': ${String(err?.message ?? err)}`;
     throw explicitZig ? new RequestedZigError(message) : new JabrError(message);
   };
+  // A bare name (the default `zig` or e.g. JABR_ZIG=zig) is looked up here,
+  // in the absolute PATH entries only.
+  if (!/[\\/]/.test(zig)) {
+    const onPath = await pathLookup(zig);
+    if (!onPath) {
+      notInstalled(Object.assign(new Error(`${zig} was not found on PATH`), { code: "ENOENT" }));
+    }
+    zig = onPath as string;
+  }
   if (g.Bun?.spawn) {
     let proc: any;
     try {
@@ -4606,19 +4745,32 @@ async function runZigBuild(
       .slice(-2000);
   } else {
     const spec = "node:child_process";
-    const { spawnSync } = await import(/* @vite-ignore */ spec);
-    const res = spawnSync(zig, args, {
-      cwd: nativeDir,
-      stdio: ["ignore", "ignore", "pipe"],
-      encoding: "utf8",
-      // Large enough for a long compile log; it is cut to its tail below.
-      maxBuffer: 64 * 1024 * 1024,
-    });
+    const { spawn } = await import(/* @vite-ignore */ spec);
+    // Asynchronous, so a build of several minutes does not block the event
+    // loop; only the tail of Zig's stderr is kept for the error.
+    const res = await new Promise<{ error?: any; status: number | null; stderr: string }>(
+      (resolve) => {
+        let child: any;
+        try {
+          child = spawn(zig, args, { cwd: nativeDir, stdio: ["ignore", "ignore", "pipe"] });
+        } catch (error: any) {
+          resolve({ error, status: null, stderr: "" });
+          return;
+        }
+        let tail = "";
+        child.stderr?.setEncoding("utf8");
+        child.stderr?.on("data", (c: string) => {
+          tail = (tail + c).slice(-8000);
+        });
+        // Settled by the first of the two: Node emits 'close' after a spawn
+        // 'error', but not every runtime's node:child_process may.
+        child.on("error", (error: any) => resolve({ error, status: null, stderr: tail }));
+        child.on("close", (status: number | null) => resolve({ status, stderr: tail }));
+      },
+    );
     if (res.error) notInstalled(res.error);
     status = res.status ?? 1;
-    detail = String(res.stderr ?? "")
-      .trim()
-      .slice(-2000);
+    detail = res.stderr.trim().slice(-2000);
   }
   // Callers report why a build failed, so a failure is an error, not null.
   if (status !== 0) {

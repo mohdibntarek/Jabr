@@ -11,9 +11,15 @@ The wrapper lives in `go/` and imports as
 
 ## Requirements
 
-- **Go 1.22+** and a C compiler (the package uses cgo; on Linux its directives
-  link `-ldl`)
-- **Zig 0.17+** for the automatic native build (or a prebuilt `libjabr`)
+- **Go 1.22+** and a C compiler for cgo (on Linux its directives link `-ldl`).
+  Without one, the pinned Zig doubles as the C compiler:
+  `export CC="$(sh native/tools/fetch-zig.sh) cc"` (it downloads Zig on first
+  use).
+- **Nothing else for the library**: the first `Load` builds `libjabr` with the
+  Zig release Jabr pins (about 55 MB, or 100 MB on Windows; downloaded once into the user cache (or `JABR_CACHE_DIR`, a directory only you can write to) and
+  checked against its SHA-256 in `native/tools/zig-pins.txt`); set `JABR_ZIG` to
+  use your own Zig 0.17+, or `JABR_ZIG_DOWNLOAD=0` to use the `zig` on `PATH`. A
+  prebuilt library can be selected with `JABR_LIB`.
 - **Git 2.29+** to clone the repository (it uses Git's SHA-256 object format)
 
 ## Install and build
@@ -50,8 +56,8 @@ architecture or link-time library filename. On first use (or `jabr.Load()`):
    reused even if it was built manually without a marker; if `JABR_TYPES` is
    set explicitly, the marker must match.
 3. If the library is missing or stale, it runs
-   `zig build lib -Dtypes=<types>` in `native/`, using `JABR_ZIG` (default
-   `zig`) and `JABR_TYPES` (default `all`, matching the Zig C ABI). The native
+   `zig build lib -Dtypes=<types>` in `native/`, using `JABR_ZIG` (default: the pinned Zig, downloaded once;
+   `zig` on `PATH` with `JABR_ZIG_DOWNLOAD=0`) and `JABR_TYPES` (default `all`, matching the Zig C ABI). The native
    build uses Zig's host target, so it works on x86-64, aarch64, RISC-V and
    other Zig targets without wrapper changes.
 
@@ -63,7 +69,7 @@ Environment controls parallel the Julia and Python wrappers:
 | `JABR_LIB` | Explicit prebuilt shared library file or directory; disables auto-build. |
 | `JABR_AUTO_BUILD` | `0`/`false` disables automatic compilation. |
 | `JABR_REBUILD` | `1`/`true` forces a rebuild in a source checkout. |
-| `JABR_ZIG` | Zig executable (default `zig` on `PATH`). |
+| `JABR_ZIG` | Zig executable (default: the pinned Zig, downloaded once; `zig` on `PATH` with `JABR_ZIG_DOWNLOAD=0`). |
 | `JABR_NATIVE_DIR` | Override the repository's `native/` directory. |
 
 `zig build lib` records the compiled scalar types in

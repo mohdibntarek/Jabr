@@ -13,6 +13,9 @@
 # machines (binary packages), so it targets Zig's portable baseline CPU unless
 # JABR_ZIG_CPU says otherwise (e.g. native), and lives in its own prefix,
 # native/zig-out/r-<cpu>, apart from the other bindings' host-CPU library.
+# Zig is the release pinned in tools/zig-pins.txt, downloaded once into the
+# user cache (JABR_ZIG_DOWNLOAD=0 uses zig on PATH instead), so installing
+# needs nothing beyond R and its compiler toolchain.
 # Set JABR_ZIG to choose a specific zig binary, JABR_LIB to use a prebuilt
 # static archive, JABR_REBUILD=1 to force a rebuild, or JABR_AUTO_BUILD=0 to
 # never run Zig (an existing library with the required types is then used).
@@ -78,6 +81,25 @@ covers() {
   IFS=$oldifs_c
   return 0
 }
+
+# A bare command name looked up in the absolute PATH entries only, never a
+# relative entry (such as "." or an empty one, the current directory), where
+# a planted zig could hide. (On Windows the MSYS shell also finds name.exe.)
+path_lookup() (
+  set -f
+  IFS=:
+  for d in $PATH; do
+    case "$d" in
+      /*)
+        if [ -f "$d/$1" ] && [ -x "$d/$1" ]; then
+          printf '%s\n' "$d/$1"
+          exit 0
+        fi
+        ;;
+    esac
+  done
+  exit 1
+)
 
 pkgdir=$(pwd)
 src=""
@@ -223,7 +245,10 @@ else
     # or reported, never silently swapped for the `zig` on PATH.
     zigreq="${JABR_ZIG:-${ZIG:-}}"
     if [ -n "$zigreq" ]; then
-      zigbin=$(command -v "$zigreq" 2>/dev/null || true)
+      case "$zigreq" in
+        */* | *\\*) zigbin=$(command -v "$zigreq" 2>/dev/null || true) ;;
+        *) zigbin=$(path_lookup "$zigreq" || true) ;;
+      esac
       if [ -z "$zigbin" ] || [ ! -x "$zigbin" ] || [ -d "$zigbin" ]; then
         build_error="the requested Zig '$zigreq' (JABR_ZIG/ZIG) was not found or is not executable"
       else
@@ -235,13 +260,55 @@ else
         esac
       fi
     else
-      zigbin=$(command -v zig 2>/dev/null || true)
+      # The Zig release pinned in tools/zig-pins.txt, downloaded once into
+      # the user cache and verified against its SHA-256, so the build uses
+      # the Zig version Jabr is tested with and needs nothing beyond R.
+      # JABR_ZIG_DOWNLOAD=0 uses `zig` on PATH instead. The fetch script's
+      # messages go straight to stderr.
+      fetch_status=0
+      fetch_missing=""
+      zigbin=""
+      case "$(uname -s)" in
+        MINGW* | MSYS* | CYGWIN*) fetch_script="$src/tools/fetch-zig.ps1" ;;
+        *) fetch_script="$src/tools/fetch-zig.sh" ;;
+      esac
+      if [ ! -f "$fetch_script" ]; then
+        fetch_missing="$fetch_script, which provides the pinned Zig, is missing; set JABR_ZIG to a Zig 0.17+ binary"
+      else
+        case "$fetch_script" in
+          *.ps1)
+            # Windows PowerShell by its full path, as the other bindings run
+            # it (never a `powershell` found elsewhere on PATH).
+            ps_root=${SYSTEMROOT:-${SystemRoot:-${WINDIR:-${windir:-}}}}
+            if [ -z "$ps_root" ]; then
+              fetch_missing="SystemRoot is not set, so PowerShell (which runs fetch-zig.ps1) cannot be found; set JABR_ZIG to a Zig 0.17+ binary"
+            else
+              if command -v cygpath >/dev/null 2>&1; then
+                ps_root=$(cygpath -u "$ps_root")
+              fi
+              zigbin=$("$ps_root/System32/WindowsPowerShell/v1.0/powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$fetch_script") || fetch_status=$?
+            fi
+            ;;
+          *) zigbin=$(sh "$fetch_script") || fetch_status=$? ;;
+        esac
+      fi
+      zigbin=$(printf '%s\n' "$zigbin" | tail -n 1 | tr -d '\r')
+      if [ "$fetch_status" -eq 3 ]; then
+        zigbin=$(path_lookup zig || true)
+        no_zig="JABR_ZIG_DOWNLOAD=0 turns off downloading Zig, and no zig is on PATH (install Zig 0.17+ or set JABR_ZIG=/path/to/zig; alternatively set JABR_LIB=/path/to/libjabr.a)"
+      elif [ -n "$fetch_missing" ]; then
+        build_error=$fetch_missing
+      elif [ "$fetch_status" -ne 0 ] || [ -z "$zigbin" ]; then
+        build_error="getting the pinned Zig failed (see the fetch-zig messages above); set JABR_ZIG to an installed Zig 0.17+, or JABR_ZIG_DOWNLOAD=0 to use zig on PATH"
+      elif command -v cygpath >/dev/null 2>&1; then
+        zigbin=$(cygpath -u "$zigbin")
+      fi
     fi
     zigver=""
     if [ -n "$build_error" ]; then
       :
     elif [ -z "$zigbin" ]; then
-      build_error="Zig 0.17+ is required to build libjabr (install Zig or set JABR_ZIG=/path/to/zig; alternatively set JABR_LIB=/path/to/libjabr.a)"
+      build_error="${no_zig:-Zig 0.17+ is required to build libjabr}"
     else
       zigver=$("$zigbin" version 2>/dev/null || true)
       if [ -z "$zigver" ]; then

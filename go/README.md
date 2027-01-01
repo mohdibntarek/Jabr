@@ -17,8 +17,10 @@ decompositions, and two complementary APIs over the same kernels:
 ## Install
 
 From a checkout of this repository, the `go/` directory is a Go module
-(`github.com/mohdibntarek/Jabr/go`) and needs **Go 1.22+** and **Zig 0.17+** for
-the automatic native build:
+(`github.com/mohdibntarek/Jabr/go`) and needs only **Go 1.22+** with a C compiler
+for cgo (or `export CC="$(sh native/tools/fetch-zig.sh) cc"` to use the pinned
+Zig as one); the first `Load` builds `libjabr` with the pinned Zig release,
+downloaded once into the user cache:
 
 ```sh
 cd Jabr/go
@@ -48,7 +50,7 @@ the Julia/Python wrappers:
 - `JABR_LIB`: explicit prebuilt shared library path (disables auto-build)
 - `JABR_AUTO_BUILD`: `0`/`false` disables automatic compilation
 - `JABR_REBUILD`: `1`/`true` forces a rebuild in a source checkout
-- `JABR_ZIG`: Zig executable (default `zig`)
+- `JABR_ZIG`: Zig executable (default: the pinned Zig, downloaded once; `zig` on `PATH` with `JABR_ZIG_DOWNLOAD=0`)
 - `JABR_NATIVE_DIR`: override the `native/` directory location
 
 ## Quick start

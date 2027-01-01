@@ -11,7 +11,9 @@ scalar types) remains available directly through `native/include/jabr.h`.
 ## Requirements and quick start
 
 - .NET SDK 8.0+
-- Zig 0.17+ for automatic native builds (or a prebuilt `libjabr`)
+- No Zig install needed: the first build downloads the pinned Zig release
+  (once, into the user cache, SHA-256 checked); `JABR_ZIG` uses your own
+  Zig 0.17+, and `JABR_ZIG_DOWNLOAD=0` the `zig` on `PATH`
 - Git 2.29+ to clone the repository (SHA-256 object format)
 
 From the repository root:
@@ -39,8 +41,8 @@ wrappers:
    `native/src/**/*.zig`; if `JABR_TYPES` is explicit, Zig's `libjabr.types`
    record must match.
 3. Missing or stale libraries are built with
-   `zig build lib -Dtypes=<types>` in `native/` using `JABR_ZIG` (default
-   `zig`). `JABR_TYPES` defaults to `all`, matching `native/build.zig`.
+   `zig build lib -Dtypes=<types>` in `native/` using `JABR_ZIG` (default: the pinned Zig, downloaded once;
+   `zig` on `PATH` with `JABR_ZIG_DOWNLOAD=0`). `JABR_TYPES` defaults to `all`, matching `native/build.zig`.
 
 Environment controls: `JABR_LIB`, `JABR_TYPES`, `JABR_ZIG`,
 `JABR_NATIVE_DIR`, `JABR_AUTO_BUILD` (`0`/`false` disables the automatic

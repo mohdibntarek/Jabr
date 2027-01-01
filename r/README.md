@@ -36,8 +36,9 @@ devtools::install("r")
 pak::local_install("r")
 ```
 
-Building from source needs **Zig 0.17+** (Rtools provides the C compiler on
-Windows). `configure` runs `zig build lib -Dtypes=...` for the native target,
+Building from source needs only R's toolchain (Rtools provides the C compiler
+on Windows): `configure` downloads the pinned Zig release once into the user
+cache (`JABR_ZIG` uses your own Zig). `configure` runs `zig build lib -Dtypes=...` for the native target,
 so any architecture Zig supports works. All scalar types are compiled by
 default (`-Dtypes=all`), including the types corresponding to R double and
 complex (`f64` and `c64`); set `JABR_R_TYPES` or `JABR_TYPES` to restrict the

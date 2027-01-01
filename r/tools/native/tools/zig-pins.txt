@@ -1,0 +1,32 @@
+# Zig release that Jabr downloads when no Zig is installed (fetch-zig.sh,
+# fetch-zig.ps1 and the loaders read this file). Each line: platform,
+# archive name, SHA-256 from https://ziglang.org/download/index.json.
+# Downloads are verified against these pins, never against the server.
+version 0.17.1
+x86_64-macos zig-x86_64-macos-0.17.1.tar.xz 9af07b20319fbd0c92ee46ad23e81d6a782b1aaea2cfb8dcbff35f1d2c7ddbb7
+aarch64-macos zig-aarch64-macos-0.17.1.tar.xz 75f1bc7a1e9852f17ec9a0c1895f767c4ec56d46bc8a834920eece1d0359dd8d
+x86_64-linux zig-x86_64-linux-0.17.1.tar.xz 3581863e3cbcfd0fce0efc682ce7e9e93da96668a977791d356a26d2a7e9b17a
+aarch64-linux zig-aarch64-linux-0.17.1.tar.xz a1546d5646eb184437918d6635ca6b762a0e889eac09cef720ee7a1ed3fe7795
+arm-linux zig-arm-linux-0.17.1.tar.xz 45b5262ef4d4d1e70d21683b2ef4c1b765b067f34a13e2aa57d5f92bb02382a9
+riscv64-linux zig-riscv64-linux-0.17.1.tar.xz b31a3fd8b42b614cb68f93f18aab11c1721336654a9c8dd389ff7bab3a6827dc
+powerpc64le-linux zig-powerpc64le-linux-0.17.1.tar.xz f06911010b44fa4fdd8e8775669acf499310ff18e209bb392f2eb2428dccc05e
+x86-linux zig-x86-linux-0.17.1.tar.xz 0855367e096917bb0b628050d994d1871cc8c1f9192542163f9f93b6a30c9c6c
+loongarch64-linux zig-loongarch64-linux-0.17.1.tar.xz cc698ceda768c2bd94eb15dfa53496da94bc432f20ac713b60798b9f319cc228
+s390x-linux zig-s390x-linux-0.17.1.tar.xz e88c93115bdc18f7f37551945cb55ba041a002d2334fd1d6f7424187bec3dee8
+x86_64-windows zig-x86_64-windows-0.17.1.zip b03f477a1943673e02aca0f570e8030dffd536ce1f45cbc4d3326ec31159562e
+aarch64-windows zig-aarch64-windows-0.17.1.zip 4789895bdb1e312a2ea73b2a7c0a0cc8d2ab62ba6976e834a7c54cf443377c15
+x86-windows zig-x86-windows-0.17.1.zip a93f48164339ecc3c2d8f470d5b5d8ec54895db3aabdd1737c216ddf9284fd8d
+aarch64-freebsd zig-aarch64-freebsd-0.17.1.tar.xz 5ebd395db8996df2bfe1c252b5b6848ec8fad886192cbd88358fbcbf91c91703
+arm-freebsd zig-arm-freebsd-0.17.1.tar.xz a0ec7b932278086cef43a460938f85f7959a44a660aabda30044bbbc0132cb6f
+powerpc64le-freebsd zig-powerpc64le-freebsd-0.17.1.tar.xz ba175e24970d9711bf4fbab196914f3d6324a60effca2fde34a68afebbafdfc0
+riscv64-freebsd zig-riscv64-freebsd-0.17.1.tar.xz b237ebfbe0b276641bf1036c7557dcd72dcfc00493ef3491ea71f455b4989175
+x86_64-freebsd zig-x86_64-freebsd-0.17.1.tar.xz fd8b9728f05db2a9942fc1f18087c0e0d6dfccb7a51557b06cf026d3e4c78542
+aarch64-netbsd zig-aarch64-netbsd-0.17.1.tar.xz ddf6ea43b006f4a4766e81e396d53f3f4eb4d5526f137ded797ccf6d597abdef
+arm-netbsd zig-arm-netbsd-0.17.1.tar.xz 71aff179be613b47ef690d34784df5885403d5fbe600710686c7eb14faf8b835
+riscv64-netbsd zig-riscv64-netbsd-0.17.1.tar.xz af5b5ce63e21b9e85a0ed988651ec03c2d039cabbc0f9dd41be1e8594be8c3e6
+x86-netbsd zig-x86-netbsd-0.17.1.tar.xz ecfcbff50565d2510c39295f1f7bccb3b9fb8e147cece317a575226e58b33eef
+x86_64-netbsd zig-x86_64-netbsd-0.17.1.tar.xz ab96eafda31fab8525f37d5ec66ffab53b40ce542388ac0aaa8924a7df2acb47
+aarch64-openbsd zig-aarch64-openbsd-0.17.1.tar.xz cb23acb22dc53674d399e0e935568aad94f15055d5e12f8d776f93fb5836d17c
+arm-openbsd zig-arm-openbsd-0.17.1.tar.xz bd4f7b8d33c5a8af7d176e52e4d22157c89442440fbb423d1a9be314c8ce989a
+riscv64-openbsd zig-riscv64-openbsd-0.17.1.tar.xz 00a6b773ed54cc6ef4ebae8fa3f3e398350249e99bbd45c937ceff3a02178b23
+x86_64-openbsd zig-x86_64-openbsd-0.17.1.tar.xz 282bd7041d25c4280d66626461c7e946d5553b5b31719de68aa1b27ddb39ed9f

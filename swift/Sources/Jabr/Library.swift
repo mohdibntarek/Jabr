@@ -255,15 +255,25 @@ internal enum Loader {
         let separator: Character = ":"
         let names = [zig]
         #endif
+        #if os(Windows)
+        // Windows variable names are case-insensitive (it is usually "Path").
+        let path = ProcessInfo.processInfo.environment.first { $0.key.uppercased() == "PATH" }?.value ?? ""
+        #else
         let path = ProcessInfo.processInfo.environment["PATH"] ?? ""
-        // Like the shell: an empty entry is the current directory, and Windows
-        // entries may be quoted ("C:\\Program Files\\zig").
+        #endif
+        // Only absolute entries are searched, never the current directory
+        // (an empty or relative entry), which may hold a planted zig, as in
+        // the other bindings. Windows entries may be quoted
+        // ("C:\\Program Files\\zig").
         for entry in path.split(separator: separator, omittingEmptySubsequences: false) {
-            var dir = String(entry)
             #if os(Windows)
-            dir = dir.trimmingCharacters(in: CharacterSet(charactersIn: "\""))
+            let dir = String(entry).trimmingCharacters(in: .whitespaces).trimmingCharacters(in: CharacterSet(charactersIn: "\""))
+            let rest = dir.dropFirst()
+            guard dir.hasPrefix("\\\\") || rest.hasPrefix(":\\") || rest.hasPrefix(":/") else { continue }
+            #else
+            let dir = String(entry)
+            guard dir.hasPrefix("/") else { continue }
             #endif
-            if dir.isEmpty { dir = "." }
             for name in names {
                 let candidate = URL(fileURLWithPath: dir).appendingPathComponent(name)
                 // isExecutableFile is also true for a searchable directory
@@ -286,9 +296,72 @@ internal enum Loader {
         let error: JabrError
     }
 
+    /// The Zig release pinned in native/tools/zig-pins.txt: fetch-zig.sh
+    /// (fetch-zig.ps1 on Windows) reuses the per-user cached copy or downloads
+    /// it, verified against the pinned SHA-256, and prints its path. Nil when
+    /// JABR_ZIG_DOWNLOAD=0 turns downloading off (zig on PATH is used
+    /// instead). The script's messages go straight to stderr.
+    static func pinnedZig(_ nativeDir: URL) throws -> String? {
+        let tools = nativeDir.appendingPathComponent("tools")
+        let process = Process()
+        #if os(Windows)
+        let script = tools.appendingPathComponent("fetch-zig.ps1")
+        // By its full path: a bare name could resolve to a planted
+        // powershell.exe in the current directory.
+        // Windows variable names are case-insensitive.
+        guard let root = ProcessInfo.processInfo.environment.first(where: { $0.key.uppercased() == "SYSTEMROOT" })?.value, !root.isEmpty else {
+            throw JabrError(message: "SystemRoot is not set, so PowerShell (which runs \(script.path)) cannot be found; set JABR_ZIG to a Zig 0.17+ binary")
+        }
+        process.executableURL = URL(fileURLWithPath: root + "\\System32\\WindowsPowerShell\\v1.0\\powershell.exe")
+        process.arguments = ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", script.path]
+        #else
+        let script = tools.appendingPathComponent("fetch-zig.sh")
+        process.executableURL = URL(fileURLWithPath: "/bin/sh")
+        process.arguments = [script.path]
+        #endif
+        guard FileManager.default.fileExists(atPath: script.path) else {
+            throw JabrError(message: "\(script.path), which provides the pinned Zig, is missing; set JABR_ZIG to a Zig 0.17+ binary")
+        }
+        let pipe = Pipe()
+        process.standardOutput = pipe
+        // No stdin: Windows PowerShell can wait forever on one that stays open.
+        process.standardInput = FileHandle.nullDevice
+        do {
+            try process.run()
+        } catch {
+            throw JabrError(message: "could not run \(script.path): \(error.localizedDescription)")
+        }
+        let data = pipe.fileHandleForReading.readDataToEndOfFile()
+        process.waitUntilExit()
+        // terminationStatus is the signal number for a killed script, so only
+        // a normal exit can mean "downloading is off" (3) or success (0).
+        let exited = process.terminationReason == .exit
+        if exited && process.terminationStatus == 3 { return nil }
+        let out = (String(data: data, encoding: .utf8) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let path = (out.split(whereSeparator: { $0 == "\n" || $0 == "\r" }).last.map(String.init) ?? "")
+            .trimmingCharacters(in: .whitespaces)
+        if !exited || process.terminationStatus != 0 || path.isEmpty {
+            throw JabrError(message: "getting the pinned Zig failed (see the fetch-zig messages above); set JABR_ZIG to an installed Zig 0.17+, or JABR_ZIG_DOWNLOAD=0 to use zig on PATH")
+        }
+        // fetch-zig always prints an absolute path; anything else is not run.
+        #if os(Windows)
+        // C:\... or a UNC path (\\server\share\...).
+        let rest = path.dropFirst()
+        let absolute = path.hasPrefix("\\\\") || rest.hasPrefix(":\\") || rest.hasPrefix(":/")
+        #else
+        let absolute = path.hasPrefix("/")
+        #endif
+        guard absolute else {
+            throw JabrError(message: "\(script.path) printed \"\(path)\", not an absolute Zig path")
+        }
+        return path
+    }
+
     static func buildNative(_ nativeDir: URL, spec: String) throws -> URL {
         let requested = env("JABR_ZIG") != nil
-        let zig = env("JABR_ZIG") ?? "zig"
+        // By default the pinned Zig release, so the build uses the Zig version
+        // Jabr is tested with; JABR_ZIG_DOWNLOAD=0 uses zig on PATH.
+        let zig = try env("JABR_ZIG") ?? pinnedZig(nativeDir) ?? "zig"
         let buildStart = Date()
         let process = Process()
         do {

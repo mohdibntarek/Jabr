@@ -150,7 +150,8 @@ final class Loader {
     private static String findLib(Path dir) {
         for (String name : libNames()) {
             Path p = dir.resolve(name);
-            if (Files.isRegularFile(p)) return p.toString();
+            // Absolute, so the loader never searches its own paths for it.
+            if (Files.isRegularFile(p)) return p.toAbsolutePath().normalize().toString();
         }
         return null;
     }
@@ -209,18 +210,148 @@ final class Loader {
         }
     }
 
+    /**
+     * Windows PowerShell by its full path: a bare {@code powershell} is also
+     * looked up in the current directory, which may hold a planted one.
+     */
+    private static String powershell() {
+        String root = System.getenv("SystemRoot");
+        if (root == null || root.isBlank()) {
+            throw new JabrException("SystemRoot is not set, so PowerShell (which runs fetch-zig.ps1) cannot be found; set JABR_ZIG to a Zig 0.17+ binary");
+        }
+        Path ps = Path.of(root.trim(), "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
+        // A relative path would be looked up from the current directory.
+        if (!ps.isAbsolute() || !Files.isRegularFile(ps)) {
+            throw new JabrException(ps + " (which runs fetch-zig.ps1) was not found; set JABR_ZIG to a Zig 0.17+ binary");
+        }
+        return ps.toString();
+    }
+
+    /**
+     * The Zig release pinned in native/tools/zig-pins.txt: fetch-zig.sh (fetch-zig.ps1 on Windows)
+     * reuses the per-user cached copy or downloads it, verified against the pinned SHA-256, and
+     * prints its path. Null when JABR_ZIG_DOWNLOAD=0 turns downloading off ({@code zig} on PATH is
+     * used instead). The script's messages go straight to stderr.
+     */
+    private static String pinnedZig(Path nativeDir) {
+        // Read here rather than taken from the script's exit status 3, which another failure could
+        // also produce; an invalid value is an error.
+        if (!envFlag("JABR_ZIG_DOWNLOAD", true)) return null;
+        boolean windows = System.getProperty("os.name", "").toLowerCase(Locale.ROOT).startsWith("windows");
+        Path script = nativeDir.resolve("tools").resolve(windows ? "fetch-zig.ps1" : "fetch-zig.sh");
+        if (!Files.isRegularFile(script)) {
+            throw new JabrException(script + ", which provides the pinned Zig, is missing; set JABR_ZIG to a Zig 0.17+ binary");
+        }
+        ProcessBuilder pb = windows
+                ? new ProcessBuilder(powershell(), "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
+                        "-File", script.toString())
+                : new ProcessBuilder("/bin/sh", script.toString());
+        pb.redirectError(ProcessBuilder.Redirect.INHERIT);
+        // No stdin: ProcessBuilder's default is a pipe that stays open, on
+        // which Windows PowerShell can wait forever.
+        pb.redirectInput(ProcessBuilder.Redirect.from(new java.io.File(windows ? "NUL" : "/dev/null")));
+        try {
+            Process proc = pb.start();
+            String out = new String(proc.getInputStream().readAllBytes(), StandardCharsets.UTF_8).trim();
+            int code = proc.waitFor();
+            String[] lines = out.split("\\R");
+            String path = lines[lines.length - 1].trim();
+            // Downloads are on (checked above), so any nonzero status, 3 included, is a failure.
+            if (code != 0 || path.isEmpty()) {
+                throw new JabrException("getting the pinned Zig failed (see the fetch-zig messages above); set "
+                        + "JABR_ZIG to an installed Zig 0.17+, or JABR_ZIG_DOWNLOAD=0 to use zig on PATH");
+            }
+            // Run from native/, so a relative path would name another file.
+            Path p;
+            try {
+                p = Path.of(path);
+            } catch (java.nio.file.InvalidPathException e) {
+                p = null;
+            }
+            if (p == null || !p.isAbsolute() || !Files.isRegularFile(p)) {
+                throw new JabrException("fetch-zig printed " + path + ", which is not an absolute path to a file");
+            }
+            return path;
+        } catch (IOException e) {
+            throw new JabrException("could not run " + script + ": " + e.getMessage(), e);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new JabrException("interrupted while getting the pinned Zig", e);
+        }
+    }
+
+    /**
+     * A bare command ({@code zig}) on PATH, as an absolute path, or null. On Windows, starting a bare name would also look in
+     * the JDK's and the current directory, which may hold a planted zig.exe; relative PATH entries
+     * (an empty one means the current directory) are skipped for the same reason.
+     */
+    private static String onPath(String command) {
+        boolean windows = System.getProperty("os.name", "").toLowerCase(Locale.ROOT).startsWith("windows");
+        // On Windows name.exe, as a shell finds it (also for a name such as zig-0.17, whose ".17"
+        // is no program extension); a name ending in a program extension is also tried as given.
+        List<String> names = new ArrayList<>();
+        if (windows) {
+            int dot = command.lastIndexOf('.');
+            String ext = dot < 0 ? "" : command.substring(dot).toLowerCase(Locale.ROOT);
+            if (!ext.equals(".exe")) names.add(command + ".exe");
+            if (List.of(".exe", ".com", ".bat", ".cmd").contains(ext)) names.add(command);
+        } else {
+            names.add(command);
+        }
+        String path = System.getenv("PATH");
+        if (path != null) {
+            for (String dir : path.split(java.util.regex.Pattern.quote(java.io.File.pathSeparator))) {
+                String d = windows ? dir.trim().replace("\"", "") : dir;
+                if (d.isEmpty()) continue;
+                for (String name : names) {
+                    Path candidate;
+                    try {
+                        Path base = Path.of(d);
+                        if (!base.isAbsolute()) break;
+                        candidate = base.resolve(name);
+                    } catch (java.nio.file.InvalidPathException e) {
+                        break;
+                    }
+                    if (Files.isRegularFile(candidate) && Files.isExecutable(candidate)) return candidate.toString();
+                }
+            }
+        }
+        return null;
+    }
+
     private static String buildNative(Path nativeDir, String spec) {
         String zig = System.getenv("JABR_ZIG");
         zig = zig == null ? "" : zig.trim();
         final boolean requested = !zig.isEmpty();
-        if (zig.isEmpty()) zig = "zig";
-        // Zig runs inside native/, so a relative path (one with a separator; a
-        // bare name is looked up on PATH) is made absolute here first.
-        if (zig.indexOf('/') >= 0 || zig.indexOf('\\') >= 0) {
+        if (!requested) {
+            // By default the pinned Zig release, so the build uses the Zig version Jabr is
+            // tested with; JABR_ZIG_DOWNLOAD=0 uses zig on PATH.
+            String pinned = pinnedZig(nativeDir);
+            zig = pinned != null ? pinned : onPath("zig");
+            if (zig == null) {
+                throw new JabrException("JABR_ZIG_DOWNLOAD=0 turns off downloading the pinned Zig, and no zig is on "
+                        + "PATH; install Zig 0.17+ or set JABR_ZIG");
+            }
+        } else if (zig.indexOf('/') < 0 && zig.indexOf('\\') < 0) {
+            // A bare name, looked up like the default zig (not in the current directory).
+            String found = onPath(zig);
+            if (found == null) {
+                throw new RequestedZigException("the requested Zig " + zig + " (JABR_ZIG) was not found on PATH", null);
+            }
+            zig = found;
+        }
+        // Zig runs inside native/, so a relative path (one with a separator)
+        // is made absolute here first.
+        if (requested && (zig.indexOf('/') >= 0 || zig.indexOf('\\') >= 0)) {
             try {
                 zig = Paths.get(zig).toAbsolutePath().toString();
             } catch (java.nio.file.InvalidPathException e) {
                 throw new RequestedZigException("JABR_ZIG=" + zig + " is not a valid path: " + e.getMessage(), e);
+            }
+            // As a shell does, C:\zig\zig-0.17 also means zig-0.17.exe.
+            boolean windows = System.getProperty("os.name", "").toLowerCase(Locale.ROOT).startsWith("windows");
+            if (windows && !Files.isRegularFile(Path.of(zig)) && Files.isRegularFile(Path.of(zig + ".exe"))) {
+                zig = zig + ".exe";
             }
         }
         try {

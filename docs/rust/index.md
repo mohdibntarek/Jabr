@@ -11,7 +11,11 @@ The crate lives in `rust/`.
 ## Requirements
 
 - **Rust 1.70+** (edition 2021)
-- **Zig 0.17+** for the automatic native build (or a prebuilt `libjabr`)
+- **Nothing else**: `cargo build` builds `libjabr` with the Zig release Jabr
+  pins (about 55 MB, or 100 MB on Windows; downloaded once into the user cache (or `JABR_CACHE_DIR`, a directory only you can write to) and checked against its
+  SHA-256 in `native/tools/zig-pins.txt`); set `JABR_ZIG` to use your own Zig
+  0.17+, or `JABR_ZIG_DOWNLOAD=0` to use the `zig` on `PATH`. A prebuilt library
+  can be selected with `JABR_LIB`.
 - **Git 2.29+** to clone the repository (it uses Git's SHA-256 object format)
 
 ## Install and build
@@ -44,7 +48,7 @@ with Zig, mirroring Jabr's Julia backend:
    built manually without a marker; if `JABR_TYPES` is set explicitly, the
    marker must match.
 3. If missing or stale it runs `zig build lib -Dtypes=<types>` in `native/`
-   using `JABR_ZIG` (default `zig`) and `JABR_TYPES` (default `all`, matching
+   using `JABR_ZIG` (default: the pinned Zig, downloaded once; `zig` on `PATH` with `JABR_ZIG_DOWNLOAD=0`) and `JABR_TYPES` (default `all`, matching
    the Zig C ABI). `JABR_NATIVE_DIR` overrides the native directory. For
    cross-compilation the Rust target triple is mapped to a Zig `-Dtarget=`
    value, plus a `-Dcpu=` for older 32-bit CPUs (i586, ARMv4T to ARMv6).
@@ -64,7 +68,7 @@ Environment controls parallel the Julia and Python wrappers. Cargo runs
 | `JABR_LIB` | Explicit prebuilt shared library file or directory; disables auto-build. |
 | `JABR_AUTO_BUILD` | `0`/`false` disables automatic compilation. |
 | `JABR_REBUILD` | `1`/`true` forces a rebuild in a source checkout. |
-| `JABR_ZIG` | Zig executable: an absolute path or a name on `PATH` (default `zig`). A relative path is an error when Zig needs to run, since the build script cannot know where cargo was started. |
+| `JABR_ZIG` | Zig executable: an absolute path or a name on `PATH` (default: the pinned Zig, downloaded once; `zig` on `PATH` with `JABR_ZIG_DOWNLOAD=0`). A relative path is an error when Zig needs to run, since the build script cannot know where cargo was started. |
 | `JABR_ZIG_TARGET` | Override the Zig target (`-Dtarget`) used to build libjabr. |
 | `JABR_ZIG_CPU` | Override the Zig CPU (`-Dcpu`) used to build libjabr. |
 | `JABR_NATIVE_DIR` | Override the repository's `native/` directory. |
