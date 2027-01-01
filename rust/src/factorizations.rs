@@ -75,15 +75,68 @@ fn col_major_desc<T: Scalar>(buf: &mut [T], rows: usize, cols: usize) -> sys::ja
     }
 }
 
+/// Row-major `Matrix` from a column-major buffer with `ld = max(rows, 1)`,
+/// transposed in cache-sized tiles.
 fn from_col_major_buf<T: Scalar>(buf: &[T], rows: usize, cols: usize) -> Matrix<T> {
+    const TILE: usize = 32;
     let ld = rows.max(1);
-    let mut out = Matrix::zeros(rows, cols);
-    for j in 0..cols {
-        for i in 0..rows {
-            out.set(i, j, buf[j * ld + i]);
+    let mut out = vec![T::zero(); rows * cols];
+    for j0 in (0..cols).step_by(TILE) {
+        let j1 = (j0 + TILE).min(cols);
+        for i0 in (0..rows).step_by(TILE) {
+            let i1 = (i0 + TILE).min(rows);
+            for j in j0..j1 {
+                let col = &buf[j * ld..];
+                for i in i0..i1 {
+                    out[i * cols + j] = col[i];
+                }
+            }
         }
     }
-    out
+    Matrix::from_vec(out, rows, cols).expect("buffer length matches rows * cols")
+}
+
+/// Column-major factor storage, exactly as libjabr writes it
+/// (`ld = max(rows, 1)`). Factorizations keep this buffer instead of
+/// transposing it into a row-major `Matrix`; solves pass it to libjabr as a
+/// column-major descriptor and only the accessors (`factors()`, `l()`, ...)
+/// materialize row-major copies.
+#[derive(Clone)]
+struct ColMat<T: Scalar> {
+    buf: Vec<T>,
+    rows: usize,
+    cols: usize,
+}
+
+impl<T: Scalar> ColMat<T> {
+    fn new(buf: Vec<T>, rows: usize, cols: usize) -> Self {
+        debug_assert_eq!(buf.len(), rows * cols);
+        Self { buf, rows, cols }
+    }
+
+    #[inline]
+    fn ld(&self) -> usize {
+        self.rows.max(1)
+    }
+
+    #[inline]
+    fn at(&self, i: usize, j: usize) -> T {
+        self.buf[j * self.ld() + i]
+    }
+
+    /// Leading `rows x cols` block as a column-major view.
+    fn block(&self, rows: usize, cols: usize) -> MatrixView<'_, T> {
+        MatrixView::new(&self.buf, rows, cols, self.ld(), Layout::ColMajor)
+            .expect("factor block lies inside the factor buffer")
+    }
+
+    fn as_view(&self) -> MatrixView<'_, T> {
+        self.block(self.rows, self.cols)
+    }
+
+    fn to_matrix(&self) -> Matrix<T> {
+        from_col_major_buf(&self.buf, self.rows, self.cols)
+    }
 }
 
 fn desc_at<T: Scalar>(d: &sys::jabr_matrix, i: usize, j: usize) -> T {
@@ -170,7 +223,7 @@ impl<T: Scalar> Workspace<T> {
         check_status("Cholesky", status, info)?;
         Ok(CholeskyFactor {
             ws: self,
-            data: from_col_major_buf(&raw, n, n),
+            data: ColMat::new(raw, n, n),
             n,
             info,
             threads,
@@ -181,7 +234,7 @@ impl<T: Scalar> Workspace<T> {
 /// Cholesky factorization `A = L * L^H`.
 pub struct CholeskyFactor<'a, T: Scalar> {
     ws: &'a Workspace<T>,
-    data: Matrix<T>,
+    data: ColMat<T>,
     n: usize,
     info: usize,
     threads: usize,
@@ -201,7 +254,7 @@ impl<'a, T: Scalar> CholeskyFactor<'a, T> {
     }
 
     pub fn factors(&self) -> Matrix<T> {
-        self.data.clone()
+        self.data.to_matrix()
     }
 
     pub fn l(&self) -> Matrix<T> {
@@ -305,15 +358,20 @@ impl<T: Scalar> Workspace<T> {
         let threads = thread_count(opts.threads);
         let herm = T::IS_COMPLEX;
         let mut lraw = vec![T::zero(); n * n];
-        let mut draw = vec![T::zero(); n * n];
         let ldesc = col_major_desc(&mut lraw, n, n);
-        let ddesc = col_major_desc(&mut draw, n, n);
         let mut perm = vec![0usize; n];
         let mut block2 = vec![0u8; n];
+        // D is block diagonal: keep its diagonal and the lower entry of each
+        // 2x2 block instead of a dense n x n matrix.
+        let mut ddiag = vec![T::zero(); n];
+        let mut dsub = vec![T::zero(); n];
         let mut info = 0usize;
-        let _g = self.lock.lock().unwrap_or_else(|e| e.into_inner());
-        let status = unsafe {
-            if opts.unpivoted {
+        let status = if opts.unpivoted {
+            // The unpivoted kernel has no compact form; D is diagonal.
+            let mut draw = vec![T::zero(); n * n];
+            let ddesc = col_major_desc(&mut draw, n, n);
+            let _g = self.lock.lock().unwrap_or_else(|e| e.into_inner());
+            let st = unsafe {
                 (self.api.ldlt_unpivoted_factor_0b)(
                     self.ptr,
                     &ad,
@@ -327,12 +385,21 @@ impl<T: Scalar> Workspace<T> {
                     threads,
                     &mut info,
                 )
-            } else {
-                (self.api.ldlt_factor_0b)(
+            };
+            drop(_g);
+            for k in 0..n {
+                ddiag[k] = draw[k * n + k];
+            }
+            st
+        } else {
+            let _g = self.lock.lock().unwrap_or_else(|e| e.into_inner());
+            unsafe {
+                (self.api.ldlt_factor_compact_0b)(
                     self.ptr,
                     &ad,
                     &ldesc,
-                    &ddesc,
+                    ddiag.as_mut_ptr(),
+                    dsub.as_mut_ptr(),
                     perm.as_mut_ptr(),
                     block2.as_mut_ptr(),
                     b2i(!opts.lower),
@@ -343,12 +410,12 @@ impl<T: Scalar> Workspace<T> {
                 )
             }
         };
-        drop(_g);
         check_status("LDLT", status, info)?;
         Ok(LDLTFactor {
             ws: self,
-            lraw: from_col_major_buf(&lraw, n, n),
-            d: from_col_major_buf(&draw, n, n),
+            lraw: ColMat::new(lraw, n, n),
+            ddiag,
+            dsub,
             perm,
             block2: block2.into_iter().map(|v| v != 0).collect(),
             herm,
@@ -362,8 +429,12 @@ impl<T: Scalar> Workspace<T> {
 /// Symmetric or Hermitian `L D L^T` / `L D L^H` factorization.
 pub struct LDLTFactor<'a, T: Scalar> {
     ws: &'a Workspace<T>,
-    lraw: Matrix<T>,
-    d: Matrix<T>,
+    lraw: ColMat<T>,
+    /// Diagonal of D.
+    ddiag: Vec<T>,
+    /// `dsub[k] = D(k+1, k)` for the first index `k` of each 2x2 block, zero
+    /// elsewhere; `D(k, k+1)` is `dsub[k]` (conjugated when Hermitian).
+    dsub: Vec<T>,
     perm: Vec<usize>,
     block2: Vec<bool>,
     herm: bool,
@@ -397,7 +468,23 @@ impl<'a, T: Scalar> LDLTFactor<'a, T> {
     }
 
     pub fn d(&self) -> Matrix<T> {
-        self.d.clone()
+        let n = self.n;
+        let mut out = Matrix::zeros(n, n);
+        for k in 0..n {
+            out.set(k, k, self.ddiag[k]);
+        }
+        let mut k = 0usize;
+        while k + 1 < n {
+            if self.block2[k] {
+                let b = self.dsub[k];
+                out.set(k + 1, k, b);
+                out.set(k, k + 1, if self.herm { b.conj() } else { b });
+                k += 2;
+            } else {
+                k += 1;
+            }
+        }
+        out
     }
 
     pub fn p(&self) -> Vec<usize> {
@@ -423,9 +510,9 @@ impl<'a, T: Scalar> LDLTFactor<'a, T> {
         let mut k = 0usize;
         while k < n {
             if self.block2[k] {
-                let a = self.d.at(k, k);
-                let c = self.d.at(k + 1, k + 1);
-                let b = self.d.at(k + 1, k);
+                let a = self.ddiag[k];
+                let c = self.ddiag[k + 1];
+                let b = self.dsub[k];
                 if b == zero {
                     if a == zero || c == zero {
                         return Err(singular_error("LDLT.Solve", k + 1));
@@ -452,7 +539,7 @@ impl<'a, T: Scalar> LDLTFactor<'a, T> {
                 }
                 k += 2;
             } else {
-                let d = self.d.at(k, k);
+                let d = self.ddiag[k];
                 if d == zero {
                     return Err(singular_error("LDLT.Solve", k + 1));
                 }
@@ -546,7 +633,8 @@ impl<'a, T: Scalar> LDLTFactor<'a, T> {
 
     pub fn reconstruct(&self) -> Result<Matrix<T>, Error> {
         let l = self.l();
-        let ld = self.ws.mul(l.as_view(), self.d.as_view())?;
+        let dm = self.d();
+        let ld = self.ws.mul(l.as_view(), dm.as_view())?;
         let rhs = if self.herm {
             l.adjoint()
         } else {
@@ -567,14 +655,14 @@ impl<'a, T: Scalar> LDLTFactor<'a, T> {
         let mut k = 0usize;
         while k < self.n {
             if self.block2[k] {
-                let a = self.d.at(k, k);
-                let c = self.d.at(k + 1, k + 1);
-                let b1 = self.d.at(k + 1, k);
-                let b2 = self.d.at(k, k + 1);
+                let a = self.ddiag[k];
+                let c = self.ddiag[k + 1];
+                let b1 = self.dsub[k];
+                let b2 = if self.herm { b1.conj() } else { b1 };
                 d = d * (a * c - b1 * b2);
                 k += 2;
             } else {
-                d = d * self.d.at(k, k);
+                d = d * self.ddiag[k];
                 k += 1;
             }
         }
@@ -635,7 +723,7 @@ impl<T: Scalar> Workspace<T> {
         };
         Ok(LUFactor {
             ws: self,
-            data: from_col_major_buf(&raw, m, n),
+            data: ColMat::new(raw, m, n),
             piv,
             p,
             m,
@@ -649,7 +737,7 @@ impl<T: Scalar> Workspace<T> {
 /// LU factorization with partial pivoting (`A[p, :] = L * U`).
 pub struct LUFactor<'a, T: Scalar> {
     ws: &'a Workspace<T>,
-    data: Matrix<T>,
+    data: ColMat<T>,
     piv: Vec<usize>,
     p: Vec<usize>,
     m: usize,
@@ -672,7 +760,7 @@ impl<'a, T: Scalar> LUFactor<'a, T> {
     }
 
     pub fn factors(&self) -> Matrix<T> {
-        self.data.clone()
+        self.data.to_matrix()
     }
 
     pub fn p(&self) -> Vec<usize> {
@@ -881,7 +969,7 @@ impl<T: Scalar> Workspace<T> {
         check_status("QR", status, info)?;
         Ok(QRFactor {
             ws: self,
-            data: from_col_major_buf(&raw, m, n),
+            data: ColMat::new(raw, m, n),
             tau,
             piv,
             m,
@@ -896,7 +984,7 @@ impl<T: Scalar> Workspace<T> {
 /// Householder QR factorization (`A[:, p] = Q * R`).
 pub struct QRFactor<'a, T: Scalar> {
     ws: &'a Workspace<T>,
-    data: Matrix<T>,
+    data: ColMat<T>,
     tau: Vec<T>,
     piv: Vec<usize>,
     m: usize,
@@ -906,7 +994,7 @@ pub struct QRFactor<'a, T: Scalar> {
     threads: usize,
 }
 
-fn apply_qr_reflector<T: Scalar>(y: &mut Matrix<T>, idx: usize, data: &Matrix<T>, tau: &[T]) {
+fn apply_qr_reflector<T: Scalar>(y: &mut Matrix<T>, idx: usize, data: &ColMat<T>, tau: &[T]) {
     let t = tau[idx];
     if t == T::zero() {
         return;
@@ -951,7 +1039,7 @@ impl<'a, T: Scalar> QRFactor<'a, T> {
     }
 
     pub fn factors(&self) -> Matrix<T> {
-        self.data.clone()
+        self.data.to_matrix()
     }
 
     pub fn tau(&self) -> Vec<T> {
@@ -1015,14 +1103,7 @@ impl<'a, T: Scalar> QRFactor<'a, T> {
                 top.set(i, j, work.at(i, j));
             }
         }
-        let rv = MatrixView::new(
-            self.data.as_slice(),
-            self.n,
-            self.n,
-            self.n.max(1),
-            Layout::RowMajor,
-        )?;
-        let rdesc = rv.matrix_desc();
+        let rdesc = self.data.block(self.n, self.n).matrix_desc();
         trsm_desc_matrix(
             self.ws,
             &rdesc,
