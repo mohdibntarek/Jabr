@@ -20,6 +20,7 @@ import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { lockBuildPrefix } from "./build-lock.mjs";
 import { findZig } from "./zig.mjs";
 
 const scriptDir = path.dirname(fileURLToPath(import.meta.url));
@@ -109,7 +110,7 @@ function parseArgs(argv) {
   return opts;
 }
 
-function main() {
+async function main() {
   const opts = parseArgs(process.argv.slice(2));
   if (opts.help) {
     console.log(
@@ -162,54 +163,66 @@ function main() {
     if (verbose) process.stderr.write(`[jabr] copied ${builtWasm} -> ${wasmTarget}\n`);
   }
   if (!opts.wasiOnly) {
-    const buildStart = new Date();
-    let libTypes = types;
-    if (!opts.force) {
-      const record = path.join(nativeDir, "zig-out", "lib", "libjabr.types");
-      // Only a record that still describes an installed library counts.
-      const sub = process.platform === "win32" ? "bin" : "lib";
-      const installed = libNames().some((n) =>
-        fs.existsSync(path.join(nativeDir, "zig-out", sub, n)),
-      );
-      if (installed && fs.existsSync(record)) {
-        let recorded = null;
-        try {
-          recorded = normalizeTypes(fs.readFileSync(record, "utf8").trim() || "all");
-        } catch {
-          recorded = null; // an unreadable or invalid record adds nothing
-        }
-        if (recorded) {
-          const merged = new Set([...recorded.split(","), ...types.split(",")]);
-          libTypes = TYPE_TAGS.filter((t) => merged.has(t)).join(",");
-        }
-      }
-    }
-    run(["build", "lib", `-Dtypes=${libTypes}`], "zig build lib");
-    const found = libNames()
-      // Zig installs Windows DLLs in zig-out/bin (import libraries stay in lib).
-      .map((name) =>
-        path.join(nativeDir, "zig-out", process.platform === "win32" ? "bin" : "lib", name),
-      )
-      .find((p) => fs.existsSync(p));
-    if (!found)
-      throw new Error(
-        "Zig did not produce a shared libjabr library in native/zig-out/lib (bin on Windows)",
-      );
-    // Zig keeps a cached library's old mtime when sources were touched but not
-    // changed; date it to the build start so the loaders' freshness check holds.
+    // The build lock every Jabr binding takes, held from reading the types
+    // record until the library is dated, so no other build interleaves.
+    const unlock = await lockBuildPrefix(path.join(nativeDir, "zig-out"));
     try {
-      fs.utimesSync(found, buildStart, buildStart);
-    } catch {
-      // Best effort: at worst the next load rebuilds (a Zig cache hit).
+      console.log(buildLib(nativeDir, opts.force, types, run));
+    } finally {
+      unlock();
     }
-    console.log(found);
   }
   if (!opts.libOnly) console.log(wasmTarget);
   return 0;
 }
 
+// Builds libjabr (keeping its recorded types unless force) and returns its path.
+function buildLib(nativeDir, force, types, run) {
+  const buildStart = new Date();
+  let libTypes = types;
+  if (!force) {
+    const record = path.join(nativeDir, "zig-out", "lib", "libjabr.types");
+    // Only a record that still describes an installed library counts.
+    const sub = process.platform === "win32" ? "bin" : "lib";
+    const installed = libNames().some((n) =>
+      fs.existsSync(path.join(nativeDir, "zig-out", sub, n)),
+    );
+    if (installed && fs.existsSync(record)) {
+      let recorded = null;
+      try {
+        recorded = normalizeTypes(fs.readFileSync(record, "utf8").trim() || "all");
+      } catch {
+        recorded = null; // an unreadable or invalid record adds nothing
+      }
+      if (recorded) {
+        const merged = new Set([...recorded.split(","), ...types.split(",")]);
+        libTypes = TYPE_TAGS.filter((t) => merged.has(t)).join(",");
+      }
+    }
+  }
+  run(["build", "lib", `-Dtypes=${libTypes}`], "zig build lib");
+  const found = libNames()
+    // Zig installs Windows DLLs in zig-out/bin (import libraries stay in lib).
+    .map((name) =>
+      path.join(nativeDir, "zig-out", process.platform === "win32" ? "bin" : "lib", name),
+    )
+    .find((p) => fs.existsSync(p));
+  if (!found)
+    throw new Error(
+      "Zig did not produce a shared libjabr library in native/zig-out/lib (bin on Windows)",
+    );
+  // Zig keeps a cached library's old mtime when sources were touched but not
+  // changed; date it to the build start so the loaders' freshness check holds.
+  try {
+    fs.utimesSync(found, buildStart, buildStart);
+  } catch {
+    // Best effort: at worst the next load rebuilds (a Zig cache hit).
+  }
+  return found;
+}
+
 try {
-  process.exitCode = main();
+  process.exitCode = await main();
 } catch (err) {
   console.error(`jabr-build: ${err?.message ?? err}`);
   process.exitCode = 1;

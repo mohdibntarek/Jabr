@@ -2,10 +2,13 @@ package jabr;
 
 import java.io.IOException;
 import java.net.URISyntaxException;
+import java.nio.channels.FileChannel;
+import java.nio.channels.OverlappingFileLockException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
+import java.nio.file.StandardOpenOption;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
@@ -399,6 +402,39 @@ final class Loader {
         }
     }
 
+    /**
+     * Cross-process lock around checking and building the library, shared by every Jabr binding:
+     * an exclusive lock on byte 0 of {@code <prefix>/.jabr-build.lock} (an fcntl record lock on
+     * POSIX, as the other bindings take, and LockFileEx on Windows). The OS drops it when the
+     * holder exits, so there is no timeout; closing the returned channel releases it. The file is
+     * never truncated or deleted. ensureLibrary is synchronized, so this JVM never asks twice
+     * (which would throw OverlappingFileLockException).
+     */
+    static FileChannel buildLock(Path prefix) {
+        Path path = prefix.resolve(".jabr-build.lock");
+        FileChannel ch = null;
+        try {
+            Files.createDirectories(prefix);
+            ch = FileChannel.open(path, StandardOpenOption.CREATE, StandardOpenOption.READ, StandardOpenOption.WRITE);
+            if (ch.tryLock(0, 1, false) == null) {
+                System.err.println("jabr: waiting for another build in " + prefix);
+                ch.lock(0, 1, false);
+            }
+            return ch;
+        } catch (IOException | OverlappingFileLockException e) {
+            closeQuietly(ch);
+            throw new JabrException("could not lock " + path + " (the Jabr build lock): " + e, e);
+        }
+    }
+
+    private static void closeQuietly(FileChannel ch) {
+        try {
+            if (ch != null) ch.close();
+        } catch (IOException ignored) {
+            // The lock goes with the channel regardless.
+        }
+    }
+
     static synchronized String ensureLibrary() {
         String env = System.getenv("JABR_LIB");
         if (env != null && !env.trim().isEmpty()) {
@@ -434,7 +470,14 @@ final class Loader {
             if (force || !usable(nativeDir, lib, required)) needsBuild = true;
         }
         if (autoBuild && needsBuild) {
+            // Held until the library is built and dated, so another process
+            // never builds in between or loads a library from another build.
+            FileChannel lock = buildLock(nativeDir.resolve("zig-out"));
             try {
+                // Checked again under the lock: another process may have just
+                // built what is needed, and the types record may have changed.
+                lib = findLib(builtLibDir(nativeDir));
+                if (lib != null && !force && usable(nativeDir, lib, required)) return lib;
                 // Keep every type the existing library exports, so a rebuild
                 // never drops types another binding sharing native/ relies on.
                 String built = lib == null ? null : builtTypes(nativeDir);
@@ -446,6 +489,8 @@ final class Loader {
                 throw new JabrException("rebuilding " + lib
                         + " failed (set JABR_AUTO_BUILD=0 to use the existing library as is): "
                         + e.getMessage(), e);
+            } finally {
+                closeQuietly(lock);
             }
         }
         if (lib != null) {

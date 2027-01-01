@@ -173,6 +173,12 @@ Without `--force`, the native library also keeps the types its existing build
 recorded, so a narrower `--types` never drops types other bindings sharing
 `native/zig-out` rely on.
 
+Every native build (automatic, `jabr-build`, `npm run build`) holds the lock
+file `native/zig-out/.jabr-build.lock`, which all Jabr bindings share, so
+concurrent builds from any language run one at a time (a waiting process
+prints `jabr: waiting for another build in ...`). Node has no file-lock API,
+so building the native library needs Koffi, as the native backend does.
+
 Environment variables mirror the Julia and Python workflows:
 
 - `JABR_TYPES` — comma-separated scalar tags or `all` (build default: `all`;
