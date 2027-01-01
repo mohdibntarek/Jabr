@@ -49,10 +49,12 @@ function Base.getproperty(F::WideQrFactor, s::Symbol)
     s === :tau && return getfield(F, :F).tau
     s === :rtol && return getfield(F, :F).rtol
     s === :full && return getfield(F, :F).full
+    (s === :p || s === :pcol) && return getfield(F, :q)
+    s === :prow && return collect(1:getfield(F, :m))
     return getfield(F, s)
 end
 
-q(F::WideQrFactor) = F.Q
+q(F::WideQrFactor) = getfield(F, :q)
 r(F::WideQrFactor) = F.R
 perm(F::WideQrFactor) = F.q
 colperm(F::WideQrFactor) = F.q
@@ -192,7 +194,7 @@ function _wide_lsolve!(F::WideQrFactor, b::AbstractVector)
         end
         if deficient
             L = Matrix(adjoint(R))[1:m, 1:m]
-            b .= _dense_pinv(L; rtol=F.F.rtol) * b
+            b .= _dense_pinv(L; rtol=_pinv_rtol(F.F.rtol, eltype(L), m)) * b
             return b
         end
         @inbounds for j in 1:m
@@ -223,7 +225,7 @@ function _wide_lsolve!(F::WideQrFactor, b::AbstractVector)
     end
     if deficient
         L = Matrix(adjoint(R))[1:m, 1:m]
-        b .= _dense_pinv(L; rtol=F.F.rtol) * b
+        b .= _dense_pinv(L; rtol=_pinv_rtol(F.F.rtol, eltype(L), m)) * b
         return b
     end
     @inbounds for j in 1:m
@@ -242,7 +244,8 @@ function _wide_lsolve!(F::WideQrFactor, b::AbstractVector)
     return b
 end
 
-function ldiv!(F::WideQrFactor, b::AbstractVector; parallel=:auto)
+function _rect_solve(F::WideQrFactor, b::AbstractVector; parallel=:auto)
+    _resolve_serial(parallel, "the sparse solve")
     length(b) == F.m || throw(
         DimensionMismatch(
             "RHS length $(length(b)) does not match the $(F.m) rows of the wide QR factor",
@@ -263,19 +266,20 @@ function ldiv!(F::WideQrFactor, b::AbstractVector; parallel=:auto)
     return sol
 end
 
-function ldiv!(F::WideQrFactor, B::AbstractMatrix; parallel=:auto)
+function _rect_solve(F::WideQrFactor, B::AbstractMatrix; parallel=:auto)
+    _resolve_serial(parallel, "the sparse solve")
     size(B, 1) == F.m ||
         throw(DimensionMismatch("RHS has $(size(B, 1)) rows; expected $(F.m)"))
     T = promote_type(eltype(F), eltype(B))
     X = Matrix{T}(undef, F.n, size(B, 2))
     for c in axes(B, 2)
-        X[:, c] = ldiv!(F, B[:, c])
+        X[:, c] = _rect_solve(F, B[:, c])
     end
     return X
 end
 
 function Base.:\(F::WideQrFactor, b::AbstractVecOrMat; parallel=:auto)
-    return ldiv!(F, _promote_rhs(F, b); parallel=parallel)
+    return _rect_solve(F, _promote_rhs(F, b); parallel=parallel)
 end
 
 # Reconstruction `A` from the stored factors (un-permuting the columns):
@@ -314,3 +318,12 @@ Base.Matrix(F::WideQrFactor) = _reconstruct(F)
 
 # The wide factor's numerical rank is the rank of the stored tall QR factor
 # (`LinearAlgebra.rank(F::WideQrFactor)` is defined above).
+
+# In-place solves of the rectangular factors (as the dense `ldiv!`): the
+# solution overwrites `B` when it fits (`Aᴴ` of an LQ factor is tall), and a
+# wide system's minimum-norm solution, longer than `B`, throws.
+for FT in (:WideQrFactor, :LqFactor, :(SparseAdjointFactor{<:Any,<:LqFactor}))
+    @eval function ldiv!(F::$FT, B::AbstractVecOrMat; parallel=:auto)
+        return _ldiv_into!(B, _rect_solve(F, B; parallel=parallel))
+    end
+end

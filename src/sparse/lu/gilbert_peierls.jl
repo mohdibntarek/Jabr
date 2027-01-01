@@ -181,8 +181,8 @@ function gilbert_peierls_lu(
         Li[q] = pinv[Li[q]]
     end
 
-    L = SparseMatrixCSC(n, n, Lp, Li, Lx)
-    U = SparseMatrixCSC(n, n, Up, Ui, Ux)
+    L = _csc_sort_rows!(n, n, Lp, Li, Lx)
+    U = _csc_sort_rows!(n, n, Up, Ui, Ux)
     return LuFactor(L, U, p, invperm(p), q, invperm(q))
 end
 

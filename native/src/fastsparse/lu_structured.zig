@@ -5105,6 +5105,23 @@ const FaerContrib = struct {
     active: []i32 = &.{},
     active_count: usize = 0,
     empty: bool = true,
+
+    /// Contribution blocks live in the general-purpose allocator, not the
+    /// temporary arena: an arena cannot reclaim individual blocks, so keeping
+    /// every consumed block until the factorization ends made peak memory
+    /// grow with the sum of all contribution blocks (gigabytes for a few
+    /// thousand columns with heavy fill). libc malloc (when linked) recycles
+    /// the released blocks instead of re-faulting fresh pages.
+    const block_alloc = if (builtin.link_libc) std.heap.c_allocator else @import("alloc.zig").smp;
+
+    /// Mark the block consumed and return its storage.
+    fn release(self: *FaerContrib) void {
+        self.empty = true;
+        if (self.vals.len != 0) block_alloc.free(self.vals);
+        if (self.active.len != 0) block_alloc.free(self.active);
+        self.vals = &.{};
+        self.active = &.{};
+    }
 };
 
 const UEntry = struct { r: u32, c: u32, v: Real };
@@ -5770,6 +5787,7 @@ fn supernodalLuFaer(
         u_cols[i] = &.{};
         contrib[i] = .{};
     }
+    defer for (contrib) |*c| c.release();
 
     const scratch_rows = try tmp.alloc(Idx, n);
     const scratch_cols = try tmp.alloc(usize, n);
@@ -5918,7 +5936,7 @@ fn supernodalLuFaer(
                 c.active[dj] -= @intCast(taken);
                 if (c.active[dj] == 0) c.active_count -= 1;
             }
-            if (c.active_count == 0) c.empty = true;
+            if (c.active_count == 0) c.release();
         }
 
         // 4. Dense tall LU factorization of the panel with partial pivoting.
@@ -6172,7 +6190,7 @@ fn supernodalLuFaer(
                     }
                 }
             }
-            if (c.active_count == 0) c.empty = true;
+            if (c.active_count == 0) c.release();
         }
         if (ncols > 0) {
             const par_uemit = kernels.threads > 1 and ncols >= 4 and w *| ncols >= 2048 and spin_pool.current() != null;
@@ -6242,8 +6260,8 @@ fn supernodalLuFaer(
         if (nract > 0 and ncols > 0) {
             var c = &contrib[s];
             c.empty = false;
-            c.vals = try tmp.alloc(Real, nract * ncols);
-            c.active = try tmp.alloc(i32, ncols);
+            c.vals = try FaerContrib.block_alloc.alloc(Real, nract * ncols);
+            c.active = try FaerContrib.block_alloc.alloc(i32, ncols);
 
             panelGemmSub(c.vals, nract, ncols, w, f[w..], nr, s_U[0 .. w * ncols], ncols, true, kernels, c.active);
             c.active_count = 0;
@@ -6334,7 +6352,7 @@ fn supernodalLuFaer(
                         }
                     }
                 }
-                if (dc.active_count == 0) dc.empty = true;
+                if (dc.active_count == 0) dc.release();
             }
             {
                 var c_act: usize = 0;
@@ -6343,7 +6361,7 @@ fn supernodalLuFaer(
                 }
                 c.active_count = c_act;
             }
-            if (c.active_count == 0) c.empty = true;
+            if (c.active_count == 0) c.release();
         }
 
         // 9. Record active rows / U columns for later contribution consumers.

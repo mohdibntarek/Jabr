@@ -263,13 +263,66 @@ wrappers to the sparse implementations, and `det`/`logdet`/`logabsdet` for the
 square (LU, KLU, Cholesky, LDLᵀ) factors.
 
 The triplet constructor `Jabr.SparseMatrixCSC(I, J, V, m, n)` sums duplicate
-entries; the raw CSC constructor `Jabr.SparseMatrixCSC(m, n, colptr, rowval,
-nzval)` validates the structure, sorts unsorted row indices within each column
-(permuting the values with them in private copies; the caller's `rowval` and
-`nzval` are never reordered), and throws an `ArgumentError` on
-duplicate (after sorting) or out-of-range row indices. `Jabr.factorize(A)` on a sparse matrix selects a
+entries. The raw CSC constructor `Jabr.SparseMatrixCSC(m, n, colptr, rowval,
+nzval)` is zero-copy: it validates the arrays and stores them as-is (the
+matrix aliases the caller's `colptr`/`rowval`/`nzval`; nothing is converted,
+sorted or summed). Non-canonical input — unsorted or duplicate row indices
+within a column, or out-of-range indices — throws an `ArgumentError`.
+`Jabr.canonicalize(m, n, colptr, rowval, nzval)` is the explicit repair: it
+sorts the rows of each column and sums duplicates (like SciPy's
+`sum_duplicates`) into new arrays, leaving the inputs untouched.
+
+Factor properties follow the standard library: QR has `F.Q`, `F.R`, `F.p` =
+`F.pcol` (column permutation, also `F.q`) and `F.prow`, with
+`F.Q * F.R ≈ A[F.prow, F.pcol]`; LQ has `F.L`, `F.Q` (the `n×n` operator whose
+first `m` rows are the orthonormal factor) and `F.p`; sparse LU has `F.L`,
+`F.U`, `F.p` (rows), `F.q` (columns) and `F.Rs` (row scaling, as `UmfpackLU`)
+with `(F.Rs .* A .* F.C')[F.p, F.q] ≈ F.L * F.U`; simplicial Cholesky has
+`F.L`, `F.U` and `F.p`. `Jabr.q(F)` is the column permutation for every factor.
+
+Sparse `logdet(F)` is `log(det(F))` as in `LinearAlgebra`: a negative real
+determinant throws `DomainError` (use `logabsdet`), and complex factors return
+a complex logarithm. Rank-revealing QR (`qr(A; pivot = :rank_revealing)`)
+defaults to the `LinearAlgebra.rank`-style tolerance
+`rtol = min(m, n)·eps(real(T))` relative to `|R[1,1]|`; pass `rtol = 0` for
+exact detection. Any deficient pivot makes `F \ b` the minimum-norm
+least-squares solution.
+
+The `parallel` keyword accepts `:auto`, `:none`/`false` and `true`. An explicit
+`parallel = true` on an explicitly requested path without a threaded
+implementation (for example KLU, `:gilbert_peierls`/`:right_looking` LU,
+simplicial/`:blocked`/`:dense` Cholesky, the simplicial Bunch–Kaufman LDLᵀ
+methods, simplicial/dense/rank-revealing QR, single right-hand-side solves,
+matrix-vector products and orderings) throws an `ArgumentError` instead of
+silently running serially. `method = :auto` never throws: the selector may
+still pick a serial backend. Multi-column solves (`F \ B`, `Jabr.ldiv!(F, B)`)
+of the square factors and of tall QR thread over the columns; LQ and wide-QR
+solves are serial.
+
+As for the dense factors, `Jabr.ldiv!(F, B)` (and `LinearAlgebra.ldiv!`)
+overwrites `B` with the solution for every sparse factor: a tall QR's
+least-squares solution fills the leading rows of `B`, and a wide system (LQ,
+wide QR), whose minimum-norm solution is longer than `B`, throws a
+`DimensionMismatch` (use `F \ B` or `Jabr.solve!(X, F, B)`).
+
+`Jabr.factorize(A)` on a sparse matrix selects a
 triangular solve, Bunch–Kaufman `ldlt` (Hermitian), `lu` (square) or `qr`
-(rectangular) and forwards keyword arguments to the selected factorization.
+(rectangular) and forwards keyword arguments to the selected factorization;
+a `Jabr.symmetric`/`Jabr.hermitian` view of a sparse matrix selects the same
+way on the matrix it represents.
+With `parallel = true` and no explicit `method` it selects the threaded
+pivoted `:bunch_kaufman_supernodal` LDLᵀ instead; the LU uses the `:auto`
+method either way.
+
+Every sparse factorization (`cholesky`, `ldlt`, `lu`/`lu_factorize`, `qr`,
+`lq`, and `factorize(analysis, A)`) defaults to `method = :auto`, a
+benchmark-informed selection. For `lu` it picks `:gilbert_peierls` for small
+or low-fill matrices (and whenever a diagonal entry is zero or missing), the
+frontal `:multifrontal`/`:supernodal` backends for matrices dense enough for
+BLAS-3, and `:dense` for a dense-backed operand; a real symmetric matrix with
+a positive diagonal is first tried with a Cholesky split into `L·U` (then
+`F.p == F.q`). Pass `method = :gilbert_peierls` for plain left-looking partial
+pivoting.
 
 `cholesky`/`ldlt` read a symmetric/Hermitian matrix from its stored triangle(s):
 a matrix storing only one triangle is mirrored, a matrix storing both triangles

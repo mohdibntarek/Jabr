@@ -258,12 +258,36 @@ end
 
 # --- QrFactor accessors ------------------------------------------------------
 
+# Stdlib-style properties (as `LinearAlgebra.QRPivoted` / SparseArrays'
+# `QRSparse`): `F.Q` (implicit unitary operator), `F.R`, `F.p` = `F.pcol` (the
+# column permutation, also the Jabr field `F.q`) and `F.prow` (the row
+# permutation; the public `Q` already absorbs the internal row ordering, so it
+# is the identity and `F.Q * F.R ≈ A[F.prow, F.pcol]`).
 function Base.getproperty(F::QrFactor, s::Symbol)
     s === :Q && return SparseQRQ(F.V, F.tau, F.iprow, F.m, F.n)
+    (s === :p || s === :pcol) && return getfield(F, :q)
+    s === :prow && return collect(1:getfield(F, :m))
     return getfield(F, s)
 end
+function Base.propertynames(::QrFactor, private::Bool=false)
+    return (
+        :Q,
+        :R,
+        :p,
+        :pcol,
+        :prow,
+        :q,
+        :m,
+        :n,
+        :rtol,
+        :full,
+        :rank_revealing,
+        (private ? (:V, :tau, :iq, :iprow) : ())...,
+    )
+end
 
-q(F::QrFactor) = F.Q
+# `Jabr.q(F)` is the column permutation for every factor kind (as `F.q`).
+q(F::QrFactor) = getfield(F, :q)
 r(F::QrFactor) = F.R
 
 # Materializing and allocating products for the implicit Q operator.

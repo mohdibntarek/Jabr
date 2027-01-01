@@ -56,7 +56,7 @@ from .factorizations import (
     SparseQRFactor,
     TriangularFactor,
 )
-from .sparse import SparseCSC, as_sparse_csc
+from .sparse import SparseCSC, as_sparse_csc, canonicalize_csc
 from .linalg import (
     bunchkaufman,
     cho_factor,
@@ -218,6 +218,7 @@ __all__ = [
     "TriangularFactor",
     "SparseCSC",
     "as_sparse_csc",
+    "canonicalize_csc",
     "SparseCholeskyFactor",
     "SparseLDLTFactor",
     "SparseLUFactor",

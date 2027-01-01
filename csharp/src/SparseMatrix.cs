@@ -1,82 +1,134 @@
 namespace Jabr;
 
 /// <summary>Compressed sparse column (CSC, 0-based) double-precision matrix.
-/// The constructor copies its arrays and sorts unsorted row indices within each
-/// column (values permuted along); a duplicate row index within a column throws
-/// (only <see cref="FromTriplets(int, int, int[], int[], double[])"/> sums duplicates).</summary>
+/// Constructors validate that the input is canonical (row indices strictly
+/// ascending within each column) and throw for unsorted or duplicate row
+/// indices; convert such input with <see cref="Canonicalize(int, int, int[], int[], double[])"/>.
+/// The constructor wraps the caller's <c>nuint[]</c> index arrays (<c>nuint</c>
+/// is the C ABI's <c>size_t</c>) and <c>double[]</c> values without copying;
+/// they must stay alive and unmodified while the matrix is used. <c>int[]</c>
+/// index arrays need a copy: convert them with <c>Canonicalize</c> (which also
+/// sorts and sums duplicates).</summary>
 public sealed class SparseMatrix
 {
     public readonly int Rows;
     public readonly int Cols;
 
-    private readonly int[] _colPtr;
-    private readonly int[] _rowVal;
-    private readonly double[] _nzVal;
-
     internal readonly nuint[] ColPtrNative;
     internal readonly nuint[] RowValNative;
     internal readonly double[] NzValNative;
 
-    public SparseMatrix(int rows, int cols, int[] colPtr, int[] rowVal, double[] nzVal)
+    /// <summary>Wraps canonical CSC arrays in the C ABI index type without
+    /// copying them.</summary>
+    public SparseMatrix(int rows, int cols, nuint[] colPtr, nuint[] rowVal, double[] nzVal)
+    {
+        if (colPtr is null || rowVal is null || nzVal is null)
+            throw new JabrException("SparseMatrix: CSC arrays must not be null", 4, 0);
+        Check(rows, cols, colPtr.Length, rowVal.Length, nzVal.Length,
+            j => colPtr[j], p => rowVal[p], true);
+        Rows = rows;
+        Cols = cols;
+        ColPtrNative = colPtr;
+        RowValNative = rowVal;
+        NzValNative = nzVal;
+    }
+
+    // Internal builders (FromTriplets, FromDense, Zeros) produce fresh int
+    // indices; widening them here is part of those explicit conversions.
+    private SparseMatrix(int rows, int cols, int[] colPtr, int[] rowVal, double[] nzVal)
+        : this(rows, cols, Widen(colPtr), Widen(rowVal), nzVal)
+    {
+    }
+
+    private static nuint[] Widen(int[] idx)
+    {
+        if (idx is null)
+            throw new JabrException("SparseMatrix: CSC arrays must not be null", 4, 0);
+        var o = new nuint[idx.Length];
+        for (int i = 0; i < idx.Length; ++i)
+        {
+            if (idx[i] < 0)
+                throw new JabrException("SparseMatrix: negative CSC index", 4, 0);
+            o[i] = (nuint)idx[i];
+        }
+        return o;
+    }
+
+    private static void Check(int rows, int cols, int cpLen, int nnz, int nvals,
+        Func<int, nuint> cp, Func<int, nuint> rv, bool canonical)
     {
         if (rows < 0 || cols < 0)
             throw new JabrException("SparseMatrix: negative matrix dimensions", 4, 0);
-        if (colPtr is null || rowVal is null || nzVal is null)
-            throw new JabrException("SparseMatrix: CSC arrays must not be null", 4, 0);
-        if (colPtr.Length != cols + 1)
+        if (cpLen != cols + 1)
             throw new JabrException("SparseMatrix: colptr must have cols + 1 entries", 2, 0);
-        if (rowVal.Length != nzVal.Length)
+        if (nnz != nvals)
             throw new JabrException("SparseMatrix: rowval and nzval must have the same length", 2, 0);
-        if (colPtr[0] != 0)
+        if (cp(0) != 0)
             throw new JabrException("SparseMatrix: colptr[0] must be 0", 4, 0);
         for (int j = 0; j < cols; ++j)
         {
-            int cs = colPtr[j];
-            int ce = colPtr[j + 1];
-            if (cs < 0 || ce < cs)
+            nuint cs = cp(j);
+            nuint ce = cp(j + 1);
+            if (ce < cs)
                 throw new JabrException("SparseMatrix: column pointers must be nondecreasing", 4, 0);
-            if (ce > rowVal.Length)
+            if (ce > (nuint)nnz)
                 throw new JabrException("SparseMatrix: column pointer exceeds number of nonzeros", 4, 0);
-            for (int p = cs; p < ce; ++p)
+            for (int p = (int)cs; p < (int)ce; ++p)
             {
-                int r = rowVal[p];
-                if (r < 0 || r >= rows)
+                nuint r = rv(p);
+                if (r >= (nuint)rows)
                     throw new JabrException("SparseMatrix: row index out of range", 4, 0);
+                if (canonical && p > (int)cs && r <= rv(p - 1))
+                    throw new JabrException(
+                        $"SparseMatrix: row indices in column {j} are not strictly ascending (unsorted or duplicate); convert the input with SparseMatrix.Canonicalize first",
+                        4, 0);
             }
         }
-        if (colPtr[cols] != rowVal.Length)
+        if (cp(cols) != (nuint)nnz)
             throw new JabrException("SparseMatrix: colptr[cols] must equal the number of nonzeros", 4, 0);
-
-        Rows = rows;
-        Cols = cols;
-        _colPtr = (int[])colPtr.Clone();
-        _rowVal = (int[])rowVal.Clone();
-        _nzVal = (double[])nzVal.Clone();
-        // Sort each column of the copies by row (values permuted along); the
-        // caller's arrays are untouched. Duplicate rows are an error.
-        for (int j = 0; j < cols; ++j)
-        {
-            int cs = _colPtr[j];
-            int len = _colPtr[j + 1] - cs;
-            Array.Sort(_rowVal, _nzVal, cs, len);
-            for (int p = cs + 1; p < cs + len; ++p)
-                if (_rowVal[p] == _rowVal[p - 1])
-                    throw new JabrException(
-                        $"SparseMatrix: duplicate row index {_rowVal[p]} in column {j} (duplicates are not summed)",
-                        4, 0);
-        }
-        ColPtrNative = new nuint[_colPtr.Length];
-        for (int i = 0; i < _colPtr.Length; ++i) ColPtrNative[i] = (nuint)_colPtr[i];
-        RowValNative = new nuint[_rowVal.Length];
-        for (int i = 0; i < _rowVal.Length; ++i) RowValNative[i] = (nuint)_rowVal[i];
-        NzValNative = (double[])_nzVal.Clone();
     }
 
-    public int Nnz => _nzVal.Length;
+    /// <summary>Builds a canonical matrix from possibly non-canonical CSC
+    /// arrays: each column's row indices are sorted (values permuted along) and
+    /// duplicate row indices are summed. The inputs are not modified.</summary>
+    public static SparseMatrix Canonicalize(int rows, int cols, int[] colPtr, int[] rowVal, double[] nzVal)
+    {
+        if (colPtr is null || rowVal is null || nzVal is null)
+            throw new JabrException("SparseMatrix: CSC arrays must not be null", 4, 0);
+        Check(rows, cols, colPtr.Length, rowVal.Length, nzVal.Length,
+            j => colPtr[j] < 0 ? nuint.MaxValue : (nuint)colPtr[j],
+            p => rowVal[p] < 0 ? nuint.MaxValue : (nuint)rowVal[p], false);
+        var cp = new nuint[cols + 1];
+        var rv = new List<nuint>(rowVal.Length);
+        var vx = new List<double>(nzVal.Length);
+        for (int j = 0; j < cols; ++j)
+        {
+            int cs = colPtr[j];
+            int len = colPtr[j + 1] - cs;
+            var keys = new int[len];
+            var vals = new double[len];
+            Array.Copy(rowVal, cs, keys, 0, len);
+            Array.Copy(nzVal, cs, vals, 0, len);
+            Array.Sort(keys, vals);
+            for (int k = 0; k < len;)
+            {
+                int r = keys[k];
+                double v = 0.0;
+                for (; k < len && keys[k] == r; ++k)
+                    v += vals[k];
+                rv.Add((nuint)r);
+                vx.Add(v);
+            }
+            cp[j + 1] = (nuint)rv.Count;
+        }
+        return new SparseMatrix(rows, cols, cp, rv.ToArray(), vx.ToArray());
+    }
 
-    public int[] ColPtr() => (int[])_colPtr.Clone();
-    public int[] RowVal() => (int[])_rowVal.Clone();
-    public double[] NzVal() => (double[])_nzVal.Clone();
+    public int Nnz => NzValNative.Length;
+
+    public int[] ColPtr() => Array.ConvertAll(ColPtrNative, static x => (int)x);
+    public int[] RowVal() => Array.ConvertAll(RowValNative, static x => (int)x);
+    public double[] NzVal() => (double[])NzValNative.Clone();
 
     public static SparseMatrix Zeros(int rows, int cols)
     {
@@ -185,8 +237,8 @@ public sealed class SparseMatrix
     {
         var m = new Matrix(Rows, Cols);
         for (int j = 0; j < Cols; ++j)
-            for (int p = _colPtr[j]; p < _colPtr[j + 1]; ++p)
-                m[_rowVal[p], j] = _nzVal[p];
+            for (int p = (int)ColPtrNative[j]; p < (int)ColPtrNative[j + 1]; ++p)
+                m[(int)RowValNative[p], j] = NzValNative[p];
         return m;
     }
 

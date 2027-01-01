@@ -312,24 +312,36 @@ static void testSparse() {
         },
         Status::InvalidArgument, "sparse triplet row out of range");
     {
-        // Unsorted rows are sorted (values permuted along) on the copy.
-        const std::vector<std::size_t> urows = {1, 0, 1, 0};
-        SparseMatrixF64 uns(2, 2, std::vector<std::size_t>{0, 2, 4}, urows,
-                            std::vector<double>{1.0, 4.0, 3.0, 1.0});
-        check(uns.rowval() == (std::vector<std::size_t>{0, 1, 0, 1}) &&
+        // Non-canonical input is rejected with a pointer to canonicalize,
+        // which sorts and sums duplicates into new arrays.
+        const std::vector<std::size_t> ucp = {0, 3, 5};
+        const std::vector<std::size_t> urows = {1, 0, 0, 1, 0};
+        const std::vector<double> uvals = {1.0, 3.0, 1.0, 3.0, 1.0};
+        bool named = false;
+        try {
+            SparseMatrixF64 bad(2, 2, std::vector<std::size_t>(ucp),
+                                std::vector<std::size_t>(urows), std::vector<double>(uvals));
+        } catch (const Error& e) {
+            named = e.status() == Status::InvalidArgument &&
+                    std::string(e.what()).find("canonicalize") != std::string::npos;
+        }
+        check(named, "sparse non-canonical rejected naming canonicalize");
+        SparseMatrixF64 uns = SparseMatrixF64::canonicalize(2, 2, ucp, urows, uvals);
+        check(uns.colptr() == (std::vector<std::size_t>{0, 2, 4}) &&
+                  uns.rowval() == (std::vector<std::size_t>{0, 1, 0, 1}) &&
                   uns.nzval() == (std::vector<double>{4.0, 1.0, 1.0, 3.0}) && urows[0] == 1,
-              "sparse unsorted rows sorted");
+              "sparse canonicalize sorts and sums");
         SparseLUFactor<double> ulu(uns);
         VectorF64 ux = ulu.solve(VectorF64{5, 4});
-        check(max_residual(uns.to_dense(), ux, VectorF64{5, 4}) < 1e-12, "sparse unsorted solve");
+        check(max_residual(uns.to_dense(), ux, VectorF64{5, 4}) < 1e-12,
+              "sparse canonicalized solve");
+        // Moving the vectors in adopts their buffers without copying.
+        std::vector<double> mv = {4.0, 1.0, 1.0, 3.0};
+        const double* mvp = mv.data();
+        SparseMatrixF64 moved(2, 2, std::vector<std::size_t>{0, 2, 4},
+                              std::vector<std::size_t>{0, 1, 0, 1}, std::move(mv));
+        check(moved.nzval().data() == mvp, "sparse ctor adopts moved buffers");
     }
-    expect_error(
-        [&] {
-            (void)SparseMatrixF64(2, 1, std::vector<std::size_t>{0, 3},
-                                  std::vector<std::size_t>{1, 0, 1},
-                                  std::vector<double>{1.0, 1.0, 1.0});
-        },
-        Status::InvalidArgument, "sparse duplicate row indices");
     {
         // Lower-only input equals the full matrix; upper-only is rejected;
         // unchecked Cholesky of an indefinite matrix reports info.

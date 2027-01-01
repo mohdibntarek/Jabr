@@ -11,8 +11,9 @@ import (
 
 // SparseCSC is a validated 0-based compressed sparse column (CSC) matrix.
 // Column j occupies ColPtr[j]:ColPtr[j+1] in RowVal and Values, with row
-// indices strictly ascending inside each column (NewSparseCSC sorts unsorted
-// columns; duplicate row indices are always rejected).
+// indices strictly ascending inside each column (canonical form: sorted, no
+// duplicates). The slices are used by libjabr directly (Go's int has the size
+// of C's size_t), so they are shared with the caller, never copied.
 type SparseCSC[T Scalar] struct {
 	Rows   int
 	Cols   int
@@ -28,66 +29,52 @@ type SparseTriplet[T Scalar] struct {
 	Value    T
 }
 
-// NewSparseCSC validates and copies the CSC arrays into a new SparseCSC.
-// Row indices may be unsorted inside a column: the copies are sorted per
-// column (values permuted along); the caller's slices are not modified.
-// Duplicate row indices within a column are an error (never summed; use
-// NewSparseCSCFromTriplets to sum duplicates).
+// NewSparseCSC wraps the caller's CSC slices without copying them after
+// validating that they are canonical: row indices strictly ascending inside
+// each column. Unsorted or duplicate row indices are an error; convert such
+// input with CanonicalizeCSC. The caller must keep the slices alive and
+// unmodified while the matrix (or a factorization being computed from it) is
+// in use.
 func NewSparseCSC[T Scalar](rows, cols int, colPtr, rowVal []int, values []T) (*SparseCSC[T], error) {
-	m := &SparseCSC[T]{
-		Rows:   rows,
-		Cols:   cols,
-		ColPtr: append([]int(nil), colPtr...),
-		RowVal: append([]int(nil), rowVal...),
-		Values: append([]T(nil), values...),
-	}
-	m.sortColumns()
+	m := &SparseCSC[T]{Rows: rows, Cols: cols, ColPtr: colPtr, RowVal: rowVal, Values: values}
 	if err := m.validate("NewSparseCSC"); err != nil {
 		return nil, err
 	}
 	return m, nil
 }
 
-// sortColumns sorts each column's row indices (permuting values along) when
-// the column structure is well formed; malformed input is left to validate.
-func (s *SparseCSC[T]) sortColumns() {
-	nnz := len(s.RowVal)
-	if s.Cols < 0 || len(s.ColPtr) != s.Cols+1 || len(s.Values) != nnz {
-		return
-	}
-	for j := 0; j < s.Cols; j++ {
-		start, end := s.ColPtr[j], s.ColPtr[j+1]
-		if start < 0 || end < start || end > nnz {
-			return
-		}
-		if sort.IntsAreSorted(s.RowVal[start:end]) {
-			continue
-		}
-		sort.Sort(cscColumn[T]{s.RowVal[start:end], s.Values[start:end]})
-	}
-}
-
-type cscColumn[T Scalar] struct {
-	rows []int
-	vals []T
-}
-
-func (c cscColumn[T]) Len() int           { return len(c.rows) }
-func (c cscColumn[T]) Less(i, j int) bool { return c.rows[i] < c.rows[j] }
-func (c cscColumn[T]) Swap(i, j int) {
-	c.rows[i], c.rows[j] = c.rows[j], c.rows[i]
-	c.vals[i], c.vals[j] = c.vals[j], c.vals[i]
-}
-
-// WrapSparseCSC validates the caller-owned CSC arrays without copying them.
-// Because it never modifies the caller's slices, row indices must already be
-// strictly ascending inside each column (use NewSparseCSC for unsorted input).
-func WrapSparseCSC[T Scalar](rows, cols int, colPtr, rowVal []int, values []T) (*SparseCSC[T], error) {
-	m := &SparseCSC[T]{Rows: rows, Cols: cols, ColPtr: colPtr, RowVal: rowVal, Values: values}
-	if err := m.validate("WrapSparseCSC"); err != nil {
+// CanonicalizeCSC returns a new canonical SparseCSC built from possibly
+// non-canonical CSC arrays: each column's row indices are sorted (values
+// permuted along) and duplicate row indices are summed. The caller's slices
+// are never modified; the result owns freshly allocated slices.
+func CanonicalizeCSC[T Scalar](rows, cols int, colPtr, rowVal []int, values []T) (*SparseCSC[T], error) {
+	const op = "CanonicalizeCSC"
+	in := &SparseCSC[T]{Rows: rows, Cols: cols, ColPtr: colPtr, RowVal: rowVal, Values: values}
+	if err := in.validateStructure(op, false); err != nil {
 		return nil, err
 	}
-	return m, nil
+	outPtr := make([]int, cols+1)
+	outRow := make([]int, 0, len(rowVal))
+	outVal := make([]T, 0, len(values))
+	var perm []int
+	for j := 0; j < cols; j++ {
+		start, end := colPtr[j], colPtr[j+1]
+		perm = perm[:0]
+		for p := start; p < end; p++ {
+			perm = append(perm, p)
+		}
+		sort.SliceStable(perm, func(a, b int) bool { return rowVal[perm[a]] < rowVal[perm[b]] })
+		for k := 0; k < len(perm); {
+			r, v := rowVal[perm[k]], values[perm[k]]
+			for k++; k < len(perm) && rowVal[perm[k]] == r; k++ {
+				v += values[perm[k]]
+			}
+			outRow = append(outRow, r)
+			outVal = append(outVal, v)
+		}
+		outPtr[j+1] = len(outRow)
+	}
+	return &SparseCSC[T]{Rows: rows, Cols: cols, ColPtr: outPtr, RowVal: outRow, Values: outVal}, nil
 }
 
 // NewSparseCSCFromTriplets builds a validated CSC matrix from triplets.
@@ -136,9 +123,13 @@ func NewSparseCSCFromTriplets[T Scalar](rows, cols int, triplets []SparseTriplet
 	return NewSparseCSC(rows, cols, colPtr, rowVal, values)
 }
 
-// validate checks the 0-based CSC structure so malformed data can never make
-// libjabr read outside the Go slices.
-func (s *SparseCSC[T]) validate(op string) error {
+// validate checks the 0-based CSC structure and canonical row order so
+// malformed data can never make libjabr read outside the Go slices.
+func (s *SparseCSC[T]) validate(op string) error { return s.validateStructure(op, true) }
+
+// validateStructure checks the CSC structure; canonical additionally requires
+// strictly ascending row indices inside each column.
+func (s *SparseCSC[T]) validateStructure(op string, canonical bool) error {
 	if s == nil {
 		return &Error{Op: op, Status: StatusInvalidArgument, Err: errNilMatrix}
 	}
@@ -173,14 +164,12 @@ func (s *SparseCSC[T]) validate(op string) error {
 			if r < 0 || r >= s.Rows {
 				return &Error{Op: op, Status: StatusInvalidArgument, Err: fmt.Errorf("row index %d at position %d is out of range for %d rows", r, p, s.Rows)}
 			}
-			if p > start && r == last {
-				return &Error{Op: op, Status: StatusInvalidArgument, Err: fmt.Errorf("duplicate row index %d in column %d", r, j)}
-			}
-			if p > start && r < last {
+			if canonical && p > start && r <= last {
 				return &Error{
 					Op:     op,
 					Status: StatusInvalidArgument,
-					Err:    fmt.Errorf("row indices in column %d must be strictly ascending (got %d then %d)", j, last, r),
+					Err: fmt.Errorf("row indices in column %d are not strictly ascending (got %d then %d: unsorted or duplicate); "+
+						"convert the arrays with CanonicalizeCSC first", j, last, r),
 				}
 			}
 			last = r

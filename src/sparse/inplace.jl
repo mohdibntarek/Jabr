@@ -69,6 +69,7 @@ solve!(F::SparseTriangular, b::AbstractVecOrMat) = solve!(b, F, b)
 function solve!(
     x::AbstractVector, F::QrFactor, b::AbstractVector; work=nothing, parallel=:auto
 )
+    _resolve_serial(parallel, "the sparse solve")
     length(b) == F.m || throw(
         DimensionMismatch(
             "RHS length $(length(b)) does not match the $(F.m) rows of the QR factor"
@@ -98,6 +99,7 @@ end
 function solve!(
     X::AbstractMatrix, F::QrFactor, B::AbstractMatrix; work=nothing, parallel=:auto
 )
+    _resolve_serial(parallel, "the sparse solve")
     size(B, 1) == F.m ||
         throw(DimensionMismatch("RHS has $(size(B, 1)) rows; expected $(F.m)"))
     size(X, 1) == F.n ||
@@ -155,6 +157,7 @@ end
 
 # --- LQ (wide): input m rows, output n rows ---------------------------------
 function solve!(x::AbstractVector, F::LqFactor, b::AbstractVector; parallel=:auto)
+    _resolve_serial(parallel, "the sparse solve")
     length(b) == F.m || throw(
         DimensionMismatch(
             "RHS length $(length(b)) does not match the $(F.m) rows of the LQ factor"
@@ -178,7 +181,17 @@ function solve!(x::AbstractVector, F::LqFactor, b::AbstractVector; parallel=:aut
         end
     end
     _lq_forward_solve!(F.L, view(x, 1:F.m))
-    lmul!(F.Q, x)
+    lmul!(getfield(F, :Q), x)
+    # x solves C z = b with C = A[:, q]; un-permute to A's columns (x_A = z[iq]).
+    @inbounds for k in 1:F.n
+        if F.iq[k] != k
+            z = copy(x)
+            for i in 1:F.n
+                x[i] = z[F.iq[i]]
+            end
+            break
+        end
+    end
     return x
 end
 
@@ -216,6 +229,7 @@ end
 function solve!(
     x::AbstractVector, F::WideQrFactor, b::AbstractVector; work=nothing, parallel=:auto
 )
+    _resolve_serial(parallel, "the sparse solve")
     length(b) == F.m || throw(
         DimensionMismatch(
             "RHS length $(length(b)) does not match the $(F.m) rows of the wide QR factor",
@@ -261,6 +275,7 @@ end
 function solve!(
     X::AbstractMatrix, F::WideQrFactor, B::AbstractMatrix; work=nothing, parallel=:auto
 )
+    _resolve_serial(parallel, "the sparse solve")
     size(B, 1) == F.m ||
         throw(DimensionMismatch("RHS has $(size(B, 1)) rows; expected $(F.m)"))
     size(X, 1) == F.n ||

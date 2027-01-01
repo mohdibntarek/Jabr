@@ -94,10 +94,15 @@ available in the Julia-style API. The NumPy-style namespace adds `array`/`asarra
 `eigvals`/`eigvalsh`, `svd`/`svdvals`, `cond`, `pinv`).
 
 Sparse direct factorizations use the `SparseMatrixCSC` (`SparseCSC`) class or
-`jabr.sparse(...)` with 0-based compressed sparse columns (`colptr`, sorted
-`rowval`, `values`); unsorted row indices are normalized, while invalid
-indices, duplicates and mismatched lengths throw. Pass `{ oneBased: true }` (or
-`{ indexBase: 1 }`) to normalize Julia-style 1-based CSC input:
+`jabr.sparse(...)` with 0-based compressed sparse columns (`colptr`, strictly
+ascending `rowval` per column, `values`); unsorted or duplicate row indices
+throw, naming `jabr.canonicalizeCSC(...)` (which sorts and sums duplicates),
+as do invalid indices and mismatched lengths. Pass `{ oneBased: true }` (or
+`{ indexBase: 1 }`) to normalize Julia-style 1-based CSC input. `Uint32Array`
+indices with the dtype's typed array are wrapped without copying; plain arrays
+are converted once, and each factorization copies the arrays into WebAssembly
+memory (or widens indices for the native backend), as described in the
+[factorizations guide](../docs/typescript/factorizations.md):
 
 ```js
 // A = [[4, 1, 0], [1, 3, 1], [0, 1, 2]]

@@ -150,12 +150,28 @@ right-hand sides, on the frontend WASI and backend native targets alike.
 nonzeros). The factor functions also accept these inputs directly. Indices are
 **0-based**; pass `{ oneBased: true }` (or `{ indexBase: 1 }`) for 1-based
 `colptr`/`rowval`. `colptr` has `cols + 1` entries ending at `nnz` and every
-row index must be in range. Row indices may be unsorted within a column: the
-matrix stores its own sorted copy (values permuted along), so the input arrays
-are never modified. A duplicate row index within a column throws
-`InvalidArgument`; entries are never summed. `options.dtype` is `"f32"`,
-`"f64"`, `"c32"` or `"c64"` (complex values are `{ re, im }`; inferred from the
-values otherwise).
+row index must be in range. Row indices must be strictly ascending within each
+column: unsorted or duplicate rows throw `InvalidArgument` naming
+`jabr.canonicalizeCSC(rows, cols, colptr, rowval, values, options)`, which
+returns a new canonical matrix (each column sorted, duplicate rows summed).
+0-based `Uint32Array` indices with values in the dtype's typed array
+(`Float64Array` for `"f64"`/`"c64"`) are wrapped by `SparseMatrixCSC` without
+copying (do not modify them while the matrix is used).
+
+Copies are the documented exceptions to zero-copy here:
+
+- **Plain arrays, other index types and 1-based input** are converted once,
+  when the `SparseMatrixCSC` is built, the same convention as dense matrices.
+  Pass `Uint32Array` indices and the dtype's typed array to avoid it.
+- **Each factorization call** hands the arrays to libjabr through the backend's
+  ABI. The WebAssembly backend copies `colptr`, `rowval` and the values into
+  the module's linear memory, because WebAssembly code can only read its own
+  memory. The native (Koffi) backend widens the 32-bit indices to the
+  platform's `size_t`. Both copies are O(nnz) per call and are released when
+  the call returns; the factor never keeps a reference to your arrays.
+
+`options.dtype` is `"f32"`, `"f64"`, `"c32"` or `"c64"` (complex values are
+`{ re, im }`; inferred from the values otherwise).
 
 | Call | Factorization | Input |
 |---|---|---|

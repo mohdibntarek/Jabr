@@ -666,6 +666,18 @@ LA.lq(A::_SparseMat; kwargs...) = Jabr.lq(A; kwargs...)
 LA.factorize(A::_SparseMat; kwargs...) = Jabr.factorize(A; kwargs...)
 LA.factorize(A::_SparseSym; kwargs...) = Jabr.factorize(_sparse_sym(A); kwargs...)
 
+# In-place solves with Jabr's factors (`LinearAlgebra.ldiv!(F, B)` as
+# `Jabr.ldiv!(F, B)`: the solution overwrites `B`).
+const _JabrFactor = Union{
+    Jabr.AbstractFactorization,
+    Jabr.AbstractNativeLinearAlgebra,
+    Jabr.LuFactor,
+    Jabr.KluFactor,
+    Jabr.QrFactor,
+    Jabr.SparseAdjointFactor,
+}
+LA.ldiv!(F::_JabrFactor, B::AbstractVecOrMat; kwargs...) = Jabr.ldiv!(F, B; kwargs...)
+
 LA.rank(F::Jabr.QrFactor) = Jabr.rank(F)
 LA.rank(F::Jabr.LuFactor) = Jabr.rank(F)
 LA.rank(F::Jabr.KluFactor) = Jabr.rank(F)
