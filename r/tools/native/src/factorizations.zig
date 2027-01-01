@@ -2285,6 +2285,115 @@ pub fn qrFactor(
 // LDLT: unpivoted blocked and Bunch-Kaufman pivoted
 // ---------------------------------------------------------------------------
 
+/// Unblocked unpivoted LDLT of the diagonal block `lo..hi` (at most 32
+/// wide). Right-looking like `cholLeaf`: each pivot column is scaled by
+/// 1/d and its rank-1 update of the block's lower triangle runs as
+/// vectorized axpys over contiguous column segments.
+fn ldltUnpivLeaf(
+    comptime T: type,
+    lp: [*]T,
+    ld: usize,
+    dp: [*]T,
+    ldD: usize,
+    lo: usize,
+    hi: usize,
+    herm: bool,
+    check: bool,
+    info: *usize,
+) jabr.Error!void {
+    const ops = FactorOps(T);
+    var wbuf: [32]T = undefined;
+    std.debug.assert(hi - lo <= wbuf.len);
+    var k = lo;
+    while (k < hi) : (k += 1) {
+        const colk = lp + k * ld;
+        var d = colk[k];
+        if (herm) d = ops.realScalar(d);
+        // NaN pivots are singular on every path (as in Bunch-Kaufman).
+        const bad = ops.isZero(d) or factIsNanScalar(T, d);
+        if (bad) {
+            if (info.* == 0) info.* = k + 1;
+            if (check) return error.Singular;
+        }
+        dp[k + k * ldD] = d;
+        const len = hi - k - 1;
+        if (len == 0) continue;
+        const tail = colk + k + 1;
+        if (ops.isZero(d)) {
+            @memset(tail[0..len], ops.zero());
+            continue;
+        }
+        // w = L(:,k) * d (the unscaled column), then L(:,k) = w / d.
+        @memcpy(wbuf[0..len], tail[0..len]);
+        factScaleByInv(T, tail, d, len);
+        var j: usize = 0;
+        while (j < len) : (j += 1) {
+            const l = tail[j];
+            if (ops.isZero(l)) continue;
+            const beta = if (herm) ops.conj(l) else l;
+            const gj = k + 1 + j;
+            factAxpy(T, lp + gj + gj * ld, wbuf[j..].ptr, ops.neg(beta), len - j);
+        }
+    }
+}
+
+/// Recursive unpivoted LDLT of the trailing block `lo..hi` of the lower
+/// triangle in `lp` (as `cholRec`): factor the leading half, solve the
+/// off-diagonal block against its unit L^H and 1/D, then update only the
+/// lower triangle of the trailing half with one GEMMT of depth `mid - lo`
+/// instead of rank-32 full-square GEMMs.
+fn ldltUnpivRec(
+    comptime T: type,
+    ws: *jabr.Blas3(T).Workspace,
+    lp: [*]T,
+    ld: usize,
+    dp: [*]T,
+    ldD: usize,
+    lo: usize,
+    hi: usize,
+    herm: bool,
+    check: bool,
+    info: *usize,
+    threads: usize,
+) jabr.Error!void {
+    const B = jabr.Blas3(T);
+    const ops = FactorOps(T);
+    const len = hi - lo;
+    const leaf: usize = 32;
+    if (len <= leaf) return ldltUnpivLeaf(T, lp, ld, dp, ldD, lo, hi, herm, check, info);
+    const mid = lo + len / 2;
+    try ldltUnpivRec(T, ws, lp, ld, dp, ldD, lo, mid, herm, check, info, threads);
+    const w = mid - lo;
+    const rem = hi - mid;
+    const upd_threads: usize = if (@as(u128, rem) * w * w / 2 < chol_serial_work) 1 else threads;
+    const l11 = B.MatRef{ .ptr = lp + lo + lo * ld, .rows = w, .cols = w, .ld = ld, .layout = .col_major };
+    const a21 = B.MatMut{ .ptr = lp + mid + lo * ld, .rows = rem, .cols = w, .ld = ld, .layout = .col_major };
+    try B.triStrided(ws, l11, false, true, herm, true, a21, ops.one(), false, false, upd_threads);
+    // Scale columns by 1/D and form W = L21 * D.
+    const W = try ws.allocator.alloc(T, rem * w);
+    defer ws.allocator.free(W);
+    var c: usize = 0;
+    while (c < w) : (c += 1) {
+        const dk = dp[(lo + c) + (lo + c) * ldD];
+        // Divide when 1/dk would overflow (subnormal pivot).
+        const tiny = factTiny(ops.RealScalar, factAbsMax(T, dk));
+        const invd = if (ops.isZero(dk) or tiny) ops.zero() else ops.div(ops.one(), dk);
+        const col = lp + mid + (lo + c) * ld;
+        const wcol = W.ptr + c * rem;
+        var r: usize = 0;
+        while (r < rem) : (r += 1) {
+            const x = col[r];
+            const v = if (tiny and !ops.isZero(dk)) ops.div(x, dk) else ops.mul(x, invd);
+            col[r] = v;
+            wcol[r] = ops.mul(v, dk);
+        }
+    }
+    const Wref = B.MatRef{ .ptr = W.ptr, .rows = rem, .cols = w, .ld = rem, .layout = .col_major };
+    const a22 = B.MatMut{ .ptr = lp + mid + mid * ld, .rows = rem, .cols = rem, .ld = ld, .layout = .col_major };
+    try B.gemmtStrided(ws, a22, false, Wref, false, false, a21.asRef(), true, herm, ops.neg(ops.one()), ops.one(), upd_threads);
+    try ldltUnpivRec(T, ws, lp, ld, dp, ldD, mid, hi, herm, check, info, threads);
+}
+
 fn ldltUnpivoted(
     comptime T: type,
     ws: *jabr.Blas3(T).Workspace,
@@ -2297,7 +2406,6 @@ fn ldltUnpivoted(
     threads: usize,
     info: *usize,
 ) jabr.Error!void {
-    const B = jabr.Blas3(T);
     const ops = FactorOps(T);
     const n = a.rows;
     try checkColMajorSquare(T, Lout, n);
@@ -2318,92 +2426,12 @@ fn ldltUnpivoted(
         }
     }
     if (n == 0) return;
-    const nb: usize = 32;
-    var j0: usize = 0;
-    while (j0 < n) {
-        const jb = @min(nb, n - j0);
-        const j2 = j0 + jb;
-        var k = j0;
-        while (k < j2) : (k += 1) {
-            var d = lp[k + k * ld];
-            var q = j0;
-            while (q < k) : (q += 1) {
-                const kq = lp[k + q * ld];
-                const kq_adj = if (herm) ops.conj(kq) else kq;
-                d = ops.sub(d, ops.mul(ops.mul(kq, dp[q + q * ldD]), kq_adj));
-            }
-            if (herm) d = ops.realScalar(d);
-            // NaN pivots are singular on every path (as in Bunch-Kaufman).
-            if (ops.isZero(d) or factIsNanScalar(T, d)) {
-                if (info.* == 0) info.* = k + 1;
-                if (check) return error.Singular;
-            }
-            dp[k + k * ldD] = d;
-            if (k + 1 < j2) {
-                var i = k + 1;
-                while (i < j2) : (i += 1) {
-                    var s = lp[i + k * ld];
-                    q = j0;
-                    while (q < k) : (q += 1) {
-                        const kq = lp[k + q * ld];
-                        const kq_adj = if (herm) ops.conj(kq) else kq;
-                        s = ops.sub(s, ops.mul(ops.mul(lp[i + q * ld], dp[q + q * ldD]), kq_adj));
-                    }
-                    lp[i + k * ld] = if (ops.isZero(d)) ops.zero() else ops.div(s, d);
-                }
-            }
-        }
-        if (j2 < n) {
-            const rem = n - j2;
-            const l11 = B.MatRef{ .ptr = lp + j0 + j0 * ld, .rows = jb, .cols = jb, .ld = ld, .layout = .col_major };
-            const a21 = B.MatMut{ .ptr = lp + j2 + j0 * ld, .rows = rem, .cols = jb, .ld = ld, .layout = .col_major };
-            try B.triStrided(ws, l11, false, true, herm, true, a21, ops.one(), false, false, threads);
-            // Scale columns by 1/D and form W = L21 * D.
-            const W = try ws.allocator.alloc(T, rem * jb);
-            defer ws.allocator.free(W);
-            var c: usize = 0;
-            while (c < jb) : (c += 1) {
-                const dk = dp[(j0 + c) + (j0 + c) * ldD];
-                // Divide when 1/dk would overflow (subnormal pivot).
-                const tiny = factTiny(ops.RealScalar, factAbsMax(T, dk));
-                const invd = if (ops.isZero(dk) or tiny) ops.zero() else ops.div(ops.one(), dk);
-                var r: usize = 0;
-                while (r < rem) : (r += 1) {
-                    const x = lp[(j2 + r) + (j0 + c) * ld];
-                    const v = if (tiny and !ops.isZero(dk)) ops.div(x, dk) else ops.mul(x, invd);
-                    lp[(j2 + r) + (j0 + c) * ld] = v;
-                    W[r + c * rem] = ops.mul(lp[(j2 + r) + (j0 + c) * ld], dk);
-                }
-            }
-            const Wref = B.MatRef{ .ptr = W.ptr, .rows = rem, .cols = jb, .ld = rem, .layout = .col_major };
-            const a21r = a21.asRef();
-            const a22 = B.MatMut{ .ptr = lp + j2 + j2 * ld, .rows = rem, .cols = rem, .ld = ld, .layout = .col_major };
-            try B.gemmStrided(ws, a22, Wref, false, false, a21r, true, herm, ops.neg(ops.one()), ops.one(), threads);
-            // Clear upper triangle of the trailing block.
-            c = 0;
-            while (c < rem) : (c += 1) {
-                var r: usize = 0;
-                while (r < c) : (r += 1) {
-                    lp[(j2 + r) + (j2 + c) * ld] = ops.zero();
-                }
-            }
-        }
-        j0 = j2;
-    }
-    // L has an implicit unit diagonal; D entries are stored on the diagonal.
+    try ldltUnpivRec(T, ws, lp, ld, dp, ldD, 0, n, herm, check, info, threads);
+    // L has an implicit unit diagonal (the input copy already zeroed its
+    // strict upper triangle, which the lower-only updates never touch); D
+    // was zeroed up front and only its diagonal is written.
     var i: usize = 0;
-    while (i < n) : (i += 1) {
-        lp[i + i * ld] = ops.one();
-        var c: usize = i + 1;
-        while (c < n) : (c += 1) lp[i + c * ld] = ops.zero();
-    }
-    i = 0;
-    while (i < n) : (i += 1) {
-        var c: usize = 0;
-        while (c < n) : (c += 1) {
-            if (i != c) dp[i + c * ldD] = ops.zero();
-        }
-    }
+    while (i < n) : (i += 1) lp[i + i * ld] = ops.one();
 }
 
 fn swapSymTrailing(comptime T: type, p: [*]T, ld: usize, pos1: usize, pos2: usize, kstart: usize, n: usize) void {

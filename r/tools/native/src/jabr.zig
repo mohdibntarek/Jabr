@@ -425,6 +425,10 @@ pub fn Blas3(comptime Real: type) type {
         pub const TRSM_LEAF: usize = cfg.trsm_leaf;
         /// Smallest TRSM problem that recurses.
         pub const TRSM_REC_MIN: usize = cfg.trsm_rec_min;
+        /// Right-side TRSM recursion cutoff. The blocked right solve does
+        /// rank-NB_TRSM_R (16) trailing updates that each stream the whole
+        /// right-hand side, so it only pays off for narrow triangles.
+        const TRSM_REC_MIN_R: usize = 128;
         /// Smallest problem worth threading.
         pub const MIN_PANEL: usize = cfg.min_panel;
         /// Triangular-solve multiply-adds needed to amortize a pool wakeup.
@@ -5693,7 +5697,200 @@ pub fn Blas3(comptime Real: type) type {
             }
         }
 
+        /// Widest diagonal block `trmmRightDiagDense` handles.
+        const trmm_dense_max: usize = 64;
+
         fn trmmRightDiag(
+            comptime trans: Trans,
+            comptime diag: Diag,
+            a: [*]const Real,
+            lda: usize,
+            b: [*]Real,
+            ldb: usize,
+            m: usize,
+            c0: usize,
+            jb: usize,
+            upper: bool,
+            scratch: [*]Real,
+        ) void {
+            if (jb <= trmm_dense_max) {
+                trmmRightDiagDense(trans, diag, a, lda, b, ldb, m, c0, jb, upper, scratch);
+                return;
+            }
+            trmmRightDiagScalar(trans, diag, a, lda, b, ldb, m, c0, jb, upper);
+        }
+
+        /// Right TRMM diagonal block `B[:, c0..c0+jb] *= T` (jb <= 64): the
+        /// effective triangle is expanded once into a zero-padded dense
+        /// row-major `jb x jbp` block in `scratch`, then every row of B is
+        /// a short vector-matrix product over contiguous rows of that block
+        /// (the old kernel walked T with stride `lda` per multiply-add).
+        fn trmmRightDiagDense(
+            comptime trans: Trans,
+            comptime diag: Diag,
+            a: [*]const Real,
+            lda: usize,
+            b: [*]Real,
+            ldb: usize,
+            m: usize,
+            c0: usize,
+            jb: usize,
+            upper: bool,
+            scratch: [*]Real,
+        ) void {
+            if (comptime is_cplx) {
+                trmmRightDiagDenseCplx(trans, diag, a, lda, b, ldb, m, c0, jb, upper, scratch);
+                return;
+            }
+            const W: usize = if (use_simd) vw else 1;
+            const jbp = alignUp(jb, W);
+            // Td[q * jbp + c] = T(c0 + q, c0 + c) inside the triangle (lower:
+            // q >= c, upper: q <= c), zero elsewhere and in the padding.
+            var q: usize = 0;
+            while (q < jb) : (q += 1) {
+                const row = scratch + q * jbp;
+                var c: usize = 0;
+                while (c < jbp) : (c += 1) {
+                    const inside = c < jb and (if (upper) q <= c else q >= c);
+                    row[c] = if (inside) triElem(trans, diag, a, lda, c0 + q, c0 + c) else ops.zero();
+                }
+            }
+            var rowbuf: [trmm_dense_max]Real = undefined;
+            var r: usize = 0;
+            while (r < m) : (r += 1) {
+                const brow = b + r * ldb + c0;
+                @memcpy(rowbuf[0..jb], brow[0..jb]);
+                if (comptime use_simd) {
+                    const Vec = @Vector(vw, Real);
+                    const G = 4;
+                    const nv = jbp / vw;
+                    var v: usize = 0;
+                    while (v < nv) : (v += G) {
+                        const g = @min(G, nv - v);
+                        // Columns [v*vw, (v+g)*vw) only read rows q inside the
+                        // triangle of some column in the group.
+                        const qlo: usize = if (upper) 0 else v * vw;
+                        const qhi: usize = if (upper) @min(jb, (v + g) * vw) else jb;
+                        var acc: [G]Vec = @splat(@as(Vec, @splat(ops.zero())));
+                        var qq = qlo;
+                        while (qq < qhi) : (qq += 1) {
+                            const bq: Vec = @splat(rowbuf[qq]);
+                            const trow = scratch + qq * jbp + v * vw;
+                            inline for (0..G) |i| {
+                                if (i < g) {
+                                    const t: Vec = @as(*align(1) const Vec, @ptrCast(trow + i * vw)).*;
+                                    acc[i] = @mulAdd(Vec, bq, t, acc[i]);
+                                }
+                            }
+                        }
+                        inline for (0..G) |i| {
+                            if (i < g) {
+                                const col = (v + i) * vw;
+                                if (col + vw <= jb) {
+                                    @as(*align(1) Vec, @ptrCast(brow + col)).* = acc[i];
+                                } else {
+                                    const arr: [vw]Real = acc[i];
+                                    var e: usize = 0;
+                                    while (col + e < jb) : (e += 1) brow[col + e] = arr[e];
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    var out: [trmm_dense_max]Real = undefined;
+                    @memset(out[0..jb], ops.zero());
+                    var qq: usize = 0;
+                    while (qq < jb) : (qq += 1) {
+                        const bq = rowbuf[qq];
+                        const trow = scratch + qq * jbp;
+                        const lo: usize = if (upper) qq else 0;
+                        const hi: usize = if (upper) jb else qq + 1;
+                        var c = lo;
+                        while (c < hi) : (c += 1) out[c] = ops.mulAdd(bq, trow[c], out[c]);
+                    }
+                    @memcpy(brow[0..jb], out[0..jb]);
+                }
+            }
+        }
+
+/// Complex `trmmRightDiagDense`: the dense triangle is stored as split
+        /// real/imaginary planes so each row product runs on real vectors
+        /// (4 FMAs per complex multiply-add), then the row is re-interleaved.
+        fn trmmRightDiagDenseCplx(
+            comptime trans: Trans,
+            comptime diag: Diag,
+            a: [*]const Real,
+            lda: usize,
+            b: [*]Real,
+            ldb: usize,
+            m: usize,
+            c0: usize,
+            jb: usize,
+            upper: bool,
+            scratch: [*]Real,
+        ) void {
+            if (comptime !is_cplx) unreachable;
+            const Vec = @Vector(vw, BaseReal);
+            const jbp = alignUp(jb, vw);
+            const sr: [*]BaseReal = @ptrCast(scratch);
+            const si = sr + jb * jbp;
+            var q: usize = 0;
+            while (q < jb) : (q += 1) {
+                var c: usize = 0;
+                while (c < jbp) : (c += 1) {
+                    const inside = c < jb and (if (upper) q <= c else q >= c);
+                    const t = if (inside) triElem(trans, diag, a, lda, c0 + q, c0 + c) else ops.zero();
+                    sr[q * jbp + c] = t.re;
+                    si[q * jbp + c] = t.im;
+                }
+            }
+            var br: [trmm_dense_max]BaseReal = undefined;
+            var bi: [trmm_dense_max]BaseReal = undefined;
+            var outr: [trmm_dense_max]BaseReal = undefined;
+            var outi: [trmm_dense_max]BaseReal = undefined;
+            const G = 4;
+            const nv = jbp / vw;
+            var r: usize = 0;
+            while (r < m) : (r += 1) {
+                const brow = b + r * ldb + c0;
+                splitCplxRow(brow, &br, &bi, jb);
+                var v: usize = 0;
+                while (v < nv) : (v += G) {
+                    const g = @min(G, nv - v);
+                    const qlo: usize = if (upper) 0 else v * vw;
+                    const qhi: usize = if (upper) @min(jb, (v + g) * vw) else jb;
+                    var accr: [G]Vec = @splat(@as(Vec, @splat(0)));
+                    var acci: [G]Vec = @splat(@as(Vec, @splat(0)));
+                    var qq = qlo;
+                    while (qq < qhi) : (qq += 1) {
+                        const bqr: Vec = @splat(br[qq]);
+                        const bqi: Vec = @splat(bi[qq]);
+                        const nbqi: Vec = @splat(-bi[qq]);
+                        const trr = sr + qq * jbp + v * vw;
+                        const tri = si + qq * jbp + v * vw;
+                        inline for (0..G) |i| {
+                            if (i < g) {
+                                const tr: Vec = @as(*align(1) const Vec, @ptrCast(trr + i * vw)).*;
+                                const ti: Vec = @as(*align(1) const Vec, @ptrCast(tri + i * vw)).*;
+                                accr[i] = @mulAdd(Vec, bqr, tr, accr[i]);
+                                accr[i] = @mulAdd(Vec, nbqi, ti, accr[i]);
+                                acci[i] = @mulAdd(Vec, bqr, ti, acci[i]);
+                                acci[i] = @mulAdd(Vec, bqi, tr, acci[i]);
+                            }
+                        }
+                    }
+                    inline for (0..G) |i| {
+                        if (i < g) {
+                            @as(*align(1) Vec, @ptrCast(&outr[(v + i) * vw])).* = accr[i];
+                            @as(*align(1) Vec, @ptrCast(&outi[(v + i) * vw])).* = acci[i];
+                        }
+                    }
+                }
+                mergeCplxRow(brow, &outr, &outi, jb);
+            }
+        }
+
+        fn trmmRightDiagScalar(
             comptime trans: Trans,
             comptime diag: Diag,
             a: [*]const Real,
@@ -12308,7 +12505,7 @@ pub fn Blas3(comptime Real: type) type {
             ap: [*]Real,
             bp: BPack,
         ) void {
-            if (n <= TRSM_REC_MIN) {
+            if (n <= TRSM_REC_MIN_R) {
                 trsmRightBlocked(trans, diag, a, lda, x, ldx, m, n, upper, ap, bp);
                 return;
             }
@@ -12425,7 +12622,7 @@ pub fn Blas3(comptime Real: type) type {
             bp: BPack,
         ) void {
             if (n <= TRSM_LEAF) {
-                trmmRightDiag(trans, diag, a, lda, b, ldb, m, 0, n, upper);
+                trmmRightDiag(trans, diag, a, lda, b, ldb, m, 0, n, upper, bp.ptr);
                 return;
             }
             const h = blkSplit(n);
