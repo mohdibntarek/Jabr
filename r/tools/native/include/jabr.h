@@ -450,8 +450,9 @@ JABR_DECLARE_FACTORIZATIONS(c128, jabr_c128)
  * for f64 in native (non-WebAssembly) builds; other builds and types return
  * JABR_DIMENSION_MISMATCH. QR is not rank revealing: exactly zero R pivots
  * return JABR_SINGULAR, numerically rank-deficient inputs are not detected.
- * Square solves may pass b == x; otherwise b and x must not overlap. Solves
- * on one handle may run concurrently.
+ * Square solves may pass b == x; otherwise b and x must not overlap. `b`
+ * (or `x`) may be NULL when its length is zero. Solves on one handle may run
+ * concurrently.
  *
  * Cholesky and LDLT read only the lower triangle (diagonal included) of `a`
  * as a Hermitian matrix; strictly-upper entries are ignored, and an input
@@ -467,7 +468,7 @@ JABR_DECLARE_FACTORIZATIONS(c128, jabr_c128)
  * `info` receives 0 on success (except Cholesky with `check == 0` above).
  * CSC data violating the descriptor invariants (colptr[0] != 0, decreasing
  * colptr, colptr[cols] != nnz, row index >= rows, unsorted or duplicate rows
- * in a column) returns JABR_INVALID_ARGUMENT;
+ * in a column) or a non-finite (NaN/Inf) value returns JABR_INVALID_ARGUMENT;
  * non-positive Cholesky pivots return JABR_NOT_POSITIVE_DEFINITE when `check`
  * is nonzero, zero pivots return JABR_SINGULAR.
  */

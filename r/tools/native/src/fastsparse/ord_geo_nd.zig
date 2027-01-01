@@ -23,9 +23,7 @@
 //!     multilevel/coordinate bisection context (METIS).
 //!
 //! The module is deliberately self-contained (it does not import `types.zig`,
-//! so `zig test src/ord_geo_nd.zig` needs no generated `build_options`). The
-//! companion `cli_ord_geo.zig` writes the 0-based `u64` permutation files that
-//! `amd.loadPerm` / the `--ordering perm` drivers already consume.
+//! so `zig test src/ord_geo_nd.zig` needs no generated `build_options`).
 
 const std = @import("std");
 
@@ -229,11 +227,6 @@ pub fn geoNestedDissection(
     if (em.pos != n) return error.InternalCount;
 
     return .{ .n = n, .p = p };
-}
-
-/// Convenience wrapper with the 3D-elasticity defaults (`dof = 3`).
-pub fn geoNestedDissection3d(allocator: std.mem.Allocator, nx: usize, ny: usize, nz: usize) !Perm {
-    return geoNestedDissection(allocator, nx, ny, nz, .{ .dof_per_node = 3, .min_size = 1 });
 }
 
 // ---------------------------------------------------------------------------

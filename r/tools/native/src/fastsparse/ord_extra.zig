@@ -44,8 +44,6 @@ inline fn flip(i: i64) i64 {
     return -i - 2;
 }
 
-const unflip = flip;
-
 // ---------------------------------------------------------------------------
 // Normalized CSC ("Julia layout": 1-based positions, dummy slots)
 // ---------------------------------------------------------------------------
@@ -866,72 +864,6 @@ fn ordMiscScratch() std.mem.Allocator {
     return a.allocator();
 }
 
-pub fn amdFaithfulWithDegrees(
-    allocator: std.mem.Allocator,
-    mat: *const matrices.Mat,
-    degrees: []const i64,
-    aggressive: bool,
-) !amd.Perm {
-    const scratch = ordTempScratch();
-
-    const n = try toUsize(mat.n);
-    if (degrees.len != n + 1) return error.BadPermutation;
-    const src = try Csc.fromMat(scratch, mat);
-
-    const alpha: f64 = 10.0;
-    const nf: f64 = @floatFromInt(n);
-    const dthresh: f64 = if (alpha < 0)
-        @floatFromInt(@as(i64, @intCast(n)) - 2)
-    else
-        @max(16.0, @min(nf, alpha * @sqrt(nf)));
-
-    // Copy the supplied degrees into scratch-owned i64 storage for the
-    // reduction/core helpers (they take a scratch slice).
-    const degcount = try allocI(scratch, n + 1);
-    @memcpy(degcount, degrees);
-
-    const red = try reduceCsc(scratch, &src, degcount, dthresh);
-    const m = red.n;
-
-    const degred = try allocI(scratch, m);
-    if (red.ndense == 0) {
-        for (0..m) |idx| degred[idx] = degcount[idx + 1];
-    } else {
-        const red_csc = Csc{
-            .n = m,
-            .colptr = red.colptr,
-            .rowval = red.rowval,
-            .nnz = red.nnz,
-        };
-        var c: usize = 1;
-        while (c <= m) : (c += 1) degred[c - 1] = countoff(&red_csc, @intCast(c));
-    }
-
-    const pred = try amdCoreDispatch(scratch, m, red.colptr, red.rowval, degred, dthresh, aggressive, src.nnz);
-
-    const p = try allocator.alloc(types.Index, n + 1);
-    errdefer allocator.free(p);
-    p[0] = 0;
-    if (red.ndense == 0) {
-        for (0..m) |idx| p[idx + 1] = @intCast(@as(i64, @intCast(pred[idx])) + 1);
-        return .{ .n = mat.n, .p = p };
-    }
-    for (0..m) |idx| p[idx + 1] = @intCast(red.mapnew[@intCast(pred[idx])] + 1);
-
-    const dorder = try scratch.alloc(i64, n);
-    for (0..n) |idx| dorder[idx] = @intCast(idx + 1);
-    std.mem.sort(i64, dorder, degcount, degDescLess);
-    var pos: usize = m + 1;
-    for (dorder) |v| {
-        if (@as(f64, @floatFromInt(degcount[@intCast(v)])) > dthresh) {
-            p[pos] = @intCast(v);
-            pos += 1;
-        }
-    }
-    std.debug.assert(pos == n + 1);
-    return .{ .n = mat.n, .p = p };
-}
-
 pub fn amdFaithful(
     allocator: std.mem.Allocator,
     mat: *const matrices.Mat,
@@ -1009,122 +941,6 @@ pub fn amdFaithful(
     std.debug.assert(pos == n + 1);
 
     return .{ .n = mat.n, .p = p };
-}
-
-/// Exact minimum-degree ordering on a small symmetric graph using bitset
-/// adjacency rows. Returns a 1-based permutation (`p[new] = old`). Used as a
-/// fast ordering for moderate sparse LU patterns (`n <= 512`) where the
-/// quotient-graph AMD setup cost dominates and the dense bitset working set
-/// still fits in L1/L2.
-pub fn minDegreeBitset(
-    allocator: std.mem.Allocator,
-    scratch: std.mem.Allocator,
-    mat: *const matrices.Mat,
-) !amd.Perm {
-    const n = try toUsize(mat.n);
-    if (n == 0 or n > 512) return error.BadPermutation;
-    if (mat.colptr.len != n + 1) return error.BadMatrix;
-    const S: usize = 8; // fixed 512-bit (64-byte) adjacency rows
-    const adj = try scratch.alloc(u64, n * S);
-    @memset(adj, 0);
-    @setRuntimeSafety(false);
-    const cp = mat.colptr.ptr;
-    const rv = mat.rowval.ptr;
-    var j: usize = 0;
-    while (j < n) : (j += 1) {
-        const row = adj[j * S .. (j + 1) * S];
-        var p: usize = @intCast(cp[j] - 1);
-        const end: usize = @intCast(cp[j + 1] - 1);
-        while (p < end) : (p += 1) {
-            const r: usize = @intCast(rv[p]);
-            if (r == 0 or r > n) return error.BadMatrix;
-            const ri = r - 1;
-            row[ri >> 6] |= @as(u64, 1) << @intCast(ri & 63);
-        }
-        row[j >> 6] |= @as(u64, 1) << @intCast(j & 63);
-    }
-
-    var alive: [S]u64 = @splat(0);
-    {
-        var full: usize = 0;
-        while (full < n) : (full += 1) {
-            alive[full >> 6] |= @as(u64, 1) << @intCast(full & 63);
-        }
-    }
-    const deg = try scratch.alloc(u16, n);
-    j = 0;
-    while (j < n) : (j += 1) {
-        var d: u32 = 0;
-        for (adj[j * S .. (j + 1) * S]) |word| d += @popCount(word);
-        deg[j] = @intCast(d - 1);
-    }
-    const closed = try scratch.alloc(u64, S);
-    const alive_list = try scratch.alloc(u16, n);
-    var alen: usize = n;
-    {
-        var i: usize = 0;
-        while (i < n) : (i += 1) alive_list[i] = @intCast(i);
-    }
-
-    const p_out = try allocator.alloc(types.Index, n + 1);
-    errdefer allocator.free(p_out);
-    p_out[0] = 0;
-
-    const V4 = @Vector(4, u64);
-    var step: usize = 0;
-    while (step < n) : (step += 1) {
-        var best: u16 = std.math.maxInt(u16);
-        var v: usize = 0;
-        var vidx: usize = 0;
-        var k: usize = 0;
-        while (k < alen) : (k += 1) {
-            const idx: usize = alive_list[k];
-            const dv = deg[idx];
-            if (dv < best) {
-                best = dv;
-                v = idx;
-                vidx = k;
-                if (dv == 0) break;
-            }
-        }
-        p_out[step + 1] = @intCast(v + 1);
-        const vrow = adj[v * S .. (v + 1) * S];
-        closed[0..4].* = vrow[0..4].*;
-        closed[4..8].* = vrow[4..8].*;
-        alive[v >> 6] &= ~(@as(u64, 1) << @intCast(v & 63));
-        if (vidx + 1 < alen) {
-            std.mem.copyForwards(u16, alive_list[vidx .. alen - 1], alive_list[vidx + 1 .. alen]);
-        }
-        alen -= 1;
-
-        const al0: V4 = alive[0..4].*;
-        const al1: V4 = alive[4..8].*;
-        const cl0: V4 = closed[0..4].*;
-        const cl1: V4 = closed[4..8].*;
-        var wi: usize = 0;
-        while (wi < S) : (wi += 1) {
-            var bits = closed[wi] & alive[wi];
-            while (bits != 0) {
-                const b: usize = @ctz(bits);
-                bits &= bits - 1;
-                const u: usize = wi * 64 + b;
-                const urow = adj[u * S .. (u + 1) * S];
-                const old0: V4 = urow[0..4].*;
-                const old1: V4 = urow[4..8].*;
-                const inc0 = cl0 & ~old0 & al0;
-                const inc1 = cl1 & ~old1 & al1;
-                urow[0..4].* = old0 | cl0;
-                urow[4..8].* = old1 | cl1;
-                var added: u32 = 0;
-                inline for (0..4) |t| {
-                    added += @as(u32, @intCast(@popCount(inc0[t]))) +
-                        @as(u32, @intCast(@popCount(inc1[t])));
-                }
-                deg[u] = deg[u] - 1 + @as(u16, @intCast(added));
-            }
-        }
-    }
-    return .{ .n = mat.n, .p = p_out };
 }
 
 // ---------------------------------------------------------------------------
@@ -1738,23 +1554,8 @@ inline fn fcToS(x: usize) isize {
 inline fn fcFromS(x: isize) usize {
     return @bitCast(x);
 }
-inline fn fcU(x: isize) usize {
-    return @intCast(x);
-}
 inline fn fcS(x: usize) isize {
     return @intCast(x);
-}
-inline fn fcColDead(c: FCol) bool {
-    return c.start < 0;
-}
-inline fn fcRowAlive(r: FRow) bool {
-    return r.shared2 >= 0;
-}
-inline fn fcRowDead(r: FRow) bool {
-    return r.shared2 < 0;
-}
-inline fn fcRowKill(r: *FRow) void {
-    r.shared2 = F_NONE_S;
 }
 inline fn fcClearMark(row: []FRow, tag_in: usize, max_mark: usize) usize {
     if (tag_in == 0 or tag_in >= max_mark) {

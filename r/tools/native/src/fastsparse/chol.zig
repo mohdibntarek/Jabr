@@ -55,7 +55,6 @@ const std = @import("std");
 const matrices = @import("matrices.zig");
 const symbolic = @import("symbolic.zig");
 const amd = @import("amd.zig"); // used by the permuted-factorization test
-const io_helpers = @import("io.zig");
 const types = @import("types.zig");
 const supernodal = @import("supernodal.zig");
 const spin_pool = @import("spin_pool.zig");
@@ -2240,68 +2239,6 @@ pub fn solveMany(
     errdefer allocator.free(x);
     try solveManyInto(f, b, ncols, x);
     return x;
-}
-
-// ---------------------------------------------------------------------------
-// Dump
-// ---------------------------------------------------------------------------
-
-/// Write `L` (and the permutation) to
-/// `<prefix>.colptr.<isuf>`, `<prefix>.rowval.<isuf>`, `<prefix>.nzval.<rsuf>`,
-/// `<prefix>.perm.<isuf>` as little-endian 0-based arrays (suffixes follow the
-/// configured `types.Index`/`types.Real` width, so the default build keeps the
-/// historical `.u64`/`.f64` names). Parent directories of `prefix` are created.
-pub fn dumpFactor(
-    f: *const AnyFactor,
-    io: std.Io,
-    allocator: std.mem.Allocator,
-    prefix: []const u8,
-) !void {
-    return switch (f.*) {
-        .scalar => |sf| dumpFactorTyped(Index, &sf, io, allocator, prefix),
-        .u32 => |nf| dumpFactorTyped(IndexT(.u32), &nf, io, allocator, prefix),
-    };
-}
-
-fn dumpFactorTyped(
-    comptime IT: type,
-    f: *const FactorType(IT),
-    io: std.Io,
-    allocator: std.mem.Allocator,
-    prefix: []const u8,
-) !void {
-    const n = try toUsize(f.n);
-    const nnz = try toUsize(f.nnzL);
-    const cwd = std.Io.Dir.cwd();
-    var pathbuf: [1024]u8 = undefined;
-
-    if (std.fs.path.dirname(prefix)) |dir| {
-        if (dir.len > 0) try cwd.createDirPath(io, dir);
-    }
-
-    const isuf = types.index_suffix;
-    const rsuf = types.real_suffix;
-    const tmp = try allocator.alloc(Index, @max(n + 1, nnz));
-    defer allocator.free(tmp);
-
-    var j: usize = 1;
-    while (j <= n + 1) : (j += 1) tmp[j - 1] = @intCast(f.Lp[j] - 1);
-    try io_helpers.writeInts(Index, io, cwd, try std.fmt.bufPrint(&pathbuf, "{s}.colptr.{s}", .{ prefix, isuf }), tmp[0 .. n + 1]);
-
-    j = 1;
-    while (j <= nnz) : (j += 1) tmp[j - 1] = @intCast(f.Li[j] - 1);
-    try io_helpers.writeInts(Index, io, cwd, try std.fmt.bufPrint(&pathbuf, "{s}.rowval.{s}", .{ prefix, isuf }), tmp[0..nnz]);
-
-    try io_helpers.writeReals(Real, io, cwd, try std.fmt.bufPrint(&pathbuf, "{s}.nzval.{s}", .{ prefix, rsuf }), f.Lx[1 .. nnz + 1]);
-
-    j = 1;
-    while (j <= n) : (j += 1) tmp[j - 1] = @intCast(f.p[j] - 1);
-    try io_helpers.writeInts(Index, io, cwd, try std.fmt.bufPrint(&pathbuf, "{s}.perm.{s}", .{ prefix, isuf }), tmp[0..n]);
-
-    // LDLT additionally dumps its diagonal (0-based, n entries).
-    if (f.style == .ldlt) {
-        try io_helpers.writeReals(Real, io, cwd, try std.fmt.bufPrint(&pathbuf, "{s}.d.{s}", .{ prefix, rsuf }), f.D[1 .. n + 1]);
-    }
 }
 
 // ---------------------------------------------------------------------------

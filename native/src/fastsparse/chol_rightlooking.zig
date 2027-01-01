@@ -46,7 +46,6 @@ const std = @import("std");
 const symbolic = @import("symbolic.zig");
 const supernodal = @import("supernodal.zig");
 const matrices = @import("matrices.zig");
-const io_helpers = @import("io.zig");
 const types = @import("types.zig");
 const chol_supernodal = @import("chol_supernodal.zig");
 const dense_core = @import("dense_core.zig");
@@ -83,7 +82,6 @@ fn blasFactorGate(w: usize) bool {
 /// Below this multiply-add count the in-house column-wise Schur kernel beats
 /// dispatching host `syrk`.
 const schur_direct_threshold: u64 = 32768;
-const update_blas_threshold: u64 = 8192;
 const no_dst: u32 = std.math.maxInt(u32);
 
 pub const Style = enum { chol, ldlt };
@@ -713,22 +711,6 @@ inline fn axpyScaledAdd(
         }
     } else {
         for (dst, src) |*d, s| d.* = @mulAdd(Real, s * s1, s2, d.*);
-    }
-}
-
-/// `S = A Aᵀ` (lower triangle), S an m×m column-major block, A m×w
-/// (port of `symm_rankk_update!` / `_generic_syrk!`). S is assumed zeroed.
-fn schurChol(comptime kernel: Kernel, S: []Real, m: usize, A: []const Real, w: usize) void {
-    if (m == 0) return;
-    var k: usize = 1;
-    while (k <= w) : (k += 1) {
-        const Ak = colConst(A, m, k);
-        var j: usize = 1;
-        while (j <= m) : (j += 1) {
-            const ajk = Ak[j - 1];
-            if (ajk == 0.0) continue;
-            axpyAdd(kernel, S[(j - 1) * m + (j - 1) .. j * m], Ak[j - 1 ..], ajk);
-        }
     }
 }
 
@@ -3224,58 +3206,6 @@ pub fn solveMany(
     ncols: usize,
 ) ![]Real {
     return chol_supernodal.solvePackedMany(packedView(f), allocator, b, ncols);
-}
-
-// ---------------------------------------------------------------------------
-// Block dump (same convention as the left-looking supernodal module)
-// ---------------------------------------------------------------------------
-
-fn writeShifted(io: std.Io, allocator: std.mem.Allocator, dir: std.Io.Dir, path: []const u8, src: []const Idx) !void {
-    const tmp = try allocator.alloc(Idx, src.len);
-    defer allocator.free(tmp);
-    for (src, 0..) |v, i| tmp[i] = v - 1;
-    try io_helpers.writeInts(Idx, io, dir, path, tmp);
-}
-
-/// Write the packed supernodal blocks to `<prefix>.<field>` (same convention as
-/// the left-looking supernodal module; all index values 0-based and
-/// `diag`/`offdiag`/`d` are raw real arrays; suffixes are the configured
-/// index/real width suffixes, so the default build keeps `.u64`/`.f64`):
-/// `diag.<rsuf>`, `offdiag.<rsuf>`, `diagptr.<isuf>`, `offptr.<isuf>`,
-/// `firstcol.<isuf>`, `lastcol.<isuf>`, `extrows.ptr.<isuf>`,
-/// `extrows.data.<isuf>`, `perm.<isuf>`, plus `d.<rsuf>` for LDLᵀ.
-pub fn dumpFactor(
-    f: *const Factor,
-    io: std.Io,
-    allocator: std.mem.Allocator,
-    prefix: []const u8,
-) !void {
-    const n = try toUsize(f.n);
-    const ns = f.ns;
-    const isuf = types.index_suffix;
-    const rsuf = types.real_suffix;
-    var pb: [1024]u8 = undefined;
-    const cwd = std.Io.Dir.cwd();
-    if (std.fs.path.dirname(prefix)) |dir| {
-        if (dir.len > 0) try cwd.createDirPath(io, dir);
-    }
-
-    try io_helpers.writeReals(Real, io, cwd, try std.fmt.bufPrint(&pb, "{s}.diag.{s}", .{ prefix, rsuf }), f.diag[1..]);
-    try io_helpers.writeReals(Real, io, cwd, try std.fmt.bufPrint(&pb, "{s}.offdiag.{s}", .{ prefix, rsuf }), f.offdiag[1..]);
-    try writeShifted(io, allocator, cwd, try std.fmt.bufPrint(&pb, "{s}.diagptr.{s}", .{ prefix, isuf }), f.diagptr[1 .. ns + 2]);
-    try writeShifted(io, allocator, cwd, try std.fmt.bufPrint(&pb, "{s}.offptr.{s}", .{ prefix, isuf }), f.offptr[1 .. ns + 2]);
-    try writeShifted(io, allocator, cwd, try std.fmt.bufPrint(&pb, "{s}.firstcol.{s}", .{ prefix, isuf }), f.firstcol[1 .. ns + 1]);
-    try writeShifted(io, allocator, cwd, try std.fmt.bufPrint(&pb, "{s}.lastcol.{s}", .{ prefix, isuf }), f.lastcol[1 .. ns + 1]);
-    try writeShifted(io, allocator, cwd, try std.fmt.bufPrint(&pb, "{s}.extrows.ptr.{s}", .{ prefix, isuf }), f.extrows.ptr[1 .. ns + 2]);
-    try writeShifted(io, allocator, cwd, try std.fmt.bufPrint(&pb, "{s}.extrows.data.{s}", .{ prefix, isuf }), f.extrows.data[1..]);
-    try writeShifted(io, allocator, cwd, try std.fmt.bufPrint(&pb, "{s}.perm.{s}", .{ prefix, isuf }), f.p[1 .. n + 1]);
-
-    if (f.style == .ldlt) {
-        const d = try allocator.alloc(Real, n);
-        defer allocator.free(d);
-        diagonalEntries(f, d);
-        try io_helpers.writeReals(Real, io, cwd, try std.fmt.bufPrint(&pb, "{s}.d.{s}", .{ prefix, rsuf }), d);
-    }
 }
 
 // ---------------------------------------------------------------------------

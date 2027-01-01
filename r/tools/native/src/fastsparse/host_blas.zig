@@ -162,21 +162,6 @@ pub fn enterForceSingle() void {
     }
 }
 
-/// Leave the force-single scope entered by `enterForceSingle`.
-pub fn leaveForceSingle() void {
-    std.debug.assert(g_force_single_depth != 0);
-    g_force_single_depth -= 1;
-    if (g_force_single_depth == 0 and gateOn()) {
-        if (control()) |ctrl| {
-            const fd = blasIo();
-            g_mutex.lockUncancelable(fd);
-            if (g_force_threads > 0) g_force_threads -= 1;
-            restoreIfIdleLocked(ctrl, fd);
-            g_mutex.unlock(fd);
-        }
-    }
-}
-
 fn restoreIfIdleLocked(ctrl: ?Control, fd: Io) void {
     if (g_lowered and g_parallel_threads == 0 and g_single_active == 0 and
         g_ambient_active == 0 and g_session_count == 0 and g_force_threads == 0)
@@ -202,22 +187,6 @@ pub const Session = struct {
         endSession();
     }
 };
-
-/// Begin a top-level C-API factorization session (sticky single-thread lowering).
-pub fn beginSession() Session {
-    if (gateOn()) {
-        if (control()) |ctrl| {
-            if (!g_lowered_atomic.load(.acquire) and ctrl.get_fn() == 1)
-                return .{};
-        }
-        const fd = blasIo();
-        g_mutex.lockUncancelable(fd);
-        g_session_count += 1;
-        g_mutex.unlock(fd);
-        return .{ .active = true };
-    }
-    return .{};
-}
 
 fn endSession() void {
     const ctrl = control();
@@ -256,21 +225,6 @@ pub fn enterParallelRegion() void {
     g_parallel_depth += 1;
 }
 
-/// Lightweight per-job marker for spin-pool workers: marks this thread as
-/// inside a native parallel region (so host calls stay single-threaded) without
-/// taking the process-global host-BLAS mutex on every fine-grained job. The
-/// spin phase's top-level session/region still owns the ambient thread-count
-/// policy.
-pub fn enterParallelRegionLight() void {
-    g_parallel_depth += 1;
-}
-
-/// Leave a lightweight per-job parallel marker.
-pub fn leaveParallelRegionLight() void {
-    std.debug.assert(g_parallel_depth != 0);
-    g_parallel_depth -= 1;
-}
-
 /// Leave a native parallel region, restoring host BLAS when idle.
 pub fn leaveParallelRegion() void {
     std.debug.assert(g_parallel_depth != 0);
@@ -286,8 +240,6 @@ pub fn leaveParallelRegion() void {
         }
     }
 }
-
-var g_gate_state = @import("atomic.zig").Value(u8).init(0);
 
 fn gateOn() bool {
     return false;
@@ -305,36 +257,6 @@ var g_control_state = @import("atomic.zig").Value(u8).init(0);
 fn loadFn(comptime T: type, handle: ?*anyopaque, name: [:0]const u8) ?T {
     _ = handle;
     _ = name;
-    return null;
-}
-
-fn findOpenblas(handle: ?*anyopaque) ?Control {
-    if (comptime is_wasm) {
-        return null;
-    } else {
-        const set64 = loadFn(SetThreadsFn, handle, "openblas_set_num_threads64_");
-        const get64 = loadFn(GetThreadsFn, handle, "openblas_get_num_threads64_");
-        if (set64 != null and get64 != null) return .{ .set_fn = set64.?, .get_fn = get64.? };
-        const set32 = loadFn(SetThreadsFn, handle, "openblas_set_num_threads");
-        const get32 = loadFn(GetThreadsFn, handle, "openblas_get_num_threads");
-        if (set32 != null and get32 != null) return .{ .set_fn = set32.?, .get_fn = get32.? };
-        return null;
-    }
-}
-
-fn findLbt(handle: ?*anyopaque) ?Control {
-    if (comptime is_wasm) {
-        return null;
-    } else {
-        const set = loadFn(SetThreadsFn, handle, "lbt_set_num_threads");
-        const get = loadFn(GetThreadsFn, handle, "lbt_get_num_threads");
-        if (set != null and get != null) return .{ .set_fn = set.?, .get_fn = get.? };
-        return null;
-    }
-}
-
-fn openNamed(names: []const [:0]const u8) ?*anyopaque {
-    _ = names;
     return null;
 }
 

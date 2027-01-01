@@ -1,4 +1,4 @@
-//! Structured sparse LU in Zig: multifrontal, left-looking supernodal, and
+//! Structured sparse LU in Zig: left-looking supernodal, Gilbert–Peierls and
 //! KLU-style block-triangular-form (BTF) variants with partial pivoting.
 //!
 //! Clean-room sources (AGENTS.md): the user's own Jabr Julia sources
@@ -39,7 +39,7 @@
 //! SIMD: 4-wide `@Vector(4, Real)` rank-1 trailing updates in the dense tall LU
 //! (`tallLu`) and a SIMD dense GEMM in the supernodal gather
 //! (`denseGemmSub`). Threading: optional deterministic subtree parallelism for
-//! the multifrontal/supernodal assembly trees and for the independent KLU BTF
+//! the supernodal assembly tree and for the independent KLU BTF
 //! blocks (`Options.threads`); each worker owns its scratch and produces
 //! bitwise-identical output to the serial path.
 
@@ -476,46 +476,6 @@ pub fn cscFromCoo(
     return .{ .n = n, .colptr = out_ptr, .rowval = real_row, .nzval = real_val };
 }
 
-/// Build a 1-based CSC from COO triplets whose (row, column) pairs are
-/// already unique (factor output): counting sort by column then adaptive
-/// per-column sort, matching Julia `_csc_from_coo_nodup`.
-pub fn cscFromCooNodup(
-    allocator: Allocator,
-    n: usize,
-    I: []const Idx,
-    J: []const Idx,
-    V: []const Real,
-) !Csc {
-    std.debug.assert(I.len == J.len and J.len == V.len);
-    const k = I.len;
-    const colptr = try allocator.alloc(Idx, n + 1);
-    errdefer allocator.free(colptr);
-    @memset(colptr, 0);
-    for (J) |j| colptr[ix(j)] += 1; // counts at slots 1..n
-    var s: usize = 1;
-    var j: usize = 1;
-    while (j <= n) : (j += 1) {
-        const c = @as(usize, @intCast(colptr[j]));
-        colptr[j] = @intCast(s);
-        s += c;
-    }
-    const rowval = try allocator.alloc(Idx, k);
-    errdefer allocator.free(rowval);
-    const nzval = try allocator.alloc(Real, k);
-    errdefer allocator.free(nzval);
-    var t: usize = 0;
-    while (t < k) : (t += 1) {
-        const jj = ix(J[t]);
-        const pos = ix(colptr[jj]);
-        rowval[pos - 1] = I[t];
-        nzval[pos - 1] = V[t];
-        colptr[jj] += 1;
-    }
-    colptr[0] = 1;
-    if (k > 1) sortCscColumnsByRow(allocator, rowval, nzval, colptr, n) catch |e| return e;
-    return .{ .n = n, .colptr = colptr, .rowval = rowval, .nzval = nzval };
-}
-
 // ---------------------------------------------------------------------------
 // Symbolic helpers for LU (port of Direct/lu/multifrontal.jl +
 // Direct/qr/householder.jl::etree_ata)
@@ -664,12 +624,6 @@ fn etreePos(allocator: Allocator, parent: []const Idx, n: usize) !struct { pos: 
         if (p != 0) subsize[ix(p)] += subsize[j];
     }
     return .{ .pos = pos, .subsize = subsize };
-}
-
-/// O(1) strict-ancestor test by postorder interval containment.
-inline fn isAncestor(pos: []const usize, subsize: []const usize, a: usize, x: usize) bool {
-    const px = pos[x];
-    return px < pos[a] and px >= pos[a] - subsize[a] + 1;
 }
 
 /// `_lu_colcounts`: colcount[j] = 1 + sum over etree children.
@@ -937,11 +891,6 @@ fn luNatfill(allocator: Allocator, m: *const matrices.Mat, n: usize) !usize {
     var g = try symPatternDirty(allocator, m);
     defer g.deinit(allocator);
     return symbolic.fillCount(allocator, &g);
-}
-
-/// Natural-order symbolic fill estimate used by auto method selection.
-pub fn naturalFill(allocator: Allocator, m: *const matrices.Mat) !usize {
-    return luNatfill(allocator, m, try toUsize(m.n));
 }
 
 /// Symmetric permutation `Ap = A[p,p]` (port of `_permute_sym`), 1-based `p`.
@@ -2590,14 +2539,14 @@ fn identityPerm(allocator: Allocator, n: usize) ![]Idx {
 // Factor types and options
 // ---------------------------------------------------------------------------
 
-pub const Method = enum { multifrontal, supernodal, gilbert_peierls, klu };
+pub const Method = enum { supernodal, gilbert_peierls, klu };
 pub const Pivot = enum { full, within };
 pub const Ordering = enum { natural, amd };
 
 pub const max_effective_threads: usize = 4;
 
 pub const Options = struct {
-    method: Method = .multifrontal,
+    method: Method = .supernodal,
     pivot: Pivot = .full,
     /// Optional override of the dense supernode width cap (0 = automatic).
     max_width_override: usize = 0,
@@ -2956,15 +2905,6 @@ pub fn solveBlockInto(blk: *const Block, b: []Real, bp: []Real) !void {
     }
     i = 1;
     while (i <= n) : (i += 1) b[i - 1] = bp[i];
-}
-
-/// Local solve of one KLU block allocating its permutation scratch.
-pub fn solveBlock(blk: *const Block, allocator: Allocator, b: []Real) !void {
-    const n = blk.n;
-    if (b.len != n) return error.DimensionMismatch;
-    const bp = try allocator.alloc(Real, n + 1);
-    defer allocator.free(bp);
-    try solveBlockInto(blk, b, bp);
 }
 
 pub const Factor = union(enum) {
@@ -3452,8 +3392,6 @@ fn faerLuSupernodes(
     );
 }
 
-const SymScope = enum { full, supernodal, supernodal_legacy };
-
 /// Process-wide bounded cache of the lightweight supernodal symbolic plan
 /// (pattern -> AᵀA supernode partition + row-CSR pattern). Values are rebuilt
 /// from the current matrix on every hit, so only pattern-derived data is ever
@@ -3885,14 +3823,8 @@ fn analyzeLu(
 }
 
 // ---------------------------------------------------------------------------
-// Multifrontal LU
+// Frontal helpers (frontal geometry, tall LU, subtree partitioning)
 // ---------------------------------------------------------------------------
-
-const Contrib = struct {
-    nr: usize,
-    nc: usize,
-    data: []Real,
-};
 
 const SOut = struct {
     lr: Grow(Idx),
@@ -3926,22 +3858,6 @@ const SOut = struct {
         self.uc.deinit();
         self.uv.deinit();
     }
-};
-
-const MfCtx = struct {
-    a: *const matrices.Mat,
-    sym: *const LuSym,
-    pivot_full: bool,
-    tol: Real,
-    contrib: []?Contrib,
-    extrows: [][]Idx,
-    ccols: [][]Idx,
-    p: []Idx,
-    pinv: []Idx,
-    kernels: dense_core.ThreadOptions,
-    blocked: bool,
-    blocked_nb: usize,
-    blocked_min_work: usize,
 };
 
 const MfScratch = struct {
@@ -4239,264 +4155,6 @@ fn tryHostTallLu(
     return true;
 }
 
-fn mfOne(ctx: *MfCtx, sc: *MfScratch, s: usize) !void {
-    const sym = ctx.sym;
-    const sf = ix(sym.sup.first[s]);
-    const sl = ix(sym.sup.last[s]);
-    const w = sl - sf + 1;
-
-    try frontalGeometry(sym, ctx.pinv, ctx.ccols, sc, s);
-    const rows = sc.rows.items[0..sc.rows.len];
-    const ncolC = sc.cbuf.len;
-    const cols = sc.cols.items[0..sc.cols.len];
-    const nr = rows.len;
-    const nc = cols.len;
-    const stamp = s + 1;
-
-    const f = try MfScratch.ensureBuf(sc.allocator, &sc.fbuf, nr * nc);
-    @memset(f, 0);
-
-    for (rows, 0..) |r, i| {
-        sc.rpos[ix(r)] = i;
-        sc.rmark[ix(r)] = stamp;
-    }
-    for (cols, 0..) |c, j| {
-        sc.cpos[ix(c)] = j;
-        sc.cmark[ix(c)] = stamp;
-    }
-
-    // assemble A (only rows whose first nonzero is in this supernode; flowed
-    // rows arrive through the children's contribution blocks)
-    for (rows, 0..) |r, ri| {
-        const lm = sym.leftmost[ix(r)];
-        if (lm < sf or lm > sl) continue;
-        var q = sym.aptr[ix(r)];
-        while (q < sym.aptr[ix(r) + 1]) : (q += 1) {
-            const c = sym.acol[q] + 1;
-            if (sc.cmark[c] == stamp) f[ri + sc.cpos[c] * nr] = sym.aval[q];
-        }
-    }
-    // extend-add children
-    var ci = sym.children_ptr[s];
-    while (ci < sym.children_ptr[s + 1]) : (ci += 1) {
-        const cs = sym.children_list[ci];
-        const cm = ctx.contrib[cs] orelse continue;
-        const ec = ctx.extrows[cs];
-        const cc = ctx.ccols[cs];
-        const nce = ec.len;
-        if (nce == 0) continue;
-        // Precompute the parent row position of every child trailing row once
-        // per child instead of re-checking/re-mapping for every column.
-        try sc.ridx_d.ensureCap(nce);
-        const rmap = sc.ridx_d.items[0..nce];
-        var all_rows = true;
-        for (ec, 0..) |r, ri| {
-            if (sc.rmark[ix(r)] != stamp) {
-                all_rows = false;
-                break;
-            }
-            rmap[ri] = sc.rpos[ix(r)];
-        }
-        if (all_rows) {
-            // Fast path when the mapped parent rows form a contiguous run:
-            // vectorize the dense add.
-            var contiguous = nce >= 4;
-            const base = rmap[0];
-            if (contiguous) {
-                var ri: usize = 0;
-                while (ri < nce) : (ri += 1) {
-                    if (rmap[ri] != base + ri) {
-                        contiguous = false;
-                        break;
-                    }
-                }
-            }
-            for (cc, 0..) |c, cj| {
-                if (sc.cmark[ix(c)] != stamp) continue;
-                const colbase = sc.cpos[ix(c)] * nr;
-                const src = cm.data[cj * cm.nr ..][0..nce];
-                if (contiguous) {
-                    const dst = f[colbase + base ..][0..nce];
-                    var ri: usize = 0;
-                    while (ri + 4 <= nce) : (ri += 4) {
-                        const dv: V4 = dst[ri..][0..4].*;
-                        const sv: V4 = src[ri..][0..4].*;
-                        dst[ri..][0..4].* = dv + sv;
-                    }
-                    while (ri < nce) : (ri += 1) dst[ri] += src[ri];
-                } else {
-                    const dstbase = f[colbase..];
-                    var ri: usize = 0;
-                    while (ri < nce) : (ri += 1) {
-                        dstbase[rmap[ri]] += src[ri];
-                    }
-                }
-            }
-        } else {
-            for (cc, 0..) |c, cj| {
-                if (sc.cmark[ix(c)] != stamp) continue;
-                const jpos = sc.cpos[ix(c)];
-                for (ec, 0..) |r, ri| {
-                    if (sc.rmark[ix(r)] != stamp) continue;
-                    f[sc.rpos[ix(r)] + jpos * nr] += cm.data[ri + cj * cm.nr];
-                }
-            }
-        }
-    }
-
-    const bmin = if (ctx.blocked_min_work > 0)
-        ctx.blocked_min_work
-    else if (sc.ext_blk != null)
-        blocked_min_work_shared
-    else
-        blocked_min_work;
-    const nb = if (sc.ext_blk) |xw| xw.nb else if (ctx.blocked_nb > 0) ctx.blocked_nb else blocked_nb;
-    // An explicitly supplied shared workspace or forced work gate asks for the
-    // pure-Zig blocked panel path; otherwise a single-thread host LAPACK getrf
-    // is preferred for fronts large enough to amortize the LAPACK call.
-    const prefer_blocked = ctx.blocked and (sc.ext_blk != null or ctx.blocked_min_work > 0) and
-        blockedWorthwhile(nr, nc, w, nb, bmin);
-    // Keep the host LAPACK front path selected by front work, not by the
-    // requested thread count: serial and threaded runs then take the same
-    // numeric front kernel and stay bitwise identical.
-    const use_host = !prefer_blocked and hostFrontWorthwhile(nr, nc, w);
-    const host_done = if (use_host)
-        try tryHostTallLu(f, nr, nr, nc, rows, w, ctx.pivot_full, sc)
-    else
-        false;
-    if (!host_done) {
-        if (ctx.blocked and blockedWorthwhile(nr, nc, w, nb, bmin)) {
-            const bws = try sc.blockedWorkspace(sc.allocator, nb, ctx.kernels.threads);
-            try tallLuBlocked(true, f, nr, nr, nc, rows, w, ctx.pivot_full, bws, ctx.kernels);
-        } else {
-            try tallLuThreaded(true, f, nr, nr, nc, rows, w, ctx.pivot_full, ctx.kernels);
-        }
-    }
-    const out = sc.out.?;
-    // Reserve worst-case per-front output counts once (w*nr L entries,
-    // w*nc U entries), then emit with unchecked writes instead of a per-entry
-    // capacity branch on all six growable buffers.
-    try out.lr.ensureCap(out.lr.len + w * nr);
-    try out.lc.ensureCap(out.lc.len + w * nr);
-    try out.lv.ensureCap(out.lv.len + w * nr);
-    try out.ur.ensureCap(out.ur.len + w * nc);
-    try out.uc.ensureCap(out.uc.len + w * nc);
-    try out.uv.ensureCap(out.uv.len + w * nc);
-    {
-        var lr_len = out.lr.len;
-        var lc_len = out.lc.len;
-        var lv_len = out.lv.len;
-        var ur_len = out.ur.len;
-        var uc_len = out.uc.len;
-        var uv_len = out.uv.len;
-        const lr_items = out.lr.items;
-        const lc_items = out.lc.items;
-        const lv_items = out.lv.items;
-        const ur_items = out.ur.items;
-        const uc_items = out.uc.items;
-        const uv_items = out.uv.items;
-        var kk: usize = 0;
-        while (kk < w) : (kk += 1) {
-            const k = sf + kk;
-            lr_items[lr_len] = rows[kk];
-            lr_len += 1;
-            lc_items[lc_len] = @intCast(k);
-            lc_len += 1;
-            lv_items[lv_len] = 1.0;
-            lv_len += 1;
-            var i = kk + 1;
-            while (i < nr) : (i += 1) {
-                const lv = f[i + kk * nr];
-                if (lv != 0 and (ctx.tol <= 0 or @abs(lv) > ctx.tol)) {
-                    lr_items[lr_len] = rows[i];
-                    lr_len += 1;
-                    lc_items[lc_len] = @intCast(k);
-                    lc_len += 1;
-                    lv_items[lv_len] = lv;
-                    lv_len += 1;
-                }
-            }
-            var jj = kk;
-            while (jj < nc) : (jj += 1) {
-                const uv = f[kk + jj * nr];
-                if (uv != 0) {
-                    ur_items[ur_len] = rows[kk];
-                    ur_len += 1;
-                    uc_items[uc_len] = cols[jj];
-                    uc_len += 1;
-                    uv_items[uv_len] = uv;
-                    uv_len += 1;
-                }
-            }
-            ctx.p[k] = rows[kk];
-            ctx.pinv[ix(rows[kk])] = @intCast(k);
-        }
-        out.lr.len = lr_len;
-        out.lc.len = lc_len;
-        out.lv.len = lv_len;
-        out.ur.len = ur_len;
-        out.uc.len = uc_len;
-        out.uv.len = uv_len;
-    }
-
-    ctx.extrows[s] = try sc.allocator.dupe(Idx, rows[w..]);
-    ctx.ccols[s] = try sc.allocator.dupe(Idx, sc.cbuf.items[0..ncolC]);
-    if (nr > w and ncolC > 0) {
-        const bnr = nr - w;
-        const bnc = nc - w;
-        const data = try sc.allocator.alloc(Real, bnr * bnc);
-        var j: usize = 0;
-        while (j < bnc) : (j += 1) {
-            const src = f[(w + (w + j) * nr)..][0..bnr];
-            const dst = data[j * bnr ..][0..bnr];
-            @memcpy(dst, src);
-        }
-        ctx.contrib[s] = .{ .nr = bnr, .nc = bnc, .data = data };
-    } else {
-        ctx.contrib[s] = null;
-    }
-}
-
-const MfParallelJob = struct {
-    ctx: *MfCtx,
-    lists: []const []usize,
-    outs: []SOut,
-    out_cap: usize,
-    main_alloc: Allocator,
-    ext_blk: ?*BlockedLuWorkspace = null,
-    actual: @import("atomic.zig").Value(usize) = @import("atomic.zig").Value(usize).init(0),
-    errs: []?anyerror,
-};
-
-fn mfParallelRun(raw: *const anyopaque, worker: usize, nworkers: usize) void {
-    const job: *MfParallelJob = @ptrCast(@alignCast(@constCast(raw)));
-    job.actual.store(nworkers, .release);
-    // Worker 0 is the caller, whose retained arena already holds the symbolic
-    // workspace; pool workers get their own persistent thread-local arena so
-    // repeated calls retain capacity and never contend on one allocator.
-    const alloc = if (worker == 0) job.main_alloc else luTempArena();
-    job.outs[worker] = SOut.initCap(alloc, job.out_cap) catch |err| {
-        job.errs[worker] = err;
-        return;
-    };
-    var sc = MfScratch.init(alloc, job.ctx.sym.n) catch |err| {
-        job.errs[worker] = err;
-        return;
-    };
-    defer sc.deinit(alloc);
-    sc.ext_blk = job.ext_blk;
-    sc.out = &job.outs[worker];
-    var li = worker;
-    while (li < job.lists.len) : (li += nworkers) {
-        for (job.lists[li]) |s| {
-            mfOne(job.ctx, &sc, s) catch |err| {
-                job.errs[worker] = err;
-                return;
-            };
-        }
-    }
-}
-
 fn countRoots(sub_parent: []const usize, ns: usize) usize {
     var c: usize = 0;
     var s: usize = 0;
@@ -4618,166 +4276,6 @@ fn cscFromOutsNodup(
     colptr[0] = 1;
     if (total > 1) sortCscColumnsByRow(allocator, rowval, nzval, colptr, n) catch |e| return e;
     return .{ .n = n, .colptr = colptr, .rowval = rowval, .nzval = nzval };
-}
-
-/// Multifrontal LU: dense frontal assembly + tall LU + extend-add (port of
-/// `multifrontal_lu`). `aq` must be scaled and column-permuted; the returned
-/// factor has identity q/R/C placeholders (the caller fills them).
-pub fn multifrontalLu(
-    allocator: Allocator,
-    aq: *const matrices.Mat,
-    options: Options,
-) !LuFactor {
-    // Full-pivoting multifrontal shares the compressed sparse-panel frontal
-    // engine with supernodalLU: the legacy dense-frontal formulation
-    // materializes the union of every active row's A-pattern columns as dense
-    // fronts (O(10-100x more floating-point work and memory traffic on 2-D/3-D
-    // grids). The compressed engine keeps identical API/solve semantics while
-    // eliminating the dense zero-column blow-up. Confined pivoting
-    // (`:within`) still uses the legacy within-block kernel below.
-    if (options.pivot == .full) return supernodalLuFaer(allocator, aq, options);
-    const n = try toUsize(aq.n);
-    if (n == 0) return error.BadMatrix;
-    const nt = if (comptime builtin.single_threaded) 1 else @min(@max(options.threads, 1), max_effective_threads);
-    // The retained thread-local arena is also the worker-0 arena in parallel
-    // mode; pool workers use their own persistent thread-local arena.
-    const tmp = luTempArena();
-    var sym = try analyzeLu(tmp, aq, options.supernode_min, true, options.max_width_override, false);
-    defer sym.deinit(tmp);
-    const ns = sym.sup.ns;
-
-    const contrib = try tmp.alloc(?Contrib, ns);
-    defer tmp.free(contrib);
-    @memset(contrib, null);
-    const extrows = try tmp.alloc([]Idx, ns);
-    defer tmp.free(extrows);
-    const ccols = try tmp.alloc([]Idx, ns);
-    defer tmp.free(ccols);
-    for (extrows) |*e| e.* = &.{};
-    for (ccols) |*c| c.* = &.{};
-    var fa = LuFactorArena.init(allocator, options.pool_factor);
-    defer fa.releaseOnError();
-    const fac_alloc = fa.alloc();
-    const p = try fac_alloc.alloc(Idx, n + 1);
-    errdefer fac_alloc.free(p);
-    @memset(p, 0);
-    const pinv = try tmp.alloc(Idx, n + 1);
-    defer tmp.free(pinv);
-    @memset(pinv, 0);
-
-    // Decide outer subtree parallelism from the real top-level root count and
-    // a conservative estimate of the dense frontal work before allocating
-    // partition/output lists or waking any pool worker.
-    const roots = countRoots(sym.sub_parent, ns);
-    const work_est: usize = n *| sym.fill_est;
-    const min_subtree_work: usize = 1 << 23; // ~8M estimated flops
-    const want_parallel = nt > 1 and ns > 0 and roots > 1 and work_est >= min_subtree_work;
-    var lists: [][]usize = &.{};
-    var parallel = false;
-    if (want_parallel) {
-        const req = @min(nt, roots);
-        lists = try partitionSubtrees(tmp, sym.sub_parent, ns, req);
-        parallel = lists.len > 1;
-    }
-
-    const out_hint = @min(@max(64, @min(@max(sym.fill_est, sym.n), 4 * try toUsize(aq.nnz))), 2_000_000);
-    var shared_out_arr: [1]SOut = undefined;
-    var outs: []SOut = &.{};
-    if (!parallel) {
-        shared_out_arr[0] = try SOut.initCap(tmp, out_hint);
-    } else {
-        outs = try tmp.alloc(SOut, lists.len);
-    }
-
-    // Single-subtree/insufficient-work fast path keeps the historical serial
-    // schedule; intra-front kernels only see >1 thread when there is enough
-    // work for their own per-front gates.
-    const intra_threads: usize = if (nt > 1 and work_est >= (1 << 20)) nt else 1;
-    var ctx = MfCtx{
-        .a = aq,
-        .sym = &sym,
-        .pivot_full = options.pivot == .full,
-        .tol = options.tol,
-        .contrib = contrib,
-        .extrows = extrows,
-        .ccols = ccols,
-        .p = p,
-        .pinv = pinv,
-        .kernels = .{ .threads = if (parallel) 1 else intra_threads, .min_elems = options.min_elems, .min_side = options.min_side },
-        .blocked = options.blocked,
-        .blocked_nb = options.blocked_nb,
-        .blocked_min_work = options.blocked_min_work,
-    };
-
-    var actual_workers: usize = 1;
-    if (!parallel) {
-        var sc = MfScratch.init(tmp, n) catch |err| return err;
-        defer sc.deinit(tmp);
-        sc.ext_blk = options.blocked_ws;
-        sc.out = &shared_out_arr[0];
-        var s: usize = 0;
-        while (s < ns) : (s += 1) try mfOne(&ctx, &sc, s);
-    } else {
-        const errs = try tmp.alloc(?anyerror, lists.len);
-        @memset(errs, null);
-        const job = try tmp.create(MfParallelJob);
-        job.* = .{
-            .ctx = &ctx,
-            .lists = lists,
-            .outs = outs,
-            .out_cap = @max(64, out_hint / lists.len),
-            .main_alloc = tmp,
-            .ext_blk = options.blocked_ws,
-            .errs = errs,
-        };
-        // Keep concurrent host LAPACK/BLAS fronts single-threaded so N Zig
-        // workers do not multiply the ambient OpenBLAS thread team.
-        var host_guard = dense_core.hostBlasSingleBegin();
-        defer host_guard.end();
-        const pool = thread_pool.get(lists.len);
-        pool.run(.{ .ctx = @ptrCast(job), .runFn = mfParallelRun });
-        actual_workers = @max(job.actual.load(.acquire), 1);
-        for (job.errs[0..@min(actual_workers, job.errs.len)]) |maybe| {
-            if (maybe) |err| return err;
-        }
-    }
-
-    var L: Csc = undefined;
-    var U: Csc = undefined;
-    if (!parallel) {
-        L = try cscFromOutsNodup(fac_alloc, n, shared_out_arr[0..1], pinv, true);
-    } else {
-        L = try cscFromOutsNodup(fac_alloc, n, outs[0..actual_workers], pinv, true);
-    }
-    errdefer {
-        var ltmp = L;
-        ltmp.deinit(fac_alloc);
-    }
-    if (!parallel) {
-        U = try cscFromOutsNodup(fac_alloc, n, shared_out_arr[0..1], pinv, false);
-    } else {
-        U = try cscFromOutsNodup(fac_alloc, n, outs[0..actual_workers], pinv, false);
-    }
-    const ip = try invPerm1(fac_alloc, p, n);
-    const q = if (options.attach_placeholders) try identityPerm(allocator, n) else @constCast(&[_]Idx{});
-    const iq = if (options.attach_placeholders) try identityPerm(allocator, n) else @constCast(&[_]Idx{});
-    var ones: []Real = @constCast(&[_]Real{});
-    if (options.attach_placeholders) {
-        ones = try allocator.alloc(Real, n + 1);
-        @memset(ones, 1.0);
-    }
-    return .{
-        .n = n,
-        .L = L,
-        .U = U,
-        .p = p,
-        .ip = ip,
-        .q = q,
-        .iq = iq,
-        .R = ones,
-        .C = if (options.attach_placeholders) try allocator.dupe(Real, ones) else @constCast(&[_]Real{}),
-        .arena = fa.take(),
-    };
 }
 
 // ---------------------------------------------------------------------------
@@ -6735,9 +6233,11 @@ fn isSymmetricRoundoff(m: *const matrices.Mat) !bool {
     return true;
 }
 
-/// `_klu_block_lu`: dense-frontal multifrontal for large ill-structured blocks,
-/// supernodal for symmetric SPD blocks (the the Julia `_klu_block_lu` Cholesky fast
-/// path), Gilbert–Peierls otherwise (small blocks and incomplete LU).
+/// `_klu_block_lu`: supernodal for symmetric SPD blocks (the Julia
+/// `_klu_block_lu` Cholesky fast path), Gilbert–Peierls otherwise (small
+/// blocks and incomplete LU). KLU only runs on validated sparse grid
+/// stencils, so the Julia dense-frontal branch for large dense blocks does
+/// not apply.
 fn kluBlockLu(
     allocator: Allocator,
     bkp: *const matrices.Mat,
@@ -6746,17 +6246,6 @@ fn kluBlockLu(
     threads: usize,
 ) !LuFactor {
     const n = try toUsize(bkp.n);
-    const nnz = try toUsize(bkp.nnz);
-    if (tol <= 0 and n >= 64 and nnz * 8 >= n * (n + 1)) {
-        return multifrontalLu(allocator, bkp, .{
-            .method = .multifrontal,
-            .pivot = .full,
-            .supernode_min = 16,
-            .tol = tol,
-            .threads = threads,
-            .pool_factor = false,
-        });
-    }
     if (tol <= 0 and n >= 64 and try isSymmetricRoundoff(bk)) {
         if (supernodalLu(allocator, bkp, .{
             .method = .supernodal,
@@ -7245,7 +6734,6 @@ pub fn factorize(
     var fopts = options;
     fopts.attach_placeholders = false;
     var lu = switch (options.method) {
-        .multifrontal => try multifrontalLu(allocator, aq, fopts),
         .supernodal => try supernodalLu(allocator, aq, fopts),
         .gilbert_peierls => try gilbertPeierlsLuEx(allocator, aq, options.tol, false, options.pool_factor, 0),
         .klu => unreachable,
@@ -7318,20 +6806,6 @@ pub fn matMulVec(allocator: Allocator, m: *const matrices.Mat, x: []const Real) 
     return y;
 }
 
-/// y = M x for a 1-based CSC Csc.
-pub fn cscMulVec(allocator: Allocator, c: *const Csc, x: []const Real) ![]Real {
-    const y = try allocator.alloc(Real, c.n);
-    @memset(y, 0);
-    var j: usize = 1;
-    while (j <= c.n) : (j += 1) {
-        const xc = x[j - 1];
-        var p: usize = ix(c.colptr[j - 1] - 1);
-        const end = ix(c.colptr[j] - 1);
-        while (p < end) : (p += 1) y[ix(c.rowval[p] - 1)] += c.nzval[p] * xc;
-    }
-    return y;
-}
-
 fn splitmixX(allocator: Allocator, n: usize) ![]Real {
     const x = try allocator.alloc(Real, n);
     var state: u64 = 0x0000000000C0FFEE;
@@ -7381,10 +6855,6 @@ fn expectResidual(allocator: Allocator, a: *const matrices.Mat, f: *const Factor
     defer allocator.free(xt);
     const r = try solveResidual(allocator, a, f, xt);
     try std.testing.expect(r <= tol);
-}
-
-fn permEqual(a: []const Idx, b: []const Idx) bool {
-    return std.mem.eql(Idx, a, b);
 }
 
 fn cscDenseEqual(allocator: Allocator, x: *const Csc, y: *const Csc, tol: Real) !bool {
@@ -7524,33 +6994,6 @@ test "Gilbert–Peierls: block-diagonal dense fast path and pivoting" {
     try expectResidual(allocator, &a, &fac, resTol(1e-12));
 }
 
-test "multifrontal: LU residual, pivots and singular error" {
-    const allocator = std.testing.allocator;
-    var a = try matFromDense(allocator, 8, &[_]Real{
-        4, 1, 0, 0, 2, 0, 0, 0,
-        2, 4, 1, 0, 0, 1, 0, 0,
-        0, 2, 4, 1, 0, 0, 1, 0,
-        0, 0, 2, 4, 1, 0, 0, 1,
-        1, 0, 0, 2, 4, 1, 0, 0,
-        0, 1, 0, 0, 2, 4, 1, 0,
-        0, 0, 1, 0, 0, 2, 4, 1,
-        0, 0, 0, 1, 0, 0, 2, 4,
-    });
-    defer a.deinit(allocator);
-    var f = try factorize(allocator, &a, .{ .method = .multifrontal, .ordering = .natural, .scale = false });
-    defer f.deinit(allocator);
-    try expectResidual(allocator, &a, &f, resTol(1e-12));
-
-    // numerically singular (zero column) -> singular pivot error
-    var z = try matFromDense(allocator, 3, &[_]Real{
-        1, 0, 2,
-        0, 0, 1,
-        2, 0, 4,
-    });
-    defer z.deinit(allocator);
-    try std.testing.expectError(error.SingularPivot, factorize(allocator, &z, .{ .method = .multifrontal, .scale = false }));
-}
-
 test "supernodal: LU residual on banded and 2D stencil matrices" {
     const allocator = std.testing.allocator;
     var a = try matFromDense(allocator, 6, &[_]Real{
@@ -7614,7 +7057,7 @@ test "supernodal: LU residual on banded and 2D stencil matrices" {
     try expectResidual(allocator, &s, &fs, resTol(1e-12));
 }
 
-test "multifrontal and supernodal agree with Gilbert–Peierls" {
+test "supernodal agrees with Gilbert–Peierls" {
     const allocator = std.testing.allocator;
     var a = try matFromDense(allocator, 6, &[_]Real{
         5, 1, 0, 0, 2, 0,
@@ -7627,12 +7070,8 @@ test "multifrontal and supernodal agree with Gilbert–Peierls" {
     defer a.deinit(allocator);
     var gp = try gilbertPeierlsLu(allocator, &a, 0.0);
     defer gp.deinit(allocator);
-    var mf = try factorize(allocator, &a, .{ .method = .multifrontal, .ordering = .natural, .scale = false });
-    defer mf.deinit(allocator);
     var sn = try factorize(allocator, &a, .{ .method = .supernodal, .ordering = .natural, .scale = false });
     defer sn.deinit(allocator);
-    try std.testing.expect(try cscDenseEqual(allocator, &gp.L, &mf.lu.L, resTol(1e-12)));
-    try std.testing.expect(try cscDenseEqual(allocator, &gp.U, &mf.lu.U, resTol(1e-12)));
     try std.testing.expect(try cscDenseEqual(allocator, &gp.L, &sn.lu.L, resTol(1e-12)));
     try std.testing.expect(try cscDenseEqual(allocator, &gp.U, &sn.lu.U, resTol(1e-12)));
 }
@@ -7683,17 +7122,6 @@ test "threading: serial and threaded factors are bitwise identical" {
     }
     var a = try matFromDense(allocator, n, vals);
     defer a.deinit(allocator);
-    var f1 = try factorize(allocator, &a, .{ .method = .multifrontal, .scale = false, .threads = 1, .supernode_min = 1 });
-    defer f1.deinit(allocator);
-    var f4 = try factorize(allocator, &a, .{ .method = .multifrontal, .scale = false, .threads = 4, .supernode_min = 1 });
-    defer f4.deinit(allocator);
-    try std.testing.expect(permEqual(f1.lu.p, f4.lu.p));
-    try std.testing.expect(f1.lu.L.nnz() == f4.lu.L.nnz());
-    try std.testing.expectEqualSlices(u8, std.mem.sliceAsBytes(f1.lu.L.rowval), std.mem.sliceAsBytes(f4.lu.L.rowval));
-    try std.testing.expectEqualSlices(u8, std.mem.sliceAsBytes(f1.lu.L.nzval), std.mem.sliceAsBytes(f4.lu.L.nzval));
-    try std.testing.expectEqualSlices(u8, std.mem.sliceAsBytes(f1.lu.U.rowval), std.mem.sliceAsBytes(f4.lu.U.rowval));
-    try std.testing.expectEqualSlices(u8, std.mem.sliceAsBytes(f1.lu.U.nzval), std.mem.sliceAsBytes(f4.lu.U.nzval));
-
     var s1 = try factorize(allocator, &a, .{ .method = .supernodal, .scale = false, .threads = 1, .supernode_min = 1 });
     defer s1.deinit(allocator);
     var s4 = try factorize(allocator, &a, .{ .method = .supernodal, .scale = false, .threads = 4, .supernode_min = 1 });
@@ -7741,7 +7169,7 @@ test "partitionSubtrees uses root ordinals and leaves no empty worker" {
     }
 }
 
-test "multifrontal/supernodal multi-root parallel path matches serial" {
+test "supernodal multi-root parallel path matches serial" {
     const allocator = std.testing.allocator;
     const bs = 160;
     const nb = 4;
@@ -7763,7 +7191,7 @@ test "multifrontal/supernodal multi-root parallel path matches serial" {
     }
     var a = try matFromDense(allocator, n, vals);
     defer a.deinit(allocator);
-    inline for (.{ .{ .method = .multifrontal, .pivot = .full }, .{ .method = .supernodal, .pivot = .within } }) |cfg| {
+    inline for (.{.{ .method = .supernodal, .pivot = .within }}) |cfg| {
         var f1 = try factorize(allocator, &a, .{
             .method = cfg.method,
             .pivot = cfg.pivot,
@@ -7840,7 +7268,7 @@ test "scaling path and AMD ordering" {
         0, 1, 0, 0, 2, 4,
     });
     defer a.deinit(allocator);
-    var f = try factorize(allocator, &a, .{ .method = .multifrontal, .ordering = .amd, .scale = true });
+    var f = try factorize(allocator, &a, .{ .method = .supernodal, .ordering = .amd, .scale = true });
     defer f.deinit(allocator);
     const xt = try splitmixX(allocator, 6);
     defer allocator.free(xt);
@@ -7997,7 +7425,7 @@ test "1x1 matrix factors and solves with every method" {
     const allocator = std.testing.allocator;
     var a = try matFromDense(allocator, 1, &[_]Real{0.25});
     defer a.deinit(allocator);
-    inline for (.{ .multifrontal, .supernodal, .klu }) |method| {
+    inline for (.{ .supernodal, .gilbert_peierls, .klu }) |method| {
         var f = try factorize(allocator, &a, .{ .method = method, .scale = true });
         defer f.deinit(allocator);
         try expectResidual(allocator, &a, &f, resTol(1e-12));
@@ -8192,7 +7620,7 @@ test "threading: single-subtree intra-front factors are bitwise identical" {
     var a = try matFromDense(allocator, n, rowmaj);
     defer a.deinit(allocator);
 
-    inline for (.{ .multifrontal, .supernodal }) |method| {
+    inline for (.{.supernodal}) |method| {
         var f1 = try factorize(allocator, &a, .{
             .method = method,
             .ordering = .natural,
@@ -8275,7 +7703,7 @@ test "blocked tall LU: panel bitwise, trailing tolerance, pivots exact" {
     }
 }
 
-test "blocked LU integration: multifrontal/supernodal residuals with forced blocking" {
+test "blocked LU integration: supernodal residuals with forced blocking" {
     const allocator = std.testing.allocator;
     const n = 40;
     const rowmaj = try allocator.alloc(Real, n * n);
@@ -8290,7 +7718,7 @@ test "blocked LU integration: multifrontal/supernodal residuals with forced bloc
     }
     var a = try matFromDense(allocator, n, rowmaj);
     defer a.deinit(allocator);
-    inline for (.{ .multifrontal, .supernodal }) |method| {
+    inline for (.{.supernodal}) |method| {
         var f = try factorize(allocator, &a, .{
             .method = method,
             .ordering = .natural,

@@ -603,6 +603,11 @@ fn Api(comptime T: type) type {
             return @constCast((&[_]P{})[0..]);
         }
 
+        fn finiteScalar(z: T) bool {
+            if (comptime @typeInfo(T) == .float) return std.math.isFinite(z);
+            return std.math.isFinite(z.re) and std.math.isFinite(z.im);
+        }
+
         fn sparseView(a: ?*const SparseCsc) ?sparse_mod.SparseMatrixView(T) {
             const d = a orelse return null;
             if (d.cols > std.math.maxInt(usize) - 1) return null;
@@ -634,6 +639,9 @@ fn Api(comptime T: type) type {
                 const tp: [*]const T = @ptrCast(@alignCast(p));
                 break :blk tp[0..d.nnz];
             };
+            // Non-finite values would give garbage factors or NaN solutions
+            // reported as success; reject them up front on every backend.
+            for (nz) |z| if (!finiteScalar(z)) return null;
             return .{ .rows = d.rows, .cols = d.cols, .colptr = cp, .rowval = rv, .nzval = nz };
         }
 
@@ -738,8 +746,15 @@ fn Api(comptime T: type) type {
         fn sparseFactorSolve(factor: ?*anyopaque, b: ?*const anyopaque, x: ?*anyopaque) callconv(.c) c_int {
             const raw = factor orelse return bad;
             const h: *const SparseHandle = @ptrCast(@alignCast(raw));
-            const bp = b orelse return bad;
-            const xp = x orelse return bad;
+            // `b` has `rows` entries and `x` has `cols`; either may be NULL
+            // when its length is zero (e.g. the empty slice of a binding).
+            const rows: usize, const cols: usize = switch (h.*) {
+                .qr => |*f| .{ f.m, f.n },
+                inline else => |*f| .{ f.n, f.n },
+            };
+            var dummy: [1]T = undefined;
+            const bp: *const anyopaque = b orelse if (rows == 0) @ptrCast(&dummy) else return bad;
+            const xp: *anyopaque = x orelse if (cols == 0) @ptrCast(&dummy) else return bad;
             const bslice: [*]const T = @ptrCast(@alignCast(bp));
             const xslice: [*]T = @ptrCast(@alignCast(xp));
             if (comptime use_fast) {

@@ -44,7 +44,6 @@ const builtin = @import("builtin");
 const symbolic = @import("symbolic.zig");
 const supernodal = @import("supernodal.zig");
 const matrices = @import("matrices.zig");
-const io_helpers = @import("io.zig");
 const types = @import("types.zig");
 const dense_core = @import("dense_core.zig");
 const cpuconfig = @import("cpuconfig.zig");
@@ -1467,16 +1466,6 @@ fn runThreaded(
 // Factorization
 // ---------------------------------------------------------------------------
 
-fn clonePacked(allocator: std.mem.Allocator, src: *const supernodal.Packed) !supernodal.Packed {
-    const data = try allocator.alloc(Idx, src.data.len);
-    errdefer allocator.free(data);
-    @memcpy(data, src.data);
-    const ptr = try allocator.alloc(Idx, src.ptr.len);
-    errdefer allocator.free(ptr);
-    @memcpy(ptr, src.ptr);
-    return .{ .data = data, .ptr = ptr };
-}
-
 /// Factor `mat` (already permuted to the ordering `p_in`) using the
 /// supernode partition and external rows/contributions from `setup`
 /// (fundamental boundaries, as in `_ngpeyton_factorize`).
@@ -1759,53 +1748,6 @@ pub fn diagonalEntries(f: *const SupernodalFactor, out: []Real) void {
         var k: usize = 1;
         while (k <= w) : (k += 1) out[fcol + k - 2] = at(Dd, w, k, k);
     }
-}
-
-/// Convert a `w×w` column-major lower Cholesky diagonal block and its `m×w`
-/// column-major off-diagonal block (both packed in place) into the unit-lower
-/// LDLᵀ representation: diagonal `D_j = L_jj²`, strict lower and off-diagonal
-/// column `j` scaled by `1/L_jj`.
-pub fn convertCholBlockToLdlt(diag: []Real, offdiag: []Real, m: usize, w: usize) void {
-    var j: usize = 0;
-    while (j < w) : (j += 1) {
-        const d = diag[j * w + j];
-        const dinv = 1.0 / d;
-        if (m > 0) {
-            const oc = offdiag[j * m .. (j + 1) * m];
-            for (oc) |*v| v.* *= dinv;
-        }
-        if (j + 1 < w) {
-            const dc = diag[j * w + j + 1 .. j * w + w];
-            for (dc) |*v| v.* *= dinv;
-        }
-        diag[j * w + j] = d * d;
-    }
-}
-
-/// Convert every packed supernode block of a Cholesky factor in place to the
-/// LDLᵀ packed convention (shared by supernodal and multifrontal factors).
-pub fn convertCholPackedToLdlt(
-    ns: usize,
-    firstcol: []const Idx,
-    lastcol: []const Idx,
-    diagptr: []const Idx,
-    offptr: []const Idx,
-    diag: []Real,
-    offdiag: []Real,
-) void {
-    var j: usize = 1;
-    while (j <= ns) : (j += 1) {
-        const w: usize = @intCast(lastcol[j] - firstcol[j] + 1);
-        if (w == 0) continue;
-        const Dd = diag[@intCast(diagptr[j])..@intCast(diagptr[j + 1])];
-        const Doff = offdiag[@intCast(offptr[j])..@intCast(offptr[j + 1])];
-        convertCholBlockToLdlt(Dd, Doff, Doff.len / w, w);
-    }
-}
-
-pub fn convertCholFactorToLdlt(f: *SupernodalFactor) void {
-    convertCholPackedToLdlt(f.ns, f.firstcol, f.lastcol, f.diagptr, f.offptr, f.diag, f.offdiag);
-    f.style = .ldlt;
 }
 
 // ---------------------------------------------------------------------------
@@ -2542,42 +2484,6 @@ pub fn solvePackedManyInto(
     }
 }
 
-/// `solvePackedInto` after the caller has already validated `v` (the factor
-/// is immutable, so C-ABI handles cache a successful pivot/geometry check).
-/// Dimensions, workspace and RHS validation are still performed every call.
-pub fn solvePackedIntoValidated(
-    v: PackedView,
-    b: []const Real,
-    x: []Real,
-    work: []Real,
-) !void {
-    const n: usize = @intCast(v.n);
-    if (b.len != n or x.len != n) return error.DimensionMismatch;
-    if (work.len < n) return error.BadWorkspace;
-    try chol.checkRhs(b);
-    solvePackedCore(v, b, x, work[0..n]);
-}
-
-/// `solvePackedManyInto` after the caller has already validated `v`.
-pub fn solvePackedManyIntoValidated(
-    v: PackedView,
-    b: []const Real,
-    ncols: usize,
-    x: []Real,
-    work: []Real,
-) !void {
-    if (ncols == 0) return error.EmptyRhs;
-    const n: usize = @intCast(v.n);
-    if (b.len != n * ncols or x.len != n * ncols) return error.DimensionMismatch;
-    if (work.len < n) return error.BadWorkspace;
-    var c: usize = 0;
-    while (c < ncols) : (c += 1) {
-        const bc = b[c * n .. (c + 1) * n];
-        try chol.checkRhs(bc);
-        solvePackedCore(v, bc, x[c * n .. (c + 1) * n], work[0..n]);
-    }
-}
-
 const SolveWorker = struct {
     v: PackedView,
     b: [*]const Real,
@@ -2741,60 +2647,6 @@ pub fn solveMany(
     ncols: usize,
 ) ![]Real {
     return solvePackedMany(packedView(f), allocator, b, ncols);
-}
-
-// ---------------------------------------------------------------------------
-// Block dump
-// ---------------------------------------------------------------------------
-
-fn writeShifted(io: std.Io, allocator: std.mem.Allocator, dir: std.Io.Dir, path: []const u8, src: []const Idx) !void {
-    const tmp = try allocator.alloc(Idx, src.len);
-    defer allocator.free(tmp);
-    for (src, 0..) |v, i| tmp[i] = v - 1;
-    try io_helpers.writeInts(Idx, io, dir, path, tmp);
-}
-
-/// Write the packed supernodal blocks to `<prefix>.diag.<rsuf>`,
-/// `<prefix>.offdiag.<rsuf>`, `<prefix>.diagptr.<isuf>`,
-/// `<prefix>.offptr.<isuf>`, `<prefix>.firstcol.<isuf>`,
-/// `<prefix>.lastcol.<isuf>`, `<prefix>.extrows.ptr.<isuf>`,
-/// `<prefix>.extrows.data.<isuf>`, `<prefix>.perm.<isuf>`, plus
-/// `<prefix>.d.<rsuf>` for LDLᵀ (`isuf`/`rsuf` = configured index/real width
-/// suffixes, so the default build keeps the historical `.u64`/`.f64` names).
-/// All indices/offsets are 0-based; `diag`/`offdiag`/`d` are raw little-endian
-/// arrays.
-pub fn dumpSupernodal(
-    f: *const SupernodalFactor,
-    io: std.Io,
-    allocator: std.mem.Allocator,
-    prefix: []const u8,
-) !void {
-    const n = try toUsize(f.n);
-    const ns = f.ns;
-    const isuf = types.index_suffix;
-    const rsuf = types.real_suffix;
-    var pb: [1024]u8 = undefined;
-    const cwd = std.Io.Dir.cwd();
-    if (std.fs.path.dirname(prefix)) |dir| {
-        if (dir.len > 0) try cwd.createDirPath(io, dir);
-    }
-
-    try io_helpers.writeReals(Real, io, cwd, try std.fmt.bufPrint(&pb, "{s}.diag.{s}", .{ prefix, rsuf }), f.diag[1..]);
-    try io_helpers.writeReals(Real, io, cwd, try std.fmt.bufPrint(&pb, "{s}.offdiag.{s}", .{ prefix, rsuf }), f.offdiag[1..]);
-    try writeShifted(io, allocator, cwd, try std.fmt.bufPrint(&pb, "{s}.diagptr.{s}", .{ prefix, isuf }), f.diagptr[1 .. ns + 2]);
-    try writeShifted(io, allocator, cwd, try std.fmt.bufPrint(&pb, "{s}.offptr.{s}", .{ prefix, isuf }), f.offptr[1 .. ns + 2]);
-    try writeShifted(io, allocator, cwd, try std.fmt.bufPrint(&pb, "{s}.firstcol.{s}", .{ prefix, isuf }), f.firstcol[1 .. ns + 1]);
-    try writeShifted(io, allocator, cwd, try std.fmt.bufPrint(&pb, "{s}.lastcol.{s}", .{ prefix, isuf }), f.lastcol[1 .. ns + 1]);
-    try writeShifted(io, allocator, cwd, try std.fmt.bufPrint(&pb, "{s}.extrows.ptr.{s}", .{ prefix, isuf }), f.extrows.ptr[1 .. ns + 2]);
-    try writeShifted(io, allocator, cwd, try std.fmt.bufPrint(&pb, "{s}.extrows.data.{s}", .{ prefix, isuf }), f.extrows.data[1..]);
-    try writeShifted(io, allocator, cwd, try std.fmt.bufPrint(&pb, "{s}.perm.{s}", .{ prefix, isuf }), f.p[1 .. n + 1]);
-
-    if (f.style == .ldlt) {
-        const d = try allocator.alloc(Real, n);
-        defer allocator.free(d);
-        diagonalEntries(f, d);
-        try io_helpers.writeReals(Real, io, cwd, try std.fmt.bufPrint(&pb, "{s}.d.{s}", .{ prefix, rsuf }), d);
-    }
 }
 
 // ---------------------------------------------------------------------------

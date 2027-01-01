@@ -109,37 +109,6 @@ inline fn geoNeighborOk(full_stencil: bool, dx: isize, dy: isize, dz: isize) boo
     return @abs(dx) + @abs(dy) + @abs(dz) <= 1;
 }
 
-fn geoExpectedColCount(
-    full_stencil: bool,
-    nx: usize,
-    ny: usize,
-    nz: usize,
-    x: usize,
-    y: usize,
-    z: usize,
-    dof: usize,
-) usize {
-    var cnt: usize = 0;
-    var dz: isize = -1;
-    while (dz <= 1) : (dz += 1) {
-        var dy: isize = -1;
-        while (dy <= 1) : (dy += 1) {
-            var dx: isize = -1;
-            while (dx <= 1) : (dx += 1) {
-                if (!geoNeighborOk(full_stencil, dx, dy, dz)) continue;
-                const ix = @as(isize, @intCast(x)) + dx;
-                const iy = @as(isize, @intCast(y)) + dy;
-                const iz = @as(isize, @intCast(z)) + dz;
-                if (ix < 0 or ix >= @as(isize, @intCast(nx))) continue;
-                if (iy < 0 or iy >= @as(isize, @intCast(ny))) continue;
-                if (iz < 0 or iz >= @as(isize, @intCast(nz))) continue;
-                cnt += 1;
-            }
-        }
-    }
-    return cnt * dof;
-}
-
 /// Exact structural verification (port of Julia `_geo_validate_grid`): every
 /// column's stored rows must be exactly the DOFs of the in-bounds stencil
 /// neighbours under the natural lexicographic node numbering. O(nnz) with no
@@ -467,7 +436,6 @@ fn inversePerm(allocator: std.mem.Allocator, p: []const Index, n: usize) ![]Inde
 fn luMethodCode(method: lu_structured.Method) u8 {
     return switch (method) {
         .gilbert_peierls => 1,
-        .multifrontal => 2,
         .supernodal => 3,
         .klu => 4,
     };
@@ -476,7 +444,6 @@ fn luMethodCode(method: lu_structured.Method) u8 {
 fn luMethodFromCode(code: u8) ?lu_structured.Method {
     return switch (code) {
         1 => .gilbert_peierls,
-        2 => .multifrontal,
         3 => .supernodal,
         4 => .klu,
         else => null,
@@ -999,7 +966,6 @@ pub fn lu(allocator: std.mem.Allocator, v: View) !LuHandle {
         .q_override = null,
     };
     var f: lu_structured.LuFactor = switch (method) {
-        .multifrontal => try lu_structured.multifrontalLu(allocator, aq, fopts),
         .supernodal => try lu_structured.supernodalLu(allocator, aq, fopts),
         .gilbert_peierls => try lu_structured.gilbertPeierlsLuEx(allocator, aq, 0.0, false, true, natfill),
         .klu => unreachable,
@@ -1026,6 +992,12 @@ pub const QrHandle = struct {
     pub fn solve(self: *const QrHandle, b: []const Real, x: []Real) !void {
         if (b.len != self.m or x.len != self.n) return error.DimensionMismatch;
         if (self.n == 0) return;
+        // A wide system with no rows (no factor): the minimum-norm solution
+        // is zero.
+        if (self.f == null and self.lq == null) {
+            @memset(x, 0);
+            return;
+        }
         // Per-call scratch keeps concurrent solves on one handle race-free.
         const work = try self.allocator.alloc(Real, self.work.len);
         defer self.allocator.free(work);
@@ -1048,6 +1020,13 @@ pub fn qr(allocator: std.mem.Allocator, v: View) !QrHandle {
     if (v.cols == 0) {
         const empty = try allocator.alloc(Real, 0);
         return .{ .allocator = allocator, .work = empty, .m = v.rows, .n = 0 };
+    }
+    if (v.rows == 0) {
+        // 0×n: no entries to factor; solves return the zero minimum-norm
+        // solution.
+        if (v.nzval.len != 0) return error.InvalidArgument;
+        const empty = try allocator.alloc(Real, 0);
+        return .{ .allocator = allocator, .work = empty, .m = 0, .n = v.cols };
     }
     if (v.colptr.len != v.cols + 1) return error.DimensionMismatch;
     if (v.rowval.len != v.nzval.len) return error.DimensionMismatch;

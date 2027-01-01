@@ -1747,9 +1747,6 @@ pub fn Blas3(comptime Real: type) type {
 // both instantiations).
 // ======================================================================
 
-const B64 = f64blas;
-const B32 = f32blas;
-
 fn fillSeq(comptime T: type, a: []T, seed: u64) void {
     var s = seed;
     for (a) |*v| {
