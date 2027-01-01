@@ -4706,14 +4706,17 @@ async function runZigBuild(
 /**
  * Tail of this process's lock queue: record locks belong to the process, so
  * two builds in one process would both "hold" one; they wait in turn here.
+ * Kept on globalThis, so the ESM and CommonJS builds of this module (both
+ * loaded in one process) share it.
  */
-let buildQueue: Promise<void> = Promise.resolve();
+const BUILD_QUEUE = Symbol.for("jabr.buildQueue");
 
 /** Runs fn holding the build lock of prefix (the Zig install prefix). */
 async function withBuildLock<T>(prefix: string, fn: () => Promise<T>): Promise<T> {
-  const previous = buildQueue;
+  const g: any = globalThis as any;
+  const previous: Promise<void> = g[BUILD_QUEUE] ?? Promise.resolve();
   let done!: () => void;
-  buildQueue = new Promise<void>((resolve) => (done = resolve));
+  g[BUILD_QUEUE] = new Promise<void>((resolve) => (done = resolve));
   try {
     await previous;
     const unlock = await lockBuildPrefix(prefix);
@@ -4770,7 +4773,12 @@ function buildLockApi(koffi: any, os: string): { posix?: any; win?: any } {
   if (!libc) throw new Error(`could not load the C library (${errors.join("; ")})`);
   // off_t is `long` in Linux's default ABI and 64-bit on the BSDs and macOS.
   const offT = os === "linux" || os === "android" ? "long" : "int64_t";
-  lockApi = { posix: { lockf: libc.func(`int lockf(int fd, int cmd, ${offT} len)`) } };
+  lockApi = {
+    posix: {
+      lockf: libc.func(`int lockf(int fd, int cmd, ${offT} len)`),
+      flock: libc.func("int flock(int fd, int op)"),
+    },
+  };
   return lockApi;
 }
 
@@ -4860,42 +4868,73 @@ async function lockBuildPrefix(prefix: string): Promise<() => void> {
     return () => void w.CloseHandle(h);
   }
 
-  const { lockf } = api.posix;
+  const { lockf, flock } = api.posix;
   // lockf locks from the file position, which is 0 in a freshly opened file.
   const F_LOCK = 1;
   const F_TLOCK = 2;
+  const LOCK_EX = 2;
+  const LOCK_NB = 4;
   const errno = koffi.os?.errno ?? {};
   const busy = (e: number) => e === errno.EACCES || e === errno.EAGAIN;
-  let fd: number;
-  try {
-    // Read-write and created if missing, never truncated; Node opens it
-    // close-on-exec, so Zig does not inherit it.
-    fd = fs.openSync(file, fs.constants.O_RDWR | fs.constants.O_CREAT, 0o666);
-  } catch (err: any) {
-    return fail(String(err?.message ?? err));
-  }
-  try {
-    if (lockf(fd, F_TLOCK, 1) !== 0) {
-      const e = koffi.errno();
-      if (!busy(e)) fail(`lockf failed (errno ${e})`);
-      waiting();
-      if (poll) {
-        for (;;) {
-          await sleep(200);
-          if (lockf(fd, F_TLOCK, 1) === 0) break;
-          const again = koffi.errno();
-          if (!busy(again)) fail(`lockf failed (errno ${again})`);
-        }
-      } else if ((await callAsync(lockf, fd, F_LOCK, 1)) !== 0) {
-        fail("lockf failed");
+  let announced = false;
+  // Takes a lock with tryLock (non-blocking, 0 on success), else announces
+  // the wait once and blocks in blockLock (asynchronously) or polls.
+  const acquire = async (name: string, tryLock: () => number, blockLock: () => Promise<number>) => {
+    if (tryLock() === 0) return;
+    const e = koffi.errno();
+    if (!busy(e)) fail(`${name} failed (errno ${e})`);
+    if (!announced) waiting();
+    announced = true;
+    if (poll) {
+      for (;;) {
+        await sleep(200);
+        if (tryLock() === 0) return;
+        const again = koffi.errno();
+        if (!busy(again)) fail(`${name} failed (errno ${again})`);
       }
+    } else if ((await blockLock()) !== 0) {
+      fail(`${name} failed (errno ${koffi.errno()})`);
     }
+  };
+  const open = (path: string): number => {
+    try {
+      // Read-write and created if missing, never truncated; Node opens it
+      // close-on-exec, so Zig does not inherit it.
+      return fs.openSync(path, fs.constants.O_RDWR | fs.constants.O_CREAT, 0o666);
+    } catch (err: any) {
+      return fail(String(err?.message ?? err));
+    }
+  };
+  // The record lock below belongs to the whole process, so worker threads
+  // (each with its own globalThis and queue) would all "hold" it, and the
+  // first to close its descriptor would release it for the others. A flock
+  // on a separate file, held per open file, excludes them first. (A separate
+  // file: on macOS and the BSDs, flock and record locks on one file conflict
+  // even within a process.)
+  const threadFd = open(pathMod.join(prefix, ".jabr-build-threads.lock"));
+  let fd = -1;
+  try {
+    await acquire(
+      "flock",
+      () => flock(threadFd, LOCK_EX | LOCK_NB),
+      () => callAsync(flock, threadFd, LOCK_EX),
+    );
+    fd = open(file);
+    await acquire(
+      "lockf",
+      () => lockf(fd, F_TLOCK, 1),
+      () => callAsync(lockf, fd, F_LOCK, 1),
+    );
   } catch (err) {
-    fs.closeSync(fd);
+    if (fd >= 0) fs.closeSync(fd);
+    fs.closeSync(threadFd);
     throw err;
   }
-  // Closing the descriptor releases the lock.
-  return () => fs.closeSync(fd);
+  // Closing the descriptors releases the locks (the record lock first).
+  return () => {
+    fs.closeSync(fd);
+    fs.closeSync(threadFd);
+  };
 }
 
 /** The libjabr installed in nativeDir/zig-out (absolute), or null. */

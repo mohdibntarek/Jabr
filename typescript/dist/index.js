@@ -9660,11 +9660,12 @@ async function runZigBuild(requestedZig, nativeDir, types, force = false) {
     return zigBuildLib(requestedZig, nativeDir, set);
   });
 }
-var buildQueue = Promise.resolve();
+var BUILD_QUEUE = /* @__PURE__ */ Symbol.for("jabr.buildQueue");
 async function withBuildLock(prefix, fn) {
-  const previous = buildQueue;
+  const g = globalThis;
+  const previous = g[BUILD_QUEUE] ?? Promise.resolve();
   let done;
-  buildQueue = new Promise((resolve) => done = resolve);
+  g[BUILD_QUEUE] = new Promise((resolve) => done = resolve);
   try {
     await previous;
     const unlock = await lockBuildPrefix(prefix);
@@ -9710,7 +9711,12 @@ function buildLockApi(koffi, os) {
   }
   if (!libc) throw new Error(`could not load the C library (${errors.join("; ")})`);
   const offT = os === "linux" || os === "android" ? "long" : "int64_t";
-  lockApi = { posix: { lockf: libc.func(`int lockf(int fd, int cmd, ${offT} len)`) } };
+  lockApi = {
+    posix: {
+      lockf: libc.func(`int lockf(int fd, int cmd, ${offT} len)`),
+      flock: libc.func("int flock(int fd, int op)")
+    }
+  };
   return lockApi;
 }
 function callAsync(f, ...args) {
@@ -9782,38 +9788,61 @@ async function lockBuildPrefix(prefix) {
     }
     return () => void w.CloseHandle(h);
   }
-  const { lockf } = api.posix;
+  const { lockf, flock } = api.posix;
   const F_LOCK = 1;
   const F_TLOCK = 2;
+  const LOCK_EX = 2;
+  const LOCK_NB = 4;
   const errno = koffi.os?.errno ?? {};
   const busy = (e) => e === errno.EACCES || e === errno.EAGAIN;
-  let fd;
-  try {
-    fd = fs.openSync(file, fs.constants.O_RDWR | fs.constants.O_CREAT, 438);
-  } catch (err) {
-    return fail(String(err?.message ?? err));
-  }
-  try {
-    if (lockf(fd, F_TLOCK, 1) !== 0) {
-      const e = koffi.errno();
-      if (!busy(e)) fail(`lockf failed (errno ${e})`);
-      waiting();
-      if (poll) {
-        for (; ; ) {
-          await sleep(200);
-          if (lockf(fd, F_TLOCK, 1) === 0) break;
-          const again = koffi.errno();
-          if (!busy(again)) fail(`lockf failed (errno ${again})`);
-        }
-      } else if (await callAsync(lockf, fd, F_LOCK, 1) !== 0) {
-        fail("lockf failed");
+  let announced = false;
+  const acquire = async (name, tryLock, blockLock) => {
+    if (tryLock() === 0) return;
+    const e = koffi.errno();
+    if (!busy(e)) fail(`${name} failed (errno ${e})`);
+    if (!announced) waiting();
+    announced = true;
+    if (poll) {
+      for (; ; ) {
+        await sleep(200);
+        if (tryLock() === 0) return;
+        const again = koffi.errno();
+        if (!busy(again)) fail(`${name} failed (errno ${again})`);
       }
+    } else if (await blockLock() !== 0) {
+      fail(`${name} failed (errno ${koffi.errno()})`);
     }
+  };
+  const open = (path) => {
+    try {
+      return fs.openSync(path, fs.constants.O_RDWR | fs.constants.O_CREAT, 438);
+    } catch (err) {
+      return fail(String(err?.message ?? err));
+    }
+  };
+  const threadFd = open(pathMod.join(prefix, ".jabr-build-threads.lock"));
+  let fd = -1;
+  try {
+    await acquire(
+      "flock",
+      () => flock(threadFd, LOCK_EX | LOCK_NB),
+      () => callAsync(flock, threadFd, LOCK_EX)
+    );
+    fd = open(file);
+    await acquire(
+      "lockf",
+      () => lockf(fd, F_TLOCK, 1),
+      () => callAsync(lockf, fd, F_LOCK, 1)
+    );
   } catch (err) {
-    fs.closeSync(fd);
+    if (fd >= 0) fs.closeSync(fd);
+    fs.closeSync(threadFd);
     throw err;
   }
-  return () => fs.closeSync(fd);
+  return () => {
+    fs.closeSync(fd);
+    fs.closeSync(threadFd);
+  };
 }
 function installedLib(fs, pathMod, nativeDir) {
   const os = detectOs();
