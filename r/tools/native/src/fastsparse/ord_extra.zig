@@ -1,9 +1,8 @@
 //! Remaining fill-reducing orderings for the sparse Cholesky scaffold:
 //! faithful SuiteSparse-style AMD (`amd_faithful.jl` + `amd.jl`'s dense-row
-//! reduction/expansion), COLAMD (`colamd.jl`), and nested dissection
-//! (`nested_dissection.jl`).
+//! reduction/expansion) and COLAMD (`colamd.jl`).
 //!
-//! Small matrices (n <= 64) and the AMD / nested-dissection orderings are
+//! Small matrices (n <= 64) and the AMD ordering are
 //! ports of the user's own Jabr sources (`Jabr/Direct/ordering/...`),
 //! preserving every tie-break so their returned permutations are *identical*
 //! to Jabr's. COLAMD on larger patterns uses a direct Zig port of the
@@ -14,8 +13,7 @@
 //!   * Amestoy, Davis & Duff, *An Approximate Minimum Degree Ordering
 //!     Algorithm*, SIAM J. Matrix Anal. Appl. 17(4), 1996 (faithful AMD).
 //!   * Davis, *Direct Methods for Sparse Linear Systems*, Ch. 6-7 (COLAMD /
-//!     QR symbolic reach); George, 1973; Lipton, Rose & Tarjan, 1979
-//!     (geometric nested dissection via level-structure separators).
+//!     QR symbolic reach).
 //!
 //! Conventions match `amd.zig`: 1-based CSC/adjacency positions inside the
 //! algorithms, `i64` internals to mirror Julia's `Int`, and configured
@@ -24,7 +22,6 @@
 
 const std = @import("std");
 const matrices = @import("matrices.zig");
-const symbolic = @import("symbolic.zig");
 const amd = @import("amd.zig");
 const types = @import("types.zig");
 
@@ -36,12 +33,6 @@ fn allocI(allocator: std.mem.Allocator, len: usize) ![]i64 {
     const s = try allocator.alloc(i64, len);
     @memset(s, 0);
     return s;
-}
-
-/// FLIP(i) = -i - 2 (an involution; maps a list start to its absorbed marker
-/// and back). Matches `_flip` in `amd_faithful.jl`.
-inline fn flip(i: i64) i64 {
-    return -i - 2;
 }
 
 // ---------------------------------------------------------------------------
@@ -74,62 +65,6 @@ const Csc = struct {
         while (k < nnz) : (k += 1) rowval[k + 1] = @intCast(mat.rowval[k]);
 
         return .{ .n = n, .colptr = colptr, .rowval = rowval, .nnz = nnz };
-    }
-};
-
-/// Growable 1-based i64 vector (index 0 is a dummy slot).
-const IVec = struct {
-    allocator: std.mem.Allocator,
-    items: []i64,
-    len: usize,
-
-    fn init(allocator: std.mem.Allocator, cap: usize) !IVec {
-        const c = @max(cap, 16);
-        const items = try allocator.alloc(i64, c);
-        @memset(items, 0);
-        return .{ .allocator = allocator, .items = items, .len = 1 };
-    }
-
-    fn append(self: *IVec, v: i64) !void {
-        if (self.len == self.items.len) {
-            self.items = try self.allocator.realloc(self.items, self.items.len * 2 + 8);
-        }
-        self.items[self.len] = v;
-        self.len += 1;
-    }
-
-    fn reserve(self: *IVec, cap: usize) !void {
-        if (self.items.len < cap) {
-            self.items = try self.allocator.realloc(self.items, cap);
-        }
-    }
-
-    fn count(self: *const IVec) usize {
-        return self.len - 1;
-    }
-};
-
-/// Growable 0-based i64 list (scratch sequences such as `newlist`).
-const IList = struct {
-    allocator: std.mem.Allocator,
-    items: []i64,
-    len: usize = 0,
-
-    fn init(allocator: std.mem.Allocator, cap: usize) !IList {
-        const c = @max(cap, 16);
-        return .{ .allocator = allocator, .items = try allocator.alloc(i64, c) };
-    }
-
-    fn append(self: *IList, v: i64) !void {
-        if (self.len == self.items.len) {
-            self.items = try self.allocator.realloc(self.items, self.items.len * 2 + 8);
-        }
-        self.items[self.len] = v;
-        self.len += 1;
-    }
-
-    fn clear(self: *IList) void {
-        self.len = 0;
     }
 };
 
@@ -850,9 +785,8 @@ fn ordTempScratch() std.mem.Allocator {
     return a.allocator();
 }
 
-/// Separate retained arena for the non-AMD orderings. Keeping it distinct
-/// from `ord_temp_arena_state` means `kktPairedPerm` can call `amdFaithful`
-/// without the nested call resetting scratch still live in `kktPairedPerm`.
+/// Separate retained arena for COLAMD, distinct from `ord_temp_arena_state`
+/// so an AMD call never resets scratch a COLAMD call still holds.
 threadlocal var ord_misc_arena_state: ?std.heap.ArenaAllocator = null;
 
 fn ordMiscScratch() std.mem.Allocator {
@@ -944,7 +878,7 @@ pub fn amdFaithful(
 }
 
 // ---------------------------------------------------------------------------
-// KKT paired ordering (`_kkt_paired_perm`, `_has_zero_or_missing_diag`)
+// Diagonal check (`_has_zero_or_missing_diag`)
 // ---------------------------------------------------------------------------
 
 /// `has_zero_or_missing_diag(A)`: returns true when some diagonal entry is
@@ -971,164 +905,6 @@ pub fn hasZeroOrMissingDiag(mat: *const matrices.Mat) bool {
         if (!found) return true;
     }
     return false;
-}
-
-/// Balanced KKT/saddle-point paired ordering: when exactly half the rows have
-/// a zero/missing diagonal (constraints), the constraint rows have no
-/// constraint-constraint couplings, and each constraint can be matched
-/// one-to-one to a variable neighbour, condense each matched (variable,
-/// constraint) pair into one graph vertex, order the condensed graph with
-/// faithful AMD, and expand each pair with the variable first. Returns null
-/// when the structure is not a balanced KKT pair pattern.
-pub fn kktPairedPerm(allocator: std.mem.Allocator, mat: *const matrices.Mat) !?[]types.Index {
-    const n = try toUsize(mat.n);
-    if (n < 2 or (n & 1) != 0) return null;
-    if (mat.colptr.len != n + 1) return null;
-    const scratch = ordMiscScratch();
-
-    const iscons = try scratch.alloc(bool, n);
-    @memset(iscons, false);
-    var ncons: usize = 0;
-    var j: usize = 0;
-    while (j < n) : (j += 1) {
-        const j1: types.Index = @intCast(j + 1);
-        const c0: usize = @intCast(mat.colptr[j] - 1);
-        const c1: usize = @intCast(mat.colptr[j + 1] - 1);
-        var diagzero = true;
-        var p = c0;
-        while (p < c1) : (p += 1) {
-            const r = mat.rowval[p];
-            if (r == j1) {
-                diagzero = (mat.nzval[p] == 0);
-                break;
-            }
-            if (r > j1) break;
-        }
-        if (diagzero) {
-            iscons[j] = true;
-            ncons += 1;
-        }
-    }
-    if (ncons != (n >> 1)) return null;
-    const nv = n - ncons;
-    if (nv != ncons) return null;
-
-    // group ids are 1-based (0 = unassigned constraint before matching)
-    const gid = try scratch.alloc(usize, n);
-    @memset(gid, 0);
-    const vars = try scratch.alloc(usize, nv);
-    var k: usize = 0;
-    j = 0;
-    while (j < n) : (j += 1) {
-        if (!iscons[j]) {
-            vars[k] = j;
-            gid[j] = k + 1;
-            k += 1;
-        }
-    }
-    const pairc = try scratch.alloc(usize, nv);
-    @memset(pairc, 0);
-    const used = try scratch.alloc(bool, nv);
-    @memset(used, false);
-    j = 0;
-    while (j < n) : (j += 1) {
-        if (!iscons[j]) continue;
-        const c0: usize = @intCast(mat.colptr[j] - 1);
-        const c1: usize = @intCast(mat.colptr[j + 1] - 1);
-        var chosen: usize = 0;
-        var p = c0;
-        while (p < c1) : (p += 1) {
-            const r: usize = @intCast(mat.rowval[p] - 1);
-            if (r == j) continue;
-            if (iscons[r]) return null;
-            const g = gid[r];
-            if (g == 0) return null;
-            if (chosen == 0 and !used[g - 1]) chosen = g;
-        }
-        if (chosen == 0) return null;
-        used[chosen - 1] = true;
-        pairc[chosen - 1] = j + 1;
-        gid[j] = chosen;
-    }
-    k = 0;
-    while (k < nv) : (k += 1) {
-        if (pairc[k] == 0) return null;
-    }
-
-    const degcol = try allocI(scratch, nv + 1);
-    j = 0;
-    while (j < n) : (j += 1) {
-        const gj = gid[j];
-        const c0: usize = @intCast(mat.colptr[j] - 1);
-        const c1: usize = @intCast(mat.colptr[j + 1] - 1);
-        var p = c0;
-        while (p < c1) : (p += 1) {
-            const r: usize = @intCast(mat.rowval[p] - 1);
-            if (r >= j) continue;
-            const gi = gid[r];
-            if (gi == gj) continue;
-            degcol[gj] += 1;
-            degcol[gi] += 1;
-        }
-    }
-
-    const gptr = try scratch.alloc(types.Index, nv + 1);
-    gptr[0] = 1;
-    var g: usize = 1;
-    while (g <= nv) : (g += 1) {
-        gptr[g] = gptr[g - 1] + @as(types.Index, @intCast(degcol[g]));
-    }
-    const nnzg: usize = @intCast(gptr[nv] - 1);
-    const grow = try scratch.alloc(types.Index, nnzg);
-    const fillp = try scratch.alloc(types.Index, nv + 1);
-    fillp[0] = 1;
-    var fg: usize = 1;
-    while (fg <= nv) : (fg += 1) fillp[fg] = gptr[fg - 1];
-    j = 0;
-    while (j < n) : (j += 1) {
-        const gj = gid[j];
-        const c0: usize = @intCast(mat.colptr[j] - 1);
-        const c1: usize = @intCast(mat.colptr[j + 1] - 1);
-        var p = c0;
-        while (p < c1) : (p += 1) {
-            const r: usize = @intCast(mat.rowval[p] - 1);
-            if (r >= j) continue;
-            const gi = gid[r];
-            if (gi == gj) continue;
-            grow[@intCast(fillp[gj] - 1)] = @intCast(gi);
-            fillp[gj] += 1;
-            grow[@intCast(fillp[gi] - 1)] = @intCast(gj);
-            fillp[gi] += 1;
-        }
-    }
-    const gnz = try scratch.alloc(types.Real, nnzg);
-    @memset(gnz, 1.0);
-    const gmat = matrices.Mat{
-        .dim = 0,
-        .N = 0,
-        .n = @intCast(nv),
-        .nnz = @intCast(nnzg),
-        .colptr = gptr,
-        .rowval = grow,
-        .nzval = gnz,
-    };
-    var pg = try amdFaithful(allocator, &gmat, true);
-    defer pg.deinit(allocator);
-
-    const perm = try allocator.alloc(types.Index, n + 1);
-    errdefer allocator.free(perm);
-    perm[0] = 0;
-    var pos: usize = 1;
-    var idx: usize = 1;
-    while (idx <= nv) : (idx += 1) {
-        const grp: usize = @intCast(pg.p[idx]); // 1-based part index
-        if (grp == 0 or grp > nv) return error.BadPermutation;
-        perm[pos] = @intCast(vars[grp - 1] + 1);
-        pos += 1;
-        perm[pos] = @intCast(pairc[grp - 1]);
-        pos += 1;
-    }
-    return perm;
 }
 
 // ---------------------------------------------------------------------------
@@ -1257,10 +1033,6 @@ fn qrFillWithPermCap(
         }
     }
     return total;
-}
-
-fn qrFillWithPerm(scratch: std.mem.Allocator, mat: *const matrices.Mat, perm: ?[]const i64) !i64 {
-    return qrFillWithPermCap(scratch, mat, perm, null);
 }
 
 fn qrLca(
@@ -2526,300 +2298,6 @@ pub fn colamd(allocator: std.mem.Allocator, mat: *const matrices.Mat) !amd.Perm 
 }
 
 // ---------------------------------------------------------------------------
-// Nested dissection (`nested_dissection.jl`)
-// ---------------------------------------------------------------------------
-
-const ND_MIN: u64 = 32;
-
-/// Growable list of level slices (each a subslice of scratch memory).
-const SliceList = struct {
-    allocator: std.mem.Allocator,
-    items: [][]i64,
-    len: usize = 0,
-
-    fn init(allocator: std.mem.Allocator, cap: usize) !SliceList {
-        return .{
-            .allocator = allocator,
-            .items = try allocator.alloc([]i64, @max(cap, 8)),
-        };
-    }
-
-    fn append(self: *SliceList, v: []i64) !void {
-        if (self.len == self.items.len) {
-            self.items = try self.allocator.realloc(self.items, self.items.len * 2 + 8);
-        }
-        self.items[self.len] = v;
-        self.len += 1;
-    }
-};
-
-/// A symmetric-structure adjacency in CSR: `acols[first[v]..first[v]+len[v]-1]`
-/// are the 1-based configured-index (`types.Index`) neighbors of 0-based
-/// vertex `v`, ascending and unique.
-const Adj = struct {
-    n: usize,
-    acols: []types.Index,
-    first: []usize,
-    len: []usize,
-};
-
-fn buildAdjacency(scratch: std.mem.Allocator, mat: *const matrices.Mat, n: usize) !Adj {
-    const counts = try scratch.alloc(usize, n + 1);
-    @memset(counts, 0);
-    var j: usize = 1;
-    while (j <= n) : (j += 1) {
-        var p: usize = @intCast(mat.colptr[j - 1] - 1);
-        const end: usize = @intCast(mat.colptr[j] - 1);
-        while (p < end) : (p += 1) {
-            const i: usize = @intCast(mat.rowval[p] - 1);
-            if (i != j - 1) counts[i] += 1;
-        }
-    }
-    const ptr = try scratch.alloc(usize, n + 1);
-    ptr[0] = 0;
-    for (0..n) |i| ptr[i + 1] = ptr[i] + counts[i];
-    const I = types.Index;
-    const raw = try scratch.alloc(I, ptr[n]);
-    const cursor = try scratch.alloc(usize, n);
-    @memcpy(cursor, ptr[0..n]);
-    j = 1;
-    while (j <= n) : (j += 1) {
-        var p: usize = @intCast(mat.colptr[j - 1] - 1);
-        const end: usize = @intCast(mat.colptr[j] - 1);
-        while (p < end) : (p += 1) {
-            const i: usize = @intCast(mat.rowval[p] - 1);
-            if (i == j - 1) continue;
-            raw[cursor[i]] = @intCast(j);
-            cursor[i] += 1;
-        }
-    }
-
-    // Each vertex's list is already ascending (j loops ascending); remove
-    // adjacent duplicates in place, compacting into `acols`.
-    const acols = try scratch.alloc(I, ptr[n]);
-    const first = try scratch.alloc(usize, n + 1);
-    const alen = try scratch.alloc(usize, n);
-    var w: usize = 0;
-    for (0..n) |i| {
-        first[i] = w;
-        var prev: I = 0;
-        var q = ptr[i];
-        const e = ptr[i + 1];
-        while (q < e) : (q += 1) {
-            const v = raw[q];
-            if (v != prev) {
-                acols[w] = v;
-                w += 1;
-                prev = v;
-            }
-        }
-        alen[i] = w - first[i];
-    }
-    first[n] = w;
-
-    return .{ .n = n, .acols = acols, .first = first, .len = alen };
-}
-
-/// Breadth-first levels (0-based level index) of the subgraph induced by
-/// `verts`, from `src`; `verts` are 0-based and `src` is one of them.
-fn bfsLevels(
-    scratch: std.mem.Allocator,
-    adj: *const Adj,
-    n: usize,
-    verts: []const i64,
-    src: i64,
-) ![]const []i64 {
-    const inverts = try scratch.alloc(bool, n);
-    @memset(inverts, false);
-    for (verts) |v| inverts[@intCast(v)] = true;
-    const dist = try allocI(scratch, n);
-    @memset(dist, -1);
-    dist[@intCast(src)] = 0;
-
-    var queue = try IList.init(scratch, verts.len);
-    try queue.append(src);
-    var levels = try SliceList.init(scratch, 64);
-
-    while (queue.len > 0) {
-        var level = try IList.init(scratch, queue.len);
-        var nextq = try IList.init(scratch, queue.len + 1);
-        for (queue.items[0..queue.len]) |uu| {
-            const u: usize = @intCast(uu);
-            try level.append(@intCast(u));
-            const s = adj.first[u];
-            const e = s + adj.len[u];
-            var t = s;
-            while (t < e) : (t += 1) {
-                const wv: usize = @intCast(adj.acols[t] - 1);
-                if (inverts[wv] and dist[wv] == -1) {
-                    dist[wv] = dist[u] + 1;
-                    try nextq.append(@intCast(wv));
-                }
-            }
-        }
-        try levels.append(level.items[0..level.len]);
-        queue = nextq;
-    }
-    return levels.items[0..levels.len];
-}
-
-/// Pseudo-peripheral vertex: two BFS sweeps, taking the first vertex of the
-/// last level each time (`_peripheral`).
-fn peripheral(
-    scratch: std.mem.Allocator,
-    adj: *const Adj,
-    n: usize,
-    verts: []const i64,
-) !i64 {
-    var src = verts[0];
-    var it: usize = 0;
-    while (it < 2) : (it += 1) {
-        const levels = try bfsLevels(scratch, adj, n, verts, src);
-        src = levels[levels.len - 1][0];
-    }
-    return src;
-}
-
-/// Stable insertion sort of `verts` by adjacency degree (Julia `sort` is
-/// stable; equal degrees keep their previous relative order).
-fn stableSortByDegree(verts: []i64, alen: []const usize) void {
-    var i: usize = 1;
-    while (i < verts.len) : (i += 1) {
-        const key = verts[i];
-        const keylen = alen[@intCast(key)];
-        var j = i;
-        while (j > 0 and alen[@intCast(verts[j - 1])] > keylen) : (j -= 1) {
-            verts[j] = verts[j - 1];
-        }
-        verts[j] = key;
-    }
-}
-
-/// Recursively order `verts` into `perm[pos...]` (`_nd_recurse!`).
-fn ndRecurse(
-    scratch: std.mem.Allocator,
-    adj: *const Adj,
-    n: usize,
-    verts: []i64,
-    perm: []types.Index,
-    pos: *usize,
-    min_size: usize,
-) !void {
-    const nv = verts.len;
-    if (nv == 0) return;
-    if (nv <= min_size) {
-        stableSortByDegree(verts, adj.len);
-        for (verts) |v| {
-            perm[pos.* + 1] = @intCast(v + 1);
-            pos.* += 1;
-        }
-        return;
-    }
-
-    const src = try peripheral(scratch, adj, n, verts);
-    const levels = try bfsLevels(scratch, adj, n, verts, src);
-
-    // Separator: the level where the cumulative size crosses half.
-    var total: usize = 0;
-    var sep: usize = levels.len;
-    const target: usize = nv / 2;
-    var li: usize = 0;
-    while (li < levels.len) : (li += 1) {
-        total += levels[li].len;
-        if (total >= target) {
-            sep = li + 1;
-            break;
-        }
-    }
-
-    var left = try IList.init(scratch, nv);
-    var separator = try IList.init(scratch, nv);
-    var right = try IList.init(scratch, nv);
-    const covered = try scratch.alloc(bool, n);
-    @memset(covered, false);
-    for (levels, 0..) |lvl, idx| {
-        if (idx + 1 < sep) {
-            for (lvl) |v| try left.append(v);
-        } else if (idx + 1 == sep) {
-            for (lvl) |v| try separator.append(v);
-        } else {
-            for (lvl) |v| try right.append(v);
-        }
-        for (lvl) |v| covered[@intCast(v)] = true;
-    }
-
-    var rest = try IList.init(scratch, 8);
-    for (verts) |v| {
-        if (!covered[@intCast(v)]) try rest.append(v);
-    }
-
-    try ndRecurse(scratch, adj, n, left.items[0..left.len], perm, pos, min_size);
-    try ndRecurse(scratch, adj, n, right.items[0..right.len], perm, pos, min_size);
-    try ndRecurse(scratch, adj, n, rest.items[0..rest.len], perm, pos, min_size);
-    for (separator.items[0..separator.len]) |v| {
-        perm[pos.* + 1] = @intCast(v + 1);
-        pos.* += 1;
-    }
-}
-
-/// Port of `nested_dissection(A; min_size = 32)`: recursive level-structure
-/// separators on the stored pattern of `A` (via `A`'s row lists), with the
-/// separator placed last at every recursion level.
-pub fn nestedDissection(allocator: std.mem.Allocator, mat: *const matrices.Mat) !amd.Perm {
-    return nestedDissectionMin(allocator, mat, ND_MIN);
-}
-
-pub fn nestedDissectionMin(
-    allocator: std.mem.Allocator,
-    mat: *const matrices.Mat,
-    min_size: u64,
-) !amd.Perm {
-    const scratch = ordMiscScratch();
-
-    const n = try toUsize(mat.n);
-    const adj = try buildAdjacency(scratch, mat, n);
-
-    const perm = try allocator.alloc(types.Index, n + 1);
-    errdefer allocator.free(perm);
-    perm[0] = 0;
-    var pos: usize = 0;
-
-    const seen = try scratch.alloc(u8, n);
-    @memset(seen, 0);
-    var comp = try IList.init(scratch, 64);
-    var queue = try IList.init(scratch, 64);
-
-    var start: usize = 0;
-    while (start < n) : (start += 1) {
-        if (seen[start] != 0) continue;
-        comp.clear();
-        queue.clear();
-        seen[start] = 1;
-        try queue.append(@intCast(start));
-        var head: usize = 0;
-        while (head < queue.len) : (head += 1) {
-            const u: usize = @intCast(queue.items[head]);
-            try comp.append(@intCast(u));
-            const s = adj.first[u];
-            const e = s + adj.len[u];
-            var t = s;
-            while (t < e) : (t += 1) {
-                const wv: usize = @intCast(adj.acols[t] - 1);
-                if (seen[wv] == 0) {
-                    seen[wv] = 1;
-                    try queue.append(@intCast(wv));
-                }
-            }
-        }
-        std.mem.sort(i64, comp.items[0..comp.len], {}, std.sort.asc(i64));
-        try ndRecurse(scratch, &adj, n, comp.items[0..comp.len], perm, &pos, @intCast(min_size));
-    }
-    std.debug.assert(pos == n);
-
-    return .{ .n = mat.n, .p = perm };
-}
-
-// ---------------------------------------------------------------------------
 // Tests
 // ---------------------------------------------------------------------------
 
@@ -3028,25 +2506,9 @@ test "colamd: square 2D grid reduces R fill vs natural" {
     var arena_state = std.heap.ArenaAllocator.init(allocator);
     defer arena_state.deinit();
     const scratch = arena_state.allocator();
-    const natfill = try qrFillWithPerm(scratch, &m, null);
-    const pfill = try qrFillWithPerm(scratch, &m, p0);
+    const natfill = try qrFillWithPermCap(scratch, &m, null, null);
+    const pfill = try qrFillWithPermCap(scratch, &m, p0, null);
     try testing.expect(pfill < natfill);
-}
-
-test "nestedDissection: tridiagonal 4 and lap2d N=3 match Jabr" {
-    const allocator = testing.allocator;
-
-    var tri = try buildTridiag4(allocator);
-    defer tri.deinit(allocator);
-    var p1 = try nestedDissection(allocator, &tri);
-    defer p1.deinit(allocator);
-    try expectPerm(&[_]types.Index{ 0, 1, 4, 2, 3 }, &p1);
-
-    var m = try matrices.buildLap2d(allocator, 3);
-    defer m.deinit(allocator);
-    var p2 = try nestedDissection(allocator, &m);
-    defer p2.deinit(allocator);
-    try expectPerm(&[_]types.Index{ 0, 1, 3, 7, 9, 2, 4, 6, 8, 5 }, &p2);
 }
 
 test "all orderings: valid permutations and deterministic on medium cases" {
@@ -3084,91 +2546,5 @@ test "all orderings: valid permutations and deterministic on medium cases" {
         var pcb = try colamd(allocator, &m);
         defer pcb.deinit(allocator);
         try testing.expectEqualSlices(types.Index, pc.p, pcb.p);
-
-        var pn = try nestedDissection(allocator, &m);
-        defer pn.deinit(allocator);
-        try expectValidPerm(n, pn.p);
-        var pnb = try nestedDissection(allocator, &m);
-        defer pnb.deinit(allocator);
-        try testing.expectEqualSlices(types.Index, pn.p, pnb.p);
-    }
-}
-
-test "kktPairedPerm: balanced saddle-point pairs variable then constraint" {
-    const allocator = testing.allocator;
-    const g = 3;
-    const nv = g * g;
-    const n = 2 * nv;
-    const cp = try allocator.alloc(types.Index, n + 1);
-    defer allocator.free(cp);
-    const rv = try allocator.alloc(types.Index, n * n);
-    defer allocator.free(rv);
-    const vx = try allocator.alloc(types.Real, n * n);
-    defer allocator.free(vx);
-    var q: usize = 0;
-    cp[0] = 1;
-    var c: usize = 0;
-    while (c < n) : (c += 1) {
-        var r: usize = 0;
-        while (r < n) : (r += 1) {
-            var has = false;
-            var val: types.Real = 0;
-            if (c < nv) {
-                if (r < nv) {
-                    const ri = r / g;
-                    const ci = r % g;
-                    const rj = c / g;
-                    const cj = c % g;
-                    if (r == c) {
-                        has = true;
-                        val = 4;
-                    } else if ((ri == rj and (ci + 1 == cj or cj + 1 == ci)) or
-                        (ci == cj and (ri + 1 == rj or rj + 1 == ri)))
-                    {
-                        has = true;
-                        val = 1;
-                    }
-                } else if (r - nv == c) {
-                    has = true;
-                    val = 1;
-                }
-            } else if (r < nv and c - nv == r) {
-                has = true;
-                val = 1;
-            }
-            if (!has) continue;
-            rv[q] = @intCast(r + 1);
-            vx[q] = val;
-            q += 1;
-        }
-        cp[c + 1] = @intCast(q + 1);
-    }
-    const m = matrices.Mat{
-        .dim = 0,
-        .N = 0,
-        .n = n,
-        .nnz = q,
-        .colptr = cp,
-        .rowval = rv[0..q],
-        .nzval = vx[0..q],
-    };
-    const p_opt = try kktPairedPerm(allocator, &m);
-    try testing.expect(p_opt != null);
-    defer allocator.free(p_opt.?);
-    const p = p_opt.?;
-    try testing.expectEqual(@as(usize, n + 1), p.len);
-    var seen = try allocator.alloc(bool, n + 1);
-    defer allocator.free(seen);
-    @memset(seen, false);
-    var i: usize = 1;
-    while (i <= n) : (i += 1) {
-        try testing.expect(p[i] >= 1 and p[i] <= n and !seen[@intCast(p[i])]);
-        seen[@intCast(p[i])] = true;
-    }
-    // Every variable (1..nv) is immediately followed by its paired constraint.
-    i = 1;
-    while (i <= n) : (i += 2) {
-        try testing.expect(p[i] <= nv and p[i + 1] > nv);
-        try testing.expectEqual(p[i + 1], p[i] + nv);
     }
 }

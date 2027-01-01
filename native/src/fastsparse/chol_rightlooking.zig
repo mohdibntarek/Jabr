@@ -3066,21 +3066,6 @@ pub fn solveManyInto(
     return chol_supernodal.solvePackedManyInto(packedView(f), b, ncols, x, work);
 }
 
-/// Allocating single-RHS solve; the caller owns the result.
-pub fn solve(f: *const Factor, allocator: std.mem.Allocator, b: []const Real) ![]Real {
-    return chol_supernodal.solvePacked(packedView(f), allocator, b);
-}
-
-/// Allocating multi-RHS solve; the caller owns the `n × ncols` result.
-pub fn solveMany(
-    f: *const Factor,
-    allocator: std.mem.Allocator,
-    b: []const Real,
-    ncols: usize,
-) ![]Real {
-    return chol_supernodal.solvePackedMany(packedView(f), allocator, b, ncols);
-}
-
 // ---------------------------------------------------------------------------
 // Tests
 // ---------------------------------------------------------------------------
