@@ -13,7 +13,8 @@ on:
 permissions:
   contents: write
 
-# Same group as the deploy jobs in docs.yml: one writer to gh-pages at a time.
+# Same group as the preview job in docs.yml, so a preview cannot be deployed
+# after its removal; pushes still rebase and retry around the main deploy.
 concurrency:
   group: gh-pages-deploy
   cancel-in-progress: false
@@ -57,5 +58,12 @@ jobs:
           git -c user.name="github-actions[bot]" \
               -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
               commit -q -m "Remove docs previews:${removed}"
-          git push -q origin HEAD:gh-pages
+          for attempt in 1 2 3 4 5; do
+            git push -q origin HEAD:gh-pages && break
+            [ "$attempt" -lt 5 ] || exit 1
+            sleep $((attempt * 5))
+            git -c user.name="github-actions[bot]" \
+                -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
+                pull -q --rebase origin gh-pages
+          done
           echo "Removed:${removed}"

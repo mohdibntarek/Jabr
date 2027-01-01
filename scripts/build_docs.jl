@@ -1349,9 +1349,15 @@ function rewrite_links(html::String, page)
             parts = split(href, "#"; limit=2)
             path = String(parts[1])
             frag = length(parts) == 2 ? String(parts[2]) : ""
-            endswith(path, ".md") || return m
             source_file = normpath(joinpath(ROOT, page.source))
             target = normpath(joinpath(dirname(source_file), path))
+            if !endswith(path, ".md")
+                # Repository files outside docs/ (LICENSE, sources) are not
+                # part of the site: link to them on GitHub instead.
+                rel = relpath(target, ROOT)
+                (isfile(target) && !startswith(rel, "..") && !startswith(rel, "docs/")) || return m
+                return "href=\"$(SOURCE_URL)/blob/$(SOURCE_BRANCH)/$(rel)\""
+            end
             slug = resolve_source(target, page.lang)
             slug === nothing && return m
             new_href = rel_href(page.slug, slug) * (isempty(frag) ? "" : "#" * frag)
@@ -1378,6 +1384,10 @@ function add_heading_ids(html::String)
                 "&gt;" => ">",
                 "&#39;" => "'",
                 "&quot;" => "\"",
+            )
+            # Markdown.jl escapes some punctuation numerically (`(` is `&#40;`).
+            text = replace(
+                text, r"&#(\d+);" => e -> string(Char(parse(Int, e[3:(end - 1)])))
             )
             slug = lowercase(text)
             slug = replace(slug, r"[^\p{L}\p{N}\s_-]" => "")

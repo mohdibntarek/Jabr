@@ -9,7 +9,7 @@ Zig-backed sections run when `libjabr` is enabled via the `compile_zig` /
 # Jabr usage example (Julia). From the repository root:
 #   julia --project=. -t4 examples/usage.jl
 # The Zig-backed sections run when libjabr is enabled via `compile_zig = true`
-# in Jabr's preferences and compiled for the element types used there. No
+# in Jabr's preferences and compiled for the element types used there.
 # No Julia LinearAlgebra needed: Jabr defines its own `mul!`, `ldiv!`, ... and the
 # `Jabr.BLAS` module.
 using Jabr

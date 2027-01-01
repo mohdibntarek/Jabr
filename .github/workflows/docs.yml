@@ -66,10 +66,13 @@ jobs:
     timeout-minutes: 10
     permissions:
       contents: write
-    # One writer to gh-pages at a time (shared with the preview and cleanup
-    # jobs); never cancel a deploy halfway through.
+    # Never cancel a deploy halfway through. Not in the gh-pages-deploy group
+    # of the preview and cleanup jobs: a newer run queued in a concurrency
+    # group cancels the pending one, so a burst of PR previews could drop a
+    # main deploy. Pushes to gh-pages rebase and retry instead (the jobs
+    # write disjoint paths).
     concurrency:
-      group: gh-pages-deploy
+      group: gh-pages-deploy-main
       cancel-in-progress: false
     steps:
       - uses: actions/download-artifact@v4
@@ -95,7 +98,14 @@ jobs:
           git -c user.name="github-actions[bot]" \
               -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
               commit -q -m "Deploy docs from ${GITHUB_SHA}"
-          git push -q origin HEAD:gh-pages
+          for attempt in 1 2 3 4 5; do
+            git push -q origin HEAD:gh-pages && break
+            [ "$attempt" -lt 5 ] || exit 1
+            sleep $((attempt * 5))
+            git -c user.name="github-actions[bot]" \
+                -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
+                pull -q --rebase origin gh-pages
+          done
           echo "Deployed to ${PAGES_URL}/"
 
   preview:
@@ -153,7 +163,14 @@ jobs:
           git -c user.name="github-actions[bot]" \
               -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
               commit -q -m "Deploy preview for PR #${PR_NUMBER} (${HEAD_SHA})"
-          git push -q origin HEAD:gh-pages
+          for attempt in 1 2 3 4 5; do
+            git push -q origin HEAD:gh-pages && break
+            [ "$attempt" -lt 5 ] || exit 1
+            sleep $((attempt * 5))
+            git -c user.name="github-actions[bot]" \
+                -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
+                pull -q --rebase origin gh-pages
+          done
       - name: Post or update the preview comment
         if: steps.pr.outputs.state == 'open'
         env:

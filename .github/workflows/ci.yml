@@ -140,8 +140,24 @@ jobs:
               [ -n "$file" ] || continue
               case "$file" in
                 .github/workflows/ci.yml)
-                  # ZIG_VERSION must match the pinned Zig (zig-download).
-                  fetch=true ;;
+                  # A change to this workflow can change any job (and
+                  # ZIG_VERSION must match the pinned Zig): run everything.
+                  fetch=true
+                  zig=true
+                  julia=true
+                  python=true
+                  r=true
+                  typescript=true
+                  go=true
+                  rust=true
+                  cpp=true
+                  csharp=true
+                  java=true
+                  swift=true
+                  fortran=true
+                  fsharp=true
+                  mojo=true
+                  other=true ;;
                 r/tools/native/*)
                   # R's copy of native/ (zig-download checks it is in sync).
                   r=true

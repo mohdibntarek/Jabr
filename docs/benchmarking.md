@@ -125,7 +125,8 @@ latest run overall):
 `summary-*.svg` for GEMM against OpenBLAS and `cholesky-*.svg` for dense
 Cholesky against LAPACK and sparse Cholesky against SuiteSparse. Sparse results
 in `benchmark/sparse_factorizations/results/` are folded in as the sparse suite
-of the machine named in that directory's `run.toml`. Re-running on a machine at a
+of the machine named in that directory's `run.toml` (which also gives the
+Jabr `commit` of the sparse timings). Re-running on a machine at a
 newer commit adds a new run directory; the chart shows that machine's latest
 run, and older runs stay listed in `index.json`. Don't edit or remove other
 people's runs. To regenerate the summary files at any time, run

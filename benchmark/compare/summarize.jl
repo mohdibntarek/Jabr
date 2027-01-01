@@ -64,7 +64,18 @@ function find_runs()
         meta["machine"] = m
         push!(runs, meta)
     end
-    return sort(runs; by=r -> (r["machine"], r["run_date"], r["commit_date"]))
+    return sort(runs; by=r -> (r["machine"], r["run_date"], commit_utc(r["commit_date"])))
+end
+
+# ISO 8601 commit date with offset ("2027-01-01T19:09:18+11:00") as UTC, so
+# commits made in different time zones order correctly.
+function commit_utc(s)
+    m = match(r"^(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)(?:Z|([+-])(\d\d):(\d\d))$", s)
+    m === nothing && error("unrecognized commit_date $(repr(s))")
+    t = DateTime(m[1])
+    m[2] === nothing && return t
+    offset = Minute(60 * parse(Int, m[3]) + parse(Int, m[4]))
+    return m[2] == "+" ? t - offset : t + offset
 end
 
 short(commit) = first(commit, 7)
@@ -507,8 +518,9 @@ function main()
         "}}\n"
     write(joinpath(RESULTS, "index.json"), index)
 
-    # Latest non-quick run per machine, per suite (a machine may have run
-    # only one suite in its latest run).
+    # Latest non-quick run per machine. Only its own suites are summarized: a
+    # run recorded with --no-blas or --no-fact hides the other suite of older
+    # runs, whose commit and date would differ from the ones shown.
     latest = Dict{String,Any}[]
     for m in machines
         full = [r for r in runs if r["machine"] == m && !get(r, "quick", false)]
@@ -516,7 +528,7 @@ function main()
         push!(latest, last(full))
     end
     isempty(latest) && error("no full (non --quick) runs to summarize")
-    sort!(latest; by=r -> (r["run_date"], r["commit_date"]), rev=true)
+    sort!(latest; by=r -> (r["run_date"], commit_utc(r["commit_date"])), rev=true)
     # Sparse results (single machine, see ../sparse_factorizations/results/run.toml).
     sparse_toml = joinpath(SPARSE_RESULTS, "run.toml")
     sparse_meta = isfile(sparse_toml) ? TOML.parsefile(sparse_toml) : Dict{String,Any}()
@@ -604,7 +616,7 @@ function main()
         sm = only(x for x in latest if x["machine"] == sparse_meta["machine"])
         push!(
             chol_metas,
-            "Sparse: $(sm["label"]); single thread; Jabr commit $(short(sm["commit"])); external engines recorded on the same host.",
+            "Sparse: $(sm["label"]); single thread; Jabr commit $(short(sparse_meta["commit"])); external engines recorded on the same host.",
         )
     end
     for theme in ("light", "dark")

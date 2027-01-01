@@ -34,7 +34,9 @@ Each call inspects the structure of its operands and issues one kernel call:
 
 `transpose`, `adjoint` and `conjview` are absorbed into the kernel flags with no
 copies, including nested combinations such as the adjoint of a conjugated
-Hermitian view. Mixed layouts and mixed families are fine.
+Hermitian view. Mixed layouts are fine; Zig matrices and vectors combine only
+with each other (convert other arrays explicitly), as described in
+[Matrices and views](matrices.md).
 
 The semantics follow Julia `LinearAlgebra`:
 
