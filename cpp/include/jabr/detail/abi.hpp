@@ -25,7 +25,9 @@
 #ifdef _WIN32
 #include <windows.h>
 #else
+#include <cerrno>
 #include <dlfcn.h>
+#include <fcntl.h>
 #include <sys/wait.h>
 #include <unistd.h>
 #endif
@@ -698,6 +700,93 @@ inline std::string command_on_path(const std::string& name) {
     return "";
 }
 
+// Cross-process lock around checking and building the library, shared by
+// every Jabr binding: an exclusive POSIX record lock (fcntl, not flock, which
+// Java cannot take and Linux keeps separate) on byte 0 of
+// <prefix>/.jabr-build.lock, or LockFileEx on the same byte on Windows. The
+// OS drops it when the holder exits, so there is no timeout. The file is never
+// truncated or deleted. fcntl locks belong to the process, not a thread;
+// library() builds once, in a function-local static's initialization.
+class BuildLock {
+  public:
+    explicit BuildLock(const std::filesystem::path& prefix) {
+        std::error_code ec;
+        std::filesystem::create_directories(prefix, ec);
+        const auto path = prefix / ".jabr-build.lock";
+#ifdef _WIN32
+        handle_ = CreateFileW(path.wstring().c_str(), GENERIC_READ | GENERIC_WRITE,
+                              FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
+                              OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+        if (handle_ == INVALID_HANDLE_VALUE)
+            fail(path, "could not open", GetLastError());
+        OVERLAPPED at{}; // offset 0
+        if (!LockFileEx(handle_, LOCKFILE_EXCLUSIVE_LOCK | LOCKFILE_FAIL_IMMEDIATELY, 0, 1, 0,
+                        &at)) {
+            if (GetLastError() != ERROR_LOCK_VIOLATION)
+                fail(path, "could not lock", GetLastError());
+            waiting(prefix);
+            at = OVERLAPPED{};
+            if (!LockFileEx(handle_, LOCKFILE_EXCLUSIVE_LOCK, 0, 1, 0, &at))
+                fail(path, "could not lock", GetLastError());
+        }
+#else
+        fd_ = ::open(path.c_str(), O_RDWR | O_CREAT | O_CLOEXEC, 0666);
+        if (fd_ < 0)
+            fail(path, "could not open", errno);
+        struct flock fl{};
+        fl.l_type = F_WRLCK;
+        fl.l_whence = SEEK_SET;
+        fl.l_start = 0;
+        fl.l_len = 1;
+        if (fcntl(fd_, F_SETLK, &fl) != 0) {
+            if (errno != EACCES && errno != EAGAIN && errno != EINTR)
+                fail(path, "could not lock", errno);
+            waiting(prefix);
+            while (fcntl(fd_, F_SETLKW, &fl) != 0)
+                if (errno != EINTR)
+                    fail(path, "could not lock", errno);
+        }
+#endif
+    }
+    BuildLock(const BuildLock&) = delete;
+    BuildLock& operator=(const BuildLock&) = delete;
+    // Closing the file releases the lock.
+    ~BuildLock() { release(); }
+
+  private:
+    static void waiting(const std::filesystem::path& prefix) {
+        std::fprintf(stderr, "jabr: waiting for another build in %s\n", prefix.string().c_str());
+        std::fflush(stderr);
+    }
+    template <typename Code>
+    [[noreturn]] void fail(const std::filesystem::path& path, const char* what, Code code) {
+        release();
+#ifdef _WIN32
+        const std::string reason = "Windows error " + std::to_string(code);
+#else
+        const std::string reason = std::strerror(code);
+#endif
+        throw Error("load", Status::InvalidArgument, 0,
+                    std::string(what) + " the build lock " + path.string() + ": " + reason);
+    }
+    void release() noexcept {
+#ifdef _WIN32
+        if (handle_ != INVALID_HANDLE_VALUE)
+            CloseHandle(handle_);
+        handle_ = INVALID_HANDLE_VALUE;
+#else
+        if (fd_ >= 0)
+            ::close(fd_);
+        fd_ = -1;
+#endif
+    }
+#ifdef _WIN32
+    HANDLE handle_ = INVALID_HANDLE_VALUE;
+#else
+    int fd_ = -1;
+#endif
+};
+
 inline std::filesystem::path build_native(const std::filesystem::path& native,
                                           const std::string& spec) {
     std::string zig = trim(env_string("JABR_ZIG"));
@@ -829,6 +918,14 @@ inline std::string resolve_library_path() {
         }
     }
     if (auto_build && needs_build) {
+        // Held until the library is built and dated, so another process never
+        // builds in between or loads a library from a different build.
+        BuildLock lock(native / "zig-out");
+        // Checked again under the lock: another process may have just built
+        // what is needed, and the types record may have changed.
+        existing = find_lib_in_dir(libdir);
+        if (!existing.empty() && !force_rebuild && lib_usable(native, existing, spec))
+            return existing;
         try {
             // Keep every type the existing library exports, so a rebuild never
             // drops types another binding sharing native/zig-out relies on.

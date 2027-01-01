@@ -399,6 +399,26 @@ internal enum Loader {
         return lib
     }
 
+    /// Runs `body` holding the cross-process build lock that every Jabr
+    /// binding takes around checking and building the library: an exclusive
+    /// lock on byte 0 of `<prefix>/.jabr-build.lock` (an fcntl record lock, or
+    /// LockFileEx on Windows; see jabr_swift_build_lock). It waits without a
+    /// timeout, as the OS drops the lock when its holder exits. Such locks
+    /// belong to the process, so ensureLibrary's `lock` serializes threads.
+    static func withBuildLock<T>(_ prefix: URL, _ body: () throws -> T) throws -> T {
+        do {
+            try FileManager.default.createDirectory(at: prefix, withIntermediateDirectories: true)
+        } catch {
+            throw JabrError(message: "could not create \(prefix.path) for the build lock: \(error.localizedDescription)")
+        }
+        var handle: Int = 0
+        guard prefix.path.withCString({ jabr_swift_build_lock($0, &handle) }) == 0 else {
+            throw JabrError(message: Native.stringPointer(jabr_swift_last_error()))
+        }
+        defer { jabr_swift_build_unlock(handle) }
+        return try body()
+    }
+
     static func ensureLibrary() throws {
         lock.lock()
         defer { lock.unlock() }
@@ -446,22 +466,33 @@ internal enum Loader {
                 }
             }
             if autoBuild && needsBuild {
-                // Keep every type the existing library exports, so a rebuild
-                // never drops types another binding sharing native/ relies on.
-                var buildSpec = spec
-                if lib != nil, let built = builtTypes(nativeDir) {
-                    buildSpec = try normalizeTypes(built + "," + spec)
-                }
-                do {
-                    lib = try buildNative(nativeDir, spec: buildSpec)
-                } catch let failure as RequestedZigFailure {
-                    throw failure.error
-                } catch {
-                    guard let existing = lib else { throw error }
-                    // A needed rebuild that fails is an error, never a reason to
-                    // run the existing, older library; JABR_AUTO_BUILD=0 uses it
-                    // as is.
-                    throw JabrError(message: "rebuilding \(existing.path) failed (set JABR_AUTO_BUILD=0 to use the existing library as is): \(error)")
+                // Held until the library is built and dated, so another process
+                // never builds in between or loads a library from another build.
+                lib = try withBuildLock(nativeDir.appendingPathComponent("zig-out")) { () throws -> URL in
+                    // Checked again under the lock: another process may have
+                    // just built what is needed, and the types record may have
+                    // changed.
+                    let current = findLib(in: libDir)
+                    if let current = current, !force, usable(nativeDir: nativeDir, lib: current, required: required) {
+                        return current
+                    }
+                    // Keep every type the existing library exports, so a rebuild
+                    // never drops types another binding sharing native/ relies on.
+                    var buildSpec = spec
+                    if current != nil, let built = builtTypes(nativeDir) {
+                        buildSpec = try normalizeTypes(built + "," + spec)
+                    }
+                    do {
+                        return try buildNative(nativeDir, spec: buildSpec)
+                    } catch let failure as RequestedZigFailure {
+                        throw failure.error
+                    } catch {
+                        guard let existing = current else { throw error }
+                        // A needed rebuild that fails is an error, never a reason to
+                        // run the existing, older library; JABR_AUTO_BUILD=0 uses it
+                        // as is.
+                        throw JabrError(message: "rebuilding \(existing.path) failed (set JABR_AUTO_BUILD=0 to use the existing library as is): \(error)")
+                    }
                 }
             }
             guard let resolved = lib else {

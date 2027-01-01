@@ -10,6 +10,12 @@
 #include <windows.h>
 #else
 #include <dlfcn.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <unistd.h>
+#ifndef O_CLOEXEC /* hidden by a strict -std=c11; only keeps Zig from inheriting the fd */
+#define O_CLOEXEC 0
+#endif
 #endif
 
 static void *g_lib = NULL;
@@ -22,18 +28,28 @@ static void set_error(const char *fmt, ...) {
     va_end(ap);
 }
 
-static void *open_library(const char *path) {
 #ifdef _WIN32
-    /* Swift strings are UTF-8, which LoadLibraryA would read in the ANSI
-       code page, failing for a non-ASCII path: convert it and use
-       LoadLibraryW. */
-    int n = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path, -1, NULL, 0);
+/* Swift strings are UTF-8, which the Windows A functions would read in the
+   ANSI code page, failing for a non-ASCII path: convert it for the W ones.
+   NULL when it is not UTF-8 or memory runs out; free() the result. */
+static wchar_t *utf8_to_wide(const char *s) {
+    int n = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, s, -1, NULL, 0);
     if (n <= 0) return NULL;
     wchar_t *wide = (wchar_t *)malloc((size_t)n * sizeof(wchar_t));
     if (wide == NULL) return NULL;
-    void *lib = NULL;
-    if (MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path, -1, wide, n) == n)
-        lib = (void *)LoadLibraryW(wide);
+    if (MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, s, -1, wide, n) != n) {
+        free(wide);
+        return NULL;
+    }
+    return wide;
+}
+#endif
+
+static void *open_library(const char *path) {
+#ifdef _WIN32
+    wchar_t *wide = utf8_to_wide(path);
+    if (wide == NULL) return NULL;
+    void *lib = (void *)LoadLibraryW(wide);
     DWORD err = GetLastError();
     free(wide);
     SetLastError(err); /* reported by load_error */
@@ -568,6 +584,95 @@ void jabr_swift_unload(void) {
     p_jabr_status_string = NULL;
     p_jabr_scalar_size = NULL;
     p_jabr_scalar_align = NULL;
+}
+
+/* Cross-process lock around checking and building libjabr, shared by every
+   Jabr binding: an exclusive lock on byte 0 of <prefix>/.jabr-build.lock, a
+   POSIX record lock (fcntl, not flock, which Java cannot take and Linux keeps
+   separate from fcntl locks) or LockFileEx on Windows. Waits without a timeout
+   (the OS drops the lock when its holder exits), saying so first when another
+   process holds it. The file is never truncated or deleted; the prefix
+   directory must exist. Stores a handle for jabr_swift_build_unlock in *out
+   and returns 0, or returns -1 with jabr_swift_last_error set. fcntl locks
+   belong to the process, so the caller serializes its own threads. */
+int jabr_swift_build_lock(const char *prefix, intptr_t *out) {
+    size_t len = strlen(prefix) + sizeof("/.jabr-build.lock");
+    char *path = (char *)malloc(len);
+    if (path == NULL) {
+        set_error("out of memory");
+        return -1;
+    }
+    snprintf(path, len, "%s/.jabr-build.lock", prefix);
+#ifdef _WIN32
+    wchar_t *wide = utf8_to_wide(path);
+    HANDLE h = wide == NULL ? INVALID_HANDLE_VALUE
+        : CreateFileW(wide, GENERIC_READ | GENERIC_WRITE,
+                      FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL,
+                      OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+    DWORD err = GetLastError();
+    free(wide);
+    if (h == INVALID_HANDLE_VALUE) {
+        set_error("could not open the build lock %s (Windows error %lu)", path, (unsigned long)err);
+        free(path);
+        return -1;
+    }
+    OVERLAPPED at; /* offset 0 */
+    memset(&at, 0, sizeof(at));
+    err = 0;
+    if (!LockFileEx(h, LOCKFILE_EXCLUSIVE_LOCK | LOCKFILE_FAIL_IMMEDIATELY, 0, 1, 0, &at)) {
+        err = GetLastError();
+        if (err == ERROR_LOCK_VIOLATION) {
+            fprintf(stderr, "jabr: waiting for another build in %s\n", prefix);
+            fflush(stderr);
+            memset(&at, 0, sizeof(at));
+            err = LockFileEx(h, LOCKFILE_EXCLUSIVE_LOCK, 0, 1, 0, &at) ? 0 : GetLastError();
+        }
+    }
+    if (err != 0) {
+        set_error("could not lock the build lock %s (Windows error %lu)", path, (unsigned long)err);
+        CloseHandle(h);
+        free(path);
+        return -1;
+    }
+    *out = (intptr_t)h;
+#else
+    int fd = open(path, O_RDWR | O_CREAT | O_CLOEXEC, 0666);
+    if (fd < 0) {
+        set_error("could not open the build lock %s: %s", path, strerror(errno));
+        free(path);
+        return -1;
+    }
+    struct flock fl;
+    memset(&fl, 0, sizeof(fl));
+    fl.l_type = F_WRLCK;
+    fl.l_whence = SEEK_SET;
+    fl.l_start = 0;
+    fl.l_len = 1;
+    int rc = fcntl(fd, F_SETLK, &fl);
+    if (rc != 0 && (errno == EACCES || errno == EAGAIN || errno == EINTR)) {
+        fprintf(stderr, "jabr: waiting for another build in %s\n", prefix);
+        fflush(stderr);
+        while ((rc = fcntl(fd, F_SETLKW, &fl)) != 0 && errno == EINTR) {}
+    }
+    if (rc != 0) {
+        set_error("could not lock the build lock %s: %s", path, strerror(errno));
+        close(fd);
+        free(path);
+        return -1;
+    }
+    *out = (intptr_t)fd;
+#endif
+    free(path);
+    return 0;
+}
+
+/* Releases the lock by closing its file. */
+void jabr_swift_build_unlock(intptr_t handle) {
+#ifdef _WIN32
+    CloseHandle((HANDLE)handle);
+#else
+    close((int)handle);
+#endif
 }
 
 int jabr_swift_version(void) { return p_jabr_version ? p_jabr_version() : 0; }

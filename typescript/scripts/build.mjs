@@ -15,6 +15,7 @@ import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { lockBuildPrefix } from "./build-lock.mjs";
 import { findZig } from "./zig.mjs";
 
 const scriptDir = path.dirname(fileURLToPath(import.meta.url));
@@ -123,33 +124,40 @@ async function buildZig() {
     );
   }
   if (!wasiOnly) {
-    const buildStart = new Date();
-    // Keep the types the installed library records, so a narrower build never
-    // drops types other bindings sharing native/zig-out rely on (as the
-    // runtime loaders and jabr-build do).
-    let libTypes = types;
-    const record = path.join(nativeDir, "zig-out", "lib", "libjabr.types");
-    if (nativeLibPath() !== null && fs.existsSync(record)) {
-      try {
-        libTypes = normalizeTypes(`${types},${fs.readFileSync(record, "utf8").trim() || "all"}`);
-      } catch {
-        libTypes = types; // an unreadable or invalid record adds nothing
-      }
-    }
-    runZig(zigInfo.zig, ["build", "lib", `-Dtypes=${libTypes}`], "zig build lib");
-    const lib = nativeLibPath();
-    if (!lib)
-      throw new Error(
-        "Zig did not produce a shared libjabr library in native/zig-out/lib (bin on Windows)",
-      );
-    // Zig keeps a cached library's old mtime when sources were touched but not
-    // changed; date it to the build start so the loaders' freshness check holds.
+    // The build lock every Jabr binding takes, held from reading the types
+    // record until the library is dated, so no other build interleaves.
+    const unlock = await lockBuildPrefix(path.join(nativeDir, "zig-out"));
     try {
-      fs.utimesSync(lib, buildStart, buildStart);
-    } catch {
-      // Best effort: at worst the next load rebuilds (a Zig cache hit).
+      const buildStart = new Date();
+      // Keep the types the installed library records, so a narrower build never
+      // drops types other bindings sharing native/zig-out rely on (as the
+      // runtime loaders and jabr-build do).
+      let libTypes = types;
+      const record = path.join(nativeDir, "zig-out", "lib", "libjabr.types");
+      if (nativeLibPath() !== null && fs.existsSync(record)) {
+        try {
+          libTypes = normalizeTypes(`${types},${fs.readFileSync(record, "utf8").trim() || "all"}`);
+        } catch {
+          libTypes = types; // an unreadable or invalid record adds nothing
+        }
+      }
+      runZig(zigInfo.zig, ["build", "lib", `-Dtypes=${libTypes}`], "zig build lib");
+      const lib = nativeLibPath();
+      if (!lib)
+        throw new Error(
+          "Zig did not produce a shared libjabr library in native/zig-out/lib (bin on Windows)",
+        );
+      // Zig keeps a cached library's old mtime when sources were touched but not
+      // changed; date it to the build start so the loaders' freshness check holds.
+      try {
+        fs.utimesSync(lib, buildStart, buildStart);
+      } catch {
+        // Best effort: at worst the next load rebuilds (a Zig cache hit).
+      }
+      process.stderr.write(`[jabr] built ${path.relative(pkgRoot, lib)}\n`);
+    } finally {
+      unlock();
     }
-    process.stderr.write(`[jabr] built ${path.relative(pkgRoot, lib)}\n`);
   }
 }
 

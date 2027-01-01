@@ -25,7 +25,7 @@ var __copyProps = (to, from, except, desc) => {
 };
 var __toCommonJS = (mod) => __copyProps(__defProp({}, "__esModule", { value: true }), mod);
 
-// typescript/src/errors.ts
+// src/errors.ts
 function statusName(code) {
   switch (code) {
     case 0:
@@ -74,7 +74,7 @@ function checkStatus(code, what, info = 0) {
 }
 var JabrError, NativeUnavailable, DimensionMismatch, InvalidArgument, InvalidThreadCount, OutOfMemory, LinAlgError, SingularError, PosDefError, ConvergenceError;
 var init_errors = __esm({
-  "typescript/src/errors.ts"() {
+  "src/errors.ts"() {
     "use strict";
     JabrError = class extends Error {
       constructor(message) {
@@ -109,7 +109,7 @@ var init_errors = __esm({
   }
 });
 
-// typescript/src/types.ts
+// src/types.ts
 function isComplex(tag) {
   return tag === "c32" || tag === "c64";
 }
@@ -326,14 +326,14 @@ function normalizeOp(value, fallback = "N") {
 }
 var SUPPORTED_DTYPES;
 var init_types = __esm({
-  "typescript/src/types.ts"() {
+  "src/types.ts"() {
     "use strict";
     init_errors();
     SUPPORTED_DTYPES = ["f32", "f64", "c32", "c64"];
   }
 });
 
-// typescript/src/abi.ts
+// src/abi.ts
 var abi_exports = {};
 __export(abi_exports, {
   ABI: () => ABI,
@@ -407,7 +407,7 @@ function statusError(code, what, info = 0) {
 }
 var WasmRuntime, koffiState, NativeRuntime, ABI_VERSION, ABI;
 var init_abi = __esm({
-  "typescript/src/abi.ts"() {
+  "src/abi.ts"() {
     "use strict";
     init_types();
     init_errors();
@@ -1497,7 +1497,7 @@ var init_abi = __esm({
   }
 });
 
-// typescript/src/index.ts
+// src/index.ts
 var index_exports = {};
 __export(index_exports, {
   BLAS: () => BLAS,
@@ -1570,12 +1570,12 @@ __export(index_exports, {
 });
 module.exports = __toCommonJS(index_exports);
 
-// typescript/src/jabr.ts
+// src/jabr.ts
 init_abi();
 init_errors();
 init_types();
 
-// typescript/src/matrix.ts
+// src/matrix.ts
 init_types();
 init_errors();
 function layoutCode(layout) {
@@ -2578,11 +2578,11 @@ function copyAsDtypeVector(src, dtype, owner) {
   return out;
 }
 
-// typescript/src/blas.ts
+// src/blas.ts
 init_types();
 init_errors();
 
-// typescript/src/packed.ts
+// src/packed.ts
 init_types();
 init_errors();
 function packedLength(n) {
@@ -2942,7 +2942,7 @@ function rankUpdate(owner, P, x, yOrOptions, maybeOptions) {
   return P;
 }
 
-// typescript/src/blas.ts
+// src/blas.ts
 function parseOp(value, fallback = "N") {
   if (value === void 0) return fallback;
   if (typeof value === "boolean") return value ? "T" : "N";
@@ -3877,7 +3877,7 @@ function createBLAS(owner) {
   return blas;
 }
 
-// typescript/src/numpy.ts
+// src/numpy.ts
 init_types();
 init_errors();
 var isTyped = (x) => x instanceof Float32Array || x instanceof Float64Array || x instanceof Int32Array || x instanceof Uint32Array || x instanceof Int8Array || x instanceof Uint8Array || x instanceof Uint16Array || x instanceof BigInt64Array || x instanceof BigUint64Array;
@@ -5298,7 +5298,7 @@ function createNumpy(owner) {
   return new NumpyAPI(owner);
 }
 
-// typescript/src/sparse.ts
+// src/sparse.ts
 init_types();
 init_errors();
 function checkDtype2(dtype) {
@@ -5862,7 +5862,7 @@ var SparseQRFactor = class extends SparseFactorization {
   }
 };
 
-// typescript/src/jabr.ts
+// src/jabr.ts
 var import_meta = {};
 function moduleBaseUrl() {
   try {
@@ -9269,7 +9269,7 @@ async function resolveNativeLibrary(options) {
     } else {
       forcedTried = true;
       try {
-        const rebuilt = await autoBuildNative(options);
+        const rebuilt = await autoBuildNative(options, true);
         if (rebuilt && !libDirEnv) return rebuilt;
         if (!rebuilt) forcedFailure = "Zig is not installed or no Jabr native/ tree was found";
       } catch (err) {
@@ -9537,7 +9537,7 @@ async function defaultNativeTrees(fs, pathMod) {
   }
   return trees;
 }
-async function autoBuildNative(options) {
+async function autoBuildNative(options, force = false) {
   const g = globalThis;
   const env = g.process?.env ?? {};
   const nativeDirEnv = String(env.JABR_NATIVE_DIR ?? "").trim() || void 0;
@@ -9552,7 +9552,7 @@ async function autoBuildNative(options) {
   const dir = candidates.find(isNativeDir);
   if (dir === void 0) return null;
   try {
-    return await runZigBuild(zig, dir, types);
+    return await runZigBuild(zig, dir, types, force);
   } catch (err) {
     if (err instanceof NativeUnavailable) return null;
     if (err instanceof RequestedZigError) throw err;
@@ -9674,7 +9674,187 @@ async function pathLookup(name) {
   }
   return void 0;
 }
-async function runZigBuild(requestedZig, nativeDir, types) {
+async function runZigBuild(requestedZig, nativeDir, types, force = false) {
+  const set = typeSet(types);
+  if (!set) throw new InvalidArgument(`invalid scalar type list ${JSON.stringify(types)}`);
+  const fs = await importNodeFs();
+  const pathMod = await importNodePath();
+  if (!fs || !pathMod?.resolve) throw new JabrError("building libjabr needs node:fs and node:path");
+  const prefix = pathMod.resolve(nativeDir, "zig-out");
+  return withBuildLock(prefix, async () => {
+    if (!force) {
+      const lib = installedLib(fs, pathMod, nativeDir);
+      if (lib && checkBuiltLib(fs, pathMod, lib, types) === "ok") return lib;
+    }
+    return zigBuildLib(requestedZig, nativeDir, set);
+  });
+}
+var buildQueue = Promise.resolve();
+async function withBuildLock(prefix, fn) {
+  const previous = buildQueue;
+  let done;
+  buildQueue = new Promise((resolve) => done = resolve);
+  try {
+    await previous;
+    const unlock = await lockBuildPrefix(prefix);
+    try {
+      return await fn();
+    } finally {
+      unlock();
+    }
+  } finally {
+    done();
+  }
+}
+var lockApi = null;
+function buildLockApi(koffi, os) {
+  if (lockApi) return lockApi;
+  if (os === "win32") {
+    const k32 = koffi.load("kernel32.dll");
+    lockApi = {
+      win: {
+        CreateFileW: k32.func(
+          "intptr_t __stdcall CreateFileW(const char16_t *name, uint32_t access, uint32_t share, void *security, uint32_t disposition, uint32_t flags, intptr_t templ)"
+        ),
+        // The OVERLAPPED argument is passed as a zeroed buffer (offset 0).
+        LockFileEx: k32.func(
+          "int __stdcall LockFileEx(intptr_t file, uint32_t flags, uint32_t reserved, uint32_t lenLow, uint32_t lenHigh, void *overlapped)"
+        ),
+        CloseHandle: k32.func("int __stdcall CloseHandle(intptr_t h)"),
+        GetLastError: k32.func("uint32_t __stdcall GetLastError()")
+      }
+    };
+    return lockApi;
+  }
+  const names = os === "darwin" ? ["/usr/lib/libSystem.B.dylib", "libSystem.B.dylib"] : ["libc.so.6", "libc.so", "libc.so.7"];
+  let libc = null;
+  const errors = [];
+  for (const name of names) {
+    try {
+      libc = koffi.load(name);
+      break;
+    } catch (err) {
+      errors.push(`${name}: ${String(err?.message ?? err)}`);
+    }
+  }
+  if (!libc) throw new Error(`could not load the C library (${errors.join("; ")})`);
+  const offT = os === "linux" || os === "android" ? "long" : "int64_t";
+  lockApi = { posix: { lockf: libc.func(`int lockf(int fd, int cmd, ${offT} len)`) } };
+  return lockApi;
+}
+function callAsync(f, ...args) {
+  return new Promise(
+    (resolve, reject) => f.async(...args, (err, res) => err ? reject(err) : resolve(res))
+  );
+}
+async function lockBuildPrefix(prefix) {
+  const g = globalThis;
+  const fs = await importNodeFs();
+  const pathMod = await importNodePath();
+  const file = pathMod.join(prefix, ".jabr-build.lock");
+  const fail = (why) => {
+    throw new JabrError(
+      `cannot take the build lock ${file}, which keeps concurrent libjabr builds apart: ${why}`
+    );
+  };
+  let koffi;
+  try {
+    koffi = (await (await Promise.resolve().then(() => (init_abi(), abi_exports))).getKoffi()).koffi;
+  } catch (err) {
+    fail(`it needs Koffi (npm/pnpm/yarn/bun add koffi): ${String(err?.message ?? err)}`);
+  }
+  const os = detectOs();
+  let api;
+  try {
+    api = buildLockApi(koffi, os);
+    fs.mkdirSync(prefix, { recursive: true });
+  } catch (err) {
+    return fail(String(err?.message ?? err));
+  }
+  const waiting = () => {
+    const line = `jabr: waiting for another build in ${prefix}
+`;
+    if (g.process?.stderr?.write) g.process.stderr.write(line);
+    else g.console?.error?.(line.trimEnd());
+  };
+  const poll = !!g.Bun;
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  if (api.win) {
+    const w = api.win;
+    const GENERIC_READ_WRITE = 3221225472;
+    const SHARE_READ_WRITE = 1 | 2;
+    const OPEN_ALWAYS = 4;
+    const LOCKFILE_FAIL_IMMEDIATELY = 1;
+    const LOCKFILE_EXCLUSIVE_LOCK = 2;
+    const ERROR_LOCK_VIOLATION = 33;
+    const h = w.CreateFileW(file, GENERIC_READ_WRITE, SHARE_READ_WRITE, null, OPEN_ALWAYS, 128, 0);
+    if (Number(h) === -1) fail(`CreateFileW failed (error ${w.GetLastError()})`);
+    const overlapped = new Uint8Array(32);
+    const lock = (flags) => w.LockFileEx(h, flags, 0, 1, 0, overlapped);
+    try {
+      if (!lock(LOCKFILE_EXCLUSIVE_LOCK | LOCKFILE_FAIL_IMMEDIATELY)) {
+        waiting();
+        if (poll) {
+          for (; ; ) {
+            await sleep(200);
+            if (lock(LOCKFILE_EXCLUSIVE_LOCK | LOCKFILE_FAIL_IMMEDIATELY)) break;
+            const again = w.GetLastError();
+            if (again !== ERROR_LOCK_VIOLATION) fail(`LockFileEx failed (error ${again})`);
+          }
+        } else if (!await callAsync(w.LockFileEx, h, LOCKFILE_EXCLUSIVE_LOCK, 0, 1, 0, overlapped)) {
+          fail("LockFileEx failed");
+        }
+      }
+    } catch (err) {
+      w.CloseHandle(h);
+      throw err;
+    }
+    return () => void w.CloseHandle(h);
+  }
+  const { lockf } = api.posix;
+  const F_LOCK = 1;
+  const F_TLOCK = 2;
+  const errno = koffi.os?.errno ?? {};
+  const busy = (e) => e === errno.EACCES || e === errno.EAGAIN;
+  let fd;
+  try {
+    fd = fs.openSync(file, fs.constants.O_RDWR | fs.constants.O_CREAT, 438);
+  } catch (err) {
+    return fail(String(err?.message ?? err));
+  }
+  try {
+    if (lockf(fd, F_TLOCK, 1) !== 0) {
+      const e = koffi.errno();
+      if (!busy(e)) fail(`lockf failed (errno ${e})`);
+      waiting();
+      if (poll) {
+        for (; ; ) {
+          await sleep(200);
+          if (lockf(fd, F_TLOCK, 1) === 0) break;
+          const again = koffi.errno();
+          if (!busy(again)) fail(`lockf failed (errno ${again})`);
+        }
+      } else if (await callAsync(lockf, fd, F_LOCK, 1) !== 0) {
+        fail("lockf failed");
+      }
+    }
+  } catch (err) {
+    fs.closeSync(fd);
+    throw err;
+  }
+  return () => fs.closeSync(fd);
+}
+function installedLib(fs, pathMod, nativeDir) {
+  const os = detectOs();
+  const names = os === "win32" ? ["jabr.dll", "libjabr.dll"] : os === "darwin" ? ["libjabr.dylib", "libjabr.so"] : ["libjabr.so"];
+  const sub = os === "win32" ? "bin" : "lib";
+  for (const name of names) {
+    const p = pathMod.resolve(nativeDir, "zig-out", sub, name);
+    if (fs.existsSync(p)) return p;
+  }
+  return null;
+}
+async function zigBuildLib(requestedZig, nativeDir, set) {
   const g = globalThis;
   const explicitZig = requestedZig !== void 0;
   let zig = requestedZig ?? await pinnedZig(nativeDir) ?? "zig";
@@ -9683,13 +9863,11 @@ async function runZigBuild(requestedZig, nativeDir, types) {
     const pm = await importNodePath();
     if (pm?.resolve) zig = pm.resolve(zig);
   }
-  const set = typeSet(types);
-  if (!set) throw new InvalidArgument(`invalid scalar type list ${JSON.stringify(types)}`);
   try {
     const fsMod = await importNodeFs();
     const pm = await importNodePath();
-    const sub2 = detectOs() === "win32" ? "bin" : "lib";
-    const installed = fsMod && pm?.join && nativeLibNames().some((n) => fsMod.existsSync(pm.join(nativeDir, "zig-out", sub2, n)));
+    const sub = detectOs() === "win32" ? "bin" : "lib";
+    const installed = fsMod && pm?.join && nativeLibNames().some((n) => fsMod.existsSync(pm.join(nativeDir, "zig-out", sub, n)));
     if (installed) {
       const record = String(
         fsMod.readFileSync(pm.join(nativeDir, "zig-out", "lib", "libjabr.types"))
@@ -9774,25 +9952,20 @@ async function runZigBuild(requestedZig, nativeDir, types) {
       `\`${zig} ${args.join(" ")}\` failed in ${nativeDir} (exit code ${status})` + await zigTooOld(zig) + (detail ? `: ${detail}` : "")
     );
   }
-  const os = detectOs();
-  const names = os === "win32" ? ["jabr.dll", "libjabr.dll"] : os === "darwin" ? ["libjabr.dylib", "libjabr.so"] : ["libjabr.so"];
   const fs = await importNodeFs();
   const pathMod = await importNodePath();
-  const sub = os === "win32" ? "bin" : "lib";
-  for (const name of names) {
-    const p = pathMod?.join ? pathMod.join(nativeDir, "zig-out", sub, name) : `${nativeDir}/zig-out/${sub}/${name}`;
-    if (fs.existsSync(p)) {
-      try {
-        fs.utimesSync(p, buildStart, buildStart);
-      } catch {
-      }
-      return pathMod?.resolve ? pathMod.resolve(p) : p;
+  const lib = installedLib(fs, pathMod, nativeDir);
+  if (lib) {
+    try {
+      fs.utimesSync(lib, buildStart, buildStart);
+    } catch {
     }
+    return lib;
   }
   throw new JabrError(`\`${zig} build lib\` succeeded but produced no libjabr in ${nativeDir}`);
 }
 
-// typescript/src/index.ts
+// src/index.ts
 init_errors();
 init_types();
 // Annotate the CommonJS export names for ESM import in node:

@@ -408,6 +408,52 @@ func findBuiltLib(nativeDir string) string {
 	return ""
 }
 
+// lockedBuild builds libjabr in nativeDir under the build lock every binding
+// takes on zig-out (see buildlock_*.go). A process that waited for another
+// one checks again with the library and types record as they are now, and
+// skips the build when that one already produced what is needed. Load holds
+// libMu, so goroutines of this process never build at once (fcntl locks
+// belong to the process).
+func lockedBuild(nativeDir, spec string, force bool) error {
+	unlock, err := lockBuildPrefix(filepath.Join(nativeDir, "zig-out"))
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	lib := findBuiltLib(nativeDir)
+	if lib != "" && !force && libUsable(nativeDir, lib, spec) {
+		return nil
+	}
+	return buildNative(nativeDir, buildSpec(nativeDir, lib, spec))
+}
+
+// lockBuildPrefix takes the cross-process build lock for the Zig install
+// prefix: an exclusive lock on byte 0 of <prefix>/.jabr-build.lock, a POSIX
+// record lock (never flock, which Linux keeps apart from the fcntl locks
+// Java can take) or LockFileEx on Windows. If the lock is busy it says so on
+// stderr and waits, with no timeout: the OS releases it when the holder
+// exits. The file is never deleted. The returned func releases the lock.
+func lockBuildPrefix(prefix string) (func(), error) {
+	path := filepath.Join(prefix, ".jabr-build.lock")
+	if err := os.MkdirAll(prefix, 0o777); err != nil {
+		return nil, fmt.Errorf("cannot create the build lock %s: %w", path, err)
+	}
+	f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE, 0o666)
+	if err != nil {
+		return nil, fmt.Errorf("cannot open the build lock %s: %w", path, err)
+	}
+	ok, err := lockFileByte(f, false)
+	if err == nil && !ok {
+		fmt.Fprintf(os.Stderr, "jabr: waiting for another build in %s\n", prefix)
+		_, err = lockFileByte(f, true)
+	}
+	if err != nil {
+		f.Close()
+		return nil, fmt.Errorf("cannot lock %s: %w", path, err)
+	}
+	return func() { f.Close() }, nil
+}
+
 func resolveLibrary() (string, error) {
 	if p := strings.TrimSpace(os.Getenv("JABR_LIB")); p != "" {
 		st, err := os.Stat(p)
@@ -465,7 +511,7 @@ func resolveLibrary() (string, error) {
 		}
 	}
 	if autoBuild && needsBuild {
-		buildErr := buildNative(nativeDir, buildSpec(nativeDir, lib, spec))
+		buildErr := lockedBuild(nativeDir, spec, forceRebuild)
 		if buildErr != nil {
 			// A bad JABR_ZIG is reported as is: the setting needs fixing,
 			// not the automatic build.

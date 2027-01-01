@@ -620,20 +620,12 @@ def _find_and_load_shared(env_path=None):
             except ValueError as exc:
                 raise OSError(str(exc)) from exc
         if auto_build and needs_build:
-            # Keep every type the existing library exports, so a rebuild never
-            # drops types another binding sharing native/ relies on.
-            build_types = explicit_types
-            if explicit_types and lib.is_file():
-                try:
-                    have = _build.record_types(_build.marker_path(native))
-                    want = set(_build.normalize_types(explicit_types).split(","))
-                    build_types = _build.normalize_types(",".join(sorted(have | want)))
-                except (OSError, ValueError):
-                    build_types = explicit_types
             try:
+                # keep: every type the existing library exports is built too
+                # (read under the build lock), so a rebuild never drops types
+                # another binding sharing native/ relies on.
                 built = _build.build_library(
-                    types=build_types,
-                    force=force_rebuild or not lib.is_file(),
+                    types=explicit_types, force=force_rebuild, keep=True
                 )
                 lib = Path(built)
             except _build.RequestedZigError as exc:

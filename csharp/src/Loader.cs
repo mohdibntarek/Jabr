@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Runtime.InteropServices;
 using System.Text;
 
 namespace Jabr;
@@ -378,6 +379,114 @@ internal static class Loader
         return lib;
     }
 
+    // Cross-process lock around checking and building the library, shared by
+    // every Jabr binding: an exclusive lock on byte 0 of
+    // <prefix>/.jabr-build.lock. On Unix it is a POSIX record lock (fcntl,
+    // through lockf), as the other bindings take; FileStream.Lock is not used
+    // there because it throws on macOS, and the flock FileStream takes on
+    // open interacts with fcntl locks on macOS and NFS. On Windows it is
+    // FileStream.Lock (LockFile). The OS drops the lock when the holder exits,
+    // so there is no timeout; Dispose releases it. The file is never
+    // truncated or deleted. Locks belong to the process, not a thread:
+    // EnsureLibrary only runs under Native's Gate lock.
+    private sealed class BuildLock : IDisposable
+    {
+        private const int F_LOCK = 1, F_TLOCK = 2; // the same on Linux and macOS
+        private const int O_RDWR = 2, ENOENT = 2, EINTR = 4, EACCES = 13;
+        private static int EAGAIN => OperatingSystem.IsLinux() ? 11 : 35;
+
+        // open is variadic; without O_CREAT its mode argument is never read.
+        [DllImport("libc", EntryPoint = "open", SetLastError = true)]
+        private static extern int Open([MarshalAs(UnmanagedType.LPUTF8Str)] string path, int flags);
+
+        [DllImport("libc", EntryPoint = "lockf", SetLastError = true)]
+        private static extern int Lockf(int fd, int cmd, nint len);
+
+        [DllImport("libc", EntryPoint = "close")]
+        private static extern int Close(int fd);
+
+        private readonly FileStream? _stream; // Windows
+        private int _fd = -1; // Unix
+
+        internal BuildLock(string prefix)
+        {
+            var path = Path.Combine(prefix, ".jabr-build.lock");
+            try
+            {
+                Directory.CreateDirectory(prefix);
+                if (OperatingSystem.IsWindows())
+                {
+                    _stream = new FileStream(path, FileMode.OpenOrCreate, FileAccess.ReadWrite,
+                        FileShare.ReadWrite | FileShare.Delete);
+                    var announced = false;
+                    while (true)
+                    {
+                        // LockFile fails at once (ERROR_LOCK_VIOLATION) rather
+                        // than waiting, so poll.
+                        try { _stream.Lock(0, 1); break; }
+                        catch (IOException e) when ((e.HResult & 0xFFFF) == 33)
+                        {
+                            if (!announced) Waiting(prefix);
+                            announced = true;
+                            Thread.Sleep(100);
+                        }
+                    }
+                    return;
+                }
+                // Opened without O_CREAT (see Open), so a missing file is
+                // created first. Should the brief flock that FileStream takes
+                // meet another process's lock on the file it just created,
+                // CreateNew fails and the file, which then exists, is opened.
+                while ((_fd = Open(path, O_RDWR)) < 0)
+                {
+                    var err = Marshal.GetLastPInvokeError();
+                    if (err != ENOENT) throw Failure(path, "open", err);
+                    try
+                    {
+                        new FileStream(path, FileMode.CreateNew, FileAccess.Write,
+                            FileShare.ReadWrite | FileShare.Delete).Dispose();
+                    }
+                    catch (IOException) when (File.Exists(path))
+                    {
+                        // Another process created it; open it now.
+                    }
+                }
+                // The file offset is 0, so lockf locks byte 0 alone.
+                if (Lockf(_fd, F_TLOCK, 1) != 0)
+                {
+                    var err = Marshal.GetLastPInvokeError();
+                    if (err != EACCES && err != EAGAIN && err != EINTR) throw Failure(path, "lock", err);
+                    Waiting(prefix);
+                    while (Lockf(_fd, F_LOCK, 1) != 0)
+                    {
+                        err = Marshal.GetLastPInvokeError();
+                        if (err != EINTR) throw Failure(path, "lock", err);
+                    }
+                }
+            }
+            catch (Exception e)
+            {
+                Dispose();
+                if (e is JabrException) throw;
+                throw new JabrException($"could not lock the build lock {path}: {e.Message}", inner: e);
+            }
+        }
+
+        private static void Waiting(string prefix) =>
+            Console.Error.WriteLine($"jabr: waiting for another build in {prefix}");
+
+        private static JabrException Failure(string path, string what, int errno) =>
+            new($"could not {what} the build lock {path}: {Marshal.GetPInvokeErrorMessage(errno)}");
+
+        // Closing the file releases the lock.
+        public void Dispose()
+        {
+            _stream?.Dispose();
+            if (_fd >= 0) Close(_fd);
+            _fd = -1;
+        }
+    }
+
     internal static string EnsureLibrary()
     {
         var explicitLib = Environment.GetEnvironmentVariable("JABR_LIB");
@@ -415,6 +524,13 @@ internal static class Loader
             if (force || !Usable(nativeDir, lib!, required)) needsBuild = true;
         if (autoBuild && needsBuild)
         {
+            // Held until the library is built and dated, so another process
+            // never builds in between or loads a library from another build.
+            using var buildLock = new BuildLock(Path.Combine(nativeDir, "zig-out"));
+            // Checked again under the lock: another process may have just built
+            // what is needed, and the types record may have changed.
+            lib = FindLib(BuiltLibDir(nativeDir));
+            if (lib != null && !force && Usable(nativeDir, lib, required)) return lib;
             // Keep every type the existing library exports, so a rebuild never
             // drops types another binding sharing native/ relies on.
             var built = lib == null ? null : BuiltTypes(nativeDir);

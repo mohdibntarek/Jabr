@@ -65,6 +65,9 @@ int jabr_swift_load(const char *path);
 void jabr_swift_unload(void);
 const char *jabr_swift_last_error(void);
 int jabr_swift_library_loaded(void);
+/* Cross-process build lock (see jabr_shim.c): 0 and a handle in *out, or -1. */
+int jabr_swift_build_lock(const char *prefix, intptr_t *out);
+void jabr_swift_build_unlock(intptr_t handle);
 
 int jabr_swift_version(void);
 const char *jabr_swift_status_string(int status);
