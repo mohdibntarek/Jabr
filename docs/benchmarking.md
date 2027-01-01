@@ -68,7 +68,7 @@ submitted as a pull request.
 4. Record the run (about 20 minutes on a 4-core laptop):
 
    ```sh
-   julia --startup-file=no benchmark/compare/record.jl --label="AMD Ryzen 9 7950X (desktop)"
+   julia --startup-file=no benchmark/compare/record.jl --label="AMD Ryzen 9 7950X"
    ```
 
    This runs both comparisons, writes

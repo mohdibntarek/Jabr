@@ -1,4 +1,4 @@
-# Benchmark run: Intel Core i5-1135G7 (laptop), 2026-12-30, commit 26f12aa
+# Benchmark run: Intel Core i5-1135G7, 2026-12-30, commit 26f12aa
 
 Raw data: `blas.tsv` (`compare/compare.jl`) and `factorizations.tsv`
 (`bench_dense_factorizations.jl`); machine and commit details: `run.toml`.
