@@ -162,9 +162,14 @@ duplicate rows stop with an error naming `jabr_sparse_canonicalize(A)`, which
 returns a canonical 0-based CSC list with each column sorted and duplicate rows
 summed (it also converts a row-compressed `dgRMatrix`, which the factorizations
 reject; `as(A, "CsparseMatrix")` works too). Values may be double or complex
-(logical values are rejected; use `as.double`). The values are passed to
-libjabr as is; R has no `size_t` vectors, so the index vectors are converted to
-the C ABI index type for each factorization call.
+(logical values are rejected; use `as.double`).
+
+**Copies.** The values vector is passed to libjabr as is, with no copy. The
+index vectors are the one documented exception to zero-copy in the R binding:
+R has no unsigned 64-bit (`size_t`) vectors, so `colptr` and `rowval` (R
+integer or double vectors) are converted to the C ABI index type on each
+factorization call. The conversion is O(nnz), happens inside the call and is
+freed before it returns; the factor does not keep a reference to your vectors.
 
 | Call | Factorization | Input |
 |---|---|---|
