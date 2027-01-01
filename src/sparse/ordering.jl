@@ -132,8 +132,11 @@ function _resolve_perm(
 end
 
 function _resolve_perm_uncached(S::SparseMatrixCSC, ord::Symbol, grid, grid_checked::Bool)
-    if ord == :amd || ord == :auto
+    if ord == :auto
         return _sym_amd_or_natural(S, grid, grid_checked)
+    elseif ord == :amd
+        # An explicit `:amd` is AMD: the banded/grid shortcuts are `:auto`'s.
+        return amd(S)
     elseif ord == :nd || ord == :nested_dissection
         return nested_dissection(S)
     elseif ord == :geo || ord == :geometric_nested_dissection
@@ -160,7 +163,8 @@ function _validate_ordering(ordering, perm, n::Int, allowed, msg::AbstractString
     return nothing
 end
 
-# Fill-reducing ordering for the symmetric factorizations (Cholesky/LDLᵀ): AMD
+# The `ordering = :auto` fill-reducing ordering for the symmetric
+# factorizations (Cholesky/LDLᵀ; an explicit `:amd` is plain `amd`): AMD
 # on the symmetric pattern, skipped when the natural order is already good
 # (banded / well-ordered). The "good" test is the cheap O(nnz) *envelope*
 # (skyline) of the natural order — the total distance of each row's leftmost
@@ -307,10 +311,7 @@ function _kkt_paired_perm_uncached(S::SparseMatrixCSC)
 end
 
 function _ldlt_perm(S::SparseMatrixCSC, ordering, perm)
-    if perm === nothing &&
-        ordering isa Symbol &&
-        (ordering === :amd || ordering === :auto) &&
-        _has_zero_or_missing_diag(S)
+    if perm === nothing && ordering === :auto && _has_zero_or_missing_diag(S)
         q = _kkt_paired_perm(S)
         q === nothing || return q
     end

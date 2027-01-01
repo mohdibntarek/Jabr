@@ -24,6 +24,7 @@ keeps every row). There is a single algorithm variant (no aggressive-absorption
 switch, unlike `amd`).
 """
 function colamd(A::SparseMatrixCSC; dense::Real=10.0)
+    A = _csc_form(A)
     isnan(dense) && throw(ArgumentError("colamd: dense must not be NaN"))
     tag = (:colamd, Float64(dense))
     hit = _cache_get(_COLAMD_CACHE, A, tag)

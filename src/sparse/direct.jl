@@ -698,7 +698,7 @@ perm(an::CholeskyAnalysis) = an.p
 colperm(an::CholeskyAnalysis) = an.p
 
 """
-    cholesky(A; check = true, method = :auto, ordering = :amd, perm = nothing, parallel = :auto, tol = 0.0, shift = 0.0)
+    cholesky(A; check = true, method = :auto, ordering = :auto, perm = nothing, parallel = :auto, tol = 0.0, shift = 0.0)
 
 Sparse Cholesky factorization of the symmetric positive-definite matrix `A`.
 The factor satisfies `A[perm(F), perm(F)] ≈ L * L'`; `Jabr.perm(F)` returns
@@ -724,8 +724,9 @@ the 1-based permutation `p[new] = old` actually used.
 
 # `check`
 - `true` — throw `PosDefException` if a non-positive pivot is encountered.
-- `false` — skip the check (the factor of an indefinite matrix is computed with
-  `sqrt(abs(·))` and is meaningless, but no exception is thrown).
+- `false` — return a [`FailedSparseFactor`](@ref) instead (as `LinearAlgebra`:
+  `issuccess(F)` is `false`, `F.info` is the failing pivot, and solving with it
+  throws the `PosDefException`).
 
 # `tol`
 - `0` (default) — exact factorization.
@@ -738,17 +739,23 @@ the 1-based permutation `p[new] = old` actually used.
   matrices; `0` (default) means no shift.
 
 # `ordering`
-- `:amd` (default) — approximate minimum degree (`amd`). On a structurally
-  detected regular tensor grid the lower-fill of geometric nested dissection is
-  preferred when it beats AMD by the fill margin (see `:geo`); irregular
-  patterns are unchanged.
+- `:auto` (default) — the fill-reducing heuristic: the natural order for a
+  banded (well-ordered) pattern; on a structurally detected regular tensor
+  grid, geometric nested dissection (`:geo`) for a 2-D scalar grid (one
+  unknown per node: cheaper to compute and with a better assembly tree,
+  although its fill can exceed AMD's) and for a vector-valued grid when its
+  fill beats AMD's by a 2% margin; AMD otherwise (3-D scalar grids and
+  irregular patterns). With `method = :auto` or `:blocked`, the block-FEM
+  node ordering is chosen the same way.
+- `:amd` — approximate minimum degree (`amd`) on the symmetric pattern, always
+  (the banded and grid shortcuts are `:auto`'s); with `method = :blocked`,
+  AMD of the node graph.
 - `:nd` / `:nested_dissection` — nested dissection. On a detected regular grid
   this uses the geometric variant `:geo`.
 - `:geo` / `:geometric_nested_dissection` — geometric nested dissection
   (recursive coordinate bisection); requires a detected regular grid, and
   throws otherwise.
 - `:natural` — natural column order.
-- `:auto` — alias for the default `:amd` ordering heuristic.
 - `perm` — an explicit permutation (overrides `ordering`).
 
 # `method`
@@ -816,7 +823,7 @@ function cholesky(
     };
     check::Bool=true,
     method::Symbol=:auto,
-    ordering=:amd,
+    ordering=:auto,
     perm=nothing,
     supernode_min::Int=16,
     parallel=:auto,
@@ -827,6 +834,25 @@ function cholesky(
     blas=:auto,
     _fast::Bool=true,
 )
+    # `check = false` (as `LinearAlgebra`): a failure returns a
+    # `FailedSparseFactor` (`issuccess(F) == false`) instead of throwing.
+    check || return _unchecked(PosDefException, size(A, 1), eltype(A)) do
+        return cholesky(
+            A;
+            check=true,
+            method=method,
+            ordering=ordering,
+            perm=perm,
+            supernode_min=supernode_min,
+            parallel=parallel,
+            tol=tol,
+            shift=shift,
+            relax=relax,
+            relax_fill=relax_fill,
+            blas=blas,
+            _fast=_fast,
+        )
+    end
     A isa SymmetricView && _normalize_sym_check(eltype(A), false)
     mth = _canonical_method(method)
     blas = _resolve_blas(blas)
@@ -845,7 +871,7 @@ function cholesky(
         _ZIG_CHOLESKY[] !== nothing &&
         get(ENV, "JABR_ZIG_CHOLESKY", "0") in ("1", "true", "yes") &&
         check &&
-        ordering === :amd &&
+        ordering === :auto &&
         perm === nothing &&
         supernode_min == 16 &&
         tol == 0 &&
@@ -979,7 +1005,13 @@ function cholesky(
         b = _grid_block_size(S)
         if b > 1
             return blocked_cholesky(
-                S, b; check=check, enabled=enabled, blas=blas, perm=explicit_p
+                S,
+                b;
+                check=check,
+                enabled=enabled,
+                blas=blas,
+                perm=explicit_p,
+                ordering=_ord_norm,
             )
         end
         mth = :simplicial # COV_EXCL_LINE
@@ -1008,7 +1040,7 @@ function cholesky(
             bb_c = rec[5]::Int
             relax_c = rec[7]::Bool
             if chosen_c === :blocked
-                an = _blocked_analyze(S, bb_c)
+                an = _blocked_analyze(S, bb_c; ordering=_ord_norm)
                 return blocked_cholesky(an; check=check, enabled=enabled, blas=blas)
             end
             p_c = _resolve_perm(S, ordering, perm; grid=grid_c, grid_checked=checked_c)
@@ -1043,7 +1075,13 @@ function cholesky(
                     (:blocked, nothing, false, false, Int(bd), false, false),
                 )
                 return blocked_cholesky(
-                    S, bd; check=check, enabled=enabled, blas=blas, perm=explicit_p
+                    S,
+                    bd;
+                    check=check,
+                    enabled=enabled,
+                    blas=blas,
+                    perm=explicit_p,
+                    ordering=_ord_norm,
                 )
             end
         end
@@ -1069,7 +1107,7 @@ function cholesky(
                 # supernodes is the faster threaded-path choice.
                 prefer_mtl5 = true
             else
-                an = _blocked_analyze(S, b) # COV_EXCL_LINE
+                an = _blocked_analyze(S, b; ordering=_ord_norm) # COV_EXCL_LINE
                 use_blocked = _blocked_worthwhile(an.symn)
                 if !use_blocked && selector_ok
                     use_blocked =
@@ -1146,11 +1184,12 @@ function cholesky(
 end
 
 """
-    analyze(A; ordering = :amd, perm = nothing) -> CholeskyAnalysis
+    analyze(A; ordering = :auto, perm = nothing) -> CholeskyAnalysis
 
 Perform the symbolic phase (ordering, permutation, elimination tree, symbolic
 factorization, supernode detection) once, for reuse across multiple numeric
-factorizations with the same sparsity pattern.
+factorizations with the same sparsity pattern. `ordering` is as for `ldlt`
+(`:auto` is the fill-reducing heuristic, `:amd` is plain AMD).
 
 # Custom ordering
 `perm = p` (1-based `p[new] = old`) or `ordering = p` fixes the permutation
@@ -1162,7 +1201,7 @@ and `refactorize`/`Factorize` reuse it unchanged. Invalid permutations throw
 """
 function analyze(
     A::AbstractMatrix;
-    ordering=:amd,
+    ordering=:auto,
     perm=nothing,
     supernode_min::Int=16,
     relax::Bool=false,
@@ -1177,10 +1216,12 @@ function analyze(
 end
 
 """
-    factorize(analysis, A; method = :auto, tol = 0.0, shift = 0.0)
+    factorize(analysis, A; check = true, method = :auto, tol = 0.0, shift = 0.0)
 
-Numeric Cholesky factorization reusing a precomputed `CholeskyAnalysis`. `tol`
-and `shift` mirror `cholesky` (incomplete threshold / diagonal regularization).
+Numeric Cholesky factorization reusing a precomputed `CholeskyAnalysis`.
+`check`, `tol` and `shift` mirror `cholesky` (`check = false` returns a
+`FailedSparseFactor` on failure; incomplete threshold / diagonal
+regularization).
 """
 function factorize(
     an::CholeskyAnalysis,
@@ -1192,6 +1233,18 @@ function factorize(
     shift::Real=0.0,
     blas=:auto,
 )
+    check || return _unchecked(PosDefException, size(A, 1), eltype(A)) do
+        return factorize(
+            an,
+            A;
+            check=true,
+            method=method,
+            parallel=parallel,
+            tol=tol,
+            shift=shift,
+            blas=blas,
+        )
+    end
     blas = _resolve_blas(blas)
     tol < 0 && throw(ArgumentError("tol must be nonnegative"))
     S = _normalize(A)
@@ -1249,7 +1302,7 @@ function factorize(
 end
 
 """
-    ldlt(A; method = :auto, ordering = :amd, perm = nothing, parallel = :auto, shift = 0.0)
+    ldlt(A; check = true, method = :auto, ordering = :auto, perm = nothing, parallel = :auto, shift = 0.0)
 
 Sparse LDLᵀ factorization `A ≈ L * D * L'` of a symmetric (possibly indefinite
 or quasidefinite) matrix, with `L` unit lower-triangular and `D` diagonal of
@@ -1257,17 +1310,26 @@ or quasidefinite) matrix, with `L` unit lower-triangular and `D` diagonal of
 `A[perm(F), perm(F)] ≈ L * D * L'` (or the Bunch–Kaufman pivot-augmented
 permutation when pivoting is used); `Jabr.perm(F)` exposes it.
 
+On the unpivoted backends a zero pivot throws `SingularException`; with
+`check = false` the failure returns a [`FailedSparseFactor`](@ref) instead
+(`issuccess(F) == false`), as `LinearAlgebra`. The Bunch–Kaufman backends
+factor an exactly singular matrix (the zero pivots are counted by
+`inertia(F)` and `rank(F)`), and solving with that factor throws
+`SingularException`.
+
 # `ordering` / custom order
-- `:amd` (default) — approximate minimum degree (`amd`); prefers geometric
-  nested dissection on a detected regular grid when it has lower fill. For a
-  balanced KKT/saddle-point pattern with a structurally zero constraint block,
-  pairs each constraint with an adjacent variable before ordering the condensed
-  graph, avoiding delayed pivots in the pivoted backend.
+- `:auto` (default) — the `cholesky` heuristic (natural order when banded,
+  geometric nested dissection on a detected 2-D scalar grid, and on a
+  vector-valued grid when it has lower fill, AMD otherwise). For a balanced
+  KKT/saddle-point pattern with a structurally zero constraint block, it
+  instead pairs each constraint with an adjacent variable and orders the
+  condensed graph with AMD, avoiding delayed pivots in the pivoted backend.
+- `:amd` — approximate minimum degree (`amd`) on the symmetric pattern,
+  always.
 - `:nd` / `:nested_dissection` — nested dissection (geometric on grid patterns).
 - `:geo` / `:geometric_nested_dissection` — geometric nested dissection;
   requires a detected regular grid.
 - `:natural` — natural column order.
-- `:auto` — alias for the default `:amd` ordering heuristic.
 - `perm = p` — explicit 1-based Julia permutation of length `n` with
   `p[new] = old`; overrides `ordering` and disables grid/KKT/automatic
   heuristics. `ordering = p` is an alias; `ordering = :user` / `:custom` /
@@ -1317,8 +1379,9 @@ function ldlt(
         SymmetricView{<:Any,<:SparseMatrixCSC},
         HermitianView{<:Any,<:SparseMatrixCSC},
     };
+    check::Bool=true,
     method::Symbol=:auto,
-    ordering=:amd,
+    ordering=:auto,
     perm=nothing,
     supernode_min::Int=16,
     parallel=:auto,
@@ -1327,6 +1390,20 @@ function ldlt(
     relax_fill::Real=0.3,
     blas=:auto,
 )
+    check || return _unchecked(SingularException, size(A, 1), eltype(A)) do
+        return ldlt(
+            A;
+            method=method,
+            ordering=ordering,
+            perm=perm,
+            supernode_min=supernode_min,
+            parallel=parallel,
+            shift=shift,
+            relax=relax,
+            relax_fill=relax_fill,
+            blas=blas,
+        )
+    end
     _check_parallel_method(parallel, _canonical_method(method), _LDLT_PARALLEL, "LDLᵀ")
     blas = _resolve_blas(blas)
     S = _normalize(A)
@@ -1344,11 +1421,15 @@ end
 function ldlt(
     an::CholeskyAnalysis,
     A::AbstractMatrix;
+    check::Bool=true,
     method::Symbol=:auto,
     parallel=:auto,
     shift::Real=0.0,
     blas=:auto,
 )
+    check || return _unchecked(SingularException, size(A, 1), eltype(A)) do
+        return ldlt(an, A; method=method, parallel=parallel, shift=shift, blas=blas)
+    end
     _check_parallel_method(parallel, _canonical_method(method), _LDLT_PARALLEL, "LDLᵀ")
     blas = _resolve_blas(blas)
     S = _normalize(A)
@@ -1450,10 +1531,13 @@ perm(an::LuAnalysis) = an.q
 colperm(an::LuAnalysis) = an.q
 
 """
-    lu(A; method = :auto, tol = 0.0, pivot = :full, shift = 0.0, ordering = :amd, perm = nothing, scale = true, parallel = :auto)
+    lu(A; check = true, method = :auto, tol = 0.0, pivot = :full, shift = 0.0, ordering = :amd, perm = nothing, scale = true, parallel = :auto)
 
 Sparse LU factorization of a square matrix, with `L` unit lower-triangular and
-`U` upper-triangular.
+`U` upper-triangular. A (structurally or numerically) singular matrix throws
+`SingularException`; with `check = false` the failure returns a
+[`FailedSparseFactor`](@ref) instead (`issuccess(F) == false`), as
+`LinearAlgebra`.
 
 # `method`
 - `:gilbert_peierls` — left-looking LU with partial pivoting (`A[p, q] ≈ L * U`).
@@ -1550,6 +1634,7 @@ function lu(
         SymmetricView{<:Any,<:SparseMatrixCSC},
         HermitianView{<:Any,<:SparseMatrixCSC},
     };
+    check::Bool=true,
     method::Symbol=:auto,
     tol::Real=0.0,
     pivot::Symbol=:full,
@@ -1561,6 +1646,21 @@ function lu(
     supernode_min::Int=16,
     blas=:auto,
 )
+    check || return _unchecked(SingularException, size(A, 1), eltype(A)) do
+        return lu(
+            A;
+            method=method,
+            tol=tol,
+            pivot=pivot,
+            parallel=parallel,
+            shift=shift,
+            ordering=ordering,
+            perm=perm,
+            scale=scale,
+            supernode_min=supernode_min,
+            blas=blas,
+        )
+    end
     # A symmetric/Hermitian view is materialized in O(nnz) up front (the
     # generic `SparseMatrixCSC(view)` conversion is O(n²)).
     A = _full_sparse(A)
@@ -1723,8 +1823,8 @@ end
                  tol = 0.0, ...)
 
 Numeric LU factorization reusing the column ordering precomputed by `lu_analyze`.
-The remaining keyword arguments mirror `lu` (`method`, `tol`, `pivot`, `parallel`,
-`shift`, `scale`, `supernode_min`). For `method = :klu`, the optional
+The remaining keyword arguments mirror `lu` (`check`, `method`, `tol`, `pivot`,
+`parallel`, `shift`, `scale`, `supernode_min`). For `method = :klu`, the optional
 `ordering`/`perm` keywords (1-based `p[new] = old`, validated) control the
 per-BTF-block column preference order; without them KLU uses automatic
 per-block AMD. For non-KLU methods the column ordering comes from `an.q`
@@ -1745,7 +1845,24 @@ function lu_factorize(
     blas=:auto,
     ordering=nothing,
     perm=nothing,
+    check::Bool=true,
 )
+    check || return _unchecked(SingularException, size(A, 1), eltype(A)) do
+        return lu_factorize(
+            an,
+            A;
+            method=method,
+            tol=tol,
+            pivot=pivot,
+            parallel=parallel,
+            shift=shift,
+            scale=scale,
+            supernode_min=supernode_min,
+            blas=blas,
+            ordering=ordering,
+            perm=perm,
+        )
+    end
     A = _full_sparse(A)
     # Validate `pivot` for every method (only the frontal backends consume it)
     # so a misspelled strategy is never silently ignored.
@@ -1765,13 +1882,18 @@ function lu_factorize(
         size(A, 2) == n || throw(DimensionMismatch("LU requires a square matrix"))
         an === nothing &&
             throw(ArgumentError("LU analysis is required for method = :dense"))
+        Fd = nothing
         @static if _DENSE_BACKEND_ZIG_COMPILED
             if _effective_dense_backend(eltype(A)) === :zig
-                Fz = _zig_dense_lu(A, an.q, scale, shift, pivot, blas)
-                Fz === nothing || return Fz
+                Fd = _zig_dense_lu(A, an.q, scale, shift, pivot, blas)
             end
         end
-        return _dense_lu_fast(A, an.q, scale, shift, blas)
+        Fd === nothing && (Fd = _dense_lu_fast(A, an.q, scale, shift, blas))
+        # A zero pivot throws, as on the sparse LU backends (`check = false`
+        # turns it into a `FailedSparseFactor`).
+        k = findfirst(iszero, _diag_of(Fd.U))
+        k === nothing || throw(SingularException(k))
+        return Fd
     end
     an === nothing &&
         method != :klu &&
@@ -2492,11 +2614,56 @@ explicit custom permutation `perm = p` (1-based `p[new] = old`) or
 every `R(A_new)` refactorization; `:qr` keeps the resolved static column order
 (or, for rank-revealing QR, the fixed initial order) across refactorizations.
 `A_new` must have the *same sparsity pattern* and dimensions as `A` (the
-standard `analyze`/`factorize` contract); only the values may differ.
+standard `analyze`/`factorize` contract); only the values may differ. A
+different pattern throws `ArgumentError` (`:cholesky`/`:ldlt` accept a pattern
+covered by the analyzed symbolic factor; `:lu`, `:klu` and `:qr` require the
+identical stored pattern, or a dense operand of the same size for a dense `A`).
 """
 struct Refactorization{A}
     method::Symbol
     analysis::A
+    # Stored CSC pattern of `A` for `:lu`/`:qr` (whose analyses keep only an
+    # ordering): `nothing` for the other methods, empty `colptr` for a dense `A`.
+    pattern::Union{Nothing,Tuple{Int,Int,Vector{Int},Vector{Int}}}
+end
+Refactorization(method::Symbol, analysis) = Refactorization(method, analysis, nothing)
+
+const _SparseSymView = Union{
+    SymmetricView{<:Any,<:SparseMatrixCSC},HermitianView{<:Any,<:SparseMatrixCSC}
+}
+
+# The stored pattern `(m, n, colptr, rowval)` of a sparse operand (copied), or
+# `(m, n, Int[], Int[])` for a dense one (a dense `AbstractMatrix` or a
+# dense-backed `SparseMatrixCSC`, whose zero entries are values, not pattern).
+function _refactor_pattern(A::AbstractMatrix)
+    S = A isa _SparseSymView ? _full_sparse(A) : A
+    m, n = size(S)
+    S isa SparseMatrixCSC && !S.dense && return (m, n, copy(S.colptr), copy(S.rowval))
+    return (m, n, Int[], Int[])
+end
+
+function _check_refactor_pattern(R::Refactorization, A::AbstractMatrix)
+    pat = R.pattern
+    pat === nothing && return nothing
+    m, n, cp, rv = pat
+    size(A) == (m, n) || throw(
+        DimensionMismatch(
+            "Refactorization is for a $m×$n matrix; got $(size(A, 1))×$(size(A, 2))"
+        ),
+    )
+    S = A isa _SparseSymView ? _full_sparse(A) : A
+    same = if isempty(cp)
+        !(S isa SparseMatrixCSC) || S.dense
+    else
+        S isa SparseMatrixCSC && !S.dense && S.colptr == cp && S.rowval == rv
+    end
+    same || throw(
+        ArgumentError(
+            "Refactorization: the matrix does not have the analyzed sparsity " *
+            "pattern; build a new Refactorization after changing the pattern",
+        ),
+    )
+    return nothing
 end
 
 function Refactorization(A::AbstractMatrix; method::Symbol=:cholesky, kwargs...)
@@ -2505,11 +2672,11 @@ function Refactorization(A::AbstractMatrix; method::Symbol=:cholesky, kwargs...)
     elseif method === :ldlt
         return Refactorization(:ldlt, analyze(A; kwargs...))
     elseif method === :lu
-        return Refactorization(:lu, lu_analyze(A; kwargs...))
+        return Refactorization(:lu, lu_analyze(A; kwargs...), _refactor_pattern(A))
     elseif method === :klu
         return Refactorization(:klu, klu_analyze(A; kwargs...))
     elseif method === :qr
-        return Refactorization(:qr, qr_analyze(A; kwargs...))
+        return Refactorization(:qr, qr_analyze(A; kwargs...), _refactor_pattern(A))
     else
         throw(
             ArgumentError(
@@ -2528,11 +2695,13 @@ function (R::Refactorization{<:CholeskyAnalysis})(A::AbstractMatrix; kwargs...)
     end
 end
 function (R::Refactorization{<:LuAnalysis})(A::AbstractMatrix; kwargs...)
+    _check_refactor_pattern(R, A)
     return lu_factorize(R.analysis, A; kwargs...)
 end
 function (R::Refactorization{<:KluAnalysis})(A::AbstractMatrix; kwargs...)
     return klu_factorize(R.analysis, A; kwargs...)
 end
 function (R::Refactorization{<:QrAnalysis})(A::AbstractMatrix; kwargs...)
+    _check_refactor_pattern(R, A)
     return qr_factorize(R.analysis, A; kwargs...)
 end

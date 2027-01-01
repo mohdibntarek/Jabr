@@ -280,6 +280,20 @@ Base.eltype(::Type{<:LuFactor{T}}) where {T} = T
 Base.eltype(::Type{<:KluFactor{T}}) where {T} = T
 Base.eltype(::Type{<:QrFactor{T}}) where {T} = T
 
+"""
+    Jabr.FailedSparseFactor{T}
+
+What a sparse `cholesky`, `ldlt` or `lu` returns with `check = false` when the
+factorization fails (as `LinearAlgebra`'s factors with `issuccess(F) == false`).
+`Jabr.issuccess(F)` is `false` and `F.info` is the failing pivot; every other
+use (`F \\ b`, `Jabr.ldiv!`, `det`, `Matrix(F)`, the factor properties, ...)
+throws the recorded `Jabr.PosDefException`/`Jabr.SingularException`.
+"""
+struct FailedSparseFactor{T}
+    n::Int
+    exception::Union{PosDefException,SingularException}
+end
+
 # Lazy adjoint / transpose of a factor: `F'` and `transpose(F)`. `F \ b` with
 # these wrappers solves `Aᴴ x = b` / `Aᵀ x = b` from the stored factors of `A`
 # (sparse LU and KLU; the LQ adjoint is a least-squares solve, see `lq`).

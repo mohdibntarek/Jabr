@@ -209,7 +209,8 @@ function _btf(A::SparseMatrixCSC)
     n = size(A, 1)
     size(A, 2) == n || throw(DimensionMismatch("BTF requires a square matrix"))
     imatch, jmatch = _max_matching(A)
-    all(i -> i != 0, imatch) || throw(SingularException(0))
+    # structurally singular: the factorization fails at pivot `sprank + 1`
+    all(i -> i != 0, imatch) || throw(SingularException(count(!=(0), imatch) + 1))
 
     # directed graph on columns: edge mc -> c for each nonzero A[i, c] where
     # mc = imatch[i] (the matched column of row i).
@@ -787,14 +788,23 @@ function _klu_validate_pattern(an::KluAnalysis, S::SparseMatrixCSC)
 end
 
 """
-    klu_factorize(an::KluAnalysis, A; tol = 0.0, parallel = :auto, scale = true)
+    klu_factorize(an::KluAnalysis, A; check = true, tol = 0.0, parallel = :auto, scale = true)
 
 Numeric KLU factorization reusing the BTF + per-block orderings precomputed by
-`klu_analyze`. `scale` (KLU's default sum scaling) and `tol` mirror `lu`.
+`klu_analyze`. `check` (`false` returns a `FailedSparseFactor` for a singular
+matrix), `scale` (KLU's default sum scaling) and `tol` mirror `lu`.
 """
 function klu_factorize(
-    an::KluAnalysis, A::AbstractMatrix; tol::Real=0.0, parallel=:auto, scale::Bool=true
+    an::KluAnalysis,
+    A::AbstractMatrix;
+    check::Bool=true,
+    tol::Real=0.0,
+    parallel=:auto,
+    scale::Bool=true,
 )
+    check || return _unchecked(SingularException, size(A, 1), eltype(A)) do
+        return klu_factorize(an, A; tol=tol, parallel=parallel, scale=scale)
+    end
     _resolve_serial(parallel, "KLU")
     S = A isa SparseMatrixCSC ? A : SparseMatrixCSC(A)
     S.dense && (S = SparseMatrixCSC(Matrix(S)))

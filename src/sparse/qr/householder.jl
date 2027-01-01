@@ -223,6 +223,7 @@ off-diagonal nonzero of column `k` of the Cholesky factor of `AᴴA` (0 for a
 root).
 """
 function etree_ata(A::SparseMatrixCSC)
+    A = _csc_form(A)
     n = A.n
     parent = zeros(Int, n)
     ancestor = zeros(Int, n)

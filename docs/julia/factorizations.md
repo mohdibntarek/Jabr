@@ -239,7 +239,7 @@ pivot/permutation conventions and `\`, `Jabr.ldiv!`, `Jabr.solve!` solve API.
 ```julia
 using Jabr
 A = Jabr.SparseMatrixCSC([4.0 1.0 0.0; 1.0 4.0 1.0; 0.0 1.0 4.0])
-F = Jabr.cholesky(A; ordering = :amd)        # or method=:simplicial/:supernodal...
+F = Jabr.cholesky(A; ordering = :amd)        # default :auto; or method=:simplicial/...
 x = F \ [1.0, 2.0, 3.0]
 # Symbolic reuse and refactorization
 an = Jabr.analyze(A; ordering = :amd)
@@ -260,7 +260,51 @@ reuse a task-local arena so repeated supernodal/multifrontal factorizations do
 not pay repeated allocation costs. The `LinearAlgebra` extension forwards
 `cholesky`, `ldlt`, `lu`, `qr`, `lq`, `mul!`, `rank`, and symmetric/Hermitian
 wrappers to the sparse implementations, and `det`/`logdet`/`logabsdet` for the
-square (LU, KLU, Cholesky, LDLᵀ) factors.
+square (LU, KLU, Cholesky, LDLᵀ and triangular) factors.
+
+`Jabr.issuccess(F)` (and `LinearAlgebra.issuccess`) is `true` for every
+sparse factor. As in `LinearAlgebra`, sparse `cholesky`, `ldlt`, `lu`,
+`factorize(analysis, A)`, `ldlt(analysis, A)`, `lu_factorize`, `klu_factorize`
+and the `Refactorization` plans built on them take `check = true`: a failure
+throws `Jabr.PosDefException` (Cholesky) or `Jabr.SingularException` (LDLᵀ,
+LU, including `method = :dense`).
+With `check = false` a failure instead returns a `Jabr.FailedSparseFactor`:
+`issuccess(F)` is `false`, `F.info` is the failing pivot, and every other use
+(`F \ b`, `Jabr.ldiv!`, `det`, `Matrix(F)`, `F.L`, ...) throws the recorded
+exception. The Bunch–Kaufman LDLᵀ backends (also the fallback of
+`ldlt(A; method = :auto)`) instead factor an exactly singular matrix, so that
+`Jabr.inertia(F)` and `Jabr.rank(F)` count its zero pivots; `F \ b` then
+throws `Jabr.SingularException`.
+
+```julia
+using Jabr
+A = Jabr.SparseMatrixCSC([4.0 1 0; 1 -3 1; 0 1 2])
+F = Jabr.cholesky(A; check = false)
+@assert !Jabr.issuccess(F) && F.info == 2
+```
+
+`Jabr.factorize` of a triangular sparse matrix returns a
+`Jabr.SparseTriangular`; `det`/`logabsdet` are the product of its diagonal
+(a missing diagonal entry is a zero), and `F' \ b` and `transpose(F) \ b`
+solve with the stored triangle. A dense-backed sparse matrix (such as `F.L` of
+a `method = :dense` Cholesky) works in the triangular solves and orderings
+like a sparse one.
+
+`Jabr.amd(A)` orders the symmetric structure `A + Aᵀ` (as SuiteSparse's
+`amd_order`), so a matrix storing one triangle, or an unsymmetric pattern, is
+ordered as the symmetric graph it represents. The default `ordering = :auto`
+of `cholesky`/`ldlt`/`analyze` is a heuristic: the natural order for a banded
+pattern, geometric nested dissection on a detected 2-D scalar grid (cheaper,
+with a better assembly tree, although its fill can exceed AMD's) and on a
+vector-valued grid when that has lower fill, the KKT pairing for `ldlt`, and
+AMD otherwise. An explicit `ordering = :amd` always uses AMD (with
+`method = :blocked`, AMD of the node graph).
+
+A `Refactorization` plan throws `ArgumentError` when a new matrix does not have
+the analyzed sparsity pattern: `:lu`, `:klu` and `:qr` plans require the
+identical stored pattern (or a dense operand of the same size for a dense
+analyzed matrix), and `:cholesky`/`:ldlt` plans a pattern covered by the
+analyzed symbolic factor.
 
 The triplet constructor `Jabr.SparseMatrixCSC(I, J, V, m, n)` sums duplicate
 entries. The raw CSC constructor `Jabr.SparseMatrixCSC(m, n, colptr, rowval,

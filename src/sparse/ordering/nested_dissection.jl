@@ -161,6 +161,7 @@ level-structure separator on grids (which is not planar for a 27-point
 stencil).
 """
 function nested_dissection(A::SparseMatrixCSC; min_size::Int=ND_MIN)
+    A = _csc_form(A)
     n = A.n
     g = _detect_grid(A)
     g === nothing || return geometric_nested_dissection(g; min_size=min_size)

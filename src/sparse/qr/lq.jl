@@ -202,7 +202,7 @@ end
 
 @inline function _lq_adjoint_solve!(L, y)
     if L isa SparseMatrixCSC && !L.dense
-        _solve_lower_adj!(L, y)
+        _solve_tri_adj!(L, y, false, true)
     else
         ldiv!(adjoint(lower(L)), y)
     end
@@ -314,7 +314,7 @@ function _rect_solve(
     Y = W[1:F.m, :]
     if F.L isa SparseMatrixCSC && !F.L.dense
         for c in axes(Y, 2)
-            _solve_lower_adj!(F.L, view(Y, :, c))
+            _solve_tri_adj!(F.L, view(Y, :, c), false, true)
         end
     else
         ldiv!(adjoint(lower(F.L)), Y)

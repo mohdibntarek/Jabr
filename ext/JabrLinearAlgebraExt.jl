@@ -642,6 +642,14 @@ for (op, pos) in ((:\, 2), (:/, 1))
         end
     end
 end
+# Tie-breakers with `/(x::Jabr._ZigVec, B::AbstractMatrix)` above (an adjoint or
+# transposed factorization is an `AbstractMatrix`): the factorization error.
+function Base.:/(
+    B::Jabr._ZigVec,
+    D::Union{LA.Adjoint{<:Any,<:LA.Factorization},LA.Transpose{<:Any,<:LA.Factorization}},
+)
+    return _la_numeric(/, :/, B, D)
+end
 
 # ---------------------------------------------------------------------------
 # Sparse matrix integration
@@ -679,8 +687,10 @@ const _JabrFactor = Union{
     Jabr.QrFactor,
     Jabr.SparseAdjointFactor,
     Jabr.SparseTransposeFactor,
+    Jabr.FailedSparseFactor,
 }
 LA.ldiv!(F::_JabrFactor, B::AbstractVecOrMat; kwargs...) = Jabr.ldiv!(F, B; kwargs...)
+LA.issuccess(F::_JabrFactor) = Jabr.issuccess(F)
 
 LA.rank(F::Jabr.QrFactor) = Jabr.rank(F)
 LA.rank(F::Jabr.LuFactor) = Jabr.rank(F)
@@ -702,6 +712,8 @@ const _SparseFactorDet = Union{
     Jabr.LdltBunchKaufmanFactor,
     Jabr.SimplicialFactor,
     Jabr.AbstractSupernodal,
+    Jabr.SparseTriangular,
+    Jabr.FailedSparseFactor,
 }
 LA.det(F::_SparseFactorDet) = Jabr.det(F)
 LA.logabsdet(F::_SparseFactorDet) = Jabr.logabsdet(F)
@@ -717,6 +729,12 @@ function LA.mul!(y::AbstractVector, A::_SparseMat, x::AbstractVector, α::Number
     return Jabr.mul!(y, A, x, α, β)
 end
 LA.mul!(y::AbstractVector, A::_SparseMat, x::AbstractVector) = Jabr.mul!(y, A, x)
+# Tie-breaker with the Zig-vector `mul!` above (both forward to `Jabr.mul!`).
+function LA.mul!(
+    y::Jabr.Zig.LayoutVector, A::_SparseMat, x::AbstractVector, α::Number, β::Number
+)
+    return Jabr.mul!(y, A, x, α, β)
+end
 
 # `A ± λI` stays sparse (the generic `AbstractMatrix` method would return a
 # dense `Matrix`, which Jabr's factorizations would then factor densely).

@@ -715,3 +715,135 @@ end
     @test_throws ArgumentError Jabr.cholesky(Jabr.symmetric(S, :L))
     @test_throws ArgumentError Jabr.lu(Jabr.hermitian(S, :U))
 end
+
+@testset "sparse review round 11 regressions" begin
+    # the supernodal Bunch–Kaufman LDLᴴ kept the rounding-level imaginary part of
+    # complex Hermitian 1×1 pivots, which compounded into ~1e-4 residuals
+    rng = Random.Xoshiro(11)
+    n = 200
+    B = SparseArrays.sprandn(rng, n, n, 0.3) + im * SparseArrays.sprandn(rng, n, n, 0.3)
+    K = B + B' + SparseArrays.spdiagm(0 => [(-1.0)^i * 3 for i in 1:n])
+    Kd = Matrix(K)
+    b = ComplexF64[cos(i) + im * sin(2i) for i in 1:n]
+    Fk = Jabr.ldlt(Jabr.SparseMatrixCSC(K); method=:bunch_kaufman_supernodal)
+    @test norm(Kd * (Fk \ b) - b) / norm(b) < 1e-10
+    @test all(iszero ∘ imag, Fk.Ddiag)
+
+    # `issuccess` and `check = false` as in LinearAlgebra: a failed sparse
+    # factorization returns a `FailedSparseFactor` whose uses rethrow the failure
+    Ai = Jabr.SparseMatrixCSC([4.0 1 0; 1 -3 1; 0 1 2])
+    for m in (:auto, :simplicial, :ngpeyton, :mtl5, :dense)
+        G = Jabr.cholesky(Ai; method=m, check=false)
+        @test !Jabr.issuccess(G) && !issuccess(G) && G.info == 2
+        @test_throws Jabr.PosDefException G \ ones(3)
+        @test_throws Jabr.PosDefException G.L
+        @test_throws Jabr.PosDefException Jabr.det(G)
+    end
+    @test_throws Jabr.PosDefException Jabr.cholesky(Ai)
+    @test Jabr.issuccess(Jabr.cholesky(Ai + 10I; check=false))
+    @test !Jabr.issuccess(Jabr.factorize(Jabr.analyze(Ai), Ai; check=false))
+    Sg = Jabr.SparseMatrixCSC([1.0 1 0; 1 1 0; 0 0 1])
+    @test !Jabr.issuccess(Jabr.lu(Sg; check=false))
+    @test !issuccess(lu(Sg; check=false))
+    @test !Jabr.issuccess(Jabr.ldlt(Sg; method=:simplicial, check=false))
+    Gs = Jabr.SparseMatrixCSC([4.0 1 0; 1 5 2; 0 1 6])
+    @test Jabr.issuccess(Jabr.lu(Gs)) && Jabr.issuccess(Jabr.lu(Gs)')
+    @test Jabr.issuccess(Jabr.qr(Gs)) && issuccess(Jabr.cholesky(Gs + Gs'))
+    @test issuccess(Jabr.cholesky(Jabr.colmajor([2.0 1; 1 2])))
+
+    # `det` and adjoint/transpose solves of a sparse triangular factor
+    for M in (ComplexF64[2 0 0; 1 + im 3 0; 0 2im 4], [2.0 0 0; 1 3 0; 0 2 -4])
+        for Mt in (M, copy(transpose(M)))
+            Ft = Jabr.factorize(Jabr.SparseMatrixCSC(Mt))
+            @test Ft isa Jabr.SparseTriangular
+            c = eltype(M)[1, 2, 3]
+            @test Ft' \ c ≈ Mt' \ c
+            @test transpose(Ft) \ [c 2c] ≈ transpose(Mt) \ [c 2c]
+            @test Jabr.solve!(similar(c), Ft', c) ≈ Mt' \ c
+            @test Jabr.det(Ft) ≈ det(Mt) && det(Ft) ≈ det(Mt)
+            @test all(Jabr.logabsdet(Ft) .≈ logabsdet(Mt))
+        end
+    end
+    @test_throws Jabr.SingularException Jabr.factorize(
+        Jabr.SparseMatrixCSC([1.0 0 0; 1 0 0; 0 2 3])
+    )' \ ones(3)
+
+    # a dense-backed factor `L` (dense Cholesky path) solves and orders like a
+    # sparse one (the triangular kernels read its empty CSC arrays: a wrong
+    # `SingularException`, and `amd` crashed)
+    Md = [4.0 1 0.5; 1 3 0.2; 0.5 0.2 5]
+    Ld = Jabr.cholesky(Jabr.SparseMatrixCSC(Md); method=:dense).L
+    @test Ld.dense
+    c = [1.0, 2, 3]
+    @test Ld \ c ≈ Matrix(Ld) \ c
+    @test Jabr.ldiv!(Ld, copy(c)) ≈ Matrix(Ld) \ c
+    @test Jabr.factorize(Ld) \ [c c] ≈ Matrix(Ld) \ [c c]
+    for f in (Jabr.amd, Jabr.colamd, Jabr.nested_dissection, Jabr.etree)
+        @test length(f(Ld)) == 3
+    end
+
+    # `amd` orders the symmetric structure `A + Aᵀ` of an unsymmetric pattern
+    Su = SparseArrays.sprandn(Random.Xoshiro(3), 60, 60, 0.05) + I
+    @test Jabr.amd(Jabr.SparseMatrixCSC(Su)) ==
+        Jabr.amd(Jabr.SparseMatrixCSC(abs.(Su) + abs.(Su')))
+end
+
+@testset "sparse review round 12 regressions" begin
+    # an exactly singular matrix: the Bunch–Kaufman factor (also the `:auto`
+    # replay and `factorize`) counts the zero pivot but its solve threw nothing
+    # and returned NaN
+    Sg = Jabr.SparseMatrixCSC([1.0 1 0; 1 1 0; 0 0 1])
+    for F in (Jabr.ldlt(Sg), Jabr.ldlt(Sg; method=:bunch_kaufman), Jabr.factorize(Sg))
+        @test Jabr.inertia(F) == (2, 0, 1)
+        @test_throws Jabr.SingularException F \ ones(3)
+        @test_throws Jabr.SingularException Jabr.ldiv!(F, ones(3, 2))
+    end
+    # `method = :dense` LU returned a singular factor (the other LU backends throw)
+    @test_throws Jabr.SingularException Jabr.lu(Sg; method=:dense)
+    @test !Jabr.issuccess(Jabr.lu(Sg; method=:dense, check=false))
+    # `check` reaches `lu_factorize`/`klu_factorize` (and their plans)
+    for m in (:lu, :klu)
+        R = Jabr.Refactorization(Sg; method=m)
+        @test_throws Jabr.SingularException R(Sg)
+        @test R(Sg; check=false).info == 2
+    end
+    # a structurally singular KLU failure reported `info == 0` (LinearAlgebra's
+    # success code); it is the structural rank plus one
+    Ss = Jabr.SparseMatrixCSC([1.0 1 0; 0 0 0; 0 1 1])
+    @test Jabr.lu(Ss; method=:klu, check=false).info == 3
+    @test_throws Jabr.PosDefException Jabr.inertia(Jabr.cholesky(-Sg; check=false))
+
+    # `:lu`/`:qr` plans accepted a different sparsity pattern
+    A = Jabr.SparseMatrixCSC([4.0 1 0; 1 5 2; 0 1 6])
+    A2 = Jabr.SparseMatrixCSC([4.0 1 1; 1 5 2; 0 1 6])
+    for m in (:lu, :qr)
+        R = Jabr.Refactorization(A; method=m)
+        @test R(2A) \ ones(3) ≈ (Matrix(2A) \ ones(3))
+        @test_throws ArgumentError R(A2)
+        @test_throws ArgumentError R(Matrix(A))
+        @test_throws DimensionMismatch R(Jabr.SparseMatrixCSC([1.0 0; 0 1]))
+    end
+    Rd = Jabr.Refactorization(Matrix(A); method=:lu)
+    @test Rd(Matrix(A2)) \ ones(3) ≈ Matrix(A2) \ ones(3)
+    @test_throws ArgumentError Rd(A)
+
+    # an explicit `ordering = :amd` is AMD; only `:auto` (the default) picks
+    # geometric nested dissection on a 2-D grid or the natural banded order
+    G = _sparse_lap2(12)
+    pg = Jabr.geometric_nested_dissection(G)
+    @test Jabr.perm(Jabr.cholesky(G)) == Jabr.perm(Jabr.cholesky(G; ordering=:auto)) == pg
+    @test Jabr.perm(Jabr.cholesky(G; ordering=:amd)) == Jabr.amd(G)
+    @test Jabr.perm(Jabr.ldlt(G; ordering=:amd, method=:simplicial)) == Jabr.amd(G)
+    @test Jabr.perm(Jabr.analyze(G; ordering=:amd)) == Jabr.amd(G)
+    Tb = Jabr.SparseMatrixCSC(Matrix(SymTridiagonal(fill(4.0, 30), fill(-1.0, 29))))
+    @test Jabr.perm(Jabr.cholesky(Tb)) == 1:30
+    @test Jabr.perm(Jabr.cholesky(Tb; ordering=:amd)) == Jabr.amd(Tb)
+    # the blocked backend honors the ordering of the node graph
+    Bm = kron(Matrix(_sparse_lap2(4)), [3.0 1; 1 3])
+    B = Jabr.SparseMatrixCSC(Bm)
+    for o in (:auto, :amd, :natural)
+        F = Jabr.cholesky(B; method=:blocked, ordering=o)
+        @test Bm * (F \ ones(32)) ≈ ones(32)
+    end
+    @test Jabr.perm(Jabr.cholesky(B; method=:blocked, ordering=:natural)) == 1:32
+end

@@ -19,6 +19,7 @@ for FT in (
     :KluFactor,
     :(_SparseAdjOrTrans{<:Any,<:Union{LuFactor,KluFactor}}),
     :(SparseTransposeFactor{<:Any,<:AbstractNativeLinearAlgebra}),
+    :(_SparseAdjOrTrans{<:Any,<:SparseTriangular}),
 )
     @eval function solve!(x::AbstractVecOrMat, F::$FT, b::AbstractVecOrMat; kwargs...)
         if x isa AbstractVector

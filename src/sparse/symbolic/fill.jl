@@ -95,6 +95,7 @@ function symbolic(
 )
     n = size(A, 1)
     size(A, 2) == n || throw(DimensionMismatch("symbolic requires a square matrix"))
+    A = _csc_form(A)
     tag = (supernode_min, relax, Float64(relax_fill))
     hit = _cache_get(_SYMBOLIC_CACHE, A, tag)
     hit !== nothing && return hit::SymbolicFactor

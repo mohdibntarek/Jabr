@@ -41,6 +41,27 @@ function _perm_sign(p::AbstractVector{<:Integer})
     return s
 end
 
+# --- status --------------------------------------------------------------------
+
+# `issuccess(F)` (as `LinearAlgebra`): a sparse factor is only returned once the
+# factorization has succeeded; with `check = false` a failure returns a
+# `FailedSparseFactor` instead of throwing.
+function issuccess(
+    ::Union{
+        AbstractNativeLinearAlgebra,
+        LuFactor,
+        KluFactor,
+        QrFactor,
+        LqFactor,
+        WideQrFactor,
+        SparseTriangular,
+    },
+)
+    return true
+end
+issuccess(F::_SparseAdjOrTrans) = issuccess(parent(F))
+issuccess(::FailedSparseFactor) = false
+
 # --- determinant -------------------------------------------------------------
 
 # log|det| and sign for the square factorizations (Cholesky/LDLᵀ/LU). Returns

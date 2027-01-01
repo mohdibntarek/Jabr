@@ -2433,6 +2433,12 @@ end
 
 function ldlt!(A::AbstractMatrix; kwargs...)
     F = ldlt(A; kwargs...)
+    F isa LDLTFactor || throw(
+        ArgumentError(
+            "ldlt! overwrites a dense matrix with its LDLᵀ factor; $(typeof(A)) " *
+            "factors to a $(nameof(typeof(F))), so use ldlt(A) instead",
+        ),
+    )
     n = size(A, 1)
     @inbounds for j in 1:n, i in 1:n
         A[i, j] = F.Lmat[i, j]

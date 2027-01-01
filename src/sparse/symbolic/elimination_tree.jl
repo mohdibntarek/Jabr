@@ -9,6 +9,7 @@ the Cholesky factor (0 denotes a root). The caller must pass the *symmetric*
 structure (e.g. `_symmetricize(A)`); only `i < j` entries are read.
 """
 function etree(A::SparseMatrixCSC)
+    A = _csc_form(A)
     n = size(A, 2)
     colptr = A.colptr
     rowval = A.rowval
