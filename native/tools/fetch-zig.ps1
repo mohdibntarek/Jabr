@@ -135,7 +135,12 @@ try {
     try {
         $list = (Invoke-WebRequest -UseBasicParsing -TimeoutSec 60 -Uri 'https://ziglang.org/download/community-mirrors.txt').Content
         if ($list -is [byte[]]) { $list = [Text.Encoding]::UTF8.GetString($list) }
-        $sources = @($list -split "`n" | ForEach-Object { $_.Trim() } | Where-Object { $_ -like 'https://*' } | Get-Random -Count ([int]::MaxValue) | ForEach-Object { "$_/$archive" + '?source=jabr' })
+        $mirrors = @($list -split "`n" | ForEach-Object { $_.Trim() } | Where-Object { $_ -like 'https://*' })
+        # Only a non-empty list is shuffled: in PowerShell 7, Get-Random
+        # -Count without pipeline input generates that many random numbers.
+        if ($mirrors.Count -gt 0) {
+            $sources = @($mirrors | Get-Random -Count $mirrors.Count | ForEach-Object { "$_/$archive" + '?source=jabr' })
+        }
     } catch { }
     $sources += "https://ziglang.org/download/$version/$archive"
 

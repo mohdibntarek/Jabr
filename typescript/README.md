@@ -18,8 +18,9 @@ npm install .                 # or: pnpm add ., yarn add ., bun add .
 npm pack
 npm install ./jabr-0.1.0.tgz
 
-# Rebuild the WASM module and native libjabr with Zig 0.17+, and the JS/TS
-# bundles and declarations (uses the checked-in artifacts if Zig is absent):
+# Rebuild the WASM module and native libjabr with the pinned Zig (downloaded
+# once), and the JS/TS bundles and declarations (the checked-in artifacts are
+# kept only with JABR_ZIG_DOWNLOAD=0 and no Zig 0.17+ on PATH):
 npm run build
 ```
 
@@ -46,12 +47,12 @@ pthread worker pool for multithreaded BLAS-3/factorization work. In `"auto"`
 mode, browsers/workers use the bundled WASI module, while server runtimes
 prefer the native library and fall back to WASI when none is found or Koffi
 is missing (other errors, such as an invalid `JABR_*` setting, are thrown). If
-backend mode cannot find libjabr and Zig is installed, it builds it
-automatically (`zig build lib`) just like Julia's `compile_zig` preference;
-set
-`autoBuild: false` or `library: "/path/to/libjabr.so"` (or `JABR_LIB`) to
+backend mode cannot find libjabr, it builds it automatically (`zig build lib`,
+with the pinned Zig release, downloaded once and checked against its SHA-256)
+just like Julia's `compile_zig` preference; a failed build or download is an
+error, not a WASI fallback; set `autoBuild: false` or `library: "/path/to/libjabr.so"` (or `JABR_LIB`) to
 control it. Environment variables mirror the other wrappers:
-`JABR_TYPES`, `JABR_ZIG`, `JABR_LIB`, `JABR_AUTO_BUILD=0`,
+`JABR_TYPES`, `JABR_ZIG`, `JABR_ZIG_DOWNLOAD=0`, `JABR_LIB`, `JABR_AUTO_BUILD=0`,
 `JABR_REBUILD=1`, `JABR_NATIVE_DIR`, and `JABR_LIB_DIR`. Rebuild both the
 WASI module and native library later with
 `jabr-build --types all` (or `npm run jabr-build -- --types all`). In bundler-based frontends, pass the WASM asset explicitly:

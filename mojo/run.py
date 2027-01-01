@@ -102,7 +102,9 @@ def pinned_zig(native):
             "to a Zig 0.17+ binary"
         )
     try:
-        proc = subprocess.run(cmd, stdout=subprocess.PIPE)
+        # No stdin: Windows PowerShell can wait forever on an inherited one
+        # that stays open (a pipe from the parent process).
+        proc = subprocess.run(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE)
     except OSError as exc:
         raise SystemExit(f"could not run {script}: {exc}")
     if proc.returncode == 3:

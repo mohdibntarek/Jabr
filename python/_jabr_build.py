@@ -204,7 +204,9 @@ def _fetch_zig(native: Path):
         cmd = ["/bin/sh", str(script)]
     if not script.is_file():
         raise RuntimeError(f"{script}, which provides the pinned Zig, is missing")
-    proc = subprocess.run(cmd, stdout=subprocess.PIPE)
+    # No stdin: Windows PowerShell can wait forever on an inherited one that
+    # stays open (a pipe from the parent process).
+    proc = subprocess.run(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE)
     if proc.returncode == 3:
         return None
     # fetch-zig.ps1 writes UTF-8; fetch-zig.sh prints the path's raw bytes,

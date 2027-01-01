@@ -305,6 +305,9 @@ def fetch_zig(native, verbose=True):
     try:
         proc = subprocess.run(
             cmd,
+            # No stdin: Windows PowerShell can wait forever on an inherited
+            # one that stays open (e.g. a Jupyter kernel's stdin pipe).
+            stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE,
             stderr=None if verbose else subprocess.PIPE,
         )

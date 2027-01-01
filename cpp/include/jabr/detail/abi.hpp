@@ -472,6 +472,37 @@ inline std::string shell_quote(const std::string& s) {
 #endif
 }
 
+#ifdef _WIN32
+// A path as cmd.exe reads it: _popen passes the command in the ANSI code
+// page, but path::string() encodes differently between standard libraries
+// (UTF-8 in MinGW's libstdc++), so the UTF-16 path is converted; a path that
+// code page cannot spell is refused rather than run mangled.
+inline std::string cmd_path(const std::wstring& wide, const std::string& what,
+                            const std::string& advice) {
+    std::string out;
+    if (wide.empty())
+        return out;
+    // With the system-wide UTF-8 setting the code page is UTF-8 already, for
+    // which WideCharToMultiByte takes neither WC_NO_BEST_FIT_CHARS nor the
+    // lossy flag (WC_ERR_INVALID_CHARS refuses unpaired surrogates instead).
+    const UINT cp = GetACP() == CP_UTF8 ? CP_UTF8 : CP_ACP;
+    const DWORD flags = cp == CP_UTF8 ? WC_ERR_INVALID_CHARS : WC_NO_BEST_FIT_CHARS;
+    BOOL lossy = FALSE;
+    const int len = WideCharToMultiByte(cp, flags, wide.data(), static_cast<int>(wide.size()),
+                                        nullptr, 0, nullptr, cp == CP_UTF8 ? nullptr : &lossy);
+    if (len <= 0 || lossy)
+        throw Error("load", Status::InvalidArgument, 0,
+                    what +
+                        " cannot be written in this system's code page, which the C++ "
+                        "binding runs Zig through; " +
+                        advice);
+    out.assign(static_cast<std::size_t>(len), '\0');
+    WideCharToMultiByte(cp, flags, wide.data(), static_cast<int>(wide.size()), out.data(), len,
+                        nullptr, nullptr);
+    return out;
+}
+#endif
+
 struct CommandResult {
     int exit_code;
     std::string output;
@@ -560,9 +591,13 @@ inline std::string pinned_zig(const std::filesystem::path& native) {
     // The outer quotes are for cmd.exe, which strips the first and last quote
     // of a command that starts with one. No stdin: Windows PowerShell can wait
     // forever on an inherited one that stays open.
-    const std::string cmd = "\"" + shell_quote(powershell) +
-                            " -NoProfile -NonInteractive -ExecutionPolicy Bypass -File " +
-                            shell_quote(script.string()) + " < NUL\"";
+    const std::string cmd =
+        "\"" + shell_quote(powershell) +
+        " -NoProfile -NonInteractive -ExecutionPolicy Bypass -File " +
+        shell_quote(cmd_path(script.wstring(), "Jabr's native directory",
+                             "move it to a directory with a plainer name, or set JABR_ZIG to "
+                             "an installed Zig 0.17+")) +
+        " < NUL\"";
 #else
     const auto script = tools / "fetch-zig.sh";
     // /bin/sh (the shell popen itself runs), not `sh` looked up on a PATH
@@ -598,23 +633,9 @@ inline std::string pinned_zig(const std::filesystem::path& native) {
     std::wstring wide(static_cast<std::size_t>(wide_len), L'\0');
     MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path.data(), static_cast<int>(path.size()),
                         wide.data(), wide_len);
-    // With the system-wide UTF-8 setting the code page is UTF-8 already (and
-    // WideCharToMultiByte rejects the flags below for it).
-    std::string zig = path;
-    if (GetACP() != CP_UTF8) {
-        BOOL lossy = FALSE;
-        const int ansi_len = WideCharToMultiByte(CP_ACP, WC_NO_BEST_FIT_CHARS, wide.data(),
-                                                 wide_len, nullptr, 0, nullptr, &lossy);
-        if (ansi_len <= 0 || lossy)
-            throw Error("load", Status::InvalidArgument, 0,
-                        "the pinned Zig's path " + path +
-                            " cannot be written in this system's code page, which the C++ "
-                            "binding runs Zig through; set JABR_CACHE_DIR to a directory with a "
-                            "plainer name, or JABR_ZIG to an installed Zig 0.17+");
-        zig.assign(static_cast<std::size_t>(ansi_len), '\0');
-        WideCharToMultiByte(CP_ACP, WC_NO_BEST_FIT_CHARS, wide.data(), wide_len, zig.data(),
-                            ansi_len, nullptr, nullptr);
-    }
+    const std::string zig = cmd_path(wide, "the pinned Zig's path " + path,
+                                     "set JABR_CACHE_DIR to a directory with a plainer name, "
+                                     "or JABR_ZIG to an installed Zig 0.17+");
     // Checked through the wide path: how std::filesystem decodes a narrow
     // string differs between standard libraries (UTF-8 in MinGW's libstdc++).
     const std::filesystem::path zig_path(wide);
@@ -724,8 +745,11 @@ inline std::filesystem::path build_native(const std::filesystem::path& native,
     const auto start = std::filesystem::file_time_type::clock::now();
     std::string cmd;
 #ifdef _WIN32
-    cmd = "cd /d " + shell_quote(native.string()) + " && " + shell_quote(zig) +
-          " build lib -Dtypes=" + shell_quote(spec) + " 2>&1";
+    cmd = "cd /d " +
+          shell_quote(cmd_path(native.wstring(), "Jabr's native directory",
+                               "move it to a directory with a plainer name, or set "
+                               "JABR_LIB to a prebuilt library")) +
+          " && " + shell_quote(zig) + " build lib -Dtypes=" + shell_quote(spec) + " 2>&1";
 #else
     cmd = "cd " + shell_quote(native.string()) + " && " + shell_quote(zig) +
           " build lib -Dtypes=" + shell_quote(spec) + " 2>&1";
