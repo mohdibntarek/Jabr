@@ -137,7 +137,7 @@ R CMD check --no-manual r
    structured/packed storage conventions.
 2. [Operations and workspaces](operations.md): the Julia `LinearAlgebra`-style
    functional API, solves, norms, threads, workspaces and library information.
-3. [Factorizations](factorizations.md): Cholesky, LDLT, LU, QR and LQ
+3. [Dense and sparse factorizations](factorizations.md): Cholesky, LDLT, LU, QR and LQ
    factor objects, eigen/SVD decompositions, solves, reconstruction,
    determinants and errors.
 4. [BLAS calls](blas.md): explicit levels 1–3, band and packed routines.

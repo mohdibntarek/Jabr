@@ -25,7 +25,6 @@
 const std = @import("std");
 const symbolic = @import("symbolic.zig");
 const matrices = @import("matrices.zig"); // used by the unit tests
-const io_helpers = @import("io.zig");
 const types = @import("types.zig");
 
 /// Configured sparse index type; `Packed`/`ContributingSetup` arrays are the
@@ -663,6 +662,9 @@ fn buildAssemblyMap(
         const w = l - f + 1;
         const E = setup.extrows.row(j);
         const m = E.len;
+        // Destinations are u32 offsets into the `w×w` / `m×w` blocks.
+        if (w * w > std.math.maxInt(u32) or m * w > std.math.maxInt(u32))
+            return error.NotSupported;
         var jj: usize = 1;
         while (jj <= w) : (jj += 1) {
             const c = f + jj - 1;
@@ -1145,75 +1147,6 @@ pub fn contributingSetupFast(
     allocator.free(fl.super_parent);
     fl.setup.contrib = .{ .data = contrib_data, .ptr = contrib_ptr };
     return fl.setup;
-}
-
-// ---------------------------------------------------------------------------
-// Dump (all files 0-based; variable-length rows carry an offsets file)
-// ---------------------------------------------------------------------------
-
-const Buf = [1024]u8;
-
-fn writeShifted(
-    io: std.Io,
-    allocator: std.mem.Allocator,
-    dir: std.Io.Dir,
-    path: []const u8,
-    src: []const Idx,
-) !void {
-    const tmp = try allocator.alloc(Idx, src.len);
-    defer allocator.free(tmp);
-    for (src, 0..) |v, i| tmp[i] = v - 1;
-    try io_helpers.writeInts(Idx, io, dir, path, tmp);
-}
-
-/// Write the supernode/contributing structures to
-/// `<dir>/<case>/super_<tag>.*` (0-based, little-endian words of the
-/// configured index width, suffix `types.fileSuffix(Idx)`):
-///
-/// | file | length | contents |
-/// |---|---|---|
-/// | `fund_first` / `fund_last` | nfund | fundamental boundaries |
-/// | `fund_col2super` | n | column -> fundamental supernode |
-/// | `super_first` / `super_last` | ns | amalgamated boundaries |
-/// | `col2super` | n | column -> amalgamated supernode |
-/// | `firstcol` / `lastcol` | ns | contributing-setup boundaries |
-/// | `extrows.ptr` | ns+1 | row offsets (0-based) into `extrows.data` |
-/// | `extrows.data` | total | sorted external rows |
-/// | `contrib.ptr` | ns+1 | element offsets (0-based; 3 per triple) into `contrib.data` |
-/// | `contrib.data` | 3*ntriples | `(d-1, a-1, b-1)` triples |
-/// | `levels.ptr` | maxlevel+1 | bucket offsets (0-based) into `levels.data` |
-/// | `levels.data` | ns | supernodes, grouped by level (bucket r = level r+1) |
-pub fn dumpSuper(
-    sn: *const symbolic.Supernodes,
-    setup: *const ContributingSetup,
-    io: std.Io,
-    allocator: std.mem.Allocator,
-    dir: std.Io.Dir,
-    case: []const u8,
-    tag: []const u8,
-) !void {
-    const n = @as(usize, @intCast(sn.n));
-    const nf = sn.nfund;
-    const ns = sn.ns;
-    var pb: Buf = undefined;
-    try dir.createDirPath(io, case);
-
-    const isuf = types.fileSuffix(Idx);
-    try writeShifted(io, allocator, dir, try std.fmt.bufPrint(&pb, "{s}/super_{s}.fund_first.{s}", .{ case, tag, isuf }), sn.fund_first[1 .. nf + 1]);
-    try writeShifted(io, allocator, dir, try std.fmt.bufPrint(&pb, "{s}/super_{s}.fund_last.{s}", .{ case, tag, isuf }), sn.fund_last[1 .. nf + 1]);
-    try writeShifted(io, allocator, dir, try std.fmt.bufPrint(&pb, "{s}/super_{s}.fund_col2super.{s}", .{ case, tag, isuf }), sn.fund_col2super[1 .. n + 1]);
-    try writeShifted(io, allocator, dir, try std.fmt.bufPrint(&pb, "{s}/super_{s}.super_first.{s}", .{ case, tag, isuf }), sn.super_first[1 .. ns + 1]);
-    try writeShifted(io, allocator, dir, try std.fmt.bufPrint(&pb, "{s}/super_{s}.super_last.{s}", .{ case, tag, isuf }), sn.super_last[1 .. ns + 1]);
-    try writeShifted(io, allocator, dir, try std.fmt.bufPrint(&pb, "{s}/super_{s}.col2super.{s}", .{ case, tag, isuf }), sn.col2super[1 .. n + 1]);
-    try writeShifted(io, allocator, dir, try std.fmt.bufPrint(&pb, "{s}/super_{s}.firstcol.{s}", .{ case, tag, isuf }), setup.firstcol[1 .. ns + 1]);
-    try writeShifted(io, allocator, dir, try std.fmt.bufPrint(&pb, "{s}/super_{s}.lastcol.{s}", .{ case, tag, isuf }), setup.lastcol[1 .. ns + 1]);
-    try writeShifted(io, allocator, dir, try std.fmt.bufPrint(&pb, "{s}/super_{s}.extrows.ptr.{s}", .{ case, tag, isuf }), setup.extrows.ptr[1 .. ns + 2]);
-    try writeShifted(io, allocator, dir, try std.fmt.bufPrint(&pb, "{s}/super_{s}.extrows.data.{s}", .{ case, tag, isuf }), setup.extrows.data[1..]);
-    try writeShifted(io, allocator, dir, try std.fmt.bufPrint(&pb, "{s}/super_{s}.contrib.ptr.{s}", .{ case, tag, isuf }), setup.contrib.ptr[1 .. ns + 2]);
-    try writeShifted(io, allocator, dir, try std.fmt.bufPrint(&pb, "{s}/super_{s}.contrib.data.{s}", .{ case, tag, isuf }), setup.contrib.data[1..]);
-    const maxlevel = setup.levels.rowCount();
-    try writeShifted(io, allocator, dir, try std.fmt.bufPrint(&pb, "{s}/super_{s}.levels.ptr.{s}", .{ case, tag, isuf }), setup.levels.ptr[1 .. maxlevel + 2]);
-    try writeShifted(io, allocator, dir, try std.fmt.bufPrint(&pb, "{s}/super_{s}.levels.data.{s}", .{ case, tag, isuf }), setup.levels.data[1..]);
 }
 
 // ---------------------------------------------------------------------------

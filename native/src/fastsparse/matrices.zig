@@ -1,4 +1,4 @@
-//! Deterministic SPD test matrices and the little-endian CSC dump format.
+//! Deterministic SPD test matrices and the 1-based CSC matrix type.
 //!
 //! `lap2d_<N>` is the 2D 5-point Laplacian on an N x N grid (n = N^2,
 //! diagonal 4, off-diagonals -1) and `lap3d_<N>` the 3D 7-point Laplacian on
@@ -18,29 +18,11 @@
 //! template so all four width combinations can be instantiated and tested in a
 //! single build.
 //!
-//! # On-disk format
-//!
-//! Files are flat arrays of little-endian words; the word width is encoded in
-//! the file-name suffix and therefore depends on the build configuration
-//! (`types.fileSuffix`):
-//!
-//!   * `meta.<isuf>`     — 2 index words `[n, nnz]`
-//!   * `colptr.<isuf>`   — n+1 index words, **0-based** CSC column pointers
-//!   * `rowval.<isuf>`   — nnz index words, **0-based**, ascending per column
-//!   * `nzval.<rsuf>`    — nnz real words, aligned with `rowval`
-//!
-//! with `isuf = "u64"` for `i64` (historical name; byte-identical to the old
-//! `u64` files for non-negative values), `"i32"` for `i32`, and
-//! `rsuf = "f64"`/`"f32"`. A build therefore reads and writes only its own
-//! width; the default `f64`/`i64` build is byte-for-byte the pre-existing
-//! format.
-//!
 //! Expected full-pattern nnz:
 //!   * 2D: 5*N^2 - 4*N
 //!   * 3D: 7*N^3 - 6*N^2
 
 const std = @import("std");
-const io_helpers = @import("io.zig");
 const types = @import("types.zig");
 
 /// 1-based CSC matrix generic over the value type `R` and index type `I`.
@@ -124,11 +106,6 @@ fn checkedMul(a: u64, b: u64) !u64 {
 
 fn toUsize(v: u64) !usize {
     return std.math.cast(usize, v) orelse error.SizeOverflow;
-}
-
-/// `v` as the index type `I`, or `error.SizeOverflow`.
-fn toIndexChecked(comptime I: type, v: u64) !I {
-    return std.math.cast(I, v) orelse error.SizeOverflow;
 }
 
 /// Every index value written is in `1..nnz+1` (pointers) or `1..n` (rows), so
@@ -296,155 +273,6 @@ pub fn buildLap3dWith(comptime R: type, comptime I: type, allocator: std.mem.All
         .rowval = rowval,
         .nzval = nzval,
     };
-}
-
-// ---------------------------------------------------------------------------
-// Dump / load
-// ---------------------------------------------------------------------------
-
-/// Configured-width dump; see the module header for the file-name suffixes.
-pub fn dump(
-    m: *const Mat,
-    io: std.Io,
-    allocator: std.mem.Allocator,
-    dir: std.Io.Dir,
-    case: []const u8,
-) !void {
-    return dumpWith(types.Real, types.Index, m, io, allocator, dir, case);
-}
-
-/// Generic-width dump: `meta`/`colptr`/`rowval` as index words, `nzval` as
-/// real words, all little-endian 0-based.
-pub fn dumpWith(
-    comptime R: type,
-    comptime I: type,
-    m: *const MatT(R, I),
-    io: std.Io,
-    allocator: std.mem.Allocator,
-    dir: std.Io.Dir,
-    case: []const u8,
-) !void {
-    const isuf = types.fileSuffix(I);
-    const rsuf = types.fileSuffix(R);
-    var pathbuf: [512]u8 = undefined;
-    try dir.createDirPath(io, case);
-
-    const meta = [2]I{ try toIndexChecked(I, m.n), try toIndexChecked(I, m.nnz) };
-    try io_helpers.writeInts(I, io, dir, try std.fmt.bufPrint(&pathbuf, "{s}/meta.{s}", .{ case, isuf }), &meta);
-
-    const colptr0 = try allocator.alloc(I, m.colptr.len);
-    defer allocator.free(colptr0);
-    for (m.colptr, 0..) |v, i| colptr0[i] = v - 1;
-    try io_helpers.writeInts(I, io, dir, try std.fmt.bufPrint(&pathbuf, "{s}/colptr.{s}", .{ case, isuf }), colptr0);
-
-    const rowval0 = try allocator.alloc(I, m.rowval.len);
-    defer allocator.free(rowval0);
-    for (m.rowval, 0..) |v, i| rowval0[i] = v - 1;
-    try io_helpers.writeInts(I, io, dir, try std.fmt.bufPrint(&pathbuf, "{s}/rowval.{s}", .{ case, isuf }), rowval0);
-
-    try io_helpers.writeReals(R, io, dir, try std.fmt.bufPrint(&pathbuf, "{s}/nzval.{s}", .{ case, rsuf }), m.nzval);
-}
-
-/// Configured-width load (companion of `dump`).
-pub fn load(
-    allocator: std.mem.Allocator,
-    io: std.Io,
-    dir: std.Io.Dir,
-    case: []const u8,
-) !Mat {
-    return loadWith(types.Real, types.Index, allocator, io, dir, case);
-}
-
-/// Load a generic-width matrix written by `dumpWith`. The returned matrix is
-/// validated (monotone column pointers, in-range rows) but `dim`/`N` are left
-/// 0 since the files do not carry the case name.
-pub fn loadWith(
-    comptime R: type,
-    comptime I: type,
-    allocator: std.mem.Allocator,
-    io: std.Io,
-    dir: std.Io.Dir,
-    case: []const u8,
-) !MatT(R, I) {
-    const isuf = types.fileSuffix(I);
-    const rsuf = types.fileSuffix(R);
-    var pathbuf: [512]u8 = undefined;
-
-    const meta = try io_helpers.readIntsAlloc(
-        I,
-        io,
-        allocator,
-        dir,
-        try std.fmt.bufPrint(&pathbuf, "{s}/meta.{s}", .{ case, isuf }),
-        2,
-    );
-    defer allocator.free(meta);
-    const n64 = std.math.cast(u64, meta[0]) orelse return error.BadMeta;
-    const nnz64 = std.math.cast(u64, meta[1]) orelse return error.BadMeta;
-    const n = try toUsize(n64);
-    const nnz = try toUsize(nnz64);
-    if (n == 0) return error.BadMeta;
-
-    const colptr = try io_helpers.readIntsAlloc(
-        I,
-        io,
-        allocator,
-        dir,
-        try std.fmt.bufPrint(&pathbuf, "{s}/colptr.{s}", .{ case, isuf }),
-        n + 1,
-    );
-    errdefer allocator.free(colptr);
-    const rowval = try io_helpers.readIntsAlloc(
-        I,
-        io,
-        allocator,
-        dir,
-        try std.fmt.bufPrint(&pathbuf, "{s}/rowval.{s}", .{ case, isuf }),
-        nnz,
-    );
-    errdefer allocator.free(rowval);
-    const nzval = try io_helpers.readRealsAlloc(
-        R,
-        io,
-        allocator,
-        dir,
-        try std.fmt.bufPrint(&pathbuf, "{s}/nzval.{s}", .{ case, rsuf }),
-        nnz,
-    );
-    errdefer allocator.free(nzval);
-
-    // 0-based dumps -> 1-based in-memory CSC.
-    for (colptr) |*v| v.* += 1;
-    for (rowval) |*v| v.* += 1;
-
-    try validate(I, colptr, rowval, n, nnz);
-    return .{
-        .dim = 0,
-        .N = 0,
-        .n = n64,
-        .nnz = nnz64,
-        .colptr = colptr,
-        .rowval = rowval,
-        .nzval = nzval,
-    };
-}
-
-fn validate(comptime I: type, colptr: []const I, rowval: []const I, n: usize, nnz: usize) !void {
-    if (colptr.len != n + 1) return error.BadColptr;
-    const first = std.math.cast(u64, colptr[0]) orelse return error.BadColptr;
-    if (first != 1) return error.BadColptr;
-    const last = std.math.cast(u64, colptr[n]) orelse return error.BadColptr;
-    if (last != @as(u64, @intCast(nnz)) + 1) return error.BadColptr;
-    for (0..n) |j| {
-        const a = std.math.cast(u64, colptr[j]) orelse return error.BadColptr;
-        const b = std.math.cast(u64, colptr[j + 1]) orelse return error.BadColptr;
-        if (a < 1) return error.BadColptr;
-        if (a > b) return error.BadColptr;
-    }
-    for (rowval) |r| {
-        const rv = std.math.cast(u64, r) orelse return error.BadRowval;
-        if (rv < 1 or rv > @as(u64, @intCast(n))) return error.BadRowval;
-    }
 }
 
 // ---------------------------------------------------------------------------
@@ -796,11 +624,6 @@ pub fn buildElast3dFullWith(comptime R: type, comptime I: type, allocator: std.m
     }
     std.debug.assert(e == coo_len);
     return cooToMatWith(R, I, allocator, .elast3d, N, n, rows, cols, vals);
-}
-
-/// Configured-type unreduced 2D plane-strain elasticity matrix.
-pub fn buildElast2dFull(allocator: std.mem.Allocator, N: u64) !Mat {
-    return buildElast2dFullWith(types.Real, types.Index, allocator, N);
 }
 
 pub fn buildElast2dFullWith(comptime R: type, comptime I: type, allocator: std.mem.Allocator, N: u64) !MatT(R, I) {
@@ -1586,75 +1409,6 @@ test "arrow exact pattern and values" {
         try testing.expectEqual(@as(R, 2.0), valueAt(&m, j, j) orelse 0);
         try testing.expectEqual(@as(R, 1.0), valueAt(&m, 0, j) orelse 0);
         try testing.expectEqual(@as(R, 1.0), valueAt(&m, j, 0) orelse 0);
-    }
-}
-
-test "dump/load roundtrip" {
-    const allocator = testing.allocator;
-    var tmp = testing.tmpDir(.{});
-    defer tmp.cleanup();
-
-    var m = try buildLap2d(allocator, 4);
-    defer m.deinit(allocator);
-    try dump(&m, testing.io, allocator, tmp.dir, "lap2d_4");
-
-    var loaded = try load(allocator, testing.io, tmp.dir, "lap2d_4");
-    defer loaded.deinit(allocator);
-
-    try testing.expectEqual(m.n, loaded.n);
-    try testing.expectEqual(m.nnz, loaded.nnz);
-    try testing.expectEqualSlices(@TypeOf(m.colptr[0]), m.colptr, loaded.colptr);
-    try testing.expectEqualSlices(@TypeOf(m.rowval[0]), m.rowval, loaded.rowval);
-    try testing.expectEqualSlices(@TypeOf(m.nzval[0]), m.nzval, loaded.nzval);
-    try expectGridProps(&loaded, 4.0, m.nnz);
-}
-
-test "dump/load roundtrip 3D" {
-    const allocator = testing.allocator;
-    var tmp = testing.tmpDir(.{});
-    defer tmp.cleanup();
-
-    var m = try buildLap3d(allocator, 3);
-    defer m.deinit(allocator);
-    try dump(&m, testing.io, allocator, tmp.dir, "lap3d_3");
-
-    var loaded = try load(allocator, testing.io, tmp.dir, "lap3d_3");
-    defer loaded.deinit(allocator);
-
-    try testing.expectEqual(m.n, loaded.n);
-    try testing.expectEqual(m.nnz, loaded.nnz);
-    try testing.expectEqualSlices(@TypeOf(m.colptr[0]), m.colptr, loaded.colptr);
-    try testing.expectEqualSlices(@TypeOf(m.rowval[0]), m.rowval, loaded.rowval);
-    try testing.expectEqualSlices(@TypeOf(m.nzval[0]), m.nzval, loaded.nzval);
-    try expectGridProps(&loaded, 6.0, m.nnz);
-}
-
-test "dump/load roundtrip for all four width combinations" {
-    const allocator = testing.allocator;
-    var tmp = testing.tmpDir(.{});
-    defer tmp.cleanup();
-
-    inline for (all_combos) |combo| {
-        const R = combo[0];
-        const I = combo[1];
-        var m = try buildWith(R, I, allocator, .lap2d, 3);
-        defer m.deinit(allocator);
-
-        var casebuf: [64]u8 = undefined;
-        const case = try std.fmt.bufPrint(&casebuf, "rt_{s}_{s}", .{
-            types.fileSuffix(R), types.fileSuffix(I),
-        });
-        try dumpWith(R, I, &m, testing.io, allocator, tmp.dir, case);
-
-        var loaded = try loadWith(R, I, allocator, testing.io, tmp.dir, case);
-        defer loaded.deinit(allocator);
-
-        try testing.expectEqual(m.n, loaded.n);
-        try testing.expectEqual(m.nnz, loaded.nnz);
-        try testing.expectEqualSlices(I, m.colptr, loaded.colptr);
-        try testing.expectEqualSlices(I, m.rowval, loaded.rowval);
-        try testing.expectEqualSlices(R, m.nzval, loaded.nzval);
-        try expectGridProps(&loaded, 4.0, m.nnz);
     }
 }
 

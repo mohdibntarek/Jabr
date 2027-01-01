@@ -172,6 +172,18 @@ public class SparseFactor {
         }
     }
 
+    // SparseMatrix validated the CSC structure, so status 4 means libjabr
+    // rejected the values or (Cholesky/LDLT) upper-triangle-only storage.
+    internal static func checkFactor(_ op: String, _ status: Int32, info: Int) throws {
+        if status == 4 {
+            throw JabrError(
+                message: "jabr.\(op): status 4 (the values contain NaN or Inf, or a Cholesky/LDLT " +
+                    "input stores only its strict upper triangle)",
+                status: 4)
+        }
+        try Native.check(op, status, info: info)
+    }
+
     public var success: Bool { info == 0 }
 
     public var isClosed: Bool { handle == nil }
@@ -276,7 +288,7 @@ public final class SparseCholeskyFactor: SparseFactor {
             if let h = out {
                 jabr_swift_f64_sparse_factor_free(h)
             }
-            try Native.check("SparseCholesky", st, info: infoVal)
+            try SparseFactor.checkFactor("SparseCholesky", st, info: infoVal)
         }
         guard let h = out else {
             throw JabrError(message: "libjabr returned a null sparse Cholesky factor")
@@ -300,7 +312,7 @@ public final class SparseLDLTFactor: SparseFactor {
             if let h = out {
                 jabr_swift_f64_sparse_factor_free(h)
             }
-            try Native.check("SparseLDLT", st, info: infoVal)
+            try SparseFactor.checkFactor("SparseLDLT", st, info: infoVal)
         }
         guard let h = out else {
             throw JabrError(message: "libjabr returned a null sparse LDLT factor")
@@ -323,7 +335,7 @@ public final class SparseLUFactor: SparseFactor {
             if let h = out {
                 jabr_swift_f64_sparse_factor_free(h)
             }
-            try Native.check("SparseLU", st, info: infoVal)
+            try SparseFactor.checkFactor("SparseLU", st, info: infoVal)
         }
         guard let h = out else {
             throw JabrError(message: "libjabr returned a null sparse LU factor")
@@ -349,7 +361,7 @@ public final class SparseQRFactor: SparseFactor {
             if let h = out {
                 jabr_swift_f64_sparse_factor_free(h)
             }
-            try Native.check("SparseQR", st, info: infoVal)
+            try SparseFactor.checkFactor("SparseQR", st, info: infoVal)
         }
         guard let h = out else {
             throw JabrError(message: "libjabr returned a null sparse QR factor")

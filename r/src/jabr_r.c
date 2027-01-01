@@ -1507,6 +1507,13 @@ SEXP c_jabr_sparse_factor(SEXP type_s, SEXP kind_s, SEXP colptr, SEXP rowval,
             break;
         }
     }
+    if (status == JABR_INVALID_ARGUMENT) {
+        /* The CSC structure was validated above, so libjabr rejected the
+         * values or (Cholesky/LDLT) upper-triangle-only storage. */
+        Rf_error("%s: invalid argument (the values contain NaN, NA or Inf, or a "
+                 "Cholesky/LDLT input stores only its strict upper triangle)",
+                 what);
+    }
     check_status(status, what, info);
     if (!handle) Rf_error("%s returned a null factor handle", what);
 

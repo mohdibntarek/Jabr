@@ -126,7 +126,7 @@ assert!(jabr::has_type("f64")?);
    indexing.
 2. [Operations and BLAS](operations.md): workspaces, `mul`/`solve`/`inv`,
    explicit BLAS levels 1–3, option structs, threads and errors.
-3. [Factorizations](factorizations.md): Cholesky, LDLT, LU, QR and LQ
+3. [Dense and sparse factorizations](factorizations.md): Cholesky, LDLT, LU, QR and LQ
    factor objects, eigen/SVD, solves, reconstruction and determinants.
 4. [NumPy-style API](numpy.md): root-level and `jabr::linalg` array, product,
    norm, factorization and triangular-solve functions.

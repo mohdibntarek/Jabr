@@ -39,6 +39,16 @@ public abstract class SparseFactor implements AutoCloseable {
         }
     }
 
+    // SparseMatrix validated the CSC structure, so status 4 means libjabr
+    // rejected the values or (Cholesky/LDLT) upper-triangle-only storage.
+    static void checkFactorStatus(String op, int status, long info) {
+        if (status == 4) {
+            throw new JabrException("jabr." + op + ": status 4 (the values contain NaN or Inf,"
+                    + " or a Cholesky/LDLT input stores only its strict upper triangle)", 4, 0);
+        }
+        Native.checkStatus(op, status, info);
+    }
+
     public boolean success() { return info == 0; }
     public int info() { return info; }
 

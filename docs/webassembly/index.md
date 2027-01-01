@@ -87,7 +87,7 @@ Detailed pages:
   element types.
 - [Operations](operations.md): products, solves, views, structured dispatch,
   workspaces and threads.
-- [Factorizations](factorizations.md): Cholesky, LDLT, LU, QR, LQ, eigen and SVD
+- [Dense and sparse factorizations](factorizations.md): Cholesky, LDLT, LU, QR, LQ, eigen and SVD
   factors, solves and determinants.
 - [BLAS](blas.md): explicit levels 1–3 on the WASM kernels.
 - [NumPy-style API](numpy.md): array helpers and `numpy.linalg`.

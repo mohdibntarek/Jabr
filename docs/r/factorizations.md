@@ -1,4 +1,4 @@
-# Factorizations and eigen/SVD
+# Dense and sparse factorizations, eigen/SVD
 
 The R wrapper exposes dense Cholesky, LDLT (Bunch–Kaufman pivoted or
 unpivoted), LU (partial pivoting), QR (optional column pivoting) and LQ
@@ -182,7 +182,8 @@ The result is a `jabr_sparse_factor` list with `kind`, `type`, `rows`, `cols`,
 `shape`, `info` and `issuccess`. `solve(F, b)` (or `F$solve(b)`) takes a
 vector or a matrix (solved column by column). `free(F)`, `jabr_sparse_free(F)`
 or `F$free()` release the handle early; a finalizer releases it otherwise.
-Failures (not positive definite, singular, invalid CSC) raise R errors. With
+Failures (not positive definite, singular, invalid CSC, or NaN, `NA` or `Inf`
+values) raise R errors. With
 `check = FALSE`, Cholesky replaces non-positive pivots instead of failing:
 `F$info` is the 1-based column of the first such pivot and `F$issuccess` is
 `FALSE`; such a factor does not represent `A` and its solves are meaningless.

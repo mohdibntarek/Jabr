@@ -23,6 +23,9 @@ public abstract class SparseFactor : IDisposable
     private IntPtr _handle;
     private readonly string _op;
     private bool _disposed;
+    // Serializes solves with Close so an explicit Dispose on another thread
+    // cannot free the handle while a native solve is using it.
+    private readonly object _sync = new();
 
     public int Info { get; }
     public bool Success => Info == 0;
@@ -51,36 +54,55 @@ public abstract class SparseFactor : IDisposable
     /// <summary>Releases the native factor handle immediately. Idempotent.</summary>
     public void Close()
     {
-        if (_disposed) return;
-        _disposed = true;
-        IntPtr handle = _handle;
-        _handle = IntPtr.Zero;
-        if (handle != IntPtr.Zero) Native.SparseFree(handle);
+        lock (_sync)
+        {
+            if (_disposed) return;
+            _disposed = true;
+            IntPtr handle = _handle;
+            _handle = IntPtr.Zero;
+            if (handle != IntPtr.Zero) Native.SparseFree(handle);
+        }
         GC.SuppressFinalize(this);
     }
 
     public void Dispose() => Close();
 
+    // SparseMatrix validated the CSC structure, so status 4 means libjabr
+    // rejected the values or (Cholesky/LDLT) upper-triangle-only storage.
+    internal static void CheckFactorStatus(string op, int status, nuint info)
+    {
+        if (status == 4)
+            throw new JabrException(
+                $"jabr.{op}: status 4 (the values contain NaN or Inf, or a Cholesky/LDLT input stores only its strict upper triangle)",
+                4, 0);
+        Native.CheckStatus(op, status, info);
+    }
+
     public double[] Solve(double[] b)
     {
         if (b is null)
             throw new JabrException($"{_op}.Solve: right-hand side must not be null", 4, 0);
-        IntPtr handle = GetHandle();
+        GetHandle();
         if (b.Length != Rows)
             throw new JabrException($"{_op}.Solve: wrong RHS length", 2, 0);
         var output = new double[Cols];
-        if (Cols == 0) return output;
-        unsafe
+        int status;
+        lock (_sync)
         {
-            fixed (double* bp = b)
-            fixed (double* xp = output)
+            IntPtr handle = GetHandle();
+            if (Cols == 0) return output;
+            unsafe
             {
-                int status = Native.SparseSolve(handle, bp, xp);
-                // Keep the factor (and so its finalizer) alive across the native call.
-                GC.KeepAlive(this);
-                Native.CheckStatus($"{_op}.Solve", status, 0);
+                fixed (double* bp = b)
+                fixed (double* xp = output)
+                {
+                    status = Native.SparseSolve(handle, bp, xp);
+                }
             }
+            // Keep the factor (and so its finalizer) alive across the native call.
+            GC.KeepAlive(this);
         }
+        Native.CheckStatus($"{_op}.Solve", status, 0);
         return output;
     }
 
@@ -158,7 +180,7 @@ public sealed class SparseCholeskyFactor : SparseFactor
                 status = Native.SparseCholesky(&desc, check ? 1 : 0, out handle, out info);
             }
         }
-        Native.CheckStatus("SparseCholesky", status, info);
+        SparseFactor.CheckFactorStatus("SparseCholesky", status, info);
         if (handle == IntPtr.Zero)
             throw new JabrException("SparseCholesky: libjabr returned a null factor handle", 1, 0);
         return new SparseFactorResult(handle, a.Rows, a.Cols, (int)info);
@@ -199,7 +221,7 @@ public sealed class SparseLDLTFactor : SparseFactor
                 status = Native.SparseLdlt(&desc, out handle, out info);
             }
         }
-        Native.CheckStatus("SparseLDLT", status, info);
+        SparseFactor.CheckFactorStatus("SparseLDLT", status, info);
         if (handle == IntPtr.Zero)
             throw new JabrException("SparseLDLT: libjabr returned a null factor handle", 1, 0);
         return new SparseFactorResult(handle, a.Rows, a.Cols, (int)info);
@@ -239,7 +261,7 @@ public sealed class SparseLUFactor : SparseFactor
                 status = Native.SparseLu(&desc, out handle, out info);
             }
         }
-        Native.CheckStatus("SparseLU", status, info);
+        SparseFactor.CheckFactorStatus("SparseLU", status, info);
         if (handle == IntPtr.Zero)
             throw new JabrException("SparseLU: libjabr returned a null factor handle", 1, 0);
         return new SparseFactorResult(handle, a.Rows, a.Cols, (int)info);
@@ -279,7 +301,7 @@ public sealed class SparseQRFactor : SparseFactor
                 status = Native.SparseQr(&desc, out handle, out info);
             }
         }
-        Native.CheckStatus("SparseQR", status, info);
+        SparseFactor.CheckFactorStatus("SparseQR", status, info);
         if (handle == IntPtr.Zero)
             throw new JabrException("SparseQR: libjabr returned a null factor handle", 1, 0);
         return new SparseFactorResult(handle, a.Rows, a.Cols, (int)info);

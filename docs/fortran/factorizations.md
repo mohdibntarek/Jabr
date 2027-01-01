@@ -1,4 +1,4 @@
-# Factorizations (Fortran)
+# Dense and sparse factorizations (Fortran)
 
 ## Entry points
 
@@ -125,7 +125,8 @@ summed) without modifying `a`. `jabr_sparse_from_dense(a)` builds a
 
 The constructors do not stop the program on failure: check `f%status()`
 (`JABR_OK`, `JABR_NOT_POSITIVE_DEFINITE`, `JABR_SINGULAR`,
-`JABR_DIMENSION_MISMATCH`, `JABR_INVALID_ARGUMENT`) or `f%success()`. The
+`JABR_DIMENSION_MISMATCH`, `JABR_INVALID_ARGUMENT`) or `f%success()`; NaN or
+Inf values give `JABR_INVALID_ARGUMENT`. The
 generic `f%solve(b)` (also `jabr_sparse_solve(f, b)`) takes a vector or a
 matrix (column by column) and stops the program on a failed or freed factor.
 `sparse_factor` has no finalizer: call `f%free()` (or `jabr_sparse_free(f)`)

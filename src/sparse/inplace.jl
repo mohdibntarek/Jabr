@@ -13,7 +13,13 @@
 function solve! end
 
 # Square factorization types whose `ldiv!(F, b)` mutates `b` in place.
-for FT in (:AbstractNativeLinearAlgebra, :LuFactor, :KluFactor)
+for FT in (
+    :AbstractNativeLinearAlgebra,
+    :LuFactor,
+    :KluFactor,
+    :(_SparseAdjOrTrans{<:Any,<:Union{LuFactor,KluFactor}}),
+    :(SparseTransposeFactor{<:Any,<:AbstractNativeLinearAlgebra}),
+)
     @eval function solve!(x::AbstractVecOrMat, F::$FT, b::AbstractVecOrMat; kwargs...)
         if x isa AbstractVector
             b isa AbstractVector ||

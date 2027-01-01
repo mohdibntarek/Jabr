@@ -15,7 +15,6 @@
 
 const std = @import("std");
 const builtin = @import("builtin");
-const host_blas = @import("host_blas.zig");
 
 pub const max_workers = 64;
 
@@ -87,11 +86,7 @@ pub const Pool = struct {
                     if (shut) return;
                 }
             }
-            // Spin until a new job epoch appears (or the phase ends). Entering
-            // the host-BLAS parallel guard once per phase (rather than once
-            // per job) avoids a process-wide mutex lock/unlock on every small
-            // front update while preserving the same lowered-BLAS semantics.
-            host_blas.enterParallelRegion();
+            // Spin until a new job epoch appears (or the phase ends).
             while (self.active.load(.acquire)) {
                 const cur = self.epoch.load(.acquire);
                 if (cur == last_epoch) {
@@ -105,7 +100,6 @@ pub const Pool = struct {
                 job_depth -= 1;
                 _ = self.completed.fetchAdd(1, .release);
             }
-            host_blas.leaveParallelRegion();
         }
     }
 
@@ -118,7 +112,6 @@ pub const Pool = struct {
         self.active.store(true, .release);
         self.park_cond.broadcast(io);
         self.park_mutex.unlock(io);
-        host_blas.enterParallelRegion();
     }
 
     /// End the parallel phase; workers park on the condition variable again.
@@ -128,7 +121,6 @@ pub const Pool = struct {
         self.park_mutex.lockUncancelable(io);
         self.active.store(false, .release);
         self.park_mutex.unlock(io);
-        host_blas.leaveParallelRegion();
         self.run_lock.unlock(io);
     }
 

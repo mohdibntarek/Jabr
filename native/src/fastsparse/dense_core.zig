@@ -40,7 +40,6 @@ const std = @import("std");
 const builtin = @import("builtin");
 const blas3 = @import("blas3.zig");
 const types = @import("types.zig");
-const host_blas = @import("host_blas.zig");
 const spin_pool = @import("spin_pool.zig");
 
 /// Configured value type (`f64` default, `f32` with `-Dreal=f32`); every
@@ -58,30 +57,6 @@ pub const NB_QR: usize = 32;
 pub const BLAS_MIN: usize = 4;
 /// Largest QR block width accepted by the stack-workspace blocked QR.
 pub const MAX_QR_PANEL: usize = 64;
-/// `eps(Real)` used by the default `rank` tolerance `min(m,n)·eps`
-/// (`eps(Float64)` in the historical default build).
-pub const real_eps: Real = std.math.floatEps(Real);
-
-/// Compatibility wrapper for outer parallel regions originally written against
-/// the opt branch's scoped host-BLAS guard. Maps onto the unified host_blas
-/// parallel-region policy (paired enter/leave, nesting-safe).
-pub const HostBlasSingleGuard = struct {
-    done: bool = false,
-    pub fn end(self: *HostBlasSingleGuard) void {
-        if (self.done) return;
-        self.done = true;
-        host_blas.leaveParallelRegion();
-    }
-};
-
-pub fn hostBlasSingleBegin() HostBlasSingleGuard {
-    host_blas.enterParallelRegion();
-    return .{};
-}
-
-pub fn hostBlasScopedSingle() bool {
-    return host_blas.inParallelRegion();
-}
 
 pub const Error = error{
     /// Non-square / wrong-length operand (`DimensionMismatch`).
@@ -180,16 +155,6 @@ pub inline fn chunksForDims(work: usize, max_side: usize, n_items: usize, opts: 
     return chunksFor(work, n_items, opts);
 }
 
-fn ChunkedEntry(comptime Ctx: type, comptime workerFn: fn (*Ctx, usize, usize) void) type {
-    return struct {
-        fn run(ctx: *Ctx, lo: usize, hi: usize) void {
-            host_blas.enterParallelRegion();
-            defer host_blas.leaveParallelRegion();
-            workerFn(ctx, lo, hi);
-        }
-    };
-}
-
 /// Run `workerFn(ctx, lo, hi)` on disjoint contiguous half-open ranges
 /// `[lo, hi)` of `n_items`, using up to `nchunks_in` workers. The partition is
 /// fixed (`lo = c·n/nt`, `hi = (c+1)·n/nt`) and no reduction crosses chunks, so
@@ -237,9 +202,6 @@ pub fn runChunked(
             pool.run(.{ .ctx = @ptrCast(&sctx), .runFn = SpinRun.run });
             return;
         }
-        const Entry = ChunkedEntry(Ctx, workerFn);
-        host_blas.enterParallelRegion();
-        defer host_blas.leaveParallelRegion();
         const nchunks = @min(@min(nchunks_in, n_items), max_threads);
         var handles: [max_threads]std.Thread = undefined;
         var nspawned: usize = 0;
@@ -248,15 +210,15 @@ pub fn runChunked(
             const lo = (c * n_items) / nchunks;
             const hi = ((c + 1) * n_items) / nchunks;
             if (lo >= hi) continue;
-            const h = std.Thread.spawn(.{}, Entry.run, .{ ctx, lo, hi }) catch {
-                Entry.run(ctx, lo, hi);
+            const h = std.Thread.spawn(.{}, workerFn, .{ ctx, lo, hi }) catch {
+                workerFn(ctx, lo, hi);
                 continue;
             };
             handles[nspawned] = h;
             nspawned += 1;
         }
         if (stats) |s| s.spawned_threads += @intCast(nspawned);
-        Entry.run(ctx, 0, n_items / nchunks);
+        workerFn(ctx, 0, n_items / nchunks);
         for (handles[0..nspawned]) |h| h.join();
     }
 }
@@ -291,11 +253,6 @@ pub const blas3_min_work: usize = 1 << 15;
 /// Minimum inner dimension of a rank-k update routed through `blas3`; very
 /// narrow panels stay on the unpacked hand kernels.
 pub const blas3_min_k: usize = 16;
-/// Minimum supernode width routed through the packed Cholesky factor
-/// (`potrfBlocked` / host `dpotrf`); matches `Direct/dense_native.jl`'s
-/// LAPACK `potrf!` threshold (`n >= 18`), with narrower diagonal blocks on the
-/// scalar column kernel.
-pub const blas3_min_factor_w: usize = 18;
 
 /// Narrow lower-triangular rank-k update: `C -= alpha * A * Aᵀ` for a
 /// compile-time `k`. `C` is the lower triangle of a column-major `len×len`
@@ -332,847 +289,6 @@ fn rankKFixed(
     }
 }
 
-/// Optional host BLAS/LAPACK backend signatures. In libjabr no host library
-/// is ever resolved (`FnSlot.get` always returns null and `noOpenblas` is
-/// true), so every `try*` wrapper reports unavailable and the native
-/// fixed-k/packed/blas3 kernels below handle all dense work. The LP64 (`i32`)
-/// and ILP64 (`_64_`, `i64`) signatures are kept for the disabled design.
-const SyrkFn = *const fn (
-    i32, // CblasColMajor
-    i32, // CblasLower
-    i32, // CblasNoTrans
-    i32, // n
-    i32, // k
-    Real, // alpha
-    ?[*]const Real, // A
-    i32, // lda
-    Real, // beta
-    ?[*]Real, // C
-    i32, // ldc
-) callconv(.c) void;
-
-const SyrkFn64 = *const fn (
-    i32, // CblasColMajor
-    i32, // CblasLower
-    i32, // CblasNoTrans
-    i64, // n
-    i64, // k
-    Real, // alpha
-    ?[*]const Real, // A
-    i64, // lda
-    Real, // beta
-    ?[*]Real, // C
-    i64, // ldc
-) callconv(.c) void;
-
-const TrsmFn = *const fn (
-    i32, // CblasColMajor
-    i32, // CblasRight
-    i32, // CblasLower
-    i32, // CblasTrans
-    i32, // CblasNonUnit
-    i32, // m
-    i32, // w
-    Real, // alpha
-    ?[*]const Real, // L
-    i32, // ldl
-    ?[*]Real, // X
-    i32, // ldx
-) callconv(.c) void;
-
-const TrsmFn64 = *const fn (
-    i32, // CblasColMajor
-    i32, // CblasRight
-    i32, // CblasLower
-    i32, // CblasTrans
-    i32, // CblasNonUnit
-    i64, // m
-    i64, // w
-    Real, // alpha
-    ?[*]const Real, // L
-    i64, // ldl
-    ?[*]Real, // X
-    i64, // ldx
-) callconv(.c) void;
-
-const GemmFn = *const fn (
-    i32, // CblasColMajor
-    i32, // CblasNoTrans
-    i32, // CblasTrans
-    i32, // m
-    i32, // n
-    i32, // k
-    Real, // alpha
-    ?[*]const Real, // A
-    i32, // lda
-    ?[*]const Real, // B
-    i32, // ldb
-    Real, // beta
-    ?[*]Real, // C
-    i32, // ldc
-) callconv(.c) void;
-
-const GemmFn64 = *const fn (
-    i32, // CblasColMajor
-    i32, // CblasNoTrans
-    i32, // CblasTrans
-    i64, // m
-    i64, // n
-    i64, // k
-    Real, // alpha
-    ?[*]const Real, // A
-    i64, // lda
-    ?[*]const Real, // B
-    i64, // ldb
-    Real, // beta
-    ?[*]Real, // C
-    i64, // ldc
-) callconv(.c) void;
-
-/// Fortran `d?potrf_` (lower, column-major): pointers for the char/size
-/// arguments per the Fortran ABI.
-const PotrfFn = *const fn (
-    [*c]const u8, // uplo = "L"
-    [*c]const i32, // n
-    ?[*]Real, // A
-    [*c]const i32, // lda
-    [*c]i32, // info
-) callconv(.c) void;
-
-const PotrfFn64 = *const fn (
-    [*c]const u8, // uplo = "L"
-    [*c]const i64, // n
-    ?[*]Real, // A
-    [*c]const i64, // lda
-    [*c]i64, // info
-) callconv(.c) void;
-
-/// Fortran `d?tpsv_` (packed triangular solve, column-major packed storage).
-/// The LP64 ABI uses 32-bit `n`/`incx`; Julia's OpenBLAS uses the `_64_`
-/// ILP64 variant with 64-bit integers.
-const TpsvFn = *const fn (
-    [*c]const u8, // uplo = "L"/"U"
-    [*c]const u8, // trans = "N"/"T"
-    [*c]const u8, // diag = "U"/"N"
-    [*c]const i32, // n
-    ?[*]const Real, // AP (packed triangular storage)
-    ?[*]Real, // X
-    [*c]const i32, // incx
-) callconv(.c) void;
-
-const TpsvFn64 = *const fn (
-    [*c]const u8,
-    [*c]const u8,
-    [*c]const u8,
-    [*c]const i64,
-    ?[*]const Real,
-    ?[*]Real,
-    [*c]const i64,
-) callconv(.c) void;
-
-/// Fortran `d?getrf_` (blocked LU with partial pivoting, column-major). The
-/// pivot array is i32 for LP64 BLAS and i64 for ILP64 (Julia's OpenBLAS).
-const GetrfFn = *const fn (
-    [*c]const i32, // m
-    [*c]const i32, // n
-    ?[*]Real, // A
-    [*c]const i32, // lda
-    [*c]i32, // ipiv
-    [*c]i32, // info
-) callconv(.c) void;
-
-const GetrfFn64 = *const fn (
-    [*c]const i64, // m
-    [*c]const i64, // n
-    ?[*]Real, // A
-    [*c]const i64, // lda
-    [*c]i64, // ipiv
-    [*c]i64, // info
-) callconv(.c) void;
-
-/// Fortran `d?geqrf_` (dense Householder QR, column-major).
-const GeqrfFn = *const fn (
-    [*c]const i32, // m
-    [*c]const i32, // n
-    ?[*]Real, // A
-    [*c]const i32, // lda
-    ?[*]Real, // tau
-    ?[*]Real, // work
-    [*c]const i32, // lwork
-    [*c]i32, // info
-) callconv(.c) void;
-
-const GeqrfFn64 = *const fn (
-    [*c]const i64,
-    [*c]const i64,
-    ?[*]Real,
-    [*c]const i64,
-    ?[*]Real,
-    ?[*]Real,
-    [*c]const i64,
-    [*c]i64,
-) callconv(.c) void;
-
-/// Fortran `d?ormqr_` (apply Q or Qᵀ to a dense RHS panel, column-major).
-const OrmqrFn = *const fn (
-    [*c]const u8, // side
-    [*c]const u8, // trans
-    [*c]const i32, // m
-    [*c]const i32, // n
-    [*c]const i32, // k
-    ?[*]Real, // A
-    [*c]const i32, // lda
-    ?[*]const Real, // tau
-    ?[*]Real, // C
-    [*c]const i32, // ldc
-    ?[*]Real, // work
-    [*c]const i32, // lwork
-    [*c]i32, // info
-    c_int, // hidden side length
-    c_int, // hidden trans length
-) callconv(.c) void;
-
-const OrmqrFn64 = *const fn (
-    [*c]const u8,
-    [*c]const u8,
-    [*c]const i64,
-    [*c]const i64,
-    [*c]const i64,
-    ?[*]Real,
-    [*c]const i64,
-    ?[*]const Real,
-    ?[*]Real,
-    [*c]const i64,
-    ?[*]Real,
-    [*c]const i64,
-    [*c]i64,
-    c_int,
-    c_int,
-) callconv(.c) void;
-
-/// Fortran `d?geqp3_` (column-pivoted Householder QR, column-major).
-const Geqp3Fn = *const fn (
-    [*c]const i32, // m
-    [*c]const i32, // n
-    ?[*]Real, // A
-    [*c]const i32, // lda
-    [*c]i32, // jpvt
-    ?[*]Real, // tau
-    ?[*]Real, // work
-    [*c]const i32, // lwork
-    [*c]i32, // info
-) callconv(.c) void;
-
-const Geqp3Fn64 = *const fn (
-    [*c]const i64,
-    [*c]const i64,
-    ?[*]Real,
-    [*c]const i64,
-    [*c]i64,
-    ?[*]Real,
-    ?[*]Real,
-    [*c]const i64,
-    [*c]i64,
-) callconv(.c) void;
-
-/// Fortran `d?gesvd_` (real SVD, column-major). Used by the rank-revealing
-/// QR minimum-norm solve when `R` is numerically rank deficient.
-const GesvdFn = *const fn (
-    [*c]const u8, // jobu
-    [*c]const u8, // jobvt
-    [*c]const i32, // m
-    [*c]const i32, // n
-    ?[*]Real, // A
-    [*c]const i32, // lda
-    ?[*]Real, // S
-    ?[*]Real, // U
-    [*c]const i32, // ldu
-    ?[*]Real, // VT
-    [*c]const i32, // ldvt
-    ?[*]Real, // work
-    [*c]const i32, // lwork
-    [*c]i32, // info
-    c_int, // hidden jobu length
-    c_int, // hidden jobvt length
-) callconv(.c) void;
-
-const GesvdFn64 = *const fn (
-    [*c]const u8,
-    [*c]const u8,
-    [*c]const i64,
-    [*c]const i64,
-    ?[*]Real,
-    [*c]const i64,
-    ?[*]Real,
-    ?[*]Real,
-    [*c]const i64,
-    ?[*]Real,
-    [*c]const i64,
-    ?[*]Real,
-    [*c]const i64,
-    [*c]i64,
-    c_int,
-    c_int,
-) callconv(.c) void;
-
-const GemvFn = *const fn (
-    i32, // CblasColMajor
-    i32, // CblasNoTrans/CblasTrans
-    i32, // m
-    i32, // n
-    Real, // alpha
-    ?[*]const Real, // A
-    i32, // lda
-    ?[*]const Real, // X
-    i32, // incX
-    Real, // beta
-    ?[*]Real, // Y
-    i32, // incY
-) callconv(.c) void;
-
-const GemvFn64 = *const fn (
-    i32,
-    i32,
-    i64,
-    i64,
-    Real,
-    ?[*]const Real,
-    i64,
-    ?[*]const Real,
-    i64,
-    Real,
-    ?[*]Real,
-    i64,
-) callconv(.c) void;
-
-const SymvFn = *const fn (
-    i32, // CblasColMajor
-    i32, // CblasLower
-    i32, // n
-    Real, // alpha
-    ?[*]const Real, // A
-    i32, // lda
-    ?[*]const Real, // X
-    i32, // incX
-    Real, // beta
-    ?[*]Real, // Y
-    i32, // incY
-) callconv(.c) void;
-
-const SymvFn64 = *const fn (
-    i32,
-    i32,
-    i64,
-    Real,
-    ?[*]const Real,
-    i64,
-    ?[*]const Real,
-    i64,
-    Real,
-    ?[*]Real,
-    i64,
-) callconv(.c) void;
-
-const Syr2kFn = *const fn (
-    i32, // CblasColMajor
-    i32, // CblasLower
-    i32, // CblasNoTrans
-    i32, // n
-    i32, // k
-    Real, // alpha
-    ?[*]const Real, // A
-    i32, // lda
-    ?[*]const Real, // B
-    i32, // ldb
-    Real, // beta
-    ?[*]Real, // C
-    i32, // ldc
-) callconv(.c) void;
-
-const Syr2kFn64 = *const fn (
-    i32,
-    i32,
-    i32,
-    i64,
-    i64,
-    Real,
-    ?[*]const Real,
-    i64,
-    ?[*]const Real,
-    i64,
-    Real,
-    ?[*]Real,
-    i64,
-) callconv(.c) void;
-
-/// One-shot lazy symbol slot with negative caching: `state` is 0=unresolved,
-/// 1=resolving, 2=missing, or the resolved function address. Avoids re-running
-/// `dlopen`/`dlsym` on every hot-path call when an ABI is absent (e.g. LP64
-/// symbols on Julia's ILP64 OpenBLAS).
-var g_ilp64_state = @import("atomic.zig").Value(u8).init(0);
-
-/// Whether the (disabled, never resolved) host BLAS/LAPACK would use the
-/// ILP64 (`_64_`) symbol ABI. Unused while no host symbol is resolved.
-fn hostBlasIlp64() bool {
-    const s = g_ilp64_state.load(.acquire);
-    if (s != 0) return s == 2;
-    const v = std.c.getenv("JABR_BLAS_ILP64") orelse {
-        g_ilp64_state.store(1, .release);
-        return false;
-    };
-    const on = v[0] != '0';
-    g_ilp64_state.store(if (on) 2 else 1, .release);
-    return on;
-}
-
-fn FnSlot(comptime T: type) type {
-    return struct {
-        state: @import("atomic.zig").Value(usize) = @import("atomic.zig").Value(usize).init(0),
-
-        fn get(self: *@This(), name: [:0]const u8) ?T {
-            _ = self;
-            _ = name;
-            return null;
-        }
-    };
-}
-
-var g_cblas_syrk = FnSlot(SyrkFn){};
-var g_cblas_syrk64 = FnSlot(SyrkFn64){};
-var g_cblas_trsm = FnSlot(TrsmFn){};
-var g_cblas_trsm64 = FnSlot(TrsmFn64){};
-var g_cblas_gemm = FnSlot(GemmFn){};
-var g_cblas_gemm64 = FnSlot(GemmFn64){};
-var g_cblas_gemv = FnSlot(GemvFn){};
-var g_cblas_gemv64 = FnSlot(GemvFn64){};
-var g_cblas_potrf = FnSlot(PotrfFn){};
-var g_cblas_potrf64 = FnSlot(PotrfFn64){};
-var g_lapack_tpsv = FnSlot(TpsvFn){};
-var g_lapack_tpsv64 = FnSlot(TpsvFn64){};
-var g_lapack_getrf = FnSlot(GetrfFn){};
-var g_lapack_getrf64 = FnSlot(GetrfFn64){};
-var g_cblas_symv = FnSlot(SymvFn){};
-var g_cblas_symv64 = FnSlot(SymvFn64){};
-var g_cblas_syr2k = FnSlot(Syr2kFn){};
-var g_cblas_syr2k64 = FnSlot(Syr2kFn64){};
-var g_lapack_geqrf = FnSlot(GeqrfFn){};
-var g_lapack_geqrf64 = FnSlot(GeqrfFn64){};
-var g_lapack_ormqr = FnSlot(OrmqrFn){};
-var g_lapack_ormqr64 = FnSlot(OrmqrFn64){};
-var g_lapack_geqp3 = FnSlot(Geqp3Fn){};
-var g_lapack_geqp3_64 = FnSlot(Geqp3Fn64){};
-var g_lapack_gesvd = FnSlot(GesvdFn){};
-var g_lapack_gesvd_64 = FnSlot(GesvdFn64){};
-
-const real_tag: [:0]const u8 = if (@sizeOf(Real) == 8) "d" else "s";
-
-var g_no_openblas_state = @import("atomic.zig").Value(u8).init(0);
-
-fn noOpenblas() bool {
-    // Jabr sparse factorizations must never call the host BLAS/LAPACK: the
-    // native blas3 kernels below handle every dense front.
-    return true;
-}
-
-var g_blas_gate_state = @import("atomic.zig").Value(u8).init(0);
-
-/// `JABR_BLAS_GATE=0` forces the OpenBLAS fast paths below the size
-/// gates (measurement knob); any other value keeps the measured gates.
-fn blasGateOn() bool {
-    const s = g_blas_gate_state.load(.acquire);
-    if (s != 0) return s == 1;
-    const g = std.c.getenv("JABR_BLAS_GATE") orelse "1";
-    const on = g[0] != '0';
-    g_blas_gate_state.store(if (on) 1 else 2, .release);
-    return on;
-}
-
-fn cblasSyrkFn() ?SyrkFn {
-    return g_cblas_syrk.get("cblas_" ++ real_tag ++ "syrk");
-}
-
-fn cblasSyrk64Fn() ?SyrkFn64 {
-    return g_cblas_syrk64.get("cblas_" ++ real_tag ++ "syrk64_");
-}
-
-fn cblasTrsmFn() ?TrsmFn {
-    return g_cblas_trsm.get("cblas_" ++ real_tag ++ "trsm");
-}
-
-fn cblasTrsm64Fn() ?TrsmFn64 {
-    return g_cblas_trsm64.get("cblas_" ++ real_tag ++ "trsm64_");
-}
-
-fn cblasGemmFn() ?GemmFn {
-    return g_cblas_gemm.get("cblas_" ++ real_tag ++ "gemm");
-}
-
-fn cblasGemm64Fn() ?GemmFn64 {
-    return g_cblas_gemm64.get("cblas_" ++ real_tag ++ "gemm64_");
-}
-
-fn cblasGemvFn() ?GemvFn {
-    return g_cblas_gemv.get("cblas_" ++ real_tag ++ "gemv");
-}
-
-fn cblasGemv64Fn() ?GemvFn64 {
-    return g_cblas_gemv64.get("cblas_" ++ real_tag ++ "gemv64_");
-}
-
-fn cblasPotrfFn() ?PotrfFn {
-    return g_cblas_potrf.get(real_tag ++ "potrf_");
-}
-
-fn cblasPotrf64Fn() ?PotrfFn64 {
-    return g_cblas_potrf64.get(real_tag ++ "potrf_64_");
-}
-
-fn lapackTpsvFn() ?TpsvFn {
-    return g_lapack_tpsv.get(real_tag ++ "tpsv_");
-}
-
-fn lapackTpsv64Fn() ?TpsvFn64 {
-    return g_lapack_tpsv64.get(real_tag ++ "tpsv_64_");
-}
-
-fn lapackGetrfFn() ?GetrfFn {
-    return g_lapack_getrf.get(real_tag ++ "getrf_");
-}
-
-fn lapackGetrf64Fn() ?GetrfFn64 {
-    return g_lapack_getrf64.get(real_tag ++ "getrf_64_");
-}
-
-fn cblasSymvFn() ?SymvFn {
-    return g_cblas_symv.get("cblas_" ++ real_tag ++ "symv");
-}
-
-fn cblasSymv64Fn() ?SymvFn64 {
-    return g_cblas_symv64.get("cblas_" ++ real_tag ++ "symv64_");
-}
-
-fn cblasSyr2kFn() ?Syr2kFn {
-    return g_cblas_syr2k.get("cblas_" ++ real_tag ++ "syr2k");
-}
-
-fn cblasSyr2k64Fn() ?Syr2kFn64 {
-    return g_cblas_syr2k64.get("cblas_" ++ real_tag ++ "syr2k64_");
-}
-fn lapackGeqrfFn() ?GeqrfFn {
-    return g_lapack_geqrf.get(real_tag ++ "geqrf_");
-}
-
-fn lapackGeqrf64Fn() ?GeqrfFn64 {
-    return g_lapack_geqrf64.get(real_tag ++ "geqrf_64_");
-}
-
-fn lapackOrmqrFn() ?OrmqrFn {
-    return g_lapack_ormqr.get(real_tag ++ "ormqr_");
-}
-
-fn lapackOrmqr64Fn() ?OrmqrFn64 {
-    return g_lapack_ormqr64.get(real_tag ++ "ormqr_64_");
-}
-
-fn lapackGeqp3Fn() ?Geqp3Fn {
-    return g_lapack_geqp3.get(real_tag ++ "geqp3_");
-}
-
-fn lapackGeqp364Fn() ?Geqp3Fn64 {
-    return g_lapack_geqp3_64.get(real_tag ++ "geqp3_64_");
-}
-
-fn lapackGesvdFn() ?GesvdFn {
-    return g_lapack_gesvd.get(real_tag ++ "gesvd_");
-}
-
-fn lapackGesvd64Fn() ?GesvdFn64 {
-    return g_lapack_gesvd_64.get(real_tag ++ "gesvd_64_");
-}
-
-/// Ungated OpenBLAS `C -= alpha·A·Aᵀ` (lower, column-major, both `ld`s
-/// caller-owned) via the dual-ABI resolvers; `false` when unavailable. Used
-/// by the blocked backend's pack-then-scatter paths, whose operands are
-/// already gathered contiguously.
-pub fn trySyrkDirect(
-    len: usize,
-    k: usize,
-    alpha: Real,
-    a: []const Real,
-    lda: usize,
-    c: []Real,
-    ldc: usize,
-) bool {
-    const fn32 = cblasSyrkFn();
-    const fn64 = cblasSyrk64Fn();
-    if (fn32 == null and fn64 == null) return false;
-    const work: u128 = @as(u128, len) * @as(u128, len) * @as(u128, k) / 2;
-    var hg = host_blas.guard(.syrk, work);
-    defer hg.end();
-    if (fn32) |sy| {
-        sy(102, 122, 111, @intCast(len), @intCast(k), alpha, @ptrCast(a.ptr), @intCast(lda), 1, @ptrCast(c.ptr), @intCast(ldc));
-        return true;
-    }
-    if (fn64) |sy| {
-        sy(102, 122, 111, @intCast(len), @intCast(k), alpha, @ptrCast(a.ptr), @intCast(lda), 1, @ptrCast(c.ptr), @intCast(ldc));
-        return true;
-    }
-    return false;
-}
-
-/// Host `C <- alpha·A·Aᵀ` on the lower triangle with `beta = 0` (no
-/// pre-zeroing), column-major `A` (`m×k`, `lda`) and `C` (`m×m`, `ldc`).
-pub fn trySyrkLowerZero(
-    len: usize,
-    k: usize,
-    alpha: Real,
-    a: []const Real,
-    lda: usize,
-    c: []Real,
-    ldc: usize,
-) bool {
-    if (len == 0 or k == 0) return true;
-    const fn32 = cblasSyrkFn();
-    const fn64 = cblasSyrk64Fn();
-    if (fn32 == null and fn64 == null) return false;
-    const work: u128 = @as(u128, len) * @as(u128, len) * @as(u128, k) / 2;
-    var hg = host_blas.guard(.syrk, work);
-    defer hg.end();
-    if (fn32) |sy| {
-        sy(102, 122, 111, @intCast(len), @intCast(k), alpha, @ptrCast(a.ptr), @intCast(lda), 0, @ptrCast(c.ptr), @intCast(ldc));
-        return true;
-    }
-    if (fn64) |sy| {
-        sy(102, 122, 111, @intCast(len), @intCast(k), alpha, @ptrCast(a.ptr), @intCast(lda), 0, @ptrCast(c.ptr), @intCast(ldc));
-        return true;
-    }
-    return false;
-}
-
-/// Ungated OpenBLAS `C -= alpha·A·Bᵀ` (column-major) via the dual-ABI
-/// resolvers; `false` when unavailable.
-pub fn tryGemmNtDirect(
-    len_r: usize,
-    len_c: usize,
-    k: usize,
-    alpha: Real,
-    a: []const Real,
-    lda: usize,
-    b: []const Real,
-    ldb: usize,
-    c: []Real,
-    ldc: usize,
-) bool {
-    const fn32 = cblasGemmFn();
-    const fn64 = cblasGemm64Fn();
-    if (fn32 == null and fn64 == null) return false;
-    const work: u128 = @as(u128, len_r) * @as(u128, len_c) * @as(u128, k);
-    var hg = host_blas.guard(.gemm, work);
-    defer hg.end();
-    if (fn32) |ge| {
-        ge(102, 111, 112, @intCast(len_r), @intCast(len_c), @intCast(k), alpha, @ptrCast(a.ptr), @intCast(lda), @ptrCast(b.ptr), @intCast(ldb), 1, @ptrCast(c.ptr), @intCast(ldc));
-        return true;
-    }
-    if (fn64) |ge| {
-        ge(102, 111, 112, @intCast(len_r), @intCast(len_c), @intCast(k), alpha, @ptrCast(a.ptr), @intCast(lda), @ptrCast(b.ptr), @intCast(ldb), 1, @ptrCast(c.ptr), @intCast(ldc));
-        return true;
-    }
-    return false;
-}
-
-/// Row-major OpenBLAS GEMM (`C = alpha·op(A)·op(B) + beta·C`) when the host
-/// exposes cblas. `trans_b` selects `op(B)=B` or `Bᵀ`; `A` is never transposed.
-/// Used by the supernodal QR compact-WY updates, whose row-major front views
-/// otherwise fall back to the pure-Zig packing GEMM. Returns false when no
-/// host BLAS is available.
-pub fn tryGemmRowMajor(
-    trans_b: bool,
-    m: usize,
-    n: usize,
-    k: usize,
-    alpha: Real,
-    a: []const Real,
-    lda: usize,
-    b: []const Real,
-    ldb: usize,
-    beta: Real,
-    c: []Real,
-    ldc: usize,
-) bool {
-    if (m == 0 or n == 0) return false;
-    const trans_code: i32 = if (trans_b) 112 else 111;
-    const fn32 = cblasGemmFn();
-    const fn64 = cblasGemm64Fn();
-    if (fn32 == null and fn64 == null) return false;
-    const work: u128 = @as(u128, m) * @as(u128, n) * @as(u128, k);
-    var hg = host_blas.guard(.gemm, work);
-    defer hg.end();
-    if (fn32) |ge| {
-        ge(101, 111, trans_code, @intCast(m), @intCast(n), @intCast(k), alpha, @ptrCast(a.ptr), @intCast(lda), @ptrCast(b.ptr), @intCast(ldb), beta, @ptrCast(c.ptr), @intCast(ldc));
-        return true;
-    }
-    if (fn64) |ge| {
-        ge(101, 111, trans_code, @intCast(m), @intCast(n), @intCast(k), alpha, @ptrCast(a.ptr), @intCast(lda), @ptrCast(b.ptr), @intCast(ldb), beta, @ptrCast(c.ptr), @intCast(ldc));
-        return true;
-    }
-    return false;
-}
-
-/// Host OpenBLAS rectangular `C = alpha·A·Bᵀ` (column-major, `beta = 0`)
-/// when available; returns false without touching `c` otherwise. Used for the
-/// weighted LDLᵀ Schur update (`W = Doff · D` passed as `A`).
-pub fn hostGemmAvailable() bool {
-    return cblasGemmFn() != null or cblasGemm64Fn() != null;
-}
-
-pub fn tryGemmNtUpdate(
-    a: []const Real,
-    lda: usize,
-    b: []const Real,
-    ldb: usize,
-    c: []Real,
-    ldc: usize,
-    m: usize,
-    n: usize,
-    k: usize,
-    alpha: Real,
-    beta: Real,
-) bool {
-    if (m == 0 or n == 0 or k == 0) return true;
-    const fn32 = cblasGemmFn();
-    const fn64 = cblasGemm64Fn();
-    if (fn32 == null and fn64 == null) return false;
-    const work: u128 = @as(u128, m) * @as(u128, n) * @as(u128, k);
-    var hg = host_blas.guard(.gemm, work);
-    defer hg.end();
-    if (fn32) |ge| {
-        ge(102, 111, 112, @intCast(m), @intCast(n), @intCast(k), alpha, @ptrCast(a.ptr), @intCast(lda), @ptrCast(b.ptr), @intCast(ldb), beta, @ptrCast(c.ptr), @intCast(ldc));
-        return true;
-    }
-    if (fn64) |ge| {
-        ge(102, 111, 112, @intCast(m), @intCast(n), @intCast(k), alpha, @ptrCast(a.ptr), @intCast(lda), @ptrCast(b.ptr), @intCast(ldb), beta, @ptrCast(c.ptr), @intCast(ldc));
-        return true;
-    }
-    return false;
-}
-
-pub fn tryGemmNtZero(
-    a: []const Real,
-    lda: usize,
-    b: []const Real,
-    ldb: usize,
-    c: []Real,
-    ldc: usize,
-    m: usize,
-    n: usize,
-    k: usize,
-    alpha: Real,
-) bool {
-    return tryGemmNtUpdate(a, lda, b, ldb, c, ldc, m, n, k, alpha, 0);
-}
-
-/// Host LAPACK dense LU availability and ABI selector for structured sparse LU
-/// frontals (`_tall_lu!`).
-pub fn lapackLuAvailable() bool {
-    return lapackGetrfFn() != null or lapackGetrf64Fn() != null;
-}
-
-pub fn hostTallLuAvailable() bool {
-    if (!lapackLuAvailable()) return false;
-    const has_trsm = cblasTrsmFn() != null or cblasTrsm64Fn() != null;
-    const has_gemm = cblasGemmFn() != null or cblasGemm64Fn() != null;
-    return has_trsm and has_gemm;
-}
-
-pub fn hostBlasIsIlp64() bool {
-    return hostBlasIlp64();
-}
-
-/// Whether a host LAPACK packed triangular solve (`?tpsv_`) is available.
-pub fn hostTpsvAvailable() bool {
-    return lapackTpsvFn() != null or lapackTpsv64Fn() != null;
-}
-
-/// Solve a packed triangular system in place: `op(A) x = x` using host LAPACK
-/// `?tpsv_`. `ap` is the column-major packed triangle (`uplo = 'L'` stores
-/// columns with rows j..n; `uplo = 'U'` stores rows 1..j). Returns false only
-/// when no host symbol is available or the arguments are out of range (without
-/// touching `x`).
-pub fn tryTpsv(
-    uplo: u8,
-    trans: u8,
-    diag: u8,
-    n: usize,
-    ap: []const Real,
-    x: []Real,
-    incx: usize,
-) bool {
-    if (n == 0) return true;
-    const nnz_tri: usize = n * (n + 1) / 2;
-    if (ap.len < nnz_tri or x.len < 1 + (n - 1) * incx) return false;
-    var up_buf = [2]u8{ uplo, 0 };
-    var tr_buf = [2]u8{ trans, 0 };
-    var dg_buf = [2]u8{ diag, 0 };
-    const fn32 = lapackTpsvFn();
-    const fn64 = lapackTpsv64Fn();
-    if (fn32 == null and fn64 == null) return false;
-    const work: u128 = @as(u128, n) * @as(u128, n) / 2;
-    var hg = host_blas.guard(.tpsv, work);
-    defer hg.end();
-    if (fn32) |f| {
-        if (n > std.math.maxInt(i32) or incx > std.math.maxInt(i32)) return false;
-        var nv: i32 = @intCast(n);
-        var iv: i32 = @intCast(incx);
-        f(@ptrCast(&up_buf), @ptrCast(&tr_buf), @ptrCast(&dg_buf), &nv, ap.ptr, x.ptr, &iv);
-        return true;
-    }
-    if (fn64) |f| {
-        if (n > std.math.maxInt(i64) or incx > std.math.maxInt(i64)) return false;
-        var nv: i64 = @intCast(n);
-        var iv: i64 = @intCast(incx);
-        f(@ptrCast(&up_buf), @ptrCast(&tr_buf), @ptrCast(&dg_buf), &nv, ap.ptr, x.ptr, &iv);
-        return true;
-    }
-    return false;
-}
-
-/// Host LAPACK lower Cholesky (`?potrf_`, column-major, leading dim `lda`).
-/// Returns true when a host LAPACK symbol handled the call; on a non-positive
-/// pivot `pivot_local` receives the 1-based failing index and it still returns
-/// true (the caller decides whether `check` throws). Returns false without
-/// touching `a` only when no host symbol is available.
-pub fn tryPotrfLower(a: []Real, n: usize, lda: usize, pivot_local: ?*usize) bool {
-    if (pivot_local) |pk| pk.* = 0;
-    const uplo: [:0]const u8 = "L";
-    const fn32 = cblasPotrfFn();
-    const fn64 = cblasPotrf64Fn();
-    if (fn32 == null and fn64 == null) return false;
-    const work: u128 = @as(u128, n) * @as(u128, n) * @as(u128, n) / 6;
-    var hg = host_blas.guard(.potrf, work);
-    defer hg.end();
-    if (fn32) |pf| {
-        var info: i32 = 0;
-        var n32: i32 = @intCast(n);
-        var lda32: i32 = @intCast(lda);
-        pf(uplo.ptr, &n32, @ptrCast(a.ptr), &lda32, &info);
-        if (info > 0) {
-            if (pivot_local) |pk| pk.* = @intCast(info);
-        }
-        return info >= 0;
-    }
-    if (fn64) |pf| {
-        var info: i64 = 0;
-        var n64: i64 = @intCast(n);
-        var lda64: i64 = @intCast(lda);
-        pf(uplo.ptr, &n64, @ptrCast(a.ptr), &lda64, &info);
-        if (info > 0) {
-            if (pivot_local) |pk| pk.* = @intCast(info);
-        }
-        return info >= 0;
-    }
-    return false;
-}
-
 /// Whether every diagonal entry of a `w×w` column-major lower block is
 /// positive and finite. Cheap screen used before attempting an SPD
 /// `potrf` conversion of an LDLT diagonal block; indefinite/KKT blocks fail
@@ -1199,463 +315,6 @@ pub fn potrfToLdltLower(d: []Real, w: usize) void {
         const col = d[j * w + j + 1 .. j * w + w];
         for (col) |*v| v.* *= dinv;
     }
-}
-
-/// Try host LAPACK lower Cholesky on `d`, restoring `d` from `backup` on a
-/// non-positive pivot or unavailable host symbol, and convert to packed LDLT
-/// on success. `backup` must hold at least `w²` reals.
-pub fn tryPotrfToLdltLower(backup: []Real, d: []Real, w: usize) bool {
-    if (w == 0 or backup.len < w * w or !lowerDiagPositive(d, w)) return false;
-    @memcpy(backup[0 .. w * w], d[0 .. w * w]);
-    var piv: usize = 0;
-    if (!tryPotrfLower(d, w, w, &piv)) {
-        @memcpy(d[0 .. w * w], backup[0 .. w * w]);
-        return false;
-    }
-    if (piv != 0) {
-        @memcpy(d[0 .. w * w], backup[0 .. w * w]);
-        return false;
-    }
-    potrfToLdltLower(d, w);
-    return true;
-}
-
-pub fn tryGetrf32(a: []Real, m: usize, n: usize, lda: usize, ipiv: []i32) bool {
-    const info = getrf32Info(a, m, n, lda, ipiv) orelse return false;
-    return info == 0;
-}
-
-pub fn getrf32Info(a: []Real, m: usize, n: usize, lda: usize, ipiv: []i32) ?i32 {
-    const f = lapackGetrfFn() orelse return null;
-    if (ipiv.len < n) return null;
-    const work: u128 = @as(u128, m) * @as(u128, n) * @as(u128, @min(m, n)) / 3;
-    var hg = host_blas.guard(.getrf, work);
-    defer hg.end();
-    var mm: i32 = @intCast(m);
-    var nn: i32 = @intCast(n);
-    var ld: i32 = @intCast(lda);
-    var info: i32 = 0;
-    f(&mm, &nn, @ptrCast(a.ptr), &ld, @ptrCast(ipiv.ptr), &info);
-    return info;
-}
-
-pub fn tryGetrf64(a: []Real, m: usize, n: usize, lda: usize, ipiv: []i64) bool {
-    const info = getrf64Info(a, m, n, lda, ipiv) orelse return false;
-    return info == 0;
-}
-
-pub fn getrf64Info(a: []Real, m: usize, n: usize, lda: usize, ipiv: []i64) ?i64 {
-    const f = lapackGetrf64Fn() orelse return null;
-    if (ipiv.len < n) return null;
-    const work: u128 = @as(u128, m) * @as(u128, n) * @as(u128, @min(m, n)) / 3;
-    var hg = host_blas.guard(.getrf, work);
-    defer hg.end();
-    var mm: i64 = @intCast(m);
-    var nn: i64 = @intCast(n);
-    var ld: i64 = @intCast(lda);
-    var info: i64 = 0;
-    f(&mm, &nn, @ptrCast(a.ptr), &ld, @ptrCast(ipiv.ptr), &info);
-    return info;
-}
-
-/// Host cblas `y = alpha·op(A)·x + beta·y` for a column-major `m×n` `A`.
-/// Returns false (without touching `y`) when no host BLAS is exposed.
-pub fn tryGemvCol(
-    trans: bool,
-    m: usize,
-    n: usize,
-    alpha: Real,
-    a: []const Real,
-    lda: usize,
-    x: []const Real,
-    incx: usize,
-    beta: Real,
-    y: []Real,
-    incy: usize,
-) bool {
-    if (m == 0 or n == 0) return true;
-    const tr: i32 = if (trans) 112 else 111;
-    const fn32 = cblasGemvFn();
-    const fn64 = cblasGemv64Fn();
-    if (fn32 == null and fn64 == null) return false;
-    const work: u128 = @as(u128, m) * @as(u128, n) * 2;
-    var hg = host_blas.guard(.gemv, work);
-    defer hg.end();
-    if (fn32) |gv| {
-        gv(102, tr, @intCast(m), @intCast(n), alpha, @ptrCast(a.ptr), @intCast(lda), @ptrCast(x.ptr), @intCast(incx), beta, @ptrCast(y.ptr), @intCast(incy));
-        return true;
-    }
-    if (fn64) |gv| {
-        gv(102, tr, @intCast(m), @intCast(n), alpha, @ptrCast(a.ptr), @intCast(lda), @ptrCast(x.ptr), @intCast(incx), beta, @ptrCast(y.ptr), @intCast(incy));
-        return true;
-    }
-    return false;
-}
-
-/// Column-major `C = alpha·op(A)·op(B) + beta·C` via host cblas.
-pub fn tryGemmCol(
-    trans_a: bool,
-    trans_b: bool,
-    m: usize,
-    n: usize,
-    k: usize,
-    alpha: Real,
-    a: []const Real,
-    lda: usize,
-    b: []const Real,
-    ldb: usize,
-    beta: Real,
-    c: []Real,
-    ldc: usize,
-) bool {
-    if (m == 0 or n == 0) return true;
-    const ta: i32 = if (trans_a) 112 else 111;
-    const tb: i32 = if (trans_b) 112 else 111;
-    const fn32 = cblasGemmFn();
-    const fn64 = cblasGemm64Fn();
-    if (fn32 == null and fn64 == null) return false;
-    const work: u128 = @as(u128, m) * @as(u128, n) * @as(u128, k);
-    var hg = host_blas.guard(.gemm, work);
-    defer hg.end();
-    if (fn32) |ge| {
-        ge(102, ta, tb, @intCast(m), @intCast(n), @intCast(k), alpha, @ptrCast(a.ptr), @intCast(lda), @ptrCast(b.ptr), @intCast(ldb), beta, @ptrCast(c.ptr), @intCast(ldc));
-        return true;
-    }
-    if (fn64) |ge| {
-        ge(102, ta, tb, @intCast(m), @intCast(n), @intCast(k), alpha, @ptrCast(a.ptr), @intCast(lda), @ptrCast(b.ptr), @intCast(ldb), beta, @ptrCast(c.ptr), @intCast(ldc));
-        return true;
-    }
-    return false;
-}
-
-/// Column-major triangular solve (`?trsm`) via host cblas.
-pub fn tryTrsmCol(
-    left: bool,
-    lower: bool,
-    trans: bool,
-    unit_diag: bool,
-    m: usize,
-    n: usize,
-    alpha: Real,
-    a: []const Real,
-    lda: usize,
-    b: []Real,
-    ldb: usize,
-) bool {
-    if (m == 0 or n == 0) return true;
-    const side: i32 = if (left) 141 else 142;
-    const uplo: i32 = if (lower) 122 else 121;
-    const tr: i32 = if (trans) 112 else 111;
-    const diag: i32 = if (unit_diag) 132 else 131;
-    const fn32 = cblasTrsmFn();
-    const fn64 = cblasTrsm64Fn();
-    if (fn32 == null and fn64 == null) return false;
-    const tri = if (left) m else n;
-    const work: u128 = @as(u128, m) * @as(u128, n) * @as(u128, tri) / 2;
-    var hg = host_blas.guard(.trsm, work);
-    defer hg.end();
-    if (fn32) |ts| {
-        ts(102, side, uplo, tr, diag, @intCast(m), @intCast(n), alpha, @ptrCast(a.ptr), @intCast(lda), @ptrCast(b.ptr), @intCast(ldb));
-        return true;
-    }
-    if (fn64) |ts| {
-        ts(102, side, uplo, tr, diag, @intCast(m), @intCast(n), alpha, @ptrCast(a.ptr), @intCast(lda), @ptrCast(b.ptr), @intCast(ldb));
-        return true;
-    }
-    return false;
-}
-
-/// Host LAPACK column-pivoted QP3 (`geqp3`) availability.
-pub fn lapackQrPivotAvailable() bool {
-    return lapackGeqp3Fn() != null or lapackGeqp364Fn() != null;
-}
-
-/// Run host LAPACK `geqp3` on a column-major `m x n` matrix `a` with leading
-/// dimension `lda`. `jpvt32`/`jpvt64` must have length `n`; only the array
-/// matching the host BLAS ABI is used (caller initializes the chosen one to
-/// `1..n`). Returns false when the symbol is unavailable.
-pub fn tryGeqp3_32(a: []Real, m: usize, n: usize, lda: usize, jpvt: []i32, tau: []Real, work: []Real) bool {
-    const f = lapackGeqp3Fn() orelse return false;
-    if (jpvt.len < n or tau.len < n) return false;
-    const qwork: u128 = @as(u128, m) * @as(u128, n) * @as(u128, @min(m, n));
-    var hg = host_blas.guard(.geqp3, qwork);
-    defer hg.end();
-    var mm: i32 = @intCast(m);
-    var nn: i32 = @intCast(n);
-    var ld: i32 = @intCast(lda);
-    var lw: i32 = @intCast(@max(work.len, 1));
-    var info: i32 = 0;
-    var dummy: [1]Real = .{0};
-    const wp: [*]Real = if (work.len > 0) work.ptr else &dummy;
-    f(&mm, &nn, @ptrCast(a.ptr), &ld, @ptrCast(jpvt.ptr), @ptrCast(tau.ptr), wp, &lw, &info);
-    return info == 0;
-}
-
-pub fn tryGeqp3_64(a: []Real, m: usize, n: usize, lda: usize, jpvt: []i64, tau: []Real, work: []Real) bool {
-    const f = lapackGeqp364Fn() orelse return false;
-    if (jpvt.len < n or tau.len < n) return false;
-    const qwork: u128 = @as(u128, m) * @as(u128, n) * @as(u128, @min(m, n));
-    var hg = host_blas.guard(.geqp3, qwork);
-    defer hg.end();
-    var mm: i64 = @intCast(m);
-    var nn: i64 = @intCast(n);
-    var ld: i64 = @intCast(lda);
-    var lw: i64 = @intCast(@max(work.len, 1));
-    var info: i64 = 0;
-    var dummy: [1]Real = .{0};
-    const wp: [*]Real = if (work.len > 0) work.ptr else &dummy;
-    f(&mm, &nn, @ptrCast(a.ptr), &ld, @ptrCast(jpvt.ptr), @ptrCast(tau.ptr), wp, &lw, &info);
-    return info == 0;
-}
-
-/// One-sided Jacobi SVD minimum-norm solve `out = pinv(A) y` for a real
-/// `n x n` column-major matrix `a` and tolerance `rtol` (threshold relative to
-/// the largest singular value). Clean-room fallback when host LAPACK `gesvd`
-/// is unavailable; `a` is not modified.
-fn jacobiPinvSolve(allocator: std.mem.Allocator, a: []const Real, n: usize, rtol: Real, y: []const Real, out: []Real) !void {
-    const b = try allocator.alloc(Real, n * n);
-    defer allocator.free(b);
-    @memcpy(b, a);
-    const v = try allocator.alloc(Real, n * n);
-    defer allocator.free(v);
-    @memset(v, 0);
-    for (0..n) |i| v[i + i * n] = 1;
-    const eps = std.math.floatEps(Real);
-    var sweep: usize = 0;
-    while (sweep < 100) : (sweep += 1) {
-        var rotated = false;
-        var p: usize = 0;
-        while (p < n) : (p += 1) {
-            var q = p + 1;
-            while (q < n) : (q += 1) {
-                var alpha: Real = 0;
-                var beta: Real = 0;
-                var gamma: Real = 0;
-                for (0..n) |i| {
-                    const bp = b[i + p * n];
-                    const bq = b[i + q * n];
-                    alpha += bp * bp;
-                    beta += bq * bq;
-                    gamma += bp * bq;
-                }
-                if (gamma == 0 or alpha == 0 or beta == 0) continue;
-                const scale = @sqrt(alpha * beta);
-                if (@abs(gamma) <= eps * scale * 4) continue;
-                rotated = true;
-                const tau = (beta - alpha) / (2 * gamma);
-                const t = (if (tau >= 0) @as(Real, 1) else @as(Real, -1)) /
-                    (@abs(tau) + @sqrt(1 + tau * tau));
-                const c = 1 / @sqrt(1 + t * t);
-                const sn = c * t;
-                for (0..n) |i| {
-                    const bp = b[i + p * n];
-                    const bq = b[i + q * n];
-                    b[i + p * n] = c * bp - sn * bq;
-                    b[i + q * n] = sn * bp + c * bq;
-                    const vp = v[i + p * n];
-                    const vq = v[i + q * n];
-                    v[i + p * n] = c * vp - sn * vq;
-                    v[i + q * n] = sn * vp + c * vq;
-                }
-            }
-        }
-        if (!rotated) break;
-    }
-    var smax: Real = 0;
-    const sigma = try allocator.alloc(Real, n);
-    defer allocator.free(sigma);
-    for (0..n) |j| {
-        var s2: Real = 0;
-        for (0..n) |i| s2 += b[i + j * n] * b[i + j * n];
-        sigma[j] = @sqrt(s2);
-        if (sigma[j] > smax) smax = sigma[j];
-    }
-    const th = if (rtol > 0) rtol * smax else 0;
-    @memset(out, 0);
-    for (0..n) |j| {
-        const sj = sigma[j];
-        if (sj == 0 or sj <= th) continue;
-        var dot: Real = 0;
-        for (0..n) |i| dot += b[i + j * n] * y[i];
-        const coeff = dot / (sj * sj);
-        for (0..n) |i| out[i] += v[i + j * n] * coeff;
-    }
-}
-
-/// Minimum-norm pseudoinverse solve `out = pinv(A) y` for a real `n x n`
-/// column-major matrix `a` using host LAPACK SVD when available, else the
-/// one-sided Jacobi fallback. Threshold is `rtol * sigma_max` (rtol <= 0 uses
-/// exact positivity, matching the Julia `_pinv_from_svd`). `a` is not modified.
-pub fn densePinvSolve(
-    allocator: std.mem.Allocator,
-    a: []const Real,
-    n: usize,
-    rtol: Real,
-    y: []const Real,
-    out: []Real,
-) !void {
-    if (n == 0) return;
-    if (lapackGesvdFn() != null or lapackGesvd64Fn() != null) {
-        const ac = try allocator.alloc(Real, n * n);
-        defer allocator.free(ac);
-        @memcpy(ac, a);
-        const s = try allocator.alloc(Real, n);
-        defer allocator.free(s);
-        const u = try allocator.alloc(Real, n * n);
-        defer allocator.free(u);
-        const vt = try allocator.alloc(Real, n * n);
-        defer allocator.free(vt);
-        const jobu = "A";
-        const jobvt = "A";
-        var ok = false;
-        if (lapackGesvdFn()) |f| {
-            var nn: i32 = @intCast(n);
-            var ld: i32 = @intCast(n);
-            var info: i32 = 0;
-            var lwork: i32 = -1;
-            var wq: [1]Real = .{0};
-            f(jobu.ptr, jobvt.ptr, &nn, &nn, @ptrCast(ac.ptr), &ld, @ptrCast(s.ptr), @ptrCast(u.ptr), &ld, @ptrCast(vt.ptr), &ld, wq[0..].ptr, &lwork, &info, 1, 1);
-            if (info == 0) {
-                const lw: usize = @max(1, @as(usize, @intFromFloat(@max(wq[0], 1))));
-                const work = try allocator.alloc(Real, lw);
-                defer allocator.free(work);
-                lwork = @intCast(lw);
-                f(jobu.ptr, jobvt.ptr, &nn, &nn, @ptrCast(ac.ptr), &ld, @ptrCast(s.ptr), @ptrCast(u.ptr), &ld, @ptrCast(vt.ptr), &ld, @ptrCast(work.ptr), &lwork, &info, 1, 1);
-                ok = info == 0;
-            }
-        } else if (lapackGesvd64Fn()) |f| {
-            var nn: i64 = @intCast(n);
-            var ld: i64 = @intCast(n);
-            var info: i64 = 0;
-            var lwork: i64 = -1;
-            var wq: [1]Real = .{0};
-            f(jobu.ptr, jobvt.ptr, &nn, &nn, @ptrCast(ac.ptr), &ld, @ptrCast(s.ptr), @ptrCast(u.ptr), &ld, @ptrCast(vt.ptr), &ld, wq[0..].ptr, &lwork, &info, 1, 1);
-            if (info == 0) {
-                const lw: usize = @max(1, @as(usize, @intFromFloat(@max(wq[0], 1))));
-                const work = try allocator.alloc(Real, lw);
-                defer allocator.free(work);
-                lwork = @intCast(lw);
-                f(jobu.ptr, jobvt.ptr, &nn, &nn, @ptrCast(ac.ptr), &ld, @ptrCast(s.ptr), @ptrCast(u.ptr), &ld, @ptrCast(vt.ptr), &ld, @ptrCast(work.ptr), &lwork, &info, 1, 1);
-                ok = info == 0;
-            }
-        }
-        if (ok) {
-            const smax = if (n > 0) s[0] else 0;
-            const th = if (rtol > 0) rtol * smax else 0;
-            const coeff = try allocator.alloc(Real, n);
-            defer allocator.free(coeff);
-            for (0..n) |j| {
-                if (s[j] == 0 or s[j] <= th) {
-                    coeff[j] = 0;
-                } else {
-                    var dot: Real = 0;
-                    for (0..n) |i| dot += u[i + j * n] * y[i];
-                    coeff[j] = dot / s[j];
-                }
-            }
-            for (0..n) |i| {
-                var acc: Real = 0;
-                for (0..n) |j| acc += vt[j + i * n] * coeff[j];
-                out[i] = acc;
-            }
-            return;
-        }
-    }
-    try jacobiPinvSolve(allocator, a, n, rtol, y, out);
-}
-
-/// Host LAPACK blocked Householder QR (`geqrf`) on a column-major `m×n`
-/// front with leading dimension `lda`; `tau` has length `n` and `work` is the
-/// caller-owned workspace. Returns false when the host LAPACK symbols are
-/// unavailable (the caller then uses the pure-Zig compact-WY path).
-pub fn lapackQrAvailable() bool {
-    return (lapackGeqrfFn() != null or lapackGeqrf64Fn() != null) and
-        (lapackOrmqrFn() != null or lapackOrmqr64Fn() != null);
-}
-
-pub fn tryGeqrf(
-    a: []Real,
-    m: usize,
-    n: usize,
-    lda: usize,
-    tau: []Real,
-    work: []Real,
-) bool {
-    if (m == 0 or n == 0) return true;
-    const fn32 = lapackGeqrfFn();
-    const fn64 = lapackGeqrf64Fn();
-    if (fn32 == null and fn64 == null) return false;
-    const qwork: u128 = @as(u128, m) * @as(u128, n) * @as(u128, @min(m, n));
-    var hg = host_blas.guard(.geqrf, qwork);
-    defer hg.end();
-    if (fn32) |f| {
-        var mm: i32 = @intCast(m);
-        var nn: i32 = @intCast(n);
-        var ld: i32 = @intCast(lda);
-        var lw: i32 = @intCast(work.len);
-        var info: i32 = 0;
-        f(&mm, &nn, @ptrCast(a.ptr), &ld, @ptrCast(tau.ptr), @ptrCast(work.ptr), &lw, &info);
-        return info == 0;
-    }
-    if (fn64) |f| {
-        var mm: i64 = @intCast(m);
-        var nn: i64 = @intCast(n);
-        var ld: i64 = @intCast(lda);
-        var lw: i64 = @intCast(work.len);
-        var info: i64 = 0;
-        f(&mm, &nn, @ptrCast(a.ptr), &ld, @ptrCast(tau.ptr), @ptrCast(work.ptr), &lw, &info);
-        return info == 0;
-    }
-    return false;
-}
-
-/// Host LAPACK `ormqr` applying `Q` (`trans = false`) or `Qᵀ` (`trans = true`)
-/// from the left to a column-major `m×n` panel `c` using the `geqrf` reflectors
-/// in `a` (`m×k`, leading `lda`) and `tau` (length `k`).
-pub fn tryOrmqr(
-    trans: bool,
-    m: usize,
-    n: usize,
-    k: usize,
-    a: []Real,
-    lda: usize,
-    tau: []const Real,
-    c: []Real,
-    ldc: usize,
-    work: []Real,
-) bool {
-    if (m == 0 or n == 0 or k == 0) return true;
-    const side: [*c]const u8 = "L";
-    const tr: [*c]const u8 = if (trans) "T" else "N";
-    const fn32 = lapackOrmqrFn();
-    const fn64 = lapackOrmqr64Fn();
-    if (fn32 == null and fn64 == null) return false;
-    const omwork: u128 = @as(u128, m) * @as(u128, n) * @as(u128, k);
-    var hg = host_blas.guard(.ormqr, omwork);
-    defer hg.end();
-    if (fn32) |f| {
-        var mm: i32 = @intCast(m);
-        var nn: i32 = @intCast(n);
-        var kk: i32 = @intCast(k);
-        var ld: i32 = @intCast(lda);
-        var ldc32: i32 = @intCast(ldc);
-        var lw: i32 = @intCast(work.len);
-        var info: i32 = 0;
-        f(side, tr, &mm, &nn, &kk, @ptrCast(a.ptr), &ld, @ptrCast(tau.ptr), @ptrCast(c.ptr), &ldc32, @ptrCast(work.ptr), &lw, &info, 1, 1);
-        return info == 0;
-    }
-    if (fn64) |f| {
-        var mm: i64 = @intCast(m);
-        var nn: i64 = @intCast(n);
-        var kk: i64 = @intCast(k);
-        var ld: i64 = @intCast(lda);
-        var ldc64: i64 = @intCast(ldc);
-        var lw: i64 = @intCast(work.len);
-        var info: i64 = 0;
-        f(side, tr, &mm, &nn, &kk, @ptrCast(a.ptr), &ld, @ptrCast(tau.ptr), @ptrCast(c.ptr), &ldc64, @ptrCast(work.ptr), &lw, &info, 1, 1);
-        return info == 0;
-    }
-    return false;
 }
 
 pub fn RealFront(comptime R: type) type {
@@ -1729,9 +388,8 @@ pub fn RealFront(comptime R: type) type {
             return rankKImpl(ws, pac, c, ldc, c0, len, a, lda, a0, k, alpha, 1, threads, min_panel);
         }
 
-        /// Rank-k update overwriting the lower triangle (`beta = 0`): no
-        /// pre-zeroing or read of `C` on the host-BLAS path. The fallback
-        /// kernels zero their lower block themselves.
+        /// Rank-k update overwriting `C` (`beta = 0`): `c[c0·ldc + c0 ..]` is
+        /// zeroed first, so callers pass a slice ending at the updated block.
         pub fn rankKZero(
             ws: *Workspace,
             pac: []R,
@@ -1767,36 +425,6 @@ pub fn RealFront(comptime R: type) type {
             min_panel: usize,
         ) BlasError!void {
             const cbase = c0 * ldc + c0;
-            // 102 = CblasColMajor, 122 = CblasLower, 111 = CblasNoTrans.
-            // Match pure Julia's `symm_rankk_update!`: every block wider than
-            // `_BLAS_MIN = 4` goes to host `syrk` when OpenBLAS is available,
-            // regardless of the panel width `k` (the pre-factored supernodal
-            // trailing panels on natural-order grids have k in 16..30, well
-            // below the old `k > 30` cutoff, so the unpacked fixed-k kernel
-            // used to dominate these updates). The fixed-k / packed kernels
-            // remain the no-OpenBLAS fallback.
-            const host_work: u128 = @as(u128, len) * @as(u128, len) * @as(u128, k) / 2;
-            // Packed threaded syrk beats the single-thread host fallback once
-            // the caller's panel work gate (`min_panel`) is cleared; sweeps on
-            // 3-D fronts showed a ~6-10% T4/T8 win at 1e5 work while lower
-            // gemm/trsm/potrf thresholds regress.
-            const use_native = threads > 1 and host_work >= @max(min_panel, 131_072);
-            if (!use_native and len > BLAS_MIN) {
-                const fn32 = cblasSyrkFn();
-                const fn64 = cblasSyrk64Fn();
-                if (fn32 != null or fn64 != null) {
-                    var hg = host_blas.guard(.syrk, host_work);
-                    defer hg.end();
-                    if (fn32) |sy| {
-                        sy(102, 122, 111, @intCast(len), @intCast(k), alpha, @ptrCast(a.ptr + a0), @intCast(lda), beta, @ptrCast(c.ptr + cbase), @intCast(ldc));
-                        return;
-                    }
-                    if (fn64) |sy| {
-                        sy(102, 122, 111, @intCast(len), @intCast(k), alpha, @ptrCast(a.ptr + a0), @intCast(lda), beta, @ptrCast(c.ptr + cbase), @intCast(ldc));
-                        return;
-                    }
-                }
-            }
             if (beta == 0) @memset(c[cbase..], 0);
             if (k <= 30) {
                 inline for (1..31) |K| {
@@ -1809,8 +437,7 @@ pub fn RealFront(comptime R: type) type {
             packPanel(pac[0 .. len * k], a, lda, a0, len, k);
             // The column-major lower triangle of `C` is the upper triangle
             // of its row-major view with the same leading dimension. Update
-            // only that triangle, matching the OpenBLAS syrk path and the
-            // lower-only contract of `syrkLower`.
+            // only that triangle (the lower-only contract of `syrkLower`).
             return Blas.syrkUpper(
                 ws,
                 c[cbase..],
@@ -1853,30 +480,6 @@ pub fn RealFront(comptime R: type) type {
             min_panel: usize,
         ) BlasError!void {
             const cbase = c0 * ldc + r0;
-            // 102 = CblasColMajor, 111 = CblasNoTrans, 112 = CblasTrans:
-            // C += alpha·A·Bᵀ with both operands already column-major, so
-            // OpenBLAS needs no packing at all. Gated on the update size:
-            // small updates are call-overhead dominated and stay on the
-            // packed kernels (measured on block b=3 elasticity and 2-D
-            // grids, where OpenBLAS `dgemm` was slower than the packed path).
-            const host_work: u128 = @as(u128, len_r) * @as(u128, len_c) * @as(u128, k);
-            const use_native = threads > 1 and host_work >= @max(min_panel, 8_000_000);
-            if (!use_native and (!blasGateOn() or len_r * len_c * k >= 1 << 15)) {
-                const fn32 = cblasGemmFn();
-                const fn64 = cblasGemm64Fn();
-                if (fn32 != null or fn64 != null) {
-                    var hg = host_blas.guard(.gemm, host_work);
-                    defer hg.end();
-                    if (fn32) |ge| {
-                        ge(102, 111, 112, @intCast(len_r), @intCast(len_c), @intCast(k), alpha, @ptrCast(a.ptr + a0), @intCast(lda), @ptrCast(b.ptr + b0), @intCast(ldb), 1, @ptrCast(c.ptr + cbase), @intCast(ldc));
-                        return;
-                    }
-                    if (fn64) |ge| {
-                        ge(102, 111, 112, @intCast(len_r), @intCast(len_c), @intCast(k), alpha, @ptrCast(a.ptr + a0), @intCast(lda), @ptrCast(b.ptr + b0), @intCast(ldb), 1, @ptrCast(c.ptr + cbase), @intCast(ldc));
-                        return;
-                    }
-                }
-            }
             packPanel(pac[0 .. len_c * k], b, ldb, b0, len_c, k);
             return Blas.gemmNn(
                 ws,
@@ -1931,10 +534,8 @@ pub fn RealFront(comptime R: type) type {
             return solveLowerR(ws, lr, x, xld, m, w, threads, min_panel);
         }
 
-        /// `solveLowerR` on the column-major lower `Ld` (`w×w`, `ldl`)
-        /// directly. OpenBLAS `trsm` is called in place (`X·Lᵀ = B`, the
-        /// same transpose-view solve); without it, `lr` (`w·w`) is used as
-        /// the pack scratch.
+        /// `solveLowerR` on the column-major lower `Ld` (`w×w`, `ldl`),
+        /// using `lr` (`w·w`) as the pack scratch.
         pub fn solveLowerC(
             ws: *Workspace,
             lr: []R,
@@ -1947,34 +548,12 @@ pub fn RealFront(comptime R: type) type {
             threads: usize,
             min_panel: usize,
         ) BlasError!void {
-            // 102 = CblasColMajor, 142 = CblasRight, 122 = CblasLower,
-            // 112 = CblasTrans, 131 = CblasNonUnit. Match pure Julia's
-            // `offdiag_solve!`: BLAS `trsm` for any factor width above
-            // `_BLAS_MIN = 4`; narrower fronts stay on the scalar kernel.
-            const host_work: u128 = @as(u128, m) * @as(u128, w) * @as(u128, w) / 2;
-            const use_native = threads > 1 and host_work >= @max(min_panel, 8_000_000);
-            if (!use_native and (!blasGateOn() or w > BLAS_MIN)) {
-                const fn32 = cblasTrsmFn();
-                const fn64 = cblasTrsm64Fn();
-                if (fn32 != null or fn64 != null) {
-                    var hg = host_blas.guard(.trsm, host_work);
-                    defer hg.end();
-                    if (fn32) |tr| {
-                        tr(102, 142, 122, 112, 131, @intCast(m), @intCast(w), 1, @ptrCast(l.ptr), @intCast(ldl), @ptrCast(x.ptr), @intCast(xld));
-                        return;
-                    }
-                    if (fn64) |tr| {
-                        tr(102, 142, 122, 112, 131, @intCast(m), @intCast(w), 1, @ptrCast(l.ptr), @intCast(ldl), @ptrCast(x.ptr), @intCast(xld));
-                        return;
-                    }
-                }
-            }
             return solveLowerT(ws, lr, x, xld, m, w, l, ldl, threads, min_panel);
         }
 
         /// Unit-diagonal variant of `solveLowerC`: solves `X·Ldᵀ = B` in place
         /// with the unit lower factor `Ld` (`w×w`, column-major, diagonal
-        /// treated as 1), matching `offdiag_solve_ldl!`'s host `trsm` path.
+        /// treated as 1); `lr` (`w·w`) is the pack scratch.
         pub fn solveLowerUnitC(
             ws: *Workspace,
             lr: []R,
@@ -1987,24 +566,6 @@ pub fn RealFront(comptime R: type) type {
             threads: usize,
             min_panel: usize,
         ) BlasError!void {
-            const host_work: u128 = @as(u128, m) * @as(u128, w) * @as(u128, w) / 2;
-            const use_native = threads > 1 and host_work >= @max(min_panel, 8_000_000);
-            if (!use_native and (!blasGateOn() or w > BLAS_MIN)) {
-                const fn32 = cblasTrsmFn();
-                const fn64 = cblasTrsm64Fn();
-                if (fn32 != null or fn64 != null) {
-                    var hg = host_blas.guard(.trsm, host_work);
-                    defer hg.end();
-                    if (fn32) |tr| {
-                        tr(102, 142, 122, 112, 132, @intCast(m), @intCast(w), 1, @ptrCast(l.ptr), @intCast(ldl), @ptrCast(x.ptr), @intCast(xld));
-                        return;
-                    }
-                    if (fn64) |tr| {
-                        tr(102, 142, 122, 112, 132, @intCast(m), @intCast(w), 1, @ptrCast(l.ptr), @intCast(ldl), @ptrCast(x.ptr), @intCast(xld));
-                        return;
-                    }
-                }
-            }
             packLower(lr[0 .. w * w], l, ldl, w);
             var kk: usize = 0;
             while (kk < w) : (kk += 1) lr[kk * w + kk] = 1;
@@ -2023,107 +584,9 @@ pub fn RealFront(comptime R: type) type {
             return Blas.potrfBlocked(ws, lr[0 .. w * w], w, w, threads, min_panel);
         }
 
-        /// Blocked unpivoted LDLᵀ of a column-major lower `w×w` block `d`
-        /// (`ldl = w`), matching `Direct/dense.jl::_blocked_ldl_lower!(A, 32)`:
-        /// each panel is factored scalarly within the panel, its trailing rows
-        /// are solved with a unit-lower `trsm`, scaled by `D⁻¹`, and the
-        /// trailing Schur complement is updated with a host `gemm`
-        /// (`β = 1`, `α = -1`). `scratch` must hold at least
-        /// `max(bs², (w-bs)·bs)` reals (`bs = 32`).
-        pub fn ldlBlocked(
-            ws: *Workspace,
-            scratch: []R,
-            d: []R,
-            w: usize,
-            pivot_local: ?*usize,
-        ) !void {
-            if (pivot_local) |pk| pk.* = 0;
-            const bs: usize = 32;
-            var j: usize = 0;
-            while (j < w) {
-                const jb = @min(bs, w - j);
-                // Scalar factor of the diagonal panel (columns/rows j..j+jb-1).
-                var c0: usize = 0;
-                while (c0 < jb) : (c0 += 1) {
-                    const c = j + c0;
-                    var diag = d[c * w + c];
-                    var k0: usize = 0;
-                    while (k0 < c0) : (k0 += 1) {
-                        const kk = j + k0;
-                        const v = d[kk * w + c];
-                        diag -= v * v * d[kk * w + kk];
-                    }
-                    if (diag == 0.0) {
-                        if (pivot_local) |pk| pk.* = c + 1;
-                        return error.SingularPivot;
-                    }
-                    d[c * w + c] = diag;
-                    const dinv = 1.0 / diag;
-                    k0 = 0;
-                    while (k0 < c0) : (k0 += 1) {
-                        const kk = j + k0;
-                        const akk = d[kk * w + kk];
-                        const ajk = d[kk * w + c];
-                        var i = c + 1;
-                        while (i < j + jb) : (i += 1) {
-                            d[c * w + i] = @mulAdd(R, -(d[kk * w + i] * akk), ajk, d[c * w + i]);
-                        }
-                    }
-                    var i = c + 1;
-                    while (i < j + jb) : (i += 1) d[c * w + i] *= dinv;
-                }
-                const j2 = j + jb;
-                if (j2 < w) {
-                    const mtrail = w - j2;
-                    const need = @max(jb * jb, mtrail * jb);
-                    if (scratch.len < need) return error.InvalidArgument;
-                    try solveLowerUnitC(
-                        ws,
-                        scratch,
-                        d[j * w + j ..],
-                        w,
-                        d[j * w + j2 ..],
-                        w,
-                        mtrail,
-                        jb,
-                        1,
-                        std.math.maxInt(usize),
-                    );
-                    const W = scratch[0 .. mtrail * jb];
-                    var kk: usize = 0;
-                    while (kk < jb) : (kk += 1) {
-                        const col = j + kk;
-                        const dk = d[col * w + col];
-                        var r: usize = 0;
-                        while (r < mtrail) : (r += 1) {
-                            const y = d[col * w + j2 + r];
-                            // W = Y = L21·D; trailing block stores L21 = Y·D⁻¹.
-                            W[kk * mtrail + r] = y;
-                            d[col * w + j2 + r] = y / dk;
-                        }
-                    }
-                    const ok = tryGemmNtUpdate(
-                        W,
-                        mtrail,
-                        d[j * w + j2 ..],
-                        w,
-                        d[j2 * w + j2 ..],
-                        w,
-                        mtrail,
-                        mtrail,
-                        jb,
-                        -1,
-                        1,
-                    );
-                    if (!ok) return error.InvalidArgument;
-                }
-                j = j2;
-            }
-        }
-
-        /// `potrfR` on the column-major lower `l` (`w×w`, `ldl`). OpenBLAS
-        /// `potrf` runs in place (no pack/unpack); without it, `lr` (`w·w`)
-        /// is used as the pack scratch and the result is copied back.
+        /// `potrfR` on the column-major lower `l` (`w×w`, `ldl`), using `lr`
+        /// (`w·w`) as the pack scratch; the result is copied back only on
+        /// success, so a non-positive-definite block leaves `l` untouched.
         pub fn potrfC(
             ws: *Workspace,
             lr: []R,
@@ -2132,48 +595,7 @@ pub fn RealFront(comptime R: type) type {
             w: usize,
             threads: usize,
             min_panel: usize,
-            pivot_local: ?*usize,
         ) BlasError!void {
-            if (pivot_local) |pk| pk.* = 0;
-            // Gated on the factor width like `solveLowerC`: `dpotrf` wins
-            // once the front is wide enough to amortize its entry (matches
-            // the Julia `_blocked_chol_lower!` LAPACK threshold of n >= 18).
-            const host_work: u128 = @as(u128, w) * @as(u128, w) * @as(u128, w) / 6;
-            const use_native = threads > 1 and host_work >= @max(min_panel, 32_000_000);
-            if (!use_native and (!blasGateOn() or w >= blas3_min_factor_w)) {
-                const fn32 = cblasPotrfFn();
-                const fn64 = cblasPotrf64Fn();
-                if (fn32 != null or fn64 != null) {
-                    var hg = host_blas.guard(.potrf, host_work);
-                    defer hg.end();
-                    if (fn32) |pf| {
-                        var info: i32 = 0;
-                        var n32: i32 = @intCast(w);
-                        var lda32: i32 = @intCast(ldl);
-                        const uplo: [:0]const u8 = "L";
-                        pf(uplo.ptr, &n32, @ptrCast(l.ptr), &lda32, &info);
-                        if (info > 0) {
-                            if (pivot_local) |pk| pk.* = @intCast(info);
-                            return error.NotPositiveDefinite;
-                        }
-                        if (info < 0) return error.InvalidArgument;
-                        return;
-                    }
-                    if (fn64) |pf| {
-                        var info: i64 = 0;
-                        var n64: i64 = @intCast(w);
-                        var lda64: i64 = @intCast(ldl);
-                        const uplo: [:0]const u8 = "L";
-                        pf(uplo.ptr, &n64, @ptrCast(l.ptr), &lda64, &info);
-                        if (info > 0) {
-                            if (pivot_local) |pk| pk.* = @intCast(info);
-                            return error.NotPositiveDefinite;
-                        }
-                        if (info < 0) return error.InvalidArgument;
-                        return;
-                    }
-                }
-            }
             packLower(lr[0 .. w * w], l, ldl, w);
             try Blas.potrfBlocked(ws, lr[0 .. w * w], w, w, threads, min_panel);
             unpackLower(l, ldl, lr[0 .. w * w], w);
@@ -2508,14 +930,6 @@ fn syrkLowerTrailingOpts(
 ) void {
     const ncols = r1 - r0;
     const kk = c1 - c0;
-    if (ncols > 0 and kk > 0 and blasGateOn()) {
-        const work = std.math.mul(usize, std.math.mul(usize, ncols, ncols) catch 0, kk) catch std.math.maxInt(usize);
-        if (work >= blas3_min_work and
-            trySyrkDirect(ncols, kk, -1, a[ix(r0, c0, n)..], n, a[ix(r0, r0, n)..], n))
-        {
-            return;
-        }
-    }
     if (opts.threads <= 1) return syrkLowerTrailing(a, n, c0, c1, r0, r1);
     const work2 = ncols * ncols * kk;
     const nchunks = chunksFor(work2, ncols, opts);
@@ -3707,12 +2121,6 @@ pub fn rank(allocator: std.mem.Allocator, a: []const Real, m: usize, n: usize, r
     return pivotedQrRank(buf, rows, cols, rtol);
 }
 
-/// Default relative rank tolerance `min(m,n)·eps(Float64)`, mirroring
-/// `Direct._rank_rtol` / `LinearAlgebra.rank`.
-pub fn defaultRankRtol(m: usize, n: usize) Real {
-    return @as(Real, @floatFromInt(@min(m, n))) * real_eps;
-}
-
 /// Cheap condition estimate from the diagonal of an LU factor:
 /// `max|Uᵢᵢ| / min|Uᵢᵢ|`, `Inf` for an exactly singular diagonal
 /// (`Direct.condition(F::LuFactor)`).
@@ -3723,45 +2131,6 @@ pub fn conditionLu(a: []const Real, n: usize) Real {
     var j: usize = 0;
     while (j < n) : (j += 1) {
         const d = @abs(a[ix(j, j, n)]);
-        if (d > dmax) dmax = d;
-        if (d < dmin) dmin = d;
-    }
-    if (dmin == 0.0) return std.math.inf(Real);
-    return dmax / dmin;
-}
-
-/// Cholesky condition estimate `(max|Lᵢᵢ| / min|Lᵢᵢ|)²`
-/// (`Direct.condition(F::SimplicialFactor)`), `Inf` for a zero diagonal.
-pub fn conditionCholL(a: []const Real, n: usize) Real {
-    if (n == 0) return 1.0;
-    var dmax: Real = 0.0;
-    var dmin: Real = std.math.inf(Real);
-    var j: usize = 0;
-    while (j < n) : (j += 1) {
-        const d = @abs(a[ix(j, j, n)]);
-        if (d > dmax) dmax = d;
-        if (d < dmin) dmin = d;
-    }
-    if (dmin == 0.0) return std.math.inf(Real);
-    const r = dmax / dmin;
-    return r * r;
-}
-
-/// Upper Cholesky condition estimate `(max|Uᵢᵢ| / min|Uᵢᵢ|)²`.
-pub fn conditionCholU(a: []const Real, n: usize) Real {
-    return conditionCholL(a, n);
-}
-
-/// QR condition estimate `max|Rᵢᵢ| / min|Rᵢᵢ|`
-/// (`Direct.condition(F::QrFactor)`), `Inf` for a zero diagonal.
-pub fn conditionQr(a: []const Real, m: usize, n: usize) Real {
-    const kk = @min(m, n);
-    if (kk == 0) return 1.0;
-    var dmax: Real = 0.0;
-    var dmin: Real = std.math.inf(Real);
-    var j: usize = 0;
-    while (j < kk) : (j += 1) {
-        const d = @abs(a[ix(j, j, m)]);
         if (d > dmax) dmax = d;
         if (d < dmin) dmin = d;
     }
@@ -3850,57 +2219,11 @@ pub fn inv(allocator: std.mem.Allocator, a: []const Real, n: usize, out: []Real)
 // Triangular solves
 // ===========================================================================
 
-/// Try an OpenBLAS triangular solve `op(A)·X = B` (left, column-major,
-/// `n×nrhs`). Returns `false` below the work gate, without OpenBLAS, or when
-/// a zero diagonal must be reported by the exact scalar path.
-fn tryTrsmLeft(
-    a: []const Real,
-    n: usize,
-    B: []Real,
-    nrhs: usize,
-    upper: bool,
-    trans: bool,
-    unit: bool,
-) bool {
-    if (n == 0 or nrhs == 0) return false;
-    if (!blasGateOn()) return false;
-    if (n < 64) return false;
-    const nn = std.math.mul(usize, n, n) catch return false;
-    const work = std.math.mul(usize, nn, nrhs) catch return false;
-    if (work < blas3_min_work) return false;
-    if (!unit) {
-        var j: usize = 0;
-        while (j < n) : (j += 1) {
-            if (a[ix(j, j, n)] == 0.0) return false;
-        }
-    }
-    const side: i32 = 141; // CblasLeft
-    const uplo: i32 = if (upper) 121 else 122; // Upper / Lower
-    const tr: i32 = if (trans) 112 else 111; // Trans / NoTrans
-    const diag: i32 = if (unit) 132 else 131; // Unit / NonUnit
-    const fn32 = cblasTrsmFn();
-    const fn64 = cblasTrsm64Fn();
-    if (fn32 == null and fn64 == null) return false;
-    const tr_work: u128 = @as(u128, n) * @as(u128, n) * @as(u128, nrhs) / 2;
-    var hg = host_blas.guard(.trsm, tr_work);
-    defer hg.end();
-    if (fn32) |f| {
-        f(102, side, uplo, tr, diag, @intCast(n), @intCast(nrhs), 1, @ptrCast(a.ptr), @intCast(n), @ptrCast(B.ptr), @intCast(n));
-        return true;
-    }
-    if (fn64) |f| {
-        f(102, side, uplo, tr, diag, @intCast(n), @intCast(nrhs), 1, @ptrCast(a.ptr), @intCast(n), @ptrCast(B.ptr), @intCast(n));
-        return true;
-    }
-    return false;
-}
-
 /// Forward substitution `L·x = b` (unit diagonal if `unit`). A zero diagonal
 /// yields `error.SingularPivot` and its 1-based column in `pivot_k`.
 pub fn solveLower(a: []const Real, n: usize, b: []Real, unit: bool, pivot_k: ?*usize) Error!void {
     if (a.len < n * n or b.len < n) return error.DimensionMismatch;
     if (pivot_k) |pk| pk.* = 0;
-    if (tryTrsmLeft(a, n, b[0..n], 1, false, false, unit)) return;
     var j: usize = 0;
     while (j < n) : (j += 1) {
         if (!unit) {
@@ -3921,7 +2244,6 @@ pub fn solveLower(a: []const Real, n: usize, b: []Real, unit: bool, pivot_k: ?*u
 pub fn solveUpper(a: []const Real, n: usize, b: []Real, unit: bool, pivot_k: ?*usize) Error!void {
     if (a.len < n * n or b.len < n) return error.DimensionMismatch;
     if (pivot_k) |pk| pk.* = 0;
-    if (tryTrsmLeft(a, n, b[0..n], 1, true, false, unit)) return;
     var j: usize = n;
     while (j > 0) {
         j -= 1;
@@ -3944,7 +2266,6 @@ pub fn solveUpper(a: []const Real, n: usize, b: []Real, unit: bool, pivot_k: ?*u
 pub fn solveLowerTranspose(a: []const Real, n: usize, b: []Real, unit: bool, pivot_k: ?*usize) Error!void {
     if (a.len < n * n or b.len < n) return error.DimensionMismatch;
     if (pivot_k) |pk| pk.* = 0;
-    if (tryTrsmLeft(a, n, b[0..n], 1, false, true, unit)) return;
     var j: usize = n;
     while (j > 0) {
         j -= 1;
@@ -3967,7 +2288,6 @@ pub fn solveLowerTranspose(a: []const Real, n: usize, b: []Real, unit: bool, piv
 pub fn solveUpperTranspose(a: []const Real, n: usize, b: []Real, unit: bool, pivot_k: ?*usize) Error!void {
     if (a.len < n * n or b.len < n) return error.DimensionMismatch;
     if (pivot_k) |pk| pk.* = 0;
-    if (tryTrsmLeft(a, n, b[0..n], 1, true, true, unit)) return;
     var j: usize = 0;
     while (j < n) : (j += 1) {
         var s: Real = b[j];
@@ -3989,7 +2309,6 @@ pub fn solveUpperTranspose(a: []const Real, n: usize, b: []Real, unit: bool, piv
 pub fn solveLowerMat(a: []const Real, n: usize, B: []Real, nrhs: usize, unit: bool, pivot_k: ?*usize) Error!void {
     if (a.len < n * n or B.len < n * nrhs) return error.DimensionMismatch;
     if (pivot_k) |pk| pk.* = 0;
-    if (tryTrsmLeft(a, n, B[0 .. n * nrhs], nrhs, false, false, unit)) return;
     var c: usize = 0;
     while (c < nrhs) : (c += 1) {
         var j: usize = 0;
@@ -4013,7 +2332,6 @@ pub fn solveLowerMat(a: []const Real, n: usize, B: []Real, nrhs: usize, unit: bo
 pub fn solveUpperMat(a: []const Real, n: usize, B: []Real, nrhs: usize, unit: bool, pivot_k: ?*usize) Error!void {
     if (a.len < n * n or B.len < n * nrhs) return error.DimensionMismatch;
     if (pivot_k) |pk| pk.* = 0;
-    if (tryTrsmLeft(a, n, B[0 .. n * nrhs], nrhs, true, false, unit)) return;
     var c: usize = 0;
     while (c < nrhs) : (c += 1) {
         var j: usize = n;
@@ -4040,13 +2358,6 @@ pub fn solveUpperMat(a: []const Real, n: usize, B: []Real, nrhs: usize, unit: bo
 pub fn solveCholLower(a: []const Real, n: usize, b: []Real, pivot_k: ?*usize) Error!void {
     try solveLower(a, n, b, false, pivot_k);
     try solveLowerTranspose(a, n, b, false, pivot_k);
-}
-
-/// Symmetric solve `A·x = b` with an upper Cholesky factor: `Uᵀ·y = b`,
-/// `U·x = y`.
-pub fn solveCholUpper(a: []const Real, n: usize, b: []Real, pivot_k: ?*usize) Error!void {
-    try solveUpperTranspose(a, n, b, false, pivot_k);
-    try solveUpper(a, n, b, false, pivot_k);
 }
 
 // ===========================================================================
@@ -4170,26 +2481,6 @@ fn matmulSerial(out: []Real, a: []const Real, b: []const Real, m: usize, k: usiz
 /// (`Direct/blas.jl::_symv!` with `uplo = 'L'`).
 pub fn symvLower(y: []Real, a: []const Real, x: []const Real, n: usize, alpha: Real, beta: Real) Error!void {
     if (y.len < n or x.len < n or a.len < n * n) return error.DimensionMismatch;
-    if (n >= 128 and blasGateOn()) {
-        const nn = std.math.mul(usize, n, n) catch std.math.maxInt(usize);
-        if (nn >= blas3_min_work) {
-            const fn32 = cblasSymvFn();
-            const fn64 = cblasSymv64Fn();
-            if (fn32 != null or fn64 != null) {
-                const work: u128 = @as(u128, n) * @as(u128, n);
-                var hg = host_blas.guard(.gemv, work);
-                defer hg.end();
-                if (fn32) |f| {
-                    f(102, 122, @intCast(n), alpha, @ptrCast(a.ptr), @intCast(n), @ptrCast(x.ptr), 1, beta, @ptrCast(y.ptr), 1);
-                    return;
-                }
-                if (fn64) |f| {
-                    f(102, 122, @intCast(n), alpha, @ptrCast(a.ptr), @intCast(n), @ptrCast(x.ptr), 1, beta, @ptrCast(y.ptr), 1);
-                    return;
-                }
-            }
-        }
-    }
     var i: usize = 0;
     while (i < n) : (i += 1) {
         var s: Real = 0.0;
@@ -4306,27 +2597,6 @@ pub fn syr2kLowerOpts(
     opts: ThreadOptions,
 ) Error!void {
     if (c.len < n * n or a.len < n * k or b.len < n * k) return error.DimensionMismatch;
-    if (n >= 8 and k >= blas3_min_k and blasGateOn()) {
-        const nn = std.math.mul(usize, n, n) catch std.math.maxInt(usize);
-        const work = std.math.mul(usize, nn, k) catch std.math.maxInt(usize);
-        if (work >= blas3_min_work) {
-            const fn32 = cblasSyr2kFn();
-            const fn64 = cblasSyr2k64Fn();
-            if (fn32 != null or fn64 != null) {
-                const swork: u128 = @as(u128, n) * @as(u128, n) * @as(u128, k) / 2;
-                var hg = host_blas.guard(.syrk, swork);
-                defer hg.end();
-                if (fn32) |f| {
-                    f(102, 122, 111, @intCast(n), @intCast(k), alpha, @ptrCast(a.ptr), @intCast(n), @ptrCast(b.ptr), @intCast(n), beta, @ptrCast(c.ptr), @intCast(n));
-                    return;
-                }
-                if (fn64) |f| {
-                    f(102, 122, 111, @intCast(n), @intCast(k), alpha, @ptrCast(a.ptr), @intCast(n), @ptrCast(b.ptr), @intCast(n), beta, @ptrCast(c.ptr), @intCast(n));
-                    return;
-                }
-            }
-        }
-    }
     if (opts.threads <= 1) return syr2kLowerSerial(c, a, b, n, k, alpha, beta);
     const work = n * (n + 1) / 2 * k * 2;
     const nchunks = chunksFor(work, n, opts);
@@ -5318,7 +3588,7 @@ test "syrkLower leaves the upper triangle untouched on the packed path" {
     }
 }
 
-test "potrfC reports the LAPACK failing column without corrupting fallback" {
+test "potrfC rejects a non-positive-definite block and leaves it untouched" {
     const Front = RealFront(Real);
     const w: usize = 160;
     const alloc = testing.allocator;
@@ -5333,9 +3603,10 @@ test "potrfC reports the LAPACK failing column without corrupting fallback" {
     l[1 + 0 * w] = 10;
     l[1 + 1 * w] = 101;
     l[2 + 2 * w] = -1;
-    var pivot_local: usize = 0;
-    try testing.expectError(error.NotPositiveDefinite, Front.potrfC(&ws, lr, l, w, w, 1, std.math.maxInt(usize), &pivot_local));
-    if (pivot_local != 0) try testing.expectEqual(@as(usize, 3), pivot_local);
+    const orig = try alloc.dupe(Real, l);
+    defer alloc.free(orig);
+    try testing.expectError(error.NotPositiveDefinite, Front.potrfC(&ws, lr, l, w, w, 1, std.math.maxInt(usize)));
+    try testing.expectEqualSlices(Real, orig, l);
 }
 
 test "rank uses column pivoting and scaled norms avoid overflow" {
@@ -5358,15 +3629,14 @@ test "rank uses column pivoting and scaled norms avoid overflow" {
 }
 
 /// Native blocked lower Cholesky on a dense column-major lower matrix using
-/// the in-tree packed BLAS-3 kernel only (no host BLAS/LAPACK).
-pub fn potrfBlockedNative(a: []Real, n: usize, pivot_k: ?*usize) Error!void {
+/// the in-tree packed BLAS-3 kernel.
+pub fn potrfBlockedNative(a: []Real, n: usize) Error!void {
     if (a.len != n * n) return error.DimensionMismatch;
-    if (pivot_k) |pk| pk.* = 0;
     if (n == 0) return;
     const front = RealFront(Real);
     const ws = lockBlasWs(1);
     defer unlockBlasWs();
     const lr = ensurePack(n * n);
     if (lr.len < n * n) return error.OutOfMemory;
-    try front.potrfC(ws, lr[0 .. n * n], a, n, n, 1, std.math.maxInt(usize), pivot_k);
+    try front.potrfC(ws, lr[0 .. n * n], a, n, n, 1, std.math.maxInt(usize));
 }

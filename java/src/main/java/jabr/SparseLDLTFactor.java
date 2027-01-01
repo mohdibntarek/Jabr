@@ -32,7 +32,7 @@ public final class SparseLDLTFactor extends SparseFactor {
                 if (handle != null && handle.address() != 0) {
                     try { Native.callVoid(Native.lib().SPARSE_FREE, handle); } catch (RuntimeException ignored) {}
                 }
-                Native.checkStatus("SparseLDLT", status, inf);
+                checkFactorStatus("SparseLDLT", status, inf);
             }
             if (handle == null || handle.address() == 0) {
                 throw new JabrException("libjabr returned a null sparse LDLT factor");

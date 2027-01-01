@@ -1,4 +1,4 @@
-# Factorizations (Mojo)
+# Dense and sparse factorizations (Mojo)
 
 `Workspace` methods return factor structs with Julia-style accessors, solves,
 reconstruction and determinants. Pivots and permutations are **0-based**.
@@ -96,7 +96,8 @@ the nonzeros of a dense `Matrix`.
 `f.solve_vec(b)` and `f.solve_mat(B)` (column by column) support repeated
 solves; `f.success()` and `f.info()` describe the factor. The handle is freed
 when the factor is destroyed or earlier with `f.free()`; solving a freed factor
-raises. Failures raise an `Error` with the native status message. With
+raises. Failures raise an `Error` with the native status message; NaN or Inf
+values raise an invalid-argument error. With
 `check=False`, Cholesky replaces non-positive pivots instead of failing:
 `f.info()` is the 1-based column of the first such pivot and `f.success()` is
 `False`; such a factor does not represent `A` and its solves are meaningless.

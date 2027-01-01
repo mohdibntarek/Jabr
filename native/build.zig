@@ -54,6 +54,16 @@ pub fn build(b: *std.Build) void {
     const test_step = b.step("test", "Run Zig unit tests");
     const unit = b.addTest(.{ .root_module = test_mod, .use_llvm = use_llvm });
     test_step.dependOn(&b.addRunArtifact(unit).step);
+    // Native sparse kernels (the f64 backend of the C ABI); they allocate
+    // through libc.
+    const sparse_test_mod = b.createModule(.{
+        .root_source_file = b.path("src/fastsparse/tests.zig"),
+        .target = target,
+        .optimize = test_optimize,
+        .link_libc = true,
+    });
+    const sparse_unit = b.addTest(.{ .root_module = sparse_test_mod, .use_llvm = use_llvm });
+    test_step.dependOn(&b.addRunArtifact(sparse_unit).step);
 
     const bench_step = b.step("bench", "Build the native Zig BLAS-3 benchmark");
     const bench_mod = b.createModule(.{

@@ -46,7 +46,6 @@ const std = @import("std");
 const symbolic = @import("symbolic.zig");
 const supernodal = @import("supernodal.zig");
 const matrices = @import("matrices.zig");
-const io_helpers = @import("io.zig");
 const types = @import("types.zig");
 const chol_supernodal = @import("chol_supernodal.zig");
 const dense_core = @import("dense_core.zig");
@@ -65,9 +64,9 @@ const vw: usize = if (@sizeOf(Real) == 4) 8 else 4;
 const Front = dense_core.RealFront(Real);
 
 /// Dispatch gates matching pure Julia's `Direct/dense.jl`: the right-looking
-/// Schur update uses `symm_rankk_update!` (host `syrk` when the trailing
-/// block has `m > _BLAS_MIN`), and the off-diagonal solve uses BLAS `trsm`
-/// once the diagonal factor width `w` exceeds `_BLAS_MIN`.
+/// Schur update uses the packed `syrk` when the trailing block has
+/// `m > _BLAS_MIN`, and the off-diagonal solve uses the packed `trsm` once
+/// the solve clears `blasSolveWorthwhile`.
 fn blasSchurGate(m: usize, _: usize) bool {
     return m > dense_core.BLAS_MIN;
 }
@@ -81,9 +80,8 @@ fn blasFactorGate(w: usize) bool {
 }
 
 /// Below this multiply-add count the in-house column-wise Schur kernel beats
-/// dispatching host `syrk`.
+/// the packed `syrk`.
 const schur_direct_threshold: u64 = 32768;
-const update_blas_threshold: u64 = 8192;
 const no_dst: u32 = std.math.maxInt(u32);
 
 pub const Style = enum { chol, ldlt };
@@ -578,15 +576,6 @@ fn offdiagSolveRowChunk(
     const len = r1 - r0;
     if (len == 0) return;
     const unit = style == .ldlt;
-    if (dense_core.tryTrsmCol(false, true, true, unit, len, w, 1.0, Dd, w, Doff[r0..], m)) {
-        if (unit) {
-            var j: usize = 1;
-            while (j <= w) : (j += 1) {
-                scaleInPlace(kernel, rowChunkMut(Doff, m, j, r0, r1), 1.0 / at(Dd, w, j, j));
-            }
-        }
-        return;
-    }
     var j: usize = 1;
     while (j <= w) : (j += 1) {
         const dst = rowChunkMut(Doff, m, j, r0, r1);
@@ -648,8 +637,8 @@ fn solveOffdiagMt(
 }
 
 fn solveMtGate() u128 {
-    // Matches the shared min-panel floor; smaller solves stay in the faster
-    // single host-BLAS call and avoid a spin-pool dispatch.
+    // Matches the shared min-panel floor; smaller solves stay serial and
+    // avoid a spin-pool dispatch.
     return 262_144;
 }
 
@@ -716,25 +705,9 @@ inline fn axpyScaledAdd(
     }
 }
 
-/// `S = A Aᵀ` (lower triangle), S an m×m column-major block, A m×w
-/// (port of `symm_rankk_update!` / `_generic_syrk!`). S is assumed zeroed.
-fn schurChol(comptime kernel: Kernel, S: []Real, m: usize, A: []const Real, w: usize) void {
-    if (m == 0) return;
-    var k: usize = 1;
-    while (k <= w) : (k += 1) {
-        const Ak = colConst(A, m, k);
-        var j: usize = 1;
-        while (j <= m) : (j += 1) {
-            const ajk = Ak[j - 1];
-            if (ajk == 0.0) continue;
-            axpyAdd(kernel, S[(j - 1) * m + (j - 1) .. j * m], Ak[j - 1 ..], ajk);
-        }
-    }
-}
-
 /// Small/medium Cholesky Schur complement computed one lower-triangle column
 /// at a time (no pre-zeroing of `S`, keeps each destination column hot in
-/// cache, SIMD over rows). Used below the host-BLAS work threshold.
+/// cache, SIMD over rows). Used below the packed-syrk work threshold.
 fn schurCholDirect(comptime kernel: Kernel, S: []Real, m: usize, A: []const Real, w: usize) void {
     if (m == 0) return;
     var j: usize = 0;
@@ -2197,54 +2170,6 @@ fn scatter(sh: *Shared, E: []const Idx, m: usize, S: []const Real, scratch: []Re
     }
 }
 
-/// Weighted LDLᵀ Schur complement `S = W·Aᵀ` (lower triangle only), applied
-/// as blocked host `gemm` rectangles: the diagonal `nb×nb` blocks are full
-/// squares while the strictly-lower column blocks are rectangles, halving the
-/// work compared with a full `m×m` root update.
-fn trySchurLdltBlocked(
-    Wp: []const Real,
-    A: []const Real,
-    S: []Real,
-    m: usize,
-    w: usize,
-) bool {
-    if (m == 0 or w == 0) return true;
-    const bs: usize = 32;
-    var c0: usize = 0;
-    while (c0 < m) {
-        const nb = @min(bs, m - c0);
-        if (!dense_core.tryGemmNtZero(
-            Wp[c0..],
-            m,
-            A[c0..],
-            m,
-            S[c0 * m + c0 ..],
-            m,
-            nb,
-            nb,
-            w,
-            1,
-        )) return false;
-        const r0 = c0 + nb;
-        if (r0 < m) {
-            if (!dense_core.tryGemmNtZero(
-                Wp[r0..],
-                m,
-                A[c0..],
-                m,
-                S[c0 * m + r0 ..],
-                m,
-                m - r0,
-                nb,
-                w,
-                1,
-            )) return false;
-        }
-        c0 = r0;
-    }
-    return true;
-}
-
 /// Factorize one supernode: assemble A blocks, factor the diagonal block,
 /// solve the off-diagonal panel and scatter the Schur complement.
 fn processPanel(
@@ -2261,7 +2186,6 @@ fn processPanel(
     const w = l - f + 1;
     const E = sh.extrows.row(j);
     const m = E.len;
-    const use_native = sh.blas_threads > 1;
 
     const Dd = sh.diag[@intCast(sh.diagptr[j])..@intCast(sh.diagptr[j + 1])];
     const Doff = sh.offdiag[@intCast(sh.offptr[j])..@intCast(sh.offptr[j + 1])];
@@ -2297,37 +2221,23 @@ fn processPanel(
             // remain the fallback (small panels, `check = false`, non-PD).
             var factored = false;
             if (sh.front != null and sh.check and blasFactorGate(w) and pac.len >= w * w) {
-                var pivot_local: usize = 0;
-                var inplace_fail = false;
+                // A non-positive-definite block leaves `Dd` untouched; the
+                // scalar kernel below then reports the failing column.
                 var fok = false;
-                if (!use_native and dense_core.tryPotrfLower(Dd, w, w, &pivot_local)) {
-                    if (pivot_local != 0) {
-                        inplace_fail = true;
-                    } else {
-                        fok = true;
-                    }
-                } else {
+                {
                     const fc = sh.front.?;
                     fc.lock.lockUncancelable(frontIo());
-                    if (Front.potrfC(fc.ws, pac, Dd, w, w, sh.blas_threads, sh.blas_min_panel, &pivot_local)) |_| {
-                        if (pivot_local == 0) fok = true else inplace_fail = true;
-                    } else |err| {
-                        if (err == error.NotPositiveDefinite and pivot_local != 0) inplace_fail = true;
-                    }
+                    if (Front.potrfC(fc.ws, pac, Dd, w, w, sh.blas_threads, sh.blas_min_panel)) |_| {
+                        fok = true;
+                    } else |_| {}
                     fc.lock.unlock(frontIo());
-                }
-                if (inplace_fail) {
-                    _ = sh.err_pivot.fetchMin(@intCast(f + pivot_local - 1), .monotonic);
-                    return error.NotPositiveDefinite;
                 }
                 if (fok) {
                     factored = true;
                     if (m > 0) {
                         var sok = false;
                         if (blasSolveGate(m, w)) {
-                            if (!use_native and dense_core.tryTrsmCol(false, true, true, false, m, w, 1.0, Dd, w, Doff, m)) {
-                                sok = true;
-                            } else if (solveOffdiagMt(.chol, kernel, sh, Dd, Doff, m, w)) {
+                            if (solveOffdiagMt(.chol, kernel, sh, Dd, Doff, m, w)) {
                                 sok = true;
                             } else if (pac.len >= w * w) {
                                 const fc = sh.front.?;
@@ -2345,13 +2255,11 @@ fn processPanel(
             if (!factored) {
                 try cholLower(kernel, Dd, w, f, sh.check, sh.err_pivot);
                 if (m > 0) {
-                    // Host `trsm` only when the solve clears the work gate;
+                    // Packed `trsm` only when the solve clears the work gate;
                     // tiny/narrow panels keep the SIMD scalar kernel.
                     var solved = false;
                     if (blasSolveGate(m, w)) {
-                        if (!use_native and dense_core.tryTrsmCol(false, true, true, false, m, w, 1.0, Dd, w, Doff, m)) {
-                            solved = true;
-                        } else if (solveOffdiagMt(.chol, kernel, sh, Dd, Doff, m, w)) {
+                        if (solveOffdiagMt(.chol, kernel, sh, Dd, Doff, m, w)) {
                             solved = true;
                         } else if (sh.front != null and pac.len >= w * w) {
                             const fc = sh.front.?;
@@ -2395,54 +2303,18 @@ fn processPanel(
         },
         .ldlt => {
             var blocked_ldlt = false;
-            if (w > 32 and pac.len >= w * w) {
-                // Try the host LAPACK Cholesky path first: for a positive
-                // definite diagonal block, `L_chol = L_unit·√D` converts to
-                // the LDLᵀ representation in one lower-triangle scaling pass.
-                // Indefinite blocks restore the copy and fall back to the
-                // general unpivoted LDLᵀ kernels.
-                @memcpy(pac[0 .. w * w], Dd);
-                var piv_local: usize = 0;
-                var spd_done = false;
-                if (dense_core.lowerDiagPositive(Dd, w)) {
-                    if (!use_native and dense_core.tryPotrfLower(Dd, w, w, &piv_local)) {
-                        if (piv_local == 0) {
-                            dense_core.potrfToLdltLower(Dd, w);
-                            spd_done = true;
-                        }
-                    } else if (sh.front != null and Q.len >= w * w) {
-                        const fc = sh.front.?;
-                        fc.lock.lockUncancelable(frontIo());
-                        if (Front.potrfC(fc.ws, Q, Dd, w, w, sh.blas_threads, sh.blas_min_panel, &piv_local)) |_| {
-                            if (piv_local == 0) {
-                                dense_core.potrfToLdltLower(Dd, w);
-                                spd_done = true;
-                            }
-                        } else |_| {}
-                        fc.lock.unlock(frontIo());
-                    }
-                }
-                if (spd_done) {
+            if (w > 32 and sh.front != null and Q.len >= w * w and dense_core.lowerDiagPositive(Dd, w)) {
+                // For a positive definite diagonal block `L_chol = L_unit·√D`
+                // converts to the LDLᵀ representation in one lower-triangle
+                // scaling pass. `potrfC` leaves an indefinite block untouched
+                // for the general unpivoted LDLᵀ kernel.
+                const fc = sh.front.?;
+                fc.lock.lockUncancelable(frontIo());
+                if (Front.potrfC(fc.ws, Q, Dd, w, w, sh.blas_threads, sh.blas_min_panel)) |_| {
+                    dense_core.potrfToLdltLower(Dd, w);
                     blocked_ldlt = true;
-                } else {
-                    @memcpy(Dd[0 .. w * w], pac[0 .. w * w]);
-                    if (sh.front != null and dense_core.hostGemmAvailable() and
-                        pac.len >= @max(@as(usize, 32 * 32), (w - 32) * 32))
-                    {
-                        const fc = sh.front.?;
-                        fc.lock.lockUncancelable(frontIo());
-                        const res = Front.ldlBlocked(fc.ws, pac, Dd, w, &piv_local);
-                        fc.lock.unlock(frontIo());
-                        if (res) |_| {
-                            blocked_ldlt = true;
-                        } else |err| {
-                            if (err == error.SingularPivot and piv_local != 0) {
-                                _ = sh.err_pivot.fetchMin(@intCast(f + piv_local - 1), .monotonic);
-                            }
-                            return err;
-                        }
-                    }
-                }
+                } else |_| {}
+                fc.lock.unlock(frontIo());
             }
             if (!blocked_ldlt) try ldlLower(kernel, Dd, w, f, sh.err_pivot);
             if (m > 0) {
@@ -2451,9 +2323,7 @@ fn processPanel(
                 var solved = false;
                 var scaled_via_mt = false;
                 if (blasSolveGate(m, w)) {
-                    if (!use_native and dense_core.tryTrsmCol(false, true, true, true, m, w, 1.0, Dd, w, Doff, m)) {
-                        solved = true;
-                    } else if (solveOffdiagMt(.ldlt, kernel, sh, Dd, Doff, m, w)) {
+                    if (solveOffdiagMt(.ldlt, kernel, sh, Dd, Doff, m, w)) {
                         solved = true;
                         scaled_via_mt = true;
                     } else if (sh.front != null and pac.len >= w * w) {
@@ -2507,52 +2377,37 @@ fn processPanel(
                     return;
                 }
                 var schur_done = false;
-                if (m > dense_core.BLAS_MIN and pac.len >= m * w) {
+                if (m > dense_core.BLAS_MIN and pac.len >= m * w and sh.front != null and Q.len >= m * w) {
+                    const fc = sh.front.?;
                     if (all_pos) {
                         var kk: usize = 0;
                         while (kk < w) : (kk += 1) {
                             const dk = at(Dd, w, kk + 1, kk + 1);
                             scaleCopy(kernel, pac[kk * m .. (kk + 1) * m], colConst(Doff, m, kk + 1), @sqrt(dk));
                         }
-                        if (sh.front != null and Q.len >= m * w) {
-                            const fc = sh.front.?;
-                            fc.lock.lockUncancelable(frontIo());
-                            if (Front.rankKZero(fc.ws, Q, Sv, m, 0, m, pac, m, 0, w, 1, sh.blas_threads, sh.blas_min_panel)) |_| {
-                                schur_done = true;
-                            } else |_| {}
-                            fc.lock.unlock(frontIo());
-                        } else if (dense_core.trySyrkLowerZero(m, w, 1, pac[0 .. m * w], m, Sv, m)) {
+                        fc.lock.lockUncancelable(frontIo());
+                        if (Front.rankKZero(fc.ws, Q, Sv, m, 0, m, pac, m, 0, w, 1, sh.blas_threads, sh.blas_min_panel)) |_| {
                             schur_done = true;
-                        }
+                        } else |_| {}
+                        fc.lock.unlock(frontIo());
                     }
                     if (!schur_done) {
-                        // Weighted Schur complement: `Sv = (Doff·D) · Doffᵀ` via
-                        // host `gemm` (β=0), matching Julia's `rankk_d_update!`.
+                        // Weighted Schur complement `Sv = (Doff·D) · Doffᵀ`
+                        // (Julia's `rankk_d_update!`).
                         var kk: usize = 0;
                         while (kk < w) : (kk += 1) {
                             const dk = at(Dd, w, kk + 1, kk + 1);
                             scaleCopy(kernel, pac[kk * m .. (kk + 1) * m], colConst(Doff, m, kk + 1), dk);
                         }
-                        if (sh.front != null and Q.len >= m * w) {
-                            const fc = sh.front.?;
-                            fc.lock.lockUncancelable(frontIo());
-                            // `gemmNt` accumulates `Sv += alpha·pac·Doffᵀ`
-                            // (beta = 1) into reused scratch: clear it and
-                            // use alpha = +1 so `scatter` subtracts L·D·Lᵀ.
-                            @memset(Sv, 0);
-                            if (Front.gemmNt(fc.ws, Q, Sv, m, 0, m, 0, m, pac, m, 0, Doff, m, 0, w, 1, sh.blas_threads, sh.blas_min_panel)) |_| {
-                                schur_done = true;
-                            } else |_| {}
-                            fc.lock.unlock(frontIo());
-                        } else {
-                            schur_done = trySchurLdltBlocked(
-                                pac[0 .. m * w],
-                                Doff,
-                                Sv,
-                                m,
-                                w,
-                            );
-                        }
+                        fc.lock.lockUncancelable(frontIo());
+                        // `gemmNt` accumulates `Sv += alpha·pac·Doffᵀ`
+                        // (beta = 1) into reused scratch: clear it and
+                        // use alpha = +1 so `scatter` subtracts L·D·Lᵀ.
+                        @memset(Sv, 0);
+                        if (Front.gemmNt(fc.ws, Q, Sv, m, 0, m, 0, m, pac, m, 0, Doff, m, 0, w, 1, sh.blas_threads, sh.blas_min_panel)) |_| {
+                            schur_done = true;
+                        } else |_| {}
+                        fc.lock.unlock(frontIo());
                     }
                 }
                 if (!schur_done) {
@@ -3224,58 +3079,6 @@ pub fn solveMany(
     ncols: usize,
 ) ![]Real {
     return chol_supernodal.solvePackedMany(packedView(f), allocator, b, ncols);
-}
-
-// ---------------------------------------------------------------------------
-// Block dump (same convention as the left-looking supernodal module)
-// ---------------------------------------------------------------------------
-
-fn writeShifted(io: std.Io, allocator: std.mem.Allocator, dir: std.Io.Dir, path: []const u8, src: []const Idx) !void {
-    const tmp = try allocator.alloc(Idx, src.len);
-    defer allocator.free(tmp);
-    for (src, 0..) |v, i| tmp[i] = v - 1;
-    try io_helpers.writeInts(Idx, io, dir, path, tmp);
-}
-
-/// Write the packed supernodal blocks to `<prefix>.<field>` (same convention as
-/// the left-looking supernodal module; all index values 0-based and
-/// `diag`/`offdiag`/`d` are raw real arrays; suffixes are the configured
-/// index/real width suffixes, so the default build keeps `.u64`/`.f64`):
-/// `diag.<rsuf>`, `offdiag.<rsuf>`, `diagptr.<isuf>`, `offptr.<isuf>`,
-/// `firstcol.<isuf>`, `lastcol.<isuf>`, `extrows.ptr.<isuf>`,
-/// `extrows.data.<isuf>`, `perm.<isuf>`, plus `d.<rsuf>` for LDLᵀ.
-pub fn dumpFactor(
-    f: *const Factor,
-    io: std.Io,
-    allocator: std.mem.Allocator,
-    prefix: []const u8,
-) !void {
-    const n = try toUsize(f.n);
-    const ns = f.ns;
-    const isuf = types.index_suffix;
-    const rsuf = types.real_suffix;
-    var pb: [1024]u8 = undefined;
-    const cwd = std.Io.Dir.cwd();
-    if (std.fs.path.dirname(prefix)) |dir| {
-        if (dir.len > 0) try cwd.createDirPath(io, dir);
-    }
-
-    try io_helpers.writeReals(Real, io, cwd, try std.fmt.bufPrint(&pb, "{s}.diag.{s}", .{ prefix, rsuf }), f.diag[1..]);
-    try io_helpers.writeReals(Real, io, cwd, try std.fmt.bufPrint(&pb, "{s}.offdiag.{s}", .{ prefix, rsuf }), f.offdiag[1..]);
-    try writeShifted(io, allocator, cwd, try std.fmt.bufPrint(&pb, "{s}.diagptr.{s}", .{ prefix, isuf }), f.diagptr[1 .. ns + 2]);
-    try writeShifted(io, allocator, cwd, try std.fmt.bufPrint(&pb, "{s}.offptr.{s}", .{ prefix, isuf }), f.offptr[1 .. ns + 2]);
-    try writeShifted(io, allocator, cwd, try std.fmt.bufPrint(&pb, "{s}.firstcol.{s}", .{ prefix, isuf }), f.firstcol[1 .. ns + 1]);
-    try writeShifted(io, allocator, cwd, try std.fmt.bufPrint(&pb, "{s}.lastcol.{s}", .{ prefix, isuf }), f.lastcol[1 .. ns + 1]);
-    try writeShifted(io, allocator, cwd, try std.fmt.bufPrint(&pb, "{s}.extrows.ptr.{s}", .{ prefix, isuf }), f.extrows.ptr[1 .. ns + 2]);
-    try writeShifted(io, allocator, cwd, try std.fmt.bufPrint(&pb, "{s}.extrows.data.{s}", .{ prefix, isuf }), f.extrows.data[1..]);
-    try writeShifted(io, allocator, cwd, try std.fmt.bufPrint(&pb, "{s}.perm.{s}", .{ prefix, isuf }), f.p[1 .. n + 1]);
-
-    if (f.style == .ldlt) {
-        const d = try allocator.alloc(Real, n);
-        defer allocator.free(d);
-        diagonalEntries(f, d);
-        try io_helpers.writeReals(Real, io, cwd, try std.fmt.bufPrint(&pb, "{s}.d.{s}", .{ prefix, rsuf }), d);
-    }
 }
 
 // ---------------------------------------------------------------------------

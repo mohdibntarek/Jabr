@@ -21,10 +21,6 @@
 //!   * All in-memory arrays are 1-based like the matrix type in
 //!     `src/matrices.zig` (index 0 is a dummy slot). `parent[j] == 0` means j
 //!     is an elimination-tree root.
-//!   * Dumps are 0-based: `post`/`Lp`/`Li` values are shifted down by one and
-//!     `parent` uses `n` as the root sentinel (`0..n-1` are node ids). The file
-//!     suffix encodes the index width (`types.fileSuffix`): `.u64` for the
-//!     default `i64`, `.i32` for `i32`.
 //!
 //! Allocation policy: scratch (`ancestor`, `marked`, stacks, child lists) is
 //! arena-allocated once per call; the `Li` buffer is pre-sized to
@@ -34,7 +30,6 @@
 
 const std = @import("std");
 const matrices = @import("matrices.zig");
-const io_helpers = @import("io.zig");
 const types = @import("types.zig");
 
 /// Configured index width (kept as a public name for dependents).
@@ -733,69 +728,6 @@ pub fn symbolicExWith(
     errdefer sym.deinit(allocator);
     const sn = try supernodeDetectionWith(I, allocator, &sym, params);
     return .{ .sym = sym, .super = sn };
-}
-
-// ---------------------------------------------------------------------------
-// Dump
-// ---------------------------------------------------------------------------
-
-/// Configured-index dump of the symbolic factor.
-pub fn dump(
-    sym: *const Symbolic,
-    io: std.Io,
-    allocator: std.mem.Allocator,
-    dir: std.Io.Dir,
-    case: []const u8,
-    tag: []const u8,
-) !void {
-    return dumpWith(types.Index, sym, io, allocator, dir, case, tag);
-}
-
-/// Write the symbolic factor to `dir/case/sym_<tag>.*` as little-endian index
-/// words (`<isuf>` = `types.fileSuffix(I)`): `parent.<isuf>` (n, 0-based ids,
-/// root = n), `post.<isuf>` (n, 0-based), `colcount.<isuf>` (n), `Lp.<isuf>`
-/// (n+1, 0-based), `Li.<isuf>` (nnz_sym, 0-based).
-pub fn dumpWith(
-    comptime I: type,
-    sym: *const SymbolicT(I),
-    io: std.Io,
-    allocator: std.mem.Allocator,
-    dir: std.Io.Dir,
-    case: []const u8,
-    tag: []const u8,
-) !void {
-    const isuf = types.fileSuffix(I);
-    const n = try toUsize(sym.n);
-    const nnz = try toUsize(sym.nnzSym());
-    var pathbuf: [512]u8 = undefined;
-    try dir.createDirPath(io, case);
-
-    const tmp = try allocator.alloc(I, @max(n + 1, nnz));
-    defer allocator.free(tmp);
-
-    // parent: root (internal 0) -> sentinel n; otherwise node id - 1.
-    var j: usize = 1;
-    while (j <= n) : (j += 1) {
-        const v = sym.parent[j];
-        tmp[j - 1] = if (v == 0) @intCast(n) else v - 1;
-    }
-    try io_helpers.writeInts(I, io, dir, try std.fmt.bufPrint(&pathbuf, "{s}/sym_{s}.parent.{s}", .{ case, tag, isuf }), tmp[0..n]);
-
-    j = 1;
-    while (j <= n) : (j += 1) tmp[j - 1] = sym.post[j] - 1;
-    try io_helpers.writeInts(I, io, dir, try std.fmt.bufPrint(&pathbuf, "{s}/sym_{s}.post.{s}", .{ case, tag, isuf }), tmp[0..n]);
-
-    j = 1;
-    while (j <= n) : (j += 1) tmp[j - 1] = sym.colcount[j];
-    try io_helpers.writeInts(I, io, dir, try std.fmt.bufPrint(&pathbuf, "{s}/sym_{s}.colcount.{s}", .{ case, tag, isuf }), tmp[0..n]);
-
-    j = 1;
-    while (j <= n + 1) : (j += 1) tmp[j - 1] = sym.Lp[j] - 1;
-    try io_helpers.writeInts(I, io, dir, try std.fmt.bufPrint(&pathbuf, "{s}/sym_{s}.Lp.{s}", .{ case, tag, isuf }), tmp[0 .. n + 1]);
-
-    j = 1;
-    while (j <= nnz) : (j += 1) tmp[j - 1] = sym.Li[j] - 1;
-    try io_helpers.writeInts(I, io, dir, try std.fmt.bufPrint(&pathbuf, "{s}/sym_{s}.Li.{s}", .{ case, tag, isuf }), tmp[0..nnz]);
 }
 
 // ---------------------------------------------------------------------------

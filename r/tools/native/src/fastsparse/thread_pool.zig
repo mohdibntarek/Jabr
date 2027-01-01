@@ -28,7 +28,6 @@
 
 const std = @import("std");
 const builtin = @import("builtin");
-const host_blas = @import("host_blas.zig");
 
 const Io = std.Io;
 
@@ -108,11 +107,7 @@ const ThreadedPool = struct {
                 return;
             };
             self.mutex.unlock(io);
-            {
-                host_blas.enterParallelRegion();
-                defer host_blas.leaveParallelRegion();
-                job.runFn(job.ctx, index, self.nthreads);
-            }
+            job.runFn(job.ctx, index, self.nthreads);
             self.mutex.lockUncancelable(io);
             self.completed += 1;
             if (self.completed == self.nthreads - 1) self.done_cond.signal(io);
@@ -138,11 +133,7 @@ const ThreadedPool = struct {
         self.job_cond.broadcast(io);
         self.mutex.unlock(io);
 
-        {
-            host_blas.enterParallelRegion();
-            defer host_blas.leaveParallelRegion();
-            job.runFn(job.ctx, 0, self.nthreads);
-        }
+        job.runFn(job.ctx, 0, self.nthreads);
 
         self.mutex.lockUncancelable(io);
         while (self.completed < self.nthreads - 1) {

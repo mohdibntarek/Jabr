@@ -34,7 +34,7 @@ public final class SparseCholeskyFactor extends SparseFactor {
                 if (handle != null && handle.address() != 0) {
                     try { Native.callVoid(Native.lib().SPARSE_FREE, handle); } catch (RuntimeException ignored) {}
                 }
-                Native.checkStatus("SparseCholesky", status, inf);
+                checkFactorStatus("SparseCholesky", status, inf);
             }
             if (handle == null || handle.address() == 0) {
                 throw new JabrException("libjabr returned a null sparse Cholesky factor");

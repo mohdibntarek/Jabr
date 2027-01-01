@@ -242,6 +242,8 @@ func (s *SparseCSC[T]) desc() sparseCSCDesc {
 	}
 }
 
+var errSparseValues = errors.New("the values contain NaN or Inf, or a Cholesky/LDLT input stores only its strict upper triangle")
+
 // SparseCholeskyOptions configures SparseCholeskyWith. The zero value checks
 // for positive definiteness.
 type SparseCholeskyOptions struct {
@@ -264,6 +266,11 @@ func sparseHandleFromResult[T Scalar](op string, tag int, handle unsafe.Pointer,
 		// non-null handle was returned together with an error status.
 		if handle != nil {
 			cSparseFactorFree(tag, handle)
+		}
+		if e, ok := err.(*Error); ok && e.Status == StatusInvalidArgument {
+			// The CSC structure was validated in Go, so libjabr rejected the
+			// values or (Cholesky/LDLT) upper-triangle-only storage.
+			e.Err = errSparseValues
 		}
 		return nil, err
 	}
