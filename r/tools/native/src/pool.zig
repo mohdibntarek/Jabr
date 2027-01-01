@@ -3,15 +3,26 @@
 //! Each `Workspace` owns one pool. Worker threads are spawned lazily, the
 //! first time a job asks for them, and joined by `deinit`; a pool never holds
 //! more than `max_workers - 1` threads no matter how many different thread
-//! counts are requested. The calling thread is always worker 0; workers
-//! 1..n-1 run the same job callback with deterministic worker indices, and
-//! spawned workers beyond `n` sit the job out.
+//! counts are requested. A job is split into `n` shares with deterministic
+//! share indices `0..n-1`; the calling thread always runs share 0, spawned
+//! worker `k` normally runs share `k`, and workers `>= n` sit the job out.
 //!
-//! Short jobs are latency bound, so workers spin briefly on an atomic job
-//! generation before parking on the caller-supplied `std.Io` condition.
-//! `run` never blocks on a condition: the caller executes worker 0 and spins
-//! on an atomic completion counter for the other workers. This keeps the
-//! dispatch cost to a few atomic operations while idle workers still sleep.
+//! Dispatch follows the Julia backend's low-latency pool (see "Low-latency
+//! worker dispatch" in `src/blas3_julia.jl`): every worker has its own
+//! cache-line-sized state word. The caller publishes share `k` by swapping
+//! worker `k`'s state to `task`; whoever runs the share first claims it with a
+//! `task -> run` compare-and-swap (the worker, or the caller once its own share
+//! is done), and the runner stores `idle` when it finishes. Because the caller
+//! steals every share a worker has not claimed yet, it never waits on a worker
+//! that is still parked or descheduled, only on shares that are already
+//! running. A share computes the same thing whichever thread runs it, so
+//! results do not depend on scheduling.
+//!
+//! Idle workers spin on their state word for `spin_limit` pause iterations
+//! (long enough to stay awake across the back-to-back runs of one blocked
+//! kernel call and between consecutive calls, so they keep their CPUs instead
+//! of being re-placed, possibly onto a busy core's SMT sibling, by every
+//! wakeup), then park on a per-worker `std.Io` condition.
 //!
 //! Workers are plain OS threads, so the `Io` must be safe to call from any OS
 //! thread (a `std.Io.Threaded`-style implementation such as
@@ -19,9 +30,10 @@
 //! builds no threads are spawned.
 //!
 //! `run` is not re-entrant: one call at a time per pool, never from inside a
-//! job callback. Debug/ReleaseSafe builds assert against overlapping
-//! multi-threaded runs; other misuse (e.g. concurrent single-threaded kernel
-//! calls sharing a workspace) is not detected.
+//! job callback, and job shares must not wait on each other (a stolen share
+//! runs after the caller's own one). Debug/ReleaseSafe builds assert against
+//! overlapping multi-threaded runs; other misuse (e.g. concurrent
+//! single-threaded kernel calls sharing a workspace) is not detected.
 
 const std = @import("std");
 const builtin = @import("builtin");
@@ -29,22 +41,31 @@ const Io = std.Io;
 
 pub const max_workers = 16;
 
-/// Low bits of the published ticket that hold the job's worker count (kept
-/// minimal so 32-bit targets keep 27 generation bits; a worker would have to
-/// sleep through 2^27 consecutive runs to see a repeated ticket).
-const worker_bits = std.math.log2_int_ceil(usize, max_workers + 1);
-comptime {
-    std.debug.assert(max_workers < (1 << worker_bits));
-}
+/// Number of `spinLoopHint` iterations an idle worker spins before parking
+/// (a few milliseconds on current x86_64 and aarch64 cores; the Julia pool
+/// spins `2^18` iterations). Shorter spins let workers that finish a share
+/// early park in the middle of a multi-run kernel call, and every futex wakeup
+/// then costs latency and lets the OS move the thread onto a busy core.
+const spin_limit: u32 = 1 << 17;
 
-inline fn ticket(generation: usize, nworkers: usize) usize {
-    return (generation << worker_bits) | nworkers;
-}
+/// Worker states (one word per worker).
+const State = enum(u32) {
+    /// Spinning (or about to park); no share published.
+    idle,
+    /// A share is published and unclaimed.
+    task,
+    /// A share is running (on the worker or on the caller).
+    run,
+    /// Parked (or about to park) on the worker's condition.
+    wait,
+    /// Shutdown requested.
+    exit,
+};
 
-/// Number of `spinLoopHint` iterations a worker spins for the next job before
-/// parking. Kept short enough that an idle pool consumes almost no CPU, but
-/// long enough to cover back-to-back kernel calls.
-const spin_limit: usize = 2048;
+const Slot = struct {
+    state: std.atomic.Value(State) align(std.atomic.cache_line) = .init(.idle),
+    cond: Io.Condition = .init,
+};
 
 pub const Job = struct {
     ctx: *const anyopaque,
@@ -56,19 +77,16 @@ pub const Pool = struct {
     /// Spawned threads + the caller.
     nthreads: usize = 1,
     threads: [max_workers - 1]std.Thread = undefined,
+    /// Guards parking/wakeup and thread spawning.
     mutex: Io.Mutex = .init,
-    job_cond: Io.Condition = .init,
-    job: ?Job = null,
-    generation: usize = 0,
-    /// Published job ticket: `generation << worker_bits | nworkers`. Packing
-    /// the worker count into the same atomic word as the generation gives
-    /// workers a consistent snapshot: a worker that sat out run N and wakes
-    /// late can never pair run N's generation with run N+1's worker count
-    /// (which would run job N+1 twice and over-count `completed`).
-    gen_atomic: std.atomic.Value(usize) = .init(0),
-    completed: std.atomic.Value(usize) = .init(0),
-    parked: std.atomic.Value(usize) = .init(0),
-    shutdown: std.atomic.Value(bool) = .init(false),
+    /// Published job and its share count. Written by the caller before it
+    /// publishes any share (release swap) and read by a worker only after it
+    /// claimed a share (acquire CAS); the caller waits for every claimed
+    /// share before it publishes another job, so both are stable while read.
+    job: Job = undefined,
+    njob: usize = 0,
+    /// `slots[k]` belongs to worker `k` (slot 0 is unused: the caller).
+    slots: [max_workers]Slot = @splat(.{}),
     /// Set while a multi-worker job is in flight (debug check: overlapping
     /// multi-threaded runs). Single-worker calls bypass the pool entirely.
     busy: bool = false,
@@ -82,24 +100,34 @@ pub const Pool = struct {
     /// Stops and joins every spawned worker. The pool must be idle.
     pub fn deinit(self: *Pool) void {
         if (!builtin.single_threaded and self.nthreads > 1) {
-            self.mutex.lockUncancelable(self.io);
-            self.shutdown.store(true, .seq_cst);
-            self.generation +%= 1;
-            self.gen_atomic.store(ticket(self.generation, 0), .seq_cst);
-            self.job_cond.broadcast(self.io);
-            self.mutex.unlock(self.io);
+            for (1..self.nthreads) |k| {
+                if (self.slots[k].state.swap(.exit, .acq_rel) == .wait) self.wake(k);
+            }
             for (self.threads[0 .. self.nthreads - 1]) |t| t.join();
         }
         self.* = undefined;
     }
 
+    fn wake(self: *Pool, k: usize) void {
+        // Signalling under the mutex pairs with the state check the worker
+        // makes under the same mutex before it waits (no lost wakeup).
+        self.mutex.lockUncancelable(self.io);
+        self.slots[k].cond.signal(self.io);
+        self.mutex.unlock(self.io);
+    }
+
     /// Grows the pool to `want` threads (caller included); best effort.
-    /// Must be called with `mutex` held and no job in flight.
+    /// No job may be in flight.
     fn grow(self: *Pool, want: usize) void {
         if (builtin.single_threaded or self.spawn_failed) return;
-        while (self.nthreads < @min(want, max_workers)) {
+        const target = @min(want, max_workers);
+        if (self.nthreads >= target) return;
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
+        while (self.nthreads < target) {
             const idx = self.nthreads;
-            self.threads[idx - 1] = std.Thread.spawn(.{}, workerMain, .{ self, idx, self.gen_atomic.load(.monotonic) }) catch {
+            self.slots[idx].state.store(.idle, .monotonic);
+            self.threads[idx - 1] = std.Thread.spawn(.{}, workerMain, .{ self, idx }) catch {
                 self.spawn_failed = true;
                 return;
             };
@@ -110,58 +138,44 @@ pub const Pool = struct {
     /// Spawns workers up to `want` (caller included) and returns how many are
     /// available. The pool must be idle.
     pub fn ensure(self: *Pool, want: usize) usize {
-        self.mutex.lockUncancelable(self.io);
-        defer self.mutex.unlock(self.io);
         self.grow(want);
         return @min(@max(want, 1), self.nthreads);
     }
 
-    fn workerMain(self: *Pool, index: usize, start_ticket: usize) void {
+    fn workerMain(self: *Pool, index: usize) void {
         const io = self.io;
-        var seen = start_ticket;
-        var may_spin = false;
+        const slot = &self.slots[index];
+        var spins: u32 = 0;
         while (true) {
-            var spins: usize = 0;
-            while (true) {
-                const gen = self.gen_atomic.load(.acquire);
-                if (self.shutdown.load(.acquire)) return;
-                if (gen != seen) {
-                    seen = gen;
-                    // Only participants read `job`; the caller waits for all
-                    // of them before it publishes another job, so `job` is
-                    // stable here. Non-participants touch nothing else.
-                    const nw = gen & ((1 << worker_bits) - 1);
-                    if (index < nw) {
-                        const job = self.job.?;
-                        job.runFn(job.ctx, index, nw);
-                        _ = self.completed.fetchAdd(1, .release);
-                        may_spin = true;
-                    } else {
-                        may_spin = false;
+            switch (slot.state.load(.acquire)) {
+                .task => {
+                    if (slot.state.cmpxchgWeak(.task, .run, .acq_rel, .monotonic) == null) {
+                        const job = self.job;
+                        job.runFn(job.ctx, index, self.njob);
+                        slot.state.store(.idle, .release);
+                        spins = 0;
                     }
-                    break;
-                }
-                if (!may_spin or spins >= spin_limit) {
-                    self.mutex.lockUncancelable(io);
-                    const gen2 = self.gen_atomic.load(.acquire);
-                    if (gen2 == seen and !self.shutdown.load(.acquire)) {
-                        _ = self.parked.fetchAdd(1, .seq_cst);
-                        self.job_cond.waitUncancelable(io, &self.mutex);
-                        _ = self.parked.fetchSub(1, .monotonic);
-                    }
-                    self.mutex.unlock(io);
-                    spins = 0;
-                    may_spin = false;
-                } else {
-                    spins += 1;
-                    std.atomic.spinLoopHint();
-                }
+                    continue;
+                },
+                .exit => return,
+                .idle, .run, .wait => {},
+            }
+            if (spins < spin_limit) {
+                spins += 1;
+                std.atomic.spinLoopHint();
+                continue;
+            }
+            spins = 0;
+            if (slot.state.cmpxchgStrong(.idle, .wait, .acq_rel, .monotonic) == null) {
+                self.mutex.lockUncancelable(io);
+                while (slot.state.load(.acquire) == .wait) slot.cond.waitUncancelable(io, &self.mutex);
+                self.mutex.unlock(io);
             }
         }
     }
 
-    /// Runs `job` on up to `requested` workers (caller included) and waits for
-    /// all of them. The job sees the actual worker count, which may be lower
+    /// Runs `job` as up to `requested` shares (caller included) and waits for
+    /// all of them. The job sees the actual share count, which may be lower
     /// if threads could not be spawned.
     pub fn run(self: *Pool, job: Job, requested: usize) void {
         const want = @min(@max(requested, 1), max_workers);
@@ -169,34 +183,42 @@ pub const Pool = struct {
             job.runFn(job.ctx, 0, 1);
             return;
         }
-        const io = self.io;
-        self.mutex.lockUncancelable(io);
         std.debug.assert(!self.busy); // concurrent or re-entrant run()
         self.grow(want);
         const n = @min(want, self.nthreads);
         if (n <= 1) {
-            self.mutex.unlock(io);
             job.runFn(job.ctx, 0, 1);
             return;
         }
         self.busy = true;
+        defer self.busy = false;
         self.job = job;
-        self.completed.store(0, .seq_cst);
-        self.generation +%= 1;
-        self.gen_atomic.store(ticket(self.generation, n), .release);
-        if (self.parked.load(.seq_cst) != 0) self.job_cond.broadcast(io);
-        self.mutex.unlock(io);
+        self.njob = n;
+        for (1..n) |k| {
+            if (self.slots[k].state.swap(.task, .acq_rel) == .wait) self.wake(k);
+        }
 
         job.runFn(job.ctx, 0, n);
 
-        while (self.completed.load(.acquire) < n - 1) {
-            std.atomic.spinLoopHint();
+        // Run every share no worker has claimed yet instead of waiting for
+        // its (possibly parked or descheduled) worker.
+        for (1..n) |k| {
+            const slot = &self.slots[k];
+            if (slot.state.load(.monotonic) == .task and
+                slot.state.cmpxchgStrong(.task, .run, .acq_rel, .monotonic) == null)
+            {
+                job.runFn(job.ctx, k, n);
+                slot.state.store(.idle, .release);
+            }
         }
-
-        self.mutex.lockUncancelable(io);
-        self.job = null;
-        self.busy = false;
-        self.mutex.unlock(io);
+        for (1..n) |k| {
+            const slot = &self.slots[k];
+            while (true) {
+                const st = slot.state.load(.acquire);
+                if (st != .task and st != .run) break;
+                std.atomic.spinLoopHint();
+            }
+        }
     }
 };
 

@@ -22,6 +22,7 @@
 #   julia --startup-file=no benchmark/compare/record.jl \
 #       [--machine=<id>] [--label="<text>"] [--threads=1,4] \
 #       [--candidates=julia,zig,lapack,mkl,recfact,faer] [--quick] [--no-blas] [--no-fact]
+#       [--cool=auto|off|<°C>]
 #
 # --machine defaults to a slug of the CPU model (e.g. intel-core-i5-1135g7);
 # pass a distinct one when two machines share a CPU. --label is the name
@@ -250,6 +251,8 @@ function main()
     mkpath(dir)
 
     julia = Base.julia_cmd()
+    # Thermal cooldown before every measurement (see ../cooldown.jl).
+    cool = arg("cool", "auto")
     files = Dict{String,String}()
     open(joinpath(dir, "tables.md"), "w") do io
         println(io, "# Benchmark run: $(label), $(run_date), commit $(commit[1:10])\n")
@@ -257,7 +260,7 @@ function main()
             nth = maximum(parse.(Int, split(threads, ',')))
             cmd = `$julia --startup-file=no -t$(nth) --project=$(@__DIR__) $(joinpath(@__DIR__, "compare.jl"))
                    --suite=$(quick ? "small" : "default") --threads=$(threads) --types=f64,f32
-                   --out=$(joinpath(dir, "blas.tsv"))`
+                   --out=$(joinpath(dir, "blas.tsv")) --cool=$(cool)`
             quick && (cmd = `$cmd --min-ms=5 --rounds=1`)
             run_logged(
                 Cmd(cmd; dir=ROOT),
@@ -272,7 +275,7 @@ function main()
                    --candidates=$(candidates) --threads=$(threads)
                    --types=Float64,Float32,ComplexF64,ComplexF32 --sizes=$(sizes)
                    --reps=$(quick ? 1 : 3) --rounds=$(quick ? 1 : 2)
-                   --out=$(joinpath(dir, "factorizations.tsv"))`
+                   --out=$(joinpath(dir, "factorizations.tsv")) --cool=$(cool)`
             run_logged(
                 Cmd(cmd; dir=ROOT),
                 io,
@@ -297,6 +300,7 @@ function main()
             "run_date" => run_date,
             "threads" => parse.(Int, split(threads, ',')),
             "quick" => quick,
+            "cool" => cool,
             "files" => files,
         ),
     )
