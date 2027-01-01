@@ -463,11 +463,6 @@ pub const QrFactor = struct {
         self.* = undefined;
     }
 
-    /// Nonzeros stored in V plus nonzeros stored in R (the Julia `factor_nnz`).
-    pub fn factorNnz(self: *const QrFactor) usize {
-        return self.vi.len + self.ri.len;
-    }
-
     /// Diagonal entry `R[j, j]` (present in both backends; 0 if numerically
     /// dropped, which the pure structural simplicial storage never does).
     pub fn diagonal(self: *const QrFactor, j: usize) Real {
@@ -496,26 +491,6 @@ pub const QrFactor = struct {
             if (self.diagonal(j) != 0) r += 1;
         }
         return r;
-    }
-};
-
-/// Fast elimination-tree symbolic reach of the sparse QR of `A[:, q]`
-/// (George & Heath 1980; Liu 1990; Davis 2006). `reach[k]` is the ascending
-/// list of earlier Householder columns whose reflection reaches column `k`
-/// (the structural nonzeros of row `k` of `R` below the diagonal);
-/// `colcount[k] = 1 + reach[k].len`; `parent` is the column etree of AᴴA.
-pub const Reach = struct {
-    allocator: std.mem.Allocator,
-    reach: []std.ArrayList(usize),
-    colcount: []usize,
-    parent: []i64,
-
-    pub fn deinit(self: *Reach) void {
-        for (self.reach) |*l| l.deinit(self.allocator);
-        self.allocator.free(self.reach);
-        self.allocator.free(self.colcount);
-        self.allocator.free(self.parent);
-        self.* = undefined;
     }
 };
 
@@ -2702,7 +2677,7 @@ pub fn qr(allocator: std.mem.Allocator, a: Csc, opts: Options) !QrFactor {
 /// Wide-matrix QR (`m < n`). A square/tall Householder `qr` does not exist for
 /// a wide operand; the complete orthogonal factorization is the LQ
 /// `A = L Q` (computed as the QR of `Aᵀ`), whose transpose reads as a wide
-/// "Q R" with `Q_w = Qᵀ` (orthonormal rows) and `R_w = Lᵀ`. `lqSolve` returns
+/// "Q R" with `Q_w = Qᵀ` (orthonormal rows) and `R_w = Lᵀ`. `lqSolveInto` returns
 /// the minimum-norm least-squares solution. Errors on `m >= n` (use `qr`).
 pub fn qrWide(allocator: std.mem.Allocator, a: Csc, opts: Options) !LqFactor {
     if (a.m >= a.n) return error.DimensionMismatch;
@@ -3034,12 +3009,6 @@ pub const LqFactor = struct {
     pub fn rank(self: *const LqFactor) usize {
         return self.qr.rank();
     }
-
-    /// `L[i, j]` (`i >= j`), 0 above the diagonal.
-    pub fn lEntry(self: *const LqFactor, i: usize, j: usize) Real {
-        if (i < j) return 0;
-        return self.qr.rEntry(j, i);
-    }
 };
 
 pub fn lq(allocator: std.mem.Allocator, a: Csc, method: Method) !LqFactor {
@@ -3103,45 +3072,6 @@ pub fn lqOptions(allocator: std.mem.Allocator, a: Csc, opts: Options) !LqFactor 
     };
 }
 
-/// Minimum-norm solve `A x = b` for the wide LQ factor:
-/// `z = L \ b`, then `x = Q^T [z; 0]` (the Julia `ldiv!(::LqFactor, ...)`).
-pub fn lqSolve(allocator: std.mem.Allocator, f: *const LqFactor, b: []const Real) ![]Real {
-    if (b.len != f.m) return error.DimensionMismatch;
-    const x = try allocator.alloc(Real, f.n);
-    errdefer allocator.free(x);
-    @memset(x, 0);
-    @memcpy(x[0..f.m], b);
-    // Forward substitution for L = R^T: row j of L is column j of R
-    // (`L[j,i] = R[i,j]` for i < j), and R is stored CSC by columns, so each
-    // RHS row j is one contiguous scan of column j of R: O(nnz(R)) total.
-    const R = &f.qr;
-    for (0..f.m) |j| {
-        var s: Real = 0;
-        var d: Real = 0;
-        for (ix(R.rp[j])..ix(R.rp[j + 1])) |p| {
-            const i = ix(R.ri[p]);
-            if (i == j) {
-                d = R.rx[p];
-            } else if (i < j) {
-                s += R.rx[p] * x[i];
-            }
-        }
-        if (d == 0) {
-            x[j] = 0;
-        } else {
-            x[j] = (x[j] - s) / d;
-        }
-    }
-    applyQVec(&f.qr, x, true);
-    // The factor is of C = A[:, q]; scatter x_C back into A's column order.
-    if (f.q_identity) return x;
-    const out = try allocator.alloc(Real, f.n);
-    errdefer allocator.free(out);
-    for (f.q, 0..) |dst, k| out[ix(dst)] = x[k];
-    allocator.free(x);
-    return out;
-}
-
 /// In-place-output minimum-norm wide LQ solve writing directly into `x`
 /// (`len f.n`) using caller scratch `work` (`len f.n`, used only when the
 /// column permutation is non-identity). `b` and `x` may alias.
@@ -3182,21 +3112,6 @@ pub fn lqSolveInto(
     if (work.len < f.n) return error.BadWorkspace;
     for (f.q, 0..) |dst, k| work[ix(dst)] = x[k];
     @memcpy(x, work[0..f.n]);
-}
-
-/// Dense column-major `m x m` lower-triangular `L` of the LQ factor.
-pub fn lqDenseL(allocator: std.mem.Allocator, f: *const LqFactor) ![]Real {
-    const out = try allocator.alloc(Real, f.m * f.m);
-    @memset(out, 0);
-    // L[i,j] = R[j,i] for i >= j: stream R column i (CSC) into L row j.
-    const R = &f.qr;
-    for (0..f.m) |col| {
-        for (ix(R.rp[col])..ix(R.rp[col + 1])) |p| {
-            const row = ix(R.ri[p]);
-            if (row <= col) out[row * f.m + col] = R.rx[p];
-        }
-    }
-    return out;
 }
 
 // ---------------------------------------------------------------------------
@@ -3302,10 +3217,6 @@ fn denseAq(allocator: std.mem.Allocator, a: Csc, q: ?[]const Idx) ![]Real {
         }
     }
     return out;
-}
-
-fn norm2(x: []const Real) Real {
-    return scaledNorm2(x);
 }
 
 /// ||A - Qthin R||_F / ||A||_F for a factor whose q maps A to Aq.
@@ -3538,8 +3449,14 @@ test "LQ: reconstruction, row orthonormality, solve" {
     try testing.expectEqual(@as(usize, 3), f.rank());
 
     // A = L Q with Q's rows orthonormal: ||A - L Q|| / ||A||.
-    const l = try lqDenseL(allocator, &f);
-    defer allocator.free(l);
+    // Dense column-major L = Rᵀ (`m x m`): L[i,j] = R[j,i].
+    var l: [9]Real = @splat(0);
+    for (0..3) |col| {
+        for (ix(f.qr.rp[col])..ix(f.qr.rp[col + 1])) |p| {
+            const row = ix(f.qr.ri[p]);
+            if (row <= col) l[row * 3 + col] = f.qr.rx[p];
+        }
+    }
     const qfull = try buildQ(allocator, &f.qr, f.m); // n x m
     defer allocator.free(qfull);
     var num: Real = 0;
@@ -3573,8 +3490,9 @@ test "LQ: reconstruction, row orthonormality, solve" {
     for (0..3) |i| {
         for (0..5) |j| b[i] += vals[i * 5 + j] * z[j];
     }
-    const x = try lqSolve(allocator, &f, &b);
-    defer allocator.free(x);
+    var x: [5]Real = undefined;
+    var work: [5]Real = undefined;
+    try lqSolveInto(&f, &b, &x, &work);
     var r: Real = 0;
     var bn: Real = 0;
     for (0..3) |i| {

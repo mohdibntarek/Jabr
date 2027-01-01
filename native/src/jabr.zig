@@ -14001,6 +14001,7 @@ test {
     _ = linalg;
     _ = blas12;
     _ = f80_parse;
+    _ = sparse;
     _ = @import("layout_test.zig");
     _ = @import("blas12_test.zig");
     _ = @import("factorizations.zig");

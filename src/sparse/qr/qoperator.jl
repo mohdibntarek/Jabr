@@ -22,6 +22,10 @@ Base.adjoint(A::SparseAdjointQRQ) = A.Q
 
 Base.size(Q::SparseQRQ) = (Q.m, Q.m)
 Base.size(Q::SparseQRQ, d::Integer) = d == 1 || d == 2 ? Q.m : 1
+Base.size(A::SparseAdjointQRQ) = size(A.Q)
+Base.size(A::SparseAdjointQRQ, d::Integer) = size(A.Q, d)
+Base.eltype(::Type{<:SparseQRQ{T}}) where {T} = T
+Base.eltype(::Type{<:SparseAdjointQRQ{T}}) where {T} = T
 
 # Apply H_k (rev=false) or H_n…H_1 (rev=true) to a single V-space vector.
 function _apply_reflectors!(Q::SparseQRQ, y::AbstractVector, rev::Bool)
@@ -165,6 +169,13 @@ end
 # orthogonal matrix `Q = P⁻¹ Q_perm`, so `Q * R = A[:,q]` and
 # `Q' * b = Q_perm' * P * b` (matching `_qr_solve!`, which gathers `b[iprow]`).
 function _qmul!(Q::SparseQRQ, B::AbstractVecOrMat, rev::Bool)
+    # The reflector kernels index `B` under `@inbounds`: reject a wrongly sized
+    # operand before touching it.
+    size(B, 1) == Q.m || throw(
+        DimensionMismatch(
+            "Q is $(Q.m)×$(Q.m) but the operand has $(size(B, 1)) rows (expected $(Q.m))",
+        ),
+    )
     ident = true
     @inbounds for k in eachindex(Q.iprow)
         if Q.iprow[k] != k
@@ -207,8 +218,29 @@ lmul!(Q::SparseQRQ, B::AbstractVecOrMat) = _qmul!(Q, B, true)
 lmul!(adjQ::SparseAdjointQRQ, B::AbstractVecOrMat) = _qmul!(adjQ.Q, B, false)
 
 # Right multiplication: B ← B * Q or B ← B * Qᴴ, via the identity
-# B * Q = (Qᴴ Bᴴ)ᴴ (Q orthogonal, so Qᴴ == Q⁻¹).
+# B * Q = (Qᴴ Bᴴ)ᴴ (Q orthogonal, so Qᴴ == Q⁻¹). A vector `B` is an `m×1`
+# matrix (as in `LinearAlgebra`), so `B * Q` is only defined for a 1×1 `Q`.
+function _check_rmul_vector(B::AbstractVector, Q)
+    size(Q, 1) == 1 || throw(
+        DimensionMismatch(
+            "a length-$(length(B)) vector is a $(length(B))×1 matrix and cannot " *
+            "multiply a $(size(Q, 1))×$(size(Q, 1)) Q from the left; use " *
+            "`Q' * v` or `transpose(v) * Q` / `v' * Q` for a row vector",
+        ),
+    )
+    return nothing
+end
+function _check_rmul_matrix(B::AbstractMatrix, Q)
+    size(B, 2) == size(Q, 1) || throw(
+        DimensionMismatch(
+            "B has $(size(B, 2)) columns but Q is $(size(Q, 1))×$(size(Q, 1))"
+        ),
+    )
+    return nothing
+end
+
 function rmul!(B::AbstractVector, Q::SparseQRQ)
+    _check_rmul_vector(B, Q)
     tmp = conj.(B)
     _qmul!(Q, tmp, false)
     @inbounds for i in eachindex(B)
@@ -218,6 +250,7 @@ function rmul!(B::AbstractVector, Q::SparseQRQ)
 end
 
 function rmul!(B::AbstractMatrix, Q::SparseQRQ)
+    _check_rmul_matrix(B, Q)
     X = _adjoint_dense(B)
     _qmul!(Q, X, false)
     _copy_adjoint!(B, X)
@@ -225,6 +258,7 @@ function rmul!(B::AbstractMatrix, Q::SparseQRQ)
 end
 
 function rmul!(B::AbstractVector, adjQ::SparseAdjointQRQ)
+    _check_rmul_vector(B, adjQ)
     tmp = conj.(B)
     _qmul!(adjQ.Q, tmp, true)
     @inbounds for i in eachindex(B)
@@ -234,6 +268,7 @@ function rmul!(B::AbstractVector, adjQ::SparseAdjointQRQ)
 end
 
 function rmul!(B::AbstractMatrix, adjQ::SparseAdjointQRQ)
+    _check_rmul_matrix(B, adjQ)
     X = _adjoint_dense(B)
     _qmul!(adjQ.Q, X, true)
     _copy_adjoint!(B, X)
@@ -304,21 +339,28 @@ function Base.Matrix(A::SparseAdjointQRQ)
     # lazy wrapper) materializes Qᴴ as a plain `Matrix`.
     return _adjoint_dense(Matrix(A.Q))
 end
+# The allocating products return the element type of the product (as
+# `LinearAlgebra`'s `Q * B`), e.g. a complex result for a complex `Q` times a
+# real `B`; the in-place `lmul!`/`rmul!` keep `B`'s type and throw if the
+# result does not fit.
+function _qprod_copy(Q, B::AbstractArray)
+    return copyto!(similar(B, promote_type(eltype(Q), eltype(B))), B)
+end
 function Base.:*(Q::SparseQRQ, B::AbstractVecOrMat)
-    return lmul!(Q, copy(B))
+    return lmul!(Q, _qprod_copy(Q, B))
 end
 function Base.:*(A::SparseAdjointQRQ, B::AbstractVecOrMat)
-    return lmul!(A, copy(B))
+    return lmul!(A, _qprod_copy(A, B))
 end
 function Base.:*(B::AbstractVector, Q::SparseQRQ)
-    return rmul!(copy(B), Q)
+    return rmul!(_qprod_copy(Q, B), Q)
 end
 function Base.:*(B::AbstractMatrix, Q::SparseQRQ)
-    return rmul!(copy(B), Q)
+    return rmul!(_qprod_copy(Q, B), Q)
 end
 function Base.:*(B::AbstractVector, A::SparseAdjointQRQ)
-    return rmul!(copy(B), A)
+    return rmul!(_qprod_copy(A, B), A)
 end
 function Base.:*(B::AbstractMatrix, A::SparseAdjointQRQ)
-    return rmul!(copy(B), A)
+    return rmul!(_qprod_copy(A, B), A)
 end

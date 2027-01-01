@@ -88,6 +88,7 @@ struct SparseTriangular{T} <: AbstractFactorization{T}
 end
 
 Base.size(F::SparseTriangular) = size(F.data)
+Base.eltype(::Type{<:SparseTriangular{T}}) where {T} = T
 Base.size(F::SparseTriangular, d::Integer) = size(F.data, d)
 """
     perm(F) -> Vector{Int}

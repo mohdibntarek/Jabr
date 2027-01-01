@@ -124,11 +124,6 @@ pub const Pool = struct {
         self.run_lock.unlock(io);
     }
 
-    /// Number of workers in this pool (always >= 1 on hosts; 1 on WASI).
-    pub fn threadCount(self: *const Pool) usize {
-        return self.nthreads;
-    }
-
     /// Run a job across the pool; deterministic worker indices/effective count.
     pub fn run(self: *Pool, job: Job) void {
         if (self.nthreads <= 1) {
@@ -196,20 +191,6 @@ pub fn get(nthreads: usize) *Pool {
         slots[n].ready.store(true, .release);
     }
     return &slots[n].pool;
-}
-
-/// Test-only escape hatch: shut down every created pool and join its workers.
-pub fn deinitAllForTest() void {
-    for (&slots) |*slot| {
-        if (!slot.ready.load(.acquire)) continue;
-        const p = &slot.pool;
-        p.park_mutex.lockUncancelable(p.io);
-        p.shutdown.store(true, .release);
-        p.park_cond.broadcast(p.io);
-        p.park_mutex.unlock(p.io);
-        for (p.threads[0 .. p.nthreads - 1]) |th| th.join();
-        slot.ready.store(false, .release);
-    }
 }
 
 test "spin pool partitions deterministically and joins every job" {

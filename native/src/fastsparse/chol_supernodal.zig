@@ -237,10 +237,6 @@ inline fn col(M: []Real, ld: usize, c: usize) []Real {
     return M[(c - 1) * ld .. c * ld];
 }
 
-inline fn colConst(M: []const Real, ld: usize, c: usize) []const Real {
-    return M[(c - 1) * ld .. c * ld];
-}
-
 /// `dst -= src * alpha`, 4-wide SIMD with a scalar tail.
 inline fn axpySub(dst: []Real, src: []const Real, alpha: Real) void {
     std.debug.assert(dst.len == src.len);
@@ -2378,114 +2374,6 @@ pub fn solvePackedManyInto(
     }
 }
 
-const SolveWorker = struct {
-    v: PackedView,
-    b: [*]const Real,
-    x: [*]Real,
-    n: usize,
-    start: usize,
-    end: usize,
-    work: []Real,
-
-    fn run(self: *SolveWorker) void {
-        var c = self.start;
-        while (c < self.end) : (c += 1) {
-            solvePackedCore(
-                self.v,
-                self.b[c * self.n ..][0..self.n],
-                self.x[c * self.n ..][0..self.n],
-                self.work,
-            );
-        }
-    }
-};
-
-/// Multi-RHS packed solve with worker threads over disjoint RHS columns.
-/// `work` must have length `n * min(threads, ncols)`; each worker gets its own
-/// contiguous `n`-slice and its columns are arithmetic-identical to the serial
-/// loop, so results are bitwise independent of `threads`. `threads <= 1` (or a
-/// single column) is the serial path.
-pub fn solvePackedManyIntoThreads(
-    v: PackedView,
-    b: []const Real,
-    ncols: usize,
-    x: []Real,
-    work: []Real,
-    threads: usize,
-) !void {
-    if (ncols == 0) return error.EmptyRhs;
-    const n: usize = @intCast(v.n);
-    if (b.len != n * ncols or x.len != n * ncols) return error.DimensionMismatch;
-    if (comptime builtin.single_threaded) {
-        return solvePackedManyInto(v, b, ncols, x, work);
-    } else {
-        if (threads <= 1 or ncols == 1) return solvePackedManyInto(v, b, ncols, x, work);
-        const nthreads = @min(threads, ncols);
-        if (work.len < n * nthreads) return error.BadWorkspace;
-        try checkPackedView(v);
-        var c: usize = 0;
-        while (c < ncols) : (c += 1) try chol.checkRhs(b[c * n .. (c + 1) * n]);
-
-        const per = ncols / nthreads;
-        const extra = ncols % nthreads;
-        const slots = try @import("alloc.zig").page.alloc(SolveWorker, nthreads);
-        defer @import("alloc.zig").page.free(slots);
-        const handles = try @import("alloc.zig").page.alloc(std.Thread, nthreads);
-        defer @import("alloc.zig").page.free(handles);
-
-        var start: usize = 0;
-        var spawned: usize = 0;
-        errdefer for (handles[0..spawned]) |h| h.join();
-        for (slots, 0..) |*slot, t| {
-            const len = per + @intFromBool(t < extra);
-            slot.* = .{
-                .v = v,
-                .b = b.ptr,
-                .x = x.ptr,
-                .n = n,
-                .start = start,
-                .end = start + len,
-                .work = work[t * n .. (t + 1) * n],
-            };
-            start += len;
-            handles[t] = try std.Thread.spawn(.{}, SolveWorker.run, .{slot});
-            spawned += 1;
-        }
-        for (handles[0..spawned]) |h| h.join();
-    }
-}
-
-/// Allocating single-RHS convenience wrapper; the caller owns the result.
-pub fn solvePacked(v: PackedView, allocator: std.mem.Allocator, b: []const Real) ![]Real {
-    const n: usize = @intCast(v.n);
-    if (b.len != n) return error.DimensionMismatch;
-    const x = try allocator.alloc(Real, n);
-    errdefer allocator.free(x);
-    const work = try allocator.alloc(Real, n);
-    defer allocator.free(work);
-    try solvePackedInto(v, b, x, work);
-    return x;
-}
-
-/// Allocating multi-RHS convenience wrapper; returns a column-major
-/// `n × ncols` matrix the caller owns.
-pub fn solvePackedMany(
-    v: PackedView,
-    allocator: std.mem.Allocator,
-    b: []const Real,
-    ncols: usize,
-) ![]Real {
-    if (ncols == 0) return error.EmptyRhs;
-    const n: usize = @intCast(v.n);
-    if (b.len != n * ncols) return error.DimensionMismatch;
-    const x = try allocator.alloc(Real, n * ncols);
-    errdefer allocator.free(x);
-    const work = try allocator.alloc(Real, n);
-    defer allocator.free(work);
-    try solvePackedManyInto(v, b, ncols, x, work);
-    return x;
-}
-
 /// The packed view of a left-looking supernodal factor.
 pub fn packedView(f: *const SupernodalFactor) PackedView {
     return .{
@@ -2522,25 +2410,6 @@ pub fn solveManyInto(
     work: []Real,
 ) !void {
     return solvePackedManyInto(packedView(f), b, ncols, x, work);
-}
-
-/// Allocating single-RHS solve for a supernodal factor.
-pub fn solve(
-    f: *const SupernodalFactor,
-    allocator: std.mem.Allocator,
-    b: []const Real,
-) ![]Real {
-    return solvePacked(packedView(f), allocator, b);
-}
-
-/// Allocating multi-RHS solve for a supernodal factor.
-pub fn solveMany(
-    f: *const SupernodalFactor,
-    allocator: std.mem.Allocator,
-    b: []const Real,
-    ncols: usize,
-) ![]Real {
-    return solvePackedMany(packedView(f), allocator, b, ncols);
 }
 
 // ---------------------------------------------------------------------------
@@ -3197,38 +3066,4 @@ test "supernodal solve: errors (dimension, zero RHS, empty batch, singular)" {
     defer sf2.deinit(allocator);
     chol.fillDeterministicX(b);
     try testing.expectError(error.SingularFactor, solveInto(&sf2, b, x, work));
-}
-
-test "supernodal solve: threaded multi-RHS is bitwise identical to serial" {
-    const allocator = testing.allocator;
-    inline for ([_]Style{ .chol, .ldlt }) |style| {
-        var m = try matrices.buildLap2d(allocator, 8);
-        defer m.deinit(allocator);
-        var sf = try factorForSolve(allocator, &m, null, style, 16);
-        defer sf.deinit(allocator);
-
-        const n: usize = @intCast(m.n);
-        const ncols = 8;
-        const b = try allocator.alloc(Real, n * ncols);
-        defer allocator.free(b);
-        var c: usize = 0;
-        while (c < ncols) : (c += 1)
-            chol.fillDeterministicXSeeded(b[c * n .. (c + 1) * n], 0xC0FFEE + c);
-
-        const x1 = try allocator.alloc(Real, n * ncols);
-        defer allocator.free(x1);
-        const x2 = try allocator.alloc(Real, n * ncols);
-        defer allocator.free(x2);
-        const w1 = try allocator.alloc(Real, n);
-        defer allocator.free(w1);
-        try solveManyInto(&sf, b, ncols, x1, w1);
-
-        inline for (.{ 2, 3, 8, 16 }) |t| {
-            const w = try allocator.alloc(Real, n * @min(@as(usize, t), ncols));
-            defer allocator.free(w);
-            @memset(x2, 0);
-            try solvePackedManyIntoThreads(packedView(&sf), b, ncols, x2, w, t);
-            try testing.expectEqualSlices(u8, std.mem.sliceAsBytes(x1), std.mem.sliceAsBytes(x2));
-        }
-    }
 }

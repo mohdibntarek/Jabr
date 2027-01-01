@@ -37,7 +37,7 @@
 //! `usize` because it never crosses a stored-structure boundary.
 //!
 //! SIMD: 4-wide `@Vector(4, Real)` rank-1 trailing updates in the dense tall LU
-//! (`tallLu`). Threading: optional deterministic subtree parallelism for
+//! (`tallLuThreaded`). Threading: optional deterministic subtree parallelism for
 //! the supernodal assembly tree and for the independent KLU BTF
 //! blocks (`Options.threads`); each worker owns its scratch and produces
 //! bitwise-identical output to the serial path.
@@ -518,44 +518,6 @@ pub fn etreeAta(allocator: Allocator, m: *const matrices.Mat) ![]Idx {
     return parent;
 }
 
-const Children = struct {
-    ptr: []usize, // len n+2, 1-based CSR pointers
-    list: []usize, // 1-based children
-
-    fn deinit(self: *Children, allocator: Allocator) void {
-        allocator.free(self.ptr);
-        allocator.free(self.list);
-    }
-};
-
-fn etreeChildren(allocator: Allocator, parent: []const Idx, n: usize) !Children {
-    const cnt = try allocator.alloc(usize, n + 1);
-    defer allocator.free(cnt);
-    @memset(cnt, 0);
-    var c: usize = 1;
-    while (c <= n) : (c += 1) {
-        if (parent[c] != 0) cnt[ix(parent[c])] += 1;
-    }
-    // ptr is a 0-based CSR: children of node p are list[ptr[p]..ptr[p+1]].
-    const ptr = try allocator.alloc(usize, n + 2);
-    errdefer allocator.free(ptr);
-    ptr[1] = 0;
-    c = 1;
-    while (c <= n) : (c += 1) ptr[c + 1] = ptr[c] + cnt[c];
-    const list = try allocator.alloc(usize, ptr[n + 1]);
-    errdefer allocator.free(list);
-    const fill = try allocator.dupe(usize, ptr);
-    defer allocator.free(fill);
-    c = 1;
-    while (c <= n) : (c += 1) {
-        if (parent[c] != 0) {
-            list[fill[ix(parent[c])]] = c;
-            fill[ix(parent[c])] += 1;
-        }
-    }
-    return .{ .ptr = ptr, .list = list };
-}
-
 /// Postordering of an elimination tree (`postorder` in elimination_tree.jl).
 /// 1-based, len n+1, index 0 a dummy. Uses linked child lists (head/nextsib)
 /// like Julia to avoid a CSR allocation.
@@ -625,25 +587,6 @@ fn etreePos(allocator: Allocator, parent: []const Idx, n: usize) !struct { pos: 
     return .{ .pos = pos, .subsize = subsize };
 }
 
-/// `_lu_colcounts`: colcount[j] = 1 + sum over etree children.
-pub fn luColcounts(allocator: Allocator, parent: []const Idx, n: usize) ![]Idx {
-    var ch = try etreeChildren(allocator, parent, n);
-    defer ch.deinit(allocator);
-    const post = try postorder(allocator, parent, n);
-    defer allocator.free(post);
-    const colcount = try allocator.alloc(Idx, n + 1);
-    errdefer allocator.free(colcount);
-    @memset(colcount, 1);
-    colcount[0] = 0;
-    var k: usize = 1;
-    while (k <= n) : (k += 1) {
-        const j = ix(post[k]);
-        var q = ch.ptr[j];
-        while (q < ch.ptr[j + 1]) : (q += 1) colcount[j] += colcount[ch.list[q]];
-    }
-    return colcount;
-}
-
 pub const LuSupernodes = struct {
     n: usize,
     /// 1-based first/last column of each supernode, len ns (0-based slice).
@@ -660,72 +603,6 @@ pub const LuSupernodes = struct {
         self.* = undefined;
     }
 };
-
-/// `_lu_supernodes`: maximal etree chains amalgamated to `supernode_min`.
-pub fn luSupernodes(
-    allocator: Allocator,
-    parent: []const Idx,
-    n: usize,
-    supernode_min: usize,
-) !LuSupernodes {
-    const colcount = try luColcounts(allocator, parent, n);
-    defer allocator.free(colcount);
-
-    var cf: Grow(usize) = try Grow(usize).init(allocator, 8);
-    defer cf.deinit();
-    var cl: Grow(usize) = try Grow(usize).init(allocator, 8);
-    defer cl.deinit();
-    var k: usize = 1;
-    while (k <= n) {
-        try cf.append(k);
-        var l = k;
-        while (l < n and parent[l] == @as(Idx, @intCast(l + 1))) l += 1;
-        try cl.append(l);
-        k = l + 1;
-    }
-    const nc = cf.len;
-    var sf: Grow(usize) = try Grow(usize).init(allocator, nc);
-    defer sf.deinit();
-    var sl: Grow(usize) = try Grow(usize).init(allocator, nc);
-    defer sl.deinit();
-    var i: usize = 0;
-    while (i < nc) {
-        try sf.append(cf.items[i]);
-        var l = cl.items[i];
-        while (i + 1 < nc and l - sf.items[sf.len - 1] + 1 < supernode_min and
-            parent[cl.items[i]] != 0 and
-            parent[cl.items[i]] <= @as(Idx, @intCast(cl.items[i + 1])) and
-            colcount[cl.items[i]] >= colcount[cl.items[i + 1]])
-        {
-            i += 1;
-            l = cl.items[i];
-        }
-        try sl.append(l);
-        i += 1;
-    }
-    const ns = sf.len;
-    const col2sup = try allocator.alloc(Idx, n + 1);
-    errdefer allocator.free(col2sup);
-    @memset(col2sup, 0);
-    var s: usize = 0;
-    while (s < ns) : (s += 1) {
-        var c = sf.items[s];
-        while (c <= sl.items[s]) : (c += 1) col2sup[c] = @intCast(s + 1);
-    }
-    const first = try allocator.alloc(Idx, ns);
-    errdefer allocator.free(first);
-    const last = try allocator.alloc(Idx, ns);
-    errdefer allocator.free(last);
-    for (sf.items[0..ns], 0..) |v, t| first[t] = @intCast(v);
-    for (sl.items[0..ns], 0..) |v, t| last[t] = @intCast(v);
-    return .{
-        .n = n,
-        .first = first,
-        .last = last,
-        .col2sup = col2sup,
-        .ns = ns,
-    };
-}
 
 // ---------------------------------------------------------------------------
 // LU column ordering (`_lu_order` in Direct/ordering.jl + `_lu_natfill`)
@@ -890,55 +767,6 @@ fn luNatfill(allocator: Allocator, m: *const matrices.Mat, n: usize) !usize {
     var g = try symPatternDirty(allocator, m);
     defer g.deinit(allocator);
     return symbolic.fillCount(allocator, &g);
-}
-
-/// Symmetric permutation `Ap = A[p,p]` (port of `_permute_sym`), 1-based `p`.
-pub fn permuteSym(
-    allocator: Allocator,
-    m: *const matrices.Mat,
-    p: []const Idx,
-) !matrices.Mat {
-    const n = try toUsize(m.n);
-    const nnz = try toUsize(m.nnz);
-    const ip = try allocator.alloc(usize, n + 1);
-    defer allocator.free(ip);
-    @memset(ip, 0);
-    var j: usize = 1;
-    while (j <= n) : (j += 1) {
-        const old = ix(p[j]);
-        if (old < 1 or old > n or ip[old] != 0) return error.BadPermutation;
-        ip[old] = j;
-    }
-    const colptr = try allocator.alloc(Idx, n + 1);
-    errdefer allocator.free(colptr);
-    const rowval = try allocator.alloc(Idx, nnz);
-    errdefer allocator.free(rowval);
-    const nzval = try allocator.alloc(Real, nnz);
-    errdefer allocator.free(nzval);
-    colptr[0] = 1;
-    var pos: usize = 1;
-    j = 1;
-    while (j <= n) : (j += 1) {
-        const c = ix(p[j]);
-        const se = mcolptr(m, c);
-        var k = se[0];
-        while (k < se[1]) : (k += 1) {
-            rowval[pos - 1] = @intCast(ip[ix(m.rowval[k])]);
-            nzval[pos - 1] = m.nzval[k];
-            pos += 1;
-        }
-        colptr[j] = @intCast(pos);
-    }
-    try sortCscColumnsByRow(allocator, rowval, nzval, colptr, n);
-    return .{
-        .dim = m.dim,
-        .N = m.N,
-        .n = m.n,
-        .nnz = m.nnz,
-        .colptr = colptr,
-        .rowval = rowval,
-        .nzval = nzval,
-    };
 }
 
 /// `_fill_of`: symbolic fill of the sym pattern `G` under permutation `p`.
@@ -1161,7 +989,9 @@ const Matching = struct {
 
 /// Scratch of the iterative augmenting-path search (each `n + 1` long).
 const AugmentScratch = struct {
-    visited: []bool,
+    /// visit_stamp[col] == stamp marks `col` visited by the current search; a
+    /// fresh stamp per search avoids clearing an `n`-long array each time.
+    visit_stamp: []usize,
     /// Rows on the current DFS path and the column each one tried last.
     path_rows: []usize,
     path_cols: []usize,
@@ -1171,13 +1001,15 @@ const AugmentScratch = struct {
 
 /// Kuhn augmenting-path search from the unmatched row `start_row`. Iterative with
 /// an explicit path stack: the path can visit every row, so recursion would
-/// overflow the stack on large matrices.
+/// overflow the stack on large matrices. `stamp` must differ from every value
+/// in `sc.visit_stamp` left by earlier searches.
 fn matchingTry(
     rowlist: []const usize,
     rowptr: []const usize,
     jmatch: []usize,
     imatch: []usize,
     start_row: usize,
+    stamp: usize,
     sc: AugmentScratch,
 ) bool {
     var depth: usize = 1;
@@ -1189,8 +1021,8 @@ fn matchingTry(
         while (sc.pos[u] < rowptr[u + 1]) {
             const v = rowlist[sc.pos[u]];
             sc.pos[u] += 1;
-            if (sc.visited[v]) continue;
-            sc.visited[v] = true;
+            if (sc.visit_stamp[v] == stamp) continue;
+            sc.visit_stamp[v] = stamp;
             sc.path_cols[depth - 1] = v;
             if (jmatch[v] == 0) {
                 // Augment: flip the matching along the path.
@@ -1222,53 +1054,32 @@ fn matchingTry(
 /// (`_max_matching`).
 fn maxMatching(allocator: Allocator, m: *const matrices.Mat) !Matching {
     const n = try toUsize(m.n);
-    var rowptr: Grow(usize) = try Grow(usize).init(allocator, n + 2);
-    defer rowptr.deinit();
-    try rowptr.append(1);
-    var cnt = try allocator.alloc(usize, n + 1);
-    defer allocator.free(cnt);
-    @memset(cnt, 0);
+    // Row-wise adjacency: 0-based CSR with 1-based rows, rowptr[r]..rowptr[r+1].
+    const rowptr = try allocator.alloc(usize, n + 2);
+    defer allocator.free(rowptr);
+    @memset(rowptr, 0);
     var j: usize = 1;
     while (j <= n) : (j += 1) {
         const se = mcolptr(m, j);
         var p = se[0];
-        while (p < se[1]) : (p += 1) cnt[@intCast(m.rowval[p])] += 1;
+        while (p < se[1]) : (p += 1) rowptr[@as(usize, @intCast(m.rowval[p])) + 1] += 1;
     }
-    var s: usize = 1;
     var i: usize = 1;
-    while (i <= n) : (i += 1) {
-        try rowptr.append(s);
-        s += cnt[i];
-    }
-    try rowptr.append(s);
-    const rowlist = try allocator.alloc(usize, s - 1);
+    while (i <= n) : (i += 1) rowptr[i + 1] += rowptr[i];
+    const rowlist = try allocator.alloc(usize, rowptr[n + 1]);
     defer allocator.free(rowlist);
-    const fill = try allocator.alloc(usize, n + 1);
+    const fill = try allocator.dupe(usize, rowptr[0 .. n + 1]);
     defer allocator.free(fill);
-    @memcpy(fill, rowptr.items[0 .. n + 1]);
     j = 1;
     while (j <= n) : (j += 1) {
         const se = mcolptr(m, j);
         var p = se[0];
         while (p < se[1]) : (p += 1) {
             const r: usize = @intCast(m.rowval[p]);
-            rowlist[fill[r] - 1] = j;
+            rowlist[fill[r]] = j;
             fill[r] += 1;
         }
     }
-    // 1-based rowptr for the recursion (offset by one)
-    const rp = try allocator.alloc(usize, n + 2);
-    defer allocator.free(rp);
-    i = 0;
-    while (i <= n) : (i += 1) rp[i] = rowptr.items[i];
-    rp[n + 1] = s;
-    i = 0;
-    while (i <= n) : (i += 1) rp[i] += 0; // values already 1-based positions
-    // convert to 0-based slices for matchingTry
-    const rp0 = try allocator.alloc(usize, n + 2);
-    defer allocator.free(rp0);
-    i = 0;
-    while (i <= n + 1) : (i += 1) rp0[i] = rp[i] - 1;
 
     const imatch = try allocator.alloc(usize, n + 1);
     errdefer allocator.free(imatch);
@@ -1278,8 +1089,8 @@ fn maxMatching(allocator: Allocator, m: *const matrices.Mat) !Matching {
     @memset(jmatch, 0);
     i = 1;
     while (i <= n) : (i += 1) {
-        var q = rp0[i];
-        while (q < rp0[i + 1]) : (q += 1) {
+        var q = rowptr[i];
+        while (q < rowptr[i + 1]) : (q += 1) {
             const c = rowlist[q];
             if (jmatch[c] == 0) {
                 jmatch[c] = i;
@@ -1288,22 +1099,19 @@ fn maxMatching(allocator: Allocator, m: *const matrices.Mat) !Matching {
             }
         }
     }
-    const visited = try allocator.alloc(bool, n + 1);
-    defer allocator.free(visited);
-    const aug = try allocator.alloc(usize, 3 * (n + 1));
-    defer allocator.free(aug);
+    const work = try allocator.alloc(usize, 4 * (n + 1));
+    defer allocator.free(work);
     const sc = AugmentScratch{
-        .visited = visited,
-        .path_rows = aug[0 .. n + 1],
-        .path_cols = aug[n + 1 .. 2 * (n + 1)],
-        .pos = aug[2 * (n + 1) ..],
+        .visit_stamp = work[0 .. n + 1],
+        .path_rows = work[n + 1 .. 2 * (n + 1)],
+        .path_cols = work[2 * (n + 1) .. 3 * (n + 1)],
+        .pos = work[3 * (n + 1) ..],
     };
+    // Rows are 1-based, so stamp 0 never matches a search.
+    @memset(sc.visit_stamp, 0);
     i = 1;
     while (i <= n) : (i += 1) {
-        if (imatch[i] == 0) {
-            @memset(visited, false);
-            _ = matchingTry(rowlist, rp0, jmatch, imatch, i, sc);
-        }
+        if (imatch[i] == 0) _ = matchingTry(rowlist, rowptr, jmatch, imatch, i, i, sc);
     }
     return .{ .imatch = imatch, .jmatch = jmatch };
 }
@@ -1593,28 +1401,14 @@ fn cloneMat(allocator: Allocator, m: *const matrices.Mat) !matrices.Mat {
 
 /// Dense tall LU with partial pivoting over the leading `npiv` columns of the
 /// `nr x nc` column-major matrix `f` (leading dimension `ldf`). Port of the
-/// generic `_tall_lu!` in multifrontal.jl: with `full` the pivot is the largest
-/// |entry| over rows k..nr (dynamic pivoting, SuperLU-style), otherwise over
-/// rows k..npiv (within the diagonal block). `rows` (1-based global `Idx`) is
-/// permuted so its first npiv entries are the pivot rows. Each trailing entry
-/// gets one fused multiply-add, identical to the Julia scalar path.
-pub fn tallLu(
-    comptime simd: bool,
-    f: []Real,
-    ldf: usize,
-    nr: usize,
-    nc: usize,
-    rows: []Idx,
-    npiv: usize,
-    full: bool,
-) !void {
-    return tallLuImpl(simd, f, ldf, nr, nc, rows, npiv, full, .{}, 0, npiv, nc);
-}
-
-/// Threaded variant of `tallLu`: the pivot search, row swap and column scaling
-/// stay serial; per pivot the independent trailing-column rank-1 updates are
-/// chunked (each column keeps the ascending pivot order), so `f`/`rows` are
-/// bitwise identical for any thread count. `threads = 1` is the serial path.
+/// generic `_tall_lu!` in multifrontal.jl: the pivot is the largest |entry|
+/// over rows k..nr (dynamic pivoting, SuperLU-style). `rows` (1-based global
+/// `Idx`) is permuted so its first npiv entries are the pivot rows. Each
+/// trailing entry gets one fused multiply-add, identical to the Julia scalar
+/// path. The pivot search, row swap and column scaling stay serial; per pivot
+/// the independent trailing-column rank-1 updates are chunked (each column
+/// keeps the ascending pivot order), so `f`/`rows` are bitwise identical for
+/// any thread count. `threads = 1` is the serial path.
 pub fn tallLuThreaded(
     comptime simd: bool,
     f: []Real,
@@ -1623,10 +1417,9 @@ pub fn tallLuThreaded(
     nc: usize,
     rows: []Idx,
     npiv: usize,
-    full: bool,
     opts: dense_core.ThreadOptions,
 ) !void {
-    return tallLuImpl(simd, f, ldf, nr, nc, rows, npiv, full, opts, 0, npiv, nc);
+    return tallLuImpl(simd, f, ldf, nr, nc, rows, npiv, opts, 0, npiv, nc);
 }
 
 const TallTrailingCtx = struct {
@@ -1675,20 +1468,18 @@ fn tallLuImpl(
     nc: usize,
     rows: []Idx,
     npiv: usize,
-    full: bool,
     opts: dense_core.ThreadOptions,
     piv_begin: usize,
     piv_end: usize,
     update_end: usize,
 ) !void {
     if (nr < npiv) return error.SingularPivot;
-    const hi = if (full) nr else npiv;
     var k: usize = piv_begin;
     while (k < piv_end) : (k += 1) {
         var piv = k;
         var amax = @abs(f[k + k * ldf]);
         var i: usize = k + 1;
-        while (i < hi) : (i += 1) {
+        while (i < nr) : (i += 1) {
             const t = @abs(f[i + k * ldf]);
             if (t > amax) {
                 amax = t;
@@ -1812,7 +1603,7 @@ pub const BlockedLuWorkspace = struct {
 /// `dgetrf`-style:
 ///
 ///   * the panel `[k, k+p)` is factored column by column (per-column partial
-///     pivoting over rows `k..hi`, full-row interchanges, rank-1 updates
+///     pivoting over rows `k..nr`, full-row interchanges, rank-1 updates
 ///     restricted to the panel) — pivots, `rows`, and every panel entry are
 ///     bitwise identical to `tallLuImpl`;
 ///   * the panel's `L11` is packed row-major with an explicit unit diagonal
@@ -1833,7 +1624,6 @@ pub fn tallLuBlocked(
     nc: usize,
     rows: []Idx,
     npiv: usize,
-    full: bool,
     ws: *BlockedLuWorkspace,
     opts: dense_core.ThreadOptions,
 ) !void {
@@ -1845,7 +1635,7 @@ pub fn tallLuBlocked(
         // Factor the panel; all `nc` columns take the row interchanges so the
         // trailing block is already permuted, but rank-1 updates stop at the
         // panel edge.
-        try tallLuImpl(simd, f, ldf, nr, nc, rows, npiv, full, opts, k, k + p, k + p);
+        try tallLuImpl(simd, f, ldf, nr, nc, rows, npiv, opts, k, k + p, k + p);
         const cend = k + p;
         k += p;
         if (cend >= nc) continue; // no trailing columns to update
@@ -2402,16 +2192,6 @@ fn gilbertPeierlsCore(
         .U = Csc{ .n = n, .colptr = up, .rowval = ui, .nzval = ux },
         .p = p,
     };
-}
-
-/// Gilbert-Peierls LU with partial pivoting. Input must already be scaled and
-/// column-permuted; `q` is stored unchanged in the result.
-pub fn gilbertPeierlsLu(
-    allocator: Allocator,
-    m: *const matrices.Mat,
-    tol: Real,
-) !LuFactor {
-    return gilbertPeierlsLuEx(allocator, m, tol, true, true, 0);
 }
 
 /// Gilbert-Peierls LU variant that can omit placeholder `q`/`iq`/`R`/`C`
@@ -4616,11 +4396,11 @@ fn supernodalLuFaer(
         const nb = if (sc.ext_blk) |xw| xw.nb else if (options.blocked_nb > 0) options.blocked_nb else blocked_nb;
         if (options.blocked and blockedWorthwhile(nr, w, w, nb, bmin)) {
             const bws = try sc.blockedWorkspace(tmp, nb, nt);
-            try tallLuBlocked(true, f, nr, nr, w, rows, w, true, bws, kernels);
+            try tallLuBlocked(true, f, nr, nr, w, rows, w, bws, kernels);
         } else if ((w >= 8 and panel_work >= 4096) or
             (w >= 3 and nr >= 16 and panel_work >= 256))
         {
-            try tallLuThreaded(true, f, nr, nr, w, rows, w, true, kernels);
+            try tallLuThreaded(true, f, nr, nr, w, rows, w, kernels);
         } else {
             try densePanelLuSmall(f, nr, w, rows);
         }
@@ -5882,8 +5662,8 @@ test "tallLU: SIMD and scalar agree bitwise, pivoting swaps rows" {
     var f1 = f0;
     var rows0 = [_]Idx{ 1, 2, 3, 4 };
     var rows1 = [_]Idx{ 1, 2, 3, 4 };
-    try tallLu(false, f0[0..], nr, nr, nc, &rows0, 3, true);
-    try tallLu(true, f1[0..], nr, nr, nc, &rows1, 3, true);
+    try tallLuThreaded(false, f0[0..], nr, nr, nc, &rows0, 3, .{});
+    try tallLuThreaded(true, f1[0..], nr, nr, nc, &rows1, 3, .{});
     try std.testing.expectEqualSlices(u8, std.mem.sliceAsBytes(f0[0..]), std.mem.sliceAsBytes(f1[0..]));
     try std.testing.expectEqualSlices(Idx, &rows1, &rows0);
     try std.testing.expect(rows0[0] == 4); // |5| beats |0| in column 0
@@ -5901,7 +5681,7 @@ test "cscFromCoo: sorting, duplicates and exact-zero dropping" {
     try std.testing.expectEqual(@as(Real, 2.0), c.nzval[0]);
 }
 
-test "etreeAta and LU supernodes on a banded matrix" {
+test "etreeAta on a banded matrix" {
     const allocator = std.testing.allocator;
     // tridiagonal-ish unsymmetric 4x4
     var a = try matFromDense(allocator, 4, &[_]Real{
@@ -5918,11 +5698,6 @@ test "etreeAta and LU supernodes on a banded matrix" {
     try std.testing.expectEqual(@as(Idx, 3), parent[2]);
     try std.testing.expectEqual(@as(Idx, 4), parent[3]);
     try std.testing.expectEqual(@as(Idx, 0), parent[4]);
-    var sup = try luSupernodes(allocator, parent, 4, 16);
-    defer sup.deinit(allocator);
-    try std.testing.expectEqual(@as(usize, 1), sup.ns);
-    try std.testing.expectEqual(@as(Idx, 1), sup.first[0]);
-    try std.testing.expectEqual(@as(Idx, 4), sup.last[0]);
 }
 
 test "BTF: reducible block upper-triangular matrix" {
@@ -5998,6 +5773,78 @@ test "BTF: long augmenting path and long cycle do not recurse per node" {
     }
 }
 
+test "BTF: random unsymmetric matrices give maximal block upper-triangular form" {
+    const allocator = std.testing.allocator;
+    var prng = std.Random.DefaultPrng.init(0x5eed_b7f);
+    const rnd = prng.random();
+    const nmax = 24;
+    var trial: usize = 0;
+    while (trial < 300) : (trial += 1) {
+        const n = rnd.intRangeAtMost(usize, 1, nmax);
+        // Dense pattern A[r][c] (0-based) with a hidden perfect matching under
+        // a random permutation, plus random extra entries.
+        var pat: [nmax][nmax]bool = @splat(@splat(false));
+        var perm: [nmax]usize = undefined;
+        for (0..n) |k| perm[k] = k;
+        rnd.shuffle(usize, perm[0..n]);
+        for (0..n) |k| pat[perm[k]][k] = true;
+        const density = rnd.float(f64) * 0.25;
+        for (0..n) |r| for (0..n) |c| {
+            if (rnd.float(f64) < density) pat[r][c] = true;
+        };
+        var ii: [nmax * nmax]Idx = undefined;
+        var jj: [nmax * nmax]Idx = undefined;
+        var vv: [nmax * nmax]Real = undefined;
+        var nz: usize = 0;
+        for (0..n) |r| for (0..n) |c| if (pat[r][c]) {
+            ii[nz] = @intCast(r + 1);
+            jj[nz] = @intCast(c + 1);
+            vv[nz] = 1;
+            nz += 1;
+        };
+        var a = try matFromCoo(allocator, n, ii[0..nz], jj[0..nz], vv[0..nz]);
+        defer a.deinit(allocator);
+        var bt = try btf(allocator, &a);
+        defer bt.deinit(allocator);
+        // block id of each new position, inverse row/column permutations
+        var blk: [nmax + 1]usize = undefined;
+        for (0..bt.nblocks) |b| {
+            var k = ix(bt.blk_start[b]);
+            while (k < ix(bt.blk_start[b + 1])) : (k += 1) blk[k + 1] = b;
+        }
+        var prow: [nmax + 1]usize = @splat(0);
+        var qcol: [nmax + 1]usize = @splat(0);
+        for (1..n + 1) |k| {
+            try std.testing.expectEqual(@as(usize, 0), prow[ix(bt.p[k])]);
+            try std.testing.expectEqual(@as(usize, 0), qcol[ix(bt.q[k])]);
+            prow[ix(bt.p[k])] = k;
+            qcol[ix(bt.q[k])] = k;
+            // zero-free diagonal
+            try std.testing.expect(pat[ix(bt.p[k]) - 1][ix(bt.q[k]) - 1]);
+        }
+        // P*A*Q block upper triangular
+        for (0..n) |r| for (0..n) |c| if (pat[r][c]) {
+            try std.testing.expect(blk[prow[r + 1]] <= blk[qcol[c + 1]]);
+        };
+        // Blocks are exactly the strongly connected components of the
+        // permuted pattern (transitive closure on new indices).
+        var reach: [nmax][nmax]bool = @splat(@splat(false));
+        for (0..n) |r| for (0..n) |c| if (pat[r][c]) {
+            reach[prow[r + 1] - 1][qcol[c + 1] - 1] = true;
+        };
+        for (0..n) |k| reach[k][k] = true;
+        for (0..n) |k| for (0..n) |x| if (reach[x][k]) {
+            for (0..n) |y| if (reach[k][y]) {
+                reach[x][y] = true;
+            };
+        };
+        for (0..n) |x| for (0..n) |y| {
+            const same = reach[x][y] and reach[y][x];
+            try std.testing.expectEqual(same, blk[x + 1] == blk[y + 1]);
+        };
+    }
+}
+
 test "BTF: structurally singular matrix errors" {
     const allocator = std.testing.allocator;
     var a = try matFromDense(allocator, 3, &[_]Real{
@@ -6018,7 +5865,7 @@ test "Gilbert–Peierls: LU residual and solve" {
         1, 0, 2, 4,
     });
     defer a.deinit(allocator);
-    var fac = Factor{ .lu = try gilbertPeierlsLu(allocator, &a, 0.0) };
+    var fac = Factor{ .lu = try gilbertPeierlsLuEx(allocator, &a, 0.0, true, true, 0) };
     defer fac.deinit(allocator);
     try expectResidual(allocator, &a, &fac, resTol(1e-12));
 }
@@ -6036,7 +5883,7 @@ test "Gilbert–Peierls: block-diagonal dense fast path and pivoting" {
         0, 0, 0, 0, 2, 0, 1, 8,
     });
     defer a.deinit(allocator);
-    var fac = Factor{ .lu = try gilbertPeierlsLu(allocator, &a, 0.0) };
+    var fac = Factor{ .lu = try gilbertPeierlsLuEx(allocator, &a, 0.0, true, true, 0) };
     defer fac.deinit(allocator);
     try expectResidual(allocator, &a, &fac, resTol(1e-12));
 }
@@ -6115,7 +5962,7 @@ test "supernodal agrees with Gilbert–Peierls" {
         0, 1, 0, 0, 2, 5,
     });
     defer a.deinit(allocator);
-    var gp = try gilbertPeierlsLu(allocator, &a, 0.0);
+    var gp = try gilbertPeierlsLuEx(allocator, &a, 0.0, true, true, 0);
     defer gp.deinit(allocator);
     var sn = try factorize(allocator, &a, .{ .method = .supernodal, .ordering = .natural, .scale = false });
     defer sn.deinit(allocator);
@@ -6456,9 +6303,9 @@ test "tallLu: threaded trailing updates are bitwise identical to serial" {
         rows4[j] = @intCast(j + 1);
     }
 
-    try tallLu(true, f1, ldf, nr, nc, &rows1, nc, true);
+    try tallLuThreaded(true, f1, ldf, nr, nc, &rows1, nc, .{});
     var stats = dense_core.SpawnStats{};
-    try tallLuThreaded(true, f4, ldf, nr, nc, &rows4, nc, true, .{
+    try tallLuThreaded(true, f4, ldf, nr, nc, &rows4, nc, .{
         .threads = 4,
         .min_elems = 1,
         .min_side = 1,
@@ -6475,7 +6322,7 @@ test "tallLu: threaded trailing updates are bitwise identical to serial" {
     var rows7: [nc]Idx = undefined;
     for (0..nc) |j| rows7[j] = @intCast(j + 1);
     stats = .{};
-    try tallLuThreaded(true, f7, ldf, nr, nc, &rows7, nc, true, .{
+    try tallLuThreaded(true, f7, ldf, nr, nc, &rows7, nc, .{
         .threads = 4,
         .min_elems = 1,
         .stats = &stats,
@@ -6489,7 +6336,7 @@ test "tallLu: threaded trailing updates are bitwise identical to serial" {
     var rows5: [nc]Idx = undefined;
     for (0..nc) |j| rows5[j] = @intCast(j + 1);
     stats = .{};
-    try tallLuThreaded(true, f5, ldf, nr, nc, &rows5, nc, true, .{
+    try tallLuThreaded(true, f5, ldf, nr, nc, &rows5, nc, .{
         .threads = 4,
         .min_elems = std.math.maxInt(usize),
         .min_side = 1,
@@ -6504,7 +6351,7 @@ test "tallLu: threaded trailing updates are bitwise identical to serial" {
     var rows6: [nc]Idx = undefined;
     for (0..nc) |j| rows6[j] = @intCast(j + 1);
     stats = .{};
-    try tallLuThreaded(true, f6, ldf, nr, nc, &rows6, nc, true, .{ .threads = 1, .min_elems = 1, .stats = &stats });
+    try tallLuThreaded(true, f6, ldf, nr, nc, &rows6, nc, .{ .threads = 1, .min_elems = 1, .stats = &stats });
     try std.testing.expectEqual(@as(u64, 0), stats.spawned_threads);
     try expectSameBytes(std.mem.sliceAsBytes(f6), std.mem.sliceAsBytes(f1));
 }
@@ -6586,14 +6433,14 @@ test "blocked tall LU: panel bitwise, trailing tolerance, pivots exact" {
     a[3 + 2 * nr] += 9.0;
     a[10 + 5 * nr] += 11.0;
 
-    inline for (.{ true, false }) |full| {
+    {
         @memcpy(ref, a);
         for (rows_b, 0..) |*p, i| p.* = @intCast(i);
         @memcpy(rows_r, rows_b);
-        try tallLu(true, ref, nr, nr, nc, rows_r, npiv, full);
+        try tallLuThreaded(true, ref, nr, nr, nc, rows_r, npiv, .{});
         var ws = try BlockedLuWorkspace.init(allocator, nb, 1);
         defer ws.deinit();
-        try tallLuBlocked(true, a, nr, nr, nc, rows_b, npiv, full, &ws, .{ .threads = 1, .min_elems = 1, .min_side = 1 });
+        try tallLuBlocked(true, a, nr, nr, nc, rows_b, npiv, &ws, .{ .threads = 1, .min_elems = 1, .min_side = 1 });
         try std.testing.expectEqualSlices(Idx, rows_r, rows_b);
         // Leading panel columns are produced by the identical pivoting /
         // rank-1 sequence: bitwise equality.
