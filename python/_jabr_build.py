@@ -271,7 +271,8 @@ def _build_lock(prefix: Path):
     path = prefix / ".jabr-build.lock"
     try:
         prefix.mkdir(parents=True, exist_ok=True)
-        fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o666)
+        # Never readable by other users (see jabr/_build.py's build_lock).
+        fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o660)
     except OSError as exc:
         raise RuntimeError(f"cannot open the build lock {path}: {exc}") from exc
     try:

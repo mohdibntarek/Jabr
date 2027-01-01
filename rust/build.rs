@@ -511,12 +511,14 @@ impl BuildLock {
         let path = prefix.join(".jabr-build.lock");
         let file = fs::create_dir_all(prefix)
             .and_then(|()| {
-                fs::OpenOptions::new()
-                    .read(true)
-                    .write(true)
-                    .create(true)
-                    .truncate(false)
-                    .open(&path)
+                let mut options = fs::OpenOptions::new();
+                options.read(true).write(true).create(true).truncate(false);
+                // Never readable by other users: a read-only descriptor is
+                // enough to hold an fcntl read lock, and so to stall every
+                // build here forever.
+                #[cfg(unix)]
+                std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o660);
+                options.open(&path)
             })
             .unwrap_or_else(|e| panic!("cannot open the build lock {}: {e}", path.display()));
         let locked = lock_first_byte(&file, false).and_then(|got| {

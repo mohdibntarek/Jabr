@@ -111,8 +111,10 @@ export async function lockBuildPrefix(prefix) {
   const F_TLOCK = 2;
   const errno = koffi.os?.errno ?? {};
   // Read-write and created if missing, never truncated; Node opens it
-  // close-on-exec, so Zig does not inherit it.
-  const fd = fs.openSync(file, fs.constants.O_RDWR | fs.constants.O_CREAT, 0o666);
+  // close-on-exec, so Zig does not inherit it. Never readable by other users:
+  // a read-only descriptor is enough to hold an fcntl read lock, and so to
+  // stall every build here forever.
+  const fd = fs.openSync(file, fs.constants.O_RDWR | fs.constants.O_CREAT, 0o660);
   try {
     if (lockf(fd, F_TLOCK, 1) !== 0) {
       const e = koffi.errno();

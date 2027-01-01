@@ -9844,7 +9844,7 @@ async function lockBuildPrefix(prefix) {
   };
   const open = (path) => {
     try {
-      return fs.openSync(path, fs.constants.O_RDWR | fs.constants.O_CREAT, 438);
+      return fs.openSync(path, fs.constants.O_RDWR | fs.constants.O_CREAT, 432);
     } catch (err) {
       return fail(String(err?.message ?? err));
     }

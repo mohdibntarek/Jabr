@@ -433,6 +433,11 @@ func lockedBuild(nativeDir, spec string, force bool) error {
 // Java can take) or LockFileEx on Windows. If the lock is busy it says so on
 // stderr and waits, with no timeout: the OS releases it when the holder
 // exits. The file is never deleted. The returned func releases the lock.
+// lockFileMode: the lock files are never readable by other users, since a
+// read-only descriptor is enough to hold a flock or an fcntl read lock, and
+// so to stall every build in the prefix forever.
+const lockFileMode = 0o660
+
 func lockBuildPrefix(prefix string) (func(), error) {
 	path := filepath.Join(prefix, ".jabr-build.lock")
 	if err := os.MkdirAll(prefix, 0o777); err != nil {
@@ -457,7 +462,7 @@ func lockBuildPrefix(prefix string) (func(), error) {
 	var threads *os.File
 	if needThreadsLock {
 		tpath := filepath.Join(prefix, ".jabr-build-threads.lock")
-		t, err := os.OpenFile(tpath, os.O_RDWR|os.O_CREATE, 0o666)
+		t, err := os.OpenFile(tpath, os.O_RDWR|os.O_CREATE, lockFileMode)
 		if err != nil {
 			return nil, fmt.Errorf("cannot open the build lock %s: %w", tpath, err)
 		}
@@ -472,7 +477,7 @@ func lockBuildPrefix(prefix string) (func(), error) {
 			threads.Close()
 		}
 	}
-	f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE, 0o666)
+	f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE, lockFileMode)
 	if err != nil {
 		release()
 		return nil, fmt.Errorf("cannot open the build lock %s: %w", path, err)

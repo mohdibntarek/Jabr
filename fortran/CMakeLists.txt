@@ -327,6 +327,23 @@ else()
     # (no timeout; the OS releases a dead holder's lock), then check again.
     set(jabr_lock "${native_dir}/zig-out/.jabr-build.lock")
     file(MAKE_DIRECTORY "${native_dir}/zig-out")
+    # Never readable by other users: a read-only descriptor is enough to hold
+    # an fcntl read lock, and so to stall every build here forever. file(LOCK)
+    # would create it readable by all, and a file made then chmod-ed could be
+    # opened in between, so it is made in a private directory and moved into
+    # place, never over an existing (possibly held) lock. (file(CHMOD) and
+    # RENAME NO_REPLACE need CMake 3.21.)
+    if(NOT EXISTS "${jabr_lock}" AND NOT CMAKE_VERSION VERSION_LESS 3.21)
+      string(RANDOM LENGTH 12 _jabr_rand)
+      set(_jabr_lock_dir "${native_dir}/zig-out/.jabr-lock-${_jabr_rand}")
+      file(MAKE_DIRECTORY "${_jabr_lock_dir}")
+      file(CHMOD "${_jabr_lock_dir}" PERMISSIONS OWNER_READ OWNER_WRITE OWNER_EXECUTE)
+      file(TOUCH "${_jabr_lock_dir}/lock")
+      file(CHMOD "${_jabr_lock_dir}/lock" PERMISSIONS OWNER_READ OWNER_WRITE GROUP_READ GROUP_WRITE)
+      # Fails harmlessly when another process created the lock meanwhile.
+      file(RENAME "${_jabr_lock_dir}/lock" "${jabr_lock}" RESULT _jabr_rename_rc NO_REPLACE)
+      file(REMOVE_RECURSE "${_jabr_lock_dir}")
+    endif()
     file(LOCK "${jabr_lock}" GUARD FILE TIMEOUT 0 RESULT_VARIABLE _jabr_lock_rc)
     if(_jabr_lock_rc STREQUAL "Timeout reached")
       message(NOTICE "jabr: waiting for another build in ${native_dir}/zig-out")

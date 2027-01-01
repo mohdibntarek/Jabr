@@ -132,13 +132,14 @@ matches() { # path, find tests: prints the path if it matches; fails if find fai
   shift
   find -H "$m_path" -maxdepth 0 "$@" 2>/dev/null
 }
-unsafe() { # path: prints why it cannot be trusted, if it cannot
+unsafe() { # path [uid]: prints why it cannot be trusted, if it cannot
   if [ ! -e "$1" ]; then
     echo "it does not exist"
     return
   fi
-  # Owned by this user or root (a system-wide cache root installed).
-  u_other=$(matches "$1" ! -user "$me" ! -user 0) &&
+  # Owned by this user or root (a system-wide cache root installed), or by
+  # the uid given.
+  u_other=$(matches "$1" ! -user "$me" ! -user 0 ${2:+! -user "$2"}) &&
     u_world=$(matches "$1" -perm -002) &&
     u_group=$(matches "$1" -perm -020 ! -group "$(id -g)") || {
     echo "its owner and permissions could not be checked (find failed)"
@@ -154,8 +155,8 @@ unsafe() { # path: prints why it cannot be trusted, if it cannot
     echo "a group other users belong to can write to it"
   fi
 }
-check_trusted() { # path
-  why=$(unsafe "$1")
+check_trusted() { # path [uid also trusted as its owner]
+  why=$(unsafe "$1" "${2:-}")
   [ -z "$why" ] || fail "not using $1: $why, so a Zig there could be replaced by someone else; set JABR_CACHE_DIR to a directory only you can write to"
 }
 # Every directory above the cache too: whoever can write to one can rename
@@ -173,14 +174,29 @@ physical() { # path: its symlink-resolved form (missing parts kept as given)
     printf '%s/%s\n' "${p_up%/}" "$(basename -- "$1")"
   fi
 }
+# Also trusted as the owner of a directory above the cache: in a user
+# namespace (a Flatpak sandbox, a rootless container, unprivileged
+# Apptainer), a directory whose owner is not mapped into it, such as the
+# host's root-owned /home, shows as the kernel's overflow user (nobody); on
+# Android the system user (1000) owns /data and /data/data.
+above_owner=""
+if [ "$(uname -o 2>/dev/null)" = Android ]; then
+  above_owner=1000
+elif [ -r /proc/self/uid_map ] &&
+  ! awk 'NR == 1 && $1 == 0 && $2 == 0 && $3 == 4294967295 { full = 1 } END { exit !(full && NR == 1) }' /proc/self/uid_map; then
+  above_owner=$(cat /proc/sys/kernel/overflowuid 2>/dev/null)
+  case "$above_owner" in
+    "" | *[!0-9]*) above_owner=65534 ;;
+  esac
+fi
 check_ancestors_of() { # path
   a=$1
   while :; do
     a_up=$(dirname -- "$a")
     [ "$a_up" != "$a" ] || break
     a=$a_up
-    if [ -e "$a" ] && [ -z "$(matches "$a" -perm -1000 \( -user "$me" -o -user 0 \))" ]; then
-      check_trusted "$a"
+    if [ -e "$a" ] && [ -z "$(matches "$a" -perm -1000 \( -user "$me" -o -user 0 ${above_owner:+-o -user "$above_owner"} \))" ]; then
+      check_trusted "$a" "$above_owner"
     fi
   done
 }

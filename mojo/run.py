@@ -191,7 +191,9 @@ def build_lock(prefix):
     path = prefix / ".jabr-build.lock"
     try:
         prefix.mkdir(parents=True, exist_ok=True)
-        fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o666)
+        # Never readable by other users: a read-only descriptor is enough to
+        # hold an fcntl read lock, and so to stall every build here forever.
+        fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o660)
     except OSError as exc:
         raise SystemExit(f"cannot open the build lock {path}: {exc}")
     try:

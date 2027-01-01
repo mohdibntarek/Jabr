@@ -501,8 +501,19 @@ internal static class Loader
                 if (err != ENOENT) throw Failure(path, "open", err);
                 try
                 {
-                    new FileStream(path, FileMode.CreateNew, FileAccess.Write,
-                        FileShare.ReadWrite | FileShare.Delete).Dispose();
+                    // Never readable by other users: a read-only descriptor
+                    // is enough to hold a flock or an fcntl read lock, and so
+                    // to stall every build here forever.
+                    var options = new FileStreamOptions
+                    {
+                        Mode = FileMode.CreateNew,
+                        Access = FileAccess.Write,
+                        Share = FileShare.ReadWrite | FileShare.Delete,
+                    };
+                    if (!OperatingSystem.IsWindows()) // always true here; for the analyzer
+                        options.UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite |
+                            UnixFileMode.GroupRead | UnixFileMode.GroupWrite;
+                    new FileStream(path, options).Dispose();
                 }
                 catch (IOException) when (File.Exists(path))
                 {

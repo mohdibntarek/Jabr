@@ -650,7 +650,9 @@ int jabr_swift_build_lock(const char *prefix, intptr_t *out) {
         return -1;
     }
     snprintf(tpath, tlen, "%s/.jabr-build-threads.lock", prefix);
-    int tfd = open(tpath, O_RDWR | O_CREAT | O_CLOEXEC, 0666);
+    /* Never readable by other users: a read-only descriptor is enough to hold
+       a flock or an fcntl read lock, and so to stall every build here. */
+    int tfd = open(tpath, O_RDWR | O_CREAT | O_CLOEXEC, 0660);
     int announced = 0;
     int trc = tfd < 0 ? -1 : flock(tfd, LOCK_EX | LOCK_NB);
     if (trc != 0 && tfd >= 0 && (errno == EWOULDBLOCK || errno == EINTR)) {
@@ -668,7 +670,7 @@ int jabr_swift_build_lock(const char *prefix, intptr_t *out) {
         return -1;
     }
     free(tpath);
-    int fd = open(path, O_RDWR | O_CREAT | O_CLOEXEC, 0666);
+    int fd = open(path, O_RDWR | O_CREAT | O_CLOEXEC, 0660);
     if (fd < 0) {
         set_error("could not open the build lock %s: %s", path, strerror(errno));
         close(tfd);

@@ -737,7 +737,9 @@ class BuildLock {
         }
 #else
         const auto threads_path = prefix / ".jabr-build-threads.lock";
-        threads_fd_ = ::open(threads_path.c_str(), O_RDWR | O_CREAT | O_CLOEXEC, 0666);
+        // Never readable by other users: a read-only descriptor is enough to
+        // hold a flock or an fcntl read lock, and so to stall every build here.
+        threads_fd_ = ::open(threads_path.c_str(), O_RDWR | O_CREAT | O_CLOEXEC, 0660);
         if (threads_fd_ < 0)
             fail(threads_path, "could not open", errno);
         bool announced = false;
@@ -750,7 +752,7 @@ class BuildLock {
                 if (errno != EINTR)
                     fail(threads_path, "could not lock", errno);
         }
-        fd_ = ::open(path.c_str(), O_RDWR | O_CREAT | O_CLOEXEC, 0666);
+        fd_ = ::open(path.c_str(), O_RDWR | O_CREAT | O_CLOEXEC, 0660);
         if (fd_ < 0)
             fail(path, "could not open", errno);
         struct flock fl{};

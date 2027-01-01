@@ -104,8 +104,12 @@ function Assert-Trusted([string]$path) {
 # could put a different cache in its place. Only those rights (and taking
 # over the ACL) matter here; creating new folders, which C:\ allows every
 # user, does not. Inherit-only entries do not apply to the directory itself.
-# TrustedInstaller owns C:\ and system folders.
-$ancestorOwners = $trustedOwners + 'S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464'
+# TrustedInstaller owns C:\ and system folders, and has full control of
+# C:\Windows and C:\Windows\System32, which hold SYSTEM's own profile (a CI
+# agent run as a service).
+$trustedInstaller = 'S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464'
+$ancestorOwners = $trustedOwners + $trustedInstaller
+$ancestorWriters = $trustedWriters + $trustedInstaller
 # DeleteSubdirectoriesAndFiles, Delete, ChangePermissions, TakeOwnership,
 # GENERIC_ALL and GENERIC_WRITE.
 $renameMask = 0x40 -bor 0x10000 -bor 0x40000 -bor 0x80000 -bor 0x10000000 -bor 0x40000000
@@ -121,7 +125,7 @@ function Assert-TrustedAncestors([string]$path) {
             foreach ($rule in $acl.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier])) {
                 if ($rule.AccessControlType -ne 'Allow') { continue }
                 if (($rule.PropagationFlags -band [Security.AccessControl.PropagationFlags]::InheritOnly) -ne 0) { continue }
-                if ($rule.IdentityReference.Value -in $trustedWriters) { continue }
+                if ($rule.IdentityReference.Value -in $ancestorWriters) { continue }
                 if (([int64]$rule.FileSystemRights -band $renameMask) -ne 0) {
                     Fail "not using ${cache}: $($rule.IdentityReference.Value) can rename or replace ${dir} above it; set JABR_CACHE_DIR to a directory only you can write to"
                 }
