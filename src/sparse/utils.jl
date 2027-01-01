@@ -59,6 +59,9 @@ function issuccess(
 )
     return true
 end
+# A Bunch–Kaufman factor of an exactly singular matrix is returned (for its
+# `inertia`/`rank`), but is not a success: solving with it throws.
+issuccess(F::LdltBunchKaufmanFactor) = _bk_singular_pivot(F) == 0
 issuccess(F::_SparseAdjOrTrans) = issuccess(parent(F))
 issuccess(::FailedSparseFactor) = false
 

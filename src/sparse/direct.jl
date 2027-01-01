@@ -55,13 +55,97 @@ include("inplace.jl")
 # Input normalization
 # ---------------------------------------------------------------------------
 
+# Input validation of every sparse factorization entry point, at factor time:
+# - integer/rational (real or complex) element types are rejected: the
+#   factors are computed in the input's type, so they would fail
+#   mid-factorization (`InexactError`/`OverflowError`). They are not silently
+#   promoted (unlike `LinearAlgebra`); convert with `float.(A)`. Other
+#   (floating-point or custom) scalars are accepted;
+# - non-finite entries are rejected: an `Inf`/`NaN` would otherwise propagate
+#   into a factor reported as successful (and a `NaN` pivot defeats the pivot
+#   tests). O(nnz); the same `ArgumentError` as `LinearAlgebra`'s `chkfinite`.
+function _check_entries(A::SparseMatrixCSC)
+    _check_float_eltype(eltype(A))
+    all(isfinite, A.nzval) || _throw_nonfinite()
+    return nothing
+end
+function _check_entries(A::AbstractMatrix)
+    _check_float_eltype(eltype(A))
+    all(isfinite, A) || _throw_nonfinite()
+    return nothing
+end
+function _check_entries(
+    A::Union{SymmetricView{<:Any,<:SparseMatrixCSC},HermitianView{<:Any,<:SparseMatrixCSC}}
+)
+    _check_float_eltype(eltype(A))
+    P = parent(A)
+    P.dense && return _check_entries(_full_sparse(A))
+    cp = P.colptr
+    rv = P.rowval
+    nz = P.nzval
+    # Only the referenced triangle belongs to the matrix.
+    @inbounds for j in 1:(P.n), p in cp[j]:(cp[j + 1] - 1)
+        i = rv[p]
+        (A.upper ? i <= j : i >= j) || continue
+        isfinite(nz[p]) || _throw_nonfinite()
+    end
+    return nothing
+end
+@noinline _throw_nonfinite() = throw(ArgumentError("matrix contains Infs or NaNs"))
+# A finite input whose factorization overflows (or divides by a subnormal
+# pivot) produces non-finite factor entries.
+@noinline function _throw_nonfinite_factor()
+    throw(
+        OverflowError(
+            "the factorization produced non-finite values (overflow or a subnormal " *
+            "pivot); rescale the matrix",
+        ),
+    )
+end
+const _ExactScalar = Union{Integer,Rational,Complex{<:Integer},Complex{<:Rational}}
+_check_float_eltype(::Type) = nothing
+@noinline function _check_float_eltype(::Type{T}) where {T<:_ExactScalar}
+    throw(
+        ArgumentError(
+            "sparse factorizations need a floating-point element type; got $T " *
+            "(convert the matrix with `float.(A)`)",
+        ),
+    )
+end
+
+# A plain matrix given to `cholesky`/`ldlt` must be Hermitian (real
+# symmetric); one stored triangle (or an unsymmetric matrix) throws instead of
+# being silently mirrored. The symmetric/Hermitian views select one triangle.
+@noinline function _throw_not_hermitian(S::SparseMatrixCSC)
+    tri = if istril(S)
+        "lower"
+    elseif istriu(S)
+        "upper"
+    else
+        ""
+    end
+    what = isempty(tri) ? "is not Hermitian (symmetric)" : "stores only its $tri triangle"
+    uplo = tri == "upper" ? ":U" : ":L"
+    throw(
+        ArgumentError(
+            "matrix $what; cholesky/ldlt need the full Hermitian matrix, or wrap it with " *
+            "`hermitian(A, $uplo)`/`symmetric(A, $uplo)` to use one triangle",
+        ),
+    )
+end
+
 function _normalize(A::AbstractMatrix)
     size(A, 1) == size(A, 2) || throw(DimensionMismatch("matrix must be square"))
     S = A isa SparseMatrixCSC ? A : SparseMatrixCSC(A)
     if S.dense
         S = SparseMatrixCSC(Matrix(S))
     end
+    _check_entries(S)
     _check_real_diagonal(S)
+    _is_hermitian_full(S) && return S
+    # Hermitian by value but not by pattern (explicitly stored zeros without
+    # their mirror): complete the pattern. O(nnz).
+    ishermitian(S) || _throw_not_hermitian(S)
     return _symmetricize(S)
 end
 
@@ -117,6 +201,7 @@ function _normalize_sym(A, upper::Bool, herm::Bool)
     # (otherwise an other-triangle-only parent would be mirrored by
     # `_symmetricize`), unless the storage is already the full Hermitian matrix.
     _is_hermitian_full(S) || (S = _tril(S, 0))
+    _check_entries(S)
     return _symmetricize(S)
 end
 _normalize(A::SymmetricView) = _normalize_sym(parent(A), A.upper, false)
@@ -701,8 +786,12 @@ colperm(an::CholeskyAnalysis) = an.p
     cholesky(A; check = true, method = :auto, ordering = :auto, perm = nothing, parallel = :auto, tol = 0.0, shift = 0.0)
 
 Sparse Cholesky factorization of the symmetric positive-definite matrix `A`.
-The factor satisfies `A[perm(F), perm(F)] ≈ L * L'`; `Jabr.perm(F)` returns
-the 1-based permutation `p[new] = old` actually used.
+`A` must be Hermitian (real symmetric) by value: a plain matrix storing one
+triangle or an unsymmetric matrix throws `ArgumentError` (use
+`hermitian(A, uplo)`/`symmetric(A, uplo)` to factor from one triangle), as do
+`Inf`/`NaN` entries and integer/rational element types (convert with
+`float.(A)`). The factor satisfies `A[perm(F), perm(F)] ≈ L * L'`;
+`Jabr.perm(F)` returns the 1-based permutation `p[new] = old` actually used.
 
 # Custom ordering
 - `perm = p` — explicit 1-based Julia permutation of length `n` with
@@ -884,7 +973,10 @@ function cholesky(
         (eltype(A) === Float32 || eltype(A) === Float64) &&
         get(ENV, "JABR_PURE_FLOAT", "0") ∉ ("1", "true", "yes")
         # Zig owns the whole decision: no ordering/symbolic/feature work is
-        # done on the Julia side for Float32/Float64.
+        # done on the Julia side for Float32/Float64 (beyond the O(nnz) input
+        # checks of `_normalize`).
+        _check_entries(A)
+        _is_hermitian_full(A) || ishermitian(A) || _throw_not_hermitian(A)
         threads = _resolve_parallel(parallel) ? Threads.nthreads() : 1
         return _ZIG_CHOLESKY[](
             A; ordering=:auto, threads=threads, symmetric=true, method=:auto
@@ -952,6 +1044,10 @@ function cholesky(
             end
         end
         if M !== nothing
+            # As `_normalize` on the sparse path: finite entries, and a plain
+            # matrix must be Hermitian (a view's `M` is by construction).
+            _check_entries(M)
+            A isa SparseMatrixCSC && !_dense_ishermitian(M) && _throw_not_hermitian(A)
             if shift != 0
                 for i in 1:n
                     M[i, i] += shift
@@ -1310,12 +1406,18 @@ or quasidefinite) matrix, with `L` unit lower-triangular and `D` diagonal of
 `A[perm(F), perm(F)] ≈ L * D * L'` (or the Bunch–Kaufman pivot-augmented
 permutation when pivoting is used); `Jabr.perm(F)` exposes it.
 
+`A` must be Hermitian (real symmetric) by value; a plain matrix storing one
+triangle or an unsymmetric matrix throws `ArgumentError` (use
+`hermitian(A, uplo)`/`symmetric(A, uplo)` to factor from one triangle), as do
+`Inf`/`NaN` entries and integer/rational element types. A factorization whose
+finite input overflows throws `OverflowError`.
+
 On the unpivoted backends a zero pivot throws `SingularException`; with
 `check = false` the failure returns a [`FailedSparseFactor`](@ref) instead
 (`issuccess(F) == false`), as `LinearAlgebra`. The Bunch–Kaufman backends
 factor an exactly singular matrix (the zero pivots are counted by
-`inertia(F)` and `rank(F)`), and solving with that factor throws
-`SingularException`.
+`inertia(F)` and `rank(F)`); that factor has `issuccess(F) == false` (as
+`LinearAlgebra.BunchKaufman`) and solving with it throws `SingularException`.
 
 # `ordering` / custom order
 - `:auto` (default) — the `cholesky` heuristic (natural order when banded,
@@ -1354,10 +1456,11 @@ factor an exactly singular matrix (the zero pivots are counted by
   banded factors; `:mtl5` for wide dense supernodes with low total fill (3-D
   grids and KKT saddle systems); and `:baspacho` only when the factor is dense
   (≥50% fill) and threading is enabled (serial `:mtl5` otherwise). When the
-  unpivoted factorization hits a zero pivot, or a tiny pivot
-  (`|d| ≤ √eps·max|A|`) of an indefinite matrix (e.g. zero-block or indefinite
-  systems that need pivoting), it is replayed with the pivoted multifrontal
-  Bunch–Kaufman backend.
+  unpivoted factorization hits a zero or non-finite pivot, or, for an
+  indefinite matrix (e.g. zero-block or indefinite systems that need
+  pivoting), a tiny pivot (`|d| ≤ √eps·max|A|`) or an element growth
+  `max_k |d_k|·max_i |L_ik|²` above `1000·max|A|`, it is replayed with the
+  pivoted multifrontal Bunch–Kaufman backend.
 
 # `parallel`
 - `:auto` — level-scheduled multithreading when `Threads.nthreads() > 1`
@@ -1456,17 +1559,29 @@ function _ldlt_method(
         # Bunch–Kaufman replay (handled below), matching the runtime kernels.
         chosen = _auto_ldlt_method(sym, enabled)
         F = try
-            _ldlt_method(Ap, sym, p, chosen, enabled, blas)
+            _ldlt_backend(Ap, sym, p, chosen, enabled, blas)
         catch err
             err isa SingularException || rethrow()
             nothing
         end
-        # An exactly zero pivot throws above; a tiny (but nonzero) unpivoted
-        # pivot makes the factorization unstable, so replay with pivoting too.
-        (F === nothing || _ldlt_has_tiny_pivot(F, Ap)) &&
-            return bunch_kaufman_supernodal_ldlt(Ap, sym, p, blas; parallel=enabled)
-        return F
+        # An exactly zero pivot throws above; an unstable unpivoted factor
+        # (see `_ldlt_unstable`) is replayed with pivoting too.
+        if F === nothing || _ldlt_unstable(F, Ap)
+            F = bunch_kaufman_supernodal_ldlt(Ap, sym, p, blas; parallel=enabled)
+        end
+        return _check_ldlt_finite(F)
     end
+    return _check_ldlt_finite(_ldlt_backend(Ap, sym, p, m, enabled, blas))
+end
+
+function _ldlt_backend(
+    Ap::SparseMatrixCSC,
+    sym::SymbolicFactor,
+    p::Vector{Int},
+    m::Symbol,
+    enabled::Bool,
+    blas::Symbol,
+)
     if m == :simplicial
         return simplicial_ldlt(Ap, sym, p)
     elseif m == :ngpeyton
@@ -1489,37 +1604,134 @@ end
 # Pivots of the unpivoted LDLᵀ factors (the diagonal of `D`).
 _ldlt_pivots(F::LdltSimplicialFactor) = getfield(F, :D)
 function _ldlt_pivots(F::LdltFactor)
-    d = eltype(F)[]
-    for j in eachindex(F.firstcol)
-        Ld = _diag_block(F, j)
-        for k in 1:size(Ld, 1)
-            push!(d, Ld[k, k])
+    d = Vector{eltype(F)}(undef, F.n)
+    dg = F.diag
+    i = 0
+    @inbounds for j in eachindex(F.firstcol)
+        w = F.lastcol[j] - F.firstcol[j] + 1
+        base = F.diagptr[j]
+        for k in 1:w
+            d[i += 1] = dg[base + (k - 1) * (w + 1)]
         end
     end
     return d
 end
 
-# True when an unpivoted LDLᵀ of an indefinite matrix (pivots of both signs)
-# has a pivot that is tiny relative to the largest entry of `Ap`
-# (|d| ≤ √eps·max|A|): the multipliers then grow without bound and the
-# factorization is not backward stable. Definite factors (all pivots of one
-# sign) are stable without pivoting and are always accepted.
-function _ldlt_has_tiny_pivot(
-    F::Union{LdltSimplicialFactor,LdltFactor}, Ap::SparseMatrixCSC
-)
-    RT = real(eltype(Ap))
-    RT <: AbstractFloat || return false
-    d = _ldlt_pivots(F)
-    any(v -> real(v) > 0, d) && any(v -> real(v) < 0, d) || return false
-    amax = zero(RT)
-    for v in Ap.nzval
-        a = abs(v)
-        a > amax && (amax = a)
-    end
-    tol = sqrt(eps(RT)) * amax
-    return any(v -> abs(v) <= tol, d)
+# A finite input can still overflow during the factorization (an unbounded
+# unpivoted multiplier, or `inv` of a subnormal pivot). An `Inf`/`NaN`
+# multiplier always reaches a later pivot (`d_i -= |l_ik|²·d_k`, `d_k ≠ 0`),
+# so checking the O(n) pivots detects it; the factor would otherwise be
+# returned as a success and solve to NaN.
+function _ldlt_pivots_finite(F::LdltBunchKaufmanFactor)
+    return all(isfinite, F.Ddiag) && all(isfinite, F.Dsub)
 end
-_ldlt_has_tiny_pivot(F::AbstractLdlt, Ap::SparseMatrixCSC) = false
+function _ldlt_pivots_finite(F::Union{LdltSimplicialFactor,LdltFactor})
+    return all(isfinite, _ldlt_pivots(F))
+end
+function _check_ldlt_finite(F::AbstractLdlt)
+    _ldlt_pivots_finite(F) || _throw_nonfinite_factor()
+    return F
+end
+
+# Element growth above which an unpivoted LDLᵀ of an indefinite matrix is
+# replayed with pivoting (see `_ldlt_unstable`).
+const _LDLT_GROWTH_LIMIT = 1.0e3
+
+# True when the unpivoted LDLᵀ factor `F` of `Ap` should not be trusted:
+# - non-finite pivots (overflow, see `_ldlt_pivots_finite`);
+# - for an indefinite matrix (pivots of both signs), a pivot that is tiny
+#   relative to the largest entry of `Ap` (|d| ≤ √eps·max|A|), or an element
+#   growth `max_k |d_k|·max_i |L_ik|²` above `_LDLT_GROWTH_LIMIT·max|A|`. The
+#   backward error of `L·D·Lᵀ` is bounded by a multiple of
+#   `eps·‖|L|·|D|·|L|ᵀ‖`, and the growth bounds the entries of `|L|·|D|·|L|ᵀ`
+#   (up to a factor `n`); large growth makes the unpivoted factor several
+#   orders of magnitude less accurate than the pivoted one.
+# Definite factors (all pivots of one sign) are stable without pivoting and
+# are always accepted (no O(nnz(L)) growth scan on the SPD path).
+function _ldlt_unstable(F::Union{LdltSimplicialFactor,LdltFactor}, Ap::SparseMatrixCSC)
+    RT = real(eltype(Ap))
+    d = _ldlt_pivots(F)
+    all(isfinite, d) || return true
+    RT <: AbstractFloat || return false
+    any(v -> real(v) > 0, d) && any(v -> real(v) < 0, d) || return false
+    amax = _max_abs(Ap.nzval, zero(RT))  # `Ap` is finite (`_check_entries`)
+    tol = sqrt(eps(RT)) * amax
+    any(v -> abs(v) <= tol, d) && return true
+    return _ldlt_growth_exceeds(F, convert(RT, _LDLT_GROWTH_LIMIT) * amax)
+end
+_ldlt_unstable(F::AbstractLdlt, Ap::SparseMatrixCSC) = false
+
+# Compares `|d_k|·max_i |L_ik|²` (with the unit diagonal, so at least
+# `|d_k|`) against `lim`, using `abs2` (no `sqrt` for complex entries) and
+# branch-free maxima so the scans vectorize. The bound
+# `max|D|·max|L|² ≤ lim` is checked first in flat passes; the per-column scan
+# only runs when it fails.
+# (`@fastmath max` vectorizes the reduction; the entries are finite here, the
+# pivots having been checked and a non-finite multiplier reaching a pivot.)
+function _max_abs2(v::AbstractVector, m::Real)
+    @inbounds @simd for t in eachindex(v)
+        m = @fastmath max(m, abs2(v[t]))
+    end
+    return m
+end
+function _max_abs(v::AbstractVector, m::Real)
+    @inbounds @simd for t in eachindex(v)
+        m = @fastmath max(m, abs(v[t]))
+    end
+    return m
+end
+
+function _ldlt_growth_exceeds(F::LdltSimplicialFactor, lim::Real)
+    L = getfield(F, :L)
+    D = getfield(F, :D)
+    cp = L.colptr
+    nz = L.nzval
+    _max_abs(D, zero(lim)) * _max_abs2(nz, one(lim)) <= lim && return false
+    @inbounds for j in 1:(L.n)
+        m = one(lim)
+        @simd for q in cp[j]:(cp[j + 1] - 1)
+            a = abs2(nz[q])
+            m = ifelse(a > m, a, m)
+        end
+        abs(D[j]) * m > lim && return true
+    end
+    return false
+end
+
+# Supernodal layout (see `LdltFactor`): per supernode a packed column-major
+# w×w diagonal block (D on the diagonal, unit-lower L below) and an m×w
+# off-diagonal block.
+function _ldlt_growth_exceeds(F::LdltFactor, lim::Real)
+    dg = F.diag
+    od = F.offdiag
+    dp = F.diagptr
+    op = F.offptr
+    fc = F.firstcol
+    lc = F.lastcol
+    # The diagonal blocks' upper triangles are included in the bound (only
+    # making it more conservative).
+    _max_abs(dg, zero(lim)) * max(_max_abs2(dg, one(lim)), _max_abs2(od, one(lim))) <=
+    lim && return false
+    @inbounds for j in eachindex(fc)
+        w = lc[j] - fc[j] + 1
+        mrows = (op[j + 1] - op[j]) ÷ w
+        for k in 1:w
+            base = dp[j] + (k - 1) * w
+            m = one(lim)
+            @simd for t in (base + k):(base + w - 1)
+                a = abs2(dg[t])
+                m = ifelse(a > m, a, m)
+            end
+            ob = op[j] + (k - 1) * mrows
+            @simd for t in ob:(ob + mrows - 1)
+                a = abs2(od[t])
+                m = ifelse(a > m, a, m)
+            end
+            abs(dg[base + k - 1]) * m > lim && return true
+        end
+    end
+    return false
+end
 
 struct LuAnalysis
     q::Vector{Int}    # fill-reducing column permutation (pattern-only)
@@ -1620,11 +1832,15 @@ is the row pivot permutation `F.p`).
   exact global column ordering `q == p` is required.
 
 # `scale`
-- `true` (default) — KLU's default sum scaling (Curtis & Reid 1972): factor
-  `Â = R·A·C` where `R[i] = 1/Σⱼ|A(i,j)|` and `C[j] = 1/Σᵢ|A(i,j)|` (empty rows/
-  columns unscaled), so the entries are comparable in magnitude and partial
-  pivoting is numerically reliable. `F` stores `R` and `C` (`F.Rs` = `F.R`,
-  as SparseArrays' `UmfpackLU`, and `F.C`) and
+- `true` (default) — sum scaling (Curtis & Reid 1972): factor
+  `Â = R·A·C` where `R[i] ≈ 1/Σⱼ|A(i,j)|` and `C[j] ≈ 1/Σᵢ|R[i]·A(i,j)|` (the
+  column sums of the row-scaled matrix; empty rows/columns unscaled), so the
+  entries are O(1) whatever the magnitude of `A` and partial pivoting is
+  numerically reliable. For floating-point types the factors are the powers
+  of two within a factor 2 of these reciprocals (as LAPACK's `geequb`), so the
+  scaling itself is exact. The symmetric positive-diagonal `:auto` path scales
+  both sides by `≈ 1/√Σⱼ|A(i,j)|` instead, keeping `Â` symmetric. `F` stores
+  `R` and `C` (`F.Rs` = `F.R`, as SparseArrays' `UmfpackLU`, and `F.C`) and
   `F \\ b` still solves `A x = b` exactly. See `condition(F)`.
 - `false` — no scaling.
 """
@@ -1864,6 +2080,7 @@ function lu_factorize(
         )
     end
     A = _full_sparse(A)
+    _check_entries(A)
     # Validate `pivot` for every method (only the frontal backends consume it)
     # so a misspelled strategy is never silently ignored.
     (pivot === :full || pivot === :within) ||
@@ -1934,12 +2151,14 @@ function lu_factorize(
     # unit row/column sums so partial pivoting picks numerically reliable pivots.
     # The factor stores R and C, and the solve applies them (b ← R·b, x ← C·x).
     if scale
-        R, Cs = _lu_scale(S)
         if sym_candidate
-            # Use the row scaling for both sides so symmetric entries stay
+            # The same scaling on both sides so symmetric entries stay
             # bit-identical under the mirrored scaling.
+            R = _lu_scale_symmetric(S)
             Cs = copy(R)
             S = _scale_matrix_symmetric(S, R)
+        else
+            R, Cs = _lu_scale(S)
         end
     else
         R = Cs = fill!(Vector{eltype(S)}(undef, size(S, 1)), one(eltype(S)))
@@ -2141,6 +2360,7 @@ function qr(
     blas = _resolve_blas(blas)
     parallel_enabled = _resolve_parallel(parallel)
     m, n = size(A)
+    _check_entries(A)
     dense_input = !(A isa SparseMatrixCSC) || A.dense
     pivot in (:none, :rank_revealing) ||
         throw(ArgumentError("unknown QR pivot :$pivot; use :none or :rank_revealing"))

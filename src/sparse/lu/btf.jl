@@ -384,30 +384,74 @@ end
 # C[j] = 1/column-sum; empty/zero-sum rows and columns are left unscaled).
 # Scaling the matrix before partial pivoting is what makes the pivot choice
 # numerically reliable — Davis & Natarajan (2010) call it essential.
+#
+# The column sums are those of the row-scaled `R·A`, so `Â` has O(1) entries
+# whatever the magnitude of `A` (scaling both sides by the sums of `A` itself
+# gives `Â ~ 1/|A|`, which underflows to subnormals/zero for entries near
+# `floatmax` and overflows for subnormal entries: a false `SingularException`
+# or a NaN solve). For floating-point types the factors are the powers of two
+# nearest below the reciprocal sums (as LAPACK's `geequb`), so the scaling is
+# exact: it introduces no rounding (an exactly singular matrix stays exactly
+# singular) and cannot overflow.
 function _lu_scale(A::SparseMatrixCSC)
     n = A.n
     T = eltype(A)
     TR = real(T)
     R = fill!(Vector{T}(undef, n), one(T))
     C = fill!(Vector{T}(undef, n), one(T))
+    rowsum = _lu_rowsums(A)
+    @inbounds for i in 1:n
+        iszero(rowsum[i]) || (R[i] = _inv_scale(rowsum[i]))
+    end
     @inbounds for j in 1:n
         s = zero(TR)
         for p in A.colptr[j]:(A.colptr[j + 1] - 1)
-            s += abs(A.nzval[p])
+            s += abs(A.nzval[p]) * real(R[A.rowval[p]])
         end
-        iszero(s) || (C[j] = inv(s))
+        iszero(s) || (C[j] = _inv_scale(s))
     end
-    rowsum = fill!(Vector{TR}(undef, n), zero(TR))
-    @inbounds for j in 1:n
+    return R, C
+end
+
+# Symmetric scaling `Â = D·A·D` of the real symmetric `lu` fast path, with
+# `D ≈ 1/√rowsum` (O(1) entries and exact, as `_lu_scale`).
+function _lu_scale_symmetric(A::SparseMatrixCSC)
+    T = eltype(A)
+    D = fill!(Vector{T}(undef, A.n), one(T))
+    rowsum = _lu_rowsums(A)
+    @inbounds for i in 1:(A.n)
+        iszero(rowsum[i]) || (D[i] = _inv_sqrt_scale(rowsum[i]))
+    end
+    return D
+end
+
+function _lu_rowsums(A::SparseMatrixCSC)
+    rowsum = fill!(Vector{real(eltype(A))}(undef, A.n), zero(real(eltype(A))))
+    @inbounds for j in 1:(A.n)
         for p in A.colptr[j]:(A.colptr[j + 1] - 1)
             rowsum[A.rowval[p]] += abs(A.nzval[p])
         end
     end
-    @inbounds for i in 1:n
-        iszero(rowsum[i]) || (R[i] = inv(rowsum[i]))
-    end
-    return R, C
+    return rowsum
 end
+
+# Scale factor for a positive sum `s`: the power of two `2^-e` with
+# `s·2^-e ∈ [1, 2)`, its exponent clamped to the finite range (a sum that
+# overflowed, from entries near `floatmax`, or a subnormal sum still gives a
+# finite, nonzero, exact factor). Other scalar types use `1/s`.
+function _inv_scale(s::AbstractFloat)
+    emax = exponent(floatmax(s))
+    isinf(s) && return ldexp(one(s), -emax)
+    return ldexp(one(s), clamp(-exponent(s), -emax, emax))
+end
+_inv_scale(s::Real) = inv(s)
+# `≈ 1/√s` as a power of two (`s·d² ∈ [1, 4)`).
+function _inv_sqrt_scale(s::AbstractFloat)
+    emax = exponent(floatmax(s))
+    isinf(s) && return ldexp(one(s), -cld(emax, 2))
+    return ldexp(one(s), clamp(-fld(exponent(s), 2), -emax, emax))
+end
+_inv_sqrt_scale(s::Real) = inv(sqrt(s))
 
 # Â = R·A·C (only the values change; the pattern is untouched).
 function _scale_matrix(A::SparseMatrixCSC, R, C)
@@ -808,6 +852,7 @@ function klu_factorize(
     _resolve_serial(parallel, "KLU")
     S = A isa SparseMatrixCSC ? A : SparseMatrixCSC(A)
     S.dense && (S = SparseMatrixCSC(Matrix(S)))
+    _check_entries(S)
     _klu_validate_pattern(an, S)
     T = eltype(S)
     if scale

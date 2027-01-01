@@ -2010,21 +2010,31 @@ _solve_ldlt_core!(F::LdltFactor, bp, enabled) = _solve_supernodal_ldl!(F, bp, en
 # The Bunch–Kaufman backends factor an exactly singular matrix (its zero
 # pivots show in `inertia(F)`/`rank(F)`); solving with it throws, instead of
 # dividing by the zero pivot. The unpivoted backends throw while factoring.
+# `issuccess(F)` is `false` for such a singular factor (as
+# `LinearAlgebra.BunchKaufman`).
 _check_ldlt_solvable(::AbstractLdlt) = nothing
 function _check_ldlt_solvable(F::LdltBunchKaufmanFactor)
-    F.inertia[3] == 0 && return nothing
+    k = _bk_singular_pivot(F)
+    k == 0 || throw(SingularException(k))
+    return nothing
+end
+
+# First zero (1×1) or singular (2×2) pivot block of a Bunch–Kaufman factor; 0
+# when it is nonsingular.
+function _bk_singular_pivot(F::LdltBunchKaufmanFactor)
+    F.inertia[3] == 0 && return 0
     D = F.Ddiag
     k = 1
     @inbounds while k <= length(D)
         if F.block2[k]
-            iszero(D[k] * D[k + 1] - abs2(F.Dsub[k])) && throw(SingularException(k))
+            iszero(D[k] * D[k + 1] - abs2(F.Dsub[k])) && return k
             k += 2
         else
-            iszero(D[k]) && throw(SingularException(k))
+            iszero(D[k]) && return k
             k += 1
         end
     end
-    return nothing
+    return 0
 end
 
 function ldiv!(F::AbstractLdlt, b::AbstractVector; parallel=:auto)

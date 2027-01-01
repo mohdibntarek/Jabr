@@ -262,8 +262,19 @@ not pay repeated allocation costs. The `LinearAlgebra` extension forwards
 wrappers to the sparse implementations, and `det`/`logdet`/`logabsdet` for the
 square (LU, KLU, Cholesky, LDLᵀ and triangular) factors.
 
+Every sparse factorization validates its input at factor time: an `Inf` or
+`NaN` entry throws `ArgumentError("matrix contains Infs or NaNs")`, and an
+integer or rational (real or complex) element type throws an `ArgumentError`
+instead of failing mid-factorization; unlike `LinearAlgebra`, such a matrix is
+not promoted implicitly, so convert it with `float.(A)`. A finite matrix whose
+factorization still overflows (entries near `floatmax`, or an unpivoted
+LDLᵀ/subnormal pivot whose multipliers overflow) throws an `OverflowError`
+rather than returning a factor that solves to `NaN`.
+
 `Jabr.issuccess(F)` (and `LinearAlgebra.issuccess`) is `true` for every
-sparse factor. As in `LinearAlgebra`, sparse `cholesky`, `ldlt`, `lu`,
+returned sparse factor except a Bunch–Kaufman LDLᵀ factor of an exactly
+singular matrix (see below), for which it is `false`, as for
+`LinearAlgebra.BunchKaufman`. As in `LinearAlgebra`, sparse `cholesky`, `ldlt`, `lu`,
 `factorize(analysis, A)`, `ldlt(analysis, A)`, `lu_factorize`, `klu_factorize`
 and the `Refactorization` plans built on them take `check = true`: a failure
 throws `Jabr.PosDefException` (Cholesky) or `Jabr.SingularException` (LDLᵀ,
@@ -273,8 +284,8 @@ With `check = false` a failure instead returns a `Jabr.FailedSparseFactor`:
 (`F \ b`, `Jabr.ldiv!`, `det`, `Matrix(F)`, `F.L`, ...) throws the recorded
 exception. The Bunch–Kaufman LDLᵀ backends (also the fallback of
 `ldlt(A; method = :auto)`) instead factor an exactly singular matrix, so that
-`Jabr.inertia(F)` and `Jabr.rank(F)` count its zero pivots; `F \ b` then
-throws `Jabr.SingularException`.
+`Jabr.inertia(F)` and `Jabr.rank(F)` count its zero pivots; `issuccess(F)`
+is `false` and `F \ b` throws `Jabr.SingularException`.
 
 ```julia
 using Jabr
@@ -409,9 +420,23 @@ a positive diagonal is first tried with a Cholesky split into `L·U` (then
 `F.p == F.q`). Pass `method = :gilbert_peierls` for plain left-looking partial
 pivoting.
 
-`cholesky`/`ldlt` read a symmetric/Hermitian matrix from its stored triangle(s):
-a matrix storing only one triangle is mirrored, a matrix storing both triangles
-must be Hermitian (otherwise an `ArgumentError` is thrown; so is a complex
-matrix with a non-real diagonal entry), and
-`Jabr.hermitian(A, uplo)`/`Jabr.symmetric(A, uplo)` select the triangle to use.
-Complex symmetric (non-Hermitian) views are rejected with an `ArgumentError`.
+A plain matrix given to `cholesky`/`ldlt` (and `factorize(analysis, A)`,
+`ldlt(analysis, A)`) must be Hermitian (real symmetric) by value, as in
+`LinearAlgebra`: an unsymmetric matrix, or one storing only one triangle (such
+as `[2 1; 0 2]`), throws an `ArgumentError` instead of being read from one
+triangle, and so does a complex matrix with a non-real diagonal entry. The
+check is O(nnz). To factor from one triangle, wrap the matrix with
+`Jabr.hermitian(A, uplo)`/`Jabr.symmetric(A, uplo)`; the view uses only that
+triangle. Complex symmetric (non-Hermitian) views are rejected with an
+`ArgumentError`.
+
+`ldlt(A; method = :auto)` first runs an unpivoted backend and replays the
+factorization with the pivoted `:bunch_kaufman_supernodal` backend when a
+pivot is zero, when the pivots are non-finite, or when the matrix is indefinite
+and either a pivot is tiny (`|d| ≤ √eps·max|A|`) or the element growth
+`max_k |d_k|·max_i |L_ik|²` exceeds `1000·max|A|` (the backward error of the
+unpivoted factor grows with it). Definite matrices skip these scans. The
+pivoted backend uses a relaxed threshold (0.01, as in MA57) to limit delayed
+pivots, so on hard indefinite matrices its backward error can still be 10–100×
+that of LAPACK's dense Bunch–Kaufman; `method = :bunch_kaufman` (simplicial)
+is the most accurate sparse choice.

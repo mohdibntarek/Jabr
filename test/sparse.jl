@@ -847,3 +847,117 @@ end
     end
     @test Jabr.perm(Jabr.cholesky(B; method=:blocked, ordering=:natural)) == 1:32
 end
+
+@testset "sparse review round 13 regressions" begin
+    A = Jabr.SparseMatrixCSC([4.0 1 0; 1 4 1; 0 1 4])
+    Aunsym = Jabr.SparseMatrixCSC([4.0 1 0; 2 5 1; 0 3 6])
+    # non-finite entries were accepted and solved to NaN (or a wrong residual)
+    # with `issuccess == true`; a NaN pivot also crashed the pivoted LDLᵀ
+    for bad in (Inf, -Inf, NaN), T in (Float64, ComplexF32)
+        M = T[4 1 0; 1 4 1; 0 1 4]
+        M[2, 2] = bad
+        S = Jabr.SparseMatrixCSC(M)
+        for f in (
+            () -> Jabr.cholesky(S),
+            () -> Jabr.cholesky(S; check=false),
+            () -> Jabr.cholesky(S; method=:dense),
+            () -> Jabr.ldlt(S),
+            () -> Jabr.ldlt(S; method=:bunch_kaufman_supernodal, check=false),
+            () -> Jabr.lu(S),
+            () -> Jabr.lu(S; method=:klu, check=false),
+            () -> Jabr.lu(S; method=:dense),
+            () -> Jabr.qr(S),
+            () -> Jabr.qr(S; method=:dense),
+            () -> Jabr.factorize(S),
+            () -> Jabr.factorize(Jabr.analyze(A), S),
+            () -> Jabr.ldlt(Jabr.analyze(A), S),
+            () -> Jabr.Refactorization(A; method=:klu)(S),
+            () -> Jabr.lq(S),
+        )
+            @test_throws ArgumentError f()
+        end
+    end
+    # a view ignores a non-finite entry in the triangle it does not reference
+    Mu = [4.0 1 0; NaN 4 1; 0 NaN 4]
+    @test Matrix(A) *
+          (Jabr.cholesky(Jabr.symmetric(Jabr.SparseMatrixCSC(Mu), :U)) \ ones(3)) ≈ ones(3)
+    @test_throws ArgumentError Jabr.cholesky(Jabr.symmetric(Jabr.SparseMatrixCSC(Mu), :L))
+
+    # integer/rational matrices threw `InexactError`/`OverflowError` mid-factorization
+    for M in ([2 1; 1 2], Rational{Int}[2 1; 1 2], Complex{Int}[2 1; 1 2])
+        S = Jabr.SparseMatrixCSC(M)
+        for f in (Jabr.cholesky, Jabr.ldlt, Jabr.lu, Jabr.qr, Jabr.factorize)
+            @test_throws ArgumentError f(S)
+        end
+    end
+
+    # a plain matrix storing one triangle, or unsymmetric, was silently read from
+    # one triangle (also through `method = :dense`); views keep that semantics
+    Up = Jabr.SparseMatrixCSC([2.0 1; 0 2])
+    for S in (Up, transpose(Up), Aunsym), m in (:auto, :simplicial, :dense, :mtl5)
+        @test_throws ArgumentError Jabr.cholesky(S; method=m)
+    end
+    for S in (Up, Aunsym)
+        @test_throws ArgumentError Jabr.ldlt(S)
+        @test_throws ArgumentError Jabr.factorize(Jabr.analyze(A), Aunsym)
+    end
+    @test Jabr.cholesky(Jabr.symmetric(Up, :U)) \ [3.0, 3.0] ≈ [1.0, 1.0]
+    @test Jabr.ldlt(Jabr.hermitian(transpose(Up), :L)) \ [3.0, 3.0] ≈ [1.0, 1.0]
+
+    # a singular Bunch–Kaufman factor reported `issuccess == true`
+    Sg = Jabr.SparseMatrixCSC([1.0 1 0; 1 1 0; 0 0 1])
+    for F in (
+        Jabr.ldlt(Sg),
+        Jabr.ldlt(Sg; method=:bunch_kaufman),
+        Jabr.ldlt(Sg; method=:bunch_kaufman_reach),
+        Jabr.ldlt(Sg; method=:bunch_kaufman_supernodal),
+        Jabr.factorize(Sg),
+    )
+        @test !Jabr.issuccess(F)
+        @test !LinearAlgebra.issuccess(F)
+        @test_throws Jabr.SingularException F \ ones(3)
+    end
+    @test Jabr.issuccess(Jabr.ldlt(A; method=:bunch_kaufman))
+
+    # finite matrices at the extremes of the range: the LU scaling (both sides
+    # from the sums of `A`) underflowed to subnormals/zero (false
+    # `SingularException`) or overflowed (NaN solve reported as success); a
+    # subnormal pivot's `inv` overflowed (NaN), and the pivoted LDLᵀ indexed
+    # with a missing partner under `@inbounds` (segfault)
+    G = Matrix(_sparse_lap2(5))
+    for s in (1e307, 1e-310)
+        S = Jabr.SparseMatrixCSC(G .* s)
+        b = (G .* s) * ones(25)
+        for m in (:auto, :gilbert_peierls, :multifrontal, :supernodal, :dense, :klu)
+            @test Jabr.lu(S; method=m) \ b ≈ ones(25)
+        end
+        s < 1 && for m in (:multifrontal, :supernodal, :dense)
+            @test Jabr.lu(S; method=m, scale=false) \ b ≈ ones(25)
+        end
+        for m in (:auto, :bunch_kaufman, :bunch_kaufman_supernodal)
+            @test Jabr.ldlt(S; method=m) \ b ≈ ones(25)
+        end
+        @test Jabr.cholesky(S) \ b ≈ ones(25)
+    end
+    # the unpivoted LDLᵀ multipliers of a subnormal matrix overflow: an error,
+    # not a factor that solves to NaN
+    St = Jabr.SparseMatrixCSC(G .* 1e-310)
+    for m in (:simplicial, :ngpeyton, :mtl5)
+        @test_throws OverflowError Jabr.ldlt(St; method=m)
+    end
+
+    # unpivoted `ldlt(:auto)` with large element growth on an indefinite matrix
+    # (pivots not tiny) was kept: 1e4× the pivoted backward error
+    δ = 1e-4
+    Mg = [δ 1 0; 1 δ 0; 0 0 1]
+    Fg = Jabr.ldlt(Jabr.SparseMatrixCSC(Mg))
+    @test Fg isa Jabr.LdltBunchKaufmanFactor
+    bg = Mg * [1.0, 2, 3]
+    @test norm(Mg * (Fg \ bg) - bg) <= 10 * eps() * norm(bg)
+    # definite and well-conditioned indefinite factors stay unpivoted
+    @test !(Jabr.ldlt(A) isa Jabr.LdltBunchKaufmanFactor)
+    @test !(
+        Jabr.ldlt(Jabr.SparseMatrixCSC([4.0 1 0; 1 -4 1; 0 1 4])) isa
+        Jabr.LdltBunchKaufmanFactor
+    )
+end

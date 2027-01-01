@@ -91,6 +91,7 @@ function lq(
     perm=nothing,
 )
     m, n = size(A)
+    _check_entries(A)
     m <= n || throw(
         DimensionMismatch("LQ requires a matrix with at most as many rows as columns")
     )

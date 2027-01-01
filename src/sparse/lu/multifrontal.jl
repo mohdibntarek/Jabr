@@ -121,7 +121,9 @@ function _tall_lu!(
         end
         pivk = F[k, k]
         invp = inv(pivk)
-        if T <: Real
+        # A subnormal pivot has no finite reciprocal (as LAPACK's `getf2`,
+        # divide instead; the multipliers are bounded by 1).
+        if T <: Real && isfinite(invp)
             @simd for i in (k + 1):nr
                 F[i, k] *= invp
             end

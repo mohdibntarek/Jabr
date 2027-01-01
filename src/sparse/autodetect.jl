@@ -190,6 +190,7 @@ end
 # keywords for them throw rather than being silently ignored.
 function factorize(A::SparseMatrixCSC; kwargs...)
     m, n = size(A)
+    _check_entries(A)
     if m == n
         if istril(A) || istriu(A)
             isempty(kwargs) || throw(
