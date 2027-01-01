@@ -360,7 +360,7 @@ npm install .</code></pre>
 });</code></pre>
 <p>The checked-in <code>typescript/jabr.wasm</code> and native build artifacts are rebuilt with the repository&#39;s build script:</p>
 <pre><code class="language-sh">npm install              <span class="hl-comment"># installs dev tools and optional koffi</span>
-npm run build            <span class="hl-comment"># zig build wasi + zig build lib + TS bundles (uses Zig if present)</span>
+npm run build            <span class="hl-comment"># zig build wasi + zig build lib + TS bundles (pinned Zig, downloaded once)</span>
 npm run build:js         <span class="hl-comment"># only regenerate dist/ declarations and ESM/CJS bundles</span>
 npm run build:wasm       <span class="hl-comment"># zig build wasi (default -Dtypes=all; copy to typescript/jabr.wasm)</span>
 npm run build:zig -- <span class="hl-flag">--types</span>=f32,f64   <span class="hl-comment"># rebuild WASM and native lib for selected types</span>
