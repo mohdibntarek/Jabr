@@ -62,7 +62,9 @@ end
 function _colamd_direct(A::SparseMatrixCSC; dense::Real=10.0)
     m, n = A.m, A.n
     isnan(dense) && throw(ArgumentError("colamd: dense must not be NaN"))
-    dthresh = dense < 0 ? typemax(Int) : max(16, ceil(Int, dense * sqrt(n)))
+    # (`dense = Inf`, or a threshold beyond `Int`, keeps every row.)
+    t = dense * sqrt(n)
+    dthresh = dense < 0 || !(t < typemax(Int)) ? typemax(Int) : max(16, ceil(Int, t))
     cp = A.colptr
     rv = A.rowval
 

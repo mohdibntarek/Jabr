@@ -1233,3 +1233,199 @@ end
     end
     @test_throws DimensionMismatch Jabr.ldiv!(Ls, ones(4))
 end
+
+@testset "sparse review round 17" begin
+    # `istriu(A, k)` as LinearAlgebra: zero below the k-th superdiagonal
+    for M in (
+        [1.0 2 3; 0 4 5; 0 0 6],
+        [0.0 2 3; 0 0 5; 0 0 0],
+        [1.0 2; 3 4; 0 5],
+        [0.0 1 2 3; 0 0 4 5],
+    )
+        for A in (Jabr.SparseMatrixCSC(M), Jabr._dense_csc(M)), k in -3:3
+            @test Jabr.istriu(A, k) == istriu(M, k)
+            @test Jabr.istril(A, k) == istril(M, k)
+        end
+    end
+    # complex `norm(A, Inf)` (the reduction's `init` was complex)
+    Z = Jabr.SparseMatrixCSC(ComplexF64[1 0; 3im 2])
+    @test Jabr.norm(Z, Inf) == 3.0
+    @test Jabr.norm(Jabr.SparseMatrixCSC(zeros(ComplexF64, 2, 2)), Inf) == 0.0
+
+    # `colamd(A; dense = Inf)` keeps every row (was an `InexactError`); a NaN
+    # `amd` threshold throws (as `colamd`)
+    Rw = Jabr.SparseMatrixCSC(vcat(ones(1, 40), Matrix(1.0I, 40, 40)))
+    for d in (Inf, 1e300)
+        @test sort(Jabr.colamd(Rw; dense=d)) == 1:40
+    end
+    @test_throws ArgumentError Jabr.amd(Jabr.SparseMatrixCSC(ones(3, 3)); dense=NaN)
+
+    # #151: determinants of the lazy `transpose(F)` / `F'` wrappers
+    for T in (Float64, ComplexF64)
+        M = T[1 0; 2 3]
+        M = T <: Complex ? M .+ T[1im 0; 0 2im] : M
+        N = M + T[0 1; 0 0]
+        for F in (
+            Jabr.factorize(Jabr.SparseMatrixCSC(M)),
+            Jabr.lu(Jabr.SparseMatrixCSC(N)),
+            Jabr.lu(Jabr.SparseMatrixCSC(N); method=:klu),
+        )
+            d = Jabr.det(F)
+            @test Jabr.det(transpose(F)) ≈ d
+            @test Jabr.det(F') ≈ conj(d)
+            @test Jabr.logabsdet(F')[1] ≈ Jabr.logabsdet(F)[1]
+            @test Jabr.logabsdet(F')[2] ≈ conj(Jabr.logabsdet(F)[2])
+            @test Jabr.logabsdet(transpose(F)) == Jabr.logabsdet(F)
+            if T <: Complex
+                @test Jabr.logdet(F') ≈ conj(Jabr.logdet(F))
+                @test Jabr.logdet(transpose(F)) ≈ Jabr.logdet(F)
+            end
+        end
+    end
+    S = Jabr.SparseMatrixCSC([4.0 1; 1 3])
+    C = Jabr.cholesky(S)
+    @test Jabr.det(transpose(C)) ≈ 11.0
+
+    # #152: transpose/adjoint compositions of the factor wrappers
+    A = Jabr.SparseMatrixCSC([1.0 0.2; 0.3 2.0])
+    for F in (
+        Jabr.lq(A),
+        Jabr.lu(A),
+        Jabr.lu(A; method=:klu),
+        Jabr.factorize(Jabr.SparseMatrixCSC([1.0 0; 2 3])),
+    )
+        @test transpose(transpose(F)) === F
+        @test adjoint(adjoint(F)) === F
+        @test transpose(adjoint(F)) === F
+        @test adjoint(transpose(F)) === F
+    end
+    Fc = Jabr.lu(Jabr.SparseMatrixCSC(ComplexF64[1 2im; 0 3]))
+    @test transpose(transpose(Fc)) === Fc
+    @test_throws ArgumentError transpose(Fc')
+    @test_throws ArgumentError adjoint(transpose(Fc))
+
+    # #154 (Julia side): zero, zero-column, tiny and huge right-hand sides
+    D2 = Jabr.SparseMatrixCSC([2.0 0; 0 2])
+    facts = Any[
+        Jabr.cholesky(D2; method=m) for m in (:simplicial, :ngpeyton, :baspacho, :mtl5)
+    ]
+    append!(
+        facts,
+        [
+            Jabr.ldlt(D2; method=m) for
+            m in (:simplicial, :bunch_kaufman, :bunch_kaufman_supernodal)
+        ],
+    )
+    for F in facts,
+        b in ([0.0, 0.0], [1e-200, 0.0], [1e200, 0.0], [1e-310, 0.0], [1.0 0.0; 0.0 0.0])
+
+        @test F \ b ≈ b ./ 2
+        @test Jabr.ldiv!(F, copy(b)) ≈ b ./ 2
+    end
+end
+
+@testset "LinearAlgebra det of sparse transpose/adjoint factor wrappers (#151)" begin
+    M = ComplexF64[4 1 + im 0; 2 3 1; 0 1 - im 2]
+    F = Jabr.lu(Jabr.SparseMatrixCSC(M))
+    @test LinearAlgebra.det(F') ≈ conj(det(M))
+    @test LinearAlgebra.det(transpose(F)) ≈ det(M)
+    @test LinearAlgebra.logabsdet(F')[1] ≈ logabsdet(M)[1]
+    @test LinearAlgebra.logdet(transpose(F)) ≈ logdet(M)
+end
+
+@testset "sparse review round 18" begin
+    # `triu(A, k)` of a dense-backed matrix kept `i <= j + k` (sign of k)
+    for M in ([1.0 2 3; 4 5 6; 7 8 9], [1.0 2; 3 4; 5 6], [1.0 2 3 4; 5 6 7 8]), k in -3:3
+        for A in (Jabr.SparseMatrixCSC(M), Jabr._dense_csc(M))
+            @test Matrix(Jabr.triu(A, k)) == triu(M, k)
+            @test Matrix(Jabr.tril(A, k)) == tril(M, k)
+        end
+    end
+
+    # istril/istriu are value-based (an explicitly stored zero does not count),
+    # as the dense twin and SparseArrays; `\` still works on such a matrix
+    Z = Jabr.SparseMatrixCSC(2, 2, [1, 3, 5], [1, 2, 1, 2], [1.0, 0.0, 2.0, 3.0])
+    @test Jabr.istriu(Z) && istriu(Z)
+    @test !Jabr.istril(Z)
+    @test Jabr.istril(transpose(Z)) && !Jabr.istriu(transpose(Z))
+    @test Jabr.istriu(0 * Jabr.SparseMatrixCSC([1.0 2; 3 4]))
+    @test Z \ [3.0, 3.0] ≈ [1.0, 1.0]
+    @test Jabr.ldiv!(Z, [3.0, 3.0]) ≈ [1.0, 1.0]
+    @test Jabr.ldiv!(Z, [3.0 3.0; 3.0 3.0]) ≈ ones(2, 2)
+    @test Jabr.factorize(Z) \ [3.0, 3.0] ≈ [1.0, 1.0]
+
+    # Frobenius norm without overflow/underflow (was Inf / 0.0)
+    for s in (1e200, 1e-200), T in (Float64, ComplexF64)
+        M = T[s 0; 0 s]
+        for A in (Jabr.SparseMatrixCSC(M), Jabr._dense_csc(M))
+            @test Jabr.norm(A) ≈ norm(M)
+        end
+    end
+    @test Jabr.norm(Jabr.SparseMatrixCSC(Float32[1.0f30 0; 0 1.0f30])) ≈
+        sqrt(2.0f0) * 1.0f30
+    @test isnan(Jabr.norm(Jabr.SparseMatrixCSC([NaN 0; 0 Inf])))
+    @test Jabr.norm(Jabr.SparseMatrixCSC([Inf 0; 0 1.0])) == Inf
+    @test Jabr.norm(Jabr.SparseMatrixCSC(zeros(2, 2))) == 0.0
+
+    # `mul!` with an aliased output throws; a stored Inf times a zero of `x`
+    # gives NaN (as the dense product)
+    B = Jabr.SparseMatrixCSC([1.0 2; 3 4])
+    x = [1.0, 1.0]
+    @test_throws ArgumentError Jabr.mul!(x, B, x)
+    @test_throws ArgumentError Jabr.mul!(x, B, x, 1.0, 0.0)
+    T4 = Jabr.SparseMatrixCSC([1.0 0; 0 1; 1 0; 0 1])
+    @test_throws ArgumentError Jabr.mul!(T4.nzval, T4, x)
+    @test x == [1.0, 1.0]
+    y = Jabr.SparseMatrixCSC([Inf 0; 0 1.0]) * [0.0, 1.0]
+    @test isnan(y[1]) && y[2] == 1.0
+
+    # packed dense-backed triangles are tall/square only; a wrong value count
+    # throws instead of an `@assert`
+    @test_throws ArgumentError Jabr.SparseMatrixCSC(:lower, 2, 4, collect(1.0:2))
+    @test_throws ArgumentError Jabr.SparseMatrixCSC(:upper, 2, 3, collect(1.0:6))
+    @test_throws ArgumentError Jabr.SparseMatrixCSC(:full, 2, 2, collect(1.0:3))
+    @test Matrix(Jabr.SparseMatrixCSC(:lower, 3, 2, collect(1.0:5))) == [1.0 0; 2 4; 3 5]
+end
+
+@testset "sparse review round 19" begin
+    # `factorize` of a diagonal matrix returns a `SparseTriangular` (a full
+    # factorization: `det`, `F'`, `transpose(F)`, LinearAlgebra `ldiv!` on
+    # views), not the internal `Diagonal` helper, which lacked them
+    for T in (Float64, ComplexF32)
+        d = T[2, -4, 8]
+        M = Matrix{T}(LinearAlgebra.Diagonal(d))
+        F = Jabr.factorize(Jabr.SparseMatrixCSC(M))
+        @test F isa Jabr.SparseTriangular
+        @test LinearAlgebra.det(F) ≈ prod(d)
+        b = T[2, 4, 8]
+        @test F \ b ≈ M \ b
+        @test F' \ b ≈ M' \ b
+        @test transpose(F) \ b ≈ transpose(M) \ b
+        B = ones(T, 5, 4)
+        LinearAlgebra.ldiv!(F, view(B, 2:4, 1:2:3))
+        @test B[2:4, 1] ≈ M \ ones(T, 3)
+        @test B[1, :] == ones(T, 4) && B[:, 2] == ones(T, 5)
+        @test LinearAlgebra.issuccess(F)
+    end
+
+    # an in-place solve with a singular `SparseTriangular` throws before the
+    # right-hand side is modified (the substitution overwrote `b` up to the
+    # zero pivot)
+    for M in ([1.0 0; 1 0], [0.0 1; 0 1])
+        F = Jabr.factorize(Jabr.SparseMatrixCSC(M))
+        @test F isa Jabr.SparseTriangular
+        for b0 in (ones(2), ones(2, 2))
+            b = copy(b0)
+            @test_throws Jabr.SingularException Jabr.ldiv!(F, b)
+            @test b == b0
+            @test_throws Jabr.SingularException Jabr.solve!(F, b)
+            @test b == b0
+        end
+    end
+
+    # `condition` of a failed (`check = false`) factor throws the recorded
+    # exception, as the other accessors (was a MethodError)
+    Fz = Jabr.lu(Jabr.SparseMatrixCSC([1.0 2; 2 4]); check=false)
+    @test !Jabr.issuccess(Fz)
+    @test_throws Jabr.SingularException Jabr.condition(Fz)
+end

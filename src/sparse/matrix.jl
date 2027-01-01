@@ -86,8 +86,18 @@ struct SparseMatrixCSC{T} <: AbstractMatrix{T}
     # `:full`, or the packed lower/upper triangle `:lower`/`:upper`); `colptr`/
     # `rowval` are empty. Operations dispatch on `dense`/`triangular`.
     function SparseMatrixCSC{T}(tri::Symbol, m::Int, n::Int, nzval::Vector{T}) where {T}
-        @assert m >= 0 && n >= 0
+        (m >= 0 && n >= 0) ||
+            throw(ArgumentError("SparseMatrixCSC: negative dimensions ($m, $n)"))
         tri in (:full, :lower, :upper) || throw(ArgumentError("unknown triangle :$tri"))
+        # The packed-triangle layouts (and their `_lower_packed`/`_upper_packed`
+        # offsets) describe a tall or square matrix only.
+        tri === :full ||
+            m >= n ||
+            throw(
+                ArgumentError(
+                    "SparseMatrixCSC: a packed :$tri triangle needs m >= n; got $m×$n"
+                ),
+            )
         want = if tri === :full
             m * n
         elseif tri === :lower
@@ -95,7 +105,12 @@ struct SparseMatrixCSC{T} <: AbstractMatrix{T}
         else
             n * (n + 1) ÷ 2
         end
-        @assert length(nzval) == want
+        length(nzval) == want || throw(
+            ArgumentError(
+                "SparseMatrixCSC: a $m×$n :$tri matrix stores $want values; got " *
+                "$(length(nzval))",
+            ),
+        )
         return new{T}(m, n, true, tri, Int[], Int[], nzval)
     end
 end
@@ -1015,6 +1030,10 @@ function _mul_csc!(
 )
     length(x) == A.n || throw(DimensionMismatch())
     length(y) == A.m || throw(DimensionMismatch())
+    # `y` is zeroed/scaled before `x` is read: an aliased input would be
+    # silently overwritten (as the dense `mul!`, throw instead).
+    (Base.mightalias(y, x) || Base.mightalias(y, A.nzval)) &&
+        throw(ArgumentError("output vector must not be aliased with an input"))
     if iszero(β)
         fill!(y, zero(eltype(y)))
     elseif !isone(β) # COV_EXCL_LINE
@@ -1029,9 +1048,9 @@ function _mul_csc!(
         return mul!(y, Matrix(A), x, α, one(eltype(y))) # COV_EXCL_LINE
     end
     @inbounds for j in 1:(A.n)
-        xj = x[j]
-        iszero(xj) && continue
-        αxj = α * xj
+        # No `iszero(x[j])` skip: a stored Inf/NaN times a zero entry of `x`
+        # is NaN, as in the dense product (and `SparseArrays`).
+        αxj = α * x[j]
         for p in A.colptr[j]:(A.colptr[j + 1] - 1)
             y[A.rowval[p]] = muladd(A.nzval[p], αxj, y[A.rowval[p]])
         end
@@ -1047,11 +1066,11 @@ function norm(A::SparseMatrixCSC, p::Real=2)
     # Frobenius), so dense and sparse inputs agree exactly.
     A.dense && return _dense_norm(Matrix(A), p)
     if p == 2
-        return sqrt(sum(abs2, A.nzval))
+        return _frobenius(A.nzval, eltype(A))
     elseif p == 1
         return sum(abs, A.nzval)
     elseif p == Inf
-        return maximum(abs, A.nzval; init=zero(eltype(A)))
+        return maximum(abs, A.nzval; init=zero(real(eltype(A))))
     else
         throw(ArgumentError("norm p=$p not supported"))
     end
@@ -1153,20 +1172,44 @@ end
 
 # --- Structural predicates (O(nnz)) -----------------------------------------
 
+# As `LinearAlgebra.istril(A, k)`: zero above the `k`-th superdiagonal
+# (`A[i, j] == 0` for `j - i > k`). Value-based like the dense twin and
+# `SparseArrays`: an explicitly stored zero does not count.
 function istril(A::SparseMatrixCSC, k::Integer=0)
     kk = Int(k)
     A.dense && return _dense_istril(Matrix(A), kk)
     @inbounds for j in 1:(A.n), p in A.colptr[j]:(A.colptr[j + 1] - 1)
-        A.rowval[p] >= j - kk || return false
+        A.rowval[p] >= j - kk || iszero(A.nzval[p]) || return false
     end
     return true
 end
 
+# As `LinearAlgebra.istriu(A, k)`: zero below the `k`-th superdiagonal
+# (`A[i, j] == 0` for `j - i < k`); value-based as `istril`.
 function istriu(A::SparseMatrixCSC, k::Integer=0)
     kk = Int(k)
     A.dense && return _dense_istriu(Matrix(A), kk)
     @inbounds for j in 1:(A.n), p in A.colptr[j]:(A.colptr[j + 1] - 1)
-        A.rowval[p] <= j + kk || return false
+        A.rowval[p] <= j - kk || iszero(A.nzval[p]) || return false
+    end
+    return true
+end
+
+# Structural triangularity of the stored pattern (explicit zeros included), for
+# the triangular solves, which read the diagonal as the first (lower) or last
+# (upper) stored entry of each column. A dense-backed matrix is structurally
+# its value pattern (its CSC form drops zeros).
+function _pattern_istril(A::SparseMatrixCSC)
+    A.dense && return istril(A)
+    @inbounds for j in 1:(A.n), p in A.colptr[j]:(A.colptr[j + 1] - 1)
+        A.rowval[p] >= j || return false
+    end
+    return true
+end
+function _pattern_istriu(A::SparseMatrixCSC)
+    A.dense && return istriu(A)
+    @inbounds for j in 1:(A.n), p in A.colptr[j]:(A.colptr[j + 1] - 1)
+        A.rowval[p] <= j || return false
     end
     return true
 end
@@ -1189,17 +1232,13 @@ function _dense_triu(M::AbstractMatrix{T}, k::Int) where {T}
     m, n = size(M)
     out = zeros(T, m, n)
     @inbounds for j in 1:n, i in 1:m
-        i <= j + k && (out[i, j] = M[i, j])
+        i <= j - k && (out[i, j] = M[i, j])
     end
     return out
 end
 function _dense_norm(M::AbstractMatrix{T}, p::Real) where {T}
     if p == 2
-        s = zero(real(T))
-        for v in M
-            s += abs2(v)
-        end
-        return sqrt(s)
+        return _frobenius(M, T)
     elseif p == 1
         s = zero(real(T))
         for v in M
@@ -1215,6 +1254,30 @@ function _dense_norm(M::AbstractMatrix{T}, p::Real) where {T}
     end
     return throw(ArgumentError("norm p=$p not supported"))
 end
+# 2-norm of the entries of `v` (element type `T`) as `LinearAlgebra.norm`: the
+# plain sum of squares, rescaled by the largest magnitude when it overflows or
+# underflows (a bare `sqrt(sum(abs2, v))` gives `Inf` for entries near 1e200
+# and 0 for entries near 1e-200). Non-float element types (integers, AD duals)
+# keep the plain sum.
+function _frobenius(v, ::Type{T}) where {T}
+    R = real(T)
+    s = zero(R)
+    for x in v
+        s += abs2(x)
+    end
+    R <: AbstractFloat || return sqrt(s)
+    isfinite(s) && s >= floatmin(R) && return sqrt(s)
+    amax = zero(R)
+    for x in v
+        amax = max(amax, abs(x))  # NaN propagates through `max`
+    end
+    (iszero(amax) || !isfinite(amax)) && return amax
+    t = zero(R)
+    for x in v
+        t += abs2(x / amax)
+    end
+    return amax * sqrt(t)
+end
 function _dense_istril(M::AbstractMatrix, k::Int)
     m, n = size(M)
     @inbounds for j in 1:n, i in 1:m
@@ -1225,7 +1288,7 @@ end
 function _dense_istriu(M::AbstractMatrix, k::Int)
     m, n = size(M)
     @inbounds for j in 1:n, i in 1:m
-        i > j + k && !iszero(M[i, j]) && return false
+        i > j - k && !iszero(M[i, j]) && return false
     end
     return true
 end

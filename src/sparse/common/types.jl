@@ -314,6 +314,26 @@ function Base.size(A::_SparseAdjOrTrans, d::Integer)
 end
 Base.adjoint(A::SparseAdjointFactor) = A.parent
 Base.transpose(A::SparseTransposeFactor) = A.parent
+# Mixed compositions: for a real factor conjugation is the identity, so
+# `transpose(F')` and `(transpose(F))'` are `F`. A complex one would be the
+# conjugated factor `conj(F)`, which has no representation: throw, pointing to
+# the equivalent solve.
+Base.transpose(A::SparseAdjointFactor{<:Real}) = A.parent
+Base.adjoint(A::SparseTransposeFactor{<:Real}) = A.parent
+function Base.transpose(A::SparseAdjointFactor)
+    return _throw_conj_factor("transpose(F')")
+end
+function Base.adjoint(A::SparseTransposeFactor)
+    return _throw_conj_factor("transpose(F)'")
+end
+function _throw_conj_factor(what::String)
+    return throw(
+        ArgumentError(
+            "$what of a complex factor is the conjugated factor conj(F), which is not " *
+            "supported; solve conj(A) x = b as conj.(F \\ conj.(b)) instead",
+        ),
+    )
+end
 
 # --- Packed-storage block accessors -----------------------------------------
 #

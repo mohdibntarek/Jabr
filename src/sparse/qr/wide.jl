@@ -4,7 +4,7 @@
 # sub-diagonal to annihilate in the first `m` columns in the tall sense). The
 # complete factorization is the transposed one:
 #
-#     Aᵀ = Q R,   Q (n×m) with orthonormal columns, R (m×m) upper triangular,
+#     Aᴴ = Q R,   Q (n×m) with orthonormal columns, R (m×m) upper triangular,
 #
 # i.e. the LQ factorization `A = L Q_lq` of the wide operand (`L = Rᴴ` is `m×m`
 # lower triangular and `Q_lq = Qᴴ` is `m×n` with orthonormal rows). This mirrors
@@ -12,14 +12,14 @@
 #
 # The minimum-norm least-squares solution of `A x = b` follows from
 # `A = L Q_lq`: `z = L \ b`, `x = Q_lqᴴ z = Q z` (with `Q` the thin QR factor of
-# `Aᵀ`), which is the Moore–Penrose solution `A⁺ b`. Rank-deficient columns are
+# `Aᴴ`), which is the Moore–Penrose solution `A⁺ b`. Rank-deficient columns are
 # zeroed with the same `rtol` threshold as the tall factor.
 #
 # We store the materialized `A[:,q]` (the fill-reducing column permutation `q`
 # is applied to `A`'s columns, matching the tall `qr` convention) as the QR
-# factor of its transpose; `A` itself is recovered by un-permuting.
+# factor of its conjugate transpose; `A` itself is recovered by un-permuting.
 struct WideQrFactor{T} <: AbstractFactorization{T}
-    F::QrFactor{T}   # QR of (A[:,q])ᵀ, dimensions (n, m)
+    F::QrFactor{T}   # QR of (A[:,q])ᴴ, dimensions (n, m)
     q::Vector{Int}   # column permutation of A: the factor is of C = A[:,q]
     iq::Vector{Int}
     m::Int           # rows of A
@@ -37,7 +37,7 @@ Base.size(F::WideQrFactor, d::Integer) =
     end
 Base.eltype(::Type{<:WideQrFactor{T}}) where {T} = T
 
-# Field accessors mirroring `QrFactor`: `F.Q` is the (full) Q operator of `Aᵀ`,
+# Field accessors mirroring `QrFactor`: `F.Q` is the (full) Q operator of `Aᴴ`,
 # `F.R` its upper-triangular factor, `F.L` the LQ lower factor (= `F.Rᴴ`), and
 # `F.rtol` the rank-revealing tolerance. `F.q`/`F.iq` remain the A-column
 # permutation (identical to the tall factor's `q`/`iq`).
@@ -186,7 +186,7 @@ end
 # minimum-norm least-squares solution of `A x = b` is
 #
 #     z = L \ b   (forward substitution with Rᴴ)
-#     x = Q_lqᴴ z = Q z   (thin Q of Aᵀ)
+#     x = Q_lqᴴ z = Q z   (thin Q of Aᴴ)
 #
 # A numerically deficient diagonal (|R[j,j]| ≤ rtol·max|diag(R)|) makes the
 # forward substitution non-minimum-norm, so the `m×m` `L` pseudoinverse is used

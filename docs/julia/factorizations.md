@@ -320,10 +320,12 @@ F = Jabr.cholesky(A; check = false)
 @assert !Jabr.issuccess(F) && F.info == 2
 ```
 
-`Jabr.factorize` of a triangular sparse matrix returns a
+`Jabr.factorize` of a triangular (or diagonal) sparse matrix returns a
 `Jabr.SparseTriangular`; `det`/`logabsdet` are the product of its diagonal
 (a missing diagonal entry is a zero), and `F' \ b` and `transpose(F) \ b`
-solve with the stored triangle. A dense-backed sparse matrix (such as `F.L` of
+solve with the stored triangle. A singular one is returned as is; solving
+with it throws `Jabr.SingularException` before an in-place right-hand side is
+modified. A dense-backed sparse matrix (such as `F.L` of
 a `method = :dense` Cholesky) works in the triangular solves and orderings
 like a sparse one.
 
@@ -426,6 +428,11 @@ Cholesky or LDLᵀ factor is of a Hermitian matrix, so `F'` is `F`, as is
 `x = conj(F \ conj(b))`. For LQ, `F' \ b` and `transpose(F) \ b` are the
 least-squares solves with `Aᴴ` and `Aᵀ` (also through `Jabr.solve!(x, F', b)`
 with an `m`-row `x`); the sparse QR factors have no adjoint solve.
+`Jabr.det`/`logabsdet`/`logdet` of `F'` and `transpose(F)` are those of `F`
+(conjugated for `F'`). Transposing or adjointing twice gives `F` back:
+`transpose(transpose(F))`, `(F')'` and, for a real factor, `transpose(F')` and
+`transpose(F)'`. For a complex factor, `transpose(F')` would be the conjugated
+factor `conj(F)`, which is not supported, so it throws an `ArgumentError`.
 
 `Jabr.factorize(A)` on a sparse matrix selects a
 triangular solve, Bunch–Kaufman `ldlt` (Hermitian), `lu` (square) or `qr`

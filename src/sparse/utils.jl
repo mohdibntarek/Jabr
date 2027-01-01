@@ -204,6 +204,21 @@ function det(F::Union{LuFactor,KluFactor,AbstractLdlt,SimplicialFactor,AbstractS
     return isfinite(l) ? s * exp(l) : s * zero(exp(l))
 end
 
+# Determinants of the lazy `transpose(F)` / `F'` wrappers of a square factor:
+# `det(Aᵀ) = det(A)` and `det(Aᴴ) = conj(det(A))`.
+const _SparseDetParent = Union{
+    LuFactor,KluFactor,SparseTriangular,AbstractLdlt,SimplicialFactor,AbstractSupernodal
+}
+det(A::SparseTransposeFactor{<:Any,<:_SparseDetParent}) = det(parent(A))
+det(A::SparseAdjointFactor{<:Any,<:_SparseDetParent}) = conj(det(parent(A)))
+logabsdet(A::SparseTransposeFactor{<:Any,<:_SparseDetParent}) = logabsdet(parent(A))
+function logabsdet(A::SparseAdjointFactor{<:Any,<:_SparseDetParent})
+    l, s = logabsdet(parent(A))
+    return (l, conj(s))
+end
+logdet(A::SparseTransposeFactor{<:Any,<:_SparseDetParent}) = logdet(parent(A))
+logdet(A::SparseAdjointFactor{<:Any,<:_SparseDetParent}) = conj(logdet(parent(A)))
+
 # `logdet(F) = log(det(F))` as in LinearAlgebra: a negative real determinant
 # throws `DomainError` and a complex LU determinant gives a complex logarithm.
 function logdet(F::Union{LuFactor,KluFactor})
