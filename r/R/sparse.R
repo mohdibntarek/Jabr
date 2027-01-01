@@ -359,6 +359,12 @@ jabr_sparse_qr <- function(A) {
 }
 
 solve.jabr_sparse_factor <- function(a, b, ...) {
+  # The generic's `...` would swallow misspelled or unsupported arguments
+  # (e.g. tol = , threads = ): refuse them instead of ignoring them.
+  .jabr_no_dots("solve() with a Jabr sparse factor", ...)
+  if (missing(b)) {
+    stop("solve() with a Jabr sparse factor needs a right-hand side b", call. = FALSE)
+  }
   .jabr_sparse_solve_parts(a$.ptr, a$type, a$rows, a$cols, b)
 }
 
@@ -367,6 +373,7 @@ free <- function(x, ...) {
 }
 
 free.jabr_sparse_factor <- function(x, ...) {
+  .jabr_no_dots("free()", ...)
   .jabr_call("c_jabr_sparse_factor_free", x$.ptr)
   invisible(x)
 }

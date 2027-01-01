@@ -17,7 +17,7 @@ pivots, and return row-major matrices/vectors by default. Arrays are 1-D or
 | Call | Meaning |
 |---|---|
 | `np.array(obj, { dtype, copy = true, order })` | array-like conversion, copying by default |
-| `np.asarray(obj, { dtype, copy, order })` | like NumPy `asarray`; shares typed-array/matrix storage when possible (`copy: false` rejects conversions) |
+| `np.asarray(obj, { dtype, copy, order })` | like NumPy `asarray`; shares typed-array/matrix storage when possible (`copy: false` rejects conversions and materializing views) |
 | `np.zeros`, `np.ones`, `np.empty`, `np.full(shape, fill)` | allocate 1-D (`[n]`/`n`) or 2-D (`[rows, cols]`/`rows, cols`) arrays |
 | `np.zeros_like`, `np.ones_like`, `np.empty_like`, `np.full_like` | allocate with another array's shape/dtype |
 | `np.eye(n, m?, k = 0, opts?)`, `np.identity` | identity/offset-diagonal matrix |
@@ -27,7 +27,10 @@ pivots, and return row-major matrices/vectors by default. Arrays are 1-D or
 `shape` is `[n]` for vectors and `[rows, cols]` for matrices. `options.dtype`
 selects `f32`, `f64`, `c32` or `c64` (complex requires a build with complex
 kernels), and `options.order = "C"`/`"row"` (default) or `"F"`/`"col"`
-controls matrix layout. Common helpers are also available directly on the
+controls matrix layout (any other `order` throws). Option objects are
+validated throughout `jabr.numpy`: an unknown key (say `fullMatrices` for
+`full_matrices`) or a non-boolean flag throws `InvalidArgument` instead of
+being ignored. Common helpers are also available directly on the
 instance: `jabr.array(...)`, `jabr.asarray(...)`, `jabr.zeros(...)`,
 `jabr.ones(...)`, `jabr.eye(...)` and `jabr.vector(...)`.
 
@@ -106,25 +109,27 @@ np.matmul(A, A, { out, beta: 1 });      // writes 7,10,15,22 into out
 - `keepdims = true` without `axis` keeps the reduced axes, as NumPy: a
   length-1 vector for a vector input, a 1×1 matrix for a matrix input.
 - Results are real (`f32`/`f64`) for complex input.
-- Empty reductions follow NumPy: an empty vector has norm `0` for `p > 0`
-  and `Infinity` for `p < 0`, while `±Infinity` on an empty vector (and a
-  matrix `±1`/`±Infinity` norm that reduces over an empty axis) throws
-  `InvalidArgument` (a max/min has no identity).
+- Empty reductions follow NumPy 2: an empty vector has norm `0` for `p > 0`
+  (including `Infinity`) and `Infinity` for `p < 0`; max-type matrix orders
+  (`1`, `Infinity`, `2`, `"nuc"`, `"fro"`) give `0`, while min-type orders
+  (`-Infinity` on an empty vector, matrix `-1`/`-Infinity`/`-2` over an empty
+  axis) throw `InvalidArgument` (a min has no identity). `linalg.cond` of an
+  empty matrix throws for every `p`.
 
 ## `jabr.numpy.linalg`
 
 | Call | Result |
 |---|---|
-| `linalg.solve(a, b, { assume_a, lower, check, threads, ws })` | solves `a @ x = b` for a 1-D vector or 2-D matrix `b`; `assume_a` defaults to general LU, `"pos"`/`"spd"` uses Cholesky, `"sym"` uses symmetric and `"her"` Hermitian LDLᵀ (reading the `lower` or upper triangle) |
-| `linalg.inv(a, opts?)` | inverse matrix via LU solve |
+| `linalg.solve(a, b, { assume_a, trans, lower, check, threads, ws })` | solves `op(a) @ x = b` (`trans` is `"N"`, `"T"`, `"C"` or `"J"`, applied as a zero-copy view) for a 1-D vector or 2-D matrix `b`; `assume_a` defaults to general LU, `"pos"`/`"spd"` uses Cholesky, `"sym"` uses symmetric and `"her"` Hermitian LDLᵀ (reading the `lower` or upper triangle) |
+| `linalg.inv(a, { dtype, check, threads, ws })` | inverse matrix via LU solve (`dtype` is the working dtype, as in Python) |
 | `linalg.det(a, opts?)` | determinant via LU (scalar, `{ re, im }` for complex) |
-| `linalg.slogdet(a, opts?)` | `[sign, logabsdet]`; for a singular matrix returns `[0, -Infinity]` |
-| `linalg.cholesky(a, { lower = true, uplo = "U", check, threads, ws })` | dense lower `L` (or upper `U = Lᴴ`) array with the unused triangle zeroed |
+| `linalg.slogdet(a, { check = false, ... })` | `[sign, logabsdet]`; for a singular matrix returns `[0, -Infinity]` (`check: true` throws `SingularError`, as in Python) |
+| `linalg.cholesky(a, { lower = true, upper, uplo = "U", check, threads, ws })` | dense lower `L` (or upper `U = Lᴴ` with `upper: true` as in NumPy 2, or `lower: false`; contradictory values raise) array with the unused triangle zeroed |
 | `linalg.qr(a, { mode = "reduced", pivot = false, ... })` | `[Q, R]` for `mode: "reduced"`/`"complete"` (plus `p` when `pivot: true`); `mode: "r"` returns `R` (or `[R, p]` when pivoted) |
 | `linalg.lu(a, opts?)` | `[P, L, U]` with `a ≈ P @ L @ U`, 0-based pivots |
 | `linalg.lq(a, opts?)` | `[L, Q]` with `a ≈ L @ Q` |
 | `linalg.ldlt(a, { uplo = "U", pivot = true, ... })`, `linalg.ldl` | `[L, D, p]` with 0-based `p` and `a[p,p] ≈ L @ D @ Lᴴ` (`Lᵀ` for complex symmetric input) |
-| `linalg.solve_triangular(a, b, { lower = false, trans = "N", unit_diagonal = false, ... })` | TRSM triangular solve for vector/matrix `b` |
+| `linalg.solve_triangular(a, b, { lower = false, trans = "N", unit_diagonal = false, ... })` | TRSM triangular solve for vector/matrix `b` (`trans` is `"N"`, `"T"`, `"C"` or SciPy's `0`, `1`, `2`); a triangular view uses its own triangle, and an explicit `lower`/`unit_diagonal: false` contradicting it throws |
 | `linalg.lu_factor(a, opts?)` | `[lu, piv]` (compact `L\U`, 0-based pivot swaps) |
 | `linalg.lu_solve([lu, piv], b, { trans = "N", ... })` | solve from `lu_factor`, with `trans` `"N"`, `"T"` or `"C"` (or `0`, `1`, `2`; anything else is an `InvalidArgument`); `piv` must hold `n` integer pivots with `i <= piv[i] < n`; a transposed/conjugated view of `lu` is used as its logical value (zero-copy) |
 | `linalg.cho_factor(a, { lower = false, ... })` | `[c, lower]` for `cho_solve` |

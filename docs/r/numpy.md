@@ -27,7 +27,7 @@ Top-level aliases `jabr_array`, `jabr_asarray`, `jabr_eye` and
 | `outer(a, b)` | Flattened outer product via Zig GER. |
 | `trace(a, offset = 0L)` | Sum along a diagonal (offset supported). |
 | `cross(a, b)` | Three-element cross product. |
-| `norm(x, ord = NULL, axis = NULL, keepdims = FALSE)` | NumPy norm orders and axis-wise norms; matrix spectral/nuclear orders require an SVD and error. Empty inputs follow NumPy 2: max-type orders give `0`, min-type orders (`-Inf`, matrix `-1`) error, negative vector orders give `Inf`. Results are real (double) for complex input; `keepdims = TRUE` without `axis` returns a 1×1 matrix. |
+| `norm(x, ord = NULL, axis = NULL, keepdims = FALSE)` | NumPy norm orders and axis-wise norms; matrix spectral/nuclear orders use an SVD. Empty inputs follow NumPy 2: max-type orders (including matrix `2` and `"nuc"`) give `0`, min-type orders (`-Inf`, matrix `-1`/`-2`) error, negative vector orders give `Inf`. Results are real (double) for complex input; `keepdims = TRUE` without `axis` returns a 1×1 matrix. |
 | `matrix_power(a, n)` | Integer matrix power, including `n = 0` and negative `n`. |
 | `multi_dot(list)` | Chained product of a list of matrices. |
 

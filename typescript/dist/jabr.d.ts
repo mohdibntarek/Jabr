@@ -349,7 +349,6 @@ export declare class Jabr implements JabrOwner {
     private _resultLayout;
     mul(A: any, B: any, opts?: {
         alpha?: ScalarValue;
-        beta?: ScalarValue;
         threads?: number;
         ws?: Workspace;
     }): any;

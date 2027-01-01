@@ -205,12 +205,15 @@ def qr(
     *,
     pivot=False,
     full=False,
-    check=True,
     threads=None,
     workspace=None,
     dtype=None,
 ):
-    """Householder QR factorization (returns a :class:`QRFactor`)."""
+    """Householder QR factorization (returns a :class:`QRFactor`).
+
+    QR never fails on a rank-deficient matrix, so there is no ``check``
+    option (it used to be accepted and ignored).
+    """
     return QRFactor(
         A,
         pivot=pivot,
@@ -300,6 +303,12 @@ def dot(x, y, out=None):
 
 
 def _scale_inplace(X, alpha, name):
+    if getattr(X, "_jabr_structured", False):
+        raise InvalidArgument(
+            f"{name}: a {type(X).__name__} view has no dense storage of its "
+            "values to scale in place and Jabr never updates a hidden copy; "
+            "scale the underlying array"
+        )
     arr = to_numpy(X)
     if isinstance(X, np.ndarray) and arr is not None and arr.flags.writeable:
         dt = np.result_type(arr.dtype, alpha)

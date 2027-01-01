@@ -13,6 +13,8 @@ import {
   isComplexValue,
   mulScalar,
   negScalar,
+  normalizeDiag,
+  normalizeUplo,
   promoteDtype,
   readScalarAt,
   realDtype,
@@ -21,7 +23,14 @@ import {
   unitComplex,
   writeScalarAt,
 } from "./types.js";
-import { DimensionMismatch, InvalidArgument, JabrError, SingularError } from "./errors.js";
+import {
+  DimensionMismatch,
+  InvalidArgument,
+  JabrError,
+  SingularError,
+  boolOpt,
+  checkOptions,
+} from "./errors.js";
 import {
   type JabrOwner,
   type MatrixLike,
@@ -38,6 +47,10 @@ import {
 } from "./matrix.js";
 
 type AnyOperand = MatrixLike | JabrVector;
+
+/** Thread/workspace options shared by every Jabr-backed routine. */
+const WS_KEYS = ["threads", "ws", "workspace"] as const;
+const withWs = (...keys: string[]): string[] => [...keys, ...WS_KEYS];
 type NumpyArray = MatrixLike | JabrVector;
 
 const isTyped = (x: any): boolean =>
@@ -180,14 +193,25 @@ export class NumpyLinalgAPI {
   norm(x: any, ord: any = null, axis: number | null = null, keepdims = false): any {
     if (ord && typeof ord === "object" && !Array.isArray(ord)) {
       const o = ord as any;
-      return computeNorm(this.owner, x, o.ord ?? null, o.axis ?? null, Boolean(o.keepdims));
+      checkOptions(o, ["ord", "axis", "keepdims"], "norm");
+      const kd = boolOpt(o.keepdims, false, "norm: keepdims");
+      return computeNorm(this.owner, x, o.ord ?? null, o.axis ?? null, kd);
     }
-    return computeNorm(this.owner, x, ord, axis, keepdims);
+    return computeNorm(this.owner, x, ord, axis, boolOpt(keepdims, false, "norm: keepdims"));
   }
 
   solve(a: any, b: any, opts: any = {}): any {
+    checkOptions(opts, withWs("trans", "assume_a", "assumeA", "lower", "check"), "solve");
+    opts = opts ?? {};
     const owner = this.owner;
-    const Am = this._matrixOperand(a);
+    const op = solveTrans(opts.trans ?? "N");
+    // op(A) x = b: solve with a zero-copy transpose/adjoint/conjugate view of
+    // A (as Python's solve(trans=...)); the stored triangle read for
+    // pos/sym/her flips with the transpose.
+    const Araw = this._matrixOperand(a);
+    const Am =
+      op === "T" ? Araw.transpose() : op === "C" ? Araw.adjoint() : op === "J" ? Araw.conj() : Araw;
+    const flip = op === "T" || op === "C";
     const bIsVector = isVectorLike(owner, b) || isJabrVector(b);
     let B: MatrixLike | JabrVector;
     if (bIsVector) B = owner._toVector(b, undefined);
@@ -203,7 +227,8 @@ export class NumpyLinalgAPI {
     if (A.rows !== A.cols)
       throw new DimensionMismatch(`solve requires a square matrix, got ${A.rows}\u00d7${A.cols}`);
     const assume = opts.assume_a ?? opts.assumeA ?? null;
-    const check = opts.check ?? true;
+    const check = boolOpt(opts.check, true, "solve: check");
+    const lowerOpt = boolOpt(opts.lower, false, "solve: lower");
     const threads = opts.threads;
     const ws = opts.ws ?? opts.workspace;
     let F: any;
@@ -218,12 +243,12 @@ export class NumpyLinalgAPI {
         String(assume).toLowerCase(),
       )
     ) {
-      const lower = opts.lower ?? false;
+      const lower = lowerOpt !== flip;
       F = owner.cholesky(A, { uplo: lower ? "L" : "U", check, threads, ws });
     } else if (["sym", "symmetric", "her", "hermitian"].includes(String(assume).toLowerCase())) {
       // "sym" is (complex) symmetric and "her" Hermitian, as in SciPy; a
       // plain matrix would otherwise be factored as Hermitian either way.
-      const uplo = (opts.lower ?? false) ? "L" : "U";
+      const uplo = lowerOpt !== flip ? "L" : "U";
       const her = String(assume).toLowerCase().startsWith("her");
       const S = her ? A.hermitian(uplo) : A.symmetric(uplo);
       F = owner.ldlt(S, { uplo, check, threads, ws });
@@ -238,16 +263,19 @@ export class NumpyLinalgAPI {
   }
 
   inv(a: any, opts: any = {}): MatrixLike {
+    checkOptions(opts, withWs("check", "dtype"), "inv");
+    opts = opts ?? {};
     const owner = this.owner;
     const A = this._matrixOperand(a);
     if (A.rows !== A.cols)
       throw new DimensionMismatch(`inv requires a square matrix, got ${A.rows}\u00d7${A.cols}`);
-    const dtype = opts.dtype ? opts.dtype : A.dtype;
-    const tag = promoteDtype(A.dtype, dtype as Dtype);
+    // An explicit dtype is the working dtype (as Python's inv(dtype=...)); a
+    // complex -> real request with nonzero imaginary parts throws.
+    const tag = (opts.dtype ?? A.dtype) as Dtype;
     const M = A.dtype === tag ? A : copyAsDtypeMatrix(A, tag, owner);
     const I = owner.eye(M.rows, { dtype: tag });
     const F = owner.lu(M, {
-      check: opts.check ?? true,
+      check: boolOpt(opts.check, true, "inv: check"),
       threads: opts.threads,
       ws: opts.ws ?? opts.workspace,
     });
@@ -256,21 +284,34 @@ export class NumpyLinalgAPI {
   }
 
   det(a: any, opts: any = {}): any {
+    checkOptions(opts, withWs("check"), "det");
+    opts = opts ?? {};
     const owner = this.owner;
     const A = this._matrixOperand(a);
     if (A.rows !== A.cols)
       throw new DimensionMismatch(`det requires a square matrix, got ${A.rows}\u00d7${A.cols}`);
     return owner
-      .lu(A, { check: opts.check ?? false, threads: opts.threads, ws: opts.ws ?? opts.workspace })
+      .lu(A, {
+        check: boolOpt(opts.check, false, "det: check"),
+        threads: opts.threads,
+        ws: opts.ws ?? opts.workspace,
+      })
       .det();
   }
 
   slogdet(a: any, opts: any = {}): [any, number] {
+    checkOptions(opts, withWs("check"), "slogdet");
+    opts = opts ?? {};
     const owner = this.owner;
     const A = this._matrixOperand(a);
     if (A.rows !== A.cols)
       throw new DimensionMismatch(`slogdet requires a square matrix, got ${A.rows}\u00d7${A.cols}`);
-    const F = owner.lu(A, { check: false, threads: opts.threads, ws: opts.ws ?? opts.workspace });
+    // check: true raises SingularError on an exactly singular matrix, as in Python.
+    const F = owner.lu(A, {
+      check: boolOpt(opts.check, false, "slogdet: check"),
+      threads: opts.threads,
+      ws: opts.ws ?? opts.workspace,
+    });
     const n = A.rows;
     const tag = A.dtype;
     let logabs = 0;
@@ -307,17 +348,24 @@ export class NumpyLinalgAPI {
   }
 
   cholesky(a: any, opts: any = {}): MatrixLike {
+    checkOptions(opts, withWs("upper", "lower", "uplo", "check"), "cholesky");
+    opts = opts ?? {};
     const owner = this.owner;
     const A = this._matrixOperand(a);
     if (A.rows !== A.cols)
       throw new DimensionMismatch(
         `cholesky requires a square matrix, got ${A.rows}\u00d7${A.cols}`,
       );
-    const lower = opts.lower ?? true;
+    // `upper` is NumPy 2's spelling, `lower` SciPy's; contradictory values raise.
+    const upperOpt = boolOption(opts.upper, undefined as any, "cholesky: upper");
+    const lowerOpt = boolOption(opts.lower, undefined as any, "cholesky: lower");
+    if (upperOpt !== undefined && lowerOpt !== undefined && upperOpt === lowerOpt)
+      throw new InvalidArgument(`cholesky: contradictory lower=${lowerOpt} and upper=${upperOpt}`);
+    const lower = upperOpt !== undefined ? !upperOpt : (lowerOpt ?? true);
     const uplo = opts.uplo ?? "U";
     const F = owner.cholesky(A, {
       uplo,
-      check: opts.check ?? true,
+      check: boolOpt(opts.check, true, "cholesky: check"),
       threads: opts.threads,
       ws: opts.ws ?? opts.workspace,
     });
@@ -326,13 +374,17 @@ export class NumpyLinalgAPI {
   }
 
   qr(a: any, opts: any = {}): any {
+    // NumPy's positional mode string (`qr(a, "complete")`) is accepted too.
+    if (typeof opts === "string") opts = { mode: opts };
+    checkOptions(opts, withWs("mode", "pivot"), "qr");
+    opts = opts ?? {};
     const owner = this.owner;
     const A = this._matrixOperand(a);
     const mode = opts.mode ?? "reduced";
     if (!["reduced", "complete", "r"].includes(mode)) {
       throw new InvalidArgument("qr mode must be 'reduced', 'complete' or 'r'");
     }
-    const pivot = Boolean(opts.pivot);
+    const pivot = boolOpt(opts.pivot, false, "qr: pivot");
     const full = mode === "complete";
     const F = owner.qr(A, { pivot, full, threads: opts.threads, ws: opts.ws ?? opts.workspace });
     const m = A.rows;
@@ -359,10 +411,12 @@ export class NumpyLinalgAPI {
   }
 
   lu(a: any, opts: any = {}): [MatrixLike, MatrixLike, MatrixLike] {
+    checkOptions(opts, withWs("check"), "lu");
+    opts = opts ?? {};
     const owner = this.owner;
     const A = this._matrixOperand(a);
     const F = owner.lu(A, {
-      check: opts.check ?? true,
+      check: boolOpt(opts.check, true, "lu: check"),
       threads: opts.threads,
       ws: opts.ws ?? opts.workspace,
     });
@@ -376,6 +430,8 @@ export class NumpyLinalgAPI {
   }
 
   lq(a: any, opts: any = {}): [MatrixLike, MatrixLike] {
+    checkOptions(opts, WS_KEYS, "lq");
+    opts = opts ?? {};
     const owner = this.owner;
     const A = this._matrixOperand(a);
     const F = owner.lq(A, { threads: opts.threads, ws: opts.ws ?? opts.workspace });
@@ -383,13 +439,23 @@ export class NumpyLinalgAPI {
   }
 
   ldlt(a: any, opts: any = {}): [MatrixLike, MatrixLike, number[]] {
+    checkOptions(opts, withWs("uplo", "lower", "pivot", "check"), "ldlt");
+    opts = opts ?? {};
     const owner = this.owner;
     const A = this._matrixOperand(a);
-    const uplo = opts.uplo ?? ((opts.lower ?? false) ? "L" : "U");
+    const lowerOpt = boolOpt(opts.lower, undefined, "ldlt: lower");
+    if (opts.uplo !== undefined && lowerOpt !== undefined) {
+      const fromUplo = normalizeUplo(opts.uplo) === "L";
+      if (fromUplo !== lowerOpt)
+        throw new InvalidArgument(
+          `ldlt: contradictory uplo=${String(opts.uplo)} and lower=${String(lowerOpt)}`,
+        );
+    }
+    const uplo = opts.uplo ?? (lowerOpt ? "L" : "U");
     const F = owner.ldlt(A, {
       uplo,
       pivot: opts.pivot ?? true,
-      check: opts.check ?? true,
+      check: boolOpt(opts.check, true, "ldlt: check"),
       threads: opts.threads,
       ws: opts.ws ?? opts.workspace,
     });
@@ -403,15 +469,34 @@ export class NumpyLinalgAPI {
   }
 
   solve_triangular(a: any, b: any, opts: any = {}): any {
+    checkOptions(
+      opts,
+      withWs("lower", "trans", "transa", "unit_diagonal", "unitDiagonal", "diag"),
+      "solve_triangular",
+    );
+    opts = opts ?? {};
     const owner = this.owner;
     const A = this._matrixOperand(a);
     if (A.rows !== A.cols)
       throw new DimensionMismatch(
         `solve_triangular requires a square matrix, got ${A.rows}\u00d7${A.cols}`,
       );
-    const lower = opts.lower ?? false;
-    const trans = opts.trans ?? opts.transa ?? "N";
-    const unit = Boolean(opts.unit_diagonal ?? opts.unitDiagonal ?? opts.diag === "U");
+    const lowerOpt = boolOpt(opts.lower, undefined, "solve_triangular: lower");
+    const lower = lowerOpt ?? false;
+    // A triangular view carries its own triangle and unit flag: only explicit
+    // options are forwarded (trsm throws on a contradiction), and it is never
+    // densified for a dtype change (that would lose which triangle it is).
+    const isTriView = A._kind() === "tri";
+    // SciPy's trans is "N"/"T"/"C" or 0/1/2.
+    const trans = triangularTrans(opts.trans ?? opts.transa ?? "N");
+    const unitFlag = opts.unit_diagonal ?? opts.unitDiagonal;
+    const unitOpt = boolOpt(unitFlag, undefined, "solve_triangular: unit_diagonal");
+    const diagOpt = opts.diag === undefined ? undefined : normalizeDiag(opts.diag) === "U";
+    if (unitOpt !== undefined && diagOpt !== undefined && unitOpt !== diagOpt)
+      throw new InvalidArgument(
+        `solve_triangular: contradictory unit_diagonal=${unitOpt} and diag=${String(opts.diag)}`,
+      );
+    const unit = unitOpt ?? diagOpt ?? false;
     const bIsVector = isVectorLike(owner, b) || isJabrVector(b);
     let Bm: MatrixLike;
     if (bIsVector) {
@@ -423,13 +508,14 @@ export class NumpyLinalgAPI {
       Bm = this._matrixOperand(b);
     }
     const tag = promoteDtype(A.dtype, Bm.dtype);
-    const Am = A.dtype === tag ? A : copyAsDtypeMatrix(A, tag, owner);
+    const Am = A.dtype === tag || isTriView ? A : copyAsDtypeMatrix(A, tag, owner);
     const Bc = Bm.dtype === tag ? Bm : copyAsDtypeMatrix(Bm, tag, owner);
     const result = owner.trsm(Am, Bc, {
       side: "L",
-      uplo: lower ? "L" : "U",
+      uplo: isTriView && lowerOpt === undefined ? undefined : lower ? "L" : "U",
       transa: trans,
-      diag: unit ? "U" : "N",
+      diag:
+        isTriView && unitOpt === undefined && diagOpt === undefined ? undefined : unit ? "U" : "N",
       threads: opts.threads,
       ws: opts.ws ?? opts.workspace,
     });
@@ -442,10 +528,12 @@ export class NumpyLinalgAPI {
   }
 
   lu_factor(a: any, opts: any = {}): [MatrixLike, number[]] {
+    checkOptions(opts, withWs("check"), "lu_factor");
+    opts = opts ?? {};
     const owner = this.owner;
     const A = this._matrixOperand(a);
     const F = owner.lu(A, {
-      check: opts.check ?? true,
+      check: boolOpt(opts.check, true, "lu_factor: check"),
       threads: opts.threads,
       ws: opts.ws ?? opts.workspace,
     });
@@ -453,6 +541,8 @@ export class NumpyLinalgAPI {
   }
 
   lu_solve(luAndPiv: any, b: any, opts: any = {}): any {
+    checkOptions(opts, withWs("trans", "transa"), "lu_solve");
+    opts = opts ?? {};
     const owner = this.owner;
     const luArr = Array.isArray(luAndPiv) ? luAndPiv[0] : (luAndPiv.lu ?? luAndPiv.factors);
     const piv = Array.isArray(luAndPiv) ? luAndPiv[1] : (luAndPiv.piv ?? luAndPiv.ipiv);
@@ -520,13 +610,16 @@ export class NumpyLinalgAPI {
   }
 
   cho_factor(a: any, opts: any = {}): [MatrixLike, boolean] {
+    checkOptions(opts, withWs("lower", "check"), "cho_factor");
+    opts = opts ?? {};
     const owner = this.owner;
     const A = this._matrixOperand(a);
-    const lower = opts.lower ?? false;
-    const uplo = opts.uplo ?? (lower ? "L" : "U");
+    // SciPy reads (and returns the factor in) the `lower` triangle.
+    const lower = boolOpt(opts.lower, false, "cho_factor: lower");
+    const uplo = lower ? "L" : "U";
     const F = owner.cholesky(A, {
       uplo,
-      check: opts.check ?? true,
+      check: boolOpt(opts.check, true, "cho_factor: check"),
       threads: opts.threads,
       ws: opts.ws ?? opts.workspace,
     });
@@ -535,6 +628,8 @@ export class NumpyLinalgAPI {
   }
 
   cho_solve(choAndLower: any, b: any, opts: any = {}): any {
+    checkOptions(opts, WS_KEYS, "cho_solve");
+    opts = opts ?? {};
     const owner = this.owner;
     const cArr = Array.isArray(choAndLower)
       ? choAndLower[0]
@@ -579,6 +674,7 @@ export class NumpyLinalgAPI {
   /** Numerical rank; `tol` may be passed positionally or as `{ tol }` (numpy.linalg.matrix_rank). */
   matrix_rank(a: any, opts: any = {}): number {
     opts = numberOrOptions(opts, "tol", "matrix_rank");
+    checkOptions(opts, withWs("tol"), "matrix_rank");
     if (Number.isNaN(opts.tol)) throw new InvalidArgument("matrix_rank: tol is NaN");
     const A = this._matrixOperand(a);
     const s = this.owner.svdvals(A, { threads: opts.threads, ws: opts.ws ?? opts.workspace });
@@ -591,6 +687,8 @@ export class NumpyLinalgAPI {
 
   /** General eigenpairs `[w, v]` (complex, also for real input), like `numpy.linalg.eig`. */
   eig(a: any, opts: any = {}): [JabrVector, MatrixLike] {
+    checkOptions(opts, WS_KEYS, "eig");
+    opts = opts ?? {};
     const owner = this.owner;
     const A = this._matrixOperand(a);
     const F = owner.eigen(A, {
@@ -603,6 +701,8 @@ export class NumpyLinalgAPI {
 
   /** General eigenvalues (complex), like `numpy.linalg.eigvals`. */
   eigvals(a: any, opts: any = {}): JabrVector {
+    checkOptions(opts, WS_KEYS, "eigvals");
+    opts = opts ?? {};
     const owner = this.owner;
     const A = this._matrixOperand(a);
     const vals = owner.eigvals(A, {
@@ -615,6 +715,9 @@ export class NumpyLinalgAPI {
 
   /** Symmetric/Hermitian eigenpairs `[w, v]` from the `UPLO` triangle (default `"L"`). */
   eigh(a: any, opts: any = {}): [JabrVector, MatrixLike] {
+    if (typeof opts === "string") opts = { UPLO: opts };
+    checkOptions(opts, withWs("UPLO", "uplo"), "eigh");
+    opts = opts ?? {};
     const owner = this.owner;
     const A = this._matrixOperand(a);
     const F = owner.eigen(A, {
@@ -628,6 +731,9 @@ export class NumpyLinalgAPI {
 
   /** Real ascending eigenvalues of a symmetric/Hermitian matrix. */
   eigvalsh(a: any, opts: any = {}): JabrVector {
+    if (typeof opts === "string") opts = { UPLO: opts };
+    checkOptions(opts, withWs("UPLO", "uplo"), "eigvalsh");
+    opts = opts ?? {};
     const owner = this.owner;
     const A = this._matrixOperand(a);
     const vals = owner.eigvals(A, {
@@ -644,6 +750,8 @@ export class NumpyLinalgAPI {
    * (`full_matrices: false` for thin factors), or `S` with `compute_uv: false`.
    */
   svd(a: any, opts: any = {}): any {
+    checkOptions(opts, withWs("full_matrices", "compute_uv"), "svd");
+    opts = opts ?? {};
     const owner = this.owner;
     const A = this._matrixOperand(a);
     const common = { threads: opts.threads, ws: opts.ws ?? opts.workspace };
@@ -662,6 +770,8 @@ export class NumpyLinalgAPI {
 
   /** Singular values, descending. */
   svdvals(a: any, opts: any = {}): JabrVector {
+    checkOptions(opts, WS_KEYS, "svdvals");
+    opts = opts ?? {};
     const owner = this.owner;
     const A = this._matrixOperand(a);
     const s = owner.svdvals(A, { threads: opts.threads, ws: opts.ws ?? opts.workspace });
@@ -670,8 +780,14 @@ export class NumpyLinalgAPI {
 
   /** Condition number: singular value ratio for `p` 2/-2 (default), else `norm(a) * norm(inv(a))`. */
   cond(a: any, p: any = null): number {
+    if (p !== null && typeof p === "object" && !Array.isArray(p)) {
+      checkOptions(p, ["p"], "cond");
+      p = p.p ?? null;
+    }
     const owner = this.owner;
     const A = this._matrixOperand(a);
+    // As numpy.linalg.cond, for every p (not only the spectral ones).
+    if (A.rows === 0 || A.cols === 0) throw new InvalidArgument("cond of an empty matrix");
     if (p === null || p === undefined || p === 2 || p === -2) {
       const s: number[] = owner.svdvals(A);
       if (s.length === 0) throw new InvalidArgument("cond of an empty matrix");
@@ -692,6 +808,7 @@ export class NumpyLinalgAPI {
   /** Moore-Penrose pseudo-inverse from Jabr's SVD (NumPy's default `rcond` = 1e-15). */
   pinv(a: any, opts: any = {}): MatrixLike {
     opts = numberOrOptions(opts, "rcond", "pinv");
+    checkOptions(opts, withWs("rcond"), "pinv");
     if (Number.isNaN(opts.rcond)) throw new InvalidArgument("pinv: rcond is NaN");
     const owner = this.owner;
     const A = this._matrixOperand(a);
@@ -731,29 +848,30 @@ export class NumpyAPI {
   // Array creation ---------------------------------------------------------
 
   array(obj: any, opts: NumpyArrayOptions = {}): NumpyArray {
-    return this._makeArray(obj, opts, true);
+    return this._makeArray(obj, arrayOptions(opts, ARRAY_KEYS, "array"), true);
   }
 
   asarray(obj: any, opts: NumpyArrayOptions = {}): NumpyArray {
-    return this._makeArray(obj, opts, false);
+    return this._makeArray(obj, arrayOptions(opts, ARRAY_KEYS, "asarray"), false);
   }
 
   zeros(shape: any, optionsOrCols?: any, maybeOptions?: any): NumpyArray {
-    const { shape: dims, opts } = parseShapeAndOptions(shape, optionsOrCols, maybeOptions);
+    const { shape: dims, opts } = parseShapeAndOptions(shape, optionsOrCols, maybeOptions, "zeros");
     return this._allocShape(dims, opts.dtype ?? "f64", opts.order ?? opts.layout, 0);
   }
 
   ones(shape: any, optionsOrCols?: any, maybeOptions?: any): NumpyArray {
-    const { shape: dims, opts } = parseShapeAndOptions(shape, optionsOrCols, maybeOptions);
+    const { shape: dims, opts } = parseShapeAndOptions(shape, optionsOrCols, maybeOptions, "ones");
     return this._allocShape(dims, opts.dtype ?? "f64", opts.order ?? opts.layout, 1);
   }
 
   empty(shape: any, optionsOrCols?: any, maybeOptions?: any): NumpyArray {
-    const { shape: dims, opts } = parseShapeAndOptions(shape, optionsOrCols, maybeOptions);
+    const { shape: dims, opts } = parseShapeAndOptions(shape, optionsOrCols, maybeOptions, "empty");
     return this._allocShape(dims, opts.dtype ?? "f64", opts.order ?? opts.layout, 0);
   }
 
   full(shape: any, fillValue: any, opts: NumpyArrayOptions = {}): NumpyArray {
+    opts = arrayOptions(opts, SHAPE_KEYS, "full");
     const dims = normalizeShapeArg(shape);
     return this._allocShape(
       dims,
@@ -764,21 +882,25 @@ export class NumpyAPI {
   }
 
   zeros_like(a: any, opts: NumpyArrayOptions = {}): NumpyArray {
+    opts = arrayOptions(opts, LIKE_KEYS, "zeros_like");
     const shape = this._shapeOf(a);
     return this.zeros(shape, { dtype: opts.dtype ?? this._dtypeOf(a), order: opts.order });
   }
 
   ones_like(a: any, opts: NumpyArrayOptions = {}): NumpyArray {
+    opts = arrayOptions(opts, LIKE_KEYS, "ones_like");
     const shape = this._shapeOf(a);
     return this.ones(shape, { dtype: opts.dtype ?? this._dtypeOf(a), order: opts.order });
   }
 
   empty_like(a: any, opts: NumpyArrayOptions = {}): NumpyArray {
+    opts = arrayOptions(opts, LIKE_KEYS, "empty_like");
     const shape = this._shapeOf(a);
     return this.empty(shape, { dtype: opts.dtype ?? this._dtypeOf(a), order: opts.order });
   }
 
   full_like(a: any, fillValue: any, opts: NumpyArrayOptions = {}): NumpyArray {
+    opts = arrayOptions(opts, LIKE_KEYS, "full_like");
     const shape = this._shapeOf(a);
     return this.full(shape, fillValue, {
       dtype: opts.dtype ?? this._dtypeOf(a),
@@ -800,7 +922,10 @@ export class NumpyAPI {
       }
     } else if (mOrOpts && typeof mOrOpts === "object") {
       opts = mOrOpts;
+    } else if (mOrOpts !== undefined && mOrOpts !== null) {
+      throw new InvalidArgument(`eye: expected a column count or options, got ${String(mOrOpts)}`);
     }
+    opts = arrayOptions(opts, SHAPE_KEYS, "eye");
     const dtype = opts.dtype ?? "f64";
     const layout = isColOrder(opts.order ?? opts.layout) ? 1 : 0;
     const out = allocateMatrix(layout, n, m, dtype, this.owner);
@@ -840,6 +965,7 @@ export class NumpyAPI {
       step = 1;
       opts = stopOrOpts ?? {};
     }
+    checkOptions(opts, ["dtype"], "arange");
     if (step === 0) throw new InvalidArgument("arange step cannot be zero");
     const values: number[] = [];
     if (step > 0) for (let x = start; x < stop; x += step) values.push(x);
@@ -850,6 +976,7 @@ export class NumpyAPI {
   linspace(start: number, stop: number, num = 50, opts: NumpyArrayOptions = {}): JabrVector {
     if (!Number.isInteger(num) || num < 0)
       throw new InvalidArgument("linspace num must be a non-negative integer");
+    checkOptions(opts, ["dtype"], "linspace");
     const values: number[] = [];
     if (num === 1) values.push(start);
     else if (num > 1) {
@@ -868,8 +995,13 @@ export class NumpyAPI {
     if (isJabrVector(outOrOpts) || isMatrixLike(outOrOpts)) {
       out = outOrOpts;
     } else if (outOrOpts && typeof outOrOpts === "object") {
+      checkOptions(outOrOpts, withWs("out", "alpha", "beta"), "matmul");
       opts = outOrOpts;
       out = opts.out;
+    } else if (outOrOpts !== undefined && outOrOpts !== null) {
+      throw new InvalidArgument(
+        `matmul: expected an out array or options, got ${String(outOrOpts)}`,
+      );
     }
     const alphaIn = opts.alpha ?? 1;
     const betaIn = opts.beta ?? 0;
@@ -1034,9 +1166,11 @@ export class NumpyAPI {
   norm(x: any, ord: any = null, axis: number | null = null, keepdims = false): any {
     if (ord && typeof ord === "object" && !Array.isArray(ord)) {
       const o = ord as any;
-      return computeNorm(this.owner, x, o.ord ?? null, o.axis ?? null, Boolean(o.keepdims));
+      checkOptions(o, ["ord", "axis", "keepdims"], "norm");
+      const kd = boolOpt(o.keepdims, false, "norm: keepdims");
+      return computeNorm(this.owner, x, o.ord ?? null, o.axis ?? null, kd);
     }
-    return computeNorm(this.owner, x, ord, axis, keepdims);
+    return computeNorm(this.owner, x, ord, axis, boolOpt(keepdims, false, "norm: keepdims"));
   }
 
   trace(a: any, offset = 0): any {
@@ -1190,10 +1324,13 @@ export class NumpyAPI {
         out = obj.copy();
       }
       if (!(out instanceof JabrMatrix)) {
-        if (forceNoCopy && out._kind() !== "dense") {
-          // Views/structured objects must materialize for a plain ndarray.
-          out = materializeMatrixLike(out);
-        } else if (out._kind() !== "dense" || (out as any)._conj || (out as any)._transpose) {
+        // Views/structured objects materialize into a plain array: a copy,
+        // which copy=false forbids (NumPy's asarray(copy=False) raises too).
+        if (out._kind() !== "dense" || (out as any)._conj || (out as any)._transpose) {
+          if (forceNoCopy)
+            throw new InvalidArgument(
+              "asarray(copy=false): a copy is required to materialize a view or structured matrix",
+            );
           out = materializeMatrixLike(out);
         }
       }
@@ -1401,13 +1538,48 @@ function normalizeShapeArg(shape: any): number[] {
 
 function parseShapeAndOptions(
   shape: any,
-  optionsOrCols?: any,
-  maybeOptions?: any,
+  optionsOrCols: any,
+  maybeOptions: any,
+  what: string,
 ): { shape: number[]; opts: NumpyArrayOptions } {
   if (typeof optionsOrCols === "number") {
-    return { shape: [Number(shape), optionsOrCols], opts: maybeOptions ?? {} };
+    return {
+      shape: [Number(shape), optionsOrCols],
+      opts: arrayOptions(maybeOptions, SHAPE_KEYS, what),
+    };
   }
-  return { shape: normalizeShapeArg(shape), opts: optionsOrCols ?? {} };
+  if (maybeOptions !== undefined)
+    throw new InvalidArgument(`${what}: unexpected third argument ${String(maybeOptions)}`);
+  return { shape: normalizeShapeArg(shape), opts: arrayOptions(optionsOrCols, SHAPE_KEYS, what) };
+}
+
+const ARRAY_KEYS = ["dtype", "order", "layout", "copy"];
+const SHAPE_KEYS = ["dtype", "order", "layout"];
+const LIKE_KEYS = ["dtype", "order"];
+
+/**
+ * Validated array-creation options: unknown keys, a non-boolean `copy` and an
+ * unrecognized `order`/`layout` throw instead of silently meaning row-major.
+ */
+function arrayOptions(opts: any, allowed: readonly string[], what: string): NumpyArrayOptions {
+  checkOptions(opts, allowed, what);
+  const o = (opts ?? {}) as NumpyArrayOptions;
+  boolOpt(o.copy, undefined, `${what}: copy`);
+  for (const key of ["order", "layout"] as const) {
+    const v = o[key];
+    if (v === undefined || v === null) continue;
+    const lv = String(v).toLowerCase();
+    if (!isColOrder(v) && !isRowOrder(v) && lv !== "k" && lv !== "a")
+      throw new InvalidArgument(
+        `${what}: ${key} must be "C"/"row", "F"/"col", "A" or "K", got ${String(v)}`,
+      );
+  }
+  const explicit = (v: any): boolean => isColOrder(v) || isRowOrder(v);
+  if (explicit(o.order) && explicit(o.layout) && isColOrder(o.order) !== isColOrder(o.layout))
+    throw new InvalidArgument(
+      `${what}: contradictory order=${String(o.order)} and layout=${String(o.layout)}`,
+    );
+  return o;
 }
 
 function bindAll(target: any, cls: any): void {
@@ -1453,6 +1625,10 @@ export function computeNorm(
       throw new InvalidArgument("axis must be 0, 1, -1 or -2 for a 2-D array");
     if (axis < 0) axis += 2;
     const len = axis === 0 ? m.cols : m.rows;
+    // A zero-length reduced axis with no outputs still validates ord and
+    // raises where NumPy does (e.g. ord -inf over an empty axis).
+    if (len === 0 && (axis === 0 ? m.rows : m.cols) === 0)
+      vectorNorm(owner, allocateVector(0, m.dtype, owner), ord);
     const vals: number[] = new Array(len);
     if (axis === 0) {
       for (let j = 0; j < m.cols; j++) {
@@ -1498,8 +1674,9 @@ export function computeNorm(
   if (order === null || order === undefined || order === "fro" || order === "f") {
     return frobeniusNorm(owner, m);
   }
+  // Empty inputs follow NumPy 2: a max over nonnegative sums starts at 0,
+  // a min over no sums has no identity and raises.
   if (order === 1) {
-    if (m.cols === 0) throw emptyReduction("maximum");
     let best = 0;
     for (let j = 0; j < m.cols; j++) {
       let s = 0;
@@ -1519,7 +1696,6 @@ export function computeNorm(
     return best;
   }
   if (order === Infinity || order === "inf") {
-    if (m.rows === 0) throw emptyReduction("maximum");
     let best = 0;
     for (let i = 0; i < m.rows; i++) {
       let s = 0;
@@ -1540,8 +1716,10 @@ export function computeNorm(
   }
   if (order === 2 || order === -2 || order === "nuc") {
     if (m.rows === 0 || m.cols === 0) {
-      // As numpy.linalg.norm: no singular values to take the max/min of.
-      if (order !== "nuc") throw new InvalidArgument("spectral norm (ord 2/-2) of an empty matrix");
+      // As numpy.linalg.norm: the min over no singular values has no
+      // identity, while the max (ord 2) and the sum (nuc) start at 0.
+      if (order === -2)
+        throw new InvalidArgument("norm ord -2 of an empty matrix (no singular values)");
       return 0;
     }
     const s: number[] = owner.svdvals(m);
@@ -1584,6 +1762,29 @@ function factorTrsm(
     convertScalar(tag, 1),
     true,
     threads,
+  );
+}
+
+/** `solve`'s trans option: N, T, C (also H) or J (conjugate), as in Python. */
+function solveTrans(trans: any): "N" | "T" | "C" | "J" {
+  const t = typeof trans === "string" ? trans.toUpperCase() : trans;
+  if (t === "N" || t === 0) return "N";
+  if (t === "T" || t === 1) return "T";
+  if (t === "C" || t === "H" || t === 2) return "C";
+  if (t === "J") return "J";
+  throw new InvalidArgument(`solve: trans must be "N", "T", "C" or "J", got ${String(trans)}`);
+}
+
+/** A `solve_triangular` trans option: SciPy's "N"/"T"/"C" or 0/1/2. */
+function triangularTrans(trans: any): "N" | "T" | "C" {
+  if (trans === 0) return "N";
+  if (trans === 1) return "T";
+  if (trans === 2) return "C";
+  const t = typeof trans === "string" ? trans.trim().toUpperCase() : trans;
+  if (t === "N" || t === "T" || t === "C") return t;
+  if (t === "H") return "C";
+  throw new InvalidArgument(
+    `solve_triangular: trans must be "N", "T" or "C" (or 0, 1, 2), got ${String(trans)}`,
   );
 }
 
@@ -1682,7 +1883,7 @@ function vectorNorm(owner: any, v: JabrVector, ord: any): number {
     return s;
   }
   if (order === Infinity || order === "inf") {
-    if (n === 0) throw emptyReduction("maximum");
+    // NumPy 2: a max over nonnegative values starts at 0 (empty gives 0).
     let best = 0;
     for (let i = 0; i < n; i++) {
       const a = absScalar(v.dtype, v.get(i));

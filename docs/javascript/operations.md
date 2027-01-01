@@ -23,9 +23,9 @@ C.ldiv(jabr.rowMajor([[1], [2]]));     // solve C \ B (LU for dense square, TRSM
 | `jabr.mulInto(C, A, B, alpha=1, beta=0, opts)` | `C = alpha A B + beta C` in place |
 | `jabr.lmul(A, B)`, `jabr.rmul(B, A)` | in-place `B = A B` or `B = B A` |
 | `A.ldiv(B)`, `jabr.ldiv(A, B, opts)` | solve `A \ B` (triangular TRSM or dense LU solve) |
-| `jabr.ldivInto(A, B, opts)` | in-place/output solve into `B` |
+| `jabr.ldivInto(A, B, opts)` | in-place/output solve into `B` (a `JabrVector`/`JabrMatrix` of the solution dtype; otherwise `InvalidArgument`) |
 | `B.rdiv(A)`, `jabr.rdiv(B, A, opts)` | solve `X A = B` (TRSM for triangular `A`; transpose solve for dense) |
-| `jabr.rdivInto(B, A, opts)` | in-place right solve |
+| `jabr.rdivInto(B, A, opts)` | in-place right solve into `B` (a `JabrMatrix` of the solution dtype; otherwise `InvalidArgument`) |
 
 `mul` accepts mixed layouts, transposes/adjoints and structured views. The
 result uses the layout of the first operand and the promoted dtype. Dense
@@ -103,6 +103,9 @@ Options:
 - `diag` — `"N"` or `"U"` (unit diagonal).
 - `threads` — worker count for this call (default `jabr.BLAS.get_num_threads()`).
 - `ws` — an explicit `Workspace`.
+
+Each wrapper accepts only the options that apply to it (`gemm`: `alpha`, `beta`,
+`transa`, `transb`, `threads`, `ws`); an unknown key throws `InvalidArgument`.
 
 `gemmt` updates only the selected triangle of `C = alpha A B + beta C`.
 `herk`/`her2k` use Hermitian rank-k updates and force real diagonal entries.

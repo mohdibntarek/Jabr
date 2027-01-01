@@ -87,7 +87,7 @@ jabr_outer <- function(a, b) {
 
 jabr_norm <- function(x, type = NULL, ord = NULL, axis = NULL,
                       keepdims = FALSE) {
-  if (!is.null(ord) || !is.null(axis) || isTRUE(keepdims)) {
+  if (!is.null(ord) || !is.null(axis) || .jabr_check_flag(keepdims, "keepdims")) {
     return(.np_norm(x, ord = ord, axis = axis, keepdims = keepdims))
   }
   if (is.null(type)) type <- "F"
@@ -160,17 +160,18 @@ jabr_ldiv <- function(A, B, assume_a = "gen", lower = FALSE, check = TRUE,
     "cholesky"
   )) {
     jabr_cholesky(A,
-      uplo = if (isTRUE(lower)) "L" else "U",
+      uplo = if (.jabr_check_flag(lower, "lower")) "L" else "U",
       check = check, threads = threads, workspace = workspace
     )
   } else if (assume_a %in% c(
-    "sym", "symmetric", "herm", "hermitian",
+    "sym", "symmetric", "her", "herm", "hermitian",
     "ldlt"
   )) {
-    # "sym" is (complex) symmetric and "herm" Hermitian, as in SciPy; "ldlt"
-    # keeps the default (Hermitian for complex input).
+    # "sym" is (complex) symmetric and "her" Hermitian, as in SciPy (and the
+    # Python/TypeScript bindings); "ldlt" keeps the default (Hermitian for
+    # complex input).
     jabr_ldlt(A,
-      uplo = if (isTRUE(lower)) "L" else "U",
+      uplo = if (.jabr_check_flag(lower, "lower")) "L" else "U",
       hermitian = if (assume_a %in% c("sym", "symmetric")) {
         FALSE
       } else {
@@ -179,7 +180,7 @@ jabr_ldiv <- function(A, B, assume_a = "gen", lower = FALSE, check = TRUE,
       check = check, threads = threads, workspace = workspace
     )
   } else {
-    stop("assume_a must be 'gen', 'pos'/'spd', or 'sym'/'herm'",
+    stop("assume_a must be 'gen', 'pos'/'spd', or 'sym'/'her'",
       call. = FALSE
     )
   }

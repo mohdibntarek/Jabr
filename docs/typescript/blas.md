@@ -13,6 +13,24 @@ and allocated results use it. An operand that is updated in place (`y` of
 common dtype: a converted copy would leave the caller's array unchanged, so a
 mismatch throws `InvalidArgument` asking for an explicit `astype`.
 
+In-place matrix operands (`A` of `ger`/`syr`/`syr2`, `X` of `tpmm`/`tpsm`,
+`C` of `spmmInto`) are written directly: a dense matrix or transposed view
+works, while a triangular or symmetric view has no dense storage and throws
+`InvalidArgument` instead of updating a hidden copy; `spmmInto`'s `C` must
+have the packed matrix's dtype. A triangular view passed to `trmv`/`trsv` (or
+`BLAS.trmm`/`trsm`) supplies its own triangle and unit flag: an explicit
+`uplo`, or `diag: "N"` on a unit-diagonal view, contradicting it throws. A
+symmetric/Hermitian view passed to `symv` is mirrored the way the view is, and
+`hemv` of a complex symmetric view (or `symv` with a contradicting `herm`)
+throws.
+
+Outputs must not share memory with inputs (libjabr requires outputs not to
+alias inputs): an output over the same buffer as another argument, such as
+`gemv` with `y` equal to `x` or `gemmInto(A, A, B)`, throws `InvalidArgument`
+on both the native and the WebAssembly runtime. Only the elementwise
+`axpy`/`axpby`/`copy`/`swap` accept exactly the same view for both vectors.
+Interleaved but disjoint views of one buffer are fine.
+
 ## Level 1
 
 | Call | Operation |

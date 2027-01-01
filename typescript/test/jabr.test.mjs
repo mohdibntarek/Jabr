@@ -23,6 +23,7 @@ import {
   SparseLDLTFactor,
   SparseLUFactor,
   SparseQRFactor,
+  JabrVector,
 } from "jabr";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -1443,19 +1444,90 @@ for (const target of ["frontend", "backend"]) {
         assert.throws(() => Pb.set(i, k, 9), RangeError);
       assert.deepEqual(Array.from(buf), [0, 0, 0, 0, 0, 0]);
     }
-    // #187: empty NumPy-style norm reductions follow NumPy.
+    // #187: empty NumPy-style norm reductions follow NumPy 2 (as the Python
+    // and R bindings): a max starts at 0, a min over nothing throws.
     const empty = new Float64Array(0);
     assert.equal(np.linalg.norm(empty, -1), Infinity);
     assert.equal(np.linalg.norm(empty, -2), Infinity);
     assert.equal(np.linalg.norm(empty, 3), 0);
-    assert.throws(() => np.linalg.norm(empty, Infinity), InvalidArgument);
+    assert.equal(np.linalg.norm(empty, Infinity), 0);
     assert.throws(() => np.linalg.norm(empty, -Infinity), InvalidArgument);
-    assert.throws(() => np.linalg.norm(jabr.zeros(0, 3), Infinity), InvalidArgument);
+    assert.equal(np.linalg.norm(jabr.zeros(0, 3), Infinity), 0);
     assert.throws(() => np.linalg.norm(jabr.zeros(0, 3), -Infinity), InvalidArgument);
-    assert.throws(() => np.linalg.norm(jabr.zeros(3, 0), 1), InvalidArgument);
+    assert.equal(np.linalg.norm(jabr.zeros(3, 0), 1), 0);
     assert.throws(() => np.linalg.norm(jabr.zeros(3, 0), -1), InvalidArgument);
     assert.equal(np.linalg.norm(jabr.zeros(0, 3), 1), 0);
     assert.equal(np.linalg.norm(jabr.zeros(3, 0), Infinity), 0);
+    // Spectral: ord 2 is a max over no singular values (0), ord -2 a min.
+    assert.equal(np.linalg.norm(jabr.zeros(0, 3), 2), 0);
+    assert.throws(() => np.linalg.norm(jabr.zeros(0, 3), -2), InvalidArgument);
+    // An empty reduced axis with no outputs still throws for a min.
+    assert.throws(() => np.linalg.norm(jabr.zeros(0, 0), -Infinity, 0), InvalidArgument);
+    assert.equal(np.linalg.norm(jabr.zeros(0, 0), Infinity, 0).length, 0);
+    // cond of an empty matrix throws for every p, as numpy.linalg.cond.
+    for (const p of [null, 2, 1, Infinity, "fro"])
+      assert.throws(() => np.linalg.cond(jabr.zeros(0, 0), p), /empty/);
+    // solve's trans option (as Python's solve(trans=...)) was silently ignored.
+    {
+      const M = np.array([
+        [4, 1],
+        [2, 3],
+      ]);
+      const rhs = np.array([1, 2]);
+      closeArray(np.linalg.solve(M, rhs, { trans: "T" }).toArray(), [-0.1, 0.7], 1e-12);
+      closeArray(np.linalg.solve(M, rhs, { trans: "C" }).toArray(), [-0.1, 0.7], 1e-12);
+      closeArray(np.linalg.solve(M, rhs, { trans: "N" }).toArray(), [0.1, 0.6], 1e-12);
+      const P = np.array([
+        [4, 0],
+        [2, 3],
+      ]);
+      // assume_a="pos" reads the lower triangle; trans flips it consistently.
+      closeArray(
+        np.linalg.solve(P, rhs, { assume_a: "pos", lower: true, trans: "T" }).toArray(),
+        [-0.125, 0.75],
+        1e-12,
+      );
+      const Cm = np.array(
+        [
+          [
+            { re: 1, im: 1 },
+            { re: 2, im: 0 },
+          ],
+          [
+            { re: 0, im: 1 },
+            { re: 3, im: 0 },
+          ],
+        ],
+        { dtype: "c64" },
+      );
+      const cb = np.array(
+        [
+          { re: 1, im: 0 },
+          { re: 0, im: 1 },
+        ],
+        { dtype: "c64" },
+      );
+      const xj = np.linalg.solve(Cm, cb, { trans: "J" }).toArray();
+      close(xj[0].re, 1.1, 1e-12);
+      close(xj[0].im, -0.3, 1e-12);
+      close(xj[1].re, 0.1, 1e-12);
+      close(xj[1].im, 0.7, 1e-12);
+      assert.throws(() => np.linalg.solve(M, rhs, { trans: "X" }), InvalidArgument);
+      // cholesky's NumPy 2 `upper` option was silently ignored (returned L).
+      const S = np.array([
+        [4, 2],
+        [2, 3],
+      ]);
+      closeArray(np.linalg.cholesky(S, { upper: true }).toArray(), [
+        [2, 1],
+        [0, Math.SQRT2],
+      ]);
+      closeArray(np.linalg.cholesky(S, { upper: false }).toArray(), [
+        [2, 0],
+        [1, Math.SQRT2],
+      ]);
+      assert.throws(() => np.linalg.cholesky(S, { upper: true, lower: true }), /contradictory/);
+    }
     // A zero entry with a negative order gives 0, as NumPy.
     assert.equal(np.linalg.norm([0, 1], -1), 0);
     close(np.linalg.norm([1, 2], -1), 2 / 3, 1e-12);
@@ -1912,7 +1984,8 @@ for (const target of ["frontend", "backend"]) {
     assert.equal(rw.dtype, "c64");
     assert.equal(rv.dtype, "c64");
     assert.equal(np.linalg.eigvals(upperTri).dtype, "c64");
-    assert.throws(() => np.linalg.norm(np.zeros([0, 3]), 2), /empty/);
+    assert.equal(np.linalg.norm(np.zeros([0, 3]), 2), 0);
+    assert.throws(() => np.linalg.norm(np.zeros([0, 3]), -2), /empty/);
     assert.throws(() => np.linalg.matrix_rank(upperTri, NaN), /NaN/);
     assert.throws(() => np.linalg.pinv(upperTri, NaN), /NaN/);
     const [svdU, s, svdVh] = np.linalg.svd(A);
@@ -2108,5 +2181,404 @@ for (const target of ["frontend", "backend"]) {
         .astype("f32").dtype,
       "f32",
     );
+  });
+
+  test(`${target}: options are honoured or rejected, never ignored`, async () => {
+    const jabr = await loadJabr({
+      target,
+      ...(target === "backend" ? { library: lib ?? undefined, autoBuild: false } : {}),
+    });
+    const np = jabr.numpy;
+    const N = [
+      [1, 2, 0],
+      [3, 4, 5],
+      [0, 6, 7],
+    ];
+    const S = [
+      [4, 1, 0],
+      [1, 3, 1],
+      [0, 1, 2],
+    ];
+    const unknown = /unknown option/;
+    const notBool = /must be true or false/;
+    // Misspelled or unsupported keys used to be ignored silently.
+    assert.throws(() => np.linalg.svd(N, { fullMatrices: false }), unknown);
+    assert.throws(() => np.linalg.solve(N, [1, 2, 3], { assume: "pos" }), unknown);
+    assert.throws(() => np.linalg.lu(N, { permute_l: true }), unknown);
+    assert.throws(() => np.linalg.matrix_rank(N, { hermitian: true }), unknown);
+    assert.throws(() => np.linalg.pinv(N, { hermitian: true }), unknown);
+    assert.throws(() => np.linalg.norm(N, { order: 1 }), unknown);
+    assert.throws(() => np.linalg.cho_factor(S, { uplo: "L" }), unknown);
+    assert.throws(() => np.zeros([2, 2], { dtyp: "f32" }), unknown);
+    assert.throws(() => np.matmul(N, N, { alph: 2 }), unknown);
+    assert.throws(() => jabr.lu(jabr.matrix(N), { pivot: false }), unknown);
+    assert.throws(() => jabr.qr(jabr.matrix(N), { pivoted: true }), unknown);
+    assert.throws(() => jabr.lu(jabr.matrix(N), { workspace: null }), unknown);
+    assert.throws(() => jabr.ldiv(jabr.matrix(N), [1, 2, 3], { assume_a: "pos" }), unknown);
+    assert.throws(() => jabr.mul(jabr.matrix(N), jabr.matrix(N), { beta: 1 }), unknown);
+    assert.throws(() => jabr.gemm(jabr.matrix(N), jabr.matrix(N), { transA: "T" }), unknown);
+    assert.throws(() => jabr.matrix(N, { dtpye: "f32" }), unknown);
+    assert.throws(() => jabr.vector([1, 2], { dtpye: "f32" }), unknown);
+    assert.throws(() => jabr.norm(jabr.matrix(N), { p: 1 }), unknown);
+    assert.throws(() => jabr.sparseLU(jabr.matrix(N), { check: true }), unknown);
+    assert.throws(() => jabr.BLAS.symv(jabr.matrix(S), [1, 2, 3], { upplo: "L" }), unknown);
+    // Non-boolean flags used to be coerced by truthiness ("false" was true).
+    assert.throws(() => jabr.lu(jabr.matrix(N), { check: "no" }), notBool);
+    assert.throws(() => jabr.qr(jabr.matrix(N), { pivot: "false" }), notBool);
+    assert.throws(() => np.linalg.qr(N, { pivot: "no" }), notBool);
+    assert.throws(() => np.linalg.cho_factor(S, { lower: "false" }), notBool);
+    assert.throws(() => np.linalg.solve_triangular(N, [1, 2, 3], { lower: "no" }), notBool);
+    assert.throws(
+      () => np.linalg.solve_triangular(N, [1, 2, 3], { unit_diagonal: "false" }),
+      notBool,
+    );
+    // Unrecognized array orders / layouts used to mean row-major.
+    assert.throws(() => np.array(N, { order: "Q" }), /order must be/);
+    assert.throws(() => np.eye(2, { order: "X" }), /order must be/);
+    assert.throws(() => jabr.matrix(N, { layout: "F" }), /invalid layout/);
+    assert.equal(jabr.matrix(N, { layout: "col" }).layout, 1);
+    assert.throws(() => jabr.rowMajor(N, { dtyp: "f32" }), unknown);
+    assert.throws(() => jabr.matrix(jabr.matrix(N), { copy: false }), /always copies/);
+    assert.throws(() => jabr.matrix(jabr.matrix(N), { ld: 5 }), unknown);
+    assert.deepEqual(jabr.matrix(2, { cols: 3 }).shape, [2, 3]);
+    // jabr.cholesky ignored `upper`; it now selects the triangle read.
+    assert.equal(jabr.cholesky(jabr.matrix(S), { upper: false }).uplo, "L");
+    assert.throws(
+      () => jabr.cholesky(jabr.matrix(S), { upper: false, uplo: "U" }),
+      /contradictory/,
+    );
+    // jabr.gemm ignored transa/transb (gemmt honoured them).
+    const Nm = jabr.matrix(N);
+    closeArray(
+      jabr.gemm(Nm, Nm, { transa: "T" }).toArray(),
+      jabr.mul(Nm.transpose(), Nm).toArray(),
+    );
+    closeArray(
+      jabr.gemm(Nm, Nm, { transb: "C", alpha: 2 }).toArray(),
+      jabr.mul(Nm, Nm.adjoint(), { alpha: 2 }).toArray(),
+    );
+    // SciPy's integer trans codes for solve_triangular (0/1/2).
+    closeArray(np.linalg.solve_triangular(N, [1, 2, 3], { trans: 1 }).toArray(), [1, 0, 3 / 7]);
+    closeArray(np.linalg.solve_triangular(N, [1, 2, 3], { trans: 2 }).toArray(), [1, 0, 3 / 7]);
+    // cond with an options object used to compute the Frobenius ratio.
+    close(np.linalg.cond(N, { p: 1 }), np.linalg.cond(N, 1), 1e-12);
+    close(np.linalg.cond(N, 1), 11.181818181818183, 1e-9);
+    // inv's explicit dtype is the working dtype (as Python), not a promotion hint.
+    assert.equal(np.linalg.inv(N, { dtype: "f32" }).dtype, "f32");
+    // slogdet honours check (as Python) instead of ignoring it.
+    const sing = [
+      [1, 2],
+      [2, 4],
+    ];
+    assert.deepEqual(np.linalg.slogdet(sing), [0, -Infinity]);
+    assert.throws(() => np.linalg.slogdet(sing, { check: true }), SingularError);
+    // spmm's side "right" used to run the left-side product.
+    const P = jabr.packedSymmetric(
+      [
+        [2, 1],
+        [1, 3],
+      ],
+      { uplo: "U" },
+    );
+    const B = jabr.matrix([[1, 2]]);
+    closeArray(jabr.BLAS.spmm(1, P, B, { side: "right" }).toArray(), [[4, 7]]);
+    assert.throws(() => jabr.BLAS.spmm(1, P, B, { side: "middle" }), /invalid side/);
+    // packedSymmetric({ uplo: "lower" }) used to build an upper-packed matrix.
+    assert.equal(
+      jabr.packedSymmetric(
+        [
+          [1, 2],
+          [2, 3],
+        ],
+        { uplo: "lower" },
+      ).isUpper,
+      false,
+    );
+    assert.throws(
+      () =>
+        jabr.packedSymmetric(
+          [
+            [1, 2],
+            [2, 3],
+          ],
+          { unit: true },
+        ),
+      unknown,
+    );
+    assert.throws(() => jabr.rankUpdate(P, [1, 1], { alhpa: 2 }), unknown);
+    // Buffer-describing options must agree with a packed matrix object.
+    assert.throws(() => jabr.BLAS.spmv(1, P, [1, 1], { uplo: "L" }), /contradicts/);
+    // asarray(copy: false) used to materialize views silently.
+    assert.throws(() => np.asarray(Nm.transpose(), { copy: false }), /copy is required/);
+    assert.throws(() => np.asarray(Nm.upper(), { copy: false }), /copy is required/);
+    assert.equal(np.asarray(Nm, { copy: false }), Nm);
+    // Sparse: contradictory index-base options and duplicate nonzero fields.
+    assert.throws(
+      () => jabr.sparse(2, 2, [1, 2, 3], [1, 2], [1, 2], { indexBase: 0, oneBased: true }),
+      /contradictory/,
+    );
+    assert.throws(
+      () =>
+        jabr.sparse({
+          rows: 1,
+          cols: 1,
+          colptr: [0, 1],
+          rowval: [0],
+          values: [1],
+          nzval: [2],
+        }),
+      /once/,
+    );
+  });
+
+  test(`${target}: outputs aliasing inputs are rejected`, async () => {
+    const jabr = await loadJabr({
+      target,
+      ...(target === "backend" ? { library: lib ?? undefined, autoBuild: false } : {}),
+    });
+    const overlap = /overlaps/;
+    // y = A*x into x itself, and C = A*B into A, used to return garbage on
+    // the native backend (libjabr requires outputs not to alias inputs).
+    const A = jabr.matrix([
+      [1, 2],
+      [3, 4],
+    ]);
+    const x = jabr.vector([1, 1]);
+    assert.throws(() => jabr.BLAS.gemv("N", 1, A, x, 0, x), overlap);
+    const B = jabr.matrix([
+      [0, 1],
+      [1, 0],
+    ]);
+    assert.throws(() => jabr.gemmInto(A, A, B), overlap);
+    assert.deepEqual(A.toArray(), [
+      [1, 2],
+      [3, 4],
+    ]);
+    // Vectors over one buffer: partial overlap raises, exactly the same view
+    // is fine for elementwise Level-1 kernels, disjoint interleaved views too.
+    const buf = new Float64Array([0, 1, 2, 3, 4]);
+    const lo = jabr.vector(buf.subarray(0, 4));
+    const hi = jabr.vector(buf.subarray(1, 5));
+    assert.throws(() => jabr.BLAS.axpy(1, lo, hi), overlap);
+    assert.throws(() => jabr.BLAS.rot(lo, lo, 0.6, 0.8), overlap);
+    const y = jabr.vector([1, 2]);
+    jabr.BLAS.axpy(2, y, y);
+    assert.deepEqual(y.toArray(), [3, 6]);
+    const pairs = new Float64Array([1, 0, 2, 0]);
+    const even = new JabrVector(pairs, 2, { inc: 2 });
+    const odd = new JabrVector(pairs.subarray(1), 2, { inc: 2 });
+    jabr.BLAS.gemv("N", 1, A, even, 0, odd);
+    assert.deepEqual(Array.from(pairs), [1, 5, 2, 11]);
+    // size_t arguments: -1 used to wrap and 2.5 to truncate.
+    const ab = jabr.matrix([
+      [0, 2],
+      [1, 3],
+      [4, 0],
+    ]);
+    assert.deepEqual(jabr.BLAS.gbmv("N", 1, ab, 2, 1, 1, [1, 1]).toArray(), [3, 7]);
+    assert.throws(() => jabr.BLAS.gbmv("N", 1, ab, 2, -1, 1, [1, 1]), /non-negative integer/);
+    assert.throws(() => jabr.BLAS.sbmv(1, A, 0.5, [1, 1]), /non-negative integer/);
+  });
+
+  test(`${target}: triangular-view options are honoured or rejected`, async () => {
+    const jabr = await loadJabr({
+      target,
+      ...(target === "backend" ? { library: lib ?? undefined, autoBuild: false } : {}),
+    });
+    const L = jabr.numpy.linalg;
+    const M = jabr.matrix([
+      [2, 5],
+      [1, 4],
+    ]);
+    const b = jabr.numpy.array([2, 5]);
+    assert.deepEqual(L.solve_triangular(M.lower(), b).toArray(), [1, 1]);
+    // A complex right-hand side used to densify the view and then solve with
+    // the default upper triangle (reading only its diagonal).
+    const bc = jabr.vector([
+      { re: 2, im: 0 },
+      { re: 5, im: 0 },
+    ]);
+    assert.deepEqual(
+      L.solve_triangular(M.lower(), bc)
+        .toArray()
+        .map((z) => z.re),
+      [1, 1],
+    );
+    // An explicit uplo/lower or diag contradicting the view used to be ignored.
+    assert.throws(() => L.solve_triangular(M.lower(), b, { lower: false }), /contradicts/);
+    assert.throws(
+      () => jabr.trsm(M.lower(), jabr.matrix([[2], [5]]), { uplo: "U" }),
+      /contradicts/,
+    );
+    assert.throws(
+      () => jabr.trmm(M.unitlower(), jabr.matrix([[1], [1]]), { diag: "N" }),
+      /contradicts/,
+    );
+    assert.deepEqual(jabr.trsm(M.lower(), jabr.matrix([[2], [5]]), { uplo: "L" }).toArray(), [
+      [1],
+      [1],
+    ]);
+    assert.deepEqual(L.solve_triangular(M.lower(), b, { unit_diagonal: true }).toArray(), [2, 3]);
+    assert.deepEqual(
+      L.solve_triangular(M.lower().transpose(), jabr.numpy.array([7, 4]), {
+        lower: false,
+      }).toArray(),
+      [3, 1],
+    );
+  });
+
+  test(`${target}: BLAS in-place operands and structured views`, async () => {
+    const jabr = await loadJabr({
+      target,
+      ...(target === "backend" ? { library: lib ?? undefined, autoBuild: false } : {}),
+    });
+    const B = jabr.rowMajor([
+      [2, 5],
+      [3, 7],
+    ]);
+    const ones = () => jabr.vector([1, 1]);
+    // Level-2 triangular kernels read a triangular view's own triangle (the
+    // default uplo "U" used to read the zero upper part of lower(B)).
+    assert.deepEqual(jabr.BLAS.trmv(jabr.lower(B), ones()).toArray(), [2, 10]);
+    closeArray(jabr.BLAS.trsv(jabr.upper(B).transpose(), ones()).toArray(), [0.5, -1.5 / 7]);
+    assert.deepEqual(jabr.BLAS.trmv(jabr.unitlower(B), ones()).toArray(), [1, 4]);
+    assert.throws(() => jabr.BLAS.trmv(jabr.lower(B), ones(), { uplo: "U" }), /contradicts/);
+    assert.throws(() => jabr.BLAS.trmv(jabr.unitlower(B), ones(), { diag: "N" }), /contradicts/);
+    assert.deepEqual(jabr.BLAS.trmm("L", "L", "N", "N", 1, jabr.lower(B), jabr.eye(2)).toArray(), [
+      [2, 0],
+      [3, 7],
+    ]);
+    assert.throws(
+      () => jabr.BLAS.trsm("L", "U", "N", "N", 1, jabr.lower(B), jabr.eye(2)),
+      /contradicts/,
+    );
+    // symv/hemv mirror a symmetric/Hermitian view the way the view does.
+    const C = jabr.rowMajor(
+      [
+        [2, { re: 1, im: 1 }],
+        [{ re: 9, im: 9 }, 3],
+      ],
+      { dtype: "c64" },
+    );
+    const e0 = () => jabr.vector([1, 0], { dtype: "c64" });
+    assert.deepEqual(jabr.BLAS.symv(C.hermitian("U"), e0()).get(1), { re: 1, im: -1 });
+    assert.deepEqual(jabr.BLAS.symv(C.symmetric("U"), e0()).get(1), { re: 1, im: 1 });
+    assert.throws(() => jabr.BLAS.hemv(C.symmetric("U"), e0()), /contradicts/);
+    // In-place matrix operands: a transposed view is written through, a
+    // structured view (no dense storage) or another dtype throws instead of
+    // updating a hidden copy.
+    const A = jabr.rowMajor([
+      [1, 2],
+      [3, 4],
+    ]);
+    jabr.BLAS.ger(1, [1, 0], [0, 1], A.transpose());
+    assert.deepEqual(A.toArray(), [
+      [1, 2],
+      [4, 4],
+    ]);
+    assert.throws(() => jabr.BLAS.ger(1, [1, 1], [1, 1], jabr.lower(A)), InvalidArgument);
+    assert.throws(() => jabr.BLAS.syr(jabr.upper(A), 1, [1, 1]), InvalidArgument);
+    const ap = new Float64Array([1, 2, 3]); // upper packed [[1, 2], [2, 3]]
+    const X = jabr.eye(2);
+    jabr.BLAS.tpmm(1, ap, X.transpose(), { n: 2 });
+    assert.deepEqual(X.toArray(), [
+      [1, 0],
+      [2, 3],
+    ]);
+    assert.throws(
+      () => jabr.BLAS.tpmm(1, ap, jabr.eye(2, { dtype: "f32" }), { n: 2 }),
+      InvalidArgument,
+    );
+    // spmmInto's C used to be reinterpreted in the packed dtype (out-of-bounds
+    // writes for an f32 C on the native backend).
+    assert.throws(
+      () => jabr.BLAS.spmmInto(jabr.zeros(2, 2, { dtype: "f32" }), 1, ap, jabr.eye(2), { n: 2 }),
+      InvalidArgument,
+    );
+    assert.throws(
+      () => jabr.BLAS.spmmInto(jabr.zeros(2, 2, { dtype: "c64" }), 1, ap, jabr.eye(2), { n: 2 }),
+      InvalidArgument,
+    );
+    // In-place solves never narrow into a right-hand side of another dtype.
+    const f32 = () =>
+      jabr.rowMajor(
+        [
+          [1, 2],
+          [3, 4],
+        ],
+        { dtype: "f32" },
+      );
+    assert.throws(
+      () =>
+        jabr.rdivInto(
+          f32(),
+          jabr.rowMajor([
+            [3, 0],
+            [1, 7],
+          ]),
+        ),
+      /dtype f32/,
+    );
+    assert.throws(() => jabr.rdivInto([[1, 2]], jabr.eye(2)), InvalidArgument);
+    const F = jabr.sparseLU(
+      jabr.sparse(
+        jabr.rowMajor([
+          [2, 1],
+          [1, 3],
+        ]),
+      ),
+    );
+    assert.throws(() => F.ldivInto(jabr.vector([1, 2], { dtype: "f32" })), /dtype f32/);
+    assert.throws(() => F.ldivInto([1, 2]), InvalidArgument);
+    const bx = jabr.vector([3, 4]);
+    F.ldivInto(bx);
+    closeArray(bx.toArray(), [1, 1]);
+    F.free();
+    // A structured destination/right-hand side is rejected before anything is
+    // written (it used to fail part-way through the element-wise update).
+    const Z = jabr.zeros(2, 2);
+    assert.throws(
+      () => jabr.mulInto(jabr.lower(Z), B.symmetric("U"), jabr.eye(2)),
+      InvalidArgument,
+    );
+    assert.throws(() => jabr.ldivInto(jabr.eye(2), jabr.lower(Z)), InvalidArgument);
+    assert.throws(() => jabr.lu(jabr.eye(2)).ldivInto(jabr.lower(Z)), InvalidArgument);
+    assert.deepEqual(Z.toArray(), [
+      [0, 0],
+      [0, 0],
+    ]);
+    // Packed rank updates: no narrowing of the vector, symmetric/Hermitian only.
+    const P32 = jabr.packedSymmetric(
+      jabr.rowMajor(
+        [
+          [1, 2],
+          [2, 3],
+        ],
+        { dtype: "f32" },
+      ),
+    );
+    assert.throws(() => jabr.rankUpdate(P32, jabr.vector([1, 1])), /never narrows/);
+    jabr.rankUpdate(P32, [1, 1]);
+    assert.deepEqual(P32.toArray(), [
+      [2, 3],
+      [3, 4],
+    ]);
+    const PT = jabr.packedTriangular(
+      jabr.rowMajor([
+        [1, 2],
+        [0, 3],
+      ]),
+    );
+    assert.throws(() => jabr.rankUpdate(PT, [1, 1]), InvalidArgument);
+    const PH = jabr.packedHermitian(
+      jabr.rowMajor(
+        [
+          [1, 2],
+          [2, 3],
+        ],
+        { dtype: "c64" },
+      ),
+    );
+    assert.throws(() => jabr.rankUpdate(PH, [1, 1], { re: 1, im: 2 }), /real alpha/);
   });
 }

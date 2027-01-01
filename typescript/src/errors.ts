@@ -78,3 +78,38 @@ export function errorFromStatus(code: number, what: string, info = 0): JabrError
 export function checkStatus(code: number, what: string, info = 0): void {
   if (code !== 0) throw errorFromStatus(code, what, info);
 }
+
+/**
+ * Reject option-object keys a function does not understand (a misspelled or
+ * unsupported option would otherwise be ignored silently). `undefined` and
+ * `null` mean "no options"; anything else must be a plain object.
+ */
+export function checkOptions(opts: unknown, allowed: readonly string[], what: string): void {
+  if (opts === undefined || opts === null) return;
+  if (typeof opts !== "object" || Array.isArray(opts) || ArrayBuffer.isView(opts))
+    throw new InvalidArgument(`${what}: expected an options object, got ${describeOption(opts)}`);
+  const unknown = Object.keys(opts).filter((k) => !allowed.includes(k));
+  if (unknown.length > 0)
+    throw new InvalidArgument(
+      `${what}: unknown option${unknown.length > 1 ? "s" : ""} ${unknown.join(", ")}` +
+        ` (supported: ${allowed.length ? allowed.join(", ") : "none"})`,
+    );
+}
+
+/** A strict boolean option: `undefined` gives `fallback`, a non-boolean throws. */
+export function boolOpt<T extends boolean | undefined>(
+  value: unknown,
+  fallback: T,
+  what: string,
+): boolean | T {
+  if (value === undefined) return fallback;
+  if (typeof value !== "boolean")
+    throw new InvalidArgument(`${what} must be true or false, got ${describeOption(value)}`);
+  return value;
+}
+
+function describeOption(v: unknown): string {
+  if (Array.isArray(v)) return "an array";
+  if (ArrayBuffer.isView(v)) return "a typed array";
+  return typeof v === "string" ? JSON.stringify(v) : String(v);
+}

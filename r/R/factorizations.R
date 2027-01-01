@@ -28,7 +28,7 @@ jabr_cholesky <- function(A, uplo = "U", check = TRUE, threads = NULL,
   threads <- .jabr_check_threads(threads)
   info <- .jabr_call(
     "c_jabr_cholesky", .jabr_type_code(type), ws, A, factors,
-    upper, 1L, as.integer(isTRUE(check)), threads
+    upper, 1L, as.integer(.jabr_check_flag(check, "check")), threads
   )
   L <- factors
   if (n > 0L) {
@@ -99,7 +99,7 @@ jabr_ldlt <- function(A, uplo = "U", pivot = TRUE, hermitian = NULL,
   n <- nrow(A)
   upper <- .jabr_parse_uplo(uplo)
   if (is.null(hermitian)) hermitian <- .jabr_herm_default(A)
-  herm <- isTRUE(hermitian)
+  herm <- .jabr_check_flag(hermitian, "hermitian")
   ws <- .jabr_ws(type, workspace)
   threads <- .jabr_check_threads(threads)
   Lraw <- .jabr_zero_matrix(type, n, n)
@@ -109,7 +109,7 @@ jabr_ldlt <- function(A, uplo = "U", pivot = TRUE, hermitian = NULL,
   info <- .jabr_call(
     "c_jabr_ldlt", .jabr_type_code(type), ws, A, Lraw, D,
     perm, block2, upper, as.integer(herm),
-    as.integer(isTRUE(pivot)), as.integer(isTRUE(check)),
+    as.integer(.jabr_check_flag(pivot, "pivot")), as.integer(.jabr_check_flag(check, "check")),
     threads
   )
   L <- Lraw
@@ -263,7 +263,7 @@ jabr_lu <- function(A, check = TRUE, threads = NULL, workspace = NULL) {
   piv <- integer(k)
   info <- .jabr_call(
     "c_jabr_lu", .jabr_type_code(type), ws, A, out, piv,
-    as.integer(isTRUE(check)), threads
+    as.integer(.jabr_check_flag(check, "check")), threads
   )
   p <- seq_len(m)
   if (k > 0L) {
@@ -384,7 +384,7 @@ jabr_lu <- function(A, check = TRUE, threads = NULL, workspace = NULL) {
 
 .jabr_qr_build_Q <- function(factors, tau, m, n, full = FALSE) {
   k <- min(m, n)
-  cols <- if (isTRUE(full)) m else k
+  cols <- if (.jabr_check_flag(full, "full")) m else k
   type <- if (is.complex(factors)) "complex" else "double"
   Q <- .jabr_zero_matrix(type, m, cols)
   if (min(m, cols) > 0L) {
@@ -402,7 +402,7 @@ jabr_lu <- function(A, check = TRUE, threads = NULL, workspace = NULL) {
   zero <- if (type == "complex") 0 + 0i else 0
   # full = TRUE: R is m x n (zero rows below k) so that Q %*% R conforms with
   # the m x m Q; otherwise the thin k x n factor.
-  R <- .jabr_zero_matrix(type, if (isTRUE(full)) m else k, n)
+  R <- .jabr_zero_matrix(type, if (.jabr_check_flag(full, "full")) m else k, n)
   if (k > 0L) {
     Rk <- factors[seq_len(k), , drop = FALSE]
     Rk[row(Rk) > col(Rk)] <- zero
@@ -414,7 +414,7 @@ jabr_lu <- function(A, check = TRUE, threads = NULL, workspace = NULL) {
     m = m, n = n, info = info, issuccess = (info == 0L),
     factors = factors, Q = .jabr_new_matrix(Q), R = .jabr_new_matrix(R),
     tau = tau, p = p, perm = p, pivoted = isTRUE(pivoted),
-    full = isTRUE(full),
+    full = .jabr_check_flag(full, "full"),
     .factors = factors, .tau = tau, .p = p
   )
   class(F) <- c("jabr_qr", "jabr_factor", "list")
@@ -435,10 +435,10 @@ jabr_qr <- function(A, pivot = FALSE, full = FALSE, threads = NULL,
   piv <- integer(n)
   info <- .jabr_call(
     "c_jabr_qr", .jabr_type_code(type), ws, A, out, tau, piv,
-    as.integer(isTRUE(pivot)), threads
+    as.integer(.jabr_check_flag(pivot, "pivot")), threads
   )
   .jabr_make_qr_object(
-    out, tau, piv, m, n, isTRUE(pivot), isTRUE(full),
+    out, tau, piv, m, n, .jabr_check_flag(pivot, "pivot"), .jabr_check_flag(full, "full"),
     info, type
   )
 }

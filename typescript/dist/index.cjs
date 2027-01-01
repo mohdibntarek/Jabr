@@ -25,7 +25,7 @@ var __copyProps = (to, from, except, desc) => {
 };
 var __toCommonJS = (mod) => __copyProps(__defProp({}, "__esModule", { value: true }), mod);
 
-// src/errors.ts
+// typescript/src/errors.ts
 function statusName(code) {
   switch (code) {
     case 0:
@@ -72,9 +72,30 @@ function errorFromStatus(code, what, info = 0) {
 function checkStatus(code, what, info = 0) {
   if (code !== 0) throw errorFromStatus(code, what, info);
 }
+function checkOptions(opts, allowed, what) {
+  if (opts === void 0 || opts === null) return;
+  if (typeof opts !== "object" || Array.isArray(opts) || ArrayBuffer.isView(opts))
+    throw new InvalidArgument(`${what}: expected an options object, got ${describeOption(opts)}`);
+  const unknown = Object.keys(opts).filter((k) => !allowed.includes(k));
+  if (unknown.length > 0)
+    throw new InvalidArgument(
+      `${what}: unknown option${unknown.length > 1 ? "s" : ""} ${unknown.join(", ")} (supported: ${allowed.length ? allowed.join(", ") : "none"})`
+    );
+}
+function boolOpt(value, fallback, what) {
+  if (value === void 0) return fallback;
+  if (typeof value !== "boolean")
+    throw new InvalidArgument(`${what} must be true or false, got ${describeOption(value)}`);
+  return value;
+}
+function describeOption(v) {
+  if (Array.isArray(v)) return "an array";
+  if (ArrayBuffer.isView(v)) return "a typed array";
+  return typeof v === "string" ? JSON.stringify(v) : String(v);
+}
 var JabrError, NativeUnavailable, DimensionMismatch, InvalidArgument, InvalidThreadCount, OutOfMemory, LinAlgError, SingularError, PosDefError, ConvergenceError;
 var init_errors = __esm({
-  "src/errors.ts"() {
+  "typescript/src/errors.ts"() {
     "use strict";
     JabrError = class extends Error {
       constructor(message) {
@@ -109,7 +130,7 @@ var init_errors = __esm({
   }
 });
 
-// src/types.ts
+// typescript/src/types.ts
 function isComplex(tag) {
   return tag === "c32" || tag === "c64";
 }
@@ -326,14 +347,14 @@ function normalizeOp(value, fallback = "N") {
 }
 var SUPPORTED_DTYPES;
 var init_types = __esm({
-  "src/types.ts"() {
+  "typescript/src/types.ts"() {
     "use strict";
     init_errors();
     SUPPORTED_DTYPES = ["f32", "f64", "c32", "c64"];
   }
 });
 
-// src/abi.ts
+// typescript/src/abi.ts
 var abi_exports = {};
 __export(abi_exports, {
   ABI: () => ABI,
@@ -411,6 +432,134 @@ async function getKoffi() {
 function pointerSizeClass(koffi) {
   return koffi.sizeof("size_t") === 8 ? BigUint64Array : Uint32Array;
 }
+function isTypedView(v) {
+  return ArrayBuffer.isView(v) && !(v instanceof DataView);
+}
+function contiguousFootprint(data, n, kind) {
+  const elem = data.BYTES_PER_ELEMENT;
+  if (!(n > 0)) return null;
+  const start = data.byteOffset;
+  return {
+    buffer: data.buffer,
+    start,
+    lo: start,
+    hi: start + n * elem,
+    elem,
+    count: n,
+    key: `${kind}${start}:${n}:${elem}`,
+    offsets(visit) {
+      for (let k = 0; k < n; k++) visit(k * elem);
+    }
+  };
+}
+function footprint(arg, tag) {
+  switch (arg.kind) {
+    case "mat": {
+      const ref = arg.value;
+      if (!ref || !isTypedView(ref.data)) return null;
+      const elem = elementBytes(arg._tag ?? tag);
+      const { rows, cols, ld, layout } = ref;
+      if (!(rows > 0 && cols > 0)) return null;
+      const start = ref.data.byteOffset + ref.offset * elem;
+      const [outer, inner] = layout === 0 ? [rows, cols] : [cols, rows];
+      return {
+        buffer: ref.data.buffer,
+        start,
+        lo: start,
+        hi: start + ((outer - 1) * ld + inner) * elem,
+        elem,
+        count: rows * cols,
+        key: `m${start}:${rows}:${cols}:${ld}:${layout}:${elem}`,
+        offsets(visit) {
+          for (let o = 0; o < outer; o++)
+            for (let i = 0; i < inner; i++) visit((o * ld + i) * elem);
+        }
+      };
+    }
+    case "vec": {
+      const ref = arg.value;
+      if (!ref || !isTypedView(ref.data) || !(ref.len > 0)) return null;
+      const elem = elementBytes(arg._tag ?? tag);
+      const start = ref.data.byteOffset + ref.offset * elem;
+      const step = Math.abs(ref.inc) * elem;
+      const len = ref.len;
+      return {
+        buffer: ref.data.buffer,
+        start,
+        lo: start,
+        hi: start + (len - 1) * step + elem,
+        elem,
+        count: len,
+        key: `v${start}:${len}:${ref.inc}:${elem}`,
+        offsets(visit) {
+          for (let k = 0; k < len; k++) visit(k * step);
+        }
+      };
+    }
+    case "sparse": {
+      const ref = arg.value;
+      if (!ref || !isTypedView(ref.data) || !(ref.nnz > 0)) return null;
+      return contiguousFootprint(ref.data, ref.nnz * components(arg._tag ?? tag), "s");
+    }
+    case "typedArray":
+    case "realArray":
+    case "u8Array":
+    case "sizeArray": {
+      if (!isTypedView(arg.value) || !(arg.count > 0)) return null;
+      const n = arg.kind === "typedArray" ? arg.count * components(arg.tag) : arg.count;
+      return contiguousFootprint(arg.value, Math.min(n, arg.value.length), "a");
+    }
+    default:
+      return null;
+  }
+}
+function footprintsOverlap(a, b) {
+  if (a.buffer !== b.buffer || a.hi <= b.lo || b.hi <= a.lo) return false;
+  const lo = Math.max(a.lo, b.lo);
+  const hi = Math.min(a.hi, b.hi);
+  const [small, big] = a.count <= b.count ? [a, b] : [b, a];
+  const starts = [];
+  small.offsets((off) => {
+    const s = small.start + off;
+    if (s + small.elem > lo && s < hi) starts.push(s);
+  });
+  if (starts.length === 0) return false;
+  starts.sort((x, y) => x - y);
+  let hit = false;
+  big.offsets((off) => {
+    if (hit) return;
+    const s = big.start + off;
+    const e = s + big.elem;
+    if (e <= lo || s >= hi) return;
+    let l = 0;
+    let h = starts.length;
+    while (l < h) {
+      const m = l + h >> 1;
+      if (starts[m] + small.elem <= s) l = m + 1;
+      else h = m;
+    }
+    if (l < starts.length && starts[l] < e) hit = true;
+  });
+  return hit;
+}
+function checkNoAliasing(name, tag, args) {
+  let prints = null;
+  for (let i = 0; i < args.length; i++) {
+    const dir = args[i].dir;
+    if (dir !== "out" && dir !== "inout") continue;
+    prints ??= args.map((x) => footprint(x, tag));
+    const out = prints[i];
+    if (!out) continue;
+    for (let j = 0; j < args.length; j++) {
+      const other = prints[j];
+      if (j === i || !other || !footprintsOverlap(out, other)) continue;
+      if (out.key === other.key && SAME_VIEW_OK.has(name)) continue;
+      throw new InvalidArgument(
+        `${name}: an output overlaps the memory of another argument (libjabr requires outputs not to alias inputs, and Jabr never copies silently); pass a separate output, or copy the input explicitly first`
+      );
+    }
+  }
+}
 function toDtype(tag) {
   if (tag === "f32" || tag === "f64" || tag === "c32" || tag === "c64") return tag;
   throw new JabrError(`unsupported scalar type ${tag} (supported: f32, f64, c32, c64)`);
@@ -418,9 +567,9 @@ function toDtype(tag) {
 function statusError(code, what, info = 0) {
   return errorFromStatus(code, what, info);
 }
-var WasmRuntime, koffiState, NativeRuntime, ABI_VERSION, ABI;
+var WasmRuntime, koffiState, NativeRuntime, SAME_VIEW_OK, ABI_VERSION, ABI;
 var init_abi = __esm({
-  "src/abi.ts"() {
+  "typescript/src/abi.ts"() {
     "use strict";
     init_types();
     init_errors();
@@ -1348,6 +1497,7 @@ var init_abi = __esm({
         }
       }
     };
+    SAME_VIEW_OK = /* @__PURE__ */ new Set(["axpy", "axpby", "copy", "swap", "sparse_factor_solve"]);
     ABI_VERSION = 4;
     ABI = class {
       runtime;
@@ -1382,6 +1532,14 @@ var init_abi = __esm({
           }
           return arg;
         });
+        const maxSize = this.runtime.isWasm ? 4294967295 : Number.MAX_SAFE_INTEGER;
+        for (const arg of prepared) {
+          if (arg.kind === "size" && !(Number.isSafeInteger(arg.value) && arg.value >= 0 && arg.value <= maxSize))
+            throw new InvalidArgument(
+              `${name}: size argument must be a non-negative integer, got ${String(arg.value)}`
+            );
+        }
+        checkNoAliasing(name, tag, prepared);
         return this.runtime.invoke(tag, name, prepared, ret);
       }
       call(tag, name, args, ret = "i32") {
@@ -1534,7 +1692,7 @@ var init_abi = __esm({
   }
 });
 
-// src/index.ts
+// typescript/src/index.ts
 var index_exports = {};
 __export(index_exports, {
   BLAS: () => BLAS,
@@ -1607,18 +1765,20 @@ __export(index_exports, {
 });
 module.exports = __toCommonJS(index_exports);
 
-// src/jabr.ts
+// typescript/src/jabr.ts
 init_abi();
 init_errors();
 init_types();
 
-// src/matrix.ts
+// typescript/src/matrix.ts
 init_types();
 init_errors();
 function layoutCode(layout) {
-  const v = String(layout ?? "").toLowerCase();
+  if (layout === void 0) return 0;
+  const v = String(layout).trim().toLowerCase();
   if (v === "col" || v === "column" || v === "c" || v === "colmajor" || v === "1") return 1;
-  return 0;
+  if (v === "row" || v === "r" || v === "rowmajor" || v === "0") return 0;
+  throw new InvalidArgument(`invalid layout ${String(layout)}: use "row" or "col"`);
 }
 function oppositeLayout(layout) {
   return layout === 0 ? 1 : 0;
@@ -1927,6 +2087,11 @@ function isFlatTypedArray(value) {
 function isFlatNumericArray(value) {
   return Array.isArray(value) && (value.length === 0 || typeof value[0] === "number");
 }
+var DENSE_OPTION_KEYS = ["dtype", "ld", "data", "offset", "layout", "copy"];
+function denseOptions(opts, target) {
+  checkOptions(opts, DENSE_OPTION_KEYS, target.constructor.name);
+  return opts ?? {};
+}
 function initMatrix(target, forcedLayout, args) {
   const opts = {};
   let rows;
@@ -1940,7 +2105,7 @@ function initMatrix(target, forcedLayout, args) {
   if (typeof first === "number") {
     rows = first;
     cols = Number(args[1]);
-    Object.assign(opts, args[2] ?? {});
+    Object.assign(opts, denseOptions(args[2], target));
     if (opts.layout !== void 0) layout = layoutCode(opts.layout);
     dtype = opts.dtype ?? "f64";
     checkDtype(dtype);
@@ -1963,7 +2128,7 @@ function initMatrix(target, forcedLayout, args) {
     const raw = first;
     rows = args[1];
     cols = args[2];
-    Object.assign(opts, args[3] ?? {});
+    Object.assign(opts, denseOptions(args[3], target));
     if (opts.layout !== void 0) layout = layoutCode(opts.layout);
     dtype = opts.dtype ?? (raw instanceof Float32Array ? "f32" : "f64");
     checkDtype(dtype);
@@ -1988,7 +2153,7 @@ function initMatrix(target, forcedLayout, args) {
   } else if (isFlatNumericArray(first) && typeof args[1] === "number" && typeof args[2] === "number") {
     rows = args[1];
     cols = args[2];
-    Object.assign(opts, args[3] ?? {});
+    Object.assign(opts, denseOptions(args[3], target));
     if (opts.layout !== void 0) layout = layoutCode(opts.layout);
     dtype = opts.dtype ?? "f64";
     checkDtype(dtype);
@@ -2008,7 +2173,7 @@ function initMatrix(target, forcedLayout, args) {
     for (let i = 0; i < required; i++) data[i] = Number(first[i]);
   } else if (Array.isArray(first) || ArrayBuffer.isView(first)) {
     const source = first;
-    Object.assign(opts, args[1] ?? {});
+    Object.assign(opts, denseOptions(args[1], target));
     if (opts.layout !== void 0) layout = layoutCode(opts.layout);
     [rows, cols] = nestedShape(source);
     dtype = opts.dtype ?? inferDtypeFromNested(source);
@@ -2042,7 +2207,7 @@ function initMatrix(target, forcedLayout, args) {
     const src = first;
     rows = src.rows;
     cols = src.cols;
-    Object.assign(opts, args[1] ?? {});
+    Object.assign(opts, denseOptions(args[1], target));
     if (opts.layout !== void 0) layout = layoutCode(opts.layout);
     dtype = opts.dtype ?? src.dtype;
     checkDtype(dtype);
@@ -2624,11 +2789,11 @@ function copyAsDtypeVector(src, dtype, owner) {
   return out;
 }
 
-// src/blas.ts
+// typescript/src/blas.ts
 init_types();
 init_errors();
 
-// src/packed.ts
+// typescript/src/packed.ts
 init_types();
 init_errors();
 function packedLength(n) {
@@ -2702,13 +2867,28 @@ var PackedMatrix = class _PackedMatrix extends MatrixLike {
   layout = 0;
   constructor(kind, source, options = {}) {
     super();
+    const what = kind === "sym" ? "packedSymmetric" : kind === "herm" ? "packedHermitian" : "packedTriangular";
+    checkOptions(
+      options,
+      ["dtype", "uplo", "upper", "data", "n", "offset", ...kind === "tri" ? ["unit"] : []],
+      what
+    );
+    options = options ?? {};
     this._herm = kind === "herm";
     this._tri = kind === "tri";
     const packedSource = source instanceof _PackedMatrix ? source : null;
-    const upper = options.upper !== void 0 ? options.upper : options.uplo !== void 0 ? typeof options.uplo === "boolean" ? options.uplo : String(options.uplo).toUpperCase() !== "L" : packedSource?.isUpper ?? true;
+    const upperOpt = boolOpt(options.upper, void 0, `${what}: upper`);
+    const uploOpt = options.uplo === void 0 ? void 0 : normalizeUplo(options.uplo) === "U";
+    if (upperOpt !== void 0 && uploOpt !== void 0 && upperOpt !== uploOpt)
+      throw new InvalidArgument(
+        `${what}: contradictory uplo=${String(options.uplo)} and upper=${String(upperOpt)}`
+      );
+    const upper = upperOpt ?? uploOpt ?? packedSource?.isUpper ?? true;
     this.isUpper = upper;
-    this.unit = Boolean(
-      options.unit ?? (this._tri && packedSource?._tri ? packedSource.unit : false)
+    this.unit = boolOpt(
+      options.unit,
+      this._tri && packedSource?._tri ? packedSource.unit : false,
+      `${what}: unit`
     );
     const dtype = options.dtype ?? inferPackedDtype(source, options);
     if (dtype !== "f32" && dtype !== "f64" && dtype !== "c32" && dtype !== "c64") {
@@ -2942,8 +3122,21 @@ function rankUpdate(owner, P, x, yOrOptions, maybeOptions) {
     y = yOrOptions;
     opts = isScalarArg(maybeOptions) ? { alpha: maybeOptions } : maybeOptions ?? {};
   }
+  checkOptions(opts, ["alpha"], "rankUpdate");
+  opts = opts ?? {};
+  if (P._kind() === "packed-tri")
+    throw new InvalidArgument(
+      "rankUpdate needs a packed symmetric or Hermitian matrix; a triangular matrix plus a symmetric update is not triangular"
+    );
   const dtype = P.dtype;
   const tag = dtype;
+  for (const v of y === null || y === void 0 ? [x] : [x, y]) {
+    const vdt = isJabrVector(v) ? v.dtype : v instanceof Float64Array ? "f64" : v instanceof Float32Array ? "f32" : void 0;
+    if (vdt !== void 0 && promoteDtype(dtype, vdt) !== dtype)
+      throw new InvalidArgument(
+        `rankUpdate: P has dtype ${dtype} but the vector has dtype ${vdt}; P is updated in place and Jabr never narrows. Use P of dtype ${promoteDtype(dtype, vdt)} (or convert the vector explicitly)`
+      );
+  }
   const xv = owner._toVector(x, dtype);
   if (xv.length !== P.n)
     throw new DimensionMismatch(
@@ -2956,6 +3149,8 @@ function rankUpdate(owner, P, x, yOrOptions, maybeOptions) {
       throw new DimensionMismatch(`rankUpdate: second vector length ${yv.length} != ${P.n}`);
   }
   const alpha = opts.alpha ?? (isComplex(dtype) ? { re: 1, im: 0 } : 1);
+  if (!yv && P._herm && isComplexValue(alpha) && toComplex(alpha).im !== 0)
+    throw new InvalidArgument("rankUpdate: a Hermitian rank-1 update (HPR) needs a real alpha");
   const tagArg = tag;
   if (yv) {
     owner._abi.callStatus(
@@ -2992,7 +3187,7 @@ function rankUpdate(owner, P, x, yOrOptions, maybeOptions) {
   return P;
 }
 
-// src/blas.ts
+// typescript/src/blas.ts
 function parseOp(value, fallback = "N") {
   if (value === void 0) return fallback;
   if (typeof value === "boolean") return value ? "T" : "N";
@@ -3014,6 +3209,29 @@ function parseUplo(value, fallback = "U") {
   }
   throw new InvalidArgument(`invalid uplo ${String(value)}`);
 }
+function uploOf(opts, what, fallback = "U") {
+  const upper = boolOpt(opts.upper, void 0, `${what}: upper`);
+  if (upper === void 0) return parseUplo(opts.uplo, fallback);
+  const fromUpper = upper ? "U" : "L";
+  if (opts.uplo !== void 0 && parseUplo(opts.uplo) !== fromUpper)
+    throw new InvalidArgument(
+      `${what}: contradictory uplo=${String(opts.uplo)} and upper=${String(upper)}`
+    );
+  return fromUpper;
+}
+function parseSide(value) {
+  if (value === void 0) return "L";
+  if (typeof value === "string") {
+    const v = value.trim().toUpperCase();
+    if (v === "L" || v === "LEFT") return "L";
+    if (v === "R" || v === "RIGHT") return "R";
+  }
+  throw new InvalidArgument(`invalid side ${String(value)}: use "L" or "R"`);
+}
+var UPLO_KEYS = ["uplo", "upper"];
+var TRI_V_KEYS = [...UPLO_KEYS, "transa", "trans", "diag"];
+var PACKED_KEYS = ["dtype", "n", "size", ...UPLO_KEYS, "herm", "unit"];
+var SPMM_KEYS = [...PACKED_KEYS, "side", "beta", "conj_a"];
 function parseDiag(value, fallback = "N") {
   if (value === void 0) return fallback;
   if (typeof value === "boolean") return value ? "U" : "N";
@@ -3094,10 +3312,20 @@ var BLAS = class {
     }
     return this.vec(x, tag);
   }
-  /** A matrix operand BLAS updates in place (see inplaceVec). */
+  /**
+   * A matrix operand BLAS updates in place (see inplaceVec). A dense matrix or
+   * transposed dense view is written directly; a structured view (triangular,
+   * symmetric) would be materialized into a copy the caller never sees, so it
+   * throws. (A nested array gets fresh storage, returned as the result.)
+   */
   inplaceMat(A, tag, name, what) {
-    if (isMatrixLike(A) && A.dtype !== tag) throw inplaceDtypeError(name, what, A.dtype, tag);
-    return this.mat(A, tag);
+    if (!isMatrixLike(A)) return this.mat(A, tag);
+    if (A.dtype !== tag) throw inplaceDtypeError(name, what, A.dtype, tag);
+    if (A._kind() !== "dense")
+      throw new InvalidArgument(
+        `${name}: ${what} is updated in place, but a ${A._kind()} view has no dense storage to write and Jabr never updates a hidden copy; pass the underlying dense matrix`
+      );
+    return A;
   }
   checkVec(v, what) {
     if (v.inc === 0 && v.length > 0)
@@ -3424,21 +3652,34 @@ var BLAS = class {
     return M;
   }
   symv(A, x, opts = {}) {
-    const upper = parseUplo(opts.uplo ?? opts.upper, "U") === "U";
-    const herm = opts.herm ?? false;
+    checkOptions(opts, [...UPLO_KEYS, "herm", "alpha", "beta", "y"], "symv");
+    opts = opts ?? {};
+    const upper = uploOf(opts, "symv") === "U";
+    const herm = boolOpt(opts.herm, void 0, "symv: herm");
     const alpha = opts.alpha ?? 1;
     const beta = opts.beta ?? 0;
     return this._symv(A, x, upper, herm, false, alpha, beta, opts.y);
   }
   hemv(A, x, opts = {}) {
-    const upper = parseUplo(opts.uplo ?? opts.upper, "U") === "U";
+    checkOptions(opts, [...UPLO_KEYS, "alpha", "beta", "y"], "hemv");
+    opts = opts ?? {};
+    const upper = uploOf(opts, "hemv") === "U";
     const alpha = opts.alpha ?? 1;
     const beta = opts.beta ?? 0;
     return this._symv(A, x, upper, true, false, alpha, beta, opts.y);
   }
-  _symv(A, x, upper, herm, conjA, alpha, beta, y) {
+  _symv(A, x, upper, hermOpt, conjA, alpha, beta, y) {
     let tag = promoteDtype(this.mdt(A), this.vdt(x));
     if (y !== void 0) tag = promoteDtype(tag, this.vdt(y));
+    let herm = hermOpt ?? false;
+    if (isMatrixLike(A) && A._kind() === "sym") {
+      const viewHerm = Boolean(A.isHermitian);
+      if (isComplex(tag) && hermOpt !== void 0 && hermOpt !== viewHerm)
+        throw new InvalidArgument(
+          `${hermOpt ? "hemv" : "symv"}: herm=${hermOpt} contradicts the ${viewHerm ? "Hermitian" : "complex symmetric"} view`
+        );
+      herm = viewHerm;
+    }
     const M = this.mat(A, tag);
     const xv = this.vec(x, tag);
     if (M.rows !== M.cols)
@@ -3473,9 +3714,23 @@ var BLAS = class {
     return this._trv("trsv", A, x, opts);
   }
   _trv(name, A, x, opts) {
-    const upper = parseUplo(opts.uplo ?? opts.upper, "U") === "U";
+    checkOptions(opts, TRI_V_KEYS, name);
+    opts = opts ?? {};
+    let upper = uploOf(opts, name) === "U";
     const op = parseOp(opts.transa ?? opts.trans, "N");
-    const unit = parseDiag(opts.diag, "N") === "U";
+    let unit = parseDiag(opts.diag, "N") === "U";
+    if (isMatrixLike(A) && A._kind() === "tri") {
+      const view = A;
+      const viewUpper = Boolean(view.isUpper);
+      if ((opts.uplo !== void 0 || opts.upper !== void 0) && upper !== viewUpper)
+        throw new InvalidArgument(
+          `${name}: uplo contradicts the ${viewUpper ? "upper" : "lower"} triangular view`
+        );
+      if (opts.diag !== void 0 && !unit && view.unit)
+        throw new InvalidArgument(`${name}: diag="N" contradicts the unit-diagonal view`);
+      upper = viewUpper;
+      unit = unit || Boolean(view.unit);
+    }
     const tag = promoteDtype(this.mdt(A), this.vdt(x));
     const M = this.mat(A, tag);
     const xv = this.inplaceVec(x, tag, name, "x");
@@ -3504,7 +3759,9 @@ var BLAS = class {
     return this._syr(A, alpha, x, opts, true);
   }
   _syr(A, alpha, x, opts, herm) {
-    const upper = parseUplo(opts.uplo ?? opts.upper, "U") === "U";
+    checkOptions(opts, UPLO_KEYS, herm ? "her" : "syr");
+    opts = opts ?? {};
+    const upper = uploOf(opts, herm ? "her" : "syr") === "U";
     const tag = promoteDtype(this.mdt(A), this.vdt(x));
     const M = this.inplaceMat(A, tag, herm ? "her" : "syr", "A");
     const xv = this.vec(x, tag);
@@ -3532,7 +3789,9 @@ var BLAS = class {
     return this._syr2(A, alpha, x, y, opts, true);
   }
   _syr2(A, alpha, x, y, opts, herm) {
-    const upper = parseUplo(opts.uplo ?? opts.upper, "U") === "U";
+    checkOptions(opts, UPLO_KEYS, herm ? "her2" : "syr2");
+    opts = opts ?? {};
+    const upper = uploOf(opts, herm ? "her2" : "syr2") === "U";
     const tag = promoteDtype(promoteDtype(this.mdt(A), this.vdt(x)), this.vdt(y));
     const M = this.inplaceMat(A, tag, herm ? "her2" : "syr2", "A");
     const xv = this.vec(x, tag);
@@ -3586,8 +3845,11 @@ var BLAS = class {
     return yv;
   }
   sbmv(alpha, ab, k, x, opts = {}) {
-    const upper = parseUplo(opts.uplo ?? opts.upper, "U") === "U";
-    const herm = Boolean(opts.herm);
+    checkOptions(opts, [...UPLO_KEYS, "herm", "beta", "y", "conj_a"], "sbmv");
+    opts = opts ?? {};
+    const upper = uploOf(opts, "sbmv") === "U";
+    const herm = boolOpt(opts.herm, false, "sbmv: herm");
+    const conjA = boolOpt(opts.conj_a, false, "sbmv: conj_a");
     const beta = opts.beta ?? 0;
     let tag = promoteDtype(this.mdt(ab), this.vdt(x));
     if (opts.y !== void 0) tag = promoteDtype(tag, this.vdt(opts.y));
@@ -3604,7 +3866,7 @@ var BLAS = class {
         { kind: "size", value: k },
         { kind: "int", value: upper ? 1 : 0 },
         { kind: "int", value: herm ? 1 : 0 },
-        { kind: "int", value: opts.conj_a ? 1 : 0 },
+        { kind: "int", value: conjA ? 1 : 0 },
         { kind: "vec", value: xv._vecRef() },
         { kind: "vec", value: yv._vecRef(), dir: opts.y === void 0 ? "out" : "inout" },
         { kind: "scalar", value: alpha, tag: AB.dtype },
@@ -3616,7 +3878,10 @@ var BLAS = class {
     return yv;
   }
   spmv(alpha, P, x, opts = {}) {
-    const info = packedStorageInfo(P, opts);
+    checkOptions(opts, [...PACKED_KEYS, "beta", "y", "conj_a"], "spmv");
+    opts = opts ?? {};
+    const info = packedStorageInfo(P, opts, "spmv");
+    const conjA = boolOpt(opts.conj_a, false, "spmv: conj_a");
     let tag = promoteDtype(info.tag, this.vdt(x));
     if (opts.y !== void 0) tag = promoteDtype(tag, this.vdt(opts.y));
     const storage = tag === info.tag ? info.storage : promotePackedStorage(info.storage, info.tag, tag, info.count);
@@ -3633,7 +3898,7 @@ var BLAS = class {
         { kind: "size", value: info.n },
         { kind: "int", value: info.upper ? 1 : 0 },
         { kind: "int", value: info.herm ? 1 : 0 },
-        { kind: "int", value: opts.conj_a ? 1 : 0 },
+        { kind: "int", value: conjA ? 1 : 0 },
         { kind: "vec", value: xv._vecRef() },
         { kind: "vec", value: yv._vecRef(), dir: opts.y === void 0 ? "out" : "inout" },
         { kind: "scalar", value: alpha, tag },
@@ -3658,7 +3923,9 @@ var BLAS = class {
     return xv;
   }
   _tbm(name, ab, k, x, opts) {
-    const upper = parseUplo(opts.uplo ?? opts.upper, "U") === "U";
+    checkOptions(opts, TRI_V_KEYS, name);
+    opts = opts ?? {};
+    const upper = uploOf(opts, name) === "U";
     const op = parseOp(opts.transa ?? opts.trans, "N");
     const unit = parseDiag(opts.diag, "N") === "U";
     const tag = promoteDtype(this.mdt(ab), this.vdt(x));
@@ -3687,7 +3954,9 @@ var BLAS = class {
     return this._scaleResult(alpha, this._tpm("tpsv", P, x, opts));
   }
   _tpm(name, P, x, opts) {
-    const info = packedStorageInfo(P, opts);
+    checkOptions(opts, [...PACKED_KEYS, "transa", "trans", "diag"], name);
+    opts = opts ?? {};
+    const info = packedStorageInfo(P, opts, name);
     const tag = promoteDtype(info.tag, this.vdt(x));
     const storage = tag === info.tag ? info.storage : promotePackedStorage(info.storage, info.tag, tag, info.count);
     const op = parseOp(opts.transa ?? opts.trans, "N");
@@ -3713,10 +3982,12 @@ var BLAS = class {
     return xv;
   }
   spmm(alpha, P, B, opts = {}) {
-    const info = packedStorageInfo(P, opts);
+    checkOptions(opts, SPMM_KEYS, "spmm");
+    opts = opts ?? {};
+    const info = packedStorageInfo(P, opts, "spmm");
     const tag = info.tag;
     const Bm = this.mat(B, tag);
-    const left = String(opts.side ?? "L").toUpperCase() !== "R";
+    const left = parseSide(opts.side) === "L";
     const rows = left ? info.n : Bm.rows;
     const cols = left ? Bm.cols : info.n;
     const C = this.owner.zeros(rows, cols, { dtype: tag });
@@ -3724,11 +3995,16 @@ var BLAS = class {
     return C;
   }
   spmmInto(C, alpha, P, B, opts = {}) {
-    const info = packedStorageInfo(P, opts);
+    checkOptions(opts, SPMM_KEYS, "spmmInto");
+    opts = opts ?? {};
+    const info = packedStorageInfo(P, opts, "spmmInto");
     const tag = info.tag;
+    if (!isMatrixLike(C)) throw new InvalidArgument("spmmInto: C must be a dense matrix");
+    this.inplaceMat(C, tag, "spmmInto", "C");
     const Bm = this.mat(B, tag);
     const beta = opts.beta ?? 0;
-    const left = String(opts.side ?? "L").toUpperCase() !== "R";
+    const left = parseSide(opts.side) === "L";
+    const conjA = boolOpt(opts.conj_a, false, "spmmInto: conj_a");
     this.owner._abi.callStatus(
       tag,
       "spmm",
@@ -3737,7 +4013,7 @@ var BLAS = class {
         { kind: "size", value: info.n },
         { kind: "int", value: info.upper ? 1 : 0 },
         { kind: "int", value: info.herm ? 1 : 0 },
-        { kind: "int", value: opts.conj_a ? 1 : 0 },
+        { kind: "int", value: conjA ? 1 : 0 },
         { kind: "mat", value: plainDenseRef(Bm, "blas") },
         { kind: "mat", value: plainDenseRef(C, "blas", true), dir: "inout" },
         { kind: "scalar", value: alpha, tag },
@@ -3756,10 +4032,12 @@ var BLAS = class {
     return this._tpmm("tpsm", alpha, P, X, opts);
   }
   _tpmm(name, alpha, P, X, opts) {
-    const info = packedStorageInfo(P, opts);
+    checkOptions(opts, [...PACKED_KEYS, "side", "diag", "transa", "trans"], name);
+    opts = opts ?? {};
+    const info = packedStorageInfo(P, opts, name);
     const tag = info.tag;
-    const Xm = this.mat(X, tag);
-    const left = String(opts.side ?? "L").toUpperCase() !== "R";
+    const Xm = this.inplaceMat(X, tag, name, "X");
+    const left = parseSide(opts.side) === "L";
     const unit = parseDiag(opts.diag, "N") === "U" || info.unit;
     this.owner._abi.callStatus(
       tag,
@@ -3780,13 +4058,15 @@ var BLAS = class {
     return Xm;
   }
   gemmt(opA, opB, alpha, A, B, beta = 0, opts = {}) {
+    checkOptions(opts, UPLO_KEYS, "gemmt");
+    opts = opts ?? {};
     const Am = applyOp(this.mat(A), parseOp(opA, "N"));
     const Bm = applyOp(this.mat(B), parseOp(opB, "N"));
     const C = this.owner.zeros(Am.rows, Am.rows, { dtype: promoteDtype(Am.dtype, Bm.dtype) });
     this.owner.gemmtInto(C, Am, Bm, {
       alpha,
       beta,
-      uplo: parseUplo(opts.uplo ?? opts.upper, "U")
+      uplo: uploOf(opts, "gemmt")
     });
     return C;
   }
@@ -3816,7 +4096,12 @@ var BLAS = class {
       dtype: promoteDtype(Am.dtype, Bm.dtype),
       layout: Bm.layout === 0 ? "row" : "col"
     });
-    this.owner.symmInto(C, Am.symmetric(S), Bm, { side: left ? "L" : "R", uplo: S, alpha, beta });
+    this.owner.symmInto(C, isSymView(A) ? A : Am.symmetric(S), Bm, {
+      side: left ? "L" : "R",
+      uplo: S,
+      alpha,
+      beta
+    });
     return C;
   }
   hemm(side, uplo, alpha, A, B, beta = 0) {
@@ -3831,7 +4116,12 @@ var BLAS = class {
       dtype: promoteDtype(Am.dtype, Bm.dtype),
       layout: Bm.layout === 0 ? "row" : "col"
     });
-    this.owner.hemmInto(C, Am.hermitian(S), Bm, { side: left ? "L" : "R", uplo: S, alpha, beta });
+    this.owner.hemmInto(C, isSymView(A) ? A : Am.hermitian(S), Bm, {
+      side: left ? "L" : "R",
+      uplo: S,
+      alpha,
+      beta
+    });
     return C;
   }
   syrk(uplo, trans, alpha, A, beta = 0) {
@@ -3892,7 +4182,7 @@ var BLAS = class {
   }
   trmm(side, uplo, transa, diag, alpha, A, B) {
     const left = String(side).toUpperCase() !== "R";
-    const Aview = parseUplo(uplo, "U") === "U" ? this.mat(A).upper() : this.mat(A).lower();
+    const Aview = isMatrixLike(A) && A._kind() === "tri" ? A : parseUplo(uplo, "U") === "U" ? this.mat(A).upper() : this.mat(A).lower();
     return left ? this.owner.trmm(Aview, this.mat(B), {
       side: "L",
       uplo: parseUplo(uplo, "U"),
@@ -3909,7 +4199,7 @@ var BLAS = class {
   }
   trsm(side, uplo, transa, diag, alpha, A, B) {
     const left = String(side).toUpperCase() !== "R";
-    const Aview = parseUplo(uplo, "U") === "U" ? this.mat(A).upper() : this.mat(A).lower();
+    const Aview = isMatrixLike(A) && A._kind() === "tri" ? A : parseUplo(uplo, "U") === "U" ? this.mat(A).upper() : this.mat(A).lower();
     return left ? this.owner.trsm(Aview, this.mat(B), {
       side: "L",
       uplo: parseUplo(uplo, "U"),
@@ -3925,9 +4215,32 @@ var BLAS = class {
     });
   }
 };
-function packedStorageInfo(P, opts = {}) {
+function isSymView(A) {
+  return isMatrixLike(A) && A._kind() === "sym";
+}
+function packedStorageInfo(P, opts, what) {
   if (P && P._kind && String(P._kind()).startsWith("packed") && typeof P.storage === "function") {
     const n = P.n ?? P.rows;
+    const own = {
+      n,
+      size: n,
+      dtype: P.dtype,
+      herm: P._herm ?? String(P._kind()) === "packed-herm",
+      unit: P.unit ?? false
+    };
+    for (const key of Object.keys(own)) {
+      if (opts[key] !== void 0 && opts[key] !== own[key])
+        throw new InvalidArgument(
+          `${what}: option ${key}=${String(opts[key])} contradicts the packed matrix (${key}=${String(own[key])})`
+        );
+    }
+    if (opts.uplo !== void 0 || opts.upper !== void 0) {
+      const isUpper = P.isUpper ?? true;
+      if (uploOf(opts, what) === "U" !== isUpper)
+        throw new InvalidArgument(
+          `${what}: option uplo contradicts the packed matrix's ${isUpper ? "upper" : "lower"} triangle`
+        );
+    }
     const count = packedLength(n);
     const storage = P.storage();
     const needed = count * components(P.dtype);
@@ -3948,6 +4261,8 @@ function packedStorageInfo(P, opts = {}) {
   if (P instanceof Float32Array || P instanceof Float64Array || Array.isArray(P)) {
     const tag = opts.dtype ?? (P instanceof Float32Array ? "f32" : Array.isArray(P) && P.some((v) => typeof v !== "number") ? "c64" : "f64");
     if (Array.isArray(P)) P = packedDataFromArray(P, tag);
+    if (opts.n !== void 0 && opts.size !== void 0 && opts.n !== opts.size)
+      throw new InvalidArgument(`${what}: contradictory n=${opts.n} and size=${opts.size}`);
     const n = opts.n ?? opts.size;
     if (!Number.isInteger(n) || n < 0)
       throw new InvalidArgument("packed BLAS call requires { n } with a flat buffer");
@@ -3968,9 +4283,9 @@ function packedStorageInfo(P, opts = {}) {
       storage: P,
       n,
       count,
-      upper: parseUplo(opts.uplo ?? opts.upper, "U") === "U",
-      herm: Boolean(opts.herm),
-      unit: Boolean(opts.unit)
+      upper: uploOf(opts, what) === "U",
+      herm: boolOpt(opts.herm, false, `${what}: herm`),
+      unit: boolOpt(opts.unit, false, `${what}: unit`)
     };
   }
   throw new InvalidArgument("expected a packed matrix or flat packed buffer");
@@ -3986,9 +4301,11 @@ function createBLAS(owner) {
   return blas;
 }
 
-// src/numpy.ts
+// typescript/src/numpy.ts
 init_types();
 init_errors();
+var WS_KEYS = ["threads", "ws", "workspace"];
+var withWs = (...keys) => [...keys, ...WS_KEYS];
 var isTyped = (x) => x instanceof Float32Array || x instanceof Float64Array || x instanceof Int32Array || x instanceof Uint32Array || x instanceof Int8Array || x instanceof Uint8Array || x instanceof Uint16Array || x instanceof BigInt64Array || x instanceof BigUint64Array;
 function isScalar(x) {
   if (typeof x === "number") return true;
@@ -4074,13 +4391,20 @@ var NumpyLinalgAPI = class {
   norm(x, ord = null, axis = null, keepdims = false) {
     if (ord && typeof ord === "object" && !Array.isArray(ord)) {
       const o = ord;
-      return computeNorm(this.owner, x, o.ord ?? null, o.axis ?? null, Boolean(o.keepdims));
+      checkOptions(o, ["ord", "axis", "keepdims"], "norm");
+      const kd = boolOpt(o.keepdims, false, "norm: keepdims");
+      return computeNorm(this.owner, x, o.ord ?? null, o.axis ?? null, kd);
     }
-    return computeNorm(this.owner, x, ord, axis, keepdims);
+    return computeNorm(this.owner, x, ord, axis, boolOpt(keepdims, false, "norm: keepdims"));
   }
   solve(a, b, opts = {}) {
+    checkOptions(opts, withWs("trans", "assume_a", "assumeA", "lower", "check"), "solve");
+    opts = opts ?? {};
     const owner = this.owner;
-    const Am = this._matrixOperand(a);
+    const op = solveTrans(opts.trans ?? "N");
+    const Araw = this._matrixOperand(a);
+    const Am = op === "T" ? Araw.transpose() : op === "C" ? Araw.adjoint() : op === "J" ? Araw.conj() : Araw;
+    const flip = op === "T" || op === "C";
     const bIsVector = isVectorLike(owner, b) || isJabrVector(b);
     let B;
     if (bIsVector) B = owner._toVector(b, void 0);
@@ -4091,7 +4415,8 @@ var NumpyLinalgAPI = class {
     if (A.rows !== A.cols)
       throw new DimensionMismatch(`solve requires a square matrix, got ${A.rows}\xD7${A.cols}`);
     const assume = opts.assume_a ?? opts.assumeA ?? null;
-    const check = opts.check ?? true;
+    const check = boolOpt(opts.check, true, "solve: check");
+    const lowerOpt = boolOpt(opts.lower, false, "solve: lower");
     const threads = opts.threads;
     const ws = opts.ws ?? opts.workspace;
     let F;
@@ -4100,10 +4425,10 @@ var NumpyLinalgAPI = class {
     } else if (["pos", "spd", "positive", "positive definite", "cholesky"].includes(
       String(assume).toLowerCase()
     )) {
-      const lower = opts.lower ?? false;
+      const lower = lowerOpt !== flip;
       F = owner.cholesky(A, { uplo: lower ? "L" : "U", check, threads, ws });
     } else if (["sym", "symmetric", "her", "hermitian"].includes(String(assume).toLowerCase())) {
-      const uplo = opts.lower ?? false ? "L" : "U";
+      const uplo = lowerOpt !== flip ? "L" : "U";
       const her = String(assume).toLowerCase().startsWith("her");
       const S = her ? A.hermitian(uplo) : A.symmetric(uplo);
       F = owner.ldlt(S, { uplo, check, threads, ws });
@@ -4117,16 +4442,17 @@ var NumpyLinalgAPI = class {
     return rowMajorCopy(owner, sol);
   }
   inv(a, opts = {}) {
+    checkOptions(opts, withWs("check", "dtype"), "inv");
+    opts = opts ?? {};
     const owner = this.owner;
     const A = this._matrixOperand(a);
     if (A.rows !== A.cols)
       throw new DimensionMismatch(`inv requires a square matrix, got ${A.rows}\xD7${A.cols}`);
-    const dtype = opts.dtype ? opts.dtype : A.dtype;
-    const tag = promoteDtype(A.dtype, dtype);
+    const tag = opts.dtype ?? A.dtype;
     const M = A.dtype === tag ? A : copyAsDtypeMatrix(A, tag, owner);
     const I = owner.eye(M.rows, { dtype: tag });
     const F = owner.lu(M, {
-      check: opts.check ?? true,
+      check: boolOpt(opts.check, true, "inv: check"),
       threads: opts.threads,
       ws: opts.ws ?? opts.workspace
     });
@@ -4134,18 +4460,30 @@ var NumpyLinalgAPI = class {
     return rowMajorCopy(owner, sol);
   }
   det(a, opts = {}) {
+    checkOptions(opts, withWs("check"), "det");
+    opts = opts ?? {};
     const owner = this.owner;
     const A = this._matrixOperand(a);
     if (A.rows !== A.cols)
       throw new DimensionMismatch(`det requires a square matrix, got ${A.rows}\xD7${A.cols}`);
-    return owner.lu(A, { check: opts.check ?? false, threads: opts.threads, ws: opts.ws ?? opts.workspace }).det();
+    return owner.lu(A, {
+      check: boolOpt(opts.check, false, "det: check"),
+      threads: opts.threads,
+      ws: opts.ws ?? opts.workspace
+    }).det();
   }
   slogdet(a, opts = {}) {
+    checkOptions(opts, withWs("check"), "slogdet");
+    opts = opts ?? {};
     const owner = this.owner;
     const A = this._matrixOperand(a);
     if (A.rows !== A.cols)
       throw new DimensionMismatch(`slogdet requires a square matrix, got ${A.rows}\xD7${A.cols}`);
-    const F = owner.lu(A, { check: false, threads: opts.threads, ws: opts.ws ?? opts.workspace });
+    const F = owner.lu(A, {
+      check: boolOpt(opts.check, false, "slogdet: check"),
+      threads: opts.threads,
+      ws: opts.ws ?? opts.workspace
+    });
     const n = A.rows;
     const tag = A.dtype;
     let logabs = 0;
@@ -4177,17 +4515,23 @@ var NumpyLinalgAPI = class {
     return [isComplex(tag) ? sign : Number(sign.re ?? sign), logabs];
   }
   cholesky(a, opts = {}) {
+    checkOptions(opts, withWs("upper", "lower", "uplo", "check"), "cholesky");
+    opts = opts ?? {};
     const owner = this.owner;
     const A = this._matrixOperand(a);
     if (A.rows !== A.cols)
       throw new DimensionMismatch(
         `cholesky requires a square matrix, got ${A.rows}\xD7${A.cols}`
       );
-    const lower = opts.lower ?? true;
+    const upperOpt = boolOption(opts.upper, void 0, "cholesky: upper");
+    const lowerOpt = boolOption(opts.lower, void 0, "cholesky: lower");
+    if (upperOpt !== void 0 && lowerOpt !== void 0 && upperOpt === lowerOpt)
+      throw new InvalidArgument(`cholesky: contradictory lower=${lowerOpt} and upper=${upperOpt}`);
+    const lower = upperOpt !== void 0 ? !upperOpt : lowerOpt ?? true;
     const uplo = opts.uplo ?? "U";
     const F = owner.cholesky(A, {
       uplo,
-      check: opts.check ?? true,
+      check: boolOpt(opts.check, true, "cholesky: check"),
       threads: opts.threads,
       ws: opts.ws ?? opts.workspace
     });
@@ -4195,13 +4539,16 @@ var NumpyLinalgAPI = class {
     return rowMajorCopy(owner, out);
   }
   qr(a, opts = {}) {
+    if (typeof opts === "string") opts = { mode: opts };
+    checkOptions(opts, withWs("mode", "pivot"), "qr");
+    opts = opts ?? {};
     const owner = this.owner;
     const A = this._matrixOperand(a);
     const mode = opts.mode ?? "reduced";
     if (!["reduced", "complete", "r"].includes(mode)) {
       throw new InvalidArgument("qr mode must be 'reduced', 'complete' or 'r'");
     }
-    const pivot = Boolean(opts.pivot);
+    const pivot = boolOpt(opts.pivot, false, "qr: pivot");
     const full = mode === "complete";
     const F = owner.qr(A, { pivot, full, threads: opts.threads, ws: opts.ws ?? opts.workspace });
     const m = A.rows;
@@ -4227,10 +4574,12 @@ var NumpyLinalgAPI = class {
     return pivot ? [Q, R, F.p] : [Q, R];
   }
   lu(a, opts = {}) {
+    checkOptions(opts, withWs("check"), "lu");
+    opts = opts ?? {};
     const owner = this.owner;
     const A = this._matrixOperand(a);
     const F = owner.lu(A, {
-      check: opts.check ?? true,
+      check: boolOpt(opts.check, true, "lu: check"),
       threads: opts.threads,
       ws: opts.ws ?? opts.workspace
     });
@@ -4243,19 +4592,31 @@ var NumpyLinalgAPI = class {
     return [P, L, U];
   }
   lq(a, opts = {}) {
+    checkOptions(opts, WS_KEYS, "lq");
+    opts = opts ?? {};
     const owner = this.owner;
     const A = this._matrixOperand(a);
     const F = owner.lq(A, { threads: opts.threads, ws: opts.ws ?? opts.workspace });
     return [rowMajorCopy(owner, F.L.copy()), rowMajorCopy(owner, F.Q.copy())];
   }
   ldlt(a, opts = {}) {
+    checkOptions(opts, withWs("uplo", "lower", "pivot", "check"), "ldlt");
+    opts = opts ?? {};
     const owner = this.owner;
     const A = this._matrixOperand(a);
-    const uplo = opts.uplo ?? (opts.lower ?? false ? "L" : "U");
+    const lowerOpt = boolOpt(opts.lower, void 0, "ldlt: lower");
+    if (opts.uplo !== void 0 && lowerOpt !== void 0) {
+      const fromUplo = normalizeUplo(opts.uplo) === "L";
+      if (fromUplo !== lowerOpt)
+        throw new InvalidArgument(
+          `ldlt: contradictory uplo=${String(opts.uplo)} and lower=${String(lowerOpt)}`
+        );
+    }
+    const uplo = opts.uplo ?? (lowerOpt ? "L" : "U");
     const F = owner.ldlt(A, {
       uplo,
       pivot: opts.pivot ?? true,
-      check: opts.check ?? true,
+      check: boolOpt(opts.check, true, "ldlt: check"),
       threads: opts.threads,
       ws: opts.ws ?? opts.workspace
     });
@@ -4267,15 +4628,30 @@ var NumpyLinalgAPI = class {
     return this.ldlt(a, opts);
   }
   solve_triangular(a, b, opts = {}) {
+    checkOptions(
+      opts,
+      withWs("lower", "trans", "transa", "unit_diagonal", "unitDiagonal", "diag"),
+      "solve_triangular"
+    );
+    opts = opts ?? {};
     const owner = this.owner;
     const A = this._matrixOperand(a);
     if (A.rows !== A.cols)
       throw new DimensionMismatch(
         `solve_triangular requires a square matrix, got ${A.rows}\xD7${A.cols}`
       );
-    const lower = opts.lower ?? false;
-    const trans = opts.trans ?? opts.transa ?? "N";
-    const unit = Boolean(opts.unit_diagonal ?? opts.unitDiagonal ?? opts.diag === "U");
+    const lowerOpt = boolOpt(opts.lower, void 0, "solve_triangular: lower");
+    const lower = lowerOpt ?? false;
+    const isTriView = A._kind() === "tri";
+    const trans = triangularTrans(opts.trans ?? opts.transa ?? "N");
+    const unitFlag = opts.unit_diagonal ?? opts.unitDiagonal;
+    const unitOpt = boolOpt(unitFlag, void 0, "solve_triangular: unit_diagonal");
+    const diagOpt = opts.diag === void 0 ? void 0 : normalizeDiag(opts.diag) === "U";
+    if (unitOpt !== void 0 && diagOpt !== void 0 && unitOpt !== diagOpt)
+      throw new InvalidArgument(
+        `solve_triangular: contradictory unit_diagonal=${unitOpt} and diag=${String(opts.diag)}`
+      );
+    const unit = unitOpt ?? diagOpt ?? false;
     const bIsVector = isVectorLike(owner, b) || isJabrVector(b);
     let Bm;
     if (bIsVector) {
@@ -4287,13 +4663,13 @@ var NumpyLinalgAPI = class {
       Bm = this._matrixOperand(b);
     }
     const tag = promoteDtype(A.dtype, Bm.dtype);
-    const Am = A.dtype === tag ? A : copyAsDtypeMatrix(A, tag, owner);
+    const Am = A.dtype === tag || isTriView ? A : copyAsDtypeMatrix(A, tag, owner);
     const Bc = Bm.dtype === tag ? Bm : copyAsDtypeMatrix(Bm, tag, owner);
     const result = owner.trsm(Am, Bc, {
       side: "L",
-      uplo: lower ? "L" : "U",
+      uplo: isTriView && lowerOpt === void 0 ? void 0 : lower ? "L" : "U",
       transa: trans,
-      diag: unit ? "U" : "N",
+      diag: isTriView && unitOpt === void 0 && diagOpt === void 0 ? void 0 : unit ? "U" : "N",
       threads: opts.threads,
       ws: opts.ws ?? opts.workspace
     });
@@ -4305,16 +4681,20 @@ var NumpyLinalgAPI = class {
     return rowMajorCopy(owner, result);
   }
   lu_factor(a, opts = {}) {
+    checkOptions(opts, withWs("check"), "lu_factor");
+    opts = opts ?? {};
     const owner = this.owner;
     const A = this._matrixOperand(a);
     const F = owner.lu(A, {
-      check: opts.check ?? true,
+      check: boolOpt(opts.check, true, "lu_factor: check"),
       threads: opts.threads,
       ws: opts.ws ?? opts.workspace
     });
     return [rowMajorCopy(owner, F.factors.copy()), F.ipiv.slice()];
   }
   lu_solve(luAndPiv, b, opts = {}) {
+    checkOptions(opts, withWs("trans", "transa"), "lu_solve");
+    opts = opts ?? {};
     const owner = this.owner;
     const luArr = Array.isArray(luAndPiv) ? luAndPiv[0] : luAndPiv.lu ?? luAndPiv.factors;
     const piv = Array.isArray(luAndPiv) ? luAndPiv[1] : luAndPiv.piv ?? luAndPiv.ipiv;
@@ -4381,13 +4761,15 @@ var NumpyLinalgAPI = class {
     return rowMajorCopy(owner, X);
   }
   cho_factor(a, opts = {}) {
+    checkOptions(opts, withWs("lower", "check"), "cho_factor");
+    opts = opts ?? {};
     const owner = this.owner;
     const A = this._matrixOperand(a);
-    const lower = opts.lower ?? false;
-    const uplo = opts.uplo ?? (lower ? "L" : "U");
+    const lower = boolOpt(opts.lower, false, "cho_factor: lower");
+    const uplo = lower ? "L" : "U";
     const F = owner.cholesky(A, {
       uplo,
-      check: opts.check ?? true,
+      check: boolOpt(opts.check, true, "cho_factor: check"),
       threads: opts.threads,
       ws: opts.ws ?? opts.workspace
     });
@@ -4395,6 +4777,8 @@ var NumpyLinalgAPI = class {
     return [rowMajorCopy(owner, c), lower];
   }
   cho_solve(choAndLower, b, opts = {}) {
+    checkOptions(opts, WS_KEYS, "cho_solve");
+    opts = opts ?? {};
     const owner = this.owner;
     const cArr = Array.isArray(choAndLower) ? choAndLower[0] : choAndLower.c ?? choAndLower.factor;
     const lower = Array.isArray(choAndLower) ? Boolean(choAndLower[1]) : Boolean(choAndLower.lower);
@@ -4436,6 +4820,7 @@ var NumpyLinalgAPI = class {
   /** Numerical rank; `tol` may be passed positionally or as `{ tol }` (numpy.linalg.matrix_rank). */
   matrix_rank(a, opts = {}) {
     opts = numberOrOptions(opts, "tol", "matrix_rank");
+    checkOptions(opts, withWs("tol"), "matrix_rank");
     if (Number.isNaN(opts.tol)) throw new InvalidArgument("matrix_rank: tol is NaN");
     const A = this._matrixOperand(a);
     const s = this.owner.svdvals(A, { threads: opts.threads, ws: opts.ws ?? opts.workspace });
@@ -4447,6 +4832,8 @@ var NumpyLinalgAPI = class {
   }
   /** General eigenpairs `[w, v]` (complex, also for real input), like `numpy.linalg.eig`. */
   eig(a, opts = {}) {
+    checkOptions(opts, WS_KEYS, "eig");
+    opts = opts ?? {};
     const owner = this.owner;
     const A = this._matrixOperand(a);
     const F = owner.eigen(A, {
@@ -4458,6 +4845,8 @@ var NumpyLinalgAPI = class {
   }
   /** General eigenvalues (complex), like `numpy.linalg.eigvals`. */
   eigvals(a, opts = {}) {
+    checkOptions(opts, WS_KEYS, "eigvals");
+    opts = opts ?? {};
     const owner = this.owner;
     const A = this._matrixOperand(a);
     const vals = owner.eigvals(A, {
@@ -4469,6 +4858,9 @@ var NumpyLinalgAPI = class {
   }
   /** Symmetric/Hermitian eigenpairs `[w, v]` from the `UPLO` triangle (default `"L"`). */
   eigh(a, opts = {}) {
+    if (typeof opts === "string") opts = { UPLO: opts };
+    checkOptions(opts, withWs("UPLO", "uplo"), "eigh");
+    opts = opts ?? {};
     const owner = this.owner;
     const A = this._matrixOperand(a);
     const F = owner.eigen(A, {
@@ -4481,6 +4873,9 @@ var NumpyLinalgAPI = class {
   }
   /** Real ascending eigenvalues of a symmetric/Hermitian matrix. */
   eigvalsh(a, opts = {}) {
+    if (typeof opts === "string") opts = { UPLO: opts };
+    checkOptions(opts, withWs("UPLO", "uplo"), "eigvalsh");
+    opts = opts ?? {};
     const owner = this.owner;
     const A = this._matrixOperand(a);
     const vals = owner.eigvals(A, {
@@ -4496,6 +4891,8 @@ var NumpyLinalgAPI = class {
    * (`full_matrices: false` for thin factors), or `S` with `compute_uv: false`.
    */
   svd(a, opts = {}) {
+    checkOptions(opts, withWs("full_matrices", "compute_uv"), "svd");
+    opts = opts ?? {};
     const owner = this.owner;
     const A = this._matrixOperand(a);
     const common = { threads: opts.threads, ws: opts.ws ?? opts.workspace };
@@ -4513,6 +4910,8 @@ var NumpyLinalgAPI = class {
   }
   /** Singular values, descending. */
   svdvals(a, opts = {}) {
+    checkOptions(opts, WS_KEYS, "svdvals");
+    opts = opts ?? {};
     const owner = this.owner;
     const A = this._matrixOperand(a);
     const s = owner.svdvals(A, { threads: opts.threads, ws: opts.ws ?? opts.workspace });
@@ -4520,8 +4919,13 @@ var NumpyLinalgAPI = class {
   }
   /** Condition number: singular value ratio for `p` 2/-2 (default), else `norm(a) * norm(inv(a))`. */
   cond(a, p = null) {
+    if (p !== null && typeof p === "object" && !Array.isArray(p)) {
+      checkOptions(p, ["p"], "cond");
+      p = p.p ?? null;
+    }
     const owner = this.owner;
     const A = this._matrixOperand(a);
+    if (A.rows === 0 || A.cols === 0) throw new InvalidArgument("cond of an empty matrix");
     if (p === null || p === void 0 || p === 2 || p === -2) {
       const s = owner.svdvals(A);
       if (s.length === 0) throw new InvalidArgument("cond of an empty matrix");
@@ -4540,6 +4944,7 @@ var NumpyLinalgAPI = class {
   /** Moore-Penrose pseudo-inverse from Jabr's SVD (NumPy's default `rcond` = 1e-15). */
   pinv(a, opts = {}) {
     opts = numberOrOptions(opts, "rcond", "pinv");
+    checkOptions(opts, withWs("rcond"), "pinv");
     if (Number.isNaN(opts.rcond)) throw new InvalidArgument("pinv: rcond is NaN");
     const owner = this.owner;
     const A = this._matrixOperand(a);
@@ -4574,24 +4979,25 @@ var NumpyAPI = class _NumpyAPI {
   }
   // Array creation ---------------------------------------------------------
   array(obj, opts = {}) {
-    return this._makeArray(obj, opts, true);
+    return this._makeArray(obj, arrayOptions(opts, ARRAY_KEYS, "array"), true);
   }
   asarray(obj, opts = {}) {
-    return this._makeArray(obj, opts, false);
+    return this._makeArray(obj, arrayOptions(opts, ARRAY_KEYS, "asarray"), false);
   }
   zeros(shape, optionsOrCols, maybeOptions) {
-    const { shape: dims, opts } = parseShapeAndOptions(shape, optionsOrCols, maybeOptions);
+    const { shape: dims, opts } = parseShapeAndOptions(shape, optionsOrCols, maybeOptions, "zeros");
     return this._allocShape(dims, opts.dtype ?? "f64", opts.order ?? opts.layout, 0);
   }
   ones(shape, optionsOrCols, maybeOptions) {
-    const { shape: dims, opts } = parseShapeAndOptions(shape, optionsOrCols, maybeOptions);
+    const { shape: dims, opts } = parseShapeAndOptions(shape, optionsOrCols, maybeOptions, "ones");
     return this._allocShape(dims, opts.dtype ?? "f64", opts.order ?? opts.layout, 1);
   }
   empty(shape, optionsOrCols, maybeOptions) {
-    const { shape: dims, opts } = parseShapeAndOptions(shape, optionsOrCols, maybeOptions);
+    const { shape: dims, opts } = parseShapeAndOptions(shape, optionsOrCols, maybeOptions, "empty");
     return this._allocShape(dims, opts.dtype ?? "f64", opts.order ?? opts.layout, 0);
   }
   full(shape, fillValue, opts = {}) {
+    opts = arrayOptions(opts, SHAPE_KEYS, "full");
     const dims = normalizeShapeArg(shape);
     return this._allocShape(
       dims,
@@ -4601,18 +5007,22 @@ var NumpyAPI = class _NumpyAPI {
     );
   }
   zeros_like(a, opts = {}) {
+    opts = arrayOptions(opts, LIKE_KEYS, "zeros_like");
     const shape = this._shapeOf(a);
     return this.zeros(shape, { dtype: opts.dtype ?? this._dtypeOf(a), order: opts.order });
   }
   ones_like(a, opts = {}) {
+    opts = arrayOptions(opts, LIKE_KEYS, "ones_like");
     const shape = this._shapeOf(a);
     return this.ones(shape, { dtype: opts.dtype ?? this._dtypeOf(a), order: opts.order });
   }
   empty_like(a, opts = {}) {
+    opts = arrayOptions(opts, LIKE_KEYS, "empty_like");
     const shape = this._shapeOf(a);
     return this.empty(shape, { dtype: opts.dtype ?? this._dtypeOf(a), order: opts.order });
   }
   full_like(a, fillValue, opts = {}) {
+    opts = arrayOptions(opts, LIKE_KEYS, "full_like");
     const shape = this._shapeOf(a);
     return this.full(shape, fillValue, {
       dtype: opts.dtype ?? this._dtypeOf(a),
@@ -4633,7 +5043,10 @@ var NumpyAPI = class _NumpyAPI {
       }
     } else if (mOrOpts && typeof mOrOpts === "object") {
       opts = mOrOpts;
+    } else if (mOrOpts !== void 0 && mOrOpts !== null) {
+      throw new InvalidArgument(`eye: expected a column count or options, got ${String(mOrOpts)}`);
     }
+    opts = arrayOptions(opts, SHAPE_KEYS, "eye");
     const dtype = opts.dtype ?? "f64";
     const layout = isColOrder(opts.order ?? opts.layout) ? 1 : 0;
     const out = allocateMatrix(layout, n, m, dtype, this.owner);
@@ -4666,6 +5079,7 @@ var NumpyAPI = class _NumpyAPI {
       step = 1;
       opts = stopOrOpts ?? {};
     }
+    checkOptions(opts, ["dtype"], "arange");
     if (step === 0) throw new InvalidArgument("arange step cannot be zero");
     const values = [];
     if (step > 0) for (let x = start; x < stop; x += step) values.push(x);
@@ -4675,6 +5089,7 @@ var NumpyAPI = class _NumpyAPI {
   linspace(start, stop, num = 50, opts = {}) {
     if (!Number.isInteger(num) || num < 0)
       throw new InvalidArgument("linspace num must be a non-negative integer");
+    checkOptions(opts, ["dtype"], "linspace");
     const values = [];
     if (num === 1) values.push(start);
     else if (num > 1) {
@@ -4691,8 +5106,13 @@ var NumpyAPI = class _NumpyAPI {
     if (isJabrVector(outOrOpts) || isMatrixLike(outOrOpts)) {
       out = outOrOpts;
     } else if (outOrOpts && typeof outOrOpts === "object") {
+      checkOptions(outOrOpts, withWs("out", "alpha", "beta"), "matmul");
       opts = outOrOpts;
       out = opts.out;
+    } else if (outOrOpts !== void 0 && outOrOpts !== null) {
+      throw new InvalidArgument(
+        `matmul: expected an out array or options, got ${String(outOrOpts)}`
+      );
     }
     const alphaIn = opts.alpha ?? 1;
     const betaIn = opts.beta ?? 0;
@@ -4839,9 +5259,11 @@ var NumpyAPI = class _NumpyAPI {
   norm(x, ord = null, axis = null, keepdims = false) {
     if (ord && typeof ord === "object" && !Array.isArray(ord)) {
       const o = ord;
-      return computeNorm(this.owner, x, o.ord ?? null, o.axis ?? null, Boolean(o.keepdims));
+      checkOptions(o, ["ord", "axis", "keepdims"], "norm");
+      const kd = boolOpt(o.keepdims, false, "norm: keepdims");
+      return computeNorm(this.owner, x, o.ord ?? null, o.axis ?? null, kd);
     }
-    return computeNorm(this.owner, x, ord, axis, keepdims);
+    return computeNorm(this.owner, x, ord, axis, boolOpt(keepdims, false, "norm: keepdims"));
   }
   trace(a, offset = 0) {
     return this.owner.tr(a, offset);
@@ -4979,9 +5401,11 @@ var NumpyAPI = class _NumpyAPI {
         out = obj.copy();
       }
       if (!(out instanceof JabrMatrix)) {
-        if (forceNoCopy && out._kind() !== "dense") {
-          out = materializeMatrixLike(out);
-        } else if (out._kind() !== "dense" || out._conj || out._transpose) {
+        if (out._kind() !== "dense" || out._conj || out._transpose) {
+          if (forceNoCopy)
+            throw new InvalidArgument(
+              "asarray(copy=false): a copy is required to materialize a view or structured matrix"
+            );
           out = materializeMatrixLike(out);
         }
       }
@@ -5166,11 +5590,39 @@ function normalizeShapeArg(shape) {
     return Array.from(shape, (x) => Number(x));
   throw new InvalidArgument(`invalid shape ${String(shape)}`);
 }
-function parseShapeAndOptions(shape, optionsOrCols, maybeOptions) {
+function parseShapeAndOptions(shape, optionsOrCols, maybeOptions, what) {
   if (typeof optionsOrCols === "number") {
-    return { shape: [Number(shape), optionsOrCols], opts: maybeOptions ?? {} };
+    return {
+      shape: [Number(shape), optionsOrCols],
+      opts: arrayOptions(maybeOptions, SHAPE_KEYS, what)
+    };
   }
-  return { shape: normalizeShapeArg(shape), opts: optionsOrCols ?? {} };
+  if (maybeOptions !== void 0)
+    throw new InvalidArgument(`${what}: unexpected third argument ${String(maybeOptions)}`);
+  return { shape: normalizeShapeArg(shape), opts: arrayOptions(optionsOrCols, SHAPE_KEYS, what) };
+}
+var ARRAY_KEYS = ["dtype", "order", "layout", "copy"];
+var SHAPE_KEYS = ["dtype", "order", "layout"];
+var LIKE_KEYS = ["dtype", "order"];
+function arrayOptions(opts, allowed, what) {
+  checkOptions(opts, allowed, what);
+  const o = opts ?? {};
+  boolOpt(o.copy, void 0, `${what}: copy`);
+  for (const key of ["order", "layout"]) {
+    const v = o[key];
+    if (v === void 0 || v === null) continue;
+    const lv = String(v).toLowerCase();
+    if (!isColOrder(v) && !isRowOrder(v) && lv !== "k" && lv !== "a")
+      throw new InvalidArgument(
+        `${what}: ${key} must be "C"/"row", "F"/"col", "A" or "K", got ${String(v)}`
+      );
+  }
+  const explicit = (v) => isColOrder(v) || isRowOrder(v);
+  if (explicit(o.order) && explicit(o.layout) && isColOrder(o.order) !== isColOrder(o.layout))
+    throw new InvalidArgument(
+      `${what}: contradictory order=${String(o.order)} and layout=${String(o.layout)}`
+    );
+  return o;
 }
 function bindAll(target, cls) {
   for (const key of Object.getOwnPropertyNames(cls.prototype)) {
@@ -5202,6 +5654,8 @@ function computeNorm(owner, x, ord = null, axis = null, keepdims = false) {
       throw new InvalidArgument("axis must be 0, 1, -1 or -2 for a 2-D array");
     if (axis < 0) axis += 2;
     const len = axis === 0 ? m.cols : m.rows;
+    if (len === 0 && (axis === 0 ? m.rows : m.cols) === 0)
+      vectorNorm(owner, allocateVector(0, m.dtype, owner), ord);
     const vals = new Array(len);
     if (axis === 0) {
       for (let j = 0; j < m.cols; j++) {
@@ -5246,7 +5700,6 @@ function computeNorm(owner, x, ord = null, axis = null, keepdims = false) {
     return frobeniusNorm(owner, m);
   }
   if (order === 1) {
-    if (m.cols === 0) throw emptyReduction("maximum");
     let best = 0;
     for (let j = 0; j < m.cols; j++) {
       let s = 0;
@@ -5266,7 +5719,6 @@ function computeNorm(owner, x, ord = null, axis = null, keepdims = false) {
     return best;
   }
   if (order === Infinity || order === "inf") {
-    if (m.rows === 0) throw emptyReduction("maximum");
     let best = 0;
     for (let i = 0; i < m.rows; i++) {
       let s = 0;
@@ -5287,7 +5739,8 @@ function computeNorm(owner, x, ord = null, axis = null, keepdims = false) {
   }
   if (order === 2 || order === -2 || order === "nuc") {
     if (m.rows === 0 || m.cols === 0) {
-      if (order !== "nuc") throw new InvalidArgument("spectral norm (ord 2/-2) of an empty matrix");
+      if (order === -2)
+        throw new InvalidArgument("norm ord -2 of an empty matrix (no singular values)");
       return 0;
     }
     const s = owner.svdvals(m);
@@ -5313,6 +5766,25 @@ function factorTrsm(owner, tag, ws, F, upper, op, unit, xref, threads) {
     convertScalar(tag, 1),
     true,
     threads
+  );
+}
+function solveTrans(trans) {
+  const t = typeof trans === "string" ? trans.toUpperCase() : trans;
+  if (t === "N" || t === 0) return "N";
+  if (t === "T" || t === 1) return "T";
+  if (t === "C" || t === "H" || t === 2) return "C";
+  if (t === "J") return "J";
+  throw new InvalidArgument(`solve: trans must be "N", "T", "C" or "J", got ${String(trans)}`);
+}
+function triangularTrans(trans) {
+  if (trans === 0) return "N";
+  if (trans === 1) return "T";
+  if (trans === 2) return "C";
+  const t = typeof trans === "string" ? trans.trim().toUpperCase() : trans;
+  if (t === "N" || t === "T" || t === "C") return t;
+  if (t === "H") return "C";
+  throw new InvalidArgument(
+    `solve_triangular: trans must be "N", "T" or "C" (or 0, 1, 2), got ${String(trans)}`
   );
 }
 function luSolveTrans(trans) {
@@ -5387,7 +5859,6 @@ function vectorNorm(owner, v, ord) {
     return s;
   }
   if (order === Infinity || order === "inf") {
-    if (n === 0) throw emptyReduction("maximum");
     let best = 0;
     for (let i = 0; i < n; i++) {
       const a = absScalar(v.dtype, v.get(i));
@@ -5420,7 +5891,7 @@ function createNumpy(owner) {
   return new NumpyAPI(owner);
 }
 
-// src/sparse.ts
+// typescript/src/sparse.ts
 init_types();
 init_errors();
 function checkDtype2(dtype) {
@@ -5442,11 +5913,26 @@ function zeroScalarOf(dtype) {
 function isCscObject(value) {
   return value !== null && typeof value === "object" && "colptr" in value && "rowval" in value && "rows" in value && "cols" in value;
 }
+var SPARSE_MATRIX_KEYS = ["dtype", "oneBased", "indexBase"];
+var CSC_DESCRIPTOR_KEYS = [
+  "rows",
+  "cols",
+  "colptr",
+  "rowval",
+  "values",
+  "data",
+  "nzval",
+  ...SPARSE_MATRIX_KEYS
+];
 function indexBaseOf(options, what) {
   if (options.indexBase !== void 0) {
     if (options.indexBase !== 0 && options.indexBase !== 1) {
       throw new InvalidArgument(`${what}: invalid indexBase ${String(options.indexBase)}`);
     }
+    if (options.oneBased !== void 0 && options.oneBased !== (options.indexBase === 1))
+      throw new InvalidArgument(
+        `${what}: contradictory indexBase=${options.indexBase} and oneBased=${String(options.oneBased)}`
+      );
     return options.indexBase;
   }
   if (options.oneBased !== void 0) {
@@ -5474,6 +5960,7 @@ var SparseMatrixCSC = class _SparseMatrixCSC {
     let rowval;
     let values;
     let options = {};
+    let descriptor = null;
     if (args.length === 1 && isCscObject(args[0])) {
       const o = args[0];
       rows = o.rows;
@@ -5482,6 +5969,7 @@ var SparseMatrixCSC = class _SparseMatrixCSC {
       rowval = o.rowval;
       values = o.values ?? o.data ?? o.nzval;
       options = o;
+      descriptor = o;
     } else if (typeof args[0] === "number") {
       rows = args[0];
       cols = args[1];
@@ -5504,12 +5992,22 @@ var SparseMatrixCSC = class _SparseMatrixCSC {
       rowval = o.rowval;
       values = o.values ?? o.data ?? o.nzval;
       options = args[1] ?? o;
+      descriptor = o;
     } else {
       throw new InvalidArgument("unsupported SparseMatrixCSC constructor arguments");
     }
     if (!options || typeof options !== "object") {
       throw new InvalidArgument("SparseMatrixCSC options must be an object");
     }
+    if (descriptor !== null) {
+      checkOptions(descriptor, CSC_DESCRIPTOR_KEYS, "SparseMatrixCSC");
+      const given = ["values", "data", "nzval"].filter((k) => descriptor[k] !== void 0);
+      if (given.length > 1)
+        throw new InvalidArgument(
+          `SparseMatrixCSC: give the nonzeros once, not as ${given.join(" and ")}`
+        );
+    }
+    if (options !== descriptor) checkOptions(options, SPARSE_MATRIX_KEYS, "SparseMatrixCSC");
     if (!Number.isInteger(rows) || rows < 0 || !Number.isInteger(cols) || cols < 0) {
       throw new InvalidArgument("SparseMatrixCSC: rows and cols must be non-negative integers");
     }
@@ -5654,6 +6152,8 @@ var SparseMatrixCSC = class _SparseMatrixCSC {
    * owns new arrays.
    */
   static canonicalize(rows, cols, colptr, rowval, values, options = {}) {
+    checkOptions(options, SPARSE_MATRIX_KEYS, "canonicalizeCSC");
+    options = options ?? {};
     const dtype = options.dtype ?? inferSparseDtype(values);
     checkDtype2(dtype);
     const base = indexBaseOf(options, "canonicalizeCSC");
@@ -5700,6 +6200,8 @@ var SparseMatrixCSC = class _SparseMatrixCSC {
   }
   /** Build a canonical CSC matrix from a dense matrix (or nested array). */
   static fromDense(source, options = {}) {
+    checkOptions(options, ["dtype"], "SparseMatrixCSC.fromDense");
+    options = options ?? {};
     let m;
     if (isMatrixLike(source)) {
       m = source;
@@ -5781,7 +6283,7 @@ var SparseMatrixCSC = class _SparseMatrixCSC {
 function isSparseOwner(value) {
   return value !== null && typeof value === "object" && value._abi !== void 0 && typeof value._looksLikeVector === "function" && typeof value._toVector === "function" && typeof value._toMatrix === "function" && typeof value._requireType === "function";
 }
-function resolveFactorArgs(first, second, third) {
+function resolveFactorArgs(first, second, third, allowed, what) {
   let owner;
   let input;
   let options;
@@ -5807,6 +6309,7 @@ function resolveFactorArgs(first, second, third) {
   if (options === null || typeof options !== "object") {
     throw new InvalidArgument("sparse factorization options must be an object");
   }
+  checkOptions(options, allowed, what);
   return { owner, input, options };
 }
 function asSparseMatrix(input) {
@@ -5916,6 +6419,18 @@ var SparseFactorization = class {
     return this.ldivInto(rhs);
   }
   ldivInto(rhs) {
+    if (!isMatrixLike(rhs) && !isJabrVector(rhs))
+      throw new InvalidArgument(
+        "ldivInto solves in place and needs a JabrVector/JabrMatrix right-hand side; use solve() for a new result"
+      );
+    if (rhs.dtype !== this.dtype)
+      throw new InvalidArgument(
+        `ldivInto: the right-hand side has dtype ${rhs.dtype} but the solution has dtype ${this.dtype}; it is updated in place and Jabr never narrows or converts results. Pass rhs.astype("${this.dtype}") (or matching dtypes) and use it`
+      );
+    if (isMatrixLike(rhs) && rhs._kind() !== "dense")
+      throw new InvalidArgument(
+        `ldivInto: the right-hand side is a ${rhs._kind()} view, which cannot hold the full solution; pass a dense matrix`
+      );
     const sol = this.solve(rhs);
     if (isMatrixLike(rhs)) {
       if (!isMatrixLike(sol)) throw new InvalidArgument("expected a matrix solution");
@@ -5928,9 +6443,6 @@ var SparseFactorization = class {
         for (let j = 0; j < sol.cols; j++) rhs.set(i, j, sol.get(i, j));
       }
       return rhs;
-    }
-    if (typeof rhs.set !== "function" || typeof rhs.length !== "number") {
-      throw new InvalidArgument("expected a matrix or vector right-hand side");
     }
     const n = Math.min(rhs.length, sol.length);
     for (let i = 0; i < n; i++) rhs.set(i, sol.get(i));
@@ -6004,8 +6516,14 @@ function createSparseFactor(owner, input, name, kind, extraArgs = []) {
 }
 var SparseCholeskyFactor = class extends SparseFactorization {
   constructor(first, second, third) {
-    const { owner, input, options } = resolveFactorArgs(first, second, third);
-    const check = options.check ?? true;
+    const { owner, input, options } = resolveFactorArgs(
+      first,
+      second,
+      third,
+      ["check"],
+      "sparseCholesky"
+    );
+    const check = boolOpt(options.check, true, "sparseCholesky: check");
     const { matrix, handle, info } = createSparseFactor(
       owner,
       input,
@@ -6018,27 +6536,27 @@ var SparseCholeskyFactor = class extends SparseFactorization {
 };
 var SparseLDLTFactor = class extends SparseFactorization {
   constructor(first, second, third) {
-    const { owner, input } = resolveFactorArgs(first, second, third);
+    const { owner, input } = resolveFactorArgs(first, second, third, [], "sparseLdlt");
     const { matrix, handle, info } = createSparseFactor(owner, input, "sparse_ldlt_factor", "ldlt");
     super(owner, matrix.dtype, matrix.rows, matrix.cols, info, "ldlt", handle);
   }
 };
 var SparseLUFactor = class extends SparseFactorization {
   constructor(first, second, third) {
-    const { owner, input } = resolveFactorArgs(first, second, third);
+    const { owner, input } = resolveFactorArgs(first, second, third, [], "sparseLU");
     const { matrix, handle, info } = createSparseFactor(owner, input, "sparse_lu_factor", "lu");
     super(owner, matrix.dtype, matrix.rows, matrix.cols, info, "lu", handle);
   }
 };
 var SparseQRFactor = class extends SparseFactorization {
   constructor(first, second, third) {
-    const { owner, input } = resolveFactorArgs(first, second, third);
+    const { owner, input } = resolveFactorArgs(first, second, third, [], "sparseQR");
     const { matrix, handle, info } = createSparseFactor(owner, input, "sparse_qr_factor", "qr");
     super(owner, matrix.dtype, matrix.rows, matrix.cols, info, "qr", handle);
   }
 };
 
-// src/jabr.ts
+// typescript/src/jabr.ts
 var import_meta = {};
 function moduleBaseUrl() {
   try {
@@ -6125,6 +6643,23 @@ function descriptorLayout(v) {
     `matrix: descriptor layout must be 0/"row" or 1/"col", got ${String(v)}`
   );
 }
+var FACTOR_SOLVE_KEYS = ["threads", "ws"];
+var EIGEN_KEYS = ["threads", "ws", "hermitian", "uplo", "upper"];
+var LDLT_KEYS = ["threads", "ws", "check", "uplo", "upper", "pivot"];
+var GEMM_KEYS = ["alpha", "beta", "transa", "transb", "threads", "ws"];
+var RANKK_KEYS = ["alpha", "beta", "uplo", "trans", "transa", "threads", "ws"];
+var RANK2K_KEYS = [...RANKK_KEYS, "transb"];
+var SYMM_KEYS = ["alpha", "beta", "side", "uplo", "transa", "transb", "threads", "ws"];
+var TRI_KEYS = ["alpha", "side", "uplo", "trans", "transa", "diag", "threads", "ws"];
+function uploOption(opts, what) {
+  const upper = boolOpt(opts.upper, void 0, `${what}: upper`);
+  if (upper === void 0) return opts.uplo;
+  if (opts.uplo !== void 0 && normalizeUplo(opts.uplo) === "U" !== upper)
+    throw new InvalidArgument(
+      `${what}: contradictory uplo=${String(opts.uplo)} and upper=${String(upper)}`
+    );
+  return upper ? "U" : "L";
+}
 function denseOpCode(info) {
   return opCode(info.transpose, info.conj);
 }
@@ -6185,6 +6720,12 @@ function requireInplaceDtype(have, want, name) {
       `${name}: the right-hand side has dtype ${have} but the solution has dtype ${want}; it is updated in place and Jabr never narrows or converts results. Pass rhs.astype("${want}") (or matching dtypes) and use it`
     );
 }
+function requireDenseInplace(rhs, name) {
+  if (isMatrixLike(rhs) && rhs._kind() !== "dense")
+    throw new InvalidArgument(
+      `${name}: the right-hand side is a ${rhs._kind()} view, which cannot hold the full solution; pass a dense matrix`
+    );
+}
 function copyLogicalInto(src, dst) {
   if (isJabrVector(src)) {
     if (dst.cols !== 1 || dst.rows !== src.length) {
@@ -6234,7 +6775,7 @@ function factorDenseInput(A, owner) {
   }
   return materializeMatrixLike(A);
 }
-function symmetrySource(A, uploOption) {
+function symmetrySource(A, uploOption2) {
   let upper;
   let herm;
   if (A instanceof SymmetricView) {
@@ -6248,7 +6789,7 @@ function symmetrySource(A, uploOption) {
     upper = A.isUpper;
     herm = A._kind() === "packed-herm";
   } else {
-    upper = normalizeUplo(uploOption ?? "U") === "U";
+    upper = normalizeUplo(uploOption2 ?? "U") === "U";
     herm = true;
   }
   const input = A instanceof JabrMatrix ? A : materializeMatrixLike(A);
@@ -6277,6 +6818,7 @@ var DenseFactorization = class {
         "ldivInto solves in place and needs a JabrVector/JabrMatrix right-hand side; use solve() for a new result"
       );
     requireInplaceDtype(rhs.dtype, this.dtype, "ldivInto");
+    requireDenseInplace(rhs, "ldivInto");
     const sol = this.solve(rhs, opts);
     if (isJabrVector(rhs)) {
       if (!isJabrVector(sol)) throw new InvalidArgument("internal: expected vector solution");
@@ -6343,6 +6885,8 @@ var CholeskyFactor = class extends DenseFactorization {
     return out;
   }
   solve(rhs, opts = {}) {
+    checkOptions(opts, FACTOR_SOLVE_KEYS, "solve");
+    opts = opts ?? {};
     const rhsIsVector = this.owner._looksLikeVector(rhs);
     const threads = this.owner._resolveThreads(opts.threads ?? this.threads);
     const ws = this.owner._workspaceHandle(this.dtype, threads, opts.ws);
@@ -6524,6 +7068,8 @@ var LDLTFactor = class extends DenseFactorization {
     return out;
   }
   solve(rhs, opts = {}) {
+    checkOptions(opts, FACTOR_SOLVE_KEYS, "solve");
+    opts = opts ?? {};
     const rhsIsVector = this.owner._looksLikeVector(rhs);
     const threads = this.owner._resolveThreads(opts.threads ?? this.threads);
     const ws = this.owner._workspaceHandle(this.dtype, threads, opts.ws);
@@ -6767,6 +7313,8 @@ var LUFactor = class extends DenseFactorization {
     return out;
   }
   solve(rhs, opts = {}) {
+    checkOptions(opts, FACTOR_SOLVE_KEYS, "solve");
+    opts = opts ?? {};
     const m = this._m;
     const n = this._n;
     if (m !== n)
@@ -6966,6 +7514,8 @@ var QRFactor = class extends DenseFactorization {
     return out;
   }
   solve(rhs, opts = {}) {
+    checkOptions(opts, FACTOR_SOLVE_KEYS, "solve");
+    opts = opts ?? {};
     const m = this._m;
     const n = this._n;
     if (m < n) throw new DimensionMismatch(`QR solve requires rows >= columns, got ${m}\xD7${n}`);
@@ -7139,6 +7689,8 @@ var LQFactor = class extends DenseFactorization {
     return this.owner.mul(L, Q);
   }
   solve(rhs, opts = {}) {
+    checkOptions(opts, FACTOR_SOLVE_KEYS, "solve");
+    opts = opts ?? {};
     const m = this._m;
     const n = this._n;
     if (m > n) throw new DimensionMismatch(`LQ solve requires rows <= columns, got ${m}\xD7${n}`);
@@ -7711,14 +8263,23 @@ var Jabr = class {
     return m;
   }
   matrix(source, options = {}) {
-    const layout = String(options.layout ?? "").toLowerCase().startsWith("col") ? 1 : 0;
+    checkOptions(options, ["dtype", "ld", "data", "offset", "layout", "copy", "cols"], "matrix");
+    if (source !== void 0 && typeof source !== "number" && options?.cols !== void 0)
+      throw new InvalidArgument("matrix: the cols option only applies to matrix(rows, { cols })");
+    options = options ?? {};
+    const layout = layoutCode(options.layout);
     if (source === void 0)
       throw new InvalidArgument("matrix(source, options) requires a source");
     if (typeof source === "number" && typeof options === "object" && "cols" in options) {
-      const cols = options.cols;
-      return this._createDense(layout, [source, cols, options]);
+      const { cols, ...rest } = options;
+      return this._createDense(layout, [source, cols, rest]);
     }
     if (source instanceof JabrMatrix || isMatrixLike(source)) {
+      checkOptions(options, ["dtype", "layout", "copy"], "matrix(matrix)");
+      if (options.copy === false)
+        throw new InvalidArgument(
+          "matrix(matrix, { copy: false }): converting a matrix always copies; use the matrix itself"
+        );
       const out = allocateMatrix(
         layout,
         source.rows,
@@ -7756,7 +8317,9 @@ var Jabr = class {
     return this._createDense(layout, [source, options]);
   }
   zeros(rows, cols, options = {}) {
-    const layout = String(options.layout ?? "").toLowerCase().startsWith("col") ? 1 : 0;
+    checkOptions(options, ["dtype", "layout"], "zeros");
+    options = options ?? {};
+    const layout = layoutCode(options.layout);
     return this._createDense(layout, [rows, cols, options]);
   }
   ones(rows, cols, options = {}) {
@@ -7775,6 +8338,8 @@ var Jabr = class {
     return this.eye(n, options);
   }
   vector(values, options = {}) {
+    checkOptions(options, ["dtype", "offset", "inc"], "vector");
+    options = options ?? {};
     const v = typeof values === "number" ? new JabrVector(values, options) : new JabrVector(values, options);
     v._jabr = this;
     this._requireType(v.dtype);
@@ -7871,9 +8436,11 @@ var Jabr = class {
   norm(x, ordOrOpts = null, axis = null, keepdims = false) {
     if (ordOrOpts && typeof ordOrOpts === "object" && !Array.isArray(ordOrOpts)) {
       const o = ordOrOpts;
-      return computeNorm(this, x, o.ord ?? null, o.axis ?? null, Boolean(o.keepdims));
+      checkOptions(o, ["ord", "axis", "keepdims"], "norm");
+      const kd = boolOpt(o.keepdims, false, "norm: keepdims");
+      return computeNorm(this, x, o.ord ?? null, o.axis ?? null, kd);
     }
-    return computeNorm(this, x, ordOrOpts, axis, keepdims);
+    return computeNorm(this, x, ordOrOpts, axis, boolOpt(keepdims, false, "norm: keepdims"));
   }
   normalize(x, ord = null) {
     const n = this.norm(x, ord);
@@ -7894,6 +8461,8 @@ var Jabr = class {
     return out;
   }
   inv(A, opts = {}) {
+    checkOptions(opts, ["threads", "ws", "check"], "inv");
+    opts = opts ?? {};
     if (!isMatrixLike(A)) A = this._toMatrix(A, void 0);
     if (A.rows !== A.cols)
       throw new DimensionMismatch(`inv requires a square matrix, got ${A.rows}\xD7${A.cols}`);
@@ -7902,7 +8471,7 @@ var Jabr = class {
     const one = isComplex(tag) ? { re: 1, im: 0 } : 1;
     for (let i = 0; i < A.rows; i++) I.set(i, i, one);
     const F = this.lu(A, opts);
-    const sol = F.solve(I, opts);
+    const sol = F.solve(I, { threads: opts.threads, ws: opts.ws });
     const out = allocateMatrix(A.layout, A.rows, A.cols, tag, this);
     for (let i = 0; i < A.rows; i++) for (let j = 0; j < A.cols; j++) out.set(i, j, sol.get(i, j));
     return out;
@@ -8020,12 +8589,14 @@ var Jabr = class {
     return true;
   }
   isposdef(A, opts = {}) {
+    checkOptions(opts, ["threads", "ws", "uplo", "upper"], "isposdef");
+    opts = opts ?? {};
     const M = isMatrixLike(A) ? A : this._toMatrix(A, void 0);
     if (M.rows !== M.cols) return false;
     const kind = M._kind();
     const structured = M instanceof SymmetricView || kind === "sym" || kind === "packed-sym" || kind === "packed-herm";
     if (!structured && !this.ishermitian(M)) return false;
-    if (isComplex(M.dtype) && !symmetrySource(M, opts.uplo).herm) return false;
+    if (isComplex(M.dtype) && !symmetrySource(M, uploOption(opts, "isposdef")).herm) return false;
     try {
       this.cholesky(M, { ...opts, check: true });
       return true;
@@ -8236,6 +8807,8 @@ var Jabr = class {
   // Matrix products and solves
   // ------------------------------------------------------------------------
   mul(A, B, opts = {}) {
+    checkOptions(opts, ["alpha", "threads", "ws"], "mul");
+    opts = opts ?? {};
     if (isMatrixLike(A) && this._looksLikeVector(B)) {
       return this._mulMatrixVector(A, B, opts);
     }
@@ -8406,6 +8979,8 @@ var Jabr = class {
     return out;
   }
   mulInto(C, A, B, alpha = 1, beta = 0, opts = {}) {
+    checkOptions(opts, ["threads", "ws"], "mulInto");
+    opts = opts ?? {};
     if (!isMatrixLike(C)) throw new InvalidArgument("mulInto: destination must be a matrix");
     if (!isMatrixLike(A) || !isMatrixLike(B))
       throw new InvalidArgument("mulInto: A and B must be matrices");
@@ -8420,6 +8995,8 @@ var Jabr = class {
         `mulInto: destination ${C.rows}\xD7${C.cols} does not match result ${A.rows}\xD7${B.cols}`
       );
     }
+    if (C._kind() !== "dense")
+      throw new InvalidArgument("mulInto: destination must be a dense matrix or dense view");
     const threads = this._resolveThreads(opts.threads);
     const ws = this._workspaceHandle(tag, threads, opts.ws);
     const ra = this._coerceResolved(this._resolve(A), tag);
@@ -8466,18 +9043,23 @@ var Jabr = class {
     return this.trmmInto(A, B, { ...opts, side });
   }
   lmul(A, B, opts = {}) {
+    checkOptions(opts, ["threads", "ws"], "lmul");
     return this._triInplace(A, B, "L", "lmul", opts);
   }
   lmulInto(A, B, opts = {}) {
     return this.lmul(A, B, opts);
   }
   rmul(B, A, opts = {}) {
+    checkOptions(opts, ["threads", "ws"], "rmul");
     return this._triInplace(A, B, "R", "rmul", opts);
   }
   rmulInto(B, A, opts = {}) {
     return this.rmul(B, A, opts);
   }
   ldiv(A, B, opts = {}) {
+    checkOptions(opts, ["threads", "ws", "check"], "ldiv");
+    opts = opts ?? {};
+    const solveOpts = { threads: opts.threads, ws: opts.ws };
     if (!isMatrixLike(A)) throw new InvalidArgument("ldiv: left operand must be a matrix or view");
     if (A.rows !== A.cols)
       throw new DimensionMismatch(`ldiv: matrix must be square, got ${A.rows}\xD7${A.cols}`);
@@ -8513,7 +9095,7 @@ var Jabr = class {
         return out;
       }
       const F2 = this.lu(ra2.original, opts);
-      return F2.solve(v, opts);
+      return F2.solve(v, solveOpts);
     }
     const Bm = this._toMatrix(B, void 0);
     const tag = promoteDtype(A.dtype, Bm.dtype);
@@ -8541,13 +9123,14 @@ var Jabr = class {
       return X;
     }
     const F = this.lu(ra.original, opts);
-    return F.solve(Bm, opts);
+    return F.solve(Bm, solveOpts);
   }
   ldivInto(A, B, opts = {}) {
     if (!isJabrVector(B) && !isMatrixLike(B))
       throw new InvalidArgument(
         "ldivInto solves in place and needs a JabrVector/JabrMatrix right-hand side; use ldiv() for a new result"
       );
+    requireDenseInplace(B, "ldivInto");
     const sol = this.ldiv(A, B, opts);
     requireInplaceDtype(B.dtype, sol.dtype, "ldivInto");
     if (isJabrVector(B)) {
@@ -8564,6 +9147,8 @@ var Jabr = class {
     return this.ldivInto(A, B, opts);
   }
   rdiv(B, A, opts = {}) {
+    checkOptions(opts, ["threads", "ws", "check"], "rdiv");
+    opts = opts ?? {};
     if (!isMatrixLike(A)) throw new InvalidArgument("rdiv: right operand must be a matrix or view");
     const Bm = this._toMatrix(B, void 0);
     if (Bm.cols !== A.rows)
@@ -8603,12 +9188,15 @@ var Jabr = class {
     return result;
   }
   rdivInto(B, A, opts = {}) {
+    if (!isMatrixLike(B))
+      throw new InvalidArgument(
+        "rdivInto solves in place and needs a JabrMatrix left-hand side; use rdiv() for a new result"
+      );
+    requireDenseInplace(B, "rdivInto");
     const sol = this.rdiv(B, A, opts);
-    if (isMatrixLike(B)) {
-      for (let i = 0; i < B.rows; i++) for (let j = 0; j < B.cols; j++) B.set(i, j, sol.get(i, j));
-      return B;
-    }
-    return sol;
+    requireInplaceDtype(B.dtype, sol.dtype, "rdivInto");
+    for (let i = 0; i < B.rows; i++) for (let j = 0; j < B.cols; j++) B.set(i, j, sol.get(i, j));
+    return B;
   }
   _convertScalar(v, from, to) {
     if (isComplex(to) && !isComplex(from)) return { re: v, im: 0 };
@@ -8630,7 +9218,11 @@ var Jabr = class {
     return [alpha, beta];
   }
   gemm(A, B, opts = {}) {
-    const C = this.zeros(A.rows, B.cols, {
+    checkOptions(opts, GEMM_KEYS, "gemm");
+    opts = opts ?? {};
+    const rows = this._parseTrans(opts.transa) === "N" ? A.rows : A.cols;
+    const cols = this._parseTrans(opts.transb) === "N" ? B.cols : B.rows;
+    const C = this.zeros(rows, cols, {
       dtype: promoteDtype(A.dtype, B.dtype),
       layout: A.layout === 0 ? "row" : "col"
     });
@@ -8638,6 +9230,8 @@ var Jabr = class {
     return C;
   }
   gemmInto(C, A, B, opts = {}) {
+    checkOptions(opts, GEMM_KEYS, "gemmInto");
+    opts = opts ?? {};
     const tag = promoteDtype(C.dtype, A.dtype, B.dtype);
     const [alpha, beta] = this._alphaBeta(tag, opts);
     const threads = this._resolveThreads(opts.threads);
@@ -8652,9 +9246,9 @@ var Jabr = class {
       ws,
       cOut,
       ra.info.ref,
-      denseOpCode(ra.info),
+      denseOpCode(ra.info) ^ transCode(this._parseTrans(opts.transa)),
       rb.info.ref,
-      denseOpCode(rb.info),
+      denseOpCode(rb.info) ^ transCode(this._parseTrans(opts.transb)),
       alpha,
       beta,
       threads
@@ -8662,6 +9256,8 @@ var Jabr = class {
     return C;
   }
   gemmt(A, B, opts = {}) {
+    checkOptions(opts, [...GEMM_KEYS, "uplo"], "gemmt");
+    opts = opts ?? {};
     const n = this._parseTrans(opts.transa) === "N" ? A.rows : A.cols;
     const C = this.zeros(n, n, {
       dtype: promoteDtype(A.dtype, B.dtype),
@@ -8671,6 +9267,8 @@ var Jabr = class {
     return C;
   }
   gemmtInto(C, A, B, opts = {}) {
+    checkOptions(opts, [...GEMM_KEYS, "uplo"], "gemmtInto");
+    opts = opts ?? {};
     const tag = promoteDtype(C.dtype, A.dtype, B.dtype);
     const upper = this._parseUploDefault(opts.uplo, "U") === "U";
     const alpha = opts.alpha ?? scalarOne(tag);
@@ -8698,39 +9296,55 @@ var Jabr = class {
     return C;
   }
   syrk(A, opts = {}) {
+    checkOptions(opts, RANKK_KEYS, "syrk");
+    opts = opts ?? {};
     const n = this._rankkOrder(A, opts);
     const C = this.zeros(n, n, { dtype: A.dtype, layout: "row" });
     this.syrkInto(C, A, opts);
     return C;
   }
   syrkInto(C, A, opts = {}) {
+    checkOptions(opts, RANKK_KEYS, "syrkInto");
+    opts = opts ?? {};
     return this._rankkInto(C, A, null, false, opts, "syrk");
   }
   syr2k(A, B, opts = {}) {
+    checkOptions(opts, RANK2K_KEYS, "syr2k");
+    opts = opts ?? {};
     const n = this._rankkOrder(A, opts);
     const C = this.zeros(n, n, { dtype: promoteDtype(A.dtype, B.dtype), layout: "row" });
     this.syr2kInto(C, A, B, opts);
     return C;
   }
   syr2kInto(C, A, B, opts = {}) {
+    checkOptions(opts, RANK2K_KEYS, "syr2kInto");
+    opts = opts ?? {};
     return this._rankkInto(C, A, B, false, opts, "syr2k");
   }
   herk(A, opts = {}) {
+    checkOptions(opts, RANKK_KEYS, "herk");
+    opts = opts ?? {};
     const n = this._rankkOrder(A, opts);
     const C = this.zeros(n, n, { dtype: A.dtype, layout: "row" });
     this.herkInto(C, A, opts);
     return C;
   }
   herkInto(C, A, opts = {}) {
+    checkOptions(opts, RANKK_KEYS, "herkInto");
+    opts = opts ?? {};
     return this._rankkInto(C, A, null, true, opts, "herk");
   }
   her2k(A, B, opts = {}) {
+    checkOptions(opts, RANK2K_KEYS, "her2k");
+    opts = opts ?? {};
     const n = this._rankkOrder(A, opts);
     const C = this.zeros(n, n, { dtype: promoteDtype(A.dtype, B.dtype), layout: "row" });
     this.her2kInto(C, A, B, opts);
     return C;
   }
   her2kInto(C, A, B, opts = {}) {
+    checkOptions(opts, RANK2K_KEYS, "her2kInto");
+    opts = opts ?? {};
     return this._rankkInto(C, A, B, true, opts, "her2k");
   }
   /** Order of a rank-k result: rows of op(A) for the `trans` option. */
@@ -8783,6 +9397,8 @@ var Jabr = class {
     return C;
   }
   symm(A, B, opts = {}) {
+    checkOptions(opts, SYMM_KEYS, "symm");
+    opts = opts ?? {};
     const C = this._symmOutput(A, B, opts);
     this.symmInto(C, A, B, opts);
     return C;
@@ -8799,14 +9415,20 @@ var Jabr = class {
     });
   }
   symmInto(C, A, B, opts = {}) {
+    checkOptions(opts, SYMM_KEYS, "symmInto");
+    opts = opts ?? {};
     return this._symmInto(C, A, B, false, opts);
   }
   hemm(A, B, opts = {}) {
+    checkOptions(opts, SYMM_KEYS, "hemm");
+    opts = opts ?? {};
     const C = this._symmOutput(A, B, opts);
     this.hemmInto(C, A, B, opts);
     return C;
   }
   hemmInto(C, A, B, opts = {}) {
+    checkOptions(opts, SYMM_KEYS, "hemmInto");
+    opts = opts ?? {};
     return this._symmInto(C, A, B, true, opts);
   }
   _symmInto(C, A, B, herm, opts) {
@@ -8822,6 +9444,8 @@ var Jabr = class {
     const ra = this._resolve(A);
     const rb = this._coerceResolved(this._resolve(B), tag);
     if (rb.kind !== "dense") throw new InvalidArgument("symm/hemm requires a dense B");
+    if (herm && ra.kind === "sym" && !ra.herm && isComplex(tag))
+      throw new InvalidArgument("hemm: a complex symmetric view needs symm (not hemm)");
     let aRef;
     let upperFlag = upper;
     let conjA = false;
@@ -8864,21 +9488,29 @@ var Jabr = class {
     return C;
   }
   trmm(A, B, opts = {}) {
+    checkOptions(opts, TRI_KEYS, "trmm");
+    opts = opts ?? {};
     const C = allocateMatrix(B.layout, B.rows, B.cols, promoteDtype(A.dtype, B.dtype), this);
     copyLogicalInto(B, C);
     this.trmmInto(A, C, opts);
     return C;
   }
   trmmInto(A, X, opts = {}) {
+    checkOptions(opts, TRI_KEYS, "trmmInto");
+    opts = opts ?? {};
     return this._triInto(A, X, opts, true);
   }
   trsm(A, B, opts = {}) {
+    checkOptions(opts, TRI_KEYS, "trsm");
+    opts = opts ?? {};
     const C = allocateMatrix(B.layout, B.rows, B.cols, promoteDtype(A.dtype, B.dtype), this);
     copyLogicalInto(B, C);
     this.trsmInto(A, C, opts);
     return C;
   }
   trsmInto(A, X, opts = {}) {
+    checkOptions(opts, TRI_KEYS, "trsmInto");
+    opts = opts ?? {};
     return this._triInto(A, X, opts, false);
   }
   _triInto(A, X, opts, isTrmm) {
@@ -8895,6 +9527,15 @@ var Jabr = class {
     let ra = this._resolve(A);
     if (ra.kind !== "tri" && ra.kind !== "dense")
       throw new InvalidArgument(`${what} requires a triangular or dense operand`);
+    if (ra.kind === "tri") {
+      const viewUpper = ra.tri.upper !== ra.tri.transpose;
+      if (opts.uplo !== void 0 && normalizeUplo(opts.uplo) === "U" !== viewUpper)
+        throw new InvalidArgument(
+          `${what}: uplo=${String(opts.uplo)} contradicts the ${viewUpper ? "upper" : "lower"} triangular view`
+        );
+      if (opts.diag !== void 0 && normalizeDiag(opts.diag) === "N" && ra.tri.unit)
+        throw new InvalidArgument(`${what}: diag="N" contradicts the unit-diagonal view`);
+    }
     if (ra.kind === "tri" && ra.dtype !== tag) {
       upperDefault = ra.tri.upper !== ra.tri.transpose;
       unitFlag = unitFlag || ra.tri.unit;
@@ -8988,6 +9629,8 @@ var Jabr = class {
     return this.sparseQR(A, opts);
   }
   cholesky(A, opts = {}) {
+    checkOptions(opts, ["threads", "ws", "check", "uplo", "upper"], "cholesky");
+    opts = opts ?? {};
     if (!isMatrixLike(A)) throw new InvalidArgument("cholesky: expected a matrix");
     if (A.rows !== A.cols)
       throw new DimensionMismatch(
@@ -8995,7 +9638,7 @@ var Jabr = class {
       );
     const tag = A.dtype;
     this._requireType(tag);
-    const { input, upper, herm } = symmetrySource(A, opts.uplo);
+    const { input, upper, herm } = symmetrySource(A, uploOption(opts, "cholesky"));
     if (isComplex(tag) && !herm) {
       throw new InvalidArgument(
         "cholesky needs a Hermitian matrix; got a complex symmetric (non-Hermitian) one"
@@ -9005,7 +9648,7 @@ var Jabr = class {
     const L = allocateMatrix("col", n, n, tag, this);
     const threads = this._resolveThreads(opts.threads);
     const ws = this._workspaceHandle(tag, threads, opts.ws);
-    const check = opts.check ?? true;
+    const check = boolOpt(opts.check, true, "cholesky: check");
     const res = this._abi.raw(tag, "cholesky_factor", [
       { kind: "ws", value: ws },
       { kind: "mat", value: input._denseInfo().ref },
@@ -9022,12 +9665,16 @@ var Jabr = class {
     return new CholeskyFactor(this, L, upper ? "U" : "L", info, threads);
   }
   ldlt(A, opts = {}) {
+    checkOptions(opts, LDLT_KEYS, "ldlt");
+    opts = opts ?? {};
     const pivot = opts.pivot ?? true;
     if (typeof pivot !== "boolean")
       throw new InvalidArgument(`ldlt: pivot must be true or false, got ${String(pivot)}`);
     return this._ldlt(A, pivot, opts);
   }
   bunchkaufman(A, opts = {}) {
+    checkOptions(opts, LDLT_KEYS, "bunchkaufman");
+    opts = opts ?? {};
     if (opts.pivot !== void 0 && opts.pivot !== true)
       throw new InvalidArgument(
         "bunchkaufman is always pivoted; use ldlt(A, { pivot: false }) for unpivoted LDLT"
@@ -9040,13 +9687,13 @@ var Jabr = class {
       throw new DimensionMismatch(`ldlt requires a square matrix, got ${A.rows}\xD7${A.cols}`);
     const tag = A.dtype;
     this._requireType(tag);
-    const { input, upper, herm } = symmetrySource(A, opts.uplo);
+    const { input, upper, herm } = symmetrySource(A, uploOption(opts, "ldlt"));
     const n = A.rows;
     const L = allocateMatrix("col", n, n, tag, this);
     const D = allocateMatrix("col", n, n, tag, this);
     const threads = this._resolveThreads(opts.threads);
     const ws = this._workspaceHandle(tag, threads, opts.ws);
-    const check = opts.check ?? true;
+    const check = boolOpt(opts.check, true, "ldlt: check");
     const suffix = pivot ? "ldlt_factor_0b" : "ldlt_unpivoted_factor_0b";
     const res = this._abi.raw(tag, suffix, [
       { kind: "ws", value: ws },
@@ -9088,6 +9735,8 @@ var Jabr = class {
     return new LDLTFactor(this, L, Ddiag, Dsub, p, block2, upper ? "U" : "L", herm, info, threads);
   }
   lu(A, opts = {}) {
+    checkOptions(opts, ["threads", "ws", "check"], "lu");
+    opts = opts ?? {};
     if (!isMatrixLike(A)) throw new InvalidArgument("lu: expected a matrix");
     const tag = A.dtype;
     this._requireType(tag);
@@ -9098,7 +9747,7 @@ var Jabr = class {
     const F = allocateMatrix("col", m, n, tag, this);
     const threads = this._resolveThreads(opts.threads);
     const ws = this._workspaceHandle(tag, threads, opts.ws);
-    const check = opts.check ?? true;
+    const check = boolOpt(opts.check, true, "lu: check");
     const res = this._abi.raw(tag, "lu_factor_0b", [
       { kind: "ws", value: ws },
       { kind: "mat", value: input._denseInfo().ref },
@@ -9125,6 +9774,10 @@ var Jabr = class {
     return new LUFactor(this, F, p, ipiv, info, threads);
   }
   qr(A, opts = {}) {
+    checkOptions(opts, ["threads", "ws", "pivot", "full"], "qr");
+    opts = opts ?? {};
+    const pivot = boolOpt(opts.pivot, false, "qr: pivot");
+    const full = boolOpt(opts.full, false, "qr: full");
     if (!isMatrixLike(A)) throw new InvalidArgument("qr: expected a matrix");
     const tag = A.dtype;
     this._requireType(tag);
@@ -9136,7 +9789,6 @@ var Jabr = class {
     const tau = new (typedArrayFor(tag))(k * components(tag));
     const threads = this._resolveThreads(opts.threads);
     const ws = this._workspaceHandle(tag, threads, opts.ws);
-    const pivot = Boolean(opts.pivot);
     const res = this._abi.raw(tag, "qr_factor_0b", [
       { kind: "ws", value: ws },
       { kind: "mat", value: input._denseInfo().ref },
@@ -9153,9 +9805,11 @@ var Jabr = class {
     const info = Number(res.outs[2] ?? 0);
     if (st !== 0) throw errorFromStatus(st, "qr_factor", info);
     const p = Array.from({ length: n }, (_, i) => Number(piv ? piv[i] : i));
-    return new QRFactor(this, F, tauOut, p, Boolean(opts.full), pivot, info, threads);
+    return new QRFactor(this, F, tauOut, p, full, pivot, info, threads);
   }
   lq(A, opts = {}) {
+    checkOptions(opts, ["threads", "ws"], "lq");
+    opts = opts ?? {};
     if (!isMatrixLike(A)) throw new InvalidArgument("lq: expected a matrix");
     const tag = A.dtype;
     this._requireType(tag);
@@ -9180,13 +9834,16 @@ var Jabr = class {
    * values, orthonormal vectors); other matrices use the general solver.
    */
   eigen(A, opts = {}) {
+    checkOptions(opts, EIGEN_KEYS, "eigen");
     return this._eigen(A, true, opts);
   }
   /** Eigenvalues only (same solver choice as `eigen`). */
   eigvals(A, opts = {}) {
+    checkOptions(opts, EIGEN_KEYS, "eigvals");
     return this._eigen(A, false, opts).values;
   }
   _eigen(A, wantVectors, opts) {
+    opts = opts ?? {};
     if (!isMatrixLike(A)) throw new InvalidArgument("eigen: expected a matrix");
     if (A.rows !== A.cols)
       throw new DimensionMismatch(`eigen requires a square matrix, got ${A.rows}\xD7${A.cols}`);
@@ -9197,8 +9854,9 @@ var Jabr = class {
       throw new InvalidArgument(`eigen: hermitian must be true or false, got ${String(hopt)}`);
     const kind = A._kind();
     const symView = A instanceof SymmetricView || kind === "sym" || kind === "packed-sym" || kind === "packed-herm";
-    if (opts.uplo !== void 0) normalizeUplo(opts.uplo);
-    const src = symmetrySource(A, opts.uplo);
+    const uplo = uploOption(opts, "eigen");
+    if (uplo !== void 0) normalizeUplo(uplo);
+    const src = symmetrySource(A, uplo);
     const symHerm = !isComplex(tag) || src.herm;
     if (hopt === true && symView && !symHerm)
       throw new InvalidArgument(
@@ -9245,6 +9903,8 @@ var Jabr = class {
   }
   /** Singular value decomposition (thin by default, `full: true` for square factors). */
   svd(A, opts = {}) {
+    checkOptions(opts, ["threads", "ws", "full"], "svd");
+    opts = opts ?? {};
     const full = opts.full;
     if (full !== void 0 && typeof full !== "boolean")
       throw new InvalidArgument(`svd: full must be true or false, got ${String(full)}`);
@@ -9252,6 +9912,8 @@ var Jabr = class {
   }
   /** Singular values only, descending. */
   svdvals(A, opts = {}) {
+    checkOptions(opts, ["threads", "ws"], "svdvals");
+    opts = opts ?? {};
     return this._svd(A, false, false, opts).S;
   }
   _svd(A, full, wantVectors, opts) {
@@ -9286,16 +9948,22 @@ var Jabr = class {
     return this.lu(A, opts);
   }
   det(x, opts = {}) {
+    checkOptions(opts, ["threads", "ws", "check"], "det");
+    opts = opts ?? {};
     if (x instanceof DenseFactorization) return x.det();
     const M = isMatrixLike(x) ? x : this._toMatrix(x, void 0);
     return this.lu(M, { ...opts, check: opts?.check ?? false }).det();
   }
   logabsdet(x, opts = {}) {
+    checkOptions(opts, ["threads", "ws", "check"], "logabsdet");
+    opts = opts ?? {};
     if (x instanceof DenseFactorization) return x.logabsdet();
     const M = isMatrixLike(x) ? x : this._toMatrix(x, void 0);
     return this.lu(M, { ...opts, check: opts?.check ?? false }).logabsdet();
   }
   logdet(x, opts = {}) {
+    checkOptions(opts, ["threads", "ws", "check"], "logdet");
+    opts = opts ?? {};
     if (typeof x.logdet === "function") return x.logdet();
     const F = x instanceof DenseFactorization ? x : this.lu(isMatrixLike(x) ? x : this._toMatrix(x, void 0), {
       ...opts,
@@ -10182,7 +10850,7 @@ async function zigBuildLib(requestedZig, nativeDir, set) {
   throw new JabrError(`\`${zig} build lib\` succeeded but produced no libjabr in ${nativeDir}`);
 }
 
-// src/index.ts
+// typescript/src/index.ts
 init_errors();
 init_types();
 // Annotate the CommonJS export names for ESM import in node:

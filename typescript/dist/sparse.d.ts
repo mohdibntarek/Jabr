@@ -6,7 +6,7 @@ export interface SparseMatrixOptions {
     dtype?: Dtype;
     /** Treat input colptr/rowval as 1-based (Julia-style) and normalize to 0-based. */
     oneBased?: boolean;
-    /** Explicit 0 or 1 index base (takes precedence over `oneBased`). */
+    /** Explicit 0 or 1 index base (a contradictory `oneBased` throws). */
     indexBase?: 0 | 1;
 }
 export interface SparseCSCInput {

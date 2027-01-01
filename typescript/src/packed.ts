@@ -8,13 +8,21 @@ import {
   conjValue,
   isComplex,
   isComplexValue,
+  normalizeUplo,
+  promoteDtype,
   readScalarAt,
   toComplex,
   typedArrayFor,
   writeScalarAt,
 } from "./types.js";
-import { DimensionMismatch, InvalidArgument } from "./errors.js";
-import { type JabrOwner, MatrixLike, allocateMatrix, materializeMatrixLike } from "./matrix.js";
+import { DimensionMismatch, InvalidArgument, boolOpt, checkOptions } from "./errors.js";
+import {
+  type JabrOwner,
+  MatrixLike,
+  allocateMatrix,
+  isJabrVector,
+  materializeMatrixLike,
+} from "./matrix.js";
 
 export function packedLength(n: number): number {
   return (n * (n + 1)) / 2;
@@ -130,22 +138,34 @@ export class PackedMatrix extends MatrixLike {
     } = {},
   ) {
     super();
+    const what =
+      kind === "sym" ? "packedSymmetric" : kind === "herm" ? "packedHermitian" : "packedTriangular";
+    // `unit` is a triangular-only option; anything unknown is an error.
+    checkOptions(
+      options,
+      ["dtype", "uplo", "upper", "data", "n", "offset", ...(kind === "tri" ? ["unit"] : [])],
+      what,
+    );
+    options = options ?? {};
     this._herm = kind === "herm";
     this._tri = kind === "tri";
     // A packed source keeps its own triangle and unit diagonal by default.
     const packedSource = source instanceof PackedMatrix ? source : null;
-    const upper =
-      options.upper !== undefined
-        ? options.upper
-        : options.uplo !== undefined
-          ? typeof options.uplo === "boolean"
-            ? options.uplo
-            : String(options.uplo).toUpperCase() !== "L"
-          : (packedSource?.isUpper ?? true);
+    // `uplo` accepts "U"/"L"/"upper"/"lower" or a boolean ("lower" used to
+    // select the upper triangle); a contradictory `upper` throws.
+    const upperOpt = boolOpt(options.upper, undefined, `${what}: upper`);
+    const uploOpt = options.uplo === undefined ? undefined : normalizeUplo(options.uplo) === "U";
+    if (upperOpt !== undefined && uploOpt !== undefined && upperOpt !== uploOpt)
+      throw new InvalidArgument(
+        `${what}: contradictory uplo=${String(options.uplo)} and upper=${String(upperOpt)}`,
+      );
+    const upper = upperOpt ?? uploOpt ?? packedSource?.isUpper ?? true;
     this.isUpper = upper;
     // Only a triangular copy of a triangular source inherits its unit diagonal.
-    this.unit = Boolean(
-      options.unit ?? (this._tri && packedSource?._tri ? packedSource.unit : false),
+    this.unit = boolOpt(
+      options.unit,
+      this._tri && packedSource?._tri ? packedSource.unit : false,
+      `${what}: unit`,
     );
     const dtype = options.dtype ?? inferPackedDtype(source, options);
     if (dtype !== "f32" && dtype !== "f64" && dtype !== "c32" && dtype !== "c64") {
@@ -462,8 +482,34 @@ export function rankUpdate(owner: any, P: any, x: any, yOrOptions?: any, maybeOp
     // rankUpdate(P, x, y, alpha): a positional alpha after the second vector.
     opts = isScalarArg(maybeOptions) ? { alpha: maybeOptions } : (maybeOptions ?? {});
   }
+  checkOptions(opts, ["alpha"], "rankUpdate");
+  opts = opts ?? {};
+  // SPR/SPR2 update a symmetric/Hermitian matrix: on triangular storage the
+  // result would silently stop being the matrix P + alpha x xᵀ.
+  if (P._kind() === "packed-tri")
+    throw new InvalidArgument(
+      "rankUpdate needs a packed symmetric or Hermitian matrix; a triangular matrix plus a " +
+        "symmetric update is not triangular",
+    );
   const dtype = P.dtype;
   const tag = dtype;
+  // P is updated in place, so a vector of a wider dtype (f64 into f32, complex
+  // into real) would be narrowed silently; plain arrays adopt P's dtype.
+  for (const v of y === null || y === undefined ? [x] : [x, y]) {
+    const vdt: Dtype | undefined = isJabrVector(v)
+      ? v.dtype
+      : v instanceof Float64Array
+        ? "f64"
+        : v instanceof Float32Array
+          ? "f32"
+          : undefined;
+    if (vdt !== undefined && promoteDtype(dtype, vdt) !== dtype)
+      throw new InvalidArgument(
+        `rankUpdate: P has dtype ${dtype} but the vector has dtype ${vdt}; P is updated in ` +
+          `place and Jabr never narrows. Use P of dtype ${promoteDtype(dtype, vdt)} (or convert ` +
+          "the vector explicitly)",
+      );
+  }
   const xv = owner._toVector(x, dtype);
   if (xv.length !== P.n)
     throw new DimensionMismatch(
@@ -476,6 +522,8 @@ export function rankUpdate(owner: any, P: any, x: any, yOrOptions?: any, maybeOp
       throw new DimensionMismatch(`rankUpdate: second vector length ${yv.length} != ${P.n}`);
   }
   const alpha = opts.alpha ?? (isComplex(dtype) ? { re: 1, im: 0 } : 1);
+  if (!yv && P._herm && isComplexValue(alpha) && toComplex(alpha).im !== 0)
+    throw new InvalidArgument("rankUpdate: a Hermitian rank-1 update (HPR) needs a real alpha");
   const tagArg = tag;
   if (yv) {
     owner._abi.callStatus(

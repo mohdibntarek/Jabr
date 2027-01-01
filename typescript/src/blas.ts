@@ -13,7 +13,7 @@ import {
   toComplex,
   typedArrayFor,
 } from "./types.js";
-import { DimensionMismatch, InvalidArgument, JabrError } from "./errors.js";
+import { DimensionMismatch, InvalidArgument, JabrError, boolOpt, checkOptions } from "./errors.js";
 import {
   type MatrixLike,
   type MatrixOptions,
@@ -49,6 +49,34 @@ function parseUplo(value: unknown, fallback: "U" | "L" = "U"): "U" | "L" {
   }
   throw new InvalidArgument(`invalid uplo ${String(value)}`);
 }
+
+/** `uplo` of an options object, also accepting `upper: boolean` (contradictions throw). */
+function uploOf(opts: any, what: string, fallback: "U" | "L" = "U"): "U" | "L" {
+  const upper = boolOpt(opts.upper, undefined, `${what}: upper`);
+  if (upper === undefined) return parseUplo(opts.uplo, fallback);
+  const fromUpper = upper ? "U" : "L";
+  if (opts.uplo !== undefined && parseUplo(opts.uplo) !== fromUpper)
+    throw new InvalidArgument(
+      `${what}: contradictory uplo=${String(opts.uplo)} and upper=${String(upper)}`,
+    );
+  return fromUpper;
+}
+
+function parseSide(value: unknown): "L" | "R" {
+  if (value === undefined) return "L";
+  if (typeof value === "string") {
+    const v = value.trim().toUpperCase();
+    if (v === "L" || v === "LEFT") return "L";
+    if (v === "R" || v === "RIGHT") return "R";
+  }
+  throw new InvalidArgument(`invalid side ${String(value)}: use "L" or "R"`);
+}
+
+const UPLO_KEYS = ["uplo", "upper"];
+const TRI_V_KEYS = [...UPLO_KEYS, "transa", "trans", "diag"];
+/** Options describing a flat packed buffer (ignored-by-design keys of a packed object are checked). */
+const PACKED_KEYS = ["dtype", "n", "size", ...UPLO_KEYS, "herm", "unit"];
+const SPMM_KEYS = [...PACKED_KEYS, "side", "beta", "conj_a"];
 
 function parseDiag(value: unknown, fallback: "N" | "U" = "N"): "N" | "U" {
   if (value === undefined) return fallback;
@@ -169,10 +197,21 @@ export class BLAS {
     return this.vec(x, tag);
   }
 
-  /** A matrix operand BLAS updates in place (see inplaceVec). */
+  /**
+   * A matrix operand BLAS updates in place (see inplaceVec). A dense matrix or
+   * transposed dense view is written directly; a structured view (triangular,
+   * symmetric) would be materialized into a copy the caller never sees, so it
+   * throws. (A nested array gets fresh storage, returned as the result.)
+   */
   private inplaceMat(A: any, tag: Dtype, name: string, what: string): MatrixLike {
-    if (isMatrixLike(A) && A.dtype !== tag) throw inplaceDtypeError(name, what, A.dtype, tag);
-    return this.mat(A, tag);
+    if (!isMatrixLike(A)) return this.mat(A, tag);
+    if (A.dtype !== tag) throw inplaceDtypeError(name, what, A.dtype, tag);
+    if (A._kind() !== "dense")
+      throw new InvalidArgument(
+        `${name}: ${what} is updated in place, but a ${A._kind()} view has no dense storage ` +
+          "to write and Jabr never updates a hidden copy; pass the underlying dense matrix",
+      );
+    return A;
   }
 
   private checkVec(v: JabrVector, what: string): void {
@@ -536,15 +575,19 @@ export class BLAS {
   }
 
   symv(A: any, x: any, opts: any = {}): JabrVector {
-    const upper = parseUplo(opts.uplo ?? opts.upper, "U") === "U";
-    const herm = opts.herm ?? false;
+    checkOptions(opts, [...UPLO_KEYS, "herm", "alpha", "beta", "y"], "symv");
+    opts = opts ?? {};
+    const upper = uploOf(opts, "symv") === "U";
+    const herm = boolOpt(opts.herm, undefined, "symv: herm");
     const alpha = opts.alpha ?? 1;
     const beta = opts.beta ?? 0;
     return this._symv(A, x, upper, herm, false, alpha, beta, opts.y);
   }
 
   hemv(A: any, x: any, opts: any = {}): JabrVector {
-    const upper = parseUplo(opts.uplo ?? opts.upper, "U") === "U";
+    checkOptions(opts, [...UPLO_KEYS, "alpha", "beta", "y"], "hemv");
+    opts = opts ?? {};
+    const upper = uploOf(opts, "hemv") === "U";
     const alpha = opts.alpha ?? 1;
     const beta = opts.beta ?? 0;
     return this._symv(A, x, upper, true, false, alpha, beta, opts.y);
@@ -554,7 +597,7 @@ export class BLAS {
     A: any,
     x: any,
     upper: boolean,
-    herm: boolean,
+    hermOpt: boolean | undefined,
     conjA: boolean,
     alpha: ScalarValue,
     beta: ScalarValue,
@@ -562,6 +605,20 @@ export class BLAS {
   ): JabrVector {
     let tag = promoteDtype(this.mdt(A), this.vdt(x));
     if (y !== undefined) tag = promoteDtype(tag, this.vdt(y));
+    let herm = hermOpt ?? false;
+    if (isMatrixLike(A) && A._kind() === "sym") {
+      // A symmetric/Hermitian view is materialized as its full logical matrix,
+      // so the kernel must mirror it the same way (complex symmetric and
+      // Hermitian differ); a contradicting request throws instead of
+      // computing with the wrong matrix.
+      const viewHerm = Boolean((A as any).isHermitian);
+      if (isComplex(tag) && hermOpt !== undefined && hermOpt !== viewHerm)
+        throw new InvalidArgument(
+          `${hermOpt ? "hemv" : "symv"}: herm=${hermOpt} contradicts the ` +
+            `${viewHerm ? "Hermitian" : "complex symmetric"} view`,
+        );
+      herm = viewHerm;
+    }
     const M = this.mat(A, tag);
     const xv = this.vec(x, tag);
     if (M.rows !== M.cols)
@@ -600,9 +657,26 @@ export class BLAS {
     return this._trv("trsv", A, x, opts);
   }
   private _trv(name: "trmv" | "trsv", A: any, x: any, opts: any): JabrVector {
-    const upper = parseUplo(opts.uplo ?? opts.upper, "U") === "U";
+    checkOptions(opts, TRI_V_KEYS, name);
+    opts = opts ?? {};
+    let upper = uploOf(opts, name) === "U";
     const op = parseOp(opts.transa ?? opts.trans, "N");
-    const unit = parseDiag(opts.diag, "N") === "U";
+    let unit = parseDiag(opts.diag, "N") === "U";
+    if (isMatrixLike(A) && A._kind() === "tri") {
+      // A triangular view is materialized as its logical matrix (zeros
+      // outside the triangle): the kernel must read the view's triangle, and
+      // an explicit option contradicting the view throws.
+      const view = A as any;
+      const viewUpper = Boolean(view.isUpper);
+      if ((opts.uplo !== undefined || opts.upper !== undefined) && upper !== viewUpper)
+        throw new InvalidArgument(
+          `${name}: uplo contradicts the ${viewUpper ? "upper" : "lower"} triangular view`,
+        );
+      if (opts.diag !== undefined && !unit && view.unit)
+        throw new InvalidArgument(`${name}: diag="N" contradicts the unit-diagonal view`);
+      upper = viewUpper;
+      unit = unit || Boolean(view.unit);
+    }
     const tag = promoteDtype(this.mdt(A), this.vdt(x));
     const M = this.mat(A, tag);
     const xv = this.inplaceVec(x, tag, name, "x");
@@ -632,7 +706,9 @@ export class BLAS {
     return this._syr(A, alpha, x, opts, true);
   }
   private _syr(A: any, alpha: ScalarValue, x: any, opts: any, herm: boolean): MatrixLike {
-    const upper = parseUplo(opts.uplo ?? opts.upper, "U") === "U";
+    checkOptions(opts, UPLO_KEYS, herm ? "her" : "syr");
+    opts = opts ?? {};
+    const upper = uploOf(opts, herm ? "her" : "syr") === "U";
     const tag = promoteDtype(this.mdt(A), this.vdt(x));
     const M = this.inplaceMat(A, tag, herm ? "her" : "syr", "A");
     const xv = this.vec(x, tag);
@@ -661,7 +737,9 @@ export class BLAS {
     return this._syr2(A, alpha, x, y, opts, true);
   }
   private _syr2(A: any, alpha: ScalarValue, x: any, y: any, opts: any, herm: boolean): MatrixLike {
-    const upper = parseUplo(opts.uplo ?? opts.upper, "U") === "U";
+    checkOptions(opts, UPLO_KEYS, herm ? "her2" : "syr2");
+    opts = opts ?? {};
+    const upper = uploOf(opts, herm ? "her2" : "syr2") === "U";
     const tag = promoteDtype(promoteDtype(this.mdt(A), this.vdt(x)), this.vdt(y));
     const M = this.inplaceMat(A, tag, herm ? "her2" : "syr2", "A");
     const xv = this.vec(x, tag);
@@ -730,8 +808,11 @@ export class BLAS {
   }
 
   sbmv(alpha: ScalarValue, ab: any, k: number, x: any, opts: any = {}): JabrVector {
-    const upper = parseUplo(opts.uplo ?? opts.upper, "U") === "U";
-    const herm = Boolean(opts.herm);
+    checkOptions(opts, [...UPLO_KEYS, "herm", "beta", "y", "conj_a"], "sbmv");
+    opts = opts ?? {};
+    const upper = uploOf(opts, "sbmv") === "U";
+    const herm = boolOpt(opts.herm, false, "sbmv: herm");
+    const conjA = boolOpt(opts.conj_a, false, "sbmv: conj_a");
     const beta = opts.beta ?? 0;
     let tag = promoteDtype(this.mdt(ab), this.vdt(x));
     if (opts.y !== undefined) tag = promoteDtype(tag, this.vdt(opts.y));
@@ -751,7 +832,7 @@ export class BLAS {
         { kind: "size", value: k },
         { kind: "int", value: upper ? 1 : 0 },
         { kind: "int", value: herm ? 1 : 0 },
-        { kind: "int", value: opts.conj_a ? 1 : 0 },
+        { kind: "int", value: conjA ? 1 : 0 },
         { kind: "vec", value: xv._vecRef() },
         { kind: "vec", value: yv._vecRef(), dir: opts.y === undefined ? "out" : "inout" },
         { kind: "scalar", value: alpha, tag: AB.dtype },
@@ -764,7 +845,10 @@ export class BLAS {
   }
 
   spmv(alpha: ScalarValue, P: any, x: any, opts: any = {}): JabrVector {
-    const info = packedStorageInfo(P, opts);
+    checkOptions(opts, [...PACKED_KEYS, "beta", "y", "conj_a"], "spmv");
+    opts = opts ?? {};
+    const info = packedStorageInfo(P, opts, "spmv");
+    const conjA = boolOpt(opts.conj_a, false, "spmv: conj_a");
     let tag = promoteDtype(info.tag, this.vdt(x));
     if (opts.y !== undefined) tag = promoteDtype(tag, this.vdt(opts.y));
     // The packed matrix is read only, so it may be promoted into a copy.
@@ -788,7 +872,7 @@ export class BLAS {
         { kind: "size", value: info.n },
         { kind: "int", value: info.upper ? 1 : 0 },
         { kind: "int", value: info.herm ? 1 : 0 },
-        { kind: "int", value: opts.conj_a ? 1 : 0 },
+        { kind: "int", value: conjA ? 1 : 0 },
         { kind: "vec", value: xv._vecRef() },
         { kind: "vec", value: yv._vecRef(), dir: opts.y === undefined ? "out" : "inout" },
         { kind: "scalar", value: alpha, tag },
@@ -815,7 +899,9 @@ export class BLAS {
     return xv;
   }
   private _tbm(name: "tbmv" | "tbsv", ab: any, k: number, x: any, opts: any): JabrVector {
-    const upper = parseUplo(opts.uplo ?? opts.upper, "U") === "U";
+    checkOptions(opts, TRI_V_KEYS, name);
+    opts = opts ?? {};
+    const upper = uploOf(opts, name) === "U";
     const op = parseOp(opts.transa ?? opts.trans, "N");
     const unit = parseDiag(opts.diag, "N") === "U";
     const tag = promoteDtype(this.mdt(ab), this.vdt(x));
@@ -845,7 +931,9 @@ export class BLAS {
     return this._scaleResult(alpha, this._tpm("tpsv", P, x, opts));
   }
   private _tpm(name: "tpmv" | "tpsv", P: any, x: any, opts: any): JabrVector {
-    const info = packedStorageInfo(P, opts);
+    checkOptions(opts, [...PACKED_KEYS, "transa", "trans", "diag"], name);
+    opts = opts ?? {};
+    const info = packedStorageInfo(P, opts, name);
     const tag = promoteDtype(info.tag, this.vdt(x));
     const storage =
       tag === info.tag
@@ -875,10 +963,12 @@ export class BLAS {
   }
 
   spmm(alpha: ScalarValue, P: any, B: any, opts: any = {}): MatrixLike {
-    const info = packedStorageInfo(P, opts);
+    checkOptions(opts, SPMM_KEYS, "spmm");
+    opts = opts ?? {};
+    const info = packedStorageInfo(P, opts, "spmm");
     const tag = info.tag;
     const Bm = this.mat(B, tag);
-    const left = String(opts.side ?? "L").toUpperCase() !== "R";
+    const left = parseSide(opts.side) === "L";
     const rows = left ? info.n : Bm.rows;
     const cols = left ? Bm.cols : info.n;
     const C = this.owner.zeros(rows, cols, { dtype: tag });
@@ -887,11 +977,16 @@ export class BLAS {
   }
 
   spmmInto(C: MatrixLike, alpha: ScalarValue, P: any, B: any, opts: any = {}): MatrixLike {
-    const info = packedStorageInfo(P, opts);
+    checkOptions(opts, SPMM_KEYS, "spmmInto");
+    opts = opts ?? {};
+    const info = packedStorageInfo(P, opts, "spmmInto");
     const tag = info.tag;
+    if (!isMatrixLike(C)) throw new InvalidArgument("spmmInto: C must be a dense matrix");
+    this.inplaceMat(C, tag, "spmmInto", "C");
     const Bm = this.mat(B, tag);
     const beta = opts.beta ?? 0;
-    const left = String(opts.side ?? "L").toUpperCase() !== "R";
+    const left = parseSide(opts.side) === "L";
+    const conjA = boolOpt(opts.conj_a, false, "spmmInto: conj_a");
     this.owner._abi.callStatus(
       tag,
       "spmm",
@@ -900,7 +995,7 @@ export class BLAS {
         { kind: "size", value: info.n },
         { kind: "int", value: info.upper ? 1 : 0 },
         { kind: "int", value: info.herm ? 1 : 0 },
-        { kind: "int", value: opts.conj_a ? 1 : 0 },
+        { kind: "int", value: conjA ? 1 : 0 },
         { kind: "mat", value: plainDenseRef(Bm, "blas") },
         { kind: "mat", value: plainDenseRef(C, "blas", true), dir: "inout" },
         { kind: "scalar", value: alpha, tag },
@@ -920,10 +1015,12 @@ export class BLAS {
     return this._tpmm("tpsm", alpha, P, X, opts);
   }
   private _tpmm(name: "tpmm" | "tpsm", alpha: ScalarValue, P: any, X: any, opts: any): MatrixLike {
-    const info = packedStorageInfo(P, opts);
+    checkOptions(opts, [...PACKED_KEYS, "side", "diag", "transa", "trans"], name);
+    opts = opts ?? {};
+    const info = packedStorageInfo(P, opts, name);
     const tag = info.tag;
-    const Xm = this.mat(X, tag);
-    const left = String(opts.side ?? "L").toUpperCase() !== "R";
+    const Xm = this.inplaceMat(X, tag, name, "X");
+    const left = parseSide(opts.side) === "L";
     const unit = parseDiag(opts.diag, "N") === "U" || info.unit;
     this.owner._abi.callStatus(
       tag,
@@ -953,13 +1050,15 @@ export class BLAS {
     beta: ScalarValue = 0,
     opts: any = {},
   ): any {
+    checkOptions(opts, UPLO_KEYS, "gemmt");
+    opts = opts ?? {};
     const Am = applyOp(this.mat(A), parseOp(opA, "N"));
     const Bm = applyOp(this.mat(B), parseOp(opB, "N"));
     const C = this.owner.zeros(Am.rows, Am.rows, { dtype: promoteDtype(Am.dtype, Bm.dtype) });
     this.owner.gemmtInto(C, Am, Bm, {
       alpha,
       beta,
-      uplo: parseUplo(opts.uplo ?? opts.upper, "U"),
+      uplo: uploOf(opts, "gemmt"),
     });
     return C;
   }
@@ -1017,7 +1116,14 @@ export class BLAS {
           dtype: promoteDtype(Am.dtype, Bm.dtype),
           layout: Bm.layout === 0 ? "row" : "col",
         });
-    this.owner.symmInto(C, Am.symmetric(S), Bm, { side: left ? "L" : "R", uplo: S, alpha, beta });
+    // A symmetric/Hermitian view is used as is (hemm of a complex symmetric
+    // view throws there); a dense operand is read through triangle `uplo`.
+    this.owner.symmInto(C, isSymView(A) ? A : Am.symmetric(S), Bm, {
+      side: left ? "L" : "R",
+      uplo: S,
+      alpha,
+      beta,
+    });
     return C;
   }
 
@@ -1042,7 +1148,12 @@ export class BLAS {
           dtype: promoteDtype(Am.dtype, Bm.dtype),
           layout: Bm.layout === 0 ? "row" : "col",
         });
-    this.owner.hemmInto(C, Am.hermitian(S), Bm, { side: left ? "L" : "R", uplo: S, alpha, beta });
+    this.owner.hemmInto(C, isSymView(A) ? A : Am.hermitian(S), Bm, {
+      side: left ? "L" : "R",
+      uplo: S,
+      alpha,
+      beta,
+    });
     return C;
   }
 
@@ -1130,7 +1241,14 @@ export class BLAS {
     B: any,
   ): any {
     const left = String(side).toUpperCase() !== "R";
-    const Aview = parseUplo(uplo, "U") === "U" ? this.mat(A).upper() : this.mat(A).lower();
+    // A triangular view keeps its own triangle (a contradicting uplo/diag
+    // throws in trmm); a dense operand is viewed through the requested one.
+    const Aview =
+      isMatrixLike(A) && A._kind() === "tri"
+        ? A
+        : parseUplo(uplo, "U") === "U"
+          ? this.mat(A).upper()
+          : this.mat(A).lower();
     return left
       ? this.owner.trmm(Aview, this.mat(B), {
           side: "L",
@@ -1158,7 +1276,14 @@ export class BLAS {
     B: any,
   ): any {
     const left = String(side).toUpperCase() !== "R";
-    const Aview = parseUplo(uplo, "U") === "U" ? this.mat(A).upper() : this.mat(A).lower();
+    // A triangular view keeps its own triangle (a contradicting uplo/diag
+    // throws in trsm); a dense operand is viewed through the requested one.
+    const Aview =
+      isMatrixLike(A) && A._kind() === "tri"
+        ? A
+        : parseUplo(uplo, "U") === "U"
+          ? this.mat(A).upper()
+          : this.mat(A).lower();
     return left
       ? this.owner.trsm(Aview, this.mat(B), {
           side: "L",
@@ -1177,9 +1302,35 @@ export class BLAS {
   }
 }
 
-function packedStorageInfo(P: any, opts: any = {}) {
+function isSymView(A: any): boolean {
+  return isMatrixLike(A) && A._kind() === "sym";
+}
+
+function packedStorageInfo(P: any, opts: any, what: string) {
   if (P && P._kind && String(P._kind()).startsWith("packed") && typeof P.storage === "function") {
+    // A packed matrix carries its own order, dtype, triangle and symmetry:
+    // buffer-describing options must agree with it rather than be ignored.
     const n = P.n ?? P.rows;
+    const own: Record<string, unknown> = {
+      n,
+      size: n,
+      dtype: P.dtype,
+      herm: P._herm ?? String(P._kind()) === "packed-herm",
+      unit: P.unit ?? false,
+    };
+    for (const key of Object.keys(own)) {
+      if (opts[key] !== undefined && opts[key] !== own[key])
+        throw new InvalidArgument(
+          `${what}: option ${key}=${String(opts[key])} contradicts the packed matrix (${key}=${String(own[key])})`,
+        );
+    }
+    if (opts.uplo !== undefined || opts.upper !== undefined) {
+      const isUpper = P.isUpper ?? true;
+      if ((uploOf(opts, what) === "U") !== isUpper)
+        throw new InvalidArgument(
+          `${what}: option uplo contradicts the packed matrix's ${isUpper ? "upper" : "lower"} triangle`,
+        );
+    }
     // The span is the fixed packed length, never the current storage length:
     // a shrunk (resized or transferred) buffer must fail before any read.
     const count = packedLength(n);
@@ -1211,6 +1362,8 @@ function packedStorageInfo(P: any, opts: any = {}) {
     // A plain array is validated and copied like a PackedMatrix's data, so
     // a non-numeric entry is an error rather than a NaN.
     if (Array.isArray(P)) P = packedDataFromArray(P, tag);
+    if (opts.n !== undefined && opts.size !== undefined && opts.n !== opts.size)
+      throw new InvalidArgument(`${what}: contradictory n=${opts.n} and size=${opts.size}`);
     const n = opts.n ?? opts.size;
     if (!Number.isInteger(n) || n < 0)
       throw new InvalidArgument("packed BLAS call requires { n } with a flat buffer");
@@ -1236,9 +1389,9 @@ function packedStorageInfo(P: any, opts: any = {}) {
       storage: P,
       n,
       count,
-      upper: parseUplo(opts.uplo ?? opts.upper, "U") === "U",
-      herm: Boolean(opts.herm),
-      unit: Boolean(opts.unit),
+      upper: uploOf(opts, what) === "U",
+      herm: boolOpt(opts.herm, false, `${what}: herm`),
+      unit: boolOpt(opts.unit, false, `${what}: unit`),
     };
   }
   throw new InvalidArgument("expected a packed matrix or flat packed buffer");

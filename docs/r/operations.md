@@ -14,12 +14,12 @@ namespace in [NumPy-style API](numpy.md).
 |---|---|
 | `jabr_mul(A, B, alpha = 1)` | Scaled matrix/vector product, including matrix-matrix, matrix-vector, vector-matrix and vector-vector forms. |
 | `jabr_transpose(A)`, `jabr_adjoint(A)` | Transpose / conjugate transpose copies. |
-| `jabr_ldiv(A, B, assume_a = "gen", lower = FALSE, check = TRUE, threads = NULL, workspace = NULL)` | Solve `A X = B` (Julia `ldiv` style); accepts a matrix or factor; `assume_a = "pos"`/`"spd"` uses Cholesky, `"sym"` uses symmetric LDLT and `"herm"` Hermitian LDLT (they differ only for complex `A`). |
+| `jabr_ldiv(A, B, assume_a = "gen", lower = FALSE, check = TRUE, threads = NULL, workspace = NULL)` | Solve `A X = B` (Julia `ldiv` style); accepts a matrix or factor; `assume_a = "pos"`/`"spd"` uses Cholesky, `"sym"` uses symmetric LDLT and `"her"` (or `"herm"`) Hermitian LDLT (they differ only for complex `A`). |
 | `jabr_rdiv(B, A, check = TRUE, threads = NULL, workspace = NULL)` | Solve `X A = B` (Julia `rdiv` style); requires a matrix `B`. |
 | `jabr_inv(A, assume_a = "gen", lower = FALSE, check = TRUE, threads = NULL, workspace = NULL)` | Inverse via solve. |
-| `jabr_det(A, check = TRUE, threads = NULL, workspace = NULL)` | Determinant of a square matrix or factor. |
-| `jabr_logabsdet(A, check = TRUE, threads = NULL, workspace = NULL)` | `list(logabsdet, sign)` for a square matrix or factor. |
-| `jabr_logdet(A, check = TRUE, threads = NULL, workspace = NULL)` | Real log-determinant; errors when the sign is negative/complex (use `jabr_logabsdet`). |
+| `jabr_det(A, check = FALSE, threads = NULL, workspace = NULL)` | Determinant of a square matrix or factor. |
+| `jabr_logabsdet(A, check = FALSE, threads = NULL, workspace = NULL)` | `list(logabsdet, sign)` for a square matrix or factor. |
+| `jabr_logdet(A, check = FALSE, threads = NULL, workspace = NULL)` | Real log-determinant; errors when the sign is negative/complex (use `jabr_logabsdet`). |
 | `jabr_norm(x, type = NULL, ord = NULL, axis = NULL, keepdims = FALSE)` | Frobenius (`"F"`), one-norm (`"O"`), infinity-norm (`"I"`), max (`"M"`), spectral (`"2"`, the largest singular value), or NumPy-style `ord`/`axis`/`keepdims`. |
 | `jabr_outer(a, b)` | Outer product via Zig GER. |
 | `jabr_dot(x, y)`, `jabr_dotc(x, y)` | Unconjugated and conjugated inner products (`jabr_vdot` aliases `jabr_dotc`). |
@@ -61,6 +61,13 @@ creates an explicit workspace for concurrent or configured use.
 `jabr_set_num_threads(n)` and `jabr_get_num_threads()` set the default thread
 count (default 1), and `jabr_workspace_max_threads(ws)` reports a workspace's
 limit.
+
+Level-1 and level-2 BLAS kernels are single-threaded and take no workspace;
+their `workspace` argument is still checked (class and scalar type), and
+`jabr_gemv` has no `threads` argument. Logical flags (`check`, `pivot`,
+`hermitian`, `conj_a`, `lower`, `upper`, `keepdims`, ...) must be a single
+`TRUE` or `FALSE`: anything else is an error rather than silently `FALSE`.
+`solve()` on a sparse factor rejects extra arguments instead of ignoring them.
 
 `jabr_version()` returns the C ABI version (4), `jabr_has_type(tag)` tests a
 scalar type tag such as `"f64"` or `"c64"`, and `jabr_available_types()` lists

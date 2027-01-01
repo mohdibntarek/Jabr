@@ -21,7 +21,7 @@ print(C.H)                                  # conjugate transpose (row-major)
 | Helper | Behavior |
 |---|---|
 | `jabr.array(obj, dtype=None, copy=True, order="K")` | Like `numpy.array`, returning `jabr.ndarray` (a `numpy.ndarray` subclass). |
-| `jabr.asarray(obj, dtype=None, order=None, copy=None)` | Like `numpy.asarray`, zero-copy when possible; supports NumPy 2's `copy=` keyword. |
+| `jabr.asarray(obj, dtype=None, order=None, copy=None)` | Like `numpy.asarray`, zero-copy when possible; supports NumPy 2's `copy=` keyword (`copy=False` also refuses to densify a structured view or SciPy sparse matrix). |
 | `arr.to_numpy(copy=False)` | Return a plain `numpy.ndarray` (shares memory when possible). |
 | `arr.H` | Conjugate transpose as a row-major `jabr.ndarray`. |
 | `arr.T` | NumPy transpose view (still a `jabr.ndarray`). |
@@ -53,8 +53,10 @@ by Zig (`-Dtypes=all`). Use `JABR_TYPES` (for example
 `jabr.has_type(np.complex128)` (or a tag such as `"c64"`) checks a build,
 `jabr.available_tags()` lists mapped tags, and
 `jabr.available_dtypes()` lists NumPy dtypes. Missing kernels raise a clear
-error when an operation needs them. Arrays with integer/bool dtypes are
-promoted to `float64`; mixed dtypes follow NumPy promotion. On platforms where
+error when an operation needs them. An explicit real `dtype=` for complex data
+raises `TypeError` everywhere (NumPy would only warn and drop the imaginary
+parts); pass a complex dtype or take `x.real` yourself. Arrays with
+integer/bool dtypes are promoted to `float64`; mixed dtypes follow NumPy promotion. On platforms where
 `longdouble` is just `float64` it maps to `f64`; unsupported wide layouts are
 rejected explicitly.
 

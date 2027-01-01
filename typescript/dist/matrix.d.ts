@@ -23,6 +23,11 @@ export interface MatrixOptions {
 }
 export type NestedArray = ArrayLike<unknown>;
 export type MatrixInput = MatrixLike | JabrVector | NestedArray | RealTypedArray | ArrayLike<number>;
+/**
+ * Layout code of a layout option (`"row"`/`"col"`, their long spellings, or
+ * 0/1). An unrecognized value throws instead of silently meaning row-major.
+ */
+export declare function layoutCode(layout: LayoutName | string | number | undefined): LayoutCode;
 export declare function isMatrixLike(value: unknown): value is MatrixLike;
 export declare function isJabrVector(value: unknown): value is JabrVector;
 export interface DenseInfo {

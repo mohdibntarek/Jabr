@@ -733,7 +733,7 @@ check("numpy eig complex output, NaN input and NaN tolerances", {
     all(is.nan(Re(jabr_numpy$eigvals(matrix(c(NaN, 1, 2, 3), 2))))) &&
     inherits(try(jabr_numpy$matrix_rank(RT, NaN), silent = TRUE), "try-error") &&
     inherits(try(jabr_numpy$pinv(RT, NaN), silent = TRUE), "try-error") &&
-    inherits(try(jabr_numpy$norm(matrix(0, 0, 3), 2), silent = TRUE), "try-error") &&
+    inherits(try(jabr_numpy$norm(matrix(0, 0, 3), -2), silent = TRUE), "try-error") &&
     inherits(try(jabr_eigen(RT, uplo = "X"), silent = TRUE), "try-error") &&
     inherits(try(jabr_numpy$svd(RT, full_matrices = 1), silent = TRUE), "try-error")
 })
@@ -1110,5 +1110,63 @@ check("numpy norm empty reductions follow NumPy (#187)", {
     np$norm(matrix(0, 0, 3), 1) == 0 && np$norm(matrix(0, 0, 3), "nuc") == 0 &&
     errors_with(np$norm(matrix(0, 0, 3), -Inf), "zero-size") &&
     errors_with(np$norm(matrix(0, 3, 0), -1), "zero-size") &&
-    errors_with(np$norm(matrix(0, 0, 3), 2), "spectral")
+    np$norm(matrix(0, 0, 3), 2) == 0 &&
+    errors_with(np$norm(matrix(0, 0, 3), -2), "-2")
+})
+
+check("numpy empty cond/axis norms and assume_a = 'her' match Python/TS", {
+  np <- jabr_numpy
+  E <- matrix(numeric(0), 0, 0)
+  all(vapply(list(NULL, 2, 1, Inf, "fro"), function(p) {
+    errors_with(np$cond(E, p), "empty")
+  }, logical(1))) &&
+    errors_with(np$norm(E, -Inf, 0), "zero-size") &&
+    identical(np$norm(E, Inf, 0), numeric(0)) && {
+    H <- matrix(c(2, 1 - 1i, 1 + 1i, 3), 2)
+    b <- c(1, 1i)
+    same(jabr_ldiv(H, b, assume_a = "her"), solve(H, b)) &&
+      same(jabr_ldiv(H, b, assume_a = "her"), jabr_ldiv(H, b, assume_a = "herm"))
+  }
+})
+
+check("flags and extra arguments are validated, never ignored", {
+  A <- matrix(c(4, 1, 0, 1, 3, 1, 0, 1, 2), 3)
+  b <- c(1, 2, 3)
+  sp <- list(
+    colptr = c(0L, 2L, 5L, 7L), rowval = c(0L, 1L, 0L, 1L, 2L, 1L, 2L),
+    values = c(4, 1, 1, 3, 1, 1, 2), nrow = 3L, ncol = 3L
+  )
+  F <- jabr_sparse_lu(sp)
+  # isTRUE() used to turn check = 1 / "yes" into FALSE (checks silently off).
+  errors_with(jabr_lu(A, check = 1), "check must be TRUE or FALSE") &&
+    errors_with(jabr_cholesky(A, check = "yes"), "check must be TRUE or FALSE") &&
+    errors_with(jabr_qr(A, pivot = 1), "pivot must be TRUE or FALSE") &&
+    errors_with(jabr_ldlt(A, pivot = "no"), "pivot must be TRUE or FALSE") &&
+    errors_with(jabr_symv(A, b, hermitian = "y"), "hermitian must be TRUE or FALSE") &&
+    errors_with(jabr_numpy$cholesky(A, upper = 1), "upper must be TRUE or FALSE") &&
+    errors_with(jabr_norm(A, keepdims = "yes"), "keepdims must be TRUE or FALSE") &&
+    # Level-2 BLAS: an unused workspace is still validated; gemv had an
+    # ignored threads argument.
+    errors_with(jabr_gemv(A, b, workspace = 3), "jabr_workspace") &&
+    errors_with(jabr_trsv(A, b, workspace = jabr_workspace("complex")), "scalar type") &&
+    same(jabr_gemv(A, b, workspace = jabr_workspace("double")), as.vector(A %*% b)) &&
+    errors_with(jabr_gemv(A, b, threads = 2), "unused argument") &&
+    # solve() on a sparse factor swallowed extra arguments via `...`.
+    same(solve(F, b), solve(A, b)) &&
+    errors_with(solve(F, b, tol = 1e-3), "unused argument") &&
+    errors_with(solve(F), "right-hand side") &&
+    errors_with(free(F, TRUE), "unused argument")
+})
+
+check("round 16: band/identity sizes are whole numbers, never truncated", {
+  ab <- matrix(c(0, 1, 4, 2, 3, 0), 3, 2)
+  # as.integer() used to truncate 2.5 to 2 (and 0.5 to 0) silently.
+  same(jabr_gbmv(ab, 2, 1, 1, c(1, 1)), c(3, 7)) &&
+    errors_with(jabr_gbmv(ab, 2.5, 1, 1, c(1, 1)), "m must be a non-negative whole number") &&
+    errors_with(jabr_gbmv(ab, 2, 1.5, 0.5, c(1, 1)), "kl must be a non-negative whole number") &&
+    errors_with(jabr_sbmv(matrix(1, 1, 2), 0.5, c(1, 1)), "k must be a non-negative whole number") &&
+    errors_with(jabr_tbmv(matrix(1, 1, 2), -1, c(1, 1)), "k must be a non-negative whole number") &&
+    errors_with(jabr_numpy$eye(2.5), "N must be a non-negative whole number") &&
+    errors_with(jabr_numpy$eye(2, k = 0.5), "k must be a whole number") &&
+    same(jabr_numpy$eye(2, 3, k = 1), matrix(c(0, 0, 1, 0, 0, 1), 2, 3))
 })

@@ -90,7 +90,7 @@ complex symmetric input with `hermitian=False`).
 
 | Function | Result / convention |
 |---|---|
-| `jabr.cholesky(a, lower=True, uplo="U", ...)` | Lower factor `L` (or upper `U = L.H` with `lower=False`). |
+| `jabr.cholesky(a, lower=True, *, upper=None, uplo="U", ...)` | Lower factor `L` (or upper `U = L.H` with `upper=True` as in NumPy 2, or `lower=False`; contradictory values raise). |
 | `jabr.qr(a, mode="reduced", pivot=False, ...)` | `(Q, R)` (`mode='reduced'`, `'complete'`, or just `R` with `mode='r'`); with `pivot=True` returns `(Q, R, p)` (`(R, p)` for `mode='r'`) where `p` is 0-based and `a[:, p] == Q @ R`. |
 | `jabr.lu(a, ...)` | `(P, L, U)` with `a == P @ L @ U`. |
 | `jabr.ldlt(a, ...)` / `jabr.ldl(a, lower=True, ...)` | `(L, D, p)` with `a[p, p] == L @ D @ L.H` and 0-based `p`. |

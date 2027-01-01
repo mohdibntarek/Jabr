@@ -36,7 +36,13 @@ import {
   writeScalarAt,
   realScalarValue,
 } from "./types.js";
-import { checkStatus, errorFromStatus, JabrError, NativeUnavailable } from "./errors.js";
+import {
+  checkStatus,
+  errorFromStatus,
+  InvalidArgument,
+  JabrError,
+  NativeUnavailable,
+} from "./errors.js";
 
 export type Dir = "in" | "out" | "inout";
 export type RetKind = "i32" | "void" | "usize" | "ptr";
@@ -1204,6 +1210,179 @@ export class NativeRuntime implements Runtime {
 }
 
 // ---------------------------------------------------------------------------
+// Output/input aliasing
+// ---------------------------------------------------------------------------
+
+/**
+ * The byte footprint of one buffer argument: `count` elements of `elem`
+ * bytes inside `[lo, hi)` of `buffer`; `offsets(visit)` walks the element
+ * byte offsets relative to `start`.
+ */
+interface Footprint {
+  buffer: ArrayBufferLike;
+  start: number;
+  lo: number;
+  hi: number;
+  elem: number;
+  count: number;
+  key: string;
+  offsets(visit: (off: number) => void): void;
+}
+
+function isTypedView(v: unknown): v is RealTypedArray | Uint8Array {
+  return ArrayBuffer.isView(v) && !(v instanceof DataView);
+}
+
+function contiguousFootprint(data: ArrayBufferView, n: number, kind: string): Footprint | null {
+  const elem = (data as unknown as { BYTES_PER_ELEMENT: number }).BYTES_PER_ELEMENT;
+  if (!(n > 0)) return null;
+  const start = data.byteOffset;
+  return {
+    buffer: data.buffer,
+    start,
+    lo: start,
+    hi: start + n * elem,
+    elem,
+    count: n,
+    key: `${kind}${start}:${n}:${elem}`,
+    offsets(visit) {
+      for (let k = 0; k < n; k++) visit(k * elem);
+    },
+  };
+}
+
+function footprint(arg: Arg, tag: Dtype): Footprint | null {
+  switch (arg.kind) {
+    case "mat": {
+      const ref = arg.value;
+      if (!ref || !isTypedView(ref.data)) return null;
+      const elem = elementBytes(arg._tag ?? tag);
+      const { rows, cols, ld, layout } = ref;
+      if (!(rows > 0 && cols > 0)) return null;
+      const start = ref.data.byteOffset + ref.offset * elem;
+      const [outer, inner] = layout === 0 ? [rows, cols] : [cols, rows];
+      return {
+        buffer: ref.data.buffer,
+        start,
+        lo: start,
+        hi: start + ((outer - 1) * ld + inner) * elem,
+        elem,
+        count: rows * cols,
+        key: `m${start}:${rows}:${cols}:${ld}:${layout}:${elem}`,
+        offsets(visit) {
+          for (let o = 0; o < outer; o++)
+            for (let i = 0; i < inner; i++) visit((o * ld + i) * elem);
+        },
+      };
+    }
+    case "vec": {
+      const ref = arg.value;
+      if (!ref || !isTypedView(ref.data) || !(ref.len > 0)) return null;
+      const elem = elementBytes(arg._tag ?? tag);
+      // `offset` addresses the lowest element, also for a negative increment.
+      const start = ref.data.byteOffset + ref.offset * elem;
+      const step = Math.abs(ref.inc) * elem;
+      const len = ref.len;
+      return {
+        buffer: ref.data.buffer,
+        start,
+        lo: start,
+        hi: start + (len - 1) * step + elem,
+        elem,
+        count: len,
+        key: `v${start}:${len}:${ref.inc}:${elem}`,
+        offsets(visit) {
+          for (let k = 0; k < len; k++) visit(k * step);
+        },
+      };
+    }
+    case "sparse": {
+      const ref = arg.value;
+      if (!ref || !isTypedView(ref.data) || !(ref.nnz > 0)) return null;
+      return contiguousFootprint(ref.data, ref.nnz * components(arg._tag ?? tag), "s");
+    }
+    case "typedArray":
+    case "realArray":
+    case "u8Array":
+    case "sizeArray": {
+      if (!isTypedView(arg.value) || !(arg.count > 0)) return null;
+      const n = arg.kind === "typedArray" ? arg.count * components(arg.tag) : arg.count;
+      return contiguousFootprint(arg.value, Math.min(n, arg.value.length), "a");
+    }
+    default:
+      return null;
+  }
+}
+
+/** Whether two footprints share a byte (exact, not just overlapping spans). */
+function footprintsOverlap(a: Footprint, b: Footprint): boolean {
+  if (a.buffer !== b.buffer || a.hi <= b.lo || b.hi <= a.lo) return false;
+  // Interleaved spans (e.g. two columns of a row-major matrix) can still be
+  // disjoint: compare the element byte ranges inside the common span.
+  const lo = Math.max(a.lo, b.lo);
+  const hi = Math.min(a.hi, b.hi);
+  const [small, big] = a.count <= b.count ? [a, b] : [b, a];
+  const starts: number[] = [];
+  small.offsets((off) => {
+    const s = small.start + off;
+    if (s + small.elem > lo && s < hi) starts.push(s);
+  });
+  if (starts.length === 0) return false;
+  starts.sort((x, y) => x - y);
+  let hit = false;
+  big.offsets((off) => {
+    if (hit) return;
+    const s = big.start + off;
+    const e = s + big.elem;
+    if (e <= lo || s >= hi) return;
+    // First small element not entirely before s; it intersects iff it starts before e.
+    let l = 0;
+    let h = starts.length;
+    while (l < h) {
+      const m = (l + h) >> 1;
+      if (starts[m] + small.elem <= s) l = m + 1;
+      else h = m;
+    }
+    if (l < starts.length && starts[l] < e) hit = true;
+  });
+  return hit;
+}
+
+/**
+ * Calls whose output may be exactly the same view as an input: elementwise
+ * Level-1 kernels, and square sparse solves (`b == x`, allowed by the C ABI).
+ */
+const SAME_VIEW_OK = new Set(["axpy", "axpby", "copy", "swap", "sparse_factor_solve"]);
+
+/**
+ * libjabr requires outputs not to overlap inputs or other outputs. The native
+ * backend hands typed arrays to it directly, so two Jabr objects over one
+ * buffer (a matrix and a view of it, a vector over a matrix's storage) would
+ * silently compute garbage; this raises instead. The WebAssembly runtime,
+ * which copies every argument, is checked too so both runtimes agree.
+ */
+function checkNoAliasing(name: string, tag: Dtype, args: Arg[]): void {
+  let prints: (Footprint | null)[] | null = null;
+  for (let i = 0; i < args.length; i++) {
+    const dir = (args[i] as { dir?: Dir }).dir;
+    if (dir !== "out" && dir !== "inout") continue;
+    prints ??= args.map((x) => footprint(x, tag));
+    const out = prints[i];
+    if (!out) continue;
+    for (let j = 0; j < args.length; j++) {
+      const other = prints[j];
+      if (j === i || !other || !footprintsOverlap(out, other)) continue;
+      if (out.key === other.key && SAME_VIEW_OK.has(name)) continue;
+      throw new InvalidArgument(
+        `${name}: an output overlaps the memory of another argument (libjabr requires ` +
+          "outputs not to alias inputs, and Jabr never copies silently); pass a " +
+          "separate output, or copy the input explicitly first",
+      );
+    }
+  }
+}
+
+// ---------------------------------------------------------------------------
 // Typed ABI helpers shared by high-level code
 // ---------------------------------------------------------------------------
 
@@ -1255,6 +1434,19 @@ export class ABI {
       }
       return arg;
     });
+    // size_t arguments: a fraction or a negative value would be truncated or
+    // wrapped by the FFI layer (`>>> 0` on wasm32) instead of being an error.
+    const maxSize = this.runtime.isWasm ? 0xffffffff : Number.MAX_SAFE_INTEGER;
+    for (const arg of prepared) {
+      if (
+        arg.kind === "size" &&
+        !(Number.isSafeInteger(arg.value) && arg.value >= 0 && arg.value <= maxSize)
+      )
+        throw new InvalidArgument(
+          `${name}: size argument must be a non-negative integer, got ${String(arg.value)}`,
+        );
+    }
+    checkNoAliasing(name, tag as Dtype, prepared);
     return this.runtime.invoke(tag, name, prepared, ret);
   }
 

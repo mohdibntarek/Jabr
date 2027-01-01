@@ -179,8 +179,18 @@ class _StructuredBase:
         return matmul(other, self)
 
     def __array__(self, dtype=None, copy=None):
+        # A structured view has no dense buffer of its logical values, so the
+        # NumPy 2 protocol's copy=False (never copy) cannot be honoured.
+        if copy is False:
+            raise ValueError(
+                f"{type(self).__name__} has no dense buffer of its values; "
+                "converting it always copies (use copy=None or to_numpy())"
+            )
         arr = self.to_numpy()
         if dtype is not None:
+            from ._array import _check_cast
+
+            _check_cast(arr, np.dtype(dtype))
             arr = arr.astype(dtype, copy=False)
         return arr
 

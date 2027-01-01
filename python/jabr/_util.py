@@ -209,6 +209,14 @@ def check_out(out, shape, dtype, name, avoid=()):
     dtype = np.dtype(dtype)
     if isinstance(out, (list, tuple)):
         raise TypeError(f"{name}: out must be an array, got {type(out).__name__}")
+    if getattr(out, "_jabr_structured", False):
+        # to_numpy() of a structured view is a new dense copy: writing it
+        # would leave the view's storage untouched.
+        raise InvalidArgument(
+            f"{name}: out is a {type(out).__name__} view, which has no dense "
+            "storage of its values to write and Jabr never updates a hidden "
+            "copy; pass a plain array"
+        )
     target = to_numpy(out)
     if target is None or not isinstance(target, np.ndarray):
         raise TypeError(f"{name}: out must be an array")

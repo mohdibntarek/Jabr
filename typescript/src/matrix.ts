@@ -23,7 +23,7 @@ import {
   writeScalarAt,
   realScalarValue,
 } from "./types.js";
-import { DimensionMismatch, InvalidArgument } from "./errors.js";
+import { DimensionMismatch, InvalidArgument, checkOptions } from "./errors.js";
 
 export interface JabrOwner {
   readonly target: "frontend" | "backend";
@@ -53,10 +53,16 @@ export type NestedArray = ArrayLike<unknown>;
 export type MatrixInput =
   MatrixLike | JabrVector | NestedArray | RealTypedArray | ArrayLike<number>;
 
-function layoutCode(layout: LayoutName | string | undefined): LayoutCode {
-  const v = String(layout ?? "").toLowerCase();
+/**
+ * Layout code of a layout option (`"row"`/`"col"`, their long spellings, or
+ * 0/1). An unrecognized value throws instead of silently meaning row-major.
+ */
+export function layoutCode(layout: LayoutName | string | number | undefined): LayoutCode {
+  if (layout === undefined) return 0;
+  const v = String(layout).trim().toLowerCase();
   if (v === "col" || v === "column" || v === "c" || v === "colmajor" || v === "1") return 1;
-  return 0;
+  if (v === "row" || v === "r" || v === "rowmajor" || v === "0") return 0;
+  throw new InvalidArgument(`invalid layout ${String(layout)}: use "row" or "col"`);
 }
 
 function oppositeLayout(layout: LayoutCode): LayoutCode {
@@ -454,6 +460,14 @@ function isFlatNumericArray(value: unknown): value is ArrayLike<number> {
   return Array.isArray(value) && (value.length === 0 || typeof value[0] === "number");
 }
 
+const DENSE_OPTION_KEYS = ["dtype", "ld", "data", "offset", "layout", "copy"];
+
+/** Validated dense-constructor options (unknown keys throw instead of being ignored). */
+function denseOptions(opts: unknown, target: JabrMatrix): MatrixOptions {
+  checkOptions(opts, DENSE_OPTION_KEYS, target.constructor.name);
+  return (opts ?? {}) as MatrixOptions;
+}
+
 function initMatrix(target: JabrMatrix, forcedLayout: LayoutCode, args: any[]): void {
   const opts: MatrixOptions = {};
   let rows: number;
@@ -468,7 +482,7 @@ function initMatrix(target: JabrMatrix, forcedLayout: LayoutCode, args: any[]): 
   if (typeof first === "number") {
     rows = first;
     cols = Number(args[1]);
-    Object.assign(opts, args[2] ?? {});
+    Object.assign(opts, denseOptions(args[2], target));
     if (opts.layout !== undefined) layout = layoutCode(opts.layout);
     dtype = opts.dtype ?? "f64";
     checkDtype(dtype);
@@ -495,7 +509,7 @@ function initMatrix(target: JabrMatrix, forcedLayout: LayoutCode, args: any[]): 
     const raw = first;
     rows = args[1];
     cols = args[2];
-    Object.assign(opts, args[3] ?? {});
+    Object.assign(opts, denseOptions(args[3], target));
     if (opts.layout !== undefined) layout = layoutCode(opts.layout);
     dtype = opts.dtype ?? (raw instanceof Float32Array ? "f32" : "f64");
     checkDtype(dtype);
@@ -527,7 +541,7 @@ function initMatrix(target: JabrMatrix, forcedLayout: LayoutCode, args: any[]): 
   ) {
     rows = args[1];
     cols = args[2];
-    Object.assign(opts, args[3] ?? {});
+    Object.assign(opts, denseOptions(args[3], target));
     if (opts.layout !== undefined) layout = layoutCode(opts.layout);
     dtype = opts.dtype ?? "f64";
     checkDtype(dtype);
@@ -549,7 +563,7 @@ function initMatrix(target: JabrMatrix, forcedLayout: LayoutCode, args: any[]): 
   } else if (Array.isArray(first) || ArrayBuffer.isView(first)) {
     // Nested rows: [[...], [...]] (or an array of typed-array rows).
     const source = first as any;
-    Object.assign(opts, args[1] ?? {});
+    Object.assign(opts, denseOptions(args[1], target));
     if (opts.layout !== undefined) layout = layoutCode(opts.layout);
     [rows, cols] = nestedShape(source);
     dtype = opts.dtype ?? inferDtypeFromNested(source);
@@ -586,7 +600,7 @@ function initMatrix(target: JabrMatrix, forcedLayout: LayoutCode, args: any[]): 
     const src = first as MatrixLike;
     rows = src.rows;
     cols = src.cols;
-    Object.assign(opts, args[1] ?? {});
+    Object.assign(opts, denseOptions(args[1], target));
     if (opts.layout !== undefined) layout = layoutCode(opts.layout);
     dtype = opts.dtype ?? src.dtype;
     checkDtype(dtype);
