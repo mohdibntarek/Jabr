@@ -27,7 +27,8 @@ result dtype (NumPy's `same_kind` casting is not applied: a float64 result is
 never narrowed into a float32 `out`), a layout the C ABI can describe (see
 [Arrays and interop](arrays.md#interoperability-with-other-libraries)) and
 must not overlap an input; otherwise `jabr.InvalidArgument` is raised before
-anything is written. `alpha` and `beta` accept Python or
+anything is written. A structured view (`Triangular`, `Symmetric`, ...) has no
+dense storage of its values, so passing one as `out=` raises too. `alpha` and `beta` accept Python or
 NumPy scalars (a complex scalar promotes real inputs to complex).
 
 ### In-place operations and right solves
@@ -40,7 +41,7 @@ Python identifiers cannot contain `!`, so the Julia-style `mul!`, `ldiv!` and
 | `jabr.mul(c, a, b, alpha=1, beta=0)` | `C <- alpha*A*B + beta*C` in place on writable `c`; returns `c`. |
 | `jabr.ldiv(a, b, out=None, alpha=1, trans="N")` | Solve `op(A) X = alpha B`; `out=None` overwrites `b`, otherwise writes `out` (of the solution's exact dtype). |
 | `jabr.rdiv(x, a, out=None, alpha=1, trans="N")` | Solve `X op(A) = alpha X` (right division); `out=None` overwrites `x`. |
-| `jabr.solve_triangular(a, b, lower=False, trans="N", unit_diagonal=False)` | Triangular solve; also accepts `Triangular`/`PackedTriangular` views. |
+| `jabr.solve_triangular(a, b, lower=False, trans="N", unit_diagonal=False)` | Triangular solve; also accepts `Triangular`/`PackedTriangular` views (their own triangle is used; an explicit `lower`/`unit_diagonal` contradicting the view raises). |
 
 Triangular views dispatch to TRSM/TPSM, symmetric/Hermitian views to LDLT, and
 dense matrices to LU (transposed/conjugated `trans=` is supported). `lmul` and
@@ -95,10 +96,10 @@ result array. `asum` follows BLAS semantics (`|re|+|im|`), not NumPy's complex
 |---|---|
 | `gemv(a, x, alpha=1, beta=0, y=None, trans="N")` | `y <- alpha*op(A)*x + beta*y`. |
 | `gbmv(ab, m, kl, ku, x, ...)` | Band matrix-vector product (see [band storage](../capi.md#conventions)). |
-| `symv(a, x, uplo="U", hermitian=None, ...)`, `hemv(...)` | Symmetric/Hermitian matrix-vector product; `hermitian` defaults to true for complex arrays. |
+| `symv(a, x, uplo="U", hermitian=None, ...)`, `hemv(...)` | Symmetric/Hermitian matrix-vector product; `hermitian` defaults to true for complex arrays, and to the view's kind for a `Symmetric`/`Hermitian` view (a contradicting `hermitian`, e.g. `hemv` of a complex `Symmetric` view, raises `InvalidArgument`). |
 | `sbmv(ab, k, x, ...)`, `spmv(ap, n, x, ...)` | Band/packed symmetric matrix-vector product. |
-| `trmv(a, x, uplo="U", trans="N", diag="N")` | Triangular product in place. |
-| `trsv(a, x, ...)` | Triangular solve in place. |
+| `trmv(a, x, uplo=None, trans="N", diag=None)` | Triangular product in place. Dense `a` defaults to `uplo="U"`, `diag="N"`; a `Triangular` view supplies its own triangle and unit flag (an explicit `uplo`, or `diag="N"` on a unit-diagonal view, contradicting it raises `InvalidArgument`; `diag="U"` treats the diagonal as ones). |
+| `trsv(a, x, ...)` | Triangular solve in place (same `uplo`/`diag` rules as `trmv`). |
 | `tbmv(ab, k, x, ...)`, `tbsv(...)` | Band triangular product/solve. |
 | `tpmv(ap, n, x, ...)`, `tpsv(...)` | Packed triangular product/solve. |
 | `ger(a, x, y, alpha=1, conj_y=False)`, `geru`, `gerc` | `A <- A + alpha*x*y.T` (`y.H` with `conj_y`/`gerc`). |
@@ -120,7 +121,13 @@ the result (float64 into float32, complex into real), so a mismatch raises
 `InvalidArgument` and leaves the array untouched (convert it first, e.g.
 `y.astype("float64")`, and use the returned array). Lists, tuples and
 read-only arrays have no caller storage to update; a new array of the
-promoted dtype is returned.
+promoted dtype is returned. A structured view has no dense storage of its
+values either, but silently updating a copy of it would look in place, so it
+raises `InvalidArgument`. The in-place operand must not share memory with
+another operand (libjabr requires outputs not to alias inputs, so e.g.
+`gemv(a, x, y=x)` or a `y` that is a row of `a` raises `InvalidArgument`);
+only the elementwise `axpy`/`axpby`/`copy`/`swap` accept exactly the same
+view for both vectors (`axpy(alpha, y, y)`).
 
 ## BLAS level 3 (`jabr.blas`)
 
@@ -132,9 +139,9 @@ promoted dtype is returned.
 | `herk(a, alpha=1, beta=0, trans="N", uplo="U", out=None)` | Hermitian rank-k (real `alpha`/`beta`). |
 | `syr2k(a, b, alpha=1, beta=0, trans_a="N", trans_b="N", uplo="U", out=None)` | Symmetric rank-2k. |
 | `her2k(a, b, alpha=1, beta=0, trans_a="N", trans_b="N", uplo="U", out=None)` | Hermitian rank-2k (real `beta`, complex `alpha` allowed). |
-| `symm(a, b, side="L", uplo="U", hermitian=False, ...)`, `hemm` | Symmetric/Hermitian matrix-matrix product. |
-| `trmm(a, x, side="L", uplo="U", trans_a="N", diag="N", alpha=1, out=None)` | Triangular matrix-matrix product; returns a new array unless `out` aliases `x`. |
-| `trsm(a, x, ...)` | Triangular solve with matrix RHS; returns a new array unless `out` is supplied. |
+| `symm(a, b, side="L", uplo="U", hermitian=None, ...)`, `hemm` | Symmetric/Hermitian matrix-matrix product; `hermitian` defaults to false for dense input and to the view's kind for a `Symmetric`/`Hermitian` view (a contradicting value, e.g. `hemm` of a complex `Symmetric` view, raises `InvalidArgument`). |
+| `trmm(a, x, side="L", uplo=None, trans_a="N", diag=None, alpha=1, out=None)` | Triangular matrix-matrix product; returns a new array unless `out` aliases `x`. |
+| `trsm(a, x, ...)` | Triangular solve with matrix RHS; returns a new array unless `out` is supplied. `trmm`/`trsm` follow the `uplo`/`diag` rules of `trmv`. |
 | `spmm(ap, n, b, uplo="U", hermitian=False, ...)` | Packed symmetric/Hermitian matrix-matrix product. |
 | `tpmm(ap, n, x, ...)`, `tpsm(ap, n, x, ...)` | Packed triangular product/solve. |
 

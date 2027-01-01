@@ -20,7 +20,12 @@ export declare class BLAS {
      * always gets fresh storage, returned as the result, so it may convert.)
      */
     private inplaceVec;
-    /** A matrix operand BLAS updates in place (see inplaceVec). */
+    /**
+     * A matrix operand BLAS updates in place (see inplaceVec). A dense matrix or
+     * transposed dense view is written directly; a structured view (triangular,
+     * symmetric) would be materialized into a copy the caller never sees, so it
+     * throws. (A nested array gets fresh storage, returned as the result.)
+     */
     private inplaceMat;
     private checkVec;
     dotu(x: any, y: any): number | Complex;

@@ -850,6 +850,10 @@ class QRFactor(_FactorBase):
             raise DimensionMismatch(
                 f"QR solve requires rows >= cols, got shape {self._shape}"
             )
+        if not untransposed and m != n:
+            raise DimensionMismatch(
+                f"transposed QR solves require a square factor, got shape {self._shape}"
+            )
         work, is_vec, _ = _normalize_rhs(b, self._dtype, m)
         work = self._solve_work(work, ws, threads, trans)
         return _extract_result(work, n if untransposed else m, is_vec)
@@ -868,6 +872,10 @@ class QRFactor(_FactorBase):
         if untransposed and m < n:
             raise DimensionMismatch(
                 f"QR solve requires rows >= cols, got shape {self._shape}"
+            )
+        if not untransposed and m != n:
+            raise DimensionMismatch(
+                f"transposed QR solves require a square factor, got shape {self._shape}"
             )
         work, is_vec, _ = _normalize_rhs(x, self._dtype, m)
         work = self._solve_work(work, ws, threads, trans)

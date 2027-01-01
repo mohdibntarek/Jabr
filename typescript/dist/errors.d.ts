@@ -32,3 +32,11 @@ export declare class ConvergenceError extends LinAlgError {
 export declare function statusName(code: number): string;
 export declare function errorFromStatus(code: number, what: string, info?: number): JabrError;
 export declare function checkStatus(code: number, what: string, info?: number): void;
+/**
+ * Reject option-object keys a function does not understand (a misspelled or
+ * unsupported option would otherwise be ignored silently). `undefined` and
+ * `null` mean "no options"; anything else must be a plain object.
+ */
+export declare function checkOptions(opts: unknown, allowed: readonly string[], what: string): void;
+/** A strict boolean option: `undefined` gives `fallback`, a non-boolean throws. */
+export declare function boolOpt<T extends boolean | undefined>(value: unknown, fallback: T, what: string): boolean | T;

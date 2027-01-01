@@ -408,6 +408,14 @@ fn solveCore(comptime F: type, self: F, ws: *jabr.Blas3(F.Scalar).Workspace, rhs
             // Check before touching `rhs` so an error leaves it unchanged.
             if (self.pivoted and allocator_opt == null) return error.AllocatorRequired;
             const k = self.n;
+            // An exactly zero R pivot (rank-deficient A) would make the
+            // triangular solve return Inf/NaN as if it had succeeded; report
+            // it like the sparse QR does. QR is not rank revealing, so a
+            // numerically (but not exactly) singular R is not detected.
+            {
+                var i: usize = 0;
+                while (i < k) : (i += 1) if (ops.isZero(self.data.get(i, i))) return error.Singular;
+            }
             const nrhs = rhs.cols();
             // rhs <- Q^H rhs = H_k ... H_1 rhs.
             var idx: usize = 0;
@@ -432,6 +440,11 @@ fn solveCore(comptime F: type, self: F, ws: *jabr.Blas3(F.Scalar).Workspace, rhs
         },
         .lq => {
             if (self.m > self.n) return error.DimensionMismatch;
+            // An exactly zero L pivot (rank-deficient A), as for QR.
+            {
+                var i: usize = 0;
+                while (i < self.m) : (i += 1) if (ops.isZero(self.qr.data.get(i, i))) return error.Singular;
+            }
             const n = self.n;
             const nrhs = rhs.cols();
             try solveTri(T, ws, self.L(), rhs.topRows(self.m), threads);

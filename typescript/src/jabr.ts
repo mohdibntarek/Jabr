@@ -18,6 +18,8 @@ import {
   SingularError,
   PosDefError,
   ConvergenceError,
+  boolOpt,
+  checkOptions,
   checkStatus,
   errorFromStatus,
 } from "./errors.js";
@@ -79,6 +81,7 @@ import {
   copyAsDtypeVector,
   isJabrVector,
   isMatrixLike,
+  layoutCode,
   makeOpView,
   materializeMatrixLike,
   matrixFromFlat,
@@ -284,6 +287,30 @@ function descriptorLayout(v: unknown): LayoutCode {
   );
 }
 
+/** Options of factorization `solve`/`ldiv` calls. */
+const FACTOR_SOLVE_KEYS = ["threads", "ws"];
+const EIGEN_KEYS = ["threads", "ws", "hermitian", "uplo", "upper"];
+const LDLT_KEYS = ["threads", "ws", "check", "uplo", "upper", "pivot"];
+const GEMM_KEYS = ["alpha", "beta", "transa", "transb", "threads", "ws"];
+const RANKK_KEYS = ["alpha", "beta", "uplo", "trans", "transa", "threads", "ws"];
+const RANK2K_KEYS = [...RANKK_KEYS, "transb"];
+const SYMM_KEYS = ["alpha", "beta", "side", "uplo", "transa", "transb", "threads", "ws"];
+const TRI_KEYS = ["alpha", "side", "uplo", "trans", "transa", "diag", "threads", "ws"];
+
+/**
+ * The `uplo` of an options object, also accepting `upper: boolean`; both
+ * given and contradictory throws.
+ */
+function uploOption(opts: OperationOptions, what: string): unknown {
+  const upper = boolOpt(opts.upper, undefined, `${what}: upper`);
+  if (upper === undefined) return opts.uplo;
+  if (opts.uplo !== undefined && (normalizeUplo(opts.uplo) === "U") !== upper)
+    throw new InvalidArgument(
+      `${what}: contradictory uplo=${String(opts.uplo)} and upper=${String(upper)}`,
+    );
+  return upper ? "U" : "L";
+}
+
 function denseOpCode(info: DenseInfo): number {
   return opCode(info.transpose, info.conj);
 }
@@ -363,6 +390,19 @@ function requireInplaceDtype(have: Dtype, want: Dtype, name: string): void {
       `${name}: the right-hand side has dtype ${have} but the solution has dtype ${want}; ` +
         "it is updated in place and Jabr never narrows or converts results. Pass " +
         `rhs.astype("${want}") (or matching dtypes) and use it`,
+    );
+}
+
+/**
+ * An in-place solve overwrites every element of its right-hand side: a
+ * structured view (which can only store one triangle) would fail part-way
+ * through, after some elements were already written.
+ */
+function requireDenseInplace(rhs: unknown, name: string): void {
+  if (isMatrixLike(rhs) && rhs._kind() !== "dense")
+    throw new InvalidArgument(
+      `${name}: the right-hand side is a ${rhs._kind()} view, which cannot hold the full ` +
+        "solution; pass a dense matrix",
     );
 }
 
@@ -498,6 +538,7 @@ export abstract class DenseFactorization {
           "use solve() for a new result",
       );
     requireInplaceDtype(rhs.dtype, this.dtype, "ldivInto");
+    requireDenseInplace(rhs, "ldivInto");
     const sol = this.solve(rhs, opts);
     if (isJabrVector(rhs)) {
       if (!isJabrVector(sol)) throw new InvalidArgument("internal: expected vector solution");
@@ -570,6 +611,8 @@ export class CholeskyFactor extends DenseFactorization {
   }
 
   solve(rhs: MatrixLike | JabrVector | ArrayLike<any>, opts: OperationOptions = {}): any {
+    checkOptions(opts, FACTOR_SOLVE_KEYS, "solve");
+    opts = opts ?? {};
     const rhsIsVector = this.owner._looksLikeVector(rhs);
     const threads = this.owner._resolveThreads(opts.threads ?? this.threads);
     const ws = this.owner._workspaceHandle(this.dtype, threads, opts.ws);
@@ -772,6 +815,8 @@ export class LDLTFactor extends DenseFactorization {
   }
 
   solve(rhs: MatrixLike | JabrVector | ArrayLike<any>, opts: OperationOptions = {}): any {
+    checkOptions(opts, FACTOR_SOLVE_KEYS, "solve");
+    opts = opts ?? {};
     const rhsIsVector = this.owner._looksLikeVector(rhs);
     const threads = this.owner._resolveThreads(opts.threads ?? this.threads);
     const ws = this.owner._workspaceHandle(this.dtype, threads, opts.ws);
@@ -1038,6 +1083,8 @@ export class LUFactor extends DenseFactorization {
   }
 
   solve(rhs: MatrixLike | JabrVector | ArrayLike<any>, opts: OperationOptions = {}): any {
+    checkOptions(opts, FACTOR_SOLVE_KEYS, "solve");
+    opts = opts ?? {};
     const m = this._m;
     const n = this._n;
     if (m !== n)
@@ -1260,6 +1307,8 @@ export class QRFactor extends DenseFactorization {
   }
 
   solve(rhs: MatrixLike | JabrVector | ArrayLike<any>, opts: OperationOptions = {}): any {
+    checkOptions(opts, FACTOR_SOLVE_KEYS, "solve");
+    opts = opts ?? {};
     const m = this._m;
     const n = this._n;
     if (m < n) throw new DimensionMismatch(`QR solve requires rows >= columns, got ${m}\u00d7${n}`);
@@ -1444,6 +1493,8 @@ export class LQFactor extends DenseFactorization {
   }
 
   solve(rhs: MatrixLike | JabrVector | ArrayLike<any>, opts: OperationOptions = {}): any {
+    checkOptions(opts, FACTOR_SOLVE_KEYS, "solve");
+    opts = opts ?? {};
     const m = this._m;
     const n = this._n;
     if (m > n) throw new DimensionMismatch(`LQ solve requires rows <= columns, got ${m}\u00d7${n}`);
@@ -2086,18 +2137,25 @@ export class Jabr implements JabrOwner {
   }
 
   matrix(source?: any, options: MatrixOptions = {}): JabrMatrix {
-    const layout = String(options.layout ?? "")
-      .toLowerCase()
-      .startsWith("col")
-      ? 1
-      : 0;
+    checkOptions(options, ["dtype", "ld", "data", "offset", "layout", "copy", "cols"], "matrix");
+    if (source !== undefined && typeof source !== "number" && (options as any)?.cols !== undefined)
+      throw new InvalidArgument("matrix: the cols option only applies to matrix(rows, { cols })");
+    options = options ?? {};
+    const layout = layoutCode(options.layout);
     if (source === undefined)
       throw new InvalidArgument("matrix(source, options) requires a source");
     if (typeof source === "number" && typeof options === "object" && "cols" in (options as any)) {
-      const cols = (options as any).cols;
-      return this._createDense(layout, [source, cols, options]);
+      const { cols, ...rest } = options as any;
+      return this._createDense(layout, [source, cols, rest]);
     }
     if (source instanceof JabrMatrix || isMatrixLike(source)) {
+      // Always a fresh copy: buffer options do not apply, and copy: false
+      // cannot be honoured.
+      checkOptions(options, ["dtype", "layout", "copy"], "matrix(matrix)");
+      if (options.copy === false)
+        throw new InvalidArgument(
+          "matrix(matrix, { copy: false }): converting a matrix always copies; use the matrix itself",
+        );
       const out = allocateMatrix(
         layout,
         source.rows,
@@ -2146,11 +2204,9 @@ export class Jabr implements JabrOwner {
   }
 
   zeros(rows: number, cols: number, options: MatrixOptions = {}): JabrMatrix {
-    const layout = String(options.layout ?? "")
-      .toLowerCase()
-      .startsWith("col")
-      ? 1
-      : 0;
+    checkOptions(options, ["dtype", "layout"], "zeros");
+    options = options ?? {};
+    const layout = layoutCode(options.layout);
     return this._createDense(layout, [rows, cols, options]);
   }
 
@@ -2173,6 +2229,8 @@ export class Jabr implements JabrOwner {
   }
 
   vector(values: ArrayLike<any> | number, options: any = {}): JabrVector {
+    checkOptions(options, ["dtype", "offset", "inc"], "vector");
+    options = options ?? {};
     const v =
       typeof values === "number"
         ? new JabrVector(values, options)
@@ -2278,9 +2336,11 @@ export class Jabr implements JabrOwner {
   norm(x: any, ordOrOpts: any = null, axis: number | null = null, keepdims = false): any {
     if (ordOrOpts && typeof ordOrOpts === "object" && !Array.isArray(ordOrOpts)) {
       const o = ordOrOpts as any;
-      return computeNorm(this, x, o.ord ?? null, o.axis ?? null, Boolean(o.keepdims));
+      checkOptions(o, ["ord", "axis", "keepdims"], "norm");
+      const kd = boolOpt(o.keepdims, false, "norm: keepdims");
+      return computeNorm(this, x, o.ord ?? null, o.axis ?? null, kd);
     }
-    return computeNorm(this, x, ordOrOpts, axis, keepdims);
+    return computeNorm(this, x, ordOrOpts, axis, boolOpt(keepdims, false, "norm: keepdims"));
   }
 
   normalize(x: any, ord: any = null): any {
@@ -2303,6 +2363,8 @@ export class Jabr implements JabrOwner {
   }
 
   inv(A: MatrixLike | any, opts: OperationOptions = {}): MatrixLike {
+    checkOptions(opts, ["threads", "ws", "check"], "inv");
+    opts = opts ?? {};
     if (!isMatrixLike(A)) A = this._toMatrix(A, undefined);
     if (A.rows !== A.cols)
       throw new DimensionMismatch(`inv requires a square matrix, got ${A.rows}\u00d7${A.cols}`);
@@ -2311,7 +2373,7 @@ export class Jabr implements JabrOwner {
     const one = isComplex(tag) ? { re: 1, im: 0 } : 1;
     for (let i = 0; i < A.rows; i++) I.set(i, i, one);
     const F = this.lu(A, opts);
-    const sol = F.solve(I, opts);
+    const sol = F.solve(I, { threads: opts.threads, ws: opts.ws });
     const out = allocateMatrix(A.layout, A.rows, A.cols, tag, this);
     for (let i = 0; i < A.rows; i++) for (let j = 0; j < A.cols; j++) out.set(i, j, sol.get(i, j));
     return out;
@@ -2443,6 +2505,8 @@ export class Jabr implements JabrOwner {
   }
 
   isposdef(A: any, opts: OperationOptions = {}): boolean {
+    checkOptions(opts, ["threads", "ws", "uplo", "upper"], "isposdef");
+    opts = opts ?? {};
     const M = isMatrixLike(A) ? A : this._toMatrix(A, undefined);
     // Inputs that cannot be positive definite (not square, complex symmetric)
     // are false up front; setup errors (a type libjabr lacks, a bad thread
@@ -2458,7 +2522,7 @@ export class Jabr implements JabrOwner {
       kind === "packed-sym" ||
       kind === "packed-herm";
     if (!structured && !this.ishermitian(M)) return false;
-    if (isComplex(M.dtype) && !symmetrySource(M, opts.uplo).herm) return false;
+    if (isComplex(M.dtype) && !symmetrySource(M, uploOption(opts, "isposdef")).herm) return false;
     try {
       this.cholesky(M, { ...opts, check: true });
       return true;
@@ -2705,11 +2769,10 @@ export class Jabr implements JabrOwner {
   // Matrix products and solves
   // ------------------------------------------------------------------------
 
-  mul(
-    A: any,
-    B: any,
-    opts: { alpha?: ScalarValue; beta?: ScalarValue; threads?: number; ws?: Workspace } = {},
-  ): any {
+  mul(A: any, B: any, opts: { alpha?: ScalarValue; threads?: number; ws?: Workspace } = {}): any {
+    // No beta: mul returns a new product (use mulInto to accumulate into C).
+    checkOptions(opts, ["alpha", "threads", "ws"], "mul");
+    opts = opts ?? {};
     if (isMatrixLike(A) && this._looksLikeVector(B)) {
       return this._mulMatrixVector(A as MatrixLike, B, opts);
     }
@@ -2907,6 +2970,8 @@ export class Jabr implements JabrOwner {
     beta: ScalarValue = 0,
     opts: OperationOptions = {},
   ): MatrixLike {
+    checkOptions(opts, ["threads", "ws"], "mulInto");
+    opts = opts ?? {};
     if (!isMatrixLike(C)) throw new InvalidArgument("mulInto: destination must be a matrix");
     if (!isMatrixLike(A) || !isMatrixLike(B))
       throw new InvalidArgument("mulInto: A and B must be matrices");
@@ -2921,6 +2986,11 @@ export class Jabr implements JabrOwner {
         `mulInto: destination ${C.rows}\u00d7${C.cols} does not match result ${(A as any).rows}\u00d7${(B as any).cols}`,
       );
     }
+    // A structured destination (triangular/symmetric view) cannot hold a
+    // general product: reject it before anything is written, rather than
+    // failing part-way through the element-wise update below.
+    if (C._kind() !== "dense")
+      throw new InvalidArgument("mulInto: destination must be a dense matrix or dense view");
     const threads = this._resolveThreads(opts.threads);
     const ws = this._workspaceHandle(tag, threads, opts.ws);
     const ra = this._coerceResolved(this._resolve(A as MatrixLike), tag);
@@ -2974,6 +3044,7 @@ export class Jabr implements JabrOwner {
   }
 
   lmul(A: MatrixLike, B: MatrixLike, opts: OperationOptions = {}): MatrixLike {
+    checkOptions(opts, ["threads", "ws"], "lmul");
     return this._triInplace(A, B, "L", "lmul", opts);
   }
 
@@ -2982,6 +3053,7 @@ export class Jabr implements JabrOwner {
   }
 
   rmul(B: MatrixLike, A: MatrixLike, opts: OperationOptions = {}): MatrixLike {
+    checkOptions(opts, ["threads", "ws"], "rmul");
     return this._triInplace(A, B, "R", "rmul", opts);
   }
 
@@ -2990,6 +3062,9 @@ export class Jabr implements JabrOwner {
   }
 
   ldiv(A: MatrixLike, B: any, opts: OperationOptions = {}): any {
+    checkOptions(opts, ["threads", "ws", "check"], "ldiv");
+    opts = opts ?? {};
+    const solveOpts = { threads: opts.threads, ws: opts.ws };
     if (!isMatrixLike(A)) throw new InvalidArgument("ldiv: left operand must be a matrix or view");
     if (A.rows !== A.cols)
       throw new DimensionMismatch(`ldiv: matrix must be square, got ${A.rows}\u00d7${A.cols}`);
@@ -3025,7 +3100,7 @@ export class Jabr implements JabrOwner {
         return out;
       }
       const F = this.lu(ra.original as MatrixLike, opts);
-      return F.solve(v, opts);
+      return F.solve(v, solveOpts);
     }
     const Bm = this._toMatrix(B, undefined);
     const tag = promoteDtype(A.dtype, Bm.dtype);
@@ -3053,7 +3128,7 @@ export class Jabr implements JabrOwner {
       return X;
     }
     const F = this.lu(ra.original as MatrixLike, opts);
-    return F.solve(Bm, opts);
+    return F.solve(Bm, solveOpts);
   }
 
   ldivInto(A: MatrixLike, B: any, opts: OperationOptions = {}): any {
@@ -3062,6 +3137,7 @@ export class Jabr implements JabrOwner {
         "ldivInto solves in place and needs a JabrVector/JabrMatrix right-hand side; " +
           "use ldiv() for a new result",
       );
+    requireDenseInplace(B, "ldivInto");
     const sol = this.ldiv(A, B, opts);
     requireInplaceDtype(B.dtype, sol.dtype, "ldivInto");
     if (isJabrVector(B)) {
@@ -3081,6 +3157,8 @@ export class Jabr implements JabrOwner {
   }
 
   rdiv(B: any, A: MatrixLike, opts: OperationOptions = {}): any {
+    checkOptions(opts, ["threads", "ws", "check"], "rdiv");
+    opts = opts ?? {};
     if (!isMatrixLike(A)) throw new InvalidArgument("rdiv: right operand must be a matrix or view");
     const Bm = this._toMatrix(B, undefined);
     if (Bm.cols !== A.rows)
@@ -3122,12 +3200,15 @@ export class Jabr implements JabrOwner {
   }
 
   rdivInto(B: any, A: MatrixLike, opts: OperationOptions = {}): any {
+    if (!isMatrixLike(B))
+      throw new InvalidArgument(
+        "rdivInto solves in place and needs a JabrMatrix left-hand side; use rdiv() for a new result",
+      );
+    requireDenseInplace(B, "rdivInto");
     const sol = this.rdiv(B, A, opts);
-    if (isMatrixLike(B)) {
-      for (let i = 0; i < B.rows; i++) for (let j = 0; j < B.cols; j++) B.set(i, j, sol.get(i, j));
-      return B;
-    }
-    return sol;
+    requireInplaceDtype(B.dtype, sol.dtype, "rdivInto");
+    for (let i = 0; i < B.rows; i++) for (let j = 0; j < B.cols; j++) B.set(i, j, sol.get(i, j));
+    return B;
   }
 
   private _convertScalar(v: number | Complex, from: Dtype, to: Dtype): ScalarValue {
@@ -3159,7 +3240,11 @@ export class Jabr implements JabrOwner {
   }
 
   gemm(A: MatrixLike, B: MatrixLike, opts: any = {}): MatrixLike {
-    const C = this.zeros(A.rows, B.cols, {
+    checkOptions(opts, GEMM_KEYS, "gemm");
+    opts = opts ?? {};
+    const rows = this._parseTrans(opts.transa) === "N" ? A.rows : A.cols;
+    const cols = this._parseTrans(opts.transb) === "N" ? B.cols : B.rows;
+    const C = this.zeros(rows, cols, {
       dtype: promoteDtype(A.dtype, B.dtype),
       layout: A.layout === 0 ? "row" : "col",
     });
@@ -3168,6 +3253,8 @@ export class Jabr implements JabrOwner {
   }
 
   gemmInto(C: MatrixLike, A: MatrixLike, B: MatrixLike, opts: any = {}): MatrixLike {
+    checkOptions(opts, GEMM_KEYS, "gemmInto");
+    opts = opts ?? {};
     const tag = promoteDtype(C.dtype, A.dtype, B.dtype);
     const [alpha, beta] = this._alphaBeta(tag, opts);
     const threads = this._resolveThreads(opts.threads);
@@ -3177,14 +3264,15 @@ export class Jabr implements JabrOwner {
     if (ra.kind !== "dense" || rb.kind !== "dense")
       throw new InvalidArgument("gemm requires dense operands");
     const cOut = this._outputRef(C, tag);
+    // Op bits compose by XOR: the view's own transpose/conjugation and transa/transb.
     this._abi.gemm(
       tag,
       ws,
       cOut,
       ra.info.ref,
-      denseOpCode(ra.info),
+      denseOpCode(ra.info) ^ transCode(this._parseTrans(opts.transa)),
       rb.info.ref,
-      denseOpCode(rb.info),
+      denseOpCode(rb.info) ^ transCode(this._parseTrans(opts.transb)),
       alpha,
       beta,
       threads,
@@ -3193,6 +3281,8 @@ export class Jabr implements JabrOwner {
   }
 
   gemmt(A: MatrixLike, B: MatrixLike, opts: any = {}): MatrixLike {
+    checkOptions(opts, [...GEMM_KEYS, "uplo"], "gemmt");
+    opts = opts ?? {};
     const n = this._parseTrans(opts.transa) === "N" ? A.rows : A.cols;
     const C = this.zeros(n, n, {
       dtype: promoteDtype(A.dtype, B.dtype),
@@ -3203,6 +3293,8 @@ export class Jabr implements JabrOwner {
   }
 
   gemmtInto(C: MatrixLike, A: MatrixLike, B: MatrixLike, opts: any = {}): MatrixLike {
+    checkOptions(opts, [...GEMM_KEYS, "uplo"], "gemmtInto");
+    opts = opts ?? {};
     const tag = promoteDtype(C.dtype, A.dtype, B.dtype);
     const upper = this._parseUploDefault(opts.uplo, "U") === "U";
     const alpha = opts.alpha ?? scalarOne(tag);
@@ -3232,6 +3324,8 @@ export class Jabr implements JabrOwner {
   }
 
   syrk(A: MatrixLike, opts: any = {}): MatrixLike {
+    checkOptions(opts, RANKK_KEYS, "syrk");
+    opts = opts ?? {};
     const n = this._rankkOrder(A, opts);
     const C = this.zeros(n, n, { dtype: A.dtype, layout: "row" });
     this.syrkInto(C, A, opts);
@@ -3239,10 +3333,14 @@ export class Jabr implements JabrOwner {
   }
 
   syrkInto(C: MatrixLike, A: MatrixLike, opts: any = {}): MatrixLike {
+    checkOptions(opts, RANKK_KEYS, "syrkInto");
+    opts = opts ?? {};
     return this._rankkInto(C, A, null, false, opts, "syrk");
   }
 
   syr2k(A: MatrixLike, B: MatrixLike, opts: any = {}): MatrixLike {
+    checkOptions(opts, RANK2K_KEYS, "syr2k");
+    opts = opts ?? {};
     const n = this._rankkOrder(A, opts);
     const C = this.zeros(n, n, { dtype: promoteDtype(A.dtype, B.dtype), layout: "row" });
     this.syr2kInto(C, A, B, opts);
@@ -3250,10 +3348,14 @@ export class Jabr implements JabrOwner {
   }
 
   syr2kInto(C: MatrixLike, A: MatrixLike, B: MatrixLike, opts: any = {}): MatrixLike {
+    checkOptions(opts, RANK2K_KEYS, "syr2kInto");
+    opts = opts ?? {};
     return this._rankkInto(C, A, B, false, opts, "syr2k");
   }
 
   herk(A: MatrixLike, opts: any = {}): MatrixLike {
+    checkOptions(opts, RANKK_KEYS, "herk");
+    opts = opts ?? {};
     const n = this._rankkOrder(A, opts);
     const C = this.zeros(n, n, { dtype: A.dtype, layout: "row" });
     this.herkInto(C, A, opts);
@@ -3261,10 +3363,14 @@ export class Jabr implements JabrOwner {
   }
 
   herkInto(C: MatrixLike, A: MatrixLike, opts: any = {}): MatrixLike {
+    checkOptions(opts, RANKK_KEYS, "herkInto");
+    opts = opts ?? {};
     return this._rankkInto(C, A, null, true, opts, "herk");
   }
 
   her2k(A: MatrixLike, B: MatrixLike, opts: any = {}): MatrixLike {
+    checkOptions(opts, RANK2K_KEYS, "her2k");
+    opts = opts ?? {};
     const n = this._rankkOrder(A, opts);
     const C = this.zeros(n, n, { dtype: promoteDtype(A.dtype, B.dtype), layout: "row" });
     this.her2kInto(C, A, B, opts);
@@ -3272,6 +3378,8 @@ export class Jabr implements JabrOwner {
   }
 
   her2kInto(C: MatrixLike, A: MatrixLike, B: MatrixLike, opts: any = {}): MatrixLike {
+    checkOptions(opts, RANK2K_KEYS, "her2kInto");
+    opts = opts ?? {};
     return this._rankkInto(C, A, B, true, opts, "her2k");
   }
 
@@ -3336,6 +3444,8 @@ export class Jabr implements JabrOwner {
   }
 
   symm(A: MatrixLike, B: MatrixLike, opts: any = {}): MatrixLike {
+    checkOptions(opts, SYMM_KEYS, "symm");
+    opts = opts ?? {};
     const C = this._symmOutput(A, B, opts);
     this.symmInto(C, A, B, opts);
     return C;
@@ -3354,16 +3464,22 @@ export class Jabr implements JabrOwner {
   }
 
   symmInto(C: MatrixLike, A: MatrixLike, B: MatrixLike, opts: any = {}): MatrixLike {
+    checkOptions(opts, SYMM_KEYS, "symmInto");
+    opts = opts ?? {};
     return this._symmInto(C, A, B, false, opts);
   }
 
   hemm(A: MatrixLike, B: MatrixLike, opts: any = {}): MatrixLike {
+    checkOptions(opts, SYMM_KEYS, "hemm");
+    opts = opts ?? {};
     const C = this._symmOutput(A, B, opts);
     this.hemmInto(C, A, B, opts);
     return C;
   }
 
   hemmInto(C: MatrixLike, A: MatrixLike, B: MatrixLike, opts: any = {}): MatrixLike {
+    checkOptions(opts, SYMM_KEYS, "hemmInto");
+    opts = opts ?? {};
     return this._symmInto(C, A, B, true, opts);
   }
 
@@ -3386,6 +3502,10 @@ export class Jabr implements JabrOwner {
     const ra = this._resolve(A);
     const rb = this._coerceResolved(this._resolve(B), tag);
     if (rb.kind !== "dense") throw new InvalidArgument("symm/hemm requires a dense B");
+    // hemm of a complex symmetric view would mirror it with conjugation,
+    // computing with a different matrix than the view: throw instead.
+    if (herm && ra.kind === "sym" && !ra.herm && isComplex(tag))
+      throw new InvalidArgument("hemm: a complex symmetric view needs symm (not hemm)");
     let aRef: MatRef;
     let upperFlag = upper;
     let conjA = false;
@@ -3436,6 +3556,8 @@ export class Jabr implements JabrOwner {
   }
 
   trmm(A: MatrixLike, B: MatrixLike, opts: any = {}): MatrixLike {
+    checkOptions(opts, TRI_KEYS, "trmm");
+    opts = opts ?? {};
     const C = allocateMatrix(B.layout, B.rows, B.cols, promoteDtype(A.dtype, B.dtype), this);
     copyLogicalInto(B, C);
     this.trmmInto(A, C, opts);
@@ -3443,10 +3565,14 @@ export class Jabr implements JabrOwner {
   }
 
   trmmInto(A: MatrixLike, X: MatrixLike, opts: any = {}): MatrixLike {
+    checkOptions(opts, TRI_KEYS, "trmmInto");
+    opts = opts ?? {};
     return this._triInto(A, X, opts, true);
   }
 
   trsm(A: MatrixLike, B: MatrixLike, opts: any = {}): MatrixLike {
+    checkOptions(opts, TRI_KEYS, "trsm");
+    opts = opts ?? {};
     const C = allocateMatrix(B.layout, B.rows, B.cols, promoteDtype(A.dtype, B.dtype), this);
     copyLogicalInto(B, C);
     this.trsmInto(A, C, opts);
@@ -3454,6 +3580,8 @@ export class Jabr implements JabrOwner {
   }
 
   trsmInto(A: MatrixLike, X: MatrixLike, opts: any = {}): MatrixLike {
+    checkOptions(opts, TRI_KEYS, "trsmInto");
+    opts = opts ?? {};
     return this._triInto(A, X, opts, false);
   }
 
@@ -3471,6 +3599,17 @@ export class Jabr implements JabrOwner {
     let ra = this._resolve(A);
     if (ra.kind !== "tri" && ra.kind !== "dense")
       throw new InvalidArgument(`${what} requires a triangular or dense operand`);
+    if (ra.kind === "tri") {
+      // A triangular view carries its own triangle and unit flag: an explicit
+      // option contradicting it throws instead of being ignored.
+      const viewUpper = ra.tri.upper !== ra.tri.transpose;
+      if (opts.uplo !== undefined && (normalizeUplo(opts.uplo) === "U") !== viewUpper)
+        throw new InvalidArgument(
+          `${what}: uplo=${String(opts.uplo)} contradicts the ${viewUpper ? "upper" : "lower"} triangular view`,
+        );
+      if (opts.diag !== undefined && normalizeDiag(opts.diag) === "N" && ra.tri.unit)
+        throw new InvalidArgument(`${what}: diag="N" contradicts the unit-diagonal view`);
+    }
     if (ra.kind === "tri" && ra.dtype !== tag) {
       // Converting a triangular view to the promoted dtype copies its
       // logical (viewed) values into a dense matrix: keep its triangle.
@@ -3584,6 +3723,8 @@ export class Jabr implements JabrOwner {
   }
 
   cholesky(A: MatrixLike, opts: OperationOptions = {}): CholeskyFactor {
+    checkOptions(opts, ["threads", "ws", "check", "uplo", "upper"], "cholesky");
+    opts = opts ?? {};
     if (!isMatrixLike(A)) throw new InvalidArgument("cholesky: expected a matrix");
     if (A.rows !== A.cols)
       throw new DimensionMismatch(
@@ -3591,7 +3732,7 @@ export class Jabr implements JabrOwner {
       );
     const tag = A.dtype;
     this._requireType(tag);
-    const { input, upper, herm } = symmetrySource(A, opts.uplo);
+    const { input, upper, herm } = symmetrySource(A, uploOption(opts, "cholesky"));
     if (isComplex(tag) && !herm) {
       throw new InvalidArgument(
         "cholesky needs a Hermitian matrix; got a complex symmetric (non-Hermitian) one",
@@ -3601,7 +3742,7 @@ export class Jabr implements JabrOwner {
     const L = allocateMatrix("col", n, n, tag, this);
     const threads = this._resolveThreads(opts.threads);
     const ws = this._workspaceHandle(tag, threads, opts.ws);
-    const check = opts.check ?? true;
+    const check = boolOpt(opts.check, true, "cholesky: check");
     const res = this._abi.raw(tag, "cholesky_factor", [
       { kind: "ws", value: ws },
       { kind: "mat", value: input._denseInfo().ref },
@@ -3619,6 +3760,8 @@ export class Jabr implements JabrOwner {
   }
 
   ldlt(A: MatrixLike, opts: OperationOptions = {}): LDLTFactor {
+    checkOptions(opts, LDLT_KEYS, "ldlt");
+    opts = opts ?? {};
     const pivot = opts.pivot ?? true;
     if (typeof pivot !== "boolean")
       throw new InvalidArgument(`ldlt: pivot must be true or false, got ${String(pivot)}`);
@@ -3626,6 +3769,8 @@ export class Jabr implements JabrOwner {
   }
 
   bunchkaufman(A: MatrixLike, opts: OperationOptions = {}): LDLTFactor {
+    checkOptions(opts, LDLT_KEYS, "bunchkaufman");
+    opts = opts ?? {};
     if (opts.pivot !== undefined && opts.pivot !== true)
       throw new InvalidArgument(
         "bunchkaufman is always pivoted; use ldlt(A, { pivot: false }) for unpivoted LDLT",
@@ -3639,13 +3784,13 @@ export class Jabr implements JabrOwner {
       throw new DimensionMismatch(`ldlt requires a square matrix, got ${A.rows}\u00d7${A.cols}`);
     const tag = A.dtype;
     this._requireType(tag);
-    const { input, upper, herm } = symmetrySource(A, opts.uplo);
+    const { input, upper, herm } = symmetrySource(A, uploOption(opts, "ldlt"));
     const n = A.rows;
     const L = allocateMatrix("col", n, n, tag, this);
     const D = allocateMatrix("col", n, n, tag, this);
     const threads = this._resolveThreads(opts.threads);
     const ws = this._workspaceHandle(tag, threads, opts.ws);
-    const check = opts.check ?? true;
+    const check = boolOpt(opts.check, true, "ldlt: check");
     const suffix = pivot ? "ldlt_factor_0b" : "ldlt_unpivoted_factor_0b";
     const res = this._abi.raw(tag, suffix, [
       { kind: "ws", value: ws },
@@ -3688,6 +3833,9 @@ export class Jabr implements JabrOwner {
   }
 
   lu(A: MatrixLike, opts: OperationOptions = {}): LUFactor {
+    // Always partially pivoted: a `pivot` option is rejected, not ignored.
+    checkOptions(opts, ["threads", "ws", "check"], "lu");
+    opts = opts ?? {};
     if (!isMatrixLike(A)) throw new InvalidArgument("lu: expected a matrix");
     const tag = A.dtype;
     this._requireType(tag);
@@ -3698,7 +3846,7 @@ export class Jabr implements JabrOwner {
     const F = allocateMatrix("col", m, n, tag, this);
     const threads = this._resolveThreads(opts.threads);
     const ws = this._workspaceHandle(tag, threads, opts.ws);
-    const check = opts.check ?? true;
+    const check = boolOpt(opts.check, true, "lu: check");
     const res = this._abi.raw(tag, "lu_factor_0b", [
       { kind: "ws", value: ws },
       { kind: "mat", value: input._denseInfo().ref },
@@ -3726,6 +3874,10 @@ export class Jabr implements JabrOwner {
   }
 
   qr(A: MatrixLike, opts: OperationOptions = {}): QRFactor {
+    checkOptions(opts, ["threads", "ws", "pivot", "full"], "qr");
+    opts = opts ?? {};
+    const pivot = boolOpt(opts.pivot, false, "qr: pivot");
+    const full = boolOpt(opts.full, false, "qr: full");
     if (!isMatrixLike(A)) throw new InvalidArgument("qr: expected a matrix");
     const tag = A.dtype;
     this._requireType(tag);
@@ -3737,7 +3889,6 @@ export class Jabr implements JabrOwner {
     const tau = new (typedArrayFor(tag))(k * components(tag));
     const threads = this._resolveThreads(opts.threads);
     const ws = this._workspaceHandle(tag, threads, opts.ws);
-    const pivot = Boolean(opts.pivot);
     const res = this._abi.raw(tag, "qr_factor_0b", [
       { kind: "ws", value: ws },
       { kind: "mat", value: input._denseInfo().ref },
@@ -3754,10 +3905,12 @@ export class Jabr implements JabrOwner {
     const info = Number(res.outs[2] ?? 0);
     if (st !== 0) throw errorFromStatus(st, "qr_factor", info);
     const p = Array.from({ length: n }, (_, i) => Number(piv ? piv[i] : i));
-    return new QRFactor(this, F, tauOut, p, Boolean(opts.full), pivot, info, threads);
+    return new QRFactor(this, F, tauOut, p, full, pivot, info, threads);
   }
 
   lq(A: MatrixLike, opts: OperationOptions = {}): LQFactor {
+    checkOptions(opts, ["threads", "ws"], "lq");
+    opts = opts ?? {};
     if (!isMatrixLike(A)) throw new InvalidArgument("lq: expected a matrix");
     const tag = A.dtype;
     this._requireType(tag);
@@ -3785,15 +3938,18 @@ export class Jabr implements JabrOwner {
    * values, orthonormal vectors); other matrices use the general solver.
    */
   eigen(A: MatrixLike, opts: OperationOptions = {}): EigenFactor {
+    checkOptions(opts, EIGEN_KEYS, "eigen");
     return this._eigen(A, true, opts);
   }
 
   /** Eigenvalues only (same solver choice as `eigen`). */
   eigvals(A: MatrixLike, opts: OperationOptions = {}): Array<number | Complex> {
+    checkOptions(opts, EIGEN_KEYS, "eigvals");
     return this._eigen(A, false, opts).values;
   }
 
   private _eigen(A: MatrixLike, wantVectors: boolean, opts: OperationOptions): EigenFactor {
+    opts = opts ?? {};
     if (!isMatrixLike(A)) throw new InvalidArgument("eigen: expected a matrix");
     if (A.rows !== A.cols)
       throw new DimensionMismatch(`eigen requires a square matrix, got ${A.rows}\u00d7${A.cols}`);
@@ -3810,8 +3966,9 @@ export class Jabr implements JabrOwner {
       kind === "packed-herm";
     // Validate uplo up front: views use their own triangle and the general
     // path never reads it, so a typo would otherwise pass silently.
-    if (opts.uplo !== undefined) normalizeUplo(opts.uplo);
-    const src = symmetrySource(A, opts.uplo);
+    const uplo = uploOption(opts, "eigen");
+    if (uplo !== undefined) normalizeUplo(uplo);
+    const src = symmetrySource(A, uplo);
     const symHerm = !isComplex(tag) || src.herm;
     // A complex Symmetric view mirrors its triangle without conjugation; the
     // Hermitian solver would read it as conj-mirrored, so refuse rather than
@@ -3862,6 +4019,8 @@ export class Jabr implements JabrOwner {
 
   /** Singular value decomposition (thin by default, `full: true` for square factors). */
   svd(A: MatrixLike, opts: OperationOptions = {}): SVDFactor {
+    checkOptions(opts, ["threads", "ws", "full"], "svd");
+    opts = opts ?? {};
     const full: unknown = opts.full;
     if (full !== undefined && typeof full !== "boolean")
       throw new InvalidArgument(`svd: full must be true or false, got ${String(full)}`);
@@ -3870,6 +4029,8 @@ export class Jabr implements JabrOwner {
 
   /** Singular values only, descending. */
   svdvals(A: MatrixLike, opts: OperationOptions = {}): number[] {
+    checkOptions(opts, ["threads", "ws"], "svdvals");
+    opts = opts ?? {};
     return this._svd(A, false, false, opts).S;
   }
 
@@ -3912,6 +4073,8 @@ export class Jabr implements JabrOwner {
   }
 
   det(x: DenseFactorization | MatrixLike | any, opts: OperationOptions = {}): number | Complex {
+    checkOptions(opts, ["threads", "ws", "check"], "det");
+    opts = opts ?? {};
     if (x instanceof DenseFactorization) return x.det();
     const M = isMatrixLike(x) ? x : this._toMatrix(x, undefined);
     // A singular matrix has determinant zero (LinearAlgebra.det): no LU check.
@@ -3921,6 +4084,8 @@ export class Jabr implements JabrOwner {
     x: DenseFactorization | MatrixLike | any,
     opts: OperationOptions = {},
   ): [number, number | Complex] {
+    checkOptions(opts, ["threads", "ws", "check"], "logabsdet");
+    opts = opts ?? {};
     if (x instanceof DenseFactorization) return x.logabsdet();
     const M = isMatrixLike(x) ? x : this._toMatrix(x, undefined);
     return this.lu(M, { ...opts, check: opts?.check ?? false }).logabsdet();
@@ -3929,6 +4094,8 @@ export class Jabr implements JabrOwner {
     x: CholeskyFactor | DenseFactorization | MatrixLike | any,
     opts: OperationOptions = {},
   ): number | Complex {
+    checkOptions(opts, ["threads", "ws", "check"], "logdet");
+    opts = opts ?? {};
     if (typeof (x as any).logdet === "function") return (x as any).logdet();
     const F =
       x instanceof DenseFactorization

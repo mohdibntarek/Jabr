@@ -347,6 +347,27 @@
   workspace
 }
 
+# S3 methods must accept the generic's `...`; extra arguments are an error.
+.jabr_no_dots <- function(what, ...) {
+  extra <- list(...)
+  if (length(extra)) {
+    nms <- names(extra)
+    label <- if (is.null(nms)) "" else paste(nms[nzchar(nms)], collapse = ", ")
+    stop(sprintf(
+      "%s: unused argument%s%s", what, if (length(extra) > 1L) "s" else "",
+      if (nzchar(label)) paste0(" (", label, ")") else ""
+    ), call. = FALSE)
+  }
+  invisible(NULL)
+}
+
+# Level-1/2 BLAS kernels take no workspace; a given one is still validated
+# (class and scalar type) so a wrong argument is an error, not ignored.
+.jabr_check_unused_workspace <- function(type, workspace) {
+  if (!is.null(workspace)) .jabr_ws(type, workspace)
+  invisible(NULL)
+}
+
 .jabr_new_matrix <- function(x) x
 
 .jabr_result_matrix <- function(x, wrap = TRUE) x

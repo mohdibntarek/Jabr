@@ -63,24 +63,27 @@
       }
       if (axis < 0) axis <- axis + 2L
       a <- .jabr_as_matrix(x, NULL, "x")
+      # A zero-length reduced axis with no outputs still validates ord and
+      # raises where NumPy does (e.g. ord = -Inf over an empty axis).
+      if (nrow(a) == 0L && ncol(a) == 0L) .np_norm_vec(numeric(0), ord)
       # Norms are real (double) also for complex input, as NumPy.
       if (axis == 0L) {
         out <- numeric(ncol(a))
         for (j in seq_len(ncol(a))) out[j] <- .np_norm_vec(a[, j], ord)
-        if (isTRUE(keepdims)) {
+        if (.jabr_check_flag(keepdims, "keepdims")) {
           return(matrix(out, nrow = 1L, ncol = ncol(a)))
         }
         return(out)
       }
       out <- numeric(nrow(a))
       for (i in seq_len(nrow(a))) out[i] <- .np_norm_vec(a[i, ], ord)
-      if (isTRUE(keepdims)) {
+      if (.jabr_check_flag(keepdims, "keepdims")) {
         return(matrix(out, nrow = nrow(a), ncol = 1L))
       }
       return(out)
     }
     # keepdims without axis keeps both reduced axes: a 1 x 1 matrix.
-    if (isTRUE(keepdims)) {
+    if (.jabr_check_flag(keepdims, "keepdims")) {
       return(matrix(.np_norm(x, ord, NULL, FALSE), 1L, 1L))
     }
     if (is.null(ord) || identical(ord, "fro") || identical(ord, "f") ||
@@ -89,13 +92,15 @@
     }
     a <- .jabr_as_matrix(x, NULL, "x")
     if (length(a) == 0L) {
-      if (identical(ord, "nuc")) {
+      # As numpy.linalg.norm: the min over no singular values has no
+      # identity, while the max (ord = 2) and the sum (nuc) start at 0.
+      if (identical(ord, "nuc") || identical(ord, 2) || identical(ord, 2L)) {
         return(0)
       }
-      # As numpy.linalg.norm: no singular values to take the max/min of.
-      if (identical(ord, 2) || identical(ord, 2L) || identical(ord, -2) ||
-        identical(ord, -2L)) {
-        stop("spectral norm (ord = 2/-2) of an empty matrix", call. = FALSE)
+      if (identical(ord, -2) || identical(ord, -2L)) {
+        stop("norm ord = -2 of an empty matrix (no singular values)",
+          call. = FALSE
+        )
       }
     }
     if (identical(ord, "nuc")) {
@@ -133,7 +138,7 @@
   value <- .np_norm_vec(v, ord)
   # keepdims retains the reduced axis also without axis; R vectors cannot
   # carry it, so the result is a 1 x 1 matrix.
-  if (isTRUE(keepdims)) {
+  if (.jabr_check_flag(keepdims, "keepdims")) {
     return(matrix(value, 1L, 1L))
   }
   value
@@ -169,12 +174,14 @@ np_array <- function(a, dtype = NULL) {
 np_asarray <- function(a, dtype = NULL) np_array(a, dtype = dtype)
 
 np_eye <- function(N, M = NULL, k = 0L, dtype = "double") {
-  N <- as.integer(N)
-  M <- if (is.null(M)) N else as.integer(M)
-  k <- as.integer(k)
-  if (is.na(N) || is.na(M) || N < 0L || M < 0L) {
-    stop("N and M must be non-negative integers", call. = FALSE)
+  # Whole numbers only: as.integer() would truncate 2.5 silently.
+  N <- .jabr_order(N, "N")
+  M <- if (is.null(M)) N else .jabr_order(M, "M")
+  if (!is.numeric(k) || length(k) != 1L || !is.finite(k) || k != floor(k) ||
+    abs(k) > .Machine$integer.max) {
+    stop("k must be a whole number", call. = FALSE)
   }
+  k <- as.integer(k)
   type <- .jabr_type_name(dtype)
   out <- .jabr_zero_matrix(type, N, M)
   one <- .jabr_one(type)
@@ -410,20 +417,20 @@ np_slogdet <- function(a) {
 
 np_cholesky <- function(a, upper = FALSE) {
   F <- jabr_cholesky(a, uplo = "U")
-  if (isTRUE(upper)) F$U else F$L
+  if (.jabr_check_flag(upper, "upper")) F$U else F$L
 }
 
 np_qr <- function(a, mode = "reduced", pivot = FALSE) {
   mode <- match.arg(mode, c("reduced", "complete", "r", "raw"))
-  F <- jabr_qr(a, pivot = isTRUE(pivot), full = identical(mode, "complete"))
+  F <- jabr_qr(a, pivot = .jabr_check_flag(pivot, "pivot"), full = identical(mode, "complete"))
   if (mode == "raw") {
     return(list(h = F$factors, tau = F$tau))
   }
   R <- F$R
   if (mode == "r") {
-    return(if (isTRUE(pivot)) list(R = R, p = F$p) else R)
+    return(if (.jabr_check_flag(pivot, "pivot")) list(R = R, p = F$p) else R)
   }
-  if (isTRUE(pivot)) {
+  if (.jabr_check_flag(pivot, "pivot")) {
     return(list(Q = F$Q, R = R, p = F$p))
   }
   list(Q = F$Q, R = R)
@@ -476,6 +483,10 @@ np_svd <- function(a, full_matrices = TRUE, compute_uv = TRUE) {
 }
 
 np_cond <- function(a, p = NULL) {
+  # As numpy.linalg.cond, an empty matrix raises for every p.
+  if (!is.null(dim(a)) && any(dim(a) == 0L)) {
+    stop("cond of an empty matrix", call. = FALSE)
+  }
   spectral <- is.null(p) || (is.numeric(p) && length(p) == 1L && p %in% c(2, -2))
   if (spectral) {
     s <- jabr_svdvals(a)

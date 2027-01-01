@@ -9,6 +9,8 @@ selected triangle.  Pivots and indices in the surrounding package are 0-based.
 
 from __future__ import annotations
 
+import operator
+
 import numpy as np
 
 from . import _capi
@@ -49,7 +51,7 @@ def _prepare_arrays(*operands, dtype=None, complex_scalars=()):
             raise TypeError("expected an array-like value, got None")
         arrs.append(arr)
     dt = None
-    from ._array import _as_working
+    from ._array import _as_working, _check_cast
     from ._lib import promote_dtype
 
     work = [_as_working(a) for a in arrs]
@@ -59,23 +61,135 @@ def _prepare_arrays(*operands, dtype=None, complex_scalars=()):
     converted = []
     for arr in work:
         if arr.dtype != dt or not arr.dtype.isnative:
+            _check_cast(arr, dt)
             arr = np.asarray(arr, dtype=dt)
         converted.append(arr)
     return dt, converted
+
+
+def _size_arg(value, what):
+    """A non-negative integer size (``n``, ``m``, ``k``, ``kl``, ``ku``).
+
+    ``int()`` would truncate ``2.5`` and wrap ``-1`` to a huge ``size_t``;
+    both raise instead.
+    """
+    try:
+        v = operator.index(value)
+    except TypeError:
+        raise TypeError(
+            f"{what} must be an integer, got {type(value).__name__} {value!r}"
+        ) from None
+    if v < 0:
+        raise ValueError(f"{what} must be non-negative, got {v}")
+    return v
+
+
+def _fixed_flag(kwargs, key, value, name):
+    """Set a flag a wrapper implies (``hemv`` is ``symv(hermitian=True)``);
+    an explicit contradicting value raises instead of being overridden."""
+    if key in kwargs and kwargs[key] is not None and bool(kwargs[key]) != value:
+        raise InvalidArgument(f"{name}: {key}={kwargs[key]!r} contradicts {name}")
+    kwargs[key] = value
+    return kwargs
+
+
+def _tri_flags(a, uplo, diag, name):
+    """``(upper, unit)`` for a triangular kernel reading ``a``.
+
+    A triangular view is densified to its logical values (zeros outside the
+    triangle), so the kernel must read the view's own triangle; an explicit
+    ``uplo`` contradicting it, or ``diag="N"`` on a unit-diagonal view, raises
+    instead of silently computing with the wrong matrix. ``diag="U"`` treats
+    the view's diagonal as ones. Dense input defaults to ``uplo="U"``,
+    ``diag="N"``.
+    """
+    from .structured import triangular_like
+
+    unit_req = None if diag is None else parse_diag(diag)
+    if not triangular_like(a):
+        upper = parse_uplo("U" if uplo is None else uplo) == "U"
+        return upper, bool(unit_req)
+    view_upper = (a.uplo == "U") != bool(getattr(a, "transposed", False))
+    if uplo is not None and (parse_uplo(uplo) == "U") != view_upper:
+        raise InvalidArgument(
+            f"{name}: uplo={uplo!r} contradicts the "
+            f"{'upper' if view_upper else 'lower'} triangular view"
+        )
+    if unit_req is False and a.unit_diagonal:
+        raise InvalidArgument(f"{name}: diag='N' contradicts the unit-diagonal view")
+    return view_upper, bool(unit_req) or bool(a.unit_diagonal)
+
+
+def _sym_herm(a, aw, hermitian, default, name):
+    """The ``hermitian`` flag for a symmetric/Hermitian kernel reading ``a``.
+
+    A ``Symmetric``/``Hermitian`` view is densified to its full logical
+    matrix, so the kernel must mirror it the same way: the view's kind is
+    used, and an explicit contradicting ``hermitian`` raises for complex data
+    (where the two differ). Dense input uses ``hermitian`` or ``default``.
+    """
+    from .structured import symmetric_like
+
+    if symmetric_like(a):
+        if (
+            hermitian is not None
+            and np.iscomplexobj(aw)
+            and bool(hermitian) != bool(a.hermitian)
+        ):
+            raise InvalidArgument(
+                f"{name}: hermitian={hermitian!r} contradicts the "
+                f"{'Hermitian' if a.hermitian else 'symmetric'} view"
+            )
+        return bool(a.hermitian)
+    return bool(default if hermitian is None else hermitian)
 
 
 def _is_complex_scalar(value):
     return isinstance(value, complex) or np.iscomplexobj(value)
 
 
-def _mutable(value, dtype, ndim, name, what):
+def _check_no_alias(work, avoid, name, what, same_ok=False):
+    """Raise if the in-place operand ``work`` shares memory with an input.
+
+    libjabr requires outputs not to overlap inputs (it would compute garbage
+    silently, e.g. ``gemv(a, x, y=x)``), and Jabr never copies silently.
+    ``same_ok`` allows exactly the same view, for elementwise Level-1 kernels
+    (``axpy(alpha, y, y)``).
+    """
+    for v in avoid:
+        if not isinstance(v, np.ndarray) or not np.shares_memory(work, v):
+            continue
+        if same_ok and _same_view(work, v):
+            continue
+        raise _alias_error(name, what)
+
+
+def _alias_error(name, what):
+    return InvalidArgument(
+        f"{name}: {what} is updated in place but overlaps another operand's "
+        "memory; libjabr requires outputs not to alias inputs and Jabr never "
+        f"copies silently. Pass a separate {what} (or copy the input explicitly "
+        "first)"
+    )
+
+
+def _mutable(value, dtype, ndim, name, what, avoid=(), same_ok=False):
     """Return ``(array, finish)`` for an in-place operand.
 
     A caller array is passed to libjabr as-is (strided layouts are handled by
     the descriptor); one whose dtype or byte order differs from the working
     dtype raises :class:`InvalidArgument` and is left untouched, instead of
-    silently computing in a converted copy and narrowing it back.
+    silently computing in a converted copy and narrowing it back. An operand
+    overlapping one of ``avoid`` (the inputs, as passed to libjabr) raises.
     """
+    from .structured import is_structured
+
+    if is_structured(value):
+        raise InvalidArgument(
+            f"{name}: {what} is updated in place, but a {type(value).__name__} "
+            "view has no dense storage of its values to write and Jabr never "
+            "updates a hidden copy; pass the underlying array"
+        )
     orig = to_numpy(value)
     if orig is None:
         raise TypeError("expected an array-like value, got None")
@@ -85,19 +199,20 @@ def _mutable(value, dtype, ndim, name, what):
     if has_caller_storage(value, orig):
         if orig.dtype != dtype or not orig.dtype.isnative:
             raise inplace_dtype_error(name, what, orig, dtype)
+        _check_no_alias(orig, avoid, name, what, same_ok)
         return orig, lambda: orig
     work = np.array(orig, dtype=dtype, order="C", copy=True)
     return work, lambda: result_array(work)
 
 
-def _mutable_vec(value, dtype, name, what):
+def _mutable_vec(value, dtype, name, what, avoid=(), same_ok=False):
     """Return ``(c_array, finish)`` for an in-place vector operand."""
-    return _mutable(value, dtype, 1, name, what)
+    return _mutable(value, dtype, 1, name, what, avoid, same_ok)
 
 
-def _mutable_mat(value, dtype, name, what):
+def _mutable_mat(value, dtype, name, what, avoid=(), same_ok=False):
     """Return ``(c_array, finish)`` for an in-place matrix operand."""
-    return _mutable(value, dtype, 2, name, what)
+    return _mutable(value, dtype, 2, name, what, avoid, same_ok)
 
 
 def _same_view(a, b):
@@ -195,7 +310,7 @@ def iamax(x, *, workspace=None, dtype=None):
 def axpy(alpha, x, y, *, workspace=None, dtype=None):
     """``y <- alpha*x + y`` in place (returns the modified/new ``y``)."""
     dt, [xw, _] = _prepare_arrays(x, y, dtype=dtype, complex_scalars=(alpha,))
-    yw, finish = _mutable_vec(y, dt, "axpy", "y")
+    yw, finish = _mutable_vec(y, dt, "axpy", "y", avoid=(xw,), same_ok=True)
     ws = _ensure_workspace(workspace, dt)
     _capi.axpy(ws, dt.type(alpha), xw, yw)
     return finish()
@@ -204,7 +319,7 @@ def axpy(alpha, x, y, *, workspace=None, dtype=None):
 def axpby(alpha, x, beta, y, *, workspace=None, dtype=None):
     """``y <- alpha*x + beta*y`` in place."""
     dt, [xw, _] = _prepare_arrays(x, y, dtype=dtype, complex_scalars=(alpha, beta))
-    yw, finish = _mutable_vec(y, dt, "axpby", "y")
+    yw, finish = _mutable_vec(y, dt, "axpby", "y", avoid=(xw,), same_ok=True)
     ws = _ensure_workspace(workspace, dt)
     _capi.axpby(ws, dt.type(alpha), xw, dt.type(beta), yw)
     return finish()
@@ -229,7 +344,7 @@ def copy(x, y=None, *, workspace=None, dtype=None):
         return result_array(out)
     dt, [xw, _] = _prepare_arrays(x, y, dtype=dtype)
     ws = _ensure_workspace(workspace, dt)
-    yw, finish = _mutable_vec(y, dt, "copy", "y")
+    yw, finish = _mutable_vec(y, dt, "copy", "y", avoid=(xw,), same_ok=True)
     _capi.copy(ws, xw, yw)
     return finish()
 
@@ -238,7 +353,7 @@ def swap(x, y, *, workspace=None, dtype=None):
     """Swap the contents of vectors ``x`` and ``y`` in place."""
     dt, [xw0, yw0] = _prepare_arrays(x, y, dtype=dtype)
     xw, fx = _mutable_vec(x, dt, "swap", "x")
-    yw, fy = _mutable_vec(y, dt, "swap", "y")
+    yw, fy = _mutable_vec(y, dt, "swap", "y", avoid=(xw,), same_ok=True)
     ws = _ensure_workspace(workspace, dt)
     _capi.swap(ws, xw, yw)
     return fx(), fy()
@@ -248,7 +363,7 @@ def rot(x, y, c, s, *, workspace=None, dtype=None):
     """Apply a plane rotation ``(x, y) <- (c*x + s*y, c*y - conj(s)*x)``."""
     dt, _ = _prepare_arrays(x, y, dtype=dtype, complex_scalars=(s,))
     xw, fx = _mutable_vec(x, dt, "rot", "x")
-    yw, fy = _mutable_vec(y, dt, "rot", "y")
+    yw, fy = _mutable_vec(y, dt, "rot", "y", avoid=(xw,))
     ws = _ensure_workspace(workspace, dt)
     _capi.rot(ws, xw, yw, c, dt.type(s))
     return fx(), fy()
@@ -269,7 +384,7 @@ def rotm(x, y, param, *, workspace=None, dtype=None):
     if np.iscomplexobj(np.empty(0, dtype=dt)):
         raise TypeError("rotm is only defined for real types")
     xw, fx = _mutable_vec(x, dt, "rotm", "x")
-    yw, fy = _mutable_vec(y, dt, "rotm", "y")
+    yw, fy = _mutable_vec(y, dt, "rotm", "y", avoid=(xw,))
     ws = _ensure_workspace(workspace, dt)
     _capi.rotm(ws, xw, yw, param)
     return fx(), fy()
@@ -300,10 +415,13 @@ def gemv(
     y=None,
     trans="N",
     workspace=None,
-    threads=None,
     dtype=None,
 ):
-    """``y <- alpha*op(A)*x + beta*y``."""
+    """``y <- alpha*op(A)*x + beta*y``.
+
+    Level-2 kernels are single-threaded, so there is no ``threads`` option
+    (it used to be accepted and ignored).
+    """
     operands = [a, x] if y is None else [a, x, y]
     dt, converted = _prepare_arrays(
         *operands, dtype=dtype, complex_scalars=(alpha, beta)
@@ -316,7 +434,7 @@ def gemv(
         yw = np.zeros(result_len, dtype=dt, order="C")
         finish = lambda: result_array(yw)
     else:
-        yw, finish = _mutable_vec(y, dt, "gemv", "y")
+        yw, finish = _mutable_vec(y, dt, "gemv", "y", avoid=(aw, xw))
     _capi.gemv(ws, aw, xw, yw, dt.type(alpha), dt.type(beta), op_a=op)
     return finish()
 
@@ -331,6 +449,7 @@ def gbmv(
     )
     abw, xw = converted[0], converted[1]
     op = parse_op(trans)
+    m, kl, ku = _size_arg(m, "m"), _size_arg(kl, "kl"), _size_arg(ku, "ku")
     n = abw.shape[1]
     result_len = m if op in (OP_N, OP_J) else n
     ws = _ensure_workspace(workspace, dt)
@@ -338,13 +457,13 @@ def gbmv(
         yw = np.zeros(result_len, dtype=dt, order="C")
         finish = lambda: result_array(yw)
     else:
-        yw, finish = _mutable_vec(y, dt, "gbmv", "y")
+        yw, finish = _mutable_vec(y, dt, "gbmv", "y", avoid=(abw, xw))
     _capi.gbmv(
         ws,
         abw,
-        int(m),
-        int(kl),
-        int(ku),
+        m,
+        kl,
+        ku,
         xw,
         yw,
         dt.type(alpha),
@@ -374,14 +493,13 @@ def symv(
     )
     aw, xw = converted[0], converted[1]
     upper = parse_uplo(uplo) == "U"
-    if hermitian is None:
-        hermitian = np.iscomplexobj(aw)
+    hermitian = _sym_herm(a, aw, hermitian, np.iscomplexobj(aw), "symv")
     ws = _ensure_workspace(workspace, dt)
     if y is None:
         yw = np.zeros(xw.shape[0], dtype=dt, order="C")
         finish = lambda: result_array(yw)
     else:
-        yw, finish = _mutable_vec(y, dt, "symv", "y")
+        yw, finish = _mutable_vec(y, dt, "symv", "y", avoid=(aw, xw))
     _capi.symv(
         ws,
         aw,
@@ -398,7 +516,7 @@ def symv(
 
 def hemv(a, x, **kwargs):
     """Hermitian matrix-vector product (``hermitian=True``)."""
-    kwargs["hermitian"] = True
+    _fixed_flag(kwargs, "hermitian", True, "hemv")
     return symv(a, x, **kwargs)
 
 
@@ -430,11 +548,11 @@ def sbmv(
         yw = np.zeros(xw.shape[0], dtype=dt, order="C")
         finish = lambda: result_array(yw)
     else:
-        yw, finish = _mutable_vec(y, dt, "sbmv", "y")
+        yw, finish = _mutable_vec(y, dt, "sbmv", "y", avoid=(abw, xw))
     _capi.sbmv(
         ws,
         abw,
-        int(k),
+        _size_arg(k, "k"),
         xw,
         yw,
         dt.type(alpha),
@@ -471,14 +589,14 @@ def spmv(
         hermitian = np.iscomplexobj(apw)
     ws = _ensure_workspace(workspace, dt)
     if y is None:
-        yw = np.zeros(int(n), dtype=dt, order="C")
+        yw = np.zeros(_size_arg(n, "n"), dtype=dt, order="C")
         finish = lambda: result_array(yw)
     else:
-        yw, finish = _mutable_vec(y, dt, "spmv", "y")
+        yw, finish = _mutable_vec(y, dt, "spmv", "y", avoid=(apw, xw))
     _capi.spmv(
         ws,
         apw,
-        int(n),
+        _size_arg(n, "n"),
         xw,
         yw,
         dt.type(alpha),
@@ -490,34 +608,36 @@ def spmv(
     return finish()
 
 
-def trmv(a, x, *, uplo="U", trans="N", diag="N", workspace=None, dtype=None):
+def trmv(a, x, *, uplo=None, trans="N", diag=None, workspace=None, dtype=None):
     """Triangular matrix-vector product ``x <- op(A)*x`` in place."""
     dt, [aw, _] = _prepare_arrays(a, x, dtype=dtype)
-    xw, finish = _mutable_vec(x, dt, "trmv", "x")
+    upper, unit = _tri_flags(a, uplo, diag, "trmv")
+    xw, finish = _mutable_vec(x, dt, "trmv", "x", avoid=(aw,))
     ws = _ensure_workspace(workspace, dt)
     _capi.trmv(
         ws,
         aw,
         xw,
-        upper=parse_uplo(uplo) == "U",
+        upper=upper,
         op_a=parse_op(trans),
-        unit=parse_diag(diag),
+        unit=unit,
     )
     return finish()
 
 
-def trsv(a, x, *, uplo="U", trans="N", diag="N", workspace=None, dtype=None):
+def trsv(a, x, *, uplo=None, trans="N", diag=None, workspace=None, dtype=None):
     """Triangular solve ``op(A)*x <- x`` in place."""
     dt, [aw, _] = _prepare_arrays(a, x, dtype=dtype)
-    xw, finish = _mutable_vec(x, dt, "trsv", "x")
+    upper, unit = _tri_flags(a, uplo, diag, "trsv")
+    xw, finish = _mutable_vec(x, dt, "trsv", "x", avoid=(aw,))
     ws = _ensure_workspace(workspace, dt)
     _capi.trsv(
         ws,
         aw,
         xw,
-        upper=parse_uplo(uplo) == "U",
+        upper=upper,
         op_a=parse_op(trans),
-        unit=parse_diag(diag),
+        unit=unit,
     )
     return finish()
 
@@ -525,12 +645,12 @@ def trsv(a, x, *, uplo="U", trans="N", diag="N", workspace=None, dtype=None):
 def tbmv(ab, k, x, *, uplo="U", trans="N", diag="N", workspace=None, dtype=None):
     """Band triangular matrix-vector product in place."""
     dt, [abw, _] = _prepare_arrays(ab, x, dtype=dtype)
-    xw, finish = _mutable_vec(x, dt, "tbmv", "x")
+    xw, finish = _mutable_vec(x, dt, "tbmv", "x", avoid=(abw,))
     ws = _ensure_workspace(workspace, dt)
     _capi.tbmv(
         ws,
         abw,
-        int(k),
+        _size_arg(k, "k"),
         xw,
         upper=parse_uplo(uplo) == "U",
         op_a=parse_op(trans),
@@ -542,12 +662,12 @@ def tbmv(ab, k, x, *, uplo="U", trans="N", diag="N", workspace=None, dtype=None)
 def tbsv(ab, k, x, *, uplo="U", trans="N", diag="N", workspace=None, dtype=None):
     """Band triangular solve in place."""
     dt, [abw, _] = _prepare_arrays(ab, x, dtype=dtype)
-    xw, finish = _mutable_vec(x, dt, "tbsv", "x")
+    xw, finish = _mutable_vec(x, dt, "tbsv", "x", avoid=(abw,))
     ws = _ensure_workspace(workspace, dt)
     _capi.tbsv(
         ws,
         abw,
-        int(k),
+        _size_arg(k, "k"),
         xw,
         upper=parse_uplo(uplo) == "U",
         op_a=parse_op(trans),
@@ -559,12 +679,12 @@ def tbsv(ab, k, x, *, uplo="U", trans="N", diag="N", workspace=None, dtype=None)
 def tpmv(ap, n, x, *, uplo="U", trans="N", diag="N", workspace=None, dtype=None):
     """Packed triangular matrix-vector product in place."""
     dt, [apw, _] = _prepare_arrays(ap, x, dtype=dtype)
-    xw, finish = _mutable_vec(x, dt, "tpmv", "x")
+    xw, finish = _mutable_vec(x, dt, "tpmv", "x", avoid=(apw,))
     ws = _ensure_workspace(workspace, dt)
     _capi.tpmv(
         ws,
         apw,
-        int(n),
+        _size_arg(n, "n"),
         xw,
         upper=parse_uplo(uplo) == "U",
         op_a=parse_op(trans),
@@ -576,12 +696,12 @@ def tpmv(ap, n, x, *, uplo="U", trans="N", diag="N", workspace=None, dtype=None)
 def tpsv(ap, n, x, *, uplo="U", trans="N", diag="N", workspace=None, dtype=None):
     """Packed triangular solve in place."""
     dt, [apw, _] = _prepare_arrays(ap, x, dtype=dtype)
-    xw, finish = _mutable_vec(x, dt, "tpsv", "x")
+    xw, finish = _mutable_vec(x, dt, "tpsv", "x", avoid=(apw,))
     ws = _ensure_workspace(workspace, dt)
     _capi.tpsv(
         ws,
         apw,
-        int(n),
+        _size_arg(n, "n"),
         xw,
         upper=parse_uplo(uplo) == "U",
         op_a=parse_op(trans),
@@ -593,26 +713,26 @@ def tpsv(ap, n, x, *, uplo="U", trans="N", diag="N", workspace=None, dtype=None)
 def ger(a, x, y, *, alpha=1, conj_y=False, workspace=None, dtype=None):
     """Rank-1 update ``A <- A + alpha*x*y.T`` (or ``y.H`` if conj_y)."""
     dt, [aw0, xw, yw] = _prepare_arrays(a, x, y, dtype=dtype, complex_scalars=(alpha,))
-    aw, finish = _mutable_mat(a, dt, "ger", "a")
+    aw, finish = _mutable_mat(a, dt, "ger", "a", avoid=(xw, yw))
     ws = _ensure_workspace(workspace, dt)
     _capi.ger(ws, aw, xw, yw, dt.type(alpha), conj_y=bool(conj_y))
     return finish()
 
 
 def geru(a, x, y, **kwargs):
-    kwargs.setdefault("conj_y", False)
+    _fixed_flag(kwargs, "conj_y", False, "geru")
     return ger(a, x, y, **kwargs)
 
 
 def gerc(a, x, y, **kwargs):
-    kwargs.setdefault("conj_y", True)
+    _fixed_flag(kwargs, "conj_y", True, "gerc")
     return ger(a, x, y, **kwargs)
 
 
 def syr(a, x, *, alpha=1, uplo="U", hermitian=False, workspace=None, dtype=None):
     """Rank-1 symmetric/Hermitian update of one triangle of ``a``."""
     dt, [aw0, xw] = _prepare_arrays(a, x, dtype=dtype, complex_scalars=(alpha,))
-    aw, finish = _mutable_mat(a, dt, "syr", "a")
+    aw, finish = _mutable_mat(a, dt, "syr", "a", avoid=(xw,))
     ws = _ensure_workspace(workspace, dt)
     if hermitian and _is_complex_scalar(alpha) and complex(alpha).imag != 0:
         raise ValueError("Hermitian rank-1 update requires a real alpha")
@@ -623,7 +743,7 @@ def syr(a, x, *, alpha=1, uplo="U", hermitian=False, workspace=None, dtype=None)
 
 
 def her(a, x, **kwargs):
-    kwargs["hermitian"] = True
+    _fixed_flag(kwargs, "hermitian", True, "her")
     return syr(a, x, **kwargs)
 
 
@@ -631,13 +751,14 @@ def spr(ap, n, x, *, alpha=1, uplo="U", hermitian=False, workspace=None, dtype=N
     """Packed symmetric/Hermitian rank-1 update of ``ap`` in place."""
     dt, [apw, xw] = _prepare_arrays(ap, x, dtype=dtype, complex_scalars=(alpha,))
     check_inplace_dtype(ap, dt, "spr", "ap")
+    _check_no_alias(apw, (xw,), "spr", "ap")
     ws = _ensure_workspace(workspace, dt)
     if hermitian and _is_complex_scalar(alpha) and complex(alpha).imag != 0:
         raise ValueError("Hermitian rank-1 update requires a real alpha")
     _capi.spr(
         ws,
         apw,
-        int(n),
+        _size_arg(n, "n"),
         xw,
         dt.type(alpha),
         upper=parse_uplo(uplo) == "U",
@@ -647,14 +768,14 @@ def spr(ap, n, x, *, alpha=1, uplo="U", hermitian=False, workspace=None, dtype=N
 
 
 def herp(ap, n, x, **kwargs):
-    kwargs["hermitian"] = True
+    _fixed_flag(kwargs, "hermitian", True, "herp")
     return spr(ap, n, x, **kwargs)
 
 
 def syr2(a, x, y, *, alpha=1, uplo="U", hermitian=False, workspace=None, dtype=None):
     """Rank-2 symmetric/Hermitian update of one triangle of ``a``."""
     dt, [aw0, xw, yw] = _prepare_arrays(a, x, y, dtype=dtype, complex_scalars=(alpha,))
-    aw, finish = _mutable_mat(a, dt, "syr2", "a")
+    aw, finish = _mutable_mat(a, dt, "syr2", "a", avoid=(xw, yw))
     ws = _ensure_workspace(workspace, dt)
     _capi.syr2(
         ws,
@@ -669,7 +790,7 @@ def syr2(a, x, y, *, alpha=1, uplo="U", hermitian=False, workspace=None, dtype=N
 
 
 def her2(a, x, y, **kwargs):
-    kwargs["hermitian"] = True
+    _fixed_flag(kwargs, "hermitian", True, "her2")
     return syr2(a, x, y, **kwargs)
 
 
@@ -679,11 +800,12 @@ def spr2(
     """Packed symmetric/Hermitian rank-2 update of ``ap`` in place."""
     dt, [apw, xw, yw] = _prepare_arrays(ap, x, y, dtype=dtype, complex_scalars=(alpha,))
     check_inplace_dtype(ap, dt, "spr2", "ap")
+    _check_no_alias(apw, (xw, yw), "spr2", "ap")
     ws = _ensure_workspace(workspace, dt)
     _capi.spr2(
         ws,
         apw,
-        int(n),
+        _size_arg(n, "n"),
         xw,
         yw,
         dt.type(alpha),
@@ -694,7 +816,7 @@ def spr2(
 
 
 def her2p(ap, n, x, y, **kwargs):
-    kwargs["hermitian"] = True
+    _fixed_flag(kwargs, "hermitian", True, "her2p")
     return spr2(ap, n, x, y, **kwargs)
 
 
@@ -987,7 +1109,7 @@ def symm(
     *,
     side="L",
     uplo="U",
-    hermitian=False,
+    hermitian=None,
     conj_a=False,
     alpha=1,
     beta=0,
@@ -997,8 +1119,13 @@ def symm(
     workspace=None,
     dtype=None,
 ):
-    """Symmetric/Hermitian matrix-matrix product ``SYMM``/``HEMM``."""
+    """Symmetric/Hermitian matrix-matrix product ``SYMM``/``HEMM``.
+
+    ``hermitian`` defaults to false for dense input and to the view's kind for
+    a ``Symmetric``/``Hermitian`` view (a contradicting value raises).
+    """
     dt, [aw, bw] = _prepare_arrays(a, b, dtype=dtype, complex_scalars=(alpha, beta))
+    hermitian = _sym_herm(a, aw, hermitian, False, "symm")
     opb = parse_op(trans_b)
     sb = op_shape(bw.shape, opb)
     side_left = parse_side(side) == "L"
@@ -1043,7 +1170,7 @@ def symm(
 
 
 def hemm(a, b, **kwargs):
-    kwargs["hermitian"] = True
+    _fixed_flag(kwargs, "hermitian", True, "hemm")
     return symm(a, b, **kwargs)
 
 
@@ -1055,6 +1182,7 @@ def _trmm_solve(
     if x_np is None or xw.ndim != 2:
         raise ValueError("x for trmm/trsm must be a 2-D matrix")
     side_left = parse_side(side) == "L"
+    upper, unit = _tri_flags(a, uplo, diag, fn_name)
     n = aw.shape[0]
     if side_left:
         if xw.shape[0] != n:
@@ -1082,9 +1210,9 @@ def _trmm_solve(
         aw,
         work,
         dt.type(alpha),
-        upper=parse_uplo(uplo) == "U",
+        upper=upper,
         op_a=parse_op(trans_a),
-        unit=parse_diag(diag),
+        unit=unit,
         side_left=side_left,
         threads=threads,
     )
@@ -1096,9 +1224,9 @@ def trmm(
     x,
     *,
     side="L",
-    uplo="U",
+    uplo=None,
     trans_a="N",
-    diag="N",
+    diag=None,
     alpha=1,
     out=None,
     threads=None,
@@ -1127,9 +1255,9 @@ def trsm(
     x,
     *,
     side="L",
-    uplo="U",
+    uplo=None,
     trans_a="N",
-    diag="N",
+    diag=None,
     alpha=1,
     out=None,
     threads=None,
@@ -1171,7 +1299,7 @@ def spmm(
     """Packed symmetric/Hermitian matrix-matrix product."""
     dt, [apw, bw] = _prepare_arrays(ap, b, dtype=dtype, complex_scalars=(alpha, beta))
     side_left = parse_side(side) == "L"
-    n = int(n)
+    n = _size_arg(n, "n")
     if side_left:
         if bw.shape[0] != n:
             raise DimensionMismatch(f"spmm: B has {bw.shape[0]} rows, expected {n}")
@@ -1181,9 +1309,7 @@ def spmm(
             raise DimensionMismatch(f"spmm: B has {bw.shape[1]} cols, expected {n}")
         shape = (bw.shape[0], n)
     ws = _ensure_workspace(workspace, dt)
-    work, finish = _matrix_out(
-        out, shape, dt, copy_existing=beta != 0, avoid=(to_numpy(b),)
-    )
+    work, finish = _matrix_out(out, shape, dt, copy_existing=beta != 0, avoid=(apw, bw))
     if out is None:
         work.fill(0)
     _capi.spmm(
@@ -1208,7 +1334,7 @@ def _packed_tri(
     dt, [apw, xw] = _prepare_arrays(ap, x, dtype=dtype, complex_scalars=(alpha,))
     if xw.ndim != 2:
         raise ValueError("x for tpmm/tpsm must be a 2-D matrix")
-    n = int(n)
+    n = _size_arg(n, "n")
     side_left = parse_side(side) == "L"
     if side_left and xw.shape[0] != n:
         raise DimensionMismatch(f"{fn_name}: X has {xw.shape[0]} rows, expected {n}")
@@ -1219,7 +1345,7 @@ def _packed_tri(
         work = np.array(xw, dtype=dt, order="C", copy=True)
         finish = lambda: result_array(work)
     else:
-        work, finish = _matrix_out(out, xw.shape, dt, copy_existing=False, avoid=(ap,))
+        work, finish = _matrix_out(out, xw.shape, dt, copy_existing=False, avoid=(apw,))
         _copy_x_into_out(work, xw, fn_name)
     fn = getattr(_capi, fn_name)
     fn(

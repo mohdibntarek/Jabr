@@ -12,11 +12,11 @@ All pivots/permutations exposed to JavaScript are **0-based** arrays.
 
 | Call | Result |
 |---|---|
-| `jabr.cholesky(A, { uplo, check, threads, ws })` | `CholeskyFactor` (`A ≈ L Lᴴ`, lower factor stored) |
-| `jabr.ldlt(A, { uplo, pivot = true, check, threads, ws })` | `LDLTFactor` (`A[p,p] ≈ L D Lᴴ`, Bunch–Kaufman by default) |
+| `jabr.cholesky(A, { uplo, upper, check, threads, ws })` | `CholeskyFactor` (`A ≈ L Lᴴ`, lower factor stored) |
+| `jabr.ldlt(A, { uplo, upper, pivot = true, check, threads, ws })` | `LDLTFactor` (`A[p,p] ≈ L D Lᴴ`, Bunch–Kaufman by default) |
 | `jabr.bunchkaufman(A, opts)` | alias for `ldlt(A, { ...opts, pivot: true })` |
 | `jabr.lu(A, { check, threads, ws })` | `LUFactor` (`A[p,:] ≈ L U`) |
-| `jabr.qr(A, { full = false, pivot = false, check, threads, ws })` | `QRFactor` (`A[:,p] ≈ Q R`) |
+| `jabr.qr(A, { full = false, pivot = false, threads, ws })` | `QRFactor` (`A[:,p] ≈ Q R`) |
 | `jabr.lq(A, { threads, ws })` | `LQFactor` (`A ≈ L Q`) |
 | `jabr.factorize(A, opts)` | shorthand for `lu` |
 | `jabr.eigen(A, { uplo, hermitian, threads, ws })` | `EigenFactor` (`A V ≈ V diag(values)`) |
@@ -24,7 +24,12 @@ All pivots/permutations exposed to JavaScript are **0-based** arrays.
 | `jabr.svd(A, { full = false, threads, ws })` | `SVDFactor` (`A ≈ U diag(S) Vt`, `S` descending) |
 | `jabr.svdvals(A, { threads, ws })` | singular values only, descending |
 
-`uplo` selects the triangle read from a dense matrix (`"U"` default, `"L"`).
+`uplo` selects the triangle read from a dense matrix (`"U"` default, `"L"`);
+`upper: true`/`false` is an alternative spelling (a contradictory `uplo`
+throws). LU is always partially pivoted, so `lu(A, { pivot: false })` throws.
+Every option object is validated: an unknown key or a non-boolean flag throws
+`InvalidArgument` rather than being ignored (the core API spells the workspace
+`ws`).
 Wrapping `A` in `jabr.symmetric(A, uplo)` or `jabr.hermitian(A, uplo)` uses the
 wrapper's triangle and symmetry; a plain dense matrix is read as Hermitian.
 Cholesky needs a Hermitian matrix: a complex *symmetric* wrapper throws

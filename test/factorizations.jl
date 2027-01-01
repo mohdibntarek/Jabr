@@ -594,6 +594,28 @@ end
     Tq = fact_data(Float64, 5, 3, 8.0)
     xq = Jabr.ldiv!(Jabr.qr(wrap(fam, Tq)), rhs(fam, ones(5)))
     @test xq[1:3] ≈ Jabr.qr(wrap(fam, Tq)) \ rhs(fam, ones(5))
+    # An unknown `pivot` is an error, not a silent unpivoted QR.
+    @test_throws ArgumentError Jabr.qr(wrap(fam, Tq); pivot=:colum)
+    @test_throws ArgumentError Jabr.qr(wrap(fam, Tq); pivot=Val(true))
+    # An exactly zero QR/LQ pivot is singular (no silent Inf/NaN solution).
+    Tz = copy(Tq)
+    Tz[:, 2] .= 0
+    @test_throws Jabr.SingularException Jabr.qr(wrap(fam, Tz)) \ rhs(fam, ones(5))
+    @test_throws Jabr.SingularException Jabr.lq(wrap(fam, copy(Tz'))) \ rhs(fam, ones(3))
+    # Rank-deficient pivoted QR gives the minimum-norm least-squares solution
+    # (as LinearAlgebra's QRPivoted), also for an all-zero matrix.
+    Td = copy(Tq)
+    Td[:, 3] = Td[:, 1] + 2 * Td[:, 2]
+    bd = fact_data(Float64, 5, 1, 9.0)[:]
+    xd = Vector(Jabr.qr(wrap(fam, Td); pivot=true) \ rhs(fam, bd))
+    @test xd ≈ LinearAlgebra.pinv(Td) * bd
+    @test iszero(Vector(Jabr.qr(wrap(fam, zeros(5, 3)); pivot=true) \ rhs(fam, bd)))
+    # The thin Q of a tall (and L/Q of a wide) matrix has min(m, n) columns
+    # (rows) and is formed without an m x m intermediate.
+    Fq = Jabr.qr(wrap(fam, fact_data(Float64, 40, 2, 3.0)))
+    @test size(Fq.Q) == (40, 2) && Matrix(Fq.Q)' * Matrix(Fq.Q) ≈ eye_like(Float64, 2)
+    Gq = Jabr.lq(wrap(fam, fact_data(Float64, 2, 40, 3.0)))
+    @test size(Gq.Q) == (2, 40) && Matrix(Gq.Q) * Matrix(Gq.Q)' ≈ eye_like(Float64, 2)
     # Pivoted QR keeps unsquared column norms, so huge/tiny columns still
     # pivot correctly; LU/QR scaling survives subnormal pivots/columns.
     for (T, sc) in

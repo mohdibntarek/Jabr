@@ -433,7 +433,8 @@ Base.:/(x::Jabr._ZigVec, A::_JabrMat) = invoke(/, Tuple{_ColVec,_JabrMat}, x, A)
 # ---------------------------------------------------------------------------
 #
 # These run LinearAlgebra's generic Julia code. On Jabr matrices (Zig or
-# Julia family, packed, Jabr views of any data) they throw: Jabr matrices use
+# Julia family, packed, Jabr views of any data, and LinearAlgebra's structure
+# wrappers of these) they throw: Jabr matrices use
 # Jabr's methods (`Jabr.cholesky`, `Jabr.lu`, ...), and Zig data never runs
 # Julia's generic code (which also relies on `Hermitian(A) isa Hermitian`).
 
@@ -451,10 +452,24 @@ const _JabrAny = Union{
 const _ZigVecs = Union{
     Jabr._ZigVec,LA.Adjoint{<:Any,<:Jabr._ZigVec},LA.Transpose{<:Any,<:Jabr._ZigVec}
 }
+# LinearAlgebra's structure wrappers of Jabr matrices, up to two deep
+# (`Symmetric(J)`, `LowerTriangular(Symmetric(J))` of a Julia-family `J`; Zig
+# data is never wrapped, see above). `Transpose`/`Adjoint` of a layout matrix
+# is a layout matrix.
+const _LAStruct{M} = Union{
+    LA.LowerTriangular{<:Any,M},
+    LA.UpperTriangular{<:Any,M},
+    LA.UnitLowerTriangular{<:Any,M},
+    LA.UnitUpperTriangular{<:Any,M},
+    LA.Symmetric{<:Any,M},
+    LA.Hermitian{<:Any,M},
+}
+const _LAWrap1 = _LAStruct{<:_JabrAny}
+const _LAWrapJabr = Union{_LAWrap1,_LAStruct{<:_LAWrap1}}
 # Throws for the first Jabr argument (every method using this has one).
 function _la_numeric(F, f, args...; kwargs...)
     for A in args
-        A isa Union{_JabrAny,_ZigVecs} && _la_numeric_error(f, A, length(args))
+        A isa Union{_JabrAny,_ZigVecs,_LAWrapJabr} && _la_numeric_error(f, A, length(args))
     end
     return throw(ArgumentError("Jabr: no Jabr matrix among the arguments of `$f`"))
 end
@@ -474,6 +489,51 @@ function _la_numeric_error(f, A, nargs=1)
             "convert with `Matrix(A)`",
         ),
     )
+end
+
+# LinearAlgebra specializes many of these functions on its wrappers
+# (`cholesky(::RealHermSymComplexHerm)`, `det(::UpperTriangular)`, ...), which
+# would run its generic code on a wrapped Jabr matrix (or give a `MethodError`
+# instead of the guard's error): a method for the wrapped-Jabr types plus, per
+# such LinearAlgebra method, a tie-breaker on the intersection of its
+# signature with them (more specific than both, so no ambiguities).
+function _wrap_numeric_methods(M, f, F)
+    # Keys compare with `==` (type equality): an equal signature written
+    # differently would overwrite a method.
+    seen = Any[]
+    function emit!(key, ex)
+        any(==(key), seen) && return nothing
+        push!(seen, key)
+        Core.eval(@__MODULE__, ex)
+        return nothing
+    end
+    emit!(
+        (_LAWrapJabr,),
+        :(
+            $M.$f(A::_LAWrapJabr; kwargs...) =
+                _la_numeric($F, $(QuoteNode(f)), A; kwargs...)
+        ),
+    )
+    for m in methods(F)
+        m.module === (@__MODULE__) && continue
+        sig = Base.unwrap_unionall(m.sig)
+        np = length(sig.parameters)
+        2 <= np <= 4 || continue
+        any(Base.isvarargtype, sig.parameters) && continue
+        I = typeintersect(Base.rewrap_unionall(sig.parameters[2], m.sig), _LAWrapJabr)
+        I === Union{} && continue
+        Xs = Any[Base.rewrap_unionall(sig.parameters[i], m.sig) for i in 3:np]
+        xs = [Symbol(:x, i) for i in eachindex(Xs)]
+        args = [:($x::$X) for (x, X) in zip(xs, Xs)]
+        emit!(
+            (I, Xs...),
+            :(
+                $M.$f(A::$I, $(args...); kwargs...) =
+                    _la_numeric($F, $(QuoteNode(f)), A, $(xs...); kwargs...)
+            ),
+        )
+    end
+    return nothing
 end
 
 for (M, fs) in (
@@ -560,6 +620,7 @@ for (M, fs) in (
     for f in fs
         F = getfield(M, f)
         @eval $M.$f(A::_JabrAny; kwargs...) = _la_numeric($F, $(QuoteNode(f)), A; kwargs...)
+        _wrap_numeric_methods(M, f, F)
         # LinearAlgebra's two-argument forms on any matrix (pivoting, ...),
         # each signature once.
         seen = Set{Any}()

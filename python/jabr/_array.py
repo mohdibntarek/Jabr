@@ -154,6 +154,17 @@ def _native(arr):
     )
 
 
+def _check_cast(arr, dt):
+    """Refuse a complex -> real conversion: it would drop the imaginary parts
+    (NumPy only warns), and Jabr never narrows silently."""
+    if dt is not None and arr.dtype.kind == "c" and np.dtype(dt).kind != "c":
+        raise TypeError(
+            f"cannot convert complex values to real dtype {np.dtype(dt).name}: the "
+            "imaginary parts would be discarded; pass a complex dtype, or take "
+            "x.real explicitly"
+        )
+
+
 def _as_working(x, dtype=None):
     """Convert input to an ndarray of ``dtype`` (if given); non-native byte
     order raises instead of being converted."""
@@ -164,6 +175,7 @@ def _as_working(x, dtype=None):
     if dtype is not None:
         dt = normalize_dtype(dtype)
         if arr.dtype != dt:
+            _check_cast(arr, dt)
             arr = np.asarray(arr, dtype=dt)
     return arr
 
@@ -183,11 +195,21 @@ def asarray(obj, dtype=None, order=None, copy=None):
         raise ValueError(f"unsupported order {order!r}; use 'C', 'F', 'A' or 'K'")
     if copy is False and isinstance(obj, (list, tuple)):
         raise ValueError("asarray(copy=False): a copy is required for list/tuple input")
+    if copy is False and (
+        getattr(obj, "_jabr_structured", False)
+        or (type(obj).__module__ or "").split(".", 1)[0] == "scipy"
+    ):
+        # Structured views and SciPy sparse matrices are materialized into a
+        # new dense array, which copy=False forbids.
+        raise ValueError(
+            f"asarray(copy=False): a copy is required to densify {type(obj).__name__}"
+        )
     arr = to_numpy(obj)
     if arr is None:
         raise TypeError("asarray() does not accept None")
     if dtype is not None:
         dt = normalize_dtype(dtype)
+        _check_cast(arr, dt)
     else:
         dt = None
     if copy is True:
@@ -226,6 +248,7 @@ def array(obj, dtype=None, copy=True, order="K"):
         raise TypeError("array() does not accept None")
     if dtype is not None:
         dt = normalize_dtype(dtype)
+        _check_cast(arr, dt)
     else:
         dt = None
     out = np.array(arr, dtype=dt, copy=copy, order=order)
@@ -258,6 +281,7 @@ def prepare_operands(*operands, dtype=None, complex_scalars=()):
     out = []
     for arr in arrs:
         if arr.dtype != dt or not arr.dtype.isnative:
+            _check_cast(arr, dt)
             arr = np.asarray(arr, dtype=dt)
         out.append(arr)
     return dt, out

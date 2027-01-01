@@ -180,7 +180,11 @@ matrix (`copy()` does the same for operations).
 `jabr.rankUpdate(P, x, alpha)` updates the stored triangle in place with a
 rank-1 update `P += alpha x xᵀ` (or `x xᴴ` for Hermitian) using BLAS
 SPR/HPR; `P.mul(B)` and `A.mul(P)` multiply by a dense matrix or vector. Pass a second vector `rankUpdate(P, x, y, alpha)` for the rank-2
-update SPR2/HPR2, or use `{ alpha }` as the options argument:
+update SPR2/HPR2, or use `{ alpha }` as the options argument. `P` must be
+packed symmetric or Hermitian (a `PackedTriangular` throws), a Hermitian
+rank-1 update needs a real `alpha`, and a `JabrVector`/typed array of a wider
+dtype than `P` (f64 into f32, complex into real) throws instead of being
+narrowed; plain arrays adopt `P`'s dtype:
 
 ```js
 jabr.rankUpdate(P, [1, 2]);              // P += x x^T

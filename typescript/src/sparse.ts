@@ -16,12 +16,20 @@ import {
   typedArrayFor,
   writeScalarAt,
 } from "./types.js";
-import { DimensionMismatch, InvalidArgument, JabrError, errorFromStatus } from "./errors.js";
+import {
+  DimensionMismatch,
+  InvalidArgument,
+  JabrError,
+  boolOpt,
+  checkOptions,
+  errorFromStatus,
+} from "./errors.js";
 import {
   type JabrVector,
   type MatrixLike,
   allocateMatrix,
   allocateVector,
+  isJabrVector,
   isMatrixLike,
   matrixFromNested,
 } from "./matrix.js";
@@ -31,7 +39,7 @@ export interface SparseMatrixOptions {
   dtype?: Dtype;
   /** Treat input colptr/rowval as 1-based (Julia-style) and normalize to 0-based. */
   oneBased?: boolean;
-  /** Explicit 0 or 1 index base (takes precedence over `oneBased`). */
+  /** Explicit 0 or 1 index base (a contradictory `oneBased` throws). */
   indexBase?: 0 | 1;
 }
 
@@ -85,12 +93,28 @@ function isCscObject(value: any): boolean {
   );
 }
 
+const SPARSE_MATRIX_KEYS = ["dtype", "oneBased", "indexBase"];
+const CSC_DESCRIPTOR_KEYS = [
+  "rows",
+  "cols",
+  "colptr",
+  "rowval",
+  "values",
+  "data",
+  "nzval",
+  ...SPARSE_MATRIX_KEYS,
+];
+
 /** The index base (0 or 1) selected by `indexBase` (preferred) or `oneBased`. */
 function indexBaseOf(options: SparseMatrixOptions, what: string): 0 | 1 {
   if (options.indexBase !== undefined) {
     if (options.indexBase !== 0 && options.indexBase !== 1) {
       throw new InvalidArgument(`${what}: invalid indexBase ${String(options.indexBase)}`);
     }
+    if (options.oneBased !== undefined && options.oneBased !== (options.indexBase === 1))
+      throw new InvalidArgument(
+        `${what}: contradictory indexBase=${options.indexBase} and oneBased=${String(options.oneBased)}`,
+      );
     return options.indexBase;
   }
   if (options.oneBased !== undefined) {
@@ -146,6 +170,7 @@ export class SparseMatrixCSC implements SparseCscRef {
     let rowval: any;
     let values: any;
     let options: SparseMatrixOptions = {};
+    let descriptor: any = null;
     if (args.length === 1 && isCscObject(args[0])) {
       const o = args[0] as SparseCSCInput;
       rows = o.rows;
@@ -154,6 +179,7 @@ export class SparseMatrixCSC implements SparseCscRef {
       rowval = o.rowval;
       values = o.values ?? o.data ?? o.nzval;
       options = o;
+      descriptor = o;
     } else if (typeof args[0] === "number") {
       rows = args[0];
       cols = args[1];
@@ -182,12 +208,22 @@ export class SparseMatrixCSC implements SparseCscRef {
       rowval = o.rowval;
       values = o.values ?? o.data ?? o.nzval;
       options = args[1] ?? o;
+      descriptor = o;
     } else {
       throw new InvalidArgument("unsupported SparseMatrixCSC constructor arguments");
     }
     if (!options || typeof options !== "object") {
       throw new InvalidArgument("SparseMatrixCSC options must be an object");
     }
+    if (descriptor !== null) {
+      checkOptions(descriptor, CSC_DESCRIPTOR_KEYS, "SparseMatrixCSC");
+      const given = ["values", "data", "nzval"].filter((k) => descriptor[k] !== undefined);
+      if (given.length > 1)
+        throw new InvalidArgument(
+          `SparseMatrixCSC: give the nonzeros once, not as ${given.join(" and ")}`,
+        );
+    }
+    if (options !== descriptor) checkOptions(options, SPARSE_MATRIX_KEYS, "SparseMatrixCSC");
     if (!Number.isInteger(rows) || rows < 0 || !Number.isInteger(cols) || cols < 0) {
       throw new InvalidArgument("SparseMatrixCSC: rows and cols must be non-negative integers");
     }
@@ -355,6 +391,8 @@ export class SparseMatrixCSC implements SparseCscRef {
     values: RealTypedArray | ArrayLike<number | Complex>,
     options: SparseMatrixOptions = {},
   ): SparseMatrixCSC {
+    checkOptions(options, SPARSE_MATRIX_KEYS, "canonicalizeCSC");
+    options = options ?? {};
     const dtype = options.dtype ?? inferSparseDtype(values);
     checkDtype(dtype);
     // The input may be 1-based (`oneBased: true` / `indexBase: 1`); the
@@ -408,6 +446,8 @@ export class SparseMatrixCSC implements SparseCscRef {
     source: MatrixLike | ArrayLike<any>,
     options: SparseMatrixOptions = {},
   ): SparseMatrixCSC {
+    checkOptions(options, ["dtype"], "SparseMatrixCSC.fromDense");
+    options = options ?? {};
     let m: MatrixLike;
     if (isMatrixLike(source)) {
       m = source;
@@ -527,6 +567,8 @@ function resolveFactorArgs(
   first: any,
   second: any,
   third: any,
+  allowed: readonly string[],
+  what: string,
 ): { owner: SparseOwner; input: any; options: SparseFactorOptions } {
   let owner: any;
   let input: any;
@@ -553,6 +595,8 @@ function resolveFactorArgs(
   if (options === null || typeof options !== "object") {
     throw new InvalidArgument("sparse factorization options must be an object");
   }
+  // Only sparse Cholesky takes an option (`check`); anything else is an error.
+  checkOptions(options, allowed, what);
   return { owner, input, options };
 }
 
@@ -684,6 +728,24 @@ export abstract class SparseFactorization {
   }
 
   ldivInto(rhs: MatrixLike | JabrVector): any {
+    if (!isMatrixLike(rhs) && !isJabrVector(rhs))
+      throw new InvalidArgument(
+        "ldivInto solves in place and needs a JabrVector/JabrMatrix right-hand side; " +
+          "use solve() for a new result",
+      );
+    // The solve runs in the factor's dtype: writing it back into a rhs of
+    // another dtype would narrow or convert it silently.
+    if (rhs.dtype !== this.dtype)
+      throw new InvalidArgument(
+        `ldivInto: the right-hand side has dtype ${rhs.dtype} but the solution has dtype ` +
+          `${this.dtype}; it is updated in place and Jabr never narrows or converts results. ` +
+          `Pass rhs.astype("${this.dtype}") (or matching dtypes) and use it`,
+      );
+    if (isMatrixLike(rhs) && rhs._kind() !== "dense")
+      throw new InvalidArgument(
+        `ldivInto: the right-hand side is a ${rhs._kind()} view, which cannot hold the full ` +
+          "solution; pass a dense matrix",
+      );
     const sol = this.solve(rhs);
     if (isMatrixLike(rhs)) {
       if (!isMatrixLike(sol)) throw new InvalidArgument("expected a matrix solution");
@@ -699,11 +761,8 @@ export abstract class SparseFactorization {
       }
       return rhs;
     }
-    if (typeof (rhs as any).set !== "function" || typeof (rhs as any).length !== "number") {
-      throw new InvalidArgument("expected a matrix or vector right-hand side");
-    }
-    const n = Math.min((rhs as any).length, sol.length);
-    for (let i = 0; i < n; i++) (rhs as any).set(i, sol.get(i));
+    const n = Math.min(rhs.length, sol.length);
+    for (let i = 0; i < n; i++) rhs.set(i, sol.get(i));
     return rhs;
   }
 
@@ -793,8 +852,14 @@ export class SparseCholeskyFactor extends SparseFactorization {
   constructor(matrix: SparseFactorInput, owner: SparseOwner, options?: SparseFactorOptions);
   constructor(matrix: SparseFactorInput, options?: SparseFactorOptions);
   constructor(first: any, second?: any, third?: any) {
-    const { owner, input, options } = resolveFactorArgs(first, second, third);
-    const check = options.check ?? true;
+    const { owner, input, options } = resolveFactorArgs(
+      first,
+      second,
+      third,
+      ["check"],
+      "sparseCholesky",
+    );
+    const check = boolOpt(options.check, true, "sparseCholesky: check");
     const { matrix, handle, info } = createSparseFactor(
       owner,
       input,
@@ -811,7 +876,7 @@ export class SparseLDLTFactor extends SparseFactorization {
   constructor(matrix: SparseFactorInput, owner: SparseOwner, options?: SparseFactorOptions);
   constructor(matrix: SparseFactorInput, options?: SparseFactorOptions);
   constructor(first: any, second?: any, third?: any) {
-    const { owner, input } = resolveFactorArgs(first, second, third);
+    const { owner, input } = resolveFactorArgs(first, second, third, [], "sparseLdlt");
     const { matrix, handle, info } = createSparseFactor(owner, input, "sparse_ldlt_factor", "ldlt");
     super(owner, matrix.dtype, matrix.rows, matrix.cols, info, "ldlt", handle);
   }
@@ -822,7 +887,7 @@ export class SparseLUFactor extends SparseFactorization {
   constructor(matrix: SparseFactorInput, owner: SparseOwner, options?: SparseFactorOptions);
   constructor(matrix: SparseFactorInput, options?: SparseFactorOptions);
   constructor(first: any, second?: any, third?: any) {
-    const { owner, input } = resolveFactorArgs(first, second, third);
+    const { owner, input } = resolveFactorArgs(first, second, third, [], "sparseLU");
     const { matrix, handle, info } = createSparseFactor(owner, input, "sparse_lu_factor", "lu");
     super(owner, matrix.dtype, matrix.rows, matrix.cols, info, "lu", handle);
   }
@@ -833,7 +898,7 @@ export class SparseQRFactor extends SparseFactorization {
   constructor(matrix: SparseFactorInput, owner: SparseOwner, options?: SparseFactorOptions);
   constructor(matrix: SparseFactorInput, options?: SparseFactorOptions);
   constructor(first: any, second?: any, third?: any) {
-    const { owner, input } = resolveFactorArgs(first, second, third);
+    const { owner, input } = resolveFactorArgs(first, second, third, [], "sparseQR");
     const { matrix, handle, info } = createSparseFactor(owner, input, "sparse_qr_factor", "qr");
     super(owner, matrix.dtype, matrix.rows, matrix.cols, info, "qr", handle);
   }

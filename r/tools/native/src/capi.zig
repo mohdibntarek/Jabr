@@ -608,7 +608,7 @@ fn Api(comptime T: type) type {
                 error.DimensionMismatch => @backingInt(Status.dimension_mismatch),
                 error.InvalidThreadCount => @backingInt(Status.invalid_thread_count),
                 error.InvalidArgument, error.AllocatorRequired, error.BadPermutation, error.BadMatrix, error.BadSetup, error.BadFactor, error.BadWorkspace, error.BadPerm, error.SizeOverflow, error.MissingPermutation, error.EmptyMatrix, error.InvalidSize => @backingInt(Status.invalid_argument),
-                error.Singular, error.SingularPivot, error.SingularFactor, error.SingularMatrix => @backingInt(Status.singular),
+                error.Singular, error.SingularPivot, error.SingularFactor, error.SingularMatrix, error.StructurallySingular => @backingInt(Status.singular),
                 error.NotPositiveDefinite => @backingInt(Status.not_positive_definite),
                 error.NoConvergence => @backingInt(Status.no_convergence),
                 else => bad,

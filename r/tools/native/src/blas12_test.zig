@@ -194,6 +194,52 @@ test "rotg / rotmg / rotm" {
     try testing.expectApproxEqAbs(m.x1, x[0], 1e-14);
 }
 
+// rotg near the ends of the exponent range: scaling by |a| + |b| overflowed
+// (rotg(1e308, 1e308) gave NaN), and for complex subnormal inputs |a|, |b|
+// and the norm carried so few bits that c^2 + |s|^2 missed 1 by ~10%.
+test "rotg: huge and subnormal inputs" {
+    inline for (.{ f32, f64, jabr.ComplexF32, jabr.ComplexF64 }) |T| {
+        const Re = R(T);
+        const V = jabr.Blas12(T);
+        const o = so.ScalarOps(T);
+        const big = std.math.floatMax(Re) / 2;
+        const tm = std.math.floatTrueMin(Re);
+        const eps = std.math.floatEps(Re);
+        const cases = [_][4]Re{
+            .{ big, 0, big, 0 },
+            .{ -big, big / 2, big, -big / 4 },
+            .{ 3 * tm, 0, 3 * tm, 0 },
+            .{ tm, 2 * tm, 5 * tm, -tm },
+            .{ 3 * tm, tm, 0.5, -0.25 },
+            .{ 1, 0.5, 5 * tm, 3 * tm },
+            .{ tm, 0, big, 0 },
+        };
+        for (cases) |cs| {
+            const a: T = if (comptime isC(T)) .{ .re = cs[0], .im = cs[1] } else cs[0];
+            const b: T = if (comptime isC(T)) .{ .re = cs[2], .im = cs[3] } else cs[2];
+            const g = V.rotg(a, b);
+            const s2 = if (comptime isC(T)) g.s.re * g.s.re + g.s.im * g.s.im else g.s * g.s;
+            try testing.expectApproxEqAbs(@as(Re, 1), g.c * g.c + s2, 8 * eps);
+            // |r| = hypot(|a|, |b|), computed here in exactly scaled form.
+            const av = if (comptime isC(T)) std.math.hypot(a.re, a.im) else @abs(a);
+            const bv = if (comptime isC(T)) std.math.hypot(b.re, b.im) else @abs(b);
+            const sc = @max(av, bv);
+            const want = sc * std.math.hypot(av / sc, bv / sc);
+            const rv = if (comptime isC(T)) std.math.hypot(g.r.re, g.r.im) else @abs(g.r);
+            try testing.expect(std.math.isFinite(rv));
+            // (r itself rounds to a subnormal: allow its absolute ulp.)
+            try testing.expect(@abs(rv - want) <= 8 * eps * want + 2 * tm);
+            // Second row zeroes b: c*b - conj(s)*a = 0 (exactly scaled).
+            const e = std.math.frexp(sc).exponent;
+            const as = if (comptime isC(T)) T{ .re = std.math.ldexp(a.re, -e), .im = std.math.ldexp(a.im, -e) } else std.math.ldexp(a, -e);
+            const bs = if (comptime isC(T)) T{ .re = std.math.ldexp(b.re, -e), .im = std.math.ldexp(b.im, -e) } else std.math.ldexp(b, -e);
+            const bot = o.sub(o.mul(o.fromReal(g.c), bs), o.mul(o.conj(g.s), as));
+            const botv = if (comptime isC(T)) std.math.hypot(bot.re, bot.im) else @abs(bot);
+            try testing.expect(botv <= 8 * eps);
+        }
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Level 2
 // ---------------------------------------------------------------------------

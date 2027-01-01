@@ -792,3 +792,39 @@ test "C ABI descriptor checks bound the byte span by the signed address space" {
     // A too-small ld is left to the kernels (dimension mismatch).
     try testing.expect(M.descriptorFits(f64, 2, 3, 1, .row_major));
 }
+
+test "QR and LQ solves report an exactly zero pivot instead of returning Inf/NaN" {
+    const al = testing.allocator;
+    inline for (.{ f64, jabr.ComplexF32 }) |T| {
+        var ws = try jabr.api.Workspace(T).init(al, testing.io, 1);
+        defer ws.deinit();
+        // Row-major 3x3 with a zero middle column (rank 2).
+        var a_buf = [9]T{
+            scalar(T, 1, 0), scalar(T, 0, 0), scalar(T, 2, 1),
+            scalar(T, 3, 0), scalar(T, 0, 0), scalar(T, 1, 0),
+            scalar(T, 0, 1), scalar(T, 0, 0), scalar(T, 4, 0),
+        };
+        const Am = try jabr.rowMajor(&a_buf, 3, 3);
+        const b0 = [3]T{ scalar(T, 1, 0), scalar(T, 2, 0), scalar(T, 3, 0) };
+        inline for (.{ false, true }) |pivot| {
+            const F = try ws.qr(al, Am, .{ .pivot = pivot });
+            defer F.free(al);
+            var b = b0;
+            try testing.expectError(error.Singular, F.solve(&ws, al, jabr.vector(&b), .{}));
+            try testing.expectError(error.Singular, F.ldiv(&ws, jabr.vector(&b), .{ .allocator = al }));
+            // The right-hand side is left untouched.
+            for (b, b0) |x, y| try testing.expectEqual(y, x);
+        }
+        // Wide 2x3 with a zero row: A = L * Q has a zero L pivot.
+        var w_buf = [6]T{
+            scalar(T, 1, 0), scalar(T, 2, 0), scalar(T, 0, 1),
+            scalar(T, 0, 0), scalar(T, 0, 0), scalar(T, 0, 0),
+        };
+        const Wm = try jabr.rowMajor(&w_buf, 2, 3);
+        const Fl = try ws.lq(al, Wm, .{});
+        defer Fl.free(al);
+        var x = [3]T{ scalar(T, 1, 0), scalar(T, 2, 0), scalar(T, 7, 0) };
+        try testing.expectError(error.Singular, Fl.ldiv(&ws, jabr.vector(&x), .{}));
+        try testing.expectEqual(scalar(T, 7, 0), x[2]);
+    }
+}

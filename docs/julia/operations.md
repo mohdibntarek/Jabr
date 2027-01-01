@@ -108,7 +108,9 @@ When `LinearAlgebra` is loaded, the `JabrLinearAlgebraExt` extension adds:
   neither are wrappers of reshapes of Zig matrices (`reshape(Z, 4, 4)`).
 - **LinearAlgebra's factorizations and matrix functions throw on Jabr
   matrices**: Zig and `Jabr.Julia` layout matrices, packed matrices, and Jabr
-  views of any data (`upper(P)`, `symmetric(J)`, ...). `cholesky`, `lu`,
+  views of any data (`upper(P)`, `symmetric(J)`, ...), and LinearAlgebra's
+  `Symmetric`/`Hermitian`/triangular wrappers of these up to two deep
+  (`Symmetric(J)`, `LowerTriangular(Symmetric(J))`). `cholesky`, `lu`,
   `qr`, `bunchkaufman`, `factorize`, `eigen`, `svd`, `inv`, `det`, `exp`,
   `sqrt`, `log`, `A^p` for a non-integer `p`, and so on would run Julia's
   generic code. Use Jabr's own factorizations and decompositions

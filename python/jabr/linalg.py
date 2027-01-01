@@ -9,6 +9,8 @@ use 0-based pivots/permutations throughout.  The module name mirrors
 
 from __future__ import annotations
 
+import copy
+
 import numpy as np
 
 from . import _capi
@@ -688,9 +690,10 @@ def _svd_norm(mat, ord):
     """Spectral (2/-2) or nuclear norm of one matrix from Jabr's ``svdvals``."""
     rdt = np.asarray(mat).real.dtype
     if mat.size == 0:
-        if ord in (2, -2):
-            # As numpy.linalg.norm: no singular values to take the max/min of.
-            raise ValueError("spectral norm (ord=2/-2) of an empty matrix")
+        if ord == -2:
+            # As numpy.linalg.norm: the min over no singular values has no
+            # identity, while the max (ord=2) and the sum (nuc) start at 0.
+            raise ValueError("norm ord=-2 of an empty matrix (no singular values)")
         return np.asarray(0.0, dtype=rdt)[()]
     s = np.asarray(svdvals(mat))
     if ord == 2:
@@ -1524,9 +1527,27 @@ def factorize(
 
 
 def cholesky(
-    a, lower=True, *, uplo="U", check=True, threads=None, workspace=None, dtype=None
+    a,
+    lower=None,
+    *,
+    upper=None,
+    uplo="U",
+    check=True,
+    threads=None,
+    workspace=None,
+    dtype=None,
 ):
-    """Cholesky factor as an array (``L`` by default, or ``U = L.H``)."""
+    """Cholesky factor as an array (``L`` by default, or ``U = L.H``).
+
+    ``upper=True`` (NumPy 2) or ``lower=False`` (SciPy) returns ``U``;
+    contradictory ``lower``/``upper`` raise.
+    """
+    if upper is not None and lower is not None and bool(upper) == bool(lower):
+        raise ValueError(f"cholesky: contradictory lower={lower!r} and upper={upper!r}")
+    if upper is not None:
+        lower = not upper
+    elif lower is None:
+        lower = True
     F = CholeskyFactor(
         a,
         uplo=uplo,
@@ -1756,6 +1777,10 @@ def cond(a, p=None):
         if np.isnan(r) and not np.isnan(s).any():
             r = np.asarray(np.inf, dtype=s.dtype)[()]
         return r
+    shape = a.shape if hasattr(a, "shape") else np.shape(to_numpy(a))
+    if 0 in tuple(shape):
+        # As numpy.linalg.cond, for every p (not only the spectral ones).
+        raise ValueError("cond of an empty matrix")
     try:
         ainv = inv(a)
     except SingularError:
@@ -1876,9 +1901,9 @@ def ldl(
 def solve_triangular(
     a,
     b,
-    lower=False,
+    lower=None,
     trans="N",
-    unit_diagonal=False,
+    unit_diagonal=None,
     *,
     threads=None,
     workspace=None,
@@ -1887,9 +1912,12 @@ def solve_triangular(
     """Solve a triangular system with the Zig TRSM kernel.
 
     Accepts the same ``lower``/``trans``/``unit_diagonal`` keywords as
-    ``scipy.linalg.solve_triangular`` (trans may be 0/'N', 1/'T', 2/'C').
-    Triangular/packed-triangular views dispatch with their own uplo/unit/op
-    metadata (``lower``/``unit_diagonal`` are ignored for such views).
+    ``scipy.linalg.solve_triangular`` (trans may be 0/'N', 1/'T', 2/'C';
+    ``lower`` and ``unit_diagonal`` default to false). Triangular/packed-
+    triangular views dispatch with their own uplo/unit/op metadata; an
+    explicit ``lower`` contradicting the view raises, as does
+    ``unit_diagonal=False`` on a unit-diagonal view (``True`` treats the
+    diagonal as ones).
     """
     from .structured import is_structured, triangular_like
 
@@ -1897,6 +1925,22 @@ def solve_triangular(
     if is_structured(a):
         if not triangular_like(a):
             raise TypeError("solve_triangular requires a triangular view")
+        # The triangle as seen (a transposed view of an upper factor is lower).
+        view_lower = (a.uplo == "L") != bool(getattr(a, "transposed", False))
+        if lower is not None and bool(lower) != view_lower:
+            raise InvalidArgument(
+                f"solve_triangular: lower={lower!r} contradicts the "
+                f"{'lower' if view_lower else 'upper'} triangular view"
+            )
+        if unit_diagonal is not None and not unit_diagonal and a.unit_diagonal:
+            raise InvalidArgument(
+                "solve_triangular: unit_diagonal=False contradicts the "
+                "unit-diagonal view"
+            )
+        if unit_diagonal and not a.unit_diagonal:
+            # As trsm's diag="U": treat the view's diagonal as ones.
+            a = copy.copy(a)
+            a.unit_diagonal = True
         return _structured_triangular_solve(
             a,
             b,
@@ -1937,7 +1981,7 @@ def solve_triangular(
         aa,
         work,
         dt.type(1),
-        upper=not lower,
+        upper=not bool(lower),
         op_a=op,
         unit=bool(unit_diagonal),
         side_left=True,

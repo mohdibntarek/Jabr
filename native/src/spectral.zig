@@ -2388,20 +2388,46 @@ fn csqrt(comptime C: type, z: C) C {
     return .{ .re = re, .im = im };
 }
 
-fn givensC(comptime C: type, a: C, b: C) struct { c: @TypeOf(a.re), s: C } {
-    const R = @TypeOf(a.re);
+fn givensC(comptime C: type, a_in: C, b_in: C) struct { c: @TypeOf(a_in.re), s: C } {
+    const R = @TypeOf(a_in.re);
     const ro = FactorOps(R);
     const ops = FactorOps(C);
-    if (ops.isZero(b)) return .{ .c = ro.one(), .s = ops.zero() };
+    if (ops.isZero(b_in)) return .{ .c = ro.one(), .s = ops.zero() };
+    var a = a_in;
+    var b = b_in;
+    if (comptime @typeInfo(R) == .float) {
+        // The rotation is invariant under a common positive scaling. When
+        // every component is below floatMin, |a|, |b| and r carry only the
+        // few bits of a subnormal, so c = |a| / r and |s| = |b| / r would
+        // miss c^2 + |s|^2 = 1 by up to ~10% (a = b = 3 * trueMin gives
+        // c = |s| = 0.75): scale both up by an exact power of two first.
+        const m = @max(@max(@abs(a.re), @abs(a.im)), @max(@abs(b.re), @abs(b.im)));
+        if (m < std.math.floatMin(R)) {
+            const up = ops.fromReal(std.math.ldexp(@as(R, 1), std.math.floatFractionalBits(R) + 2));
+            a = ops.mul(a, up);
+            b = ops.mul(b, up);
+        }
+    }
     const aa = ops.absVal(a);
     const bb = ops.absVal(b);
     const r = hypotR(R, aa, bb);
     if (ops.isZero(a)) {
-        return .{ .c = ro.zero(), .s = ops.div(ops.conj(b), ops.fromReal(bb)) };
+        return .{ .c = ro.zero(), .s = unitPhase(C, ops.conj(b), bb) };
     }
     const c = ro.div(aa, r);
-    const s = ops.div(ops.mul(a, ops.conj(b)), ops.fromReal(ro.mul(r, aa)));
+    // s = (a / |a|) * conj(b) / r. Dividing by the product r * |a| instead
+    // underflows once |a| and |b| drop below sqrt(floatMin) (as when
+    // deflating the exact-zero eigenvalues of a rank-deficient input): the
+    // rotation stops being unitary, or turns NaN when the product flushes
+    // to zero.
+    const s = ops.mul(unitPhase(C, a, aa), ops.div(ops.conj(b), ops.fromReal(r)));
     return .{ .c = c, .s = s };
+}
+
+/// z / |z| for a nonzero `z` with `absz = |z|`; a subnormal `z` is first
+/// scaled by an exact power of two so the phase keeps full precision.
+fn unitPhase(comptime C: type, z: C, absz: FactorOps(C).RealScalar) C {
+    return fact.factUnitPhase(C, z, absz);
 }
 
 // Scratch-using Hessenberg reduction; callers supply the workspace allocator.
@@ -2602,7 +2628,23 @@ fn schurQR(
         const c2 = ht[(mb - 1) + mb * ld];
         const d2 = ht[mb + mb * ld];
         const delta = ops.mul(ops.sub(a2, d2), ops.fromReal(ro.div(ro.one(), two)));
-        const disc = csqrt(C, ops.mulAdd(delta, delta, ops.mul(b2, c2)));
+        // Wilkinson shift of the trailing 2x2 block, scaled as in zlahqr:
+        // once the block is below sqrt(floatMin) (deflating a cluster of
+        // exact-zero eigenvalues gets there), delta^2 + b*c underflows to
+        // zero, the shift loses the eigenvalue and the sweep cycles until
+        // NoConvergence.
+        const disc = blk: {
+            var sc = ops.absVal(delta);
+            const sb = ops.absVal(b2);
+            const scc = ops.absVal(c2);
+            if (ro.gtReal(sb, sc)) sc = sb;
+            if (ro.gtReal(scc, sc)) sc = scc;
+            if (ro.isZero(sc)) break :blk ops.zero();
+            const inv = ops.fromReal(ro.div(ro.one(), sc));
+            const ds = ops.mul(delta, inv);
+            const r = csqrt(C, ops.mulAdd(ds, ds, ops.mul(ops.mul(b2, inv), ops.mul(c2, inv))));
+            break :blk ops.mul(r, ops.fromReal(sc));
+        };
         const l1 = ops.add(ops.add(d2, delta), disc);
         const l2 = ops.sub(ops.add(d2, delta), disc);
         kdefl += 1;
@@ -3705,5 +3747,102 @@ test "dense factorization spectral: subnormal eigenvalues of a diagonal f32 matr
             lo = @min(lo, v.re);
         }
         try testing.expectEqual(sub, lo);
+    }
+}
+
+test "dense factorization spectral: complex eigen of a rank-one matrix stays finite and unitary" {
+    // Deflating the n-1 exact-zero eigenvalues drives the Hessenberg entries
+    // below sqrt(floatMin): the complex Givens rotation used to divide by
+    // the underflowed product r*|a| (NaN eigenpairs, non-unit vectors), and
+    // the unscaled Wilkinson shift underflowed to the block mean, cycling
+    // a 2x2 block until NoConvergence (n >= 33 in f64).
+    const testing = std.testing;
+    const al = testing.allocator;
+    inline for (.{ jabr.ComplexF32, jabr.ComplexF64 }) |C| {
+        const R = FactorOps(C).RealScalar;
+        const B = jabr.Blas3(C);
+        var ws = try B.Workspace.init(al, testing.io, 1);
+        defer ws.deinit();
+        for ([_]usize{ 4, 5, 9, 33, 50 }) |n| {
+            const a = try al.alloc(C, n * n);
+            defer al.free(a);
+            for (0..n) |j| for (0..n) |i| {
+                a[i + j * n] = .{ .re = @floatFromInt((i + 1) * (j % 3 + 1)), .im = 0 };
+            };
+            const vals = try al.alloc(C, n);
+            defer al.free(vals);
+            const vals2 = try al.alloc(C, n);
+            defer al.free(vals2);
+            const vec = try al.alloc(C, n * n);
+            defer al.free(vec);
+            var info: usize = 0;
+            const aref = B.MatRef{ .ptr = a.ptr, .rows = n, .cols = n, .ld = n, .layout = .col_major };
+            const vm = B.MatMut{ .ptr = vec.ptr, .rows = n, .cols = n, .ld = n, .layout = .col_major };
+            try eigenGeneral(C, &ws, aref, vals.ptr, vm, 1, &info);
+            try eigenGeneral(C, &ws, aref, vals2.ptr, null, 1, &info);
+            var anorm: f64 = 0;
+            for (a) |x| anorm = @max(anorm, @as(f64, x.re));
+            const tol = 50.0 * @as(f64, @floatFromInt(n)) * @as(f64, std.math.floatEps(R));
+            for (0..n) |k| {
+                try testing.expect(std.math.isFinite(vals[k].re) and std.math.isFinite(vals[k].im));
+                try testing.expect(std.math.isFinite(vals2[k].re) and std.math.isFinite(vals2[k].im));
+                var nv: f64 = 0;
+                var res: f64 = 0;
+                for (0..n) |i| {
+                    const x = vec[i + k * n];
+                    nv += @as(f64, x.re) * x.re + @as(f64, x.im) * x.im;
+                    var sr: f64 = 0;
+                    var si: f64 = 0;
+                    for (0..n) |j| {
+                        sr += @as(f64, a[i + j * n].re) * vec[j + k * n].re;
+                        si += @as(f64, a[i + j * n].re) * vec[j + k * n].im;
+                    }
+                    const l = vals[k];
+                    sr -= @as(f64, l.re) * x.re - @as(f64, l.im) * x.im;
+                    si -= @as(f64, l.re) * x.im + @as(f64, l.im) * x.re;
+                    res = @max(res, std.math.hypot(sr, si));
+                }
+                try testing.expect(@abs(@sqrt(nv) - 1) <= tol);
+                try testing.expect(res <= tol * anorm);
+            }
+        }
+    }
+}
+
+// Complex Givens rotations from subnormal inputs: |a|, |b| and r carry only
+// a subnormal's few bits, so c = |a| / r and |s| = |b| / r missed
+// c^2 + |s|^2 = 1 (a = b = 3 * trueMin gave c = |s| = 0.75). Checked in
+// coordinates scaled by an exact power of two so the check itself is exact.
+test "dense factorization spectral: complex givens of subnormal inputs is unitary" {
+    inline for (.{ jabr.ComplexF32, jabr.ComplexF64 }) |C| {
+        const R = @TypeOf(@as(C, undefined).re);
+        const ops = FactorOps(C);
+        const tm = std.math.floatTrueMin(R);
+        const fm = std.math.floatMin(R);
+        const cases = [_][4]R{
+            .{ 3 * tm, 0, 3 * tm, 0 },
+            .{ tm, 2 * tm, 5 * tm, -tm },
+            .{ 7 * tm, -3 * tm, 0, 2 * tm },
+            .{ fm / 4, fm / 8, -fm / 2, fm / 16 },
+            .{ 3 * tm, tm, 0.5, -0.25 },
+            .{ 1, 0.5, 5 * tm, 3 * tm },
+        };
+        const up = std.math.ldexp(@as(R, 1), std.math.floatFractionalBits(R) + 2);
+        for (cases) |cs| {
+            const a = C{ .re = cs[0], .im = cs[1] };
+            const b = C{ .re = cs[2], .im = cs[3] };
+            const g = givensC(C, a, b);
+            const unit = g.c * g.c + g.s.re * g.s.re + g.s.im * g.s.im;
+            try std.testing.expectApproxEqAbs(@as(R, 1), unit, 8 * std.math.floatEps(R));
+            // -conj(s) a + c b = 0 (scaled; skipped when scaling would
+            // overflow the normal-sized cases).
+            if (@max(ops.absVal(a), ops.absVal(b)) < fm) {
+                const as = ops.mul(a, ops.fromReal(up));
+                const bs = ops.mul(b, ops.fromReal(up));
+                const res = ops.add(ops.neg(ops.mul(ops.conj(g.s), as)), ops.mul(ops.fromReal(g.c), bs));
+                const rn = @max(ops.absVal(as), ops.absVal(bs));
+                try std.testing.expect(ops.absVal(res) <= 8 * std.math.floatEps(R) * rn);
+            }
+        }
     }
 }

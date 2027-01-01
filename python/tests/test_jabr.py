@@ -1662,9 +1662,11 @@ def test_eigen_numpy_parity_details():
         jabr.matrix_rank(np.eye(2), tol=np.nan)
     with pytest.raises(ValueError):
         jabr.pinv(np.eye(2), rcond=np.nan)
-    # Spectral norms of an empty matrix are undefined, as in NumPy.
+    # Empty matrices follow NumPy 2: the largest singular value (a max)
+    # starts at 0, the smallest (a min) has no identity.
+    assert jabr.norm(np.zeros((0, 3)), 2) == 0
     with pytest.raises(ValueError):
-        jabr.norm(np.zeros((0, 3)), 2)
+        jabr.norm(np.zeros((0, 3)), -2)
     assert jabr.norm(np.zeros((0, 3)), "nuc") == 0
     # Exact scaling: huge diagonal entries come back exactly.
     d16 = np.diag(np.array([60000.0, 30000.0], dtype=np.float16))
@@ -2603,3 +2605,201 @@ def test_reported_binding_regressions_stay_fixed():
     for F in (jabr.CholeskyFactor, jabr.LUFactor, jabr.LDLTFactor, jabr.QRFactor):
         with pytest.raises(TypeError, match="list"):
             F(2 * np.eye(2)).ldiv([2.0, 4.0])
+
+
+def test_round12_numpy_compat_and_cross_binding_rules():
+    # Empty spectral norms: ord=2 is a max over no singular values (0, as
+    # NumPy 2 and like ord=1/inf); ord=-2 is a min and raises.
+    e = np.zeros((0, 0))
+    assert jabr.norm(e, 2) == 0 == np.linalg.norm(e, 2)
+    with pytest.raises(ValueError):
+        jabr.norm(e, -2)
+    # cond of an empty matrix raises for every p, as numpy.linalg.cond.
+    for p in (None, 2, -2, 1, -1, np.inf, -np.inf, "fro"):
+        with pytest.raises(ValueError, match="empty"):
+            jabr.cond(e, p)
+    # cholesky(upper=True) is NumPy 2's spelling of lower=False.
+    P = np.array([[4.0, 2.0], [2.0, 3.0]])
+    assert np.allclose(jabr.cholesky(P, upper=True), np.linalg.cholesky(P, upper=True))
+    assert np.allclose(jabr.cholesky(P, upper=False), np.linalg.cholesky(P))
+    assert np.allclose(jabr.cholesky(P, lower=False), np.linalg.cholesky(P).T)
+    with pytest.raises(ValueError, match="contradictory"):
+        jabr.cholesky(P, lower=True, upper=True)
+    # A transposed solve with a rectangular QR names the real problem.
+    with pytest.raises(jabr.DimensionMismatch, match="transposed QR"):
+        jabr.QRFactor(np.ones((3, 2))).solve(np.ones(2), trans="T")
+
+
+def test_round14_options_never_silently_ignored():
+    # An explicit real dtype on complex data used to drop the imaginary parts
+    # (NumPy only warns); it is a TypeError, as for sparse values and solves.
+    C = np.array([[1 + 1j, 2], [3, 4]])
+    for call in (
+        lambda: jabr.inv(C, dtype=np.float64),
+        lambda: jabr.det(C, dtype="float64"),
+        lambda: jabr.matmul(C, C, dtype=np.float64),
+        lambda: jabr.gemm(C, C, dtype=np.float64),
+        lambda: jabr.asarray(C, dtype=np.float64),
+        lambda: jabr.array(C, dtype=np.float64),
+    ):
+        with pytest.raises(TypeError, match="imaginary"):
+            call()
+    assert jabr.inv(C.real, dtype=np.complex128).dtype == np.complex128
+    assert jabr.inv(C.real, dtype=np.float32).dtype == np.float32
+    # asarray(copy=False) / __array__(copy=False) cannot densify a structured
+    # view or a SciPy sparse matrix without a copy.
+    S = jabr.Symmetric(np.eye(3))
+    with pytest.raises(ValueError, match="copy"):
+        jabr.asarray(S, copy=False)
+    with pytest.raises(ValueError, match="copy"):
+        np.asarray(S, copy=False)
+    assert np.array_equal(np.asarray(S), np.eye(3))
+    with pytest.raises(TypeError, match="imaginary"):
+        np.asarray(jabr.Hermitian(C + C.conj().T), dtype=np.float64)
+    sp = pytest.importorskip("scipy.sparse")
+    with pytest.raises(ValueError, match="copy"):
+        jabr.asarray(sp.eye(2).tocsc(), copy=False)
+    # Accepted-but-ignored keywords were removed: qr(check=) and gemv(threads=).
+    with pytest.raises(TypeError):
+        jabr.qr(np.eye(2), check=False)
+    with pytest.raises(TypeError):
+        jabr.gemv(np.eye(2), np.ones(2), threads=2)
+
+
+def test_round16_inplace_blas_operands_must_not_alias_inputs():
+    # libjabr requires outputs not to overlap inputs; gemv(a, x, y=x) used to
+    # return zeros silently (the kernel clears y before reading x).
+    from jabr import blas
+
+    a = np.array([[1.0, 2.0], [3.0, 4.0]])
+    x = np.ones(2)
+    with pytest.raises(jabr.InvalidArgument, match="overlaps"):
+        blas.gemv(a, x, y=x)
+    assert np.array_equal(x, np.ones(2))
+    m = np.arange(9.0).reshape(3, 3)
+    with pytest.raises(jabr.InvalidArgument, match="overlaps"):
+        blas.gemv(m, m[0], y=m[1])  # y is a row of the matrix operand
+    with pytest.raises(jabr.InvalidArgument, match="overlaps"):
+        blas.trmv(m, m[:, 0])
+    with pytest.raises(jabr.InvalidArgument, match="overlaps"):
+        blas.ger(m, m[0], np.ones(3))
+    ap = np.arange(6.0)
+    with pytest.raises(jabr.InvalidArgument, match="overlaps"):
+        blas.spr(ap, 3, ap[:3])
+    with pytest.raises(jabr.InvalidArgument, match="overlaps"):
+        blas.tpmv(ap, 3, ap[3:])
+    # Level 1: exactly the same view is fine for elementwise kernels, a
+    # shifted (partially overlapping) view is not; rot has two outputs.
+    y = np.array([1.0, 2.0])
+    assert np.array_equal(blas.axpy(2, y, y), [3.0, 6.0])
+    z = np.arange(5.0)
+    with pytest.raises(jabr.InvalidArgument, match="overlaps"):
+        blas.axpy(1, z[:4], z[1:])
+    with pytest.raises(jabr.InvalidArgument, match="overlaps"):
+        blas.rot(y, y, 0.6, 0.8)
+    # Interleaved but disjoint views are fine.
+    pairs = np.array([1.0, 0.0, 2.0, 0.0])
+    blas.gemv(a, pairs[0::2], y=pairs[1::2])
+    assert np.array_equal(pairs, [1.0, 5.0, 2.0, 11.0])
+
+
+def test_round16_blas_sizes_are_validated_integers():
+    # int() used to truncate 2.5 and wrap -1 to a huge size_t.
+    from jabr import blas
+
+    ab = np.array([[0.0, 2.0], [1.0, 3.0], [4.0, 0.0]])
+    assert np.array_equal(blas.gbmv(ab, 2, 1, 1, np.ones(2)), [3.0, 7.0])
+    with pytest.raises(ValueError, match="kl must be non-negative"):
+        blas.gbmv(ab, 2, -1, 1, np.ones(2))
+    with pytest.raises(TypeError, match="m must be an integer"):
+        blas.gbmv(ab, 2.5, 1, 1, np.ones(2))
+    with pytest.raises(TypeError, match="k must be an integer"):
+        blas.sbmv(np.ones((1, 2)), 0.5, np.ones(2))
+    with pytest.raises(TypeError, match="n must be an integer"):
+        blas.spmv(np.ones(3), 2.0, np.ones(2))
+    assert np.array_equal(blas.spmv(np.ones(3), np.int64(2), np.ones(2)), [2.0, 2.0])
+
+
+def test_round16_solve_triangular_view_options_are_not_ignored():
+    # lower/unit_diagonal used to be ignored for triangular views.
+    m = np.array([[2.0, 5.0], [1.0, 4.0]])
+    lv = jabr.Triangular(m, uplo="L")
+    b = np.array([2.0, 5.0])
+    assert np.allclose(jabr.solve_triangular(lv, b), [1.0, 1.0])
+    assert np.allclose(jabr.solve_triangular(lv, b, lower=True), [1.0, 1.0])
+    assert np.allclose(jabr.solve_triangular(lv, b.astype(complex)), [1.0, 1.0])
+    with pytest.raises(jabr.InvalidArgument, match="contradicts"):
+        jabr.solve_triangular(lv, b, lower=False)
+    # The transpose of a lower view is upper.
+    assert np.allclose(jabr.solve_triangular(lv.T, [7.0, 4.0], lower=False), [3.0, 1.0])
+    # unit_diagonal=True treats the diagonal as ones; False on a unit view raises.
+    assert np.allclose(jabr.solve_triangular(lv, b, unit_diagonal=True), [2.0, 3.0])
+    assert not lv.unit_diagonal
+    unit = jabr.Triangular(m, uplo="L", unit_diagonal=True)
+    with pytest.raises(jabr.InvalidArgument, match="contradicts"):
+        jabr.solve_triangular(unit, b, unit_diagonal=False)
+    # Dense input keeps SciPy's defaults (upper, non-unit).
+    assert np.allclose(jabr.solve_triangular(m, [7.0, 4.0]), [1.0, 1.0])
+
+
+def test_round16_implied_flags_are_not_overridden_silently():
+    # hemv(hermitian=False) used to compute a Hermitian product anyway, and
+    # geru(conj_y=True) a conjugated one.
+    from jabr import blas
+
+    a = np.array([[2.0, 1 - 1j], [1 + 1j, 3.0]])
+    x = np.array([1.0, 1j])
+    assert np.allclose(blas.hemv(a, x), a @ x)
+    assert np.allclose(blas.hemv(a, x, hermitian=True), a @ x)
+    with pytest.raises(jabr.InvalidArgument, match="contradicts"):
+        blas.hemv(a, x, hermitian=False)
+    with pytest.raises(jabr.InvalidArgument, match="contradicts"):
+        blas.geru(np.zeros((2, 2), complex), x, x, conj_y=True)
+    with pytest.raises(jabr.InvalidArgument, match="contradicts"):
+        blas.her(np.zeros((2, 2), complex), x, hermitian=False)
+
+
+def test_round17_blas_reads_structured_views_and_never_updates_copies():
+    from jabr import blas
+
+    b = np.array([[2.0, 5.0], [3.0, 7.0]])
+    # Triangular kernels used to ignore a view's triangle (the default
+    # uplo="U" read the zero upper part of a lower view).
+    assert np.allclose(blas.trmv(jabr.Triangular(b, "L"), np.ones(2)), [2.0, 10.0])
+    assert np.allclose(
+        blas.trsv(jabr.Triangular(b, "U").T, np.ones(2)), [0.5, -1.5 / 7.0]
+    )
+    assert np.allclose(blas.trmm(jabr.Triangular(b, "L"), np.eye(2)), np.tril(b))
+    unit = jabr.Triangular(b, "L", unit_diagonal=True)
+    assert np.allclose(blas.trsm(unit, np.eye(2)), [[1.0, 0.0], [-3.0, 1.0]])
+    with pytest.raises(jabr.InvalidArgument, match="contradicts"):
+        blas.trmv(jabr.Triangular(b, "L"), np.ones(2), uplo="U")
+    with pytest.raises(jabr.InvalidArgument, match="contradicts"):
+        blas.trsm(unit, np.eye(2), diag="N")
+    # Dense input keeps the BLAS defaults (upper, non-unit).
+    assert np.allclose(blas.trmv(b, np.ones(2)), [7.0, 7.0])
+    # symv mirrors a symmetric/Hermitian view the way the view does.
+    c = np.array([[2.0, 1 + 1j], [9 + 9j, 3.0]])
+    e0 = np.array([1.0, 0.0], dtype=complex)
+    assert np.allclose(blas.symv(jabr.Hermitian(c, "U"), e0), [2.0, 1 - 1j])
+    assert np.allclose(blas.symv(jabr.Symmetric(c, "U"), e0), [2.0, 1 + 1j])
+    with pytest.raises(jabr.InvalidArgument, match="contradicts"):
+        blas.hemv(jabr.Symmetric(c, "U"), e0)
+    assert np.allclose(
+        blas.symm(jabr.Hermitian(c, "U"), np.eye(2)), [[2, 1 + 1j], [1 - 1j, 3]]
+    )
+    assert np.allclose(
+        blas.symm(jabr.Symmetric(c, "U"), np.eye(2)), [[2, 1 + 1j], [1 + 1j, 3]]
+    )
+    with pytest.raises(jabr.InvalidArgument, match="contradicts"):
+        blas.hemm(jabr.Symmetric(c, "U"), np.eye(2))
+    # In-place operands and out= that are structured views used to update a
+    # hidden densified copy.
+    a = b.copy()
+    with pytest.raises(jabr.InvalidArgument, match="hidden copy"):
+        blas.ger(jabr.Triangular(a, "L"), np.ones(2), np.ones(2))
+    with pytest.raises(jabr.InvalidArgument, match="hidden copy"):
+        jabr.matmul(b, b, out=jabr.Symmetric(np.zeros((2, 2))))
+    assert np.array_equal(a, b)
+    with pytest.raises(jabr.InvalidArgument, match="hidden copy"):
+        jabr.linearalgebra.lmul(2.0, jabr.Triangular(a, "L"))

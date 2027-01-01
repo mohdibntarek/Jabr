@@ -68,6 +68,16 @@ Base.@propagate_inbounds function Base.setindex!(P::AbstractPackedMatrix, v, i::
             ),
         )
     end
+    # A Hermitian diagonal is read as real; storing a nonreal value would
+    # silently drop its imaginary part (LinearAlgebra's `Hermitian` throws too).
+    P isa AbstractPackedHermitian &&
+        i == j &&
+        !isreal(v) &&
+        throw(
+            ArgumentError(
+                "cannot set diagonal entry ($i, $i) of a $(nameof(typeof(P))) to the nonreal value $v",
+            ),
+        )
     @inbounds P.mem[P.offset + _pk_index(P, i, j)] = v
     return P
 end

@@ -71,7 +71,7 @@ jabr_gemmt <- function(A, B, alpha = 1, beta = 0, trans_a = "N", trans_b = "N",
   op_a <- .jabr_parse_op(trans_a, "trans_a")
   op_b <- .jabr_parse_op(trans_b, "trans_b")
   upper <- .jabr_parse_uplo(uplo)
-  if (isTRUE(hermitian)) {
+  if (.jabr_check_flag(hermitian, "hermitian")) {
     alpha_c <- as.complex(alpha)
     beta_c <- as.complex(beta)
     if (Im(beta_c) != 0) {
@@ -102,7 +102,7 @@ jabr_gemmt <- function(A, B, alpha = 1, beta = 0, trans_a = "N", trans_b = "N",
     op_a, if (is.null(B)) 0L else op_b,
     .jabr_as_scalar(alpha, type, "alpha"),
     .jabr_as_scalar(beta, type, "beta"),
-    upper, as.integer(isTRUE(hermitian)), threads
+    upper, as.integer(.jabr_check_flag(hermitian, "hermitian")), threads
   )
   .jabr_new_matrix(out)
 }
@@ -182,7 +182,7 @@ jabr_symm <- function(A, B, side = "L", uplo = "U", hermitian = FALSE,
     "c_jabr_symm", .jabr_type_code(type), ws, out, A, B,
     op_b, .jabr_as_scalar(alpha, type, "alpha"),
     .jabr_as_scalar(beta, type, "beta"), upper,
-    as.integer(isTRUE(hermitian)), as.integer(isTRUE(conj_a)),
+    as.integer(.jabr_check_flag(hermitian, "hermitian")), as.integer(.jabr_check_flag(conj_a, "conj_a")),
     side_left, threads
   )
   .jabr_new_matrix(out)
@@ -401,8 +401,9 @@ jabr_rotmg <- function(d1, d2, x1, y1) {
 # ---------------------------------------------------------------------------
 
 jabr_gemv <- function(A, x, alpha = 1, beta = 0, y = NULL, trans = "N",
-                      threads = NULL, workspace = NULL) {
+                      workspace = NULL) {
   type <- .jabr_type_of(A, x, alpha, beta, y)
+  .jabr_check_unused_workspace(type, workspace)
   op <- .jabr_parse_op(trans, "trans")
   A <- .jabr_as_matrix(A, type, "A")
   x <- .jabr_as_vector(x, type, "x")
@@ -432,11 +433,12 @@ jabr_gemv <- function(A, x, alpha = 1, beta = 0, y = NULL, trans = "N",
 jabr_gbmv <- function(ab, m, kl, ku, x, alpha = 1, beta = 0, y = NULL,
                       trans = "N", workspace = NULL) {
   type <- .jabr_type_of(ab, x, alpha, beta, y)
+  .jabr_check_unused_workspace(type, workspace)
   op <- .jabr_parse_op(trans, "trans")
   ab <- .jabr_as_matrix(ab, type, "ab")
-  m <- as.integer(m)
-  kl <- as.integer(kl)
-  ku <- as.integer(ku)
+  m <- .jabr_order(m, "m")
+  kl <- .jabr_order(kl, "kl")
+  ku <- .jabr_order(ku, "ku")
   n <- ncol(ab)
   if (nrow(ab) != kl + ku + 1L) stop("gbmv: ab must have kl+ku+1 rows", call. = FALSE)
   x <- .jabr_as_vector(x, type, "x")
@@ -462,6 +464,7 @@ jabr_gbmv <- function(ab, m, kl, ku, x, alpha = 1, beta = 0, y = NULL,
 jabr_symv <- function(A, x, alpha = 1, beta = 0, y = NULL, uplo = "U",
                       hermitian = NULL, conj_a = FALSE, workspace = NULL) {
   type <- .jabr_type_of(A, x, alpha, beta, y)
+  .jabr_check_unused_workspace(type, workspace)
   upper <- .jabr_parse_uplo(uplo)
   A <- .jabr_as_matrix(A, type, "A")
   if (nrow(A) != ncol(A)) stop("symv: A must be square", call. = FALSE)
@@ -477,7 +480,7 @@ jabr_symv <- function(A, x, alpha = 1, beta = 0, y = NULL, uplo = "U",
   }
   .jabr_call(
     "c_jabr_symv", .jabr_type_code(type), A, upper,
-    as.integer(isTRUE(hermitian)), as.integer(isTRUE(conj_a)),
+    as.integer(.jabr_check_flag(hermitian, "hermitian")), as.integer(.jabr_check_flag(conj_a, "conj_a")),
     x, yw, .jabr_as_scalar(alpha, type, "alpha"),
     .jabr_as_scalar(beta, type, "beta")
   )
@@ -495,9 +498,10 @@ jabr_hemv <- function(A, x, alpha = 1, beta = 0, y = NULL, uplo = "U",
 jabr_sbmv <- function(ab, k, x, alpha = 1, beta = 0, y = NULL, uplo = "U",
                       hermitian = NULL, conj_a = FALSE, workspace = NULL) {
   type <- .jabr_type_of(ab, x, alpha, beta, y)
+  .jabr_check_unused_workspace(type, workspace)
   upper <- .jabr_parse_uplo(uplo)
   ab <- .jabr_as_matrix(ab, type, "ab")
-  k <- as.integer(k)
+  k <- .jabr_order(k, "k")
   n <- ncol(ab)
   if (nrow(ab) != k + 1L) stop("sbmv: ab must have k+1 rows", call. = FALSE)
   if (is.null(hermitian)) hermitian <- .jabr_herm_default(ab)
@@ -512,7 +516,7 @@ jabr_sbmv <- function(ab, k, x, alpha = 1, beta = 0, y = NULL, uplo = "U",
   }
   .jabr_call(
     "c_jabr_sbmv", .jabr_type_code(type), ab, k, upper,
-    as.integer(isTRUE(hermitian)), as.integer(isTRUE(conj_a)),
+    as.integer(.jabr_check_flag(hermitian, "hermitian")), as.integer(.jabr_check_flag(conj_a, "conj_a")),
     x, yw, .jabr_as_scalar(alpha, type, "alpha"),
     .jabr_as_scalar(beta, type, "beta")
   )
@@ -522,6 +526,7 @@ jabr_sbmv <- function(ab, k, x, alpha = 1, beta = 0, y = NULL, uplo = "U",
 jabr_spmv <- function(ap, n, x, alpha = 1, beta = 0, y = NULL, uplo = "U",
                       hermitian = NULL, conj_a = FALSE, workspace = NULL) {
   type <- .jabr_type_of(ap, x, alpha, beta, y)
+  .jabr_check_unused_workspace(type, workspace)
   upper <- .jabr_parse_uplo(uplo)
   n <- .jabr_order(n)
   ap <- .jabr_as_vector(ap, type, "ap")
@@ -538,7 +543,7 @@ jabr_spmv <- function(ap, n, x, alpha = 1, beta = 0, y = NULL, uplo = "U",
   }
   .jabr_call(
     "c_jabr_spmv", .jabr_type_code(type), ap, n, upper,
-    as.integer(isTRUE(hermitian)), as.integer(isTRUE(conj_a)),
+    as.integer(.jabr_check_flag(hermitian, "hermitian")), as.integer(.jabr_check_flag(conj_a, "conj_a")),
     x, yw, .jabr_as_scalar(alpha, type, "alpha"),
     .jabr_as_scalar(beta, type, "beta")
   )
@@ -548,6 +553,7 @@ jabr_spmv <- function(ap, n, x, alpha = 1, beta = 0, y = NULL, uplo = "U",
 jabr_trmv <- function(A, x, uplo = "U", trans = "N", diag = "N",
                       workspace = NULL) {
   type <- .jabr_type_of(A, x)
+  .jabr_check_unused_workspace(type, workspace)
   A <- .jabr_as_matrix(A, type, "A")
   if (nrow(A) != ncol(A)) stop("trmv: A must be square", call. = FALSE)
   x <- .jabr_as_vector(x, type, "x")
@@ -564,6 +570,7 @@ jabr_trmv <- function(A, x, uplo = "U", trans = "N", diag = "N",
 jabr_trsv <- function(A, x, uplo = "U", trans = "N", diag = "N",
                       workspace = NULL) {
   type <- .jabr_type_of(A, x)
+  .jabr_check_unused_workspace(type, workspace)
   A <- .jabr_as_matrix(A, type, "A")
   if (nrow(A) != ncol(A)) stop("trsv: A must be square", call. = FALSE)
   x <- .jabr_as_vector(x, type, "x")
@@ -580,8 +587,9 @@ jabr_trsv <- function(A, x, uplo = "U", trans = "N", diag = "N",
 jabr_tbmv <- function(ab, k, x, uplo = "U", trans = "N", diag = "N",
                       workspace = NULL) {
   type <- .jabr_type_of(ab, x)
+  .jabr_check_unused_workspace(type, workspace)
   ab <- .jabr_as_matrix(ab, type, "ab")
-  k <- as.integer(k)
+  k <- .jabr_order(k, "k")
   if (nrow(ab) != k + 1L) stop("tbmv: ab must have k+1 rows", call. = FALSE)
   n <- ncol(ab)
   x <- .jabr_as_vector(x, type, "x")
@@ -598,8 +606,9 @@ jabr_tbmv <- function(ab, k, x, uplo = "U", trans = "N", diag = "N",
 jabr_tbsv <- function(ab, k, x, uplo = "U", trans = "N", diag = "N",
                       workspace = NULL) {
   type <- .jabr_type_of(ab, x)
+  .jabr_check_unused_workspace(type, workspace)
   ab <- .jabr_as_matrix(ab, type, "ab")
-  k <- as.integer(k)
+  k <- .jabr_order(k, "k")
   if (nrow(ab) != k + 1L) stop("tbsv: ab must have k+1 rows", call. = FALSE)
   n <- ncol(ab)
   x <- .jabr_as_vector(x, type, "x")
@@ -616,6 +625,7 @@ jabr_tbsv <- function(ab, k, x, uplo = "U", trans = "N", diag = "N",
 jabr_tpmv <- function(ap, n, x, uplo = "U", trans = "N", diag = "N",
                       workspace = NULL) {
   type <- .jabr_type_of(ap, x)
+  .jabr_check_unused_workspace(type, workspace)
   n <- .jabr_order(n)
   ap <- .jabr_as_vector(ap, type, "ap")
   if (length(ap) < .jabr_packed_len(n)) stop("tpmv: packed vector is too short", call. = FALSE)
@@ -633,6 +643,7 @@ jabr_tpmv <- function(ap, n, x, uplo = "U", trans = "N", diag = "N",
 jabr_tpsv <- function(ap, n, x, uplo = "U", trans = "N", diag = "N",
                       workspace = NULL) {
   type <- .jabr_type_of(ap, x)
+  .jabr_check_unused_workspace(type, workspace)
   n <- .jabr_order(n)
   ap <- .jabr_as_vector(ap, type, "ap")
   if (length(ap) < .jabr_packed_len(n)) stop("tpsv: packed vector is too short", call. = FALSE)
@@ -649,6 +660,7 @@ jabr_tpsv <- function(ap, n, x, uplo = "U", trans = "N", diag = "N",
 
 jabr_ger <- function(A, x, y, alpha = 1, conj_y = FALSE, workspace = NULL) {
   type <- .jabr_type_of(A, x, y, alpha)
+  .jabr_check_unused_workspace(type, workspace)
   A <- .jabr_as_matrix(A, type, "A")
   x <- .jabr_as_vector(x, type, "x")
   y <- .jabr_as_vector(y, type, "y")
@@ -658,7 +670,7 @@ jabr_ger <- function(A, x, y, alpha = 1, conj_y = FALSE, workspace = NULL) {
   out <- .jabr_working_matrix(A, type, "A")
   .jabr_call(
     "c_jabr_ger", .jabr_type_code(type), out, x, y,
-    .jabr_as_scalar(alpha, type, "alpha"), as.integer(isTRUE(conj_y))
+    .jabr_as_scalar(alpha, type, "alpha"), as.integer(.jabr_check_flag(conj_y, "conj_y"))
   )
   .jabr_new_matrix(out)
 }
@@ -674,7 +686,8 @@ jabr_gerc <- function(A, x, y, alpha = 1, workspace = NULL) {
 jabr_syr <- function(A, x, alpha = 1, uplo = "U", hermitian = FALSE,
                      workspace = NULL) {
   type <- .jabr_type_of(A, x, alpha)
-  if (isTRUE(hermitian) && Im(as.complex(alpha)) != 0) {
+  .jabr_check_unused_workspace(type, workspace)
+  if (.jabr_check_flag(hermitian, "hermitian") && Im(as.complex(alpha)) != 0) {
     stop("Hermitian rank-1 updates require a real alpha", call. = FALSE)
   }
   A <- .jabr_as_matrix(A, type, "A")
@@ -684,7 +697,7 @@ jabr_syr <- function(A, x, alpha = 1, uplo = "U", hermitian = FALSE,
   out <- .jabr_working_matrix(A, type, "A")
   .jabr_call(
     "c_jabr_syr", .jabr_type_code(type), out,
-    .jabr_parse_uplo(uplo), as.integer(isTRUE(hermitian)),
+    .jabr_parse_uplo(uplo), as.integer(.jabr_check_flag(hermitian, "hermitian")),
     x, .jabr_as_scalar(alpha, type, "alpha")
   )
   .jabr_new_matrix(out)
@@ -700,7 +713,8 @@ jabr_her <- function(A, x, alpha = 1, uplo = "U", workspace = NULL) {
 jabr_spr <- function(ap, n, x, alpha = 1, uplo = "U", hermitian = FALSE,
                      workspace = NULL) {
   type <- .jabr_type_of(ap, x, alpha)
-  if (isTRUE(hermitian) && Im(as.complex(alpha)) != 0) {
+  .jabr_check_unused_workspace(type, workspace)
+  if (.jabr_check_flag(hermitian, "hermitian") && Im(as.complex(alpha)) != 0) {
     stop("Hermitian rank-1 updates require a real alpha", call. = FALSE)
   }
   n <- .jabr_order(n)
@@ -711,7 +725,7 @@ jabr_spr <- function(ap, n, x, alpha = 1, uplo = "U", hermitian = FALSE,
   out <- .jabr_working_vector(ap, type, "ap")
   .jabr_call(
     "c_jabr_spr", .jabr_type_code(type), out, n,
-    .jabr_parse_uplo(uplo), as.integer(isTRUE(hermitian)),
+    .jabr_parse_uplo(uplo), as.integer(.jabr_check_flag(hermitian, "hermitian")),
     x, .jabr_as_scalar(alpha, type, "alpha")
   )
   out
@@ -727,6 +741,7 @@ jabr_herp <- function(ap, n, x, alpha = 1, uplo = "U", workspace = NULL) {
 jabr_syr2 <- function(A, x, y, alpha = 1, uplo = "U", hermitian = FALSE,
                       workspace = NULL) {
   type <- .jabr_type_of(A, x, y, alpha)
+  .jabr_check_unused_workspace(type, workspace)
   A <- .jabr_as_matrix(A, type, "A")
   if (nrow(A) != ncol(A)) stop("syr2: A must be square", call. = FALSE)
   x <- .jabr_as_vector(x, type, "x")
@@ -735,7 +750,7 @@ jabr_syr2 <- function(A, x, y, alpha = 1, uplo = "U", hermitian = FALSE,
   out <- .jabr_working_matrix(A, type, "A")
   .jabr_call(
     "c_jabr_syr2", .jabr_type_code(type), out,
-    .jabr_parse_uplo(uplo), as.integer(isTRUE(hermitian)),
+    .jabr_parse_uplo(uplo), as.integer(.jabr_check_flag(hermitian, "hermitian")),
     x, y, .jabr_as_scalar(alpha, type, "alpha")
   )
   .jabr_new_matrix(out)
@@ -751,6 +766,7 @@ jabr_her2 <- function(A, x, y, alpha = 1, uplo = "U", workspace = NULL) {
 jabr_spr2 <- function(ap, n, x, y, alpha = 1, uplo = "U",
                       hermitian = FALSE, workspace = NULL) {
   type <- .jabr_type_of(ap, x, y, alpha)
+  .jabr_check_unused_workspace(type, workspace)
   n <- .jabr_order(n)
   ap <- .jabr_as_vector(ap, type, "ap")
   if (length(ap) < .jabr_packed_len(n)) stop("spr2: packed vector is too short", call. = FALSE)
@@ -760,7 +776,7 @@ jabr_spr2 <- function(ap, n, x, y, alpha = 1, uplo = "U",
   out <- .jabr_working_vector(ap, type, "ap")
   .jabr_call(
     "c_jabr_spr2", .jabr_type_code(type), out, n,
-    .jabr_parse_uplo(uplo), as.integer(isTRUE(hermitian)),
+    .jabr_parse_uplo(uplo), as.integer(.jabr_check_flag(hermitian, "hermitian")),
     x, y, .jabr_as_scalar(alpha, type, "alpha")
   )
   out
@@ -777,6 +793,7 @@ jabr_spmm <- function(ap, n, B, alpha = 1, beta = 0, uplo = "U",
                       hermitian = FALSE, conj_a = FALSE, side = "L",
                       C = NULL, workspace = NULL) {
   type <- .jabr_type_of(ap, B, alpha, beta, C)
+  .jabr_check_unused_workspace(type, workspace)
   n <- .jabr_order(n)
   ap <- .jabr_as_vector(ap, type, "ap")
   if (length(ap) < .jabr_packed_len(n)) stop("spmm: packed vector is too short", call. = FALSE)
@@ -794,8 +811,8 @@ jabr_spmm <- function(ap, n, B, alpha = 1, beta = 0, uplo = "U",
   out <- .jabr_output_matrix(C, type, nr, nc, what = "C")
   .jabr_call(
     "c_jabr_spmm", .jabr_type_code(type), ap, n,
-    .jabr_parse_uplo(uplo), as.integer(isTRUE(hermitian)),
-    as.integer(isTRUE(conj_a)), B, out,
+    .jabr_parse_uplo(uplo), as.integer(.jabr_check_flag(hermitian, "hermitian")),
+    as.integer(.jabr_check_flag(conj_a, "conj_a")), B, out,
     .jabr_as_scalar(alpha, type, "alpha"),
     .jabr_as_scalar(beta, type, "beta"), side_left
   )
@@ -827,10 +844,12 @@ jabr_spmm <- function(ap, n, B, alpha = 1, beta = 0, uplo = "U",
 
 jabr_tpmm <- function(ap, n, X, alpha = 1, uplo = "U", trans_a = "N",
                       diag = "N", side = "L", workspace = NULL) {
+  .jabr_check_unused_workspace(.jabr_type_of(ap, X, alpha), workspace)
   .jabr_packed_tri_matrix("tpmm", ap, n, X, alpha, uplo, trans_a, diag, side)
 }
 
 jabr_tpsm <- function(ap, n, X, alpha = 1, uplo = "U", trans_a = "N",
                       diag = "N", side = "L", workspace = NULL) {
+  .jabr_check_unused_workspace(.jabr_type_of(ap, X, alpha), workspace)
   .jabr_packed_tri_matrix("tpsm", ap, n, X, alpha, uplo, trans_a, diag, side)
 }
