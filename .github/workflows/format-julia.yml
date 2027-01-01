@@ -100,7 +100,10 @@ jobs:
           '
 
       - name: Post formatting comment
-        if: always() && github.event_name == 'pull_request'
+        # Fork PRs get a read-only token, so they cannot be commented on.
+        if: >-
+          always() && github.event_name == 'pull_request' &&
+          github.event.pull_request.head.repo.full_name == github.repository
         uses: actions/github-script@v8
         with:
           script: |
@@ -108,18 +111,22 @@ jobs:
             const body = fs.readFileSync('format_comment.md', 'utf8');
             const tagged = body + '\n\n<!-- auto-pr-comment: formatting -->';
 
-            const comments = await github.rest.issues.listComments({
+            // Every page: a long PR has more comments than the first page.
+            const comments = await github.paginate(github.rest.issues.listComments, {
               owner: context.repo.owner,
               repo: context.repo.repo,
               issue_number: context.issue.number,
+              per_page: 100,
             });
             // Find this checker's own previous comment (newest first), not the
             // last comment overall, so the JET checker's comment is ignored.
             const myTag = '<!-- auto-pr-comment: formatting -->';
-            const existing = comments.data
+            // Only the bot's own comments: anyone can paste the tag.
+            const existing = comments
               .slice()
               .reverse()
-              .find(c => c.body && c.body.includes(myTag));
+              .find(c => c.user && c.user.login === 'github-actions[bot]' &&
+                         c.body && c.body.includes(myTag));
 
             if (existing) {
               if (existing.body === tagged) {

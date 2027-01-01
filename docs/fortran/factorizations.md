@@ -91,7 +91,11 @@ call ws%destroy()
 `ws%solve(a, b)` and `solve` on factors accept matrix or vector right-hand
 sides. Factoring a singular or non-positive-definite matrix returns a factor
 with `success() == .false.` and a nonzero `status()`/`info()` instead of
-stopping the program; solving with a failed factor reports an error. Check
+stopping the program; solving with a failed factor reports an error. This
+includes an unchecked `ws%lu(a, check=.false.)` of a singular matrix: its
+`status()` stays `JABR_OK` but `info()` is nonzero, so `success()` is
+`.false.` and solves stop with `JABR_SINGULAR` (`det()` still reads the
+complete factor and returns 0). Check
 `success()`/`status()` after factorization to handle these cases yourself.
 Eigen and SVD factors work the same way: a non-square eigen input gives
 `JABR_DIMENSION_MISMATCH` and a failed iteration gives `JABR_NO_CONVERGENCE`.

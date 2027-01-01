@@ -97,7 +97,7 @@ public final class Workspace implements AutoCloseable {
     }
 
     private static MemorySegment colMajorBuffer(Arena arena, int rows, int cols) {
-        long bytes = (long) rows * cols * 8L;
+        long bytes = Matrix.checkedBytes(rows, cols);
         return bytes == 0 ? MemorySegment.NULL : arena.allocate(bytes, 8);
     }
 

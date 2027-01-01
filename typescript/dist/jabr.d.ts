@@ -386,6 +386,8 @@ export declare class Jabr implements JabrOwner {
     private _rankkOrder;
     private _rankkInto;
     symm(A: MatrixLike, B: MatrixLike, opts?: any): MatrixLike;
+    /** The zeroed destination of `symm`/`hemm`: A*op(B) (side L) or op(B)*A (side R). */
+    private _symmOutput;
     symmInto(C: MatrixLike, A: MatrixLike, B: MatrixLike, opts?: any): MatrixLike;
     hemm(A: MatrixLike, B: MatrixLike, opts?: any): MatrixLike;
     hemmInto(C: MatrixLike, A: MatrixLike, B: MatrixLike, opts?: any): MatrixLike;
@@ -394,7 +396,8 @@ export declare class Jabr implements JabrOwner {
     trmmInto(A: MatrixLike, X: MatrixLike, opts?: any): MatrixLike;
     trsm(A: MatrixLike, B: MatrixLike, opts?: any): MatrixLike;
     trsmInto(A: MatrixLike, X: MatrixLike, opts?: any): MatrixLike;
-    rankUpdate(P: any, x: any, y?: any, opts?: any): any;
+    private _triInto;
+    rankUpdate(P: any, x: any, y?: any, alphaOrOpts?: any): any;
     private _outputRef;
     /** Sparse Cholesky `A = L L^H` of a square SPD sparse matrix. */
     sparseCholesky(A: any, opts?: SparseFactorOptions): SparseCholeskyFactor;

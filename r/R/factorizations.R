@@ -400,11 +400,13 @@ jabr_lu <- function(A, check = TRUE, threads = NULL, workspace = NULL) {
                                  type) {
   k <- min(m, n)
   zero <- if (type == "complex") 0 + 0i else 0
+  # full = TRUE: R is m x n (zero rows below k) so that Q %*% R conforms with
+  # the m x m Q; otherwise the thin k x n factor.
+  R <- .jabr_zero_matrix(type, if (isTRUE(full)) m else k, n)
   if (k > 0L) {
-    R <- factors[seq_len(k), , drop = FALSE]
-    R[row(R) > col(R)] <- zero
-  } else {
-    R <- .jabr_zero_matrix(type, 0L, n)
+    Rk <- factors[seq_len(k), , drop = FALSE]
+    Rk[row(Rk) > col(Rk)] <- zero
+    R[seq_len(k), ] <- Rk
   }
   Q <- .jabr_qr_build_Q(factors, tau, m, n, full)
   F <- list(
@@ -551,7 +553,8 @@ jabr_lq <- function(A, threads = NULL, workspace = NULL) {
   }
   Qt <- .jabr_qr_build_Q(out, tau, qr_n, qr_m, TRUE)
   Q <- if (type == "complex") .jabr_adjoint_matrix(Qt) else .jabr_transpose_matrix(Qt)
-  if (k > 0L) Q <- Q[seq_len(k), , drop = FALSE]
+  # The thin k x n factor (also for k == 0, where the full Q would be n x n).
+  Q <- Q[seq_len(k), , drop = FALSE]
   F <- list(
     kind = "lq", type = type, dtype = type, shape = c(m, n),
     m = m, n = n, info = info, issuccess = (info == 0L),

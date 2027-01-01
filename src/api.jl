@@ -1067,6 +1067,12 @@ function _gemmt_impl!(
         )
         return C
     end
+    # Strong zero: alpha == 0 (or k == 0) scales the triangle by beta
+    # without reading A/B, so NaN/Inf operands cannot leak into C.
+    if k == 0 || iszero(a)
+        isone(b) || _scale_tri_generic!(C, upper ? :U : :L, b)
+        return C
+    end
     @inbounds for j in 1:n, i in (upper ? (1:j) : (j:n))
         acc = zero(T)
         for l in 1:k

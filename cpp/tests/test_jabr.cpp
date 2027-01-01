@@ -636,6 +636,32 @@ static void testNumpyApi() {
     check(av(0) == 3 && av(1) == 7, "matmul vector");
     auto arr = jabr::array<double>({1, 2, 3, 4}, 2, 2);
     check(arr(1, 0) == 3, "array");
+    // An overflowing shape is rejected before rows * cols is evaluated
+    // (issue #181; 2^32 * 2^32 overflows a 64-bit ptrdiff_t).
+    {
+        const std::ptrdiff_t big = std::ptrdiff_t{1} << 32;
+        bool threw = false;
+        try {
+            (void)jabr::array<double>(std::vector<double>{}, big, big);
+        } catch (const std::length_error&) {
+            threw = true;
+        }
+        check(threw, "array rejects an overflowing shape");
+        threw = false;
+        try {
+            (void)jabr::array<double>(std::vector<double>{}, -1, 0);
+        } catch (const std::invalid_argument&) {
+            threw = true;
+        }
+        check(threw, "array rejects a negative dimension");
+        threw = false;
+        try {
+            (void)jabr::array<double>({1, 2, 3}, 2, 2);
+        } catch (const std::invalid_argument&) {
+            threw = true;
+        }
+        check(threw, "array rejects a short data vector");
+    }
 
     MatrixF64 SPD = {{4, 1, 0}, {1, 4, 1}, {0, 1, 4}};
     MatrixF64 L = jabr::linalg::cholesky(SPD);

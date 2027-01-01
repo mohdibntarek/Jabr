@@ -227,6 +227,27 @@ end
     end
 end
 
+@testset "gemmt! generic path: alpha == 0 does not read A/B" begin
+    # Non-strided operands take the generic loop (#149).
+    A = view(fill(NaN, 2, 2), [1, 2], :)
+    B = view(fill(Inf, 2, 2), [1, 2], :)
+    for uplo in (:U, :L)
+        C = fill(1.0, 2, 2)
+        gemmt!(C, A, B, 0.0, 1.0; uplo=uplo)
+        @test C == fill(1.0, 2, 2)
+        C = fill(1.0, 2, 2)
+        gemmt!(C, A, B, 0.0, 3.0; uplo=uplo)
+        @test C == (uplo === :U ? [3.0 3.0; 1.0 3.0] : [3.0 1.0; 3.0 3.0])
+        C = fill(NaN, 2, 2)
+        gemmt!(C, A, B, 0.0, 0.0; uplo=uplo)
+        @test if uplo === :U
+            (C[1, 1] == C[1, 2] == C[2, 2] == 0)
+        else
+            (C[1, 1] == C[2, 1] == C[2, 2] == 0)
+        end
+    end
+end
+
 @testset "default thread count" begin
     @test Jabr.BLAS.get_num_threads() == 1
     @test_throws ArgumentError Jabr.BLAS.set_num_threads(0)

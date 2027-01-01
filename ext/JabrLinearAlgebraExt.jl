@@ -722,6 +722,8 @@ const _SparseFactorDet = Union{
     Jabr.AbstractSupernodal,
     Jabr.SparseTriangular,
     Jabr.FailedSparseFactor,
+    Jabr.SparseTransposeFactor{<:Any,<:Jabr._SparseDetParent},
+    Jabr.SparseAdjointFactor{<:Any,<:Jabr._SparseDetParent},
 }
 LA.det(F::_SparseFactorDet) = Jabr.det(F)
 LA.logabsdet(F::_SparseFactorDet) = Jabr.logabsdet(F)

@@ -152,7 +152,8 @@ Switching backends costs nothing:
 J = ColMajorMatrix(rand(1000, 1000))
 Z = ZigColMajorMatrix(J)            # same memory, Zig kernels
 storage(Z) === storage(J)           # true
-Z * J                               # Zig GEMM (the first Jabr factor's family)
+Z * Z                               # Zig GEMM
+Z * J                               # ArgumentError: Zig combines only with Zig
 ```
 
 ### Element types

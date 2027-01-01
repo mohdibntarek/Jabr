@@ -101,16 +101,110 @@ path_lookup() (
   exit 1
 )
 
+# Trust check for an auto-discovered native/ tree, the same rules as the other
+# bindings (cpp/include/jabr/detail/abi.hpp require_trusted, Java's
+# Loader.requireTrusted, native/tools/fetch-zig.sh): the resolved tree and its
+# parent must be owned by this user or root and not writable by other users or
+# by a group other than this user's private one; every directory above them
+# too, except that a sticky directory owned by root or this user (such as
+# /tmp) is fine, and in a user namespace so is the overflow user (nobody) that
+# unmapped owners show as. A directory's name alone proves nothing: /tmp/r
+# next to a planted /tmp/native must not run that tree's build.zig.
+me=$(id -u)
+private_gid=""
+if [ "$(id -gn 2>/dev/null)" = "$(id -un 2>/dev/null)" ]; then
+  private_gid=$(id -g)
+fi
+above_owner=""
+if [ "$(uname -o 2>/dev/null)" = Android ]; then
+  above_owner=1000
+elif [ -r /proc/self/uid_map ] &&
+  ! awk 'NR == 1 && $1 == 0 && $2 == 0 && $3 == 4294967295 { full = 1 } END { exit !(full && NR == 1) }' /proc/self/uid_map; then
+  above_owner=$(cat /proc/sys/kernel/overflowuid 2>/dev/null)
+  case "$above_owner" in
+    "" | *[!0-9]*) above_owner=65534 ;;
+  esac
+fi
+# find -H: a symlink given as the path is judged by what it points to. A find
+# that fails prints nothing, which must not read as "trusted".
+matches() { # path, find tests: prints the path if it matches; fails if find fails
+  m_path=$1
+  shift
+  find -H "$m_path" -maxdepth 0 "$@" 2>/dev/null
+}
+untrusted_dir() { # path, 1 for a directory above the tree's parent: why not trusted
+  if [ ! -d "$1" ]; then
+    echo "$1 is not a directory"
+    return
+  fi
+  u_above=""
+  if [ "$2" = 1 ]; then
+    u_above=$above_owner
+    u_sticky=$(matches "$1" -perm -1000 \( -user "$me" -o -user 0 ${u_above:+-o -user "$u_above"} \)) || {
+      echo "the owner and permissions of $1 could not be checked (find failed)"
+      return
+    }
+    [ -z "$u_sticky" ] || return 0
+  fi
+  u_other=$(matches "$1" ! -user "$me" ! -user 0 ${u_above:+! -user "$u_above"}) &&
+    u_world=$(matches "$1" -perm -002) &&
+    u_group=$(matches "$1" -perm -020 ${private_gid:+! -group "$private_gid"}) || {
+    echo "the owner and permissions of $1 could not be checked (find failed)"
+    return
+  }
+  if [ -n "$u_other" ]; then
+    echo "$1 is owned by another user"
+  elif [ -n "$u_world" ]; then
+    echo "other users can write to $1"
+  elif [ -n "$u_group" ]; then
+    echo "a group other users may belong to can write to $1"
+  fi
+}
+untrusted_tree() { # resolved absolute path: why it is not trusted, if it is not
+  why=$(untrusted_dir "$1" 0)
+  [ -z "$why" ] || { echo "$why"; return; }
+  t_up=$(dirname -- "$1")
+  why=$(untrusted_dir "$t_up" 0)
+  [ -z "$why" ] || { echo "$why"; return; }
+  while :; do
+    t_next=$(dirname -- "$t_up")
+    [ "$t_next" != "$t_up" ] || break
+    t_up=$t_next
+    why=$(untrusted_dir "$t_up" 1)
+    [ -z "$why" ] || { echo "$why"; return; }
+  done
+}
+
 pkgdir=$(pwd)
 src=""
 native_env="$JABR_NATIVE_DIR"
 if [ -n "$native_env" ]; then
+  # An explicit choice is used as given, as in the other bindings.
   src="$native_env"
-# The repository's native/ only for the checkout's own r/ directory: a
-# package unpacked elsewhere (e.g. /tmp/jabr) must not pick up a native/ tree
-# someone planted next to it (/tmp/native), whose build.zig would run.
+# The repository's native/ only for the checkout's own r/ directory, and only
+# when the tree passes the trust check above: a package unpacked elsewhere
+# (e.g. /tmp/r) must not pick up a native/ tree someone planted next to it
+# (/tmp/native), whose build.zig would run.
 elif [ "$(basename "$pkgdir")" = r ] && [ -f "../native/build.zig" ]; then
-  src="../native"
+  case "$(uname -s 2>/dev/null)" in
+    MINGW* | MSYS* | CYGWIN*)
+      # POSIX owner/mode bits do not reflect NTFS ACLs, so the tree cannot
+      # be checked here: it is used only when named explicitly.
+      echo "configure: not using ../native automatically on Windows (its owner and ACL cannot be checked from this shell); set JABR_NATIVE_DIR to it explicitly, or install the tarball from R CMD build, which bundles tools/native" >&2
+      exit 1
+      ;;
+  esac
+  # The resolved tree is used from here on, so a symlink on the way cannot be
+  # repointed after the check.
+  src=$(CDPATH= cd -P -- ../native && pwd -P) || {
+    echo "configure: cannot resolve ../native" >&2
+    exit 1
+  }
+  why=$(untrusted_tree "$src")
+  if [ -n "$why" ]; then
+    echo "configure: not using $src: $why, so its build.zig could have been planted by someone else; set JABR_NATIVE_DIR to a Jabr native/ tree you trust, or JABR_LIB to a prebuilt library" >&2
+    exit 1
+  fi
 elif [ -f "tools/native/build.zig" ]; then
   src="tools/native"
 else

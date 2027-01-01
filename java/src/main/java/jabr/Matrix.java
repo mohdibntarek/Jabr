@@ -13,11 +13,31 @@ public final class Matrix {
     final MemorySegment data;
 
     public Matrix(int rows, int cols) {
-        if (rows < 0 || cols < 0) throw new IllegalArgumentException("negative matrix dimensions");
+        long bytes = checkedBytes(rows, cols);
         this.rows = rows;
         this.cols = cols;
-        long bytes = (long) rows * cols * 8L;
         this.data = bytes == 0 ? MemorySegment.NULL : Arena.ofAuto().allocate(bytes, 8);
+    }
+
+    /**
+     * Element count of a {@code rows x cols} matrix, rejecting negative
+     * dimensions and products that overflow an {@code int} (the largest
+     * {@code double[]} that {@link #toFlat()} and {@link #size()} can describe),
+     * so the native segment always holds exactly {@code rows * cols} doubles.
+     */
+    static int checkedSize(int rows, int cols) {
+        if (rows < 0 || cols < 0)
+            throw new IllegalArgumentException("negative matrix dimensions: " + rows + "x" + cols);
+        long n = (long) rows * cols; // exact: |int * int| < 2^62
+        if (n > Integer.MAX_VALUE)
+            throw new IllegalArgumentException(
+                    "matrix dimensions " + rows + "x" + cols + " overflow: " + n + " elements exceed " + Integer.MAX_VALUE);
+        return (int) n;
+    }
+
+    /** Byte size of a {@code rows x cols} double buffer (see {@link #checkedSize}). */
+    static long checkedBytes(int rows, int cols) {
+        return (long) checkedSize(rows, cols) * 8L;
     }
 
     public Matrix(double[][] values) {

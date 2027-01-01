@@ -607,14 +607,15 @@ var init_abi = __esm({
                 const ref = arg.value;
                 const tag = arg._tag;
                 if (!tag) throw new JabrError("internal: sparse argument missing dtype");
+                nonNegInt(ref.rows, "sparse rows");
+                nonNegInt(ref.cols, "sparse cols");
+                nonNegInt(ref.nnz, "sparse nnz");
+                checkSpan(ref.data, ref.nnz * components(tag), "sparse values");
+                checkSpan(ref.colptr, ref.cols + 1, "sparse colptr");
+                checkSpan(ref.rowval, ref.nnz, "sparse rowval");
                 const dataLen = ref.nnz * elementBytes(tag);
                 const colptrBytes = (ref.cols + 1) * 4;
                 const rowvalBytes = ref.nnz * 4;
-                if (ref.data.byteLength < dataLen) {
-                  throw new JabrError(
-                    `sparse matrix data buffer has ${ref.data.byteLength} bytes, need ${dataLen}`
-                  );
-                }
                 const dataPtr = this.alloc(dataLen);
                 const colptrPtr = this.alloc(colptrBytes);
                 const rowvalPtr = this.alloc(rowvalBytes);
@@ -626,11 +627,11 @@ var init_abi = __esm({
                 }
                 if (colptrBytes > 0) {
                   const view = new Uint32Array(this.exports.memory.buffer, colptrPtr, ref.cols + 1);
-                  for (let i = 0; i <= ref.cols; i++) view[i] = Number(ref.colptr[i] ?? 0) >>> 0;
+                  for (let i = 0; i <= ref.cols; i++) view[i] = Number(ref.colptr[i]) >>> 0;
                 }
                 if (rowvalBytes > 0) {
                   const view = new Uint32Array(this.exports.memory.buffer, rowvalPtr, ref.nnz);
-                  for (let i = 0; i < ref.nnz; i++) view[i] = Number(ref.rowval[i] ?? 0) >>> 0;
+                  for (let i = 0; i < ref.nnz; i++) view[i] = Number(ref.rowval[i]) >>> 0;
                 }
                 const dv = new DataView(this.exports.memory.buffer, descPtr, 24);
                 dv.setUint32(0, dataPtr, true);
@@ -1071,13 +1072,13 @@ var init_abi = __esm({
               const wide = Ctor === BigUint64Array;
               const cp = wide ? new BigUint64Array(ref.cols + 1) : new Uint32Array(ref.cols + 1);
               for (let i = 0; i <= ref.cols; i++) {
-                const v = Number(ref.colptr[i] ?? 0);
+                const v = Number(ref.colptr[i]);
                 if (wide) cp[i] = BigInt(v);
                 else cp[i] = v >>> 0;
               }
               const rv = wide ? new BigUint64Array(ref.nnz) : new Uint32Array(ref.nnz);
               for (let i = 0; i < ref.nnz; i++) {
-                const v = Number(ref.rowval[i] ?? 0);
+                const v = Number(ref.rowval[i]);
                 if (wide) rv[i] = BigInt(v);
                 else rv[i] = v >>> 0;
               }
@@ -1998,8 +1999,13 @@ function initMatrix(target, forcedLayout, args) {
       throw new RangeError("offset must be a non-negative integer");
     const span = spanElements(rows, cols, ld, layout);
     const required = (offset + span) * components(dtype);
+    if (first.length < required) {
+      throw new DimensionMismatch(
+        `${target.constructor.name}: array has ${first.length / components(dtype)} scalar elements, need at least ${required / components(dtype)}`
+      );
+    }
     data = new (typedArrayFor(dtype))(required);
-    for (let i = 0; i < Math.min(first.length, data.length); i++) data[i] = Number(first[i]);
+    for (let i = 0; i < required; i++) data[i] = Number(first[i]);
   } else if (Array.isArray(first) || ArrayBuffer.isView(first)) {
     const source = first;
     Object.assign(opts, args[1] ?? {});
@@ -2447,7 +2453,8 @@ var JabrVector = class _JabrVector {
       dtype = opts.dtype ?? (typeof args[1] === "string" ? args[1] : args[2]?.dtype ?? "f64");
       if (!Number.isInteger(len) || len < 0)
         throw new RangeError("vector length must be a non-negative integer");
-      data = new (typedArrayFor(dtype))(len * components(dtype));
+      const span2 = len === 0 ? 0 : (len - 1) * Math.abs(inc) + 1;
+      data = new (typedArrayFor(dtype))((offset + span2) * components(dtype));
     } else if (isFlatTypedArray(first)) {
       dtype = opts.dtype ?? (first instanceof Float32Array ? "f32" : "f64");
       checkDtype(dtype);
@@ -2484,10 +2491,9 @@ var JabrVector = class _JabrVector {
     if (!Number.isInteger(offset) || offset < 0)
       throw new RangeError("offset must be non-negative");
     if (span > 0 && data.length < (offset + span) * comps) {
-      const Ctor = typedArrayFor(dtype);
-      const grown = new Ctor((offset + span) * comps);
-      grown.set(data);
-      data = grown;
+      throw new DimensionMismatch(
+        `vector buffer has ${data.length} components, need ${(offset + span) * comps} for length ${len}, offset ${offset} and inc ${inc}`
+      );
     }
     this.length = len;
     this.dtype = dtype;
@@ -2600,7 +2606,7 @@ function copyAsDtypeMatrix(src, dtype, owner) {
     for (let j = 0; j < src.cols; j++) {
       let v = src.get(i, j);
       if (isComplex(dtype) && !isComplex(src.dtype)) v = { re: v, im: 0 };
-      else if (!isComplex(dtype) && isComplex(src.dtype)) v = v.re;
+      else if (!isComplex(dtype) && isComplex(src.dtype)) v = realScalarValue(dtype, v);
       out.set(i, j, v);
     }
   }
@@ -2830,12 +2836,15 @@ var PackedMatrix = class _PackedMatrix extends MatrixLike {
   _inStoredTriangle(i, j) {
     return this.isUpper ? i <= j : i >= j;
   }
-  get(i, j) {
+  _checkIndex(i, j) {
     if (!Number.isInteger(i) || !Number.isInteger(j) || i < 0 || j < 0 || i >= this.n || j >= this.n) {
       throw new RangeError(
         `packed matrix index (${i}, ${j}) out of bounds for ${this.n}\xD7${this.n}`
       );
     }
+  }
+  get(i, j) {
+    this._checkIndex(i, j);
     if (this.unit && i === j && this._tri) return isComplex(this.dtype) ? { re: 1, im: 0 } : 1;
     let ii = i;
     let jj = j;
@@ -2853,6 +2862,7 @@ var PackedMatrix = class _PackedMatrix extends MatrixLike {
     return v;
   }
   set(i, j, value) {
+    this._checkIndex(i, j);
     if (!this._inStoredTriangle(i, j)) {
       throw new InvalidArgument("cannot write outside the stored triangle of a packed matrix");
     }
@@ -2930,7 +2940,7 @@ function rankUpdate(owner, P, x, yOrOptions, maybeOptions) {
     opts = yOrOptions;
   } else {
     y = yOrOptions;
-    opts = maybeOptions ?? {};
+    opts = isScalarArg(maybeOptions) ? { alpha: maybeOptions } : maybeOptions ?? {};
   }
   const dtype = P.dtype;
   const tag = dtype;
@@ -3918,11 +3928,18 @@ var BLAS = class {
 function packedStorageInfo(P, opts = {}) {
   if (P && P._kind && String(P._kind()).startsWith("packed") && typeof P.storage === "function") {
     const n = P.n ?? P.rows;
+    const count = packedLength(n);
+    const storage = P.storage();
+    const needed = count * components(P.dtype);
+    if (storage.length < needed)
+      throw new JabrError(
+        `packed matrix buffer has ${storage.length} components, need ${needed} (was it resized or transferred?)`
+      );
     return {
       tag: P.dtype,
-      storage: P.storage(),
+      storage,
       n,
-      count: Math.floor(P.storage().length / components(P.dtype)),
+      count,
       upper: P.isUpper ?? true,
       herm: P._herm ?? String(P._kind()) === "packed-herm",
       unit: P.unit ?? false
@@ -4320,7 +4337,8 @@ var NumpyLinalgAPI = class {
       if (Bm.rows !== n) throw new DimensionMismatch(`lu_solve: rhs rows ${Bm.rows} != ${n}`);
       X = Bm.dtype === tag ? Bm.copy() : copyAsDtypeMatrix(Bm, tag, owner);
     }
-    const trans = opts.trans ?? opts.transa ?? "N";
+    const trans = luSolveTrans(opts.trans ?? opts.transa ?? "N");
+    const pivots = luSolvePivots(piv, k, n);
     const ws = owner._workspaceHandle(
       tag,
       owner._resolveThreads(opts.threads),
@@ -4328,9 +4346,9 @@ var NumpyLinalgAPI = class {
     );
     const threads = owner._resolveThreads(opts.threads);
     const xref = X._denseInfo ? X._denseInfo().ref : X._denseInfo().ref;
-    if (trans === "N" || trans === "n" || trans === 0) {
+    if (trans === 0) {
       for (let i = 0; i < k; i++) {
-        const p = piv[i];
+        const p = pivots[i];
         if (p !== i) {
           for (let j = 0; j < X.cols; j++) {
             const a = X.get(i, j);
@@ -4339,59 +4357,14 @@ var NumpyLinalgAPI = class {
           }
         }
       }
-      owner._abi.trsm(
-        tag,
-        ws,
-        LU._denseInfo().ref,
-        false,
-        0,
-        true,
-        xref,
-        convertScalar(tag, 1),
-        true,
-        threads
-      );
-      owner._abi.trsm(
-        tag,
-        ws,
-        LU._denseInfo().ref,
-        true,
-        0,
-        false,
-        xref,
-        convertScalar(tag, 1),
-        true,
-        threads
-      );
+      factorTrsm(owner, tag, ws, LU, false, 0, true, xref, threads);
+      factorTrsm(owner, tag, ws, LU, true, 0, false, xref, threads);
     } else {
-      const op = trans === "C" || trans === "c" || trans === 2 || trans === "H" || trans === "h" ? 3 : 1;
-      owner._abi.trsm(
-        tag,
-        ws,
-        LU._denseInfo().ref,
-        true,
-        op,
-        false,
-        xref,
-        convertScalar(tag, 1),
-        true,
-        threads
-      );
-      owner._abi.trsm(
-        tag,
-        ws,
-        LU._denseInfo().ref,
-        false,
-        op,
-        true,
-        xref,
-        convertScalar(tag, 1),
-        true,
-        threads
-      );
+      factorTrsm(owner, tag, ws, LU, true, trans, false, xref, threads);
+      factorTrsm(owner, tag, ws, LU, false, trans, true, xref, threads);
       const p = Array.from({ length: n }, (_, i) => i);
       for (let i = 0; i < k; i++) {
-        const q = piv[i];
+        const q = pivots[i];
         const t = p[i];
         p[i] = p[q];
         p[q] = t;
@@ -4446,13 +4419,12 @@ var NumpyLinalgAPI = class {
     const threads = owner._resolveThreads(opts.threads);
     const ws = owner._workspaceHandle(tag, threads, opts.ws ?? opts.workspace);
     const xref = X._denseInfo().ref;
-    const cRef = C._denseInfo().ref;
     if (lower) {
-      owner._abi.trsm(tag, ws, cRef, false, 0, false, xref, convertScalar(tag, 1), true, threads);
-      owner._abi.trsm(tag, ws, cRef, false, 3, false, xref, convertScalar(tag, 1), true, threads);
+      factorTrsm(owner, tag, ws, C, false, 0, false, xref, threads);
+      factorTrsm(owner, tag, ws, C, false, 3, false, xref, threads);
     } else {
-      owner._abi.trsm(tag, ws, cRef, true, 3, false, xref, convertScalar(tag, 1), true, threads);
-      owner._abi.trsm(tag, ws, cRef, true, 0, false, xref, convertScalar(tag, 1), true, threads);
+      factorTrsm(owner, tag, ws, C, true, 3, false, xref, threads);
+      factorTrsm(owner, tag, ws, C, true, 0, false, xref, threads);
     }
     if (bIsVector) {
       const v = allocateVector(n, tag, owner);
@@ -4833,7 +4805,20 @@ var NumpyAPI = class _NumpyAPI {
     const av = isVectorLike(owner, a);
     const bv = isVectorLike(owner, b);
     if (av && bv) return this.dot(a, b);
+    if (av) {
+      const B2 = this._asMatrix(b);
+      const v = owner._toVector(a, void 0);
+      if (v.length !== B2.cols)
+        throw new DimensionMismatch(`inner dimension mismatch: ${v.length} vs ${B2.cols}`);
+      return this.matmul(B2, v);
+    }
     const A = this._asMatrix(a);
+    if (bv) {
+      const v = owner._toVector(b, void 0);
+      if (A.cols !== v.length)
+        throw new DimensionMismatch(`inner dimension mismatch: ${A.cols} vs ${v.length}`);
+      return this.matmul(A, v);
+    }
     const B = this._asMatrix(b);
     if (A.cols !== B.cols)
       throw new DimensionMismatch(`inner dimension mismatch: ${A.cols} vs ${B.cols}`);
@@ -5200,10 +5185,10 @@ function computeNorm(owner, x, ord = null, axis = null, keepdims = false) {
   if (isScalar(x)) return absScalar(isComplexValue(x) ? "c64" : "f64", scalarValue(x));
   if (isVec) {
     const v = owner._toVector(x, void 0);
-    if (axis !== null && axis !== void 0 && axis !== 0) {
+    if (axis !== null && axis !== void 0 && axis !== 0 && axis !== -1) {
       throw new InvalidArgument("axis is out of bounds for a 1-D array");
     }
-    if (axis === 0 && keepdims) {
+    if (keepdims) {
       const out = allocateVector(1, realDtype(v.dtype), owner);
       out.set(0, vectorNorm(owner, v, ord));
       return out;
@@ -5213,7 +5198,9 @@ function computeNorm(owner, x, ord = null, axis = null, keepdims = false) {
   if (!isMat) throw new InvalidArgument("norm expects a vector or 2-D matrix");
   const m = isMatrixLike(x) ? x : owner._toMatrix(x, void 0);
   if (axis !== null && axis !== void 0) {
-    if (axis !== 0 && axis !== 1) throw new InvalidArgument("axis must be 0 or 1 for a 2-D array");
+    if (axis !== 0 && axis !== 1 && axis !== -1 && axis !== -2)
+      throw new InvalidArgument("axis must be 0, 1, -1 or -2 for a 2-D array");
+    if (axis < 0) axis += 2;
     const len = axis === 0 ? m.cols : m.rows;
     const vals = new Array(len);
     if (axis === 0) {
@@ -5249,11 +5236,17 @@ function computeNorm(owner, x, ord = null, axis = null, keepdims = false) {
     for (let k = 0; k < vals.length; k++) v.set(k, vals[k]);
     return v;
   }
+  if (keepdims) {
+    const out = allocateMatrix(0, 1, 1, realDtype(m.dtype), owner);
+    out.set(0, 0, computeNorm(owner, m, ord, null, false));
+    return out;
+  }
   const order = typeof ord === "string" ? ord.toLowerCase() : ord;
   if (order === null || order === void 0 || order === "fro" || order === "f") {
     return frobeniusNorm(owner, m);
   }
   if (order === 1) {
+    if (m.cols === 0) throw emptyReduction("maximum");
     let best = 0;
     for (let j = 0; j < m.cols; j++) {
       let s = 0;
@@ -5263,15 +5256,17 @@ function computeNorm(owner, x, ord = null, axis = null, keepdims = false) {
     return best;
   }
   if (order === -1) {
+    if (m.cols === 0) throw emptyReduction("minimum");
     let best = Infinity;
     for (let j = 0; j < m.cols; j++) {
       let s = 0;
       for (let i = 0; i < m.rows; i++) s += absScalar(m.dtype, m.get(i, j));
       if (s < best) best = s;
     }
-    return Number.isFinite(best) ? best : 0;
+    return best;
   }
   if (order === Infinity || order === "inf") {
+    if (m.rows === 0) throw emptyReduction("maximum");
     let best = 0;
     for (let i = 0; i < m.rows; i++) {
       let s = 0;
@@ -5281,13 +5276,14 @@ function computeNorm(owner, x, ord = null, axis = null, keepdims = false) {
     return best;
   }
   if (order === -Infinity || order === "-inf") {
+    if (m.rows === 0) throw emptyReduction("minimum");
     let best = Infinity;
     for (let i = 0; i < m.rows; i++) {
       let s = 0;
       for (let j = 0; j < m.cols; j++) s += absScalar(m.dtype, m.get(i, j));
       if (s < best) best = s;
     }
-    return Number.isFinite(best) ? best : 0;
+    return best;
   }
   if (order === 2 || order === -2 || order === "nuc") {
     if (m.rows === 0 || m.cols === 0) {
@@ -5300,6 +5296,49 @@ function computeNorm(owner, x, ord = null, axis = null, keepdims = false) {
     return s.reduce((acc, x2) => acc + x2, 0);
   }
   throw new InvalidArgument(`invalid matrix norm order ${String(ord)}`);
+}
+function factorTrsm(owner, tag, ws, F, upper, op, unit, xref, threads) {
+  const info = F._denseInfo();
+  const tr = info.transpose !== (op !== 0);
+  const cj = info.conj !== (op === 3);
+  const opA = (tr ? 1 : 0) | (cj ? 2 : 0);
+  owner._abi.trsm(
+    tag,
+    ws,
+    info.ref,
+    upper !== info.transpose,
+    opA,
+    unit,
+    xref,
+    convertScalar(tag, 1),
+    true,
+    threads
+  );
+}
+function luSolveTrans(trans) {
+  if (trans === 0 || trans === "N" || trans === "n") return 0;
+  if (trans === 1 || trans === "T" || trans === "t") return 1;
+  if (trans === 2 || trans === "C" || trans === "c" || trans === "H" || trans === "h") return 3;
+  throw new InvalidArgument(
+    `lu_solve: trans must be "N", "T" or "C" (or 0, 1, 2), got ${String(trans)}`
+  );
+}
+function luSolvePivots(piv, k, n) {
+  if (piv === null || piv === void 0 || typeof piv.length !== "number" || typeof piv === "string")
+    throw new InvalidArgument("lu_solve: piv must be a 1-D array of pivot indices");
+  if (piv.length !== k)
+    throw new DimensionMismatch(`lu_solve: piv has ${piv.length} entries, need ${k}`);
+  const out = new Array(k);
+  for (let i = 0; i < k; i++) {
+    const raw = piv[i];
+    const p = typeof raw === "bigint" ? Number(raw) : raw;
+    if (typeof p !== "number" || !Number.isInteger(p) || p < i || p >= n)
+      throw new InvalidArgument(
+        `lu_solve: piv[${i}] = ${String(raw)} is not a valid pivot (need an integer in [${i}, ${n}))`
+      );
+    out[i] = p;
+  }
+  return out;
 }
 function boolOption(value, fallback, what) {
   if (value === void 0) return fallback;
@@ -5330,6 +5369,11 @@ function frobeniusNorm(owner, m) {
   if (v.length === 0) return 0;
   return owner.BLAS.nrm2(v);
 }
+function emptyReduction(op) {
+  return new InvalidArgument(
+    `norm: zero-size array to reduction operation ${op} which has no identity`
+  );
+}
 function vectorNorm(owner, v, ord) {
   const n = v.length;
   const order = typeof ord === "string" ? ord.toLowerCase() : ord;
@@ -5343,6 +5387,7 @@ function vectorNorm(owner, v, ord) {
     return s;
   }
   if (order === Infinity || order === "inf") {
+    if (n === 0) throw emptyReduction("maximum");
     let best = 0;
     for (let i = 0; i < n; i++) {
       const a = absScalar(v.dtype, v.get(i));
@@ -5351,7 +5396,7 @@ function vectorNorm(owner, v, ord) {
     return best;
   }
   if (order === -Infinity || order === "-inf") {
-    if (n === 0) return 0;
+    if (n === 0) throw emptyReduction("minimum");
     let best = Infinity;
     for (let i = 0; i < n; i++) {
       const a = absScalar(v.dtype, v.get(i));
@@ -5365,18 +5410,8 @@ function vectorNorm(owner, v, ord) {
     return count;
   }
   if (typeof order === "number" && Number.isFinite(order)) {
-    if (n === 0) return 0;
     let s = 0;
-    let anyZero = false;
-    for (let i = 0; i < n; i++) {
-      const a = absScalar(v.dtype, v.get(i));
-      if (a === 0) {
-        anyZero = true;
-        if (order < 0) return Infinity;
-      }
-      s += Math.pow(a, order);
-    }
-    if (anyZero && order < 0) return Infinity;
+    for (let i = 0; i < n; i++) s += Math.pow(absScalar(v.dtype, v.get(i)), order);
     return Math.pow(s, 1 / order);
   }
   throw new InvalidArgument(`unsupported vector norm order ${String(ord)}`);
@@ -5406,6 +5441,21 @@ function zeroScalarOf(dtype) {
 }
 function isCscObject(value) {
   return value !== null && typeof value === "object" && "colptr" in value && "rowval" in value && "rows" in value && "cols" in value;
+}
+function indexBaseOf(options, what) {
+  if (options.indexBase !== void 0) {
+    if (options.indexBase !== 0 && options.indexBase !== 1) {
+      throw new InvalidArgument(`${what}: invalid indexBase ${String(options.indexBase)}`);
+    }
+    return options.indexBase;
+  }
+  if (options.oneBased !== void 0) {
+    if (typeof options.oneBased !== "boolean") {
+      throw new InvalidArgument(`${what}: oneBased must be true or false`);
+    }
+    return options.oneBased ? 1 : 0;
+  }
+  return 0;
 }
 var SparseMatrixCSC = class _SparseMatrixCSC {
   rows;
@@ -5466,20 +5516,7 @@ var SparseMatrixCSC = class _SparseMatrixCSC {
     if (rows > 4294967295 || cols > 4294967295) {
       throw new InvalidArgument("SparseMatrixCSC: dimensions exceed 32-bit index range");
     }
-    let base = 0;
-    if (options.indexBase !== void 0) {
-      if (options.indexBase !== 0 && options.indexBase !== 1) {
-        throw new InvalidArgument(
-          `SparseMatrixCSC: invalid indexBase ${String(options.indexBase)}`
-        );
-      }
-      base = options.indexBase;
-    } else if (options.oneBased !== void 0) {
-      if (typeof options.oneBased !== "boolean") {
-        throw new InvalidArgument("SparseMatrixCSC: oneBased must be true or false");
-      }
-      base = options.oneBased ? 1 : 0;
-    }
+    const base = indexBaseOf(options, "SparseMatrixCSC");
     if (colptr === null || colptr === void 0 || typeof colptr.length !== "number") {
       throw new InvalidArgument("SparseMatrixCSC: colptr must be an array-like of indices");
     }
@@ -5619,6 +5656,7 @@ var SparseMatrixCSC = class _SparseMatrixCSC {
   static canonicalize(rows, cols, colptr, rowval, values, options = {}) {
     const dtype = options.dtype ?? inferSparseDtype(values);
     checkDtype2(dtype);
+    const base = indexBaseOf(options, "canonicalizeCSC");
     const comps = components(dtype);
     const typed = values instanceof Float32Array || values instanceof Float64Array;
     const nnz = rowval.length;
@@ -5628,24 +5666,27 @@ var SparseMatrixCSC = class _SparseMatrixCSC {
     if ((typed ? values.length / comps : values.length) !== nnz) {
       throw new DimensionMismatch("canonicalizeCSC: values length must match rowval");
     }
-    if (Number(colptr[0]) !== 0 || Number(colptr[cols]) !== nnz) {
-      throw new InvalidArgument("canonicalizeCSC: colptr must start at 0 and end at nnz");
+    if (Number(colptr[0]) - base !== 0 || Number(colptr[cols]) - base !== nnz) {
+      throw new InvalidArgument(
+        `canonicalizeCSC: colptr must start at ${base} and end at nnz + ${base}`
+      );
     }
     const at = (p) => typed ? readScalarAt(values, p * comps, dtype) : values[p];
+    const row = (p) => Number(rowval[p]) - base;
     const cp = [0];
     const rv = [];
     const vx = [];
     for (let j = 0; j < cols; j++) {
-      const start = Number(colptr[j]);
-      const end = Number(colptr[j + 1]);
+      const start = Number(colptr[j]) - base;
+      const end = Number(colptr[j + 1]) - base;
       if (!Number.isInteger(start) || !Number.isInteger(end) || end < start || end > nnz) {
         throw new InvalidArgument("canonicalizeCSC: colptr must be non-decreasing and <= nnz");
       }
       const order = [];
       for (let p = start; p < end; p++) order.push(p);
-      order.sort((a, b) => Number(rowval[a]) - Number(rowval[b]) || a - b);
+      order.sort((a, b) => row(a) - row(b) || a - b);
       for (let k = 0; k < order.length; k++) {
-        const r = Number(rowval[order[k]]);
+        const r = row(order[k]);
         if (k > 0 && r === rv[rv.length - 1]) {
           vx[vx.length - 1] = addScalar(dtype, vx[vx.length - 1], at(order[k]));
         } else {
@@ -6072,6 +6113,17 @@ var Workspace = class {
 };
 function opCode(transpose, conj) {
   return (transpose ? 1 : 0) | (conj ? 2 : 0);
+}
+function descriptorLayout(v) {
+  if (v === 0 || v === 1) return v;
+  if (typeof v === "string") {
+    const s = v.toLowerCase();
+    if (s === "row" || s === "rowmajor" || s === "r") return 0;
+    if (s === "col" || s === "column" || s === "colmajor" || s === "c") return 1;
+  }
+  throw new InvalidArgument(
+    `matrix: descriptor layout must be 0/"row" or 1/"col", got ${String(v)}`
+  );
 }
 function denseOpCode(info) {
   return opCode(info.transpose, info.conj);
@@ -6679,7 +6731,7 @@ var LUFactor = class extends DenseFactorization {
       L.set(j, j, scalarOne(this.dtype));
       for (let i = j + 1; i < m; i++) L.set(i, j, this._data.get(i, j));
     }
-    return new TriangularView(L, false, false);
+    return L;
   }
   get U() {
     const m = this._m;
@@ -6690,7 +6742,7 @@ var LUFactor = class extends DenseFactorization {
     for (let j = 0; j < n; j++) {
       for (let i = 0; i < Math.min(j + 1, k); i++) U.set(i, j, this._data.get(i, j));
     }
-    return new TriangularView(U, true, false);
+    return U;
   }
   reconstruct() {
     const m = this._m;
@@ -7680,13 +7732,26 @@ var Jabr = class {
       return out;
     }
     if (source && typeof source === "object" && !Array.isArray(source) && !ArrayBuffer.isView(source) && "data" in source && "rows" in source && "cols" in source) {
-      const rows = source.rows;
-      const cols = source.cols;
+      const d = source;
       const o = { ...options };
-      if (o.ld === void 0 && source.ld !== void 0) o.ld = source.ld;
-      if (o.dtype === void 0 && source.dtype !== void 0)
-        o.dtype = source.dtype;
-      return this._createDense(layout, [source.data, rows, cols, o]);
+      for (const key of ["ld", "dtype", "offset"]) {
+        if (d[key] === void 0) continue;
+        if (o[key] !== void 0 && o[key] !== d[key])
+          throw new InvalidArgument(
+            `matrix: option ${key}=${String(o[key])} contradicts the descriptor's ${key}=${String(d[key])}`
+          );
+        o[key] = d[key];
+      }
+      let descLayout = layout;
+      if (d.layout !== void 0) {
+        descLayout = descriptorLayout(d.layout);
+        if (options.layout !== void 0 && layout !== descLayout)
+          throw new InvalidArgument(
+            `matrix: option layout=${String(options.layout)} contradicts the descriptor's layout=${String(d.layout)}`
+          );
+      }
+      delete o.layout;
+      return this._createDense(descLayout, [d.data, d.rows, d.cols, o]);
     }
     return this._createDense(layout, [source, options]);
   }
@@ -8718,21 +8783,26 @@ var Jabr = class {
     return C;
   }
   symm(A, B, opts = {}) {
-    const C = this.zeros(A.rows, B.cols, {
+    const C = this._symmOutput(A, B, opts);
+    this.symmInto(C, A, B, opts);
+    return C;
+  }
+  /** The zeroed destination of `symm`/`hemm`: A*op(B) (side L) or op(B)*A (side R). */
+  _symmOutput(A, B, opts) {
+    const sideLeft = normalizeSide(opts.side, "L") === "L";
+    const opB = this._parseTrans(opts.transb ?? opts.transa ?? "N");
+    const bRows = opB === "N" ? B.rows : B.cols;
+    const bCols = opB === "N" ? B.cols : B.rows;
+    return this.zeros(sideLeft ? A.rows : bRows, sideLeft ? bCols : A.cols, {
       dtype: promoteDtype(A.dtype, B.dtype),
       layout: A.layout === 0 ? "row" : "col"
     });
-    this.symmInto(C, A, B, opts);
-    return C;
   }
   symmInto(C, A, B, opts = {}) {
     return this._symmInto(C, A, B, false, opts);
   }
   hemm(A, B, opts = {}) {
-    const C = this.zeros(A.rows, B.cols, {
-      dtype: promoteDtype(A.dtype, B.dtype),
-      layout: A.layout === 0 ? "row" : "col"
-    });
+    const C = this._symmOutput(A, B, opts);
     this.hemmInto(C, A, B, opts);
     return C;
   }
@@ -8743,7 +8813,7 @@ var Jabr = class {
     const tag = promoteDtype(C.dtype, A.dtype, B.dtype);
     const sideLeft = normalizeSide(opts.side, "L") === "L";
     const upper = this._parseUploDefault(opts.uplo, "L") === "U";
-    const opB = this._parseTrans(opts.transb ?? (sideLeft ? opts.transa : opts.transa) ?? "N");
+    const opB = this._parseTrans(opts.transb ?? opts.transa ?? "N");
     const opCodeB = opB === "N" ? 0 : opB === "T" ? 1 : 3;
     const alpha = opts.alpha ?? scalarOne(tag);
     const beta = opts.beta ?? scalarZero(tag);
@@ -8784,7 +8854,8 @@ var Jabr = class {
       hermFlag,
       conjA,
       rb.info.ref,
-      opCodeB,
+      // Op bits compose by XOR with B's own transpose/conjugation view.
+      opCodeB ^ denseOpCode(rb.info),
       alpha,
       beta,
       sideLeft,
@@ -8799,44 +8870,7 @@ var Jabr = class {
     return C;
   }
   trmmInto(A, X, opts = {}) {
-    const tag = promoteDtype(A.dtype, X.dtype);
-    const sideLeft = normalizeSide(opts.side, "L") === "L";
-    const upperDefault = normalizeUplo(opts.uplo, "L") === "U";
-    const trans = normalizeOp(opts.transa ?? opts.trans ?? "N", "N");
-    const unit = normalizeDiag(opts.diag, "N") === "U";
-    const alpha = opts.alpha ?? scalarOne(tag);
-    const threads = this._resolveThreads(opts.threads);
-    const ws = this._workspaceHandle(tag, threads, opts.ws);
-    const ra = this._resolve(A);
-    const xOut = this._outputRef(X, tag);
-    let ref;
-    let upper;
-    let opA;
-    let unitFlag = unit;
-    if (ra.kind === "tri") {
-      ref = ra.tri.ref;
-      upper = ra.tri.upper;
-      opA = triOpCode(ra.tri);
-      unitFlag = unitFlag || ra.tri.unit;
-      if (trans !== "N") {
-        const reqTr = trans === "T" || trans === "C";
-        const reqCj = trans === "C";
-        opA = opCode(ra.tri.transpose !== reqTr, ra.tri.conj !== reqCj);
-      }
-    } else if (ra.kind === "dense") {
-      ref = ra.info.ref;
-      upper = upperDefault !== ra.info.transpose;
-      opA = denseOpCode(ra.info);
-      if (trans !== "N") {
-        const reqTr = trans === "T" || trans === "C";
-        const reqCj = trans === "C";
-        opA = opCode(ra.info.transpose !== reqTr, ra.info.conj !== reqCj);
-      }
-    } else {
-      throw new InvalidArgument("trmm requires a triangular or dense operand");
-    }
-    this._abi.trmm(tag, ws, ref, upper, opA, unitFlag, xOut, alpha, sideLeft, threads);
-    return X;
+    return this._triInto(A, X, opts, true);
   }
   trsm(A, B, opts = {}) {
     const C = allocateMatrix(B.layout, B.rows, B.cols, promoteDtype(A.dtype, B.dtype), this);
@@ -8845,47 +8879,53 @@ var Jabr = class {
     return C;
   }
   trsmInto(A, X, opts = {}) {
+    return this._triInto(A, X, opts, false);
+  }
+  _triInto(A, X, opts, isTrmm) {
+    const what = isTrmm ? "trmm" : "trsm";
     const tag = promoteDtype(A.dtype, X.dtype);
     const sideLeft = normalizeSide(opts.side, "L") === "L";
-    const upperDefault = normalizeUplo(opts.uplo, "L") === "U";
+    let upperDefault = normalizeUplo(opts.uplo, "L") === "U";
     const trans = normalizeOp(opts.transa ?? opts.trans ?? "N", "N");
-    const unit = normalizeDiag(opts.diag, "N") === "U";
+    let unitFlag = normalizeDiag(opts.diag, "N") === "U";
     const alpha = opts.alpha ?? scalarOne(tag);
     const threads = this._resolveThreads(opts.threads);
     const ws = this._workspaceHandle(tag, threads, opts.ws);
-    const ra = this._resolve(A);
     const xOut = this._outputRef(X, tag);
+    let ra = this._resolve(A);
+    if (ra.kind !== "tri" && ra.kind !== "dense")
+      throw new InvalidArgument(`${what} requires a triangular or dense operand`);
+    if (ra.kind === "tri" && ra.dtype !== tag) {
+      upperDefault = ra.tri.upper !== ra.tri.transpose;
+      unitFlag = unitFlag || ra.tri.unit;
+    }
+    ra = this._coerceResolved(ra, tag);
     let ref;
     let upper;
-    let opA;
-    let unitFlag = unit;
+    let viewTr;
+    let viewCj;
     if (ra.kind === "tri") {
       ref = ra.tri.ref;
       upper = ra.tri.upper;
-      opA = triOpCode(ra.tri);
+      viewTr = ra.tri.transpose;
+      viewCj = ra.tri.conj;
       unitFlag = unitFlag || ra.tri.unit;
-      if (trans !== "N") {
-        const reqTr = trans === "T" || trans === "C";
-        const reqCj = trans === "C";
-        opA = opCode(ra.tri.transpose !== reqTr, ra.tri.conj !== reqCj);
-      }
-    } else if (ra.kind === "dense") {
-      ref = ra.info.ref;
-      upper = upperDefault !== ra.info.transpose;
-      opA = denseOpCode(ra.info);
-      if (trans !== "N") {
-        const reqTr = trans === "T" || trans === "C";
-        const reqCj = trans === "C";
-        opA = opCode(ra.info.transpose !== reqTr, ra.info.conj !== reqCj);
-      }
     } else {
-      throw new InvalidArgument("trsm requires a triangular or dense operand");
+      const info = ra.info;
+      ref = info.ref;
+      upper = upperDefault !== info.transpose;
+      viewTr = info.transpose;
+      viewCj = info.conj;
     }
-    this._abi.trsm(tag, ws, ref, upper, opA, unitFlag, xOut, alpha, sideLeft, threads);
+    const reqTr = trans === "T" || trans === "C";
+    const reqCj = trans === "C";
+    const opA = opCode(viewTr !== reqTr, viewCj !== reqCj);
+    if (isTrmm) this._abi.trmm(tag, ws, ref, upper, opA, unitFlag, xOut, alpha, sideLeft, threads);
+    else this._abi.trsm(tag, ws, ref, upper, opA, unitFlag, xOut, alpha, sideLeft, threads);
     return X;
   }
-  rankUpdate(P, x, y, opts = {}) {
-    return rankUpdate(this, P, x, y, opts);
+  rankUpdate(P, x, y, alphaOrOpts = {}) {
+    return rankUpdate(this, P, x, y, alphaOrOpts);
   }
   _outputRef(C, tag) {
     if (C.dtype !== tag)
@@ -8982,9 +9022,16 @@ var Jabr = class {
     return new CholeskyFactor(this, L, upper ? "U" : "L", info, threads);
   }
   ldlt(A, opts = {}) {
-    return this._ldlt(A, true, opts);
+    const pivot = opts.pivot ?? true;
+    if (typeof pivot !== "boolean")
+      throw new InvalidArgument(`ldlt: pivot must be true or false, got ${String(pivot)}`);
+    return this._ldlt(A, pivot, opts);
   }
   bunchkaufman(A, opts = {}) {
+    if (opts.pivot !== void 0 && opts.pivot !== true)
+      throw new InvalidArgument(
+        "bunchkaufman is always pivoted; use ldlt(A, { pivot: false }) for unpivoted LDLT"
+      );
     return this._ldlt(A, true, opts);
   }
   _ldlt(A, pivot, opts) {

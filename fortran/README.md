@@ -56,6 +56,14 @@ Environment controls: `JABR_LIB`, `JABR_TYPES`, `JABR_ZIG`,
 `JABR_REBUILD` (`1`/`true` forces a rebuild). Native builds work on x86-64,
 aarch64 and other Zig targets.
 
+The default sibling `../native` tree is used (built or linked) only when no
+other user could have planted or replaced it: the resolved tree, its parent
+and every directory above them must be owned by you or root and not writable
+by other users (a sticky directory such as `/tmp` above the parent is fine),
+as in the other bindings; otherwise configuration stops. On Windows it is never
+used automatically. Set `JABR_NATIVE_DIR` or `JABR_LIB` to choose a tree or
+library explicitly.
+
 The CMake target is `jabr_fortran` (alias `jabr::fortran`); it carries the
 module directory and libjabr link dependency, and can be installed with the
 module files (`*.mod`) and static archive.

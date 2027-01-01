@@ -139,8 +139,14 @@ def canonicalize_csc(data, indices=None, indptr=None, shape=None):
     data = np.asarray(data)
     if data.dtype.kind not in "biufc":
         raise TypeError(f"unsupported sparse value dtype {data.dtype!r}")
-    indices = np.asarray(indices)
-    indptr = np.asarray(indptr)
+    # An empty list/tuple carries no dtype (NumPy would make it float64):
+    # read it as an empty index array.
+    indices, indptr = (
+        np.empty(0, dtype=np.intp)
+        if isinstance(x, (list, tuple)) and len(x) == 0
+        else np.asarray(x)
+        for x in (indices, indptr)
+    )
     for x, what in ((indices, "indices"), (indptr, "indptr")):
         if not np.issubdtype(x.dtype, np.integer):
             raise TypeError(f"canonicalize_csc: {what} must have an integer dtype")

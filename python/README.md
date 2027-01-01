@@ -42,7 +42,7 @@ the build).
 The only runtime dependency is NumPy (`scipy` and `torch` are optional and are
 detected at runtime when their arrays are passed in).  The package installs a
 `jabr-build` command (`jabr-build --types all --force`, also
-`python -m jabr.build`) to rebuild the native library later; environment
+`python -m jabr._build`) to rebuild the native library later; environment
 variables mirror the Julia workflow (`JABR_TYPES`, `JABR_ZIG`, `JABR_LIB`,
 `JABR_AUTO_BUILD`, `JABR_REBUILD`).
 

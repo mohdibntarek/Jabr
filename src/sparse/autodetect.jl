@@ -123,16 +123,25 @@ The permutation associated with a factorization `F` (identity for a
 """
 perm(F::SparseTriangular) = collect(1:size(F.data, 1))
 
+# As the `ldiv!(::SparseMatrixCSC, b)` triangular path: a singular factor
+# (`factorize` of a singular triangular matrix) throws `SingularException`
+# before `b` (or any column of `B`) is modified.
 function ldiv!(F::SparseTriangular, b::AbstractVector)
-    F.upper ? _solve_upper!(F.data, b) : _solve_lower!(F.data, b)
+    C = _csc_form(F.data)
+    _check_rhs_rows(C.n, b)
+    _check_tri_nonsingular(C, !F.upper)
+    F.upper ? _solve_upper!(C, b) : _solve_lower!(C, b)
     return b
 end
 
 function ldiv!(F::SparseTriangular, B::AbstractMatrix)
-    for c in axes(B, 2) # COV_EXCL_LINE
-        ldiv!(F, view(B, :, c)) # COV_EXCL_LINE
-    end # COV_EXCL_LINE
-    return B # COV_EXCL_LINE
+    C = _csc_form(F.data)
+    _check_rhs_rows(C.n, B)
+    _check_tri_nonsingular(C, !F.upper)
+    for c in axes(B, 2)
+        F.upper ? _solve_upper!(C, view(B, :, c)) : _solve_lower!(C, view(B, :, c))
+    end
+    return B
 end
 
 Base.:\(F::SparseTriangular, b::AbstractVecOrMat) = ldiv!(F, _promote_rhs(F, b))
@@ -208,14 +217,16 @@ function factorize(A::SparseMatrixCSC; kwargs...)
     m, n = size(A)
     _check_entries(A)
     if m == n
-        if istril(A) || istriu(A)
+        if _pattern_istril(A) || _pattern_istriu(A)
             isempty(kwargs) || throw(
                 ArgumentError(
                     "factorize: keyword arguments are not supported for a triangular or diagonal sparse matrix",
                 ),
             )
-            istril(A) && istriu(A) && return Diagonal(_sparse_diagonal(A))
-            return SparseTriangular(_csc_form(A), istriu(A))
+            # A diagonal matrix is a `SparseTriangular` too: a factorization
+            # type with the full factor API (`det`, `F'`, `ldiv!`, `issuccess`,
+            # ...), which the internal `Diagonal` helper lacks.
+            return SparseTriangular(_csc_form(A), _pattern_istriu(A))
         end
         # Hermitian: always a pivoted (Bunch–Kaufman) LDLᵀ, since the
         # unpivoted `ldlt(:auto)` backends are not backward stable on general
@@ -246,13 +257,13 @@ end
 function Base.:\(A::SparseMatrixCSC, b::AbstractVecOrMat)
     m, n = size(A)
     if m == n
-        if istril(A)
-            if istriu(A)
+        if _pattern_istril(A)
+            if _pattern_istriu(A)
                 return Diagonal(_sparse_diagonal(A)) \ b # COV_EXCL_LINE
             end
             return _lower(A, b)
         end
-        if istriu(A)
+        if _pattern_istriu(A)
             return _upper(A, b)
         end
         return factorize(A) \ b # COV_EXCL_LINE
@@ -263,11 +274,11 @@ end
 function ldiv!(A::SparseMatrixCSC, b::AbstractVector)
     m, n = size(A)
     if m == n
-        if istril(A)
+        if _pattern_istril(A)
             # `b` is indexed under `@inbounds`; a singular `A` throws before
             # `b` is modified.
             _check_rhs_rows(n, b)
-            if istriu(A)
+            if _pattern_istriu(A)
                 d = _sparse_diagonal(A)
                 k = findfirst(iszero, d)
                 k === nothing || throw(SingularException(k))
@@ -280,7 +291,7 @@ function ldiv!(A::SparseMatrixCSC, b::AbstractVector)
             _check_tri_nonsingular(C, true)
             return _solve_lower!(C, b)
         end
-        if istriu(A)
+        if _pattern_istriu(A)
             _check_rhs_rows(n, b)
             C = _csc_form(A)
             _check_tri_nonsingular(C, false)
@@ -296,11 +307,13 @@ end
 function ldiv!(A::SparseMatrixCSC, B::AbstractMatrix)
     m, n = size(A)
     if m == n
-        if istril(A) || istriu(A)
-            istril(A) && istriu(A) && return ldiv!(Diagonal(_sparse_diagonal(A)), B)
+        if _pattern_istril(A) || _pattern_istriu(A)
+            _pattern_istril(A) &&
+                _pattern_istriu(A) &&
+                return ldiv!(Diagonal(_sparse_diagonal(A)), B)
             _check_rhs_rows(n, B)
             C = _csc_form(A)
-            lower = istril(C)
+            lower = _pattern_istril(C)
             _check_tri_nonsingular(C, lower)
             for c in axes(B, 2)
                 lower ? _solve_lower!(C, view(B, :, c)) : _solve_upper!(C, view(B, :, c))

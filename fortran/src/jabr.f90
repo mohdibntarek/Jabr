@@ -1514,7 +1514,9 @@ contains
 
   logical function chol_success(self) result(ok)
     class(cholesky_factor), intent(in) :: self
-    ok = self%raw_status == JABR_OK
+    ! A nonzero info (an unchecked factor past a zero pivot) is a failed
+    ! factor too: it does not represent A and its solves are meaningless.
+    ok = self%raw_status == JABR_OK .and. self%info_count == 0
   end function chol_success
 
   integer function chol_info(self) result(n)
@@ -1524,7 +1526,9 @@ contains
 
   logical function lu_success(self) result(ok)
     class(lu_factor), intent(in) :: self
-    ok = self%raw_status == JABR_OK
+    ! A nonzero info (an unchecked factor past a zero pivot) is a failed
+    ! factor too: it does not represent A and its solves are meaningless.
+    ok = self%raw_status == JABR_OK .and. self%info_count == 0
   end function lu_success
 
   integer function lu_info(self) result(n)
@@ -1534,7 +1538,9 @@ contains
 
   logical function qr_success(self) result(ok)
     class(qr_factor), intent(in) :: self
-    ok = self%raw_status == JABR_OK
+    ! A nonzero info (an unchecked factor past a zero pivot) is a failed
+    ! factor too: it does not represent A and its solves are meaningless.
+    ok = self%raw_status == JABR_OK .and. self%info_count == 0
   end function qr_success
 
   integer function qr_info(self) result(n)
@@ -1544,7 +1550,9 @@ contains
 
   logical function ldlt_success(self) result(ok)
     class(ldlt_factor), intent(in) :: self
-    ok = self%raw_status == JABR_OK
+    ! A nonzero info (an unchecked factor past a zero pivot) is a failed
+    ! factor too: it does not represent A and its solves are meaningless.
+    ok = self%raw_status == JABR_OK .and. self%info_count == 0
   end function ldlt_success
 
   integer function ldlt_info(self) result(n)
@@ -1554,7 +1562,9 @@ contains
 
   logical function lq_success(self) result(ok)
     class(lq_factor), intent(in) :: self
-    ok = self%raw_status == JABR_OK
+    ! A nonzero info (an unchecked factor past a zero pivot) is a failed
+    ! factor too: it does not represent A and its solves are meaningless.
+    ok = self%raw_status == JABR_OK .and. self%info_count == 0
   end function lq_success
 
   integer function lq_info(self) result(n)
@@ -1566,16 +1576,23 @@ contains
     class(*), intent(in) :: self
     character(len=*), intent(in) :: op
     select type (self)
+    ! A factorization with a nonzero info (e.g. an unchecked LU of a singular
+    ! matrix, whose status stays JABR_OK) is rejected like a failed one.
     type is (cholesky_factor)
       if (self%raw_status /= JABR_OK) call fail(op, self%raw_status, self%info_count)
+      if (self%info_count /= 0) call fail(op, JABR_NOT_POSITIVE_DEFINITE, self%info_count)
     type is (lu_factor)
       if (self%raw_status /= JABR_OK) call fail(op, self%raw_status, self%info_count)
+      if (self%info_count /= 0) call fail(op, JABR_SINGULAR, self%info_count)
     type is (qr_factor)
       if (self%raw_status /= JABR_OK) call fail(op, self%raw_status, self%info_count)
+      if (self%info_count /= 0) call fail(op, JABR_SINGULAR, self%info_count)
     type is (ldlt_factor)
       if (self%raw_status /= JABR_OK) call fail(op, self%raw_status, self%info_count)
+      if (self%info_count /= 0) call fail(op, JABR_SINGULAR, self%info_count)
     type is (lq_factor)
       if (self%raw_status /= JABR_OK) call fail(op, self%raw_status, self%info_count)
+      if (self%info_count /= 0) call fail(op, JABR_SINGULAR, self%info_count)
     type is (sym_eigen_factor)
       if (self%raw_status /= JABR_OK) call fail(op, self%raw_status, self%info_count)
     type is (eigen_factor)
@@ -1697,7 +1714,7 @@ contains
     real(c_double), allocatable :: out(:,:)
     integer :: i, j, k
     k = min(self%m, self%n)
-    allocate(out(self%m, max(1, k)))
+    allocate(out(self%m, k))
     out = 0.0_c_double
     do j = 1, k
       out(j, j) = 1.0_c_double
@@ -1712,7 +1729,7 @@ contains
     real(c_double), allocatable :: out(:,:)
     integer :: i, j, k
     k = min(self%m, self%n)
-    allocate(out(max(1, k), self%n))
+    allocate(out(k, self%n))
     out = 0.0_c_double
     do j = 1, self%n
       do i = 1, min(j, k)
@@ -1837,7 +1854,7 @@ contains
     real(c_double), allocatable :: out(:,:)
     integer :: i, j, k
     k = min(self%m, self%n)
-    allocate(out(max(1, k), self%n))
+    allocate(out(k, self%n))
     out = 0.0_c_double
     do j = 1, self%n
       do i = 1, min(j, k)
@@ -2209,7 +2226,7 @@ contains
     integer :: i, j, k
     k = min(self%m, self%n)
     rmat = self%qr%r()
-    allocate(out(self%m, max(1, k)))
+    allocate(out(self%m, k))
     out = 0.0_c_double
     do j = 1, k
       do i = j, self%m
@@ -2788,6 +2805,10 @@ contains
       JABR_INVALID_ARGUMENT)
     if (self%raw_status /= JABR_OK) call fail(op, self%raw_status, self%info_count)
     if (.not. sparse_live(self)) call fail(op // ": the factor has been freed", JABR_INVALID_ARGUMENT)
+    ! An unchecked factor past a bad pivot (status OK, nonzero info) does not
+    ! represent A: refuse to solve with it, as sparse_success reports. Only an
+    ! unchecked sparse Cholesky (non-positive-definite pivot) returns this.
+    if (self%info_count /= 0) call fail(op, JABR_NOT_POSITIVE_DEFINITE, self%info_count)
   end subroutine require_sparse_success
 
   ! Whether the factor (or any copy of it) still holds its native handle.

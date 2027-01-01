@@ -1026,3 +1026,89 @@ check("sparse invalid inputs and finalizer cleanup", {
   gc()
   ok
 })
+
+# ---- Reported binding bugs -------------------------------------------------
+
+errors_with <- function(expr, pattern) {
+  res <- try(expr, silent = TRUE)
+  inherits(res, "try-error") && grepl(pattern, res)
+}
+
+check("numpy norm keepdims without axis and vector axis -1 (#189)", {
+  Mn <- matrix(c(1, 3, 2, 4), 2)
+  k1 <- jabr_numpy$norm(Mn, keepdims = TRUE)
+  k2 <- jabr_numpy$norm(Mn, ord = 1, keepdims = TRUE)
+  kv <- jabr_numpy$norm(c(3, 4), keepdims = TRUE)
+  identical(dim(k1), c(1L, 1L)) && same(k1[1, 1], sqrt(30)) &&
+    identical(dim(k2), c(1L, 1L)) && same(k2[1, 1], 6) &&
+    identical(dim(kv), c(1L, 1L)) && same(kv[1, 1], 5) &&
+    same(jabr_numpy$norm(c(3, 4), axis = -1), 5) &&
+    same(jabr_numpy$norm(c(3, 4), ord = 1, axis = -1), 7) &&
+    same(jabr_numpy$norm(Mn, axis = -1), jabr_numpy$norm(Mn, axis = 1)) &&
+    same(jabr_numpy$norm(Mn, axis = -2), jabr_numpy$norm(Mn, axis = 0)) &&
+    errors_with(jabr_numpy$norm(c(3, 4), axis = 1), "axis")
+})
+
+check("numpy axis norm of a complex matrix is real (#192)", {
+  A <- matrix(c(3, 0, 0, 4i), 2)
+  n0 <- jabr_numpy$norm(A, ord = 2, axis = 0)
+  n1 <- jabr_numpy$norm(A, axis = 1, keepdims = TRUE)
+  is.double(n0) && same(n0, c(3, 4)) &&
+    is.double(n1) && identical(dim(n1), c(2L, 1L)) && same(n1, c(3, 4))
+})
+
+check("qr full = TRUE gives an m x n R (#172)", {
+  A <- matrix(as.numeric(1:8), nrow = 4, byrow = TRUE)
+  F <- jabr_qr(A, full = TRUE)
+  Ft <- jabr_qr(A)
+  Fw <- jabr_qr(matrix(as.numeric(1:6), 2), full = TRUE)
+  identical(dim(F$Q), c(4L, 4L)) && identical(dim(F$R), c(4L, 2L)) &&
+    all(F$R[3:4, ] == 0) && same(jabr_mul(F$Q, F$R), A) &&
+    identical(dim(Ft$R), c(2L, 2L)) && identical(dim(Fw$R), c(2L, 3L)) &&
+    same(jabr_reconstruct(F), A)
+})
+
+check("ldiv assume_a = 'sym' is complex symmetric (#173)", {
+  Ac <- matrix(c(2, 1i, 1i, 3), 2)
+  b <- c(1, 2)
+  x <- jabr_ldiv(Ac, b, assume_a = "sym")
+  H <- matrix(c(2, -1i, 1i, 3), 2)
+  xh <- jabr_ldiv(H, b, assume_a = "herm")
+  max(Mod(ref_mul(Ac, matrix(x)) - b)) < 1e-12 &&
+    max(Mod(ref_mul(H, matrix(xh)) - b)) < 1e-12 &&
+    errors_with(jabr_ldiv(Ac, b, assume_a = "bogus"), "assume_a")
+})
+
+check("lq of zero-row and zero-column input (#178)", {
+  F <- jabr_lq(matrix(numeric(0), 0, 3))
+  G <- jabr_lq(matrix(numeric(0), 3, 0))
+  identical(dim(F$L), c(0L, 0L)) && identical(dim(F$Q), c(0L, 3L)) &&
+    identical(dim(jabr_reconstruct(F)), c(0L, 3L)) &&
+    identical(dim(G$L), c(3L, 0L)) && identical(dim(G$Q), c(0L, 0L)) &&
+    identical(dim(jabr_reconstruct(G)), c(3L, 0L))
+})
+
+check("numpy qr mode = 'r' with pivot returns p (#183)", {
+  A <- matrix(c(1, 4, 7, 2, 5, 8, 3, 6, 10), 3)
+  r <- jabr_numpy$qr(A, mode = "r", pivot = TRUE)
+  F <- jabr_qr(A, pivot = TRUE)
+  full <- jabr_numpy$qr(matrix(as.numeric(1:8), 4), mode = "complete")
+  is.list(r) && identical(r$p, F$p) && same(r$R, F$R) &&
+    same(jabr_mul(F$Q, r$R), A[, r$p]) &&
+    is.matrix(jabr_numpy$qr(A, mode = "r")) &&
+    identical(dim(full$R), c(4L, 2L)) &&
+    same(jabr_mul(full$Q, full$R), matrix(as.numeric(1:8), 4))
+})
+
+check("numpy norm empty reductions follow NumPy (#187)", {
+  np <- jabr_numpy
+  e <- numeric(0)
+  np$norm(e) == 0 && np$norm(e, 1) == 0 && np$norm(e, 3) == 0 &&
+    np$norm(e, -1) == Inf && np$norm(e, -2) == Inf && np$norm(e, Inf) == 0 &&
+    errors_with(np$norm(e, -Inf), "zero-size") &&
+    np$norm(matrix(0, 0, 3), Inf) == 0 && np$norm(matrix(0, 3, 0), 1) == 0 &&
+    np$norm(matrix(0, 0, 3), 1) == 0 && np$norm(matrix(0, 0, 3), "nuc") == 0 &&
+    errors_with(np$norm(matrix(0, 0, 3), -Inf), "zero-size") &&
+    errors_with(np$norm(matrix(0, 3, 0), -1), "zero-size") &&
+    errors_with(np$norm(matrix(0, 0, 3), 2), "spectral")
+})

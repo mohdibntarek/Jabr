@@ -26,7 +26,7 @@ print(F.reconstruct())      # L @ L.H
 | `CholeskyFactor(a, uplo="U", check=True)` | `A = L @ L.H` | input triangle `U`/`L` (always Hermitian), `check` |
 | `LDLTFactor(a, uplo="U", pivot=True, hermitian=None, check=True)` | `A[p, p] = L @ D @ L.H` | `pivot=True` is Bunch–Kaufman (1×1/2×2); `hermitian` defaults to true for complex input; `pivot=False` is unpivoted |
 | `LUFactor(a, check=True)` | `A[p, :] = L @ U` | partial pivoting |
-| `QRFactor(a, pivot=False, full=False)` | `A[:, p] = Q @ R` | optional Buser–Golub column pivoting |
+| `QRFactor(a, pivot=False, full=False)` | `A[:, p] = Q @ R` | optional Buser–Golub column pivoting; `full=True` gives an `m × m` `Q` and an `m × n` `R` (zero rows below `min(m, n)`) |
 | `LQFactor(a)` | `A = L @ Q` | computed from the QR of `A.H` |
 | `TriangularFactor(view)` | `A = view` | returned by `factorize` for triangular/packed-triangular views |
 | `EigenFactor(a, uplo="U", hermitian=None, vectors=True)` | `A @ V = V @ diag(w)` | Hermitian solver (real ascending `w`, orthonormal `V`) for `Symmetric`/`Hermitian`/packed views or `hermitian=True`; general solver (complex eigenpairs) otherwise |
@@ -91,7 +91,7 @@ complex symmetric input with `hermitian=False`).
 | Function | Result / convention |
 |---|---|
 | `jabr.cholesky(a, lower=True, uplo="U", ...)` | Lower factor `L` (or upper `U = L.H` with `lower=False`). |
-| `jabr.qr(a, mode="reduced", pivot=False, ...)` | `(Q, R)` (`mode='reduced'`, `'complete'`, or just `R` with `mode='r'`); with `pivot=True` returns `(Q, R, p)` where `p` is 0-based and `a[:, p] == Q @ R`. |
+| `jabr.qr(a, mode="reduced", pivot=False, ...)` | `(Q, R)` (`mode='reduced'`, `'complete'`, or just `R` with `mode='r'`); with `pivot=True` returns `(Q, R, p)` (`(R, p)` for `mode='r'`) where `p` is 0-based and `a[:, p] == Q @ R`. |
 | `jabr.lu(a, ...)` | `(P, L, U)` with `a == P @ L @ U`. |
 | `jabr.ldlt(a, ...)` / `jabr.ldl(a, lower=True, ...)` | `(L, D, p)` with `a[p, p] == L @ D @ L.H` and 0-based `p`. |
 | `jabr.lq(a, ...)` | `(L, Q)` with `a == L @ Q`. |
@@ -119,10 +119,13 @@ assert np.allclose(Q @ R, A[:, p])       # p is 0-based
 P, L, U = jabr.lu(A)
 assert np.allclose(P @ L @ U, A)
 
-F = jabr.QRFactor(A, pivot=True)
-b = np.array([1.0, 2.0])
-x = F.solve(b)                           # least-squares solution
-assert x.shape == (3,)
+F = jabr.QRFactor(A.T, pivot=True)       # tall: QR solves need rows >= cols
+x = F.solve(np.array([1.0, 2.0, 3.0]))   # least-squares solution
+assert x.shape == (2,)
+
+F = jabr.LQFactor(A)                     # wide: LQ gives the minimum-norm solution
+x = F.solve(np.array([1.0, 2.0]))
+assert x.shape == (3,) and np.allclose(A @ x, [1.0, 2.0])
 ```
 
 ## Eigenvalues and singular values

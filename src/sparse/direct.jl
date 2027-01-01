@@ -2334,12 +2334,13 @@ solution. The factor is of `A[:, q]` where `q = Jabr.perm(F)`; if an explicit
 exactly for every backend (including `:dense`, `:simplicial`, `:multifrontal`,
 `:supernodal`, and `:rank_revealing`).
 
-For a **wide** matrix (`m < n`) the QR of `Aᵀ` (equivalently the LQ of `A`) is
-returned as a `WideQrFactor`: `(A[:,q])ᵀ = Q * R` with `Q` `n×m` orthonormal and
+For a **wide** matrix (`m < n`) the QR of `Aᴴ` (equivalently the LQ of `A`) is
+returned as a `WideQrFactor`: `(A[:,q])ᴴ = Q * R` (the conjugate transpose; `ᵀ`
+for real `A`) with `Q` `n×m` orthonormal and
 `R` `m×m` upper-triangular, and `F \\ b` computes the minimum-norm least-squares
 solution (`A⁺ b`). The same `method`/`ordering`/`perm`/`rtol`/`full` keywords
 apply (`:colamd` is treated as `:natural`, since a column reordering of `A` does
-not change the thin `R` of the QR of `Aᵀ`); explicit `perm` is a column
+not change the thin `R` of the QR of `Aᴴ`); explicit `perm` is a column
 permutation of `A` (length `n`, `q == perm(F)`), and `pivot = :rank_revealing`
 is not supported for wide input (use `rtol`).
 

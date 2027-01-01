@@ -70,6 +70,17 @@ public final class TestJabr {
                 throw new java.io.UncheckedIOException(e);
             }
         }
+        // Shapes whose element or byte count overflows are rejected before
+        // allocating (issue #177): 1517889155 * 1519111591 * 8 wraps to 13224.
+        for (int[] shape : new int[][] {{1517889155, 1519111591}, {65536, 65536}, {-1, 2}, {2, -1}}) {
+            try {
+                new Matrix(shape[0], shape[1]);
+                check(false, "oversized/negative Matrix shape accepted: " + shape[0] + "x" + shape[1]);
+            } catch (IllegalArgumentException e) {
+                check(e.getMessage().contains(shape[0] + "x" + shape[1]), "shape overflow message");
+            }
+        }
+        check(Matrix.zeros(0, 1 << 30).size() == 0, "empty matrix with a huge dimension");
         Workspace ws = new Workspace(2);
         try {
             Matrix a = Matrix.array(new double[][] {{1, 2, 3}, {4, 5, 6}});

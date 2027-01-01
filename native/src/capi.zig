@@ -113,14 +113,11 @@ fn Api(comptime T: type) type {
         }
 
         /// Whether a `rows x cols` descriptor with leading dimension `ld`
-        /// spans an addressable byte range. A too-small `ld` is left to the
+        /// spans an addressable byte range, zero-extent descriptors included
+        /// (see `matrix.descriptorFits`). A too-small `ld` is left to the
         /// kernels, which report it as a dimension mismatch.
         fn spanFits(comptime E: type, rows: usize, cols: usize, ld: usize, lay: jabr.Layout) bool {
-            const inner = if (lay == .row_major) cols else rows;
-            if (rows == 0 or cols == 0 or ld < inner) return true;
-            const len = jabr.matrix.requiredLen(rows, cols, ld, lay) catch return false;
-            const bytes = std.math.mul(usize, len, @sizeOf(E)) catch return false;
-            return bytes <= std.math.maxInt(isize);
+            return jabr.matrix.descriptorFits(E, rows, cols, ld, lay);
         }
 
         fn ref(m: ?*const Mat) ?B.MatRef {
@@ -241,6 +238,10 @@ fn Api(comptime T: type) type {
             const d = v orelse return null;
             if (d.len == 0) return .{ .data = &.{}, .len = 0, .inc = if (d.inc == 0) 1 else d.inc };
             const p: [*]T = @ptrCast(@alignCast(d.data orelse return null));
+            // The strided byte span must be addressable, not merely fit
+            // `usize`: a huge |inc| (PTRDIFF_MIN included) would otherwise
+            // index past the buffer or wrap the address.
+            if (!V12.Vec.spanFits(d.len, d.inc)) return null;
             const span = V12.Vec.spanLen(d.len, d.inc) catch return null;
             return .{ .data = p[0..span], .len = d.len, .inc = d.inc };
         }
@@ -255,9 +256,8 @@ fn Api(comptime T: type) type {
             return .{ .band = .{ .ab = mut(ab) orelse return null, .m = m, .kl = kl, .ku = ku } };
         }
         fn pack(ap: ?*anyopaque, n: usize, upper: c_int) ?V12.Storage {
-            const np1 = std.math.add(usize, n, 1) catch return null;
-            const len = (std.math.mul(usize, n, np1) catch return null) / 2;
-            _ = std.math.mul(usize, len, @sizeOf(T)) catch return null;
+            if (!jabr.matrix.packedFits(T, n)) return null;
+            const len = jabr.packedLen(n) catch return null;
             if (len == 0) return .{ .pack = .{ .data = &.{}, .n = n, .upper = upper != 0 } };
             const p: [*]T = @ptrCast(@alignCast(ap orelse return null));
             return .{ .pack = .{ .data = p[0..len], .n = n, .upper = upper != 0 } };
@@ -627,6 +627,9 @@ fn Api(comptime T: type) type {
         fn sparseView(a: ?*const SparseCsc) ?sparse_mod.SparseMatrixView(T) {
             const d = a orelse return null;
             if (d.cols > std.math.maxInt(usize) - 1) return null;
+            if (!jabr.matrix.fitsAddressSpace(usize, d.cols + 1) or
+                !jabr.matrix.fitsAddressSpace(usize, d.nnz) or
+                !jabr.matrix.fitsAddressSpace(T, d.nnz)) return null;
             const cp_ptr = d.colptr orelse return null;
             const cp = cp_ptr[0 .. d.cols + 1];
             const rv: []const usize = if (d.nnz == 0)

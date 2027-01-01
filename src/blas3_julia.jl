@@ -6258,8 +6258,9 @@ function _gemm_update!(
             # kc * align_up(nj, _bpnr) <= KCPT * bcols (bcols is a multiple
             # of `_upd_nr(T) == _bpnr(T)`); nt > 1 callers pass the whole
             # `_b_need`-sized buffer.
-            # Zig's `gemmUpdate` keeps the packed core, so Julia/Zig TRSM and
-            # TRMM agree to rounding, not bitwise.
+            # Zig's `gemmUpdate` takes the same packed-B/direct-A path for
+            # non-transposed updates (splitting K to fit its slot), so
+            # Julia/Zig TRSM and TRMM agree to rounding, not bitwise.
             _gemm_bpack_direct_a!(ctx, nt)
         else
             _gemm_packed_core!(ctx, nt, false)

@@ -8,8 +8,21 @@
   x
 }
 
+# Empty reductions follow NumPy 2: a max over nonnegative values starts at 0,
+# a min over nothing has no identity and raises.
+.np_max0 <- function(x) max(c(0, x))
+.np_min1 <- function(x) {
+  if (length(x) == 0L) {
+    stop("zero-size array to reduction operation minimum which has no identity",
+      call. = FALSE
+    )
+  }
+  min(x)
+}
+
 .np_norm_vec <- function(v, ord = NULL) {
-  if (length(v) == 0L) {
+  if (length(v) == 0L && (is.null(ord) || identical(ord, 2) ||
+    identical(ord, 2L) || identical(ord, "fro") || identical(ord, "f"))) {
     return(0)
   }
   if (is.null(ord) || identical(ord, 2) || identical(ord, 2L) ||
@@ -24,17 +37,17 @@
       return(sum(v != 0))
     }
     if (is.infinite(ord)) {
-      return(if (ord > 0) max(abs(v)) else min(abs(v)))
+      return(if (ord > 0) .np_max0(abs(v)) else .np_min1(abs(v)))
     }
     return(sum(abs(v)^ord)^(1 / ord))
   }
   if (identical(ord, "inf") || identical(ord, "Inf") ||
     identical(ord, Inf)) {
-    return(max(abs(v)))
+    return(.np_max0(abs(v)))
   }
   if (identical(ord, "-inf") || identical(ord, "-Inf") ||
     identical(ord, -Inf)) {
-    return(min(abs(v)))
+    return(.np_min1(abs(v)))
   }
   stop(sprintf("unsupported vector norm order %s", deparse(ord)),
     call. = FALSE
@@ -44,13 +57,15 @@
 .np_norm <- function(x, ord = NULL, axis = NULL, keepdims = FALSE) {
   if (is.matrix(x) && length(dim(x)) == 2L) {
     if (!is.null(axis)) {
-      if (!is.numeric(axis) || length(axis) != 1L || !(axis %in% c(0L, 1L))) {
-        stop("axis must be 0 or 1", call. = FALSE)
+      if (!is.numeric(axis) || length(axis) != 1L ||
+        !(axis %in% c(0L, 1L, -1L, -2L))) {
+        stop("axis must be 0, 1, -1 or -2", call. = FALSE)
       }
+      if (axis < 0) axis <- axis + 2L
       a <- .jabr_as_matrix(x, NULL, "x")
+      # Norms are real (double) also for complex input, as NumPy.
       if (axis == 0L) {
         out <- numeric(ncol(a))
-        if (is.complex(a)) out <- complex(length.out = ncol(a))
         for (j in seq_len(ncol(a))) out[j] <- .np_norm_vec(a[, j], ord)
         if (isTRUE(keepdims)) {
           return(matrix(out, nrow = 1L, ncol = ncol(a)))
@@ -58,12 +73,15 @@
         return(out)
       }
       out <- numeric(nrow(a))
-      if (is.complex(a)) out <- complex(length.out = nrow(a))
       for (i in seq_len(nrow(a))) out[i] <- .np_norm_vec(a[i, ], ord)
       if (isTRUE(keepdims)) {
         return(matrix(out, nrow = nrow(a), ncol = 1L))
       }
       return(out)
+    }
+    # keepdims without axis keeps both reduced axes: a 1 x 1 matrix.
+    if (isTRUE(keepdims)) {
+      return(matrix(.np_norm(x, ord, NULL, FALSE), 1L, 1L))
     }
     if (is.null(ord) || identical(ord, "fro") || identical(ord, "f") ||
       identical(ord, "F")) {
@@ -79,7 +97,6 @@
         identical(ord, -2L)) {
         stop("spectral norm (ord = 2/-2) of an empty matrix", call. = FALSE)
       }
-      return(0)
     }
     if (identical(ord, "nuc")) {
       return(sum(jabr_svdvals(a)))
@@ -92,25 +109,31 @@
       return(s[length(s)])
     }
     if (identical(ord, 1) || identical(ord, 1L)) {
-      return(max(colSums(abs(a))))
+      return(.np_max0(colSums(abs(a))))
     }
     if (identical(ord, -1) || identical(ord, -1L)) {
-      return(min(colSums(abs(a))))
+      return(.np_min1(colSums(abs(a))))
     }
     if (identical(ord, Inf)) {
-      return(max(rowSums(abs(a))))
+      return(.np_max0(rowSums(abs(a))))
     }
     if (identical(ord, -Inf)) {
-      return(min(rowSums(abs(a))))
+      return(.np_min1(rowSums(abs(a))))
     }
     stop(sprintf("unsupported matrix norm order %s", deparse(ord)),
       call. = FALSE
     )
   }
+  if (!is.null(axis) && (!is.numeric(axis) || length(axis) != 1L ||
+    !(axis %in% c(0L, -1L)))) {
+    stop("axis must be 0 or -1 for a vector", call. = FALSE)
+  }
   v <- .jabr_as_flat(x, NULL, "x")
   attributes(v) <- NULL
   value <- .np_norm_vec(v, ord)
-  if (isTRUE(keepdims) && !is.null(axis)) {
+  # keepdims retains the reduced axis also without axis; R vectors cannot
+  # carry it, so the result is a 1 x 1 matrix.
+  if (isTRUE(keepdims)) {
     return(matrix(value, 1L, 1L))
   }
   value
@@ -396,17 +419,9 @@ np_qr <- function(a, mode = "reduced", pivot = FALSE) {
   if (mode == "raw") {
     return(list(h = F$factors, tau = F$tau))
   }
-  m <- nrow(a)
-  n <- ncol(a)
-  k <- min(m, n)
   R <- F$R
-  if (mode == "complete" && m > n) {
-    Rfull <- .jabr_zero_matrix(F$type, m, n)
-    if (k > 0L) Rfull[seq_len(k), ] <- R
-    R <- Rfull
-  }
   if (mode == "r") {
-    return(R)
+    return(if (isTRUE(pivot)) list(R = R, p = F$p) else R)
   }
   if (isTRUE(pivot)) {
     return(list(Q = F$Q, R = R, p = F$p))

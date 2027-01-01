@@ -1700,10 +1700,8 @@ pub const SolveError = error{
     DimensionMismatch,
     /// Empty RHS (length 0 or a zero-column batch).
     EmptyRhs,
-    /// The RHS has norm zero; the solve would be trivially zero.
-    ZeroRhsNorm,
-    /// The RHS norm is not finite (NaN/Inf entries or overflow).
-    BadRhsNorm,
+    /// The RHS has a NaN or infinite entry.
+    NonFiniteRhs,
     /// A zero/non-finite pivot makes the factor unsolvable.
     SingularFactor,
     /// The caller-provided scratch is shorter than the factor dimension.
@@ -1716,40 +1714,35 @@ pub const SolveError = error{
     OutOfMemory,
 };
 
-/// Reject dimension errors, empty batches and a zero/NaN/Inf RHS before a
-/// kernel touches the factor. One vectorized pass, `O(n)`.
+/// Reject empty batches and NaN/Inf RHS entries before a kernel touches the
+/// factor. A zero, tiny or huge finite RHS is valid (a zero RHS solves to
+/// zero); validity is decided per element, never from an (under/overflowing)
+/// norm. One vectorized pass, `O(n)`.
 pub inline fn checkRhs(b: []const Real) SolveError!void {
     if (b.len == 0) return error.EmptyRhs;
+    // `v - v` is exactly 0 for every finite `v` and NaN for NaN/Inf, so the
+    // accumulators stay 0 unless some entry is non-finite. No products are
+    // formed, so nothing can overflow or underflow.
     const V = @Vector(4, Real);
     var acc0: V = @splat(0.0);
     var acc1: V = @splat(0.0);
-    var acc2: V = @splat(0.0);
-    var acc3: V = @splat(0.0);
     var i: usize = 0;
-    while (i + 16 <= b.len) : (i += 16) {
+    while (i + 8 <= b.len) : (i += 8) {
         const v0: V = b[i..][0..4].*;
         const v1: V = b[i + 4 ..][0..4].*;
-        const v2: V = b[i + 8 ..][0..4].*;
-        const v3: V = b[i + 12 ..][0..4].*;
-        acc0 = @mulAdd(V, v0, v0, acc0);
-        acc1 = @mulAdd(V, v1, v1, acc1);
-        acc2 = @mulAdd(V, v2, v2, acc2);
-        acc3 = @mulAdd(V, v3, v3, acc3);
+        acc0 += v0 - v0;
+        acc1 += v1 - v1;
     }
     while (i + 4 <= b.len) : (i += 4) {
         const v: V = b[i..][0..4].*;
-        acc0 = @mulAdd(V, v, v, acc0);
+        acc0 += v - v;
     }
-    const sumv = (acc0 + acc1) + (acc2 + acc3);
-    var nrm2: Real = @reduce(.Add, sumv);
+    var acc: Real = @reduce(.Add, acc0 + acc1);
     while (i < b.len) : (i += 1) {
         const v = b[i];
-        nrm2 += v * v;
+        acc += v - v;
     }
-    // Any NaN or infinite input propagates into the squared norm, so the
-    // finiteness check below covers per-element non-finite validation too.
-    if (!std.math.isFinite(nrm2)) return error.BadRhsNorm;
-    if (nrm2 == 0) return error.ZeroRhsNorm;
+    if (acc != 0) return error.NonFiniteRhs;
 }
 
 /// Retained thread-local solve workspace (1-based length n+1). Reused across
@@ -1875,7 +1868,7 @@ fn nextPermEpoch(stamp: []u32) u32 {
 /// singular/non-finite values. The O(nnz) element-bound scan is intentionally
 /// omitted: factors produced by `factorize` have valid Li entries by
 /// construction, while all solve-time error semantics (DimensionMismatch,
-/// ZeroRhsNorm, BadRhsNorm, SingularFactor, BadWorkspace, and metadata
+/// NonFiniteRhs, SingularFactor, BadWorkspace, and metadata
 /// BadFactor checks) are preserved.
 fn checkFactorTyped(comptime IT: type, f: *const FactorType(IT)) SolveError!void {
     if (f.n == 0) return error.EmptyRhs;
@@ -3599,7 +3592,56 @@ test "solve: in-place b/x alias matches separate output" {
     for (x, y) |a, c| try testing.expectApproxEqAbs(a, c, 1e-12);
 }
 
-test "solve: errors (dimension, zero RHS, empty batch, singular)" {
+/// Test helper: `solve(scale * b0)` must equal `scale * x0` (relative to
+/// `|scale|`), where `x0 = solve(b0)`; `scale == 0` must give exactly zero.
+pub fn expectScaledSolution(x0: []const Real, x: []const Real, scale: Real) !void {
+    for (x0, x) |a, c| {
+        if (scale == 0) {
+            try testing.expectEqual(@as(Real, 0), c);
+        } else {
+            try testing.expect(std.math.isFinite(c));
+            try testing.expectApproxEqAbs(a, c / scale, 1e-12);
+        }
+    }
+}
+
+test "solve: zero, tiny and huge finite RHS are valid (#154)" {
+    const allocator = testing.allocator;
+    var m = try matrices.buildLap2d(allocator, 4);
+    defer m.deinit(allocator);
+    var sym = try symbolic.symbolic(allocator, &m);
+    defer sym.deinit(allocator);
+    const n: usize = @intCast(m.n);
+    const b0 = try allocator.alloc(Real, n);
+    defer allocator.free(b0);
+    fillDeterministicX(b0);
+    const x0 = try allocator.alloc(Real, n);
+    defer allocator.free(x0);
+    const b = try allocator.alloc(Real, 2 * n);
+    defer allocator.free(b);
+    const x = try allocator.alloc(Real, 2 * n);
+    defer allocator.free(x);
+    const scales = [_]Real{ 0.0, 1e-300, 1e300 };
+    for ([_]Style{ .chol, .ldlt }) |style| {
+        var f = try factorize(allocator, &m, &sym, .{ .style = style });
+        defer f.deinit(allocator);
+        try solveInto(&f, b0, x0);
+        for (scales) |scale| {
+            for (b[0..n], b0) |*d, v| d.* = scale * v;
+            @memset(x, std.math.nan(Real));
+            try solveInto(&f, b[0..n], x[0..n]);
+            try expectScaledSolution(x0, x[0..n], scale);
+            // Multi-RHS: a zero column next to a scaled column.
+            @memset(b[n..], 0);
+            @memset(x, std.math.nan(Real));
+            try solveManyInto(&f, b, 2, x);
+            try expectScaledSolution(x0, x[0..n], scale);
+            try expectScaledSolution(x0, x[n..], 0);
+        }
+    }
+}
+
+test "solve: errors (dimension, non-finite RHS, empty batch, singular)" {
     const allocator = testing.allocator;
     var m = try matrices.buildLap2d(allocator, 3);
     defer m.deinit(allocator);
@@ -3616,11 +3658,15 @@ test "solve: errors (dimension, zero RHS, empty batch, singular)" {
 
     try testing.expectError(error.DimensionMismatch, solveInto(&f, b[0 .. n - 1], x));
     try testing.expectError(error.DimensionMismatch, solveInto(&f, b, x[0 .. n - 1]));
-    @memset(b, 0);
-    try testing.expectError(error.ZeroRhsNorm, solveInto(&f, b, x));
     try testing.expectError(error.EmptyRhs, solveManyInto(&f, b, 0, x));
     b[0] = std.math.inf(Real);
-    try testing.expectError(error.BadRhsNorm, solveInto(&f, b, x));
+    try testing.expectError(error.NonFiniteRhs, solveInto(&f, b, x));
+    b[0] = -std.math.inf(Real);
+    try testing.expectError(error.NonFiniteRhs, solveInto(&f, b, x));
+    fillDeterministicX(b);
+    b[n - 1] = std.math.nan(Real);
+    try testing.expectError(error.NonFiniteRhs, solveInto(&f, b, x));
+    try testing.expectError(error.NonFiniteRhs, solveManyInto(&f, b, 1, x));
 
     // Zero pivot with check=false -> SingularFactor before any division.
     var m2 = try matrices.buildLap2d(allocator, 3);

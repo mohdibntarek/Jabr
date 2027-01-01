@@ -38,13 +38,13 @@ template <typename T> inline Matrix<T> eye(typename Matrix<T>::Index n) {
 template <typename T>
 inline Matrix<T> array(const std::vector<T>& data, typename Matrix<T>::Index rows,
                        typename Matrix<T>::Index cols) {
-    if (static_cast<typename Matrix<T>::Index>(data.size()) != rows * cols) {
+    // The constructor validates the shape (negative dimensions, overflowing
+    // rows * cols) before anything multiplies rows by cols.
+    Matrix<T> out(rows, cols);
+    if (data.size() != static_cast<std::size_t>(out.size())) {
         throw std::invalid_argument("jabr: data length does not match matrix shape");
     }
-    Matrix<T> out(rows, cols);
-    for (typename Matrix<T>::Index i = 0; i < rows * cols; ++i) {
-        out.data()[i] = data[static_cast<std::size_t>(i)];
-    }
+    std::copy(data.begin(), data.end(), out.data());
     return out;
 }
 

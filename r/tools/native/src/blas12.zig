@@ -108,6 +108,11 @@ pub fn Blas12(comptime T: type) type {
         inline fn re(v: T) R {
             return if (is_cplx) v.re else v;
         }
+        /// Whether `v` has a zero imaginary part (always true for reals).
+        inline fn hasZeroImag(v: T) bool {
+            if (!is_cplx) return true;
+            return v.im == 0;
+        }
         /// |v| without overflow.
         fn absT(v: T) R {
             if (!is_cplx) return @abs(v);
@@ -741,10 +746,12 @@ pub fn Blas12(comptime T: type) type {
         }
 
         /// Symmetric rank-1 update `A = alpha*x*xᵀ + A`, or Hermitian
-        /// `A = re(alpha)*x*xᴴ + A` (real diagonal kept), on triangle `upper`
-        /// of a dense or packed `A`.
+        /// `A = alpha*x*xᴴ + A` (real diagonal kept), on triangle `upper`
+        /// of a dense or packed `A`. A Hermitian update needs a real
+        /// `alpha` (BLAS HER/HPR); a nonzero imaginary part is
+        /// `error.InvalidArgument` rather than silently dropped.
         pub fn syr(a: Storage, upper: bool, herm: bool, x: ConstVec, alpha: T) Error!void {
-            return syr2Impl(a, upper, herm, x, null, if (herm) ops.realPart(alpha) else alpha);
+            return syr2Impl(a, upper, herm, x, null, alpha);
         }
 
         /// Rank-2 update `A = alpha*x*yᵀ + alpha*y*xᵀ + A`, or Hermitian
@@ -767,6 +774,8 @@ pub fn Blas12(comptime T: type) type {
         fn syr2Impl2(a: Storage, upper: bool, herm: bool, x: ConstVec, y: ?ConstVec, alpha: T, conj_v: bool) Error!void {
             if (a == .band) return error.InvalidArgument;
             if (a == .pack and a.pack.upper != upper) return error.InvalidArgument;
+            // A Hermitian rank-1 update is only Hermitian for a real alpha.
+            if (herm and y == null and !hasZeroImag(alpha)) return error.InvalidArgument;
             try checkVec(x);
             if (y) |yy| try checkVec(yy);
             const Ctx = struct {
@@ -948,6 +957,19 @@ pub fn Blas12(comptime T: type) type {
             const n = if (left) x.rows else x.cols;
             if (a.rows() != n or a.cols() != n) return error.DimensionMismatch;
             _ = try mat.requiredLen(x.rows, x.cols, x.ld, x.layout);
+            if (a == .pack and a.pack.upper != upper) return error.InvalidArgument;
+            // BLAS TRSM/TRMM: alpha == 0 zero-fills X without reading T or X
+            // (scaling would turn NaN/Inf entries, or a solve against a zero
+            // diagonal, into NaN).
+            if (ops.isZero(alpha)) {
+                var j: usize = 0;
+                while (j < x.cols) : (j += 1) {
+                    const col = colOf(x, j);
+                    var i: usize = 0;
+                    while (i < col.len) : (i += 1) col.set(i, ops.zero());
+                }
+                return;
+            }
             // Right side: rows of X times op(T) = (op(T)ᵀ * rowᵀ)ᵀ.
             const t2 = if (left) tr else !tr;
             const count = if (left) x.cols else x.rows;

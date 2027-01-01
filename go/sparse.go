@@ -221,6 +221,26 @@ func (s *SparseCSC[T]) MulVec(x []T) ([]T, error) {
 	return y, nil
 }
 
+// pinnedDesc pins the non-empty ColPtr, RowVal and Values slices with pin
+// and returns their C descriptor. The descriptor carries the addresses as
+// uintptr, which does not follow its object: without pinning (which also
+// moves a stack-allocated slice to the heap) stack growth between building
+// the descriptor and the C call could leave libjabr with stale addresses.
+// The caller must keep the pins until the C call returns, then pin.Unpin().
+func (s *SparseCSC[T]) pinnedDesc(pin *runtime.Pinner) sparseCSCDesc {
+	if len(s.Values) > 0 {
+		pin.Pin(&s.Values[0])
+	}
+	if len(s.ColPtr) > 0 {
+		pin.Pin(&s.ColPtr[0])
+	}
+	if len(s.RowVal) > 0 {
+		pin.Pin(&s.RowVal[0])
+	}
+	return s.desc()
+}
+
+// desc builds the C descriptor without pinning; use pinnedDesc for C calls.
 func (s *SparseCSC[T]) desc() sparseCSCDesc {
 	var data, colptr, rowval uintptr
 	if len(s.Values) > 0 {
@@ -675,12 +695,11 @@ func (ws *Workspace[T]) SparseCholeskyWith(a *SparseCSC[T], opts SparseCholeskyO
 	if a.Rows != a.Cols {
 		return nil, dimError(op, "input must be square, got %dx%d", a.Rows, a.Cols)
 	}
-	desc := a.desc()
+	var pin runtime.Pinner
+	desc := a.pinnedDesc(&pin)
 	status, out, info := cSparseCholeskyFactor(tag, &desc, !opts.NoCheck)
+	pin.Unpin()
 	runtime.KeepAlive(a)
-	runtime.KeepAlive(a.ColPtr)
-	runtime.KeepAlive(a.RowVal)
-	runtime.KeepAlive(a.Values)
 	h, err := sparseHandleFromResult[T](op, tag, out, info, a.Rows, a.Cols, status)
 	if err != nil {
 		return nil, err
@@ -698,12 +717,11 @@ func (ws *Workspace[T]) SparseLDLT(a *SparseCSC[T]) (*SparseLDLTFactor[T], error
 	if a.Rows != a.Cols {
 		return nil, dimError(op, "input must be square, got %dx%d", a.Rows, a.Cols)
 	}
-	desc := a.desc()
+	var pin runtime.Pinner
+	desc := a.pinnedDesc(&pin)
 	status, out, info := cSparseLDLTFactor(tag, &desc)
+	pin.Unpin()
 	runtime.KeepAlive(a)
-	runtime.KeepAlive(a.ColPtr)
-	runtime.KeepAlive(a.RowVal)
-	runtime.KeepAlive(a.Values)
 	h, err := sparseHandleFromResult[T](op, tag, out, info, a.Rows, a.Cols, status)
 	if err != nil {
 		return nil, err
@@ -721,12 +739,11 @@ func (ws *Workspace[T]) SparseLU(a *SparseCSC[T]) (*SparseLUFactor[T], error) {
 	if a.Rows != a.Cols {
 		return nil, dimError(op, "input must be square, got %dx%d", a.Rows, a.Cols)
 	}
-	desc := a.desc()
+	var pin runtime.Pinner
+	desc := a.pinnedDesc(&pin)
 	status, out, info := cSparseLUFactor(tag, &desc)
+	pin.Unpin()
 	runtime.KeepAlive(a)
-	runtime.KeepAlive(a.ColPtr)
-	runtime.KeepAlive(a.RowVal)
-	runtime.KeepAlive(a.Values)
 	h, err := sparseHandleFromResult[T](op, tag, out, info, a.Rows, a.Cols, status)
 	if err != nil {
 		return nil, err
@@ -744,12 +761,11 @@ func (ws *Workspace[T]) SparseQR(a *SparseCSC[T]) (*SparseQRFactor[T], error) {
 	if a.Rows < a.Cols {
 		return nil, dimError(op, "QR requires rows >= cols, got %dx%d", a.Rows, a.Cols)
 	}
-	desc := a.desc()
+	var pin runtime.Pinner
+	desc := a.pinnedDesc(&pin)
 	status, out, info := cSparseQRFactor(tag, &desc)
+	pin.Unpin()
 	runtime.KeepAlive(a)
-	runtime.KeepAlive(a.ColPtr)
-	runtime.KeepAlive(a.RowVal)
-	runtime.KeepAlive(a.Values)
 	h, err := sparseHandleFromResult[T](op, tag, out, info, a.Rows, a.Cols, status)
 	if err != nil {
 		return nil, err

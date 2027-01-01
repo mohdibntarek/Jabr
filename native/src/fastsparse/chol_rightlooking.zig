@@ -3655,7 +3655,7 @@ test "rightlooking solve: bitwise vs simplicial when factors match (diagonal)" {
     }
 }
 
-test "rightlooking solve: errors (dimension, zero RHS, empty batch, singular)" {
+test "rightlooking solve: errors (dimension, non-finite RHS, empty batch, singular)" {
     const allocator = testing.allocator;
     var m = try matrices.buildLap2d(allocator, 3);
     defer m.deinit(allocator);
@@ -3672,8 +3672,25 @@ test "rightlooking solve: errors (dimension, zero RHS, empty batch, singular)" {
 
     try testing.expectError(error.DimensionMismatch, solveInto(&f, b[0 .. n - 1], x, work));
     try testing.expectError(error.BadWorkspace, solveInto(&f, b, x, work[0 .. n - 1]));
-    @memset(b, 0);
-    try testing.expectError(error.ZeroRhsNorm, solveInto(&f, b, x, work));
+    // Zero, tiny and huge finite RHS are valid (#154); NaN/Inf are not.
+    const b0 = try allocator.dupe(Real, b);
+    defer allocator.free(b0);
+    const x0 = try allocator.alloc(Real, n);
+    defer allocator.free(x0);
+    try solveInto(&f, b0, x0, work);
+    for ([_]Real{ 0.0, 1e-300, 1e300 }) |scale| {
+        for (b, b0) |*d, v| d.* = scale * v;
+        @memset(x, std.math.nan(Real));
+        try solveInto(&f, b, x, work);
+        try chol.expectScaledSolution(x0, x, scale);
+        @memset(x, std.math.nan(Real));
+        try solveManyInto(&f, b, 1, x, work);
+        try chol.expectScaledSolution(x0, x, scale);
+    }
+    b[n - 1] = std.math.nan(Real);
+    try testing.expectError(error.NonFiniteRhs, solveInto(&f, b, x, work));
+    b[n - 1] = std.math.inf(Real);
+    try testing.expectError(error.NonFiniteRhs, solveManyInto(&f, b, 1, x, work));
     try testing.expectError(error.EmptyRhs, solveManyInto(&f, b, 0, x, work));
 
     var sing = try matrices.buildLap2d(allocator, 3);

@@ -639,7 +639,7 @@ def _vector_norm_axis(arr, ord, axis, keepdims):
     elif ord == 1:
         value = np.sum(absx, axis=axis, keepdims=keepdims)
     elif ord == np.inf:
-        value = np.max(absx, axis=axis, keepdims=keepdims)
+        value = np.max(absx, axis=axis, keepdims=keepdims, initial=0)
     elif ord == -np.inf:
         value = np.min(absx, axis=axis, keepdims=keepdims)
     elif ord == 0:
@@ -661,9 +661,11 @@ def _matrix_norm_axis(arr, ord, axis, keepdims):
             raise ValueError(f"invalid matrix norm axis {axis!r}")
         # 1-norms sum over rows (axis a0) then reduce columns; inf-norms the reverse.
         inner, outer = (a0, a1) if ord in (1, -1) else (a1, a0)
-        reduce = np.max if ord in (1, np.inf) else np.min
         sums = np.sum(np.abs(arr), axis=inner, keepdims=True)
-        value = reduce(sums, axis=outer, keepdims=True)
+        if ord in (1, np.inf):
+            value = np.max(sums, axis=outer, keepdims=True, initial=0)
+        else:
+            value = np.min(sums, axis=outer, keepdims=True)
         if not keepdims:
             value = np.squeeze(value, axis=(a0, a1))
     elif ord in (2, -2, "nuc"):
@@ -732,7 +734,7 @@ def norm(x, ord=None, axis=None, keepdims=False):
         value = np.abs(arr)
         return value if keepdims else value.item()
     if arr.ndim == 1:
-        if arr.size == 0:
+        if arr.size == 0 and ord in (None, 2):
             value = np.asarray(0.0, dtype=arr.real.dtype)
         elif ord in (None, 2):
             dt, [aa] = prepare_operands(arr)
@@ -758,14 +760,16 @@ def norm(x, ord=None, axis=None, keepdims=False):
                 rows = np.array([_capi.nrm2(ws, row) for row in src])
                 rdt = np.dtype(rows.dtype)
                 value = _capi.nrm2(resolve_workspace(None, rdt), rows)
+        # Empty inputs follow NumPy 2: a max over nonnegative values starts
+        # at 0, while a min over an empty axis raises (no identity).
         elif ord == 1:
-            value = np.max(np.sum(np.abs(arr), axis=0)) if arr.size else 0.0
+            value = np.max(np.sum(np.abs(arr), axis=0), initial=0)
         elif ord == -1:
-            value = np.min(np.sum(np.abs(arr), axis=0)) if arr.size else 0.0
+            value = np.min(np.sum(np.abs(arr), axis=0))
         elif ord == np.inf:
-            value = np.max(np.sum(np.abs(arr), axis=1)) if arr.size else 0.0
+            value = np.max(np.sum(np.abs(arr), axis=1), initial=0)
         elif ord == -np.inf:
-            value = np.min(np.sum(np.abs(arr), axis=1)) if arr.size else 0.0
+            value = np.min(np.sum(np.abs(arr), axis=1))
         elif ord in (2, -2, "nuc"):
             value = _svd_norm(arr, ord)
         else:
@@ -935,6 +939,7 @@ def solve(
     from .structured import is_structured, triangular_like
 
     parse_op(trans)
+    _check_assume_a(assume_a)
     if is_structured(a):
         if triangular_like(a):
             return _structured_triangular_solve(
@@ -1033,6 +1038,10 @@ def _write_result(target_obj, result, inplace=None):
     """Write ``result`` into ``target_obj``; ``inplace`` names the operation
     when the target is the overwritten input (``out=None``), which must then
     already have the result's dtype instead of being silently narrowed."""
+    if inplace is not None and isinstance(target_obj, (list, tuple)):
+        # A list has no storage to update: return a new array at the result
+        # (possibly promoted) dtype.
+        return result_array(np.array(result, order="C"))
     dest = to_numpy(target_obj)
     if dest is None:
         raise TypeError("output cannot be None")
@@ -1107,7 +1116,7 @@ def ldiv(
     F = LUFactor(aa, threads=threads, workspace=ws, dtype=dt)
     result = F.solve(bb, trans=trans, threads=threads, workspace=ws)
     if alpha != 1:
-        result = np.asarray(result, dtype=dt) * dt.type(alpha)
+        result = _scale_by(result, alpha)
     return _write_result(target, result, inplace)
 
 
@@ -1146,7 +1155,13 @@ def rdiv(
     if x_np.ndim not in (1, 2):
         raise ValueError("x must be a vector or a 2-D matrix")
     if is_structured(a) and triangular_like(a):
+        from ._lib import promote_complex_scalar
+
         dt, [adata, xw] = prepare_operands(a.data, x_np, dtype=dtype)
+        # A complex alpha on real operands promotes the result: solve in the
+        # real dtype and scale afterwards, rather than casting alpha to real.
+        scale_after = promote_complex_scalar(dt, alpha) != dt
+        tri_alpha = 1 if scale_after else alpha
         n = a.shape[0]
         is_vec = xw.ndim == 1
         if is_vec:
@@ -1167,7 +1182,7 @@ def rdiv(
                 adata,
                 a.n,
                 work,
-                alpha=alpha,
+                alpha=tri_alpha,
                 uplo=a.uplo,
                 trans_a=combined,
                 diag="U" if a.unit_diagonal else "N",
@@ -1185,13 +1200,15 @@ def rdiv(
                 ws,
                 adata,
                 res_np,
-                dt.type(alpha),
+                dt.type(tri_alpha),
                 upper=a.uplo == "U",
                 op_a=combined,
                 unit=a.unit_diagonal,
                 side_left=False,
                 threads=th,
             )
+        if scale_after:
+            res_np = _scale_by(res_np, alpha)
         if is_vec:
             res_np = res_np[0, :]
         return _write_result(target, res_np, inplace)
@@ -1227,7 +1244,7 @@ def rdiv(
         dtype=dt,
     )
     if alpha != 1:
-        sol = sol * dt.type(alpha)
+        sol = _scale_by(sol, alpha)
     if is_vec:
         result = sol[:, 0]
     else:
@@ -1396,6 +1413,34 @@ def bunchkaufman(
     )
 
 
+_ASSUME_A_VALUES = (
+    None,
+    "gen",
+    "general",
+    "lu",
+    "pos",
+    "positive definite",
+    "positive",
+    "cholesky",
+    "spd",
+    "sym",
+    "symmetric",
+    "her",
+    "hermitian",
+    "ldlt",
+)
+
+
+def _check_assume_a(assume_a):
+    """Reject unsupported ``assume_a`` values up front, for dense and
+    structured inputs alike."""
+    if assume_a not in _ASSUME_A_VALUES:
+        raise ValueError(
+            "unsupported assume_a="
+            f"{assume_a!r}; use None/'gen', 'pos'/'spd', or 'sym'/'her'"
+        )
+
+
 def _assume_hermitian(assume_a):
     """LDLT symmetry for ``assume_a``: ``'sym'`` is (complex) symmetric and
     ``'her'`` Hermitian, as in SciPy; ``'ldlt'`` keeps the default (Hermitian
@@ -1432,6 +1477,7 @@ def factorize(
         triangular_like,
     )
 
+    _check_assume_a(assume_a)
     if is_structured(a):
         if triangular_like(a):
             return TriangularFactor(a)
@@ -1497,39 +1543,23 @@ def qr(a, mode="reduced", *, pivot=False, threads=None, workspace=None, dtype=No
 
     ``mode`` is ``'reduced'``, ``'complete'``, or ``'r'``.  With
     ``pivot=True`` the third item is the 0-based column permutation ``p`` (so
-    ``a[:, p] == Q @ R``).  ``mode='r'`` returns only ``R`` when unpivoted.
+    ``a[:, p] == Q @ R``).  ``mode='r'`` returns only ``R`` when unpivoted and
+    ``(R, p)`` when pivoted.
     """
     if mode not in ("reduced", "complete", "r"):
         raise ValueError("qr mode must be 'reduced', 'complete' or 'r'")
-    full = mode == "complete"
     F = QRFactor(
         a,
         pivot=pivot,
-        full=full,
+        full=mode == "complete",
         threads=threads,
         workspace=workspace,
         dtype=dtype,
     )
-    m, n = F._m, F._n
+    R = F.R
     if mode == "r":
-        R = np.triu(F.factors[: min(m, n), :])
-        if full and m > n:
-            pad = np.zeros((m, n), dtype=F.dtype, order="C")
-            pad[:n, :] = R
-            R = pad
-        else:
-            R = np.ascontiguousarray(R)
-        return result_array(R)
+        return (R, F.p) if pivot else R
     Q = F.Q
-    if mode == "complete":
-        if m > n:
-            R = np.zeros((m, n), dtype=F.dtype, order="C")
-            R[:n, :] = np.triu(F.factors[:n, :])
-            R = result_array(R)
-        else:
-            R = F.R
-    else:
-        R = F.R
     if pivot:
         return Q, R, F.p
     return Q, R

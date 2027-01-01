@@ -90,6 +90,19 @@ def _shape_matches(n: Int, rows: Int, cols: Int) -> Bool:
         return n == 0
     return n % cols == 0 and n // cols == rows
 
+def _size_fits(rows: Int, cols: Int) -> Bool:
+    # rows * cols fits in an Int (for rows, cols >= 0), checked by division
+    # because the product itself could wrap.
+    return rows == 0 or cols <= Int.MAX // rows
+
+
+def _check_shape(op: String, rows: Int, cols: Int) raises:
+    if rows < 0 or cols < 0:
+        raise Error(op, ": negative dimensions")
+    if not _size_fits(rows, cols):
+        raise Error(op, ": ", rows, "x", cols, " overflows the element count")
+
+
 def _uint_ptr_of(data: List[UInt]) -> MutOpaquePointer[MutUnsafeUntrackedOrigin]:
     return MutOpaquePointer[MutUnsafeUntrackedOrigin](
         unsafe_from_address=Int(data.unsafe_ptr())
@@ -186,10 +199,13 @@ struct Matrix:
     var data: List[Float64]
 
     def __init__(out self, rows: Int, cols: Int):
-        # Aborts on negative sizes; `zeros`, `eye` and the 3-argument
-        # constructor raise a catchable Error instead.
+        # Aborts on negative sizes or an overflowing rows * cols; `zeros`,
+        # `ones`, `eye` and the 3-argument constructor raise a catchable
+        # Error instead.
         if rows < 0 or cols < 0:
             abort("Matrix: negative dimensions")
+        if not _size_fits(rows, cols):
+            abort("Matrix: rows * cols overflows")
         self.rows = rows
         self.cols = cols
         self.data = _zeros(rows * cols)
@@ -273,14 +289,13 @@ struct Matrix:
 
 
 def zeros(rows: Int, cols: Int) raises -> Matrix:
-    if rows < 0 or cols < 0:
-        raise Error("zeros: negative dimensions")
+    _check_shape("zeros", rows, cols)
     return Matrix(rows, cols)
 
 
 def ones(rows: Int, cols: Int) raises -> Matrix:
-    if rows < 0 or cols < 0:
-        raise Error("ones: negative dimensions")
+    # Checked before the product bounds the fill loop.
+    _check_shape("ones", rows, cols)
     var data = List[Float64]()
     for _ in range(rows * cols):
         data.append(1.0)
@@ -290,6 +305,7 @@ def ones(rows: Int, cols: Int) raises -> Matrix:
 def eye(n: Int) raises -> Matrix:
     if n < 0:
         raise Error("eye: negative dimension")
+    _check_shape("eye", n, n)
     var out = Matrix(n, n)
     for i in range(n):
         out[i, i] = 1.0
@@ -679,11 +695,14 @@ struct Workspace:
             perm.append(i)
         for i in range(k):
             var q = Int(cpiv[i])
+            # An out-of-range pivot is an error, as in the other bindings;
+            # it is never silently skipped (solves swap rows by it).
+            if q < 0 or q >= m:
+                raise Error("LU: libjabr returned invalid pivot ", q, " at step ", i)
             pivots.append(q)
-            if q >= 0 and q < m:
-                var tmp = perm[i]
-                perm[i] = perm[q]
-                perm[q] = tmp
+            var tmp = perm[i]
+            perm[i] = perm[q]
+            perm[q] = tmp
         return LUFactor(_col_to_row(raw), pivots^, perm^, m, n, Int(info))^
 
     def qr(self, a: Matrix, pivot: Bool = False) raises -> QRFactor:

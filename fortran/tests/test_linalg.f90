@@ -187,6 +187,37 @@ program test_linalg
   ! A checked LU of a singular matrix stops at the zero pivot; its det is 0.
   lu = ws%lu(reshape([1.0_c_double, 2.0_c_double, 2.0_c_double, 4.0_c_double], [2, 2]))
   call check(lu%det() == 0.0_c_double, "checked lu det singular")
+  ! Unchecked: status OK but a nonzero info, so the factor is not a success
+  ! (its solves are rejected; see test_failed_factor_solve.f90), though det()
+  ! still reads the complete factor.
+  lu = ws%lu(reshape([1.0_c_double, 2.0_c_double, 2.0_c_double, 4.0_c_double], [2, 2]), &
+             check=.false.)
+  call check(lu%status() == JABR_OK .and. lu%info() == 2 .and. .not. lu%success(), &
+             "unchecked singular lu is not a success")
+  call check(lu%det() == 0.0_c_double, "unchecked lu det singular")
+  ! Zero-size factors keep their logical shapes (no padding to 1).
+  deallocate(a)
+  allocate(a(0, 3))
+  qr = ws%qr(a)
+  call check(all(shape(qr%r()) == [0, 3]), "qr 0x3 R shape")
+  call check(all(shape(qr%reconstruct()) == [0, 3]), "qr 0x3 reconstruct")
+  lq = ws%lq(a)
+  call check(all(shape(lq%l()) == [0, 0]) .and. all(shape(lq%q()) == [0, 3]), "lq 0x3 shapes")
+  call check(all(shape(lq%reconstruct()) == [0, 3]), "lq 0x3 reconstruct")
+  lu = ws%lu(a)
+  call check(all(shape(lu%l()) == [0, 0]) .and. all(shape(lu%u()) == [0, 3]), "lu 0x3 shapes")
+  call check(all(shape(lu%reconstruct()) == [0, 3]), "lu 0x3 reconstruct")
+  deallocate(a)
+  allocate(a(3, 0))
+  qr = ws%qr(a)
+  call check(all(shape(qr%r()) == [0, 0]), "qr 3x0 R shape")
+  call check(all(shape(qr%reconstruct()) == [3, 0]), "qr 3x0 reconstruct")
+  lq = ws%lq(a)
+  call check(all(shape(lq%l()) == [3, 0]) .and. all(shape(lq%q()) == [0, 0]), "lq 3x0 shapes")
+  call check(all(shape(lq%reconstruct()) == [3, 0]), "lq 3x0 reconstruct")
+  lu = ws%lu(a)
+  call check(all(shape(lu%l()) == [3, 0]) .and. all(shape(lu%u()) == [0, 0]), "lu 3x0 shapes")
+  call check(all(shape(lu%reconstruct()) == [3, 0]), "lu 3x0 reconstruct")
   deallocate(a)
   allocate(a(2, 2))
   a = reshape([2.0_c_double, 1.0_c_double, 0.0_c_double, 4.0_c_double], [2, 2])

@@ -42,7 +42,31 @@ def _repo_root(project_dir: Path) -> Path:
 
 
 def _native_dir(project_dir: Path):
-    return _repo_root(project_dir) / "native"
+    root = _repo_root(project_dir)
+    if root == project_dir:
+        # The tree inside the project being built (the repository root or an
+        # unpacked sdist).
+        return root / "native"
+    # A wheel built from python/ uses the sibling native/ tree, which must
+    # pass the runtime loader's trust check (jabr/_build.py): a directory's
+    # name alone proves nothing, and `zig build` runs its build.zig.
+    return _trust_module().require_trusted(
+        root / "native",
+        advice="build the wheel from a checkout only you can write to, or set "
+        "JABR_LIB to a prebuilt libjabr to bundle",
+    )
+
+
+def _trust_module():
+    # jabr/_build.py next to this file, loaded by path: importing the jabr
+    # package would need NumPy, and its trust check is stdlib only.
+    import importlib.util
+
+    path = Path(__file__).resolve().parent / "jabr" / "_build.py"
+    spec = importlib.util.spec_from_file_location("_jabr_build_trust", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
 
 
 def _wheel_types() -> str:

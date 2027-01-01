@@ -475,7 +475,8 @@ export class NumpyLinalgAPI {
       if (Bm.rows !== n) throw new DimensionMismatch(`lu_solve: rhs rows ${Bm.rows} != ${n}`);
       X = Bm.dtype === tag ? Bm.copy() : copyAsDtypeMatrix(Bm, tag, owner);
     }
-    const trans = opts.trans ?? opts.transa ?? "N";
+    const trans = luSolveTrans(opts.trans ?? opts.transa ?? "N");
+    const pivots = luSolvePivots(piv, k, n);
     const ws = owner._workspaceHandle(
       tag,
       owner._resolveThreads(opts.threads),
@@ -483,9 +484,9 @@ export class NumpyLinalgAPI {
     );
     const threads = owner._resolveThreads(opts.threads);
     const xref = X._denseInfo ? X._denseInfo().ref : (X as any)._denseInfo().ref;
-    if (trans === "N" || trans === "n" || trans === 0) {
+    if (trans === 0) {
       for (let i = 0; i < k; i++) {
-        const p = piv[i];
+        const p = pivots[i];
         if (p !== i) {
           for (let j = 0; j < X.cols; j++) {
             const a = X.get(i, j);
@@ -494,60 +495,14 @@ export class NumpyLinalgAPI {
           }
         }
       }
-      owner._abi.trsm(
-        tag,
-        ws,
-        LU._denseInfo().ref,
-        false,
-        0,
-        true,
-        xref,
-        convertScalar(tag, 1),
-        true,
-        threads,
-      );
-      owner._abi.trsm(
-        tag,
-        ws,
-        LU._denseInfo().ref,
-        true,
-        0,
-        false,
-        xref,
-        convertScalar(tag, 1),
-        true,
-        threads,
-      );
+      factorTrsm(owner, tag, ws, LU, false, 0, true, xref, threads);
+      factorTrsm(owner, tag, ws, LU, true, 0, false, xref, threads);
     } else {
-      const op =
-        trans === "C" || trans === "c" || trans === 2 || trans === "H" || trans === "h" ? 3 : 1;
-      owner._abi.trsm(
-        tag,
-        ws,
-        LU._denseInfo().ref,
-        true,
-        op,
-        false,
-        xref,
-        convertScalar(tag, 1),
-        true,
-        threads,
-      );
-      owner._abi.trsm(
-        tag,
-        ws,
-        LU._denseInfo().ref,
-        false,
-        op,
-        true,
-        xref,
-        convertScalar(tag, 1),
-        true,
-        threads,
-      );
+      factorTrsm(owner, tag, ws, LU, true, trans, false, xref, threads);
+      factorTrsm(owner, tag, ws, LU, false, trans, true, xref, threads);
       const p = Array.from({ length: n }, (_, i) => i);
       for (let i = 0; i < k; i++) {
-        const q = piv[i];
+        const q = pivots[i];
         const t = p[i];
         p[i] = p[q];
         p[q] = t;
@@ -606,13 +561,12 @@ export class NumpyLinalgAPI {
     const threads = owner._resolveThreads(opts.threads);
     const ws = owner._workspaceHandle(tag, threads, opts.ws ?? opts.workspace);
     const xref = X._denseInfo().ref;
-    const cRef = C._denseInfo().ref;
     if (lower) {
-      owner._abi.trsm(tag, ws, cRef, false, 0, false, xref, convertScalar(tag, 1), true, threads);
-      owner._abi.trsm(tag, ws, cRef, false, 3, false, xref, convertScalar(tag, 1), true, threads);
+      factorTrsm(owner, tag, ws, C, false, 0, false, xref, threads);
+      factorTrsm(owner, tag, ws, C, false, 3, false, xref, threads);
     } else {
-      owner._abi.trsm(tag, ws, cRef, true, 3, false, xref, convertScalar(tag, 1), true, threads);
-      owner._abi.trsm(tag, ws, cRef, true, 0, false, xref, convertScalar(tag, 1), true, threads);
+      factorTrsm(owner, tag, ws, C, true, 3, false, xref, threads);
+      factorTrsm(owner, tag, ws, C, true, 0, false, xref, threads);
     }
     if (bIsVector) {
       const v = allocateVector(n, tag, owner);
@@ -1043,7 +997,21 @@ export class NumpyAPI {
     const av = isVectorLike(owner, a);
     const bv = isVectorLike(owner, b);
     if (av && bv) return this.dot(a, b);
+    // numpy.inner contracts the last axis of each operand.
+    if (av) {
+      const B = this._asMatrix(b);
+      const v = owner._toVector(a, undefined);
+      if (v.length !== B.cols)
+        throw new DimensionMismatch(`inner dimension mismatch: ${v.length} vs ${B.cols}`);
+      return this.matmul(B, v);
+    }
     const A = this._asMatrix(a);
+    if (bv) {
+      const v = owner._toVector(b, undefined);
+      if (A.cols !== v.length)
+        throw new DimensionMismatch(`inner dimension mismatch: ${A.cols} vs ${v.length}`);
+      return this.matmul(A, v);
+    }
     const B = this._asMatrix(b);
     if (A.cols !== B.cols)
       throw new DimensionMismatch(`inner dimension mismatch: ${A.cols} vs ${B.cols}`);
@@ -1466,10 +1434,12 @@ export function computeNorm(
   if (isScalar(x)) return absScalar(isComplexValue(x) ? "c64" : "f64", scalarValue(x));
   if (isVec) {
     const v = owner._toVector(x, undefined);
-    if (axis !== null && axis !== undefined && axis !== 0) {
+    // NumPy normalizes a negative axis against ndim: -1 is axis 0 of a 1-D array.
+    if (axis !== null && axis !== undefined && axis !== 0 && axis !== -1) {
       throw new InvalidArgument("axis is out of bounds for a 1-D array");
     }
-    if (axis === 0 && keepdims) {
+    // keepdims retains the reduced axis even when axis is omitted (shape (1,)).
+    if (keepdims) {
       const out = allocateVector(1, realDtype(v.dtype), owner);
       out.set(0, vectorNorm(owner, v, ord));
       return out as any;
@@ -1479,7 +1449,9 @@ export function computeNorm(
   if (!isMat) throw new InvalidArgument("norm expects a vector or 2-D matrix");
   const m = isMatrixLike(x) ? x : owner._toMatrix(x, undefined);
   if (axis !== null && axis !== undefined) {
-    if (axis !== 0 && axis !== 1) throw new InvalidArgument("axis must be 0 or 1 for a 2-D array");
+    if (axis !== 0 && axis !== 1 && axis !== -1 && axis !== -2)
+      throw new InvalidArgument("axis must be 0, 1, -1 or -2 for a 2-D array");
+    if (axis < 0) axis += 2;
     const len = axis === 0 ? m.cols : m.rows;
     const vals: number[] = new Array(len);
     if (axis === 0) {
@@ -1516,11 +1488,18 @@ export function computeNorm(
     for (let k = 0; k < vals.length; k++) v.set(k, vals[k]);
     return v as any;
   }
+  if (keepdims) {
+    // keepdims without axis reduces both axes to length 1 (shape (1, 1)).
+    const out = allocateMatrix(0, 1, 1, realDtype(m.dtype), owner);
+    out.set(0, 0, computeNorm(owner, m, ord, null, false));
+    return out as any;
+  }
   const order = typeof ord === "string" ? ord.toLowerCase() : ord;
   if (order === null || order === undefined || order === "fro" || order === "f") {
     return frobeniusNorm(owner, m);
   }
   if (order === 1) {
+    if (m.cols === 0) throw emptyReduction("maximum");
     let best = 0;
     for (let j = 0; j < m.cols; j++) {
       let s = 0;
@@ -1530,15 +1509,17 @@ export function computeNorm(
     return best;
   }
   if (order === -1) {
+    if (m.cols === 0) throw emptyReduction("minimum");
     let best = Infinity;
     for (let j = 0; j < m.cols; j++) {
       let s = 0;
       for (let i = 0; i < m.rows; i++) s += absScalar(m.dtype, m.get(i, j));
       if (s < best) best = s;
     }
-    return Number.isFinite(best) ? best : 0;
+    return best;
   }
   if (order === Infinity || order === "inf") {
+    if (m.rows === 0) throw emptyReduction("maximum");
     let best = 0;
     for (let i = 0; i < m.rows; i++) {
       let s = 0;
@@ -1548,13 +1529,14 @@ export function computeNorm(
     return best;
   }
   if (order === -Infinity || order === "-inf") {
+    if (m.rows === 0) throw emptyReduction("minimum");
     let best = Infinity;
     for (let i = 0; i < m.rows; i++) {
       let s = 0;
       for (let j = 0; j < m.cols; j++) s += absScalar(m.dtype, m.get(i, j));
       if (s < best) best = s;
     }
-    return Number.isFinite(best) ? best : 0;
+    return best;
   }
   if (order === 2 || order === -2 || order === "nuc") {
     if (m.rows === 0 || m.cols === 0) {
@@ -1568,6 +1550,78 @@ export function computeNorm(
     return s.reduce((acc, x) => acc + x, 0);
   }
   throw new InvalidArgument(`invalid matrix norm order ${String(ord)}`);
+}
+
+/**
+ * Left TRSM with a factor matrix `F`, where `upper` and `op` (0 N, 1 T, 3 C)
+ * describe the logical (viewed) matrix. A transpose/conjugate view is folded
+ * into the descriptor's stored triangle and op flags (zero-copy), as in the
+ * LinearAlgebra-style `trsm`.
+ */
+function factorTrsm(
+  owner: any,
+  tag: Dtype,
+  ws: any,
+  F: MatrixLike,
+  upper: boolean,
+  op: 0 | 1 | 3,
+  unit: boolean,
+  xref: any,
+  threads: number,
+): void {
+  const info = F._denseInfo();
+  const tr = info.transpose !== (op !== 0);
+  const cj = info.conj !== (op === 3);
+  const opA = (tr ? 1 : 0) | (cj ? 2 : 0);
+  owner._abi.trsm(
+    tag,
+    ws,
+    info.ref,
+    upper !== info.transpose,
+    opA,
+    unit,
+    xref,
+    convertScalar(tag, 1),
+    true,
+    threads,
+  );
+}
+
+/** The C ABI op code of an `lu_solve` trans option (SciPy's N/T/C or 0/1/2). */
+function luSolveTrans(trans: any): 0 | 1 | 3 {
+  if (trans === 0 || trans === "N" || trans === "n") return 0;
+  if (trans === 1 || trans === "T" || trans === "t") return 1;
+  if (trans === 2 || trans === "C" || trans === "c" || trans === "H" || trans === "h") return 3;
+  throw new InvalidArgument(
+    `lu_solve: trans must be "N", "T" or "C" (or 0, 1, 2), got ${String(trans)}`,
+  );
+}
+
+/**
+ * Validated LAPACK-style pivots of `lu_factor`: `k` integers with
+ * `i <= piv[i] < n` (row i was swapped with row piv[i] at step i).
+ */
+function luSolvePivots(piv: any, k: number, n: number): number[] {
+  if (
+    piv === null ||
+    piv === undefined ||
+    typeof piv.length !== "number" ||
+    typeof piv === "string"
+  )
+    throw new InvalidArgument("lu_solve: piv must be a 1-D array of pivot indices");
+  if (piv.length !== k)
+    throw new DimensionMismatch(`lu_solve: piv has ${piv.length} entries, need ${k}`);
+  const out: number[] = new Array(k);
+  for (let i = 0; i < k; i++) {
+    const raw = piv[i];
+    const p = typeof raw === "bigint" ? Number(raw) : raw;
+    if (typeof p !== "number" || !Number.isInteger(p) || p < i || p >= n)
+      throw new InvalidArgument(
+        `lu_solve: piv[${i}] = ${String(raw)} is not a valid pivot (need an integer in [${i}, ${n}))`,
+      );
+    out[i] = p;
+  }
+  return out;
 }
 
 /** A boolean option: `undefined` gives the default; anything but a boolean is an error. */
@@ -1608,6 +1662,13 @@ function frobeniusNorm(owner: any, m: MatrixLike): number {
   return owner.BLAS.nrm2(v);
 }
 
+/** NumPy's error for a max/min norm reduction over an empty axis (no identity). */
+function emptyReduction(op: "maximum" | "minimum"): InvalidArgument {
+  return new InvalidArgument(
+    `norm: zero-size array to reduction operation ${op} which has no identity`,
+  );
+}
+
 function vectorNorm(owner: any, v: JabrVector, ord: any): number {
   const n = v.length;
   const order = typeof ord === "string" ? ord.toLowerCase() : ord;
@@ -1621,6 +1682,7 @@ function vectorNorm(owner: any, v: JabrVector, ord: any): number {
     return s;
   }
   if (order === Infinity || order === "inf") {
+    if (n === 0) throw emptyReduction("maximum");
     let best = 0;
     for (let i = 0; i < n; i++) {
       const a = absScalar(v.dtype, v.get(i));
@@ -1629,7 +1691,7 @@ function vectorNorm(owner: any, v: JabrVector, ord: any): number {
     return best;
   }
   if (order === -Infinity || order === "-inf") {
-    if (n === 0) return 0;
+    if (n === 0) throw emptyReduction("minimum");
     let best = Infinity;
     for (let i = 0; i < n; i++) {
       const a = absScalar(v.dtype, v.get(i));
@@ -1643,18 +1705,11 @@ function vectorNorm(owner: any, v: JabrVector, ord: any): number {
     return count;
   }
   if (typeof order === "number" && Number.isFinite(order)) {
-    if (n === 0) return 0;
+    // As NumPy: sum(|x|^p)^(1/p). An empty sum is 0, so an empty vector
+    // gives 0 for p > 0 and +Infinity for p < 0; a zero entry with p < 0
+    // makes the sum +Infinity and the norm 0.
     let s = 0;
-    let anyZero = false;
-    for (let i = 0; i < n; i++) {
-      const a = absScalar(v.dtype, v.get(i));
-      if (a === 0) {
-        anyZero = true;
-        if (order < 0) return Infinity;
-      }
-      s += Math.pow(a, order);
-    }
-    if (anyZero && order < 0) return Infinity;
+    for (let i = 0; i < n; i++) s += Math.pow(absScalar(v.dtype, v.get(i)), order);
     return Math.pow(s, 1 / order);
   }
   throw new InvalidArgument(`unsupported vector norm order ${String(ord)}`);

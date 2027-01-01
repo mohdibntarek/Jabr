@@ -147,14 +147,20 @@ function _chkside(s::AbstractChar)
 end
 
 # Strided `(n, X, incx)` view with BLAS semantics (a negative increment walks
-# the buffer backwards from its end).
-function _sv(X::AbstractArray, n::Integer, inc::Integer)
+# the buffer backwards from its end). A zero increment reads `X[1]` `n` times
+# for a source operand; a destination (`dest=true`) with a zero increment and
+# `n > 1` would alias itself and throws.
+function _sv(X::AbstractArray, n::Integer, inc::Integer; dest::Bool=false)
     n = Int(n)
     inc = Int(inc)
     n < 0 && throw(ArgumentError("n must be non-negative"))
     v = vec(X)
     n == 0 && return view(v, 1:0)
-    inc == 0 && throw(ArgumentError("increment must be nonzero"))
+    if inc == 0
+        dest && n > 1 && _zs_dest()
+        isempty(v) && throw(BoundsError(X, 1))
+        return view(v, StepRangeLen(1, 0, n))
+    end
     span = (n - 1) * abs(inc) + 1
     span <= length(v) || throw(BoundsError(X, span))
     return inc > 0 ? view(v, 1:inc:span) : view(v, span:inc:1)
@@ -173,7 +179,7 @@ _vecarg(x::AbstractArray) = vec(x)
 Overwrite `X` with `a * X` (the first `n` strided elements).
 """
 function scal!(n::Integer, a::Number, X::AbstractArray, incx::Integer)
-    return (_l1(Val(:scal!), a, _sv(X, n, incx)); X)
+    return (_l1(Val(:scal!), a, _sv(X, n, incx; dest=true)); X)
 end
 scal!(a::Number, X::AbstractArray) = (_l1(Val(:scal!), a, _vecarg(X)); X)
 """
@@ -190,14 +196,16 @@ Copy `n` strided elements of `X` into `Y`.
 function blascopy!(
     n::Integer, X::AbstractArray, incx::Integer, Y::AbstractArray, incy::Integer
 )
-    return (_l1(Val(:copy!), _sv(Y, n, incy), _sv(X, n, incx)); Y)
+    return (_l1(Val(:copy!), _sv(Y, n, incy; dest=true), _sv(X, n, incx)); Y)
 end
 
 """
     swap!(n, X, incx, Y, incy) / swap!(X, Y): exchange the strided elements.
 """
 function swap!(n::Integer, X::AbstractArray, incx::Integer, Y::AbstractArray, incy::Integer)
-    return (_l1(Val(:swap!), _sv(X, n, incx), _sv(Y, n, incy)); (X, Y))
+    return (
+        _l1(Val(:swap!), _sv(X, n, incx; dest=true), _sv(Y, n, incy; dest=true)); (X, Y)
+    )
 end
 swap!(X::AbstractVector, Y::AbstractVector) = (_l1(Val(:swap!), X, Y); (X, Y))
 
@@ -215,7 +223,10 @@ function rot!(
     c::Real,
     s::Number,
 )
-    return (_l1(Val(:rot!), _sv(X, n, incx), _sv(Y, n, incy), c, s); (X, Y))
+    return (
+        _l1(Val(:rot!), _sv(X, n, incx; dest=true), _sv(Y, n, incy; dest=true), c, s);
+        (X, Y)
+    )
 end
 function rot!(X::AbstractVector, Y::AbstractVector, c::Real, s::Number)
     return (_l1(Val(:rot!), X, Y, c, s); (X, Y))
@@ -242,7 +253,9 @@ function rotm!(
     incy::Integer,
     param::AbstractVector,
 )
-    return (_J12.rotm!(_sv(X, n, incx), _sv(Y, n, incy), param); (X, Y))
+    return (
+        _J12.rotm!(_sv(X, n, incx; dest=true), _sv(Y, n, incy; dest=true), param); (X, Y)
+    )
 end
 function rotm!(X::AbstractVector, Y::AbstractVector, param::AbstractVector)
     return (_J12.rotm!(X, Y, param); (X, Y))
@@ -343,7 +356,7 @@ copyto!(args...) = Base.copyto!(args...)
 function axpy!(
     n::Integer, a::Number, X::AbstractArray, incx::Integer, Y::AbstractArray, incy::Integer
 )
-    return (_l1(Val(:axpy!), a, _sv(X, n, incx), _sv(Y, n, incy)); Y)
+    return (_l1(Val(:axpy!), a, _sv(X, n, incx), _sv(Y, n, incy; dest=true)); Y)
 end
 """
     axpby!(a, X, b, Y): `Y = a * X + b * Y`.

@@ -163,6 +163,28 @@ def main() raises:
     check(zeros(2, 2)[1, 1] == 0.0, "zeros")
     check(ones(2, 2)[1, 1] == 1.0, "ones")
     check(eye(2)[1, 1] == 1.0, "eye")
+    # An overflowing rows * cols (2^32 * 2^32 wraps to 0) is rejected before
+    # allocating (issue #180).
+    var huge = 4294967296
+    var zeros_msg = String("")
+    try:
+        _ = zeros(huge, huge)
+    except e:
+        zeros_msg = String(e)
+    check("overflows" in zeros_msg, "zeros rejects an overflowing shape")
+    var ones_msg = String("")
+    try:
+        _ = ones(huge, huge)
+    except e:
+        ones_msg = String(e)
+    check("overflows" in ones_msg, "ones rejects an overflowing shape")
+    var eye_msg = String("")
+    try:
+        _ = eye(huge)
+    except e:
+        eye_msg = String(e)
+    check("overflows" in eye_msg, "eye rejects an overflowing shape")
+    check(zeros(0, huge).size() == 0, "empty matrix with a huge dimension")
     check(from_flat(List[Float64]([1.0, 4.0, 2.0, 5.0, 3.0, 6.0]), 2, 3)[1, 2] == 6.0, "from_flat")
     check(near(solve_vec(spd, List[Float64]([1.0, 2.0, 3.0]))[0], sol[0]), "numpy solve")
     check(near(det(spd), 56.0), "numpy det")

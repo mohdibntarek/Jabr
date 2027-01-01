@@ -27,6 +27,7 @@ export declare class PackedMatrix extends MatrixLike {
     _kind(): "packed-sym" | "packed-herm" | "packed-tri";
     _denseInfo(): never;
     _inStoredTriangle(i: number, j: number): boolean;
+    _checkIndex(i: number, j: number): void;
     get(i: number, j: number): number | Complex;
     set(i: number, j: number, value: ScalarValue): this;
     storage(): Float32Array | Float64Array;

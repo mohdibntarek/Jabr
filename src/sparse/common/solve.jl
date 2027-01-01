@@ -809,7 +809,8 @@ function solve!(x::AbstractVecOrMat, F::FailedSparseFactor, b::AbstractVecOrMat;
 end
 solve!(F::FailedSparseFactor, b::AbstractVecOrMat; kwargs...) = _fail(F)
 Base.Matrix(F::FailedSparseFactor) = _fail(F)
-for f in (:det, :logdet, :logabsdet, :rank, :perm, :colperm, :factor_nnz, :inertia)
+for f in
+    (:det, :logdet, :logabsdet, :rank, :perm, :colperm, :factor_nnz, :inertia, :condition)
     @eval $f(F::FailedSparseFactor) = _fail(F)
 end
 

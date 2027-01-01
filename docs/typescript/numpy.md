@@ -55,7 +55,7 @@ Array-like methods shared by `JabrMatrix`/`JabrVector`: `shape`, `ndim`,
 | `np.matmul(a, b, outOrOpts?)` | NumPy 1-D/2-D `matmul`: scalar for 1-D·1-D, vector for 1-D·2-D / 2-D·1-D, matrix for 2-D·2-D |
 | `np.dot(a, b, out?)` | NumPy `dot` (no conjugation; same as `matmul` for 1-D/2-D) |
 | `np.vdot(a, b)` | conjugating flattened inner product (`sum(conj(a) * b)`) |
-| `np.inner(a, b)` | inner product of vectors; `a @ b.T` for matrices |
+| `np.inner(a, b)` | contracts the last axis of each operand: dot product of vectors, `a @ b.T` for matrices, `b @ a` / `a @ b` for vector-matrix / matrix-vector |
 | `np.outer(a, b, out?)` | flatten both and form the outer product |
 | `np.norm(x, ord?, axis?, keepdims?)`, `np.linalg.norm(...)` | vector/matrix norms (see below) |
 | `np.transpose(a, axes?)` | transpose view (`axes` `[1, 0]` or `[0, 1]`) |
@@ -100,8 +100,16 @@ np.matmul(A, A, { out, beta: 1 });      // writes 7,10,15,22 into out
   sum), `-1` (min column sum), `Infinity` (max row sum), `-Infinity` (min row
   sum), `2`/`-2` (largest/smallest singular value), `"nuc"` (sum of singular
   values).
-- `axis: 0` or `1` computes column/row vector norms; `keepdims = true`
-  returns a 1×n or m×1 matrix for a matrix input.
+- `axis: 0` or `1` (or `-2`/`-1`) computes column/row vector norms;
+  `keepdims = true` returns a 1×n or m×1 matrix for a matrix input. A
+  vector accepts `axis: 0` or `-1`.
+- `keepdims = true` without `axis` keeps the reduced axes, as NumPy: a
+  length-1 vector for a vector input, a 1×1 matrix for a matrix input.
+- Results are real (`f32`/`f64`) for complex input.
+- Empty reductions follow NumPy: an empty vector has norm `0` for `p > 0`
+  and `Infinity` for `p < 0`, while `±Infinity` on an empty vector (and a
+  matrix `±1`/`±Infinity` norm that reduces over an empty axis) throws
+  `InvalidArgument` (a max/min has no identity).
 
 ## `jabr.numpy.linalg`
 
@@ -118,9 +126,9 @@ np.matmul(A, A, { out, beta: 1 });      // writes 7,10,15,22 into out
 | `linalg.ldlt(a, { uplo = "U", pivot = true, ... })`, `linalg.ldl` | `[L, D, p]` with 0-based `p` and `a[p,p] ≈ L @ D @ Lᴴ` (`Lᵀ` for complex symmetric input) |
 | `linalg.solve_triangular(a, b, { lower = false, trans = "N", unit_diagonal = false, ... })` | TRSM triangular solve for vector/matrix `b` |
 | `linalg.lu_factor(a, opts?)` | `[lu, piv]` (compact `L\U`, 0-based pivot swaps) |
-| `linalg.lu_solve([lu, piv], b, { trans = "N", ... })` | solve from `lu_factor`, with `trans` `"N"`, `"T"` or `"C"` |
+| `linalg.lu_solve([lu, piv], b, { trans = "N", ... })` | solve from `lu_factor`, with `trans` `"N"`, `"T"` or `"C"` (or `0`, `1`, `2`; anything else is an `InvalidArgument`); `piv` must hold `n` integer pivots with `i <= piv[i] < n`; a transposed/conjugated view of `lu` is used as its logical value (zero-copy) |
 | `linalg.cho_factor(a, { lower = false, ... })` | `[c, lower]` for `cho_solve` |
-| `linalg.cho_solve([c, lower], b, ...)` | solve from `cho_factor` |
+| `linalg.cho_solve([c, lower], b, ...)` | solve from `cho_factor`; a transposed/conjugated view of `c` is used as its logical value (zero-copy) |
 | `linalg.matrix_rank(a, tol?)` or `(a, { tol, ... })` | numerical rank: singular values above `tol` (NumPy's default `S[0]*max(m, n)*eps`) |
 | `linalg.eig(a, opts?)` / `linalg.eigvals(a, opts?)` | general eigenpairs `[w, v]` / eigenvalues (complex, also for real input, as in NumPy >= 2.6) |
 | `linalg.eigh(a, { UPLO = "L", ... })` / `linalg.eigvalsh(a, ...)` | symmetric/Hermitian eigenpairs / eigenvalues from the `UPLO` triangle (a symmetric/Hermitian view uses its own triangle instead): real ascending `w`, orthonormal `v` |

@@ -13,7 +13,7 @@ import {
   toComplex,
   typedArrayFor,
 } from "./types.js";
-import { DimensionMismatch, InvalidArgument } from "./errors.js";
+import { DimensionMismatch, InvalidArgument, JabrError } from "./errors.js";
 import {
   type MatrixLike,
   type MatrixOptions,
@@ -23,7 +23,7 @@ import {
   allocateVector,
   plainDenseRef,
 } from "./matrix.js";
-import { packedDataFromArray } from "./packed.js";
+import { packedDataFromArray, packedLength } from "./packed.js";
 
 type JabrInternal = any;
 
@@ -1180,11 +1180,20 @@ export class BLAS {
 function packedStorageInfo(P: any, opts: any = {}) {
   if (P && P._kind && String(P._kind()).startsWith("packed") && typeof P.storage === "function") {
     const n = P.n ?? P.rows;
+    // The span is the fixed packed length, never the current storage length:
+    // a shrunk (resized or transferred) buffer must fail before any read.
+    const count = packedLength(n);
+    const storage = P.storage();
+    const needed = count * components(P.dtype);
+    if (storage.length < needed)
+      throw new JabrError(
+        `packed matrix buffer has ${storage.length} components, need ${needed} (was it resized or transferred?)`,
+      );
     return {
       tag: P.dtype as Dtype,
-      storage: P.storage(),
+      storage,
       n,
-      count: Math.floor(P.storage().length / components(P.dtype)),
+      count,
       upper: P.isUpper ?? true,
       herm: P._herm ?? String(P._kind()) === "packed-herm",
       unit: P.unit ?? false,

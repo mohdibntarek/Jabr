@@ -72,6 +72,11 @@ class Matrix(ndarray):
     """
 
     def __new__(cls, data, dtype=None, copy=False):
+        # Arrays are wrapped zero-copy by default (copy=False raises if a
+        # conversion would be needed); a list/tuple has no storage to share,
+        # so it is always materialized as a new array.
+        if copy is False and isinstance(data, (list, tuple)):
+            copy = True
         arr = asarray(data, dtype=dtype, copy=copy)
         return arr.view(cls)
 
@@ -81,7 +86,7 @@ class Matrix(ndarray):
 
     @property
     def H(self):
-        arr = np.ascontiguousarray(np.conjugate(np.asarray(self).T))
+        arr = np.asarray(np.conjugate(np.asarray(self).T), order="C")
         return arr.view(type(self))
 
     def _matrix_mul(self, other):

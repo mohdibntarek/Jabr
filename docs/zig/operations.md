@@ -20,7 +20,7 @@ any layout. Outputs must be mutable dense matrices or vectors.
 | `ws.gemmt(c, a, b, .{})` | one triangle of `α op(A) op(B) + β C` | `uplo`, `alpha`, `beta`, `trans_a`, `trans_b`, `threads` |
 | `ws.mulVec(y, a, x, .{})` | `y = α A x + β y` | `alpha`, `beta`, `allocator` |
 | `jabr.api.lmulVec(t, x)` / `ldivVec(t, x)` | `x = T x` / `x = T⁻¹ x`, `T` triangular | |
-| `ws.rankUpdate(p, x, .{})` | `P += α x xᵀ` (Hermitian: `re(α) x xᴴ`), `P` mutable packed symmetric/Hermitian | `alpha` |
+| `ws.rankUpdate(p, x, .{})` | `P += α x xᵀ` (Hermitian: `α x xᴴ` with real `α`, a nonzero imaginary part is `error.InvalidArgument`), `P` mutable packed symmetric/Hermitian | `alpha` |
 | `ws.rankUpdate2(p, x, y, .{})` | `P += α x yᵀ + α y xᵀ` (Hermitian: `α x yᴴ + conj(α) y xᴴ`), packed | `alpha` |
 
 Each method above is also available as `jabr.api.<name>(&ws, ...)` and

@@ -46,6 +46,8 @@ function amd(
     degrees::Union{Nothing,Vector{Int}}=nothing,
 )
     _resolve_serial(parallel, "the AMD ordering")
+    # As `colamd`: a NaN threshold would silently disable dense-row removal.
+    isnan(dense) && throw(ArgumentError("amd: dense must not be NaN"))
     size(A, 1) == size(A, 2) ||
         throw(DimensionMismatch("amd requires a square matrix; got $(size(A))"))
     A = _csc_form(A)
