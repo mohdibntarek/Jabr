@@ -2,6 +2,7 @@ const std = @import("std");
 const matrices = @import("matrices.zig");
 const types = @import("types.zig");
 const supernodal = @import("supernodal.zig");
+const lu_structured = @import("lu_structured.zig");
 
 const Index = types.Index;
 const ca = std.heap.c_allocator;
@@ -292,6 +293,127 @@ pub fn insert(entry: *Entry) void {
     }
 }
 
+pub const PreparedColumns = struct {
+    colptr: []Index,
+    rowval: []Index,
+    gather: []u32,
+
+    pub fn deinit(self: *PreparedColumns) void {
+        if (self.colptr.len != 0) ca.free(self.colptr);
+        if (self.rowval.len != 0) ca.free(self.rowval);
+        if (self.gather.len != 0) ca.free(self.gather);
+        self.* = undefined;
+    }
+};
+
+fn prepareColumns(base: *const matrices.Mat, q: []const Index) !PreparedColumns {
+    const n: usize = @intCast(base.n);
+    const nnz: usize = @intCast(base.nnz);
+    if (q.len != n + 1 or base.colptr.len != n + 1 or nnz > std.math.maxInt(u32))
+        return error.BadPermutation;
+    const colptr = try ca.alloc(Index, n + 1);
+    errdefer ca.free(colptr);
+    const rowval = try ca.alloc(Index, nnz);
+    errdefer ca.free(rowval);
+    const gather = try ca.alloc(u32, nnz);
+    errdefer ca.free(gather);
+    colptr[0] = 1;
+    var pos: usize = 1;
+    var j: usize = 1;
+    while (j <= n) : (j += 1) {
+        const old = q[j];
+        if (old < 1 or old > @as(Index, @intCast(n))) return error.BadPermutation;
+        const oldc: usize = @intCast(old);
+        const p0: usize = @intCast(base.colptr[oldc - 1] - 1);
+        const p1: usize = @intCast(base.colptr[oldc] - 1);
+        if (p1 < p0 or p1 > nnz) return error.BadPermutation;
+        pos += p1 - p0;
+        colptr[j] = @intCast(pos);
+    }
+    if (pos - 1 != nnz) return error.BadPermutation;
+    j = 1;
+    while (j <= n) : (j += 1) {
+        const oldc: usize = @intCast(q[j]);
+        const p0: usize = @intCast(base.colptr[oldc - 1] - 1);
+        const p1: usize = @intCast(base.colptr[oldc] - 1);
+        const dst0: usize = @intCast(colptr[j - 1] - 1);
+        var p = p0;
+        var t: usize = 0;
+        while (p < p1) : (p += 1) {
+            rowval[dst0 + t] = base.rowval[p];
+            gather[dst0 + t] = @intCast(p);
+            t += 1;
+        }
+    }
+    return .{ .colptr = colptr, .rowval = rowval, .gather = gather };
+}
+
+fn permIsIdentity(q: []const Index, n: usize) bool {
+    if (q.len != n + 1) return false;
+    var j: usize = 1;
+    while (j <= n) : (j += 1) {
+        if (q[j] != @as(Index, @intCast(j))) return false;
+    }
+    return true;
+}
+
+pub const KluAnalysis = struct {
+    p: []Index = &.{},
+    q: []Index = &.{},
+    blk_start: []Index = &.{},
+    blkiq: [][]Index = &.{},
+    nblocks: usize = 0,
+
+    pub fn deinit(self: *KluAnalysis) void {
+        if (self.p.len != 0) ca.free(self.p);
+        if (self.q.len != 0) ca.free(self.q);
+        if (self.blk_start.len != 0) ca.free(self.blk_start);
+        for (self.blkiq) |x| {
+            if (x.len != 0) ca.free(x);
+        }
+        if (self.blkiq.len != 0) ca.free(self.blkiq);
+        self.* = .{};
+    }
+};
+
+pub fn buildKluAnalysis(base: *const matrices.Mat) !KluAnalysis {
+    var bt = try lu_structured.btf(ca, base);
+    var moved = false;
+    defer if (!moved) bt.deinit(ca);
+    var bperm = try lu_structured.permuteRowsCols(ca, base, bt.p, bt.q);
+    defer bperm.deinit(ca);
+    const blkiq = try lu_structured.kluBlockAmd(ca, &bperm, bt.blk_start);
+    errdefer {
+        for (blkiq) |x| ca.free(x);
+        ca.free(blkiq);
+    }
+    const out = KluAnalysis{
+        .p = bt.p,
+        .q = bt.q,
+        .blk_start = bt.blk_start,
+        .blkiq = blkiq,
+        .nblocks = bt.nblocks,
+    };
+    moved = true;
+    return out;
+}
+
+fn buildInversePermEntry(q: []const Index, n: usize) ![]Index {
+    if (q.len != n + 1) return error.BadPermutation;
+    const iq = try ca.alloc(Index, n + 1);
+    errdefer ca.free(iq);
+    @memset(iq, 0);
+    var j: usize = 1;
+    while (j <= n) : (j += 1) {
+        const v = q[j];
+        if (v < 1 or v > @as(Index, @intCast(n))) return error.BadPermutation;
+        const vi: usize = @intCast(v);
+        if (iq[vi] != 0) return error.BadPermutation;
+        iq[vi] = @intCast(j);
+    }
+    return iq;
+}
+
 pub const PermEntry = struct {
     n: usize,
     nnz: usize,
@@ -299,12 +421,22 @@ pub const PermEntry = struct {
     colptr: []Index,
     rowval: []Index,
     q: []Index,
+    iq: []Index = &.{},
+    identity: bool = false,
+    prepared: ?PreparedColumns = null,
+    method: u8 = 0,
+    natfill: usize = 0,
+    zero_diag: bool = false,
+    klu: ?KluAnalysis = null,
     refs: usize = 1,
 
     fn deinit(self: *PermEntry) void {
         if (self.colptr.len != 0) ca.free(self.colptr);
         if (self.rowval.len != 0) ca.free(self.rowval);
         if (self.q.len != 0) ca.free(self.q);
+        if (self.iq.len != 0) ca.free(self.iq);
+        if (self.prepared) |*p| p.deinit();
+        if (self.klu) |*k| k.deinit();
         ca.destroy(self);
     }
 };
@@ -349,27 +481,40 @@ pub fn releasePerm(entry: *PermEntry) void {
     if (do_free) entry.deinit();
 }
 
-pub fn insertPerm(base: *const matrices.Mat, q_in: []const Index) void {
+fn makePermEntry(
+    base: *const matrices.Mat,
+    q_in: []const Index,
+    method: u8,
+    natfill: usize,
+    zero_diag: bool,
+    klu_in: ?*KluAnalysis,
+) !*PermEntry {
     const n: usize = @intCast(base.n);
     const nnz: usize = @intCast(base.nnz);
     const hash = patternHash(base);
-    const colptr = ca.dupe(Index, base.colptr) catch return;
+    const colptr = try ca.dupe(Index, base.colptr);
     errdefer ca.free(colptr);
-    const rowval = ca.dupe(Index, base.rowval) catch {
-        ca.free(colptr);
-        return;
-    };
-    const q = ca.dupe(Index, q_in) catch {
-        ca.free(colptr);
-        ca.free(rowval);
-        return;
-    };
-    const entry = ca.create(PermEntry) catch {
-        ca.free(colptr);
-        ca.free(rowval);
-        ca.free(q);
-        return;
-    };
+    const rowval = try ca.dupe(Index, base.rowval);
+    errdefer ca.free(rowval);
+    var q: []Index = &.{};
+    errdefer if (q.len != 0) ca.free(q);
+    var iq: []Index = &.{};
+    errdefer if (iq.len != 0) ca.free(iq);
+    var identity = false;
+    var prepared: ?PreparedColumns = null;
+    errdefer if (prepared) |*p| p.deinit();
+    if (q_in.len != 0) {
+        q = try ca.dupe(Index, q_in);
+        identity = permIsIdentity(q, n);
+        if (!identity) prepared = prepareColumns(base, q) catch null;
+        iq = try buildInversePermEntry(q, n);
+    }
+    const entry = try ca.create(PermEntry);
+    var klu: ?KluAnalysis = null;
+    if (klu_in) |k| {
+        klu = k.*;
+        k.* = .{};
+    }
     entry.* = .{
         .n = n,
         .nnz = nnz,
@@ -377,8 +522,30 @@ pub fn insertPerm(base: *const matrices.Mat, q_in: []const Index) void {
         .colptr = colptr,
         .rowval = rowval,
         .q = q,
+        .iq = iq,
+        .identity = identity,
+        .prepared = prepared,
+        .method = method,
+        .natfill = natfill,
+        .zero_diag = zero_diag,
+        .klu = klu,
         .refs = 1,
     };
+    return entry;
+}
+
+pub fn insertPerm(
+    base: *const matrices.Mat,
+    q_in: []const Index,
+    method: u8,
+    natfill: usize,
+    zero_diag: bool,
+    klu_in: ?*KluAnalysis,
+) void {
+    const n: usize = @intCast(base.n);
+    const nnz: usize = @intCast(base.nnz);
+    const hash = patternHash(base);
+    const entry = makePermEntry(base, q_in, method, natfill, zero_diag, klu_in) catch return;
     var evicted: [perm_cache_slots]?*PermEntry = .{ null, null, null, null };
     var nevicted: usize = 0;
     permLock();
