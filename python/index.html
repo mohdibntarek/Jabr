@@ -280,7 +280,7 @@ hr { border:0; border-top:1px solid var(--rule); margin:2.5rem 0; }
 <li class="grp">Core API</li>
 <li><a href="arrays.html"><span class="n">03</span><span>Arrays and interop</span></a></li>
 <li><a href="operations.html"><span class="n">04</span><span>Operations and BLAS</span></a></li>
-<li><a href="factorizations.html"><span class="n">05</span><span>Dense factorizations</span></a></li>
+<li><a href="factorizations.html"><span class="n">05</span><span>Factorizations</span></a></li>
 <li class="grp">Reference</li>
 <li><a href="linearalgebra.html"><span class="n">06</span><span>Julia LinearAlgebra API</span></a></li>
 <li class="grp">Example</li>
@@ -339,7 +339,7 @@ F = jabr.<span class="hl-type">CholeskyFactor</span>(A @ A.T + np.<span class="h
 </li>
 <li><p><a href="operations.html">Operations and BLAS</a>: NumPy-style functions and operators, in-place <code>mul</code>/<code>ldiv</code>/<code>rdiv</code>, more norm variants, explicit BLAS levels 1–3, band and packed routines.</p>
 </li>
-<li><p><a href="factorizations.html">Dense factorizations</a>: <code>CholeskyFactor</code>, <code>LDLTFactor</code>, <code>LUFactor</code>, <code>QRFactor</code>, <code>LQFactor</code>, <code>TriangularFactor</code>, transposed solves, <code>bunchkaufman</code>/<code>factorize</code>/<code>logdet</code>/<code>logabsdet</code>, eigen/SVD decompositions &#40;<code>EigenFactor</code>, <code>SVDFactor</code>, <code>eig</code>/<code>eigh</code>/<code>svd</code>, ...&#41;, and NumPy/SciPy helpers.</p>
+<li><p><a href="factorizations.html">Factorizations</a>: <code>CholeskyFactor</code>, <code>LDLTFactor</code>, <code>LUFactor</code>, <code>QRFactor</code>, <code>LQFactor</code>, <code>TriangularFactor</code>, transposed solves, <code>bunchkaufman</code>/<code>factorize</code>/<code>logdet</code>/<code>logabsdet</code>, eigen/SVD decompositions &#40;<code>EigenFactor</code>, <code>SVDFactor</code>, <code>eig</code>/<code>eigh</code>/<code>svd</code>, ...&#41;, and NumPy/SciPy helpers.</p>
 </li>
 <li><p><a href="linearalgebra.html">Julia <code>LinearAlgebra</code>-inspired API</a>: <code>jabr.LinearAlgebra</code>, <code>Matrix</code>, Julia-style factor constructors and the Julia-to-Python mapping.</p>
 </li>

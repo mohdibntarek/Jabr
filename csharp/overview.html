@@ -280,7 +280,7 @@ hr { border:0; border-top:1px solid var(--rule); margin:2.5rem 0; }
 <li class="grp">Core API</li>
 <li><a href="matrices.html"><span class="n">03</span><span>Matrices and vectors</span></a></li>
 <li><a href="operations.html"><span class="n">04</span><span>Operations and BLAS</span></a></li>
-<li><a href="factorizations.html"><span class="n">05</span><span>Dense factorizations</span></a></li>
+<li><a href="factorizations.html"><span class="n">05</span><span>Factorizations</span></a></li>
 <li class="grp">Reference</li>
 <li><a href="numpy.html"><span class="n">06</span><span>NumPy-style API</span></a></li>
 <li class="grp">Example</li>
@@ -294,7 +294,7 @@ hr { border:0; border-top:1px solid var(--rule); margin:2.5rem 0; }
 <article>
 <div class="kicker">C# · Chapter 01</div>
 <div class="markdown"><h1 id="jabr-documentation">Jabr documentation</h1>
-<p>Jabr covers row- and column-major matrices, structured and packed storage, BLAS levels 1–3, dense and sparse factorizations, eigen/SVD decompositions, and Julia <code>LinearAlgebra</code>-style and NumPy-style APIs. Its Julia and Zig kernels are independent of host BLAS and LAPACK libraries, and the <a href="capi.html">C ABI</a> &#40;<code>libjabr</code>&#41; exposes the Zig kernels to other languages.</p>
+<p>Jabr covers row- and column-major matrices, structured and packed storage, BLAS levels 1–3, dense and sparse factorizations, eigen/SVD decompositions, and Julia <code>LinearAlgebra</code>-style and NumPy-style APIs. Its Julia and Zig kernels are independent of host BLAS and LAPACK libraries, and the <a href="capi.html">C ABI</a> &#40;<code>libjabr</code>&#41; exposes the Zig kernels to other languages. Sparse CSC Cholesky, LDLᵀ, LU and QR factorizations are available in Julia, in Zig, and in every language binding through the C ABI&#39;s <a href="capi.html#sparse-factorizations">sparse factorizations</a>.</p>
 <blockquote>
 <p><strong>New to Jabr?</strong> Pick the guide for the language you plan to use — <a href="../julia/index.html">Julia</a>, <a href="../zig/index.html">Zig</a>, <a href="../python/index.html">Python</a>, <a href="../r/index.html">R</a>, <a href="../typescript/index.html">TypeScript</a>, <a href="../javascript/index.html">JavaScript</a>, <a href="../webassembly/index.html">WebAssembly</a>, <a href="../go/index.html">Go</a>, <a href="../rust/index.html">Rust</a>, <a href="../cpp/index.html">C&#43;&#43;</a>, <a href="index.html">C#/.NET</a>, <a href="../java/index.html">Java</a>, <a href="../kotlin/index.html">Kotlin</a>, <a href="../swift/index.html">Swift</a>, <a href="../fortran/index.html">Fortran</a>, <a href="../fsharp/index.html">F#</a> or <a href="../mojo/index.html">Mojo</a>. Each starts with installation and a first working program, then introduces one topic at a time.</p>
 </blockquote>
@@ -306,7 +306,7 @@ hr { border:0; border-top:1px solid var(--rule); margin:2.5rem 0; }
 </li>
 <li><p><a href="operations.html">Operations and BLAS</a>: <code>Workspace</code>, BLAS levels 1–3, options and threads.</p>
 </li>
-<li><p><a href="factorizations.html">Dense factorizations</a>: Cholesky, LDLT, LU, QR and LQ factor classes.</p>
+<li><p><a href="factorizations.html">Factorizations</a>: Cholesky, LDLT, LU, QR and LQ factor classes.</p>
 </li>
 <li><p><a href="numpy.html">NumPy-style API</a>: <code>NumPy.Zeros</code>, <code>Matmul</code>, <code>Solve</code>, <code>Qr</code>, <code>Lu</code> and friends.</p>
 </li>

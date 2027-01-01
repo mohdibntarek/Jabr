@@ -280,14 +280,14 @@ hr { border:0; border-top:1px solid var(--rule); margin:2.5rem 0; }
 <li class="grp">Core API</li>
 <li><a href="matrices.html"><span class="n">03</span><span>Matrices and vectors</span></a></li>
 <li><a href="operations.html"><span class="n">04</span><span>Operations and BLAS</span></a></li>
-<li><a href="factorizations.html"><span class="n">05</span><span>Dense factorizations</span></a></li>
+<li><a href="factorizations.html"><span class="n">05</span><span>Factorizations</span></a></li>
 <li class="grp">Reference</li>
 <li><a href="blas.html"><span class="n">06</span><span>Jabr.BLAS</span></a></li>
 <li><a href="numpy.html"><span class="n">07</span><span>NumPy-style API</span></a></li>
 <li class="grp">Example</li>
 <li><a href="examples.html"><span class="n">08</span><span>Full example</span></a></li>
 <li class="grp">Appendix: project reference</li>
-<li class="active"><a href="capi.html" aria-current="page"><span class="n">A</span><span>C ABI</span></a><div class="sections"><a href="#conventions">Conventions</a><a href="#functions">Functions</a><a href="#example">Example</a></div></li>
+<li class="active"><a href="capi.html" aria-current="page"><span class="n">A</span><span>C ABI</span></a><div class="sections"><a href="#conventions">Conventions</a><a href="#functions">Functions</a><a href="#sparse-factorizations">Sparse factorizations</a><a href="#example">Example</a></div></li>
 <li><a href="architecture.html"><span class="n">B</span><span>Architecture</span></a></li>
 <li><a href="kernel-design.html"><span class="n">C</span><span>Kernel design</span></a></li>
 <li><a href="benchmarking.html"><span class="n">D</span><span>Benchmarking</span></a></li>
@@ -339,6 +339,37 @@ zig build c-example            <span class="hl-comment"># builds and runs exampl
 </li>
 </ul>
 <p><code>jabr_scalar_size&#40;name&#41;</code> and <code>jabr_scalar_align&#40;name&#41;</code> report the size and alignment of a scalar type by name. <code>jabr_has_type&#40;name&#41;</code> returns nonzero if the scalar type&#39;s kernel API is compiled into the library.</p>
+<h2 id="sparse-factorizations">Sparse factorizations</h2>
+<p>Sparse direct factorizations take a compressed sparse column &#40;CSC&#41; matrix and return an opaque factor handle for repeated solves. Like the rest of the ABI they exist once per compiled scalar type, prefixed <code>jabr_&lt;t&gt;_</code>. For <code>f64</code> in native builds they run the optimized sparse kernels &#40;fill-reducing orderings, supernodal and multifrontal factorizations, and block triangular KLU-style LU&#41;; the other scalar types and the WebAssembly build use the generic kernels of the Zig <code>jabr.sparse</code> module. Every language binding wraps these functions.</p>
+<p><strong>Descriptor.</strong> A <code>jabr_sparse_csc &#123;data, colptr, rowval, rows, cols, nnz&#125;</code> borrows caller-owned arrays for the duration of the call; factors keep no reference to them and never modify the values. Indices are 0-based <code>size_t</code>:</p>
+<ul>
+<li><p><code>colptr</code> has <code>cols &#43; 1</code> entries, starts at <code>colptr&#91;0&#93; &#61;&#61; 0</code>, never decreases, and ends at <code>colptr&#91;cols&#93; &#61;&#61; nnz</code>; column <code>j</code> occupies positions <code>colptr&#91;j&#93;</code> to <code>colptr&#91;j&#43;1&#93; - 1</code> of <code>rowval</code> and <code>data</code>.</p>
+</li>
+<li><p><code>rowval</code> holds <code>nnz</code> row indices, each <code>&lt; rows</code> and strictly ascending within a column &#40;sorted, no duplicates&#41;.</p>
+</li>
+<li><p><code>data</code> holds <code>nnz</code> values of the scalar type <code>T</code>.</p>
+</li>
+<li><p><code>rowval</code> and <code>data</code> may be NULL when <code>nnz &#61;&#61; 0</code>; <code>colptr</code> may not.</p>
+</li>
+</ul>
+<p>Any violation returns <code>JABR_INVALID_ARGUMENT</code> before factorization starts. Explicitly stored zeros are allowed, but duplicate entries must be summed by the caller.</p>
+<table><tr><th align="right">Function</th><th align="right">Operation</th></tr><tr><td align="right"><code>sparse_cholesky_factor&#40;a, check, out, info&#41;</code></td><td align="right">Cholesky <code>L Lᴴ</code> of a symmetric/Hermitian positive definite <code>A</code></td></tr><tr><td align="right"><code>sparse_ldlt_factor&#40;a, out, info&#41;</code></td><td align="right">unpivoted <code>L D Lᴴ</code> of a symmetric/Hermitian <code>A</code></td></tr><tr><td align="right"><code>sparse_lu_factor&#40;a, out, info&#41;</code></td><td align="right">LU with row pivoting of a square <code>A</code></td></tr><tr><td align="right"><code>sparse_qr_factor&#40;a, out, info&#41;</code></td><td align="right">Householder QR for least-squares solves &#40;minimum-norm solves when wide, see below&#41;</td></tr><tr><td align="right"><code>sparse_factor_solve&#40;factor, b, x&#41;</code></td><td align="right">solve with any of the factors above</td></tr><tr><td align="right"><code>sparse_factor_free&#40;factor&#41;</code></td><td align="right">release a factor handle &#40;NULL is ignored&#41;</td></tr></table>
+<p>The exact signatures are declared by <code>JABR_DECLARE_SPARSE_FACTORIZATIONS</code> in <code>jabr.h</code>. Each constructor writes the new handle to <code>*out</code> &#40;NULL on error&#41; and a <code>size_t</code> to <code>*info</code>. Cholesky, LDLᵀ and LU need a square matrix and return <code>JABR_DIMENSION_MISMATCH</code> otherwise.</p>
+<p><strong>Lower triangle.</strong> Cholesky and LDLᵀ read only the lower triangle &#40;diagonal included&#41; of <code>a</code> as a symmetric/Hermitian matrix, so either the lower triangle or the full matrix may be passed; strictly-upper entries are ignored. An input with strictly-upper but no strictly-lower entries &#40;upper-triangle storage&#41; returns <code>JABR_INVALID_ARGUMENT</code> instead of silently factoring its diagonal. LDLᵀ does no 2×2 or symmetric pivoting, so a zero pivot returns <code>JABR_SINGULAR</code> even for a nonsingular indefinite matrix.</p>
+<p><strong>Status and <code>info</code>.</strong> <code>info</code> is 0 on success. With <code>check &#33;&#61; 0</code>, a non-positive Cholesky pivot returns <code>JABR_NOT_POSITIVE_DEFINITE</code>. As for the dense Cholesky, <code>check &#61;&#61; 0</code> replaces a non-positive pivot <code>d</code> by <code>sqrt&#40;|d|&#41;</code> and returns <code>JABR_OK</code> with <code>info</code> set to the 1-based column of <code>a</code> &#40;original numbering, not the permuted one&#41; holding the first such pivot; the handle is then not a Cholesky factor of <code>a</code> and its solves are meaningless, so test <code>info</code>. A zero pivot in LDLᵀ or LU &#40;including structurally singular matrices&#41; and an exactly zero <code>R</code> pivot in QR return <code>JABR_SINGULAR</code>. QR is not rank revealing: numerically rank-deficient inputs are not detected.</p>
+<p><strong>QR shapes.</strong> For <code>rows &gt;&#61; cols</code> the QR solve returns the least-squares solution. The minimum-norm solution of a wide system &#40;<code>rows &lt; cols</code>&#41; is only available for <code>f64</code> in native &#40;non-WebAssembly&#41; builds; other types and the WebAssembly build return <code>JABR_DIMENSION_MISMATCH</code> for wide input. The language bindings expose only tall or square sparse QR &#40;<code>rows &gt;&#61; cols</code>&#41;.</p>
+<p><strong>Solves.</strong> <code>b</code> has <code>rows</code> entries and <code>x</code> has <code>cols</code> entries of <code>T</code> &#40;both <code>n</code> for the square factors&#41;. Square solves may pass <code>b &#61;&#61; x</code> to solve in place; otherwise <code>b</code> and <code>x</code> must not overlap.</p>
+<p><strong>Threads.</strong> The sparse functions take no workspace or thread count and run single-threaded. Different matrices may be factored concurrently from different threads, and solves on one handle may run concurrently; freeing a handle must not race with its solves. Native <code>f64</code> builds cache symbolic analyses by exact sparsity pattern &#40;<code>colptr</code>, <code>rowval</code> and dimensions&#41;, so refactoring a matrix with the same pattern and new values skips the ordering work; value-dependent choices such as pivots are always recomputed.</p>
+<pre><code class="language-c">/* A = [4 1 0; 1 4 1; 0 1 4], lower triangle only */
+size_t colptr[] = {0, 2, 4, 5}, rowval[] = {0, 1, 1, 2, 2};
+double vals[] = {4, 1, 4, 1, 4}, b[] = {1, 2, 3}, x[3];
+jabr_sparse_csc A = {vals, colptr, rowval, 3, 3, 5};
+void *f;
+size_t info;
+if (jabr_f64_sparse_cholesky_factor(&amp;A, 1, &amp;f, &amp;info) == JABR_OK) {
+    jabr_f64_sparse_factor_solve(f, b, x);
+    jabr_f64_sparse_factor_free(f);
+}</code></pre>
 <h2 id="example">Example</h2>
 <pre><code class="language-c">#include &quot;jabr.h&quot;
 
