@@ -114,8 +114,12 @@ This writes `results/summary.md` with absolute medians, wins, and residuals.
 Host: 12th Gen Intel Core i9-12900K, WSL2 Linux, Julia 1.12.6, Zig 0.17,
 `Float64` CSC, single-thread. External versions: SuiteSparse from Julia 1.12
 SparseArrays (CHOLMOD/UMFPACK/SPQR), MUMPS 5.9.2, Eigen 3.4.0, faer 0.24.4,
-SMF 0.3.4. See `results/summary.md` for the full table and
-`results/*.tsv` for raw timings and residuals.
+SMF 0.3.4. SuiteSparse's dense kernels call the OpenBLAS bundled with Julia
+(through libblastrampoline), limited to one thread by `OPENBLAS_NUM_THREADS=1`.
+The external engines were recorded when the sparse solvers were added (#97);
+the Jabr (Julia) and Jabr (Zig) timings were refreshed later the same day at
+commit f646abc (#109) on the same case list. See `results/summary.md` for the
+full table and `results/*.tsv` for raw timings and residuals.
 
 Headline single-thread result on the 39 valid non-symmetric-factorization rows:
 Jabr Zig is faster than the best external engine on 36/39 rows (median 0.54x of

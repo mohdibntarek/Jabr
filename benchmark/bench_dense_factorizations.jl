@@ -355,4 +355,36 @@ for th in threads_list
             length(ratios)
         )
     end
+    # Per-candidate means above cover different case sets when a library lacks
+    # some operations (for example faer has no LQ). Also report every broad
+    # candidate over the cases they all share with LAPACK, so the numbers are
+    # directly comparable. Candidates covering under half of LAPACK's cases
+    # (such as an LU-only library) are left out of the shared set.
+    lapack_keys = [
+        (T, op, n) for T in types, op in oporder, n in sizes if
+        isfinite(get(bykey, (th, "lapack", string(T), op, n), NaN))
+    ]
+    covers = (c, k) -> isfinite(get(bykey, (th, c, string(k[1]), k[2], k[3]), NaN))
+    broad = [
+        c for c in candidates if
+        c != "lapack" && count(k -> covers(c, k), lapack_keys) >= length(lapack_keys) / 2
+    ]
+    shared = [k for k in lapack_keys if all(c -> covers(c, k), broad)]
+    if length(broad) > 1 && !isempty(shared) && length(shared) < length(lapack_keys)
+        println()
+        for cand in broad
+            ratios = [
+                get(bykey, (th, cand, string(k[1]), k[2], k[3]), NaN) /
+                get(bykey, (th, "lapack", string(k[1]), k[2], k[3]), NaN) for k in shared
+            ]
+            gm = exp(sum(log, ratios) / length(ratios))
+            @printf(
+                "%s geometric-mean time ratio to LAPACK at %d thread(s), shared cases: %.2fx (%d cases)\n",
+                LABELS[cand],
+                th,
+                gm,
+                length(ratios)
+            )
+        end
+    end
 end
