@@ -99,6 +99,39 @@ function Assert-Trusted([string]$path) {
     }
 }
 
+# Every directory above the cache too: renaming a directory takes Delete on
+# it or DeleteSubdirectoriesAndFiles on its parent, after which another user
+# could put a different cache in its place. Only those rights (and taking
+# over the ACL) matter here; creating new folders, which C:\ allows every
+# user, does not. Inherit-only entries do not apply to the directory itself.
+# TrustedInstaller owns C:\ and system folders.
+$ancestorOwners = $trustedOwners + 'S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464'
+# DeleteSubdirectoriesAndFiles, Delete, ChangePermissions, TakeOwnership,
+# GENERIC_ALL and GENERIC_WRITE.
+$renameMask = 0x40 -bor 0x10000 -bor 0x40000 -bor 0x80000 -bor 0x10000000 -bor 0x40000000
+function Assert-TrustedAncestors([string]$path) {
+    $dir = [IO.Path]::GetDirectoryName($path)
+    while ($dir) {
+        if (Test-Path -LiteralPath $dir) {
+            $acl = Get-Acl -LiteralPath $dir
+            $owner = $acl.GetOwner([Security.Principal.SecurityIdentifier]).Value
+            if ($owner -notin $ancestorOwners) {
+                Fail "not using ${cache}: ${dir} above it is owned by another user ($owner), who could replace the cache; set JABR_CACHE_DIR to a directory only you can write to"
+            }
+            foreach ($rule in $acl.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier])) {
+                if ($rule.AccessControlType -ne 'Allow') { continue }
+                if (($rule.PropagationFlags -band [Security.AccessControl.PropagationFlags]::InheritOnly) -ne 0) { continue }
+                if ($rule.IdentityReference.Value -in $trustedWriters) { continue }
+                if (([int64]$rule.FileSystemRights -band $renameMask) -ne 0) {
+                    Fail "not using ${cache}: $($rule.IdentityReference.Value) can rename or replace ${dir} above it; set JABR_CACHE_DIR to a directory only you can write to"
+                }
+            }
+        }
+        $dir = [IO.Path]::GetDirectoryName($dir)
+    }
+}
+Assert-TrustedAncestors $cache
+
 if (Test-Path -LiteralPath $zig -PathType Leaf) {
     Assert-Trusted $cache
     Assert-Trusted $dest

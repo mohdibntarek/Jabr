@@ -143,7 +143,7 @@ with the repository's build script:
 
 ```sh
 npm install              # installs dev tools and optional koffi
-npm run build            # zig build wasi + zig build lib + TS bundles (uses Zig if present)
+npm run build            # zig build wasi + zig build lib + TS bundles (pinned Zig, downloaded once)
 npm run build:js         # only regenerate dist/ declarations and ESM/CJS bundles
 npm run build:wasm       # zig build wasi (default -Dtypes=all; copy to typescript/jabr.wasm)
 npm run build:zig -- --types=f32,f64   # rebuild WASM and native lib for selected types
