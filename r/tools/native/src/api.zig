@@ -55,7 +55,7 @@ pub fn ScalarOf(comptime X: type) type {
 
 /// Real scalar type of a matrix, view, packed matrix or vector value.
 pub fn RealScalarOf(comptime X: type) type {
-    return ScalarOf(X).RealScalar;
+    return jabr.Blas3(ScalarOf(X)).RealScalar;
 }
 
 // ---------------------------------------------------------------------------

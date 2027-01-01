@@ -173,6 +173,8 @@ pub fn build(b: *std.Build) void {
         .optimize = optimize,
         .link_libc = false,
         .single_threaded = true,
+        // Strip debug info to keep the module small.
+        .strip = true,
     });
     const wasi_options = b.addOptions();
     wasi_options.addOption([]const u8, "types", types_opt);

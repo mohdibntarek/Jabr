@@ -122,6 +122,13 @@ zig="$dest/zig"
 # (or root) owns and other users cannot write to is used: in a shared directory (e.g.
 # JABR_CACHE_DIR=/tmp/jabr) another user could plant a different `zig`.
 me=$(id -u)
+# Group write is trusted only for a private group: this user's primary group
+# when it is named after the user (as the bindings check), never a shared
+# primary group such as `users`.
+private_gid=""
+if [ "$(id -gn 2>/dev/null)" = "$(id -un 2>/dev/null)" ]; then
+  private_gid=$(id -g)
+fi
 # find -H: a symlink given as the path (e.g. a ~/.cache linked to another
 # disk) is judged by the directory it points to, not by the link itself
 # (whose mode is 777 on Linux).
@@ -141,7 +148,7 @@ unsafe() { # path [uid]: prints why it cannot be trusted, if it cannot
   # the uid given.
   u_other=$(matches "$1" ! -user "$me" ! -user 0 ${2:+! -user "$2"}) &&
     u_world=$(matches "$1" -perm -002) &&
-    u_group=$(matches "$1" -perm -020 ! -group "$(id -g)") || {
+    u_group=$(matches "$1" -perm -020 ${private_gid:+! -group "$private_gid"}) || {
     echo "its owner and permissions could not be checked (find failed)"
     return
   }
@@ -150,9 +157,8 @@ unsafe() { # path [uid]: prints why it cannot be trusted, if it cannot
   elif [ -n "$u_world" ]; then
     echo "other users can write to it"
   elif [ -n "$u_group" ]; then
-    # Group-writable is fine only for this user's own (usually private)
-    # primary group.
-    echo "a group other users belong to can write to it"
+    # Group-writable is fine only for this user's private group.
+    echo "a group other users may belong to can write to it"
   fi
 }
 check_trusted() { # path [uid also trusted as its owner]

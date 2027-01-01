@@ -25,7 +25,8 @@ zig build c-example            # builds and runs examples/usage.c against the sh
 ```
 
 `-Dtypes=` selects which scalar type APIs are exported (`f16`, `f32`, `f64`,
-`f80`, `f128`, `c16`, `c32`, `c64`, `c80`, `c128`, or `all`); the default is
+`f80`, `f128`, `c16`, `c32`, `c64`, `c80`, `c128`, or `all`), separated by
+commas or whitespace and matched case-insensitively; the default is
 `f32,f64`. Language bindings request `all` scalar types by default when they
 automatically build `libjabr`. `jabr_has_type(name)` reports whether a type is
 available in a given build.

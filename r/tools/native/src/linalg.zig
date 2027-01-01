@@ -23,7 +23,6 @@ const jabr = @import("jabr.zig");
 const mat = @import("matrix.zig");
 const ScalarOps = @import("scalar_ops.zig").ScalarOps;
 
-const Layout = jabr.Layout;
 const Uplo = jabr.Uplo;
 const Side = jabr.Side;
 const Trans = jabr.Trans;
@@ -112,11 +111,12 @@ pub fn Sugar(comptime Real: type) type {
         fn packedArgs(x: anytype) Error!PackedArgs {
             const X = @TypeOf(x);
             comptime checkScalar(X, "packed operand");
-            if (x.data.len < mat.packedLen(x.n)) return error.DimensionMismatch;
+            const len = try mat.packedLen(x.n);
+            if (x.data.len < len) return error.DimensionMismatch;
             const col = X.layout == .col_major;
             const up = (x.uplo == .upper) == col;
             return .{
-                .s = .{ .pack = .{ .data = @constCast(x.data[0..mat.packedLen(x.n)]), .n = x.n, .upper = up } },
+                .s = .{ .pack = .{ .data = @constCast(x.data[0..len]), .n = x.n, .upper = up } },
                 .upper = up,
                 .tr = !col and X.packed_kind == .triangular,
                 .cj = if (!col and X.packed_kind == .hermitian) !x.conjugated else x.conjugated,
@@ -140,6 +140,8 @@ pub fn Sugar(comptime Real: type) type {
         fn packedTriMul(c: anytype, cm: MatMut, p: anytype, d: Dense, left: bool, opts: MulOptions) Error!void {
             const pa = try packedArgs(p);
             if (d.ref.rows != cm.rows or d.ref.cols != cm.cols) return error.DimensionMismatch;
+            // Before `c` is overwritten, so a mismatch leaves it unchanged.
+            if (p.n != (if (left) cm.rows else cm.cols)) return error.DimensionMismatch;
             if (ops.isZero(opts.beta)) {
                 copyDense(cm, d);
                 return V12.trmm(pa.s, pa.upper, pa.tr, pa.cj, pa.unit, cm, opts.alpha, left);
@@ -220,6 +222,9 @@ pub fn Sugar(comptime Real: type) type {
         fn triMul(ws: *Workspace, c: anytype, cm: MatMut, t: anytype, d: Dense, left: bool, opts: MulOptions) Error!void {
             try validate(t.parent);
             if (d.ref.rows != cm.rows or d.ref.cols != cm.cols) return error.DimensionMismatch;
+            // Before `c` is overwritten, so a mismatch leaves it unchanged.
+            const td = if (left) cm.rows else cm.cols;
+            if (t.parent.rows != td or t.parent.cols != td) return error.DimensionMismatch;
             if (ops.isZero(opts.beta)) {
                 copyDense(cm, d);
                 return B.triStrided(ws, refOf(t.parent), t.uplo == .upper, false, t.conjugated, t.diag == .unit, cm, opts.alpha, left, true, opts.threads);
@@ -263,8 +268,9 @@ pub fn Sugar(comptime Real: type) type {
         /// Dense column-major copy of any operand view (caller frees).
         fn materialize(al: std.mem.Allocator, x: anytype) Error!mat.ColMajorMatrix(Real) {
             const X = @TypeOf(x);
+            // A non-square symmetric view would read past its parent.
+            try mat.checkReadable(x);
             if (comptime isPacked(X)) {
-                if (x.data.len < mat.packedLen(x.n)) return error.DimensionMismatch;
                 const o = try mat.ColMajorMatrix(Real).alloc(al, x.n, x.n);
                 var jj: usize = 0;
                 while (jj < x.n) : (jj += 1) {
@@ -694,7 +700,8 @@ pub fn VecSugar(comptime Real: type) type {
                 },
                 .packed_triangular => {
                     const pa = try packedArgsV(a);
-                    if (xv.len != yv.len) return error.DimensionMismatch;
+                    // Before `y` is overwritten, so a mismatch leaves it unchanged.
+                    if (xv.len != yv.len or a.n != xv.len) return error.DimensionMismatch;
                     if (ops.isZero(opts.beta)) {
                         try V.copy(xv, yv);
                         try V.trmv(pa.s, pa.upper, pa.tr, pa.cj, pa.unit, yv);
@@ -710,7 +717,8 @@ pub fn VecSugar(comptime Real: type) type {
                 .triangular => {
                     comptime checkScalar(A, "mulVec a");
                     const s = try storeOf(a.parent);
-                    if (xv.len != yv.len) return error.DimensionMismatch;
+                    // Before `y` is overwritten, so a mismatch leaves it unchanged.
+                    if (xv.len != yv.len or a.parent.rows != xv.len or a.parent.cols != xv.len) return error.DimensionMismatch;
                     if (ops.isZero(opts.beta)) {
                         try V.copy(xv, yv);
                         try V.trmv(s, a.uplo == .upper, false, a.conjugated, a.diag == .unit, yv);
@@ -736,11 +744,12 @@ pub fn VecSugar(comptime Real: type) type {
         fn packedArgsV(x: anytype) Error!PackedArgs {
             const X = @TypeOf(x);
             comptime checkScalar(X, "packed operand");
-            if (x.data.len < mat.packedLen(x.n)) return error.DimensionMismatch;
+            const len = try mat.packedLen(x.n);
+            if (x.data.len < len) return error.DimensionMismatch;
             const col = X.layout == .col_major;
             const up = (x.uplo == .upper) == col;
             return .{
-                .s = .{ .pack = .{ .data = @constCast(x.data[0..mat.packedLen(x.n)]), .n = x.n, .upper = up } },
+                .s = .{ .pack = .{ .data = @constCast(x.data[0..len]), .n = x.n, .upper = up } },
                 .upper = up,
                 .tr = !col and X.packed_kind == .triangular,
                 .cj = if (!col and X.packed_kind == .hermitian) !x.conjugated else x.conjugated,

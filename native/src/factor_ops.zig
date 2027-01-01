@@ -6,7 +6,6 @@
 //! `absVal`, `sqrtVal` (for real-like scalars), `realVal`, and an ordering
 //! predicate `lt` (or `less`) on the real scalar type.
 
-const std = @import("std");
 const scalar_ops = @import("scalar_ops.zig");
 
 pub fn FactorOps(comptime T: type) type {

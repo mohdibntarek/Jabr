@@ -78,6 +78,7 @@ through its C ABI. Both families share one storage representation.
 | `native/src/factor_ops.zig` | Factorization scalar helpers (`absVal`, `sqrt`, real comparisons, projection/conjugation) layered on `ScalarOps(T)` |
 | `native/src/sparse.zig` | Comptime-generic sparse CSC symbolic/numeric factorizations with `.zero`/`.one` index bases and `FactorOps(T)` scalar support |
 | `native/src/fastsparse/` | Optimized `f64` sparse kernels behind the native C ABI sparse entry points (through the `api.zig` facade): fill-reducing orderings, supernodal Cholesky/LDLᵀ, Gilbert–Peierls/supernodal/KLU LU, supernodal QR and per-pattern analysis caches; not exported by `jabr.zig`, and other scalar types and WASM use `sparse.zig` |
+| `native/src/types_spec.zig` | `-Dtypes` parser (tags separated by commas or whitespace, case-insensitive, `all`/`*`, empty = all), read the way the bindings read the `libjabr.types` record |
 | `native/src/capi.zig`, `native/include/jabr.h` | C ABI (version 4) for the selected scalar types and its header, including dense and sparse factorization entry points, status codes and `jabr_has_type` |
 | `native/src/*_test.zig` | Zig unit tests (layouts, BLAS-1/2, packed, every operand pairing, factorizations and generic scalar protocol) |
 | `native/src/blas3_config.zig` | Comptime CPU architecture/cache model and blocking/tile selection |

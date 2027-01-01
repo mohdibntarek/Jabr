@@ -14208,6 +14208,7 @@ test {
     _ = @import("factors.zig");
     _ = @import("spectral.zig");
     _ = @import("api_test.zig");
+    _ = @import("types_spec.zig");
 }
 
 test "blas3 wider built-in floats run every kernel" {

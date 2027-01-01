@@ -16,6 +16,7 @@
 const std = @import("std");
 const builtin = @import("builtin");
 const build_options = @import("build_options");
+const types_spec = @import("types_spec.zig");
 const jabr = @import("jabr.zig");
 const factorizations = @import("factorizations.zig");
 const spectral = @import("spectral.zig");
@@ -1139,25 +1140,16 @@ pub const scalar_types = [_]Entry{
     .{ .T = jabr.Complex(f128), .name = "c128" },
 };
 
-const type_mask: u32 = blk: {
-    const spec = build_options.types;
-    if (spec.len == 0 or std.mem.eql(u8, spec, "all"))
-        break :blk (@as(u32, 1) << @intCast(scalar_types.len)) - 1;
-    var mask: u32 = 0;
-    var it = std.mem.tokenizeAny(u8, spec, ", \t");
-    while (it.next()) |name| {
-        var found = false;
-        for (scalar_types, 0..) |e, i| {
-            if (std.mem.eql(u8, name, e.name)) {
-                mask |= @as(u32, 1) << @intCast(i);
-                found = true;
-            }
-        }
-        if (!found) @compileError("build option -Dtypes contains unknown scalar type '" ++ name ++ "'; valid tags are f16, f32, f64, f80, f128, c16, c32, c64, c80, c128 or all");
+const type_mask: u32 = types_spec.parse(build_options.types) catch
+    @compileError("build option -Dtypes='" ++ build_options.types ++ "' names an unknown scalar type; valid tags are f16, f32, f64, f80, f128, c16, c32, c64, c80, c128 or all");
+
+comptime {
+    // Mask bit `i` selects `scalar_types[i]`.
+    if (scalar_types.len != types_spec.tags.len) @compileError("scalar_types and types_spec.tags differ");
+    for (scalar_types, types_spec.tags) |e, t| {
+        if (!std.mem.eql(u8, e.name, t)) @compileError("scalar_types and types_spec.tags differ at " ++ t);
     }
-    if (mask == 0) @compileError("build option -Dtypes must select at least one scalar type");
-    break :blk mask;
-};
+}
 
 fn typeSelected(comptime i: usize) bool {
     return (type_mask & (@as(u32, 1) << @intCast(i))) != 0;
