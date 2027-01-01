@@ -2903,6 +2903,38 @@ test "amdFaithful: lap2d N=3 matches Jabr (agg true/false)" {
     try expectPerm(&[_]types.Index{ 0, 3, 9, 1, 7, 4, 5, 2, 8, 6 }, &pn);
 }
 
+test "orderings: a fully dense pattern (every row dense) is a valid permutation" {
+    // n = 400: the AMD dense threshold is 200 < degree 399, so the dense-row
+    // reduction removes every node and the reduced graph is empty; COLAMD
+    // drops every column as dense.
+    const allocator = testing.allocator;
+    const I = types.Index;
+    const n: usize = 400;
+    const colptr = try allocator.alloc(I, n + 1);
+    defer allocator.free(colptr);
+    const rowval = try allocator.alloc(I, n * n);
+    defer allocator.free(rowval);
+    const nzval = try allocator.alloc(types.Real, n * n);
+    defer allocator.free(nzval);
+    @memset(nzval, 1);
+    for (0..n + 1) |j| colptr[j] = @intCast(j * n + 1);
+    for (0..n) |j| {
+        for (0..n) |i| rowval[j * n + i] = @intCast(i + 1);
+    }
+    const m = matrices.Mat{ .dim = 0, .N = 0, .n = n, .nnz = n * n, .colptr = colptr, .rowval = rowval, .nzval = nzval };
+    var pa = try amd.amd(allocator, &m);
+    defer pa.deinit(allocator);
+    try expectValidPerm(n, pa.p);
+    inline for (.{ true, false }) |aggressive| {
+        var pf = try amdFaithful(allocator, &m, aggressive);
+        defer pf.deinit(allocator);
+        try expectValidPerm(n, pf.p);
+    }
+    var pc = try colamd(allocator, &m);
+    defer pc.deinit(allocator);
+    try expectValidPerm(n, pc.p);
+}
+
 test "amdFaithful: arrow dense-row reduction (agg / non-agg) and lap2d N=2" {
     const allocator = testing.allocator;
 

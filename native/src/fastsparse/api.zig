@@ -692,8 +692,7 @@ fn tryDenseSpdLu(allocator: std.mem.Allocator, mat: *const matrices.Mat) !?[]Rea
         allocator.free(m);
         return null;
     }
-    var piv: usize = 0;
-    dense_core.potrfBlockedNative(m, n, &piv) catch |e| {
+    dense_core.potrfBlockedNative(m, n) catch |e| {
         // Other errors (out of memory) propagate; the errdefer frees `m`.
         if (e == error.NotPositiveDefinite or e == error.InvalidArgument) {
             allocator.free(m);
@@ -701,10 +700,6 @@ fn tryDenseSpdLu(allocator: std.mem.Allocator, mat: *const matrices.Mat) !?[]Rea
         }
         return e;
     };
-    if (piv != 0) {
-        allocator.free(m);
-        return null;
-    }
     return m;
 }
 
@@ -825,7 +820,9 @@ pub fn lu(allocator: std.mem.Allocator, v: View) !LuHandle {
     var prep_ptr: ?*const cache_mod.PreparedColumns = null;
     var klu_ref: ?*const cache_mod.KluAnalysis = null;
     if (perm_entry) |e| {
-        method = luMethodFromCode(e.method) orelse .supernodal;
+        // Entries are written only by `luMethodCode`; an unknown code is a
+        // corrupted cache entry, not a reason to pick another method.
+        method = luMethodFromCode(e.method) orelse return error.BadFactor;
         q_slice = e.q;
         iq_slice = e.iq;
         natfill = e.natfill;
@@ -849,7 +846,6 @@ pub fn lu(allocator: std.mem.Allocator, v: View) !LuHandle {
     if (!use_pool) {
         const f = try lu_structured.factorize(allocator, &mat, .{
             .method = method,
-            .pivot = .full,
             .ordering = .amd,
             .supernode_min = 16,
             .scale = true,
@@ -873,7 +869,6 @@ pub fn lu(allocator: std.mem.Allocator, v: View) !LuHandle {
         }
         const f = try lu_structured.factorize(allocator, &mat, .{
             .method = .klu,
-            .pivot = .full,
             .ordering = .amd,
             .supernode_min = 16,
             .scale = true,
@@ -955,7 +950,6 @@ pub fn lu(allocator: std.mem.Allocator, v: View) !LuHandle {
 
     const fopts = lu_structured.Options{
         .method = method,
-        .pivot = .full,
         .max_width_override = if (n < 1024 and zero_diag) 32 else 0,
         .ordering = .natural,
         .supernode_min = 16,
@@ -1005,7 +999,7 @@ pub const QrHandle = struct {
             try qr_core.lqSolveInto(lq, b, x, work);
             return;
         }
-        try qr_core.solveInto(self.allocator, &self.f.?, b, x, work);
+        try qr_core.solveInto(&self.f.?, b, x, work);
     }
 
     pub fn deinit(self: *@This()) void {
@@ -1054,7 +1048,6 @@ pub fn qr(allocator: std.mem.Allocator, v: View) !QrHandle {
         const f = try qr_core.qr(allocator, csc, .{
             .method = .auto,
             .ordering = .colamd,
-            .rtol = 0,
             .full = false,
             .threads = 1,
         });
@@ -1062,8 +1055,8 @@ pub fn qr(allocator: std.mem.Allocator, v: View) !QrHandle {
             var ff = f;
             ff.deinit();
         }
-        // rtol = 0 solves zero the component of an exactly zero R pivot and
-        // would silently return a basic solution; report it as singular.
+        // Solves zero the component of an exactly zero R pivot and would
+        // silently return a basic solution; report it as singular.
         for (0..v.cols) |j| {
             if (f.diagonal(j) == 0) return error.SingularMatrix;
         }
@@ -1073,7 +1066,6 @@ pub fn qr(allocator: std.mem.Allocator, v: View) !QrHandle {
     const lq = try qr_core.qrWide(allocator, csc, .{
         .method = .auto,
         .ordering = .colamd,
-        .rtol = 0,
         .full = false,
         .threads = 1,
     });

@@ -46,7 +46,7 @@
 //!
 //! SIMD
 //! ----
-//! `applyReflectorDense`/`dotDense`/`axpyDense` are 4-wide `@Vector(4, Real)`
+//! `dotDense`/`axpyDense` are 4-wide `@Vector(4, Real)`
 //! kernels; `sparseApply` splits a CSC reflector column into maximal
 //! **contiguous row runs** and dispatches each run of length >= 4 to the same
 //! kernels (short or scattered runs stay scalar). This is the "panel apply
@@ -313,13 +313,6 @@ pub inline fn axpyDense(noalias y: []Real, noalias v: []const Real, s: Real) voi
     while (i < y.len) : (i += 1) y[i] -= s * v[i];
 }
 
-/// Apply a contiguous Householder reflector to `y`: `y -= tau * (v^T y) v`.
-/// `v[0] == 1` and `y.len == v.len` (the tails are aligned).
-pub fn applyReflectorDense(tau: Real, noalias v: []const Real, noalias y: []Real) void {
-    const s = tau * dotDense(v, y);
-    axpyDense(y, v, s);
-}
-
 /// Dot product over a maximal contiguous run `vi[p..] == vi[p] + i`.
 inline fn dotRun(vi: []const Idx, noalias vx: []const Real, noalias y: []const Real) Real {
     std.debug.assert(vi.len == vx.len and vi.len > 0);
@@ -419,8 +412,6 @@ pub const QrFactor = struct {
     /// Scratch buffer (length `m`) used to apply the row permutation around
     /// the in-place Householder sweep without per-call allocation.
     work: []Real,
-    /// Rank-revealing tolerance (`0` = exact rank).
-    rtol: Real,
     /// Original allocation lengths for `ri`/`rx` when they were trimmed in
     /// place after R compaction (0 = use the slice length).
     ri_alloc_len: usize = 0,
@@ -497,25 +488,12 @@ pub const QrFactor = struct {
         return 0;
     }
 
-    /// Rank-revealing threshold `rtol * max_j |R[j,j]|` (`0` when `rtol <= 0`),
-    /// matching the Julia `_qr_rthresh`.
-    pub fn threshold(self: *const QrFactor) Real {
-        if (self.rtol <= 0) return 0;
-        var dmax: Real = 0;
-        for (0..self.n) |j| {
-            const a = @abs(self.diagonal(j));
-            if (a > dmax) dmax = a;
-        }
-        return self.rtol * dmax;
-    }
-
-    /// Numerical rank: number of `|R[j,j]| > rtol * max|diag(R)|` entries
-    /// (the Julia `rank(::QrFactor)`); exact for `rtol = 0`.
+    /// Structural rank: number of nonzero `R[j,j]` entries (the QR is not
+    /// rank revealing).
     pub fn rank(self: *const QrFactor) usize {
-        const th = self.threshold();
         var r: usize = 0;
         for (0..self.n) |j| {
-            if (@abs(self.diagonal(j)) > th) r += 1;
+            if (self.diagonal(j) != 0) r += 1;
         }
         return r;
     }
@@ -1347,7 +1325,6 @@ fn simplicialQr(
         .iq = iq,
         .iprow = iprow,
         .work = work,
-        .rtol = 0,
         .arena = fa.take(),
     };
 }
@@ -2014,16 +1991,12 @@ fn supernodalQr(
     var wbuf: [NB]Real = undefined;
     var zbuf: [NB]Real = undefined;
 
-    // Lazily allocate the packed-BLAS workspace: it is only needed by the
-    // no-host-BLAS compact-WY fallback. Eagerly allocating its multi-MB packed
-    // panels on every factorization was pure overhead when host LAPACK/BLAS
-    // (the common Julia path) handles the fronts.
+    // Lazily allocate the packed-BLAS workspace: only the BLAS-3 compact-WY
+    // update of large fronts needs its multi-MB packed panels.
     var blas_ws: ?Blas.Workspace = null;
     defer if (blas_ws) |*w| w.deinit();
     var wt_buf: []Real = try arena.alloc(Real, 0);
     defer arena.free(wt_buf);
-    var qr_work: []Real = try arena.alloc(Real, 0);
-    defer arena.free(qr_work);
 
     for (0..ns) |s| {
         const f = sup_first.items[s];
@@ -2197,56 +2170,18 @@ fn supernodalQr(
         }
 
         // --- Householder factorization of the leading w columns ---
-        // Native floats use host LAPACK blocked QR + Qᵀ trailing update when
-        // available (matching Julia's supernodal_qr); otherwise fall back to
-        // the compact-WY blocked Householder path below.
-        // The blocked compact-WY path with host BLAS-3 GEMM is faster than
-        // separate LAPACK geqrf/ormqr calls on the small fronts typical of
-        // sparse 2-D grids; use LAPACK only when no host GEMM is available.
-        const use_lapack = kthreads <= 1 and dense_core.lapackQrAvailable() and nr >= w and
-            (w >= 48 or !dense_core.hostGemmAvailable());
-        if (use_lapack) {
-            const ncols_work = @max(w, nc - w);
-            const need = @max(32 * ncols_work, 1);
-            if (qr_work.len < need) {
-                arena.free(qr_work);
-                qr_work = try arena.alloc(Real, need);
-            }
-            if (!dense_core.tryGeqrf(F[0 .. nr * w], nr, w, nr, tau[f .. f + w], qr_work))
-                return error.Unsupported;
-            if (w < nc) {
-                if (!dense_core.tryOrmqr(
-                    true,
-                    nr,
-                    nc - w,
-                    w,
-                    F[0 .. nr * w],
-                    nr,
-                    tau[f .. f + w],
-                    F[w * nr ..],
-                    nr,
-                    qr_work,
-                )) return error.Unsupported;
-            }
-            // Zero-tail columns: LAPACK leaves tau = 0 for a nonzero diagonal
-            // with zero subdiagonal; flip the pivot row to match Jabr's
-            // householder convention (`sigma = -alpha`, `tau = 2`).
-            for (0..w) |col| {
-                const gcol = f + col;
-                if (tau[gcol] == 0 and F[col * nr + col] != 0) {
-                    tau[gcol] = 2;
-                    for (col..nc) |cc| F[cc * nr + col] = -F[cc * nr + col];
-                }
-            }
-            // Leading R entries (upper triangle incl. diagonal). Hoist the
-            // per-column R cursor so the dense scan is a tight contiguous loop.
-            for (0..w) |col| {
+        var kk: usize = 0;
+        while (kk < w) {
+            const b = @min(NB, w - kk);
+            const pen = kk + b;
+            for (0..b) |j| {
+                const col = kk + j;
                 const grow = f + col;
                 const ccol: Idx = @intCast(grow);
-                const fcol = F[col * nr .. col * nr + col + 1];
                 var pos = rcur[grow];
                 const lim = ix(rp[grow + 1]);
-                for (fcol, 0..) |v, rr0| {
+                for (0..col) |rr0| {
+                    const v = F[col * nr + rr0];
                     if (v != 0) {
                         if (pos < lim) {
                             rrow[pos] = @intCast(f + rr0);
@@ -2259,177 +2194,144 @@ fn supernodalQr(
                         }
                     }
                 }
+                for (kk..col) |r0| F[col * nr + r0] = 0;
+                const x = F[col * nr + col .. col * nr + nr];
+                const hh = householder(x, 0, x.len);
+                tau[grow] = hh.tau;
+                if (hh.sigma != 0) {
+                    if (pos < lim) {
+                        rrow[pos] = ccol;
+                        rval[pos] = hh.sigma;
+                        pos += 1;
+                    } else {
+                        try orow.append(arena, ccol);
+                        try ocol.append(arena, ccol);
+                        try oval.append(arena, hh.sigma);
+                    }
+                }
                 rcur[grow] = pos;
+                if (j + 1 < b) {
+                    const ncol_in = pen - col - 1;
+                    if (kthreads > 1 and ncol_in >= 4 and ncol_in *| (nr - col) >= 1024) {
+                        var actx = SupApplyCtx{ .F = F, .nr = nr, .col = col, .first = col + 1, .tau = hh.tau };
+                        dense_core.runChunked(SupApplyCtx, &actx, ncol_in, @min(kthreads, ncol_in), supApplyCols, null);
+                    } else {
+                        for (col + 1..pen) |cc| {
+                            const y = F[cc * nr + col .. cc * nr + nr];
+                            const ss = hh.tau * dotDense(x, y);
+                            if (ss != 0) axpyDense(y, x, ss);
+                        }
+                    }
+                }
             }
-        } else {
-            var kk: usize = 0;
-            while (kk < w) {
-                const b = @min(NB, w - kk);
-                const pen = kk + b;
-                for (0..b) |j| {
-                    const col = kk + j;
-                    const grow = f + col;
-                    const ccol: Idx = @intCast(grow);
-                    var pos = rcur[grow];
-                    const lim = ix(rp[grow + 1]);
-                    for (0..col) |rr0| {
-                        const v = F[col * nr + rr0];
-                        if (v != 0) {
-                            if (pos < lim) {
-                                rrow[pos] = @intCast(f + rr0);
-                                rval[pos] = v;
-                                pos += 1;
-                            } else {
-                                try orow.append(arena, @intCast(f + rr0));
-                                try ocol.append(arena, ccol);
-                                try oval.append(arena, v);
-                            }
-                        }
-                    }
-                    for (kk..col) |r0| F[col * nr + r0] = 0;
-                    const x = F[col * nr + col .. col * nr + nr];
-                    const hh = householder(x, 0, x.len);
-                    tau[grow] = hh.tau;
-                    if (hh.sigma != 0) {
-                        if (pos < lim) {
-                            rrow[pos] = ccol;
-                            rval[pos] = hh.sigma;
-                            pos += 1;
+            if (b == 1) {
+                const col = kk;
+                if (col + 1 < nc) {
+                    const tj = tau[f + col];
+                    if (tj != 0) {
+                        const ncol_out = nc - col - 1;
+                        if (kthreads > 1 and ncol_out >= 4 and ncol_out *| (nr - col) >= 2048) {
+                            var actx = SupApplyCtx{ .F = F, .nr = nr, .col = col, .first = col + 1, .tau = tj };
+                            dense_core.runChunked(SupApplyCtx, &actx, ncol_out, @min(kthreads, ncol_out), supApplyCols, null);
                         } else {
-                            try orow.append(arena, ccol);
-                            try ocol.append(arena, ccol);
-                            try oval.append(arena, hh.sigma);
-                        }
-                    }
-                    rcur[grow] = pos;
-                    if (j + 1 < b) {
-                        const ncol_in = pen - col - 1;
-                        if (kthreads > 1 and ncol_in >= 4 and ncol_in *| (nr - col) >= 1024) {
-                            var actx = SupApplyCtx{ .F = F, .nr = nr, .col = col, .first = col + 1, .tau = hh.tau };
-                            dense_core.runChunked(SupApplyCtx, &actx, ncol_in, @min(kthreads, ncol_in), supApplyCols, null);
-                        } else {
-                            for (col + 1..pen) |cc| {
+                            const x = F[col * nr + col .. col * nr + nr];
+                            for (col + 1..nc) |cc| {
                                 const y = F[cc * nr + col .. cc * nr + nr];
-                                const ss = hh.tau * dotDense(x, y);
+                                const ss = tj * dotDense(x, y);
                                 if (ss != 0) axpyDense(y, x, ss);
                             }
                         }
                     }
                 }
-                if (b == 1) {
-                    const col = kk;
-                    if (col + 1 < nc) {
-                        const tj = tau[f + col];
-                        if (tj != 0) {
-                            const ncol_out = nc - col - 1;
-                            if (kthreads > 1 and ncol_out >= 4 and ncol_out *| (nr - col) >= 2048) {
-                                var actx = SupApplyCtx{ .F = F, .nr = nr, .col = col, .first = col + 1, .tau = tj };
-                                dense_core.runChunked(SupApplyCtx, &actx, ncol_out, @min(kthreads, ncol_out), supApplyCols, null);
-                            } else {
-                                const x = F[col * nr + col .. col * nr + nr];
-                                for (col + 1..nc) |cc| {
-                                    const y = F[cc * nr + col .. cc * nr + nr];
-                                    const ss = tj * dotDense(x, y);
-                                    if (ss != 0) axpyDense(y, x, ss);
-                                }
+            } else {
+                for (0..NB * NB) |t| tmat[t] = 0;
+                for (0..b) |j| {
+                    const tj = tau[f + kk + j];
+                    tmat[j * b + j] = tj;
+                    if (j > 0) {
+                        const vj = F[(kk + j) * nr + kk .. (kk + j) * nr + nr];
+                        for (0..j) |i| {
+                            const vvec = F[(kk + i) * nr + kk .. (kk + i) * nr + nr];
+                            gbuf[i] = dotDense(vvec, vj);
+                        }
+                        for (0..j) |i| {
+                            var hi: Real = 0;
+                            for (0..j) |q0| {
+                                const tt = tmat[i * b + q0];
+                                if (tt != 0) hi += tt * gbuf[q0];
                             }
+                            tmat[i * b + j] = -tj * hi;
                         }
                     }
-                } else {
-                    for (0..NB * NB) |t| tmat[t] = 0;
-                    for (0..b) |j| {
-                        const tj = tau[f + kk + j];
-                        tmat[j * b + j] = tj;
-                        if (j > 0) {
-                            const vj = F[(kk + j) * nr + kk .. (kk + j) * nr + nr];
-                            for (0..j) |i| {
+                }
+                if (pen < nc) {
+                    const ncols = nc - pen;
+                    const mwork = nr - kk;
+                    const work_est = ncols * mwork * b;
+                    if (kthreads > 1 and work_est >= 2048) {
+                        var pctx = SupPanelColCtx{
+                            .F = F,
+                            .nr = nr,
+                            .kk = kk,
+                            .b = b,
+                            .first = pen,
+                            .tmat = &tmat,
+                        };
+                        dense_core.runChunked(SupPanelColCtx, &pctx, ncols, @min(kthreads, ncols), supPanelCols, null);
+                    } else if (b >= 4 and work_est >= (1 << 12)) {
+                        // BLAS-3 compact-WY update directly on the column-major
+                        // front views (zero transpose copies):
+                        //   Wt = Cᵀ V; Wt ← Wt T; Cᵀ ← Cᵀ - Wt Vᵀ.
+                        // Row-major Cᵀ/V views are just slices of F with
+                        // leading dimension `nr`; BLAS-3 packs strided operands.
+                        if (wt_buf.len < ncols * b) {
+                            arena.free(wt_buf);
+                            wt_buf = try arena.alloc(Real, ncols * b);
+                        }
+                        const vt = F[kk * nr + kk ..];
+                        const ct = F[pen * nr + kk ..];
+                        const wt = wt_buf[0 .. ncols * b];
+                        if (blas_ws == null) blas_ws = try Blas.Workspace.init(allocator, 1);
+                        try Blas.gemmTn(&blas_ws.?, wt, b, ct, nr, vt, nr, ncols, b, mwork, 1, 0, 1, 1 << 12);
+                        // Apply the upper-triangular compact-WY T in place; walk
+                        // j0 downward so row[q0] (q0 < j0) is still the old value.
+                        for (0..ncols) |r0| {
+                            const row = wt[r0 * b .. (r0 + 1) * b];
+                            var j0: usize = b;
+                            while (j0 > 0) {
+                                j0 -= 1;
+                                var acc: Real = 0;
+                                for (0..j0 + 1) |q0| acc += row[q0] * tmat[q0 * b + j0];
+                                row[j0] = acc;
+                            }
+                        }
+                        try Blas.gemmNn(&blas_ws.?, ct, nr, wt, b, vt, nr, ncols, mwork, b, -1, 1, 1, 1 << 12);
+                    } else {
+                        for (pen..nc) |cc| {
+                            const y = F[cc * nr + kk .. cc * nr + nr];
+                            for (0..b) |i| {
                                 const vvec = F[(kk + i) * nr + kk .. (kk + i) * nr + nr];
-                                gbuf[i] = dotDense(vvec, vj);
+                                wbuf[i] = dotDense(vvec, y);
                             }
-                            for (0..j) |i| {
-                                var hi: Real = 0;
-                                for (0..j) |q0| {
-                                    const tt = tmat[i * b + q0];
-                                    if (tt != 0) hi += tt * gbuf[q0];
+                            for (0..b) |i| {
+                                var zi: Real = 0;
+                                for (0..i + 1) |q0| {
+                                    const tt = tmat[q0 * b + i];
+                                    if (tt != 0) zi += tt * wbuf[q0];
                                 }
-                                tmat[i * b + j] = -tj * hi;
+                                zbuf[i] = zi;
                             }
-                        }
-                    }
-                    if (pen < nc) {
-                        const ncols = nc - pen;
-                        const mwork = nr - kk;
-                        const work_est = ncols * mwork * b;
-                        if (kthreads > 1 and work_est >= 2048) {
-                            var pctx = SupPanelColCtx{
-                                .F = F,
-                                .nr = nr,
-                                .kk = kk,
-                                .b = b,
-                                .first = pen,
-                                .tmat = &tmat,
-                            };
-                            dense_core.runChunked(SupPanelColCtx, &pctx, ncols, @min(kthreads, ncols), supPanelCols, null);
-                        } else if (b >= 4 and work_est >= (1 << 12)) {
-                            // BLAS-3 compact-WY update directly on the column-major
-                            // front views (zero transpose copies):
-                            //   Wt = Cᵀ V; Wt ← Wt T; Cᵀ ← Cᵀ - Wt Vᵀ.
-                            // Row-major Cᵀ/V views are just slices of F with
-                            // leading dimension `nr`; BLAS-3 packs strided operands.
-                            if (wt_buf.len < ncols * b) {
-                                arena.free(wt_buf);
-                                wt_buf = try arena.alloc(Real, ncols * b);
-                            }
-                            const vt = F[kk * nr + kk ..];
-                            const ct = F[pen * nr + kk ..];
-                            const wt = wt_buf[0 .. ncols * b];
-                            if (!dense_core.tryGemmRowMajor(true, ncols, b, mwork, 1, ct, nr, vt, nr, 0, wt, b)) {
-                                if (blas_ws == null) blas_ws = try Blas.Workspace.init(allocator, 1);
-                                try Blas.gemmTn(&blas_ws.?, wt, b, ct, nr, vt, nr, ncols, b, mwork, 1, 0, 1, 1 << 12);
-                            }
-                            // Apply the upper-triangular compact-WY T in place; walk
-                            // j0 downward so row[q0] (q0 < j0) is still the old value.
-                            for (0..ncols) |r0| {
-                                const row = wt[r0 * b .. (r0 + 1) * b];
-                                var j0: usize = b;
-                                while (j0 > 0) {
-                                    j0 -= 1;
-                                    var acc: Real = 0;
-                                    for (0..j0 + 1) |q0| acc += row[q0] * tmat[q0 * b + j0];
-                                    row[j0] = acc;
-                                }
-                            }
-                            if (!dense_core.tryGemmRowMajor(false, ncols, mwork, b, -1, wt, b, vt, nr, 1, ct, nr)) {
-                                if (blas_ws == null) blas_ws = try Blas.Workspace.init(allocator, 1);
-                                try Blas.gemmNn(&blas_ws.?, ct, nr, wt, b, vt, nr, ncols, mwork, b, -1, 1, 1, 1 << 12);
-                            }
-                        } else {
-                            for (pen..nc) |cc| {
-                                const y = F[cc * nr + kk .. cc * nr + nr];
-                                for (0..b) |i| {
+                            for (0..b) |i| {
+                                if (zbuf[i] != 0) {
                                     const vvec = F[(kk + i) * nr + kk .. (kk + i) * nr + nr];
-                                    wbuf[i] = dotDense(vvec, y);
-                                }
-                                for (0..b) |i| {
-                                    var zi: Real = 0;
-                                    for (0..i + 1) |q0| {
-                                        const tt = tmat[q0 * b + i];
-                                        if (tt != 0) zi += tt * wbuf[q0];
-                                    }
-                                    zbuf[i] = zi;
-                                }
-                                for (0..b) |i| {
-                                    if (zbuf[i] != 0) {
-                                        const vvec = F[(kk + i) * nr + kk .. (kk + i) * nr + nr];
-                                        axpyDense(y, vvec, zbuf[i]);
-                                    }
+                                    axpyDense(y, vvec, zbuf[i]);
                                 }
                             }
                         }
                     }
                 }
-                kk += b;
             }
+            kk += b;
         }
 
         // --- store V (columns of the supernode) ---
@@ -2661,7 +2563,6 @@ fn supernodalQr(
         .iq = iq,
         .iprow = iprow,
         .work = work,
-        .rtol = 0,
         .ri_alloc_len = r_alloc_len,
         .rx_alloc_len = r_alloc_len,
         .arena = fa.take(),
@@ -2673,7 +2574,6 @@ pub const Options = struct {
     ordering: Ordering = .natural,
     /// Explicit column permutation (takes precedence, like the Julia implementation's `perm`).
     perm: ?[]const Idx = null,
-    rtol: Real = 0.0,
     full: bool = false,
     /// Requested worker count for the Supernodal front kernels.
     threads: usize = 1,
@@ -2794,7 +2694,6 @@ pub fn qr(allocator: std.mem.Allocator, a: Csc, opts: Options) !QrFactor {
         .supernodal => try supernodalQr(allocator, a, q, opts.full, opts.threads),
         .auto => unreachable,
     };
-    f.rtol = opts.rtol;
     f.q_identity = permIsIdentity(f.q);
     f.iprow_identity = permIsIdentity(f.iprow);
     return f;
@@ -2996,32 +2895,6 @@ pub fn solve(allocator: std.mem.Allocator, f: *const QrFactor, b: []const Real) 
     for (0..f.m) |p| y[p] = b[ix(f.iprow[p])];
     applyQPermVec(f, y, false);
 
-    const th = f.threshold();
-    // Rank-deficient rank-revealing / rtol solves use the Moore–Penrose
-    // pseudoinverse of R (minimum-norm solution), matching the Julia `_qr_solve!`.
-    if (f.rtol > 0) {
-        var deficient = false;
-        for (0..f.n) |j| {
-            if (@abs(f.diagonal(j)) <= th) {
-                deficient = true;
-                break;
-            }
-        }
-        if (deficient) {
-            const R = try allocator.alloc(Real, f.n * f.n);
-            defer allocator.free(R);
-            @memset(R, 0);
-            for (0..f.n) |j| {
-                for (0..f.n) |i| R[i + j * f.n] = f.rEntry(i, j);
-            }
-            const z = try allocator.alloc(Real, f.n);
-            defer allocator.free(z);
-            try dense_core.densePinvSolve(allocator, R, f.n, f.rtol, y[0..f.n], z);
-            const x = try allocator.alloc(Real, f.n);
-            for (0..f.n) |k| x[ix(f.q[k])] = z[k];
-            return x;
-        }
-    }
     // Upper-triangular columns are row-sorted, so a present diagonal is
     // the last stored entry; an absent trailing diagonal means R[j,j]=0.
     var j = f.n;
@@ -3031,7 +2904,7 @@ pub fn solve(allocator: std.mem.Allocator, f: *const QrFactor, b: []const Real) 
         const p1 = ix(f.rp[j + 1]);
         const has_diag = p1 > p0 and f.ri[p1 - 1] == j;
         const d = if (has_diag) f.rx[p1 - 1] else 0;
-        if (!has_diag or @abs(d) <= th) {
+        if (!has_diag or d == 0) {
             y[j] = 0;
         } else {
             y[j] /= d;
@@ -3068,11 +2941,8 @@ pub fn solve(allocator: std.mem.Allocator, f: *const QrFactor, b: []const Real) 
 }
 
 /// In-place-output QR least-squares solve writing directly into `x` (`len n`)
-/// using caller scratch `work` (`len m`). `b` and `x` may alias. Preserves the
-/// rank-revealing Moore–Penrose fallback (which allocates its dense `R`/`z`
-/// only on the rare deficient path).
+/// using caller scratch `work` (`len m`). `b` and `x` may alias.
 pub fn solveInto(
-    allocator: std.mem.Allocator,
     f: *const QrFactor,
     b: []const Real,
     x: []Real,
@@ -3088,33 +2958,6 @@ pub fn solveInto(
     }
     applyQPermVec(f, y, false);
 
-    const th = f.threshold();
-    if (f.rtol > 0) {
-        var deficient = false;
-        for (0..f.n) |j| {
-            if (@abs(f.diagonal(j)) <= th) {
-                deficient = true;
-                break;
-            }
-        }
-        if (deficient) {
-            const R = try allocator.alloc(Real, f.n * f.n);
-            defer allocator.free(R);
-            @memset(R, 0);
-            for (0..f.n) |j| {
-                for (0..f.n) |i| R[i + j * f.n] = f.rEntry(i, j);
-            }
-            const z = try allocator.alloc(Real, f.n);
-            defer allocator.free(z);
-            try dense_core.densePinvSolve(allocator, R, f.n, f.rtol, y[0..f.n], z);
-            if (f.q_identity) {
-                @memcpy(x[0..f.n], z[0..f.n]);
-            } else {
-                for (0..f.n) |k| x[ix(f.q[k])] = z[k];
-            }
-            return;
-        }
-    }
     var j = f.n;
     while (j > 0) {
         j -= 1;
@@ -3122,7 +2965,7 @@ pub fn solveInto(
         const p1 = ix(f.rp[j + 1]);
         const has_diag = p1 > p0 and f.ri[p1 - 1] == j;
         const d = if (has_diag) f.rx[p1 - 1] else 0;
-        if (!has_diag or @abs(d) <= th) {
+        if (!has_diag or d == 0) {
             y[j] = 0;
         } else {
             y[j] /= d;
@@ -3245,7 +3088,6 @@ pub fn lqOptions(allocator: std.mem.Allocator, a: Csc, opts: Options) !LqFactor 
     const f = try qr(allocator, at.view(), .{
         .method = opts.method,
         .ordering = .natural,
-        .rtol = opts.rtol,
         .full = opts.full,
         .threads = opts.threads,
     });
@@ -3269,7 +3111,6 @@ pub fn lqSolve(allocator: std.mem.Allocator, f: *const LqFactor, b: []const Real
     errdefer allocator.free(x);
     @memset(x, 0);
     @memcpy(x[0..f.m], b);
-    const th = f.qr.threshold();
     // Forward substitution for L = R^T: row j of L is column j of R
     // (`L[j,i] = R[i,j]` for i < j), and R is stored CSC by columns, so each
     // RHS row j is one contiguous scan of column j of R: O(nnz(R)) total.
@@ -3285,7 +3126,7 @@ pub fn lqSolve(allocator: std.mem.Allocator, f: *const LqFactor, b: []const Real
                 s += R.rx[p] * x[i];
             }
         }
-        if (@abs(d) <= th) {
+        if (d == 0) {
             x[j] = 0;
         } else {
             x[j] = (x[j] - s) / d;
@@ -3318,7 +3159,6 @@ pub fn lqSolveInto(
         // Aliasing B/X: keep the m shared entries and zero only the tail.
         @memset(x[f.m..], 0);
     }
-    const th = f.qr.threshold();
     const R = &f.qr;
     for (0..f.m) |j| {
         var s: Real = 0;
@@ -3331,7 +3171,7 @@ pub fn lqSolveInto(
                 s += R.rx[p] * x[i];
             }
         }
-        if (@abs(d) <= th) {
+        if (d == 0) {
             x[j] = 0;
         } else {
             x[j] = (x[j] - s) / d;
@@ -3367,8 +3207,7 @@ const testing = std.testing;
 
 /// Round-off guard for the brute-force test matrices, scaled to the configured
 /// `Real`: 256 machine epsilons (f64 ≈ 5.7e-14, f32 ≈ 3.1e-5). The test values
-/// are O(1), so the observed errors sit well below this; the algorithmic
-/// rank-revealing `rtol` passed to the factor is deliberately *not* scaled.
+/// are O(1), so the observed errors sit well below this.
 fn rguard() Real {
     return 256 * std.math.floatEps(Real);
 }
@@ -3400,7 +3239,6 @@ test "configured types: Csc, V/R and permutations use Real/Index" {
     try testing.expectEqual(Idx, @TypeOf(f.q[0]));
     try testing.expectEqual(Idx, @TypeOf(f.iq[0]));
     try testing.expectEqual(Idx, @TypeOf(f.iprow[0]));
-    try testing.expectEqual(Real, @TypeOf(f.threshold()));
 }
 
 const TestCsc = struct {
@@ -3559,7 +3397,7 @@ test "householder: zero tail, sign convention, orthogonality" {
     try testing.expectApproxEqAbs(@as(Real, 1.6), hh.tau, rguard());
     // H x = sigma e1.
     var y = [_]Real{ 3, 4, 0 };
-    applyReflectorDense(hh.tau, &x, &y);
+    axpyDense(&y, &x, hh.tau * dotDense(&x, &y));
     try testing.expectApproxEqAbs(@as(Real, -5), y[0], rguard());
     try testing.expectApproxEqAbs(@as(Real, 0), y[1], rguard());
     try testing.expectApproxEqAbs(@as(Real, 0), y[2], rguard());
@@ -3755,7 +3593,7 @@ test "SIMD and scalar reflector kernels agree; sparse runs use the dense path" {
     var y_simd = [_]Real{ 1, 2, 3, 4, 5, 6, 7, 8, 9 };
     var y_ref = y_simd;
     const tau0: Real = 1.3;
-    applyReflectorDense(tau0, &v, &y_simd);
+    axpyDense(&y_simd, &v, tau0 * dotDense(&v, &y_simd));
     // Scalar reference.
     var s: Real = 0;
     for (&v, &y_ref) |vv, yy| s += vv * yy;

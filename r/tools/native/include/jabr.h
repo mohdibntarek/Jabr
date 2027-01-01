@@ -468,7 +468,9 @@ JABR_DECLARE_FACTORIZATIONS(c128, jabr_c128)
  * `info` receives 0 on success (except Cholesky with `check == 0` above).
  * CSC data violating the descriptor invariants (colptr[0] != 0, decreasing
  * colptr, colptr[cols] != nnz, row index >= rows, unsorted or duplicate rows
- * in a column) or a non-finite (NaN/Inf) value returns JABR_INVALID_ARGUMENT;
+ * in a column) or a non-finite (NaN/Inf) value anywhere in `data` (also in
+ * the strictly-upper entries Cholesky and LDLT otherwise ignore) returns
+ * JABR_INVALID_ARGUMENT;
  * non-positive Cholesky pivots return JABR_NOT_POSITIVE_DEFINITE when `check`
  * is nonzero, zero pivots return JABR_SINGULAR.
  */

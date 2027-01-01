@@ -662,6 +662,9 @@ fn buildAssemblyMap(
         const w = l - f + 1;
         const E = setup.extrows.row(j);
         const m = E.len;
+        // Destinations are u32 offsets into the `w×w` / `m×w` blocks.
+        if (w * w > std.math.maxInt(u32) or m * w > std.math.maxInt(u32))
+            return error.NotSupported;
         var jj: usize = 1;
         while (jj <= w) : (jj += 1) {
             const c = f + jj - 1;

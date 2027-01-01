@@ -82,9 +82,9 @@ fn blasFactorGate(w: usize) bool {
 }
 
 /// Minimum `m·w²` multiply-add work before routing an off-diagonal solve
-/// through host BLAS `trsm`. Width alone (`> _BLAS_MIN`) is not enough: on
-/// small/medium panels the host dispatch and mutex overhead exceeds the SIMD
-/// scalar triangular solve, while large fronts still get BLAS-3 `trsm`.
+/// through the packed BLAS-3 `trsm`. Width alone (`> _BLAS_MIN`) is not
+/// enough: on small/medium panels the packing and mutex overhead exceeds the
+/// SIMD scalar triangular solve, while large fronts still get BLAS-3 `trsm`.
 pub const blas_solve_min_work: u128 = 4096;
 
 /// Shape/work gate for the packed off-diagonal solve (`m·w²` work).
@@ -456,30 +456,6 @@ fn rankkOffSub(M: []Real, n: usize, r0: usize, lenR: usize, c0: usize, lenC: usi
     }
 }
 
-/// Pack rows `[row0, row0+rows)` (0-based) of the column-major `ld × k` block
-/// `src`, scaled column `kk` by the diagonal entry `D[kk, kk]` of the
-/// descendant LDLᵀ diagonal block, into the `rows × k` column-major buffer
-/// `dst`. This forms `S·diag(D)` for the weighted BLAS-3 update
-/// `C -= T·diag(D)·Sᵀ` (or `S·diag(D)·Sᵀ` for the diagonal block).
-fn packWeightedRows(
-    src: []const Real,
-    ld: usize,
-    row0: usize,
-    rows: usize,
-    k: usize,
-    D: []const Real,
-    dst: []Real,
-) void {
-    var kk: usize = 0;
-    while (kk < k) : (kk += 1) {
-        const d = D[kk * k + kk];
-        const out_col = dst[kk * rows ..][0..rows];
-        const in_col = src[row0 + kk * ld ..];
-        var r: usize = 0;
-        while (r < rows) : (r += 1) out_col[r] = in_col[r] * d;
-    }
-}
-
 /// Non-contiguous diagonal update: scatter each `(Ed[r1], Ed[r2])` pair
 /// (scalar fallback, as `ngpeyton.jl` does).
 fn scatterLower(comptime style: Style, Dd: []Real, w: usize, f: usize, Ud: []const Real, ld: usize, wd: usize, Ed: []const Idx, a: usize, b: usize, Dd_d: []const Real) void {
@@ -839,8 +815,7 @@ fn scatterOffMt(
 
 /// Process-lifetime pool of packed BLAS workspaces. A fresh
 /// `Front.Workspace` is multi-MB; eager init/free per factorization penalized
-/// small/medium cases even when host LAPACK/BLAS handled every front and the
-/// packed workspace was never touched. Pooled workspaces use the stable page
+/// small/medium cases whose fronts never touched the packed workspace. Pooled workspaces use the stable page
 /// allocator (never the caller/test allocator), are acquired lazily on first
 /// factorization, and are reused across calls.
 const WorkspacePool = struct {
@@ -1037,29 +1012,6 @@ fn stepSupernode(
                     break :blk true;
                 };
                 if (ok) did_diag = true;
-            } else if (style == .ldlt and in.blas_threads <= 1 and dense_core.hostGemmAvailable() and
-                len * wd >= 1024 and scratch.len >= len * wd)
-            {
-                // Julia's `_ngpeyton_ldlt_supernode!` forms `US·diag(D)` and
-                // applies the weighted rank-k update with a BLAS-3 gemm once
-                // `len·wd >= 1024`; match that path (lower triangle only is
-                // consumed by the diagonal factor, the upper part of Dd is
-                // never read).
-                packWeightedRows(Ud, md, a - 1, len, wd, Dd_d, scratch);
-                const c_off = (pos_first - 1) * w + (pos_first - 1);
-                if (dense_core.tryGemmNtUpdate(
-                    Ud[a - 1 ..],
-                    md,
-                    scratch[0 .. len * wd],
-                    len,
-                    Dd[c_off..],
-                    w,
-                    len,
-                    len,
-                    wd,
-                    -1,
-                    1,
-                )) did_diag = true;
             }
             if (!did_diag) rankkLowerSubMt(Dd, w, pos_first, len, Ud, md, wd, a - 1, if (style == .ldlt) Dd_d else null, in.blas_threads);
         } else {
@@ -1090,26 +1042,6 @@ fn stepSupernode(
                     break :blk true;
                 };
                 if (ok) did_off = true;
-            } else if (style == .ldlt and in.blas_threads <= 1 and dense_core.hostGemmAvailable() and
-                rows * wd >= 1024 and scratch.len >= len * wd)
-            {
-                // `Doff -= UT · diag(D) · USᵀ`: A = UT (rows × wd),
-                // B = US·diag(D) (len × wd), C = Doff[p_off.., pos_first..].
-                packWeightedRows(Ud, md, a - 1, len, wd, Dd_d, scratch);
-                const c_off = (pos_first - 1) * m + p_off0;
-                if (dense_core.tryGemmNtUpdate(
-                    Ud[b..],
-                    md,
-                    scratch[0 .. len * wd],
-                    len,
-                    Doff[c_off..],
-                    m,
-                    rows,
-                    len,
-                    wd,
-                    -1,
-                    1,
-                )) did_off = true;
             }
             if (!did_off) rankkOffSubMt(Doff, m, p_off0 + 1, rows, pos_first, len, Ud, md, wd, b, a - 1, if (style == .ldlt) Dd_d else null, in.blas_threads);
         } else {
@@ -1123,12 +1055,10 @@ fn stepSupernode(
     {
         const fc = in.front.?;
         const lp = scratch[0 .. w * w];
-        var pivot_local: usize = 0;
-        var inplace_fail = false;
         frontLock(fc);
         var ok = false;
         var factored_ok = false;
-        if (Front.potrfC(fc.ws, lp, Dd, w, w, in.blas_threads, in.blas_min_panel, &pivot_local)) |_| {
+        if (Front.potrfC(fc.ws, lp, Dd, w, w, in.blas_threads, in.blas_min_panel)) |_| {
             factored_ok = true;
             if (m == 0) {
                 ok = true;
@@ -1137,55 +1067,19 @@ fn stepSupernode(
                     ok = true;
                 } else |_| {}
             }
-        } else |err| {
-            if (err == error.NotPositiveDefinite and pivot_local != 0) inplace_fail = true;
-        }
+        } else |_| {}
         frontUnlock(fc);
-        if (inplace_fail) {
-            pivot.* = @intCast(f + pivot_local - 1);
-            return error.NotPositiveDefinite;
-        }
         if (ok) return;
         if (factored_ok) {
             if (m > 0) offdiagSolve(Doff, m, w, Dd);
             return;
         }
-        // Non-PD via the scratch-only fallback (or an allocation failure):
-        // `Dd` is untouched on that path, so the scalar kernel below reports
-        // the failing column.
+        // Not positive definite (or an allocation failure): `potrfC` leaves
+        // `Dd` untouched, so the scalar kernel below reports the failing
+        // column.
     }
     if (style == .ldlt) {
-        // Dense diagonal block: Julia's `ldl_lower!` switches to the blocked
-        // BLAS-3 LDLᵀ for width > 32 (panels of 32 with gemm/trsm updates);
-        // port that through the shared front kernel.
-        var blocked_ldlt = false;
-        if (in.front != null and w > 32 and dense_core.hostGemmAvailable() and
-            scratch.len >= @max(@as(usize, 32 * 32), (w - 32) * 32))
-        {
-            var piv_local: usize = 0;
-            var spd_done = false;
-            if (scratch.len >= w * w and dense_core.lowerDiagPositive(Dd, w)) {
-                spd_done = dense_core.tryPotrfToLdltLower(scratch[0 .. w * w], Dd, w);
-            }
-            if (spd_done) {
-                blocked_ldlt = true;
-            } else {
-                const fc = in.front.?;
-                frontLock(fc);
-                const res = Front.ldlBlocked(fc.ws, scratch, Dd, w, &piv_local);
-                frontUnlock(fc);
-                if (res) |_| {
-                    blocked_ldlt = true;
-                } else |err| {
-                    if (err == error.SingularPivot and piv_local != 0) {
-                        pivot.* = @intCast(f + piv_local - 1);
-                        return error.SingularPivot;
-                    }
-                    return err;
-                }
-            }
-        }
-        if (!blocked_ldlt) try ldlLower(Dd, w, f, pivot);
+        try ldlLower(Dd, w, f, pivot);
         if (m > 0) {
             // Route the unit-lower solve through `trsm`:
             // `Doff <- Doff (D Lᵀ)⁻¹ = (Doff L⁻ᵀ) diag(1/D)`, matching
@@ -1208,7 +1102,7 @@ fn stepSupernode(
     } else {
         try cholLower(Dd, w, f, in.check, pivot);
         if (m > 0) {
-            // Use the packed host `trsm` for large enough off-diagonal solves
+            // Use the packed `trsm` for large enough off-diagonal solves
             // (width > 4 and work clearing the dispatch gate); tiny/narrow
             // panels keep the SIMD scalar kernel.
             var solved = false;
@@ -1375,7 +1269,7 @@ fn runThreaded(
     const scratch_all = try g_super_scratch_pool.acquire(allocator, nthreads * @max(input.scratch_len, 1), use_pool);
     defer g_super_scratch_pool.release(allocator, scratch_all, use_pool);
     // One private packed-BLAS workspace per level worker; the old shared
-    // workspace + mutex serialized every host/front call across workers.
+    // workspace + mutex serialized every front call across workers.
     const WorkerFront = struct {
         lease: ?FrontWorkspaceLease = null,
         lock: std.Io.Mutex = .init,
