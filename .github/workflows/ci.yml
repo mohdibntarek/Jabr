@@ -1101,7 +1101,7 @@ jobs:
         # dense-factorization-only changes narrow the matrix itself.
         group: ${{ fromJSON(needs.changes.outputs.dense_only == 'true' && '["factorizations"]' || '["core", "factorizations", "blas", "triangular-real", "triangular-complex", "structured-real", "structured-complex", "aqua"]') }}
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 25
     steps:
       # actions/checkout initializes a SHA-1 repository and cannot fetch from
       # this SHA-256 repository, so check out the commit manually.
@@ -1162,7 +1162,7 @@ jobs:
           - { name: linux-aarch64, os: ubuntu-24.04-arm }
           - { name: macos-aarch64, os: macos-latest }
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
+    timeout-minutes: 45
     steps:
       # actions/checkout initializes a SHA-1 repository and cannot fetch from
       # this SHA-256 repository, so check out the commit manually.

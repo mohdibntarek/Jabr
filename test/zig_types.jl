@@ -135,7 +135,10 @@ function run_jabr(
         write(
             joinpath(d, "Project.toml"), "[extras]\nJabr = \"$(Base.PkgId(Jabr).uuid)\"\n"
         )
-        write(joinpath(d, "LocalPreferences.toml"), "[Jabr]\n" * prefs)
+        # Each preference set is a fresh precompile; skip the GEMM workload
+        # there (the main test environment still runs it) unless a test sets it.
+        wl = occursin("precompile_workload", prefs) ? "" : "precompile_workload = false\n"
+        write(joinpath(d, "LocalPreferences.toml"), "[Jabr]\n" * wl * prefs)
         cmd = `$(Base.julia_cmd()) --startup-file=no --project=$(Base.active_project()) -e $code`
         e = copy(ENV)
         delete!(e, "JABR_LIB")
