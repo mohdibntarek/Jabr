@@ -232,15 +232,19 @@ number of right-hand sides. `T` is `float`, `double`, `std::complex<float>` or
 `std::complex<double>` (aliases `SparseMatrixF32`, `SparseMatrixF64`,
 `SparseMatrixC32`, `SparseMatrixC64`).
 
-**Input.** `SparseMatrix<T>(rows, cols, colptr, rowval, nzval)` copies and
-validates 0-based CSC vectors (`std::vector<std::size_t>` indices): `colptr`
+**Input.** `SparseMatrix<T>(rows, cols, colptr, rowval, nzval)` adopts 0-based
+CSC vectors (`std::vector<std::size_t>` indices) by rvalue reference, so pass
+temporaries or `std::move` them: the buffers are never copied, and an lvalue
+argument does not compile (copy it explicitly if that is intended). `colptr`
 has `cols + 1` entries starting at 0 and ending at `nzval.size()`, and every
-row index is in `[0, rows)`. Row indices may be unsorted within a column; the
-copy is sorted (values permuted along). A duplicate row index within a column
-throws `Error` with `Status::InvalidArgument`: entries are never summed.
-`SparseMatrix<T>::from_triplets(rows, cols, entries)` (tuples or separate
-row/column/value vectors) accepts entries in any order and does sum
-duplicates; `from_dense(A)` keeps the nonzeros of a dense matrix.
+row index is in `[0, rows)`. Row indices must be strictly ascending within each
+column: unsorted or duplicate rows throw `Error` with
+`Status::InvalidArgument` naming `SparseMatrix::canonicalize`.
+`SparseMatrix<T>::canonicalize(rows, cols, colptr, rowval, nzval)` returns a
+new canonical matrix (each column sorted, duplicate rows summed) without
+modifying its inputs. `SparseMatrix<T>::from_triplets(rows, cols, entries)`
+(tuples or separate row/column/value vectors) accepts entries in any order and
+also sums duplicates; `from_dense(A)` keeps the nonzeros of a dense matrix.
 
 | Class | Factorization | Input |
 |---|---|---|

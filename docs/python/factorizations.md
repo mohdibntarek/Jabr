@@ -161,20 +161,28 @@ see [Arrays and interop](arrays.md#supported-scalar-types).
 `SparseQRFactor` factor a sparse matrix once into an opaque native handle and
 then solve any number of right-hand sides.
 
-**Input.** Each constructor accepts a SciPy sparse matrix/array (converted with
-`tocsc()`), a `jabr.SparseCSC`, or a dense 2-D array (its nonzeros are used).
+**Input.** The constructors take a `jabr.SparseCSC` or a SciPy CSC
+matrix/array, passed to libjabr without copying.
 `jabr.SparseCSC(data, indices, indptr, shape)` (aliases `values`, `rowval`,
-`colptr`) and `jabr.as_sparse_csc(a)` build the 0-based CSC container
-directly. The CSC rules are the same for every input:
+`colptr`) wraps contiguous 1-D NumPy arrays of the ABI types (`np.intp`
+indices, float or complex values) as is; keep them alive and unmodified while
+the matrix or a factorization being built uses them. Anything that would need a
+copy raises `TypeError` naming the explicit conversion: lists or other index
+dtypes (`np.asarray(x, dtype=np.intp)`), dense arrays, SciPy CSR/COO or SciPy
+matrices with 32-bit indices (`jabr.as_sparse_csc(A)`, which copies). The CSC
+rules are the same for every input:
 
 - indices are **0-based**; `indptr` has `cols + 1` entries, starts at 0 and
   ends at `nnz`, and every row index lies in `[0, rows)`;
-- row indices may be unsorted within a column: they are sorted (values permuted
-  along) on a copy, so the caller's arrays are never modified;
-- a duplicate row index within a column raises `jabr.InvalidArgument`; entries
-  are never summed. This includes SciPy CSC/CSR matrices in non-canonical form
-  (call `sum_duplicates()` first). A SciPy COO matrix is converted by SciPy,
-  which sums its duplicates.
+- row indices must be strictly ascending within each column (canonical form):
+  unsorted or duplicate rows raise `jabr.InvalidArgument` naming
+  `jabr.canonicalize_csc`, including SciPy matrices in non-canonical form
+  (`A.sum_duplicates()` / `A.sort_indices()` also fix those);
+- `jabr.canonicalize_csc(data, indices, indptr, shape)` (or
+  `jabr.canonicalize_csc(A)` for a SciPy matrix or `SparseCSC`) returns a new
+  canonical `SparseCSC`: each column sorted and duplicate rows summed, like
+  SciPy's `sum_duplicates`; the inputs are never modified. SciPy's COO to CSC
+  conversion also sums duplicates.
 
 Values use the usual dtype promotion (`float32`, `float64`, `complex64`,
 `complex128`, as built into `libjabr`); `dtype=` forces one.
@@ -203,15 +211,20 @@ import numpy as np
 import jabr
 
 # Lower triangle of [[4, 1, 0], [1, 4, 1], [0, 1, 4]], 0-based CSC.
-A = jabr.SparseCSC([4.0, 1.0, 4.0, 1.0, 4.0], [0, 1, 1, 2, 2], [0, 2, 4, 5], (3, 3))
+A = jabr.SparseCSC(
+    np.array([4.0, 1.0, 4.0, 1.0, 4.0]),
+    np.array([0, 1, 1, 2, 2], dtype=np.intp),
+    np.array([0, 2, 4, 5], dtype=np.intp),
+    (3, 3),
+)
 with jabr.SparseCholeskyFactor(A) as F:
     print(F.solve(np.array([1.0, 2.0, 3.0])))   # [0.1786 0.2857 0.6786]
 
 T = np.array([[1.0, 0.0], [1.0, 1.0], [1.0, 2.0], [1.0, 3.0]])
-with jabr.SparseQRFactor(T) as Q:
+with jabr.SparseQRFactor(jabr.as_sparse_csc(T)) as Q:
     print(Q.solve(np.array([1.0, 2.0, 2.0, 4.0])))   # least squares: [0.9 0.9]
 
-F = jabr.SparseCholeskyFactor(np.diag([1.0, -1.0]), check=False)
+F = jabr.SparseCholeskyFactor(jabr.as_sparse_csc(np.diag([1.0, -1.0])), check=False)
 print(F.info, F.issuccess())   # 2 False
 F.close()
 ```

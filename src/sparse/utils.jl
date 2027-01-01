@@ -93,15 +93,17 @@ end
 
 # KLU: Â = R·A·C with Â[p, q] block upper-triangular, so det(Â) is
 # sign(p)·sign(q)·∏ det(diagonal block) and det(A) = det(Â) / (det(R)·det(C)).
+# Each block factor is of the block with its columns in the per-block AMD order
+# `invperm(F.blkiq[k])` (not part of `F.q`), whose sign enters as well.
 function logabsdet(F::KluFactor)
     T = eltype(F.R)
     logd = zero(real(float(T)))
     s = float(one(T)) * (_perm_sign(F.p) * _perm_sign(F.q))
-    for blk in F.blocks
+    for (k, blk) in enumerate(F.blocks)
         lb, sb = logabsdet(blk)
         iszero(sb) && return (oftype(logd, -Inf), zero(s))
         logd += lb
-        s *= sb
+        s *= sb * _perm_sign(F.blkiq[k])
     end
     return _logabsdet_unscale(logd, s, F.R, F.C)
 end
@@ -176,11 +178,20 @@ function det(F::Union{LuFactor,KluFactor,AbstractLdlt,SimplicialFactor,AbstractS
     return isfinite(l) ? s * exp(l) : s * zero(exp(l))
 end
 
-function logdet(
-    F::Union{LuFactor,KluFactor,AbstractLdlt,SimplicialFactor,AbstractSupernodal}
-)
-    return logabsdet(F)[1]
+# `logdet(F) = log(det(F))` as in LinearAlgebra: a negative real determinant
+# throws `DomainError` and a complex LU determinant gives a complex logarithm.
+function logdet(F::Union{LuFactor,KluFactor})
+    l, s = logabsdet(F)
+    return l + log(s)
 end
+# Hermitian (LDLᴴ) factors have a real determinant (the sign is real up to
+# rounding, so its real part is used); Cholesky factors a positive one. As for
+# a complex `Matrix`, a complex factor's negative determinant has a complex log.
+function logdet(F::AbstractLdlt)
+    l, s = logabsdet(F)
+    return s isa Real ? l + log(s) : l + log(complex(real(s)))
+end
+logdet(F::Union{SimplicialFactor,AbstractSupernodal}) = logabsdet(F)[1]
 
 # --- condition estimate ------------------------------------------------------
 

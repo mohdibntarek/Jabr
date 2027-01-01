@@ -627,6 +627,7 @@ end
 end
 
 function ldiv!(F::SimplicialFactor, b::AbstractVector; parallel=:auto)
+    _resolve_serial(parallel, "the sparse solve")
     p = F.p
     _check_rhs_rows(length(p), b)
     bp = _acquire_scratch(eltype(b), :solve_bp, length(p))
@@ -642,6 +643,7 @@ function ldiv!(F::SimplicialFactor, b::AbstractVector; parallel=:auto)
 end
 
 function Base.:\(F::SimplicialFactor{TF}, b::Vector{TB}; parallel=:auto) where {TF,TB}
+    _resolve_serial(parallel, "the sparse solve")
     T2 = promote_type(TF, TB)
     p = F.p
     n = length(p)
@@ -665,13 +667,14 @@ end
 function ldiv!(
     F::AbstractSupernodal{TF}, b::AbstractVector{TB}; parallel=:auto
 ) where {TF,TB}
+    enabled = _resolve_serial(parallel, "the sparse solve")
     p = _p(F)
     _check_rhs_rows(length(p), b)
     bp = _acquire_scratch(TB, :solve_bp, length(p))
     @inbounds for k in 1:length(p)
         bp[k] = b[p[k]]
     end
-    _solve_supernodal!(F, bp, _resolve_parallel(parallel))
+    _solve_supernodal!(F, bp, enabled)
     @inbounds for k in 1:length(p)
         b[p[k]] = bp[k]
     end
@@ -680,6 +683,7 @@ function ldiv!(
 end
 
 function Base.:\(F::AbstractSupernodal{TF}, b::Vector{TB}; parallel=:auto) where {TF,TB}
+    enabled = _resolve_serial(parallel, "the sparse solve")
     T2 = promote_type(TF, TB)
     p = _p(F)
     n = length(p)
@@ -690,7 +694,7 @@ function Base.:\(F::AbstractSupernodal{TF}, b::Vector{TB}; parallel=:auto) where
         @inbounds for k in 1:n
             bp[k] = b[p[k]]
         end
-        _solve_supernodal!(F, bp, _resolve_parallel(parallel))
+        _solve_supernodal!(F, bp, enabled)
         @inbounds for k in 1:n
             x[p[k]] = bp[k]
         end
@@ -739,6 +743,27 @@ function _promote_rhs(F, b)
     return T2.(b)
 end
 
+# `ldiv!` for the factors whose solve allocates its result (sparse QR/LQ): as
+# the dense `ldiv!(F::AbstractDenseFactorization, B)` and LinearAlgebra, the
+# solution `X` overwrites `B` (a tall least-squares solution fills its leading
+# rows) and `B` is returned; a solution longer than `B` (the minimum-norm
+# solution of a wide system) cannot fit and throws.
+function _ldiv_into!(B::AbstractVecOrMat, X::AbstractVecOrMat)
+    size(X, 1) <= size(B, 1) && size(X, 2) == size(B, 2) || throw(
+        DimensionMismatch(
+            "ldiv!: solution has size $(size(X)) but B has size $(size(B)); use F \\ B or solve!(X, F, B)",
+        ),
+    )
+    if size(X) == size(B)
+        copyto!(B, X)
+    elseif B isa AbstractVector
+        copyto!(B, 1, X, 1, length(X))
+    else
+        copyto!(view(B, 1:size(X, 1), :), X)
+    end
+    return B
+end
+
 function Base.:\(F::AbstractNativeLinearAlgebra, b::AbstractVecOrMat; parallel=:auto)
     x = _promote_rhs(F, b)
     ldiv!(F, x; parallel=parallel)
@@ -780,6 +805,16 @@ end
 
 Base.size(F::AbstractSupernodal) = (getfield(F, :n), getfield(F, :n))
 Base.size(F::AbstractSupernodal, d::Integer) = d == 1 || d == 2 ? getfield(F, :n) : 1
+# Stdlib-style properties (as `LinearAlgebra.Cholesky` / CHOLMOD): `F.L`,
+# `F.U = F.L'` and `F.p`, with `A[F.p, F.p] ≈ F.L * F.U`.
+function Base.getproperty(F::SimplicialFactor, s::Symbol)
+    s === :U && return adjoint(getfield(F, :L))
+    return getfield(F, s)
+end
+function Base.propertynames(::SimplicialFactor, private::Bool=false)
+    return (:L, :U, :p, (private ? (:ip, :colcount) : ())...)
+end
+
 Base.size(F::SimplicialFactor) = size(F.L)
 Base.size(F::SimplicialFactor, d::Integer) = size(F.L, d)
 
@@ -954,6 +989,7 @@ function _lu_solve_triangular!(F::LuFactor{TF}, bp::AbstractVector) where {TF}
 end
 
 function ldiv!(F::LuFactor, b::AbstractVector; parallel=:auto)
+    _resolve_serial(parallel, "the sparse solve")
     n = size(F.L, 1)
     _check_rhs_rows(n, b)
     R = F.R
@@ -980,6 +1016,7 @@ function ldiv!(F::LuFactor, b::AbstractVector; parallel=:auto)
 end
 
 function Base.:\(F::LuFactor{TF}, b::Vector{TB}; parallel=:auto) where {TF,TB}
+    _resolve_serial(parallel, "the sparse solve")
     T2 = promote_type(TF, TB)
     n = size(F.L, 1)
     _check_rhs_rows(n, b)
@@ -1020,6 +1057,17 @@ end
 perm(F::LuFactor) = F.p
 q(F::LuFactor) = F.q
 colperm(F::LuFactor) = F.q
+# Stdlib-style properties (as SparseArrays' `UmfpackLU`): `F.L`, `F.U`, `F.p`
+# (row permutation), `F.q` (column permutation) and `F.Rs` (row scaling, the
+# Jabr field `F.R`), with `(F.Rs .* A .* F.C')[F.p, F.q] ≈ F.L * F.U`.
+function Base.getproperty(F::LuFactor, s::Symbol)
+    s === :Rs && return getfield(F, :R)
+    return getfield(F, s)
+end
+function Base.propertynames(::LuFactor, private::Bool=false)
+    return (:L, :U, :p, :q, :Rs, :R, :C, (private ? (:ip, :iq) : ())...)
+end
+
 Base.size(F::LuFactor) = size(F.L)
 Base.size(F::LuFactor, d::Integer) = size(F.L, d)
 
@@ -1082,36 +1130,30 @@ function _qr_solve!(F::QrFactor, y::AbstractVector, x::AbstractVector)
     # read by an explicit search so a rank-deficient (|diag| ≤ rtol·max|diag|)
     # diagonal — which the sparse R storage drops as an exact zero — is handled
     # as `z[j] = 0` (least-squares), instead of dividing by a wrong entry.
+    # A deficient diagonal (exactly zero for `rtol = 0`) anywhere but in the
+    # trailing position makes the plain substitution (z[j] = 0) not even a
+    # least-squares solution, so the minimum-norm solution is taken instead.
     τ = _qr_rthresh(F, F.rtol)
-    if F.rank_revealing || F.rtol > 0
-        deficient = false
-        @inbounds for j in 1:n
-            qlast = Rp[j + 1] - 1
-            if qlast >= Rp[j] && Ri[qlast] == j
-                d = Rx[qlast]
-            else
-                d = zero(eltype(y))
-                for p in Rp[j]:(Rp[j + 1] - 1)
-                    if Ri[p] == j
-                        d = Rx[p]
-                        break
-                    end
+    deficient = false
+    @inbounds for j in 1:n
+        qlast = Rp[j + 1] - 1
+        if qlast >= Rp[j] && Ri[qlast] == j
+            d = Rx[qlast]
+        else
+            d = zero(eltype(y))
+            for p in Rp[j]:(Rp[j + 1] - 1)
+                if Ri[p] == j
+                    d = Rx[p]
+                    break
                 end
             end
-            if abs(d) <= τ
-                deficient = true
-                break
-            end
         end
-        if deficient
-            Rmat = Matrix(F.R)[1:n, 1:n]
-            z = _dense_pinv(Rmat; rtol=F.rtol) * y[1:n]
-            @inbounds for k in 1:n
-                x[F.q[k]] = z[k]
-            end
-            return x
+        if abs(d) <= τ
+            deficient = true
+            break
         end
     end
+    deficient && return _qr_solve_deficient!(F, y, x)
     @inbounds for j in n:-1:1
         p0 = Rp[j]
         pend = Rp[j + 1] - 1
@@ -1205,22 +1247,8 @@ function _qr_solve_dense!(F::QrFactor, y::AbstractVector, x::AbstractVector)
             end
         end
         τ = _qr_rthresh(F, F.rtol)
-        if F.rank_revealing || F.rtol > 0
-            deficient = false
-            @inbounds for j in 1:n
-                if abs(Rz[_dense_upper_pos(j, j)]) <= τ
-                    deficient = true
-                    break
-                end
-            end
-            if deficient
-                Rmat = Matrix(F.R)[1:n, 1:n]
-                z = _dense_pinv(Rmat; rtol=F.rtol) * y[1:n]
-                @inbounds for k in 1:n
-                    x[F.q[k]] = z[k]
-                end
-                return x
-            end
+        @inbounds for j in 1:n
+            abs(Rz[_dense_upper_pos(j, j)]) <= τ && return _qr_solve_deficient!(F, y, x)
         end
         @inbounds for j in n:-1:1
             rbase = ((j - 1) * j) >> 1
@@ -1248,6 +1276,9 @@ function _qr_solve_dense!(F::QrFactor, y::AbstractVector, x::AbstractVector)
         yk .-= s .* v
     end
     τ = _qr_rthresh(F, F.rtol)
+    @inbounds for j in 1:n
+        abs(Rmat[j, j]) <= τ && return _qr_solve_deficient!(F, y, x)
+    end
     @inbounds for j in n:-1:1
         d = Rmat[j, j]
         if abs(d) <= τ
@@ -1264,6 +1295,27 @@ function _qr_solve_dense!(F::QrFactor, y::AbstractVector, x::AbstractVector)
         x[F.q[k]] = y[k]
     end
     return x
+end
+
+# Minimum-norm least-squares finish of a QR solve with a deficient R diagonal:
+# `y[1:n]` already holds `Qᴴ b`, so `z = R⁺ y[1:n]`, scattered to `x[q]`.
+function _qr_solve_deficient!(F::QrFactor, y::AbstractVector, x::AbstractVector)
+    n = F.n
+    Rmat = Matrix(F.R)[1:n, 1:n]
+    z = _dense_pinv(Rmat; rtol=_pinv_rtol(F.rtol, eltype(Rmat), n)) * y[1:n]
+    @inbounds for k in 1:n
+        x[F.q[k]] = z[k]
+    end
+    return x
+end
+
+# Tolerance for the pseudoinverse of a deficient triangular factor. With
+# `rtol = 0` the deficiency is an exactly zero pivot, but the rank-revealing
+# refactorization of the triangle only reproduces it up to rounding, so a
+# roundoff-level threshold is used to recognize it.
+function _pinv_rtol(rtol::Real, ::Type{T}, n::Int) where {T}
+    rtol > 0 && return rtol
+    return max(n, 1) * eps(float(real(T)))
 end
 
 # Rank-revealing threshold: `rtol` times the largest |diagonal| of R. `rtol == 0`
@@ -1315,26 +1367,13 @@ function _qr_solve_alloc(F::QrFactor, b::AbstractVector)
 end
 
 function ldiv!(F::QrFactor, b::AbstractVector; parallel=:auto)
-    return _qr_solve_alloc(F, b)
+    _resolve_serial(parallel, "the sparse solve")
+    return _ldiv_into!(b, _qr_solve_alloc(F, b))
 end
 
 function ldiv!(F::QrFactor, B::AbstractMatrix; parallel=:auto)
-    size(B, 1) == F.m ||
-        throw(DimensionMismatch("RHS has $(size(B,1)) rows; expected $(F.m)"))
-    T2 = promote_type(eltype(F), eltype(B))
-    X = Matrix{T2}(undef, F.n, size(B, 2))
-    enabled = _resolve_parallel(parallel)
-    _parfor(1:size(B, 2), enabled) do c
-        y = Vector{T2}(undef, F.m)
-        @inbounds for i in 1:F.m
-            y[i] = B[F.iprow[i], c]
-        end
-        return _qr_solve!(F, y, view(X, :, c))
-    end
-    return X
+    return _ldiv_into!(B, \(F, B; parallel=parallel))
 end
-
-Base.:\(F::QrFactor, b::AbstractVector; parallel=:auto) = _qr_solve_alloc(F, b)
 
 function Base.:\(F::QrFactor, B::AbstractMatrix; parallel=:auto)
     size(B, 1) == F.m ||
@@ -1350,6 +1389,11 @@ function Base.:\(F::QrFactor, B::AbstractMatrix; parallel=:auto)
         return _qr_solve!(F, y, view(X, :, c))
     end
     return X
+end
+
+function Base.:\(F::QrFactor, b::AbstractVector; parallel=:auto)
+    _resolve_serial(parallel, "the sparse solve")
+    return _qr_solve_alloc(F, b)
 end
 
 perm(F::QrFactor) = F.q
@@ -1718,6 +1762,7 @@ _solve_ldlt_core!(F::LdltBunchKaufmanFactor, bp, enabled) = _solve_bk_ldlt!(F, b
 _solve_ldlt_core!(F::LdltFactor, bp, enabled) = _solve_supernodal_ldl!(F, bp, enabled)
 
 function ldiv!(F::AbstractLdlt, b::AbstractVector; parallel=:auto)
+    enabled = _resolve_serial(parallel, "the sparse solve")
     p = _ldlt_p(F)
     _check_rhs_rows(length(p), b)
     bp = _acquire_scratch(eltype(b), :solve_bp, length(p))
@@ -1725,7 +1770,7 @@ function ldiv!(F::AbstractLdlt, b::AbstractVector; parallel=:auto)
         @inbounds for k in 1:length(p)
             bp[k] = b[p[k]]
         end
-        _solve_ldlt_core!(F, bp, _resolve_parallel(parallel))
+        _solve_ldlt_core!(F, bp, enabled)
         @inbounds for k in 1:length(p)
             b[p[k]] = bp[k]
         end
@@ -1736,6 +1781,7 @@ function ldiv!(F::AbstractLdlt, b::AbstractVector; parallel=:auto)
 end
 
 function Base.:\(F::AbstractLdlt{TF}, b::Vector{TB}; parallel=:auto) where {TF,TB}
+    enabled = _resolve_serial(parallel, "the sparse solve")
     T2 = promote_type(TF, TB)
     p = _ldlt_p(F)
     n = length(p)
@@ -1746,7 +1792,7 @@ function Base.:\(F::AbstractLdlt{TF}, b::Vector{TB}; parallel=:auto) where {TF,T
         @inbounds for k in 1:n
             bp[k] = b[p[k]]
         end
-        _solve_ldlt_core!(F, bp, _resolve_parallel(parallel))
+        _solve_ldlt_core!(F, bp, enabled)
         @inbounds for k in 1:n
             x[p[k]] = bp[k]
         end

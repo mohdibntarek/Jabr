@@ -2,9 +2,13 @@ import Foundation
 import CJabrShim
 
 /// Compressed sparse column matrix with 0-based indices and Double values.
-/// Row indices may be unsorted within a column: the initializer stores each
-/// column sorted (values permuted along). A duplicate row index within a
-/// column is a precondition failure; duplicates are never summed.
+/// The initializer stores the caller's arrays as is (Swift arrays are
+/// copy-on-write, and `Int` has the layout of C's `size_t`, so libjabr reads
+/// them without a copy). Input must be canonical: row indices strictly
+/// ascending within each column. Unsorted or duplicate row indices are a
+/// precondition failure, like the other structural checks; convert such input
+/// with `SparseMatrix.canonicalize(rows:cols:colptr:rowval:values:)`, which
+/// sorts each column and sums duplicates into new arrays.
 public struct SparseMatrix: Equatable {
     public let rows: Int
     public let cols: Int
@@ -13,43 +17,68 @@ public struct SparseMatrix: Equatable {
     public let values: [Double]
 
     public init(rows: Int, cols: Int, colptr: [Int], rowval: [Int], values: [Double]) {
+        SparseMatrix.check(rows: rows, cols: cols, colptr: colptr, rowval: rowval,
+                           nvalues: values.count, canonical: true)
+        self.rows = rows
+        self.cols = cols
+        self.colptr = colptr
+        self.rowval = rowval
+        self.values = values
+    }
+
+    private static func check(rows: Int, cols: Int, colptr: [Int], rowval: [Int],
+                              nvalues: Int, canonical: Bool) {
         precondition(rows >= 0 && cols >= 0, "negative matrix dimensions")
         precondition(colptr.count == cols + 1, "colptr must have cols + 1 entries")
         precondition(colptr[0] == 0, "colptr[0] must be 0")
-        precondition(rowval.count == values.count, "rowval and values length mismatch")
-        precondition(colptr[cols] == values.count, "colptr[cols] must equal nnz")
+        precondition(rowval.count == nvalues, "rowval and values length mismatch")
+        precondition(colptr[cols] == nvalues, "colptr[cols] must equal nnz")
         var prev = 0
-        var rv = rowval
-        var vx = values
         for j in 0..<cols {
             let start = colptr[j]
             let end = colptr[j + 1]
             precondition(start == prev && end >= start && end <= rowval.count,
                          "colptr must be nondecreasing and bounded by nnz")
             prev = end
-            var sorted = true
             for p in start..<end {
                 let r = rowval[p]
                 precondition(r >= 0 && r < rows, "row index out of range")
-                if p > start && r <= rowval[p - 1] { sorted = false }
-            }
-            if sorted { continue }
-            // Sort this column of the copies by row, permuting values along.
-            let order = (start..<end).sorted { rowval[$0] < rowval[$1] }
-            for (k, p) in order.enumerated() {
-                rv[start + k] = rowval[p]
-                vx[start + k] = values[p]
-            }
-            for p in (start + 1)..<end {
-                precondition(rv[p] != rv[p - 1],
-                             "duplicate row index in a column (duplicates are not summed)")
+                precondition(!canonical || p == start || r > rowval[p - 1],
+                             "row indices in column \(j) are not strictly ascending (unsorted or duplicate); " +
+                             "convert the input with SparseMatrix.canonicalize(rows:cols:colptr:rowval:values:)")
             }
         }
-        self.rows = rows
-        self.cols = cols
-        self.colptr = colptr
-        self.rowval = rv
-        self.values = vx
+    }
+
+    /// Builds a canonical matrix from possibly non-canonical CSC arrays: each
+    /// column's row indices are sorted (values permuted along) and duplicate
+    /// row indices are summed. The inputs are not modified.
+    public static func canonicalize(rows: Int, cols: Int, colptr: [Int], rowval: [Int],
+                                    values: [Double]) -> SparseMatrix {
+        check(rows: rows, cols: cols, colptr: colptr, rowval: rowval,
+              nvalues: values.count, canonical: false)
+        var cp = [0]
+        cp.reserveCapacity(cols + 1)
+        var rv = [Int]()
+        var vx = [Double]()
+        rv.reserveCapacity(rowval.count)
+        vx.reserveCapacity(values.count)
+        for j in 0..<cols {
+            let order = (colptr[j]..<colptr[j + 1]).sorted { rowval[$0] < rowval[$1] }
+            var k = 0
+            while k < order.count {
+                let r = rowval[order[k]]
+                var v = 0.0
+                while k < order.count && rowval[order[k]] == r {
+                    v += values[order[k]]
+                    k += 1
+                }
+                rv.append(r)
+                vx.append(v)
+            }
+            cp.append(rv.count)
+        }
+        return SparseMatrix(rows: rows, cols: cols, colptr: cp, rowval: rv, values: vx)
     }
 
     /// Builds a sparse CSC matrix from a dense matrix, dropping explicit zeros.

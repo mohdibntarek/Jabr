@@ -10,7 +10,9 @@
 
 Numerical rank of the matrix of the QR factorization `F`: the number of columns
 whose `|R[j,j]|` exceeds the rank-revealing threshold `rtol·max|diag(R)|` (set
-via `qr(...; rtol = …)`). `rtol = 0` (default) gives exact rank detection.
+via `qr(...; rtol = …)`). The default is `min(m, n)·eps(real(T))` for
+`pivot = :rank_revealing` (as `LinearAlgebra.rank`) and `0` (exact detection,
+only exactly zero pivots) otherwise.
 
 This diagonal scan is only a true rank estimate when `F` was built with
 rank-revealing column pivoting (`qr(A; pivot = :rank_revealing)`), which sorts

@@ -22,14 +22,15 @@
 const _RR_DENSE_MAX_ELEMS = 4_000_000
 
 """
-    rank_revealing_qr(A::SparseMatrixCSC; rtol = 0.0, full = false, initial_perm = nothing) -> QrFactor
+    rank_revealing_qr(A::SparseMatrixCSC; rtol = nothing, full = false, initial_perm = nothing) -> QrFactor
 
 Businger–Golub rank-revealing QR factorization `A[:, q] = Q R` with column
 pivoting: each step pivots the remaining column of largest norm into place, so
 `|R[1,1]| ≥ |R[2,2]| ≥ …` (approximately) and the numerical rank is revealed by
 the diagonal of `R`. `q` is the rank-revealing column permutation (in contrast
 to `qr`'s default fill-reducing COLAMD ordering). `rtol` and `full` are as in
-`qr`.
+`qr`; `rtol = nothing` (default) is `min(m, n)·eps(real(T))` relative to
+`|R[1,1]|`, and `rtol = 0` gives exact detection.
 
 `initial_perm` (optional 1-based `p[new] = old`) is a custom column permutation
 of length `n` applied *before* pivoting (equivalent to running the pivoting QR
@@ -37,9 +38,13 @@ on `A[:, initial_perm]`); the returned `F.q` is the composed permutation
 `initial_perm[q_pivot]` and `A[:, F.q] = Q R` still holds.
 """
 function rank_revealing_qr(
-    A::SparseMatrixCSC; rtol::Real=0.0, full::Bool=false, initial_perm=nothing
+    A::SparseMatrixCSC;
+    rtol::Union{Real,Nothing}=nothing,
+    full::Bool=false,
+    initial_perm=nothing,
 )
     m, n = size(A)
+    rtol = _resolve_qr_rtol(rtol, :rank_revealing, eltype(A), m, n)
     m >= n || throw(
         DimensionMismatch("QR requires a matrix with at least as many rows as columns")
     )
@@ -245,7 +250,7 @@ function rank_revealing_qr(
         end
     end
 
-    V = SparseMatrixCSC(m, n, Vp, Vi, Vx)
+    V = _csc_sort_rows!(m, n, Vp, Vi, Vx)
     R = _csc_from_coo_nodup(full ? m : n, n, Rr, Rc, Rv; sorted_cols=true)
     return QrFactor(V, R, tau, q, invperm(q), collect(1:m), m, n, Float64(rtol), full, true)
 end

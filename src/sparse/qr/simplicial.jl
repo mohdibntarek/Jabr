@@ -195,7 +195,7 @@ function simplicial_qr(
     end
     _release_scratch!(T, :qr_sim_vals, cp_nzval)
 
-    V = SparseMatrixCSC(m, n, Vp, Vi, Vx)
+    V = _csc_sort_rows!(m, n, Vp, Vi, Vx)
     R = _csc_from_coo_nodup(full ? m : n, n, Rr, Rc, Rv)
     return QrFactor(V, R, tau, q, invperm(q), iprow, m, n, Float64(rtol), full, false)
 end

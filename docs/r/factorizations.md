@@ -152,14 +152,24 @@ symmetric/Hermitian solver.
 `jabr_sparse_lu(A)` and `jabr_sparse_qr(A)` factor a sparse matrix once into
 an opaque native handle and then solve any number of right-hand sides.
 
-**Input.** `A` is a Matrix package `dgCMatrix`/`dgRMatrix` (or the complex
-`zgCMatrix`/`zgRMatrix`), or a list with `colptr`, `rowval`, `values`, `nrow`
-and `ncol`. List indices may be 0-based or 1-based: the base is taken from
-`colptr[1]` (0 or 1) and `rowval` must use the same base. `colptr` has
-`ncol + 1` entries ending at the number of stored values, and every row index
-must be in range. Row indices may be unsorted within a column; they are sorted
-(values permuted along) on a copy. A duplicate row index within a column is an
-error: entries are never summed. Values may be double or complex.
+**Input.** `A` is a Matrix package `dgCMatrix` (or the complex
+`zgCMatrix`), or a list with `colptr`, `rowval`, `values`, `nrow` and `ncol`.
+List indices may be 0-based or 1-based: the base is taken from `colptr[1]`
+(0 or 1) and `rowval` must use the same base. `colptr` has `ncol + 1` entries
+ending at the number of stored values, and every row index must be in range.
+Row indices must be strictly ascending within each column: unsorted or
+duplicate rows stop with an error naming `jabr_sparse_canonicalize(A)`, which
+returns a canonical 0-based CSC list with each column sorted and duplicate rows
+summed (it also converts a row-compressed `dgRMatrix`, which the factorizations
+reject; `as(A, "CsparseMatrix")` works too). Values may be double or complex
+(logical values are rejected; use `as.double`).
+
+**Copies.** The values vector is passed to libjabr as is, with no copy. The
+index vectors are the one documented exception to zero-copy in the R binding:
+R has no unsigned 64-bit (`size_t`) vectors, so `colptr` and `rowval` (R
+integer or double vectors) are converted to the C ABI index type on each
+factorization call. The conversion is O(nnz), happens inside the call and is
+freed before it returns; the factor does not keep a reference to your vectors.
 
 | Call | Factorization | Input |
 |---|---|---|

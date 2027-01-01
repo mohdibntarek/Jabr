@@ -77,13 +77,14 @@ test for that case with `is_no_convergence(e)` (exported from `jabr`).
 native handle (`SparseFactor`) and then solve any number of right-hand sides.
 
 **Input.** `SparseCSC(rows, cols, colptr^, rowval^, data^)` holds 0-based CSC
-arrays (`List[UInt]`, `List[UInt]`, `List[Float64]`; `nnz` is
-`len(data)`): `colptr` has `cols + 1` entries starting at 0 and ending at
-`nnz`, and every row index is in `[0, rows)`. Row indices may be unsorted
-within a column: the factor functions sort a private copy (values permuted
-along) and never modify `a`. A duplicate row index within a column raises;
-entries are never summed. `sparse_from_dense(m)` builds a `SparseCSC` from the
-nonzeros of a dense `Matrix`.
+arrays (`List[UInt]`, `List[UInt]`, `List[Float64]`; `nnz` is `len(data)`),
+which the factor functions pass to libjabr in place (no copy): `colptr` has
+`cols + 1` entries starting at 0 and ending at `nnz`, and every row index is in
+`[0, rows)`. Row indices must be strictly ascending within each column:
+unsorted or duplicate rows raise an error naming `sparse_canonicalize`, which
+returns a new canonical `SparseCSC` (each column sorted, duplicate rows summed)
+without modifying its input. `sparse_from_dense(m)` builds a `SparseCSC` from
+the nonzeros of a dense `Matrix`.
 
 | Call | Factorization | Input |
 |---|---|---|

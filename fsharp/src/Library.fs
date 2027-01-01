@@ -109,12 +109,18 @@ type Matrix(inner: Jabr.Matrix) =
         a * (1.0 / s)
 
 /// Compressed sparse column (CSC, 0-based) double-precision matrix. The
-/// constructor copies its arrays and sorts unsorted row indices within each
-/// column (values permuted along); a duplicate row index within a column throws
-/// (only FromTriplets sums duplicates).
+/// constructors reject non-canonical input (unsorted or duplicate row indices
+/// within a column); convert it with SparseMatrix.Canonicalize, which sorts and
+/// sums duplicates into new arrays. The constructor wraps unativeint (size_t)
+/// index arrays and the values without copying; they must stay alive and
+/// unmodified while the matrix is used. int index arrays need a copy: convert
+/// them with SparseMatrix.Canonicalize.
 type SparseMatrix(inner: Jabr.SparseMatrix) =
-    new(rows: int, cols: int, colPtr: int[], rowVal: int[], nzVal: double[]) =
+    new(rows: int, cols: int, colPtr: unativeint[], rowVal: unativeint[], nzVal: double[]) =
         SparseMatrix(new Jabr.SparseMatrix(rows, cols, colPtr, rowVal, nzVal))
+
+    static member Canonicalize(rows: int, cols: int, colPtr: int[], rowVal: int[], nzVal: double[]) =
+        SparseMatrix(Jabr.SparseMatrix.Canonicalize(rows, cols, colPtr, rowVal, nzVal))
 
     member _.Raw = inner
     member _.Rows = inner.Rows

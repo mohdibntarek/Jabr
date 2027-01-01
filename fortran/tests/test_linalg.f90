@@ -17,7 +17,7 @@ program test_linalg
   type(sym_eigen_factor) :: seig
   type(eigen_factor) :: geig
   type(svd_factor) :: sv, svf
-  type(sparse_csc) :: spc, spc_tall, spu
+  type(sparse_csc) :: spc, spc_tall, spu, spk
   type(sparse_factor) :: sp_chol, sp_ldlt, sp_lu, sp_qr
   real(c_double), allocatable :: sym(:,:), rot(:,:), wsym(:), svals(:)
   real(c_double), allocatable :: sp_rhs(:), sp_sol(:), sp_sol2(:), sp_res(:)
@@ -326,7 +326,8 @@ program test_linalg
   call sp_qr%free()
   call check(.not. sp_qr%success(), "sparse tall qr freed")
 
-  ! Unsorted rows: factored from a sorted private copy; input untouched.
+  ! Non-canonical rows (unsorted or duplicate) are rejected; the explicit
+  ! jabr_sparse_canonicalize sorts and sums into a copy that factors.
   spu%rows = 2
   spu%cols = 2
   spu%nnz = 4
@@ -334,19 +335,28 @@ program test_linalg
   spu%rowval = [1_c_size_t, 0_c_size_t, 1_c_size_t, 0_c_size_t]
   spu%data = [1.0_c_double, 4.0_c_double, 3.0_c_double, 1.0_c_double]
   sp_lu = jabr_sparse_lu(spu)
-  call check(sp_lu%success(), "sparse unsorted lu")
-  sp_sol = sp_lu%solve([5.0_c_double, 4.0_c_double])
-  call check(abs(4.0_c_double * sp_sol(1) + sp_sol(2) - 5.0_c_double) < 1.0e-12_c_double .and. &
-             abs(sp_sol(1) + 3.0_c_double * sp_sol(2) - 4.0_c_double) < 1.0e-12_c_double, &
-             "sparse unsorted solve")
-  call check(spu%rowval(1) == 1_c_size_t .and. spu%data(1) == 1.0_c_double, &
-             "sparse unsorted input untouched")
-  call sp_lu%free()
-  ! Duplicate rows in a column are rejected.
+  call check(.not. sp_lu%success() .and. sp_lu%status() == JABR_INVALID_ARGUMENT, &
+             "sparse unsorted rows rejected")
   spu%rowval = [1_c_size_t, 1_c_size_t, 1_c_size_t, 0_c_size_t]
   sp_lu = jabr_sparse_lu(spu)
   call check(.not. sp_lu%success() .and. sp_lu%status() == JABR_INVALID_ARGUMENT, &
              "sparse duplicate rows rejected")
+  spu%nnz = 5
+  spu%colptr = [0_c_size_t, 3_c_size_t, 5_c_size_t]
+  spu%rowval = [1_c_size_t, 0_c_size_t, 0_c_size_t, 1_c_size_t, 0_c_size_t]
+  spu%data = [1.0_c_double, 3.0_c_double, 1.0_c_double, 3.0_c_double, 1.0_c_double]
+  spk = jabr_sparse_canonicalize(spu)
+  call check(spk%nnz == 4 .and. all(spk%colptr == [0_c_size_t, 2_c_size_t, 4_c_size_t]) .and. &
+             all(spk%rowval == [0_c_size_t, 1_c_size_t, 0_c_size_t, 1_c_size_t]) .and. &
+             all(spk%data == [4.0_c_double, 1.0_c_double, 1.0_c_double, 3.0_c_double]) .and. &
+             spu%rowval(1) == 1_c_size_t, "sparse canonicalize sorts and sums")
+  sp_lu = jabr_sparse_lu(spk)
+  call check(sp_lu%success(), "sparse canonicalized lu")
+  sp_sol = sp_lu%solve([5.0_c_double, 4.0_c_double])
+  call check(abs(4.0_c_double * sp_sol(1) + sp_sol(2) - 5.0_c_double) < 1.0e-12_c_double .and. &
+             abs(sp_sol(1) + 3.0_c_double * sp_sol(2) - 4.0_c_double) < 1.0e-12_c_double, &
+             "sparse canonicalized solve")
+  call sp_lu%free()
   ! Lower-only input equals the full matrix; upper-only is rejected.
   spu%nnz = 3
   spu%colptr = [0_c_size_t, 2_c_size_t, 3_c_size_t]

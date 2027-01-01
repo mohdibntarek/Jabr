@@ -83,15 +83,19 @@ vectors from a values-only result throws `JabrException`.
 once into an opaque native handle and then solve any number of right-hand
 sides.
 
-**Input.** `new SparseMatrix(rows, cols, colPtr, rowVal, nzVal)` copies and
-validates 0-based CSC arrays: `colPtr` has `cols + 1` entries starting at 0 and
-ending at `nzVal.Length`, and every row index is in `[0, rows)`. Row indices
-may be unsorted within a column; the copies are sorted (values permuted along),
-so the caller's arrays are never modified. A duplicate row index within a
-column throws `JabrException` (status 4): entries are never summed.
-`SparseMatrix.FromTriplets(rows, cols, rowIdx, colIdx, values)` (or an array of
-`(Row, Col, Value)` tuples) accepts entries in any order and does sum
-duplicates; `SparseMatrix.FromDense(a)` keeps the nonzeros of a `Matrix`.
+**Input.** `new SparseMatrix(rows, cols, colPtr, rowVal, nzVal)` wraps 0-based
+CSC arrays without copying them: `nuint[]` indices (the C ABI's `size_t`) and
+`double[]` values, kept unmodified while the matrix is used. `colPtr` has
+`cols + 1` entries starting at 0 and ending at `nzVal.Length`, and every row
+index is in `[0, rows)`. Row indices must be strictly ascending within each
+column: unsorted or duplicate rows throw `JabrException` (status 4) naming
+`SparseMatrix.Canonicalize`. `SparseMatrix.Canonicalize(rows, cols, colPtr,
+rowVal, nzVal)` takes `int[]` indices and returns a new canonical matrix (each
+column sorted, duplicate rows summed); it is also the conversion for `int[]`
+index arrays. `SparseMatrix.FromTriplets(rows, cols, rowIdx, colIdx, values)`
+(or an array of `(Row, Col, Value)` tuples) accepts entries in any order and
+also sums duplicates; `SparseMatrix.FromDense(a)` keeps the nonzeros of a
+`Matrix`.
 
 | Call | Factorization | Input |
 |---|---|---|
@@ -114,17 +118,17 @@ represent `A` and its solves are meaningless.
 using Jabr;
 
 // Lower triangle of [[4, 1, 0], [1, 4, 1], [0, 1, 4]], 0-based CSC.
-var a = new SparseMatrix(3, 3, new[] { 0, 2, 4, 5 }, new[] { 0, 1, 1, 2, 2 },
+var a = new SparseMatrix(3, 3, new nuint[] { 0, 2, 4, 5 }, new nuint[] { 0, 1, 1, 2, 2 },
     new[] { 4.0, 1.0, 4.0, 1.0, 4.0 });
 using (var chol = new SparseCholeskyFactor(a))
     Console.WriteLine(string.Join(", ", chol.Solve(new[] { 1.0, 2.0, 3.0 }))); // 0.1786, 0.2857, 0.6786
 
-var t = new SparseMatrix(4, 2, new[] { 0, 4, 7 }, new[] { 0, 1, 2, 3, 1, 2, 3 },
+var t = new SparseMatrix(4, 2, new nuint[] { 0, 4, 7 }, new nuint[] { 0, 1, 2, 3, 1, 2, 3 },
     new[] { 1.0, 1.0, 1.0, 1.0, 1.0, 2.0, 3.0 });
 using (var qr = new SparseQRFactor(t))
     Console.WriteLine(string.Join(", ", qr.Solve(new[] { 1.0, 2.0, 2.0, 4.0 }))); // least squares: 0.9, 0.9
 
-var d = new SparseMatrix(2, 2, new[] { 0, 1, 2 }, new[] { 0, 1 }, new[] { 1.0, -1.0 });
+var d = new SparseMatrix(2, 2, new nuint[] { 0, 1, 2 }, new nuint[] { 0, 1 }, new[] { 1.0, -1.0 });
 using (var u = new SparseCholeskyFactor(d, check: false))
     Console.WriteLine($"{u.Info} {u.Success}"); // 2 False
 ```

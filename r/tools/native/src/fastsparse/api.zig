@@ -727,8 +727,11 @@ fn tryDenseSpdLu(allocator: std.mem.Allocator, mat: *const matrices.Mat) !?[]Rea
     }
     var piv: usize = 0;
     dense_core.potrfBlockedNative(m, n, &piv) catch |e| {
-        allocator.free(m);
-        if (e == error.NotPositiveDefinite or e == error.InvalidArgument) return null;
+        // Other errors (out of memory) propagate; the errdefer frees `m`.
+        if (e == error.NotPositiveDefinite or e == error.InvalidArgument) {
+            allocator.free(m);
+            return null;
+        }
         return e;
     };
     if (piv != 0) {

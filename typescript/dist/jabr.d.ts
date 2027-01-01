@@ -5,7 +5,7 @@ import { type JabrOwner, type MatrixLike, type MatrixOptions, ColMajorMatrix, Ja
 import { type BLAS } from "./blas.js";
 import { type NumpyAPI } from "./numpy.js";
 import { PackedSymmetric, PackedHermitian, PackedTriangular } from "./packed.js";
-import { SparseMatrixCSC, SparseFactorization, SparseCholeskyFactor, SparseLDLTFactor, SparseLUFactor, SparseQRFactor, type SparseFactorOptions } from "./sparse.js";
+import { SparseMatrixCSC, SparseFactorization, SparseCholeskyFactor, SparseLDLTFactor, SparseLUFactor, SparseQRFactor, type SparseFactorOptions, type SparseMatrixOptions } from "./sparse.js";
 export interface LoadOptions {
     /** Load the WASI module for frontend/any-JS use, or the native C ABI for backend use. */
     target?: "frontend" | "backend" | "auto";
@@ -326,7 +326,12 @@ export declare class Jabr implements JabrOwner {
     isdiag(A: any): boolean;
     isposdef(A: any, opts?: OperationOptions): boolean;
     /**
-     * Build a normalized 0-based CSC sparse matrix from explicit CSC arrays
+     * Explicitly canonicalize CSC arrays (`rows, cols, colptr, rowval, values[,
+     * options]`): sorts each column's rows and sums duplicates into a new matrix.
+     */
+    canonicalizeCSC(rows: number, cols: number, colptr: ArrayLike<number>, rowval: ArrayLike<number>, values: any, options?: SparseMatrixOptions): SparseMatrixCSC;
+    /**
+     * Build a canonical 0-based CSC sparse matrix from explicit CSC arrays
      * (`jabr.sparse(rows, cols, colptr, rowval, values[, options])` or the
      * Julia-style `(colptr, rowval, values, rows, cols[, options])`), an object
      * `{ rows, cols, colptr, rowval, values }`, a dense matrix, or a nested array.

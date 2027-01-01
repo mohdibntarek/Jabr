@@ -270,7 +270,7 @@ function _permute_rows_cols(A::SparseMatrixCSC, p::Vector{Int}, q::Vector{Int})
         Base.permute!(view(rowval, c0:c1), view(ord, 1:len))
         Base.permute!(view(nzval, c0:c1), view(ord2, 1:len))
     end
-    return SparseMatrixCSC(n, n, colptr, rowval, nzval)
+    return _csc_sort_rows!(n, n, colptr, rowval, nzval)
 end
 
 # --- Block-local submatrix ----------------------------------------------------
@@ -372,7 +372,7 @@ function _structural_sym_deg(A::SparseMatrixCSC)
         gp[j + 1] = w + 1
     end
     resize!(grow, w)
-    return SparseMatrixCSC(n, n, gp, grow, ones(Float64, w)), deg
+    return _csc_sort_rows!(n, n, gp, grow, ones(Float64, w)), deg
 end
 
 # --- Scaling -----------------------------------------------------------------
@@ -789,6 +789,7 @@ Numeric KLU factorization reusing the BTF + per-block orderings precomputed by
 function klu_factorize(
     an::KluAnalysis, A::AbstractMatrix; tol::Real=0.0, parallel=:auto, scale::Bool=true
 )
+    _resolve_serial(parallel, "KLU")
     S = A isa SparseMatrixCSC ? A : SparseMatrixCSC(A)
     S.dense && (S = SparseMatrixCSC(Matrix(S)))
     _klu_validate_pattern(an, S)
@@ -921,6 +922,7 @@ function _klu_block_solve_inplace!(rhs, work, blk::LuFactor, len::Int)
 end
 
 function ldiv!(F::KluFactor, b::AbstractVector; parallel=:auto)
+    _resolve_serial(parallel, "the sparse solve")
     n = F.n
     _check_rhs_rows(n, b)
     T = eltype(b)
@@ -1009,6 +1011,12 @@ perm(F::KluFactor) = F.p
 q(F::KluFactor) = F.q
 colperm(F::KluFactor) = F.q
 colperm(an::KluAnalysis) = an.q
+# `F.Rs` is the row scaling (the Jabr field `F.R`), as SparseArrays' `UmfpackLU`.
+function Base.getproperty(F::KluFactor, s::Symbol)
+    s === :Rs && return getfield(F, :R)
+    return getfield(F, s)
+end
+
 Base.size(F::KluFactor) = (F.n, F.n)
 Base.size(F::KluFactor, d::Integer) = d == 1 || d == 2 ? F.n : 1
 

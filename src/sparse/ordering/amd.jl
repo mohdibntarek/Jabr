@@ -42,6 +42,7 @@ function amd(
     parallel=:none,
     degrees::Union{Nothing,Vector{Int}}=nothing,
 )
+    _resolve_serial(parallel, "the AMD ordering")
     if degrees === nothing && variant in (:faithful, :classic, :hybrid)
         tag = (:amd, Float64(dense), aggressive, variant)
         hit = _cache_get(_AMD_CACHE, A, tag)
@@ -124,9 +125,9 @@ function _amd_uncached(
 
     if variant == :hybrid
         # Three independent candidates (aggressive faithful, non-aggressive
-        # faithful, classic); generate each and evaluate its fill in parallel
-        # (the AMD cores and `_fill_of` are read-only on the matrix/degred).
-        enabled = _resolve_parallel(parallel)
+        # faithful, classic); generate each and evaluate its fill (serially:
+        # `_parfor` runs its body in order).
+        enabled = false
         specs = ((:faithful, true), (:faithful, false), (:classic, aggressive))
         results = Vector{Tuple{Vector{Int},Int}}(undef, 3)
         mm = m

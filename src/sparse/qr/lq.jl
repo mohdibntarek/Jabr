@@ -60,9 +60,15 @@ end
     lq(A; method = :auto, ordering = :natural, perm = nothing)
 
 Sparse LQ factorization `A = L * Q` of a wide `m×n` matrix (`m ≤ n`), with `L`
-`m×m` lower-triangular and `Q` `m×n` with orthonormal rows. `F.L` is the
-triangular factor; `F.Q'` is the orthogonal factor (the adjoint of the QR `Q`
-operator of the factorized matrix's transpose).
+`m×m` lower-triangular and `Q` `m×n` with orthonormal rows. As for
+`LinearAlgebra.lq`, `F.L` is the triangular factor and `F.Q` the orthogonal
+factor: an implicit `n×n` unitary operator whose first `m` rows are `Q`, so
+`F.L * Matrix(F.Q)[1:m, :] ≈ A[:, F.p]`. `F.p` (alias `F.pcol`, `F.q`) is the
+column permutation.
+
+`lq` takes no `rtol`: its solves assume full row rank (a nonsingular `L`). For
+a rank-deficient wide system use `qr(A; rtol)`, whose `WideQrFactor` returns
+the minimum-norm least-squares solution.
 
 # Custom column ordering
 The factor is computed for `C = A[:, q]` and `C = L * Q_lq`; solves and
@@ -123,6 +129,17 @@ function lq(
     return LqFactor(L, Fqr.Q, m, n, q, invperm(q))
 end
 
+# Stdlib-style properties: `F.Q` is the LQ orthogonal factor (the adjoint of
+# the stored QR operator of `C'`), `F.p`/`F.pcol` the column permutation.
+function Base.getproperty(F::LqFactor, s::Symbol)
+    s === :Q && return adjoint(getfield(F, :Q))
+    (s === :p || s === :pcol) && return getfield(F, :q)
+    return getfield(F, s)
+end
+function Base.propertynames(::LqFactor, private::Bool=false)
+    return (:L, :Q, :p, :pcol, :q, :m, :n, (private ? (:iq,) : ())...)
+end
+
 Base.size(F::LqFactor) = (F.m, F.n)
 Base.size(F::LqFactor, d::Integer) =
     if d == 1
@@ -146,7 +163,7 @@ function Base.Matrix(F::LqFactor)
     fill!(X, zero(T))
     Lh = Matrix(adjoint(F.L))
     copyto!(view(X, 1:F.m, :), Lh)
-    lmul!(F.Q, X)
+    lmul!(getfield(F, :Q), X)
     C = Matrix{T}(undef, F.m, F.n)
     @inbounds for j in 1:F.n, i in 1:F.m
         C[i, j] = conj(X[j, i])
@@ -192,7 +209,8 @@ end
     return y
 end
 
-function ldiv!(F::LqFactor, b::AbstractVector; parallel=:auto)
+function _rect_solve(F::LqFactor, b::AbstractVector; parallel=:auto)
+    _resolve_serial(parallel, "the sparse solve")
     length(b) == F.m || throw(
         DimensionMismatch(
             "RHS length $(length(b)) does not match the $(F.m) rows of the LQ factor"
@@ -201,7 +219,7 @@ function ldiv!(F::LqFactor, b::AbstractVector; parallel=:auto)
     x = zeros(promote_type(eltype(F), eltype(b)), F.n)
     copyto!(x, b)
     _lq_forward_solve!(F.L, view(x, 1:F.m))
-    lmul!(F.Q, x)
+    lmul!(getfield(F, :Q), x)
     # x currently solves C z = b with C = A[:, q]; un-permute to A x = b:
     # A[q] = C  ⇒  x_A[q] = z  (i.e. x_A = z[iq]).
     ident = true
@@ -219,7 +237,8 @@ function ldiv!(F::LqFactor, b::AbstractVector; parallel=:auto)
     return out
 end
 
-function ldiv!(F::LqFactor, B::AbstractMatrix; parallel=:auto)
+function _rect_solve(F::LqFactor, B::AbstractMatrix; parallel=:auto)
+    _resolve_serial(parallel, "the sparse solve")
     size(B, 1) == F.m ||
         throw(DimensionMismatch("RHS has $(size(B, 1)) rows; expected $(F.m)"))
     T = promote_type(eltype(F), eltype(B))
@@ -232,7 +251,7 @@ function ldiv!(F::LqFactor, B::AbstractMatrix; parallel=:auto)
     else
         ldiv!(lower(F.L), view(X, 1:F.m, :))
     end
-    lmul!(F.Q, X)
+    lmul!(getfield(F, :Q), X)
     ident = true
     @inbounds for k in 1:F.n
         if F.iq[k] != k
@@ -249,7 +268,7 @@ function ldiv!(F::LqFactor, B::AbstractMatrix; parallel=:auto)
 end
 
 function Base.:\(F::LqFactor, b::AbstractVecOrMat; parallel=:auto)
-    return ldiv!(F, _promote_rhs(F, b); parallel=parallel)
+    return _rect_solve(F, _promote_rhs(F, b); parallel=parallel)
 end
 
 # `F'` returns a lazy adjoint factor wrapper. `Aᴴ` is n×m full column rank,
@@ -262,7 +281,10 @@ Base.eltype(::SparseAdjointFactor{T}) where {T} = T
 Base.size(A::SparseAdjointFactor) = reverse(size(A.parent))
 Base.adjoint(A::SparseAdjointFactor) = A.parent
 Base.adjoint(F::LqFactor) = SparseAdjointFactor(F)
-function ldiv!(A::SparseAdjointFactor{<:Any,<:LqFactor}, b::AbstractVector; parallel=:auto)
+function _rect_solve(
+    A::SparseAdjointFactor{<:Any,<:LqFactor}, b::AbstractVector; parallel=:auto
+)
+    _resolve_serial(parallel, "the sparse solve")
     F = A.parent
     length(b) == F.n || throw(
         DimensionMismatch(
@@ -276,11 +298,14 @@ function ldiv!(A::SparseAdjointFactor{<:Any,<:LqFactor}, b::AbstractVector; para
             break
         end
     end
-    lmul!(adjoint(F.Q), w)
+    lmul!(adjoint(getfield(F, :Q)), w)
     y = w[1:F.m]
     return _lq_adjoint_solve!(F.L, y)
 end
-function ldiv!(A::SparseAdjointFactor{<:Any,<:LqFactor}, B::AbstractMatrix; parallel=:auto)
+function _rect_solve(
+    A::SparseAdjointFactor{<:Any,<:LqFactor}, B::AbstractMatrix; parallel=:auto
+)
+    _resolve_serial(parallel, "the sparse solve")
     F = A.parent
     size(B, 1) == F.n ||
         throw(DimensionMismatch("RHS has $(size(B, 1)) rows; expected $(F.n)"))
@@ -291,7 +316,7 @@ function ldiv!(A::SparseAdjointFactor{<:Any,<:LqFactor}, B::AbstractMatrix; para
             break
         end
     end
-    lmul!(adjoint(F.Q), W)
+    lmul!(adjoint(getfield(F, :Q)), W)
     Y = W[1:F.m, :]
     if F.L isa SparseMatrixCSC && !F.L.dense
         for c in axes(Y, 2)
@@ -305,5 +330,5 @@ end
 function Base.:\(
     A::SparseAdjointFactor{<:Any,<:LqFactor}, b::AbstractVecOrMat; parallel=:auto
 )
-    return ldiv!(A, _promote_rhs(A.parent, b); parallel=parallel)
+    return _rect_solve(A, _promote_rhs(A.parent, b); parallel=parallel)
 end

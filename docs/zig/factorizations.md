@@ -247,8 +247,8 @@ points and is available as `jabr.sparse`:
   first such column (1-based) in the factor's `info` field, like dense
   Cholesky. `luFactor` uses Gilbert–Peierls partial
   pivoting; `qrFactor` is an unpivoted Householder QR for `rows >= cols`
-  (least squares when tall) whose solve returns `error.Singular` on a zero
-  R pivot.
+  (least squares when tall) that returns `error.Singular` on an exactly
+  zero R pivot.
 - Symbolic analysis computes the elimination tree and left-looking fill
   pattern; numeric kernels use support-aware loops and reuse the scalar
   protocol without conversions. Tests exercise both index bases, a custom
