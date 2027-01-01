@@ -296,7 +296,7 @@ hr { border:0; border-top:1px solid var(--rule); margin:2.5rem 0; }
 <article>
 <div class="kicker">Julia · Chapter 02</div>
 <div class="markdown"><h1 id="julia-quick-start">Julia quick start</h1>
-<p>Jabr&#39;s Julia package gives you row- and column-major matrix types, structured views, packed matrices, <code>*</code>/<code>\</code>/<code>/</code>, dense factorizations, eigen/SVD decompositions, and a <code>Jabr.BLAS</code> drop-in. The pure-Julia kernels work on their own; the optional <code>Jabr.Zig</code> matrix family runs the native Zig kernels.</p>
+<p>Jabr&#39;s Julia package gives you row- and column-major matrix types, structured views, packed matrices, <code>*</code>/<code>\</code>/<code>/</code>, dense and sparse factorizations, eigen/SVD decompositions, and a <code>Jabr.BLAS</code> drop-in. The pure-Julia kernels work on their own; the optional <code>Jabr.Zig</code> matrix family runs the native Zig kernels.</p>
 <h2 id="requirements">Requirements</h2>
 <ul>
 <li><p><strong>Julia 1.12&#43;</strong></p>
@@ -357,7 +357,7 @@ X = <span class="hl-fn">lower</span>(L) \ [<span class="hl-number">4.0</span>, <
 </li>
 <li><p><a href="operations.html">Operations and Julia <code>LinearAlgebra</code></a>: understand <code>*</code>, <code>\</code>, <code>/</code>, in-place functions, and how Julia <code>LinearAlgebra</code> wrappers are handled.</p>
 </li>
-<li><p><a href="factorizations.html">Dense factorizations</a>: Cholesky, LDLᵀ, LU, QR and LQ factors, solves, and reconstruction.</p>
+<li><p><a href="factorizations.html">Dense and sparse factorizations</a>: Cholesky, LDLᵀ, LU, QR and LQ factors, sparse CSC inputs, solves, and reconstruction.</p>
 </li>
 </ol>
 <p>When you need lower-level control:</p>

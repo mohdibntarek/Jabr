@@ -295,7 +295,7 @@ hr { border:0; border-top:1px solid var(--rule); margin:2.5rem 0; }
 <article>
 <div class="kicker">Zig · Chapter 02</div>
 <div class="markdown"><h1 id="zig-quick-start">Zig quick start</h1>
-<p>The Zig library &#40;<code>jabr</code>&#41; provides native matrix, vector, view, and packed types, a Julia <code>LinearAlgebra</code>-style API, BLAS-named functions, dense factorization objects, and low-level flat-buffer kernels. It works standalone without Julia and follows Zig conventions:</p>
+<p>The Zig library &#40;<code>jabr</code>&#41; provides native matrix, vector, view, and packed types, a Julia <code>LinearAlgebra</code>-style API, BLAS-named functions, dense factorization objects, comptime-generic sparse factorizations &#40;<code>jabr.sparse</code>&#41;, and low-level flat-buffer kernels. It works standalone without Julia and follows Zig conventions:</p>
 <ul>
 <li><p><strong>Explicit allocators and <code>io</code>.</strong> <code>Workspace</code> is created with an allocator and <code>io</code>; matrix constructors that own memory take an allocator; factor constructors and <code>solve</code> take an explicit allocator; operations that need a temporary take one in their options. Free with the same allocator.</p>
 </li>
