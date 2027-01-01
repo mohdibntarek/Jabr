@@ -278,7 +278,9 @@ else
         case "$fetch_script" in
           *.ps1)
             # Windows PowerShell by its full path, as the other bindings run
-            # it (never a `powershell` found elsewhere on PATH).
+            # it (never a `powershell` found elsewhere on PATH). No stdin:
+            # Windows PowerShell can wait forever on an inherited one that
+            # stays open (e.g. install.packages() run from an IDE).
             ps_root=${SYSTEMROOT:-${SystemRoot:-${WINDIR:-${windir:-}}}}
             if [ -z "$ps_root" ]; then
               fetch_missing="SystemRoot is not set, so PowerShell (which runs fetch-zig.ps1) cannot be found; set JABR_ZIG to a Zig 0.17+ binary"
@@ -286,7 +288,7 @@ else
               if command -v cygpath >/dev/null 2>&1; then
                 ps_root=$(cygpath -u "$ps_root")
               fi
-              zigbin=$("$ps_root/System32/WindowsPowerShell/v1.0/powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$fetch_script") || fetch_status=$?
+              zigbin=$("$ps_root/System32/WindowsPowerShell/v1.0/powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$fetch_script" </dev/null) || fetch_status=$?
             fi
             ;;
           # /bin/sh, not `sh` looked up on a PATH that may hold "." or an
