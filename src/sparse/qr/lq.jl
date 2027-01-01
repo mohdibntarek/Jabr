@@ -149,7 +149,7 @@ Base.size(F::LqFactor, d::Integer) =
     else
         1
     end
-Base.eltype(::LqFactor{T}) where {T} = T
+Base.eltype(::Type{<:LqFactor{T}}) where {T} = T
 factor_nnz(F::LqFactor) = nnz(F.L)
 perm(F::LqFactor) = F.q
 colperm(F::LqFactor) = F.q

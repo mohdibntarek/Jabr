@@ -774,33 +774,98 @@ end
 # Factorization inspection
 # ---------------------------------------------------------------------------
 
-function Base.Matrix(F::SimplicialFactor)
-    return Matrix(F.L)
+# `Matrix(F)` reconstructs the factored matrix `A` (as `LinearAlgebra` and the
+# dense Jabr factors), undoing permutations and scalings; the factors themselves
+# are the properties (`F.L`, `F.U`, `F.D`, `F.p`, ...).
+
+# Dense `A` from the symmetrically permuted `M = A[p, p]`.
+function _unpermute_sym(M::Matrix, p::Vector{Int})
+    ip = invperm(p)
+    return M[ip, ip]
 end
 
-function Base.Matrix(F::AbstractSupernodal)
+Base.Matrix(F::SimplicialFactor) = _unpermute_sym(Matrix(F.L * F.U), F.p)
+Base.Matrix(F::AbstractSupernodal) = _unpermute_sym(Matrix(F.L * F.U), _p(F))
+
+# Sparse lower-triangular factor of a packed supernodal factor: the Cholesky `L`
+# (`unit = false`), or the unit-lower `L` of an LDLᵀ factor (whose diagonal
+# blocks hold `D` on the diagonal, replaced by ones).
+function _supernodal_sparse_L(F, unit::Bool)
     n = size(F, 1)
     T = eltype(F)
-    L = fill!(Matrix{T}(undef, n, n), zero(T))
-    firstcol = _firstcol(F)
-    lastcol = _lastcol(F)
-    extrows = _extrows(F)
+    firstcol = getfield(F, :firstcol)::Vector{Int}
+    lastcol = getfield(F, :lastcol)::Vector{Int}
+    extrows = getfield(F, :extrows)
+    colptr = Vector{Int}(undef, n + 1)
+    colptr[1] = 1
+    @inbounds for j in eachindex(firstcol), jj in firstcol[j]:lastcol[j]
+        colptr[jj + 1] = lastcol[j] - jj + 1 + length(extrows[j])
+    end
+    @inbounds for j in 1:n
+        colptr[j + 1] += colptr[j]
+    end
+    rowval = Vector{Int}(undef, colptr[n + 1] - 1)
+    nzval = Vector{T}(undef, colptr[n + 1] - 1)
     @inbounds for j in eachindex(firstcol)
         f = firstcol[j]
         l = lastcol[j]
-        w = l - f + 1
         Dd = _diag_block(F, j)
-        for jj in f:l, ii in jj:l
-            L[ii, jj] = Dd[ii - f + 1, jj - f + 1]
-        end
         Doff = _offdiag_block(F, j)
-        for (idx, r) in enumerate(extrows[j])
-            for jj in f:l
-                L[r, jj] = Doff[idx, jj - f + 1]
+        E = extrows[j]
+        for jj in f:l
+            pos = colptr[jj]
+            for ii in jj:l
+                rowval[pos] = ii
+                nzval[pos] = unit && ii == jj ? one(T) : Dd[ii - f + 1, jj - f + 1]
+                pos += 1
+            end
+            for (idx, r) in enumerate(E)
+                rowval[pos] = r
+                nzval[pos] = Doff[idx, jj - f + 1]
+                pos += 1
             end
         end
     end
-    return L
+    return _csc_sort_rows!(n, n, colptr, rowval, nzval)
+end
+
+# Sparse diagonal matrix with diagonal `d` (explicit zeros kept).
+function _sparse_diagonal(d::AbstractVector{T}) where {T}
+    n = length(d)
+    return SparseMatrixCSC(n, n, collect(1:(n + 1)), collect(1:n), collect(T, d))
+end
+
+# Stdlib-style properties of the supernodal Cholesky factors (as
+# `SimplicialFactor`): `F.L`, `F.U = F.L'` and `F.p`, with
+# `A[F.p, F.p] ≈ F.L * F.U`.
+function Base.getproperty(F::AbstractSupernodal, s::Symbol)
+    s === :L && return _supernodal_sparse_L(F, false)
+    s === :U && return adjoint(_supernodal_sparse_L(F, false))
+    return getfield(F, s)
+end
+function Base.propertynames(::AbstractSupernodal, private::Bool=false)
+    return (
+        :L,
+        :U,
+        :p,
+        (
+            if private
+                (
+                    :n,
+                    :firstcol,
+                    :lastcol,
+                    :extrows,
+                    :diag,
+                    :offdiag,
+                    :diagptr,
+                    :offptr,
+                    :ip,
+                )
+            else
+                ()
+            end
+        )...,
+    )
 end
 
 Base.size(F::AbstractSupernodal) = (getfield(F, :n), getfield(F, :n))
@@ -1072,6 +1137,20 @@ end
 
 Base.size(F::LuFactor) = size(F.L)
 Base.size(F::LuFactor, d::Integer) = size(F.L, d)
+
+# `Matrix(F)` is the factored matrix `A`: `(R .* A .* C')[p, q] = L * U`.
+function Base.Matrix(F::LuFactor)
+    return _lu_unscale(Matrix(F.L * F.U), F.R, F.C, F.ip, F.iq)
+end
+# `A[i, j] = M[ip[i], iq[j]] / (R[i] * C[j])` for `M = (R .* A .* C')[p, q]`.
+function _lu_unscale(M::Matrix, R::Vector, C::Vector, ip::Vector{Int}, iq::Vector{Int})
+    n = size(M, 1)
+    A = similar(M)
+    @inbounds for j in 1:n, i in 1:n
+        A[i, j] = M[ip[i], iq[j]] / (R[i] * C[j])
+    end
+    return A
+end
 
 factor_nnz(F::LuFactor) = nnz(F.L) + nnz(F.U)
 
@@ -1531,8 +1610,17 @@ Base.size(F::QrFactor, d::Integer) =
     end
 factor_nnz(F::QrFactor) = nnz(F.V) + nnz(F.R)
 
-# Dense reconstruction of the upper-triangular factor R.
-Base.Matrix(F::QrFactor) = Matrix(F.R)
+# `Matrix(F)` is the factored matrix `A` (as `LinearAlgebra`): `A[:, q]` is
+# `Q * [R; 0]` (the public `Q` already absorbs the internal row ordering).
+function Base.Matrix(F::QrFactor)
+    m = getfield(F, :m)
+    n = getfield(F, :n)
+    R = Matrix(getfield(F, :R))
+    X = zeros(promote_type(eltype(F), eltype(R)), m, n)
+    copyto!(view(X, 1:size(R, 1), 1:size(R, 2)), R)
+    lmul!(F.Q, X)
+    return X[:, getfield(F, :iq)]
+end
 
 # ---------------------------------------------------------------------------
 # LDLᵀ solves
@@ -1822,7 +1910,7 @@ end
 
 function _solve_simplicial_ldl!(F::LdltSimplicialFactor, bp::AbstractVector)
     L = F.L
-    D = F.D
+    D = getfield(F, :D)
     n = size(L, 1)
     Lp = L.colptr
     Li = L.rowval
@@ -2038,68 +2126,110 @@ perm(F::LdltSimplicialFactor) = F.p
 perm(F::LdltFactor) = F.p
 perm(F::LdltBunchKaufmanFactor) = F.p
 
-Base.size(F::LdltFactor) = (F.n, F.n)
-Base.size(F::LdltFactor, d::Integer) = d == 1 || d == 2 ? F.n : 1
+Base.size(F::LdltFactor) = (getfield(F, :n), getfield(F, :n))
+Base.size(F::LdltFactor, d::Integer) = d == 1 || d == 2 ? getfield(F, :n) : 1
 Base.size(F::LdltSimplicialFactor) = size(F.L)
 Base.size(F::LdltSimplicialFactor, d::Integer) = size(F.L, d)
 Base.size(F::LdltBunchKaufmanFactor) = size(F.L)
 Base.size(F::LdltBunchKaufmanFactor, d::Integer) = size(F.L, d)
 
-function Base.Matrix(F::LdltSimplicialFactor)
-    # Reconstruct L * D * L' as the (unit-lower) L times D is not needed here;
-    # return the assembled symmetric factor A[p,p] = L D L'.
-    L = Matrix(F.L)
-    D = F.D
-    return L * Diagonal(D) * L'
+# Stdlib-style LDLᵀ properties (as `LinearAlgebra.LDLt`/`BunchKaufman`): the
+# unit-lower `F.L`, the (block-)diagonal `F.D` as a sparse matrix and `F.p`,
+# with `A[F.p, F.p] ≈ F.L * F.D * F.L'`. The simplicial factor's raw pivot
+# vector is `getfield(F, :D)`.
+function Base.getproperty(F::LdltSimplicialFactor, s::Symbol)
+    s === :D && return _sparse_diagonal(getfield(F, :D))
+    return getfield(F, s)
 end
-
-function Base.Matrix(F::LdltFactor)
-    n = F.n
-    T = eltype(F)
-    L = fill!(Matrix{T}(undef, n, n), zero(T))
-    @inbounds for j in eachindex(F.firstcol)
-        f = F.firstcol[j]
-        l = F.lastcol[j]
-        w = l - f + 1
-        Dd = _diag_block(F, j)
-        for jj in f:l, ii in jj:l
-            L[ii, jj] = Dd[ii - f + 1, jj - f + 1]
-        end
-        Doff = _offdiag_block(F, j)
-        for (idx, r) in enumerate(F.extrows[j])
-            for jj in f:l
-                L[r, jj] = Doff[idx, jj - f + 1]
+function Base.propertynames(::LdltSimplicialFactor, private::Bool=false)
+    return (:L, :D, :p, (private ? (:ip,) : ())...)
+end
+function Base.getproperty(F::LdltFactor, s::Symbol)
+    s === :L && return _supernodal_sparse_L(F, true)
+    s === :D && return _sparse_diagonal(_ldlt_supernodal_d(F))
+    return getfield(F, s)
+end
+function Base.propertynames(::LdltFactor, private::Bool=false)
+    return (
+        :L,
+        :D,
+        :p,
+        (
+            if private
+                (
+                    :n,
+                    :firstcol,
+                    :lastcol,
+                    :extrows,
+                    :diag,
+                    :offdiag,
+                    :diagptr,
+                    :offptr,
+                    :ip,
+                )
+            else
+                ()
             end
-        end
-    end
-    # L is unit lower with D on the diagonal; expand to the assembled factor
-    for j in 1:n
-        L[j, j] = one(T)
-    end
-    D = [
-        _diag_block(F, j)[k, k] for j in eachindex(F.firstcol) for
-        k in 1:(F.lastcol[j] - F.firstcol[j] + 1)
-    ]
-    return L * Diagonal(D) * L'
+        )...,
+    )
+end
+function Base.getproperty(F::LdltBunchKaufmanFactor, s::Symbol)
+    s === :D && return _bk_sparse_d(F)
+    return getfield(F, s)
+end
+function Base.propertynames(::LdltBunchKaufmanFactor, private::Bool=false)
+    return (:L, :D, :p, :inertia, (private ? (:Ddiag, :Dsub, :block2, :ip) : ())...)
 end
 
-factor_nnz(F::LdltSimplicialFactor) = nnz(F.L) + length(F.D)
+# Diagonal of `D` of a supernodal LDLᵀ factor (stored on the diagonal of the
+# unit-lower diagonal blocks).
+function _ldlt_supernodal_d(F::LdltFactor)
+    T = eltype(F)
+    d = Vector{T}(undef, getfield(F, :n))
+    firstcol = getfield(F, :firstcol)::Vector{Int}
+    lastcol = getfield(F, :lastcol)::Vector{Int}
+    @inbounds for j in eachindex(firstcol)
+        Dd = _diag_block(F, j)
+        for k in 1:(lastcol[j] - firstcol[j] + 1)
+            d[firstcol[j] + k - 1] = Dd[k, k]
+        end
+    end
+    return d
+end
+
+# Block-diagonal `D` of a Bunch–Kaufman factor: 1×1 blocks and Hermitian 2×2
+# blocks `[a b̄; b c]` (see `LdltBunchKaufmanFactor`).
+function _bk_sparse_d(F::LdltBunchKaufmanFactor)
+    T = eltype(F)
+    Ddiag = getfield(F, :Ddiag)
+    Dsub = getfield(F, :Dsub)
+    block2 = getfield(F, :block2)
+    n = length(Ddiag)
+    I = Int[]
+    J = Int[]
+    V = T[]
+    for k in 1:n
+        push!(I, k)
+        push!(J, k)
+        push!(V, Ddiag[k])
+        if block2[k]
+            push!(I, k + 1, k)
+            push!(J, k, k + 1)
+            push!(V, Dsub[k], conj(Dsub[k]))
+        end
+    end
+    return SparseMatrixCSC(I, J, V, n, n)
+end
+
+# `Matrix(F)` is the factored matrix `A` (see the Cholesky `Matrix` above).
+function Base.Matrix(F::Union{LdltSimplicialFactor,LdltFactor,LdltBunchKaufmanFactor})
+    L = F.L
+    return _unpermute_sym(Matrix(L * F.D * adjoint(L)), getfield(F, :p))
+end
+
+factor_nnz(F::LdltSimplicialFactor) = nnz(F.L) + length(getfield(F, :D))
 function factor_nnz(F::LdltBunchKaufmanFactor)
     return nnz(F.L) + length(F.Ddiag) + count(identity, F.block2)
-end
-
-function Base.Matrix(F::LdltBunchKaufmanFactor)
-    L = Matrix(F.L)
-    n = length(F.Ddiag)
-    D = fill!(Matrix{eltype(F)}(undef, n, n), zero(eltype(F)))
-    for k in 1:n
-        D[k, k] = F.Ddiag[k]
-        if F.block2[k]
-            D[k + 1, k] = F.Dsub[k]
-            D[k, k + 1] = conj(F.Dsub[k])
-        end
-    end
-    return L * D * L'
 end
 
 function factor_nnz(F::LdltFactor)

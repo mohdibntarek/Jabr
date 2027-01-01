@@ -47,6 +47,16 @@ for f in (:cholesky, :ldlt, :bunchkaufman, :lu, :qr, :lq, :factorize)
         "factorization); convert it with `Jabr.SparseMatrixCSC(A)` for the sparse " *
         "factorization, or pass `Matrix(A)` for the dense one"
     @eval Jabr.$f(::AbstractSparseMatrixCSC; kwargs...) = throw(ArgumentError($msg))
+    # A `Jabr.symmetric`/`Jabr.hermitian` view of a SparseArrays matrix would
+    # also run the dense factorization.
+    vmsg =
+        "Jabr.$f does not take a Jabr.symmetric/Jabr.hermitian view of a SparseArrays " *
+        "matrix (it would run the dense factorization); wrap `Jabr.SparseMatrixCSC(A)` " *
+        "for the sparse factorization, or `Matrix(A)` for the dense one"
+    for V in (:(Jabr.SymmetricView), :(Jabr.HermitianView))
+        @eval Jabr.$f(::$V{<:Any,<:AbstractSparseMatrixCSC}; kwargs...) =
+            throw(ArgumentError($vmsg))
+    end
 end
 
 for S in (

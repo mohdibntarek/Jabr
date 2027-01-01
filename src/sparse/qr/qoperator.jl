@@ -299,7 +299,13 @@ end
 # permutation; the public `Q` already absorbs the internal row ordering, so it
 # is the identity and `F.Q * F.R ≈ A[F.prow, F.pcol]`).
 function Base.getproperty(F::QrFactor, s::Symbol)
-    s === :Q && return SparseQRQ(F.V, F.tau, F.iprow, F.m, F.n)
+    s === :Q && return SparseQRQ(
+        getfield(F, :V),
+        getfield(F, :tau),
+        getfield(F, :iprow),
+        getfield(F, :m),
+        getfield(F, :n),
+    )
     (s === :p || s === :pcol) && return getfield(F, :q)
     s === :prow && return collect(1:getfield(F, :m))
     return getfield(F, s)

@@ -744,7 +744,7 @@ end
 
 function inertia(F::LdltSimplicialFactor)
     p = n = z = 0
-    for d in F.D
+    for d in getfield(F, :D)
         r = real(d)
         if r > 0
             (p += 1)
