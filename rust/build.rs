@@ -346,6 +346,20 @@ fn zig_target_args(target: &str, host: &str) -> ZigTarget {
     }
 }
 
+/// `path` without Windows' verbatim prefix: \\?\C:\x becomes C:\x and
+/// \\?\UNC\server\share becomes \\server\share.
+fn without_verbatim_prefix(path: &Path) -> PathBuf {
+    if let Some(s) = path.to_str() {
+        if let Some(rest) = s.strip_prefix(r"\\?\UNC\") {
+            return PathBuf::from(format!(r"\\{rest}"));
+        }
+        if let Some(rest) = s.strip_prefix(r"\\?\") {
+            return PathBuf::from(rest);
+        }
+    }
+    path.to_path_buf()
+}
+
 /// The Zig release pinned in native/tools/zig-pins.txt: fetch-zig.sh
 /// (fetch-zig.ps1 on Windows) reuses the per-user cached copy or downloads
 /// it, verified against the pinned SHA-256, and prints its path. `Ok(None)`
@@ -371,7 +385,9 @@ fn pinned_zig(native: &Path) -> Result<Option<PathBuf>, String> {
             "Bypass",
             "-File",
         ]);
-        cmd.arg(&script);
+        // native/ is canonicalized, which on Windows gives a verbatim
+        // \\?\C:\... path that Windows PowerShell 5.1 may not accept for -File.
+        cmd.arg(without_verbatim_prefix(&script));
         (script, cmd)
     } else {
         let script = tools.join("fetch-zig.sh");

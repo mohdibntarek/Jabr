@@ -93,7 +93,9 @@ def pinned_zig(native):
         cmd += ["-ExecutionPolicy", "Bypass", "-File", str(script)]
     else:
         script = tools / "fetch-zig.sh"
-        cmd = ["sh", str(script)]
+        # /bin/sh, not `sh` looked up on a PATH that may hold "." or an
+        # empty entry (the current directory).
+        cmd = ["/bin/sh", str(script)]
     if not script.is_file():
         raise SystemExit(
             f"{script}, which provides the pinned Zig, is missing; set JABR_ZIG "

@@ -199,7 +199,9 @@ def _fetch_zig(native: Path):
         cmd += ["-ExecutionPolicy", "Bypass", "-File", str(script)]
     else:
         script = tools / "fetch-zig.sh"
-        cmd = ["sh", str(script)]
+        # /bin/sh, not `sh` looked up on a PATH that may hold "." or an
+        # empty entry (the current directory).
+        cmd = ["/bin/sh", str(script)]
     if not script.is_file():
         raise RuntimeError(f"{script}, which provides the pinned Zig, is missing")
     proc = subprocess.run(cmd, stdout=subprocess.PIPE)

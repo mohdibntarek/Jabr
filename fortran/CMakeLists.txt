@@ -140,6 +140,31 @@ function(jabr_find_lib dir out_var)
   set(${out_var} "" PARENT_SCOPE)
 endfunction()
 
+# A bare command name looked up in the absolute PATH entries only: a plain
+# find_program also searches a relative entry such as "." (resolved against
+# the directory CMake was started in), where a planted zig could hide.
+# Searched afresh each configure (find_program caches its result, and
+# NO_CACHE needs CMake 3.21).
+function(jabr_path_lookup name out_var)
+  file(TO_CMAKE_PATH "$ENV{PATH}" _jabr_path)
+  set(_jabr_dirs "")
+  foreach(_jabr_dir IN LISTS _jabr_path)
+    # Windows allows quotes around an entry such as "C:\Program Files\zig".
+    string(REGEX REPLACE "^\"(.*)\"$" "\\1" _jabr_dir "${_jabr_dir}")
+    if(IS_ABSOLUTE "${_jabr_dir}")
+      list(APPEND _jabr_dirs "${_jabr_dir}")
+    endif()
+  endforeach()
+  unset(_jabr_found CACHE)
+  find_program(_jabr_found "${name}" PATHS ${_jabr_dirs} NO_DEFAULT_PATH)
+  if(_jabr_found)
+    set(${out_var} "${_jabr_found}" PARENT_SCOPE)
+  else()
+    set(${out_var} "" PARENT_SCOPE)
+  endif()
+  unset(_jabr_found CACHE)
+endfunction()
+
 # An existing library that is not rebuilt (JABR_AUTO_BUILD=OFF) is only used when it has every
 # required type (jabr_required: an explicit JABR_TYPES, or f64); otherwise
 # later calls would fail far from the cause.
@@ -310,11 +335,8 @@ else()
           message(FATAL_ERROR "the requested Zig ${zig_exe} (JABR_ZIG) was not found")
         endif()
       else()
-        # Searched afresh each configure (find_program caches its result,
-        # and NO_CACHE needs CMake 3.21).
-        unset(_jabr_zig_requested CACHE)
-        find_program(_jabr_zig_requested "${zig_exe}")
-        if(NOT _jabr_zig_requested)
+        jabr_path_lookup("${zig_exe}" _jabr_zig_requested)
+        if(_jabr_zig_requested STREQUAL "")
           message(FATAL_ERROR "the requested Zig ${zig_exe} (JABR_ZIG) was not found on PATH")
         endif()
         set(zig_exe "${_jabr_zig_requested}")
@@ -338,7 +360,9 @@ else()
         set(_jabr_fetch_cmd "${_jabr_powershell}" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "${_jabr_fetch}")
       else()
         set(_jabr_fetch "${native_dir}/tools/fetch-zig.sh")
-        set(_jabr_fetch_cmd sh "${_jabr_fetch}")
+        # /bin/sh, not sh looked up on a PATH that may hold "." or an empty
+        # entry (the directory CMake was started in).
+        set(_jabr_fetch_cmd /bin/sh "${_jabr_fetch}")
       endif()
       if(NOT EXISTS "${_jabr_fetch}")
         message(FATAL_ERROR "${_jabr_fetch}, which provides the pinned Zig, is missing; set JABR_ZIG to a Zig 0.17+ binary")
@@ -352,13 +376,7 @@ else()
         RESULT_VARIABLE _jabr_fetch_rc
         OUTPUT_STRIP_TRAILING_WHITESPACE)
       if(_jabr_fetch_rc EQUAL 3)
-        # A separate result variable: find_program skips a variable that is
-        # already set, and zig_exe is set (to "") above.
-        unset(_jabr_zig_program CACHE)
-        find_program(_jabr_zig_program zig)
-        if(_jabr_zig_program)
-          set(zig_exe "${_jabr_zig_program}")
-        endif()
+        jabr_path_lookup(zig zig_exe)
       elseif(_jabr_fetch_rc EQUAL 0 AND NOT _jabr_fetch_out STREQUAL "")
         string(REGEX REPLACE "^.*[\r\n]" "" zig_exe "${_jabr_fetch_out}")
         string(STRIP "${zig_exe}" zig_exe)
