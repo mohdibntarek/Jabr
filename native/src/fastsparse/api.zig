@@ -828,6 +828,12 @@ pub fn lu(allocator: std.mem.Allocator, v: View) !LuHandle {
             var pl = try buildLuPlan(allocator, salloc, &mat, n);
             if (pl.klu) |*k| {
                 cache_mod.insertPerm(&mat, &.{}, luMethodCode(pl.method), pl.natfill, pl.zero_diag, k);
+                // A successful insert moves the analysis into the cache entry,
+                // leaving an empty husk. If the entry is gone before the
+                // lookup below (concurrent eviction or a duplicate-hash
+                // insert), fall back to the uncached KLU path instead of
+                // factoring with the empty analysis.
+                if (k.p.len == 0) pl.klu = null;
             } else {
                 cache_mod.insertPerm(&mat, pl.q, luMethodCode(pl.method), pl.natfill, pl.zero_diag, null);
             }
@@ -853,7 +859,10 @@ pub fn lu(allocator: std.mem.Allocator, v: View) !LuHandle {
         q_slice = e.q;
         iq_slice = e.iq;
         natfill = e.natfill;
-        zero_diag = e.zero_diag;
+        // Zero-diagonal status depends on the values (explicitly stored
+        // zeros count), so it is recomputed rather than taken from the
+        // pattern-keyed cache entry.
+        zero_diag = ord_extra.hasZeroOrMissingDiag(&mat);
         identity_perm = e.identity;
         if (e.prepared) |*p| prep_ptr = p;
         if (e.klu) |*k| klu_ref = k;

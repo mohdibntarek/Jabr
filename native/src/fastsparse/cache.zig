@@ -567,7 +567,9 @@ pub fn insertPerm(
             nevicted += 1;
         }
     }
-    entry.refs += 1;
+    // The creation reference (refs = 1) becomes the cache slot's reference:
+    // callers take their own with `lookupPerm`, so adding one here would
+    // keep evicted entries alive forever.
     perm_cache[slot] = entry;
     perm_cache_lock.unlock();
     for (evicted[0..nevicted]) |maybe| {

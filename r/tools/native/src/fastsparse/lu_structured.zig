@@ -6754,7 +6754,9 @@ fn kluBlockLu(
             if (err != error.SingularPivot) return err;
         }
     }
-    return gilbertPeierlsLu(allocator, bkp, tol);
+    // Like the branches above, never pool: the caller moves L/U/p/ip into a
+    // KLU `Block` that frees them individually with `allocator`.
+    return gilbertPeierlsLuEx(allocator, bkp, tol, true, false, 0);
 }
 
 const KluWorker = struct {
