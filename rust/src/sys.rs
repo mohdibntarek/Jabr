@@ -407,6 +407,18 @@ mod trust {
     pub fn untrusted(real: &Path) -> Option<String> {
         use std::ffi::c_void;
         use std::os::windows::ffi::OsStrExt;
+        use std::path::{Component, Prefix};
+
+        // A local drive only (canonicalize gives \\?\C:\...): the owners and
+        // ACLs a share reports, also through a mapped network drive (which
+        // resolves to \\?\UNC\...), are the server's, decided by whoever
+        // answers for its name.
+        if !matches!(
+            real.components().next(),
+            Some(Component::Prefix(p)) if matches!(p.kind(), Prefix::VerbatimDisk(_) | Prefix::Disk(_))
+        ) {
+            return Some(format!("{} is not on a local drive", real.display()));
+        }
 
         #[link(name = "advapi32")]
         extern "system" {
@@ -668,9 +680,18 @@ fn resolve_path() -> Result<PathBuf, Error> {
         // The build machine's path: used only if no other user can have put
         // a library there (see `trust`); an error otherwise, never a silent
         // fallback to another library.
-        let why = match default.canonicalize() {
-            Ok(real) => trust::untrusted(&real),
-            Err(e) => Some(format!("it could not be resolved ({e})")),
+        // The resolved path is what gets loaded: the path as given may pass
+        // through links, in directories that are not checked, which could be
+        // repointed after the check.
+        let (real, why) = match default.canonicalize() {
+            Ok(real) => {
+                let why = trust::untrusted(&real);
+                (real, why)
+            }
+            Err(e) => (
+                default.clone(),
+                Some(format!("it could not be resolved ({e})")),
+            ),
         };
         if let Some(why) = why {
             return Err(Error::new(
@@ -684,7 +705,7 @@ fn resolve_path() -> Result<PathBuf, Error> {
                 ),
             ));
         }
-        return Ok(default);
+        return Ok(real);
     }
     // A deployed program may ship libjabr next to itself (or in lib/ there).
     // No other tree is searched: another checkout's library may have other

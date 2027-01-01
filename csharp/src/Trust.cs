@@ -18,7 +18,10 @@ namespace Jabr;
 // rights in entries that apply to it).
 internal static class Trust
 {
-    internal static void RequireTrusted(string dir)
+    // Returns the resolved tree, which callers use from then on: the path as
+    // given may pass through links, in directories that are not checked,
+    // which could be repointed after the check.
+    internal static string RequireTrusted(string dir)
     {
         var real = dir;
         string? why;
@@ -35,6 +38,7 @@ internal static class Trust
             throw new JabrException(
                 $"not using the native/ directory {real}: {why}, so someone else could replace libjabr or build.zig there; "
                 + "set JABR_NATIVE_DIR to a Jabr native/ directory only you can write to, or JABR_LIB");
+        return real;
     }
 
     // path with every symlink (and on Windows junction) resolved, component
@@ -239,6 +243,14 @@ internal static class Trust
 
     private static string? UntrustedWindows(string real)
     {
+        // A local drive only (C:\...): the owners and ACLs a share (or a
+        // mapped network drive) reports are the server's, decided by whoever
+        // answers for its name.
+        var root = Path.GetPathRoot(real) ?? "";
+        if (root.StartsWith(@"\\?\", StringComparison.Ordinal)) root = root.Substring(4);
+        if (root.Length != 3 || root[1] != ':' || root[2] != '\\' || !char.IsAsciiLetter(root[0])
+            || new DriveInfo(root).DriveType == DriveType.Network)
+            return $"{real} is not on a local drive";
         var me = CurrentUserSid();
         foreach (var (p, ancestor) in Tree(real))
         {

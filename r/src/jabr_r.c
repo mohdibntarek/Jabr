@@ -10,6 +10,7 @@
  * here.
  */
 
+#include <limits.h>
 #include <math.h>
 #include <R.h>
 #include <Rinternals.h>
@@ -544,6 +545,8 @@ SEXP c_jabr_iamax(SEXP type_s, SEXP x) {
     } else {
         check_status(jabr_c64_iamax(&xv, &out), "iamax", 0);
     }
+    /* A long vector's index may not fit an int (R indexes those by double). */
+    if (out > (size_t)INT_MAX) return Rf_ScalarReal((double)out);
     return Rf_ScalarInteger((int)out);
 }
 

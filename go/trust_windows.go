@@ -4,11 +4,16 @@ package jabr
 
 import (
 	"fmt"
+	"path/filepath"
+	"strings"
 	"syscall"
 	"unsafe"
 )
 
-var procGetNamedSecurityInfoW = syscall.NewLazyDLL("advapi32.dll").NewProc("GetNamedSecurityInfoW")
+var (
+	procGetNamedSecurityInfoW     = syscall.NewLazyDLL("advapi32.dll").NewProc("GetNamedSecurityInfoW")
+	procGetFinalPathNameByHandleW = syscall.NewLazyDLL("kernel32.dll").NewProc("GetFinalPathNameByHandleW")
+)
 
 const (
 	seFileObject             = 1
@@ -23,7 +28,46 @@ const (
 	creatorOwnerSID   = "S-1-3-0"
 	trustedWriteMask  = 0x500D0156 // fetch-zig.ps1's $writeMask
 	trustedRenameMask = 0x500D0040 // fetch-zig.ps1's $renameMask
+
+	fileShareAll = 0x7 // FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE
+	maxLongPath  = 32768
 )
+
+// resolveTree returns dir with every symlink and junction resolved, as the
+// loader opens it (filepath.EvalSymlinks leaves junctions in place since Go
+// 1.23). Only a path on a local drive qualifies: the owners and ACLs a share
+// (or a mapped network drive, which resolves to one) reports are the
+// server's, decided by whoever answers for its name.
+func resolveTree(dir string) (string, error) {
+	abs, err := filepath.Abs(dir)
+	if err != nil {
+		return "", err
+	}
+	p, err := syscall.UTF16PtrFromString(abs)
+	if err != nil {
+		return "", err
+	}
+	h, err := syscall.CreateFile(p, 0, fileShareAll, nil, syscall.OPEN_EXISTING, syscall.FILE_FLAG_BACKUP_SEMANTICS, 0)
+	if err != nil {
+		return "", err
+	}
+	defer syscall.CloseHandle(h)
+	buf := make([]uint16, maxLongPath)
+	// Flags 0: FILE_NAME_NORMALIZED | VOLUME_NAME_DOS.
+	n, _, callErr := procGetFinalPathNameByHandleW.Call(uintptr(h), uintptr(unsafe.Pointer(&buf[0])), uintptr(len(buf)), 0)
+	if n == 0 {
+		return "", callErr
+	}
+	if n >= uintptr(len(buf)) {
+		return "", fmt.Errorf("its resolved path is too long")
+	}
+	final := strings.TrimPrefix(syscall.UTF16ToString(buf[:n]), `\\?\`)
+	// A drive letter (VolumeName is "C:"), not UNC\server\share\...
+	if len(filepath.VolumeName(final)) != 2 || len(final) < 3 || final[2] != '\\' {
+		return "", fmt.Errorf("%s is not on a local drive", final)
+	}
+	return final, nil
+}
 
 // trustedSID reports whether sid is SYSTEM, Administrators, TrustedInstaller
 // (identified by SID since their names are localized) or me and, above the

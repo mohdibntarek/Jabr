@@ -460,4 +460,40 @@ using (var sparseCholCheck = new SparseCholeskyFactor(sparseA))
     Check(sparseThrew, "sparse wrong matrix rhs rows");
 }
 
+// The trust check for a native/ tree found from the compile-time path.
+if (!OperatingSystem.IsWindows())
+{
+    var requireTrusted = typeof(JabrInfo).Assembly.GetType("Jabr.Trust")!.GetMethod(
+        "RequireTrusted", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)!;
+    string Trusted(string dir)
+    {
+        try { return (string)requireTrusted.Invoke(null, new object[] { dir })!; }
+        catch (System.Reflection.TargetInvocationException e) when (e.InnerException != null) { throw e.InnerException; }
+    }
+    var root = Directory.CreateTempSubdirectory("jabr-trust-");
+    try
+    {
+        var native = Directory.CreateDirectory(Path.Combine(root.FullName, "tree", "native")).FullName;
+        // A private tree is trusted (resolved: the temporary directory may
+        // itself be behind a link, as on macOS).
+        var real = Trusted(native);
+        // The resolved tree is returned, never a link that could be
+        // repointed after the check.
+        var link = Path.Combine(root.FullName, "link");
+        Directory.CreateSymbolicLink(link, native);
+        Check(Trusted(link) == real, "the trusted tree is returned resolved");
+        File.SetUnixFileMode(Path.Combine(root.FullName, "tree"),
+            UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute | UnixFileMode.OtherWrite
+            | UnixFileMode.OtherExecute);
+        var refused = false;
+        try { Trusted(native); }
+        catch (JabrException e) { refused = e.Message.Contains("other users can write"); }
+        Check(refused, "a world-writable parent is refused");
+    }
+    finally
+    {
+        root.Delete(true);
+    }
+}
+
 Console.WriteLine("All C# tests passed.");

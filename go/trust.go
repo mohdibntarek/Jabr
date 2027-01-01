@@ -19,21 +19,23 @@ import (
 // TrustedInstaller (above the parent also LOCAL or NETWORK SERVICE), and no
 // allow entry in its DACL may give anyone else write, delete or ACL rights
 // (above the parent, rename rights in entries that apply to it).
-func requireTrusted(dir string) error {
+//
+// It returns the resolved tree, which callers use from then on: the path as
+// given may pass through links, in directories that are not checked, which
+// could be repointed after the check. On Windows only a local drive
+// qualifies: the owners and ACLs a share reports are the server's.
+func requireTrusted(dir string) (string, error) {
 	var why string
-	resolved, err := filepath.EvalSymlinks(dir)
-	if err == nil {
-		resolved, err = filepath.Abs(resolved)
-	}
+	resolved, err := resolveTree(dir)
 	if err != nil {
 		why = fmt.Sprintf("it could not be resolved (%v)", err)
 	} else {
 		why = untrustedTree(resolved)
 	}
 	if why == "" {
-		return nil
+		return resolved, nil
 	}
-	return fmt.Errorf("not using the native/ directory %s: %s, so someone else could replace libjabr or build.zig there; set JABR_NATIVE_DIR to a Jabr native/ directory only you can write to, or JABR_LIB", dir, why)
+	return "", fmt.Errorf("not using the native/ directory %s: %s, so someone else could replace libjabr or build.zig there; set JABR_NATIVE_DIR to a Jabr native/ directory only you can write to, or JABR_LIB", dir, why)
 }
 
 // walkTree checks resolved, its parent and each directory above them (ancestor

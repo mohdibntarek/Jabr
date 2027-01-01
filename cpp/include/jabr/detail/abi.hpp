@@ -423,6 +423,35 @@ inline std::string untrusted_path(const std::filesystem::path& p, bool ancestor,
     LocalFree(sd);
     return why;
 }
+
+// dir as the loader will open it, every symlink and junction resolved
+// (libstdc++'s canonical() resolves neither on Windows): C:\... for a local
+// drive, \\?\UNC\... for a share.
+inline std::filesystem::path final_path(const std::filesystem::path& dir, std::error_code& ec) {
+    const auto abs = std::filesystem::absolute(dir, ec);
+    if (ec)
+        return {};
+    HANDLE h = CreateFileW(abs.c_str(), 0, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                           nullptr, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, nullptr);
+    if (h == INVALID_HANDLE_VALUE) {
+        ec.assign(static_cast<int>(GetLastError()), std::system_category());
+        return {};
+    }
+    std::wstring buf(32768, L'\0');
+    const DWORD n = GetFinalPathNameByHandleW(h, &buf[0], static_cast<DWORD>(buf.size()),
+                                              FILE_NAME_NORMALIZED | VOLUME_NAME_DOS);
+    const DWORD err = GetLastError();
+    CloseHandle(h);
+    if (n == 0 || n >= buf.size()) {
+        ec.assign(static_cast<int>(n == 0 ? err : ERROR_FILENAME_EXCED_RANGE),
+                  std::system_category());
+        return {};
+    }
+    buf.resize(n);
+    if (buf.size() >= 7 && buf.compare(0, 4, L"\\\\?\\") == 0 && buf[5] == L':')
+        buf.erase(0, 4);
+    return std::filesystem::path(buf);
+}
 #else
 // The overflow uid inside a user namespace (anything but the identity map),
 // or -1 outside one.
@@ -486,19 +515,37 @@ inline std::string untrusted_path(const std::filesystem::path& p, bool ancestor,
 }
 #endif
 
-inline void require_trusted(const std::filesystem::path& dir) {
+// Returns the resolved tree, which callers use from then on: the path as
+// given may pass through links, in directories that are not checked, which
+// could be repointed after the check.
+inline std::filesystem::path require_trusted(const std::filesystem::path& dir) {
     std::error_code ec;
+#ifdef _WIN32
+    const auto real = final_path(dir, ec);
+#else
     const auto real = std::filesystem::canonical(dir, ec);
+#endif
     std::string why;
     if (ec) {
         why = "it could not be resolved (" + ec.message() + ")";
     } else {
 #ifdef _WIN32
         const std::string me = current_user_sid();
+        // A local drive only (C:\...): the owners and ACLs a share reports
+        // are the server's, decided by whoever answers for its name.
+        std::wstring root = real.root_path().wstring();
+        if (root.rfind(L"\\\\?\\", 0) == 0)
+            root.erase(0, 4);
+        const bool drive =
+            root.size() == 3 && root[1] == L':' && root[2] == L'\\' &&
+            ((root[0] >= L'A' && root[0] <= L'Z') || (root[0] >= L'a' && root[0] <= L'z'));
+        if (!drive || GetDriveTypeW(root.c_str()) == DRIVE_REMOTE)
+            why = real.string() + " is not on a local drive";
 #else
         const long me = overflow_uid();
 #endif
-        why = untrusted_path(real, false, me);
+        if (why.empty())
+            why = untrusted_path(real, false, me);
         auto a = real.parent_path();
         if (why.empty())
             why = untrusted_path(a, false, me);
@@ -513,6 +560,7 @@ inline void require_trusted(const std::filesystem::path& dir) {
                         ", so someone else could replace libjabr or build.zig there; set "
                         "JABR_NATIVE_DIR to a Jabr native/ directory only you can write to, or "
                         "JABR_LIB");
+    return real;
 }
 
 inline std::filesystem::path find_native_dir() {
@@ -551,10 +599,8 @@ inline std::filesystem::path find_native_dir() {
             layout = layout && dir.filename() == name;
             dir = dir.parent_path();
         }
-        if (layout && is_native_dir(dir / "native")) {
-            require_trusted(dir / "native");
-            return dir / "native";
-        }
+        if (layout && is_native_dir(dir / "native"))
+            return require_trusted(dir / "native");
     }
     // Never the working directory: whoever controls it could plant a native/
     // tree whose library would be loaded, or whose build.zig `zig build`

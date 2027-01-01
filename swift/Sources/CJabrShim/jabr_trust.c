@@ -6,6 +6,7 @@
 #endif
 #include "jabr_shim.h"
 
+#include <limits.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -22,7 +23,6 @@
 #else
 #include <errno.h>
 #include <grp.h>
-#include <limits.h>
 #include <pwd.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -151,6 +151,10 @@ int jabr_swift_untrusted(const char *path, char *why, size_t len) {
         return reason(why, len, "%ls is not on a local drive", p);
     current_user_sid(me, sizeof(me));
     if (me[0] == '\0') return reason(why, len, "this process's user could not be read");
+    /* The resolved path, left in why when trusted (reason() replaces it
+       otherwise). */
+    if (len > INT_MAX || WideCharToMultiByte(CP_UTF8, 0, p, -1, why, (int)len, NULL, NULL) <= 0)
+        return reason(why, len, "its resolved path is too long");
     /* The tree, its parent, and (ancestor) each directory above them up to
        the drive root. */
     for (int depth = 0;; depth++) {
@@ -229,6 +233,13 @@ int jabr_swift_untrusted(const char *path, char *why, size_t len) {
     int rc, ancestor = 0;
     char *slash;
     if (real == NULL) return reason(why, len, "it could not be resolved (%s)", strerror(errno));
+    /* The resolved path, left in why when trusted (reason() replaces it
+       otherwise). */
+    if (strlen(real) >= len) {
+        free(real);
+        return reason(why, len, "its resolved path is too long");
+    }
+    memcpy(why, real, strlen(real) + 1);
     /* The tree, its parent, and (ancestor) each directory above them. */
     for (int depth = 0;; depth++) {
         rc = untrusted_path(real, ancestor, overflow, why, len);

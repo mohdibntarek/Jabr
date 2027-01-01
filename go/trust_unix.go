@@ -6,10 +6,20 @@ import (
 	"fmt"
 	"os"
 	"os/user"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"syscall"
 )
+
+// resolveTree returns dir, absolute, with every symlink resolved.
+func resolveTree(dir string) (string, error) {
+	resolved, err := filepath.EvalSymlinks(dir)
+	if err != nil {
+		return "", err
+	}
+	return filepath.Abs(resolved)
+}
 
 func untrustedTree(resolved string) string {
 	overflow := overflowUID()

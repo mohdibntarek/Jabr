@@ -161,10 +161,8 @@ final class Loader {
         } catch (URISyntaxException | RuntimeException ignored) {
         }
         for (Path c : candidates) {
-            if (isNativeDir(c)) {
-                requireTrusted(c);
-                return c;
-            }
+            // The resolved tree is used from then on.
+            if (isNativeDir(c)) return requireTrusted(c);
         }
         return null;
     }
@@ -183,15 +181,20 @@ final class Loader {
     // Administrators, SYSTEM or TrustedInstaller (above the parent also LOCAL
     // or NETWORK SERVICE), and no allow entry in its DACL may give anyone else
     // write, delete or ACL rights (above the parent, rename rights in entries
-    // that apply to it).
-    static void requireTrusted(Path dir) {
+    // that apply to it). Only a local drive qualifies there: the owners and
+    // ACLs a share reports are the server's, decided by whoever answers for
+    // its name. Returns the resolved tree, which callers use from then on:
+    // the path as given may pass through links, in directories that are not
+    // checked, which could be repointed after the check.
+    static Path requireTrusted(Path dir) {
         String why;
         Path real = dir;
         try {
             real = dir.toRealPath();
             boolean posix = Files.getFileAttributeView(real, PosixFileAttributeView.class) != null;
             int overflow = posix ? overflowUid() : -1;
-            why = untrusted(real, false, -1);
+            why = posix ? null : WinSid.notLocal(real);
+            if (why == null) why = untrusted(real, false, -1);
             if (why == null) why = untrusted(real.getParent(), false, -1);
             for (Path a = real.getParent().getParent(); why == null && a != null; a = a.getParent())
                 why = untrusted(a, true, overflow);
@@ -202,6 +205,7 @@ final class Loader {
             throw new JabrException("not using the native/ directory " + real + ": " + why
                     + ", so someone else could replace libjabr or build.zig there; set JABR_NATIVE_DIR"
                     + " to a Jabr native/ directory only you can write to, or JABR_LIB");
+        return real;
     }
 
     // Inside a user namespace (a Flatpak sandbox, a rootless container,
@@ -298,6 +302,9 @@ final class Loader {
                 FunctionDescriptor.of(JAVA_INT, ADDRESS));
         private static final MethodHandle LOCAL_FREE = handle(KERNEL32, "LocalFree",
                 FunctionDescriptor.of(ADDRESS, ADDRESS));
+        private static final MethodHandle GET_DRIVE_TYPE = handle(KERNEL32, "GetDriveTypeW",
+                FunctionDescriptor.of(JAVA_INT, ADDRESS));
+        private static final int DRIVE_REMOTE = 4;
         /** This process's user. */
         static final String CURRENT_USER = currentUser();
 
@@ -327,6 +334,23 @@ final class Loader {
         static boolean trusted(String sid, boolean ancestor) {
             return TRUSTED.contains(sid) || (ancestor && (sid.equals("S-1-5-19") || sid.equals("S-1-5-20")))
                     || (!sid.isEmpty() && sid.equals(CURRENT_USER));
+        }
+
+        /** Why real is not on a local drive (C:\\, not a share or a mapped network drive), or null. */
+        static String notLocal(Path real) {
+            String root = real.getRoot() == null ? "" : real.getRoot().toString();
+            char letter = root.isEmpty() ? 0 : Character.toLowerCase(root.charAt(0));
+            if (root.length() == 3 && letter >= 'a' && letter <= 'z' && root.charAt(1) == ':'
+                    && root.charAt(2) == '\\') {
+                try (Arena arena = Arena.ofConfined()) {
+                    int type = (int) GET_DRIVE_TYPE.invokeExact(arena.allocateFrom(root, StandardCharsets.UTF_16LE));
+                    if (type != DRIVE_REMOTE) return null;
+                } catch (Throwable e) {
+                    if (e instanceof Error err) throw err;
+                    return "the drive of " + real + " could not be checked (" + e + ")";
+                }
+            }
+            return real + " is not on a local drive";
         }
 
         /** Why p's owner or DACL is not trusted, or null. */

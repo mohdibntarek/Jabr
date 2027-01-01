@@ -29,6 +29,12 @@ public final class TestJabr {
                 var nativeDir = root.resolve("native");
                 java.nio.file.Files.createDirectories(nativeDir);
                 Loader.requireTrusted(nativeDir);
+                // The resolved tree is returned, never a link that could be
+                // repointed after the check.
+                var link = java.nio.file.Files.createSymbolicLink(root.resolve("link"), nativeDir);
+                check(Loader.requireTrusted(link).equals(nativeDir.toRealPath()),
+                        "the trusted native/ tree is returned resolved");
+                java.nio.file.Files.delete(link);
                 // Group-writable is fine only for this user's private group.
                 java.nio.file.Files.setPosixFilePermissions(root,
                         java.nio.file.attribute.PosixFilePermissions.fromString("rwxrwxr-x"));

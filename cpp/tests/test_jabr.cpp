@@ -62,6 +62,11 @@ static void testTrust() {
         }
     };
     check(refused("private tree").empty(), "a private native/ tree is trusted");
+    // The resolved tree is what gets used, never a link that could be
+    // repointed after the check.
+    fs::create_directory_symlink(native, root / "link");
+    check(detail::require_trusted(root / "link") == fs::canonical(native),
+          "the trusted tree is returned resolved");
     fs::permissions(root, fs::perms::others_write, fs::perm_options::add);
     check(refused("world-writable ancestor").find("other users can write") != std::string::npos,
           "a world-writable ancestor is refused");

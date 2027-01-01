@@ -123,9 +123,9 @@ internal static class Loader
         if (!IsNativeDir(native)) return null;
         // The compile-time path is the build machine's (a package built in
         // C:\src\Jabr checks that path wherever it runs), so the tree there
-        // must be one no other user can replace.
-        Trust.RequireTrusted(native);
-        return native;
+        // must be one no other user can replace. The resolved tree is used
+        // from then on.
+        return Trust.RequireTrusted(native);
     }
 
     private static string SourcePath([System.Runtime.CompilerServices.CallerFilePath] string path = "") => path;

@@ -176,7 +176,8 @@ internal enum Loader {
             // C:\src\Jabr or under /tmp finds a native/ tree planted at that
             // path on any machine it runs on. Only one that no other user
             // can replace is used (jabr_trust.c, as the Java loader checks).
-            let capacity = 1024
+            // Room for a resolved path, which is returned when trusted.
+            let capacity = 16384
             var why = [CChar](repeating: 0, count: capacity)
             // The file-system representation: URL.path is /C:/... on Windows.
             let untrusted = native.withUnsafeFileSystemRepresentation { path -> Int32 in
@@ -187,7 +188,9 @@ internal enum Loader {
                 let reason = untrusted < 0 ? "its path has no file-system representation" : String(cString: why)
                 throw JabrError(message: "not using the native/ directory \(native.path): \(reason), so someone else could replace libjabr or build.zig there; set JABR_NATIVE_DIR to a Jabr native/ directory only you can write to, or JABR_LIB")
             }
-            return native
+            // The resolved tree that was checked: the path as given may pass
+            // through links that could be repointed afterwards.
+            return URL(fileURLWithPath: String(cString: why), isDirectory: true)
         }
         // Never the working directory: whoever controls it could plant a
         // native/ tree whose library would be loaded, or whose build.zig

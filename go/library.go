@@ -72,10 +72,8 @@ func findNativeDir() (string, error) {
 	if c := filepath.Join(filepath.Dir(dir), "native"); isNativeDir(c) {
 		// The compile-time path is the build machine's, so the tree there
 		// must be one no other user can replace (see requireTrusted).
-		if err := requireTrusted(c); err != nil {
-			return "", err
-		}
-		return c, nil
+		// The resolved tree is used from then on.
+		return requireTrusted(c)
 	}
 	return "", nil
 }
