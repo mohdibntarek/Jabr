@@ -746,6 +746,46 @@ _misc() && @testset "LinearAlgebra numerics on Jabr matrices" begin
 
         @test_throws ArgumentError f(X)
     end
+    # LinearAlgebra's wrappers of Julia-family matrices too (its methods
+    # specialized on `Symmetric`/`UpperTriangular`/... would otherwise run
+    # its generic code on them, or give a `MethodError`).
+    Jc = Jabr.Julia.ColMajorMatrix(ComplexF64.(P))
+    for X in (
+            Symmetric(J),
+            Hermitian(J, :L),
+            Hermitian(Jc),
+            Symmetric(upper(J)),
+            UpperTriangular(J),
+            UnitLowerTriangular(Jc),
+            LowerTriangular(Symmetric(J)),
+        ),
+        f in (
+            cholesky,
+            bunchkaufman,
+            factorize,
+            eigen,
+            eigvals,
+            eigvecs,
+            svd,
+            inv,
+            det,
+            logdet,
+            logabsdet,
+            isposdef,
+            sqrt,
+            cis,
+            A -> A^0.5,
+            A -> A^(-1),
+            A -> cholesky(A, RowMaximum()),
+            A -> eigen(A, Diagonal(P)),
+        )
+
+        @test_throws ArgumentError f(X)
+    end
+    @test_throws ArgumentError eigvals(Symmetric(J), 1:2)
+    @test_throws ArgumentError eigvals(Hermitian(Jc), 0.0, 1.0)
+    @test_throws r"Jabr.cholesky" cholesky(Symmetric(J))
+    @test Jabr.cholesky(Symmetric(J)) isa Jabr.CholeskyFactor
     @test_throws r"Jabr.cholesky" cholesky(J)
     @test_throws r"Jabr.lu" lu(upper(J))
     # Jabr's own factorizations.

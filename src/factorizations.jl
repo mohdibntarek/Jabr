@@ -566,18 +566,23 @@ function _qr_R_matrix(F::QRFactor)
     return R
 end
 
-function _qr_Q_full_matrix(F::QRFactor)
+# The first `ncols` columns of the full m x m Q (H_1 ... H_k applied to the
+# leading columns of the identity). The thin Q forms only its k columns: a
+# full m x m intermediate would need O(m^2) memory for a tall, skinny matrix.
+function _qr_Q_cols(F::QRFactor, ncols::Int)
     T = eltype(F)
     m, n = F.m, F.n
     k = min(m, n)
-    Q = _family_alloc(F.data, T, ColMajor, m, m)
-    @inbounds for j in 1:m, i in 1:m
+    Q = _family_alloc(F.data, T, ColMajor, m, ncols)
+    @inbounds for j in 1:ncols, i in 1:m
         Q[i, j] = i == j ? one(T) : zero(T)
     end
     for idx in k:-1:1
         tau = F.tau[idx]
         iszero(tau) && continue
-        @inbounds for col in 1:m
+        # Columns before idx are still identity columns with zeros in rows
+        # idx:m, which H_idx leaves unchanged.
+        @inbounds for col in min(idx, ncols + 1):ncols
             s = Q[idx, col]
             for r in (idx + 1):m
                 s += conj(F.data[r, idx]) * Q[r, col]
@@ -592,17 +597,8 @@ function _qr_Q_full_matrix(F::QRFactor)
     return Q
 end
 
-function _qr_Q_thin_matrix(F::QRFactor)
-    k = min(F.m, F.n)
-    Qfull = _qr_Q_full_matrix(F)
-    k == F.m && return Qfull
-    T = eltype(F)
-    Q = _family_alloc(F.data, T, ColMajor, F.m, k)
-    @inbounds for j in 1:k, i in 1:F.m
-        Q[i, j] = Qfull[i, j]
-    end
-    return Q
-end
+_qr_Q_full_matrix(F::QRFactor) = _qr_Q_cols(F, F.m)
+_qr_Q_thin_matrix(F::QRFactor) = _qr_Q_cols(F, min(F.m, F.n))
 
 # Backwards-compatible internal name: full Q.
 _qr_Q_matrix(F::QRFactor) = _qr_Q_full_matrix(F)
@@ -665,12 +661,13 @@ function _lq_Q_matrix(F::LQFactor)
     qr = F.qr
     T = eltype(F)
     m, n = F.m, F.n
-    Qfull = _qr_Q_full_matrix(qr) # n x n full Q_t of A'
-    # For m <= n, Q is the first m rows of Q_t' (m x n).  For m > n, R_t' has
-    # n columns and Q is the full n x n unitary factor.
-    k = min(m, n)
+    # For m <= n, Q is the first m rows of Q_t' (m x n), the adjoint of the
+    # first m columns of the full n x n Q_t of A' (formed without the n x n
+    # intermediate).  For m > n, R_t' has n columns and Q is the full n x n
+    # unitary factor.
     qrows = m <= n ? m : n
     qcols = n
+    Qfull = _qr_Q_cols(qr, qrows)
     Q = _family_alloc(qr.data, T, ColMajor, qrows, qcols)
     @inbounds for j in 1:qcols, i in 1:qrows
         Q[i, j] = conj(Qfull[j, i])
@@ -922,6 +919,28 @@ function _ldlt_solve_matrix(F::LDLTFactor, Bmat::Matrix{T}, threads, ws) where {
     return out
 end
 
+# Rank used by a tall QR solve. Pivoted QR sorts |R[i,i]| non-increasingly,
+# so the rank is the number of leading pivots above the
+# `LinearAlgebra.rank`-style tolerance min(m, n)·eps·|R[1,1]| (NaN pivots
+# count, so NaN input gives NaN). Without pivoting the diagonal says nothing
+# about the numerical rank; an exactly zero pivot is singular, as for
+# LinearAlgebra's QR (a triangular solve would return Inf/NaN).
+function _qr_solve_rank(F::QRFactor)
+    n = F.n
+    if F.pivoted
+        n == 0 && return 0
+        tol = min(F.m, n) * eps(real(eltype(F))) * abs(F.data[1, 1])
+        @inbounds for i in 1:n
+            abs(F.data[i, i]) <= tol && return i - 1
+        end
+    else
+        @inbounds for i in 1:n
+            iszero(F.data[i, i]) && throw(SingularException(i))
+        end
+    end
+    return n
+end
+
 function _qr_solve_matrix(F::QRFactor, Bmat::Matrix{T}, threads, ws) where {T}
     m, n = F.m, F.n
     m >= n || throw(DimensionMismatch("QR solve requires rows >= columns, got $(m)×$(n)"))
@@ -946,13 +965,34 @@ function _qr_solve_matrix(F::QRFactor, Bmat::Matrix{T}, threads, ws) where {T}
             end
         end
     end
-    # Back-substitute R(1:n,1:n) Y = (Q^H B)[1:n,:] using the upper view.
-    Y = _family_alloc(F.data, T, ColMajor, n, nrhs)
-    @inbounds for j in 1:nrhs, i in 1:n
-        Y[i, j] = X[i, j]
+    r = _qr_solve_rank(F)
+    if r < n
+        # Numerically rank-deficient pivoted QR (as LinearAlgebra's
+        # `QRPivoted`): the minimum-norm least-squares solution from the
+        # leading r rows of R, R[1:r, :] y = (Q^H B)[1:r, :], through the LQ
+        # factorization of R[1:r, :] (a complete orthogonal decomposition).
+        Y = if r == 0
+            zeros(T, n, nrhs)
+        else
+            R1 = _family_alloc(F.data, T, ColMajor, r, n)
+            C = Matrix{T}(undef, r, nrhs)
+            @inbounds for j in 1:n, i in 1:r
+                R1[i, j] = i <= j ? F.data[i, j] : zero(T)
+            end
+            @inbounds for j in 1:nrhs, i in 1:r
+                C[i, j] = X[i, j]
+            end
+            _lq_solve_matrix(lq(R1; threads=threads, ws=ws), C, threads, ws)
+        end
+    else
+        # Back-substitute R(1:n,1:n) Y = (Q^H B)[1:n,:] using the upper view.
+        Y = _family_alloc(F.data, T, ColMajor, n, nrhs)
+        @inbounds for j in 1:nrhs, i in 1:n
+            Y[i, j] = X[i, j]
+        end
+        Rview = view(F.data, 1:n, 1:n)
+        trsm!(Rview, Y; side=:L, uplo=:U, transa=:N, diag=:N, threads=threads, ws=ws)
     end
-    Rview = view(F.data, 1:n, 1:n)
-    trsm!(Rview, Y; side=:L, uplo=:U, transa=:N, diag=:N, threads=threads, ws=ws)
     out = Matrix{T}(undef, n, nrhs)
     # Unpermute columns: A[:, p] = Q R => x[p] = y.
     if F.pivoted
@@ -975,6 +1015,11 @@ function _lq_solve_matrix(F::LQFactor, Bmat::Matrix{T}, threads, ws) where {T}
     # (the first m rows of Q_t').  Solve L11 y = b, then x = Q' y.
     L = _lq_L_matrix(F)
     L11 = size(L) == (m, m) ? L : view(L, 1:m, 1:m)
+    # An exactly zero pivot is singular, as for LinearAlgebra's LQ (the
+    # triangular solve would return Inf/NaN).
+    @inbounds for i in 1:m
+        iszero(L11[i, i]) && throw(SingularException(i))
+    end
     Y = _family_alloc(F.qr.data, T, ColMajor, m, nrhs)
     @inbounds for j in 1:nrhs, i in 1:m
         Y[i, j] = Bmat[i, j]
@@ -2684,6 +2729,12 @@ end
 Dense Householder QR factorization `A[:,p] ≈ Q*R`.  With `pivot=true` column
 pivoting (Businger–Golub) is used; otherwise the columns stay in their natural
 order.  `full=true` exposes a full-size `R` and `Q` accessor.
+
+`F \\ B` for a tall or square `A` is the least-squares solution. An exactly zero
+pivot of an unpivoted factorization throws `SingularException`; a pivoted one
+treats pivots with `|R[i,i]| ≤ min(m, n)·eps(real(T))·|R[1,1]|` as zero and
+returns the minimum-norm least-squares solution (as `LinearAlgebra`'s
+`QRPivoted`).
 """
 function qr(
     A::AbstractMatrix;
@@ -2699,12 +2750,22 @@ function qr(
     F = _dense_factor_alloc_like(A, T, m, n)
     tau = zeros(T, k)
     p = collect(1:n)
+    # Any other value (a typo, `Val(true)`, LinearAlgebra's `ColumnNorm()`)
+    # is an error rather than a silent unpivoted factorization.
     pivoted =
         pivot === true ||
         pivot === :column ||
         pivot === :column_pivoting ||
         pivot === :rank_revealing ||
         pivot === :column_pivot
+    pivoted ||
+        pivot === false ||
+        throw(
+            ArgumentError(
+                "qr: pivot must be true, false, :column, :column_pivot, " *
+                ":column_pivoting or :rank_revealing, got $(repr(pivot))",
+            ),
+        )
     if _is_zig_dense(A)
         Fz = F::Zig.ColMajorMatrix{T}
         w = _dense_factor_workspace(A, T, ws, threads)

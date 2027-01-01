@@ -208,4 +208,15 @@ end
     end
 end
 
+# A packed Hermitian diagonal is real: a nonreal diagonal write throws rather
+# than silently dropping the imaginary part (as LinearAlgebra's `Hermitian`).
+@testset "packed Hermitian diagonal setindex! ($fam)" for fam in FAMS
+    P = fam.PackedHermitian(ComplexF64[2 1im; -1im 3]; uplo=:U)
+    @test_throws ArgumentError P[1, 1] = 1 + 1im
+    P[1, 1] = 5
+    @test P[1, 1] == 5
+    P[1, 2] = 2im
+    @test P[2, 1] == -2im
+end
+
 end # module

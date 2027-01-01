@@ -30,7 +30,7 @@ clash with Julia `LinearAlgebra`):
 | `Jabr.ldlt(A; uplo=:U, pivot=true, check=true, threads=1, ws=nothing)` | `LDLTFactor` | `A[p,p] ≈ L*D*L'` (`L*D*transpose(L)` for complex symmetric); default Bunch–Kaufman 1×1/2×2 pivots |
 | `Jabr.bunchkaufman(A; ...)` | `LDLTFactor` | alias for `ldlt(...; pivot=true)` |
 | `Jabr.lu(A; check=true, threads=1, ws=nothing)` | `LUFactor` | partial pivoting, `A[p,:] ≈ L*U` |
-| `Jabr.qr(A; full=false, pivot=false, threads=1, ws=nothing)` | `QRFactor` | `A[:,p] ≈ Q*R`; `pivot=true` uses column pivoting |
+| `Jabr.qr(A; full=false, pivot=false, threads=1, ws=nothing)` | `QRFactor` | `A[:,p] ≈ Q*R`; `pivot=true` uses column pivoting (other `pivot` values throw). `F \ B` is the least-squares solution: a pivoted factor treats pivots at most `min(m, n)·eps·\|R[1,1]\|` as zero and gives the minimum-norm solution; an exactly zero unpivoted pivot throws `SingularException` |
 | `Jabr.lq(A; threads=1, ws=nothing)` | `LQFactor` | `A ≈ L*Q` |
 | `Jabr.factorize(A; kwargs...)` | `LUFactor` | shorthand for `Jabr.lu(A; kwargs...)` |
 | `Jabr.eigen(A; uplo=:U, hermitian=nothing, threads=1, ws=nothing)` | `EigenFactor` | `values`/`vectors`; symmetric/Hermitian inputs give real ascending eigenvalues and orthonormal vectors (`uplo` picks the triangle of a plain matrix; `Jabr.symmetric`/`hermitian` wrappers use their own triangle); general inputs give complex eigenpairs |
@@ -57,7 +57,11 @@ no effect, since both triangles agree). Cholesky needs a Hermitian matrix: a
 complex *symmetric* wrapper throws `ArgumentError` (use `Jabr.ldlt` instead).
 For `eigen`/`eigvals` a plain matrix uses the general (non-Hermitian) solver
 unless `hermitian=true` is passed (then `uplo` picks the triangle read) or it
-is wrapped in `symmetric`/`hermitian`.
+is wrapped in `symmetric`/`hermitian`. General eigenvalues come in the order
+the Schur form produces them (LinearAlgebra sorts them; sort explicitly if
+needed). A NaN or Inf entry makes every eigenvalue/singular value and every
+vector entry NaN (LinearAlgebra throws an `ArgumentError` instead): the
+iterations cannot converge on non-finite input.
 
 The dense factorizations divide by pivots, so an integer (or `Bool`) element
 type throws an `ArgumentError`: convert explicitly (`float.(A)`); rational and
