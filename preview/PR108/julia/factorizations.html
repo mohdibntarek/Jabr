@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Dense factorizations — Jabr docs</title>
+<title>Dense and sparse factorizations — Jabr docs</title>
 <style>/* A technical-book look on a black page: serif prose, a masthead with the
    language tabs and matrix rain, and a numbered contents rail. The page is
    dark for both languages; only the accent colours follow the language. */
@@ -280,7 +280,7 @@ hr { border:0; border-top:1px solid var(--rule); margin:2.5rem 0; }
 <li class="grp">Core API</li>
 <li><a href="matrices.html"><span class="n">03</span><span>Matrices and views</span></a></li>
 <li><a href="operations.html"><span class="n">04</span><span>Operations</span></a></li>
-<li class="active"><a href="factorizations.html" aria-current="page"><span class="n">05</span><span>Dense factorizations</span></a><div class="sections"><a href="#entry-points">Entry points</a><a href="#solves-and-reconstruction">Solves and reconstruction</a><a href="#solving-dense-matrices-with">Solving dense matrices with <code>\</code></a><a href="#algorithms-and-generic-scalars">Algorithms and generic scalars</a><a href="#sparse-factorizations">Sparse factorizations</a></div></li>
+<li class="active"><a href="factorizations.html" aria-current="page"><span class="n">05</span><span>Dense and sparse factorizations</span></a><div class="sections"><a href="#entry-points">Entry points</a><a href="#solves-and-reconstruction">Solves and reconstruction</a><a href="#solving-dense-matrices-with">Solving dense matrices with <code>\</code></a><a href="#algorithms-and-generic-scalars">Algorithms and generic scalars</a><a href="#sparse-factorizations">Sparse factorizations</a></div></li>
 <li class="grp">Reference</li>
 <li><a href="sugar.html"><span class="n">06</span><span>Explicit BLAS calls</span></a></li>
 <li><a href="blas.html"><span class="n">07</span><span>Jabr.BLAS</span></a></li>
@@ -295,7 +295,7 @@ hr { border:0; border-top:1px solid var(--rule); margin:2.5rem 0; }
 </ol></div></details>
 <article>
 <div class="kicker">Julia · Chapter 05</div>
-<div class="markdown"><h1 id="dense-factorizations-and-spectral-decompositions">Dense factorizations and spectral decompositions</h1>
+<div class="markdown"><h1 id="dense-and-sparse-factorizations-and-spectral-decompositions">Dense and sparse factorizations and spectral decompositions</h1>
 <p>Jabr provides dense <strong>Cholesky</strong>, <strong>LDLᵀ</strong> &#40;unpivoted and Bunch–Kaufman&#41;, <strong>LU</strong> &#40;partial pivoting&#41;, <strong>QR</strong> &#40;unpivoted blocked and column-pivoted&#41;, <strong>LQ</strong>, <strong>symmetric/Hermitian and general eigenvalue decompositions</strong>, and <strong>singular value decompositions</strong> &#40;SVD&#41;. They return dense factor objects with Julia <code>LinearAlgebra</code>-like accessors; the factorizations other than eigen/SVD also provide solves. All work on both matrix families:</p>
 <ul>
 <li><p><code>Jabr.Julia</code> matrices run the pure-Julia algorithms on the Julia BLAS-3 kernels.</p>

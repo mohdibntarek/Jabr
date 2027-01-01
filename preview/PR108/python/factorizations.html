@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Factorizations — Jabr docs</title>
+<title>Dense and sparse factorizations — Jabr docs</title>
 <style>/* A technical-book look on a black page: serif prose, a masthead with the
    language tabs and matrix rain, and a numbered contents rail. The page is
    dark for both languages; only the accent colours follow the language. */
@@ -280,7 +280,7 @@ hr { border:0; border-top:1px solid var(--rule); margin:2.5rem 0; }
 <li class="grp">Core API</li>
 <li><a href="arrays.html"><span class="n">03</span><span>Arrays and interop</span></a></li>
 <li><a href="operations.html"><span class="n">04</span><span>Operations and BLAS</span></a></li>
-<li class="active"><a href="factorizations.html" aria-current="page"><span class="n">05</span><span>Factorizations</span></a><div class="sections"><a href="#factor-objects">Factor objects</a><a href="#numpyscipy-style-functions">NumPy/SciPy-style functions</a><a href="#eigenvalues-and-singular-values">Eigenvalues and singular values</a><a href="#sparse-factorizations">Sparse factorizations</a></div></li>
+<li class="active"><a href="factorizations.html" aria-current="page"><span class="n">05</span><span>Dense and sparse factorizations</span></a><div class="sections"><a href="#factor-objects">Factor objects</a><a href="#numpyscipy-style-functions">NumPy/SciPy-style functions</a><a href="#eigenvalues-and-singular-values">Eigenvalues and singular values</a><a href="#sparse-factorizations">Sparse factorizations</a></div></li>
 <li class="grp">Reference</li>
 <li><a href="linearalgebra.html"><span class="n">06</span><span>Julia LinearAlgebra API</span></a></li>
 <li class="grp">Example</li>
@@ -293,7 +293,7 @@ hr { border:0; border-top:1px solid var(--rule); margin:2.5rem 0; }
 </ol></div></details>
 <article>
 <div class="kicker">Python · Chapter 05</div>
-<div class="markdown"><h1 id="factorizations-and-eigensvd">Factorizations and eigen/SVD</h1>
+<div class="markdown"><h1 id="dense-and-sparse-factorizations-eigensvd">Dense and sparse factorizations, eigen/SVD</h1>
 <p>Factor objects mirror the Zig/Julia API while exposing row-major NumPy arrays and 0-based permutations/pivots. Each constructor validates its input, copies when needed and calls the Zig factorization kernels in <code>libjabr</code>; solves use the Zig TRSM kernels. All factor arrays returned to Python are row-major.</p>
 <h2 id="factor-objects">Factor objects</h2>
 <pre><code class="language-python"><span class="hl-keyword">import</span> numpy <span class="hl-keyword">as</span> np

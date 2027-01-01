@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Factorizations — Jabr docs</title>
+<title>Dense and sparse factorizations — Jabr docs</title>
 <style>/* A technical-book look on a black page: serif prose, a masthead with the
    language tabs and matrix rain, and a numbered contents rail. The page is
    dark for both languages; only the accent colours follow the language. */
@@ -280,7 +280,7 @@ hr { border:0; border-top:1px solid var(--rule); margin:2.5rem 0; }
 <li class="grp">Core API</li>
 <li><a href="matrices.html"><span class="n">03</span><span>Matrices and vectors</span></a></li>
 <li><a href="operations.html"><span class="n">04</span><span>Operations and BLAS</span></a></li>
-<li class="active"><a href="factorizations.html" aria-current="page"><span class="n">05</span><span>Factorizations</span></a><div class="sections"><a href="#entry-points">Entry points</a><a href="#factor-objects">Factor objects</a><a href="#solving-and-errors">Solving and errors</a><a href="#sparse-factorizations">Sparse factorizations</a></div></li>
+<li class="active"><a href="factorizations.html" aria-current="page"><span class="n">05</span><span>Dense and sparse factorizations</span></a><div class="sections"><a href="#entry-points">Entry points</a><a href="#factor-objects">Factor objects</a><a href="#solving-and-errors">Solving and errors</a><a href="#sparse-factorizations">Sparse factorizations</a></div></li>
 <li class="grp">Reference</li>
 <li><a href="numpy.html"><span class="n">06</span><span>NumPy-style API</span></a></li>
 <li class="grp">Example</li>
@@ -293,7 +293,7 @@ hr { border:0; border-top:1px solid var(--rule); margin:2.5rem 0; }
 </ol></div></details>
 <article>
 <div class="kicker">C# · Chapter 05</div>
-<div class="markdown"><h1 id="factorizations-40c--net41">Factorizations &#40;C# / .NET&#41;</h1>
+<div class="markdown"><h1 id="dense-and-sparse-factorizations-40c--net41">Dense and sparse factorizations &#40;C# / .NET&#41;</h1>
 <h2 id="entry-points">Entry points</h2>
 <table><tr><th align="right">Call</th><th align="right">Result</th></tr><tr><td align="right"><code>ws.Cholesky&#40;a&#41;</code></td><td align="right"><code>CholeskyFactor</code> &#40;<code>A ≈ L Lᵀ</code>&#41;</td></tr><tr><td align="right"><code>ws.Ldlt&#40;a, false&#41;</code> / <code>ws.Ldlt&#40;a, true&#41;</code></td><td align="right"><code>LDLTFactor</code>, Bunch–Kaufman by default; <code>true</code> selects unpivoted</td></tr><tr><td align="right"><code>ws.Lu&#40;a&#41;</code></td><td align="right"><code>LUFactor</code> with partial pivoting</td></tr><tr><td align="right"><code>ws.Qr&#40;a, false&#41;</code> / <code>ws.Qr&#40;a, true&#41;</code></td><td align="right"><code>QRFactor</code>; <code>true</code> enables column pivoting</td></tr><tr><td align="right"><code>ws.Lq&#40;a&#41;</code></td><td align="right"><code>LQFactor</code></td></tr><tr><td align="right"><code>ws.EigenSym&#40;a, lower: false&#41;</code></td><td align="right"><code>SymEigenFactor</code>: real ascending eigenvalues of a symmetric matrix &#40;upper triangle unless <code>lower: true</code>&#41;</td></tr><tr><td align="right"><code>ws.Eigen&#40;a&#41;</code></td><td align="right"><code>EigenFactor</code>: <code>System.Numerics.Complex</code> eigenvalues/eigenvectors of a general square matrix</td></tr><tr><td align="right"><code>ws.Svd&#40;a, full: false&#41;</code></td><td align="right"><code>SVDFactor</code>: thin SVD by default; <code>full: true</code> makes <code>U</code> and <code>Vt</code> square</td></tr></table>
 <h2 id="factor-objects">Factor objects</h2>

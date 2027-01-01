@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Factorizations — Jabr docs</title>
+<title>Dense and sparse factorizations — Jabr docs</title>
 <style>/* A technical-book look on a black page: serif prose, a masthead with the
    language tabs and matrix rain, and a numbered contents rail. The page is
    dark for both languages; only the accent colours follow the language. */
@@ -280,7 +280,7 @@ hr { border:0; border-top:1px solid var(--rule); margin:2.5rem 0; }
 <li class="grp">Core API</li>
 <li><a href="matrices.html"><span class="n">03</span><span>Matrices and vectors</span></a></li>
 <li><a href="operations.html"><span class="n">04</span><span>Operations and BLAS</span></a></li>
-<li class="active"><a href="factorizations.html" aria-current="page"><span class="n">05</span><span>Factorizations</span></a><div class="sections"><a href="#entry-points">Entry points</a><a href="#solves">Solves</a><a href="#reconstruction-accessors-and-determinants">Reconstruction, accessors and determinants</a><a href="#errors">Errors</a><a href="#eigenvalues-and-singular-values">Eigenvalues and singular values</a><a href="#sparse-factorizations">Sparse factorizations</a></div></li>
+<li class="active"><a href="factorizations.html" aria-current="page"><span class="n">05</span><span>Dense and sparse factorizations</span></a><div class="sections"><a href="#entry-points">Entry points</a><a href="#solves">Solves</a><a href="#reconstruction-accessors-and-determinants">Reconstruction, accessors and determinants</a><a href="#errors">Errors</a><a href="#eigenvalues-and-singular-values">Eigenvalues and singular values</a><a href="#sparse-factorizations">Sparse factorizations</a></div></li>
 <li class="grp">Reference</li>
 <li><a href="blas.html"><span class="n">06</span><span>Jabr.BLAS</span></a></li>
 <li><a href="numpy.html"><span class="n">07</span><span>NumPy-style API</span></a></li>
@@ -294,7 +294,7 @@ hr { border:0; border-top:1px solid var(--rule); margin:2.5rem 0; }
 </ol></div></details>
 <article>
 <div class="kicker">WebAssembly · Chapter 05</div>
-<div class="markdown"><h1 id="factorizations-and-eigensvd">Factorizations and eigen/SVD</h1>
+<div class="markdown"><h1 id="dense-and-sparse-factorizations-eigensvd">Dense and sparse factorizations, eigen/SVD</h1>
 <p>This page documents the WebAssembly frontend &#40;<code>loadJabr&#40;&#123; target: &quot;frontend&quot; &#125;&#41;</code>&#41;. The API is identical to the JavaScript wrapper; see the <a href="index.html">WebAssembly quick start</a> for building and loading <code>jabr.wasm</code>.</p>
 <p>Jabr provides dense Cholesky, LDLᵀ &#40;unpivoted and Bunch–Kaufman&#41;, LU &#40;partial pivoting&#41;, QR &#40;optionally column-pivoted&#41; and LQ factorizations, plus symmetric/Hermitian and general eigendecompositions and singular value decompositions. They work on the frontend WASI and backend native kernels identically and return factor objects with Julia-like accessors, solves, reconstruction and determinants. All pivots/permutations exposed to JavaScript are <strong>0-based</strong> arrays.</p>
 <h2 id="entry-points">Entry points</h2>

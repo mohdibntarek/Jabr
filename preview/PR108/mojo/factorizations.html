@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Factorizations — Jabr docs</title>
+<title>Dense and sparse factorizations — Jabr docs</title>
 <style>/* A technical-book look on a black page: serif prose, a masthead with the
    language tabs and matrix rain, and a numbered contents rail. The page is
    dark for both languages; only the accent colours follow the language. */
@@ -280,7 +280,7 @@ hr { border:0; border-top:1px solid var(--rule); margin:2.5rem 0; }
 <li class="grp">Core API</li>
 <li><a href="matrices.html"><span class="n">03</span><span>Matrices and vectors</span></a></li>
 <li><a href="operations.html"><span class="n">04</span><span>Operations and BLAS</span></a></li>
-<li class="active"><a href="factorizations.html" aria-current="page"><span class="n">05</span><span>Factorizations</span></a><div class="sections"><a href="#entry-points">Entry points</a><a href="#factor-structs">Factor structs</a><a href="#solving-and-errors">Solving and errors</a><a href="#sparse-factorizations">Sparse factorizations</a></div></li>
+<li class="active"><a href="factorizations.html" aria-current="page"><span class="n">05</span><span>Dense and sparse factorizations</span></a><div class="sections"><a href="#entry-points">Entry points</a><a href="#factor-structs">Factor structs</a><a href="#solving-and-errors">Solving and errors</a><a href="#sparse-factorizations">Sparse factorizations</a></div></li>
 <li class="grp">Reference</li>
 <li><a href="numpy.html"><span class="n">06</span><span>NumPy-style API</span></a></li>
 <li class="grp">Example</li>
@@ -293,7 +293,7 @@ hr { border:0; border-top:1px solid var(--rule); margin:2.5rem 0; }
 </ol></div></details>
 <article>
 <div class="kicker">Mojo · Chapter 05</div>
-<div class="markdown"><h1 id="factorizations-40mojo41">Factorizations &#40;Mojo&#41;</h1>
+<div class="markdown"><h1 id="dense-and-sparse-factorizations-40mojo41">Dense and sparse factorizations &#40;Mojo&#41;</h1>
 <p><code>Workspace</code> methods return factor structs with Julia-style accessors, solves, reconstruction and determinants. Pivots and permutations are <strong>0-based</strong>.</p>
 <h2 id="entry-points">Entry points</h2>
 <table><tr><th align="right">Call</th><th align="right">Result</th></tr><tr><td align="right"><code>ws.cholesky&#40;a&#41;</code></td><td align="right"><code>CholeskyFactor</code></td></tr><tr><td align="right"><code>ws.ldlt&#40;a&#41;</code> / <code>ws.ldlt&#40;a, True&#41;</code></td><td align="right"><code>LDLTFactor</code> &#40;unpivoted when <code>True</code>&#41;</td></tr><tr><td align="right"><code>ws.lu&#40;a&#41;</code></td><td align="right"><code>LUFactor</code></td></tr><tr><td align="right"><code>ws.qr&#40;a&#41;</code> / <code>ws.qr&#40;a, True&#41;</code></td><td align="right"><code>QRFactor</code> &#40;column-pivoted when <code>True</code>&#41;</td></tr><tr><td align="right"><code>ws.lq&#40;a&#41;</code></td><td align="right"><code>LQFactor</code></td></tr><tr><td align="right"><code>ws.eigen_sym&#40;a&#41;</code> / <code>ws.eigen_sym&#40;a, True&#41;</code></td><td align="right"><code>SymEigenFactor</code> &#40;reads the upper triangle, or the lower when <code>True</code>&#41;</td></tr><tr><td align="right"><code>ws.eigen&#40;a&#41;</code></td><td align="right"><code>EigenFactor</code> &#40;general matrix, complex results&#41;</td></tr><tr><td align="right"><code>ws.svd&#40;a&#41;</code> / <code>ws.svd&#40;a, True&#41;</code></td><td align="right"><code>SVDFactor</code> &#40;thin, or full when <code>True</code>&#41;</td></tr><tr><td align="right"><code>ws.eigvals_sym&#40;a&#41;</code>, <code>ws.eigvals&#40;a&#41;</code>, <code>ws.svdvals&#40;a&#41;</code></td><td align="right">values only &#40;no vectors computed&#41;</td></tr></table>
