@@ -321,7 +321,7 @@ jabr.<span class="hl-fn">matmul</span>(A, B, out=C, alpha=<span class="hl-number
 <span class="hl-keyword">assert</span> np.<span class="hl-fn">allclose</span>(C, <span class="hl-number">3.0</span> * (A @ B))
 
 <span class="hl-comment"># Zero-copy interop with NumPy layouts: transposes, Fortran arrays and strided</span>
-<span class="hl-comment"># views are fed straight to the Zig kernels; other layouts are copied.</span>
+<span class="hl-comment"># views are fed straight to the Zig kernels; other layouts raise.</span>
 G = A.T @ A
 <span class="hl-keyword">assert</span> np.<span class="hl-fn">allclose</span>(jabr.<span class="hl-fn">matmul</span>(A.T, A), G)
 

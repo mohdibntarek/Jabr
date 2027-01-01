@@ -312,13 +312,13 @@ C = B @ A                                   <span class="hl-comment"># Zig GEMM,
 <h2 id="interoperability-with-other-libraries">Interoperability with other libraries</h2>
 <p>Operations accept anything that can be converted to a NumPy array:</p>
 <ul>
-<li><p><strong>NumPy ndarrays</strong> &#40;including <code>np.matrix</code>, views and non-contiguous transposes/slices&#41; — zero-copy whenever the layout has a C ABI descriptor. C-contiguous arrays map to row-major, F-contiguous arrays to column-major; transposes &#40;<code>A.T</code>&#41; and unit-inner-stride slices are handled zero-copy. Other layouts are copied internally and, for outputs, copied back.</p>
+<li><p><strong>NumPy ndarrays</strong> &#40;including <code>np.matrix</code> and views&#41; — always passed to libjabr zero-copy; Jabr never copies a caller array behind your back. A matrix needs unit stride along one axis and a positive whole-element stride along the other that is at least that axis&#39; length &#40;row-major or column-major with a leading dimension&#41;: C/F-contiguous arrays, transposes &#40;<code>A.T</code>&#41; and slices such as <code>A&#91;::2, :3&#93;</code> or <code>A&#91;:, 1:3&#93;</code> qualify. A vector may have any nonzero whole-element stride, including negative ones &#40;<code>x&#91;::-2&#93;</code>&#41;. Layouts the C ABI cannot describe raise <code>jabr.InvalidArgument</code> naming the explicit fix: doubly-strided &#40;<code>A&#91;::2, ::2&#93;</code>&#41;, negative-stride or broadcast matrices and zero-stride vectors &#40;<code>np.ascontiguousarray&#40;x&#41;</code>&#41;, non-native byte order &#40;<code>x.astype&#40;x.dtype.newbyteorder&#40;&#39;&#61;&#39;&#41;&#41;</code>&#41; and misaligned or packed-record fields &#40;<code>np.ascontiguousarray&#40;x&#41;</code>&#41;. For an operand updated in place, work on the converted array and copy the result back yourself.</p>
 </li>
-<li><p><strong>PyTorch CPU tensors</strong> &#40;<code>torch.Tensor</code>&#41; — read through <code>Tensor.numpy&#40;&#41;</code> &#40;zero-copy for ordinary CPU tensors; gradient/conjugation/negation views and non-CPU tensors are detached/converted&#41;. Results are NumPy arrays; use <code>torch.from_numpy&#40;result&#41;</code> &#40;zero-copy for CPU&#41; to return to PyTorch.</p>
+<li><p><strong>PyTorch CPU tensors</strong> &#40;<code>torch.Tensor</code>&#41; — viewed through <code>Tensor.numpy&#40;&#41;</code> without copying &#40;tensors that require grad are detached, which shares storage&#41;, so in-place updates reach the tensor. CUDA/other-device tensors raise &#40;<code>t.cpu&#40;&#41;</code> explicitly&#41;, as do lazy conjugate and negative views &#40;<code>t.resolve_conj&#40;&#41;</code> / <code>t.resolve_neg&#40;&#41;</code>&#41;, since materializing them would copy and silently lose an update. Results are NumPy arrays; use <code>torch.from_numpy&#40;result&#41;</code> &#40;zero-copy&#41; to return to PyTorch.</p>
 </li>
-<li><p><strong>SciPy sparse matrices/arrays</strong> — densified with <code>toarray&#40;&#41;</code>; dense results plug straight into <code>scipy.linalg</code> and the SciPy BLAS wrappers.</p>
+<li><p><strong>SciPy sparse matrices/arrays</strong> — densified with <code>toarray&#40;&#41;</code> when passed to a dense operation; dense results plug straight into <code>scipy.linalg</code> and the SciPy BLAS wrappers.</p>
 </li>
-<li><p><strong>CuPy arrays</strong> — copied to host with <code>.get&#40;&#41;</code>.</p>
+<li><p><strong>CuPy arrays</strong> — rejected &#40;device memory&#41;; call <code>.get&#40;&#41;</code> explicitly.</p>
 </li>
 <li><p><strong>JAX arrays, Python lists/tuples, <code>memoryview</code>, <code>array.array</code>, <code>bytes</code></strong> — converted with <code>numpy.asarray</code>.</p>
 </li>
@@ -326,8 +326,8 @@ C = B @ A                                   <span class="hl-comment"># Zig GEMM,
 <pre><code class="language-python"><span class="hl-keyword">import</span> numpy <span class="hl-keyword">as</span> np
 <span class="hl-keyword">import</span> jabr
 
-<span class="hl-comment"># Fortran-order, transposed and strided views are fed to Zig without copies</span>
-<span class="hl-comment"># when representable by a row/column-major descriptor or vector stride.</span>
+<span class="hl-comment"># Fortran-order, transposed and leading-dimension views are fed to Zig without</span>
+<span class="hl-comment"># copies; layouts the C ABI cannot describe raise jabr.InvalidArgument.</span>
 F = np.<span class="hl-fn">asfortranarray</span>(np.<span class="hl-fn">array</span>([[<span class="hl-number">1.0</span>, <span class="hl-number">2.0</span>], [<span class="hl-number">3.0</span>, <span class="hl-number">4.0</span>]]))
 <span class="hl-keyword">assert</span> np.<span class="hl-fn">allclose</span>(jabr.<span class="hl-fn">matmul</span>(F, F.T), F @ F.T)
 
@@ -335,8 +335,9 @@ F = np.<span class="hl-fn">asfortranarray</span>(np.<span class="hl-fn">array</s
 x = np.<span class="hl-fn">arange</span>(<span class="hl-number">5.0</span>)[::-<span class="hl-number">1</span>]
 <span class="hl-keyword">assert</span> np.<span class="hl-fn">isclose</span>(jabr.<span class="hl-fn">dot</span>(x, x), x @ x)
 
-<span class="hl-comment"># NumPy-style out= supports Fortran/strided outputs and casts back safely.</span>
-out = np.<span class="hl-fn">zeros</span>((<span class="hl-number">2</span>, <span class="hl-number">2</span>), dtype=np.float32)
+<span class="hl-comment"># out= is written directly: it must have exactly the result dtype (no</span>
+<span class="hl-comment"># same_kind casting) and a describable layout such as Fortran order.</span>
+out = np.<span class="hl-fn">zeros</span>((<span class="hl-number">2</span>, <span class="hl-number">2</span>), order=<span class="hl-string">&quot;F&quot;</span>)
 jabr.<span class="hl-fn">matmul</span>(F, F, out=out)</code></pre>
 <p>The output arrays are row-major &#40;C-contiguous&#41; by default, matching the row-major API convention. Pivots, permutations and index results such as <code>jabr.iamax</code> are 0-based.</p>
 <h2 id="structured-views-and-packed-storage">Structured views and packed storage</h2>

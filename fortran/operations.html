@@ -322,7 +322,7 @@ c = ws%<span class="hl-fn">mul</span>(a, b)
 <li><p><strong>Level 1:</strong> <code>dot</code>, <code>dotc</code>, <code>nrm2</code>, <code>asum</code>, <code>iamax</code>, <code>axpy</code>, <code>axpby</code>, <code>scal</code>, <code>copy</code>, <code>swap</code>, <code>rot</code>, <code>rotg</code>.</p>
 </li>
 </ul>
-<p>Optional scalar, operation &#40;<code>JABR_OP_N/T/J/C</code>&#41; and logical-flag arguments take natural defaults. <code>workspace</code> methods copy assumed-shape arrays into contiguous buffers for the C ABI; use one workspace per concurrent caller.</p>
+<p>Optional scalar, operation &#40;<code>JABR_OP_N/T/J/C</code>&#41; and logical-flag arguments take natural defaults. <code>workspace</code> methods pass assumed-shape arrays &#40;including column blocks and strided vector sections&#41; to libjabr without copies and stop with an explicit message for sections the C ABI cannot describe &#40;see <a href="matrices.html#array-sections-zero-copy">Array sections</a>&#41;; use one workspace per concurrent caller.</p>
 <pre><code class="language-fortran"><span class="hl-keyword">real</span>(c_double), <span class="hl-keyword">allocatable</span> :: <span class="hl-fn">x</span>(:), <span class="hl-fn">y</span>(:)
 x = [<span class="hl-number">1.0_c_double</span>, <span class="hl-number">2.0_c_double</span>, <span class="hl-number">3.0_c_double</span>]
 y = [<span class="hl-number">4.0_c_double</span>, <span class="hl-number">5.0_c_double</span>, <span class="hl-number">6.0_c_double</span>]
