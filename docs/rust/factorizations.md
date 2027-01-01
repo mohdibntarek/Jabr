@@ -170,13 +170,15 @@ handle and then solve any number of right-hand sides. `T` is `f32`, `f64`,
 `Complex32` or `Complex64`, as built into `libjabr`.
 
 **Input.** `SparseMatrix::from_csc(rows, cols, colptr, rowval, values)` takes
-ownership of 0-based CSC vectors (`from_csc_slices` copies borrowed slices):
-`colptr` has `cols + 1` entries starting at 0 and ending at `values.len()`,
-and every row index is in `0..rows`. Row indices may be unsorted within a
-column; each column is sorted (values permuted along). A duplicate row index
-within a column returns `Status::InvalidArgument`: entries are never summed.
-`SparseMatrix::from_triplets(rows, cols, &[(row, col, value)])` accepts entries
-in any order and does sum duplicates. The fields are private, so a
+ownership of 0-based CSC vectors without copying them (`from_csc_slices`
+copies borrowed slices explicitly): `colptr` has `cols + 1` entries starting at
+0 and ending at `values.len()`, and every row index is in `0..rows`. Row
+indices must be strictly ascending within each column: unsorted or duplicate
+rows return `Status::InvalidArgument` naming `SparseMatrix::canonicalize`.
+`SparseMatrix::canonicalize(rows, cols, &colptr, &rowval, &values)` returns a
+new canonical matrix (each column sorted, duplicate rows summed) from borrowed
+arrays. `SparseMatrix::from_triplets(rows, cols, &[(row, col, value)])` accepts
+entries in any order and also sums duplicates. The fields are private, so a
 `SparseMatrix` is always valid.
 
 | Method | Factorization | Input |

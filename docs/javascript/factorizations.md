@@ -150,10 +150,14 @@ right-hand sides, on the frontend WASI and backend native targets alike.
 nonzeros). The factor functions also accept these inputs directly. Indices are
 **0-based**; pass `{ oneBased: true }` (or `{ indexBase: 1 }`) for 1-based
 `colptr`/`rowval`. `colptr` has `cols + 1` entries ending at `nnz` and every
-row index must be in range. Row indices may be unsorted within a column: the
-matrix stores its own sorted copy (values permuted along), so the input arrays
-are never modified. A duplicate row index within a column throws
-`InvalidArgument`; entries are never summed. `options.dtype` is `"f32"`,
+row index must be in range. Row indices must be strictly ascending within each
+column: unsorted or duplicate rows throw `InvalidArgument` naming
+`jabr.canonicalizeCSC(rows, cols, colptr, rowval, values, options)`, which
+returns a new canonical matrix (each column sorted, duplicate rows summed).
+0-based `Uint32Array` indices with values in the dtype's typed array
+(`Float64Array` for `"f64"`/`"c64"`) are kept without copying (do not modify
+them while the matrix is used); plain arrays, other index types and 1-based
+input are converted once, as for dense matrices. `options.dtype` is `"f32"`,
 `"f64"`, `"c32"` or `"c64"` (complex values are `{ re, im }`; inferred from the
 values otherwise).
 

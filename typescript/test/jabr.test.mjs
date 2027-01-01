@@ -537,21 +537,30 @@ for (const target of ["frontend", "backend"]) {
     assert.equal(S.get(0, 2), 0);
     closeArray(SparseMatrixCSC.fromDense(spdA).toArray(), spdA.toArray());
 
-    // Unsorted row indices and Julia-style 1-based indices normalize to sorted 0-based CSC.
-    const unsorted = new SparseMatrixCSC(
-      3,
-      3,
-      [0, 2, 5, 7],
+    // Non-canonical rows (unsorted or duplicate) are rejected naming
+    // canonicalizeCSC, which sorts and sums duplicates into a new matrix.
+    for (const bad of [
       [1, 0, 2, 1, 0, 2, 1],
-      [1, 4, 1, 3, 1, 2, 1],
-    );
-    assert.deepEqual(Array.from(unsorted.rowval), rowval);
-    assert.deepEqual(unsorted.toArray(), spdA.toArray());
-    // Duplicate row indices within a column are rejected, never summed.
-    assert.throws(
-      () => new SparseMatrixCSC(2, 2, [0, 2, 3], [1, 1, 0], [1, 2, 3]),
-      InvalidArgument,
-    );
+      [0, 0, 0, 1, 2, 1, 2],
+    ]) {
+      assert.throws(
+        () => new SparseMatrixCSC(3, 3, [0, 2, 5, 7], bad, [1, 4, 1, 3, 1, 2, 1]),
+        (e) => e instanceof InvalidArgument && /canonicalizeCSC/.test(e.message),
+      );
+    }
+    const rawRows = [1, 0, 0, 2, 1, 0, 2, 1];
+    const canon = jabr.canonicalizeCSC(3, 3, [0, 3, 6, 8], rawRows, [1, 3, 1, 1, 3, 1, 2, 1]);
+    assert.deepEqual(rawRows, [1, 0, 0, 2, 1, 0, 2, 1]);
+    assert.deepEqual(Array.from(canon.rowval), rowval);
+    assert.deepEqual(canon.toArray(), spdA.toArray());
+    // Exact typed arrays are wrapped without copying.
+    const tcp = Uint32Array.from(colptr);
+    const trv = Uint32Array.from(rowval);
+    const tvx = Float64Array.from(values);
+    const wrapped = new SparseMatrixCSC(3, 3, tcp, trv, tvx);
+    assert.equal(wrapped.colptr, tcp);
+    assert.equal(wrapped.rowval, trv);
+    assert.equal(wrapped.values, tvx);
     const oneBased = new SparseMatrixCSC(3, 3, [1, 3, 6, 8], [1, 2, 1, 2, 3, 2, 3], values, {
       oneBased: true,
     });

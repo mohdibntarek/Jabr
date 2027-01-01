@@ -79,13 +79,17 @@ throws `JabrError`.
 once into an opaque native handle and then solve any number of right-hand
 sides.
 
-**Input.** `SparseMatrix(rows:cols:colptr:rowval:values:)` validates 0-based
-CSC arrays: `colptr` has `cols + 1` entries starting at 0 and ending at
-`values.count`, and every row index is in `0..<rows`. Row indices may be
-unsorted within a column; the matrix stores each column sorted (values permuted
-along). A duplicate row index within a column is a precondition failure, like
-the other structural checks: entries are never summed. `SparseMatrix(matrix)`
-(or `SparseMatrix.fromDense(_:)`) keeps the nonzeros of a dense `Matrix`.
+**Input.** `SparseMatrix(rows:cols:colptr:rowval:values:)` stores 0-based CSC
+arrays as is (Swift arrays are copy-on-write and `Int` has the layout of C's
+`size_t`, so libjabr reads them without a copy): `colptr` has `cols + 1`
+entries starting at 0 and ending at `values.count`, and every row index is in
+`0..<rows`. Row indices must be strictly ascending within each column:
+unsorted or duplicate rows are a precondition failure, like the other
+structural checks, whose message names
+`SparseMatrix.canonicalize(rows:cols:colptr:rowval:values:)`. That function
+returns a new canonical matrix (each column sorted, duplicate rows summed).
+`SparseMatrix(matrix)` (or `SparseMatrix.fromDense(_:)`) keeps the nonzeros of
+a dense `Matrix`.
 
 | Call | Factorization | Input |
 |---|---|---|

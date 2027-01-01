@@ -210,36 +210,47 @@ catch (JabrException e)
     sparseThrew = e.Status == 4;
 }
 Check(sparseThrew, "sparse triplet out of range");
-// Unsorted rows are sorted on a copy (values permuted along) and solve.
-int[] unsortedRows = { 1, 0, 1, 0 };
-var unsortedSparse = new SparseMatrix(2, 2, new[] { 0, 2, 4 }, unsortedRows,
-    new[] { 1.0, 4.0, 3.0, 1.0 });
-Check(unsortedRows[0] == 1 && unsortedSparse.RowVal()[0] == 0 && Near(unsortedSparse.NzVal()[0], 4.0)
-    && Near(unsortedSparse.NzVal()[3], 3.0), "sparse unsorted rows sorted");
+// Non-canonical input is rejected naming Canonicalize, which sorts and sums
+// duplicates into new arrays.
+foreach (var (badPtr, badRows) in new[] { (new nuint[] { 0, 2, 4 }, new nuint[] { 1, 0, 1, 0 }), (new nuint[] { 0, 3, 4 }, new nuint[] { 1, 0, 1, 1 }) })
+{
+    sparseThrew = false;
+    try
+    {
+        _ = new SparseMatrix(2, 2, badPtr, badRows, new[] { 1.0, 4.0, 3.0, 1.0 });
+    }
+    catch (JabrException e)
+    {
+        sparseThrew = e.Status == 4 && e.Message.Contains("SparseMatrix.Canonicalize");
+    }
+    Check(sparseThrew, "sparse non-canonical rejected");
+}
+int[] unsortedRows = { 1, 0, 0, 1, 0 };
+var unsortedSparse = SparseMatrix.Canonicalize(2, 2, new[] { 0, 3, 5 }, unsortedRows,
+    new[] { 1.0, 3.0, 1.0, 3.0, 1.0 });
+Check(unsortedRows[0] == 1 && unsortedSparse.Nnz == 4 && unsortedSparse.RowVal()[0] == 0
+    && Near(unsortedSparse.NzVal()[0], 4.0) && Near(unsortedSparse.NzVal()[3], 3.0),
+    "sparse canonicalize sorts and sums");
 using (var unsortedLu = new SparseLUFactor(unsortedSparse))
     Check(MaxResidual(unsortedSparse.ToDense(), unsortedLu.Solve(new[] { 5.0, 4.0 }), new[] { 5.0, 4.0 })
-        < 1e-12, "sparse unsorted solve");
-sparseThrew = false;
-try
-{
-    _ = new SparseMatrix(2, 1, new[] { 0, 3 }, new[] { 1, 0, 1 }, new[] { 1.0, 1.0, 1.0 });
-}
-catch (JabrException e)
-{
-    sparseThrew = e.Status == 4;
-}
-Check(sparseThrew, "sparse duplicate row indices");
+        < 1e-12, "sparse canonicalized solve");
+// nuint arrays are wrapped without copying.
+var nativeSparse = new SparseMatrix(2, 2, new nuint[] { 0, 2, 4 }, new nuint[] { 0, 1, 0, 1 },
+    new[] { 4.0, 1.0, 1.0, 3.0 });
+using (var nativeLu = new SparseLUFactor(nativeSparse))
+    Check(MaxResidual(nativeSparse.ToDense(), nativeLu.Solve(new[] { 5.0, 4.0 }), new[] { 5.0, 4.0 })
+        < 1e-12, "sparse nuint solve");
 // Lower-only input equals the full matrix; upper-only is rejected; unchecked
 // Cholesky of an indefinite matrix reports the first bad pivot in Info.
 using (var lowerChol = new SparseCholeskyFactor(
-    new SparseMatrix(2, 2, new[] { 0, 2, 3 }, new[] { 0, 1, 1 }, new[] { 4.0, 1.0, 3.0 })))
+    new SparseMatrix(2, 2, new nuint[] { 0, 2, 3 }, new nuint[] { 0, 1, 1 }, new[] { 4.0, 1.0, 3.0 })))
     Check(MaxResidual(Matrix.Array(new[] { new[] { 4.0, 1.0 }, new[] { 1.0, 3.0 } }),
         lowerChol.Solve(new[] { 5.0, 4.0 }), new[] { 5.0, 4.0 }) < 1e-12, "sparse cholesky lower-only");
 sparseThrew = false;
 try
 {
     _ = new SparseCholeskyFactor(
-        new SparseMatrix(2, 2, new[] { 0, 1, 3 }, new[] { 0, 0, 1 }, new[] { 4.0, 1.0, 3.0 }));
+        new SparseMatrix(2, 2, new nuint[] { 0, 1, 3 }, new nuint[] { 0, 0, 1 }, new[] { 4.0, 1.0, 3.0 }));
 }
 catch (JabrException e)
 {
@@ -247,12 +258,12 @@ catch (JabrException e)
 }
 Check(sparseThrew, "sparse cholesky upper-only rejected");
 using (var uncheckedChol = new SparseCholeskyFactor(
-    new SparseMatrix(2, 2, new[] { 0, 1, 2 }, new[] { 0, 1 }, new[] { 1.0, -1.0 }), check: false))
+    new SparseMatrix(2, 2, new nuint[] { 0, 1, 2 }, new nuint[] { 0, 1 }, new[] { 1.0, -1.0 }), check: false))
     Check(!uncheckedChol.Success && uncheckedChol.Info == 2, "sparse unchecked cholesky info");
 sparseThrew = false;
 try
 {
-    _ = new SparseMatrix(2, 2, new[] { 0, 1 }, new[] { 0 }, new[] { 1.0 });
+    _ = new SparseMatrix(2, 2, new nuint[] { 0, 1 }, new nuint[] { 0 }, new[] { 1.0 });
 }
 catch (JabrException e)
 {
@@ -262,7 +273,7 @@ Check(sparseThrew, "sparse colptr length");
 sparseThrew = false;
 try
 {
-    _ = new SparseMatrix(1, 1, new[] { 0, 1 }, new[] { 1 }, new[] { 1.0 });
+    _ = new SparseMatrix(1, 1, new nuint[] { 0, 1 }, new nuint[] { 1 }, new[] { 1.0 });
 }
 catch (JabrException e)
 {

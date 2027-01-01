@@ -94,9 +94,10 @@ available in the Julia-style API. The NumPy-style namespace adds `array`/`asarra
 `eigvals`/`eigvalsh`, `svd`/`svdvals`, `cond`, `pinv`).
 
 Sparse direct factorizations use the `SparseMatrixCSC` (`SparseCSC`) class or
-`jabr.sparse(...)` with 0-based compressed sparse columns (`colptr`, sorted
-`rowval`, `values`); unsorted row indices are normalized, while invalid
-indices, duplicates and mismatched lengths throw. Pass `{ oneBased: true }` (or
+`jabr.sparse(...)` with 0-based compressed sparse columns (`colptr`, strictly
+ascending `rowval` per column, `values`); unsorted or duplicate row indices
+throw, naming `jabr.canonicalizeCSC(...)` (which sorts and sums duplicates),
+as do invalid indices and mismatched lengths. Pass `{ oneBased: true }` (or
 `{ indexBase: 1 }`) to normalize Julia-style 1-based CSC input:
 
 ```js

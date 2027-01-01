@@ -19,6 +19,7 @@ from jabr import (
     sparse_ldlt,
     sparse_lu,
     sparse_qr,
+    sparse_canonicalize,
     zeros,
 )
 from jabr_numpy import (
@@ -284,7 +285,8 @@ def test_sparse() raises:
     f_qr_tall.free()
     check(not f_qr_tall.success(), "sparse tall qr freed")
 
-    # Unsorted rows are factored from a sorted copy; the input is untouched.
+    # Non-canonical rows are rejected naming sparse_canonicalize, which sorts
+    # and sums into a copy that factors.
     var uns = SparseCSC(
         2,
         2,
@@ -292,13 +294,12 @@ def test_sparse() raises:
         _uints(List[Int]([1, 0, 1, 0])),
         List[Float64]([1.0, 4.0, 3.0, 1.0]),
     )
-    var f_uns = sparse_lu(uns)
-    var ux = f_uns.solve_vec(List[Float64]([5.0, 4.0]))
-    check(
-        near(4.0 * ux[0] + ux[1], 5.0) and near(ux[0] + 3.0 * ux[1], 4.0),
-        "sparse unsorted solve",
-    )
-    check(uns.rowval[0] == UInt(1) and uns.data[0] == 1.0, "sparse unsorted input untouched")
+    var uns_msg = String("")
+    try:
+        _ = sparse_lu(uns)
+    except e:
+        uns_msg = String(e)
+    check("sparse_canonicalize" in uns_msg, "sparse unsorted rows rejected")
     var dup = SparseCSC(
         2,
         2,
@@ -312,6 +313,27 @@ def test_sparse() raises:
     except:
         dup_raised = True
     check(dup_raised, "sparse duplicate rows rejected")
+    var raw = SparseCSC(
+        2,
+        2,
+        _uints(List[Int]([0, 3, 5])),
+        _uints(List[Int]([1, 0, 0, 1, 0])),
+        List[Float64]([1.0, 3.0, 1.0, 3.0, 1.0]),
+    )
+    var canon = sparse_canonicalize(raw)
+    check(
+        canon.nnz == 4
+        and canon.rowval[0] == UInt(0)
+        and canon.data[0] == 4.0
+        and canon.data[3] == 3.0
+        and raw.rowval[0] == UInt(1),
+        "sparse canonicalize sorts and sums",
+    )
+    var ux = sparse_lu(canon).solve_vec(List[Float64]([5.0, 4.0]))
+    check(
+        near(4.0 * ux[0] + ux[1], 5.0) and near(ux[0] + 3.0 * ux[1], 4.0),
+        "sparse canonicalized solve",
+    )
     # Lower-only input equals the full matrix; upper-only is rejected.
     var lower = SparseCSC(
         2, 2, _uints(List[Int]([0, 2, 3])), _uints(List[Int]([0, 1, 1])), List[Float64]([4.0, 1.0, 3.0])

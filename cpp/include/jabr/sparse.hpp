@@ -19,9 +19,13 @@ namespace jabr {
 /// A double-precision (or generic scalar) sparse matrix in 0-based CSC
 /// format: `rowval`/`nzval` hold `nnz` entries, sorted by strictly ascending
 /// row index within each column, and `colptr` has `cols + 1` entries starting
-/// at 0 and ending at `nnz`. The CSC constructor copies its inputs and sorts
-/// unsorted columns (values permuted along); a duplicate row index within a
-/// column throws `InvalidArgument` (only `from_triplets` sums duplicates).
+/// at 0 and ending at `nnz`. The CSC constructor adopts its vectors by rvalue
+/// reference (pass temporaries or `std::move`), so the buffers are never copied;
+/// passing an lvalue does not compile (copy it explicitly if that is intended).
+/// It rejects non-canonical input (unsorted or duplicate row indices within a
+/// column) with `InvalidArgument`; convert such input with `canonicalize`,
+/// which sorts and sums duplicates into new arrays (`from_triplets` also sums
+/// duplicates).
 template <typename T> class SparseMatrix {
   public:
     using Scalar = T;
@@ -29,11 +33,26 @@ template <typename T> class SparseMatrix {
 
     SparseMatrix() : colptr_(1, 0) {}
 
-    SparseMatrix(Index rows, Index cols, const std::vector<std::size_t>& colptr,
-                 const std::vector<std::size_t>& rowval, const std::vector<T>& nzval)
-        : rows_(rows), cols_(cols), colptr_(colptr), rowval_(rowval), nzval_(nzval) {
-        sort_columns();
+    SparseMatrix(Index rows, Index cols, std::vector<std::size_t>&& colptr,
+                 std::vector<std::size_t>&& rowval, std::vector<T>&& nzval)
+        : rows_(rows), cols_(cols), colptr_(std::move(colptr)), rowval_(std::move(rowval)),
+          nzval_(std::move(nzval)) {
         validate();
+    }
+
+    /// Builds a canonical matrix from possibly non-canonical CSC arrays: each
+    /// column's row indices are sorted (values permuted along) and duplicate
+    /// row indices are summed. The inputs are not modified.
+    static SparseMatrix canonicalize(Index rows, Index cols, const std::vector<std::size_t>& colptr,
+                                     const std::vector<std::size_t>& rowval,
+                                     const std::vector<T>& nzval) {
+        check(rows, cols, colptr, rowval, nzval.size(), false);
+        std::vector<std::tuple<std::size_t, std::size_t, T>> entries;
+        entries.reserve(rowval.size());
+        for (std::size_t j = 0; j + 1 < colptr.size(); ++j)
+            for (std::size_t p = colptr[j]; p < colptr[j + 1]; ++p)
+                entries.emplace_back(rowval[p], j, nzval[p]);
+        return from_triplets(rows, cols, entries);
     }
 
     /// Builds a sparse matrix from (row, column, value) triplets. Duplicate
@@ -88,7 +107,7 @@ template <typename T> class SparseMatrix {
             }
         }
         colptr[nc] = rowval.size();
-        return SparseMatrix(rows, cols, colptr, rowval, nzval);
+        return SparseMatrix(rows, cols, std::move(colptr), std::move(rowval), std::move(nzval));
     }
 
     /// Convenience overload taking separate row, column and value arrays.
@@ -125,7 +144,7 @@ template <typename T> class SparseMatrix {
             }
         }
         colptr[nc] = rowval.size();
-        return SparseMatrix(m, n, colptr, rowval, nzval);
+        return SparseMatrix(m, n, std::move(colptr), std::move(rowval), std::move(nzval));
     }
 
     Index rows() const noexcept { return rows_; }
@@ -157,48 +176,18 @@ template <typename T> class SparseMatrix {
     }
 
   private:
-    // Sorts each column's row indices (permuting values along) when the column
-    // structure is well formed; malformed input is left for validate().
-    void sort_columns() {
-        const std::size_t nnz = rowval_.size();
-        if (cols_ < 0 || colptr_.size() != static_cast<std::size_t>(cols_) + 1 ||
-            nzval_.size() != nnz)
-            return;
-        std::vector<std::size_t> perm;
-        std::vector<std::size_t> rows;
-        std::vector<T> vals;
-        for (std::size_t j = 0; j + 1 < colptr_.size(); ++j) {
-            const std::size_t cs = colptr_[j];
-            const std::size_t ce = colptr_[j + 1];
-            if (ce < cs || ce > nnz)
-                return;
-            if (std::is_sorted(rowval_.begin() + cs, rowval_.begin() + ce))
-                continue;
-            perm.resize(ce - cs);
-            for (std::size_t k = 0; k < perm.size(); ++k)
-                perm[k] = cs + k;
-            std::stable_sort(perm.begin(), perm.end(), [this](std::size_t a, std::size_t b) {
-                return rowval_[a] < rowval_[b];
-            });
-            rows.clear();
-            vals.clear();
-            for (std::size_t p : perm) {
-                rows.push_back(rowval_[p]);
-                vals.push_back(nzval_[p]);
-            }
-            std::copy(rows.begin(), rows.end(), rowval_.begin() + cs);
-            std::copy(vals.begin(), vals.end(), nzval_.begin() + cs);
-        }
-    }
+    void validate() const { check(rows_, cols_, colptr_, rowval_, nzval_.size(), true); }
 
-    void validate() const {
+    static void check(Index rows_, Index cols_, const std::vector<std::size_t>& colptr_,
+                      const std::vector<std::size_t>& rowval_, std::size_t nnz_values,
+                      bool canonical) {
         if (rows_ < 0 || cols_ < 0)
             throw Error("SparseMatrix", Status::InvalidArgument, 0, "negative matrix dimensions");
         const std::size_t nc = static_cast<std::size_t>(cols_);
         if (colptr_.size() != nc + 1)
             throw Error("SparseMatrix", Status::DimensionMismatch, 0,
                         "colptr must have cols + 1 entries");
-        if (rowval_.size() != nzval_.size())
+        if (rowval_.size() != nnz_values)
             throw Error("SparseMatrix", Status::DimensionMismatch, 0,
                         "rowval and nzval must have the same length");
         if (colptr_[0] != 0)
@@ -219,12 +208,10 @@ template <typename T> class SparseMatrix {
                 if (r >= static_cast<std::size_t>(rows_))
                     throw Error("SparseMatrix", Status::InvalidArgument, 0,
                                 "row index out of range");
-                if (!first && r == last_row)
+                if (canonical && !first && r <= last_row)
                     throw Error("SparseMatrix", Status::InvalidArgument, 0,
-                                "duplicate row index within a column");
-                if (!first && r < last_row)
-                    throw Error("SparseMatrix", Status::InvalidArgument, 0,
-                                "row indices must be sorted strictly ascending within each column");
+                                "row indices within a column are not strictly ascending (unsorted "
+                                "or duplicate); convert the input with SparseMatrix::canonicalize");
                 last_row = r;
                 first = false;
             }

@@ -138,9 +138,10 @@ def _copy_list(values: List[Float64]) -> List[Float64]:
 struct SparseCSC:
     """Compressed sparse column matrix with 0-based indices.
 
-    Rows may be unsorted within a column: the sparse factorizations sort a
-    private copy (values permuted along). A duplicate row index within a
-    column raises; duplicates are never summed.
+    The sparse factorizations pass the lists to libjabr in place (no copy)
+    and require canonical input: row indices strictly ascending within each
+    column. Unsorted or duplicate rows raise an error naming
+    `sparse_canonicalize`, which returns a sorted copy with duplicates summed.
     """
 
     var rows: Int
@@ -1137,26 +1138,43 @@ def _sparse_sift(
         root = child
 
 
-def _sparse_canonical(op: String, a: SparseCSC) raises -> SparseCSC:
-    """Return a copy of `a` with each column's rows sorted ascending (values
-    permuted along); `a` is not modified. Duplicate rows raise."""
+def _validate_sparse_structure(op: String, a: SparseCSC, canonical: Bool) raises:
     _validate_sparse_csc(op, a)
     if Int(a.colptr[0]) != 0 or Int(a.colptr[a.cols]) != a.nnz:
         raise Error(op, ": colptr must start at 0 and end at nnz")
-    var rowval = List[UInt]()
-    for r in a.rowval:
-        if Int(r) >= a.rows:
-            raise Error(op, ": row index out of range")
-        rowval.append(r)
-    var data = _copy_list(a.data)
-    var colptr = List[UInt]()
-    for c in a.colptr:
-        colptr.append(c)
     for j in range(a.cols):
         var cs = Int(a.colptr[j])
         var ce = Int(a.colptr[j + 1])
         if ce < cs or ce > a.nnz:
             raise Error(op, ": colptr must be non-decreasing")
+        for p in range(cs, ce):
+            if Int(a.rowval[p]) >= a.rows:
+                raise Error(op, ": row index out of range")
+            if canonical and p > cs and a.rowval[p] <= a.rowval[p - 1]:
+                raise Error(
+                    op,
+                    ": row indices in column ",
+                    j,
+                    " are not strictly ascending (unsorted or duplicate);",
+                    " convert the input with sparse_canonicalize first",
+                )
+
+
+def sparse_canonicalize(a: SparseCSC) raises -> SparseCSC:
+    """Return a canonical copy of `a`: each column's rows sorted ascending
+    (values permuted along) and duplicate rows summed. `a` is not modified."""
+    _validate_sparse_structure("sparse_canonicalize", a, False)
+    var rowval = List[UInt]()
+    for r in a.rowval:
+        rowval.append(r)
+    var data = _copy_list(a.data)
+    var colptr = List[UInt]()
+    colptr.append(UInt(0))
+    var out_rows = List[UInt]()
+    var out_data = List[Float64]()
+    for j in range(a.cols):
+        var cs = Int(a.colptr[j])
+        var ce = Int(a.colptr[j + 1])
         var n = ce - cs
         var k = n // 2
         while k >= 1:
@@ -1172,16 +1190,18 @@ def _sparse_canonical(op: String, a: SparseCSC) raises -> SparseCSC:
             data[cs + last - 1] = tv
             _sparse_sift(rowval, data, cs, 1, last - 1)
             last -= 1
-        for p in range(cs + 1, ce):
-            if rowval[p] == rowval[p - 1]:
-                raise Error(
-                    op, ": duplicate row index in column ", j, " (not summed)"
-                )
-    return SparseCSC(a.rows, a.cols, colptr^, rowval^, data^)^
+        for p in range(cs, ce):
+            if p > cs and rowval[p] == rowval[p - 1]:
+                out_data[len(out_data) - 1] += data[p]
+            else:
+                out_rows.append(rowval[p])
+                out_data.append(data[p])
+        colptr.append(UInt(len(out_rows)))
+    return SparseCSC(a.rows, a.cols, colptr^, out_rows^, out_data^)
 
 
-def _sparse_cholesky_impl(a_in: SparseCSC, check: Bool = True) raises -> SparseFactor:
-    var a = _sparse_canonical("sparse_cholesky", a_in)
+def _sparse_cholesky_impl(a: SparseCSC, check: Bool = True) raises -> SparseFactor:
+    _validate_sparse_structure("sparse_cholesky", a, True)
     var desc = _sparse_desc(a)
     var handle: SparseFactorHandle = None
     var info = c_size_t(0)
@@ -1208,8 +1228,8 @@ def sparse_cholesky(a: SparseCSC, check: Bool = True) raises -> SparseFactor:
     return _sparse_cholesky_impl(a, check)^
 
 
-def _sparse_ldlt_impl(a_in: SparseCSC) raises -> SparseFactor:
-    var a = _sparse_canonical("sparse_ldlt", a_in)
+def _sparse_ldlt_impl(a: SparseCSC) raises -> SparseFactor:
+    _validate_sparse_structure("sparse_ldlt", a, True)
     var desc = _sparse_desc(a)
     var handle: SparseFactorHandle = None
     var info = c_size_t(0)
@@ -1233,8 +1253,8 @@ def sparse_ldlt(a: SparseCSC) raises -> SparseFactor:
     return _sparse_ldlt_impl(a)^
 
 
-def _sparse_lu_impl(a_in: SparseCSC) raises -> SparseFactor:
-    var a = _sparse_canonical("sparse_lu", a_in)
+def _sparse_lu_impl(a: SparseCSC) raises -> SparseFactor:
+    _validate_sparse_structure("sparse_lu", a, True)
     var desc = _sparse_desc(a)
     var handle: SparseFactorHandle = None
     var info = c_size_t(0)
@@ -1255,8 +1275,8 @@ def sparse_lu(a: SparseCSC) raises -> SparseFactor:
     return _sparse_lu_impl(a)^
 
 
-def _sparse_qr_impl(a_in: SparseCSC) raises -> SparseFactor:
-    var a = _sparse_canonical("sparse_qr", a_in)
+def _sparse_qr_impl(a: SparseCSC) raises -> SparseFactor:
+    _validate_sparse_structure("sparse_qr", a, True)
     if a.rows < a.cols:
         raise Error("sparse_qr: input must have rows >= cols")
     var desc = _sparse_desc(a)

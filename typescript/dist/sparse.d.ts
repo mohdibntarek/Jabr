@@ -27,9 +27,12 @@ export interface SparseFactorOptions {
 }
 export type SparseFactorInput = SparseMatrixCSC | SparseCSCInput | MatrixLike | ArrayLike<any>;
 /**
- * Compressed sparse column matrix with validated, normalized 0-based indices
- * (row indices sorted ascending within every column), matching the C ABI
- * `jabr_sparse_csc` layout. `values` (`data` is an alias) stores `nnz` scalar
+ * Compressed sparse column matrix with validated 0-based indices, matching the
+ * C ABI `jabr_sparse_csc` layout. Input must be canonical (row indices strictly
+ * ascending within every column); unsorted or duplicate rows throw, naming
+ * `canonicalizeCSC`. 0-based `Uint32Array` indices with values in the dtype's
+ * typed array are kept without copying (do not modify them while the matrix is
+ * used); plain arrays, other index types and 1-based input are converted once. `values` (`data` is an alias) stores `nnz` scalar
  * entries; complex values are interleaved `{re, im}` pairs, like dense matrices.
  */
 export declare class SparseMatrixCSC implements SparseCscRef {
@@ -48,6 +51,13 @@ export declare class SparseMatrixCSC implements SparseCscRef {
     get shape(): [number, number];
     get length(): number;
     get nzval(): RealTypedArray;
+    /**
+     * Build a canonical matrix from possibly non-canonical 0-based CSC arrays:
+     * each column's row indices are sorted (values permuted along) and
+     * duplicate row indices are summed. The inputs are not modified; the result
+     * owns new arrays.
+     */
+    static canonicalize(rows: number, cols: number, colptr: ArrayLike<number>, rowval: ArrayLike<number>, values: RealTypedArray | ArrayLike<number | Complex>, options?: SparseMatrixOptions): SparseMatrixCSC;
     /** Build a canonical CSC matrix from a dense matrix (or nested array). */
     static fromDense(source: MatrixLike | ArrayLike<any>, options?: SparseMatrixOptions): SparseMatrixCSC;
     /** Sparse element lookup; missing entries are zero. */

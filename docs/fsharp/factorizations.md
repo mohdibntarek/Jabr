@@ -83,14 +83,16 @@ input are adjacent with the positive imaginary part first. With
 double-precision `SparseMatrix` once into an opaque native handle and then
 solve any number of right-hand sides.
 
-**Input.** `SparseMatrix(rows, cols, colPtr, rowVal, nzVal)` copies and
-validates 0-based CSC arrays: `colPtr` has `cols + 1` entries starting at 0 and
-ending at `nzVal.Length`, and every row index is in `[0, rows)`. Row indices
-may be unsorted within a column; the copies are sorted (values permuted along),
-so the caller's arrays are never modified. A duplicate row index within a
-column throws `JabrException` (status 4): entries are never summed.
+**Input.** `SparseMatrix(rows, cols, colPtr, rowVal, nzVal)` wraps 0-based CSC
+arrays without copying them: `unativeint[]` indices (`0un`, the C ABI's
+`size_t`) and `double[]` values, kept unmodified while the matrix is used.
+`colPtr` has `cols + 1` entries starting at 0 and ending at `nzVal.Length`,
+and every row index is in `[0, rows)`. Row indices must be strictly ascending
+within each column: unsorted or duplicate rows throw `JabrException`
+(status 4) naming `SparseMatrix.Canonicalize`, which takes `int[]` indices and
+returns a new canonical matrix (each column sorted, duplicate rows summed).
 `SparseMatrix.FromTriplets(rows, cols, rowIdx, colIdx, values)` accepts entries
-in any order and does sum duplicates; `SparseMatrix.FromDense(a)` keeps the
+in any order and also sums duplicates; `SparseMatrix.FromDense(a)` keeps the
 nonzeros of a `Matrix`.
 
 | Call | Factorization | Input |
@@ -113,15 +115,15 @@ represent `A` and its solves are meaningless.
 open Jabr.FSharp
 
 // Lower triangle of [[4, 1, 0], [1, 4, 1], [0, 1, 4]], 0-based CSC.
-let a = SparseMatrix(3, 3, [| 0; 2; 4; 5 |], [| 0; 1; 1; 2; 2 |], [| 4.0; 1.0; 4.0; 1.0; 4.0 |])
+let a = SparseMatrix(3, 3, [| 0un; 2un; 4un; 5un |], [| 0un; 1un; 1un; 2un; 2un |], [| 4.0; 1.0; 4.0; 1.0; 4.0 |])
 use chol = LinearAlgebra.sparseCholesky a
 printfn "%A" (chol.Solve([| 1.0; 2.0; 3.0 |])) // [|0.1786; 0.2857; 0.6786|]
 
-let t = SparseMatrix(4, 2, [| 0; 4; 7 |], [| 0; 1; 2; 3; 1; 2; 3 |], [| 1.0; 1.0; 1.0; 1.0; 1.0; 2.0; 3.0 |])
+let t = SparseMatrix(4, 2, [| 0un; 4un; 7un |], [| 0un; 1un; 2un; 3un; 1un; 2un; 3un |], [| 1.0; 1.0; 1.0; 1.0; 1.0; 2.0; 3.0 |])
 use qr = LinearAlgebra.sparseQr t
 printfn "%A" (qr.Solve([| 1.0; 2.0; 2.0; 4.0 |])) // least squares: [|0.9; 0.9|]
 
-let d = SparseMatrix(2, 2, [| 0; 1; 2 |], [| 0; 1 |], [| 1.0; -1.0 |])
+let d = SparseMatrix(2, 2, [| 0un; 1un; 2un |], [| 0un; 1un |], [| 1.0; -1.0 |])
 use u = LinearAlgebra.sparseCholeskyCheck d false
 printfn "%d %b" u.Info u.Success // 2 false
 ```

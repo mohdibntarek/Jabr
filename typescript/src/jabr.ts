@@ -103,6 +103,7 @@ import {
   SparseLUFactor,
   SparseQRFactor,
   type SparseFactorOptions,
+  type SparseMatrixOptions,
 } from "./sparse.js";
 
 declare const __dirname: string | undefined;
@@ -2420,7 +2421,24 @@ export class Jabr implements JabrOwner {
   }
 
   /**
-   * Build a normalized 0-based CSC sparse matrix from explicit CSC arrays
+   * Explicitly canonicalize CSC arrays (`rows, cols, colptr, rowval, values[,
+   * options]`): sorts each column's rows and sums duplicates into a new matrix.
+   */
+  canonicalizeCSC(
+    rows: number,
+    cols: number,
+    colptr: ArrayLike<number>,
+    rowval: ArrayLike<number>,
+    values: any,
+    options: SparseMatrixOptions = {},
+  ): SparseMatrixCSC {
+    const s = SparseMatrixCSC.canonicalize(rows, cols, colptr, rowval, values, options);
+    s._jabr = this;
+    return s;
+  }
+
+  /**
+   * Build a canonical 0-based CSC sparse matrix from explicit CSC arrays
    * (`jabr.sparse(rows, cols, colptr, rowval, values[, options])` or the
    * Julia-style `(colptr, rowval, values, rows, cols[, options])`), an object
    * `{ rows, cols, colptr, rowval, values }`, a dense matrix, or a nested array.

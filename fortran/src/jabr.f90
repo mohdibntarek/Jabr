@@ -55,6 +55,7 @@ module jabr
   public :: sparse_csc, sparse_factor
   public :: jabr_sparse_from_dense
   public :: jabr_sparse_cholesky, jabr_sparse_ldlt, jabr_sparse_lu, jabr_sparse_qr
+  public :: jabr_sparse_canonicalize
   public :: jabr_sparse_solve, jabr_sparse_free
   public :: jabr_version, jabr_has_type, jabr_scalar_size, jabr_scalar_align
   public :: jabr_status_string
@@ -289,10 +290,12 @@ module jabr
   end type svd_factor
 
   ! Compressed sparse column matrix using the C ABI layout: `colptr` has
-  ! `cols + 1` entries starting at 0, and `rowval` holds 0-based row indices.
-  ! Rows may be unsorted within a column (the factor constructors sort a
-  ! private copy, values permuted along); a duplicate row index within a
-  ! column is rejected (status JABR_INVALID_ARGUMENT), never summed.
+  ! `cols + 1` entries starting at 0, and `rowval` holds 0-based row indices
+  ! strictly ascending within each column (canonical form). The factor
+  ! constructors pass the arrays to libjabr in place (no copy); non-canonical
+  ! input (unsorted or duplicate rows) gives status JABR_INVALID_ARGUMENT and a
+  ! solve error naming `jabr_sparse_canonicalize`, which returns a sorted copy
+  ! with duplicates summed.
   type :: sparse_csc
     integer :: rows = 0
     integer :: cols = 0
@@ -310,6 +313,7 @@ module jabr
     integer :: cols = 0
     integer(c_int) :: raw_status = JABR_OK
     integer(c_size_t) :: info_count = 0
+    logical :: noncanonical = .false.
   contains
     procedure :: solve_vec => sparse_solve_vec
     procedure :: solve_mat => sparse_solve_mat
@@ -2571,37 +2575,72 @@ contains
     call sparse_factor_construct(a, 4, .false., f)
   end function jabr_sparse_qr
 
-  ! Copies `a` into `s` with each column's rows sorted ascending (values
-  ! permuted along) when some column of a structurally valid `a` is unsorted;
-  ! `need` reports whether the copy was made. `a` itself is never modified.
-  ! Duplicate rows (and malformed structure) are left for libjabr to reject.
-  subroutine sparse_sorted_copy(a, s, need)
+  ! Returns a canonical copy of `a`: each column's rows sorted ascending
+  ! (values permuted along) and duplicate rows summed. `a` is not modified. A
+  ! structurally invalid `a` (bad sizes, colptr or row range) is an error.
+  function jabr_sparse_canonicalize(a) result(s)
     type(sparse_csc), intent(in) :: a
-    type(sparse_csc), intent(out) :: s
-    logical, intent(out) :: need
-    integer :: j, p, cs, ce
+    type(sparse_csc) :: s
+    integer :: j, p, q, cs, ce, nz
+    integer(c_size_t), allocatable :: r(:)
+    real(c_double), allocatable :: v(:)
 
-    need = .false.
-    if (.not. valid_sparse_csc(a) .or. a%nnz == 0) return
+    if (.not. valid_sparse_csc(a)) call fail("jabr_sparse_canonicalize", JABR_INVALID_ARGUMENT)
+    if (a%colptr(1) /= 0 .or. a%colptr(a%cols + 1) /= a%nnz) &
+      call fail("jabr_sparse_canonicalize", JABR_INVALID_ARGUMENT)
+    s%rows = a%rows
+    s%cols = a%cols
+    allocate(s%colptr(a%cols + 1), r(a%nnz), v(a%nnz))
+    s%colptr(1) = 0
+    nz = 0
     do j = 1, a%cols
       cs = int(a%colptr(j))
       ce = int(a%colptr(j + 1))
-      if (cs < 0 .or. ce < cs .or. ce > a%nnz) then
-        need = .false.
-        return
+      if (ce < cs .or. ce > a%nnz) call fail("jabr_sparse_canonicalize", JABR_INVALID_ARGUMENT)
+      if (ce > cs) then
+        if (any(a%rowval(cs + 1:ce) < 0) .or. any(a%rowval(cs + 1:ce) >= a%rows)) &
+          call fail("jabr_sparse_canonicalize", JABR_INVALID_ARGUMENT)
+        r(nz + 1:nz + ce - cs) = a%rowval(cs + 1:ce)
+        v(nz + 1:nz + ce - cs) = a%data(cs + 1:ce)
+        if (ce - cs > 1) call sparse_heapsort(r(nz + 1:nz + ce - cs), v(nz + 1:nz + ce - cs))
+        ! Sum runs of equal rows in place.
+        p = nz + 1
+        do q = nz + 2, nz + ce - cs
+          if (r(q) == r(p)) then
+            v(p) = v(p) + v(q)
+          else
+            p = p + 1
+            r(p) = r(q)
+            v(p) = v(q)
+          end if
+        end do
+        nz = p
       end if
+      s%colptr(j + 1) = int(nz, c_size_t)
+    end do
+    s%nnz = nz
+    s%rowval = r(1:nz)
+    s%data = v(1:nz)
+  end function jabr_sparse_canonicalize
+
+  ! True when every column of a structurally valid `a` has strictly ascending
+  ! row indices.
+  logical function sparse_is_canonical(a) result(ok)
+    type(sparse_csc), intent(in) :: a
+    integer :: j, p, cs, ce
+    ok = .true.
+    do j = 1, a%cols
+      cs = int(a%colptr(j))
+      ce = int(a%colptr(j + 1))
+      if (cs < 0 .or. ce < cs .or. ce > a%nnz) return
       do p = cs + 2, ce
-        if (a%rowval(p) < a%rowval(p - 1)) need = .true.
+        if (a%rowval(p) <= a%rowval(p - 1)) then
+          ok = .false.
+          return
+        end if
       end do
     end do
-    if (.not. need) return
-    s = a
-    do j = 1, a%cols
-      cs = int(a%colptr(j))
-      ce = int(a%colptr(j + 1))
-      if (ce - cs > 1) call sparse_heapsort(s%rowval(cs + 1:ce), s%data(cs + 1:ce))
-    end do
-  end subroutine sparse_sorted_copy
+  end function sparse_is_canonical
 
   ! In-place heapsort of `r` ascending, applying the same moves to `v`.
   subroutine sparse_heapsort(r, v)
@@ -2651,8 +2690,6 @@ contains
     logical, intent(in) :: check
     type(sparse_factor), intent(out) :: f
     type(c_jabr_sparse_csc) :: desc
-    type(sparse_csc), target :: sorted
-    logical :: need_sort
     type(c_ptr) :: handle
     integer(c_size_t) :: info
     integer(c_int) :: st
@@ -2667,12 +2704,11 @@ contains
       f%raw_status = JABR_DIMENSION_MISMATCH
       return
     end if
-    call sparse_sorted_copy(a, sorted, need_sort)
-    if (need_sort) then
-      call sparse_csc_desc(sorted, desc)
-    else
-      call sparse_csc_desc(a, desc)
+    if (.not. sparse_is_canonical(a)) then
+      f%noncanonical = .true.
+      return
     end if
+    call sparse_csc_desc(a, desc)
     handle = c_null_ptr
     info = 0
     select case (kind)
@@ -2697,6 +2733,8 @@ contains
   subroutine require_sparse_success(self, op)
     class(sparse_factor), intent(in) :: self
     character(len=*), intent(in) :: op
+    if (self%noncanonical) call fail(op // ": CSC row indices are unsorted or duplicated within a " // &
+      "column; convert the input with jabr_sparse_canonicalize", JABR_INVALID_ARGUMENT)
     if (self%raw_status /= JABR_OK) call fail(op, self%raw_status, self%info_count)
     if (.not. c_associated(self%handle)) call fail(op, JABR_INVALID_ARGUMENT)
   end subroutine require_sparse_success

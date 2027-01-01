@@ -1,9 +1,10 @@
 """Sparse CSC input handling for the sparse direct factorizations.
 
-The C ABI consumes 0-based compressed sparse columns with strictly sorted
-row indices inside every column.  This module defines a small dependency-free
-:class:`SparseCSC` container and normalizes SciPy sparse matrices/arrays,
-dense array-likes and built-in CSC inputs into that canonical form.
+The C ABI consumes 0-based compressed sparse columns with strictly ascending
+row indices inside every column (canonical form).  :class:`SparseCSC` wraps
+NumPy arrays of the exact ABI types without copying them; anything that would
+need a copy or a reorder is an error naming the explicit conversion
+(:func:`canonicalize_csc` or :func:`as_sparse_csc`).
 """
 
 from __future__ import annotations
@@ -13,6 +14,12 @@ import numpy as np
 from ._array import to_numpy
 from ._errors import InvalidArgument
 from ._lib import promote_dtype
+
+_INDEX_DTYPES = (np.dtype(np.intp), np.dtype(np.uintp))
+_CANON_HINT = (
+    "convert it with jabr.canonicalize_csc(...) (sorts rows and sums duplicates "
+    "into new arrays)"
+)
 
 
 def _check_shape(shape):
@@ -35,90 +42,128 @@ def _check_shape(shape):
     raise TypeError("shape must be an (rows, cols) pair or a square dimension")
 
 
-def _canonicalize_csc(data, indices, indptr, rows, cols):
-    """Validate CSC structure and sort columns into canonical form.
-
-    Unsorted row indices are sorted (values permuted along, on copies);
-    duplicate row indices within a column raise :class:`InvalidArgument`.
-    """
-    data = np.asarray(data)
-    indices = np.asarray(indices)
-    indptr = np.asarray(indptr)
-    if data.ndim != 1:
-        raise ValueError("CSC values must be a 1-D array")
-    if indices.ndim != 1:
-        raise ValueError("CSC row indices must be a 1-D array")
-    if indptr.ndim != 1:
-        raise ValueError("CSC column pointers must be a 1-D array")
-    if not np.issubdtype(indices.dtype, np.integer):
-        raise TypeError("CSC row indices must have an integer dtype")
-    if not np.issubdtype(indptr.dtype, np.integer):
-        raise TypeError("CSC column pointers must have an integer dtype")
+def _check_csc(data, indices, indptr, rows, cols, where, canonical=True):
+    """Validate 1-D CSC arrays (structure and, optionally, canonical order)."""
+    if data.ndim != 1 or indices.ndim != 1 or indptr.ndim != 1:
+        raise ValueError(f"{where}: CSC arrays must be 1-D")
     if indptr.size != cols + 1:
         raise ValueError(
-            f"CSC colptr must have ncol + 1 = {cols + 1} entries, got {indptr.size}"
+            f"{where}: colptr must have ncol + 1 = {cols + 1} entries, got {indptr.size}"
         )
     if indices.size != data.size:
         raise ValueError(
-            f"CSC rowval and values must have the same length "
+            f"{where}: rowval and values must have the same length "
             f"({indices.size} != {data.size})"
         )
-    row = np.asarray(indices, dtype=np.int64).ravel()
-    ptr = np.asarray(indptr, dtype=np.int64).ravel()
+    ptr = indptr.astype(np.int64, copy=False)
+    row = indices.astype(np.int64, copy=False)
     if int(ptr[0]) != 0:
-        raise InvalidArgument(
-            "CSC colptr must start at 0 (0-based indices are required)"
-        )
+        raise InvalidArgument(f"{where}: colptr must start at 0 (0-based indices)")
     if np.any(ptr[1:] < ptr[:-1]):
-        raise InvalidArgument("CSC colptr must be non-decreasing")
+        raise InvalidArgument(f"{where}: colptr must be non-decreasing")
     if int(ptr[-1]) != row.size:
         raise InvalidArgument(
-            f"CSC colptr must end at nnz={row.size}, got {int(ptr[-1])}"
+            f"{where}: colptr must end at nnz={row.size}, got {int(ptr[-1])}"
         )
-    if row.size:
-        if np.any(row < 0) or np.any(row >= rows):
+    if row.size and (np.any(row < 0) or np.any(row >= rows)):
+        raise InvalidArgument(
+            f"{where}: row indices must lie in [0, {rows}), got range "
+            f"[{int(row.min())}, {int(row.max())}]"
+        )
+    if canonical and row.size > 1:
+        # Within a column rows must strictly increase; column starts are free.
+        step_ok = row[1:] > row[:-1]
+        starts = ptr[1:-1]
+        starts = starts[(starts > 0) & (starts < row.size)]
+        step_ok[starts - 1] = True
+        if not np.all(step_ok):
+            p = int(np.flatnonzero(~step_ok)[0]) + 1
+            j = int(np.searchsorted(ptr, p, side="right")) - 1
             raise InvalidArgument(
-                f"CSC row indices must lie in [0, {rows}), got range "
-                f"[{int(row.min())}, {int(row.max())}]"
+                f"{where}: row indices in column {j} are not strictly ascending "
+                f"(unsorted or duplicate); {_CANON_HINT}"
             )
 
-    need_sort = False
-    for j in range(cols):
-        start = int(ptr[j])
-        end = int(ptr[j + 1])
-        if end - start > 1:
-            seg = row[start:end]
-            if np.any(seg[1:] <= seg[:-1]):
-                need_sort = True
-                break
 
-    if need_sort:
-        new_data = np.empty_like(data)
-        new_rows = np.empty_like(row)
-        for j in range(cols):
-            start = int(ptr[j])
-            end = int(ptr[j + 1])
-            if end > start:
-                seg_rows = row[start:end]
-                order = np.argsort(seg_rows, kind="stable")
-                sorted_rows = seg_rows[order]
-                dup = np.flatnonzero(sorted_rows[1:] == sorted_rows[:-1])
-                if dup.size:
-                    raise InvalidArgument(
-                        f"CSC column {j} has duplicate row index "
-                        f"{int(sorted_rows[dup[0]])}; duplicate entries are "
-                        "rejected, not summed"
-                    )
-                new_rows[start:end] = sorted_rows
-                new_data[start:end] = data[start:end][order]
-        data = new_data
-        row = new_rows
+def _exact_array(x, what, where, kinds):
+    """Return ``x`` itself when it is a contiguous 1-D ndarray of an ABI type."""
+    if not isinstance(x, np.ndarray):
+        raise TypeError(
+            f"{where}: {what} must be a NumPy array (got {type(x).__name__}); "
+            f"convert explicitly, e.g. np.asarray({what}, dtype="
+            f"{'np.intp' if kinds == 'index' else 'np.float64'}), or use "
+            "jabr.canonicalize_csc(...)"
+        )
+    if kinds == "index":
+        if x.dtype not in _INDEX_DTYPES:
+            raise TypeError(
+                f"{where}: {what} must have dtype intp (C size_t), got {x.dtype}; "
+                f"convert explicitly with np.asarray({what}, dtype=np.intp) or use "
+                "jabr.canonicalize_csc(...)"
+            )
+    elif x.dtype.kind not in "fc" or not x.dtype.isnative:
+        raise TypeError(
+            f"{where}: {what} must be a native-endian float or complex array, got "
+            f"{x.dtype}; convert explicitly with {what}.astype(np.float64)"
+        )
+    if x.ndim != 1 or not x.flags.c_contiguous:
+        raise ValueError(
+            f"{where}: {what} must be a contiguous 1-D array; pass "
+            f"np.ascontiguousarray({what}) explicitly"
+        )
+    return x
 
-    return (
-        np.ascontiguousarray(data),
-        np.ascontiguousarray(row, dtype=np.intp),
-        np.ascontiguousarray(ptr, dtype=np.intp),
-    )
+
+def canonicalize_csc(data, indices=None, indptr=None, shape=None):
+    """Return a canonical :class:`SparseCSC` built from any CSC input.
+
+    Accepts ``(data, indices, indptr, shape)`` array-likes, a SciPy sparse
+    matrix/array or a :class:`SparseCSC`.  Each column's row indices are sorted
+    (values permuted along) and duplicate row indices are summed, like SciPy's
+    ``sum_duplicates``; indices are converted to ``intp``.  The inputs are never
+    modified; the result owns new arrays.
+    """
+    if indices is None and indptr is None and shape is None:
+        a = data
+        if isinstance(a, SparseCSC):
+            data, indices, indptr, shape = a.data, a.indices, a.indptr, a.shape
+        elif _is_scipy_sparse(a):
+            csc = a.tocsc()
+            data, indices, indptr, shape = csc.data, csc.indices, csc.indptr, csc.shape
+        else:
+            raise TypeError(
+                "canonicalize_csc expects (data, indices, indptr, shape), a SciPy "
+                "sparse matrix/array or a jabr.SparseCSC"
+            )
+    rows, cols = _check_shape(shape)
+    data = np.asarray(data)
+    if data.dtype.kind not in "biufc":
+        raise TypeError(f"unsupported sparse value dtype {data.dtype!r}")
+    indices = np.asarray(indices)
+    indptr = np.asarray(indptr)
+    for x, what in ((indices, "indices"), (indptr, "indptr")):
+        if not np.issubdtype(x.dtype, np.integer):
+            raise TypeError(f"canonicalize_csc: {what} must have an integer dtype")
+    _check_csc(data, indices, indptr, rows, cols, "canonicalize_csc", canonical=False)
+    ptr = indptr.astype(np.intp)
+    row = indices.astype(np.intp)
+    col = np.repeat(np.arange(cols, dtype=np.intp), np.diff(ptr))
+    order = np.lexsort((row, col))
+    row, col, val = row[order], col[order], data[order]
+    if row.size:
+        keep = np.ones(row.size, dtype=bool)
+        keep[1:] = (row[1:] != row[:-1]) | (col[1:] != col[:-1])
+        starts = np.flatnonzero(keep)
+        val = np.add.reduceat(val, starts)
+        row, col = row[starts], col[starts]
+    new_ptr = np.zeros(cols + 1, dtype=np.intp)
+    np.cumsum(np.bincount(col, minlength=cols), out=new_ptr[1:])
+    val = np.ascontiguousarray(val)
+    if not val.dtype.isnative:
+        val = val.astype(val.dtype.newbyteorder("="))
+    if val.dtype.kind in "biu":
+        val = val.astype(np.float64)
+    return SparseCSC(val, np.ascontiguousarray(row), new_ptr, (rows, cols))
 
 
 class SparseCSC:
@@ -136,10 +181,13 @@ class SparseCSC:
     shape : (int, int) or int
         Matrix shape; an integer creates a square matrix.
 
-    The structure is validated and each column is canonicalized to strictly
-    ascending row indices: unsorted rows are sorted (values permuted along,
-    without mutating the inputs) and duplicate row indices within a column
-    raise :class:`jabr.InvalidArgument`.  ``values``,
+    The arrays are wrapped without copying, so they must be contiguous 1-D
+    NumPy arrays of the ABI types (``intp`` indices, float or complex values)
+    and must stay unmodified while the matrix is used; other inputs raise
+    :class:`TypeError` naming the explicit conversion.  Row indices must be
+    strictly ascending within each column: unsorted or duplicate rows raise
+    :class:`jabr.InvalidArgument`; convert such input with
+    :func:`jabr.canonicalize_csc`.  ``values``,
     ``rowval`` and ``colptr`` are aliases for ``data``, ``indices`` and
     ``indptr`` respectively.
     """
@@ -192,7 +240,10 @@ class SparseCSC:
             rows, cols = _check_shape((rows, cols))
         else:
             rows, cols = _check_shape(shape)
-        data, row, ptr = _canonicalize_csc(data, indices, indptr, rows, cols)
+        data = _exact_array(data, "data", "SparseCSC", "value")
+        row = _exact_array(indices, "indices", "SparseCSC", "index")
+        ptr = _exact_array(indptr, "indptr", "SparseCSC", "index")
+        _check_csc(data, row, ptr, rows, cols, "SparseCSC")
         self.data = data
         self.indices = row
         self.indptr = ptr
@@ -267,52 +318,64 @@ def _dense_to_csc(arr):
 
 
 def _prepare_sparse(a, dtype=None):
-    """Normalize sparse (or dense) input to a canonical :class:`SparseCSC`.
+    """Return a validated :class:`SparseCSC` for a factorization, zero-copy.
 
-    SciPy sparse matrices/arrays are imported and converted to CSC lazily,
-    and their dtype is promoted with the same rules as dense operands.
+    Accepts a :class:`SparseCSC` or a canonical SciPy CSC matrix/array whose
+    arrays already have the ABI types.  Anything that would need a copy (dense
+    arrays, CSR/COO, 32-bit indices) or a reorder raises, naming
+    :func:`as_sparse_csc` / :func:`canonicalize_csc`.  An explicit ``dtype``
+    different from the values' dtype converts the values (requested copy).
     """
     if isinstance(a, SparseCSC):
+        where = "sparse factorization"
+        data = _exact_array(a.data, "data", where, "value")
+        row = _exact_array(a.indices, "indices", where, "index")
+        ptr = _exact_array(a.indptr, "indptr", where, "index")
         rows, cols = a.rows, a.cols
-        data, indices, indptr = a.data, a.indices, a.indptr
     elif _is_scipy_sparse(a):
-        import scipy.sparse as sp
-
-        if not sp.issparse(a):
-            raise TypeError("expected a SciPy sparse matrix or array")
-        csc = a.tocsc()
-        rows, cols = int(csc.shape[0]), int(csc.shape[1])
-        data, indices, indptr = csc.data, csc.indices, csc.indptr
-    else:
-        arr = to_numpy(a)
-        if arr is None:
-            raise TypeError("sparse factorization input cannot be None")
-        if not isinstance(arr, np.ndarray) or arr.ndim != 2:
+        fmt = getattr(a, "format", None)
+        where = f"sparse factorization of a SciPy {fmt} matrix"
+        if fmt != "csc":
             raise TypeError(
-                "expected a SciPy sparse matrix/array, a jabr.SparseCSC, or "
-                "a 2-D dense array"
+                f"{where}: only CSC is passed without a copy; convert explicitly with "
+                "jabr.as_sparse_csc(A) (or A.tocsc())"
             )
-        if arr.dtype.kind not in "biufc":
-            raise TypeError(f"unsupported sparse value dtype {arr.dtype!r}")
-        rows, cols = int(arr.shape[0]), int(arr.shape[1])
-        data, indices, indptr = _dense_to_csc(arr)
-
-    if data.dtype.kind not in "biufc":
-        raise TypeError(f"unsupported sparse value dtype {data.dtype!r}")
-    if not data.dtype.isnative:
-        data = data.astype(data.dtype.newbyteorder("="))
-    data, row, ptr = _canonicalize_csc(data, indices, indptr, rows, cols)
-
+        if a.indices.dtype not in _INDEX_DTYPES or a.indptr.dtype not in _INDEX_DTYPES:
+            raise TypeError(
+                f"{where}: index arrays have dtype {a.indices.dtype}, not intp "
+                "(C size_t); convert explicitly with jabr.as_sparse_csc(A)"
+            )
+        rows, cols = int(a.shape[0]), int(a.shape[1])
+        data = _exact_array(a.data, "data", where, "value")
+        row = _exact_array(a.indices, "indices", where, "index")
+        ptr = _exact_array(a.indptr, "indptr", where, "index")
+        try:
+            _check_csc(data, row, ptr, rows, cols, where)
+        except InvalidArgument as err:
+            raise InvalidArgument(
+                f"{err} (or call A.sum_duplicates() / A.sort_indices())"
+            ) from None
+    else:
+        raise TypeError(
+            "sparse factorizations take a jabr.SparseCSC or a SciPy CSC matrix "
+            f"with intp indices (got {type(a).__name__}); convert explicitly with "
+            "jabr.as_sparse_csc(A)"
+        )
+    _check_csc(data, row, ptr, rows, cols, "sparse factorization")
     dt = promote_dtype([data], dtype=dtype)
     if data.dtype.kind == "c" and dt.kind != "c":
         raise TypeError(f"cannot convert complex sparse values to real dtype {dt.name}")
-    data = np.ascontiguousarray(data.astype(dt, copy=False))
-    if not data.dtype.isnative:
-        data = np.ascontiguousarray(data.astype(data.dtype.newbyteorder("=")))
+    if dt != data.dtype:
+        if dtype is None:
+            raise TypeError(
+                f"sparse values of dtype {data.dtype} are not supported by libjabr "
+                "as is; pass dtype=... to convert them explicitly"
+            )
+        data = data.astype(dt)
     obj = SparseCSC.__new__(SparseCSC)
     obj.data = data
-    obj.indices = np.ascontiguousarray(row, dtype=np.intp)
-    obj.indptr = np.ascontiguousarray(ptr, dtype=np.intp)
+    obj.indices = row
+    obj.indptr = ptr
     obj.rows = int(rows)
     obj.cols = int(cols)
     obj.shape = (obj.rows, obj.cols)
@@ -320,5 +383,39 @@ def _prepare_sparse(a, dtype=None):
 
 
 def as_sparse_csc(a, dtype=None):
-    """Convert sparse or dense input to a canonical 0-based :class:`SparseCSC`."""
-    return _prepare_sparse(a, dtype=dtype)
+    """Explicitly convert sparse or dense input to a new :class:`SparseCSC`.
+
+    Dense arrays keep their nonzeros; SciPy matrices/arrays of any format are
+    converted with ``tocsc()`` and ``intp`` indices (a copy).  Non-canonical
+    SciPy input (unsorted or duplicate rows) is rejected: use
+    :func:`canonicalize_csc`.  ``dtype`` converts the values.
+    """
+    if isinstance(a, SparseCSC):
+        rows, cols = a.shape
+        data, row, ptr = a.data, a.indices, a.indptr
+    elif _is_scipy_sparse(a):
+        csc = a.tocsc()
+        rows, cols = int(csc.shape[0]), int(csc.shape[1])
+        data, row, ptr = csc.data, csc.indices, csc.indptr
+    else:
+        arr = to_numpy(a)
+        if not isinstance(arr, np.ndarray) or arr.ndim != 2:
+            raise TypeError(
+                "as_sparse_csc expects a SciPy sparse matrix/array, a jabr.SparseCSC "
+                "or a 2-D dense array"
+            )
+        if arr.dtype.kind not in "biufc":
+            raise TypeError(f"unsupported sparse value dtype {arr.dtype!r}")
+        rows, cols = int(arr.shape[0]), int(arr.shape[1])
+        data, row, ptr = _dense_to_csc(arr)
+    data = np.asarray(data)
+    _check_csc(data, np.asarray(row), np.asarray(ptr), rows, cols, "as_sparse_csc")
+    dt = promote_dtype([data], dtype=dtype)
+    if data.dtype.kind == "c" and dt.kind != "c":
+        raise TypeError(f"cannot convert complex sparse values to real dtype {dt.name}")
+    return SparseCSC(
+        np.array(data, dtype=dt.newbyteorder("=") if not dt.isnative else dt),
+        np.array(row, dtype=np.intp),
+        np.array(ptr, dtype=np.intp),
+        (rows, cols),
+    )

@@ -2,9 +2,11 @@ package jabr
 
 import (
 	"errors"
+	"fmt"
 	"math"
 	"math/cmplx"
 	"math/rand"
+	"strings"
 	"testing"
 )
 
@@ -1321,35 +1323,44 @@ func TestSparseInvalidInput(t *testing.T) {
 	if _, err := NewSparseCSC(2, 2, []int{1, 2, 4}, []int{0, 1, 0, 1}, []float64{4, 1, 1, 4}); err == nil {
 		t.Fatal("expected bad colptr[0] error")
 	}
-	// Unsorted rows are sorted on a copy (values permuted along) and solve.
-	uRows, uVals := []int{1, 0, 1, 0}, []float64{1, 4, 3, 1}
-	uns, err := NewSparseCSC(2, 2, []int{0, 2, 4}, uRows, uVals)
+	// Non-canonical input (unsorted or duplicate rows) is rejected with a
+	// pointer to CanonicalizeCSC, which sorts and sums on new slices.
+	for _, rows := range [][]int{{1, 0, 1, 0}, {0, 0, 0, 1}, {1, 0, 1, 1}} {
+		cp := []int{0, 2, 4}
+		if rows[2] == 0 {
+			cp = []int{0, 3, 4}
+		}
+		_, err := NewSparseCSC(2, 2, cp, rows, []float64{4, 1, 1, 4})
+		if err == nil || !strings.Contains(err.Error(), "CanonicalizeCSC") {
+			t.Fatalf("expected non-canonical error naming CanonicalizeCSC for %v, got %v", rows, err)
+		}
+	}
+	uRows, uVals := []int{1, 0, 0, 1, 0}, []float64{1, 3, 1, 3, 1}
+	uns, err := CanonicalizeCSC(2, 2, []int{0, 3, 5}, uRows, uVals)
 	if err != nil {
-		t.Fatalf("unsorted NewSparseCSC: %v", err)
+		t.Fatalf("CanonicalizeCSC: %v", err)
 	}
-	if uRows[0] != 1 || uVals[0] != 1 {
-		t.Fatal("NewSparseCSC modified the caller's slices")
+	if uRows[0] != 1 || uVals[1] != 3 {
+		t.Fatal("CanonicalizeCSC modified the caller's slices")
 	}
-	if uns.RowVal[0] != 0 || uns.Values[0] != 4 || uns.Values[3] != 3 {
-		t.Fatalf("unsorted column not sorted with values: %v %v", uns.RowVal, uns.Values)
+	if fmt.Sprint(uns.ColPtr, uns.RowVal, uns.Values) != "[0 2 4] [0 1 0 1] [4 1 1 3]" {
+		t.Fatalf("CanonicalizeCSC result: %v %v %v", uns.ColPtr, uns.RowVal, uns.Values)
 	}
 	ulu, err := ws.SparseLU(uns)
 	if err != nil {
-		t.Fatalf("SparseLU(unsorted): %v", err)
+		t.Fatalf("SparseLU(canonicalized): %v", err)
 	}
 	ux, err := ulu.SolveVec([]float64{5, 4})
 	if err != nil {
-		t.Fatalf("SparseLU(unsorted).SolveVec: %v", err)
+		t.Fatalf("SparseLU(canonicalized).SolveVec: %v", err)
 	}
 	checkSparseResidual(t, uns, ux, []float64{5, 4})
 	ulu.Close()
-	if _, err := WrapSparseCSC(2, 2, []int{0, 2, 4}, uRows, uVals); err == nil {
-		t.Fatal("expected WrapSparseCSC to reject unsorted rows")
-	}
-	for _, rows := range [][]int{{0, 0, 0, 1}, {1, 0, 1, 1}} {
-		if _, err := NewSparseCSC(2, 2, []int{0, 3, 4}, rows, []float64{4, 1, 1, 4}); err == nil {
-			t.Fatalf("expected duplicate row error for %v", rows)
-		}
+	// NewSparseCSC shares (does not copy) the caller's slices.
+	shared := []float64{4, 1, 1, 4}
+	sm, _ := NewSparseCSC(2, 2, []int{0, 2, 4}, []int{0, 1, 0, 1}, shared)
+	if &sm.Values[0] != &shared[0] {
+		t.Fatal("NewSparseCSC copied the values")
 	}
 	// Lower-only input matches the full matrix; upper-only is rejected.
 	lower, _ := NewSparseCSC(2, 2, []int{0, 2, 3}, []int{0, 1, 1}, []float64{4, 1, 3})

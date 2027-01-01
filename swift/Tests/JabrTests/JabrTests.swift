@@ -360,13 +360,15 @@ final class JabrTests: XCTestCase {
             XCTAssertEqual((error as? JabrError)?.status, 2)
         }
 
-        // Unsorted rows are stored sorted (values permuted along) and solve.
-        // (A duplicate row index is a precondition failure, so it is not
-        // exercised here.)
-        let unsorted = SparseMatrix(rows: 2, cols: 2,
-                                    colptr: [0, 2, 4],
-                                    rowval: [1, 0, 1, 0],
-                                    values: [1.0, 4.0, 3.0, 1.0])
+        // Non-canonical input is a precondition failure (not exercised);
+        // canonicalize sorts each column and sums duplicates into new arrays.
+        let unsortedRows = [1, 0, 0, 1, 0]
+        let unsorted = SparseMatrix.canonicalize(rows: 2, cols: 2,
+                                                 colptr: [0, 3, 5],
+                                                 rowval: unsortedRows,
+                                                 values: [1.0, 3.0, 1.0, 3.0, 1.0])
+        XCTAssertEqual(unsortedRows, [1, 0, 0, 1, 0])
+        XCTAssertEqual(unsorted.colptr, [0, 2, 4])
         XCTAssertEqual(unsorted.rowval, [0, 1, 0, 1])
         XCTAssertEqual(unsorted.values, [4.0, 1.0, 1.0, 3.0])
         let ux = try SparseLUFactor(unsorted).solve([5.0, 4.0])
